@@ -1,0 +1,5323 @@
+report_type: "holdings_week"
+title: "本週持股分析"
+generated_at: "2026-12-07T18:20:34"
+disclaimer: "技術面框架推演，非投資建議"
+slides:
+  - type: "title"
+    title: "2026-12-07 本週持股分析"
+    subtitle: "鎖股名單資料日期：2026-12-07"
+  - type: "stock_diagnosis"
+    stock_code: "4174"
+    stock_name: "浩鼎"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 86.1
+      ma:
+        5: 74.48
+        10: 69.7
+        20: 68.46
+        60: 51.71
+      above_ma20: true
+      ma_alignment: "多排"
+    trend:
+      label: "頭頭高底底高（多頭）"
+      recent_high: 86.1
+      recent_low: 53.7
+      prior_high: 83.0
+      prior_low: 43.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 12.26
+      is_red: true
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 4131508
+      vol_ma5: 2715041.0
+      vol_ratio: 1.52
+      label: "達攻擊量標準（1.52倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 2283.0
+      mom_pct: 40.75
+      yoy_pct: -58.66
+      cum_pct: -31.47
+    entry_exit:
+      trend_stop: "跌破月線(MA20=68.46)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 43.0
+            type: "低點"
+          - date: "2026-11-18"
+            price: 83.0
+            type: "高點"
+          - date: "2026-11-27"
+            price: 53.7
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 40.0
+          target: 93.7
+          note: "前一段漲幅 40.0（43.0→83.0），從回檔低點 53.7 等幅加計 = 93.7"
+        equal_measure:
+          amplitude: 29.3
+          breakout_ref: 86.1
+          target: 115.4
+          note: "近期高低點價差 29.3（53.7→83.0），從突破參考價 86.1 等幅加計 = 115.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做多"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "5521"
+    stock_name: "工信"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 11.7
+      ma:
+        5: 11.44
+        10: 11.34
+        20: 11.17
+        60: 11.01
+      above_ma20: true
+      ma_alignment: "多排"
+    trend:
+      label: "頭頭高底底高（多頭）"
+      recent_high: 11.7
+      recent_low: 10.85
+      prior_high: 11.65
+      prior_low: 10.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.08
+      is_red: true
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 3671101
+      vol_ma5: 1769270.0
+      vol_ratio: 2.07
+      label: "達攻擊量標準（2.07倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 726103.0
+      mom_pct: -32.11
+      yoy_pct: 28.23
+      cum_pct: 13.6
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.17)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 11.65
+            type: "高點"
+          - date: "2026-11-23"
+            price: 10.4
+            type: "低點"
+          - date: "2026-11-26"
+            price: 11.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 1.25
+          target: 10.35
+          note: "前一段跌幅 1.25（11.65→10.4），從反彈高點 11.6 等幅扣減 = 10.35"
+        equal_measure:
+          amplitude: 1.2
+          breakout_ref: 11.7
+          target: 12.9
+          note: "近期高低點價差 1.2（10.4→11.6），從突破參考價 11.7 等幅加計 = 12.9"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做多"
+    lock_score: 3
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2324"
+    stock_name: "仁寶"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 24.65
+      ma:
+        5: 26.17
+        10: 26.39
+        20: 27.48
+        60: 33.4
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 27.65
+      recent_low: 24.3
+      prior_high: 38.2
+      prior_low: 24.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.33
+      is_red: false
+      upper_wick_pct_of_range: 7.7
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 38438206
+      vol_ma5: 36654002.0
+      vol_ratio: 1.05
+      label: "未達攻擊量標準（1.05倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 87151423.0
+      mom_pct: -7.71
+      yoy_pct: 40.75
+      cum_pct: 22.42
+    entry_exit:
+      trend_stop: "跌破月線(MA20=27.48)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 33.8
+            type: "高點"
+          - date: "2026-11-23"
+            price: 24.8
+            type: "低點"
+          - date: "2026-12-02"
+            price: 27.65
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 9.0
+          target: 18.65
+          note: "前一段跌幅 9.0（33.8→24.8），從反彈高點 27.65 等幅扣減 = 18.65"
+        equal_measure:
+          amplitude: 2.85
+          breakout_ref: 27.65
+          target: 30.5
+          note: "近期高低點價差 2.85（24.8→27.65），從突破參考價 27.65 等幅加計 = 30.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 7
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "0055"
+    stock_name: "元大MSCI金融"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 40.34
+      ma:
+        5: 41.76
+        10: 42.23
+        20: 45.21
+        60: 48.68
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 44.77
+      recent_low: 39.96
+      prior_high: 52.8
+      prior_low: 39.59
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.58
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 2349523
+      vol_ma5: 1351334.0
+      vol_ratio: 1.74
+      label: "達攻擊量標準（1.74倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue: null
+    entry_exit:
+      trend_stop: "跌破月線(MA20=45.21)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 52.35
+            type: "高點"
+          - date: "2026-11-23"
+            price: 39.59
+            type: "低點"
+          - date: "2026-11-30"
+            price: 43.42
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 12.76
+          target: 30.66
+          note: "前一段跌幅 12.76（52.35→39.59），從反彈高點 43.42 等幅扣減 = 30.66"
+        equal_measure:
+          amplitude: 3.83
+          breakout_ref: 43.42
+          target: 47.25
+          note: "近期高低點價差 3.83（39.59→43.42），從突破參考價 43.42 等幅加計 = 47.25"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 7
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4763"
+    stock_name: "材料*-KY"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 32.45
+      ma:
+        5: 34.01
+        10: 34.33
+        20: 36.88
+        60: 43.31
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 36.1
+      recent_low: 32.0
+      prior_high: 46.75
+      prior_low: 32.2
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.11
+      is_red: false
+      upper_wick_pct_of_range: 14.8
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 3687973
+      vol_ma5: 3691253.0
+      vol_ratio: 1.0
+      label: "未達攻擊量標準（1.00倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1052069.0
+      mom_pct: 2.69
+      yoy_pct: 33.07
+      cum_pct: -13.53
+    entry_exit:
+      trend_stop: "跌破月線(MA20=36.88)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 45.3
+            type: "高點"
+          - date: "2026-11-23"
+            price: 32.2
+            type: "低點"
+          - date: "2026-12-02"
+            price: 36.1
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 13.1
+          target: 23.0
+          note: "前一段跌幅 13.1（45.3→32.2），從反彈高點 36.1 等幅扣減 = 23.0"
+        equal_measure:
+          amplitude: 3.9
+          breakout_ref: 36.1
+          target: 40.0
+          note: "近期高低點價差 3.9（32.2→36.1），從突破參考價 36.1 等幅加計 = 40.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 7
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4977"
+    stock_name: "眾達-KY"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 123.0
+      ma:
+        5: 137.5
+        10: 140.6
+        20: 158.97
+        60: 169.33
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 162.0
+      recent_low: 123.0
+      prior_high: 198.0
+      prior_low: 144.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 8.55
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1972802
+      vol_ma5: 4594861.0
+      vol_ratio: 0.43
+      label: "未達攻擊量標準（0.43倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 191552.0
+      mom_pct: -17.35
+      yoy_pct: 117.36
+      cum_pct: 36.33
+    entry_exit:
+      trend_stop: "跌破月線(MA20=158.97)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-18"
+            price: 197.0
+            type: "高點"
+          - date: "2026-11-27"
+            price: 131.0
+            type: "低點"
+          - date: "2026-12-02"
+            price: 153.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 66.0
+          target: 87.0
+          note: "前一段跌幅 66.0（197.0→131.0），從反彈高點 153.0 等幅扣減 = 87.0"
+        equal_measure:
+          amplitude: 22.0
+          breakout_ref: 153.0
+          target: 175.0
+          note: "近期高低點價差 22.0（131.0→153.0），從突破參考價 153.0 等幅加計 = 175.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "8069"
+    stock_name: "元太"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 119.0
+      ma:
+        5: 124.1
+        10: 125.0
+        20: 130.9
+        60: 142.31
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 133.0
+      recent_low: 116.5
+      prior_high: 162.0
+      prior_low: 120.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 4.42
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 10367613
+      vol_ma5: 14572909.0
+      vol_ratio: 0.71
+      label: "未達攻擊量標準（0.71倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3747462.0
+      mom_pct: 3.71
+      yoy_pct: 74.42
+      cum_pct: 4.11
+    entry_exit:
+      trend_stop: "跌破月線(MA20=130.9)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-09"
+            price: 150.5
+            type: "高點"
+          - date: "2026-11-25"
+            price: 116.5
+            type: "低點"
+          - date: "2026-11-30"
+            price: 133.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 34.0
+          target: 99.0
+          note: "前一段跌幅 34.0（150.5→116.5），從反彈高點 133.0 等幅扣減 = 99.0"
+        equal_measure:
+          amplitude: 16.5
+          breakout_ref: 133.0
+          target: 149.5
+          note: "近期高低點價差 16.5（116.5→133.0），從突破參考價 133.0 等幅加計 = 149.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "5864"
+    stock_name: "致和證"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 20.55
+      ma:
+        5: 23.21
+        10: 23.9
+        20: 26.26
+        60: 32.99
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 26.7
+      recent_low: 20.5
+      prior_high: 37.15
+      prior_low: 22.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 6.16
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 2794932
+      vol_ma5: 3138011.0
+      vol_ratio: 0.89
+      label: "未達攻擊量標準（0.89倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: -1199795.0
+      mom_pct: -314.03
+      yoy_pct: -358.24
+      cum_pct: 255.92
+    entry_exit:
+      trend_stop: "跌破月線(MA20=26.26)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 32.55
+            type: "高點"
+          - date: "2026-11-23"
+            price: 22.5
+            type: "低點"
+          - date: "2026-12-02"
+            price: 25.45
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 10.05
+          target: 15.4
+          note: "前一段跌幅 10.05（32.55→22.5），從反彈高點 25.45 等幅扣減 = 15.4"
+        equal_measure:
+          amplitude: 2.95
+          breakout_ref: 25.45
+          target: 28.4
+          note: "近期高低點價差 2.95（22.5→25.45），從突破參考價 25.45 等幅加計 = 28.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "3141"
+    stock_name: "晶宏"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 58.0
+      ma:
+        5: 62.2
+        10: 62.3
+        20: 67.89
+        60: 76.69
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 67.4
+      recent_low: 56.3
+      prior_high: 85.8
+      prior_low: 56.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.49
+      is_red: false
+      upper_wick_pct_of_range: 5.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 786410
+      vol_ma5: 885841.0
+      vol_ratio: 0.89
+      label: "未達攻擊量標準（0.89倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 219955.0
+      mom_pct: 13.27
+      yoy_pct: 53.97
+      cum_pct: 28.07
+    entry_exit:
+      trend_stop: "跌破月線(MA20=67.89)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 85.8
+            type: "高點"
+          - date: "2026-11-23"
+            price: 56.1
+            type: "低點"
+          - date: "2026-12-02"
+            price: 66.2
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 29.7
+          target: 36.5
+          note: "前一段跌幅 29.7（85.8→56.1），從反彈高點 66.2 等幅扣減 = 36.5"
+        equal_measure:
+          amplitude: 10.1
+          breakout_ref: 66.2
+          target: 76.3
+          note: "近期高低點價差 10.1（56.1→66.2），從突破參考價 66.2 等幅加計 = 76.3"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "3545"
+    stock_name: "敦泰"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 36.3
+      ma:
+        5: 38.24
+        10: 38.46
+        20: 40.12
+        60: 47.15
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 40.8
+      recent_low: 35.95
+      prior_high: 59.0
+      prior_low: 34.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.94
+      is_red: false
+      upper_wick_pct_of_range: 9.4
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 454357
+      vol_ma5: 560507.0
+      vol_ratio: 0.81
+      label: "未達攻擊量標準（0.81倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 840972.0
+      mom_pct: -6.59
+      yoy_pct: -12.2
+      cum_pct: -13.01
+    entry_exit:
+      trend_stop: "跌破月線(MA20=40.12)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-29"
+            price: 59.0
+            type: "高點"
+          - date: "2026-11-23"
+            price: 34.8
+            type: "低點"
+          - date: "2026-12-02"
+            price: 40.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 24.2
+          target: 16.4
+          note: "前一段跌幅 24.2（59.0→34.8），從反彈高點 40.6 等幅扣減 = 16.4"
+        equal_measure:
+          amplitude: 5.8
+          breakout_ref: 40.6
+          target: 46.4
+          note: "近期高低點價差 5.8（34.8→40.6），從突破參考價 40.6 等幅加計 = 46.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2887"
+    stock_name: "台新新光金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 31.85
+      ma:
+        5: 33.47
+        10: 34.24
+        20: 36.02
+        60: 40.09
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 36.3
+      recent_low: 31.75
+      prior_high: 42.9
+      prior_low: 31.15
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.78
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 69782509
+      vol_ma5: 71802426.0
+      vol_ratio: 0.97
+      label: "未達攻擊量標準（0.97倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 15084492.0
+      mom_pct: 10.75
+      yoy_pct: -56.12
+      cum_pct: 29.85
+    entry_exit:
+      trend_stop: "跌破月線(MA20=36.02)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 41.35
+            type: "高點"
+          - date: "2026-11-23"
+            price: 31.15
+            type: "低點"
+          - date: "2026-11-30"
+            price: 35.65
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 10.2
+          target: 25.45
+          note: "前一段跌幅 10.2（41.35→31.15），從反彈高點 35.65 等幅扣減 = 25.45"
+        equal_measure:
+          amplitude: 4.5
+          breakout_ref: 35.65
+          target: 40.15
+          note: "近期高低點價差 4.5（31.15→35.65），從突破參考價 35.65 等幅加計 = 40.15"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2439"
+    stock_name: "美律"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 57.5
+      ma:
+        5: 60.92
+        10: 61.65
+        20: 63.67
+        60: 72.82
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 66.1
+      recent_low: 57.0
+      prior_high: 80.5
+      prior_low: 58.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.2
+      is_red: false
+      upper_wick_pct_of_range: 42.9
+      upper_wick_exceeds_body: true
+      passes: false
+      reason: "實體僅 1.20%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1018985
+      vol_ma5: 1063315.0
+      vol_ratio: 0.96
+      label: "未達攻擊量標準（0.96倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 4642332.0
+      mom_pct: -10.6
+      yoy_pct: -6.58
+      cum_pct: 4.96
+    entry_exit:
+      trend_stop: "跌破月線(MA20=63.67)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-22"
+            price: 82.2
+            type: "高點"
+          - date: "2026-11-23"
+            price: 58.8
+            type: "低點"
+          - date: "2026-12-01"
+            price: 64.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 23.4
+          target: 41.2
+          note: "前一段跌幅 23.4（82.2→58.8），從反彈高點 64.6 等幅扣減 = 41.2"
+        equal_measure:
+          amplitude: 5.8
+          breakout_ref: 64.6
+          target: 70.4
+          note: "近期高低點價差 5.8（58.8→64.6），從突破參考價 64.6 等幅加計 = 70.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4716"
+    stock_name: "大立"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 12.6
+      ma:
+        5: 13.01
+        10: 13.02
+        20: 14.98
+        60: 17.21
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 14.3
+      recent_low: 11.7
+      prior_high: 21.8
+      prior_low: 12.35
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.79
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.79%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 991456
+      vol_ma5: 1194006.0
+      vol_ratio: 0.83
+      label: "未達攻擊量標準（0.83倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 42012.0
+      mom_pct: 29.13
+      yoy_pct: -16.24
+      cum_pct: -1.87
+    entry_exit:
+      trend_stop: "跌破月線(MA20=14.98)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 21.1
+            type: "高點"
+          - date: "2026-11-25"
+            price: 12.15
+            type: "低點"
+          - date: "2026-12-02"
+            price: 14.3
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 8.95
+          target: 5.35
+          note: "前一段跌幅 8.95（21.1→12.15），從反彈高點 14.3 等幅扣減 = 5.35"
+        equal_measure:
+          amplitude: 2.15
+          breakout_ref: 14.3
+          target: 16.45
+          note: "近期高低點價差 2.15（12.15→14.3），從突破參考價 14.3 等幅加計 = 16.45"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "9938"
+    stock_name: "百和"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 29.1
+      ma:
+        5: 30.28
+        10: 30.6
+        20: 31.88
+        60: 35.92
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 32.7
+      recent_low: 29.1
+      prior_high: 37.75
+      prior_low: 29.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.64
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1810186
+      vol_ma5: 1405243.0
+      vol_ratio: 1.29
+      label: "達攻擊量標準（1.29倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1324383.0
+      mom_pct: -11.15
+      yoy_pct: 6.32
+      cum_pct: 2.43
+    entry_exit:
+      trend_stop: "跌破月線(MA20=31.88)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-12"
+            price: 35.55
+            type: "高點"
+          - date: "2026-11-23"
+            price: 29.6
+            type: "低點"
+          - date: "2026-12-02"
+            price: 31.2
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 5.95
+          target: 25.25
+          note: "前一段跌幅 5.95（35.55→29.6），從反彈高點 31.2 等幅扣減 = 25.25"
+        equal_measure:
+          amplitude: 1.6
+          breakout_ref: 31.2
+          target: 32.8
+          note: "近期高低點價差 1.6（29.6→31.2），從突破參考價 31.2 等幅加計 = 32.8"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4967"
+    stock_name: "十銓"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 224.5
+      ma:
+        5: 234.8
+        10: 235.75
+        20: 239.8
+        60: 258.51
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 255.5
+      recent_low: 219.5
+      prior_high: 289.0
+      prior_low: 212.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.97
+      is_red: false
+      upper_wick_pct_of_range: 9.5
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.97%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1413614
+      vol_ma5: 1535717.0
+      vol_ratio: 0.92
+      label: "未達攻擊量標準（0.92倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 2858570.0
+      mom_pct: -29.96
+      yoy_pct: 159.4
+      cum_pct: 95.18
+    entry_exit:
+      trend_stop: "跌破月線(MA20=239.8)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-09"
+            price: 284.5
+            type: "高點"
+          - date: "2026-11-23"
+            price: 212.5
+            type: "低點"
+          - date: "2026-11-24"
+            price: 255.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 72.0
+          target: 183.5
+          note: "前一段跌幅 72.0（284.5→212.5），從反彈高點 255.5 等幅扣減 = 183.5"
+        equal_measure:
+          amplitude: 43.0
+          breakout_ref: 255.5
+          target: 298.5
+          note: "近期高低點價差 43.0（212.5→255.5），從突破參考價 255.5 等幅加計 = 298.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2884"
+    stock_name: "玉山金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 38.35
+      ma:
+        5: 39.1
+        10: 39.57
+        20: 42.07
+        60: 45.37
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 41.5
+      recent_low: 38.0
+      prior_high: 50.1
+      prior_low: 37.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 4.13
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 32912048
+      vol_ma5: 33540544.0
+      vol_ratio: 0.98
+      label: "未達攻擊量標準（0.98倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 6846777.0
+      mom_pct: -20.31
+      yoy_pct: -16.03
+      cum_pct: 15.77
+    entry_exit:
+      trend_stop: "跌破月線(MA20=42.07)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 49.3
+            type: "高點"
+          - date: "2026-11-23"
+            price: 37.5
+            type: "低點"
+          - date: "2026-11-24"
+            price: 41.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 11.8
+          target: 29.7
+          note: "前一段跌幅 11.8（49.3→37.5），從反彈高點 41.5 等幅扣減 = 29.7"
+        equal_measure:
+          amplitude: 4.0
+          breakout_ref: 41.5
+          target: 45.5
+          note: "近期高低點價差 4.0（37.5→41.5），從突破參考價 41.5 等幅加計 = 45.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2881"
+    stock_name: "富邦金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 125.5
+      ma:
+        5: 134.1
+        10: 136.6
+        20: 143.28
+        60: 151.2
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 144.0
+      recent_low: 125.5
+      prior_high: 164.0
+      prior_low: 125.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.33
+      is_red: false
+      upper_wick_pct_of_range: 14.3
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 17383300
+      vol_ma5: 20913313.0
+      vol_ratio: 0.83
+      label: "未達攻擊量標準（0.83倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 12350757.0
+      mom_pct: -36.56
+      yoy_pct: -83.38
+      cum_pct: 21.54
+    entry_exit:
+      trend_stop: "跌破月線(MA20=143.28)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 163.5
+            type: "高點"
+          - date: "2026-11-23"
+            price: 125.0
+            type: "低點"
+          - date: "2026-11-30"
+            price: 144.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 38.5
+          target: 105.5
+          note: "前一段跌幅 38.5（163.5→125.0），從反彈高點 144.0 等幅扣減 = 105.5"
+        equal_measure:
+          amplitude: 19.0
+          breakout_ref: 144.0
+          target: 163.0
+          note: "近期高低點價差 19.0（125.0→144.0），從突破參考價 144.0 等幅加計 = 163.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4532"
+    stock_name: "瑞智"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 19.65
+      ma:
+        5: 20.3
+        10: 20.49
+        20: 21.21
+        60: 23.2
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 21.7
+      recent_low: 19.65
+      prior_high: 24.3
+      prior_low: 19.85
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 4.15
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 2548508
+      vol_ma5: 981918.0
+      vol_ratio: 2.6
+      label: "達攻擊量標準（2.60倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1577536.0
+      mom_pct: 8.39
+      yoy_pct: 32.21
+      cum_pct: 7.81
+    entry_exit:
+      trend_stop: "跌破月線(MA20=21.21)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 23.25
+            type: "高點"
+          - date: "2026-11-20"
+            price: 19.85
+            type: "低點"
+          - date: "2026-12-01"
+            price: 21.05
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 3.4
+          target: 17.65
+          note: "前一段跌幅 3.4（23.25→19.85），從反彈高點 21.05 等幅扣減 = 17.65"
+        equal_measure:
+          amplitude: 1.2
+          breakout_ref: 21.05
+          target: 22.25
+          note: "近期高低點價差 1.2（19.85→21.05），從突破參考價 21.05 等幅加計 = 22.25"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2882"
+    stock_name: "國泰金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 93.9
+      ma:
+        5: 99.4
+        10: 101.3
+        20: 104.45
+        60: 109.77
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 106.5
+      recent_low: 92.5
+      prior_high: 117.5
+      prior_low: 91.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.16
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.16%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 24262510
+      vol_ma5: 59414076.0
+      vol_ratio: 0.41
+      label: "未達攻擊量標準（0.41倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 22930456.0
+      mom_pct: 12.38
+      yoy_pct: -61.4
+      cum_pct: 12.01
+    entry_exit:
+      trend_stop: "跌破月線(MA20=104.45)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 115.5
+            type: "高點"
+          - date: "2026-11-23"
+            price: 91.5
+            type: "低點"
+          - date: "2026-11-30"
+            price: 106.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 24.0
+          target: 82.5
+          note: "前一段跌幅 24.0（115.5→91.5），從反彈高點 106.5 等幅扣減 = 82.5"
+        equal_measure:
+          amplitude: 15.0
+          breakout_ref: 106.5
+          target: 121.5
+          note: "近期高低點價差 15.0（91.5→106.5），從突破參考價 106.5 等幅加計 = 121.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2883"
+    stock_name: "凱基金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 29.05
+      ma:
+        5: 30.09
+        10: 30.44
+        20: 32.05
+        60: 35.96
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 32.5
+      recent_low: 28.65
+      prior_high: 39.3
+      prior_low: 28.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.53
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.53%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 29644003
+      vol_ma5: 38147624.0
+      vol_ratio: 0.78
+      label: "未達攻擊量標準（0.78倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 5445037.0
+      mom_pct: -28.34
+      yoy_pct: -77.49
+      cum_pct: 133.22
+    entry_exit:
+      trend_stop: "跌破月線(MA20=32.05)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 31.1
+            type: "低點"
+          - date: "2026-11-12"
+            price: 36.4
+            type: "高點"
+          - date: "2026-11-23"
+            price: 28.1
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 5.3
+          target: 33.4
+          note: "前一段漲幅 5.3（31.1→36.4），從回檔低點 28.1 等幅加計 = 33.4"
+        equal_measure:
+          amplitude: 8.3
+          breakout_ref: 36.4
+          target: 44.7
+          note: "近期高低點價差 8.3（28.1→36.4），從突破參考價 36.4 等幅加計 = 44.7"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2442"
+    stock_name: "新美齊"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 10.85
+      ma:
+        5: 11.13
+        10: 11.17
+        20: 11.45
+        60: 13.02
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 11.45
+      recent_low: 10.65
+      prior_high: 13.35
+      prior_low: 10.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.12
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 421080
+      vol_ma5: 585143.0
+      vol_ratio: 0.72
+      label: "未達攻擊量標準（0.72倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1568927.0
+      mom_pct: 5522.59
+      yoy_pct: 6975.21
+      cum_pct: 531.57
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.45)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 12.75
+            type: "高點"
+          - date: "2026-11-23"
+            price: 10.1
+            type: "低點"
+          - date: "2026-11-30"
+            price: 11.4
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 2.65
+          target: 8.75
+          note: "前一段跌幅 2.65（12.75→10.1），從反彈高點 11.4 等幅扣減 = 8.75"
+        equal_measure:
+          amplitude: 1.3
+          breakout_ref: 11.4
+          target: 12.7
+          note: "近期高低點價差 1.3（10.1→11.4），從突破參考價 11.4 等幅加計 = 12.7"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4167"
+    stock_name: "松瑞藥"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 16.15
+      ma:
+        5: 16.55
+        10: 16.59
+        20: 17.24
+        60: 19.13
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 17.85
+      recent_low: 16.0
+      prior_high: 21.25
+      prior_low: 15.55
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.12
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 479988
+      vol_ma5: 646036.0
+      vol_ratio: 0.74
+      label: "未達攻擊量標準（0.74倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 136185.0
+      mom_pct: 30.84
+      yoy_pct: 21.29
+      cum_pct: -1.98
+    entry_exit:
+      trend_stop: "跌破月線(MA20=17.24)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-23"
+            price: 15.55
+            type: "低點"
+          - date: "2026-11-24"
+            price: 17.85
+            type: "高點"
+          - date: "2026-11-27"
+            price: 16.1
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 2.3
+          target: 18.4
+          note: "前一段漲幅 2.3（15.55→17.85），從回檔低點 16.1 等幅加計 = 18.4"
+        equal_measure:
+          amplitude: 1.75
+          breakout_ref: 17.85
+          target: 19.6
+          note: "近期高低點價差 1.75（16.1→17.85），從突破參考價 17.85 等幅加計 = 19.6"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "8105"
+    stock_name: "凌巨"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 11.25
+      ma:
+        5: 11.45
+        10: 11.47
+        20: 11.73
+        60: 13.52
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 12.25
+      recent_low: 11.0
+      prior_high: 14.25
+      prior_low: 11.05
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.32
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.32%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 718787
+      vol_ma5: 597427.0
+      vol_ratio: 1.2
+      label: "達攻擊量標準（1.20倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 650976.0
+      mom_pct: -7.31
+      yoy_pct: -6.93
+      cum_pct: -2.37
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.73)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 11.8
+            type: "低點"
+          - date: "2026-11-12"
+            price: 13.0
+            type: "高點"
+          - date: "2026-11-25"
+            price: 11.0
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.2
+          target: 12.2
+          note: "前一段漲幅 1.2（11.8→13.0），從回檔低點 11.0 等幅加計 = 12.2"
+        equal_measure:
+          amplitude: 2.0
+          breakout_ref: 13.0
+          target: 15.0
+          note: "近期高低點價差 2.0（11.0→13.0），從突破參考價 13.0 等幅加計 = 15.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "3005"
+    stock_name: "神基"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 97.2
+      ma:
+        5: 99.1
+        10: 99.57
+        20: 100.64
+        60: 113.25
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 102.5
+      recent_low: 95.0
+      prior_high: 127.5
+      prior_low: 89.7
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.11
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1206694
+      vol_ma5: 1688994.0
+      vol_ratio: 0.71
+      label: "未達攻擊量標準（0.71倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3523039.0
+      mom_pct: -10.73
+      yoy_pct: 5.54
+      cum_pct: 10.17
+    entry_exit:
+      trend_stop: "跌破月線(MA20=100.64)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-27"
+            price: 127.5
+            type: "高點"
+          - date: "2026-11-23"
+            price: 89.7
+            type: "低點"
+          - date: "2026-11-27"
+            price: 102.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 37.8
+          target: 64.7
+          note: "前一段跌幅 37.8（127.5→89.7），從反彈高點 102.5 等幅扣減 = 64.7"
+        equal_measure:
+          amplitude: 12.8
+          breakout_ref: 102.5
+          target: 115.3
+          note: "近期高低點價差 12.8（89.7→102.5），從突破參考價 102.5 等幅加計 = 115.3"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2801"
+    stock_name: "彰銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 25.2
+      ma:
+        5: 25.72
+        10: 25.77
+        20: 26.63
+        60: 28.02
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 27.1
+      recent_low: 24.9
+      prior_high: 31.15
+      prior_low: 24.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.18
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.18%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 13456058
+      vol_ma5: 15290866.0
+      vol_ratio: 0.88
+      label: "未達攻擊量標準（0.88倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 4101214.0
+      mom_pct: -0.98
+      yoy_pct: 10.26
+      cum_pct: 13.79
+    entry_exit:
+      trend_stop: "跌破月線(MA20=26.63)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 26.4
+            type: "低點"
+          - date: "2026-11-16"
+            price: 29.35
+            type: "高點"
+          - date: "2026-11-23"
+            price: 24.6
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 2.95
+          target: 27.55
+          note: "前一段漲幅 2.95（26.4→29.35），從回檔低點 24.6 等幅加計 = 27.55"
+        equal_measure:
+          amplitude: 4.75
+          breakout_ref: 29.35
+          target: 34.1
+          note: "近期高低點價差 4.75（24.6→29.35），從突破參考價 29.35 等幅加計 = 34.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2208"
+    stock_name: "台船"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 15.2
+      ma:
+        5: 15.62
+        10: 15.77
+        20: 15.99
+        60: 17.58
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 16.7
+      recent_low: 15.1
+      prior_high: 18.25
+      prior_low: 15.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.56
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1191741
+      vol_ma5: 1054184.0
+      vol_ratio: 1.13
+      label: "未達攻擊量標準（1.13倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1596782.0
+      mom_pct: -7.79
+      yoy_pct: 47.74
+      cum_pct: -13.2
+    entry_exit:
+      trend_stop: "跌破月線(MA20=15.99)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-30"
+            price: 18.25
+            type: "高點"
+          - date: "2026-11-20"
+            price: 15.0
+            type: "低點"
+          - date: "2026-11-24"
+            price: 16.7
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 3.25
+          target: 13.45
+          note: "前一段跌幅 3.25（18.25→15.0），從反彈高點 16.7 等幅扣減 = 13.45"
+        equal_measure:
+          amplitude: 1.7
+          breakout_ref: 16.7
+          target: 18.4
+          note: "近期高低點價差 1.7（15.0→16.7），從突破參考價 16.7 等幅加計 = 18.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2812"
+    stock_name: "台中銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 15.7
+      ma:
+        5: 15.91
+        10: 16.05
+        20: 16.43
+        60: 17.98
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 16.85
+      recent_low: 15.7
+      prior_high: 18.7
+      prior_low: 15.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.18
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 9935321
+      vol_ma5: 8713812.0
+      vol_ratio: 1.14
+      label: "未達攻擊量標準（1.14倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1530829.0
+      mom_pct: -14.07
+      yoy_pct: -15.13
+      cum_pct: 11.58
+    entry_exit:
+      trend_stop: "跌破月線(MA20=16.43)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 16.9
+            type: "低點"
+          - date: "2026-11-16"
+            price: 17.65
+            type: "高點"
+          - date: "2026-11-23"
+            price: 15.5
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 0.75
+          target: 16.25
+          note: "前一段漲幅 0.75（16.9→17.65），從回檔低點 15.5 等幅加計 = 16.25"
+        equal_measure:
+          amplitude: 2.15
+          breakout_ref: 17.65
+          target: 19.8
+          note: "近期高低點價差 2.15（15.5→17.65），從突破參考價 17.65 等幅加計 = 19.8"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2834"
+    stock_name: "臺企銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 16.2
+      ma:
+        5: 16.43
+        10: 16.47
+        20: 16.78
+        60: 17.5
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 17.1
+      recent_low: 16.1
+      prior_high: 18.1
+      prior_low: 15.85
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.82
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.82%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 17597186
+      vol_ma5: 13983617.0
+      vol_ratio: 1.26
+      label: "達攻擊量標準（1.26倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 2927260.0
+      mom_pct: -9.36
+      yoy_pct: 1.34
+      cum_pct: 6.02
+    entry_exit:
+      trend_stop: "跌破月線(MA20=16.78)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 17.75
+            type: "高點"
+          - date: "2026-11-23"
+            price: 15.85
+            type: "低點"
+          - date: "2026-11-30"
+            price: 16.7
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 1.9
+          target: 14.8
+          note: "前一段跌幅 1.9（17.75→15.85），從反彈高點 16.7 等幅扣減 = 14.8"
+        equal_measure:
+          amplitude: 0.85
+          breakout_ref: 16.7
+          target: 17.55
+          note: "近期高低點價差 0.85（15.85→16.7），從突破參考價 16.7 等幅加計 = 17.55"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1101"
+    stock_name: "台泥"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 24.35
+      ma:
+        5: 24.88
+        10: 24.95
+        20: 25.63
+        60: 26.01
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 26.0
+      recent_low: 24.0
+      prior_high: 28.8
+      prior_low: 24.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.81
+      is_red: false
+      upper_wick_pct_of_range: 14.3
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.81%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 14336962
+      vol_ma5: 16350379.0
+      vol_ratio: 0.88
+      label: "未達攻擊量標準（0.88倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 16357176.0
+      mom_pct: 14.21
+      yoy_pct: 17.83
+      cum_pct: 4.93
+    entry_exit:
+      trend_stop: "跌破月線(MA20=25.63)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 28.15
+            type: "高點"
+          - date: "2026-11-25"
+            price: 24.0
+            type: "低點"
+          - date: "2026-11-30"
+            price: 25.8
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 4.15
+          target: 21.65
+          note: "前一段跌幅 4.15（28.15→24.0），從反彈高點 25.8 等幅扣減 = 21.65"
+        equal_measure:
+          amplitude: 1.8
+          breakout_ref: 25.8
+          target: 27.6
+          note: "近期高低點價差 1.8（24.0→25.8），從突破參考價 25.8 等幅加計 = 27.6"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2838"
+    stock_name: "聯邦銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 18.45
+      ma:
+        5: 18.71
+        10: 18.92
+        20: 19.13
+        60: 20.16
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 19.6
+      recent_low: 18.45
+      prior_high: 20.7
+      prior_low: 18.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.89
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1111015
+      vol_ma5: 1200389.0
+      vol_ratio: 0.93
+      label: "未達攻擊量標準（0.93倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1869255.0
+      mom_pct: 34.53
+      yoy_pct: -2.05
+      cum_pct: 11.06
+    entry_exit:
+      trend_stop: "跌破月線(MA20=19.13)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 20.15
+            type: "高點"
+          - date: "2026-11-23"
+            price: 18.1
+            type: "低點"
+          - date: "2026-11-24"
+            price: 19.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 2.05
+          target: 17.55
+          note: "前一段跌幅 2.05（20.15→18.1），從反彈高點 19.6 等幅扣減 = 17.55"
+        equal_measure:
+          amplitude: 1.5
+          breakout_ref: 19.6
+          target: 21.1
+          note: "近期高低點價差 1.5（18.1→19.6），從突破參考價 19.6 等幅加計 = 21.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "6026"
+    stock_name: "福邦證"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 13.95
+      ma:
+        5: 14.26
+        10: 14.37
+        20: 14.65
+        60: 15.31
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 15.3
+      recent_low: 13.85
+      prior_high: 16.5
+      prior_low: 13.65
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.76
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.76%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1101679
+      vol_ma5: 715163.0
+      vol_ratio: 1.54
+      label: "達攻擊量標準（1.54倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 30624.0
+      mom_pct: -88.23
+      yoy_pct: -81.54
+      cum_pct: 66.61
+    entry_exit:
+      trend_stop: "跌破月線(MA20=14.65)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 15.7
+            type: "高點"
+          - date: "2026-11-23"
+            price: 13.65
+            type: "低點"
+          - date: "2026-11-24"
+            price: 15.3
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 2.05
+          target: 13.25
+          note: "前一段跌幅 2.05（15.7→13.65），從反彈高點 15.3 等幅扣減 = 13.25"
+        equal_measure:
+          amplitude: 1.65
+          breakout_ref: 15.3
+          target: 16.95
+          note: "近期高低點價差 1.65（13.65→15.3），從突破參考價 15.3 等幅加計 = 16.95"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "9945"
+    stock_name: "潤泰新"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 25.15
+      ma:
+        5: 25.56
+        10: 25.77
+        20: 26.35
+        60: 28.03
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 26.9
+      recent_low: 25.0
+      prior_high: 29.9
+      prior_low: 24.75
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.37
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.37%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 3740169
+      vol_ma5: 4745901.0
+      vol_ratio: 0.79
+      label: "未達攻擊量標準（0.79倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 4249949.0
+      mom_pct: 36.74
+      yoy_pct: 47.74
+      cum_pct: 30.89
+    entry_exit:
+      trend_stop: "跌破月線(MA20=26.35)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 29.2
+            type: "高點"
+          - date: "2026-11-23"
+            price: 24.75
+            type: "低點"
+          - date: "2026-12-02"
+            price: 26.3
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 4.45
+          target: 21.85
+          note: "前一段跌幅 4.45（29.2→24.75），從反彈高點 26.3 等幅扣減 = 21.85"
+        equal_measure:
+          amplitude: 1.55
+          breakout_ref: 26.3
+          target: 27.85
+          note: "近期高低點價差 1.55（24.75→26.3），從突破參考價 26.3 等幅加計 = 27.85"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "5880"
+    stock_name: "合庫金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 26.05
+      ma:
+        5: 26.31
+        10: 26.51
+        20: 27.06
+        60: 27.3
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 27.7
+      recent_low: 25.9
+      prior_high: 29.5
+      prior_low: 25.65
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.95
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.95%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 15338318
+      vol_ma5: 11914495.0
+      vol_ratio: 1.29
+      label: "達攻擊量標準（1.29倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 5293446.0
+      mom_pct: -2.84
+      yoy_pct: 1.09
+      cum_pct: 14.15
+    entry_exit:
+      trend_stop: "跌破月線(MA20=27.06)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 26.65
+            type: "低點"
+          - date: "2026-11-16"
+            price: 29.25
+            type: "高點"
+          - date: "2026-11-23"
+            price: 25.65
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 2.6
+          target: 28.25
+          note: "前一段漲幅 2.6（26.65→29.25），從回檔低點 25.65 等幅加計 = 28.25"
+        equal_measure:
+          amplitude: 3.6
+          breakout_ref: 29.25
+          target: 32.85
+          note: "近期高低點價差 3.6（25.65→29.25），從突破參考價 29.25 等幅加計 = 32.85"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2912"
+    stock_name: "統一超"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 202.5
+      ma:
+        5: 202.8
+        10: 205.1
+        20: 208.05
+        60: 214.57
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 209.0
+      recent_low: 200.0
+      prior_high: 229.5
+      prior_low: 199.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.25
+      is_red: true
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.25%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1066466
+      vol_ma5: 2094219.0
+      vol_ratio: 0.51
+      label: "未達攻擊量標準（0.51倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 32077514.0
+      mom_pct: 2.0
+      yoy_pct: 7.26
+      cum_pct: 5.88
+    entry_exit:
+      trend_stop: "跌破月線(MA20=208.05)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-23"
+            price: 199.0
+            type: "低點"
+          - date: "2026-11-30"
+            price: 209.0
+            type: "高點"
+          - date: "2026-12-02"
+            price: 200.0
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 10.0
+          target: 210.0
+          note: "前一段漲幅 10.0（199.0→209.0），從回檔低點 200.0 等幅加計 = 210.0"
+        equal_measure:
+          amplitude: 9.0
+          breakout_ref: 209.0
+          target: 218.0
+          note: "近期高低點價差 9.0（200.0→209.0），從突破參考價 209.0 等幅加計 = 218.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 6
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2376"
+    stock_name: "技嘉"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 240.0
+      ma:
+        5: 260.9
+        10: 266.1
+        20: 271.68
+        60: 325.07
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 278.0
+      recent_low: 236.0
+      prior_high: 367.0
+      prior_low: 242.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.83
+      is_red: false
+      upper_wick_pct_of_range: 4.3
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 7713775
+      vol_ma5: 7051101.0
+      vol_ratio: 1.09
+      label: "未達攻擊量標準（1.09倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 67036128.0
+      mom_pct: 6.24
+      yoy_pct: 136.72
+      cum_pct: 70.72
+    entry_exit:
+      trend_stop: "跌破月線(MA20=271.68)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-27"
+            price: 367.0
+            type: "高點"
+          - date: "2026-11-20"
+            price: 242.5
+            type: "低點"
+          - date: "2026-11-24"
+            price: 278.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 124.5
+          target: 153.5
+          note: "前一段跌幅 124.5（367.0→242.5），從反彈高點 278.0 等幅扣減 = 153.5"
+        equal_measure:
+          amplitude: 35.5
+          breakout_ref: 278.0
+          target: 313.5
+          note: "近期高低點價差 35.5（242.5→278.0），從突破參考價 278.0 等幅加計 = 313.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2357"
+    stock_name: "華碩"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 750.0
+      ma:
+        5: 795.8
+        10: 798.5
+        20: 818.0
+        60: 906.37
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 833.0
+      recent_low: 722.0
+      prior_high: 989.0
+      prior_low: 746.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.83
+      is_red: false
+      upper_wick_pct_of_range: 8.7
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.83%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 4470094
+      vol_ma5: 3550687.0
+      vol_ratio: 1.26
+      label: "達攻擊量標準（1.26倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 107619902.0
+      mom_pct: 10.67
+      yoy_pct: 62.25
+      cum_pct: 41.13
+    entry_exit:
+      trend_stop: "跌破月線(MA20=818.0)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 915.0
+            type: "高點"
+          - date: "2026-11-25"
+            price: 742.0
+            type: "低點"
+          - date: "2026-12-01"
+            price: 821.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 173.0
+          target: 648.0
+          note: "前一段跌幅 173.0（915.0→742.0），從反彈高點 821.0 等幅扣減 = 648.0"
+        equal_measure:
+          amplitude: 79.0
+          breakout_ref: 821.0
+          target: 900.0
+          note: "近期高低點價差 79.0（742.0→821.0），從突破參考價 821.0 等幅加計 = 900.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2377"
+    stock_name: "微星"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 122.5
+      ma:
+        5: 127.2
+        10: 128.4
+        20: 130.25
+        60: 146.88
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 133.5
+      recent_low: 117.0
+      prior_high: 170.0
+      prior_low: 114.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.41
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.41%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 4378341
+      vol_ma5: 4534173.0
+      vol_ratio: 0.97
+      label: "未達攻擊量標準（0.97倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 19460578.0
+      mom_pct: -2.26
+      yoy_pct: -5.64
+      cum_pct: -5.51
+    entry_exit:
+      trend_stop: "跌破月線(MA20=130.25)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-12"
+            price: 150.0
+            type: "高點"
+          - date: "2026-11-23"
+            price: 114.5
+            type: "低點"
+          - date: "2026-11-24"
+            price: 133.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 35.5
+          target: 98.0
+          note: "前一段跌幅 35.5（150.0→114.5），從反彈高點 133.5 等幅扣減 = 98.0"
+        equal_measure:
+          amplitude: 19.0
+          breakout_ref: 133.5
+          target: 152.5
+          note: "近期高低點價差 19.0（114.5→133.5），從突破參考價 133.5 等幅加計 = 152.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1590"
+    stock_name: "亞德客-KY"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 944.0
+      ma:
+        5: 985.2
+        10: 990.1
+        20: 1009.4
+        60: 1118.3
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 1055.0
+      recent_low: 920.0
+      prior_high: 1175.0
+      prior_low: 856.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.36
+      is_red: false
+      upper_wick_pct_of_range: 11.9
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.36%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 582912
+      vol_ma5: 770779.0
+      vol_ratio: 0.76
+      label: "未達攻擊量標準（0.76倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3564760.0
+      mom_pct: -6.45
+      yoy_pct: 32.17
+      cum_pct: 33.09
+    entry_exit:
+      trend_stop: "跌破月線(MA20=1009.4)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 1110.0
+            type: "高點"
+          - date: "2026-11-23"
+            price: 856.0
+            type: "低點"
+          - date: "2026-12-02"
+            price: 1055.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 254.0
+          target: 801.0
+          note: "前一段跌幅 254.0（1110.0→856.0），從反彈高點 1055.0 等幅扣減 = 801.0"
+        equal_measure:
+          amplitude: 199.0
+          breakout_ref: 1055.0
+          target: 1254.0
+          note: "近期高低點價差 199.0（856.0→1055.0），從突破參考價 1055.0 等幅加計 = 1254.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2891"
+    stock_name: "中信金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 61.5
+      ma:
+        5: 64.9
+        10: 66.69
+        20: 70.1
+        60: 70.91
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 70.5
+      recent_low: 61.5
+      prior_high: 80.6
+      prior_low: 61.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.84
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 37112691
+      vol_ma5: 61913177.0
+      vol_ratio: 0.6
+      label: "未達攻擊量標準（0.60倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 17632633.0
+      mom_pct: -17.34
+      yoy_pct: -35.41
+      cum_pct: 21.81
+    entry_exit:
+      trend_stop: "跌破月線(MA20=70.1)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 80.6
+            type: "高點"
+          - date: "2026-11-23"
+            price: 61.5
+            type: "低點"
+          - date: "2026-11-30"
+            price: 70.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 19.1
+          target: 51.4
+          note: "前一段跌幅 19.1（80.6→61.5），從反彈高點 70.5 等幅扣減 = 51.4"
+        equal_measure:
+          amplitude: 9.0
+          breakout_ref: 70.5
+          target: 79.5
+          note: "近期高低點價差 9.0（61.5→70.5），從突破參考價 70.5 等幅加計 = 79.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "6016"
+    stock_name: "康和證"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 15.7
+      ma:
+        5: 16.92
+        10: 17.07
+        20: 17.72
+        60: 20.97
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 18.0
+      recent_low: 15.6
+      prior_high: 22.65
+      prior_low: 15.25
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.79
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1991125
+      vol_ma5: 2284170.0
+      vol_ratio: 0.87
+      label: "未達攻擊量標準（0.87倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: -1085504.0
+      mom_pct: -261.39
+      yoy_pct: -355.11
+      cum_pct: 124.24
+    entry_exit:
+      trend_stop: "跌破月線(MA20=17.72)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 20.3
+            type: "高點"
+          - date: "2026-11-23"
+            price: 15.25
+            type: "低點"
+          - date: "2026-12-01"
+            price: 18.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 5.05
+          target: 12.95
+          note: "前一段跌幅 5.05（20.3→15.25），從反彈高點 18.0 等幅扣減 = 12.95"
+        equal_measure:
+          amplitude: 2.75
+          breakout_ref: 18.0
+          target: 20.75
+          note: "近期高低點價差 2.75（15.25→18.0），從突破參考價 18.0 等幅加計 = 20.75"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "6547"
+    stock_name: "高端疫苗"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 40.3
+      ma:
+        5: 41.41
+        10: 41.5
+        20: 43.14
+        60: 51.42
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 42.95
+      recent_low: 39.8
+      prior_high: 51.8
+      prior_low: 38.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 4.28
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1176734
+      vol_ma5: 1096633.0
+      vol_ratio: 1.07
+      label: "未達攻擊量標準（1.07倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 99971.0
+      mom_pct: -51.75
+      yoy_pct: 43.24
+      cum_pct: 51.49
+    entry_exit:
+      trend_stop: "跌破月線(MA20=43.14)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 51.8
+            type: "高點"
+          - date: "2026-11-23"
+            price: 38.8
+            type: "低點"
+          - date: "2026-12-01"
+            price: 42.65
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 13.0
+          target: 29.65
+          note: "前一段跌幅 13.0（51.8→38.8），從反彈高點 42.65 等幅扣減 = 29.65"
+        equal_measure:
+          amplitude: 3.85
+          breakout_ref: 42.65
+          target: 46.5
+          note: "近期高低點價差 3.85（38.8→42.65），從突破參考價 42.65 等幅加計 = 46.5"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "5009"
+    stock_name: "榮剛"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 27.7
+      ma:
+        5: 28.32
+        10: 28.63
+        20: 28.97
+        60: 31.4
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 30.2
+      recent_low: 26.9
+      prior_high: 34.15
+      prior_low: 26.55
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.72
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.72%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 3107511
+      vol_ma5: 1240092.0
+      vol_ratio: 2.51
+      label: "達攻擊量標準（2.51倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1079066.0
+      mom_pct: 1.15
+      yoy_pct: 15.76
+      cum_pct: 7.61
+    entry_exit:
+      trend_stop: "跌破月線(MA20=28.97)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-12"
+            price: 31.05
+            type: "高點"
+          - date: "2026-11-23"
+            price: 26.55
+            type: "低點"
+          - date: "2026-11-24"
+            price: 30.2
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 4.5
+          target: 25.7
+          note: "前一段跌幅 4.5（31.05→26.55），從反彈高點 30.2 等幅扣減 = 25.7"
+        equal_measure:
+          amplitude: 3.65
+          breakout_ref: 30.2
+          target: 33.85
+          note: "近期高低點價差 3.65（26.55→30.2），從突破參考價 30.2 等幅加計 = 33.85"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "6015"
+    stock_name: "宏遠證"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 13.35
+      ma:
+        5: 13.85
+        10: 13.97
+        20: 14.37
+        60: 16.31
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 14.65
+      recent_low: 13.1
+      prior_high: 17.5
+      prior_low: 12.75
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.2
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1065187
+      vol_ma5: 1064297.0
+      vol_ratio: 1.0
+      label: "未達攻擊量標準（1.00倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: -144949.0
+      mom_pct: -132.2
+      yoy_pct: -199.16
+      cum_pct: 177.78
+    entry_exit:
+      trend_stop: "跌破月線(MA20=14.37)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-13"
+            price: 15.95
+            type: "高點"
+          - date: "2026-11-23"
+            price: 12.75
+            type: "低點"
+          - date: "2026-12-01"
+            price: 14.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 3.2
+          target: 11.3
+          note: "前一段跌幅 3.2（15.95→12.75），從反彈高點 14.5 等幅扣減 = 11.3"
+        equal_measure:
+          amplitude: 1.75
+          breakout_ref: 14.5
+          target: 16.25
+          note: "近期高低點價差 1.75（12.75→14.5），從突破參考價 14.5 等幅加計 = 16.25"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4915"
+    stock_name: "致伸"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 41.65
+      ma:
+        5: 43.7
+        10: 43.8
+        20: 45.45
+        60: 56.32
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 46.6
+      recent_low: 41.4
+      prior_high: 63.1
+      prior_low: 41.45
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.48
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1505186
+      vol_ma5: 2013549.0
+      vol_ratio: 0.75
+      label: "未達攻擊量標準（0.75倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 6147886.0
+      mom_pct: -1.59
+      yoy_pct: 11.12
+      cum_pct: 13.27
+    entry_exit:
+      trend_stop: "跌破月線(MA20=45.45)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-28"
+            price: 63.1
+            type: "高點"
+          - date: "2026-11-25"
+            price: 41.4
+            type: "低點"
+          - date: "2026-12-01"
+            price: 46.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 21.7
+          target: 24.9
+          note: "前一段跌幅 21.7（63.1→41.4），從反彈高點 46.6 等幅扣減 = 24.9"
+        equal_measure:
+          amplitude: 5.2
+          breakout_ref: 46.6
+          target: 51.8
+          note: "近期高低點價差 5.2（41.4→46.6），從突破參考價 46.6 等幅加計 = 51.8"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "5871"
+    stock_name: "中租-KY"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 94.0
+      ma:
+        5: 96.2
+        10: 98.57
+        20: 99.4
+        60: 104.82
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 103.5
+      recent_low: 94.0
+      prior_high: 108.0
+      prior_low: 93.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.98
+      is_red: false
+      upper_wick_pct_of_range: 20.8
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.98%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 9889111
+      vol_ma5: 21431103.0
+      vol_ratio: 0.46
+      label: "未達攻擊量標準（0.46倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 8385702.0
+      mom_pct: 2.36
+      yoy_pct: 3.62
+      cum_pct: -0.01
+    entry_exit:
+      trend_stop: "跌破月線(MA20=99.4)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 106.0
+            type: "高點"
+          - date: "2026-11-20"
+            price: 93.8
+            type: "低點"
+          - date: "2026-11-24"
+            price: 103.5
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 12.2
+          target: 91.3
+          note: "前一段跌幅 12.2（106.0→93.8），從反彈高點 103.5 等幅扣減 = 91.3"
+        equal_measure:
+          amplitude: 9.7
+          breakout_ref: 103.5
+          target: 113.2
+          note: "近期高低點價差 9.7（93.8→103.5），從突破參考價 103.5 等幅加計 = 113.2"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "9914"
+    stock_name: "美利達"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 56.9
+      ma:
+        5: 57.08
+        10: 57.43
+        20: 58.49
+        60: 63.73
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 59.7
+      recent_low: 55.2
+      prior_high: 64.5
+      prior_low: 54.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.87
+      is_red: false
+      upper_wick_pct_of_range: 28.6
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.87%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 888706
+      vol_ma5: 844535.0
+      vol_ratio: 1.05
+      label: "未達攻擊量標準（1.05倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1337624.0
+      mom_pct: -20.84
+      yoy_pct: -20.14
+      cum_pct: -15.69
+    entry_exit:
+      trend_stop: "跌破月線(MA20=58.49)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 58.9
+            type: "低點"
+          - date: "2026-11-16"
+            price: 63.6
+            type: "高點"
+          - date: "2026-11-23"
+            price: 54.6
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 4.7
+          target: 59.3
+          note: "前一段漲幅 4.7（58.9→63.6），從回檔低點 54.6 等幅加計 = 59.3"
+        equal_measure:
+          amplitude: 9.0
+          breakout_ref: 63.6
+          target: 72.6
+          note: "近期高低點價差 9.0（54.6→63.6），從突破參考價 63.6 等幅加計 = 72.6"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2889"
+    stock_name: "國票金"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 14.15
+      ma:
+        5: 14.39
+        10: 14.62
+        20: 15.09
+        60: 16.18
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 15.35
+      recent_low: 14.15
+      prior_high: 17.25
+      prior_low: 14.2
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.74
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.74%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 5502241
+      vol_ma5: 7199703.0
+      vol_ratio: 0.76
+      label: "未達攻擊量標準（0.76倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 790478.0
+      mom_pct: -33.92
+      yoy_pct: -8.59
+      cum_pct: 72.08
+    entry_exit:
+      trend_stop: "跌破月線(MA20=15.09)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 15.35
+            type: "低點"
+          - date: "2026-11-16"
+            price: 16.45
+            type: "高點"
+          - date: "2026-12-02"
+            price: 14.15
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.1
+          target: 15.25
+          note: "前一段漲幅 1.1（15.35→16.45），從回檔低點 14.15 等幅加計 = 15.25"
+        equal_measure:
+          amplitude: 2.3
+          breakout_ref: 16.45
+          target: 18.75
+          note: "近期高低點價差 2.3（14.15→16.45），從突破參考價 16.45 等幅加計 = 18.75"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "3040"
+    stock_name: "遠見"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 21.4
+      ma:
+        5: 22.0
+        10: 22.13
+        20: 24.55
+        60: 29.55
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 23.55
+      recent_low: 20.55
+      prior_high: 31.7
+      prior_low: 21.75
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.93
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.93%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 353913
+      vol_ma5: 754412.0
+      vol_ratio: 0.47
+      label: "未達攻擊量標準（0.47倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 12616.0
+      mom_pct: -12.27
+      yoy_pct: 15.73
+      cum_pct: 7.22
+    entry_exit:
+      trend_stop: "跌破月線(MA20=24.55)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-11"
+            price: 31.7
+            type: "高點"
+          - date: "2026-11-25"
+            price: 21.15
+            type: "低點"
+          - date: "2026-11-26"
+            price: 23.55
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 10.55
+          target: 13.0
+          note: "前一段跌幅 10.55（31.7→21.15），從反彈高點 23.55 等幅扣減 = 13.0"
+        equal_measure:
+          amplitude: 2.4
+          breakout_ref: 23.55
+          target: 25.95
+          note: "近期高低點價差 2.4（21.15→23.55），從突破參考價 23.55 等幅加計 = 25.95"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1904"
+    stock_name: "正隆"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 19.45
+      ma:
+        5: 19.86
+        10: 19.9
+        20: 20.63
+        60: 23.33
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 20.35
+      recent_low: 19.4
+      prior_high: 25.1
+      prior_low: 18.95
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.75
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1023940
+      vol_ma5: 996730.0
+      vol_ratio: 1.03
+      label: "未達攻擊量標準（1.03倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 4125391.0
+      mom_pct: -1.26
+      yoy_pct: 8.47
+      cum_pct: 10.15
+    entry_exit:
+      trend_stop: "跌破月線(MA20=20.63)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-05"
+            price: 25.1
+            type: "高點"
+          - date: "2026-11-23"
+            price: 18.95
+            type: "低點"
+          - date: "2026-12-02"
+            price: 20.35
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 6.15
+          target: 14.2
+          note: "前一段跌幅 6.15（25.1→18.95），從反彈高點 20.35 等幅扣減 = 14.2"
+        equal_measure:
+          amplitude: 1.4
+          breakout_ref: 20.35
+          target: 21.75
+          note: "近期高低點價差 1.4（18.95→20.35），從突破參考價 20.35 等幅加計 = 21.75"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1103"
+    stock_name: "嘉泥"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 12.0
+      ma:
+        5: 12.15
+        10: 12.27
+        20: 12.65
+        60: 13.08
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 12.65
+      recent_low: 11.95
+      prior_high: 13.85
+      prior_low: 12.15
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.64
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.64%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 468154
+      vol_ma5: 569315.0
+      vol_ratio: 0.82
+      label: "未達攻擊量標準（0.82倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 233826.0
+      mom_pct: -6.13
+      yoy_pct: -5.22
+      cum_pct: -7.21
+    entry_exit:
+      trend_stop: "跌破月線(MA20=12.65)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 13.35
+            type: "高點"
+          - date: "2026-11-25"
+            price: 12.05
+            type: "低點"
+          - date: "2026-11-30"
+            price: 12.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 1.3
+          target: 11.3
+          note: "前一段跌幅 1.3（13.35→12.05），從反彈高點 12.6 等幅扣減 = 11.3"
+        equal_measure:
+          amplitude: 0.55
+          breakout_ref: 12.6
+          target: 13.15
+          note: "近期高低點價差 0.55（12.05→12.6），從突破參考價 12.6 等幅加計 = 13.15"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1722"
+    stock_name: "台肥"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 35.85
+      ma:
+        5: 36.13
+        10: 36.81
+        20: 37.39
+        60: 40.3
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 38.55
+      recent_low: 35.65
+      prior_high: 42.45
+      prior_low: 35.65
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.55
+      is_red: false
+      upper_wick_pct_of_range: 20.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.55%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1798522
+      vol_ma5: 2259937.0
+      vol_ratio: 0.8
+      label: "未達攻擊量標準（0.80倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 916364.0
+      mom_pct: -21.67
+      yoy_pct: -8.4
+      cum_pct: 3.58
+    entry_exit:
+      trend_stop: "跌破月線(MA20=37.39)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-02"
+            price: 42.2
+            type: "高點"
+          - date: "2026-11-23"
+            price: 35.65
+            type: "低點"
+          - date: "2026-11-30"
+            price: 38.55
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 6.55
+          target: 32.0
+          note: "前一段跌幅 6.55（42.2→35.65），從反彈高點 38.55 等幅扣減 = 32.0"
+        equal_measure:
+          amplitude: 2.9
+          breakout_ref: 38.55
+          target: 41.45
+          note: "近期高低點價差 2.9（35.65→38.55），從突破參考價 38.55 等幅加計 = 41.45"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1402"
+    stock_name: "遠東新"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 25.65
+      ma:
+        5: 26.05
+        10: 26.23
+        20: 26.55
+        60: 27.74
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 27.2
+      recent_low: 25.65
+      prior_high: 29.2
+      prior_low: 25.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.72
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.72%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 6199887
+      vol_ma5: 8360205.0
+      vol_ratio: 0.74
+      label: "未達攻擊量標準（0.74倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 25160126.0
+      mom_pct: 6.14
+      yoy_pct: 8.64
+      cum_pct: 8.21
+    entry_exit:
+      trend_stop: "跌破月線(MA20=26.55)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 26.35
+            type: "低點"
+          - date: "2026-11-12"
+            price: 27.85
+            type: "高點"
+          - date: "2026-11-20"
+            price: 25.6
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.5
+          target: 27.1
+          note: "前一段漲幅 1.5（26.35→27.85），從回檔低點 25.6 等幅加計 = 27.1"
+        equal_measure:
+          amplitude: 2.25
+          breakout_ref: 27.85
+          target: 30.1
+          note: "近期高低點價差 2.25（25.6→27.85），從突破參考價 27.85 等幅加計 = 30.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1102"
+    stock_name: "亞泥"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 32.1
+      ma:
+        5: 32.47
+        10: 32.8
+        20: 33.78
+        60: 35.63
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 34.2
+      recent_low: 32.1
+      prior_high: 38.7
+      prior_low: 32.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.93
+      is_red: false
+      upper_wick_pct_of_range: 14.3
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.93%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 6190762
+      vol_ma5: 6145756.0
+      vol_ratio: 1.01
+      label: "未達攻擊量標準（1.01倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 5430557.0
+      mom_pct: -19.18
+      yoy_pct: -6.9
+      cum_pct: -5.32
+    entry_exit:
+      trend_stop: "跌破月線(MA20=33.78)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-29"
+            price: 37.4
+            type: "低點"
+          - date: "2026-11-02"
+            price: 38.45
+            type: "高點"
+          - date: "2026-11-23"
+            price: 32.0
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.05
+          target: 33.05
+          note: "前一段漲幅 1.05（37.4→38.45），從回檔低點 32.0 等幅加計 = 33.05"
+        equal_measure:
+          amplitude: 6.45
+          breakout_ref: 38.45
+          target: 44.9
+          note: "近期高低點價差 6.45（32.0→38.45），從突破參考價 38.45 等幅加計 = 44.9"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2897"
+    stock_name: "王道銀行"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 10.0
+      ma:
+        5: 10.08
+        10: 10.14
+        20: 10.21
+        60: 10.66
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 10.45
+      recent_low: 10.0
+      prior_high: 10.95
+      prior_low: 9.95
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.48
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.48%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 2455394
+      vol_ma5: 2328455.0
+      vol_ratio: 1.05
+      label: "未達攻擊量標準（1.05倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 865504.0
+      mom_pct: -10.85
+      yoy_pct: 22.35
+      cum_pct: 26.35
+    entry_exit:
+      trend_stop: "跌破月線(MA20=10.21)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-23"
+            price: 9.95
+            type: "低點"
+          - date: "2026-11-24"
+            price: 10.45
+            type: "高點"
+          - date: "2026-12-01"
+            price: 10.0
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 0.5
+          target: 10.5
+          note: "前一段漲幅 0.5（9.95→10.45），從回檔低點 10.0 等幅加計 = 10.5"
+        equal_measure:
+          amplitude: 0.45
+          breakout_ref: 10.45
+          target: 10.9
+          note: "近期高低點價差 0.45（10.0→10.45），從突破參考價 10.45 等幅加計 = 10.9"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2836"
+    stock_name: "高雄銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 11.35
+      ma:
+        5: 11.43
+        10: 11.47
+        20: 11.51
+        60: 11.89
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 11.8
+      recent_low: 11.35
+      prior_high: 12.1
+      prior_low: 11.2
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.3
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.30%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 727056
+      vol_ma5: 619527.0
+      vol_ratio: 1.17
+      label: "未達攻擊量標準（1.17倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 414795.0
+      mom_pct: 8.71
+      yoy_pct: -3.19
+      cum_pct: 7.36
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.51)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-20"
+            price: 11.2
+            type: "低點"
+          - date: "2026-11-24"
+            price: 11.8
+            type: "高點"
+          - date: "2026-12-01"
+            price: 11.4
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 0.6
+          target: 12.0
+          note: "前一段漲幅 0.6（11.2→11.8），從回檔低點 11.4 等幅加計 = 12.0"
+        equal_measure:
+          amplitude: 0.4
+          breakout_ref: 11.8
+          target: 12.2
+          note: "近期高低點價差 0.4（11.4→11.8），從突破參考價 11.8 等幅加計 = 12.2"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2915"
+    stock_name: "潤泰全"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 49.6
+      ma:
+        5: 50.54
+        10: 51.18
+        20: 52.41
+        60: 55.96
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 53.5
+      recent_low: 49.4
+      prior_high: 58.8
+      prior_low: 49.5
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.8
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.80%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1259061
+      vol_ma5: 1305954.0
+      vol_ratio: 0.96
+      label: "未達攻擊量標準（0.96倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 88415.0
+      mom_pct: -20.24
+      yoy_pct: -48.36
+      cum_pct: -30.0
+    entry_exit:
+      trend_stop: "跌破月線(MA20=52.41)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 51.7
+            type: "低點"
+          - date: "2026-11-16"
+            price: 58.8
+            type: "高點"
+          - date: "2026-11-23"
+            price: 49.5
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 7.1
+          target: 56.6
+          note: "前一段漲幅 7.1（51.7→58.8），從回檔低點 49.5 等幅加計 = 56.6"
+        equal_measure:
+          amplitude: 9.3
+          breakout_ref: 58.8
+          target: 68.1
+          note: "近期高低點價差 9.3（49.5→58.8），從突破參考價 58.8 等幅加計 = 68.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 5
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "6176"
+    stock_name: "瑞儀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 71.0
+      ma:
+        5: 73.46
+        10: 74.41
+        20: 76.41
+        60: 85.32
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 80.4
+      recent_low: 70.7
+      prior_high: 91.6
+      prior_low: 71.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.07
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 1274436
+      vol_ma5: 1229415.0
+      vol_ratio: 1.04
+      label: "未達攻擊量標準（1.04倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3296236.0
+      mom_pct: -11.15
+      yoy_pct: -6.63
+      cum_pct: -7.32
+    entry_exit:
+      trend_stop: "跌破月線(MA20=76.41)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-12"
+            price: 83.7
+            type: "高點"
+          - date: "2026-11-20"
+            price: 71.8
+            type: "低點"
+          - date: "2026-12-01"
+            price: 76.9
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 11.9
+          target: 65.0
+          note: "前一段跌幅 11.9（83.7→71.8），從反彈高點 76.9 等幅扣減 = 65.0"
+        equal_measure:
+          amplitude: 5.1
+          breakout_ref: 76.9
+          target: 82.0
+          note: "近期高低點價差 5.1（71.8→76.9），從突破參考價 76.9 等幅加計 = 82.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4123"
+    stock_name: "晟德"
+    market: "TPEx"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 24.2
+      ma:
+        5: 24.6
+        10: 24.73
+        20: 25.97
+        60: 28.83
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 25.4
+      recent_low: 24.0
+      prior_high: 30.0
+      prior_low: 23.65
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.43
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.43%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 555829
+      vol_ma5: 866641.0
+      vol_ratio: 0.64
+      label: "未達攻擊量標準（0.64倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 142867.0
+      mom_pct: -17.67
+      yoy_pct: 6.07
+      cum_pct: 21.62
+    entry_exit:
+      trend_stop: "跌破月線(MA20=25.97)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 29.25
+            type: "高點"
+          - date: "2026-11-23"
+            price: 23.65
+            type: "低點"
+          - date: "2026-12-01"
+            price: 25.3
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 5.6
+          target: 19.7
+          note: "前一段跌幅 5.6（29.25→23.65），從反彈高點 25.3 等幅扣減 = 19.7"
+        equal_measure:
+          amplitude: 1.65
+          breakout_ref: 25.3
+          target: 26.95
+          note: "近期高低點價差 1.65（23.65→25.3），從突破參考價 25.3 等幅加計 = 26.95"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2905"
+    stock_name: "三商"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 12.7
+      ma:
+        5: 12.91
+        10: 13.04
+        20: 14.11
+        60: 16.74
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "頭頭低底底低（空頭）"
+      recent_high: 13.75
+      recent_low: 12.7
+      prior_high: 18.45
+      prior_low: 12.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 2.31
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 883165
+      vol_ma5: 871079.0
+      vol_ratio: 1.01
+      label: "未達攻擊量標準（1.01倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3414231.0
+      mom_pct: 8.25
+      yoy_pct: -61.65
+      cum_pct: 17.19
+    entry_exit:
+      trend_stop: "跌破月線(MA20=14.11)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-20"
+            price: 17.55
+            type: "低點"
+          - date: "2026-10-29"
+            price: 18.45
+            type: "高點"
+          - date: "2026-11-23"
+            price: 12.8
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 0.9
+          target: 13.7
+          note: "前一段漲幅 0.9（17.55→18.45），從回檔低點 12.8 等幅加計 = 13.7"
+        equal_measure:
+          amplitude: 5.65
+          breakout_ref: 18.45
+          target: 24.1
+          note: "近期高低點價差 5.65（12.8→18.45），從突破參考價 18.45 等幅加計 = 24.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2614"
+    stock_name: "東森"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 11.1
+      ma:
+        5: 11.26
+        10: 11.34
+        20: 11.87
+        60: 14.68
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 11.7
+      recent_low: 11.0
+      prior_high: 14.65
+      prior_low: 11.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 3.06
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: true
+      reason: null
+    volume_price:
+      volume: 855075
+      vol_ma5: 799052.0
+      vol_ratio: 1.07
+      label: "未達攻擊量標準（1.07倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 452509.0
+      mom_pct: 2.73
+      yoy_pct: -4.12
+      cum_pct: -3.68
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.87)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 12.5
+            type: "低點"
+          - date: "2026-11-12"
+            price: 13.55
+            type: "高點"
+          - date: "2026-11-20"
+            price: 11.0
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.05
+          target: 12.05
+          note: "前一段漲幅 1.05（12.5→13.55），從回檔低點 11.0 等幅加計 = 12.05"
+        equal_measure:
+          amplitude: 2.55
+          breakout_ref: 13.55
+          target: 16.1
+          note: "近期高低點價差 2.55（11.0→13.55），從突破參考價 13.55 等幅加計 = 16.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2379"
+    stock_name: "瑞昱"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 692.0
+      ma:
+        5: 711.2
+        10: 717.0
+        20: 720.1
+        60: 741.62
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 765.0
+      recent_low: 661.0
+      prior_high: 845.0
+      prior_low: 656.0
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.0
+      is_red: false
+      upper_wick_pct_of_range: 25.0
+      upper_wick_exceeds_body: true
+      passes: false
+      reason: "實體僅 0.00%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 2423442
+      vol_ma5: 3270863.0
+      vol_ratio: 0.74
+      label: "未達攻擊量標準（0.74倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 11973494.0
+      mom_pct: -3.26
+      yoy_pct: 32.11
+      cum_pct: 17.24
+    entry_exit:
+      trend_stop: "跌破月線(MA20=720.1)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-10"
+            price: 782.0
+            type: "高點"
+          - date: "2026-11-23"
+            price: 656.0
+            type: "低點"
+          - date: "2026-11-30"
+            price: 765.0
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 126.0
+          target: 639.0
+          note: "前一段跌幅 126.0（782.0→656.0），從反彈高點 765.0 等幅扣減 = 639.0"
+        equal_measure:
+          amplitude: 109.0
+          breakout_ref: 765.0
+          target: 874.0
+          note: "近期高低點價差 109.0（656.0→765.0），從突破參考價 765.0 等幅加計 = 874.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1440"
+    stock_name: "南紡"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 10.95
+      ma:
+        5: 11.16
+        10: 11.18
+        20: 11.6
+        60: 12.93
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 11.8
+      recent_low: 10.9
+      prior_high: 14.1
+      prior_low: 10.85
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.79
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.79%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 848956
+      vol_ma5: 668251.0
+      vol_ratio: 1.27
+      label: "達攻擊量標準（1.27倍基本量，>=1.2倍門檻）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 904621.0
+      mom_pct: -12.21
+      yoy_pct: -19.86
+      cum_pct: -11.6
+    entry_exit:
+      trend_stop: "跌破月線(MA20=11.6)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-27"
+            price: 14.1
+            type: "高點"
+          - date: "2026-11-23"
+            price: 10.85
+            type: "低點"
+          - date: "2026-11-30"
+            price: 11.35
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 3.25
+          target: 8.1
+          note: "前一段跌幅 3.25（14.1→10.85），從反彈高點 11.35 等幅扣減 = 8.1"
+        equal_measure:
+          amplitude: 0.5
+          breakout_ref: 11.35
+          target: 11.85
+          note: "近期高低點價差 0.5（10.85→11.35），從突破參考價 11.35 等幅加計 = 11.85"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "4306"
+    stock_name: "炎洲"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 12.15
+      ma:
+        5: 12.27
+        10: 12.38
+        20: 12.87
+        60: 13.98
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 12.9
+      recent_low: 12.1
+      prior_high: 14.85
+      prior_low: 12.1
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.22
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.22%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 598124
+      vol_ma5: 669509.0
+      vol_ratio: 0.89
+      label: "未達攻擊量標準（0.89倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1178734.0
+      mom_pct: -2.1
+      yoy_pct: 0.83
+      cum_pct: 13.24
+    entry_exit:
+      trend_stop: "跌破月線(MA20=12.87)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-20"
+            price: 14.95
+            type: "高點"
+          - date: "2026-11-23"
+            price: 12.1
+            type: "低點"
+          - date: "2026-11-30"
+            price: 12.6
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 2.85
+          target: 9.75
+          note: "前一段跌幅 2.85（14.95→12.1），從反彈高點 12.6 等幅扣減 = 9.75"
+        equal_measure:
+          amplitude: 0.5
+          breakout_ref: 12.6
+          target: 13.1
+          note: "近期高低點價差 0.5（12.1→12.6），從突破參考價 12.6 等幅加計 = 13.1"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "1434"
+    stock_name: "福懋"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 15.65
+      ma:
+        5: 15.93
+        10: 16.06
+        20: 16.49
+        60: 17.88
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 16.85
+      recent_low: 15.65
+      prior_high: 19.8
+      prior_low: 15.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.26
+      is_red: false
+      upper_wick_pct_of_range: 0.0
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.26%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 1120910
+      vol_ma5: 1273021.0
+      vol_ratio: 0.88
+      label: "未達攻擊量標準（0.88倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1980912.0
+      mom_pct: 0.11
+      yoy_pct: 3.9
+      cum_pct: -4.25
+    entry_exit:
+      trend_stop: "跌破月線(MA20=16.49)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-06"
+            price: 16.8
+            type: "低點"
+          - date: "2026-11-12"
+            price: 17.95
+            type: "高點"
+          - date: "2026-11-23"
+            price: 15.6
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.15
+          target: 16.75
+          note: "前一段漲幅 1.15（16.8→17.95），從回檔低點 15.6 等幅加計 = 16.75"
+        equal_measure:
+          amplitude: 2.35
+          breakout_ref: 17.95
+          target: 20.3
+          note: "近期高低點價差 2.35（15.6→17.95），從突破參考價 17.95 等幅加計 = 20.3"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "9904"
+    stock_name: "寶成"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 24.25
+      ma:
+        5: 24.75
+        10: 24.93
+        20: 25.25
+        60: 25.29
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 25.6
+      recent_low: 24.2
+      prior_high: 27.75
+      prior_low: 23.9
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 1.02
+      is_red: false
+      upper_wick_pct_of_range: 14.3
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 1.02%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 7488076
+      vol_ma5: 7973036.0
+      vol_ratio: 0.94
+      label: "未達攻擊量標準（0.94倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 22214412.0
+      mom_pct: 3.82
+      yoy_pct: 3.01
+      cum_pct: -0.15
+    entry_exit:
+      trend_stop: "跌破月線(MA20=25.25)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 27.75
+            type: "高點"
+          - date: "2026-11-23"
+            price: 23.9
+            type: "低點"
+          - date: "2026-11-30"
+            price: 25.4
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 3.85
+          target: 21.55
+          note: "前一段跌幅 3.85（27.75→23.9），從反彈高點 25.4 等幅扣減 = 21.55"
+        equal_measure:
+          amplitude: 1.5
+          breakout_ref: 25.4
+          target: 26.9
+          note: "近期高低點價差 1.5（23.9→25.4），從突破參考價 25.4 等幅加計 = 26.9"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "9921"
+    stock_name: "巨大"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 77.6
+      ma:
+        5: 77.72
+        10: 78.03
+        20: 80.53
+        60: 87.14
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 81.6
+      recent_low: 75.1
+      prior_high: 93.5
+      prior_low: 73.6
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.13
+      is_red: true
+      upper_wick_pct_of_range: 18.8
+      upper_wick_exceeds_body: true
+      passes: false
+      reason: "實體僅 0.13%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 492170
+      vol_ma5: 659194.0
+      vol_ratio: 0.75
+      label: "未達攻擊量標準（0.75倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 4639108.0
+      mom_pct: -13.58
+      yoy_pct: 1.61
+      cum_pct: -4.55
+    entry_exit:
+      trend_stop: "跌破月線(MA20=80.53)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-30"
+            price: 85.0
+            type: "低點"
+          - date: "2026-11-05"
+            price: 93.5
+            type: "高點"
+          - date: "2026-11-23"
+            price: 73.6
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 8.5
+          target: 82.1
+          note: "前一段漲幅 8.5（85.0→93.5），從回檔低點 73.6 等幅加計 = 82.1"
+        equal_measure:
+          amplitude: 19.9
+          breakout_ref: 93.5
+          target: 113.4
+          note: "近期高低點價差 19.9（73.6→93.5），從突破參考價 93.5 等幅加計 = 113.4"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 4
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2347"
+    stock_name: "聯強"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 71.5
+      ma:
+        5: 72.5
+        10: 72.63
+        20: 73.6
+        60: 87.75
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 76.2
+      recent_low: 68.4
+      prior_high: 103.0
+      prior_low: 68.4
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.28
+      is_red: false
+      upper_wick_pct_of_range: 47.4
+      upper_wick_exceeds_body: true
+      passes: false
+      reason: "實體僅 0.28%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 2014882
+      vol_ma5: 4974273.0
+      vol_ratio: 0.41
+      label: "未達攻擊量標準（0.41倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 59196414.0
+      mom_pct: -34.45
+      yoy_pct: 59.51
+      cum_pct: 93.5
+    entry_exit:
+      trend_stop: "跌破月線(MA20=73.6)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-20"
+            price: 68.4
+            type: "低點"
+          - date: "2026-11-24"
+            price: 76.2
+            type: "高點"
+          - date: "2026-11-25"
+            price: 68.4
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 7.8
+          target: 76.2
+          note: "前一段漲幅 7.8（68.4→76.2），從回檔低點 68.4 等幅加計 = 76.2"
+        equal_measure:
+          amplitude: 7.8
+          breakout_ref: 76.2
+          target: 84.0
+          note: "近期高低點價差 7.8（68.4→76.2），從突破參考價 76.2 等幅加計 = 84.0"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 3
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2002"
+    stock_name: "中鋼"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 17.25
+      ma:
+        5: 17.5
+        10: 17.52
+        20: 17.76
+        60: 18.64
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 18.45
+      recent_low: 16.85
+      prior_high: 19.75
+      prior_low: 16.85
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.86
+      is_red: false
+      upper_wick_pct_of_range: 33.3
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.86%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 18627048
+      vol_ma5: 25443414.0
+      vol_ratio: 0.73
+      label: "未達攻擊量標準（0.73倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 32039940.0
+      mom_pct: 3.35
+      yoy_pct: 30.98
+      cum_pct: 8.44
+    entry_exit:
+      trend_stop: "跌破月線(MA20=17.76)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-12"
+            price: 19.0
+            type: "高點"
+          - date: "2026-11-23"
+            price: 16.85
+            type: "低點"
+          - date: "2026-11-30"
+            price: 18.45
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 2.15
+          target: 16.3
+          note: "前一段跌幅 2.15（19.0→16.85），從反彈高點 18.45 等幅扣減 = 16.3"
+        equal_measure:
+          amplitude: 1.6
+          breakout_ref: 18.45
+          target: 20.05
+          note: "近期高低點價差 1.6（16.85→18.45），從突破參考價 18.45 等幅加計 = 20.05"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 3
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2106"
+    stock_name: "建大"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 13.4
+      ma:
+        5: 13.39
+        10: 13.54
+        20: 13.99
+        60: 15.77
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 14.15
+      recent_low: 13.2
+      prior_high: 17.1
+      prior_low: 13.2
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.37
+      is_red: true
+      upper_wick_pct_of_range: 33.3
+      upper_wick_exceeds_body: true
+      passes: false
+      reason: "實體僅 0.37%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 701789
+      vol_ma5: 666489.0
+      vol_ratio: 1.05
+      label: "未達攻擊量標準（1.05倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 3127060.0
+      mom_pct: 4.12
+      yoy_pct: 12.42
+      cum_pct: 6.04
+    entry_exit:
+      trend_stop: "跌破月線(MA20=13.99)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-10-05"
+            price: 16.45
+            type: "低點"
+          - date: "2026-10-16"
+            price: 17.55
+            type: "高點"
+          - date: "2026-11-23"
+            price: 13.2
+            type: "低點"
+        n_measure:
+          direction: "多頭"
+          amplitude: 1.1
+          target: 14.3
+          note: "前一段漲幅 1.1（16.45→17.55），從回檔低點 13.2 等幅加計 = 14.3"
+        equal_measure:
+          amplitude: 4.35
+          breakout_ref: 17.55
+          target: 21.9
+          note: "近期高低點價差 4.35（13.2→17.55），從突破參考價 17.55 等幅加計 = 21.9"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 3
+    intraday_snapshot: false
+  - type: "stock_diagnosis"
+    stock_code: "2845"
+    stock_name: "遠東銀"
+    market: "TWSE"
+    as_of_date: "2026-12-07"
+    available: true
+    position:
+      close: 11.9
+      ma:
+        5: 12.02
+        10: 12.09
+        20: 12.23
+        60: 12.9
+      above_ma20: false
+      ma_alignment: "空排"
+    trend:
+      label: "盤整/不明確"
+      recent_high: 12.55
+      recent_low: 11.9
+      prior_high: 13.5
+      prior_low: 11.8
+    pattern:
+      status: "not_automated"
+      note: "型態本體（頭肩底/W底/箱型收斂等）辨識尚未自動化。SKILL.md明訂型態本體須人工/圖形覆核，不可只憑數字指標判定型態成立，建議實際檢視K線圖的形狀與對稱性。"
+    kbar_quality:
+      body_pct: 0.83
+      is_red: false
+      upper_wick_pct_of_range: 33.3
+      upper_wick_exceeds_body: false
+      passes: false
+      reason: "實體僅 0.83%，未達2%門檻（十字線/變盤線等小實體K棒，不具趨勢延續力）"
+    volume_price:
+      volume: 4943225
+      vol_ma5: 4600602.0
+      vol_ratio: 1.07
+      label: "未達攻擊量標準（1.07倍基本量）"
+    market_linkage:
+      sox: "費城半導體（2026-12-04）收9362.48，單日-6.40%，跌破月線"
+      dji: "道瓊工業指數（2026-12-04）收50760.79，單日-0.77%，跌破月線"
+      note: "半導體/電子供應鏈個股可優先參考SOX走勢，傳產/金融/塑化/原物料類股可優先參考DJI（見SKILL美股連動判讀規則）"
+    monthly_revenue:
+      data_month: "2026-10"
+      revenue_this_month: 1154879.0
+      mom_pct: -8.42
+      yoy_pct: 5.62
+      cum_pct: 13.12
+    entry_exit:
+      trend_stop: "跌破月線(MA20=12.23)視為趨勢停損，不論盈虧應出場"
+      pct_stop_range: "5%-7%（百分比停損，見entry_exit_rules.md）"
+      measured_move:
+        available: true
+        swing_points_used:
+          - date: "2026-11-16"
+            price: 12.8
+            type: "高點"
+          - date: "2026-11-23"
+            price: 11.8
+            type: "低點"
+          - date: "2026-11-24"
+            price: 12.55
+            type: "高點"
+        n_measure:
+          direction: "空頭"
+          amplitude: 1.0
+          target: 11.55
+          note: "前一段跌幅 1.0（12.8→11.8），從反彈高點 12.55 等幅扣減 = 11.55"
+        equal_measure:
+          amplitude: 0.75
+          breakout_ref: 12.55
+          target: 13.3
+          note: "近期高低點價差 0.75（11.8→12.55），從突破參考價 12.55 等幅加計 = 13.3"
+      target_price_note: "以上目標價是用近期機械式偵測到的轉折高低點套公式算出，型態本體（頭肩底/W底等形狀、頸線位置）是否真的成立仍需人工看圖確認，不是自動選股訊號（見pattern_recognition.md、entry_exit_rules.md）。"
+    risk_note: "以上為技術面框架推演，非投資建議；型態本體與缺口位判讀尚未自動化，最終進出場決策仍須人工覆核K線圖。"
+    lock_direction: "做空"
+    lock_score: 3
+    intraday_snapshot: false
