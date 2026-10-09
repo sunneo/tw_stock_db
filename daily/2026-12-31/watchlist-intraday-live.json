@@ -1,0 +1,1480 @@
+{
+  "as_of_date": "2026-12-31 13:59:13",
+  "generated_by": "rpi/lib/lock-score.js",
+  "disclaimer": "技術面框架推演，非投資建議",
+  "long_count": 29,
+  "short_count": 38,
+  "watchlist": [
+    {
+      "stock_code": "7714",
+      "stock_name": "創泓科技",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 282,
+      "score": 8,
+      "today_pct": 9.94,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線247.5 > 10日242 > 20日215.95 > 60日171.76，向上排列）",
+        "股價站上月線（收盤282 > 20日均線215.95）",
+        "KD黃金交叉且未過熱（K=74.47，D=69.76，K<80）",
+        "MACD多頭（DIF=26.71 > MACD=22.66，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.47倍，收盤282 > 開盤266）",
+        "回後買上漲（拉回低點207.5未跌破前段低點184的99%，收盤282 > 5日均線247.5）",
+        "RS轉強（相對大盤RS評分由96轉強至97，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "5403",
+      "stock_name": "中菲",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 118,
+      "score": 8,
+      "today_pct": 9.77,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_HIST_REGROW",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線106.4 > 10日105.46 > 20日97.41 > 60日91.42，向上排列）",
+        "股價站上月線（收盤118 > 20日均線97.41）",
+        "KD黃金交叉且未過熱（K=76.28，D=69.58，K<80）",
+        "MACD紅柱由縮轉長（動能重新加溫，DIF=5.79，柱狀體1.15→1.71）",
+        "放量紅K（今日量為5日均量的2.54倍，收盤118 > 開盤108）",
+        "回後買上漲（拉回低點99.5未跌破前段低點87的99%，收盤118 > 5日均線106.4）",
+        "RS轉強（相對大盤RS評分由83轉強至86，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "6884",
+      "stock_name": "海柏特",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 43.65,
+      "score": 7,
+      "today_pct": 9.95,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線39.15 > 10日35.75 > 20日33.25 > 60日32.05，向上排列）",
+        "股價站上月線（收盤43.65 > 20日均線33.25）",
+        "MACD多頭（DIF=2.31 > MACD=1.15，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.43倍，收盤43.65 > 開盤39.7）",
+        "回後買上漲（拉回低點31.35未跌破前段低點29.8的99%，收盤43.65 > 5日均線39.15）",
+        "RS轉強（相對大盤RS評分由86轉強至90，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "5489",
+      "stock_name": "彩富",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 58.4,
+      "score": 7,
+      "today_pct": 8.96,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線49.96 > 10日47.28 > 20日43.83 > 60日41.26，向上排列）",
+        "股價站上月線（收盤58.4 > 20日均線43.83）",
+        "MACD多頭（DIF=3.2 > MACD=1.69，且DIF>0）",
+        "放量紅K（今日量為5日均量的2.05倍，收盤58.4 > 開盤53）",
+        "回後買上漲（拉回低點41.85未跌破前段低點39.05的99%，收盤58.4 > 5日均線49.96）",
+        "RS轉強（相對大盤RS評分由82轉強至92，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "6811",
+      "stock_name": "宏�硌穈T",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 342.5,
+      "score": 7,
+      "today_pct": 8.39,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線300.9 > 10日288.5 > 20日275.1 > 60日259.12，向上排列）",
+        "股價站上月線（收盤342.5 > 20日均線275.1）",
+        "MACD多頭（DIF=17.22 > MACD=10.83，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.4倍，收盤342.5 > 開盤315.5）",
+        "回後買上漲（拉回低點264未跌破前段低點243的99%，收盤342.5 > 5日均線300.9）",
+        "RS轉強（相對大盤RS評分由94轉強至96，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "2618",
+      "stock_name": "長榮航",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 48.8,
+      "score": 7,
+      "today_pct": 2.74,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線46.76 > 10日46.45 > 20日45.37 > 60日44.83，向上排列）",
+        "股價站上月線（收盤48.8 > 20日均線45.37）",
+        "KD黃金交叉且未過熱（K=73.18，D=62.9，K<80）",
+        "MACD多頭（DIF=0.54 > MACD=0.22，且DIF>0）",
+        "回後買上漲（拉回低點44.5未跌破前段低點42.15的99%，收盤48.8 > 5日均線46.76）",
+        "RS轉強（相對大盤RS評分由91轉強至92，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "8374",
+      "stock_name": "羅昇",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 81.8,
+      "score": 7,
+      "today_pct": 2.51,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線75.58 > 10日72.92 > 20日67.32 > 60日65.39，向上排列）",
+        "股價站上月線（收盤81.8 > 20日均線67.32）",
+        "MACD多頭（DIF=4.29 > MACD=2.58，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.83倍，收盤81.8 > 開盤79.8）",
+        "回後買上漲（拉回低點65.6未跌破前段低點55.9的99%，收盤81.8 > 5日均線75.58）",
+        "RS轉強（相對大盤RS評分由76轉強至82，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "4953",
+      "stock_name": "緯致",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 135.5,
+      "score": 7,
+      "today_pct": 1.12,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線126.3 > 10日122.25 > 20日117.15 > 60日114.95，向上排列）",
+        "股價站上月線（收盤135.5 > 20日均線117.15）",
+        "MACD多頭（DIF=4.84 > MACD=2.73，且DIF>0）",
+        "放量紅K（今日量為5日均量的2.13倍，收盤135.5 > 開盤132）",
+        "回後買上漲（拉回低點116.5未跌破前段低點110的99%，收盤135.5 > 5日均線126.3）",
+        "RS轉強（相對大盤RS評分由79轉強至89，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "2332",
+      "stock_name": "友訊",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 20.15,
+      "score": 7,
+      "today_pct": 0.75,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線19.75 > 10日19.53 > 20日18.57 > 60日18.38，向上排列）",
+        "股價站上月線（收盤20.15 > 20日均線18.57）",
+        "KD黃金交叉且未過熱（K=70.61，D=70.05，K<80）",
+        "MACD多頭（DIF=0.7 > MACD=0.51，且DIF>0）",
+        "回後買上漲（拉回低點18.45未跌破前段低點16.8的99%，收盤20.15 > 5日均線19.75）",
+        "RS轉強（相對大盤RS評分由88轉強至89，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "6697",
+      "stock_name": "東捷資訊",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 86.5,
+      "score": 6,
+      "today_pct": 9.91,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線75.06 > 10日74.8 > 20日67.49 > 60日58.85，向上排列）",
+        "股價站上月線（收盤86.5 > 20日均線67.49）",
+        "KD黃金交叉且未過熱（K=73.78，D=66.89，K<80）",
+        "MACD多頭（DIF=5.31 > MACD=3.81，且DIF>0）",
+        "回後買上漲（拉回低點64.4未跌破前段低點50.6的99%，收盤86.5 > 5日均線75.06）"
+      ]
+    },
+    {
+      "stock_code": "6214",
+      "stock_name": "精誠",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 259,
+      "score": 6,
+      "today_pct": 9.28,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線232.3 > 10日220.45 > 20日201.55 > 60日192.28，向上排列）",
+        "股價站上月線（收盤259 > 20日均線201.55）",
+        "MACD多頭（DIF=14.79 > MACD=8.95，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.7倍，收盤259 > 開盤240）",
+        "回後買上漲（拉回低點195.5未跌破前段低點175.5的99%，收盤259 > 5日均線232.3）"
+      ]
+    },
+    {
+      "stock_code": "6285",
+      "stock_name": "啟��",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 288,
+      "score": 6,
+      "today_pct": 6.08,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_HIST_REGROW",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線273 > 10日271.1 > 20日239.68 > 60日222.56，向上排列）",
+        "股價站上月線（收盤288 > 20日均線239.68）",
+        "MACD紅柱由縮轉長（動能重新加溫，DIF=19.74，柱狀體3.92→4.06）",
+        "放量紅K（今日量為5日均量的1.25倍，收盤288 > 開盤266.5）",
+        "回後買上漲（拉回低點256未跌破前段低點196的99%，收盤288 > 5日均線273）"
+      ]
+    },
+    {
+      "stock_code": "3029",
+      "stock_name": "零壹",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 194,
+      "score": 6,
+      "today_pct": 5.15,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線175.7 > 10日170.8 > 20日159.45 > 60日133.5，向上排列）",
+        "股價站上月線（收盤194 > 20日均線159.45）",
+        "MACD多頭（DIF=13.51 > MACD=11.06，且DIF>0）",
+        "放量紅K（今日量為5日均量的2.05倍，收盤194 > 開盤184.5）",
+        "回後買上漲（拉回低點158未跌破前段低點140的99%，收盤194 > 5日均線175.7）"
+      ]
+    },
+    {
+      "stock_code": "4576",
+      "stock_name": "大銀微系統",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 317.5,
+      "score": 6,
+      "today_pct": 4.79,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_HIST_REGROW",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線299.9 > 10日296.4 > 20日264.28 > 60日220.33，向上排列）",
+        "股價站上月線（收盤317.5 > 20日均線264.28）",
+        "MACD紅柱由縮轉長（動能重新加溫，DIF=27.03，柱狀體3.79→3.9）",
+        "放量紅K（今日量為5日均量的1.57倍，收盤317.5 > 開盤296）",
+        "回後買上漲（拉回低點273.5未跌破前段低點201的99%，收盤317.5 > 5日均線299.9）"
+      ]
+    },
+    {
+      "stock_code": "9933",
+      "stock_name": "中鼎",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 59.5,
+      "score": 6,
+      "today_pct": 2.59,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_HIST_REGROW",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線58.34 > 10日58.15 > 20日58.13 > 60日51.79，向上排列）",
+        "股價站上月線（收盤59.5 > 20日均線58.13）",
+        "MACD紅柱由縮轉長（動能重新加溫，DIF=1.26，柱狀體-0.26→-0.17）",
+        "放量紅K（今日量為5日均量的1.39倍，收盤59.5 > 開盤57.1）",
+        "回後買上漲（拉回低點55.2未跌破前段低點49.75的99%，收盤59.5 > 5日均線58.34）"
+      ]
+    },
+    {
+      "stock_code": "3529",
+      "stock_name": "力旺",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 4035,
+      "score": 6,
+      "today_pct": 1.38,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線3899 > 10日3780 > 20日3406 > 60日2704.83，向上排列）",
+        "股價站上月線（收盤4035 > 20日均線3406）",
+        "KD黃金交叉且未過熱（K=79.7，D=78.77，K<80）",
+        "MACD多頭（DIF=404.76 > MACD=362.69，且DIF>0）",
+        "回後買上漲（拉回低點3495未跌破前段低點2900的99%，收盤4035 > 5日均線3899）"
+      ]
+    },
+    {
+      "stock_code": "6166",
+      "stock_name": "凌華",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 139,
+      "score": 6,
+      "today_pct": 1.09,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線135.1 > 10日132.3 > 20日115.95 > 60日103.87，向上排列）",
+        "股價站上月線（收盤139 > 20日均線115.95）",
+        "MACD多頭（DIF=11.7 > MACD=9.21，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.93倍，收盤139 > 開盤136）",
+        "回後買上漲（拉回低點125未跌破前段低點92.5的99%，收盤139 > 5日均線135.1）"
+      ]
+    },
+    {
+      "stock_code": "3379",
+      "stock_name": "彬台",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 35.6,
+      "score": 6,
+      "today_pct": 0.56,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "VOLUME_BREAKOUT_RED",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線34.57 > 10日33.11 > 20日31.83 > 60日29.52，向上排列）",
+        "股價站上月線（收盤35.6 > 20日均線31.83）",
+        "MACD多頭（DIF=1.49 > MACD=1.03，且DIF>0）",
+        "放量紅K（今日量為5日均量的1.27倍，收盤35.6 > 開盤34.7）",
+        "回後買上漲（拉回低點29未跌破前段低點27.5的99%，收盤35.6 > 5日均線34.57）"
+      ]
+    },
+    {
+      "stock_code": "6614",
+      "stock_name": "資拓宏宇",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 97.2,
+      "score": 5,
+      "today_pct": 9.95,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線84.06 > 10日83.28 > 20日70.52 > 60日48.61，向上排列）",
+        "股價站上月線（收盤97.2 > 20日均線70.52）",
+        "MACD多頭（DIF=11.18 > MACD=9.84，且DIF>0）",
+        "回後買上漲（拉回低點68.3未跌破前段低點48.95的99%，收盤97.2 > 5日均線84.06）"
+      ]
+    },
+    {
+      "stock_code": "6690",
+      "stock_name": "安�硌穈T",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 449.5,
+      "score": 5,
+      "today_pct": 9.9,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線389 > 10日376.2 > 20日340.9 > 60日241.24，向上排列）",
+        "股價站上月線（收盤449.5 > 20日均線340.9）",
+        "MACD多頭（DIF=45.86 > MACD=40.34，且DIF>0）",
+        "回後買上漲（拉回低點323.5未跌破前段低點295的99%，收盤449.5 > 5日均線389）"
+      ]
+    },
+    {
+      "stock_code": "2464",
+      "stock_name": "盟立",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 207.5,
+      "score": 5,
+      "today_pct": 1.97,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線198.7 > 10日193.5 > 20日181.4 > 60日166.87，向上排列）",
+        "股價站上月線（收盤207.5 > 20日均線181.4）",
+        "MACD多頭（DIF=11.28 > MACD=8.47，且DIF>0）",
+        "回後買上漲（拉回低點171.5未跌破前段低點139.5的99%，收盤207.5 > 5日均線198.7）"
+      ]
+    },
+    {
+      "stock_code": "6579",
+      "stock_name": "研揚",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 172.5,
+      "score": 5,
+      "today_pct": 1.17,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線168.6 > 10日165.6 > 20日154.65 > 60日143.7，向上排列）",
+        "股價站上月線（收盤172.5 > 20日均線154.65）",
+        "MACD多頭（DIF=8.52 > MACD=6.79，且DIF>0）",
+        "回後買上漲（拉回低點161未跌破前段低點138的99%，收盤172.5 > 5日均線168.6）"
+      ]
+    },
+    {
+      "stock_code": "9935",
+      "stock_name": "慶豐富",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 22.55,
+      "score": 5,
+      "today_pct": 1.12,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線21.86 > 10日21.05 > 20日20.55 > 60日19.5，向上排列）",
+        "股價站上月線（收盤22.55 > 20日均線20.55）",
+        "MACD多頭（DIF=0.64 > MACD=0.41，且DIF>0）",
+        "回後買上漲（拉回低點20未跌破前段低點19.5的99%，收盤22.55 > 5日均線21.86）"
+      ]
+    },
+    {
+      "stock_code": "2033",
+      "stock_name": "佳大",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 79.6,
+      "score": 5,
+      "today_pct": 0.51,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線78.76 > 10日74.04 > 20日71.42 > 60日68.03，向上排列）",
+        "股價站上月線（收盤79.6 > 20日均線71.42）",
+        "MACD多頭（DIF=2.97 > MACD=1.8，且DIF>0）",
+        "回後買上漲（拉回低點66.8未跌破前段低點66.2的99%，收盤79.6 > 5日均線78.76）"
+      ]
+    },
+    {
+      "stock_code": "2006",
+      "stock_name": "東和鋼鐵",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 90.9,
+      "score": 5,
+      "today_pct": -0.44,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線90 > 10日89.02 > 20日87.46 > 60日87.03，向上排列）",
+        "股價站上月線（收盤90.9 > 20日均線87.46）",
+        "MACD多頭（DIF=1.42 > MACD=1，且DIF>0）",
+        "回後買上漲（拉回低點87未跌破前段低點84.2的99%，收盤90.9 > 5日均線90）"
+      ]
+    },
+    {
+      "stock_code": "5258",
+      "stock_name": "虹堡",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 57.4,
+      "score": 5,
+      "today_pct": -1.88,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH",
+        "RS_STRONG"
+      ],
+      "reasons": [
+        "四線多排（5日均線55.32 > 10日55.31 > 20日49.84 > 60日44.01，向上排列）",
+        "股價站上月線（收盤57.4 > 20日均線49.84）",
+        "KD黃金交叉且未過熱（K=72，D=72.14，K<80）",
+        "MACD多頭（DIF=4.12 > MACD=3.52，且DIF>0）",
+        "RS轉強（相對大盤RS評分由86轉強至91，領先大盤）"
+      ]
+    },
+    {
+      "stock_code": "8050",
+      "stock_name": "廣積",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 76.2,
+      "score": 5,
+      "today_pct": -2.31,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_BULLISH",
+        "PULLBACK_REBOUND"
+      ],
+      "reasons": [
+        "四線多排（5日均線75 > 10日71.31 > 20日62.7 > 60日58.47，向上排列）",
+        "股價站上月線（收盤76.2 > 20日均線62.7）",
+        "MACD多頭（DIF=6.17 > MACD=4.28，且DIF>0）",
+        "回後買上漲（拉回低點65未跌破前段低點51.4的99%，收盤76.2 > 5日均線75）"
+      ]
+    },
+    {
+      "stock_code": "6590",
+      "stock_name": "普鴻",
+      "market": "TPEx",
+      "direction": "做多",
+      "close": 251,
+      "score": 4,
+      "today_pct": 9.85,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "KD_GOLDEN_CROSS",
+        "MACD_BULLISH"
+      ],
+      "reasons": [
+        "四線多排（5日均線217.5 > 10日215.95 > 20日180.13 > 60日111.58，向上排列）",
+        "股價站上月線（收盤251 > 20日均線180.13）",
+        "KD黃金交叉且未過熱（K=79.1，D=74.79，K<80）",
+        "MACD多頭（DIF=34.07 > MACD=31.25，且DIF>0）"
+      ]
+    },
+    {
+      "stock_code": "6108",
+      "stock_name": "競國",
+      "market": "TWSE",
+      "direction": "做多",
+      "close": 53.2,
+      "score": 3,
+      "today_pct": 4.93,
+      "reason_codes": [
+        "MA_BULLISH",
+        "ABOVE_MA20",
+        "MACD_HIST_REGROW"
+      ],
+      "reasons": [
+        "四線多排（5日均線50.64 > 10日48.22 > 20日45.05 > 60日36.57，向上排列）",
+        "股價站上月線（收盤53.2 > 20日均線45.05）",
+        "MACD紅柱由縮轉長（動能重新加溫，DIF=3.94，柱狀體0.29→0.4）"
+      ]
+    },
+    {
+      "stock_code": "2375",
+      "stock_name": "凱美",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 77.5,
+      "score": 7,
+      "today_pct": -2.27,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "BOUNCE_REJECTION",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線77.78 < 10日79.41 < 20日81.3 < 60日96.1，向下排列）",
+        "股價跌破月線（收盤77.5 < 20日均線81.3）",
+        "KD死亡交叉且未過冷（K=46.27，D=49.89，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-3.39，柱狀體0.51→0.49）",
+        "彈後空下跌（反彈高點84.7未突破前段高點87.5的101%，收盤77.5 < 5日均線77.78）",
+        "RS轉弱（相對大盤RS評分由17轉弱至16，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "5434",
+      "stock_name": "崇越",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 407.5,
+      "score": 7,
+      "today_pct": -0.97,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "VOLUME_BREAKDOWN_BLACK",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線409.7 < 10日411.86 < 20日414.75 < 60日480.16，向下排列）",
+        "股價跌破月線（收盤407.5 < 20日均線414.75）",
+        "KD死亡交叉且未過冷（K=49.28，D=51.58，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-12.78，柱狀體3.75→3.47）",
+        "放量黑K（今日量為5日均量的1.62倍，收盤407.5 < 開盤408.5）",
+        "彈後空下跌（反彈高點429.5未突破前段高點437的101%，收盤407.5 < 5日均線409.7）"
+      ]
+    },
+    {
+      "stock_code": "2889",
+      "stock_name": "國票金",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 13.5,
+      "score": 7,
+      "today_pct": -0.74,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "VOLUME_BREAKDOWN_BLACK",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線13.59 < 10日13.64 < 20日13.8 < 60日15.32，向下排列）",
+        "股價跌破月線（收盤13.5 < 20日均線13.8）",
+        "KD死亡交叉且未過冷（K=40.26，D=50.48，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-0.4，柱狀體0.06→0.06）",
+        "放量黑K（今日量為5日均量的1.5倍，收盤13.5 < 開盤13.55）",
+        "彈後空下跌（反彈高點13.95未突破前段高點14.2的101%，收盤13.5 < 5日均線13.59）"
+      ]
+    },
+    {
+      "stock_code": "2101",
+      "stock_name": "南港",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 24.8,
+      "score": 7,
+      "today_pct": -0.4,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "MACD_HIST_REGROW_DOWN",
+        "VOLUME_BREAKDOWN_BLACK",
+        "BOUNCE_REJECTION",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線24.99 < 10日25.04 < 20日25.46 < 60日27.42，向下排列）",
+        "股價跌破月線（收盤24.8 < 20日均線25.46）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-0.6，柱狀體0.05→0.05）",
+        "放量黑K（今日量為5日均量的1.37倍，收盤24.8 < 開盤24.9）",
+        "彈後空下跌（反彈高點25.5未突破前段高點26.4的101%，收盤24.8 < 5日均線24.99）",
+        "RS轉弱（相對大盤RS評分由28轉弱至26，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "3324",
+      "stock_name": "雙鴻",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 775,
+      "score": 6,
+      "today_pct": -4.79,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "BOUNCE_REJECTION",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線812.8 < 10日832.8 < 20日845.95 < 60日1081.47，向下排列）",
+        "股價跌破月線（收盤775 < 20日均線845.95）",
+        "KD死亡交叉且未過冷（K=38.03，D=47.16，K>20）",
+        "彈後空下跌（反彈高點935未突破前段高點937的101%，收盤775 < 5日均線812.8）",
+        "RS轉弱（相對大盤RS評分由17轉弱至16，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "6531",
+      "stock_name": "愛普*",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 410,
+      "score": 6,
+      "today_pct": -4.21,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線422.7 < 10日437.2 < 20日460.35 < 60日637.14，向下排列）",
+        "股價跌破月線（收盤410 < 20日均線460.35）",
+        "KD死亡交叉且未過冷（K=31.63，D=40.67，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-46.54，柱狀體6.33→5.58）",
+        "彈後空下跌（反彈高點484.5未突破前段高點510的101%，收盤410 < 5日均線422.7）"
+      ]
+    },
+    {
+      "stock_code": "2344",
+      "stock_name": "華邦電",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 98,
+      "score": 6,
+      "today_pct": -3.45,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線99.12 < 10日101.71 < 20日104.68 < 60日126.94，向下排列）",
+        "股價跌破月線（收盤98 < 20日均線104.68）",
+        "KD死亡交叉且未過冷（K=32.29，D=39.59，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-5.34，柱狀體0.84→0.72）",
+        "彈後空下跌（反彈高點110未突破前段高點116的101%，收盤98 < 5日均線99.12）"
+      ]
+    },
+    {
+      "stock_code": "3481",
+      "stock_name": "群創",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 30.05,
+      "score": 6,
+      "today_pct": -2.75,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線30.46 < 10日31.07 < 20日31.92 < 60日38.29，向下排列）",
+        "股價跌破月線（收盤30.05 < 20日均線31.92）",
+        "KD死亡交叉且未過冷（K=37.88，D=44.28，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-1.55，柱狀體0.23→0.2）",
+        "彈後空下跌（反彈高點32.95未突破前段高點34.65的101%，收盤30.05 < 5日均線30.46）"
+      ]
+    },
+    {
+      "stock_code": "6152",
+      "stock_name": "百一",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 16.95,
+      "score": 6,
+      "today_pct": -1.74,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線16.96 < 10日17.16 < 20日17.37 < 60日17.72，向下排列）",
+        "股價跌破月線（收盤16.95 < 20日均線17.37）",
+        "KD死亡交叉且未過冷（K=40.83，D=43.87，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-0.07，柱狀體0→-0.01）",
+        "彈後空下跌（反彈高點19.05未突破前段高點19.4的101%，收盤16.95 < 5日均線16.96）"
+      ]
+    },
+    {
+      "stock_code": "2834",
+      "stock_name": "臺企銀",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 15.4,
+      "score": 6,
+      "today_pct": -0.32,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "VOLUME_BREAKDOWN_BLACK",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線15.47 < 10日15.56 < 20日15.8 < 60日16.84，向下排列）",
+        "股價跌破月線（收盤15.4 < 20日均線15.8）",
+        "KD死亡交叉且未過冷（K=26.5，D=35.78，K>20）",
+        "放量黑K（今日量為5日均量的1.29倍，收盤15.4 < 開盤15.45）",
+        "彈後空下跌（反彈高點15.85未突破前段高點16.35的101%，收盤15.4 < 5日均線15.47）"
+      ]
+    },
+    {
+      "stock_code": "3006",
+      "stock_name": "晶豪科",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 178.5,
+      "score": 5,
+      "today_pct": -2.99,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線182.8 < 10日186.75 < 20日190.18 < 60日215.87，向下排列）",
+        "股價跌破月線（收盤178.5 < 20日均線190.18）",
+        "KD死亡交叉且未過冷（K=35.46，D=46.61，K>20）",
+        "彈後空下跌（反彈高點201.5未突破前段高點211的101%，收盤178.5 < 5日均線182.8）"
+      ]
+    },
+    {
+      "stock_code": "6834",
+      "stock_name": "天二科技",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 91.2,
+      "score": 5,
+      "today_pct": -2.46,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "MACD_BEARISH",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線93.18 < 10日96.8 < 20日96.8 < 60日105.54，向下排列）",
+        "股價跌破月線（收盤91.2 < 20日均線96.8）",
+        "MACD空頭（DIF=-0.86 < MACD=-0.69，且DIF<0）",
+        "彈後空下跌（反彈高點106未突破前段高點105.5的101%，收盤91.2 < 5日均線93.18）"
+      ]
+    },
+    {
+      "stock_code": "2880",
+      "stock_name": "華南金",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 35.45,
+      "score": 5,
+      "today_pct": -1.53,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "MACD_BEARISH",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線36.04 < 10日36.18 < 20日38.68 < 60日44.96，向下排列）",
+        "股價跌破月線（收盤35.45 < 20日均線38.68）",
+        "MACD空頭（DIF=-2.51 < MACD=-2.48，且DIF<0）",
+        "彈後空下跌（反彈高點36.9未突破前段高點42.05的101%，收盤35.45 < 5日均線36.04）"
+      ]
+    },
+    {
+      "stock_code": "1569",
+      "stock_name": "濱川",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 61.4,
+      "score": 5,
+      "today_pct": -1.13,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "MACD_BEARISH",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線61.5 < 10日62.36 < 20日68 < 60日78.02，向下排列）",
+        "股價跌破月線（收盤61.4 < 20日均線68）",
+        "MACD空頭（DIF=-4.67 < MACD=-4.64，且DIF<0）",
+        "彈後空下跌（反彈高點68.4未突破前段高點84.3的101%，收盤61.4 < 5日均線61.5）"
+      ]
+    },
+    {
+      "stock_code": "2903",
+      "stock_name": "遠百",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 18.65,
+      "score": 5,
+      "today_pct": -1.06,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線18.92 < 10日19.01 < 20日19.27 < 60日20.65，向下排列）",
+        "股價跌破月線（收盤18.65 < 20日均線19.27）",
+        "KD死亡交叉且未過冷（K=20.55，D=29.14，K>20）",
+        "彈後空下跌（反彈高點19.45未突破前段高點19.95的101%，收盤18.65 < 5日均線18.92）"
+      ]
+    },
+    {
+      "stock_code": "1722",
+      "stock_name": "台肥",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 35.05,
+      "score": 5,
+      "today_pct": -0.28,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "BOUNCE_REJECTION",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線35.42 < 10日35.69 < 20日35.87 < 60日38.53，向下排列）",
+        "股價跌破月線（收盤35.05 < 20日均線35.87）",
+        "彈後空下跌（反彈高點36.75未突破前段高點36.95的101%，收盤35.05 < 5日均線35.42）",
+        "RS轉弱（相對大盤RS評分由34轉弱至30，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "1102",
+      "stock_name": "亞泥",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 31.8,
+      "score": 5,
+      "today_pct": 0.16,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "VOLUME_BREAKDOWN_BLACK",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線31.8 < 10日31.91 < 20日31.98 < 60日34.65，向下排列）",
+        "股價跌破月線（收盤31.8 < 20日均線31.98）",
+        "放量黑K（今日量為5日均量的1.4倍，收盤31.8 < 開盤31.95）",
+        "彈後空下跌（反彈高點32.5未突破前段高點32.5的101%，收盤31.8 < 5日均線31.8）"
+      ]
+    },
+    {
+      "stock_code": "8043",
+      "stock_name": "蜜望實",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 71.6,
+      "score": 4,
+      "today_pct": -1.65,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN"
+      ],
+      "reasons": [
+        "四線空排（5日均線71.66 < 10日73.31 < 20日73.66 < 60日95.53，向下排列）",
+        "股價跌破月線（收盤71.6 < 20日均線73.66）",
+        "KD死亡交叉且未過冷（K=53.4，D=58.12，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-3.76，柱狀體1.22→1.13）"
+      ]
+    },
+    {
+      "stock_code": "8261",
+      "stock_name": "富鼎",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 97.5,
+      "score": 4,
+      "today_pct": -1.22,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN"
+      ],
+      "reasons": [
+        "四線空排（5日均線97.52 < 10日99.01 < 20日99.71 < 60日122.45，向下排列）",
+        "股價跌破月線（收盤97.5 < 20日均線99.71）",
+        "KD死亡交叉且未過冷（K=46.32，D=52.86，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-4.35，柱狀體1.29→1.23）"
+      ]
+    },
+    {
+      "stock_code": "2303",
+      "stock_name": "聯電",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 83,
+      "score": 4,
+      "today_pct": -1.19,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN"
+      ],
+      "reasons": [
+        "四線空排（5日均線83.14 < 10日84.44 < 20日85.47 < 60日102.56，向下排列）",
+        "股價跌破月線（收盤83 < 20日均線85.47）",
+        "KD死亡交叉且未過冷（K=45.34，D=50.24，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-3.59，柱狀體0.8→0.77）"
+      ]
+    },
+    {
+      "stock_code": "6116",
+      "stock_name": "彩晶",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 10.65,
+      "score": 4,
+      "today_pct": -0.93,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "BOUNCE_REJECTION"
+      ],
+      "reasons": [
+        "四線空排（5日均線10.75 < 10日10.9 < 20日11.1 < 60日12.42，向下排列）",
+        "股價跌破月線（收盤10.65 < 20日均線11.1）",
+        "彈後空下跌（反彈高點11.45未突破前段高點11.95的101%，收盤10.65 < 5日均線10.75）"
+      ]
+    },
+    {
+      "stock_code": "0055",
+      "stock_name": "元大MSCI金融",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 38.04,
+      "score": 4,
+      "today_pct": -0.81,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "VOLUME_BREAKDOWN_BLACK"
+      ],
+      "reasons": [
+        "四線空排（5日均線37.97 < 10日38.14 < 20日38.93 < 60日45.51，向下排列）",
+        "股價跌破月線（收盤38.04 < 20日均線38.93）",
+        "KD死亡交叉且未過冷（K=50.16，D=51.81，K>20）",
+        "放量黑K（今日量為5日均量的1.32倍，收盤38.04 < 開盤38.08）"
+      ]
+    },
+    {
+      "stock_code": "3711",
+      "stock_name": "日月光投控",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 511,
+      "score": 4,
+      "today_pct": -0.58,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_HIST_REGROW_DOWN"
+      ],
+      "reasons": [
+        "四線空排（5日均線510.2 < 10日518.55 < 20日523.2 < 60日584.68，向下排列）",
+        "股價跌破月線（收盤511 < 20日均線523.2）",
+        "KD死亡交叉且未過冷（K=46.52，D=51.65，K>20）",
+        "MACD綠柱由縮轉長（空方動能重新加溫，DIF=-12.72，柱狀體2.27→2.27）"
+      ]
+    },
+    {
+      "stock_code": "8027",
+      "stock_name": "鈦昇",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 106.5,
+      "score": 4,
+      "today_pct": 0,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線105.5 < 10日107.7 < 20日110.23 < 60日138.33，向下排列）",
+        "股價跌破月線（收盤106.5 < 20日均線110.23）",
+        "KD死亡交叉且未過冷（K=44.3，D=46.61，K>20）",
+        "RS轉弱（相對大盤RS評分由14轉弱至8，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "6153",
+      "stock_name": "嘉聯益",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 12.55,
+      "score": 4,
+      "today_pct": 0.8,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線12.38 < 10日12.59 < 20日12.91 < 60日14.96，向下排列）",
+        "股價跌破月線（收盤12.55 < 20日均線12.91）",
+        "KD死亡交叉且未過冷（K=44.92，D=45.37，K>20）",
+        "RS轉弱（相對大盤RS評分由18轉弱至17，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "3162",
+      "stock_name": "精確",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 53.1,
+      "score": 4,
+      "today_pct": 1.14,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線52.82 < 10日53.4 < 20日55.17 < 60日64.53，向下排列）",
+        "股價跌破月線（收盤53.1 < 20日均線55.17）",
+        "KD死亡交叉且未過冷（K=43.91，D=45.47，K>20）",
+        "RS轉弱（相對大盤RS評分由30轉弱至23，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "3441",
+      "stock_name": "聯一光",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 134,
+      "score": 4,
+      "today_pct": 2.29,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "MACD_BEARISH"
+      ],
+      "reasons": [
+        "四線空排（5日均線132.5 < 10日137.45 < 20日143.85 < 60日174.16，向下排列）",
+        "股價跌破月線（收盤134 < 20日均線143.85）",
+        "KD死亡交叉且未過冷（K=23.3，D=22.8，K>20）",
+        "MACD空頭（DIF=-8.04 < MACD=-7.88，且DIF<0）"
+      ]
+    },
+    {
+      "stock_code": "3265",
+      "stock_name": "台星科",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 108,
+      "score": 4,
+      "today_pct": 4.85,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS",
+        "RS_WEAK"
+      ],
+      "reasons": [
+        "四線空排（5日均線105.8 < 10日109 < 20日113.66 < 60日159.97，向下排列）",
+        "股價跌破月線（收盤108 < 20日均線113.66）",
+        "KD死亡交叉且未過冷（K=36.99，D=44.29，K>20）",
+        "RS轉弱（相對大盤RS評分由14轉弱至13，落後大盤）"
+      ]
+    },
+    {
+      "stock_code": "3026",
+      "stock_name": "禾伸堂",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 310,
+      "score": 3,
+      "today_pct": -1.74,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線315 < 10日327.25 < 20日356.63 < 60日514.48，向下排列）",
+        "股價跌破月線（收盤310 < 20日均線356.63）",
+        "KD死亡交叉且未過冷（K=24.39，D=25.8，K>20）"
+      ]
+    },
+    {
+      "stock_code": "5351",
+      "stock_name": "鈺創",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 83.9,
+      "score": 3,
+      "today_pct": -1.06,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線83.6 < 10日84.96 < 20日86.85 < 60日93.71，向下排列）",
+        "股價跌破月線（收盤83.9 < 20日均線86.85）",
+        "KD死亡交叉且未過冷（K=40.54，D=45.17，K>20）"
+      ]
+    },
+    {
+      "stock_code": "5864",
+      "stock_name": "致和證",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 19.25,
+      "score": 3,
+      "today_pct": -0.77,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線19.28 < 10日19.63 < 20日20.07 < 60日28.19，向下排列）",
+        "股價跌破月線（收盤19.25 < 20日均線20.07）",
+        "KD死亡交叉且未過冷（K=40.97，D=48.86，K>20）"
+      ]
+    },
+    {
+      "stock_code": "5498",
+      "stock_name": "凱崴",
+      "market": "TPEx",
+      "direction": "做空",
+      "close": 35.1,
+      "score": 3,
+      "today_pct": -0.71,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線34.97 < 10日35.9 < 20日37.23 < 60日44.87，向下排列）",
+        "股價跌破月線（收盤35.1 < 20日均線37.23）",
+        "KD死亡交叉且未過冷（K=39.55，D=43.36，K>20）"
+      ]
+    },
+    {
+      "stock_code": "2838",
+      "stock_name": "聯邦銀",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 17.25,
+      "score": 3,
+      "today_pct": -0.29,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線17.44 < 10日17.56 < 20日17.85 < 60日19.19，向下排列）",
+        "股價跌破月線（收盤17.25 < 20日均線17.85）",
+        "KD死亡交叉且未過冷（K=28.55，D=39.27，K>20）"
+      ]
+    },
+    {
+      "stock_code": "6005",
+      "stock_name": "群益證",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 23.6,
+      "score": 3,
+      "today_pct": -0.21,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線23.64 < 10日23.72 < 20日23.8 < 60日26.91，向下排列）",
+        "股價跌破月線（收盤23.6 < 20日均線23.8）",
+        "KD死亡交叉且未過冷（K=48，D=59.8，K>20）"
+      ]
+    },
+    {
+      "stock_code": "2329",
+      "stock_name": "華泰",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 27.25,
+      "score": 3,
+      "today_pct": -0.18,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線27.18 < 10日27.77 < 20日29.17 < 60日35.06，向下排列）",
+        "股價跌破月線（收盤27.25 < 20日均線29.17）",
+        "KD死亡交叉且未過冷（K=31.17，D=34.51，K>20）"
+      ]
+    },
+    {
+      "stock_code": "1714",
+      "stock_name": "和桐",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 12.25,
+      "score": 3,
+      "today_pct": 1.24,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線12.1 < 10日12.16 < 20日12.36 < 60日15.02，向下排列）",
+        "股價跌破月線（收盤12.25 < 20日均線12.36）",
+        "KD死亡交叉且未過冷（K=51.59，D=52.04，K>20）"
+      ]
+    },
+    {
+      "stock_code": "4960",
+      "stock_name": "誠美材",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 22,
+      "score": 3,
+      "today_pct": 1.62,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線21.46 < 10日21.65 < 20日22.29 < 60日25.83，向下排列）",
+        "股價跌破月線（收盤22 < 20日均線22.29）",
+        "KD死亡交叉且未過冷（K=45.59，D=45.04，K>20）"
+      ]
+    },
+    {
+      "stock_code": "6257",
+      "stock_name": "矽格",
+      "market": "TWSE",
+      "direction": "做空",
+      "close": 133.5,
+      "score": 3,
+      "today_pct": 1.91,
+      "reason_codes": [
+        "MA_BEARISH",
+        "BELOW_MA20",
+        "KD_DEAD_CROSS"
+      ],
+      "reasons": [
+        "四線空排（5日均線130.8 < 10日133.8 < 20日139.53 < 60日180.46，向下排列）",
+        "股價跌破月線（收盤133.5 < 20日均線139.53）",
+        "KD死亡交叉且未過冷（K=47.69，D=47.32，K>20）"
+      ]
+    }
+  ]
+}
