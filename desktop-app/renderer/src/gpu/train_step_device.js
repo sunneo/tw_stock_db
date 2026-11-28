@@ -614,5 +614,73 @@ const WGSL_ATTN_FWD_KT_HP = hpVariant(WGSL_ATTN_FWD_KT);
 const WGSL_ATTN_BWD_Q_VT_HP = hpVariant(WGSL_ATTN_BWD_Q_VT);
 const WGSL_ATTN_BWD_KV_DI_HP = hpVariant(WGSL_ATTN_BWD_KV_DI);
 
-module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_MLP_BWD,
+// dK／dV 的 vec4 版（分組後重量：XL 每層 G=4 時 20.0→18.3 ms，約 −1.75 ms／層；L 變慢 0.19 ms，故只用於 G>1）。
+// 第一階段 daoT 以 vec4 讀（4 個連續 i）；第二階段 dao、q 以 vec4 讀。與 WGSL_ATTN_BWD_KV_DI 的數值差異在相對 1e-6 以內（歸約順序不同）。
+const WGSL_ATTN_BWD_KV_DI_V4 = `
+struct P { T: u32, H: u32, hd: u32, sc: f32 }
+@group(0) @binding(0) var<storage, read> q: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> v: array<f32>;
+@group(0) @binding(2) var<storage, read> dao: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> pm: array<f32>;
+@group(0) @binding(4) var<storage, read> dio: array<f32>;
+@group(0) @binding(5) var<storage, read_write> dk: array<f32>;
+@group(0) @binding(6) var<storage, read_write> dv: array<f32>;
+@group(0) @binding(7) var<storage, read> daoT: array<vec4<f32>>;
+@group(0) @binding(8) var<uniform> u: P;
+var<workgroup> sp: array<f32, 256>;
+var<workgroup> sds: array<f32, 256>;
+var<workgroup> pv: array<f32, 256>;
+var<workgroup> pk: array<f32, 256>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>) {
+  let idx = w.x;
+  if (idx >= u.T * u.H) { return; }
+  let j = idx / u.H;
+  let h = idx % u.H;
+  let d = u.H * u.hd;
+  let t = l.x;
+  for (var ii: u32 = t; ii < u.T / 4u; ii = ii + 64u) {
+    let i0 = ii * 4u;
+    var dp4: vec4<f32> = vec4<f32>(0.0);
+    if (i0 + 3u >= j) {
+      for (var u2: u32 = 0u; u2 < u.hd; u2 = u2 + 1u) {
+        dp4 = dp4 + daoT[((h * u.hd + u2) * u.T + i0) / 4u] * v[j * d + h * u.hd + u2];
+      }
+    }
+  { let i = i0 + 0u; if (i >= j) { let p = pm[(h * u.T + i) * u.T + j]; sp[i] = p; sds[i] = p * (dp4.x - dio[h * u.T + i]) * u.sc; } else { sp[i] = 0.0; sds[i] = 0.0; } }
+  { let i = i0 + 1u; if (i >= j) { let p = pm[(h * u.T + i) * u.T + j]; sp[i] = p; sds[i] = p * (dp4.y - dio[h * u.T + i]) * u.sc; } else { sp[i] = 0.0; sds[i] = 0.0; } }
+  { let i = i0 + 2u; if (i >= j) { let p = pm[(h * u.T + i) * u.T + j]; sp[i] = p; sds[i] = p * (dp4.z - dio[h * u.T + i]) * u.sc; } else { sp[i] = 0.0; sds[i] = 0.0; } }
+  { let i = i0 + 3u; if (i >= j) { let p = pm[(h * u.T + i) * u.T + j]; sp[i] = p; sds[i] = p * (dp4.w - dio[h * u.T + i]) * u.sc; } else { sp[i] = 0.0; sds[i] = 0.0; } }
+  }
+  workgroupBarrier();
+  let hq = u.hd / 4u;
+  let nchv = 64u / hq;
+  let c = t / hq;
+  let tg = t % hq;
+  var a: vec4<f32> = vec4<f32>(0.0);
+  var b: vec4<f32> = vec4<f32>(0.0);
+  for (var i: u32 = c; i < u.T; i = i + nchv) {
+    let base = (i * d + h * u.hd) / 4u + tg;
+    a = a + sp[i] * dao[base];
+    b = b + sds[i] * q[base];
+  }
+  let o = c * u.hd + tg * 4u;
+  pv[o] = a.x; pv[o + 1u] = a.y; pv[o + 2u] = a.z; pv[o + 3u] = a.w;
+  pk[o] = b.x; pk[o + 1u] = b.y; pk[o + 2u] = b.z; pk[o + 3u] = b.w;
+  workgroupBarrier();
+  if (t < u.hd) {
+    var av: f32 = 0.0;
+    var ak: f32 = 0.0;
+    for (var cc: u32 = 0u; cc < nchv; cc = cc + 1u) {
+      av = av + pv[cc * u.hd + t];
+      ak = ak + pk[cc * u.hd + t];
+    }
+    dk[j * d + h * u.hd + t] = ak;
+    dv[j * d + h * u.hd + t] = av;
+  }
+}
+`;
+const WGSL_ATTN_BWD_KV_DI_V4_HP = hpVariant(WGSL_ATTN_BWD_KV_DI_V4);
+
+module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_ATTN_BWD_KV_DI_V4, WGSL_ATTN_BWD_KV_DI_V4_HP, WGSL_MLP_BWD,
   WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, WGSL_ATTN_FWD_KT_HP, WGSL_ATTN_BWD_Q_VT_HP, WGSL_ATTN_BWD_KV_DI_HP, hpVariant, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };

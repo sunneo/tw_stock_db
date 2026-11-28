@@ -236,7 +236,7 @@ function extend(b, G) {
     // 順序：先 dQ（寫 dio、dq），再 dK／dV（讀 dio）；同一批次的派發依序執行
     dispatchAttn(b, G, TS.WGSL_ATTN_BWD_Q_VT, TS.WGSL_ATTN_BWD_Q_VT_HP, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], T, H, hd, 1 / Math.sqrt(hd));
     const daoT = r.transposeTH(dao, T, H, hd);   // dao 轉置（[H][hd][T]）：dK／dV 第一階段 lane 沿 i 合併讀取
-    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI, TS.WGSL_ATTN_BWD_KV_DI_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
+    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI, TS.WGSL_ATTN_BWD_KV_DI_V4_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { dq: dq, dk: dk, dv: dv };
   };
   // RMSNorm 反向：rows 列、寬度 width（qk-norm 時 rows＝T·頭數、width＝hd）
