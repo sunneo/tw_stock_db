@@ -23,7 +23,7 @@ const fakeFps = async (o) => {
 };
 
 (async () => {
-  const res = createCudawebResource({ id: 'gpu0', rate: 4, nn: {}, device: {}, state, clip: 1, fullParamStepDevice: fakeFps, loadResident: fakeLoad });
+  const res = createCudawebResource({ id: 'gpu0', rate: 4, nn: {}, device: {}, state, clip: 1, fullParamStepDevice: fakeFps, loadResident: fakeLoad, upload: 'loadResident' });
   check('資源描述：kind cudaweb、速率', res.kind === 'cudaweb' && res.rate === 4);
   const params = { emb: Float64Array.from([1, 2, 3, 4]), 'L0.Wq': Float64Array.from([0.5, -0.5, 0.25]) };
   const r = await res.impl.gradient({ params, seqs: [[1, 2, 3], [4, 5, 6]] });
@@ -32,12 +32,32 @@ const fakeFps = async (o) => {
   check('fullParamStepDevice 以 applyUpdate:false、lr:0 呼叫', calls.length === 1 && calls[0].applyUpdate === false && calls[0].lr === 0 && calls[0].n === 2, calls);
   check('回傳序列數、損失、Float64 梯度', r.n === 2 && r.loss === 2.5 && r.grads.emb instanceof Float64Array && r.grads.emb[0] === 1 && r.grads['L0.Wq'][2] === 3, r);
   let missing = false;
-  const bad1 = createCudawebResource({ id: 'x', state, fullParamStepDevice: async () => ({ loss: 0 }), loadResident: fakeLoad });
+  const bad1 = createCudawebResource({ id: 'x', state, fullParamStepDevice: async () => ({ loss: 0 }), loadResident: fakeLoad, upload: 'loadResident' });
   try { await bad1.impl.gradient({ params, seqs: [[1, 2]] }); } catch (e) { missing = /applyUpdate/.test(e.message); }
   check('沒有梯度回傳 → 丟錯（不默默當成 0）', missing);
   let shape = false;
   try { await res.impl.gradient({ params: { emb: Float64Array.from([1, 2]), 'L0.Wq': params['L0.Wq'] }, seqs: [[1, 2]] }); } catch (e) { shape = /長度不符/.test(e.message); }
   check('參數長度不符 → 丟錯', shape);
+
+  // direct（預設）：只寫 P 緩衝區、不寫 M／V、不呼叫 loadResident；梯度與 loadResident 路徑逐位相同；暫存重用不影響結果
+  const writes = [];
+  const dev = { queue: { writeBuffer: (buf, off, data) => writes.push({ id: buf.id, off, vals: Array.from(data), cls: data.constructor.name }) } };
+  const stateD = { P: { emb: { n: 4, buf: { id: 'P-emb' } }, 'L0.Wq': { n: 3, buf: { id: 'P-Wq' } } }, M: {}, V: {}, t: 0 };
+  const rd = createCudawebResource({ id: 'gpuD', nn: {}, device: dev, state: stateD, clip: 1, fullParamStepDevice: fakeFps });
+  const r1 = await rd.impl.gradient({ params, seqs: [[1, 2, 3], [4, 5, 6]] });
+  check('direct：每個張量恰寫一次權重緩衝區、值為 Float32、無 M／V 寫入', writes.length === 2 && writes[0].id === 'P-emb' && writes[1].id === 'P-Wq' && writes.every((w) => w.cls === 'Float32Array') && writes[0].vals.join() === '1,2,3,4' && writes[1].vals.join() === '0.5,-0.5,0.25', writes);
+  check('direct：不呼叫 loadResident、state.t 維持 0', stateD.t === 0);
+  check('direct：梯度與 loadResident 路徑逐位相同', Object.keys(r1.grads).every((k) => Array.from(r1.grads[k]).join() === Array.from(r.grads[k]).join()));
+  const params2 = { emb: Float64Array.from([9, 8, 7, 6]), 'L0.Wq': Float64Array.from([1, 2, 3]) };
+  writes.length = 0;
+  await rd.impl.gradient({ params: params2, seqs: [[1, 2]] });
+  check('direct：暫存重用後第二次寫入的是新參數', writes[0].vals.join() === '9,8,7,6' && writes[1].vals.join() === '1,2,3', writes);
+  const phases = {};
+  const rp = createCudawebResource({ id: 'gpuP', nn: {}, device: dev, state: stateD, clip: 1, fullParamStepDevice: fakeFps, phases });
+  await rp.impl.gradient({ params, seqs: [[1, 2]] });
+  check('phases 記錄各段耗時（snapMs、uploadMs、stepMs、gradConvMs）', ['snapMs', 'uploadMs', 'stepMs', 'gradConvMs'].every((k) => typeof phases[k] === 'number' && phases[k] >= 0), phases);
+  let badUp = false; try { createCudawebResource({ id: 'z', nn: {}, device: {}, state: stateD, fullParamStepDevice: fakeFps, upload: 'bogus' }); } catch (e) { badUp = /upload/.test(e.message); }
+  check('upload 只接受 direct 或 loadResident', badUp);
 
   // 與協調端串接：cudaweb（假）＋ 另一個假資源，協調一步後參數已更新、份額存在
   const set = R.createResourceSet();
