@@ -659,10 +659,14 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: ve
   let tg = t % hq;
   var a: vec4<f32> = vec4<f32>(0.0);
   var b: vec4<f32> = vec4<f32>(0.0);
+  var ca: vec4<f32> = vec4<f32>(0.0);
+  var cb: vec4<f32> = vec4<f32>(0.0);
   for (var i: u32 = c; i < u.T; i = i + nchv) {
     let base = (i * d + h * u.hd) / 4u + tg;
-    a = a + sp[i] * dao[base];
-    b = b + sds[i] * q[base];
+    let ya = sp[i] * dao[base] - ca;
+    let ta = a + ya; ca = (ta - a) - ya; a = ta;
+    let yb = sds[i] * q[base] - cb;
+    let tb = b + yb; cb = (tb - b) - yb; b = tb;
   }
   let o = c * u.hd + tg * 4u;
   pv[o] = a.x; pv[o + 1u] = a.y; pv[o + 2u] = a.z; pv[o + 3u] = a.w;
@@ -671,9 +675,13 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: ve
   if (t < u.hd) {
     var av: f32 = 0.0;
     var ak: f32 = 0.0;
+    var cva: f32 = 0.0;
+    var cka: f32 = 0.0;
     for (var cc: u32 = 0u; cc < nchv; cc = cc + 1u) {
-      av = av + pv[cc * u.hd + t];
-      ak = ak + pk[cc * u.hd + t];
+      let ya = pv[cc * u.hd + t] - cva;
+      let ta = av + ya; cva = (ta - av) - ya; av = ta;
+      let yk = pk[cc * u.hd + t] - cka;
+      let tk = ak + yk; cka = (tk - ak) - yk; ak = tk;
     }
     dk[j * d + h * u.hd + t] = ak;
     dv[j * d + h * u.hd + t] = av;
