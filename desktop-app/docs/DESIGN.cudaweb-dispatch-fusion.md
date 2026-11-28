@@ -173,3 +173,20 @@
 - silu＋mul：每層前向省 1 次。
 
 下一輪：挑 `gainGrad` 做（節省最多），流程：假裝置計數 → 四 fixture 真實 GPU 對拍（容差）→ 四規模 A/B → 過閘門才提交。
+
+## 13. 派發編碼成本：提案（待管理者與 mm 協調，未實作）
+
+位置：`renderer/src/gpu/nn_ops.js` 的批次 `dispatch()`（屬 mm 範圍，本支線不直接改）。每次派發的 JS 工作（依程式碼逐行）：
+1. `pool.acquire` 取 uniform 緩衝，`queue.writeBuffer` 寫入 uniform（每次一次寫入）。
+2. `GP.pipelineFor` 查管線快取（命中時只是查表）。
+3. 組 `entries` 陣列，`dev.createBindGroup`（每次新建綁定組，這是主要的驗證與物件建立成本）。
+4. `enc.beginComputePass()`（每次派發新開一個計算通道）、`setPipeline`、`setBindGroup`、`dispatchWorkgroups`、`end`。
+
+S 實測：173 次派發共 3.13 ms，約 0.018 ms／次。最大候選是第 3 與第 4 步（綁定組與計算通道各一次）。
+
+提案（依成本效益排序，每項都要用 S 實測驗證，M、L、XL 不退步才提交）：
+- (a) 綁定組快取：同一管線、同一組緩衝（權重、狀態在整步中不變；中間緩衝在批次內也不變時）可以重用綁定組，只有 uniform 不同。需要 uniform 也能用固定緩衝（每次 `writeBuffer` 覆寫同一個）。風險：中間緩衝來自 pool，同一批次內 pool 會回收，快取鍵要用緩衝身分。
+- (b) 同一通道內連續派發：在一個 `beginComputePass` 內放多個 `dispatchWorkgroups`（同一通道可以換管線與綁定組）。這會把 173 次的通道建立與結束降為一次（每段一次）。風險：WebGPU 同一通道內的寫入依序執行，語意不變；但 `ts`（時間戳）路徑每派發一個通道，需保留。
+- (c) 減少派發數（本支線已做的融合方向）：每次派發省下的編碼成本約 0.018 ms，因此減 20 次派發約省 0.36 ms；這說明（a）（b）要量到的收益要比這個大才有意義。
+
+需要的協調：(a)(b) 改 nn_ops.js 的 `dispatch` 與批次 API，請管理者決定由 mm 做或授權本支線做。量測與閘門流程同前。
