@@ -175,7 +175,31 @@ function embCsr(ids, V) {
 }
 
 // 批次運算（與 train_step_device.js 的 extend 相同的核心，這裡重新掛上以免改動它）
-function extend(b) {
+// 注意力頭分組的選擇（headGroups）：數字＝固定組數（必須是整除 H 的正整數）；'auto'＝依形狀在執行時選：T≥256 且 H%4==0 用 4 組，其餘 1 組。預設（未指定）＝1，與現行行為相同。
+function attnHeadGroupSpec(o) {
+  const spec = o && o.headGroups !== undefined ? o.headGroups : 1;
+  if (spec === 'auto') return spec;
+  if (!(Number.isInteger(spec) && spec >= 1)) throw new Error('headGroups 必須是正整數或 auto（收到 ' + spec + '）');
+  return spec;
+}
+function resolveHeadGroups(spec, T, H) {
+  const G = spec === 'auto' ? (T >= 256 && H % 4 === 0 ? 4 : 1) : spec;
+  if (H % G !== 0) throw new Error('頭數 H=' + H + ' 必須能被組數 G=' + G + ' 整除');
+  return G;
+}
+// 注意力派發：G＝1 用產品核心與 16 位元組 uniform（與現行相同）；G＞1 用 *_HP 核心，G 組各一次（每組 hp＝H/G 頭）。
+// 32 位元組 uniform：T@0、H@4（完整頭數）、hd@8、sc@12、h0@16（該組第一個全域頭）、hp@20（該組頭數）。派發數＝T×hp。
+function dispatchAttn(b, spec, prodCode, hpCode, bufs, T, H, hd, sc) {
+  const G = resolveHeadGroups(spec, T, H);
+  if (G === 1) { const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = sc; b.dispatchRaw(prodCode, bufs, uni, T * H); return; }
+  const hp = H / G;
+  for (let g = 0; g < G; g++) {
+    const uni = new ArrayBuffer(32); const u = new Uint32Array(uni, 0, 6);
+    u[0] = T; u[1] = H; u[2] = hd; new Float32Array(uni, 12, 1)[0] = sc; u[4] = g * hp; u[5] = hp;
+    b.dispatchRaw(hpCode, bufs, uni, T * hp);
+  }
+}
+function extend(b, G) {
   const r = {};
   r.attnFwd = (q, k, v, T, H, hd) => {
     const ao = b.alloc(T * H * hd), pm = b.alloc(H * T * T);
@@ -194,7 +218,7 @@ function extend(b) {
   r.attnFwdKt = (q, kt, v, T, H, hd) => {
     const ao = b.alloc(T * H * hd), pm = b.alloc(H * T * T);
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = 1 / Math.sqrt(hd);
-    b.dispatchRaw(TS.WGSL_ATTN_FWD_KT, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], uni, T * H);
+    dispatchAttn(b, G, TS.WGSL_ATTN_FWD_KT, TS.WGSL_ATTN_FWD_KT_HP, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { ao: ao, pm: pm };
   };
   r.attnBwd = (dao, q, k, v, ao, pm, T, H, hd) => {
@@ -210,9 +234,9 @@ function extend(b) {
     const dk = b.alloc(T * H * hd), dv = b.alloc(T * H * hd), dq = b.alloc(T * H * hd);
     const dio = b.alloc(H * T);   // 每列的 di（[H][T]）：dQ 核心寫入，dK／dV 核心讀取（不再每個 (j,h) 重算）
     // 順序：先 dQ（寫 dio、dq），再 dK／dV（讀 dio）；同一批次的派發依序執行
-    b.dispatchRaw(TS.WGSL_ATTN_BWD_Q_VT, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], uni, T * H);
+    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_Q_VT, TS.WGSL_ATTN_BWD_Q_VT_HP, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], T, H, hd, 1 / Math.sqrt(hd));
     const daoT = r.transposeTH(dao, T, H, hd);   // dao 轉置（[H][hd][T]）：dK／dV 第一階段 lane 沿 i 合併讀取
-    b.dispatchRaw(TS.WGSL_ATTN_BWD_KV_DI, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], uni, T * H);
+    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI, TS.WGSL_ATTN_BWD_KV_DI_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { dq: dq, dk: dk, dv: dv };
   };
   // RMSNorm 反向：rows 列、寬度 width（qk-norm 時 rows＝T·頭數、width＝hd）
@@ -318,7 +342,8 @@ function initFor(init, name) {
 async function fullParamStepDevice(o) {
   const { nn, device, state: S, seqs, lr, wd = 0, clip = 1.0 } = o;
   const D = S.D; const { V, d, L, H, F, hd, KVH, kd, gqa, qkn } = D; const K = seqs.length;
-  const B = nn.createBatch(device), X = extend(B);
+  const HG = attnHeadGroupSpec(o);
+  const B = nn.createBatch(device), X = extend(B, HG);
   const t0 = (typeof performance !== 'undefined' ? performance : Date).now();
   const onesRow = (rows) => ({ buf: S.ones.buf, n: rows });
   // 增益梯度：列加總(dy ∘ x̂)，x̂ = rmsnorm(x, 1)；rows 列、寬度 width
