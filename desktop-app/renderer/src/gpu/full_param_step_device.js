@@ -339,10 +339,27 @@ function initFor(init, name) {
 
 // 一步（K 條序列）。o: { nn, device, state, seqs, lr, wd, clip }
 // 回傳 { loss, gradNorm, ms, stats }。參數與狀態在 GPU 內原地更新，步末只讀回損失列與梯度平方和。
+// 預建注意力頭分組管線（不動訓練狀態）：用一個 1 格的暫存批次跑三個 *_HP 核心，讓首次 G>1 的冷啟動不落在訓練步的段內。
+// 只寫暫存緩衝區，不碰參數、動量、方差；同一個 device 只做一次。
+const HG_PREWARMED = new WeakSet();
+async function prewarmHeadGroups(nn, device) {
+  if (HG_PREWARMED.has(device)) return;
+  const B = nn.createBatch(device);
+  const buf = () => B.upload(new Float32Array(1).fill(0));
+  const u = new ArrayBuffer(32); const uu = new Uint32Array(u, 0, 6); uu.set([1, 1, 1, 0, 0, 1]); new Float32Array(u, 12, 1)[0] = 1;
+  const a = buf(), b = buf(), c = buf(), d = buf(), e = buf(), f = buf(), g = buf(), h = buf();
+  B.dispatchRaw(TS.WGSL_ATTN_FWD_KT_HP, [a.buf, b.buf, c.buf, d.buf, e.buf], u, 1);
+  B.dispatchRaw(TS.WGSL_ATTN_BWD_Q_VT_HP, [a.buf, b.buf, c.buf, d.buf, e.buf, f.buf, g.buf], u, 1);
+  B.dispatchRaw(TS.WGSL_ATTN_BWD_KV_DI_HP, [a.buf, b.buf, c.buf, d.buf, e.buf, f.buf, g.buf, h.buf], u, 1);
+  await B.read([[f, 1]]);
+  HG_PREWARMED.add(device);
+}
+
 async function fullParamStepDevice(o) {
   const { nn, device, state: S, seqs, lr, wd = 0, clip = 1.0 } = o;
   const D = S.D; const { V, d, L, H, F, hd, KVH, kd, gqa, qkn } = D; const K = seqs.length;
   const HG = attnHeadGroupSpec(o);
+  if (HG !== 1) await prewarmHeadGroups(nn, device);
   const B = nn.createBatch(device), X = extend(B, HG);
   const t0 = (typeof performance !== 'undefined' ? performance : Date).now();
   const onesRow = (rows) => ({ buf: S.ones.buf, n: rows });
@@ -513,4 +530,4 @@ function loadResident(device, S, snap) {
   return S;
 }
 
-module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend };
+module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend, prewarmHeadGroups };
