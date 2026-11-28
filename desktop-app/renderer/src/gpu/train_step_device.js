@@ -564,5 +564,23 @@ const WGSL_ATTN_BWD_KV_DI = (() => {
   return s;
 })();
 
+// 頭分組版（hp）：uniform 增加 h0（組內第一個全域頭）與 hp（組頭數）；派發數 = T × hp；
+// 全域頭 h = h0 + idx % hp，列 row = idx / hp。pm、dio 仍以全域頭索引寫入。預設不使用，只有編排層明確選用。
+// 與不分組核心逐位相同已由 attn 驗證（L、XL，hp=4/2/1）。uniform 為 ArrayBuffer(32)。
+function hpVariant(src) {
+  let s = src;
+  const rep = (a, b) => { if (s.indexOf(a) < 0) throw new Error('hpVariant anchor missing: ' + a.slice(0, 50)); s = s.split(a).join(b); };
+  rep('struct P { T: u32, H: u32, hd: u32, sc: f32 }', 'struct P { T: u32, H: u32, hd: u32, sc: f32, h0: u32, hp: u32 }');
+  rep('if (idx >= u.T * u.H) { return; }', 'if (idx >= u.T * u.hp) { return; }');
+  // 列索引變數依核心不同：前向與 dQ 用 let i，dK／dV 用 let j；只會出現其一
+  if (s.indexOf('let i = idx / u.H;') >= 0) rep('let i = idx / u.H;', 'let i = idx / u.hp;');
+  if (s.indexOf('let j = idx / u.H;') >= 0) rep('let j = idx / u.H;', 'let j = idx / u.hp;');
+  rep('let h = idx % u.H;', 'let h = u.h0 + idx % u.hp;');
+  return s;
+}
+const WGSL_ATTN_FWD_KT_HP = hpVariant(WGSL_ATTN_FWD_KT);
+const WGSL_ATTN_BWD_Q_VT_HP = hpVariant(WGSL_ATTN_BWD_Q_VT);
+const WGSL_ATTN_BWD_KV_DI_HP = hpVariant(WGSL_ATTN_BWD_KV_DI);
+
 module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_MLP_BWD,
-  WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };
+  WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, WGSL_ATTN_FWD_KT_HP, WGSL_ATTN_BWD_Q_VT_HP, WGSL_ATTN_BWD_KV_DI_HP, hpVariant, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };
