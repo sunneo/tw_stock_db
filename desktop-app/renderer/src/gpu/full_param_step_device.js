@@ -342,6 +342,20 @@ function initFor(init, name) {
 // 預建注意力頭分組管線（不動訓練狀態）：用一個 1 格的暫存批次跑三個 *_HP 核心，讓首次 G>1 的冷啟動不落在訓練步的段內。
 // 只寫暫存緩衝區，不碰參數、動量、方差；同一個 device 只做一次。
 const HG_PREWARMED = new WeakSet();
+// 小尺寸暖機（不動訓練狀態）：在獨立的暫存常駐狀態上跑一整步（S 規模），把步內用到的核心管線先建好。
+// 與訓練狀態分開配置，不改參數、動量、方差；同一個 device 只做一次。量測見提交訊息（XL 第 0 步最大單段 102–155 ms）。
+const SMALL_WARM_CFG = { V: 258, d: 32, L: 2, H: 4, kvH: 2, F: 64, T: 12, qkNorm: true };
+const SMALL_WARMED = new WeakSet();
+async function warmSmallStep(nn, device) {
+  if (SMALL_WARMED.has(device)) return;
+  SMALL_WARMED.add(device);
+  const LDM = require('../studio/llm_full_data.js');
+  const init = LDM.makeInit(SMALL_WARM_CFG, 1);
+  const seq = Array.from({ length: SMALL_WARM_CFG.T + 1 }, (_, i) => (i * 37 + 11) % SMALL_WARM_CFG.V);
+  const S = makeResidentState(device, SMALL_WARM_CFG, init);
+  await fullParamStepDevice({ nn: nn, device: device, state: S, seqs: [seq], lr: 1e-3, wd: 0.01, clip: 1, headGroups: 'auto' });
+  await device.queue.onSubmittedWorkDone();
+}
 async function prewarmHeadGroups(nn, device) {
   if (HG_PREWARMED.has(device)) return;
   const B = nn.createBatch(device);
@@ -359,7 +373,7 @@ async function fullParamStepDevice(o) {
   const { nn, device, state: S, seqs, lr, wd = 0, clip = 1.0 } = o;
   const D = S.D; const { V, d, L, H, F, hd, KVH, kd, gqa, qkn } = D; const K = seqs.length;
   const HG = attnHeadGroupSpec(o);
-  if (HG !== 1) await prewarmHeadGroups(nn, device);
+  if (HG !== 1) { await prewarmHeadGroups(nn, device); await warmSmallStep(nn, device); }
   const B = nn.createBatch(device), X = extend(B, HG);
   const t0 = (typeof performance !== 'undefined' ? performance : Date).now();
   const onesRow = (rows) => ({ buf: S.ones.buf, n: rows });
@@ -530,4 +544,4 @@ function loadResident(device, S, snap) {
   return S;
 }
 
-module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend, prewarmHeadGroups };
+module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend, prewarmHeadGroups, warmSmallStep };
