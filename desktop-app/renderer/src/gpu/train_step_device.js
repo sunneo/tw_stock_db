@@ -232,6 +232,38 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 `;
+// RMSNorm 反向（並行版）：一個工作群組（64 執行緒）一列，列內合併讀取（步幅 64），兩次樹狀歸約（共用記憶體）。
+// 派發數＝列數（rows）。與 WGSL_RMS_BWD 的運算相同，但歸約順序不同，結果會有極小差異（相對約 1e-7）。
+// 量測（rows=256、d=512）：現行 1.95–2.18 ms、本版 0.90–1.00 ms、純讀寫下限 0.85–0.90 ms（同批、交錯、3 輪）。
+const WGSL_RMS_BWD_PAR = `
+struct P { T: u32, d: u32, eps: f32 }
+@group(0) @binding(0) var<storage, read> dy: array<f32>;
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> g: array<f32>;
+@group(0) @binding(3) var<storage, read_write> dx: array<f32>;
+@group(0) @binding(4) var<uniform> u: P;
+var<workgroup> red: array<f32, 64>;
+// @kernel rms_bwd_par
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let t = wid.x; let tid = lid.x;
+  var ss: f32 = 0.0;
+  for (var i: u32 = tid; i < u.d; i = i + 64u) { let xv = x[t * u.d + i]; ss = ss + xv * xv; }
+  red[tid] = ss; workgroupBarrier();
+  for (var s: u32 = 32u; s > 0u; s = s / 2u) { if (tid < s) { red[tid] = red[tid] + red[tid + s]; } workgroupBarrier(); }
+  let inv = 1.0 / sqrt(red[0] / f32(u.d) + u.eps);
+  workgroupBarrier();
+  var md: f32 = 0.0;
+  for (var i: u32 = tid; i < u.d; i = i + 64u) { md = md + dy[t * u.d + i] * g[i] * x[t * u.d + i] * inv; }
+  red[tid] = md; workgroupBarrier();
+  for (var s: u32 = 32u; s > 0u; s = s / 2u) { if (tid < s) { red[tid] = red[tid] + red[tid + s]; } workgroupBarrier(); }
+  let mdv = red[0] / f32(u.d);
+  for (var i: u32 = tid; i < u.d; i = i + 64u) {
+    let xh = x[t * u.d + i] * inv;
+    dx[t * u.d + i] = inv * (dy[t * u.d + i] * g[i] - xh * mdv);
+  }
+}
+`;
 const WGSL_MLP_BWD = `
 struct P { n: u32 }
 @group(0) @binding(0) var<storage, read> da: array<f32>;
@@ -582,5 +614,5 @@ const WGSL_ATTN_FWD_KT_HP = hpVariant(WGSL_ATTN_FWD_KT);
 const WGSL_ATTN_BWD_Q_VT_HP = hpVariant(WGSL_ATTN_BWD_Q_VT);
 const WGSL_ATTN_BWD_KV_DI_HP = hpVariant(WGSL_ATTN_BWD_KV_DI);
 
-module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_MLP_BWD,
+module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_MLP_BWD,
   WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, WGSL_ATTN_FWD_KT_HP, WGSL_ATTN_BWD_Q_VT_HP, WGSL_ATTN_BWD_KV_DI_HP, hpVariant, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };
