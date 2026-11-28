@@ -243,7 +243,7 @@ function extend(b, G) {
   r.rmsnormBwd = (dy, x, g, rows, width, eps) => {
     const dx = b.alloc(rows * width);
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 2).set([rows, width]); new Float32Array(uni, 8, 1)[0] = eps;
-    b.dispatchRaw(TS.WGSL_RMS_BWD, [dy.buf, x.buf, g.buf, dx.buf], uni, Math.ceil(rows / 64));
+    b.dispatchRaw(TS.WGSL_RMS_BWD_PAR, [dy.buf, x.buf, g.buf, dx.buf], uni, rows);   // 並行版：每列一個工作群組（見 train_step_device.js）
     return dx;
   };
   r.mlpBwd = (da, g, u, n) => {
