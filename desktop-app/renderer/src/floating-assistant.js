@@ -11992,7 +11992,9 @@ return { DEFAULTS, MODES, SHARE_MIN, SHARE_MAX, SHARE_STEP, NOTE, normalize, can
                             const sleepMs = (ms) => new Promise((res) => setTimeout(res, ms));
                             const autoCache = LF.autoCache || (LF.autoCache = LFA.createCache());
                             const autoSelect = async () => {
+                                const aT0 = Date.now();
                                 const gpu = h.llmFullGpu ? await h.llmFullGpu().catch((e) => ({ device: null, reason: 'WebGPU 取得失敗：' + String((e && e.message) || e) })) : null;
+                                const gpuMs = Date.now() - aT0;
                                 const gpuKey = gpu && gpu.device ? String(gpu.info || 'webgpu') : 'none';
                                 const verRaw = typeof h.appVersion === 'function' ? await h.appVersion().catch(() => null) : h.appVersion;
                                 const key = LFA.makeKey({ cfg: job.cfg, gpu: gpuKey, version: verRaw || 'unknown' });
@@ -12005,6 +12007,7 @@ return { DEFAULTS, MODES, SHARE_MIN, SHARE_MAX, SHARE_STEP, NOTE, normalize, can
                                 else {
                                     try {
                                         const samples = [];
+                                        const cwT0 = Date.now();
                                         await LFR.runCudaweb({
                                             job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, nn: gpu.nn, device: gpu.device, cfg: job.cfg, init,
                                             fullParamStep: gpu.fullParamStep, makeResidentState: gpu.makeResidentState, readResident: gpu.readResident, loadResident: gpu.loadResident,
@@ -12012,14 +12015,16 @@ return { DEFAULTS, MODES, SHARE_MIN, SHARE_MAX, SHARE_STEP, NOTE, normalize, can
                                             sha256: (b) => Asset.sha256Hex(b instanceof Uint8Array ? b : new Uint8Array(b)), encodeTensors: CKC.encodeTensors, decodeTensors: CKC.decodeTensors,
                                         });
                                         const med = LFA.medianWarm(samples);
-                                        trials.cudaweb = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
-                                    } catch (e) { trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                        trials.cudaweb = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples, wallMs: Date.now() - cwT0 } : { ok: true, ms: med, reason: null, samples: samples, wallMs: Date.now() - cwT0 };
+                                    } catch (e) { trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 試跑失敗：' + String((e && e.message) || e), samples: [], wallMs: null }; }
                                 }
                                 // cpu-py 試跑（主行程的 llm_full_cpu.py，同一份工作檔，只跑 TRIAL 步）
                                 if (!h.desktop) trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 不可用：' + NOT_DESKTOP, samples: [] };
                                 else {
                                     try {
+                                        const cpT0 = Date.now();
                                         const r = await callHost('studio_llmfull_start', { name: name + '-trial', job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, init }, 60000);
+                                        const cpSpawnMs = Date.now() - cpT0;
                                         if (r.ok === false) throw new Error(r.error || 'cpu-py 試跑啟動失敗');
                                         if (!r.jobId) throw new Error('cpu-py 試跑啟動失敗：主行程沒有回傳 jobId');
                                         const samples = []; let st = null; const t0 = Date.now();
@@ -12033,13 +12038,15 @@ return { DEFAULTS, MODES, SHARE_MIN, SHARE_MAX, SHARE_STEP, NOTE, normalize, can
                                         }
                                         (st.records || []).forEach((rec) => { if (typeof rec.ms === 'number') samples.push(rec.ms); });
                                         const med = LFA.medianWarm(samples);
-                                        trials.cpuPy = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
-                                    } catch (e) { trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                        trials.cpuPy = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples, wallMs: Date.now() - cpT0, spawnMs: cpSpawnMs } : { ok: true, ms: med, reason: null, samples: samples, wallMs: Date.now() - cpT0, spawnMs: cpSpawnMs };
+                                    } catch (e) { trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 試跑失敗：' + String((e && e.message) || e), samples: [], wallMs: null }; }
                                 }
                                 const decision = LFA.decide(trials.cudaweb, trials.cpuPy);
                                 const at = Date.now();
-                                autoCache.set(key, { decision: decision, trials: trials, at: at });
-                                return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at });
+                                // 等待時間分解（量測用）：gpu 取得、cudaweb 試跑、cpu-py 試跑（含啟動）、整段自動選擇
+                                const phases = { gpuMs: gpuMs, cudawebMs: trials.cudaweb.wallMs == null ? null : trials.cudaweb.wallMs, cpuPyMs: trials.cpuPy.wallMs == null ? null : trials.cpuPy.wallMs, cpuPySpawnMs: trials.cpuPy.spawnMs == null ? null : trials.cpuPy.spawnMs, totalMs: at - aT0 };
+                                autoCache.set(key, { decision: decision, trials: trials, at: at, phases: phases });
+                                return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at, phases: phases });
                             };
                             LF.state = 'selecting'; LF.name = name; LF.error = null;
                             try { selection = Object.assign({ mode: 'auto' }, await autoSelect()); }
