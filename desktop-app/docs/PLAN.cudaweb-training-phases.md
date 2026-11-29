@@ -1936,4 +1936,4 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
   - 第二輪：(a) 產品 RSS 量測（需主行程量測工具）、大語料；S1 的 datasets 實際比對（本機未安裝 `datasets`，安裝需使用者同意，來源 PyPI）。
   - P9：(c) gated 真實下載整合。
 - **P3（原 P3 至 P7）**：P3 的前置是 P2 的 S1 至 S5；BFS 下 S1（datasets 比對）與 S5 以「第一輪的 (e)」為準先放行，S1 的真 datasets 比對留第二輪，風險是打包只對「等價重現」驗證，不是對 datasets 本身。
-- **上游注意**：P3 的 MoE 路由、VLM 影像運算、Diffusion（UNet／DiT）運算若 cudaweb 缺運算，需要的是 js-gpgpu 的新增（上游），不是改 FA 內的子模組檔案；做法是在 `D:\Downloads\js-gpgpu` 加運算與測試、由管理者推送後升 FA 的子模組指標。
+- **上游注意**：P3 的 MoE 路由、VLM 影像運算、Diffusion（UNet／DiT）運算若 cudaweb 缺運算，需要的是 js-gpgpu 的新增（上游），不是改 FA 內的子模組檔案；做法是在 `D:\Downloads\js-gpgpu` 加運算與測試、由管理者推送後升 FA 的子模組指標（使用者 2026-11-29 同意：缺的運算直接加在 js-gpgpu 並推送；版本 1.1.0 起；子層只在本機寫與測試、不推）。
