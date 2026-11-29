@@ -1187,6 +1187,18 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - 未做（M1 之後）：datasets 比對（datasets 與 transformers 未安裝，只比 tokenizers）、打包、批次與洗牌、讀取位置進檢查點（S3）、cpu-py 與 cudaweb 預訓練跑通（S4）、無遮罩注意力分開測試（S5）、gated 資料集錯誤（§6-8）。
 - 未在真 Electron 中用 fap 實際讀檔（目前只有 Node 測試）。
 
+**M2 進度（2026-11-29，子層，提交 8ed7c31fb）**
+- 新增 `renderer/src/studio/p2_pretrain_data.js`（純邏輯）：分片順序由 seed 與 epoch 決定（可重現）；分片內逐行串流，單次讀取不超過 chunkSize；打包成長 T+1 窗口、文件之間插一個 EOS、不補齊；批次（B 窗）；尾端不足一批丟棄；讀取位置 state 可 JSON 序列化（epoch、分片序、消費過的那行起點、進位區、窗口數、略過行數、指紋）；續訓從消費過的那行重讀並跳過，不重複、不遺漏。
+- 測試 `p2_pretrain_data_test.js`：12 項全過。S1 的 tokenizers 部分（HF tokenizers 的 id 接成流，窗口與真值逐位一致）；分段大小 7／64／65536 相同；續訓在每個批次切點（含 epoch 切換）逐位相同；指紋不符拒絕；空分片明確報錯。
+- 決定（歧義自決）：不做「洗牌緩衝區」，只洗分片順序（緩衝區需要額外狀態，且會讓讀取位置變大）；不足一批丟棄；無遮罩＝每個位置都計損失。
+- **S3 在訓練器層級（cpu-py，已量）**：`scripts/eval/p2_pretrain_cpu_check.js`，V=321（BPE 320 個 id＋EOS）、d32 L2 H4 kvH2 F64 T12、12 步、rows 62 列（循環）。直跑 12 步 vs 跑 6 步存檔＋續訓 6 步：第 1–12 步損失逐位相同（最大差 0）；續訓的 next_batch＝6、12，與讀取器窗口位置一致。cpu-py 每步中位數 23.6 ms（只量這一次，未重複，僅供參考）。注意：12 步損失在 5.74–5.84 之間，約等於 ln 321＝5.77，沒有看到明顯下降；這只證明路徑可跑與續訓一致，不是學習效果的證據。
+- **S4 未通過（cpu-py 已跑通，cudaweb 未跑）**：cudaweb 目前只能經 `/api/llmfull/start` 收 `trainText`，由 `rowsFromJsonl` 做位元組級打包，接不進 P2 的 BPE 打包與讀取位置。要接上需要改 `studio_server_core.js`（屬 attn 的檔案，未改）；且 cudaweb 真跑需要 GPU 鎖。另 cpu-py 的產品續訓還標「尚未接上」（`studio_server_core.js` 的 `resume` 分支）。
+- **S2 未通過（未量）**：要對大檔量峰值 RSS 必須有範圍讀取 IPC（見上「待決定」），尚未決定；目前只驗單次讀取上限（`chunkSize`），不是 RSS。
+- **S1 datasets 部分未做**：`datasets` 本機未安裝（`python -c "import datasets"` 回 ModuleNotFoundError）；tokenizers 0.23.3 與 torch 2.14.1 已在本機。要做 datasets 比對需要安裝 `datasets`（來源 PyPI，大小未量，未下載）；需要使用者同意後才裝。
+- **S5 未做**：無遮罩路徑與因果遮罩分開測試；本次沒有動注意力程式，尚無需要分開的路徑。
+- **fap 實際讀取（工作項 1）未做**：依上節「待決定」，等管理者決定是否新增範圍讀取 IPC。
+- 未做：讀取位置進產品檢查點（`llm_full_run.js` 與 `llm_full_cpu.py` 目前只存 `next_batch`）；gated 資料集錯誤（工作項 8）。
+
 **go／no-go**：S1 至 S5 全過才進 P3。
 
 **證據**：（待填）
