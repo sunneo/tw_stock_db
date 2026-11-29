@@ -90,6 +90,12 @@ const startBody = (extra) => Object.assign({ name: 'coop1', backend: 'cudaweb', 
   check('G10 協作開始：回報 backend coop、batch 2', r.s === 200 && r.j.backend === 'coop' && r.j.batch === 2, r.j);
   for (let i = 0; i < 200; i++) { const st = await t.req('GET', '/api/llmfull/status'); if (st.j.state !== 'running') break; await new Promise((res) => setTimeout(res, 20)); }
 
+  // G11 續訓：沒有協作檢查點 → 409 並寫明原因（不退回單後端）
+  t = mk({ hostOps: { studio_coop_cpu_open: () => ({ ok: true, id: 'cpu-2', layout: LAYOUT }), studio_coop_cpu_close: () => ({ ok: true }) } });
+  r = await t.req('POST', '/api/llmfull/start', startBody({ coop: { enabled: true, batch: 2 }, resume: true, steps: 1 }));
+  // 沒有任何檢查點時，通用的「沒有可續訓的檢查點」先擋（與協作無關）；有非協作檢查點時才會走到協作專用訊息（此處無法構造）
+  check('G11 協作續訓但沒有檢查點 → 409 並寫明原因', r.s === 409 && /沒有可續訓的/.test(r.j.error), r.j);
+
   console.log('\n' + ok + ' passed, ' + bad + ' failed');
   process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error('ERROR', e && e.stack); process.exit(1); });
