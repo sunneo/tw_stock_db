@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * gpgpu-deps.js — 只讀的依賴分析：掃描 renderer/src/gpu 每個模組的依賴，列出三種邊與分層違規。
+ *   1. require：require('./x.js')（只看 './' 本地相對路徑）
+ *   2. UMD 全域：模組掛 self.FaXxx（提供方）、其他檔案讀取 .FaXxx（使用方）
+ *   3. 依賴注入：呼叫端 `const V = require('./x.js')` 之後以 `key: V` 傳進去（呼叫端 → x）；
+ *      被注入方以 o.key / opts.key 讀取（只記錄，不畫成依賴邊，因為真正的依賴在呼叫端）。
+ * 分層（rank 越小越下層）：base 0；ops、frontend-opencl、frontend-cudaweb 為 1；client 為 2。
+ * 違規 = 下層（rank 小）依賴上層（rank 大）。test / tool 不參與違規判定，只列邊。
+ * 只讀檔案，不寫任何東西。用法：node scripts/gpgpu-deps.js [--json]
+ * 限制：逐行以 // 與 * 開頭略過註解；字串內的 require 文字仍會被計入（未逐字解析）。
+ */
+const fs = require('fs');
+const path = require('path');
+
+const RANK = { base: 0, ops: 1, 'frontend-opencl': 1, 'frontend-cudaweb': 1, client: 2 };
+
+// 分類規則（依檔名，先命中者為準）。沒命中的歸 unclassified，要人工補。
+const RULES = [
+  [/_test\.(js|py)$|\.test\.js$/, 'test'],
+  [/^(bench_|cpu_gemm_bench|cpu_gemm_multi_bench|cpu_gemm_race_run|async_overlap_fake_bench|bench_run|node_eval)/, 'tool'],
+  [/^mp_core\.js$/, 'base'],
+  [/^(cl_|clc_|spv_)/, 'frontend-opencl'],
+  [/^(cudaweb_|cudnn_subset)/, 'frontend-cudaweb'],
+  [/^(gpu_core|gpu_fakes|kernel_gen|kernel_templates|kernel_select|kernel_race|gpu_pool|gpu_mem|gpu_async_queue|gpu_preload|gpu_limits|device_pick|variant_race|variant_table|mm_geom|kir|kir_|graph_session|profile_priors|nr_gen_params|gpu_race_device)/, 'base'],
+  [/^(nn_ops|mm_|conv_|attn_|fused_ops|infer_ops|infer_poc_core|matmulnbits_|cpu_gemm|cpu_share|hetero_|q8mm_splitk|o1m_|layer_batch|head_service)/, 'ops'],
+  [/^(qwen_|whisper_|moss_|midi_|llm_|llava_|vit_|smolvlm_|onnx_|train_|full_param_|studio|lora)/, 'client'],
+];
+
+function classify(file) {
+  for (const [re, layer] of RULES) if (re.test(file)) return layer;
+  return 'unclassified';
+}
+
+function rankOf(layer) {
+  return Object.prototype.hasOwnProperty.call(RANK, layer) ? RANK[layer] : null;
+}
+
+function stripComments(src) {
+  return src.split(/\r?\n/).filter((ln) => {
+    const t = ln.trim();
+    return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+  }).join('\n');
+}
+
+function toModule(p) {
+  const base = p.replace(/^\.\//, '');
+  return /\.(js|py)$/.test(base) ? base : base + '.js';
+}
+
+function analyze(dir) {
+  const files = fs.readdirSync(dir).filter((f) => /\.js$/.test(f) && fs.statSync(path.join(dir, f)).isFile()).sort();
+  const src = {};
+  for (const f of files) src[f] = stripComments(fs.readFileSync(path.join(dir, f), 'utf8'));
+
+  // UMD 提供方：name -> file（模組自己掛的）
+  const provides = {};
+  for (const f of files) {
+    const re = /\.(Fa[A-Z]\w*)\s*=[^=]/g;
+    let m;
+    while ((m = re.exec(src[f]))) provides[m[1]] = provides[m[1]] || f;
+  }
+  // 嵌入腳本替模組掛的全域（scripts/embed-code-ui.js 的 self.FaXxx = module.exports）。只記錄，不當作 gpu 內的提供方。
+  const embedProvided = {};
+  const embedPath = path.join(dir, '..', '..', '..', 'scripts', 'embed-code-ui.js');
+  if (fs.existsSync(embedPath)) {
+    const es = fs.readFileSync(embedPath, 'utf8');
+    const re = /self\.(Fa[A-Z]\w*)\s*=\s*module\.exports/g;
+    let m;
+    while ((m = re.exec(es))) embedProvided[m[1]] = true;
+  }
+
+  const edges = []; // {from,to,type,detail}
+  const unresolvedUmd = [];
+  const injectKeysRead = {}; // key -> count（被注入方讀取）
+  const injectWired = []; // {caller,key,target}（先收全部，最後只留被讀取的 key 且呼叫端不是測試／工具）
+  const injectCandidates = [];
+  const missingRequire = [];
+  const externalEdges = []; // gpu → gpu 以外（../）的 require，不做分層判定
+
+  for (const f of files) {
+    const text = src[f];
+    // 1. require
+    const reReq = /require\(\s*['"`](\.\.?\/[^'"`]+)['"`]\s*\)/g;
+    let m;
+    const seen = new Set();
+    while ((m = reReq.exec(text))) {
+      if (m[1].startsWith('../')) {
+        // 跨資料夾（例如 ../studio/…）：只記錄，不納入分層判定
+        const ext = path.posix.normalize('renderer/src/gpu/' + m[1]);
+        const k = 'ext>' + ext;
+        if (!seen.has(k)) { seen.add(k); externalEdges.push({ from: f, to: ext }); }
+        continue;
+      }
+      const to = toModule(m[1]);
+      if (!files.includes(to)) { missingRequire.push({ from: f, to }); continue; }
+      if (to === f) continue;
+      const k = 'require>' + to;
+      if (!seen.has(k)) { seen.add(k); edges.push({ from: f, to, type: 'require' }); }
+    }
+    // 2. UMD 使用方
+    const provideHere = new Set();
+    const reProv = /\.(Fa[A-Z]\w*)\s*=[^=]/g;
+    while ((m = reProv.exec(text))) provideHere.add(m[1]);
+    const reUse = /\.(Fa[A-Z]\w*)\b/g;
+    const useSeen = new Set();
+    while ((m = reUse.exec(text))) {
+      const name = m[1];
+      if (provideHere.has(name) || useSeen.has(name)) continue;
+      useSeen.add(name);
+      if (provides[name] && provides[name] !== f) edges.push({ from: f, to: provides[name], type: 'umd', detail: name });
+      else if (!provides[name]) unresolvedUmd.push({ file: f, name, byEmbed: !!embedProvided[name] });
+    }
+    // 3. 注入：變數綁定 require，再以 key: 變數 傳入
+    const varMod = {};
+    const reBind = /(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"`](\.\/[^'"`]+)['"`]\s*\)/g;
+    while ((m = reBind.exec(text))) varMod[m[1]] = toModule(m[2]);
+    const reKey = /\b([A-Za-z_]\w*)\s*:\s*(\w+)\b/g;
+    while ((m = reKey.exec(text))) {
+      if (Object.prototype.hasOwnProperty.call(varMod, m[2]) && varMod[m[2]] !== f) {
+        injectCandidates.push({ caller: f, key: m[1], target: varMod[m[2]] });
+      }
+    }
+    // 被注入方讀取 o.key.fn( / opts.key.fn(
+    const reOpt = /\b(?:o|opts|opt|deps|options)\.(\w+)\.\w+\s*\(/g;
+    while ((m = reOpt.exec(text))) injectKeysRead[m[1]] = (injectKeysRead[m[1]] || 0) + 1;
+  }
+  // 只保留：key 在被注入方讀取清單中，且呼叫端是有分層的檔案（測試與工具不算接線）
+  const seenInj = new Set();
+  for (const c of injectCandidates) {
+    if (!injectKeysRead[c.key]) continue;
+    const lay = classify(c.caller);
+    if (lay === 'test' || lay === 'tool') continue;
+    const k = c.caller + '|' + c.key + '|' + c.target;
+    if (seenInj.has(k)) continue;
+    seenInj.add(k);
+    injectWired.push({ caller: c.caller, key: c.key, target: c.target });
+    edges.push({ from: c.caller, to: c.target, type: 'inject', detail: c.key });
+  }
+
+  const layerOf = {};
+  for (const f of files) layerOf[f] = classify(f);
+
+  const violations = edges.filter((e) => {
+    const a = rankOf(layerOf[e.from]);
+    const b = rankOf(layerOf[e.to]);
+    return a !== null && b !== null && a < b;
+  }).map((e) => ({ ...e, fromLayer: layerOf[e.from], toLayer: layerOf[e.to] }));
+
+  const byLayer = {};
+  for (const f of files) byLayer[layerOf[f]] = (byLayer[layerOf[f]] || []).concat(f);
+
+  return { files, layerOf, byLayer, edges, violations, provides, unresolvedUmd, injectWired, injectKeysRead, missingRequire, externalEdges };
+}
+
+function formatMarkdown(r) {
+  const out = [];
+  out.push('# gpgpu-deps 分析結果');
+  out.push('');
+  out.push('檔案數：' + r.files.length);
+  out.push('');
+  out.push('## 每層檔案數');
+  for (const layer of Object.keys(r.byLayer).sort()) out.push('- ' + layer + '：' + r.byLayer[layer].length);
+  out.push('');
+  out.push('## 反向依賴（下層依賴上層）違規：' + r.violations.length);
+  for (const v of r.violations) {
+    out.push('- [' + v.type + (v.detail ? ' ' + v.detail : '') + '] ' + v.from + '（' + v.fromLayer + '）→ ' + v.to + '（' + v.toLayer + '）');
+  }
+  out.push('');
+  out.push('## 未分類檔案（需人工補規則）');
+  for (const f of r.byLayer.unclassified || []) out.push('- ' + f);
+  out.push('');
+  out.push('## 依賴注入接線（呼叫端 key → 模組）');
+  for (const w of r.injectWired) out.push('- ' + w.caller + ' ' + w.key + ' → ' + w.target);
+  out.push('');
+  out.push('## 被注入方讀取的 key（o.key.fn(…)）');
+  for (const k of Object.keys(r.injectKeysRead).sort()) out.push('- ' + k + '：' + r.injectKeysRead[k]);
+  out.push('');
+  out.push('## UMD 未解析的 Fa* 名稱（沒有任何檔案提供）');
+  for (const u of r.unresolvedUmd) out.push('- ' + u.file + ' 讀取 ' + u.name);
+  out.push('');
+  out.push('## 跨資料夾 require（gpu → 其他資料夾，未納入分層）');
+  for (const x of r.externalEdges) out.push('- ' + x.from + ' → ' + x.to);
+  out.push('');
+  out.push('## require 指向不存在的檔案');
+  for (const m of r.missingRequire) out.push('- ' + m.from + ' → ' + m.to);
+  return out.join('\n') + '\n';
+}
+
+module.exports = { analyze, classify, formatMarkdown, RANK };
+
+if (require.main === module) {
+  const dir = path.join(__dirname, '..', 'renderer', 'src', 'gpu');
+  const r = analyze(dir);
+  if (process.argv.includes('--json')) process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+  else process.stdout.write(formatMarkdown(r));
+}
