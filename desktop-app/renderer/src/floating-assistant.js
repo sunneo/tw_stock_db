@@ -122310,6 +122310,8 @@ ${fnData.code}
             desktop: this._studioDesktop(),
             // cudaweb 實際狀態：沿用 _cudawebRuntime()（同一個 gpu_core 執行期），回傳 backendInfo；取不到就把原因帶回去
             llmFullGpu: () => me._llmFullGpu(),
+            // 應用程式版本（主行程 app.getVersion()，經 fa:system:info）：自動選後端的快取鍵用；取不到就回 null（快取鍵退為 unknown）
+            appVersion: async () => { try { const si = await window.desktopAPI.systemInfo(); return si && si.appVersion ? String(si.appVersion) : null; } catch (_) { return null; } },
             cudawebEnvProbe: async () => { try { const rt = me._cudawebRuntime(); return rt ? await rt.backendInfo() : null; } catch (e) { return { deviceReady: false, probeReason: 'cudaweb 執行期取不到：' + String((e && e.message) || e) }; } },
             get storage() { return me._studioStoreSync; },
             get builtin() { return me._studioBuiltin(); },

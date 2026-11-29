@@ -233,6 +233,15 @@ function mk(desktop, hostOps) {
   check('自動：沒有 WebGPU 且 cpu-py 也失敗 → 退回 cpu-py 並寫出兩邊原因', r.s === 409 || r.j.backend === 'cpu-py', r.j);
   r = await lf5.req('GET', '/api/llmfull/status');
   check('自動：沒有 WebGPU 時選擇結果寫明 cudaweb 不可用的原因', r.j.selection && r.j.selection.backend === 'cpu-py' && /cudaweb 不可用/.test(r.j.selection.reason), r.j.selection);
+  // 協作開關：預設關；沒有 cudaweb 開不了且寫原因；有 cudaweb 可以開並持久保存（prefs.heteroCoop）
+  r = await lf5.req('GET', '/api/hetero/coop');
+  check('協作開關：預設關閉、說明標明實驗功能', r.j.prefs.enabled === false && /實驗功能/.test(r.j.note), r.j);
+  r = await lf5.req('POST', '/api/hetero/coop', { enabled: true });
+  check('協作開關：沒有 cudaweb 時開不了，寫出原因', r.s === 409 && /cudaweb 不可用/.test(r.j.error) && lf5.h.prefsGet().heteroCoop === undefined, r.j);
+  r = await lf4.req('POST', '/api/hetero/coop', { enabled: true, mode: 'auto', cudawebShare: 0.62 });
+  check('協作開關：有 cudaweb 可開，比例對齊 0.05 並持久保存', r.s === 200 && r.j.prefs.enabled === true && r.j.prefs.cudawebShare === 0.6 && lf4.h.prefsGet().heteroCoop.enabled === true, r.j);
+  r = await lf4.req('GET', '/api/hetero/coop');
+  check('協作開關：重讀保留設定與可否開啟的狀態', r.j.prefs.mode === 'auto' && r.j.canEnable.ok === true, r.j);
   r = await w2.req('POST', '/api/train/start', { name: 'ck', backend: 'wasm-web', cfg: { steps: 10, fromAsset: 'lora/a' } }); check('網頁版開始訓練走 h.webTrain', r.j.ok && r.j.web && r.j.jobId === 'web1_x' && wlog[0][1].cfg.steps === 10, r.j);
   r = await w2.req('POST', '/api/train/start', { name: 'bad name/..', backend: 'wasm-web' }); check('名稱不合法被擋', r.s === 400);
   r = await w2.req('POST', '/api/train/start', { name: 'f', backend: 'wasm-web', cfg: { fail: 1 } }); check('宿主回失敗時 409 並帶原因', r.s === 409 && /沒有可用資料/.test(r.j.error), r.j);
