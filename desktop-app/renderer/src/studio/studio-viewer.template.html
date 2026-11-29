@@ -453,6 +453,8 @@ T.train=async function(body){
   if(r.hw)out.appendChild(h('div',{style:'color:var(--mut);font-size:12px;margin-top:4px',text:'電腦：'+r.hw.cpuModel+'，'+r.hw.cores+' 個核心；訓練會用 '+r.threads+' 個（Configure：'+(r.config.cpuCores==='auto'?'自動＝全部減 1':r.config.cpuCores)+'）'}));
   // 設定
   if(r.config){var cc=h('input',{type:'text',value:String(r.config.cpuCores),style:'width:80px'});out.appendChild(h('div',{'class':'row'},[h('span',{text:'核心數（auto 或整數）'}),cc,h('button',{text:'套用',onclick:async function(){var v=/^\d+$/.test(cc.value)?parseInt(cc.value,10):cc.value;var x=await api('POST','/api/config',{patch:{cpuCores:v}});alert(x.ok===false?x.error:(x.errors.concat(x.warnings).join('\n')||'已更新'));build()}})]))}
+  // 協作（實驗功能，預設關）與全參數（llm_full）後端自動選擇
+  coopPanel(out); llmFullPanel(out);
   // 基準
   out.appendChild(h('div',{'class':'grp',text:'基準測試'}));var bb=h('div',{'class':'row'}),bt=h('div');
   var bStart=h('button',{text:'跑基準測試',disabled:!r.desktop,onclick:async function(){var x=await api('POST','/api/bench/start',{kind:'lora'});if(x.ok===false){alert(x.error);return}pollBench(bt,bStart,bStop)}}),bStop=h('button',{text:'停止',disabled:true,onclick:function(){api('POST','/api/bench/stop',{})}});
@@ -684,6 +686,47 @@ async function pollLlmExport(box){clearTimeout(pollLlmExport.t);var r=await api(
   }
  }
  if(r.state==='running')pollLlmExport.t=setTimeout(function(){pollLlmExport(box)},2000);
+}
+/* 協作開關（實驗）：偏好由 /api/hetero/coop 讀寫；無 cudaweb 時停用並顯示原因 */
+function coopPanel(out){
+  var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'協作（實驗功能，預設關）'}));out.appendChild(box);
+  async function load(){box.textContent='';var x=await api('GET','/api/hetero/coop');if(!x||x.ok===false){box.appendChild(h('div',{'class':'warn',text:(x&&x.error)||'讀取協作設定失敗'}));return}
+    var p=x.prefs;var can=!!(x.canEnable&&x.canEnable.ok);
+    var cb=h('input',{type:'checkbox',disabled:!can});cb.checked=!!p.enabled&&can;
+    var md=h('select',{});[['fixed','固定比例'],['auto','自動（依實測）']].forEach(function(m){md.appendChild(h('option',{value:m[0],text:m[1]}))});md.value=p.mode;
+    var sh=h('input',{type:'number',min:String(x.shareRange[0]),max:String(x.shareRange[1]),step:'0.05',style:'width:80px'});sh.value=String(p.cudawebShare);
+    var msg=h('div',{style:'color:var(--mut);font-size:12px'});
+    box.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:x.note}));
+    if(!can)box.appendChild(h('div',{'class':'warn',text:'無法開啟協作：'+((x.canEnable&&x.canEnable.reason)||'cudaweb 不可用')}));
+    async function save(){var r=await api('POST','/api/hetero/coop',{enabled:cb.checked,mode:md.value,cudawebShare:parseFloat(sh.value)});if(r.ok===false){msg.textContent=r.error||'儲存失敗';cb.checked=false;return}msg.textContent='已儲存（'+(r.prefs.enabled?'協作開':'協作關')+'，cudaweb 比例 '+r.prefs.cudawebShare+'）'}
+    cb.onchange=save;md.onchange=save;sh.onchange=save;
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'開啟協作'}),cb]));
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'模式'}),md]));
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'cudaweb 比例（'+x.shareRange[0]+'–'+x.shareRange[1]+'）'}),sh]));
+    box.appendChild(msg);}
+  load();
+}
+/* 全參數（llm_full）：後端選單含「自動」；顯示自動選擇的結果（選了誰、各後端試跑步時、原因、是否來自快取） */
+function llmFullPanel(out){
+  var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'全參數訓練（llm_full）'}));out.appendChild(box);
+  var nm=h('input',{type:'text',placeholder:'名稱',style:'width:160px'});
+  var st=h('input',{type:'number',min:'1',value:'5',style:'width:80px'});
+  var tx=h('textarea',{rows:'3',placeholder:'每行一筆 {"text":"…"} 或 {"messages":[…]}',style:'width:100%'});
+  var bs=h('select',{});[['auto','自動（依實測步時）'],['cudaweb','cudaweb（GPU）'],['cpu-py','cpu-py（處理器）']].forEach(function(m){bs.appendChild(h('option',{value:m[0],text:m[1]}))});
+  var out2=h('div',{style:'font-size:12px;margin-top:4px'});
+  var go=h('button',{text:'開始訓練',onclick:async function(){var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:bs.value,steps:parseInt(st.value,10),trainText:tx.value});if(r.ok===false){out2.textContent=r.error||'開始失敗';return}out2.textContent='已開始（後端：'+r.backend+'）';poll()}});
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm]));
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'後端'}),bs]));
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'步數'}),st]));
+  box.appendChild(tx);box.appendChild(h('div',{'class':'row'},[go]));box.appendChild(out2);
+  function selText(s){if(!s)return '';var t=[];var mode=s.mode==='auto'?'自動':'手動';t.push('模式：'+mode+'；選擇：'+s.backend+(s.cached?'（快取）':''));
+    if(s.trials){var k=s.trials;Object.keys(k).forEach(function(n){var tr=k[n];t.push((n==='cudaweb'?'cudaweb':'cpu-py')+'：'+(tr.ok?'中位數 '+Math.round(tr.ms*10)/10+' ms（樣本 '+(tr.samples||[]).map(function(v){return Math.round(v)}).join('、')+'）':'失敗：'+tr.reason))})}
+    t.push('原因：'+(s.reason||''));return t.join('\n')}
+  var timer=null;
+  async function poll(){clearTimeout(timer);var s=await api('GET','/api/llmfull/status');if(!s||s.ok===false)return;
+    out2.textContent=(s.state==='selecting'?'正在試跑選後端…':(s.state==='running'?'訓練中（'+(s.records||[]).length+' 步）':'狀態：'+s.state+(s.error?'（'+s.error+'）':'')))+'\n'+selText(s.selection);
+    if(s.state==='selecting'||s.state==='running')timer=setTimeout(poll,1500);}
+  poll();
 }
 async function pollBench(tb,bStart,bStop){bStart.disabled=true;bStop.disabled=false;clearTimeout(pollBench.t);
  var r=await api('GET','/api/bench/status');tb.textContent='';if(r.ok===false){tb.appendChild(reason(r.error));bStart.disabled=false;bStop.disabled=true;return}
