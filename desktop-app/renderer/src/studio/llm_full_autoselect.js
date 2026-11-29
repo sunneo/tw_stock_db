@@ -34,6 +34,12 @@ function decide(cw, cp, opts) {
   const base = { cudawebMs: cwOk ? cw.ms : null, cpuPyMs: cpOk ? cp.ms : null, ratio: null };
   if (cwOk && cpOk) {
     const ratio = cw.ms / cp.ms; base.ratio = ratio;
+    // 波動判斷：兩邊去暖機後的樣本區間（四分位距）若重疊，差距落在量測雜訊內，不能用單一中位數的 5% 分勝負；偏向 cudaweb（穩定的預設）。
+    const iq = (s) => { const x = (s || []).slice(WARM).filter((v) => typeof v === 'number' && isFinite(v)).sort((a, b) => a - b); if (x.length < 3) return null; const q = (p) => x[Math.min(x.length - 1, Math.floor(p * (x.length - 1)))]; return { lo: q(0.25), hi: q(0.75) }; };
+    const a = iq(cw.samples), b = iq(cp.samples);
+    if (a && b && a.lo <= b.hi && b.lo <= a.hi) {
+      return Object.assign(base, { backend: 'cudaweb', reason: '兩邊的試跑波動區間重疊（cudaweb 四分位 ' + a.lo.toFixed(1) + '–' + a.hi.toFixed(1) + ' ms，cpu-py ' + b.lo.toFixed(1) + '–' + b.hi.toFixed(1) + ' ms），差距在量測雜訊內，偏向 cudaweb' });
+    }
     const pct = Math.round(Math.abs(ratio - 1) * 1000) / 10;
     if (cw.ms <= cp.ms * (1 + margin)) {
       const why = cw.ms <= cp.ms

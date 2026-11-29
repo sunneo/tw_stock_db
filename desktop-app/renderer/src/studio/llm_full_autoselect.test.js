@@ -36,6 +36,14 @@ d = A.decide(cw(631), cp(600));
 check('慢超過 5%（631）→ cpu-py', d.backend === 'cpu-py', d);
 check('決策回傳兩邊實測步時', d.cudawebMs === 631 && d.cpuPyMs === 600, d);
 
+// 波動區間重疊：差距在量測雜訊內，偏向 cudaweb（XL 實機兩次量測 cpu-py 中位數 653 與 858 ms 的漂移）
+const sWide = [1, 2, 3, 700, 1000, 650, 900, 690, 950];
+d = A.decide({ ok: true, ms: 800, samples: [1300, 800, 806, 802, 804, 806, 799, 801] }, { ok: true, ms: 760, samples: sWide });
+check("區間重疊 → cudaweb 並寫明雜訊", d.backend === "cudaweb" && /重疊/.test(d.reason), d);
+d = A.decide({ ok: true, ms: 785, samples: [1310, 784, 784, 787, 785, 785, 784, 783] }, { ok: true, ms: 653, samples: [677, 658, 656, 653, 655, 657, 644, 637] });
+check("區間不重疊且 cpu-py 較快 → cpu-py", d.backend === "cpu-py" && !/重疊/.test(d.reason), d);
+d = A.decide({ ok: true, ms: 500, samples: [9, 500, 501, 499, 500, 500, 501, 500] }, { ok: true, ms: 600, samples: [9, 600, 601, 599, 600, 600, 601, 600] });
+check("區間不重疊 cudaweb 較快 → cudaweb", d.backend === "cudaweb" && !/重疊/.test(d.reason), d);
 // 試跑失敗：具體原因
 d = A.decide({ ok: false, ms: null, reason: '找不到 WebGPU 裝置' }, cp(600));
 check('cudaweb 失敗 → cpu-py 並寫原因', d.backend === 'cpu-py' && /找不到 WebGPU 裝置/.test(d.reason), d);
