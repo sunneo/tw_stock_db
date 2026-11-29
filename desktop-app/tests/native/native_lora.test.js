@@ -13,7 +13,7 @@ const proto = require(path.join(root, 'nr-protocol.js'));
 const engine = require(path.join(root, 'nr-engine.js'));
 const { createNativeRunnerHost } = require(path.join(root, 'nr-host.js'));
 const mainExt = require(path.join(root, 'main-ext.js'));
-const Apply = require(path.join(root, 'renderer/src/studio/lora_apply_core.js'));
+const Apply = require(path.join(root, 'renderer/src/studio-lib/core/lora_apply_core.js'));
 const { refreeze } = require(path.join(root, 'scripts/native-runtime-refreeze-nr.js'));
 
 let ok = 0; const bad = [];

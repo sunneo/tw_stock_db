@@ -2,9 +2,9 @@
 // 訓練工作室 GUI 補齊：評量（eval_core）、五種符號式訓練包裝（sym_suites_core＋sym_train_core，可暫停／繼續／停止）、老師迴圈（teacher_core，鐵則由程式強制）。
 // 用真實的 uml_core／uml_bench_core／rank_train／feedback_core／matrix_synth；判題器沒有 Python 時，依賴判題器的部分驗證「寫出具體原因」。
 const path = require('path'), fs = require('fs');
-const Asset = require('./asset_core.js'), Storage = require('./storage_core.js'), Trainer = require('./trainer_adapter.js');
-const Ev = require('./eval_core.js'), Sym = require('./sym_suites_core.js'), ST = require('./sym_train_core.js'), Te = require('./teacher_core.js');
-const { createServer } = require('./studio_server_core.js');
+const Asset = require('../studio-lib/core/asset_core.js'), Storage = require('../studio-lib/core/storage_core.js'), Trainer = require('../studio-lib/core/trainer_adapter.js');
+const Ev = require('../studio-lib/core/eval_core.js'), Sym = require('../studio-lib/core/sym_suites_core.js'), ST = require('../studio-lib/core/sym_train_core.js'), Te = require('../studio-lib/core/teacher_core.js');
+const { createServer } = require('../studio-lib/host/studio_server_core.js');
 const R = path.join(__dirname, '..');
 const UC = require(path.join(R, 'uml/uml_core.js')), UB = require(path.join(R, 'uml/uml_bench_core.js'));
 const Rank = require(path.join(R, 'catalog/rank_train.js')), FB = require(path.join(R, 'catalog/feedback_core.js'));

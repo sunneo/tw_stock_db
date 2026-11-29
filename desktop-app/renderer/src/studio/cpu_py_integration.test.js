@@ -2,7 +2,7 @@
 // cpu-py 整合測試：真的用 Python 子行程跑 lora-train/train_lora.py 1–2 步（極小資料、離線模式，不下載任何東西）。
 // 前提不成立（沒有 Python 或缺 torch／transformers／peft，或本機沒有已快取的基底模型）就略過並印出具體原因——略過不算通過，也不算失敗。
 const cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
-const P = require('./backend_cpu_py.js');
+const P = require('../studio-lib/host/backend_cpu_py.js');
 const loraDir = path.join(__dirname, '..', '..', '..', 'lora-train');
 let ok = 0; const bad = [];
 const check = (n, c, x) => { if (c) ok++; else { bad.push(n); console.log('FAIL', n, x === undefined ? '' : JSON.stringify(x).slice(0, 400)); } };

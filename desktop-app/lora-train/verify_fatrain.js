@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 讀回驗證 .fatrain（DESIGN.lora-training.md §27.8）：用產品同一套讀取器（renderer/src/studio/fatrain_core.js）讀回，
+/* 讀回驗證 .fatrain（DESIGN.lora-training.md §27.8）：用產品同一套讀取器（renderer/src/studio-lib/core/fatrain_core.js）讀回，
  * 核對 manifest、權重大小與 sha256、描述檔（descriptor）規則、model card 規則、相容性（base、rank 槽寬）。
  * 用法：node lora-train/verify_fatrain.js <a.fatrain> [...]    （在 desktop-app 目錄下執行）
  * 任何一項不符就 exit 1，並寫明原因；全部符合列出大小與 sha256。 */
@@ -7,9 +7,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const Fatrain = require('../renderer/src/studio/fatrain_core.js');
-const Reg = require('../renderer/src/studio/lora_registry_core.js');
-const Manage = require('../renderer/src/studio/lora_manage_core.js');
+const Fatrain = require('../renderer/src/studio-lib/core/fatrain_core.js');
+const Reg = require('../renderer/src/studio-lib/core/lora_registry_core.js');
+const Manage = require('../renderer/src/studio-lib/core/lora_manage_core.js');
 
 const SLOT_BYTES = 40370176, BASE = 'Qwen/Qwen3-0.6B', SLOT_RANK = 16;
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

@@ -5,7 +5,7 @@
 //  3) 從 floating-assistant.js 抽出真的方法本體（_loraPlanOn、_planLoraWrap、_llmGenerate）放進 vm 沙箱，用假的 this 執行：
 //     關閉時零呼叫、同領域不重複切換、對不上的步驟切回基底、切換失敗寫出步驟與原因且這一步用基底繼續、_llmGenerate 沿用 _loraStepPin。
 const fs = require('fs'); const path = require('path'); const vm = require('vm');
-const P = require('./lora_plan_core.js'); const Rt = require('./lora_route_core.js');
+const P = require('../studio-lib/core/lora_plan_core.js'); const Rt = require('../studio-lib/core/lora_route_core.js');
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'floating-assistant.js'), 'utf8');
 let ok = 0, bad = 0; const check = (n, c, x) => { if (c) ok++; else { bad++; console.log('FAIL ' + n + (x !== undefined ? ' ' + JSON.stringify(x).slice(0, 300) : '')); } };
 

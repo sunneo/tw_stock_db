@@ -50,7 +50,7 @@ const srv = http.createServer((req, res) => {
   const send = (t, b) => { res.writeHead(200, { 'Content-Type': t }); res.end(b); };
   if (req.method === 'GET' && req.url === '/') return send('text/html; charset=utf-8', PAGE);
   if (req.url === '/gpu_core.js') return send('text/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
-  if (req.url === '/llm_web_core.js') return send('text/javascript', rd('renderer/src/studio/llm_web_core.js'));
+  if (req.url === '/llm_web_core.js') return send('text/javascript', rd('renderer/src/studio-lib/web/llm_web_core.js'));
   if (req.url === '/vlm_core.js') return send('text/javascript', rd('renderer/src/vlm/vlm_core.js'));
   if (req.url === '/qwen_src.js') return send('text/javascript', 'window.FA_QWEN_SRC = ' + JSON.stringify(QWEN_SRC) + ';');
   if (req.url === '/tokenizer') return send('application/json', fs.readFileSync(path.join(dir, 'tokenizer.json')));

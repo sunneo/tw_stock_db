@@ -12,7 +12,7 @@ const RT = process.env.NR_RUNTIME || path.join(require('os').homedir(), '.config
 const ort = require(path.join(RT, 'node_modules', 'onnxruntime-node'));
 const R = path.join(__dirname, '..', '..');
 const Build = require(path.join(R, 'lora-slot-build.js'));
-const Onnx = require(path.join(R, 'renderer/src/studio/onnx_patch_core.js'));
+const Onnx = require(path.join(R, 'renderer/src/studio-lib/core/onnx_patch_core.js'));
 const [stdPath, spec, idsPath, OUT] = process.argv.slice(2);
 if (!stdPath || !spec || !idsPath || !OUT) { console.error('用法：node lora_slot_branch_check.js <標準版 onnx> <random:種子:B[:A]> <ids.json> <OUT>'); process.exit(2); }
 fs.mkdirSync(OUT, { recursive: true });

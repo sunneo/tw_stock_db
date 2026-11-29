@@ -5,7 +5,7 @@
 // 3) data_sha256 由訓練檔「內容」算出：沒有訓練檔、雜湊對不上都拒絕；同樣的輸入兩次產出 data_sha256 相同
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 const { build, SLOT_BYTES, BASE } = require('./build-lora-asset.js');
-const Fatrain = require('../renderer/src/studio/fatrain_core.js');
+const Fatrain = require('../renderer/src/studio-lib/core/fatrain_core.js');
 let ok = 0; const bad = [];
 const check = (n, c, x) => { if (c) ok++; else { bad.push(n); console.log('FAIL', n, x === undefined ? '' : JSON.stringify(x).slice(0, 300)); } };
 const H = (c) => c.repeat(64);

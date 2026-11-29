@@ -9,7 +9,7 @@ const MM = require('./mm_ops.js');
 const RT = require('./cudaweb_runtime.js');
 const core = require('./gpu_core.js');
 const { fakeNavigator } = require('./gpu_fakes.js');
-const LR = require('../studio/lora_ref_train.js');
+const LR = require('../studio-lib/core/lora_ref_train.js');
 
 let pass = 0, fail = 0;
 async function check(name, fn) {

@@ -5,7 +5,7 @@
 const fs = require('fs'), path = require('path');
 const [modelPath, outDir, TS, rS, lyS, chS] = process.argv.slice(2); if (!modelPath || !outDir) { console.error('用法見檔頭'); process.exit(2); }
 const T = +(TS || 32), rank = +(rS || 8), nl = +(lyS || 28), chunks = +(chS || 8);
-const Ref = require('../../renderer/src/studio/lora_ref_train.js'), Gm = require('../../renderer/src/studio/onnx_grad_core.js'), Q = require('../../renderer/src/studio/qwen3_graph.js');
+const Ref = require('../../renderer/src/studio-lib/core/lora_ref_train.js'), Gm = require('../../renderer/src/studio-lib/core/onnx_grad_core.js'), Q = require('../../renderer/src/studio-lib/core/qwen3_graph.js');
 const buf = fs.readFileSync(modelPath); const M = Q.openModel(new Uint8Array(buf.buffer, buf.byteOffset, buf.length));
 const rng = Ref.makeRng(5); const seq = Array.from({ length: T + 1 }, () => 1000 + Math.floor(rng() * 50000)); const ids = seq.slice(0, T), tgt = seq.slice(1);
 const hostEmbed = process.env.FA_HOST_EMBED === '1'; const blk = Q.buildFull(M, T, rank, { layers: nl, headChunks: chunks, hostEmbed, debug: process.env.FA_DEBUG === '1' }); const { g } = blk;

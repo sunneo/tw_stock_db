@@ -5,8 +5,8 @@
 'use strict';
 const assert = require('assert');
 const NN = require('./nn_ops.js');
-const TF = require('../studio/training/train_fused.js');
-const TS = require('../studio/training/train_step_device.js');
+const TF = require('../studio-lib/training/train_fused.js');
+const TS = require('../studio-lib/training/train_step_device.js');
 
 const kernels = {
   ATTN_FWD: TS.WGSL_ATTN_FWD, ATTN_BWD_KV: TS.WGSL_ATTN_BWD_KV, ATTN_BWD_Q: TS.WGSL_ATTN_BWD_Q,

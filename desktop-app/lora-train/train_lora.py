@@ -183,7 +183,7 @@ def main():
     ap.add_argument("--max_steps", type=int, default=-1, help="set >0 for a quick smoke test")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--domains", default="", help="comma list to filter training to specific domains; empty = all")
-    # Studio（renderer/src/studio/backend_cpu_py.js）用：暫停＝建立 stop_file，存檢查點後停；續訓＝從 checkpoint-N 繼續
+    # Studio（renderer/src/studio-lib/host/backend_cpu_py.js）用：暫停＝建立 stop_file，存檢查點後停；續訓＝從 checkpoint-N 繼續
     ap.add_argument("--resume_from_checkpoint", default="", help="path of an HF Trainer checkpoint-N dir to resume from (optimizer, scheduler, rng restored)")
     ap.add_argument("--stop_file", default="", help="when this file exists after a step: save a checkpoint and stop (pause)")
     args = ap.parse_args()

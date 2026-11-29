@@ -248,13 +248,14 @@ function analyzeStudio(gpuDir, studioDir) {
     const text = stripComments(fs.readFileSync(path.join(studioDir, f), 'utf8'));
     const varMod = {};
     let m;
-    const reReq = /require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
+    // W-11：工作室子模組用套件名 require('js-gpgpu/<子目錄>/<檔>')，與 FA 的 '../gpu/<檔>' 對應同一組 gpu 模組
+    const reReq = /require\(\s*['"`](?:\.\.\/gpu\/|js-gpgpu\/(?:[\w-]+\/)*)([^'"`]+)['"`]\s*\)/g;
     while ((m = reReq.exec(text))) {
       const to = toModule(m[1]);
       if (!gpu.files.includes(to)) { requires.push({ from: f, to, missing: true }); continue; }
       requires.push({ from: f, to, missing: false });
     }
-    const reBind = /(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
+    const reBind = /(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"`](?:\.\.\/gpu\/|js-gpgpu\/(?:[\w-]+\/)*)([^'"`]+)['"`]\s*\)/g;
     while ((m = reBind.exec(text))) varMod[m[1]] = toModule(m[2]);
     const reKey = /\b([A-Za-z_]\w*)\s*:\s*(\w+)\b/g;
     while ((m = reKey.exec(text))) {

@@ -7,7 +7,7 @@ const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--')); const realCE = process.argv.includes('--real-ce');
 const [modelPath, ortDir, TS, rS, stS, lyS] = args; if (!modelPath || !ortDir) { console.error('用法見檔頭'); process.exit(2); }
 const T = +(TS || 32), rank = +(rS || 8), steps = +(stS || 6), nl = +(lyS || 28);
-const Ref = require('../renderer/src/studio/lora_ref_train.js'), Gm = require('../renderer/src/studio/onnx_grad_core.js'), Q = require('../renderer/src/studio/qwen3_graph.js');
+const Ref = require('../renderer/src/studio-lib/core/lora_ref_train.js'), Gm = require('../renderer/src/studio-lib/core/onnx_grad_core.js'), Q = require('../renderer/src/studio-lib/core/qwen3_graph.js');
 const ort = require(path.join(ortDir, 'node_modules', 'onnxruntime-web')); ort.env.wasm.numThreads = +(process.env.FA_ORT_THREADS || 1);
 const mb = (x) => (x / 1048576).toFixed(0) + 'MB';
 const rss = () => mb(process.memoryUsage().rss);

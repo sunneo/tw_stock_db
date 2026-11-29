@@ -12,7 +12,7 @@ const ort = require(path.join(RT, 'node_modules', 'onnxruntime-node'));
 const R = path.join(__dirname, '..', '..');
 const Build = require(path.join(R, 'lora-slot-build.js'));
 const BuildDq = { buildSlotModel: (o) => Build.buildSlotModel({ ...o, dqLoraInput: true }) };
-const Web = require(path.join(R, 'renderer/src/studio/lora_web_core.js'));
+const Web = require(path.join(R, 'renderer/src/studio-lib/web/lora_web_core.js'));
 const [stdPath, spec, idsPath, stepsArg, OUT] = process.argv.slice(2);
 const steps = Number(stepsArg), RANK = 16, LAYERS = 28, KV = 8, HD = 128;
 const ids = JSON.parse(fs.readFileSync(idsPath, 'utf8'));

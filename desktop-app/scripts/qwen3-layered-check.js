@@ -4,7 +4,7 @@
 const fs = require('fs'), path = require('path');
 const [modelPath, ortDir, dataDir, stS, lrS, lyS] = process.argv.slice(2); if (!modelPath || !ortDir || !dataDir) { console.error('用法見檔頭'); process.exit(2); }
 const steps = +(stS || 3), lr = +(lrS || 0.001), nl = +(lyS || 28);
-const Q = require('../renderer/src/studio/qwen3_graph.js'), E = require('../renderer/src/studio/qwen3_layered_engine.js');
+const Q = require('../renderer/src/studio-lib/core/qwen3_graph.js'), E = require('../renderer/src/studio-lib/core/qwen3_layered_engine.js');
 const ort = require(path.join(ortDir, 'node_modules', 'onnxruntime-web')); ort.env.wasm.numThreads = +(process.env.FA_ORT_THREADS || 1);
 const mb = (x) => (x / 1048576).toFixed(0) + 'MB';
 (async () => {
@@ -13,7 +13,7 @@ const mb = (x) => (x / 1048576).toFixed(0) + 'MB';
     const map = new Map(); let off = 0; for (const p of meta.params) { const n = p.shape.reduce((a, b) => a * b, 1); map.set(p.name, init.slice(off, off + n)); off += n; }
     // 全圖版 meta 的參數名稱順序為 q,k,v,o,gate,up,down 各 A,B（與引擎相同）
     const swapMode = process.env.FA_SWAP === '1'; let layerSource = null, store = null;
-    if (swapMode) { const SW = require('../renderer/src/studio/swap_store.js'); const Gm = require('../renderer/src/studio/onnx_grad_core.js'); store = SW.createMemorySwap({ quotaBytes: 4 * 1073741824 });
+    if (swapMode) { const SW = require('../renderer/src/studio-lib/core/swap_store.js'); const Gm = require('../renderer/src/studio-lib/core/onnx_grad_core.js'); store = SW.createMemorySwap({ quotaBytes: 4 * 1073741824 });
         layerSource = SW.createSwapLayerSource(store, async (kind, l) => { const b = kind === 'F' ? Q.buildLayerF(M, l, meta.T, meta.rank) : kind === 'B' ? Q.buildLayerB(M, l, meta.T, meta.rank) : Q.buildHead(M, meta.T, { headChunks: meta.chunks }); return Gm.toOnnx(b.g, { name: kind + l }); }, 'k:'); }
     const eng = new E.LayeredEngine({ ort, ep: process.env.FA_EP || 'wasm', M, T: meta.T, rank: meta.rank, layers: nl, headChunks: meta.chunks, lr, keepSessions: !swapMode, layerSource });
     eng.initParams(map);

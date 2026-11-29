@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // 機器剖析（P1c-1）一鍵組裝：讀 CPU 量測（machine_profile_cpu.js）與 WebGPU 量測（Electron 評估檔印出的 [machine-gpu] 行），
-// 組成「資源能力檔」（格式見 renderer/src/studio/machine_profile.js），驗證後寫出，並印出表格與每個規模的瓶頸判斷。
+// 組成「資源能力檔」（格式見 renderer/src/studio-lib/core/machine_profile.js），驗證後寫出，並印出表格與每個規模的瓶頸判斷。
 // 用法：
 //   node scripts/bench/machine_profile.js --cpu <cpu.json> --gpu <gpu 行檔或 JSON> [--cpu-py <bench_cpu_py_steps 輸出 JSON>]
 //                                         [--machine-id <字串>] [--dispatches L=583,...] --out <能力檔.json>
@@ -17,7 +17,7 @@ const CPU = argVal('--cpu', null), GPU = argVal('--gpu', null), CPUPY = argVal('
 const OUT = argVal('--out', null), MACHINE = argVal('--machine-id', null), DISP = argVal('--dispatches', '');
 if (!CPU || !OUT) { console.error('用法：node scripts/bench/machine_profile.js --cpu <cpu.json> [--gpu <檔>] [--cpu-py <檔>] --out <能力檔.json>'); process.exit(2); }
 
-const MP = require('../../renderer/src/studio/machine_profile.js');
+const MP = require('../../renderer/src/studio-lib/core/machine_profile.js');
 const SZ = require('./sizes.js');
 
 // 認得兩種輸出列：評估檔自己印的 [machine-gpu] JSON，以及 Electron 主控台的 [eval-file] result: JSON（評估檔回傳值）。

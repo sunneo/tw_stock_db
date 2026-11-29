@@ -11,10 +11,10 @@
 //      拿不到訓練檔就不產出；描述檔若已記了 data_sha256 或 trained_on.train_file_sha256 而與實算結果不符，也不產出。
 // 描述檔寫出的 size／sha256 是實際打包的 lora.bin（不是 PEFT 檔）；base 是 HF 名稱 BASE（本機路徑另存在 base_local）。
 const fs = require('fs'); const path = require('path'); const crypto = require('crypto');
-const Asset = require('../renderer/src/studio/asset_core.js');
-const Fatrain = require('../renderer/src/studio/fatrain_core.js');
-const Reg = require('../renderer/src/studio/lora_registry_core.js');
-const Manage = require('../renderer/src/studio/lora_manage_core.js');
+const Asset = require('../renderer/src/studio-lib/core/asset_core.js');
+const Fatrain = require('../renderer/src/studio-lib/core/fatrain_core.js');
+const Reg = require('../renderer/src/studio-lib/core/lora_registry_core.js');
+const Manage = require('../renderer/src/studio-lib/core/lora_manage_core.js');
 
 const SLOT_RANK = 16, BASE = 'Qwen/Qwen3-0.6B';
 // 槽版 rank 16 的 lora.bin 固定大小（make_lora_onnx.py 的 layout：40,370,176 位元組）

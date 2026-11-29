@@ -4,8 +4,8 @@
 // 對同一份輸入算出的值相等。兩邊用同一個正規化函式（toolCatalogShapeText）與同一份快照。
 // 限制：主程式的執行期分支（依設定、登入狀態而定）在這裡以替身走預設分支，見 lora-train/tool_snapshot.js 與 DESIGN §29。
 const fs = require('fs'), path = require('path'), vm = require('vm'), crypto = require('crypto');
-const R = require('./lora_registry_core.js');
-const Asset = require('./asset_core.js');
+const R = require('../studio-lib/core/lora_registry_core.js');
+const Asset = require('../studio-lib/core/asset_core.js');
 const TS = require('../../../lora-train/tool_snapshot.js');
 const SRC = fs.readFileSync(TS.APP_FILE, 'utf8');
 const SNAP = JSON.parse(fs.readFileSync(TS.SNAPSHOT_FILE, 'utf8'));

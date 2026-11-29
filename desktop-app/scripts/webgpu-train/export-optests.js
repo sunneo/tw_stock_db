@@ -2,7 +2,7 @@
 // 逐算子測試圖：每個測試是一張只含一個（或一小串）運算子的 ONNX，形狀仿真模型。頁面（optests.html）用同一組輸入分別在 WASM 與 WebGPU 執行並比對。
 //   node scripts/webgpu-train/export-optests.js <輸出資料夾>
 const fs = require('fs'), path = require('path');
-const Gm = require('../../renderer/src/studio/onnx_grad_core.js');
+const Gm = require('../../renderer/src/studio-lib/core/onnx_grad_core.js');
 const out = process.argv[2]; if (!out) { console.error('用法見檔頭'); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 const tests = [];

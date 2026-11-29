@@ -5,9 +5,9 @@
 // 沒測到：真 Electron 的 IPC、真網路抓清單、分頁的實際點擊（那要真桌面版驗證）。
 'use strict';
 const fs = require('fs'), path = require('path');
-const { createServer } = require('./studio_server_core.js');
-const Storage = require('./storage_core.js');
-const LM = require('./lora_manage_core.js');
+const { createServer } = require('../studio-lib/host/studio_server_core.js');
+const Storage = require('../studio-lib/core/storage_core.js');
+const LM = require('../studio-lib/core/lora_manage_core.js');
 
 let ok = 0; const bad = [];
 const check = (n, c, x) => { if (c) ok++; else { bad.push(n); console.log('FAIL', n, x === undefined ? '' : JSON.stringify(x).slice(0, 400)); } };

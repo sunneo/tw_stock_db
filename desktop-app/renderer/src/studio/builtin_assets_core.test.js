@@ -1,8 +1,8 @@
 'use strict';
 // 訓練工作室「內建資產」：用真實的領域包、內建課、矩陣層註冊表、UML／設計核心、離線訓練器規則樣本；數字全部從原始碼動態取得（不寫死）。
 const fs = require('fs'), path = require('path');
-const Asset = require('./asset_core.js'), Storage = require('./storage_core.js'), Fatrain = require('./fatrain_core.js');
-const Builtin = require('./builtin_assets_core.js'), { createServer } = require('./studio_server_core.js');
+const Asset = require('../studio-lib/core/asset_core.js'), Storage = require('../studio-lib/core/storage_core.js'), Fatrain = require('../studio-lib/core/fatrain_core.js');
+const Builtin = require('../studio-lib/core/builtin_assets_core.js'), { createServer } = require('../studio-lib/host/studio_server_core.js');
 const U = path.join(__dirname, '..', 'uml'), AL = path.join(__dirname, '..', 'algo'), CA = path.join(__dirname, '..', 'catalog');
 const DR = require(path.join(U, 'domain_registry_core.js')), PAR = require(path.join(U, 'py_paradigms_core.js')), AI = require(path.join(U, 'algo_intent_core.js'));
 const LESSONS = require(path.join(U, 'py_lessons_builtin.js'));
@@ -75,7 +75,7 @@ const otDomains = [{ name: 'core_rules', description: '通用規則', source: 'b
   const imp = await Fatrain.importAsset(ex.bytes, { storage: st, confirmed: true }); check('匯出的檔可以再匯入（變成使用者資產）', imp.ok, imp);
 
   // ---- 伺服器整合 ----
-  const Trainer = require('./trainer_adapter.js'); const bundle = { format: 'fa-offline-trainer', version: 2, exported_at: '2026-11-11T00:00:00Z', summary: 's', payload: { domains: [{ id: 'd1' }], solutions: [{ q: 1 }], synonyms: {} } }; bundle.checksum = Trainer.bundleHash(JSON.stringify(bundle.payload));
+  const Trainer = require('../studio-lib/core/trainer_adapter.js'); const bundle = { format: 'fa-offline-trainer', version: 2, exported_at: '2026-11-11T00:00:00Z', summary: 's', payload: { domains: [{ id: 'd1' }], solutions: [{ q: 1 }], synonyms: {} } }; bundle.checksum = Trainer.bundleHash(JSON.stringify(bundle.payload));
   const storage = Storage.createStorage({ memory: Storage.createMemoryStore() }); let dl = [];
   const h = { storage, desktop: true, now: () => 1000, builtin: Builtin.createProvider(mkDeps()), prefsGet: () => ({}), prefsSet: () => {}, download: async (n, b) => { dl.push({ n, b }); }, otExport: async () => bundle };
   const srv = createServer(h); srv.setPush(() => {});

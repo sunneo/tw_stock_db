@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>o8 loss check</title>
 <body style="font:13px monospace;white-space:pre">
 <script>
-// O8（真 Chrome、真 WebGPU）：LoRA 訓練器（studio/lora_ref_train.js）的矩陣乘改走 GPU。執行期用 renderer/src/gpgpu/cudaweb/cudaweb_runtime.js 的 createRuntime（與應用程式同一份程式）。
+// O8（真 Chrome、真 WebGPU）：LoRA 訓練器（studio-lib/core/lora_ref_train.js）的矩陣乘改走 GPU。執行期用 renderer/src/gpgpu/cudaweb/cudaweb_runtime.js 的 createRuntime（與應用程式同一份程式）。
 // 其餘逐元素運算仍在 CPU。對照：全部 CPU 的同一個訓練器。
 // (1) 單層（L=1）前向 loss、反向梯度：GPU 版對 CPU 版的相對誤差；(2) 20 步 AdamW 的 loss 軌跡逐步比對；(3) 每步 GPU 矩陣乘提交次數。
 // 模式：?batched=1 → rt.matmulMany 開啟（前向與反向的互不相依矩陣乘分批送出）；沒有參數 → 逐次送出（基準）。
@@ -27,7 +27,7 @@ const relMax = (a, b) => { const x = flat(a), y = flat(b); let mx = 0, rm = 0; c
     await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
     await loadMod('mm_ops', '../../renderer/src/gpgpu/ops/mm_ops.js');
     await loadMod('cudaweb_runtime', '../../renderer/src/gpgpu/cudaweb/cudaweb_runtime.js');
-    await loadMod('lora_ref_train', '../../renderer/src/studio/lora_ref_train.js');
+    await loadMod('lora_ref_train', '../../renderer/src/studio-lib/core/lora_ref_train.js');
     const nn = mods.nn_ops.exports, MM = mods.mm_ops.exports, LT = mods.lora_ref_train.exports;
     const { dev } = await nn.getDevice(navigator);
     let submits = 0;

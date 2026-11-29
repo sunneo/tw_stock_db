@@ -5,7 +5,7 @@
 // 做的事：
 //   1. 用 hetero_ref.py 產生 PyTorch 參考（fixture 的 fp64 與 f32 梯度；fixture 的 20 步整批 AdamW，fp64）。
 //   2. 啟動本機 HTTP 代理（127.0.0.1）：cpu-py 工作者跑在 Node 端（Python 行程），Electron 端用 fetch 呼叫。
-//   3. 生成真 Electron 評估檔（內嵌 gpu/nn_ops.js、studio/training/full_param_step_device.js、studio/hetero_*.js），啟動真 Electron（乾淨 userData、換埠、不加 --disable-gpu）。
+//   3. 生成真 Electron 評估檔（內嵌 gpu/nn_ops.js、studio-lib/training/full_param_step_device.js、studio/hetero_*.js），啟動真 Electron（乾淨 userData、換埠、不加 --disable-gpu）。
 //   4. 評估檔做：(1a) cudaweb 梯度 vs PyTorch fp64／f32；(1b) cudaweb＋cpu-py 合作 20 步 vs PyTorch 整批 20 步（fp64）；
 //      (2) S／M／L 每規模：單 cudaweb、單 cpu-py、合作，A／B 交錯，暖機 2 步、取其後 10 步中位數；記錄份額收斂。
 //   5. 評估檔把結果 POST 回代理，代理寫到 --out\result.json，然後關閉 Electron。
@@ -122,7 +122,7 @@ const SRC_ROOT = path.join(APP, 'renderer', 'src');
 const keyOf = (abs) => path.relative(SRC_ROOT, abs).split(path.sep).join('/');
 const allMods = new Map();
 {
-  const queue = ['studio/hetero_resources.js', 'studio/hetero_step.js', 'studio/hetero_cudaweb.js', 'studio/llm_full_data.js', 'gpu/nn_ops.js', 'studio/training/full_param_step_device.js'];
+  const queue = ['studio-lib/core/hetero_resources.js', 'studio-lib/core/hetero_step.js', 'studio-lib/core/hetero_cudaweb.js', 'studio-lib/core/llm_full_data.js', 'gpu/nn_ops.js', 'studio-lib/training/full_param_step_device.js'];
   while (queue.length) {
     const key = queue.shift();
     if (allMods.has(key)) continue;
@@ -156,17 +156,17 @@ const BASE = 'http://127.0.0.1:${PORT}';
 const COMMIT = ${JSON.stringify(commit)};
 const TORCHT = ${JSON.stringify(TORCH_THREADS || 'default')};
 const MEASURE = ${JSON.stringify(MEASURE)};
-const SHAS = ${JSON.stringify({ 'gpu/nn_ops.js': sha(path.join(APP, 'renderer', 'src', 'gpu', 'nn_ops.js')), 'studio/training/full_param_step_device.js': sha(path.join(APP, 'renderer', 'src', 'studio', 'training', 'full_param_step_device.js')) })};
+const SHAS = ${JSON.stringify({ 'gpu/nn_ops.js': sha(path.join(APP, 'renderer', 'src', 'gpu', 'nn_ops.js')), 'studio-lib/training/full_param_step_device.js': sha(path.join(APP, 'renderer', 'src', 'studio', 'training', 'full_param_step_device.js')) })};
 const ROOF = ${JSON.stringify(Object.fromEntries(SIZES.map((z) => [z.name, roofline(z.cfg, { tflops: 0.3, gbs: 14 })])))};
 const FX = ${JSON.stringify(fx)};
 const SIZE_RUN = ${JSON.stringify(SIZES.filter((z) => z.name !== 'XL').map((z) => ({ name: z.name, cfg: z.cfg })))};
 const STEPS = ${STEPS}, WARM = ${WARM}, K = ${K};
 const NN = __load('gpu/nn_ops.js');
-const FS = __load('studio/training/full_param_step_device.js');
-const LD = __load('studio/llm_full_data.js');
-const RS = __load('studio/hetero_resources.js');
-const HS = __load('studio/hetero_step.js');
-const CW = __load('studio/hetero_cudaweb.js');
+const FS = __load('studio-lib/training/full_param_step_device.js');
+const LD = __load('studio-lib/core/llm_full_data.js');
+const RS = __load('studio-lib/core/hetero_resources.js');
+const HS = __load('studio-lib/core/hetero_step.js');
+const CW = __load('studio-lib/core/hetero_cudaweb.js');
 const KEYS = ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'];
 const flatten = (init) => { const p = { emb: Float64Array.from(init.emb), nf: Float64Array.from(init.nf) }; init.layers.forEach((Lw, l) => KEYS.forEach((k) => { if (Lw[k]) p['L' + l + '.' + k] = Float64Array.from(Lw[k]); })); return p; };
 const med = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
