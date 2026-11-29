@@ -127,16 +127,16 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1109680,
-   "md5": "66705f89d581e0eda2c919e1e9293dd2"
+   "size": 1133270,
+   "md5": "175cc3541126d11db3adfa2187ff453f"
   },
   "studioview": {
    "file": "chunks/studioview.js",
    "names": [
     "FA_STUDIO_VIEWER_HTML"
    ],
-   "size": 154967,
-   "md5": "57e954867496d87fba07c93d73f8e163"
+   "size": 166041,
+   "md5": "db64755c10c7bbb4c63d5e052a6ddea5"
   },
   "behavior": {
    "file": "chunks/behavior.js",
@@ -2216,7 +2216,7 @@
   }
  },
  "core": {
-  "size": 6974652,
-  "md5": "9dfe7cc76180a52d5b7bddd05958bf25"
+  "size": 6974672,
+  "md5": "5fa44bd50d8b1f2baf944f9990aa5e5c"
  }
 }
