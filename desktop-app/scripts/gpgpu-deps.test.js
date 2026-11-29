@@ -56,7 +56,6 @@ const real = analyze(realDir);
 const known = [
   ['gpu_fakes.js', 'nn_ops.js'],
   ['gpu_fakes.js', 'train_fused.js'],
-  ['graph_session.js', 'onnx_lite.js'],
 ];
 for (const [from, to] of known) {
   assert.ok(real.violations.some((v) => v.from === from && v.to === to), '已知違規缺失：' + from + ' → ' + to);
@@ -64,6 +63,8 @@ for (const [from, to] of known) {
 // W-1 已消除：cudaweb_runtime 不再依賴 train_fused；W-3：kir_host_hooks 本來就是注入（mods），不是全域依賴
 assert.ok(!real.violations.some((v) => v.from === 'cudaweb_runtime.js'), 'cudaweb_runtime 不應再有違規（W-1）');
 assert.ok(!real.violations.some((v) => v.from === 'kir_host_hooks.js'), 'kir_host_hooks 讀 mods.FaClFront 是注入，不應算全域違規（W-3）');
+// W-4 分層決定：onnx_lite 歸基礎、graph_session／onnx_interp／onnx_ops_more 歸運算，三者不再違規
+assert.ok(!real.violations.some((v) => v.from === 'graph_session.js' || v.from === 'head_service.js' || v.from === 'infer_poc_core.js'), 'W-4 之後 graph_session、head_service、infer_poc_core 不應違規');
 assert.ok(real.files.length > 100, '檔案數異常：' + real.files.length);
 assert.ok(real.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 gpu → studio 的跨資料夾 require');
 
