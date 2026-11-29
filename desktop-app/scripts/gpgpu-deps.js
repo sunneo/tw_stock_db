@@ -57,7 +57,7 @@ function analyze(dir) {
   // UMD 提供方：name -> file（模組自己掛的）
   const provides = {};
   for (const f of files) {
-    const re = /\.(Fa[A-Z]\w*)\s*=[^=]/g;
+    const re = /\b(?:root|self|globalThis|g|win)\.(Fa[A-Z]\w*)\s*=[^=]/g;
     let m;
     while ((m = re.exec(src[f]))) provides[m[1]] = provides[m[1]] || f;
   }
@@ -101,9 +101,9 @@ function analyze(dir) {
     }
     // 2. UMD 使用方
     const provideHere = new Set();
-    const reProv = /\.(Fa[A-Z]\w*)\s*=[^=]/g;
+    const reProv = /\b(?:root|self|globalThis|g|win)\.(Fa[A-Z]\w*)\s*=[^=]/g;
     while ((m = reProv.exec(text))) provideHere.add(m[1]);
-    const reUse = /\.(Fa[A-Z]\w*)\b/g;
+    const reUse = /\b(?:root|self|globalThis|g|win)\.(Fa[A-Z]\w*)\b/g;
     const useSeen = new Set();
     while ((m = reUse.exec(text))) {
       const name = m[1];
@@ -237,7 +237,7 @@ function analyzeStudio(gpuDir, studioDir) {
     // 直接注入：key: require('../gpu/x.js')（例如 backend_cudaweb.js 的 _deps 物件）
     const reKeyReq = /\b([A-Za-z_]\w*)\s*:\s*require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
     while ((m = reKeyReq.exec(text))) inject.push({ from: f, key: m[1], to: toModule(m[2]), direct: true });
-    const reUse = /\.(Fa[A-Z]\w*)\b/g;
+    const reUse = /\b(?:root|self|globalThis|g|win)\.(Fa[A-Z]\w*)\b/g;
     const seen = new Set();
     while ((m = reUse.exec(text))) {
       if (seen.has(m[1])) continue;
