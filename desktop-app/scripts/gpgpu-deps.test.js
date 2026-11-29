@@ -64,4 +64,23 @@ for (const [from, to] of known) {
 assert.ok(real.files.length > 100, '檔案數異常：' + real.files.length);
 assert.ok(real.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 gpu → studio 的跨資料夾 require');
 
+// 4) studio → gpu（正式程式）：backend_cudaweb.js 直接 require nn_ops 與 train_step_device；studio_host.js 讀 FaCudawebRuntime
+const { analyzeStudio, hostRefs } = require('./gpgpu-deps.js');
+const studioDir = path.join(__dirname, '..', 'renderer', 'src', 'studio');
+const st = analyzeStudio(realDir, studioDir);
+assert.ok(st.requires.some((r) => r.from === 'backend_cudaweb.js' && r.to === 'nn_ops.js' && !r.missing), 'studio 直接 require nn_ops');
+assert.ok(st.inject.some((i) => i.from === 'backend_cudaweb.js' && i.key === 'TS' && i.to === 'train_step_device.js' && i.direct), 'studio 直接注入 train_step_device');
+assert.ok(st.umd.some((u) => u.from === 'studio_host.js' && u.detail === 'FaCudawebRuntime'), 'studio_host 讀 FaCudawebRuntime');
+assert.ok(st.requires.every((r) => !r.missing), 'studio 的 gpu 目標都存在');
+// 5) 宿主掃描只看程式行：註解裡的字樣不算
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gpgpu-host-'));
+try {
+  fs.writeFileSync(path.join(tmp, 'h.js'), "// require('electron') 只是註解\nconst x = require('electron');\n", 'utf8');
+  const hr = hostRefs(tmp, ['h.js']);
+  assert.strictEqual(hr.length, 1);
+  assert.strictEqual(hr[0].hits['electron-ipc'], 1, '註解行不計，程式行計 1 次');
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 console.log('gpgpu-deps.test.js: OK（假資料 ' + '三種邊與違規 + 真實資料夾 ' + real.files.length + ' 檔，違規 ' + real.violations.length + ' 筆）');

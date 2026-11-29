@@ -188,7 +188,67 @@ function formatMarkdown(r) {
   return out.join('\n') + '\n';
 }
 
-module.exports = { analyze, classify, formatMarkdown, RANK };
+// 宿主依賴掃描（只看程式行，不看註解）：Electron／IPC、FloatingAssistant 名稱、嵌入全域 FA_*、瀏覽器全域、Node 內建與 process。
+const HOST_PATTERNS = [
+  ['electron-ipc', /require\(\s*['"]electron['"]\s*\)|ipcRenderer|ipcMain|contextBridge/],
+  ['floating-assistant', /floating-assistant|FloatingAssistant/],
+  ['embed-global', /\bFA_[A-Z0-9_]+_(?:SRC|FILES|HTML|JSON|LAYOUT|DATA|COUNTS|SET|EVAL_SET)\b/],
+  ['browser-global', /\bwindow\.|\bdocument\.|\bnavigator\.|\bself\.postMessage|\bpostMessage\(/],
+  ['node-builtin', /require\(\s*['"](?:fs|path|os|child_process|worker_threads)['"]\s*\)|\bprocess\.(?:env|stdin|stdout|argv|exit|hrtime)\b/],
+];
+
+function hostRefs(dir, fileList) {
+  const out = [];
+  for (const f of fileList) {
+    const lines = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/);
+    const hits = {};
+    for (const ln of lines) {
+      const t = ln.trim();
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) continue;
+      for (const [name, re] of HOST_PATTERNS) if (re.test(ln)) hits[name] = (hits[name] || 0) + 1;
+    }
+    const keys = Object.keys(hits);
+    if (keys.length) out.push({ file: f, hits });
+  }
+  return out;
+}
+
+// studio → gpu 的依賴（require('../gpu/x')、UMD 全域讀取、注入 key: 變數）。gpuDir 用來解析 Fa* 全域的提供方。
+function analyzeStudio(gpuDir, studioDir) {
+  const gpu = analyze(gpuDir);
+  const files = fs.readdirSync(studioDir).filter((f) => /\.js$/.test(f) && fs.statSync(path.join(studioDir, f)).isFile()).sort();
+  const requires = [], umd = [], inject = [], unresolvedUmd = [];
+  for (const f of files) {
+    const text = stripComments(fs.readFileSync(path.join(studioDir, f), 'utf8'));
+    const varMod = {};
+    let m;
+    const reReq = /require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
+    while ((m = reReq.exec(text))) {
+      const to = toModule(m[1]);
+      if (!gpu.files.includes(to)) { requires.push({ from: f, to, missing: true }); continue; }
+      requires.push({ from: f, to, missing: false });
+    }
+    const reBind = /(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
+    while ((m = reBind.exec(text))) varMod[m[1]] = toModule(m[2]);
+    const reKey = /\b([A-Za-z_]\w*)\s*:\s*(\w+)\b/g;
+    while ((m = reKey.exec(text))) {
+      if (Object.prototype.hasOwnProperty.call(varMod, m[2])) inject.push({ from: f, key: m[1], to: varMod[m[2]] });
+    }
+    // 直接注入：key: require('../gpu/x.js')（例如 backend_cudaweb.js 的 _deps 物件）
+    const reKeyReq = /\b([A-Za-z_]\w*)\s*:\s*require\(\s*['"`]\.\.\/gpu\/([^'"`]+)['"`]\s*\)/g;
+    while ((m = reKeyReq.exec(text))) inject.push({ from: f, key: m[1], to: toModule(m[2]), direct: true });
+    const reUse = /\.(Fa[A-Z]\w*)\b/g;
+    const seen = new Set();
+    while ((m = reUse.exec(text))) {
+      if (seen.has(m[1])) continue;
+      seen.add(m[1]);
+      if (gpu.provides[m[1]]) umd.push({ from: f, to: gpu.provides[m[1]], detail: m[1] });
+    }
+  }
+  return { files, requires, umd, inject, host: hostRefs(studioDir, files) };
+}
+
+module.exports = { analyze, classify, formatMarkdown, RANK, hostRefs, analyzeStudio, HOST_PATTERNS };
 
 if (require.main === module) {
   const dir = path.join(__dirname, '..', 'renderer', 'src', 'gpu');

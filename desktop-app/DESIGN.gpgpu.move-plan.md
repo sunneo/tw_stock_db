@@ -210,3 +210,116 @@ renderer/src/models/   客戶層（29 檔：qwen_*、whisper_*、moss_*、midi_*
 - `.floating-assistant/` 的來源與用途。
 - `nr-gen-params.js` 是否被嵌入腳本依賴。
 - 桌面版與網頁版的實機驗證（本輪完全未執行）。
+
+---
+
+## 9. 兩個產品的目錄結構（補充，不改前面的 A 方案）
+
+本章把 §1 的目錄提案擴成兩個產品。前提見 [DESIGN.gpgpu.md](DESIGN.gpgpu.md) §10–§12。
+
+### 9.1 目標目錄（草案）
+
+```
+gpgpu/                                  底層套件（第一個產品）
+  package.json                          name、version、exports、files（見 §9.3）
+  index.js                              公開入口（只 re-export 公開 API，DESIGN.gpgpu.md §10.1）
+  README.md、CHANGELOG.md、LICENSE、THIRD-PARTY.md
+  core/        基礎層（gpu_core、gpu_pool、gpu_mem、gpu_async_queue、device_pick、kernel_*、variant_*、mm_geom、kir*、graph_session、mp_core）
+  ops/         運算層（nn_ops、mm_*、conv_*、attn_*、fused_ops、infer_ops、matmulnbits_*、cpu_*、hetero_*、q8mm_splitk、o1m_*）
+  opencl/      OpenCL 前端（cl_*、clc_*、spv_*；uml/llvm_cl_icd.js 仍在 renderer/src/uml/）
+  cudaweb/     cudaweb 前端（cudaweb_runtime、cudnn_subset）
+  platform/    平台轉接（navigator.gpu、process.stdin 等；cl_host_stdio、cl_host_page、cpu_gemm_rows 的平台段）
+  tools/       bench 與 runner（bench_core、bench_run、cpu_gemm_bench、cpu_gemm_multi_bench、cpu_gemm_race_run、node_eval）
+  examples/    範例（見 §9.2）
+  tests/       測試（與 gpgpu 的核心一起移動；見 §9.4）
+
+offline-training-studio/                應用產品（第二個產品）
+  package.json                          dependencies: { "gpgpu": "^<宣告的範圍>" }
+  index.js                              studio 公開入口（給宿主）
+  core/        純核心（UMD）：asset_core、backend_core、checkpoint_core、eval_core、pipeline_*、lora_*、teacher_core、clean_core、ingest_core、…
+  host/        桌面版主行程端（studio_host.js、backend_cpu_py.js、a2n_train_core.js、…；由宿主注入 fs、cp、os）
+  web/         網頁版（webtrain_worker_core、swap_store、lora_web_core、onnx_patch_core、…）
+  viewer/      studio-viewer.template.html、layout 核心
+  training/    訓練步（由 gpu 移入：train_fused、train_step_device、full_param_fused、full_param_step_device、llm_full_*；§9.5，需 §13 第 5 項決定）
+  python/      *.py（lora-train、llm_full_cpu.py、llm_scratch.py、a2n_train.py、music_train.py、hetero_ref.py、hetero_cpu_grad.py）
+  fixtures/、tests/
+```
+
+目前的位置（實測）：studio 全部在 `renderer/src/studio/`（173 個 `.js`，其中測試 91 個、正式 82 個，另有 `.py` 與 `fixtures/`）。
+
+### 9.2 examples 與 bench 的歸位（實測清單）
+
+| 現況 | 歸位（草案） | 依據 |
+|---|---|---|
+| `renderer/src/gpu/examples/`：`async_overlap.py`、`cudaweb_demo.py`、`cupy_basic.py`、`custom_kernel_cudaweb.py`、`custom_kernel_templates.js`、`numba_float64.py`、`numba_matmul_hist.py`、`numba_vector_add.py`、`torch_mlp_train.py`（另有 `__pycache__/`） | `gpgpu/examples/`（Python 範例放 `gpgpu/examples/python/`） | 實測檔名；Python 範例依賴 CUDA、CuPy、Numba、Torch，本機未驗證 |
+| `bench_core.js`、`bench_run.js`、`cpu_gemm_bench.js`、`cpu_gemm_multi_bench.js`、`cpu_gemm_race_run.js` | `gpgpu/tools/bench/` | 檔名與 §2.6；**注意**：`bench_core` 也在 studio 的宿主清單中（`embed-code-ui.js` 第 739 行 `HOST` 含 `bench_core`），即 studio 依賴 gpgpu 的 bench 核心，它必須成為公開 API 的一部分（或 studio 改用自己的基準） |
+| `async_overlap_fake_bench.py`（gpu 根目錄） | `gpgpu/tools/bench/` | 檔名 |
+
+### 9.3 gpgpu/package.json 草案
+
+```json
+{
+  "name": "gpgpu",
+  "version": "0.1.0",
+  "description": "（草案）瀏覽器與桌面端的 GPU 通用運算層：WebGPU、WebGL2、OpenCL（經 KIR）、cudaweb、CPU 分流",
+  "license": "MIT",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./ops": "./ops/index.js",
+    "./cudaweb": "./cudaweb/index.js"
+  },
+  "files": ["index.js", "core/", "ops/", "opencl/", "cudaweb/", "platform/", "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY.md"],
+  "engines": { "node": ">=18" }
+}
+```
+
+注意：`name`、`version`、`engines` 是草案；`exports` 的子路徑（`./ops`、`./cudaweb`）只是提案，子入口檔未建立。`license` 欄位已依使用者決定設為 MIT（DESIGN.gpgpu.md §9）。**發布名稱與是否發布到公開 registry 需要使用者決定**（DESIGN.gpgpu.md §13 第 1、3 項）。
+
+`engines.node` 的 `>=18` 是草案，**未驗證**（目前 `node -v` 在本機是 v16.15.0，既有測試在 v16 可跑與否未查）。
+
+### 9.4 測試入口（不靠宿主）
+
+- `gpgpu/tests/run.js`（草案）：只跑 gpgpu 的測試，不 require `renderer/src/studio`、`floating-assistant.js`、`main-ext.js`。
+- 測試依賴的替身（`gpu_fakes`）搬到 `gpgpu/tests/support/`，不再放在核心資料夾。
+- 測試依賴的 studio 檔（§DESIGN.gpgpu.md §10.3-D 的 6 個測試）：移到 `offline-training-studio/tests/` 或改用替身。
+- 宿主依賴的測試（`floating-assistant` 字樣的 5 個）：移到 studio 或宿主整合測試，不屬於 gpgpu。
+- 測試檔名保持不變，避免 `run-core-tests.js` 的 32 行逐一改名。
+
+### 9.5 studio 與 gpgpu 的切分步驟（插入 §2 的 S3 之後）
+
+原 §2 的 S3 只搬客戶層到 `renderer/src/models/`。兩產品版本把客戶層改為：
+- `train_fused`、`train_step_device`、`full_param_fused`、`full_param_step_device`、`llm_*`（客戶）→ `offline-training-studio/training/`（需 §13 第 5 項決定；若不移，則留在 gpgpu 的 `ops/` 外的 `models/` 並標為「不公開」）。
+- `qwen_*`、`whisper_*`、`moss_*`、`midi_*`、`onnx_*`、`llava_*`、`vit_*`、`smolvlm_*`：這些是**模型**，不是 studio，也不是 gpgpu。草案：留在 `renderer/src/models/`（獨立於兩個產品，由宿主決定如何嵌入）。
+
+這一點**改變了 §1 的 A 方案**：客戶層不再全進一個 `models/`，而是分成「studio 的訓練」與「獨立模型」兩處。
+
+### 9.6 嵌入與 web-lazy 的同時保留（草案）
+
+- `scripts/embed-code-ui.js` 的 14 處 gpu 硬編碼（§3.1）要改成兩次：gpgpu 一份 bundle（`FaGpgpu`），studio 一份 payload（只接收句柄）。順序與測試見 DESIGN.gpgpu.md §12.3。
+- 現況的重複嵌入（`nn_ops` 出現在 5 個 MODS 清單、`gpu_pool` 在 3 個，§11.3-C）在 S7 之前要消除，否則 gpgpu 強化後各 payload 版本不一致。
+- `scripts/build-web-lazy.js` 依 `floating-assistant.js` 區塊標記切分；gpgpu 與 studio 的新 payload 會改變切分，**需要在每一步後重跑 `web-lazy-check.js`（未驗證：未執行過）**。
+- 熱更新（`publish.sh`）仍只送 `floating-assistant.js` 等宿主檔；gpgpu 與 studio 的程式跟著嵌入產物送達。若採方案 B 或 C（§12.4），熱更新流程要另外設計。
+
+### 9.7 搬移窗口與現在正在改檔的子層（實測快照＋管理者通知）
+
+**管理者通知的現況**（本輪未能即時驗證其狀態）：
+- attn 子層（session `local_e6c233cf-4afe-44d6-9fa1-4eb150067588`）正在改 `renderer/src/gpu/train_step_device.js`、`full_param_step_device.js`、studio 與 `llm_full_*`。
+- P2 子層（session `local_14935e05-3d8e-47ec-b688-f84ff0669fc6`）正在改 studio 的資料模組。**具體檔名未由管理者指定**；studio 裡 P2 命名的檔有 `p2_pretrain_data.js`、`p2_m1_tokenizer_test.js`，但哪些是他們正在改的，未驗證。
+
+**實測快照（本輪開工與寫文件時）**：
+- `git status -- renderer/src/gpu renderer/src/studio scripts/embed-code-ui.js`：**無未提交變更**。
+- 近期提交（`git log -- renderer/src/studio`）有 P2 的提交（`b55f12621` 範圍讀取改走 `studio_read_range`、`c8b947637` 打包真值），與一筆 studio 每步損失顯示（`143a313f9`）。作者子層未在本輪查證。
+
+**影響（事實）**：
+1. S2 與 S3 之後的步驟會改 `train_step_device.js`、`full_param_step_device.js`、`llm_full_*`。管理者指出 attn 子層正在改前三者（`llm_full_*` 的範圍是「等同」而非逐檔指定），所以搬移會與他們直接衝突。P2 子層改的 studio 檔是否與搬移範圍重疊，未驗證。
+2. 9.5 的「訓練步移到 studio」會讓 attn 子層的修改路徑失效；必須在他們提交並停止修改後，才能搬。
+3. 窗口的規則沿用 §6（凍結協議）：S0 與 S1 不需要凍結；S2 起需要。凍結前先請兩個子層各自提交並回報 SHA。
+4. **不由搬移者替他們解衝突**。若他們的未提交修改在搬移範圍內，搬移者停止並回報管理者。
+5. 本輪**沒有**停止或通知他們（這是管理者的權限）。文件只記錄現況。
+
+### 9.8 本節未驗證的事
+
+- 兩個子層目前是否仍在改這些檔（本輪只看到快照與提交紀錄）。
+- `llm_*` 與 `qwen_*` 的歸屬邊界是否清楚（部分檔名同時像模型與訓練，例如 `llm_full_run.js`）。
+- `gpgpu/package.json` 的 `exports` 與 `engines`（草案，未在 node 下驗證）。
