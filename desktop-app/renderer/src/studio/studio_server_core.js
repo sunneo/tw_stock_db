@@ -646,12 +646,16 @@
                         let job, data, init;
                         try {
                             job = LFD.makeJob({ cfg: body.cfg || {}, lr: body.lr, wd: body.wd, clip: body.clip, steps: body.steps, seed: body.seed });
-                            data = LFD.rowsFromJsonl(String(body.trainText || ''), job.cfg.T, job.cfg.V);
+                            // P2：body.rows＝預訓練讀取器已打包好的窗口（長 T+1）；否則照舊從 trainText 打包
+                            if (Array.isArray(body.rows)) data = { rows: LFD.validateRows(body.rows, job.cfg.T, job.cfg.V), skipped: 0, lines: body.rows.length };
+                            else data = LFD.rowsFromJsonl(String(body.trainText || ''), job.cfg.T, job.cfg.V);
                             init = LFD.makeInit(job.cfg, job.seed);
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
-                        if (!String(body.trainText || '').trim()) return bad(400, '請提供訓練資料（每行一筆 messages 或 text 的 jsonl）');
+                        if (!Array.isArray(body.rows) && !String(body.trainText || '').trim()) return bad(400, '請提供訓練資料（每行一筆 messages 或 text 的 jsonl）');
                         if (!data.rows.length) return bad(400, '資料沒有可用的列（共 ' + data.lines + ' 行，略過 ' + data.skipped + ' 行）');
                         if (body.resume && !LF.checkpoint) return bad(409, '沒有可續訓的檢查點（先跑完一次訓練）');
+                        // P2：續訓時，讀取器的起點窗口數必須等於檢查點的 next_batch（兩邊位置一致才接得上）
+                        if (body.resume && body.dataStart && LF.checkpoint && Number(body.dataStart.windows) !== Number(LF.checkpoint.ckpt.next_batch)) return bad(409, '讀取位置與檢查點不一致：讀取器窗口 ' + body.dataStart.windows + '，檢查點 next_batch ' + LF.checkpoint.ckpt.next_batch);
                         const note = { rows: data.rows.length, skipped: data.skipped, lines: data.lines, steps: job.steps, seed: job.seed, rowsWindow: job.cfg.T + 1 };
                         // 自動模式：新訓練才做短暫試跑（各後端 LFA.TRIAL 步、去冷啟動取中位數），結果依（規模、GPU、版本）快取；手動指定的後端不經這裡
                         let selection = null;
@@ -728,7 +732,9 @@
                                 resumeCkpt: body.resume ? LF.checkpoint : null,
                                 sha256: (b) => Asset.sha256Hex(b instanceof Uint8Array ? b : new Uint8Array(b)), encodeTensors: CKC.encodeTensors, decodeTensors: CKC.decodeTensors,
                             }).then((res) => {
-                                LF.checkpoint = res.checkpoint; LF.ckpt = { step: res.checkpoint.ckpt.step, next_batch: res.checkpoint.ckpt.next_batch, sha256: res.checkpoint.ckpt.sha256 };
+                                // P2：讀取位置（讀取器狀態，由呼叫端給）進檢查點，續訓時會核對
+                                if (body.dataState && typeof body.dataState === 'object') res.checkpoint.ckpt.data_state = body.dataState;
+                                LF.checkpoint = res.checkpoint; LF.ckpt = { step: res.checkpoint.ckpt.step, next_batch: res.checkpoint.ckpt.next_batch, sha256: res.checkpoint.ckpt.sha256, data_state: res.checkpoint.ckpt.data_state || null };
                                 LF.state = 'done'; log('llm_full（cudaweb）完成：' + name + '，step=' + res.checkpoint.ckpt.step);
                             }).catch((e) => { LF.state = 'error'; LF.error = String((e && e.message) || e); log('llm_full（cudaweb）失敗：' + LF.error, { level: 'error' }); });
                             log('llm_full（cudaweb）開始：' + name + '，' + job.steps + ' 步' + (body.resume ? '（續訓）' : ''));

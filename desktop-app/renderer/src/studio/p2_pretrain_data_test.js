@@ -175,6 +175,15 @@ async function check(name, fn) {
     assert.ok(/單行超過/.test(msg), '未拋出單行上限錯誤：' + msg);
   });
 
+  await check('route 收的窗口檢查：長度、整數、範圍都要對（llm_full_data.validateRows）', () => {
+    const LDm = require('./llm_full_data.js');
+    assert.deepStrictEqual(LDm.validateRows([[1, 2, 3]], 2, 10), [[1, 2, 3]]);
+    assert.throws(() => LDm.validateRows([[1, 2]], 2, 10), /長度/);
+    assert.throws(() => LDm.validateRows([[1, 2, 10]], 2, 10), /不合法/);
+    assert.throws(() => LDm.validateRows([[1, 2.5, 3]], 2, 10), /不合法/);
+    assert.throws(() => LDm.validateRows([], 2, 10), /非空/);
+  });
+
   console.log('\n' + pass + ' 通過，' + fail + ' 失敗');
   process.exitCode = fail ? 1 : 0;
 })();
