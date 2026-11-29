@@ -8,7 +8,7 @@ const path = require('path');
 
 const SRC = process.argv[2], out = process.argv[3];
 if (!SRC || !out) { console.error('用法：node gen_rope_step_timing_eval.js <renderer/src> <輸出評估檔>'); process.exit(2); }
-const ENTRY = ['gpu/nn_ops.js', 'gpu/train_step_device.js', 'studio/lora_ref_train.js'];
+const ENTRY = ['gpu/nn_ops.js', 'studio/training/train_step_device.js', 'studio/lora_ref_train.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 const mods = new Map();
 const queue = ENTRY.map((e) => path.join(SRC, e));
@@ -40,7 +40,7 @@ function __load(name) {
   return mod.exports;
 }
 const NN = __load('gpu/nn_ops.js');
-const TS = __load('gpu/train_step_device.js');
+const TS = __load('studio/training/train_step_device.js');
 const LR = __load('studio/lora_ref_train.js');
 const g = await NN.getDevice(navigator);
 if (!g.dev) return { error: 'no WebGPU device', reason: g.reason || null };
