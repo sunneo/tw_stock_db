@@ -720,3 +720,11 @@ W-11 的阻礙：`scripts/embed-code-ui.js` 仍直接讀取 `renderer/src/studio
 - 第二輪搜尋（讀取 `floating-assistant` 的測試）範圍太寬，結果很多，未完成分類。
 - 未做：`tool_request_wiring.test.js` 的根因證據（`\r\n` 重跑）、`sync2` 143 的原因查證、基準與 HEAD 的換行條件比對。
 - 未改任何測試檔。
+
+### 18.4 後續更新（2026-11-29）
+
+- 測試清單修正（提交 `89cf577d0`）：`scripts/run-core-tests.js` 有 42 條 `renderer/src/studio/` 路徑。33 條已搬到 studio-lib，依檔名唯一對應，改指 `renderer/src/studio-lib/tests/…`。9 條仍在 FA 原位。沒有任何一條確實已刪除。清單 446 條路徑全部以 `fs.existsSync` 確認存在。
+- 四個 studio 套件單獨跑（鎖下，各 120 秒內）：backend_core 38 passed、checkpoint_core 35 passed、bench_core 46 passed、backend_cpu_py 76 passed，與基準一致，結束碼皆 0。
+- 領域包 os 單獨重跑（鎖下，120 秒）：逾時，結束碼 124，沒有輸出。歸類為「逾時」，不算通過也不算失敗；與基準 66 passed 無法比對，不標回歸，也不標重跑通過。
+- 換行證據（tool_request_wiring）：原檔跑出 SyntaxError，結束碼 1。暫存副本只把來源讀入改為 CRLF 轉 LF，其餘一字不改，跑出 25 passed，結束碼 0。暫存副本已刪除。證據支持換行造成。
+- 第 3 項（網頁版 studio 面板觸發 llm_full cudaweb）：本輪未做，時間上限已到。目前狀態見 18.2。
