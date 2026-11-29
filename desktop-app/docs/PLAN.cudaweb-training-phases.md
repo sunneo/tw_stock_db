@@ -1216,7 +1216,32 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
   - 每步時間（步 2–12 中位數）：cudaweb 15.5 ms，cpu-py 21.2 ms（這次 cpu-py 比之前量到的 16–19 ms 慢，原因未查；只是參考）。cudaweb 第 1 步 928 ms（含 WebGPU 管線建立）。
   - 結果：**S4 通過**（損失對 cpu-py 相對誤差 ≤1e-5；續訓 6＋6 與直跑 12 逐位相同）。
   - 評估日誌與比對：`scripts/eval/p2_s4_compare.js` 讀日誌產生上述數字（提交 `7e890c792`）；啟動器 `3eab21f44`、路徑 `57aea4d8a`、產生器 `d6f4ce02d`。
-- （較早的狀態紀錄，已由上列取代）待安裝、已準備好的比對步驟。`datasets` 本機未安裝，本計畫不自行安裝。安裝由管理者向使用者確認後進行（來源 PyPI，套件 `datasets`，版本與大小未量，未下載）。其他依賴 tokenizers 0.23.3 與 torch 2.14.1 已在本機。比對步驟已備：以 `datasets` 的 group_texts 對 `p2_pretrain_data_test.js` 同一批 HF 詞元做逐 token 比對（參考檔 `fixtures/p2_pack_expected.json` 目前是等價重現，裝好後改用真的 datasets 產生）。
+- （較早的狀態紀錄，已由上列取代）待安裝、已準備好的比對步驟。
+- **S2 產品 Electron 量測（2026-11-29，`scripts/eval/p2_gpu_electron.run.js` 跑 `p2_s2.eval.js`，產品路徑 `studio_read_range`，32 MB 檔，1 MB 分段，共 33 次）**：讀到 33554542 位元組（與寫入一致），換行 121977 個（與寫入一致），耗時 6.2 秒。峰值 JS 堆：基準 45.2 MB、高峰 45.2 MB（增長 0，`performance.memory` 取樣粗，未能分辨小於取樣間隔的變化）。**這不是 RSS**：產品路徑的主行程 RSS 未量。
+- **S2 上限（本檔定義）**：讀取器峰值 RSS 增量 ≤ 100 MB（不隨檔案大小增長）。Node 量測 32 MB 與 128 MB 增量分別 65.2 MB、60.9 MB，符合；產品 RSS 未量。
+- **S2 產品負面測試**（同一次 eval）：來源外絕對路徑、含 `..`、相對路徑、超過 8 MB、移除來源根後，全部被拒絕並寫明原因。
+
+### P2 驗收總表（2026-11-29，逐項對照上方工作項與完成標準）
+
+| 項目 | 狀態 | 證據 | 未驗證的部分 |
+|---|---|---|---|
+| 工作項 1：fap 實際讀取（分段） | 已驗證（產品路徑） | S2 產品 Electron：33 次 1 MB 範圍讀取，位元組與換行數逐一相符 | 無：產品讀取在 Electron 內確認；preload 未暴露（設計如此，走原生信箱） |
+| 工作項 2：分詞（對 HF） | 已驗證 | M1：19 列 BPE id 與 HF tokenizers 逐 id 一致 | 大型語料未驗（只用 19 列小樣本） |
+| 工作項 3：打包 | 已驗證 | S1：62 窗口與 datasets 5.2.0 group_texts 逐 token 一致 | 中文長文件、大語料未驗 |
+| 工作項 4：批次與洗牌（固定種子，可重現） | 部分驗證 | 分片順序由 seed 與 epoch 決定，可重現（測試） | 分片內不洗牌（決定：只洗分片順序，理由見上）；洗牌緩衝區未做 |
+| 工作項 5：讀取位置入檢查點，續訓接續 | 已驗證 | cpu-py：6＋6 與直跑 12 逐位相同；cudaweb：6＋6 與直跑 12 逐位相同（S4）；讀取器層級：每個批次切點逐位相同（Node） | cpu-py 的產品續訓路由仍未接上（路由既有限制，`studio_server_core` 的 resume 分支） |
+| 工作項 6：對 HF datasets 逐 token 比對 | 已驗證（小樣本） | S1 | 只對 19 列小樣本；datasets 比對限於 group_texts 的打包，未涵蓋 datasets 的其他載入路徑 |
+| 工作項 7：預訓練在 cpu-py 與 cudaweb 跑通 | 已驗證（12 步） | S4：cudaweb 對 cpu-py 每步相對差 ≤1.10e-7 | 只有 12 步、一個小模型；更長步數與更大模型未量 |
+| 工作項 8：gated 資料集明確錯誤、不代填 | 部分驗證 | `gated_dataset_core.test.js` 6 項（403 條款、401 登入、權杖不代填） | 沒有接到真實的 HF 下載路徑（P9 才會用），整合未驗證 |
+| S1 分詞與打包對 datasets 逐 token 一致 | 已驗證 | 同工作項 3、6 | 同上 |
+| S2 峰值 RSS 在上限內 | 部分驗證 | Node 增量 65.2 MB（32 MB 檔）與 60.9 MB（128 MB 檔）；產品 Electron 範圍讀取正確 | **產品 RSS 未量**；產品 JS 堆取樣粗，增長 0 不可信為零 |
+| S3 續訓從正確讀取位置接上，不重複不遺漏 | 已驗證 | 同工作項 5 | cpu-py 產品續訓未接上 |
+| S4 預訓練兩路徑跑通，loss 與 P1 一致 | 已驗證（與 cpu-py 比，12 步） | S4 | 「與 P1 一致」指 cudaweb 與 cpu-py 的對照；未與 P1 的 PyTorch fp64 fixture 重跑同一資料 |
+| S5 無遮罩路徑與因果遮罩分開測試 | 部分驗證 | `llm_full_nomask_test.py` 10 項（cpu-py 模型） | cudaweb 的注意力未獨立測；沒有刻意破壞因果遮罩的反向驗證 |
+
+**未驗證的總結（缺什麼）**：(a) 產品 RSS（需要量主行程，目前沒有量測工具接到主行程）；(b) cpu-py 產品續訓路由；(c) gated 的真實下載整合（P9）；(d) 大語料與中文長文件的打包；(e) S5 的 cudaweb 注意力與反向驗證。
+
+- （上一段是驗收總表）`datasets` 本機未安裝，本計畫不自行安裝。安裝由管理者向使用者確認後進行（來源 PyPI，套件 `datasets`，版本與大小未量，未下載）。其他依賴 tokenizers 0.23.3 與 torch 2.14.1 已在本機。比對步驟已備：以 `datasets` 的 group_texts 對 `p2_pretrain_data_test.js` 同一批 HF 詞元做逐 token 比對（參考檔 `fixtures/p2_pack_expected.json` 目前是等價重現，裝好後改用真的 datasets 產生）。
 - S1 非安裝部分（提交 c8b947637）：`fixtures/make_p2_pack_fixture.py` 用 HF 詞元 id 逐列加 EOS、接流、切 T+1、丟尾端，產生參考 `p2_pack_expected.json`（62 窗口）。讀取器輸出與參考逐位一致（`p2_pretrain_data_test.js` 15 項全過）。這是 group_texts 寫法的等價重現，不是 datasets 本身，所以 S1 仍未通過。
 - 產品檢查點讀取位置的測試（提交 c8b947637）：`studio_server_core.test.js` 新增 6 項（rows 直接給、長度錯誤 400、data_state 進檢查點、續訓讀取器位置不一致 409、一致則接續、續訓後檢查點更新）。165 項全過。這是路由在 Node 假主行程下的測試，不是 Electron 內的結果。
 - **狀態小結（2026-11-29）**：S2 Node 量測通過（產品 Electron 內未量）；S3 cpu-py 通過（訓練器層級）；S4 cudaweb 通過（2026-11-29，見上方「S4 結果」）；S1 未通過（datasets 未裝）；S5 未做。
