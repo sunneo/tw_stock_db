@@ -202,6 +202,17 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
     }
   });
 
+  // P2 範圍讀取（只讀）：路徑必須在使用者選的資料來源（fap-roots.json 的 rootPath）之內；規則與測試見 range-read-core.js。
+  ipcMain.handle("fa:rawfs:readRange", async (_evt, { path: p, offset, length } = {}) => {
+    const RR = require("./range-read-core.js");
+    const u = ctx.userDataDir ? ctx.userDataDir() : "";
+    if (!u) throw new Error("沒有 userData 資料夾");
+    let list = [];
+    try { list = JSON.parse(String(await fs.readFile(path.join(u, "fap-roots.json"), "utf8")).replace(/^﻿/, "")); } catch (_) { list = []; }
+    const target = await RR.resolveInRoots(p, RR.rootPathsFrom(list));
+    return RR.readRangeFile(target, offset, length);
+  });
+
   // 大段文字暫存（renderer/src/agent/chunk_store.js 的磁碟後端）：放在 userData/stage 底下，檔名只收 stage-*.jsonl。
   //   append：附加一段文字，回傳這段的位元組起點（renderer 自己記偏移，不整檔讀回）；readRange：依位元組位置讀一段；remove：刪一個檔。
   //   啟動時清掉超過 1 小時的舊檔，結束時整個資料夾清空（重開後舊 id 本來就失效）。

@@ -15,6 +15,7 @@
 // 續訓：以 state 建立 reader，會從 lineOffset 那一行重讀並跳過它（那行的內容已在 carry 裡），所以不重複、不遺漏。
 
 const DEFAULT_CHUNK = 65536;
+const MAX_LINE_BYTES = 16 * 1024 * 1024;   // 單行上限：行要整行進記憶體，超過就明確報錯，不靜默吃光記憶體
 
 function rngOf(seed) {
   let a = seed >>> 0;
@@ -31,8 +32,9 @@ function epochOrder(n, seed, epoch) {
 
 // 串流切行（與 jsonl_stream_core.streamLines 同一套切行規則，但允許從分片中的任一行起點 base 開始）。
 // 直接以 chunkSize 分段讀取，每次讀取長度不超過 chunkSize；回傳的 offset 是分片內的絕對位置。
-async function* linesFrom(shard, base, chunkSize) {
+async function* linesFrom(shard, base, chunkSize, maxLineBytes) {
   const dec = new TextDecoder('utf-8', { fatal: true });
+  const lineCap = maxLineBytes || MAX_LINE_BYTES;
   const size = shard.size;
   let cur = [];
   let lineOff = base;
@@ -44,6 +46,7 @@ async function* linesFrom(shard, base, chunkSize) {
     let seg = 0;
     for (let i = 0; i < buf.length; i++) {
       if (buf[i] === 0x0a) {
+        if (cur.length + (i - seg) > lineCap) throw new Error('預訓練資料：單行超過 ' + lineCap + ' 位元組（分片 ' + shard.name + '，行起點 ' + lineOff + '）；請把超長的行拆開');
         for (let j = seg; j < i; j++) cur.push(buf[j]);
         yield { line: dec.decode(Uint8Array.from(cur)).replace(/\r$/, ''), offset: lineOff };
         cur = [];
@@ -52,6 +55,7 @@ async function* linesFrom(shard, base, chunkSize) {
       }
     }
     for (let j = seg; j < buf.length; j++) cur.push(buf[j]);
+    if (cur.length > lineCap) throw new Error('預訓練資料：單行超過 ' + lineCap + ' 位元組（分片 ' + shard.name + '，行起點 ' + lineOff + '）；請把超長的行拆開');
     pos += len;
   }
   if (cur.length) yield { line: dec.decode(Uint8Array.from(cur)).replace(/\r$/, ''), offset: lineOff };
@@ -102,7 +106,7 @@ function createPretrainReader(o) {
         const base = resumeCut ? st.lineOffset : 0;
         skipNext = resumeCut;
         resumeCut = false;
-        it = linesFrom(shard, base, chunkSize)[Symbol.asyncIterator]();
+        it = linesFrom(shard, base, chunkSize, o.maxLineBytes)[Symbol.asyncIterator]();
       }
       const r = await it.next();
       if (r.done) { it = null; st.k++; st.lineOffset = -1; continue; }
