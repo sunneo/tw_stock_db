@@ -32,6 +32,9 @@
     const LFR = (typeof module === 'object' && module.exports) ? require('./llm_full_run.js') : root.FaLlmFullRun;
     const LFA = (typeof module === 'object' && module.exports) ? require('./llm_full_autoselect.js') : root.FaLlmFullAutoselect;
     const HCP = (typeof module === 'object' && module.exports) ? require('./hetero_coop_prefs.js') : root.FaHeteroCoopPrefs;
+    const LFC = (typeof module === 'object' && module.exports) ? require('./llm_full_coop.js') : root.FaLlmFullCoop;
+    const HR = (typeof module === 'object' && module.exports) ? require('./hetero_resources.js') : root.FaHeteroResources;
+    const HCW = (typeof module === 'object' && module.exports) ? require('./hetero_cudaweb.js') : root.FaHeteroCudaweb;
     const CKC = (typeof module === 'object' && module.exports) ? require('./checkpoint_core.js') : root.FaCheckpointCore;
     const CovM = (typeof module === 'object' && module.exports) ? require('./cudaweb_coverage.js') : root.FaCudawebCoverage;
     const TypesM = (typeof module === 'object' && module.exports) ? require('./model_types_core.js') : root.FaStudioModelTypes;
@@ -46,9 +49,9 @@
     const DEd = (typeof module === 'object' && module.exports) ? require('./dataset_edit_core.js') : root.FaStudioDatasetEdit;
     const MEv = (typeof module === 'object' && module.exports) ? require('./model_eval_core.js') : root.FaStudioModelEval;
     const EGr = (typeof module === 'object' && module.exports) ? require('./eval_groups_core.js') : root.FaStudioEvalGroups;
-    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM);
-    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM);
-})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW);
+    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW);
+})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW) {
     'use strict';
     const KIND_LABEL = { colu: 'CoLU', blockly: '積木課程', matrix: '矩陣層', uml: 'UML 設計', trainer: '離線訓練器', lora: 'LoRA', llm: 'LLM 模型（匯出）' };
     const dec = (u) => new TextDecoder('utf-8').decode(u);
@@ -645,6 +648,17 @@
                         if (body.resume && backend === 'auto') backend = LF.backend || 'cudaweb';
                         if (backend === 'cudaweb' && !gate.listed) return bad(409, '不能用 cudaweb：' + gate.reason);
                         if (body.resume && backend === 'cpu-py') return bad(409, 'cpu-py 的續訓尚未接上（檢查點目前只在主行程的資料夾，見 PLAN）');
+                        // 協作（cudaweb＋cpu-py）：開關＝請求的 coop.enabled，沒有就用已存的偏好（預設關）。自動模式不含協作（只留 A）。
+                        // 只有硬條件會擋（缺後端、缺 WebGPU、沒有桌面版主行程），都附具體原因；沒有傳輸成本比例閘門。
+                        const coopPref = HCP.normalize(((h.prefsGet && h.prefsGet()) || {}).heteroCoop);
+                        const coopReq = body.coop && typeof body.coop === 'object' ? body.coop.enabled === true : coopPref.enabled === true;
+                        const coopBatch = body.coop && body.coop.batch != null ? Number(body.coop.batch) : 4;
+                        if (coopReq) {
+                            if (backend === 'auto') return bad(409, '協作不在自動選擇的候選內（自動只在 cudaweb 與 cpu-py 之間選）；請手動選 cudaweb 再開啟協作');
+                            if (backend !== 'cudaweb') return bad(409, '協作需要 cudaweb 當 GPU 那一側；目前後端是 ' + backend);
+                            if (!h.desktop) return bad(409, '協作需要桌面版（cpu-py 工作者在主行程）：' + NOT_DESKTOP);
+                            if (!Number.isInteger(coopBatch) || coopBatch < 2) return bad(400, '協作的每步序列數 batch 必須是 ≥ 2 的整數（只有一個序列無法切給兩邊）');
+                        }
                         let job, data, init;
                         try {
                             job = LFD.makeJob({ cfg: body.cfg || {}, lr: body.lr, wd: body.wd, clip: body.clip, steps: body.steps, seed: body.seed });
@@ -732,9 +746,45 @@
                         } else if (!body.resume) selection = { mode: 'manual', backend: backend, reason: '使用者手動指定' };
                         LF.selection = selection;
                         LF.name = name; LF.backend = backend; LF.records = []; LF.error = null; LF.ckpt = null; LF.jobId = null;
+                        // 協作執行：cudaweb（渲染行程的 WebGPU）＋cpu-py（主行程的工作者）；排程由 hetero_step 負責（逾時移走、探測回線），檢查點為 float64＋分派紀錄
+                        const startCoop = async (G) => {
+                            const shaFn = (b) => Asset.sha256Hex(b instanceof Uint8Array ? b : new Uint8Array(b));
+                            const tensors = LFD.initTensorList(init);
+                            const names = tensors.map((t) => t.name);
+                            const params = {}; tensors.forEach((t) => { params[t.name] = Float64Array.from(t.data); });
+                            let resumeState = null, startStep = 0, nextBatch = 0, resumeBatch;
+                            if (body.resume) {
+                                const cc = LF.checkpoint;
+                                if (!cc || !cc.ckpt || !cc.ckpt.coop) return bad(409, '沒有可續訓的協作檢查點（先跑完一次協作訓練）');
+                                let loaded = null;
+                                try { loaded = LFC.loadCheckpoint(cc.ckpt, cc.files, shaFn); } catch (e) { return bad(409, '協作檢查點拒絕載入：' + String((e && e.message) || e)); }
+                                resumeState = loaded.state; startStep = loaded.step; nextBatch = loaded.nextBatch; resumeBatch = loaded.batch;
+                            }
+                            const cudawebRes = HCW.createCudawebResource({ id: 'G', nn: G.nn, device: G.device, state: G.makeResidentState(G.device, job.cfg, init), fullParamStepDevice: G.fullParamStep, clip: job.clip, upload: 'direct' });
+                            let cpuRes = null;
+                            try { cpuRes = await LFC.createHostCpuResource({ id: 'C', callHost: (op, p, t) => callHost(op, p, t), cfg: job.cfg, names: names }); }
+                            catch (e) { return bad(409, '協作的 cpu-py 側不可用：' + String((e && e.message) || e)); }
+                            const resources = HR.createResourceSet();
+                            resources.add({ id: 'G', kind: 'cudaweb', rate: null, impl: cudawebRes.impl });
+                            resources.add({ id: 'C', kind: 'cpu-py', rate: null, impl: cpuRes.impl });
+                            LF.state = 'running'; LF.backend = 'coop'; LF.name = name; LF.records = []; LF.error = null; LF.ckpt = null; LF.jobId = null;
+                            LF.coop = { batch: coopBatch, resumed: !!body.resume, resources: { G: 'cudaweb', C: 'cpu-py' } };
+                            LF.run = LFC.runCoop({ job, rows: data.rows, batch: coopBatch, resources, params, steps: job.steps, startStep, nextBatch, resumeState, resumeBatch,
+                                saveCheckpoint: true, sha256: shaFn, producedBy: 'llm_full_coop(route)', onStep: (rec) => { LF.records.push(rec); } })
+                                .then((res) => {
+                                    if (body.dataState && typeof body.dataState === 'object') res.checkpoint.ckpt.data_state = body.dataState;
+                                    LF.checkpoint = res.checkpoint; LF.ckpt = { step: res.checkpoint.ckpt.step, next_batch: res.checkpoint.ckpt.next_batch, sha256: res.checkpoint.ckpt.sha256, data_state: res.checkpoint.ckpt.data_state || null, coop: { batch: coopBatch, backends: res.checkpoint.ckpt.coop.backends } };
+                                    LF.state = 'done'; log('llm_full（協作）完成：' + name + '，step=' + res.checkpoint.ckpt.step);
+                                })
+                                .catch((e) => { LF.state = 'error'; LF.error = String((e && e.message) || e); log('llm_full（協作）失敗：' + LF.error, { level: 'error' }); })
+                                .then(() => { try { cpuRes.impl.close(); } catch (_) { /* 已關閉 */ } });
+                            log('llm_full（協作 cudaweb＋cpu-py）開始：' + name + '，' + job.steps + ' 步，每步 ' + coopBatch + ' 個序列' + (body.resume ? '（續訓）' : ''));
+                            return ok({ started: true, backend: 'coop', batch: coopBatch, resumed: !!body.resume });
+                        };
                         if (backend === 'cudaweb') {
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
                             if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
+                            if (coopReq) return startCoop(G);
                             LF.state = 'running'; LF.checkpoint = LF.checkpoint || null;
                             LF.run = LFR.runCudaweb({
                                 job, rows: data.rows, nn: G.nn, device: G.device, cfg: job.cfg, init,
