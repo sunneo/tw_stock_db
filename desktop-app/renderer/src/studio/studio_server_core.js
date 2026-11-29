@@ -676,6 +676,7 @@
                                 else {
                                     try {
                                         const samples = [];
+                                        const cwT0 = Date.now();
                                         await LFR.runCudaweb({
                                             job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, nn: gpu.nn, device: gpu.device, cfg: job.cfg, init,
                                             fullParamStep: gpu.fullParamStep, makeResidentState: gpu.makeResidentState, readResident: gpu.readResident, loadResident: gpu.loadResident,
@@ -683,14 +684,16 @@
                                             sha256: (b) => Asset.sha256Hex(b instanceof Uint8Array ? b : new Uint8Array(b)), encodeTensors: CKC.encodeTensors, decodeTensors: CKC.decodeTensors,
                                         });
                                         const med = LFA.medianWarm(samples);
-                                        trials.cudaweb = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
-                                    } catch (e) { trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                        trials.cudaweb = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples, wallMs: Date.now() - cwT0 } : { ok: true, ms: med, reason: null, samples: samples, wallMs: Date.now() - cwT0 };
+                                    } catch (e) { trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 試跑失敗：' + String((e && e.message) || e), samples: [], wallMs: null }; }
                                 }
                                 // cpu-py 試跑（主行程的 llm_full_cpu.py，同一份工作檔，只跑 TRIAL 步）
                                 if (!h.desktop) trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 不可用：' + NOT_DESKTOP, samples: [] };
                                 else {
                                     try {
+                                        const cpT0 = Date.now();
                                         const r = await callHost('studio_llmfull_start', { name: name + '-trial', job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, init }, 60000);
+                                        const cpSpawnMs = Date.now() - cpT0;
                                         if (r.ok === false) throw new Error(r.error || 'cpu-py 試跑啟動失敗');
                                         if (!r.jobId) throw new Error('cpu-py 試跑啟動失敗：主行程沒有回傳 jobId');
                                         const samples = []; let st = null; const t0 = Date.now();
@@ -704,8 +707,8 @@
                                         }
                                         (st.records || []).forEach((rec) => { if (typeof rec.ms === 'number') samples.push(rec.ms); });
                                         const med = LFA.medianWarm(samples);
-                                        trials.cpuPy = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
-                                    } catch (e) { trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                        trials.cpuPy = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples, wallMs: Date.now() - cpT0, spawnMs: cpSpawnMs } : { ok: true, ms: med, reason: null, samples: samples, wallMs: Date.now() - cpT0, spawnMs: cpSpawnMs };
+                                    } catch (e) { trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 試跑失敗：' + String((e && e.message) || e), samples: [], wallMs: null }; }
                                 }
                                 const decision = LFA.decide(trials.cudaweb, trials.cpuPy);
                                 const at = Date.now();
