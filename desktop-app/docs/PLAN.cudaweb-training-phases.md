@@ -1208,10 +1208,18 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - 產品路由（提交 0f40584ba）：`/api/llmfull/start` 接受 `body.rows`（預打包窗口，`validateRows` 檢查）；續訓時 `body.dataStart.windows` 必須等於檢查點 `next_batch`（否則 409）；`body.dataState` 寫進 cudaweb 檢查點 `ckpt.data_state`。cpu-py 產品續訓仍未接上（路由既有限制）。
 - S4（cudaweb）：評估檔 `scripts/eval/p2_pretrain.eval.js`（由 `gen_p2_pretrain_eval.js` 產生，窗口與讀取位置由 Node 算好後內嵌）；真 Electron 執行排隊等 GPU 鎖（見 queue.txt）。結果見下方更新。
 - **S1 通過（2026-11-29，提交 4f3dd3884）**：真的 HF datasets 5.2.0（`datasets.Dataset.map` 與 group_texts，環境 `E:/Temp/fa-venv-datasets`，獨立 venv）產生參考 `fixtures/p2_pack_expected_datasets.json`（62 窗口，T=12，EOS=320）。讀取器（JS 打包）的 62 窗口與之逐 token 一致（`p2_pretrain_data_test.js` 15 項全過）。比對鏈：文字 →（JS BPE，M1 已與 HF tokenizers 逐 id 一致）→ 讀取器打包 = datasets 輸出。資料：本機小樣本 19 列，未下載資料集。
+- **S4 結果（2026-11-29，真 Electron、保留 WebGPU，產品路由 /api/llmfull/start，同一批 62 窗口、同種子 1、同初始權重）**：
+  - cudaweb 直跑 12 步 vs cudaweb 6＋6 續訓：**逐位相同**（12 步損失最大絕對差 0）。
+  - cudaweb 12 步 vs cpu-py 12 步（同資料，產品路由）：**不逐位相同**。每步絕對差 8e-8 至 6.4e-7，最大絕對差 6.36e-7，最大相對差 1.10e-7（第 12 步）。門檻（相對 ≤1e-5）通過。
+  - 原因（有證據的部分）：cudaweb 在 GPU 以 f32 做矩陣乘與歸約，cpu-py 是 torch f32 在 CPU，兩者的累加順序不同，差距量級與 P1 量到的 f32 對 fp64 的差（1e-6 量級）相同。這是 f32 的捨入差，不是程式錯誤；**未直接量** cpu-py 對 fp64 真值的差距，所以「同精度對照」只到上述 P1 數字為止。
+  - 中間值：cudaweb 第 6 步檢查點 `next_batch` 6、第 12 步 12；cudaweb 直跑 12 步檢查點 sha256（params.f32）`3e940e2b…b086`；cpu-py 12 步檢查點 `6ff9803c…b333d`（兩者不同，因為數值不逐位相同，這是預期的）。
+  - 每步時間（步 2–12 中位數）：cudaweb 15.5 ms，cpu-py 21.2 ms（這次 cpu-py 比之前量到的 16–19 ms 慢，原因未查；只是參考）。cudaweb 第 1 步 928 ms（含 WebGPU 管線建立）。
+  - 結果：**S4 通過**（損失對 cpu-py 相對誤差 ≤1e-5；續訓 6＋6 與直跑 12 逐位相同）。
+  - 評估日誌與比對：`scripts/eval/p2_s4_compare.js` 讀日誌產生上述數字（提交 `7e890c792`）；啟動器 `3eab21f44`、路徑 `57aea4d8a`、產生器 `d6f4ce02d`。
 - （較早的狀態紀錄，已由上列取代）待安裝、已準備好的比對步驟。`datasets` 本機未安裝，本計畫不自行安裝。安裝由管理者向使用者確認後進行（來源 PyPI，套件 `datasets`，版本與大小未量，未下載）。其他依賴 tokenizers 0.23.3 與 torch 2.14.1 已在本機。比對步驟已備：以 `datasets` 的 group_texts 對 `p2_pretrain_data_test.js` 同一批 HF 詞元做逐 token 比對（參考檔 `fixtures/p2_pack_expected.json` 目前是等價重現，裝好後改用真的 datasets 產生）。
 - S1 非安裝部分（提交 c8b947637）：`fixtures/make_p2_pack_fixture.py` 用 HF 詞元 id 逐列加 EOS、接流、切 T+1、丟尾端，產生參考 `p2_pack_expected.json`（62 窗口）。讀取器輸出與參考逐位一致（`p2_pretrain_data_test.js` 15 項全過）。這是 group_texts 寫法的等價重現，不是 datasets 本身，所以 S1 仍未通過。
 - 產品檢查點讀取位置的測試（提交 c8b947637）：`studio_server_core.test.js` 新增 6 項（rows 直接給、長度錯誤 400、data_state 進檢查點、續訓讀取器位置不一致 409、一致則接續、續訓後檢查點更新）。165 項全過。這是路由在 Node 假主行程下的測試，不是 Electron 內的結果。
-- **狀態小結（2026-11-29）**：S2 Node 量測通過（產品 Electron 內未量）；S3 cpu-py 通過（訓練器層級）；S4 cudaweb 未通過（等嵌入重建後重跑，前一次為嵌入過期）；S1 未通過（datasets 未裝）；S5 未做。
+- **狀態小結（2026-11-29）**：S2 Node 量測通過（產品 Electron 內未量）；S3 cpu-py 通過（訓練器層級）；S4 cudaweb 通過（2026-11-29，見上方「S4 結果」）；S1 未通過（datasets 未裝）；S5 未做。
 
 **go／no-go**：S1 至 S5 全過才進 P3。
 
