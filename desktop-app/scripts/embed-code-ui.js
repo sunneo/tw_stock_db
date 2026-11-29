@@ -736,7 +736,7 @@ function embedStudio() {
     tsrc += "const WH = req('webtrain_worker_core').createWorkerHost({ importModule: (u) => import(u), caches: self.caches, indexedDB: self.indexedDB, fetch: self.fetch.bind(self) });\n";
     tsrc += "self.onmessage = async (ev) => { const d = ev.data || {}; try { const r = await WH.handle(d.op, d.p); const tr = []; if (r && r.bytes && r.bytes.buffer) tr.push(r.bytes.buffer); self.postMessage({ id: d.id, r }, tr); } catch (e) { self.postMessage({ id: d.id, err: String((e && e.message) || e) }); } };\n";
     code += 'const FA_WEBTRAIN_WORKER_SRC = ' + lit(tsrc) + ';\n';
-    const HOST = ['backend_core', 'bench_core', 'backend_cpu_js', 'backend_cpu_py', 'backend_planned', 'backend_cudaweb', 'cudaweb_coverage', 'checkpoint_core', 'studio_config_core', 'llm_export_core', 'asset_core', 'ext_job_core', 'llm_scratch_core', 'studio_host'];
+    const HOST = ['backend_core', 'bench_core', 'backend_cpu_js', 'backend_cpu_py', 'backend_planned', 'backend_cudaweb', 'cudaweb_coverage', 'checkpoint_core', 'studio_config_core', 'llm_export_core', 'asset_core', 'ext_job_core', 'llm_scratch_core', 'llm_full_data', 'studio_host'];
     const files = {}; for (const n of HOST) files[n + '.js'] = rd('renderer/src/studio/' + n + '.js');
     // llm_full 的 cpu-py 路徑：訓練腳本與它 import 的 llm_scratch 一起放進主行程資料夾
     files['llm_full_cpu.py'] = rd('renderer/src/studio/llm_full_cpu.py'); files['llm_scratch.py'] = rd('renderer/src/studio/llm_scratch.py');

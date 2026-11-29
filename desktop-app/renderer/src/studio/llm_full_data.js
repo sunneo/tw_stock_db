@@ -82,6 +82,15 @@ function makeInit(cfg, seed) {
   for (let l = 0; l < cfg.L; l++) layers.push({ n1: ones(d), n2: ones(d), Wq: n(d * d), Wk: n(d * kd), Wv: n(d * kd), Wo: n(d * d), qn: ones(hd), kn: ones(hd), Wg: n(d * cfg.F), Wu: n(d * cfg.F), Wd: n(cfg.F * d) });
   return { emb: n(cfg.V * d), nf: ones(d), layers };
 }
+// 初始權重 → 張量清單（名稱、形狀、Float64 資料），順序與主行程寫入 params_init.f32 的順序一致。
+// 渲染行程用它直接編成二進位檔（不經 JSON 數字陣列），主行程端只負責寫檔。
+function initTensorList(init) {
+  const lst = []; const pushT = (n, a) => lst.push({ name: n, shape: [a.length], data: Float64Array.from(a) });
+  const I = init || {};
+  pushT('emb', I.emb || []); pushT('nf', I.nf || []);
+  (I.layers || []).forEach((Lw, l) => ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'].forEach((k) => pushT('L' + l + '.' + k, Lw[k])));
+  return lst;
+}
 
-return { makeInit, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256, validateRows };
+return { makeInit, initTensorList, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256, validateRows };
 });

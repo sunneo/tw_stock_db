@@ -70,6 +70,8 @@
         base.sort((a, b) => (b.available ? 1 : 0) - (a.available ? 1 : 0)); return base;
     }
     const NOT_DESKTOP = '這個功能要在桌面版執行（需要主行程子行程）；網頁版請用「匯出訓練包」到桌面版訓練';
+    // 初始權重 → 二進位（與主行程寫 params_init.f32 的格式相同）→ base64。XL 約 61 MB；直接傳 JSON 數字陣列會在郵箱傳輸上花掉數百秒（實測 694 s），改傳二進位。
+    const initB64Of = (init) => { const u8 = CKC.encodeTensors(LFD.initTensorList(init)); let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH)); return btoa(s); };
 
     function createServer(h) {
         const SYMBOLIC = ['trainer', 'colu', 'uml', 'blockly', 'matrix'];
@@ -672,6 +674,7 @@
                                 const hit = autoCache.get(key);
                                 if (hit) return Object.assign({}, hit.decision, { cached: true, key: key, trials: hit.trials, at: hit.at });
                                 const trials = {};
+                                let cpHostTiming = null;
                                 // cudaweb 試跑（閘門未通過或沒有 WebGPU 就不試，寫明原因）
                                 if (!gate.listed) trials.cudaweb = { ok: false, ms: null, reason: '型態閘門未通過：' + gate.reason, samples: [] };
                                 else if (!gpu || !gpu.device) trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 不可用：' + ((gpu && gpu.reason) || '這個環境沒有 WebGPU 裝置'), samples: [] };
@@ -694,8 +697,9 @@
                                 else {
                                     try {
                                         const cpT0 = Date.now();
-                                        const r = await callHost('studio_llmfull_start', { name: name + '-trial', job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, init }, 60000);
+                                        const r = await callHost('studio_llmfull_start', { name: name + '-trial', job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, initB64: initB64Of(init) }, 60000);
                                         const cpSpawnMs = Date.now() - cpT0;
+                                        cpHostTiming = r.timing || null;
                                         if (r.ok === false) throw new Error(r.error || 'cpu-py 試跑啟動失敗');
                                         if (!r.jobId) throw new Error('cpu-py 試跑啟動失敗：主行程沒有回傳 jobId');
                                         const samples = []; let st = null; const t0 = Date.now();
@@ -715,7 +719,7 @@
                                 const decision = LFA.decide(trials.cudaweb, trials.cpuPy);
                                 const at = Date.now();
                                 // 等待時間分解（量測用）：gpu 取得、cudaweb 試跑、cpu-py 試跑（含啟動）、整段自動選擇
-                                const phases = { gpuMs: gpuMs, cudawebMs: trials.cudaweb.wallMs == null ? null : trials.cudaweb.wallMs, cpuPyMs: trials.cpuPy.wallMs == null ? null : trials.cpuPy.wallMs, cpuPySpawnMs: trials.cpuPy.spawnMs == null ? null : trials.cpuPy.spawnMs, totalMs: at - aT0 };
+                                const phases = { gpuMs: gpuMs, cudawebMs: trials.cudaweb.wallMs == null ? null : trials.cudaweb.wallMs, cpuPyMs: trials.cpuPy.wallMs == null ? null : trials.cpuPy.wallMs, cpuPySpawnMs: trials.cpuPy.spawnMs == null ? null : trials.cpuPy.spawnMs, cpuPyHost: cpHostTiming, totalMs: at - aT0 };
                                 autoCache.set(key, { decision: decision, trials: trials, at: at, phases: phases });
                                 return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at, phases: phases });
                             };
@@ -749,7 +753,7 @@
                         }
                         // cpu-py：工作檔（初始權重、資料列、超參數）交給主行程，由 llm_full_cpu.py 跑
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, init }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, initB64: initB64Of(init) }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         LF.jobId = r.jobId; LF.state = 'running'; log('llm_full（cpu-py）開始：' + name + '，' + job.steps + ' 步');
                         return ok(Object.assign({ started: true, backend: 'cpu-py', jobId: r.jobId }, note));

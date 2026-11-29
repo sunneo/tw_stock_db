@@ -7,6 +7,7 @@ const BackendCore = require('./backend_core.js');
 const BC = require('./bench_core.js');
 const SC = require('./studio_config_core.js');
 const CKc = require('./checkpoint_core.js');
+const LFD = require('./llm_full_data.js');
 const CpuJs = require('./backend_cpu_js.js');
 const CpuPy = require('./backend_cpu_py.js');
 const Planned = require('./backend_planned.js');
@@ -344,19 +345,20 @@ function createStudioHost(d) {
   // ---- llm_full（cpu-py）：工作檔寫到 <hostDir>/llmfull/<名稱>-<時間>/，由 llm_full_cpu.py 跑；stdout 每行一個 JSON（步或事件）----
   const llmFullJobs = new Map(); let llmFullSeq = 0;
   async function llmFullStart(p) {
+    const hT0 = Date.now();   // 量測用：主行程端各段耗時（寫檔、找 Python、整段）
     const name = String(p.name || 'llm').replace(/[^\w一-龥-]/g, '_');
     const dir = jf('llmfull/' + name + '-' + now());
     try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return { ok: false, error: '無法建立工作資料夾：' + String(e.message || e) }; }
-    const lst = [];
-    const I = p.init || {}; const pushT = (n, a) => lst.push({ name: n, shape: [a.length], data: Float64Array.from(a) });
-    pushT('emb', I.emb); pushT('nf', I.nf);
-    (I.layers || []).forEach((Lw, l) => ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'].forEach((k) => pushT('L' + l + '.' + k, Lw[k])));
     const rowsPath = P.join(dir, 'rows.json'), initPath = P.join(dir, 'params_init.f32'), outDir = P.join(dir, 'ckpt');
-    fs.writeFileSync(initPath, Buffer.from(CKc.encodeTensors(lst)));
+    // 初始權重：渲染行程已編成二進位（base64）就直接寫檔；否則照舊由 JSON 數字陣列編碼（小規模或舊呼叫端）
+    if (typeof p.initB64 === 'string' && p.initB64) fs.writeFileSync(initPath, Buffer.from(p.initB64, 'base64'));
+    else fs.writeFileSync(initPath, Buffer.from(CKc.encodeTensors(LFD.initTensorList(p.init || {}))));
     fs.writeFileSync(rowsPath, JSON.stringify(p.rows));
     const job = Object.assign({}, p.job, { rows_file: rowsPath, init_file: initPath, out_dir: outDir, resume_dir: null });
     const jobPath = P.join(dir, 'job.json'); fs.writeFileSync(jobPath, JSON.stringify(job));
+    const hWrote = Date.now();
     const py = await extPython({}, 'llm_full');
+    const hPy = Date.now();
     const id = 'llmfull-' + (++llmFullSeq);
     const J = { id, name, dir, state: 'running', error: null, records: [], ckpt: null, stderr: '', buf: '' };
     const child = spawnLow(py, [P.join(hostDir, 'llm_full_cpu.py'), '--job', jobPath], { cwd: hostDir });
@@ -365,7 +367,7 @@ function createStudioHost(d) {
     child.stderr.on('data', (d) => { J.stderr = (J.stderr + String(d)).slice(-2000); });
     child.on('exit', (code) => { if (J.state === 'stopped') return; if (code === 0 && J.ckpt) J.state = 'done'; else { J.state = 'error'; J.error = (code === 0 ? '沒有收到完成事件' : '退出碼 ' + code) + '：' + J.stderr.slice(-600); } });
     child.on('error', (e) => { J.state = 'error'; J.error = '無法啟動 Python：' + String(e.message || e); });
-    return { ok: true, jobId: id, dir, python: py };
+    return { ok: true, jobId: id, dir, python: py, timing: { hostWriteMs: hWrote - hT0, hostPyMs: hPy - hWrote, hostTotalMs: Date.now() - hT0 } };
   }
   function llmFullStatus(p) {
     const J = llmFullJobs.get(String((p && p.jobId) || ''));
