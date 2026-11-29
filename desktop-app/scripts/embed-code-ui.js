@@ -7,15 +7,36 @@
 // 改了範本之後執行：node scripts/embed-code-ui.js，再 node build-assistant.js。
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..');
-const file = path.join(root, 'renderer/src/floating-assistant.js');
+// js-gpgpu 消費（DESIGN.gpgpu.move-plan.md §10.4、§12 W-9）：renderer/src/gpu/ 下的檔案若在 js-gpgpu 套件裡，改讀套件的版本。
+// 位置：環境變數 FA_GPGPU_DIR，沒設就用 repo 旁邊的 js-gpgpu。套件版本必須等於 scripts/gpgpu-pin.json 的 version。
+// 套件裡沒有的檔（客戶層、宿主膠水）仍讀 renderer/src/gpu/。
+const GPGPU_DIR = process.env.FA_GPGPU_DIR || path.join(root, '..', '..', 'js-gpgpu');
+function gpgpuVersionCheck() {
+    const pkgFile = path.join(GPGPU_DIR, 'package.json'), pinFile = path.join(root, 'scripts', 'gpgpu-pin.json');
+    if (!fs.existsSync(pkgFile)) { console.log('js-gpgpu 不存在（' + GPGPU_DIR + '），renderer/src/gpu/ 全部照舊讀取'); return null; }
+    const ver = JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version;
+    const pin = fs.existsSync(pinFile) ? JSON.parse(fs.readFileSync(pinFile, 'utf8')).version : null;
+    if (pin !== ver) throw new Error('js-gpgpu 版本 ' + ver + ' 與 scripts/gpgpu-pin.json 的 ' + pin + ' 不符；先更新 pin 檔再嵌入');
+    console.log('使用 js-gpgpu ' + ver + '：' + GPGPU_DIR);
+    return ver;
+}
+const GPGPU_VERSION = gpgpuVersionCheck();
+function resolveSrc(...parts) {
+    const abs = path.join(...parts);
+    const rel = path.relative(root, abs).split(path.sep).join('/');
+    const m = /^renderer\/src\/gpu\/(.+)$/.exec(rel);
+    if (m && GPGPU_VERSION) { const c = path.join(GPGPU_DIR, m[1]); if (fs.existsSync(c)) return c; }
+    return abs;
+}
+const file = resolveSrc(root, 'renderer/src/floating-assistant.js');
 let src = fs.readFileSync(file, 'utf8');
 const crlf = src.includes('\r\n');
 if (crlf) src = src.replace(/\r\n/g, '\n');
 const lit = (t) => JSON.stringify(t).split(String.fromCharCode(0x2028)).join('\u2028').split(String.fromCharCode(0x2029)).join('\u2029');
 function embed(tplFile, begin, end, constName, prependFile) {
     // prependFile（可省）：先於本檔執行的來源（例如 gpu_core 需要的 kernel_gen，它掛在 self.FaKernelGen）
-    const pre = prependFile ? fs.readFileSync(path.join(root, prependFile), 'utf8').replace(/\r\n/g, '\n') + '\n' : '';
-    const tpl = pre + fs.readFileSync(path.join(root, tplFile), 'utf8').replace(/\r\n/g, '\n');
+    const pre = prependFile ? fs.readFileSync(resolveSrc(root, prependFile), 'utf8').replace(/\r\n/g, '\n') + '\n' : '';
+    const tpl = pre + fs.readFileSync(resolveSrc(root, tplFile), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* ' + begin + ' */'), b = src.indexOf('/* ' + end + ' */');
     if (a < 0 || b < 0) throw new Error('找不到 ' + begin + '／' + end + ' 標記');
     src = src.slice(0, a) + '/* ' + begin + ' */\nconst ' + constName + ' = ' + lit(tpl) + ';\n' + src.slice(b);
@@ -28,11 +49,11 @@ embed('renderer/src/catalog/probe_py.py', 'CATPROBEPY-BEGIN', 'CATPROBEPY-END', 
 embed('renderer/src/catalog/eval/selection_set.json', 'CATEVALSET-BEGIN', 'CATEVALSET-END', 'FA_CATALOG_EVAL_SET_JSON');
 embed('renderer/src/catalog/data/unit_intents.json', 'CATINTENTS-BEGIN', 'CATINTENTS-END', 'FA_CATALOG_INTENTS_JSON');
 function embedPyBridge() {
-    const dir = path.join(root, 'renderer/src/pybridge');
+    const dir = resolveSrc(root, 'renderer/src/pybridge');
     const out = {};
     (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== '__pycache__') walk(p, r); } else if (/\.py$/.test(n) && !/^pyopencl_backend\/(?:.*_test\.py|gen_cl_enums\.py|verify_enums\.py|fixtures\/.*)$/.test(r)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');   // pyopencl_backend 的測試與產生器工具不嵌入
     // GUI 範本庫（renderer/src/guitpl/lib 的 .jsonl 與 .py）也放進同一份：模擬器裡 guitpl.py 預設到同層的 guitpl_lib/ 找範本
-    const libDir = path.join(root, 'renderer/src/guitpl/lib');
+    const libDir = resolveSrc(root, 'renderer/src/guitpl/lib');
     if (fs.existsSync(libDir)) (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== '__pycache__') walk(p, r); } else if (/\.(py|jsonl|ya?ml)$/.test(n)) out['guitpl_lib/' + r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(libDir, '');
     const a = src.indexOf('/* PYBRIDGE-BEGIN */'), b = src.indexOf('/* PYBRIDGE-END */');
     if (a < 0 || b < 0) throw new Error('找不到 PYBRIDGE 標記');
@@ -42,7 +63,7 @@ function embedPyBridge() {
 embedPyBridge();
 // run terminal 預設資料夾的範例（renderer/src/examples/{python,node,llc}/**；不含 _ 開頭的測試台與產生器）→ FA_PY_EXAMPLES（相對 examples 的路徑 → 內容；二進位的 .mid 存成 <路徑>.b64 的 base64，播種時還原）
 function embedPyExamples() {
-    const dir = path.join(root, 'renderer/src/examples');
+    const dir = resolveSrc(root, 'renderer/src/examples');
     const out = {};
     (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== '__pycache__') walk(p, r); } else if (/\.mid$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll)$/.test(n) || n === 'README.md') && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
     const a = src.indexOf('/* PYEXAMPLES-BEGIN */'), b = src.indexOf('/* PYEXAMPLES-END */');
@@ -53,7 +74,7 @@ function embedPyExamples() {
 embedPyExamples();
 function embedIdrSkill() {
     // 內建技能 image-decompose-redraw：SKILL.md＋scripts/**/*.py（不含 tests）
-    const dir = path.join(root, 'skills/image-decompose-redraw');
+    const dir = resolveSrc(root, 'skills/image-decompose-redraw');
     const out = {};
     out['SKILL.md'] = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
     (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== '__pycache__') walk(p, r); } else if (/\.py$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(path.join(dir, 'scripts'), 'scripts');
@@ -85,7 +106,7 @@ function closureOf(dir, entries) {
     const out = []; const seen = new Set(); const q = entries.slice();
     while (q.length) {
         const n = q.shift(); if (seen.has(n)) continue; seen.add(n);
-        const f = path.join(root, 'renderer/src/' + dir + '/' + n + '.js');
+        const f = resolveSrc(root, 'renderer/src/' + dir + '/' + n + '.js');
         if (!fs.existsSync(f)) throw new Error('closureOf 找不到 ' + n);
         out.push(n);
         const txt = fs.readFileSync(f, 'utf8');
@@ -95,7 +116,7 @@ function closureOf(dir, entries) {
     return out;
 }
 (function embedLlmFullGpu() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device']).filter((x) => x !== 'gpu_core')) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
@@ -106,7 +127,7 @@ function closureOf(dir, entries) {
     console.log('已更新 FA_LLMFULL_GPU_SRC（' + s.length + ' 字元）');
 })();
 (function embedHeadSvc() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'head_service']) s +='MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
@@ -119,7 +140,7 @@ function closureOf(dir, entries) {
 // Qwen3 q8 整段 GPU 解碼（DESIGN.webgpu-cuda.md §7.13）：nn_ops＋infer_ops＋onnx_lite＋attn_ops＋qwen_decode＋qwen_gpu 串成一段 CommonJS 原始碼，
 // new Function(FA_QWEN_SRC)() 回傳 { decode: FaQwenDecode, gpu: FaQwenGpu }（./gpu_core.js 對應到呼叫端先載入好的 window.FaGpuCore）。
 (function embedQwenGpu() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     // 原生子程序共用的生成參數與提示樣板（唯一實作在根目錄；renderer/src/gpu/nr_gen_params.js 只是 node 測試的轉接，不嵌入）
@@ -169,7 +190,7 @@ function embedBehavior() {
 }
 embedBehavior();
 function embedBeh2() {
-    const dir = path.join(root, 'renderer/src/behavior');
+    const dir = resolveSrc(root, 'renderer/src/behavior');
     const parts = ['engine_1_core.js', 'engine_2_scan.js', 'engine_3_narrative.js', 'engine_4_analyze.js', 'engine_5_api.js'].map((f) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n')).join('\n');
     const a = src.indexOf('/* BEH2-BEGIN */'), b = src.indexOf('/* BEH2-END */');
     if (a < 0 || b < 0) throw new Error('找不到 BEH2 標記');
@@ -178,8 +199,8 @@ function embedBeh2() {
 }
 embedBeh2();
 function embedRefs() {
-    const data = require('./refs-dsl.js').build(path.join(root, 'renderer/src/refs'));
-    const engine = fs.readFileSync(path.join(root, 'renderer/src/refs/ref_engine.js'), 'utf8').replace(/\r\n/g, '\n');
+    const data = require('./refs-dsl.js').build(resolveSrc(root, 'renderer/src/refs'));
+    const engine = fs.readFileSync(resolveSrc(root, 'renderer/src/refs/ref_engine.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* REF-BEGIN */'), b = src.indexOf('/* REF-END */');
     if (a < 0 || b < 0) throw new Error('找不到 REF 標記');
     src = src.slice(0, a) + '/* REF-BEGIN */\nconst FA_REF_DATA = ' + lit(data) + ';\nconst FaRef = (function () {\n\'use strict\';\n' + engine + '\n})();\n' + src.slice(b);
@@ -188,7 +209,7 @@ function embedRefs() {
 }
 embedRefs();
 function embedAnnot() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/annotator/annot_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/annotator/annot_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* ANNOT-BEGIN */'), b = src.indexOf('/* ANNOT-END */');
     if (a < 0 || b < 0) throw new Error('找不到 ANNOT 標記');
     // 核心是 UMD：包一層讓它走「掛到 self」那條路（module 設為 undefined），再把結果取出來
@@ -197,7 +218,7 @@ function embedAnnot() {
 }
 embedAnnot();
 function embedSkin() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/skin/skin_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/skin/skin_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* SKIN-BEGIN */'), b = src.indexOf('/* SKIN-END */');
     if (a < 0 || b < 0) throw new Error('找不到 SKIN 標記');
     src = src.slice(0, a) + '/* SKIN-BEGIN */\nconst FaSkin = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaSkin;\n})();\n' + src.slice(b);
@@ -205,7 +226,7 @@ function embedSkin() {
 }
 embedSkin();
 function embedVlm() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/vlm/vlm_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/vlm/vlm_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* VLM-BEGIN */'), b = src.indexOf('/* VLM-END */');
     if (a < 0 || b < 0) throw new Error('找不到 VLM 標記');
     src = src.slice(0, a) + '/* VLM-BEGIN */\nconst FaVlm = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaVlm;\n})();\n' + src.slice(b);
@@ -213,7 +234,7 @@ function embedVlm() {
 }
 embedVlm();
 function embedZhTts() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/tts/zh_g2p.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tts/zh_g2p.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* ZHTTS-BEGIN */'), b = src.indexOf('/* ZHTTS-END */');
     if (a < 0 || b < 0) throw new Error('找不到 ZHTTS 標記');
     src = src.slice(0, a) + '/* ZHTTS-BEGIN */\nconst FaZhTts = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaZhTts;\n})();\n' + src.slice(b);
@@ -221,7 +242,7 @@ function embedZhTts() {
 }
 embedZhTts();
 function embedVoiceSample() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/tts/voice_sample.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tts/voice_sample.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* VSAMPLE-BEGIN */'), b = src.indexOf('/* VSAMPLE-END */');
     if (a < 0 || b < 0) throw new Error('找不到 VSAMPLE 標記');
     src = src.slice(0, a) + '/* VSAMPLE-BEGIN */\nconst FaVoiceSample = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaVoiceSample;\n})();\n' + src.slice(b);
@@ -229,7 +250,7 @@ function embedVoiceSample() {
 }
 embedVoiceSample();
 function embedVoiceRecording() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/tts/voice_recording.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tts/voice_recording.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* VREC-BEGIN */'), b = src.indexOf('/* VREC-END */');
     if (a < 0 || b < 0) throw new Error('找不到 VREC 標記');
     src = src.slice(0, a) + '/* VREC-BEGIN */\nconst FaVoiceRecording = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaVoiceRecording;\n})();\n' + src.slice(b);
@@ -237,7 +258,7 @@ function embedVoiceRecording() {
 }
 embedVoiceRecording();
 function embedVoiceClean() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/tts/voice_clean.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tts/voice_clean.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* VCLEAN-BEGIN */'), b = src.indexOf('/* VCLEAN-END */');
     if (a < 0 || b < 0) throw new Error('找不到 VCLEAN 標記');
     src = src.slice(0, a) + '/* VCLEAN-BEGIN */\nconst FaVoiceClean = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaVoiceClean;\n})();\n' + src.slice(b);
@@ -245,7 +266,7 @@ function embedVoiceClean() {
 }
 embedVoiceClean();
 function embedTtsPron() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/tts/pronunciation.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tts/pronunciation.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* TTSPRON-BEGIN */'), b = src.indexOf('/* TTSPRON-END */');
     if (a < 0 || b < 0) throw new Error('找不到 TTSPRON 標記');
     src = src.slice(0, a) + '/* TTSPRON-BEGIN */\nconst FaTtsPron = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaTtsPron;\n})();\n' + src.slice(b);
@@ -255,7 +276,7 @@ embedTtsPron();
 // MOSS 的選用 WebGPU 管線（DESIGN.webgpu-cuda.md §7.14）：gpu/ 底下的模組加 tts/moss_gpu_runners.js 串成 CommonJS 原始碼，在 MOSS worker 裡 new Function(FA_MOSS_GPU_SRC)() 取得 { load, makeRunners }；
 // 另需先 new Function(FA_GPU_CORE_SRC)()（worker 的 self.FaGpuCore）。
 (function embedMossGpu() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of ['nn_ops', 'onnx_lite', 'moss_decoder', 'moss_gpu', 'moss_local', 'moss_sampling']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     s += 'MODS["moss_gpu_runners"] = function (module, exports, require) {\n' + rd('renderer/src/tts/moss_gpu_runners.js') + '\n};\n';
@@ -269,7 +290,7 @@ embedTtsPron();
 // midigenai 的選用 WebGPU 解碼（DESIGN.webgpu-cuda.md §7.15）：nn_ops＋onnx_lite＋matmulnbits_ref／gpu＋midi_decoder＋midi_session 串成 CommonJS 原始碼，
 // new Function(FA_MIDI_GPU_SRC)() 取得 { dec, gpu, sess }（./gpu_core.js 對應到呼叫端先載入好的 window.FaGpuCore）。
 (function embedMidiGpu() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of ['nn_ops', 'onnx_lite', 'matmulnbits_ref', 'matmulnbits_gpu', 'midi_decoder', 'midi_gpu', 'midi_session']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+(gpu\\/|tts\\/)?/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
@@ -280,7 +301,7 @@ embedTtsPron();
     console.log('已更新 FA_MIDI_GPU_SRC（' + s.length + ' 字元）');
 })();
 function embedMoss() {
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     const core = rd('renderer/src/tts/moss_core.js'), worker = rd('renderer/src/tts/moss_worker.js');
     let a = src.indexOf('/* MOSS-BEGIN */'), b = src.indexOf('/* MOSS-END */'); if (a < 0 || b < 0) throw new Error('找不到 MOSS 標記');
     src = src.slice(0, a) + '/* MOSS-BEGIN */\nconst FaMossTts = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaMossTts;\n})();\n' + src.slice(b);
@@ -290,7 +311,7 @@ function embedMoss() {
 }
 embedMoss();
 function embedRecipe() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/recipe/recipe_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/recipe/recipe_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* RECIPE-BEGIN */'), b = src.indexOf('/* RECIPE-END */');
     if (a < 0 || b < 0) throw new Error('找不到 RECIPE 標記');
     src = src.slice(0, a) + '/* RECIPE-BEGIN */\nconst FaRecipe = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaRecipe;\n})();\n' + src.slice(b);
@@ -299,8 +320,8 @@ function embedRecipe() {
 embedRecipe();
 // 擴充點（DESIGN.extension-points.md）：FaExt 核心＋內建擴充清單（renderer/src/ext/examples/*.json）一起嵌進 EXT 區塊，隨 renderer 熱更新送達
 function embedExt() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/ext/ext_core.js'), 'utf8').replace(/\r\n/g, '\n');
-    const exts = ['renderer/src/ext/examples/stock_drop_cause.json'].map((f) => JSON.parse(fs.readFileSync(path.join(root, f), 'utf8')));
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/ext/ext_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const exts = ['renderer/src/ext/examples/stock_drop_cause.json'].map((f) => JSON.parse(fs.readFileSync(resolveSrc(root, f), 'utf8')));
     const a = src.indexOf('/* EXT-BEGIN */'), b = src.indexOf('/* EXT-END */');
     if (a < 0 || b < 0) throw new Error('找不到 EXT 標記');
     src = src.slice(0, a) + '/* EXT-BEGIN */\nconst FaExt = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaExt;\n})();\nconst FA_EXT_BUILTIN = ' + JSON.stringify(exts) + ';\n' + src.slice(b);
@@ -309,7 +330,7 @@ function embedExt() {
 embedExt();
 // 圖形介面範本接到 AI：jsonl_core（FaGuiTplIndex）加 guitpl_ai（FaGuiTplAI）嵌進 GUITPL 區塊
 function embedGuiTpl() {
-    const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (f) => fs.readFileSync(resolveSrc(root, f), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* GUITPL-BEGIN */'), b = src.indexOf('/* GUITPL-END */');
     if (a < 0 || b < 0) throw new Error('找不到 GUITPL 標記');
     const wrap = (code) => '(function (module, self) {\n' + code + '\n}).call(null, undefined, holder);\n';
@@ -320,7 +341,7 @@ function embedGuiTpl() {
 }
 embedGuiTpl();
 function embedPlan() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/recipe/plan_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/recipe/plan_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* PLAN-BEGIN */'), b = src.indexOf('/* PLAN-END */');
     if (a < 0 || b < 0) throw new Error('找不到 PLAN 標記');
     src = src.slice(0, a) + '/* PLAN-BEGIN */\nconst FaPlan = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaPlan;\n})();\n' + src.slice(b);
@@ -329,7 +350,7 @@ function embedPlan() {
 embedPlan();
 function embedUml() {
     for (const [file, begin, end, name, deps] of [['renderer/src/uml/uml_core.js', 'UML-BEGIN', 'UML-END', 'FaUml'], ['renderer/src/uml/glue_core.js', 'GLUE-BEGIN', 'GLUE-END', 'FaGlue'], ['renderer/src/recipe/think_stack.js', 'THINKSTACK-BEGIN', 'THINKSTACK-END', 'FaThinkStack'], ['renderer/src/uml/design_core.js', 'DESIGN-BEGIN', 'DESIGN-END', 'FaDesign'], ['renderer/src/uml/view_core.js', 'VIEW-BEGIN', 'VIEW-END', 'FaView'], ['renderer/src/recipe/grammar_core.js', 'GRAMMAR-BEGIN', 'GRAMMAR-END', 'FaGrammar'], ['renderer/src/recipe/lang_colu_core.js', 'LANGCOLU-BEGIN', 'LANGCOLU-END', 'FaLangColu'], ['renderer/src/recipe/syntax_fix_core.js', 'SYNTAXFIX-BEGIN', 'SYNTAXFIX-END', 'FaSyntaxFix'], ['renderer/src/recipe/guided_write_core.js', 'GUIDEDWRITE-BEGIN', 'GUIDEDWRITE-END', 'FaGuidedWrite'], ['renderer/src/algo/matrix_synth_core.js', 'MATRIXSYNTH-BEGIN', 'MATRIXSYNTH-END', 'FaMatrixSynth'], ['renderer/src/algo/matrix_graph_core.js', 'MATRIXGRAPH-BEGIN', 'MATRIXGRAPH-END', 'FaMatrixGraph'], ['renderer/src/algo/matrix_l0_core.js', 'MATRIXL0-BEGIN', 'MATRIXL0-END', 'FaMatrixL0'], ['renderer/src/algo/matrix_text_core.js', 'MATRIXTEXT-BEGIN', 'MATRIXTEXT-END', 'FaMatrixText'], ['renderer/src/algo/matrix_checksum_core.js', 'MATRIXCHECKSUM-BEGIN', 'MATRIXCHECKSUM-END', 'FaMatrixChecksum'], ['renderer/src/algo/matrix_bytes_core.js', 'MATRIXBYTES-BEGIN', 'MATRIXBYTES-END', 'FaMatrixBytes'], ['renderer/src/algo/matrix_regex_core.js', 'MATRIXREGEX-BEGIN', 'MATRIXREGEX-END', 'FaMatrixRegex'], ['renderer/src/algo/matrix_sketch_core.js', 'MATRIXSKETCH-BEGIN', 'MATRIXSKETCH-END', 'FaMatrixSketch'], ['renderer/src/algo/matrix_list_core.js', 'MATRIXLIST-BEGIN', 'MATRIXLIST-END', 'FaMatrixList'], ['renderer/src/algo/matrix_os_core.js', 'MATRIXOS-BEGIN', 'MATRIXOS-END', 'FaMatrixOS'], ['renderer/src/algo/matrix_spec_core.js', 'MATRIXSPEC-BEGIN', 'MATRIXSPEC-END', 'FaMatrixSpec'], ['renderer/src/algo/matrix_compose_core.js', 'MATRIXCOMPOSE-BEGIN', 'MATRIXCOMPOSE-END', 'FaMatrixCompose'], ['renderer/src/uml/step_split_core.js', 'STEPSPLIT-BEGIN', 'STEPSPLIT-END', 'FaStepSplit'], ['renderer/src/algo/matrix_edit_core.js', 'MATRIXEDIT-BEGIN', 'MATRIXEDIT-END', 'FaMatrixEdit'], ['renderer/src/behavior/ts_assets_core.js', 'TSASSETS-BEGIN', 'TSASSETS-END', 'FaTsAssets'], ['renderer/src/algo/matrix_blocks_core.js', 'MATRIXBLOCKS-BEGIN', 'MATRIXBLOCKS-END', 'FaMatrixBlocks'], ['renderer/src/harness/teacher_check_core.js', 'TEACHERCHECK-BEGIN', 'TEACHERCHECK-END', 'FaTeacherCheck'], ['renderer/src/recipe/code_loop_core.js', 'CODELOOP-BEGIN', 'CODELOOP-END', 'FaCodeLoop'], ['renderer/src/recipe/code_project_core.js', 'CODEPROJECT-BEGIN', 'CODEPROJECT-END', 'FaCodeProject'], ['renderer/src/recipe/code_edit_core.js', 'CODEEDIT-BEGIN', 'CODEEDIT-END', 'FaCodeEdit'], ['renderer/src/recipe/code_agent_core.js', 'CODEAGENT-BEGIN', 'CODEAGENT-END', 'FaCodeAgent'], ['renderer/src/recipe/code_optimize_core.js', 'CODEOPT-BEGIN', 'CODEOPT-END', 'FaCodeOptimize'], ['renderer/src/uml/py_code2uml_core.js', 'PYCODE2UML-BEGIN', 'PYCODE2UML-END', 'FaPyCode2Uml'], ['renderer/src/uml/py_blocks_lib_core.js', 'PYBLOCKSLIB-BEGIN', 'PYBLOCKSLIB-END', 'FaPyBlocksLib'], ['renderer/src/uml/py_blocks_core.js', 'PYBLOCKS-BEGIN', 'PYBLOCKS-END', 'FaPyBlocks'], ['renderer/src/uml/py_blocks_rules_core.js', 'PYBLOCKSRULES-BEGIN', 'PYBLOCKSRULES-END', 'FaPyBlocksRules'], ['renderer/src/uml/py_body_core.js', 'PYBODY-BEGIN', 'PYBODY-END', 'FaPyBody'], ['renderer/src/uml/py_cnl_choose_core.js', 'PYCNLCHOOSE-BEGIN', 'PYCNLCHOOSE-END', 'FaPyCnlChoose'], ['renderer/src/uml/algo_intent_core.js', 'ALGOINTENT-BEGIN', 'ALGOINTENT-END', 'FaAlgoIntent'], ['renderer/src/uml/py_lessons_core.js', 'PYLESSONS-BEGIN', 'PYLESSONS-END', 'FaPyLessons'], ['renderer/src/uml/py_lessons_builtin.js', 'PYLESSONSBUILTIN-BEGIN', 'PYLESSONSBUILTIN-END', 'FaPyLessonsBuiltin'], ['renderer/src/uml/py_paradigms_core.js', 'PYPARADIGMS-BEGIN', 'PYPARADIGMS-END', 'FaPyParadigms'], ['renderer/src/uml/domain_registry_core.js', 'DOMAINREG-BEGIN', 'DOMAINREG-END', 'FaDomains'], ['renderer/src/uml/domain_dsp_core.js', 'DOMAINDSP-BEGIN', 'DOMAINDSP-END', 'FaDomainDsp'], ['renderer/src/uml/domain_algo2_core.js', 'DOMAINALGO2-BEGIN', 'DOMAINALGO2-END', 'FaDomainAlgo2'], ['renderer/src/uml/domain_os_core.js', 'DOMAINOS-BEGIN', 'DOMAINOS-END', 'FaDomainOs'], ['renderer/src/uml/domain_ds_core.js', 'DOMAINDS-BEGIN', 'DOMAINDS-END', 'FaDomainDs'], ['renderer/src/uml/domain_linuxtext_core.js', 'DOMAINLT-BEGIN', 'DOMAINLT-END', 'FaDomainLinuxText'], ['renderer/src/uml/domain_sync_core.js', 'DOMAINSY-BEGIN', 'DOMAINSY-END', 'FaDomainSync'], ['renderer/src/uml/domain_graph2_core.js', 'DOMAING2-BEGIN', 'DOMAING2-END', 'FaDomainGraph2'], ['renderer/src/uml/domain_twofile_core.js', 'DOMAINTF-BEGIN', 'DOMAINTF-END', 'FaDomainTwofile'], ['renderer/src/uml/domain_fs_core.js', 'DOMAINFS-BEGIN', 'DOMAINFS-END', 'FaDomainFs'], ['renderer/src/uml/domain_linuxsem_core.js', 'DOMAINLS-BEGIN', 'DOMAINLS-END', 'FaDomainLinuxsem'], ['renderer/src/uml/domain_linuxfmt_core.js', 'DOMAINLF-BEGIN', 'DOMAINLF-END', 'FaDomainLinuxfmt'], ['renderer/src/uml/domain_linuxreal_core.js', 'DOMAINLR-BEGIN', 'DOMAINLR-END', 'FaDomainLinuxreal'], ['renderer/src/uml/domain_lzma_core.js', 'DOMAINLZ-BEGIN', 'DOMAINLZ-END', 'FaDomainLzma'], ['renderer/src/uml/domain_binfmt_core.js', 'DOMAINBF-BEGIN', 'DOMAINBF-END', 'FaDomainBinfmt'], ['renderer/src/uml/domain_graph3_core.js', 'DOMAING3-BEGIN', 'DOMAING3-END', 'FaDomainGraph3'], ['renderer/src/uml/domain_sync2_core.js', 'DOMAINSY2-BEGIN', 'DOMAINSY2-END', 'FaDomainSync2'], ['renderer/src/uml/py_uml_pipeline_core.js', 'PYUMLPIPELINE-BEGIN', 'PYUMLPIPELINE-END', 'FaPyUmlPipeline'], ['renderer/src/recipe/code_slash_core.js', 'CODESLASH-BEGIN', 'CODESLASH-END', 'FaCodeSlash'], ['renderer/src/recipe/offline_stack_core.js', 'OFFLINESTACK-BEGIN', 'OFFLINESTACK-END', 'FaOfflineStack'], ['renderer/src/algo/matrix_hybrid_core.js', 'MATRIXHYBRID-BEGIN', 'MATRIXHYBRID-END', 'FaMatrixHybrid'], ['renderer/src/algo/matrix_teach_queue_core.js', 'MATRIXTEACHQUEUE-BEGIN', 'MATRIXTEACHQUEUE-END', 'FaMatrixTeachQueue', ['FaMatrixSpec']], ['renderer/src/uml/domain_fieldcount_core.js', 'DOMAINFIELDCOUNT-BEGIN', 'DOMAINFIELDCOUNT-END', 'FaDomainFieldCount'], ['renderer/src/uml/domain_avbits_core.js', 'DOMAINAVBITS-BEGIN', 'DOMAINAVBITS-END', 'FaDomainAvbits'], ['renderer/src/uml/domain_bmpx_core.js', 'DOMAINBMPX-BEGIN', 'DOMAINBMPX-END', 'FaDomainBmpx'], ['renderer/src/uml/domain_gif_core.js', 'DOMAINGIF-BEGIN', 'DOMAINGIF-END', 'FaDomainGif'], ['renderer/src/uml/domain_inflate_core.js', 'DOMAININFLATE-BEGIN', 'DOMAININFLATE-END', 'FaDomainInflate'], ['renderer/src/uml/domain_jpeg_core.js', 'DOMAINJPEG-BEGIN', 'DOMAINJPEG-END', 'FaDomainJpeg'], ['renderer/src/uml/domain_par_core.js', 'DOMAINPAR-BEGIN', 'DOMAINPAR-END', 'FaDomainPar'], ['renderer/src/uml/domain_par2_core.js', 'DOMAINPAR2-BEGIN', 'DOMAINPAR2-END', 'FaDomainPar2'], ['renderer/src/uml/domain_par3_core.js', 'DOMAINPAR3-BEGIN', 'DOMAINPAR3-END', 'FaDomainPar3'], ['renderer/src/uml/domain_pcx_core.js', 'DOMAINPCX-BEGIN', 'DOMAINPCX-END', 'FaDomainPcx'], ['renderer/src/uml/domain_png_core.js', 'DOMAINPNG-BEGIN', 'DOMAINPNG-END', 'FaDomainPng'], ['renderer/src/uml/domain_tarx_core.js', 'DOMAINTARX-BEGIN', 'DOMAINTARX-END', 'FaDomainTarx'], ['renderer/src/uml/domain_avaudio_core.js', 'DOMAINAVAUDIO-BEGIN', 'DOMAINAVAUDIO-END', 'FaDomainAvaudio'], ['renderer/src/uml/domain_avimage_core.js', 'DOMAINAVIMAGE-BEGIN', 'DOMAINAVIMAGE-END', 'FaDomainAvimage'], ['renderer/src/uml/domain_h264cabac_core.js', 'DOMAINH264CABAC-BEGIN', 'DOMAINH264CABAC-END', 'FaDomainH264cabac'], ['renderer/src/uml/domain_h264dec_core.js', 'DOMAINH264DEC-BEGIN', 'DOMAINH264DEC-END', 'FaDomainH264dec'], ['renderer/src/uml/domain_h264motion_core.js', 'DOMAINH264MOTION-BEGIN', 'DOMAINH264MOTION-END', 'FaDomainH264motion'], ['renderer/src/uml/domain_h264pb_core.js', 'DOMAINH264PB-BEGIN', 'DOMAINH264PB-END', 'FaDomainH264pb']]) {
-        const core = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
+        const core = fs.readFileSync(resolveSrc(root, file), 'utf8').replace(/\r\n/g, '\n');
         const a = src.indexOf('/* ' + begin + ' */'), b = src.indexOf('/* ' + end + ' */');
         if (a < 0 || b < 0) throw new Error('找不到 ' + begin + ' 標記');
         src = src.slice(0, a) + '/* ' + begin + ' */\nconst ' + name + ' = (function () {\nconst holder = {};\n' + (deps || []).map((d) => 'holder.' + d + ' = ' + d + ';\n').join('') + '(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();\n' + src.slice(b);
@@ -342,12 +363,12 @@ embedUml();
     const a = src.indexOf('/* IR-BEGIN */'), b = src.indexOf('/* IR-END */');
     if (a < 0 || b < 0) { console.log('略過 FaIrBundle：floating-assistant.js 還沒有 IR 標記'); return; }
     let body = ''; let total = 0;
-    for (const f of files) { const core = fs.readFileSync(path.join(root, 'renderer/src/ir', f + '.js'), 'utf8').replace(/\r\n/g, '\n'); total += core.length; body += '(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\n'; }
+    for (const f of files) { const core = fs.readFileSync(resolveSrc(root, 'renderer/src/ir', f + '.js'), 'utf8').replace(/\r\n/g, '\n'); total += core.length; body += '(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\n'; }
     src = src.slice(0, a) + '/* IR-BEGIN */\nconst FaIrBundle = (function () {\nconst holder = {};\n' + body + 'return holder;\n})();\n' + src.slice(b);
     console.log('已更新 FaIrBundle（' + files.length + ' 個模組、' + total + ' 字元）');
 })();
 (function embedCodePatch() { // merge diff patcher（獨立一段，不和 embedUml 的長清單混在一起）
-    const core = fs.readFileSync(path.join(root, 'renderer/src/recipe/code_patch_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/recipe/code_patch_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* CODEPATCH-BEGIN */'), b = src.indexOf('/* CODEPATCH-END */');
     if (a < 0 || b < 0) { console.log('略過 FaCodePatch：floating-assistant.js 還沒有 CODEPATCH 標記'); return; }
     src = src.slice(0, a) + '/* CODEPATCH-BEGIN */\nconst FaCodePatch = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaCodePatch;\n})();\n' + src.slice(b);
@@ -355,7 +376,7 @@ embedUml();
 })();
 embed('renderer/src/uml/uml-viewer.template.html', 'UMLVIEW-BEGIN', 'UMLVIEW-END', 'FA_UMLVIEW_HTML');
 function embedCard() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/card/card_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/card/card_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* CARD-BEGIN */'), b = src.indexOf('/* CARD-END */');
     if (a < 0 || b < 0) throw new Error('找不到 CARD 標記');
     src = src.slice(0, a) + '/* CARD-BEGIN */\nconst FaCard = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaCard;\n})();\n' + src.slice(b);
@@ -363,7 +384,7 @@ function embedCard() {
 }
 embedCard();
 function embedLog() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/logmine/log_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/logmine/log_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* LOG-BEGIN */'), b = src.indexOf('/* LOG-END */');
     if (a < 0 || b < 0) throw new Error('找不到 LOG 標記');
     src = src.slice(0, a) + '/* LOG-BEGIN */\nconst FaLog = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaLog;\n})();\n' + src.slice(b);
@@ -371,7 +392,7 @@ function embedLog() {
 }
 embedLog();
 function embedCfg() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/logmine/cfg_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/logmine/cfg_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* CFG-BEGIN */'), b = src.indexOf('/* CFG-END */');
     if (a < 0 || b < 0) throw new Error('找不到 CFG 標記');
     src = src.slice(0, a) + '/* CFG-BEGIN */\nconst FaCfg = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaCfg;\n})();\n' + src.slice(b);
@@ -379,7 +400,7 @@ function embedCfg() {
 }
 embedCfg();
 function embedGram() {
-    const core = fs.readFileSync(path.join(root, 'renderer/src/logmine/gram_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/logmine/gram_core.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* GRAM-BEGIN */'), b = src.indexOf('/* GRAM-END */');
     if (a < 0 || b < 0) throw new Error('找不到 GRAM 標記');
     src = src.slice(0, a) + '/* GRAM-BEGIN */\nconst FaGram = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaGram;\n})();\n' + src.slice(b);
@@ -388,7 +409,7 @@ function embedGram() {
 embedGram();
 function embedLrCfgl() {
     for (const [file, begin, end, name] of [['renderer/src/catalog/catalog_core.js', 'CATALOG-BEGIN', 'CATALOG-END', 'FaCatalog'], ['renderer/src/catalog/matrix_core.js', 'CATMX-BEGIN', 'CATMX-END', 'FaCatalogMatrix'], ['renderer/src/catalog/probe_core.js', 'CATPROBE-BEGIN', 'CATPROBE-END', 'FaCatalogProbe'], ['renderer/src/catalog/onboard_core.js', 'CATONB-BEGIN', 'CATONB-END', 'FaCatalogOnboard'], ['renderer/src/catalog/select_core.js', 'CATSEL-BEGIN', 'CATSEL-END', 'FaCatalogSelect'], ['renderer/src/catalog/ir_core.js', 'CATIR-BEGIN', 'CATIR-END', 'FaCatalogIR'], ['renderer/src/catalog/shape_core.js', 'CATSHAPE-BEGIN', 'CATSHAPE-END', 'FaCatalogShape'], ['renderer/src/catalog/embed_core.js', 'CATEMBED-BEGIN', 'CATEMBED-END', 'FaCatalogEmbed'], ['renderer/src/catalog/bind_core.js', 'CATBIND-BEGIN', 'CATBIND-END', 'FaCatalogBind'], ['renderer/src/catalog/extract_js.js', 'CATEXTJS-BEGIN', 'CATEXTJS-END', 'FaCatalogExtractJs'], ['renderer/src/catalog/card_core.js', 'CATCARD-BEGIN', 'CATCARD-END', 'FaCatalogCard'], ['renderer/src/catalog/discover_core.js', 'CATDISC-BEGIN', 'CATDISC-END', 'FaCatalogDiscover'], ['renderer/src/catalog/feedback_core.js', 'CATFB-BEGIN', 'CATFB-END', 'FaCatalogFeedback'], ['renderer/src/archive/archive_core.js', 'ARCHIVE-BEGIN', 'ARCHIVE-END', 'FaArchive'], ['renderer/src/mcp/mcp_core.js', 'MCP-BEGIN', 'MCP-END', 'FaMcp'], ['renderer/src/catalog/branch_core.js', 'CATBR-BEGIN', 'CATBR-END', 'FaCatalogBranch'], ['renderer/src/tools/translate_core.js', 'TRANS-BEGIN', 'TRANS-END', 'FaTranslate'], ['renderer/src/tools/tts_intent.js', 'TTSI-BEGIN', 'TTSI-END', 'FaTtsIntent'], ['renderer/src/tools/cap_reflect.js', 'CAPR-BEGIN', 'CAPR-END', 'FaCapReflect'], ['renderer/src/tools/compact_index.js', 'COMPACTIX-BEGIN', 'COMPACTIX-END', 'FaCompactIndex'], ['renderer/src/worksheet/worksheet_core.js', 'WKS-BEGIN', 'WKS-END', 'FaWorksheet'], ['renderer/src/worksheet/worksheet_ui.js', 'WKSUI-BEGIN', 'WKSUI-END', 'FaWorksheetUI'], ['renderer/src/tools/agent_model_core.js', 'AGM-BEGIN', 'AGM-END', 'FaAgentModel'], ['renderer/src/tools/article_outline.js', 'ARTOUT-BEGIN', 'ARTOUT-END', 'FaArticleOutline'], ['renderer/src/ui/win_shell.js', 'WIN-BEGIN', 'WIN-END', 'FaWin'], ['renderer/src/yamlkind/yamlkind_core.js', 'YK-BEGIN', 'YK-END', 'FaYamlKind'], ['renderer/src/yamlkind/yamlkind_core.js', 'YK-BEGIN', 'YK-END', 'FaYamlKind'], ['renderer/src/knowledge/knowledge_core.js', 'KNOW-BEGIN', 'KNOW-END', 'FaKnowledge'], ['renderer/src/knowledge/knowledge_store.js', 'KSTORE-BEGIN', 'KSTORE-END', 'FaKnowledgeStore'], ['renderer/src/knowledge/knowledge_ui.js', 'KUI-BEGIN', 'KUI-END', 'FaKnowledgeUI'], ['renderer/src/musiclib/musiclib_core.js', 'MLCORE-BEGIN', 'MLCORE-END', 'FaMusicLib'], ['renderer/src/musiclib/musiclib_md5.js', 'MLMD5-BEGIN', 'MLMD5-END', 'FaMd5'], ['renderer/src/musiclib/musiclib_melody.js', 'MLMEL-BEGIN', 'MLMEL-END', 'FaMusicLibMelody'], ['renderer/src/musiclib/musiclib_fingerprint.js', 'MLFP-BEGIN', 'MLFP-END', 'FaMusicLibFP'], ['renderer/src/musiclib/musiclib_audio.js', 'MLAUD-BEGIN', 'MLAUD-END', 'FaMusicLibAudio'], ['renderer/src/musiclib/musiclib_extract_rix.js', 'MLRIX-BEGIN', 'MLRIX-END', 'FaMusicLibRix'], ['renderer/src/musiclib/musiclib_opl2.js', 'MLOPL2-BEGIN', 'MLOPL2-END', 'FaOpl2'], ['renderer/src/musiclib/musiclib_chipplayer.js', 'MLCHIP-BEGIN', 'MLCHIP-END', 'FaChipPlayer'], ['renderer/src/musiclib/musiclib_chip_rix.js', 'MLCHIPRIX-BEGIN', 'MLCHIPRIX-END', 'FaChipRix'], ['renderer/src/musiclib/musiclib_chipplayer_ui.js', 'MLCHIPUI-BEGIN', 'MLCHIPUI-END', 'FaChipPlayerUI'],['renderer/src/musiclib/musiclib_extract_swf.js', 'MLSWF-BEGIN', 'MLSWF-END', 'FaMusicLibSwf'], ['renderer/src/musiclib/musiclib_extract_nes.js', 'MLNES-BEGIN', 'MLNES-END', 'FaMusicLibNes'], ['renderer/vendor/jsnes/jsnes.umd.cjs', 'JSNES-BEGIN', 'JSNES-END', 'FaJsnes'], ['renderer/src/musiclib/musiclib_nes_mappers.js', 'MLNESMAP-BEGIN', 'MLNESMAP-END', 'FaMusicLibNesMappers'], ['renderer/src/musiclib/musiclib_ui.js', 'MLUI-BEGIN', 'MLUI-END', 'FaMusicLibUI'], ['renderer/src/musiclib/musiclib_play.js', 'MLPLAY-BEGIN', 'MLPLAY-END', 'FaMediaPlay'],['renderer/src/musiclib/musiclib_chip_nsf.js', 'MLCHIPNSF-BEGIN', 'MLCHIPNSF-END', 'FaChipNsf'], ['renderer/src/musiclib/musiclib_pce_cpu.js', 'MLPCECPU-BEGIN', 'MLPCECPU-END', 'FaMusicLibPceCpu'], ['renderer/src/musiclib/musiclib_extract_pce.js', 'MLPCE-BEGIN', 'MLPCE-END', 'FaMusicLibPce'], ['renderer/src/musiclib/musiclib_youtube.js', 'MLYT-BEGIN', 'MLYT-END', 'FaMusicLibYoutube'], ['renderer/src/musiclib/musiclib_extract_sfc.js', 'MLSFC-BEGIN', 'MLSFC-END', 'FaMusicLibSfc'], ['renderer/src/musiclib/musiclib_spc_core.js', 'SPCCORE-BEGIN', 'SPCCORE-END', 'FaMusicLibSpcCore'], ['renderer/src/musiclib/musiclib_chip_spc.js', 'MLCHIPSPC-BEGIN', 'MLCHIPSPC-END', 'FaChipSpc'], ['renderer/src/musiclib/musiclib_snes_cpu.js', 'MLSNESCPU-BEGIN', 'MLSNESCPU-END', 'FaMusicLibSnesCpu'], ['renderer/src/musiclib/musiclib_snes_bus.js', 'MLSNESBUS-BEGIN', 'MLSNESBUS-END', 'FaMusicLibSnesBus'], ['renderer/src/imagegen/nvidia_image.js', 'NVIMG-BEGIN', 'NVIMG-END', 'FaNvidiaImage'], ['renderer/src/imagegen/local_sd.js', 'LOCALSD-BEGIN', 'LOCALSD-END', 'FaLocalSd'], ['renderer/src/imagegen/sd_turbo_core.js', 'SDTURBO-BEGIN', 'SDTURBO-END', 'FaSdTurbo'], ['renderer/src/imagegen/image_route.js', 'IMGROUTE-BEGIN', 'IMGROUTE-END', 'FaImageRoute'], ['renderer/src/imagegen/scene_catalog.js', 'SCENECAT-BEGIN', 'SCENECAT-END', 'FaSceneCatalog'], ['renderer/src/imagegen/image_plan.js', 'IMGPLAN-BEGIN', 'IMGPLAN-END', 'FaImagePlan'], ['renderer/src/deck/deck_topic.js', 'DECKTOPIC-BEGIN', 'DECKTOPIC-END', 'FaDeckTopic'], ['renderer/src/docgen/docgen_core.js', 'DOCGEN-BEGIN', 'DOCGEN-END', 'FaDocgen'], ['renderer/src/docgen/docgen_render.js', 'DOCREND-BEGIN', 'DOCREND-END', 'FaDocRender'], ['renderer/src/imagegen/nvidia_image.js', 'NVIMG-BEGIN', 'NVIMG-END', 'FaNvidiaImage'], ['renderer/src/webedit/webedit_core.js', 'WEB-BEGIN', 'WEB-END', 'FaWebEdit'], ['renderer/src/webedit/webedit_ui.js', 'WEBUI-BEGIN', 'WEBUI-END', 'FaWebEditUI'], ['renderer/src/uml/uml_bench_core.js', 'UMLB-BEGIN', 'UMLB-END', 'FaUmlBench'], ['renderer/src/uml/uml_edit_core.js', 'UMLE-BEGIN', 'UMLE-END', 'FaUmlEdit'], ['renderer/src/catalog/route_core.js', 'ROUTE-BEGIN', 'ROUTE-END', 'FaRoute'], ['renderer/src/recipe/skill_compile_core.js', 'SKILLC-BEGIN', 'SKILLC-END', 'FaSkillC'], ['renderer/src/uml/user_intent_core.js', 'UINTENT-BEGIN', 'UINTENT-END', 'FaUserIntent'], ['renderer/src/browser/bcplan_core.js', 'BCPLAN-BEGIN', 'BCPLAN-END', 'FaBcPlan'], ['renderer/src/dataview/dataquery_core.js', 'DQ-BEGIN', 'DQ-END', 'FaDataQuery'], ['renderer/src/uml/llvm_core.js', 'LLVM-BEGIN', 'LLVM-END', 'FaLlvm'], ['renderer/src/uml/llvm_host.js', 'LLVMHOST-BEGIN', 'LLVMHOST-END', 'FaLlvmHost'], ['renderer/src/catalog/reflect_core.js', 'CATREF-BEGIN', 'CATREF-END', 'FaCatalogReflect'], ['renderer/src/catalog/relu_core.js', 'CATRELU-BEGIN', 'CATRELU-END', 'FaCatalogRelu'], ['renderer/src/catalog/colu_bench_core.js', 'COLUB-BEGIN', 'COLUB-END', 'FaColuBench'], ['renderer/src/catalog/rank_train.js', 'CATRT-BEGIN', 'CATRT-END', 'FaCatalogRankTrain'], ['renderer/src/dataview/data_core.js', 'DATACORE-BEGIN', 'DATACORE-END', 'FaDataCore'], ['renderer/src/dataview/data_ui.js', 'DATAUI-BEGIN', 'DATAUI-END', 'FaDataView'], ['renderer/src/logmine/lr_core.js', 'LR-BEGIN', 'LR-END', 'FaLR'], ['renderer/src/logmine/cfglearn_core.js', 'CFGL-BEGIN', 'CFGL-END', 'FaCfgLearn'], ['renderer/src/logmine/boundary_core.js', 'BOUND-BEGIN', 'BOUND-END', 'FaBound'], ['renderer/src/logmine/mix_core.js', 'MIX-BEGIN', 'MIX-END', 'FaMix'], ['renderer/src/logmine/nlu_core.js', 'NLU-BEGIN', 'NLU-END', 'FaNlu'], ['renderer/src/logmine/intent_core.js', 'INTENT-BEGIN', 'INTENT-END', 'FaIntent'], ['renderer/src/sql/sql_split.js', 'SQLSPLIT-BEGIN', 'SQLSPLIT-END', 'FaSqlSplit'], ['renderer/src/sql/shell_core.js', 'SQLSH-BEGIN', 'SQLSH-END', 'FaSqliteShell'], ['renderer/src/sql/browser_core.js', 'SQLBC-BEGIN', 'SQLBC-END', 'FaSqliteBrowserCore'], ['renderer/src/sql/browser_ui.js', 'SQLBU-BEGIN', 'SQLBU-END', 'FaSqliteBrowser'], ['renderer/src/ci/ci_core.js', 'CI-BEGIN', 'CI-END', 'FaCi'], ['renderer/src/imgproc/imgproc_core.js', 'IMGPROC-BEGIN', 'IMGPROC-END', 'FaImgProc'], ['renderer/src/docmerge/docmerge_core.js', 'DOCMERGE-BEGIN', 'DOCMERGE-END', 'FaDocMerge'], ['renderer/src/tools/tool_budget_core.js', 'TOOLBUDGET-BEGIN', 'TOOLBUDGET-END', 'FaToolBudget'], ['renderer/src/tools/tool_args_core.js', 'TOOLARGS-BEGIN', 'TOOLARGS-END', 'FaToolArgs'], ['renderer/src/ci/pipeline_core.js', 'PIPELINE-BEGIN', 'PIPELINE-END', 'FaPipeline'], ['renderer/src/explain/code_explain.js', 'EXPLAIN-BEGIN', 'EXPLAIN-END', 'FaExplain'], ['renderer/src/sql/index_core.js', 'SQLIX-BEGIN', 'SQLIX-END', 'FaIdxSql'], ['renderer/src/sql/wasm_engine.js', 'SQLWE-BEGIN', 'SQLWE-END', 'FaWasmEngine'], ['renderer/src/terminal/fapfs_core.js', 'FAPFS-BEGIN', 'FAPFS-END', 'FaFapFs'], ['renderer/src/terminal/fapfs_transport.js', 'FAPT-BEGIN', 'FAPT-END', 'FaFapFsTransport'], ['renderer/src/offline/intent_gate.js', 'OTGATE-BEGIN', 'OTGATE-END', 'FaIntentGate'], ['renderer/src/offline/dialogue_act.js', 'DIALOGUE-BEGIN', 'DIALOGUE-END', 'FaDialogueAct'],['renderer/src/media/yt_net_core.js', 'YTNET-BEGIN', 'YTNET-END', 'FaYtNet']]) {
-        const core = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
+        const core = fs.readFileSync(resolveSrc(root, file), 'utf8').replace(/\r\n/g, '\n');
         const a = src.indexOf('/* ' + begin + ' */'), b = src.indexOf('/* ' + end + ' */');
         if (a < 0 || b < 0) throw new Error('找不到 ' + begin + ' 標記');
         src = src.slice(0, a) + '/* ' + begin + ' */\nconst ' + name + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();\n' + src.slice(b);
@@ -397,7 +418,7 @@ function embedLrCfgl() {
 }
 // 匯出頁要自帶的原始碼文字（頁面是獨立檔案，拿不到 const FaBeh2 = (function(){…})() 的原文）：FaBeh2 引擎（語法樹行為分析）與 FaExplain
 function embedExportSrc() {
-    const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (f) => fs.readFileSync(resolveSrc(root, f), 'utf8').replace(/\r\n/g, '\n');
     const beh = ['engine_1_core.js', 'engine_2_scan.js', 'engine_3_narrative.js', 'engine_4_analyze.js', 'engine_5_api.js'].map((f) => rd('renderer/src/behavior/' + f)).join('\n');
     const out = { explain: rd('renderer/src/explain/code_explain.js'), beh2: "'use strict';\n" + beh, wasm_engine: rd('renderer/src/sql/wasm_engine.js') };
     const a = src.indexOf('/* EXPSRC-BEGIN */'), b = src.indexOf('/* EXPSRC-END */'); if (a < 0 || b < 0) throw new Error('找不到 EXPSRC 標記');
@@ -410,7 +431,7 @@ embedExportSrc();
 // KIR（DESIGN.webgpu-cuda.md §13 階段 4、7）＋ OpenCL 載入器與驅動（DESIGN.pyopencl.md §10：cl_icd.js、clc_js.js、cl_host_ops.js、cl_host_page.js，掛 FaClIcd、FaClc、FaClHostOps、FaClHostPage）：kir.js、kir_gen.js、kir_webgl2.js、kir_webgpu.js、cl_front.js、kir_host_hooks.js 串成一段 UMD 原始碼（同一個 holder 掛 FaKir、FaKirGen、FaKirWebGL2、FaClFront）。
 // 執行時 new Function('module', 'require', 'self', FA_KIR_SRC)(undefined, undefined, holder)。順序有依賴：kir 在前、kir_gen 與 kir_webgl2 依序、cl_front 最後。
 function embedKir() {
-    const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (f) => fs.readFileSync(resolveSrc(root, f), 'utf8').replace(/\r\n/g, '\n');
     const code = ['kir.js', 'kir_gen.js', 'kir_webgl2.js', 'kir_webgpu.js', 'cl_front.js', 'kir_host_hooks.js', 'cl_cache.js', 'cl_icd.js', 'clc_js.js', 'spv_tables.js', 'spv_js.js', 'clc_spv.js', 'spv_wasm.js', 'spv_kir.js', 'cl_host_ops.js', 'cl_host_page.js'].map((f) => rd('renderer/src/gpu/' + f)).concat([rd('renderer/src/uml/llvm_cl_icd.js')]).join('\n;\n');   // 最後一個是 uml/llvm_cl_icd.js（FaLlvmClIcd：.ll 的 cl* 匯入接載入器）
     const a = src.indexOf('/* KIR-BEGIN */'), b = src.indexOf('/* KIR-END */'); if (a < 0 || b < 0) throw new Error('找不到 KIR 標記');
     src = src.slice(0, a) + '/* KIR-BEGIN */\nconst FA_KIR_SRC = ' + lit(code) + ';\n' + src.slice(b);
@@ -420,7 +441,7 @@ embedKir();
 embedLrCfgl();
 // Knowledge Inventory 的 app 轉接層：原文放進去（定義 const FaKnowledgeHost）
 function embedKnowledgeHost() {
-    const host = fs.readFileSync(path.join(root, 'renderer/src/knowledge/knowledge_host.js'), 'utf8').replace(/\r\n/g, '\n');
+    const host = fs.readFileSync(resolveSrc(root, 'renderer/src/knowledge/knowledge_host.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* KIHOST-BEGIN */'), b = src.indexOf('/* KIHOST-END */'); if (a < 0 || b < 0) throw new Error('找不到 KIHOST 標記');
     src = src.slice(0, a) + '/* KIHOST-BEGIN */\n' + host + '\n' + src.slice(b);
     console.log('已更新 FaKnowledgeHost（' + host.length + ' 字元）');
@@ -428,7 +449,7 @@ function embedKnowledgeHost() {
 embedKnowledgeHost();
 // 音樂庫的 app 轉接層（renderer/src/musiclib/musiclib_host.js，原文放進去；定義 const FaMusicLibHost，依賴先嵌入的 FaMusicLib、FaMusicLibUI）
 function embedMusicLibHost() {
-    const host = fs.readFileSync(path.join(root, 'renderer/src/musiclib/musiclib_host.js'), 'utf8').replace(/\r\n/g, '\n');
+    const host = fs.readFileSync(resolveSrc(root, 'renderer/src/musiclib/musiclib_host.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* MLHOST-BEGIN */'), b = src.indexOf('/* MLHOST-END */'); if (a < 0 || b < 0) throw new Error('找不到 MLHOST 標記');
     src = src.slice(0, a) + '/* MLHOST-BEGIN */\n' + host + '\n' + src.slice(b);
     console.log('已更新 FaMusicLibHost（' + host.length + ' 字元）');
@@ -436,7 +457,7 @@ function embedMusicLibHost() {
 embedMusicLibHost();
 // LZMA1 解碼（SWF 的 ZWS）：matrix_range_core 先載入同一個包裝，matrix_lzma_core 才拿得到 FaMatrixRange
 function embedMatrixLzma() {
-    const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+    const rd = (f) => fs.readFileSync(resolveSrc(root, f), 'utf8').replace(/\r\n/g, '\n');
     const range = rd('renderer/src/algo/matrix_range_core.js'), lzma = rd('renderer/src/algo/matrix_lzma_core.js');
     const a = src.indexOf('/* MXLZ-BEGIN */'), b = src.indexOf('/* MXLZ-END */'); if (a < 0 || b < 0) throw new Error('找不到 MXLZ 標記');
     src = src.slice(0, a) + '/* MXLZ-BEGIN */\nconst FaMatrixLzma = (function () {\nconst holder = {};\n(function (module, self) {\n' + range + '\n}).call(null, undefined, holder);\n(function (module, self) {\n' + lzma + '\n}).call(null, undefined, holder);\nreturn holder.FaMatrixLzma;\n})();\n' + src.slice(b);
@@ -445,9 +466,9 @@ function embedMatrixLzma() {
 embedMatrixLzma();
 // 主行程的 SQLite 引擎（sqlite-engine.js）要自帶 SQL 語句切分器（renderer/src 不進安裝包）
 function embedSqlSplit() {
-    const ef = path.join(root, 'sqlite-engine.js'); if (!fs.existsSync(ef)) return;
+    const ef = resolveSrc(root, 'sqlite-engine.js'); if (!fs.existsSync(ef)) return;
     let e = fs.readFileSync(ef, 'utf8'); const crlfE = e.includes('\r\n'); e = e.replace(/\r\n/g, '\n');
-    const core = fs.readFileSync(path.join(root, 'renderer/src/sql/sql_split.js'), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/sql/sql_split.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = e.indexOf('/* SPLIT-SRC-BEGIN */'), b = e.indexOf('/* SPLIT-SRC-END */'); if (a < 0 || b < 0) throw new Error('找不到 SPLIT-SRC 標記');
     e = e.slice(0, a) + '/* SPLIT-SRC-BEGIN */\nconst SPLIT_SRC = ' + JSON.stringify(core) + ';\n' + e.slice(b);
     fs.writeFileSync(ef, crlfE ? e.replace(/\n/g, '\r\n') : e); console.log('已更新 sqlite-engine.js 的切分器（' + core.length + ' 字元）');
@@ -455,16 +476,16 @@ function embedSqlSplit() {
 embedSqlSplit();
 // FAP 檔案系統的 worker 程式（fapfs_worker.js）內嵌進 fapfs_transport.js 的字串常數（不能用 function.toString()：建置的壓縮器會改掉變數名稱）
 function embedWasmWorker() {
-    const tf = path.join(root, 'renderer/src/sql/wasm_engine.js'); let e = fs.readFileSync(tf, 'utf8'); const crlfE = e.includes('\r\n'); e = e.replace(/\r\n/g, '\n');
-    const rd = (n) => fs.readFileSync(path.join(root, 'renderer/src/sql/' + n), 'utf8').replace(/\r\n/g, '\n');
+    const tf = resolveSrc(root, 'renderer/src/sql/wasm_engine.js'); let e = fs.readFileSync(tf, 'utf8'); const crlfE = e.includes('\r\n'); e = e.replace(/\r\n/g, '\n');
+    const rd = (n) => fs.readFileSync(resolveSrc(root, 'renderer/src/sql/' + n), 'utf8').replace(/\r\n/g, '\n');
     const core = rd('sql_split.js') + '\n' + rd('wasm_ops.js') + '\n' + rd('wasm_vfs.js') + '\n' + rd('wasm_worker.js');
     const a = e.indexOf('/* WASM-WORKER-SRC-BEGIN */'), b = e.indexOf('/* WASM-WORKER-SRC-END */'); if (a < 0 || b < 0) throw new Error('找不到 WASM-WORKER-SRC 標記');
     e = e.slice(0, a) + '/* WASM-WORKER-SRC-BEGIN */\n    const WORKER_SRC = ' + JSON.stringify(core) + ';\n    ' + e.slice(b);
     fs.writeFileSync(tf, crlfE ? e.replace(/\n/g, '\r\n') : e); console.log('已更新 wasm_engine.js 的 worker 程式（' + core.length + ' 字元）');
 }
 function embedFapWorker() {
-    const tf = path.join(root, 'renderer/src/terminal/fapfs_transport.js'); let e = fs.readFileSync(tf, 'utf8'); const crlfE = e.includes('\r\n'); e = e.replace(/\r\n/g, '\n');
-    const core = fs.readFileSync(path.join(root, 'renderer/src/terminal/fapfs_worker.js'), 'utf8').replace(/\r\n/g, '\n');
+    const tf = resolveSrc(root, 'renderer/src/terminal/fapfs_transport.js'); let e = fs.readFileSync(tf, 'utf8'); const crlfE = e.includes('\r\n'); e = e.replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/terminal/fapfs_worker.js'), 'utf8').replace(/\r\n/g, '\n');
     const a = e.indexOf('/* WORKER-SRC-BEGIN */'), b = e.indexOf('/* WORKER-SRC-END */'); if (a < 0 || b < 0) throw new Error('找不到 WORKER-SRC 標記');
     e = e.slice(0, a) + '/* WORKER-SRC-BEGIN */\n    const WORKER_SRC = ' + JSON.stringify(core) + ';\n    ' + e.slice(b);
     fs.writeFileSync(tf, crlfE ? e.replace(/\n/g, '\r\n') : e); console.log('已更新 fapfs_transport.js 的 worker 程式（' + core.length + ' 字元）');
@@ -472,7 +493,7 @@ function embedFapWorker() {
 
 // /media-presentation：簡報播放器（外掛移植）與主機轉接層。播放器的各個模組以字串內嵌，第一次用到時才注入頁面
 function embedDeck() {
-    const dir = path.join(root, 'renderer/src/deck'); const map = {};
+    const dir = resolveSrc(root, 'renderer/src/deck'); const map = {};
     for (const n of ['viewer3d', 'viewer2d', 'video_export', 'rpg_art', 'sprite_pixel', 'sprite_raster', 'char_model', 'pixel_art', 'deck_core', 'deck_sfx', 'stage_core', 'rpg_plan', 'deck_stage3d', 'deck_code', 'deck_quiz', 'deck_widget', 'deck_player', 'deck_pack', 'deck_export']) map[n] = fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n');
     map.css = fs.readFileSync(path.join(dir, 'deck.css'), 'utf8').replace(/\r\n/g, '\n');
     map.topics = JSON.parse(fs.readFileSync(path.join(dir, 'deck_topics.json'), 'utf8'));
@@ -487,7 +508,7 @@ embedDeck();
 
 // 遠端群組：核心（純邏輯＋加密）、傳輸層（Supabase 即時通道）、主機轉接層（右上角面板）
 function embedRemote() {
-    const dir = path.join(root, 'renderer/src/remote'); const rd = (n) => fs.readFileSync(path.join(dir, n), 'utf8').replace(/\r\n/g, '\n');
+    const dir = resolveSrc(root, 'renderer/src/remote'); const rd = (n) => fs.readFileSync(path.join(dir, n), 'utf8').replace(/\r\n/g, '\n');
     const wrap = (name, code) => 'const ' + name + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + code + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();\n';
     const a = src.indexOf('/* REMOTE-BEGIN */'), b = src.indexOf('/* REMOTE-END */'); if (a < 0 || b < 0) throw new Error('找不到 REMOTE 標記');
     const body = wrap('FaRemoteGroup', rd('rg_core.js')) + wrap('FaRemoteTransport', rd('rg_transport_supabase.js')) + wrap('FaRemoteTransportKv', rd('rg_transport_kv.js')) + wrap('FaRemoteFiles', rd('rg_files.js')) + wrap('FaRemotePatch', rd('rg_patch.js')) + wrap('FaEditSession', rd('rg_session.js')) + wrap('FaRemoteEdit', rd('rg_edit.js')) + wrap('FaEditCollab', rd('rg_collab.js')) + rd('rg_host.js') + rd('rg_dispatch.js') + '\n';
@@ -502,7 +523,7 @@ const EDIT_MODULES = [['edit_objects_core', 'EDOBJ', 'FaEditObjects'], ['edit_vi
     ['edit_offline', 'EDOFF', 'FaEditOffline'], ['edit_cases', 'EDCASES', 'FaEditCases'], ['subject_research', 'SUBJRES', 'FaSubjectResearch'], ['subject_3d', 'SUBJ3D', 'FaSubject3d'], ['parts_sheet', 'PSHEET', 'FaPartsSheet'], ['cad_sheet', 'CADSHEET', 'FaCadSheet'], ['edit_svg_core', 'EDSVG', 'FaEditSvg'], ['svg_import', 'EDSVGIMP', 'FaSvgImport'], ['svg_trace', 'EDTRACE', 'FaSvgTrace'], ['edit_svg_ui', 'EDSVGUI', 'FaEditSvgUI'], ['text_core', 'EDTEXT', 'FaEditText'], ['text_ui', 'EDTEXTUI', 'FaEditTextUI'], ['sheet_formula', 'EDSHEETF', 'FaSheetFormula'], ['sheet_core', 'EDSHEET', 'FaEditSheet'], ['sheet_ui', 'EDSHEETUI', 'FaEditSheetUI'], ['docx_core', 'EDDOCX', 'FaEditDocx'], ['docx_ui', 'EDDOCXUI', 'FaEditDocxUI'], ['local_file', 'EDLOCALFILE', 'FaLocalFile'], ['pic_fx', 'EDPFX', 'FaPicFx'], ['pic_detail', 'EDPDET', 'FaPicDetail'], ['edit_picture_core', 'EDPIC', 'FaEditPicture'], ['picture_import', 'EDPICIMP', 'FaPictureImport'], ['edit_picture_ui', 'EDPICUI', 'FaEditPictureUI'], ['edit_picture_i18n', 'EDPICI18N', 'FaEditPictureI18n'],
     ['mesh_gen', 'MESHGEN', 'FaMeshGen'], ['edit3d_core', 'ED3D', 'FaEdit3d'], ['edit3d_part_core', 'ED3DP', 'FaEdit3dPart'], ['edit3d_import', 'ED3DIMP', 'FaEdit3dImport'], ['edit3d_ui', 'ED3DUI', 'FaEdit3dUI']];
 function embedEdit() {
-    const dir = path.join(root, 'renderer/src/edit');
+    const dir = resolveSrc(root, 'renderer/src/edit');
     for (const [fn, mark, name] of EDIT_MODULES) {
         const pf = path.join(dir, fn + '.js'); if (!fs.existsSync(pf)) continue;
         const core = fs.readFileSync(pf, 'utf8').replace(/\r\n/g, '\n');
@@ -524,7 +545,7 @@ embedEdit();
 // /edit-game-2d、/edit-game-3d：遊戲編輯器的各模組（純函式核心＋畫面）與主機轉接層，放在 FaEditHost 之後；FAGAME_SRC 是匯出網頁版要打包的引擎原始碼（字串）
 const GAME_MODULES = [['game_vocab', 'FaGameVocab'], ['game_templates', 'FaGameTemplates'], ['game_core', 'FaGame'], ['game_sim', 'FaGameSim'], ['game_render2d', 'FaGameRender2d'], ['game_audio', 'FaGameAudio'], ['game_uml', 'FaGameUml'], ['game_pack', 'FaGamePack'], ['game_gen', 'FaGameGen'], ['game_ui', 'FaGameUI']];
 function embedGame() {
-    const dir = path.join(root, 'renderer/src/game'); if (!fs.existsSync(dir)) return;
+    const dir = resolveSrc(root, 'renderer/src/game'); if (!fs.existsSync(dir)) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = [];
     const map = {}; for (const [fn, nm] of [['game_vocab', 'vocab'], ['game_sim', 'sim'], ['game_render2d', 'render2d'], ['game_audio', 'audio']]) map[nm] = rd(fn);
     parts.push('const FAGAME_SRC = ' + JSON.stringify(map) + ';');
@@ -539,7 +560,7 @@ embedGame();
 
 // AIDoc 除錯定位器的純函式模組（backtrace／log／位址 → 原始碼位置；移植自 Redmine 外掛的 AIDoc，見 DESIGN.aidoc-locator.md）。順序＝相依順序（elf 用 trace 的 cleanFunc）；標記不存在時自動放在 SUBJ3D-END 後面
 function embedAidoc() {
-    const dir = path.join(root, 'renderer/src/aidoc'); if (!fs.existsSync(dir)) return;
+    const dir = resolveSrc(root, 'renderer/src/aidoc'); if (!fs.existsSync(dir)) return;
     let prevEnd = '/* SUBJ3D-END */';
     for (const [fn, mark, name] of [['trace', 'AIDTRACE', 'FaAidocTrace'], ['elf', 'AIDELF', 'FaAidocElf'], ['triage', 'AIDTRIAGE', 'FaLogTriage']]) {
         const core = fs.readFileSync(path.join(dir, fn + '.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -559,7 +580,7 @@ embedAidoc();
 
 // /image-to-3d：圖片轉 3D 的純函式核心（renderer/src/media/image3d_core.js → FaImage3d），放在 AIDTRIAGE 區塊之後
 function embedImage3d() {
-    const fp = path.join(root, 'renderer/src/media/image3d_core.js'); if (!fs.existsSync(fp)) return;
+    const fp = resolveSrc(root, 'renderer/src/media/image3d_core.js'); if (!fs.existsSync(fp)) return;
     const core = fs.readFileSync(fp, 'utf8').replace(/\r\n/g, '\n'), mark = 'IMG3D', name = 'FaImage3d';
     let a = src.indexOf('/* ' + mark + '-BEGIN */'), b = src.indexOf('/* ' + mark + '-END */');
     if (a < 0 || b < 0) {
@@ -580,7 +601,7 @@ embedImage3d();
 
 // 音樂領域:renderer/src/music/*.js 的純函式模組(順序＝相依順序),放在 IMG3DWORKER 區塊之後;網頁版延遲載入區塊的拆法同其他模組
 function embedMusic() {
-    const dir = path.join(root, 'renderer/src/music'); if (!fs.existsSync(dir)) return;
+    const dir = resolveSrc(root, 'renderer/src/music'); if (!fs.existsSync(dir)) return;
     let prevEnd = '/* IMG3DWORKER-END */';
     for (const [fn, mark, name] of [['midi_core', 'MUSICMIDI', 'FaMidi'], ['midi_open', 'MUSICOPEN', 'FaMidiOpen'], ['midi_play', 'MUSICPLAY', 'FaMidiPlay'], ['soundtrack', 'MUSICSOUNDTRACK', 'FaSoundtrack'], ['midi_edit', 'MUSICEDIT', 'FaMidiEdit'], ['music_compose', 'MUSICCOMPOSE', 'FaMidiCompose'], ['compose_plan', 'MUSICPLAN', 'FaComposePlan'], ['compose_tree', 'MUSICTREE', 'FaComposeTree'], ['midigen_bridge', 'MUSICBRIDGE', 'FaMidigenBridge'], ['note_postprocess', 'MUSICNP', 'FaNotePost'], ['drum_flux', 'MUSICDRUM', 'FaDrumFlux'], ['audio_dsp', 'MUSICDSP', 'FaAudioDsp'], ['audio_to_midi', 'MUSICA2M', 'FaAudioToMidi'], ['audio_pipeline', 'MUSICA2MPIPE', 'FaAudioPipeline'], ['basic_pitch', 'MUSICBP', 'FaBasicPitch'], ['instrument_classify', 'MUSICIC', 'FaInstrumentClassify'], ['audio_models', 'MUSICMODELS', 'FaAudioModels'], ['audio_runtime', 'MUSICRT', 'FaAudioRuntime'], ['native_ort', 'MUSICNATIVE', 'FaNativeOrt'], ['midi_ui', 'MUSICUI', 'FaMidiUI'], ['virtual_piano', 'MUSICVPIANO', 'FaVirtualPiano'], ['midi_editor_ui', 'MUSICEDITUI', 'FaMidiEditUI'], ['music_knowledge', 'MUSICKNOW', 'FaMusicKnowledge']]) {
         const fp = path.join(dir, fn + '.js'); if (!fs.existsSync(fp)) continue;
@@ -601,7 +622,7 @@ embedMusic();
 
 // 斜線指令的檔案來源純函式（FaFileSource）：renderer/src/filesource/file_source_core.js，放在 MUSICKNOW 區塊之後（標記不存在就接在它後面）
 function embedFileSource() {
-    const fp = path.join(root, 'renderer/src/filesource/file_source_core.js'); if (!fs.existsSync(fp)) return;
+    const fp = resolveSrc(root, 'renderer/src/filesource/file_source_core.js'); if (!fs.existsSync(fp)) return;
     const mark = 'FILESOURCE', name = 'FaFileSource', prevEnd = '/* MUSICKNOW-END */';
     const core = fs.readFileSync(fp, 'utf8').replace(/\r\n/g, '\n');
     let a = src.indexOf('/* ' + mark + '-BEGIN */'), b = src.indexOf('/* ' + mark + '-END */');
@@ -618,7 +639,7 @@ embedFileSource();
 
 // /media-transcribe 的解碼退路純函式（FaTranscodeFallback）：renderer/src/media/transcode_fallback_core.js，放在 FILESOURCE 區塊之後
 function embedTranscodeFallback() {
-    const fp = path.join(root, 'renderer/src/media/transcode_fallback_core.js'); if (!fs.existsSync(fp)) return;
+    const fp = resolveSrc(root, 'renderer/src/media/transcode_fallback_core.js'); if (!fs.existsSync(fp)) return;
     const mark = 'TRANSCODEFB', name = 'FaTranscodeFallback', prevEnd = '/* FILESOURCE-END */';
     const core = fs.readFileSync(fp, 'utf8').replace(/\r\n/g, '\n');
     let a = src.indexOf('/* ' + mark + '-BEGIN */'), b = src.indexOf('/* ' + mark + '-END */');
@@ -635,7 +656,7 @@ embedTranscodeFallback();
 
 // /edit-media-presentation：簡報編輯器（簡報檔的物件模型、畫面、主機轉接層），放在 GAME 區塊之後（要用 FaEditShell 與 FaEditHost）
 function embedDeckEdit() {
-    const dir = path.join(root, 'renderer/src/deck'); if (!fs.existsSync(path.join(dir, 'deck_edit_core.js'))) return;
+    const dir = resolveSrc(root, 'renderer/src/deck'); if (!fs.existsSync(path.join(dir, 'deck_edit_core.js'))) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = [];
     for (const [fn, name] of [['deck_edit_core', 'FaDeckEdit'], ['deck_import', 'FaDeckImport'], ['deck_edit_ui', 'FaDeckEditUI']]) parts.push('const ' + name + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + rd(fn) + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();');
     parts.push(rd('deck_edit_host'));
@@ -648,7 +669,7 @@ embedDeckEdit();
 
 // 離線 harness(通用核心 FaHarness＋主機轉接層 FaHarnessHost),放在 DECKEDIT 區塊之後、VIDEOEDIT 之前(領域與編輯器掛在它上面)
 function embedHarness() {
-    const dir = path.join(root, 'renderer/src/harness'); if (!fs.existsSync(path.join(dir, 'harness_host.js'))) return;
+    const dir = resolveSrc(root, 'renderer/src/harness'); if (!fs.existsSync(path.join(dir, 'harness_host.js'))) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = ['(function (module) {\n' + rd('intent_harness') + '\n}).call(window, undefined);', '(function (module) {\n' + rd('experience_core') + '\n}).call(window, undefined);', rd('harness_host')];
     let a = src.indexOf('/* HARNESS-BEGIN */'), b = src.indexOf('/* HARNESS-END */');
     if (a < 0 || b < 0) { const e = src.indexOf('/* DECKEDIT-END */'); if (e < 0) throw new Error('找不到 DECKEDIT-END 標記'); const at = e + '/* DECKEDIT-END */'.length; src = src.slice(0, at) + '\n/* HARNESS-BEGIN */\n/* HARNESS-END */' + src.slice(at); a = src.indexOf('/* HARNESS-BEGIN */'); b = src.indexOf('/* HARNESS-END */'); }
@@ -659,7 +680,7 @@ embedHarness();
 
 // 環境基準線（FaEnv 純函式核心＋FaEnvHost 主機轉接層）：放在 HARNESS 區塊之後
 function embedEnv() {
-    const dir = path.join(root, 'renderer/src/env'); if (!fs.existsSync(path.join(dir, 'env_host.js'))) return;
+    const dir = resolveSrc(root, 'renderer/src/env'); if (!fs.existsSync(path.join(dir, 'env_host.js'))) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = ['(function (module) {\n' + rd('env_profile') + '\n}).call(window, undefined);', '(function (module) {\n' + rd('swap') + '\n}).call(window, undefined);', rd('env_host')];
     let a = src.indexOf('/* ENV-BEGIN */'), b = src.indexOf('/* ENV-END */');
     if (a < 0 || b < 0) { const e = src.indexOf('/* HARNESS-END */'); if (e < 0) throw new Error('找不到 HARNESS-END 標記'); const at = e + '/* HARNESS-END */'.length; src = src.slice(0, at) + '\n/* ENV-BEGIN */\n/* ENV-END */' + src.slice(at); a = src.indexOf('/* ENV-BEGIN */'); b = src.indexOf('/* ENV-END */'); }
@@ -670,13 +691,13 @@ embedEnv();
 
 // /edit-video:影片逐字稿編輯器(window 上的 TwVideo* 全域)＋主機轉接層,放在 DECKEDIT 區塊之後(要用 FaEditHost、FaEditStore、FaWin)
 function embedVideoEdit() {
-    const dir = path.join(root, 'renderer/src/video'); if (!fs.existsSync(path.join(dir, 'video_host.js'))) return;
+    const dir = resolveSrc(root, 'renderer/src/video'); if (!fs.existsSync(path.join(dir, 'video_host.js'))) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = [];
     // 這些檔案是 UMD／(function (root) {…}(window)):module 設成 undefined,走「掛到 self(window)」那條路
     for (const fn of ['video_edit_core', 'video_timeline', 'video_plans', 'video_semantics', 'video_jobs', 'video_intent', 'video_source_picker', 'video_tts_dialog', 'video_edit_ai', 'video_edit_ui']) parts.push('(function (module) {\n' + rd(fn) + '\n}).call(window, undefined);');
-    parts.push('(function (module) {\n' + fs.readFileSync(path.join(root, 'renderer/src/edit/doc_semantics.js'), 'utf8').replace(/\r\n/g, '\n') + '\n}).call(window, undefined);');   // 表格／文字／Word 的離線 harness 領域（要在 HARNESS 之後）
+    parts.push('(function (module) {\n' + fs.readFileSync(resolveSrc(root, 'renderer/src/edit/doc_semantics.js'), 'utf8').replace(/\r\n/g, '\n') + '\n}).call(window, undefined);');   // 表格／文字／Word 的離線 harness 領域（要在 HARNESS 之後）
     parts.push(rd('video_host'));
-    parts.push(fs.readFileSync(path.join(root, 'renderer/src/edit/docs_offline_host.js'), 'utf8').replace(/\r\n/g, '\n'));
+    parts.push(fs.readFileSync(resolveSrc(root, 'renderer/src/edit/docs_offline_host.js'), 'utf8').replace(/\r\n/g, '\n'));
     let a = src.indexOf('/* VIDEOEDIT-BEGIN */'), b = src.indexOf('/* VIDEOEDIT-END */');
     if (a < 0 || b < 0) { const e = src.indexOf('/* DECKEDIT-END */'); if (e < 0) throw new Error('找不到 DECKEDIT-END 標記'); const at = e + '/* DECKEDIT-END */'.length; src = src.slice(0, at) + '\n/* VIDEOEDIT-BEGIN */\n/* VIDEOEDIT-END */' + src.slice(at); a = src.indexOf('/* VIDEOEDIT-BEGIN */'); b = src.indexOf('/* VIDEOEDIT-END */'); }
     src = src.slice(0, a) + '/* VIDEOEDIT-BEGIN */\n' + parts.join('\n') + '\n' + src.slice(b);
@@ -686,7 +707,7 @@ embedVideoEdit();
 
 // computer use 的渲染端（工具、/computer、視覺模型慢路徑）：整個檔案本身就定義 const FaComputerHost，放在 DECKEDIT 區塊之後
 function embedComputer() {
-    const dir = path.join(root, 'renderer/src/computer'); if (!fs.existsSync(path.join(dir, 'computer_host.js'))) return;
+    const dir = resolveSrc(root, 'renderer/src/computer'); if (!fs.existsSync(path.join(dir, 'computer_host.js'))) return;
     const rd = (n) => fs.readFileSync(path.join(dir, n + '.js'), 'utf8').replace(/\r\n/g, '\n'); const parts = [];
     for (const [fn, name] of [['computer_core', 'FaComputerCore'], ['computer_vision', 'FaComputerVision']]) parts.push('const ' + name + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + rd(fn) + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();');
     parts.push(rd('computer_host'));
@@ -700,7 +721,7 @@ embedComputer();
 
 // 全語音 Live（階段 B）：三個純邏輯模組，各自夾在 <NAME>-BEGIN／<NAME>-END 之間，結果是同名全域常數。
 function embedLiveModule(markName, globalName, relPath) {
-    const core = fs.readFileSync(path.join(root, relPath), 'utf8').replace(/\r\n/g, '\n');
+    const core = fs.readFileSync(resolveSrc(root, relPath), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* ' + markName + '-BEGIN */'), b = src.indexOf('/* ' + markName + '-END */');
     if (a < 0 || b < 0) throw new Error('找不到 ' + markName + ' 標記');
     src = src.slice(0, a) + '/* ' + markName + '-BEGIN */\nconst ' + globalName + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.' + globalName + ';\n})();\n' + src.slice(b);
@@ -719,8 +740,8 @@ embedLiveModule('VPSTORE', 'FaVoiceprintStore', 'renderer/src/voice/voiceprint_s
 //        另有 FA_STUDIO_LAYOUT_SRC（版面核心原始碼字串，檢視器 iframe 內聯用）與 FA_STUDIO_HOST_FILES（主行程端的 CommonJS 檔案，執行時寫到 <userData>/studio-host/ 由 main-ext.js 載入）。
 //  STUDIOVIEW 區塊＝檢視器 HTML 範本（FA_STUDIO_VIEWER_HTML）。
 function embedStudio() {
-    const dir = path.join(root, 'renderer/src/studio'); if (!fs.existsSync(path.join(dir, 'studio_server_core.js'))) return;
-    const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const dir = resolveSrc(root, 'renderer/src/studio'); if (!fs.existsSync(path.join(dir, 'studio_server_core.js'))) return;
+    const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     const UMD = ['asset_core', 'fatrain_core', 'storage_core', 'trainer_adapter', 'studio_layout_core', 'lora_registry_core', 'lora_route_core', 'lora_plan_core', 'lora_builtin_core', 'lora_apply_core', 'onnx_patch_core', 'lora_merge_core', 'lora_web_core', 'ingest_core', 'studio_howto_deck', 'model_types_core', 'cudaweb_coverage', 'checkpoint_core', 'llm_full_data', 'llm_full_run', 'llm_full_autoselect', 'hetero_coop_prefs', 'model_eval_core', 'eval_groups_core', 'clean_core', 'builtin_assets_core', 'eval_core', 'sym_suites_core', 'sym_train_core', 'teacher_core', 'source_input_core', 'pipeline_core', 'pipeline_live_core', 'train_advice_core', 'lora_manage_core', 'pipeline_routes_core', 'pipeline_view_core', 'llm_export_core', 'llm_web_core', 'dataset_edit_core', 'dsl_expr_core', 'domain_spec_core', 'domain_eval_core', 'domain_demo_core', 'domain_routes_core', 'studio_server_core']; // 順序＝相依順序
     let code = 'const FaStudio = (function () {\nconst holder = {};\n';
     for (const n of UMD) code += '(function (module, self) {\n' + rd('renderer/src/studio/' + n + '.js') + '\n}).call(null, undefined, holder);\n';
@@ -755,7 +776,7 @@ if (crlf) src = src.replace(/\n/g, '\r\n');
 // 運算變體調校設定頁（O9）：kernel_select＋kernel_race 串成一段。瀏覽器沒有 module，用 var module 接住 kernel_select 的匯出並掛到 self.FaKernelSelect，
 // kernel_race 再從那裡取 KS；new Function(FA_KERNEL_TUNE_SRC)() 回傳 self.FaKernelRace（見 floating-assistant.js 的 _kernelTuneLib）。
 {
-    const rdK = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+    const rdK = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     const sK = '(function(){ var module = { exports: {} };\n' + rdK('renderer/src/gpu/kernel_select.js') + '\nself.FaKernelSelect = module.exports; })();\n' +
         '(function(){ var module;\n' + rdK('renderer/src/gpu/kernel_race.js') + '\n})();\nreturn self.FaKernelRace;';
     const aK = src.indexOf('/* KTUNE-BEGIN */'), bK = src.indexOf('/* KTUNE-END */');
