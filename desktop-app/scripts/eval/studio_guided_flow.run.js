@@ -11,7 +11,9 @@ const app = path.join(__dirname, '..', '..'); const exe = path.join(app, 'node_m
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-guided-ud-'));
 const rev = /const REV = "([^"]+)"/.exec(fs.readFileSync(path.join(app, 'main-ext.js'), 'utf8')); if (rev) fs.writeFileSync(path.join(ud, 'main-ext-rev.txt'), rev[1]);
 fs.writeFileSync(path.join(ud, 'desktop-settings.json'), '{"execEnabled":true,"execConfirmRequired":false}');
-const env = Object.assign({}, process.env, { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', FA_DEBUG_EVAL_FILE: path.join(__dirname, (process.env.FA_EVAL || 'studio_guided_flow') + '.eval.js'), FA_DISABLE_MAIN_OVERLAY: '1', FA_BROWSER_CONTROL_PORT: process.argv[2] || '17952', ELECTRON_ENABLE_LOGGING: '1' });
+let evalFile = path.join(__dirname, (process.env.FA_EVAL || 'studio_guided_flow') + '.eval.js');
+if (process.env.FA_BACKEND) { const tf = path.join(ud, 'eval_with_vars.js'); fs.writeFileSync(tf, 'var FA_EVAL_BACKEND=' + JSON.stringify(process.env.FA_BACKEND) + ';\n' + fs.readFileSync(evalFile, 'utf8')); evalFile = tf; }
+const env = Object.assign({}, process.env, { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', FA_DEBUG_EVAL_FILE: evalFile, FA_DISABLE_MAIN_OVERLAY: '1', FA_BROWSER_CONTROL_PORT: process.argv[2] || '17952', ELECTRON_ENABLE_LOGGING: '1' });
 const p = spawn(exe, [app, '--no-sandbox', '--user-data-dir=' + ud], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 let out = '', shots = 0; const seen = new Set();
 const feed = (d) => {
@@ -24,7 +26,7 @@ const feed = (d) => {
     if (/\[eval-file\] (result|error)/.test(out) && !p.killed) setTimeout(() => { try { p.kill(); } catch (_) { /* */ } }, 1500);
 };
 p.stdout.on('data', feed); p.stderr.on('data', feed);
-const t = setTimeout(() => { console.log('逾時（5 分鐘）'); try { execSync('taskkill /F /T /PID ' + p.pid, { stdio: 'ignore' }); } catch (_) { /* */ } }, 300000);
+const t = setTimeout(() => { console.log('逾時（5 分鐘）'); try { execSync('taskkill /F /T /PID ' + p.pid, { stdio: 'ignore' }); } catch (_) { /* */ } }, (parseInt(process.env.FA_CAP_S, 10) || 300) * 1000);
 p.on('exit', () => {
     clearTimeout(t);
     const m = out.split('\n').filter((l) => /\[eval-file\]/.test(l));
