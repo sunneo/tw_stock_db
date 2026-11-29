@@ -20,11 +20,11 @@ const RANK = { base: 0, ops: 1, 'frontend-opencl': 1, 'frontend-cudaweb': 1, cli
 const RULES = [
   [/_test\.(js|py)$|\.test\.js$/, 'test'],
   [/^(bench_|cpu_gemm_bench|cpu_gemm_multi_bench|cpu_gemm_race_run|async_overlap_fake_bench|bench_run|node_eval)/, 'tool'],
-  [/^mp_core\.js$/, 'base'],
+  [/^(mp_core|onnx_lite)\.js$/, 'base'], // onnx_lite：通用 ONNX 讀寫器，無模型專屬邏輯（W-4 分層決定，見 DESIGN.gpgpu.move-plan.md §13）
   [/^(cl_|clc_|spv_)/, 'frontend-opencl'],
   [/^(cudaweb_|cudnn_subset)/, 'frontend-cudaweb'],
-  [/^(gpu_core|gpu_fakes|kernel_gen|kernel_templates|kernel_select|kernel_race|gpu_pool|gpu_mem|gpu_async_queue|gpu_preload|gpu_limits|device_pick|variant_race|variant_table|mm_geom|kir|kir_|graph_session|profile_priors|nr_gen_params|gpu_race_device)/, 'base'],
-  [/^(nn_ops|mm_|conv_|attn_|fused_ops|infer_ops|infer_poc_core|matmulnbits_|cpu_gemm|cpu_share|hetero_|q8mm_splitk|o1m_|layer_batch|head_service)/, 'ops'],
+  [/^(gpu_core|gpu_fakes|kernel_gen|kernel_templates|kernel_select|kernel_race|gpu_pool|gpu_mem|gpu_async_queue|gpu_preload|gpu_limits|device_pick|variant_race|variant_table|mm_geom|kir|kir_|profile_priors|nr_gen_params|gpu_race_device)/, 'base'],
+  [/^(nn_ops|mm_|conv_|attn_|fused_ops|infer_ops|infer_poc_core|matmulnbits_|cpu_gemm|cpu_share|hetero_|q8mm_splitk|o1m_|layer_batch|head_service|graph_session|onnx_interp|onnx_ops_more)/, 'ops'],
   [/^(qwen_|whisper_|moss_|midi_|llm_|llava_|vit_|smolvlm_|onnx_|train_|full_param_|studio|lora)/, 'client'],
 ];
 
