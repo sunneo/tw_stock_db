@@ -1,5 +1,5 @@
 'use strict';
-// node scripts/eval/gen_p2_pretrain_eval.js
+// node scripts/eval/gen_p2_pretrain_eval.js [輸出路徑（預設 scripts/eval/p2_pretrain.eval.js；建議放暫存資料夾，不進版控）]
 // 產生 scripts/eval/p2_pretrain.eval.js（真 Electron 評估檔）：窗口與讀取位置由 Node 端的讀取器算好、內嵌進評估檔，
 // 評估檔在渲染行程裡走產品路由 /api/llmfull/start（cudaweb 直跑 12 步、6＋6 續訓、cpu-py 同資料 12 步）。
 // 產生的評估檔不進版控（由 .gitignore 之外的方式處理：提交時不 add）。
@@ -51,6 +51,8 @@ return (async () => {
   return R;
 })();
 `;
-  fs.writeFileSync(path.join(__dirname, 'p2_pretrain.eval.js'), src, 'utf8');
+  const outFile = process.argv[2] || path.join(__dirname, 'p2_pretrain.eval.js');
+  fs.writeFileSync(outFile, src, 'utf8');
+  console.log('wrote ' + outFile);
   console.log('rows=' + rows.length + ' S6.windows=' + S6.windows + ' S12.windows=' + S12.windows);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
