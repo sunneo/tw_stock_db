@@ -684,3 +684,39 @@ W-11 的阻礙：`scripts/embed-code-ui.js` 仍直接讀取 `renderer/src/studio
 - 斷言比對：以基準的 `check(...)` 行逐字比對，`hetero_sched` 基準 23 行全數保留、現有 0 行被刪；`studio_host_load_test` 基準 5 行全數保留。
 - 路徑比對：16 行全部只換路徑字串，沒有動到比較的值或預期值。
 - 限制：只比對了文字行，沒有逐一確認每個 `check` 的運算元在搬移後仍指向同一資料來源；這點由整套核心測試的實跑（§17 之後的步驟）補強。
+
+## 18. 收尾三項的結果（2026-11-29，部分完成）
+
+### 18.1 整套核心測試：差異表（只列已經跑出來的結果）
+
+- 套件總數 448；基準 `db597d15b` 跑到第 60 套件（sync2 之後）卡在 `domain_linuxfmt.test.js`，50 分鐘上限到，exit 124（既有 hang，原因待查，不歸環境）。
+- HEAD `9ec14b0a4` 跑到第 50 套件，人為停止（依要求停掉）。結束碼 127 是停止時寫入的，不是測試結果。
+- 兩邊都有結果：41 套件（36 結果相同、5 不同）。只有基準有結果：11 套件（未比對，HEAD 沒跑到）。兩邊都沒跑到：396 套件（未比對＝未驗證，不是通過）。
+
+| 套件 | 基準 | HEAD | 判定 |
+|---|---|---|---|
+| 離線訓練工作室：後端介面／登錄表／規劃中後端阻礙／cpu-js／Configure 核心數設定 | 38 passed | `Cannot find module …\renderer\src\studio\backend_core.test.js` | 回歸：HEAD 的測試清單還指向已搬走的檔案 |
+| 離線訓練工作室：規範化 float32 檢查點、PCG32、相容性負向、跨後端 loss 比對、暫停續訓前 20 步 | 35 passed | `Cannot find module …checkpoint_core.test.js` | 回歸（同上） |
+| 離線訓練工作室：基準測試（暖機／中斷 3 秒內／60 秒上限）、一致性四項、快取、自動選擇 | 46 passed | `Cannot find module …bench_core.test.js` | 回歸（同上） |
+| 離線訓練工作室：cpu-py 後端（有／無 Python 的 probe、進度解析、暫停續訓、基準中斷） | 76 passed | `Cannot find module …backend_cpu_py.test.js` | 回歸（同上） |
+| 領域包 os（作業系統模擬） | 66 passed | 結束碼 4294967295，沒有輸出原因 | 回歸候選：原因待查（不是換行造成的證據；未重跑） |
+
+- 「Cannot find module」的 4 項：HEAD 的 `scripts/run-core-tests.js` 仍有 42 處指向 `renderer/src/studio/` 的測試檔，其中這幾個已搬到 studio-lib 或改名。這是搬移後測試清單沒有更新，是真的壞掉，需要在搬移範圍內修，不是環境問題。
+- 只有基準逾時、HEAD 通過，或相反的情況才算差異；目前沒有這種情況。
+- 143 的項目：`領域包 sync2` 在基準結束碼 143，沒有輸出原因（被終止，不算失敗也不算通過）。HEAD 沒跑到它，所以未比對。
+- 未比對清單：`領域包 ds`、`linuxtext`、`sync`、`graph2`、`twofile`、`fs`、`linuxsem`、`graph3`、`par`、`sync2`（基準有、HEAD 未跑到）；以及其餘 396 個套件（兩邊都沒跑到）。
+
+### 18.2 第 3 項：網頁版 llm_full（未完成）
+
+- 本機以唯讀靜態伺服器提供 `D:\Downloads\videos-嗨投資\web`（HEAD f1191dc2，未改、未提交），`/aiweb/` 回 200。
+- 頁面載入 `web-lazy/core.js` 與 `boot.json`、若干 `chunks/matrix*.js`（都是 jsDelivr 釘 f1191dc2）。Chrome 的 `navigator.gpu` 存在。
+- 頁面載入時沒有 `llmfullgpu` 的資源載入記錄。尚未在 studio 面板觸發 llm_full，所以未驗步數。
+- 阻礙：需要在 studio 面板實際觸發 llm_full 的 cudaweb 後端；本輪時間上限已到，未做。
+- 瀏覽器分頁已關閉，伺服器已停止。
+
+### 18.3 換行盤點（部分）
+
+- 第一輪搜尋（`indexOf` 含 `\n` 的測試）：7 檔，`scripts/deck-tests/deck_tools.test.js`、`scripts/fetch-web-page-dedup.test.js`、`scripts/offline-gate-open.test.js`、`renderer/src/dataview/data_core.test.js`、`renderer/src/ir/ir_blocks.test.js`、`renderer/src/studio-lib/tests/core/gated_dataset_core.test.js`、`renderer/src/vlm/vlm_core.test.js`。
+- 第二輪搜尋（讀取 `floating-assistant` 的測試）範圍太寬，結果很多，未完成分類。
+- 未做：`tool_request_wiring.test.js` 的根因證據（`\r\n` 重跑）、`sync2` 143 的原因查證、基準與 HEAD 的換行條件比對。
+- 未改任何測試檔。
