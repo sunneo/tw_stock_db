@@ -4,8 +4,10 @@
 return (async () => {
     const R = { cases: [] };
     const fa = window.fa; fa.advancedSettings.offlineMode = false;
-    const DDv = window.FaDitDevice;
-    if (!DDv) return { error: '渲染行程沒有 FaDitDevice' };
+    // 模組在 FaStudio 的 holder 裡（embed-code-ui 以 self＝holder 執行 UMD），不是 window 上的全域
+    const DDv = (typeof FaStudio !== 'undefined' && FaStudio.FaDitDevice) || window.FaDitDevice;
+    if (!DDv) return { error: '渲染行程找不到 FaDitDevice（FaStudio 與 window 都沒有）' };
+    if (typeof fa._llmFullGpu !== 'function') return { error: 'window.fa 沒有 _llmFullGpu' };
     const G = await fa._llmFullGpu();
     R.gpu = { hasDevice: !!(G && G.device), reason: G && G.reason, hasExtend: !!(G && typeof G.extend === 'function') };
     try { const ad = G && G.device && G.device.adapterInfo; R.adapter = ad ? { vendor: ad.vendor, architecture: ad.architecture, description: ad.description } : null; } catch (_) { R.adapter = null; }
