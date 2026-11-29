@@ -1,4 +1,5 @@
 'use strict';
+const { PYTHON: PY } = require('./py_python.js');
 // 範式骨架庫：不給課，只靠「範式骨架＋槽位窮舉＋沙盒」解題（0 次模型）。種子題用原始敘述，改寫題換變數名稱＋隨機測資；選項順序反過來也要找得到（證明靠窮舉，不靠排前面）。
 // 不認得的算法不會被亂套一堂課（要回報「需要模型」）。期望輸出由「種子題的參考程式」在同一份輸入上算出來。
 const fs = require('fs'), path = require('path'), os = require('os'), assert = require('assert'), cp = require('child_process');
@@ -37,7 +38,7 @@ const VARIANTS = [
     const lang = await Parser.Language.load(path.join(DIR, 'tree-sitter-python.wasm')); const P = new Parser(); P.setLanguage(lang);
     const B = PBL.makeBlocks({ parseTree: (s) => P.parse(s), C2U }); const R = RU.makeRules(B); const J = require('../../../judge-runner.js');
     const probs = Object.fromEntries(fs.readFileSync(path.join(__dirname, '..', 'recipe', 'seed', 'problems.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).map((p) => [p.id, p]));
-    const runRef = (id, input) => { const r = cp.spawnSync('python3', ['-I', '-c', probs[id].ref.python + '\nmain()\n'], { input, encoding: 'utf8', timeout: 10000 }); return r.status === 0 ? r.stdout : null; };
+    const runRef = (id, input) => { const r = cp.spawnSync(PY, ['-I', '-c', probs[id].ref.python + '\nmain()\n'], { input, encoding: 'utf8', timeout: 10000 }); return r.status === 0 ? r.stdout : null; };
     // 骨架庫本身：每個骨架的選單都 ≤ 12 個組合
     for (const sk of PAR.PARADIGMS) assert.ok(PAR.combos(sk, { limit: 999 }).length <= Math.max(18, sk.limit || 0), sk.id + ' 組合太多');
     const run = async (id, statement, tests, rank) => {
@@ -79,15 +80,15 @@ const VARIANTS = [
     ];
     let exOk = 0, exRev = 0, exN = 0;
     for (const e of EXTRA) for (const [tag, st] of [['原敘述', e.st], ['改寫', e.rw(e.st)]]) {
-        exN++; const tests = []; for (let k = 0; k < 6; k++) { const input = e.gen(); const r0 = cp.spawnSync('python3', ['-I', '-c', e.ref + '\nmain() if "main" in dir() else None\n'], { input: input.endsWith('\n') ? input : input + '\n', encoding: 'utf8', timeout: 10000 }); if (r0.status === 0 && r0.stdout.trim()) tests.push({ in: input.endsWith('\n') ? input : input + '\n', out: r0.stdout }); }
+        exN++; const tests = []; for (let k = 0; k < 6; k++) { const input = e.gen(); const r0 = cp.spawnSync(PY, ['-I', '-c', e.ref + '\nmain() if "main" in dir() else None\n'], { input: input.endsWith('\n') ? input : input + '\n', encoding: 'utf8', timeout: 10000 }); if (r0.status === 0 && r0.stdout.trim()) tests.push({ in: input.endsWith('\n') ? input : input + '\n', out: r0.stdout }); }
         const o = await run(e.id, st, tests); if (o.err) { bad.push('新範式 ' + e.id + '（' + tag + '）：' + o.err); continue; }
         if (o.v === 'AC' && o.r.paradigm === e.want) exOk++; else bad.push('新範式 ' + e.id + '（' + tag + '）：' + o.v + ' ' + (o.r.paradigm || '-') + ' ' + String(o.detail || '').slice(0, 80));
         const o2 = await run(e.id, st, tests, rev); if (!o2.err && o2.v === 'AC' && o2.r.paradigm === e.want) exRev++; else bad.push('新範式（反序）' + e.id + '（' + tag + '）：' + (o2.err || o2.v));
     }
     console.log('後加的 ' + EXTRA.length + ' 個範式 ' + exOk + '/' + exN + ' AC（由指定的範式解出）；選項反序 ' + exRev + '/' + exN);
     // 給課的情況：費氏「取餘數」（n 很大）不能先試 fib#1（滾動 DP 會逾時），要直接走範式（矩陣快速冪）；一般費氏仍用課
-    { const BI = require('./py_lessons_builtin.js'); const e = EXTRA.find((x) => x.id === 'fib-mod'); const tests = []; for (let k = 0; k < 4; k++) { const input = e.gen() + '\n'; const r0 = cp.spawnSync('python3', ['-I', '-c', e.ref], { input, encoding: 'utf8', timeout: 10000 }); tests.push({ in: input, out: r0.stdout }); }
-        tests.push({ in: '1000000000000000000\n', out: cp.spawnSync('python3', ['-I', '-c', e.ref], { input: '1000000000000000000\n', encoding: 'utf8' }).stdout });
+    { const BI = require('./py_lessons_builtin.js'); const e = EXTRA.find((x) => x.id === 'fib-mod'); const tests = []; for (let k = 0; k < 4; k++) { const input = e.gen() + '\n'; const r0 = cp.spawnSync(PY, ['-I', '-c', e.ref], { input, encoding: 'utf8', timeout: 10000 }); tests.push({ in: input, out: r0.stdout }); }
+        tests.push({ in: '1000000000000000000\n', out: cp.spawnSync(PY, ['-I', '-c', e.ref], { input: '1000000000000000000\n', encoding: 'utf8' }).stdout });
         const uml = await UC.scenarioToModel(e.st, { readers: [AI.reader] }); const judge = async (src) => { const j = await J.judge({ lang: 'python', source: src + '\nmain()\n', problem: { id: 'fib-mod', tests } }); return { verdict: j.verdict, detail: j.detail }; };
         const r = await PL.buildFromUML({ statement: e.st, uml: { hints: uml.hints, model: uml.model }, B, R, C2U, FaPyBody: PB, Choose: CH, judge, Paradigms: PAR, Lessons: LS, lessons: BI.lessons });
         assert.ok(r.ok && r.paradigm === 'matrix.fib-mod', '費氏取餘有課時要走範式：' + JSON.stringify(r.rounds && r.rounds.map((x) => x.by + ':' + x.verdict)));
