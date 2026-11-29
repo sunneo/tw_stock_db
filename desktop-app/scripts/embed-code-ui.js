@@ -111,19 +111,35 @@ embed('renderer/src/gpu/gpu_preload.js', 'GPUPRE-BEGIN', 'GPUPRE-END', 'FA_GPU_P
 // new Function(FA_LLMFULL_GPU_SRC)() 回傳 { nn, fps }。見 renderer/src/studio/llm_full_run.js 的注入點。
 // 依 require('./x.js') 取閉包：缺一個模組執行時就 '沒有模組'（2026-11-29 實機發現 mm_geom 漏掉）
 // 依 require('./x.js') 取閉包：缺一個模組執行時就「沒有模組」（2026-11-29 實機發現 mm_geom 漏掉，llm_full 的 cudaweb 整條路徑不能跑）
+// 額外模組：不在 gpu 目錄、但嵌入區塊會 require 到的檔案（模組名 → 來源路徑，相對於 root）
+const EXTRA_MODULES = {
+    'llm_full_data': 'renderer/src/studio/llm_full_data.js',   // gpu/full_param_step_device.js 的 warmSmallStep 會懶載入它
+    'moss_gpu_runners': 'renderer/src/tts/moss_gpu_runners.js',
+    // 原生子程序共用的生成參數與提示樣板（唯一實作在根目錄；gpu/nr_gen_params.js 只是 node 測試的轉接，不嵌入）
+    'nr_gen_params': 'nr-gen-params.js',
+    'nr_template': 'nr-template.js',
+    'llm_web_core': 'renderer/src/studio/llm_web_core.js',
+};
+function moduleFile(dir, n) {
+    if (EXTRA_MODULES[n]) return path.join(root, EXTRA_MODULES[n]);
+    return resolveSrc(root, 'renderer/src/' + dir + '/' + n + '.js');
+}
+// 取閉包：從 entries 出發，依 require 追到所有相依模組（任意層的 ./ ../ 與子目錄名；只取檔名當模組名）
+// 只收「同目錄」「套件 layout 內」「EXTRA_MODULES」的模組；跨到 studio 等其他地方的 require 若不在 EXTRA 內就不收，
+// 由 embed-closure-check.js 在建置時檢出（缺就失敗，不靜默）。
 function closureOf(dir, entries) {
     const out = []; const seen = new Set(); const q = entries.slice();
     while (q.length) {
         const n = q.shift(); if (seen.has(n)) continue; seen.add(n);
-        const f = resolveSrc(root, 'renderer/src/' + dir + '/' + n + '.js');
-        if (!fs.existsSync(f)) throw new Error('closureOf 找不到 ' + n);
+        // gpu_core 不進閉包：req 墊片把它特例成呼叫端先載入的 self.FaGpuCore（見各區塊的 req 墊片）
+        if (n === 'gpu_core') continue;
+        const f = moduleFile(dir, n);
+        if (!fs.existsSync(f)) throw new Error('closureOf 找不到 ' + n + '（' + f + '）');
         out.push(n);
         const txt = fs.readFileSync(f, 'utf8');
-        // W-8 之後子模組內會寫 require('../core/x.js')，所以要接受任意層的 ./ ../ 與子目錄名；只取檔名當模組名
         const re = /require\(['"](?:\.\.?\/)+(?:[\w-]+\/)*([\w-]+)\.js['"]\)/g; let m;
         while ((m = re.exec(txt))) {
-            // 只收「同一目錄」或「套件 layout 內」的模組；跨到 studio 等其他資料夾的 require 不屬於這個閉包
-            if (GPGPU_LAYOUT[m[1]] || fs.existsSync(path.join(root, 'renderer', 'src', dir, m[1] + '.js'))) q.push(m[1]);
+            if (GPGPU_LAYOUT[m[1]] || EXTRA_MODULES[m[1]] || fs.existsSync(path.join(root, 'renderer', 'src', dir, m[1] + '.js'))) q.push(m[1]);
         }
     }
     return out;
@@ -131,7 +147,7 @@ function closureOf(dir, entries) {
 (function embedLlmFullGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device']).filter((x) => x !== 'gpu_core')) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device', 'llm_full_data']).filter((x) => x !== 'gpu_core')) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + fs.readFileSync(moduleFile('gpu', n), 'utf8').replace(/\r\n/g, '\n') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { nn: req('nn_ops'), fps: req('full_param_step_device') };";
     const a = src.indexOf('/* LLMFULLGPU-BEGIN */'), b = src.indexOf('/* LLMFULLGPU-END */');
@@ -142,7 +158,7 @@ function closureOf(dir, entries) {
 (function embedHeadSvc() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'head_service']) s +='MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'head_service'])) s +='MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + fs.readFileSync(moduleFile('gpu', n), 'utf8').replace(/\r\n/g, '\n') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return req('head_service');";
     const a = src.indexOf('/* HEADSVC-BEGIN */'), b = src.indexOf('/* HEADSVC-END */');
@@ -155,9 +171,8 @@ function closureOf(dir, entries) {
 (function embedQwenGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'mm_geom', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'nr_gen_params', 'nr_template', 'llm_web_core', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'mm_geom', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu'])) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + fs.readFileSync(moduleFile('gpu', n), 'utf8').replace(/\r\n/g, '\n') + '\n};\n';
     // 原生子程序共用的生成參數與提示樣板（唯一實作在根目錄；renderer/src/gpu/nr_gen_params.js 只是 node 測試的轉接，不嵌入）
-    for (const [n, f] of [['nr_gen_params', 'nr-gen-params.js'], ['nr_template', 'nr-template.js'], ['llm_web_core', 'renderer/src/studio/llm_web_core.js']]) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd(f) + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { decode: req('qwen_decode'), q4: req('qwen_decode_q4'), gpu: req('qwen_gpu'), chat: req('qwen_chat'), llmweb: req('llm_web_core'), whisper: { enc: req('whisper_enc'), gpu: req('whisper_gpu'), attach: req('whisper_attach') }, graph: req('graph_session'), tpl: req('nr_template'), pick: req('device_pick'), mem: req('gpu_mem'), models: req('qwen_models'), nn: req('nn_ops'), mm: req('mm_ops'), cpuShare: req('cpu_share'), cpuGemm: req('cpu_gemm'), gpuAsync: req('gpu_async_queue'), mpCore: req('mp_core'), hetero: req('hetero_split'), heteroRates: req('hetero_rates'), heteroIdb: req('hetero_rates_idb'), benchCore: req('bench_core'), bench: req('bench_run'), kernel: req('kernel_select'), race: req('variant_race'), priors: req('profile_priors'), vt: req('variant_table'), llmArch: req('llm_arch'), llmSkel: req('llm_skeleton'), llmSkelGpu: req('llm_skeleton_gpu') };";
     const a = src.indexOf('/* QWENGPU-BEGIN */'), b = src.indexOf('/* QWENGPU-END */');
@@ -291,7 +306,7 @@ embedTtsPron();
 (function embedMossGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['nn_ops', 'onnx_lite', 'moss_decoder', 'moss_gpu', 'moss_local', 'moss_sampling']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['nn_ops', 'onnx_lite', 'moss_decoder', 'moss_gpu', 'moss_local', 'moss_sampling'])) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + fs.readFileSync(moduleFile('gpu', n), 'utf8').replace(/\r\n/g, '\n') + '\n};\n';
     s += 'MODS["moss_gpu_runners"] = function (module, exports, require) {\n' + rd('renderer/src/tts/moss_gpu_runners.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+(gpu\\/|tts\\/)?/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return req('moss_gpu_runners');";
@@ -305,7 +320,7 @@ embedTtsPron();
 (function embedMidiGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['nn_ops', 'onnx_lite', 'matmulnbits_ref', 'matmulnbits_gpu', 'midi_decoder', 'midi_gpu', 'midi_session']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['nn_ops', 'onnx_lite', 'matmulnbits_ref', 'matmulnbits_gpu', 'midi_decoder', 'midi_gpu', 'midi_session'])) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + fs.readFileSync(moduleFile('gpu', n), 'utf8').replace(/\r\n/g, '\n') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+(gpu\\/|tts\\/)?/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { dec: req('midi_decoder'), gpu: req('matmulnbits_gpu'), ops: req('midi_gpu'), sess: req('midi_session') };";
     const a = src.indexOf('/* MIDIGPU-BEGIN */'), b = src.indexOf('/* MIDIGPU-END */');
@@ -796,5 +811,13 @@ if (crlf) src = src.replace(/\n/g, '\r\n');
     if (aK < 0 || bK < 0) throw new Error('找不到 KTUNE 標記');
     src = src.slice(0, aK) + '/* KTUNE-BEGIN */\nconst FA_KERNEL_TUNE_SRC = ' + lit(sK) + ';\n' + src.slice(bK);
     console.log('已更新 FA_KERNEL_TUNE_SRC（' + sK.length + ' 字元）');
+}
+// 閉包檢查：每個嵌入區塊內的 require 都必須能在區塊內解析；缺一個就讓建置失敗，不寫出產物（2026-11-29 mm_geom、kernel_gen 事故）
+{
+    const cr = require('./embed-closure-check.js').checkEmbeddedClosures(src);
+    if (cr.problems.length) {
+        throw new Error('嵌入閉包檢查失敗，未寫出產物（' + cr.problems.length + ' 項）：\n' + cr.problems.slice(0, 30).join('\n'));
+    }
+    console.log('嵌入閉包檢查通過：' + cr.blocks + ' 個 FA_*_SRC 字串');
 }
 fs.writeFileSync(file, src);
