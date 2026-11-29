@@ -30,6 +30,7 @@
     const ST = (typeof module === 'object' && module.exports) ? require('./sym_train_core.js') : root.FaStudioSymTrain;
     const LFD = (typeof module === 'object' && module.exports) ? require('./llm_full_data.js') : root.FaLlmFullData;
     const LFR = (typeof module === 'object' && module.exports) ? require('./llm_full_run.js') : root.FaLlmFullRun;
+    const LFA = (typeof module === 'object' && module.exports) ? require('./llm_full_autoselect.js') : root.FaLlmFullAutoselect;
     const CKC = (typeof module === 'object' && module.exports) ? require('./checkpoint_core.js') : root.FaCheckpointCore;
     const CovM = (typeof module === 'object' && module.exports) ? require('./cudaweb_coverage.js') : root.FaCudawebCoverage;
     const TypesM = (typeof module === 'object' && module.exports) ? require('./model_types_core.js') : root.FaStudioModelTypes;
@@ -44,9 +45,9 @@
     const DEd = (typeof module === 'object' && module.exports) ? require('./dataset_edit_core.js') : root.FaStudioDatasetEdit;
     const MEv = (typeof module === 'object' && module.exports) ? require('./model_eval_core.js') : root.FaStudioModelEval;
     const EGr = (typeof module === 'object' && module.exports) ? require('./eval_groups_core.js') : root.FaStudioEvalGroups;
-    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, CKC, CovM, TypesM);
-    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, CKC, CovM, TypesM);
-})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, CKC, CovM, TypesM) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, CKC, CovM, TypesM);
+    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, CKC, CovM, TypesM);
+})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, CKC, CovM, TypesM) {
     'use strict';
     const KIND_LABEL = { colu: 'CoLU', blockly: '積木課程', matrix: '矩陣層', uml: 'UML 設計', trainer: '離線訓練器', lora: 'LoRA', llm: 'LLM 模型（匯出）' };
     const dec = (u) => new TextDecoder('utf-8').decode(u);
@@ -617,15 +618,17 @@
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
-                        return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt });
+                        return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });
                     }
                     if (method === 'POST' && P === '/api/llmfull/start') {
-                        if (LF.state === 'running') return bad(409, '已有一個 llm_full 訓練在跑，請等它結束');
+                        if (LF.state === 'running' || LF.state === 'selecting') return bad(409, '已有一個 llm_full 訓練在跑（或正在選後端），請等它結束');
                         const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
-                        const backend = String(body.backend || 'cudaweb');
-                        if (backend !== 'cudaweb' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 cudaweb、cpu-py）');
+                        let backend = String(body.backend || 'cudaweb');
+                        if (backend !== 'cudaweb' && backend !== 'cpu-py' && backend !== 'auto') return bad(400, '未知的後端：' + backend + '（可選 auto、cudaweb、cpu-py）');
                         // 全有或全無：cudaweb 的覆蓋表不完整時寫明缺項、不退回（型態登錄的閘門）
                         const gate = TypesM.cudawebGate('llm_full', 'dense', CovM);
+                        // 續訓一律沿用檢查點的後端（兩後端數值不逐位相同，中途換後端會破壞續訓的逐位一致）
+                        if (body.resume && backend === 'auto') backend = LF.backend || 'cudaweb';
                         if (backend === 'cudaweb' && !gate.listed) return bad(409, '不能用 cudaweb：' + gate.reason);
                         if (body.resume && backend === 'cpu-py') return bad(409, 'cpu-py 的續訓尚未接上（檢查點目前只在主行程的資料夾，見 PLAN）');
                         let job, data, init;
@@ -638,6 +641,68 @@
                         if (!data.rows.length) return bad(400, '資料沒有可用的列（共 ' + data.lines + ' 行，略過 ' + data.skipped + ' 行）');
                         if (body.resume && !LF.checkpoint) return bad(409, '沒有可續訓的檢查點（先跑完一次訓練）');
                         const note = { rows: data.rows.length, skipped: data.skipped, lines: data.lines, steps: job.steps, seed: job.seed, rowsWindow: job.cfg.T + 1 };
+                        // 自動模式：新訓練才做短暫試跑（各後端 LFA.TRIAL 步、去冷啟動取中位數），結果依（規模、GPU、版本）快取；手動指定的後端不經這裡
+                        let selection = null;
+                        if (backend === 'auto') {
+                            const sleepMs = (ms) => new Promise((res) => setTimeout(res, ms));
+                            const autoCache = LF.autoCache || (LF.autoCache = LFA.createCache());
+                            const autoSelect = async () => {
+                                const gpu = h.llmFullGpu ? await h.llmFullGpu().catch((e) => ({ device: null, reason: 'WebGPU 取得失敗：' + String((e && e.message) || e) })) : null;
+                                const gpuKey = gpu && gpu.device ? String(gpu.info || 'webgpu') : 'none';
+                                const key = LFA.makeKey({ cfg: job.cfg, gpu: gpuKey, version: h.appVersion || 'unknown' });
+                                const hit = autoCache.get(key);
+                                if (hit) return Object.assign({}, hit.decision, { cached: true, key: key, trials: hit.trials, at: hit.at });
+                                const trials = {};
+                                // cudaweb 試跑（閘門未通過或沒有 WebGPU 就不試，寫明原因）
+                                if (!gate.listed) trials.cudaweb = { ok: false, ms: null, reason: '型態閘門未通過：' + gate.reason, samples: [] };
+                                else if (!gpu || !gpu.device) trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 不可用：' + ((gpu && gpu.reason) || '這個環境沒有 WebGPU 裝置'), samples: [] };
+                                else {
+                                    try {
+                                        const samples = [];
+                                        await LFR.runCudaweb({
+                                            job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, nn: gpu.nn, device: gpu.device, cfg: job.cfg, init,
+                                            fullParamStep: gpu.fullParamStep, makeResidentState: gpu.makeResidentState, readResident: gpu.readResident, loadResident: gpu.loadResident,
+                                            onStep: (rec) => { samples.push(rec.ms); }, saveCheckpoint: false, resumeCkpt: null,
+                                            sha256: (b) => Asset.sha256Hex(b instanceof Uint8Array ? b : new Uint8Array(b)), encodeTensors: CKC.encodeTensors, decodeTensors: CKC.decodeTensors,
+                                        });
+                                        const med = LFA.medianWarm(samples);
+                                        trials.cudaweb = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
+                                    } catch (e) { trials.cudaweb = { ok: false, ms: null, reason: 'cudaweb 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                }
+                                // cpu-py 試跑（主行程的 llm_full_cpu.py，同一份工作檔，只跑 TRIAL 步）
+                                if (!h.desktop) trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 不可用：' + NOT_DESKTOP, samples: [] };
+                                else {
+                                    try {
+                                        const r = await callHost('studio_llmfull_start', { name: name + '-trial', job: Object.assign({}, job, { steps: LFA.TRIAL }), rows: data.rows, init }, 60000);
+                                        if (r.ok === false) throw new Error(r.error || 'cpu-py 試跑啟動失敗');
+                                        if (!r.jobId) throw new Error('cpu-py 試跑啟動失敗：主行程沒有回傳 jobId');
+                                        const samples = []; let st = null; const t0 = Date.now();
+                                        for (;;) {
+                                            st = await callHost('studio_llmfull_status', { jobId: r.jobId }, 20000);
+                                            if (st && st.state === 'done') break;
+                                            if (st && st.state === 'error') throw new Error(st.error || 'cpu-py 試跑失敗');
+                                            if (!st || (st.state !== 'running' && st.state !== 'starting')) throw new Error('cpu-py 試跑狀態不明：' + JSON.stringify(st || null).slice(0, 120));
+                                            if (Date.now() - t0 > 20 * 60 * 1000) throw new Error('cpu-py 試跑逾時（超過 20 分鐘）');
+                                            await sleepMs(500);
+                                        }
+                                        (st.records || []).forEach((rec) => { if (typeof rec.ms === 'number') samples.push(rec.ms); });
+                                        const med = LFA.medianWarm(samples);
+                                        trials.cpuPy = med === null ? { ok: false, ms: null, reason: '試跑沒有產生步時資料', samples: samples } : { ok: true, ms: med, reason: null, samples: samples };
+                                    } catch (e) { trials.cpuPy = { ok: false, ms: null, reason: 'cpu-py 試跑失敗：' + String((e && e.message) || e), samples: [] }; }
+                                }
+                                const decision = LFA.decide(trials.cudaweb, trials.cpuPy);
+                                const at = Date.now();
+                                autoCache.set(key, { decision: decision, trials: trials, at: at });
+                                return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at });
+                            };
+                            LF.state = 'selecting'; LF.name = name; LF.error = null;
+                            try { selection = Object.assign({ mode: 'auto' }, await autoSelect()); }
+                            catch (e) { selection = { mode: 'auto', backend: 'cpu-py', reason: '自動選擇出錯，退回 cpu-py：' + String((e && e.message) || e), cached: false, trials: {} }; }
+                            finally { LF.state = 'idle'; }
+                            backend = selection.backend;
+                            log('llm_full 自動選後端：' + backend + '（' + selection.reason + '）');
+                        } else if (!body.resume) selection = { mode: 'manual', backend: backend, reason: '使用者手動指定' };
+                        LF.selection = selection;
                         LF.name = name; LF.backend = backend; LF.records = []; LF.error = null; LF.ckpt = null; LF.jobId = null;
                         if (backend === 'cudaweb') {
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
