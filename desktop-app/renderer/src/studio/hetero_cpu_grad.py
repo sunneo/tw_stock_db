@@ -18,13 +18,32 @@ import os
 import sys
 import time
 
-import numpy as np
-import torch
-import torch.nn.functional as F
+# 啟動時間戳（診斷用）：只有設定環境變數 FA_CPU_TRACE=<檔案路徑> 才寫入，沒設定就完全不動作。
+# 每行一筆 JSON：{"tag":..., "t":牆鐘毫秒, "pid":...}，寫失敗一律忽略，不影響協定與數字。
+_TRACE_PATH = os.environ.get("FA_CPU_TRACE") or ""
 
+
+def trace(tag):
+    if not _TRACE_PATH:
+        return
+    try:
+        with open(_TRACE_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"tag": tag, "t": time.time() * 1000.0, "pid": os.getpid()}) + "\n")
+    except Exception:
+        pass
+
+
+trace("proc_start")
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+
+trace("torch_imported")
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import llm_full_cpu as C  # noqa: E402
+
+trace("module_imported")
 
 
 _NT = int(os.environ.get("FA_TORCH_THREADS", "0") or 0)
@@ -38,6 +57,7 @@ def write_reply(obj):
 
 
 def main():
+    trace("main_start")
     st = {"cfg": None, "dtype": None, "model": None, "names": None, "sd": None}
     for raw in sys.stdin:
         line = raw.strip()
@@ -50,6 +70,7 @@ def main():
             break
         try:
             if op == "init":
+                trace("init_recv")
                 cfg = req["cfg"]
                 dtype = torch.float64 if req.get("dtype") == "float64" else torch.float32
                 model = C.build(cfg, dtype)
@@ -57,8 +78,11 @@ def main():
                 sd = dict(model.named_parameters())
                 st.update({"cfg": cfg, "dtype": dtype, "model": model, "names": names, "sd": sd})
                 layout = [[js, int(sd[tn].numel())] for js, tn, _tr in names]
+                trace("init_built")
                 write_reply({"id": rid, "ok": True, "names": layout})
+                trace("init_replied")
             elif op == "grad":
+                trace("grad_recv")
                 if st["model"] is None:
                     raise RuntimeError("尚未 init")
                 model, names, sd, cfg, dtype = st["model"], st["names"], st["sd"], st["cfg"], st["dtype"]
@@ -76,6 +100,7 @@ def main():
                 if off != flat64.size:
                     raise RuntimeError("參數長度 %d 與佈局 %d 不符" % (flat64.size, off))
                 C.load_params(model, names, flat)
+                trace("grad_params_loaded")
                 t1 = time.perf_counter()
                 with open(req["seqs_file"], encoding="utf-8") as f:
                     seqs = json.load(f)
@@ -96,6 +121,7 @@ def main():
                     (loss / n).backward()
                     loss_sum += float(loss.detach())
                 t2 = time.perf_counter()
+                trace("grad_computed")
                 parts = []
                 for js, tn, tr in names:
                     p = sd[tn]
@@ -109,6 +135,7 @@ def main():
                 write_reply({"id": rid, "ok": True, "loss": loss_sum / n, "n": n,
                              "ms": (t3 - t0) * 1000.0,
                              "tLoad": (t1 - t0) * 1000.0, "tFwdBwd": (t2 - t1) * 1000.0, "tExport": (t3 - t2) * 1000.0})
+                trace("grad_replied")
             else:
                 raise RuntimeError("未知的 op：%s" % op)
         except Exception as e:  # 錯誤走協定回應，協調端會把這個資源標記離線
