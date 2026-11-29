@@ -9,12 +9,13 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..', '..', '..');
-const embedSrc = fs.readFileSync(path.join(root, 'scripts', 'embed-code-ui.js'), 'utf8');
-// 取含 'mm_ops' 的那一份清單（桌面版的 qwen 模組組）
-const lists = Array.from(embedSrc.matchAll(/for \(const n of \[([^\]]+)\]\) s \+= 'MODS\[/g)).map((m) => m[1]);
-const qwenList = lists.find((l) => /'mm_ops'/.test(l));
-assert.ok(qwenList, '找不到含 mm_ops 的嵌入模組清單');
-const embedded = new Set(Array.from(qwenList.matchAll(/'([a-z0-9_]+)'/g)).map((m) => m[1]));
+// 嵌入清單改由閉包（closureOf）產生，所以直接從產物讀：取 FA_QWEN_SRC 區塊裡實際 MODS 的模組名
+const { extractBlocks } = require('../../../scripts/embed-closure-check.js');
+const productSrc = fs.readFileSync(path.join(root, 'renderer', 'src', 'floating-assistant.js'), 'utf8');
+const qwenBlock = extractBlocks(productSrc).find((b) => b.name === 'FA_QWEN_SRC');
+assert.ok(qwenBlock, '找不到 FA_QWEN_SRC 區塊');
+const embedded = new Set(Array.from(qwenBlock.text.matchAll(/MODS\["([a-z0-9_]+)"\] = function/g)).map((m) => m[1]));
+assert.ok(embedded.has('mm_ops'), 'FA_QWEN_SRC 應含 mm_ops');
 // gpu_core 不在清單裡，而是 req 墊片的特例（if (n === 'gpu_core') return self.FaGpuCore），所以也算「嵌入可取得」
 embedded.add('gpu_core');
 
