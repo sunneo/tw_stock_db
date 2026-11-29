@@ -23,6 +23,45 @@ function createStudioHost(d) {
   const hostDir = d.hostDir, now = d.now || (() => Date.now());
   const cpus = os.cpus() || [], hw = { cpuModel: (cpus[0] && cpus[0].model) || '', cores: cpus.length || 1 };
   const jf = (name) => P.join(hostDir, name);
+  // P2 範圍讀取（只讀）：路徑必須是絕對路徑、不含 .. 段與 NUL，realpath 後必須落在使用者選的資料來源（<userData>/fap-roots.json 的 rootPath）之內。
+  // 同名前綴不算在內（C:\data 不包含 C:\data2）；Windows 不分大小寫。單次上限 8 MB。走既有的原生信箱（studio_* op），不新增 preload 通道。
+  const RANGE_MAX = 8 * 1024 * 1024, RANGE_WIN = process.platform === 'win32';
+  const rangeNorm = (x) => (RANGE_WIN ? x.toLowerCase() : x);
+  const rangeRealpath = (x) => { try { return fs.realpathSync.native ? fs.realpathSync.native(x) : fs.realpathSync(x); } catch (_) { return null; } };
+  function rangeRoots() {
+    try {
+      const list = JSON.parse(String(fs.readFileSync(P.join(P.dirname(hostDir), 'fap-roots.json'), 'utf8')).replace(/^\uFEFF/, ''));
+      return (Array.isArray(list) ? list : []).map((r) => (r && typeof r.rootPath === 'string' ? r.rootPath : '')).filter(Boolean);
+    } catch (_) { return []; }
+  }
+  function rangeResolve(p, roots) {
+    const s = p == null ? '' : String(p);
+    if (!s.trim()) throw new Error('範圍讀取：路徑是空的');
+    if (s.indexOf('\0') >= 0) throw new Error('範圍讀取：路徑含 NUL 字元');
+    if (!P.isAbsolute(s)) throw new Error('範圍讀取：只接受絕對路徑');
+    if (s.split(/[\\/]+/).some((seg) => seg === '..')) throw new Error('範圍讀取：路徑不可含 .. 段');
+    const target = rangeRealpath(P.resolve(s));
+    if (!target) throw new Error('範圍讀取：路徑不存在或無法存取');
+    const t = rangeNorm(target);
+    for (const r of roots) {
+      const rr = rangeRealpath(P.resolve(String(r))); if (!rr) continue;
+      const n = rangeNorm(rr);
+      if (t === n || t.startsWith(n + P.sep)) return target;
+    }
+    throw new Error('範圍讀取：路徑不在使用者選的資料來源內');
+  }
+  function rangeRead(target, offset, length) {
+    const off = Number(offset), len = Number(length);
+    if (!Number.isInteger(off) || off < 0) throw new Error('範圍讀取：offset 必須是非負整數');
+    if (!Number.isInteger(len) || len < 0) throw new Error('範圍讀取：length 必須是非負整數');
+    if (len > RANGE_MAX) throw new Error('範圍讀取：單次上限 ' + RANGE_MAX + ' 位元組（要求 ' + len + '）');
+    const fd = fs.openSync(target, 'r');
+    try {
+      const buf = Buffer.alloc(len);
+      const bytesRead = len ? fs.readSync(fd, buf, 0, len, off) : 0;
+      return { path: target, offset: off, bytesRead: bytesRead, eof: bytesRead < len, base64: buf.subarray(0, bytesRead).toString('base64') };
+    } finally { fs.closeSync(fd); }
+  }
   const readJson = (f, dflt) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return dflt; } };
   const writeJson = (f, o) => { try { fs.mkdirSync(P.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o)); return true; } catch (e) { return false; } };
 
@@ -461,6 +500,8 @@ function createStudioHost(d) {
     async studio_llm_export_pause(p) { return stopLlmExport(p || {}, 'paused'); },
     async studio_llm_export_bundle(p) { return llmBundle(p || {}); },
     async studio_llm_register(p) { return llmRegister(p || {}); },
+    // P2：範圍讀取（只讀，限使用者選的資料來源；規則見上方 rangeResolve）。p＝{ path, offset, length }
+    async studio_read_range(p) { const q = p || {}; return rangeRead(rangeResolve(q.path, rangeRoots()), q.offset, q.length); },
     async studio_llm_use(p) { return llmUse(p || {}); },
     async studio_llm_use_clear() { return llmUseClear(); },
     async studio_llm_use_current() { return llmUseCurrent(); },
