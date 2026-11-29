@@ -250,11 +250,18 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
     return { path: target, text: buf.toString("utf8"), sizeBytes: buf.length };
   });
 
-  ipcMain.handle("fa:rawfs:writeFile", async (_evt, { path: p, text, base64 } = {}) => {
+  // atomic：先寫到同資料夾的暫存名再改名到目標；讀取端（例如原生執行器的信箱輪詢）只會看到完整的檔案，不會讀到寫到一半的內容。
+  ipcMain.handle("fa:rawfs:writeFile", async (_evt, { path: p, text, base64, atomic } = {}) => {
     const target = path.resolve(rawFsPath(p));
     await fs.mkdir(path.dirname(target), { recursive: true });
     const buf = base64 != null ? Buffer.from(base64, "base64") : Buffer.from(String(text ?? ""), "utf8");
-    await fs.writeFile(target, buf);
+    if (atomic) {
+      const tmp = target + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
+      await fs.writeFile(tmp, buf);
+      await fs.rename(tmp, target);
+    } else {
+      await fs.writeFile(target, buf);
+    }
     return { ok: true, path: target, sizeBytes: buf.length };
   });
 
@@ -2407,24 +2414,39 @@ function startNativeMailbox(ctx) {
     return { ok: false, code: "bad_op", message: "未知的操作：" + String(op) };
   }
   // 每 200 毫秒取一批請求。生成很慢，所以不等待：每個請求各自完成後寫回應，status 之類的請求不會被生成擋住。
+  // 分段計時（量測用，不改行為）：每個請求檔被輪詢幾次、讀檔合計毫秒、解析失敗（寫到一半）合計毫秒、處理毫秒、回寫毫秒；寫到 timing-main.jsonl
+  const pollStats = new Map();
+  const timingLog = (rec) => { try { fsSync.appendFileSync(pathM.join(box, "timing-main.jsonl"), JSON.stringify(rec) + "\n"); } catch (_) { /* 量測檔寫不了就略過 */ } };
   const timer = setInterval(() => {
     let names = [];
     try { names = fsSync.readdirSync(box).filter((n) => /^req-.+\.json$/.test(n)); } catch (_) { names = []; }
     for (const n of names) {
       const id = n.slice(4, -5), reqPath = pathM.join(box, n);
-      let req = null;
-      try { req = JSON.parse(fsSync.readFileSync(reqPath, "utf8")); } catch (_) { req = null; }
+      const pst = pollStats.get(id) || { attempts: 0, readMs: 0, failMs: 0, firstAt: Date.now() };
+      pollStats.set(id, pst); pst.attempts += 1;
+      let req = null, raw = null;
+      const tr0 = Date.now();
+      try { raw = fsSync.readFileSync(reqPath, "utf8"); } catch (_) { raw = null; }
+      const tr1 = Date.now(); pst.readMs += tr1 - tr0;
+      try { req = JSON.parse(raw); } catch (_) { req = null; pst.failMs += Date.now() - tr1; }
       // 寫到一半的請求檔（大請求不是一次寫完，輪詢又很密）：解析失敗且檔案還很新就先留著，下一輪再讀；超過 10 秒還是壞的才丟掉
       if (!req) { let age = 1e9; try { age = Date.now() - fsSync.statSync(reqPath).mtimeMs; } catch (_) { /* 已被移除 */ } if (age < 10000) continue; }
       try { fsSync.unlinkSync(reqPath); } catch (_) { /* 已移除 */ }
       if (!req) continue;
+      pollStats.delete(id);
+      timingLog({ id, op: String(req.op || ""), attempts: pst.attempts, readMs: pst.readMs, failMs: pst.failMs, reqWaitMs: Date.now() - pst.firstAt, reqBytes: raw ? raw.length : 0 });
+      const th0 = Date.now();
       Promise.resolve().then(() => handle(String(req.op || ""), req.payload, id))
         .catch((e) => ({ ok: false, code: "internal", message: String((e && e.message) || e) }))
         .then((resp) => {
+          const th1 = Date.now();
           try {
             const tmp = pathM.join(box, "resp-" + id + ".tmp"), out = pathM.join(box, "resp-" + id + ".json");
-            fsSync.writeFileSync(tmp, JSON.stringify(resp));
+            const body = JSON.stringify(resp);
+            const tw0 = Date.now();
+            fsSync.writeFileSync(tmp, body);
             fsSync.renameSync(tmp, out);
+            timingLog({ id, op: String(req.op || ""), handleMs: th1 - th0, stringifyMs: tw0 - th1, respWriteMs: Date.now() - tw0, respBytes: body.length });
           } catch (_) { /* 寫回失敗：渲染程序會逾時重試 */ }
         });
     }
