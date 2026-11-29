@@ -8,6 +8,7 @@ const BC = require('./bench_core.js');
 const SC = require('./studio_config_core.js');
 const CKc = require('./checkpoint_core.js');
 const LFD = require('./llm_full_data.js');
+const HCPU = require('./hetero_cpu_py.js');   // 協作的 cpu-py 資源（主行程是 Node，直接用；工作者腳本是同資料夾的 hetero_cpu_grad.py）
 const CpuJs = require('./backend_cpu_js.js');
 const CpuPy = require('./backend_cpu_py.js');
 const Planned = require('./backend_planned.js');
@@ -403,6 +404,10 @@ function createStudioHost(d) {
   }
   function extStop(p) { const rec = extJobsMap.get(p && p.jobId) || activeExt; if (!rec || rec.job.state !== 'running') return { ok: true, already: true }; return rec.job.stop(); }
 
+  // 協作 cpu-py 資源（主行程）
+  const coopCpu = new Map(); let coopCpuSeq = 0;
+  function packF64(map, layout) { let total = 0; layout.forEach((x) => { total += x[1]; }); const buf = Buffer.alloc(total * 8); let off = 0; for (const x of layout) { const a = map[x[0]]; const b = Buffer.from(new Float64Array(a).buffer); b.copy(buf, off * 8); off += x[1]; } return buf.toString('base64'); }
+  function unpackF64(b64, layout) { const buf = Buffer.from(b64, 'base64'); const all = new Float64Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)); const out = {}; let off = 0; for (const x of layout) { out[x[0]] = all.slice(off, off + x[1]); off += x[1]; } if (off !== all.length) throw new Error('參數長度與工作者佈局不符（' + all.length + ' 對 ' + off + '）'); return out; }
   const ops = {
     // 狀態：硬體、設定、各後端是否可用與原因
     async studio_probe(p) {
@@ -525,6 +530,30 @@ function createStudioHost(d) {
     async studio_ext_status(p) { return extStatus(p || {}); },
     async studio_llmfull_start(p) { return llmFullStart(p || {}); },
     async studio_llmfull_status(p) { return llmFullStatus(p || {}); },
+    // 協作的 cpu-py 資源（主行程持有工作者；渲染端每步經郵箱呼叫）。參數與梯度以 float64 小端序 base64 打包，依工作者回報的佈局順序。
+    async studio_coop_cpu_open(p) {
+      try {
+        const py = await extPython({}, 'llm_full');
+        if (!py) return { ok: false, error: '找不到 Python（cpu-py 協作需要 Python 與 torch；請到「設定」裝好）' };
+        const cr = await HCPU.createCpuPyResource({ id: 'C', python: py, cfg: (p && p.cfg) || {}, dtype: 'float64' });
+        const id = 'cpu-' + (++coopCpuSeq); coopCpu.set(id, cr);
+        return { ok: true, id: id, layout: cr.layout };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    },
+    async studio_coop_cpu_grad(p) {
+      const cr = coopCpu.get(p && p.id);
+      if (!cr) return { ok: false, error: '找不到 cpu-py 協作工作者（可能已結束）' };
+      try {
+        const params = unpackF64(String(p.paramsB64 || ''), cr.layout);
+        const r = await cr.impl.gradient({ params: params, seqs: p.seqs || [] });
+        return { ok: true, loss: r.loss, n: r.n, gradsB64: packF64(r.grads, cr.layout), ms: r.ms };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    },
+    async studio_coop_cpu_close(p) {
+      const cr = coopCpu.get(p && p.id);
+      if (cr) { try { cr.impl.close(); } catch (_) { /* 已結束 */ } coopCpu.delete(p.id); }
+      return { ok: true };
+    },
     async studio_ext_stop(p) { return extStop(p || {}); },
     async studio_dispose() { try { if (activeExt && activeExt.job.state === 'running') activeExt.job.stop(); } catch (e) {} try { if (activeBench) { activeBench.ac.aborted = true; activeBench.ac.listeners.forEach((f) => f()); } if (activeTrain && activeTrain.run && activeTrain.run.state === 'running') await activeTrain.run.stop(); } catch (e) {} return { ok: true }; },
   };
