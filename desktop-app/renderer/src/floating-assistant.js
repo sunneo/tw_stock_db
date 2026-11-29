@@ -159577,7 +159577,11 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     async _nrCallOnce(op, payload, timeoutMs, box, sep, onToken) {
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        await window.desktopAPI.rawfs.writeFile(box + sep + 'req-' + id + '.json', { text: JSON.stringify({ op, payload: payload || {} }) });
+        // 分段計時（量測用，不改行為）：序列化、寫入請求檔（含 IPC）、等回應（含主程序處理與輪詢）、回應解析
+        const tS0 = performance.now(); const reqText = JSON.stringify({ op, payload: payload || {} }); const tS1 = performance.now();
+        // atomic：主程序的信箱輪詢不會讀到寫到一半的請求檔（先前在寫入期間反覆讀取、解析失敗，阻塞主程序，是 XL 大 payload 的 23 秒來源，見計畫檔）
+        await window.desktopAPI.rawfs.writeFile(box + sep + 'req-' + id + '.json', { text: reqText, atomic: true });
+        const tS2 = performance.now();
         const t0 = Date.now(), limit = timeoutMs || 10000; // 主程序剛啟動時第一次可能較慢
         const respPath = box + sep + 'resp-' + id + '.json', tokPath = box + sep + 'tok-' + id + '.jsonl';
         const tokState = { seen: 0 };
@@ -159592,6 +159596,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     if (onToken) await this._nrPollTokens(tokPath, tokState, onToken); // 回應到達時把剩下的 token 補齊
                     try { await window.desktopAPI.rawfs.remove(respPath, false); } catch (_) { /* 已移除 */ }
                     if (onToken) { try { await window.desktopAPI.rawfs.remove(tokPath, false); } catch (_) { /* 沒有串流檔 */ } }
+                    const tS3 = performance.now();
+                    (window.__nrTiming = window.__nrTiming || []).push({ op, id, reqBytes: reqText.length, stringifyMs: tS1 - tS0, writeMs: tS2 - tS1, waitMs: tS3 - tS2, respBytes: text.length });
                     return JSON.parse(text);
                 }
             } catch (_) { /* 還沒有回應 */ }
