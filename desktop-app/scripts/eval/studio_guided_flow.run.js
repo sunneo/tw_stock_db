@@ -1,4 +1,5 @@
 // 跑 studio_guided_flow.eval.js：取量測鎖、全新 user-data-dir、換埠、5 分鐘牆鐘上限、遇 "[shot] 名稱" 截整個螢幕存成 PNG（Windows，PowerShell）、結束釋放鎖。
+// 環境變數 FA_EVAL＝要跑的評估檔名（不含 .eval.js，預設 studio_guided_flow；畫圖用 studio_draw_flow）。
 // 用法：node scripts/eval/studio_guided_flow.run.js [埠，預設 17952] [截圖資料夾]
 // 前置：先 node scripts/embed-code-ui.js 與 node build-assistant.js（真桌面版載入的是 renderer/floating-assistant.js 建置檔）；跑完用 git checkout 還原建置產物。
 const { spawn, execSync, execFileSync } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
@@ -10,7 +11,7 @@ const app = path.join(__dirname, '..', '..'); const exe = path.join(app, 'node_m
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-guided-ud-'));
 const rev = /const REV = "([^"]+)"/.exec(fs.readFileSync(path.join(app, 'main-ext.js'), 'utf8')); if (rev) fs.writeFileSync(path.join(ud, 'main-ext-rev.txt'), rev[1]);
 fs.writeFileSync(path.join(ud, 'desktop-settings.json'), '{"execEnabled":true,"execConfirmRequired":false}');
-const env = Object.assign({}, process.env, { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', FA_DEBUG_EVAL_FILE: path.join(__dirname, 'studio_guided_flow.eval.js'), FA_DISABLE_MAIN_OVERLAY: '1', FA_BROWSER_CONTROL_PORT: process.argv[2] || '17952', ELECTRON_ENABLE_LOGGING: '1' });
+const env = Object.assign({}, process.env, { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', FA_DEBUG_EVAL_FILE: path.join(__dirname, (process.env.FA_EVAL || 'studio_guided_flow') + '.eval.js'), FA_DISABLE_MAIN_OVERLAY: '1', FA_BROWSER_CONTROL_PORT: process.argv[2] || '17952', ELECTRON_ENABLE_LOGGING: '1' });
 const p = spawn(exe, [app, '--no-sandbox', '--user-data-dir=' + ud], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 let out = '', shots = 0; const seen = new Set();
 const feed = (d) => {
