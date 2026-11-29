@@ -457,7 +457,26 @@ studio 的 173 個 `.js` 中，`require('../gpu/…')` 的邊都來自下列位�
 | B. 同一 repo，獨立子目錄與獨立版本標籤 | 每個產品自己的 `package.json`、CHANGELOG、標籤（例如 `gpgpu-v0.1.0`） | 可單獨版本化；需要另寫發布腳本，且熱更新只能送 studio 與 FloatingAssistant 的程式 |
 | C. 獨立 repo | 用 subtree 或過濾歷史抽出 | 完全獨立；歷史與授權檔要重新整理；與 FloatingAssistant 的嵌入改為相依套件，嵌入流程要重寫 |
 
-## 13. 使用者需要決定的事項（管理者代決前，本文不決定）
+## 13. 決定事項（2026-11-29，使用者已回答）
+
+| 項 | 決定 | 落實位置 |
+|---|---|---|
+| 1. 發布路徑 | gpgpu 發布到 `https://github.com/sunneo/js-gpgpu`，本機建立於 `D:\Downloads\js-gpgpu`；studio 發布到 `https://github.com/sunneo/js-offline-training-studio`，本機 `D:\Downloads\js-offline-training-studio`。**兩個獨立 repo**（即 §12.4 的選項 C） | 本機骨架已建（2026-11-29，只本機提交，未設遠端推送、未在 GitHub 建立） |
+| 2. OpenCL 與 KIR | 公開介面，與 gpgpu 放同一個 repo（`js-gpgpu`） | move-plan §9.1 的 `opencl/`、`core/` |
+| 3. 發布節奏與版本 | 有更新就發布；版本從 `1.0.0` 開始（兩個 repo 都是 1.0.0） | 兩個 package.json |
+| 4. 授權 | 兩個 repo 各放一份 MIT LICENSE（著作權人 `sunneo`，年份 2026，沿用現有 LICENSE 的寫法）；Qwen3 與 busybox 作為 js-gpgpu 的「延伸環境」（`extensions/qwen3/`、`extensions/busybox/`，獨立資料夾，之後有需要再切出）；THIRD-PARTY-NOTICES 隨之搬移並補上 Qwen3 | 骨架已寫；Qwen3 的授權**未查證**，THIRD-PARTY 寫「未查證，待補」，不填未驗證的授權名稱 |
+| 5. Training Studio | MIT；訓練相關程式歸 studio，gpgpu 不含訓練；`full_param_step_device` 依賴 studio 的違規藉此消除 | §11 與 move-plan §9.5（見下方「已採用的解讀」） |
+| 6. studio 的 Node 與 Python | 一律改成注入（host 注入 fs、cp、os 等，不在核心直接 `require`） | 搬移後的 studio 驗收項（move-plan 第一窗口的步驟） |
+| 7. 網頁版 | 獨立 studio 保留網頁版 | studio 的 `web/` 目錄（move-plan §9.1） |
+
+### 已採用的解讀（請使用者確認）
+
+1. **「兩個產品放一個 license」**：解讀為「兩個 repo 各放一份相同的 MIT LICENSE」。若使用者的意思是別的（例如只在一個 repo 放授權、另一個引用），需要再決定。
+2. **「訓練相關程式歸 studio」**：解讀為 `train_fused`、`train_step_device`、`full_param_fused`、`full_param_step_device`、`llm_full_*` 歸 studio，gpgpu 不含訓練程式。這會消除 `full_param_step_device` → `studio/llm_full_data.js` 的違規（方向反了）。`llm_*` 中的**模型**（`llm_arch`、`llm_skeleton*`、`llm_q8_onnx`）與 `qwen_*`、`whisper_*`、`moss_*`、`midi_*`、`onnx_*` 不在此列，它們的歸屬仍未決定（見 move-plan §9.5）。
+3. **Qwen3 與 busybox 的「延伸環境」**：解讀為放在 js-gpgpu 的 `extensions/` 下，不進核心，也不進 studio。
+4. **「有更新就發布」**：解讀為每次有變更都發布新版本，版本號依語意化版本遞增；不是固定節奏。
+
+### 原提問（保留紀錄，決定見上表）
 
 1. **發布路徑**：A、B、C 哪一個（§12.4）。
 2. **OpenCL 與 KIR 是否公開**：`kir*`、`spv_*`、`clc_*` 是否屬於公開 API，還是只公開 ICD（§10.1）。

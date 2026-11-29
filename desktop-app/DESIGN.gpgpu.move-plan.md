@@ -323,3 +323,137 @@ offline-training-studio/                應用產品（第二個產品）
 - 兩個子層目前是否仍在改這些檔（本輪只看到快照與提交紀錄）。
 - `llm_*` 與 `qwen_*` 的歸屬邊界是否清楚（部分檔名同時像模型與訓練，例如 `llm_full_run.js`）。
 - `gpgpu/package.json` 的 `exports` 與 `engines`（草案，未在 node 下驗證）。
+
+---
+
+## 10. 最終決定版：兩個獨立 repo（2026-11-29，取代 §9.1 的「同 repo 子目錄」）
+
+決定來源：DESIGN.gpgpu.md §13。本章取代 §1、§9.1 的目錄位置；§9.2 的 examples／bench 歸位、§9.4 的測試入口、§9.5 的訓練歸屬仍有效（訓練歸屬已決定為 studio）。
+
+### 10.1 兩個 repo 的位置與遠端
+
+| 產品 | 本機路徑 | 遠端（只設定，未推送） | 初始版本 | 授權 |
+|---|---|---|---|---|
+| js-gpgpu | `D:\Downloads\js-gpgpu` | `https://github.com/sunneo/js-gpgpu` | 1.0.0 | MIT，著作權人 sunneo，2026 |
+| js-offline-training-studio | `D:\Downloads\js-offline-training-studio` | `https://github.com/sunneo/js-offline-training-studio` | 1.0.0 | MIT，著作權人 sunneo，2026 |
+
+骨架已於 2026-11-29 建立，各為一個本機提交：js-gpgpu 為 `3d7a424ecb28042073b4fc01a1544c7709d5bb47`，js-offline-training-studio 為 `883bfc8937cb9fa9a6000b139c4cd8032ad794e5`。**沒有在 GitHub 建立任何東西，也沒有推送。**
+
+### 10.2 目錄結構（實際建立的骨架）
+
+```
+D:\Downloads\js-gpgpu\
+  package.json        name js-gpgpu，version 1.0.0，license MIT，exports ".", engines node>=18
+  index.js            公開入口（目前 module.exports = {}）
+  LICENSE             MIT，sunneo，2026
+  README.md、CHANGELOG.md、THIRD-PARTY-NOTICES.md、.gitignore
+  core/ ops/ opencl/ cudaweb/ platform/   （每個目錄以 .gitkeep 佔位）
+  tools/bench/        bench 與 runner
+  examples/python/    Python 範例
+  tests/support/      測試替身（gpu_fakes 搬到這裡）
+  extensions/qwen3/   延伸環境（授權未查證）
+  extensions/busybox/ 延伸環境（GPL-2.0，見 THIRD-PARTY）
+
+D:\Downloads\js-offline-training-studio\
+  package.json        name js-offline-training-studio，version 1.0.0，license MIT
+                      dependencies: { "js-gpgpu": "^1.0.0" }
+  index.js            公開入口（目前 module.exports = {}）
+  LICENSE、README.md、CHANGELOG.md、THIRD-PARTY-NOTICES.md、.gitignore
+  core/ host/ web/ viewer/ training/ python/ fixtures/ tests/   （每個目錄以 .gitkeep 佔位）
+```
+
+說明：骨架裡的 `index.js` 是空的公開入口，**不是**公開 API；公開 API 要在搬移窗口內依 DESIGN.gpgpu.md §10.1 填入。
+
+### 10.3 延伸環境的位置（使用者決定）
+
+- `extensions/qwen3/`：Qwen3。**授權未查證**，THIRD-PARTY 寫「未查證，待補」。搬入前要先查證，不得填入未驗證的授權。
+- `extensions/busybox/`：busybox（wasm 版）。FloatingAssistant 的 THIRD-PARTY-NOTICES 整理時的了解是 GPL-2.0；**本 repo 未核對原始來源**。
+- 延伸環境不進核心、不進 studio；之後要切出時整個資料夾搬走即可（獨立資料夾的理由）。
+- 現況（事實）：busybox 與 Qwen3 的檔案**不在** FloatingAssistant 的 `renderer/src/gpu/`（FA 的 THIRD-PARTY 把 busybox 列為網路載入，不在 repo 內）。所以「搬進延伸環境」的實際動作是：把 FA 內實際存在的相關檔（若有）複製進來；若沒有，延伸環境只放說明檔。**本輪未查 FA 內 busybox／Qwen3 相關檔是否存在於 repo 內，列為第一窗口的步驟 W-2。**
+
+### 10.4 FloatingAssistant 改為「消費兩個 repo」
+
+**現況（事實）**：FA 的 `renderer/src/gpu/` 與 `renderer/src/studio/` 是 FA repo 內的原始碼；`scripts/embed-code-ui.js` 直接讀這些路徑（§3.1、§11.3-C）。
+
+**目標**：FA 不再擁有 gpgpu 與 studio 的原始碼，改為依版本消費兩個 repo。
+
+建議的消費方式（草案，需第一窗口驗證）：
+1. FA 的 `package.json` 以 **git tag 的 github 依賴**宣告兩個 repo，並鎖定版本：
+   - `"js-gpgpu": "github:sunneo/js-gpgpu#v1.0.0"`
+   - `"js-offline-training-studio": "github:sunneo/js-offline-training-studio#v1.0.0"`
+   （理由：不需要 npm 發布；缺點：需要網路與 GitHub 存取；**npm 發布與否未決定**，本輪不做。）
+2. `scripts/embed-code-ui.js` 的路徑改為 `node_modules/js-gpgpu/...` 與 `node_modules/js-offline-training-studio/...`，並在嵌入前檢查 `node_modules/<pkg>/package.json` 的 `version` 與 FA 宣告的版本一致，不一致即失敗。
+3. **嵌入清單的順序**（§3.1 第 411 行的 KIR 順序、§12.3 的 gpgpu 先於 studio）改為寫在 js-gpgpu 的一份清單檔（例如 `embed-order.json`），由 FA 的嵌入腳本讀取；清單檔的版本跟著 js-gpgpu 走。
+4. `build-web-lazy.js` 與 `web-lazy-check.js` 仍讀 `floating-assistant.js` 的區塊標記，不直接綁 gpgpu 路徑（§3.2）；只需確認標記不變。
+5. `scripts/run-core-tests.js` 的 32 行 gpu 測試：搬到兩個 repo 後，FA 只保留**整合測試**（嵌入產物的核對），gpgpu 與 studio 的測試由各自 repo 執行。
+6. `scripts/eval/` 的 130 個頁面：引用路徑改為 `node_modules/js-gpgpu/...` 或改由 FA 的 `renderer/` 提供嵌入後的副本；**選擇未決**，第一窗口要做的就是決定（見 §12 的步驟 W-9）。
+
+**風險（事實）**：
+- `node_modules/` 在 FA 的 `.gitignore` 中（未驗證，需看 FA 的 .gitignore）；嵌入腳本若依賴 node_modules，乾淨檢出的 FA 必須先 `npm ci`。
+- FA 的熱更新（`publish.sh` 只送 `floating-assistant.js` 等宿主檔，§9.3）**不送** gpgpu 或 studio 的原始碼；嵌入產物才是送達途徑。gpgpu 或 studio 的改動要靠 FA 重新嵌入與發布，節奏要重新設計（決定 §13 第 3 項「有更新就發布」與 FA 熱更新的關係未決，列入 §12 第 10 步的交接）。
+
+### 10.5 studio 網頁版的保留方式（使用者決定：保留）
+
+- studio 的 `web/` 目錄收瀏覽器端的 worker、IndexedDB 交換空間、網頁版 LoRA（既有 DESIGN.offline-training-studio.md §2 的「頁內宿主」）。
+- 獨立 studio 的網頁版**入口**：`viewer/` 的 UI 加上 `web/` 的宿主實作（IndexedDB 作為 FileStore，§11.4），用一個 `web/standalone.html` 提供獨立執行（**草案，未建立，未驗證**）。
+- 網頁版與桌面版共用 `core/`（純 UMD 核心，已有此設計，既有文件 §2）；差異只在宿主注入。
+- 網頁版可用的功能範圍沿用既有文件 §4.5 的降級路徑（沒有子行程 Python 時退回瀏覽器後端）。
+
+---
+
+## 11. 搬移窗口的前置條件（寫在窗口開始前）
+
+窗口前由管理者確認，搬移者不自行開始：
+- 凍結標記檔（建議 `GPGPU-FREEZE.md`）寫入共享 notes，列出範圍與開始時間。
+- attn（`local_e6c233cf-4afe-44d6-9fa1-4eb150067588`）與 P2（`local_14935e05-3d8e-47ec-b688-f84ff0669fc6`）各自提交並回報 SHA，且 `git status -- desktop-app/renderer/src/gpu desktop-app/renderer/src/studio desktop-app/scripts/embed-code-ui.js` 無未提交變更。
+- 窗口開始時的 FA HEAD SHA 記錄在凍結檔中（回退時用）。
+
+---
+
+## 12. 第一個搬移窗口：可直接執行的步驟清單
+
+每一步：**動作 → 驗證閘門 → 回退**。任一閘門失敗就停在該步，回退該步（不往下）。路徑都相對於 FA repo 的 `desktop-app/` 除非另註。
+
+**不 stash、不 reset --hard、不切分支**（共享 stash 規則）。回退用 `git revert <步驟的 SHA>`（FA repo）或 `git revert`（新 repo，本機）。
+
+| 步 | 動作 | 驗證閘門 | 回退 |
+|---|---|---|---|
+| **W-0** 前置 | 確認 §11 的前置條件；寫凍結檔；記錄基線：FA HEAD SHA、`node scripts/gpgpu-deps.js` 的違規數（**應為 13**）、`node scripts/gpgpu-deps.test.js` 輸出（**應為 OK**） | 三項輸出與預期一致；不一致就停止並回報 | 刪凍結檔 |
+| **W-1** 切斷 cudaweb_runtime → train_fused | 把 `pickForwardPrecision` 移到 `renderer/src/gpu/kernel_select.js` 或 `device_pick.js`（選一個，寫進 commit）；`cudaweb_runtime.js` 改讀新位置 | `node renderer/src/gpu/cudaweb_runtime_test.js`（或 run-core 的對應行）通過；`node scripts/gpgpu-deps.js` 違規數 **12**；`grep pickForwardPrecision` 所有呼叫點都改過 | `git revert` 該 commit |
+| **W-2** 延伸環境盤點 | 查 FA repo 內 busybox、Qwen3 相關檔是否存在（`git ls-files` 搜尋，限 `renderer/`、`scripts/`、`docs/`）；只列清單，不搬 | 清單寫入 move-plan §10.3（不搬移，無回退） | 無 |
+| **W-3** 切斷 kir_host_hooks → cl_front | UMD 全域 `FaClFront` 改為注入（由呼叫端傳入 `cl_front` 句柄） | `kir_host_hooks_test.js`、`kir_conformance_test.js` 通過；**瀏覽器實跑**：確認 `kir_host_hooks` 的 OpenCL 路徑在真瀏覽器可用（**這一步的 node 測試不足以驗證，見 §4 S2b**）；違規數 **11** | `git revert` |
+| **W-4** 切斷 graph_session、head_service、infer_poc_core → onnx_lite | 三檔的 onnx 依賴改注入（或把依賴的那段移到客戶層並由 studio 注入） | `graph_session_test.js`、`head_service_test.js` 通過；`grep onnx_lite` 在 gpu 基礎層與運算層為零；違規數 **6** | `git revert` |
+| **W-5** 切斷 gpu_fakes → 客戶層 | `gpu_fakes.js` 移到 `tests/support/`（即 js-gpgpu 的測試替身）；其 6 條依賴的客戶與運算模組改由測試注入；所有引用 `gpu_fakes` 的測試路徑更新（`grep -rn gpu_fakes renderer/ scripts/`） | 所有引用 gpu_fakes 的測試通過；違規數 **0**（13 條全部消除） | `git revert` |
+| **W-6** 訓練歸 studio | 把 `train_fused.js`、`train_step_device.js`、`full_param_fused.js`、`full_param_step_device.js` 移到 studio 的 `training/`（**本窗口在 FA repo 內只移到 `renderer/src/studio/training/`**，因為 studio 還沒獨立；獨立到 js-offline-training-studio 在 W-10）；`full_param_step_device.js` 的 `require('../studio/llm_full_data.js')` 因此變成同目錄；`backend_cudaweb.js` 的 `require('../gpu/nn_ops.js')` 等改為注入 | `full_param_readloss_test.js`、`train_step_test.js`、`train_head_test.js`、`layer_batch_test.js` 通過；`grep "require('../gpu/" renderer/src/studio` 只剩 `nn_ops`（注入源）與 `cudaweb_runtime`（注入源） | `git revert` |
+| **W-7** 準備 js-gpgpu 的 flat 複本（不改 FA） | 在 `D:\Downloads\js-gpgpu` 放入 gpgpu 核心檔（core、ops、opencl、cudaweb、platform 的對應檔）。**保留 flat 相對路徑**（不做子目錄），`require('./x.js')` 不必改；提交到本機 | 在 js-gpgpu 內以一個小測試執行器（W-7 中寫入 `tests/run.js`，只 require 核心檔、不 require 宿主）跑 gpgpu 測試，全過 | 在 js-gpgpu 本機 `git reset --soft` 前一提交（僅限本機新 repo，未推送） |
+| **W-8** 子目錄化（js-gpgpu） | 把 flat 檔依 §10.2 分到 `core/`、`ops/`、`opencl/`、`cudaweb/`、`platform/`、`tools/bench/`、`tests/`；重寫 `require` 相對路徑；寫 `index.js` 公開入口 | `node tests/run.js` 全過（與 W-7 相同的測試集合）；`node -e "require('./index.js')"` 不丟錯 | 本機 revert 該提交 |
+| **W-9** FA 改為消費 js-gpgpu（嵌入路徑） | 決定 §10.4 的消費方式（建議：github 依賴＋版本檢查；**此處需管理者確認**）；`scripts/embed-code-ui.js` 的 14 處 gpu 路徑、`closureOf`（第 88 與 92 行）、MODS 清單（第 100、111、124、260、274 行）、KIR 清單（第 414 行）、`rdK`（第 759–760 行）改為消費路徑；`scripts/run-core-tests.js` 的 32 行與 `scripts/eval/` 130 個檔的路徑改為消費路徑（或留到 W-11 統一改） | 嵌入腳本執行後：`FA_*_SRC` 常數名單與 W-0 相同（數量與名稱一致）；diff 只限路徑與嵌入字串；`node scripts/web-lazy-check.js` 通過（**未驗證：本輪未執行過**）；`run-core-tests` 的 FA 整合子集通過 | `git revert`（FA 端） |
+| **W-10** studio 獨立到 js-offline-training-studio | 把 `renderer/src/studio/` 的 core、host、web、viewer、training、python、fixtures、tests 複製到 `D:\Downloads\js-offline-training-studio` 對應目錄；studio 只經注入取 gpgpu（`nn_ops` 等由宿主傳入）；Node 與 Python 直接使用改為注入（§13 第 6 項） | studio 的測試在獨立 repo 內通過（以 `node tests/run.js`，需先寫入，屬於 W-10 的一部分）；`grep -rn "require('../gpu" .` 為零；`grep -rn "require('child_process')\|require('fs')" core/` 為零（注入改寫後） | 本機 revert |
+| **W-11** FA 刪除舊檔 | 從 FA repo 用明確路徑 `git rm` 已搬走的 gpu 與 studio 檔（**不**動 `.floating-assistant/`、不動 `renderer/src/floating-assistant.js` 以外的宿主檔）；`scripts/eval/` 與 `docs/` 的路徑引用更新（`git grep -n "renderer/src/gpu"` 在 `renderer/`、`scripts/`、`docs/` 為零，歷史文件除外） | `git grep` 零結果；`scripts/embed-code-ui.js` 仍可執行；桌面版真 Electron 實跑（**2 次上限**，參考 `real_electron.run.js` 作法，`3eab21f44`） | `git revert` |
+| **W-12** 驗收與解凍 | 網頁版抽樣 10 個 `scripts/eval/*_check.html` 載入無 404；桌面版實跑 studio 一次；寫結果到凍結檔；解凍 | 以上全數通過才解凍；任一失敗就回退到最近的通過步並保持凍結 | 見各步 |
+
+**步驟數**：W-0 到 W-12 共 **13 步**（含前置 W-0 與驗收 W-12）。實際會改動 FA 的是 W-1、W-3、W-4、W-5、W-6、W-9、W-11（共 7 步）。
+
+**不在本窗口範圍（明確排除）**：
+- 推送到 GitHub、建立遠端（§13 第 1 項的遠端只是設定，推送需要另行的確認）。
+- npm 發布（未決定）。
+- 熱更新發布（`publish.sh`）；FA 的熱更新由管理者另外安排。
+- 歷史保留（見下表的「未決」）。
+
+### 12.1 本窗口的未決事項（需要管理者確認）
+
+1. **歷史保留**：搬移用「複製＋新提交」（不保留 FA 的 git 歷史，較簡單）或用 `git filter-repo`／`subtree split` 保留歷史（需要先確認工具可用，**未驗證**）。預設：複製＋新提交。
+2. **FA 消費方式**（§10.4）：github 依賴＋版本檢查（預設）、或 npm 發布（未決）、或 vendor 複本（不推薦，會有版本漂移）。
+3. **W-6 的訓練檔移動落點**：本窗口先在 FA 的 `renderer/src/studio/training/` 落地，W-10 再搬到獨立 repo（預設）；或直接搬到獨立 repo（需要獨立 repo 的測試先能跑）。
+
+### 12.2 每步的 commit 與訊息規則
+
+- FA repo：每步一個提交，訊息寫步驟編號（例如「搬移 W-1：切斷 cudaweb_runtime → train_fused」），附 `Co-Authored-By` 行。用明確路徑 `git add -- <files>`，不 `git add -A`。
+- js-gpgpu、js-offline-training-studio：本機提交即可，**不 push**。
+
+### 12.3 本節未驗證
+
+- 所有測試命令在窗口內才會實跑；本輪只寫了命令與預期結果。
+- W-3、W-9 的瀏覽器實跑與 W-12 的桌面版實跑，本輪未執行。
+- `node_modules/` 在 FA `.gitignore` 的狀態未驗證。
+- `tests/run.js`（W-7、W-10 建立）尚未寫，它是窗口內的產物，不是本輪的產物。
