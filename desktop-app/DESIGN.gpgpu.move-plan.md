@@ -645,3 +645,42 @@ A5 的基準數字要在 W-10 開工前由 §14.2 的執行紀錄補齊（目前
 
 未完成：W-11（FA 刪舊檔）、W-12（驗收與解凍）、整套測試一次對照、A8 乾淨 clone 端到端。
 W-11 的阻礙：`scripts/embed-code-ui.js` 仍直接讀取 `renderer/src/studio` 與 `renderer/src/gpu` 的原始檔（UMD 清單、HOST、closureOf），刪除後 embed 閘門會失敗、桌面版無法重建；W-9（FA 改為消費 js-gpgpu 與 studio）尚未完成，因此 W-11 目前不能安全執行。
+
+## 17. A2：測試檔逐行改動清單（2026-11-29）
+
+基準：搬移前 FA 提交 `db597d15b` 的 `renderer/src/studio/*.test.js`，比對對象：`renderer/src/studio-lib` 子模組（`d7550e2` 起）的 `tests/`。盤點腳本：`scratchpad/a2-hand.js`（先套用機械式 require 改寫，剩下的才是手改行）。
+
+結論：共 15 個測試檔有手改行（合計 76 行）。其中 13 個只改路徑字串（16 行，全部是路徑），另 2 個有非路徑改動（共 60 行）。**所有基準中的斷言行（`check(...)`）逐字相同，沒有刪改任何斷言或預期值。** 唯一新增的是 `hetero_sched.test.js` 的 3 個 T9 斷言（見下）。
+
+### 17.1 路徑字串改動（16 行，全部只換路徑）
+
+| 測試檔（tests/…） | 行 | 原文 → 新文 | 為什麼跟著搬移動 |
+|---|---|---|---|
+| web/full_param_cudaweb_adapter.test.js | 10 | `__dirname, 'fixtures'` → `__dirname, '../../fixtures'` | fixtures 集中到 studio-lib 根目錄 |
+| host/full_param_train.test.js | 12 | 同上 | 同上 |
+| host/hetero_parity.test.js | 19 | `HERE = __dirname` → `path.join(__dirname, '..', '..')` | 測試檔下沉一層，要回到根目錄找 python |
+| host/hetero_parity.test.js | 48 | `HERE, 'hetero_ref.py'` → `HERE, 'python', 'hetero_ref.py'` | Python 參考實作搬到 python/ |
+| host/llm_coop_host_cpu.test.js | 18 | `here = __dirname` → `path.join(__dirname, '..', '..', 'python')` | 同上 |
+| host/llm_full_cpu.test.js | 13 | `HERE = __dirname` → `path.join(__dirname, '..', '..')` | 同 hetero_parity |
+| host/llm_full_cpu.test.js | 33 | `HERE, 'llm_full_cpu.py'` → `HERE, 'python', 'llm_full_cpu.py'` | 同上 |
+| host/llm_panel_coop.test.js | 10 | `__dirname, 'studio-viewer.template.html'` → `__dirname, '../../viewer/studio-viewer.template.html'` | 檢視器範本搬到 viewer/ |
+| host/llm_panel_records.test.js | 9 | 同上 | 同上 |
+| host/p2_m1_tokenizer_test.js | 13 | `__dirname, 'fixtures'` → `__dirname, '../../fixtures'` | fixtures 集中 |
+| host/p2_pretrain_data_test.js | 12 | 同上 | 同上 |
+| host/rope_convention_test.js | 25 | `__dirname, 'backend_cudaweb.js'` → `__dirname, '../../host/backend_cudaweb.js'` | 原始碼依類別分到 host/ |
+| host/studio_backend_menu_test.js | 10 | 檢視器範本路徑 → `../../viewer/…` | 檢視器範本搬到 viewer/ |
+| viewer/studio_viewer_tabs.test.js | 4 | 檢視器範本路徑 → `../../viewer/…` | 同上 |
+| viewer/studio_viewer_tabs.test.js | 13 | `__dirname, 'studio_layout_core.js'` → `__dirname, '../../core/studio_layout_core.js'` | 原始碼依類別分到 core/ |
+| host/train_types_visible.test.js | 13 | 檢視器範本路徑 → `../../viewer/…` | 同上 |
+
+### 17.2 非路徑改動（2 個檔，60 行）
+
+**`core/hetero_sched.test.js`（21 行）**：收尾三行（`console.log` 統計、`if (bad) process.exit(1)`、`})().catch(...)`）位置後移，中間插入 T9 區塊（呼叫端把未設定的選項以 `undefined` 傳入時，截止不應變成 NaN，探測保留預設）。新增 3 個斷言：「T9 B 的截止事件存在」「T9 B 的截止值是有限正數（不是 NaN）」「T9 B 慢所以逾時，A 不逾時」。**這不是搬移造成的**：T9 是搬移後才加進 studio-lib 的回歸測試，原有的 23 個斷言行逐字未動。
+
+**`host/studio_host_load_test.js`（39 行）**：載入器改寫。原本是寫死的扁平 `HOST` 清單（對應 `scripts/embed-code-ui.js` 的扁平打包），改為 `srcOf(n)`：依 `core/host/web/viewer/training` 五個子目錄尋找檔名，找不到就丟錯。新增 `REPO` 常數。5 個斷言逐字相同，只有讀取來源的方式變了。
+
+### 17.3 驗證
+
+- 斷言比對：以基準的 `check(...)` 行逐字比對，`hetero_sched` 基準 23 行全數保留、現有 0 行被刪；`studio_host_load_test` 基準 5 行全數保留。
+- 路徑比對：16 行全部只換路徑字串，沒有動到比較的值或預期值。
+- 限制：只比對了文字行，沒有逐一確認每個 `check` 的運算元在搬移後仍指向同一資料來源；這點由整套核心測試的實跑（§17 之後的步驟）補強。
