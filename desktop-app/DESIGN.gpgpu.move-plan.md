@@ -424,11 +424,11 @@ D:\Downloads\js-offline-training-studio\
 | **W-3** 切斷 kir_host_hooks → cl_front | UMD 全域 `FaClFront` 改為注入（由呼叫端傳入 `cl_front` 句柄） | `kir_host_hooks_test.js`、`kir_conformance_test.js` 通過；**瀏覽器實跑**：確認 `kir_host_hooks` 的 OpenCL 路徑在真瀏覽器可用（**這一步的 node 測試不足以驗證，見 §4 S2b**）；違規數 **11** | `git revert` |
 | **W-4** 切斷 graph_session、head_service、infer_poc_core → onnx_lite | 三檔的 onnx 依賴改注入（或把依賴的那段移到客戶層並由 studio 注入） | `graph_session_test.js`、`head_service_test.js` 通過；`grep onnx_lite` 在 gpu 基礎層與運算層為零；違規數 **6** | `git revert` |
 | **W-5** 切斷 gpu_fakes → 客戶層 | `gpu_fakes.js` 移到 `tests/support/`（即 js-gpgpu 的測試替身）；其 6 條依賴的客戶與運算模組改由測試注入；所有引用 `gpu_fakes` 的測試路徑更新（`grep -rn gpu_fakes renderer/ scripts/`） | 所有引用 gpu_fakes 的測試通過；違規數 **0**（13 條全部消除） | `git revert` |
-| **W-6** 訓練歸 studio | 前置：（a）attn 停手並回報 SHA，且 `git status -- renderer/src/gpu renderer/src/studio` 無未提交變更（凍結檔記錄）；（b）W-5 已完成（gpu_fakes 留在 FA，見 §13）。動作：`git mv` 四檔 `train_fused.js`、`train_step_device.js`、`full_param_fused.js`、`full_param_step_device.js` 從 `renderer/src/gpu/` 到 `renderer/src/studio/training/`（本窗口只在 FA；獨立 repo 在 W-10）；`full_param_step_device.js` 的 `require('../studio/llm_full_data.js')` 改為 `require('../llm_full_data.js')`（移動後的相對路徑，以 `git ls-files` 確認）；`backend_cudaweb.js` 的 `require('./nn_ops.js')`、`require('./train_step_device.js')` 改為由宿主注入（analyzeStudio 量到的直接注入點 NN、TS，共 2 處）。驗收：（1）`node renderer/src/studio/training/full_param_readloss_test.js`、`train_step_test.js`、`train_head_test.js`、`layer_batch_test.js` 通過（路徑以 `git ls-files` 確認）；（2）`node scripts/gpgpu-deps.test.js` 通過（studio→gpu 的 14 條 require 中，`train_step_device` 那條改為注入後應消失）；（3）`node scripts/embed-closure-check.test.js` 通過（以上執行都需先取量測鎖）。 | `git revert` 本窗口的 W-6 提交 |
+| **W-6** 訓練歸 studio | 前置：（a）attn 停手並回報 SHA，且 `git status -- renderer/src/gpu renderer/src/studio` 無未提交變更（凍結檔記錄）；（b）W-5 已完成（gpu_fakes 留在 FA，見 §13）。動作：`git mv` 四檔 `train_fused.js`、`train_step_device.js`、`full_param_fused.js`、`full_param_step_device.js` 從 `renderer/src/gpu/` 到 `renderer/src/studio/training/`（本窗口只在 FA；獨立 repo 在 W-10）；`full_param_step_device.js` 的 `require('../studio/llm_full_data.js')` 改為 `require('../llm_full_data.js')`（移動後的相對路徑，以 `git ls-files` 確認）；`backend_cudaweb.js` 的 `require('./nn_ops.js')`、`require('./train_step_device.js')` 改為由宿主注入（analyzeStudio 量到的直接注入點 NN、TS，共 2 處）。驗收：（1）`node renderer/src/gpu/full_param_readloss_test.js`、`renderer/src/gpu/train_step_test.js`、`renderer/src/gpu/train_head_test.js`、`renderer/src/gpu/layer_batch_test.js` 通過（實測位置在 `renderer/src/gpu/`，`check-w10` 已確認；這四支測試留在 gpu/，只改其 require 指向 studio/training/）；（2）`node scripts/gpgpu-deps.test.js` 通過（studio→gpu 的 14 條 require 中，`train_step_device` 那條改為注入後應消失）；（3）`node scripts/embed-closure-check.test.js` 通過（以上執行都需先取量測鎖）。 | `git revert` 本窗口的 W-6 提交 |
 | **W-7** 準備 js-gpgpu 的 flat 複本（不改 FA） | 在 `D:\Downloads\js-gpgpu` 放入 gpgpu 核心檔（core、ops、opencl、cudaweb、platform 的對應檔）。**保留 flat 相對路徑**（不做子目錄），`require('./x.js')` 不必改；提交到本機 | 在 js-gpgpu 內以一個小測試執行器（W-7 中寫入 `tests/run.js`，只 require 核心檔、不 require 宿主）跑 gpgpu 測試，全過 | 在 js-gpgpu 本機 `git reset --soft` 前一提交（僅限本機新 repo，未推送） |
 | **W-8** 子目錄化（js-gpgpu） | 把 flat 檔依 §10.2 分到 `core/`、`ops/`、`opencl/`、`cudaweb/`、`platform/`、`tools/bench/`、`tests/`；重寫 `require` 相對路徑；寫 `index.js` 公開入口 | `node tests/run.js` 全過（與 W-7 相同的測試集合）；`node -e "require('./index.js')"` 不丟錯 | 本機 revert 該提交 |
 | **W-9** FA 改為消費 js-gpgpu（嵌入路徑） | 決定 §10.4 的消費方式（建議：github 依賴＋版本檢查；**此處需管理者確認**）；`scripts/embed-code-ui.js` 的 14 處 gpu 路徑、`closureOf`（第 88 與 92 行）、MODS 清單（第 100、111、124、260、274 行）、KIR 清單（第 414 行）、`rdK`（第 759–760 行）改為消費路徑；`scripts/run-core-tests.js` 的 32 行與 `scripts/eval/` 130 個檔的路徑改為消費路徑（或留到 W-11 統一改） | 嵌入腳本執行後：`FA_*_SRC` 常數名單與 W-0 相同（數量與名稱一致）；diff 只限路徑與嵌入字串；`node scripts/web-lazy-check.js` 通過（**未驗證：本輪未執行過**）；`run-core-tests` 的 FA 整合子集通過 | `git revert`（FA 端） |
-| **W-10** studio 獨立到 js-offline-training-studio | 依 §15 的步驟與驗收執行（非單一指令）。前置：W-6 完成；attn 停手；量測鎖；js-offline-training-studio 本地 repo（skeleton，commit 883bfc8）存在。範圍：`renderer/src/studio/` 的 182 個 JS（含 89 個測試檔）、9 個 Python 腳本（根目錄）、`fixtures/`（12 檔）、`studio-viewer.template.html`；`__pycache__/` 不搬。 | 見 §15.5（驗收數字） | 本機 revert，不影響 FA |
+| **W-10** studio 獨立到 js-offline-training-studio | 依 §15 的步驟與驗收執行（非單一指令）。前置：W-6 完成；attn 停手；量測鎖；js-offline-training-studio 本地 repo（skeleton，commit 883bfc8）存在。範圍：`renderer/src/studio/` 的 182 個 JS（含 98 個測試檔）、9 個 Python 腳本（根目錄）、`fixtures/`（12 檔）、`studio-viewer.template.html`；`__pycache__/` 不搬。 | 見 §15.5（驗收數字） | 本機 revert，不影響 FA |
 | **W-11** FA 刪除舊檔 | 從 FA repo 用明確路徑 `git rm` 已搬走的 gpu 與 studio 檔（**不**動 `.floating-assistant/`、不動 `renderer/src/floating-assistant.js` 以外的宿主檔）；`scripts/eval/` 與 `docs/` 的路徑引用更新（`git grep -n "renderer/src/gpu"` 在 `renderer/`、`scripts/`、`docs/` 為零，歷史文件除外） | `git grep` 零結果；`scripts/embed-code-ui.js` 仍可執行；桌面版真 Electron 實跑（**2 次上限**，參考 `real_electron.run.js` 作法，`3eab21f44`） | `git revert` |
 | **W-12** 驗收與解凍 | 網頁版抽樣 10 個 `scripts/eval/*_check.html` 載入無 404；桌面版實跑 studio 一次；寫結果到凍結檔；解凍 | 以上全數通過才解凍；任一失敗就回退到最近的通過步並保持凍結 | 見各步 |
 
@@ -551,14 +551,14 @@ D:\Downloads\js-offline-training-studio\
 
 | 項目 | 數量 | 來源 |
 |---|---|---|
-| `renderer/src/studio/*.js` | 182（測試 89、非測試 93） | `ls` |
+| `renderer/src/studio/*.js` | 182（測試 98＝`*.test.js` 89＋`*_test.js` 9；非測試 84） | `ls`＋`check-w10` 實測 |
 | studio 根目錄 Python（`.py`） | 10（其中 `llm_full_nomask_test.py` 是測試） | `ls *.py` |
 | 其他（`.sh`、`.txt`、`.jsonl`、`.template.html`） | 4 | `ls` |
-| `fixtures/` | 12 檔 | `ls fixtures` |
-| `__pycache__/` | 不搬（產物） | — |
+| `fixtures/` | 12 檔（另有隱藏目錄 `.floating-assistant/`，是執行期的 localStorage，不搬） | `ls -A` |
+| `__pycache__/`、`.floating-assistant/`（studio 根與 fixtures 各一份） | 不搬（執行期產物／狀態） | `ls -A` |
 | studio→gpu 的 `require` | 14 條，分布在 5 個檔（`backend_cudaweb.js` 2 條、`backend_cudaweb_devicestep_test.js`、`backend_cudaweb_test.js`、`lora_ref_train_async_test.js`、`rope_convention_test.js`） | `analyzeStudio` |
 | studio 的注入點（直接） | 2（`backend_cudaweb.js`：NN、TS；W-6 後 TS 仍要注入） | `analyzeStudio` |
-| 直接用 Node 內建 `fs` 或 `child_process` 的檔 | 5（`grep -l` 量到；其中 `hetero_cpu_py.js` 用 `child_process`，需逐檔確認） | `grep` |
+| 直接用 Node 內建 `fs` 或 `child_process` 的檔 | 10：非測試 5（`a2n_train_core.js`、`backend_cpu_py.js`、`hetero_cpu_py.js`、`llm_scratch_core.js`、`music_train_core.js`）＋測試 5（`*_test.js`） | `check-w10` 實測 |
 | 嵌入的引用（`scripts/embed-code-ui.js`） | 11 處 | `grep` |
 | 其他腳本引用 `renderer/src/studio` | 22 檔 | `grep` |
 
@@ -570,7 +570,7 @@ D:\Downloads\js-offline-training-studio\
 - `viewer/`：工作室 UI（含 `studio-viewer.template.html`）。
 - `training/`：`train_fused`、`train_step_device`、`full_param_*`、`llm_full_*`（W-6 已在 FA 的 `studio/training/` 落地）。
 - `python/`：研究用子行程腳本（`a2n_train.py`、`full_param_cpu_py_check.py`、`full_param_ref_torch.py`、`hetero_cpu_grad.py`、`hetero_ref.py`、`llm_full_cpu.py`、`llm_scratch.py`、`music_train.py`、`sr_train.py`）。
-- `tests/`：89 個 `*.test.js` 與 `llm_full_nomask_test.py`，依被測模組的目錄放到 `tests/<目錄>/`。
+- `tests/`：98 個 JS 測試（`*.test.js` 89＋`*_test.js` 9）與 `llm_full_nomask_test.py`，依被測模組的目錄放到 `tests/<目錄>/`。
 - `fixtures/`：12 檔原樣搬入。
 
 分類規則（以檔名與 `analyzeStudio`／`grep` 的結果為準，不是猜測）：每個檔在搬移清單中標一個目錄；清單由腳本產生（`scratchpad/studio-map.csv`，欄位：來源、目標、類別、理由），人工覆核後才執行。覆核未通過的檔不搬，列入阻礙。
@@ -591,7 +591,7 @@ D:\Downloads\js-offline-training-studio\
 
 | 編號 | 檢查 | 通過條件 |
 |---|---|---|
-| A1 | 搬移完整性 | `MANIFEST.tsv` 的每個來源檔都有對應目標檔；目標檔數 = 盤點數（182 JS＋10 Python＋4 其他＋12 fixtures，扣除 `__pycache__`） |
+| A1 | 搬移完整性 | `MANIFEST.tsv` 的每個來源檔都有對應目標檔；目標檔數 = 盤點數（182 JS＋10 Python＋4 其他＋12 fixtures；不含 `__pycache__` 與 `.floating-assistant/`） |
 | A2 | 內容一致（除改寫行） | 除 require 改寫與注入改寫的行外，每個檔的內容與來源相同（逐行 diff，列出改寫行數） |
 | A3 | 無 gpu 直接引用 | `grep -rn "require('../gpu" core host web viewer training` 為零 |
 | A4 | 無 Node 內建於 core | `grep -rln "require('fs')\|require('child_process')\|require('path')" core` 為零 |
