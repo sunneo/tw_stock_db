@@ -1199,6 +1199,16 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - **fap 實際讀取（工作項 1）未做**：依上節「待決定」，等管理者決定是否新增範圍讀取 IPC。
 - 未做：讀取位置進產品檢查點（`llm_full_run.js` 與 `llm_full_cpu.py` 目前只存 `next_batch`）；gated 資料集錯誤（工作項 8）。
 
+**M3 進度（2026-11-29，管理者代決後續做，子層）**
+- S2（範圍讀取與記憶體）：`range-read-core.js`（只讀；絕對路徑、不含 .. 與 NUL、realpath 後必須在 fap-roots.json 的 rootPath 之內、同名前綴與目錄連結逃逸都拒絕、單次上限 8 MB）＋`range-read-core.test.js` 13 項全過；主行程 `main-ext.js` 新增 `fa:rawfs:readRange`（提交 f8201c609）。
+- S2 量測（Node，同一讀取路徑，1 MB 分段，位元組編碼，不跑 BPE）：32 MB 檔峰值 RSS 增量 65.2 MB、128 MB 檔 60.9 MB（不隨檔案大小增長）；128 MB 共 125843 批、1006744 窗口，16.5 秒。`scripts/eval/p2_reader_rss_check.js`。
+- **改走可熱更新的路徑（管理者代決，2026-11-29）**：撤下 `main-ext.js` 的 `fa:rawfs:readRange` 與 `range-read-core.js`（渲染行程呼叫不到，屬於死碼）。改用 `studio_host.js` 的 `studio_read_range`：渲染端的 `callHost`（即 `_nrCall`）經既有的原生信箱（`rawfs` 寫請求檔、主行程 `studio_*` op）呼叫，不新增 preload 通道。限制同前：絕對路徑、不含 .. 與 NUL、realpath 後在 `<userData>/fap-roots.json` 的 rootPath 之內、單次 8 MB、只讀。`studio_host_range.test.js` 12 項全過（提交 b55f12621）。
+- **產品要生效需要重新嵌入**：`studio_host.js` 與 `llm_full_data.js`、`studio_server_core.js` 的改動都要經 `scripts/embed-code-ui.js` 進入 `floating-assistant.js` 與 `main-ext.js`。`studio_embed.test.js` 目前因為嵌入版過期而失敗（「嵌入與來源一致：studio_host.js」）。我沒有重建嵌入，因為 attn 正在改 `floating-assistant.js` 與 `studio-viewer.template.html`。
+- **S4 第一次嘗試（12:41，拿到鎖，已放鎖）**：真 Electron 跑 `p2_pretrain.eval.js`，四個路由呼叫全部回 `startError: 請提供訓練資料`。原因：渲染行程跑的是嵌入版（沒有 `body.rows` 的新分支），不是來源版。這個結果不是 cudaweb 的數字，S4 仍未量。重建嵌入後要再排隊跑一次。
+- 產品路由（提交 0f40584ba）：`/api/llmfull/start` 接受 `body.rows`（預打包窗口，`validateRows` 檢查）；續訓時 `body.dataStart.windows` 必須等於檢查點 `next_batch`（否則 409）；`body.dataState` 寫進 cudaweb 檢查點 `ckpt.data_state`。cpu-py 產品續訓仍未接上（路由既有限制）。
+- S4（cudaweb）：評估檔 `scripts/eval/p2_pretrain.eval.js`（由 `gen_p2_pretrain_eval.js` 產生，窗口與讀取位置由 Node 算好後內嵌）；真 Electron 執行排隊等 GPU 鎖（見 queue.txt）。結果見下方更新。
+- S1（datasets）：`datasets` 未安裝，不裝。要裝的是：`pip install datasets`（PyPI；版本未定，大小未量，未下載）。其他依賴 tokenizers 0.23.3 與 torch 2.14.1 已在本機。
+
 **go／no-go**：S1 至 S5 全過才進 P3。
 
 **證據**：（待填）
