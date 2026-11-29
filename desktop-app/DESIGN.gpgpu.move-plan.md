@@ -728,3 +728,14 @@ W-11 的阻礙：`scripts/embed-code-ui.js` 仍直接讀取 `renderer/src/studio
 - 領域包 os 單獨重跑（鎖下，120 秒）：逾時，結束碼 124，沒有輸出。歸類為「逾時」，不算通過也不算失敗；與基準 66 passed 無法比對，不標回歸，也不標重跑通過。
 - 換行證據（tool_request_wiring）：原檔跑出 SyntaxError，結束碼 1。暫存副本只把來源讀入改為 CRLF 轉 LF，其餘一字不改，跑出 25 passed，結束碼 0。暫存副本已刪除。證據支持換行造成。
 - 第 3 項（網頁版 studio 面板觸發 llm_full cudaweb）：本輪未做，時間上限已到。目前狀態見 18.2。
+
+## 19. 收尾與待查（2026-11-29，管理者）
+
+搬移收尾。已完成：js-gpgpu（v1.0.0，`50fbd51`）、js-offline-training-studio（v1.0.0，`168610c`，依賴 `github:sunneo/js-gpgpu#v1.0.0`，乾淨資料夾 `npm install` 與 `require` 已驗）；FA 以子模組消費；v617 已發布（`f1191dc22`，真 Electron 冒煙全過）；測試清單修正 `89cf577d0`（尚未發布，隨下次發布帶出）。
+
+**待查（沒有結論，不算通過）：**
+1. 網頁版 llm_full：線上 v617 的 studio 面板載入已驗（studio.js、studioview.js 皆 f1191dc2，面板出現）；llmfullgpu 區塊未在網頁實際觸發、步數未驗。桌面版真 Electron 的 llm_full S cudaweb 4 步已驗。
+2. 領域包 os：HEAD 單獨重跑 120 秒逾時（exit 124，無輸出）；基準整套中為 66 passed。逾時原因不明，不標回歸。
+3. 整套核心測試：448 套件中只有 41 套件兩邊有結果（36 相同、5 不同，其中 4 個是測試清單遺漏、已修）；基準卡在 `domain_linuxfmt.test.js`（exit 124，既有 hang，原因待查）；`sync2` 基準 exit 143（被終止）；其餘 396 套件兩邊都沒跑到＝未驗證。
+4. 換行脆弱：工作目錄 CRLF（autocrlf）使「以 `\n` 字串切片原始碼」的測試失敗（`tool_request_wiring.test.js` 已證：CRLF→LF 後 25 passed）。盤點到 7 檔未修；方案 A（共用讀檔函式）可做，方案 B（`.gitattributes` 固定 LF）待使用者決定。
+5. studio 4 項桌面評估失敗、網頁版一頁引用 `_tmp_before_gpu_core.js`：搬移前就有。
