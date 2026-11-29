@@ -167,6 +167,14 @@ async function check(name, fn) {
     assert.deepStrictEqual(y, [[2, 3, 4], [6, 7, 8]]);
   });
 
+  await check('單行超過上限：明確報錯（不靜默吃記憶體）', async () => {
+    const long = Buffer.from('{"text":"' + 'x'.repeat(200) + '"}\n', 'utf8');
+    const r = P.createPretrainReader(readerOpts([memShard('long', long)], { maxLineBytes: 50 }));
+    let msg = '';
+    try { await allBatches(r, 1); } catch (e) { msg = e.message; }
+    assert.ok(/單行超過/.test(msg), '未拋出單行上限錯誤：' + msg);
+  });
+
   console.log('\n' + pass + ' 通過，' + fail + ' 失敗');
   process.exitCode = fail ? 1 : 0;
 })();
