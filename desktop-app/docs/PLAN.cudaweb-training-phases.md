@@ -1208,6 +1208,9 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - 產品路由（提交 0f40584ba）：`/api/llmfull/start` 接受 `body.rows`（預打包窗口，`validateRows` 檢查）；續訓時 `body.dataStart.windows` 必須等於檢查點 `next_batch`（否則 409）；`body.dataState` 寫進 cudaweb 檢查點 `ckpt.data_state`。cpu-py 產品續訓仍未接上（路由既有限制）。
 - S4（cudaweb）：評估檔 `scripts/eval/p2_pretrain.eval.js`（由 `gen_p2_pretrain_eval.js` 產生，窗口與讀取位置由 Node 算好後內嵌）；真 Electron 執行排隊等 GPU 鎖（見 queue.txt）。結果見下方更新。
 - S1（datasets）：`datasets` 未安裝，不裝。要裝的是：`pip install datasets`（PyPI；版本未定，大小未量，未下載）。其他依賴 tokenizers 0.23.3 與 torch 2.14.1 已在本機。
+- S1 非安裝部分（提交 c8b947637）：`fixtures/make_p2_pack_fixture.py` 用 HF 詞元 id 逐列加 EOS、接流、切 T+1、丟尾端，產生參考 `p2_pack_expected.json`（62 窗口）。讀取器輸出與參考逐位一致（`p2_pretrain_data_test.js` 15 項全過）。這是 group_texts 寫法的等價重現，不是 datasets 本身，所以 S1 仍未通過。
+- 產品檢查點讀取位置的測試（提交 c8b947637）：`studio_server_core.test.js` 新增 6 項（rows 直接給、長度錯誤 400、data_state 進檢查點、續訓讀取器位置不一致 409、一致則接續、續訓後檢查點更新）。165 項全過。這是路由在 Node 假主行程下的測試，不是 Electron 內的結果。
+- **狀態小結（2026-11-29）**：S2 Node 量測通過（產品 Electron 內未量）；S3 cpu-py 通過（訓練器層級）；S4 cudaweb 未通過（等嵌入重建後重跑，前一次為嵌入過期）；S1 未通過（datasets 未裝）；S5 未做。
 
 **go／no-go**：S1 至 S5 全過才進 P3。
 
