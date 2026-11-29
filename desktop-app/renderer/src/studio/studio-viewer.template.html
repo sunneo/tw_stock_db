@@ -720,12 +720,14 @@ function llmFullPanel(out){
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'後端'}),bs]));
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'步數'}),st]));
   box.appendChild(tx);box.appendChild(h('div',{'class':'row'},[go]));box.appendChild(out2);
+  /* 每步損失與毫秒（/api/llmfull/status 的 records：{step, loss, ms}） */
+  function recText(rs){if(!rs||!rs.length)return '';return rs.map(function(r){return '第 '+r.step+' 步：損失 '+(typeof r.loss==='number'?r.loss.toFixed(4):'—')+'，'+(typeof r.ms==='number'?r.ms.toFixed(1):'—')+' ms'}).join('\n')}
   function selText(s){if(!s)return '';var t=[];var mode=s.mode==='auto'?'自動':'手動';t.push('模式：'+mode+'；選擇：'+s.backend+(s.cached?'（快取）':''));
     if(s.trials){var k=s.trials;Object.keys(k).forEach(function(n){var tr=k[n];t.push((n==='cudaweb'?'cudaweb':'cpu-py')+'：'+(tr.ok?'中位數 '+Math.round(tr.ms*10)/10+' ms（樣本 '+(tr.samples||[]).map(function(v){return Math.round(v)}).join('、')+'）':'失敗：'+tr.reason))})}
     t.push('原因：'+(s.reason||''));return t.join('\n')}
   var timer=null;
   async function poll(){clearTimeout(timer);var s=await api('GET','/api/llmfull/status');if(!s||s.ok===false)return;
-    out2.textContent=(s.state==='selecting'?'正在試跑選後端…':(s.state==='running'?'訓練中（'+(s.records||[]).length+' 步）':'狀態：'+s.state+(s.error?'（'+s.error+'）':'')))+'\n'+selText(s.selection);
+    out2.textContent=(s.state==='selecting'?'正在試跑選後端…':(s.state==='running'?'訓練中（'+(s.records||[]).length+' 步）':'狀態：'+s.state+(s.error?'（'+s.error+'）':'')))+'\n'+selText(s.selection)+(recText(s.records||[])?'\n'+recText(s.records||[]):'');
     if(s.state==='selecting'||s.state==='running')timer=setTimeout(poll,1500);}
   poll();
 }
