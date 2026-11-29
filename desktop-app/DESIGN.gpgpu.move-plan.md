@@ -457,3 +457,59 @@ D:\Downloads\js-offline-training-studio\
 - W-3、W-9 的瀏覽器實跑與 W-12 的桌面版實跑，本輪未執行。
 - `node_modules/` 在 FA `.gitignore` 的狀態未驗證。
 - `tests/run.js`（W-7、W-10 建立）尚未寫，它是窗口內的產物，不是本輪的產物。
+
+---
+
+## 13. 執行進度（2026-11-29，第一窗口實際執行）
+
+每一步的提交 SHA 與閘門結果。未列為「完成」的步驟都寫明阻礙。
+
+| 步 | 狀態 | FA repo 提交 | js-gpgpu 提交 | 閘門結果 | 阻礙／未做 |
+|---|---|---|---|---|---|
+| W-0 基線 | 完成 | — | — | 違規 13 條（分析器舊版）；`gpgpu-deps.test.js` OK | — |
+| W-1 cudaweb_runtime → train_fused | 完成 | `14d8c7d12` | — | `device_pick_test`、`train_fused_test`（8/8）、`cudaweb_runtime_test` 通過；違規 13→12 | 把 `pickForwardPrecision` 移到 `device_pick.js`，train_fused 保留再匯出 |
+| W-3 kir_host_hooks → cl_front | 完成（無需改產品碼） | `73a115e92`（分析器修正） | — | `kir_host_hooks_test` 16/16、`kir_conformance_test` 137/137、`cl_host_page_test` 2/2；違規 12→11 | **更正文件**：`kir_host_hooks.js` 本來就用 `mods.FaClFront`（注入），違規是分析器把 `mods.FaX` 當全域。分析器改為只認 `root/self/globalThis/g/win` 前綴 |
+| W-4 onnx 三檔 | 完成（分層決定，非切斷） | `fec357b08` | — | `graph_session_test` 5、`head_service_test` 5、`onnx_lite_shape_test` 10、`onnx_ops_more_test` 12 全過；違規 11→6 | 採分層決定：`onnx_lite` 是通用 ONNX 讀寫器（無模型專屬邏輯）歸**基礎**；`graph_session`、`onnx_interp`、`onnx_ops_more` 歸**運算**。與計畫「改注入」不同，記為決定（抽查註解有模型名，程式無模型分支，未逐行核對） |
+| W-2 延伸環境盤點 | 完成（只盤點） | — | — | `git ls-files` 結果：repo 內**沒有** busybox 原始碼或 wasm（只有 `scripts/gen-busybox-applets.js` 產生器）；Qwen3 相關為 `gpu/qwen_*`、`studio/qwen3_*`、`scripts/eval/*qwen*`、`scripts/qwen3-*.js`，**沒有模型權重** | `extensions/busybox/` 只放說明；`extensions/qwen3/` 只放說明，Qwen3 授權未查證 |
+| W-5 gpu_fakes → tests/support | **阻礙，未做** | — | — | 違規剩 6 條全部來自 `gpu_fakes.js` | 見下方「W-5 阻礙」 |
+| W-7 flat 複本 | 完成 | — | `3627bef0d` | `tests/run.js`：**73/74 通過**；唯一失敗 `clc_js_test`（差分 long 算術）在 FA 來源也失敗（既有） | 排除宿主整合測試 6 支（`bench_wiring`、`device_lost_chunk`、`qwen_gpu_gate`、`qwen_gpu_lifecycle`、`gpu_preload`、`embed_real_path`）與 `gpu_fakes`、`nr_gen_params`。`profile_priors.json` 一併複製（測試需要）。154 支 gpgpu 檔與 86 支測試／工具 |
+| W-8 子目錄化 | **未做** | — | — | — | 需要：(a) embed 解析器把「名稱→子目錄」對映（目前只認 `renderer/src/gpu/<name>`）；(b) 重寫約 70 支模組的 `require` 相對路徑與約 80 支測試；(c) `tests/run.js` 改成遞迴。沒有這三項就做，會讓 W-9 的位元組比對失效。下一窗口第一件事 |
+| W-9 FA 消費 js-gpgpu | 完成（嵌入端）；**依賴宣告未做** | `2278d40a7`（embed-code-ui.js、gpgpu-pin.json） | — | **沙盒驗證**：從 js-gpgpu 讀取的嵌入產物與舊嵌入逐位元相同（`cmp`）；無 js-gpgpu 時退回 `renderer/src/gpu/`，產物也相同 | 未加 `package.json` 依賴：沒有 GitHub 標籤可取（遠端未建立，依使用者規定不推送）；改用 `FA_GPGPU_DIR`（預設 repo 旁的 js-gpgpu）加版本 pin。**未在 FA repo 重新嵌入 `floating-assistant.js`**：W-1 與 W-4 的原始碼改動使產品嵌入已過期，依規矩由總指揮重產 |
+| W-6 訓練檔到 studio | **阻礙，未做** | — | — | — | attn 子層正在改 `train_step_device.js`、`full_param_step_device.js`、`llm_full_*`（管理者通知）；本輪工作樹這些檔沒有未提交修改（`git status` 空），但不得在 attn 停手前動它們 |
+| W-10 studio 獨立 | **阻礙** | — | — | — | 依賴 W-6 |
+| W-11 FA 刪舊檔 | **阻礙** | — | — | — | 依賴 W-5、W-6、W-8 |
+| W-12 驗收與解凍 | **未做** | — | — | — | 需要真 Electron 實跑與網頁版 eval 抽樣，本輪沒有執行 |
+
+### W-5 阻礙（具體）
+
+`gpu_fakes.js` 的 6 條違規來自下列位置（行號為目前版本）：
+
+- 頂層 `require('./nn_ops.js')`（第 6 行），用於 `NN.rmsnormRef`、`NN.softmaxRef`、`NN.siluRef`、`NN.ropeRef`、`NN.crossEntropyRef`、`NN.adamwCore`（第 152–247 行）。這些是 **運算層的參考實作**，被基礎層的假核心呼叫。
+- `FO()` 延遲 `require('./fused_ops.js')`（第 8 行），用於 `qdyn`、`rmsq_fused`、`fused_silu_mul`、`rope_qkv_fused`、`softmax_online`（第 291–321 行）。
+- 核心分支內的 `require`：`train_fused.js`（第 108、252、261 行）、`train_step_device.js`（第 172–214 行）、`matmulnbits_ref.js`（第 275 行）、`attn_gpu.js`（第 282 行）、`nn_ops.js`（第 219、231 行）。
+
+**消費者**：`gpu_fakes` 被 19 支檔案直接引用（`gpu` 資料夾 14 支、`studio` 4 支、`scripts/eval/cudaweb_qwen_poc.js` 1 支，另 `scripts/gpgpu-deps.test.js` 用它的名稱做分析）。
+
+**要做的事（下一窗口）**：
+1. 把 `NN.*` 的參考實作搬到 `gpu_core`（基礎）或保留為注入參數；這會改動 `nn_ops` 的匯出，需要逐一確認呼叫端。
+2. 把訓練、注意力、融合、matmulnbits 的核心分支改成 `opts.kernelExtensions`（由呼叫端注入），預設只有通用核心。
+3. 19 支消費者檔案與 `cudaweb_qwen_poc.js` 逐一決定：通用測試留在 js-gpgpu，需要訓練核心的測試移到 studio。
+4. 閘門：`gpgpu-deps.js` 違規 **0**；js-gpgpu `tests/run.js` 全過（除既有的 `clc_js_test`）。
+
+**本輪沒做的原因**：需要改 `gpu_fakes` 的 API 並同步 19 支檔案，而且 W-5 的 NN 參考實作搬移會改動 `nn_ops` 的匯出。這些不是單純的路徑改寫，需要逐一讀測試才能判斷，時間不足以在本輪完成且可驗證。
+
+### 本輪的 FA 提交
+
+- `14d8c7d12`：W-1（`device_pick.js`、`train_fused.js`、`cudaweb_runtime.js`）
+- `73a115e92`：分析器修正（W-3）
+- `fec357b08`：分析器 W-4 分層
+- `2278d40a7`：W-9 嵌入端與 `gpgpu-pin.json`
+
+### 本輪的 js-gpgpu 提交
+
+- `3627bef0d`：W-7 flat 複本與 `tests/run.js`（73/74）。
+
+### 既有的失敗（不是本輪造成）
+
+- `renderer/src/gpu/embed_real_path_test.js`：在 HEAD 就失敗（`模組不在嵌入清單：mm_geom`，已在沙盒的 HEAD 版嵌入腳本驗證）。
+- `clc_js_test.js`：在 FA 與 js-gpgpu 都失敗（差分 long 算術）。
