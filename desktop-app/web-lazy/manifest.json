@@ -38,16 +38,16 @@
    "names": [
     "FA_HEAD_SRC"
    ],
-   "size": 147453,
-   "md5": "124e04161b2fcb0725b7830522fa607b"
+   "size": 147497,
+   "md5": "8df9fb7343d0ed75909f0ecd52e0cda2"
   },
   "llmfullgpu": {
    "file": "chunks/llmfullgpu.js",
    "names": [
     "FA_LLMFULL_GPU_SRC"
    ],
-   "size": 182037,
-   "md5": "0ee8404e4e01310923546a74987a316d"
+   "size": 163410,
+   "md5": "d3c6237f55944d866202a82318948728"
   },
   "ktune": {
    "file": "chunks/ktune.js",
@@ -78,8 +78,8 @@
    "names": [
     "FA_QWEN_SRC"
    ],
-   "size": 595228,
-   "md5": "74b4b5b433962c12957010a4f0fd03ec"
+   "size": 596052,
+   "md5": "633c259ff9e8fc4d59fb1c73c4412c4c"
   },
   "guiaudio": {
    "file": "chunks/guiaudio.js",
@@ -126,8 +126,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1011338,
-   "md5": "518b433b45b233d5b0ad4265c6e60e86"
+   "size": 1011358,
+   "md5": "085e906c6db33d818fa9c9534033d29d"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -263,16 +263,16 @@
    "names": [
     "FA_MOSS_GPU_SRC"
    ],
-   "size": 116779,
-   "md5": "2a78fde4f80c29a67ea0374a2d4cb84a"
+   "size": 116797,
+   "md5": "9f075feb43a25a8c8745cac44691cd23"
   },
   "midigpu": {
    "file": "chunks/midigpu.js",
    "names": [
     "FA_MIDI_GPU_SRC"
    ],
-   "size": 114352,
-   "md5": "5034ab619a3e9fcd66826ca0406adfb0"
+   "size": 114370,
+   "md5": "40b2c10ad9b15e9c0be118ba5435f9ba"
   },
   "guitpl": {
    "file": "chunks/guitpl.js",
@@ -2215,7 +2215,7 @@
   }
  },
  "core": {
-  "size": 6974311,
-  "md5": "4388e6105c9d44a2f897e8493884abd4"
+  "size": 6974546,
+  "md5": "5020abcd95806cff8b0bd234efbbb503"
  }
 }
