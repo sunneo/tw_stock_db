@@ -543,7 +543,7 @@ D:\Downloads\js-offline-training-studio\
 
 - attn（`local_e6c233cf`）停手並回報 SHA；`git status -- desktop-app/renderer/src/studio desktop-app/renderer/src/gpu` 無未提交變更。
 - W-6 完成（訓練四檔已在 `renderer/src/studio/training/`，FA 測試通過）。
-- js-gpgpu 固定版本：`package.json` 的 `1.0.0`，FA 子模組指向 `0e992c3`（遠端 `main` 一致）。
+- js-gpgpu 固定版本：`package.json` 的 `1.0.0`，FA 子模組指向 `0e992c3`（遠端 `main` 一致）。2026-11-29 更新：js-gpgpu `main` 已是 `57bcbbb`（busybox 與 qwen3 的 extensions 已移到 FA，`extensions/` 不存在）；studio 獨立 repo 依賴的版本以 `57bcbbb` 或之後的 `main` 為準，FA 子模組指標由管理者更新。
 - 獨立 repo `D:\Downloads\js-offline-training-studio` 存在、無未提交變更（目前 skeleton 883bfc8，目錄 core／host／web／viewer／training／python／tests／fixtures 已建）。
 - 量測鎖規則（§14）：所有 CPU 重的步驟先取 `E:/Temp/fa-measure.lock`。
 
@@ -561,6 +561,27 @@ D:\Downloads\js-offline-training-studio\
 | 直接用 Node 內建 `fs` 或 `child_process` 的檔 | 10：非測試 5（`a2n_train_core.js`、`backend_cpu_py.js`、`hetero_cpu_py.js`、`llm_scratch_core.js`、`music_train_core.js`）＋測試 5（`*_test.js`） | `check-w10` 實測 |
 | 嵌入的引用（`scripts/embed-code-ui.js`） | 11 處 | `grep` |
 | 其他腳本引用 `renderer/src/studio` | 22 檔 | `grep` |
+
+### 15.2a 定位（2026-11-29 使用者定義，取代「只搬訓練」的範圍）
+
+獨立 repo `js-offline-training-studio` 的定位：讓拿到的人**用自己的訓練資料，從頭開始打造自己的模型**，並附「參考用、支援 cudaweb／js-gpgpu、且能用」的訓練程式與推理程式。因此範圍包含：
+
+- **訓練程式**：§15.2 的 studio 訓練檔（`training/`、`core/` 的訓練流程）。
+- **推理參考程式**：studio 內的推理／匯出相關檔，清單如下（實測：`qwen3_graph.js`、`qwen3_layered_engine.js`、`llm_export_core.js`、`onnx_grad_core.js`、`onnx_patch_core.js`、`lora_merge_core.js`、`lora_web_core.js`、`backend_wasm_web.js`；`llm_scratch*` 為從零訓練路徑）。
+
+依賴分類（以 `grep require` 實測）：
+
+| 類別 | 檔案 | 處置 |
+|---|---|---|
+| 推理／訓練，只依賴 studio 自身檔 | `qwen3_graph.js`、`qwen3_layered_engine.js`、`onnx_grad_core.js`、`onnx_patch_core.js`、`lora_merge_core.js`、`lora_web_core.js`、`llm_export_core.js` | 隨 studio 搬（無 gpu 直接依賴） |
+| 直接 `require('../gpu/…')` | `backend_cudaweb.js`、`backend_cudaweb_devicestep_test.js`、`backend_cudaweb_test.js`、`lora_ref_train_async_test.js`、`rope_convention_test.js` | 改為依賴 js-gpgpu（`nn_ops`、`mm_ops`、`cudaweb_runtime`、`gpu_core`、`train_step_device`）；測試替身見 §15.4 步驟 3 |
+| 依賴 FA 資產 | Qwen3-0.6B 權重（指標 `desktop-app/docs/POINTER.qwen3-onnx.md`，aefc9af8d）；`backend_wasm_web.js` 若涉及 busybox wasm（指標 `desktop-app/docs/POINTER.busybox-wasm.md`，ce4af55fe） | **不隨 studio 搬**：studio 的 README 寫明使用者依指標自行取得權重；busybox 不進 studio 與 examples（按使用者指示，terminal 相關內容一律不帶入） |
+
+待覆核：`backend_wasm_web.js` 的 busybox 依賴實測前不下結論（覆核未通過則列入阻礙）。
+
+### 15.2b README 骨架必備（「從零訓練你的模型」路徑）
+
+README 要有一節「從零訓練你的模型」，依序說明：(a) 資料格式（輸入欄位、切分、範例檔）；(b) 訓練指令（cpu 與 cudaweb 兩條）；(c) 檢查點格式與存放位置；(d) 推理指令（用 (c) 的檢查點）。範例資料與指令必須能在驗收 A8 中實際跑通。
 
 ### 15.3 目錄對應（以 skeleton 為準，不再用扁平搬移）
 
@@ -598,6 +619,8 @@ D:\Downloads\js-offline-training-studio\
 | A5 | 測試數字與 FA 一致 | `node tests/run.js` 的每個檔結果與 FA 基準（33e5b5a37 或 HEAD）同一檔的結果相同；差異逐項列出 |
 | A6 | 依賴宣告 | `package.json` 依賴 `js-gpgpu` 的版本與 FA 子模組 `0e992c3` 一致（`1.0.0`） |
 | A7 | 不推送 | 只做本地 commit；回報 SHA；不 push |
+| A8 | 端到端（從乾淨 clone） | 從乾淨目錄 clone `js-offline-training-studio`，依 README 安裝 js-gpgpu 依賴（指定版本），跑一個**從頭訓練**的最小例子（使用者資料格式的小樣本），用產出的**檢查點**跑**推理**。cpu 與 cudaweb 兩條各一次，附實測數字（訓練 loss 起訖、推理輸出、耗時、環境 GPU）；cudaweb 無法在本機跑的要明說（例如 GT 720 限制） |
+| A9 | README 骨架 | §15.2b 四段（資料格式、訓練、檢查點、推理）都存在，且 A8 的指令與 README 完全一致 |
 
 A5 的基準數字要在 W-10 開工前由 §14.2 的執行紀錄補齊（目前完整套件仍在跑）。
 
