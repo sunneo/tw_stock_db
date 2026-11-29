@@ -4,7 +4,7 @@
 // 以及三個原本藏在閉包外層方法裡的呼叫點（_unitCatalogEvalStep：選單 colu、工具參數 toolcall；_umlModel：UML 拆解 decompose；
 // _omToolBench：工具階段 toolcall）。這些外層方法整個執行，只替換 UI、儲存與模型本體，檢查實際送進 _llmGenerate 的任務類型。
 const fs = require('fs'); const path = require('path'); const vm = require('vm');
-const Rt = require('./lora_route_core.js');
+const Rt = require('../studio-lib/core/lora_route_core.js');
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'floating-assistant.js'), 'utf8');
 let ok = 0, bad = 0; const check = (n, c, x) => { if (c) ok++; else { bad++; console.log('FAIL ' + n + (x === undefined ? '' : ' ' + JSON.stringify(x).slice(0, 240))); } };
 

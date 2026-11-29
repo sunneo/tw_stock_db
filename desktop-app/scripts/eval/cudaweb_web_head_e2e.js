@@ -6,7 +6,7 @@
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_web_head_e2e.js
 const fs = require('fs'), path = require('path');
 const ort = require(path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));
-const LLM = require('../../renderer/src/studio/llm_web_core.js');
+const LLM = require('../../renderer/src/studio-lib/web/llm_web_core.js');
 const HS = require('../../renderer/src/gpgpu/ops/head_service.js');
 const OPS = require('../../renderer/src/gpgpu/ops/infer_ops.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-models', 'qwen3-0.6b-q8');

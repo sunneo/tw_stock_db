@@ -1,5 +1,5 @@
 // node renderer/src/studio/studio_howto_deck.test.js —— 內建「如何使用離線訓練器」簡報：能被簡報核心驗證、每頁有圖與旁白、破音詞都換成行內讀法
-const H = require('./studio_howto_deck.js'), Core = require('../deck/deck_core.js'), Pron = require('../tts/pronunciation.js');
+const H = require('../studio-lib/viewer/studio_howto_deck.js'), Core = require('../deck/deck_core.js'), Pron = require('../tts/pronunciation.js');
 let ok = 0, bad = 0; const check = (n, c, d) => { if (c) ok++; else { bad++; console.log('FAIL ' + n, d === undefined ? '' : JSON.stringify(d).slice(0, 400)); } };
 ['simple', 'adv'].forEach((mode) => {
   const d = H.buildDeck(mode), v = Core.validate(d);

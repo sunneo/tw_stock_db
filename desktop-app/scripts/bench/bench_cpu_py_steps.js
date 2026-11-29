@@ -8,8 +8,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { SIZES } = require('./sizes.js');
-const LD = require('../../renderer/src/studio/llm_full_data.js');
-const CK = require('../../renderer/src/studio/checkpoint_core.js');
+const LD = require('../../renderer/src/studio-lib/core/llm_full_data.js');
+const CK = require('../../renderer/src/studio-lib/core/checkpoint_core.js');
 
 const PY = process.argv[2] || process.env.FA_PYTHON || 'python';
 const STEPS = Number(process.argv[3]) || 30, THREADS = Number(process.argv[4]) || 4, WARM = 5;

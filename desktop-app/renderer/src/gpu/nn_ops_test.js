@@ -198,7 +198,7 @@ function maxAbs(a, b) { let m = 0; for (let i = 0; i < a.length; i++) m = Math.m
   const A = { t: 3, lr: 0.01, b1: 0.9, b2: 0.999, eps: 1e-8, wd: 0.01 };
 
   await check('adamwRef（wd=0）與 lora_ref_train.js 的 adamStep 公式逐元素一致', async () => {
-    const L = require('../studio/lora_ref_train.js');
+    const L = require('../studio-lib/core/lora_ref_train.js');
     const pp = Float64Array.from(ap), mm = Float64Array.from(am), vv = Float64Array.from(av);
     // adamStep 需要整個模型結構；這裡照它的公式（同一組常數）逐元素算一步作為獨立參考
     const b1 = A.b1, b2 = A.b2, c1 = 1 - Math.pow(b1, A.t), c2 = 1 - Math.pow(b2, A.t);

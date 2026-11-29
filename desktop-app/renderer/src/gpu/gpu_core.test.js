@@ -625,7 +625,7 @@ function seeded(n, seed) {
 
   // ---- 登錄表對映 ----
   await check('登錄表 webgpuTierProbe：無 GPU 時 reason 必填、結構合法；有裝置時可用', async () => {
-    const bc = require('../studio/backend_core.js');
+    const bc = require('../studio-lib/core/backend_core.js');
     const rt = core.createRuntime({ navigator: {}, webgl2: null });
     await rt.vectorAdd([1], [2]);
     const p1 = bc.webgpuTierProbe(await rt.backendInfo());

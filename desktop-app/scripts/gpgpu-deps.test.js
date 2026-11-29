@@ -71,16 +71,17 @@ assert.ok(!real.violations.some((v) => v.from === 'kir_host_hooks.js'), 'kir_hos
 assert.ok(!real.violations.some((v) => v.from === 'graph_session.js' || v.from === 'head_service.js' || v.from === 'infer_poc_core.js'), 'W-4 之後 graph_session、head_service、infer_poc_core 不應違規');
 assert.strictEqual(real.violations.length, 0, '真實資料夾的違規應為 0（gpu_fakes 為已知例外）：' + JSON.stringify(real.violations.slice(0, 3)));
 assert.ok(real.files.length > 100, '檔案數異常：' + real.files.length);
-assert.ok(faGpu.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 FA gpu → studio 的跨資料夾 require');
+assert.ok(faGpu.externalEdges.some((x) => x.to.includes('studio-lib/core/llm_full_data.js')), '應找到 FA gpu → studio 的跨資料夾 require');
 
 // 4) studio → gpu（正式程式）：backend_cudaweb.js 直接 require nn_ops 與 train_step_device；studio_host.js 讀 FaCudawebRuntime
 const { analyzeStudio, hostRefs } = require('./gpgpu-deps.js');
-const studioDir = path.join(__dirname, '..', 'renderer', 'src', 'studio');
+// W-11：工作室已搬到子模組 renderer/src/studio-lib（backend_cudaweb 在 host/）
+const studioDir = path.join(__dirname, '..', 'renderer', 'src', 'studio-lib', 'host');
 // studio 掃描用 FA 的 gpu 資料夾（含轉接檔與 train_step_device／gpu_fakes，這些留在 FA）
 const st = analyzeStudio(path.join(__dirname, '..', 'renderer', 'src', 'gpu'), studioDir);
 assert.ok(st.requires.some((r) => r.from === 'backend_cudaweb.js' && r.to === 'nn_ops.js' && !r.missing), 'studio 直接 require nn_ops');
 // W-6：train_step_device 已移到 studio/training/，analyzer 只認 gpu 內的檔，改為直接檢查 require 字串
-assert.ok(fs.readFileSync(path.join(studioDir, 'backend_cudaweb.js'), 'utf8').includes("TS: require('./training/train_step_device.js')"), 'backend_cudaweb 的 TS 應指向 studio/training（W-6）');
+assert.ok(fs.readFileSync(path.join(studioDir, 'backend_cudaweb.js'), 'utf8').includes("TS: require('../training/train_step_device.js')"), 'backend_cudaweb 的 TS 應指向 studio-lib/training（W-6／W-11）');
 // FaCudawebRuntime 來自子模組（cudaweb/），用子模組資料夾掃 UMD 全域
 const stG = analyzeStudio(realDir, studioDir);
 assert.ok(stG.umd.some((u) => u.from === 'studio_host.js' && u.detail === 'FaCudawebRuntime'), 'studio_host 讀 FaCudawebRuntime');

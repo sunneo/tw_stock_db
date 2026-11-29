@@ -3,12 +3,12 @@
  *
  * 用法：node lora-train/build_builtin.js <.fatrain 資料夾> <暫存輸出資料夾> [--base-url <URL，含 commit>]
  *   每顆：<id>/<id>.fatrain.partNN（≤20 MB）、<id>/manifest.json（與 join.js 同格式）、<id>/join.js
- *   根目錄：builtin.json（格式 fa-lora-builtin v1，見 renderer/src/studio/lora_builtin_core.js）
+ *   根目錄：builtin.json（格式 fa-lora-builtin v1，見 renderer/src/studio-lib/core/lora_builtin_core.js）
  * 只收 builtin 清單裡的六顆；缺任何一顆就失敗。gate 欄位由登錄表的 gateOf 算出（與 App 同一套規則）。
  */
 'use strict';
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const R = require('../renderer/src/studio/lora_registry_core.js');
+const R = require('../renderer/src/studio-lib/core/lora_registry_core.js');
 
 const IDS = ['decompose-r4-v2', 'toolcall-r4', 'plan-r4', 'colu-r4', 'codewrite-r4', 'reading-r4'];
 // 預設啟用（桌面版）：六顆全部（沒有退步才上，§27.9.6）；寫進 builtin.json 的 defaultOn，App 讀清單決定，不寫死在程式裡。
@@ -43,7 +43,7 @@ function main() {
     }
     const desc = (() => { // 描述檔（fatrain 內）→ 把關結果；讀法同 verify_fatrain.js
       try {
-        const Fat = require('../renderer/src/studio/fatrain_core.js');
+        const Fat = require('../renderer/src/studio-lib/core/fatrain_core.js');
         const r = Fat.readAsset(new Uint8Array(buf));
         const d = JSON.parse(Buffer.from(r.asset.files['data/descriptor.json']).toString('utf8'));
         return d;

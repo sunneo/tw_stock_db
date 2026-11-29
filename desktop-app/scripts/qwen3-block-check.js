@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--')); const real = process.argv.includes('--real-forward');
 const [modelPath, ortDir, layerS, TS, rS] = args; if (!modelPath || !ortDir) { console.error('用法見檔頭'); process.exit(2); }
 const layer = +(layerS || 0), T = +(TS || 8), rank = +(rS || 8);
-const Ref = require('../renderer/src/studio/lora_ref_train.js'), Gm = require('../renderer/src/studio/onnx_grad_core.js'), Q = require('../renderer/src/studio/qwen3_graph.js');
+const Ref = require('../renderer/src/studio-lib/core/lora_ref_train.js'), Gm = require('../renderer/src/studio-lib/core/onnx_grad_core.js'), Q = require('../renderer/src/studio-lib/core/qwen3_graph.js');
 const ort = require(path.join(ortDir, 'node_modules', 'onnxruntime-web')); ort.env.wasm.numThreads = 1;
 const relL2 = (a, b) => { let n = 0, d = 0; for (let i = 0; i < a.length; i++) { n += (a[i] - b[i]) ** 2; d += b[i] ** 2; } return Math.sqrt(n / (d || 1)); };
 (async () => {

@@ -1,6 +1,6 @@
 // node renderer/src/studio/ingest.test.js   （資料匯入＋清洗；用 repo 真實的 wiki/、DESIGN 文件、aiDoc 的 index.sqlite3 當輸入）
 const fs = require('fs'), path = require('path'), cp = require('child_process');
-const I = require('./ingest_core.js'), C = require('./clean_core.js');
+const I = require('../studio-lib/core/ingest_core.js'), C = require('../studio-lib/core/clean_core.js');
 let ok = 0, bad = 0; const check = (n, c, x) => { if (c) ok++; else { bad++; console.log('FAIL ' + n + (x !== undefined ? ' ' + JSON.stringify(x).slice(0, 500) : '')); } };
 const APP = path.join(__dirname, '..', '..', '..'), REPO = path.join(APP, '..');
 const NOW = '2026-11-11T00:00:00.000Z';
@@ -112,7 +112,7 @@ function runAndCheck(label, docs, opts, expectBuiltin) {
     const out = runAndCheck('真實 DESIGN 文件', w.docs, { contextWindowTokens: 8192 });
     const small = C.cleanDocs(w.docs, { contextWindowTokens: 2048, now: NOW });
     check('同一批文件：視窗 2048 比 8192 切出更多塊', small.chunks.length > out.r.chunks.length, [small.chunks.length, out.r.chunks.length]);
-    const src = ['renderer/src/studio/asset_core.js', 'renderer/src/studio/storage_core.js', 'lora-train/README.md', 'LICENSE'].filter((f) => fs.existsSync(path.join(APP, f))).map((f) => ({ path: f, content: fs.readFileSync(path.join(APP, f), 'utf8') }));
+    const src = ['renderer/src/studio-lib/core/asset_core.js', 'renderer/src/studio-lib/core/storage_core.js', 'lora-train/README.md', 'LICENSE'].filter((f) => fs.existsSync(path.join(APP, f))).map((f) => ({ path: f, content: fs.readFileSync(path.join(APP, f), 'utf8') }));
     const os = I.fromOpenSource(src, {});
     check('真實程式碼：解析出 code 與 README 文件', os.docs.some((d) => d.code) && os.docs.some((d) => d.meta.kind === 'readme'));
     runAndCheck('真實程式碼＋README', os.docs, { contextWindowTokens: 4096 });

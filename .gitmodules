@@ -1,3 +1,6 @@
 [submodule "desktop-app/renderer/src/gpgpu"]
 	path = desktop-app/renderer/src/gpgpu
 	url = https://github.com/sunneo/js-gpgpu.git
+[submodule "desktop-app/renderer/src/studio-lib"]
+	path = desktop-app/renderer/src/studio-lib
+	url = https://github.com/sunneo/js-offline-training-studio.git

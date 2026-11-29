@@ -1,5 +1,5 @@
 // node renderer/src/studio/domain_spec_core.test.js
-const S = require('./domain_spec_core.js'), X = require('./dsl_expr_core.js'), D = require('./domain_demo_core.js');
+const S = require('../studio-lib/core/domain_spec_core.js'), X = require('../studio-lib/core/dsl_expr_core.js'), D = require('../studio-lib/core/domain_demo_core.js');
 let ok = 0, bad = 0; const check = (n, c, x) => { if (c) ok++; else { bad++; console.log('FAIL ' + n + (x !== undefined ? ' ' + JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? v.toString() : v)).slice(0, 400) : '')); } };
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const errs = (spec, o) => S.validate(spec, o).errors.join('｜');

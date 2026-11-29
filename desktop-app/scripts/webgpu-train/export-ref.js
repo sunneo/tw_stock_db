@@ -6,7 +6,7 @@
 const fs = require('fs'), path = require('path');
 const [modelPath, outDir, TS, rS, nS] = process.argv.slice(2); if (!modelPath || !outDir) { console.error('用法見檔頭'); process.exit(2); }
 const T = +(TS || 32), rank = +(rS || 8), nseq = +(nS || 4);
-const Ref = require('../../renderer/src/studio/lora_ref_train.js'), Q = require('../../renderer/src/studio/qwen3_graph.js'), E = require('../../renderer/src/studio/qwen3_layered_engine.js');
+const Ref = require('../../renderer/src/studio-lib/core/lora_ref_train.js'), Q = require('../../renderer/src/studio-lib/core/qwen3_graph.js'), E = require('../../renderer/src/studio-lib/core/qwen3_layered_engine.js');
 const buf = fs.readFileSync(modelPath); const M = Q.openModel(new Uint8Array(buf.buffer, buf.byteOffset, buf.length)); fs.mkdirSync(outDir, { recursive: true });
 const parts = [], index = { T, rank, alpha: 2 * rank, layers: 28, u8: {}, f32: {} }; let off = 0;
 const addU8 = (key, name) => { const t = M.ix.inits.get(name); if (!t || t.dataType !== 2 || t.rawStart < 0) throw new Error('讀不到 uint8：' + name); const pre = name.replace(/\.weight_quantized$/, ''); const sc = M.ix.inits.get(pre + '.weight_scale'), zp = M.ix.inits.get(pre + '.weight_zero_point');

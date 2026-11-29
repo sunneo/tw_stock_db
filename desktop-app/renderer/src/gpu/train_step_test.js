@@ -5,9 +5,9 @@
 'use strict';
 const assert = require('assert');
 const NN = require('./nn_ops.js');
-const TS = require('../studio/training/train_step_device.js');
+const TS = require('../studio-lib/training/train_step_device.js');
 const { fakeNavigator } = require('./gpu_fakes.js');
-const LR = require('../studio/lora_ref_train.js');
+const LR = require('../studio-lib/core/lora_ref_train.js');
 
 let pass = 0, fail = 0;
 async function check(name, fn) {

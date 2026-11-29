@@ -20,7 +20,7 @@ const cfg = JSON.parse(fs.readFileSync(p.join(adapterDir, 'adapter_config.json')
 const opt = (f) => { try { return sha(fs.readFileSync(p.join(here, f))); } catch (e) { return null; } };
 // 工具清單雜湊 shape-v2：輸入是 app 內建工具登記的快照 data/app_snapshot_tools.json（lora-train/tool_snapshot.js 產生），
 // 用 lora_registry_core 的 toolCatalogHash（與主程式 _toolCatalogSha256 同一個函式）。檔案位元組的雜湊只留在 tool_catalog_file_sha256 供追溯，不拿來比對。
-const RegCore = require('../renderer/src/studio/lora_registry_core.js');
+const RegCore = require('../renderer/src/studio-lib/core/lora_registry_core.js');
 const SNAPSHOT = p.join(here, 'data', 'app_snapshot_tools.json');
 const shaBytes = (u8) => c.createHash('sha256').update(u8).digest('hex');
 const toolShape = (() => { try { return RegCore.toolCatalogHash(JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8')).tools, shaBytes); } catch (e) { return null; } })();

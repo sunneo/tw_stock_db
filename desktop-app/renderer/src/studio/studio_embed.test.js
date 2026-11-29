@@ -10,18 +10,25 @@ const sect = (b, e) => { const i = fa.indexOf('/* ' + b + ' */'), j = fa.indexOf
 const studio = sect('STUDIO-BEGIN', 'STUDIO-END'), view = sect('STUDIOVIEW-BEGIN', 'STUDIOVIEW-END');
 check('有 STUDIO 與 STUDIOVIEW 標記', !!studio && !!view);
 const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+// W-11：工作室來源在子模組（MANIFEST 的目標檔）；嵌入時 js-gpgpu 的 require 對映回 ../gpu/（與 embed-code-ui.js 的 rd 相同）
+const stMap = {};
+fs.readFileSync(path.join(root, 'renderer/src/studio-lib/MANIFEST.tsv'), 'utf8').split(/\r?\n/).slice(1).filter(Boolean).forEach((l) => { const c = l.split('\t'); if (c[2] !== 'stays-in-FA' && c[3]) stMap[path.basename(c[0].replace(/\\/g, '/'))] = c[3]; });
+const rdStudio = (n) => (stMap[n] ? rd('renderer/src/studio-lib/' + stMap[n]) : rd('renderer/src/studio/' + n))
+  .replace(/require\((['"])js-gpgpu\/(?:[\w-]+\/)*([\w-]+\.js)\1\)/g, 'require($1../gpu/$2$1)')
+  .replace(/require\((['"])(?:\.\.\/)+(?:[\w-]+\/)*([\w-]+\.js)\1\)/g, 'require($1./$2$1)')
+  .replace(/path\.join\(__dirname, '(?:\.\.\/)+(?:[\w-]+\/)*([\w.-]+)'\)/g, "path.join(__dirname, '$1')");
 // 載入嵌入的核心（取得 FaStudio、FA_STUDIO_HOST_FILES、FA_STUDIO_LAYOUT_SRC）
 const sandbox = { TextEncoder, TextDecoder }; vm.createContext(sandbox);
 vm.runInContext(studio.replace(/^\/\* STUDIO-BEGIN \*\/\n/, '').replace(/const (FaStudio|FA_STUDIO_LAYOUT_SRC|FA_STUDIO_HOST_FILES) =/g, 'var $1 ='), sandbox);
 check('FaStudio 帶齊九個核心', ['FaStudioAsset', 'FaFatrain', 'FaStudioStorage', 'FaStudioTrainerAdapter', 'FaStudioLayout', 'FaLoraRegistry', 'FaStudioIngest', 'FaStudioClean', 'FaStudioServer'].every((k) => sandbox.FaStudio[k]), Object.keys(sandbox.FaStudio));
-check('版面核心原始碼一致', sandbox.FA_STUDIO_LAYOUT_SRC === rd('renderer/src/studio/studio_layout_core.js'));
+check('版面核心原始碼一致', sandbox.FA_STUDIO_LAYOUT_SRC === rd('renderer/src/studio-lib/core/studio_layout_core.js'));
 // 2026-11-12：領域分頁在桌面版顯示「讀取領域失敗：沒有這個路由：GET /api/domains」——領域路由的五個核心沒嵌進渲染端，self.FaStudioDomainApi 是空的
 check('嵌入的 FaStudio 帶領域路由（FaStudioDomainApi／Spec／Eval／Demo／Expr）', ['FaStudioDomainApi', 'FaStudioDomainSpec', 'FaStudioDomainEval', 'FaStudioDomainDemo', 'FaStudioExpr'].every((k) => !!(sandbox.FaStudio && sandbox.FaStudio[k])), Object.keys(sandbox.FaStudio || {}));
 const files = sandbox.FA_STUDIO_HOST_FILES;
 check('嵌入的訓練資料夾帶 requirements.txt（安裝指令要用）', !!files['lora-train/requirements.txt'] && /transformers>=/.test(files['lora-train/requirements.txt']) && /peft>=/.test(files['lora-train/requirements.txt']));
-Object.keys(files).forEach((n) => { const src = n.indexOf('lora-train/') === 0 ? 'lora-train/' + n.slice(11) : 'renderer/src/studio/' + n; check('嵌入與來源一致：' + n, files[n] === rd(src)); });
+Object.keys(files).forEach((n) => { const same = n.indexOf('lora-train/') === 0 ? files[n] === rd('lora-train/' + n.slice(11)) : files[n] === rdStudio(n); check('嵌入與來源一致：' + n, same); });
 const lit = (t) => JSON.stringify(t).split(String.fromCharCode(0x2028)).join('\u2028').split(String.fromCharCode(0x2029)).join('\u2029');
-check('檢視器範本一致', view.indexOf(lit(rd('renderer/src/studio/studio-viewer.template.html'))) >= 0);
+check('檢視器範本一致', view.indexOf(lit(rdStudio('studio-viewer.template.html'))) >= 0);
 // 寫到暫存資料夾、載入、探測
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-studio-embed-'));
 Object.keys(files).forEach((n) => { const f = path.join(dir, n); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, files[n]); });

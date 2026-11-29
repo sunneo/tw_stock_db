@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const RR = require('../../range-read-core.js');
-const P = require('../../renderer/src/studio/p2_pretrain_data.js');
+const P = require('../../renderer/src/studio-lib/core/p2_pretrain_data.js');
 
 const work = process.argv[2];
 const sizes = (process.argv[3] || '32,128').split(',').map((s) => Number(s));

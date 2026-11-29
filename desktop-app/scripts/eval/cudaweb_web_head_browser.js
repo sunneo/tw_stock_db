@@ -74,7 +74,7 @@ const srv = http.createServer((req, res) => {
   const bin = (b) => { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': b.length, 'Cache-Control': 'no-store' }); res.end(Buffer.from(b.buffer, b.byteOffset, b.length)); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
   if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
-  if (req.url === '/llm_web_core.js') return send(200, 'application/javascript', rd('renderer/src/studio/llm_web_core.js'));
+  if (req.url === '/llm_web_core.js') return send(200, 'application/javascript', rd('renderer/src/studio-lib/web/llm_web_core.js'));
   if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + ['nn_ops', 'infer_ops', 'onnx_lite', 'head_service'].map((n) => SHIM(n, 'renderer/src/gpu/' + n + '.js')).join('\n') + '\nwindow.__mods.head_service=window.__mods.head_service;');
   if (req.url === '/model') return bin(MODEL);
   if (req.url === '/tokenizer.json') return bin(TOK);

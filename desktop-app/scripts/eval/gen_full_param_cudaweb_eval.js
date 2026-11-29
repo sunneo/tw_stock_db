@@ -15,7 +15,7 @@ const FIX = path.join(SRC, 'studio', 'fixtures');
 const out = process.argv[2];
 if (!out) { console.error('用法：node gen_full_param_cudaweb_eval.js <輸出評估檔>'); process.exit(2); }
 
-const ENTRY = ['gpu/mm_ops.js', 'gpu/cudaweb_runtime.js', 'gpu/nn_ops.js', 'studio/full_param_train.js', 'studio/checkpoint_core.js', 'studio/asset_core.js'];
+const ENTRY = ['gpu/mm_ops.js', 'gpu/cudaweb_runtime.js', 'gpu/nn_ops.js', 'studio-lib/core/full_param_train.js', 'studio-lib/core/checkpoint_core.js', 'studio-lib/core/asset_core.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 
 // 1) 收集相依（只跟隨相對路徑 require）
@@ -68,7 +68,7 @@ const t0 = performance.now();
 const NN = __load('gpu/nn_ops.js');
 const MM = __load('gpu/mm_ops.js');
 const RT = __load('gpu/cudaweb_runtime.js');
-const T = __load('studio/full_param_train.js');
+const T = __load('studio-lib/core/full_param_train.js');
 const g = await NN.getDevice(navigator);
 R.env = { webgpu: !!(navigator && navigator.gpu), device: !!g.dev, reason: g.reason || null, ua: navigator.userAgent.slice(0, 120) };
 if (!g.dev) { R.note = 'WebGPU 裝置不可用，本次不是 GPU 結果'; return R; }

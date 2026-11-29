@@ -3,7 +3,7 @@
 // blockly 需要 tree-sitter 快取（FA_TS_DIR 或 ~/.cache/fa-ts）與 python；沒有就略過 blockly 部分（matrix 部分不需要）。
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
 const U = '../uml/';
-const S = require('./domain_spec_core.js'), X = require('./dsl_expr_core.js'), D = require('./domain_demo_core.js'), EV = require('./domain_eval_core.js'), RT = require('./domain_runtime_core.js');
+const S = require('../studio-lib/core/domain_spec_core.js'), X = require('../studio-lib/core/dsl_expr_core.js'), D = require('../studio-lib/core/domain_demo_core.js'), EV = require('../studio-lib/core/domain_eval_core.js'), RT = require('../studio-lib/core/domain_runtime_core.js');
 const AI = require(U + 'algo_intent_core.js'), PAR = require(U + 'py_paradigms_core.js'), DR = require(U + 'domain_registry_core.js'), SYN = require('../algo/matrix_synth_core.js');
 let ok = 0, bad = 0; const check = (n, c, x) => { if (c) ok++; else { bad++; console.log('FAIL ' + n + (x !== undefined ? ' ' + JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? v.toString() : v)).slice(0, 500) : '')); } };
 const PY = process.env.FA_PYTHON || 'python';
@@ -28,7 +28,7 @@ const runtime = RT.createRuntime({ Domains: DR, AI, PAR, Synth: SYN, Spec: S, Ex
     check('matrix：holdout 不回逐題內容', g['domain/demo-ops/holdout'].detail === undefined && Array.isArray(g['domain/demo-ops/train'].detail));
     check('matrix：train 逐題標 verified', g['domain/demo-ops/train'].detail.every((d) => d.verified === true && d.by.startsWith('user:demo-ops')), g['domain/demo-ops/train'].detail);
     // 退步偵測：把某個隱藏範例改錯 → 評量變低 → eval_core 標紅
-    const Ev = require('./eval_core.js');
+    const Ev = require('../studio-lib/core/eval_core.js');
     const suites = EV.domainSuites(M, dMatrix); const first = await Ev.runEval('matrix', suites, {}); const base = {}; first.groups.forEach((x) => { if (x.ran) base[x.group] = x.rate; });
     const broken = JSON.parse(JSON.stringify(M)); broken.tasks[0].hidden[0].out = '99\n'; const dB = { Synth: SYN, Expr: X, runtime, cache: {} };
     const second = await Ev.runEval('matrix', EV.domainSuites(broken, dB), { baseline: base });

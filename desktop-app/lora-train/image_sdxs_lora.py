@@ -12,7 +12,7 @@
   verify     同一提示、同一種子：訓練前後各生一張，量化差異，並核對「從檔案載入」與「同一程序內套用」逐位元組相同
 
 LoRA 檔格式（fa-sdxs-lora-v1）：鍵為「基底 U-Net 模組路徑」加 .lora_A／.lora_B（A 形狀 (rank, in)，B 形狀 (out, rank)）；
-  套用：W += (alpha/rank)·strength·(B·A)。JS 端的讀取與合併規則見 renderer/src/studio/image_lora_core.js。
+  套用：W += (alpha/rank)·strength·(B·A)。JS 端的讀取與合併規則見 renderer/src/studio-lib/core/image_lora_core.js。
 """
 import argparse, json, math, os, sys, time, warnings
 

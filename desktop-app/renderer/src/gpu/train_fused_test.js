@@ -4,10 +4,10 @@
 // 真 GPU 的逐元素數值與每步時間都還沒量，真 Chrome 20 步仍待做（見 docs/CHECKLIST.cudaweb-optimize.md 的 O8）。
 'use strict';
 const assert = require('assert');
-const TF = require('../studio/training/train_fused.js');
+const TF = require('../studio-lib/training/train_fused.js');
 const NN = require('./nn_ops.js');
 const { fakeNavigator } = require('./gpu_fakes.js');
-const LR = require('../studio/lora_ref_train.js');
+const LR = require('../studio-lib/core/lora_ref_train.js');
 
 let pass = 0, fail = 0;
 async function check(name, fn) {

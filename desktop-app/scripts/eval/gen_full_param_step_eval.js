@@ -15,7 +15,7 @@ const FIX = path.join(SRC, 'studio', 'fixtures');
 const out = process.argv[2];
 if (!out) { console.error('用法：node gen_full_param_step_eval.js <輸出評估檔>'); process.exit(2); }
 
-const ENTRY = ['gpu/nn_ops.js', 'studio/training/full_param_step_device.js'];
+const ENTRY = ['gpu/nn_ops.js', 'studio-lib/training/full_param_step_device.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 const mods = new Map();
 const queue = ENTRY.map((e) => path.join(SRC, e));
@@ -51,7 +51,7 @@ function __load(name) {
 const FX = ${JSON.stringify(fixtures)};
 const R = { fixtures: {} };
 const NN = __load('gpu/nn_ops.js');
-const FS = __load('studio/training/full_param_step_device.js');
+const FS = __load('studio-lib/training/full_param_step_device.js');
 const g = await NN.getDevice(navigator);
 R.env = { webgpu: !!(navigator && navigator.gpu), device: !!g.dev, reason: g.reason || null };
 if (!g.dev) { R.note = 'WebGPU 裝置不可用'; return R; }
