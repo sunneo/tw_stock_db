@@ -43,6 +43,8 @@ const suites = [
     ['離線訓練工作室：基準測試（暖機／中斷 3 秒內／60 秒上限）、一致性四項、快取、自動選擇（命中／指紋失效／降級／釘選）', 'renderer/src/studio-lib/tests/core/bench_core.test.js'],
     ['離線訓練工作室：cpu-py 後端（有／無 Python 的 probe、進度解析、暫停續訓、基準中斷，用假子行程）', 'renderer/src/studio-lib/tests/host/backend_cpu_py.test.js'],
     ['離線訓練工作室：cpu-py 真實訓練整合測試（需 Python＋torch＋已快取基底模型，缺就略過並說明）', 'renderer/src/studio/cpu_py_integration.test.js'],
+    ['離線訓練工作室：VLM 最小視覺編碼器的核心（影像合成、patch 切分、編碼器初始化、主機端 AdamW 手算值）', 'renderer/src/studio-lib/tests/core/vision_core_test.js'],
+    ['離線訓練工作室：非因果注意力參考（B1，CPU 參考與因果旗標）', 'renderer/src/studio-lib/tests/web/attn_noncausal_ref_test.js'],
     ['離線小模型食譜（路由、填欄位、驗證、決策紀錄、多步驟引擎）', 'renderer/src/recipe/recipe_core.test.js'],
     ['CoLU+Thinking 階段 2（thinkingPlan 預算、jsonStep 的 thinking 參數與退路）', 'renderer/src/recipe/think_plan.test.js'],
     ['離線多步驟計畫（目標、規劃、狀態機、決策樹）', 'renderer/src/recipe/plan_core.test.js'],
