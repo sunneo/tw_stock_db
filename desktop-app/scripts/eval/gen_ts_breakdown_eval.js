@@ -10,7 +10,7 @@ const SRC = process.argv[2], out = process.argv[3];
 const ONLY = process.argv[4] ? process.argv[4].split(',') : ['L'];
 const STEPS = Number(process.argv[5]) || 3;
 if (!SRC || !out) { console.error('用法：node gen_ts_breakdown_eval.js <renderer/src> <輸出評估檔> [S,M,L] [steps]'); process.exit(2); }
-const ENTRY = ['gpu/nn_ops.js', 'gpu/full_param_step_device.js', 'studio/llm_full_data.js'];
+const ENTRY = ['gpu/nn_ops.js', 'studio/training/full_param_step_device.js', 'studio/llm_full_data.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 const mods = new Map();
 const queue = ENTRY.map((e) => path.join(SRC, e));
@@ -43,7 +43,7 @@ function __load(name) {
   return mod.exports;
 }
 const NN = __load('gpu/nn_ops.js');
-const FS = __load('gpu/full_param_step_device.js');
+const FS = __load('studio/training/full_param_step_device.js');
 const LD = __load('studio/llm_full_data.js');
 const SIZES = ${JSON.stringify(SIZES.filter((z) => ONLY.indexOf(z.name) >= 0))};
 const STEPS = ${STEPS};

@@ -4,7 +4,7 @@
 // 假裝置（gpu_fakes）：WGSL 由 CPU 參考執行。
 const assert = require('assert');
 const NN = require('./nn_ops.js');
-const FS = require('./full_param_step_device.js');
+const FS = require('../studio/training/full_param_step_device.js');
 const LD = require('../studio/llm_full_data.js');
 const { fakeNavigator } = require('./gpu_fakes.js');
 

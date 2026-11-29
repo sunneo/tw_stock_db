@@ -194,7 +194,7 @@ function setup(features) {
       const avg = (l, k, w) => { const o = new Float64Array(rR[0].grads[l][k][w].length); for (const r of rR) for (let i = 0; i < o.length; i++) o[i] += r.grads[l][k][w][i] / 2; return o; };
       const gavg = rR[0].grads.map((_, l) => ({ q: { A: avg(l, 'q', 'A'), B: avg(l, 'q', 'B') }, k: { A: avg(l, 'k', 'A'), B: avg(l, 'k', 'B') }, v: { A: avg(l, 'v', 'A'), B: avg(l, 'v', 'B') }, o: { A: avg(l, 'o', 'A'), B: avg(l, 'o', 'B') } }));
       await LR.adamStepAsync(mR, gavg, stR, 1e-2, LR.cpuNnOps());
-      await require('./train_fused.js').adamStepFused(mC, [rC[0].grads, rC[1].grads], stC, 1e-2, { navigator: nav });
+      await require('../studio/training/train_fused.js').adamStepFused(mC, [rC[0].grads, rC[1].grads], stC, 1e-2, { navigator: nav });
     }
     console.log('     20 步 loss：f64 首 ' + first.toFixed(6) + ' 末 ' + last.toFixed(6) + '；新路徑最差相對差 ' + worst.toExponential(3) + '（假裝置，f32）');
     assert.ok(worst < 1e-4, '最差相對差 ' + worst);
@@ -221,7 +221,7 @@ function setup(features) {
       const avg = (l, k, w) => { const o = new Float64Array(rR[0].grads[l][k][w].length); for (const r of rR) for (let i = 0; i < o.length; i++) o[i] += r.grads[l][k][w][i] / 2; return o; };
       const gavg = rR[0].grads.map((_, l) => ({ q: { A: avg(l, 'q', 'A'), B: avg(l, 'q', 'B') }, k: { A: avg(l, 'k', 'A'), B: avg(l, 'k', 'B') }, v: { A: avg(l, 'v', 'A'), B: avg(l, 'v', 'B') }, o: { A: avg(l, 'o', 'A'), B: avg(l, 'o', 'B') } }));
       await LR.adamStepAsync(mR, gavg, stR, 1e-2, LR.cpuNnOps());
-      await require('./train_fused.js').adamStepFused(mC, [rC[0].grads, rC[1].grads], stC, 1e-2, { navigator: nav });
+      await require('../studio/training/train_fused.js').adamStepFused(mC, [rC[0].grads, rC[1].grads], stC, 1e-2, { navigator: nav });
     }
     console.log('     f16 前向 20 步 loss：f64 首 ' + first.toFixed(6) + ' 末 ' + last.toFixed(6) + '；最差相對差 ' + worst.toExponential(3) + '（假裝置；f16 只用於 X·W 與閘門投影）');
     assert.ok(worst < 1e-2, 'f16 最差相對差 ' + worst);

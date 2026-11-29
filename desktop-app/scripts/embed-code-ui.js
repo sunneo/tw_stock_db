@@ -119,6 +119,11 @@ const EXTRA_MODULES = {
     'nr_gen_params': 'nr-gen-params.js',
     'nr_template': 'nr-template.js',
     'llm_web_core': 'renderer/src/studio/llm_web_core.js',
+    // W-6：訓練檔由 gpu/ 移到 studio/training/（模組名不變，嵌入 shim 只看檔名）
+    'train_fused': 'renderer/src/studio/training/train_fused.js',
+    'train_step_device': 'renderer/src/studio/training/train_step_device.js',
+    'full_param_fused': 'renderer/src/studio/training/full_param_fused.js',
+    'full_param_step_device': 'renderer/src/studio/training/full_param_step_device.js',
 };
 function moduleFile(dir, n) {
     if (EXTRA_MODULES[n]) return path.join(root, EXTRA_MODULES[n]);

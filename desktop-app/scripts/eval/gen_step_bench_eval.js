@@ -11,7 +11,7 @@ const { SIZES } = require('../bench/sizes.js');
 const SRC = process.argv[2], out = process.argv[3], STEPS = Number(process.argv[4]) || 30;
 const ONLY = process.argv[5] ? process.argv[5].split(',') : null;   // 例：S,M,L（略過會造成裝置遺失的 XL）
 if (!SRC || !out) { console.error('用法：node gen_step_bench_eval.js <renderer/src> <輸出評估檔> [steps]'); process.exit(2); }
-const ENTRY = ['gpu/nn_ops.js', 'gpu/full_param_step_device.js', 'studio/llm_full_data.js'];
+const ENTRY = ['gpu/nn_ops.js', 'studio/training/full_param_step_device.js', 'studio/llm_full_data.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 const mods = new Map();
 const queue = ENTRY.map((e) => path.join(SRC, e));
@@ -43,7 +43,7 @@ function __load(name) {
   return mod.exports;
 }
 const NN = __load('gpu/nn_ops.js');
-const FS = __load('gpu/full_param_step_device.js');
+const FS = __load('studio/training/full_param_step_device.js');
 const LD = __load('studio/llm_full_data.js');
 const SIZES = ${JSON.stringify(ONLY ? SIZES.filter((z) => ONLY.indexOf(z.name) >= 0) : SIZES)};
 const STEPS = ${STEPS}, WARM = 5;

@@ -97,7 +97,7 @@ function flattenWith(parts, pick) {
 // opts：與 nn_ops 的 tryLayers 相同（navigator 等）。層：T1（WGSL）→ cpu-js（f64 參考）；回傳 info 記錄實際層。
 async function adamStepFused(m, gradsList, st, lr, opts) {
   const K = gradsList.length; if (!K) throw new Error('adamStepFused：至少需要一份梯度');
-  const NN = require('./nn_ops.js');
+  const NN = require('../../gpu/nn_ops.js');
   const b1 = 0.9, b2 = 0.999, eps = 1e-8, wd = 0, scale = 1 / K;
   const t = st.t + 1;
   const params = flattenParams(m);
@@ -134,6 +134,6 @@ async function adamStepFused(m, gradsList, st, lr, opts) {
 }
 
 // 前向精度的能力分支已搬到 device_pick.js（W-1）；這裡保留再匯出，既有呼叫端與測試不變。
-const { pickForwardPrecision } = require('./device_pick.js');
+const { pickForwardPrecision } = require('../../gpu/device_pick.js');
 
 module.exports = { WGSL_ADAMW_ACCUM, adamwAccumRef, adamwAccumF32, adamStepFused, pickForwardPrecision, U32 };

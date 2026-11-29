@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const SRC = process.argv[2], out = process.argv[3], FIX = process.argv[4];
-const ENTRY = ['gpu/nn_ops.js', 'gpu/full_param_step_device.js', 'studio/llm_full_data.js'];
+const ENTRY = ['gpu/nn_ops.js', 'studio/training/full_param_step_device.js', 'studio/llm_full_data.js'];
 const rel = (abs) => path.relative(SRC, abs).split(path.sep).join('/');
 const mods = new Map();
 const queue = ENTRY.map((e) => path.join(SRC, e));
@@ -35,7 +35,7 @@ function __load(name) {
   return mod.exports;
 }
 const NN = __load('gpu/nn_ops.js');
-const FS = __load('gpu/full_param_step_device.js');
+const FS = __load('studio/training/full_param_step_device.js');
 const FX = ${JSON.stringify(fx)};
 const g = await NN.getDevice(navigator);
 const dev = g.dev;

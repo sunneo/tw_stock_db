@@ -6,9 +6,9 @@
 const B = require('./backend_core.js');
 // RoPE 慣例版本（與 lora_ref_train.js 的 ROPE_CONVENTION 相同；這裡不 require 它，因為主行程扁平套件沒有該檔，測試會核對兩者一致）
 const ROPE_CONVENTION = 'rotate-half-v1';
-// 訓練用的模組（lora_ref_train、gpu/nn_ops、gpu/train_step_device）只在真的要訓練時才載入：主行程的工作室宿主是扁平打包的，載不到 ../gpu/，probe 與清單不可因此失敗。
+// 訓練用的模組（lora_ref_train、gpu/nn_ops、studio/training/train_step_device）只在真的要訓練時才載入：主行程的工作室宿主是扁平打包的，載不到 ../gpu/，probe 與清單不可因此失敗。
 let _deps = null;
-function D() { if (!_deps) _deps = { T: require('./lora_ref_train.js'), NN: require('../gpu/nn_ops.js'), TS: require('../gpu/train_step_device.js') }; return _deps; }
+function D() { if (!_deps) _deps = { T: require('./lora_ref_train.js'), NN: require('../gpu/nn_ops.js'), TS: require('./training/train_step_device.js') }; return _deps; }
 
 function layerText(bi) {
   const last = bi && bi.last;

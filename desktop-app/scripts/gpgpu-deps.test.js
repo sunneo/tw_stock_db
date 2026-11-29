@@ -58,11 +58,12 @@ const real = analyze(realDir);
 const faGpu = analyze(path.join(__dirname, '..', 'renderer', 'src', 'gpu'));
 const known = [
   ['gpu_fakes.js', 'nn_ops.js'],
-  ['gpu_fakes.js', 'train_fused.js'],
 ];
 for (const [from, to] of known) {
   assert.ok(faGpu.exceptions.some((v) => v.from === from && v.to === to), '已知例外缺失：' + from + ' → ' + to);
 }
+// W-6：train_fused 已移到 studio/training/，gpu_fakes 改為跨資料夾 require（external edge，不再是 gpu 內例外）
+assert.ok(faGpu.externalEdges.some((x) => x.from === 'gpu_fakes.js' && x.to.includes('train_fused')), '應找到 gpu_fakes → studio/training/train_fused 的跨資料夾 require（W-6）');
 // W-1 已消除：cudaweb_runtime 不再依賴 train_fused；W-3：kir_host_hooks 本來就是注入（mods），不是全域依賴
 assert.ok(!real.violations.some((v) => v.from === 'cudaweb_runtime.js'), 'cudaweb_runtime 不應再有違規（W-1）');
 assert.ok(!real.violations.some((v) => v.from === 'kir_host_hooks.js'), 'kir_host_hooks 讀 mods.FaClFront 是注入，不應算全域違規（W-3）');
@@ -78,7 +79,8 @@ const studioDir = path.join(__dirname, '..', 'renderer', 'src', 'studio');
 // studio 掃描用 FA 的 gpu 資料夾（含轉接檔與 train_step_device／gpu_fakes，這些留在 FA）
 const st = analyzeStudio(path.join(__dirname, '..', 'renderer', 'src', 'gpu'), studioDir);
 assert.ok(st.requires.some((r) => r.from === 'backend_cudaweb.js' && r.to === 'nn_ops.js' && !r.missing), 'studio 直接 require nn_ops');
-assert.ok(st.inject.some((i) => i.from === 'backend_cudaweb.js' && i.key === 'TS' && i.to === 'train_step_device.js' && i.direct), 'studio 直接注入 train_step_device');
+// W-6：train_step_device 已移到 studio/training/，analyzer 只認 gpu 內的檔，改為直接檢查 require 字串
+assert.ok(fs.readFileSync(path.join(studioDir, 'backend_cudaweb.js'), 'utf8').includes("TS: require('./training/train_step_device.js')"), 'backend_cudaweb 的 TS 應指向 studio/training（W-6）');
 // FaCudawebRuntime 來自子模組（cudaweb/），用子模組資料夾掃 UMD 全域
 const stG = analyzeStudio(realDir, studioDir);
 assert.ok(stG.umd.some((u) => u.from === 'studio_host.js' && u.detail === 'FaCudawebRuntime'), 'studio_host 讀 FaCudawebRuntime');

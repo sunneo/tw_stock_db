@@ -5,7 +5,7 @@
 'use strict';
 const assert = require('assert');
 const NN = require('./nn_ops.js');
-const TS = require('./train_step_device.js');
+const TS = require('../studio/training/train_step_device.js');
 const { fakeNavigator } = require('./gpu_fakes.js');
 const LR = require('../studio/lora_ref_train.js');
 

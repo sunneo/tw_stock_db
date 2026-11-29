@@ -105,7 +105,7 @@ function fakeNavigator(opts) {
     } else if (k === 'adamw_multi') {
       // full_param_fused.js 的 wgslAdamwMulti：綁定 4j..4j+3 為 p_j、g_j、m_j、v_j，4K 為 cf，4K+1 為 uniform
       // （ns[0..K) 在字 0、pre[0..K] 在字 16、cnt 在字 32、fl 從位元組 144 起）。每個工作群組 64 個元素，依前綴表找張量；元素式與 adamwAccumF32 相同
-      const TF = require('./train_fused.js');
+      const TF = require('../studio/training/train_fused.js');
       const K = (e.length - 2) / 4, cfv = f32(e[4 * K], 1)[0], uw = u32(e[4 * K + 1]), fl = Array.from(new Float32Array(e[4 * K + 1].data, 144, 10));
       const cnt = uw[32];
       for (let wg = 0; wg < op.x; wg++) {
@@ -169,7 +169,7 @@ function fakeNavigator(opts) {
       for (let o = 0; o < n; o++) { const t = Math.floor(o / d), r = o % d, h = Math.floor(r / hd), c = r % hd; dst[(h * hd + c) * T + t] = src[o]; }
     } else if (k === 'attn_fwd_kt') {
       // 綁定 0 q、1 kt([H][hd][T])、2 v、3 ao(寫)、4 pm(寫)、5 uniform：先還原成 [T][H·hd] 再用參考實作
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const T = u32(e[5])[0], H = u32(e[5])[1], hd = u32(e[5])[2], n = T * H * hd, d = H * hd;
       const kt = f32(e[1], n), kk = new Float32Array(n);
       for (let t = 0; t < T; t++) for (let r = 0; r < d; r++) { const h = Math.floor(r / hd), c = r % hd; kk[t * d + r] = kt[(h * hd + c) * T + t]; }
@@ -177,14 +177,14 @@ function fakeNavigator(opts) {
       f32(e[3], n).set(rr.ao); f32(e[4], H * T * T).set(rr.pm);
     } else if (k === 'attn_fwd') {
       // O8 整步：綁定 0 q、1 k、2 v、3 ao(寫)、4 pm(寫，H·T·T)、5 uniform（T、H、hd 為 u32，sc 為 f32 位於位元組 12）
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const T = u32(e[5])[0], H = u32(e[5])[1], hd = u32(e[5])[2], n = T * H * hd;
       const r = TS.attnFwdRef(f32(e[0], n), f32(e[1], n), f32(e[2], n), T, H, hd);
       f32(e[3], n).set(r.ao); f32(e[4], H * T * T).set(r.pm);
     } else if (k === 'attn_bwd_kv' || k === 'attn_bwd_kv_dit' || k === 'attn_bwd_q') {
       // attn_bwd_kv_dit：同 kv，但 uniform 在綁定 8（dio 與 daoT 為讀取，參考實作內部重算 di，故忽略）
       // 綁定 kv：0 q、1 v、2 dao、3 pm、4 ao、5 dk(寫)、6 dv(寫)、7 uniform（與 WGSL 一致，沒有 k）；q：0 k、1 v、2 dao、3 pm、4 ao、5 dq(寫)、6 uniform
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const ui = k === 'attn_bwd_kv_dit' ? 8 : (k === 'attn_bwd_kv' ? 7 : 6), T = u32(e[ui])[0], H = u32(e[ui])[1], hd = u32(e[ui])[2], n = T * H * hd;
       if (k !== 'attn_bwd_q') {
         // dK、dV 不用 k（只有 dQ 用）；這裡把 q 放在 k 的位置，只取 dk、dv
@@ -196,7 +196,7 @@ function fakeNavigator(opts) {
       }
     } else if (k === 'attn_bwd_q_vt') {
       // 綁定 0 k、1 vt([H][hd][T])、2 dao、3 pm、4 ao、5 dq(寫)、6 dio(寫，[H][T]，di＝Σ dao·ao)、7 uniform：先還原 v 成 [T][H·hd]，同 attn_bwd_q 的參考呼叫
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const T = u32(e[7])[0], H = u32(e[7])[1], hd = u32(e[7])[2], n = T * H * hd, d = H * hd;
       const vt = f32(e[1], n), vv = new Float32Array(n);
       for (let t = 0; t < T; t++) for (let r = 0; r < d; r++) { const h = Math.floor(r / hd), c = r % hd; vv[t * d + r] = vt[(h * hd + c) * T + t]; }
@@ -206,12 +206,12 @@ function fakeNavigator(opts) {
       f32(e[5], n).set(r.dq);
     } else if (k === 'rms_bwd') {
       // 綁定 0 dy、1 x、2 g、3 dx(寫)、4 uniform（T、d 為 u32，eps 為 f32 位於位元組 8）
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const T = u32(e[4])[0], dd = u32(e[4])[1], eps = new Float32Array(e[4].data, 8, 1)[0];
       f32(e[3], T * dd).set(TS.rmsBwdRef(f32(e[0], T * dd), f32(e[1], T * dd), f32(e[2], dd), T, dd, eps));
     } else if (k === 'mlp_bwd') {
       // 綁定 0 da、1 g、2 u、3 dg(寫)、4 du(寫)、5 uniform（n 為 u32）
-      const TS = require('./train_step_device.js');
+      const TS = require('../studio/training/train_step_device.js');
       const n = u32(e[5])[0], r = TS.mlpBwdRef(f32(e[0], n), f32(e[1], n), f32(e[2], n));
       f32(e[3], n).set(r.dg); f32(e[4], n).set(r.du);
     } else if (k === 'cast_f16') {
@@ -249,7 +249,7 @@ function fakeNavigator(opts) {
     } else if (k === 'adamw_coef') {
       // 融合（full_param_step_device.js 的 WGSL_ADAMW_COEF）：綁定 0 p(寫)、1 g、2 m(寫)、3 v(寫)、4 cf(讀，單一元素)、5 uniform（n、K；fl 從位元組 8 起）
       // 與「scale_buf（g·cf）再 adamw_accum（K=1）」同一順序：先算 g·cf（f32），再交給 adamwAccumF32
-      const TF = require('./train_fused.js');
+      const TF = require('../studio/training/train_fused.js');
       const n = u32(e[5])[0], fl = new Float32Array(e[5].data, 8, 10);
       const cf = f32(e[4], 1)[0], gs = new Float32Array(n), gg = f32(e[1], n);
       for (let i = 0; i < n; i++) gs[i] = Math.fround(gg[i] * cf);
@@ -258,7 +258,7 @@ function fakeNavigator(opts) {
     } else if (k === 'adamw_accum') {
       // O8：綁定 0 p(寫)、1 G(讀，K·n)、2 m(寫)、3 v(寫)、4 uniform（n、K 為 u32；lr,b1,omb1,b2,omb2,eps,wd,c1,c2,scale 為 f32，從位元組 8 起）
       // 逐運算 f32 模擬，與 WGSL 同一順序（見 train_fused.js 的 adamwAccumF32）
-      const TF = require('./train_fused.js');
+      const TF = require('../studio/training/train_fused.js');
       const n = u32(e[4])[0], K = u32(e[4])[1], fl = new Float32Array(e[4].data, 8, 10);
       const r = TF.adamwAccumF32(f32(e[0], n), f32(e[1], K * n), K, f32(e[2], n), f32(e[3], n), Array.from(fl));
       f32(e[0], n).set(r.p); f32(e[2], n).set(r.m); f32(e[3], n).set(r.v);

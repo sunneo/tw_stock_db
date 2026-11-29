@@ -349,7 +349,7 @@ const SMALL_WARMED = new WeakSet();
 async function warmSmallStep(nn, device) {
   if (SMALL_WARMED.has(device)) return;
   SMALL_WARMED.add(device);
-  const LDM = require('../studio/llm_full_data.js');
+  const LDM = require('../llm_full_data.js');
   const init = LDM.makeInit(SMALL_WARM_CFG, 1);
   const seq = Array.from({ length: SMALL_WARM_CFG.T + 1 }, (_, i) => (i * 37 + 11) % SMALL_WARM_CFG.V);
   const S = makeResidentState(device, SMALL_WARM_CFG, init);
