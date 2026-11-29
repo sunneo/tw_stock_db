@@ -17,12 +17,12 @@ const relErr = (x, y) => { let mx = 0, sc = 1e-9; for (let i = 0; i < x.length; 
   const H = +q0.get('H'), Hkv = +q0.get('Hkv'), hd = +q0.get('hd'), past = +q0.get('past');
   const out = { shape: 'H' + H + 'Hkv' + Hkv + 'hd' + hd + 'past' + past, error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('attn_ops', '../../renderer/src/gpu/attn_ops.js');
-    await loadMod('attn_gpu', '../../renderer/src/gpu/attn_gpu.js');
-    await loadMod('attn_splitkv', '../../renderer/src/gpu/attn_splitkv.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('attn_ops', '../../renderer/src/gpgpu/ops/attn_ops.js');
+    await loadMod('attn_gpu', '../../renderer/src/gpgpu/ops/attn_gpu.js');
+    await loadMod('attn_splitkv', '../../renderer/src/gpgpu/ops/attn_splitkv.js');
     const A = mods.attn_ops.exports, AG = mods.attn_gpu.exports, SKV = mods.attn_splitkv.exports;
     let seed = 43; const rr = () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (seed >>> 0) / 4294967296 - 0.5; };
     const cache = A.createKvCache(Hkv, hd, past + 1);

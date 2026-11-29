@@ -17,12 +17,12 @@ const relErr = (x, y) => { let mx = 0, sc = 1e-9; for (let i = 0; i < x.length; 
   const M = +q.get('M'), K = +q.get('K'), N = +q.get('N');
   const out = { shape: M + 'x' + K + 'x' + N, error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('kernel_select', '../../renderer/src/gpu/kernel_select.js');
-    await loadMod('mm_ops', '../../renderer/src/gpu/mm_ops.js');
-    await loadMod('mm_tile_wg', '../../renderer/src/gpu/mm_tile_wg.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('kernel_select', '../../renderer/src/gpgpu/core/kernel_select.js');
+    await loadMod('mm_ops', '../../renderer/src/gpgpu/ops/mm_ops.js');
+    await loadMod('mm_tile_wg', '../../renderer/src/gpgpu/ops/mm_tile_wg.js');
     const MM = mods.mm_ops.exports, TW = mods.mm_tile_wg.exports;
     const adapter = await navigator.gpu.requestAdapter();
     const dev = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } });

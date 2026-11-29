@@ -1,4 +1,4 @@
-// node scripts/gen-spv-tables.js <SPIRV-Headers 的 include/spirv/unified1 目錄> — 從 Khronos SPIRV-Headers 的 JSON 文法產生 renderer/src/gpu/spv_tables.js
+// node scripts/gen-spv-tables.js <SPIRV-Headers 的 include/spirv/unified1 目錄> — 從 Khronos SPIRV-Headers 的 JSON 文法產生 renderer/src/gpgpu/opencl/spv_tables.js
 // （核心指令的編號與運算元種類、列舉值、OpenCL.std 擴充指令的編號）。產生的檔案是資料，不手改；SPIR-V 版本升級時重新產生。
 const fs = require('fs'), path = require('path');
 const dir = process.argv[2]; if (!dir) { console.error('用法：node scripts/gen-spv-tables.js <unified1 目錄>'); process.exit(2); }

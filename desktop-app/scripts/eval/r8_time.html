@@ -10,10 +10,10 @@ const log = (s) => { (window.__log = window.__log || []).push(s); document.body.
   try {
     const qp = new URLSearchParams(location.search);
     const M = +qp.get('M'), K = +qp.get('K'), N = +qp.get('N'), kind = qp.get('kernel') || 'r8', reps = +(qp.get('reps') || 6);
-    const src = await (await fetch('../../renderer/src/gpu/gpu_core.js', { cache: 'no-store' })).text();
+    const src = await (await fetch('../../renderer/src/gpgpu/core/gpu_core.js', { cache: 'no-store' })).text();
     const m = { exports: {} };
     // gpu_core 的 mmR8Wgsl 會 require('./kernel_gen.js')：先載入 kernel_gen 並提供給 require
-    const kgSrc = await (await fetch('../../renderer/src/gpu/kernel_gen.js', { cache: 'no-store' })).text();
+    const kgSrc = await (await fetch('../../renderer/src/gpgpu/core/kernel_gen.js', { cache: 'no-store' })).text();
     const kg = { exports: {} };
     new Function('module', 'exports', 'require', kgSrc)(kg, kg.exports, () => { throw new Error('kernel_gen 不應再 require'); });
     new Function('module', 'exports', 'require', src)(m, m.exports, (p) => { if (/kernel_gen/.test(p)) return kg.exports; throw new Error('no require: ' + p); });

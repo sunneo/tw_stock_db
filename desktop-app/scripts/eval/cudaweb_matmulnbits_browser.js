@@ -55,7 +55,7 @@ const RESULT = path.join(os.tmpdir(), 'cudaweb_matmulnbits_browser.result.json')
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
   if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + ['nn_ops', 'matmulnbits_ref', 'matmulnbits_gpu'].map((n) => SHIM(n, 'renderer/src/gpu/' + n + '.js')).join('\n'));
   if (req.url === '/result' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { fs.writeFileSync(RESULT, b); console.log('結果已寫入 ' + RESULT); send(200, 'text/plain', 'ok'); }); return; }
   if (req.url === '/quit') { send(200, 'text/plain', 'bye'); setTimeout(() => { srv.close(); process.exit(0); }, 100); return; }

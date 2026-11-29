@@ -5,10 +5,10 @@
 // 比對：最後一列（decode 那一步）與 ORT 第 3 列；另外也比對預填的 3 列。容差：相對誤差 < 1e-3（與既有完整預填比對相同）。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_attn_layer0_decode.js
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
-const A = require('../../renderer/src/gpu/attn_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
+const A = require('../../renderer/src/gpgpu/ops/attn_ops.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop');
 const modelPath = path.join(base, 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');
 const ort = require(path.join(base, 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));

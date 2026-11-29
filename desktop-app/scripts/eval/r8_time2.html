@@ -16,7 +16,7 @@ const log = (s) => { (window.__log = window.__log || []).push(s); document.body.
     const qp = new URLSearchParams(location.search);
     const M = +qp.get('M'), K = +qp.get('K'), N = +qp.get('N'), kind = qp.get('kernel') || 'r8';
     out.shape = [M, K, N]; out.kernel = kind;
-    const src = await (await fetch('../../renderer/src/gpu/gpu_core.js', { cache: 'no-store' })).text();
+    const src = await (await fetch('../../renderer/src/gpgpu/core/gpu_core.js', { cache: 'no-store' })).text();
     const m = { exports: {} };
     new Function('module', 'exports', 'require', src)(m, m.exports, () => { throw new Error('no require'); });
     const C = m.exports;

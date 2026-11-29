@@ -5,8 +5,8 @@ const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..', '..');
 const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const SRC = {
-    kir: rd('renderer/src/gpu/kir.js'), gen: rd('renderer/src/gpu/kir_gen.js'), webgl: rd('renderer/src/gpu/kir_webgl2.js'),
-    webgpu: rd('renderer/src/gpu/kir_webgpu.js'), front: rd('renderer/src/gpu/cl_front.js'), cases: rd('renderer/src/gpu/kir_conformance_cases.js')
+    kir: rd('renderer/src/gpgpu/core/kir.js'), gen: rd('renderer/src/gpgpu/core/kir_gen.js'), webgl: rd('renderer/src/gpgpu/core/kir_webgl2.js'),
+    webgpu: rd('renderer/src/gpgpu/core/kir_webgpu.js'), front: rd('renderer/src/gpgpu/opencl/cl_front.js'), cases: rd('renderer/src/gpgpu/core/kir_conformance_cases.js')
 };
 const body = fs.readFileSync(path.join(__dirname, 'kir_conformance.eval.js'), 'utf8').replace('const SRC = __SRC__;', () => 'const SRC = ' + JSON.stringify(SRC) + ';');
 const out = process.argv[2];

@@ -7,10 +7,10 @@
 // CPU 端：embed → 注意力（attentionBlock＋o_proj）→ h_mid = h0 + o_proj → RMSNorm → q8 gate／up → SiLU(gate)×up → q8 down → h_out。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_layer0_full.js
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
-const A = require('../../renderer/src/gpu/attn_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
+const A = require('../../renderer/src/gpgpu/ops/attn_ops.js');
 const { rewriteOutputs } = require('./onnx_rewrite.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop');
 const modelPath = path.join(base, 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');

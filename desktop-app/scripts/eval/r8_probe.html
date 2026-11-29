@@ -8,7 +8,7 @@ const withTimeout = (p, ms, name) => Promise.race([p.then((v) => ({ ok: true, v 
 (async () => {
   const out = {};
   try {
-    const src = await (await fetch('../../renderer/src/gpu/gpu_core.js', { cache: 'no-store' })).text();
+    const src = await (await fetch('../../renderer/src/gpgpu/core/gpu_core.js', { cache: 'no-store' })).text();
     const m = { exports: {} };
     new Function('module', 'exports', 'require', src)(m, m.exports, () => { throw new Error('no require'); });
     const code = m.exports.mmR8Wgsl({ marker: 'matmul_r8' });

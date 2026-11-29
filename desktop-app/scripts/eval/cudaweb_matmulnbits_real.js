@@ -51,7 +51,7 @@ const RESULT = path.join(os.tmpdir(), 'cudaweb_matmulnbits_real.result.json');
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
   if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + ['nn_ops', 'matmulnbits_ref', 'matmulnbits_gpu'].map((n) => SHIM(n, 'renderer/src/gpu/' + n + '.js')).join('\n'));
   if (req.url.startsWith('/w/')) {
     const f = path.join(DIR, path.basename(req.url.slice(3)));

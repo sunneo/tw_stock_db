@@ -3,9 +3,9 @@
 // 給真 Chrome 的 WebGPU 驗證頁（cudaweb_conv_gpu_check.js）當比對目標。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_conv_dump.js <MOSS 資料夾> <輸出資料夾> [T]
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const OI = require('../../renderer/src/gpu/onnx_interp.js');
-const CONV = require('../../renderer/src/gpu/conv_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const OI = require('../../renderer/src/gpgpu/ops/onnx_interp.js');
+const CONV = require('../../renderer/src/gpgpu/ops/conv_ops.js');
 const dir = process.argv[2], outDir = process.argv[3], T = Number(process.argv[4] || 4);
 if (!dir || !outDir) { console.error('用法：... cudaweb_conv_dump.js <MOSS 資料夾> <輸出資料夾> [T]'); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });

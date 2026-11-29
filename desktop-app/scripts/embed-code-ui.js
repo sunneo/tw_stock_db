@@ -10,7 +10,7 @@ const root = path.join(__dirname, '..');
 // js-gpgpu 消費（DESIGN.gpgpu.move-plan.md §10.4、§12 W-9）：renderer/src/gpu/ 下的檔案若在 js-gpgpu 套件裡，改讀套件的版本。
 // 位置：環境變數 FA_GPGPU_DIR，沒設就用 repo 旁邊的 js-gpgpu。套件版本必須等於 scripts/gpgpu-pin.json 的 version。
 // 套件裡沒有的檔（客戶層、宿主膠水）仍讀 renderer/src/gpu/。
-const GPGPU_DIR = process.env.FA_GPGPU_DIR || path.join(root, '..', '..', 'js-gpgpu');
+const GPGPU_DIR = process.env.FA_GPGPU_DIR || path.join(root, 'renderer', 'src', 'gpgpu');
 function gpgpuVersionCheck() {
     const pkgFile = path.join(GPGPU_DIR, 'package.json'), pinFile = path.join(root, 'scripts', 'gpgpu-pin.json');
     if (!fs.existsSync(pkgFile)) { console.log('js-gpgpu 不存在（' + GPGPU_DIR + '），renderer/src/gpu/ 全部照舊讀取'); return null; }
@@ -21,11 +21,17 @@ function gpgpuVersionCheck() {
     return ver;
 }
 const GPGPU_VERSION = gpgpuVersionCheck();
+// 名稱 → 子目錄（js-gpgpu 的 layout.json；W-8）
+const GPGPU_LAYOUT = GPGPU_VERSION ? JSON.parse(fs.readFileSync(path.join(GPGPU_DIR, 'layout.json'), 'utf8')).modules : {};
 function resolveSrc(...parts) {
     const abs = path.join(...parts);
     const rel = path.relative(root, abs).split(path.sep).join('/');
     const m = /^renderer\/src\/gpu\/(.+)$/.exec(rel);
-    if (m && GPGPU_VERSION) { const c = path.join(GPGPU_DIR, m[1]); if (fs.existsSync(c)) return c; }
+    if (m && GPGPU_VERSION) {
+        const file = path.basename(m[1]), name = file.replace(/\.(js|json)$/, '');
+        const sub = GPGPU_LAYOUT[name];
+        if (sub) { const c = path.join(GPGPU_DIR, sub, file); if (fs.existsSync(c)) return c; }
+    }
     return abs;
 }
 const file = resolveSrc(root, 'renderer/src/floating-assistant.js');
@@ -119,7 +125,7 @@ function closureOf(dir, entries) {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device']).filter((x) => x !== 'gpu_core')) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
-    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
+    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { nn: req('nn_ops'), fps: req('full_param_step_device') };";
     const a = src.indexOf('/* LLMFULLGPU-BEGIN */'), b = src.indexOf('/* LLMFULLGPU-END */');
     if (a < 0 || b < 0) throw new Error('找不到 LLMFULLGPU 標記');
@@ -130,7 +136,7 @@ function closureOf(dir, entries) {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
     for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'head_service']) s +='MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
-    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
+    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return req('head_service');";
     const a = src.indexOf('/* HEADSVC-BEGIN */'), b = src.indexOf('/* HEADSVC-END */');
     if (a < 0 || b < 0) throw new Error('找不到 HEADSVC 標記');
@@ -145,7 +151,7 @@ function closureOf(dir, entries) {
     for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     // 原生子程序共用的生成參數與提示樣板（唯一實作在根目錄；renderer/src/gpu/nr_gen_params.js 只是 node 測試的轉接，不嵌入）
     for (const [n, f] of [['nr_gen_params', 'nr-gen-params.js'], ['nr_template', 'nr-template.js'], ['llm_web_core', 'renderer/src/studio/llm_web_core.js']]) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd(f) + '\n};\n';
-    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
+    s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { decode: req('qwen_decode'), q4: req('qwen_decode_q4'), gpu: req('qwen_gpu'), chat: req('qwen_chat'), llmweb: req('llm_web_core'), whisper: { enc: req('whisper_enc'), gpu: req('whisper_gpu'), attach: req('whisper_attach') }, graph: req('graph_session'), tpl: req('nr_template'), pick: req('device_pick'), mem: req('gpu_mem'), models: req('qwen_models'), nn: req('nn_ops'), mm: req('mm_ops'), cpuShare: req('cpu_share'), cpuGemm: req('cpu_gemm'), gpuAsync: req('gpu_async_queue'), mpCore: req('mp_core'), hetero: req('hetero_split'), heteroRates: req('hetero_rates'), heteroIdb: req('hetero_rates_idb'), benchCore: req('bench_core'), bench: req('bench_run'), kernel: req('kernel_select'), race: req('variant_race'), priors: req('profile_priors'), vt: req('variant_table'), llmArch: req('llm_arch'), llmSkel: req('llm_skeleton'), llmSkelGpu: req('llm_skeleton_gpu') };";
     const a = src.indexOf('/* QWENGPU-BEGIN */'), b = src.indexOf('/* QWENGPU-END */');
     if (a < 0 || b < 0) throw new Error('找不到 QWENGPU 標記');
@@ -753,7 +759,7 @@ function embedStudio() {
     // 網頁版頁內訓練 Worker：逐層引擎＋服務＋檢查點＋交換空間，CommonJS 模組用最小 require 墊片串成一段可在 Worker（Blob）內執行的原始碼（見 webtrain_worker_core.js）
     const WT_MODS = ['asset_core', 'fatrain_core', 'onnx_patch_core', 'onnx_grad_core', 'qwen3_graph', 'qwen3_layered_engine', 'swap_store', 'checkpoint_core', 'backend_core', 'bench_core', 'backend_wasm_web', 'web_train_core', 'webtrain_worker_core'];
     let tsrc = 'const MODS = {};\n'; for (const n of WT_MODS) tsrc += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/studio/' + n + '.js') + '\n};\n';
-    tsrc += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('Worker 內沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
+    tsrc += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('Worker 內沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     tsrc += "const WH = req('webtrain_worker_core').createWorkerHost({ importModule: (u) => import(u), caches: self.caches, indexedDB: self.indexedDB, fetch: self.fetch.bind(self) });\n";
     tsrc += "self.onmessage = async (ev) => { const d = ev.data || {}; try { const r = await WH.handle(d.op, d.p); const tr = []; if (r && r.bytes && r.bytes.buffer) tr.push(r.bytes.buffer); self.postMessage({ id: d.id, r }, tr); } catch (e) { self.postMessage({ id: d.id, err: String((e && e.message) || e) }); } };\n";
     code += 'const FA_WEBTRAIN_WORKER_SRC = ' + lit(tsrc) + ';\n';

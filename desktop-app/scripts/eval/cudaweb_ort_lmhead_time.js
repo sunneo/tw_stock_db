@@ -3,8 +3,8 @@
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_ort_lmhead_time.js
 // 結果寫到 cudaweb_ort_lmhead_time.result.json。拿來和 GPU 版（cudaweb_infer_browser.result.json 的 lm.gpuWarmMs）比，才知道接線值不值得。
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
 const vi = (n) => { const o = []; while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128); } o.push(n); return Buffer.from(o); };
 const tag = (f, w) => vi(f * 8 + w);
 const fVar = (f, v) => Buffer.concat([tag(f, 0), vi(v)]);

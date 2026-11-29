@@ -6,8 +6,8 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const ROOT = path.join(__dirname, '..', '..');
 const PORT = Number(process.argv[2]) || 18766;
 const rd = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
 const modelPath = path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');
 const w = poc.extractWeights(lite.parseModel(fs.readFileSync(modelPath)), 0);
 const meta = { V: w.lm.V, K: w.lm.K, zp: w.lm.zp, scale: w.lm.scale };
@@ -59,7 +59,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>lm_head WebGL2 驗證<
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
   if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + ['nn_ops', 'infer_ops'].map((n) => SHIM(n, 'renderer/src/gpu/' + n + '.js')).join('\n'));
   if (req.url === '/meta.json') return send(200, 'application/json', JSON.stringify(meta));
   if (req.url === '/w/lm') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': LM.length, 'Cache-Control': 'no-store' }); return res.end(Buffer.from(LM.buffer, LM.byteOffset, LM.length)); }

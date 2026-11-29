@@ -1,9 +1,9 @@
 'use strict';
-// MOSS 音訊編解碼器（moss_audio_tokenizer_decode_full.onnx）：通用 CPU 圖解釋器（renderer/src/gpu/onnx_interp.js）對真 ORT（CPU EP）比對。
+// MOSS 音訊編解碼器（moss_audio_tokenizer_decode_full.onnx）：通用 CPU 圖解釋器（renderer/src/gpgpu/ops/onnx_interp.js）對真 ORT（CPU EP）比對。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_codec_interp_check.js <MOSS 資料夾> [T]
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const OI = require('../../renderer/src/gpu/onnx_interp.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const OI = require('../../renderer/src/gpgpu/ops/onnx_interp.js');
 const dir = process.argv[2];
 const T = Number(process.argv[3] || 4);
 if (!dir) { console.error('用法：... cudaweb_codec_interp_check.js <MOSS 資料夾> [T]'); process.exit(2); }

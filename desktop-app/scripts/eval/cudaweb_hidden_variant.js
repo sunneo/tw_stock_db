@@ -3,9 +3,9 @@
 // 用真 ORT 各跑一步：原模型的 logits，與「變體的隱藏狀態 → q8lm（CPU 參考版）」得到的 logits 比對。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_hidden_variant.js
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
 const LAYERS = 28, KV = 8, HD = 128;
 (async () => {
   const base = path.join(process.env.APPDATA, 'floating-assistant-desktop');

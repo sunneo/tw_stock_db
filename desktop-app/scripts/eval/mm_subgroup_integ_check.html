@@ -13,13 +13,13 @@ const relErr = (x, y) => { let mx = 0, sc = 1e-9; for (let i = 0; i < x.length; 
 (async () => {
   const out = { adapter: null, rows: [], allPass: false, error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('kernel_select', '../../renderer/src/gpu/kernel_select.js');
-    await loadMod('mm_subgroup', '../../renderer/src/gpu/mm_subgroup.js');
-    await loadMod('mm_splitk', '../../renderer/src/gpu/mm_splitk.js');   // 先載入，mm_ops 才能 require 到（缺了就退回 simple）
-    await loadMod('mm_ops', '../../renderer/src/gpu/mm_ops.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('kernel_select', '../../renderer/src/gpgpu/core/kernel_select.js');
+    await loadMod('mm_subgroup', '../../renderer/src/gpgpu/ops/mm_subgroup.js');
+    await loadMod('mm_splitk', '../../renderer/src/gpgpu/ops/mm_splitk.js');   // 先載入，mm_ops 才能 require 到（缺了就退回 simple）
+    await loadMod('mm_ops', '../../renderer/src/gpgpu/ops/mm_ops.js');
     const MM = mods.mm_ops.exports, nn = mods.nn_ops.exports, KS = mods.kernel_select.exports;
     const adapter = await navigator.gpu.requestAdapter();
     out.adapter = { arch: adapter.info && adapter.info.architecture, subgroups: adapter.features.has('subgroups') };

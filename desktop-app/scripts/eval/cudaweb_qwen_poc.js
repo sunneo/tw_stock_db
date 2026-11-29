@@ -6,7 +6,7 @@
 // lm_head 完整詞表（1024×151936 約 6.2 億個 f32，約 593 MiB）超過 node 合理記憶體，預設縮成 --vocab=4096；
 // 要跑完整詞表請自行傳 --vocab=151936（需要足夠記憶體，且不建議在一般機器上跑）。
 'use strict';
-const core = require('../../renderer/src/gpu/gpu_core.js');
+const core = require('../../renderer/src/gpgpu/core/gpu_core.js');
 const { fakeNavigator } = require('../../renderer/src/gpu/gpu_fakes.js');
 
 const argVocab = (process.argv.find((a) => a.startsWith('--vocab=')) || '--vocab=4096').split('=')[1];

@@ -1,6 +1,6 @@
-// node scripts/gen-spv-fixtures.js — 把 renderer/src/gpu/spv_fixtures.js 的文字組合語言組成 .spv，寫進 pybridge/pyopencl_backend/fixtures/（Python 的 IL 測試用）
+// node scripts/gen-spv-fixtures.js — 把 renderer/src/gpgpu/opencl/spv_fixtures.js 的文字組合語言組成 .spv，寫進 pybridge/pyopencl_backend/fixtures/（Python 的 IL 測試用）
 const fs = require('fs'), path = require('path');
-const A = require('../renderer/src/gpu/spv_asm.js'), F = require('../renderer/src/gpu/spv_fixtures.js');
+const A = require('../renderer/src/gpgpu/opencl/spv_asm.js'), F = require('../renderer/src/gpgpu/opencl/spv_fixtures.js');
 const out = path.join(__dirname, '..', 'renderer', 'src', 'pybridge', 'pyopencl_backend', 'fixtures');
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of [['spv_vadd', F.VADD], ['spv_reduce', F.REDUCE]]) { const bin = A.assemble(text); fs.writeFileSync(path.join(out, name + '.spv'), bin); console.log(name + '.spv', bin.length, '位元組'); }

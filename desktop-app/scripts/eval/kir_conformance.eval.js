@@ -1,4 +1,4 @@
-// KIR／OpenCL 一致性套件（真 Electron）：同一組案例（renderer/src/gpu/kir_conformance_cases.js）在四個後端上跑，與 double 參考解比對：
+// KIR／OpenCL 一致性套件（真 Electron）：同一組案例（renderer/src/gpgpu/core/kir_conformance_cases.js）在四個後端上跑，與 double 參考解比對：
 //   js       ：KIR 的 JS 參考後端（kir.runJs，每個 f32 運算包 Math.fround）
 //   webgpu-t ：WebGPU 裝置，分塊（tile）開啟
 //   webgpu-u ：WebGPU 裝置，分塊關閉（未分塊）

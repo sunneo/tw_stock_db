@@ -4,9 +4,9 @@
 // 這一步證明「參考版 = ORT 的行為」，GPU 版再與參考版比（真瀏覽器），兩段合起來就是與現有輸出一致。
 // 用法：node scripts/eval/cudaweb_ort_truth.js [模型路徑] ；結果寫入 scripts/eval/cudaweb_ort_truth.result.json
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
 
 // ----- 極簡 protobuf 寫入 -----
 const vi = (n) => { const o = []; while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128); } o.push(n); return Buffer.from(o); };

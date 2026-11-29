@@ -20,9 +20,9 @@ const median = (a) => { const v = a.slice().sort((p, q) => p - q); return v[v.le
   const out = { hardware: 'Kepler 14 W（同一台、同一瀏覽器）', error: null };
   window.__out = out;
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
     const nn = mods.nn_ops.exports;
     const { dev } = await nn.getDevice(navigator);
     let submits = 0;

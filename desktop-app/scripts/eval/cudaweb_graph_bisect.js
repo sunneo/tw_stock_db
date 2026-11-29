@@ -5,7 +5,7 @@
 const fs = require('fs'), os = require('os'), path = require('path');
 const base = process.env.FA_BASE || path.join(os.homedir(), '.config', 'floating-assistant-desktop');
 const ort = require(path.join(base, 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));
-const lite = require('../../renderer/src/gpu/onnx_lite.js'), I = require('../../renderer/src/gpu/onnx_interp.js'), GS = require('../../renderer/src/gpu/graph_session.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js'), I = require('../../renderer/src/gpgpu/ops/onnx_interp.js'), GS = require('../../renderer/src/gpgpu/ops/graph_session.js');
 const { CASES } = require('./cudaweb_graph_cases.js');
 const varint = (n) => { const o = []; while (n > 127) { o.push((n & 127) | 128); n = Math.floor(n / 128); } o.push(n); return Buffer.from(o); };
 function readVar(b, p) { let v = 0, m = 1, c; do { c = b[p++]; v += (c & 127) * m; m *= 128; } while (c & 128); return [v, p]; }

@@ -4,7 +4,7 @@
 const fs = require('fs'), os = require('os'), path = require('path');
 const base = process.env.FA_BASE || path.join(os.homedir(), '.config', 'floating-assistant-desktop');
 const ort = require(path.join(base, 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));
-const GS = require('../../renderer/src/gpu/graph_session.js');
+const GS = require('../../renderer/src/gpgpu/ops/graph_session.js');
 function rel(a, b) { let d = 0, m = 0; for (let i = 0; i < b.length; i++) { d = Math.max(d, Math.abs(a[i] - b[i])); m = Math.max(m, Math.abs(b[i])); } return m > 0 ? d / m : d; }
 const { CASES } = require('./cudaweb_graph_cases.js');
 (async () => {

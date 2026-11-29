@@ -17,8 +17,8 @@ const relErr = (x, y) => { let mx = 0, sc = 1e-9; for (let i = 0; i < x.length; 
   const M = +q0.get('M'), K = +q0.get('K'), N = +q0.get('N'), fl = +(q0.get('fl') || 0);
   const out = { shape: 'M' + M + 'K' + K + 'N' + N + 'fl' + fl, error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('mm_splitk', '../../renderer/src/gpu/mm_splitk.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('mm_splitk', '../../renderer/src/gpgpu/ops/mm_splitk.js');
     const G = mods.gpu_core.exports, SK = mods.mm_splitk.exports;
     let seed = 59; const rr = () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (seed >>> 0) / 4294967296 - 0.5; };
     const A = Float32Array.from({ length: M * K }, rr), B = Float32Array.from({ length: K * N }, rr);

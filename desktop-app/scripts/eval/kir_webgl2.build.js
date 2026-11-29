@@ -3,13 +3,13 @@
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..', '..');
 const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-const test = rd('renderer/src/gpu/kir_test.js');
+const test = rd('renderer/src/gpgpu/core/kir_test.js');
 const grab = (name) => { const m = test.match(new RegExp('const ' + name + ' = `([\\s\\S]*?)`;')); if (!m) throw new Error('找不到 ' + name); return m[1]; };
 const SRC = {
-    kir: rd('renderer/src/gpu/kir.js'),
-    gen: rd('renderer/src/gpu/kir_gen.js'),
-    webgl: rd('renderer/src/gpu/kir_webgl2.js'),
-    front: rd('renderer/src/gpu/cl_front.js'),
+    kir: rd('renderer/src/gpgpu/core/kir.js'),
+    gen: rd('renderer/src/gpgpu/core/kir_gen.js'),
+    webgl: rd('renderer/src/gpgpu/core/kir_webgl2.js'),
+    front: rd('renderer/src/gpgpu/opencl/cl_front.js'),
     nbody: grab('NBODY_CL'),
     sph: grab('SPH_CL'),
 };

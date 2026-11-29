@@ -36,8 +36,8 @@ const RESULT = path.join(os.tmpdir(), 'cudaweb_train_browser.result.json');
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
-  if (req.url === '/nn_ops.js') return send(200, 'application/javascript', shim('__nnLoad', rd('renderer/src/gpu/nn_ops.js'), { './gpu_core.js': 'window.FaGpuCore' }));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
+  if (req.url === '/nn_ops.js') return send(200, 'application/javascript', shim('__nnLoad', rd('renderer/src/gpgpu/ops/nn_ops.js'), { './gpu_core.js': 'window.FaGpuCore' }));
   if (req.url === '/train.js') return send(200, 'application/javascript', shim('__trainLoad', rd('renderer/src/studio/lora_ref_train.js')));
   if (req.url === '/result' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { fs.writeFileSync(RESULT, b); console.log('結果已寫入 ' + RESULT); send(200, 'text/plain', 'ok'); }); return; }
   if (req.url === '/quit') { send(200, 'text/plain', 'bye'); setTimeout(() => { srv.close(); process.exit(0); }, 100); return; }

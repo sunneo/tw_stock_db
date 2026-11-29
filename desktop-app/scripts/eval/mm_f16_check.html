@@ -38,11 +38,11 @@ const roundF16 = (f32) => { const u = toF16Arr(f32); const o = new Float32Array(
     out.hardware = 'Intel xe-lpg（本機 Chrome，WebGPU adapter：' + JSON.stringify({ f16: out.adapter.f16, subgroups: out.adapter.subgroups, maxWgStorage: out.adapter.maxWgStorage }) + '）';
     if (!out.adapter.f16) throw new Error('介面卡沒有 shader-f16，這頁不量');
     if (!hasSetF16) throw new Error('瀏覽器沒有 DataView.setFloat16，無法把輸入轉成 f16');
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('kernel_select', '../../renderer/src/gpu/kernel_select.js');
-    await loadMod('mm_ops', '../../renderer/src/gpu/mm_ops.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('kernel_select', '../../renderer/src/gpgpu/core/kernel_select.js');
+    await loadMod('mm_ops', '../../renderer/src/gpgpu/ops/mm_ops.js');
     const core = mods.gpu_core.exports, nn = mods.nn_ops.exports;
     const uniformOf = (words) => new Uint8Array(new Uint32Array(words).buffer);
     // 跑一個平鋪矩陣乘核心（dtype f16：A、B 以 Uint16Array 位元上傳；f32：Float32Array）

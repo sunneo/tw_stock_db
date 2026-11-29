@@ -5,10 +5,10 @@
 // 因為 ORT 模型沒有輸出那裡的張量；注意力數學由 attn_ops_test.js 單獨驗證。
 // 用法：ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/eval/cudaweb_attn_layer0.js
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
-const poc = require('../../renderer/src/gpu/infer_poc_core.js');
-const A = require('../../renderer/src/gpu/attn_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
+const poc = require('../../renderer/src/gpgpu/ops/infer_poc_core.js');
+const A = require('../../renderer/src/gpgpu/ops/attn_ops.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop');
 const modelPath = path.join(base, 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');
 const ort = require(path.join(base, 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));

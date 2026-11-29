@@ -14,8 +14,8 @@ function cstr(ir, name) {
 const nbody = cstr(rd('renderer/src/examples/llc/gpgpu/nbody3d_cl.ll'), 'cl_src');
 const sph = cstr(rd('renderer/src/examples/llc/gpgpu/fluid3d_cl.ll'), 'sph_src');
 const SRC = {
-  kir: rd('renderer/src/gpu/kir.js'), gen: rd('renderer/src/gpu/kir_gen.js'), webgl: rd('renderer/src/gpu/kir_webgl2.js'),
-  webgpu: rd('renderer/src/gpu/kir_webgpu.js'), front: rd('renderer/src/gpu/cl_front.js'), nbody, sph
+  kir: rd('renderer/src/gpgpu/core/kir.js'), gen: rd('renderer/src/gpgpu/core/kir_gen.js'), webgl: rd('renderer/src/gpgpu/core/kir_webgl2.js'),
+  webgpu: rd('renderer/src/gpgpu/core/kir_webgpu.js'), front: rd('renderer/src/gpgpu/opencl/cl_front.js'), nbody, sph
 };
 const body = fs.readFileSync(path.join(__dirname, 'kir_webgpu.eval.js'), 'utf8').replace('const SRC = __SRC__;', () => 'const SRC = ' + JSON.stringify(SRC) + ';');
 const out = process.argv[2];

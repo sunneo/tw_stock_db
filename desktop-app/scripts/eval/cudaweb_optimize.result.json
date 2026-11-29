@@ -130,7 +130,7 @@
       "status": "通過（真 Chrome o8_loss_check.html?batched=1）：前向的 q/k/v 與 gate/up 矩陣乘分階段放進批次（studio/lora_ref_train.js 的 loraLinManyA、ammMany；算式與逐次版相同）。loss 與梯度與逐次版逐位相同（單層 loss 相對誤差 1.7e-8、梯度 4.0e-7；20 步最大 3.3e-7）；單層前向＋反向 GPU 矩陣乘提交次數 53 → 45（含一次性的競賽提交）。CPU 路徑的 lora_ref_train.test.js 與 async 測試通過。尚未做：反向的批次化、app 執行期（cudaweb runtime）提供 matmulMany。"
     },
     "training_O8_runtime_module": {
-      "status": "通過（真 Chrome，o8_loss_check.html?batched=1 改用 renderer/src/gpu/cudaweb_runtime.js 的 createRuntime，與逐次版的數字相同）。未完成：應用程式的主行程訓練器沒有 GPU 執行期；studio 的訓練器跑在主行程（studio_host.js 註冊 createCudawebBackend({}) 時沒有 getRuntime），GPU 只在渲染行程。接上需要主行程與渲染行程之間的橋接（main.js／preload 的 IPC），這會改動出貨的主行程程式，需要管理者確認方案後再做。"
+      "status": "通過（真 Chrome，o8_loss_check.html?batched=1 改用 renderer/src/gpgpu/cudaweb/cudaweb_runtime.js 的 createRuntime，與逐次版的數字相同）。未完成：應用程式的主行程訓練器沒有 GPU 執行期；studio 的訓練器跑在主行程（studio_host.js 註冊 createCudawebBackend({}) 時沒有 getRuntime），GPU 只在渲染行程。接上需要主行程與渲染行程之間的橋接（main.js／preload 的 IPC），這會改動出貨的主行程程式，需要管理者確認方案後再做。"
     },
     "training_O8_backward_batch": {
       "status": "通過（真 Chrome o8_loss_check.html?batched=1）：反向的 q/k/v 與 o、gate/up 之後的矩陣乘分階段批次（lora_ref_train.js 的 loraLinBwdManyA、ammMany，算式與逐次版相同）。單層 loss 相對誤差 1.7e-8、梯度 4.0e-7（與逐次版相同）；20 步每步 loss 最大相對誤差 3.3e-7。單層前向＋反向 GPU 矩陣乘提交 53（逐次）→ 45（前向批次）→ 27（前向＋反向批次），穩定狀態每步 16 次。"

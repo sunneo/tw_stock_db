@@ -15,12 +15,12 @@ const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (
   const out = { cases: [], error: null };
   window.__out = out;
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('infer_ops', '../../renderer/src/gpu/infer_ops.js');
-    await loadMod('attn_ops', '../../renderer/src/gpu/attn_ops.js');
-    await loadMod('onnx_lite', '../../renderer/src/gpu/onnx_lite.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('infer_ops', '../../renderer/src/gpgpu/ops/infer_ops.js');
+    await loadMod('attn_ops', '../../renderer/src/gpgpu/ops/attn_ops.js');
+    await loadMod('onnx_lite', '../../renderer/src/gpgpu/core/onnx_lite.js');
     await loadMod('qwen_decode', '../../renderer/src/gpu/qwen_decode.js');
     await loadMod('qwen_gpu', '../../renderer/src/gpu/qwen_gpu.js');
     const nn = mods.nn_ops.exports, QG = mods.qwen_gpu.exports, WG = QG.WGSL;

@@ -1,11 +1,11 @@
 'use strict';
 // 逐節點對真 ORT 對拍（共用）：挑出圖中指定算子的節點，把每個節點「ORT 實際看到的輸入與算出的輸出」加成 ORT 額外輸出取回，
-// 以 renderer/src/gpu/node_eval.js（conv_ops／mm_ops，CPU 參考）重算並與 ORT 輸出比對；同時把案例寫到 <outDir>（cases.json＋*.bin），
+// 以 renderer/src/gpgpu/tools/node_eval.js（conv_ops／mm_ops，CPU 參考）重算並與 ORT 輸出比對；同時把案例寫到 <outDir>（cases.json＋*.bin），
 // 給 GPU 驗證頁 cudaweb_node_gpu_check.js 用。（做法同 cudaweb_bp_conv_dump.js，推廣到 ConvTranspose、MatMul、MatMulInteger 與整數張量。）
 // 用法：node scripts/eval/cudaweb_node_dump.js <model.onnx> <outDir> <preset> <ops 逗號分隔> [每批節點數=40] [張量元素上限=8000000] [只取每種形狀前 K 個=0（不限）]
 // preset：demucs | yamnet | kokoro | sdxs-te | sdxs-unet | sdxs-vae | whisper 等（見 PRESETS）。輸入全是確定性合成資料，不是真音樂／真文字。
 const fs = require('fs'), path = require('path'), os = require('os');
-const lite = require('../../renderer/src/gpu/onnx_lite.js'), NE = require('../../renderer/src/gpu/node_eval.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js'), NE = require('../../renderer/src/gpgpu/tools/node_eval.js');
 const [modelPath, outDir, preset, opsCsv] = process.argv.slice(2, 6);
 const BATCH = Number(process.argv[6]) || 40, MAXEL = Number(process.argv[7]) || 8000000, PERSHAPE = Number(process.argv[8]) || 0;
 if (!modelPath || !outDir || !preset || !opsCsv) { console.error('用法：... <model.onnx> <outDir> <preset> <ops> [批次] [元素上限] [每形狀上限]'); process.exit(2); }

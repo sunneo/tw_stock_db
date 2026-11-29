@@ -1,5 +1,5 @@
 'use strict';
-// 共用卷積核心（renderer/src/gpu/conv_ops.js）的 WebGPU（T1）路徑：用 MOSS codec 的真實卷積案例（cudaweb_conv_dump.js 產生）比對。
+// 共用卷積核心（renderer/src/gpgpu/ops/conv_ops.js）的 WebGPU（T1）路徑：用 MOSS codec 的真實卷積案例（cudaweb_conv_dump.js 產生）比對。
 // 真瀏覽器（Claude in Chrome 開 http://127.0.0.1:<埠>/）。結果寫系統暫存的 cudaweb_conv_gpu_check.result.json。
 // 通過條件：每個案例的相對誤差 < 1e-4，且 layer 為 T1（WebGPU）。
 // 用法：node scripts/eval/cudaweb_conv_gpu_check.js <案例資料夾> [埠]
@@ -47,8 +47,8 @@ const RESULT = path.join(os.tmpdir(), 'cudaweb_conv_gpu_check.result.json');
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + [SHIM('nn_ops', 'renderer/src/gpu/nn_ops.js'), SHIM('conv_ops', 'renderer/src/gpu/conv_ops.js')].join('\n'));
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
+  if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + [SHIM('nn_ops', 'renderer/src/gpgpu/ops/nn_ops.js'), SHIM('conv_ops', 'renderer/src/gpgpu/ops/conv_ops.js')].join('\n'));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
   if (req.url.startsWith('/cases/')) {
     const name = path.basename(decodeURIComponent(req.url.slice(7)));
     const f = path.join(CASES, name);

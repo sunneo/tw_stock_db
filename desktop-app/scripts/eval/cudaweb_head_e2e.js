@@ -6,7 +6,7 @@
 const fs = require('fs'), path = require('path');
 const engine = require('../../nr-engine.js');
 const lite = require('../../nr-onnx-lite.js');
-const ops = require('../../renderer/src/gpu/infer_ops.js');
+const ops = require('../../renderer/src/gpgpu/ops/infer_ops.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop');
 const modelPath = path.join(base, 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');
 const tokPath = path.join(base, 'native-models', 'qwen3-0.6b-q8', 'tokenizer.json');
