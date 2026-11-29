@@ -707,6 +707,7 @@ function coopPanel(out){
   load();
 }
 /* 全參數（llm_full）：後端選單含「自動」；顯示自動選擇的結果（選了誰、各後端試跑步時、原因、是否來自快取） */
+function coopNoteText(prefs,canEnable){var on=!!(prefs&&prefs.enabled);var t=on?'協作：已開啟（偏好；本次開始時會帶入）':'協作：已關閉（預設關；開啟請用上方的協作面板）';if(canEnable&&canEnable.ok===false)t+='；cudaweb 不可用：'+(canEnable.reason||'原因未知');return t}
 function llmFullPanel(out){
   var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'全參數訓練（llm_full）'}));out.appendChild(box);
   var nm=h('input',{type:'text',placeholder:'名稱',style:'width:160px'});
@@ -715,9 +716,13 @@ function llmFullPanel(out){
   /* 預設維持 cudaweb（與既有行為相同）；「自動」只是可選項，驗證完成前不作為預設 */
   var bs=h('select',{});[['cudaweb','cudaweb（GPU，預設）'],['cpu-py','cpu-py（處理器）'],['auto','自動（依實測步時，實驗）']].forEach(function(m){bs.appendChild(h('option',{value:m[0],text:m[1]}))});bs.value='cudaweb';
   var out2=h('div',{style:'font-size:12px;margin-top:4px'});
-  var go=h('button',{text:'開始訓練',onclick:async function(){var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:bs.value,steps:parseInt(st.value,10),trainText:tx.value});if(r.ok===false){out2.textContent=r.error||'開始失敗';return}out2.textContent='已開始（後端：'+r.backend+'）';poll()}});
+  var cb=h('input',{type:'checkbox'}),cbNote=h('div',{style:'font-size:12px;color:var(--mut)',text:'協作：讀取中…'});
+  var go=h('button',{text:'開始訓練',onclick:async function(){var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:bs.value,steps:parseInt(st.value,10),trainText:tx.value,coop:{enabled:cb.checked,batch:4}});if(r.ok===false){out2.textContent=r.error||'開始失敗';return}out2.textContent='已開始（後端：'+r.backend+'）';poll()}});
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm]));
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'後端'}),bs]));
+  box.appendChild(h('div',{'class':'row'},[h('label',{},[cb,h('span',{text:' 協作（cudaweb＋cpu-py；預設關）'})]),cbNote]));
+  /* 協作狀態與 409 原因：開面板時讀偏好與 cudaweb 是否可用（canEnable.reason） */
+  api('GET','/api/hetero/coop').then(function(x){if(!x||x.ok===false){cbNote.textContent=(x&&x.error)||'協作狀態讀取失敗';return}cb.checked=!!(x.prefs&&x.prefs.enabled);cbNote.textContent=coopNoteText(x.prefs,x.canEnable)});
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'步數'}),st]));
   box.appendChild(tx);box.appendChild(h('div',{'class':'row'},[go]));box.appendChild(out2);
   /* 每步損失與毫秒（/api/llmfull/status 的 records：{step, loss, ms}） */
