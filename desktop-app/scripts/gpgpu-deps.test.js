@@ -41,7 +41,7 @@ try {
   assert.ok(has(r.edges, (e) => e.from === 'gpu_fakes.js' && e.to === 'nn_ops.js' && e.type === 'require'), 'require 邊');
   assert.ok(has(r.edges, (e) => e.from === 'mm_ops.js' && e.to === 'gpu_core.js' && e.type === 'umd' && e.detail === 'FaGpuCore'), 'UMD 邊');
   assert.ok(has(r.edges, (e) => e.from === 'cudaweb_host.js' && e.to === 'nn_ops.js' && e.type === 'inject' && e.detail === 'nn'), '注入邊');
-  assert.ok(has(r.violations, (v) => v.from === 'gpu_fakes.js' && v.to === 'nn_ops.js'), '基礎層依賴運算層應違規');
+  assert.ok(has(r.exceptions, (v) => v.from === 'gpu_fakes.js' && v.to === 'nn_ops.js'), 'gpu_fakes 的違規應列為已知例外，不計入 violations');
   assert.ok(has(r.violations, (v) => v.from === 'cudaweb_umd.js' && v.to === 'qwen_chat.js' && v.type === 'umd'), '前端讀 client 全域應違規');
   assert.ok(!has(r.violations, (v) => v.from === 'mm_ops.js'), '運算層讀基礎層全域不應違規');
   assert.ok(!has(r.violations, (v) => v.from === 'nn_ops_test.js'), '測試檔不參與違規判定');
@@ -58,13 +58,14 @@ const known = [
   ['gpu_fakes.js', 'train_fused.js'],
 ];
 for (const [from, to] of known) {
-  assert.ok(real.violations.some((v) => v.from === from && v.to === to), '已知違規缺失：' + from + ' → ' + to);
+  assert.ok(real.exceptions.some((v) => v.from === from && v.to === to), '已知例外缺失：' + from + ' → ' + to);
 }
 // W-1 已消除：cudaweb_runtime 不再依賴 train_fused；W-3：kir_host_hooks 本來就是注入（mods），不是全域依賴
 assert.ok(!real.violations.some((v) => v.from === 'cudaweb_runtime.js'), 'cudaweb_runtime 不應再有違規（W-1）');
 assert.ok(!real.violations.some((v) => v.from === 'kir_host_hooks.js'), 'kir_host_hooks 讀 mods.FaClFront 是注入，不應算全域違規（W-3）');
 // W-4 分層決定：onnx_lite 歸基礎、graph_session／onnx_interp／onnx_ops_more 歸運算，三者不再違規
 assert.ok(!real.violations.some((v) => v.from === 'graph_session.js' || v.from === 'head_service.js' || v.from === 'infer_poc_core.js'), 'W-4 之後 graph_session、head_service、infer_poc_core 不應違規');
+assert.strictEqual(real.violations.length, 0, '真實資料夾的違規應為 0（gpu_fakes 為已知例外）：' + JSON.stringify(real.violations.slice(0, 3)));
 assert.ok(real.files.length > 100, '檔案數異常：' + real.files.length);
 assert.ok(real.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 gpu → studio 的跨資料夾 require');
 
