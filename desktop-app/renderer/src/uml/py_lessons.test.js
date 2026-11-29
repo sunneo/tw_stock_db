@@ -1,4 +1,5 @@
 'use strict';
+const { PYTHON: PY } = require('./py_python.js');
 // 內建的課（老師教、驗證過）要能泛化：沒見過的改寫（換變數名稱、不同的隨機測資）完全不問模型、離線自己做對；
 // 不認得的算法不會被亂套一堂課（要回報「需要模型」）。期望輸出由「種子題的參考程式」在同一份輸入上算出來。
 const fs = require('fs'), path = require('path'), os = require('os'), assert = require('assert'), cp = require('child_process');
@@ -37,7 +38,7 @@ const VARIANTS = [
     const lang = await Parser.Language.load(path.join(DIR, 'tree-sitter-python.wasm')); const P = new Parser(); P.setLanguage(lang);
     const B = PBL.makeBlocks({ parseTree: (s) => P.parse(s), C2U }); const R = RU.makeRules(B); const J = require('../../../judge-runner.js');
     const probs = Object.fromEntries(fs.readFileSync(path.join(__dirname, '..', 'recipe', 'seed', 'problems.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).map((p) => [p.id, p]));
-    const runRef = (id, input) => { const r = cp.spawnSync('python3', ['-I', '-c', probs[id].ref.python + '\nmain()\n'], { input, encoding: 'utf8', timeout: 10000 }); return r.status === 0 ? r.stdout : null; };
+    const runRef = (id, input) => { const r = cp.spawnSync(PY, ['-I', '-c', probs[id].ref.python + '\nmain()\n'], { input, encoding: 'utf8', timeout: 10000 }); return r.status === 0 ? r.stdout : null; };
     let ok = 0; const bad = []; let usedLesson = 0;
     for (const [id, rw] of VARIANTS) {
         const statement = rw(probs[id].statement); const tests = []; for (let k = 0; k < 6; k++) { const input = GEN[id](); const out = runRef(id, input); if (out !== null) tests.push({ in: input, out }); }

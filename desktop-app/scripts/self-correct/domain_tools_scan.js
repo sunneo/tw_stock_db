@@ -19,5 +19,5 @@ function scan() {
     }
     return out;
 }
-if (require.main === module) { const r = scan(); console.log(process.argv.includes('--json') ? JSON.stringify(r, null, 1) : (r.length ? r.map((x) => x.domain + '：提示詞點名、但名單沒有 → ' + x.missing.join('、')).join('\n') : '沒有缺漏')); process.exit(r.length ? 1 : 0); }
+if (require.main === module) { const r = scan(); console.log(process.argv.includes('--json') ? JSON.stringify(r, null, 1) : (r.length ? r.map((x) => x.domain + '：提示詞點名、但名單沒有 → ' + x.missing.join('、')).join('\n') : '全部通過：沒有缺漏')); process.exit(r.length ? 1 : 0); }
 module.exports = { scan };

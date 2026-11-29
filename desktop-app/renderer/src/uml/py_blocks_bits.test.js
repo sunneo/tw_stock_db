@@ -1,4 +1,5 @@
 'use strict';
+const { PYTHON: PY } = require('./py_python.js');
 // G3 位元／位元組／格式化／字串進階積木：每個積木「CNL → 區塊 → IR → Python」與「Python → 區塊 → CNL」雙向往返，且 Python 運算式與預期一致；
 // 並用 Python 實際求值（判題）確認積木展開的運算式語意正確。
 const fs = require('fs'), path = require('path'), os = require('os'), assert = require('assert'), cp = require('child_process');
@@ -24,8 +25,8 @@ const CASES = [ // [積木 id, 每個槽位填的值（Python 字面）, 預期 
             const fills = {}; for (const k of Object.keys(fill)) fills[k] = B.exprOf(fill[k]); assert.deepStrictEqual(ex.slots.slice().sort(), Object.keys(fill).sort(), '槽位與測資不符');
             const ir = B.buildExpr(id, fills); const stmts = [{ k: 'assign', t: { n: 'name', v: 'r' }, e: ir }, { k: 'expr', e: { n: 'call', f: { n: 'name', v: 'print' }, args: [{ n: 'name', v: 'r' }] } }];
             const m = B.matchExpr(ir); assert.ok(m, '積木展開的運算式必須能被反推回某個積木'); assert.ok(eq(B.buildExpr(m.id, m.fills), ir), '反推後重建不相同');
-            const py = ex.py.replace(/\$(\w+)/g, (_m, k) => '(' + fill[k] + ')'); const ref = cp.spawnSync('python3', ['-I', '-c', 'print(' + py + ')'], { encoding: 'utf8' }); assert.strictEqual(ref.status, 0, 'Python 求值失敗：' + ref.stderr);
-            const txt = C2U.toPython({ name: 'M', classes: [], relations: [], prelude: [{ k: 'expr', e: ir }], order: [] }).trim(); const got = cp.spawnSync('python3', ['-I', '-c', 'print(' + txt + ')'], { encoding: 'utf8' }); assert.strictEqual(got.stdout.trim(), ref.stdout.trim(), '展開成 ' + txt + ' 結果不同');
+            const py = ex.py.replace(/\$(\w+)/g, (_m, k) => '(' + fill[k] + ')'); const ref = cp.spawnSync(PY, ['-I', '-c', 'print(' + py + ')'], { encoding: 'utf8' }); assert.strictEqual(ref.status, 0, 'Python 求值失敗：' + ref.stderr);
+            const txt = C2U.toPython({ name: 'M', classes: [], relations: [], prelude: [{ k: 'expr', e: ir }], order: [] }).trim(); const got = cp.spawnSync(PY, ['-I', '-c', 'print(' + txt + ')'], { encoding: 'utf8' }); assert.strictEqual(got.stdout.trim(), ref.stdout.trim(), '展開成 ' + txt + ' 結果不同');
             const wantS = want === true ? 'True' : want === false ? 'False' : typeof want === 'string' && /^b'/.test(want) ? want : String(want); assert.strictEqual(ref.stdout.trim().replace(/\\x0([12])/g, '\\x0$1'), wantS.trim().replace(/\\\\/g, '\\'), '預期值不同');
             pass++;
         } catch (e) { fail++; bad.push(id + '：' + String(e.message).slice(0, 160)); }
