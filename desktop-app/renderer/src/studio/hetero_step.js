@@ -99,8 +99,35 @@ function createCoordinator(opts) {
     return p;
   }
 
-  async function step(seqs) {
+  // replay：續訓時重放一步的分派紀錄（每個工作：資源 id、種類、序列的原始索引）。重放不做逾時、不做探測，
+  // 資源必須在線；同一份紀錄＋同樣的後端＝同樣的序列歸屬與加總順序＝位元一致（見 llm_full_coop.js 的續訓規則）。
+  async function replayStep(seqs, plan) {
+    const N = seqs.length;
+    const good = [];
+    let lossAcc = 0, counted = 0;
+    const timing = [], failures = [], dispatch = [];
+    const tA0 = performance.now();
+    for (const job of plan) {
+      const e = resources.get(job.id);
+      if (!e || !e.online) throw new Error('重放的資源 ' + job.id + ' 不在線（續訓需要與原分派相同的後端）');
+      const jobSeqs = job.idx.map((i) => seqs[i]);
+      const t0 = performance.now();
+      const r = await e.impl.gradient({ params: snapshotParams(), seqs: jobSeqs });
+      const ms = performance.now() - t0;
+      const bad = r.n !== jobSeqs.length ? '回報序列數 ' + r.n + ' 與送出的 ' + jobSeqs.length + ' 不符' : validateGrads(r.grads);
+      if (bad) throw new Error('重放失敗（' + job.id + '）：' + bad);
+      good.push({ w: jobSeqs.length / N, grads: r.grads, minIdx: Math.min.apply(null, job.idx) });
+      lossAcc += jobSeqs.length * r.loss; counted += jobSeqs.length;
+      timing.push({ id: job.id, n: jobSeqs.length, ms: typeof r.ms === 'number' ? r.ms : ms, probe: false });
+      dispatch.push({ round: 1, id: job.id, kind: job.kind, idx: job.idx.slice(), status: 'ok', ms: ms });
+    }
+    if (counted !== N) throw new Error('重放的序列數 ' + counted + ' 與步的序列數 ' + N + ' 不符');
+    return finishStep(N, good, lossAcc, timing, failures, dispatch, tA0, true);
+  }
+
+  async function step(seqs, opts) {
     if (!Array.isArray(seqs) || seqs.length === 0) throw new Error('一步至少要有 1 個序列');
+    if (opts && Array.isArray(opts.replay)) return replayStep(seqs, opts.replay);
     const N = seqs.length;
     const stepNo = t + 1;
     const ph = { tSchedWall: 0, tAccum: 0, tNorm: 0, tAdamW: 0 };
@@ -207,7 +234,12 @@ function createCoordinator(opts) {
       }
     }
     if (counted !== N) throw new Error('內部錯誤：計入序列 ' + counted + ' 與總數 ' + N + ' 不符');
+    return finishStep(N, good, lossAcc, timing, failures, dispatch, tA0, false);
+  }
 
+  // 一步的後半（加權平均、裁剪、AdamW、比例自適應、回傳）：實時步與重放步共用。replay＝true 時不更新速率與份額。
+  function finishStep(N, good, lossAcc, timing, failures, dispatch, tA0, replay) {
+    const ph = { tSchedWall: 0, tAccum: 0, tNorm: 0, tAdamW: 0 };
     // 加權平均梯度（依序列數；每個序列權重相同）。加總順序＝最小原始序列索引，與完成先後無關。
     good.sort((a, b) => a.minIdx - b.minIdx);
     const tAc = performance.now();
@@ -254,13 +286,13 @@ function createCoordinator(opts) {
     ph.tAdamW = performance.now() - tW;
     ph.tTotal = performance.now() - tA0;
 
-    // 速率與份額自適應（只用這一步實際有量到的資源）
-    for (const tm of timing) {
+    // 速率與份額自適應（只用這一步實際有量到的資源；重放步不更新，讓重放不改變排程狀態）
+    if (!replay) for (const tm of timing) {
       if (!(tm.ms > 0)) continue;
       const r = tm.n / tm.ms;
       rates[tm.id] = rates[tm.id] > 0 ? adapt.beta * rates[tm.id] + (1 - adapt.beta) * r : r;
     }
-    if (timing.length > 0) {
+    if (!replay && timing.length > 0) {
       const measured = timing.filter((tm) => tm.ms > 0).map((tm) => tm.id);
       const prev = Object.keys(shareMap || {}).map((id) => ({ id, share: shareMap[id] }));
       if (prev.length > 0) {
@@ -292,6 +324,15 @@ function createCoordinator(opts) {
     shares() { return Object.assign({}, shareMap || {}); },
     rates() { return Object.assign({}, rates); },
     steps() { return t; },
+    // 續訓用：優化器狀態（參數、M、V、步數）。回傳的陣列是拷貝。
+    getState() { const o = { P: {}, M: {}, V: {}, t: t }; names.forEach((k) => { o.P[k] = Float64Array.from(P[k]); o.M[k] = Float64Array.from(M[k]); o.V[k] = Float64Array.from(V[k]); }); return o; },
+    // 續訓用：載入狀態（名稱與長度必須與目前的參數一致；不一致就丟錯，不靜默覆寫）
+    loadState(st) {
+      if (!st || !st.P || !st.M || !st.V) throw new Error("loadState 需要 P、M、V");
+      names.forEach((k) => { for (const part of ["P", "M", "V"]) { if (!st[part][k] || st[part][k].length !== P[k].length) throw new Error("loadState：" + part + "." + k + " 缺少或長度不符"); } });
+      names.forEach((k) => { P[k].set(st.P[k]); M[k].set(st.M[k]); V[k].set(st.V[k]); });
+      t = st.t; shareMap = null;
+    },
   };
 }
 
