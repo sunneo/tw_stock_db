@@ -57,7 +57,10 @@ function adaptShares(prevShares, rates, opts) {
 }
 
 function createCoordinator(opts) {
-  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null, timeoutMult: DEFAULT_TIMEOUT_MULT, probeEvery: DEFAULT_PROBE_EVERY, warmupDeadlineMs: DEFAULT_WARMUP_DEADLINE_MS }, opts || {});
+  // 呼叫端常把沒設的選項以 undefined 傳進來（例如 timeoutMult: o.timeoutMult）；Object.assign 會把預設值蓋成 undefined，
+  // 結果截止＝NaN（setTimeout(NaN) 幾乎立刻觸發）、探測被關掉。所以 undefined 一律視為「沒設」，保留預設。
+  const definedOnly = (x) => { const out = {}; Object.keys(x || {}).forEach((k) => { if (x[k] !== undefined) out[k] = x[k]; }); return out; };
+  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null, timeoutMult: DEFAULT_TIMEOUT_MULT, probeEvery: DEFAULT_PROBE_EVERY, warmupDeadlineMs: DEFAULT_WARMUP_DEADLINE_MS }, definedOnly(opts));
   const adapt = Object.assign({}, DEFAULT_ADAPT, o.adapt || {});
   const resources = o.resources;
   const names = Object.keys(o.params);
