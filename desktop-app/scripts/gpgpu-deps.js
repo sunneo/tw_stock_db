@@ -49,10 +49,32 @@ function toModule(p) {
   return /\.(js|py)$/.test(base) ? base : base + '.js';
 }
 
+// 遞迴索引 .js 檔（W-8 之後模組在子目錄 core／ops／opencl／cudaweb／platform／tools）：以檔名為鍵，檔名在套件內唯一。
+const JS_SKIP = new Set(['.git', 'node_modules', 'examples', 'extensions', 'tests']);
+const jsIndexCache = {};
+function jsIndex(dir) {
+  if (jsIndexCache[dir]) return jsIndexCache[dir];
+  const idx = {};
+  (function walk(d) {
+    for (const f of fs.readdirSync(d)) {
+      const p = path.join(d, f);
+      if (fs.statSync(p).isDirectory()) { if (!JS_SKIP.has(f) && !f.startsWith('.')) walk(p); continue; }
+      if (/\.js$/.test(f) && !(f in idx)) idx[f] = p;
+    }
+  })(dir);
+  jsIndexCache[dir] = idx;
+  return idx;
+}
+const fileOf = (dir, f) => jsIndex(dir)[f];
+
+// 已知例外（分層違規不計入 violations，改列在 exceptions）。
+// gpu_fakes.js：測試用假裝置，留在 FloatingAssistant 當測試輔助，不進套件（W-5 決定，管理者 2026-11-29）。
+const EXCEPTIONS = { 'gpu_fakes.js': '測試輔助假裝置，留在 FloatingAssistant，不進套件（W-5 決定）' };
+
 function analyze(dir) {
-  const files = fs.readdirSync(dir).filter((f) => /\.js$/.test(f) && fs.statSync(path.join(dir, f)).isFile()).sort();
+  const files = Object.keys(jsIndex(dir)).sort();
   const src = {};
-  for (const f of files) src[f] = stripComments(fs.readFileSync(path.join(dir, f), 'utf8'));
+  for (const f of files) src[f] = stripComments(fs.readFileSync(fileOf(dir, f), 'utf8'));
 
   // UMD 提供方：name -> file（模組自己掛的）
   const provides = {};
@@ -86,7 +108,7 @@ function analyze(dir) {
     let m;
     const seen = new Set();
     while ((m = reReq.exec(text))) {
-      if (m[1].startsWith('../')) {
+      if (m[1].startsWith('../') && !files.includes(toModule(m[1]))) {
         // 跨資料夾（例如 ../studio/…）：只記錄，不納入分層判定
         const ext = path.posix.normalize('renderer/src/gpu/' + m[1]);
         const k = 'ext>' + ext;
@@ -142,16 +164,20 @@ function analyze(dir) {
   const layerOf = {};
   for (const f of files) layerOf[f] = classify(f);
 
-  const violations = edges.filter((e) => {
+  const isBad = (e) => {
     const a = rankOf(layerOf[e.from]);
     const b = rankOf(layerOf[e.to]);
     return a !== null && b !== null && a < b;
-  }).map((e) => ({ ...e, fromLayer: layerOf[e.from], toLayer: layerOf[e.to] }));
+  };
+  const violations = edges.filter((e) => isBad(e) && !EXCEPTIONS[e.from])
+    .map((e) => ({ ...e, fromLayer: layerOf[e.from], toLayer: layerOf[e.to] }));
+  const exceptions = edges.filter((e) => isBad(e) && EXCEPTIONS[e.from])
+    .map((e) => ({ ...e, fromLayer: layerOf[e.from], toLayer: layerOf[e.to], reason: EXCEPTIONS[e.from] }));
 
   const byLayer = {};
   for (const f of files) byLayer[layerOf[f]] = (byLayer[layerOf[f]] || []).concat(f);
 
-  return { files, layerOf, byLayer, edges, violations, provides, unresolvedUmd, injectWired, injectKeysRead, missingRequire, externalEdges };
+  return { files, layerOf, byLayer, edges, violations, exceptions, provides, unresolvedUmd, injectWired, injectKeysRead, missingRequire, externalEdges };
 }
 
 function formatMarkdown(r) {
@@ -200,7 +226,7 @@ const HOST_PATTERNS = [
 function hostRefs(dir, fileList) {
   const out = [];
   for (const f of fileList) {
-    const lines = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/);
+    const lines = fs.readFileSync(fileOf(dir, f) || path.join(dir, f), 'utf8').split(/\r?\n/);
     const hits = {};
     for (const ln of lines) {
       const t = ln.trim();
