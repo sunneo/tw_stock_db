@@ -12,7 +12,14 @@ const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-guided-ud-'));
 const rev = /const REV = "([^"]+)"/.exec(fs.readFileSync(path.join(app, 'main-ext.js'), 'utf8')); if (rev) fs.writeFileSync(path.join(ud, 'main-ext-rev.txt'), rev[1]);
 fs.writeFileSync(path.join(ud, 'desktop-settings.json'), '{"execEnabled":true,"execConfirmRequired":false}');
 let evalFile = path.join(__dirname, (process.env.FA_EVAL || 'studio_guided_flow') + '.eval.js');
-if (process.env.FA_BACKEND) { const tf = path.join(ud, 'eval_with_vars.js'); fs.writeFileSync(tf, 'var FA_EVAL_BACKEND=' + JSON.stringify(process.env.FA_BACKEND) + ';\n' + fs.readFileSync(evalFile, 'utf8')); evalFile = tf; }
+if (process.env.FA_BACKEND || process.env.FA_EVAL_DATA_FILE || process.env.FA_EVAL_VARS) {
+    // 評估檔是在渲染行程執行的函式本體；這裡在最前面加 var 宣告：FA_EVAL_BACKEND（後端）、FA_EVAL_DATA（資料檔的 JSON）、FA_EVAL_VARS（JSON 物件，欄位各成 FA_EVAL_VAR_<名稱>）
+    const tf = path.join(ud, 'eval_with_vars.js'); let pre = '';
+    if (process.env.FA_BACKEND) pre += 'var FA_EVAL_BACKEND=' + JSON.stringify(process.env.FA_BACKEND) + ';\n';
+    if (process.env.FA_EVAL_DATA_FILE) pre += 'var FA_EVAL_DATA=' + fs.readFileSync(process.env.FA_EVAL_DATA_FILE, 'utf8') + ';\n';
+    if (process.env.FA_EVAL_VARS) { const v = JSON.parse(process.env.FA_EVAL_VARS); for (const k of Object.keys(v)) pre += 'var FA_EVAL_VAR_' + k + '=' + JSON.stringify(v[k]) + ';\n'; }
+    fs.writeFileSync(tf, pre + fs.readFileSync(evalFile, 'utf8')); evalFile = tf;
+}
 const env = Object.assign({}, process.env, { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', FA_DEBUG_EVAL_FILE: evalFile, FA_DISABLE_MAIN_OVERLAY: '1', FA_BROWSER_CONTROL_PORT: process.argv[2] || '17952', ELECTRON_ENABLE_LOGGING: '1' });
 const p = spawn(exe, [app, '--no-sandbox', '--user-data-dir=' + ud], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 let out = '', shots = 0; const seen = new Set();
