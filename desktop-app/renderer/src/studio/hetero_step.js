@@ -101,7 +101,7 @@ function createCoordinator(opts) {
       .then((r) => ({ ok: true, r }), (err) => ({ ok: false, err }))
       .then((res) => {
         const ms = performance.now() - t0; inflight.delete(id);
-        if (TR) TR.push({ ev: 'end', id, kind: rec.kind, ok: res.ok, ms: Math.round(ms * 10) / 10, computeMs: res.ok && res.r && typeof res.r.computeMs === 'number' ? Math.round(res.r.computeMs * 10) / 10 : null, t: Date.now(), timedOutBefore: rec.status === 'timeout' });
+        if (TR) TR.push({ ev: 'end', id, kind: rec.kind, ok: res.ok, ms: Math.round(ms * 10) / 10, computeMs: res.ok && res.r && typeof res.r.computeMs === 'number' ? Math.round(res.r.computeMs * 10) / 10 : null, rMs: res.ok && res.r ? String(res.r.ms) : null, t: Date.now(), timedOutBefore: rec.status === 'timeout' });
         return Object.assign(res, { id, jobSeqs, rec, ms });
       });
     inflight.set(id, { p });
@@ -212,7 +212,7 @@ function createCoordinator(opts) {
         promises.forEach((p, k) => {
           const dl = deadlineOf(jobs[k]);
           timers[k] = setTimeout(() => {
-            if (TR) TR.push({ ev: 'deadline', id: jobs[k].id, kind: jobs[k].kind, dlMs: Math.round(dl), t: Date.now() });
+            if (TR) TR.push({ ev: 'deadline', id: jobs[k].id, kind: jobs[k].kind, n: jobs[k].seqs.length, rate: String(rates[jobs[k].id]), dl: String(dl), t: Date.now() });
             settle(k);
           }, dl);
           p.then((res) => { if (!settled[k]) { done.set(k, res); settle(k); } });
