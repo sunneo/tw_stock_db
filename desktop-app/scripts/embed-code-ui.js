@@ -22,6 +22,8 @@ function gpgpuVersionCheck() {
 }
 const GPGPU_VERSION = gpgpuVersionCheck();
 // 名稱 → 子目錄（js-gpgpu 的 layout.json；W-8）
+const { resolvePatched } = require('./gpgpu-patch.js');
+const GPGPU_PATCH_DIR = path.join(root, 'renderer', 'src', 'gpgpu-patches');
 const GPGPU_LAYOUT = GPGPU_VERSION ? JSON.parse(fs.readFileSync(path.join(GPGPU_DIR, 'layout.json'), 'utf8')).modules : {};
 function resolveSrc(...parts) {
     const abs = path.join(...parts);
@@ -30,7 +32,8 @@ function resolveSrc(...parts) {
     if (m && GPGPU_VERSION) {
         const file = path.basename(m[1]), name = file.replace(/\.(js|json)$/, '');
         const sub = GPGPU_LAYOUT[name];
-        if (sub) { const c = path.join(GPGPU_DIR, sub, file); if (fs.existsSync(c)) return c; }
+        // 補丁疊加層優先（scripts/gpgpu-patch.js）；沒有補丁就用子模組原檔
+        if (sub) { const c = resolvePatched(GPGPU_DIR, GPGPU_PATCH_DIR, sub, file); if (c) return c; }
     }
     return abs;
 }
@@ -148,7 +151,7 @@ function closureOf(dir, entries) {
 (function embedQwenGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of ['gpu_pool', 'nn_ops', 'infer_ops', 'onnx_lite', 'attn_ops', 'qwen_decode', 'qwen_decode_q4', 'qwen_gpu', 'qwen_chat', 'device_pick', 'gpu_mem', 'qwen_models', 'conv_ops', 'whisper_enc', 'whisper_gpu', 'whisper_attach', 'mm_ops', 'mm_geom', 'cpu_share', 'cpu_gemm', 'cpu_gemm_wasm', 'cpu_gemm_rows', 'cpu_gemm_offload', 'gpu_async_queue', 'mp_core', 'hetero_split', 'hetero_rates', 'hetero_rates_idb', 'kernel_select', 'mm_subgroup', 'mm_splitk', 'q8mm_splitk', 'conv_im2col', 'attn_splitkv', 'variant_race', 'profile_priors', 'variant_table', 'onnx_ops_more', 'onnx_interp', 'graph_session', 'bench_core', 'bench_run', 'llm_arch', 'llm_skeleton', 'llm_skeleton_gpu']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     // 原生子程序共用的生成參數與提示樣板（唯一實作在根目錄；renderer/src/gpu/nr_gen_params.js 只是 node 測試的轉接，不嵌入）
     for (const [n, f] of [['nr_gen_params', 'nr-gen-params.js'], ['nr_template', 'nr-template.js'], ['llm_web_core', 'renderer/src/studio/llm_web_core.js']]) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd(f) + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
