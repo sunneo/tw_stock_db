@@ -143,6 +143,25 @@ const maxDiff = (a, b) => { let m = 0; for (const k of Object.keys(b)) for (let 
     check('T8 新加入、首步慢十倍的資源不逾時', !r.dispatch.some((d) => d.id === 'C' && d.status === 'timeout'), r.dispatch);
   }
 
+  // T9（回歸，來自真實協作 traced run）：呼叫端把沒設的選項以 undefined 傳入（timeoutMult: undefined、probeEvery: undefined）。
+  // 之前會把預設蓋成 undefined → 截止＝NaN → 第 2 步的工作幾乎立刻逾時、反覆重分派。現在 undefined 視為沒設：截止必須是有限數、探測保留預設。
+  {
+    globalThis.__coopTrace = [];
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 40 }), B = fake('B', { delay: 40 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: undefined, probeEvery: undefined });
+    await coord.step(SEQS);            // 第 1 步：兩邊穩態
+    B.state.delay = 600;               // 第 2 步：B 慢到必須逾時（截止由 B 自己的速率算出，應為有限正數）
+    globalThis.__coopTrace.length = 0;
+    const r = await coord.step(SEQS);
+    const dl = globalThis.__coopTrace.filter((e) => e.ev === 'deadline' && e.id === 'B');
+    check('T9 B 的截止事件存在', dl.length > 0, globalThis.__coopTrace);
+    check('T9 B 的截止值是有限正數（不是 NaN）', dl.length > 0 && dl.every((e) => Number.isFinite(Number(e.dl)) && Number(e.dl) > 0), dl);
+    check('T9 B 慢所以逾時，A 不逾時（undefined 的 timeoutMult 視為沒設）', r.dispatch.some((d) => d.id === 'B' && d.status === 'timeout') && !r.dispatch.some((d) => d.id === 'A' && d.status === 'timeout'), r.dispatch);
+    globalThis.__coopTrace = null;
+  }
+
   console.log('\n' + ok + ' passed, ' + bad + ' failed');
   if (bad) process.exit(1);
 })().catch((e) => { console.error('ERROR', e && e.stack); process.exit(1); });
