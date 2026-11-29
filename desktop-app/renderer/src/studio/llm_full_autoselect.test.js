@@ -6,10 +6,11 @@ let ok = 0, bad = 0;
 const check = (n, c, d) => { if (c) { ok++; console.log('ok   ' + n); } else { bad++; console.log('FAIL ' + n + (d === undefined ? '' : ' ' + JSON.stringify(d).slice(0, 300))); } };
 
 // 中位數：去掉前 1 步（冷啟動）
-check('medianWarm 去冷啟動', A.medianWarm([900, 100, 200, 300]) === 200, A.medianWarm([900, 100, 200, 300]));
-check('medianWarm 偶數個取平均', A.medianWarm([0, 10, 20, 30, 40]) === 25, A.medianWarm([0, 10, 20, 30, 40]));
-check('medianWarm 沒有樣本為 null', A.medianWarm([5]) === null);
-check('medianWarm 忽略非數字', A.medianWarm([0, 'x', 10, NaN, 30]) === 20, A.medianWarm([0, 'x', 10, NaN, 30]));
+check('medianWarm 去冷啟動', A.medianWarm([900, 100, 200, 300], 1) === 200, A.medianWarm([900, 100, 200, 300], 1));
+check('medianWarm 偶數個取平均', A.medianWarm([0, 10, 20, 30, 40], 1) === 25, A.medianWarm([0, 10, 20, 30, 40], 1));
+check("預設去掉前 WARM 步（暖機）", A.medianWarm([9, 9, 9, 1, 3, 5, 7, 9]) === 5 && A.WARM === 3 && A.TRIAL === 8, A.medianWarm([9, 9, 9, 1, 3, 5, 7, 9]));
+check('medianWarm 沒有樣本為 null', A.medianWarm([5], 1) === null);
+check('medianWarm 忽略非數字', A.medianWarm([0, 'x', 10, NaN, 30], 1) === 20, A.medianWarm([0, 'x', 10, NaN, 30], 1));
 
 // 快取鍵：規模設定順序不影響；GPU 或版本變了鍵就變
 const cfgA = { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 3, qkNorm: true };

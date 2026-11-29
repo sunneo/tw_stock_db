@@ -79,10 +79,25 @@ embed('renderer/src/gpu/gpu_preload.js', 'GPUPRE-BEGIN', 'GPUPRE-END', 'FA_GPU_P
 // 用最小 require 墊片執行，new Function(FA_HEAD_SRC)() 回傳 FaHeadService（./gpu_core.js 對應到呼叫端先載入好的 window.FaGpuCore）。
 // llm_full 的 cudaweb 全參數步（nn_ops＋full_param_step_device 串成一段 CommonJS，require 墊片；gpu_core 取已載入的 window.FaGpuCore）。
 // new Function(FA_LLMFULL_GPU_SRC)() 回傳 { nn, fps }。見 renderer/src/studio/llm_full_run.js 的注入點。
+// 依 require('./x.js') 取閉包：缺一個模組執行時就 '沒有模組'（2026-11-29 實機發現 mm_geom 漏掉）
+// 依 require('./x.js') 取閉包：缺一個模組執行時就「沒有模組」（2026-11-29 實機發現 mm_geom 漏掉，llm_full 的 cudaweb 整條路徑不能跑）
+function closureOf(dir, entries) {
+    const out = []; const seen = new Set(); const q = entries.slice();
+    while (q.length) {
+        const n = q.shift(); if (seen.has(n)) continue; seen.add(n);
+        const f = path.join(root, 'renderer/src/' + dir + '/' + n + '.js');
+        if (!fs.existsSync(f)) throw new Error('closureOf 找不到 ' + n);
+        out.push(n);
+        const txt = fs.readFileSync(f, 'utf8');
+        const re = /require\(['"]\.\/([^'"]+)\.js['"]\)/g; let m;
+        while ((m = re.exec(txt))) q.push(m[1]);
+    }
+    return out;
+}
 (function embedLlmFullGpu() {
     const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device']) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
+    for (const n of closureOf('gpu', ['gpu_pool', 'nn_ops', 'train_fused', 'train_step_device', 'full_param_step_device']).filter((x) => x !== 'gpu_core')) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + rd('renderer/src/gpu/' + n + '.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^\\.\\//, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return { nn: req('nn_ops'), fps: req('full_param_step_device') };";
     const a = src.indexOf('/* LLMFULLGPU-BEGIN */'), b = src.indexOf('/* LLMFULLGPU-END */');
@@ -706,7 +721,7 @@ embedLiveModule('VPSTORE', 'FaVoiceprintStore', 'renderer/src/voice/voiceprint_s
 function embedStudio() {
     const dir = path.join(root, 'renderer/src/studio'); if (!fs.existsSync(path.join(dir, 'studio_server_core.js'))) return;
     const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
-    const UMD = ['asset_core', 'fatrain_core', 'storage_core', 'trainer_adapter', 'studio_layout_core', 'lora_registry_core', 'lora_route_core', 'lora_plan_core', 'lora_builtin_core', 'lora_apply_core', 'onnx_patch_core', 'lora_merge_core', 'lora_web_core', 'ingest_core', 'studio_howto_deck', 'model_types_core', 'cudaweb_coverage', 'checkpoint_core', 'llm_full_data', 'llm_full_run', 'model_eval_core', 'eval_groups_core', 'clean_core', 'builtin_assets_core', 'eval_core', 'sym_suites_core', 'sym_train_core', 'teacher_core', 'source_input_core', 'pipeline_core', 'pipeline_live_core', 'train_advice_core', 'lora_manage_core', 'pipeline_routes_core', 'pipeline_view_core', 'llm_export_core', 'llm_web_core', 'dataset_edit_core', 'dsl_expr_core', 'domain_spec_core', 'domain_eval_core', 'domain_demo_core', 'domain_routes_core', 'studio_server_core']; // 順序＝相依順序
+    const UMD = ['asset_core', 'fatrain_core', 'storage_core', 'trainer_adapter', 'studio_layout_core', 'lora_registry_core', 'lora_route_core', 'lora_plan_core', 'lora_builtin_core', 'lora_apply_core', 'onnx_patch_core', 'lora_merge_core', 'lora_web_core', 'ingest_core', 'studio_howto_deck', 'model_types_core', 'cudaweb_coverage', 'checkpoint_core', 'llm_full_data', 'llm_full_run', 'llm_full_autoselect', 'hetero_coop_prefs', 'model_eval_core', 'eval_groups_core', 'clean_core', 'builtin_assets_core', 'eval_core', 'sym_suites_core', 'sym_train_core', 'teacher_core', 'source_input_core', 'pipeline_core', 'pipeline_live_core', 'train_advice_core', 'lora_manage_core', 'pipeline_routes_core', 'pipeline_view_core', 'llm_export_core', 'llm_web_core', 'dataset_edit_core', 'dsl_expr_core', 'domain_spec_core', 'domain_eval_core', 'domain_demo_core', 'domain_routes_core', 'studio_server_core']; // 順序＝相依順序
     let code = 'const FaStudio = (function () {\nconst holder = {};\n';
     for (const n of UMD) code += '(function (module, self) {\n' + rd('renderer/src/studio/' + n + '.js') + '\n}).call(null, undefined, holder);\n';
     code += 'return holder;\n})();\nconst FA_STUDIO_SEED_COUNTS = ' + JSON.stringify(require('./domain-seed-counts.js').seedCounts(root)) + ';\nconst FA_STUDIO_LORA_DATA = ' + JSON.stringify(require('./domain-seed-counts.js').loraDatasets(root)) + '; // 領域包種子題數（建置時由 scripts/domain-seed-counts.js 從 domain_*.test.js 算出；打包後沒有測試檔）\nconst FA_STUDIO_LAYOUT_SRC = ' + lit(rd('renderer/src/studio/studio_layout_core.js')) + ';\nconst FA_STUDIO_LORA_MANAGE_SRC = ' + lit(rd('renderer/src/studio/lora_manage_core.js')) + ';\nconst FA_STUDIO_PIPELINE_VIEW_SRC = ' + lit(rd('renderer/src/studio/pipeline_view_core.js')) + ';\n';
