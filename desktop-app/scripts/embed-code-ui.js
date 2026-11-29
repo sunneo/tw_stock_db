@@ -119,8 +119,12 @@ function closureOf(dir, entries) {
         if (!fs.existsSync(f)) throw new Error('closureOf 找不到 ' + n);
         out.push(n);
         const txt = fs.readFileSync(f, 'utf8');
-        const re = /require\(['"]\.\/([^'"]+)\.js['"]\)/g; let m;
-        while ((m = re.exec(txt))) q.push(m[1]);
+        // W-8 之後子模組內會寫 require('../core/x.js')，所以要接受任意層的 ./ ../ 與子目錄名；只取檔名當模組名
+        const re = /require\(['"](?:\.\.?\/)+(?:[\w-]+\/)*([\w-]+)\.js['"]\)/g; let m;
+        while ((m = re.exec(txt))) {
+            // 只收「同一目錄」或「套件 layout 內」的模組；跨到 studio 等其他資料夾的 require 不屬於這個閉包
+            if (GPGPU_LAYOUT[m[1]] || fs.existsSync(path.join(root, 'renderer', 'src', dir, m[1] + '.js'))) q.push(m[1]);
+        }
     }
     return out;
 }
