@@ -1933,7 +1933,8 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - **P1 收尾**：第一輪第 1 段（協作 C 側速率口徑、損失遮罩、cpu-py 產品續訓）已交給 `bfs-p1` 工作階段；cpuload 離群、三方案驗證表、GPU 負載產生器改列第二輪。
 - **P2 缺口（依驗收總表）重新分配**：
   - 第一輪：(b) cpu-py 產品續訓（併入第 1 段）；(e) S5 cudaweb 注意力獨立測試與刻意破壞因果遮罩的反向驗證；(d) 中文長文件打包的小樣本驗證（對 HF 詞元逐 token）。
-  - 第二輪：(a) 產品 RSS 量測（需主行程量測工具）、大語料；S1 的 datasets 實際比對（本機未安裝 `datasets`，安裝需使用者同意，來源 PyPI）。
+  - 第一輪（補，2026-11-29）：S1 對真正的 `datasets` 逐 token 比對。使用者早已同意安裝；已裝在獨立虛擬環境 `E:\Temp\venv-datasets`（Python 3.10.4；datasets 5.2.0、tokenizers 0.23.3；不動全域環境，避免連帶升級 numpy 影響 cpu-py 的 torch）。用 `E:\Temp\venv-datasets\Scripts\python.exe` 重新產生 `fixtures/p2_pack_expected.json`（原本是等價重現）並比對讀取器輸出。
+  - 第二輪：(a) 產品 RSS 量測（需主行程量測工具）、大語料。
   - P9：(c) gated 真實下載整合。
 - **P3（原 P3 至 P7）**：P3 的前置是 P2 的 S1 至 S5；BFS 下 S1（datasets 比對）與 S5 以「第一輪的 (e)」為準先放行，S1 的真 datasets 比對留第二輪，風險是打包只對「等價重現」驗證，不是對 datasets 本身。
 - **上游注意**：P3 的 MoE 路由、VLM 影像運算、Diffusion（UNet／DiT）運算若 cudaweb 缺運算，需要的是 js-gpgpu 的新增（上游），不是改 FA 內的子模組檔案；做法是在 `D:\Downloads\js-gpgpu` 加運算與測試、由管理者推送後升 FA 的子模組指標（使用者 2026-11-29 同意：缺的運算直接加在 js-gpgpu 並推送；版本 1.1.0 起；子層只在本機寫與測試、不推）。
