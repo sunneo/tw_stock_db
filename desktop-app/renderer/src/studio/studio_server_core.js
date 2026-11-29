@@ -31,6 +31,7 @@
     const LFD = (typeof module === 'object' && module.exports) ? require('./llm_full_data.js') : root.FaLlmFullData;
     const LFR = (typeof module === 'object' && module.exports) ? require('./llm_full_run.js') : root.FaLlmFullRun;
     const LFA = (typeof module === 'object' && module.exports) ? require('./llm_full_autoselect.js') : root.FaLlmFullAutoselect;
+    const HCP = (typeof module === 'object' && module.exports) ? require('./hetero_coop_prefs.js') : root.FaHeteroCoopPrefs;
     const CKC = (typeof module === 'object' && module.exports) ? require('./checkpoint_core.js') : root.FaCheckpointCore;
     const CovM = (typeof module === 'object' && module.exports) ? require('./cudaweb_coverage.js') : root.FaCudawebCoverage;
     const TypesM = (typeof module === 'object' && module.exports) ? require('./model_types_core.js') : root.FaStudioModelTypes;
@@ -45,9 +46,9 @@
     const DEd = (typeof module === 'object' && module.exports) ? require('./dataset_edit_core.js') : root.FaStudioDatasetEdit;
     const MEv = (typeof module === 'object' && module.exports) ? require('./model_eval_core.js') : root.FaStudioModelEval;
     const EGr = (typeof module === 'object' && module.exports) ? require('./eval_groups_core.js') : root.FaStudioEvalGroups;
-    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, CKC, CovM, TypesM);
-    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, CKC, CovM, TypesM);
-})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, CKC, CovM, TypesM) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM);
+    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM);
+})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM) {
     'use strict';
     const KIND_LABEL = { colu: 'CoLU', blockly: '積木課程', matrix: '矩陣層', uml: 'UML 設計', trainer: '離線訓練器', lora: 'LoRA', llm: 'LLM 模型（匯出）' };
     const dec = (u) => new TextDecoder('utf-8').decode(u);
@@ -265,6 +266,17 @@
                     const p = Object.assign({}, h.prefsGet ? h.prefsGet() : {});
                     p.layout = body.reset ? Layout.defaults() : Layout.normalize(body.layout);
                     h.prefsSet(p); return ok({ layout: p.layout });
+                }
+                // ---- 協作開關（實驗功能，預設關）：偏好存在 prefs.heteroCoop；開啟需要 cudaweb 可用，否則寫原因不生效 ----
+                if (P === '/api/hetero/coop' && (method === 'GET' || method === 'POST')) {
+                    const cur = HCP.normalize(((h.prefsGet && h.prefsGet()) || {}).heteroCoop);
+                    const gpu = h.llmFullGpu ? await h.llmFullGpu().catch((e) => ({ device: null, reason: 'WebGPU 取得失敗：' + String((e && e.message) || e) })) : null;
+                    const cudaweb = { available: !!(gpu && gpu.device), reason: gpu && gpu.device ? '' : ((gpu && gpu.reason) || '這個環境沒有 WebGPU 裝置') };
+                    if (method === 'GET') return ok({ prefs: cur, canEnable: HCP.canEnable(cudaweb), note: HCP.NOTE, modes: HCP.MODES, shareRange: [HCP.SHARE_MIN, HCP.SHARE_MAX] });
+                    const r = HCP.apply(cur, body, cudaweb);
+                    if (!r.ok) return bad(409, r.reason);
+                    const p = Object.assign({}, h.prefsGet ? h.prefsGet() : {}); p.heteroCoop = r.prefs; h.prefsSet(p);
+                    return ok({ prefs: r.prefs, canEnable: HCP.canEnable(cudaweb), note: HCP.NOTE });
                 }
                 // ---- 資產 ----
                 if (method === 'GET' && P === '/api/assets') return ok({ groups: await listAssets(), storage: await fapNote() });
@@ -649,7 +661,8 @@
                             const autoSelect = async () => {
                                 const gpu = h.llmFullGpu ? await h.llmFullGpu().catch((e) => ({ device: null, reason: 'WebGPU 取得失敗：' + String((e && e.message) || e) })) : null;
                                 const gpuKey = gpu && gpu.device ? String(gpu.info || 'webgpu') : 'none';
-                                const key = LFA.makeKey({ cfg: job.cfg, gpu: gpuKey, version: h.appVersion || 'unknown' });
+                                const verRaw = typeof h.appVersion === 'function' ? await h.appVersion().catch(() => null) : h.appVersion;
+                                const key = LFA.makeKey({ cfg: job.cfg, gpu: gpuKey, version: verRaw || 'unknown' });
                                 const hit = autoCache.get(key);
                                 if (hit) return Object.assign({}, hit.decision, { cached: true, key: key, trials: hit.trials, at: hit.at });
                                 const trials = {};
