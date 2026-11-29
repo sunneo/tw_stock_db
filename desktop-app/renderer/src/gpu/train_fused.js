@@ -133,13 +133,7 @@ async function adamStepFused(m, gradsList, st, lr, opts) {
   return { info, n, K };
 }
 
-// 前向精度的能力分支。features：Set、陣列或物件（{ 'shader-f16': true }）。
-// 有 shader-f16 → f16 儲存、f32 累加；沒有 → f32。永遠不回傳 'cpu'。
-function pickForwardPrecision(features) {
-  const has = (name) => !!features && (typeof features.has === 'function' ? features.has(name)
-    : Array.isArray(features) ? features.includes(name) : !!features[name]);
-  if (has('shader-f16')) return { precision: 'f16', accum: 'f32', reason: 'shader-f16 可用' };
-  return { precision: 'f32', accum: 'f32', reason: '無 shader-f16，前向走 f32（不退 CPU）' };
-}
+// 前向精度的能力分支已搬到 device_pick.js（W-1）；這裡保留再匯出，既有呼叫端與測試不變。
+const { pickForwardPrecision } = require('./device_pick.js');
 
 module.exports = { WGSL_ADAMW_ACCUM, adamwAccumRef, adamwAccumF32, adamStepFused, pickForwardPrecision, U32 };

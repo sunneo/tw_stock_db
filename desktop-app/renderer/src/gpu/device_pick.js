@@ -69,4 +69,12 @@ async function probe(nav, nn) {
   } catch (e) { info.error = String((e && e.message) || e); }
   return { decision: decide(info), info };
 }
-module.exports = { decide, cpuBench, gpuBench, probe, FEATURES, MIN_GFLOPS, CPU_FACTOR };
+// 前向精度的能力分支（自 train_fused.js 搬來，W-1：讓 cudaweb_runtime 不再依賴訓練層）。
+// features：Set、陣列或物件（{ 'shader-f16': true }）。有 shader-f16 → f16 儲存、f32 累加；沒有 → f32。永遠不回傳 'cpu'。
+function pickForwardPrecision(features) {
+  const has = (name) => !!features && (typeof features.has === 'function' ? features.has(name)
+    : Array.isArray(features) ? features.includes(name) : !!features[name]);
+  if (has('shader-f16')) return { precision: 'f16', accum: 'f32', reason: 'shader-f16 可用' };
+  return { precision: 'f32', accum: 'f32', reason: '無 shader-f16，前向走 f32（不退 CPU）' };
+}
+module.exports = { decide, cpuBench, gpuBench, probe, FEATURES, MIN_GFLOPS, CPU_FACTOR, pickForwardPrecision };
