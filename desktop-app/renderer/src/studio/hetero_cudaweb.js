@@ -77,4 +77,4 @@ function createCudawebResource(opts) {
   return { id: o.id, kind: 'cudaweb', rate: typeof o.rate === 'number' && o.rate > 0 ? o.rate : null, impl };
 }
 
-module.exports = { createCudawebResource };
+(function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaHeteroCudaweb = factory(); })(typeof self !== 'undefined' ? self : this, function () { return { createCudawebResource: createCudawebResource }; });

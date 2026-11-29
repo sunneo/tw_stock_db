@@ -72,6 +72,45 @@ function unpackState(layout, files, t) {
   return st;
 }
 
+// 協作的 cpu-py 資源（經主行程）：每次梯度呼叫把參數打包成 base64（float64 小端序，依工作者回報的佈局順序），
+// 主行程（studio_host 的 studio_coop_cpu_grad）回傳同樣打包的梯度。callHost(op, payload, timeoutMs) → Promise。
+function f64ToB64(layout, map) {
+  let total = 0; layout.forEach((x) => { total += x[1]; });
+  const buf = new Float64Array(total); let off = 0;
+  for (const [name, len] of layout) { const a = map[name]; if (!a || a.length !== len) throw new Error('參數 ' + name + ' 長度不符'); buf.set(a, off); off += len; }
+  const u8 = new Uint8Array(buf.buffer);
+  let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+  return btoa(s);
+}
+function b64ToF64Map(b64, layout) {
+  const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const all = new Float64Array(u8.buffer);
+  const out = {}; let off = 0;
+  for (const [name, len] of layout) { out[name] = all.slice(off, off + len); off += len; }
+  if (off !== all.length) throw new Error('梯度長度與工作者佈局不符');
+  return out;
+}
+async function createHostCpuResource(o) {
+  if (typeof o.callHost !== 'function') throw new Error('createHostCpuResource 需要 callHost');
+  const r = await o.callHost('studio_coop_cpu_open', { cfg: o.cfg }, 120000);
+  if (!r || r.ok === false) throw new Error('cpu-py 協作無法開啟：' + String((r && r.error) || '未知原因'));
+  const layout = r.layout;
+  if (o.names) {
+    const a = layout.map((x) => x[0]).join(','), b = o.names.join(',');
+    if (a !== b) { try { o.callHost('studio_coop_cpu_close', { id: r.id }, 20000).catch(() => {}); } catch (_) { /* 已關閉 */ } throw new Error('cpu-py 工作者的參數順序與協調端不同（工作者 ' + layout.length + ' 個，協調端 ' + o.names.length + ' 個）'); }
+  }
+  const id = r.id;
+  const impl = {
+    async gradient({ params, seqs }) {
+      const g = await o.callHost('studio_coop_cpu_grad', { id: id, paramsB64: f64ToB64(layout, params), seqs: seqs }, o.timeoutMs || 600000);
+      if (!g || g.ok === false) throw new Error('cpu-py 梯度失敗：' + String((g && g.error) || '未知原因'));
+      return { loss: g.loss, n: g.n, grads: b64ToF64Map(g.gradsB64, layout), ms: g.ms };
+    },
+    close() { try { o.callHost('studio_coop_cpu_close', { id: id }, 20000).catch(() => {}); } catch (_) { /* 已關閉 */ } },
+  };
+  return { id: o.id || 'C', kind: 'cpu-py', rate: null, impl: impl, layout: layout };
+}
+
 function backendsOf(resources) {
   const out = {};
   resources.snapshot().forEach((r) => { out[r.id] = r.kind; });
@@ -153,5 +192,5 @@ function verifyReplayable(ckpt, resources) {
   return null;
 }
 
-return { CKPT_FORMAT, CKPT_VERSION, coopBatchIndices, runCoop, planFromDispatch, loadCheckpoint, verifyReplayable, packState, unpackState };
+return { CKPT_FORMAT, CKPT_VERSION, coopBatchIndices, runCoop, planFromDispatch, loadCheckpoint, verifyReplayable, packState, unpackState, f64ToB64, b64ToF64Map, createHostCpuResource };
 });
