@@ -1,0 +1,105 @@
+'use strict';
+// 異質排程（hetero_step.js 的逾時、探測回線、分派紀錄）的純邏輯測試：假資源（可設延遲、可設失敗）。
+// 用法：node renderer/src/studio/hetero_sched.test.js
+// 涵蓋：慢的一邊逾時 → 序列在同一步改由快的一邊重算（結果＝整批平均）；慢的一邊之後回來、結果丟棄、再被分派；
+//       離線的一邊到探測步時被探測，成功就回線；分派紀錄的索引與狀態正確；截止只由成功的完成決定（失敗很快回來不誤判）。
+const R = require('./hetero_resources.js');
+const S = require('./hetero_step.js');
+
+let ok = 0, bad = 0;
+const check = (name, c, d) => { if (c) { ok++; console.log('ok   ' + name); } else { bad++; console.log('FAIL ' + name + (d === undefined ? '' : ' ' + JSON.stringify(d).slice(0, 400))); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const LEN = { w: 6, b: 3 };
+function gradOf(seqs, params) {
+  const acc = { w: new Float64Array(LEN.w), b: new Float64Array(LEN.b) };
+  for (const s of seqs) {
+    for (let i = 0; i < LEN.w; i++) acc.w[i] += (Math.sin(s[0] * 0.7 + i) * 0.3 + params.w[i] * 0.2 + s[1] * 0.01) / seqs.length;
+    for (let i = 0; i < LEN.b; i++) acc.b[i] += (Math.cos(s[1] * 0.3 + i) * 0.4 - params.b[i] * 0.1) / seqs.length;
+  }
+  return { grads: acc, loss: 1, n: seqs.length };
+}
+// 假資源：delay（毫秒）、failing（true 就丟錯）、可在測試中改
+function fake(id, o) {
+  const st = Object.assign({ delay: 0, failing: false, calls: 0 }, o || {});
+  return { id, kind: 'cpu-py', rate: null, state: st, impl: { gradient: async ({ params, seqs }) => { st.calls += 1; if (st.failing) throw new Error('down'); await sleep(st.delay); return gradOf(seqs, params); } } };
+}
+function initParams() { return { w: Float64Array.from([0.1, -0.2, 0.3, 0.05, -0.4, 0.25]), b: Float64Array.from([0.02, -0.01, 0.07]) }; }
+const SEQS = [[1, 2], [3, 4], [5, 6], [7, 8]];
+const maxDiff = (a, b) => { let m = 0; for (const k of Object.keys(b)) for (let i = 0; i < b[k].length; i++) m = Math.max(m, Math.abs(a[k][i] - b[k][i])); return m; };
+
+(async () => {
+  // T1：慢的一邊逾時，序列改由快的一邊在同一步重算；結果＝整批平均
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 120 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0 });
+    const p0 = coord.getParams();
+    const r = await coord.step(SEQS);
+    const bRec = r.dispatch.find((d) => d.id === 'B' && d.round === 1);
+    check('T1 慢的一邊在第 1 輪被標為逾時（dispatch 有紀錄）', !!bRec && bRec.status === 'timeout', r.dispatch);
+    check('T1 逾時的序列在同一步由 A 重算（有 redispatch 紀錄）', r.dispatch.some((d) => d.id === 'A' && d.kind === 'redispatch' && d.status === 'ok'), r.dispatch);
+    check('T1 逾時不把 B 標為離線（慢不等於壞）', set.get('B').online === true, set.snapshot());
+    // 整批平均對拍：梯度加權平均 ＝ 整批 gradOf（與 4 個序列全部在一起算相同）
+    const ref = gradOf(SEQS, p0);
+    check('T1 同一步的平均梯度 ＝ 整批平均（不丟不重算）', maxDiff(r.grads, ref.grads) < 1e-12, { diff: maxDiff(r.grads, ref.grads) });
+    check('T1 步數、序列數正確（n=4、t=1）', r.n === 4 && r.t === 1, { n: r.n, t: r.t });
+  }
+
+  // T2：慢的一邊之後回來 → 結果被丟棄、資源恢復，下一步可再分派給它
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 120 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0 });
+    await coord.step(SEQS);
+    await sleep(200);   // 讓 B 的工作完成（結果丟棄）
+    B.state.delay = 0;  // B 變快了
+    const r2 = await coord.step(SEQS);
+    check('T2 慢的一邊回來後，下一步又被分派（有 B 的 normal 或 redispatch 工作）', r2.dispatch.some((d) => d.id === 'B' && d.status === 'ok'), r2.dispatch);
+    check('T2 下一步沒有逾時（B 已快，兩邊都完成）', !r2.dispatch.some((d) => d.status === 'timeout'), r2.dispatch);
+  }
+
+  // T3：離線的一邊到探測步時被探測，成功就回線
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 0, failing: true });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, probeEvery: 2, timeoutMult: 2 });
+    const r1 = await coord.step(SEQS);   // 步 1：B 失敗 → 離線；不是探測步
+    check('T3 步 1：B 失敗後離線', set.get('B').online === false, set.snapshot());
+    check('T3 步 1 不做探測（不是探測步）', !r1.dispatch.some((d) => d.kind === 'probe'), r1.dispatch);
+    B.state.failing = false;            // B 修好了
+    const p2 = coord.getParams();
+    const r2 = await coord.step(SEQS);   // 步 2：探測步
+    check('T3 步 2（探測步）：B 被探測（probe 紀錄）', r2.dispatch.some((d) => d.id === 'B' && d.kind === 'probe'), r2.dispatch);
+    check('T3 步 2：探測成功 → B 回線', set.get('B').online === true, set.snapshot());
+    check('T3 步 2：探測的那個序列有計入（n=4、梯度＝整批平均）', r2.n === 4 && maxDiff(r2.grads, gradOf(SEQS, p2).grads) < 1e-12, { n: r2.n, diff: maxDiff(r2.grads, gradOf(SEQS, p2).grads) });
+  }
+
+  // T4：分派紀錄的索引與狀態
+  {
+    const set = R.createResourceSet();
+    set.add(fake('A', { delay: 0 })); set.add(fake('B', { delay: 0 }));
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, probeEvery: 0 });
+    const r = await coord.step(SEQS);
+    const idx = r.dispatch.flatMap((d) => d.idx).sort((a, b) => a - b);
+    check('T4 分派紀錄的序列索引恰好是 0..N-1（無丟失、無重複）', JSON.stringify(idx) === JSON.stringify([0, 1, 2, 3]), idx);
+    check('T4 每個工作都有 ms 與 status', r.dispatch.every((d) => typeof d.status === 'string' && d.status !== 'running'), r.dispatch);
+  }
+
+  // T5：快的一邊失敗很快回來，不得把截止壓到 0（另一邊正常工作不被誤判逾時）
+  {
+    const set = R.createResourceSet();
+    set.add(fake('A', { delay: 60 })); set.add(fake('B', { delay: 0, failing: true }));
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0 });
+    const p5 = coord.getParams();
+    const r = await coord.step(SEQS);
+    check('T5 失敗很快回來時，A 的正常工作不被誤判逾時', !r.dispatch.some((d) => d.id === 'A' && d.status === 'timeout'), r.dispatch);
+    check('T5 結果＝整批平均', maxDiff(r.grads, gradOf(SEQS, p5).grads) < 1e-12, { diff: maxDiff(r.grads, gradOf(SEQS, p5).grads) });
+  }
+
+  console.log('\n' + ok + ' passed, ' + bad + ' failed');
+  if (bad) process.exit(1);
+})().catch((e) => { console.error('ERROR', e && e.stack); process.exit(1); });
