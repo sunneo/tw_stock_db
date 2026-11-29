@@ -64,6 +64,16 @@ async function check(name, fn) {
     batches.forEach((rows) => rows.forEach((w) => assert.strictEqual(w.length, W)));
   });
 
+  await check('打包真值（group_texts 等價，HF 詞元，無 datasets）：窗口 62 個與參考逐位一致', async () => {
+    const ref = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected.json'), 'utf8'));
+    assert.strictEqual(ref.T, 12); assert.strictEqual(ref.eos, EOS);
+    const r = P.createPretrainReader(readerOpts([memShard('a', shardBytes)], { T: 12 }));
+    const got = [];
+    for (;;) { const b = await r.nextBatch(1); if (!b) break; got.push(b.rows[0]); }
+    assert.strictEqual(got.length, ref.windows.length);
+    assert.deepStrictEqual(got, ref.windows);
+  });
+
   await check('分段大小 7、64、65536 產生的窗口完全相同（切行與分段無關）', async () => {
     const res = [];
     for (const cs of [7, 64, 65536]) {

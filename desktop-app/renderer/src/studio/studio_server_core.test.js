@@ -204,6 +204,23 @@ function mk(desktop, hostOps) {
   for (let i = 0; i < 50 && (await lf1.req('GET', '/api/llmfull/status')).j.state === 'running'; i++) await new Promise((res) => setTimeout(res, 10));
   r = await lf1.req('GET', '/api/llmfull/status');
   check('llm_full cudaweb：續訓步號接續為 4、5', r.j.records.map((x) => x.step).join() === '4,5' && r.j.ckpt.step === 5, r.j.records);
+  // P2：窗口直接給（body.rows）、讀取位置進檢查點、續訓核對讀取器位置與 next_batch
+  const ROWS4 = [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15]];
+  const dsAt = (w) => ({ epoch: 0, k: 0, lineOffset: 0, carry: [], windows: w, epochWindows: w, skipped: 0, sig: 'x' });
+  r = await lf1.req('POST', '/api/llmfull/start', { name: 'lf1', backend: 'cudaweb', rows: [[1, 2, 3]], steps: 1, cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
+  check('P2 rows：長度不符的窗口被拒絕（400）', r.s === 400 && /長度/.test(r.j.error), r.j);
+  r = await lf1.req('POST', '/api/llmfull/start', { name: 'lf1', backend: 'cudaweb', rows: ROWS4, steps: 2, dataState: dsAt(2), cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
+  check('P2 rows：直接給窗口可開始（200），不需要 trainText', r.s === 200 && r.j.started && r.j.rows === 3, r.j);
+  for (let i = 0; i < 50 && (await lf1.req('GET', '/api/llmfull/status')).j.state === 'running'; i++) await new Promise((res) => setTimeout(res, 10));
+  r = await lf1.req('GET', '/api/llmfull/status');
+  check('P2 讀取位置：完成的檢查點帶著 data_state（原樣回傳）', r.j.state === 'done' && r.j.ckpt && r.j.ckpt.data_state && r.j.ckpt.data_state.windows === 2, r.j.ckpt);
+  r = await lf1.req('POST', '/api/llmfull/start', { name: 'lf1', backend: 'cudaweb', rows: ROWS4, steps: 1, resume: true, dataStart: dsAt(1), dataState: dsAt(3), cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
+  check('P2 續訓：讀取器窗口與檢查點 next_batch 不一致 → 409 並寫明', r.s === 409 && /不一致/.test(r.j.error), r.j);
+  r = await lf1.req('POST', '/api/llmfull/start', { name: 'lf1', backend: 'cudaweb', rows: ROWS4, steps: 1, resume: true, dataStart: dsAt(2), dataState: dsAt(3), cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
+  check('P2 續訓：讀取器窗口與 next_batch 一致 → 接續（200）', r.s === 200 && r.j.resumed === true, r.j);
+  for (let i = 0; i < 50 && (await lf1.req('GET', '/api/llmfull/status')).j.state === 'running'; i++) await new Promise((res) => setTimeout(res, 10));
+  r = await lf1.req('GET', '/api/llmfull/status');
+  check('P2 續訓：檢查點更新為新的讀取位置', r.j.state === 'done' && r.j.ckpt.data_state && r.j.ckpt.data_state.windows === 3, r.j.ckpt);
   // cpu-py：主行程假的 start／status
   const lf2 = mk(true, { studio_probe: () => ({ ok: true, backends: [] }), studio_select: () => ({ ok: false, chosen: null, reason: 'x' }), studio_llmfull_start: (p) => ({ ok: true, jobId: 'pj1', rowsSeen: p.rows.length }), studio_llmfull_status: () => ({ ok: true, state: 'done', records: [{ step: 1, loss: 4.2, ms: 12 }], ckpt: { step: 1 } }) });
   r = await lf2.req('POST', '/api/llmfull/start', { name: 'lf2', backend: 'cpu-py', trainText: LFdata, steps: 1, cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
