@@ -663,7 +663,9 @@
                             const sleepMs = (ms) => new Promise((res) => setTimeout(res, ms));
                             const autoCache = LF.autoCache || (LF.autoCache = LFA.createCache());
                             const autoSelect = async () => {
+                                const aT0 = Date.now();
                                 const gpu = h.llmFullGpu ? await h.llmFullGpu().catch((e) => ({ device: null, reason: 'WebGPU 取得失敗：' + String((e && e.message) || e) })) : null;
+                                const gpuMs = Date.now() - aT0;
                                 const gpuKey = gpu && gpu.device ? String(gpu.info || 'webgpu') : 'none';
                                 const verRaw = typeof h.appVersion === 'function' ? await h.appVersion().catch(() => null) : h.appVersion;
                                 const key = LFA.makeKey({ cfg: job.cfg, gpu: gpuKey, version: verRaw || 'unknown' });
@@ -712,8 +714,10 @@
                                 }
                                 const decision = LFA.decide(trials.cudaweb, trials.cpuPy);
                                 const at = Date.now();
-                                autoCache.set(key, { decision: decision, trials: trials, at: at });
-                                return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at });
+                                // 等待時間分解（量測用）：gpu 取得、cudaweb 試跑、cpu-py 試跑（含啟動）、整段自動選擇
+                                const phases = { gpuMs: gpuMs, cudawebMs: trials.cudaweb.wallMs == null ? null : trials.cudaweb.wallMs, cpuPyMs: trials.cpuPy.wallMs == null ? null : trials.cpuPy.wallMs, cpuPySpawnMs: trials.cpuPy.spawnMs == null ? null : trials.cpuPy.spawnMs, totalMs: at - aT0 };
+                                autoCache.set(key, { decision: decision, trials: trials, at: at, phases: phases });
+                                return Object.assign({}, decision, { cached: false, key: key, trials: trials, at: at, phases: phases });
                             };
                             LF.state = 'selecting'; LF.name = name; LF.error = null;
                             try { selection = Object.assign({ mode: 'auto' }, await autoSelect()); }
