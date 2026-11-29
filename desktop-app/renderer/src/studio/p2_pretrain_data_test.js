@@ -64,8 +64,8 @@ async function check(name, fn) {
     batches.forEach((rows) => rows.forEach((w) => assert.strictEqual(w.length, W)));
   });
 
-  await check('打包真值（group_texts 等價，HF 詞元，無 datasets）：窗口 62 個與參考逐位一致', async () => {
-    const ref = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected.json'), 'utf8'));
+  await check('打包真值（datasets.Dataset.map(group_texts)，HF 詞元）：窗口 62 個與參考逐位一致', async () => {
+    const ref = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected_datasets.json'), 'utf8'));
     assert.strictEqual(ref.T, 12); assert.strictEqual(ref.eos, EOS);
     const r = P.createPretrainReader(readerOpts([memShard('a', shardBytes)], { T: 12 }));
     const got = [];
