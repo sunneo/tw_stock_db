@@ -29,12 +29,14 @@ const SEQS = [[1, 2], [3, 4], [5, 6], [7, 8]];
 const maxDiff = (a, b) => { let m = 0; for (const k of Object.keys(b)) for (let i = 0; i < b[k].length; i++) m = Math.max(m, Math.abs(a[k][i] - b[k][i])); return m; };
 
 (async () => {
-  // T1：慢的一邊逾時，序列改由快的一邊在同一步重算；結果＝整批平均
+  // T1：已有穩態速率的一邊突然變慢 → 以它自己的速率為基準逾時，序列改由另一邊在同一步重算；結果＝整批平均
   {
     const set = R.createResourceSet();
-    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 120 });
+    const A = fake('A', { delay: 40 }), B = fake('B', { delay: 40 });
     set.add(A); set.add(B);
     const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0 });
+    await coord.step(SEQS);            // 第 1 步：兩邊都完成，建立穩態速率
+    B.state.delay = 500;               // 第 2 步：B 突然慢很多（它自己的基準是 2×約 40 ms）
     const p0 = coord.getParams();
     const r = await coord.step(SEQS);
     const bRec = r.dispatch.find((d) => d.id === 'B' && d.round === 1);
@@ -44,7 +46,7 @@ const maxDiff = (a, b) => { let m = 0; for (const k of Object.keys(b)) for (let 
     // 整批平均對拍：梯度加權平均 ＝ 整批 gradOf（與 4 個序列全部在一起算相同）
     const ref = gradOf(SEQS, p0);
     check('T1 同一步的平均梯度 ＝ 整批平均（不丟不重算）', maxDiff(r.grads, ref.grads) < 1e-12, { diff: maxDiff(r.grads, ref.grads) });
-    check('T1 步數、序列數正確（n=4、t=1）', r.n === 4 && r.t === 1, { n: r.n, t: r.t });
+    check('T1 步數、序列數正確（n=4、第 2 步）', r.n === 4 && r.t === 2, { n: r.n, t: r.t });
   }
 
   // T2：慢的一邊之後回來 → 結果被丟棄、資源恢復，下一步可再分派給它
@@ -98,6 +100,47 @@ const maxDiff = (a, b) => { let m = 0; for (const k of Object.keys(b)) for (let 
     const r = await coord.step(SEQS);
     check('T5 失敗很快回來時，A 的正常工作不被誤判逾時', !r.dispatch.some((d) => d.id === 'A' && d.status === 'timeout'), r.dispatch);
     check('T5 結果＝整批平均', maxDiff(r.grads, gradOf(SEQS, p5).grads) < 1e-12, { diff: maxDiff(r.grads, gradOf(SEQS, p5).grads) });
+  }
+
+  // T6：一側首步慢十倍（它還沒有穩態速率）不應被當成慢或離線：不逾時、不離線、結果正確
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 300 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0, warmupDeadlineMs: 5000 });
+    const p6 = coord.getParams();
+    const r = await coord.step(SEQS);
+    check('T6 首步慢十倍的一側不逾時（沒有 timeout 紀錄）', !r.dispatch.some((d) => d.status === 'timeout'), r.dispatch);
+    check('T6 首步慢十倍的一側不離線', set.get('B').online === true, set.snapshot());
+    check('T6 結果＝整批平均（B 的工作確實計入）', maxDiff(r.grads, gradOf(SEQS, p6).grads) < 1e-12, { diff: maxDiff(r.grads, gradOf(SEQS, p6).grads) });
+  }
+
+  // T7：一側真的卡住（沒有穩態速率，只能靠獨立的寬基準）→ 仍會在基準內逾時，序列由另一邊重算
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 0 }), B = fake('B', { delay: 2000 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0, warmupDeadlineMs: 150 });
+    const p7 = coord.getParams();
+    const t0 = Date.now();
+    const r = await coord.step(SEQS);
+    const elapsed = Date.now() - t0;
+    check('T7 真的卡住的一側在寬基準內逾時（有 timeout 紀錄）', r.dispatch.some((d) => d.id === 'B' && d.status === 'timeout'), r.dispatch);
+    check('T7 逾時在基準附近發生（不等到卡住的一側回來）', elapsed < 1500, { elapsed: elapsed });
+    check('T7 序列由 A 重算，結果＝整批平均', maxDiff(r.grads, gradOf(SEQS, p7).grads) < 1e-12, { diff: maxDiff(r.grads, gradOf(SEQS, p7).grads) });
+  }
+
+  // T8：穩態之後新加入的一側首步慢十倍，不被當成慢：不逾時
+  {
+    const set = R.createResourceSet();
+    const A = fake('A', { delay: 20 }), B = fake('B', { delay: 20 });
+    set.add(A); set.add(B);
+    const coord = S.createCoordinator({ resources: set, params: initParams(), lr: 1e-3, timeoutMult: 2, probeEvery: 0, warmupDeadlineMs: 5000 });
+    await coord.step(SEQS);
+    const C = fake('C', { delay: 200 });   // 新資源：沒有速率，首步 200 ms（A、B 穩態約 20 ms，十倍）
+    set.add(C);
+    const r = await coord.step(SEQS);
+    check('T8 新加入、首步慢十倍的資源不逾時', !r.dispatch.some((d) => d.id === 'C' && d.status === 'timeout'), r.dispatch);
   }
 
   console.log('\n' + ok + ' passed, ' + bad + ' failed');

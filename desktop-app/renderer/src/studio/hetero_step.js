@@ -32,6 +32,8 @@ const DEFAULT_ADAPT = { alpha: 0.3, maxStep: 0.1, minShare: 0.1, maxShare: 0.9, 
 const DEFAULT_TIMEOUT_MULT = 2;
 const DEFAULT_PROBE_EVERY = 5;
 const MIN_DEADLINE_MS = 1;   // 只防止 0 ms 的量測；沒有其他寫死的毫秒門檻
+// 還沒有穩態速率的資源（它從沒完成過工作，例如首步含預熱）用這個獨立的寬基準：不跟別的資源比，只防真的卡住。
+const DEFAULT_WARMUP_DEADLINE_MS = 60000;
 
 // 比例自適應（純函式）：目標份額 ∝ 速率；每步只走 alpha 的比例，單步位移不超過 maxStep，份額夾在 [minShare, maxShare]。
 function adaptShares(prevShares, rates, opts) {
@@ -55,7 +57,7 @@ function adaptShares(prevShares, rates, opts) {
 }
 
 function createCoordinator(opts) {
-  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null, timeoutMult: DEFAULT_TIMEOUT_MULT, probeEvery: DEFAULT_PROBE_EVERY }, opts || {});
+  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null, timeoutMult: DEFAULT_TIMEOUT_MULT, probeEvery: DEFAULT_PROBE_EVERY, warmupDeadlineMs: DEFAULT_WARMUP_DEADLINE_MS }, opts || {});
   const adapt = Object.assign({}, DEFAULT_ADAPT, o.adapt || {});
   const resources = o.resources;
   const names = Object.keys(o.params);
@@ -92,9 +94,16 @@ function createCoordinator(opts) {
   function runJob(id, jobSeqs, rec) {
     const e = resources.get(id);
     const t0 = performance.now();
+    // 診斷用（預設關）：globalThis.__coopTrace 若是陣列，記錄每個工作的開始／結束（含逾時後才回來的）與資源自己量的 computeMs
+    const TR = (typeof globalThis !== 'undefined' && Array.isArray(globalThis.__coopTrace)) ? globalThis.__coopTrace : null;
+    if (TR) TR.push({ ev: 'start', id, kind: rec.kind, n: jobSeqs.length, t: Date.now() });
     const p = Promise.resolve().then(() => e.impl.gradient({ params: snapshotParams(), seqs: jobSeqs }))
       .then((r) => ({ ok: true, r }), (err) => ({ ok: false, err }))
-      .then((res) => { const ms = performance.now() - t0; inflight.delete(id); return Object.assign(res, { id, jobSeqs, rec, ms }); });
+      .then((res) => {
+        const ms = performance.now() - t0; inflight.delete(id);
+        if (TR) TR.push({ ev: 'end', id, kind: rec.kind, ok: res.ok, ms: Math.round(ms * 10) / 10, computeMs: res.ok && res.r && typeof res.r.computeMs === 'number' ? Math.round(res.r.computeMs * 10) / 10 : null, t: Date.now(), timedOutBefore: rec.status === 'timeout' });
+        return Object.assign(res, { id, jobSeqs, rec, ms });
+      });
     inflight.set(id, { p });
     return p;
   }
@@ -178,23 +187,36 @@ function createCoordinator(opts) {
       }
       if (jobs.length === 0) continue;
 
-      // 全部同時提交；第一個完成後設截止時間
+      // 全部同時提交。每個工作各自的截止（不跨資源比較，也不等別人先完成）：
+      //   有穩態速率的資源 ＝ timeoutMult × 它自己的預期牆鐘（序列數 ÷ 它自己的速率）；
+      //   還沒有速率的資源 ＝ 獨立的寬基準 warmupDeadlineMs（首步含預熱不會被當成慢，真的卡住仍會在基準內逾時）。
       const recs = jobs.map((j) => ({ round: rounds, id: j.id, kind: j.kind, idx: seqIdx(j.seqs), status: 'running', ms: null }));
       const promises = jobs.map((j, k) => runJob(j.id, j.seqs, recs[k]));
-      const done = new Map();   // 第 k 個工作 → 結果
+      const done = new Map();   // 第 k 個工作 → 結果（逾時的不在這裡）
+      const TR = (typeof globalThis !== 'undefined' && Array.isArray(globalThis.__coopTrace)) ? globalThis.__coopTrace : null;
+      const deadlineOf = (j) => (rates[j.id] > 0)
+        ? Math.max(o.timeoutMult * (j.seqs.length / rates[j.id]), MIN_DEADLINE_MS)
+        : o.warmupDeadlineMs;
       await new Promise((resolve) => {
-        let remaining = promises.length, timer = null;
-        const finish = () => { if (timer) clearTimeout(timer); resolve(); };
-        promises.forEach((p, k) => p.then((res) => {
-          done.set(k, res);
+        let remaining = promises.length;
+        const settled = new Array(promises.length).fill(false);
+        const timers = new Array(promises.length).fill(null);
+        const settle = (k) => {
+          if (settled[k]) return false;
+          settled[k] = true;
+          clearTimeout(timers[k]);
           remaining -= 1;
-          if (remaining === 0) return finish();
-          // 截止只由「成功」的完成決定：失敗很快回來（例如行程已關）不能把截止壓到 0，否則另一邊的正常工作會被誤判逾時
-          if (!timer && res.ok) {
-            const dl = Math.max(o.timeoutMult * res.ms, MIN_DEADLINE_MS);
-            timer = setTimeout(finish, dl);
-          }
-        }));
+          if (remaining === 0) resolve();
+          return true;
+        };
+        promises.forEach((p, k) => {
+          const dl = deadlineOf(jobs[k]);
+          timers[k] = setTimeout(() => {
+            if (TR) TR.push({ ev: 'deadline', id: jobs[k].id, kind: jobs[k].kind, dlMs: Math.round(dl), t: Date.now() });
+            settle(k);
+          }, dl);
+          p.then((res) => { if (!settled[k]) { done.set(k, res); settle(k); } });
+        });
       });
 
       // 逐一處理結果（依工作順序；加總順序另由 minIdx 決定，與完成先後無關）
