@@ -39,6 +39,19 @@ function rowsFromJsonl(jsonlText, T, V) {
   return { rows, skipped, lines };
 }
 
+// 預先打包好的窗口（P2：預訓練讀取器產生）→ 檢查後原樣回傳。每列必須是長 T+1 的整數陣列，值在 [0, V)。
+function validateRows(rows, T, V) {
+  if (!Array.isArray(rows) || !rows.length) throw new Error('llm_full：rows 必須是非空陣列');
+  rows.forEach((r, i) => {
+    if (!Array.isArray(r) || r.length !== T + 1) throw new Error('llm_full：第 ' + i + ' 列長度應為 ' + (T + 1) + '（實際 ' + (Array.isArray(r) ? r.length : 'non-array') + '）');
+    for (let k = 0; k < r.length; k++) {
+      const x = r[k];
+      if (!Number.isInteger(x) || x < 0 || x >= V) throw new Error('llm_full：第 ' + i + ' 列第 ' + k + ' 個詞元不合法（' + x + '，V=' + V + '）');
+    }
+  });
+  return rows;
+}
+
 // 工作檔的 job.json 內容（不含檔案路徑以外的細節；路徑由 writeJob 填）
 function makeJob(o) {
   const cfg = Object.assign({ V: 258, d: 32, L: 2, H: 4, kvH: 2, F: 64, T: 12, qkNorm: true }, o.cfg || {});
@@ -70,5 +83,5 @@ function makeInit(cfg, seed) {
   return { emb: n(cfg.V * d), nf: ones(d), layers };
 }
 
-return { makeInit, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256 };
+return { makeInit, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256, validateRows };
 });
