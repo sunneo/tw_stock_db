@@ -46,8 +46,8 @@
    "names": [
     "FA_LLMFULL_GPU_SRC"
    ],
-   "size": 184026,
-   "md5": "1a35dff0001806b0068315f09ebe823f"
+   "size": 196721,
+   "md5": "3e42bbe34c7596cf4817e42a0ed9bfbd"
   },
   "ktune": {
    "file": "chunks/ktune.js",
@@ -122,20 +122,21 @@
     "FA_STUDIO_LAYOUT_SRC",
     "FA_STUDIO_LORA_MANAGE_SRC",
     "FA_STUDIO_PIPELINE_VIEW_SRC",
+    "FA_STUDIO_GUIDED_SRC",
     "FA_WEBLORA_WORKER_SRC",
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1049653,
-   "md5": "ce65001fae37377a726dd097c12d7f71"
+   "size": 1109680,
+   "md5": "66705f89d581e0eda2c919e1e9293dd2"
   },
   "studioview": {
    "file": "chunks/studioview.js",
    "names": [
     "FA_STUDIO_VIEWER_HTML"
    ],
-   "size": 132198,
-   "md5": "dfe1dffde247a1d8236d22de582a3dca"
+   "size": 154967,
+   "md5": "57e954867496d87fba07c93d73f8e163"
   },
   "behavior": {
    "file": "chunks/behavior.js",
@@ -2215,7 +2216,7 @@
   }
  },
  "core": {
-  "size": 6974546,
-  "md5": "5020abcd95806cff8b0bd234efbbb503"
+  "size": 6974652,
+  "md5": "9dfe7cc76180a52d5b7bddd05958bf25"
  }
 }
