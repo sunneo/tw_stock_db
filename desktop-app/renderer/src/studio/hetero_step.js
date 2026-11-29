@@ -2,20 +2,26 @@
 'use strict';
 // 異質訓練的一步（資料並行，協調端）。純核心：資源的實作由呼叫端注入（impl.gradient）。
 //
-// 一步的流程：
-//   1. 依目前份額把 N 個序列切給各在線資源；全部同時提交（重疊：各資源各算各的，不互等）。
-//   2. 各資源回傳「自己那份的平均梯度」（只算梯度，不更新）。協調端依序列數加權平均 → 等同整批的平均梯度。
-//   3. 全域梯度範數裁剪（與 torch.nn.utils.clip_grad_norm_ 相同：coef = min(1, clip/(norm+1e-6))）。
-//   4. 協調端統一做 AdamW（decoupled wd；與 torch.optim.AdamW 相同的順序與偏差修正）。
-//   5. 下一步把更新後的參數分發給各資源（每次呼叫都帶上 params，各資源必須用它覆寫自己的權重）。
-//   6. 資源失敗：標記離線，它的那份序列重新切給其餘在線資源重算（已算的樣本不丟、不重複計入）。
-//   7. 比例自適應：每個資源的實測速率（序列數／毫秒，EMA）→ 目標份額 ∝ 速率 → 平滑、限步長、上下限。
+// 一步的流程（排程版，2026-11-29 依使用者指示：協作以排程處理忙、慢、離線，不以傳輸成本拒絕）：
+//   1. 依目前份額（由即時速率算出）把 N 個序列切給各「空閒」的在線資源；全部同時提交。
+//   2. 逾時（忙、慢）：第一個資源完成時量到它的牆鐘 w；其餘資源的截止時間＝第一個完成後 max(timeoutMult × w, 1 ms)。
+//      截止仍未回來的資源：本步結果丟棄，它的序列重新分派給已完成的資源（同一步內完成），它仍忙（不再分派），
+//      之後它自己回來時結果被丟棄、資源恢復空閒。截止時間只跟「同一步另一邊的實測時間」比，沒有寫死的毫秒數。
+//   3. 探測回線：離線的資源每 probeEvery 步各分到 1 個序列；成功（有效梯度）就回線，失敗維持離線、序列重新分派。
+//   4. 加權平均梯度（依序列數；合併順序固定為「最小原始序列索引」，同一份分派紀錄＝同樣的加總順序）。
+//   5. 全域梯度範數裁剪（與 torch.nn.utils.clip_grad_norm_ 相同：coef = min(1, clip/(norm+1e-6))）。
+//   6. 協調端統一做 AdamW（decoupled wd；與 torch.optim.AdamW 相同的順序與偏差修正）。
+//   7. 下一步把更新後的參數分發給各資源（每次呼叫都帶上 params，各資源必須用它覆寫自己的權重）。
+//   8. 比例自適應：每個資源的實測速率（序列數／毫秒，EMA）→ 目標份額 ∝ 速率 → 平滑、限步長、上下限。
+//   9. 分派紀錄：每一步回傳 dispatch（每個工作：輪次、資源、種類 normal／probe／redispatch、序列的原始索引、狀態 ok／bad／error／timeout、毫秒）。
+//      它是排程的診斷資料，也是續訓「逐位相同」的前提（同一份分派紀錄＝同樣的加總順序與同樣的序列歸屬）。
 //
-//   createCoordinator({ resources, params, lr, wd, clip, betas, eps, adapt })
+//   createCoordinator({ resources, params, lr, wd, clip, betas, eps, adapt, timeoutMult, probeEvery })
 //     resources：hetero_resources.createResourceSet() 的結果
 //     params：{ 名稱: Float64Array }（JS 佈局；初始權重）
 //     adapt：{ alpha, maxStep, minShare, maxShare, beta }（缺省用 DEFAULT_ADAPT）
-//   coord.step(seqs) → Promise<{ loss, gradNorm, t, n, shares, timing, failures }>
+//     timeoutMult（缺省 2）、probeEvery（缺省 5）
+//   coord.step(seqs) → Promise<{ loss, gradNorm, t, n, shares, timing, failures, dispatch, grads, phases }>
 //   coord.getParams() → 目前參數（拷貝）；coord.shares() → 目前份額
 //
 //   adaptShares(prevShares, rates, opts) → 新份額（純函式，給測試用）
@@ -23,6 +29,9 @@
 const HR = (typeof module === 'object' && module.exports) ? require('./hetero_resources.js') : (typeof self !== 'undefined' ? self : globalThis).FaHeteroResources;
 
 const DEFAULT_ADAPT = { alpha: 0.3, maxStep: 0.1, minShare: 0.1, maxShare: 0.9, beta: 0.5 };
+const DEFAULT_TIMEOUT_MULT = 2;
+const DEFAULT_PROBE_EVERY = 5;
+const MIN_DEADLINE_MS = 1;   // 只防止 0 ms 的量測；沒有其他寫死的毫秒門檻
 
 // 比例自適應（純函式）：目標份額 ∝ 速率；每步只走 alpha 的比例，單步位移不超過 maxStep，份額夾在 [minShare, maxShare]。
 function adaptShares(prevShares, rates, opts) {
@@ -46,7 +55,7 @@ function adaptShares(prevShares, rates, opts) {
 }
 
 function createCoordinator(opts) {
-  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null }, opts || {});
+  const o = Object.assign({ lr: 1e-3, wd: 0, clip: 1.0, betas: [0.9, 0.999], eps: 1e-8, adapt: null, timeoutMult: DEFAULT_TIMEOUT_MULT, probeEvery: DEFAULT_PROBE_EVERY }, opts || {});
   const adapt = Object.assign({}, DEFAULT_ADAPT, o.adapt || {});
   const resources = o.resources;
   const names = Object.keys(o.params);
@@ -55,10 +64,12 @@ function createCoordinator(opts) {
   let t = 0;
   const rates = {};           // 速率 EMA（序列數／毫秒）
   let shareMap = null;       // 目前份額（{id: share}）
+  const inflight = new Map(); // id → { p }：仍在計算的工作（含逾時後尚未回來的；它們不再被分派）
 
   function initShares(live) {
     if (shareMap) {
-      const cur = live.map((e) => ({ id: e.id, share: shareMap[e.id] > 0 ? shareMap[e.id] : 0 }));
+      // 尚未量到份額的資源（例如逾時後回來、或探測回線）給最低份額，讓它拿到序列、量到速率，之後再由比例自適應調整
+      const cur = live.map((e) => ({ id: e.id, share: shareMap[e.id] > 0 ? shareMap[e.id] : adapt.minShare }));
       if (cur.some((s) => s.share > 0)) return HR.normalizeShares(cur);
     }
     const fromRates = HR.sharesFromRates(live.map((e) => ({ id: e.id, rate: e.rate })));
@@ -77,70 +88,132 @@ function createCoordinator(opts) {
     return null;
   }
 
+  // 啟動一個工作（資源、序列）。結果統一成 { id, ok, r | err, ms, job }；完成後把 inflight 清掉（逾時的也一樣，它回來時就只是丟棄）。
+  function runJob(id, jobSeqs, rec) {
+    const e = resources.get(id);
+    const t0 = performance.now();
+    const p = Promise.resolve().then(() => e.impl.gradient({ params: snapshotParams(), seqs: jobSeqs }))
+      .then((r) => ({ ok: true, r }), (err) => ({ ok: false, err }))
+      .then((res) => { const ms = performance.now() - t0; inflight.delete(id); return Object.assign(res, { id, jobSeqs, rec, ms }); });
+    inflight.set(id, { p });
+    return p;
+  }
+
   async function step(seqs) {
     if (!Array.isArray(seqs) || seqs.length === 0) throw new Error('一步至少要有 1 個序列');
     const N = seqs.length;
+    const stepNo = t + 1;
     const ph = { tSchedWall: 0, tAccum: 0, tNorm: 0, tAdamW: 0 };
     const tA0 = performance.now();
-    const good = [];   // 本步成功的資源結果：{ w: 序列數÷N, grads }（加權在合併時一次做完）
+    const idxOf = new Map(); seqs.forEach((s, i) => { if (!idxOf.has(s)) idxOf.set(s, i); });
+    const good = [];   // 本步成功的資源結果：{ w, grads, minIdx }
     let lossAcc = 0, counted = 0;
-    const timing = [], failures = [];
+    const timing = [], failures = [], dispatch = [];
     let pending = seqs.slice();
     let rounds = 0;
-    const maxRounds = resources.snapshot().length + 3;
+    const maxRounds = resources.snapshot().length * 3 + 6;
+    const probeNow = o.probeEvery > 0 && stepNo % o.probeEvery === 0;
+    const seqIdx = (arr) => arr.map((s) => idxOf.get(s));
+    const minIdxOf = (arr) => Math.min.apply(null, seqIdx(arr));
+
     while (pending.length > 0) {
       if (++rounds > maxRounds) throw new Error('重新分派超過上限（資源反覆失敗）');
-      const live = resources.alive();
-      if (live.length === 0) throw new Error('沒有在線的訓練資源；這一步未完成（序列未丟失，可稍後重試）');
-      const cur = initShares(live);
-      shareMap = {}; cur.forEach((s) => { shareMap[s.id] = s.share; });
-      // 有實測速率（每個在線資源都有）→ 整數切分使最慢一邊的預測時間最小；否則用份額切分
-      const haveAll = live.every((e) => rates[e.id] > 0);
-      const assign = (haveAll && live.length <= 3)
-        ? HR.bestCounts(pending.length, live.map((e) => ({ id: e.id, rate: rates[e.id] })))
-        : HR.splitCounts(pending.length, cur);
-      const jobs = []; let cursor = 0;
-      for (const a of assign) {
-        if (a.count <= 0) continue;
-        jobs.push({ id: a.id, seqs: pending.slice(cursor, cursor + a.count) });
-        cursor += a.count;
+      const free = resources.alive().filter((e) => !inflight.has(e.id));
+      if (free.length === 0) {
+        if (inflight.size === 0) throw new Error('沒有在線的訓練資源；這一步未完成（序列未丟失，可稍後重試）');
+        // 所有在線資源都還忙（逾時尚未回來）：等任一個回來，再重排
+        await Promise.race(Array.from(inflight.values()).map((x) => x.p));
+        continue;
       }
-      pending = [];
-      const results = await Promise.all(jobs.map((j) => {
-        const e = resources.get(j.id);
-        const t0 = Date.now();
-        return Promise.resolve().then(() => e.impl.gradient({ params: snapshotParams(), seqs: j.seqs }))
-          .then((r) => ({ ok: true, j, r, wall: Date.now() - t0 }), (err) => ({ ok: false, j, err, wall: Date.now() - t0 }));
-      }));
-      for (const x of results) {
+      const cur = initShares(free);
+      // 探測：離線且空閒的資源各拿 1 個序列（不佔份額）
+      const jobs = [];
+      // 探測只在這一步的第一輪做（同一步內失敗的資源不反覆探測，否則重排會卡住）
+      if (probeNow && rounds === 1) {
+        for (const s of resources.snapshot()) {
+          if (s.online || inflight.has(s.id) || pending.length === 0) continue;
+          const seq = pending.shift();
+          jobs.push({ id: s.id, kind: 'probe', seqs: [seq] });
+        }
+      }
+      const toSplit = pending; pending = [];
+      if (toSplit.length > 0) {
+        const haveAll = free.every((e) => e.rate > 0 || rates[e.id] > 0);
+        const assign = (haveAll && free.length <= 3)
+          ? HR.bestCounts(toSplit.length, free.map((e) => ({ id: e.id, rate: rates[e.id] > 0 ? rates[e.id] : e.rate })))
+          : HR.splitCounts(toSplit.length, cur);
+        let cursor = 0;
+        for (const a of assign) {
+          if (a.count <= 0) continue;
+          jobs.push({ id: a.id, kind: rounds === 1 ? 'normal' : 'redispatch', seqs: toSplit.slice(cursor, cursor + a.count) });
+          cursor += a.count;
+        }
+      }
+      if (jobs.length === 0) continue;
+
+      // 全部同時提交；第一個完成後設截止時間
+      const recs = jobs.map((j) => ({ round: rounds, id: j.id, kind: j.kind, idx: seqIdx(j.seqs), status: 'running', ms: null }));
+      const promises = jobs.map((j, k) => runJob(j.id, j.seqs, recs[k]));
+      const done = new Map();   // 第 k 個工作 → 結果
+      await new Promise((resolve) => {
+        let remaining = promises.length, timer = null;
+        const finish = () => { if (timer) clearTimeout(timer); resolve(); };
+        promises.forEach((p, k) => p.then((res) => {
+          done.set(k, res);
+          remaining -= 1;
+          if (remaining === 0) return finish();
+          // 截止只由「成功」的完成決定：失敗很快回來（例如行程已關）不能把截止壓到 0，否則另一邊的正常工作會被誤判逾時
+          if (!timer && res.ok) {
+            const dl = Math.max(o.timeoutMult * res.ms, MIN_DEADLINE_MS);
+            timer = setTimeout(finish, dl);
+          }
+        }));
+      });
+
+      // 逐一處理結果（依工作順序；加總順序另由 minIdx 決定，與完成先後無關）
+      for (let k = 0; k < jobs.length; k++) {
+        const j = jobs[k], rec = recs[k];
+        if (!done.has(k)) {
+          // 逾時：丟棄；序列重新分派；資源仍忙，之後自行回來
+          rec.status = 'timeout';
+          failures.push({ id: j.id, error: '逾時（同步另一邊已完成，超過 ' + o.timeoutMult + ' 倍截止）' });
+          dispatch.push(rec);
+          pending.push(...j.seqs);
+          continue;
+        }
+        const x = done.get(k);
+        rec.ms = x.ms;
+        dispatch.push(rec);
         if (x.ok) {
-          // 回報的序列數必須等於實際送出的數量，否則加權會錯；梯度形狀也要對
-          const bad = x.r.n !== x.j.seqs.length ? '回報序列數 ' + x.r.n + ' 與送出的 ' + x.j.seqs.length + ' 不符' : validateGrads(x.r.grads);
+          const bad = x.r.n !== j.seqs.length ? '回報序列數 ' + x.r.n + ' 與送出的 ' + j.seqs.length + ' 不符' : validateGrads(x.r.grads);
           if (bad) {
-            failures.push({ id: x.j.id, error: bad });
-            resources.markOffline(x.j.id, bad);
-            pending.push(...x.j.seqs);
+            rec.status = 'bad'; failures.push({ id: j.id, error: bad });
+            resources.markOffline(j.id, bad);
+            pending.push(...j.seqs);
             continue;
           }
-          good.push({ w: x.j.seqs.length / N, grads: x.r.grads });
-          lossAcc += x.j.seqs.length * x.r.loss; counted += x.j.seqs.length;
-          timing.push({ id: x.j.id, n: x.j.seqs.length, ms: typeof x.r.ms === 'number' ? x.r.ms : x.wall });
+          rec.status = 'ok';
+          if (j.kind === 'probe') resources.markOnline(j.id);
+          good.push({ w: j.seqs.length / N, grads: x.r.grads, minIdx: minIdxOf(j.seqs) });
+          lossAcc += j.seqs.length * x.r.loss; counted += j.seqs.length;
+          timing.push({ id: j.id, n: j.seqs.length, ms: typeof x.r.ms === 'number' ? x.r.ms : x.ms, probe: j.kind === 'probe' });
         } else {
           const msg = String(x.err && x.err.message ? x.err.message : x.err);
-          failures.push({ id: x.j.id, error: msg });
-          resources.markOffline(x.j.id, msg);
-          pending.push(...x.j.seqs);
+          rec.status = j.kind === 'probe' ? 'probe-failed' : 'error';
+          failures.push({ id: j.id, error: msg });
+          resources.markOffline(j.id, msg);
+          pending.push(...j.seqs);
         }
       }
     }
     if (counted !== N) throw new Error('內部錯誤：計入序列 ' + counted + ' 與總數 ' + N + ' 不符');
 
-    // 加權平均梯度（依序列數；每個序列權重相同）：一次掃描完成「加權合併＋範數平方」（取代逐資源的 pass）
+    // 加權平均梯度（依序列數；每個序列權重相同）。加總順序＝最小原始序列索引，與完成先後無關。
+    good.sort((a, b) => a.minIdx - b.minIdx);
     const tAc = performance.now();
     const acc = {}; let sq = 0;
     for (const k of names) {
       const len = P[k].length, a = new Float64Array(len), R0 = good.length;
-      // 先把每個資源的同名陣列與權重取出（迴圈內不查物件），常見的 1～3 個資源用展開的迴圈
       const gs = good.map((r) => r.grads[k]), ws = good.map((r) => r.w);
       if (R0 === 1) {
         const g0 = gs[0], w0 = ws[0];
@@ -189,10 +262,14 @@ function createCoordinator(opts) {
     }
     if (timing.length > 0) {
       const measured = timing.filter((tm) => tm.ms > 0).map((tm) => tm.id);
-      const prev = Object.keys(shareMap).map((id) => ({ id, share: shareMap[id] }));
-      const ratesNow = {}; measured.forEach((id) => { ratesNow[id] = rates[id]; });
-      const next = adaptShares(prev, ratesNow, adapt);
-      shareMap = {}; next.forEach((s) => { shareMap[s.id] = s.share; });
+      const prev = Object.keys(shareMap || {}).map((id) => ({ id, share: shareMap[id] }));
+      if (prev.length > 0) {
+        const ratesNow = {}; measured.forEach((id) => { ratesNow[id] = rates[id]; });
+        const next = adaptShares(prev, ratesNow, adapt);
+        shareMap = {}; next.forEach((s) => { shareMap[s.id] = s.share; });
+      } else {
+        shareMap = {}; measured.forEach((id) => { shareMap[id] = 1 / measured.length; });
+      }
     }
 
     return {
@@ -202,9 +279,10 @@ function createCoordinator(opts) {
       phases: ph,            // 協調端各段時間（毫秒）：tAccum 梯度加權累加、tNorm 範數、tAdamW 更新、tTotal 整步（不含等資源）
       t,
       n: N,
-      shares: Object.assign({}, shareMap),
+      shares: Object.assign({}, shareMap || {}),
       timing,
       failures,
+      dispatch,              // 本步的分派紀錄（見檔頭第 9 點）
     };
   }
 
