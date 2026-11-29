@@ -22,7 +22,7 @@ const PEAK_GFLOPS = 127.4;
 (async () => {
   const out = { hardware: 'NVIDIA GeForce GT 720（GK208）；Chrome WebGPU', peakFlopsRef: PEAK_GFLOPS, correct: [], timing: [], error: null };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
     const core = mods.gpu_core.exports;
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('沒有 WebGPU 介面卡');

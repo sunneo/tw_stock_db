@@ -1,7 +1,7 @@
 'use strict';
 // cudaweb 真瀏覽器驗證用的本機伺服器（只綁 127.0.0.1）。
 // 用法：node scripts/eval/cudaweb_browser.js [埠，預設 18765]，然後用真的 Chrome 開 http://127.0.0.1:18765/
-// 頁面會載入 renderer/src/gpu/gpu_core.js 與 nn_ops.js（nn_ops 是 CommonJS，這裡包一層 require 墊片），
+// 頁面會載入 renderer/src/gpgpu/core/gpu_core.js 與 nn_ops.js（nn_ops 是 CommonJS，這裡包一層 require 墊片），
 // 跑 scripts/eval/cudaweb_gpu.eval.js（沿用不改）加上五個訓練核心與 CPU 參考版的逐項比對，
 // 結果顯示在頁面上，同時 POST 到 /result，由本伺服器寫到 scripts/eval/cudaweb_browser.result.json。
 const http = require('http'), fs = require('fs'), path = require('path');
@@ -66,8 +66,8 @@ http.createServer((req, res) => {
     if (req.url === '/' || req.url.startsWith('/?')) {
         return send(200, 'text/html', PAGE);
     }
-    if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
-    if (req.url === '/nn_ops.js') return send(200, 'application/javascript', 'window.__nnLoad=function(){var module={exports:{}};var exports=module.exports;function require(n){if(n===\'./gpu_core.js\')return window.FaGpuCore;throw new Error(\'no \'+n)}\n' + rd('renderer/src/gpu/nn_ops.js') + '\nreturn module.exports};');
+    if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
+    if (req.url === '/nn_ops.js') return send(200, 'application/javascript', 'window.__nnLoad=function(){var module={exports:{}};var exports=module.exports;function require(n){if(n===\'./gpu_core.js\')return window.FaGpuCore;throw new Error(\'no \'+n)}\n' + rd('renderer/src/gpgpu/ops/nn_ops.js') + '\nreturn module.exports};');
     if (req.url === '/eval.js') return send(200, 'application/javascript', rd('scripts/eval/cudaweb_gpu.eval.js'));
     if (req.url === '/nn_checks.js') return send(200, 'application/javascript', NN_CHECKS);
     if (req.url === '/result' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { fs.writeFileSync(path.join(__dirname, 'cudaweb_browser.result.json'), b); send(200, 'text/plain', 'ok'); }); return; }

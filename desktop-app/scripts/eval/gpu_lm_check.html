@@ -8,8 +8,8 @@
 <h1>SmolVLM 語言解碼器：GPU（cudaweb gemv）對 CPU 與 ORT</h1>
 <p>權重來自 <code>http://127.0.0.1:8766/gpu-test/</code>（由 scripts/eval/smolvlm_lm_gpu_dump.js 產生）。結果寫在 <code>window.__res</code>。</p>
 <pre id="out">執行中…</pre>
-<script src="/renderer/src/gpu/kernel_gen.js"></script>
-<script src="/renderer/src/gpu/gpu_core.js"></script>
+<script src="/renderer/src/gpgpu/core/kernel_gen.js"></script>
+<script src="/renderer/src/gpgpu/core/gpu_core.js"></script>
 <script src="/renderer/src/gpu/llm_arch.js"></script>
 <script src="/renderer/src/gpu/llm_skeleton.js"></script>
 <script src="/renderer/src/gpu/llm_skeleton_gpu.js"></script>

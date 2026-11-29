@@ -13,11 +13,11 @@ const log = (s) => { (window.__log = window.__log || []).push(s); document.body.
     const qp = new URLSearchParams(location.search);
     const M = +qp.get('M'), K = +qp.get('K'), N = +qp.get('N'), kind = qp.get('kernel') || 'r8';
     out.shape = [M, K, N]; out.kernel = kind;
-    const kgSrc = await (await fetch('../../renderer/src/gpu/kernel_gen.js', { cache: 'no-store' })).text();
+    const kgSrc = await (await fetch('../../renderer/src/gpgpu/core/kernel_gen.js', { cache: 'no-store' })).text();
     const kgm = { exports: {} };
     new Function('module', 'exports', kgSrc)(kgm, kgm.exports);
     // before=1：改載入 G1 之前的 gpu_core（HEAD 版，手寫 v4／R8），同一頁同一計時法比較
-    const coreUrl = qp.get('before') ? '_tmp_before_gpu_core.js' : '../../renderer/src/gpu/gpu_core.js';
+    const coreUrl = qp.get('before') ? '_tmp_before_gpu_core.js' : '../../renderer/src/gpgpu/core/gpu_core.js';
     const src = await (await fetch(coreUrl, { cache: 'no-store' })).text();
     const m = { exports: {} };
     new Function('module', 'exports', 'require', src)(m, m.exports, (p) => { if (/kernel_gen/.test(p)) return kgm.exports; throw new Error('no module ' + p); });

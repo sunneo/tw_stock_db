@@ -9,8 +9,8 @@ const M = require('../../renderer/src/tts/moss_core.js');
 const MG = require('../../renderer/src/gpu/moss_decoder.js');
 const ML = require('../../renderer/src/gpu/moss_local.js');
 const MS = require('../../renderer/src/gpu/moss_sampling.js');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const OI = require('../../renderer/src/gpu/onnx_interp.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const OI = require('../../renderer/src/gpgpu/ops/onnx_interp.js');
 
 const dir = process.argv[2];
 const text = process.argv[3] || '你好';

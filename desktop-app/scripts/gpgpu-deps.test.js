@@ -51,14 +51,17 @@ try {
 }
 
 // 3) 真實 gpu 資料夾：已知的違規必須被找到（若日後修掉，這裡要同步改）
-const realDir = path.join(__dirname, '..', 'renderer', 'src', 'gpu');
+// W-8：套件已移到子模組 renderer/src/gpgpu（遞迴掃描子目錄）
+const realDir = path.join(__dirname, '..', 'renderer', 'src', 'gpgpu');
 const real = analyze(realDir);
+// gpu_fakes 留在 FloatingAssistant（renderer/src/gpu），不在子模組，所以例外要從 FA 的 gpu 資料夾掃
+const faGpu = analyze(path.join(__dirname, '..', 'renderer', 'src', 'gpu'));
 const known = [
   ['gpu_fakes.js', 'nn_ops.js'],
   ['gpu_fakes.js', 'train_fused.js'],
 ];
 for (const [from, to] of known) {
-  assert.ok(real.exceptions.some((v) => v.from === from && v.to === to), '已知例外缺失：' + from + ' → ' + to);
+  assert.ok(faGpu.exceptions.some((v) => v.from === from && v.to === to), '已知例外缺失：' + from + ' → ' + to);
 }
 // W-1 已消除：cudaweb_runtime 不再依賴 train_fused；W-3：kir_host_hooks 本來就是注入（mods），不是全域依賴
 assert.ok(!real.violations.some((v) => v.from === 'cudaweb_runtime.js'), 'cudaweb_runtime 不應再有違規（W-1）');
@@ -67,15 +70,18 @@ assert.ok(!real.violations.some((v) => v.from === 'kir_host_hooks.js'), 'kir_hos
 assert.ok(!real.violations.some((v) => v.from === 'graph_session.js' || v.from === 'head_service.js' || v.from === 'infer_poc_core.js'), 'W-4 之後 graph_session、head_service、infer_poc_core 不應違規');
 assert.strictEqual(real.violations.length, 0, '真實資料夾的違規應為 0（gpu_fakes 為已知例外）：' + JSON.stringify(real.violations.slice(0, 3)));
 assert.ok(real.files.length > 100, '檔案數異常：' + real.files.length);
-assert.ok(real.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 gpu → studio 的跨資料夾 require');
+assert.ok(faGpu.externalEdges.some((x) => x.to.includes('studio/llm_full_data.js')), '應找到 FA gpu → studio 的跨資料夾 require');
 
 // 4) studio → gpu（正式程式）：backend_cudaweb.js 直接 require nn_ops 與 train_step_device；studio_host.js 讀 FaCudawebRuntime
 const { analyzeStudio, hostRefs } = require('./gpgpu-deps.js');
 const studioDir = path.join(__dirname, '..', 'renderer', 'src', 'studio');
-const st = analyzeStudio(realDir, studioDir);
+// studio 掃描用 FA 的 gpu 資料夾（含轉接檔與 train_step_device／gpu_fakes，這些留在 FA）
+const st = analyzeStudio(path.join(__dirname, '..', 'renderer', 'src', 'gpu'), studioDir);
 assert.ok(st.requires.some((r) => r.from === 'backend_cudaweb.js' && r.to === 'nn_ops.js' && !r.missing), 'studio 直接 require nn_ops');
 assert.ok(st.inject.some((i) => i.from === 'backend_cudaweb.js' && i.key === 'TS' && i.to === 'train_step_device.js' && i.direct), 'studio 直接注入 train_step_device');
-assert.ok(st.umd.some((u) => u.from === 'studio_host.js' && u.detail === 'FaCudawebRuntime'), 'studio_host 讀 FaCudawebRuntime');
+// FaCudawebRuntime 來自子模組（cudaweb/），用子模組資料夾掃 UMD 全域
+const stG = analyzeStudio(realDir, studioDir);
+assert.ok(stG.umd.some((u) => u.from === 'studio_host.js' && u.detail === 'FaCudawebRuntime'), 'studio_host 讀 FaCudawebRuntime');
 assert.ok(st.requires.every((r) => !r.missing), 'studio 的 gpu 目標都存在');
 // 5) 宿主掃描只看程式行：註解裡的字樣不算
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gpgpu-host-'));

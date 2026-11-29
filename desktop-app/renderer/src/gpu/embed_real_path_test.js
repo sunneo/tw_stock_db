@@ -19,10 +19,13 @@ const embedded = new Set(Array.from(qwenList.matchAll(/'([a-z0-9_]+)'/g)).map((m
 embedded.add('gpu_core');
 
 // (1) 嵌入清單涵蓋 mm_ops 與 cpu_share 的所有相對 require
-const gpuDir = __dirname;
+// W-8：模組在子模組 renderer/src/gpgpu 的子目錄，用 layout.json 找檔案
+const gpuDir = path.join(root, 'renderer', 'src', 'gpgpu');
+const LAYOUT = JSON.parse(fs.readFileSync(path.join(gpuDir, 'layout.json'), 'utf8')).modules;
+const modPath = (n) => path.join(gpuDir, LAYOUT[n], n + '.js');
 for (const mod of ['mm_ops', 'cpu_share', 'cpu_gemm', 'cpu_gemm_rows', 'cpu_gemm_wasm', 'cpu_gemm_offload']) {
-  const src = fs.readFileSync(path.join(gpuDir, mod + '.js'), 'utf8');
-  for (const m of src.matchAll(/require\('\.\/([a-z0-9_]+)\.js'\)/g)) {
+  const src = fs.readFileSync(modPath(mod), 'utf8');
+  for (const m of src.matchAll(/require\('(?:\.\.?\/)+(?:[a-z]+\/)*([a-z0-9_]+)\.js'\)/g)) {
     assert.ok(embedded.has(m[1]), `${mod}.js 會 require ${m[1]}，但它不在嵌入清單（桌面版會靜默失效）`);
   }
 }
@@ -31,12 +34,12 @@ console.log('ok 嵌入清單涵蓋 mm_ops／cpu_share／cpu_gemm* 的所有 requ
 // (2) 只認得嵌入清單的 require 載入模組（模擬桌面版的 MODS 行為）
 const cache = new Map();
 function embedRequire(name) {
-  const base = name.replace(/^\.\//, '').replace(/\.js$/, '');
+  const base = name.replace(/^(\.\.?\/)+([a-z]+\/)*/, '').replace(/\.js$/, '');
   if (!embedded.has(base)) throw new Error('模組不在嵌入清單：' + base);
   if (cache.has(base)) return cache.get(base).exports;
   const mod = { exports: {} };
   cache.set(base, mod);
-  const code = fs.readFileSync(path.join(gpuDir, base + '.js'), 'utf8');
+  const code = fs.readFileSync(modPath(base), 'utf8');
   const ctx = vm.createContext({ module: mod, exports: mod.exports, require: embedRequire, console, Float32Array, Float64Array, Int32Array, Uint8Array, Map, Set, WeakMap, Math, Number, String, Object, Array, Error, JSON, Promise, TextEncoder, TextDecoder, setTimeout, clearTimeout, queueMicrotask, performance, globalThis: undefined, navigator: undefined, WebAssembly, Buffer: undefined, process: undefined, localStorage: undefined, SharedArrayBuffer: undefined });
   vm.runInContext(code, ctx, { filename: base + '.js' });
   return mod.exports;

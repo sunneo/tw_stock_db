@@ -7,8 +7,8 @@
 const fs = require('fs'), path = require('path');
 const ort = require(path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));
 const LLM = require('../../renderer/src/studio/llm_web_core.js');
-const HS = require('../../renderer/src/gpu/head_service.js');
-const OPS = require('../../renderer/src/gpu/infer_ops.js');
+const HS = require('../../renderer/src/gpgpu/ops/head_service.js');
+const OPS = require('../../renderer/src/gpgpu/ops/infer_ops.js');
 const base = path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-models', 'qwen3-0.6b-q8');
 const modelBytes = new Uint8Array(fs.readFileSync(path.join(base, 'onnx', 'model_quantized.onnx')));
 const tokj = JSON.parse(fs.readFileSync(path.join(base, 'tokenizer.json'), 'utf8'));

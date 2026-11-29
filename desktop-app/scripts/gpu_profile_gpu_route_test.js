@@ -4,8 +4,8 @@
 // 強制走 GPU 後應量到 4 個 GPU 點，內插得交界點約 1.6e8；量測結束交界點要還原。另外：正常決策要讀到 fa_gpu_profile 的新交界點。
 const assert = require('assert');
 const fs = require('fs'), path = require('path');
-const OFF = require('../renderer/src/gpu/cpu_gemm_offload.js');
-const HS = require('../renderer/src/gpu/hetero_split.js');
+const OFF = require('../renderer/src/gpgpu/ops/cpu_gemm_offload.js');
+const HS = require('../renderer/src/gpgpu/ops/hetero_split.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'renderer/src/floating-assistant.js'), 'utf8').split('\r\n').join('\n');
 const vs = src.indexOf('/* GPUVIEW-BEGIN */'), ve = src.indexOf('/* GPUVIEW-END */');
 const L = new Function(src.slice(vs, ve) + '\nreturn { faForceGpuRoute, faGpuPointsVerdict, faProfilePlan };')();
@@ -78,7 +78,7 @@ function gpuLoop(mm) {
 {
   const store = { fa_gpu_profile: JSON.stringify({ crossoverFlops: 1.6e8, crossoverAllCpu: false }) };
   global.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: () => {} };
-  const modPath = require.resolve('../renderer/src/gpu/mm_ops.js');
+  const modPath = require.resolve('../renderer/src/gpgpu/ops/mm_ops.js');
   delete require.cache[modPath];
   const MM = require(modPath);
   const st = MM.getOffloadStatus();

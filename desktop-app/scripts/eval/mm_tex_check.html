@@ -17,7 +17,7 @@ const same = (x, y) => { if (x.length !== y.length) return false; for (let i = 0
 (async () => {
   const out = { adapter: null, shapes: {}, allPass: false, error: null, done: false };
   try {
-    await loadMod('o1m_tex', '../../renderer/src/gpu/o1m_tex.js');
+    await loadMod('o1m_tex', '../../renderer/src/gpgpu/ops/o1m_tex.js');
     const TX = mods.o1m_tex.exports;
     const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('沒有 WebGPU 介面卡');

@@ -9,7 +9,7 @@ const log = (s) => { (window.__log = window.__log || []).push(s); document.body.
   const out = { adapter: null, lost: null, rungs: [] };
   window.__out = out;
   try {
-    const kgSrc = await (await fetch('../../renderer/src/gpu/kernel_gen.js', { cache: 'no-store' })).text();
+    const kgSrc = await (await fetch('../../renderer/src/gpgpu/core/kernel_gen.js', { cache: 'no-store' })).text();
     const kgm = { exports: {} };
     new Function('module', 'exports', kgSrc)(kgm, kgm.exports);
     const KG = kgm.exports;

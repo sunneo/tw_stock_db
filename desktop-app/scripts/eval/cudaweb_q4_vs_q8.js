@@ -5,8 +5,8 @@
 // 對照組：刻意把 nibble 順序對調，誤差應該大很多，證明比較有鑑別力。
 // 用法：node scripts/eval/cudaweb_q4_vs_q8.js <q4f16 模型路徑>
 const fs = require('fs'), path = require('path'), os = require('os');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
-const R = require('../../renderer/src/gpu/matmulnbits_ref.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
+const R = require('../../renderer/src/gpgpu/ops/matmulnbits_ref.js');
 const q4Path = process.argv[2];
 if (!q4Path) { console.error('用法：node scripts/eval/cudaweb_q4_vs_q8.js <q4f16 模型路徑>'); process.exit(2); }
 const q8Path = path.join(process.env.APPDATA, 'floating-assistant-desktop', 'native-models', 'qwen3-0.6b-q8', 'onnx', 'model_quantized.onnx');

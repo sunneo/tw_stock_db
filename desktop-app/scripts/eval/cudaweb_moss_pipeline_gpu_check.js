@@ -71,7 +71,7 @@ function sendFile(res, file, type, extra) {
 const srv = http.createServer((req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) return send(200, 'text/html', PAGE);
-  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpu/gpu_core.js'));
+  if (req.url === '/gpu_core.js') return send(200, 'application/javascript', rd('renderer/src/gpgpu/core/gpu_core.js'));
   if (req.url === '/mods.js') return send(200, 'application/javascript', 'window.__mods={};\n' + MODS.map((n) => SHIM(n, modFile(n))).join('\n'));
   if (req.url === '/ref.json') return send(200, 'application/json', fs.readFileSync(REF));
   if (req.url === '/global.onnx') return sendFile(res, FILES.global, 'application/octet-stream');

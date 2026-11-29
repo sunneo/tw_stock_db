@@ -4,7 +4,7 @@
 // 同時把案例寫到 <outDir>（cases.json＋各張量 .f32），給 GPU 驗證頁（cudaweb_bp_conv_gpu_check.js）用。
 // 用法：node scripts/eval/cudaweb_bp_conv_dump.js <nmp.onnx> <outDir>
 const fs = require('fs'), path = require('path'), os = require('os');
-const lite = require('../../renderer/src/gpu/onnx_lite.js'), CONV = require('../../renderer/src/gpu/conv_ops.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js'), CONV = require('../../renderer/src/gpgpu/ops/conv_ops.js');
 const [modelPath, outDir] = [process.argv[2], process.argv[3]];
 if (!modelPath || !outDir) { console.error('用法：... <nmp.onnx> <outDir>'); process.exit(2); }
 const ort = require(path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), 'floating-assistant-desktop', 'native-runtime', '1.22.0-1', 'node_modules', 'onnxruntime-node'));

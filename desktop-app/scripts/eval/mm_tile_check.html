@@ -8,7 +8,7 @@
 // 3) 計時（同一台、標硬體）：舊的 16×16 逐格核心（scripts/eval/_tmp_before_gpu_core.js，即 HEAD 版）對新平鋪核心，中位數 5 次（第 1 次暖機不算）。
 //    舊核心只量 64×1024×1024（512×1024×3072 會超過 Windows 的 GPU 逾時，不量）。
 // 4) f16 變體：只在有 shader-f16 時才量；沒有就標「待驗證（無 shader-f16）」，不量、不宣稱。
-// 用法：先在 desktop-app 資料夾執行 git show 1515d6598:desktop-app/renderer/src/gpu/gpu_core.js > scripts/eval/_tmp_before_gpu_core.js（舊核心，只給計時用；量完刪掉，不提交）。
+// 用法：先在 desktop-app 資料夾執行 git show 1515d6598:desktop-app/renderer/src/gpgpu/core/gpu_core.js > scripts/eval/_tmp_before_gpu_core.js（舊核心，只給計時用；量完刪掉，不提交）。
 //       再 python -X utf8 -m http.server <埠> --bind 127.0.0.1，開 http://127.0.0.1:<埠>/scripts/eval/mm_tile_check.html ；結果在 window.__out。
 const mods = {};
 const loadMod = async (key, url) => {
@@ -23,11 +23,11 @@ const relErr = (x, y) => { let mx = 0, sc = 1e-9; for (let i = 0; i < x.length; 
 (async () => {
   const out = { hardware: 'Kepler 14 W（同一台、同一瀏覽器）', adapter: null, correct: [], runtime: [], time: [], f16: null, error: null };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('kernel_select', '../../renderer/src/gpu/kernel_select.js');
-    await loadMod('mm_ops', '../../renderer/src/gpu/mm_ops.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('kernel_select', '../../renderer/src/gpgpu/core/kernel_select.js');
+    await loadMod('mm_ops', '../../renderer/src/gpgpu/ops/mm_ops.js');
     // 舊核心對照（_tmp_before_gpu_core.js）已不在 repo：有就用，沒有就不量舊核心（如實記在 out.beforeCoreMissing）
     try { await loadMod('before_core', '_tmp_before_gpu_core.js'); } catch (e) { mods.before_core = { exports: { kernels: { matmul: null } } }; out.beforeCoreMissing = true; }
     const core = mods.gpu_core.exports, nn = mods.nn_ops.exports, before = mods.before_core.exports;

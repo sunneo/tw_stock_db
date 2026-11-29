@@ -12,11 +12,11 @@ const loadMod = async (key, url) => {
 (async () => {
   const out = { rows: [], error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('q8mm_splitk', '../../renderer/src/gpu/q8mm_splitk.js');
-    await loadMod('infer_ops', '../../renderer/src/gpu/infer_ops.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('q8mm_splitk', '../../renderer/src/gpgpu/ops/q8mm_splitk.js');
+    await loadMod('infer_ops', '../../renderer/src/gpgpu/ops/infer_ops.js');
     const IO = mods.infer_ops.exports;
     let s = 91; const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) | 0; return s; };
     for (const [M, K, N] of [[1, 4096, 1024], [1, 1024, 3072], [1, 1024, 1024]]) {

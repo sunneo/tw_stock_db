@@ -3,7 +3,7 @@
 //   <名稱>.q4.bin（uint8，N×nBlocks×16）、<名稱>.scales.f32.bin（float32 小端序，N×nBlocks，由 fp16 轉成 f32）、<名稱>.meta.json（K、N）。
 // 只讀取，不改模型。用法：node scripts/eval/cudaweb_q4_extract.js <q4f16 模型路徑> <輸出資料夾>
 const fs = require('fs'), path = require('path');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
 const [q4Path, outDir] = [process.argv[2], process.argv[3]];
 if (!q4Path || !outDir) { console.error('用法：node scripts/eval/cudaweb_q4_extract.js <q4f16 模型路徑> <輸出資料夾>'); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });

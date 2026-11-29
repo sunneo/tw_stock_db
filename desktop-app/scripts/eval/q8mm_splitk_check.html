@@ -15,11 +15,11 @@ const loadMod = async (key, url) => {
   const M = +q.get('M'), K = +q.get('K'), N = +q.get('N');
   const out = { shape: M + 'x' + K + 'x' + N, exact: {}, kernel_ms: {}, error: null, done: false };
   try {
-    await loadMod('gpu_core', '../../renderer/src/gpu/gpu_core.js');
-    await loadMod('gpu_pool', '../../renderer/src/gpu/gpu_pool.js');
-    await loadMod('nn_ops', '../../renderer/src/gpu/nn_ops.js');
-    await loadMod('infer_ops', '../../renderer/src/gpu/infer_ops.js');
-    await loadMod('q8mm_splitk', '../../renderer/src/gpu/q8mm_splitk.js');
+    await loadMod('gpu_core', '../../renderer/src/gpgpu/core/gpu_core.js');
+    await loadMod('gpu_pool', '../../renderer/src/gpgpu/core/gpu_pool.js');
+    await loadMod('nn_ops', '../../renderer/src/gpgpu/ops/nn_ops.js');
+    await loadMod('infer_ops', '../../renderer/src/gpgpu/ops/infer_ops.js');
+    await loadMod('q8mm_splitk', '../../renderer/src/gpgpu/ops/q8mm_splitk.js');
     const IO = mods.infer_ops.exports, SK = mods.q8mm_splitk.exports;
     const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('沒有 WebGPU 介面卡');

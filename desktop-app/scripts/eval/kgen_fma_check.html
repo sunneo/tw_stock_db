@@ -17,7 +17,7 @@ window.__out = out;
     const flops = 2 * M * K * N, est = flops / 20e9 * 1000;
     out.estimateMs = Math.round(est);
     if (est > 300) throw new Error('估時 ' + Math.round(est) + ' ms > 300 ms，不跑');
-    const src = await (await fetch('../../renderer/src/gpu/kernel_gen.js', { cache: 'no-store' })).text();
+    const src = await (await fetch('../../renderer/src/gpgpu/core/kernel_gen.js', { cache: 'no-store' })).text();
     const m = { exports: {} };
     new Function('module', 'exports', src)(m, m.exports);
     const G = m.exports;
@@ -25,7 +25,7 @@ window.__out = out;
     let code, groups;
     if (q.get('src') === 'hand') {
       // 對照：gpu_core 的手寫 vec4 平鋪核心（同一份計時法）
-      const cs = await (await fetch('../../renderer/src/gpu/gpu_core.js', { cache: 'no-store' })).text();
+      const cs = await (await fetch('../../renderer/src/gpgpu/core/gpu_core.js', { cache: 'no-store' })).text();
       const cm = { exports: {} };
       new Function('module', 'exports', 'require', cs)(cm, cm.exports, (p) => { if (/kernel_gen/.test(p)) return G; throw new Error('no module ' + p); });
       code = cm.exports.mmTileWgslVec4({ marker: 'hand_vec4' });

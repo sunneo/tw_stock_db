@@ -36,7 +36,7 @@ const RESULT = path.join(os.tmpdir(), 'cudaweb_whisper_attach_browser.result.jso
 const srv = http.createServer((req, res) => {
   const send = (t, b) => { res.writeHead(200, { 'Content-Type': t }); res.end(b); };
   if (req.url === '/') return send('text/html; charset=utf-8', PAGE);
-  if (req.url === '/gpu_core.js') return send('text/javascript', fs.readFileSync(path.join(ROOT, 'renderer/src/gpu/gpu_core.js')));
+  if (req.url === '/gpu_core.js') return send('text/javascript', fs.readFileSync(path.join(ROOT, 'renderer/src/gpgpu/core/gpu_core.js')));
   if (req.url === '/qwen_src.js') return send('text/javascript', 'window.FA_QWEN_SRC = ' + JSON.stringify(QWEN_SRC) + ';');
   if (req.url === '/model') return send('application/octet-stream', fs.readFileSync(MODEL));
   if (/^\/(feats|ort_out|cpu_out)\.f32$/.test(req.url)) return send('application/octet-stream', fs.readFileSync(path.join(DIR, req.url.slice(1))));

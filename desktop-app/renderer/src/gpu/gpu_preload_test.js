@@ -81,7 +81,8 @@ function fakePyodide(opts) {
     const m =/\/\* GPUPRE-BEGIN \*\/\nconst FA_GPU_PRELOAD_SRC = ("(?:[^"\\]|\\.)*");\n/.exec(src);
     assert.ok(m, '找不到嵌入的 FA_GPU_PRELOAD_SRC');
     const embedded = JSON.parse(m[1]);
-    const disk = fs.readFileSync(path.join(__dirname, 'gpu_preload.js'), 'utf8').replace(/\r\n/g, '\n');
+    // W-8：原始檔已在子模組 renderer/src/gpgpu/platform/（嵌入也讀那裡）
+    const disk = fs.readFileSync(path.join(__dirname, '..', 'gpgpu', 'platform', 'gpu_preload.js'), 'utf8').replace(/\r\n/g, '\n');
     assert.strictEqual(embedded.replace(/\r\n/g, '\n'), disk);
   });
 

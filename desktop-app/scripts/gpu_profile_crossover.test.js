@@ -4,7 +4,7 @@
 // 要求：交界點落在 1e8 到 2e8 flops；256 在交界點以下（卸載）；512 在交界點以上（不卸載）；不再是 1.18e7。
 const fs = require('fs'), path = require('path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'renderer/src/floating-assistant.js'), 'utf8').split('\r\n').join('\n');
-const HS = require('../renderer/src/gpu/hetero_split.js');
+const HS = require('../renderer/src/gpgpu/ops/hetero_split.js');
 let pass = 0, fail = 0;
 const ok = (c, n, x) => { if (c) { pass++; console.log('ok   ' + n); } else { fail++; console.log('FAIL ' + n + (x === undefined ? '' : ' ' + JSON.stringify(x).slice(0, 300))); } };
 const vs = src.indexOf('/* GPUVIEW-BEGIN */'), ve = src.indexOf('/* GPUVIEW-END */');

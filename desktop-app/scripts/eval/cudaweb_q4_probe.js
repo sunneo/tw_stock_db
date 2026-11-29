@@ -2,7 +2,7 @@
 // 網頁版 Qwen3 q4f16 的第 0 層 MLP（gate／up／down）MatMulNBits 節點與權重的中繼資料探查（只讀，不改權重）。
 // 用法：node scripts/eval/cudaweb_q4_probe.js <模型路徑>
 const fs = require('fs');
-const lite = require('../../renderer/src/gpu/onnx_lite.js');
+const lite = require('../../renderer/src/gpgpu/core/onnx_lite.js');
 const p = process.argv[2];
 if (!p) { console.error('用法：node scripts/eval/cudaweb_q4_probe.js <模型路徑>'); process.exit(2); }
 const m = lite.parseModel(fs.readFileSync(p));
