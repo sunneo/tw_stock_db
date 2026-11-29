@@ -1926,3 +1926,14 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 8. P9：下載前必須先列檔名、來源、大小，由我轉達使用者同意；第一輪不下載，只列清單。
 
 每段完成就提交（明確路徑）並回報：做到什麼、證據、未做與待查。第一輪期間不發布；一輪結束後由管理者決定發布。
+
+### 狀態更新（2026-11-29，搬移完成後）
+
+- **搬移**：js-offline-training-studio 已搬完（v1.0.0，`168610c`；FA 以子模組 `renderer/src/studio-lib` 消費）；js-gpgpu v1.0.0（`50fbd51`）。P1／P2 文中提到的 `renderer/src/studio/…`、`renderer/src/gpu/…` 路徑，現在對應 `renderer/src/studio-lib/…` 與 `renderer/src/gpgpu/…`；舊路徑不再存在。細節見 `DESIGN.gpgpu.move-plan.md` §19。
+- **P1 收尾**：第一輪第 1 段（協作 C 側速率口徑、損失遮罩、cpu-py 產品續訓）已交給 `bfs-p1` 工作階段；cpuload 離群、三方案驗證表、GPU 負載產生器改列第二輪。
+- **P2 缺口（依驗收總表）重新分配**：
+  - 第一輪：(b) cpu-py 產品續訓（併入第 1 段）；(e) S5 cudaweb 注意力獨立測試與刻意破壞因果遮罩的反向驗證；(d) 中文長文件打包的小樣本驗證（對 HF 詞元逐 token）。
+  - 第二輪：(a) 產品 RSS 量測（需主行程量測工具）、大語料；S1 的 datasets 實際比對（本機未安裝 `datasets`，安裝需使用者同意，來源 PyPI）。
+  - P9：(c) gated 真實下載整合。
+- **P3（原 P3 至 P7）**：P3 的前置是 P2 的 S1 至 S5；BFS 下 S1（datasets 比對）與 S5 以「第一輪的 (e)」為準先放行，S1 的真 datasets 比對留第二輪，風險是打包只對「等價重現」驗證，不是對 datasets 本身。
+- **上游注意**：P3 的 MoE 路由、VLM 影像運算、Diffusion（UNet／DiT）運算若 cudaweb 缺運算，需要的是 js-gpgpu 的新增（上游），不是改 FA 內的子模組檔案；做法是在 `D:\Downloads\js-gpgpu` 加運算與測試、由管理者推送後升 FA 的子模組指標。
