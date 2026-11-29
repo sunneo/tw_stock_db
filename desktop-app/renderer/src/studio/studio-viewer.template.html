@@ -712,7 +712,8 @@ function llmFullPanel(out){
   var nm=h('input',{type:'text',placeholder:'名稱',style:'width:160px'});
   var st=h('input',{type:'number',min:'1',value:'5',style:'width:80px'});
   var tx=h('textarea',{rows:'3',placeholder:'每行一筆 {"text":"…"} 或 {"messages":[…]}',style:'width:100%'});
-  var bs=h('select',{});[['auto','自動（依實測步時）'],['cudaweb','cudaweb（GPU）'],['cpu-py','cpu-py（處理器）']].forEach(function(m){bs.appendChild(h('option',{value:m[0],text:m[1]}))});
+  /* 預設維持 cudaweb（與既有行為相同）；「自動」只是可選項，驗證完成前不作為預設 */
+  var bs=h('select',{});[['cudaweb','cudaweb（GPU，預設）'],['cpu-py','cpu-py（處理器）'],['auto','自動（依實測步時，實驗）']].forEach(function(m){bs.appendChild(h('option',{value:m[0],text:m[1]}))});bs.value='cudaweb';
   var out2=h('div',{style:'font-size:12px;margin-top:4px'});
   var go=h('button',{text:'開始訓練',onclick:async function(){var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:bs.value,steps:parseInt(st.value,10),trainText:tx.value});if(r.ok===false){out2.textContent=r.error||'開始失敗';return}out2.textContent='已開始（後端：'+r.backend+'）';poll()}});
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm]));
