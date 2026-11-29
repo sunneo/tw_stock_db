@@ -513,3 +513,24 @@ D:\Downloads\js-offline-training-studio\
 
 - `renderer/src/gpu/embed_real_path_test.js`：在 HEAD 就失敗（`模組不在嵌入清單：mm_geom`，已在沙盒的 HEAD 版嵌入腳本驗證）。
 - `clc_js_test.js`：在 FA 與 js-gpgpu 都失敗（差分 long 算術）。
+
+## 14. 操作規則（2026-11-29 起，之後搬移一律照做）
+
+- **量測鎖**：任何 CPU 或 GPU 重的工作（build、embed 全量、Electron 真機評估、完整核心測試、npm install）一律先取量測鎖，沒有例外。取鎖：`mkdir E:/Temp/fa-measure.lock`（成功才算取得），寫 `owner.txt`（工作階段名與時間），做完刪除整個鎖目錄，腳本用 trap 確保釋放。取不到就等，不要硬跑。
+- 輕量的單檔測試與讀檔不需要取鎖。
+- 背景跑的長工作要記下起止時間（精確到分），以便和量測格子對帳。
+- 例外不存在；若被外部鎖擋住，回報等待而不是跳過鎖。
+
+### §14.1 失敗分類（完整核心測試，2026-11-29，搬移前基準 33e5b5a37 與 HEAD 0f1cfb6b8 單檔實跑比對）
+
+| 測試檔 | 基準 33e5b5a37 | HEAD 0f1cfb6b8 | 結論 |
+|---|---|---|---|
+| `scripts/self-correct/tool_request_wiring.test.js` | exit 1 | exit 1 | 先前就有 |
+| `scripts/self-correct/domain_tools_scan.js` | exit 0 | exit 0 | 整套執行時失敗、單檔實跑通過：只在整套中失敗，原因未查，兩個提交相同 |
+| `renderer/src/recipe/plan_core.test.js` | exit 1 | exit 1 | 先前就有 |
+| `renderer/src/uml/py_lessons.test.js` | exit 1 | exit 1 | 先前就有 |
+| `renderer/src/uml/py_paradigms.test.js` | exit 1 | exit 1 | 先前就有 |
+| `renderer/src/uml/py_blocks_bits.test.js` | exit 1（0/35） | exit 1（0/35） | 先前就有，Python 求值失敗，疑似環境（需 tree-sitter 快取，未設 FA_TS_DIR），未確認根因 |
+
+- 沒有任何一個失敗是搬移造成的：6 個檔在基準與 HEAD 的結果相同（除 `domain_tools_scan` 的整套行為外）。
+- 整套核心測試的其餘部分（約 70 個檔）尚未在量測鎖下跑完，未驗證。
