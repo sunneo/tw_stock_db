@@ -633,3 +633,15 @@ A5 的基準數字要在 W-10 開工前由 §14.2 的執行紀錄補齊（目前
 
 - `tests/` 的分類方式（依被測目錄 vs 扁平）：本節預設依被測目錄；若管理者要求扁平，步驟 3 的路徑改寫要重算。
 - `gpu_fakes.js` 在 studio 的副本由誰維護：本節預設「複製＋來源 sha256 記錄」；若要單一來源，需要 js-gpgpu 收編 `gpu_fakes`，這會改變 W-5 的決定。
+
+## 16. 執行紀錄（2026-11-29，W-6 與 W-10）
+
+| 步驟 | 提交 | 驗收指令與結果 | 回退點 |
+|---|---|---|---|
+| W-6 訓練四檔 gpu→studio/training（FA） | `435554ed2`（改名，他人提交順帶收入）＋`bae3618f5`（require 修正） | `node renderer/src/gpu/train_fused_test.js`（8/8）、`train_step_test.js`（3/3）、`layer_batch_test.js`（11/11）、`wgsl_bindings_test.js`（15/15）、`studio/backend_cudaweb_test.js`（8/8）、`backend_cudaweb_devicestep_test.js`（5/5）、`scripts/gpgpu-deps.test.js` OK；`full_param_readloss_test.js` 3 項失敗，與搬移前基準（db597d15b）同樣，屬已知失敗（假裝置不認得 `rms_bwd_par`，本步未造成） | `git revert bae3618f5`（改名見 435554ed2） |
+| embed 閘門（FA，HEAD） | 不提交 | `node scripts/embed-code-ui.js` → 「嵌入閉包檢查通過：43 個 FA_*_SRC 字串」；產物還原（`git checkout`） | — |
+| W-10 studio 搬入（獨立 repo） | `9874b96`（studio repo） | MANIFEST.tsv 212 列；機械改寫 require 329 處（`__dirname` 字面量 30 處左右）；`node tests/run.js <目錄>`：core 46/46、web 10/10、viewer 1/1、host 25/26；A5 逐檔對照 FA 基準：搬入的 83 檔結果全部相同 | `git revert 9874b96`（獨立 repo，FA 不動） |
+| js-gpgpu 範例與 exports | `1b77996`、`7fb2b0e` | 四個範例於 Electron 44 實跑通過（見 README「實測」）；`./*` exports 供深層 require | `git revert` |
+
+未完成：W-11（FA 刪舊檔）、W-12（驗收與解凍）、整套測試一次對照、A8 乾淨 clone 端到端。
+W-11 的阻礙：`scripts/embed-code-ui.js` 仍直接讀取 `renderer/src/studio` 與 `renderer/src/gpu` 的原始檔（UMD 清單、HOST、closureOf），刪除後 embed 閘門會失敗、桌面版無法重建；W-9（FA 改為消費 js-gpgpu 與 studio）尚未完成，因此 W-11 目前不能安全執行。
