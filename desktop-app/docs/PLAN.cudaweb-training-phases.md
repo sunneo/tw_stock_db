@@ -2204,3 +2204,15 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 ### 已知的實作注意點（A 層讀到的）
 - `_abar_lin`（x0 模式的損失與引導用）預設是 T＝100 的排程，只有 run() 會設定。直接呼叫 dit_loss（x0 模式）而未先設定排程的測試會用錯 ᾱ。本層測試已在每次使用前呼叫 `set_schedule`。
 - 舊實作只支援 ε 與 x0 兩種目標，沒有 v 目標。管理者要求 A 層 (1) 三種目標都要測；v 目標在舊實作中不存在，缺的這一項要照實寫成「未實作」，不算通過。
+
+### 實作結果（2026-11-30 接手，第二階段與一句話訓練第一步）
+- **AI 輔助引導（第二階段）已嵌入 FA**：工作室子模組 `renderer/src/studio-lib` 指向 `eaba398`（工作室 main 上的提交；**這個提交尚未推送到 GitHub**，推送前別人 clone 這個 FA 會抓不到它）。`scripts/embed-code-ui.js` 把 `core/data_profile.js`、`core/guided_assistant.js` 與 FA 的注入點 `renderer/src/studio-glue/guide_ask_glue.js` 內聯進工作室檢視器。側寫補上 `question／answer` 問答欄（工作室提交 `eaba398`，附測試）。
+- **真桌面版評估**（`scripts/eval/studio_assistant_dialog.eval.js`，用真實的 jsonl 與小 PNG）：
+  - 圖加描述 → 「看圖說話」；問答 jsonl → 「指示與回答」→ 規則提議「一般對話（語言模型）」；文字分類 jsonl → 同樣退到「一般對話」，**因為引導入口沒有文字分類的葉節點，這是功能缺口，不是側寫錯誤**。
+  - 確認只填引導入口（步驟到「資料」），沒有開始訓練；無資料只說目的會請使用者選一個字母；空白送出會提示。
+  - AI 注入點：助理呼叫會經主行程 `POST /api/guided/ask`（`_guideAsk`）。在這台機器上離線文字模型未安裝、又不自動下載，所以三次都回「還沒下載」，然後退回規則並說明。**離線模型真的回答並被採用：未驗證**（沒有已安裝的文字模型）。
+  - 線上（勾同意）：評估在 20 秒內沒等到回應，**未驗證**。送出前預覽目前只列側寫與截短樣本；線上提示另含使用者原話與選項文字，還沒有逐字預覽（隱私缺口，待補）。
+- **假 AI 的 node 測試**：`scripts/guide-ask-glue.test.js`（6 項通過：注入點的請求格式、線上／離線模式、失敗 reject、核心＋一致的假 AI 成功、假 AI 壞掉退回規則）。
+- **一句話訓練第一步（橋樑）**：`renderer/src/training-bridge/bridge_core.js`（純資料規格、驗證、執行器：重置、觀察、動作、結束與分數、存讀檔、緊急停止、真實程式需同意）與 `examples.js` 三個範例轉接：`echoGuess`（文字，可存讀檔）、`gridWalk`（畫面與按鍵，可存讀檔）、`roomCommand`（命令列，模擬「真實程式」，`real:true`，不可存讀檔）。一致性測試 `scripts/training-bridge.test.js`（16 項通過）。**沒有接上任何真實遊戲或模擬器**；接真實程式要先有使用者明確同意（`consent:true`）。
+- **未提交的建置產物**：`renderer/floating-assistant.js`、`.min.js`、`update-manifest.json`、`web-lazy/` 是建置輸出，驗證後已還原，沒有提交（擴散那條線同時在改嵌入，避免衝突）。
+- **未完成／待辦**：studio 子模組提交推送；建置產物何時提交由專案負責人決定；`scripts/eval/studio_guided_flow.run.js` 的量測鎖寫死 `E:/Temp`，這台沒有 E 槽，評估時需要改鎖路徑；線上與離線成功路徑的真桌面驗證；文字分類的引導節點；線上提示的逐字預覽；一句話訓練要接的真實程式與 AI 轉接（依使用者指名）。
