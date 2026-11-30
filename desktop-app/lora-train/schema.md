@@ -5,8 +5,8 @@
 ```jsonc
 {
   "id": "string，跨檔唯一，建議 '<domain>:<來源檔>:<序號>'",
-  "domain": "tool_routing | uml_design | think_stack | colu | blockly_matrix | fn_template",
-  "stage": "string，例如 'choose_tool' | 'uml_actors' | 'uml_classes' | 'uml_members' | 'uml_relations' | 'uml_sequence' | 'plan_check' | 'review_return' | 'self_validate' | 'colu_letter_choice' | 'block_micro_select' | 'code_write' | 'code_rethink' | 'step_split_choice'",
+  "domain": "tool_routing | uml_design | think_stack | colu | blockly_matrix | fn_template | llvm_opt",
+  "stage": "string，例如 'choose_tool' | 'uml_actors' | 'uml_classes' | 'uml_members' | 'uml_relations' | 'uml_sequence' | 'plan_check' | 'review_return' | 'self_validate' | 'colu_letter_choice' | 'block_micro_select' | 'code_write' | 'code_rethink' | 'step_split_choice' | 'pick_pass'（llvm_opt，見 gen/gen_llvm_opt.js）",
   "messages": [
     { "role": "system", "content": "…（若production沒有system prompt就省略這則）" },
     { "role": "user", "content": "…完全比照production實際餵給模型的字串，含思考堆疊標頭／選單／規格…" }

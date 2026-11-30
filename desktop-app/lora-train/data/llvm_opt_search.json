@@ -1,0 +1,5277 @@
+{
+ "generatedBy": "scripts/llvm-env-dataset.js",
+ "machine": {
+  "cpu": "Intel(R) Core(TM) Ultra 7 155U",
+  "os": "Windows_NT 10.0.26300",
+  "node": "v25.8.0"
+ },
+ "timing": "未量（本次未取量測鎖，不含時間）",
+ "programs": [
+  {
+   "id": "ew-lin-512",
+   "family": "ew",
+   "size": 512,
+   "variant": "lin",
+   "group": "ew/512",
+   "split": "train",
+   "n": 512,
+   "inLen": 512,
+   "outLen": 512,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16567
+  },
+  {
+   "id": "ew-lin-1024",
+   "family": "ew",
+   "size": 1024,
+   "variant": "lin",
+   "group": "ew/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17025
+  },
+  {
+   "id": "ew-lin-2048",
+   "family": "ew",
+   "size": 2048,
+   "variant": "lin",
+   "group": "ew/2048",
+   "split": "train",
+   "n": 2048,
+   "inLen": 2048,
+   "outLen": 2048,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17592
+  },
+  {
+   "id": "ew-lin-4096",
+   "family": "ew",
+   "size": 4096,
+   "variant": "lin",
+   "group": "ew/4096",
+   "split": "heldout",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 21232
+  },
+  {
+   "id": "ew-quad-512",
+   "family": "ew",
+   "size": 512,
+   "variant": "quad",
+   "group": "ew/512",
+   "split": "train",
+   "n": 512,
+   "inLen": 512,
+   "outLen": 512,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14703
+  },
+  {
+   "id": "ew-quad-1024",
+   "family": "ew",
+   "size": 1024,
+   "variant": "quad",
+   "group": "ew/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16983
+  },
+  {
+   "id": "ew-quad-2048",
+   "family": "ew",
+   "size": 2048,
+   "variant": "quad",
+   "group": "ew/2048",
+   "split": "train",
+   "n": 2048,
+   "inLen": 2048,
+   "outLen": 2048,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17812
+  },
+  {
+   "id": "ew-quad-4096",
+   "family": "ew",
+   "size": 4096,
+   "variant": "quad",
+   "group": "ew/4096",
+   "split": "heldout",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 19,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2105263157894737,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 42,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 19,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.2105263157894737,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 22737
+  },
+  {
+   "id": "ew-mix-512",
+   "family": "ew",
+   "size": 512,
+   "variant": "mix",
+   "group": "ew/512",
+   "split": "train",
+   "n": 512,
+   "inLen": 512,
+   "outLen": 512,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16789
+  },
+  {
+   "id": "ew-mix-1024",
+   "family": "ew",
+   "size": 1024,
+   "variant": "mix",
+   "group": "ew/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16174
+  },
+  {
+   "id": "ew-mix-2048",
+   "family": "ew",
+   "size": 2048,
+   "variant": "mix",
+   "group": "ew/2048",
+   "split": "train",
+   "n": 2048,
+   "inLen": 2048,
+   "outLen": 2048,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17961
+  },
+  {
+   "id": "ew-mix-4096",
+   "family": "ew",
+   "size": 4096,
+   "variant": "mix",
+   "group": "ew/4096",
+   "split": "heldout",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 21476
+  },
+  {
+   "id": "ew-sq-512",
+   "family": "ew",
+   "size": 512,
+   "variant": "sq",
+   "group": "ew/512",
+   "split": "train",
+   "n": 512,
+   "inLen": 512,
+   "outLen": 512,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15199
+  },
+  {
+   "id": "ew-sq-1024",
+   "family": "ew",
+   "size": 1024,
+   "variant": "sq",
+   "group": "ew/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17750
+  },
+  {
+   "id": "ew-sq-2048",
+   "family": "ew",
+   "size": 2048,
+   "variant": "sq",
+   "group": "ew/2048",
+   "split": "train",
+   "n": 2048,
+   "inLen": 2048,
+   "outLen": 2048,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 19045
+  },
+  {
+   "id": "ew-sq-4096",
+   "family": "ew",
+   "size": 4096,
+   "variant": "sq",
+   "group": "ew/4096",
+   "split": "heldout",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.2,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 45,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.2,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 22956
+  },
+  {
+   "id": "red-dot-256",
+   "family": "red",
+   "size": 256,
+   "variant": "dot",
+   "group": "red/256",
+   "split": "heldout",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 1,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.3478260869565217,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14231
+  },
+  {
+   "id": "red-dot-1024",
+   "family": "red",
+   "size": 1024,
+   "variant": "dot",
+   "group": "red/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.3478260869565217,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14367
+  },
+  {
+   "id": "red-dot-4096",
+   "family": "red",
+   "size": 4096,
+   "variant": "dot",
+   "group": "red/4096",
+   "split": "train",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 1,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.3478260869565217,
+    "instrs": 15,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 15,
+     "correct": true,
+     "points": 1.3478260869565217,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15633
+  },
+  {
+   "id": "red-sum-256",
+   "family": "red",
+   "size": 256,
+   "variant": "sum",
+   "group": "red/256",
+   "split": "heldout",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 1,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 11,
+    "points": 1.45
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 12,
+     "correct": true,
+     "points": 1.4,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 13932
+  },
+  {
+   "id": "red-sum-1024",
+   "family": "red",
+   "size": 1024,
+   "variant": "sum",
+   "group": "red/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 11,
+    "points": 1.45
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 12,
+     "correct": true,
+     "points": 1.4,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14172
+  },
+  {
+   "id": "red-sum-4096",
+   "family": "red",
+   "size": 4096,
+   "variant": "sum",
+   "group": "red/4096",
+   "split": "train",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 1,
+   "base": {
+    "instrs": 20,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.4,
+    "instrs": 12,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 11,
+    "points": 1.45
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 20,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 12,
+     "correct": true,
+     "points": 1.4,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15464
+  },
+  {
+   "id": "red-max-256",
+   "family": "red",
+   "size": 256,
+   "variant": "max",
+   "group": "red/256",
+   "split": "heldout",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 1,
+   "base": {
+    "instrs": 21,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 12,
+    "points": 1.4285714285714286
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 21,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 13,
+     "correct": true,
+     "points": 1.380952380952381,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14015
+  },
+  {
+   "id": "red-max-1024",
+   "family": "red",
+   "size": 1024,
+   "variant": "max",
+   "group": "red/1024",
+   "split": "train",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1,
+   "base": {
+    "instrs": 21,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 12,
+    "points": 1.4285714285714286
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 21,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 13,
+     "correct": true,
+     "points": 1.380952380952381,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14721
+  },
+  {
+   "id": "red-max-4096",
+   "family": "red",
+   "size": 4096,
+   "variant": "max",
+   "group": "red/4096",
+   "split": "train",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 1,
+   "base": {
+    "instrs": 21,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg"
+    ],
+    "points": 1.380952380952381,
+    "instrs": 13,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 12,
+    "points": 1.4285714285714286
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 21,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 13,
+     "correct": true,
+     "points": 1.380952380952381,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16180
+  },
+  {
+   "id": "scan-128",
+   "family": "scan",
+   "size": 128,
+   "variant": "incl",
+   "group": "scan/128",
+   "split": "train",
+   "n": 128,
+   "inLen": 128,
+   "outLen": 128,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 19,
+     "correct": true,
+     "points": 1.1739130434782608,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "gvn"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.3043478260869565,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15984
+  },
+  {
+   "id": "scan-256",
+   "family": "scan",
+   "size": 256,
+   "variant": "incl",
+   "group": "scan/256",
+   "split": "train",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 19,
+     "correct": true,
+     "points": 1.1739130434782608,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "gvn"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.3043478260869565,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16334
+  },
+  {
+   "id": "scan-512",
+   "family": "scan",
+   "size": 512,
+   "variant": "incl",
+   "group": "scan/512",
+   "split": "train",
+   "n": 512,
+   "inLen": 512,
+   "outLen": 512,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 19,
+     "correct": true,
+     "points": 1.1739130434782608,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "gvn"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.3043478260869565,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16768
+  },
+  {
+   "id": "scan-1024",
+   "family": "scan",
+   "size": 1024,
+   "variant": "incl",
+   "group": "scan/1024",
+   "split": "heldout",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 23,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.3043478260869565,
+    "instrs": 16,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 14,
+    "points": 1.391304347826087
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 23,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 19,
+     "correct": true,
+     "points": 1.1739130434782608,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "gvn"
+     ],
+     "instrs": 16,
+     "correct": true,
+     "points": 1.3043478260869565,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17654
+  },
+  {
+   "id": "tr-plain-8",
+   "family": "tr",
+   "size": 8,
+   "variant": "plain",
+   "group": "tr/8",
+   "split": "train",
+   "n": 8,
+   "inLen": 64,
+   "outLen": 64,
+   "base": {
+    "instrs": 29,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 255,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 29,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.2758620689655173,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.3103448275862069,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16561
+  },
+  {
+   "id": "tr-scaled-8",
+   "family": "tr",
+   "size": 8,
+   "variant": "scaled",
+   "group": "tr/8",
+   "split": "train",
+   "n": 8,
+   "inLen": 64,
+   "outLen": 64,
+   "base": {
+    "instrs": 30,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 47,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 30,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 22,
+     "correct": true,
+     "points": 1.2666666666666666,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 16998
+  },
+  {
+   "id": "tr-plain-16",
+   "family": "tr",
+   "size": 16,
+   "variant": "plain",
+   "group": "tr/16",
+   "split": "heldout",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 29,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 211,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 29,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.2758620689655173,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.3103448275862069,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17490
+  },
+  {
+   "id": "tr-scaled-16",
+   "family": "tr",
+   "size": 16,
+   "variant": "scaled",
+   "group": "tr/16",
+   "split": "heldout",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 30,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 243,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 30,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 22,
+     "correct": true,
+     "points": 1.2666666666666666,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17653
+  },
+  {
+   "id": "tr-plain-32",
+   "family": "tr",
+   "size": 32,
+   "variant": "plain",
+   "group": "tr/32",
+   "split": "train",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 29,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 19,
+    "points": 1.3448275862068966
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 29,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.2758620689655173,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.3103448275862069,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 18861
+  },
+  {
+   "id": "tr-scaled-32",
+   "family": "tr",
+   "size": 32,
+   "variant": "scaled",
+   "group": "tr/32",
+   "split": "train",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 30,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 20,
+    "points": 1.3333333333333333
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 30,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 22,
+     "correct": true,
+     "points": 1.2666666666666666,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 18671
+  },
+  {
+   "id": "tr-plain-48",
+   "family": "tr",
+   "size": 48,
+   "variant": "plain",
+   "group": "tr/48",
+   "split": "train",
+   "n": 48,
+   "inLen": 2304,
+   "outLen": 2304,
+   "base": {
+    "instrs": 29,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3103448275862069,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 19,
+    "points": 1.3448275862068966
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 29,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.2758620689655173,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.3103448275862069,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 20585
+  },
+  {
+   "id": "tr-scaled-48",
+   "family": "tr",
+   "size": 48,
+   "variant": "scaled",
+   "group": "tr/48",
+   "split": "train",
+   "n": 48,
+   "inLen": 2304,
+   "outLen": 2304,
+   "base": {
+    "instrs": 30,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3,
+    "instrs": 21,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 20,
+    "points": 1.3333333333333333
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 30,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 22,
+     "correct": true,
+     "points": 1.2666666666666666,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 21370
+  },
+  {
+   "id": "mmijk-8",
+   "family": "mmijk",
+   "size": 8,
+   "variant": "ijk",
+   "group": "mmijk/8",
+   "split": "train",
+   "n": 8,
+   "inLen": 64,
+   "outLen": 64,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 63,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 18566
+  },
+  {
+   "id": "mmijk-12",
+   "family": "mmijk",
+   "size": 12,
+   "variant": "ijk",
+   "group": "mmijk/12",
+   "split": "train",
+   "n": 12,
+   "inLen": 144,
+   "outLen": 144,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 87,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17680
+  },
+  {
+   "id": "mmijk-16",
+   "family": "mmijk",
+   "size": 16,
+   "variant": "ijk",
+   "group": "mmijk/16",
+   "split": "train",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 240,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 18976
+  },
+  {
+   "id": "mmijk-24",
+   "family": "mmijk",
+   "size": 24,
+   "variant": "ijk",
+   "group": "mmijk/24",
+   "split": "heldout",
+   "n": 24,
+   "inLen": 576,
+   "outLen": 576,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 344,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 19666
+  },
+  {
+   "id": "mmijk-32",
+   "family": "mmijk",
+   "size": 32,
+   "variant": "ijk",
+   "group": "mmijk/32",
+   "split": "train",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 30,
+    "points": 1.4
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 19199
+  },
+  {
+   "id": "mmijk-40",
+   "family": "mmijk",
+   "size": 40,
+   "variant": "ijk",
+   "group": "mmijk/40",
+   "split": "train",
+   "n": 40,
+   "inLen": 1600,
+   "outLen": 1600,
+   "base": {
+    "instrs": 50,
+    "blocks": 10,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.3599999999999999,
+    "instrs": 32,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 30,
+    "points": 1.4
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 50,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 34,
+     "correct": true,
+     "points": 1.32,
+     "loopDepth": 3,
+     "blocks": 10
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 32,
+     "correct": true,
+     "points": 1.3599999999999999,
+     "loopDepth": 3,
+     "blocks": 8
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 21346
+  },
+  {
+   "id": "mmikj-8",
+   "family": "mmikj",
+   "size": 8,
+   "variant": "ikj",
+   "group": "mmikj/8",
+   "split": "train",
+   "n": 8,
+   "inLen": 64,
+   "outLen": 64,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 81,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 20821
+  },
+  {
+   "id": "mmikj-12",
+   "family": "mmikj",
+   "size": 12,
+   "variant": "ikj",
+   "group": "mmikj/12",
+   "split": "train",
+   "n": 12,
+   "inLen": 144,
+   "outLen": 144,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 113,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 19467
+  },
+  {
+   "id": "mmikj-16",
+   "family": "mmikj",
+   "size": 16,
+   "variant": "ikj",
+   "group": "mmikj/16",
+   "split": "train",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 145,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 19057
+  },
+  {
+   "id": "mmikj-24",
+   "family": "mmikj",
+   "size": 24,
+   "variant": "ikj",
+   "group": "mmikj/24",
+   "split": "train",
+   "n": 24,
+   "inLen": 576,
+   "outLen": 576,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 124,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 20148
+  },
+  {
+   "id": "mmikj-32",
+   "family": "mmikj",
+   "size": 32,
+   "variant": "ikj",
+   "group": "mmikj/32",
+   "split": "train",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 152,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 21756
+  },
+  {
+   "id": "mmikj-40",
+   "family": "mmikj",
+   "size": 40,
+   "variant": "ikj",
+   "group": "mmikj/40",
+   "split": "heldout",
+   "n": 40,
+   "inLen": 1600,
+   "outLen": 1600,
+   "base": {
+    "instrs": 59,
+    "blocks": 13,
+    "loopDepth": 3,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg",
+     "gvn"
+    ],
+    "points": 1.3389830508474576,
+    "instrs": 39,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 180,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 59,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 43,
+     "correct": true,
+     "points": 1.271186440677966,
+     "loopDepth": 3,
+     "blocks": 13
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 41,
+     "correct": true,
+     "points": 1.305084745762712,
+     "loopDepth": 3,
+     "blocks": 11
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg",
+      "gvn"
+     ],
+     "instrs": 39,
+     "correct": true,
+     "points": 1.3389830508474576,
+     "loopDepth": 3,
+     "blocks": 11
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 22873
+  },
+  {
+   "id": "st-avg-256",
+   "family": "st",
+   "size": 256,
+   "variant": "avg",
+   "group": "st/256",
+   "split": "train",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.2058823529411764,
+    "instrs": 27
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2352941176470589,
+    "instrs": 26,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 63,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 28,
+     "correct": true,
+     "points": 1.1764705882352942,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17661
+  },
+  {
+   "id": "st-lap-256",
+   "family": "st",
+   "size": 256,
+   "variant": "lap",
+   "group": "st/256",
+   "split": "train",
+   "n": 256,
+   "inLen": 256,
+   "outLen": 256,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "gvn",
+     "mem2reg"
+    ],
+    "points": 1.2647058823529411,
+    "instrs": 25
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2941176470588236,
+    "instrs": 24,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 57,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 24,
+     "correct": true,
+     "points": 1.2941176470588236,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15924
+  },
+  {
+   "id": "st-avg-1024",
+   "family": "st",
+   "size": 1024,
+   "variant": "avg",
+   "group": "st/1024",
+   "split": "heldout",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.2058823529411764,
+    "instrs": 27
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2352941176470589,
+    "instrs": 26,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 63,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 28,
+     "correct": true,
+     "points": 1.1764705882352942,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17365
+  },
+  {
+   "id": "st-lap-1024",
+   "family": "st",
+   "size": 1024,
+   "variant": "lap",
+   "group": "st/1024",
+   "split": "heldout",
+   "n": 1024,
+   "inLen": 1024,
+   "outLen": 1024,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "gvn",
+     "mem2reg"
+    ],
+    "points": 1.2647058823529411,
+    "instrs": 25
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2941176470588236,
+    "instrs": 24,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 57,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 24,
+     "correct": true,
+     "points": 1.2941176470588236,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17940
+  },
+  {
+   "id": "st-avg-4096",
+   "family": "st",
+   "size": 4096,
+   "variant": "avg",
+   "group": "st/4096",
+   "split": "train",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "gvn"
+    ],
+    "points": 1.2058823529411764,
+    "instrs": 27
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2352941176470589,
+    "instrs": 26,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 63,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 28,
+     "correct": true,
+     "points": 1.1764705882352942,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 23295
+  },
+  {
+   "id": "st-lap-4096",
+   "family": "st",
+   "size": 4096,
+   "variant": "lap",
+   "group": "st/4096",
+   "split": "train",
+   "n": 4096,
+   "inLen": 4096,
+   "outLen": 4096,
+   "base": {
+    "instrs": 34,
+    "blocks": 4,
+    "loopDepth": 1,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "gvn",
+     "mem2reg"
+    ],
+    "points": 1.2647058823529411,
+    "instrs": 25
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "instcombine",
+     "gvn"
+    ],
+    "points": 1.2941176470588236,
+    "instrs": 24,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 57,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 34,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 30,
+     "correct": true,
+     "points": 1.1176470588235294,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine"
+     ],
+     "instrs": 26,
+     "correct": true,
+     "points": 1.2352941176470589,
+     "loopDepth": 1,
+     "blocks": 4
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "instcombine",
+      "gvn"
+     ],
+     "instrs": 24,
+     "correct": true,
+     "points": 1.2941176470588236,
+     "loopDepth": 1,
+     "blocks": 4
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 24110
+  },
+  {
+   "id": "rowsum-16",
+   "family": "rowsum",
+   "size": 16,
+   "variant": "row",
+   "group": "rowsum/16",
+   "split": "train",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 16,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 183,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15916
+  },
+  {
+   "id": "colsum-16",
+   "family": "colsum",
+   "size": 16,
+   "variant": "col",
+   "group": "colsum/16",
+   "split": "train",
+   "n": 16,
+   "inLen": 256,
+   "outLen": 16,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 115,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15914
+  },
+  {
+   "id": "rowsum-32",
+   "family": "rowsum",
+   "size": 32,
+   "variant": "row",
+   "group": "rowsum/32",
+   "split": "heldout",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 32,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 343,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 17006
+  },
+  {
+   "id": "colsum-32",
+   "family": "colsum",
+   "size": 32,
+   "variant": "col",
+   "group": "colsum/32",
+   "split": "heldout",
+   "n": 32,
+   "inLen": 1024,
+   "outLen": 32,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 211,
+    "points": 1
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 18263
+  },
+  {
+   "id": "rowsum-64",
+   "family": "rowsum",
+   "size": 64,
+   "variant": "row",
+   "group": "rowsum/64",
+   "split": "train",
+   "n": 64,
+   "inLen": 4096,
+   "outLen": 64,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 19,
+    "points": 1.4242424242424243
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 15481
+  },
+  {
+   "id": "colsum-64",
+   "family": "colsum",
+   "size": 64,
+   "variant": "col",
+   "group": "colsum/64",
+   "split": "train",
+   "n": 64,
+   "inLen": 4096,
+   "outLen": 64,
+   "base": {
+    "instrs": 33,
+    "blocks": 7,
+    "loopDepth": 2,
+    "points": 1
+   },
+   "greedy": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20
+   },
+   "exhaustive": {
+    "seq": [
+     "mem2reg",
+     "simplifycfg"
+    ],
+    "points": 1.393939393939394,
+    "instrs": 20,
+    "depth": 3,
+    "candidates": 1110,
+    "correctCandidates": 1110,
+    "wrongCandidates": 0
+   },
+   "o2": {
+    "correct": true,
+    "instrs": 19,
+    "points": 1.4242424242424243
+   },
+   "prefixObs": [
+    {
+     "applied": [],
+     "instrs": 33,
+     "correct": true,
+     "points": 1,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg"
+     ],
+     "instrs": 21,
+     "correct": true,
+     "points": 1.3636363636363638,
+     "loopDepth": 2,
+     "blocks": 7
+    },
+    {
+     "applied": [
+      "mem2reg",
+      "simplifycfg"
+     ],
+     "instrs": 20,
+     "correct": true,
+     "points": 1.393939393939394,
+     "loopDepth": 2,
+     "blocks": 6
+    }
+   ],
+   "inputsSeed": 1,
+   "times": {
+    "none": {
+     "status": "未量"
+    },
+    "greedy": {
+     "status": "未量"
+    },
+    "exhaustive": {
+     "status": "未量"
+    },
+    "o2": {
+     "status": "未量"
+    }
+   },
+   "wallMs": 14743
+  }
+ ]
+}
