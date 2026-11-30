@@ -53,6 +53,13 @@ test('模式：沒勾「線上」送 offline；勾了送 online', async () => {
     assert.strictEqual(on.calls[0].body.prompt, 'p', '送出的提示內容要原樣');
 });
 
+test('送出的提示逐字不變：換行、引號、全形與 JSON 字元都原樣送出（與對話框的逐字預覽相同）', async () => {
+    const tricky = '資料摘要：檔案：jsonl 1 個\n使用者說："我要「分類」" \\ {"a":1}\n\n【第 1 段】\nA. 一般對話（語言模型）';
+    const g = makeGlue(() => ({ ok: true, text: 'A' }), true);
+    await g.ask(tricky);
+    assert.strictEqual(g.calls[0].body.prompt, tricky, '送出的字串要與輸入逐字相同');
+});
+
 test('主行程回 ok:false → reject 並帶上原因（核心會退回規則）', async () => {
     const g = makeGlue(() => ({ ok: false, error: '離線模型不可用：還沒下載' }), false);
     await assert.rejects(() => g.ask('p'), /離線模型不可用/);

@@ -64,6 +64,10 @@ return (async () => {
     const fakeAfter = await fetch('http://127.0.0.1:18901/log').then((r) => r.json()).catch((e) => 'ERR ' + e.message);
     AQ.flows.onlineFake.serverHits = Array.isArray(fakeAfter) && Array.isArray(fakeBefore) ? fakeAfter.length - fakeBefore.length : String(fakeAfter).slice(0, 80);
     AQ.flows.onlineFake.serverLast = Array.isArray(fakeAfter) && fakeAfter.length ? fakeAfter[fakeAfter.length - 1] : null;
+    // 逐字預覽：假伺服器收到的 user 內容（整段）必須逐字出現在對話框的預覽裡；且請求只有 user 訊息（沒有 system）
+    const lastReq = AQ.flows.onlineFake.serverLast;
+    const pvText = q('#gdAIPreview') ? q('#gdAIPreview').textContent : '';
+    AQ.flows.onlineFake.verbatim = lastReq ? { roles: lastReq.roles, contentLen: lastReq.content.length, contentInPreview: pvText.indexOf(lastReq.content) >= 0, previewLen: pvText.length } : null;
     await shot('b02-online-fake');
     if (AQ.flows.onlineFake.offerShown) { await click('#gdAIOk'); await wait(400); AQ.flows.onlineFake.afterOk = snap({ gd: { cur: cur() } }); }
 
