@@ -22,7 +22,8 @@ const server = http.createServer((req, res) => {
             let body = {}; try { body = JSON.parse(raw); } catch (_) { /* */ }
             const user = (body.messages || []).map((m) => m.content).join('\n');
             const out = reply(user);
-            log.push({ auth: String((req.headers.authorization || '')).slice(0, 12), model: body.model, promptHead: user.slice(0, 160), promptLen: user.length, reply: out });
+            // content 保留整段 user 內容（逐字），roles 讓評估檔確認沒有 system 訊息
+            log.push({ auth: String((req.headers.authorization || '')).slice(0, 12), model: body.model, roles: (body.messages || []).map((m) => m.role), content: user, promptHead: user.slice(0, 160), promptLen: user.length, reply: out });
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ id: 'fake-' + log.length, object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: out } }] }));
         });

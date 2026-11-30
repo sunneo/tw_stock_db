@@ -3,7 +3,9 @@
 // 用法：node scripts/eval/studio_guided_flow.run.js [埠，預設 17952] [截圖資料夾]
 // 前置：先 node scripts/embed-code-ui.js 與 node build-assistant.js（真桌面版載入的是 renderer/floating-assistant.js 建置檔）；跑完用 git checkout 還原建置產物。
 const { spawn, execSync, execFileSync } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
-const LOCK = 'E:/Temp/fa-measure.lock';
+// 量測鎖的位置：環境變數 FA_MEASURE_LOCK（完整路徑）優先；沒設就用系統暫存資料夾下的 fa-measure.lock（不寫死任何磁碟機，例如這台沒有 E 槽）。
+const LOCK = process.env.FA_MEASURE_LOCK || path.join(os.tmpdir(), 'fa-measure.lock');
+fs.mkdirSync(path.dirname(LOCK), { recursive: true });
 try { fs.mkdirSync(LOCK); } catch (e) { console.log('量測鎖被占用，不跑：' + e.message); process.exit(2); }
 fs.writeFileSync(path.join(LOCK, 'owner.txt'), 'studio_guided_flow eval ' + new Date().toISOString());
 const OUT = process.argv[3] || path.join(os.tmpdir(), 'fa-guided-shots'); fs.mkdirSync(OUT, { recursive: true });
