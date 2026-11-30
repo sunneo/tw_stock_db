@@ -2216,3 +2216,66 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - **一句話訓練第一步（橋樑）**：`renderer/src/training-bridge/bridge_core.js`（純資料規格、驗證、執行器：重置、觀察、動作、結束與分數、存讀檔、緊急停止、真實程式需同意）與 `examples.js` 三個範例轉接：`echoGuess`（文字，可存讀檔）、`gridWalk`（畫面與按鍵，可存讀檔）、`roomCommand`（命令列，模擬「真實程式」，`real:true`，不可存讀檔）。一致性測試 `scripts/training-bridge.test.js`（16 項通過）。**沒有接上任何真實遊戲或模擬器**；接真實程式要先有使用者明確同意（`consent:true`）。
 - **未提交的建置產物**：`renderer/floating-assistant.js`、`.min.js`、`update-manifest.json`、`web-lazy/` 是建置輸出，驗證後已還原，沒有提交（擴散那條線同時在改嵌入，避免衝突）。
 - **未完成／待辦**：studio 子模組提交推送；建置產物何時提交由專案負責人決定；`scripts/eval/studio_guided_flow.run.js` 的量測鎖寫死 `E:/Temp`，這台沒有 E 槽，評估時需要改鎖路徑；線上與離線成功路徑的真桌面驗證；文字分類的引導節點；線上提示的逐字預覽；一句話訓練要接的真實程式與 AI 轉接（依使用者指名）。
+
+## LLVM／lli 引導的 GPGPU 優化器：介面（第一步，2026-12-01）
+
+使用者指名的目標：訓練一個由 lli 介面引導的 GPGPU 優化器。本段只做「輸入輸出介面」與程式端底線，**不是完整訓練**，AI 引導尚未接上。
+
+### 本機工具（已查）
+- `where lli opt clang llc` 與 `C:\Program Files\LLVM\bin` 都沒有 LLVM 工具；**沒有下載大型 LLVM 發行包**。
+- 改用隔離 venv `ai-temp\llvm-env`（已被 `.git/info/exclude` 排除），只裝 `llvmlite 0.50.0`，內含 **LLVM 22.1.0**，可 MCJIT 執行。全域 Python 沒有被動到。
+- 等價範圍：IR 解析、可指定的 pass（見下）、MCJIT 執行。**不是真正的 lli 執行檔**：lli 的命令列、`opt` 的 pass 語法、`llc` 的後端都沒有使用。若要真正的 lli，需要 LLVM 發行包（來源：LLVM 官方 release 頁），目前沒有下載。
+
+### 檔案
+- `renderer/src/training-bridge/llvm_env.js`：轉接（real:true、consent 必填），規格 `llvm.lli_gpgpu_opt.v1`。
+- `renderer/src/training-bridge/llvm_programs.js`：三個 IR 程式（逐元素 `out=2a+b`、歸約 `sum a·b`、32×32 矩陣乘），與純 JS 參考（同運算順序，預期逐位相同）。
+- `scripts/llvm_env_runner.py`：Python 子行程執行器，只接 JSON（stdin），IR 只能是文字，pass 只能是選單內的鍵。
+- `scripts/llvm-env-baseline.js`：程式端基準（貪婪、窮舉、O2 參考、時間量測）。
+- `scripts/llvm-env.test.js`：一致性測試 14 項，全部通過。`bridge_core.js` 未改動，既有 `training-bridge.test.js` 仍 16/16。
+
+### 介面
+- **重置 reset(seed)**：載入程式的 IR；種子決定輸入（線性同餘產生器）；量基準（不套用 pass）。
+- **觀察**：程式名、已套用 pass 字串、步數、IR 指令數、基本區塊數、迴圈深度（自然迴圈巢狀深度，依 CFG 回邊計算）、是否與參考一致、最大絕對誤差、輸出前 8 個值、錯誤文字、分數、是否結束。
+- **動作**：封閉選單 `mem2reg, instcombine, simplifycfg, sroa, gvn, dce, loop-unroll, reassociate, sccp, dse, end`（每步一個）。不接受自由文字（測試確認 `licm`、`loop-vectorize` 與自由句子都被拒）。
+- **分數（程式算）**：與參考不一致、執行失敗或逾時 → 0；正確 → `1 + max(0, (基準指令數 − 目前指令數) / 基準指令數)`。分數只用靜態指令數（可重現）；執行時間不進分數（雜訊大），只在基準量測中報告。
+- **存讀檔**：存 `{seed, passes, done}`；讀檔時重跑 pass 序列即還原（測試確認往返一致）。
+- **步數上限** 8；**逾時** 預設 20 秒（每次呼叫的 `spawnSync` 逾時），逾時回報「逾時」、分數 0、回合結束；**緊急停止**由 bridge 擋下後續呼叫。
+
+### 沒有列進選單、為什麼
+- `mem2reg`：llvmlite 沒有暴露 mem2reg，選單中的 `mem2reg` 實際是 **SROA**（會提升可提升的 alloca）。
+- `licm`、`loop-vectorize`：llvmlite 沒有暴露這兩個 pass，**不能用**。之後若要，需要換成 `opt` 的 pass 管線或其他綁定。
+- `o2-reference`：LLVM 預設 O2 管線，只給基準用，不在動作選單。
+
+### 安全限制（照實寫）
+- 只接受 IR 文字與封閉 pass 選單；執行器沒有檔案路徑、沒有網路、沒有 shell 參數。
+- 執行的是 IR 編譯出的**原生碼**，在獨立子行程、MCJIT 內，以 ctypes 呼叫；這**不是 OS 層級沙盒**，也沒有封鎖網路（Windows 上沒有做）。隔離靠子行程與逾時。
+- 目前只跑內建的三個 IR 程式；未開放任意 IR 輸入。
+- 使用者指名 lli，視為控制真實程式的明確同意（`consent:true`），仍保留緊急停止與逾時。
+
+### 基準（程式端、不用 AI；種子 1；Intel Core Ultra 7 155U，Windows 11，Node v25.8.0）
+候選空間：窮舉深度 ≤ 3 共 1110 條序列（10 個 pass），**全部 1110 條都與參考一致**。貪婪搜尋每步試全部 pass、分數不再提升就停。
+
+| 程式 | 基準指令數／迴圈深度 | 貪婪最佳（指令數） | 窮舉最佳（指令數） | O2 參考（指令數） |
+|---|---|---|---|---|
+| 逐元素 (4096) | 18／1 | mem2reg → 15 | mem2reg → 15 | 52 |
+| 歸約 (4096) | 22／1 | mem2reg → 15 | mem2reg → 15 | 16 |
+| 矩陣乘 (32×32) | 47／3 | mem2reg, simplifycfg → 32 | 同左 → 32 | 31 |
+
+執行時間（每次呼叫的中位數，15 次取樣、每次 200 次呼叫；**雜訊大，同一機器兩次量測差可達 2 倍**，例如逐元素基準第一次 5155 ns、第二次 9640 ns）：
+- 逐元素：基準約 5–10 µs；貪婪／窮舉約 3.8 µs；O2 約 2.7 µs。
+- 歸約：基準約 13.5 µs；貪婪約 5.5 µs；窮舉約 5.8 µs；O2 約 5.8 µs。
+- 矩陣乘：基準約 93 µs；貪婪約 32 µs；窮舉約 29 µs；O2 約 18 µs。
+
+**結論（底線）**：在這三個程式上，選單內的 pass 把指令數降到接近或低於 O2（歸約與矩陣乘），但矩陣乘的執行時間仍比 O2 慢約 60%，因為 O2 有 loop-vectorize／licm 等選單沒有的 pass。之後 AI 引導優化器要超越的底線是：**正確性全部保持、指令數不高於 15／15／32 的 pass 序列、矩陣乘執行時間 ≤ 29 µs**。
+
+### 沒有做、也沒量
+- 從 js-gpgpu 的核心描述自動產生純量 IR 範本：**未做**（只手寫三個 IR）。
+- 真實 lli 執行檔的比較：沒有 lli，**未量**。
+- 其他機器的數字：只有這一台。
+- 逾時與緊急停止在真實長執行上的表現：只用 1 毫秒逾時測過，**未在長任務上驗證**。
+
+### 之後 AI 引導怎麼接
+- 沿用 FaGuideAskAI 的封閉題字母選擇：把目前的觀察（指令數、迴圈深度、正確性）與選單的字母列成題目，AI 只回一個字母，對應到 `PASS_CHOICES`。
+- 資料產生：用本段的基準窮舉結果當標籤（每個狀態的最佳下一步），不需要 AI 生成文字。
+- 訓練與評估：用留出的 IR 程式（不在 `llvm_programs.js` 三個內）測，評估指標是正確率與分數，不是文字品質。
+- 尚未做：AI 注入點、真桌面驗證、更多 IR 程式、真正的 lli／opt 管線。
