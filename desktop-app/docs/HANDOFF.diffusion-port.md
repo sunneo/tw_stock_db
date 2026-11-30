@@ -23,6 +23,16 @@
 - 本文件的提交見 git log（`docs/HANDOFF.diffusion-port.md`）。
 - 之前的提交：js-gpgpu 的 nn_extra、nn_bwd、dit_cpu、dit_bwd、nn_extra_gpu（v1.2.0）見該 repo 的 git log；`desktop-app` 的 `2b56d2807` 是檔案清單與依賴樹。
 
+## 本機重跑狀態（2026-12-01，GT 720 之外的另一台機器）
+
+- 環境：`ai-temp\diffusers-env`（diffusers 0.35.2；全域 Python 未裝）。腳本在 `js-offline-training-studio	ests\python\diffusers_shape_{data.js,judge.js,train.py}`（尚未提交）。資料與判定沿用 core/guided_entry.js 的 drawShapePairs 與 judgeShapeImage。
+- 已跑完（種子 1 不引導 整句）：ε 線性 87/168（原始）、102/168（EMA）；x0 168/168；v 162/168（原始）；ε squaredcos 116/168。無法重現舊機器的 38/168。
+- 引導 3：全部都下降（x0 原始 44，EMA 35）。DDIM 250 步（EMA、引導 3）6/168。
+- 種子 2、3（x0、線性）：不引導 168/168，引導 3 為 76／52（原始）。
+- **注意**：x0 與 v 的取樣幾乎是訓練圖的記憶（最近訓練圖距離 0.31–1.13，ε 為 2.9）。這個判定只能看訓練組，不能當泛化證據。留出組未量。
+- 詳細數字與設定：`desktop-app/docs/PLAN.cudaweb-training-phases.md` 的「P7 diffusers 基準與單項對照」；原始檔在 `ai-temp\diffusion\`（README.txt、summary.json）。
+- 鎖：`ai-tempa-measure.lock` 已釋放。
+
 ## 待辦（依序）
 
 1. 用 diffusers 選項單項對照：`prediction_type=sample`、`v_prediction`、`beta_schedule=squaredcos_cap_v2`，每項 1 個種子（種子 1），每項引導 w=3 與不引導各判一次，存原始權重（raw.pt）與 EMA 權重。每項約 47 分鐘，一次一項，取量測鎖 `E:/Temp/fa-measure.lock`。
