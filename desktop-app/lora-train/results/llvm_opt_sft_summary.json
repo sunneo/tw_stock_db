@@ -1,0 +1,24 @@
+{
+ "base": "Qwen/Qwen3-0.6B",
+ "method": "LoRA SFT (peft, r=16, alpha=32, dropout=0.05), fp32 CPU, train_lora.py",
+ "data": "lora-train/data/llvm_opt_train.jsonl only (126 rows, all split=train; train_lora.py refuses non-train rows; heldout never read)",
+ "split": {
+  "train": 114,
+  "val_from_train": 12
+ },
+ "epochs": 3,
+ "steps": 45,
+ "lr": "2e-4 linear warmup 10",
+ "effective_batch": 8,
+ "max_seq_len": 512,
+ "threads": 4,
+ "priority": "BelowNormal (CPU shared with diffusion grid; measurement lock not taken)",
+ "train_runtime_s": 3170,
+ "train_loss_mean": 0.6143,
+ "trainable_params": 10092544,
+ "machine": {
+  "cpu": "Intel(R) Core(TM) Ultra 7 155U",
+  "os": "Windows_NT 10.0.26300"
+ },
+ "adapter_dir": "lora-train/out/llvm_opt/sft (39 MB, gitignored, not committed)"
+}
