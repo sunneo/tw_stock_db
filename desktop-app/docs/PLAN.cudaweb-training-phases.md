@@ -2417,6 +2417,50 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 - **先前 A 層 n＝2000 單項對照的注意點**：那些結果是透過 legacy 介面卡跑的，介面卡在 `build()` 內重設亂數為 0，所以每個設定都是同一個亂數流，只有設定不同，不是多個種子。各設定之間的差異是設定效應，不含種子變異；這點應在那批數字旁註明。
 - **「get_scheduler」來源說明**：cosine 排程使用 pip 版 diffusers 的 `get_scheduler`（測試用）。`optimization.py` 不在移植清單內（`PATCHES.md`），不能寫成「已在 vendored 清單內」。
 
+### 種子錯誤的影響範圍（2026-12-01 稽核；受影響的結論標「受種子錯誤影響，待重跑」）
+
+**錯誤內容**：`build()`（移植版、pip 版、DiT 介面卡）與 legacy 測試的 `train()` 路徑內，`torch.manual_seed(0)` 會把全域亂數重設成 0，覆蓋呼叫端設定的種子。評估若呼叫 `torch.manual_seed(6)` 也會在訓練中途重設亂數。結果：所有「種子」共用同一個亂數流（初始化固定、資料抽樣與雜訊固定）。
+
+**(1) 存在的檔案與引入的提交**（`git log -S` 查得）：
+
+| 檔案 | 位置 | 引入提交 | 狀態 |
+|---|---|---|---|
+| `tests/python/diffusers_layerA_adapter.py`（DiT 介面卡） | `_build` 的 `torch.manual_seed(0)` | `69a7fbf` | 受影響 |
+| `tests/python/diffusers_layerA_adapter_port.py`（移植版介面卡） | `_build` 同上 | `8ce28c4` | 受影響 |
+| `tests/python/diffusers_layerA_adapter_pip.py`（pip 版介面卡） | `_build` 同上 | `5004f1a` | 受影響 |
+| `tests/legacy/diffusion_layerA.legacy.py`（legacy 測試） | `train()` 先 `manual_seed(seed)` 再呼叫 `to_params`（介面卡重設） | `8ce28c4`（與 T1–T3 同時） | 受影響（經由介面卡） |
+| `tests/python/diffusion_layerA_ablation.py`（單項對照） | `train_knobs()` 同樣的順序 | `436dda0` | 受影響 |
+| `tests/python/diffusion_layerA_converge.py`（收斂掃描） | 初版的錯誤只存在於未提交的工作副本與 queue6 的輸出（已作廢） | 修正版 `fb51d59` | 已修正（提交的版本正確） |
+| `python/diffusion_port.py`（正式訓練，產品） | `build(seed)` 直接 `manual_seed(seed)`，沒有重設；訓練亂數以 `seed*1000003+step` 逐步產生 | — | **不受影響** |
+| `tests/python/diffusers_shape_text.py`（pip 文字條件基準） | `build_model(seed)` 直接設定種子，之後沒有重設 | — | **不受影響** |
+| `tests/python/diffusion_port_eval.py`（判定） | 取樣用 `torch.Generator().manual_seed(...)` | — | **不受影響** |
+| `tests/python/diffusion_layerA_noise_floor.py`（雜訊下限） | 全部用獨立 `torch.Generator` | — | **不受影響** |
+
+**(2) 已發布或已推送的 A 層結果與影響**：
+
+- **T1 通過（ε 0.0087、x0 0.0043）**：受影響。單次執行、單一亂數流。結果是該亂數流下的確定性數字，「通過」對這個流成立，但沒有跨種子的變異估計。標「待重跑（多種子）」。
+- **T2 0.5998（基準）與 T2 的其他單項（步數、lr、EMA、網路、T＝1000）**：受影響。每個設定都是單一亂數流，設定之間是共同亂數下的比較，差距是設定效應，但沒有種子變異。標「待重跑（多種子）」。
+- **T3 n＝128（基準 0.125、10k 0.148–0.156、25k 0.070–0.086、lr、EMA、L4、T＝1000）**：同上，受影響。標「待重跑」。
+- **T3 n＝2000 的單項對照（基準 0.070–0.075、10k、25k 0.056–0.066、lr、EMA、L4、T＝1000）**：同上，受影響。標「待重跑」。
+- **獨立版本 0.080–0.087**：受影響的是「範圍」的意義。那個範圍是 DDIM 20／50／100 對同一個模型的取樣範圍，不是種子範圍，所以它不是種子變異估計。標「待重跑」。
+- **雜訊下限（iid 0.028、分組 0.059、分組對 iid 0.042，45% 超過 0.043）**：**不受影響**。全部使用獨立的 `torch.Generator`，不依賴全域亂數，也不依賴訓練。
+- **移植與 pip 逐位相同（T2 0.5998191…、T3 n＝2000 三個 DDIM 步數）**：**結論仍成立，但範圍要寫清楚**。兩邊都經過相同的 `build()`，因此亂數流相同；逐位相同證明的是兩個實作在相同輸入（相同亂數流）下逐位相同，這正是移植對拍需要的性質。它不是跨種子的證據。
+- **取樣演算法單項（η 0／1、DDIM 20／50／100／250，T＝100 與 T＝1000）**：受影響（同一個模型、同一個亂數流）。這些是同一個模型的取樣比較，取樣比較本身不依賴種子錯誤，但模型是單一亂數流訓練的。標「待重跑」。
+- **正式影像任務的六個 run（x0、v，種子 1–3）與 SDEdit、判定、權重包**：**不受影響**（見上表：`diffusion_port.build(seed)` 直接以種子初始化，訓練亂數逐步由種子產生；不同種子的權重與判定結果確實不同）。
+- **先前「v 種子 1 較低」的解釋（取樣噪聲）**：不受影響，那段是針對同一個檢查點換取樣種子，與訓練種子無關。
+
+**(3) 修正內容**：
+- 收斂掃描（`diffusion_layerA_converge.py`，已提交 `fb51d59`）：`build(seed)` 以種子初始化；訓練亂數在建模後以 `seed*7919+1` 設定；評估用獨立的 `torch.Generator`，不動全域亂數。
+- 單元測試 `tests/python/diffusion_layerA_seed_test.py`：同種子兩次第 2000 步損失逐字相同；不同種子（41 與 42）不同。
+- **尚未修正**：legacy 測試、DiT／移植版／pip 版介面卡與單項對照腳本的 `build()` 仍會重設為 0。它們的數字全部標「待重跑」，不在本段修正，以免改動已通過的測試門檻與既有數字。
+
+**(4) 重跑（取量測鎖，按順序）**：
+1. 單元測試（上列）。
+2. 常數學習率、d32 L2、T3，種子 41／42／43：基準（3000 步）與 25k 步，各自輸出分組與獨立兩種 D。這對應先前的基準、25k 與獨立版本。
+3. 收斂候選（cosine，種子 41／42／43，到 50k）：進行中。
+
+結論是否改變，以重跑結果為準；這一段寫在重跑結果出來之前，結論不預先下。
+
 ### A 層：解析解與數學性質（不依賴任何實作）
 - 測試檔：`js-offline-training-studio/tests/python/diffusion_layerA_test.py`（獨立檔，對舊實作 `python/diffusion_cpu.py` 的 dit_forward、dit_loss、alpha_bars、betas_linear、ddim_sample 跑）。
 - 門檻（寫檔時就固定，不得看結果後調整）：
