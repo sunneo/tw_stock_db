@@ -40,6 +40,14 @@
 - 引導 w＝3 把留出結果降到 1–12／24。最終留出 6 組未取樣。
 - 詳細數字：PLAN P7「P7 文字條件與留出組」段；檔案在 `ai-temp\diffusion\`（`text_summary.json`）。
 
+## 正式訓練：移植版（2026-12-01）
+
+- 六個正式訓練（x0 與 v，種子 1–3，25000 步，每 500 步存檔，EMA）已完成。配方與步數寫在 PLAN P7「P7 正式訓練：移植版」，最終留出 6 組在配方寫定後只取樣一次。
+- 續訓測試 `tests/python/diffusion_port_resume_test.py` 通過（2026-12-01 重跑）。
+- 結果（整句通過數，EMA）：x0 三個種子的訓練組、調參組、最終留出組皆 168/168、24/24、24/24。v 為 163、24、24（種子 3）；種子 1 為 158／21／20；種子 2 為 167／24／24。v 種子 1 的低分在同一檢查點換取樣種子後落在 21–24 之間，不能據此判斷種子好壞。
+- 權重包：`ai-temp\diffusion\final\package\`（不進 git）。
+- 未做：SDEdit 量測、oracle fixtures、P7 驗收三層的全部項目。
+
 ## 待辦（依序）
 
 1. 用 diffusers 選項單項對照：`prediction_type=sample`、`v_prediction`、`beta_schedule=squaredcos_cap_v2`，每項 1 個種子（種子 1），每項引導 w=3 與不引導各判一次，存原始權重（raw.pt）與 EMA 權重。每項約 47 分鐘，一次一項，取量測鎖 `E:/Temp/fa-measure.lock`。
