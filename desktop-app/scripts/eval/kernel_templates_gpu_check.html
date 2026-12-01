@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>cudaweb 核心樣板真 GPU 驗證（O14c）</title>
 <!--
-  用途：在真 WebGPU 上驗證 renderer/src/gpu/kernel_templates.js 產生的 WGSL（reduce、transpose、scan＋add_offsets），
+  用途：在真 WebGPU 上驗證 renderer/src/gpgpu/core/kernel_templates.js 產生的 WGSL（reduce、transpose、scan＋add_offsets），
   逐元素對 CPU 參考比對。判準：reduce 的 max／min 必須逐位相同；sum 與 scan 的誤差不得超過容差（容差寫在各案例）；
   transpose 必須逐位相同。結果放在 window.__out；畫面上的一行是總結。
   安全：每個案例只派發一次、尺寸固定且小於 2^20 個元素；裝置遺失（device.lost）後立刻停止，不重試。
@@ -21,7 +21,7 @@
 <body>
 <div id="line">執行中…</div>
 <pre id="log"></pre>
-<script src="../../renderer/src/gpu/kernel_templates.js"></script>
+<script src="../../renderer/src/gpgpu/core/kernel_templates.js"></script>
 <script>
 (function () {
   'use strict';
