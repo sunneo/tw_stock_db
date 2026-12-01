@@ -120,3 +120,36 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
   - 真桌面版（Electron 44.4.0）假 relaunch 評估（`ai-temp\restart-stub-eval.log`）：桌面版分頁按鈕存在；確認取消 → 0 次；確定 → landing=desktop-app；WebNN 開關開啟後橫幅出現，取消 → 0 次，確定 → landing=webnn-accel；關閉開關後橫幅消失。
   - 真重新啟動（`ai-temp\restart-real-run1.log`、`restart-real-run2.log`）：第一個行程按「重新啟動」→ 真的重新啟動；重啟後的行程：設定頁開啟、分頁 webnn-accel、`setting:"on"`、`activeThisRun:true`、狀態列「本次執行：已生效」、橫幅不再顯示、landing 已取出（null）。結果由重啟後的行程寫入 localStorage，第三次執行讀出（第二行程的 stdout 不會回到執行器）。
 - 限制：Linux AppImage 的重啟與 Windows 安裝版（非 dev 模式）未實測；只測了 dev 模式（electron .）的真重啟。
+
+## 9. WebNN 訓練計畫（未開工，排在 cudaweb 完工之後）
+
+本節只是計畫，沒有做任何實驗，也沒有任何「能訓練」的結論。
+
+**可行性假設（待證）**
+- WebNN（MLGraph）是推論 API：沒有自動微分、沒有優化器、沒有可寫回的參數狀態。
+- 假設：前向與反向都由我們自己組成 MLGraph（反向公式用 js-gpgpu 既有的 `ops/nn_bwd.js`、`ops/dit_bwd.js` 的公式，GPU 版對照 `ops/nn_bwd_gpu.js`）。
+- 假設：AdamW 更新在主機端（CPU，JS）做，或用一個只含逐元素運算的小圖；參數每步從主機讀寫。
+- 假設：參數與梯度用 MLTensor 常駐，只在需要時讀回（讀回的成本要量）。
+
+**需要的算子清單與已知缺口**
+- 前向：matmul、add、gelu（或 relu 替代，需確認）、layerNormalization、softmax、reshape／transpose、attention 組合（matmul＋softmax＋matmul）。
+- 反向：matmul 的轉置版本、softmax 反向、layerNorm 反向、gelu 反向；WebNN 沒有現成的 backward op，全部要用前向算子拼出來。
+- 已知缺口（待驗）：WebNN 對 softmax 的軸、layerNorm 的 epsilon／axes 組合在各 deviceType 的支援度不一；NPU 的數值精度可能是 fp16（本機 MatMul 實測的 npu 結果與 cpu 有小差，見 §1）。
+- 沒有：卷積反向與 gather／scatter（若 PixArt 最小設定用不到就不管）。
+
+**驗證方法（計畫）**
+- 對 CPU 移植版（同權重、同輸入、同批次順序）逐步對拍：每步比梯度（逐元素最大相對誤差）與 3 步的 loss。
+- 通過標準要先寫清楚（例如相對誤差門檻），不是事後決定。
+- 同機量各 deviceType（cpu／gpu／npu）每步時間，多次重複取中位數，標機器與設定；與 WebGPU 版比較。
+
+**風險與先決條件**
+- 先決：cudaweb 完工（使用者指示）；量測鎖可用（ai-temp\fa-measure.lock 目前被 A 層擴散實驗佔用）。
+- 風險：反向拼接後的數值誤差累積；NPU 精度不足時可能整條路不通；每步讀寫參數的傳輸成本可能抵消 NPU 的優勢。
+- 風險：WebNN 規格與 Chromium 版本變動快，今天能跑的圖在別的版本可能失敗（要記錄 Chromium 版本）。
+
+**預估工作量（粗估，未驗證）**
+- 單層 MLP 的前向＋反向＋主機端 AdamW 對拍：約 1–2 天（含 node 與真 Chrome／Electron 驗證）。
+- D16、2 區塊、批次 2 的 PixArt 最小設定：約 1–2 週（含算子覆蓋與數值問題）。
+
+**排程**
+- 排在 cudaweb 完工之後。推論接線（L2）不受影響，照常進行。
