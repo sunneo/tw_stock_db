@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-01T09:25:05.946Z",
+  "generatedAt": "2026-12-01T18:13:14.465Z",
   "files": {
     "renderer/index.html": "039acc67493d2d42bae493dc9822621a",
     "renderer/bootstrap.js": "44d46aa2f5975b57478f3b625afcb2c5",
