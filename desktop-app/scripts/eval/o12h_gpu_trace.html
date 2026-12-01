@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12h GPU 逐層殘差（第 0、1 步）</title>
+</head>
+<body>
+<h1>O12h：GPU 引擎逐層殘差 對 CPU 參考 與 ORT（第 0、1 步）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=7"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=7"></script>
+<script src="../../renderer/src/gpu/qwen_decode.js"></script>
+<script src="../../renderer/src/gpu/qwen_gpu.js?v=2"></script>
+<script>
+(async function () {
+  try {
+    if (!navigator.gpu) throw new Error('沒有 WebGPU');
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter.requestDevice();
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const Q = self.FaLlmQ8Onnx, S = self.FaLlmSkeleton;
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const resid = await new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get('resid'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = arch.hidden, hd = arch.headDim, half = hd / 2, maxT = 32, NL = arch.layers;
+    const fr = S.invFreq(hd, arch.rope.base, arch.rope.scaling);
+    const cos = new Float32Array(maxT * half), sin = new Float32Array(maxT * half);
+    for (let p = 0; p < maxT; p++) for (let i = 0; i < half; i++) { cos[p * half + i] = Math.cos(p * fr[i]); sin[p * half + i] = Math.sin(p * fr[i]); }
+    const toU8 = (i8) => { const o = new Uint8Array(i8.length); for (let i = 0; i < i8.length; i++) o[i] = i8[i] ^ 0x80; return o; };
+    const layers = w.layers.map((L) => { const o = { inNorm: L.inNorm, postNorm: L.postNorm }; for (const k of ['q', 'k', 'v', 'o', 'g', 'u', 'd']) o[k] = { W: toU8(L[k].q), zp: 128, scale: L[k].scale, K: L[k].K, N: L[k].N }; return o; });
+    const E = w.emb.W;
+    const W = { D: H, H: arch.heads, Hkv: arch.kvHeads, hd: hd, I: arch.ffn, V: arch.vocab, L: NL, eps: w.eps, cosSin: { rows: maxT, cos: cos, sin: sin }, finalNorm: w.finalNorm, layers: layers, qkNorm: false,
+      emb: { W: E, zp: w.emb.zp, scale: w.emb.scale }, embedRows(ids) { const o = new Float32Array(ids.length * H); for (let i = 0; i < ids.length; i++) for (let j = 0; j < H; j++) o[i * H + j] = (E[ids[i] * H + j] - w.emb.zp) * w.emb.scale; return o; } };
+    const eng = await self.FaQwenGpu.createGpuEngine(device, W, { maxT: maxT, maxM: 8, fuseRmsQuant: false, trace: true });
+    // CPU 逐層殘差（與 o12f_resid_compare 相同的運算）
+    const cacheK = Array.from({ length: NL }, () => []), cacheV = Array.from({ length: NL }, () => []);
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const cpuLayers = (tok, pos) => {
+      let x = embed(tok); const res = [];
+      for (let li = 0; li < NL; li++) {
+        const L = w.layers[li], C = { K: cacheK[li], V: cacheV[li] };
+        const h = Q.rmsnormF32(x, L.inNorm, w.eps), dq = Q.dynQuant(h);
+        const q = Q.q8matvec(dq, L.q, arch.heads * hd), k = Q.q8matvec(dq, L.k, arch.kvHeads * hd), v = Q.q8matvec(dq, L.v, arch.kvHeads * hd);
+        const qr = S.rope(q, arch.heads, hd, pos, arch.rope.base, arch.rope.scaling), kr = S.rope(k, arch.kvHeads, hd, pos, arch.rope.base, arch.rope.scaling);
+        C.K.push(kr); C.V.push(v);
+        const T = C.K.length, sc0 = 1 / Math.sqrt(hd), attn = new Float32Array(arch.heads * hd);
+        for (let qh = 0; qh < arch.heads; qh++) { const kh = S.kvHeadOf(qh, arch.heads, arch.kvHeads), sc = []; for (let t = 0; t < T; t++) { let a = 0; for (let i = 0; i < hd; i++) a += qr[qh * hd + i] * C.K[t][kh * hd + i]; sc.push(a * sc0); } const p = S.softmax(sc); for (let t = 0; t < T; t++) for (let i = 0; i < hd; i++) attn[qh * hd + i] += p[t] * C.V[t][kh * hd + i]; }
+        const op = Q.q8matvec(Q.dynQuant(attn), L.o, H);
+        const x1 = new Float32Array(H); for (let i = 0; i < H; i++) x1[i] = x[i] + op[i];
+        const h2 = Q.rmsnormF32(x1, L.postNorm, w.eps), dq2 = Q.dynQuant(h2);
+        const g = Q.q8matvec(dq2, L.g, arch.ffn), u = Q.q8matvec(dq2, L.u, arch.ffn);
+        const act = Q.siluMulF32(g, u), dn = Q.q8matvec(Q.dynQuant(act), L.d, H);
+        const x2 = new Float32Array(H); for (let i = 0; i < H; i++) x2[i] = x1[i] + dn[i];
+        x = x2; res.push(x2);
+      }
+      return res;
+    };
+    const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+    const out = [];
+    for (let s = 0; s < 2; s++) {
+      const tok = resid.tokens[s], o = resid.steps[s];
+      const r = await eng.step([tok], { trace: true, logits: true });
+      const cpu = cpuLayers(tok, s);
+      const row = { step: s, layers: [] };
+      for (let li = 0; li < NL; li++) {
+        const g = r.trace[li];
+        const ort = o['/model/layers.' + li + '/Add_1_output_0'].data;
+        row.layers.push([li, +maxDiff(g, cpu[li]).toPrecision(3), +maxDiff(g, ort).toPrecision(3), +maxDiff(cpu[li], ort).toPrecision(3)]);
+      }
+      out.push(row);
+    }
+    window.__trace = { ok: true, out: out };
+  } catch (e) {
+    window.__trace = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>

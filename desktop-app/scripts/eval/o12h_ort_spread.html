@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12h ORT 最佳化前後差距</title>
+</head>
+<body>
+<h1>O12h：ORT 未最佳化 對 最佳化 的逐步 logits 差（八詞元）</h1>
+<pre id="out">執行中…</pre>
+<script>
+(async function () {
+  try {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const get = (k) => new Promise((res, rej) => { const tx = db.transaction('ref'); const q = tx.objectStore('ref').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    const opt = await get('llama32-1b');
+    const noopt = await get('llama32-1b-noopt');
+    db.close();
+    const rows = [];
+    for (let s = 0; s < noopt.tokens.length; s++) {
+      const a = opt.logits[s], b = noopt.logits[s];
+      let m = 0, sc = 0, ba = 0, bb = 0;
+      for (let i = 0; i < a.length; i++) { m = Math.max(m, Math.abs(a[i] - b[i])); sc = Math.max(sc, Math.abs(b[i])); if (a[i] > a[ba]) ba = i; if (b[i] > b[bb]) bb = i; }
+      rows.push([s, +m.toFixed(5), +(m / sc).toFixed(5), ba === bb]);
+    }
+    window.__spread = { ok: true, rows: rows };
+    document.getElementById('out').textContent = 'DONE';
+  } catch (e) {
+    window.__spread = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>
