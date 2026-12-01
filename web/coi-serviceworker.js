@@ -19,7 +19,7 @@ if (typeof window === 'undefined') {
             h.set('Cross-Origin-Embedder-Policy', 'credentialless');
             h.set('Cross-Origin-Opener-Policy', 'same-origin');
             return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
-        }).catch((err) => { console.error('[coi-serviceworker]', err); throw err; }));
+        }).catch((err) => { console.warn('[coi-serviceworker] 請求失敗（交還給頁面當作網路錯誤）：', r.method, r.url, err && err.message); return Response.error(); }));
     });
 } else {
     // ---- 頁面端 ----
