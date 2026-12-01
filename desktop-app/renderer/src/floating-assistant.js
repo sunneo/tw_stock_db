@@ -4793,6 +4793,77 @@ function faProfilePlan(o) {
     return out;
 }
 /* GPUVIEW-END */
+/* RESTART-BEGIN */
+// 重新啟動（桌面版）：設定頁按鈕與「需要重啟才生效」的共用橫幅。純函式部分 node 可測（scripts/restart_flow.test.js）。
+const FA_RESTART_LEAD_DEFAULT = '已儲存，需要重新啟動才會生效';
+const FA_RESTART_NOTE = '會關閉並重新開啟桌面版，未儲存的內容可能遺失（設定已自動儲存）。';
+// 這台能不能按按鈕：有 desktopAPI.app.relaunch 才能；網頁版或舊版主程式只顯示手動步驟
+function faRestartPlan(api) {
+    const canRelaunch = !!(api && api.app && typeof api.app.relaunch === 'function');
+    const web = !api;   // 沒有 desktopAPI ＝ 網頁版；有 desktopAPI 但沒有 app ＝ 舊版桌面主程式，手動步驟是桌面版的
+    return {
+        canRelaunch,
+        manualSteps: web
+            ? ['1. 儲存手邊的內容。', '2. 關閉瀏覽器所有視窗，再重新開啟瀏覽器。', '3. 回到這裡，設定就會生效（重新開啟後按「重新偵測」可確認）。']
+            : ['1. 儲存手邊的內容。', '2. 關閉桌面版（所有視窗，或從系統匣結束）。', '3. 重新開啟桌面版。']
+    };
+}
+function faRestartConfirmText() {
+    return '會關閉並重新開啟桌面版。\n\n設定會自動儲存；還沒送出的輸入或進行中的對話可能遺失。\n\n確定現在重新啟動嗎？';
+}
+// o: { api, landing, confirmFn(text)→bool, relaunchFn({landing})→Promise }。回傳 { status:'unavailable'|'cancelled'|'relaunched'|'failed', error? }
+async function faRestartRun(o) {
+    const api = o && o.api;
+    const relaunchFn = o && typeof o.relaunchFn === 'function' ? o.relaunchFn : (api && api.app && typeof api.app.relaunch === 'function' ? (x) => api.app.relaunch(x) : null);
+    if (!relaunchFn) return { status: 'unavailable' };
+    if (o.confirmFn && !o.confirmFn(faRestartConfirmText())) return { status: 'cancelled' };
+    try {
+        const r = await relaunchFn({ landing: String(o.landing || '') });
+        if (r && r.ok === false) return { status: 'failed', error: String(r.error || '').slice(0, 200) };
+        return { status: 'relaunched' };
+    } catch (e) { return { status: 'failed', error: String((e && e.message) || e).slice(0, 200) }; }
+}
+/* RESTART-END */
+// 立即重新啟動（給橫幅與設定頁按鈕共用）。window.__faRelaunchOverride 只給評估檔注入假的 relaunch（避免評估行程真的被關掉），正式版不設定它。
+async function faRestartNow(landing) {
+    const relaunchFn = typeof window.__faRelaunchOverride === 'function' ? window.__faRelaunchOverride : null;
+    return faRestartRun({ api: window.desktopAPI, landing: landing || '', confirmFn: (t) => window.confirm(t), relaunchFn });
+}
+// 「需要重新啟動才生效」的共用橫幅：任何設定儲存後呼叫它就會出現醒目提示與「重新啟動」按鈕（網頁版只顯示手動步驟）。
+// reason：這個設定的名稱；opts.lead：橫幅第一行（預設「已儲存，需要重新啟動才會生效」）；opts.landing：重啟後要回到的設定分頁 id。
+function faNeedRestartBanner(reason, opts) {
+    const o = opts || {}; const plan = faRestartPlan(typeof window !== 'undefined' ? window.desktopAPI : null);
+    const box = document.createElement('div'); box.className = 'fa-restart-banner';
+    box.style.cssText = 'border:2px solid #d97706; background:rgba(217,119,6,.14); border-radius:8px; padding:8px 10px; margin:8px 0; display:flex; flex-direction:column; gap:6px; font-size:13px;';
+    const lead = document.createElement('div'); lead.style.cssText = 'font-weight:700;';
+    lead.textContent = (o.lead || FA_RESTART_LEAD_DEFAULT) + (reason ? '：' + reason : '');
+    box.appendChild(lead);
+    const row = document.createElement('div'); row.style.cssText = 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;';
+    const msg = document.createElement('span'); msg.style.cssText = 'font-size:12px;';
+    if (plan.canRelaunch) {
+        const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'ai-advanced-btn'; btn.textContent = '重新啟動';
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            const r = await faRestartNow(o.landing || '');
+            if (r.status === 'cancelled') { btn.disabled = false; return; }
+            if (r.status === 'failed') { msg.textContent = '重新啟動失敗，請手動關閉再開啟桌面版（' + (r.error || '') + '）'; btn.disabled = false; return; }
+            msg.textContent = '正在重新啟動…';
+        });
+        row.appendChild(btn);
+        msg.textContent = FA_RESTART_NOTE;
+    } else {
+        msg.textContent = '這個版本不能從這裡重新啟動，請依下面步驟：';
+    }
+    row.appendChild(msg); box.appendChild(row);
+    if (!plan.canRelaunch) {
+        const ol = document.createElement('div'); ol.style.cssText = 'font-size:12px; line-height:1.6;';
+        plan.manualSteps.forEach((t) => { const p = document.createElement('div'); p.textContent = t; ol.appendChild(p); });
+        box.appendChild(ol);
+    }
+    return box;
+}
+window.faNeedRestartBanner = faNeedRestartBanner;
+window.faRestartNow = faRestartNow;
 /* WEBNN-BEGIN */
 // WebNN 偵測與說明（純函式，node 可測；見 scripts/webnn_detect.test.js）。
 // ml＝navigator.ml（或測試用的假物件）。預設關閉：桌面版要在啟動參數開 --enable-features=WebMachineLearningNeuralNetwork，
@@ -126120,32 +126191,24 @@ ${fnData.code}
             wrap.appendChild(note);
             // 目前狀態一行：設定（預設關閉／已開啟）與本次執行是否生效
             const stateLine = document.createElement('div'); stateLine.id = 'ai-webnn-state'; stateLine.style.cssText = 'font-size:13px; font-weight:600; margin-bottom:6px;'; stateLine.textContent = '目前狀態：讀取中…';
-            const restartRow = document.createElement('div'); restartRow.id = 'ai-webnn-restart'; restartRow.style.cssText = 'display:none; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; font-size:12px;';
-            const restartTxt = document.createElement('span'); restartTxt.textContent = '需要重新啟動桌面版才會生效。';
-            const restartBtn = document.createElement('button'); restartBtn.type = 'button'; restartBtn.className = 'ai-advanced-btn'; restartBtn.textContent = '重新啟動桌面版';
-            restartBtn.addEventListener('click', async () => {
-                if (!window.confirm('現在重新啟動桌面版？還沒送出的內容會遺失。')) return;
-                try { await window.desktopAPI.update.relaunch(); }
-                catch (e) { restartTxt.textContent = '重新啟動失敗，請手動關閉桌面版再開啟（' + String((e && e.message) || e).slice(0, 100) + '）'; }
-            });
-            restartRow.appendChild(restartTxt); restartRow.appendChild(restartBtn);
+            // 需要重啟才生效時，共用橫幅（faNeedRestartBanner）會出現在這個位置；重啟後本次執行狀態一致就不顯示
+            const restartSlot = document.createElement('div'); restartSlot.id = 'ai-webnn-restart';
             const paintState = (info) => {
                 const on = !!(info && info.setting === 'on'), act = !!(info && info.activeThisRun);
                 stateLine.textContent = '目前狀態：設定為' + (on ? '已開啟' : '預設關閉') + '　｜　本次執行：' + (act ? '已生效' : '未生效');
-                restartRow.style.display = (on !== act) ? 'flex' : 'none';
+                restartSlot.replaceChildren(...(on !== act ? [faNeedRestartBanner('WebNN 開關', { landing: 'webnn-accel' })] : []));
             };
             const label = document.createElement('label'); label.style.cssText = 'display:flex; gap:6px; align-items:center; margin-bottom:8px; cursor:pointer;';
             const cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = true;
             const cbText = document.createElement('span'); cbText.textContent = '下次啟動時開啟 WebNN';
             label.appendChild(cb); label.appendChild(cbText);
-            wrap.appendChild(stateLine); wrap.appendChild(label); wrap.appendChild(restartRow);
+            wrap.appendChild(stateLine); wrap.appendChild(label); wrap.appendChild(restartSlot);
             cb.addEventListener('change', async () => {
                 cb.disabled = true;
                 try {
                     await api.set(!!cb.checked);
                     cbText.textContent = '下次啟動時開啟 WebNN（已儲存）';
-                    stateLine.textContent = '目前狀態：設定為' + (cb.checked ? '已開啟' : '預設關閉') + '　｜　本次執行：' + (this._webnnActiveThisRun ? '已生效' : '未生效');
-                    restartRow.style.display = (!!cb.checked !== !!this._webnnActiveThisRun) ? 'flex' : 'none';
+                    paintState({ setting: cb.checked ? 'on' : 'off', activeThisRun: this._webnnActiveThisRun });
                     const sum = document.getElementById('ai-webnn-gpu-summary'); if (sum && sum._refresh) sum._refresh();
                 }
                 catch (e) { cbText.textContent = '下次啟動時開啟 WebNN（儲存失敗：' + String((e && e.message) || e).slice(0, 120) + '）'; cb.checked = !cb.checked; }
@@ -126155,6 +126218,10 @@ ${fnData.code}
                 this._webnnActiveThisRun = !!(info && info.activeThisRun);
                 cb.checked = !!(info && info.setting === 'on'); cb.disabled = false;
                 paintState(info);
+                // 重啟後回到設定分頁：主行程記下的 landing（取出即刪）。這裡在啟動時消耗它，打開設定視窗並切到該分頁。
+                return window.desktopAPI.app ? window.desktopAPI.app.takeLanding() : null;
+            }).then((landing) => {
+                if (landing && landing.tab) setTimeout(() => { try { this._openAdvancedModal(); this._advancedSettingsActiveCat = landing.tab; this._renderAdvancedSettings(); } catch (_) { /* */ } }, 1200);
             }).catch(() => { cb.disabled = true; stateLine.textContent = '目前狀態：讀取失敗'; });
             wrap.appendChild(detectBtn); wrap.appendChild(status);
             const last = readLast(); paintStatus(last, last ? '（上次偵測的結果；按「重新偵測」更新）' : '');

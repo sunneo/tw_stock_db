@@ -8,6 +8,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   // 環境基準線（renderer/src/env）：主行程的真實記憶體（瀏覽器的 deviceMemory 最多只回報到 8 GB）。舊版主程式沒有這個介面，renderer 會退回瀏覽器的估計
   systemInfo: () => ipcRenderer.invoke("fa:system:info"),
+  // 重新啟動（main-ext.js installAppRestart）：relaunch({landing}) 會關閉並重新開啟桌面版；takeLanding() 取出重啟前記下的分頁（取出即刪）
+  app: {
+    relaunch: (opts) => ipcRenderer.invoke("fa:app:relaunch", { landing: opts && typeof opts.landing === "string" ? opts.landing : "" }),
+    takeLanding: () => ipcRenderer.invoke("fa:app:takeLanding"),
+  },
   // WebNN 開關（實驗，預設關）：get 回傳 { setting, activeThisRun }；set 寫進 desktop-settings.json，下次啟動生效（見 main-ext.js installWebnn）
   webnn: {
     get: () => ipcRenderer.invoke("fa:webnn:get"),

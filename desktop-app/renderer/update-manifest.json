@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-01T06:18:52.031Z",
+  "generatedAt": "2026-12-01T06:24:52.720Z",
   "files": {
     "renderer/index.html": "039acc67493d2d42bae493dc9822621a",
-    "renderer/bootstrap.js": "b3ce098ef750e0e1f152461abe0d8920",
-    "renderer/floating-assistant.js": "9acb643d7771b5f65bf811184952a78a",
-    "renderer/floating-assistant.min.js": "9acb643d7771b5f65bf811184952a78a",
+    "renderer/bootstrap.js": "44d46aa2f5975b57478f3b625afcb2c5",
+    "renderer/floating-assistant.js": "a4906743cadda9158e023aad5388d9e2",
+    "renderer/floating-assistant.min.js": "a4906743cadda9158e023aad5388d9e2",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -113,18 +113,18 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "158f13c8135c1dc736efe6d8aebb5b05",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "4f2cf6634bbe1d1c694ad9b83a305367",
+    "main-ext.js": "3c5e2192288419c9d752ddbe14e0da0a",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
     "sqlite-engine.js": "11018c00a80b760bb3fccdf978adfc16",
-    "preload.js": "cda66c700734003f012087578bcc3ba1"
+    "preload.js": "db39efd7b157ca66f2c03526c29b1244"
   },
   "sizes": {
     "renderer/index.html": 5741,
-    "renderer/bootstrap.js": 203248,
-    "renderer/floating-assistant.js": 18725411,
-    "renderer/floating-assistant.min.js": 18725411,
+    "renderer/bootstrap.js": 203802,
+    "renderer/floating-assistant.js": 18728074,
+    "renderer/floating-assistant.min.js": 18728074,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -231,11 +231,11 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 27272,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 178761,
+    "main-ext.js": 180929,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
     "sqlite-engine.js": 23159,
-    "preload.js": 16704
+    "preload.js": 17095
   }
 }
