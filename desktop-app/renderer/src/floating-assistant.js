@@ -126118,20 +126118,44 @@ ${fnData.code}
             const note = document.createElement('div'); note.style.cssText = 'font-size:12px; opacity:.85; margin-bottom:8px;';
             note.textContent = '桌面版（Electron 44.4.0，Chromium 152）預設沒有 WebNN。打開下面的開關後，要重新啟動桌面版才會加上啟動參數 --enable-features=WebMachineLearningNeuralNetwork。';
             wrap.appendChild(note);
+            // 目前狀態一行：設定（預設關閉／已開啟）與本次執行是否生效
+            const stateLine = document.createElement('div'); stateLine.id = 'ai-webnn-state'; stateLine.style.cssText = 'font-size:13px; font-weight:600; margin-bottom:6px;'; stateLine.textContent = '目前狀態：讀取中…';
+            const restartRow = document.createElement('div'); restartRow.id = 'ai-webnn-restart'; restartRow.style.cssText = 'display:none; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; font-size:12px;';
+            const restartTxt = document.createElement('span'); restartTxt.textContent = '需要重新啟動桌面版才會生效。';
+            const restartBtn = document.createElement('button'); restartBtn.type = 'button'; restartBtn.className = 'ai-advanced-btn'; restartBtn.textContent = '重新啟動桌面版';
+            restartBtn.addEventListener('click', async () => {
+                if (!window.confirm('現在重新啟動桌面版？還沒送出的內容會遺失。')) return;
+                try { await window.desktopAPI.update.relaunch(); }
+                catch (e) { restartTxt.textContent = '重新啟動失敗，請手動關閉桌面版再開啟（' + String((e && e.message) || e).slice(0, 100) + '）'; }
+            });
+            restartRow.appendChild(restartTxt); restartRow.appendChild(restartBtn);
+            const paintState = (info) => {
+                const on = !!(info && info.setting === 'on'), act = !!(info && info.activeThisRun);
+                stateLine.textContent = '目前狀態：設定為' + (on ? '已開啟' : '預設關閉') + '　｜　本次執行：' + (act ? '已生效' : '未生效');
+                restartRow.style.display = (on !== act) ? 'flex' : 'none';
+            };
             const label = document.createElement('label'); label.style.cssText = 'display:flex; gap:6px; align-items:center; margin-bottom:8px; cursor:pointer;';
             const cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = true;
             const cbText = document.createElement('span'); cbText.textContent = '下次啟動時開啟 WebNN';
-            label.appendChild(cb); label.appendChild(cbText); wrap.appendChild(label);
+            label.appendChild(cb); label.appendChild(cbText);
+            wrap.appendChild(stateLine); wrap.appendChild(label); wrap.appendChild(restartRow);
             cb.addEventListener('change', async () => {
                 cb.disabled = true;
-                try { await api.set(!!cb.checked); cbText.textContent = '下次啟動時開啟 WebNN（已儲存，重新啟動後生效）'; }
+                try {
+                    await api.set(!!cb.checked);
+                    cbText.textContent = '下次啟動時開啟 WebNN（已儲存）';
+                    stateLine.textContent = '目前狀態：設定為' + (cb.checked ? '已開啟' : '預設關閉') + '　｜　本次執行：' + (this._webnnActiveThisRun ? '已生效' : '未生效');
+                    restartRow.style.display = (!!cb.checked !== !!this._webnnActiveThisRun) ? 'flex' : 'none';
+                    const sum = document.getElementById('ai-webnn-gpu-summary'); if (sum && sum._refresh) sum._refresh();
+                }
                 catch (e) { cbText.textContent = '下次啟動時開啟 WebNN（儲存失敗：' + String((e && e.message) || e).slice(0, 120) + '）'; cb.checked = !cb.checked; }
                 cb.disabled = false;
             });
             Promise.resolve().then(() => api.get()).then((info) => {
+                this._webnnActiveThisRun = !!(info && info.activeThisRun);
                 cb.checked = !!(info && info.setting === 'on'); cb.disabled = false;
-                if (info && info.setting === 'on' && !info.activeThisRun) cbText.textContent = '下次啟動時開啟 WebNN（已設定，本次執行還沒生效，請重新啟動）';
-            }).catch(() => { cb.disabled = true; });
+                paintState(info);
+            }).catch(() => { cb.disabled = true; stateLine.textContent = '目前狀態：讀取失敗'; });
             wrap.appendChild(detectBtn); wrap.appendChild(status);
             const last = readLast(); paintStatus(last, last ? '（上次偵測的結果；按「重新偵測」更新）' : '');
             return wrap;
@@ -126153,6 +126177,28 @@ ${fnData.code}
         const last = readLast(); paintStatus(last, last ? '（上次偵測的結果；按「重新偵測」更新）' : '');
         return wrap;
     }
+    // GPU 相容層窗格頂部的 WebNN 摘要（一行）＋「前往 WebNN 設定」按鈕。點了直接切到 webnn-accel 分頁。
+    _webnnGpuSummary() {
+        const box = document.createElement('div'); box.id = 'ai-webnn-gpu-summary';
+        box.style.cssText = 'font-size:13px; margin-bottom:10px; padding:6px 8px; border:1px dashed rgba(128,128,128,.4); border-radius:6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;';
+        const txt = document.createElement('span'); txt.textContent = 'WebNN（NPU／GPU 加速，實驗，預設關閉）：讀取中…';
+        const go = document.createElement('button'); go.type = 'button'; go.className = 'ai-advanced-btn'; go.textContent = '前往 WebNN 設定 →';
+        go.addEventListener('click', () => { this._advancedSettingsActiveCat = 'webnn-accel'; this._renderAdvancedSettings(); });
+        box.appendChild(txt); box.appendChild(go);
+        const api = (typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.webnn) || null;
+        if (api) {
+            // 開關在 WebNN 分頁切換後會呼叫 box._refresh()，摘要要跟著更新（否則會停在建立當下的值）
+            box._refresh = () => { Promise.resolve().then(() => api.get()).then((info) => {
+                const on = !!(info && info.setting === 'on'), act = !!(info && info.activeThisRun);
+                txt.textContent = 'WebNN（NPU／GPU 加速，實驗）：設定為' + (on ? '已開啟' : '預設關閉') + '，本次執行' + (act ? '已生效' : '未生效');
+            }).catch(() => { txt.textContent = 'WebNN（NPU／GPU 加速，實驗）：讀取設定失敗'; }); };
+            box._refresh();
+        } else {
+            let last = null; try { last = JSON.parse(localStorage.getItem('fa-webnn-last-probe') || 'null'); } catch (_) { last = null; }
+            txt.textContent = 'WebNN（NPU／GPU 加速，實驗）：' + (last ? (last.present ? '上次偵測到 WebNN' : '上次偵測：這個瀏覽器沒有 WebNN（需在 chrome://flags 開啟「Enable WebNN API」並重新啟動）') : '尚未偵測');
+        }
+        return box;
+    }
     _gpuCompatRegisterPane() {
         const root = document.createElement('div');
         // 檢視切換（簡易／專業）：只有工程模式打勾才出現；偏好存在 advancedSettings.gpuCompatView，沒打勾一律簡易
@@ -126165,7 +126211,8 @@ ${fnData.code}
         });
         root.appendChild(viewBar);
         root.appendChild(this._gpuCompatControls());
-        root.appendChild(this._webnnControls());
+        // WebNN 的完整設定在獨立分頁「WebNN／硬體加速」（見下一行）；這裡只放一行摘要與前往按鈕，讓 GPU 窗格的人也找得到
+        root.insertBefore(this._webnnGpuSummary(), root.firstChild);
         // 運算變體（自動調校，O9）是 GPU 相容層的一個區塊，放在同一個 gpu-compat 窗格（不另開分頁）
         const kHead = document.createElement('div'); kHead.textContent = '運算變體（自動調校，O9）'; kHead.style.cssText = 'font-weight:600; margin-top:14px;';
         root.appendChild(kHead); root.appendChild(this._kernelTuneControls());
@@ -126181,6 +126228,9 @@ ${fnData.code}
         };
         this._gpuCompatApplyView();
         this.registerAdvancedSettingsTab('ai', 'gpu-compat', 'GPU 相容層（numba／cupy／torch）', root);
+        // 獨立分頁：分頁清單裡一眼看得到「WebNN」「NPU」「神經網路」。桌面版設定頁不放入口（那頁只放 API 金鑰、執行權限、工作區，
+        // 與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處），摘要與前往按鈕放在 GPU 相容層窗格頂部。
+        this.registerAdvancedSettingsTab('ai', 'webnn-accel', 'WebNN／NPU 硬體加速（實驗）', this._webnnControls());
     }
 
     // ===== Python API 轉接（執行技能包的 Python 腳本時，部分公開 API 其實是接到助理自己的工具／領域） =====
