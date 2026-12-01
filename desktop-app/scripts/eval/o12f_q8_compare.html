@@ -1,3 +1,4 @@
+<!-- 狀態（2026-12-01）：舊版比對頁（四詞元／六詞元時期）。腳本已改指 renderer/src/gpu/onnx_reader.js；IndexedDB 需版本 2。結果已被 o12f_cpu_ort8.html 與 o12f_cpu_ort8_noopt.html（八詞元，逐步 top-5 與最大 logit 差）取代。 -->
 <!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -10,7 +11,7 @@
 <p>ORT 參考來自 IndexedDB（o12f_ort_steps.html 產生）。骨架用真權重（model_quantized.onnx）逐詞元解碼。</p>
 <pre id="out">執行中…</pre>
 <script src="../../renderer/src/gpu/llm_arch.js"></script>
-<script src="../../renderer/src/gpgpu/core/onnx_lite.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js"></script>
 <script src="../../renderer/src/gpu/llm_skeleton.js"></script>
 <script src="../../renderer/src/gpu/llm_q8_onnx.js"></script>
 <script>
