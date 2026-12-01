@@ -1,0 +1,64 @@
+# WebNN 可行性調查（L0）
+
+日期：2026-12-01。機器：Windows 11 Pro 10.0.26300，Intel Core Ultra 7 155U，Intel AI Boost（NPU，裝置管理員 ComputeAccelerator 狀態 OK），Intel Xe-LPG 核顯（Intel(R) Graphics，顯示卡）。沒有 D:\、E:\ 槽。
+
+## 1. 桌面版（Electron）
+
+- Electron 版本：`desktop-app/node_modules/electron` 為 **44.4.0**，內含 Chromium **152.0.7977.78**（`process.versions.chrome`，實測）。
+- WebNN 預設：**沒有**。預設 `navigator.ml === undefined`（實測，`http://127.0.0.1` 安全語境下）。
+- 開關：`--enable-features=WebMachineLearningNeuralNetwork`（實測有效：開了之後 `navigator.ml` 變成物件）。
+- 開了之後 `navigator.ml.createContext({deviceType})`（實測，探針 `scripts/webnn-probe/capability-probe.js`）：
+  - `cpu`：ok
+  - `gpu`：ok
+  - `npu`：ok（createContext 成功，**但 createContext 成功不等於真的在 NPU 上算**，見下）
+- 這台的 NPU（Intel AI Boost）是否真的執行：**未確定**。從 JS 看不到實際裝置；Chromium 的 log（`--enable-logging=stderr --v=0`）沒有可用的 WebNN／NPU 行。唯一的間接證據：npu 的運算結果與 cpu 的在第四位有效數字不同（見下表），顯示 npu 走的是不同的數值路徑（常見為 fp16），不像單純退回 cpu。
+
+### MatMul+ReLU 512×512×512 數值與速度（探針 `scripts/webnn-probe/ops-bench.js`，Electron 44.4.0，預設 GPU 旗標，無 --disable-gpu）
+
+| 裝置 | createContext | 結果 checksum | 每次 dispatch＋讀回（ms，兩次執行） |
+|---|---|---|---|
+| cpu | ok | 1529.6048 | 2.167、2.407 |
+| gpu | ok | 1529.6047 | 1.443、1.317 |
+| npu | ok | 1529.5779（與 cpu 差 0.027，約 1.8e-5 相對） | 2.730、2.397 |
+
+- 樣本：2 次執行、單一輸入、30 次迭代取平均。**這不是效能結論**：512 的矩陣太小，時間多半是 dispatch 與讀回的固定開銷。要做效能結論需要更大的工作量與更多次重複（未量）。
+- 注意：本次量測時 `ai-temp\fa-measure.lock` 被 A 層擴散 session（owner: session 2e6e89d4）持有，本探針是小量 GPU／NPU 運算，沒有大量 CPU 工作。
+
+### 桌面版啟動開關（main.js／main-ext.js）
+
+- `main.js:29` 在模組載入時已經 `app.commandLine.appendSwitch("enable-features", "SharedArrayBuffer")`。
+- `main-ext.js` 的 `register()` 是在 `main.js:639` 同步呼叫（模組頂層，早於 `app.whenReady`），所以 main-ext 的 `appendSwitch` 在 ready 之前執行，**來得及**（與 main-ext.js:760 既有的 `disable-renderer-backgrounding` 同一個時機）。
+- 注意：`enable-features` 是「同名覆寫」。main-ext 要加 WebNN 必須**讀出現有值再合併**（同 main-ext.js:761 對 `disable-features` 的做法），否則會蓋掉 `SharedArrayBuffer`。
+- main-ext.js 走 live-patch 覆寫（白名單內），所以這個開關的改動**下次啟動生效、不用重新安裝**。main.js 本身不能熱更新，這裡不需要改 main.js。
+- 開關值：沒有 `desktop-settings.json` 或沒有該欄位時預設關閉（不改預設值）。讀取要同步（`fs.readFileSync`），因為 ready 前不能用 async 的 getDesktopSettings。
+
+## 2. 真 Chrome（claude-in-chrome，Chrome 158.0.0.0，Windows）
+
+- 預設 `navigator.ml === "undefined"`（實測）。`navigator.gpu` 存在（WebGPU 可用）。頁面位於 `http://127.0.0.1:18780/index.html`（探針頁：`ai-temp\` 外的 scratchpad 暫存，沒進 repo）。
+- `chrome://flags/#web-machine-learning-neural-network`：**未量**。工具的導向被擋（只能在 `chrome://` 之外的頁面操作），沒有讀到旗標的預設值與名稱是否完全相同。使用者要在 chrome://flags 搜尋該名稱、選 Enabled、重新啟動瀏覽器後，再按「重新偵測」。（重新啟動後的 createContext 結果：未量。）
+- 我沒有去改使用者的 Chrome 旗標（那是使用者的瀏覽器設定，不是我該動的）。
+
+## 3. ONNX Runtime Web／transformers.js 的 WebNN 支援
+
+- 專案目前版本（實測於 `renderer/src/floating-assistant.js`）：
+  - 離線模型：`@huggingface/transformers@3.7.5`（`FA_ASSET_URLS.transformersJs`，行 81383；WebGPU 版為 `transformersJsWebGpu`）。
+  - ORT：`onnxruntime-web@1.22.0`（行 66049 與其他地方）。
+- 版本檢查（直接抓 jsDelivr 上的套件內容，只讀字串，沒有保留檔案）：
+  - transformers.js 3.7.5 的 `+esm` 含 `webnn`、`webnn-cpu`、`webnn-gpu`、`webnn-npu` 字串 → **有 WebNN 裝置選項，不需要升級**。
+  - onnxruntime-web 1.22.0 的 `ort.webgpu.min.mjs` 含 WebNN 執行提供者（`webnnCreateMLContext`、`webnnRegisterMLTensor` 等）。
+- **未量**：用專案的模型（MoveNet、Depth Anything small、e5、Qwen3-0.6B 子圖）實測算子是否被 WebNN 支援、能否跑通、與 CPU 結果差、速度。原因：
+  1. 本機 `ai-temp\` 已有可用的 ONNX（slimsam、vlm-weights 的 florence2／llava／smolvlm、llama32-1b），但 `fa-measure.lock` 被擴散 session 持有，ORT 推論是大量 CPU，依規矩要等鎖釋放才能跑。
+  2. 其餘模型不在本機（需要下載；依 HARNESS 由領導下載，本 worker 不自行下載）。
+
+## 4. 結論（目前）
+
+- WebNN 在桌面版（Chromium 152）可以用 `enable-features` 開啟，cpu／gpu／npu 的 createContext 與基本矩陣運算都能跑，數值與 cpu 相符（npu 有小誤差，較像 fp16）。**這是可行的。**
+- 桌面版啟動開關可以由 main-ext.js 加（需合併既有 `enable-features` 值），不需要重新安裝。
+- 網頁版（真 Chrome 158）預設沒有 WebNN；需要使用者手動開旗標並重啟，這個提示要顯示給使用者（L1c）。
+- transformers.js 3.7.5 與 ORT 1.22 已有 WebNN 裝置選項，不需要升級。**實際模型的算子支援與速度尚未量**（見 §3）。
+- 未量／未確定清單：NPU 是否真的執行；`chrome://flags` 的預設與真 Chrome 重啟後的 createContext；模型算子覆蓋率與速度；大模型的效能。
+
+## 探針與重現
+
+- `desktop-app/scripts/webnn-probe/`（`README.md` 有指令）。
+- 數字來源：上述兩次 `ops-bench.js` 執行（PROBE2 行）與 `capability-probe.js`（PROBE 行）。
