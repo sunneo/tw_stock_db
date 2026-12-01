@@ -6,7 +6,7 @@ const assert = require('assert');
 const NN = require('./nn_ops.js');
 const FS = require('../studio-lib/training/full_param_step_device.js');
 const LD = require('../studio-lib/core/llm_full_data.js');
-const { fakeNavigator } = require('./gpu_fakes.js');
+const { fakeNavigator } = require('../studio-lib/tests/support/gpu_fakes.js');   // 訓練核心已搬到 studio-lib 子模組，假裝置改用它的那一份（含 rms_bwd_par）
 
 let pass = 0, fail = 0;
 async function check(name, fn) {
