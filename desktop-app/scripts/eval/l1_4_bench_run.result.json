@@ -1,0 +1,25 @@
+{
+  "id": "L1-4 bench_run 真 Chrome 設定頁路徑",
+  "date": "2026-12-01",
+  "hardware": "Intel xe-lpg（本機真 Chrome 158，WebGPU）；只標這台",
+  "how": "在真 Chrome 開 renderer/index.html（本機靜態伺服器 127.0.0.1:8765），以 FloatingAssistant.prototype._gpuBenchRun 執行設定頁「GPU 運算後端基準」同一支流程（形狀為設定預設三個），ORT 由 jsdelivr 載入 onnxruntime-web@1.22.0（webgpu 與 wasm，wasm numThreads=1）。結果存於 localStorage 的 fa_gpu_bench 記錄，此檔摘錄。",
+  "env_key": "Chrome/158 | intel | xe-lpg | high | 1024",
+  "run_result": { "ok": true, "notes": [] },
+  "validity_rule": "bench_core.validResult：valid 不是 false、n ≥ 20、cv < MAX_CV、median > 0、錯誤數為 0",
+  "rows": [
+    { "shape": "64x1024x1024",  "id": "cudaweb",     "median_ms": 21.1, "p10_ms": 18.4, "p90_ms": 24.1, "cv": 0.610, "n": 20, "relErr": 1.30e-6, "valid": false, "note": "cv 過大（雜訊），不列入建議" },
+    { "shape": "64x1024x1024",  "id": "ort-webgpu",  "median_ms": 8.0,  "p10_ms": 6.9,  "p90_ms": 9.6,  "cv": 0.124, "n": 20, "relErr": 1.30e-6, "valid": true },
+    { "shape": "64x1024x1024",  "id": "ort-wasm",    "median_ms": 7.0,  "p10_ms": 5.2,  "p90_ms": 7.6,  "cv": 0.108, "n": 20, "relErr": 2.30e-7, "valid": true },
+    { "shape": "512x1024x1024", "id": "cudaweb",     "median_ms": 34.6, "p10_ms": 27.5, "p90_ms": 45.5, "cv": 0.446, "n": 20, "relErr": 1.39e-6, "valid": false, "note": "cv 過大（雜訊），不列入建議" },
+    { "shape": "512x1024x1024", "id": "ort-webgpu",  "median_ms": 22.6, "p10_ms": 20.1, "p90_ms": 26.7, "cv": 0.111, "n": 20, "relErr": 1.39e-6, "valid": true },
+    { "shape": "512x1024x1024", "id": "ort-wasm",    "median_ms": 51.1, "p10_ms": 47.5, "p90_ms": 55.3, "cv": 0.052, "n": 20, "relErr": 3.12e-7, "valid": true },
+    { "shape": "512x1024x3072", "id": "cudaweb",     "median_ms": 63.6, "p10_ms": 59.9, "p90_ms": 71.1, "cv": 0.068, "n": 20, "relErr": 1.35e-6, "valid": true },
+    { "shape": "512x1024x3072", "id": "ort-webgpu",  "median_ms": 147.7,"p10_ms": 140.9,"p90_ms": 155.0,"cv": 0.041, "n": 20, "relErr": 1.35e-6, "valid": true },
+    { "shape": "512x1024x3072", "id": "ort-wasm",    "median_ms": 157.1,"p10_ms": 134.9,"p90_ms": 169.9,"cv": 0.178, "n": 20, "relErr": 2.83e-7, "valid": true }
+  ],
+  "observations": [
+    "兩個形狀的 cudaweb 量測 cv 0.45～0.61，被判定無效（雜訊），設定頁不會據此建議 cudaweb；需要重跑或加長量測才可下結論。",
+    "512x1024x3072 的 cudaweb 有效且最快（63.6 ms 對 ort-webgpu 147.7 ms）。結果只代表這台，且含上傳與讀回。",
+    "清單舊記錄（Kepler：cudaweb 178 ms、ort-webgpu 21.9 ms）是另一台機器，不能拿來當這台的結論。"
+  ]
+}
