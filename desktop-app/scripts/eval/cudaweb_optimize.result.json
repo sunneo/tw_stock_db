@@ -1543,5 +1543,73 @@
       "training_transpose": "量了：轉置 split-K 純核心快 22–60%（M=1、K≥1024），採用。",
       "f16_matmul": "不適用於這些核心（整數累加或訓練要求 f32 精確度）；已在 mm_f16_check 量過 f16 矩陣乘本身。"
     }
+  },
+  "o9_race_check_2026_12_01": {
+    "說明": "O9 真 Chrome 競賽一次（產品路徑 mm_ops.startMatmulRace → raceMatmul，一個形狀）。頁面：scripts/eval/o9_race_check.html?M=64&K=1024&N=1024，結果在 window.__out。單一形狀、單次頁面載入（每個變體 3 次計時取中位數）；未做多種子，不下通則性結論。",
+    "hardware": {
+      "browser": "Chrome（claude-in-chrome 工具，同一分頁）",
+      "adapter": {
+        "vendor": "intel",
+        "architecture": "xe-lpg",
+        "description": "",
+        "device": "",
+        "isFallback": false
+      },
+      "capsProbed": true,
+      "tier": "mid",
+      "hasF16": true,
+      "maxWorkgroupStorage": 32768,
+      "os": "Windows 11 Pro 10.0.26300"
+    },
+    "server": "python http.server 於 127.0.0.1:8765（根目錄 desktop-app，由領導啟動）",
+    "shape": {
+      "M": 64,
+      "K": 1024,
+      "N": 1024
+    },
+    "timingsMs": {
+      "mm_simple_f32": [
+        4.3385,
+        3.6769,
+        4.4923
+      ],
+      "mm_tiled_f32": [
+        2.425,
+        2.15,
+        1.9821
+      ],
+      "mm_vec4_f32": [
+        0.6914,
+        0.4457,
+        0.4857
+      ]
+    },
+    "medianMs": {
+      "mm_simple_f32": 3.6769,
+      "mm_tiled_f32": 2.15,
+      "mm_vec4_f32": 0.4857
+    },
+    "winner": {
+      "id": "mm_vec4_f32",
+      "medianMs": 0.4857
+    },
+    "verifyFailures": [],
+    "skipped": [],
+    "noGpu": false,
+    "raceWallMs": 2187,
+    "pickAfterRace": {
+      "id": "mm_vec4_f32",
+      "source": "tuned"
+    },
+    "checks": {
+      "模組載入": "kernel_select、mm_ops 已載入",
+      "驗證": "三個變體對 CPU 參考皆通過（bad 為空）",
+      "勝者用於後續選擇": "是（source tuned）"
+    },
+    "未驗證": [
+      "設定頁（floating-assistant 窗格）顯示這個勝者：窗格用 adapter floating-assistant 與預設能力表，查不到 mm_ops 的勝者（見清單 O9 C 項），未在窗格上確認",
+      "重跑按鈕：窗格寫死 canRerun false，未驗證",
+      "其他形狀、其他機器、多種子"
+    ]
   }
 }
