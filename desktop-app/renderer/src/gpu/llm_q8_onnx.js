@@ -9,8 +9,8 @@
  * UMD：node 用 module.exports；瀏覽器掛在 self.FaLlmQ8Onnx。
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./onnx_lite.js'), require('./llm_skeleton.js'));
-  else root.FaLlmQ8Onnx = factory(root.FaOnnxLite, root.FaLlmSkeleton);
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./onnx_reader.js'), require('./llm_skeleton.js'));
+  else root.FaLlmQ8Onnx = factory(root.FaOnnxReader, root.FaLlmSkeleton);
 }(typeof self !== 'undefined' ? self : this, function (OL, S) {
   'use strict';
 
@@ -39,16 +39,34 @@
     }
     return { xq: xq, scale: scale };
   }
+  // RMSNorm 以 f32 計算（與 ORT 的圖一致：平方和依序 f32 累加、mean＝和／n、inv＝1/sqrt(mean+eps)、y＝x·inv·w）。
+  // 用 f64 會差約 2e-6，足以讓動態量化的個別元素翻到相鄰的整數（已逐位驗證：f32 版對 ORT 的 input_layernorm 輸出最大差 0）。
+  function rmsnormF32(x, g, eps) {
+    const f = Math.fround;
+    let ss = 0; for (let i = 0; i < x.length; i++) ss = f(ss + f(x[i] * x[i]));
+    const mean = f(ss / x.length), inv = f(1 / f(Math.sqrt(f(mean + f(eps)))));
+    const y = new Float32Array(x.length);
+    for (let i = 0; i < x.length; i++) y[i] = f(f(x[i] * inv) * g[i]);
+    return y;
+  }
+  // SiLU×up 以 f32（與 ORT 的 Sigmoid→Mul→Mul 同序）：sig＝1/(1+exp(−g))，silu＝g·sig，y＝silu·up
+  function siluMulF32(g, u) {
+    const f = Math.fround, y = new Float32Array(g.length);
+    for (let i = 0; i < g.length; i++) { const gi = f(g[i]); const sig = f(1 / f(1 + f(Math.exp(f(-gi))))); y[i] = f(f(gi * sig) * f(u[i])); }
+    return y;
+  }
   // y[n] = (Σ_k xq[k]·W[k·N+n]) · (x_scale · w_scale)；W 為 int8 [K][N]，權重 zero point 0。
   function q8matvec(dq, W, N) {
-    const K = dq.xq.length, y = new Float32Array(N), w = W.q, sc = dq.scale * W.scale;
+    const K = dq.xq.length, y = new Float32Array(N), w = W.q;
     const acc = new Float64Array(N);
     for (let k = 0; k < K; k++) {
       const xv = dq.xq[k]; if (xv === 0) continue;
       const o = k * N;
       for (let n = 0; n < N; n++) acc[n] += xv * w[o + n];
     }
-    for (let n = 0; n < N; n++) y[n] = acc[n] * sc;
+    // ORT：Mul(輸入 scale, 權重 scale) 在 f32；Cast(acc)→f32 後再與 scale 乘（f32）。與 f64 的差會讓少數元素翻整數。
+    const f = Math.fround, scF = f(f(dq.scale) * f(W.scale));
+    for (let n = 0; n < N; n++) y[n] = f(f(acc[n]) * scF);
     return y;
   }
 
@@ -104,7 +122,7 @@
     for (let j = 0; j < H; j++) x[j] = (w.emb.W[token * H + j] - w.emb.zp) * w.emb.scale;   // 嵌入：Gather＋DequantizeLinear
     for (let li = 0; li < a.layers; li++) {
       const L = w.layers[li];
-      const h = S.rmsnorm(x, L.inNorm, w.eps);
+      const h = rmsnormF32(x, L.inNorm, w.eps);
       const dq = dynQuant(h);
       let q = q8matvec(dq, L.q, nh * hd), k = q8matvec(dq, L.k, nkv * hd), v = q8matvec(dq, L.v, nkv * hd);
       q = S.rope(q, nh, hd, pos, a.rope.base, a.rope.scaling);
@@ -119,15 +137,15 @@
       }
       const dqo = dynQuant(attn), o = q8matvec(dqo, L.o, H);
       for (let i = 0; i < H; i++) x[i] += o[i];
-      const h2 = S.rmsnorm(x, L.postNorm, w.eps);
+      const h2 = rmsnormF32(x, L.postNorm, w.eps);
       const dq2 = dynQuant(h2);
       const gv = q8matvec(dq2, L.g, F), uv = q8matvec(dq2, L.u, F);
       const act = new Float32Array(F);
-      for (let i = 0; i < F; i++) act[i] = S.silu(gv[i]) * uv[i];
+      act.set(siluMulF32(gv, uv));
       const dqa = dynQuant(act), dv = q8matvec(dqa, L.d, H);
       for (let i = 0; i < H; i++) x[i] += dv[i];
     }
-    const n = S.rmsnorm(x, w.finalNorm, w.eps);
+    const n = rmsnormF32(x, w.finalNorm, w.eps);
     // lm_head（與嵌入共用，tied）：f32 激活 × (uint8 − 128)·scale，不量化激活
     const logits = new Float32Array(V);
     const sc = w.emb.scale, zp = w.emb.zp, E = w.emb.W;
@@ -140,5 +158,5 @@
     return logits;
   }
 
-  return { loadQ8: loadQ8, createQ8State: createQ8State, stepQ8: stepQ8, dynQuant: dynQuant, q8matvec: q8matvec, roundHalfEven: roundHalfEven };
+  return { loadQ8: loadQ8, createQ8State: createQ8State, stepQ8: stepQ8, rmsnormF32: rmsnormF32, siluMulF32: siluMulF32, dynQuant: dynQuant, q8matvec: q8matvec, roundHalfEven: roundHalfEven };
 }));

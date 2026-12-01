@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f 全部捕捉比對</title>
+</head>
+<body>
+<h1>O12f：CPU（f32 RMSNorm）對 ORT 全部捕捉（四步）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=5"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=5"></script>
+<script>
+(async function () {
+  try {
+    const S = self.FaLlmSkeleton, Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const rec = await new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get('all8'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = 2048, hd = 64, nh = 32, nkv = 8, F = 8192, Nq = nh * hd, Nk = nkv * hd, NL = 16;
+    const N = rec.names, rms = Q.rmsnormF32;
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return +m.toPrecision(3); };
+    const accOf = (xq, W, N2) => { const K = xq.length, out = new Float64Array(N2); for (let k = 0; k < K; k++) { const xv = xq[k]; if (!xv) continue; const o = k * N2; for (let n = 0; n < N2; n++) out[n] += xv * W.q[o + n]; } return out; };
+    const qdiff = (dq, base, s) => { const ob = rec.steps[s]; const zp = ob[base + '_zero_point'].data[0]; let d = 0; const oq = ob[base + '_quantized'].data; for (let i = 0; i < dq.xq.length; i++) if ((oq[i] - zp) !== dq.xq[i]) d++; return d; };
+    const cacheK = Array.from({ length: NL }, () => []), cacheV = Array.from({ length: NL }, () => []);
+    const steps = [];
+    for (let s = 0; s < rec.tokens.length; s++) {
+      const o = rec.steps[s], pos = s, row = { step: s, layers: [], l0: {} };
+      let x = embed(rec.tokens[s]);
+      for (let li = 0; li < NL; li++) {
+        const L = w.layers[li], C = { K: cacheK[li], V: cacheV[li] };
+        const h = rms(x, L.inNorm, w.eps);
+        const dq = Q.dynQuant(h);
+        if (li === 0) row.l0.dqlIn = qdiff(dq, '/model/layers.0/input_layernorm/Mul_1_output_0', s);
+        const q = Q.q8matvec(dq, L.q, Nq), k = Q.q8matvec(dq, L.k, Nk), v = Q.q8matvec(dq, L.v, Nk);
+        const qr = S.rope(q, nh, hd, pos, arch.rope.base, arch.rope.scaling), kr = S.rope(k, nkv, hd, pos, arch.rope.base, arch.rope.scaling);
+        C.K.push(kr); C.V.push(v);
+        const T = C.K.length, scale = 1 / Math.sqrt(hd), attn = new Float32Array(Nq);
+        for (let qh = 0; qh < nh; qh++) {
+          const kh = S.kvHeadOf(qh, nh, nkv), sc = [];
+          for (let t = 0; t < T; t++) { let acc = 0; for (let i = 0; i < hd; i++) acc += qr[qh * hd + i] * C.K[t][kh * hd + i]; sc.push(acc * scale); }
+          const p = S.softmax(sc);
+          if (li === 0 && qh === 0) row.l0.probsHead0 = Array.from(p).map((v2) => +v2.toPrecision(5));
+          for (let t = 0; t < T; t++) for (let i = 0; i < hd; i++) attn[qh * hd + i] += p[t] * C.V[t][kh * hd + i];
+        }
+        if (li === 0) { row.l0.attnOutMaxDiff = maxDiff(attn, o['/model/layers.0/self_attn/Reshape_7_output_0'].data); row.l0.probsOrtHead0 = Array.from(o['/model/layers.0/self_attn/Softmax_output_0'].data.slice(0, T)).map((v2) => +v2.toPrecision(5)); }
+        const dqo = Q.dynQuant(attn);
+        if (li === 0) row.l0.dqlAttn = qdiff(dqo, '/model/layers.0/self_attn/Reshape_7_output_0', s);
+        const op = Q.q8matvec(dqo, L.o, H);
+        const x1 = new Float32Array(H); for (let i = 0; i < H; i++) x1[i] = x[i] + op[i];
+        const h2 = rms(x1, L.postNorm, w.eps);
+        const dq2 = Q.dynQuant(h2);
+        if (li === 0) row.l0.dqlPost = qdiff(dq2, '/model/layers.0/post_attention_layernorm/Mul_1_output_0', s);
+        const g = Q.q8matvec(dq2, L.g, F), u = Q.q8matvec(dq2, L.u, F);
+        const act = Q.siluMulF32(g, u);
+        const dqa = Q.dynQuant(act);
+        if (li === 0) row.l0.dqlAct = qdiff(dqa, '/model/layers.0/mlp/Mul_output_0', s);
+        const dn = Q.q8matvec(dqa, L.d, H);
+        const x2 = new Float32Array(H); for (let i = 0; i < H; i++) x2[i] = x1[i] + dn[i];
+        x = x2;
+        row.layers.push(maxDiff(x2, o['/model/layers.' + li + '/Add_1_output_0'].data));
+      }
+      const fin = rms(x, w.finalNorm, w.eps);
+      row.final = maxDiff(fin, o['/model/norm/Mul_1_output_0'].data);
+      steps.push(row);
+    }
+    window.__all = { ok: true, steps: steps };
+  } catch (e) {
+    window.__all = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>

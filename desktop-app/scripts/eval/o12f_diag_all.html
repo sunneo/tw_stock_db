@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f 診斷：ORT 全部捕捉（四步）</title>
+</head>
+<body>
+<h1>O12f 診斷：ORT 全部捕捉（四步）</h1>
+<p>模型：ai-temp/llama32-1b/model_debug_outputs.onnx（只多了第 0 層量化中間張量當輸出）。結果存進 IndexedDB（o12f／mid，鍵 quant）。</p>
+<pre id="out">執行中…</pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script>
+(async function () {
+  const out = document.getElementById('out');
+  const log = [];
+  const say = (s) => { log.push(s); out.textContent = log.join('\n'); };
+  const NAMES = ['/model/layers.0/Add_1_output_0',
+    '/model/layers.1/Add_1_output_0',
+    '/model/layers.2/Add_1_output_0',
+    '/model/layers.3/Add_1_output_0',
+    '/model/layers.4/Add_1_output_0',
+    '/model/layers.5/Add_1_output_0',
+    '/model/layers.6/Add_1_output_0',
+    '/model/layers.7/Add_1_output_0',
+    '/model/layers.8/Add_1_output_0',
+    '/model/layers.9/Add_1_output_0',
+    '/model/layers.10/Add_1_output_0',
+    '/model/layers.11/Add_1_output_0',
+    '/model/layers.12/Add_1_output_0',
+    '/model/layers.13/Add_1_output_0',
+    '/model/layers.14/Add_1_output_0',
+    '/model/layers.15/Add_1_output_0',
+    '/model/norm/Mul_1_output_0',
+    '/model/layers.0/self_attn/Reshape_7_output_0',
+    '/model/layers.0/self_attn/Softmax_output_0',
+    '/model/layers.0/self_attn/MatMul_output_0',
+    '/model/layers.0/self_attn/q_proj/MatMul_output_0',
+    '/model/layers.0/self_attn/o_proj/MatMul_output_0',
+    '/model/layers.0/input_layernorm/Mul_1_output_0',
+    '/model/layers.0/post_attention_layernorm/Mul_1_output_0',
+    '/model/layers.0/input_layernorm/Mul_1_output_0_quantized',
+    '/model/layers.0/input_layernorm/Mul_1_output_0_scale',
+    '/model/layers.0/input_layernorm/Mul_1_output_0_zero_point',
+    '/model/layers.0/self_attn/Reshape_7_output_0_quantized',
+    '/model/layers.0/self_attn/Reshape_7_output_0_scale',
+    '/model/layers.0/self_attn/Reshape_7_output_0_zero_point',
+    '/model/layers.0/post_attention_layernorm/Mul_1_output_0_quantized',
+    '/model/layers.0/post_attention_layernorm/Mul_1_output_0_scale',
+    '/model/layers.0/post_attention_layernorm/Mul_1_output_0_zero_point',
+    '/model/layers.0/mlp/Mul_output_0_quantized',
+    '/model/layers.0/mlp/Mul_output_0_scale',
+    '/model/layers.0/mlp/Mul_output_0_zero_point',
+    '/model/layers.0/self_attn/q_proj/MatMul_output_0_output_quantized',
+    '/model/layers.0/self_attn/o_proj/MatMul_output_0_output_quantized',
+    '/model/layers.0/mlp/down_proj/MatMul_output_0_output_quantized',
+    '/model/layers.0/mlp/gate_proj/MatMul_output_0_output_quantized'];
+  const TOK = [128000, 9906, 1917, 374];
+  try {
+    const ort = self.ort;
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+    ort.env.wasm.numThreads = 1;
+    const sess = await ort.InferenceSession.create('/ai-temp/llama32-1b/model_debug_outputs.onnx', { executionProviders: ['wasm'], graphOptimizationLevel: 'disabled' });
+    say('outputs: ' + sess.outputNames.length + '；含中間張量：' + NAMES.every((n) => sess.outputNames.indexOf(n) >= 0));
+    let past = {};
+    for (let l = 0; l < 16; l++) { past['past_key_values.' + l + '.key'] = new ort.Tensor('float32', new Float32Array(0), [1, 8, 0, 64]); past['past_key_values.' + l + '.value'] = new ort.Tensor('float32', new Float32Array(0), [1, 8, 0, 64]); }
+    const steps = [];
+    for (let s = 0; s < TOK.length; s++) {
+      const feeds = Object.assign({}, past);
+      feeds.input_ids = new ort.Tensor('int64', BigInt64Array.from([BigInt(TOK[s])]), [1, 1]);
+      feeds.attention_mask = new ort.Tensor('int64', BigInt64Array.from(new Array(s + 1).fill(1n)), [1, s + 1]);
+      feeds.position_ids = new ort.Tensor('int64', BigInt64Array.from([BigInt(s)]), [1, 1]);
+      const res = await sess.run(feeds, NAMES.concat(['logits'], sess.outputNames.filter((n) => n.startsWith('present.'))));
+      const rec = {};
+      for (const n of NAMES) rec[n] = { dims: res[n].dims, data: Float32Array.from(res[n].data) };
+      rec.logits = Float32Array.from(res.logits.data);
+      steps.push(rec);
+      const np = {};
+      for (let l = 0; l < 16; l++) { np['past_key_values.' + l + '.key'] = res['present.' + l + '.key']; np['past_key_values.' + l + '.value'] = res['present.' + l + '.value']; }
+      past = np;
+      say('step ' + s + ' done; dims q_proj=' + JSON.stringify(rec[NAMES[1]].dims) + ' softmax=' + JSON.stringify(rec[NAMES[5]].dims));
+    }
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open('o12f', 2);
+      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('ref')) req.result.createObjectStore('ref'); if (!req.result.objectStoreNames.contains('mid')) req.result.createObjectStore('mid'); };
+      req.onsuccess = () => { const tx = req.result.transaction('mid', 'readwrite'); tx.objectStore('mid').put({ names: NAMES, tokens: TOK, steps: steps }, 'all'); tx.oncomplete = () => { req.result.close(); resolve(); }; tx.onerror = () => reject(tx.error); };
+      req.onerror = () => reject(req.error);
+    });
+    window.__o12f_mid = { ok: true };
+    say('saved IndexedDB o12f/mid/layer0');
+  } catch (e) {
+    window.__o12f_mid = { ok: false, error: String((e && e.stack) || e) };
+    say('ERROR ' + String((e && e.stack) || e));
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f 注入 ORT 注意力輸出的第 0 層驗證</title>
+</head>
+<body>
+<h1>O12f：以 ORT 的注意力輸出代入，驗證第 0 層其餘運算（步 1）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=3"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=3"></script>
+<script>
+(async function () {
+  try {
+    const S = self.FaLlmSkeleton, Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const getRec = (key) => new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get(key); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    const mid = await getRec('layer0');
+    const resid = await getRec('resid');
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = 2048;
+    const L = w.layers[0];
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const ORTATTN = '/model/layers.0/self_attn/Reshape_7_output_0';
+    const RESID0 = '/model/layers.0/Add_1_output_0';
+    const out = [];
+    for (let s = 0; s < 2; s++) {
+      // 注意：只用 ORT 的注意力輸出（步 1），前面的殘差 x 用 embed（第 0 層的輸入），x1 = x + o_proj(ORT attn)
+      const x = embed(mid.tokens[s]);
+      const attn = mid.steps[s][ORTATTN].data;
+      const op = Q.q8matvec(Q.dynQuant(attn), L.o, H);
+      const x1 = new Float32Array(H); for (let i = 0; i < H; i++) x1[i] = x[i] + op[i];
+      const h2 = S.rmsnorm(x1, L.postNorm, w.eps);
+      const g = Q.q8matvec(Q.dynQuant(h2), L.g, 8192), u = Q.q8matvec(Q.dynQuant(h2), L.u, 8192);
+      const act = new Float32Array(8192); for (let i = 0; i < 8192; i++) act[i] = S.silu(g[i]) * u[i];
+      const dn = Q.q8matvec(Q.dynQuant(act), L.d, H);
+      const x2 = new Float32Array(H); for (let i = 0; i < H; i++) x2[i] = x1[i] + dn[i];
+      const ortR = resid.steps[s][RESID0].data;
+      let m = 0, sc = 0; for (let i = 0; i < H; i++) { m = Math.max(m, Math.abs(x2[i] - ortR[i])); sc = Math.max(sc, Math.abs(ortR[i])); }
+      out.push({ step: s, layer0ResidMaxAbs: +m.toFixed(6), ortScale: +sc.toFixed(4) });
+    }
+    window.__oracle = { ok: true, out: out };
+  } catch (e) {
+    window.__oracle = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>

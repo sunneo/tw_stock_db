@@ -15,7 +15,7 @@
   const out = document.getElementById('out');
   const log = [];
   const say = (s) => { log.push(s); out.textContent = log.join('\n'); };
-  const TOKENS = [128000, 9906, 1917, 374, 264, 2874];
+  const TOKENS = [128000, 9906, 1917, 374, 264, 2874, 315, 220];
   try {
     const ort = self.ort;
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
@@ -49,8 +49,8 @@
     }
     // 存進 IndexedDB
     await new Promise((resolve, reject) => {
-      const req = indexedDB.open('o12f', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('ref');
+      const req = indexedDB.open('o12f', 2);
+      req.onupgradeneeded = () => { const d = req.result; if (!d.objectStoreNames.contains('ref')) d.createObjectStore('ref'); if (!d.objectStoreNames.contains('mid')) d.createObjectStore('mid'); };
       req.onsuccess = () => {
         const tx = req.result.transaction('ref', 'readwrite');
         tx.objectStore('ref').put({ tokens: TOKENS, logits: steps, timesMs: times }, 'llama32-1b');

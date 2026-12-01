@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>O12f GPU 引擎 對 ORT（8 詞元）</title>
+</head>
+<body>
+<h1>O12f：GPU 引擎（qwen_gpu 通用、無 qk-norm）對 ORT 逐步 logits（8 詞元）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=7"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=7"></script>
+<script src="../../renderer/src/gpu/qwen_decode.js"></script>
+<script src="../../renderer/src/gpu/qwen_gpu.js"></script>
+<script>
+(async function () {
+  const out = document.getElementById('out');
+  try {
+    if (!navigator.gpu) throw new Error('沒有 WebGPU');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('requestAdapter 回傳空值');
+    const device = await adapter.requestDevice();
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const ref = await new Promise((res, rej) => { const tx = db.transaction('ref'); const q = tx.objectStore('ref').get('llama32-1b-noopt'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = self.FaLlmQ8Onnx.loadQ8(new Uint8Array(buf), arch);
+    const H = arch.hidden, hd = arch.headDim, half = hd / 2, maxT = 32;
+    const fr = self.FaLlmSkeleton.invFreq(hd, arch.rope.base, arch.rope.scaling);
+    const cos = new Float32Array(maxT * half), sin = new Float32Array(maxT * half);
+    for (let p = 0; p < maxT; p++) for (let i = 0; i < half; i++) { cos[p * half + i] = Math.cos(p * fr[i]); sin[p * half + i] = Math.sin(p * fr[i]); }
+    const toU8 = (i8) => { const o = new Uint8Array(i8.length); for (let i = 0; i < i8.length; i++) o[i] = i8[i] ^ 0x80; return o; };
+    const layers = w.layers.map((L) => {
+      const o = { inNorm: L.inNorm, postNorm: L.postNorm };
+      for (const k of ['q', 'k', 'v', 'o', 'g', 'u', 'd']) o[k] = { W: toU8(L[k].q), zp: 128, scale: L[k].scale, K: L[k].K, N: L[k].N };
+      return o;
+    });
+    const E = w.emb.W;
+    const W = {
+      D: H, H: arch.heads, Hkv: arch.kvHeads, hd: hd, I: arch.ffn, V: arch.vocab, L: arch.layers, eps: w.eps,
+      cosSin: { rows: maxT, cos: cos, sin: sin }, finalNorm: w.finalNorm, layers: layers, qkNorm: false,
+      emb: { W: E, zp: w.emb.zp, scale: w.emb.scale },
+      embedRows(ids) { const o = new Float32Array(ids.length * H); for (let i = 0; i < ids.length; i++) for (let j = 0; j < H; j++) o[i * H + j] = (E[ids[i] * H + j] - w.emb.zp) * w.emb.scale; return o; },
+    };
+    const eng = await self.FaQwenGpu.createGpuEngine(device, W, { maxT: maxT, maxM: 8, fuseRmsQuant: false });
+    const top = (a, k) => Array.from(a.keys()).sort((i, j) => a[j] - a[i]).slice(0, k);
+    const rows = [];
+    for (let s = 0; s < ref.tokens.length; s++) {
+      const t0 = performance.now();
+      const r = await eng.step([ref.tokens[s]], { logits: true });
+      const ms = performance.now() - t0;
+      const lg = r.logits, og = ref.logits[s];
+      let maxAbs = 0, sc = 0; for (let i = 0; i < lg.length; i++) { maxAbs = Math.max(maxAbs, Math.abs(lg[i] - og[i])); sc = Math.max(sc, Math.abs(og[i])); }
+      const tg = top(lg, 5), to = top(og, 5);
+      rows.push({ step: s, tok: ref.tokens[s], gpuMs: Math.round(ms), maxAbsDiff: +maxAbs.toFixed(5), maxRelToLogitScale: +(maxAbs / sc).toFixed(5), argmaxGpu: tg[0], argmaxOrt: to[0], argmaxSame: tg[0] === to[0], top5Gpu: tg, top5Ort: to, top5SetOverlap: tg.filter((i) => to.indexOf(i) >= 0).length });
+    }
+    window.__gpu8 = { ok: true, rows: rows };
+    out.textContent = 'DONE ' + rows.length + ' steps';
+  } catch (e) {
+    window.__gpu8 = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+    out.textContent = 'ERROR';
+  }
+})();
+</script>
+</body>
+</html>

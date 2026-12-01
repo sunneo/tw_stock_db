@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f CPU 參考 對 ORT（8 詞元）</title>
+</head>
+<body>
+<h1>O12f：骨架 CPU（q8）對 ORT 逐步 logits（8 詞元）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=5"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=5"></script>
+<script>
+(async function () {
+  const out = document.getElementById('out');
+  try {
+    const Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const ref = await new Promise((res, rej) => { const tx = db.transaction('ref'); const q = tx.objectStore('ref').get('llama32-1b'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const st = Q.createQ8State(arch, w);
+    const top = (a, k) => Array.from(a.keys()).sort((i, j) => a[j] - a[i]).slice(0, k);
+    const rows = [];
+    for (let s = 0; s < ref.tokens.length; s++) {
+      const t0 = performance.now();
+      const lg = Q.stepQ8(st, ref.tokens[s]);
+      const ms = performance.now() - t0;
+      const og = ref.logits[s];
+      let maxAbs = 0, sc = 0; for (let i = 0; i < lg.length; i++) { maxAbs = Math.max(maxAbs, Math.abs(lg[i] - og[i])); sc = Math.max(sc, Math.abs(og[i])); }
+      const tc = top(lg, 5), to = top(og, 5);
+      rows.push({ step: s, tok: ref.tokens[s], cpuMs: Math.round(ms), ortMs: Math.round(ref.timesMs[s]), maxAbsDiff: +maxAbs.toFixed(5), maxRelToLogitScale: +(maxAbs / sc).toFixed(5),
+        argmaxCpu: tc[0], argmaxOrt: to[0], argmaxSame: tc[0] === to[0], top5Cpu: tc, top5Ort: to, top5SetOverlap: tc.filter((i) => to.indexOf(i) >= 0).length });
+    }
+    window.__cpu8 = { ok: true, rows: rows };
+    out.textContent = 'DONE ' + rows.length + ' steps';
+  } catch (e) {
+    window.__cpu8 = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+    out.textContent = 'ERROR';
+  }
+})();
+</script>
+</body>
+</html>
