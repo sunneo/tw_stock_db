@@ -60,7 +60,7 @@ async function closedLoop(model, rec) {
     const cfg = S.makeCfg(900000);
     const instrs0 = rec.base.instrs;
     const applied = [];
-    const st = { calls: 0, invalid: 0, strictInvalid: 0, fallbacks: 0, steps: 0, firstInvalid: 0 };
+    const st = { calls: 0, invalid: 0, strictInvalid: 0, fallbacks: 0, steps: 0, firstInvalid: 0, trace: [] };
     for (let step = 0; step < MAX_STEPS; step++) {
         const cur = S.evalSeqs(cfg, p, inp, ref, instrs0, [applied])[0];
         const messages = G.buildPrompt(rec, applied, { instrs: cur.instrs, points: cur.points });
@@ -73,14 +73,19 @@ async function closedLoop(model, rec) {
             if (l) letter = l;
             else { st.invalid++; if (attempt === 0) st.firstInvalid++; }
         }
+        const modelLetter = letter;
         if (!letter) { st.fallbacks++; letter = E.greedyLetter(p, cfg, inp, ref, instrs0, applied); }
         st.steps++;
+        // 追蹤：這一步的模型字母、退回後的字母、以及窮舉最佳的下一步（神諭）
+        const isPrefix = applied.every((x, i) => rec.exhaustive.seq[i] === x) && applied.length <= rec.exhaustive.seq.length;
+        const oracle = isPrefix ? G.letterOf(applied.length < rec.exhaustive.seq.length ? rec.exhaustive.seq[applied.length] : 'end') : null;
+        st.trace.push({ step: applied.length, modelLetter: modelLetter || null, letter, oracle, onTrack: isPrefix });
         const name = G.OPTIONS[G.LETTERS.indexOf(letter)][0];
         if (name === 'end') break;
         applied.push(name);
     }
     const fin = S.evalSeqs(cfg, p, inp, ref, instrs0, [applied])[0];
-    return Object.assign({ program: rec.id, seq: applied, correct: !!fin.correct, instrs: fin.instrs, base: instrs0,
+    return Object.assign({ program: rec.id, family: rec.family, seq: applied, correct: !!fin.correct, instrs: fin.instrs, base: instrs0,
         reduction: (instrs0 - fin.instrs) / instrs0 }, st);
 }
 
@@ -113,7 +118,7 @@ async function runModel(name, adapter) {
     model.close();
     const out = { name, adapter: adapter || null, base: 'Qwen/Qwen3-0.6B', machine: { cpu: os.cpus()[0] && os.cpus()[0].model, os: os.type() + ' ' + os.release() },
         settings: { maxSteps: MAX_STEPS, tries: TRIES, firstAttempt: 'greedy', retryAttempts: 'sampling T=0.7 top_p=0.95 seed=attempt', maxNewTokens: 6, enableThinking: false, dtype: 'float32', threads: process.env.LORA_THREADS || '4' },
-        summary: summarize(rows), rows };
+        summary: summarize(rows), byFamily: { orig16: summarize(rows.filter((r) => !/^mv/.test(r.program))), mv_unseen: summarize(rows.filter((r) => /^mv/.test(r.program))) }, rows };
     fs.mkdirSync(RES, { recursive: true });
     const outFile = path.join(RES, 'llvm_opt_closedloop_' + name + '.json');
     fs.writeFileSync(outFile, JSON.stringify(out, null, 1) + '\n');
@@ -129,7 +134,7 @@ function compare() {
         const rows = ev.rows.filter((r) => r.policy === pol);
         table[pol] = { programs: rows.length, correct: rows.filter((r) => r.correct).length, correctRate: rows.filter((r) => r.correct).length / rows.length, meanReduction: rows.reduce((a, r) => a + r.reduction, 0) / rows.length, note: '程式端（無模型）' };
     }
-    for (const n of ['base', 'tuned']) {
+    for (const n of ['base', 'tuned', 'v2_sft', 'v2_dpo']) {
         const f = path.join(RES, 'llvm_opt_closedloop_' + n + '.json');
         if (fs.existsSync(f)) table['model-' + n] = JSON.parse(fs.readFileSync(f, 'utf8')).summary;
     }

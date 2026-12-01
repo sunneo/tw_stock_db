@@ -17,12 +17,12 @@
   "threads": "4"
  },
  "summary": {
-  "programs": 16,
-  "correct": 16,
+  "programs": 20,
+  "correct": 20,
   "correctRate": 1,
   "meanReduction": 0,
   "meanSteps": 1,
-  "attempts": 16,
+  "attempts": 20,
   "invalidAttempts": 0,
   "invalidRate": 0,
   "strictInvalidRate": 1,
@@ -30,9 +30,40 @@
   "retries": 0,
   "fallbacks": 0
  },
+ "byFamily": {
+  "orig16": {
+   "programs": 16,
+   "correct": 16,
+   "correctRate": 1,
+   "meanReduction": 0,
+   "meanSteps": 1,
+   "attempts": 16,
+   "invalidAttempts": 0,
+   "invalidRate": 0,
+   "strictInvalidRate": 1,
+   "firstAttemptInvalid": 0,
+   "retries": 0,
+   "fallbacks": 0
+  },
+  "mv_unseen": {
+   "programs": 4,
+   "correct": 4,
+   "correctRate": 1,
+   "meanReduction": 0,
+   "meanSteps": 1,
+   "attempts": 4,
+   "invalidAttempts": 0,
+   "invalidRate": 0,
+   "strictInvalidRate": 1,
+   "firstAttemptInvalid": 0,
+   "retries": 0,
+   "fallbacks": 0
+  }
+ },
  "rows": [
   {
    "program": "ew-lin-4096",
+   "family": "ew",
    "seq": [],
    "correct": true,
    "instrs": 19,
@@ -43,10 +74,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "ew-quad-4096",
+   "family": "ew",
    "seq": [],
    "correct": true,
    "instrs": 19,
@@ -57,10 +98,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "ew-mix-4096",
+   "family": "ew",
    "seq": [],
    "correct": true,
    "instrs": 20,
@@ -71,10 +122,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "ew-sq-4096",
+   "family": "ew",
    "seq": [],
    "correct": true,
    "instrs": 20,
@@ -85,10 +146,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "red-dot-256",
+   "family": "red",
    "seq": [],
    "correct": true,
    "instrs": 23,
@@ -99,10 +170,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "red-sum-256",
+   "family": "red",
    "seq": [],
    "correct": true,
    "instrs": 20,
@@ -113,10 +194,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "red-max-256",
+   "family": "red",
    "seq": [],
    "correct": true,
    "instrs": 21,
@@ -127,10 +218,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "scan-1024",
+   "family": "scan",
    "seq": [],
    "correct": true,
    "instrs": 23,
@@ -141,10 +242,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "tr-plain-16",
+   "family": "tr",
    "seq": [],
    "correct": true,
    "instrs": 29,
@@ -155,10 +266,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "tr-scaled-16",
+   "family": "tr",
    "seq": [],
    "correct": true,
    "instrs": 30,
@@ -169,10 +290,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "mmijk-24",
+   "family": "mmijk",
    "seq": [],
    "correct": true,
    "instrs": 50,
@@ -183,10 +314,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "mmikj-40",
+   "family": "mmikj",
    "seq": [],
    "correct": true,
    "instrs": 59,
@@ -197,10 +338,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "st-avg-1024",
+   "family": "st",
    "seq": [],
    "correct": true,
    "instrs": 34,
@@ -211,10 +362,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "st-lap-1024",
+   "family": "st",
    "seq": [],
    "correct": true,
    "instrs": 34,
@@ -225,10 +386,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "rowsum-32",
+   "family": "rowsum",
    "seq": [],
    "correct": true,
    "instrs": 33,
@@ -239,10 +410,20 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   },
   {
    "program": "colsum-32",
+   "family": "colsum",
    "seq": [],
    "correct": true,
    "instrs": 33,
@@ -253,7 +434,112 @@
    "strictInvalid": 1,
    "fallbacks": 0,
    "steps": 1,
-   "firstInvalid": 0
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "mv-16",
+   "family": "mv",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "base": 36,
+   "reduction": 0,
+   "calls": 1,
+   "invalid": 0,
+   "strictInvalid": 1,
+   "fallbacks": 0,
+   "steps": 1,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "mv-24",
+   "family": "mv",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "base": 36,
+   "reduction": 0,
+   "calls": 1,
+   "invalid": 0,
+   "strictInvalid": 1,
+   "fallbacks": 0,
+   "steps": 1,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "mv-32",
+   "family": "mv",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "base": 36,
+   "reduction": 0,
+   "calls": 1,
+   "invalid": 0,
+   "strictInvalid": 1,
+   "fallbacks": 0,
+   "steps": 1,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "mv-48",
+   "family": "mv",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "base": 36,
+   "reduction": 0,
+   "calls": 1,
+   "invalid": 0,
+   "strictInvalid": 1,
+   "fallbacks": 0,
+   "steps": 1,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "A",
+     "onTrack": true
+    }
+   ]
   }
  ]
 }

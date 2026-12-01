@@ -16,7 +16,11 @@
   "st-avg-1024",
   "st-lap-1024",
   "rowsum-32",
-  "colsum-32"
+  "colsum-32",
+  "mv-16",
+  "mv-24",
+  "mv-32",
+  "mv-48"
  ],
  "machine": {
   "cpu": "Intel(R) Core(TM) Ultra 7 155U",
@@ -42,45 +46,45 @@
  },
  "summary": {
   "none": {
-   "n": 16,
-   "correct": 16,
+   "n": 20,
+   "correct": 20,
    "correctRate": 1,
    "meanReduction": 0,
    "meanSpeedup": "未量"
   },
   "random": {
-   "n": 80,
-   "correct": 80,
+   "n": 100,
+   "correct": 100,
    "correctRate": 1,
-   "meanReduction": 0.1274979615704472,
+   "meanReduction": 0.09922059147858,
    "meanSpeedup": "未量"
   },
   "greedy": {
-   "n": 16,
-   "correct": 16,
+   "n": 20,
+   "correct": 20,
    "correctRate": 1,
-   "meanReduction": 0.301373364198836,
+   "meanReduction": 0.31332091358129094,
    "meanSpeedup": "未量"
   },
   "fixed-O2-like": {
-   "n": 16,
-   "correct": 16,
+   "n": 20,
+   "correct": 20,
    "correctRate": 1,
-   "meanReduction": 0.30399051275317296,
+   "meanReduction": 0.31541463242476053,
    "meanSpeedup": "未量"
   },
   "exhaustive": {
-   "n": 16,
-   "correct": 16,
+   "n": 20,
+   "correct": 20,
    "correctRate": 1,
-   "meanReduction": 0.30504983478707126,
+   "meanReduction": 0.31626209005187916,
    "meanSpeedup": "未量"
   },
   "model-slot(fake)": {
-   "n": 16,
-   "correct": 16,
+   "n": 20,
+   "correct": 20,
    "correctRate": 1,
-   "meanReduction": 0.301373364198836,
+   "meanReduction": 0.31332091358129094,
    "meanSpeedup": "未量"
   }
  },
@@ -231,6 +235,46 @@
   },
   {
    "program": "colsum-32",
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1,
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ]
+  },
+  {
+   "program": "mv-16",
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1,
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ]
+  },
+  {
+   "program": "mv-24",
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1,
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ]
+  },
+  {
+   "program": "mv-32",
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1,
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ]
+  },
+  {
+   "program": "mv-48",
    "calls": 6,
    "retries": 4,
    "fallbacks": 1,
@@ -2843,6 +2887,662 @@
    "instrs": 20,
    "points": 1.393939393939394,
    "reduction": 0.3939393939393939,
+   "medianNs": null,
+   "speedup": null,
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1
+  },
+  {
+   "policy": "none",
+   "program": "mv-16",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "random",
+   "program": "mv-16",
+   "seq": [
+    "reassociate",
+    "sccp",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 0
+  },
+  {
+   "policy": "random",
+   "program": "mv-16",
+   "seq": [
+    "reassociate",
+    "reassociate",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 34,
+   "points": 1.0555555555555556,
+   "reduction": 0.05555555555555555,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 1
+  },
+  {
+   "policy": "random",
+   "program": "mv-16",
+   "seq": [
+    "reassociate"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 2
+  },
+  {
+   "policy": "random",
+   "program": "mv-16",
+   "seq": [
+    "reassociate",
+    "dse",
+    "dce",
+    "mem2reg",
+    "loop-unroll",
+    "reassociate",
+    "sccp",
+    "gvn"
+   ],
+   "correct": true,
+   "instrs": 138,
+   "points": 1,
+   "reduction": -2.8333333333333335,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 3
+  },
+  {
+   "policy": "random",
+   "program": "mv-16",
+   "seq": [
+    "reassociate",
+    "instcombine",
+    "loop-unroll",
+    "instcombine",
+    "loop-unroll",
+    "dse",
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 4
+  },
+  {
+   "policy": "greedy",
+   "program": "mv-16",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "fixed-O2-like",
+   "program": "mv-16",
+   "seq": [
+    "mem2reg",
+    "instcombine",
+    "simplifycfg",
+    "gvn",
+    "dce",
+    "instcombine",
+    "simplifycfg",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "exhaustive",
+   "program": "mv-16",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "model-slot(fake)",
+   "program": "mv-16",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null,
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1
+  },
+  {
+   "policy": "none",
+   "program": "mv-24",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "random",
+   "program": "mv-24",
+   "seq": [
+    "reassociate",
+    "sccp",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 0
+  },
+  {
+   "policy": "random",
+   "program": "mv-24",
+   "seq": [
+    "reassociate",
+    "reassociate",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 34,
+   "points": 1.0555555555555556,
+   "reduction": 0.05555555555555555,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 1
+  },
+  {
+   "policy": "random",
+   "program": "mv-24",
+   "seq": [
+    "reassociate"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 2
+  },
+  {
+   "policy": "random",
+   "program": "mv-24",
+   "seq": [
+    "reassociate",
+    "dse",
+    "dce",
+    "mem2reg",
+    "loop-unroll",
+    "reassociate",
+    "sccp",
+    "gvn"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 3
+  },
+  {
+   "policy": "random",
+   "program": "mv-24",
+   "seq": [
+    "reassociate",
+    "instcombine",
+    "loop-unroll",
+    "instcombine",
+    "loop-unroll",
+    "dse",
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 4
+  },
+  {
+   "policy": "greedy",
+   "program": "mv-24",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "fixed-O2-like",
+   "program": "mv-24",
+   "seq": [
+    "mem2reg",
+    "instcombine",
+    "simplifycfg",
+    "gvn",
+    "dce",
+    "instcombine",
+    "simplifycfg",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "exhaustive",
+   "program": "mv-24",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "model-slot(fake)",
+   "program": "mv-24",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null,
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1
+  },
+  {
+   "policy": "none",
+   "program": "mv-32",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "random",
+   "program": "mv-32",
+   "seq": [
+    "reassociate",
+    "sccp",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 0
+  },
+  {
+   "policy": "random",
+   "program": "mv-32",
+   "seq": [
+    "reassociate",
+    "reassociate",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 34,
+   "points": 1.0555555555555556,
+   "reduction": 0.05555555555555555,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 1
+  },
+  {
+   "policy": "random",
+   "program": "mv-32",
+   "seq": [
+    "reassociate"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 2
+  },
+  {
+   "policy": "random",
+   "program": "mv-32",
+   "seq": [
+    "reassociate",
+    "dse",
+    "dce",
+    "mem2reg",
+    "loop-unroll",
+    "reassociate",
+    "sccp",
+    "gvn"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 3
+  },
+  {
+   "policy": "random",
+   "program": "mv-32",
+   "seq": [
+    "reassociate",
+    "instcombine",
+    "loop-unroll",
+    "instcombine",
+    "loop-unroll",
+    "dse",
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 4
+  },
+  {
+   "policy": "greedy",
+   "program": "mv-32",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "fixed-O2-like",
+   "program": "mv-32",
+   "seq": [
+    "mem2reg",
+    "instcombine",
+    "simplifycfg",
+    "gvn",
+    "dce",
+    "instcombine",
+    "simplifycfg",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "exhaustive",
+   "program": "mv-32",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "model-slot(fake)",
+   "program": "mv-32",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null,
+   "calls": 6,
+   "retries": 4,
+   "fallbacks": 1
+  },
+  {
+   "policy": "none",
+   "program": "mv-48",
+   "seq": [],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "random",
+   "program": "mv-48",
+   "seq": [
+    "reassociate",
+    "sccp",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 0
+  },
+  {
+   "policy": "random",
+   "program": "mv-48",
+   "seq": [
+    "reassociate",
+    "reassociate",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 34,
+   "points": 1.0555555555555556,
+   "reduction": 0.05555555555555555,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 1
+  },
+  {
+   "policy": "random",
+   "program": "mv-48",
+   "seq": [
+    "reassociate"
+   ],
+   "correct": true,
+   "instrs": 36,
+   "points": 1,
+   "reduction": 0,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 2
+  },
+  {
+   "policy": "random",
+   "program": "mv-48",
+   "seq": [
+    "reassociate",
+    "dse",
+    "dce",
+    "mem2reg",
+    "loop-unroll",
+    "reassociate",
+    "sccp",
+    "gvn"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 3
+  },
+  {
+   "policy": "random",
+   "program": "mv-48",
+   "seq": [
+    "reassociate",
+    "instcombine",
+    "loop-unroll",
+    "instcombine",
+    "loop-unroll",
+    "dse",
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "points": 1.3333333333333333,
+   "reduction": 0.3333333333333333,
+   "medianNs": null,
+   "speedup": null,
+   "draw": 4
+  },
+  {
+   "policy": "greedy",
+   "program": "mv-48",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "fixed-O2-like",
+   "program": "mv-48",
+   "seq": [
+    "mem2reg",
+    "instcombine",
+    "simplifycfg",
+    "gvn",
+    "dce",
+    "instcombine",
+    "simplifycfg",
+    "dse"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "exhaustive",
+   "program": "mv-48",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
+   "medianNs": null,
+   "speedup": null
+  },
+  {
+   "policy": "model-slot(fake)",
+   "program": "mv-48",
+   "seq": [
+    "mem2reg",
+    "simplifycfg"
+   ],
+   "correct": true,
+   "instrs": 23,
+   "points": 1.3611111111111112,
+   "reduction": 0.3611111111111111,
    "medianNs": null,
    "speedup": null,
    "calls": 6,

@@ -10,14 +10,27 @@ const T = require(path.join(__dirname, '..', 'renderer', 'src', 'training-bridge
 const S = require(path.join(__dirname, '..', 'renderer', 'src', 'training-bridge', 'llvm_search.js'));
 
 const DO_TIME = process.argv.includes('--time');
-const OUT = process.argv.find((x, i) => i >= 2 && !x.startsWith('--')) || path.join(__dirname, '..', 'lora-train', 'data', 'llvm_opt_search.json');
+const cliOut = process.argv.slice(2).find((x) => !x.startsWith('--'));
+const OUT = cliOut || path.join(__dirname, '..', 'lora-train', 'data', 'llvm_opt_search.json');
 const cfg = S.makeCfg(900000);
 const corpus = T.buildCorpus();
 
+// 既有紀錄重用：同一個 id 且 n／inLen／outLen 相同的程式（IR 生成器沒有改動過它）直接沿用，不重算。--fresh 全部重算。
+const prevById = {};
+if (fs.existsSync(OUT) && !process.argv.includes('--fresh')) {
+    for (const r of JSON.parse(fs.readFileSync(OUT, 'utf8')).programs || []) prevById[r.id] = r;
+}
 const records = [];
 const save = () => fs.writeFileSync(OUT, JSON.stringify({ generatedBy: 'scripts/llvm-env-dataset.js', machine: { cpu: os.cpus()[0] && os.cpus()[0].model, os: os.type() + ' ' + os.release(), node: process.version }, timing: DO_TIME ? { calls: S.TIME_CALLS, samples: S.TIME_SAMPLES, statistic: 'median ns per call' } : '未量（本次未取量測鎖，不含時間）', programs: records }, null, 1) + '\n');
 for (const p of corpus) {
     const t0 = Date.now();
+    const old = prevById[p.id];
+    if (old && old.n === p.n && old.inLen === p.inLen && old.outLen === p.outLen) {
+        records.push(Object.assign({}, old, { split: p.split, family: p.family, group: p.group }));
+        save();
+        console.error('[dataset] 沿用既有 ' + p.id);
+        continue;
+    }
     const sr = S.searchProgram(cfg, p, { depth: 3, greedyMax: 8 });
     // 時間量測預設關閉（需要量測鎖時才加 --time）；未量的欄位標「未量」，不是 0。
     const inp = T.inputsFor(p, 1);

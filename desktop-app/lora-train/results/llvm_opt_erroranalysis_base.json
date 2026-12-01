@@ -1,0 +1,21 @@
+{
+ "name": "base",
+ "programs": 20,
+ "steps": 20,
+ "invalidFirstAnswerSteps": 0,
+ "fallbackSteps": 0,
+ "letterHistogram": {
+  "K": 20
+ },
+ "onTrackSteps": 20,
+ "offTrackSteps": 0,
+ "modelMatchesOracleRate": 0,
+ "prematureStopRate": 1,
+ "missedStopRate": 0,
+ "confusionOnTrack": {
+  "A": {
+   "K": 20
+  }
+ },
+ "note": "只統計模型第一次回答的字母（不合法的步計入 invalidFirstAnswerSteps，不計入 histogram 之外的比例）；神諭＝窮舉最佳序列的下一步。"
+}
