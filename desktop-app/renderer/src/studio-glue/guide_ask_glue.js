@@ -15,4 +15,16 @@
             return j.text;
         });
     };
+    // 貼資料夾路徑（桌面版）：送到主行程的 POST /api/guided/scan（見 floating-assistant.js 的 _guideScan）。
+    // 只讀使用者已授權的資料夾；回傳 { files:[{name,size,b64}], skipped:[說明] }，失敗就 reject，錯誤訊息已是給人看的話。
+    window.FaGuideScan = function (folderPath) {
+        return fetch('http://mock.local/api/guided/scan', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path: String(folderPath == null ? '' : folderPath) })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+            if (!j || !j.ok) throw new Error((j && j.error) || '讀取失敗');
+            return { files: j.files || [], skipped: j.skipped || [] };
+        });
+    };
 })();
