@@ -82,3 +82,16 @@
 未做：
 - **(a) 離線模型載入的裝置選項（device: 'webnn'）沒有接上。** 原因：算子覆蓋與 CPU 結果差、速度還沒量（§3）；模型推論是大量 CPU，`ai-temp\fa-measure.lock` 仍被 A 層擴散 session 持有，依規矩不能在鎖外跑；其餘模型要下載，依 HARNESS 由領導處理。現在接上會是未驗證的預設路徑，所以不接。
 - 桌面版發布（publish.sh）與 push：未做（依任務規定）。
+
+## 6. 真 Chrome 對照（獨立使用者資料夾，不動使用者的瀏覽器設定）
+
+Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`），兩個獨立資料夾（`ai-temp\webnn-ud-default`、`ai-temp\webnn-ud-flag`），頁面 `http://127.0.0.1:18780/block-probe.html`（本機靜態伺服器，安全語境）。結果由頁面 POST 到本機收集器寫入（測完已關閉行程）。
+
+| 條件 | navigator.ml | createContext cpu／gpu／npu |
+|---|---|---|
+| 預設（無旗標，獨立資料夾） | undefined | 不適用（沒有 navigator.ml） |
+| `--enable-features=WebMachineLearningNeuralNetwork` | object（[object ML]） | ok／ok／ok |
+
+- 使用者的 chrome://flags「Enable WebNN API」目前是 Default：領導回報 Default 時 navigator.ml 為 undefined，本 worker 的預設條件量測結果相同。旗標 Default 在這台等於沒開。
+- 使用者要做的步驟（已寫進網頁版提示）：在 chrome://flags 找「Enable WebNN API」，改為 Enabled，重新啟動 Chrome（所有視窗關掉再開），回到頁面按「重新偵測」。
+- 未量：旗標改成 Enabled 後，在使用者真正的設定檔裡的結果（只做了獨立資料夾的命令列旗標對照）；在獨立資料夾的 Chrome 上跑 WebNN 算子（MatMul）未量。

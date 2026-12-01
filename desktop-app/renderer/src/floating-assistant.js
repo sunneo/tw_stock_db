@@ -4803,10 +4803,10 @@ const FA_WEBNN_HINT_LINES = [
     'WebNN 是瀏覽器的機器學習加速介面（Web Neural Network）。離線模型可以改用它來跑，能用的裝置包括 CPU、顯示卡（GPU）與 NPU（神經網路處理器，例如 Intel AI Boost）。',
     '為什麼可以加速：NPU 與顯示卡跑神經網路運算的效率通常比 CPU 高，且比較省電；能不能真的加速要看模型與裝置，本機是否變快需要實測。',
     '如何在 Chrome／Edge 開啟：',
-    '1. 複製下面的網址，貼到網址列（或在 Chrome 網址列輸入 chrome://flags 後搜尋「Web Machine Learning Neural Network」）。',
-    '2. 把這一項設為「Enabled」（已啟用）。',
-    '3. 重新啟動瀏覽器（所有視窗都要關掉再開）。',
-    '4. 回到這個頁面，按「重新偵測」。',
+    '1. 複製下面的網址，貼到網址列（或在 Chrome 網址列輸入 chrome://flags 後搜尋「WebNN」或「Web Machine Learning Neural Network」，旗標名稱是「Enable WebNN API」）。',
+    '2. 這個旗標預設是「Default」（預設），在這台 Chrome 上等於沒開（實測：Default 時 navigator.ml 是 undefined）。請把它改成「Enabled」。',
+    '3. 重新啟動瀏覽器（所有視窗都要關掉再開）。Chrome 版本與灰度發布會決定預設值，有的版本可能已經是開啟的，以你的 chrome://flags 實際顯示為準。',
+    '4. 回到這個頁面，按「重新偵測」。如果還是顯示「沒有 WebNN」，代表旗標沒有生效，請再確認是 Enabled 並且有重新啟動。',
     '注意：這是實驗功能；沒有開啟時，離線模型會照原本的方式（WebGPU 或 CPU）執行，不會壞掉。'
 ];
 // 偵測一次：回傳 { present, devices:{cpu,gpu,npu:{ok,error}}, usable }。任何例外都只記在 error 欄，不往外拋。
