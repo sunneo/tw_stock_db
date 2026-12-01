@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f RMSNorm 精度 對 ORT</title>
+</head>
+<body>
+<h1>O12f：第 0 層輸入 RMSNorm — f64 與 f32 計算 對 ORT（步 0、步 1）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=3"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=3"></script>
+<script>
+(async function () {
+  try {
+    const S = self.FaLlmSkeleton, Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const mid = await new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get('layer0'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = 2048, L = w.layers[0], f = Math.fround;
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const IN = '/model/layers.0/input_layernorm/Mul_1_output_0';
+    // 變體一：f64（現行）
+    const rmsF64 = (x) => S.rmsnorm(x, L.inNorm, w.eps);
+    // 變體二：f32 依序累加平方和，mean 用除法，eps 與 sqrt 以 f32
+    const rmsF32 = (x) => { let ss = 0; for (let i = 0; i < H; i++) ss = f(ss + f(x[i] * x[i])); const mean = f(ss / H); const inv = f(1 / f(Math.sqrt(f(mean + f(1e-5))))); const y = new Float32Array(H); for (let i = 0; i < H; i++) y[i] = f(f(x[i] * inv) * L.inNorm[i]); return y; };
+    // 變體三：f32 平方和，但 inv 以 x*(1/sqrt) 的順序同變體二；用 ReduceMean 的 mean = ss * (1/H)
+    const rmsF32b = (x) => { let ss = 0; for (let i = 0; i < H; i++) ss = f(ss + f(x[i] * x[i])); const mean = f(ss * f(1 / H)); const inv = f(1 / f(Math.sqrt(f(mean + f(1e-5))))); const y = new Float32Array(H); for (let i = 0; i < H; i++) y[i] = f(f(x[i] * inv) * L.inNorm[i]); return y; };
+    const cmpDq = (a, s, name) => { const o = mid.steps[s][IN].data; let m = 0; for (let i = 0; i < H; i++) m = Math.max(m, Math.abs(a[i] - o[i])); const dqA = Q.dynQuant(a), dqO = Q.dynQuant(o); let fl = 0; for (let i = 0; i < H; i++) if (dqA.xq[i] !== dqO.xq[i]) fl++; return { v: name, maxAbs: +m.toExponential(3), dqFlips: fl, scale: +dqA.scale.toPrecision(8), scaleOrt: +dqO.scale.toPrecision(8) }; };
+    const res = [];
+    for (let s = 0; s < 2; s++) {
+      const x = embed(mid.tokens[s]);
+      res.push({ step: s, rows: [cmpDq(rmsF64(x), s, 'f64'), cmpDq(rmsF32(x), s, 'f32seq'), cmpDq(rmsF32b(x), s, 'f32mul')] });
+    }
+    window.__rms = { ok: true, res: res };
+  } catch (e) {
+    window.__rms = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>

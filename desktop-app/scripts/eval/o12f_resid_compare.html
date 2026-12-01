@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f 各層殘差流比對</title>
+</head>
+<body>
+<h1>O12f：骨架 CPU 各層殘差流 對 ORT（步 0、步 1）</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=3"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=3"></script>
+<script>
+(async function () {
+  try {
+    const S = self.FaLlmSkeleton, Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const rec = await new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get('resid'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = 2048, hd = 64, nh = 32, nkv = 8, F = 8192, Nq = nh * hd, Nk = nkv * hd, NL = 16;
+    const N = rec.names;
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const cmp = (a, b) => { let m = 0, s = 0; for (let i = 0; i < a.length; i++) { m = Math.max(m, Math.abs(a[i] - b[i])); s = Math.max(s, Math.abs(b[i])); } return [+m.toFixed(5), +s.toFixed(3)]; };
+    const cache = Array.from({ length: NL }, () => ({ K: [], V: [] }));
+    const results = [];
+    for (let s = 0; s < rec.tokens.length; s++) {
+      const o = rec.steps[s], pos = s, per = [];
+      let x = embed(rec.tokens[s]);
+      for (let li = 0; li < NL; li++) {
+        const L = w.layers[li], C = cache[li];
+        const h = S.rmsnorm(x, L.inNorm, w.eps);
+        const dq = Q.dynQuant(h);
+        const q = Q.q8matvec(dq, L.q, Nq), k = Q.q8matvec(dq, L.k, Nk), v = Q.q8matvec(dq, L.v, Nk);
+        const qr = S.rope(q, nh, hd, pos, arch.rope.base, arch.rope.scaling), kr = S.rope(k, nkv, hd, pos, arch.rope.base, arch.rope.scaling);
+        C.K.push(kr); C.V.push(v);
+        const T = C.K.length, scale = 1 / Math.sqrt(hd), attn = new Float32Array(Nq);
+        for (let qh = 0; qh < nh; qh++) {
+          const kh = S.kvHeadOf(qh, nh, nkv), sc = [];
+          for (let t = 0; t < T; t++) { let acc = 0; for (let i = 0; i < hd; i++) acc += qr[qh * hd + i] * C.K[t][kh * hd + i]; sc.push(acc * scale); }
+          const p = S.softmax(sc);
+          for (let t = 0; t < T; t++) for (let i = 0; i < hd; i++) attn[qh * hd + i] += p[t] * C.V[t][kh * hd + i];
+        }
+        const op = Q.q8matvec(Q.dynQuant(attn), L.o, H);
+        const x1 = new Float32Array(H); for (let i = 0; i < H; i++) x1[i] = x[i] + op[i];
+        const h2 = S.rmsnorm(x1, L.postNorm, w.eps);
+        const dq2 = Q.dynQuant(h2);
+        const g = Q.q8matvec(dq2, L.g, F), u = Q.q8matvec(dq2, L.u, F);
+        const act = new Float32Array(F); for (let i = 0; i < F; i++) act[i] = S.silu(g[i]) * u[i];
+        const dn = Q.q8matvec(Q.dynQuant(act), L.d, H);
+        const x2 = new Float32Array(H); for (let i = 0; i < H; i++) x2[i] = x1[i] + dn[i];
+        x = x2;
+        per.push({ layer: li, resid: cmp(x2, o[N[li]].data) });
+      }
+      const fin = S.rmsnorm(x, w.finalNorm, w.eps);
+      per.push({ final: cmp(fin, o[N[NL]].data) });
+      const lg = new Float32Array(arch.vocab);
+      for (let vi = 0; vi < arch.vocab; vi++) { let acc = 0; for (let d = 0; d < H; d++) acc += fin[d] * (w.emb.W[vi * H + d] - w.emb.zp); lg[vi] = acc * w.emb.scale; }
+      let mx = 0, sc2 = 0; for (let i = 0; i < lg.length; i++) { mx = Math.max(mx, Math.abs(lg[i] - o.logits[i])); sc2 = Math.max(sc2, Math.abs(o.logits[i])); }
+      per.push({ logits: [+mx.toFixed(4), +sc2.toFixed(3)] });
+      results.push({ step: s, per: per });
+    }
+    window.__resid = { ok: true, results: results };
+  } catch (e) {
+    window.__resid = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>

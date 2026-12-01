@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>O12f 注意力 f32 模擬 對 ORT</title>
+</head>
+<body>
+<h1>O12f：第 0 層注意力輸出（步 1）— f64 與 f32 模擬 對 ORT</h1>
+<pre id="out">執行中…</pre>
+<script src="../../renderer/src/gpu/llm_arch.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js?v=3"></script>
+<script src="../../renderer/src/gpu/llm_skeleton.js"></script>
+<script src="../../renderer/src/gpu/llm_q8_onnx.js?v=3"></script>
+<script>
+(async function () {
+  try {
+    const S = self.FaLlmSkeleton, Q = self.FaLlmQ8Onnx;
+    const arch = Object.assign({}, self.FaLlmArch.FAMILIES['llama-3.2-1b']);
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('o12f', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const mid = await new Promise((res, rej) => { const tx = db.transaction('mid'); const q = tx.objectStore('mid').get('layer0'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    db.close();
+    const buf = await (await fetch('/ai-temp/llama32-1b/model_quantized.onnx')).arrayBuffer();
+    const w = Q.loadQ8(new Uint8Array(buf), arch);
+    const H = 2048, hd = 64, nh = 32, nkv = 8, Nq = nh * hd, Nk = nkv * hd;
+    const L = w.layers[0];
+    const embed = (t) => { const x = new Float32Array(H); for (let j = 0; j < H; j++) x[j] = (w.emb.W[t * H + j] - w.emb.zp) * w.emb.scale; return x; };
+    const f = Math.fround;
+    const ATTN = '/model/layers.0/self_attn/Reshape_7_output_0';
+    // 先算兩步的 q、k、v（第 0 層輸入 = embed → rmsnorm → 動態量化 → int8 矩陣乘），k 已 RoPE
+
+    const ropeF32 = (vec, nHeads, hdim, pos) => {
+      const out = Float32Array.from(vec), half = hdim / 2, fr = S.invFreq(hdim, arch.rope.base, arch.rope.scaling);
+      for (let hh = 0; hh < nHeads; hh++) { const o = hh * hdim;
+        for (let i = 0; i < half; i++) { const th = f(f(pos) * f(fr[i])); const c = f(Math.cos(th)), sn = f(Math.sin(th)); const a = out[o + i], b = out[o + i + half]; out[o + i] = f(f(a * c) - f(b * sn)); out[o + i + half] = f(f(b * c) + f(a * sn)); } }
+      return out; };
+    const K = [], V = []; let Qr = null, Qr32 = null, K32 = [];
+    for (let s = 0; s < 2; s++) {
+      const h = S.rmsnorm(embed(mid.tokens[s]), L.inNorm, w.eps);
+      const dq = Q.dynQuant(h);
+      const q = Q.q8matvec(dq, L.q, Nq), k = Q.q8matvec(dq, L.k, Nk), v = Q.q8matvec(dq, L.v, Nk);
+      Qr = S.rope(q, nh, hd, s, arch.rope.base, arch.rope.scaling);
+      K.push(S.rope(k, nkv, hd, s, arch.rope.base, arch.rope.scaling)); V.push(v);
+      if (s === 1) Qr32 = ropeF32(q, nh, hd, s);
+      K32.push(ropeF32(k, nkv, hd, s));
+    }
+    const ort = mid.steps[1][ATTN].data;
+    const T = 2;
+    // (a) f64 版（與現行骨架相同）
+    const a64 = new Float32Array(Nq);
+    for (let qh = 0; qh < nh; qh++) {
+      const kh = S.kvHeadOf(qh, nh, nkv), sc = [];
+      for (let t = 0; t < T; t++) { let acc = 0; for (let i = 0; i < hd; i++) acc += Qr[qh * hd + i] * K[t][kh * hd + i]; sc.push(acc / 8); }
+      const p = S.softmax(sc);
+      for (let t = 0; t < T; t++) for (let i = 0; i < hd; i++) a64[qh * hd + i] += p[t] * V[t][kh * hd + i];
+    }
+    // (b) f32 模擬：每個加法與乘法都 fround；softmax 用 f32 的 exp
+    const a32 = new Float32Array(Nq);
+    for (let qh = 0; qh < nh; qh++) {
+      const kh = S.kvHeadOf(qh, nh, nkv), sc = [];
+      for (let t = 0; t < T; t++) { let acc = 0; for (let i = 0; i < hd; i++) acc = f(acc + f(f(Qr[qh * hd + i]) * f(K[t][kh * hd + i]))); sc.push(f(acc * f(1 / 8))); }
+      let mx = Math.max(sc[0], sc[1]); const e = sc.map((x) => f(Math.exp(f(x - mx)))); const sum = f(e[0] + e[1]); const p = e.map((x) => f(x / sum));
+      for (let i = 0; i < hd; i++) { let acc = 0; for (let t = 0; t < T; t++) acc = f(acc + f(p[t] * V[t][kh * hd + i])); a32[qh * hd + i] = acc; }
+    }
+    const stat = (a) => { let m = 0; let flipsDq = 0; for (let i = 0; i < Nq; i++) m = Math.max(m, Math.abs(a[i] - ort[i])); const dqA = Q.dynQuant(a), dqO = Q.dynQuant(ort); for (let i = 0; i < Nq; i++) if (dqA.xq[i] !== dqO.xq[i]) flipsDq++; return { maxAbsVsOrt: +m.toExponential(3), dqIntFlipsVsOrt: flipsDq }; };
+    const a32r = new Float32Array(Nq);
+    for (let qh = 0; qh < nh; qh++) {
+      const kh = S.kvHeadOf(qh, nh, nkv), sc = [];
+      for (let t = 0; t < T; t++) { let acc = 0; for (let i = 0; i < hd; i++) acc += Qr32[qh * hd + i] * K32[t][kh * hd + i]; sc.push(acc / 8); }
+      const p = S.softmax(sc);
+      for (let t = 0; t < T; t++) for (let i = 0; i < hd; i++) a32r[qh * hd + i] += p[t] * V[t][kh * hd + i];
+    }
+    window.__attn = { ok: true, f64: stat(a64), f32: stat(a32), ropeF32: stat(a32r) };
+  } catch (e) {
+    window.__attn = { ok: false, error: String((e && e.stack) || e).slice(0, 300) };
+  }
+})();
+</script>
+</body>
+</html>
