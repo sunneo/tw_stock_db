@@ -78,8 +78,8 @@
    "names": [
     "FA_QWEN_SRC"
    ],
-   "size": 610601,
-   "md5": "1818dc4db5dc6bb5b434a4402902a9a7"
+   "size": 610749,
+   "md5": "5d6e5453cf62548f0dbdad4a82a168fd"
   },
   "guiaudio": {
    "file": "chunks/guiaudio.js",
@@ -2216,7 +2216,7 @@
   }
  },
  "core": {
-  "size": 6990942,
-  "md5": "c0b5c25352ed568435b31c0de221c2a4"
+  "size": 6990985,
+  "md5": "80672ce37c015b17c175b52c15251ea8"
  }
 }

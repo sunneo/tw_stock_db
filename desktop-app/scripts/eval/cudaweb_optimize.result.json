@@ -1674,5 +1674,89 @@
       "重跑按鈕的點擊流程未在 Chrome 中執行（rerunMatmul 本身有 node 測試）",
       "其他形狀與機器、多種子"
     ]
+  },
+  "o9_app_buttons_2026_12_01": {
+    "說明": "真桌面版（Electron，studio_guided_flow.run.js + FA_EVAL=o9_kernel_tune_buttons，獨立 user-data-dir，埠 18777）：AI 助理設定 → GPU 相容層 → 運算變體區塊，依序點重跑、強制指定、恢復預設。",
+    "summary": "13/13 斷言通過",
+    "checks": [
+      {
+        "name": "側欄有「GPU 相容層」（gpu-compat）分類",
+        "ok": true
+      },
+      {
+        "name": "GPU 相容層窗格顯示",
+        "ok": true
+      },
+      {
+        "name": "「運算變體」區塊出現矩陣乘列（matmul）",
+        "ok": true
+      },
+      {
+        "name": "全新設定檔：矩陣乘還沒有勝者（來源：規則）",
+        "ok": true
+      },
+      {
+        "name": "重跑按鈕可按（有 GPU 裝置）",
+        "ok": true
+      },
+      {
+        "name": "重跑後矩陣乘勝者出現（來源：調校結果（快取））",
+        "ok": true
+      },
+      {
+        "name": "勝者列含中位數（ms）",
+        "ok": true
+      },
+      {
+        "name": "派發端在重跑後使用勝者（source: tuned）",
+        "ok": true
+      },
+      {
+        "name": "有另一個可選變體可強制指定",
+        "ok": true
+      },
+      {
+        "name": "強制指定後來源顯示「強制指定」，且選擇為該變體",
+        "ok": true
+      },
+      {
+        "name": "找到「恢復預設」按鈕",
+        "ok": true
+      },
+      {
+        "name": "恢復預設後回到「規則（預設）」且快取清空（尚未調校）",
+        "ok": true
+      },
+      {
+        "name": "恢復預設後派發端回到規則（source: rule），不再用舊勝者",
+        "ok": true
+      }
+    ],
+    "winnerAfterRerun": {
+      "choice": "mm_tiled_f32",
+      "why": "快取的競賽結果（intel xe-lpg|matmul|K1024,M64,N1024|dd456c43）；快取：mm_tiled_f32（中位數 0.56）"
+    },
+    "dispatch": {
+      "afterRerun": {
+        "id": "mm_tiled_f32",
+        "source": "tuned"
+      },
+      "afterForce": {
+        "id": "mm_tiled_f32",
+        "source": "tuned"
+      },
+      "afterReset": {
+        "id": "mm_vec4_f32",
+        "source": "rule"
+      }
+    },
+    "forceGap": "強制指定：窗格顯示「強制指定」且狀態正確，但派發端（mm_ops.pickMatmulKernel）仍用勝者（tuned），強制值未影響實際派發。未修：需要 mm_ops（js-gpgpu 子模組）的派發讀取強制覆蓋。",
+    "screenshots": [
+      "ai-temp/o9-shots/o9-01-pane-initial.png",
+      "ai-temp/o9-shots/o9-02-after-rerun.png",
+      "ai-temp/o9-shots/o9-03-forced.png",
+      "ai-temp/o9-shots/o9-04-after-reset.png"
+    ],
+    "note": "本次勝者 mm_tiled_f32（中位數 0.56 ms）；前次 mm_vec4_f32（0.486、0.648 ms）。每次競賽的勝者與中位數有變異，只代表這次執行。"
   }
 }
