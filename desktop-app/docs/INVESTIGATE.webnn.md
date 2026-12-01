@@ -107,3 +107,16 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
   - 開關打開 → `window.desktopAPI.webnn.get()` 回傳 setting "on"（即 desktop-settings.json 的 webnn 欄已寫入）、重新啟動列顯示、GPU 摘要更新為「設定為已開啟，本次執行未生效」；關閉後回到 "off"。
   - 截圖：`ai-temp\webnn-tab-on.png`（不進 git）；評估輸出：`ai-temp\webnn-tab-eval.log`。
 - 未驗證：「重新啟動桌面版」按鈕本身（會真的重啟程式，驗證時沒按）；網頁版的分頁畫面（只在桌面版看過）。
+
+## 8. 重新啟動（設定頁按鈕＋「需要重啟才生效」共用橫幅）
+
+- 主行程（main-ext.js `installAppRestart`，白名單內，下次啟動生效）：`fa:app:relaunch({landing})` 先把重啟後要回到的分頁寫到 `userData/restart-landing.json`，再 `app.relaunch()`＋`app.exit(0)`；`fa:app:takeLanding` 取出並刪除（超過 5 分鐘視為過期）。`app.relaunch()` 沿用 argv 與 cwd；Linux AppImage 由既有的 installAppImageRelaunch 改寫。
+- preload：`window.desktopAPI.app.{relaunch, takeLanding}`。
+- 渲染端（floating-assistant.js RESTART 區段）：純函式 `faRestartPlan`、`faRestartConfirmText`、`faRestartRun`（node 測）；`faNeedRestartBanner(reason,{lead,landing})` 是共用橫幅（醒目底色、「重新啟動」按鈕、說明「會關閉並重新開啟桌面版，未儲存的內容可能遺失（設定已自動儲存）」）；網頁版或沒有 relaunch 時只顯示手動步驟。`window.__faRelaunchOverride` 只給評估注入假 relaunch，正式版不設定。
+- 使用位置：桌面版設定分頁（bootstrap.js，頂部橫幅，重啟後回到 desktop-app 分頁）；WebNN 分頁（切換開關後立刻出現橫幅，重啟後回到 webnn-accel 分頁並顯示本次是否生效）。
+- 設定本身即時寫入（WebNN 開關寫 desktop-settings.json、介面偏好寫 localStorage），重啟前不需另外存檔。
+- 驗證：
+  - `node scripts/restart_flow.test.js`：15 項通過（網頁版、舊版主程式、有 API、取消不呼叫、確定帶 landing、relaunch 丟錯、回傳 ok:false、注入 relaunchFn 等）。
+  - 真桌面版（Electron 44.4.0）假 relaunch 評估（`ai-temp\restart-stub-eval.log`）：桌面版分頁按鈕存在；確認取消 → 0 次；確定 → landing=desktop-app；WebNN 開關開啟後橫幅出現，取消 → 0 次，確定 → landing=webnn-accel；關閉開關後橫幅消失。
+  - 真重新啟動（`ai-temp\restart-real-run1.log`、`restart-real-run2.log`）：第一個行程按「重新啟動」→ 真的重新啟動；重啟後的行程：設定頁開啟、分頁 webnn-accel、`setting:"on"`、`activeThisRun:true`、狀態列「本次執行：已生效」、橫幅不再顯示、landing 已取出（null）。結果由重啟後的行程寫入 localStorage，第三次執行讀出（第二行程的 stdout 不會回到執行器）。
+- 限制：Linux AppImage 的重啟與 Windows 安裝版（非 dev 模式）未實測；只測了 dev 模式（electron .）的真重啟。

@@ -49,6 +49,7 @@ function register(ipcMain, ctx) {
   } catch (_) { /* */ }
   const plog = installPersistentLog(ctx); // 要在其他東西之前：後面的 console 訊息才會被記下來
   try { installWebnn(ctx, ipcMain); } catch (e) { console.warn("[main-ext] WebNN 開關載入失敗：", e && e.message); }
+  try { installAppRestart(ctx, ipcMain); } catch (e) { console.warn("[main-ext] 重新啟動介面載入失敗：", e && e.message); }
   try { installTray(ctx, ipcMain); } catch (e) { console.warn("[main-ext] 系統匣載入失敗：", e && e.message); }
   const overlay = installModuleOverlay(ctx); // 必須最先做：後面的 require("./computer-use-ipc.js") 之類要靠它
   const { fs, path } = ctx;
@@ -744,6 +745,32 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
     try { ipcMain.removeHandler("fa:update:check"); } catch (_) { /* */ }
     ipcMain.handle("fa:update:check", async () => { try { return await check(); } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
     ipcMain.handle("fa:update:apply", async () => { try { return await apply(); } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
+  });
+}
+
+// ---------- 桌面版重新啟動（設定頁與 WebNN 等「需要重啟才生效」的設定共用）----------
+// 渲染端呼叫 fa:app:relaunch({landing})：先把「重啟後要回到的分頁」寫到 userData/restart-landing.json，再 app.relaunch() 與 app.exit(0)。
+// 新行程啟動後渲染端呼叫 fa:app:takeLanding 取出（取出即刪；超過 5 分鐘視為過期）。
+// app.relaunch() 沿用目前的 process.argv 與工作目錄（開發模式 electron . 與封裝版都一樣）；Linux AppImage 由上面的 installAppImageRelaunch 改寫。
+// 設定本身是即時寫入的（WebNN 開關寫 desktop-settings.json，介面偏好寫 localStorage），所以重啟前不需要另外存檔。
+function installAppRestart(ctx, ipcMain) {
+  const E = ctx.electron; const app = E && E.app; if (!app) return;
+  const nodeFs = require("fs"), nodePath = require("path");
+  const lf = () => nodePath.join(ctx.userDataDir(), "restart-landing.json");
+  const TAB_RE = /^[a-z0-9-]{1,64}$/;
+  ipcMain.handle("fa:app:relaunch", async (_evt, p) => {
+    const tab = p && typeof p.landing === "string" && TAB_RE.test(p.landing) ? p.landing : "";
+    try { if (tab) nodeFs.writeFileSync(lf(), JSON.stringify({ tab, at: Date.now() })); else { try { nodeFs.unlinkSync(lf()); } catch (_) { /* 沒有就算了 */ } } } catch (_) { /* 寫不了就不回到分頁，照常重啟 */ }
+    try { app.relaunch(); } catch (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
+    setTimeout(() => { try { app.exit(0); } catch (_) { /* */ } }, 50);   // 先把 ok 回給渲染端，再退出
+    return { ok: true };
+  });
+  ipcMain.handle("fa:app:takeLanding", async () => {
+    let v = null;
+    try { v = JSON.parse(String(nodeFs.readFileSync(lf(), "utf8"))); } catch (_) { return null; }
+    try { nodeFs.unlinkSync(lf()); } catch (_) { /* */ }
+    if (v && TAB_RE.test(String(v.tab || "")) && Date.now() - Number(v.at || 0) < 5 * 60 * 1000) return { tab: String(v.tab) };
+    return null;
   });
 }
 

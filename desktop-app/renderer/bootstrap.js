@@ -2242,6 +2242,12 @@ function patchCloudflareWording(root) {
       // GPU 相容層（開關、float64、裝置偵測、基準、變體競賽）只放在 AI 助理設定的 gpu-compat 窗格，不在這裡重複掛載。
       // 之前這裡也掛了一份同樣的控制區，同一組功能出現在兩個地方，使用者會不知道該去哪改。
 
+      // 重新啟動（使用者要求：桌面版設定分頁要有「重新啟動」按鈕）。同一個共用橫幅，重啟後回到這個分頁。
+      // 網頁版沒有 desktopAPI，faNeedRestartBanner 只顯示手動步驟（這個分頁本來就只在桌面版有意義）。
+      if (typeof window.faNeedRestartBanner === "function") {
+        pane.insertBefore(window.faNeedRestartBanner("手動重新啟動（例如要套用新的設定或更新）", { lead: "重新啟動桌面版", landing: "desktop-app" }), pane.firstChild);
+      }
+
       fa.registerAdvancedSettingsTab("desktop", "desktop-app", "桌面版設定", pane);
     }
   }
