@@ -62,3 +62,23 @@
 
 - `desktop-app/scripts/webnn-probe/`（`README.md` 有指令）。
 - 數字來源：上述兩次 `ops-bench.js` 執行（PROBE2 行）與 `capability-probe.js`（PROBE 行）。
+
+## 5. L1 接線：做了什麼、驗證到哪裡
+
+已做（預設全部關閉，沒有改任何既有預設值）：
+- `main-ext.js` `installWebnn()`：啟動時同步讀 `desktop-settings.json` 的 `webnn` 欄（"on" 才加）；有加時把 `WebMachineLearningNeuralNetwork` 合併進既有 `enable-features`（保留 SharedArrayBuffer）。IPC：`fa:webnn:get`（回傳 setting、activeThisRun、Electron／Chromium 版本）、`fa:webnn:set`（寫 desktop-settings，下次啟動生效）。main-ext 走 live-patch，不用重新安裝。
+- `preload.js`：`window.desktopAPI.webnn = { get, set }`。
+- `renderer/src/floating-assistant.js`：`/* WEBNN-BEGIN */`…`/* WEBNN-END */` 純函式 `faWebnnProbe`、`faWebnnSummaryLines`，說明文字 `FA_WEBNN_HINT_LINES`；gpu-compat 窗格裡的 `_webnnControls()`（不加進 GPUVIEW 區塊清單）。桌面版：開關＋重新偵測；網頁版：說明、開啟步驟、「複製網址」按鈕（不導向 chrome://）、重新偵測。偵測結果記在 localStorage（try/catch）。
+
+驗證（實測）：
+- `node scripts/webnn_detect.test.js`：18 項通過（假的 navigator.ml：不存在、null、無 createContext、全部失敗、只有 cpu、全部可用、重複偵測一致、尚未偵測）。
+- `node scripts/gpu_compat_view.test.js`：21 項通過（既有測試，未回歸）。
+- 真桌面版（Electron 44.4.0，`--disable-gpu` 與 GPU 兩種）：
+  - 開關 off（預設）：`get` → setting "off"、activeThisRun false、`navigator.ml` undefined、設定窗格有 `#ai-webnn-block` 與勾選框。
+  - 開關 on（desktop-settings 預先寫 webnn:"on"、GPU 開）：`get` → activeThisRun true，`navigator.ml` 為物件，`createContext` cpu／gpu／npu 皆 ok。
+- 真 Chrome 158：把建置後的 WEBNN 區塊載入探針頁，`faWebnnProbe(navigator.ml)` → present:false，摘要「這個瀏覽器目前沒有 WebNN」。
+- 還沒驗證：網頁版「設定窗格」的實際畫面（只在桌面版的窗格實際看過；網頁版窗格只有程式碼檢查）；`chrome://flags` 開啟後重啟的 createContext（未量）；SharedArrayBuffer 在合併後的實際狀態（只看程式碼，沒有單獨量）。
+
+未做：
+- **(a) 離線模型載入的裝置選項（device: 'webnn'）沒有接上。** 原因：算子覆蓋與 CPU 結果差、速度還沒量（§3）；模型推論是大量 CPU，`ai-temp\fa-measure.lock` 仍被 A 層擴散 session 持有，依規矩不能在鎖外跑；其餘模型要下載，依 HARNESS 由領導處理。現在接上會是未驗證的預設路徑，所以不接。
+- 桌面版發布（publish.sh）與 push：未做（依任務規定）。
