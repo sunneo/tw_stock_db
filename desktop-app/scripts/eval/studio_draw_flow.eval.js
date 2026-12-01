@@ -92,7 +92,23 @@ return (async () => {
     B.samples = { count: cb.length, note: q('#gdSampleNote') ? q('#gdSampleNote').textContent : null };
     B.ok = /狀態：done/.test(B.step4.status) && cb.length >= 3 + 1;
     await shot('d07-cpupy-folder-done');
+    // ---- 流程三：js-gpu（WebGPU 移植版，實驗、預設關）＋內建小範例，3 步：能跑就看到「顯示卡」裝置；失敗就看到永久退回 CPU 的說明（兩者都誠實標示）----
+    const Cg = R.jsGpu = {};
+    await open(1100, 'light');
+    await until(() => q('[data-topic=draw]') && !q('[data-topic=draw]').classList.contains('off'), 15000);
+    await click('[data-topic=draw]'); await click('#gdNext');
+    const gr = q('[data-backend=js-gpu]'); Cg.radioPresent = !!gr; Cg.radioDisabled = gr ? gr.disabled : null;
+    Cg.defaultBackend = (Array.from(D().querySelectorAll('[data-backend]')).find((r) => r.checked) || { getAttribute: () => null }).getAttribute('data-backend');   // 預設不得是 js-gpu
+    if (gr && !gr.disabled) { gr.click(); await wait(300); }
+    Cg.engine = q('#gdEngine') ? q('#gdEngine').textContent : null;
+    setNum('#gdDSteps', 3); setNum('#gdDK', 2);
+    await click('#gdNext'); await click('#gdNext');
+    await click('#gdStart'); const t2 = Date.now();
+    await until(() => /狀態：(done|error)/.test(q('#gdStatus').textContent) || /失敗|不能用|不可用|錯誤/.test(q('#gdMsg').textContent), 240000);
+    Cg.msg = q('#gdMsg').textContent; Cg.status = q('#gdStatus').textContent; Cg.wallMs = Date.now() - t2;
+    Cg.ok = /狀態：done/.test(Cg.status) && Cg.defaultBackend !== 'js-gpu' && /顯示卡|永久退回/.test(Cg.status + Cg.msg);
+    await shot('d08-jsgpu-done');
     curFrame.remove(); window.removeEventListener('message', onMsg);
-    R.ok = !!A.ok; R.okBoth = !!(A.ok && B.ok);
+    R.ok = !!A.ok; R.okBoth = !!(A.ok && B.ok); R.okGpuFlow = !!Cg.ok;
     return R;
 })();
