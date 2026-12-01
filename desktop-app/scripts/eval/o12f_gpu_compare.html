@@ -1,3 +1,4 @@
+<!-- 狀態（2026-12-01）：舊版比對頁。腳本已改指 renderer/src/gpu/onnx_reader.js；使用的 IndexedDB 參考需 o12f 版本 2。結果已被 o12h_gpu_vs_cpu8.html（GPU 對 CPU、對 ORT 八詞元）取代；GPU 第 1 步分歧未修好。 -->
 <!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -11,7 +12,7 @@
 這一頁只比 GPU 與 CPU 參考（不依賴 ORT）。</p>
 <pre id="out">執行中…</pre>
 <script src="../../renderer/src/gpu/llm_arch.js"></script>
-<script src="../../renderer/src/gpgpu/core/onnx_lite.js"></script>
+<script src="../../renderer/src/gpu/onnx_reader.js"></script>
 <script src="../../renderer/src/gpu/llm_skeleton.js"></script>
 <script src="../../renderer/src/gpu/llm_q8_onnx.js"></script>
 <script src="../../renderer/src/gpu/qwen_decode.js"></script>
