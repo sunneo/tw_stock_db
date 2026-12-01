@@ -1758,5 +1758,95 @@
       "ai-temp/o9-shots/o9-04-after-reset.png"
     ],
     "note": "本次勝者 mm_tiled_f32（中位數 0.56 ms）；前次 mm_vec4_f32（0.486、0.648 ms）。每次競賽的勝者與中位數有變異，只代表這次執行。"
+  },
+  "o9_force_dispatch_2026_12_01": {
+    "說明": "真桌面版（Electron，studio_guided_flow.run.js + FA_EVAL=o9_kernel_tune_buttons，埠 18777，啟動前清空快取與強制）：AI 助理設定 → GPU 相容層 → 運算變體，點重跑、強制指定、恢復預設，並以 mm_ops.matmul 的 lastKernel 讀實際派發的核心 id。",
+    "summary": "16/16 斷言通過",
+    "checks": [
+      {
+        "name": "側欄有「GPU 相容層」（gpu-compat）分類",
+        "ok": true
+      },
+      {
+        "name": "GPU 相容層窗格顯示",
+        "ok": true
+      },
+      {
+        "name": "「運算變體」區塊出現矩陣乘列（matmul）",
+        "ok": true
+      },
+      {
+        "name": "全新設定檔：矩陣乘還沒有勝者（來源：規則）",
+        "ok": true
+      },
+      {
+        "name": "重跑按鈕可按（有 GPU 裝置）",
+        "ok": true
+      },
+      {
+        "name": "重跑後矩陣乘勝者出現（來源：調校結果（快取））",
+        "ok": true
+      },
+      {
+        "name": "勝者列含中位數（ms）",
+        "ok": true
+      },
+      {
+        "name": "實際派發的核心 id（mm_ops.matmul lastKernel）= 勝者",
+        "ok": true
+      },
+      {
+        "name": "派發端在重跑後使用勝者（source: tuned）",
+        "ok": true
+      },
+      {
+        "name": "有另一個可選變體可強制指定",
+        "ok": true
+      },
+      {
+        "name": "強制指定後來源顯示「強制指定」，且選擇為該變體",
+        "ok": true
+      },
+      {
+        "name": "強制後實際派發的核心 id = 被強制的變體",
+        "ok": true
+      },
+      {
+        "name": "找到「恢復預設」按鈕",
+        "ok": true
+      },
+      {
+        "name": "恢復預設後回到「規則（預設）」且快取清空（尚未調校）",
+        "ok": true
+      },
+      {
+        "name": "恢復預設後實際派發回到規則（mm_vec4_f32，此形狀的第一個適用變體）",
+        "ok": true
+      },
+      {
+        "name": "恢復預設後派發端回到規則（source: rule），不再用舊勝者",
+        "ok": true
+      }
+    ],
+    "dispatchedKernel": {
+      "afterRerun": "mm_vec4_f32",
+      "afterForce": "mm_tiled_f32",
+      "afterReset": "mm_vec4_f32",
+      "forcedTo": "mm_tiled_f32"
+    },
+    "winnerAfterRerun": {
+      "choice": "mm_vec4_f32",
+      "why": "快取的競賽結果（intel xe-lpg|matmul|K1024,M64,N1024|dd456c43）；快取：mm_vec4_f32（中位數 0.56）"
+    },
+    "pins": {
+      "jsGpgpu": "1.12.0 b4ee1d2（強制遵守派發）→ 1.13.0 62a1c36（含之）；FA 嵌入 pin 1.13.0"
+    },
+    "screenshots": [
+      "ai-temp/o9-shots/o9-01-pane-initial.png",
+      "ai-temp/o9-shots/o9-02-after-rerun.png",
+      "ai-temp/o9-shots/o9-03-forced.png",
+      "ai-temp/o9-shots/o9-04-after-reset.png"
+    ],
+    "note": "同一批驗收的前次執行（尚未修好派發時）：強制只改顯示，派發仍用勝者；本次為修好後的執行。啟動時曾觀察到快取與強制殘留（來源未查明），所以評估先記錄起始狀態並清空，再以窗格的恢復預設重畫。"
   }
 }
