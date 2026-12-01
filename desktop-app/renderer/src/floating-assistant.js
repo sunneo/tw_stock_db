@@ -4671,8 +4671,8 @@ function faKernelTuneRows(snap) {
         cachedText: r.cached ? ('快取：' + r.cached + '（中位數 ' + (r.cachedMedian == null ? '未知' : Number(r.cachedMedian).toFixed(2)) + '）') : '尚未調校',
         eligibleIds: Array.isArray(r.eligible) ? r.eligible.map(String) : [],
         running: !!r.running,
-        canRerun: false,   // 真 GPU 核心的 launch／readOut（O9 B 項）還沒接上，沒有裝置就不能重跑
-        rerunHint: '重跑需要真 GPU 核心的計時（O9 B 項未完成）'
+        canRerun: !!r.canRerun,   // 由 kernel_race 快照決定：有可用的 GPU 量測裝置才為真
+        rerunHint: String(r.rerunHint || '重跑需要可量測的真 GPU 裝置（這裡沒有）')
     }));
 }
 /* KTUNE-VIEW-END */
@@ -126139,13 +126139,25 @@ ${fnData.code}
         wrap.appendChild(note); wrap.appendChild(list); wrap.appendChild(resetBtn);
         const KR = this._kernelTuneLib();
         if (!KR || typeof KR.createKernelRace !== 'function') { note.textContent = '運算變體調校不可用：這個環境無法載入 kernel_select／kernel_race（可能是 CSP 擋住了 new Function）。'; resetBtn.disabled = true; return wrap; }
-        let kr = null;
-        try { kr = KR.createKernelRace({ adapter: 'floating-assistant' }); }
-        catch (e) { note.textContent = '運算變體調校初始化失敗：' + String((e && e.message) || e); resetBtn.disabled = true; return wrap; }
+        let ctx = null, env = null, failed = null;
+        // 快取鍵與競賽用同一份 adapter 描述與能力表：由 mm_ops 提供（_gpuVariantCaps 寫入 mm_ops），窗格不另外定義。
+        const fresh = () => KR.createKernelRace({ adapter: ctx.adapter, caps: ctx.caps, rerunnable: (op) => op === 'matmul' && !!(env && env.adapter) });
+        const shape0 = () => { const s0 = (this._gpuBenchShapesList() || [])[0] || '64x1024x1024'; const q = s0.split('x').map(Number); return { M: q[0], K: q[1], N: q[2] }; };
+        const ready = (async () => {
+            const QM = this._qwenModule();
+            env = await this._gpuVariantCaps();
+            QM.mm.setMatmulCaps(env.caps, env.desc);
+            ctx = QM.mm.getMatmulTuneContext();
+            return QM;
+        })().catch((e) => { failed = '運算變體調校初始化失敗：' + String((e && e.message) || e); });
         const paint = () => {
-            note.textContent = '每個運算目前用的變體。這台未偵測顯示卡能力，依保守能力表；真 GPU 計時尚未接上，所以目前只有「規則」與「強制指定」會生效。';
+            if (failed) { note.textContent = failed; resetBtn.disabled = true; return; }
+            if (!ctx) { note.textContent = '讀取中…'; ready.then(paint); return; }
+            // 每次重畫都重新讀快取：競賽（mm_ops）寫進同一份 localStorage，舊副本會蓋掉新結果
+            const kr = fresh();
+            note.textContent = env.adapter ? '每個運算目前用的變體。矩陣乘的調校結果來自 GPU 競賽（mm_ops），與競賽寫入的快取鍵相同（adapter＋能力表＋形狀）；此處顯示基準清單的第一個形狀。' : '這個環境沒有 WebGPU adapter：只能用規則與強制指定，無法產生調校結果。';
             list.innerHTML = '';
-            faKernelTuneRows(kr.snapshot({})).forEach((r) => {
+            faKernelTuneRows(kr.snapshot({ matmul: shape0() })).forEach((r) => {
                 const row = document.createElement('div');
                 row.style.cssText = 'display:flex; flex-direction:column; gap:2px;';
                 const head = document.createElement('div');
@@ -126157,15 +126169,21 @@ ${fnData.code}
                 const auto = document.createElement('option'); auto.value = ''; auto.textContent = '自動（規則）'; sel.appendChild(auto);
                 r.eligibleIds.forEach((id) => { const o = document.createElement('option'); o.value = id; o.textContent = id; sel.appendChild(o); });
                 sel.value = r.forcedId;
-                sel.addEventListener('change', () => { try { if (sel.value) kr.force(r.op, sel.value); else kr.unforce(r.op); } catch (e) { console.warn('強制指定失敗', e); } paint(); });
+                sel.addEventListener('change', () => { try { const k2 = fresh(); if (sel.value) k2.force(r.op, sel.value); else k2.unforce(r.op); } catch (e) { console.warn('強制指定失敗', e); } paint(); });
                 const rerun = document.createElement('button'); rerun.type = 'button'; rerun.textContent = '重跑';
                 rerun.disabled = !r.canRerun; rerun.title = r.rerunHint;
+                rerun.addEventListener('click', async () => {
+                    rerun.disabled = true; note.textContent = '重跑中（GPU 競賽，約數秒）…';
+                    try { const QM = this._qwenModule(); await QM.mm.rerunMatmul([shape0()], { navigator: navigator, budgetMs: 2000, roofline: false }); }
+                    catch (e) { console.warn('重跑失敗', e); }
+                    paint();
+                });
                 ctl.appendChild(sel); ctl.appendChild(rerun);
                 row.appendChild(head); row.appendChild(why); row.appendChild(ctl);
                 list.appendChild(row);
             });
         };
-        resetBtn.addEventListener('click', () => { try { kr.reset(); } catch (e) { console.warn('恢復預設失敗', e); } paint(); });
+        resetBtn.addEventListener('click', () => { try { fresh().reset(); } catch (e) { console.warn('恢復預設失敗', e); } paint(); });
         paint();
         return wrap;
     }

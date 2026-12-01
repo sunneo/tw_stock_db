@@ -1611,5 +1611,68 @@
       "重跑按鈕：窗格寫死 canRerun false，未驗證",
       "其他形狀、其他機器、多種子"
     ]
+  },
+  "o9_pane_check_2026_12_01": {
+    "說明": "窗格資料路徑（真 Chrome）：scripts/eval/o9_pane_check.html?M=64&K=1024&N=1024。與窗格（floating-assistant.js 的 _kernelTuneControls）用同一段程式：嵌入的 kernel_race（FA_KERNEL_TUNE_SRC）與 KTUNE-VIEW 的 faKernelTuneRows；快取鍵來自 mm_ops.getMatmulTuneContext()（adapter＋能力表），與競賽寫入的鍵相同。這是評估頁，不是 FA 整個應用程式的設定頁 DOM。",
+    "hardware": {
+      "browser": "Chrome（claude-in-chrome，同一分頁）",
+      "adapter": {
+        "vendor": "intel",
+        "architecture": "xe-lpg"
+      },
+      "os": "Windows 11 Pro 10.0.26300"
+    },
+    "shape": {
+      "M": 64,
+      "K": 1024,
+      "N": 1024
+    },
+    "raceRun": {
+      "winner": {
+        "id": "mm_vec4_f32",
+        "medianMs": 0.648
+      },
+      "timingsMs": {
+        "mm_vec4_f32": [
+          0.648,
+          0.656,
+          0.52
+        ],
+        "mm_tiled_f32": [
+          0.8176,
+          0.75,
+          0.8353
+        ],
+        "mm_simple_f32": [
+          5.43,
+          5.77,
+          5.65
+        ]
+      }
+    },
+    "paneRows": [
+      {
+        "op": "matmul",
+        "choice": "mm_vec4_f32",
+        "source": "調校結果（快取）",
+        "cached": "快取：mm_vec4_f32（中位數 0.65）",
+        "canRerun": true
+      },
+      {
+        "op": "q8mm",
+        "choice": "q8mm_simple",
+        "source": "規則（預設）",
+        "cached": "尚未調校",
+        "canRerun": false
+      }
+    ],
+    "cacheKey": "intel xe-lpg|matmul|K1024,M64,N1024|dd456c43",
+    "screenshot": "ai-temp/o9_pane_check_chrome_2026-12-01.jpg",
+    "note": "同一批次的前一次競賽（o9_race_check_2026_12_01）中位數為 0.486 ms，本次 0.648 ms：單次頁面載入的計時有變異，兩次都記錄。",
+    "未驗證": [
+      "真 FA 應用程式的設定頁 DOM（按鈕、強制下拉、恢復預設）未在 Chrome 中執行",
+      "重跑按鈕的點擊流程未在 Chrome 中執行（rerunMatmul 本身有 node 測試）",
+      "其他形狀與機器、多種子"
+    ]
   }
 }

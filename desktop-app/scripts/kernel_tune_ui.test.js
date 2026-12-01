@@ -53,7 +53,9 @@ ok(rows.length === 3 && rows[0].op === 'opA', '每列一個運算，順序不變
 ok(rows[0].sourceText === '規則（預設）' && rows[1].sourceText === '強制指定' && rows[2].sourceText === '調校結果（快取）', '來源文字對應', rows.map((r) => r.sourceText));
 ok(rows[1].forcedId === 'v2' && rows[0].forcedId === '', '強制欄位：有強制才有 id');
 ok(rows[0].cachedText === '尚未調校' && /1\.5/.test(rows[1].cachedText) && /v2/.test(rows[1].cachedText), '快取文字：沒有快取顯示尚未調校，有就顯示變體與中位數');
-ok(rows.every((r) => r.canRerun === false && /O9 B/.test(r.rerunHint)), '沒有真 GPU 裝置時重跑不能按，並說明原因（O9 B 項）', rows.map((r) => r.canRerun));
+ok(rows.every((r) => r.canRerun === false && /裝置/.test(r.rerunHint)), '沒有快照的重跑欄位（或為假）時重跑不能按，並說明原因', rows.map((r) => r.canRerun));
+const rowsR = faKernelTuneRows([{ op: 'matmul', choice: 'mm_vec4_f32', source: 'tuned', reason: 'r', forced: null, cached: 'mm_vec4_f32', cachedMedian: 0.4857, running: false, eligible: ['mm_vec4_f32'], canRerun: true, rerunHint: '清掉後重新競賽' }]);
+ok(rowsR[0].canRerun === true && rowsR[0].rerunHint === '清掉後重新競賽', '快照給 canRerun 時窗格照用（不再寫死）', rowsR[0]);
 ok(rows[2].running === true && rows[0].eligibleIds.join() === 'v1,v2', '競賽中狀態與可選變體清單');
 ok(Array.isArray(faKernelTuneRows(null)) && faKernelTuneRows(null).length === 0, '沒有快照時回傳空陣列（不丟錯）');
 
@@ -68,5 +70,20 @@ ok(Array.isArray(faKernelTuneRows(null)) && faKernelTuneRows(null).length === 0,
     ok(src.indexOf("'kernel-tune'") < 0, "不再有獨立的 kernel-tune 分頁（ai 分組）");
     ok(src.indexOf("_kernelTuneRegisterPane") < 0, "不再有 _kernelTuneRegisterPane");
 }
+// 5. 快取鍵一致：窗格用的嵌入 kernel_race 與 mm_ops 用的 kernel_select（gpgpu core，同一份原始碼）對同一個 adapter／能力表／形狀算出的鍵必須相同
+const KSc = require(path.join(__dirname, '..', 'renderer', 'src', 'gpgpu', 'core', 'kernel_select.js'));
+const capsA = KSc.probeCaps({ features: new Set(['shader-f16']) }, { limits: { maxComputeWorkgroupStorageSize: 32768, maxComputeInvocationsPerWorkgroup: 1024, maxComputeWorkgroupSizeX: 1024 }, features: new Set(['shader-f16']) });
+const ADP = 'intel xe-lpg';
+const SHA = { M: 64, K: 1024, N: 1024 };
+const krA = KR.createKernelRace({ adapter: ADP, caps: capsA, storage: mem() });
+const keyA = KSc.cacheKey(ADP, 'matmul', SHA, capsA);
+ok(krA.key('matmul', SHA) === keyA, '窗格的快取鍵與 mm_ops 的 cacheKey 相同（同一個函式來源）', [krA.key('matmul', SHA), keyA]);
+ok(krA.capsHash === KSc.capsHash(capsA), '能力雜湊相同');
+// 6. mm_ops 寫進同一份儲存的勝者，窗格快照要看得到勝者與中位數（對應真 Chrome 的 64×1024×1024 結果）
+const stW = mem(); stW.setItem(KR.STORE_KEY, JSON.stringify({ v: 1, entries: { [keyA]: { id: 'mm_vec4_f32', median: 0.4857 } }, overrides: {} }));
+const rowW = KR.createKernelRace({ adapter: ADP, caps: capsA, storage: stW }).snapshot({ matmul: SHA }).find((r) => r.op === 'matmul');
+ok(rowW.cached === 'mm_vec4_f32' && rowW.cachedMedian === 0.4857 && rowW.source === 'tuned' && rowW.choice === 'mm_vec4_f32', '窗格快照顯示 mm_ops 寫入的勝者、中位數與來源 tuned', rowW);
+const rowsW = faKernelTuneRows(KR.createKernelRace({ adapter: ADP, caps: capsA, storage: stW }).snapshot({ matmul: SHA }));
+ok(/0.49|0.48/.test(rowsW.find((r) => r.op === 'matmul').cachedText) && /mm_vec4_f32/.test(rowsW.find((r) => r.op === 'matmul').cachedText), '窗格文字顯示勝者與中位數', rowsW.find((r) => r.op === 'matmul').cachedText);
 console.log('kernel_tune_ui: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

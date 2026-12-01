@@ -1,0 +1,86 @@
+<!doctype html><meta charset="utf-8"><title>o9 pane check</title>
+<body style="font:13px system-ui, sans-serif; margin:16px;">
+<h3 style="margin:4px 0;">O9 設定窗格資料路徑（真 Chrome）</h3>
+<div id="status" style="white-space:pre-wrap; font:12px monospace; color:#555;"></div>
+<table id="rows" style="border-collapse:collapse; margin-top:8px;" border="1" cellpadding="6"></table>
+<script>
+// O9 窗格驗收頁：與 renderer/src/floating-assistant.js 的 _kernelTuneControls 用同一條資料路徑（不是複製一份）：
+//   1. 競賽：mm_ops.setMatmulCaps（與 _gpuVariantCaps 同一份 adapter 描述與能力表）→ mm_ops.startMatmulRace（產品路徑，寫入快取）
+//   2. 窗格資料：從 renderer/src/floating-assistant.js 取出嵌入的 FA_KERNEL_TUNE_SRC（kernel_race）與 KTUNE-VIEW 區塊的 faKernelTuneRows，
+//      用 mm_ops.getMatmulTuneContext() 的 adapter／caps 建立「新的」快取實例，取快照並轉成列。
+//   3. 把列畫成表格（就是窗格顯示的內容：目前變體、來源、快取的勝者與中位數）。
+// 與窗格的差別：這裡不是 FA 整個應用程式的 DOM（沒有 _kernelTuneControls 的按鈕接線），是同一段程式碼的資料與顯示。
+// 用法：o9_pane_check.html?M=64&K=1024&N=1024（預設即此）。結果寫入 window.__out。
+const GPGPU = '../../renderer/src/gpgpu/';
+const statusEl = document.getElementById('status');
+const say = (s) => { (window.__log = window.__log || []).push(s); statusEl.textContent = window.__log.join('\n'); };
+async function fetchModules(entry) {
+  const where = (await (await fetch(GPGPU + 'layout.json', { cache: 'no-store' })).json()).modules;
+  const src = {}, queue = [entry];
+  while (queue.length) {
+    const n = queue.shift();
+    if (src[n] !== undefined) continue;
+    if (!where[n]) throw new Error('layout.json 沒有模組 ' + n);
+    const r = await fetch(GPGPU + where[n] + '/' + n + '.js', { cache: 'no-store' });
+    if (!r.ok) throw new Error('取不到模組 ' + n + '（HTTP ' + r.status + '）');
+    src[n] = await r.text();
+    for (const m of src[n].matchAll(/require\(\s*['"]\.\.?\/(?:[\w.\-]+\/)*([\w.\-]+?)(?:\.js)?['"]\s*\)/g)) if (where[m[1]] && src[m[1]] === undefined) queue.push(m[1]);
+  }
+  return src;
+}
+function makeRequire(src) {
+  const cache = {};
+  const req = (p) => {
+    const n = String(p).replace(/^.*\//, '').replace(/\.js$/, '');
+    if (cache[n]) return cache[n].exports;
+    if (src[n] === undefined) throw new Error('沒有模組 ' + p);
+    const m = { exports: {} }; cache[n] = m;
+    new Function('module', 'exports', 'require', src[n])(m, m.exports, req);
+    return m.exports;
+  };
+  return req;
+}
+(async () => {
+  const qp = new URLSearchParams(location.search);
+  const M = +(qp.get('M') || 64), K = +(qp.get('K') || 1024), N = +(qp.get('N') || 1024);
+  const out = { shape: [M, K, N], adapter: null, winner: null, timingsMs: null, pane: null, error: null };
+  try {
+    if (!navigator.gpu) throw new Error('沒有 WebGPU');
+    const ad = await navigator.gpu.requestAdapter();
+    if (!ad) throw new Error('requestAdapter 為 null');
+    // 與 _gpuVariantCaps 相同的 adapter 描述與能力表公式
+    const info = ad.info || {};
+    out.adapter = { vendor: info.vendor || '', architecture: info.architecture || '', description: info.description || '' };
+    const req = makeRequire(await fetchModules('mm_ops'));
+    const KS = req('kernel_select'), mm = req('mm_ops');
+    const caps = KS.probeCaps(ad, null);
+    const desc = [info.vendor, info.architecture, info.description].filter(Boolean).join(' ') || 'unknown';
+    mm.setMatmulCaps(caps, desc);
+    say('競賽中：' + M + '×' + K + '×' + N + '（產品路徑 startMatmulRace）…');
+    let captured = null;
+    await mm.startMatmulRace([{ M, K, N }], { navigator: navigator, budgetMs: 2000, roofline: false,
+      raceOne: async (a, b, c, o) => { captured = await mm.raceMatmul(a, b, c, o); return captured; } });
+    out.winner = captured && captured.winner;
+    out.timingsMs = {};
+    Object.keys((captured && captured.timings) || {}).forEach((id) => { out.timingsMs[id] = captured.timings[id].map((x) => +x.toFixed(4)); });
+    say('競賽完成，勝者 ' + JSON.stringify(out.winner));
+    // 2. 窗格資料：取嵌入的 kernel_race 與 KTUNE-VIEW 區塊（同一份 floating-assistant.js）
+    const fa = await (await fetch('../../renderer/src/floating-assistant.js', { cache: 'no-store' })).text();
+    const m = /const FA_KERNEL_TUNE_SRC = ("(?:[^"\\]|\\.)*");/.exec(fa);
+    if (!m) throw new Error('找不到 FA_KERNEL_TUNE_SRC');
+    const KR = new Function(JSON.parse(m[1]))();
+    const vs = fa.indexOf('/* KTUNE-VIEW-BEGIN */'), ve = fa.indexOf('/* KTUNE-VIEW-END */');
+    const faKernelTuneRows = new Function(fa.slice(vs, ve) + '\nreturn faKernelTuneRows;')();
+    const ctx = mm.getMatmulTuneContext();
+    const kr = KR.createKernelRace({ adapter: ctx.adapter, caps: ctx.caps, rerunnable: (op) => op === 'matmul' });
+    const rows = faKernelTuneRows(kr.snapshot({ matmul: { M, K, N } }));
+    out.pane = { adapter: ctx.adapter, keyMatmul: kr.key('matmul', { M, K, N }), rows: rows.map((r) => ({ op: r.op, choice: r.choiceId, source: r.sourceText, cached: r.cachedText, canRerun: r.canRerun })) };
+    // 3. 顯示
+    const t = document.getElementById('rows');
+    const head = ['運算', '目前變體', '來源', '快取（勝者與中位數）', '可選變體'];
+    t.innerHTML = '<tr>' + head.map((h) => '<th>' + h + '</th>').join('') + '</tr>' + rows.map((r) => '<tr>' + [r.op, r.choiceId, r.sourceText, r.cachedText, r.eligibleIds.join(', ')].map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('');
+    say('窗格資料已顯示：' + rows.length + ' 列');
+  } catch (e) { out.error = String((e && e.stack) || e).slice(0, 800); say('ERROR ' + out.error); }
+  window.__out = out;
+})();
+</script>
