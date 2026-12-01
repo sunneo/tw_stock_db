@@ -31,6 +31,12 @@ const noteText = () => { const bl = block(); return bl ? bl.children[0].textCont
 
 return (async () => {
   try {
+    // 起始狀態：這次執行一開始「已經」存在的快取與強制（實測：新的 --user-data-dir 仍看到上次留下的值）。先記錄、再清空，確保下面的斷言從已知狀態開始。
+    const QMs = fa._qwenModule();
+    const KSs = QMs.kernel;
+    R.preStart = { overrides: KSs.readOverrides(localStorage.getItem(KSs.WINNER_KEY)), cacheEntries: Object.keys((JSON.parse(localStorage.getItem(KSs.WINNER_KEY) || 'null') || {}).entries || {}) };
+    localStorage.removeItem(KSs.WINNER_KEY);
+    QMs.mm.setMatmulWinners([]);
     fa._openAdvancedModal();                       // AI 助理設定（與按鈕同一路徑）
     await wait(500);
     const cat = await until(() => document.querySelector('#ai-advanced-modal .ai-advanced-cat[data-cat="gpu-compat"]'), 8000);
@@ -41,6 +47,10 @@ return (async () => {
     const ready = await until(() => { const i = info('matmul'); return i && i.source && !/讀取中/.test(noteText()) ? i : null; }, 30000);
     check('「運算變體」區塊出現矩陣乘列（matmul）', !!ready, ready);
     await shot('o9-01-pane-initial');
+    // 窗格的列是啟動時畫的（之後只在自己的動作後重畫）：用「恢復預設」讓窗格從清空後的儲存重畫，起點才真的是全新狀態
+    const rb0 = Array.from(pane().querySelectorAll('button')).find((x) => x.textContent === '恢復預設（清除調校結果與強制指定）');
+    if (rb0) rb0.click();
+    await until(() => { const i = info('matmul'); return i && i.source === '規則（預設）' ? i : null; }, 8000);
     const first = info('matmul');
     check('全新設定檔：矩陣乘還沒有勝者（來源：規則）', !!first && first.source === '規則（預設）', first);
     check('重跑按鈕可按（有 GPU 裝置）', !!first && first.rerunEnabled === true, first);
@@ -54,8 +64,12 @@ return (async () => {
     check('勝者列含中位數（ms）', !!won && /中位數 [0-9.]+/.test(won.why), won && won.why);
     await shot('o9-02-after-rerun');
     R.winnerAfterRerun = won && { choice: won.choice, why: won.why };
+    const A64 = Float32Array.from({ length: 64 * 1024 }, (_, i) => (i % 7) * 0.01), B1024 = Float32Array.from({ length: 1024 * 1024 }, (_, i) => (i % 5) * 0.01);
+    const runKernel = async () => { const ops = { navigator: navigator }; await fa._qwenModule().mm.matmul(A64, [64, 1024], B1024, [1024, 1024], ops); return ops.lastKernel; };
     const disp = () => { const r = fa._qwenModule().mm.pickMatmulKernel(64, 1024, 1024, {}); return { id: r.id, source: r.source }; };
     R.dispatchAfterRerun = disp();
+    R.kernelAfterRerun = await runKernel();
+    check('實際派發的核心 id（mm_ops.matmul lastKernel）= 勝者', R.kernelAfterRerun === won.choice, { kernel: R.kernelAfterRerun, winner: won.choice });
     check('派發端在重跑後使用勝者（source: tuned）', R.dispatchAfterRerun.source === 'tuned', R.dispatchAfterRerun);
 
     // ---- 2. 強制指定另一變體 ----
@@ -71,6 +85,9 @@ return (async () => {
     await shot('o9-03-forced');
     // 記錄而不判定：目前強制指定只寫進窗格的快取覆蓋，派發端 pickMatmulKernel 不讀它（見清單 O9 缺口）
     R.dispatchAfterForce = disp();
+    R.kernelAfterForce = await runKernel();
+    R.forceStatus = fa._qwenModule().mm.matmulForceStatus();
+    check('強制後實際派發的核心 id = 被強制的變體', !!other && R.kernelAfterForce === other, { kernel: R.kernelAfterForce, forced: other, status: R.forceStatus });
     R.forcedVsDispatch = { forcedTo: other, dispatchSaysSource: R.dispatchAfterForce.source, dispatchId: R.dispatchAfterForce.id };
 
     // ---- 3. 恢復預設 ----
@@ -81,6 +98,8 @@ return (async () => {
     check('恢復預設後回到「規則（預設）」且快取清空（尚未調校）', !!back && /尚未調校/.test(back.why), back);
     await shot('o9-04-after-reset');
     R.dispatchAfterReset = disp();
+    R.kernelAfterReset = await runKernel();
+    check('恢復預設後實際派發回到規則（mm_vec4_f32，此形狀的第一個適用變體）', R.kernelAfterReset === 'mm_vec4_f32', { kernel: R.kernelAfterReset });
     check('恢復預設後派發端回到規則（source: rule），不再用舊勝者', R.dispatchAfterReset.source === 'rule', R.dispatchAfterReset);
   } catch (e) { R.error = String((e && e.stack) || e).slice(0, 800); R.ok = false; }
   R.summary = R.checks.filter((c) => c.ok).length + '/' + R.checks.length;

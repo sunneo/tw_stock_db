@@ -54,8 +54,8 @@
    "names": [
     "FA_KERNEL_TUNE_SRC"
    ],
-   "size": 29580,
-   "md5": "3de5f91909e1440e15051506a9f4218f"
+   "size": 29996,
+   "md5": "4240dd0c66c3bb936665f5d9a9e37ca2"
   },
   "gpuview": {
    "file": "chunks/gpuview.js",
@@ -78,8 +78,8 @@
    "names": [
     "FA_QWEN_SRC"
    ],
-   "size": 610749,
-   "md5": "5d6e5453cf62548f0dbdad4a82a168fd"
+   "size": 613276,
+   "md5": "24103e3be08e1b24a963b1110fd9caef"
   },
   "guiaudio": {
    "file": "chunks/guiaudio.js",
