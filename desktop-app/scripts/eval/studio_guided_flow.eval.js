@@ -82,7 +82,10 @@ return (async () => {
     const t0 = Date.now();
     await until(() => /狀態：(done|error)/.test(q('#gdStatus').textContent) || /失敗|錯誤|請先|沒接/.test(q('#gdMsg').textContent), 120000);
     A.step4.msg = q('#gdMsg').textContent; A.step4.status = q('#gdStatus').textContent; A.step4.wallMs = Date.now() - t0; A.step4.hasSvg = !!q('.gd-svg'); A.step4.full = txt();
-    A.ok = /狀態：done/.test(A.step4.status) && /第 1 步損失/.test(A.step4.status) && /第 2 步損失/.test(A.step4.status);
+    // 日誌改虛擬列表（摘要不再列每一步）：行數從捲動容器的高度（每行 18px）算，步數在摘要列的「步數 N / M」
+    const logCountNow = () => { const v = q('[role=log]'); const sp = v && v.firstChild; return sp ? Math.round(parseInt(sp.style.height, 10) / 18) : 0; };
+    A.step4.logLines = logCountNow();
+    A.ok = /狀態：done/.test(A.step4.status) && A.step4.logLines >= 2 && /步數 \d+ \/ \d+/.test(A.step4.status);
     await shot('flow07-step4-done-curve');
     // 深色與窄版（同一個畫面）
 
@@ -96,7 +99,8 @@ return (async () => {
     await click('#gdStart'); const t1 = Date.now();
     await until(() => /狀態：(done|error)/.test(q('#gdStatus').textContent) || /失敗|錯誤|請先|沒接/.test(q('#gdMsg').textContent), 120000);
     B.step4.msg = q('#gdMsg').textContent; B.step4.status = q('#gdStatus').textContent; B.step4.wallMs = Date.now() - t1;
-    B.ok = /狀態：done/.test(B.step4.status) && /第 1 步損失/.test(B.step4.status) && /第 2 步損失/.test(B.step4.status);
+    B.step4.logLines = logCountNow();
+    B.ok = /狀態：done/.test(B.step4.status) && B.step4.logLines >= 2 && /步數 \d+ \/ \d+/.test(B.step4.status);
     await shot('flow11-vlm-done');
     curFrame.remove(); window.removeEventListener('message', onMsg);
     R.ok = !!(A.ok && B.ok);

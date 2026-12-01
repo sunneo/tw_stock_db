@@ -2556,3 +2556,16 @@ v2 SFT 在最佳軌跡上的主要混淆：神諭 K（結束）→ 模型 B（7 
   - **規模**：100000 點約 782 個欄（K=128），畫布 965×175（小）與 1125×175（大）像素。日誌灌入 100000 行約 1.2 秒，DOM 日誌列 25 個。
 - **沒有驗證的**：匯出下載（沿用前一節的狀態）；滑鼠在不同 DPR 的機器上（這次只在 1.25 上量）；舊的 `studio_guided_flow.eval.js` 第 4 步檢查（見前一節）。
 - **建置狀態**：FA 原始碼的嵌入仍沒有提交（見前面 pin 的說明），驗證用的建置是暫時的。
+
+### 嵌入收尾（2026-12-01，FA 嵌入與建置提交）
+- **子模組指標**：工作室 `renderer/src/studio-lib` → `6242a4e`（工作室 main 的最新提交；diff-exp 尚未提交的 python 檔不在這個提交裡，不影響嵌入）。js-gpgpu `renderer/src/gpgpu` → `c57de1a`（js-gpgpu main 的最新，版本 1.8.0），`scripts/gpgpu-pin.json` 1.8.0 已由另一個 session 提交（`227523e9c`），與子模組一致；嵌入不再需要 `FA_GPGPU_DIR`／`FA_STUDIO_DIR` 覆寫。
+- **建置**：`node scripts/embed-code-ui.js`（嵌入閉包檢查通過：44 個 FA_*_SRC 字串）、`node build-assistant.js`、`node scripts/build-web-lazy.js` 都通過。產物與原始碼一起提交（用明確路徑）。
+- **node 測試（通過）**：工作室 `tests/run.js viewer` 3 檔；核心 `profile_report`、`guided_assistant`、`guided_entry`、`guided_flow`、`data_profile`；FA `embed-closure-check`、`gpgpu-deps`、`guide-ask-glue`（7 項）、`training-bridge`（16 項）。
+- **真桌面版評估（全部 exit 0）**：
+  - 版面與損失圖（`studio_layout_plot_flow`）：小（800）與大（1400）視窗各灌 100000 行與 100000 點，外層與相鄰區塊的 rect 前後相同（`diffKeys` 空）；單點更新繪圖平均 0.04 毫秒（p95 0.1）；整張重畫 0.1 到 0.2 毫秒；懸停讀值正確。**每幀時間本次量得平均 17.8 毫秒（p95 18.1）**，比前一次的 16.66 毫秒略高（機器負載不同），仍在 60 Hz 的一幀左右，但不是同一次量測。
+  - 側寫（`studio_profile_flow`）：混合資料夾 20 檔；分類檔提議與確認正確；3 MB 大檔標示抽樣。
+  - 引導助理（`studio_assistant_dialog`）：分類檔提議「文字分類（語言模型）」，確認只填表單。
+  - 舊引導評估（`studio_guided_flow`，第 4 步檢查已改為看日誌行數與「步數 N / M」）：語言模型與看圖說話兩條路徑都通過（日誌 2 行，步數 2 / 2）。
+  - 一鍵續訓（`studio_resume_flow`）：執行中預估剩餘時間出現；續訓後接著跑到 80 步。
+- **日誌匯出下載：未確認（被擋）**。按「匯出日誌（下載）」後，下載目錄（`C:\Users\hungfu.lee\Downloads`）沒有產生檔案。原因是工作室檢視器的 iframe 沙盒沒有 `allow-downloads`（現有旗標 `allow-scripts allow-forms allow-modals`），Chromium 擋下 blob 下載。要修需要把沙盒加上 `allow-downloads`，這是安全政策的變更，交由負責人決定；本次沒有改。
+- **未提交**：`desktop-app/judge-core.js`（建置副作用，已還原）、`features/FEATURES.md`（另一個 session）、`val-corpus.tmp.js`（另一個 session）。

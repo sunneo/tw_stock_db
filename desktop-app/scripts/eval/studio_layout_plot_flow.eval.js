@@ -90,6 +90,9 @@ return (async () => {
       W.hoverShown = fr.plot.element.querySelector('div') ? fr.plot.element.querySelector('div').style.display : null;
       W.canvas = { cssW: fr.plot.stats().cssW, cssH: fr.plot.stats().cssH, px: fr.plot.stats().canvasPx, K: fr.plot.stats().K, cols: fr.plot.stats().cols };
       W.machine = { hardwareConcurrency: navigator.hardwareConcurrency, screen: screen.width + 'x' + screen.height };
+      // 匯出日誌（下載）：按鈕是否找到、下載目錄（沙盒是否允許下載由檔案是否出現判斷，見評估紀錄）
+      { const btn = Array.from(D().querySelectorAll('button')).find((b) => /匯出日誌/.test(b.textContent)); if (btn) btn.click(); await wait(2500);
+        W.exportClick = { found: !!btn, dir: await window.desktopAPI.downloads.defaultDir().catch((e) => 'ERR ' + ((e && e.message) || e)), lines: fr.logv.count() }; }
       await shot('lp-' + label + '-plot-hover');
       return W;
     };
