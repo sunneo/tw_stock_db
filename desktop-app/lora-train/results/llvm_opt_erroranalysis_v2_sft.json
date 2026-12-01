@@ -1,0 +1,36 @@
+{
+ "name": "v2_sft",
+ "programs": 20,
+ "steps": 60,
+ "invalidFirstAnswerSteps": 0,
+ "fallbackSteps": 0,
+ "letterHistogram": {
+  "A": 20,
+  "B": 20,
+  "K": 20
+ },
+ "onTrackSteps": 42,
+ "offTrackSteps": 18,
+ "modelMatchesOracleRate": 0.5238095238095238,
+ "prematureStopRate": 0.047619047619047616,
+ "missedStopRate": 0.16666666666666666,
+ "confusionOnTrack": {
+  "A": {
+   "A": 20
+  },
+  "K": {
+   "B": 7
+  },
+  "E": {
+   "B": 1,
+   "K": 2
+  },
+  "C": {
+   "B": 10
+  },
+  "B": {
+   "B": 2
+  }
+ },
+ "note": "只統計模型第一次回答的字母（不合法的步計入 invalidFirstAnswerSteps，不計入 histogram 之外的比例）；神諭＝窮舉最佳序列的下一步。"
+}

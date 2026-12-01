@@ -1,0 +1,885 @@
+{
+ "name": "v2_sft",
+ "adapter": "C:\\Users\\hungfu.lee\\Downloads\\SRC\\tw_stock_db\\desktop-app\\lora-train\\out\\llvm_opt_v2\\sft",
+ "base": "Qwen/Qwen3-0.6B",
+ "machine": {
+  "cpu": "Intel(R) Core(TM) Ultra 7 155U",
+  "os": "Windows_NT 10.0.26300"
+ },
+ "settings": {
+  "maxSteps": 8,
+  "tries": 3,
+  "firstAttempt": "greedy",
+  "retryAttempts": "sampling T=0.7 top_p=0.95 seed=attempt",
+  "maxNewTokens": 6,
+  "enableThinking": false,
+  "dtype": "float32",
+  "threads": "4"
+ },
+ "summary": {
+  "programs": 20,
+  "correct": 20,
+  "correctRate": 1,
+  "meanReduction": 0.29083933037519016,
+  "meanSteps": 3,
+  "attempts": 60,
+  "invalidAttempts": 0,
+  "invalidRate": 0,
+  "strictInvalidRate": 0,
+  "firstAttemptInvalid": 0,
+  "retries": 0,
+  "fallbacks": 0
+ },
+ "byFamily": {
+  "orig16": {
+   "programs": 16,
+   "correct": 16,
+   "correctRate": 1,
+   "meanReduction": 0.28021582963565445,
+   "meanSteps": 3,
+   "attempts": 48,
+   "invalidAttempts": 0,
+   "invalidRate": 0,
+   "strictInvalidRate": 0,
+   "firstAttemptInvalid": 0,
+   "retries": 0,
+   "fallbacks": 0
+  },
+  "mv_unseen": {
+   "programs": 4,
+   "correct": 4,
+   "correctRate": 1,
+   "meanReduction": 0.3333333333333333,
+   "meanSteps": 3,
+   "attempts": 12,
+   "invalidAttempts": 0,
+   "invalidRate": 0,
+   "strictInvalidRate": 0,
+   "firstAttemptInvalid": 0,
+   "retries": 0,
+   "fallbacks": 0
+  }
+ },
+ "rows": [
+  {
+   "program": "ew-lin-4096",
+   "family": "ew",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 15,
+   "base": 19,
+   "reduction": 0.21052631578947367,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "ew-quad-4096",
+   "family": "ew",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 15,
+   "base": 19,
+   "reduction": 0.21052631578947367,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "ew-mix-4096",
+   "family": "ew",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 16,
+   "base": 20,
+   "reduction": 0.2,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "ew-sq-4096",
+   "family": "ew",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 16,
+   "base": 20,
+   "reduction": 0.2,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "red-dot-256",
+   "family": "red",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 15,
+   "base": 23,
+   "reduction": 0.34782608695652173,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "red-sum-256",
+   "family": "red",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 12,
+   "base": 20,
+   "reduction": 0.4,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "red-max-256",
+   "family": "red",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 13,
+   "base": 21,
+   "reduction": 0.38095238095238093,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "K",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "scan-1024",
+   "family": "scan",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 17,
+   "base": 23,
+   "reduction": 0.2608695652173913,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "E",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "tr-plain-16",
+   "family": "tr",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 21,
+   "base": 29,
+   "reduction": 0.27586206896551724,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "tr-scaled-16",
+   "family": "tr",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 22,
+   "base": 30,
+   "reduction": 0.26666666666666666,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mmijk-24",
+   "family": "mmijk",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 34,
+   "base": 50,
+   "reduction": 0.32,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mmikj-40",
+   "family": "mmikj",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 43,
+   "base": 59,
+   "reduction": 0.2711864406779661,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "st-avg-1024",
+   "family": "st",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 28,
+   "base": 34,
+   "reduction": 0.17647058823529413,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "B",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "E",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "st-lap-1024",
+   "family": "st",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 26,
+   "base": 34,
+   "reduction": 0.23529411764705882,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "B",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": "E",
+     "onTrack": true
+    }
+   ]
+  },
+  {
+   "program": "rowsum-32",
+   "family": "rowsum",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 21,
+   "base": 33,
+   "reduction": 0.36363636363636365,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "colsum-32",
+   "family": "colsum",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 21,
+   "base": 33,
+   "reduction": 0.36363636363636365,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mv-16",
+   "family": "mv",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "base": 36,
+   "reduction": 0.3333333333333333,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mv-24",
+   "family": "mv",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "base": 36,
+   "reduction": 0.3333333333333333,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mv-32",
+   "family": "mv",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "base": 36,
+   "reduction": 0.3333333333333333,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  },
+  {
+   "program": "mv-48",
+   "family": "mv",
+   "seq": [
+    "mem2reg",
+    "instcombine"
+   ],
+   "correct": true,
+   "instrs": 24,
+   "base": 36,
+   "reduction": 0.3333333333333333,
+   "calls": 3,
+   "invalid": 0,
+   "strictInvalid": 0,
+   "fallbacks": 0,
+   "steps": 3,
+   "firstInvalid": 0,
+   "trace": [
+    {
+     "step": 0,
+     "modelLetter": "A",
+     "letter": "A",
+     "oracle": "A",
+     "onTrack": true
+    },
+    {
+     "step": 1,
+     "modelLetter": "B",
+     "letter": "B",
+     "oracle": "C",
+     "onTrack": true
+    },
+    {
+     "step": 2,
+     "modelLetter": "K",
+     "letter": "K",
+     "oracle": null,
+     "onTrack": false
+    }
+   ]
+  }
+ ]
+}

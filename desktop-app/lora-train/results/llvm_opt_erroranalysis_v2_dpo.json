@@ -1,0 +1,36 @@
+{
+ "name": "v2_dpo",
+ "programs": 20,
+ "steps": 160,
+ "invalidFirstAnswerSteps": 0,
+ "fallbackSteps": 0,
+ "letterHistogram": {
+  "A": 27,
+  "B": 100,
+  "E": 33
+ },
+ "onTrackSteps": 44,
+ "offTrackSteps": 116,
+ "modelMatchesOracleRate": 0.5454545454545454,
+ "prematureStopRate": 0,
+ "missedStopRate": 0.20454545454545456,
+ "confusionOnTrack": {
+  "A": {
+   "A": 20
+  },
+  "K": {
+   "B": 9
+  },
+  "E": {
+   "B": 1,
+   "E": 2
+  },
+  "C": {
+   "B": 10
+  },
+  "B": {
+   "B": 2
+  }
+ },
+ "note": "只統計模型第一次回答的字母（不合法的步計入 invalidFirstAnswerSteps，不計入 histogram 之外的比例）；神諭＝窮舉最佳序列的下一步。"
+}

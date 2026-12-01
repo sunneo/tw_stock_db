@@ -84,10 +84,12 @@ function fmtC(v) { return Number.isInteger(v) ? v.toFixed(1) : String(v); }
 
 // ---------- 家族 2：歸約（red）：dot（Σab）、sum（Σa）、max（max a） ----------
 function redRef(kind, a, b, N) {
-    let acc = kind === 'max' ? -1.0e300 : 0.0;
+    let acc = kind === 'max' ? -1.0e300 : kind === 'min' ? 1.0e300 : 0.0;
     for (let i = 0; i < N; i++) {
         if (kind === 'dot') acc = acc + a[i] * b[i];
         else if (kind === 'sum') acc = acc + a[i];
+        else if (kind === 'sumsq') acc = acc + a[i] * a[i];
+        else if (kind === 'min') acc = a[i] < acc ? a[i] : acc;
         else acc = a[i] > acc ? a[i] : acc;
     }
     return [acc];
@@ -95,7 +97,7 @@ function redRef(kind, a, b, N) {
 function redIR(kind, N) {
     const b = newBuilder();
     const acc = accAlloca(b, 'red');
-    emit(b, 'store double ' + (kind === 'max' ? '-1.0e+300' : '0.0') + ', ptr ' + acc);
+    emit(b, 'store double ' + (kind === 'max' ? '-1.0e+300' : kind === 'min' ? '1.0e+300' : '0.0') + ', ptr ' + acc);
     forLoop(b, 'i', String(N), (iv) => {
         const x = loadD(b, '%a', iv);
         if (kind === 'dot') {
@@ -104,9 +106,14 @@ function redIR(kind, N) {
             const cur = fresh(b, 'cur'); emit(b, cur + ' = load double, ptr ' + acc);
             const s = bin(b, 'fadd', cur, p);
             emit(b, 'store double ' + s + ', ptr ' + acc);
-        } else if (kind === 'sum') {
+        } else if (kind === 'sum' || kind === 'sumsq') {
             const cur = fresh(b, 'cur'); emit(b, cur + ' = load double, ptr ' + acc);
-            const s = bin(b, 'fadd', cur, x);
+            const s = bin(b, 'fadd', cur, kind === 'sumsq' ? bin(b, 'fmul', x, x) : x);
+            emit(b, 'store double ' + s + ', ptr ' + acc);
+        } else if (kind === 'min') {
+            const cur = fresh(b, 'cur'); emit(b, cur + ' = load double, ptr ' + acc);
+            const c = fresh(b, 'lt'); emit(b, c + ' = fcmp olt double ' + x + ', ' + cur);
+            const s = fresh(b, 'sel'); emit(b, s + ' = select i1 ' + c + ', double ' + x + ', double ' + cur);
             emit(b, 'store double ' + s + ', ptr ' + acc);
         } else {
             const cur = fresh(b, 'cur'); emit(b, cur + ' = load double, ptr ' + acc);
@@ -308,8 +315,100 @@ for (const S of [16, 32, 64]) for (const mode of ['row', 'col']) {
     }));
 }
 
+// ---------- 家族 8：矩陣－向量（mv）：y[i] = Σ_j A[i*S+j]·x[j]；x 取 b[0..S-1]。【整個家族留出，用來測沒見過的家族】----------
+function mvRef(a, b2, S) {
+    const o = new Array(S);
+    for (let i = 0; i < S; i++) { let acc = 0.0; for (let j = 0; j < S; j++) acc = acc + a[i * S + j] * b2[j]; o[i] = acc; }
+    return o;
+}
+function mvIR(S) {
+    const b = newBuilder();
+    forLoop(b, 'i', String(S), (i) => {
+        const acc = accAlloca(b, 'mv');
+        emit(b, 'store double 0.0, ptr ' + acc);
+        forLoop(b, 'j', String(S), (j) => {
+            const x = loadD(b, '%a', idxAdd(b, idxMulC(b, i, String(S)), j));
+            const y = loadD(b, '%b', j);
+            const p = bin(b, 'fmul', x, y);
+            const cur = fresh(b, 'cur'); emit(b, cur + ' = load double, ptr ' + acc);
+            const s = bin(b, 'fadd', cur, p);
+            emit(b, 'store double ' + s + ', ptr ' + acc);
+        });
+        const res = fresh(b, 'res'); emit(b, res + ' = load double, ptr ' + acc);
+        storeD(b, '%out', i, res);
+    });
+    return finish(b);
+}
+
+// ---------- 家族 9：隨機鏈（ewr，訓練用）與霍納多項式（poly，訓練用）：逐元素的小運算鏈，由種子決定，可重現 ----------
+const EW_OPS = ['fmul', 'fadd', 'fsub'];
+const EW_CONSTS = [2.0, 0.5, 3.0, -1.0, 0.25];
+function randomChain(seed, len) {
+    const rng = makeRng(seed);
+    const pick = (arr) => arr[Math.floor((rng() + 1) / 2 * arr.length) % arr.length];
+    const pat = []; const names = ['a', 'b'];
+    for (let k = 0; k < len; k++) {
+        const dst = 't' + k;
+        const lhs = pick(names);
+        const rhs = (rng() > 0) ? pick(names) : pick(EW_CONSTS);
+        pat.push([dst, pick(EW_OPS), lhs, rhs]);
+        names.push(dst);
+    }
+    return pat;
+}
+function horner(coeffs) {
+    // 霍納：((c_d·a + c_{d-1})·a + …) + c_0；第一個 stmt 產生常數 c_d（+0.0）
+    const pat = [['h0', 'fadd', coeffs[coeffs.length - 1], 0.0]];
+    for (let i = coeffs.length - 2; i >= 0; i--) {
+        const prev = 'h' + (coeffs.length - 2 - i);
+        pat.push(['m' + i, 'fmul', prev, 'a']);
+        pat.push(['h' + (coeffs.length - 1 - i), 'fadd', 'm' + i, coeffs[i]]);
+    }
+    return pat;
+}
+
+// 第四步擴充（訓練用）：隨機鏈 ewr、霍納多項式 poly、新歸約、更多尺寸；新的留出家族 mv（整族留出）
+for (let c = 0; c < 60; c++) for (const N of [512, 2048, 4096]) {
+    const pat = randomChain(1000 + c, 2 + (c % 3));
+    CORPUS_SPEC.push(prog('ewr-' + c + '-' + N, 'ewr', N, 'chain' + c, {
+        n: N, inLen: N, outLen: N, ir: () => ewIR(pat, N), reference: (a, b) => { const o = new Array(N); for (let i = 0; i < N; i++) o[i] = ewEval(pat, a[i], b[i]); return o; },
+    }));
+}
+for (const deg of [2, 3, 4, 5]) for (const N of [512, 2048]) {
+    const pat = horner([1.5, -0.5, 0.25, 2.0, -1.0, 0.75].slice(0, deg + 1));
+    CORPUS_SPEC.push(prog('poly-d' + deg + '-' + N, 'poly', N, 'deg' + deg, {
+        n: N, inLen: N, outLen: N, ir: () => ewIR(pat, N), reference: (a, b) => { const o = new Array(N); for (let i = 0; i < N; i++) o[i] = ewEval(pat, a[i], b[i]); return o; },
+    }));
+}
+for (const kind of ['sumsq', 'min']) for (const N of [512, 2048, 4096]) {
+    CORPUS_SPEC.push(prog('red-' + kind + '-' + N, 'red', N, kind, {
+        n: N, inLen: N, outLen: 1, ir: () => redIR(kind, N), reference: (a, b) => redRef(kind, a, b, N),
+    }));
+}
+for (const S of [12, 20, 40]) for (const scaled of [false, true]) {
+    CORPUS_SPEC.push(prog('tr-' + (scaled ? 'scaled' : 'plain') + '-' + S, 'tr', S, scaled ? 'scaled' : 'plain', {
+        n: S, inLen: S * S, outLen: S * S, ir: () => trIR(S, scaled), reference: (a) => trRef(a, S, scaled),
+    }));
+}
+for (const S of [20, 28, 36]) {
+    CORPUS_SPEC.push(prog('mmijk-' + S, 'mmijk', S, 'ijk', { n: S, inLen: S * S, outLen: S * S, ir: () => mmIjkIR(S), reference: (a, b) => mmRef(a, b, S) }));
+    CORPUS_SPEC.push(prog('mmikj-' + S, 'mmikj', S, 'ikj', { n: S, inLen: S * S, outLen: S * S, ir: () => mmIkjIR(S), reference: (a, b) => mmRef(a, b, S) }));
+}
+for (const N of [512, 2048]) for (const wk of Object.keys(ST_WEIGHTS)) {
+    CORPUS_SPEC.push(prog('st-' + wk + '-' + N, 'st', N, wk, {
+        n: N, inLen: N, outLen: N, ir: () => stIR(N, ST_WEIGHTS[wk]), reference: (a) => stRef(a, N, ST_WEIGHTS[wk]),
+    }));
+}
+for (const S of [8, 24, 48]) for (const mode of ['row', 'col']) {
+    const fam = mode === 'row' ? 'rowsum' : 'colsum';
+    CORPUS_SPEC.push(prog(fam + '-' + S, fam, S, mode, { n: S, inLen: S * S, outLen: S, ir: () => rcIR(S, mode), reference: (a) => rcRef(a, S, mode) }));
+}
+for (const S of [16, 24, 32, 48]) {
+    CORPUS_SPEC.push(prog('mv-' + S, 'mv', S, 'mv', { n: S, inLen: S * S, outLen: S, ir: () => mvIR(S), reference: (a, b) => mvRef(a, b, S) }));
+}
+
 // 留出組：依「家族＋尺寸」整組留出（不是隨機抽）。留出組絕不進訓練資料。
-const HOLDOUT_GROUPS = new Set(['ew/4096', 'red/256', 'scan/1024', 'tr/16', 'mmijk/24', 'mmikj/40', 'st/1024', 'rowsum/32', 'colsum/32']);
+const HOLDOUT_GROUPS = new Set(['ew/4096', 'red/256', 'scan/1024', 'tr/16', 'mmijk/24', 'mmikj/40', 'st/1024', 'rowsum/32', 'colsum/32', 'mv/16', 'mv/24', 'mv/32', 'mv/48']);
 
 function buildCorpus() {
     return CORPUS_SPEC.map((p) => Object.assign({}, p, { split: HOLDOUT_GROUPS.has(p.group) ? 'heldout' : 'train' }));
