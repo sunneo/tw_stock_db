@@ -101,7 +101,7 @@ return (async () => {
     Cg.defaultBackend = (Array.from(D().querySelectorAll('[data-backend]')).find((r) => r.checked) || { getAttribute: () => null }).getAttribute('data-backend');   // 預設不得是 js-gpu
     if (gr && !gr.disabled) { gr.click(); await wait(300); }
     Cg.engine = q('#gdEngine') ? q('#gdEngine').textContent : null;
-    setNum('#gdDSteps', 3); setNum('#gdDK', 2);
+    setNum('#gdDSteps', 80); setNum('#gdDK', 2);
     await click('#gdNext'); await click('#gdNext');
     await click('#gdStart'); const t2 = Date.now();
     await until(() => /狀態：(done|error)/.test(q('#gdStatus').textContent) || /失敗|不能用|不可用|錯誤/.test(q('#gdMsg').textContent), 240000);
