@@ -2502,6 +2502,32 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 
 **未做**：T2 的 100k 點；T2 的 d64 L4 或 d128 L4 容量；T2 的 cosine 100k 全程；推送與發布（需使用者自己確認）。
 
+### 成熟配方出處表（2026-12-01；查證來源，不憑記憶）
+
+**結論先說**：A 層 T2／T3 的自訂設定（lr 3e-3、batch 16、無梯度裁剪、wd 0、T＝100）**不是從成功案例取來的**，是我們為小型測試自己選的。PixArt-α 論文與官方設定的值（lr 2e-5、wd 0.03、batch 很大）與它們不同。正式影像任務（`diffusion_port.py`）的 lr 1e-4、wd 0.01、EMA 0.999、T＝1000 則是 AdamW 與 diffusers 的預設值，不是 PixArt-α 的已發表配方。下表逐項標出處，查不到的標「未查到」。
+
+| 項目 | PixArt-α 論文（arXiv 2310.00426v3，§3.1、附錄 A.5） | PixArt-α 官方設定（`PixArt_xl2_img512_internal.py`，繼承的基底檔 404） | diffusers 官方範例（v0.35.2，`examples/text_to_image/train_text_to_image.py`；PixArt 研究專案 `examples/research_projects/pixart/train_pixart_controlnet_hf.py` 與 `train_pixart_lora_hf.py`） |
+|---|---|---|---|
+| 優化器 | AdamW（§3.1） | AdamW（`dict(type='AdamW', ...)`） | torch.optim.AdamW（`--use_8bit_adam` 才用 bnb） |
+| 學習率 | **2e-5 常數**（§3.1；附錄表 4 五個階段都是 2e-5） | **2e-5** | 1e-4（SD 範例）；PixArt 研究專案 1e-6、controlnet 腳本 1e-5 |
+| 權重衰減 | **0.03**（§3.1，「weight decay of 0.03」） | **3e-2** | 1e-2（`--adam_weight_decay`） |
+| betas | 未查到 | 未查到（基底檔 404） | (0.9, 0.999)（`--adam_beta1／2`） |
+| eps | 未查到 | **1e-10** | 1e-8（`--adam_epsilon`） |
+| warmup | 未查到 | `lr_schedule_args = dict(num_warmup_steps=1000)`（排程類型未查到） | 500（`--lr_warmup_steps`） |
+| lr 排程 | **constant**（§3.1，「a constant 2e-5 learning rate」） | 未查到（只有 warmup 參數） | `constant`（預設） |
+| 梯度裁剪 | 未查到 | `gradient_clip = 0.01`（只有鍵名，語意未查到） | max_grad_norm 1.0（`--max_grad_norm`，訓練迴圈內 clip_grad_norm_） |
+| EMA 衰減 | 未查到 | 未查到 | 未查到（範例只有 `--use_ema` 旗標，衰減值未寫） |
+| 擴散步數 T、β 排程 | 未查到 | 未查到（基底檔 404） | 由模型倉庫的 scheduler 設定讀入，腳本內未寫 |
+| 預測目標 | 未查到 | 未查到 | `--prediction_type`，預設 None（沿用 scheduler 設定；可選 epsilon 或 v_prediction） |
+| 訓練批次 | 每階段不同：128×8、178×64、178×64、40×64、12×32（表 4） | `train_batch_size = 38`（行內註解 `# 32`） | 16（`--train_batch_size`） |
+| 取樣 | **DPM-Solver，20 步**（附錄 A.5；論文說明 iDDPM 與 SA-Solver 也評估過） | 評估 200 步（只在評估用） | 驗證 20 步（`num_inference_steps=20`） |
+
+- **未查到的項目**沿用我們的自訂值（我們的 EMA 0.999 與 0.9999 並列、T＝100、線性 β），並在結果表標示。
+- **DDPM 與 DDIM 不是 PixArt 的取樣器**：來源中 DDPMScheduler 只作為訓練用的雜訊排程；論文實際取樣用 DPM-Solver。我們的 A 層與正式任務都用 DDIM（η＝0），這是我們的選擇，不是官方配方。
+- **查證限制**：PixArt 官方基底設定檔 404，所以 betas、T、EMA 與排程類型無法從官方設定確認；論文正文也沒有列這些值。
+
+**用成熟參數重跑（A 層 T2／T3）**：網路 d32 L2（不變）；AdamW lr 2e-5、wd 0.03、betas (0.9,0.999)、eps 1e-8；batch 64（記憶體允許的最大實用值，已在篩選中驗證可跑）；梯度裁剪 1.0；constant_with_warmup（warmup 1000）；25k 步；快照 25k。結果在下一節。
+
 ### 種子錯誤的影響範圍（2026-12-01 稽核；受影響的結論標「受種子錯誤影響，待重跑」）
 
 **錯誤內容**：`build()`（移植版、pip 版、DiT 介面卡）與 legacy 測試的 `train()` 路徑內，`torch.manual_seed(0)` 會把全域亂數重設成 0，覆蓋呼叫端設定的種子。評估若呼叫 `torch.manual_seed(6)` 也會在訓練中途重設亂數。結果：所有「種子」共用同一個亂數流（初始化固定、資料抽樣與雜訊固定）。
@@ -2885,3 +2911,8 @@ v2 SFT 在最佳軌跡上的主要混淆：神諭 K（結束）→ 模型 B（7 
   - 一鍵續訓（`studio_resume_flow`）：執行中預估剩餘時間出現；續訓後接著跑到 80 步。
 - **日誌匯出下載：未確認（被擋）**。按「匯出日誌（下載）」後，下載目錄（`C:\Users\hungfu.lee\Downloads`）沒有產生檔案。原因是工作室檢視器的 iframe 沙盒沒有 `allow-downloads`（現有旗標 `allow-scripts allow-forms allow-modals`），Chromium 擋下 blob 下載。要修需要把沙盒加上 `allow-downloads`，這是安全政策的變更，交由負責人決定；本次沒有改。
 - **未提交**：`desktop-app/judge-core.js`（建置副作用，已還原）、`features/FEATURES.md`（另一個 session）、`val-corpus.tmp.js`（另一個 session）。
+
+### 後續階段（2026-12-01，使用者提出；尚未設計，不在 P7 驗收內）
+- 目標：訓練出組合式泛化能力（例如「哥倫布在月球騎馬看著地球」）需要大規模圖文資料與分散式資料並行訓練（多機、梯度同步）；單機（本機 Intel Xe-LPG）做不到。
+- 前提：單機的前向、反向、更新與 diffusers 等價（P7 三層證明）；成熟參數下收斂。
+- 路線只是想法，未量測、未設計：資料並行（參考 diffusers＋accelerate 的做法）、以現有 WebGPU 引擎跨機執行。
