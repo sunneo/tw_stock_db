@@ -3,29 +3,35 @@
 <script>
 // O9 真 Chrome 驗收：用產品本身的路徑（mm_ops.startMatmulRace → raceMatmul）對「一個」矩陣乘形狀做一次變體競賽。
 // 用法：o9_race_check.html?M=64&K=1024&N=1024（預設就是這個；一次只跑一個形狀，避免主執行緒與 GPU 被長時間佔住）。
-// 做法：直接 fetch renderer/src/gpu 的原始檔，在頁內解析 require（不用 web-lazy 的建置產物，那可能落後原始碼）。
+// 做法：fetch 子模組 renderer/src/gpgpu（js-gpgpu 子模組）的原始檔，模組位置查 gpgpu/layout.json，在頁內解析 require（不用 web-lazy 的建置產物，那可能落後原始碼）。
 // 結果寫進 window.__out，也印在頁面上。競賽本身有 2 秒預算（mm_ops 的 budgetMs）。
 const log = (s) => { (window.__log = window.__log || []).push(s); document.body.textContent = window.__log.join('\n'); };
-const GPU = '../../renderer/src/gpu/';
-// 1. 收集依賴（只追 ./ 形式的 require；其餘路徑在頁內會丟錯，見 error）
+const BASE = '../../renderer/src/gpgpu/';
+// 1. 收集依賴：模組名 → 位置（layout.json）；require 只取檔名，跨資料夾（../core/…）也能解析。layout 沒列的可選模組略過（它們的 require 有 try 保護）。
 async function fetchModules(entry) {
+  const lr = await fetch(BASE + 'layout.json', { cache: 'no-store' });
+  if (!lr.ok) throw new Error('取不到 gpgpu/layout.json（HTTP ' + lr.status + '）');
+  const where = (await lr.json()).modules || {};
   const src = {}, queue = [entry];
   while (queue.length) {
     const n = queue.shift();
     if (src[n] !== undefined) continue;
-    const r = await fetch(GPU + n + '.js', { cache: 'no-store' });
+    if (!where[n]) throw new Error('layout.json 沒有模組 ' + n);
+    const r = await fetch(BASE + where[n] + '/' + n + '.js', { cache: 'no-store' });
     if (!r.ok) throw new Error('取不到模組 ' + n + '（HTTP ' + r.status + '）');
     const text = await r.text();
     src[n] = text;
-    for (const m of text.matchAll(/require\(\s*['"]\.\/([\w.]+?)(?:\.js)?['"]\s*\)/g)) queue.push(m[1]);
+    for (const m of text.matchAll(/require\(\s*['"]\.\.?\/(?:[\w.\-]+\/)*([\w.\-]+?)(?:\.js)?['"]\s*\)/g)) {
+      if (where[m[1]] && src[m[1]] === undefined) queue.push(m[1]);
+    }
   }
   return src;
 }
-// 2. 同步的 CJS 載入（與 node 的 module／exports／require 同形）
+// 2. 同步的 CJS 載入（與 node 的 module／exports／require 同形）；require 只看檔名
 function makeRequire(src) {
   const cache = {};
   const req = (p) => {
-    const n = String(p).replace(/^\.\//, '').replace(/\.js$/, '');
+    const n = String(p).replace(/^.*\//, '').replace(/\.js$/, '');
     if (cache[n]) return cache[n].exports;
     if (src[n] === undefined) throw new Error('沒有模組 ' + p);
     const m = { exports: {} };
@@ -48,7 +54,9 @@ function makeRequire(src) {
     out.adapter = { vendor: info.vendor || '', architecture: info.architecture || '', device: info.device || '', description: info.description || '', isFallback: !!ad.isFallbackAdapter };
     const req = makeRequire(await fetchModules('mm_ops'));
     const KS = req('kernel_select');
+    log('模組狀態：kernel_select 已載入（' + typeof KS.probeCaps + '）');
     const mm = req('mm_ops');
+    log('模組狀態：mm_ops 已載入（' + typeof mm.startMatmulRace + '）');
     // 能力表與 adapter 描述：與窗格相同的來源（mm_ops.setMatmulCaps），讓快取鍵一致
     const caps = KS.probeCaps(ad, null);
     const desc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' ') || 'unknown';
