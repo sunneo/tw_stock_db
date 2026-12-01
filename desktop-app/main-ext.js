@@ -48,6 +48,7 @@ function register(ipcMain, ctx) {
     if (!ctx.getMainWindow && E && E.BrowserWindow) ctx.getMainWindow = () => { try { const all = E.BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()); return all.find((w) => w.isVisible()) || all[0] || null; } catch (_) { return null; } };
   } catch (_) { /* */ }
   const plog = installPersistentLog(ctx); // 要在其他東西之前：後面的 console 訊息才會被記下來
+  try { installWebnn(ctx, ipcMain); } catch (e) { console.warn("[main-ext] WebNN 開關載入失敗：", e && e.message); }
   try { installTray(ctx, ipcMain); } catch (e) { console.warn("[main-ext] 系統匣載入失敗：", e && e.message); }
   const overlay = installModuleOverlay(ctx); // 必須最先做：後面的 require("./computer-use-ipc.js") 之類要靠它
   const { fs, path } = ctx;
@@ -743,6 +744,36 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
     try { ipcMain.removeHandler("fa:update:check"); } catch (_) { /* */ }
     ipcMain.handle("fa:update:check", async () => { try { return await check(); } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
     ipcMain.handle("fa:update:apply", async () => { try { return await apply(); } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
+  });
+}
+
+// ---------- WebNN（實驗，預設關）----------
+// 開關存在 desktop-settings.json 的 webnn 欄（"on"／"off"，沒有或讀不到就是 "off"）。
+// Chromium 152（Electron 44.4.0）要 --enable-features=WebMachineLearningNeuralNetwork 才有 navigator.ml，而且只能在 app ready 之前設定。
+// 這個函式在 register() 裡同步呼叫（早於 app.whenReady），所以讀設定用同步 fs，並且把它合併進既有的 enable-features 值
+// （main.js 已經設過 SharedArrayBuffer；直接 appendSwitch 會把它蓋掉）。下次啟動才生效；本次執行是否已加上，用 activeThisRun 回報。
+// 預設不改：沒有設定或設成 "off" 時完全不加任何旗標。
+function installWebnn(ctx, ipcMain) {
+  const E = ctx.electron; const app = E && E.app;
+  const nodeFs = require("fs"), nodePath = require("path");
+  const sf = () => nodePath.join(ctx.userDataDir(), "desktop-settings.json");
+  const readSetting = () => { try { const v = JSON.parse(String(nodeFs.readFileSync(sf(), "utf8")).replace(/^﻿/, "")); return v && v.webnn === "on" ? "on" : "off"; } catch (_) { return "off"; } };
+  const WEBNN_FEATURE = "WebMachineLearningNeuralNetwork";
+  let activeThisRun = false;
+  if (readSetting() === "on" && app && app.commandLine) {
+    try {
+      const cur = String(app.commandLine.getSwitchValue("enable-features") || "");
+      const list = cur.split(",").filter(Boolean);
+      if (list.indexOf(WEBNN_FEATURE) < 0) list.push(WEBNN_FEATURE);
+      app.commandLine.appendSwitch("enable-features", list.join(","));
+      activeThisRun = true;
+    } catch (e) { console.warn("[main-ext] WebNN 旗標加入失敗：", e && e.message); }
+  }
+  ipcMain.handle("fa:webnn:get", async () => ({ setting: readSetting(), activeThisRun, electron: process.versions.electron || "", chrome: process.versions.chrome || "" }));
+  ipcMain.handle("fa:webnn:set", async (_evt, p) => {
+    const on = !!(p && p.on);
+    try { await ctx.patchDesktopSettings({ webnn: on ? "on" : "off" }); return { ok: true, setting: on ? "on" : "off", restartRequired: true }; }
+    catch (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
   });
 }
 
