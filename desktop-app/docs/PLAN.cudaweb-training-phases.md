@@ -1369,7 +1369,7 @@ S 的牆鐘有 82% 是提交與派發的 CPU 成本，S 的瓶頸在 CPU 側；M
 
 **依賴**：P1。
 
-**狀態（2026-12-01）**：移植版（js-gpgpu 1.6.0，b35c171）：CPU 參考完成，前向、反向、AdamW、EMA、DDPM、DDIM 對 diffusers 0.35.2 同權重對拍通過；三層證明：A 層未完成（背景執行中）、B 層前向與反向通過、C 層未做；WGSL 未做；studio 產品路徑仍是自設計舊實作，未接線。
+**狀態（2026-12-01，產品切換後）**：產品的擴散路徑已是「移植自 diffusers v0.35.2」（js-gpgpu 1.8.0：e44b7c7、c57de1a；studio：ea6cf0f、0c8c487）。後端 js-port（JS CPU）與 cpu-py（vendored diffusers）；初始化結構與分布與 diffusers 一致、同權重逐元素對拍通過（前向、損失、梯度、AdamW，容差 1e-6）；檢查點 v2 為 diffusers state_dict 鍵名；舊自設計實作已移到 legacy/。真桌面版（Electron）驗證：js-port 80 步與 cpu-py 40 步皆完成並出取樣圖。未完成：WGSL 整模型版（產品目前只用 CPU，cudaweb 回 409）、JS 移植版的檢查點與續訓、C 層（端到端、多種子、留出組）、A 層 T1–T3。偏離清單見 js-gpgpu CHANGELOG 1.8.0。（先前狀態：1.6.0 CPU 參考完成，見該版記錄。）
 
 **工作項**：
 1. 盤點 UNet／DiT 的訓練運算（卷積、群組正規化、時間嵌入、注意力、上採樣與下採樣）與 cudaweb 覆蓋。
