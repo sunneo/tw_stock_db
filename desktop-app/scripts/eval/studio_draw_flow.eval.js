@@ -1,7 +1,7 @@
 // 引導入口「畫圖」（真 Electron）：選畫圖 → 後端與步數 → 資料 → 開始 → 看到訓練損失與取樣圖。
-// 流程一：cudaweb＋內建小範例；流程二：cpu-py＋圖片資料夾（評估檔用畫布做出 6 張圖，經檔案選擇欄送進去）。
+// 流程一：js-port（JS 移植版，移植自 diffusers v0.35.2）＋內建小範例；流程二：cpu-py（Python 呼叫 diffusers）＋圖片資料夾（評估檔用畫布做出 6 張圖，經檔案選擇欄送進去）。
 // 用法：FA_EVAL=studio_draw_flow node scripts/eval/studio_guided_flow.run.js [埠] [截圖資料夾]
-// 選擇器：主題卡 button[data-topic=draw]；後端 input[data-backend=cudaweb|cpu-py]；步數 #gdDSteps；張數 #gdDK；資料來源 button[data-mode=sample|folder]；
+// 選擇器：主題卡 button[data-topic=draw]；後端 input[data-backend=js-port|cpu-py|cudaweb]；引擎說明 #gdEngine；步數 #gdDSteps；張數 #gdDK；資料來源 button[data-mode=sample|folder]；
 //   圖片檔 #gdFiles；已準備幾張 #gdCount；下一步 #gdNext；摘要 #gdSummary；開始 #gdStart；訊息 #gdMsg；狀態 #gdStatus；取樣區 #gdSamples（畫布 .gd-sample）。
 // 引導入口四步驟（真 Electron）：語言模型（先想再答＋會用工具、範例資料）走到開始並讀到每步損失；看圖說話再走一次；另截窄版與深色。
 // 用法：node scripts/eval/studio_guided_flow.run.js [埠] [截圖資料夾]（包了量測鎖、換埠、5 分鐘上限、截圖與殘留行程檢查）
@@ -40,8 +40,8 @@ return (async () => {
     const cur = () => { const e = q('.gd-st[aria-current=step]'); return e ? e.textContent : null; };
     const txt = () => q('.gd').innerText.slice(0, 1500);
 
-    // ---- 流程一：cudaweb＋內建小範例 ----
-    const A = R.cudaweb = {};
+    // ---- 流程一：js-port＋內建小範例 ----
+    const A = R.jsPort = {};
     await open(1100, 'light');
     await until(() => q('[data-topic=draw]') && !q('[data-topic=draw]').classList.contains('off'), 15000);
     A.drawCardOff = q('[data-topic=draw]').classList.contains('off'); A.drawCardText = q('[data-topic=draw]').textContent;
@@ -49,6 +49,7 @@ return (async () => {
     await click('[data-topic=draw]'); await click('#gdNext');
     A.step2 = { cur: cur(), backends: Array.from(D().querySelectorAll('[data-backend]')).map((r) => r.getAttribute('data-backend') + (r.disabled ? ':off' : '') + (r.checked ? ':checked' : '')), notes: Array.from(D().querySelectorAll('.gd-note')).map((e) => e.textContent).slice(0, 2) };
     const setNum = (sel, v) => { const e = q(sel); e.value = String(v); e.dispatchEvent(new Event('input', { bubbles: true })); };
+    A.engine = q('#gdEngine') ? q('#gdEngine').textContent : null; const cw = q('[data-backend=cudaweb]'); A.cudawebOff = cw ? cw.disabled : null;
     setNum('#gdDSteps', 80); setNum('#gdDK', 4); await shot('d02-step2-backend');
     await click('#gdNext');
     A.step3 = { cur: cur(), count: q('#gdCount').textContent, thumbs: D().querySelectorAll('.gd-sample').length }; await shot('d03-step3-sample-data');
@@ -64,12 +65,12 @@ return (async () => {
     A.ok = /狀態：done/.test(A.step4.status) && A.samples.count >= 4 + 1 && A.samples.nonFlat.length === 4;
     await shot('d05-step4-done-samples');
 
-    // ---- 流程二：cpu-py＋圖片資料夾 ----
+    // ---- 流程二：cpu-py＋圖片資料夾（Python 呼叫 diffusers）----
     const B = R.cpupy = {};
     await open(1100, 'light');
     await until(() => q('[data-topic=draw]') && !q('[data-topic=draw]').classList.contains('off'), 15000);
     await click('[data-topic=draw]'); await click('#gdNext');
-    const cp = q('[data-backend=cpu-py]'); B.cpuRadioDisabled = cp ? cp.disabled : null;
+    const cp = q('[data-backend=cpu-py]'); B.cpuRadioDisabled = cp ? cp.disabled : null; B.engine = q('#gdEngine') ? q('#gdEngine').textContent : null;
     if (cp && !cp.disabled) { cp.click(); await wait(300); }
     setNum('#gdDSteps', 40); setNum('#gdDK', 3);
     await click('#gdNext');
