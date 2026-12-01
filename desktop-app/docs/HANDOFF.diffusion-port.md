@@ -33,6 +33,13 @@
 - 詳細數字與設定：`desktop-app/docs/PLAN.cudaweb-training-phases.md` 的「P7 diffusers 基準與單項對照」；原始檔在 `ai-temp\diffusion\`（README.txt、summary.json）。
 - 鎖：`ai-tempa-measure.lock` 已釋放。
 
+## 文字條件與留出組（2026-12-01 後半）
+
+- 類別條件模型無法取樣留出組，所以改做文字條件（PixArt 原樣、交叉注意力、封閉 13 詞詞表）：`js-offline-training-studio	ests\python\diffusers_shape_text.py`。
+- 留出調參 6 組（不引導，EMA，3 種子，通過數／24）：x0 24/24/24，v 24/24/23（原始 24/24/24），ε 線性 0/1/2，ε squaredcos 2/3/6。留出取樣到最近訓練圖約 4，訓練提示約 0.3–1.0。x0 與 v 的留出結果不是複製訓練圖。
+- 引導 w＝3 把留出結果降到 1–12／24。最終留出 6 組未取樣。
+- 詳細數字：PLAN P7「P7 文字條件與留出組」段；檔案在 `ai-temp\diffusion\`（`text_summary.json`）。
+
 ## 待辦（依序）
 
 1. 用 diffusers 選項單項對照：`prediction_type=sample`、`v_prediction`、`beta_schedule=squaredcos_cap_v2`，每項 1 個種子（種子 1），每項引導 w=3 與不引導各判一次，存原始權重（raw.pt）與 EMA 權重。每項約 47 分鐘，一次一項，取量測鎖 `E:/Temp/fa-measure.lock`。
