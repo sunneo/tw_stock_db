@@ -35,7 +35,7 @@
 
 ## 文字條件與留出組（2026-12-01 後半）
 
-- 類別條件模型無法取樣留出組，所以改做文字條件（PixArt 原樣、交叉注意力、封閉 13 詞詞表）：`js-offline-training-studio	ests\python\diffusers_shape_text.py`。
+- 類別條件模型無法取樣留出組，所以改做文字條件（交叉注意力用 diffusers 的 PixArt 類別；13 詞的條件詞元表是本機自設計，非 diffusers／PixArt 的一部分）：`js-offline-training-studio	ests\python\diffusers_shape_text.py`。
 - 留出調參 6 組（不引導，EMA，3 種子，通過數／24）：x0 24/24/24，v 24/24/23（原始 24/24/24），ε 線性 0/1/2，ε squaredcos 2/3/6。留出取樣到最近訓練圖約 4，訓練提示約 0.3–1.0。x0 與 v 的留出結果不是複製訓練圖。
 - 引導 w＝3 把留出結果降到 1–12／24。最終留出 6 組未取樣。
 - 詳細數字：PLAN P7「P7 文字條件與留出組」段；檔案在 `ai-temp\diffusion\`（`text_summary.json`）。
@@ -46,7 +46,7 @@
 2. 依第 1 項結果，贏的那項補 2 個種子確認。
 3. 重跑「種子 1、EMA、引導 w=3、DDIM 250 步」，產生 `guid_s250_w3.json` 並判定（目前缺）。
 4. 種子 2 若要補，從頭重跑（沒有檢查點可續）。
-5. 把單項對照的結果寫進 `docs/PLAN.cudaweb-training-phases.md` 的 P7 段落，附 diffusers 選項來源（DDPMScheduler 的 prediction_type、beta_schedule、rescale_zero_terminal_snr）與自己的量測。
+5. 把單項對照的結果寫進 `docs/PLAN.cudaweb-training-phases.md` 的 P7 段落，附 diffusers 選項來源（DDPMScheduler 的 prediction_type、beta_schedule、rescale_zero_terminal_snr）與本機量測。
 6. 之後的移植：A 層 T1–T3 在 diffusers 轉接器上補跑（目前只有 T4、T5 通過）；WebGPU 的線性層經 js-gpgpu matmul；WebGPU 反傳；檢查點、續訓、jsonl 分頁、頁面入口接到新實作。
 
 ## 做事方式
