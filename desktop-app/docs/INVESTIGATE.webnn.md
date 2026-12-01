@@ -95,3 +95,15 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 - 使用者的 chrome://flags「Enable WebNN API」目前是 Default：領導回報 Default 時 navigator.ml 為 undefined，本 worker 的預設條件量測結果相同。旗標 Default 在這台等於沒開。
 - 使用者要做的步驟（已寫進網頁版提示）：在 chrome://flags 找「Enable WebNN API」，改為 Enabled，重新啟動 Chrome（所有視窗關掉再開），回到頁面按「重新偵測」。
 - 未量：旗標改成 Enabled 後，在使用者真正的設定檔裡的結果（只做了獨立資料夾的命令列旗標對照）；在獨立資料夾的 Chrome 上跑 WebNN 算子（MatMul）未量。
+
+## 7. 可發現性：獨立分頁與摘要（使用者回報「看不到 GUI 設定」）
+
+- AI 助理設定的 AI 分組新增獨立分頁「WebNN／NPU 硬體加速（實驗）」（`registerAdvancedSettingsTab('ai','webnn-accel',…)`），分頁頂部是 WebNN 區塊：目前狀態一行（設定：預設關閉／已開啟；本次執行：已生效／未生效）、開關、說明、需要重新啟動時的「重新啟動桌面版」按鈕（呼叫既有的 `window.desktopAPI.update.relaunch()`，按前會確認）、重新偵測。
+- GPU 相容層窗格頂部加一行摘要與「前往 WebNN 設定 →」按鈕（切到 webnn-accel 分頁；開關切換後摘要同步更新）。
+- 桌面版設定頁不放入口：那頁只放 API 金鑰、程式執行權限、工作區資料夾，與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處（原本註解「桌面版設定頁共用 _gpuCompatControls」已過時，目前只有 GPU 窗格呼叫它）。
+- 設定搜尋索引：程式裡沒有進階設定的搜尋索引（只有音樂搜尋），所以沒有可登記的關鍵字；分頁清單的名稱含「WebNN」「NPU」「硬體加速」。
+- 真桌面版驗證（Electron 44.4.0，評估檔 `scripts/webnn-probe` 同類寫法，暫存使用者資料夾）：
+  - 分頁清單（AI 分組）含 `webnn-accel = WebNN／NPU 硬體加速（實驗）`，點進去 pane 可見，區塊內容正確。
+  - 開關打開 → `window.desktopAPI.webnn.get()` 回傳 setting "on"（即 desktop-settings.json 的 webnn 欄已寫入）、重新啟動列顯示、GPU 摘要更新為「設定為已開啟，本次執行未生效」；關閉後回到 "off"。
+  - 截圖：`ai-temp\webnn-tab-on.png`（不進 git）；評估輸出：`ai-temp\webnn-tab-eval.log`。
+- 未驗證：「重新啟動桌面版」按鈕本身（會真的重啟程式，驗證時沒按）；網頁版的分頁畫面（只在桌面版看過）。
