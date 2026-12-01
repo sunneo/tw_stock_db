@@ -279,77 +279,78 @@ O1m 到 O11 做完後不結束，進入迴圈。完整規則與交接見 `docs/H
 - **範圍外（如實標）**：沒有真權重、載入太重、或 cudaweb 缺的算子（特殊卷積、非常規操作）的項目，依清單規則記「未完成：原因」。
 - **既有的 node 失敗（2026-12-01 已處理）**：`scripts/gpu-mem-settings.test.js` 的 q4 文字檢查過期，已改為同時接受 `_qwenGpuChat` 與 `_qwenGpuChatBusy`（19 通過）；`gpu/full_param_readloss_test.js` 改用 studio-lib 子模組的假裝置（需要 js-gpgpu 解析，見完工計畫 L0-1）；`gpu/infer_ops_test.js` 已搬到子模組，原位置不存在。
 
-## 完工盤點與完工計畫（2026-12-01）
+## 完工盤點與完工計畫（2026-12-01，第二版：依提交重新核對）
 
-**盤點範圍**：整份清單（HEAD 110080740）逐項對照提交與結果檔。這一輪只做盤點、修測試、寫計畫，不開新功能。下面的分類以「已有證據」為準；沒有證據的一律不算完成。
+**核對方法**：每項以 `git log` 的提交與提交內文為準；提交內文寫「仍未完成」的，照寫，不以舊的清單文字為準。第一版的錯誤已更正：O8、O9、O11、O13a／b／c、O12d（sha256）、O15b 原本被誤標為「未做」或「缺什麼」，已依提交改寫。
 
-**本輪完成**：
-- `scripts/gpu-mem-settings.test.js`：q4 路徑的文字檢查過期（程式已改為 `_qwenGpuChatBusy`），正規表示式改成同時接受兩個名稱。結果：`node scripts/gpu-mem-settings.test.js` 結束碼 0，最後一行 `19 通過 0 失敗`。（原先的失敗是測試過期，不是功能回歸。）
-- `renderer/src/gpu/full_param_readloss_test.js`：假裝置改用 studio-lib 子模組的一份（含 `rms_bwd_par`），舊的 FA 副本缺這個核心。結果：以 js-gpgpu 解析的暫時連結執行，結束碼 0，3 項通過。（不加 NODE_PATH 會因 `js-gpgpu` 解析失敗，見 L0-1。）
-- `renderer/src/gpu/infer_ops_test.js`：已搬到子模組 `renderer/src/gpgpu/ops/infer_ops_test.js`，在子模組執行 8 項通過，結束碼 0。原位置已不存在，不再算 FA 的失敗。
+**分類**（只留真正的缺口）
 
-**分類**（僅列未完成或部分完成；已勾選的項目沿用原本的證據）：
+| 項目 | 狀態 | 證據（提交） | 真正的缺口 |
+|---|---|---|---|
+| O6 執行模型 | 部分 | aeaecb47d 真 Chrome 層形批次 1 次 submit 對逐運算 6 次，逐位相同；b3dcc9758 qwen_gpu 已是每層一次 submit（node） | 真 Qwen3 區塊的 submit 計次與逐位比對（b3dcc9758 明寫仍未做） |
+| O7 融合 | 部分 | 46578908a 融合 rmsq1 接進正式引擎（預設開）；aeaecb47d、o7_engine 真 Chrome 同機：合成模型逐位相同，解碼派發 35 對 39 | 真 Qwen3 模型上的逐位相同與計時。rope_qkv 不另接：qk 核心已涵蓋，不是缺口 |
+| O8 訓練路徑 | 完成（驗收） | 89df73c43 真 Chrome 同機對照：舊路徑每步 84 次 submit、832.6 ms；整步 f32 每步 1 次 submit、29.6 ms；f16 30.1 ms；20 步 loss 最差相對差 1.85e-6（CPU f64）；a3d2202d0 交叉熵上裝置 | 產品訓練器的預設（未改，屬於決定，不是技術缺口） |
+| O9 自動調校與快取 | 完成 | 96b5573a6 單一快取合一（createWinnerCache）；2b362e05f 設定頁窗格；46049932d 窗格移進 GPU 相容層；競賽已接 mm_ops（raceMatmul） | 無功能缺口。驗收頁 `scripts/eval/o9_race_check.html` 因子模組搬移而壞（見 L0-3），是驗收工具的問題 |
+| O11 建置與整合 | 完成 | e42a785db、9b5db001e 等多次建置三件套重跑；本輪 L1-4 完成設定頁基準（見下） | 無 |
+| O12a 結構描述 | 完成 | 既有勾選 | 無 |
+| O12b 通用解碼骨架 | 部分 | 09822e385 `llm_skeleton_gpu` 整步 GPU 解碼，真 Chrome 對 CPU 參考最大相對誤差 ≤5e-7（三個小形狀各 8 步）；提交內文自述仍未完成 | 自製 mv 核心；沒有 q8、MatMulNBits、flash 進骨架；未在真模型上跑 |
+| O12c 覆寫機制 | 部分 | 09822e385 覆寫開／關計時：rmsq1 34.1 ms 對 34.75 ms，在雜訊內，只記錄、未移除 | 只有 rmsq1 一項覆寫；Qwen3「覆寫集合＋描述表」未做 |
+| O12d 模型表與載入 | 部分 | a9de8017e 本機 Llama 3.2 1B 的 sha256 與 LFS 值相符（ad53ed44…），檔案在 ai-temp\llama32-1b；llm_arch.js 的 routeFor 與其測試存在 | app 是否實際呼叫 routeFor 未查證（只在嵌入模組字串中找到）；`qwen_models.js` 泛化未確認 |
+| O12e Llama 參考 | 完成 | a9de8017e ORT（WASM）參考與時間（prefill 4 詞元 891～1512 ms） | 無 |
+| O12f Llama q8 | 部分 | ffbd0462d ONNX 讀取、q8 骨架 CPU／GPU 路徑載入，與真權重對拍 | 步 1 之後與 ORT 不一致，根因未定（提交內文：步 1 起未通過） |
+| O13a LLaVA-Interleave | 部分 | 1ec073fa1 SigLIP 第 0／13／25 層、投影層與 Qwen2 整體 logits 真權重 CPU fp32 對拍通過；a3456499c patch 嵌入 | 真權重的 GPU（f16、q8）路徑對拍未見提交；視覺骨架的 GPU 版未見 |
+| O13b SmolVLM 256M | 部分 | 85c75b1e1 語言解碼器真權重 CPU 對拍；8141e2c67 語言解碼器經 cudaweb gemv 真 Chrome 對拍（f32）；dc38fbb55 視覺＋影像位置＋語言解碼真 Chrome 對 ORT 通過（f32、f16） | q8 未過 |
+| O13c Florence-2 | 部分 | 99bf131af DaViT patch 嵌入與語言編碼器第 0 層；a3456499c 解碼器交叉注意力（真權重，CPU fp32） | 完整視覺編碼器與完整語言編碼器、解碼器；GPU 路徑未見 |
+| O14a 入口盤點 | 未做 | | 全部入口盤點 |
+| O14b 全部改走優化路徑 | 部分 | 選核接線與 alpha／beta、轉置已完成（提交 e0f82b77d 起，見清單 O14b 段） | `gemv`、`dot`、`nrm2`、`sum` 的逐元素對拍與前後量測；WGSL 真卡驗證 |
+| O14c 使用者自寫核心 | 部分 | `kernel_templates.js` node 16 項（只驗索引與階段邏輯，dbfa8566d） | reduce、transpose、scan 的 WGSL 真 GPU 驗證。這台的 Intel xe-lpg 是真 GPU，可以做（先前寫「需要 NVIDIA」是錯的，已更正） |
+| O14d 文件與範例 | 部分 | DESIGN 11.1、11.2 與範例（JS 已 node 跑通，Python 未執行） | 前後量測的數字（需真 GPU 量） |
+| O15a 全模型覆蓋表 | 部分 | `docs/COVERAGE.cudaweb-models.md` 21 列 | 物件偵測模型未定案；覆蓋表沒有真機量測 |
+| O15b 逐一補齊 | 完成（驗收） | 397ac1f6c MoveNet 有人照片 WebGPU 對 CPU 一致（17 個關鍵點，座標差 6e-8）；同提交 Depth fp32 max\|Δ\| 5e-5、fp16 相對 L2 0.57%；ef53c87a3、b40502c96 SlimSAM 真 Chrome 端到端（3.7.5 WebGPU） | 預設開關的決定（poseGpu 等）需要使用者確認，屬於決定 |
+| R4 工作群組搜尋 | 未做（併入 O9 的結果） | 搜尋已量，沒有勝出 | 無 |
+| G1 產生器 | 部分 | kernel_gen describe／enumerate | 其餘未做 |
+| G4 選擇與驗證 | 部分 | 競賽已接 mm_ops（見 O9） | variant_race 與 kernel_race 的合併（見 O9 的 96b5573a6） |
 
-| 項目 | 狀態 | 缺什麼 |
-|---|---|---|
-| O6 執行模型 | 部分 | 真 Qwen 區塊未接進單一 submit；每層一次 submit 未對真模型量 |
-| O7 融合 | 部分 | rope＋QK 融合未接；真模型前後時間未量 |
-| O8 訓練路徑 | 未做（需決策） | 反向批次化、AdamW 融合、主行程訓練器的 GPU 橋接（需管理者決定方案）、f16 訓練未跑 |
-| O9 自動調校與快取 | 部分 | 設定頁 UI 與 FA 接線未做；真 GPU 計時未完成；兩套快取未統一；real-Chrome 驗證頁 `scripts/eval/o9_race_check.html` 因子模組搬移而壞（回報「沒有模組 kernel_select」），路徑未更新 |
-| O11 建置與整合 | 部分 | 三件套與 gpu／vlm node 測試已重跑；設定頁 `bench_run.js` 未在真 Chrome 驗 |
-| O12b 通用解碼骨架 | 部分 | 真 GPU 對拍未做（只有 CPU 替身驗證） |
-| O12c 覆寫機制 | 部分 | 只有 rmsq1 一項覆寫；「覆寫比通用快」未量 |
-| O12d 模型表 | 部分 | Llama 3.2 1B 的 sha256 未下載核對（下載需使用者確認）；app 尚未呼叫 routeFor |
-| O12f Llama q8 | 未完成 | step-1 與參考不一致，根因未定 |
-| O13a／b／c VLM | 未做 | 真權重載入與 sha256 未核對；q8 GPU 路徑失敗 |
-| O14a 入口盤點 | 未做 | |
-| O14b 全部改走優化路徑 | 部分 | `gemv`、`dot`、`nrm2`、`sum` 的逐元素對拍與前後量測未做 |
-| O14c 使用者自寫核心 | 部分 | 樣板已有 node 通過（16 項，只驗索引與階段邏輯）；WGSL 未在真 GPU 驗證。**更正**：先前寫「需要 NVIDIA」不對，這台的 Intel Xe-LPG 是真 GPU，可以做 |
-| O14d 文件與範例 | 部分 | 範例未量時間；需在真 GPU 量後才能寫數字 |
-| O15a 覆蓋表 | 部分 | 覆蓋表完成；無真機量測；物件偵測模型未定案 |
-| O15b 逐一補齊 | 部分 | 姿態、深度（f32）與 SlimSAM 已接線；只有 SlimSAM 有端到端真 Chrome 量測；姿態與深度的 WebGPU 路徑未量未對拍；web-lazy 尚未重建 |
-| R4 工作群組搜尋 | 未做（併入 O9） | 搜尋已量，沒有勝出 |
-| G1 產生器 | 部分 | kernel_gen 的 describe／enumerate 完成；其餘未做 |
-| G4 選擇與驗證 | 部分 | variant_race 尚未與 mm_ops 全部接線（見 O9） |
+**本輪新完成：L1-4（O11 設定頁基準，真 Chrome）**
+- 方法：真 Chrome 158、Intel xe-lpg，開本機 renderer/index.html，執行設定頁「GPU 運算後端基準」的同一支流程 `_gpuBenchRun`（設定預設三個形狀），ORT 由 jsdelivr 載入 onnxruntime-web@1.22.0。
+- 結果：`scripts/eval/l1_4_bench_run.result.json`。
+- 中位數（ms）：64×1024×1024：cudaweb 21.1（無效，cv 0.61）、ort-webgpu 8.0、ort-wasm 7.0；512×1024×1024：cudaweb 34.6（無效，cv 0.45）、ort-webgpu 22.6、ort-wasm 51.1；512×1024×3072：cudaweb 63.6（有效）、ort-webgpu 147.7、ort-wasm 157.1。
+- 觀察：兩個形狀的 cudaweb 量測雜訊過大（cv ≥0.30），設定頁依規則判為無效，不建議它；需要重跑或加長量測才能下結論。512×1024×3072 的 cudaweb 有效且最快，但只代表這台。
 
-**範圍外（如實標，不計入完工）**：
-- 任何 CUDA／NVIDIA 專屬的數字。這台沒有 CUDA，沒有 NVIDIA 量測，相關條目只能寫「未在 NVIDIA 驗證」。
-- 沒有真權重、或載入太重的模型（VLM 三個中未下載者）。
-- 需要外部下載才能核對的 sha256（需使用者逐次確認）。
-
-**完工計畫**（順序 L0→L3；每項一行驗收，標硬體需求）：
+**完工計畫（第二版；順序 L0→L3）**
 
 **L0 — 環境與測試相依（不需 GPU）**
-- L0-1 studio-lib 的 4 個 GPU 測試（`train_fused`、`train_step`、`wgsl_bindings`、`layer_batch`）解析 `js-gpgpu` 失敗。做法：在 desktop-app 建立依賴連結，或改相對路徑。驗收：`node renderer/src/gpu/layer_batch_test.js` 結束碼 0（目前結束碼 1）。硬體：無。檔案：`renderer/src/studio-lib/**`、`package.json`。
-- L0-2 子模組 `js-gpgpu` 的 `opencl/clc_js_test.js` 長整數運算錯誤（clc_js 308469308703 與 gcc -768336609 不符）。驗收：`node renderer/src/gpgpu/opencl/clc_js_test.js` 全部通過。硬體：無。檔案：只在子模組內，要在子模組的倉庫提交。
-- L0-3 更新 `scripts/eval/o9_race_check.html` 的載入路徑到子模組。驗收：真 Chrome 開頁，狀態顯示 kernel_select 已載入、無 error。硬體：Intel 內顯（WebGPU）。檔案：只這一頁。
+- L0-1 studio-lib 的 GPU 測試（`train_fused`、`train_step`、`wgsl_bindings`、`layer_batch`）解析 `js-gpgpu` 失敗。驗收：`node renderer/src/gpu/layer_batch_test.js` 結束碼 0（目前為 1）。檔案：`renderer/src/studio-lib/**`、`package.json`。
+- L0-2 子模組 `js-gpgpu` 的 `opencl/clc_js_test.js` 長整數錯誤。驗收：`node renderer/src/gpgpu/opencl/clc_js_test.js` 全部通過。在子模組倉庫內處理。
+- L0-3 `scripts/eval/o9_race_check.html` 路徑更新到子模組。驗收：真 Chrome 開頁，kernel_select 載入、無 error。
 
-**L1 — 在這台 Intel Xe-LPG 上可驗證（f16 與 subgroups 可用）**
-- L1-1 O14c 樣板的 WGSL 真 GPU 驗證（reduce、transpose、scan 三個）。驗收：新評估頁對 CPU 參考逐元素相同，輸出 `全部通過`。硬體：Intel（WebGPU）。檔案：新增 `scripts/eval/kernel_templates_gpu_check.html`。
-- L1-2 O14b 的 `gemv`、`dot`、`nrm2`、`sum` 對拍與前後量測。驗收：各入口與 CPU 參考的最大誤差 ≤ 容忍值，並附前後毫秒數。硬體：Intel。檔案：評估頁與 `renderer/src/gpgpu/ops/` 的對拍測試。
-- L1-3 O12f Llama q8 step-1 不一致的根因。驗收：step-1 logits 與 CPU 參考差距在容忍值內，附結果 JSON。硬體：Intel。檔案：`renderer/src/gpu/llm_skeleton*.js` 與新評估頁。
-- L1-4 O11 `bench_run.js` 在真 Chrome 設定頁執行。驗收：設定頁基準結果寫入 JSON，無錯誤。硬體：Intel。檔案：評估頁與 `bench_run.js`。
-- L1-5 O9 真 GPU 計時與 real-Chrome 競賽檢查（依 L0-3 之後）。驗收：`o9_race_check` 頁顯示競賽勝者與計時中位數，結果寫入 `scripts/eval/cudaweb_optimize.result.json`。硬體：Intel。
+**L1 — 這台 Intel xe-lpg 上可驗證**
+- L1-1 O14c 樣板 WGSL 真 GPU 驗證（reduce、transpose、scan）。驗收：新評估頁對 CPU 參考逐元素相同，輸出「全部通過」。新增 `scripts/eval/kernel_templates_gpu_check.html`。
+- L1-2 O14b 的 `gemv`、`dot`、`nrm2`、`sum` 對拍與前後量測。驗收：各入口與參考的最大誤差 ≤ 容忍值，附前後毫秒數。
+- L1-3 O12f Llama q8 步 1 不一致的根因。驗收：步 1 logits 與 ORT 參考差距在容忍值內，附結果 JSON。
+- L1-4 已完成（見上）。L1-4 的後續：cudaweb 兩個形狀需加長量測，讓 cv 降到 0.30 以下，才有有效結論。驗收：重跑後 cudaweb 列 valid 為 true 的形狀數增加。
 
-**L2 — 真模型量測與接線（需 Intel、可能需要權重）**
-- L2-1 O13b SmolVLM 256M 與 O13a LLaVA 的 q8 GPU 對 CPU 比對。驗收：輸出 token 序列與 CPU 相同，或差距記錄在容忍值內。硬體：Intel；權重需使用者同意下載。
-- L2-2 O6 真 Qwen 區塊進單一 submit，量每層 submit 次數與時間。驗收：submit 次數下降，附前後毫秒數。硬體：Intel。
-- L2-3 O7 rope＋QK 融合接上真模型並量。驗收：與未融合路徑逐位相同（或容忍值內），附前後毫秒數。硬體：Intel。
-- L2-4 O15b 的姿態（MoveNet）與深度（Depth Anything V2 Small）WebGPU 路徑：對 CPU 對拍並量測。驗收：輸出差距在容忍值內，附前後毫秒數。硬體：Intel（fp32）。
-- L2-5 `web-lazy` 與 renderer bundle 用 `build-assistant.js` 重建（需先與另一個 session 協調，它正在改 web-lazy 產物）。驗收：建置成功，三件套測試通過。
+**L2 — 真模型量測（需 Intel；權重已在 ai-temp 的部分不用再下載）**
+- L2-1 O6 真 Qwen3 區塊的 submit 計次與逐位比對。驗收：每層 submit 次數附計數，結果與逐運算版逐位相同。
+- L2-2 O7 真 Qwen3 模型上融合前後逐位相同與計時。驗收：同機計時附硬體，逐位相同。
+- L2-3 O13b SmolVLM 的 q8 路徑（目前唯一未過的）。驗收：與 ORT 對拍的誤差在容忍值內，或記錄根因。
+- L2-4 O13a、O13c 的 GPU（f16／q8）路徑與真權重對拍。驗收：與 CPU 參考逐元素對拍。
+- L2-5 O12b 骨架加入 q8、MatMulNBits、flash，並在真模型上跑。驗收：與 CPU 參考在容忍值內。
+- L2-6 `web-lazy` 與 renderer bundle 用 `build-assistant.js` 重建（先與另一個 session 協調）。驗收：建置成功，三件套測試通過。
 
 **L3 — 需要使用者決定，或範圍外**
-- L3-1 O8 訓練的 GPU 橋接方案（主行程與渲染行程之間）。需要管理者決定方案，之後才可排工。
-- L3-2 O12d Llama 3.2 1B 的 sha256 核對與 app 呼叫 routeFor。需要使用者確認下載。
-- L3-3 O9 兩套快取統一的設計。需要決策。
-- L3-4 任何 NVIDIA／CUDA 的量測。範圍外，這台沒有。
+- L3-1 O8 產品訓練器的預設（改為整步一次提交的決定）。
+- L3-2 O15b 的 poseGpu、深度等預設開關（需使用者確認，見 397ac1f6c 的建議）。
+- L3-3 O12d 確認 app 是否呼叫 routeFor；若沒有，決定要不要接。
+- L3-4 O15a 物件偵測模型是否要做（目前未定案）。
+- L3-5 任何 NVIDIA／CUDA 的量測：範圍外，這台沒有。
 
-**可並行的獨立小任務**（檔案互不重疊；清單本身只由整合者改，子任務不要碰清單）：
+**可並行的獨立小任務**（檔案互不重疊；清單只由整合者改）
 - A：L0-1（`renderer/src/studio-lib/**`、`package.json`）
 - B：L0-3（`scripts/eval/o9_race_check.html`）
 - C：L1-1（新增 `scripts/eval/kernel_templates_gpu_check.html`）
 - D：L1-3（`renderer/src/gpu/llm_skeleton*.js` 與新評估頁）
-- E：L1-4（`bench_run.js` 與其評估頁）
-- L0-2 在子模組內，獨立於以上任何一項。
+- E：L2-3（`renderer/src/vlm/**` 與 SmolVLM 評估頁）
+- L0-2 在子模組內，獨立於以上。
 
-**不碰的檔案**：`renderer/src/floating-assistant.js`（另一個 session 的 WebNN 工作正在改它）。
+**不碰的檔案**：`renderer/src/floating-assistant.js`（WebNN worker 正在改它）。
