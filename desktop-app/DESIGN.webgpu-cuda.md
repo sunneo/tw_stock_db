@@ -784,7 +784,7 @@ Python 模擬器與離線模型推論共用同一個 GPU 裝置：
 | `cudaweb.sgemv`、`gemv` | `gemv_row`（每列一個工作群組，共用記憶體樹狀歸約） | 分層歸約，不是單執行緒 | 固定，無競賽 | node 假裝置；真機未驗 |
 | `cudaweb.sdot`、`dot`、`snrm2`、`nrm2`、`sum` | 分層 `sum`（每執行緒跨步＋共用記憶體樹狀歸約，逐層縮小） | 分層歸約 | 固定 | node 假裝置；真機未驗 |
 | `cudaweb.saxpy`、`sscal`、`axpy`、`scal`、`vector_add` | 逐元素核心 | 無（記憶體受限，影響小） | 固定 | node 假裝置；真機未驗 |
-| 自寫核心的樣板 `reduce`、`transpose`、`scan` | `renderer/src/gpu/kernel_templates.js`（產生器＋CPU 參考＋索引模擬） | 能力決定工作群組與分塊；轉置用共用記憶體分塊；scan 用區塊掃描加遞迴 | 不接派發，供使用者與範例取用 | node 測試 16 項（索引與階段邏輯）；WGSL 未驗 |
+| 自寫核心的樣板 `reduce`、`transpose`、`scan` | `renderer/src/gpu/kernel_templates.js`（產生器＋CPU 參考＋索引模擬） | 能力決定工作群組與分塊；轉置用共用記憶體分塊；scan 用區塊掃描加遞迴 | 不接派發，供使用者與範例取用 | node 測試 17 項（索引與階段邏輯）；真 Intel Xe-LPG 的 WGSL 驗證 54 項通過（見 11.2） |
 | 桌面橋接 `_cudawebCall` | matmul（M=1 走 gemv）、matmul_many、gemv、backend_info | 同上 | 同上 | 沿用 O14a 的記錄，本段未重查 |
 
 **沒有享有的**：
@@ -801,7 +801,9 @@ Python 模擬器與離線模型推論共用同一個 GPU 裝置：
 - `renderer/src/gpu/kernel_templates.js`：三個樣板。`pickParams(caps)` 依 `maxInvocations` 與 `maxWgStorage` 選工作群組（不超過 256 的最大 2 的冪次）與轉置分塊（16、8、4、2、1 中最大的可用）；`reduceWgsl(op, wg)`、`transposeWgsl(tile)`、`scanWgsl(wg)` 產生 WGSL 文字；`reduceRef`、`transposeRef`、`scanRef` 是 CPU 參考；`simReduce`、`simTranspose`、`simScan` 照 WGSL 的階段順序在 JS 裡跑一遍（屏障即階段邊界）。
 - JS 範例：`renderer/src/gpu/examples/custom_kernel_templates.js`，`node renderer/src/gpu/examples/custom_kernel_templates.js` 可直接跑（只做 CPU 模擬，不派發到 GPU）。
 - Python 範例：`renderer/src/gpu/examples/custom_kernel_cudaweb.py`，用 `cudaweb.sum`、`dot`、`matmul`，並印出實際用的層與降級原因。
-- 注意：範例裡的效能數字**沒有量**。優化前後的時間要在真 GPU 上量，並標明硬體；這台沒有 NVIDIA，所以這一段寫的是「待量測」，不是數字。
+- 真 GPU 驗證（Intel Xe-LPG 內顯，Chrome 真 WebGPU，`scripts/eval/kernel_templates_gpu_check.html`）：54 項全部通過，沒有裝置遺失、沒有 uncaptured 錯誤。內容：reduce（sum、max、min，n 從 1 到 300001，含非 2 的冪次）、transpose（非方陣、非分塊倍數，分塊 16 與 8）、scan（n 從 1 到 300001，跨區塊與遞迴）。max、min、transpose 逐位相同；sum 與 scan 在容差內。這台的能力：256 執行緒、16 KiB 共用記憶體，選用 wg=256、分塊=16。
+- 時間（同一台，Intel Xe-LPG，`?time=1`，5 次取中位數，**牆鐘含上傳與讀回**，不是純核心時間）：reduce sum 1M 元素 18.6 ms；transpose 1024×1024 82.6 ms；scan 1M 元素 65.6 ms；對照 CPU 參考（主執行緒）reduce sum 1M 元素 1.3 ms。**GPU 在這個尺寸比 CPU 慢**：每個 reduce 層與 scan 遞迴都是獨立的 submit，加上讀回的固定成本，主導了時間。
+- **沒有量**：優化前後的對比（沒有樸素版的時間），以及純核心時間。要量這兩項需要另外的計時方法（時間戳查詢或分段計時），目前沒做。
 
 ---
 
