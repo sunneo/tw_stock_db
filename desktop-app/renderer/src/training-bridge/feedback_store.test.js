@@ -14,9 +14,15 @@ function fakeDoc() {
   function el(tag) {
     created++;
     var node = { tag: tag, children: [], style: {}, attrs: {}, textContent: '', className: '' };
-    node.appendChild = function (c) { node.children.push(c); return c; };
+    node.appendChild = function (c) { var i0 = node.children.indexOf(c); if (i0 >= 0) node.children.splice(i0, 1); node.children.push(c); return c; };
     node.removeChild = function (c) { var i = node.children.indexOf(c); if (i >= 0) node.children.splice(i, 1); return c; };
     node.setAttribute = function (k, v) { node.attrs[k] = String(v); };
+    var txt = '';
+    Object.defineProperty(node, 'textContent', {
+      get: function () { return txt; },
+      set: function (v) { txt = String(v); if (txt === '') node.children.length = 0; },
+      enumerable: true, configurable: true
+    });
     return node;
   }
   return { createElement: el, created: function () { return created; } };
@@ -294,7 +300,7 @@ t('T1 節流：1 秒內 100 次進度更新 → 重繪至多 2 次（前緣＋�
 t('K1 假服務 0→100%：進度正規化（0、50、100），完成狀態固定 100%', function () {
   var seq = [{ id: 'job1', state: 'running', step: 0, totalSteps: 200 }, { id: 'job1', state: 'running', step: 100, totalSteps: 200, lastLoss: 1.23456 }, { id: 'job1', state: 'done', step: 200, totalSteps: 200 }];
   var i = 0;
-  var src = F.createTaskSource({ list: function () { return [seq[0]]; }, status: function () { return seq[i++]; }, cancel: function () {} });
+  var src = F.createTaskSource({ list: function () { return { ok: true, jobs: [seq[0]] }; }, status: function () { return { ok: true, job: seq[i++] }; }, cancel: function () {} });
   return src.status('job1').then(function (a) {
     assert.strictEqual(a.percent, 0);
     return src.status('job1');
@@ -310,8 +316,8 @@ t('K1 假服務 0→100%：進度正規化（0、50、100），完成狀態固�
 
 t('K2 工作失敗：顯示失敗與原因（只取一行），不含多行堆疊', function () {
   var src = F.createTaskSource({
-    list: function () { return []; },
-    status: function () { return { id: 'job2', state: 'failed', step: 40, totalSteps: 200, reason: '顯存不足\n    at gpu.js:12' }; },
+    list: function () { return { ok: true, jobs: [] }; },
+    status: function () { return { ok: true, job: { id: 'job2', state: 'failed', step: 40, totalSteps: 200, reason: '顯存不足' + String.fromCharCode(10) + '    at gpu.js:12' } }; },
     cancel: function () {}
   });
   return src.status('job2').then(function (t) {
@@ -326,8 +332,8 @@ t('K2 工作失敗：顯示失敗與原因（只取一行），不含多行堆�
 t('K3 取消：呼叫服務 cancel；送出中再點不重複送出', function () {
   var calls = 0, resolveCancel;
   var src = F.createTaskSource({
-    list: function () { return []; }, status: function () { return {}; },
-    cancel: function () { calls++; return new Promise(function (r) { resolveCancel = r; }); }
+    list: function () { return { ok: true, jobs: [] }; }, status: function () { return { ok: true, job: {} }; },
+    cancel: function () { calls++; return new Promise(function (r) { resolveCancel = function () { r({ ok: true, id: 'x', state: 'cancelled' }); }; }); }
   });
   var a = src.cancel('job3');
   var b = src.cancel('job3');
@@ -344,7 +350,7 @@ t('K3 取消：呼叫服務 cancel；送出中再點不重複送出', function (
 t('K4 取消失敗：回傳一行錯誤、不拋出，之後可再試', function () {
   var n = 0;
   var src = F.createTaskSource({
-    list: function () { return []; }, status: function () { return {}; },
+    list: function () { return { ok: true, jobs: [] }; }, status: function () { return { ok: true, job: {} }; },
     cancel: function () { n++; return Promise.reject(new Error('服務忙碌\n  trace')); }
   });
   return src.cancel('job4').then(function (r) {
@@ -376,7 +382,7 @@ t('K7 與 w3 的實際欄位相容：state 含 lost，失敗原因在 error 欄�
 t('K6 任務數上限：列表最多 50 筆，單筆欄位截短', function () {
   var many = [];
   for (var i = 0; i < 300; i++) many.push({ id: 'j' + i, state: 'queued' });
-  var src = F.createTaskSource({ list: function () { return many; }, status: function () {}, cancel: function () {} });
+  var src = F.createTaskSource({ list: function () { return { ok: true, jobs: many }; }, status: function () {}, cancel: function () {} });
   return src.list().then(function (arr) { assert.strictEqual(arr.length, 50); });
 });
 
@@ -463,8 +469,8 @@ t('PN5 背景工作：進度行、失敗原因一行、取消按鈕只送一次�
   var calls = 0, resolveCancel = null;
   var job = { id: 'job9', state: 'running', step: 100, totalSteps: 200, lastLoss: 0.5, startedAt: 0 };
   var tasks = F.createTaskSource({
-    list: function () { return [job]; }, status: function () { return job; },
-    cancel: function () { calls++; return new Promise(function (r) { resolveCancel = r; }); }
+    list: function () { return { ok: true, jobs: [job] }; }, status: function () { return { ok: true, job: job }; },
+    cancel: function () { calls++; return new Promise(function (r) { resolveCancel = function () { r({ ok: true, id: 'x', state: 'cancelled' }); }; }); }
   });
   var f = panelFixture({ tasks: tasks });
   f.clock.t = 60000;
@@ -491,7 +497,7 @@ t('PN5 背景工作：進度行、失敗原因一行、取消按鈕只送一次�
 
 t('PN6 背景工作失敗：顯示失敗與原因一行，取消鈕停用', function () {
   var failed = { id: 'job10', state: 'failed', step: 40, totalSteps: 200, reason: '顯存不足\n  at gpu.js:3' };
-  var tasks = F.createTaskSource({ list: function () { return [failed]; }, status: function () { return failed; }, cancel: function () {} });
+  var tasks = F.createTaskSource({ list: function () { return { ok: true, jobs: [failed] }; }, status: function () { return { ok: true, job: failed }; }, cancel: function () {} });
   var f = panelFixture({ tasks: tasks });
   f.pc.open();
   return new Promise(function (r) { setImmediate(r); }).then(function () {
@@ -502,6 +508,38 @@ t('PN6 背景工作失敗：顯示失敗與原因一行，取消鈕停用', func
   });
 });
 
+t('PN8 任務列表重新整理兩次，列仍在（不會被空白提示清掉）', function () {
+  var jobs = [{ id: 'a1', state: 'running', step: 5, totalSteps: 20 }, { id: 'a2', state: 'queued', step: 0, totalSteps: 20 }];
+  var tasks = F.createTaskSource({ list: function () { return { ok: true, jobs: jobs }; }, status: function () {}, cancel: function () {} });
+  var f = panelFixture({ tasks: tasks });
+  f.pc.open();
+  return new Promise(function (r) { setImmediate(r); }).then(function () {
+    f.pc.refreshTasks();
+    return new Promise(function (r) { setImmediate(r); });
+  }).then(function () {
+    f.pc.refreshTasks();
+    return new Promise(function (r) { setImmediate(r); });
+  }).then(function () {
+    var exact = findNodes(f.pc.el, function (n) { return n.className === 'fa-msgc-task'; });
+    assert.strictEqual(exact.length, 2, '列數不對：' + exact.length);
+    assert.strictEqual(f.pc._taskRows(), 2);
+  });
+});
+
+t('PN9 任務列依服務回傳順序排列（最新在前），重新整理後順序不變', function () {
+  var jobs = [{ id: 'n1', state: 'running', step: 1, totalSteps: 9 }, { id: 'n2', state: 'done', step: 9, totalSteps: 9 }];
+  var tasks = F.createTaskSource({ list: function () { return { ok: true, jobs: jobs }; }, status: function () {}, cancel: function () {} });
+  var f = panelFixture({ tasks: tasks });
+  f.pc.open();
+  return new Promise(function (r) { setImmediate(r); }).then(function () {
+    jobs.reverse(); f.pc.refreshTasks();
+    return new Promise(function (r) { setImmediate(r); });
+  }).then(function () {
+    var rows = findNodes(f.pc.el, function (n) { return n.className === 'fa-msgc-task'; });
+    assert.deepStrictEqual(rows.map(function (r) { return r._jobId; }), ['n2', 'n1']);
+  });
+});
+
 t('PN7 進度更新節流：1 秒內 100 次訊息庫變動 → 列表重新讀取至多 2 次', function () {
   var f = panelFixture();
   f.clock.t += 5000; f.pc.open();
@@ -509,6 +547,104 @@ t('PN7 進度更新節流：1 秒內 100 次訊息庫變動 → 列表重新讀�
   for (var i = 0; i < 100; i++) { f.clock.t += 5; f.st.addReport([{ kind: 'done', step: i }]); }
   var after = f.listCalls() - before;
   assert.ok(after <= 2, '重讀次數 ' + after);
+});
+
+t('C1 契約：list 失敗（{ok:false,code,message}）→ 一行 unknown 原因含代號，不拋出', function () {
+  var src = F.createTaskSource({ list: function () { return { ok: false, code: 'NO_PYTHON', message: '沒有設定 python' }; }, status: function () {}, cancel: function () {} });
+  return src.list().then(function (arr) {
+    assert.strictEqual(arr.length, 1);
+    assert.strictEqual(arr[0].state, 'unknown');
+    assert.ok(arr[0].reason.indexOf('NO_PYTHON') >= 0 && arr[0].reason.indexOf('沒有設定') >= 0, arr[0].reason);
+  });
+});
+
+t('C2 契約：status 找不到（NOT_FOUND）→ unknown 並帶代號', function () {
+  var src = F.createTaskSource({ list: function () { return { ok: true, jobs: [] }; }, status: function () { return { ok: false, code: 'NOT_FOUND', message: '沒有這個工作' }; }, cancel: function () {} });
+  return src.status('ghost').then(function (t) {
+    assert.strictEqual(t.state, 'unknown');
+    assert.ok(t.reason.indexOf('NOT_FOUND') >= 0);
+  });
+});
+
+t('C3 契約：cancel 找不到（NOT_FOUND）→ ok:false 帶代號，不當成成功', function () {
+  var src = F.createTaskSource({ list: function () { return { ok: true, jobs: [] }; }, status: function () {}, cancel: function () { return { ok: false, code: 'NOT_FOUND', message: '沒有這個工作' }; } });
+  return src.cancel('ghost').then(function (r) {
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.code, 'NOT_FOUND');
+    assert.strictEqual(r.message, '沒有這個工作');
+  });
+});
+
+t('C4 契約：cancel 冪等（已結束 → ok:true, alreadyFinished:true）', function () {
+  var src = F.createTaskSource({ list: function () { return { ok: true, jobs: [] }; }, status: function () {}, cancel: function () { return { ok: true, id: 'j', state: 'cancelled', alreadyFinished: true }; } });
+  return src.cancel('j').then(function (r) {
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.alreadyFinished, true);
+  });
+});
+
+t('C5 契約：w3 的 job 欄位（含多餘欄位）正規化後只留需要的，lost 與 error 都能顯示', function () {
+  var t5 = F.normalizeTask({ id: 'trn-9', state: 'lost', step: 3, totalSteps: 10, lastLoss: null, startedAt: 5, updatedAt: 6, error: null, pid: 999, secret: 'x' });
+  assert.strictEqual(t5.state, 'lost');
+  assert.strictEqual(t5.lastLoss, null);
+  assert.strictEqual(t5.pid, undefined);
+  assert.strictEqual(t5.reason, '');
+  assert.strictEqual(t5.percent, 30);
+});
+
+t('D1 持久化：snapshot→JSON→restore 後未讀數、訊息、分頁內容都還在', function () {
+  var st = F.createStore({ now: function () { return 20; } });
+  var r = st.addReport(bigEvents(300));
+  st.addReport([{ kind: 'error', message: '磁碟滿' }]);
+  st.markRead(st.listMessages()[1].id);
+  st.readPage(r.reportId, 1);
+  var raw = JSON.stringify(st.snapshot());
+  var st2 = F.createStore({ now: function () { return 21; } });
+  assert.strictEqual(st2.restore(JSON.parse(raw)), true);
+  assert.strictEqual(st2.unreadCount(), st.unreadCount());
+  assert.strictEqual(st2.listMessages().length, 2);
+  assert.strictEqual(st2.readPage(r.reportId, 2).text, st.readPage(r.reportId, 2).text, '分頁內容不同');
+  assert.strictEqual(st2.readPage(r.reportId, 1).unreadPages, st.readPage(r.reportId, 1).unreadPages, '已讀頁沒有記住');
+});
+
+t('D2 只存訊息（withPages:false）：列表還在，讀頁回 UNKNOWN_REPORT，不拋出', function () {
+  var st = F.createStore({ now: function () { return 22; } });
+  var r = st.addReport(bigEvents(50));
+  var st2 = F.createStore({ now: function () { return 23; } });
+  st2.restore(JSON.parse(JSON.stringify(st.snapshot({ withPages: false }))));
+  assert.strictEqual(st2.listMessages().length, 1);
+  assert.strictEqual(st2.unreadCount(), 1);
+  assert.strictEqual(st2.readPage(r.reportId, 1).error.code, 'UNKNOWN_REPORT');
+});
+
+t('D3 損毀或格式不對的資料：restore 回 false，現有資料不動', function () {
+  var st = F.createStore({ now: function () { return 24; } });
+  st.addReport([{ kind: 'done', step: 1 }]);
+  var before = st.stats().count;
+  [null, 'x', { v: 2, messages: [] }, { v: 1, messages: 'no' }, { v: 1 }].forEach(function (bad) {
+    assert.strictEqual(st.restore(bad), false);
+  });
+  assert.strictEqual(st.stats().count, before, '壞資料把現有資料弄丟了');
+});
+
+t('D4 還原後新增的訊息代號不與舊的衝突', function () {
+  var st = F.createStore({ now: function () { return 25; } });
+  for (var i = 0; i < 5; i++) st.addReport([{ kind: 'done', step: i }]);
+  var snap = JSON.parse(JSON.stringify(st.snapshot()));
+  var st2 = F.createStore({ now: function () { return 26; } });
+  st2.restore(snap);
+  var fresh = st2.addReport([{ kind: 'done', step: 99 }]);
+  var ids = st2.listMessages().map(function (m) { return m.id; });
+  assert.strictEqual(new Set(ids).size, ids.length, '訊息代號重複');
+  assert.ok(fresh.messageId, '新訊息沒有代號');
+});
+
+t('D5 還原時仍遵守保留上限（超過只留最新 max 則）', function () {
+  var big = F.createStore({ max: 50, now: function () { return 27; } });
+  for (var i = 0; i < 50; i++) big.addReport([{ kind: 'done', step: i }]);
+  var small = F.createStore({ max: 10, now: function () { return 28; } });
+  small.restore(JSON.parse(JSON.stringify(big.snapshot())));
+  assert.strictEqual(small.listMessages().length, 10);
 });
 
 pending.reduce(function (chain, p) {

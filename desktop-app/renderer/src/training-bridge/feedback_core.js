@@ -80,7 +80,7 @@
     var o = opts || {};
     var max = isFinite(o.maxChars) ? o.maxChars : MAX_CHARS;
     var list = Array.isArray(events) ? events : [];
-    var lines = [], lastStep = null, losses = [], logPath = '', dropped = 0, n = 0;
+    var lines = [], pre = [], lastStep = null, losses = [], logPath = '', dropped = 0, n = 0;
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
       if (!isObj(ev) || !KINDS[ev.kind]) { dropped++; continue; }
@@ -90,7 +90,8 @@
       if (ev.kind === 'step') { lastStep = ev; continue; }
       if (ev.kind === 'loss') { losses.push(ev); continue; }
       var line = lineFor(ev);
-      if (line) lines.push(line);
+      if (ev.kind === 'start' && line) pre.push(line);
+      else if (line) lines.push(line);
     }
     // 損失只留「第一筆（基準）、最低、最後一筆」與總筆數，長訓練不會把摘要灌滿
     var head = [];
@@ -105,7 +106,7 @@
       if (last !== first) head.push(lineFor(last));
       if (losses.length > 2) head.push('（損失紀錄共 ' + losses.length + ' 筆）');
     }
-    var all = head.concat(lines);
+    var all = pre.concat(head, lines);
     if (logPath) all.push('完整日誌（不進對話）：' + logPath);
     return { text: fit(all, max, o.tail), count: n, dropped: dropped };
   }
@@ -171,7 +172,7 @@
     }
 
     function keyOf(ev) {
-      return [ev.kind, ev.step, ev.total, ev.loss, ev.evalName, ev.score, ev.passed, ev.message, ev.logPath]
+      return [ev.job, ev.kind, ev.step, ev.total, ev.loss, ev.evalName, ev.score, ev.passed, ev.message, ev.logPath]
         .map(toStr).join('|');
     }
 
@@ -448,6 +449,40 @@
       }
     }
 
+    // 持久化（與 FA 聊天紀錄相同：存進 localStorage）。withPages=false：只存訊息，給超過容量時的退路。
+    function snapshot(opts2) {
+      var withPages = !(opts2 && opts2.withPages === false);
+      var reps = {}, sn = {};
+      if (withPages) Object.keys(reports).forEach(function (id) { reps[id] = reports[id]; });
+      Object.keys(seen).forEach(function (id) { sn[id] = Object.keys(seen[id]); });
+      return { v: 1, seq: seq, dropped: dropped, withPages: withPages,
+        messages: msgs.map(function (m) { return Object.assign({}, m); }), reports: reps, seen: sn };
+    }
+    // 還原：格式不對就回傳 false 且不動現有資料；不拋出。
+    function restore(snap) {
+      try {
+        if (!isObj(snap) || snap.v !== 1 || !Array.isArray(snap.messages)) return false;
+        var ms = snap.messages.filter(function (m) { return isObj(m) && typeof m.id === 'string' && typeof m.reportId === 'string'; }).slice(-o.max);
+        var next = ms.map(function (m) {
+          return { id: m.id, reportId: m.reportId, time: Number(m.time) || 0, type: toStr(m.type), status: toStr(m.status),
+            read: m.read === true, summary: toStr(m.summary), pages: Number(m.pages) || 0, items: Number(m.items) || 0,
+            errors: Number(m.errors) || 0, anomalies: Number(m.anomalies) || 0 };
+        });
+        var maxId = next.reduce(function (mx, m) { var k = Number(String(m.id).slice(4)); return isFinite(k) && k > mx ? k : mx; }, 0);
+        var nextReports = Object.create(null), nextSeen = Object.create(null);
+        var reps = isObj(snap.reports) ? snap.reports : {};
+        next.forEach(function (m) { var rec = reps[m.reportId]; if (isObj(rec) && Array.isArray(rec.pages)) nextReports[m.reportId] = rec; });
+        var sn = isObj(snap.seen) ? snap.seen : {};
+        Object.keys(sn).forEach(function (id) {
+          if (nextReports[id] && Array.isArray(sn[id])) { nextSeen[id] = Object.create(null); sn[id].forEach(function (p) { nextSeen[id][p] = true; }); }
+        });
+        msgs = next; reports = nextReports; seen = nextSeen;
+        seq = Math.max(Number(snap.seq) || 0, maxId);
+        dropped = Number(snap.dropped) || 0;
+        notify();
+        return true;
+      } catch (e) { return false; }
+    }
     function listMessages() { return msgs.slice().reverse().map(function (m) { return Object.assign({}, m); }); }
     function unreadCount() { var n = 0; msgs.forEach(function (m) { if (!m.read) n++; }); return n; }
     function markRead(mid) {
@@ -468,7 +503,8 @@
     }
     function stats() { return { count: msgs.length, unread: unreadCount(), dropped: dropped, reports: Object.keys(reports).length }; }
     return { addReport: addReport, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
-      markRead: markRead, markAllRead: markAllRead, onChange: onChange, stats: stats };
+      markRead: markRead, markAllRead: markAllRead, onChange: onChange, stats: stats,
+      snapshot: snapshot, restore: restore };
   }
 
   // 未讀數顯示：0→空（隱藏）；1..99→數字；>99→「99+」。
@@ -583,28 +619,50 @@
     if (t.reason) parts.push(t.reason);
     return parts.join('｜');
   }
-  // 轉接層：把服務的回傳正規化；取消同一個工作時，送出中的第二次點擊不會再呼叫服務。
+  // 轉接層（對接 desktopAPI.trainingService，契約見 desktop-app/docs/DESIGN.training-service.md §2.1）：
+  //   status(id) → {ok, job}；list() → {ok, jobs, total, truncated}；cancel(id) → {ok, id, state, processLeft?, alreadyFinished?}
+  //   錯誤一律 {ok:false, code, message}；這裡把它們轉成安全的 unknown 狀態與一行原因，不拋出。
+  //   取消同一個工作時，送出中的第二次點擊不會再呼叫服務（冪等＋單飛）。
   function createTaskSource(service) {
     var inFlight = Object.create(null);
+    var NL2 = String.fromCharCode(10);
+    function call(fn) { return Promise.resolve().then(fn); }
+    function oneLine(v, n) { return clamp(redact(toStr(v).split(NL2)[0]), n); }
+    function errText(r, fallback) {
+      var code = r && typeof r.code === 'string' && r.code ? r.code : fallback;
+      return oneLine(code + '：' + toStr(r && r.message ? r.message : ''), 200);
+    }
     function list() {
-      return Promise.resolve().then(function () { return service.list(); }).then(function (arr) {
-        return (Array.isArray(arr) ? arr : []).slice(0, 50).map(normalizeTask);
-      }, function (e) { return [normalizeTask({ id: '', state: 'unknown', reason: (e && e.message) || e })]; });
+      return call(function () { return service.list(); }).then(function (r) {
+        if (!r || r.ok !== true || !Array.isArray(r.jobs)) {
+          return [normalizeTask({ id: '', state: 'unknown', reason: errText(r, 'LIST_FAILED') })];
+        }
+        return r.jobs.slice(0, 50).map(normalizeTask);   // 服務最多回 100 筆；面板只畫 50 筆
+      }, function (e) {
+        return [normalizeTask({ id: '', state: 'unknown', reason: oneLine((e && e.message) || e, 200) })];
+      });
     }
     function status(id) {
-      return Promise.resolve().then(function () { return service.status(id); }).then(normalizeTask, function (e) {
-        return normalizeTask({ id: toStr(id), state: 'unknown', reason: (e && e.message) || e });
+      return call(function () { return service.status(id); }).then(function (r) {
+        if (r && r.ok === true && isObj(r.job)) return normalizeTask(r.job);
+        return normalizeTask({ id: toStr(id), state: 'unknown', reason: errText(r, 'STATUS_FAILED') });
+      }, function (e) {
+        return normalizeTask({ id: toStr(id), state: 'unknown', reason: oneLine((e && e.message) || e, 200) });
       });
     }
     function cancel(id) {
       var key = toStr(id);
       if (inFlight[key]) return Promise.resolve({ ok: false, code: 'IN_FLIGHT', message: '取消已送出，等待回覆' });
       inFlight[key] = true;
-      return Promise.resolve().then(function () { return service.cancel(key); }).then(function () {
-        delete inFlight[key]; return { ok: true };
+      return call(function () { return service.cancel(key); }).then(function (r) {
+        delete inFlight[key];
+        if (r && r.ok === true) {
+          return { ok: true, id: key, state: toStr(r.state), alreadyFinished: r.alreadyFinished === true, processLeft: r.processLeft !== false };
+        }
+        return { ok: false, code: (r && r.code) || 'CANCEL_FAILED', message: errText(r, 'CANCEL_FAILED').replace(/^[^：]*：/, '') };
       }, function (e) {
         delete inFlight[key];
-        return { ok: false, code: 'CANCEL_FAILED', message: clamp(redact(toStr((e && e.message) || e).split(String.fromCharCode(10))[0]), 200) };
+        return { ok: false, code: 'CANCEL_FAILED', message: oneLine((e && e.message) || e, 200) };
       });
     }
     return { list: list, status: status, cancel: cancel };
@@ -634,6 +692,9 @@
     nav.appendChild(prev); nav.appendChild(pageLabel); nav.appendChild(next);
     var tasksTitle = doc.createElement('div'); tasksTitle.className = 'fa-msgc-tasks-title'; tasksTitle.textContent = '背景工作';
     var tasksBox = doc.createElement('div'); tasksBox.className = 'fa-msgc-tasks';
+    var emptyNote = doc.createElement('div'); emptyNote.className = 'fa-msgc-empty';
+    tasksBox.appendChild(emptyNote);
+    function note(t) { emptyNote.textContent = t; if (emptyNote.style) emptyNote.style.display = t ? '' : 'none'; }
     var toast = doc.createElement('div'); toast.className = 'fa-msgc-toast';
     [head, listBox, detail, nav, tasksTitle, tasksBox, toast].forEach(function (n) { root.appendChild(n); });
 
@@ -685,14 +746,14 @@
     function showToast(t) { toast.textContent = clamp(t, 200); }
 
     function refreshTasks() {
-      if (!o.taskSource) { tasksBox.textContent = '背景服務未連線'; return; }
+      if (!o.taskSource) { note('背景服務未連線'); return; }
       o.taskSource.list().then(function (list) {
         var seen = Object.create(null);
-        if (!list.length) { tasksBox.textContent = '目前沒有背景工作'; }
-        if (list.length && tasksBox.textContent) tasksBox.textContent = '';
+        note(list.length ? '' : '目前沒有背景工作');
         list.forEach(function (t) {
           seen[t.id] = true;
-          var row = taskRows[t.id];
+          var row = taskRows[t.id];   // 列依服務回傳順序（最新在前）重新排好：同一節點 appendChild 會移到最後
+
           if (!row) {
             var el = doc.createElement('div'); el.className = 'fa-msgc-task';
             var bar = doc.createElement('div'); bar.className = 'fa-msgc-bar';
@@ -700,6 +761,7 @@
             var btn = doc.createElement('button'); btn.textContent = '取消';
             el.appendChild(bar); el.appendChild(text); el.appendChild(btn);
             tasksBox.appendChild(el);
+            el._jobId = t.id;
             row = taskRows[t.id] = { el: el, bar: bar, text: text, btn: btn, id: t.id };
             btn.onclick = function () {
               if (row.inFlight) return;   // 送出中再點：不重複送出
@@ -711,6 +773,7 @@
               });
             };
           }
+          tasksBox.appendChild(row.el);
           row.bar.style.width = t.percent + '%';
           row.text.textContent = taskLine(t, o.now());
           row.lastCancelable = t.state === 'running' || t.state === 'queued';
@@ -719,7 +782,7 @@
         Object.keys(taskRows).forEach(function (id) {
           if (!seen[id]) { tasksBox.removeChild(taskRows[id].el); delete taskRows[id]; }
         });
-      }, function () { tasksBox.textContent = '背景服務暫時讀不到'; });
+      }, function () { note('背景服務暫時讀不到'); });
     }
 
     var throttledMessages = createThrottle(function () { if (isOpen) refreshMessages(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
