@@ -35,7 +35,7 @@ function panelFixture(max) {
   var st = F.createStore({ now: function () { return clock.t; }, max: max || 200 });
   var pc = F.createMessageCenter(doc, {
     store: st, taskSource: null, now: function () { return clock.t; }, rowH: 44, viewportH: 320,
-    setInterval: function () { return 1; }, clearInterval: function () {}
+    setTimeout: function () { return 1; }, clearTimeout: function () {}
   });
   return { doc: doc, st: st, pc: pc, clock: clock };
 }
@@ -152,7 +152,7 @@ t('U8 背景工作列：刷新時順序沒變就不搬動節點（不閃爍、�
   var doc = fakeDoc();
   var st = F.createStore({ now: function () { return 1; } });
   var tasks = F.createTaskSource({ list: function () { return { ok: true, jobs: jobs }; }, status: function () {}, cancel: function () {} });
-  var pc = F.createMessageCenter(doc, { store: st, taskSource: tasks, now: function () { return 1; }, rowH: 44, viewportH: 320, setInterval: function () { return 1; }, clearInterval: function () {} });
+  var pc = F.createMessageCenter(doc, { store: st, taskSource: tasks, now: function () { return 1; }, rowH: 44, viewportH: 320, setTimeout: function () { return 1; }, clearTimeout: function () {} });
   pc.open();
   var box = findNodes(pc.el, function (n) { return n.className === 'fa-msgc-tasks'; })[0];
   var moves = 0;
