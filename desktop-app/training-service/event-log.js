@@ -150,7 +150,7 @@ class EventLog {
       this.bytes += size;
       this.lastSeq = rec.seq;
       this.count++;
-      return { ok: true, seq: rec.seq };
+      return { ok: true, seq: rec.seq, rec: rec };
     } catch (e) {
       this._degrade(e);
       return { ok: false, code: 'LOG_DEGRADED' };
@@ -177,7 +177,8 @@ class EventLog {
       return { ok: false, code: 'READ_FAILED', message: clampText(redact(firstLine(e)), 160) };
     }
     const firstSeq = all.length ? all[0].seq : null;
-    const truncatedFrom = firstSeq !== null && from < firstSeq ? firstSeq : null;
+    // fromSeq=0 代表「從最舊的開始」，不算截斷；只有明確要求的起點早於保留的最舊事件才回報。
+    const truncatedFrom = firstSeq !== null && from >= 1 && from < firstSeq ? firstSeq : null;
     const out = [];
     let bytes = 0;
     let nextSeq = Math.max(from, firstSeq === null ? 0 : firstSeq);

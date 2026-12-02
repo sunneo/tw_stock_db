@@ -172,3 +172,46 @@ CKPT step00000010,step00000020
 - 沒有新增相依套件（純 node）。
 - 「心跳」以輸出時間與狀態檔寫入時間實作，沒有獨立的心跳檔。
 - 逾時、取消與崩潰都走同一個收尾函式（`finishRun`），狀態與事件只寫一次。
+
+## 9. 整合（2026-12-02，主行程＋渲染端）
+
+**接線**
+- `main-ext.js`：既有一行 `loadWithHeal("training service", () => require("./training-service/ipc.js").register(ipcMain, ctx))`（7019855ea 已加，本次未改）。`register` 在呼叫時就建立服務，所以 app 啟動時會找回進行中的工作（`recover`）。
+- `preload.js`：`desktopAPI.trainingService = { start(job), cancel(id), status(id), list(), readEvents(id, fromSeq, limit), onEvent(cb) }`。`onEvent` 回傳取消訂閱的函式。
+- python 來源：`ctx.trainPython`，或環境變數 `FA_TRAIN_PYTHON`；都沒有 → `start` 回 `NO_PYTHON`（目前主程式沒有設定它，見 §9.4）。
+
+**推播（主行程 → 渲染端，頻道 `fa:trainsvc:event`，payload 就是事件檔的那一行）**
+- 進度（`step`、`loss`）：同一工作每秒至多 1 則；視窗內其餘的進度只留最新一則，視窗結束時補送。事件檔仍每一筆都寫，渲染端漏掉的可用 `readEvents` 補。
+- 其他（`start`、`eval`、`done`、`error`、`anomaly`）立即送，送之前先補送該工作積壓的進度（順序不亂）。
+- 推播失敗、視窗已關、payload 壞掉都只計數不拋例外。
+
+**呼叫結果**：全部 `{ok,...}`；錯誤為 `{ok:false, code, message}`（message ≤200 字元）；`readEvents` 回傳 ≤200 筆、≤32 KB；`status`／`list` 為 §2.1 的固定欄位。
+
+**修正（本次）**：`readEvents(id, 0, …)` 的 `truncatedFrom` 原本會誤回報 1；現在 fromSeq=0 視為「從最舊開始」，不算截斷。
+
+### 9.1 驗證
+
+- **單元／契約測試**：`node --test training-service/service.test.js training-service/ipc.test.js` → **25/25 通過**（服務 21；IPC 節流與順序 4，包含「100 筆 step 爆量立即只推 1 則、1.15 秒後補送最後一則」「done 前先補送積壓的 step」）。
+- **真 Electron 整合**（scratch 主行程 `e2e-main.js`，載入真的 `training-service/ipc.js` 與 `preload.js`，`contextIsolation:true`，`sandbox:false`）：頁面經 `window.desktopAPI.trainingService.start` 啟動 `id:e2e20`（20 步、`ai-temp\diffusion\shapes.json`、studio 的 `renderer/src/studio-lib/python/diffusion_port.py`、CPU）。結果：
+  - 推播事件依序：`start` → `step`(20) → `loss`(20, 1.0086) → `done`(20)，共 4 則，耗時約 6.1 秒。
+  - 之後 `status` → `state:"done"`, `step:20`, `totalSteps:20`, `lastLoss:1.0086`, `error:null`；`list` 一筆同上；`readEvents(e2e20,0,50)` 回 4 筆、`truncatedFrom:null`、`more:false`。
+  - 重複 `cancel` → `{ok:true, state:"done", alreadyFinished:true}`；`status("../x")` → `BAD_ID`（結構化）。
+  - 結果檔：`scratchpad\e2e-result.json`（不進 repo）。
+
+### 9.2 未驗證（誠實列出）
+
+- **完整 app 未啟動**：沒有跑 `main.js`／`main-ext.js` 的整個啟動流程（需要整個主程式的 ctx）。只驗證了 `main-ext.js` 的語法與 `ipc.js` 的 `register` 在真 Electron 內可用。`loadWithHeal` 的實際執行未驗證。
+- **app 重啟後找回，未在 Electron 內驗證**：找回邏輯由服務層測試覆蓋（「重啟後找回」測試：行程還活著→重新接上；已不在→`lost`）。在真 app 啟動流程中實際找回未跑。
+- **渲染端 UI 未驗證**：沒有 floating-assistant 或訊息中心的畫面；e2e 用的是測試頁面。
+- **沙箱模式**：e2e 用 `sandbox:false`；主程式實際的 `webPreferences` 未核對，可能是 `sandbox:true`，preload 在沙箱下的行為未驗證。
+- **進度節流的真實頻率**：假行程與真擴散的 `step` 事件每 100 步才印一次（20 步只有最後一筆），所以真訓練中的節流只由單元測試驗證，未在真 Electron 中量到「每秒 1 則」。
+
+### 9.3 打包與熱更新（沿用 §7 的風險）
+
+- `renderer/src/**` 不在打包內；打包版會回 `SCRIPT_MISSING`。
+- `training-service/` 是新子目錄，舊安裝的熱更新清單不含新檔案（需重新安裝）。
+
+### 9.4 還缺的決定
+
+- python 來源：目前只有 `ctx.trainPython` 與 `FA_TRAIN_PYTHON`；產品要決定預設值（例如使用者設定或隔離環境路徑）。
+- 腳本位置（打包版）。
