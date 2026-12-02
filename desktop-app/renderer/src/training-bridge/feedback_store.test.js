@@ -367,7 +367,7 @@ t('K5 服務丟例外或回傳非陣列：列表回傳安全結果，不拋出',
   return src.list().then(function (arr) {
     assert.ok(Array.isArray(arr));
     return src.status('x');
-  }).then(function (s) { assert.strictEqual(s.state, 'unknown'); assert.ok(s.reason.indexOf('gone') >= 0); });
+  }).then(function (s) { assert.strictEqual(s.state, 'unknown'); assert.ok(s.reason.indexOf('gone') < 0 && s.reason.indexOf('背景服務') >= 0, '原始錯誤不該進畫面：' + s.reason); });
 });
 
 t('K7 與 w3 的實際欄位相容：state 含 lost，失敗原因在 error 欄位，只取一行', function () {
@@ -400,8 +400,8 @@ function panelFixture(opts) {
   var pc = F.createMessageCenter(doc, {
     store: st, taskSource: tasks || null, now: function () { return clock.t; },
     rowH: 44, viewportH: 320, pollMs: 2000, throttleMs: 1000,
-    setInterval: function (f, ms) { pollers.push(f); return pollers.length; },
-    clearInterval: function () {}
+    setTimeout: function (f, ms) { pollers.push(f); return pollers.length; },
+    clearTimeout: function () {}
   });
   return { doc: doc, st: st, pc: pc, clock: clock, listCalls: function () { return listCalls; }, pollers: pollers };
 }
@@ -553,9 +553,10 @@ t('PN7 進度更新節流：1 秒內 100 次訊息庫變動 → 列表重新讀�
 t('C1 契約：list 失敗（{ok:false,code,message}）→ 一行 unknown 原因含代號，不拋出', function () {
   var src = F.createTaskSource({ list: function () { return { ok: false, code: 'NO_PYTHON', message: '沒有設定 python' }; }, status: function () {}, cancel: function () {} });
   return src.list().then(function (arr) {
-    assert.strictEqual(arr.length, 1);
-    assert.strictEqual(arr[0].state, 'unknown');
-    assert.ok(arr[0].reason.indexOf('NO_PYTHON') >= 0 && arr[0].reason.indexOf('沒有設定') >= 0, arr[0].reason);
+    assert.strictEqual(arr.length, 0, '失敗時不產生假資料');
+    var h = src.health();
+    assert.strictEqual(h.ok, false);
+    assert.ok(h.message.indexOf('NO_PYTHON') < 0 && h.message.indexOf('背景服務尚未設定執行環境') >= 0, h.message);
   });
 });
 
@@ -563,7 +564,7 @@ t('C2 契約：status 找不到（NOT_FOUND）→ unknown 並帶代號', functio
   var src = F.createTaskSource({ list: function () { return { ok: true, jobs: [] }; }, status: function () { return { ok: false, code: 'NOT_FOUND', message: '沒有這個工作' }; }, cancel: function () {} });
   return src.status('ghost').then(function (t) {
     assert.strictEqual(t.state, 'unknown');
-    assert.ok(t.reason.indexOf('NOT_FOUND') >= 0);
+    assert.ok(t.reason.indexOf('NOT_FOUND') < 0 && t.reason.indexOf('找不到這個背景工作') >= 0, t.reason);
   });
 });
 
@@ -572,7 +573,7 @@ t('C3 契約：cancel 找不到（NOT_FOUND）→ ok:false 帶代號，不當成
   return src.cancel('ghost').then(function (r) {
     assert.strictEqual(r.ok, false);
     assert.strictEqual(r.code, 'NOT_FOUND');
-    assert.strictEqual(r.message, '沒有這個工作');
+    assert.strictEqual(r.message, '找不到這個背景工作');   // 畫面文字是人話，代號留在 code 欄位給程式判斷
   });
 });
 

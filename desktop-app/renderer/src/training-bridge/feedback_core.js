@@ -480,7 +480,7 @@
       var source = normSource(o2.source || { kind: 'ai', name: 'AI' });
       return commitMessage([text], function () { return text; }, {
         type: o2.type === 'decision' || !o2.type ? 'decision' : toStr(o2.type),
-        status: 'done', source: source, replyTo: typeof o2.replyTo === 'string' ? o2.replyTo : null
+        status: o2.status === 'failed' ? 'failed' : 'done', source: source, replyTo: typeof o2.replyTo === 'string' ? o2.replyTo : null
       });
     }
 
@@ -705,49 +705,83 @@
   //   status(id) → {ok, job}；list() → {ok, jobs, total, truncated}；cancel(id) → {ok, id, state, processLeft?, alreadyFinished?}
   //   錯誤一律 {ok:false, code, message}；這裡把它們轉成安全的 unknown 狀態與一行原因，不拋出。
   //   取消同一個工作時，送出中的第二次點擊不會再呼叫服務（冪等＋單飛）。
-  function createTaskSource(service) {
+  // ── 背景服務的呼叫包裝：任何例外或 {ok:false} 都轉成一行人話；原始錯誤只交給 opts.diag（記主控台與診斷訊息），不給畫面。
+  var SERVICE_NOT_READY_MSG = '背景服務尚未就緒，重新啟動 app 後再試';
+  var SERVICE_UNAVAILABLE_MSG = '背景服務暫時無法使用，稍後再試';
+  var SERVICE_RAW_PATTERN = /No handler registered|Error invoking remote method|fa:trainsvc|is not a function|is not defined|Cannot read propert|undefined/i;
+  function humanServiceMessage(code, raw) {
+    if (code === 'NO_PYTHON') return '背景服務尚未設定執行環境，請聯絡開發者';
+    if (code === 'SCRIPT_MISSING') return '背景服務元件不完整，更新後再試';
+    if (code === 'NOT_FOUND') return '找不到這個背景工作';
+    if (code === 'BAD_SPEC' || code === 'BAD_KIND' || code === 'BAD_PATH') return '背景工作的設定有誤，請檢查後再送出';
+    return SERVICE_RAW_PATTERN.test(String(raw || '')) ? SERVICE_NOT_READY_MSG : SERVICE_UNAVAILABLE_MSG;
+  }
+  function serviceRawText(v) {
+    var s = v && typeof v === 'object' ? (v.message || '') : v;
+    return String(s == null ? '' : s).split(String.fromCharCode(10))[0].slice(0, 300);
+  }
+  function createTaskSource(service, opts) {
+    var o = Object.assign({ diag: function () {} }, opts || {});
     var inFlight = Object.create(null);
-    var NL2 = String.fromCharCode(10);
-    function call(fn) { return Promise.resolve().then(fn); }
-    function oneLine(v, n) { return clamp(redact(toStr(v).split(NL2)[0]), n); }
-    function errText(r, fallback) {
-      var code = r && typeof r.code === 'string' && r.code ? r.code : fallback;
-      return oneLine(code + '：' + toStr(r && r.message ? r.message : ''), 200);
+    var health = { ok: true, message: '' };
+    function setOk() { health = { ok: true, message: '' }; }
+    function fail(code, raw) {
+      var human = humanServiceMessage(code, raw);
+      health = { ok: false, message: human };
+      try { o.diag(serviceRawText(raw) || code || 'unknown', human); } catch (_) { /* 診斷失敗不影響畫面 */ }
+      return human;
+    }
+    // 統一呼叫：回傳 Promise，永遠 resolve 成 {ok, value|code, raw}
+    function callSvc(fn) {
+      return Promise.resolve().then(fn).then(function (r) {
+        if (r && r.ok === true) return { ok: true, value: r };
+        return { ok: false, code: r && typeof r.code === 'string' ? r.code : 'SERVICE_ERROR', raw: r && r.message ? r.message : (r && r.code) || 'unknown' };
+      }, function (e) {
+        return { ok: false, code: 'THREW', raw: (e && e.message) || String(e) };
+      });
     }
     function list() {
-      return call(function () { return service.list(); }).then(function (r) {
-        if (!r || r.ok !== true || !Array.isArray(r.jobs)) {
-          return [normalizeTask({ id: '', state: 'unknown', reason: errText(r, 'LIST_FAILED') })];
+      return callSvc(function () { return service.list(); }).then(function (res) {
+        if (!res.ok || !Array.isArray(res.value.jobs)) {
+          fail(res.code === 'THREW' ? 'THREW' : res.code, res.raw);
+          return [];   // 不產生假資料；畫面改顯示「背景服務未載入」
         }
-        return r.jobs.slice(0, 50).map(normalizeTask);   // 服務最多回 100 筆；面板只畫 50 筆
-      }, function (e) {
-        return [normalizeTask({ id: '', state: 'unknown', reason: oneLine((e && e.message) || e, 200) })];
+        setOk();
+        return res.value.jobs.slice(0, 50).map(normalizeTask);   // 服務最多回 100 筆；面板只畫 50 筆
       });
     }
     function status(id) {
-      return call(function () { return service.status(id); }).then(function (r) {
-        if (r && r.ok === true && isObj(r.job)) return normalizeTask(r.job);
-        return normalizeTask({ id: toStr(id), state: 'unknown', reason: errText(r, 'STATUS_FAILED') });
-      }, function (e) {
-        return normalizeTask({ id: toStr(id), state: 'unknown', reason: oneLine((e && e.message) || e, 200) });
+      return callSvc(function () { return service.status(id); }).then(function (res) {
+        if (res.ok && isObj(res.value.job)) { setOk(); return normalizeTask(res.value.job); }
+        var human = res.ok ? SERVICE_UNAVAILABLE_MSG : fail(res.code, res.raw);
+        return normalizeTask({ id: toStr(id), state: 'unknown', reason: human });
       });
     }
     function cancel(id) {
       var key = toStr(id);
       if (inFlight[key]) return Promise.resolve({ ok: false, code: 'IN_FLIGHT', message: '取消已送出，等待回覆' });
       inFlight[key] = true;
-      return call(function () { return service.cancel(key); }).then(function (r) {
+      return callSvc(function () { return service.cancel(key); }).then(function (res) {
         delete inFlight[key];
-        if (r && r.ok === true) {
-          return { ok: true, id: key, state: toStr(r.state), alreadyFinished: r.alreadyFinished === true, processLeft: r.processLeft !== false };
-        }
-        return { ok: false, code: (r && r.code) || 'CANCEL_FAILED', message: errText(r, 'CANCEL_FAILED').replace(/^[^：]*：/, '') };
-      }, function (e) {
-        delete inFlight[key];
-        return { ok: false, code: 'CANCEL_FAILED', message: oneLine((e && e.message) || e, 200) };
+        if (res.ok) return { ok: true, id: key, state: toStr(res.value.state), alreadyFinished: res.value.alreadyFinished === true, processLeft: res.value.processLeft !== false };
+        var human = fail(res.code, res.raw);
+        return { ok: false, code: res.code === 'THREW' ? 'CANCEL_FAILED' : res.code, message: human };
       });
     }
-    return { list: list, status: status, cancel: cancel };
+    function start(spec) {
+      return callSvc(function () { return service.start(spec); }).then(function (res) {
+        if (res.ok) { setOk(); return res.value; }
+        return { ok: false, code: res.code, message: fail(res.code, res.raw) };
+      });
+    }
+    function readEvents(id, fromSeq, limit) {
+      return callSvc(function () { return service.readEvents(id, fromSeq, limit); }).then(function (res) {
+        if (res.ok) return res.value;
+        return { ok: false, code: res.code, message: fail(res.code, res.raw), events: [] };
+      });
+    }
+    return { list: list, status: status, cancel: cancel, start: start, readEvents: readEvents,
+      health: function () { return { ok: health.ok, message: health.message }; } };
   }
 
   function firstLine(s) { return toStr(s).split(String.fromCharCode(10))[0]; }
@@ -1123,6 +1157,8 @@
     '.fa-msgc-detail,.fa-msgc-f-detail{background:var(--fa-msg-detail-bg);color:var(--fa-msg-detail-fg);border:1px solid var(--fa-msg-border);border-radius:8px;padding:8px;white-space:pre-wrap;font-size:12px;}',
     '.fa-msgc-f-meta,.fa-msgc-f-count,.fa-msgc-f-head,.fa-msgc-tasks-title,.fa-msgc-tasktext,.fa-msgc-toast,.fa-msgc-empty,.fa-msgc-tasks{color:var(--fa-msg-detail-fg);font-size:12px;}',
     '.fa-msgc-task{padding:6px 0;border-bottom:1px solid var(--fa-msg-border);}',
+    '.fa-msgc-unavail{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fa-msg-detail-fg);padding:6px 0;}',
+    '.fa-msgc-unavail-text{flex:1 1 auto;}',
     '.fa-msgc-track{height:6px;border-radius:3px;background:var(--fa-msg-status-bg);overflow:hidden;margin-bottom:4px;}',
     '.fa-msgc-bar{height:6px;border-radius:3px;background:var(--fa-msg-acc);}',
     '.fa-msgc button,.fa-msgc select,.fa-msgc input,.fa-train-feedback{background:var(--fa-msg-chip-bg);color:var(--fa-msg-chip-fg);border:1px solid var(--fa-msg-chip-border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;font-family:inherit;}',
@@ -1195,7 +1231,7 @@
   function createMessageCenter(doc, opts) {
     var o = Object.assign({ store: null, taskSource: null, now: function () { return Date.now(); },
       rowH: 44, viewportH: 320, pollMs: 2000, throttleMs: 1000,
-      setInterval: function (f, ms) { return setInterval(f, ms); }, clearInterval: function (h) { clearInterval(h); } }, opts || {});
+      setTimeout: function (f, ms) { return setTimeout(f, ms); }, clearTimeout: function (h) { clearTimeout(h); }, maxBackoffMs: 60000 }, opts || {});
     var NL = String.fromCharCode(10);
     var root = doc.createElement('div');
     root.className = 'fa-msgc';
@@ -1226,10 +1262,15 @@
     }
     function note(t) { emptyNote.textContent = t; if (emptyNote.style) emptyNote.style.display = t ? '' : 'none'; }
     var toast = doc.createElement('div'); toast.className = 'fa-msgc-toast';
-    [head, listBox, detail, nav, tasksTitle, tasksBox, toast].forEach(function (n) { root.appendChild(n); });
+    var unavailRow = doc.createElement('div'); unavailRow.className = 'fa-msgc-unavail';
+    if (unavailRow.style) unavailRow.style.display = 'none';
+    var unavailText = doc.createElement('span'); unavailText.className = 'fa-msgc-unavail-text';
+    var retryBtn = doc.createElement('button'); retryBtn.className = 'fa-msgc-retry'; retryBtn.textContent = '重試';
+    unavailRow.appendChild(unavailText); unavailRow.appendChild(retryBtn);
+    [head, listBox, detail, nav, tasksTitle, unavailRow, tasksBox, toast].forEach(function (n) { root.appendChild(n); });
 
     var RECENT_N = o.recentN > 0 ? Math.floor(o.recentN) : 20;   // 面板只留最近 RECENT_N 則；完整列表在對話框裡
-    var msgs = [], openId = null, openPage = 1, taskRows = Object.create(null), pollHandle = null, isOpen = false;
+    var msgs = [], openId = null, openPage = 1, taskRows = Object.create(null), isOpen = false;
     var view = createListView(doc, listBox, { rowH: o.rowH, viewportH: o.viewportH, overscan: 3, render: renderRow });
 
     function firstLine(s) { return toStr(s).split(NL)[0]; }
@@ -1279,16 +1320,26 @@
     }
     function showToast(t) { toast.textContent = clamp(t, 200); }
 
+    // ── 背景工作：服務不可用時只顯示一行狀態＋重試，不顯示假資料；輪詢失敗時指數退避，恢復後自動回到正常 ──
+    function showUnavailable(show, msg) {
+      if (unavailRow.style) unavailRow.style.display = show ? '' : 'none';
+      unavailText.textContent = show ? '背景服務未載入（' + String(msg || '').replace(/^背景服務/, '') + '）' : '';
+    }
+    function setRowsVisible(on) {
+      Object.keys(taskRows).forEach(function (id) { if (taskRows[id].el.style) taskRows[id].el.style.display = on ? '' : 'none'; });
+    }
     function refreshTasks() {
-      if (!o.taskSource) { note('背景服務未連線'); return; }
-      o.taskSource.list().then(function (list) {
+      if (!o.taskSource) { note('背景服務未連線'); showUnavailable(false); return Promise.resolve(false); }
+      return o.taskSource.list().then(function (list) {
+        var h = o.taskSource.health();
+        if (!h.ok) { showUnavailable(true, h.message); setRowsVisible(false); note(''); return false; }
+        showUnavailable(false); setRowsVisible(true);
         var seen = Object.create(null);
         lastPlaced = null;
         note(list.length ? '' : '目前沒有背景工作');
         list.forEach(function (t) {
           seen[t.id] = true;
-          var row = taskRows[t.id];   // 列依服務回傳順序（最新在前）重新排好：同一節點 appendChild 會移到最後
-
+          var row = taskRows[t.id];   // 列依服務回傳順序（最新在前）重新排好
           if (!row) {
             var el = doc.createElement('div'); el.className = 'fa-msgc-task';
             var bar = doc.createElement('div'); bar.className = 'fa-msgc-bar';
@@ -1319,8 +1370,27 @@
         Object.keys(taskRows).forEach(function (id) {
           if (!seen[id]) { tasksBox.removeChild(taskRows[id].el); delete taskRows[id]; }
         });
-      }, function () { note('背景服務暫時讀不到'); });
+        return true;
+      }, function () { showUnavailable(true, SERVICE_UNAVAILABLE_MSG); setRowsVisible(false); note(''); return false; });
     }
+    // 輪詢：成功時固定間隔；失敗時 pollMs × 2^次數，上限 maxBackoffMs；重試鈕按下或恢復後立即重設
+    var pollTimer = null, taskFails = 0;
+    function pollDelay() { return taskFails > 0 ? Math.min(o.maxBackoffMs, o.pollMs * Math.pow(2, Math.min(taskFails, 16))) : o.pollMs; }
+    function schedulePoll() {
+      if (!isOpen || !o.taskSource) return;
+      if (pollTimer != null) o.clearTimeout(pollTimer);
+      pollTimer = o.setTimeout(function () { pollTimer = null; refreshAndPoll(); }, pollDelay());
+    }
+    function refreshAndPoll() {
+      if (!isOpen || !o.taskSource) return Promise.resolve(false);
+      return refreshTasks().then(function (ok) { taskFails = ok ? 0 : taskFails + 1; schedulePoll(); return ok; },
+        function () { taskFails++; schedulePoll(); return false; });
+    }
+    retryBtn.onclick = function () {
+      taskFails = 0;
+      if (pollTimer != null) { o.clearTimeout(pollTimer); pollTimer = null; }
+      refreshAndPoll();
+    };
 
     // 最近列表捲動：只重繪可視範圍
     listBox.onscroll = function () { view.refresh(listBox.scrollTop || 0, listBox.clientHeight || o.viewportH); };
@@ -1335,7 +1405,6 @@
     allBtn.onclick = function () { dialog.open(); };
     function refreshAll() { if (!isOpen) return; refreshMessages(); }
     var throttledMessages = createThrottle(function () { refreshAll(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
-    var throttledTasks = createThrottle(function () { if (isOpen) refreshTasks(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
     var offStore = o.store && o.store.onChange ? o.store.onChange(function () { throttledMessages(); }) : function () {};
 
     return {
@@ -1343,18 +1412,17 @@
       dialog: dialog,
       open: function () {
         isOpen = true; if (root.style) root.style.display = '';
-        refreshMessages(); refreshTasks();
-        if (!pollHandle && o.taskSource) pollHandle = o.setInterval(function () { throttledTasks(); }, o.pollMs);
+        refreshMessages(); refreshAndPoll();
       },
       close: function () {
         isOpen = false; if (root.style) root.style.display = 'none';
-        if (pollHandle) { o.clearInterval(pollHandle); pollHandle = null; }
+        if (pollTimer != null) { o.clearTimeout(pollTimer); pollTimer = null; }
       },
       isOpen: function () { return isOpen; },
       refreshMessages: refreshMessages,
       refreshTasks: refreshTasks,
       select: select,
-      dispose: function () { offStore(); dialog.dispose(); if (pollHandle) o.clearInterval(pollHandle); },
+      dispose: function () { offStore(); dialog.dispose(); if (pollTimer != null) o.clearTimeout(pollTimer); },
       _taskRows: function () { return Object.keys(taskRows).length; },
       _view: view,
       _lists: { recent: listBox }
