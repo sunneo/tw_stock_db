@@ -350,6 +350,8 @@ function patchCloudflareWording(root) {
     chatList: true,
   });
   window.fa = fa; // 方便除錯；正式功能不依賴這個全域變數
+  // 訓練結果回饋進 AI 對話（desktop-app/docs/DESIGN.guided-training-feedback.md）：把這個實例交給回饋器。沒有回饋器也不影響啟動。
+  try { if (window.FaTrainingFeedback && typeof window.FaTrainingFeedback.attach === 'function') window.FaTrainingFeedback.attach(fa); } catch (_) {}
 
   // tw_stock_db客製: 2026-09-17使用者回報——模型常常把自己當成純網頁小
   // 工具，遇到「幫我存這個檔案」「讀取我電腦上的XX」這類要求會先入為主
