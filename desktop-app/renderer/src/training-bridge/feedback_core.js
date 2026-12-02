@@ -19,7 +19,7 @@
   var MAX_CHARS = 1500;        // 摘要＋建議下一步合計的硬上限（字元）
   var LINE_MAX = 160;          // 單行上限
   var MSG_HEAD = '[系統訊息·訓練回饋]';
-  var NEXT_STEP = '建議的下一步（只回一個字母）：A 繼續訓練｜B 調參後重訓｜C 停止並評量';
+  var NEXT_STEP = '建議的下一步（只回一個字母）：A 繼續訓練｜B 調參後重訓｜C 停止並評量。回覆使用者時不要提內部 id（rpt_ 開頭的代號），改說「第幾次訓練」「剛才那次」。';
   var KINDS = { start: 1, step: 1, loss: 1, eval: 1, done: 1, error: 1, anomaly: 1 };
 
   function isObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
@@ -218,7 +218,7 @@
         var msg = buildMessage(text);
         sentAt.push(t);
         stats.sent++;
-        o.send(msg, { view: text, count: rep ? rep.items : sum.count, reportId: rep ? rep.reportId : null, messageId: rep ? rep.messageId : null });   // view＝給 UI 的摘要；msg＝給模型的完整訊息
+        o.send(msg, { view: rep && typeof rep.viewText === 'string' ? rep.viewText : text, count: rep ? rep.items : sum.count, reportId: rep ? rep.reportId : null, messageId: rep ? rep.messageId : null });   // view＝給 UI 的摘要；msg＝給模型的完整訊息
         return true;
       } catch (e) { internalError(e); return false; }
     }
@@ -419,7 +419,9 @@
       var pages = packPages(items, BODY_MAX);
       var N = pages.length, M = 0;
       pages.forEach(function (pg) { if (pg.length > M) M = pg.length; });
-      var summaryText = summaryFor(id, N, M);
+      var sums = summaryFor(id, N, M);
+      var summaryText = typeof sums === 'string' ? sums : sums.view;   // 使用者看到的（不含內部代號）
+      var modelText = typeof sums === 'string' ? sums : sums.model;   // 給模型的（含完整內容代號）
       putRec(id, { pages: pages, n: lines.length, N: N, M: M });
       var m = {
         id: 'msg_' + seq, reportId: id, time: Number(o.now()),
@@ -430,7 +432,7 @@
       msgs.push(m);
       evict();
       notify();
-      return { reportId: id, messageId: m.id, summaryText: summaryText, pages: N, items: lines.length, perPage: M };
+      return { reportId: id, messageId: m.id, summaryText: modelText, viewText: summaryText, pages: N, items: lines.length, perPage: M };
     }
 
     // 一批訓練事件 → 一則訊息＋一份完整內容。meta 可帶 {source, replyTo}。沒有可顯示的項目回傳 null。
@@ -450,11 +452,17 @@
       var source = m0.source ? normSource(m0.source) : sourceFromEvents(list);
       return commitMessage(lines, function (id, N, M) {
         var NL = String.fromCharCode(10);
-        var footer = '完整內容代號：' + id + '；共 ' + N + ' 頁、' + lines.length + ' 項，每頁最多 ' + M + ' 項（末頁可能較少）。' + NL +
+        // 給模型：含完整內容代號（模型要用 read_training_page 讀）
+        var footerModel = '完整內容代號：' + id + '；共 ' + N + ' 頁、' + lines.length + ' 項，每頁最多 ' + M + ' 項（末頁可能較少）。' + NL +
           '尚未讀取：還有 ' + N + ' 頁未讀（用 read_training_page("' + id + '", 頁碼) 讀取第 1 到 ' + N + ' 頁）。';
-        var sum = summarize(list, { maxChars: SUMMARY_BUDGET - footer.length - 1, tail: '（其餘見下方完整內容）' }).text;
-        var text = (sum ? sum + NL : '') + footer;
-        return text.length > SUMMARY_BUDGET ? text.slice(0, SUMMARY_BUDGET) : text;
+        // 給使用者看：不含內部代號
+        var footerView = '共 ' + N + ' 頁、' + lines.length + ' 項（每頁最多 ' + M + ' 項，末頁可能較少）。' + NL +
+          '尚未讀取：還有 ' + N + ' 頁未讀（點開後可逐頁閱讀）。';
+        var sumM = summarize(list, { maxChars: SUMMARY_BUDGET - footerModel.length - 1, tail: '（其餘見下方完整內容）' }).text;
+        var sumV = summarize(list, { maxChars: SUMMARY_BUDGET - footerView.length - 1, tail: '（其餘見完整內容）' }).text;
+        var model = (sumM ? sumM + NL : '') + footerModel;
+        var view = (sumV ? sumV + NL : '') + footerView;
+        return { model: model.slice(0, SUMMARY_BUDGET), view: view.slice(0, SUMMARY_BUDGET) };
       }, {
         type: errs ? 'error' : anomalies ? 'anomaly' : 'training',
         status: errs ? 'failed' : done ? 'done' : 'running',
@@ -467,13 +475,35 @@
     // opts：{source:{kind:'ai'|'user',name}, replyTo, text, type?}
     function addNote(opts) {
       var o2 = isObj(opts) ? opts : {};
-      var text = redact(toStr(o2.text)).slice(0, SUMMARY_BUDGET);   // 保留換行，只截長度
+      var text = redact(toStr(o2.text)).replace(/rpt_[0-9a-z_]+/g, '（內部代號）').slice(0, SUMMARY_BUDGET);   // 保留換行，只截長度；內部代號不給使用者看
       if (!text) return null;
       var source = normSource(o2.source || { kind: 'ai', name: 'AI' });
       return commitMessage([text], function () { return text; }, {
         type: o2.type === 'decision' || !o2.type ? 'decision' : toStr(o2.type),
         status: 'done', source: source, replyTo: typeof o2.replyTo === 'string' ? o2.replyTo : null
       });
+    }
+
+    // 大段文字（例如 10 MB 的日誌或輸出）：不截每一行，只分頁；摘要與提示只放開頭一小段。上限 MAX_TEXT 字元。
+    var MAX_TEXT = 12 * 1024 * 1024;
+    function addText(text, meta) {
+      var m0 = isObj(meta) ? meta : {};
+      var full = toStr(text);
+      var truncated = full.length > MAX_TEXT;
+      if (truncated) full = full.slice(0, MAX_TEXT);
+      var NL2 = String.fromCharCode(10);
+      var lines = full.split(NL2);
+      if (truncated) lines.push('（已截到 ' + MAX_TEXT + ' 字元，其餘未保存）');
+      if (!lines.length || !full) return null;
+      var source = m0.source ? normSource(m0.source) : normSource({ kind: 'system', name: '長文字' });
+      var head = redact(full.slice(0, 200).replace(/s+/g, ' '));
+      return commitMessage(lines, function (id, N, M) {
+        var footerModel = '完整內容代號：' + id + '；共 ' + N + ' 頁。' + NL2 + '尚未讀取：還有 ' + N + ' 頁未讀（用 read_training_page("' + id + '", 頁碼) 讀取第 1 到 ' + N + ' 頁）。';
+        var footerView = '共 ' + N + ' 頁（點開後可逐頁閱讀）。' + NL2 + '尚未讀取：還有 ' + N + ' 頁未讀。';
+        var model = head + (full.length > 200 ? '…' : '') + NL2 + footerModel;
+        var view = head + (full.length > 200 ? '…' : '') + NL2 + footerView;
+        return { model: model.slice(0, SUMMARY_BUDGET), view: view.slice(0, SUMMARY_BUDGET) };
+      }, { type: toStr(m0.type) || 'training', status: 'done', source: source, replyTo: typeof m0.replyTo === 'string' ? m0.replyTo : null });
     }
 
     // AI 與使用者共用：讀一頁。永遠回傳結構化結果，不拋出。
@@ -548,7 +578,7 @@
       return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
     }
     function stats() { return { count: msgs.length, unread: unreadCount(), dropped: dropped, reports: Object.keys(reports).length }; }
-    return { addReport: addReport, addNote: addNote, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
+    return { addReport: addReport, addNote: addNote, addText: addText, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
       markRead: markRead, markAllRead: markAllRead, onChange: onChange, stats: stats,
       snapshot: snapshot, restore: restore };
   }
@@ -591,10 +621,13 @@
     var o = Object.assign({ rowH: 40, viewportH: 300, overscan: 3, render: function () {} }, opts || {});
     var inner = doc.createElement('div');
     var pool = Object.create(null), total = 0, created = 0;
+    if (inner.style) { inner.style.position = 'relative'; inner.style.width = '100%'; }
     container.appendChild(inner);
     function setTotal(n) { total = Math.max(0, Number(n) || 0); if (inner.style) inner.style.height = (total * o.rowH) + 'px'; }
-    function refresh(scrollTop) {
-      var r = visibleRange({ total: total, rowH: o.rowH, viewportH: o.viewportH, scrollTop: scrollTop, overscan: o.overscan });
+    // refresh(scrollTop, viewportH)：viewportH 省略時用建立時的值；列以絕對定位排在自己的位置上
+    function refresh(scrollTop, viewportH) {
+      var vh = typeof viewportH === 'number' && viewportH > 0 ? viewportH : o.viewportH;
+      var r = visibleRange({ total: total, rowH: o.rowH, viewportH: vh, scrollTop: scrollTop, overscan: o.overscan });
       Object.keys(pool).forEach(function (k) {
         var i = Number(k);
         if (i < r.start || i >= r.end) { inner.removeChild(pool[k]); delete pool[k]; }
@@ -603,7 +636,10 @@
         var node = pool[i];
         if (!node) {
           node = doc.createElement('div');
-          if (node.style) node.style.top = (i * o.rowH) + 'px';
+          if (node.style) {
+            node.style.position = 'absolute'; node.style.left = '0'; node.style.right = '0';
+            node.style.height = o.rowH + 'px'; node.style.top = (i * o.rowH) + 'px';
+          }
           pool[i] = node; created++;
           inner.appendChild(node);
         }
@@ -714,6 +750,7 @@
     return { list: list, status: status, cancel: cancel };
   }
 
+  function firstLine(s) { return toStr(s).split(String.fromCharCode(10))[0]; }
   // 完整時間：本地時區，日期＋時分秒（YYYY-MM-DD HH:MM:SS）。無效時間回傳「—」。
   function formatLocalTime(ms) {
     var d = new Date(Number(ms));
@@ -727,7 +764,8 @@
   function sourceLabel(src) {
     var s = isObj(src) ? src : {};
     var base = SOURCE_LABEL[s.kind] || '未知';
-    return s.name ? base + '：' + clamp(s.name, 40) : base;
+    var name = s.name ? clamp(s.name, 40) : '';
+    return name && name !== base ? base + '：' + name : base;   // 名稱與類別相同時不重複（例如「使用者：使用者」）
   }
   // 篩選＋排序（時間倒序，同一時間以編號倒序）。f：{type, status, read('all'|'unread'|'read'), source, query}
   function filterMessages(list, f) {
@@ -751,6 +789,406 @@
     });
   }
 
+  // ── 查看所有訊息：編輯器式的模態對話框 ──
+  //   左：訊息列表（虛擬捲動，未讀粗體）；右：所選訊息的完整內容（唯讀、等寬、行號、分頁虛擬渲染）；
+  //   頂部：搜尋與篩選；底部：狀態列。鍵盤：↑↓ 切換、Enter 開啟、Esc 關閉、Ctrl+F 搜尋、Home／End 首尾、
+  //   PageUp／PageDown 換頁（內容區）、Alt+←／→ 換頁。拖曳分隔線調寬（記住寬度）；標題列可拖曳移動。
+  //   新事件進來只更新變動的列；不重設捲動、選取與搜尋。
+  function createMessageDialog(doc, opts) {
+    var o = Object.assign({ store: null, now: function () { return Date.now(); }, rowH: 30, detailLineH: 18,
+      storage: null, onClose: function () {}, minListW: 220, minDetailW: 320, defaultListW: 380,
+      storageKey: 'fa.msgDialog.listW', throttleMs: 300,
+      setTimeout: function (f, ms) { return setTimeout(f, ms); } }, opts || {});
+    var NL = String.fromCharCode(10);
+    var TYPE_LBL = { training: '訓練', error: '錯誤', anomaly: '異常', decision: '決定' };
+    var st = { open: false, sel: null, page: 1, rows: [], listW: null, cache: null, dx: 0, dy: 0, dragging: null, splitting: null };
+    function css(el, text) { if (el && el.style) el.style.cssText = text; }
+    function mk(tag, cls, text) { var n = doc.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+    function mkSelect(cls, options) {
+      var sel = mk('select', cls);
+      options.forEach(function (pair) { var op = mk('option'); op.value = pair[0]; op.textContent = pair[1]; sel.appendChild(op); });
+      return sel;
+    }
+    function fmt(ms) { return formatLocalTime(ms); }
+    function allMsgs() { return o.store ? o.store.listMessages() : []; }
+    function findMsg(mid) { var all = allMsgs(); for (var i = 0; i < all.length; i++) { if (all[i].id === mid) return all[i]; } return null; }
+
+    // ── 外框與標題列 ──
+    var overlay = mk('div', 'fa-msgd-overlay');
+    css(overlay, 'position:fixed; left:0; top:0; right:0; bottom:0; display:none; align-items:center; justify-content:center; z-index:2147483200;');
+    var dlg = mk('div', 'fa-msgd');
+    dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); dlg.setAttribute('aria-label', '訊息中心：全部訊息'); dlg.tabIndex = -1;
+    css(dlg, 'position:relative; width:min(1100px, 92vw); height:min(720px, 86vh); min-width:640px; min-height:420px; display:flex; flex-direction:column; overflow:hidden; resize:both; border-radius:10px;');
+    var title = mk('div', 'fa-msgd-title');
+    var titleText = mk('span', null, '訊息中心：全部訊息');
+    var closeBtn = mk('button', 'fa-msgd-close', '×');
+    closeBtn.setAttribute('aria-label', '關閉');
+    title.appendChild(titleText); title.appendChild(closeBtn);
+
+    // ── 頂部工具列 ──
+    var tools = mk('div', 'fa-msgd-tools');
+    var search = mk('input', 'fa-msgd-search');
+    search.placeholder = '搜尋摘要（Ctrl+F）'; search.setAttribute('aria-label', '搜尋摘要');
+    var fSource = mkSelect('fa-msgd-f-source', [['all', '全部來源'], ['training-service', '訓練服務'], ['ai', 'AI'], ['user', '使用者'], ['system', '系統']]);
+    var fType = mkSelect('fa-msgd-f-type', [['all', '全部類型'], ['training', '訓練'], ['error', '錯誤'], ['anomaly', '異常'], ['decision', '決定']]);
+    var fStatus = mkSelect('fa-msgd-f-status', [['all', '全部狀態'], ['running', '進行中'], ['done', '完成'], ['failed', '失敗']]);
+    var fRead = mkSelect('fa-msgd-f-read', [['all', '全部'], ['unread', '未讀'], ['read', '已讀']]);
+    var markAll = mk('button', 'fa-msgd-markall', '全部標已讀');
+    [search, fSource, fType, fStatus, fRead, markAll].forEach(function (n) { tools.appendChild(n); });
+
+    // ── 主體：左列表、分隔線、右詳情 ──
+    var body = mk('div', 'fa-msgd-body');
+    var left = mk('div', 'fa-msgd-left');
+    var listHead = mk('div', 'fa-msgd-listhead', '時間｜來源｜類型｜狀態｜摘要');
+    var listBox = mk('div', 'fa-msgd-list');
+    listBox.setAttribute('role', 'listbox'); listBox.setAttribute('aria-label', '訊息列表'); listBox.tabIndex = 0;
+    left.appendChild(listHead); left.appendChild(listBox);
+    var split = mk('div', 'fa-msgd-split');
+    split.setAttribute('role', 'separator'); split.setAttribute('aria-orientation', 'vertical'); split.setAttribute('aria-label', '拖曳調整列表寬度');
+    var right = mk('div', 'fa-msgd-right');
+    var meta = mk('div', 'fa-msgd-meta');
+    var jumpBtn = mk('button', 'fa-msgd-jump', '跳到被回應的那則');
+    css(jumpBtn, 'display:none;');
+    var nav = mk('div', 'fa-msgd-nav');
+    var prevBtn = mk('button', 'fa-msgd-prev', '上一頁');
+    var nextBtn = mk('button', 'fa-msgd-next', '下一頁');
+    var goInput = mk('input', 'fa-msgd-goinput'); goInput.type = 'number'; goInput.min = '1'; goInput.setAttribute('aria-label', '跳到第幾頁');
+    var goBtn = mk('button', 'fa-msgd-go', '跳到第 N 頁');
+    var pageLabel = mk('span', 'fa-msgd-pagelabel', '');
+    [prevBtn, nextBtn, goInput, goBtn, pageLabel].forEach(function (n) { nav.appendChild(n); });
+    var content = mk('div', 'fa-msgd-content');
+    content.tabIndex = 0; content.setAttribute('aria-label', '訊息內容（唯讀）');
+    right.appendChild(meta); right.appendChild(jumpBtn); right.appendChild(nav); right.appendChild(content);
+    body.appendChild(left); body.appendChild(split); body.appendChild(right);
+
+    // ── 底部狀態列 ──
+    var statusBar = mk('div', 'fa-msgd-status');
+
+    dlg.appendChild(title); dlg.appendChild(tools); dlg.appendChild(body); dlg.appendChild(statusBar);
+    overlay.appendChild(dlg);
+
+    // ── 虛擬列表（列表與內容都只建立可視範圍的節點）──
+    function vhOf(el) { return el && el.clientHeight ? el.clientHeight : 420; }
+    function renderRow(node, i) {
+      var m = st.rows[i];
+      if (!m) return;
+      var selected = st.sel === m.id;
+      var key = [m.id, m.read, m.status, selected, firstLine(m.summary)].join('|');
+      if (node._k === key) return;
+      node._k = key;
+      node.className = 'fa-msgd-row' + (m.read ? '' : ' unread') + (selected ? ' sel' : '') + (m.status === 'failed' ? ' failed' : '');
+      node.setAttribute('role', 'option'); node.setAttribute('aria-selected', selected ? 'true' : 'false');
+      node.textContent = fmt(m.time) + '｜' + sourceLabel(m.source) + '｜' + (TYPE_LBL[m.type] || m.type) + '｜' +
+        (STATE_LABEL[m.status] || m.status) + '｜' + clamp(firstLine(m.summary), 90);
+      node.onclick = function () { select(m.id); };
+    }
+    var listView = createListView(doc, listBox, { rowH: o.rowH, viewportH: 420, overscan: 4, render: renderRow });
+    function pageLines() {
+      var m = findMsg(st.sel);
+      if (!m || !o.store) return [];
+      var key = m.id + '#' + st.page;
+      if (st.cache && st.cache.key === key) return st.cache.lines;
+      var r = o.store.readPage(m.reportId, st.page);
+      var lines = r.ok ? r.text.split(NL) : ['讀取失敗：' + r.error.message];
+      st.cache = { key: key, lines: lines, pages: r.ok ? r.pages : 0 };
+      return lines;
+    }
+    function renderLine(node, n) {
+      var lines = pageLines();
+      if (n >= lines.length) return;
+      if (!node._built) {
+        node.num = mk('span', 'fa-msgd-ln'); node.txt = mk('span', 'fa-msgd-tx');
+        node.appendChild(node.num); node.appendChild(node.txt); node._built = true;
+      }
+      node.className = 'fa-msgd-line';
+      node.num.textContent = String(n + 1);
+      node.txt.textContent = lines[n];
+    }
+    var lineView = createListView(doc, content, { rowH: o.detailLineH, viewportH: 420, overscan: 8, render: renderLine });
+
+    // ── 列表與詳情的刷新（都只動變動的部分）──
+    function refreshList() {
+      var all = allMsgs();
+      st.rows = filterMessages(all, { type: fType.value, status: fStatus.value, read: fRead.value, source: fSource.value, query: search.value });
+      listView.setTotal(st.rows.length);
+      listView.refresh(listBox.scrollTop || 0, vhOf(listBox));
+      updateStatus();
+    }
+    function showMeta() {
+      var m = findMsg(st.sel);
+      if (!m) { meta.textContent = '請選取一則訊息'; css(jumpBtn, 'display:none;'); return; }
+      var replies = allMsgs().filter(function (x) { return x.replyTo === m.id; }).length;
+      var parts = ['時間：' + fmt(m.time), '來源：' + sourceLabel(m.source), '類型：' + (TYPE_LBL[m.type] || m.type)];
+      if (replies) parts.push('已有 ' + replies + ' 則回應');
+      meta.textContent = parts.join('｜');
+      css(jumpBtn, m.replyTo ? '' : 'display:none;');
+    }
+    function showPage() {
+      var m = findMsg(st.sel);
+      var lines = pageLines();
+      var pages = st.cache && st.cache.pages ? st.cache.pages : 0;
+      lineView.setTotal(lines.length);
+      lineView.refresh(content.scrollTop || 0, vhOf(content));
+      pageLabel.textContent = m && pages ? '第 ' + st.page + ' / ' + pages + ' 頁' : '';
+      if (prevBtn.disabled !== undefined) { prevBtn.disabled = st.page <= 1; nextBtn.disabled = !pages || st.page >= pages; }
+      if (goInput.value !== undefined) goInput.value = String(st.page);
+      updateStatus();
+    }
+    function updateStatus() {
+      var all = allMsgs();
+      var unread = all.filter(function (x) { return !x.read; }).length;
+      var parts = ['共 ' + all.length + ' 則', '未讀 ' + unread, '符合 ' + st.rows.length + ' 則'];
+      var m = findMsg(st.sel);
+      if (m) parts.push('選取：' + fmt(m.time) + '（' + sourceLabel(m.source) + '）', '第 ' + st.page + ' / ' + (st.cache && st.cache.pages ? st.cache.pages : 0) + ' 頁');
+      statusBar.textContent = parts.join('｜');
+    }
+
+    // ── 選取、換頁、跳轉 ──
+    function select(mid) {
+      var m = findMsg(mid);
+      if (!m) return false;
+      st.sel = mid; st.page = 1; st.cache = null;
+      if (o.store) o.store.markRead(mid);   // 會觸發 onChange；這裡直接刷新，不等節流
+      refreshList(); showMeta(); content.scrollTop = 0; showPage();
+      return true;
+    }
+    function ensureVisible(idx) {
+      var vh = vhOf(listBox), top = idx * o.rowH, cur = listBox.scrollTop || 0;
+      if (top < cur) listBox.scrollTop = top;
+      else if (top + o.rowH > cur + vh) listBox.scrollTop = top + o.rowH - vh;
+      listView.refresh(listBox.scrollTop || 0, vh);
+    }
+    function move(delta) {
+      if (!st.rows.length) return false;
+      var idx = -1;
+      for (var i = 0; i < st.rows.length; i++) { if (st.rows[i].id === st.sel) { idx = i; break; } }
+      var target = idx < 0 ? (delta > 0 ? 0 : st.rows.length - 1) : Math.max(0, Math.min(st.rows.length - 1, idx + delta));
+      if (target === idx) return false;
+      select(st.rows[target].id);
+      ensureVisible(target);
+      return true;
+    }
+    function moveTo(which) { if (!st.rows.length) return false; var t = which === 'first' ? 0 : st.rows.length - 1; select(st.rows[t].id); ensureVisible(t); return true; }
+    function goPage(p) {
+      var m = findMsg(st.sel);
+      if (!m) return false;
+      var pages = st.cache && st.cache.pages ? st.cache.pages : 0;
+      if (typeof p !== 'number' || !isFinite(p) || Math.floor(p) !== p || p < 1 || p > pages) return false;
+      st.page = p; content.scrollTop = 0; st.cache = st.cache && st.cache.pages ? st.cache : null;
+      pageLines(); showPage();
+      return true;
+    }
+    function jumpTo(mid) {
+      if (!findMsg(mid)) { meta.textContent = '原訊息已丟棄或不存在'; css(jumpBtn, 'display:none;'); return false; }
+      fSource.value = 'all'; fType.value = 'all'; fStatus.value = 'all'; fRead.value = 'all'; search.value = '';
+      st.filter = null;
+      refreshList();
+      var idx = -1;
+      for (var i = 0; i < st.rows.length; i++) { if (st.rows[i].id === mid) { idx = i; break; } }
+      select(mid);
+      if (idx >= 0) ensureVisible(idx);
+      return true;
+    }
+
+    // ── 事件 ──
+    function onFilterChange() { listBox.scrollTop = 0; refreshList(); }
+    search.oninput = onFilterChange;
+    fSource.onchange = onFilterChange; fType.onchange = onFilterChange; fStatus.onchange = onFilterChange; fRead.onchange = onFilterChange;
+    markAll.onclick = function () { if (o.store) { o.store.markAllRead(); refreshList(); showMeta(); showPage(); } };
+    prevBtn.onclick = function () { goPage(st.page - 1); };
+    nextBtn.onclick = function () { goPage(st.page + 1); };
+    goBtn.onclick = function () { goPage(Number(goInput.value)); };
+    jumpBtn.onclick = function () { var m = findMsg(st.sel); if (m && m.replyTo) jumpTo(m.replyTo); };
+    closeBtn.onclick = function () { close(); };
+    listBox.onscroll = function () { listView.refresh(listBox.scrollTop || 0, vhOf(listBox)); };
+    content.onscroll = function () { lineView.refresh(content.scrollTop || 0, vhOf(content)); };
+    overlay.onclick = function (e) { if (e && e.target === overlay) close(); };
+
+    // 鍵盤（焦點在對話框內時）
+    function handleKey(ev) {
+      var k = ev.key, ctrl = ev.ctrlKey || ev.metaKey;
+      if (ctrl && (k === 'f' || k === 'F')) { search.focus(); return 'search'; }
+      if (k === 'Escape') { close(); return 'close'; }
+      var inSearch = ev.target === search;
+      if (inSearch && k !== 'Enter' && k !== 'ArrowDown' && k !== 'ArrowUp') return null;
+      if (k === 'ArrowDown') return move(1) ? 'move' : null;
+      if (k === 'ArrowUp') return move(-1) ? 'move' : null;
+      if (k === 'Home') return moveTo('first') ? 'first' : null;
+      if (k === 'End') return moveTo('last') ? 'last' : null;
+      if (k === 'Enter') { if (st.sel) { select(st.sel); return 'open'; } return null; }
+      if (k === 'PageDown' && ev.target === content) return goPage(st.page + 1) ? 'page' : null;
+      if (k === 'PageUp' && ev.target === content) return goPage(st.page - 1) ? 'page' : null;
+      if (ev.altKey && k === 'ArrowRight') return goPage(st.page + 1) ? 'page' : null;
+      if (ev.altKey && k === 'ArrowLeft') return goPage(st.page - 1) ? 'page' : null;
+      return null;
+    }
+    dlg.onkeydown = function (ev) { var r = handleKey(ev); if (r && ev.preventDefault) ev.preventDefault(); };
+
+    // 分隔線：拖曳調整列表寬度（記住寬度）
+    function clampListW(px) {
+      var total = dlg.clientWidth || 1100;
+      return Math.max(o.minListW, Math.min(total - o.minDetailW - 6, Math.round(px)));
+    }
+    function setListWidth(px, save) {
+      var w = clampListW(px);
+      st.listW = w;
+      css(left, 'width:' + w + 'px; flex: 0 0 auto;');
+      if (save && o.storage) { try { o.storage.setItem(o.storageKey, String(w)); } catch (_) { /* 存不下就算了 */ } }
+      listView.refresh(listBox.scrollTop || 0, vhOf(listBox));
+      return w;
+    }
+    split.onmousedown = function (e) { st.splitting = { x0: e && e.clientX || 0, w0: left.clientWidth || st.listW || o.defaultListW }; };
+    if (doc.addEventListener) {
+      doc.addEventListener('mousemove', function (e) {
+        if (st.splitting) setListWidth(st.splitting.w0 + ((e && e.clientX || 0) - st.splitting.x0), false);
+        if (st.dragging) dragBy(e && e.clientX || 0, e && e.clientY || 0, true);
+      });
+      doc.addEventListener('mouseup', function () {
+        if (st.splitting) { var w = st.listW || o.defaultListW; st.splitting = null; setListWidth(w, true); }
+        st.dragging = null;
+      });
+    }
+    // 標題列拖曳移動（只移動，不超出視窗）
+    title.onmousedown = function (e) { st.dragging = { x0: e && e.clientX || 0, y0: e && e.clientY || 0, dx0: st.dx, dy0: st.dy }; };
+    function dragBy(x, y, fromMouse) {
+      if (fromMouse && st.dragging) { st.dx = st.dragging.dx0 + (x - st.dragging.x0); st.dy = st.dragging.dy0 + (y - st.dragging.y0); }
+      else { st.dx += x; st.dy += y; }
+      var base = dlg.style && dlg.style.cssText ? dlg.style.cssText : '';
+      css(dlg, base.replace(/transform:[^;]*;?/g, '') + ' transform: translate(' + Math.round(st.dx) + 'px, ' + Math.round(st.dy) + 'px);');
+      return { dx: st.dx, dy: st.dy };
+    }
+    function restoreWidth() {
+      var saved = null;
+      try { saved = o.storage ? Number(o.storage.getItem(o.storageKey)) : null; } catch (_) { saved = null; }
+      setListWidth(saved && isFinite(saved) && saved > 0 ? saved : o.defaultListW, false);
+    }
+
+    // ── 開關 ──
+    function open() {
+      st.open = true;
+      css(overlay, 'position:fixed; left:0; top:0; right:0; bottom:0; display:flex; align-items:center; justify-content:center; z-index:2147483200;');
+      restoreWidth();
+      refreshList();
+      if (!st.sel && st.rows.length) select(st.rows[0].id);
+      else { showMeta(); showPage(); }
+      if (dlg.focus) dlg.focus();
+      if (listBox.focus) listBox.focus();
+      return true;
+    }
+    function close() {
+      if (!st.open) return false;
+      st.open = false;
+      css(overlay, 'display:none;');
+      try { o.onClose(); } catch (_) { /* 還原焦點失敗不影響關閉 */ }
+      return true;
+    }
+    // 訊息庫變動：節流刷新；保留選取、捲動與搜尋
+    var pendingRefresh = false;
+    var throttled = createThrottle(function () {
+      if (!st.open) return;
+      refreshList(); showMeta(); showPage();
+    }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return o.setTimeout(f, ms); } });
+    var offStore = o.store && o.store.onChange ? o.store.onChange(function () { throttled(); }) : function () {};
+
+    return {
+      el: overlay,
+      open: open, close: close, isOpen: function () { return st.open; },
+      select: select, move: move, goPage: goPage, jump: jumpTo, handleKey: handleKey,
+      setFilter: function (name, value) {
+        var map = { source: fSource, type: fType, status: fStatus, read: fRead };
+        if (!map[name]) return false;
+        map[name].value = value; onFilterChange(); return true;
+      },
+      setQuery: function (q) { search.value = String(q || ''); onFilterChange(); },
+      markAllRead: function () { if (o.store) { var n = o.store.markAllRead(); refreshList(); return n; } return 0; },
+      dragBy: dragBy, setListWidth: setListWidth,
+      state: function () { return { open: st.open, sel: st.sel, page: st.page, rows: st.rows.length, listW: st.listW, dx: st.dx, dy: st.dy, pages: st.cache && st.cache.pages ? st.cache.pages : 0 }; },
+      dispose: function () { offStore(); },
+      _views: { list: listView, line: lineView },
+      _ctl: { search: search, source: fSource, type: fType, status: fStatus, read: fRead, markAll: markAll, prev: prevBtn, next: nextBtn,
+        goInput: goInput, goBtn: goBtn, jump: jumpBtn, close: closeBtn, listBox: listBox, content: content, status: statusBar,
+        meta: meta, pageLabel: pageLabel, title: title, split: split, left: left, dialog: dlg, overlay: overlay, body: body }
+    };
+  }
+
+  // ── 主題：訊息中心的顏色全部來自 CSS 自訂屬性（var(--fa-msg-*)）。數值由 FA 的主題調色盤（_getThemePalette）映射而來，
+  //    切換深色／淺色時只改 <html> 上這些屬性，面板與已畫好的元件即時跟著變，不重建任何節點。
+  //    樣式字串裡不得有寫死的顏色（測試會檢查）。
+  var MSG_CSS = [
+    '.fa-msgc{background:var(--fa-msg-bg);color:var(--fa-msg-fg);border:1px solid var(--fa-msg-border);box-shadow:var(--fa-msg-shadow);font-size:13px;font-family:inherit;color-scheme:var(--fa-msg-scheme);}',
+    '.fa-msgc-head{background:var(--fa-msg-head-bg);color:var(--fa-msg-head-fg);font-weight:600;}',
+    '.fa-msgc-row,.fa-msgc-frow{color:var(--fa-msg-fg);border-bottom:1px solid var(--fa-msg-border);padding:4px 6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.fa-msgc-row.unread,.fa-msgc-frow.unread{font-weight:600;}',
+    '.fa-msgc-row.failed,.fa-msgc-frow.failed{color:var(--fa-msg-danger);}',
+    '.fa-msgc-detail,.fa-msgc-f-detail{background:var(--fa-msg-detail-bg);color:var(--fa-msg-detail-fg);border:1px solid var(--fa-msg-border);border-radius:8px;padding:8px;white-space:pre-wrap;font-size:12px;}',
+    '.fa-msgc-f-meta,.fa-msgc-f-count,.fa-msgc-f-head,.fa-msgc-tasks-title,.fa-msgc-tasktext,.fa-msgc-toast,.fa-msgc-empty,.fa-msgc-tasks{color:var(--fa-msg-detail-fg);font-size:12px;}',
+    '.fa-msgc-task{padding:6px 0;border-bottom:1px solid var(--fa-msg-border);}',
+    '.fa-msgc-track{height:6px;border-radius:3px;background:var(--fa-msg-status-bg);overflow:hidden;margin-bottom:4px;}',
+    '.fa-msgc-bar{height:6px;border-radius:3px;background:var(--fa-msg-acc);}',
+    '.fa-msgc button,.fa-msgc select,.fa-msgc input,.fa-train-feedback{background:var(--fa-msg-chip-bg);color:var(--fa-msg-chip-fg);border:1px solid var(--fa-msg-chip-border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;font-family:inherit;}',
+    '.fa-msgc select,.fa-msgc input{background:var(--fa-msg-input-bg);color:var(--fa-msg-input-fg);border:1px solid var(--fa-msg-input-border);border-radius:6px;}',
+    '.fa-msgc button:disabled{opacity:0.5;cursor:default;}',
+    '.fa-msg-badge{background:var(--fa-msg-danger);color:var(--fa-msg-on-danger);font-size:11px;line-height:18px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;text-align:center;font-weight:600;box-sizing:border-box;}',
+    '.fa-msg-bell:focus,.fa-train-feedback:focus{outline:none;}',
+    '.fa-msg-bell:focus-visible,.fa-train-feedback:focus-visible{outline:2px solid var(--fa-msg-acc);outline-offset:2px;}',
+    '.fa-msgd-overlay{background:var(--fa-msg-overlay);}',
+    '.fa-msgd{background:var(--fa-msg-bg);color:var(--fa-msg-fg);border:1px solid var(--fa-msg-border);box-shadow:var(--fa-msg-shadow);color-scheme:var(--fa-msg-scheme);font-size:13px;}',
+    '.fa-msgd-title{display:flex;align-items:center;justify-content:space-between;background:var(--fa-msg-head-bg);color:var(--fa-msg-head-fg);padding:8px 12px;font-weight:600;cursor:move;user-select:none;border-bottom:1px solid var(--fa-msg-border);border-radius:10px 10px 0 0;}',
+    '.fa-msgd-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--fa-msg-border);}',
+    '.fa-msgd-body{display:flex;flex:1 1 auto;min-height:0;}',
+    '.fa-msgd-left{display:flex;flex-direction:column;min-width:0;}',
+    '.fa-msgd-listhead{flex:0 0 auto;padding:4px 8px;font-size:12px;color:var(--fa-msg-detail-fg);border-bottom:1px solid var(--fa-msg-border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.fa-msgd-list{position:relative;flex:1 1 auto;overflow-y:auto;min-height:0;outline:none;}',
+    '.fa-msgd-row{box-sizing:border-box;line-height:30px;padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-bottom:1px solid var(--fa-msg-border);color:var(--fa-msg-fg);}',
+    '.fa-msgd-row.unread{font-weight:600;}',
+    '.fa-msgd-row.sel{background:var(--fa-msg-status-bg);box-shadow:inset 3px 0 0 var(--fa-msg-acc);}',
+    '.fa-msgd-row.failed{color:var(--fa-msg-danger);}',
+    '.fa-msgd-split{flex:0 0 6px;cursor:col-resize;background:var(--fa-msg-border);}',
+    '.fa-msgd-right{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;}',
+    '.fa-msgd-meta{padding:6px 12px;font-size:12px;color:var(--fa-msg-detail-fg);border-bottom:1px solid var(--fa-msg-border);}',
+    '.fa-msgd-nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--fa-msg-border);font-size:12px;}',
+    '.fa-msgd-goinput{width:72px;}',
+    '.fa-msgd-content{position:relative;flex:1 1 auto;min-height:0;overflow-y:auto;background:var(--fa-msg-detail-bg);color:var(--fa-msg-detail-fg);font-family:ui-monospace,Consolas,"Cascadia Mono",monospace;font-size:12px;outline:none;}',
+    '.fa-msgd-line{box-sizing:border-box;line-height:18px;white-space:pre;overflow:hidden;}',
+    '.fa-msgd-ln{display:inline-block;width:4em;text-align:right;padding-right:10px;opacity:0.55;user-select:none;}',
+    '.fa-msgd-status{display:flex;gap:14px;flex-wrap:wrap;padding:5px 12px;font-size:12px;color:var(--fa-msg-detail-fg);border-top:1px solid var(--fa-msg-border);}',
+    '.fa-msgd button,.fa-msgd select,.fa-msgd input{background:var(--fa-msg-chip-bg);color:var(--fa-msg-chip-fg);border:1px solid var(--fa-msg-chip-border);border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer;font-family:inherit;}',
+    '.fa-msgd select,.fa-msgd input{background:var(--fa-msg-input-bg);color:var(--fa-msg-input-fg);border:1px solid var(--fa-msg-input-border);border-radius:6px;}',
+    '.fa-msgd-search{flex:1 1 220px;min-width:180px;}',
+    '.fa-msgd-close{padding:0 8px;font-size:16px;line-height:20px;}',
+    '.fa-msgd button:disabled{opacity:0.5;cursor:default;}',
+    '.fa-msgd-row:focus-visible,.fa-msgd-list:focus-visible,.fa-msgd-content:focus-visible{outline:2px solid var(--fa-msg-acc);outline-offset:-2px;}',
+    '.fa-msgd input:focus-visible,.fa-msgd select:focus-visible,.fa-msgd button:focus-visible{outline:2px solid var(--fa-msg-acc);outline-offset:1px;}'
+  ].join('\n');
+
+  // 調色盤 → CSS 自訂屬性。palette 為 FA 的 _getThemePalette() 回傳值；light 為是否淺色主題。
+  function themeVars(palette, light) {
+    var p = isObj(palette) ? palette : {};
+    function pick(k, dark) { return typeof p[k] === 'string' && p[k] ? p[k] : dark; }
+    return {
+      '--fa-msg-bg': pick('windowBg', '#1b1f24'),
+      '--fa-msg-border': pick('windowBorder', '#30363d'),
+      '--fa-msg-fg': pick('chatText', '#e6edf3'),
+      '--fa-msg-head-bg': pick('headerBg', '#161b22'),
+      '--fa-msg-head-fg': pick('headerText', '#f0f6fc'),
+      '--fa-msg-detail-bg': pick('detailBg', '#161b22'),
+      '--fa-msg-detail-fg': pick('detailText', '#c9d1d9'),
+      '--fa-msg-input-bg': pick('inputBg', '#0d1117'),
+      '--fa-msg-input-fg': pick('inputText', '#e6edf3'),
+      '--fa-msg-input-border': pick('inputBorder', '#30363d'),
+      '--fa-msg-status-bg': pick('statusBg', '#21262d'),
+      '--fa-msg-chip-bg': pick('detailBg', '#161b22'),
+      '--fa-msg-chip-fg': pick('detailText', '#c9d1d9'),
+      '--fa-msg-chip-border': pick('inputBorder', '#30363d'),
+      '--fa-msg-danger': light ? '#cf222e' : '#f85149',
+      '--fa-msg-on-danger': '#ffffff',
+      '--fa-msg-acc': light ? '#0969da' : '#2f81f7',
+      '--fa-msg-scheme': light ? 'light' : 'dark',
+      '--fa-msg-overlay': light ? 'rgba(31, 35, 40, 0.35)' : 'rgba(1, 4, 9, 0.6)',
+      '--fa-msg-shadow': '0 8px 24px rgba(0, 0, 0, 0.25)'
+    };
+  }
+
   // 訊息中心面板：兩區——「訊息」（虛擬列表＋詳情分頁）與「背景工作」（進度條、失敗原因一行、取消）。
   //   opts.store：訊息庫；opts.taskSource：createTaskSource 的結果；opts.rowH／viewportH；opts.setInterval／clearInterval（測試可注入）
   //   重繪：訊息庫變動與輪詢都經過節流（每秒至多一次）；列表節點原地重用。
@@ -767,6 +1205,7 @@
     var markAll = doc.createElement('button'); markAll.className = 'fa-msgc-markall'; markAll.textContent = '全部已讀';
     head.appendChild(title); head.appendChild(markAll);
     var listBox = doc.createElement('div'); listBox.className = 'fa-msgc-list';
+    if (listBox.style) { listBox.style.height = o.viewportH + 'px'; listBox.style.overflowY = 'auto'; }
     var detail = doc.createElement('div'); detail.className = 'fa-msgc-detail';
     var nav = doc.createElement('div'); nav.className = 'fa-msgc-nav';
     var prev = doc.createElement('button'); prev.textContent = '上一頁';
@@ -777,10 +1216,19 @@
     var tasksBox = doc.createElement('div'); tasksBox.className = 'fa-msgc-tasks';
     var emptyNote = doc.createElement('div'); emptyNote.className = 'fa-msgc-empty';
     tasksBox.appendChild(emptyNote);
+    var lastPlaced = null;
+    function placeRow(el) {
+      var kids = Array.prototype.slice.call(tasksBox.children || []);
+      var prev = lastPlaced || emptyNote;
+      var want = kids.indexOf(prev) + 1;
+      if (kids[want] !== el) tasksBox.insertBefore(el, kids[want] || null);
+      lastPlaced = el;
+    }
     function note(t) { emptyNote.textContent = t; if (emptyNote.style) emptyNote.style.display = t ? '' : 'none'; }
     var toast = doc.createElement('div'); toast.className = 'fa-msgc-toast';
     [head, listBox, detail, nav, tasksTitle, tasksBox, toast].forEach(function (n) { root.appendChild(n); });
 
+    var RECENT_N = o.recentN > 0 ? Math.floor(o.recentN) : 20;   // 面板只留最近 RECENT_N 則；完整列表在對話框裡
     var msgs = [], openId = null, openPage = 1, taskRows = Object.create(null), pollHandle = null, isOpen = false;
     var view = createListView(doc, listBox, { rowH: o.rowH, viewportH: o.viewportH, overscan: 3, render: renderRow });
 
@@ -788,6 +1236,9 @@
     function renderRow(node, i) {
       var m = msgs[i];
       if (!m) return;
+      var rk = m.id + '|' + m.read + '|' + m.status + '|' + firstLine(m.summary).slice(0, 80);
+      if (node._k === rk) return;
+      node._k = rk;
       node.className = 'fa-msgc-row' + (m.read ? '' : ' unread') + (m.status === 'failed' ? ' failed' : '');
       node.textContent = (m.read ? '' : '● ') + '[' + (STATE_LABEL[m.status] || m.status) + '] ' + clamp(firstLine(m.summary), 80);
       node.onclick = function () { select(m.id); };
@@ -832,6 +1283,7 @@
       if (!o.taskSource) { note('背景服務未連線'); return; }
       o.taskSource.list().then(function (list) {
         var seen = Object.create(null);
+        lastPlaced = null;
         note(list.length ? '' : '目前沒有背景工作');
         list.forEach(function (t) {
           seen[t.id] = true;
@@ -842,7 +1294,9 @@
             var bar = doc.createElement('div'); bar.className = 'fa-msgc-bar';
             var text = doc.createElement('div'); text.className = 'fa-msgc-tasktext';
             var btn = doc.createElement('button'); btn.textContent = '取消';
-            el.appendChild(bar); el.appendChild(text); el.appendChild(btn);
+            var track = doc.createElement('div'); track.className = 'fa-msgc-track';
+            track.appendChild(bar);
+            el.appendChild(track); el.appendChild(text); el.appendChild(btn);
             tasksBox.appendChild(el);
             el._jobId = t.id;
             row = taskRows[t.id] = { el: el, bar: bar, text: text, btn: btn, id: t.id };
@@ -856,7 +1310,7 @@
               });
             };
           }
-          tasksBox.appendChild(row.el);
+          placeRow(row.el);
           row.bar.style.width = t.percent + '%';
           row.text.textContent = taskLine(t, o.now());
           row.lastCancelable = t.state === 'running' || t.state === 'queued';
@@ -868,157 +1322,25 @@
       }, function () { note('背景服務暫時讀不到'); });
     }
 
-    // ── 查看所有訊息（完整列表視圖）：與面板共用同一份訊息庫與已讀狀態 ──
-    // 面板只留最近 RECENT_N 則；完整視圖列出全部（時間倒序），可篩選、搜尋、看全文與分頁、跳到被回應的那則。
-    var RECENT_N = o.recentN > 0 ? Math.floor(o.recentN) : 20;
-    var TYPE_LABEL = { training: '訓練', error: '錯誤', anomaly: '異常', decision: '決定' };
+    // 最近列表捲動：只重繪可視範圍
+    listBox.onscroll = function () { view.refresh(listBox.scrollTop || 0, listBox.clientHeight || o.viewportH); };
+    // ── 查看所有訊息：編輯器式的模態對話框（掛在 body，不是面板延伸）──
     var allBtn = doc.createElement('button');
     allBtn.className = 'fa-msgc-all';
     allBtn.textContent = '查看所有訊息';
     if (allBtn.style) allBtn.style.cssText = 'position:sticky; bottom:0; width:100%; margin-top:8px; padding:8px; cursor:pointer;';
-    var fullBox = doc.createElement('div');
-    fullBox.className = 'fa-msgc-full';
-    if (fullBox.style) fullBox.style.display = 'none';
-    var fullBack = doc.createElement('button');
-    fullBack.className = 'fa-msgc-full-back';
-    fullBack.textContent = '返回';
-    function mkSelect(cls, options) {
-      var sel = doc.createElement('select');
-      sel.className = cls;
-      options.forEach(function (pair) {
-        var op = doc.createElement('option');
-        op.value = pair[0];
-        op.textContent = pair[1];
-        sel.appendChild(op);
-      });
-      return sel;
-    }
-    var fType = mkSelect('fa-msgc-f-type', [['all', '全部類型'], ['training', '訓練'], ['error', '錯誤'], ['anomaly', '異常'], ['decision', '決定']]);
-    var fSource = mkSelect('fa-msgc-f-source', [['all', '全部來源'], ['training-service', '訓練服務'], ['ai', 'AI'], ['user', '使用者'], ['system', '系統']]);
-    var fStatus = mkSelect('fa-msgc-f-status', [['all', '全部狀態'], ['running', '進行中'], ['done', '完成'], ['failed', '失敗']]);
-    var fRead = mkSelect('fa-msgc-f-read', [['all', '全部'], ['unread', '未讀'], ['read', '已讀']]);
-    var fSearch = doc.createElement('input');
-    fSearch.className = 'fa-msgc-f-search';
-    fSearch.placeholder = '搜尋摘要';
-    var fCount = doc.createElement('div');
-    fCount.className = 'fa-msgc-f-count';
-    var fHeadRow = doc.createElement('div');
-    fHeadRow.className = 'fa-msgc-f-head';
-    fHeadRow.textContent = '時間｜來源｜類型｜狀態｜摘要';
-    var fListBox = doc.createElement('div');
-    fListBox.className = 'fa-msgc-f-list';
-    var fMeta = doc.createElement('div');
-    fMeta.className = 'fa-msgc-f-meta';
-    var fJump = doc.createElement('button');
-    fJump.className = 'fa-msgc-f-jump';
-    if (fJump.style) fJump.style.display = 'none';
-    var fDetail = doc.createElement('div');
-    fDetail.className = 'fa-msgc-f-detail';
-    var fNav = doc.createElement('div');
-    fNav.className = 'fa-msgc-f-nav';
-    var fPrev = doc.createElement('button'); fPrev.textContent = '上一頁';
-    var fNext = doc.createElement('button'); fNext.textContent = '下一頁';
-    var fLabel = doc.createElement('span');
-    fNav.appendChild(fPrev); fNav.appendChild(fLabel); fNav.appendChild(fNext);
-    [fullBack, fType, fSource, fStatus, fRead, fSearch, fCount, fHeadRow, fListBox, fMeta, fJump, fDetail, fNav]
-      .forEach(function (n) { fullBox.appendChild(n); });
     root.appendChild(allBtn);
-    root.appendChild(fullBox);
-
-    var fRows = [], fOpenId = null, fOpenPage = 1;
-    var fview = createListView(doc, fListBox, { rowH: o.rowH, viewportH: 360, overscan: 3, render: renderFullRow });
-    function fFind(mid) { for (var i = 0; i < fRows.length; i++) { if (fRows[i].id === mid) return fRows[i]; } return null; }
-    function allMsgs() { return o.store ? o.store.listMessages() : []; }
-    function renderFullRow(node, i) {
-      var m = fRows[i];
-      if (!m) return;
-      node.className = 'fa-msgc-frow' + (m.read ? '' : ' unread') + (m.status === 'failed' ? ' failed' : '');
-      node.textContent = (m.read ? '' : '● ') + formatLocalTime(m.time) + '｜' + sourceLabel(m.source) + '｜' +
-        (TYPE_LABEL[m.type] || m.type) + '｜' + (STATE_LABEL[m.status] || m.status) + '｜' + clamp(firstLine(m.summary), 80);
-      node.onclick = function () { fSelect(m.id); };
-    }
-    function refreshFull() {
-      var all = allMsgs();
-      fRows = filterMessages(all, { type: fType.value, status: fStatus.value, read: fRead.value, source: fSource.value, query: fSearch.value });
-      fview.setTotal(fRows.length);
-      fview.refresh(fListBox.scrollTop || 0);
-      fCount.textContent = '符合 ' + fRows.length + ' 則（全部 ' + all.length + ' 則）';
-    }
-    function showFullDetail() {
-      var all = allMsgs();
-      var m = all.filter(function (x) { return x.id === fOpenId; })[0];
-      if (!m || !o.store) { fDetail.textContent = ''; fLabel.textContent = ''; fMeta.textContent = ''; fJump.style.display = 'none'; return; }
-      var replies = all.filter(function (x) { return x.replyTo === m.id; }).length;
-      var parts = ['時間：' + formatLocalTime(m.time), '來源：' + sourceLabel(m.source), '類型：' + (TYPE_LABEL[m.type] || m.type)];
-      if (replies) parts.push('已有 ' + replies + ' 則回應');
-      fMeta.textContent = parts.join('｜');
-      if (m.replyTo) {
-        fJump.textContent = '↩ 回應的是：' + m.replyTo;
-        if (fJump.style) fJump.style.display = '';
-      } else if (fJump.style) fJump.style.display = 'none';
-      var r = o.store.readPage(m.reportId, fOpenPage);
-      fDetail.textContent = r.ok ? r.text : '讀取失敗：' + r.error.message;
-      fLabel.textContent = r.ok ? '第 ' + r.page + ' / ' + r.pages + ' 頁' : '';
-    }
-    function fSelect(mid) {
-      if (!o.store) return;
-      o.store.markRead(mid);
-      fOpenId = mid; fOpenPage = 1;
-      showFullDetail();
-      refreshAll();
-    }
-    // 跳到被回應的那則：清掉篩選、捲到它、打開它
-    function fJumpTo(mid) {
-      if (!allMsgs().some(function (x) { return x.id === mid; })) {
-        fMeta.textContent = '原訊息已丟棄或不存在：' + mid;
-        if (fJump.style) fJump.style.display = 'none';
-        return;
-      }
-      fType.value = 'all'; fSource.value = 'all'; fStatus.value = 'all'; fRead.value = 'all'; fSearch.value = '';
-      refreshFull();
-      var idx = -1;
-      for (var i = 0; i < fRows.length; i++) { if (fRows[i].id === mid) { idx = i; break; } }
-      if (idx >= 0) { fListBox.scrollTop = idx * o.rowH; fview.refresh(fListBox.scrollTop); }
-      fSelect(mid);
-    }
-    function fGo(delta) {
-      var m = allMsgs().filter(function (x) { return x.id === fOpenId; })[0];
-      if (!m) return;
-      var target = fOpenPage + delta;
-      if (target < 1 || target > m.pages) return;
-      fOpenPage = target; showFullDetail();
-    }
-    fPrev.onclick = function () { fGo(-1); };
-    fNext.onclick = function () { fGo(1); };
-    fJump.onclick = function () { var m = allMsgs().filter(function (x) { return x.id === fOpenId; })[0]; if (m && m.replyTo) fJumpTo(m.replyTo); };
-    fType.onchange = refreshFull;
-    fSource.onchange = refreshFull;
-    fStatus.onchange = refreshFull;
-    fRead.onchange = refreshFull;
-    fSearch.oninput = refreshFull;
-    var bodyParts = [listBox, detail, nav, tasksTitle, tasksBox, toast, allBtn];
-    var fullOpen = false;
-    function setFullOpen(on) {
-      fullOpen = on;
-      bodyParts.forEach(function (n) { if (n.style) n.style.display = on ? 'none' : ''; });
-      if (fullBox.style) fullBox.style.display = on ? '' : 'none';
-    }
-    function openAll() { setFullOpen(true); refreshFull(); }
-    function closeAll() { setFullOpen(false); refreshMessages(); }
-    allBtn.onclick = openAll;
-    fullBack.onclick = closeAll;
-    // 面板與完整視圖共用資料；變動時兩處都重讀（節流由呼叫端負責）
-    function refreshAll() {
-      if (!isOpen) return;
-      refreshMessages();
-      if (fullOpen) refreshFull();
-    }
+    var dialog = createMessageDialog(doc, { store: o.store, now: o.now, rowH: 30, detailLineH: 18, storage: o.storage,
+      onClose: o.onDialogClose, throttleMs: 300, setTimeout: function (f, ms) { return setTimeout(f, ms); } });
+    allBtn.onclick = function () { dialog.open(); };
+    function refreshAll() { if (!isOpen) return; refreshMessages(); }
     var throttledMessages = createThrottle(function () { refreshAll(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
     var throttledTasks = createThrottle(function () { if (isOpen) refreshTasks(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
     var offStore = o.store && o.store.onChange ? o.store.onChange(function () { throttledMessages(); }) : function () {};
 
     return {
       el: root,
+      dialog: dialog,
       open: function () {
         isOpen = true; if (root.style) root.style.display = '';
         refreshMessages(); refreshTasks();
@@ -1032,15 +1354,10 @@
       refreshMessages: refreshMessages,
       refreshTasks: refreshTasks,
       select: select,
-      dispose: function () { offStore(); if (pollHandle) o.clearInterval(pollHandle); },
+      dispose: function () { offStore(); dialog.dispose(); if (pollHandle) o.clearInterval(pollHandle); },
       _taskRows: function () { return Object.keys(taskRows).length; },
-      openAll: openAll,
-      closeAll: closeAll,
-      isFullOpen: function () { return fullOpen; },
-      _full: { refresh: refreshFull, jump: fJumpTo, select: fSelect, rows: function () { return fRows; }, view: fview,
-        controls: { type: fType, source: fSource, status: fStatus, read: fRead, search: fSearch },
-        meta: fMeta, detail: fDetail, jumpBtn: fJump, label: fLabel, next: fNext, prev: fPrev },
-      _view: view
+      _view: view,
+      _lists: { recent: listBox }
     };
   }
 
@@ -1049,6 +1366,9 @@
     NEXT_STEP: NEXT_STEP,
     PAGE_MAX: PAGE_MAX,
     createMessageCenter: createMessageCenter,
+    createMessageDialog: createMessageDialog,
+    MSG_CSS: MSG_CSS,
+    themeVars: themeVars,
     formatLocalTime: formatLocalTime,
     sourceLabel: sourceLabel,
     filterMessages: filterMessages,

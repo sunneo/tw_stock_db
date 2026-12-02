@@ -16,6 +16,7 @@ function fakeDoc() {
     var node = { tag: tag, children: [], style: {}, attrs: {}, textContent: '', className: '' };
     node.appendChild = function (c) { var i0 = node.children.indexOf(c); if (i0 >= 0) node.children.splice(i0, 1); node.children.push(c); return c; };
     node.removeChild = function (c) { var i = node.children.indexOf(c); if (i >= 0) node.children.splice(i, 1); return c; };
+    node.insertBefore = function (c, ref) { var i0 = node.children.indexOf(c); if (i0 >= 0) node.children.splice(i0, 1); var i = ref ? node.children.indexOf(ref) : node.children.length; if (i < 0) i = node.children.length; node.children.splice(i, 0, c); return c; };
     node.setAttribute = function (k, v) { node.attrs[k] = String(v); };
     var txt = '';
     Object.defineProperty(node, 'textContent', {
@@ -190,7 +191,7 @@ t('M4 訊息中心與 AI 讀到同一份內容（共用同一份資料）', func
   var r = st.addReport(bigEvents(300));
   var msg = st.listMessages()[0];
   assert.strictEqual(msg.reportId, r.reportId);
-  assert.strictEqual(msg.summary, r.summaryText, '訊息中心顯示的摘要與 AI 收到的不同');
+  assert.strictEqual(msg.summary, r.viewText, '訊息中心顯示的摘要與使用者看到的不同');
   var viaCenter = st.readPage(msg.reportId, 2).text;
   var viaAi = st.readPage(r.reportId, 2).text;
   assert.strictEqual(viaCenter, viaAi);
@@ -691,6 +692,11 @@ t('S3 來源篩選：依 kind 篩出正確的訊息（時間倒序）', function
   assert.strictEqual(F.filterMessages(all, { source: 'all' }).length, 4);
 });
 
+t('S5 來源標籤：名稱與類別相同時不重複', function () {
+  assert.strictEqual(F.sourceLabel({ kind: 'user', name: '使用者' }), '使用者');
+  assert.strictEqual(F.sourceLabel({ kind: 'ai', name: 'gpt-x' }), 'AI：gpt-x');
+});
+
 t('S4 時間排序與本地時區顯示：倒序、完整日期時分秒', function () {
   var base = new Date(2026, 11, 2, 9, 5, 7).getTime();
   var list = [
@@ -711,92 +717,14 @@ t('S4 時間排序與本地時區顯示：倒序、完整日期時分秒', funct
   assert.strictEqual(F.sourceLabel({ kind: 'user' }), '使用者');
 });
 
-t('V1 完整視圖：500 則時面板只渲染可視範圍；捲到最舊一則可見，時間與來源顯示正確', function () {
-  var f = panelFixture({ max: 600 });
-  var firstTime = 0;
-  for (var i = 0; i < 500; i++) {
-    f.clock.t += 1000;
-    if (i === 0) firstTime = f.clock.t;
-    f.st.addReport([{ kind: 'done', job: 'job' + i, step: i }]);
-  }
-  f.clock.t += 5000;
-  f.pc.open();
-  var maxRows = Math.ceil(320 / 44) + 2 * 3 + 1;
-  assert.ok(f.pc._view.rendered() <= maxRows, '面板渲染 ' + f.pc._view.rendered());
-  f.pc.openAll();
-  assert.strictEqual(f.pc.isFullOpen(), true);
-  assert.strictEqual(f.pc._full.rows().length, 500);
-  f.pc._full.view.refresh(44 * 499);
-  var oldestText = F.formatLocalTime(firstTime);
-  var rows = findNodes(f.pc.el, function (n) { return n.className && n.className.indexOf('fa-msgc-frow') >= 0; });
-  assert.ok(rows.length <= maxRows, '完整視圖渲染 ' + rows.length);
-  var hit = rows.filter(function (r) { return r.textContent.indexOf(oldestText) >= 0; });
-  assert.strictEqual(hit.length, 1, '最舊一則沒有渲染出來');
-  assert.ok(hit[0].textContent.indexOf('訓練服務：job0') >= 0, hit[0].textContent);
-});
-
-t('V2 完整視圖篩選：來源、類型、狀態、已讀、搜尋皆正確', function () {
-  var f = panelFixture();
-  f.st.addReport([{ kind: 'done', job: 'jobQ', step: 1 }]);
-  f.st.addReport([{ kind: 'error', message: '磁碟滿' }]);
-  f.st.addNote({ source: { kind: 'ai', name: 'AI' }, replyTo: null, text: '決定：停止' });
-  f.clock.t += 5000; f.pc.open(); f.pc.openAll();
-  var c = f.pc._full.controls;
-  assert.strictEqual(f.pc._full.rows().length, 3);
-  c.source.value = 'ai'; c.source.onchange();
-  assert.deepStrictEqual(f.pc._full.rows().map(function (m) { return m.source.kind; }), ['ai']);
-  c.source.value = 'all'; c.source.onchange();
-  c.type.value = 'error'; c.type.onchange();
-  assert.strictEqual(f.pc._full.rows().length, 1);
-  c.type.value = 'all'; c.type.onchange();
-  c.status.value = 'failed'; c.status.onchange();
-  assert.strictEqual(f.pc._full.rows().length, 1);
-  c.status.value = 'all'; c.status.onchange();
-  c.search.value = '停止'; c.search.oninput();
-  assert.strictEqual(f.pc._full.rows().length, 1);
-  assert.strictEqual(f.pc._full.rows()[0].source.kind, 'ai');
-  c.search.value = ''; c.search.oninput();
-  c.read.value = 'unread'; c.read.onchange();
-  assert.strictEqual(f.pc._full.rows().length, 3);
-  c.read.value = 'read'; c.read.onchange();
-  assert.strictEqual(f.pc._full.rows().length, 0);
-});
-
-t('V3 已讀狀態兩處同步：完整視圖點開 → 面板與未讀數都更新', function () {
-  var f = panelFixture();
-  var r = f.st.addReport([{ kind: 'done', job: 'jobR', step: 1 }]);
-  f.clock.t += 5000; f.pc.open(); f.pc.openAll();
-  assert.strictEqual(f.st.unreadCount(), 1);
-  f.pc._full.select(r.messageId);
-  assert.strictEqual(f.st.unreadCount(), 0);
-  f.pc.closeAll();
-  var rows = findNodes(f.pc.el, function (n) { return n.className && n.className.indexOf('fa-msgc-row') === 0; });
-  assert.ok(rows.length >= 1 && rows.every(function (x) { return x.className.indexOf('unread') < 0; }), '面板仍顯示未讀');
-});
-
-t('V4 跳到被回應的那則：回報→AI 回應；從 AI 回應跳回回報', function () {
-  var f = panelFixture();
-  var tr = f.st.addReport([{ kind: 'done', job: 'jobJ', step: 20 }]);
-  var ai = f.st.addNote({ source: { kind: 'ai', name: 'AI' }, replyTo: tr.messageId, text: '決定：停止並評量' });
-  f.clock.t += 5000; f.pc.open(); f.pc.openAll();
-  f.pc._full.select(ai.messageId);
-  assert.ok(f.pc._full.meta.textContent.indexOf('來源：AI') >= 0, f.pc._full.meta.textContent);
-  assert.ok(f.pc._full.meta.textContent.indexOf('時間：') >= 0);
-  assert.ok(f.pc._full.jumpBtn.style.display !== 'none', '應顯示「回應的是」');
-  assert.ok(f.pc._full.detail.textContent.indexOf('決定：停止並評量') >= 0, '沒有顯示 AI 全文');
-  f.pc._full.jump(tr.messageId);
-  assert.ok(f.pc._full.detail.textContent.indexOf('訓練服務：jobJ') >= 0 || f.pc._full.meta.textContent.indexOf('來源：訓練服務') >= 0, f.pc._full.meta.textContent);
-  assert.ok(f.pc._full.meta.textContent.indexOf('已有 1 則回應') >= 0, '沒有顯示這則有回應');
-});
-
-t('V5 跳到已丟棄的原訊息：一行說明，不拋出', function () {
-  var f = panelFixture();
-  f.st.addNote({ source: { kind: 'ai', name: 'AI' }, replyTo: 'msg_nope', text: '決定：x' });
-  f.clock.t += 5000; f.pc.open(); f.pc.openAll();
-  var ai = f.st.listMessages()[0];
-  f.pc._full.select(ai.id);
-  f.pc._full.jump('msg_nope');
-  assert.ok(f.pc._full.meta.textContent.indexOf('原訊息已丟棄') >= 0);
+t('V8 真的 DOM 的 children 沒有 forEach：面板仍能建立（用 slice 迭代）', function () {
+  var f0 = panelFixture();
+  var doc2 = fakeDoc();
+  var origCreate = doc2.createElement;
+  doc2.createElement = function (tag) { var n = origCreate(tag); n.children.forEach = undefined; return n; };
+  assert.doesNotThrow(function () {
+    F.createMessageCenter(doc2, { store: f0.st, taskSource: null, now: function () { return 1; }, rowH: 44, viewportH: 320 });
+  });
 });
 
 pending.reduce(function (chain, p) {

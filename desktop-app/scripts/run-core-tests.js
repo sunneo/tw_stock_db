@@ -87,6 +87,8 @@ const suites = [
     ['node renderer/src/chat/remote_inbox.test.js（補登）', 'renderer/src/chat/remote_inbox.test.js'],
     ['node renderer/src/training-bridge/feedback_core.test.js（訓練回饋核心）', 'renderer/src/training-bridge/feedback_core.test.js'],
     ['node renderer/src/training-bridge/feedback_wire.test.js（訓練回饋接線）', 'renderer/src/training-bridge/feedback_wire.test.js'],
+    ['node renderer/src/training-bridge/feedback_dialog.test.js（查看所有訊息的對話框）', 'renderer/src/training-bridge/feedback_dialog.test.js'],
+    ['node renderer/src/training-bridge/feedback_ui.test.js（主題變數、無內部代號、監聽、標題列版面）', 'renderer/src/training-bridge/feedback_ui.test.js'],
     ['node renderer/src/training-bridge/feedback_store.test.js（分頁讀取、訊息庫、訊息中心、背景工作轉接）', 'renderer/src/training-bridge/feedback_store.test.js'],
     ['node renderer/src/chat/sub_status.test.js（補登）', 'renderer/src/chat/sub_status.test.js'],
     ['node renderer/src/chat/topic_corpus.test.js（補登）', 'renderer/src/chat/topic_corpus.test.js'],
