@@ -112398,6 +112398,24 @@ const FaKnowledgeHost = (function () {
 //   ② 線上 → 照常連線；連續失敗的次數達到「模型列的數量」（每一個模型都試過了、都失敗）→ 這一次改交給離線文字模型試圖解決。
 //   ③ 離線做不到的（向量化、線上語音）→ 回報失敗，讓呼叫端走它們自己的離線備援（TF-IDF、本地 Kokoro）。
 // Python／JavaScript／bash 的「問 AI」最後也是走同一批呼叫點，所以效果一致。window.fetch 上另有同一道後備（抓漏網的，例如技能包 Python 轉接層）。
+// 混合內容：網頁以 https 開啟時，瀏覽器會擋掉送往 http:// 遠端位址的請求（錯誤是瀏覽器內部字樣）。
+// 桌面版（有 desktopAPI）與 localhost / 127.0.0.1 / [::1] 不受限。env 可注入，方便測試。
+const FA_MIXED_CONTENT_MSG = '這個模型是 http:// 位址，網頁版（https）會被瀏覽器擋下。請改用桌面版，或把伺服器改成 https。';
+function faIsMixedContentBlocked(url, env) {
+    env = env || (typeof window !== 'undefined' ? window : null);
+    if (!env || !env.location || env.desktopAPI) return false;
+    if (String(env.location.protocol) !== 'https:') return false;
+    let t = null;
+    try { t = new URL(String(url || ''), String(env.location.href)); } catch (_) { return false; }
+    if (t.protocol !== 'http:') return false;
+    const host = String(t.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || /\.localhost$/.test(host));
+}
+function faMixedContentError() {
+    const e = new Error(FA_MIXED_CONTENT_MSG);
+    e.name = 'FaMixedContentBlocked';
+    return e;
+}
 const FaLlm = {
     host: null, realFetch: null, blocked: [], said: {}, streak: 0, streakAt: 0,
     kindOf(u) { return /\/chat\/completions|\/v1\/messages/.test(u) ? 'chat' : /\/embeddings/.test(u) ? 'embed' : /\/edge-tts/.test(u) ? 'tts' : ''; },
@@ -112596,6 +112614,8 @@ const FaLlm = {
     async fetch(input, init) {
         const real = this.realFetch || window.fetch.bind(window);
         const u = this.urlOf(input), k = this.kindOf(u), h = this.host;
+        // 混合內容：不送出請求，直接回一行人話（連線前就擋，不會出現瀏覽器內部錯誤）
+        if (k && faIsMixedContentBlocked(u)) { this.blocked.push({ at: Date.now(), kind: this.label(k), host: u.slice(0, 60), why: 'mixed-content' }); return Promise.reject(faMixedContentError()); }
         if (!k || !h || !h.advancedSettings) return real(input, init);
         const offline = !!h.advancedSettings.offlineMode;
         if (k !== 'chat') { if (offline) return Promise.reject(this.reject(k, u, '離線下沒有對應的線上服務，會改用本機的做法')); return real(input, init); }
@@ -136760,6 +136780,14 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const row = this._getModelRows().find(r => r.id === rowId);
         if (!row) return;
         const cfg = this._resolveModelRowConfig(row);
+        // 混合內容：瀏覽器會擋這個請求，探測只會得到假的「不支援」；直接標記無法測試，不送請求，其他列照測
+        if (faIsMixedContentBlocked(cfg.apiUrl)) {
+            row.abilityTags = { toolCall: false, vision: false, mixedContent: true, testedAt: Date.now() };
+            this._log(`⚠️「${cfg.apiModel}」是 http:// 位址，網頁版無法測試（混合內容）。`);
+            this._saveAdvancedSettings();
+            this._renderModelRowsList();
+            return;
+        }
         row.abilityTags = Object.assign({}, row.abilityTags, { testing: true });
         this._renderModelRowsList();
         try {
@@ -136999,6 +137027,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             this._saveNativeToolSupportCache();
             return preset;
         }
+        if (faIsMixedContentBlocked(apiUrl)) { this._log(`⚠️ ${FA_MIXED_CONTENT_MSG}`); return false; } // 不快取：這不是模型不支援
         const supported = await this._probeNativeToolSupport(apiKey, apiUrl, apiModel);
         this._nativeToolSupportCache[key] = supported;
         this._saveNativeToolSupportCache();
@@ -141268,6 +141297,7 @@ ${sourceTool.handlerScript}
                             : '')}
                     <span style="font-size:11px; color:#94a3b8;" title="${row.abilityTags && row.abilityTags.testedAt ? `上次測試時間：${new Date(row.abilityTags.testedAt).toLocaleString('zh-TW')}` : '按右邊的Benchmark按鈕測試這個row有沒有原生tool call/vision(圖片理解)能力'}">${
                         (row.abilityTags && row.abilityTags.testing) ? '⏳ 測試中…'
+                        : (row.abilityTags && row.abilityTags.mixedContent) ? '無法測試（混合內容）'
                         : (row.abilityTags && row.abilityTags.testedAt)
                             ? ([row.abilityTags.toolCall ? '🔧 Tool Call' : null, row.abilityTags.vision ? '👁️ Vision' : null].filter(Boolean).join('　') || '（皆不支援）')
                             : '尚未測試'
