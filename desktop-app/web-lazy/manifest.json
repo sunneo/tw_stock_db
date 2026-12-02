@@ -105,6 +105,14 @@
    "size": 6185,
    "md5": "11b788b34700a64a6ce5d02484aa90a1"
   },
+  "trainfb": {
+   "file": "chunks/trainfb.js",
+   "names": [
+    "FA_TRAIN_FB_SRC"
+   ],
+   "size": 81756,
+   "md5": "255a016ed3a6508af648a20b06ffbdb5"
+  },
   "aidocview": {
    "file": "chunks/aidocview.js",
    "names": [
@@ -2216,7 +2224,7 @@
   }
  },
  "core": {
-  "size": 6990985,
-  "md5": "80672ce37c015b17c175b52c15251ea8"
+  "size": 6997963,
+  "md5": "b9b241fc12a805e438f6c2aefcfa2ecb"
  }
 }

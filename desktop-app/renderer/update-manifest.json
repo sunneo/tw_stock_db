@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-01T18:13:14.465Z",
+  "generatedAt": "2026-12-02T03:46:46.313Z",
   "files": {
-    "renderer/index.html": "039acc67493d2d42bae493dc9822621a",
-    "renderer/bootstrap.js": "44d46aa2f5975b57478f3b625afcb2c5",
-    "renderer/floating-assistant.js": "81f0769bac3d0828c927fb6e7467b327",
-    "renderer/floating-assistant.min.js": "81f0769bac3d0828c927fb6e7467b327",
+    "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
+    "renderer/bootstrap.js": "52ccb822d3d3476eaa19eb38a457bbd2",
+    "renderer/floating-assistant.js": "4d76609482193e43986ca0446b49ff22",
+    "renderer/floating-assistant.min.js": "4d76609482193e43986ca0446b49ff22",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -113,18 +113,18 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "158f13c8135c1dc736efe6d8aebb5b05",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "3c5e2192288419c9d752ddbe14e0da0a",
+    "main-ext.js": "8350b82df0e5078fe4029745e76ddc64",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
     "sqlite-engine.js": "11018c00a80b760bb3fccdf978adfc16",
-    "preload.js": "db39efd7b157ca66f2c03526c29b1244"
+    "preload.js": "a96680025c3a49cf1d3d62d7169137fc"
   },
   "sizes": {
-    "renderer/index.html": 5741,
-    "renderer/bootstrap.js": 203802,
-    "renderer/floating-assistant.js": 18732073,
-    "renderer/floating-assistant.min.js": 18732073,
+    "renderer/index.html": 6401,
+    "renderer/bootstrap.js": 204118,
+    "renderer/floating-assistant.js": 18820754,
+    "renderer/floating-assistant.min.js": 18820754,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -231,11 +231,11 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 27272,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 180929,
+    "main-ext.js": 181174,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
     "sqlite-engine.js": 23159,
-    "preload.js": 17095
+    "preload.js": 17835
   }
 }
