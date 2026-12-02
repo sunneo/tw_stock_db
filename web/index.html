@@ -15041,8 +15041,10 @@ function refreshAiCfgModelDatalist() {
   R.aiCfgModelDatalist.innerHTML = names.map(m => {
     const c = cards[m];
     if (!c) return `<option value="${esc(m)}"></option>`;
+    // 評分卡來自 localStorage，格式可能因引擎版本不同而缺欄位（曾因缺 verdict 讓整個設定視窗打不開）：沒有評語或分數就只列模型名稱
+    if (!c || typeof c !== 'object' || typeof c.verdict !== 'string' || c.overallScore == null) return `<option value="${esc(m)}"></option>`;
     const badge = c.verdict.startsWith('✅') ? '✅' : c.verdict.startsWith('⚠️') ? '⚠️' : '❌';
-    const dateStr = c.testedAt ? c.testedAt.slice(0, 10) : '';
+    const dateStr = typeof c.testedAt === 'string' ? c.testedAt.slice(0, 10) : '';
     return `<option value="${esc(m)}">${badge} ${c.overallScore}/100（${dateStr}）</option>`;
   }).join('');
 }
