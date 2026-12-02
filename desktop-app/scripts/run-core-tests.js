@@ -96,6 +96,7 @@ const suites = [
     ['node renderer/src/training-bridge/feedback_ui.test.js（主題變數、無內部代號、監聽、標題列版面）', 'renderer/src/training-bridge/feedback_ui.test.js'],
     ['node renderer/src/training-bridge/feedback_service.test.js（背景服務失敗：人話、退避、恢復、診斷去重）', 'renderer/src/training-bridge/feedback_service.test.js'],
     ['node scripts/mixed-content-guard.test.js（網頁版 https 擋 http 遠端模型：人話、localhost／桌面放行）', 'scripts/mixed-content-guard.test.js'],
+    ['node scripts/benchmark-transient.test.js（模型 Benchmark：暫時性失敗不計為不支援、未計分、停止／上限、不呼叫 CoLU／橋接）', 'scripts/benchmark-transient.test.js'],
     ['node renderer/src/training-bridge/feedback_store.test.js（分頁讀取、訊息庫、訊息中心、背景工作轉接）', 'renderer/src/training-bridge/feedback_store.test.js'],
     ['node renderer/src/chat/sub_status.test.js（補登）', 'renderer/src/chat/sub_status.test.js'],
     ['node renderer/src/chat/topic_corpus.test.js（補登）', 'renderer/src/chat/topic_corpus.test.js'],
