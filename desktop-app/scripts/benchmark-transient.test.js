@@ -20,12 +20,20 @@ const flEnd = src.indexOf('\n};\n', flStart) + 4;
 const HELPERS_AND_FALLM = src.slice(helperStart, flEnd);
 const TOP2 = [HELPERS_AND_FALLM, sliceFrom('const FaAgentModel = (function () {', '\n})();\n'), sliceFrom('const PRESET_MODEL_TOOLCALL_SUPPORT = {', '\n};\n')].join('\n');
 
-const EXPORTS = 'return { FaLlm, faNetworkFailure, faRestrictedFails, faRestrictedHost, faTransient, faTransientFromStatus, faTransientFromNetwork, faIsTransientError, faBenchAbort, faIsBenchAbort, faReportDiag, FaAgentModel, PRESET_MODEL_TOOLCALL_SUPPORT, FA_RESTRICTED_MSG };';
+const EXPORTS = 'return { FaLlm, faNetworkFailure, faRestrictedFails, faRestrictedHost, faTransient, faTransientFromStatus, faTransientFromNetwork, faIsTransientError, faBenchAbort, faIsBenchAbort, faReportDiag, FaAgentModel, PRESET_MODEL_TOOLCALL_SUPPORT, FA_RESTRICTED_MSG, FA_BENCH_LIMITS, faRaceDeadline, faReadJsonResponse, faReadStreamChunk, faTemporaryBadBody, faTemporaryTimeout };';
 
 function load(win) {
   const doc = win.document || {};
   const code = TOP2 + '\n' + EXPORTS;
   const out = new Function('window', 'location', 'URL', 'document', code)(win, win.location, URL, doc);
+  // 假的 fetch 回應若只有 json()，補上 text()（真正的 Response 兩者都有；讀取路徑只用 text()）
+  const adapt = (fn) => async (u, init) => {
+    const r = await fn(u, init);
+    if (r && typeof r.text !== 'function' && typeof r.json === 'function') { const j = r.json; r.text = async () => JSON.stringify(await j()); }
+    return r;
+  };
+  let rf = null;
+  Object.defineProperty(out.FaLlm, 'realFetch', { configurable: true, enumerable: true, get() { return rf; }, set(fn) { rf = typeof fn === 'function' ? adapt(fn) : fn; } });
   return Object.assign({}, out, { window: win, document: doc });
 }
 
@@ -45,7 +53,7 @@ function compile(L, names) {
   return new Function(...keys, body)(...keys.map((k) => L[k]));
 }
 // 假的 this：未明確給的方法一律是 no-op（不會偷偷去打真的 API）
-const FLAG_KEYS = new Set(['_benchStop', '_benchDeadline', '_visionProbeMemo', '_benchmarkCapturedExport', '_amBenching', '_amStop', '_coluBenchBusy', 'stopRequested', '_lastProbeServed', 'messages', 'advancedSettings', '__summary', 'benchmarkModelCapMs', '_benchStop']);
+const FLAG_KEYS = new Set(['_benchStop', '_benchDeadline', '_visionProbeMemo', '_benchmarkCapturedExport', '_amBenching', '_amStop', '_coluBenchBusy', 'stopRequested', '_lastProbeServed', 'messages', 'advancedSettings', '__summary', 'benchmarkModelCapMs', '_benchStop', '_benchAbortReason', '_benchController']);
 function fakeSelf(base) {
   return new Proxy(base, {
     get(t, k) {
@@ -227,9 +235,10 @@ t('benchmark row render: unavailable text is shown instead of 不支援', () => 
 // ── 5. Benchmark 三項測試：暫時失敗中止整個模型、未計分、不寫模型卡 ──
 t('handler: test1 transient aborts the model: tests 2/3 never run, no model card, message says 未計分', async () => {
   const L = load(win());
-  const obj = compile(L, ['_handleBenchmarkModelCommand']);
+  const obj = compile(L, ['_handleBenchmarkModelCommand', '_benchStepRace']);
   const calls = { t2: 0, t3: 0, card: 0 };
   const self = fakeSelf({
+    _benchStepRace: obj._benchStepRace,
     messages: [],
     _getApiConfig: () => ({ apiUrl: 'http://x', apiKey: 'k' }),
     _ensureNativeToolSupportProbed: async () => false,
@@ -248,9 +257,10 @@ t('handler: test1 transient aborts the model: tests 2/3 never run, no model card
 });
 t('handler: per-model time cap defaults to 3 minutes and is set for the run', async () => {
   const L = load(win());
-  const obj = compile(L, ['_handleBenchmarkModelCommand']);
+  const obj = compile(L, ['_handleBenchmarkModelCommand', '_benchStepRace']);
   let remaining = null;
   const self = fakeSelf({
+    _benchStepRace: obj._benchStepRace,
     messages: [], _getApiConfig: () => ({ apiUrl: 'http://x', apiKey: 'k' }),
     _ensureNativeToolSupportProbed: async () => false,
     _benchmarkTest1: async function () { remaining = this._benchDeadline - Date.now(); throw L.faBenchAbort('FaBenchStop', '使用者已停止，未計分'); },
@@ -290,7 +300,7 @@ t('runTurn: HTTP 5xx throws FaTransient (not recorded as an answer); stop flag a
 // ── 6. Agent 模型自動測速：暫時失敗跳過、列出「暫時無法使用」、不計分，繼續下一個 ──
 t('agent bench: a transient model is skipped and listed as 暫時無法使用, the next model still runs', async () => {
   const L = load(win());
-  const obj = compile(L, ['_agentModelBench']);
+  const obj = compile(L, ['_agentModelBench', '_benchStepRace']);
   const rows = [
     { id: 'a', modelName: 'model-a', apiUrl: 'http://x', apiKey: 'k', enabled: true, abilityTags: {} },
     { id: 'b', modelName: 'model-b', apiUrl: 'http://x', apiKey: 'k', enabled: true, abilityTags: {} },
@@ -298,6 +308,7 @@ t('agent bench: a transient model is skipped and listed as 暫時無法使用, t
   const cards = {};
   const sent = [];
   const self = fakeSelf({
+    _benchStepRace: obj._benchStepRace,
     _getModelRows: () => rows,
     _getModelCards: () => cards,
     _resolveModelRowConfig: (r) => ({ apiKey: r.apiKey, apiUrl: r.apiUrl, apiModel: r.modelName }),
@@ -343,6 +354,223 @@ t('benchmark path: only the named model is requested; offline bridge, weak shell
   assert.ok(urls.length >= 3, 'requests were sent');
   assert.ok(urls.every((x) => x.u === URL_MM && x.model === 'mm'), 'only the named model endpoint: ' + JSON.stringify(urls));
   assert.deepStrictEqual(spies, { offline: 0, weak: 0, say: 0, colu: 0, bridge: 0 });
+});
+
+// ── 8. 內文與串流：空本文／截斷 JSON／正常 JSON／503 的分類與使用者可見文字；快取不寫入 ──
+const RAW_WORDS = /Unexpected end of JSON|SyntaxError|Failed to fetch|ERR_FAILED|coi-serviceworker|TypeError/;
+function fakeText(textValue) { return { ok: true, status: 200, text: async () => textValue, headers: { get: () => 'application/json' } }; }
+t('body: empty 200 body → temporary_bad_body, human message only, no raw JSON error words', async () => {
+  const L = load(win());
+  let err = null;
+  try { await L.faReadJsonResponse(fakeText('')); } catch (e) { err = e; }
+  assert.ok(err && err.name === 'FaTransient' && err.code === 'temporary_bad_body', 'classified as temporary bad body');
+  assert.strictEqual(err.reason, '伺服器回應是空的或被截斷（可能暫時過載），稍後再試');
+  assert.ok(!RAW_WORDS.test(err.reason) && !RAW_WORDS.test(err.message));
+});
+t('body: truncated JSON → temporary_bad_body; normal JSON → parsed object', async () => {
+  const L = load(win());
+  let err = null;
+  try { await L.faReadJsonResponse(fakeText('{"choices":[{"message":{"content":"hi')); } catch (e) { err = e; }
+  assert.ok(err && err.code === 'temporary_bad_body');
+  assert.ok(!RAW_WORDS.test(err.reason));
+  const ok = await L.faReadJsonResponse(fakeText('{"choices":[{"message":{"content":"hi"}}]}'));
+  assert.strictEqual(ok.choices[0].message.content, 'hi');
+});
+t('body: HTTP 503 is transient with a human status reason (no raw text)', () => {
+  const L = load(win());
+  const e = L.faTransientFromStatus(503);
+  assert.ok(e && /503/.test(e.reason) && !RAW_WORDS.test(e.reason));
+});
+t('body: a bad body during the native probe is transient and writes no cache (ensure path)', async () => {
+  const L = load(win());
+  const obj = compile(L, ['_probeNativeToolSupport', '_ensureNativeToolSupportProbed']);
+  L.FaLlm.realFetch = async () => fakeText('');
+  const cache = {};
+  const self = fakeSelf({
+    advancedSettings: { toolCallMode: 'auto' }, _createAbortController: () => new AbortController(),
+    _getModelCards: () => ({}), _getApiConfig: () => ({ apiUrl: 'http://x', apiKey: 'k' }), _isOpenRouter: () => false,
+    _nativeToolSupportCache: cache, _loadNativeToolSupportCache: () => ({}), _nativeProbeCacheKey: (u, m) => u + '|' + m,
+    _saveNativeToolSupportCache() {}, _log() {},
+  });
+  self._probeNativeToolSupport = obj._probeNativeToolSupport;
+  self._ensureNativeToolSupportProbed = obj._ensureNativeToolSupportProbed;
+  let err = null;
+  try { await self._ensureNativeToolSupportProbed('k', 'http://x', 'mm'); } catch (e) { err = e; }
+  assert.ok(err && err.code === 'temporary_bad_body', 'transient, not "unsupported"');
+  assert.deepStrictEqual(cache, {}, 'nothing cached');
+});
+
+// ── 9. 逾時涵蓋內文讀取；看門狗；串流無資料間隔；停止鈕中斷卡住的讀取 ──
+t('probe: body that never ends is cut by the deadline → temporary_timeout, controller aborted, no cache', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.probeNativeMs = 60;
+  const obj = compile(L, ['_probeNativeToolSupport']);
+  let ctrl = null;
+  L.FaLlm.realFetch = async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) });
+  const self = fakeSelf({ advancedSettings: { toolCallMode: 'auto' }, _createAbortController: () => { ctrl = new AbortController(); return ctrl; }, _log() {} });
+  const t0 = Date.now();
+  let err = null;
+  try { await obj._probeNativeToolSupport.call(self, 'k', 'http://x', 'mm'); } catch (e) { err = e; }
+  assert.ok(err && err.name === 'FaTransient' && err.code === 'temporary_timeout', 'temporary timeout');
+  assert.ok(Date.now() - t0 < 2000, 'ended within the limit');
+  assert.ok(ctrl && ctrl.signal.aborted, 'controller aborted');
+});
+t('watchdog: benchmark row whose probes never finish ends at the cap, testing cleared, reason 逾時，未計分, no cache write', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.modelCapMs = 60;
+  const obj = compile(L, ['_benchmarkModelRow']);
+  const row = { id: 'r1', cfg: { apiKey: 'k', apiUrl: 'http://x', apiModel: 'mm' } };
+  const cache = {};
+  const self = fakeSelf({
+    _getModelRows: () => [row], _resolveModelRowConfig: (r) => r.cfg,
+    _renderModelRowsList() {}, _saveAdvancedSettings() {}, _log() {},
+    _nativeToolSupportCache: cache, _loadNativeToolSupportCache: () => ({}), _nativeProbeCacheKey: (u, m) => u + '|' + m, _saveNativeToolSupportCache() {},
+    _probeNativeToolSupport: () => new Promise(() => {}),
+    _probeVisionSupport: () => new Promise(() => {}),
+  });
+  await obj._benchmarkModelRow.call(self, 'r1');
+  assert.strictEqual(row.abilityTags.testing, undefined, 'testing flag cleared');
+  assert.strictEqual(row.abilityTags.unavailable, '逾時，未計分');
+  assert.strictEqual(row.abilityTags.toolCall, undefined, 'no false written');
+  assert.deepStrictEqual(cache, {}, 'no cache write');
+});
+t('stream: no new chunk for longer than the idle limit → aborted with temporary_timeout and reader cancelled', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.streamIdleMs = 60;
+  const obj = compile(L, ['_benchmarkRunTurn']);
+  let cancelled = false, ctrl = null;
+  let n = 0;
+  const reader = {
+    read: () => { n++; if (n === 1) return Promise.resolve({ done: false, value: new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n') }); return new Promise(() => {}); },
+    cancel: async () => { cancelled = true; },
+  };
+  L.FaLlm.realFetch = async () => ({ ok: true, status: 200, body: { getReader: () => reader }, text: async () => '' });
+  const self = fakeSelf({
+    _getFinalSystemPrompt: () => 'sys', _buildSamplingParamsBody: () => ({}), _getGenerationSettings: () => ({ maxOutputTokens: 100 }),
+    _buildStopParamBody: () => ({}), _createAbortController: () => { ctrl = new AbortController(); return ctrl; },
+    _isStopParamRejected: () => false, _disableStopParam: () => false, _hasRepeatingTail: () => false, _log() {},
+  });
+  let err = null;
+  try { await obj._benchmarkRunTurn.call(self, 'k', 'http://x', 'mm', false, 'hi', 3, 60000, () => {}); } catch (e) { err = e; }
+  assert.ok(err && err.code === 'temporary_timeout' && /串流/.test(err.reason), 'idle timeout reported as transient');
+  assert.ok(cancelled && ctrl.signal.aborted, 'reader cancelled and request aborted');
+});
+t('stream: normal stream finishes and is returned unchanged (no timeout)', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.streamIdleMs = 500;
+  const obj = compile(L, ['_benchmarkRunTurn']);
+  const chunks = [new TextEncoder().encode('data: {"choices":[{"delta":{"content":"測試"}}]}\n'), new TextEncoder().encode('data: [DONE]\n')];
+  const reader = { read: async () => (chunks.length ? { done: false, value: chunks.shift() } : { done: true, value: undefined }), cancel: async () => {} };
+  L.FaLlm.realFetch = async () => ({ ok: true, status: 200, body: { getReader: () => reader }, text: async () => '' });
+  const self = fakeSelf({
+    _getFinalSystemPrompt: () => 'sys', _buildSamplingParamsBody: () => ({}), _getGenerationSettings: () => ({ maxOutputTokens: 100 }),
+    _buildStopParamBody: () => ({}), _createAbortController: () => new AbortController(),
+    _isStopParamRejected: () => false, _disableStopParam: () => false, _hasRepeatingTail: () => false, _dedupeRepeatingTail: (x) => x, _stripInlineBase64: (x) => x, _log() {},
+    _benchmarkAnalyzeMessages: () => ({}),
+  });
+  const r = await obj._benchmarkRunTurn.call(self, 'k', 'http://x', 'mm', false, 'hi', 1, 60000, () => {});
+  assert.strictEqual(r.messages[r.messages.length - 1].content, '測試');
+  assert.strictEqual(r.timedOut, false);
+});
+t('stop button: aborts a stuck body read and the run ends as 未計分 (FaBenchStop), not as an answer', async () => {
+  const L = load(win());
+  const obj = compile(L, ['_benchmarkRunTurn']);
+  let ctrl = null;
+  // 內文讀取會響應 abort（與真實瀏覽器相同：abort 讓 text() 以 AbortError 結束）
+  L.FaLlm.realFetch = async (u, init) => ({ ok: true, status: 200, text: () => new Promise((_, rej) => { init.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' }))); }) });
+  const self = fakeSelf({
+    _getFinalSystemPrompt: () => 'sys', _buildSamplingParamsBody: () => ({}), _getGenerationSettings: () => ({ maxOutputTokens: 100 }),
+    _buildStopParamBody: () => ({}), _createAbortController: () => { ctrl = new AbortController(); return ctrl; },
+    _isStopParamRejected: () => false, _disableStopParam: () => false, _log() {},
+  });
+  setTimeout(() => { self._benchStop = true; if (self._benchController) self._benchController.abort(); }, 20);
+  const t0 = Date.now();
+  let err = null;
+  try { await obj._benchmarkRunTurn.call(self, 'k', 'http://x', 'mm', true, 'hi', 3, 60000, () => {}); } catch (e) { err = e; }
+  assert.ok(err && err.name === 'FaBenchStop', 'stop surfaces as FaBenchStop');
+  assert.ok(Date.now() - t0 < 2000, 'stop interrupted the stuck read promptly');
+});
+t('normal non-stream JSON answer is unaffected by the new body reading', async () => {
+  const L = load(win());
+  const obj = compile(L, ['_benchmarkRunTurn']);
+  L.FaLlm.realFetch = async () => fakeText('{"choices":[{"message":{"content":"測試"},"finish_reason":"stop"}]}');
+  const self = fakeSelf({
+    _getFinalSystemPrompt: () => 'sys', _buildSamplingParamsBody: () => ({}), _getGenerationSettings: () => ({ maxOutputTokens: 100 }),
+    _buildStopParamBody: () => ({}), _createAbortController: () => new AbortController(), _buildNativeToolsSchema: () => [], _getRootToolNames: () => [],
+    _isStopParamRejected: () => false, _disableStopParam: () => false, _hasRepeatingTail: () => false, _dedupeRepeatingTail: (x) => x, _ensureToolCallIds: (x) => x, _stripInlineBase64: (x) => x, _log() {},
+  });
+  const r = await obj._benchmarkRunTurn.call(self, 'k', 'http://x', 'mm', true, 'hi', 1, 60000, () => {});
+  assert.strictEqual(r.messages[r.messages.length - 1].content, '測試');
+});
+t('handler watchdog: a step that never returns ends at the model cap as 未計分 and the progress state is reset', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.modelCapMs = 60;
+  const obj = compile(L, ['_handleBenchmarkModelCommand', '_benchStepRace']);
+  const self = fakeSelf({
+    _benchStepRace: obj._benchStepRace,
+    messages: [], _getApiConfig: () => ({ apiUrl: 'http://x', apiKey: 'k' }),
+    _ensureNativeToolSupportProbed: async () => false,
+    _benchmarkTest1: () => new Promise(() => {}),
+    _persistChatHistory() {}, _renderMessageHistory() {}, _escapeHtml: (s) => s, _log() {},
+    generateAndDeliverFile: async () => {},
+  });
+  await obj._handleBenchmarkModelCommand.call(self, 'model-x');
+  const msg = self.messages[self.messages.length - 1].content;
+  assert.ok(msg.includes('未計分') && msg.includes('逾時，未計分'), msg);
+  assert.strictEqual(self._benchDeadline, 0);
+  assert.strictEqual(self._benchStop, false);
+});
+
+// ── 10. 一般對話：暫時性錯誤同一模型退避重試一次；仍失敗只留一行人話 ──
+t('chat: transient error retries the same model once after the delay; success on retry returns the answer', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.retryDelayMs = 5;
+  const obj = compile(L, ['_loopFetch']);
+  let calls = 0;
+  const self = fakeSelf({
+    stopRequested: false, messages: [], _log() {}, _renderMessageHistory() {},
+    _loopFetchOnce: async () => { calls++; if (calls === 1) throw L.faTemporaryBadBody(); return 'OK'; },
+  });
+  const out = await obj._loopFetch.call(self, 'k', 'http://x', 'mm', 1, null);
+  assert.strictEqual(out, 'OK');
+  assert.strictEqual(calls, 2, 'exactly one retry');
+});
+t('chat: still transient after retry → one human line in the chat (⚠️), no raw text, and the turn is marked as failed for fallback', async () => {
+  const L = load(win());
+  L.FA_BENCH_LIMITS.retryDelayMs = 5;
+  const obj = compile(L, ['_loopFetch']);
+  let calls = 0;
+  const self = fakeSelf({
+    stopRequested: false, messages: [], _log() {}, _renderMessageHistory() {},
+    _loopFetchOnce: async () => { calls++; throw L.faTransient('服務暫時無法使用（503），稍後再測', 503); },
+  });
+  const out = await obj._loopFetch.call(self, 'k', 'http://x', 'mm', 1, null);
+  assert.strictEqual(out, '');
+  assert.strictEqual(calls, 2);
+  const last = self.messages[self.messages.length - 1];
+  assert.ok(last.role === 'assistant' && last.content.startsWith('⚠️') && /503/.test(last.content), last.content);
+  assert.ok(!RAW_WORDS.test(last.content));
+});
+t('chat: non-transient errors are not retried and propagate unchanged', async () => {
+  const L = load(win());
+  const obj = compile(L, ['_loopFetch']);
+  const boom = new Error('bad request');
+  let calls = 0;
+  const self = fakeSelf({ stopRequested: false, messages: [], _log() {}, _renderMessageHistory() {}, _loopFetchOnce: async () => { calls++; throw boom; } });
+  let got = null;
+  try { await obj._loopFetch.call(self, 'k', 'http://x', 'mm', 1, null); } catch (e) { got = e; }
+  assert.strictEqual(got, boom);
+  assert.strictEqual(calls, 1);
+});
+t('chat: stream 5xx is classified transient (not shown as raw HTTP text) at the call site', () => {
+  assert.ok(src.includes('const trStatus = faTransientFromStatus(response.status);\n                    if (trStatus) { dropStream(); throw trStatus; }'));
+});
+t('wiring: the 10 chat/embeddings json reads use faReadJsonResponse; no bare response.json() on those lines', () => {
+  const lines = src.split('\n');
+  // 這一輪改過的 10 個聊天／embeddings 讀取都走 faReadJsonResponse（另有少數非聊天端點的讀取未在本輪範圍內）
+  const helperReads = lines.filter((l) => /faReadJsonResponse\((resp|response|summaryResponse)\)/.test(l)).length;
+  assert.ok(helperReads >= 10, 'helper used on chat reads: ' + helperReads);
+  assert.ok(src.includes('faReadJsonResponse(response, { controller, ms: FA_BENCH_LIMITS.probeNativeMs })'));
 });
 
 (async () => {

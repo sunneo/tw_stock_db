@@ -15,7 +15,7 @@ assert.ok(flEnd > fl, 'FaLlm literal end not found');
 
 // 把 helpers 與 FaLlm 放進同一個函式作用域，window／location 由測試注入
 function load(win) {
-  const code = src.slice(a, flEnd) + '\nreturn { FaLlm, faNetworkFailure, faIsRestrictedTarget, FA_RESTRICTED_MSG, faRestrictedFails, faRestrictedHost, faTransient, faIsTransientError, faTransientFromNetwork, faBenchAbort, faIsBenchAbort };';
+  const code = src.slice(a, flEnd) + '\nreturn { FaLlm, faNetworkFailure, faIsRestrictedTarget, FA_RESTRICTED_MSG, faRestrictedFails, faRestrictedHost, faTransient, faIsTransientError, faTransientFromNetwork, faBenchAbort, faIsBenchAbort, FA_BENCH_LIMITS, faRaceDeadline, faTemporaryTimeout };';
   return new Function('window', 'location', 'URL', code)(win, win.location, URL);
 }
 function makeWin(href, extra) {
