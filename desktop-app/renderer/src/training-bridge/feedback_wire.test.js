@@ -344,6 +344,47 @@ t('R5 AI 的下一步：記成 source=ai 的訊息，replyTo 指向回報；工�
 
 function NL() { return String.fromCharCode(10); }
 
+t('R6 小鈴鐺緊接在「檢查更新」右邊（標題列內）；找不到標題列時才退回浮動位置', function () {
+  function mkParent() {
+    var kids = [];
+    var parent = {
+      children: kids,
+      insertBefore: function (node, ref) { var i = ref ? kids.indexOf(ref) : kids.length; if (i < 0) i = kids.length; kids.splice(i, 0, node); node.parentNode = parent; return node; },
+      appendChild: function (n) { kids.push(n); n.parentNode = parent; return n; }
+    };
+    return parent;
+  }
+  var bar = mkParent();
+  var upd = { id: 'topbar-update-btn', parentNode: bar };
+  var proxy = { id: 'topbar-proxy-status', parentNode: bar };
+  upd.nextSibling = proxy;
+  bar.children.push(upd, proxy);
+  var bodyKids = [];
+  var fd = fakeDoc();
+  global.document = {
+    createElement: fd.createElement,
+    getElementById: function (id) { return id === 'topbar-update-btn' ? upd : null; },
+    body: { appendChild: function (n) { bodyKids.push(n); return n; } }
+  };
+  var L = load(), inst = fakeInst();
+  try { L.win.FaTrainingFeedback.attach(inst); } finally { delete global.document; }
+  assert.strictEqual(bar.children.length, 3, '標題列應有三個節點');
+  assert.strictEqual(bar.children[0], upd);
+  assert.ok(bar.children[1].className === 'fa-msg-bell', '鈴鐺沒有緊接在檢查更新的右邊');
+  assert.strictEqual(bar.children[2], proxy);
+  assert.strictEqual(bodyKids.length, 1, '標題列內的鈴鐺不應再掛到 body（只有訊息中心面板）');
+
+  var kids2 = [];
+  global.document = {
+    createElement: fakeDoc().createElement,
+    getElementById: function () { return null; },
+    body: { appendChild: function (n) { kids2.push(n); return n; } }
+  };
+  var L2 = load(), inst2 = fakeInst();
+  try { L2.win.FaTrainingFeedback.attach(inst2); } finally { delete global.document; }
+  assert.ok(kids2.some(function (n) { return n.className === 'fa-msg-bell' && n.style.position === 'fixed'; }), '找不到標題列時應退回浮動位置');
+});
+
 // 依序執行（非同步測試需要等）
 var chain = Promise.resolve();
 pending.forEach(function (p) {

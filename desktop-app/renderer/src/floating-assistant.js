@@ -5064,12 +5064,20 @@ const FA_TRAIN_FB_SRC = "// 訓練結果 → AI 對話的回饋器（純函式�
         if (center || typeof document === 'undefined' || !document || !document.body) return;
         var C = core();
         bell = C.renderBell(document);
-        bell.el.style.cssText = 'position:fixed; top:8px; right:12px; z-index:2147483000; width:34px; height:34px; border-radius:17px; border:1px solid rgba(127,127,127,0.4); background:rgba(127,127,127,0.12); cursor:pointer; font-size:16px; line-height:32px; padding:0; color:inherit;';
-        bell.badge.style.cssText = 'position:absolute; top:-6px; right:-6px; min-width:18px; height:18px; padding:0 4px; border-radius:9px; background:#e53935; color:#ffffff; font-size:11px; line-height:18px; text-align:center; font-weight:600; box-sizing:border-box;';
+        bell.el.style.cssText = 'position:relative; flex:0 0 auto; white-space:nowrap;';   // 標題列裡沿用 #topbar button 的樣式（同尺寸、同間距）
+        bell.badge.style.cssText = 'position:absolute; top:-6px; right:-6px; z-index:2; min-width:18px; height:18px; padding:0 4px; border-radius:9px; background:#e53935; color:#ffffff; font-size:11px; line-height:18px; text-align:center; font-weight:600; box-sizing:border-box;';
         center = C.createMessageCenter(document, { store: getStore(), taskSource: taskSource(), pollMs: 1000 });
-        center.el.style.cssText = 'position:fixed; top:50px; right:12px; width:min(460px, 92vw); max-height:70vh; overflow:auto; z-index:2147483000; background:Canvas; color:CanvasText; border:1px solid rgba(127,127,127,0.4); border-radius:10px; padding:10px; box-shadow:0 8px 24px rgba(0,0,0,0.25); font-size:13px;';
-        bell.el.onclick = function () { if (center.isOpen()) center.close(); else center.open(); };
-        document.body.appendChild(bell.el);
+        center.el.style.cssText = 'display:none; position:fixed; top:50px; right:12px; width:min(460px, 92vw); max-height:70vh; overflow:auto; z-index:2147483000; background:Canvas; color:CanvasText; border:1px solid rgba(127,127,127,0.4); border-radius:10px; padding:10px; box-shadow:0 8px 24px rgba(0,0,0,0.25); font-size:13px;';
+        bell.el.onclick = function () {
+            if (center.isOpen()) { center.close(); return; }
+            // 面板貼在鈴鐺下方、靠右對齊鈴鐺
+            var r = bell.el.getBoundingClientRect ? bell.el.getBoundingClientRect() : null;
+            if (r && center.el.style) { center.el.style.position = 'fixed'; center.el.style.top = (r.bottom + 6) + 'px'; center.el.style.right = Math.max(4, window.innerWidth - r.right) + 'px'; }
+            center.open();
+        };
+        var anchor = document.getElementById ? document.getElementById('topbar-update-btn') : null;
+        if (anchor && anchor.parentNode) { anchor.parentNode.insertBefore(bell.el, anchor.nextSibling); }   // 緊接在「檢查更新」的右邊
+        else { bell.el.style.position = 'fixed'; bell.el.style.top = '8px'; bell.el.style.right = '12px'; bell.el.style.zIndex = '2147483000'; document.body.appendChild(bell.el); }
         document.body.appendChild(center.el);
         getStore().onChange(function () { C.updateBell(bell, getStore().unreadCount()); });
         C.updateBell(bell, getStore().unreadCount());
