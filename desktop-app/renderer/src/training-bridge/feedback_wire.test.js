@@ -64,6 +64,7 @@ function fakeDoc() {
   function el(tag) {
     var node = { tag: tag, children: [], textContent: '', className: '', style: {}, open: false };
     node.appendChild = function (c) { node.children.push(c); return c; };
+    node.setAttribute = function (k, v) { node.attrs = node.attrs || {}; node.attrs[k] = String(v); };
     node.visibleText = function () {
       var out = node.tag === 'details' && !node.open ? '' : node.textContent || '';
       // 收合的 details：只有 summary 可見
@@ -128,13 +129,14 @@ t('W4 回合結束後才送：_setRespondingState(false) 之後排隊的事件�
   assert.strictEqual(inst.cancelCalls, 0);
 });
 
-t('W5 畫面：只畫一行折疊的「訓練回報（N 項）」，摘要與中途工具資料不在可見區', function () {
+t('W5 畫面：聊天區只一行「訓練回報：N 則新訊息」，點了開訊息中心；摘要與中途工具資料不在聊天區', function () {
   var L = load(), inst = fakeInst();
   L.win.FaTrainingFeedback.attach(inst);
   L.flush();
+  var opened = 0;
+  L.win.FaTrainingFeedback.openMessageCenter = function () { opened++; };
   L.win.FaTrainingFeedback.push({ kind: 'eval', evalName: 'A組', score: 0.912, passed: true });
   L.win.FaTrainingFeedback.push({ kind: 'anomaly', message: '損失跳到 1e9' });
-  // 處理中的工具回應（partial）帶著秘密資料：不得進對話、不得出現在可見區
   L.win.FaTrainingFeedback.push({ kind: 'error', message: 'TOOLMID_SECRET_123', partial: true });
   L.flush();
   var fm = feedbackMsgs(inst)[0];
@@ -142,13 +144,12 @@ t('W5 畫面：只畫一行折疊的「訓練回報（N 項）」，摘要與中
   var doc = fakeDoc();
   var node = L.win.FaTrainingFeedback.renderNode(doc, fm);
   assert.ok(node, 'renderNode 沒有回傳節點');
-  assert.strictEqual(node.tag, 'details', '應為可折疊元素');
-  assert.strictEqual(node.open, false, '預設應收合');
-  var visible = node.visibleText();
-  assert.ok(visible.indexOf('訓練回報（2 項）') >= 0, '摘要行不對：' + visible);
-  assert.ok(visible.indexOf('A組') < 0 && visible.indexOf('損失跳到') < 0, '收合時摘要內文外洩到可見區');
-  assert.ok(visible.indexOf('TOOLMID_SECRET_123') < 0, '工具中途資料外洩');
-  assert.ok(node.allText().indexOf('TOOLMID_SECRET_123') < 0, '工具中途資料進了節點');
+  assert.strictEqual(node.tag, 'button', '應為一行按鈕');
+  assert.strictEqual(node.textContent, '訓練回報：1 則新訊息');
+  assert.ok(node.allText().indexOf('A組') < 0 && node.allText().indexOf('損失跳到') < 0, '摘要內文進了聊天區');
+  assert.ok(node.allText().indexOf('TOOLMID_SECRET_123') < 0, '工具中途資料進了聊天區');
+  node.onclick();
+  assert.strictEqual(opened, 1, '點了沒有開訊息中心');
   assert.strictEqual(userBubbles(inst).length, 0);
 });
 
@@ -239,6 +240,75 @@ t('W11 損失非有限數值：回報異常，不當成正常損失', function (
     assert.ok(body.indexOf('異常：第 1 步損失不是有限數值') >= 0, body);
     assert.ok(body.indexOf('NaN') < 0);
   });
+});
+
+t('R1 訓練回報：隱藏訊息帶完整內容代號與「還有 N 頁未讀」，訊息庫有一則', function () {
+  var L = load(), inst = fakeInst();
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  var ev = [];
+  for (var i = 0; i < 400; i++) ev.push({ kind: 'eval', evalName: '樣本' + i, score: i / 400, passed: true });
+  ev.forEach(function (e) { L.win.FaTrainingFeedback.push(e); });
+  L.flush();
+  var fm = feedbackMsgs(inst);
+  assert.strictEqual(fm.length, 1, '應合併成一則，實際 ' + fm.length);
+  var m = fm[0];
+  assert.ok(/^rpt_/.test(m._trainReportId), '缺完整內容代號');
+  assert.ok(m.content.indexOf('完整內容代號：' + m._trainReportId) >= 0, '模型看不到代號');
+  var N = L.win.FaTrainingFeedback.readPage(m._trainReportId, 1).pages;
+  assert.ok(m.content.indexOf('還有 ' + N + ' 頁未讀') >= 0, '摘要沒有明講未讀頁數');
+  assert.ok(m.content.length <= 1500);
+  assert.strictEqual(L.win.FaTrainingFeedback.store().listMessages().length, 1);
+});
+
+t('R2 工具：read_training_page 註冊一次，回傳 JSON，內容與訊息中心讀到的相同', function () {
+  var L = load(), regs = [];
+  var inst = fakeInst();
+  inst.register_openai_tool = function (name, desc, cb, schema) { regs.push({ name: name, cb: cb, schema: schema }); };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.win.FaTrainingFeedback.attach(inst);   // 重複 attach 不重複註冊
+  assert.strictEqual(regs.length, 1);
+  assert.strictEqual(regs[0].name, 'read_training_page');
+  assert.deepStrictEqual(regs[0].schema.required, ['id', 'page']);
+  L.flush();
+  for (var i = 0; i < 300; i++) L.win.FaTrainingFeedback.push({ kind: 'eval', evalName: 'g' + i, score: i, passed: true });
+  L.flush();
+  var id = feedbackMsgs(inst)[0]._trainReportId;
+  return regs[0].cb(JSON.stringify({ id: id, page: 1 })).then(function (out) {
+    var r = JSON.parse(out);
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.page, 1);
+    assert.strictEqual(r.text, L.win.FaTrainingFeedback.readPage(id, 1).text, 'AI 與訊息中心內容不同');
+    assert.ok(r.text.length <= 1500);
+  });
+});
+
+t('R3 工具：頁碼越界、代號錯、JSON 壞掉 → 結構化錯誤字串，不拋出', function () {
+  var L = load(), regs = [];
+  var inst = fakeInst();
+  inst.register_openai_tool = function (name, desc, cb) { regs.push(cb); };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  L.win.FaTrainingFeedback.push({ kind: 'done', step: 1 });
+  L.flush();
+  var id = feedbackMsgs(inst)[0]._trainReportId;
+  var cb = regs[0];
+  return Promise.all([
+    cb(JSON.stringify({ id: id, page: 99 })),
+    cb(JSON.stringify({ id: 'rpt_nope', page: 1 })),
+    cb('{not json'),
+    cb(JSON.stringify({ id: id, page: '1' }))
+  ]).then(function (outs) {
+    var codes = outs.map(function (o) { return JSON.parse(o).error.code; });
+    assert.deepStrictEqual(codes, ['PAGE_OUT_OF_RANGE', 'UNKNOWN_REPORT', 'BAD_ARGS', 'BAD_PAGE']);
+  });
+});
+
+t('R4 沒有 document（node）時掛載 UI 不拋出，且 window.readPage 仍可用', function () {
+  var L = load(), inst = fakeInst();
+  assert.doesNotThrow(function () { L.win.FaTrainingFeedback.attach(inst); });
+  assert.strictEqual(typeof L.win.FaTrainingFeedback.openMessageCenter, 'function');
+  assert.strictEqual(L.win.FaTrainingFeedback.readPage('rpt_x', 1).error.code, 'UNKNOWN_REPORT');
 });
 
 // 依序執行（非同步測試需要等）
