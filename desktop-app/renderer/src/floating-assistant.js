@@ -112398,48 +112398,44 @@ const FaKnowledgeHost = (function () {
 //   ② 線上 → 照常連線；連續失敗的次數達到「模型列的數量」（每一個模型都試過了、都失敗）→ 這一次改交給離線文字模型試圖解決。
 //   ③ 離線做不到的（向量化、線上語音）→ 回報失敗，讓呼叫端走它們自己的離線備援（TF-IDF、本地 Kokoro）。
 // Python／JavaScript／bash 的「問 AI」最後也是走同一批呼叫點，所以效果一致。window.fetch 上另有同一道後備（抓漏網的，例如技能包 Python 轉接層）。
-// 混合內容：網頁以 https 開啟時，瀏覽器會擋掉送往 http:// 遠端位址的請求（錯誤是瀏覽器內部字樣）。
-// 桌面版（有 desktopAPI）與 localhost / 127.0.0.1 / [::1] 不受限。env 可注入，方便測試。
-const FA_MIXED_CONTENT_MSG = '這個模型是 http:// 位址，網頁版（https）會被瀏覽器擋下。請改用桌面版，或把伺服器改成 https。';
-function faIsMixedContentBlocked(url, env) {
-    env = env || (typeof window !== 'undefined' ? window : null);
-    if (!env || !env.location || env.desktopAPI) return false;
-    if (String(env.location.protocol) !== 'https:') return false;
-    let t = null;
-    try { t = new URL(String(url || ''), String(env.location.href)); } catch (_) { return false; }
-    if (t.protocol !== 'http:') return false;
-    const host = String(t.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
-    return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || /\.localhost$/.test(host));
-}
-function faMixedContentError() {
-    const e = new Error(FA_MIXED_CONTENT_MSG);
-    e.name = 'FaMixedContentBlocked';
-    return e;
-}
-// 私有／內網位址（10.x、172.16–31.x、192.168.x、*.local）：網頁版（https）連線會被 Chrome 私有網路存取限制擋下，
-// 或伺服器沒開 TLS；前端繞不過，只能把原因說清楚，建議改用桌面版。
-const FA_PRIVATE_NET_MSG = '連不上這個位址。可能原因：①伺服器沒有開 TLS（https 連不上）②伺服器沒允許私有網路存取（需回 Access-Control-Allow-Private-Network: true）。網頁版有這些瀏覽器限制，建議改用桌面版。';
-function faIsPrivateNetworkTarget(url, env) {
-    env = env || (typeof window !== 'undefined' ? window : null);
-    if (!env || !env.location || env.desktopAPI) return false;
-    if (String(env.location.protocol) !== 'https:') return false;
-    let t = null;
-    try { t = new URL(String(url || ''), String(env.location.href)); } catch (_) { return false; }
-    const host = String(t.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+// 網頁版（https 頁面）連 http:// 或私有／內網位址時，瀏覽器可能擋（混合內容、私有網路存取），而且使用者可以在
+// Chrome 網站設定自行允許。所以這裡不預先擋死：照常送出請求，只有「請求失敗」時才把原始錯誤換成一句人話（原始錯誤進診斷）。
+// 桌面版與 localhost 不受限、行為不變。env 可注入，方便測試。
+const FA_RESTRICTED_MSG = '連不上這個位址。若網頁版（https）要連 http:// 或內網位址：①在 Chrome 網址列左邊的網站設定，對這個網站把『不安全的內容』與『區域網路存取』設為允許；②伺服器開 HTTPS，並回 Access-Control-Allow-Private-Network: true；③改用桌面版。';
+function faPageEnv(env) { return env || (typeof window !== 'undefined' ? window : null); }
+function faIsLocalHostName(host) { return host === 'localhost' || host === '127.0.0.1' || host === '::1' || /\.localhost$/.test(host); }
+function faIsPrivateHostName(host) {
     if (/\.local$/.test(host)) return true;
     const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
     if (!m) return false;
     const a = +m[1], b = +m[2];
     return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
-// 網路失敗的呈現：私有位址在網頁版失敗時換成人話；原始錯誤只交給 diag（主控台＋訊息中心診斷，去重）。其他情況原樣回傳。
+// 會被瀏覽器限制的目標：https 頁面上的 http:// 非本機位址，或私有／內網位址（https 也一樣）。
+function faIsRestrictedTarget(url, env) {
+    env = faPageEnv(env);
+    if (!env || !env.location || env.desktopAPI) return false;
+    if (String(env.location.protocol) !== 'https:') return false;
+    let t = null;
+    try { t = new URL(String(url || ''), String(env.location.href)); } catch (_) { return false; }
+    const host = String(t.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (t.protocol === 'http:') return !faIsLocalHostName(host);
+    return faIsPrivateHostName(host);
+}
+// 每個主機被限制而失敗的次數（benchmark 用來判斷「這次探測是不是連線失敗」）
+const faRestrictedFails = Object.create(null);
+function faRestrictedHost(url, env) {
+    try { return new URL(String(url), String(faPageEnv(env).location.href)).host; } catch (_) { return ''; }
+}
+// 網路失敗的呈現：受限目標失敗時換成人話，並計數；原始錯誤只交給 diag（主控台＋訊息中心診斷，去重）。其他情況原樣回傳。
 function faNetworkFailure(err, url, env, diag) {
-    if (!faIsPrivateNetworkTarget(url, env)) return err;
-    let host = ''; try { host = new URL(String(url), String((env || window).location.href)).host; } catch (_) { host = '?'; }
+    if (!faIsRestrictedTarget(url, env)) return err;
+    const host = faRestrictedHost(url, env);
+    faRestrictedFails[host] = (faRestrictedFails[host] || 0) + 1;
     const raw = '模型連線失敗 ' + host + '：' + String((err && (err.name + ': ' + err.message)) || err);
-    try { if (typeof diag === 'function') diag(raw, FA_PRIVATE_NET_MSG); } catch (_) { /* 診斷不可用就算了 */ }
-    const e = new Error(FA_PRIVATE_NET_MSG);
-    e.name = 'FaPrivateNetBlocked';
+    try { if (typeof diag === 'function') diag(raw, FA_RESTRICTED_MSG); } catch (_) { /* 診斷不可用就算了 */ }
+    const e = new Error(FA_RESTRICTED_MSG);
+    e.name = 'FaRestrictedNetwork';
     e.raw = raw;
     return e;
 }
@@ -112641,8 +112637,6 @@ const FaLlm = {
     async fetch(input, init) {
         const real = this.realFetch || window.fetch.bind(window);
         const u = this.urlOf(input), k = this.kindOf(u), h = this.host;
-        // 混合內容：不送出請求，直接回一行人話（連線前就擋，不會出現瀏覽器內部錯誤）
-        if (k && faIsMixedContentBlocked(u)) { this.blocked.push({ at: Date.now(), kind: this.label(k), host: u.slice(0, 60), why: 'mixed-content' }); return Promise.reject(faMixedContentError()); }
         if (!k || !h || !h.advancedSettings) return real(input, init);
         const offline = !!h.advancedSettings.offlineMode;
         if (k !== 'chat') { if (offline) return Promise.reject(this.reject(k, u, '離線下沒有對應的線上服務，會改用本機的做法')); return real(input, init); }
@@ -136807,36 +136801,27 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const row = this._getModelRows().find(r => r.id === rowId);
         if (!row) return;
         const cfg = this._resolveModelRowConfig(row);
-        // 混合內容：瀏覽器會擋這個請求，探測只會得到假的「不支援」；直接標記無法測試，不送請求，其他列照測
-        if (faIsMixedContentBlocked(cfg.apiUrl)) {
-            row.abilityTags = { toolCall: false, vision: false, mixedContent: true, testedAt: Date.now() };
-            this._log(`⚠️「${cfg.apiModel}」是 http:// 位址，網頁版無法測試（混合內容）。`);
-            this._saveAdvancedSettings();
-            this._renderModelRowsList();
-            return;
-        }
-        // 私有／內網位址：網頁版連不上（見 FA_PRIVATE_NET_MSG），不送探測，標記後繼續其他列
-        if (faIsPrivateNetworkTarget(cfg.apiUrl)) {
-            row.abilityTags = { toolCall: false, vision: false, privateNet: true, testedAt: Date.now() };
-            this._log(`⚠️「${cfg.apiModel}」是私有／內網位址，網頁版連線受瀏覽器限制，無法測試。`);
-            this._saveAdvancedSettings();
-            this._renderModelRowsList();
-            return;
-        }
         row.abilityTags = Object.assign({}, row.abilityTags, { testing: true });
         this._renderModelRowsList();
+        // 探測照常送出；若期間這個主機因瀏覽器限制而請求失敗（見 faNetworkFailure），標「連線失敗」而不是「不支援」
+        const host = faRestrictedHost(cfg.apiUrl), failsBefore = faRestrictedFails[host] || 0;
         try {
             const [toolCall, vision] = await Promise.all([
                 this._probeNativeToolSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel),
                 this._probeVisionSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel),
             ]);
-            row.abilityTags = { toolCall, vision, testedAt: Date.now() };
-            if (!this._nativeToolSupportCache) this._nativeToolSupportCache = this._loadNativeToolSupportCache();
-            this._nativeToolSupportCache[this._nativeProbeCacheKey(cfg.apiUrl, cfg.apiModel)] = toolCall;
-            this._saveNativeToolSupportCache();
+            if ((faRestrictedFails[host] || 0) > failsBefore) {
+                row.abilityTags = { toolCall: false, vision: false, netFail: true, testedAt: Date.now() };
+                this._log('⚠️「' + cfg.apiModel + '」連線失敗（瀏覽器限制），不計為「不支援」。');
+            } else {
+                row.abilityTags = { toolCall, vision, testedAt: Date.now() };
+                if (!this._nativeToolSupportCache) this._nativeToolSupportCache = this._loadNativeToolSupportCache();
+                this._nativeToolSupportCache[this._nativeProbeCacheKey(cfg.apiUrl, cfg.apiModel)] = toolCall;
+                this._saveNativeToolSupportCache();
+            }
         } catch (err) {
             row.abilityTags = { toolCall: false, vision: false, testedAt: Date.now() };
-            this._log(`⚠️ Benchmark「${cfg.apiModel}」時發生錯誤: ${String(err.message || err)}`);
+            this._log('⚠️ Benchmark「' + cfg.apiModel + '」時發生錯誤: ' + String(err.message || err));
         }
         this._saveAdvancedSettings();
         this._renderModelRowsList();
@@ -137062,9 +137047,9 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             this._saveNativeToolSupportCache();
             return preset;
         }
-        if (faIsMixedContentBlocked(apiUrl)) { this._log(`⚠️ ${FA_MIXED_CONTENT_MSG}`); return false; } // 不快取：這不是模型不支援
-        if (faIsPrivateNetworkTarget(apiUrl)) { this._log(`⚠️ ${FA_PRIVATE_NET_MSG}`); return false; }
+        const host = faRestrictedHost(apiUrl), failsBefore = faRestrictedFails[host] || 0;
         const supported = await this._probeNativeToolSupport(apiKey, apiUrl, apiModel);
+        if ((faRestrictedFails[host] || 0) > failsBefore) { this._log(`⚠️ ${apiModel}：連線失敗（瀏覽器限制），不快取為「不支援」。`); return false; }
         this._nativeToolSupportCache[key] = supported;
         this._saveNativeToolSupportCache();
         this._log(supported
@@ -141333,8 +141318,7 @@ ${sourceTool.handlerScript}
                             : '')}
                     <span style="font-size:11px; color:#94a3b8;" title="${row.abilityTags && row.abilityTags.testedAt ? `上次測試時間：${new Date(row.abilityTags.testedAt).toLocaleString('zh-TW')}` : '按右邊的Benchmark按鈕測試這個row有沒有原生tool call/vision(圖片理解)能力'}">${
                         (row.abilityTags && row.abilityTags.testing) ? '⏳ 測試中…'
-                        : (row.abilityTags && row.abilityTags.mixedContent) ? '無法測試（混合內容）'
-                        : (row.abilityTags && row.abilityTags.privateNet) ? '無法測試（連線被瀏覽器限制）'
+                        : (row.abilityTags && row.abilityTags.netFail) ? '連線失敗（瀏覽器限制，見上方出路）'
                         : (row.abilityTags && row.abilityTags.testedAt)
                             ? ([row.abilityTags.toolCall ? '🔧 Tool Call' : null, row.abilityTags.vision ? '👁️ Vision' : null].filter(Boolean).join('　') || '（皆不支援）')
                             : '尚未測試'
