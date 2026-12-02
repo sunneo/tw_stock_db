@@ -372,7 +372,7 @@ t('R6 小鈴鐺緊接在「檢查更新」右邊（標題列內）；找不到�
   assert.strictEqual(bar.children[0], upd);
   assert.ok(bar.children[1].className === 'fa-msg-bell', '鈴鐺沒有緊接在檢查更新的右邊');
   assert.strictEqual(bar.children[2], proxy);
-  assert.strictEqual(bodyKids.length, 1, '標題列內的鈴鐺不應再掛到 body（只有訊息中心面板）');
+  assert.strictEqual(bodyKids.length, 2, '標題列內的鈴鐺不應再掛到 body（body 只有面板與查看所有訊息的對話框）');
 
   var kids2 = [];
   global.document = {
