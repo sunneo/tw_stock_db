@@ -8,7 +8,7 @@ const fs = require('fs'), path = require('path'), os = require('os'), assert = r
 // Python 執行檔：FA_PYTHON 優先；沒設時試 python3，不能用（例如 Windows 的市集佔位檔）就改用 python／py，
 // 並寫回 FA_PYTHON，讓各領域測試檔的「process.env.FA_PYTHON || 'python3'」都拿到同一個可用的執行檔。
 if (!process.env.FA_PYTHON) {
-    const ok = (c) => { try { const r = cp.spawnSync(c, ['-c', 'print(1)'], { encoding: 'utf8', timeout: 15000 }); return r.status === 0 && (r.stdout || '').trim() === '1'; } catch (_) { return false; } };
+    const ok = (c) => { try { const r = cp.spawnSync(c, ['-c', 'print(1)'], { windowsHide: true, encoding: 'utf8', timeout: 15000 }); return r.status === 0 && (r.stdout || '').trim() === '1'; } catch (_) { return false; } };
     const found = ['python3', 'python', 'py'].find(ok);
     if (found && found !== 'python3') process.env.FA_PYTHON = found;
 }
@@ -25,14 +25,14 @@ const mkReal = (e, b) => { for (let t = 0; t < 20; t++) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'real-ref-')); try {
         for (const k of Object.keys(g.files || {})) { fs.mkdirSync(path.dirname(path.join(dir, k)), { recursive: true }); fs.writeFileSync(path.join(dir, k), g.files[k] && g.files[k].hex ? Buffer.from(g.files[k].hex, 'hex') : g.files[k]); }
         const env = Object.assign({}, process.env, g.env || {}, { JUDGE_PORT: String(port) });
-        const r0 = cp.spawnSync(process.env.FA_PYTHON || 'python3', ['-I', '-c', e.ref].concat((g.args || []).map(sub)), { cwd: dir, input: g.in || '', env, encoding: 'utf8', timeout: 60000 });
+        const r0 = cp.spawnSync(process.env.FA_PYTHON || 'python3', ['-I', '-c', e.ref].concat((g.args || []).map(sub)), { windowsHide: true, cwd: dir, input: g.in || '', env, encoding: 'utf8', timeout: 60000 });
         if (r0.status === null || r0.error) continue;
         const test = { in: g.in || '', out: r0.stdout }; if (g.args) test.args = g.args; if (g.env) test.env = g.env; if (g.files) test.files = g.files; if (g.needs) test.needs = g.needs; if (r0.status !== 0) test.expectExit = r0.status;
         if (g.outFiles) { test.expectFiles = {}; for (const k of g.outFiles) { try { const bf = fs.readFileSync(path.join(dir, k)); test.expectFiles[k] = e.binFiles ? { hex: bf.toString('hex') } : bf.toString('utf8'); } catch (_) { test.expectFiles = null; break; } } if (!test.expectFiles) continue; }
         if (!test.out.trim() && !test.expectFiles && test.expectExit === undefined) continue;
         return test;
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { /* */ } } } return null; };
-const mk = (e, b) => { if (e.real) return mkReal(e, b); for (let t = 0; t < 20; t++) { const input = e.gen(b, { rnd, pick }); const r0 = cp.spawnSync(process.env.FA_PYTHON || 'python3', ['-I', '-c', e.ref], { input, encoding: 'utf8', timeout: 20000 }); if (r0.status === 0 && r0.stdout.trim()) return { in: input, out: r0.stdout }; } return null; };
+const mk = (e, b) => { if (e.real) return mkReal(e, b); for (let t = 0; t < 20; t++) { const input = e.gen(b, { rnd, pick }); const r0 = cp.spawnSync(process.env.FA_PYTHON || 'python3', ['-I', '-c', e.ref], { windowsHide: true, input, encoding: 'utf8', timeout: 20000 }); if (r0.status === 0 && r0.stdout.trim()) return { in: input, out: r0.stdout }; } return null; };
 const genCases = (e) => { const tests = [], hidden = []; for (let k = 0; k < 6; k++) { const t = mk(e, false); if (t) tests.push(t); } for (let k = 0; k < 2; k++) { const t = mk(e, true); if (t) hidden.push(t); } return { tests, hidden }; };
 // 種子題資料檔（renderer/src/uml/seeds/<檔名>.json）：每題已算好的 tests／hidden（參考解產生），不再於執行時產生。
 function loadSeeds(file) {

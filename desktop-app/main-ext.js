@@ -482,8 +482,12 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
   };
   // computer use（桌面版限定、預設關閉）：IPC、原生核准視窗、中止快捷鍵都在 computer-use-ipc.js
   loadWithHeal("computer use", () => require("./computer-use-ipc.js").register(ipcMain, ctx));
-  // 訓練背景服務（佇列、行程、事件日誌；fa:trainsvc:*）。見 training-service/ipc.js 與 docs/DESIGN.training-service.md
-  loadWithHeal("training service", () => require("./training-service/ipc.js").register(ipcMain, ctx));
+  // 訓練背景服務（佇列、行程、事件日誌；fa:trainsvc:*）。見 training-service-ipc.js 與 docs/DESIGN.training-service.md
+  // 先註冊降級處理器：服務載入失敗時前端拿到 service_unavailable，不會出現 No handler registered；載入成功後 register 會換掉它。
+  for (const ch of ["start", "cancel", "status", "list", "readEvents"]) {
+    try { try { ipcMain.removeHandler("fa:trainsvc:" + ch); } catch (_) { /* */ } ipcMain.handle("fa:trainsvc:" + ch, async () => { console.warn("[main-ext] 背景服務未載入，fa:trainsvc:" + ch + " 回傳 service_unavailable"); return { ok: false, code: "service_unavailable", message: "背景服務未載入" }; }); } catch (e) { console.error("[main-ext] 降級處理器註冊失敗：" + String((e && e.message) || e)); }
+  }
+  loadWithHeal("training service", () => { try { return require("./training-service-ipc.js").register(ipcMain, ctx); } catch (e) { console.error("[main-ext] 背景服務載入失敗（改回 service_unavailable）：" + String((e && e.message) || e).split(String.fromCharCode(10))[0]); throw e; } });
   // 原生執行器信箱（不重裝版，見 DESIGN.TODO.native-runner.md 第 8-C 節）：寫在這個檔案裡，因為 main-ext.js 會被熱更新送達；
   // 子目錄或新檔案（nr-*.js）不在舊安裝的熱更新清單中，無法送達舊版安裝。
   loadWithHeal("native runner mailbox", () => startNativeMailbox(ctx));

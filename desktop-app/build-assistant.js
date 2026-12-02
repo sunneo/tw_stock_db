@@ -55,25 +55,16 @@ const UPDATE_MANIFEST_PATH = path.join(__dirname, "renderer", "update-manifest.j
 (function syncJudgeCore() {
   try { const src = fs.readFileSync(path.join(__dirname, "renderer", "src", "recipe", "judge_core.js"), "utf8"); const out = "// 自動產生：由 build-assistant.js 從 renderer/src/recipe/judge_core.js 複製，請改原檔。\n" + src; const f = path.join(__dirname, "judge-core.js"); if (!fs.existsSync(f) || fs.readFileSync(f, "utf8") !== out) fs.writeFileSync(f, out); } catch (e) { console.warn("[build-assistant] judge-core.js 同步失敗：", e.message); }
 })();
+const { walkRequireClosure, checkClosure } = require("./scripts/live-patch-closure.js");
+// 主行程閉包：從 main.js、main-ext.js、preload.js 順著相對 require 一路找（有無 .js、子目錄都認）。見 scripts/live-patch-closure.js。
 function collectMainModules() {
-  const seen = new Set(), queue = ["main.js", "main-ext.js", "preload.js"];
-  // 除了 require("./x.js")，也認「子行程腳本」寫法 join(__dirname, "x.js")（例：lora-slot-build.js 由 native-slot-model 以子行程啟動，不是 require；
-  // 以前沒掃到，熱更新沒帶它，使用者按「轉成槽版」就 Cannot find module 失敗）
-  const re = /(?:require\(\s*["']\.\/|join\(\s*__dirname\s*,\s*["'])([\w.-]+\.js)["']\s*\)/g;
-  while (queue.length) {
-    const f = queue.shift(); if (seen.has(f)) continue; seen.add(f);
-    let src = ""; try { src = fs.readFileSync(path.join(__dirname, f), "utf8"); } catch (_) { continue; }
-    let m; re.lastIndex = 0; while ((m = re.exec(src))) { if (fs.existsSync(path.join(__dirname, m[1]))) queue.push(m[1]); }
-  }
-  seen.delete("main.js"); seen.delete("preload.js");
-  return [...seen].sort();
+  return walkRequireClosure(__dirname, ["main.js", "main-ext.js", "preload.js"]).filter((m) => m !== "main.js" && m !== "preload.js");
 }
-// 打包清單必須涵蓋所有會被載入的主行程模組（package.json build.files）：沒打包進安裝包的模組，舊安裝只能靠熱更新補，建置時就擋下來
+// 建置檢查（失敗就中止，列出檔名）：主行程閉包的每個檔案都要是扁平檔名（熱更新載入器認得），且被 package.json build.files 涵蓋（安裝包會帶）。
 (function checkPackaged() {
   const files = ((require("./package.json").build || {}).files) || [];
-  if (files.includes("*.js")) return;
-  const missing = collectMainModules().concat(["preload.js"]).filter((m) => !files.includes(m));
-  if (missing.length) throw new Error("package.json build.files 沒有包含這些主行程模組：" + missing.join("、") + "（加進去，或改用 *.js）");
+  const problems = checkClosure(walkRequireClosure(__dirname, ["main.js", "main-ext.js", "preload.js"]), files);
+  if (problems.length) throw new Error("主行程模組檢查失敗，建置中止：\n  " + problems.join("\n  "));
 })();
 // renderer/vendor/ 底下的第三方檔案（three.js 等）也要進清單：沒進清單的話，打包時還沒有 vendor 的舊安裝永遠補不到，
 // 熱更新重建覆蓋目錄時（複製的是安裝包內建的 renderer/）也不會有，index.html 指向覆蓋目錄就會載入失敗。
