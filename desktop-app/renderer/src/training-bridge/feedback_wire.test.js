@@ -311,6 +311,39 @@ t('R4 沒有 document（node）時掛載 UI 不拋出，且 window.readPage 仍�
   assert.strictEqual(L.win.FaTrainingFeedback.readPage('rpt_x', 1).error.code, 'UNKNOWN_REPORT');
 });
 
+t('R5 AI 的下一步：記成 source=ai 的訊息，replyTo 指向回報；工具的原始回應不進訊息', function () {
+  var L = load(), inst = fakeInst();
+  inst.executeChat = function (text, eo) {
+    inst.turns.push({ text: text, opts: eo });
+    inst.messages.push({ role: 'assistant', content: '', tool_calls: [{ id: 't1', function: { name: 'read_training_page', arguments: '{}' } }] });
+    inst.messages.push({ role: 'tool', tool_call_id: 't1', content: '{"ok":true,"text":"RAW_TOOL_SECRET_77 整頁原文"}' });
+    inst.messages.push({ role: 'assistant', content: '決定：B 調參後重訓（學習率減半）' });
+    return Promise.resolve(true);
+  };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  L.win.FaTrainingFeedback.push({ kind: 'start', job: 'jobW', total: 20, lr: 0.0001 });
+  L.win.FaTrainingFeedback.push({ kind: 'done', job: 'jobW', step: 20 });
+  L.flush();
+  return new Promise(function (r) { setImmediate(r); }).then(function () {
+    var store = L.win.FaTrainingFeedback.store();
+    var list = store.listMessages();
+    assert.strictEqual(list.length, 2, '應有回報與 AI 回應兩則，實際 ' + list.length);
+    var ai = list.filter(function (m) { return m.source.kind === 'ai'; })[0];
+    var tr = list.filter(function (m) { return m.source.kind === 'training-service'; })[0];
+    assert.ok(ai && tr, '來源不對');
+    assert.strictEqual(tr.source.jobId, 'jobW');
+    assert.strictEqual(ai.replyTo, tr.id, 'replyTo 沒有指向回報');
+    assert.ok(ai.summary.indexOf('決定：B 調參後重訓') >= 0, 'AI 的決定沒有記下');
+    var all = list.map(function (m) { return m.summary; }).join(NL());
+    assert.ok(all.indexOf('RAW_TOOL_SECRET_77') < 0, '工具原始回應外洩到訊息');
+    assert.ok(store.readPage(ai.reportId, 1).text.indexOf('RAW_TOOL_SECRET_77') < 0, '工具原始回應外洩到分頁');
+    assert.ok(ai.summary.length <= 1500);
+  });
+});
+
+function NL() { return String.fromCharCode(10); }
+
 // 依序執行（非同步測試需要等）
 var chain = Promise.resolve();
 pending.forEach(function (p) {
