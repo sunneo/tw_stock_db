@@ -139,7 +139,7 @@ function createBrowserControlServer({ userDataDir, onLog }) {
       cands.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium");
     } else {
       for (const n of ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge"]) {
-        try { const p = execFileSync("which", [n], { encoding: "utf8" }).trim(); if (p) cands.push(p); } catch (_) {}
+        try { const p = execFileSync("which", [n], { windowsHide: true, encoding: "utf8" }).trim(); if (p) cands.push(p); } catch (_) {}
       }
     }
     return cands.find((c) => { try { return fs.existsSync(c); } catch (_) { return false; } }) || "";
@@ -153,7 +153,7 @@ function createBrowserControlServer({ userDataDir, onLog }) {
       const exe = findChrome();
       if (!exe) return { launched: false, error: "找不到 Chrome（也沒有 Edge），請手動開啟瀏覽器" };
       try {
-        const child = spawn(exe, [], { detached: true, stdio: "ignore" });
+        const child = spawn(exe, [], { windowsHide: true, detached: true, stdio: "ignore" });
         child.on("error", () => {});
         child.unref();
       } catch (err) { return { launched: false, error: "無法啟動瀏覽器：" + String((err && err.message) || err) }; }

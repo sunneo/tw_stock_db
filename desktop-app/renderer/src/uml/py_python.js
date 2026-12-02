@@ -5,7 +5,7 @@ const cp = require('child_process');
 
 function detectPython() {
   for (const c of ['python3', 'python']) {
-    const r = cp.spawnSync(c, ['-I', '-c', 'import sys; sys.exit(0)'], { encoding: 'utf8' });
+    const r = cp.spawnSync(c, ['-I', '-c', 'import sys; sys.exit(0)'], { windowsHide: true, encoding: 'utf8' });
     if (!r.error && r.status === 0) return c;
   }
   return 'python3';

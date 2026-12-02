@@ -6,8 +6,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createTrainingService, normalizeJob } = require('./service');
-const { EventLog } = require('./event-log');
+const { createTrainingService, normalizeJob } = require('../training-service.js');
+const { EventLog } = require('../training-event-log.js');
 
 const FAKE = path.join(__dirname, 'fake-train.js');
 const tmpRoots = [];
@@ -235,7 +235,7 @@ test('續訓設定相同就接受（只改步數）', async () => {
   const base = tmp('resume-ok'); const svc = createTrainingService(svcOpts(base));
   try {
     const spec = jobSpec(base, 'ok', { id: 'ro1' });
-    const { configHash, normalizeJob: nj } = require('./service');
+    const { configHash, normalizeJob: nj } = require('../training-service.js');
     fs.mkdirSync(path.join(spec.runDir, 'step00000100'));
     fs.writeFileSync(path.join(spec.runDir, 'service-config.json'), JSON.stringify({ hash: configHash(nj(spec).job) }));
     const r = svc.start(Object.assign({}, spec, { resume: true, steps: 9 }));

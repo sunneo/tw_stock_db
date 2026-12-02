@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const ipc = require('./ipc.js');
+const ipc = require('../training-service-ipc.js');
 
 const sent = [];
 const fakeWin = { isDestroyed: () => false, webContents: { send: (ch, p) => sent.push({ ch: ch, p: p }) } };
