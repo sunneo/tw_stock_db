@@ -107,12 +107,13 @@
     }
     var all = head.concat(lines);
     if (logPath) all.push('完整日誌（不進對話）：' + logPath);
-    return { text: fit(all, max), count: n, dropped: dropped };
+    return { text: fit(all, max, o.tail), count: n, dropped: dropped };
   }
 
   // 依序裝行；放不下的整行略過，末尾寫「還有 N 項」。保證 ≤ max。
   var TAIL_RESERVE = 24;   // 留給「…還有 N 項（略）」的字元數
-  function fit(lines, max) {
+  function fit(lines, max, tail) {
+    var word = tail || '（略）';
     var out = [], used = 0;
     for (var i = 0; i < lines.length; i++) {
       var cost = lines[i].length + 1;
@@ -123,7 +124,7 @@
       var all = out.join('\n');
       return all.length > max ? all.slice(0, max) : all;
     }
-    var s = out.concat(['…還有 ' + (lines.length - out.length) + ' 項（略）']).join('\n');
+    var s = out.concat(['…還有 ' + (lines.length - out.length) + ' 項' + word]).join('\n');
     return s.length > max ? s.slice(0, max) : s;
   }
 
@@ -208,11 +209,15 @@
           return false;
         }
         var batch = queue.splice(0, queue.length).map(function (x) { return x.ev; });
+        // 有 report（訊息庫）就由它產生摘要＋分頁；失敗或沒有就退回單純摘要。
+        var rep = null;
+        if (typeof o.report === 'function') { try { rep = o.report(batch) || null; } catch (_) { rep = null; } }
         var sum = summarize(batch);
-        var msg = buildMessage(sum.text);
+        var text = rep && typeof rep.summaryText === 'string' ? rep.summaryText : sum.text;
+        var msg = buildMessage(text);
         sentAt.push(t);
         stats.sent++;
-        o.send(msg, { view: sum.text, count: sum.count });   // view＝給 UI 折疊區看的摘要；msg＝給模型的完整訊息
+        o.send(msg, { view: text, count: rep ? rep.items : sum.count, reportId: rep ? rep.reportId : null, messageId: rep ? rep.messageId : null });   // view＝給 UI 的摘要；msg＝給模型的完整訊息
         return true;
       } catch (e) { internalError(e); return false; }
     }
@@ -266,29 +271,510 @@
   }
 
   // 在 UI 上畫折疊的一行「訓練回報（N 項）」，點開才看摘要。doc 可注入（測試用假 DOM）。
-  function renderNode(doc, msg) {
+  function renderNode(doc, msg, opts) {
     if (!doc || !isObj(msg) || msg._trainFeedback !== true) return null;
-    var d = doc.createElement('details');
-    d.className = 'fa-train-feedback';
-    if (d.style) d.style.cssText = 'margin:6px 0 12px; max-width:95%; font-size:12px; opacity:0.85;';
-    var s = doc.createElement('summary');
-    s.textContent = '訓練回報（' + Number(msg._trainFeedbackN || 0) + ' 項）';
-    var p = doc.createElement('pre');
-    if (p.style) p.style.cssText = 'white-space:pre-wrap; margin:6px 0 0; font-size:12px;';
-    p.textContent = toStr(msg._trainFeedbackView).slice(0, MAX_CHARS);   // 保留換行
-    d.appendChild(s);
-    d.appendChild(p);
-    return d;
+    var o = opts || {};
+    var unread = Number(o.unread) || 0;
+    var b = doc.createElement('button');
+    b.className = 'fa-train-feedback';
+    b.textContent = unread > 0 ? '訓練回報：' + unread + ' 則新訊息' : '訓練回報（已讀）';
+    b.setAttribute('aria-label', unread > 0 ? '訓練回報，未讀 ' + unread + ' 則，點開訊息中心' : '訓練回報，已讀，點開訊息中心');
+    b.onclick = function () { if (typeof o.onOpen === 'function') o.onOpen(); };
+    return b;
+  }
+
+  // ── 分頁（第 5 項）：完整內容不截掉，切成每頁 ≤ PAGE_MAX 的頁，AI 用 readPage 逐頁讀 ──
+  var PAGE_MAX = 1500;          // 每一頁（含頁首）的硬上限（字元）
+  var PAGE_HEAD_ROOM = 60;      // 頁首預留："[第 999999/999999 頁；還有 999999 頁未讀]\n"
+  var BODY_MAX = PAGE_MAX - PAGE_HEAD_ROOM;
+  var FULL_LINE_MAX = 4000;     // 單一事件在完整內容裡的上限（超過只在完整內容截，並在行尾註明）
+  var SUMMARY_BUDGET = MAX_CHARS - MSG_HEAD.length - NEXT_STEP.length - 2;
+
+  // 完整（不壓縮）的一行：只讀白名單欄位；自由文字先遮罩。
+  function lineFull(ev) {
+    if (!isObj(ev) || !KINDS[ev.kind] || ev.partial === true) return null;
+    if (ev.kind === 'error' || ev.kind === 'anomaly') {
+      var first = toStr(ev.message).split(String.fromCharCode(10))[0];
+      var body = redact(first);
+      var cut = body.length > FULL_LINE_MAX;
+      return (ev.kind === 'error' ? '失敗：' : '異常：') + body.slice(0, FULL_LINE_MAX) + (cut ? '…（已截，原文見日誌）' : '');
+    }
+    if (ev.kind === 'eval') {
+      return '評量 ' + redact(toStr(ev.evalName || '未命名')).slice(0, 300) + '：' + num(ev.score, 4) +
+        (ev.passed === false ? '（未過）' : ev.passed === true ? '（通過）' : '');
+    }
+    return lineFor(ev);
+  }
+
+  // 行 → 項目（超過 budget 的一行切成多段，段 k>0 的 cont=true：與前一段直接相接、中間沒有換行）。
+  function paginate(lines, budget) {
+    var b = budget > 0 ? budget : BODY_MAX;
+    var items = [];
+    for (var i = 0; i < lines.length; i++) {
+      var s = toStr(lines[i]);
+      if (s.length <= b) { items.push({ text: s, cont: false }); continue; }
+      for (var k = 0; k < s.length; k += b) items.push({ text: s.slice(k, k + b), cont: k > 0 });
+    }
+    return items;
+  }
+
+  // 項目 → 頁（每頁正文 ≤ budget；不拆項目，除非單一段本身就超過）。
+  function packPages(items, budget) {
+    var b = budget > 0 ? budget : BODY_MAX;
+    var pages = [], cur = [], used = 0;
+    items.forEach(function (it) {
+      var sep = cur.length && !it.cont ? 1 : 0;
+      if (cur.length && used + sep + it.text.length > b) { pages.push(cur); cur = []; used = 0; sep = 0; }
+      used += sep + it.text.length;
+      cur.push(it);
+    });
+    if (cur.length) pages.push(cur);
+    return pages;
+  }
+
+  // 一頁的正文（項目之間用換行，cont 段不加換行）。
+  function bodyOf(items) {
+    var out = '';
+    for (var i = 0; i < items.length; i++) {
+      if (i > 0 && !items[i].cont) out += String.fromCharCode(10);
+      out += items[i].text;
+    }
+    return out;
+  }
+
+  // 整頁文字：頁首（第幾頁、還有幾頁未讀）＋正文；保證 ≤ PAGE_MAX。
+  function renderPage(items, p, n, unread) {
+    var head = '[第 ' + p + '/' + n + ' 頁' + (unread > 0 ? '；還有 ' + unread + ' 頁未讀' : '；已全部讀過') + ']' + String.fromCharCode(10);
+    var text = head + bodyOf(items);
+    return text.length > PAGE_MAX ? text.slice(0, PAGE_MAX) : text;
+  }
+
+  // 由項目還原完整文字（測試與核對用）。
+  function rebuildFromPages(pages) {
+    var all = [];
+    pages.forEach(function (pg) { pg.forEach(function (it) { all.push(it); }); });
+    return bodyOf(all);
+  }
+
+  function fail(code, message, pages) {
+    return { ok: false, error: { code: code, message: message, pages: pages === undefined ? null : pages } };
+  }
+
+  // ── 訊息庫（第 6 項）：訓練事件的落點；完整內容的分頁與 AI 的 readPage 共用同一份資料 ──
+  //   opts.max：保留則數（預設 200）；超過就丟掉最舊的「已讀」，沒有已讀才丟最舊的，並計數 dropped。
+  //   opts.io：選用的磁碟介面 { write(id,str), read(id)→str|null, remove(id) }；沒有就放記憶體。
+  function createStore(opts) {
+    var o = Object.assign({ max: 200, io: null, now: function () { return Date.now(); }, idPrefix: 'rpt' }, opts || {});
+    var seq = 0, dropped = 0, msgs = [], reports = Object.create(null), seen = Object.create(null), listeners = [];
+    function notify() { listeners.slice().forEach(function (fn) { try { fn(); } catch (_) { /* 監聽者出錯不影響資料 */ } }); }
+    function getRec(id) {
+      if (typeof id !== 'string') return null;
+      if (reports[id]) return reports[id];
+      if (o.io) { try { var raw = o.io.read(id); if (raw) return JSON.parse(raw); } catch (_) { /* 讀不到就當不存在 */ } }
+      return null;
+    }
+    function putRec(id, rec) {
+      if (o.io) o.io.write(id, JSON.stringify(rec));
+      else reports[id] = rec;
+    }
+    function dropRec(id) {
+      delete reports[id]; delete seen[id];
+      if (o.io && typeof o.io.remove === 'function') { try { o.io.remove(id); } catch (_) { /* 刪不掉就留著 */ } }
+    }
+    function evict() {
+      while (msgs.length > o.max) {
+        var idx = -1;
+        for (var i = 0; i < msgs.length; i++) { if (msgs[i].read) { idx = i; break; } }
+        if (idx < 0) idx = 0;
+        var gone = msgs.splice(idx, 1)[0];
+        dropRec(gone.reportId);
+        dropped++;
+      }
+    }
+
+    // 一批事件 → 一則訊息＋一份完整內容。回傳 { reportId, messageId, summaryText, pages, items, perPage }；沒有可顯示的項目回傳 null。
+    function addReport(events) {
+      var list = Array.isArray(events) ? events : [];
+      var lines = [], errs = 0, anomalies = 0, done = false;
+      list.forEach(function (ev) {
+        var l = lineFull(ev);
+        if (l === null) return;
+        lines.push(l);
+        if (ev.kind === 'error') errs++;
+        if (ev.kind === 'anomaly') anomalies++;
+        if (ev.kind === 'done') done = true;
+      });
+      if (!lines.length) return null;
+      seq++;
+      var id = o.idPrefix + '_' + seq.toString(36) + '_' + (Number(o.now()) % 1000000).toString(36);
+      var items = paginate(lines, BODY_MAX);
+      var pages = packPages(items, BODY_MAX);
+      var N = pages.length, M = 0;
+      pages.forEach(function (pg) { if (pg.length > M) M = pg.length; });
+      var NL = String.fromCharCode(10);
+      var footer = '完整內容代號：' + id + '；共 ' + N + ' 頁、' + lines.length + ' 項，每頁最多 ' + M + ' 項（末頁可能較少）。' + NL +
+        '尚未讀取：還有 ' + N + ' 頁未讀（用 read_training_page("' + id + '", 頁碼) 讀取第 1 到 ' + N + ' 頁）。';
+      var sum = summarize(list, { maxChars: SUMMARY_BUDGET - footer.length - 1, tail: '（其餘見下方完整內容）' }).text;
+      var summaryText = (sum ? sum + NL : '') + footer;
+      if (summaryText.length > SUMMARY_BUDGET) summaryText = summaryText.slice(0, SUMMARY_BUDGET);
+      putRec(id, { pages: pages, n: lines.length, N: N, M: M });
+      var m = {
+        id: 'msg_' + seq, reportId: id, time: Number(o.now()),
+        type: errs ? 'error' : anomalies ? 'anomaly' : 'training',
+        status: errs ? 'failed' : done ? 'done' : 'running',
+        read: false, summary: summaryText, pages: N, items: lines.length, errors: errs, anomalies: anomalies
+      };
+      msgs.push(m);
+      evict();
+      notify();
+      return { reportId: id, messageId: m.id, summaryText: summaryText, pages: N, items: lines.length, perPage: M };
+    }
+
+    // AI 與使用者共用：讀一頁。永遠回傳結構化結果，不拋出。
+    function readPage(id, p) {
+      try {
+        var rec = getRec(id);
+        if (!rec) return fail('UNKNOWN_REPORT', '沒有這份完整內容代號：' + toStr(id).slice(0, 80), null);
+        var N = rec.pages.length;
+        if (typeof p !== 'number' || !isFinite(p) || Math.floor(p) !== p) return fail('BAD_PAGE', '頁碼要是整數（1 到 ' + N + '）', N);
+        if (p < 1 || p > N) return fail('PAGE_OUT_OF_RANGE', '頁碼 ' + p + ' 超出範圍（1 到 ' + N + '）', N);
+        var s = seen[id] || (seen[id] = Object.create(null));
+        s[p] = true;
+        var unread = N - Object.keys(s).length;
+        var items = rec.pages[p - 1];
+        return { ok: true, id: id, page: p, pages: N, unreadPages: unread, items: items, text: renderPage(items, p, N, unread) };
+      } catch (e) {
+        return fail('INTERNAL', '讀取失敗（已攔下）', null);
+      }
+    }
+
+    function listMessages() { return msgs.slice().reverse().map(function (m) { return Object.assign({}, m); }); }
+    function unreadCount() { var n = 0; msgs.forEach(function (m) { if (!m.read) n++; }); return n; }
+    function markRead(mid) {
+      var hit = false;
+      msgs.forEach(function (m) { if (m.id === mid && !m.read) { m.read = true; hit = true; } });
+      if (hit) notify();
+      return hit;
+    }
+    function markAllRead() {
+      var n = 0;
+      msgs.forEach(function (m) { if (!m.read) { m.read = true; n++; } });
+      if (n) notify();
+      return n;
+    }
+    function onChange(fn) {
+      listeners.push(fn);
+      return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
+    }
+    function stats() { return { count: msgs.length, unread: unreadCount(), dropped: dropped, reports: Object.keys(reports).length }; }
+    return { addReport: addReport, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
+      markRead: markRead, markAllRead: markAllRead, onChange: onChange, stats: stats };
+  }
+
+  // 未讀數顯示：0→空（隱藏）；1..99→數字；>99→「99+」。
+  function badgeText(n) {
+    var k = Number(n) || 0;
+    if (k <= 0) return '';
+    return k > 99 ? '99+' : String(k);
+  }
+
+  // 虛擬捲動：算出要畫的 [start, end) 範圍（上下各多畫 overscan 列）。
+  function visibleRange(o) {
+    var total = Math.max(0, Number(o.total) || 0);
+    var rowH = Math.max(1, Number(o.rowH) || 1);
+    var vh = Math.max(0, Number(o.viewportH) || 0);
+    var st = Math.max(0, Number(o.scrollTop) || 0);
+    var ov = o.overscan === undefined ? 3 : Math.max(0, Number(o.overscan) || 0);
+    var start = Math.min(total, Math.max(0, Math.floor(st / rowH) - ov));
+    var end = Math.min(total, Math.ceil((st + vh) / rowH) + ov);
+    return { start: start, end: Math.max(start, end) };
+  }
+
+  // 節流：minMs 內最多執行一次；被擋下的呼叫合併成一次尾端執行。
+  function createThrottle(fn, minMs, opts) {
+    var o = Object.assign({ now: function () { return Date.now(); }, schedule: function (f, ms) { return setTimeout(f, ms); } }, opts || {});
+    var last = -Infinity, pending = false;   // 用旗標記住「已排一次尾端」，不依賴排程函式的回傳值
+    function run() { last = o.now(); fn(); }
+    return function () {
+      var t = o.now();
+      if (t - last >= minMs) { run(); return; }
+      if (pending) return;
+      pending = true;
+      o.schedule(function () { pending = false; run(); }, Math.max(1, minMs - (t - last)));
+    };
+  }
+
+  // 列表檢視：只建立可視範圍的列；同一個索引的節點重複使用（同位置重繪，不整個重建）。
+  function createListView(doc, container, opts) {
+    var o = Object.assign({ rowH: 40, viewportH: 300, overscan: 3, render: function () {} }, opts || {});
+    var inner = doc.createElement('div');
+    var pool = Object.create(null), total = 0, created = 0;
+    container.appendChild(inner);
+    function setTotal(n) { total = Math.max(0, Number(n) || 0); if (inner.style) inner.style.height = (total * o.rowH) + 'px'; }
+    function refresh(scrollTop) {
+      var r = visibleRange({ total: total, rowH: o.rowH, viewportH: o.viewportH, scrollTop: scrollTop, overscan: o.overscan });
+      Object.keys(pool).forEach(function (k) {
+        var i = Number(k);
+        if (i < r.start || i >= r.end) { inner.removeChild(pool[k]); delete pool[k]; }
+      });
+      for (var i = r.start; i < r.end; i++) {
+        var node = pool[i];
+        if (!node) {
+          node = doc.createElement('div');
+          if (node.style) node.style.top = (i * o.rowH) + 'px';
+          pool[i] = node; created++;
+          inner.appendChild(node);
+        }
+        o.render(node, i);
+      }
+      return r;
+    }
+    return { setTotal: setTotal, refresh: refresh, rendered: function () { return Object.keys(pool).length; }, created: function () { return created; } };
+  }
+
+  // 小鈴鐺：未讀數只更新徽章文字與 aria-label，不重建按鈕。
+  function renderBell(doc) {
+    var el = doc.createElement('button');
+    el.className = 'fa-msg-bell';
+    var icon = doc.createElement('span');
+    icon.textContent = '🔔';
+    var badge = doc.createElement('span');
+    badge.className = 'fa-msg-badge';
+    if (badge.style) badge.style.display = 'none';
+    el.appendChild(icon);
+    el.appendChild(badge);
+    el.setAttribute('aria-label', '訊息中心，未讀 0 則');
+    return { el: el, badge: badge };
+  }
+  function updateBell(bell, unread) {
+    var n = Number(unread) || 0;
+    var text = badgeText(n);
+    bell.badge.textContent = text;
+    if (bell.badge.style) bell.badge.style.display = text ? '' : 'none';
+    bell.el.setAttribute('aria-label', '訊息中心，未讀 ' + n + ' 則');
+  }
+
+  // ── 背景工作（第 6 項）：轉接層。服務介面：list()／status(id)／cancel(id)，回傳值或 Promise 皆可。
+  var TASK_STATES = { queued: 1, running: 1, done: 1, failed: 1, cancelled: 1, lost: 1 };   // lost＝程序遺失（w3 的狀態）
+  var STATE_LABEL = { queued: '排隊中', running: '進行中', done: '完成', failed: '失敗', cancelled: '已取消', lost: '程序遺失', unknown: '未知' };
+  function normalizeTask(raw) {
+    var r = isObj(raw) ? raw : {};
+    var total = Number(r.totalSteps), step = Number(r.step);
+    var okT = r.totalSteps !== null && r.totalSteps !== undefined && isFinite(total) && total > 0;
+    var okS = r.step !== null && r.step !== undefined && isFinite(step) && step >= 0;
+    var state = TASK_STATES[r.state] ? r.state : 'unknown';
+    var loss = Number(r.lastLoss);
+    var started = Number(r.startedAt), updated = Number(r.updatedAt);
+    var percent = state === 'done' ? 100 : (okT && okS ? Math.min(100, Math.floor(step * 100 / total)) : 0);
+    return {
+      id: clamp(redact(toStr(r.id)), 64), state: state,
+      step: okS ? step : 0, totalSteps: okT ? total : 0, percent: percent,
+      lastLoss: r.lastLoss !== null && r.lastLoss !== undefined && r.lastLoss !== '' && isFinite(loss) ? loss : null,
+      startedAt: r.startedAt !== null && r.startedAt !== undefined && isFinite(started) ? started : null,
+      updatedAt: r.updatedAt !== null && r.updatedAt !== undefined && isFinite(updated) ? updated : null,
+      reason: state === 'failed' || state === 'cancelled' || state === 'lost' || state === 'unknown' ? clamp(redact(toStr(r.reason !== undefined && r.reason !== null && r.reason !== '' ? r.reason : r.error).split(String.fromCharCode(10))[0]), 200) : ''   // w3 用 error，這裡兩個欄位都收
+    };
+  }
+  // 一行狀態文字（失敗原因也在這一行）。
+  function taskLine(t, nowMs) {
+    var parts = [STATE_LABEL[t.state] || '未知', '步 ' + t.step + '/' + t.totalSteps + '（' + t.percent + '%）'];
+    if (t.lastLoss !== null) parts.push('損失 ' + t.lastLoss.toFixed(4));
+    if (t.startedAt !== null && nowMs) parts.push('已跑 ' + Math.max(0, Math.floor((nowMs - t.startedAt) / 1000)) + ' 秒');
+    if (t.reason) parts.push(t.reason);
+    return parts.join('｜');
+  }
+  // 轉接層：把服務的回傳正規化；取消同一個工作時，送出中的第二次點擊不會再呼叫服務。
+  function createTaskSource(service) {
+    var inFlight = Object.create(null);
+    function list() {
+      return Promise.resolve().then(function () { return service.list(); }).then(function (arr) {
+        return (Array.isArray(arr) ? arr : []).slice(0, 50).map(normalizeTask);
+      }, function (e) { return [normalizeTask({ id: '', state: 'unknown', reason: (e && e.message) || e })]; });
+    }
+    function status(id) {
+      return Promise.resolve().then(function () { return service.status(id); }).then(normalizeTask, function (e) {
+        return normalizeTask({ id: toStr(id), state: 'unknown', reason: (e && e.message) || e });
+      });
+    }
+    function cancel(id) {
+      var key = toStr(id);
+      if (inFlight[key]) return Promise.resolve({ ok: false, code: 'IN_FLIGHT', message: '取消已送出，等待回覆' });
+      inFlight[key] = true;
+      return Promise.resolve().then(function () { return service.cancel(key); }).then(function () {
+        delete inFlight[key]; return { ok: true };
+      }, function (e) {
+        delete inFlight[key];
+        return { ok: false, code: 'CANCEL_FAILED', message: clamp(redact(toStr((e && e.message) || e).split(String.fromCharCode(10))[0]), 200) };
+      });
+    }
+    return { list: list, status: status, cancel: cancel };
+  }
+
+  // 訊息中心面板：兩區——「訊息」（虛擬列表＋詳情分頁）與「背景工作」（進度條、失敗原因一行、取消）。
+  //   opts.store：訊息庫；opts.taskSource：createTaskSource 的結果；opts.rowH／viewportH；opts.setInterval／clearInterval（測試可注入）
+  //   重繪：訊息庫變動與輪詢都經過節流（每秒至多一次）；列表節點原地重用。
+  function createMessageCenter(doc, opts) {
+    var o = Object.assign({ store: null, taskSource: null, now: function () { return Date.now(); },
+      rowH: 44, viewportH: 320, pollMs: 2000, throttleMs: 1000,
+      setInterval: function (f, ms) { return setInterval(f, ms); }, clearInterval: function (h) { clearInterval(h); } }, opts || {});
+    var NL = String.fromCharCode(10);
+    var root = doc.createElement('div');
+    root.className = 'fa-msgc';
+    if (root.style) root.style.display = 'none';
+    var head = doc.createElement('div'); head.className = 'fa-msgc-head';
+    var title = doc.createElement('span'); title.textContent = '訊息中心';
+    var markAll = doc.createElement('button'); markAll.className = 'fa-msgc-markall'; markAll.textContent = '全部已讀';
+    head.appendChild(title); head.appendChild(markAll);
+    var listBox = doc.createElement('div'); listBox.className = 'fa-msgc-list';
+    var detail = doc.createElement('div'); detail.className = 'fa-msgc-detail';
+    var nav = doc.createElement('div'); nav.className = 'fa-msgc-nav';
+    var prev = doc.createElement('button'); prev.textContent = '上一頁';
+    var next = doc.createElement('button'); next.textContent = '下一頁';
+    var pageLabel = doc.createElement('span');
+    nav.appendChild(prev); nav.appendChild(pageLabel); nav.appendChild(next);
+    var tasksTitle = doc.createElement('div'); tasksTitle.className = 'fa-msgc-tasks-title'; tasksTitle.textContent = '背景工作';
+    var tasksBox = doc.createElement('div'); tasksBox.className = 'fa-msgc-tasks';
+    var toast = doc.createElement('div'); toast.className = 'fa-msgc-toast';
+    [head, listBox, detail, nav, tasksTitle, tasksBox, toast].forEach(function (n) { root.appendChild(n); });
+
+    var msgs = [], openId = null, openPage = 1, taskRows = Object.create(null), pollHandle = null, isOpen = false;
+    var view = createListView(doc, listBox, { rowH: o.rowH, viewportH: o.viewportH, overscan: 3, render: renderRow });
+
+    function firstLine(s) { return toStr(s).split(NL)[0]; }
+    function renderRow(node, i) {
+      var m = msgs[i];
+      if (!m) return;
+      node.className = 'fa-msgc-row' + (m.read ? '' : ' unread') + (m.status === 'failed' ? ' failed' : '');
+      node.textContent = (m.read ? '' : '● ') + '[' + (STATE_LABEL[m.status] || m.status) + '] ' + clamp(firstLine(m.summary), 80);
+      node.onclick = function () { select(m.id); };
+    }
+    function findMsg(mid) { for (var i = 0; i < msgs.length; i++) { if (msgs[i].id === mid) return msgs[i]; } return null; }
+    function select(mid) {
+      if (!o.store || !findMsg(mid)) return;
+      o.store.markRead(mid);
+      openId = mid; openPage = 1;
+      showDetail();
+      refreshMessages();
+    }
+    function showDetail() {
+      var m = findMsg(openId);
+      if (!m || !o.store) { detail.textContent = ''; pageLabel.textContent = ''; return; }
+      var r = o.store.readPage(m.reportId, openPage);   // 與 AI 共用同一份分頁內容
+      detail.textContent = r.ok ? r.text : '讀取失敗：' + r.error.message;
+      pageLabel.textContent = r.ok ? '第 ' + r.page + ' / ' + r.pages + ' 頁' : '';
+    }
+    function go(delta) {
+      var m = findMsg(openId);
+      if (!m || !o.store) return;
+      var target = openPage + delta;
+      if (target < 1 || target > m.pages) return;
+      openPage = target; showDetail();
+    }
+    prev.onclick = function () { go(-1); };
+    next.onclick = function () { go(1); };
+    markAll.onclick = function () { if (o.store) { o.store.markAllRead(); refreshMessages(); } };
+
+    function refreshMessages() {
+      msgs = o.store ? o.store.listMessages() : [];
+      view.setTotal(msgs.length);
+      view.refresh(listBox.scrollTop || 0);
+      var unread = o.store ? o.store.unreadCount() : 0;
+      var badge = badgeText(unread);
+      markAll.textContent = badge ? '全部已讀（' + badge + '）' : '全部已讀';
+    }
+    function showToast(t) { toast.textContent = clamp(t, 200); }
+
+    function refreshTasks() {
+      if (!o.taskSource) { tasksBox.textContent = '背景服務未連線'; return; }
+      o.taskSource.list().then(function (list) {
+        var seen = Object.create(null);
+        if (!list.length) { tasksBox.textContent = '目前沒有背景工作'; }
+        if (list.length && tasksBox.textContent) tasksBox.textContent = '';
+        list.forEach(function (t) {
+          seen[t.id] = true;
+          var row = taskRows[t.id];
+          if (!row) {
+            var el = doc.createElement('div'); el.className = 'fa-msgc-task';
+            var bar = doc.createElement('div'); bar.className = 'fa-msgc-bar';
+            var text = doc.createElement('div'); text.className = 'fa-msgc-tasktext';
+            var btn = doc.createElement('button'); btn.textContent = '取消';
+            el.appendChild(bar); el.appendChild(text); el.appendChild(btn);
+            tasksBox.appendChild(el);
+            row = taskRows[t.id] = { el: el, bar: bar, text: text, btn: btn, id: t.id };
+            btn.onclick = function () {
+              if (row.inFlight) return;   // 送出中再點：不重複送出
+              row.inFlight = true; btn.disabled = true;
+              o.taskSource.cancel(row.id).then(function (res) {
+                row.inFlight = false;
+                showToast(res.ok ? '已送出取消：' + row.id : res.message);
+                btn.disabled = !row.lastCancelable;
+              });
+            };
+          }
+          row.bar.style.width = t.percent + '%';
+          row.text.textContent = taskLine(t, o.now());
+          row.lastCancelable = t.state === 'running' || t.state === 'queued';
+          row.btn.disabled = row.inFlight || !row.lastCancelable;
+        });
+        Object.keys(taskRows).forEach(function (id) {
+          if (!seen[id]) { tasksBox.removeChild(taskRows[id].el); delete taskRows[id]; }
+        });
+      }, function () { tasksBox.textContent = '背景服務暫時讀不到'; });
+    }
+
+    var throttledMessages = createThrottle(function () { if (isOpen) refreshMessages(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
+    var throttledTasks = createThrottle(function () { if (isOpen) refreshTasks(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
+    var offStore = o.store && o.store.onChange ? o.store.onChange(function () { throttledMessages(); }) : function () {};
+
+    return {
+      el: root,
+      open: function () {
+        isOpen = true; if (root.style) root.style.display = '';
+        refreshMessages(); refreshTasks();
+        if (!pollHandle && o.taskSource) pollHandle = o.setInterval(function () { throttledTasks(); }, o.pollMs);
+      },
+      close: function () {
+        isOpen = false; if (root.style) root.style.display = 'none';
+        if (pollHandle) { o.clearInterval(pollHandle); pollHandle = null; }
+      },
+      isOpen: function () { return isOpen; },
+      refreshMessages: refreshMessages,
+      refreshTasks: refreshTasks,
+      select: select,
+      dispose: function () { offStore(); if (pollHandle) o.clearInterval(pollHandle); },
+      _taskRows: function () { return Object.keys(taskRows).length; },
+      _view: view
+    };
   }
 
   return {
     MAX_CHARS: MAX_CHARS,
     NEXT_STEP: NEXT_STEP,
+    PAGE_MAX: PAGE_MAX,
+    createMessageCenter: createMessageCenter,
+    createStore: createStore,
+    badgeText: badgeText,
+    visibleRange: visibleRange,
+    createThrottle: createThrottle,
+    createListView: createListView,
+    renderBell: renderBell,
+    updateBell: updateBell,
+    normalizeTask: normalizeTask,
+    taskLine: taskLine,
+    createTaskSource: createTaskSource,
+    BODY_MAX: BODY_MAX,
+    SUMMARY_BUDGET: SUMMARY_BUDGET,
     redact: redact,
     summarize: summarize,
     buildMessage: buildMessage,
     createFeedback: createFeedback,
     instrumentRun: instrumentRun,
-    renderNode: renderNode
+    renderNode: renderNode,
+    lineFull: lineFull,
+    paginate: paginate,
+    packPages: packPages,
+    bodyOf: bodyOf,
+    renderPage: renderPage,
+    rebuildFromPages: rebuildFromPages
   };
 }));
