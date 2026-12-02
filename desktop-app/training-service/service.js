@@ -32,7 +32,7 @@ const LIMITS = {
   readChunksPerTick: 8
 };
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const TERMINAL = { done: 1, failed: 1, cancelled: 1 };
+const TERMINAL = { done: 1, failed: 1, cancelled: 1, lost: 1 };
 const PRED = ['epsilon', 'sample', 'v_prediction'];
 const BETA = ['linear', 'squaredcos_cap_v2'];
 
@@ -193,12 +193,17 @@ function createTrainingService(opts) {
     try { return logOf(id).append(Object.assign({ job: id }, ev)); } catch (e) { return { ok: false, code: 'LOG_DEGRADED' }; }
   }
 
-  function summarize(st) {
+  // 對外（訊息中心、IPC）的固定欄位：只有這七個，數值與字串都有上限。pid 等內部欄位不外露。
+  function view(st) {
     return {
-      id: st.id, status: st.status, step: st.step, total: st.total, pid: st.pid || null,
-      startedAt: st.startedAt || null, updatedAt: st.updatedAt || null,
-      lastError: st.lastError ? clampText(st.lastError, 200) : null,
-      runDir: st.runDir ? clampText(st.runDir, 260) : null
+      id: st.id,
+      state: st.status,
+      step: Number.isInteger(st.step) ? st.step : 0,
+      totalSteps: Number.isInteger(st.total) ? st.total : null,
+      lastLoss: typeof st.lastLoss === 'number' && Number.isFinite(st.lastLoss) ? st.lastLoss : null,
+      startedAt: st.startedAt || null,
+      updatedAt: st.updatedAt || null,
+      error: st.lastError ? clampText(redact(st.lastError), 200) : null
     };
   }
 
@@ -212,7 +217,7 @@ function createTrainingService(opts) {
       const id = n.id || ('j' + crypto.createHash('sha256').update(configHash(job) + '|' + job.steps + '|' + job.timeoutMs).digest('hex').slice(0, 12));
       const existing = jobs.get(id);
       if (existing) {
-        if (!TERMINAL[existing.status]) return { ok: true, id: id, status: existing.status, duplicate: true };
+        if (!TERMINAL[existing.status]) return { ok: true, id: id, state: existing.status, duplicate: true };
         return err('ALREADY_FINISHED', '工作 ' + id + ' 已結束（' + existing.status + '），要重跑請換 id 並設 resume');
       }
       for (const st of jobs.values()) {
@@ -229,14 +234,14 @@ function createTrainingService(opts) {
       fs.mkdirSync(jobDir(id), { recursive: true });
       const st = {
         id: id, kind: 'diffusion', status: 'queued', runDir: job.runDir, data: job.data,
-        step: 0, total: job.steps, pid: null, startedAt: null, updatedAt: null, lastError: null,
+        step: 0, total: job.steps, pid: null, startedAt: null, updatedAt: null, lastError: null, lastLoss: null,
         spec: job, configHash: configHash(job), heartbeatAt: null, exitCode: null
       };
       jobs.set(id, st);
       saveState(id);
       queue.push(id);
       pump();
-      return { ok: true, id: id, status: st.status };
+      return { ok: true, id: id, state: st.status };
     });
   }
 
@@ -397,7 +402,10 @@ function createTrainingService(opts) {
         st.step = ev.step;
         st.heartbeatAt = o.now();
         emit(id, { kind: 'step', step: ev.step, total: st.total });
-        if (typeof ev.loss === 'number' && Number.isFinite(ev.loss)) emit(id, { kind: 'loss', step: ev.step, total: st.total, loss: ev.loss });
+        if (typeof ev.loss === 'number' && Number.isFinite(ev.loss)) {
+          st.lastLoss = ev.loss;
+          emit(id, { kind: 'loss', step: ev.step, total: st.total, loss: ev.loss });
+        }
         return;
       }
       case 'resume': {
@@ -433,7 +441,7 @@ function createTrainingService(opts) {
         const rt = active.get(id);
         if (!rt || rt.finished) return;
         if (rt.child) tailOnce(id);
-        else if (!pidAlive(rt.pid)) return finishRun(id, 'failed', '應用程式重啟前的行程已不在（退出碼未知）');
+        else if (!pidAlive(rt.pid)) return finishRun(id, 'lost', '應用程式重啟前的行程已不在（退出碼未知）');
         const now = o.now();
         if (rt.killReason) { return; }
         if (now > rt.deadline) {
@@ -482,7 +490,7 @@ function createTrainingService(opts) {
         const ok = st.step >= st.total;
         if (ok) { st.status = 'done'; st.pid = null; saveState(id); emit(id, { kind: 'done', step: st.step }); }
         else {
-          st.status = 'failed'; st.pid = null;
+          st.status = 'lost'; st.pid = null;
           st.lastError = '應用程式重啟時行程已不在（退出碼未知）';
           saveState(id);
           emit(id, { kind: 'error', message: st.lastError, step: st.step });
@@ -505,14 +513,14 @@ function createTrainingService(opts) {
       if (!ID_RE.test(String(id))) return err('BAD_ID', 'id 格式不對');
       const st = jobs.get(id);
       if (!st) return err('NOT_FOUND', '找不到工作 ' + id);
-      if (TERMINAL[st.status]) return { ok: true, id: id, status: st.status, alreadyFinished: true };
+      if (TERMINAL[st.status]) return { ok: true, id: id, state: st.status, alreadyFinished: true };
       if (st.status === 'queued') {
         const i = queue.indexOf(id);
         if (i >= 0) queue.splice(i, 1);
         st.status = 'cancelled';
         saveState(id);
         emit(id, { kind: 'anomaly', message: '已取消（排隊中）' });
-        return { ok: true, id: id, status: 'cancelled' };
+        return { ok: true, id: id, state: 'cancelled' };
       }
       const rt = active.get(id);
       if (rt) {
@@ -520,11 +528,11 @@ function createTrainingService(opts) {
         finishRun(id, 'cancelled', null);
         // 確認行程真的不在了
         const left = rt.pid && pidAlive(rt.pid);
-        return { ok: true, id: id, status: 'cancelled', processLeft: !!left };
+        return { ok: true, id: id, state: 'cancelled', processLeft: !!left };
       }
       st.status = 'cancelled';
       saveState(id);
-      return { ok: true, id: id, status: 'cancelled' };
+      return { ok: true, id: id, state: 'cancelled' };
     });
   }
 
@@ -533,14 +541,14 @@ function createTrainingService(opts) {
       if (!ID_RE.test(String(id))) return err('BAD_ID', 'id 格式不對');
       const st = jobs.get(id);
       if (!st) return err('NOT_FOUND', '找不到工作 ' + id);
-      return { ok: true, job: summarize(st) };
+      return { ok: true, job: view(st) };
     });
   }
 
   function list() {
     return safe(() => {
       const all = Array.from(jobs.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      const shown = all.slice(0, LIMITS.listMax).map(summarize);
+      const shown = all.slice(0, LIMITS.listMax).map(view);
       return { ok: true, jobs: shown, total: all.length, truncated: all.length > LIMITS.listMax };
     });
   }
@@ -577,7 +585,10 @@ function createTrainingService(opts) {
   });
   if (!init.ok) o.onError('[訓練服務] 啟動時發生錯誤（已攔下）：' + init.message);
 
-  return { start: start, cancel: cancel, status: status, list: list, readEvents: readEvents, dispose: dispose, _tick: tick, _jobs: jobs };
+  // pidOf 只供測試使用，不是對外介面。
+  function pidOf(id) { const s = jobs.get(id); return s ? s.pid : null; }
+
+  return { start: start, cancel: cancel, status: status, list: list, readEvents: readEvents, dispose: dispose, pidOf: pidOf, _tick: tick, _jobs: jobs };
 }
 
 module.exports = { createTrainingService, normalizeJob, configHash, LIMITS };

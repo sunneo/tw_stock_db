@@ -66,7 +66,7 @@ function allEvents(svc, id) {
   return out;
 }
 
-function statusOf(svc, id) { return svc.status(id).job.status; }
+function statusOf(svc, id) { return svc.status(id).job.state; }
 
 test.after(() => { for (const d of tmpRoots) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) { /* 忽略 */ } } });
 
@@ -99,11 +99,11 @@ test('取消正在跑的工作：行程被殺且無殘留', async () => {
   const base = tmp('cancel'); const svc = createTrainingService(svcOpts(base));
   try {
     svc.start(jobSpec(base, 'hang', { id: 'h1' }));
-    await until(() => svc.status('h1').job.pid);
-    const pid = svc.status('h1').job.pid;
+    await until(() => svc.pidOf('h1'));
+    const pid = svc.pidOf('h1');
     assert.equal(pidAlive(pid), true);
     const r = svc.cancel('h1');
-    assert.equal(r.ok, true); assert.equal(r.status, 'cancelled'); assert.equal(r.processLeft, false);
+    assert.equal(r.ok, true); assert.equal(r.state, 'cancelled'); assert.equal(r.processLeft, false);
     await until(() => !pidAlive(pid));
     assert.equal(statusOf(svc, 'h1'), 'cancelled');
     assert.equal(svc.cancel('h1').alreadyFinished, true);
@@ -114,11 +114,11 @@ test('排隊中的工作可取消；一次只跑一個', async () => {
   const base = tmp('queue'); const svc = createTrainingService(svcOpts(base));
   try {
     svc.start(jobSpec(base, 'hang', { id: 'q1' }));
-    await until(() => svc.status('q1').job.pid);
+    await until(() => svc.pidOf('q1'));
     const r2 = svc.start(jobSpec(base, 'ok', { id: 'q2' }));
-    assert.equal(r2.status, 'queued');
-    assert.equal(svc.status('q2').job.status, 'queued');
-    assert.equal(svc.cancel('q2').status, 'cancelled');
+    assert.equal(r2.state, 'queued');
+    assert.equal(svc.status('q2').job.state, 'queued');
+    assert.equal(svc.cancel('q2').state, 'cancelled');
     svc.cancel('q1');
   } finally { svc.dispose(); }
 });
@@ -128,16 +128,16 @@ test('重啟後找回：行程還活著就重新接上；行程已不在就收�
   const a = createTrainingService(svcOpts(base));
   const spec = jobSpec(base, 'hang', { id: 'r1' });
   a.start(spec);
-  const pid = await until(() => a.status('r1').job.pid);
+  const pid = await until(() => a.pidOf('r1'));
   a.dispose(); // 模擬應用程式關閉（不殺行程）
   const b = createTrainingService(svcOpts(base));
   try {
     const st = b.status('r1');
     assert.equal(st.ok, true);
-    assert.equal(st.job.status, 'running');
-    assert.equal(st.job.pid, pid);
+    assert.equal(st.job.state, 'running');
+    assert.equal(b.pidOf('r1'), pid);
     assert.equal(pidAlive(pid), true);
-    assert.equal(b.cancel('r1').status, 'cancelled');
+    assert.equal(b.cancel('r1').state, 'cancelled');
     await until(() => !pidAlive(pid));
   } finally { b.dispose(); }
 
@@ -149,8 +149,8 @@ test('重啟後找回：行程還活著就重新接上；行程已不在就收�
   fs.writeFileSync(path.join(c, 'jobs', 'dead1', 'state.json'), JSON.stringify({ id: 'dead1', status: 'running', pid: 2147483000, step: 2, total: 5, spec: norm, runDir: runDir, startedAt: 1 }));
   const d = createTrainingService(svcOpts(c));
   try {
-    assert.equal(d.status('dead1').job.status, 'failed');
-    assert.match(d.status('dead1').job.lastError, /重啟/);
+    assert.equal(d.status('dead1').job.state, 'lost');
+    assert.match(d.status('dead1').job.error, /重啟/);
   } finally { d.dispose(); }
 });
 
@@ -249,7 +249,7 @@ test('逾時：超過 timeoutMs 就殺行程並標記失敗', async () => {
   try {
     svc.start(jobSpec(base, 'hang', { id: 't1', timeoutMs: 1000 }));
     await until(() => statusOf(svc, 't1') === 'failed', 15000);
-    assert.match(svc.status('t1').job.lastError, /逾時/);
+    assert.match(svc.status('t1').job.error, /逾時/);
   } finally { svc.dispose(); }
 });
 
@@ -328,5 +328,46 @@ test('readEvents 的 limit 與 fromSeq 有上限檢查', () => {
     svc.start(jobSpec(base, 'ok', { id: 'lm1' }));
     assert.equal(svc.readEvents('lm1', 0, 1000).code, 'BAD_LIMIT');
     assert.equal(svc.readEvents('lm1', -1, 5).code, 'BAD_SEQ');
+  } finally { svc.dispose(); }
+});
+
+const VIEW_KEYS = ['error', 'id', 'lastLoss', 'startedAt', 'state', 'step', 'totalSteps', 'updatedAt'];
+
+test('對外欄位固定：status 與 list 只有七個欄位，error ≤200 字元', async () => {
+  const base = tmp('view'); const svc = createTrainingService(svcOpts(base));
+  try {
+    svc.start(jobSpec(base, 'ok', { id: 'v1' }));
+    await until(() => statusOf(svc, 'v1') === 'done');
+    const s = svc.status('v1').job;
+    assert.deepEqual(Object.keys(s).sort(), VIEW_KEYS);
+    assert.equal(s.state, 'done'); assert.equal(s.totalSteps, 5); assert.equal(s.step, 5);
+    assert.equal(s.lastLoss, 0.2); assert.equal(s.error, null);
+    const l = svc.list();
+    assert.equal(l.ok, true);
+    assert.deepEqual(Object.keys(l.jobs[0]).sort(), VIEW_KEYS);
+  } finally { svc.dispose(); }
+
+  const base2 = tmp('view-err'); const svc2 = createTrainingService(svcOpts(base2));
+  try {
+    svc2.start(jobSpec(base2, 'secret', { id: 'v2' }));
+    await until(() => statusOf(svc2, 'v2') === 'failed');
+    const e = svc2.status('v2').job.error;
+    assert.equal(typeof e, 'string'); assert.ok(e.length <= 200, 'error length ' + e.length);
+  } finally { svc2.dispose(); }
+});
+
+test('cancel 冪等：重複取消不出錯，已完成的工作取消也回 ok', async () => {
+  const base = tmp('idem'); const svc = createTrainingService(svcOpts(base));
+  try {
+    svc.start(jobSpec(base, 'hang', { id: 'i1' }));
+    await until(() => svc.pidOf('i1'));
+    const first = svc.cancel('i1');
+    assert.equal(first.ok, true); assert.equal(first.state, 'cancelled');
+    const second = svc.cancel('i1');
+    assert.equal(second.ok, true); assert.equal(second.alreadyFinished, true); assert.equal(second.state, 'cancelled');
+    svc.start(jobSpec(base, 'ok', { id: 'i2' }));
+    await until(() => statusOf(svc, 'i2') === 'done');
+    assert.equal(svc.cancel('i2').ok, true);
+    assert.equal(svc.status('i2').job.state, 'done');
   } finally { svc.dispose(); }
 });

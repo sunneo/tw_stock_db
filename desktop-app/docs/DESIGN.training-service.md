@@ -46,22 +46,59 @@ renderer / 訊息中心 / AI
 **重啟後找回**（`recover`）：掃 `jobs/*/state.json`。
 - 狀態 `queued` → 重新排隊。
 - 狀態 `running` 且 pid 還活著 → 重新接上（從 stdout.log 目前的尾端開始讀；重啟前沒讀到的輸出不補）。
-- pid 已不在 → 步數達到總數就標 `done`，否則標 `failed`（「退出碼未知」）。
+- pid 已不在 → 步數達到總數就標 `done`，否則標 `lost`（「退出碼未知」；`lost` 不是 `failed`，見 §2.1）。
 
 ## 2. 介面
 
 | 函式 | 回傳 | 備註 |
 |---|---|---|
-| `start(job)` | `{ok,id,status,duplicate?}` 或 `{ok:false,code,message}` | job 欄位白名單，型別與範圍全檢查；id 省略時由設定雜湊推導（同規格＝同 id，去重） |
-| `cancel(id)` | `{ok,id,status,processLeft?}` | 排隊中直接移除；執行中殺整棵行程並確認 |
-| `status(id)` | `{ok,job:{id,status,step,total,pid,startedAt,updatedAt,lastError,runDir}}` | lastError ≤200 字元、已遮罩 |
-| `list()` | `{ok,jobs[≤100],total,truncated}` | 依 updatedAt 新到舊 |
+| `start(job)` | `{ok,id,state,duplicate?}` 或 `{ok:false,code,message}` | job 欄位白名單，型別與範圍全檢查；id 省略時由設定雜湊推導（同規格＝同 id，去重） |
+| `cancel(id)` | `{ok,id,state,processLeft?,alreadyFinished?}` | **冪等**：重複呼叫不出錯；排隊中直接移除；執行中殺整棵行程並確認；已結束的回 `alreadyFinished:true` |
+| `status(id)` | `{ok,job:{id,state,step,totalSteps,lastLoss,startedAt,updatedAt,error}}` | 固定七欄位，見 §2.1 |
+| `list()` | `{ok,jobs[≤100 個 job 物件],total,truncated}` | 每個 job 的欄位同 `status`；依 updatedAt 新到舊 |
 | `readEvents(id, fromSeq, limit)` | `{ok,events,nextSeq,firstSeq,lastSeq,truncatedFrom,more,degraded,path,logDir}` | limit 1–200，回傳位元組 ≤32 KB；`truncatedFrom` 表示更早的事件已輪替掉 |
 | `dispose()` | `{ok}` | 停止輪詢；不殺行程（重啟後會接回） |
 
 所有回傳都不拋例外；內部錯誤變成 `{ok:false, code:'INTERNAL'}` 並送 `onError` 一行說明。
 
 IPC（`training-service/ipc.js`，由 `main-ext.js` 以 `loadWithHeal` 載入）：`fa:trainsvc:start|cancel|status|list|readEvents`。沒有 `ctx.trainPython` → `NO_PYTHON`；打包版找不到腳本 → `SCRIPT_MISSING`。
+
+### 2.1 訊息中心對接契約（給 w2：讀背景進度用）
+
+`status(id).job` 與 `list().jobs[i]` 是**同一個物件形狀**，只有這七個欄位（多一個都不會有，順序固定）：
+
+| 欄位 | 型別 | 上限／說明 |
+|---|---|---|
+| `id` | string | 1–64 字元，`[A-Za-z0-9_-]` |
+| `state` | enum | `queued｜running｜done｜failed｜cancelled｜lost` |
+| `step` | integer | 目前步數（0 起算） |
+| `totalSteps` | integer \| null | 目標步數 |
+| `lastLoss` | number \| null | 最近一筆損失（有限數字）；沒有就 null |
+| `startedAt` | number \| null | 開始時間（毫秒，Unix epoch） |
+| `updatedAt` | number \| null | 最後寫狀態檔的時間（毫秒） |
+| `error` | string \| null | ≤200 字元、已遮罩（金鑰、家目錄、信箱）；沒有錯誤就 null |
+
+- `list()` 最多 100 筆，另外回 `total`（真實數量）與 `truncated`。
+- `state` 的語意：`queued` 排隊中；`running` 執行中；`done` 完成；`failed` 行程失敗（崩潰、逾時、輸出超限、spawn 失敗）；`cancelled` 被取消；**`lost`** 應用程式重啟後發現行程已不在、且沒有到達目標步數（退出碼未知，不是失敗也不是完成，請讓使用者看見「未知」）。
+- `cancel` 冪等：第一次取消正在跑的工作時會等行程殺掉才回應（`processLeft:false`）；之後重複呼叫回 `{ok:true, alreadyFinished:true, state:'cancelled'}`。對不存在的 id 回 `{ok:false, code:'NOT_FOUND'}`（這不是重複呼叫的錯誤）。
+- 所有呼叫都不丟例外；錯誤一律 `{ok:false, code, message}`，`message` ≤200 字元。
+- 進度要看細節（每一步的事件）請用 `readEvents`（§3），不要從 `status` 推。
+
+**示範呼叫輸出**（`scratchpad` 腳本，假訓練行程，2026-12-02 實測）：
+
+```
+start(ok)    => {"ok":true,"id":"demo-ok","state":"running"}
+status(ok)   => {"ok":true,"job":{"id":"demo-ok","state":"done","step":5,"totalSteps":5,"lastLoss":0.2,"startedAt":1796177934234,"updatedAt":1796177934330,"error":null}}
+start(hang)  => {"ok":true,"id":"demo-hang","state":"running"}
+cancel #1    => {"ok":true,"id":"demo-hang","state":"cancelled","processLeft":false}
+cancel #2    => {"ok":true,"id":"demo-hang","state":"cancelled","alreadyFinished":true}
+list()       => {"ok":true,"jobs":[
+  {"id":"demo-hang","state":"cancelled","step":1,"totalSteps":5,"lastLoss":0.9,"startedAt":1796177934365,"updatedAt":1796177934765,"error":null},
+  {"id":"demo-ok","state":"done","step":5,"totalSteps":5,"lastLoss":0.2,"startedAt":1796177934234,"updatedAt":1796177934330,"error":null}],
+  "total":2,"truncated":false}
+```
+
+對應的測試：「對外欄位固定：status 與 list 只有七個欄位，error ≤200 字元」「cancel 冪等：重複取消不出錯，已完成的工作取消也回 ok」。
 
 ## 3. 事件格式（與 feedback_core.js 對齊）
 
@@ -98,7 +135,7 @@ IPC（`training-service/ipc.js`，由 `main-ext.js` 以 `loadWithHeal` 載入）
 
 ## 5. 測試
 
-`node --test training-service/service.test.js`：**19 個測試，19 通過，0 失敗**（Node v25.8.0，Windows 11）。測試名稱見檔案；假訓練腳本 `training-service/fake-train.js` 依資料路徑檔名（`mode-ok`、`mode-hang`、`mode-garbage` …）決定輸出，不啟動真訓練。
+`node --test training-service/service.test.js`：**21 個測試，21 通過，0 失敗**（含 §2.1 的欄位與冪等測試）（Node v25.8.0，Windows 11）。測試名稱見檔案；假訓練腳本 `training-service/fake-train.js` 依資料路徑檔名（`mode-ok`、`mode-hang`、`mode-garbage` …）決定輸出，不啟動真訓練。
 
 ## 6. 煙霧測試（20 步真擴散，CPU）
 
