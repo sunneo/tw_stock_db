@@ -1,5 +1,7 @@
 // node renderer/src/training-bridge/feedback_wire.test.js
-// 接線測試：從真的 renderer/src/floating-assistant.js 取出 TRAINFB 區塊，在假的 window 與假的 FA 實例上執行。
+// 接線測試：從真的 renderer/src/floating-assistant.js 取出 TRAINFB 區塊，在假的 window／假的 FA 實例上執行。
+// 驗證：隱藏回合（不產生使用者氣泡）、忙碌只排隊且不取消、回合結束才送、畫面只畫一行折疊的訓練回報、
+// 訓練迴圈的包裝（開始／每 N 步／完成／失敗）、工具中途資料不外洩。
 'use strict';
 var assert = require('assert');
 var fs = require('fs');
@@ -9,104 +11,250 @@ var file = path.join(__dirname, '..', 'floating-assistant.js');
 var src = fs.readFileSync(file, 'utf8');
 var a = src.indexOf('/* TRAINFB-BEGIN */');
 var b = src.indexOf('/* TRAINFB-WIRE-END */');
+var END = '/* TRAINFB-WIRE-END */';
 var results = [];
-var realSetTimeout = global.setTimeout;
+var names = [];
+var pending = [];   // 非同步測試（回傳 Promise 的）依序執行
 function t(name, fn) {
-  try { fn(); results.push(true); console.log('  ok   ' + name); }
-  catch (e) { results.push(false); console.log('  FAIL ' + name + ' :: ' + (e && e.message)); }
+  names.push(name);
+  pending.push({ name: name, fn: fn });
 }
 
+// 假計時器：全域 setTimeout 換成記錄用的版本，測試自己 flush。
 function load() {
   var win = {};
-  // 只執行 TRAINFB 區塊（不跑整個 FA）；區塊裡的 const 用 Function 包起來取得。
-  var block = src.slice(a, b + '/* TRAINFB-WIRE-END */'.length);
+  var block = src.slice(a, b + END.length);
   block = block.replace('/* TRAINFB-BEGIN */', '').replace('/* TRAINFB-END */', '');
-  var fn = new Function('window', 'setTimeout', block + '\nreturn window;');
   var timers = [];
   var st = function (f) { timers.push(f); return timers.length; };
-  // 核心的預設排程用的是全域 setTimeout，所以把全域換成假的（測試內同步觸發）。
-  global.setTimeout = st;   // 程式結束前不還原（核心在 push 時才排程）
-  fn(win, st);
-  return { win: win, timers: timers, flush: function () { var q = timers.splice(0); q.forEach(function (f) { f(); }); } };
+  global.setTimeout = st;
+  new Function('window', 'setTimeout', block + '\nreturn window;')(win, st);
+  return {
+    win: win,
+    flush: function () { var guard = 0; while (timers.length && guard++ < 1000) { timers.shift()(); } },
+    timers: timers
+  };
 }
 
+// 假的 FA 實例：messages 與 executeChat 的行為貼近真的（executeChat 會把 system 訊息交給模型，不推使用者氣泡）。
 function fakeInst(opts) {
   var o = opts || {};
   var inst = {
-    isResponding: !!o.busy, sent: [], logs: [],
-    _submitChatInput: function (input) {
-      if (o.throwSubmit) throw new Error('submit broke\n    at x (y.js:1)');
-      inst.sent.push(input.value); return Promise.resolve();
-    },
-    _log: function (t) { inst.logs.push(t); },
-    _setRespondingState: function (on) { inst.isResponding = !!on; return 'orig'; }
+    isResponding: !!o.busy, messages: [], turns: [], renders: 0, logs: [], cancelCalls: 0,
+    _renderMessageHistory: function () { inst.renders++; },
+    _log: function (x) { inst.logs.push(x); },
+    _setRespondingState: function (on) { inst.isResponding = !!on; return 'orig'; },
+    abort: function () { inst.cancelCalls++; },
+    cancel: function () { inst.cancelCalls++; },
+    executeChat: function (text, eo) {
+      if (o.rejectTurn) return Promise.reject(new Error('turn broke\n    at x (y.js:1)'));
+      inst.turns.push({ text: text, opts: eo });
+      if (inst.isResponding) return false;                   // 與真的 executeChat 一致：忙碌時不開新回合
+      return true;
+    }
   };
   return inst;
 }
 
+function userBubbles(inst) { return inst.messages.filter(function (m) { return m.role === 'user'; }); }
+function feedbackMsgs(inst) { return inst.messages.filter(function (m) { return m._trainFeedback === true; }); }
+
+// 假的 DOM：只實作 renderNode 用到的部分。visibleText 會略過「收合的 details」的內文。
+function fakeDoc() {
+  function el(tag) {
+    var node = { tag: tag, children: [], textContent: '', className: '', style: {}, open: false };
+    node.appendChild = function (c) { node.children.push(c); return c; };
+    node.visibleText = function () {
+      var out = node.tag === 'details' && !node.open ? '' : node.textContent || '';
+      // 收合的 details：只有 summary 可見
+      node.children.forEach(function (c) {
+        if (node.tag === 'details' && !node.open && c.tag !== 'summary') return;
+        out += c.visibleText();
+      });
+      return out;
+    };
+    node.allText = function () { return (node.textContent || '') + node.children.map(function (c) { return c.allText(); }).join(''); };
+    return node;
+  }
+  return { createElement: el };
+}
+
 console.log('feedback 接線測試（真 floating-assistant.js 的 TRAINFB 區塊）');
 
-t('區塊存在且 window.FaTrainingFeedback 有 push／attach／stats', function () {
-  assert.ok(a > 0 && b > a, '找不到 TRAINFB 區塊');
+t('W1 API：push／attach／renderNode／stats 都在', function () {
   var L = load();
-  assert.strictEqual(typeof L.win.FaTrainingFeedback.push, 'function');
-  assert.strictEqual(typeof L.win.FaTrainingFeedback.attach, 'function');
-  assert.strictEqual(typeof L.win.FaTrainingFeedback.stats, 'function');
+  ['push', 'attach', 'renderNode', 'stats'].forEach(function (k) { assert.strictEqual(typeof L.win.FaTrainingFeedback[k], 'function', k); });
 });
 
-t('閒置：事件經 _submitChatInput 送進對話，且只有一則（合併）', function () {
+t('W2 閒置：事件合併成一則隱藏的 system 訊息，開一回合，不產生使用者氣泡', function () {
   var L = load(), inst = fakeInst();
   L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
   for (var i = 0; i < 20; i++) L.win.FaTrainingFeedback.push({ kind: 'step', step: i, total: 50 });
   L.flush();
-  assert.strictEqual(inst.sent.length, 1, '實際 ' + inst.sent.length);
-  assert.ok(inst.sent[0].indexOf('[系統訊息·訓練回饋]') === 0);
-  assert.ok(inst.sent[0].length <= 1500);
+  assert.strictEqual(inst.turns.length, 1, '回合數 ' + inst.turns.length);
+  assert.deepStrictEqual(inst.turns[0].opts, { trainFeedback: true });
+  assert.strictEqual(userBubbles(inst).length, 0, '不得產生使用者訊息');
+  var fm = feedbackMsgs(inst);
+  assert.strictEqual(fm.length, 1);
+  assert.strictEqual(fm[0].role, 'system');
+  assert.ok(fm[0].content.indexOf('[系統訊息·訓練回饋]') === 0);
+  assert.ok(fm[0].content.length <= 1500);
 });
 
-t('忙碌：只排隊，不送、不改 isResponding（不取消回合）', function () {
+t('W3 忙碌：訓練完成事件到達時回合不被取消、不開新回合、不改訊息', function () {
   var L = load(), inst = fakeInst({ busy: true });
   L.win.FaTrainingFeedback.attach(inst);
-  L.win.FaTrainingFeedback.push({ kind: 'done', step: 3 });
   L.flush();
-  assert.strictEqual(inst.sent.length, 0);
-  assert.strictEqual(inst.isResponding, true, '回合被改了狀態');
+  L.win.FaTrainingFeedback.push({ kind: 'done', step: 80 });
+  L.flush();
+  assert.strictEqual(inst.turns.length, 0, '忙碌時不得開回合');
+  assert.strictEqual(inst.messages.length, 0, '忙碌時不得寫入訊息');
+  assert.strictEqual(inst.cancelCalls, 0, '不得取消回合');
+  assert.strictEqual(inst.isResponding, true, '回合狀態被改了');
 });
 
-t('回合結束（_setRespondingState(false)）後排隊的事件才送出', function () {
+t('W4 回合結束後才送：_setRespondingState(false) 之後排隊的事件才送出', function () {
   var L = load(), inst = fakeInst({ busy: true });
   L.win.FaTrainingFeedback.attach(inst);
-  L.win.FaTrainingFeedback.push({ kind: 'error', message: '磁碟滿了' });
   L.flush();
-  assert.strictEqual(inst.sent.length, 0);
-  inst._setRespondingState(false);
+  L.win.FaTrainingFeedback.push({ kind: 'done', step: 80 });
   L.flush();
-  assert.strictEqual(inst.sent.length, 1);
-  assert.ok(inst.sent[0].indexOf('失敗：磁碟滿了') >= 0);
+  assert.strictEqual(inst.turns.length, 0);
+  inst._setRespondingState(false);   // 回合結束
+  L.flush();
+  assert.strictEqual(inst.turns.length, 1);
+  assert.ok(feedbackMsgs(inst)[0].content.indexOf('訓練完成') >= 0);
+  assert.strictEqual(inst.cancelCalls, 0);
 });
 
-t('_submitChatInput 丟例外：被攔下，轉成一行日誌，不拋到訓練端', function () {
-  var L = load(), inst = fakeInst({ throwSubmit: true });
-  L.win.FaTrainingFeedback.attach(inst);
-  assert.doesNotThrow(function () { L.win.FaTrainingFeedback.push({ kind: 'done', step: 1 }); L.flush(); });
-  assert.ok(inst.logs.length >= 1 && inst.logs[0].indexOf('內部錯誤（已攔下）') >= 0, JSON.stringify(inst.logs));
-  assert.ok(inst.logs.every(function (l) { return l.indexOf('at x') < 0; }), '堆疊外洩');
-});
-
-t('未 attach 就 push：不拋出、回傳 false 或 true 皆可，但不送', function () {
-  var L = load();
-  assert.doesNotThrow(function () { L.win.FaTrainingFeedback.push({ kind: 'done', step: 1 }); L.flush(); });
-});
-
-t('同一事件重複 push：只送一次（去重經由接線）', function () {
+t('W5 畫面：只畫一行折疊的「訓練回報（N 項）」，摘要與中途工具資料不在可見區', function () {
   var L = load(), inst = fakeInst();
   L.win.FaTrainingFeedback.attach(inst);
-  var ev = { kind: 'eval', evalName: 'A組', score: 0.5, passed: false };
-  L.win.FaTrainingFeedback.push(ev); L.win.FaTrainingFeedback.push(ev); L.flush();
-  assert.strictEqual(inst.sent.length, 1);
+  L.flush();
+  L.win.FaTrainingFeedback.push({ kind: 'eval', evalName: 'A組', score: 0.912, passed: true });
+  L.win.FaTrainingFeedback.push({ kind: 'anomaly', message: '損失跳到 1e9' });
+  // 處理中的工具回應（partial）帶著秘密資料：不得進對話、不得出現在可見區
+  L.win.FaTrainingFeedback.push({ kind: 'error', message: 'TOOLMID_SECRET_123', partial: true });
+  L.flush();
+  var fm = feedbackMsgs(inst)[0];
+  assert.ok(fm, '沒有回報訊息');
+  var doc = fakeDoc();
+  var node = L.win.FaTrainingFeedback.renderNode(doc, fm);
+  assert.ok(node, 'renderNode 沒有回傳節點');
+  assert.strictEqual(node.tag, 'details', '應為可折疊元素');
+  assert.strictEqual(node.open, false, '預設應收合');
+  var visible = node.visibleText();
+  assert.ok(visible.indexOf('訓練回報（2 項）') >= 0, '摘要行不對：' + visible);
+  assert.ok(visible.indexOf('A組') < 0 && visible.indexOf('損失跳到') < 0, '收合時摘要內文外洩到可見區');
+  assert.ok(visible.indexOf('TOOLMID_SECRET_123') < 0, '工具中途資料外洩');
+  assert.ok(node.allText().indexOf('TOOLMID_SECRET_123') < 0, '工具中途資料進了節點');
+  assert.strictEqual(userBubbles(inst).length, 0);
 });
 
-global.setTimeout = realSetTimeout;
-var pass = results.filter(Boolean).length;
-console.log('\n通過 ' + pass + ' / ' + results.length);
-if (pass !== results.length) process.exit(1);
+t('W6 executeChat 拒絕：被攔下寫一行日誌，不拋出', function () {
+  var L = load(), inst = fakeInst({ rejectTurn: true });
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  assert.doesNotThrow(function () { L.win.FaTrainingFeedback.push({ kind: 'done', step: 1 }); L.flush(); });
+  return new Promise(function (r) { setImmediate(r); }).then(function () {
+    assert.ok(inst.logs.length >= 1 && inst.logs[0].indexOf('開啟回合失敗') >= 0, JSON.stringify(inst.logs));
+    assert.ok(inst.logs.every(function (x) { return x.indexOf('at x') < 0; }), '堆疊外洩');
+  });
+});
+
+t('W7 未 attach 就 push：不拋出，事件留到 attach 後才送（不遺失）', function () {
+  var L = load();
+  assert.doesNotThrow(function () { L.win.FaTrainingFeedback.push({ kind: 'done', step: 1 }); L.flush(); });
+  var inst = fakeInst();
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  assert.strictEqual(inst.turns.length, 1, 'attach 後應送出排隊的事件');
+});
+
+t('W8 訓練迴圈包裝：開始、每 N 步、完成都回報；使用者的 onStep 與回傳值不變', function () {
+  var L = load(), inst = fakeInst();
+  var userSteps = 0, seen = [];
+  L.win.FaLlmFullRun = {
+    runCudaweb: function (o) {
+      for (var k = 1; k <= 250; k++) { o.onStep({ step: k, loss: 2 - k / 1000, ms: 1 }); }
+      return Promise.resolve({ records: [], step: 250, marker: 'orig-result' });
+    }
+  };
+  L.win.FaTrainingFeedback.everySteps = 100;
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  return L.win.FaLlmFullRun.runCudaweb({
+    job: { steps: 250, lr: 0.001 }, saveCheckpoint: true, rows: [],
+    onStep: function (rec) { userSteps++; seen.push(rec.step); }
+  }).then(function (res) {
+    L.flush();
+    assert.strictEqual(userSteps, 250, '使用者 onStep 次數變了');
+    assert.strictEqual(res.marker, 'orig-result', '回傳值被改了');
+    assert.strictEqual(inst.turns.length, 1, '應合併成一則');
+    var body = feedbackMsgs(inst)[0].content;
+    assert.ok(body.indexOf('開始訓練：共 250 步') >= 0, body);
+    assert.ok(body.indexOf('第 1 步') >= 0 && body.indexOf('第 200 步') >= 0, '缺第一筆或最後一筆損失');
+    assert.ok(body.indexOf('損失紀錄共 3 筆') >= 0, '每 100 步應有 1、100、200 三筆（250 步）：' + body);
+    assert.ok(body.indexOf('訓練完成（250 步）') >= 0, '缺完成');
+    assert.ok(body.length <= 1500);
+  });
+});
+
+t('W9 校準試跑（saveCheckpoint:false）不回報', function () {
+  var L = load(), inst = fakeInst();
+  L.win.FaLlmFullRun = { runCudaweb: function (o) { for (var k = 1; k <= 5; k++) o.onStep({ step: k, loss: 1, ms: 1 }); return Promise.resolve({ step: 5 }); } };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  var before = L.win.FaTrainingFeedback.stats().pushed;
+  return L.win.FaLlmFullRun.runCudaweb({ job: { steps: 5 }, saveCheckpoint: false, onStep: function () {} }).then(function () {
+    L.flush();
+    assert.strictEqual(L.win.FaTrainingFeedback.stats().pushed, before, '校準試跑被回報了');
+    assert.strictEqual(inst.turns.length, 0);
+  });
+});
+
+t('W10 訓練失敗：回報失敗事件，原本的錯誤照常丟出', function () {
+  var L = load(), inst = fakeInst();
+  L.win.FaLlmFullRun = { runCudaweb: function () { return Promise.reject(new Error('GPU 逾時')); } };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  return L.win.FaLlmFullRun.runCudaweb({ job: { steps: 3 }, saveCheckpoint: true }).then(function () {
+    throw new Error('應該失敗');
+  }, function (e) {
+    assert.strictEqual(e.message, 'GPU 逾時');
+    L.flush();
+    assert.ok(feedbackMsgs(inst)[0].content.indexOf('失敗：GPU 逾時') >= 0);
+  });
+});
+
+t('W11 損失非有限數值：回報異常，不當成正常損失', function () {
+  var L = load(), inst = fakeInst();
+  L.win.FaLlmFullRun = { runCudaweb: function (o) { o.onStep({ step: 1, loss: NaN, ms: 1 }); return Promise.resolve({ step: 1 }); } };
+  L.win.FaTrainingFeedback.attach(inst);
+  L.flush();
+  return L.win.FaLlmFullRun.runCudaweb({ job: { steps: 1 }, saveCheckpoint: true, onStep: function () {} }).then(function () {
+    L.flush();
+    var body = feedbackMsgs(inst)[0].content;
+    assert.ok(body.indexOf('異常：第 1 步損失不是有限數值') >= 0, body);
+    assert.ok(body.indexOf('NaN') < 0);
+  });
+});
+
+// 依序執行（非同步測試需要等）
+var chain = Promise.resolve();
+pending.forEach(function (p) {
+  chain = chain.then(function () {
+    return Promise.resolve().then(p.fn).then(function () {
+      results.push(true); console.log('  ok   ' + p.name);
+    }, function (e) {
+      results.push(false); console.log('  FAIL ' + p.name + ' :: ' + (e && e.message));
+    });
+  });
+});
+chain.then(function () {
+  global.setTimeout = global.setTimeout;
+  var pass = results.filter(Boolean).length;
+  console.log('\n通過 ' + pass + ' / ' + results.length);
+  if (pass !== results.length) process.exit(1);
+});

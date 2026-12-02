@@ -20,7 +20,7 @@
   var LINE_MAX = 160;          // 單行上限
   var MSG_HEAD = '[系統訊息·訓練回饋]';
   var NEXT_STEP = '建議的下一步（只回一個字母）：A 繼續訓練｜B 調參後重訓｜C 停止並評量';
-  var KINDS = { step: 1, loss: 1, eval: 1, done: 1, error: 1, anomaly: 1 };
+  var KINDS = { start: 1, step: 1, loss: 1, eval: 1, done: 1, error: 1, anomaly: 1 };
 
   function isObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
 
@@ -52,6 +52,9 @@
   // 單一事件 → 一行。只讀白名單欄位；不讀 raw、log、stack 等任何其他欄位。
   function lineFor(ev) {
     switch (ev.kind) {
+      case 'start':
+        return '開始訓練：共 ' + num(ev.total) + ' 步' +
+          (ev.lr !== undefined ? '（學習率 ' + num(ev.lr) + '）' : '');
       case 'step':
         return '進度：第 ' + num(ev.step) + '/' + num(ev.total) + ' 步';
       case 'loss':
@@ -77,7 +80,7 @@
     var o = opts || {};
     var max = isFinite(o.maxChars) ? o.maxChars : MAX_CHARS;
     var list = Array.isArray(events) ? events : [];
-    var lines = [], lastStep = null, lastLoss = null, logPath = '', dropped = 0, n = 0;
+    var lines = [], lastStep = null, losses = [], logPath = '', dropped = 0, n = 0;
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
       if (!isObj(ev) || !KINDS[ev.kind]) { dropped++; continue; }
@@ -85,13 +88,23 @@
       n++;
       if (typeof ev.logPath === 'string' && ev.logPath) logPath = clamp(redact(ev.logPath), 200);
       if (ev.kind === 'step') { lastStep = ev; continue; }
-      if (ev.kind === 'loss') { lastLoss = ev; continue; }
+      if (ev.kind === 'loss') { losses.push(ev); continue; }
       var line = lineFor(ev);
       if (line) lines.push(line);
     }
+    // 損失只留「第一筆（基準）、最低、最後一筆」與總筆數，長訓練不會把摘要灌滿
     var head = [];
     if (lastStep) head.push(lineFor(lastStep));
-    if (lastLoss) head.push(lineFor(lastLoss));
+    if (losses.length) {
+      var first = losses[0], last = losses[losses.length - 1], min = null;
+      losses.forEach(function (l) {
+        if (isFinite(Number(l.loss)) && (min === null || Number(l.loss) < Number(min.loss))) min = l;
+      });
+      head.push(lineFor(first));
+      if (min && min !== first && min !== last) head.push('最低損失：第 ' + num(min.step) + ' 步 ' + num(min.loss, 4));
+      if (last !== first) head.push(lineFor(last));
+      if (losses.length > 2) head.push('（損失紀錄共 ' + losses.length + ' 筆）');
+    }
     var all = head.concat(lines);
     if (logPath) all.push('完整日誌（不進對話）：' + logPath);
     return { text: fit(all, max), count: n, dropped: dropped };
@@ -195,10 +208,11 @@
           return false;
         }
         var batch = queue.splice(0, queue.length).map(function (x) { return x.ev; });
-        var msg = buildMessage(summarize(batch).text);
+        var sum = summarize(batch);
+        var msg = buildMessage(sum.text);
         sentAt.push(t);
         stats.sent++;
-        o.send(msg);
+        o.send(msg, { view: sum.text, count: sum.count });   // view＝給 UI 折疊區看的摘要；msg＝給模型的完整訊息
         return true;
       } catch (e) { internalError(e); return false; }
     }
@@ -212,12 +226,69 @@
     };
   }
 
+  // 包住訓練迴圈（runCudaweb 這類：runFn(o) 回傳 Promise，o.onStep(rec) 每步回呼，rec={step,loss,ms}）。
+  // 只「觀察」，不改變訓練：使用者原本的 onStep 先呼叫、它丟的例外照常往外丟；push 的例外一律吞掉。
+  // 校準試跑（o.saveCheckpoint === false，例如 FA 的 TRIAL）不回報，避免把測速也當成訓練。
+  //   opts.everySteps：每 N 步回報一次損失（預設 100；第 1 步一定回報）
+  function instrumentRun(runFn, push, opts) {
+    var every = opts && isFinite(opts.everySteps) && opts.everySteps > 0 ? Math.floor(opts.everySteps) : 100;
+    var safe = function (ev) { try { push(ev); } catch (_) { /* 回饋失敗不影響訓練 */ } };
+    return function (o) {
+      if (!o || o.saveCheckpoint === false) return runFn(o);
+      var job = isObj(o.job) ? o.job : {};
+      var total = Number(job.steps);
+      var first = null, userOnStep = o.onStep;
+      safe({ kind: 'start', total: total, lr: job.lr });
+      var wrapped = Object.assign({}, o, {
+        onStep: function (rec) {
+          if (typeof userOnStep === 'function') userOnStep(rec);   // 使用者的錯誤照常丟出
+          try {
+            if (!isObj(rec)) return;
+            if (!isFinite(rec.loss)) { safe({ kind: 'anomaly', message: '第 ' + num(rec.step) + ' 步損失不是有限數值' }); return; }
+            if (first === null) first = rec.loss;
+            if (rec.step === 1 || rec.step % every === 0) {
+              safe({ kind: 'loss', step: rec.step, total: total, loss: rec.loss, baseline: first });
+            }
+          } catch (_) { /* 回饋失敗不影響訓練 */ }
+        }
+      });
+      var p;
+      try { p = Promise.resolve(runFn(wrapped)); }
+      catch (e) { safe({ kind: 'error', message: (e && e.message) || e }); throw e; }
+      return p.then(function (res) {
+        safe({ kind: 'done', step: res && res.step });
+        return res;
+      }, function (e) {
+        safe({ kind: 'error', message: (e && e.message) || e });
+        throw e;
+      });
+    };
+  }
+
+  // 在 UI 上畫折疊的一行「訓練回報（N 項）」，點開才看摘要。doc 可注入（測試用假 DOM）。
+  function renderNode(doc, msg) {
+    if (!doc || !isObj(msg) || msg._trainFeedback !== true) return null;
+    var d = doc.createElement('details');
+    d.className = 'fa-train-feedback';
+    if (d.style) d.style.cssText = 'margin:6px 0 12px; max-width:95%; font-size:12px; opacity:0.85;';
+    var s = doc.createElement('summary');
+    s.textContent = '訓練回報（' + Number(msg._trainFeedbackN || 0) + ' 項）';
+    var p = doc.createElement('pre');
+    if (p.style) p.style.cssText = 'white-space:pre-wrap; margin:6px 0 0; font-size:12px;';
+    p.textContent = toStr(msg._trainFeedbackView).slice(0, MAX_CHARS);   // 保留換行
+    d.appendChild(s);
+    d.appendChild(p);
+    return d;
+  }
+
   return {
     MAX_CHARS: MAX_CHARS,
     NEXT_STEP: NEXT_STEP,
     redact: redact,
     summarize: summarize,
     buildMessage: buildMessage,
-    createFeedback: createFeedback
+    createFeedback: createFeedback,
+    instrumentRun: instrumentRun,
+    renderNode: renderNode
   };
 }));

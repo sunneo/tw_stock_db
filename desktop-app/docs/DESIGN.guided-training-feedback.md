@@ -77,3 +77,21 @@
 - `node renderer/src/training-bridge/feedback_wire.test.js`：**7 / 7 通過**（從真的 `floating-assistant.js` 取出 TRAINFB 區塊執行）。
 - `node --check renderer/src/floating-assistant.js`：語法通過。
 - **未驗證**：真桌面版（Electron）中的實際送出與回合；宿主 `attach()`；訓練端 `push()`；嵌入區塊是否與 `embed-code-ui.js` 的產出逐字相同（只確認格式一致）；線上 AI 的實際回應。
+
+## 6. 第二輪（2026-12-02，領導要求補完）
+
+已完成（各自有測試）：
+
+1. **不以使用者氣泡出現**：閒置時寫入隱藏的 `role:'system'` 訊息（`_trainFeedback:true`，給模型），再以 `executeChat('', {trainFeedback:true})` 開回合；`executeChat` 對這個選項不推使用者訊息、不做子對話分流、不做反思學習，忙碌時直接拒絕（不混進使用者插話）。畫面只畫一行折疊的「訓練回報（N 項）」（`renderNode`，`<details>` 預設收合，點開才看摘要）。
+2. **訓練端 push**：接在 FA 自己的 cudaweb 訓練迴圈 `FaLlmFullRun.runCudaweb`（`instrumentRun` 包住，只觀察不改動）。事件：開始（總步數、學習率）、每 N 步損失（預設 100，`window.FaTrainingFeedback.everySteps` 在 attach 前設定）、完成、失敗（原本的錯誤照常丟出）、損失非有限數值（異常）。校準試跑（`saveCheckpoint:false`）不回報。損失摘要只留第一筆、最低、最後一筆與總筆數。
+3. **host attach()**：`renderer/bootstrap.js` 建立 `new FloatingAssistant` 後呼叫 `window.FaTrainingFeedback.attach(fa)`。attach 時包住 `_setRespondingState`（回合結束 → onIdle）、包住 `runCudaweb`。忙碌或尚未 attach 時事件留在佇列，不遺失。
+4. **測試**：見測試檔與下方結果。
+
+**未完成／未驗證（誠實列出）：**
+
+- **擴散訓練**：`core/diffusion_port_core.js` 的步驟狀態在內部，沒有單一可包住的步回呼，尚未接。
+- **LoRA**：`web/lora_web_core.js` 的 onProgress 是權重轉換進度，不是訓練，不接。
+- **評量事件（eval）**：cudaweb 迴圈本身不做評量，所以目前沒有 eval 事件來源；核心已支援 kind `eval`，等有評量結果的呼叫點再接。
+- **真 Electron 與真模型回合未驗證**：沒有重新 build（嵌入腳本會連帶寫入其他未提交的區塊，且 gpgpu pin 有已知不符），沒有線上或已安裝模型可跑一個真回合。所以「忙碌入佇列、閒置送入並促使下一步」只在 node 以真 FA 區塊驗證，沒有在真桌面版看過。
+- **studio-lib 是子模組（js-offline-training-studio）**：本次沒有改它；接線全部在 desktop-app 內（FA 原始碼與 bootstrap）。
+- `executeChat('')` 的空文字：已逐一檢查 `userText` 的使用處；`_localTopicCheck`（預設關閉）在話題檢查開啟時會收到空字串，尚未單獨驗證。
