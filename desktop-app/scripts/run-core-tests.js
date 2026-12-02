@@ -85,6 +85,8 @@ const suites = [
     ['node renderer/src/chat/chat_tree.test.js（補登）', 'renderer/src/chat/chat_tree.test.js'],
     ['node renderer/src/chat/handoff.test.js（補登）', 'renderer/src/chat/handoff.test.js'],
     ['node renderer/src/chat/remote_inbox.test.js（補登）', 'renderer/src/chat/remote_inbox.test.js'],
+    ['node renderer/src/training-bridge/feedback_core.test.js（訓練回饋核心）', 'renderer/src/training-bridge/feedback_core.test.js'],
+    ['node renderer/src/training-bridge/feedback_wire.test.js（訓練回饋接線）', 'renderer/src/training-bridge/feedback_wire.test.js'],
     ['node renderer/src/chat/sub_status.test.js（補登）', 'renderer/src/chat/sub_status.test.js'],
     ['node renderer/src/chat/topic_corpus.test.js（補登）', 'renderer/src/chat/topic_corpus.test.js'],
     ['node renderer/src/chat/topic_local.test.js（補登）', 'renderer/src/chat/topic_local.test.js'],

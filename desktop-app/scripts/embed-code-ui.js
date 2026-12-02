@@ -235,6 +235,8 @@ embed('renderer/src/chat/handoff.js', 'SUBCHATHANDOFF-BEGIN', 'SUBCHATHANDOFF-EN
 embed('renderer/src/chat/sub_status.js', 'SUBCHATSTATUS-BEGIN', 'SUBCHATSTATUS-END', 'FA_SUBCHAT_STATUS_SRC');
 // 遠端收件對話（renderer/src/chat/remote_inbox.js，純函式、UMD）：子對話 S6，遠端需求統一成子對話。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/remote_inbox.js', 'REMOTEINBOX-BEGIN', 'REMOTEINBOX-END', 'FA_REMOTE_INBOX_SRC');
+// 訓練結果回饋核心（renderer/src/training-bridge/feedback_core.js，純函式、UMD）：訓練事件→AI 對話，摘要硬上限 1500 字元、忙碌只排隊。同上，嵌入後用 new Function 載入。接線區塊 TRAINFB-WIRE 是手寫的，不在這裡生成。
+embed('renderer/src/training-bridge/feedback_core.js', 'TRAINFB-BEGIN', 'TRAINFB-END', 'FA_TRAIN_FB_SRC');
 function embedBehavior() {
     const data = require('./behavior-data.js').load(root);
     const a = src.indexOf('/* BEHAVIOR-BEGIN */'), b = src.indexOf('/* BEHAVIOR-END */');
