@@ -394,7 +394,47 @@
     }
 
     // 一批事件 → 一則訊息＋一份完整內容。回傳 { reportId, messageId, summaryText, pages, items, perPage }；沒有可顯示的項目回傳 null。
-    function addReport(events) {
+    // 來源：{kind:'training-service'|'ai'|'user'|'system', name, jobId?}
+    var SOURCE_KINDS = { 'training-service': 1, ai: 1, user: 1, system: 1 };
+    function normSource(s) {
+      var src = isObj(s) ? s : {};
+      var kind = SOURCE_KINDS[src.kind] ? src.kind : 'system';
+      var out = { kind: kind, name: clamp(redact(toStr(src.name)), 80) };
+      if (src.jobId) out.jobId = clamp(redact(toStr(src.jobId)), 64);
+      return out;
+    }
+    // 沒有指定來源時，從事件的工作代號推出「訓練服務：工作名稱」
+    function sourceFromEvents(list) {
+      for (var i = 0; i < list.length; i++) {
+        var ev = list[i];
+        if (isObj(ev) && typeof ev.job === 'string' && ev.job) return normSource({ kind: 'training-service', name: ev.job, jobId: ev.job });
+      }
+      return normSource({ kind: 'system', name: '訓練回報' });
+    }
+    // 共用的寫入路徑：分頁、摘要、訊息一則。summaryFor(id, N, M) 回傳這則的摘要文字。
+    function commitMessage(lines, summaryFor, meta) {
+      seq++;
+      var id = o.idPrefix + '_' + seq.toString(36) + '_' + (Number(o.now()) % 1000000).toString(36);
+      var items = paginate(lines, BODY_MAX);
+      var pages = packPages(items, BODY_MAX);
+      var N = pages.length, M = 0;
+      pages.forEach(function (pg) { if (pg.length > M) M = pg.length; });
+      var summaryText = summaryFor(id, N, M);
+      putRec(id, { pages: pages, n: lines.length, N: N, M: M });
+      var m = {
+        id: 'msg_' + seq, reportId: id, time: Number(o.now()),
+        type: meta.type, status: meta.status, source: meta.source, replyTo: meta.replyTo || null,
+        read: false, summary: summaryText, pages: N, items: lines.length,
+        errors: meta.errors || 0, anomalies: meta.anomalies || 0
+      };
+      msgs.push(m);
+      evict();
+      notify();
+      return { reportId: id, messageId: m.id, summaryText: summaryText, pages: N, items: lines.length, perPage: M };
+    }
+
+    // 一批訓練事件 → 一則訊息＋一份完整內容。meta 可帶 {source, replyTo}。沒有可顯示的項目回傳 null。
+    function addReport(events, meta) {
       var list = Array.isArray(events) ? events : [];
       var lines = [], errs = 0, anomalies = 0, done = false;
       list.forEach(function (ev) {
@@ -406,29 +446,34 @@
         if (ev.kind === 'done') done = true;
       });
       if (!lines.length) return null;
-      seq++;
-      var id = o.idPrefix + '_' + seq.toString(36) + '_' + (Number(o.now()) % 1000000).toString(36);
-      var items = paginate(lines, BODY_MAX);
-      var pages = packPages(items, BODY_MAX);
-      var N = pages.length, M = 0;
-      pages.forEach(function (pg) { if (pg.length > M) M = pg.length; });
-      var NL = String.fromCharCode(10);
-      var footer = '完整內容代號：' + id + '；共 ' + N + ' 頁、' + lines.length + ' 項，每頁最多 ' + M + ' 項（末頁可能較少）。' + NL +
-        '尚未讀取：還有 ' + N + ' 頁未讀（用 read_training_page("' + id + '", 頁碼) 讀取第 1 到 ' + N + ' 頁）。';
-      var sum = summarize(list, { maxChars: SUMMARY_BUDGET - footer.length - 1, tail: '（其餘見下方完整內容）' }).text;
-      var summaryText = (sum ? sum + NL : '') + footer;
-      if (summaryText.length > SUMMARY_BUDGET) summaryText = summaryText.slice(0, SUMMARY_BUDGET);
-      putRec(id, { pages: pages, n: lines.length, N: N, M: M });
-      var m = {
-        id: 'msg_' + seq, reportId: id, time: Number(o.now()),
+      var m0 = isObj(meta) ? meta : {};
+      var source = m0.source ? normSource(m0.source) : sourceFromEvents(list);
+      return commitMessage(lines, function (id, N, M) {
+        var NL = String.fromCharCode(10);
+        var footer = '完整內容代號：' + id + '；共 ' + N + ' 頁、' + lines.length + ' 項，每頁最多 ' + M + ' 項（末頁可能較少）。' + NL +
+          '尚未讀取：還有 ' + N + ' 頁未讀（用 read_training_page("' + id + '", 頁碼) 讀取第 1 到 ' + N + ' 頁）。';
+        var sum = summarize(list, { maxChars: SUMMARY_BUDGET - footer.length - 1, tail: '（其餘見下方完整內容）' }).text;
+        var text = (sum ? sum + NL : '') + footer;
+        return text.length > SUMMARY_BUDGET ? text.slice(0, SUMMARY_BUDGET) : text;
+      }, {
         type: errs ? 'error' : anomalies ? 'anomaly' : 'training',
         status: errs ? 'failed' : done ? 'done' : 'running',
-        read: false, summary: summaryText, pages: N, items: lines.length, errors: errs, anomalies: anomalies
-      };
-      msgs.push(m);
-      evict();
-      notify();
-      return { reportId: id, messageId: m.id, summaryText: summaryText, pages: N, items: lines.length, perPage: M };
+        source: source, replyTo: typeof m0.replyTo === 'string' ? m0.replyTo : null,
+        errors: errs, anomalies: anomalies
+      });
+    }
+
+    // 一則「摘要與決定」（AI 的下一步、使用者的回覆）。只收文字，不收工具的原始回應；上限同摘要。
+    // opts：{source:{kind:'ai'|'user',name}, replyTo, text, type?}
+    function addNote(opts) {
+      var o2 = isObj(opts) ? opts : {};
+      var text = redact(toStr(o2.text)).slice(0, SUMMARY_BUDGET);   // 保留換行，只截長度
+      if (!text) return null;
+      var source = normSource(o2.source || { kind: 'ai', name: 'AI' });
+      return commitMessage([text], function () { return text; }, {
+        type: o2.type === 'decision' || !o2.type ? 'decision' : toStr(o2.type),
+        status: 'done', source: source, replyTo: typeof o2.replyTo === 'string' ? o2.replyTo : null
+      });
     }
 
     // AI 與使用者共用：讀一頁。永遠回傳結構化結果，不拋出。
@@ -466,7 +511,8 @@
         var next = ms.map(function (m) {
           return { id: m.id, reportId: m.reportId, time: Number(m.time) || 0, type: toStr(m.type), status: toStr(m.status),
             read: m.read === true, summary: toStr(m.summary), pages: Number(m.pages) || 0, items: Number(m.items) || 0,
-            errors: Number(m.errors) || 0, anomalies: Number(m.anomalies) || 0 };
+            errors: Number(m.errors) || 0, anomalies: Number(m.anomalies) || 0,
+            source: normSource(m.source), replyTo: typeof m.replyTo === 'string' ? m.replyTo : null };
         });
         var maxId = next.reduce(function (mx, m) { var k = Number(String(m.id).slice(4)); return isFinite(k) && k > mx ? k : mx; }, 0);
         var nextReports = Object.create(null), nextSeen = Object.create(null);
@@ -502,7 +548,7 @@
       return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
     }
     function stats() { return { count: msgs.length, unread: unreadCount(), dropped: dropped, reports: Object.keys(reports).length }; }
-    return { addReport: addReport, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
+    return { addReport: addReport, addNote: addNote, readPage: readPage, listMessages: listMessages, unreadCount: unreadCount,
       markRead: markRead, markAllRead: markAllRead, onChange: onChange, stats: stats,
       snapshot: snapshot, restore: restore };
   }
@@ -668,6 +714,43 @@
     return { list: list, status: status, cancel: cancel };
   }
 
+  // 完整時間：本地時區，日期＋時分秒（YYYY-MM-DD HH:MM:SS）。無效時間回傳「—」。
+  function formatLocalTime(ms) {
+    var d = new Date(Number(ms));
+    if (!isFinite(d.getTime())) return '—';
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' +
+      p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+  }
+  var SOURCE_LABEL = { 'training-service': '訓練服務', ai: 'AI', user: '使用者', system: '系統' };
+  // 來源的顯示文字：「訓練服務：工作名稱」「AI：模型名稱」「使用者」「系統」。
+  function sourceLabel(src) {
+    var s = isObj(src) ? src : {};
+    var base = SOURCE_LABEL[s.kind] || '未知';
+    return s.name ? base + '：' + clamp(s.name, 40) : base;
+  }
+  // 篩選＋排序（時間倒序，同一時間以編號倒序）。f：{type, status, read('all'|'unread'|'read'), source, query}
+  function filterMessages(list, f) {
+    var ff = isObj(f) ? f : {};
+    var q = toStr(ff.query).trim().toLowerCase();
+    var type = ff.type && ff.type !== 'all' ? ff.type : null;
+    var status = ff.status && ff.status !== 'all' ? ff.status : null;
+    var source = ff.source && ff.source !== 'all' ? ff.source : null;
+    var read = ff.read === 'unread' ? false : ff.read === 'read' ? true : null;
+    function num(id) { var k = Number(String(id).slice(4)); return isFinite(k) ? k : 0; }
+    return (Array.isArray(list) ? list : []).filter(function (m) {
+      if (!isObj(m)) return false;
+      if (type && m.type !== type) return false;
+      if (status && m.status !== status) return false;
+      if (source && !(isObj(m.source) && m.source.kind === source)) return false;
+      if (read !== null && (m.read === true) !== read) return false;
+      if (q && toStr(m.summary).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) {
+      return (Number(b.time) || 0) - (Number(a.time) || 0) || num(b.id) - num(a.id);
+    });
+  }
+
   // 訊息中心面板：兩區——「訊息」（虛擬列表＋詳情分頁）與「背景工作」（進度條、失敗原因一行、取消）。
   //   opts.store：訊息庫；opts.taskSource：createTaskSource 的結果；opts.rowH／viewportH；opts.setInterval／clearInterval（測試可注入）
   //   重繪：訊息庫變動與輪詢都經過節流（每秒至多一次）；列表節點原地重用。
@@ -736,7 +819,7 @@
     markAll.onclick = function () { if (o.store) { o.store.markAllRead(); refreshMessages(); } };
 
     function refreshMessages() {
-      msgs = o.store ? o.store.listMessages() : [];
+      msgs = o.store ? o.store.listMessages().slice(0, RECENT_N) : [];   // 面板只留最近 RECENT_N 則
       view.setTotal(msgs.length);
       view.refresh(listBox.scrollTop || 0);
       var unread = o.store ? o.store.unreadCount() : 0;
@@ -785,7 +868,152 @@
       }, function () { note('背景服務暫時讀不到'); });
     }
 
-    var throttledMessages = createThrottle(function () { if (isOpen) refreshMessages(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
+    // ── 查看所有訊息（完整列表視圖）：與面板共用同一份訊息庫與已讀狀態 ──
+    // 面板只留最近 RECENT_N 則；完整視圖列出全部（時間倒序），可篩選、搜尋、看全文與分頁、跳到被回應的那則。
+    var RECENT_N = o.recentN > 0 ? Math.floor(o.recentN) : 20;
+    var TYPE_LABEL = { training: '訓練', error: '錯誤', anomaly: '異常', decision: '決定' };
+    var allBtn = doc.createElement('button');
+    allBtn.className = 'fa-msgc-all';
+    allBtn.textContent = '查看所有訊息';
+    if (allBtn.style) allBtn.style.cssText = 'position:sticky; bottom:0; width:100%; margin-top:8px; padding:8px; cursor:pointer;';
+    var fullBox = doc.createElement('div');
+    fullBox.className = 'fa-msgc-full';
+    if (fullBox.style) fullBox.style.display = 'none';
+    var fullBack = doc.createElement('button');
+    fullBack.className = 'fa-msgc-full-back';
+    fullBack.textContent = '返回';
+    function mkSelect(cls, options) {
+      var sel = doc.createElement('select');
+      sel.className = cls;
+      options.forEach(function (pair) {
+        var op = doc.createElement('option');
+        op.value = pair[0];
+        op.textContent = pair[1];
+        sel.appendChild(op);
+      });
+      return sel;
+    }
+    var fType = mkSelect('fa-msgc-f-type', [['all', '全部類型'], ['training', '訓練'], ['error', '錯誤'], ['anomaly', '異常'], ['decision', '決定']]);
+    var fSource = mkSelect('fa-msgc-f-source', [['all', '全部來源'], ['training-service', '訓練服務'], ['ai', 'AI'], ['user', '使用者'], ['system', '系統']]);
+    var fStatus = mkSelect('fa-msgc-f-status', [['all', '全部狀態'], ['running', '進行中'], ['done', '完成'], ['failed', '失敗']]);
+    var fRead = mkSelect('fa-msgc-f-read', [['all', '全部'], ['unread', '未讀'], ['read', '已讀']]);
+    var fSearch = doc.createElement('input');
+    fSearch.className = 'fa-msgc-f-search';
+    fSearch.placeholder = '搜尋摘要';
+    var fCount = doc.createElement('div');
+    fCount.className = 'fa-msgc-f-count';
+    var fHeadRow = doc.createElement('div');
+    fHeadRow.className = 'fa-msgc-f-head';
+    fHeadRow.textContent = '時間｜來源｜類型｜狀態｜摘要';
+    var fListBox = doc.createElement('div');
+    fListBox.className = 'fa-msgc-f-list';
+    var fMeta = doc.createElement('div');
+    fMeta.className = 'fa-msgc-f-meta';
+    var fJump = doc.createElement('button');
+    fJump.className = 'fa-msgc-f-jump';
+    if (fJump.style) fJump.style.display = 'none';
+    var fDetail = doc.createElement('div');
+    fDetail.className = 'fa-msgc-f-detail';
+    var fNav = doc.createElement('div');
+    fNav.className = 'fa-msgc-f-nav';
+    var fPrev = doc.createElement('button'); fPrev.textContent = '上一頁';
+    var fNext = doc.createElement('button'); fNext.textContent = '下一頁';
+    var fLabel = doc.createElement('span');
+    fNav.appendChild(fPrev); fNav.appendChild(fLabel); fNav.appendChild(fNext);
+    [fullBack, fType, fSource, fStatus, fRead, fSearch, fCount, fHeadRow, fListBox, fMeta, fJump, fDetail, fNav]
+      .forEach(function (n) { fullBox.appendChild(n); });
+    root.appendChild(allBtn);
+    root.appendChild(fullBox);
+
+    var fRows = [], fOpenId = null, fOpenPage = 1;
+    var fview = createListView(doc, fListBox, { rowH: o.rowH, viewportH: 360, overscan: 3, render: renderFullRow });
+    function fFind(mid) { for (var i = 0; i < fRows.length; i++) { if (fRows[i].id === mid) return fRows[i]; } return null; }
+    function allMsgs() { return o.store ? o.store.listMessages() : []; }
+    function renderFullRow(node, i) {
+      var m = fRows[i];
+      if (!m) return;
+      node.className = 'fa-msgc-frow' + (m.read ? '' : ' unread') + (m.status === 'failed' ? ' failed' : '');
+      node.textContent = (m.read ? '' : '● ') + formatLocalTime(m.time) + '｜' + sourceLabel(m.source) + '｜' +
+        (TYPE_LABEL[m.type] || m.type) + '｜' + (STATE_LABEL[m.status] || m.status) + '｜' + clamp(firstLine(m.summary), 80);
+      node.onclick = function () { fSelect(m.id); };
+    }
+    function refreshFull() {
+      var all = allMsgs();
+      fRows = filterMessages(all, { type: fType.value, status: fStatus.value, read: fRead.value, source: fSource.value, query: fSearch.value });
+      fview.setTotal(fRows.length);
+      fview.refresh(fListBox.scrollTop || 0);
+      fCount.textContent = '符合 ' + fRows.length + ' 則（全部 ' + all.length + ' 則）';
+    }
+    function showFullDetail() {
+      var all = allMsgs();
+      var m = all.filter(function (x) { return x.id === fOpenId; })[0];
+      if (!m || !o.store) { fDetail.textContent = ''; fLabel.textContent = ''; fMeta.textContent = ''; fJump.style.display = 'none'; return; }
+      var replies = all.filter(function (x) { return x.replyTo === m.id; }).length;
+      var parts = ['時間：' + formatLocalTime(m.time), '來源：' + sourceLabel(m.source), '類型：' + (TYPE_LABEL[m.type] || m.type)];
+      if (replies) parts.push('已有 ' + replies + ' 則回應');
+      fMeta.textContent = parts.join('｜');
+      if (m.replyTo) {
+        fJump.textContent = '↩ 回應的是：' + m.replyTo;
+        if (fJump.style) fJump.style.display = '';
+      } else if (fJump.style) fJump.style.display = 'none';
+      var r = o.store.readPage(m.reportId, fOpenPage);
+      fDetail.textContent = r.ok ? r.text : '讀取失敗：' + r.error.message;
+      fLabel.textContent = r.ok ? '第 ' + r.page + ' / ' + r.pages + ' 頁' : '';
+    }
+    function fSelect(mid) {
+      if (!o.store) return;
+      o.store.markRead(mid);
+      fOpenId = mid; fOpenPage = 1;
+      showFullDetail();
+      refreshAll();
+    }
+    // 跳到被回應的那則：清掉篩選、捲到它、打開它
+    function fJumpTo(mid) {
+      if (!allMsgs().some(function (x) { return x.id === mid; })) {
+        fMeta.textContent = '原訊息已丟棄或不存在：' + mid;
+        if (fJump.style) fJump.style.display = 'none';
+        return;
+      }
+      fType.value = 'all'; fSource.value = 'all'; fStatus.value = 'all'; fRead.value = 'all'; fSearch.value = '';
+      refreshFull();
+      var idx = -1;
+      for (var i = 0; i < fRows.length; i++) { if (fRows[i].id === mid) { idx = i; break; } }
+      if (idx >= 0) { fListBox.scrollTop = idx * o.rowH; fview.refresh(fListBox.scrollTop); }
+      fSelect(mid);
+    }
+    function fGo(delta) {
+      var m = allMsgs().filter(function (x) { return x.id === fOpenId; })[0];
+      if (!m) return;
+      var target = fOpenPage + delta;
+      if (target < 1 || target > m.pages) return;
+      fOpenPage = target; showFullDetail();
+    }
+    fPrev.onclick = function () { fGo(-1); };
+    fNext.onclick = function () { fGo(1); };
+    fJump.onclick = function () { var m = allMsgs().filter(function (x) { return x.id === fOpenId; })[0]; if (m && m.replyTo) fJumpTo(m.replyTo); };
+    fType.onchange = refreshFull;
+    fSource.onchange = refreshFull;
+    fStatus.onchange = refreshFull;
+    fRead.onchange = refreshFull;
+    fSearch.oninput = refreshFull;
+    var bodyParts = [listBox, detail, nav, tasksTitle, tasksBox, toast, allBtn];
+    var fullOpen = false;
+    function setFullOpen(on) {
+      fullOpen = on;
+      bodyParts.forEach(function (n) { if (n.style) n.style.display = on ? 'none' : ''; });
+      if (fullBox.style) fullBox.style.display = on ? '' : 'none';
+    }
+    function openAll() { setFullOpen(true); refreshFull(); }
+    function closeAll() { setFullOpen(false); refreshMessages(); }
+    allBtn.onclick = openAll;
+    fullBack.onclick = closeAll;
+    // 面板與完整視圖共用資料；變動時兩處都重讀（節流由呼叫端負責）
+    function refreshAll() {
+      if (!isOpen) return;
+      refreshMessages();
+      if (fullOpen) refreshFull();
+    }
+    var throttledMessages = createThrottle(function () { refreshAll(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
     var throttledTasks = createThrottle(function () { if (isOpen) refreshTasks(); }, o.throttleMs, { now: o.now, schedule: function (f, ms) { return setTimeout(f, ms); } });
     var offStore = o.store && o.store.onChange ? o.store.onChange(function () { throttledMessages(); }) : function () {};
 
@@ -806,6 +1034,12 @@
       select: select,
       dispose: function () { offStore(); if (pollHandle) o.clearInterval(pollHandle); },
       _taskRows: function () { return Object.keys(taskRows).length; },
+      openAll: openAll,
+      closeAll: closeAll,
+      isFullOpen: function () { return fullOpen; },
+      _full: { refresh: refreshFull, jump: fJumpTo, select: fSelect, rows: function () { return fRows; }, view: fview,
+        controls: { type: fType, source: fSource, status: fStatus, read: fRead, search: fSearch },
+        meta: fMeta, detail: fDetail, jumpBtn: fJump, label: fLabel, next: fNext, prev: fPrev },
       _view: view
     };
   }
@@ -815,6 +1049,9 @@
     NEXT_STEP: NEXT_STEP,
     PAGE_MAX: PAGE_MAX,
     createMessageCenter: createMessageCenter,
+    formatLocalTime: formatLocalTime,
+    sourceLabel: sourceLabel,
+    filterMessages: filterMessages,
     createStore: createStore,
     badgeText: badgeText,
     visibleRange: visibleRange,
