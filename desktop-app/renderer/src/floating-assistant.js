@@ -112416,6 +112416,33 @@ function faMixedContentError() {
     e.name = 'FaMixedContentBlocked';
     return e;
 }
+// 私有／內網位址（10.x、172.16–31.x、192.168.x、*.local）：網頁版（https）連線會被 Chrome 私有網路存取限制擋下，
+// 或伺服器沒開 TLS；前端繞不過，只能把原因說清楚，建議改用桌面版。
+const FA_PRIVATE_NET_MSG = '連不上這個位址。可能原因：①伺服器沒有開 TLS（https 連不上）②伺服器沒允許私有網路存取（需回 Access-Control-Allow-Private-Network: true）。網頁版有這些瀏覽器限制，建議改用桌面版。';
+function faIsPrivateNetworkTarget(url, env) {
+    env = env || (typeof window !== 'undefined' ? window : null);
+    if (!env || !env.location || env.desktopAPI) return false;
+    if (String(env.location.protocol) !== 'https:') return false;
+    let t = null;
+    try { t = new URL(String(url || ''), String(env.location.href)); } catch (_) { return false; }
+    const host = String(t.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (/\.local$/.test(host)) return true;
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+    if (!m) return false;
+    const a = +m[1], b = +m[2];
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+// 網路失敗的呈現：私有位址在網頁版失敗時換成人話；原始錯誤只交給 diag（主控台＋訊息中心診斷，去重）。其他情況原樣回傳。
+function faNetworkFailure(err, url, env, diag) {
+    if (!faIsPrivateNetworkTarget(url, env)) return err;
+    let host = ''; try { host = new URL(String(url), String((env || window).location.href)).host; } catch (_) { host = '?'; }
+    const raw = '模型連線失敗 ' + host + '：' + String((err && (err.name + ': ' + err.message)) || err);
+    try { if (typeof diag === 'function') diag(raw, FA_PRIVATE_NET_MSG); } catch (_) { /* 診斷不可用就算了 */ }
+    const e = new Error(FA_PRIVATE_NET_MSG);
+    e.name = 'FaPrivateNetBlocked';
+    e.raw = raw;
+    return e;
+}
 const FaLlm = {
     host: null, realFetch: null, blocked: [], said: {}, streak: 0, streakAt: 0,
     kindOf(u) { return /\/chat\/completions|\/v1\/messages/.test(u) ? 'chat' : /\/embeddings/.test(u) ? 'embed' : /\/edge-tts/.test(u) ? 'tts' : ''; },
@@ -112642,7 +112669,7 @@ const FaLlm = {
             const o = await this.offlineResponse(this.parseBody(init), 'fallback');
             if (o && o.response) { this.streak = 0; this.say('fb', '🔌 線上 AI（共 ' + rows + ' 個模型）都沒辦法回應，改由離線流程（規則、計畫、食譜、離線模型）試著解決（能力比較有限），過程記在「橋接」卡片裡。'); return o.response; }
         }
-        if (netErr) throw netErr; return res;
+        if (netErr) throw faNetworkFailure(netErr, u, window, (raw, human) => { try { if (window.FaTrainingFeedback) window.FaTrainingFeedback.serviceDiag(raw, human); } catch (_) { /* 診斷不可用就算了 */ } }); return res;
     },
 };
 
@@ -136788,6 +136815,14 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             this._renderModelRowsList();
             return;
         }
+        // 私有／內網位址：網頁版連不上（見 FA_PRIVATE_NET_MSG），不送探測，標記後繼續其他列
+        if (faIsPrivateNetworkTarget(cfg.apiUrl)) {
+            row.abilityTags = { toolCall: false, vision: false, privateNet: true, testedAt: Date.now() };
+            this._log(`⚠️「${cfg.apiModel}」是私有／內網位址，網頁版連線受瀏覽器限制，無法測試。`);
+            this._saveAdvancedSettings();
+            this._renderModelRowsList();
+            return;
+        }
         row.abilityTags = Object.assign({}, row.abilityTags, { testing: true });
         this._renderModelRowsList();
         try {
@@ -137028,6 +137063,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             return preset;
         }
         if (faIsMixedContentBlocked(apiUrl)) { this._log(`⚠️ ${FA_MIXED_CONTENT_MSG}`); return false; } // 不快取：這不是模型不支援
+        if (faIsPrivateNetworkTarget(apiUrl)) { this._log(`⚠️ ${FA_PRIVATE_NET_MSG}`); return false; }
         const supported = await this._probeNativeToolSupport(apiKey, apiUrl, apiModel);
         this._nativeToolSupportCache[key] = supported;
         this._saveNativeToolSupportCache();
@@ -141298,6 +141334,7 @@ ${sourceTool.handlerScript}
                     <span style="font-size:11px; color:#94a3b8;" title="${row.abilityTags && row.abilityTags.testedAt ? `上次測試時間：${new Date(row.abilityTags.testedAt).toLocaleString('zh-TW')}` : '按右邊的Benchmark按鈕測試這個row有沒有原生tool call/vision(圖片理解)能力'}">${
                         (row.abilityTags && row.abilityTags.testing) ? '⏳ 測試中…'
                         : (row.abilityTags && row.abilityTags.mixedContent) ? '無法測試（混合內容）'
+                        : (row.abilityTags && row.abilityTags.privateNet) ? '無法測試（連線被瀏覽器限制）'
                         : (row.abilityTags && row.abilityTags.testedAt)
                             ? ([row.abilityTags.toolCall ? '🔧 Tool Call' : null, row.abilityTags.vision ? '👁️ Vision' : null].filter(Boolean).join('　') || '（皆不支援）')
                             : '尚未測試'
