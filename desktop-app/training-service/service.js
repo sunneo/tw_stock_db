@@ -143,6 +143,7 @@ function createTrainingService(opts) {
     recover: true,
     autoPoll: true,
     onError: function () {},
+    onEvent: null,
     eventOpts: {}
   }, opts || {});
 
@@ -190,7 +191,12 @@ function createTrainingService(opts) {
   }
 
   function emit(id, ev) {
-    try { return logOf(id).append(Object.assign({ job: id }, ev)); } catch (e) { return { ok: false, code: 'LOG_DEGRADED' }; }
+    try {
+      const r = logOf(id).append(Object.assign({ job: id }, ev));
+      // 通知（給 IPC 推播）：只在寫進事件檔之後；通知失敗不影響事件本身。
+      if (r.ok && typeof o.onEvent === 'function') { try { o.onEvent(r.rec); } catch (_) { /* 忽略 */ } }
+      return r;
+    } catch (e) { return { ok: false, code: 'LOG_DEGRADED' }; }
   }
 
   // 對外（訊息中心、IPC）的固定欄位：只有這七個，數值與字串都有上限。pid 等內部欄位不外露。

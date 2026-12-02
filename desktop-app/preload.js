@@ -233,6 +233,16 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   // IPC了，之後的讀取（localStorage.getItem）全部從renderer自己維護的
   // 記憶體快照回答，不需要每次都往main行程跑一趟，見bootstrap.js的
   // 說明。
+  // 訓練背景服務（主行程 training-service/ipc.js）：呼叫回傳結構化結果 { ok, ... }；進度事件用 onEvent 訂閱。
+  trainingService: {
+    start: (job) => ipcRenderer.invoke("fa:trainsvc:start", { job }),
+    cancel: (id) => ipcRenderer.invoke("fa:trainsvc:cancel", { id }),
+    status: (id) => ipcRenderer.invoke("fa:trainsvc:status", { id }),
+    list: () => ipcRenderer.invoke("fa:trainsvc:list"),
+    readEvents: (id, fromSeq, limit) => ipcRenderer.invoke("fa:trainsvc:readEvents", { id, fromSeq, limit }),
+    onEvent: (cb) => { const h = (_e, rec) => { try { cb(rec); } catch (_) { /* */ } }; ipcRenderer.on("fa:trainsvc:event", h); return () => ipcRenderer.removeListener("fa:trainsvc:event", h); },
+  },
+
   workspace: {
     init: () => ipcRenderer.invoke("fa:workspace:init"),
     get: () => ipcRenderer.invoke("fa:workspace:get"),

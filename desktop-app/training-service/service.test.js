@@ -270,7 +270,7 @@ test('事件檔輪替：舊事件被刪，readEvents 回報 truncatedFrom', () =
   for (let i = 0; i < 60; i++) lg.append({ job: 'x', kind: 'step', step: i, total: 60 });
   const files = fs.readdirSync(path.join(base, 'ev')).filter((f) => f.endsWith('.jsonl'));
   assert.ok(files.length <= 3, files.join(','));
-  const r = lg.read(0, 50);
+  const r = lg.read(1, 50);
   assert.ok(r.truncatedFrom > 1);
   assert.equal(r.events[0].seq, r.truncatedFrom);
   const r2 = lg.read(r.lastSeq - 2, 5);
