@@ -39,7 +39,8 @@ check('builtin: patterns resolve to existing rows in preference order (reducer: 
 check('builtin: a stage with no matching model gives nothing (no invented model)', A.builtinFor([{ id: 'z', modelName: 'weird-model' }], 'reducer').length === 0);
 
 // ---------- 開關不動設定；解析順序 ----------
-let cfg = A.defaults(); check('default: disabled, nothing applies', cfg.enabled === false && A.resolve(cfg, 'router', 'orchestrator', rows).source === 'off');
+let cfg = A.defaults(); check('default: enabled (built-in preset applies)', cfg.enabled === true && A.resolve(cfg, 'router', 'orchestrator', rows).source !== 'off');
+cfg.enabled = false; cfg.userSet = true;
 A.setPrefs(cfg, 'router', 'orchestrator', ['r4', 'r1']);
 check('disabled: saved prefs stay but are not applied', A.resolve(cfg, 'router', 'orchestrator', rows).source === 'off' && cfg.modes.router.stages.orchestrator.prefs.join() === 'r4,r1');
 cfg.enabled = true;
@@ -53,7 +54,11 @@ check('toggling enabled twice leaves the stored prefs identical', (() => { const
 
 // ---------- 重置 ----------
 const r0 = A.reset(cfg); check('reset: custom prefs and per-mode flags are cleared; the global switch is the user\'s choice and stays', r0.enabled === true && Object.keys(r0.modes).length === 0 && r0.useBuiltin === true && A.resolve(r0, 'router', 'orchestrator', rows).source === 'builtin');
-check('reset of a disabled config stays disabled', A.reset(A.defaults()).enabled === false);
+check('reset of a disabled config stays disabled', A.reset({ enabled: false, userSet: true }).enabled === false && A.reset({ enabled: false, userSet: true }).userSet === true);
+check('migration: old stored enabled:false, never touched, no custom modes -> enabled', A.normalize({ v: 1, enabled: false, useBuiltin: true, modes: {} }).enabled === true);
+check('migration: user turned it off himself (userSet) -> stays off', A.normalize({ v: 1, enabled: false, userSet: true, modes: {} }).enabled === false);
+check('migration: old enabled:false with custom modes -> stays off (user engaged)', A.normalize({ v: 1, enabled: false, modes: { router: { stages: { orchestrator: { prefs: ['a'] } } } } }).enabled === false);
+check('missing config -> defaults enabled', A.normalize(undefined).enabled === true);
 
 // ---------- 正規化 ----------
 const n = A.normalize({ enabled: 'yes', modes: { router: { enabled: false, stages: { orchestrator: { prefs: ['a', 'a', 'b', 7] }, bogus: { prefs: ['x'] } } }, nope: {} } });

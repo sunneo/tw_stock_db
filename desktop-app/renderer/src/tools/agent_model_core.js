@@ -77,21 +77,24 @@
     pats.forEach(function (p) { var re = new RegExp(p, 'i'); list.forEach(function (r) { if (!used[r.id] && re.test(r.modelName)) { used[r.id] = 1; ids.push(r.id); } }); });
     return ids;
   }
-  function defaults() { return { v: 1, enabled: false, useBuiltin: true, modes: {} }; }
+  // 預設開啟（使用者 2026-12-02 要求）。userSet＝使用者自己動過總開關：沒動過的舊設定（存的 enabled:false 只是舊預設）且沒有自訂過任何模式，視為「沿用預設」→ 開啟；動過就尊重他存的值。
+  function defaults() { return { v: 1, enabled: true, userSet: false, useBuiltin: true, modes: {} }; }
   function normalize(raw) {
-    var o = defaults(); if (!raw || typeof raw !== 'object') return o; o.enabled = raw.enabled === true; o.useBuiltin = raw.useBuiltin !== false;
+    var o = defaults(); if (!raw || typeof raw !== 'object') return o; o.useBuiltin = raw.useBuiltin !== false;
     Object.keys(MODES).forEach(function (m) {
       var rm = raw.modes && raw.modes[m]; if (!rm || typeof rm !== 'object') return; var stages = {};
       MODES[m].stages.forEach(function (st) { var ps = rm.stages && rm.stages[st] && rm.stages[st].prefs; if (Array.isArray(ps)) { var ids = [], seen = {}; ps.forEach(function (x) { x = String(x); if (x && !seen[x] && ids.length < 12) { seen[x] = 1; ids.push(x); } }); if (ids.length) stages[st] = { prefs: ids }; } });
       o.modes[m] = { enabled: rm.enabled !== false, stages: stages };
     });
+    o.userSet = raw.userSet === true;
+    o.enabled = o.userSet ? raw.enabled === true : (raw.enabled === true || Object.keys(o.modes).length === 0);
     return o;
   }
   function ensureMode(cfg, m) { cfg.modes[m] = cfg.modes[m] || { enabled: true, stages: {} }; return cfg.modes[m]; }
   function setPrefs(cfg, mode, stage, ids) { if (!MODES[mode] || MODES[mode].stages.indexOf(stage) < 0) return cfg; var m = ensureMode(cfg, mode); if (ids && ids.length) m.stages[stage] = { prefs: ids.slice(0, 12) }; else delete m.stages[stage]; return cfg; }
   function setModeEnabled(cfg, mode, on) { ensureMode(cfg, mode).enabled = on !== false; return cfg; }
   // 全部重置成預設值：自訂的偏好與各模式的開關都清掉；總開關（套不套用）是使用者的選擇，不動
-  function reset(cfg) { var e = cfg && cfg.enabled === true; var o = defaults(); o.enabled = e; return o; }
+  function reset(cfg) { var e = cfg && cfg.enabled === true; var u = cfg && cfg.userSet === true; var o = defaults(); o.enabled = e; o.userSet = u; return o; }
   // 一個階段實際要用的模型列（依序）；{ids, source:'off'|'custom'|'builtin'|'none'}
   function resolve(cfg, mode, stage, rows) {
     cfg = normalize(cfg); if (!cfg.enabled) return { ids: [], source: 'off' }; var m = cfg.modes[mode]; if (m && m.enabled === false) return { ids: [], source: 'off' };
