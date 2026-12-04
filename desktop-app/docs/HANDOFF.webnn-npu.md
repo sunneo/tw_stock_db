@@ -136,3 +136,8 @@
 - 前 32 個 token：fp16 與 int4 在第 10 個 token 開始分歧（前 10 個相同，含答案），32 個中 10 個相同。
 - 數據：fp16 wasm chat create 3.1/4.1 s、首 token 1548 ms、1.34 tok/s；int4 wasm chat create 1.6/1.5 s、首 token 4074 ms、0.31 tok/s。
 - 結論：raw 提示詞循環不是正確性依據；int4 在 chat 提示詞上正確。WebNN 的 int4 cpu／gpu 尚未在 chat 提示詞上驗證，已排入佇列：int4 chat → webnn-gpu、webnn-cpu、webnn-npu（`scratchpad\chain-int4-chat-webnn.sh`），在 fp16 chat 的 gpu/npu 之後。
+
+## 排程（領導 2026-12-05：「go on」）
+- 先前的佇列未執行（完成標記寫到工具輸出而非檔案，檢查腳本永不匹配）。已改為單一腳本 `scratchpad\run-chat-all.sh`：一次取得量測鎖，依序執行：int4 webnn-gpu → int4 webnn-cpu → fp16 webnn-gpu → fp16 webnn-npu（30 分）→ int4 webnn-npu（30 分），chat 提示詞；結束後寫 `ai-temp\qwen3-bench\summary.tsv` 並釋放鎖。
+- 正確性判定：解碼文字含「台北」；fp16 相同 token 數（前 32 個，對照 `ref-fp16-wasm-chat.json`）。
+- 結果待補。
