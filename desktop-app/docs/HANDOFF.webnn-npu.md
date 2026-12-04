@@ -155,3 +155,9 @@
 - sha256：`ai-temp\qwen3-onnx\model_fp16.onnx` = 0f22b563c630f056c69a244a3850870f942f11547fa71661c12b1525557053bb；`ai-temp\qwen3-onnx\model_int4_sym_g128_qdq.onnx` = b02e9c4413ecb345a1938421657d627d041cb370f85960362cea1daaf21b3c46。
 - 未量：NPU Neural %、iGPU %（解碼期間取樣），峰值記憶體（僅 Chrome 堆積），cudaweb `_qwenGpuChat`。
 - 1.7B 未做。
+
+## 1.7B 與 NPU/iGPU 取樣（領導 2026-12-05：只做 Qwen）
+- 1.7B fp16 下載完成：`ai-temp\qwen3-1.7b-onnx\model_fp16.onnx`（275,553 B，sha256 4962fda65ca44ce1a47eb4af5c2af6b1e643417640819c298df12ea9b6eea955）、`model_fp16.onnx_data`（3,451,621,376 B，sha256 84101d8acb313750e0d68a745fa134511945116d126f76d85b62ef9124d72aac）。
+- 單一鎖排程（`scratchpad\run-17-all.sh`，2026-12-05 02:50 起）：(1) fp16 0.6B webnn-npu、webnn-gpu，LUID 取樣 1 秒（只計解碼時間窗）；(2) 1.7B fp16 chat：wasm（參考）→ webnn-npu → webnn-gpu。
+- 記錄：create、首 token、tok/s、與 wasm 的一致性；若 1.7B 因記憶體失敗，記錄逐字錯誤，不另嘗試其他檔案。
+- 結果待補。
