@@ -71,3 +71,38 @@
 ### 工具
 - 真 Electron GUI 評估：`FA_DEBUG_EVAL_FILE=<絕對路徑> FA_DISABLE_MAIN_OVERLAY=1 FA_BROWSER_CONTROL_PORT=17932 node_modules/electron/dist/electron.exe . --no-sandbox --user-data-dir=ai-temp\webnn-gui\app-ud`；結果在 `[eval-file] result:`。
 - 設定檔：`app-ud\desktop-settings.json` 要有 `{"webnn":"on"}`。
+
+## 現況與待辦（最新，交接給下一位）
+
+### 提交範圍
+- 本段 commit：`ee55a24de`（輸出驗證）、`983b7a32e`（normalizer 修正）、`571dc316d`（不重複載入 webnn）、`772bd2511`／`5df026653`（§11.7 GUI 表）、`00cbb7942`（Qwen dtype 選擇，暫定 fp16）、`d4e9fddde`（§11.6）、`53731caae`（第二段交接）。
+
+### Todo（依序，每步一個 commit）
+- **Step A（VLM）**：驗證放進 `_vlmEnsureLoaded`，非 wasm 的 `ld.device` 載入後跑一次探針：32×32 灰色 RGBA（程式內產生，不讀檔）；caption／embed 用 `embedding`，pose 與 slimsam 用 `keypoints`／`mask`。
+- **Step B（Kokoro／MOSS）**：探針合成「你好」；kind `audio`（有限、|x|≤1.5、RMS>1e-4、與 wasm 參考比最大相對誤差）。
+- **Step C（SDXS）**：64×64 一步；不行就只跑 latent decoder（零輸入）；kind `image`。
+- **Step D（MIDI）**：1 秒 440 Hz 正弦；kind `notes`／`logits`。
+- **Step E（GUI）**：VLM caption、SlimSAM、pose，沿用 `ai-temp\webnn-gui\eval-qwen-*.js` 換方法呼叫；截圖優先 `webContents.capturePage()`，不通則寫一行原因。
+- 每步 node 測試（`scripts/webnn_device.test.js`，目前 50 項通過）。
+- Qwen fp16：只有使用者同意下載（1.2 GB）後才接到載入點。
+
+### 使用者原話（逐字）
+- 2026-12-04：「1. 要讓離線model支援webNN
+2. 包括推理: LLM, VLM, diffusion, image-to-3d的相關models, midigenai, tts離線, tts用自己聲音訓練
+3. 離線訓練工作室使用的訓練的處理器」
+- 2026-12-04（追加）：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」
+- 2026-12-04（GUI 授權）：「我們這台有NPU，也有intel gpu, 可以跑一個gui實驗」
+
+### Traps（踩過的坑）
+- **normalizer bug**：`_normalizeAdvancedSettings` 回傳的是固定欄位的物件，沒列出的欄位在每次存檔時被丟掉。WebNN 選擇因此永遠是 off，直到 983b7a32e 補上。新增設定欄位時要同時加進 normalizer。
+- **dequantizeLinear**：Qwen3 q8 在 WebNN 載入時失敗（scale rank 與 input 不符）。這是圖的問題，換 device 不會好。fp16 是暫定解法，未實測。
+- **webgpu probe 輸出是垃圾**（~1e9，§11.6）；但 app 的 transformers.js 路徑輸出正常（§11.7）。兩者不是同一條路，不能用 probe 的數值判斷 app 的 WebGPU 是否正確。
+- **grep 限制**：`renderer/src/floating-assistant.js` 有很長的行，直接 `grep -n` 會吐出幾萬字。要用 `grep -o -E ".{0,80}關鍵字.{0,80}" ... | head -20`，或 Read 指定行號範圍。
+- **CRLF 混用**：這個檔案 CRLF 與 LF 混用；多行錨點會失敗。用單行錨點，或 `\r\n` 容錯的替換。
+- **不要 `git add -A`**：`web-lazy/chunks/studio.js` 與 `features/FEATURES.md`、`judge-core.js` 是別人的改動，不要放進 commit。
+- **量測鎖**：`ai-temp\fa-measure.lock` 與訓練 worker 共用。開始前原子 `mkdir` 取鎖；用完只刪自己的鎖。
+
+### 鎖與工具
+- 取樣器：`ai-temp\webnn-gui\sample-luid.ps1`；確認 ≥3 列再開 app。NPU LUID＝全部 engtype 都是 `engtype_Neural`（本機 0x0001161a）；iGPU 0x00011156。
+- GUI 評估：`FA_DEBUG_EVAL_FILE=<絕對路徑> FA_DISABLE_MAIN_OVERLAY=1 FA_BROWSER_CONTROL_PORT=17932 node_modules/electron/dist/electron.exe . --no-sandbox --user-data-dir=ai-temp\webnn-gui\app-ud`；結果在 `[eval-file] result:`。`app-ud\desktop-settings.json` 要有 `{"webnn":"on"}`。
+- 每次改 app 後：`node scripts/embed-code-ui.js`、`npm run build:assistant`，再測試與提交。
