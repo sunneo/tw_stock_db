@@ -142,6 +142,10 @@ t('誤報三條：RegExp 的 .exec() 不算子程序；清理資源的空 catch 
     // eval：JavaScript 報，Python 不報
     assert.ok(rel(H.scanRules([{ rel: 'c.js', text: 'eval(s);' }])).includes('eval-call'), 'JS eval 漏報');
     assert.ok(!rel(H.scanRules([{ rel: 'c.py', text: 'x = eval(s)' }])).includes('eval-call'), 'Python eval 被報');
+    // not-implemented：註解裡提到 NotImplementedError 不報；真的丟出不報的 throw 仍報
+    assert.ok(!rel(H.scanRules([{ rel: 'd.py', text: '# emscripten）會丟 NotImplementedError、在 Linux 要 GLX' }])).includes('not-implemented'), '註解被誤報');
+    assert.ok(!rel(H.scanRules([{ rel: 'd.js', text: '// 會 throw new Error("未實作")' }])).includes('not-implemented'), 'JS 註解被誤報');
+    assert.ok(rel(H.scanRules([{ rel: 'd.js', text: "function pow() { throw new Error('未實作'); }" }])).includes('not-implemented'), '真的未實作漏報');
 });
 
 t('專案自帶工具輸出：eslint JSON、ruff JSON、tsc 文字都解析成客觀證據；壞掉的輸出不收', () => {

@@ -11,7 +11,7 @@
   "entryNames": ["main", "default", "index", "app", "module", "exports", "handler", "render", "init", "setup", "run", "test", "describe", "it"],
   "rules": [
     { "id": "todo-marker", "category": "沒寫完", "pattern": "\\b(TODO|FIXME|XXX)\\b|寫到一半|未完成|做一半", "reason": "程式裡留有待辦、未完成或修正標記", "confidence": "high" },
-    { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "reason": "只丟「未實作」例外", "confidence": "high" },
+    { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "skipIfMatches": "^\\s*(//|#|\\*|/\\*|--)", "reason": "只丟「未實作」例外（註解裡提到的不算）", "confidence": "high" },
     { "id": "empty-function-body", "category": "沒寫完", "pattern": "function\\s+[A-Za-z_$][\\w$]*\\s*\\([^)]*\\)\\s*\\{\\s*\\}", "reason": "空函式本體", "confidence": "medium" },
     { "id": "python-placeholder", "category": "沒寫完", "languages": ["\\.py$"], "pattern": "^\\s*(pass|\\.\\.\\.)\\s*(#.*)?$", "reason": "Python 佔位（pass 或 ...）", "confidence": "low" },
     { "id": "silent-catch", "category": "沒寫完", "pattern": "catch\\s*(\\([^)]*\\))?\\s*\\{\\s*\\}", "skipIfMatches": "//|/\\*|console\\.|\\blog\\b|記錄|錯誤|destroy\\(|close\\(|dispose\\(|release\\(|cleanup|清理", "reason": "catch 空白吞掉錯誤（有註解、有記錄，或是清理資源時有意忽略，都不算）", "confidence": "medium" },
