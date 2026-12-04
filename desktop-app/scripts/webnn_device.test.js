@@ -147,5 +147,87 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
   await ok('qwenStepOrder：WebNN 關閉時完全不含 webnn', () => {
     assert.ok(D.qwenStepOrder('off').indexOf('webnn') < 0);
   });
+  // ── 輸出驗證（正確性守門）──
+  await ok('validateOutput：logits 合理值通過', () => { assert.deepStrictEqual(D.validateOutput('logits', [1, -2.5, 30]), { ok: true }); });
+  await ok('validateOutput：NaN 失敗', () => { const r = D.validateOutput('logits', [1, NaN]); assert.strictEqual(r.ok, false); assert.ok(/NaN/.test(r.reason)); });
+  await ok('validateOutput：Infinity 失敗', () => { const r = D.validateOutput('embeddings', [Infinity]); assert.strictEqual(r.ok, false); assert.ok(/無限大/.test(r.reason)); });
+  await ok('validateOutput：logits 超過 1e3 失敗（Qwen webgpu 的 1e9 類型）', () => { const r = D.validateOutput('logits', [1274450688]); assert.strictEqual(r.ok, false); assert.ok(/超出/.test(r.reason)); });
+  await ok('validateOutput：mask 上限 1e4（5000 通過，2e4 失敗）', () => {
+    assert.strictEqual(D.validateOutput('mask', [5000]).ok, true);
+    assert.strictEqual(D.validateOutput('mask', [2e4]).ok, false);
+  });
+  await ok('validateOutput：embeddings 6e7 失敗（SmolVLM webgpu 類型）', () => { assert.strictEqual(D.validateOutput('embeddings', [62371768]).ok, false); });
+  await ok('validateOutput：空陣列與未知 kind 失敗', () => {
+    assert.strictEqual(D.validateOutput('logits', []).ok, false);
+    assert.strictEqual(D.validateOutput('nope', [1]).ok, false);
+  });
+  await ok('validateOutput：與 wasm 參考很接近（相對誤差 <10%）通過', () => {
+    assert.strictEqual(D.validateOutput('mask', [1.0, 2.0, 3.0], [1.0, 2.0, 3.1]).ok, true);
+  });
+  await ok('validateOutput：與參考差太多（>10%）失敗', () => {
+    const r = D.validateOutput('logits', [1, 2, 3], [1, 2, 5]);
+    assert.strictEqual(r.ok, false); assert.ok(/相對誤差/.test(r.reason));
+  });
+  await ok('validateOutput：長度不同失敗', () => { assert.strictEqual(D.validateOutput('logits', [1, 2], [1]).ok, false); });
+  const mem = () => { const m = {}; return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, _m: m }; };
+  await ok('probeOnce：合理輸出 → ok，並寫入快取', async () => {
+    const st = mem(); let calls = 0;
+    const r = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: async () => { calls++; return [1, 2]; } });
+    assert.strictEqual(r.ok, true); assert.strictEqual(r.cached, false); assert.strictEqual(calls, 1);
+  });
+  await ok('probeOnce：快取命中不再跑探針', async () => {
+    const st = mem(); let calls = 0; const p = async () => { calls++; return [1, 2]; };
+    await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: p });
+    const r = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: p });
+    assert.strictEqual(calls, 1); assert.strictEqual(r.cached, true); assert.strictEqual(r.ok, true);
+  });
+  await ok('probeOnce：壞輸出 → fail 並快取 fail（之後仍 fail）', async () => {
+    const st = mem();
+    const r1 = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: async () => [1274450688] });
+    assert.strictEqual(r1.ok, false); assert.ok(/超出/.test(r1.reason));
+    const r2 = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: async () => [1, 2] });
+    assert.strictEqual(r2.ok, false); assert.strictEqual(r2.cached, true);
+  });
+  await ok('probeOnce：探針丟錯 → fail，原因一行', async () => {
+    const r = await D.probeOnce({ model: 'm', step: 'webnn', env: 'e', storage: mem(), kind: 'logits', probe: async () => { throw new Error('boom\n line2'); } });
+    assert.strictEqual(r.ok, false); assert.ok(/探針執行失敗：boom line2/.test(r.reason));
+  });
+  await ok('probeOnce：logOnly（WebNN 關閉的 webgpu）→ 不擋，但記錄失敗原因', async () => {
+    const st = mem();
+    const r = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e', storage: st, kind: 'logits', logOnly: true, probe: async () => [1274450688] });
+    assert.strictEqual(r.ok, true); assert.strictEqual(r.logOnly, true); assert.ok(/超出/.test(r.reason));
+  });
+  await ok('probeOnce：storage 壞掉（getItem 丟錯）不影響結果', async () => {
+    const bad = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+    const r = await D.probeOnce({ model: 'm', step: 'webgpu', env: 'e', storage: bad, kind: 'logits', probe: async () => [1] });
+    assert.strictEqual(r.ok, true);
+  });
+  await ok('快取鍵：model＋步驟＋環境分開', () => {
+    assert.notStrictEqual(D.verdictKey('a', 'webgpu', 'e1'), D.verdictKey('a', 'webnn', 'e1'));
+    assert.notStrictEqual(D.verdictKey('a', 'webgpu', 'e1'), D.verdictKey('a', 'webgpu', 'e2'));
+  });
+  await ok('退回鏈：webnn 輸出驗證失敗 → 落到 webgpu（合理）並記一行原因', async () => {
+    const reasons = [];
+    const steps = [
+      D.validatedStep('webnn', async () => ({ value: 'bad', out: [1e9] }), { kind: 'logits' }),
+      D.validatedStep('webgpu', async () => ({ value: 'good', out: [1, 2] }), { kind: 'logits' }),
+    ];
+    const r = await D.tryWithFallback(steps, { onStep: (x) => reasons.push(x) });
+    assert.strictEqual(r.step, 'webgpu'); assert.strictEqual(r.value, 'good');
+    assert.strictEqual(reasons.length, 1); assert.ok(/輸出驗證失敗：第 0 個值/.test(reasons[0]));
+  });
+  await ok('退回鏈：webnn 與 webgpu 都驗證失敗 → 落到 wasm', async () => {
+    const steps = [
+      D.validatedStep('webnn', async () => ({ value: 'x', out: [NaN] }), { kind: 'logits' }),
+      D.validatedStep('webgpu', async () => ({ value: 'y', out: [1e9] }), { kind: 'logits' }),
+      { name: 'wasm', run: async () => 'wasm-ok' },
+    ];
+    const r = await D.tryWithFallback(steps);
+    assert.strictEqual(r.step, 'wasm'); assert.strictEqual(r.reasons.length, 2);
+  });
+  await ok('退回鏈：驗證通過的步驟回傳原值（不被改寫）', async () => {
+    const r = await D.tryWithFallback([D.validatedStep('webnn', async () => ({ value: { text: '你好' }, out: [0.5] }), { kind: 'embeddings' })]);
+    assert.deepStrictEqual(r.value, { text: '你好' }); assert.strictEqual(r.step, 'webnn');
+  });
   console.log('webnn_device: ' + n + ' 項通過');
 })();

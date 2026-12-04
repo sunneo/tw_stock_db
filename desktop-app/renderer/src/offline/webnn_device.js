@@ -128,7 +128,90 @@
     return normalizeChoice(choice) === 'off' ? ['native', 'cudaweb', 'transformers'] : ['webnn', 'native', 'cudaweb', 'transformers'];
   }
 
+  // ── 輸出驗證（正確性守門）：一個落點只有在輸出合理時才算成功 ──
+  // kind：'logits'（語言模型 logits，|x| 上限 1e3）、'embeddings'（嵌入，1e3）、'mask'（分割 logits，1e4）。
+  // ref：同一個小探針輸入在 wasm 跑出來的參考輸出（可選）；有 ref 時比最大相對誤差（max|a-b| / max|ref|）。
+  // 回傳 { ok:true } 或 { ok:false, reason:'…' }。reason 是一行中文，會被 tryWithFallback 記成「步驟：輸出驗證失敗：…」。
+  const VALIDATE_BOUND = { logits: 1e3, embeddings: 1e3, mask: 1e4 };
+  const VALIDATE_TOL = 0.1;
+  function validateOutput(kind, out, ref, opt) {
+    const bound = (opt && opt.bound) || VALIDATE_BOUND[kind];
+    if (!bound) return { ok: false, reason: '未知的輸出種類：' + kind };
+    if (!out || typeof out.length !== 'number' || out.length === 0) return { ok: false, reason: '輸出是空的' };
+    let maxAbs = 0;
+    for (let i = 0; i < out.length; i++) {
+      const v = Number(out[i]);
+      if (!isFinite(v)) return { ok: false, reason: '第 ' + i + ' 個值是 ' + (v !== v ? 'NaN' : '無限大') };
+      const a = Math.abs(v);
+      if (a > bound) return { ok: false, reason: '第 ' + i + ' 個值 ' + v.toPrecision(4) + ' 超出 ±' + bound + '（' + kind + '）' };
+      if (a > maxAbs) maxAbs = a;
+    }
+    if (ref && typeof ref.length === 'number') {
+      if (ref.length !== out.length) return { ok: false, reason: '長度與參考不同（' + out.length + ' 對 ' + ref.length + '）' };
+      let refMax = 0, diff = 0;
+      for (let i = 0; i < ref.length; i++) {
+        const r = Math.abs(Number(ref[i])); if (r > refMax) refMax = r;
+        const d = Math.abs(Number(out[i]) - Number(ref[i])); if (d > diff) diff = d;
+      }
+      const rel = diff / Math.max(refMax, 1e-6);
+      const tol = (opt && opt.tol != null) ? opt.tol : VALIDATE_TOL;
+      if (rel > tol) return { ok: false, reason: '與 wasm 參考的最大相對誤差 ' + (rel * 100).toFixed(1) + '% 超過 ' + (tol * 100).toFixed(0) + '%' };
+    }
+    return { ok: true };
+  }
+
+  // 每個模型＋步驟＋環境只跑一次探針；結果存 storage（localStorage 形式：getItem／setItem），讀寫失敗就不快取。
+  //   opt: { model, step, env, storage, kind, probe: async () => out, ref?, tol?, bound?, logOnly? }
+  //   logOnly（WebNN 關閉時的 webgpu）：不擋落點，只回傳原因供記錄。
+  // 回傳 { ok, reason, cached, logOnly }。
+  function verdictKey(model, step, env) { return 'faWebnnVerdict:' + String(model) + ':' + String(step) + ':' + String(env || 'default'); }
+  function readVerdict(storage, key) {
+    try { const raw = storage && storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch (_) { return null; }
+  }
+  function writeVerdict(storage, key, v) {
+    try { if (storage) storage.setItem(key, JSON.stringify(v)); } catch (_) {}
+  }
+  async function probeOnce(opt) {
+    const o = opt || {};
+    const key = verdictKey(o.model, o.step, o.env);
+    const cached = readVerdict(o.storage, key);
+    if (cached && typeof cached.ok === 'boolean') {
+      return { ok: o.logOnly ? true : cached.ok, reason: cached.reason || '', cached: true, logOnly: !!o.logOnly };
+    }
+    let verdict;
+    try {
+      const out = await o.probe();
+      verdict = validateOutput(o.kind, out, o.ref, { tol: o.tol, bound: o.bound });
+    } catch (err) {
+      verdict = { ok: false, reason: '探針執行失敗：' + oneLine(err) };
+    }
+    const rec = { ok: !!verdict.ok, reason: verdict.reason || '', at: 0 };
+    writeVerdict(o.storage, key, rec);
+    return { ok: o.logOnly ? true : rec.ok, reason: rec.reason, cached: false, logOnly: !!o.logOnly };
+  }
+
+  // 把一個步驟包成「輸出要先通過驗證」：驗證失敗就丟錯，tryWithFallback 會記原因並往下一步。
+  //   run 回傳的值要是 { value, out }（out 是要驗證的陣列）；驗證用的參考與種類由 opt 給。
+  function validatedStep(name, run, opt) {
+    const o = opt || {};
+    return {
+      name: name,
+      run: async () => {
+        const r = await run();
+        const v = validateOutput(o.kind, r && r.out, o.ref, { tol: o.tol, bound: o.bound });
+        if (!v.ok) throw new Error('輸出驗證失敗：' + v.reason);
+        return r.value;
+      },
+    };
+  }
+
   return {
+    validateOutput: validateOutput,
+    verdictKey: verdictKey,
+    readVerdict: readVerdict,
+    writeVerdict: writeVerdict,
+    probeOnce: probeOnce,
+    validatedStep: validatedStep,
     CHOICES: CHOICES.slice(),
     DEFAULT_CHOICE: DEFAULT_CHOICE,
     SETTING_KEY: SETTING_KEY,
