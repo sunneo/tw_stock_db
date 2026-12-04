@@ -130,4 +130,83 @@ t('審查報告：依嚴重度排序；沒有客觀證據的 AI 判斷不能標�
     assert.strictEqual(rep.confirmed, 2);
 });
 
+t('誤報三條：RegExp 的 .exec() 不算子程序；清理資源的空 catch 不算沒寫完；eval 只套 JavaScript', () => {
+    const rel = (c) => c.map((x) => x.rule);
+    // exec：RegExp 用法不報，真的 child_process 字串串接仍報
+    assert.ok(!rel(H.scanRules([{ rel: 'a.js', text: 'const m = /x/.exec(reason + " " + message);' }])).includes('exec-concat'), 'RegExp exec 被誤報');
+    assert.ok(rel(H.scanRules([{ rel: 'a.js', text: 'child_process.exec("ls " + dir);' }])).includes('exec-concat'), '真的子程序串接漏報');
+    // 空 catch：清理資源（destroy）與有註解、有記錄的不報；真的空吞仍報
+    assert.ok(!rel(H.scanRules([{ rel: 'b.js', text: 'finally { try { b.destroy(); } catch (_) {} }' }])).includes('silent-catch'), '清理用空 catch 被誤報');
+    assert.ok(!rel(H.scanRules([{ rel: 'b.js', text: 'try { x(); } catch (e) {} // 忽略' }])).includes('silent-catch'), '有註解的空 catch 被誤報');
+    assert.ok(rel(H.scanRules([{ rel: 'b.js', text: 'try { x(); } catch (e) {}' }])).includes('silent-catch'), '真的空吞漏報');
+    // eval：JavaScript 報，Python 不報
+    assert.ok(rel(H.scanRules([{ rel: 'c.js', text: 'eval(s);' }])).includes('eval-call'), 'JS eval 漏報');
+    assert.ok(!rel(H.scanRules([{ rel: 'c.py', text: 'x = eval(s)' }])).includes('eval-call'), 'Python eval 被報');
+});
+
+t('專案自帶工具輸出：eslint JSON、ruff JSON、tsc 文字都解析成客觀證據；壞掉的輸出不收', () => {
+    const es = JSON.stringify([{ filePath: 'D:\\p\\a.js', messages: [{ line: 3, ruleId: 'no-unused-vars', message: 'x 未使用', severity: 2 }] }]);
+    const e1 = H.parseLinterOutput('eslint', es);
+    assert.strictEqual(e1.length, 1);
+    assert.strictEqual(e1[0].file, 'D:/p/a.js');
+    assert.strictEqual(e1[0].rule, 'eslint:no-unused-vars');
+    assert.strictEqual(e1[0].objective, true);
+    const r1 = H.parseLinterOutput('ruff', JSON.stringify([{ filename: 'b.py', location: { row: 7 }, code: 'F401', message: 'os 未用' }]));
+    assert.strictEqual(r1[0].rule, 'ruff:F401');
+    assert.strictEqual(r1[0].line, 7);
+    const t1 = H.parseLinterOutput('tsc', 'src/c.ts(12,5): error TS2339: 屬性不存在\nnoise line\n');
+    assert.strictEqual(t1.length, 1);
+    assert.strictEqual(t1[0].rule, 'tsc:TS2339');
+    assert.strictEqual(t1[0].file, 'src/c.ts');
+    assert.deepStrictEqual(H.parseLinterOutput('eslint', '{壞掉'), []);
+    assert.deepStrictEqual(H.parseLinterOutput('eslint', ''), []);
+});
+
+t('DESIGN-INDEX 寫入：沒同意不寫；已有索引不寫；沒有建議不寫；只有明確選建立才寫', () => {
+    assert.strictEqual(H.designIndexWriteDecision({ requested: true, hasSuggestion: true, indexExists: false, answer: null }).write, false, '沒問就寫了');
+    assert.strictEqual(H.designIndexWriteDecision({ requested: true, hasSuggestion: true, indexExists: false, answer: '不要' }).write, false, '選不要還寫了');
+    assert.strictEqual(H.designIndexWriteDecision({ requested: true, hasSuggestion: true, indexExists: false, answer: undefined }).write, false, '取消還寫了');
+    assert.strictEqual(H.designIndexWriteDecision({ requested: true, hasSuggestion: true, indexExists: true, answer: '建立' }).write, false, '覆蓋既有索引');
+    assert.strictEqual(H.designIndexWriteDecision({ requested: true, hasSuggestion: false, indexExists: false, answer: '建立' }).write, false, '沒有建議還寫了');
+    assert.strictEqual(H.designIndexWriteDecision({ requested: false, hasSuggestion: true, indexExists: false, answer: '建立' }).write, false, '沒要求還寫了');
+    const ok = H.designIndexWriteDecision({ requested: true, hasSuggestion: true, indexExists: false, answer: '建立' });
+    assert.deepStrictEqual(ok, { write: true, reason: 'consented' });
+});
+
+t('審查結果存索引：寫入計畫參數數量正確；重讀後與寫入的內容一致；AI 作答會保留', () => {
+    const cands = [
+        { file: 'a.js', line: 3, rule: 'eval-call', category: '安全性', reason: 'eval', confidence: 'medium', objective: true },
+        { file: 'b.js', line: 9, rule: 'unused-declaration', category: '沒用到', reason: '沒用到', confidence: 'high', objective: true },
+    ];
+    const verdicts = { 'a.js:3:eval-call': 'yes' };
+    const plan = H.reviewSavePlan({ at: 1, scanned: 2, rep: { total: 2, confirmed: 2, pending: 0 }, files: { 'a.js': 'h1', 'b.js': 'h2' }, candidates: cands, verdicts });
+    assert.strictEqual(plan[0].sql.startsWith('CREATE TABLE'), true);
+    assert.strictEqual(plan[plan.length - 1].sql, 'COMMIT');
+    assert.ok(plan.some((s) => s.sql === 'BEGIN'));
+    for (const s of plan) assert.strictEqual((s.sql.match(/\?/g) || []).length, s.params.length, '參數數量不符：' + s.sql);
+    // 模擬寫入再讀回：取出各表的參數列，重組成 prev
+    const rowsOf = (table) => plan.filter((s) => s.sql.startsWith('INSERT') && s.sql.includes(' ' + table + ' ')).map((s) => s.params);
+    const files = rowsOf('review_files').map(([path, hash]) => ({ path, hash }));
+    const findings = rowsOf('review_findings').map(([file, line, rule, category, reason, confidence, objective]) => ({ file, line, rule, category, reason, confidence, objective }));
+    const vs = rowsOf('review_verdicts').map(([key, verdict]) => ({ key, verdict }));
+    const prev = H.reviewPrevFromRows({ files, findings, verdicts: vs });
+    assert.deepStrictEqual(prev.files, { 'a.js': 'h1', 'b.js': 'h2' });
+    assert.strictEqual(prev.candidates.length, 2);
+    assert.strictEqual(prev.candidates[0].objective, true);
+    assert.strictEqual(prev.verdicts['a.js:3:eval-call'], 'yes', 'AI 作答沒保留');
+    // 第二次只審改動的檔：沿用 prev 的候選時，作答仍在
+    assert.ok(H.reviewPrevFromRows({ files: [], findings: [], verdicts: [] }).candidates.length === 0);
+});
+
+t('接手意圖：接手／做到一半等字眼要觸發；一般問答不觸發；fap 參照取得到且去掉標點', () => {
+    assert.strictEqual(H.isTakeoverIntent('請接手 fap:mathkit 這個專案'), true);
+    assert.strictEqual(H.isTakeoverIntent('這是 Claude 做到一半的專案，接著改'), true);
+    assert.strictEqual(H.isTakeoverIntent('幫我解釋這個函式'), false);
+    assert.strictEqual(H.extractFapRef('看 fap:mathkit-takeover/src，然後改'), 'fap:mathkit-takeover/src');
+    assert.strictEqual(H.extractFapRef('專案是 fap:專案A/ 。'), 'fap:專案A');
+    assert.strictEqual(H.extractFapRef('沒有參照'), null);
+    assert.strictEqual(H.extractFapRef('接手（E:/Temp/fa-takeover/scenario2-nohandoff）。做到一半'), 'E:/Temp/fa-takeover/scenario2-nohandoff');
+    assert.strictEqual(H.extractFapRef('看 D:\\proj\\app\\ 然後改'), 'D:\\proj\\app');
+});
+
 console.log(`\n${passed} passed`);

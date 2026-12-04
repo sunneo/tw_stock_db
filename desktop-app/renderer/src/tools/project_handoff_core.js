@@ -227,9 +227,89 @@
         return { total: rows.length, confirmed: rows.filter((r) => r.status === '確定').length, pending: rows.filter((r) => r.status === '待確認').length, rows };
     }
 
+    // ───── 接手意圖（程式強制觸發用）：使用者這句話是不是要接手一個做到一半的專案 ─────
+    const TAKEOVER_RE = /接手|接續|接著做|做到一半|做一半|交接|接管|繼續(?:做|改|完成|修改)/;
+    function isTakeoverIntent(text) { return TAKEOVER_RE.test(String(text || '')); }
+    // 從使用者的話裡取出專案參照：fap:<名稱>[/子路徑]，或桌面版的絕對路徑（C:\… 或 C:/…）；標點與結尾斜線去掉
+    function extractFapRef(text) {
+        const s = String(text || '');
+        const m = s.match(/fap:[^\s"'<>，。,;；、)）\]】]+/i) || s.match(/[A-Za-z]:[\\/][^\s"'<>|?*，。,;；、)）\]】]+/);
+        return m ? m[0].replace(/[\\/]+$/, '') : null;
+    }
+
+    // ───── 審查結果存進專案索引（SQLite，DESIGN.project-index.md §15）─────
+    // 純函式：只產生 SQL 與參數，由呼叫端在 SQLite 連線上執行；讀回時把列重組成「上次審查」的形狀。
+    const REVIEW_DDL = [
+        'CREATE TABLE IF NOT EXISTS review_runs (id INTEGER PRIMARY KEY, at INTEGER, scanned INTEGER, total INTEGER, confirmed INTEGER, pending INTEGER)',
+        'CREATE TABLE IF NOT EXISTS review_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS review_findings (file TEXT NOT NULL, line INTEGER NOT NULL, rule TEXT NOT NULL, category TEXT, reason TEXT, confidence TEXT, objective INTEGER, PRIMARY KEY (file, line, rule))',
+        'CREATE TABLE IF NOT EXISTS review_verdicts (key TEXT PRIMARY KEY, verdict TEXT NOT NULL)',
+    ];
+    // 產生寫入計畫：整份覆蓋（判定是完整的，所以不會丟掉之前的作答）；外層用 BEGIN／COMMIT 包成一個交易
+    function reviewSavePlan({ at, scanned, rep, files, candidates, verdicts }) {
+        const steps = REVIEW_DDL.map((sql) => ({ sql, params: [] }));
+        steps.push({ sql: 'BEGIN', params: [] });
+        steps.push({ sql: 'DELETE FROM review_files', params: [] }, { sql: 'DELETE FROM review_findings', params: [] }, { sql: 'DELETE FROM review_verdicts', params: [] });
+        steps.push({ sql: 'INSERT INTO review_runs (at, scanned, total, confirmed, pending) VALUES (?, ?, ?, ?, ?)', params: [at, scanned, rep.total, rep.confirmed, rep.pending] });
+        for (const [path, hash] of Object.entries(files || {})) steps.push({ sql: 'INSERT INTO review_files (path, hash) VALUES (?, ?)', params: [path, hash] });
+        for (const c of candidates || []) steps.push({ sql: 'INSERT OR REPLACE INTO review_findings (file, line, rule, category, reason, confidence, objective) VALUES (?, ?, ?, ?, ?, ?, ?)', params: [c.file, c.line, c.rule, c.category || null, c.reason || null, c.confidence || null, c.objective ? 1 : 0] });
+        for (const [k, v] of Object.entries(verdicts || {})) steps.push({ sql: 'INSERT INTO review_verdicts (key, verdict) VALUES (?, ?)', params: [k, v] });
+        steps.push({ sql: 'COMMIT', params: [] });
+        return steps;
+    }
+    // 讀回：三組列（檔案 hash、規則候選、AI 作答）→ 與 _projectReviewRun 的 prev 同形狀
+    function reviewPrevFromRows({ files, findings, verdicts }) {
+        const fileMap = {}; for (const r of files || []) fileMap[r.path] = r.hash;
+        const cands = (findings || []).map((r) => ({ file: r.file, line: r.line, rule: r.rule, category: r.category, reason: r.reason, confidence: r.confidence, objective: !!r.objective }));
+        const vmap = {}; for (const r of verdicts || []) vmap[r.key] = r.verdict;
+        return { files: fileMap, candidates: cands, verdicts: vmap };
+    }
+    const REVIEW_LOAD_SQL = {
+        files: 'SELECT path, hash FROM review_files',
+        findings: 'SELECT file, line, rule, category, reason, confidence, objective FROM review_findings',
+        verdicts: 'SELECT key, verdict FROM review_verdicts',
+    };
+
+    // ───── DESIGN-INDEX 寫入決定（§17.1）：只有「要求了、有建議內容、沒有既有索引、使用者明確選建立」才寫 ─────
+    function designIndexWriteDecision({ requested, hasSuggestion, indexExists, answer }) {
+        if (!requested) return { write: false, reason: 'not-requested' };
+        if (!hasSuggestion) return { write: false, reason: 'no-suggestion' };
+        if (indexExists) return { write: false, reason: 'exists' };
+        if (answer !== '建立') return { write: false, reason: 'not-consented' };
+        return { write: true, reason: 'consented' };
+    }
+
+    // ───── 專案自帶的檢查工具輸出（eslint JSON、ruff JSON、tsc 文字）→ 候選（客觀證據）─────
+    // 只解析與合併；執行由呼叫端負責（專案沒有已安裝的工具就不會有輸出，這裡回傳空陣列）。
+    function parseLinterOutput(tool, text) {
+        const out = [];
+        const s = String(text || '');
+        const add = (file, line, rule, reason) => out.push({ file: String(file).replace(/\\/g, '/'), line: Number(line) || 1, category: '靜態分析', rule, reason, confidence: 'high', objective: true });
+        try {
+            if (tool === 'eslint') {
+                // eslint -f json：[{ filePath, messages: [{ line, ruleId, message, severity }] }]
+                for (const f of JSON.parse(s) || []) for (const m of f.messages || []) add(f.filePath, m.line, 'eslint:' + (m.ruleId || 'fatal'), m.message);
+                return out;
+            }
+            if (tool === 'ruff') {
+                // ruff check --output-format json：[{ filename, location: { row }, code, message }]
+                for (const m of JSON.parse(s) || []) add(m.filename, m.location && m.location.row, 'ruff:' + (m.code || '?'), m.message);
+                return out;
+            }
+        } catch (_) { return []; }   // JSON 壞掉就當沒有輸出，不把垃圾當證據
+        if (tool === 'tsc') {
+            // tsc --noEmit --pretty false：src/a.ts(12,5): error TS2339: 訊息
+            const re = /^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.*)$/;
+            for (const line of s.split('\n')) { const m = line.match(re); if (m) add(m[1], m[2], 'tsc:' + m[3], m[4]); }
+        }
+        return out;
+    }
+
     return {
         HANDOFF_PATTERNS, classifyHandoff, findHandoffDocs, excerptDoc, parseTodos, classifyTodo,
         parseDesignIndex, validateDesignEntries, designIndexName, buildDesignIndexMd,
-        indexIntegrity, scanRules, unusedDeclarations, reviewReport,
+        indexIntegrity, scanRules, unusedDeclarations, reviewReport, parseLinterOutput, designIndexWriteDecision,
+        REVIEW_DDL, REVIEW_LOAD_SQL, reviewSavePlan, reviewPrevFromRows,
+        isTakeoverIntent, extractFapRef,
     };
 });
