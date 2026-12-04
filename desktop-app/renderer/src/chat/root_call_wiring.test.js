@@ -46,4 +46,37 @@ it('字詞比對失敗時的領域線索有接上（domainsByCue）', () => {
   assert.ok(src.includes('domainsByCue(t, index.domains, 2)'));
 });
 
+it('根層級工具框不受「顯示內部過程」開關影響而不畫（開關只傳進框裡決定細節）', () => {
+  assert.ok(src.includes('build: (el) => this._renderToolRunFrame(msgs, el, isLive, palette, showTrace)'));
+  assert.ok(src.includes("(showTrace ? '+' : '-')"), '開關切換要改 sig，不然快取會留舊框');
+});
+
+it('fap_find_file 列全部（query 留空或 *）改回樹狀摘要，不回大筆清單', () => {
+  assert.ok(src.includes('if (FaFapOverview.isMatchAll(parsed.query)) {'));
+  assert.ok(src.includes('const tree = await this._fapListFiles(ref, { depth: 2'));
+});
+
+it('根層級不直接跑工具：路由配到領域也走委派（rootCallAction 回 delegate，不再 run）', () => {
+  const F = require('./fallback_domain.js');
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_find_file', routeHasDomain: true, hasFallback: true, turnFallback: null }), 'delegate');
+});
+
+it('精簡領域 lean 是退路：每回合同步、不進路由候選、帶基本讀取工具', () => {
+  assert.ok(src.includes('this._syncLeanDomain();'));
+  assert.ok(src.includes("this.domains.lean = {"));
+  assert.ok(src.includes("toolNames: ['list_file_access_points', 'fap_read_file', 'fap_list_files', 'fap_find_file', 'fs_read_file'"));
+  assert.ok(src.includes('_virtual: true, _lean: true'));
+});
+
+it('配到領域的委派目標：_routedDomainFor 優先挑能用這個工具的領域', () => {
+  assert.ok(src.includes('_routedDomainFor(fnName) {'));
+  assert.ok(src.includes("const fb = routedKey ? { key: routedKey, why: 'routed' }"));
+});
+
+it('委派的那一則呼叫與結果標記 _domainFolded：根層級不畫、不匯出', () => {
+  assert.ok(src.includes('if (msg._domainFolded) return;'));
+  assert.ok(src.includes('!(m && m._domainFolded)'));
+  assert.ok(src.includes('this._foldRootMsg(roundMsg, false);'));
+});
+
 console.log('ALL ' + n + ' PASS');
