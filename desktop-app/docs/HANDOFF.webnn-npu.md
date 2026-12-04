@@ -92,3 +92,8 @@
 - [ ] 3a 運算表預測：ORT 1.22 WebNN 運算表無法取得（GitHub blob 404，web-fetch 未取得資料）。待找到來源再比對。
 - [ ] 無 optimum 的標準 ONNX 匯出＋int4 QDQ：待 OV 匯出完成後做（同一 venv）。
 - 3a 載入與 3b 計時仍等量測鎖（目前 webnn-offline-inference 持有）。
+
+## 範圍（領導 2026-12-05 轉述）：Qwen-on-WebNN 驗證全歸本 worker
+- 本 worker 負責所有 Qwen 的 WebNN 驗證：`ai-temp\qwen3-onnx\model_fp16.onnx`（0.6B）與 int4 QDQ 檔（0.6B），以及 1.7B。
+- 推理 worker 不再跑 Qwen WebNN 測試，只做應用層閘門與接線；驗證通過的檔案交給領導後，由推理 worker 跑一次 GUI 確認。
+- 3a 載入測試清單：int4 QDQ（0.6B）與 fp16（0.6B）。runner：`scratchpad\run-3a.ps1`（int4）、`scratchpad\run-3a-fp16.ps1`（fp16），各自等鎖；輸出 `scratchpad\probe-3a-int4.out`、`probe-3a-fp16.out`。模型代號：`qwen3-int4`、`qwen3-fp16`（infer-local-probe.js）。
