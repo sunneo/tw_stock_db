@@ -172,3 +172,9 @@
 - NPU/iGPU 取樣器第一批沒有資料（傳入 /c/ 路徑）。修正批次改用 Windows 路徑（`scratchpad\samp2-npu06.csv`）。
 - 排程：`scratchpad\run-17b.sh`（取鎖一次）：0.6B fp16 webnn-npu（含取樣）→ 1.7B fp16 webnn-npu → 1.7B fp16 webnn-gpu。
 - 未做：1.7B 的 q4f16（領導指示：不自行嘗試其他檔案）。
+
+## 1.7B 無 wasm 地板（領導 2026-12-05）
+- **Qwen3-1.7B fp16 在 wasm 建立 session 失敗，逐字錯誤 `11394672`**（create #1 25275 ms、#2 25836 ms；第二組 24802／26702 ms）。因此本機 1.7B **沒有 wasm 下限**，回退鏈（WebNN → WebGPU → WASM）對 1.7B 的最後一步不可用，需於接線時明列。
+- 1.7B 正確性判定：(1) chat 答案正確（台北）；第二題「日本的首都是哪裡？」（`ai-temp\qwen3-bench\prompt-0.6b-chat2.json`，正確答案東京）；(2) webnn-npu 與 webnn-gpu 前 32 個 token 相互一致；(3) 無亂碼、空白或重複循環。
+- 每個裝置報告：create、首 token、tok/s（3 次中位數）。
+- 排程：`run-17b.sh`（進行中）→ `run-17c.sh`（等待 17B_DONE 後，1.7B npu／gpu 第二題）。
