@@ -120,6 +120,14 @@
     return ortBundleFor(buildChain(choice, ['wasm']));
   }
 
+  // 離線 Qwen 對話的後端順序（只描述決策，實際執行在 _llmGenerateInner）。
+  //   off → 維持原本順序：native → cudaweb（q8／q4，預設關）→ transformers.js（webgpu → wasm）。
+  //   npu／gpu／cpu → webnn（嚴格單一裝置，先試）→ native → cudaweb → transformers.js（webgpu → wasm）。
+  // 實作上 webnn 成功就直接用、跳過其餘步驟；webnn 失敗才照原本順序。
+  function qwenStepOrder(choice) {
+    return normalizeChoice(choice) === 'off' ? ['native', 'cudaweb', 'transformers'] : ['webnn', 'native', 'cudaweb', 'transformers'];
+  }
+
   return {
     CHOICES: CHOICES.slice(),
     DEFAULT_CHOICE: DEFAULT_CHOICE,
@@ -132,6 +140,7 @@
     fallbackReason: fallbackReason,
     tryWithFallback: tryWithFallback,
     buildChain: buildChain,
+    qwenStepOrder: qwenStepOrder,
     ortBundleFor: ortBundleFor,
     ortBundleForChoice: ortBundleForChoice,
     ORT_BUNDLE_WASM: ORT_BUNDLE_WASM,
