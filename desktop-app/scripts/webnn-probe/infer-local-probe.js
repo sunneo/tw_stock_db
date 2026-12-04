@@ -62,8 +62,8 @@ app.whenReady().then(async () => {
       return { output: k, dims: res[k].dims, first: arr.slice(0, 6), l2_first2048: Math.sqrt(s), _arr: arr };
     }
     const runs = [];
-    for (const ep of ['wasm', 'webnn-cpu', 'webnn-gpu', 'webnn-npu']) {
-      const eps = ep === 'wasm' ? ['wasm'] : [{ name: 'webnn', deviceType: ep.slice(6) }, 'wasm'];
+    for (const ep of ['wasm', 'webgpu', 'webnn-cpu', 'webnn-gpu', 'webnn-npu']) {
+      const eps = ep === 'wasm' ? ['wasm'] : ep === 'webgpu' ? ['webgpu'] : [{ name: 'webnn', deviceType: ep.slice(6) }];
       const row = { ep };
       try {
         const t0 = performance.now();
@@ -76,6 +76,10 @@ app.whenReady().then(async () => {
       } catch (e) { row.ok = false; row.error = String((e && e.message) || e).replace(/\\s+/g, ' ').slice(0, 300); }
       runs.push(row);
     }
+    // 退回鏈（與 app 相同）：webnn-X（嚴格，只這一個 EP）→ webgpu → wasm；每個模型各自落在哪一步
+    const okOf = (ep) => { const r = runs.find((x) => x.ep === ep); return !!(r && r.ok); };
+    out.chainLanding = {};
+    for (const dv of ['cpu', 'gpu', 'npu']) out.chainLanding[dv] = okOf('webnn-' + dv) ? 'webnn-' + dv : okOf('webgpu') ? 'webgpu' : okOf('wasm') ? 'wasm' : 'none';
     const base = runs[0]._arr;
     for (const r of runs) { if (r._arr && base) { let mx = 0; for (let i = 0; i < Math.min(base.length, r._arr.length); i++) mx = Math.max(mx, Math.abs(base[i] - r._arr[i])); r.maxAbsDiffVsWasm = mx; } delete r._arr; }
     out.runs = runs;

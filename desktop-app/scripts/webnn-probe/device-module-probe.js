@@ -23,12 +23,12 @@ app.whenReady().then(async () => {
     out.choiceDefault = D.choiceFromSettings({});
     // 真實 createContext（每個裝置）→ tryWithFallback 走 webnn 路徑（只做 createContext，不做運算）
     for (const c of ['cpu', 'gpu', 'npu']) {
-      const r = await D.tryWithFallback(async (ch) => { const ctx = await navigator.ml.createContext({ deviceType: ch }); return 'ctx-ok'; }, async () => 'fallback-value', { choice: c, available: D.webnnAvailable(navigator), onFallback: (x) => { out['reason_' + c] = x; } });
-      out['try_' + c] = { value: r.value, device: r.device, reason: r.reason };
+      const r = await D.tryWithFallback([{ name: 'webnn', available: D.webnnAvailable(navigator), unavailableReason: 'no navigator.ml', run: async () => { const ctx = await navigator.ml.createContext({ deviceType: c }); return 'ctx-ok'; } }, { name: 'wasm', run: async () => 'fallback-value' }], { onStep: (x) => { out['reason_' + c] = x; } });
+      out['try_' + c] = { value: r.value, step: r.step, reasons: r.reasons };
     }
     // 人為失敗（模擬算子不支援）→ 必須退回並記一行原因
-    const f = await D.tryWithFallback(async () => { throw new Error('Unsupported operator: GroupQueryAttention\\n(line 2)'); }, async () => 'fallback-value', { choice: 'npu', available: true });
-    out.forced = { value: f.value, device: f.device, reason: f.reason };
+    const f = await D.tryWithFallback([{ name: 'webnn', run: async () => { throw new Error('Unsupported operator: GroupQueryAttention\n(line 2)'); } }, { name: 'webgpu', run: async () => 'fallback-value' }]);
+    out.forced = { value: f.value, step: f.step, reasons: f.reasons };
     out.ortEPs = D.ortExecutionProviders('npu', 'wasm');
     return out;
   })()`;

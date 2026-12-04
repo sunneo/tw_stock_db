@@ -7,8 +7,9 @@
  * 輸出：
  *   transformersDevice(choice)            → "webnn-npu"／"webnn-gpu"／"webnn-cpu"／null（off）
  *   ortExecutionProviders(choice, base)   → [{name:"webnn",deviceType}, base]／[base]（off）
- *   tryWithFallback(webnnFn, fallbackFn, opt) → Promise<{value, device:"webnn"|"fallback", reason}>
- *     webnn 不可用（navigator.ml 沒有、選 off）、webnnFn 丟例外時，退回 fallbackFn 並給一行原因。
+ *   tryWithFallback(steps, opt) → Promise<{value, step, reasons}>：steps 是有順序的退回鏈（webnn→webgpu→wasm）
+ *   buildChain(choice, baseEps, opt) → 步驟名稱陣列（off＝baseEps 原樣）
+ *     鏈的每一步失敗或不可用就往下一步，每步記一行原因；WebNN 關閉時鏈不含 webnn，維持原本的 webgpu／wasm。
  */
 (function (root, factory) {
   const lib = factory();
@@ -59,26 +60,50 @@
     return 'WebNN(' + normalizeChoice(choice) + ')失敗，改用原路徑：' + oneLine(err);
   }
 
-  // opt: { choice, available (boolean，預設 true), label, onFallback(reason) }
-  async function tryWithFallback(webnnFn, fallbackFn, opt) {
+  // ── 有順序的退回鏈：webnn → webgpu → wasm（每一步失敗或不可用就往下一步，每步記一行原因）──
+  // steps: [{ name:'webnn'|'webgpu'|'wasm'|…, available?:boolean（預設 true）, unavailableReason?:string, run: async () => value }]
+  // 回傳 { value, step（實際落在哪一步的 name）, reasons（失敗／不可用的步驟，每行一句，格式「步驟名：原因」） }。
+  // 全部失敗就丟出錯誤（err.reasons 有完整原因）。opt.onStep(reason) 每退一步呼叫一次（給記錄用）。
+  function oneLineReason(name, err) {
+    return name + '：' + oneLine(err);
+  }
+  async function tryWithFallback(steps, opt) {
     const o = opt || {};
-    const choice = normalizeChoice(o.choice);
-    if (choice === 'off') {
-      return { value: await fallbackFn(), device: 'fallback', reason: null };
+    const list = Array.isArray(steps) ? steps : [];
+    if (!list.length) throw new Error('退回鏈是空的');
+    const reasons = [];
+    for (const st of list) {
+      const name = String(st.name);
+      if (st.available === false) {
+        const r = name + '：' + (st.unavailableReason || '不可用');
+        reasons.push(r); if (typeof o.onStep === 'function') o.onStep(r);
+        continue;
+      }
+      try {
+        const value = await st.run();
+        return { value: value, step: name, reasons: reasons };
+      } catch (err) {
+        const r = oneLineReason(name, err);
+        reasons.push(r); if (typeof o.onStep === 'function') o.onStep(r);
+      }
     }
-    if (o.available === false) {
-      const reason = 'WebNN(' + choice + ')不可用（瀏覽器沒有 navigator.ml），改用原路徑';
-      if (typeof o.onFallback === 'function') o.onFallback(reason);
-      return { value: await fallbackFn(), device: 'fallback', reason: reason };
-    }
-    try {
-      const value = await webnnFn(choice);
-      return { value: value, device: 'webnn', reason: null };
-    } catch (err) {
-      const reason = fallbackReason(err, choice);
-      if (typeof o.onFallback === 'function') o.onFallback(reason);
-      return { value: await fallbackFn(), device: 'fallback', reason: reason };
-    }
+    const e = new Error('所有執行方式都失敗：' + reasons.join('；'));
+    e.reasons = reasons;
+    throw e;
+  }
+
+  // 依使用者選擇產生鏈的名稱（順序）。
+  //   off → baseEps 原樣（不加任何步驟；預設行為完全不變）。
+  //   npu／gpu／cpu → ['webnn', …baseEps]；opt.insertWebgpu 為真且 baseEps 沒有 webgpu 時，webnn 後面補上 webgpu。
+  // baseEps 預設 ['wasm']。
+  function buildChain(choice, baseEps, opt) {
+    const base = (Array.isArray(baseEps) && baseEps.length ? baseEps : ['wasm']).slice();
+    const c = normalizeChoice(choice);
+    if (c === 'off') return base;
+    const o = opt || {};
+    let tail = base.slice();
+    if (o.insertWebgpu && tail.indexOf('webgpu') < 0) tail = ['webgpu'].concat(tail);
+    return ['webnn'].concat(tail.filter((x) => x !== 'webnn'));
   }
 
   return {
@@ -92,5 +117,6 @@
     webnnAvailable: webnnAvailable,
     fallbackReason: fallbackReason,
     tryWithFallback: tryWithFallback,
+    buildChain: buildChain,
   };
 });
