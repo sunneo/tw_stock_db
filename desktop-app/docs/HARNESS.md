@@ -68,3 +68,4 @@
 - 檔案擁有權：推理 worker 擁有 `renderer/src/floating-assistant.js` 與推理模組；訓練 worker **不得改** `renderer/src/floating-assistant.js`，需要 UI 改動就把補丁說明寄給領導。`renderer/src/studio-lib` 是獨立 git repo（自己 `git -C renderer/src/studio-lib commit`）。
 - 驗收要誠實分三格：「接上且真跑通（附裝置與數字）」「接上但退回（附原因）」「未量」。NPU 是否真執行目前無法證明，寫「createContext npu ok，實際裝置未確定」。
 - **退回鏈（使用者 2026-12-04：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」）：** 推理與訓練一律 WebNN（選定裝置）→ WebGPU（ORT webgpu EP／transformers.js webgpu／專案 cudaweb 引擎）→ WASM，每一步失敗記一行原因再往下；不得從 WebNN 直接跳 WASM。沒選 WebNN 時從 WebGPU 起，等於原本行為。
+- **ORT 回 `[webnn] backend not found`／`[webgpu] backend not found` 是 bundle 問題，不是裝置問題**（2026-12-04 訓練 worker 跑 160 秒才發現落在 wasm）：載的是只有 wasm 的 `ort.min.js`／`ort.wasm*`。要用 webnn／webgpu 時載同版本的 `ort.webgpu.min.mjs` 或 `ort.all.min.mjs`；長時間量測前先用一行 session 建立確認 EP 已註冊。
