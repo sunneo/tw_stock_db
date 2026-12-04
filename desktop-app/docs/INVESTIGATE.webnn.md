@@ -279,3 +279,19 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 | 其他（VLM 完整、Florence-2、pose、SDXS、Kokoro、Depth Anything） | 未量 | 本機無模型或未跑 |
 
 **待辦**：用新的鏈探針重跑（`scripts/webnn-probe/infer-local-probe.js` 已改為嚴格的 webnn、加入 webgpu 步驟，並輸出 `chainLanding`）。量測鎖 `ai-temp\fa-measure.lock` 本批次結束時仍被訓練 worker 持有（owner: webnn-train worker），依 HARNESS 守則 2 未搶用；鎖釋放後重跑，結果補在這裡。
+
+### 11.4 image-to-3d 接線（使用者點名）與 SDXS 的 webgpu 檔
+
+**image-to-3d 的模組與路徑**
+- 入口與流程模組：`renderer/src/media/image3d_core.js`。這個檔案沒有 ORT session、沒有 device 字串，不需要接線。
+- 實際推論只走三個模型，都經由 `_vlmEnsureLoaded`（已接鏈 webnn→webgpu→wasm）：
+  - 深度 Depth Anything V2 Small：`renderer/src/floating-assistant.js:161601` `_depthEstimate`，呼叫 `_vlmEnsureLoaded` 於 161623。
+  - 分割 SlimSAM：`_segmentObjects` 於 161692，呼叫於 161710。
+  - 姿態 MoveNet：`_poseEstimate` 於 161731，呼叫於 161749。
+- 這一段的深度與分割都是「已接線」：`_vlmEnsureLoaded` 會把 `webnn-<裝置>` 排在 `order` 最前面，其餘 webgpu→wasm 不動（floating-assistant.js 的 `_vlmEnsureLoaded` 內）。
+- 本批次另加一處：`_depthNative`（floating-assistant.js:161636）原本在「選 CPU 或 auto 沒有 WebGPU」時會先走原生 CPU 執行器，會繞過 WebNN。現在選了 WebNN 時直接跳過原生執行器，讓鏈接手。原生執行器不在鏈上，這是刻意的。
+- 未量：image-to-3d 整條流程沒有單獨量測（需要深度與分割模型實跑；深度與分割的 WebNN 落點見 §11.3 的 SlimSAM 結果，深度模型本機無檔，未量）。
+
+**SDXS（擴散）的鏈**
+- 現況（`faOrtCreateSessionWebnn`，floating-assistant.js，已提交於 e430ba232 以前的 batch）：`webnn → 模型自己的 ep`。選 WebGPU 變體（fp16）時，鏈是 `webnn → webgpu`；選 CPU 變體（int8）時是 `webnn → wasm`。
+- 使用者要求的完整鏈 `webnn → webgpu（fp16 檔）→ wasm（int8 檔，只有已下載才試）` **尚未實作**，列為後續工作：需要在 `_localSdSession` 取得另一個變體的快取檔，並為兩個變體的 session 分別準備 bytes。目前只有一個變體的 bytes 會被讀進記憶體。
