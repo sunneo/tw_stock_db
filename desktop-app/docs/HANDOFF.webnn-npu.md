@@ -211,3 +211,12 @@
   - webnn-gpu：create 3074／2755 ms，首 token 1965 ms，**0.97 tok/s**；解碼窗內 NPU Neural avg 0.00 / max 0.00（389 列）；iGPU 3D avg 0.01 / max 0.23。
   - wasm fp16（chat，前一批）：1.34 tok/s。
   - 解讀：webnn-npu 速度與 wasm 相當，但 NPU 計數器接近 0。依領導的判準，**「webnn-npu 可能實際在 CPU 上執行」**。但 GPU 路徑的 iGPU 計數器也幾乎為 0，取樣器可能沒有偵測到 WebNN 的工作，故**此結論尚未確立**；需以其他方式驗證（例如 Windows 工作管理員或 ETW 的 NPU 用量，或改用已知會用 NPU 的小型模型做對照）。
+
+## 假說：ORT 在 session 建立時折疊 DequantizeLinear（2026-12-05 07:06，領導指示）
+- 假說：int4 QDQ 的權重在建立時被展開為 fp32（1.7B 約 6.8 GB），超出 wasm32 堆積（可解釋 `Aborted()`），也可解釋 0.6B int4 比 fp16 慢。
+- 測試（不啟動原生 OpenVINO；等待使用者決定）：
+  1. 1.7B int4 wasm，`graphOptimizationLevel='disabled'`；若失敗改 `basic`。成功才跑 webnn-npu、webnn-gpu（chat 提示詞，以 wasm 為參考）。
+  2. 0.6B int4 wasm `disabled`，與先前 0.31 tok/s 比較。
+  3. 取樣器健全性：0.6B fp16 以 plain `webgpu` EP 解碼 64 token，1 秒取樣。iGPU 3D 明顯上升 → 取樣器有效；若仍約 0 → 取樣器有誤，修正後重跑 webnn-npu 64 token。
+- 排程：`scratchpad\run-gol.sh`（一次取鎖，07:06 起）。探針新增 `BENCH_GOL`（已提交）。
+- 結果寫入 `ai-temp\qwen3-bench\summary.tsv`（以 `append_rows.py` 追加，不覆寫）。結果待補。
