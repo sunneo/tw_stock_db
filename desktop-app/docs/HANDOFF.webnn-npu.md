@@ -161,3 +161,14 @@
 - 單一鎖排程（`scratchpad\run-17-all.sh`，2026-12-05 02:50 起）：(1) fp16 0.6B webnn-npu、webnn-gpu，LUID 取樣 1 秒（只計解碼時間窗）；(2) 1.7B fp16 chat：wasm（參考）→ webnn-npu → webnn-gpu。
 - 記錄：create、首 token、tok/s、與 wasm 的一致性；若 1.7B 因記憶體失敗，記錄逐字錯誤，不另嘗試其他檔案。
 - 結果待補。
+
+## 第一批結果與更正（2026-12-05 03:18）
+- 排程腳本重複執行兩次，兩組 0.6B 結果都寫入同一紀錄檔（`scratchpad\bench17-*.log`，附加寫入）。0.6B fp16 chat：
+  - webnn-npu：第一組 create 3457／10842 ms、首 token 2188 ms、1.03 tok/s；第二組 create 2834／2380 ms、首 token 1766 ms、1.30 tok/s。
+  - webnn-gpu：第一組 create 4462／4418 ms、首 token 2053 ms、0.95 tok/s；第二組 3879／2412 ms、2257 ms、0.96 tok/s。
+  - wasm（fp16 chat，本批）：見 `bench17-fp16-wasm.log`。
+- **1.7B fp16 wasm：session 建立失敗，逐字錯誤 `11394672`**（create 25.3 s、24.8 s）。推測為 3.4 GB 外部權重超出 wasm 記憶體，未確認；無 wasm 參考。
+- 1.7B webnn-npu／webnn-gpu：第一批因缺少參考檔（wasm 失敗）而未執行（`nf` 404）。已在修正批次中不帶參考檔重跑。
+- NPU/iGPU 取樣器第一批沒有資料（傳入 /c/ 路徑）。修正批次改用 Windows 路徑（`scratchpad\samp2-npu06.csv`）。
+- 排程：`scratchpad\run-17b.sh`（取鎖一次）：0.6B fp16 webnn-npu（含取樣）→ 1.7B fp16 webnn-npu → 1.7B fp16 webnn-gpu。
+- 未做：1.7B 的 q4f16（領導指示：不自行嘗試其他檔案）。
