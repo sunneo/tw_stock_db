@@ -100,7 +100,7 @@
     // 程式設計相關領域（coding 與 11 個 prog_*）幾乎共用同一組約 28 個工具。依「階段」分成幾個共用的子領域（每個 ≤ 12 個工具）：
     // 探索 → 讀懂 → 研究 → 試驗 → 修改 → 驗證 → CI → 設計 → 日誌。協調者（原本的領域）只留自己的狀態工具與專屬工具，用 delegate_subtask 把階段交給子領域。
     const PHASE_GROUPS = {
-        ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_overview', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
+        ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
         ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
         ph_research: { phase: 'research', label: '階段・查資料與學新語言：知識卡、網路搜尋、抓網頁', tools: ['language_explore', 'programming_knowledge', 'browser_search', 'fetch_web_page'] },
         ph_sandbox: { phase: 'experiment', label: '階段・試驗：沙盒（HTML／Worker／Python／模擬後端）與腳本執行', tools: ['sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'python_execute', 'bash_execute'] },

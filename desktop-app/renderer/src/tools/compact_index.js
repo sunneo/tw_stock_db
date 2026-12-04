@@ -70,7 +70,12 @@
     function summaryOf(name, description) { return B.shortOf(name, description, null).slice(0, SUMMARY_MAX + 20); }
     function keywordsOf(name, description) {
         const words = String(name).split('_').filter((w) => w.length >= 2);
-        for (const w of B.tokens(String(description || '')).values()) { words.push(w); if (words.length > 160) break; }
+        const d = String(description || '');
+        // 【…】裡寫的是使用者會說的詞（例如 fap_list_files、repo_map 的描述），先收進關鍵詞：
+        // 不然後面的長說明先佔滿 KEYWORD_MAX，這些詞就進不了索引（2026-12-04 實測：「看專案有什麼」完全比對不到 repo_map）
+        const hints = (d.match(/【[^】]*】/g) || []).join(' ');
+        for (const w of B.tokens(hints).values()) words.push(w);
+        for (const w of B.tokens(d).values()) { words.push(w); if (words.length > 160) break; }
         return Array.from(new Set(words)).slice(0, KEYWORD_MAX);
     }
     // catalog → index。core：常駐完整 schema 的工具名（索引裡不列）。回傳：
