@@ -133,5 +133,19 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.strictEqual(D.ORT_BUNDLE_WASM, 'ort.wasm.min.mjs'); assert.strictEqual(D.ORT_BUNDLE_GPU, 'ort.webgpu.min.mjs');
   });
 
+  // ── 離線 Qwen 對話的後端順序（每個位置）──
+  await ok('qwenStepOrder：off → 原本順序 native → cudaweb → transformers（不變）', () => {
+    assert.deepStrictEqual(D.qwenStepOrder('off'), ['native', 'cudaweb', 'transformers']);
+    assert.deepStrictEqual(D.qwenStepOrder(undefined), ['native', 'cudaweb', 'transformers']);
+  });
+  await ok('qwenStepOrder：npu／gpu／cpu → webnn 第一位（位置 1）', () => {
+    for (const c of ['npu', 'gpu', 'cpu']) assert.strictEqual(D.qwenStepOrder(c)[0], 'webnn');
+  });
+  await ok('qwenStepOrder：webnn 之後是 native（位置 2）、cudaweb（位置 3）、transformers（位置 4）', () => {
+    assert.deepStrictEqual(D.qwenStepOrder('npu'), ['webnn', 'native', 'cudaweb', 'transformers']);
+  });
+  await ok('qwenStepOrder：WebNN 關閉時完全不含 webnn', () => {
+    assert.ok(D.qwenStepOrder('off').indexOf('webnn') < 0);
+  });
   console.log('webnn_device: ' + n + ' 項通過');
 })();
