@@ -59,3 +59,13 @@
 - Exp1 舊版（exp1/）的取樣與編譯混在一起，不能用來判斷 NPU 利用率；準確數字以 exp1b 的 build／runMsWarm 欄位為準。
 - `scripts/webnn-probe/npu-op-bisect.js` 每裝置一行程（GPU state invalid 會拖累同行程）。
 - ORT 1.32.0 的 `MatMul4BitsQuantizer` 不存在；用 `MatMulNBitsQuantizer`（`quant_format=QuantFormat.QDQ`）。
+
+## 新優先順序（領導轉述使用者 2026-12-05 逐字：「我偏好先把推理qwen 0.6b , 1.7b 跑起來」）
+- Exp1 與 Exp2 **暫停**（Exp1 已完成；Exp2 未開始）。
+- 3b 先（最快證明 NPU 能跑）：OpenVINO int4 sym g128 匯出 `Qwen/Qwen3-0.6B` 與 `Qwen/Qwen3-1.7B`，CACHE_DIR 開啟；在 NPU／GPU／CPU 生成。記錄：編譯時間（首次 vs 快取）、首 token 延遲、tokens/s、輸出文字、NPU Neural %（編譯完成後取樣）。
+- 再 3a：0.6B 由本機 `ai-temp\qwen3-onnx\model_fp16.onnx` 產 INT4 sym g128 QDQ；1.7B 由 HF 原始權重產。載入 WebNN npu／gpu／cpu（strict 單一 EP），記錄是否載入（逐字錯誤）與 logits 對 wasm 的差。
+- 1.7B 下載已由使用者在上述訊息中授權（經領導轉述）。
+- 回報：每個模型／路線完成後給領導 5 行摘要，並附可用模型的檔案路徑。每次提交都更新本檔。
+- **不碰** `renderer/src/floating-assistant.js`（推理 worker 正在做 0.6B fp16 的 GUI 實跑）。
+- 量鎖：目前已釋放；取得前用 mkdir（HARNESS 防護 2），只刪自己的 owner.txt。
+- 本 worker 的 context 接近交接門檻：下一位接手者從本段開始。
