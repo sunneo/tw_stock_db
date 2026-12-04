@@ -147,7 +147,14 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/pristine/mat
 - 第 3 項 完成：提交 `2d33fc383`（程式設計提示步驟 1 加「接手既有專案先讀交接類文件」；`tool_request_wiring` 改 LF 抽取，26 項）。
 - 第 4 項（部分）：提交 `e7afee4b7`（status 找不到交接檔時引導 `build` 掃描，`handoff_found:false`）。實機觸發與同意流程待第 10 項驗收。
 - 第 5 項 完成：提交 `c091187c1`（`repo_map` action `check`，接 `indexIntegrity`，只標記不重建；單元層為靜態接線測試，行為待實機）。
-- 待做：第 6、7、8、9、10 項與 `D:\Downloads\js-gpgpu` 審查（報告放 `E:\Temp\`）。
+- 第 6 項 完成（程式）：`project_review` 工具（`_projectReviewRun`）。收集文字檔、`scanRules`、`unusedDeclarations`（已改一次計數，js-gpgpu 上從 14 秒降到 0.2 秒）、文件對照、封閉題（是／否／不確定）、報告存進 repoMapCache（第二次只審改動的檔）。提交：`485b9c1b7`、`ff4a39cec`。
+  - 尚未做：eslint／ruff／tsc 合併（沒有列入這次範圍，專案沒裝就不裝）。
+- 第 7 項 完成（程式）：`doc_vs_code`（文件提到但程式沒有、對帳判定對不上）與 `doc_policy`（事實性照程式改文件，意圖衝突用封閉題）。修正動作交給 AI 依 policy 做，程式不自動改文件。
+- 第 8 項 完成（程式）：對帳 `_projectReconcile`，四種狀態（`classifyTodo`），證據由程式取得。提交：`5652be945`。
+- 第 9 項 部分完成：沒有 DESIGN-INDEX 時，對帳找到的位置產生建議內容（`buildDesignIndexMd`）並用 `validateDesignEntries` 驗證；`save_design_index:true` 經使用者同意（`requestUserForm`，選項「建立」）才寫入專案根目錄，不覆蓋既有檔案。實機還沒跑。
+- js-gpgpu 唯讀審查：76 條候選（沒寫完 50、沒用到 8、安全性 18）；人工核對 5 條（真 2、誤報或規則太寬 3）。報告：`E:\Temp\js-gpgpu-review.md`、`E:\Temp\js-gpgpu-review-manual.md`。已知誤報：`RegExp.exec` 被當成 `exec` 子程序；`silent-catch` 過寬；`eval-call` 沒限 JS。
+- 情境二資料：`E:\Temp\fa-takeover\scenario2-nohandoff\`（已刪交接檔，加 DESIGN-INDEX 一條指向已改名的 `multiplyNumbers`、未實作的 `pow`、沒用到的 `fs`）；評估檔 `E:\Temp\fa-takeover\takeover-s2-eval.js`（代為同意索引寫入，回報要註明）。
+- 待做：建置完成後實機驗收（情境一、情境二，每項最多兩次，啟動器 `E:\Temp\claude\s\417337385306\scratchpad\run-eval.js`）與文件最後狀態更新。
 
 ## 八之一、原狀態（保留）
 
