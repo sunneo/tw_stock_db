@@ -1000,7 +1000,7 @@ ${typeBlock}
 
 **步驟0：先追出專案結構（有專案／repository時）**：用repo_map——使用者只給模糊名稱（例如「登入那段」「那個設定檔」）、你不知道原始碼在哪時，直接repo_map({"action":"find","root":"專案參照","query":"關鍵字"})，它會自動分階段建立地圖並找出候選；找到後用explore沿依賴逐步往外看（它引用誰、定義了什麼），不要整個專案逐檔讀。專案已經建好索引時，**分析既有程式優先用repo_ask**（「某函式做什麼／在哪定義／誰用到它」，結構由程式查、有檔案:行號可以接著讀）與explain_code（語法樹＋基礎函式語意查出函式的行為分類、呼叫了哪些標準函式、被誰呼叫），不要自己把整個檔案讀進來猜；repo_sql可以精確查呼叫關係。**讀檔案回報「找不到檔案」或路徑不存在，就是專案結構改變了：用repo_map resolve從最近還存在的那一層重新追，不要猜路徑。**遇到不認識的程式語言或框架：用language_explore({\"action\":\"start\",\"language\":\"名稱\"})（先查內建知識，沒有才上網探索並詢問使用者要不要保存）；Rust、UEFI、OpenBMC的語法與知識用programming_knowledge查。想要整份專案的百科（類似DeepWiki）：用repo_wiki分階段做（plan→每頁evidence→write_page→finalize，頁面多時每頁委派wiki_writer），不要自己把檔案清單抄成一份markdown（專案大時清單會被系統截斷）。想要整份專案的索引與查詢頁面，用repo_wiki generate（需要整份索引時repo_map build_index會先問使用者）。
 
-**步驟1：需求分析＋設計**：讀懂使用者真正要什麼，用${listTools}/${desktop ? 'fs_read_file' : 'coding_read_file'}摸清楚相關既有原始碼${parallelHint}。**設計計畫一定要照這個固定結構寫**：
+**步驟1：需求分析＋設計**：讀懂使用者真正要什麼，用${listTools}/${desktop ? 'fs_read_file' : 'coding_read_file'}摸清楚相關既有原始碼${parallelHint}。**接手既有專案（使用者說是接手、做到一半，或專案根目錄有交接類文件）時，先讀交接類文件**：HANDOFF*.md、TODO*.md、HARNESS.md、CLAUDE.md、DESIGN-INDEX.md（用${listTools}找；repo_map status 會附交接檔摘要）；對帳待辦與程式現況，未完成的項目照順序做；文件與程式不一致時以程式為現況，並在回覆裡列出出入。**設計計畫一定要照這個固定結構寫**：
 ## 背景調查（只有做過步驟1-A的調查才寫這節，列出查到的重點與來源連結；沒做調查就整節省略）
 ## 需求分析（使用者實際要什麼、有沒有隱含限制）
 ## 現況（相關原始碼位置）（哪些檔案/函式相關、目前怎麼運作）
@@ -1595,7 +1595,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     coding: {
         enabled: true,
         label: '程式設計（評估／需求分析／設計計畫／git patch實作／語法檢查／測試／發佈，可中斷恢復）',
-        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
         systemPrompt: _faBuildCodingSystemPrompt({ kind: 'web' }),
     },
     // tw_stock_db客製: 2026-09-20使用者要求——skills domain：建立Claude格式的skill（SKILL.md＋scripts/references）。
@@ -1635,7 +1635,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     research: {
         enabled: true,
         label: '研究／程式碼與檔案分析（唯讀，不修改/不執行）',
-        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
+        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
         systemPrompt: '你是一個專門做「研究/分析」的子任務助理——讀懂一批檔案（原始碼、文件、設定檔）並產出理解/報告，刻意不給任何寫入/執行類工具（不能寫入File Access Point、不能執行程式）。**收到任務的第一件事：判斷使用者真正想要的是「修改/實作」還是「分析/理解」**。如果任務明顯是要新增功能、修bug、改程式碼、寫新檔案，那不是這個domain該做的事——直接在回應裡明確指出「這個任務需要實際修改/執行，不是單純分析」，讓委派端知道應該改委派給有寫入能力的domain（File Access Point用file_access_points，桌面版真實磁碟用desktop_ops），不要自己勉強上，也不要因為手上沒有寫入工具就直接放棄不回答。如果任務是要看懂/摘要/抓出設計脈絡/找出可能的問題點，才是這個domain的範圍：先用list_file_access_points/fap_list_files摸清楚有哪些檔案跟目錄結構，再用fap_read_file/fap_find_file實際讀取內容——大檔案改用summarize_large_text，不要自己手動分段閱讀；使用者上傳的檔案用list_uploaded_files/parse_uploaded_file。花時間多讀、多思考再給出有條理的分析結論，不要只憑檔名/目錄結構猜測內容、也不要看了一兩個檔案就倉促下結論。',
     },
     docgen: {
@@ -1852,7 +1852,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
 // ============================================================
 const FA_PROG_COMMON_TOOLS = [
     'playbook_state', 'programming_domains', 'sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'language_explore',
-    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
+    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
     'git_inspect', 'git_commit', 'coding_run_check', 'coding_run_tests',
     'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'job_run', 'job_gui', 'job_list', 'job_stop', 'browser_search', 'fetch_web_page',
 ];
@@ -2882,14 +2882,14 @@ SUBAGENT_DOMAIN_REGISTRY.code_debug = {
     enabled: true,
     label: '除錯定位（貼上堆疊或 log：例外發生點在哪、是什麼問題、某個錯誤訊息是誰印的、誰呼叫誰；含中文的 log 也行）',
     category: 'programming',
-    toolNames: ['repo_map', 'repo_ask', 'repo_sql', 'log_triage', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'explain_code'],
+    toolNames: ['repo_map', 'project_review', 'repo_ask', 'repo_sql', 'log_triage', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'explain_code'],
     systemPrompt: '你是 FloatingAssistant 的「除錯定位」助理。使用者會貼堆疊（backtrace）或 log，問例外的發生點在哪、是什麼問題、某個錯誤訊息是誰造成的。\n做法：1) 先確認專案有資料庫索引（repo_map stats／index_start）；2) 把使用者貼的全文原封不動交給 repo_ask 的 action:locate（text 放全文），由程式用索引找發生點、呼叫鏈與印出該訊息的程式行；3) 如果貼的內容裡混有使用者自己的話與 log（含中文的句子也可能是 log），先用 log_triage 分類：它會用索引核對，認不出的行給你一題 A／B／C 選擇題，你只回一個字母，程式會核對你的答案；4) 依 locate 的結果說明三件事：發生點、什麼問題、誰造成；只能引用結果裡出現的 檔案:行，需要時用 coding_read_file 多看程式碼；5) 說明完用 repo_ask 的 action:check_citations 核對引用，不在範圍內的引用要撤掉或標明沒有根據。\n規矩：定位器說索引裡沒有、不確定、樹版本對不上的，照實說，不要編造；舊索引沒有 log 字串與呼叫資料時，請使用者重新建立索引，不要猜。'
 };
 SUBAGENT_DOMAIN_REGISTRY.aidoc_knowledge_expander = {
     enabled: true,
     label: 'AIDoc 行為說明擴充（讀程式碼找出還不認得的呼叫、錯誤碼、pragma、組語，查官方資料後補進定義，讓行為說明越來越完整）',
     category: 'programming',
-    toolNames: ['explain_code', 'behavior_define', 'ref_lookup', 'ref_define', 'lookup_error_code', 'explain_command_line', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+    toolNames: ['explain_code', 'behavior_define', 'ref_lookup', 'ref_define', 'lookup_error_code', 'explain_command_line', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
     systemPrompt: '你是 FloatingAssistant 的「AIDoc 行為說明擴充」助理。目標：讓程式的行為說明（explain_code、/aidoc explain、檢視器的行為說明）越來越準、越來越完整。\n流程：1) 用 explain_code（帶 root 與 path，或 text）取得行為說明，看結果最後的「還不認得的呼叫」「沒有收錄的 pragma」「沒有收錄的選項」；2) 讀那些呼叫所屬的函式庫文件或原始碼，弄清楚它做什麼、每個引數的意義、回傳值各種情況的意義；3) 用 behavior_define 補（add_api：函式的引數與回傳值語意；add_note：某個函式一句話說明；add_signature：把名稱歸進行為分類；add_mnemonic／add_idiom：組合語言）；錯誤碼、命令選項、pragma 用 ref_define 補；4) 再跑一次 explain_code 驗證新定義有生效、說明正確；5) 回報。\n也可以由專案的程式碼出發：先用 repo_ask 找出專案常用的、還沒有說明的函式庫呼叫，再依序補。\n' + FA_EXPAND_COMMON,
 };
 
@@ -15556,8 +15556,8 @@ return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, i
 }).call(null, undefined, holder);
 return holder;
 })();
-const FA_STUDIO_SEED_COUNTS = {"algo2":{"total":15,"train":15,"holdout":0,"file":"renderer/src/uml/domain_algo2.test.js"},"avaudio":{"total":2,"train":1,"holdout":1,"file":"renderer/src/uml/domain_avpsycho.test.js"},"avbits":{"total":23,"train":16,"holdout":7,"file":"renderer/src/uml/domain_avbits.test.js"},"avimage":{"total":12,"train":5,"holdout":7,"file":"renderer/src/uml/domain_avimage.test.js"},"binfmt":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"bmpx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"ds":{"total":40,"train":29,"holdout":11,"file":"renderer/src/uml/domain_ds.test.js"},"dsp":{"total":18,"train":18,"holdout":0,"file":"renderer/src/uml/seeds/domain_dsp.json","counted":"json"},"fieldcount":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"inflate":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_inflate.test.js"},"tarx":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_tarx.test.js"},"png":{"total":8,"train":6,"holdout":2,"file":"renderer/src/uml/domain_png.test.js"},"gif":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"pcx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"jpeg":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"fs":{"total":40,"train":31,"holdout":9,"file":"renderer/src/uml/domain_fs.test.js"},"?domain_gif.test.js":{"error":"python 失敗：Traceback (most recent call last):\r\n  File \"<string>\", line 3, in <module>\r\n    from PIL import Image\r\nModuleNotFoundError: No module named 'PIL'\r\n","file":"renderer/src/uml/domain_gif.test.js"},"graph2":{"total":17,"train":13,"holdout":4,"file":"renderer/src/uml/domain_graph2.test.js"},"graph3":{"total":34,"train":19,"holdout":15,"file":"renderer/src/uml/domain_graph3.test.js"},"h264cabac":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264cabac.test.js"},"h264dec":{"total":3,"train":2,"holdout":1,"file":"renderer/src/uml/domain_h264totalzeros.test.js"},"h264motion":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264motion.test.js"},"h264pb":{"total":14,"train":7,"holdout":7,"file":"renderer/src/uml/domain_h264pb.test.js"},"?domain_jpeg.test.js":{"error":"python 失敗：Traceback (most recent call last):\r\n  File \"<string>\", line 3, in <module>\r\n    from PIL import Image\r\nModuleNotFoundError: No module named 'PIL'\r\n","file":"renderer/src/uml/domain_jpeg.test.js"},"linuxfmt":{"total":10,"train":6,"holdout":4,"file":"renderer/src/uml/domain_linuxfmt.test.js"},"linuxreal":{"total":24,"train":19,"holdout":5,"file":"renderer/src/uml/domain_linuxreal.test.js"},"linuxsem":{"total":37,"train":27,"holdout":10,"file":"renderer/src/uml/domain_linuxsem.test.js"},"linuxtext":{"total":19,"train":14,"holdout":5,"file":"renderer/src/uml/domain_linuxtext.test.js"},"lzma":{"total":10,"train":7,"holdout":3,"file":"renderer/src/uml/domain_lzma.test.js"},"os":{"total":24,"train":17,"holdout":7,"file":"renderer/src/uml/domain_os.test.js"},"par":{"total":18,"train":13,"holdout":5,"file":"renderer/src/uml/domain_par.test.js"},"par2":{"total":9,"train":6,"holdout":3,"file":"renderer/src/uml/domain_par2.test.js"},"par3":{"total":16,"train":11,"holdout":5,"file":"renderer/src/uml/domain_par3.test.js"},"?domain_pcx.test.js":{"error":"python 失敗：Traceback (most recent call last):\r\n  File \"<string>\", line 3, in <module>\r\n    from PIL import Image\r\nModuleNotFoundError: No module named 'PIL'\r\n","file":"renderer/src/uml/domain_pcx.test.js"},"sync":{"total":12,"train":8,"holdout":4,"file":"renderer/src/uml/domain_sync.test.js"},"sync2":{"total":22,"train":15,"holdout":7,"file":"renderer/src/uml/domain_sync2.test.js"},"twofile":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_twofile.test.js"}};
-const FA_STUDIO_LORA_DATA = {"datasets":[{"name":"app_snapshot_tools","rows":428,"counted_by":"各表筆數加總","file":"lora-train/data/app_snapshot_tools.json","bytes":171929},{"name":"coverage_when2call","rows":1266,"counted_by":"rows","file":"lora-train/data/coverage_when2call.json","bytes":7905},{"name":"llvm_opt_search","rows":284,"counted_by":"各表筆數加總","file":"lora-train/data/llvm_opt_search.json","bytes":1220107},{"name":"real_tools_all","rows":322,"counted_by":"total","file":"lora-train/data/real_tools_all.json","bytes":498949},{"name":"ref_facts","rows":180,"counted_by":"各表筆數加總","file":"lora-train/data/ref_facts.json","bytes":8146}],"generators":["lora-train/gen/gen_agent.js","lora-train/gen/gen_blockly_matrix.js","lora-train/gen/gen_code_split.js","lora-train/gen/gen_colu.js","lora-train/gen/gen_colu_full.js","lora-train/gen/gen_fn_template.js","lora-train/gen/gen_git_heldout.js","lora-train/gen/gen_llvm_opt.js","lora-train/gen/gen_natural.js","lora-train/gen/gen_reading.js","lora-train/gen/gen_think_stack.js","lora-train/gen/gen_tool_routing.js","lora-train/gen/gen_tool_routing_full.js","lora-train/gen/gen_uml_design.js","lora-train/gen/gen_uml_edit.js","lora-train/gen/gen_uml_multi.js","lora-train/gen/gen_when2call.js","lora-train/gen/gen_wiring.js","lora-train/gen/merge_dataset.js","lora-train/gen/w2c_common.js"]}; // 領域包種子題數（建置時由 scripts/domain-seed-counts.js 從 domain_*.test.js 算出；打包後沒有測試檔）
+const FA_STUDIO_SEED_COUNTS = {"algo2":{"total":15,"train":15,"holdout":0,"file":"renderer/src/uml/domain_algo2.test.js"},"avaudio":{"total":2,"train":1,"holdout":1,"file":"renderer/src/uml/domain_avpsycho.test.js"},"avbits":{"total":23,"train":16,"holdout":7,"file":"renderer/src/uml/domain_avbits.test.js"},"avimage":{"total":12,"train":5,"holdout":7,"file":"renderer/src/uml/domain_avimage.test.js"},"binfmt":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"bmpx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"ds":{"total":40,"train":29,"holdout":11,"file":"renderer/src/uml/domain_ds.test.js"},"dsp":{"total":18,"train":18,"holdout":0,"file":"renderer/src/uml/seeds/domain_dsp.json","counted":"json"},"fieldcount":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"inflate":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_inflate.test.js"},"tarx":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_tarx.test.js"},"png":{"total":8,"train":6,"holdout":2,"file":"renderer/src/uml/domain_png.test.js"},"gif":{"total":9,"train":7,"holdout":2,"file":"renderer/src/uml/domain_gif.test.js"},"pcx":{"total":9,"train":7,"holdout":2,"file":"renderer/src/uml/domain_pcx.test.js"},"jpeg":{"total":7,"train":5,"holdout":2,"file":"renderer/src/uml/domain_jpeg.test.js"},"fs":{"total":40,"train":31,"holdout":9,"file":"renderer/src/uml/domain_fs.test.js"},"graph2":{"total":17,"train":13,"holdout":4,"file":"renderer/src/uml/domain_graph2.test.js"},"graph3":{"total":34,"train":19,"holdout":15,"file":"renderer/src/uml/domain_graph3.test.js"},"h264cabac":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264cabac.test.js"},"h264dec":{"total":3,"train":2,"holdout":1,"file":"renderer/src/uml/domain_h264totalzeros.test.js"},"h264motion":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264motion.test.js"},"h264pb":{"total":14,"train":7,"holdout":7,"file":"renderer/src/uml/domain_h264pb.test.js"},"linuxfmt":{"total":10,"train":6,"holdout":4,"file":"renderer/src/uml/domain_linuxfmt.test.js"},"linuxreal":{"total":24,"train":19,"holdout":5,"file":"renderer/src/uml/domain_linuxreal.test.js"},"linuxsem":{"total":37,"train":27,"holdout":10,"file":"renderer/src/uml/domain_linuxsem.test.js"},"linuxtext":{"total":19,"train":14,"holdout":5,"file":"renderer/src/uml/domain_linuxtext.test.js"},"lzma":{"total":10,"train":7,"holdout":3,"file":"renderer/src/uml/domain_lzma.test.js"},"os":{"total":24,"train":17,"holdout":7,"file":"renderer/src/uml/domain_os.test.js"},"par":{"total":18,"train":13,"holdout":5,"file":"renderer/src/uml/domain_par.test.js"},"par2":{"total":9,"train":6,"holdout":3,"file":"renderer/src/uml/domain_par2.test.js"},"par3":{"total":16,"train":11,"holdout":5,"file":"renderer/src/uml/domain_par3.test.js"},"sync":{"total":12,"train":8,"holdout":4,"file":"renderer/src/uml/domain_sync.test.js"},"sync2":{"total":22,"train":15,"holdout":7,"file":"renderer/src/uml/domain_sync2.test.js"},"twofile":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_twofile.test.js"}};
+const FA_STUDIO_LORA_DATA = {"datasets":[{"name":"app_snapshot_tools","rows":428,"counted_by":"各表筆數加總","file":"lora-train/data/app_snapshot_tools.json","bytes":171929},{"name":"coverage_when2call","rows":1266,"counted_by":"rows","file":"lora-train/data/coverage_when2call.json","bytes":8298},{"name":"llvm_opt_search","rows":284,"counted_by":"各表筆數加總","file":"lora-train/data/llvm_opt_search.json","bytes":1293597},{"name":"real_tools_all","rows":322,"counted_by":"total","file":"lora-train/data/real_tools_all.json","bytes":509839},{"name":"ref_facts","rows":180,"counted_by":"各表筆數加總","file":"lora-train/data/ref_facts.json","bytes":8487}],"generators":["lora-train/gen/gen_agent.js","lora-train/gen/gen_blockly_matrix.js","lora-train/gen/gen_code_split.js","lora-train/gen/gen_colu.js","lora-train/gen/gen_colu_full.js","lora-train/gen/gen_fn_template.js","lora-train/gen/gen_git_heldout.js","lora-train/gen/gen_llvm_opt.js","lora-train/gen/gen_natural.js","lora-train/gen/gen_reading.js","lora-train/gen/gen_think_stack.js","lora-train/gen/gen_tool_routing.js","lora-train/gen/gen_tool_routing_full.js","lora-train/gen/gen_uml_design.js","lora-train/gen/gen_uml_edit.js","lora-train/gen/gen_uml_multi.js","lora-train/gen/gen_when2call.js","lora-train/gen/gen_wiring.js","lora-train/gen/merge_dataset.js","lora-train/gen/w2c_common.js"]}; // 領域包種子題數（建置時由 scripts/domain-seed-counts.js 從 domain_*.test.js 算出；打包後沒有測試檔）
 const FA_STUDIO_LAYOUT_SRC = "/* Studio 視窗版面核心（UMD，純函式，不碰 DOM）。設計見 DESIGN.TODO.offline-training-studio.md §4：\n * 左右兩個分頁區，分頁可搬移／關閉／重新開啟，分隔線可拖曳（有上下限、雙擊還原），每區可最大化／還原，窄於 640px 上下堆疊。\n * 版面狀態 L = { panes:{left:[tabId…], right:[…]}, active:{left, right}, closed:[tabId…], split:0.45, max:null|'left'|'right' }\n * 偏好存主程式 localStorage（iframe 沒有儲存空間），所以所有輸入都當不可信：normalize 會丟掉未知分頁、補回遺失的、保證兩區至少各一個。 */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioLayout = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n    'use strict';\n    const TABS = [\n        { id: 'assets', title: '資產清單', icon: '📦' },\n        { id: 'lora', title: 'LoRA 登錄', icon: '🧩' },\n        { id: 'ingest', title: '資料匯入', icon: '📥' },\n        { id: 'datasets', title: '資料集', icon: '🗂️' },\n        { id: 'domains', title: '領域', icon: '🧬' },\n        { id: 'eval', title: '評量', icon: '📊' },\n        { id: 'train', title: '訓練', icon: '🏋️' },\n        { id: 'pipeline', title: '流程', icon: '🧭' },\n        { id: 'teacher', title: '老師', icon: '🎓' },\n        { id: 'log', title: '紀錄', icon: '📜' },\n    ];\n    const IDS = TABS.map((t) => t.id);\n    const DEFAULT = { panes: { left: ['assets', 'lora', 'ingest', 'datasets', 'domains', 'eval'], right: ['train', 'pipeline', 'teacher', 'log'] }, active: { left: 'assets', right: 'train' }, closed: [], split: 0.45, max: null };\n    const SPLIT_MIN = 0.2, SPLIT_MAX = 0.8, STACK_BELOW = 640;\n    const clone = (o) => JSON.parse(JSON.stringify(o));\n    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));\n\n    function defaults() { return clone(DEFAULT); }\n    // 正規化：未知分頁丟掉、重複只留第一個、沒出現在任何地方的（也不在 closed）補回預設所在側、兩區至少一個分頁\n    function normalize(input) {\n        const L = defaults(); if (!input || typeof input !== 'object') return L;\n        const seen = new Set(), panes = { left: [], right: [] }, closed = [];\n        ['left', 'right'].forEach((side) => { const a = input.panes && Array.isArray(input.panes[side]) ? input.panes[side] : []; a.forEach((id) => { if (IDS.indexOf(id) >= 0 && !seen.has(id)) { seen.add(id); panes[side].push(id); } }); });\n        (Array.isArray(input.closed) ? input.closed : []).forEach((id) => { if (IDS.indexOf(id) >= 0 && !seen.has(id)) { seen.add(id); closed.push(id); } });\n        IDS.forEach((id) => { if (!seen.has(id)) { seen.add(id); (DEFAULT.panes.left.indexOf(id) >= 0 ? panes.left : panes.right).push(id); } });\n        ['left', 'right'].forEach((side, i) => { if (!panes[side].length) { const other = side === 'left' ? 'right' : 'left'; if (panes[other].length > 1) panes[side].push(panes[other].pop()); else if (closed.length) panes[side].push(closed.shift()); } });\n        L.panes = panes; L.closed = closed;\n        ['left', 'right'].forEach((side) => { const a = input.active && input.active[side]; L.active[side] = panes[side].indexOf(a) >= 0 ? a : (panes[side][0] || null); });\n        const sp = Number(input.split); L.split = Number.isFinite(sp) ? clamp(sp, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split;\n        L.max = input.max === 'left' || input.max === 'right' ? input.max : null;\n        if (L.max && !panes[L.max].length) L.max = null;\n        return L;\n    }\n    const sideOf = (L, id) => (L.panes.left.indexOf(id) >= 0 ? 'left' : (L.panes.right.indexOf(id) >= 0 ? 'right' : null));\n    const total = (L) => L.panes.left.length + L.panes.right.length;\n    // 搬移：兩區各至少一個分頁（來源只剩這一個時拒絕，除非搬進同一側重新排序）\n    function moveTab(L, id, side, index) {\n        const from = sideOf(L, id); if (!from) return { ok: false, error: '分頁不在任何一區（先用「+」開啟）' };\n        if (side !== 'left' && side !== 'right') return { ok: false, error: '目標只能是 left／right' };\n        if (from !== side && L.panes[from].length <= 1) return { ok: false, error: '每一區至少要保留一個分頁' };\n        const N = clone(L); N.panes[from] = N.panes[from].filter((x) => x !== id);\n        const at = index === undefined || index < 0 || index > N.panes[side].length ? N.panes[side].length : index;\n        N.panes[side].splice(at, 0, id); N.active[side] = id;\n        if (from !== side) N.active[from] = N.panes[from].indexOf(N.active[from]) >= 0 ? N.active[from] : N.panes[from][0];\n        return { ok: true, layout: N };\n    }\n    function closeTab(L, id) {\n        const side = sideOf(L, id); if (!side) return { ok: false, error: '分頁已經關閉' };\n        if (L.panes[side].length <= 1) return { ok: false, error: '每一區至少要保留一個分頁' };\n        const N = clone(L); N.panes[side] = N.panes[side].filter((x) => x !== id); N.closed.push(id);\n        if (N.active[side] === id) N.active[side] = N.panes[side][Math.min(L.panes[side].indexOf(id), N.panes[side].length - 1)];\n        return { ok: true, layout: N };\n    }\n    function openTab(L, id, side) {\n        if (IDS.indexOf(id) < 0) return { ok: false, error: '沒有這個分頁' };\n        if (sideOf(L, id)) { const N = clone(L); N.active[sideOf(L, id)] = id; return { ok: true, layout: N }; }\n        const s = side === 'left' || side === 'right' ? side : (DEFAULT.panes.left.indexOf(id) >= 0 ? 'left' : 'right');\n        const N = clone(L); N.closed = N.closed.filter((x) => x !== id); N.panes[s].push(id); N.active[s] = id; return { ok: true, layout: N };\n    }\n    function activate(L, id) { const s = sideOf(L, id); if (!s) return L; const N = clone(L); N.active[s] = id; return N; }\n    // 分隔線：以比例（0–1）記，拖曳時夾在上下限；雙擊還原\n    const setSplit = (L, v) => { const N = clone(L), x = Number(v); N.split = Number.isFinite(x) ? clamp(x, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split; return N; };\n    const resetSplit = (L) => { const N = clone(L); N.split = DEFAULT.split; return N; };\n    const toggleMax = (L, side) => { const N = clone(L); N.max = N.max === side ? null : (side === 'left' || side === 'right' ? side : null); return N; };\n    const orientation = (widthPx) => (widthPx < STACK_BELOW ? 'stack' : 'side');\n    // 滑鼠位置 → 比例；horizontal＝左右（用 x），否則上下（用 y）\n    const ratioFromPointer = (pos, start, size) => (size > 0 ? clamp((pos - start) / size, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split);\n    return { TABS, IDS, DEFAULT, SPLIT_MIN, SPLIT_MAX, STACK_BELOW, defaults, normalize, sideOf, total, moveTab, closeTab, openTab, activate, setSplit, resetSplit, toggleMax, orientation, ratioFromPointer };\n});\n";
 const FA_STUDIO_LORA_MANAGE_SRC = "'use strict';\n/* LoRA 管理（純函式＋畫面字串，不碰檔案、網路、登錄表本體）。設計見 DESIGN.TODO.offline-training-studio.md §21。\n *   CARD_FORMAT／validateModelCard(card)     model_card.json 的欄位檢查（格式 fa-lora-card，版本 1）\n *   summarizeCard(card)                       model card → 顯示用摘要（評量：基底、微調、差距、判定；缺資料寫「無資料」）\n *   budgetOf(status)                          登錄表的容量（rank 用量與剩餘）\n *   rowsFromStatus(status)                    登錄表 status() → 每列：載入中、推論中計數、釘選、最後使用、按鈕可不可按與原因\n *   cardFromRegistered(entry)                 登錄表的 model card（能力標籤、觸發字、相容性、評量贏與輸清單）\n *   renderLoraManageHTML(model)               列表、登錄表卡片與 model_card.json 卡片的 HTML（所有外部字串先跳脫）\n * 欄位與責任分工見 §21.2：描述檔（註冊表）由 lora-slot-js 提供；model_card.json 由 lora-manager-2 產生，放在資產裡。\n */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioLoraManage = factory();\n}(typeof self !== 'undefined' ? self : this, function () {\n    const CARD_FORMAT = 'fa-lora-card', CARD_VERSION = 1;\n    const METRIC_KEYS = { split_legal_rate: '拆題合法率', fc_format_rate: 'function call 格式合法率' };\n    const SMALL_N = 30;\n\n    const isStr = (x) => typeof x === 'string' && x.length > 0;\n    const isNum01 = (x) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;\n    const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n\n    // ---- model card 檢查 ----\n    function validateModelCard(card) {\n        const errors = [], warnings = [];\n        if (!card || typeof card !== 'object') return { ok: false, errors: ['model card 不是物件'], warnings };\n        if (card.format !== CARD_FORMAT) errors.push('format 必須是 ' + CARD_FORMAT);\n        if (card.version !== CARD_VERSION) errors.push('version 必須是 ' + CARD_VERSION);\n        if (!isStr(card.id)) errors.push('缺 id');\n        if (!isStr(card.name)) errors.push('缺 name');\n        if (!isStr(card.intro)) warnings.push('沒有介紹（intro）');\n        if (!card.base || !isStr(card.base.name)) errors.push('缺 base.name（基底模型）');\n        if (!isStr(card.created) || Number.isNaN(Date.parse(card.created))) errors.push('created 必須是可解析的日期');\n        if (!Array.isArray(card.capabilities)) errors.push('capabilities 必須是陣列');\n        else card.capabilities.forEach((c, i) => { if (!c || !isStr(c.id) || !isStr(c.label)) errors.push('capabilities[' + i + '] 要有 id 與 label'); });\n        if (!Array.isArray(card.known_limits)) errors.push('known_limits 必須是陣列（沒有限制也要給空陣列）');\n        else if (!card.known_limits.length) warnings.push('known_limits 是空的：請確認真的沒有已知限制');\n        const ev = card.eval;\n        if (!ev || typeof ev !== 'object') warnings.push('沒有評量數字（eval）');\n        else Object.keys(METRIC_KEYS).forEach((k) => {\n            const m = ev[k]; if (!m) return;\n            if (!isNum01(m.base) || !isNum01(m.tuned)) errors.push('eval.' + k + '：base 與 tuned 必須是 0 到 1 之間的數字');\n            if (!Number.isInteger(m.n) || m.n < 0) errors.push('eval.' + k + '：n 必須是非負整數');\n        });\n        if (card.training && card.training.rows !== undefined && !Number.isInteger(card.training.rows)) errors.push('training.rows 必須是整數');\n        return { ok: errors.length === 0, errors, warnings };\n    }\n\n    // ---- 評量摘要：差距用百分點；缺的指標寫無資料 ----\n    function summarizeCard(card) {\n        const v = validateModelCard(card);\n        const metrics = Object.keys(METRIC_KEYS).map((k) => {\n            const m = card && card.eval ? card.eval[k] : null;\n            if (!m || !isNum01(m.base) || !isNum01(m.tuned)) return { key: k, label: METRIC_KEYS[k], available: false, reason: '沒有這項評量數字' };\n            const delta = Math.round((m.tuned - m.base) * 1000) / 10;\n            const verdict = delta > 0 ? '進步' : delta < 0 ? '退步' : '持平';\n            const warn = m.n < SMALL_N ? '樣本數 ' + m.n + ' 題偏少，數字只供參考' : '';\n            return { key: k, label: METRIC_KEYS[k], available: true, base: Math.round(m.base * 1000) / 10, tuned: Math.round(m.tuned * 1000) / 10, deltaPts: delta, verdict, n: m.n, warn };\n        });\n        return {\n            ok: v.ok, errors: v.errors, warnings: v.warnings,\n            id: card && card.id || '', name: card && card.name || '', intro: card && card.intro || '', version: card && card.version_tag || '未標註',\n            created: card && card.created || '', base: card && card.base ? card.base.name : '', rank: card && card.applicable ? card.applicable.rank : null,\n            capabilities: card && Array.isArray(card.capabilities) ? card.capabilities : [], limits: card && Array.isArray(card.known_limits) ? card.known_limits : [],\n            training: card && card.training ? { rows: card.training.rows, domains: card.training.domains || [], sources: card.training.sources || '' } : null,\n            metrics\n        };\n    }\n\n    // ---- 登錄表（lora_registry_core 的 status() 形狀，§21.5）----\n    // 真實模型：容量以 rank 計（slotCapacity，已用 usedRank，剩 freeRank），不是編號槽。\n    // 權威規則在登錄表本身（pin、推論中計數、容量、相容性）；這裡只把它的狀態換成畫面列與按鈕提示。\n    function sizeText(b) {\n        if (!Number.isFinite(b)) return '未知';\n        const u = ['位元組', 'KB', 'MB', 'GB']; let x = b, i = 0; while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }\n        return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + u[i];\n    }\n    const timeText = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '從未使用');\n\n    function budgetOf(status) {\n        const s = status || {};\n        return { slotCapacity: s.slotCapacity, usedRank: s.usedRank, freeRank: s.freeRank, maxActive: s.maxActive, usedBytes: s.usedBytes, budget: s.budget, text: 'rank ' + (s.usedRank === undefined ? '?' : s.usedRank) + ' / ' + (s.slotCapacity === undefined ? '?' : s.slotCapacity) + '，剩 ' + (s.freeRank === undefined ? '?' : s.freeRank) };\n    }\n\n    // 每個已註冊的 LoRA 一列：是否載入、推論中計數、釘選、最後使用時間、按鈕能不能按（與原因）\n    function rowsFromStatus(status) {\n        const s = status || {}, slots = Array.isArray(s.slots) ? s.slots : [], reg = Array.isArray(s.registered) ? s.registered : [];\n        const live = new Map(slots.map((x) => [x.id, x]));\n        return reg.map((r) => {\n            const sl = live.get(r.id) || null, loaded = !!sl, pinned = !!r.pinned, inUse = sl && Number.isFinite(sl.inUse) ? sl.inUse : 0;\n            const reject = r.compat === 'reject' ? (Array.isArray(r.compatReasons) && r.compatReasons.length ? r.compatReasons.join('；') : '相容性檢查不通過') : '';\n            const actions = {\n                load: loaded ? { ok: false, reason: '已經載入' } : reject ? { ok: false, reason: reject } : r.enabled === false ? { ok: false, reason: '已停用：請先啟用' } : { ok: true },\n                unload: !loaded ? { ok: false, reason: '目前沒有載入' } : pinned ? { ok: false, reason: '已釘選：先取消釘選才能卸載' } : inUse > 0 ? { ok: false, reason: '推論中（計數 ' + inUse + '）' } : { ok: true },\n                remove: loaded ? { ok: false, reason: '載入中不能移除：請先卸載' } : { ok: true },\n                replace: loaded ? { ok: false, reason: '已經載入' } : reject ? { ok: false, reason: reject } : { ok: true, note: '替換會重建推論 session（桌面約 2 秒；網頁版重新併權重，數秒到數十秒）' },\n                pin: { ok: true, label: pinned ? '取消釘選' : '釘選' },\n                enable: { ok: true, label: r.enabled === false ? '啟用' : '停用' }\n            };\n            return {\n                id: r.id, name: r.name || r.id, version: r.version || '未標註', base: r.base || '未標註', rank: r.rank, size: sizeText(r.size),\n                sizeBytes: r.size, loaded, pinned, inUse, slot: null, lastUsed: timeText(sl ? sl.lastUsed : NaN),\n                source: r.source || '未標註', enabled: r.enabled !== false, compat: r.compat || 'ok', compatReasons: Array.isArray(r.compatReasons) ? r.compatReasons : [],\n                domains: Array.isArray(r.domains) ? r.domains : [], triggers: Array.isArray(r.triggers) ? r.triggers : [], description: r.description || '',\n                gate: r.gate && typeof r.gate === 'object' ? r.gate : null, evalWin: r.eval && Array.isArray(r.eval.win) ? r.eval.win : null, evalLose: r.eval && Array.isArray(r.eval.lose) ? r.eval.lose : null,\n                evalBlocked: r.eval && Array.isArray(r.eval.blocked) ? r.eval.blocked : null,\n                evalNegs: r.eval && r.eval.negs && typeof r.eval.negs === 'object' && Object.keys(r.eval.negs).length ? r.eval.negs : null,\n                // 自動選用與否（與登錄表 select() 的規則一致）：有評量未過就只能手動選\n                autoSelect: !(r.eval && Array.isArray(r.eval.blocked) && r.eval.blocked.length),\n                location: r.location || '', created: timeText(Number(r.added)), actions,\n                slotRank: r.slotRank != null ? r.slotRank : r.rank, compatWarnings: Array.isArray(r.compatWarnings) ? r.compatWarnings : [], limits: Array.isArray(r.limits) ? r.limits : [], evalMetrics: r.evalMetrics || null\n            };\n        });\n    }\n\n    // 替換進行中（status.replacing = {out, in}，完成或失敗後為 null）→ 畫面的替換中文字；沒有就回空字串\n    function busyText(status) {\n        const r = status && status.replacing;\n        return r && r.out && r.in ? '替換中：' + r.out + ' → ' + r.in + '（完成前，列表的載入狀態可能暫時不準）' : '';\n    }\n\n    // 登錄表的 model card（卡片用）：能力標籤、觸發字、相容性與原因、評量的贏與輸清單\n    function cardFromRegistered(r) {\n        const row = rowsFromStatus({ registered: [r] })[0];\n        return Object.assign({}, row, { hasRegistryCard: true });\n    }\n\n    // 卡片揭露：已知限制裡提到退步、未量、沒有量、不可用於的，要在最上面標出來（不能藏在清單底下）\n    // 「沒有保證」「偏向」「範圍外」是 decompose-r4-v2 等卡片的實際用語（範圍外沒量、負例偏少可能偏向判 ok），也要標出來\n    const DISCLOSURE_RE = /退步|未量|沒有量|沒有評量|沒有保證|偏向|範圍外|不可用於|不能用於|不可以用於|不可用|不可以/;\n    function disclosuresOf(limits) { return (Array.isArray(limits) ? limits : []).filter((x) => DISCLOSURE_RE.test(String(x))); }\n    // 評量未過：登錄不會自動選用（只能手動選），原因列在卡片頂端\n    const evalBlockBanner = (bl) => (Array.isArray(bl) && bl.length ? '<div class=\"warn\"><b>評量未過（不自動選用，可手動選）：</b><ul>' + bl.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : '');\n    const discBanner = (limits) => { const d = disclosuresOf(limits); return d.length ? '<div class=\"warn\"><b>卡片揭露（' + d.length + ' 項）：</b><ul>' + d.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : ''; };\n\n    // 評量數字的一行文字（只用 card 的 split_legal_rate／fc_format_rate；沒有的寫無資料）\n    function evalLinesHTML(ev) {\n        if (!ev) return '<div class=\"na\">無資料（沒有評量數字）</div>';\n        const lines = Object.keys(METRIC_KEYS).map((k) => { const m = ev[k]; return m && isNum01(m.base) && isNum01(m.tuned) ? '<div>' + esc(METRIC_KEYS[k]) + '：' + esc(Math.round(m.base * 1000) / 10) + '% → ' + esc(Math.round(m.tuned * 1000) / 10) + '%（n=' + esc(m.n) + '）</div>' : null; }).filter(Boolean);\n        return lines.length ? lines.join('') : '<div class=\"na\">無資料（沒有評量數字）</div>';\n    }\n\n    // 版本比較的表（diffSummaries 的結果）：有差異的列加粗\n    function renderCompareHTML(diff) {\n        if (!diff) return '<div class=\"na\">無資料（沒有可比較的版本）</div>';\n        const rows = diff.rows.map((r) => '<tr' + (r.changed ? ' class=\"on\"' : '') + '><td>' + esc(r.field) + '</td><td>' + esc(r.a) + '</td><td>' + esc(r.b) + '</td><td>' + (r.changed ? '<b>有差異</b>' : '相同') + '</td></tr>').join('');\n        const lim = (diff.limitsAdded.length || diff.limitsRemoved.length)\n            ? '<div>已知限制：新增 ' + esc(diff.limitsAdded.join('；') || '無') + '；移除 ' + esc(diff.limitsRemoved.join('；') || '無') + '</div>' : '<div>已知限制：相同</div>';\n        return '<div class=\"card\"><b>版本比較' + (diff.same ? '（沒有差異）' : '') + '</b><table><tr><th>項目</th><th>A</th><th>B</th><th>結果</th></tr>' + rows + '</table>' + lim + '</div>';\n    }\n\n    // ---- HTML ----\n    function cardHTML(s) {\n        const v = s.ok ? '' : '<div class=\"err\">model card 有 ' + s.errors.length + ' 處需要修正：' + esc(s.errors.join('；')) + '</div>';\n        const caps = s.capabilities.length ? '<ul>' + s.capabilities.map((c) => '<li><b>' + esc(c.label) + '</b>' + (c.desc ? '：' + esc(c.desc) : '') + '</li>').join('') + '</ul>' : '<div class=\"na\">無資料（沒有列出能力）</div>';\n        const mets = s.metrics.map((m) => m.available\n            ? '<tr><td>' + esc(m.label) + '</td><td>' + esc(m.base) + '%</td><td>' + esc(m.tuned) + '%</td><td>' + (m.deltaPts > 0 ? '+' : '') + esc(m.deltaPts) + ' 點（' + esc(m.verdict) + '）</td><td>' + esc(m.n) + ' 題' + (m.warn ? '<div class=\"warn\">' + esc(m.warn) + '</div>' : '') + '</td></tr>'\n            : '<tr><td>' + esc(m.label) + '</td><td colspan=\"4\"><span class=\"na\">無資料（' + esc(m.reason) + '）</span></td></tr>').join('');\n        const lim = s.limits.length ? '<ul>' + s.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<div class=\"na\">無資料（card 沒有列已知限制）</div>';\n        const tr = s.training ? '<div>訓練列數：' + esc(s.training.rows) + '；領域：' + esc(s.training.domains.map((d) => d.domain + ' ' + d.rows).join('、') || '無資料') + '</div><div>來源摘要：' + esc(s.training.sources || '無資料') + '</div>' : '<div class=\"na\">無資料（沒有訓練資料摘要）</div>';\n        return '<div class=\"card\"><div class=\"ttl\">' + esc(s.name) + '</div>' + v + discBanner(s.limits) +\n            '<div class=\"intro\">' + esc(s.intro || '無資料（沒有介紹）') + '</div>' +\n            '<div class=\"kv\">版本 ' + esc(s.version) + '・基底 ' + esc(s.base) + (s.rank !== null ? '・rank ' + esc(s.rank) : '') + '・建立 ' + esc(s.created) + '</div>' +\n            '<h5>具備的能力</h5>' + caps +\n            '<h5>評量（基底 vs 微調）</h5><table><tr><th>項目</th><th>基底</th><th>微調</th><th>差距</th><th>樣本</th></tr>' + mets + '</table>' +\n            '<h5>訓練資料摘要</h5>' + tr + '<h5>已知限制</h5>' + lim + '</div>';\n    }\n\n    function registryCardHTML(r) {\n        const chips = (xs) => (xs && xs.length ? xs.map((x) => '<span class=\"chip\">' + esc(x) + '</span>').join('') : '<span class=\"na\">無資料</span>');\n        const comp = (r.gate && !r.gate.pass ? '<div class=\"warn\">未通過把關：' + esc(r.gate.reason) + '</div>' : '')\n            + (r.compat === 'reject' ? '<div class=\"err\">相容性不通過：' + esc(r.compatReasons.join('；') || '未說明') + '</div>' : '')\n            + (r.compatWarnings && r.compatWarnings.length ? '<div class=\"warn\">相容性提醒：' + esc(r.compatWarnings.join('；')) + '</div>' : '')\n            + (r.compat === 'warn' && r.compatReasons.length ? '<div class=\"warn\">相容性提醒：' + esc(r.compatReasons.join('；')) + '</div>' : '');\n        const ev = r.evalMetrics ? evalLinesHTML(r.evalMetrics) : ((r.evalWin || r.evalLose) ? '<div>評量：贏 ' + esc((r.evalWin || []).join('、') || '無') + '；輸 ' + esc((r.evalLose || []).join('、') || '無') + '</div>' : '<div class=\"na\">無資料（沒有評量結果）</div>');\n        const lim = r.limits && r.limits.length ? '<h5>已知限制</h5><ul>' + r.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';\n        // 負例（標準答案 ok=false）答對數：退化答案的證據，寫出分子與分母（例如 0/39）\n        const negLines = r.evalNegs ? Object.keys(r.evalNegs).map((g) => { const x = r.evalNegs[g]; return '<div>' + esc(g) + '：負例答對 ' + esc(x.tuned) + '/' + esc(x.n) + (x.base !== null && x.base !== undefined ? '（基底 ' + esc(x.base) + '/' + esc(x.n) + '）' : '') + '</div>'; }).join('') : '';\n        const negBlock = negLines ? '<h5>負例</h5>' + negLines : '';\n        return '<div class=\"card\"><div class=\"ttl\">' + esc(r.name) + '</div>' + evalBlockBanner(r.evalBlocked) + discBanner(r.limits) + '<div class=\"intro\">' + esc(r.description || '無資料（沒有說明）') + '</div>' +\n            '<div class=\"kv\">版本 ' + esc(r.version) + '・基底 ' + esc(r.base) + '・訓練秩 ' + esc(r.rank) + '・槽寬 ' + esc(r.slotRank) + '・' + esc(r.size) + '・來源 ' + esc(r.source) + (r.location ? '・位置 ' + esc(r.location) : '') + '</div>' +\n            comp + '<h5>能力（適用領域）</h5><div>' + chips(r.domains) + '</div><h5>觸發字</h5><div>' + chips(r.triggers) + '</div><h5>評量</h5>' + ev + negBlock + lim + '</div>';\n    }\n\n    function renderLoraManageHTML(model) {\n        const m = model || {};\n        const bud = m.budget ? '<div class=\"kv\">容量：' + esc(m.budget.text) + (m.budget.maxActive !== undefined ? '・同時載入上限 ' + esc(m.budget.maxActive) : '') + '</div>' : '';\n        const busy = m.busy ? '<div class=\"warn\">替換中：' + esc(m.busy) + '</div>' : '';\n        const btn = (name, label, a, id) => '<button class=\"act\" data-lora-action=\"' + esc(name) + '\" data-id=\"' + esc(id) + '\"' + (a && a.ok ? '' : ' disabled title=\"' + esc(a && a.reason) + '\"') + '>' + esc(label) + '</button>';\n        const rows = (m.rows || []).map((r) => {\n            const state = r.loaded ? '<span class=\"badge b-done\">載入中（推論中 ' + esc(r.inUse) + '）</span>' : '<span class=\"na\">未載入</span>';\n            const flags = (r.pinned ? '<span class=\"badge\">釘選</span> ' : '') + (r.enabled ? '' : '<span class=\"badge\">停用</span> ') + (r.compat !== 'ok' ? '<span class=\"badge b-fail\">相容 ' + esc(r.compat) + '</span>' : '')\n                + (r.autoSelect === false ? '<span class=\"badge b-fail\" title=\"' + esc((r.evalBlocked || []).join('；')) + '\">評量未過（僅手動選）</span>' : '');\n            return '<tr class=\"' + (r.loaded ? 'on' : '') + '\"><td><b>' + esc(r.name) + '</b><div class=\"id\">' + esc(r.id) + '</div>' + flags + '</td><td>' + esc(r.base) + '・rank ' + esc(r.rank) + '</td><td>' + esc(r.size) + '</td><td>' + esc(r.version) + '</td><td>' + state + '</td><td>' + esc(r.lastUsed) + '</td><td>' +\n                '<button class=\"act\" data-lora-action=\"card\" data-id=\"' + esc(r.id) + '\">介紹</button> ' +\n                btn('load', '載入', r.actions.load, r.id) + ' ' + btn('unload', '卸載', r.actions.unload, r.id) + ' ' + btn('pin', r.actions.pin.label, r.actions.pin, r.id) + ' ' + btn('enable', r.actions.enable.label, r.actions.enable, r.id) + ' ' + btn('replace', '替換', r.actions.replace, r.id) + ' ' + btn('remove', '移除', r.actions.remove, r.id) + '</td></tr>';\n        }).join('');\n        const table = rows ? '<table><tr><th>LoRA</th><th>基底</th><th>大小</th><th>版本</th><th>狀態</th><th>最後使用</th><th>操作</th></tr>' + rows + '</table>' : '<div class=\"na\">無資料（還沒有註冊的 LoRA）</div>';\n        const regCard = m.registryCard ? registryCardHTML(m.registryCard) : '';\n        const card = m.card ? cardHTML(m.card) : '';\n        return '<div class=\"lora-manage\"><div class=\"ttl\">LoRA 管理</div>' + bud + busy + table + regCard + card + '</div>';\n    }\n\n    // 內建 LoRA 卡片（DESIGN §33 批 3）：總開關、六顆卡片（用途、評量、限制、已下載大小、啟用、下載／刪除重下）、被把關擋下的原因、下載失敗的原因。\n    // v 來自 studio_server_core 的 GET /api/builtin：{ok, available, master, source, note, entries:[…], message}。所有外部字串跳脫。\n    function builtinCardsHTML(v) {\n        const head = '<div class=\"grp\">內建 LoRA（預設使用）</div>';\n        if (!v) return '';\n        if (v.available === false) return head + '<div class=\"na\">' + esc(v.message || '只有桌面版啟用') + '</div>';\n        if (!v.ok) return head + '<div class=\"warn\">' + esc(v.message || '抓不到內建清單') + '</div><button class=\"act\" data-builtin-action=\"refresh\">重新抓清單</button>';\n        const note = v.source === 'cache' && v.note ? '<div class=\"warn\">' + esc(v.note) + '</div>' : '';\n        const master = '<label><input type=\"checkbox\" data-builtin-action=\"master\"' + (v.master ? ' checked' : '') + '> 使用內建 LoRA 強化（總開關）</label>';\n        const cards = (v.entries || []).map((e) => {\n            const dl = e.downloaded ? '已下載 ' + sizeText(e.downloadedBytes) + '（可刪除，之後會重新下載）' : '未下載（第一次被路由選到時才下載，約 ' + esc(e.sizeMB) + ' MB）';\n            const prog = e.progress ? '<div class=\"kv\">下載中：第 ' + esc(e.progress.part) + ' ／ ' + esc(e.progress.parts) + ' 片</div>' : '';\n            const blocked = e.gatePass ? '' : '<div class=\"warn\">被把關擋下，不會自動使用：' + esc(e.note) + '</div>';\n            const failed = e.failed ? '<div class=\"err\">上次下載失敗：' + esc(e.failed) + '</div>' : '';\n            const lim = (e.limits || []).length ? '<h5>已知限制</h5><ul>' + e.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';\n            const act = e.downloaded\n                ? '<button class=\"act\" data-builtin-action=\"delete\" data-id=\"' + esc(e.id) + '\">刪除（之後重新下載）</button>'\n                : '<button class=\"act\" data-builtin-action=\"fetch\" data-id=\"' + esc(e.id) + '\"' + (e.progress ? ' disabled' : '') + '>下載</button>';\n            return '<div class=\"card\"><div class=\"ttl\">' + esc(e.name) + '</div><div class=\"intro\">用途：' + esc(e.purpose || '無資料') + '</div>' +\n                '<div class=\"kv\">評量：' + esc(e.evalSummary || '無資料') + '</div>' + blocked + failed + prog +\n                '<div class=\"kv\">' + dl + '</div>' + lim +\n                '<label><input type=\"checkbox\" data-builtin-action=\"enable\" data-id=\"' + esc(e.id) + '\"' + (e.enabled ? ' checked' : '') + (v.master ? '' : ' disabled') + '> 啟用這顆</label> ' + act + '</div>';\n        }).join('');\n        return head + note + '<div class=\"kv\">' + master + '</div>' + cards + '<button class=\"act\" data-builtin-action=\"refresh\">重新抓清單</button>';\n    }\n\n    // LoRA 介紹（model card，§21）：summarizeCard 的結果 → HTML（所有外部字串跳脫；沒有的評量寫「無資料」）\n    function cardIntroHTML(c) {\n        if (!c) return '<div class=\"todo\">沒有介紹資料</div>';\n        const list = (xs, f) => (xs && xs.length ? '<ul>' + xs.map((x) => '<li>' + esc(f(x)) + '</li>').join('') + '</ul>' : '<div class=\"todo\">沒有</div>');\n        const head = esc(c.name || '') + '　版本 ' + esc(c.version || '未標註') + '　基底 ' + esc(c.base || '未標註') + (c.rank !== null && c.rank !== undefined ? '　rank ' + esc(c.rank) : '');\n        const errs = c.errors && c.errors.length ? '<div class=\"warn\">model_card 有問題：' + esc(c.errors.join('；')) + '</div>' : '';\n        const metrics = (c.metrics || []).map((m) => (m.available\n            ? m.label + '：' + m.base + '% → ' + m.tuned + '%（' + m.verdict + '，' + m.deltaPts + ' 個百分點，' + m.n + ' 題）' + (m.warn ? '　⚠ ' + m.warn : '')\n            : m.label + '：無資料（' + m.reason + '）'));\n        return '<div class=\"card\"><b>' + head + '</b>' + discBanner(c.limits)\n            + (c.intro ? '<div>' + esc(c.intro) + '</div>' : '') + errs\n            + '<div class=\"grp\">會附帶的能力</div>' + list(c.capabilities, (k) => (typeof k === 'string' ? k : (k.label || k.id || '') + (k.desc ? '：' + k.desc : '')))\n            + '<div class=\"grp\">已知限制</div>' + list(c.limits, (t) => String(t))\n            + '<div class=\"grp\">評量（基底 → 微調；沒有的寫無資料）</div>' + list(metrics, (x) => x)\n            + '</div>';\n    }\n\n    // 逾時包裝：超過 ms 還沒回應就以錯誤結束（畫面要顯示錯誤，不能一直空白等）\n    function withTimeout(p, ms, what) {\n        let timer = null;\n        const limit = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(String(what || '請求') + '逾時（超過 ' + Math.round(ms / 1000) + ' 秒沒有回應）')), ms); });\n        return Promise.race([Promise.resolve(p), limit]).finally(() => clearTimeout(timer));\n    }\n    // 錯誤文字：哪一步、錯誤訊息、耗時（毫秒）\n    function errorText(step, err, elapsedMs) {\n        const msg = err && err.message ? err.message : String(err === undefined || err === null ? '未知錯誤' : err);\n        return String(step || '步驟') + '失敗：' + msg + '（耗時 ' + Math.max(0, Math.round(Number(elapsedMs) || 0)) + ' 毫秒）';\n    }\n\n    return { CARD_FORMAT, CARD_VERSION, METRIC_KEYS, validateModelCard, summarizeCard, budgetOf, busyText, rowsFromStatus, cardFromRegistered, renderLoraManageHTML, builtinCardsHTML, cardIntroHTML, sizeText, timeText, disclosuresOf, renderCompareHTML, evalLinesHTML, registryCardHTML, withTimeout, errorText };\n}));\n";
 const FA_STUDIO_PIPELINE_VIEW_SRC = "'use strict';\n/* 流程總覽的畫面產生器（純函式，回 HTML 字串；所有外部字串都先跳脫）。設計見 DESIGN.TODO.offline-training-studio.md §19。\n *   renderPipelineHTML(view, advice)  view＝GET /api/pipeline 的回傳；advice＝GET /api/advice 的回傳（可省）\n * 規則：資料沒有就寫「無資料」（附缺什麼）；功能沒做就寫「尚未實作」（附阻礙），不假裝可用。\n */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioPipelineView = factory();\n}(typeof self !== 'undefined' ? self : this, function () {\n    const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n    const NA = (why) => '<span class=\"na\">無資料' + (why ? '（' + esc(why) + '）' : '') + '</span>';\n    const NOT_IMPL = (why) => '<span class=\"unimpl\">尚未實作' + (why ? '：' + esc(why) : '') + '</span>';\n    const STATE_CLASS = { '待做': 'todo', '進行中': 'run', '完成': 'done', '失敗': 'fail', '略過': 'skip' };\n\n    function fmtSec(sec) {\n        if (sec === null || sec === undefined || !Number.isFinite(sec)) return null;\n        const s = Math.max(0, Math.round(sec)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;\n        const pad = (x) => (x < 10 ? '0' + x : String(x));\n        return h ? h + ':' + pad(m) + ':' + pad(r) : pad(m) + ':' + pad(r);\n    }\n    function fmtBytes(b) {\n        if (b === null || b === undefined || !Number.isFinite(b)) return null;\n        const units = ['位元組', 'KB', 'MB', 'GB']; let x = b, i = 0;\n        while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }\n        return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + units[i];\n    }\n    const num = (x) => (Number.isFinite(x) ? String(x) : null);\n\n    function stageCard(s) {\n        const cls = STATE_CLASS[s.state] || 'todo';\n        const parts = [];\n        if (s.unimplemented) parts.push(NOT_IMPL(s.reason));\n        else if (s.reason) parts.push('<div class=\"why\">' + esc(s.reason) + '</div>');\n        if (s.products && s.products.length) {\n            const p = s.products[0];\n            parts.push('<div class=\"prod\">產物：' + esc(p.count) + ' 筆・' + esc(p.files) + ' 個檔案・sha256 ' + esc(p.sha256 || '') + '</div>');\n        }\n        const el = fmtSec(s.elapsedMs === null || s.elapsedMs === undefined ? null : s.elapsedMs / 1000);\n        if (el) parts.push('<div class=\"el\">耗時 ' + esc(el) + '</div>');\n        if (s.lookup && s.state === '略過') parts.push('<div class=\"why\">' + esc(s.note || '') + '</div>');\n        return '<div class=\"stg st-' + cls + (s.unimplemented ? ' unimpl' : '') + '\" data-stage=\"' + esc(s.id) + '\">' +\n            '<div class=\"hd\"><span class=\"nm\">' + esc(s.label) + '</span><span class=\"badge b-' + cls + '\">' + esc(s.state) + '</span></div>' + parts.join('') + '</div>';\n    }\n\n    function liveBlock(view) {\n        const L = view.live, memTxt = fmtBytes(view.memory && view.memory.lastBytes);\n        if (!L) return '<div class=\"live\">' + NA('沒有訓練紀錄：請指定訓練資料夾（run）') + '</div>';\n        const pct = L.pct;\n        const bar = pct === null || pct === undefined ? '' : '<div class=\"bar\"><span style=\"width:' + Math.max(0, Math.min(100, pct)) + '%\"></span></div>';\n        const row = (k, v) => '<div class=\"kv\"><span class=\"k\">' + esc(k) + '</span><span class=\"v\">' + (v === null || v === undefined || v === '' ? NA() : v) + '</span></div>';\n        const stepTxt = L.step !== null && L.total !== null ? esc(L.step) + ' / ' + esc(L.total) + '（' + esc(pct) + '%）' : null;\n        const lossTxt = L.loss !== null ? esc(L.loss) + (L.lossFirst !== null ? '（第一次 ' + esc(L.lossFirst) + '）' : '') : null;\n        const secTxt = L.secPerStep !== null ? esc(Number(L.secPerStep).toFixed(2)) + ' 秒／步（' + esc(L.secSource) + '）' : null;\n        const etaTxt = fmtSec(L.etaSec) ? fmtSec(L.etaSec) + '（估）' : null;\n        const memRow = memTxt ? row('記憶體（子行程 RSS）', esc(memTxt) + '，峰值 ' + esc(fmtBytes(view.memory.peakBytes))) : row('記憶體', NA(view.memoryReason || '沒有取樣'));\n        const errTxt = L.logState === '失敗' && L.errorText ? '<div class=\"err\">' + esc(L.errorText) + '</div>' : '';\n        return '<div class=\"live\"><div class=\"ls\">日誌狀態：' + esc(L.logState) + '</div>' + bar +\n            row('步數', stepTxt) + row('loss', lossTxt) + row('每步耗時', secTxt) + row('預估剩餘', etaTxt) + row('已經過', fmtSec(L.elapsedSec)) + memRow + errTxt + '</div>';\n    }\n\n    function exportBlock(view) {\n        const x = view.export; if (!x) return '';\n        const opts = (x.options || []).map((o) => '<tr><td>' + esc(o.format.toUpperCase()) + '</td><td>' + esc(o.quant) + '</td><td>' +\n            (o.available ? '可用' : NOT_IMPL(o.reason)) + '</td></tr>').join('');\n        const head = x.default ? '預設格式：' + esc(x.default.toUpperCase()) + '（' + esc(x.quant) + '，' + (x.env === 'web' ? '網頁' : '桌面本機') + '）' : NOT_IMPL(x.reason);\n        return '<div class=\"export\"><div class=\"ls\">匯出格式</div><div>' + head + '</div><table><tr><th>格式</th><th>量化</th><th>狀態</th></tr>' + opts + '</table></div>';\n    }\n\n    function adviceBlock(advice) {\n        if (!advice) return '<div class=\"advice\">' + NA('還沒有評量輸出；在「評量」跑完後再來看') + '</div>';\n        if (advice.ok === false) return '<div class=\"advice\">' + '<span class=\"err\">' + esc(advice.error || '建議失敗') + '</span></div>';\n        const sug = advice.suggestions || [], ins = advice.insufficient || [];\n        const items = sug.map((s) => '<li class=\"sg sev-' + esc(s.severity) + '\"><div class=\"tx\">' + esc(s.text) + '</div>' +\n            '<div class=\"ev\">依據：' + esc(s.evidence && s.evidence.source) + '</div>' +\n            '<button class=\"act\" data-action=\"' + esc(s.action) + '\" data-target=\"' + esc(s.name) + '\" title=\"' + esc(s.actionHint) + '\">' + esc(s.actionLabel) + '</button></li>').join('');\n        const missing = ins.map((i) => '<li class=\"na\">' + esc(i.name) + '：' + (i.rule === 'position-bias' ? '無資料（' + esc(i.reason) + '）' : esc(i.reason)) + '</li>').join('');\n        return '<div class=\"advice\">' + (sug.length ? '<ul>' + items + '</ul>' : '<div class=\"ok\">目前沒有需要加強的項目（依現有的評量門檻）。</div>') +\n            (ins.length ? '<div class=\"ls\">證據不足，暫不建議</div><ul>' + missing + '</ul>' : '') + '</div>';\n    }\n\n    function renderPipelineHTML(view, advice) {\n        if (!view || view.ok === false) return '<div class=\"err\">' + esc((view && view.error) || '流程總覽讀取失敗') + '</div>';\n        const stages = (view.stages || []).map(stageCard).join('<div class=\"arrow\">→</div>');\n        const src = view.source || {};\n        const srcTxt = '資料來源：' + (src.manifest ? '資產 ' + esc(src.asset) : NA('沒有資產')) + '・訓練紀錄 ' + (src.log ? '已讀取 ' + esc(src.runDir) : NA('沒有 train.log'));\n        return '<div class=\"pipe\"><div class=\"ttl\">' + esc(view.label) + ' 流程</div><div class=\"src\">' + srcTxt + '</div>' +\n            '<div class=\"flow\">' + stages + '</div>' +\n            '<h4>即時狀態</h4>' + liveBlock(view) +\n            exportBlock(view) +\n            '<h4>下一次該加強什麼</h4>' + adviceBlock(advice) + '</div>';\n    }\n\n    return { esc, fmtSec, fmtBytes, renderPipelineHTML, stageCard, liveBlock, adviceBlock, exportBlock };\n}));\n";
@@ -55543,7 +55543,12 @@ const holder = {};
     function summaryOf(name, description) { return B.shortOf(name, description, null).slice(0, SUMMARY_MAX + 20); }
     function keywordsOf(name, description) {
         const words = String(name).split('_').filter((w) => w.length >= 2);
-        for (const w of B.tokens(String(description || '')).values()) { words.push(w); if (words.length > 160) break; }
+        const d = String(description || '');
+        // 【…】裡寫的是使用者會說的詞（例如 fap_list_files、repo_map 的描述），先收進關鍵詞：
+        // 不然後面的長說明先佔滿 KEYWORD_MAX，這些詞就進不了索引（2026-12-04 實測：「看專案有什麼」完全比對不到 repo_map）
+        const hints = (d.match(/【[^】]*】/g) || []).join(' ');
+        for (const w of B.tokens(hints).values()) words.push(w);
+        for (const w of B.tokens(d).values()) { words.push(w); if (words.length > 160) break; }
         return Array.from(new Set(words)).slice(0, KEYWORD_MAX);
     }
     // catalog → index。core：常駐完整 schema 的工具名（索引裡不列）。回傳：
@@ -80858,6 +80863,277 @@ const holder = {};
 return holder.FaFapOverview;
 })();
 /* FAPOVERVIEW-END */
+/* PROJHANDOFF-BEGIN */
+const FaProjectHandoff = (function () {
+const holder = {};
+holder.FaReviewRules = {
+  "_note": "程式碼審查的靜態分析規則表（project_handoff_core.js 讀）。只產生候選；判斷由 AI 逐條做（封閉題）。可擴充：加一條物件即可。pattern 是 JavaScript 正規表示式字串，逐行比對。",
+  "exclude": [
+    "(^|/)node_modules/",
+    "(^|/)vendor/",
+    "(^|/)dist/",
+    "(^|/)build/",
+    "\\.min\\.js$",
+    "(^|/)\\.git/"
+  ],
+  "entryNames": ["main", "default", "index", "app", "module", "exports", "handler", "render", "init", "setup", "run", "test", "describe", "it"],
+  "rules": [
+    { "id": "todo-marker", "category": "沒寫完", "pattern": "\\b(TODO|FIXME|XXX)\\b|寫到一半|未完成|做一半", "reason": "程式裡留有待辦、未完成或修正標記", "confidence": "high" },
+    { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "reason": "只丟「未實作」例外", "confidence": "high" },
+    { "id": "empty-function-body", "category": "沒寫完", "pattern": "function\\s+[A-Za-z_$][\\w$]*\\s*\\([^)]*\\)\\s*\\{\\s*\\}", "reason": "空函式本體", "confidence": "medium" },
+    { "id": "python-placeholder", "category": "沒寫完", "languages": ["\\.py$"], "pattern": "^\\s*(pass|\\.\\.\\.)\\s*(#.*)?$", "reason": "Python 佔位（pass 或 ...）", "confidence": "low" },
+    { "id": "silent-catch", "category": "沒寫完", "pattern": "catch\\s*(\\([^)]*\\))?\\s*\\{\\s*\\}", "reason": "catch 空白吞掉錯誤", "confidence": "medium" },
+    { "id": "eval-call", "category": "安全性", "pattern": "(^|[^\\w$.])eval\\s*\\(", "reason": "eval 執行字串，有注入風險", "confidence": "medium" },
+    { "id": "new-function", "category": "安全性", "pattern": "new\\s+Function\\s*\\(", "reason": "new Function 執行字串", "confidence": "medium" },
+    { "id": "exec-concat", "category": "安全性", "pattern": "(exec|execSync|spawn|spawnSync)\\s*\\([^)]*\\+", "reason": "指令用字串串接，可能含使用者輸入", "confidence": "medium" },
+    { "id": "sql-concat", "category": "安全性", "pattern": "(SELECT|INSERT|UPDATE|DELETE)\\s[^'\"`]*['\"`]\\s*\\+", "flags": "i", "reason": "SQL 字串串接，可能有注入風險", "confidence": "medium" },
+    { "id": "hardcoded-secret", "category": "安全性", "pattern": "(api[_-]?key|secret|password|token)\\s*[:=]\\s*['\"][A-Za-z0-9_\\-]{12,}['\"]", "flags": "i", "skipIfMatches": "process\\.env|example|placeholder|<", "reason": "寫死的金鑰或密碼", "confidence": "medium" },
+    { "id": "tls-verify-off", "category": "安全性", "pattern": "rejectUnauthorized\\s*:\\s*false|NODE_TLS_REJECT_UNAUTHORIZED", "reason": "關掉憑證驗證", "confidence": "high" },
+    { "id": "innerhtml-assign", "category": "安全性", "pattern": "\\.innerHTML\\s*(\\+?=)\\s*(?!['\"`]\\s*['\"`];)", "skipIfMatches": "escape|sanitize|esc\\(", "reason": "innerHTML 直接插入，未跳脫的內容可能造成 XSS", "confidence": "low" },
+    { "id": "path-concat", "category": "安全性", "pattern": "(readFile|readFileSync|writeFile|writeFileSync|createReadStream)\\s*\\([^)]*\\+\\s*(req|params|query|input|body|args|userPath)", "reason": "路徑直接拼接外部輸入，可能跳出資料夾", "confidence": "medium" }
+  ]
+};
+(function (module, self) {
+// 專案接手核心（純函式，無 DOM／無磁碟）：交接檔探索、待辦對帳分類、設計索引解析與驗證、
+// 索引完整性比對、靜態分析候選（沒寫完／沒用到／安全性）、審查報告排序。
+// 走訪與讀檔在呼叫端做；這裡只吃資料、回資料。UMD。
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(require('./review_rules.json'));
+    else root.FaProjectHandoff = factory(root.FaReviewRules || {});
+})(typeof self !== 'undefined' ? self : this, function (RULES_IN) {
+    'use strict';
+    const RULES = Array.isArray(RULES_IN.rules) ? RULES_IN : (RULES_IN.default || RULES_IN);
+
+    // ───── 交接類檔案 ─────
+    // 不分大小寫；DESIGN-INDEX 的變體：DESIGN-INDEX、DESIGN_INDEX、DESIGN.INDEX、DESIGNINDEX。
+    const HANDOFF_PATTERNS = [
+        { kind: 'handoff', re: /^handoff[^/]*\.md$/i },
+        { kind: 'todo', re: /^todo[^/]*\.md$/i },
+        { kind: 'harness', re: /^harness\.md$/i },
+        { kind: 'claude', re: /^claude\.md$/i },
+        { kind: 'design-index', re: /^design[-_.]?index[^/]*\.md$/i },
+        { kind: 'design', re: /^design[^/]*\.md$/i },
+    ];
+    const HANDOFF_DIRS = ['', 'docs'];
+    const KIND_ORDER = { 'design-index': 0, handoff: 1, todo: 2, harness: 3, claude: 4, design: 5 };
+
+    function baseName(rel) { const s = String(rel || '').replace(/\\/g, '/'); return s.slice(s.lastIndexOf('/') + 1); }
+    function dirOf(rel) { const s = String(rel || '').replace(/\\/g, '/'); const i = s.lastIndexOf('/'); return i < 0 ? '' : s.slice(0, i); }
+    function classifyHandoff(rel) {
+        const d = dirOf(rel), b = baseName(rel);
+        if (!HANDOFF_DIRS.includes(d.toLowerCase())) return null;
+        for (const p of HANDOFF_PATTERNS) if (p.re.test(b)) return p.kind;
+        return null;
+    }
+    // entries：[{rel, type:'file'|'directory', mtime?, size?}]。回傳：依 kind 順序、同類依 mtime 新到舊。
+    function findHandoffDocs(entries) {
+        const out = [];
+        for (const e of entries || []) {
+            if (!e || e.type !== 'file') continue;
+            const kind = classifyHandoff(e.rel);
+            if (kind) out.push({ rel: String(e.rel).replace(/\\/g, '/'), kind, mtime: Number(e.mtime) || 0, size: Number(e.size) || 0 });
+        }
+        out.sort((a, b) => (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || (b.mtime - a.mtime) || a.rel.localeCompare(b.rel));
+        return out;
+    }
+    // 摘要：開頭幾行＋待辦段落（標題含 待辦／TODO／下一步／進度／狀態 的段落），總字數上限 budgetChars。
+    function excerptDoc(text, budgetChars) {
+        const s = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+        const budget = Math.max(200, Math.floor(Number(budgetChars) || 1200));
+        const lines = s.split('\n');
+        const head = lines.slice(0, 12).join('\n');
+        const todoStart = lines.findIndex((l) => /^#{1,6}\s.*(待辦|TODO|下一步|進度|狀態|Todo|Next)/i.test(l));
+        let todo = '';
+        if (todoStart >= 0) {
+            const body = [];
+            for (let i = todoStart; i < lines.length; i++) { if (i > todoStart && /^#{1,3}\s/.test(lines[i])) break; body.push(lines[i]); }
+            todo = body.join('\n');
+        }
+        let out = head + (todo && todo !== head ? '\n…\n' + todo : '');
+        const truncated = out.length > budget;
+        if (truncated) out = out.slice(0, budget) + '…';
+        return { text: out, truncated, totalChars: s.length };
+    }
+
+    // ───── 待辦項目 ─────
+    // 解析「1. xxx」或「- [ ] xxx」；只看在「待辦／TODO／待做」相關標題底下的項目（沒有標題就整份看）。
+    function parseTodos(md) {
+        const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+        // 文件有待辦標題時只取標題底下的項目；沒有待辦標題才整份看
+        const hasSection = lines.some((l) => /^#{1,6}\s/.test(l) && /(待辦|TODO|待做|Todo)/i.test(l));
+        let inSection = false; const items = [];
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (/^#{1,6}\s/.test(l)) { inSection = /(待辦|TODO|待做|Todo)/i.test(l); continue; }
+            const m = l.match(/^\s*(?:(\d+)\.\s+|[-*]\s+\[([ xX])\]\s+)(.+)$/);
+            if (!m) continue;
+            if (hasSection && !inSection) continue;
+            items.push({ n: m[1] ? Number(m[1]) : items.length + 1, text: m[3].trim(), checked: m[2] ? /x/i.test(m[2]) : null, line: i + 1 });
+        }
+        return items;
+    }
+
+    // 對帳分類。證據由呼叫端提供（程式取得，不是模型猜的）：
+    //   hits：程式位置命中（[{file,line}]）；testsOk：相關測試結果（true／false／null＝沒有相關測試）；
+    //   uncommitted：相關檔案有未提交改動；markers：沒寫完的標記數；docMismatch：文件描述與程式不符的原因（字串）或 null。
+    // 規則：找不到程式＝未開始；文件描述不符＝對不上；有程式但測試失敗、有未提交改動或有沒寫完標記＝做一半；其餘＝已完成。
+    function classifyTodo(ev) {
+        const e = ev || {};
+        const hits = Array.isArray(e.hits) ? e.hits : [];
+        const evidence = hits.map((h) => h.file + ':' + h.line);
+        if (!hits.length) return { status: 'notStarted', evidence: ['找不到對應程式'] };
+        if (e.docMismatch) return { status: 'mismatch', evidence: [...evidence, String(e.docMismatch)] };
+        const partial = [];
+        if (e.testsOk === false) partial.push('相關測試失敗');
+        if (e.uncommitted) partial.push('有未提交改動');
+        if (Number(e.markers) > 0) partial.push('有 ' + Number(e.markers) + ' 個沒寫完的標記');
+        if (partial.length) return { status: 'partial', evidence: [...evidence, ...partial] };
+        return { status: 'done', evidence: [...evidence, e.testsOk === true ? '相關測試通過' : '沒有相關測試'] };
+    }
+
+    // ───── 設計索引 ─────
+    // 解析格式：表格列「| 功能 | 檔案:行 或 檔案:函式 | 說明 |」或項目「- 功能 → 檔案:行 — 說明」。
+    function parseDesignIndex(md) {
+        const out = [];
+        for (const raw of String(md || '').replace(/\r\n/g, '\n').split('\n')) {
+            let feature = null, loc = null, desc = '';
+            let m = raw.match(/^\s*\|\s*([^|]+?)\s*\|\s*`?([^|`]+?)`?\s*\|\s*([^|]*?)\s*\|?\s*$/);
+            if (m && !/^[-:\s]+$/.test(m[2]) && !/位置|檔案|file/i.test(m[1]) === true) { feature = m[1]; loc = m[2]; desc = m[3]; }
+            if (!feature) { m = raw.match(/^\s*[-*]\s+(.+?)\s*(?:→|->)\s*`?([^\s`]+(?::[^\s`]+)?)`?\s*(?:—|--|-)?\s*(.*)$/); if (m) { feature = m[1]; loc = m[2]; desc = m[3] || ''; } }
+            if (!feature) continue;
+            const lm = loc.match(/^(.+?\.[a-zA-Z0-9]+)(?::(\d+)|:([A-Za-z_$][\w$]*))?$/);
+            if (!lm) continue;
+            out.push({ feature: feature.trim(), file: lm[1].replace(/\\/g, '/'), line: lm[2] ? Number(lm[2]) : null, symbol: lm[3] || null, desc: desc.trim() });
+        }
+        return out;
+    }
+    // 驗證：files＝{rel: text}。回傳每條 {entry, ok, reason}。
+    // 檔案不在 → missing_file；有 symbol 但檔內沒有其宣告 → missing_symbol；有行號但超過檔案行數 → stale_line。
+    function validateDesignEntries(entries, files) {
+        return (entries || []).map((en) => {
+            const text = files && Object.prototype.hasOwnProperty.call(files, en.file) ? files[en.file] : null;
+            if (text == null) return { entry: en, ok: false, reason: 'missing_file' };
+            if (en.symbol) {
+                const re = new RegExp('(function\\s+|const\\s+|let\\s+|var\\s+|class\\s+|\\b)' + en.symbol.replace(/\$/g, '\\$') + '\\s*[(=:{]');
+                if (!re.test(text)) return { entry: en, ok: false, reason: 'missing_symbol' };
+            }
+            if (en.line != null && en.line > String(text).split('\n').length) return { entry: en, ok: false, reason: 'stale_line' };
+            return { entry: en, ok: true, reason: null };
+        });
+    }
+    // 設計索引檔名變體（不分大小寫）；DESIGN*.md 另外看。
+    function designIndexName(rel) { return classifyHandoff(rel) === 'design-index'; }
+    // 產生設計索引 markdown：items＝[{feature, file, line, symbol, desc}]，附產生時間與人工未確認標記。
+    function buildDesignIndexMd(items, generatedAt) {
+        const lines = ['# DESIGN-INDEX（功能 → 程式位置）', '', '> 由專案索引自動產生，未經人工確認。產生時間：' + (generatedAt || 'unknown'), ''];
+        const groups = new Map();
+        for (const it of items || []) { const g = dirOf(it.file) || '(根目錄)'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
+        for (const [g, arr] of Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+            lines.push('## ' + g, '', '| 功能 | 位置 | 說明 |', '| --- | --- | --- |');
+            for (const it of arr) {
+                const loc = it.file + (it.symbol ? ':' + it.symbol : it.line ? ':' + it.line : '');
+                lines.push('| ' + String(it.feature).replace(/\|/g, '\\|') + ' | `' + loc + '` | ' + String(it.desc || '').replace(/\|/g, '\\|') + ' |');
+            }
+            lines.push('');
+        }
+        return lines.join('\n');
+    }
+
+    // ───── 索引完整性（磁碟 vs 索引快照）─────
+    // index：{rel: {size, mtime, hash?}}；disk：{rel: {size, mtime, hash?}}。
+    // 回傳 changed（大小／時間／雜湊不同）、deleted（索引有、磁碟沒有）、added（磁碟有、索引沒有）、rebuildBatches（需重建的批次編號）。
+    function indexIntegrity(index, disk, batchOf) {
+        const changed = [], deleted = [], added = [];
+        for (const rel of Object.keys(index || {})) {
+            const d = disk && disk[rel];
+            if (!d) { deleted.push(rel); continue; }
+            const i = index[rel];
+            const differ = (i.hash && d.hash) ? i.hash !== d.hash : (i.size !== d.size || i.mtime !== d.mtime);
+            if (differ) changed.push(rel);
+        }
+        for (const rel of Object.keys(disk || {})) if (!(index && index[rel])) added.push(rel);
+        const batches = new Set();
+        const bo = typeof batchOf === 'function' ? batchOf : () => 0;
+        for (const rel of [...changed, ...deleted, ...added]) batches.add(bo(rel));
+        return { changed: changed.sort(), deleted: deleted.sort(), added: added.sort(), rebuildBatches: Array.from(batches).sort((a, b) => a - b) };
+    }
+
+    // ───── 靜態分析（沒寫完／沒用到／安全性）─────
+    // files：[{rel, text}]。規則來自 review_rules.json；只產生「候選」，判斷由呼叫端（或 AI）做。
+    // 每個候選：{file, line, category, rule, reason, confidence, objective}。objective＝有客觀證據（規則命中）。
+    function ruleExcluded(rel) {
+        const r = String(rel || '').replace(/\\/g, '/');
+        return RULES.exclude ? RULES.exclude.some((p) => new RegExp(p).test(r)) : false;
+    }
+    function scanRules(files) {
+        const out = [];
+        for (const f of files || []) {
+            if (ruleExcluded(f.rel)) continue;
+            const lines = String(f.text || '').split('\n');
+            for (const rule of RULES.rules) {
+                if (rule.languages && !rule.languages.some((x) => new RegExp(x).test(f.rel))) continue;
+                const re = new RegExp(rule.pattern, rule.flags || '');
+                lines.forEach((line, i) => {
+                    if (!re.test(line)) return;
+                    if (rule.skipIfMatches && new RegExp(rule.skipIfMatches).test(line)) return;
+                    out.push({ file: f.rel, line: i + 1, category: rule.category, rule: rule.id, reason: rule.reason, confidence: rule.confidence || 'medium', objective: true });
+                });
+            }
+        }
+        return out;
+    }
+    // 沒用到的宣告：宣告的識別字在整個專案文字裡只出現一次（宣告本身），且不是進入點、匯出、測試檔。
+    function unusedDeclarations(files) {
+        const decls = [];
+        const declRe = /^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/;
+        const all = (files || []).filter((f) => !ruleExcluded(f.rel));
+        for (const f of all) {
+            if (/\.test\.|_test\.|\/tests?\//.test(f.rel)) continue;
+            String(f.text || '').split('\n').forEach((line, i) => {
+                const m = line.match(declRe);
+                if (m && !/^\s*export\s/.test(line)) decls.push({ file: f.rel, line: i + 1, name: m[1] });
+            });
+        }
+        // 一次計出每個識別字的出現次數（最長的 [\w$] 連續字串）：等同「前後都不是 [\w$]」的邊界比對，但不必對每個宣告掃全文
+        const counts = new Map();
+        // 字串字面值先去掉：require('fs') 裡的 fs 不算引用（否則未用的匯入永遠被「引用」）
+        for (const f of all) for (const w of String(f.text || '').replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
+        const out = [];
+        for (const d of decls) {
+            if (RULES.entryNames && RULES.entryNames.includes(d.name)) continue;
+            const count = counts.get(d.name) || 0;
+            if (count <= 1) out.push({ file: d.file, line: d.line, category: '沒用到', rule: 'unused-declaration', reason: '宣告的「' + d.name + '」在專案裡沒有其他引用', confidence: 'medium', objective: true });
+        }
+        return out;
+    }
+
+    // ───── 審查報告 ─────
+    const SEVERITY = { '嚴重': 0, '重要': 1, '小問題': 2 };
+    // 客觀證據與 AI 判斷分開：只有 objective 且有證據的才能標「確定」；AI 判斷沒有證據就只能是「待確認」。
+    function reviewReport(findings) {
+        const rows = (findings || []).map((f) => {
+            const verdict = f.verdict || null; // 'yes' | 'no' | 'unsure' | null（AI 判斷；沒有就是 null）
+            let status;
+            if (verdict === 'no') status = '排除';
+            else if (f.objective && (verdict === 'yes' || verdict === null)) status = '確定';
+            else status = '待確認';
+            return Object.assign({}, f, { status, severity: f.severity || (f.category === '安全性' ? '嚴重' : f.category === '沒用到' ? '小問題' : '重要') });
+        }).filter((r) => r.status !== '排除');
+        rows.sort((a, b) => (SEVERITY[a.severity] - SEVERITY[b.severity]) || a.file.localeCompare(b.file) || (a.line - b.line));
+        return { total: rows.length, confirmed: rows.filter((r) => r.status === '確定').length, pending: rows.filter((r) => r.status === '待確認').length, rows };
+    }
+
+    return {
+        HANDOFF_PATTERNS, classifyHandoff, findHandoffDocs, excerptDoc, parseTodos, classifyTodo,
+        parseDesignIndex, validateDesignEntries, designIndexName, buildDesignIndexMd,
+        indexIntegrity, scanRules, unusedDeclarations, reviewReport,
+    };
+});
+
+}).call(null, undefined, holder);
+return holder.FaProjectHandoff;
+})();
+/* PROJHANDOFF-END */
 const FAP_FIND_MAX_RESULTS = 200;
 const FAP_FIND_MAX_SCAN = 5000;
 const FAP_FIND_MAX_DEPTH = 8;
@@ -116844,7 +117120,7 @@ ${fnData.code}
                 return JSON.stringify(await this._repoMapRun(parsed));
             },
             { type: 'object', properties: {
-                action: { type: 'string', enum: ['status', 'build', 'find', 'explore', 'resolve', 'refresh', 'tree', 'index_start', 'index_status', 'index_stop', 'build_index', 'annotate', 'dive_targets', 'save_index', 'load_index', 'export_index', 'import_index', 'reset'] },
+                action: { type: 'string', enum: ['status', 'build', 'find', 'explore', 'resolve', 'refresh', 'check', 'tree', 'index_start', 'index_status', 'index_stop', 'build_index', 'annotate', 'dive_targets', 'save_index', 'load_index', 'export_index', 'import_index', 'reset'] },
                 symbol: { type: 'string', description: 'annotate：定義的名稱（搭配note寫那個定義的說明）' }, symbols: { type: 'object', description: 'annotate：{定義名稱:說明}' }, items: { type: 'array', items: { type: 'object' }, description: 'annotate：一次多筆 [{path,note,symbols}]（最多40）' }, include_map: { type: 'boolean', description: 'save_index／export_index：連索引資料一起（檔案可能很大）' }, data: { type: 'object', description: 'import_index：export_index匯出的檔案內容' },
                 max_files: { type: 'number', description: 'index_start：最多分析幾個原始碼檔（預設50000）' }, max_mb: { type: 'number', description: 'index_start：索引大小上限（MB，預設100）' }, reanalyze: { type: 'boolean', description: 'index_start：舊版地圖的檔案重新分析（補上註解與呼叫關係）' }, exports: { type: 'array', items: { type: 'string', enum: ['sqlite_html', 'qa_html'] }, description: 'index_start：完成後自動匯出' },
                 root: { type: 'string', description: '專案資料夾：fap:<名稱或id>[/<子路徑>]；桌面版也可以是絕對路徑' },
@@ -116861,6 +117137,21 @@ ${fnData.code}
                 limit: { type: 'number', description: '清單最多回幾筆' },
                 note: { type: 'string', description: 'annotate：你對這個檔案／資料夾的理解（一兩句）' },
             }, required: ['action', 'root'], additionalProperties: false }
+        );
+
+        registerOptional('project_review',
+            '【專案審查、程式碼審查、完整性檢查、找問題、沒寫完、沒用到、安全性、code review、static analysis】專案完整性檢查：掃原始碼，列出「沒寫完」（TODO、未實作、空函式、吞掉錯誤、交接文件提到但程式沒有的檔案或函式）、「沒用到」（宣告後沒有其他引用）、「安全性」（eval、字串組指令、關閉憑證驗證…）。有客觀證據的候選即為確定；誤報由你用封閉題（是／否／不確定）判定，回傳的 questions 要逐條作答後用 verdicts 帶回來。第二次只審有改動的檔。',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                try { return JSON.stringify(await this._projectReviewRun(parsed)); } catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+            },
+            { type: 'object', properties: {
+                root: { type: 'string', description: '專案資料夾：fap:<名稱或id>[/<子路徑>]' },
+                verdicts: { type: 'object', description: '對上次回傳 questions 的作答：{"key": "是"|"否"|"不確定"}（是＝真問題、否＝誤報、不確定＝待確認）' },
+                limit: { type: 'number', description: '回傳幾條（預設 40，最多 200）' },
+                save_design_index: { type: 'boolean', description: '沒有 DESIGN-INDEX.md 時，經使用者同意後建立（只建一次，不覆蓋既有檔案）' },
+            }, required: ['root'], additionalProperties: false }
         );
 
         registerOptional('repo_ask',
@@ -121790,11 +122081,214 @@ ${fnData.code}
 
     // depth 1（預設）：只列這一層，回傳 entries（原本的格式）。depth 2 以上：走訪到 depth 層（再多看一層只為了算檔案數），
     // 回傳 tree（每層資料夾名、檔案數、子資料夾數，摘要純函式在 tools/fap_overview_core.js）。兩種都略過雜訊目錄，除非 includeSkipped。
+    // 交接檔概要（repo_map status／根目錄 tree 與 fap_list_files 共用）：只看根目錄與 docs/，依種類排序（DESIGN-INDEX、HANDOFF、TODO、HARNESS、CLAUDE、DESIGN），每份附摘要。
+    // 摘要大小依模型窗口比例（_getAdaptiveContentBudgetChars），不寫死。純讀取，不寫檔。純函式在 tools/project_handoff_core.js（FaProjectHandoff）。
+    // io：{ listEntries(relDir) → [{name, kind}] 或 null, readText(rel) → 文字 }。
+    _fapDirIo(dirHandle) {
+        return {
+            listEntries: async (rel) => {
+                let d = dirHandle;
+                if (rel) { try { d = await dirHandle.getDirectoryHandle(rel); } catch (_) { return null; } }
+                const out = []; for await (const [n, h] of d.entries()) out.push({ name: n, kind: h.kind }); return out;
+            },
+            readText: async (rel) => {
+                const parts = String(rel).split('/'); const name = parts.pop(); let d = dirHandle;
+                for (const p of parts) d = await d.getDirectoryHandle(p);
+                return await (await (await d.getFileHandle(name)).getFile()).text();
+            },
+        };
+    }
+    async _handoffOverview(io) {
+        if (!io || typeof io.listEntries !== 'function' || typeof io.readText !== 'function') return null;
+        const entries = [];
+        for (const dir of ['', 'docs']) {
+            const list = await io.listEntries(dir);
+            if (!list) continue;
+            for (const e of list) if (e && e.kind === 'file') entries.push({ rel: dir ? dir + '/' + e.name : e.name, type: 'file' });
+        }
+        const docs = FaProjectHandoff.findHandoffDocs(entries);
+        if (!docs.length) return { found: 0, docs: [] };
+        const budget = this._getAdaptiveContentBudgetChars(0.02, 1200);
+        const out = [];
+        for (const d of docs.slice(0, 6)) {
+            const text = await io.readText(d.rel).catch(() => null);
+            const ex = text == null ? { text: '', truncated: false, totalChars: 0 } : FaProjectHandoff.excerptDoc(text, budget);
+            out.push({ path: d.rel, kind: d.kind, excerpt: ex.text, truncated: ex.truncated, total_chars: ex.totalChars });
+        }
+        return { found: docs.length, docs: out };
+    }
+
+    // 完整性檢查 B 層（project_review）：收集專案的文字檔（有數量與大小上限，略過雜訊目錄）。
+    async _projectReviewCollect(io, { maxFiles = 400, maxBytes = 300000 } = {}) {
+        const TEXT_EXT = /\.(m?js|cjs|ts|tsx|jsx|py|html?|css|md|json|go|rs|java|c|cc|cpp|h|hpp|cs|rb|php|sh)$/i;
+        const SKIP_DIR = /^(node_modules|\.git|dist|build|vendor|\.claude|\.floating-assistant|__pycache__|target|out|coverage)$/i;
+        const files = [], allRels = []; let truncated = false;
+        const walk = async (rel, depth) => {
+            if (depth > 8) { truncated = true; return; }
+            const list = (await io.listEntries(rel)) || [];
+            for (const e of list) {
+                const r = rel ? rel + '/' + e.name : e.name;
+                if (e.kind === 'directory') { if (!SKIP_DIR.test(e.name)) await walk(r, depth + 1); continue; }
+                allRels.push(r);
+                if (!TEXT_EXT.test(e.name)) continue;
+                if (files.length >= maxFiles) { truncated = true; continue; }
+                const text = await io.readText(r).catch(() => null);
+                if (text === null || text.length > maxBytes) continue;
+                files.push({ rel: r, text });
+            }
+        };
+        await walk('', 0);
+        return { files, allRels, truncated };
+    }
+    // 文件說有、程式沒有：交接文件裡反引號的檔案路徑（找不到）與「函式()」（程式裡沒有這個名字）
+    _projectReviewDocGaps(docs, allRels, files) {
+        const gaps = [], seen = new Set();
+        // 符號比對只看程式檔：文件（.md／.txt）自己寫的名字不算「程式裡有」
+        const all = files.filter((f) => !/\.(md|txt)$/i.test(f.rel)).map((f) => f.text).join('\n');
+        for (const d of docs || []) for (const m of String(d.text || '').matchAll(/`([^`\n]{2,120})`/g)) {
+            const tok = m[1].trim();
+            if (/^\.|\.\.|:\/\/|[*<>{}]/.test(tok)) continue;   // 相對路徑（../）、網址、萬用字元與樣板不對照
+            let kind = null, reason = '';
+            if (/^[\w.\-]+(\/[\w.\-]+)+\.[A-Za-z0-9]{1,5}$/.test(tok) && !allRels.some((r) => r === tok || r.endsWith('/' + tok))) { kind = 'doc-missing-file'; reason = '文件提到的檔案「' + tok + '」在專案裡找不到（可能改名或刪除）'; }
+            else if (/^[A-Za-z_$][\w$]*\(\)$/.test(tok)) { const name = tok.slice(0, -2); if (!new RegExp('(^|[^\\w$])' + name.replace(/\$/g, '\\$') + '([^\\w$]|$)').test(all)) { kind = 'doc-missing-symbol'; reason = '文件提到的函式「' + name + '()」在程式裡找不到（可能改名或還沒寫）'; } }
+            if (!kind) continue;
+            const k = kind + ':' + tok; if (seen.has(k)) continue; seen.add(k);
+            // 不算客觀確定：文件可能指別的專案或計畫中的東西，要由 AI 的封閉題判定（沒有證據不得標確定）
+            gaps.push({ file: d.rel, line: 0, category: '沒寫完', rule: kind, reason, confidence: 'medium', objective: false });
+        }
+        return gaps;
+    }
+    // 對帳（reconcile）：待辦（TODO／HANDOFF 的項目）→ 找程式位置（先 DESIGN-INDEX，再關鍵字）→ classifyTodo 分四種狀態。證據由程式取得。
+    _reconcileWords(text) {
+        const s = String(text || ''), words = new Set();
+        for (const m of s.matchAll(/`([^`\n]+)`/g)) for (const w of m[1].match(/[A-Za-z_$][\w$]{3,}/g) || []) words.add(w);
+        for (const w of s.match(/[A-Za-z_$][\w$]{4,}/g) || []) words.add(w);
+        return [...words].slice(0, 12);
+    }
+    _projectReconcile(docs, files) {
+        const items = [];
+        for (const d of (docs || []).filter((x) => x.kind === 'todo' || x.kind === 'handoff')) for (const it of FaProjectHandoff.parseTodos(d.text)) items.push(Object.assign({ doc: d.rel }, it));
+        if (!items.length) return null;
+        const idx = (docs || []).find((d) => d.kind === 'design-index');
+        const entries = idx ? FaProjectHandoff.parseDesignIndex(idx.text) : [];
+        const textOf = {}; for (const f of files) textOf[f.rel] = f.text;
+        const rows = items.slice(0, 60).map((it) => {
+            const words = this._reconcileWords(it.text);
+            if (!words.length) return { doc: it.doc, n: it.n, text: it.text, checked: it.checked, status: 'unknown', evidence: ['待辦沒有可搜尋的程式名稱，需要人工指出位置'], hits: [] };
+            const hits = [];
+            for (const en of entries) if (words.some((w) => en.feature.includes(w) || w.includes(en.feature))) hits.push({ file: en.file, line: en.line || 1, via: 'DESIGN-INDEX' });
+            if (!hits.length) for (const f of files) {
+                if (hits.length >= 5) break;
+                const i = f.text.split('\n').findIndex((l) => words.some((w) => l.includes(w)));
+                if (i >= 0) hits.push({ file: f.rel, line: i + 1, via: '關鍵字' });
+            }
+            const markers = hits.reduce((n, h) => n + ((textOf[h.file] || '').match(/\b(TODO|FIXME)\b/g) || []).length, 0);
+            let r = FaProjectHandoff.classifyTodo({ hits, markers });
+            if (it.checked && !hits.length) r = { status: 'mismatch', evidence: ['文件標成已完成，但程式找不到對應位置'] };
+            return { doc: it.doc, n: it.n, text: it.text, checked: it.checked, status: r.status, evidence: r.evidence.slice(0, 6), hits: hits.slice(0, 5) };
+        });
+        const byStatus = {}; for (const r of rows) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
+        const next = rows.find((r) => ['partial', 'notStarted', 'mismatch', 'unknown'].includes(r.status)) || null;
+        // 沒有 DESIGN-INDEX 時：用對帳找到的位置產生建議內容並驗證（只回傳文字，不寫檔；寫檔要照 §17.1 同意）
+        let design = null;
+        if (!idx) {
+            const cand = [];
+            for (const r of rows) for (const h of r.hits || []) {
+                const decl = ((textOf[h.file] || '').split('\n')[h.line - 1] || '').match(/(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/);
+                cand.push({ feature: r.text.slice(0, 60), file: h.file, line: h.line, symbol: decl ? decl[1] : null, desc: '' });
+            }
+            if (cand.length) {
+                const checks = FaProjectHandoff.validateDesignEntries(cand.map((c) => ({ feature: c.feature, file: c.file, line: c.symbol ? null : c.line, symbol: c.symbol, desc: c.desc })), Object.fromEntries(files.map((f) => [f.rel, f.text])));
+                design = { md: FaProjectHandoff.buildDesignIndexMd(cand, new Date().toISOString()), entries: cand.length, ok: checks.filter((c) => c.ok).length, bad: checks.filter((c) => !c.ok).map((c) => ({ file: c.entry.file, reason: c.reason })) };
+            }
+        }
+        return { total: rows.length, by_status: byStatus, rows, next, design_index: design };
+    }
+
+    async _projectReviewRun(parsed) {
+        const root = this._codingRefFromArgs(parsed) || String(parsed.root || '').trim();
+        if (!root) return { ok: false, error: '缺少root（專案資料夾，格式 fap:<名稱或id>[/<子路徑>]）' };
+        const key = this._repoMapKey(root);
+        const io = await this._repoMapIo(key);
+        const col = await this._projectReviewCollect(io);
+        // 交接文件全文（只用來對照「文件說有、程式沒有」）
+        const dirEntries = [];
+        for (const dir of ['', 'docs']) { const l = await io.listEntries(dir).catch(() => null); for (const e of l || []) if (e && e.kind === 'file') dirEntries.push({ rel: dir ? dir + '/' + e.name : e.name, type: 'file' }); }
+        const docs = [];
+        for (const d of FaProjectHandoff.findHandoffDocs(dirEntries).slice(0, 6)) docs.push({ rel: d.rel, kind: d.kind, text: (await io.readText(d.rel).catch(() => null)) || '' });
+        // 上次的結果：沒改的檔沿用上次的規則候選（第二次只審有改動的檔）
+        let prev = null;
+        try { const r0 = await this.repoMapCache.get('review:' + key + '.json'); if (r0) prev = JSON.parse(await r0.blob.text()); } catch (_) { prev = null; }
+        const hashOf = (text) => _faRepoHash(text.length > 400000 ? text.slice(0, 400000) : text);
+        const fileHash = {}; for (const f of col.files) fileHash[f.rel] = hashOf(f.text);
+        const unchanged = new Set(col.files.filter((f) => prev && prev.files && prev.files[f.rel] === fileHash[f.rel]).map((f) => f.rel));
+        const changedFiles = col.files.filter((f) => !unchanged.has(f.rel));
+        const reused = ((prev && prev.candidates) || []).filter((c) => unchanged.has(c.file));
+        // AI 作答：是／否／不確定（也收 yes／no／unsure）；作答存下來，下次不再問
+        const VMAP = { '是': 'yes', 'yes': 'yes', '否': 'no', 'no': 'no', '不確定': 'unsure', 'unsure': 'unsure' };
+        const verdicts = Object.assign({}, prev && prev.verdicts || {});
+        if (parsed.verdicts && typeof parsed.verdicts === 'object') for (const [k, v] of Object.entries(parsed.verdicts)) if (VMAP[String(v).trim()]) verdicts[k] = VMAP[String(v).trim()];
+        const cand = [
+            ...reused,
+            ...FaProjectHandoff.scanRules(changedFiles),
+            ...FaProjectHandoff.unusedDeclarations(col.files),   // 「沒用到」要看整個專案，每次重算
+            ...this._projectReviewDocGaps(docs.filter((d) => d.kind !== 'design'), col.allRels, col.files),   // 設計文件（DESIGN*.md）常寫計畫或他專案的路徑，不拿來對照
+        ];
+        const candKey = (c) => c.file + ':' + c.line + ':' + c.rule;
+        const withV = cand.map((c) => Object.assign({}, c, { verdict: verdicts[candKey(c)] || null }));
+        const rep = FaProjectHandoff.reviewReport(withV);
+        // 存：規則候選（不含每次重算的「沒用到」與文件對照）、檔案 hash、AI 判定
+        const storable = cand.filter((c) => c.rule !== 'unused-declaration' && !String(c.rule).startsWith('doc-missing-'));
+        await this.repoMapCache.put('review:' + key + '.json', 'application/json', new Blob([JSON.stringify({ at: Date.now(), files: fileHash, candidates: storable, verdicts })]));
+        const reconcile = this._projectReconcile(docs, col.files);
+        // 既有的 DESIGN-INDEX：每條用 validateDesignEntries 驗檔案與符號（改名、刪除、行號過期都會列出）
+        const indexBad = [];
+        const idxDoc = docs.find((d) => d.kind === 'design-index');
+        if (idxDoc) {
+            const ents = FaProjectHandoff.parseDesignIndex(idxDoc.text);
+            const checks = FaProjectHandoff.validateDesignEntries(ents, Object.fromEntries(col.files.map((f) => [f.rel, f.text])));
+            for (const v of checks) if (!v.ok) indexBad.push({ doc: idxDoc.rel, kind: 'design-index-' + v.reason, reason: '索引「' + v.entry.feature + '」指向 ' + v.entry.file + (v.entry.symbol ? ':' + v.entry.symbol : '') + '：' + v.reason + '（程式可能已改名或刪除）' });
+        }
+        // 建立 DESIGN-INDEX.md：只在沒有既有索引、有建議內容、且使用者同意（§17.1 的同意表單）時寫入；不覆蓋既有檔案
+        let designSaved = null;
+        if (parsed.save_design_index && reconcile && reconcile.design_index && typeof io.writeText === 'function') {
+            const d = reconcile.design_index;
+            const ans = await this.requestUserForm({ title: '💾 要在專案根目錄建立 DESIGN-INDEX.md 嗎？', description: `內容由專案索引與對帳自動產生，未經人工確認，共 ${d.entries} 條（驗證通過 ${d.ok}、不通過 ${d.entries - d.ok}）。只會新建這一個檔，不動其他檔案。`, choices: ['建立', '不要'] });
+            if (ans && ans.confirmed && ans.answer === '建立') { await io.writeText('DESIGN-INDEX.md', d.md); designSaved = 'DESIGN-INDEX.md'; }
+            else designSaved = 'cancelled';
+        }
+        const limit = Math.max(1, Math.min(200, Math.floor(Number(parsed.limit) || 40)));
+        const byCat = {}; for (const r of rep.rows) byCat[r.category] = (byCat[r.category] || 0) + 1;
+        const lineOf = (rel, line) => { const f = col.files.find((x) => x.rel === rel); if (!f || !line) return ''; return (f.text.split('\n')[line - 1] || '').trim().slice(0, 160); };
+        const questions = rep.rows.filter((r) => r.verdict === null).slice(0, 10).map((r) => ({
+            key: candKey(r), file: r.file, line: r.line, rule: r.rule, code: lineOf(r.file, r.line),
+            q: '這一行是「' + r.reason + '」的真問題嗎？只回答：是／否／不確定。',
+        }));
+        return {
+            ok: true, root: key, scanned_files: col.files.length, truncated: col.truncated, reviewed_now: changedFiles.length, reused: reused.length,
+            total: rep.total, confirmed: rep.confirmed, pending: rep.pending, by_category: byCat,
+            rows: rep.rows.slice(0, limit).map((r) => ({ file: r.file, line: r.line, category: r.category, severity: r.severity, status: r.status, rule: r.rule, reason: r.reason })),
+            questions,
+            reconcile,
+            design_index_saved: designSaved,
+            // 文件與程式的出入：文件提到但程式沒有、以及對帳判定「對不上」。事實性（改名、路徑）照程式改文件；意圖衝突要用封閉題問使用者，不自己選。
+            doc_vs_code: [
+                ...cand.filter((c) => String(c.rule).startsWith('doc-missing-')).map((c) => ({ doc: c.file, kind: c.rule, reason: c.reason })),
+                ...indexBad,
+                ...((reconcile && reconcile.rows) || []).filter((r) => r.status === 'mismatch').map((r) => ({ doc: r.doc, kind: 'mismatch', reason: r.evidence.join('；') })),
+            ],
+            doc_policy: '事實性出入（改名、路徑、已完成卻標未完成）：照程式現況修正文件並列出行號。意圖衝突：用封閉題問使用者（A 照文件改程式、B 照程式改文件、C 先不動），附兩邊證據，不自己選。',
+            next_action: questions.length ? '對 questions 逐條作答（是＝真問題、否＝誤報、不確定），再呼叫 project_review 並帶 verdicts：{key: "是"／"否"／"不確定"}；作答會存下來，下次不再問。' : '沒有待作答的項目。確定的問題照嚴重度處理。',
+        };
+    }
+
     async _fapListFiles(ref, opts = {}) {
         const { rec, dirHandle, path } = await this._resolveFapDirectory(ref, { mode: 'read' });
         const depth = Math.max(1, Math.min(6, Math.floor(Number(opts.depth) || 1)));
         const includeSkipped = !!opts.includeSkipped;
         const keep = (name, full) => includeSkipped || !FaFapOverview.shouldSkip(name, full);
+        // 交接檔排在最前面（有才附；沒有就不加欄位）
+        const handoff = await this._handoffOverview(this._fapDirIo(dirHandle)).catch(() => null);
         if (depth <= 1) {
             const entries = []; let skippedEntries = 0;
             for await (const [name, handle] of dirHandle.entries()) {
@@ -121807,7 +122301,7 @@ ${fnData.code}
                 }
             }
             entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'directory' ? -1 : 1)));
-            return { ok: true, access_point: rec.label, path, depth: 1, entries, skipped_entries: skippedEntries };
+            return { ok: true, access_point: rec.label, path, depth: 1, entries, skipped_entries: skippedEntries, handoff: handoff && handoff.found ? handoff : undefined };
         }
         const MAX_SCAN = 4000;
         const found = []; let scanned = 0, skippedEntries = 0, scanTruncated = false;
@@ -121827,7 +122321,7 @@ ${fnData.code}
         const sum = FaFapOverview.summarize(found, { depth, maxLines: 200 });
         const truncated = scanTruncated || sum.truncated;
         return {
-            ok: true, access_point: rec.label, path: path || '', depth, scanned, skipped_entries: skippedEntries,
+            ok: true, access_point: rec.label, path: path || '', depth, scanned, skipped_entries: skippedEntries, handoff: handoff && handoff.found ? handoff : undefined,
             total_files: sum.totalFiles, total_dirs: sum.totalDirs, exts: sum.exts, tree: sum.text, truncated,
             hint: truncated ? '結果被截斷（掃描上限 ' + MAX_SCAN + ' 項或行數上限）：用 ref 指定子資料夾（fap:<名稱>/<子路徑>）再看，或把 depth 調小。' : undefined,
         };
@@ -130296,7 +130790,14 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         let map = await this._repoMapLoad(key);
         const created = !map;
         if (!map) map = this._repoMapEmpty(key);
-        if (action === 'status') { if (created) return { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action }; return this._repoMapStatus(map); }
+        if (action === 'status') {
+            // 接手專案：有交接檔就附摘要，並把「先讀交接檔」放在下一步最前面
+            const hand = await this._handoffOverview(io).catch(() => null);
+            const st = created ? { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action } : this._repoMapStatus(map);
+            if (hand && hand.found) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
+            else { st.handoff_found = false; st.next_action = '找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE、DESIGN-INDEX）：改做專案掃描，呼叫repo_map的build（可重複呼叫，直到回報complete），用結構地圖看懂現況再接手。' + (st.next_action || ''); }
+            return st;
+        }
         let out;
         if (action === 'build') {
             const did = await this._repoMapBuildStep(io, map, { focus: parsed.focus || parsed.path, include: parsed.include });
@@ -130324,6 +130825,32 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             if (map.stage === 'none') return { ok: false, error: '還沒有地圖可以更新，先build或find。' };
             const r = await this._repoMapRefresh(io, map, parsed.path, { deep: !!parsed.deep });
             out = Object.assign({ ok: true }, r, { next_action: r.changed.length || r.content_changed.length ? '有變動的地方已經標記，之後explore／build會只重看那些地方。' : '沒有發現變動。' });
+        } else if (action === 'check') {
+            // 完整性檢查 A 層（FaProjectHandoff.indexIntegrity）：地圖記錄的內容 hash 對磁碟現況，分出改了／刪了／加了的檔案，列出要重建的資料夾。只標記，不自己重建。
+            if (map.stage === 'none') return { ok: false, error: '還沒有地圖可以檢查，先用build（專案掃描）。' };
+            const scope = String(parsed.path || '').replace(/^\/+|\/+$/g, '');
+            const inScope = (p) => !scope || p === scope || p.startsWith(scope + '/');
+            const indexed = Object.keys(map.files).filter(inScope).sort();
+            const checked = indexed.slice(0, 600);
+            const index = {};
+            for (const p of checked) index[p] = { hash: map.files[p].hash };
+            // 先快照再重新列目錄：刪掉的檔案不會因為重列而先從地圖消失
+            const r = await this._repoMapRefresh(io, map, scope, { deep: false });
+            const addedNames = [];
+            for (const c of r.changed) for (const n of c.added || []) addedNames.push(c.dir === '（專案根目錄）' ? n : c.dir + '/' + n);
+            const disk = {};
+            for (const p of [...checked, ...addedNames]) {
+                const t = await io.readText(p).catch(() => null);
+                if (t !== null) disk[p] = { hash: _faRepoHash(t.length > 400000 ? t.slice(0, 400000) : t) };
+            }
+            const ic = FaProjectHandoff.indexIntegrity(index, disk, () => 0);
+            const batchOfPath = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '（專案根目錄）');
+            const batches = [...new Set([...ic.changed, ...ic.deleted, ...ic.added].map(batchOfPath))].sort();
+            for (const p of [...ic.changed, ...ic.deleted]) if (map.files[p]) map.files[p].stale = true;
+            const total = ic.changed.length + ic.deleted.length + ic.added.length;
+            this._repoMapLog(map, 'check', scope || '（全部）', `改${ic.changed.length}、刪${ic.deleted.length}、加${ic.added.length}`);
+            out = { ok: true, scope: scope || '（全部）', checked: checked.length, not_checked: indexed.length - checked.length, changed: ic.changed, deleted: ic.deleted, added: ic.added, rebuild_batches: batches,
+                next_action: total ? '只重建這些資料夾：repo_map的build帶focus指定其中一個（逐個處理），其他地方不動。' : '沒有變動，地圖與磁碟一致。' };
         } else if (action === 'tree') {
             if (map.stage === 'none') await this._repoMapOutline(io, map, { cache: null });
             const tp = String(parsed.path || '').replace(/^\/+|\/+$/g, '');
@@ -130334,6 +130861,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             let used = 0;
             for (const l of lines.slice(off)) { if (kept.length && (used + l.length + 1 > tbudget || (parsed.limit && kept.length >= Number(parsed.limit)))) break; kept.push(l); used += l.length + 1; }
             out = { ok: true, path: tp, tree: kept.join('\n'), total_lines: lines.length };
+            if (!tp) { const hand = await this._handoffOverview(io).catch(() => null); if (hand && hand.found) out.handoff = hand; }
             if (off + kept.length < lines.length) { out.has_more = true; out.next_offset = off + kept.length; out.paging_note = `目錄樹共${lines.length}行，這次回了第${off + 1}～${off + kept.length}行；要看後面的就再呼叫一次並帶 "offset":${off + kept.length}（結果太長會被系統直接截掉，所以分頁給你）。也可以用path只看某個子資料夾、用depth控制深度。`; }
             out.note = '「還沒展開」的資料夾用build或find逐步展開，不要整份讀；檔案很多的資料夾只列幾個並附副檔名統計。';
         } else if (action === 'build_index') {

@@ -503,6 +503,18 @@ function embedKir() {
 }
 embedKir();
 embedLrCfgl();
+// 專案接手核心（renderer/src/tools/project_handoff_core.js，UMD）：瀏覽器端沒有 require，規則表 review_rules.json 先放進 holder.FaReviewRules 再執行核心。
+// 2026-12-04 接手專案：交接檔探索、待辦對帳、設計索引、完整性與靜態分析純函式。
+function embedProjHandoff() {
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/tools/project_handoff_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const rules = fs.readFileSync(resolveSrc(root, 'renderer/src/tools/review_rules.json'), 'utf8').replace(/\r\n/g, '\n').trim();
+    JSON.parse(rules); // 規則表不是合法 JSON 就讓建置失敗
+    const a = src.indexOf('/* PROJHANDOFF-BEGIN */'), b = src.indexOf('/* PROJHANDOFF-END */');
+    if (a < 0 || b < 0) throw new Error('找不到 PROJHANDOFF 標記');
+    src = src.slice(0, a) + '/* PROJHANDOFF-BEGIN */\nconst FaProjectHandoff = (function () {\nconst holder = {};\nholder.FaReviewRules = ' + rules + ';\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaProjectHandoff;\n})();\n' + src.slice(b);
+    console.log('已更新 FaProjectHandoff（' + core.length + ' 字元，規則 ' + rules.length + ' 字元）');
+}
+embedProjHandoff();
 // Knowledge Inventory 的 app 轉接層：原文放進去（定義 const FaKnowledgeHost）
 function embedKnowledgeHost() {
     const host = fs.readFileSync(resolveSrc(root, 'renderer/src/knowledge/knowledge_host.js'), 'utf8').replace(/\r\n/g, '\n');

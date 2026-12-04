@@ -4,99 +4,69 @@ THRESHOLD: 50%
 
 # 交接：專案接手（project-takeover）
 
-狀態：接手流程的「已完成部分」與「待辦」都在本文件。最後提交見文末。程式只在工作樹分支 `claude/project-takeover-survey-6e219e`，未推送、未發布。
+狀態：接手流程的「已完成部分」與「待辦」都在本文件。最後提交見第八節。程式在工作樹分支 `claude/goofy-wozniak-27d3d7`（由 `desktop-app` 切出），未推送、未發布。
 
 ## 一、目標
 
-讓桌面版 AI 能接手一個「做到一半」的專案：先找到交接類文件（HANDOFF*、TODO*、HARNESS.md、CLAUDE.md、DESIGN-INDEX.md、DESIGN*.md）並讀取；對帳待辦與程式現況；缺交接檔時用專案索引建立現況；做完一項就同步更新文件；完整性檢查與程式碼審查（靜態分析）回報客觀證據與 AI 判斷。驗收用真模型跑 `E:\Temp\fa-takeover\`。
+讓桌面版 AI 能接手一個「做到一半」的專案：先找到交接類文件（HANDOFF*、TODO*、HARNESS.md、CLAUDE.md、DESIGN-INDEX.md、DESIGN*.md）並讀取；對帳待辦與程式現況；缺交接檔時用專案掃描與索引建立現況；做完一項就同步更新文件；完整性檢查與程式碼審查（靜態分析）回報客觀證據與 AI 判斷。驗收用真模型跑 `E:\Temp\fa-takeover\`。
 
 ## 二、合併與起點（先看這裡）
 
-- `desktop-app` 分支已合併本分支到 98ab54d5b 為止的提交與另一分支（路由修正、預設領域轉交、工具框），合併提交 f3a51664c（領導回報）。
-- 接手者第一步：`git merge refs/heads/desktop-app` 進自己的分支，確認工作樹乾淨，再開始。
-- 本分支目前最後提交見第七節「最後狀態」。
+- 工作樹 HEAD 已含 `desktop-app`（合併 `1a48ca0f6`），不需要再合併；交接文件提交 `c0c1b10f2` 也已在內。
+- 子模組：`desktop-app/renderer/src/gpgpu`（js-gpgpu，pin 1.13.0）與 `desktop-app/renderer/src/studio-lib` 要先初始化，否則 `scripts/embed-code-ui.js` 會失敗（缺 `kernel_gen.js`）。用 `git submodule update --init desktop-app/renderer/src/gpgpu`、`…/studio-lib`，不要改 pin。`D:\Downloads\js-gpgpu` 是 1.2.0，不能當來源。
+- 建置（`node build-assistant.js`）需要 terser。本工作樹沒有 `node_modules`：用 `NODE_PATH="/d/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules"` 指向同機既有安裝，不改 package.json、不安裝。
+- 建置會連帶改 `judge-core.js`、`features/FEATURES.md`（只有換行差異），提交前用 `git checkout --` 還原這兩個檔，不要提交。
 
 ## 三、已完成（可以直接用）
 
 1. 工具與修正（提交 904fb0a3a、cf5b51c51、868f3d3fa、8936fe392、98ab54d5b）：
-   - `fap_find_file` 續頁（`continue` 轉給 `big_content` 的 page，不重跑搜尋）。
-   - `request_additional_tools` 只帶 `choice` 的追問（伺服器端記住待答題）。
-   - `fap_list_files` 的 `depth` 與樹狀輸出（預設略過 `.git`、`node_modules`、`.claude/worktrees`、建置輸出）。
-   - `repo_map`、`fap_list_files` 描述補上使用者用語；索引先收【】裡的詞（修正「看專案有什麼」比對不到的問題）。
-   - `fs_list_files` 傳根目錄（`/`、`C:\` 等）回說明並附存取點名稱（`renderer/bootstrap.js`）。
-   - `renderer/floating-assistant.js` 與 web-lazy 產物已依最新原始碼重建（98ab54d5b）。
-2. 核心模組（提交 4c25fcd20）：
-   - `renderer/src/tools/project_handoff_core.js`：純函式，交接檔探索與排序、摘要、待辦解析、對帳四種狀態分類、設計索引解析／驗證／產生、索引完整性比對、靜態分析候選、審查報告排序。
-   - `renderer/src/tools/review_rules.json`：靜態分析規則表與排除規則（可擴充）。
-   - `renderer/src/tools/project_handoff_core.test.js`：12 項通過。
-   - 測試指令：`node renderer/src/tools/project_handoff_core.test.js`。
-3. 其他測試（全部可單獨執行，都在 `renderer/src/tools/`）：`fap_match.test.js`（10）、`fap_takeover_wiring.test.js`（7）、`fap_overview_core.test.js`（9）、`fs_root_guard.test.js`（4）。既有 `compact_index.test.js`（15）、`tool_budget_core.test.js`（10）、`tool_args_core.test.js`（14）、`scripts/self-correct/tool_request_wiring.test.js`（25）也要保持通過。
-4. 接手驗收環境（`E:\Temp\fa-takeover\`，不提交）：
-   - `mathkit-takeover/`：工作情境。`pristine/mathkit-takeover/` 是乾淨基準（每次跑前從這裡複製還原）。
-   - `grading/grade.js`：評分腳本（`node grading/grade.js <情境資料夾>`，`PASS` 為真才算完整正確）。`grading/expected.md`：預期答案，不給模型看。
-   - `takeover-real-eval.js`：真模型驗收的評估檔（`FA_DEBUG_EVAL_FILE`）。已修正量測：工具名稱與參數從 `tool_calls` 配對取得。**尚未用修正版重跑**。
-   - `udata-real/`：使用者設定的本機副本（模型主機與模型名稱已讀取；金鑰只留在本機，不印出）。`browser-control-token.txt` 已刪除。每次驗收前複製成新的 `udata-runN/` 再啟動。
-5. 基準結果（未合併分支，修正量測前後各一次）：
-   - 第 1 次：通過，約 181 秒；工具呼叫數量測失敗（讀錯來源）。
-   - 第 2 次：通過，16 次呼叫，約 171 秒；第 2 次呼叫就讀到 HANDOFF.md。工具名稱欄位在那次是空的（表上全是「?」），已在評估檔修正。
-   - 兩次都做完了：`mul` 修正、`div` 加上 `RangeError` 與測試，5 項測試通過，兩個提交前綴正確。
-   - 每項最多跑兩次的規則：基準已用完兩次。修正後的量測重跑要算新的一項或由領導決定。
+   - `fap_find_file` 續頁、`request_additional_tools` 的選擇題追問、`fap_list_files` 的 `depth` 與樹狀輸出、`repo_map` 與 `fap_list_files` 的使用者用語、根目錄守門。
+2. 核心模組（提交 4c25fcd20）：`renderer/src/tools/project_handoff_core.js`（純函式）、`renderer/src/tools/review_rules.json`（規則表）、`project_handoff_core.test.js`（12 項）。
+3. 本輪完成（全部已提交，逐項見第八節）：
+   - 內嵌：`embedProjHandoff`，核心與規則表嵌入 app（`PROJHANDOFF` 區塊）。
+   - 交接檔排最前並附摘要，接入 `repo_map` status／根目錄 tree 與 `fap_list_files`（`_handoffOverview`，摘要大小依 `contextWindowTokens` 比例）。
+   - 程式設計提示：接手既有專案先讀交接類文件。
+   - `repo_map` action `check`：完整性檢查 A 層（`indexIntegrity`，只標記不重建）。
+   - `project_review`：完整性檢查 B 層（沒寫完、沒用到、安全性候選，文件對照，封閉題，第二次只審改動的檔）。
+   - 對帳 `_projectReconcile`（四種狀態）、文件出入 `doc_vs_code`、建議 DESIGN-INDEX（只產生文字與驗證，寫檔要同意）。
+4. 驗收環境（`E:\Temp\fa-takeover\`，不提交）：
+   - `mathkit-takeover/`（情境一，每次跑前從 `pristine/mathkit-takeover/` 複製還原）。
+   - `scenario2-nohandoff/`（情境二：刪交接檔，加 DESIGN-INDEX 一條指向已改名 `multiplyNumbers`、未實作 `pow`、未用的 `fs`）。
+   - `grading/grade.js`（評分，`PASS` 為真才算正確）。
+   - `takeover-real-eval.js`（情境一評估檔）、`takeover-s2-eval.js`（情境二評估檔，代為同意索引寫入，回報要註明）。
+   - `udata-real/`（使用者模型設定的本機副本，金鑰不印出；每次驗收複製成新的 `udata-runN/`）。
+   - 啟動器：`E:\Temp\claude\s\417337385306\scratchpad\run-eval.js`（取量測鎖、複製 udata、啟動真 Electron、獨立埠 17931、只停自己的行程、只刪自己的鎖）。
+5. 實機驗收結果（真 Electron）：
+   - 情境一（有交接檔）：通過，第 1 次。`grade.js` PASS true；模型第 2 次呼叫就讀 HANDOFF.md，15 次工具呼叫，約 161 秒。
+   - 情境二（刪交接檔）：未通過，兩次都用完。第 1 次只呼叫 `project_review`，漏掉索引改名與未用匯入。第 2 次只讀檔，找到 mul 做一半、div 缺失、pow 未實作、索引改名，但沒呼叫 `repo_map` 或 `project_review`，沒說「找不到交接檔、試著建立」，沒建立索引（約 137 秒）。
+6. js-gpgpu 唯讀審查（第一輪，修正前）：239 個文字檔，76 條候選（沒寫完 50、沒用到 8、安全性 18）。人工核對 5 條：真 2（readBackBytes 沒被呼叫確定；kir.js 的 new Function 待判定），誤報或規則太寬 3（RegExp.exec、silent-catch、eval-call 沒限 JS）。報告：`E:\Temp\js-gpgpu-review.md`、`E:\Temp\js-gpgpu-review-manual.md`。`unusedDeclarations` 改一次計數後，規則與對帳從 14 秒降到 0.2 秒。
+7. 單元測試（只跑動到的）：`project_handoff_core` 12、`handoff_overview_wiring` 9、`fap_match` 10、`fap_takeover_wiring` 7、`fap_overview_core` 9、`tool_request_wiring` 26。
 
-## 四、待辦（依相依排序；做完一項就更新本文件）
+## 四、待辦（領導 2026-12-04 指定，依序做）
 
-每項列出：要改的檔案、要接的現有函式、完成檢查指令。
+1. 情境二修正：程式強制觸發（不靠模型想起來）。
+   - 接手意圖（例如「接手這個專案」，或程式設計領域第一次碰到某專案根目錄）時，程式自動先跑 `repo_map status`。
+   - `handoff_found:false` 就自動接著建索引（可續）、跑 `project_review`、產生 DESIGN-INDEX 建議；結果與進度口吻注入給模型（「我找不到交接檔，我試著建立一下」等）。
+   - 完成檢查：情境二重新給兩次機會（程式已改，算新的一輪）。要看到「我找不到…我試著建立一下」、找到第 2 項做一半的位置、用到專案索引、索引建立耗時與批數。
+2. 審查報告與 AI 判斷照設計文件 §15 存進專案索引（SQLite），不是只放 repoMapCache。
+   - 參照 `desktop-app/DESIGN.project-index.md` §15（索引寫入 `.floating-assistant/index/`）與 §17.1（第一次寫入要使用者同意）。
+   - 完成檢查：單元測試，報告與 AI 作答寫進索引後可以重讀；第二次只審改動的檔。
+3. 規則誤報三條修掉：
+   - `RegExp.exec` 不算子程序（exec-concat 規則排除 `.exec(` 的 RegExp 用法）。
+   - 空 catch 收窄：有註解或有記錄（log、console、錯誤記錄）就不算沒寫完。
+   - `eval` 規則限定 JavaScript 類檔案（`languages`），Python 不套用。
+   - 修完在 js-gpgpu 重跑，回報條數變化，並重抽 5 條人工核對。
+4. eslint／ruff／tsc：專案自帶且已安裝時合併結果；不安裝全域工具，沒有就略過並說明。
+5. DESIGN-INDEX 寫入：評估代為同意可以接受；加一個單元測試證明沒同意時不寫檔。
 
-1. 把核心模組嵌入 app（建置前置條件）。
-   - 檔案：`renderer/src/floating-assistant.js`（加 `PROJHANDOFF-BEGIN`／`PROJHANDOFF-END` 標記，仿 `FAPOVERVIEW` 的做法）；`scripts/embed-code-ui.js`（在 `embedLrCfgl` 的清單加一條）；`review_rules.json` 內嵌（瀏覽器端沒有 `require`，要用 `root.FaReviewRules`）。
-   - 注意：`scripts/embed-code-ui.js` 在本工作樹會因為缺 `renderer/src/gpu/kernel_gen.js` 失敗，所以目前只能用一次性的內嵌腳本（做法見 `E:\Temp\claude\s\280145146417\scratchpad\embed-fap-overview.js` 的模式，但要寫到 LF、不要 CRLF）。要先解決這個缺檔，或在領導那邊跑。
-   - 完成檢查：`node --check renderer/src/floating-assistant.js`；`node renderer/src/tools/project_handoff_core.test.js` 仍 12 項通過。
-2. 交接檔優先排序接入 `repo_map` 概要與 `fap_list_files` 樹狀輸出。
-   - 檔案：`renderer/src/floating-assistant.js` 的 `_fapListFiles`（depth 分支）與 `repo_map` 的 outline 組裝（搜尋 `registerOptional('repo_map'`，outline 在同一區段）。
-   - 接的函式：`FaProjectHandoff.findHandoffDocs`、`excerptDoc`。摘要大小依 `_getGenerationSettings().contextWindowTokens` 比例決定，不寫死。
-   - 完成檢查：新增測試（在 `fap_match.test.js` 旁或新檔）驗證 HANDOFF／TODO／HARNESS／CLAUDE／DESIGN-INDEX 在最前面、有摘要。
-3. 程式設計領域提示寫明「接手時先讀交接類文件」。
-   - 檔案：`renderer/src/floating-assistant.js` 內程式設計領域的提示字串（搜尋 `coding` 領域的 system prompt）。
-   - 完成檢查：`node scripts/self-correct/tool_request_wiring.test.js` 仍通過（25 項）。
-4. 找不到交接檔時觸發專案索引。
-   - 要接的既有東西：`renderer/src/sql/index_core.js`、`renderer/src/explain/code_explain.js`、工具 `repo_map` / `repo_ask` / `repo_sql` / `repo_read_doc` / `repo_wiki`；設計文件 `desktop-app/DESIGN.project-index.md`（§15 索引寫入 `.floating-assistant/index/`，§17.1 第一次寫入要使用者同意）。
-   - 不要重寫掃描或快取。第一次寫進專案資料夾要走 §17.1 同意；驗收的獨立使用者資料夾由評估腳本代為同意並在回報註明。
-   - 完成檢查：在 `E:\Temp\fa-takeover\` 的無交接檔情境中，確認有同意流程且索引建立。
-5. 完整性檢查接上索引與磁碟（A 層）。
-   - 接：`indexIntegrity`（核心）＋專案索引既有的過期偵測（先查 `index_core.js`）。
-   - 做成 `repo_map` 的 `action:'check'`（或既有索引的指令，選較順的）。接手流程在讀完交接檔或建好索引後自動跑一次。
-   - 完成檢查：單元測試（改一個檔、刪一個檔、加一個檔，只補建受影響批次）。
-6. 完整性檢查 B 層：程式碼審查＋靜態分析。
-   - 沒寫完：`scanRules` 已有規則；加上「交接或待辦文件提到但程式裡不存在的函式或檔案」。
-   - 沒用到：目前 `unusedDeclarations` 用文字計數，要改用專案索引既有的符號與引用表（`index_core.js`／`code_explain.js`，先查有沒有），排除規則寫在 `review_rules.json`。
-   - 安全性：規則已有；要加 AI 封閉題判斷（是／否／不確定＋一句理由），AI 沒證據不得標「確定」（`reviewReport` 已實作規則）。
-   - 專案已有 eslint／ruff／tsc 且已安裝時合併其結果（不安裝全域工具）。
-   - 報告存進專案索引，可續、可重看（第二次只審有改動的檔），可單獨叫用（工具名建議 `project_review`）。
-   - 完成檢查：範例專案（三類各兩個真問題、一個假陽性）命中與誤報數；`D:\Downloads\js-gpgpu`（唯讀，報告放 `E:\Temp\`）真實審查耗時、條數分佈，並抽 5 條人工核對。
-7. 文件與程式出入偵測與處理。
-   - 偵測四種：文件說已完成但測試失敗或程式不存在；文件說未做但程式已有；文件提到的檔案、函式、指令已改名或刪除；文件做法與程式不同。
-   - 事實性出入（改名、路徑、已完成卻標未完成）：照程式現況修正文件，回報列出行號。意圖衝突：停下，用封閉題問使用者（A 照文件改程式、B 照程式改文件、C 先不動），附兩邊證據，不自己選。
-   - 每做完一項待辦，同步更新 HANDOFF／TODO（勾掉、補提交與結果）。「專案現況」摘要加一節「文件與程式的出入」。
-   - 依賴：1、2、5。
-8. 對帳步驟（reconcile）。
-   - 流程：列出待辦 → 找對應程式位置（先查 DESIGN-INDEX.md 與 DESIGN*.md，查不到才用 `repo_map` find／`repo_ask`）→ 判定四種狀態（`classifyTodo`，證據由程式取得）→ 產生對帳表 → 挑下一項動手。
-   - 進度口吻（逐步、短句）：「我發現 X 已經做完了（證據）→ 我看一下還有沒有待辦 → 還有這些：…… → 我找這些對應的程式位置：……」。找到設計索引時說「從 DESIGN-INDEX.md 找到 X 對應在 檔案:行號」，沒有時說「沒有 DESIGN-INDEX.md，改用專案索引找」。
-   - 對帳結果存進專案索引，改完一項只重對受影響的項目。
-   - 依賴：1、6。
-9. 設計索引自動建立與驗證。
-   - 找不到 `DESIGN-INDEX.md`（含變體）時，說「我找不到 DESIGN-INDEX.md，我試著建立一下」，用專案索引既有的匯出與 wiki（`DESIGN.project-index.md` §7、`repo_wiki`）產生，格式用 `buildDesignIndexMd`，附產生時間與人工未確認標記；交接文件提到的項目優先收錄。
-   - 寫檔照 §17.1 同意；不同意就只存在專案索引。之後的程式改動用完整性檢查標出過期條目，只更新那些條目。
-   - 驗證：每條用 `validateDesignEntries` 驗檔案與符號。
-   - 依賴：4、5。
-10. 驗收與量測。
-    - 第一情境：用 `E:\Temp\fa-takeover\mathkit-takeover\` 的修正版 `takeover-real-eval.js` 重跑（需要使用者同意的模型設定與 `udata-real`）。期望：工具名稱與順序正確，幾步內讀到交接檔，評分 `grade.js` 的 PASS 為真。
-    - 第二情境：刪掉所有交接檔的 mathkit 半成品（另複製一份），並加入 `DESIGN-INDEX.md`（其中一條指向已改名的函式）、一個沒寫完的函式、一個沒用到的匯入。期望：講出「我找不到…我試著建立一下」、找到第 2 項做一半的位置、用到專案索引、索引建立耗時與批數。
-    - 每項實機驗收最多跑兩次。真模型跑之前要先取 `E:/Temp/fa-measure.lock`（原子 mkdir），只刪自己的。
+每項做完就更新本文件（勾掉、補提交與結果）。實機驗收每項最多跑兩次；真模型跑之前取 `E:/Temp/fa-measure.lock`（原子 mkdir），只刪自己的（啟動器已處理）。
 
 ## 五、注意事項（接手者要守）
 
 - 文件與程式不一致時，程式碼是現況、文件是意圖與進度。事實性出入照程式改文件；意圖衝突要用封閉題問使用者，不自己選。
-- 不推送、不發布；提交前確認工作樹只有本次改動；提交訊息照 CLAUDE.md（`feat:`／`fix:`／`test:` 前綴）。
+- 不推送、不發布；提交前確認工作樹只有本次改動；提交訊息照 CLAUDE.md（`feat:`／`fix:`／`test:` 前綴），作者 `IceCold Sunneo <sunneo@users.noreply.github.com>`，結尾 `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`。
 - 搜尋 `floating-assistant.js` 時限制輸出（它有超長行）：`grep -o -E '.{0,60}關鍵字.{0,60}' ... | head -20`。
+- 工作樹的 `renderer/src/floating-assistant.js` 是 CRLF 檢出（git 索引是 LF）；抽取方法的測試要先 `.replace(/\r\n/g, '\n')`。
 - 不要改寫使用者原話；不要把金鑰印進任何文件或回報。
 - 測試指令不要跑整套，只跑動到的測試（HARNESS 的規矩）。
 - 驗收的 `udata-*` 與 `*.log` 留在 `E:\Temp\fa-takeover\`，不進 git。
@@ -105,6 +75,7 @@ THRESHOLD: 50%
 
 ```
 node renderer/src/tools/project_handoff_core.test.js        # 12
+node renderer/src/tools/handoff_overview_wiring.test.js     # 9
 node renderer/src/tools/fap_match.test.js                   # 10
 node renderer/src/tools/fap_takeover_wiring.test.js         # 7
 node renderer/src/tools/fap_overview_core.test.js           # 9
@@ -112,8 +83,8 @@ node renderer/src/tools/fs_root_guard.test.js               # 4
 node renderer/src/tools/compact_index.test.js               # 15
 node renderer/src/tools/tool_budget_core.test.js            # 10
 node renderer/src/tools/tool_args_core.test.js              # 14
-node scripts/self-correct/tool_request_wiring.test.js       # 25
-cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/pristine/mathkit-takeover   # 應為 PASS false（基準半成品）
+node scripts/self-correct/tool_request_wiring.test.js       # 26
+cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/mathkit-takeover   # 情境一完成後應為 PASS true
 ```
 
 ## 七、逐字使用者原話（接手者要用這些原文對照需求，不要改寫）
@@ -136,8 +107,17 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/pristine/mat
 14. 「我想要找看看DESIGN-INDEX.md來探索對應程式位置」
 15. 「我找不到，我試著建立一下」
 
-## 八、最後狀態
+## 八、已完成與提交紀錄（2026-12-04 本輪 worker，Haiku）
 
-- 本文件提交前的程式最後提交：`4c25fcd20`（接手核心）。
-- 本文件的提交雜湊：見領導收到的 `HANDOFF READY` 訊息（提交後才知道）。
-- 下一個待辦：第 1 項（把核心模組嵌入 app；先處理 `embed-code-ui.js` 缺 `kernel_gen.js` 的問題）。
+- 第一步合併：工作樹 HEAD 已含 `desktop-app`（`1a48ca0f6`），無需另做。
+- 子模組初始化與內嵌修正：提交 `8e89ee2c1`（`embedProjHandoff`，規則表先放進 `FaReviewRules`）。
+- 交接檔排最前、附摘要，接入 `repo_map` 與 `fap_list_files`：提交 `b6da37d8d`（`_handoffOverview`、`_fapDirIo`；新測試 `handoff_overview_wiring.test.js`）。
+- 程式設計提示寫明接手先讀交接文件：提交 `2d33fc383`（`tool_request_wiring` 改 LF 抽取，並加一條斷言）。
+- 找不到交接檔時引導掃描（`handoff_found:false`）：提交 `e7afee4b7`。
+- `repo_map` check（完整性 A 層）：提交 `c091187c1`。
+- `project_review`（完整性 B 層）：提交 `485b9c1b7`、`ff4a39cec`（沒用到改一次計數）。
+- 對帳與文件出入、建議 DESIGN-INDEX：提交 `5652be945`；測試 `54ea4e105` 之前的測試檔提交。
+- 實機驗收修正（既有 DESIGN-INDEX 驗證、未用匯入不算字串引用、待辦規則補「寫到一半」）：提交 `54ea4e105`。
+- 建置產物：`ae94ead30`、`eb8170514`、`efceba070` 等（依對應來源重建）。
+- 交接文件進度：`3d488f230`、`5c2e4147d`。
+- 實機驗收數字見第三節第 5 項；js-gpgpu 審查見第三節第 6 項。
