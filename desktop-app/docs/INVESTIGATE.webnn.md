@@ -153,3 +153,30 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 
 **排程**
 - 排在 cudaweb 完工之後。推論接線（L2）不受影響，照常進行。
+
+## 10. 訓練處理器（訓練 worker，2026-12-04）
+
+做了什麼（studio-lib 子模組，commits 見下）：
+- `renderer/src/studio-lib/core/train_processor_core.js`：處理器選擇純函式。預設 `wasm`（與原本相同）；`webnn-npu`／`webnn-gpu`／`webnn-cpu` 可選。WebNN 不可用、該裝置未通過 createContext、或 ORT 建立 session 失敗，一律退回 wasm 並記一行原因。
+- `core/qwen3_layered_engine.js`：逐層的 ONNX 梯度圖（前向＋反向）改由 ORT 的 webnn 執行提供者跑；建立失敗時整個引擎改回 wasm（`stats.fallback` 記原因）。`graphOptimizationLevel` 沿用 wasm 的 `disabled`。
+- `web/webtrain_worker_core.js`：`probe()` 回傳 `processors`（每個 WebNN 裝置的 createContext 探測結果）；`start` 依 `cfg.processor` 選處理器，回傳 `processor`／`processorReason`。
+- `host/studio_server_core.js`：後端清單多三個 `webnn-*` 項（不可用時列原因）；網頁版開始訓練時明確選 WebNN 才帶 `cfg.processor`。
+
+重要的限制：WebNN 沒有自動微分。這裡**沒有**用 MLGraphBuilder 另寫反向；只是把既有的 ONNX 梯度圖交給 WebNN 執行。能不能跑，取決於 WebNN 對這些算子的覆蓋與數值，還沒量。
+
+| 項目 | 結果 | 證據／備註 |
+|---|---|---|
+| 三個 WebNN 選項接上（後端清單＋開始訓練） | **接上，預設不選** | commits `8a5fc79`、`9a0d8f6`（studio-lib）；`tests/core/train_processor_core.test.js` 13 項全過 |
+| 不可用時退回 wasm 並說明原因 | **接上，退回** | 測試：無 navigator.ml、裝置未通過、session 建立失敗（mock ORT）三種情況；引擎 webnnOff 與 stats.fallback 已測 |
+| 預設行為不變（wasm） | **已確認（程式與測試）** | 引擎預設路徑 `executionProviders:[this.ep]` 等同原本；`webtrain_worker_core.test.js` 全過；`studio_server_core.test.js` 165 項全過；`backend_wasm_web.test.js`、`studio_backend_menu_test.js` 全過 |
+| WebNN 上跑逐層反向圖（真模型） | **未量** | 需要 Qwen3-0.6B 的 ONNX q8（約 617MB，onnx-community）。本機沒有：`~/.cache/huggingface` 只有 PyTorch 版 `Qwen--Qwen3-0.6B`，不是 q8 ONNX。依 HARNESS 不自行下載，需領導批准 |
+| loss 曲線 vs CPU／wasm 參考（N 步、容許誤差） | **未量** | 同上；也需要量測鎖（`ai-temp\fa-measure.lock`）。通過標準尚未定，要先寫進來再量 |
+| 實際 NPU 是否執行 | **未確定** | 同 §1：createContext npu ok，實際裝置未確定 |
+| ORT-web（onnxruntime-web 1.22.0）訓練 API 是否支援 webnn 執行提供者 | **未查到** | 本次沒有上網核對 ORT 文件；本實作不依賴 ORT 的訓練 API，只用推論式 session 跑梯度圖 |
+| 語音克隆（tts 用自己聲音訓練）的訓練部分 | **沒有可接的訓練路徑，未接** | `renderer/src/tts/voice_sample.js` 是 Kokoro 語音向量的加權混合（不是梯度訓練）；studio-lib 內沒有語音克隆的訓練模組。要先決定：是要新建語音訓練（大工程，另案），還是只接 WebNN 到未來的訓練模組 |
+| studio_server_core 其他測試 | 1 項既有失敗、與本次無關 | `tests/legacy/diffusion_sample.legacy.js` 呼叫 Python（execFileSync）失敗；本次未改動該檔 |
+
+未做、需要領導決定：
+1. 批准下載（或指定本機路徑）Qwen3-0.6B 的 ONNX q8（onnx-community 來源，617MB）→ 才能做 L1 對拍。
+2. 語音克隆訓練：目前沒有訓練程式可接，需另案設計。
+3. 網頁版 UI 要顯示 WebNN 選項（`floating-assistant.js` 不歸本 worker；需要的補丁說明已在上面：列出 `processors` 的 `available`／`reason` 並讓使用者選 `webnn-*`，送出時 backend 欄位就是該 id）。
