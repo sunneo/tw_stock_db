@@ -59,3 +59,11 @@
 - 窮舉／束搜尋用指令數當分數，不受 CPU 競爭影響；時間量測才需要量測鎖。
 - 評量底線（隨機、貪婪、固定序列、窮舉）先做，再訓練模型與之比較。
 - diffusers：原樣引入放 `python/vendor/diffusers_port/`（附授權與 PATCHES.md），pip 版當對拍標準答案。
+
+## 2026-12-04 WebNN 全面支援（領導 hungfu.lee 這台：Intel Core Ultra 7 155U＋AI Boost NPU＋Xe-LPG）
+
+- 先讀 `docs/INVESTIGATE.webnn.md`（§1 開關、§3 transformers.js 3.7.5／ORT 1.22 已有 `webnn`/`webnn-gpu`/`webnn-npu`/`webnn-cpu`，不用升級、§5 已接的 UI）。桌面版 WebNN 預設關，由 `desktop-settings.json` 的 `webnn:"on"` 開；`faWebnnProbe(navigator.ml)` 已有。
+- 共用裝置選擇只寫一份：`renderer/src/offline/webnn_device.js`（純函式，可 node 測）。順序：使用者選的 WebNN（npu→gpu→cpu）→ webgpu → wasm；WebNN 不可用、createContext 失敗、算子不支援（session 建立丟例外）一律退回原路徑並記一行原因，不得讓功能壞掉。預設值不變（WebNN 是選項，預設不選）。
+- transformers.js：`device:'webnn-npu'` 等；ORT：`executionProviders:[{name:'webnn',deviceType:'npu'}, 'wasm']`。WebNN EP 需要固定輸入形狀時用 `freeDimensionOverrides`（ORT 文件），量不到就寫「未量」。
+- 檔案擁有權：推理 worker 擁有 `renderer/src/floating-assistant.js` 與推理模組；訓練 worker **不得改** `renderer/src/floating-assistant.js`，需要 UI 改動就把補丁說明寄給領導。`renderer/src/studio-lib` 是獨立 git repo（自己 `git -C renderer/src/studio-lib commit`）。
+- 驗收要誠實分三格：「接上且真跑通（附裝置與數字）」「接上但退回（附原因）」「未量」。NPU 是否真執行目前無法證明，寫「createContext npu ok，實際裝置未確定」。
