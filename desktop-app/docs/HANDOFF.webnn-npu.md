@@ -23,7 +23,8 @@
 - [ ] 取得量測鎖（目前由 webnn-offline-inference 持有，owner.txt：`slim-npu-v2 … 00:28:50`；本 worker 在等）
 - [x] 讀 HARNESS、INVESTIGATE §10.2／§11
 - [x] `scripts/webnn-probe/npu-op-bisect.js` 撰寫（尚未執行）
-- [x] `ai-temp\openvino-env` 建立，背景安裝 openvino（結果見下）
+- [x] `ai-temp\openvino-env` 建立，裝 openvino 2026.5.0，`available_devices` = CPU、GPU、NPU（Python 3.13.14）
+- [x] 提交 8f00d919b：探針腳本＋本交接檔（腳本未執行）
 - [ ] Exp1 執行（npu／gpu／cpu 各一次）
 - [ ] Exp2 執行
 - [ ] 根因段落
@@ -37,3 +38,24 @@
 - WebNN 需要 127.0.0.1 安全語境（data: URL 不行），埠 18780。
 - 不要用 `git add -A`；提交用明確 pathspec，作者 IceCold Sunneo（HARNESS）。
 - 不 push、不發布（領導做）。
+
+## 進度更新（2026-12-05 01:00）
+- [x] Exp1 算子二分（npu／gpu／cpu）。結果表見 `docs/INVESTIGATE.webnn.md`「NPU 根因」A 節。摘要：NPU fp32 誤差 ≈ fp16（~3e-4 relRms）；GPU／CPU fp32 精確到 1e-7；24 層累積 NPU 2.2e-3。
+- [x] 計時拆分（build／第二次 build／warm dispatch）：單算子 build 13–22 ms；chain24 build 1.2–2.0 s；未觀察到 10–60 秒（僅小圖；完整 LLM 未量）。
+- [ ] NPU Neural %：取樣覆蓋不足（exp1b 只有 1 筆，exp1 的 NPU 窗口只有 2 筆有效），**未量**。
+- [x] 3a 量化：`ai-temp\qwen3-onnx\model_int4_sym_g128_qdq.onnx`（196 DQ，block 128，scale rank＝weight rank＝2）。
+- [ ] 3a 瀏覽器載入（npu／gpu／cpu）與 logits 對 wasm：**未做**。殘留 contrib 運算（GroupQueryAttention 等）可能讓 WebNN 拒絕。
+- [ ] 3b optimum-cli INT4 g128 匯出、openvino_genai（NPU／GPU／CPU）、CACHE_DIR 冷熱啟動：未做。
+- [ ] Exp2 OpenVINO 子圖比對（SlimSAM／Qwen）：未做。
+- 量鎖：已取得（ai-temp\fa-measure.lock，owner=webnn-npu-root-cause）；Exp1 結束後尚未釋放，釋放前確認 owner 為本 worker。
+
+## 使用者原話（逐字，轉述自領導）
+- 2026-12-05：「要不要考慮對qwen找一個可行的，我查到的是intel NPU是要用int4, group size 128」
+- 2026-12-05：「intel ultra聽說載入npu需要編譯，需要10-60秒進行model compilation」
+
+## 陷阱（新增）
+- **NPU 首次編譯 10–60 秒；量效率要排除編譯。** 量法：build（編譯）與 warm dispatch 分開計時；取樣器只在編譯完成後的 dispatch 窗口取樣。
+- 取樣器（Get-Counter）一次數秒，抓不到 ms 級 dispatch；要量 NPU 使用率需要把 dispatch 重複到數秒以上。
+- Exp1 舊版（exp1/）的取樣與編譯混在一起，不能用來判斷 NPU 利用率；準確數字以 exp1b 的 build／runMsWarm 欄位為準。
+- `scripts/webnn-probe/npu-op-bisect.js` 每裝置一行程（GPU state invalid 會拖累同行程）。
+- ORT 1.32.0 的 `MatMul4BitsQuantizer` 不存在；用 `MatMulNBitsQuantizer`（`quant_format=QuantFormat.QDQ`）。

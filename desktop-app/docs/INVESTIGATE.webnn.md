@@ -398,3 +398,52 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 **截圖：** 每個裝置只有 1 張（`ai-temp\webnn-gui\gui-{npu,gpu,cpu,off}-001.png`），因為生成只有約 10 秒。改用 PowerShell 螢幕擷取，沒有用 `webContents.capturePage()`。
 
 **沒有做到：** VLM 看圖 caption（未追到 app 的圖片輸入路徑）；segmentation／pose 的 GUI 實跑；`webContents.capturePage()`；WebNN 的 VLM／SDXS／MOSS／MIDI／Kokoro 的 logits 驗證接線。
+
+## NPU 根因（2026-12-05，worker webnn-npu-root-cause；進行中）
+
+### A. 實驗 1：算子二分（`scripts/webnn-probe/npu-op-bisect.js`，真 Electron 44.4.0／Chromium 152，每裝置一行程）
+- 參考：float64 JS；輸入先量化成該 dtype；誤差＝relRms（‖got−ref‖／‖ref‖）。
+- 2048 case 用 K=2048（64×2048×64）；K4096 用 16×4096×16。
+- 機器：Intel Core Ultra 7 155U；NPU＝AI Boost（LUID 0x0001161a）；iGPU＝Xe-LPG（LUID 0x00011156）。
+
+| 算子（dtype） | CPU | GPU | NPU |
+|---|---|---|---|
+| matmul 64 fp32 | 1.4e-7 | 8.6e-8 | 3.2e-4 |
+| matmul 512 fp32 | 4.0e-7 | 1.3e-7 | 3.3e-4 |
+| matmul K2048 fp32 | 5.8e-7 | 2.2e-7 | 3.4e-4 |
+| matmul K4096 fp32 | 5.7e-7 | 2.9e-7 | 3.3e-4 |
+| matmul 512 fp16 | 2.1e-4 | 1.1e-3 | 2.1e-4 |
+| add / mul fp32 | 2.7e-8／2.5e-8 | 2.7e-8／2.5e-8 | 1.9e-4／3.3e-4 |
+| softmax fp32 | 7.9e-8 | 7.5e-8 | 5.8e-4 |
+| layerNorm fp32 | 5.7e-8 | 5.7e-8 | 3.7e-4 |
+| gelu fp32 | 7.9e-8 | 3.9e-8 | 4.4e-4 |
+| reduceMean fp32 | 1.5e-7 | 4.1e-7 | 3.3e-4 |
+| conv2d 3×3 fp32 | 2.1e-7 | 2.1e-7 | 2.8e-4 |
+| chain24（matmul+LN ×24）fp32 | 2.1e-6 | 6.8e-7 | **2.2e-3** |
+| chain24 fp16 | 2.1e-4 | 5.3e-3 | 1.8e-3 |
+
+- **NPU 的 fp32 誤差與 fp16 誤差同一數量級（~3e-4）**：NPU 對 fp32 圖很可能先降成 fp16 計算（推論，見 B）。GPU fp32 幾乎精確，CPU fp32 精確。
+- 單一算子沒有「錯到不能用」的程度；24 層累積後到 2.2e-3，比 GPU fp32 大約 3000 倍，但比訓練 L1 的 54% 小得多。所以「單算子就錯」不是訓練發散的充分解釋（未明）。
+- `opSupportLimits()`：NPU 的 topKeys 列出 `dequantizeLinear`、`gelu`、`gemm`、`conv2d` 等（完整清單見 exp1 輸出的 opSupportLimits 行）。
+
+### B. 時間拆分（使用者 2026-12-05 轉述：NPU 首次編譯 10–60 秒）
+- 量測：`npu-op-bisect.js` 新版，每個 case 分 `buildMs`（首次 build＝編譯）、`buildMs2`（同圖第二次 build）、`runMsWarm`（暖機後 10 次 dispatch＋readTensor）。
+- 結果（exp1b，NPU）：單算子 build 13–22 ms（首次與第二次相近，無明顯快取效果）；chain24 build 1.2–2.0 秒；warm 單算子 1.0–4.2 ms；chain24 warm 4–12 ms。
+- **在這些小圖上沒有觀察到 10–60 秒編譯**；10–60 秒可能只出現在整個 LLM 子圖（尚未量，列為未明）。
+- NPU Neural %：exp1 的 NPU 執行窗口（00:54:38–00:54:56）只抓到 2 筆有效取樣（0%、0.2%）。取樣器（`ai-temp\webnn-gui\sample-luid.ps1`，Get-Counter 每筆數秒）對 ms 級 dispatch 解析度不足 → **NPU 使用率未量（覆蓋不足）**，不能據以判斷 NPU 閒置。
+
+### C. Exp3a：Qwen3-0.6B INT4 對稱 g128 QDQ（已產出，載入未測）
+- 工具：onnxruntime 1.32.0 `MatMulNBitsQuantizer(bits=4, block_size=128, is_symmetric=True, quant_format=QDQ)`，隔離 venv `ai-temp\openvino-env`（onnx 1.23.2、onnx_ir 已裝）。腳本 `ai-temp\npu-root\3a\quant_int4_qdq.py`。
+- 輸出 `ai-temp\qwen3-onnx\model_int4_sym_g128_qdq.onnx`（549,176,220 bytes）；opset 21、IR 10；196 個 `DequantizeLinear`，`block_size=128`、`axis=0`；範例 scale `[8, 2048]` FLOAT16 對應 weight `[1024, 2048]` INT4（**scale rank＝weight rank＝2**，對應 q8 失敗的 rank mismatch 檢查，已過）。
+- 殘留 contrib 運算：`SimplifiedLayerNormalization`、`SkipSimplifiedLayerNormalization`、`RotaryEmbedding`、`GroupQueryAttention`（domain com.microsoft）——WebNN 可能拒絕，**載入結果未測**。
+
+### D. 尚未完成（待辦，見 HANDOFF.webnn-npu.md）
+- 3a 瀏覽器載入（webnn npu／gpu／cpu，strict 單一 EP）與 logits 對 wasm；NPU Neural % 需要更密的取樣。
+- 3b：optimum-cli INT4 g128 匯出、openvino_genai LLMPipeline（NPU／GPU／CPU）、OpenVINO CACHE_DIR 冷熱啟動。
+- Exp2：OpenVINO 跑 SlimSAM／Qwen 子圖比對輸出（判斷瀏覽器層或驅動）。
+
+### E. 確定／推論／未明（目前狀態）
+- **確定**：單算子在 NPU 上相對誤差約 3e-4，且 fp32 與 fp16 無差別（NPU 的 fp32 精度沒有被保留）。GPU fp32 與 CPU fp32 精確到 1e-7 級。
+- **推論**：NPU 對 fp32 圖以 fp16 計算（降精度），誤差在深層累積。WebNN 層本身沒有造成單算子錯誤（因為 GPU 與 CPU 在同一 API 下是精確的）。
+- **未明**：訓練 L1 的 54% 發散是否由 fp16 累積造成（需要對應 Exp2 與完整 LLM 子圖比對）；NPU 真實利用率（取樣覆蓋不足）；10–60 秒編譯在完整模型上的數字；WebNN 能否載入 INT4 QDQ（3a 待測）。
+- WebNN 不成熟／API 標準化／NPU 驅動：**未明**，待 Exp2 與 3a 結果。

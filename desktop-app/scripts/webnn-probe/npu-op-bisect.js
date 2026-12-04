@@ -105,7 +105,11 @@ function page(cfg) {
     const dt = c.dt; const b = new MLGraphBuilder(ctx); const I = {};
     for (const k of Object.keys(c.inputs)) I[k] = b.input(k, { dataType: dt, shape: c.inputs[k].shape });
     const y = c.build(b, I);
-    const g = await b.build({ y });
+    // (a) compile: first build of this graph in this context; (a2) identical rebuild, cache hit or not
+    const tb0 = performance.now(); const g = await b.build({ y }); const buildMs = performance.now() - tb0;
+    const b2 = new MLGraphBuilder(ctx); const I2 = {};
+    for (const k of Object.keys(c.inputs)) I2[k] = b2.input(k, { dataType: dt, shape: c.inputs[k].shape });
+    const tb1 = performance.now(); await b2.build({ y: c.build(b2, I2) }); const buildMs2 = performance.now() - tb1;
     const T = {}, V = {};
     for (const k of Object.keys(c.inputs)) {
       const spec = c.inputs[k]; const n = spec.shape.reduce((p, q) => p * q, 1);
@@ -114,9 +118,14 @@ function page(cfg) {
       ctx.writeTensor(T[k], toDev(dt, V[k]));
     }
     const ty = await ctx.createTensor({ dataType: dt, shape: c.outShape, readable: true });
-    ctx.dispatch(g, T, { y: ty });
+    ctx.dispatch(g, T, { y: ty }); // warm-up dispatch (not timed)
     const got = fromDev(dt, await ctx.readTensor(ty));
-    return { got, ref: c.ref(V) };
+    // (b) warm dispatch+readback, 10 iterations, after compile
+    const runT0 = new Date().toISOString();
+    const tr0 = performance.now(); for (let i = 0; i < 10; i++) { ctx.dispatch(g, T, { y: ty }); await ctx.readTensor(ty); }
+    const runMsWarm = (performance.now() - tr0) / 10;
+    const runT1 = new Date().toISOString();
+    return { got, ref: c.ref(V), buildMs, buildMs2, runMsWarm, runT0, runT1 };
   }
 
   return (async () => {
@@ -135,8 +144,8 @@ function page(cfg) {
     for (const c of cases) {
       const row = { kind: "op", dev: DEV, op: c.name, dt: c.dt, t0: new Date().toISOString() };
       try {
-        const { got, ref } = await run(ctx, c);
-        Object.assign(row, cmp(ref, got));
+        const { got, ref, buildMs, buildMs2, runMsWarm, runT0, runT1 } = await run(ctx, c);
+        Object.assign(row, cmp(ref, got), { buildMs: +buildMs.toFixed(1), buildMs2: +buildMs2.toFixed(1), runMsWarm: +runMsWarm.toFixed(3), runT0, runT1 });
       } catch (e) { row.err = String(e && e.message || e).slice(0, 220); }
       row.t1 = new Date().toISOString();
       rows.push(row);
