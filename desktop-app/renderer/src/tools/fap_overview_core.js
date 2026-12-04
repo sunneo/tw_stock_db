@@ -1,5 +1,5 @@
 // File Access Point 目錄概覽的純函式（無 DOM；UMD）。
-// 給 fap_overview（目錄概覽）與 fap_find_file（萬用字元列全部、預設略過雜訊目錄）共用。
+// 給 fap_list_files（depth）與 fap_find_file（萬用字元列全部、預設略過雜訊目錄）共用。
 // 走訪（讀磁碟）在 floating-assistant.js 做；這裡只做「略過哪些」「怎麼摘要」「專案說明檔挑哪些」「開頭截取」。
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -84,7 +84,7 @@
         if (all.length > maxLines) {
             truncated = true;
             lines = all.slice(0, maxLines - 1);
-            lines.push(`…（還有 ${all.length - (maxLines - 1)} 行沒列：縮小 depth，或用 fap_overview 的 ref 指定子資料夾）`);
+            lines.push(`…（還有 ${all.length - (maxLines - 1)} 行沒列：縮小 depth，或用 fap_list_files 的 ref 指定子資料夾）`);
         }
         return { lines, text: lines.join('\n'), totalFiles, totalDirs, exts, truncated };
     }

@@ -27,9 +27,13 @@ tests.push(t('原始碼：fap_find_file 接受 continue、query 不再必填、�
     assert.ok(/}, required: \['ref'\], additionalProperties: false \}/.test(fa));
     assert.ok(/include_skipped: \{ type: 'boolean'/.test(fa));
 }));
-tests.push(t('原始碼：註冊 fap_overview，並進了工具清單', () => {
-    assert.ok(/registerOptional\('fap_overview',/.test(fa));
-    assert.ok(/'fap_find_file', 'fap_overview', /.test(fa));
+tests.push(t('原始碼：fap_list_files 有 depth 與 include_skipped、走 _fapListFiles 的 opts；沒有重複的 fap_overview', () => {
+    const reg = fa.slice(fa.indexOf("registerOptional('fap_list_files',"), fa.indexOf("registerOptional('fap_list_files',") + 1600);
+    assert.ok(/depth: \{ type: 'number'/.test(reg));
+    assert.ok(/include_skipped: \{ type: 'boolean'/.test(reg));
+    assert.ok(/_fapListFiles\(ref, \{ depth: parsed\.depth/.test(fa));
+    assert.ok(!/registerOptional\('fap_overview'/.test(fa));
+    assert.ok(!/_fapOverview\(/.test(fa));
 }));
 tests.push(t('原始碼：request_additional_tools 只帶 choice 時放行', () => {
     assert.ok(/!\(parsed\.choice && this\._cixChoice\)\) return JSON\.stringify\(\{ ok: false/.test(fa));
