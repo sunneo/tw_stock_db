@@ -48,7 +48,7 @@ app.whenReady().then(async () => {
       for (const m of meta(s)) {
         const n = m.name, dims = (m.dims || []).map((d) => (typeof d === 'number' ? d : null));
         const isI64 = m.type === 'int64' || /input_ids|attention_mask|position_ids/.test(n);
-        if (/^past_key_values/.test(n)) { f[n] = new ort.Tensor(m.type === 'float16' ? 'float16' : 'float32', new Float32Array(0), [1, 8, 0, 128]); continue; }
+        if (/^past_key_values/.test(n)) { const h16 = m.type === 'float16'; f[n] = new ort.Tensor(h16 ? 'float16' : 'float32', h16 ? (typeof Float16Array !== 'undefined' ? new Float16Array(0) : new Uint16Array(0)) : new Float32Array(0), [1, 8, 0, 128]); continue; }
         if (n === 'input_ids') { f[n] = new ort.Tensor('int64', BigInt64Array.from([9707n, 11n, 3838n, 13n]), [1, T]); continue; }
         if (n === 'attention_mask') { f[n] = new ort.Tensor('int64', BigInt64Array.from([1n, 1n, 1n, 1n]), [1, T]); continue; }
         if (n === 'position_ids') { f[n] = new ort.Tensor('int64', BigInt64Array.from([0n, 1n, 2n, 3n]), [1, T]); continue; }
@@ -64,7 +64,8 @@ app.whenReady().then(async () => {
       return { output: k, dims: res[k].dims, first: arr.slice(0, 6), l2_first2048: Math.sqrt(s), _arr: arr };
     }
     const runs = [];
-    for (const ep of ['wasm', 'webgpu', 'webnn-cpu', 'webnn-gpu', 'webnn-npu']) {
+    const EPS_ALL = ${JSON.stringify((process.env.PROBE_EPS || 'wasm,webgpu,webnn-cpu,webnn-gpu,webnn-npu').split(','))}; // 由 Node 端帶入（頁面內無 process）
+    for (const ep of EPS_ALL) {
       const eps = ep === 'wasm' ? ['wasm'] : ep === 'webgpu' ? ['webgpu'] : [{ name: 'webnn', deviceType: ep.slice(6) }];
       const row = { ep };
       try {
@@ -76,7 +77,7 @@ app.whenReady().then(async () => {
         row.ok = true;
         try { await s.release(); } catch (_) {}
       } catch (e) { row.ok = false; row.error = String((e && e.message) || e).replace(/\\s+/g, ' ').slice(0, 300); row.errorKind = /backend not found/.test(row.error) ? 'bundle: 此組建沒有該執行提供者' : 'model/op/device: 實際的算子或裝置失敗'; }
-      runs.push(row);
+      runs.push(row); log({ rowDone: row.ep, ok: row.ok, loadMs: row.loadMs, runMs: row.runMs, error: row.error });
     }
     // 退回鏈（與 app 相同）：webnn-X（嚴格，只這一個 EP）→ webgpu → wasm；每個模型各自落在哪一步
     const okOf = (ep) => { const r = runs.find((x) => x.ep === ep); return !!(r && r.ok); };
