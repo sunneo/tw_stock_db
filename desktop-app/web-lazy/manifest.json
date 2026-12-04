@@ -2035,8 +2035,8 @@
    "names": [
     "FaProjectHandoff"
    ],
-   "size": 10062,
-   "md5": "15fee98cb57d34811979d109c1bfc747"
+   "size": 13833,
+   "md5": "14d7ebfcea565cbd7b883ef7726a1cb2"
   },
   "decksrc": {
    "file": "chunks/decksrc.js",
@@ -2256,7 +2256,7 @@
   }
  },
  "core": {
-  "size": 7028888,
-  "md5": "809dc58aae43387170eae138d906a6a7"
+  "size": 7033359,
+  "md5": "1cb98d179174aa8846fe10535b5c7070"
  }
 }
