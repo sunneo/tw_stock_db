@@ -141,3 +141,17 @@
 - 先前的佇列未執行（完成標記寫到工具輸出而非檔案，檢查腳本永不匹配）。已改為單一腳本 `scratchpad\run-chat-all.sh`：一次取得量測鎖，依序執行：int4 webnn-gpu → int4 webnn-cpu → fp16 webnn-gpu → fp16 webnn-npu（30 分）→ int4 webnn-npu（30 分），chat 提示詞；結束後寫 `ai-temp\qwen3-bench\summary.tsv` 並釋放鎖。
 - 正確性判定：解碼文字含「台北」；fp16 相同 token 數（前 32 個，對照 `ref-fp16-wasm-chat.json`）。
 - 結果待補。
+
+## 結果：chat 提示詞（0.6B，`ai-temp\qwen3-bench\summary.tsv`）
+| file | EP | create ms (#1) | first token ms | tok/s | answer | correct | fp16 相同（前 32） |
+|---|---|---|---|---|---|---|---|
+| int4 QDQ | webnn-gpu | 11728 | 2013 | 0.79 | 台北 | yes | 10/32 |
+| int4 QDQ | webnn-cpu | 9412 | 1964 | 0.92 | 台北 | yes | 10/32 |
+| fp16 | webnn-gpu | 3748 | 1925 | 0.96 | 台北 | yes | 32/32 |
+| fp16 | webnn-npu | 2578 | 1714 | 1.32 | 台北 | yes | 32/32 |
+| int4 QDQ | webnn-npu | 10032 | 1976 | 0.94 | 台北 | yes | 10/32 |
+
+- WEBNN_VERIFIED 候選（回答正確）：fp16 0.6B 於 webnn-gpu、webnn-npu；int4 QDQ 0.6B 於 webnn-gpu、webnn-cpu、webnn-npu。
+- sha256：`ai-temp\qwen3-onnx\model_fp16.onnx` = 0f22b563c630f056c69a244a3850870f942f11547fa71661c12b1525557053bb；`ai-temp\qwen3-onnx\model_int4_sym_g128_qdq.onnx` = b02e9c4413ecb345a1938421657d627d041cb370f85960362cea1daaf21b3c46。
+- 未量：NPU Neural %、iGPU %（解碼期間取樣），峰值記憶體（僅 Chrome 堆積），cudaweb `_qwenGpuChat`。
+- 1.7B 未做。
