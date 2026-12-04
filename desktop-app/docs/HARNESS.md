@@ -73,3 +73,4 @@
 - **「落在某一步」不等於「那一步算對」**（2026-12-04：Qwen 與 SmolVLM 在 ORT webgpu 能跑但輸出 ~1e9 垃圾）：每條退回鏈第一次在非 wasm 步驟載入時要跑一次小探針、與 wasm 參考比對，不合格就算該步失敗往下退。報告的 landing 表一律附「輸出是否與 wasm 相符」。
 - **GUI 實驗不需要 computer-use：** 直接用 `electron .`（獨立 user-data-dir、非 17923 埠）開可見視窗，用 `FA_DEBUG_EVAL_FILE` 驅動 app 的真實方法，截圖用 `webContents.capturePage()`。
 - **發布（使用者 2026-12-05：「目前改善了也可以接著commit push deploy」）：** 領導在每批驗證過後跑 `PUBLISH_TRAILER="Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>" bash scripts/publish.sh --no-web -m "…"`（這台沒有網頁版 repo）。前置：`git checkout -- judge-core.js features/FEATURES.md`（建置會改換行）；有未追蹤的 scripts/renderer 檔會被拒，請擁有者先提交。studio-lib 推不上去（403，hungfu-lee 無寫入權），只在本機提交。
+- **探針要夠強、快取要帶版本**（2026-12-05）：均勻灰色 32×32 探針讓 SlimSAM npu 通過，但真圖輸出全錯（分數 0.205、面積 0 vs wasm 1.0157、13465）。探針用固定種子的非均勻圖樣，和 wasm 同輸入比對；裁定快取的鍵要含 `probeVersion`，探針改了就不重用舊裁定（曾因探針 bug 的「輸出是空的」被快取，連跑三次都拿舊裁定）。
