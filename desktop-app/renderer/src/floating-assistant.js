@@ -117118,7 +117118,7 @@ ${fnData.code}
                 return JSON.stringify(await this._repoMapRun(parsed));
             },
             { type: 'object', properties: {
-                action: { type: 'string', enum: ['status', 'build', 'find', 'explore', 'resolve', 'refresh', 'tree', 'index_start', 'index_status', 'index_stop', 'build_index', 'annotate', 'dive_targets', 'save_index', 'load_index', 'export_index', 'import_index', 'reset'] },
+                action: { type: 'string', enum: ['status', 'build', 'find', 'explore', 'resolve', 'refresh', 'check', 'tree', 'index_start', 'index_status', 'index_stop', 'build_index', 'annotate', 'dive_targets', 'save_index', 'load_index', 'export_index', 'import_index', 'reset'] },
                 symbol: { type: 'string', description: 'annotate：定義的名稱（搭配note寫那個定義的說明）' }, symbols: { type: 'object', description: 'annotate：{定義名稱:說明}' }, items: { type: 'array', items: { type: 'object' }, description: 'annotate：一次多筆 [{path,note,symbols}]（最多40）' }, include_map: { type: 'boolean', description: 'save_index／export_index：連索引資料一起（檔案可能很大）' }, data: { type: 'object', description: 'import_index：export_index匯出的檔案內容' },
                 max_files: { type: 'number', description: 'index_start：最多分析幾個原始碼檔（預設50000）' }, max_mb: { type: 'number', description: 'index_start：索引大小上限（MB，預設100）' }, reanalyze: { type: 'boolean', description: 'index_start：舊版地圖的檔案重新分析（補上註解與呼叫關係）' }, exports: { type: 'array', items: { type: 'string', enum: ['sqlite_html', 'qa_html'] }, description: 'index_start：完成後自動匯出' },
                 root: { type: 'string', description: '專案資料夾：fap:<名稱或id>[/<子路徑>]；桌面版也可以是絕對路徑' },
@@ -130644,6 +130644,32 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             if (map.stage === 'none') return { ok: false, error: '還沒有地圖可以更新，先build或find。' };
             const r = await this._repoMapRefresh(io, map, parsed.path, { deep: !!parsed.deep });
             out = Object.assign({ ok: true }, r, { next_action: r.changed.length || r.content_changed.length ? '有變動的地方已經標記，之後explore／build會只重看那些地方。' : '沒有發現變動。' });
+        } else if (action === 'check') {
+            // 完整性檢查 A 層（FaProjectHandoff.indexIntegrity）：地圖記錄的內容 hash 對磁碟現況，分出改了／刪了／加了的檔案，列出要重建的資料夾。只標記，不自己重建。
+            if (map.stage === 'none') return { ok: false, error: '還沒有地圖可以檢查，先用build（專案掃描）。' };
+            const scope = String(parsed.path || '').replace(/^\/+|\/+$/g, '');
+            const inScope = (p) => !scope || p === scope || p.startsWith(scope + '/');
+            const indexed = Object.keys(map.files).filter(inScope).sort();
+            const checked = indexed.slice(0, 600);
+            const index = {};
+            for (const p of checked) index[p] = { hash: map.files[p].hash };
+            // 先快照再重新列目錄：刪掉的檔案不會因為重列而先從地圖消失
+            const r = await this._repoMapRefresh(io, map, scope, { deep: false });
+            const addedNames = [];
+            for (const c of r.changed) for (const n of c.added || []) addedNames.push(c.dir === '（專案根目錄）' ? n : c.dir + '/' + n);
+            const disk = {};
+            for (const p of [...checked, ...addedNames]) {
+                const t = await io.readText(p).catch(() => null);
+                if (t !== null) disk[p] = { hash: _faRepoHash(t.length > 400000 ? t.slice(0, 400000) : t) };
+            }
+            const ic = FaProjectHandoff.indexIntegrity(index, disk, () => 0);
+            const batchOfPath = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '（專案根目錄）');
+            const batches = [...new Set([...ic.changed, ...ic.deleted, ...ic.added].map(batchOfPath))].sort();
+            for (const p of [...ic.changed, ...ic.deleted]) if (map.files[p]) map.files[p].stale = true;
+            const total = ic.changed.length + ic.deleted.length + ic.added.length;
+            this._repoMapLog(map, 'check', scope || '（全部）', `改${ic.changed.length}、刪${ic.deleted.length}、加${ic.added.length}`);
+            out = { ok: true, scope: scope || '（全部）', checked: checked.length, not_checked: indexed.length - checked.length, changed: ic.changed, deleted: ic.deleted, added: ic.added, rebuild_batches: batches,
+                next_action: total ? '只重建這些資料夾：repo_map的build帶focus指定其中一個（逐個處理），其他地方不動。' : '沒有變動，地圖與磁碟一致。' };
         } else if (action === 'tree') {
             if (map.stage === 'none') await this._repoMapOutline(io, map, { cache: null });
             const tp = String(parsed.path || '').replace(/^\/+|\/+$/g, '');
