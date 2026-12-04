@@ -55389,7 +55389,7 @@ const holder = {};
     // 探索 → 讀懂 → 研究 → 試驗 → 修改 → 驗證 → CI → 設計 → 日誌。協調者（原本的領域）只留自己的狀態工具與專屬工具，用 delegate_subtask 把階段交給子領域。
     const PHASE_GROUPS = {
         ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
-        ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
+        ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
         ph_research: { phase: 'research', label: '階段・查資料與學新語言：知識卡、網路搜尋、抓網頁', tools: ['language_explore', 'programming_knowledge', 'browser_search', 'fetch_web_page'] },
         ph_sandbox: { phase: 'experiment', label: '階段・試驗：沙盒（HTML／Worker／Python／模擬後端）與腳本執行', tools: ['sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'python_execute', 'bash_execute'] },
         ph_design: { phase: 'design', label: '階段・設計：UML、設計抉擇、骨架產生、互動確認', tools: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'ask_user_card', 'render_uml_diagram', 'glue_list', 'glue_define', 'glue_report'] },
@@ -81094,12 +81094,13 @@ holder.FaReviewRules = {
                 if (m && !/^\s*export\s/.test(line)) decls.push({ file: f.rel, line: i + 1, name: m[1] });
             });
         }
+        // 一次計出每個識別字的出現次數（最長的 [\w$] 連續字串）：等同「前後都不是 [\w$]」的邊界比對，但不必對每個宣告掃全文
+        const counts = new Map();
+        for (const f of all) for (const w of String(f.text || '').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
         const out = [];
         for (const d of decls) {
             if (RULES.entryNames && RULES.entryNames.includes(d.name)) continue;
-            const re = new RegExp('(^|[^\\w$])' + d.name.replace(/\$/g, '\\$') + '([^\\w$]|$)', 'g');
-            let count = 0;
-            for (const f of all) { const m = String(f.text || '').match(re); if (m) count += m.length; }
+            const count = counts.get(d.name) || 0;
             if (count <= 1) out.push({ file: d.file, line: d.line, category: '沒用到', rule: 'unused-declaration', reason: '宣告的「' + d.name + '」在專案裡沒有其他引用', confidence: 'medium', objective: true });
         }
         return out;
@@ -122145,12 +122146,14 @@ ${fnData.code}
         const all = files.filter((f) => !/\.(md|txt)$/i.test(f.rel)).map((f) => f.text).join('\n');
         for (const d of docs || []) for (const m of String(d.text || '').matchAll(/`([^`\n]{2,120})`/g)) {
             const tok = m[1].trim();
+            if (/^\.|\.\.|:\/\/|[*<>{}]/.test(tok)) continue;   // 相對路徑（../）、網址、萬用字元與樣板不對照
             let kind = null, reason = '';
             if (/^[\w.\-]+(\/[\w.\-]+)+\.[A-Za-z0-9]{1,5}$/.test(tok) && !allRels.some((r) => r === tok || r.endsWith('/' + tok))) { kind = 'doc-missing-file'; reason = '文件提到的檔案「' + tok + '」在專案裡找不到（可能改名或刪除）'; }
             else if (/^[A-Za-z_$][\w$]*\(\)$/.test(tok)) { const name = tok.slice(0, -2); if (!new RegExp('(^|[^\\w$])' + name.replace(/\$/g, '\\$') + '([^\\w$]|$)').test(all)) { kind = 'doc-missing-symbol'; reason = '文件提到的函式「' + name + '()」在程式裡找不到（可能改名或還沒寫）'; } }
             if (!kind) continue;
             const k = kind + ':' + tok; if (seen.has(k)) continue; seen.add(k);
-            gaps.push({ file: d.rel, line: 0, category: '沒寫完', rule: kind, reason, confidence: 'medium', objective: true });
+            // 不算客觀確定：文件可能指別的專案或計畫中的東西，要由 AI 的封閉題判定（沒有證據不得標確定）
+            gaps.push({ file: d.rel, line: 0, category: '沒寫完', rule: kind, reason, confidence: 'medium', objective: false });
         }
         return gaps;
     }
@@ -122228,7 +122231,7 @@ ${fnData.code}
             ...reused,
             ...FaProjectHandoff.scanRules(changedFiles),
             ...FaProjectHandoff.unusedDeclarations(col.files),   // 「沒用到」要看整個專案，每次重算
-            ...this._projectReviewDocGaps(docs, col.allRels, col.files),
+            ...this._projectReviewDocGaps(docs.filter((d) => d.kind !== 'design'), col.allRels, col.files),   // 設計文件（DESIGN*.md）常寫計畫或他專案的路徑，不拿來對照
         ];
         const candKey = (c) => c.file + ':' + c.line + ':' + c.rule;
         const withV = cand.map((c) => Object.assign({}, c, { verdict: verdicts[candKey(c)] || null }));
