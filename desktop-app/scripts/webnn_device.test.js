@@ -243,5 +243,26 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     const g = D.qwenFileForStep("webgpu");
     assert.strictEqual(g.file, "onnx/model_quantized.onnx"); assert.strictEqual(g.provisional, false);
   });
+  await ok('VLM 探針種類：keypoints／mask 的上限擋掉 1e9（~1e9 垃圾）、NaN、空輸出', () => {
+    assert.strictEqual(D.validateOutput('keypoints', [12, 40, 0.9, 88, 70, 0.4], null, { bound: 1e4 }).ok, true);
+    assert.strictEqual(D.validateOutput('keypoints', [1e9, 2], null, { bound: 1e4 }).ok, false);
+    assert.strictEqual(D.validateOutput('mask', [0.1, NaN], null, { bound: 1e4 }).ok, false);
+    assert.strictEqual(D.validateOutput('embedding', [], null, { bound: 1e4 }).ok, false);
+  });
+  await ok('VLM 文字探針：字元碼上限 70000 通過一般文字，空文字不通過', () => {
+    const codes = Array.from('一張灰色的圖', (c) => c.charCodeAt(0));
+    assert.strictEqual(D.validateOutput('embedding', codes, null, { bound: 70000 }).ok, true);
+    assert.strictEqual(D.validateOutput('embedding', [], null, { bound: 70000 }).ok, false);
+  });
+  await ok('probeOnce：探針失敗的結果寫入快取，第二次讀快取（不重跑）；logOnly 不擋落點', async () => {
+    const mem = {}; const st = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = v; } };
+    let runs = 0; const probe = async () => { runs++; return [1e9, 1e9]; };
+    const a = await D.probeOnce({ model: 'm', step: 'webnn-npu', env: 'npu', storage: st, kind: 'keypoints', bound: 1e4, probe });
+    assert.strictEqual(a.ok, false); assert.strictEqual(a.cached, false);
+    const b = await D.probeOnce({ model: 'm', step: 'webnn-npu', env: 'npu', storage: st, kind: 'keypoints', bound: 1e4, probe });
+    assert.strictEqual(b.ok, false); assert.strictEqual(b.cached, true); assert.strictEqual(runs, 1);
+    const c = await D.probeOnce({ model: 'm', step: 'webgpu', env: 'npu', storage: st, kind: 'keypoints', bound: 1e4, probe, logOnly: true });
+    assert.strictEqual(c.ok, true);
+  });
   console.log('webnn_device: ' + n + ' 項通過');
 })();
