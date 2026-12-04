@@ -190,6 +190,43 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 - 單步計時只當參考，不列入判定。
 - ORT-web 來源：應用程式既有引用的 CDN 版本（`onnxruntime-web@1.22.0`），由頁面執行時載入（領導確認，不另外安裝）。
 
+### 10.2 L1 結果（2026-12-04，10 步，同 seed 7、同合成資料、同 cfg；參考＝wasm）
+
+機器：Intel Core Ultra 7 155U（AI Boost NPU＋Intel Xe-LPG 核顯），Windows 11 26300；Electron 44.4.0（Chromium 152.0.7977.78）；`--enable-features=WebMachineLearningNeuralNetwork`；ORT-web 1.22.0 從 jsDelivr CDN 載入（wasm 用 `ort.wasm.min.mjs`，webnn／webgpu 用 `ort.webgpu.min.mjs`）；模型 `ai-temp\qwen3-onnx\model_quantized.onnx`（617,687,575 bytes）。
+
+| 處理器 | 落在哪一步（`stats.step`） | fallback 原因（逐字） | 最大單步相對誤差（對 wasm） | 判定 2% | 總秒數 |
+|---|---|---|---|---|---|
+| wasm（參考） | wasm | — | — | 參考 | 160 |
+| webnn-cpu | **webnn-cpu**（不退回） | 無 | 0.0091%（第 9 步） | **通過** | 367 |
+| webnn-gpu | **webnn-gpu**（不退回） | 無 | 0.0168%（第 9 步） | **通過** | 461 |
+| webnn-npu | **webnn-npu**（不退回） | 無 | 54.37%（第 10 步） | **不通過** | 1135 |
+
+逐步 loss（wasm／webnn-cpu／webnn-gpu／webnn-npu）：
+- 1：12.973982／12.973983／12.973983／12.970070
+- 2：12.387398／12.387400／12.387409／13.030880
+- 5：12.151733／12.151772／12.151771／14.126824
+- 6：19.748600／19.749161／19.749704／14.895340（wasm 與 cpu／gpu 的第 6 步尖峰，npu 沒有）
+- 10：10.576790／10.576450／10.576148／16.327829
+
+npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
+
+**Chrome 錯誤（只出現在 webnn-npu 的執行 log）**：`gpu\ipc\client\command_buffer_proxy_impl.cc:490] GPU state invalid after WaitForGetOffsetInRange.`（GPU 行程狀態失效；可能與 NPU 路徑或 GPU 行程有關，未查明原因）。
+
+**先前失敗的紀錄（同一天，不是 WebNN 證據）**：`ai-temp\l1-out\webnn-cpu.json` 第一次實跑時落在 **wasm**，兩筆原因逐字為 `webnn-cpu 建立 session 失敗：no available backend found. ERR: [webnn] backend not found.；改試下一步`、`webgpu 建立 session 失敗：no available backend found. ERR: [webgpu] backend not found.；改試下一步`。原因是訓練 Worker 載入 wasm-only 版 ORT，已在 studio-lib `f2106c2` 修正（webnn-*／webgpu 改載 `ort.webgpu.min.mjs`）。修正後重跑的結果即上表。
+
+**NPU 是否真的執行（sampler：`ai-temp\l1-out2\gpu-npu-by-luid.csv`，每 5 秒取樣 `\GPU Engine(*)\Utilization Percentage`，依 adapter LUID 加總）**：
+- NPU LUID＝`0x00000000_0x0001161A`（唯一的引擎型別是 `engtype_Neural`）；GPU LUID＝`0x00000000_0x00011156`（3D／Copy／Video／Compute）；另有 `0x00000000_0x000115C3`（只有 3D，未歸屬）。
+- 交叉確認：`Get-PnpDevice -Class ComputeAccelerator` 列出 `Intel(R) AI Boost`（OK）；顯示卡只有 `Intel(R) Graphics`。
+- **NPU Neural 使用率只有 23:34–23:36 這段**（最後約 2 分鐘）：12 筆取樣、6 筆非零、最大 1.4%、平均 0.56%。整段 npu 執行（23:17–23:36）沒有取樣，所以「整段有沒有在 NPU 上算」**未量**；非零只說明那 2 分鐘有 NPU 活動，不足以作為整段證據。
+- webnn-gpu 的執行窗口（約 23:08–23:17）沒有取樣（sampler 第一次在 23:08:48 之後就停了）：GPU 忙碌**未量**。
+
+**每步時間拆分（session 建立 vs 執行）**：**未量。** 逐步時間只印在 Electron renderer console（`L1log step … t=…s`），沒有寫進檔案；結果 JSON 只有總秒數。所以無法比較 webnn-npu 與 webnn-gpu 的 session 建立時間。引擎為每次 L1 建立 570 個 session（`engStats.created: 570`）；若要驗證「NPU 每個 session 編譯很慢」的假設，需要把逐步計時寫入檔案（後續的 L3 工作，不在本次範圍）。
+
+**判定**：
+- webnn-cpu、webnn-gpu：在 10 步內與 wasm 的差距皆小於 0.02%，通過 2% 判定；確實落在 WebNN 步驟，沒有退回。
+- webnn-npu：**執行完成、沒有退回，但數值不通過**（最大 54.37%）。這不是退回到 wasm 的結果；可能原因（未驗證）：NPU 的 fp16 數值路徑、Chrome GPU 行程錯誤、或 NPU 的算子實作與 cpu／gpu 不同。
+- 本次**不做**：多種子、更長步數、其他模型；npu 的數值問題需要另案查明後才能再量。
+
 ## 11. 離線推論接上 WebNN（L0 接線＋L1 驗證表，2026-12-04）
 
 **做了什麼（預設全部關閉，既有預設沒改）**
