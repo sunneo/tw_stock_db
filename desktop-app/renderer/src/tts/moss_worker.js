@@ -18,7 +18,7 @@ async function getSession(key, graph, externals) {
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }; if (SMALL[key]) opts.intraOpNumThreads = SMALL[key];
   if (externals && externals.length) opts.externalData = externals.map((p) => ({ path: p, data: files[p] }));
   // WebNN（init 時使用者選的 npu/gpu/cpu）：先試 [webnn, wasm]；失敗就用原本的 wasm 重建，原因記在 webnnReason
-  if (/^(npu|gpu|cpu)$/.test(webnnChoice)) { try { const ws = await ort.InferenceSession.create(url, Object.assign({}, opts, { executionProviders: [{ name: 'webnn', deviceType: webnnChoice }, 'wasm'] })); sessions[key] = ws; return ws; } catch (e) { webnnReason = 'WebNN(' + webnnChoice + ')失敗（' + key + '），改用 WASM：' + String((e && e.message) || e).replace(/s+/g, ' ').slice(0, 160); } }
+  if (/^(npu|gpu|cpu)$/.test(webnnChoice)) { for (const nm of ['webnn', 'webgpu']) { if (nm === 'webgpu' && !(self.navigator && self.navigator.gpu)) { webnnReason = 'webgpu 不可用（' + key + '）：沒有 navigator.gpu'; continue; } try { const epx = nm === 'webnn' ? [{ name: 'webnn', deviceType: webnnChoice }] : ['webgpu']; const ws = await ort.InferenceSession.create(url, Object.assign({}, opts, { executionProviders: epx })); sessions[key] = ws; return ws; } catch (e) { webnnReason = nm + '：' + key + '：' + String((e && e.message) || e).replace(/\s+/g, ' ').slice(0, 160); } } }
   sessions[key] = await ort.InferenceSession.create(url, opts);
   return sessions[key];
 }

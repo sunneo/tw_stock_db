@@ -261,3 +261,21 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 - **image-to-3d（`renderer/src/media/image3d_core.js`，入口 `/image-to-3d`）**：本身不建 session，深度、分割、姿態都透過 `_vlmEnsureLoaded`，所以已經套用到第一批的 VLM 接線（候選裝置排最前）。未單獨量。
 - 嵌入：`scripts/embed-code-ui.js` 完整執行失敗：`renderer/src/studio/train_processor_core.js` 不存在（ENOENT）。這是訓練子模組的未完成改動，不是本批次造成。本批次用一次性嵌入更新了 MUSICRT（audio_runtime）與 MOSSWORKER 兩個區塊，之後完整嵌入要重跑。
 - 訓練工作室的網頁版 UI（`probe().processors` 清單與 `cfg.processor`）：`renderer/src/floating-assistant.js` 工作區裡已有訓練 worker 尚未提交的同一檔案改動（`wantWeb`、`processors`、`cfg.processor`）。為了不覆蓋它們，本 worker 沒有提交 floating-assistant.js，也沒有另外再寫一份 UI。
+
+### 11.3 退回鏈（webnn → webgpu → wasm）與各模型落點
+
+使用者追加指示（2026-12-04）：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」。原文收在 `docs/HANDOFF.webnn-infer.md`。
+
+- `tryWithFallback(steps, opt)` 改為有順序的鏈；`buildChain(choice, baseEps, opt)` 產生步驟名稱；node 測試 20 項，涵蓋：webnn 成功、webnn 失敗→webgpu、webnn 不可用→webgpu、webnn 與 webgpu 失敗→wasm、全部不可用／失敗→丟錯並帶三行原因、空鏈、WebNN 關閉時從 webgpu 開始（與舊行為相同）。
+- 各路徑的鏈見 `docs/HANDOFF.webnn-infer.md` 表格。SDXS 無跨檔案的 webgpu→wasm 步驟（fp16 與 int8 是不同檔）。
+
+**各模型落點（暫定，依 §11.1 的舊探針，當時 webnn 步驟是 `[webnn, wasm]`，ORT 內部可能把個別算子分到 wasm，所以「webnn」落點不等於整張圖在 WebNN 上執行）**
+
+| 模型 | 落點（暫定） | 依據 |
+|---|---|---|
+| Qwen3-0.6B q8（LLM ONNX） | wasm（webnn 三種裝置都在 session 建立失敗） | §11.1 |
+| SlimSAM 影像編碼器 | webnn-cpu（建立成功，數值與 wasm 相同）；webnn-gpu、webnn-npu 也建立成功（數值不同） | §11.1 |
+| SmolVLM embed_tokens | webnn（三種都建立成功，數值相同） | §11.1 |
+| 其他（VLM 完整、Florence-2、pose、SDXS、Kokoro、Depth Anything） | 未量 | 本機無模型或未跑 |
+
+**待辦**：用新的鏈探針重跑（`scripts/webnn-probe/infer-local-probe.js` 已改為嚴格的 webnn、加入 webgpu 步驟，並輸出 `chainLanding`）。量測鎖 `ai-temp\fa-measure.lock` 本批次結束時仍被訓練 worker 持有（owner: webnn-train worker），依 HARNESS 守則 2 未搶用；鎖釋放後重跑，結果補在這裡。

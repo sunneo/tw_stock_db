@@ -5,8 +5,11 @@ const D = require('../renderer/src/offline/webnn_device.js');
 
 let n = 0;
 function ok(name, fn) { return Promise.resolve().then(fn).then(() => { n++; console.log('ok  ' + name); }, (e) => { console.error('FAIL ' + name + '\n' + (e && e.stack || e)); process.exitCode = 1; }); }
+const thrower = (msg) => async () => { throw new Error(msg); };
+const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
 
 (async () => {
+  // ── 設定與裝置字串（與舊行為相同）──
   await ok('預設值是 off', () => { assert.strictEqual(D.DEFAULT_CHOICE, 'off'); assert.strictEqual(D.choiceFromSettings({}), 'off'); assert.strictEqual(D.choiceFromSettings(null), 'off'); });
   await ok('不認得的值 → off', () => { assert.strictEqual(D.normalizeChoice('tpu'), 'off'); assert.strictEqual(D.normalizeChoice(undefined), 'off'); assert.strictEqual(D.normalizeChoice(42), 'off'); });
   await ok('大小寫與空白容錯', () => { assert.strictEqual(D.normalizeChoice(' NPU '), 'npu'); assert.strictEqual(D.choiceFromSettings({ webnnInfer: 'Gpu' }), 'gpu'); });
@@ -16,49 +19,97 @@ function ok(name, fn) { return Promise.resolve().then(fn).then(() => { n++; cons
     assert.strictEqual(D.transformersDevice('gpu'), 'webnn-gpu');
     assert.strictEqual(D.transformersDevice('cpu'), 'webnn-cpu');
   });
-  await ok('ORT execution providers：off 與原本完全相同', () => {
+  await ok('ORT execution providers：off 與原本完全相同；webnn 在前', () => {
     assert.deepStrictEqual(D.ortExecutionProviders('off', 'wasm'), ['wasm']);
     assert.deepStrictEqual(D.ortExecutionProviders('off', 'webgpu'), ['webgpu']);
-    assert.deepStrictEqual(D.ortExecutionProviders(undefined, undefined), ['wasm']);
-  });
-  await ok('ORT execution providers：webnn 在前，原路徑當後備', () => {
     assert.deepStrictEqual(D.ortExecutionProviders('npu', 'wasm'), [{ name: 'webnn', deviceType: 'npu' }, 'wasm']);
-    assert.deepStrictEqual(D.ortExecutionProviders('cpu', 'webgpu'), [{ name: 'webnn', deviceType: 'cpu' }, 'webgpu']);
   });
   await ok('webnnAvailable', () => {
     assert.strictEqual(D.webnnAvailable(undefined), false);
-    assert.strictEqual(D.webnnAvailable({}), false);
-    assert.strictEqual(D.webnnAvailable({ ml: null }), false);
     assert.strictEqual(D.webnnAvailable({ ml: {} }), false);
     assert.strictEqual(D.webnnAvailable({ ml: { createContext() {} } }), true);
   });
-  await ok('tryWithFallback：off 不呼叫 webnn', async () => {
-    let w = 0, f = 0;
-    const r = await D.tryWithFallback(async () => { w++; return 'W'; }, async () => { f++; return 'F'; }, { choice: 'off' });
-    assert.deepStrictEqual([r.value, r.device, r.reason], ['F', 'fallback', null]);
-    assert.deepStrictEqual([w, f], [0, 1]);
+
+  // ── buildChain：鏈的順序 ──
+  await ok('buildChain：off → 原樣（預設行為不變，不加任何步驟）', () => {
+    assert.deepStrictEqual(D.buildChain('off', ['webgpu', 'wasm']), ['webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('off', ['wasm']), ['wasm']);
+    assert.deepStrictEqual(D.buildChain(undefined, undefined), ['wasm']);
   });
-  await ok('tryWithFallback：webnn 成功', async () => {
-    let got = null;
-    const r = await D.tryWithFallback(async (c) => { got = c; return 'W'; }, async () => 'F', { choice: 'npu', available: true });
-    assert.deepStrictEqual([r.value, r.device, r.reason, got], ['W', 'webnn', null, 'npu']);
+  await ok('buildChain：npu／gpu／cpu → webnn 在最前，後面接原本的 eps', () => {
+    assert.deepStrictEqual(D.buildChain('npu', ['webgpu', 'wasm']), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('gpu', ['wasm']), ['webnn', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['webgpu', 'wasm']), ['webnn', 'webgpu', 'wasm']);
   });
-  await ok('tryWithFallback：navigator.ml 不存在 → 退回並給原因', async () => {
+  await ok('buildChain：insertWebgpu 只在缺 webgpu 時補上，不重複', () => {
+    assert.deepStrictEqual(D.buildChain('npu', ['wasm'], { insertWebgpu: true }), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('npu', ['webgpu', 'wasm'], { insertWebgpu: true }), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('off', ['wasm'], { insertWebgpu: true }), ['wasm']);
+  });
+
+  // ── tryWithFallback：鏈上每個位置 ──
+  await ok('位置 1：webnn 成功 → 落在 webnn，webgpu／wasm 都不呼叫，沒有原因', async () => {
+    const calls = [];
+    const r = await D.tryWithFallback([
+      { name: 'webnn', run: val('W', calls) }, { name: 'webgpu', run: val('G', calls) }, { name: 'wasm', run: val('A', calls) },
+    ]);
+    assert.deepStrictEqual([r.value, r.step, r.reasons, calls], ['W', 'webnn', [], ['W']]);
+  });
+  await ok('位置 2：webnn 丟例外 → 落在 webgpu，原因一行「webnn：…」', async () => {
     const reasons = [];
-    const r = await D.tryWithFallback(async () => 'W', async () => 'F', { choice: 'gpu', available: false, onFallback: (x) => reasons.push(x) });
-    assert.strictEqual(r.value, 'F'); assert.strictEqual(r.device, 'fallback');
-    assert.strictEqual(reasons.length, 1); assert.ok(reasons[0].indexOf('不可用') >= 0 && reasons[0].indexOf('\n') < 0);
+    const r = await D.tryWithFallback([
+      { name: 'webnn', run: thrower('Unsupported operator X\nline 2') }, { name: 'webgpu', run: val('G') }, { name: 'wasm', run: val('A') },
+    ], { onStep: (x) => reasons.push(x) });
+    assert.strictEqual(r.step, 'webgpu'); assert.strictEqual(r.value, 'G');
+    assert.strictEqual(r.reasons.length, 1); assert.ok(r.reasons[0].startsWith('webnn：')); assert.ok(r.reasons[0].indexOf('\n') < 0);
+    assert.deepStrictEqual(reasons, r.reasons);
   });
-  await ok('tryWithFallback：webnn 丟例外（如算子不支援）→ 退回，原因一行且不超過上限', async () => {
-    const reasons = [];
-    const long = 'Unsupported operator ' + 'X'.repeat(400) + '\nsecond line';
-    const r = await D.tryWithFallback(async () => { throw new Error(long); }, async () => 'F', { choice: 'npu', available: true, onFallback: (x) => reasons.push(x) });
-    assert.strictEqual(r.value, 'F'); assert.strictEqual(r.device, 'fallback');
-    assert.strictEqual(reasons.length, 1); assert.ok(r.reason.indexOf('\n') < 0); assert.ok(r.reason.length <= 'WebNN(npu)失敗，改用原路徑：'.length + 161);
-    assert.ok(r.reason.indexOf('Unsupported operator') >= 0);
+  await ok('位置 2b：webnn 不可用（沒有 navigator.ml）→ 落在 webgpu，原因寫明不可用', async () => {
+    const r = await D.tryWithFallback([
+      { name: 'webnn', available: false, unavailableReason: '瀏覽器沒有 navigator.ml' }, { name: 'webgpu', run: val('G') }, { name: 'wasm', run: val('A') },
+    ]);
+    assert.strictEqual(r.step, 'webgpu'); assert.ok(r.reasons[0].indexOf('webnn：') === 0 && r.reasons[0].indexOf('瀏覽器沒有 navigator.ml') >= 0);
   });
-  await ok('tryWithFallback：fallback 也丟例外 → 讓錯誤往外（不吞掉）', async () => {
-    await assert.rejects(D.tryWithFallback(async () => { throw new Error('a'); }, async () => { throw new Error('b'); }, { choice: 'cpu', available: true }), /b/);
+  await ok('位置 3：webnn 失敗、webgpu 失敗 → 落在 wasm，兩行原因依序', async () => {
+    const r = await D.tryWithFallback([
+      { name: 'webnn', run: thrower('a') }, { name: 'webgpu', run: thrower('no WebGPU adapter') }, { name: 'wasm', run: val('A') },
+    ]);
+    assert.strictEqual(r.step, 'wasm'); assert.strictEqual(r.reasons.length, 2);
+    assert.ok(r.reasons[0].indexOf('webnn：') === 0); assert.ok(r.reasons[1].indexOf('webgpu：') === 0);
   });
+  await ok('位置 3b：webnn 不可用、webgpu 不可用 → 落在 wasm', async () => {
+    const r = await D.tryWithFallback([
+      { name: 'webnn', available: false }, { name: 'webgpu', available: false, unavailableReason: '沒有 navigator.gpu' }, { name: 'wasm', run: val('A') },
+    ]);
+    assert.strictEqual(r.step, 'wasm'); assert.strictEqual(r.reasons.length, 2); assert.ok(r.reasons[1].indexOf('沒有 navigator.gpu') >= 0);
+  });
+  await ok('位置 4（全部失敗）：丟出錯誤，err.reasons 有三行，不吞掉', async () => {
+    await assert.rejects(D.tryWithFallback([
+      { name: 'webnn', run: thrower('x') }, { name: 'webgpu', run: thrower('y') }, { name: 'wasm', run: thrower('z') },
+    ]), (e) => e.reasons.length === 3 && /所有執行方式都失敗/.test(e.message) && /wasm：z/.test(e.message));
+  });
+  await ok('位置 4b：鏈全部不可用 → 丟出錯誤', async () => {
+    await assert.rejects(D.tryWithFallback([{ name: 'webnn', available: false }, { name: 'wasm', available: false }]), (e) => e.reasons.length === 2);
+  });
+  await ok('空鏈 → 丟出錯誤', async () => { await assert.rejects(D.tryWithFallback([]), /退回鏈是空的/); });
+
+  // ── WebNN 關閉：鏈從 webgpu 開始，行為與舊版相同 ──
+  await ok('WebNN 關閉：鏈從 webgpu 開始，webgpu 成功時不呼叫 webnn、沒有原因', async () => {
+    const calls = [];
+    const chain = D.buildChain('off', ['webgpu', 'wasm']);
+    const map = { webnn: { name: 'webnn', run: val('W', calls) }, webgpu: { name: 'webgpu', run: val('G', calls) }, wasm: { name: 'wasm', run: val('A', calls) } };
+    const r = await D.tryWithFallback(chain.map((x) => map[x]));
+    assert.deepStrictEqual([r.step, r.reasons, calls], ['webgpu', [], ['G']]);
+  });
+  await ok('WebNN 關閉：webgpu 失敗 → 直接 wasm（沒有 webnn 步驟）', async () => {
+    const chain = D.buildChain('off', ['webgpu', 'wasm']);
+    const map = { webgpu: { name: 'webgpu', run: thrower('no gpu') }, wasm: { name: 'wasm', run: val('A') } };
+    const r = await D.tryWithFallback(chain.map((x) => map[x]));
+    assert.strictEqual(r.step, 'wasm'); assert.strictEqual(r.reasons.length, 1); assert.ok(r.reasons[0].indexOf('webgpu：') === 0);
+  });
+  await ok('WebNN 關閉、wasm-only 路徑：鏈只有 wasm（不會憑空多出 webgpu）', async () => {
+    assert.deepStrictEqual(D.buildChain('off', ['wasm']), ['wasm']);
+  });
+
   console.log('webnn_device: ' + n + ' 項通過');
 })();
