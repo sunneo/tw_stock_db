@@ -146,3 +146,31 @@
 - 2026-12-04（追加）：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」
 - 2026-12-04（GUI 授權）：「我們這台有NPU，也有intel gpu, 可以跑一個gui實驗」
 - 領導轉達（fp16 Qwen 下載）：使用者答「Yes, both」；檔案 `ai-temp\qwen3-onnx\model_fp16.onnx`，1,202,829,402 B，sha256 `0f22b563c630f056c69a244a3850870f942f11547fa71661c12b1525557053bb`。
+
+## 交接（第四段，2026-12-05，context 接近 50%，worker: webnn-offline-inference）
+
+### 已提交
+- `6aba9cc74` 裁定快取鍵加入 `probeVersion`（`PROBE_VERSION = 2`，`verdictKey` 前綴 `faWebnnVerdict:p2:`），+1 node 測試（54 項通過）。
+- 第二個 commit（探針改固定種子非均勻圖 64×64＋非文字模型先在 wasm 取參考輸出；`_vlmWebnnRef` 在 WebNN 載入前執行，用 `_webnnSkipOnce` 避免遞迴）。**探針仍不夠強，見下。**
+
+### 實測（GUI，本段）
+- Todo 1 前置：wasm 上 Qwen3 chat 回傳 27 字，非空（`run-dbg2.log`）。✅
+- Todo 2：SlimSAM npu（256×256 漸層＋白方塊，eval-slim-npu.js）：**結果仍錯**（score 0.205、area 0 vs wasm 1.0157／13465），但探針 64×64 seeded 圖**通過**（maxDiff 1、rel 1.6%，`eval-slimprobe.js`）。⇒ 探針圖仍抓不到 npu 的錯，SlimSAM npu 還沒有被擋下；需要用真實尺寸的圖或更強的圖（例如 256×256、帶白方塊）做探針。下一步就做這個。
+- 第一次 slim-npu-v2 run 因遞迴 hang（已修），run-one.sh 已加入 lock／取樣器流程。
+
+### Todo（依序，每步一個 commit）
+1. **探針改用 256×256 gradient＋白方塊（與 eval 相同的結構），種子化**：改 `_vlmProbeBlob`（`renderer/src/floating-assistant.js`，PROBE_VERSION 升為 3），重跑 eval-slim-npu.js。預期 SlimSAM npu 探針失敗→webgpu。結果寫 §11。
+2. **Qwen fp16 GUI（1 次）**：run-one.sh 跑 eval-qwen-npu.js（或 cpu/gpu/off），取樣器與截圖；fp16 路徑 `ai-temp\qwen3-onnx\model_fp16.onnx`，sha256 0f22b563…。先確認 verdict 不是快取的舊裁定。
+3. **Kokoro probe**：worker 約 `renderer/src/floating-assistant.js` 80655 行起（`_ttsEngine`），目前 webnn 失敗直接到 wasm（沒有 webgpu 步驟）；探針「你好」kind audio（有限、|x|≤1.5、RMS>1e-4、與 wasm 參考比）。模型 `ai-temp\voicefit\kokoro-zh\`。
+4. **smolvlm GUI**：`ai-temp\vlm-weights\smolvlm`（有 vision_encoder.onnx、decoder 檔）。
+5. **【新，使用者 2026-12-05 經領導轉達】效率比較（推理）**：「看起來npu剛剛有起來一下下 但不確定推理跟訓練的效率跟gpu比起來怎麼樣」。寫 `scripts/webnn-probe/infer-bench.js`（headless Electron 可，webnn:"on"；取量測鎖；每 1 秒的 per-LUID 取樣器）。模型：SlimSAM encoder、SmolVLM image embed，加上合成大算子（MatMul 2048×2048 fp32／fp16、conv3×3 64→64 於 256×256，用 MLGraphBuilder）。裝置：webnn-npu、webnn-gpu、webnn-cpu、ORT webgpu、wasm。每個：session 建立時間；首次執行；warm 20 次（先 3 次預熱）的中位數與 p90；與 wasm 的最大差；warm 迴圈期間 NPU Neural % 與 iGPU % 平均；電源狀態（powercfg／插電與否，能讀就寫）。表放 §11「效率比較（推理）」，commit，回報領導 5 行摘要。
+
+### 工具與鎖
+- 量測鎖 `ai-temp\fa-measure.lock`（與 voicefit-l1、訓練共用）。run-one.sh（scratchpad: `C:\Users\hungfu.lee\AppData\Local\Temp\claude\s\941155640641\scratchpad\run-one.sh`）：`bash run-one.sh <eval 檔名（在 ai-temp\webnn-gui）> <tag> <npu|gpu|cpu|off>`，會等鎖、起取樣器、截圖、跑 electron（逾時 1500 s），結果在 `ai-temp\webnn-gui\run-<tag>.log` 的 `[eval-file] result:`。
+- 診斷 eval 範例：`ai-temp\webnn-gui\eval-slimprobe.js`（先 `_webnnSkipOnce=true` 再載 wasm 取參考）。
+- 注意：`_vlmSlotOf` 把所有 WebNN 與 wasm 都對到 `cpu` 槽；參考輸出必須在 WebNN 載入之前取得。
+- `_vlmEnsureLoaded` 會把已選的 WebNN 裝置排到最前面；要載非 WebNN 必須設 `_webnnSkipOnce`。
+
+### 不要做
+- 不要 `git add -A`；`web-lazy/chunks/studio.js` 與 `features/FEATURES.md`、`judge-core.js` 不要進 commit。
+- 不要自動下載新模型。
