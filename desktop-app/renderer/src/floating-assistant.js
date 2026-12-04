@@ -4956,10 +4956,10 @@ const FA_TOPIC_LOCAL_SRC = "// 本地話題偵測（純函式，不碰 DOM、不
 const FA_SUBCHAT_HANDOFF_SRC = "// 子對話交接內文（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 偵測到新話題、開出子對話時，用這裡的結果：子對話標題，以及一段交接 system 訊息。\n// 交接只放「從哪個父對話分出來」與舊話題最近幾則使用者訊息的短摘錄，不載入整段歷史。\n//\n// 所有數字都是上限，超過就截斷：\n//   TITLE_MAX      子對話標題（含省略號）最多幾個字\n//   PARENT_MAX     父對話標題在交接內文裡最多幾個字\n//   EXCERPT_MAX    每則摘錄最多幾個字\n//   EXCERPT_COUNT  最多摘錄幾則舊話題的使用者訊息（取最近的）\n//   TOTAL_MAX      交接內文總長上限（字）\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatHandoff = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var TITLE_MAX = 20;\n  var PARENT_MAX = 30;\n  var EXCERPT_MAX = 80;\n  var EXCERPT_COUNT = 3;\n  var TOTAL_MAX = 600;\n  var DEFAULT_TITLE = '新對話';\n\n  // 把任意文字壓成單行：換行、tab、連續空白都收成一個空白，前後去掉\n  function oneLine(s) {\n    return String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n  }\n\n  // 依「字元」（code point）截斷，不切斷字；超過就在結尾加省略號，總長不超過 max\n  function clip(s, max) {\n    var chars = Array.from(s);\n    if (chars.length <= max) return s;\n    if (max <= 1) return chars.slice(0, Math.max(0, max)).join('');\n    return chars.slice(0, max - 1).join('') + '…';\n  }\n\n  // 子對話標題：新訊息前 TITLE_MAX 字（去掉換行與多餘空白）；空的話用預設名稱\n  function titleOf(newText) {\n    var t = oneLine(newText);\n    return t ? clip(t, TITLE_MAX) : DEFAULT_TITLE;\n  }\n\n  // 舊話題最近幾則使用者訊息（只取 role === 'user' 且內容為字串的）\n  function recentUserTexts(oldTopicMessages) {\n    var list = Array.isArray(oldTopicMessages) ? oldTopicMessages : [];\n    var texts = [];\n    for (var i = 0; i < list.length; i++) {\n      var m = list[i];\n      if (!m || m.role !== 'user' || typeof m.content !== 'string') continue;\n      var t = oneLine(m.content);\n      if (t) texts.push(t);\n    }\n    return texts.slice(-EXCERPT_COUNT);\n  }\n\n  // 交接內文：第一行說明來源，之後是舊話題的摘錄（沒有舊話題就只有第一行）\n  function handoffText(parentTitle, oldTopicMessages) {\n    var parent = clip(oneLine(parentTitle) || '（未命名對話）', PARENT_MAX);\n    var lines = ['這個子對話是從〈' + parent + '〉分出來的。'];\n    var excerpts = recentUserTexts(oldTopicMessages);\n    if (excerpts.length) {\n      lines.push('前一個話題裡使用者最近說過：');\n      for (var i = 0; i < excerpts.length; i++) {\n        lines.push('・' + clip(excerpts[i], EXCERPT_MAX));\n      }\n    }\n    lines.push('請只針對下面的新問題回答；需要舊話題的細節時再問使用者。');\n    return clip(lines.join('\\n'), TOTAL_MAX);\n  }\n\n  // 對外入口：回傳 { title, handoff }。newText 是觸發轉移的那則使用者訊息。\n  function buildHandoff(parentTitle, oldTopicMessages, newText) {\n    return {\n      title: titleOf(newText),\n      handoff: handoffText(parentTitle, oldTopicMessages),\n    };\n  }\n\n  return {\n    buildHandoff: buildHandoff,\n    titleOf: titleOf,\n    TITLE_MAX: TITLE_MAX,\n    PARENT_MAX: PARENT_MAX,\n    EXCERPT_MAX: EXCERPT_MAX,\n    EXCERPT_COUNT: EXCERPT_COUNT,\n    TOTAL_MAX: TOTAL_MAX,\n  };\n}));\n";
 /* SUBCHATHANDOFF-END */
 /* TOOLRUN-BEGIN */
-const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 主對話的根層級工具呼叫，不論有沒有配到領域，原本都是每一次呼叫、每一次結果各自一則訊息，攤得很長。\n// 這裡把同一回合「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）\n// 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。\n//\n// 規則：\n// - 委派給領域的那一則呼叫（delegate_to_subagent）與它的結果不收：領域自己有執行紀錄框，行為不變；\n//   前後的根層級工具呼叫各自成框。\n// - 帶特殊顯示旗標的結果（圖片、3D 場景、下載卡、進度卡…）也收進框，框裡仍用原本的渲染（見 isRich）。\n// - 「_reasoningDisplay」這類只是內部顯示用的非可枚舉屬性，不影響是否收框。\n//\n// 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。\n//\n// 用法：\n//   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]\n//   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]\n//   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）\n//   isRich(m) → 這則訊息是否帶有需要用原本卡片渲染的顯示旗標\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaToolRun = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 委派給領域的工具：這一則與它的結果不收進一般的工具框，維持原本的領域執行紀錄框\n  const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);\n  // 允許出現的底線開頭屬性：只是內部記號，不影響渲染\n  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder', '_reasoningDisplay']);\n\n  // 需要用原本卡片渲染的訊息（圖片、3D、下載卡、進度卡…）：有任何不在 BENIGN 名單內的底線屬性\n  function isRich(m) {\n    if (!m || typeof m !== 'object') return false;\n    for (const k of Object.getOwnPropertyNames(m)) {\n      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return true;\n    }\n    return false;\n  }\n  function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }\n  function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }\n  function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }\n  function isDelegateCall(m) {\n    if (hasToolCalls(m)) return m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name));\n    if (isTextCall(m)) {\n      const t = m.content.trim();\n      return Array.from(DELEGATE_TOOLS).some((name) => t.startsWith('[CALL: ' + name) || t.startsWith('[CALL:' + name));\n    }\n    return false;\n  }\n  // 先找出所有委派呼叫的 tool_call_id，其結果也不收\n  function collectDelegateIds(arr) {\n    const ids = new Set();\n    for (const m of arr) {\n      if (!hasToolCalls(m)) continue;\n      for (const tc of m.tool_calls) {\n        if (tc && tc.id && DELEGATE_TOOLS.has(tc.function && tc.function.name)) ids.add(tc.id);\n      }\n    }\n    return ids;\n  }\n  // 可以收進執行紀錄框的成員：工具呼叫（非委派）、工具結果（非委派的結果）\n  function isMember(m, delegateIds) {\n    if (!m || typeof m !== 'object') return false;\n    if (m.role === 'tool') return !delegateIds.has(m.tool_call_id);\n    if (isCallMsg(m)) return !isDelegateCall(m);\n    return false;\n  }\n\n  // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；\n  // 中間被一般訊息（例如模型的文字回答）或委派呼叫打斷就分成兩框。\n  function groupToolRuns(messages) {\n    const out = [];\n    const arr = Array.isArray(messages) ? messages : [];\n    const delegateIds = collectDelegateIds(arr);\n    let run = [];\n    const flush = () => {\n      if (!run.length) return;\n      if (run.some(isCallMsg)) out.push({ run: true, msgs: run });\n      else run.forEach((msg) => out.push({ run: false, msg }));\n      run = [];\n    };\n    for (const m of arr) {\n      if (isMember(m, delegateIds)) run.push(m);\n      else { flush(); out.push({ run: false, msg: m }); }\n    }\n    flush();\n    return out;\n  }\n\n  // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。\n  // opts.names：可選的共用對照表（tool_call_id → 工具名稱）；逐則呼叫時把同一份傳進來，結果才找得回名稱\n  function runEntries(msgs, opts) {\n    const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;\n    const names = (opts && opts.names) || {};\n    const out = [];\n    for (const m of Array.isArray(msgs) ? msgs : []) {\n      if (m.role === 'assistant') {\n        if (isTextCall(m)) { out.push({ kind: 'call', line: '⚙️ ' + clean(m.content.trim()) }); continue; }\n        const text = typeof m.content === 'string' ? m.content.trim() : '';\n        if (text) out.push({ kind: 'text', line: '💬 ' + clean(text) });\n        for (const tc of m.tool_calls || []) {\n          const name = (tc && tc.function && tc.function.name) || '?';\n          const args = (tc && tc.function && tc.function.arguments) || '';\n          if (tc && tc.id) names[tc.id] = name;\n          out.push({ kind: 'call', line: '⚙️ 呼叫工具：' + name + '(' + clean(String(args)) + ')' });\n        }\n      } else if (m.role === 'tool') {\n        const name = names[m.tool_call_id] || '';\n        const body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);\n        out.push({ kind: 'result', line: '↳ 工具結果' + (name ? '（' + name + '）' : '') + '：' + clean(String(body == null ? '' : body)) });\n      }\n    }\n    return out;\n  }\n\n  // 匯出用：一個 <details> 框，格式與領域的執行紀錄一致（``` 會被換成 '''，避免撐破程式區塊）\n  function runMarkdown(msgs, opts) {\n    const entries = runEntries(msgs, opts);\n    const body = entries.map((e) => String(e.line).replace(/```/g, \"'''\")).join('\\n');\n    return [\n      '### 🔧 工具呼叫與結果',\n      '<details><summary>執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）</summary>',\n      '```text\\n' + body + '\\n```',\n      '</details>',\n    ].join('\\n\\n');\n  }\n\n  return { groupToolRuns, runEntries, runMarkdown, isRich, isMember, isDelegateCall, DELEGATE_TOOLS };\n});\n";
+const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 主對話的根層級工具呼叫，不論有沒有配到領域，原本都是每一次呼叫、每一次結果各自一則訊息，攤得很長。\n// 這裡把同一回合「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）\n// 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。\n//\n// 規則：\n// - 委派給領域的那一則呼叫（delegate_to_subagent）與它的結果不收：領域自己有執行紀錄框，行為不變；\n//   前後的根層級工具呼叫各自成框。\n// - 帶特殊顯示旗標的結果（圖片、3D 場景、下載卡、進度卡…）也收進框，框裡仍用原本的渲染（見 isRich）。\n// - 「_reasoningDisplay」這類只是內部顯示用的非可枚舉屬性，不影響是否收框。\n//\n// 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。\n//\n// 用法：\n//   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]\n//   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]\n//   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）\n//   isRich(m) → 這則訊息是否帶有需要用原本卡片渲染的顯示旗標\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaToolRun = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 委派給領域的工具：這一則與它的結果不收進一般的工具框，維持原本的領域執行紀錄框\n  const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);\n  // 允許出現的底線開頭屬性：只是內部記號，不影響渲染\n  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder', '_reasoningDisplay']);\n\n  // 需要用原本卡片渲染的訊息（圖片、3D、下載卡、進度卡…）：有任何不在 BENIGN 名單內的底線屬性\n  function isRich(m) {\n    if (!m || typeof m !== 'object') return false;\n    for (const k of Object.getOwnPropertyNames(m)) {\n      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return true;\n    }\n    return false;\n  }\n  function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }\n  function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }\n  function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }\n  function isDelegateCall(m) {\n    if (hasToolCalls(m)) return m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name));\n    if (isTextCall(m)) {\n      const t = m.content.trim();\n      return Array.from(DELEGATE_TOOLS).some((name) => t.startsWith('[CALL: ' + name) || t.startsWith('[CALL:' + name));\n    }\n    return false;\n  }\n  // 先找出所有委派呼叫的 tool_call_id，其結果也不收\n  function collectDelegateIds(arr) {\n    const ids = new Set();\n    for (const m of arr) {\n      if (!hasToolCalls(m)) continue;\n      for (const tc of m.tool_calls) {\n        if (tc && tc.id && DELEGATE_TOOLS.has(tc.function && tc.function.name)) ids.add(tc.id);\n      }\n    }\n    return ids;\n  }\n  // 可以收進執行紀錄框的成員：工具呼叫（非委派）、工具結果（非委派的結果）\n  function isMember(m, delegateIds) {\n    if (!m || typeof m !== 'object') return false;\n    if (m._domainFolded) return false; // 根層級委派的那一則：畫面由領域框呈現，不進根層級的框\n    if (m.role === 'tool') return !delegateIds.has(m.tool_call_id);\n    if (isCallMsg(m)) return !isDelegateCall(m);\n    return false;\n  }\n\n  // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；\n  // 中間被一般訊息（例如模型的文字回答）或委派呼叫打斷就分成兩框。\n  function groupToolRuns(messages) {\n    const out = [];\n    const arr = Array.isArray(messages) ? messages : [];\n    const delegateIds = collectDelegateIds(arr);\n    let run = [];\n    const flush = () => {\n      if (!run.length) return;\n      if (run.some(isCallMsg)) out.push({ run: true, msgs: run });\n      else run.forEach((msg) => out.push({ run: false, msg }));\n      run = [];\n    };\n    for (const m of arr) {\n      if (isMember(m, delegateIds)) run.push(m);\n      else { flush(); out.push({ run: false, msg: m }); }\n    }\n    flush();\n    return out;\n  }\n\n  // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。\n  // opts.names：可選的共用對照表（tool_call_id → 工具名稱）；逐則呼叫時把同一份傳進來，結果才找得回名稱\n  function runEntries(msgs, opts) {\n    const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;\n    const names = (opts && opts.names) || {};\n    const out = [];\n    for (const m of Array.isArray(msgs) ? msgs : []) {\n      if (m.role === 'assistant') {\n        if (isTextCall(m)) { out.push({ kind: 'call', line: '⚙️ ' + clean(m.content.trim()) }); continue; }\n        const text = typeof m.content === 'string' ? m.content.trim() : '';\n        if (text) out.push({ kind: 'text', line: '💬 ' + clean(text) });\n        for (const tc of m.tool_calls || []) {\n          const name = (tc && tc.function && tc.function.name) || '?';\n          const args = (tc && tc.function && tc.function.arguments) || '';\n          if (tc && tc.id) names[tc.id] = name;\n          out.push({ kind: 'call', line: '⚙️ 呼叫工具：' + name + '(' + clean(String(args)) + ')' });\n        }\n      } else if (m.role === 'tool') {\n        const name = names[m.tool_call_id] || '';\n        const body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);\n        out.push({ kind: 'result', line: '↳ 工具結果' + (name ? '（' + name + '）' : '') + '：' + clean(String(body == null ? '' : body)) });\n      }\n    }\n    return out;\n  }\n\n  // 匯出用：一個 <details> 框，格式與領域的執行紀錄一致（``` 會被換成 '''，避免撐破程式區塊）\n  function runMarkdown(msgs, opts) {\n    const entries = runEntries(msgs, opts);\n    const body = entries.map((e) => String(e.line).replace(/```/g, \"'''\")).join('\\n');\n    return [\n      '### 🔧 工具呼叫與結果',\n      '<details><summary>執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）</summary>',\n      '```text\\n' + body + '\\n```',\n      '</details>',\n    ].join('\\n\\n');\n  }\n\n  return { groupToolRuns, runEntries, runMarkdown, isRich, isMember, isDelegateCall, DELEGATE_TOOLS };\n});\n";
 /* TOOLRUN-END */
 /* FALLBACKDOM-BEGIN */
-const FA_FALLBACK_DOMAIN_SRC = "// 沒配到領域時的退路選擇（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 規則（2026-12-04 使用者）：\n//   配到領域 → 照舊（不經過這裡）\n//   沒配到領域且有「預設領域」（設定 primaryDomainPreference）→ 預設領域\n//   沒配到領域也沒有預設 → 最簡領域（虛擬領域 general：只帶基本工具，缺工具走 request_additional_tools）\n// 預設領域設了但不存在、停用、或已在這次委派被排除：視同沒設定，退回最簡領域。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaFallbackDomain = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MINIMAL = 'general';\n\n  // opts: { domains: 領域表, preference: 設定的預設領域鍵（可空）, exclude: 這次不能用的鍵陣列 }\n  // 回傳 { key, why }：key 為 null 表示沒有任何退路（呼叫端維持原本行為）\n  function pickFallbackDomainKey(opts) {\n    const domains = (opts && opts.domains) || {};\n    const excl = new Set((opts && opts.exclude) || []);\n    const usable = (k) => !!k && !excl.has(k) && !!domains[k] && domains[k].enabled !== false;\n    const pref = String((opts && opts.preference) == null ? '' : opts.preference).trim();\n    if (pref && usable(pref)) return { key: pref, why: 'preference' };\n    if (usable(MINIMAL)) return { key: MINIMAL, why: pref ? 'preference-missing' : 'minimal' };\n    return { key: null, why: 'none' };\n  }\n\n  // 路由結果是否屬於「沒配到領域」：失敗、或沒有選出任何領域\n  function needsFallback(routed) {\n    return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;\n  }\n\n  // 根層級（主對話）直接呼叫工具時的判斷（2026-12-04 使用者：沒配到領域、且這回合要用工具，就交給預設領域）。\n  // 不攔的工具：委派與申請類（它們本來就是流程本身）。\n  const NEVER_REDIRECT = new Set([\"delegate_to_subagent\", \"request_additional_tools\", \"request_additional_tool\", \"get_tool_details\"]);\n  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或最簡領域可用）,\n  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }\n  // 回傳：run＝照舊直接執行；delegate＝改委派給退路領域；blocked＝這回合已委派成功，不再直接用工具\n  function rootCallAction(opts) {\n    const o = opts || {};\n    if (o.routeHasDomain) return \"run\";\n    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return \"run\";\n    if (o.turnFallback && o.turnFallback.ok) return \"blocked\";\n    if (o.turnFallback) return \"run\"; // 已試過委派但失敗：維持原本行為，不再重複委派\n    if (!o.hasFallback) return \"run\";\n    return \"delegate\";\n  }\n\n  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };\n});\n";
+const FA_FALLBACK_DOMAIN_SRC = "// 根層級（主對話）要呼叫工具時的退路選擇（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 規則（2026-12-04 領導修正，使用者原話）：根層級不自己直接跑工具，一律走領域：\n//   配到領域 → 委派給配到的那個領域\n//   沒配到領域且有「預設領域」（設定 primaryDomainPreference）→ 預設領域\n//   沒配到領域也沒有預設 → 精簡領域（鍵 lean，只帶基本讀取工具；缺工具走 request_additional_tools）\n//   不是「認識所有工具」的 general：general 的系統提示是完整壓縮索引，太重，不適合當退路。\n// 同一回合委派成功後，根層級不再直接跑工具（blocked）；委派失敗才退回根層級直接執行（安全網）。\n// 預設領域設了但不存在、停用、或已在這次委派被排除：視同沒設定，退回精簡領域。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaFallbackDomain = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MINIMAL = 'lean';\n\n  // opts: { domains: 領域表, preference: 設定的預設領域鍵（可空）, exclude: 這次不能用的鍵陣列 }\n  // 回傳 { key, why }：key 為 null 表示沒有任何退路（呼叫端維持原本行為）\n  function pickFallbackDomainKey(opts) {\n    const domains = (opts && opts.domains) || {};\n    const excl = new Set((opts && opts.exclude) || []);\n    const usable = (k) => !!k && !excl.has(k) && !!domains[k] && domains[k].enabled !== false;\n    const pref = String((opts && opts.preference) == null ? '' : opts.preference).trim();\n    if (pref && usable(pref)) return { key: pref, why: 'preference' };\n    if (usable(MINIMAL)) return { key: MINIMAL, why: pref ? 'preference-missing' : 'minimal' };\n    return { key: null, why: 'none' };\n  }\n\n  // 路由結果是否屬於「沒配到領域」：失敗、或沒有選出任何領域\n  function needsFallback(routed) {\n    return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;\n  }\n\n  // 不攔的工具：委派與申請類（它們本來就是流程本身）。\n  const NEVER_REDIRECT = new Set([\"delegate_to_subagent\", \"request_additional_tools\", \"request_additional_tool\", \"get_tool_details\"]);\n  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或精簡領域可用）,\n  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }\n  // 回傳：run＝根層級照舊直接執行（只剩委派失敗的安全網）；delegate＝委派給配到的領域或退路領域；blocked＝這回合已委派成功，不再直接用工具\n  function rootCallAction(opts) {\n    const o = opts || {};\n    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return \"run\";\n    if (o.turnFallback && o.turnFallback.ok) return \"blocked\";\n    if (o.turnFallback) return \"run\"; // 已試過委派但失敗：安全網，維持原本行為，不再重複委派\n    if (o.routeHasDomain) return \"delegate\";\n    if (!o.hasFallback) return \"run\";\n    return \"delegate\";\n  }\n\n  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };\n});\n";
 /* FALLBACKDOM-END */
 /* ROUTEDEADLINE-BEGIN */
 const FA_ROUTE_DEADLINE_SRC = "// 根層級回合路由的等待門檻訊息（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 背景（2026-12-04 實測）：路由器 LLM 本身要 33 秒（含它自己的重試），最後回的是解析失敗；\n// 原本的 12 秒門檻先到，就把它記成「路由逾時」，真正的解析失敗訊息被蓋掉。\n// 這裡把門檻那一支的訊息寫清楚：是「路由器沒在門檻內回應」，不是字詞比對逾時。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaRouteDeadline = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 門檻到了還沒回應時的錯誤文字（改用字詞比對，不會把它當成路由器的回答）\n  function timeoutMessage(deadlineMs) {\n    const sec = Math.round(Number(deadlineMs) / 1000);\n    return '路由器 ' + sec + ' 秒內沒有回應，改用字詞比對';\n  }\n\n  // 門檻到了之後路由器才回來的結果：只記成紀錄，不採用（這一輪已經用字詞比對）\n  function lateResultLog(result) {\n    if (result && result.ok) return '🧭 路由器晚回（有結果，但這一輪已改用字詞比對，沒有採用）';\n    const why = result && result.error ? String(result.error) : '沒有結果';\n    return '🧭 路由器晚回（這一輪已改用字詞比對）：' + why.slice(0, 160);\n  }\n\n  return { timeoutMessage, lateResultLog };\n});\n";
@@ -141974,7 +141974,7 @@ ${sourceTool.handlerScript}
         if (preferenceSelect) {
             const currentPref = this.advancedSettings.primaryDomainPreference || '';
             // 「沒有預設」的選項顯示成「最簡領域」（值仍是空字串，使用者現有設定值不變）
-            const options = ['<option value="">最簡領域</option>']
+            const options = ['<option value="">精簡領域</option>']
                 .concat(entries.map(([key, d]) => `<option value="${this._escapeAttr(key)}">${this._escapeHtml(d.label || key)}</option>`));
             preferenceSelect.innerHTML = options.join('');
             preferenceSelect.value = entries.some(([key]) => key === currentPref) ? currentPref : '';
@@ -143111,7 +143111,8 @@ ${sourceTool.handlerScript}
     }
 
     _exportConversationAsMarkdown(messagesOverride, titlePart, opts) {
-        const all = messagesOverride || this._collectFullConversationForExport();
+        // 根層級委派的那一則呼叫與結果不匯出（領域自己的執行紀錄已經在領域框裡）
+        const all = (messagesOverride || this._collectFullConversationForExport()).filter((m) => !(m && m._domainFolded));
         const header = `# ${titlePart ? `對話：${titlePart}` : '對話紀錄匯出'}${opts && opts.transcript ? '（含 transcript）' : ''}\n\n匯出時間：${new Date().toLocaleString('zh-TW')}\n`;
         // 工具呼叫與結果（連續的）放進同一個 <details> 執行紀錄框，格式同領域執行紀錄（見 renderer/src/chat/tool_run.js）
         const T = this._toolRunModule();
@@ -167476,7 +167477,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 一層包裝。
         this._currentTurnUserText = userText;
         this._compactWiden = false; this._compactExtra = new Set(); this._cixHiddenMemo = null; this._compactRoute = null; this._turnFallback = null; // 沒配到領域時根層級改委派的結果（每一輪重置，見 _rootCallAction） // 壓縮索引：每一輪重新開始（申請來的工具、放寬都只管這一輪）
-        try { this._syncGeneralDomain(); await this._compactRootRoute(userText); this._intentRefreshPrompt(); } catch (_) { /* 路由出任何狀況都不擋對話 */ }
+        try { this._syncGeneralDomain(); this._syncLeanDomain(); await this._compactRootRoute(userText); this._intentRefreshPrompt(); } catch (_) { /* 路由出任何狀況都不擋對話 */ }
         if (this._intentOn()) { this._intentWiden = false; this._intentExtra = new Set(); this._intentMiss = new Set(); this._intentPlanCache = null; this._intentRecent = new Set((this._intentRecentTurns || []).slice(-3).flatMap((x) => x.names)); }
 
         // tw_stock_db客製: 原本這裡有一個「訊息數超過20則就主動壓縮」的
@@ -168102,14 +168103,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     }
                 }
 
-                this._pushAssistantMessage(contentForMessage, reasoningContent);
+                const roundMsg = this._pushAssistantMessage(contentForMessage, reasoningContent);
 
-                // 統一執行工具邏輯
+                // 統一執行工具邏輯。根層級不直接跑工具：一律委派給領域（見 _rootCallAction）；只有委派失敗才退回直接執行（安全網）
+                let rootRan = false;
                 for (const task of toolTasks) {
                     try {
-                        // 文字模式（非原生）同一規則：沒配到領域、這一輪要用工具時改交給退路領域（見 _rootCallAction）
+                        // 文字模式（非原生）同一規則（見 _rootCallAction）
                         const txtAct = this._rootCallAction(task.fnName);
-                        if (txtAct !== 'run') { this._pushToolResultMessage(task.fnName, await this._rootCallRedirect(txtAct, task.fnName)); this._renderMessageHistory(); invokedCount++; continue; }
+                        if (txtAct !== 'run') { this._foldRootMsg(this._pushToolResultMessage(task.fnName, await this._rootCallRedirect(txtAct, task.fnName)), true); if (!rootRan) this._foldRootMsg(roundMsg, true); this._renderMessageHistory(); invokedCount++; continue; }
+                        rootRan = true; this._foldRootMsg(roundMsg, false);
                         const toolDefinition = this._getToolDefinition(task.fnName);
                         if (!toolDefinition) throw new Error(`找不到工具: ${task.fnName}`);
 
@@ -168126,6 +168129,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                         invokedCount++;
                     } catch (err) {
                         console.error(`執行 ${task.fnName} 失敗:`, err);
+                        rootRan = true; this._foldRootMsg(roundMsg, false);
                         // tw_stock_db客製: 2026-09-15使用者實測回報——這裡原本呼叫
                         // `this.executeChat(...)`把錯誤文字當成「使用者剛打的新訊息」
                         // 送出去，但當下this.isResponding還是true（還在同一輪回應
@@ -168479,7 +168483,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 this._readLedger = null; this._readReminders = null; // 這一輪結束，帳本歸零
             }
 
-            this._pushAssistantMessage(finalContent, reasoningAccum, toolCalls.length ? { tool_calls: toolCalls } : {});
+            const roundMsg = this._pushAssistantMessage(finalContent, reasoningAccum, toolCalls.length ? { tool_calls: toolCalls } : {});
 
             if (!toolCalls.length) {
                 const nudge = this._fakeWriteNudge(finalContent, this._writeEvidence, this._fakeWriteGuard || (this._fakeWriteGuard = { count: 0 }));
@@ -168522,13 +168526,15 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             }
 
             this._renderMessageHistory();
+            let rootRan = false; // 這一輪根層級有沒有自己直接跑過工具（有才要把這一則呼叫留在根層級畫出來）
             for (const tc of toolCalls) {
                 const fnName = tc.function && tc.function.name;
                 const rawArgs = (tc.function && tc.function.arguments) || '{}';
                 try {
                     // 2026-12-04 使用者：沒配到領域、這一輪要用工具時，不讓根層級一個個直接呼叫（證據：129 次 fap_find_file），改交給預設領域（沒設才 general）
                     const rootAct = this._rootCallAction(fnName);
-                    if (rootAct !== 'run') { this._pushToolResultMessage(fnName, await this._rootCallRedirect(rootAct, fnName), { tool_call_id: tc.id }); this._renderMessageHistory(); continue; }
+                    if (rootAct !== 'run') { this._foldRootMsg(this._pushToolResultMessage(fnName, await this._rootCallRedirect(rootAct, fnName), { tool_call_id: tc.id }), true); if (!rootRan) this._foldRootMsg(roundMsg, true); this._renderMessageHistory(); continue; }
+                    rootRan = true; this._foldRootMsg(roundMsg, false);
                     const toolDefinition = this._getToolDefinition(fnName);
                     if (!toolDefinition) throw new Error(`找不到工具: ${fnName}`);
                     this._log(`執行工具（原生）: ${fnName}`);
@@ -168540,6 +168546,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     this._pushToolResultMessage(fnName, result, { tool_call_id: tc.id });
                 } catch (err) {
                     console.error(`執行 ${fnName} 失敗:`, err);
+                    rootRan = true; this._foldRootMsg(roundMsg, false);
                     this._pushToolResultMessage(fnName, JSON.stringify({ ok: false, error: String(err.message || err) }), { tool_call_id: tc.id });
                 }
                 this._renderMessageHistory();
@@ -172169,7 +172176,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const showTrace = this.advancedSettings.showInternalTrace === true;
         const lastMsg = this.messages[this.messages.length - 1];
         this._toolRunModule().groupToolRuns(this.messages).forEach((item) => {
-            if (!item.run) { const msg = item.msg; plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }); return; }
+            if (!item.run) { const msg = item.msg; if (msg._domainFolded) return; plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }); return; }
             const msgs = item.msgs, isLive = msgs[msgs.length - 1] === lastMsg;
             plan.push({ owner: msgs[0], sig: 'toolrun' + (isLive ? '!' : '') + (showTrace ? '+' : '-') + '|' + msgs.map((m) => this._chatMsgSig(m)).join('/'), build: (el) => this._renderToolRunFrame(msgs, el, isLive, palette, showTrace) });
         });
@@ -172404,12 +172411,40 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const hasFallback = !!this._pickFallbackDomain({ delegationExclude: [] }).key;
         return this._fallbackDomainModule().rootCallAction({ fnName, routeHasDomain, hasFallback, turnFallback: this._turnFallback || null });
     }
+    // 這一回合路由配到的領域裡，挑能用這個工具的那個（沒有就第一個）；沒配到回傳 null
+    _routedDomainFor(fnName) {
+        const route = this._compactRoute;
+        const keys = (route && Array.isArray(route.domains) ? route.domains : []).filter((k) => this.domains[k] && this.domains[k].enabled !== false);
+        if (!keys.length) return null;
+        const hit = keys.find((k) => Array.isArray(this.domains[k].toolNames) && this.domains[k].toolNames.includes(fnName));
+        return hit || keys[0];
+    }
+    // 根層級委派的那一則呼叫與它的工具結果：只留在對話歷史（給模型看），不在根層級畫出（畫面由領域的框呈現）
+    _foldRootMsg(m, on) {
+        if (m && typeof m === 'object') Object.defineProperty(m, '_domainFolded', { value: !!on, enumerable: false, configurable: true });
+        return m;
+    }
+    // 精簡領域 lean（2026-12-04 領導修正）：沒配到、也沒設預設時的退路。只帶基本讀取工具、系統提示短、不帶完整索引（general 的系統提示是完整索引，太重）。
+    // 永遠存在，帶 _virtual，不進路由候選。
+    _syncLeanDomain() {
+        if (this.domains.lean) return; // 已登記（含使用者自己登記的）：不蓋掉
+        this.domains.lean = {
+            label: '精簡領域（只帶基本讀取工具：列存取點、列出／搜尋／讀取檔案；缺工具用 request_additional_tools 申請）',
+            toolNames: ['list_file_access_points', 'fap_read_file', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_stat', 'fs_grep', 'request_additional_tools', 'get_tool_details'],
+            enabled: true, category: null, _virtual: true, _lean: true,
+            systemPrompt: '你是「精簡領域」子代理：你只有基本的讀取工具（列出檔案存取點、列出／搜尋／讀取檔案、看檔案資訊）。用這些工具完成使用者的任務；手上沒有的工具用 request_additional_tools 申請，不要猜工具名稱。資訊不足時不要猜，直接說明缺什麼。完成後用繁體中文直接回答。',
+        };
+        this._splitDirty = true;
+    }
     // 執行 delegate：委派給退路領域，回傳給根層級的工具結果（JSON 字串）。blocked：這一輪已交出去，請它直接回答。
     async _rootCallRedirect(act, fnName) {
         if (act === 'blocked') return JSON.stringify({ ok: false, redirected: true, error: '這一輪已經交給「' + this._turnFallback.key + '」處理，結果在前面的工具結果裡。請直接根據那個結果回答使用者，不要再呼叫工具。' });
-        const fb = this._pickFallbackDomain({ delegationExclude: [] });
+        // 配到領域 → 委派給配到的那個（含這個工具的優先）；沒配到 → 預設領域 → 精簡領域 lean
+        const routedKey = this._routedDomainFor(fnName);
+        const fb = routedKey ? { key: routedKey, why: 'routed' } : this._pickFallbackDomain({ delegationExclude: [] });
         const task = String(this._currentTurnUserText || '').trim() || '請完成使用者的需求';
-        this._log('🧭 根層級要呼叫工具「' + fnName + '」，但這一輪沒配到領域：改交給' + (fb.why === 'preference' ? '預設領域' : '最簡領域') + '（' + fb.key + '）');
+        const whyLabel = { routed: '這一輪配到的領域', preference: '預設領域', 'preference-missing': '精簡領域（預設領域不存在或停用）', minimal: '精簡領域' }[fb.why] || '退路領域';
+        this._log('🧭 根層級要呼叫工具「' + fnName + '」，改委派給' + whyLabel + '（' + fb.key + '）');
         const result = await this._delegateToSubagentDomain(fb.key, task);
         const ok = !!(result && result.ok);
         this._turnFallback = { key: fb.key, ok };

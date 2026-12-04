@@ -61,6 +61,7 @@
   // 可以收進執行紀錄框的成員：工具呼叫（非委派）、工具結果（非委派的結果）
   function isMember(m, delegateIds) {
     if (!m || typeof m !== 'object') return false;
+    if (m._domainFolded) return false; // 根層級委派的那一則：畫面由領域框呈現，不進根層級的框
     if (m.role === 'tool') return !delegateIds.has(m.tool_call_id);
     if (isCallMsg(m)) return !isDelegateCall(m);
     return false;
