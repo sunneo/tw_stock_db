@@ -21,6 +21,7 @@ const LOG = process.env.BENCH_LOG || path.join(__dirname, "qwen-decode-bench.log
 const REF_IN = process.env.BENCH_REF_IN || "";   // 例：qwen3-bench/ref-int4-wasm.json（AI 目錄相對路徑）
 const REF_OUT = process.env.BENCH_REF_OUT || ""; // 絕對路徑；僅 wasm 行程寫出
 const N_NEW = 64;
+const EXT = process.env.BENCH_EXTERNAL || ""; // 外部權重檔（AI 目錄相對路徑），以 URL 交給 ORT 的 externalData
 
 function logLine(s) {
   const line = new Date().toISOString() + " " + s + "\n";
@@ -43,7 +44,7 @@ app.whenReady().then(async () => {
     if (typeof msg === "string" && msg.startsWith("BLOG ")) logLine(msg.slice(5));
   });
   await w.loadURL("http://127.0.0.1:18792/");
-  const cfg = { model: MODEL, ep: EP, prompt: PROMPT, nNew: N_NEW, refIn: REF_IN };
+  const cfg = { model: MODEL, ep: EP, prompt: PROMPT, nNew: N_NEW, refIn: REF_IN, ext: EXT, extName: path.basename(EXT) };
   const js = `(async () => {
     const cfg = ${JSON.stringify(cfg)};
     const blog = (m) => console.log('BLOG ' + m);
@@ -85,7 +86,8 @@ app.whenReady().then(async () => {
       const mk = async (tag) => {
         blog('session-create ' + tag + ' start');
         const t0 = performance.now();
-        const s = await ort.InferenceSession.create(bytes.slice(0), { executionProviders: eps, graphOptimizationLevel: 'all' });
+        const extOpt = cfg.ext ? { externalData: [{ path: cfg.extName, data: '/' + cfg.ext }] } : {};
+        const s = await ort.InferenceSession.create(bytes.slice(0), Object.assign({ executionProviders: eps, graphOptimizationLevel: 'all' }, extOpt));
         const ms = performance.now() - t0;
         blog('session-create ' + tag + ' end ms=' + Math.round(ms));
         return { s, ms };
