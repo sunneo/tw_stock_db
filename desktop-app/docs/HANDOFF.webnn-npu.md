@@ -231,4 +231,9 @@
     - NPU：cold 12,864 ms／warm 1,129 ms；首 token 約 2.6 秒；**1.206 tok/s**。NPU Neural 取樣 全程 0（同 ORT webnn-npu 的現象，尚未解釋）。chat2 答「東京」。
     - GPU：cold 35,001 ms／warm 1,646 ms；首 token 68.5 ms；**56.922 tok/s**。chat2 答「東京」。
     - CPU：cold 2,603 ms／warm 2,946 ms；首 token 103.1 ms；**46.534 tok/s**。chat2 答「東京」。
-  - 1.7B 量測進行中（NPU→GPU→CPU，紀錄 `ai-temp\qwen3-ov\results-17b.jsonl`）；結果待補。
+  - **1.7B int4 OpenVINO**（匯出於 `ai-temp\qwen3-ov\Qwen3-1.7B-int4-sym-g128`；紀錄 `results-17b.jsonl`）：
+    - NPU：cold 21,521 ms／warm 1,641 ms 建立成功；**第一次 generate 即失敗**：`ZE_RESULT_ERROR_DEVICE_LOST`（code 0x70000001，裝置 hung／reset／移除）。Windows System 紀錄同時段有 Service Control Manager 7040 事件（07:29:58、07:30:28，內容未深究）。**無 tok/s、無答案**；裝置狀態是否已恢復未確認。
+    - GPU：cold 45,774 ms／warm 2,222 ms；首 token 132.9 ms；**22.515 tok/s**；chat2 答「东京」。
+    - CPU：cold 5,325 ms／warm 6,030 ms；首 token 201.5 ms；**23.772 tok/s**；chat2 答「东京」。
+  - 0.6B 與 1.7B 的 OV 列已追加到 `ai-temp\qwen3-bench\summary.tsv`（既有列未改）。
+  - 待辦：(1) 重試 1.7B NPU 並確認裝置是否仍可用；(2) NPU 取樣為 0 的原因；(3) 1.7B 台北（chat1）答案尚未從紀錄確認。
