@@ -128,6 +128,24 @@
     return normalizeChoice(choice) === 'off' ? ['native', 'cudaweb', 'transformers'] : ['webnn', 'native', 'cudaweb', 'transformers'];
   }
 
+  // ── Qwen 在 WebNN 上的 dtype（暫定，尚未實測）──
+  // q8（model_quantized.onnx）的 DequantizeLinear 在 WebNN 上 scale 的 rank 與 input 不符（§11.1）。
+  // 暫定：webnn-* 落點改用 fp16（onnx/model_fp16.onnx，1,202,829,402 bytes，HEAD 確認；它不含 DequantizeLinear，但尚未實測）。
+  // 其他落點維持 q8。這個函式只決定「選哪個檔」，實際載入點另外接；檔案不在本機時不能自動下載（會佔 1.2 GB）。
+  const QWEN_FILES = {
+    q8: 'onnx/model_quantized.onnx',
+    fp16: 'onnx/model_fp16.onnx',
+    q4f16: 'onnx/model_q4f16.onnx',
+  };
+  function qwenDtypeForStep(step) {
+    const s = String(step == null ? '' : step);
+    return (s === 'webnn' || s.indexOf('webnn-') === 0) ? 'fp16' : 'q8';
+  }
+  function qwenFileForStep(step) {
+    const d = qwenDtypeForStep(step);
+    return { dtype: d, file: QWEN_FILES[d], provisional: d === 'fp16' };
+  }
+
   // ── 輸出驗證（正確性守門）：一個落點只有在輸出合理時才算成功 ──
   // kind：'logits'（語言模型 logits，|x| 上限 1e3）、'embeddings'（嵌入，1e3）、'mask'（分割 logits，1e4）。
   // ref：同一個小探針輸入在 wasm 跑出來的參考輸出（可選）；有 ref 時比最大相對誤差（max|a-b| / max|ref|）。
@@ -206,6 +224,9 @@
   }
 
   return {
+    qwenDtypeForStep: qwenDtypeForStep,
+    qwenFileForStep: qwenFileForStep,
+    QWEN_FILES: QWEN_FILES,
     validateOutput: validateOutput,
     verdictKey: verdictKey,
     readVerdict: readVerdict,
