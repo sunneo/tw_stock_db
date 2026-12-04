@@ -360,3 +360,19 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 - 訓練 worker（`webtrain_worker_core.js` 的 ORT_URL）若要 WebNN，需要它自己依 processor 換成 webgpu 組建。
 
 **聲音擬合（voice fitting）L1：未量。** 原因：ai-temp 內沒有 ECAPA 或 Kokoro-82M 的模型檔；本機沒有找到錄音樣本的 IndexedDB 存放位置（`FloatingAssistantVoiceSamples`）。核心與宿主已有 node 測試（voice_fit_core 8 項、voice_fit_host 8 項），實跑需要：Kokoro 模型、ECAPA ONNX、使用者錄音，三者都要使用者或領導決定是否下載。
+
+### 11.6 第二部分：Qwen 落點重跑與 NPU 利用率（2026-12-04，持鎖執行，已釋放）
+
+- 量測：`scripts/webnn-probe/infer-local-probe.js`（真 Electron 44.4.0，`enable-features=WebMachineLearningNeuralNetwork`），本機 ai-temp 模型，各 EP 與 wasm 比較。
+- NPU 利用率取樣：`ai-temp\webnn-gui\sample-luid.ps1`（每 2 秒，依 LUID 分組：NPU＝全部 engtype 都是 `engtype_Neural` 的 LUID，本機為 `0x00000000_0x0001161a`；iGPU＝`0x00000000_0x00011156`）。取樣期間 18 筆，NPU Neural 最大 1.3%、平均 0.07%；iGPU 3D 最大 45.4%。
+- **結論：NPU 在這次量測中幾乎沒有利用率；只看到「能跑」，不能說有用到 NPU。**
+
+| 模型 | wasm | webgpu | webnn-cpu | webnn-gpu | webnn-npu | 備註 |
+|---|---|---|---|---|---|---|
+| Qwen3-0.6B q8（embed→logits） | 正常（l2 85.2） | **輸出錯誤**（數值約 1e9，與 wasm 差 3.4e9） | 失敗：`dequantizeLinear` rank of scale 不符 | 同左 | 同左 | 探針的 `chainLanding` 寫 `webgpu`，只看「有跑完」；實際輸出不合理，**不能當成正確落點** |
+| SlimSAM 影像編碼器 | 基準 | maxAbsDiff 0.0127 | 與 wasm 完全相同 | maxAbsDiff 0.0120 | maxAbsDiff 0.0200（l2 2.48 vs 2.36） | 三者數值接近，webnn-npu 偏差最大但仍小 |
+| SmolVLM embed_tokens | 基準 | **輸出錯誤**（數值約 6e7） | 與 wasm 完全相同 | 與 wasm 完全相同 | 與 wasm 完全相同 | 同上：webgpu 結果不可用 |
+
+**本部分沒有做到的：** 真 GUI（實際開啟 app、選 npu/gpu/cpu/off、Qwen 對話、VLM 看圖、分割與姿態、截圖）未執行。需要先經 computer-use 授權 Electron 視窗，本次未申請。Qwen 的 GUI 落點與 VLM caption 因此沒有實機結果；上表是 probe 層級（真 Electron＋真 ORT）的結果。
+
+**對 app 的影響：** Qwen 的 WebGPU 路徑在這台上的 probe 數值錯誤；app 的 Qwen 對話目前走 transformers.js（不是這個探針的路徑），所以這個結果不直接證明 app 會錯，但代表「webgpu 有跑完」不能當成正確。應在 landing 判定加入輸出合理性檢查（與 wasm 比較）後再下結論。
