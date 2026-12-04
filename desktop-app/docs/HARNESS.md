@@ -12,6 +12,7 @@
 - `git checkout -- desktop-app/judge-core.js`：別的 session 常把它改成只差換行，會讓發布腳本拒絕；只有領導跑發布。
 - 提交：`git commit --author="IceCold Sunneo <sunneo@users.noreply.github.com>" -m "…" -- <明確檔案>`，不用 `git add -A`／`commit -a`；訊息結尾附 Co-Authored-By。
 - 長工作：`run_in_background` 啟動，命令尾不要加 `&`；殺行程用 `taskkill /T`；完成會自動通知，不要輪詢。
+- **回報「正在跑」之前先證明真的在跑**（2026-12-05 npu-2 回報 one-lock run 進行中，實際上回合結束時背景腳本就死了，空了 3.5 小時）：用 Bash 的 run_in_background 啟動（不要用 nohup／&／自己開 PowerShell 子行程），10 秒後確認 fa-measure.lock 存在且有 node／electron 行程，才可以結束回合。
 
 ## 防護（不要再犯）
 
