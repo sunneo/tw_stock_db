@@ -130,4 +130,13 @@ it('分組與匯出都不改動原訊息', () => {
   assert.deepStrictEqual(clone(msgs), before);
 });
 
+it('根層級委派（_domainFolded）的呼叫與結果不進根層級的框，畫面由領域框呈現', () => {
+  const c = call('1', 'fap_find_file');
+  const r = res('1', 'x');
+  Object.defineProperty(c, '_domainFolded', { value: true, enumerable: false, configurable: true });
+  Object.defineProperty(r, '_domainFolded', { value: true, enumerable: false, configurable: true });
+  const g = T.groupToolRuns([c, r, text('答')]);
+  assert.deepStrictEqual(g.map((x) => x.run), [false, false, false]);
+});
+
 console.log('ALL ' + n + ' PASS');
