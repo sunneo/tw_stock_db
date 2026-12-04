@@ -97,3 +97,10 @@
 - 本 worker 負責所有 Qwen 的 WebNN 驗證：`ai-temp\qwen3-onnx\model_fp16.onnx`（0.6B）與 int4 QDQ 檔（0.6B），以及 1.7B。
 - 推理 worker 不再跑 Qwen WebNN 測試，只做應用層閘門與接線；驗證通過的檔案交給領導後，由推理 worker 跑一次 GUI 確認。
 - 3a 載入測試清單：int4 QDQ（0.6B）與 fp16（0.6B）。runner：`scratchpad\run-3a.ps1`（int4）、`scratchpad\run-3a-fp16.ps1`（fp16），各自等鎖；輸出 `scratchpad\probe-3a-int4.out`、`probe-3a-fp16.out`。模型代號：`qwen3-int4`、`qwen3-fp16`（infer-local-probe.js）。
+
+## 優先順序（領導轉述使用者 2026-12-05 逐字：「我要讓我們有限的額度就集中在處理qwen就好」）
+- 1. 3a：0.6B，fp16 與 int4 QDQ，webnn-npu／gpu／cpu 載入測試，並對 wasm 做真實提示詞檢查（逐元素 logits 差）。
+- 2. 3a 通過後同樣做 1.7B，只用 0.6B 能跑的那個變體。
+- 3. 3b（OpenVINO 原生）只在 3a 於 NPU 失敗時做，只做到能判斷 NPU 能否跑 Qwen；1.7B 匯出只在 3a 失敗時做。
+- 暫停（列為 paused）：Exp1 算子二分的殘留項目、Exp2 SlimSAM 子圖比對（`docs/INVESTIGATE.webnn.md` §11）。
+- 已停止：背景 OpenVINO int4 匯出（0.6B 尚在 trace 中，1.7B 未開始）。下次需要 3b 時再以 `scratchpad\export-ov.ps1` 重跑。
