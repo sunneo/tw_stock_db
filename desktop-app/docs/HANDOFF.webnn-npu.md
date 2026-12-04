@@ -188,3 +188,13 @@
 - 1.7B wasm：session 建立失敗，逐字錯誤 `11394672`（見上）。
 - 結論：1.7B（fp16，3.4 GB 外部權重）在本機 NPU 與 GPU 都是「建立成功、首次推論失敗」，同一錯誤碼；**無 wasm 下限**。未嘗試其他檔案（依領導指示）。
 - 第二題（日本）的 1.7B 執行已排入佇列（`run-17c.sh`），預期同樣失敗。
+
+## 決定：1.7B fp16 放棄；改 1.7B int4 sym g128 QDQ（領導 2026-12-05；使用者建議：「要不要考慮對qwen找一個可行的，我查到的是intel NPU是要用int4, group size 128」）
+- 已取消：1.7B fp16 第二題排程（`run-17c.sh`，於 03:24:54 開始的 webnn-npu 行程已由本 worker 終止；鎖已釋放）。另終止了本 worker 00:xx 起遺留的一個 `infer-local-probe qwen3-fp16` 行程樹（已逾時的 3a 探針）。
+- 1.7B int4 QDQ 量化：`ai-temp\qwen3-1.7b-onnx\model_int4_sym_g128_qdq.onnx`，**1,360,039,092 B（1.36 GB；領導預估約 1.2 GB）**，sha256 `0b2b48768a9cdaa38a9e25c4702b210e05c71e40250e66862d49b653892732bd`。配方同 0.6B（MatMulNBitsQuantizer，bits=4，block 128，對稱，QDQ）；腳本 `ai-temp\qwen3-1.7b-onnx\quant_int4_qdq_17b.py`。運算表與 0.6B 相同（含 GroupQueryAttention 等 com.microsoft 運算）。
+- 單一鎖排程（`scratchpad\run-int4-17b.sh`）：
+  1. 1.7B int4 chat：wasm（參考）→ webnn-npu → webnn-gpu。
+  2. 1.7B int4 第二題（日本）：同上。
+  3. NPU 證明：0.6B fp16 webnn-npu 解碼 128 token，1 秒取樣（`Get-Counter -SampleInterval 1`，時間戳 ms）；接著 webnn-gpu 相同對照。
+- 記錄：create、首 token、tok/s（3 次中位數）、答案、與 wasm 前 32 token 的一致性。
+- 結果待補。
