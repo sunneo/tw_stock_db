@@ -126,3 +126,6 @@
 - wasm int4（raw 提示詞）：與 webnn-gpu／webnn-cpu 的 64 個 token 完全相同（"the capital of the capital of…"）。WebNN 非原因。紀錄 `scratchpad\bench-int4-wasm.log`，參考 `ai-temp\qwen3-bench\ref-int4-wasm.json`。
 - 判定依據改為：(a) raw 提示詞；(b) Qwen3 chat 模板（思考關閉）`ai-temp\qwen3-bench\prompt-0.6b-chat.json`，正確答案應為「台北」一類的句子；fp16 與 int4 前 32 個 token 是否一致。
 - 排程（鎖）：fp16 raw（wasm，進行中）→ fp16 chat（wasm）→ int4 chat（wasm）。int4(b) 合理 → int4+WebNN 在 cpu／gpu 已驗證，再跑 webnn-npu。
+- 追加（領導）：chat 提示詞的 wasm 兩次之後，fp16 chat 在 webnn-gpu（15 分）與 webnn-npu（30 分）各跑一次；每個記錄 create、首 token、tok/s、正確性。
+- 觀察：fp16 wasm 解碼 1.35 tok/s，快於 int4 QDQ 的 webnn-gpu（0.8）與 wasm（0.31）。推測 QDQ 圖每個 token 重跑約 196 個 DequantizeLinear；待檢查 ORT 是否折疊。
+- fp16 raw（wasm）：也循環（"the capital of the capital of China…"）；raw 提示詞不作正確性依據。
