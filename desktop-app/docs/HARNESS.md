@@ -70,3 +70,5 @@
 - **退回鏈（使用者 2026-12-04：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」）：** 推理與訓練一律 WebNN（選定裝置）→ WebGPU（ORT webgpu EP／transformers.js webgpu／專案 cudaweb 引擎）→ WASM，每一步失敗記一行原因再往下；不得從 WebNN 直接跳 WASM。沒選 WebNN 時從 WebGPU 起，等於原本行為。
 - **ORT 回 `[webnn] backend not found`／`[webgpu] backend not found` 是 bundle 問題，不是裝置問題**（2026-12-04 訓練 worker 跑 160 秒才發現落在 wasm）：載的是只有 wasm 的 `ort.min.js`／`ort.wasm*`。要用 webnn／webgpu 時載同版本的 `ort.webgpu.min.mjs` 或 `ort.all.min.mjs`；長時間量測前先用一行 session 建立確認 EP 已註冊。
 - **這台（Core Ultra 7 155U）的 NPU 使用率量法：** 沒有 *NPU* 計數器集；NPU 在 `\GPU Engine(*)\Utilization Percentage` 內是 LUID `0x00000000_0x0001161A`（引擎全是 `engtype_Neural`）；iGPU 是 `0x00000000_0x00011156`（3D/Copy/Video/Compute）。依 LUID 分開加總，參考 `ai-temp\l1-out2\gpu-npu-by-luid.csv`。LUID 開機後可能變，先用「全是 engtype_Neural」重新認一次。
+- **「落在某一步」不等於「那一步算對」**（2026-12-04：Qwen 與 SmolVLM 在 ORT webgpu 能跑但輸出 ~1e9 垃圾）：每條退回鏈第一次在非 wasm 步驟載入時要跑一次小探針、與 wasm 參考比對，不合格就算該步失敗往下退。報告的 landing 表一律附「輸出是否與 wasm 相符」。
+- **GUI 實驗不需要 computer-use：** 直接用 `electron .`（獨立 user-data-dir、非 17923 埠）開可見視窗，用 `FA_DEBUG_EVAL_FILE` 驅動 app 的真實方法，截圖用 `webContents.capturePage()`。
