@@ -67,3 +67,4 @@
 - transformers.js：`device:'webnn-npu'` 等；ORT：`executionProviders:[{name:'webnn',deviceType:'npu'}, 'wasm']`。WebNN EP 需要固定輸入形狀時用 `freeDimensionOverrides`（ORT 文件），量不到就寫「未量」。
 - 檔案擁有權：推理 worker 擁有 `renderer/src/floating-assistant.js` 與推理模組；訓練 worker **不得改** `renderer/src/floating-assistant.js`，需要 UI 改動就把補丁說明寄給領導。`renderer/src/studio-lib` 是獨立 git repo（自己 `git -C renderer/src/studio-lib commit`）。
 - 驗收要誠實分三格：「接上且真跑通（附裝置與數字）」「接上但退回（附原因）」「未量」。NPU 是否真執行目前無法證明，寫「createContext npu ok，實際裝置未確定」。
+- **退回鏈（使用者 2026-12-04：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」）：** 推理與訓練一律 WebNN（選定裝置）→ WebGPU（ORT webgpu EP／transformers.js webgpu／專案 cudaweb 引擎）→ WASM，每一步失敗記一行原因再往下；不得從 WebNN 直接跳 WASM。沒選 WebNN 時從 WebGPU 起，等於原本行為。
