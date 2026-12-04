@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'src', 'floating-assistant.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'src', 'floating-assistant.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows 檢出是 CRLF，找結尾標記以 LF 為準
 
 function sliceFrom(start, endMarker) {
   const i = src.indexOf(start);
