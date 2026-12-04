@@ -130614,6 +130614,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             const hand = await this._handoffOverview(io).catch(() => null);
             const st = created ? { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action } : this._repoMapStatus(map);
             if (hand && hand.found) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
+            else { st.handoff_found = false; st.next_action = '找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE、DESIGN-INDEX）：改做專案掃描，呼叫repo_map的build（可重複呼叫，直到回報complete），用結構地圖看懂現況再接手。' + (st.next_action || ''); }
             return st;
         }
         let out;
