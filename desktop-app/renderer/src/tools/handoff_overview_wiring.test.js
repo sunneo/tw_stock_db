@@ -82,5 +82,13 @@ async function t(name, fn) { await fn(); passed++; console.log('ok - ' + name); 
         assert.ok(Array.isArray(await io.listEntries('')));
     });
 
+    await t('repo_map check：action 列舉有 check，分支走 FaProjectHandoff.indexIntegrity，且只標記不重建', async () => {
+        const m = fa.match(/else if \(action === 'check'\) \{[\s\S]*?\n        \} else if \(action === 'tree'\)/);
+        assert.ok(m, '找不到 check 分支');
+        assert.ok(m[0].includes('FaProjectHandoff.indexIntegrity('));
+        assert.ok(!/this\._repoMapBuild|_repoMapBuildStep\(/.test(m[0]), 'check 不應自己重建');
+        assert.ok(/'refresh', 'check', 'tree'/.test(fa), 'action 列舉要有 check');
+    });
+
     console.log('\n' + passed + ' passed');
 })().catch((e) => { console.error(e); process.exit(1); });
