@@ -122195,7 +122195,8 @@ ${fnData.code}
             const ex = text == null ? { text: '', truncated: false, totalChars: 0 } : FaProjectHandoff.excerptDoc(text, budget);
             out.push({ path: d.rel, kind: d.kind, excerpt: ex.text, truncated: ex.truncated, total_chars: ex.totalChars });
         }
-        return { found: docs.length, docs: out };
+        // progress_found：不算 DESIGN-INDEX 的交接檔數（HANDOFF／TODO／HARNESS／CLAUDE）；只有 DESIGN-INDEX 時照 2026-12-04 規則視為沒有交接檔
+        return { found: docs.length, progress_found: docs.filter((d) => d.kind !== 'design-index').length, docs: out };
     }
 
     // 完整性檢查 B 層（project_review）：收集專案的文字檔（有數量與大小上限，略過雜訊目錄）。
@@ -130946,7 +130947,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             // 接手專案：有交接檔就附摘要，並把「先讀交接檔」放在下一步最前面
             const hand = await this._handoffOverview(io).catch(() => null);
             const st = created ? { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action } : this._repoMapStatus(map);
-            if (hand && hand.found) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
+            if (hand && hand.progress_found > 0) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
             else { st.handoff_found = false; st.next_action = '找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE、DESIGN-INDEX）：改做專案掃描，呼叫repo_map的build（可重複呼叫，直到回報complete），用結構地圖看懂現況再接手。' + (st.next_action || ''); }
             return st;
         }
