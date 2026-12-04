@@ -8,6 +8,8 @@
 // 用法（在 desktop-app 目錄，由 runner 取得量測鎖）：
 //   BENCH_EP=webnn-gpu BENCH_MODEL=qwen3-onnx/model_int4_sym_g128_qdq.onnx BENCH_LOG=<檔> node_modules\electron\dist\electron.exe scripts\webnn-probe\qwen-decode-bench.js --no-sandbox --user-data-dir=<暫存>
 const { app, BrowserWindow } = require("electron");
+const sw = (process.env.PROBE_SW || "").split(";").filter(Boolean);
+for (const x of sw) { const [k, v] = x.split("="); if (v === undefined) app.commandLine.appendSwitch(k); else app.commandLine.appendSwitch(k, v); }
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
