@@ -80,3 +80,8 @@
 - 3b 準備：`ai-temp\openvino-env` 背景安裝 openvino-genai 2026.5.0、optimum-intel、transformers<5、torch（僅 pip 進此 venv）。HF 可連（307）。
 - 3a 後備（若 contrib 運算擋住）：不用 ORT 融合的 `optimum-cli export onnx`（Qwen3，標準運算）→ MatMulNBitsQuantizer QDQ int4 sym g128 重新量化。
 - 陷阱：ORT 1.22 WebNN 不支援 com.microsoft 的 GroupQueryAttention 等（待實測證實）；WebNN 需固定形狀，必要時 freeDimensionOverrides。
+
+## 驗證門檻（領導轉述使用者 2026-12-05 逐字：「還沒調查好的，還沒確認的，都維持原樣的webgpu, wasm的路線 不接webnn」）
+- 在驗證通過前，應用程式維持 webgpu／wasm，不接 WebNN。
+- 每個可用檔案必須回報：裝置、真實提示詞的正確性檢查（文字輸出與 logits 對 wasm 的差）、檔案路徑、sha256。
+- 只有通過上述檢查的 model+device 組合才可由推理 worker 接上 WebNN。
