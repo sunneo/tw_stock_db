@@ -78,8 +78,8 @@
    "names": [
     "FA_WEBNN_DEVICE_SRC"
    ],
-   "size": 14877,
-   "md5": "7dc330eab81037bf6b650f50de62ec0b"
+   "size": 15226,
+   "md5": "aea64a6e983b2f1c4f8589a389a6d3c6"
   },
   "qwengpu": {
    "file": "chunks/qwengpu.js",
