@@ -180,3 +180,40 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 1. 批准下載（或指定本機路徑）Qwen3-0.6B 的 ONNX q8（onnx-community 來源，617MB）→ 才能做 L1 對拍。
 2. 語音克隆訓練：目前沒有訓練程式可接，需另案設計。
 3. 網頁版 UI 要顯示 WebNN 選項（`floating-assistant.js` 不歸本 worker；需要的補丁說明已在上面：列出 `processors` 的 `available`／`reason` 並讓使用者選 `webnn-*`，送出時 backend 欄位就是該 id）。
+
+## 10. 離線推論接上 WebNN（L0 接線＋L1 驗證表，2026-12-04）
+
+**做了什麼（預設全部關閉，既有預設沒改）**
+- 共用純函式 `renderer/src/offline/webnn_device.js`（UMD，node 測 12 項；`scripts/webnn_device.test.js`）。設定鍵 `webnnInfer`，值 `off`（預設）／`npu`／`gpu`／`cpu`，存在 advancedSettings（localStorage，與其他離線設定同一處）。
+- 設定：AI 分組「WebNN／NPU 硬體加速（實驗）」分頁新增「離線模型推論裝置」下拉選單（預設「關閉」）。
+- 接線（`renderer/src/floating-assistant.js`，embed 區塊 `WEBNNDEV-BEGIN/END`，`scripts/embed-code-ui.js` 已加一行）：
+  - VLM／深度／分割／姿態（transformers.js，`_vlmEnsureLoaded`）：選了就把 `webnn-<裝置>` 排在候選第一位，失敗照原本順序（WebGPU／WASM）重試。有 LoRA 時不加（LoRA 只能 CPU）。
+  - SDXS 擴散（ORT session，`faOrtCreateSessionWebnn`）：`executionProviders:[{name:'webnn',deviceType}, ep]`，失敗用 `[ep]` 重建。
+  - 離線 LLM 的 ONNX 路徑（`LlmWeb.loadSession`）：同上，失敗退回 `['wasm']`。
+  - Kokoro TTS（worker）：先試 `webnn-*`，失敗發一則進度訊息並退回 WASM；worker 會快取引擎，切換設定後要重新載入才生效。
+- 每次退回都記一行原因（`window.__faWebnnLastReason`，設定頁說明文字會顯示）。
+
+**未接（誠實說明）**
+- 離線 LLM 的原生執行器／WebGPU 整段解碼（Qwen 系列）：不走 transformers.js／ORT，沒有接。
+- MIDI 生成（`music/audio_runtime.js` 的 `createSession`，Basic Pitch、midigen）：函式本體在單行字串裡，這一輪沒改，未接。
+- 克隆聲音的 MOSS TTS 推論（`tts/moss_worker.js`、`moss_core.js`）：未接。
+- 訓練工作室的 `studio-lib/web/llm_web_core.js`：沒有改（接線在 floating-assistant 的呼叫端完成，不需要改子模組）。
+
+**L1 驗證表**
+
+| 項目 | 結果 |
+|---|---|
+| WebNN 模組（真 Electron 44.4.0／Chromium 152.0.7977.78，`scripts/webnn-probe/device-module-probe.js`，PROBE_SW 開啟） | 載入 ok；`navigator.ml` object；createContext cpu／gpu／npu 經 `tryWithFallback` 都走 webnn（device "webnn"，無退回） |
+| 同上，人為丟「不支援算子」例外 | 退回 fallback，原因一行：`WebNN(npu)失敗，改用原路徑：Unsupported operator …` |
+| 同上，WebNN 關閉（沒有 navigator.ml） | 全部退回 fallback，原因：`WebNN(x)不可用（瀏覽器沒有 navigator.ml）…`；預設選擇 off |
+| 模型推論（VLM、SDXS、Kokoro、LLM ONNX、深度／分割／姿態） | **未量**：本機 `desktop-app\ai-temp` 只剩 `pose-test\person.jpg`，沒有模型檔；依 HARNESS 不自行下載，需要領導給下載許可（見下） |
+| 「接上且真跑通（裝置、時間、與 CPU 結果是否一致）」 | 0 項（沒有模型可跑） |
+| 「接上但退回（附原因）」 | 只有上述模組層級的人為失敗案例，沒有真實模型的退回 |
+| 設定頁下拉選單的實際畫面（真桌面版） | **未量**：整個 app 的 embed 建置目前被閉包檢查擋住（見下），只在程式碼層檢查 `node --check` 通過 |
+
+**建置狀態**
+- `node scripts/embed-code-ui.js` 失敗：`FA_WEBTRAIN_WORKER_SRC`：`require('./train_processor_core.js')` 不在區塊內（閉包檢查 2 項）。這是訓練工作室那條線的未完成改動（studio-lib 有未提交變更），不是 WebNN 造成。本次 WebNN 區塊用一次性的嵌入（同一種 JSON 字面值寫法）寫進 floating-assistant.js，diff 只含 WebNN 相關改動。
+- `floating-assistant.min.js` 沒有重建（發布 patch 時由 publish-live-update-patch 流程處理）。
+
+**需要領導決定／提供**
+- 要量模型，需要下載（依 HARNESS 由領導處理）：VLM（`smolvlm`／`florence2`，repo 名見 floating-assistant.js 的 VLM 模型清單）、SDXS 512（`skillsafeai/sdxs-512-dreamshaper-onnx-webgpu`，CPU 版 `lequangky/tipsy-sdxs-512-int8`）、Kokoro（kokoro-js 的 dtype 檔）、Qwen3 0.6B 的 ONNX 子圖、深度（Depth Anything small，fp32 約 25MB）、MoveNet（約 9MB）。大小與確切 URL 請領導從 `FaVlm` 與 `FA_ASSET_URLS` 清單核對後下載，這個 worker 不下載。
