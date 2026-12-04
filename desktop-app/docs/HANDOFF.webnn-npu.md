@@ -121,3 +121,8 @@
   3. 解碼迴圈檢查：past_key_values 逐步回饋（已確認，`present.*` 輸出餵回）；position_ids 與 attention_mask 逐步前進（已確認，pastLen 累加）；取最後位置 logits 做 argmax（已確認）；session 建立兩次是為了量「第二次啟動」時間，解碼期間不重建 session。提示詞為無 chat template 的純文字（Qwen 無 BOS）；chat template 待做。
 - webnn-cpu／webnn-npu 排在 1–3 之後。
 - 量測鎖：webnn-cpu 的 bash 腳本被停止，其 electron 行程仍在執行；`scratchpad\release-after-cpu.sh` 會在它結束後，只在鎖為本 worker 所有時移除鎖。
+
+## 正確性判定（領導 2026-12-05）
+- wasm int4（raw 提示詞）：與 webnn-gpu／webnn-cpu 的 64 個 token 完全相同（"the capital of the capital of…"）。WebNN 非原因。紀錄 `scratchpad\bench-int4-wasm.log`，參考 `ai-temp\qwen3-bench\ref-int4-wasm.json`。
+- 判定依據改為：(a) raw 提示詞；(b) Qwen3 chat 模板（思考關閉）`ai-temp\qwen3-bench\prompt-0.6b-chat.json`，正確答案應為「台北」一類的句子；fp16 與 int4 前 32 個 token 是否一致。
+- 排程（鎖）：fp16 raw（wasm，進行中）→ fp16 chat（wasm）→ int4 chat（wasm）。int4(b) 合理 → int4+WebNN 在 cpu／gpu 已驗證，再跑 webnn-npu。
