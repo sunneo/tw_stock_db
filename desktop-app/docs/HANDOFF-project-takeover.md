@@ -121,3 +121,22 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/mathkit-take
 - 建置產物：`ae94ead30`、`eb8170514`、`efceba070` 等（依對應來源重建）。
 - 交接文件進度：`3d488f230`、`5c2e4147d`。
 - 實機驗收數字見第三節第 5 項；js-gpgpu 審查見第三節第 6 項。
+- 2026-12-04 第二棒（Haiku worker）：
+  - 待辦 1 程式強制觸發：提交 `0ad8ce0e1`（`_takeoverAutoRun`、`_reviewLoadPrevFromIndex`、`_reviewSaveToIndex`、`extractFapRef` 支援絕對路徑）、接線測試 `627068ddd`（`takeover_auto_wiring.test.js`，6 項）。
+  - 情境二實機第 1 次（`udata-s3-run1`）：程式流程沒觸發。原因：DESIGN-INDEX.md 被算成交接檔。修正：`progress_found` 不計 DESIGN-INDEX，提交 `2db6e62b7`＋建置 `4797befed`（回歸測試 1 項）。
+  - 情境二實機第 2 次（`udata-s3-run2`，最後一次）：耗時 241 秒、模型 0 次工具呼叫；程式流程有跑：「掃描完成：3 批，用時 0 秒。審查：確定 4、待確認 0」。結果：**部分通過**。已證明：掃描與審查由程式觸發、找到 `mul` 做一半（`src/mathkit.js:6`）、批數與耗時。未證明：「我找不到…我試著建立一下」句（它先推送，最終回覆與日誌都只抓到最後兩則，文字未留下證據）；「用到專案索引」未達成（寫進 SQLite 索引回報「否，沒有索引」，流程沒有建 SQLite 索引）；模型回覆誤稱「未發現 DESIGN-INDEX」，且沒有報告 DESIGN-INDEX 指向已改名 `multiplyNumbers` 的出入。
+  - 待辦 2 審查存索引：提交 `0ad8ce0e1`（`reviewSavePlan`／`reviewPrevFromRows`，單元測試含寫入→讀回 round trip）。實機沒有 SQLite 索引可寫，未在真索引上驗證。
+  - 待辦 3 規則誤報：提交 `0ad8ce0e1`。js-gpgpu 用規則表重跑（Node 腳本，非 app 內 Electron）：exec-concat 2→1、silent-catch 1→0、eval-call 3→0；抽 5 條：2 條註解誤報（`not-implemented` 會抓註解裡的 `NotImplementedError`，未修）、2 條真的動態執行、1 條 todo 文字誤判。
+  - 待辦 4 linter：提交 `0ad8ce0e1`，`parseLinterOutput`（eslint JSON、ruff JSON、tsc 文字）。專案沒有已安裝的 eslint／ruff／tsc，也沒有執行路徑，**執行略過**。
+  - 待辦 5 DESIGN-INDEX：提交 `0ad8ce0e1`，`designIndexWriteDecision` 純函式，單元測試證明沒同意不寫。
+  - 單元測試：`project_handoff_core` 17、`takeover_auto_wiring` 6、`handoff_overview_wiring` 9、`fap_takeover_wiring` 7、`fap_match` 10、`fap_overview_core` 9、`tool_request_wiring` 26，全數通過。
+  - 驗收不再重跑（每項最多兩次已用完）。下一棒待辦：流程要自動建 SQLite 索引才能滿足「用到專案索引」；日誌要留下進度句；DESIGN-INDEX 出入要進回覆；`not-implemented` 規則排除註解。
+
+## 九、第二棒續作（領導 2026-12-04 驗收後的四項缺口）
+
+- 提交：`942d2f5fb`（強制流程建 SQLite 索引、進度句留證據、DESIGN-INDEX 出入注入、not-implemented 排除註解）、`00b8de27a`（建置產物）。
+- 情境二新一輪第 1 次（`udata-s4-run1`，通過）：耗時 219 秒、模型 2 次工具呼叫。追蹤句完整：「我找不到交接檔，我試著建立一下（找的是 HANDOFF、TODO、HARNESS、CLAUDE）」「我想要找看看 DESIGN-INDEX.md 來探索對應程式位置，並對照出入」「我試著建立 SQLite 專案索引」「SQLite 索引已建立（3 秒）」「掃描完成：3 批」「審查：確定 4；寫進索引：是。DESIGN-INDEX 有 2 處出入」。最終回覆報告 DESIGN-INDEX 兩處 missing_symbol（`multiplyNumbers`、`div`），沒有「未發現 DESIGN-INDEX」。注意：最終回覆本身沒有「我找不到」那句，它在追蹤與聊天訊息裡。
+- 情境二的資料夾留下 `.floating-assistant/`（這次建的索引），之後若要重跑要先刪除它。
+- 情境一重跑（`udata-s4-s1-run1`）：PASS true，16 次工具呼叫，177 秒（前次 15 次、161 秒），沒有退步。
+- 驗收次數：情境二新一輪用了 1 次（上限 2 次）；情境一用了 1 次。
+- 規則：not-implemented 排除註解後，情境二仍報 `pow` 的真未實作（第 9 行），註解提到的不報。
