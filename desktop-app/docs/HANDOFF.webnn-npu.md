@@ -73,3 +73,10 @@
 ## 範圍更新（領導轉述使用者 2026-12-05 逐字：「先不動訓練」「我們先把推理接起來」）
 - 只做推理（Qwen3 0.6B／1.7B，Exp3）。Exp2 不做訓練子圖比對；若做，只用推理子圖。
 - 訓練 worker 暫停；量測鎖只與推理 worker 共用。
+
+## 進度更新（worker webnn-npu-root-cause，2026-12-05 續）
+- 3a 現況：`ai-temp\qwen3-onnx\model_int4_sym_g128_qdq.onnx` 內含 com.microsoft 融合運算：GroupQueryAttention 28、RotaryEmbedding 56、SkipSimplifiedLayerNormalization 56；另有 `SimplifiedLayerNormalization` 57（非標準 ai.onnx 運算）。預期 WebNN EP 會拒絕；待實測確認。
+- 3a 載入測試已排隊（背景 runner：`C:\Users\hungfu.lee\AppData\Local\Temp\claude\s\421370561806\scratchpad\run-3a.ps1`）：等量測鎖 mkdir 取得後，跑 `scripts/webnn-probe/infer-local-probe.js qwen3-int4`（新增模型代號；strict 單一 EP：webnn-cpu／gpu／npu，另有 wasm 對照）。輸出 `scratchpad\probe-3a-int4.out`。跑完釋放鎖（只刪自己的 owner.txt）。
+- 3b 準備：`ai-temp\openvino-env` 背景安裝 openvino-genai 2026.5.0、optimum-intel、transformers<5、torch（僅 pip 進此 venv）。HF 可連（307）。
+- 3a 後備（若 contrib 運算擋住）：不用 ORT 融合的 `optimum-cli export onnx`（Qwen3，標準運算）→ MatMulNBitsQuantizer QDQ int4 sym g128 重新量化。
+- 陷阱：ORT 1.22 WebNN 不支援 com.microsoft 的 GroupQueryAttention 等（待實測證實）；WebNN 需固定形狀，必要時 freeDimensionOverrides。
