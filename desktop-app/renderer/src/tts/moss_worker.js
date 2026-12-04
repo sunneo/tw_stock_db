@@ -5,6 +5,7 @@
 //   { type:'encode', jobId, mono, rate }                             → result { codes: Int32Array(T*16), frames }
 //   { type:'cancel', jobId }、{ type:'dispose', jobId }
 // 回：{ jobId, type:'progress', message } 多次，最後 { jobId, type:'result', ok, ... } 或 { ok:false, error }。
+let webnnChoice = 'off', webnnReason = '';
 let ort = null, M = self.FaMossTts, manifest = null, tokModel = null, files = null, ttsMeta = null, codecMeta = null;
 const sessions = {}; let cancelled = new Set(); const timing = { prefill: 0, decode: 0, sample: 0, codec: 0 }; const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const post = (jobId, type, extra) => self.postMessage(Object.assign({ jobId, type }, extra || {}));
@@ -16,6 +17,8 @@ async function getSession(key, graph, externals) {
   const url = files[graph]; if (!url) throw new Error('缺少模型檔 ' + graph);
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }; if (SMALL[key]) opts.intraOpNumThreads = SMALL[key];
   if (externals && externals.length) opts.externalData = externals.map((p) => ({ path: p, data: files[p] }));
+  // WebNN（init 時使用者選的 npu/gpu/cpu）：先試 [webnn, wasm]；失敗就用原本的 wasm 重建，原因記在 webnnReason
+  if (/^(npu|gpu|cpu)$/.test(webnnChoice)) { try { const ws = await ort.InferenceSession.create(url, Object.assign({}, opts, { executionProviders: [{ name: 'webnn', deviceType: webnnChoice }, 'wasm'] })); sessions[key] = ws; return ws; } catch (e) { webnnReason = 'WebNN(' + webnnChoice + ')失敗（' + key + '），改用 WASM：' + String((e && e.message) || e).replace(/s+/g, ' ').slice(0, 160); } }
   sessions[key] = await ort.InferenceSession.create(url, opts);
   return sessions[key];
 }
@@ -80,6 +83,7 @@ self.onmessage = async (e) => {
     if (d.type === 'dispose') { for (const k of Object.keys(sessions)) { try { await sessions[k].release(); } catch (_) { /* */ } delete sessions[k]; } post(jobId, 'result', { ok: true }); return; }
     if (d.type === 'init') {
       if (!ort) ort = await import(d.ortUrl);
+      webnnChoice = /^(npu|gpu|cpu)$/.test(d.webnn) ? d.webnn : 'off';
       ort.env.wasm.wasmPaths = d.wasmBase; ort.env.wasm.numThreads = d.threads || 1; ort.env.wasm.proxy = false;
       files = d.files; gpuCfg = d.gpu && d.gpu.src && d.gpu.coreSrc ? d.gpu : null; await loadMeta(d); post(jobId, 'result', { ok: true }); return;
     }
