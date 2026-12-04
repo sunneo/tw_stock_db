@@ -199,7 +199,7 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 | wasm（參考） | wasm | — | — | 參考 | 160 |
 | webnn-cpu | **webnn-cpu**（不退回） | 無 | 0.0091%（第 9 步） | **通過** | 367 |
 | webnn-gpu | **webnn-gpu**（不退回） | 無 | 0.0168%（第 9 步） | **通過** | 461 |
-| webnn-npu | **webnn-npu**（不退回） | 無 | 54.37%（第 10 步） | **不通過** | 1135 |
+| webnn-npu | **landed on NPU（webnn-npu），數值失敗**（不退回） | 無 | 54.37%（第 10 步；第 2 步起偏離） | **不通過** | 1135 |
 
 逐步 loss（wasm／webnn-cpu／webnn-gpu／webnn-npu）：
 - 1：12.973982／12.973983／12.973983／12.970070
@@ -224,7 +224,7 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 
 **判定**：
 - webnn-cpu、webnn-gpu：在 10 步內與 wasm 的差距皆小於 0.02%，通過 2% 判定；確實落在 WebNN 步驟，沒有退回。
-- webnn-npu：**執行完成、沒有退回，但數值不通過**（最大 54.37%）。這不是退回到 wasm 的結果；可能原因（未驗證）：NPU 的 fp16 數值路徑、Chrome GPU 行程錯誤、或 NPU 的算子實作與 cpu／gpu 不同。
+- webnn-npu：**landed on NPU（webnn-npu），數值失敗**：沒有退回，但 10 步內最大單步差 54.37%（第 10 步），第 2 步起就偏離（第 2 步 13.03 對 wasm 12.39）。Chrome 在這次執行的 log 有：`gpuipcclientcommand_buffer_proxy_impl.cc:490] GPU state invalid after WaitForGetOffsetInRange.`（只在 npu 執行出現）。**假設（未驗證，僅供後續查證）**：NPU 上的 fp16 累加造成數值漂移（cpu／gpu 的最大差 < 0.02%，npu 的偏離從第 2 步就開始）。UI：後端清單 webnn-npu 旁標「NPU：實驗，數值與 CPU 不符（2026-12-04 實測）」；預設不變、選項保留。**NPU 使用率覆蓋缺口**：sampler 只在 23:34–23:36 有取樣（最後約 2 分鐘），整段 npu 執行未量。
 - 本次**不做**：多種子、更長步數、其他模型；npu 的數值問題需要另案查明後才能再量。
 
 ## 11. 離線推論接上 WebNN（L0 接線＋L1 驗證表，2026-12-04）
