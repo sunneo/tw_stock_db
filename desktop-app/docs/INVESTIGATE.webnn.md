@@ -376,3 +376,25 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 **本部分沒有做到的：** 真 GUI（實際開啟 app、選 npu/gpu/cpu/off、Qwen 對話、VLM 看圖、分割與姿態、截圖）未執行。需要先經 computer-use 授權 Electron 視窗，本次未申請。Qwen 的 GUI 落點與 VLM caption 因此沒有實機結果；上表是 probe 層級（真 Electron＋真 ORT）的結果。
 
 **對 app 的影響：** Qwen 的 WebGPU 路徑在這台上的 probe 數值錯誤；app 的 Qwen 對話目前走 transformers.js（不是這個探針的路徑），所以這個結果不直接證明 app 會錯，但代表「webgpu 有跑完」不能當成正確。應在 landing 判定加入輸出合理性檢查（與 wasm 比較）後再下結論。
+
+### 11.7 真 GUI 實跑（可見視窗，`electron .`，FA_DEBUG_EVAL_FILE 評估，2026-12-04）
+
+- 設定：獨立 `--user-data-dir`（ai-temp\webnn-gui\app-ud，desktop-settings `webnn:"on"`），埠 17932，`advancedSettings.webnnInfer` 由評估檔設定並經 `_saveAdvancedSettings` 存檔。
+- 對話：`fa._llmGenerate(FaVlm.byId('qwen3-0.6b'), …)`（與聊天同一條 `_llmGenerateInner` 路徑）。問題「用一句話介紹台北。」，48 詞元，deterministic。
+- 修正前發現的 bug（已修）：`_normalizeAdvancedSettings` 沒有 `webnnInfer` 欄位，選擇存不住（983b7a32e）。另修：webnn 失敗後不重複載入 webnn（571dc316d）。
+
+| 選擇 | 落點 | 實際記錄 | 輸出（sane?） | 耗時（已快取） |
+|---|---|---|---|---|
+| npu | webgpu（transformers.js） | WebNN 載入：`dequantizeLinear` rank 不符 → 原因一行 → 改 WebGPU | 是（同一句） | 11.6 秒 |
+| gpu | webgpu | 同上（webnn-gpu 同樣失敗） | 是 | 10.5 秒 |
+| cpu | webgpu | 同上（webnn-cpu 同樣失敗） | 是 | 12.5 秒 |
+| off | webgpu | 無 WebNN 嘗試 | 是 | 5.5 秒 |
+
+- 四次的輸出字串完全相同：「台北是一座融合了历史与现代的城市，是台灣的重要城市之一。」
+- 驗證守門在這次沒有觸發（webgpu 輸出是正常文字）。
+- **結論：WebNN 三個裝置在 Qwen3 上都無法落點（模型的 dequantizeLinear 形狀問題，與 §11.1 相同）；app 實際只用到 WebGPU。WebNN 的 NPU 利用率沒有證據。**
+- NPU Neural：取樣 46 筆（含四次執行期間）最大 %，見 `ai-temp\webnn-gui\gpu-npu-gui.csv`（`npu_neural_sum` 欄）。
+
+**截圖：** 每個裝置只有 1 張（`ai-temp\webnn-gui\gui-{npu,gpu,cpu,off}-001.png`），因為生成只有約 10 秒。改用 PowerShell 螢幕擷取，沒有用 `webContents.capturePage()`。
+
+**沒有做到：** VLM 看圖 caption（未追到 app 的圖片輸入路徑）；segmentation／pose 的 GUI 實跑；`webContents.capturePage()`；WebNN 的 VLM／SDXS／MOSS／MIDI／Kokoro 的 logits 驗證接線。
