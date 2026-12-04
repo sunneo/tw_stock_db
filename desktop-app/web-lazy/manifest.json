@@ -151,8 +151,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1892505,
-   "md5": "b09492d994cc198b7726c51980be6706"
+   "size": 1891457,
+   "md5": "abd4d82a1a036a16cb73c75584a9a25b"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -1475,8 +1475,8 @@
    "names": [
     "FaCompactIndex"
    ],
-   "size": 6866,
-   "md5": "b1a2da3c484bd03ebea224fb31bd6c5d"
+   "size": 6960,
+   "md5": "ebd748674bb98a564d61eceff947d113"
   },
   "toolargs": {
    "file": "chunks/toolargs.js",
@@ -2030,6 +2030,14 @@
    "size": 2956,
    "md5": "609109451b61615c49af6d56efea3886"
   },
+  "projhandoff": {
+   "file": "chunks/projhandoff.js",
+   "names": [
+    "FaProjectHandoff"
+   ],
+   "size": 10010,
+   "md5": "b25755091e8a1fae6d0f0bb8d1b03b18"
+  },
   "decksrc": {
    "file": "chunks/decksrc.js",
    "names": [
@@ -2248,7 +2256,7 @@
   }
  },
  "core": {
-  "size": 7015354,
-  "md5": "8d0c89ac67a44c9d88640e1851527572"
+  "size": 7024720,
+  "md5": "0ae7fec94231bdfe460da637210bc883"
  }
 }
