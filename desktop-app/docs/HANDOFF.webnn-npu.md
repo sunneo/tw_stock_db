@@ -129,3 +129,10 @@
 - 追加（領導）：chat 提示詞的 wasm 兩次之後，fp16 chat 在 webnn-gpu（15 分）與 webnn-npu（30 分）各跑一次；每個記錄 create、首 token、tok/s、正確性。
 - 觀察：fp16 wasm 解碼 1.35 tok/s，快於 int4 QDQ 的 webnn-gpu（0.8）與 wasm（0.31）。推測 QDQ 圖每個 token 重跑約 196 個 DequantizeLinear；待檢查 ORT 是否折疊。
 - fp16 raw（wasm）：也循環（"the capital of the capital of China…"）；raw 提示詞不作正確性依據。
+
+## 判定（chat 提示詞，wasm，2026-12-05）
+- int4 QDQ（wasm）：「台灣的首都是台北市。」→ 正確。
+- fp16（wasm）：「台灣的首都是台北市。」→ 正確。
+- 前 32 個 token：fp16 與 int4 在第 10 個 token 開始分歧（前 10 個相同，含答案），32 個中 10 個相同。
+- 數據：fp16 wasm chat create 3.1/4.1 s、首 token 1548 ms、1.34 tok/s；int4 wasm chat create 1.6/1.5 s、首 token 4074 ms、0.31 tok/s。
+- 結論：raw 提示詞循環不是正確性依據；int4 在 chat 提示詞上正確。WebNN 的 int4 cpu／gpu 尚未在 chat 提示詞上驗證，已排入佇列：int4 chat → webnn-gpu、webnn-cpu、webnn-npu（`scratchpad\chain-int4-chat-webnn.sh`），在 fp16 chat 的 gpu/npu 之後。
