@@ -112931,6 +112931,66 @@ function faNetworkFailure(err, url, env, diag) {
     e.raw = raw;
     return e;
 }
+// 暫時性失敗（HTTP 5xx／429／408、逾時、連線錯誤、瀏覽器限制）：不是「模型不支援」，不能存成 false。
+// 探測與 benchmark 遇到時丟出 FaTransient，由呼叫端標成「暫時無法判定」，不寫快取、不計分。
+function faTransient(reason, status) { const e = new Error(reason); e.name = 'FaTransient'; e.reason = reason; e.status = status || 0; return e; }
+function faIsTransientError(e) { return !!e && e.name === 'FaTransient'; }
+function faTransientFromStatus(status) {
+    if (status === 429) return faTransient('服務暫時無法使用（429），稍後再測', 429);
+    if (status === 408) return faTransient('逾時（408），稍後再測', 408);
+    if (status >= 500 && status <= 599) return faTransient('服務暫時無法使用（' + status + '），稍後再測', status);
+    return null;
+}
+function faTransientFromNetwork(err) {
+    if (!err) return null;
+    if (err.name === 'FaRestrictedNetwork') return faTransient('連線失敗（瀏覽器限制，見上方出路）');
+    if (err.name === 'AbortError') return faTransient('逾時，稍後再測');
+    if (err.name === 'TypeError') return faTransient('連線錯誤，稍後再測');
+    return null;
+}
+// benchmark 的中止原因（停止鈕、單一模型總時間上限）：也是「未計分」，不是模型的成績
+function faBenchAbort(name, reason) { const e = new Error(reason); e.name = name; e.reason = reason; return e; }
+function faIsBenchAbort(e) { return !!e && (e.name === 'FaBenchStop' || e.name === 'FaBenchCap'); }
+// 模型 Benchmark／探測的時間上限（毫秒）。逾時計時器涵蓋整個回應含內文讀取；測試可以改這裡的數字。
+const FA_BENCH_LIMITS = { probeNativeMs: 45000, probeVisionMs: 30000, streamIdleMs: 30000, modelCapMs: 180000, retryDelayMs: 1500 };
+function faTemporaryTimeout(reason) { const e = faTransient(reason || '逾時，稍後再測'); e.code = 'temporary_timeout'; return e; }
+// 伺服器回 200 但本文是空的或被截斷：暫時性（可能過載），不是模型不支援
+function faTemporaryBadBody() {
+    const e = faTransient('伺服器回應是空的或被截斷（可能暫時過載），稍後再試');
+    e.code = 'temporary_bad_body';
+    return e;
+}
+// 等 promise，但最多 ms 毫秒；超時先呼叫 onTimeout（例如 abort），再以 makeErr() 的錯誤結束。計時器一定清掉。
+function faRaceDeadline(promise, ms, onTimeout, makeErr) {
+    let h = null;
+    const deadline = new Promise((_, reject) => {
+        h = setTimeout(() => {
+            try { if (onTimeout) onTimeout(); } catch (_) { /* abort 失敗就算了，錯誤照樣結束 */ }
+            reject((makeErr || faTemporaryTimeout)());
+        }, ms);
+    });
+    return Promise.race([promise, deadline]).finally(() => clearTimeout(h));
+}
+// 讀完整個 JSON 本文（text() 再 parse）。空字串或解析失敗 → temporary_bad_body（不回傳原始 SyntaxError 字樣）。
+// opts.ms：本文讀取的上限，超時 abort opts.controller 並丟 temporary_timeout。
+async function faReadJsonResponse(response, opts) {
+    opts = opts || {};
+    const textP = response.text();
+    const text = opts.ms
+        ? await faRaceDeadline(textP, opts.ms, () => { if (opts.controller) opts.controller.abort(); }, () => faTemporaryTimeout('逾時（讀取回應內文），稍後再測'))
+        : await textP;
+    if (!String(text == null ? '' : text).trim()) throw faTemporaryBadBody();
+    try { return JSON.parse(text); } catch (_) { throw faTemporaryBadBody(); }
+}
+// 串流的一次 reader.read()：超過 idleMs 沒有新資料 → abort 並丟 temporary_timeout（無資料間隔上限）
+function faReadStreamChunk(reader, opts) {
+    opts = opts || {};
+    return faRaceDeadline(reader.read(), opts.idleMs || FA_BENCH_LIMITS.streamIdleMs, () => {
+        if (opts.controller) opts.controller.abort();
+        try { reader.cancel(); } catch (_) { /* 已經結束就算了 */ }
+    }, () => faTemporaryTimeout('串流超過 ' + Math.round((opts.idleMs || FA_BENCH_LIMITS.streamIdleMs) / 1000) + ' 秒沒有新資料，稍後再測'));
+}
+function faReportDiag(raw, human) { try { if (window.FaTrainingFeedback) window.FaTrainingFeedback.serviceDiag(raw, human); } catch (_) { /* 診斷不可用就算了 */ } }
 const FaLlm = {
     host: null, realFetch: null, blocked: [], said: {}, streak: 0, streakAt: 0,
     kindOf(u) { return /\/chat\/completions|\/v1\/messages/.test(u) ? 'chat' : /\/embeddings/.test(u) ? 'embed' : /\/edge-tts/.test(u) ? 'tts' : ''; },
@@ -113129,6 +113189,12 @@ const FaLlm = {
     async fetch(input, init) {
         const real = this.realFetch || window.fetch.bind(window);
         const u = this.urlOf(input), k = this.kindOf(u), h = this.host;
+        // 模型設定的 Benchmark／探測（__faBench）：只送這一個請求，不走弱模型外殼、離線橋接、串流備援，也不改連線狀態；
+        // 回傳原始回應（呼叫端自己看 status），網路錯誤照 faNetworkFailure 處理。
+        if (init && init.__faBench) {
+            const rest = Object.assign({}, init); delete rest.__faBench;
+            try { return await real(input, rest); } catch (e) { throw faNetworkFailure(e, u, window, faReportDiag); }
+        }
         if (!k || !h || !h.advancedSettings) return real(input, init);
         const offline = !!h.advancedSettings.offlineMode;
         if (k !== 'chat') { if (offline) return Promise.reject(this.reject(k, u, '離線下沒有對應的線上服務，會改用本機的做法')); return real(input, init); }
@@ -128052,7 +128118,7 @@ ${fnData.code}
             try { resp = await FaLlm.fetch(cfg.apiUrl + '/chat/completions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + cfg.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
             catch (e) { errors.push(cfg.apiModel + ': 網路錯誤 ' + ((e && e.message) || e)); continue; }
             if (!resp.ok) { lastStatus = resp.status; const tx = await resp.text().catch(() => ''); errors.push(cfg.apiModel + ': HTTP ' + resp.status + ' ' + tx.slice(0, 120)); continue; }
-            const data = await resp.json(); const ch = data && data.choices && data.choices[0]; if (!ch) { errors.push(cfg.apiModel + ': 回應沒有 choices'); continue; }
+            const data = await faReadJsonResponse(resp); const ch = data && data.choices && data.choices[0]; if (!ch) { errors.push(cfg.apiModel + ': 回應沒有 choices'); continue; }
             return { id: data.id, object: 'chat.completion', created: data.created, model: data.model || cfg.apiModel, choices: data.choices, usage: data.usage || {}, text: (ch.message && ch.message.content) || '', finish_reason: ch.finish_reason };
         }
         if (cap === 'tools' || cap === 'vision') throw new Error('NOT_SUPPORTED: 已設定的所有 LLM Model 都不支援' + (cap === 'vision' ? '讀圖' : '工具呼叫') + '（試過：' + errors.slice(0, 5).join('；') + '）');
@@ -135576,15 +135642,21 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const rows = FaAgentModel.usable(this._getModelRows()), cards = this._getModelCards(); const seen = {}; const todo = rows.filter((r) => { if (seen[r.modelName]) return false; seen[r.modelName] = 1; const c = cards[r.modelName]; return !(c && typeof c.test1Score === 'number' && typeof c.test2Score === 'number'); });
         if (!todo.length) { this._amStatus = '所有模型都已經有基準資料了。'; this._agentModelAuto('所有模型都已經有基準資料了。'); return; }
         if (!window.confirm('要對 ' + todo.length + ' 個還沒有基準資料的模型各跑兩項測試（簡易回應、單一工具呼叫）嗎？\n每個模型約 1～2 分鐘，會呼叫這些模型（可能計費）。中途可以按「停止測試」。')) return;
-        this._amBenching = true; this._amStop = false; const done = [], failed = [];
+        this._amBenching = true; this._amStop = false; const done = [], failed = [], unavailable = [];
         for (let i = 0; i < todo.length && !this._amStop; i++) {
             const row = todo[i]; this._amStatus = '測試中（' + (i + 1) + '／' + todo.length + '）：' + row.modelName; this._agentModelRender();
-            try { const cfg = this._resolveModelRowConfig(row); const useNative = await this._ensureNativeToolSupportProbed(cfg.apiKey, cfg.apiUrl, cfg.apiModel); const t1 = await this._benchmarkTest1(cfg.apiKey, cfg.apiUrl, cfg.apiModel, useNative, () => {}); const t2 = await this._benchmarkTest2(cfg.apiKey, cfg.apiUrl, cfg.apiModel, useNative, () => {});
+            this._benchStop = false; this._benchAbortReason = ''; this._benchDeadline = Date.now() + (this.benchmarkModelCapMs || FA_BENCH_LIMITS.modelCapMs);
+            try { const cfg = this._resolveModelRowConfig(row); const useNative = await this._benchStepRace(this._ensureNativeToolSupportProbed(cfg.apiKey, cfg.apiUrl, cfg.apiModel)); const t1 = await this._benchStepRace(this._benchmarkTest1(cfg.apiKey, cfg.apiUrl, cfg.apiModel, useNative, () => {})); const t2 = await this._benchStepRace(this._benchmarkTest2(cfg.apiKey, cfg.apiUrl, cfg.apiModel, useNative, () => {}));
                 const all = this._getModelCards(); all[row.modelName] = Object.assign({}, all[row.modelName] || {}, { model: row.modelName, apiUrl: cfg.apiUrl, useNative, test1Score: t1.score, test2Score: t2.score, partial: !(all[row.modelName] && all[row.modelName].overallScore != null), testedAt: new Date().toISOString() }); try { localStorage.setItem(this.MODEL_CARDS_KEY, JSON.stringify(all)); } catch (_) { /* */ } done.push(row.modelName + '（速度 ' + t1.score + '、工具 ' + t2.score + '）'); }
-            catch (err) { failed.push(row.modelName + '：' + String((err && err.message) || err).slice(0, 60)); }
+            catch (err) {
+                // 暫時無法使用（5xx／429／逾時／連線錯誤）：跳過、列出來，不計分、不寫模型卡，繼續下一個
+                if (faIsTransientError(err) || faIsBenchAbort(err)) unavailable.push(row.modelName + '（' + err.reason + '）');
+                else failed.push(row.modelName + '：' + String((err && err.message) || err).slice(0, 60));
+            }
         }
+        this._benchDeadline = 0; this._benchStop = false; this._benchController = null;
         const stopped = this._amStop; this._amBenching = false; this._amStop = false;
-        this._agentModelAuto((stopped ? '已停止。' : '測試完成。') + '測了 ' + done.length + ' 個' + (failed.length ? '、失敗 ' + failed.length + ' 個（' + failed.join('；') + '）' : '') + '：\n' + done.join('\n'));
+        this._agentModelAuto((stopped ? '已停止。' : '測試完成。') + '測了 ' + done.length + ' 個' + (failed.length ? '、失敗 ' + failed.length + ' 個（' + failed.join('；') + '）' : '') + (unavailable.length ? '；暫時無法使用（未計分）：' + unavailable.join('；') : '') + '：\n' + done.join('\n'));
     }
     // 讓 AI 決定：把所有模型的實測／估計與各階段需求交給目前的模型，只收封閉的 JSON（字母代號），程式檢查後才套用；失敗就用程式決定
     async _agentModelAi() {
@@ -136378,7 +136450,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
                 body: JSON.stringify({ model: apiModel, input: String(text || '').slice(0, 8000) }),
             });
             if (!response.ok) throw new Error(`embeddings端點回應HTTP ${response.status}`);
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const vector = data && data.data && data.data[0] && data.data[0].embedding;
             if (!Array.isArray(vector) || !vector.length) throw new Error('embeddings回應格式不正確（缺少data[0].embedding陣列）');
             return { vector, modelKey };
@@ -137542,8 +137614,10 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
     // tools欄位等）都當作「不支援」處理，安全退回文字式慣例，不影響對話
     // 能不能繼續進行。
     async _probeNativeToolSupport(apiKey, apiUrl, apiModel) {
+        let timeoutId = null;   // 計時器涵蓋整個回應（含內文讀取），由下方 finally 清掉
         try {
             const controller = this._createAbortController();
+            this._benchController = controller;
             // tw_stock_db客製: 2026-08-25修正——原本max_tokens:50+15秒逾時對
             // 推理模型（例如nemotron系列）太苛刻：這類模型會先在
             // reasoning_content吐一大段思考過程才輸出真正的tool_calls，50
@@ -137552,10 +137626,11 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             // nemotron-3-super-120b-a12b被這樣誤判成false，但NVIDIA官方
             // 範例證實它確實支援）。放寬到4096 tokens + 45秒，給思考過程
             // 足夠空間，才能測出真正的支援與否。
-            const timeoutId = setTimeout(() => controller.abort(), 45000);
+            timeoutId = setTimeout(() => controller.abort(), FA_BENCH_LIMITS.probeNativeMs);
             let response;
             try {
                 response = await FaLlm.fetch(`${apiUrl}/chat/completions`, {
+                    __faBench: true,
                     method: 'POST',
                     headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
                     signal: controller.signal,
@@ -137579,15 +137654,18 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
                         tool_choice: 'auto',
                     }),
                 });
-            } finally {
-                clearTimeout(timeoutId);
-            }
-            if (!response.ok) return false;
-            const data = await response.json();
+            } catch (fe) { clearTimeout(timeoutId); throw fe; }
+            if (!response.ok) { const st = faTransientFromStatus(response.status); if (st) throw st; return false; }
+            const data = await faReadJsonResponse(response, { controller, ms: FA_BENCH_LIMITS.probeNativeMs });
             const message = data.choices && data.choices[0] && data.choices[0].message;
             return !!(message && Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
-        } catch (_) {
+        } catch (err) {
+            // 暫時性失敗（5xx／429／逾時／連線錯誤／內文壞掉）不是「不支援」：丟出去，呼叫端標成暫時無法判定、不寫快取
+            if (faIsTransientError(err)) throw err;
+            const tr = faTransientFromNetwork(err); if (tr) throw tr;
             return false;
+        } finally {
+            if (timeoutId != null) clearTimeout(timeoutId);
         }
     }
 
@@ -137612,13 +137690,16 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
     }
 
     async _probeVisionSupport(apiKey, apiUrl, apiModel) {
+        let timeoutId = null;   // 計時器涵蓋整個回應（含內文讀取），由下方 finally 清掉
         try {
             const controller = this._createAbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 30000);
+            this._benchController = controller;
+            timeoutId = setTimeout(() => controller.abort(), FA_BENCH_LIMITS.probeVisionMs);
             const imageDataUrl = this._generateTestColorImageDataUrl('#ff0000');
             let response;
             try {
                 response = await FaLlm.fetch(`${apiUrl}/chat/completions`, {
+                    __faBench: true,
                     method: 'POST',
                     headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
                     signal: controller.signal,
@@ -137636,16 +137717,18 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
                         stream: false,
                     }),
                 });
-            } finally {
-                clearTimeout(timeoutId);
-            }
-            if (!response.ok) return false;
-            const data = await response.json();
+            } catch (fe) { clearTimeout(timeoutId); throw fe; }
+            if (!response.ok) { const st = faTransientFromStatus(response.status); if (st) throw st; return false; }
+            const data = await faReadJsonResponse(response, { controller, ms: FA_BENCH_LIMITS.probeVisionMs });
             if (this._isOpenRouter(apiUrl) && data && data.model) { this._lastProbeServed = { requested: apiModel, served: String(data.model), at: Date.now() }; if (/guard|moderat|safety|shield|classif/i.test(String(data.model))) return false; const cap = await this._servedImageCapable(String(data.model), apiUrl); if (cap === false) return false; }
             const content = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').toLowerCase();
             return content.includes('red') || content.includes('紅') || content.includes('红');
-        } catch (_) {
+        } catch (err) {
+            if (faIsTransientError(err)) throw err;   // 暫時性失敗不是「看不懂圖」，丟給呼叫端
+            const tr = faTransientFromNetwork(err); if (tr) throw tr;
             return false;
+        } finally {
+            if (timeoutId != null) clearTimeout(timeoutId);
         }
     }
 
@@ -137678,7 +137761,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             try {
                 const resp = await FaLlm.fetch(cfg.apiUrl + '/chat/completions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + cfg.apiKey, 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ model: cfg.apiModel, messages: p.messages || [{ role: 'system', content: p.system }, { role: 'user', content: p.user }], temperature: 0.1, max_tokens: p.maxTokens || 4096, stream: false }) });
                 if (!resp.ok) { let body = ''; try { body = (await resp.text()).slice(0, 160); } catch (_) { /* */ } const ra = Number(resp.headers && resp.headers.get && resp.headers.get('retry-after')); if (ra > 0) retryAfter = Math.min(30000, ra * 1000); last = { http_ok: false, status: resp.status, content: '', error: 'HTTP ' + resp.status + (body ? '：' + body : ''), ms: Date.now() - t0, retries: attempt }; if (![429, 500, 502, 503, 504].includes(resp.status)) return last; }
-                else { const j = await resp.json(); const m = (j && j.choices && j.choices[0] && j.choices[0].message) || {}; return { http_ok: true, status: resp.status, content: String(m.content || ''), reasoning: String(m.reasoning_content || m.reasoning || ''), finish: j && j.choices && j.choices[0] && j.choices[0].finish_reason, ms: Date.now() - t0, retries: attempt }; }
+                else { const j = await faReadJsonResponse(resp); const m = (j && j.choices && j.choices[0] && j.choices[0].message) || {}; return { http_ok: true, status: resp.status, content: String(m.content || ''), reasoning: String(m.reasoning_content || m.reasoning || ''), finish: j && j.choices && j.choices[0] && j.choices[0].finish_reason, ms: Date.now() - t0, retries: attempt }; }
             } catch (e) { const aborted = e && e.name === 'AbortError'; last = { http_ok: false, content: '', error: aborted ? '逾時（超過 120 秒沒回應）' : String((e && e.message) || e), ms: Date.now() - t0, retries: attempt }; if (aborted) return last; }
             finally { clearTimeout(timer); }
             if (attempt >= waits.length || this.stopRequested) return last; await new Promise((r) => setTimeout(r, retryAfter || waits[attempt])); attempt++;
@@ -137751,28 +137834,47 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const cfg = this._resolveModelRowConfig(row);
         row.abilityTags = Object.assign({}, row.abilityTags, { testing: true });
         this._renderModelRowsList();
-        // 探測照常送出；若期間這個主機因瀏覽器限制而請求失敗（見 faNetworkFailure），標「連線失敗」而不是「不支援」
-        const host = faRestrictedHost(cfg.apiUrl), failsBefore = faRestrictedFails[host] || 0;
         try {
-            const [toolCall, vision] = await Promise.all([
+            // 絕對看門狗：不論卡在哪個請求（標頭、內文、串流），超過單一模型上限就強制結束，未計分
+            const [toolCall, vision] = await faRaceDeadline(Promise.all([
                 this._probeNativeToolSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel),
                 this._probeVisionSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel),
-            ]);
-            if ((faRestrictedFails[host] || 0) > failsBefore) {
-                row.abilityTags = { toolCall: false, vision: false, netFail: true, testedAt: Date.now() };
-                this._log('⚠️「' + cfg.apiModel + '」連線失敗（瀏覽器限制），不計為「不支援」。');
-            } else {
-                row.abilityTags = { toolCall, vision, testedAt: Date.now() };
-                if (!this._nativeToolSupportCache) this._nativeToolSupportCache = this._loadNativeToolSupportCache();
-                this._nativeToolSupportCache[this._nativeProbeCacheKey(cfg.apiUrl, cfg.apiModel)] = toolCall;
-                this._saveNativeToolSupportCache();
-            }
+            ]), this.benchmarkModelCapMs || FA_BENCH_LIMITS.modelCapMs,
+            () => { if (this._benchController) this._benchController.abort(); },
+            () => faTemporaryTimeout('逾時，未計分'));
+            row.abilityTags = { toolCall, vision, testedAt: Date.now() };
+            if (!this._nativeToolSupportCache) this._nativeToolSupportCache = this._loadNativeToolSupportCache();
+            this._nativeToolSupportCache[this._nativeProbeCacheKey(cfg.apiUrl, cfg.apiModel)] = toolCall;
+            this._saveNativeToolSupportCache();
         } catch (err) {
-            row.abilityTags = { toolCall: false, vision: false, testedAt: Date.now() };
-            this._log('⚠️ Benchmark「' + cfg.apiModel + '」時發生錯誤: ' + String(err.message || err));
+            if (faIsTransientError(err)) {
+                // 暫時無法判定（5xx／429／逾時／連線錯誤／瀏覽器限制／內文壞掉）：不寫 toolCall／vision＝false、不寫快取；保留先前的結果，只記原因
+                const prev = Object.assign({}, row.abilityTags); delete prev.testing;
+                row.abilityTags = Object.assign(prev, { unavailable: err.reason, testedAt: Date.now() });
+                this._log('⚠️「' + cfg.apiModel + '」' + err.reason + '。');
+            } else {
+                row.abilityTags = { toolCall: false, vision: false, testedAt: Date.now() };
+                this._log('⚠️ Benchmark「' + cfg.apiModel + '」時發生錯誤: ' + String(err.message || err));
+            }
+        } finally {
+            // testing 狀態一定清除，不得卡住「測試中…」
+            if (row.abilityTags) delete row.abilityTags.testing;
+            this._saveAdvancedSettings();
+            this._renderModelRowsList();
         }
-        this._saveAdvancedSettings();
-        this._renderModelRowsList();
+    }
+
+    // 「重新探測」：清掉這個模型的工具支援快取與讀圖記憶，再照常測一次（用來修掉過去被暫時性失敗污染的 false）。
+    // 不會自動清任何快取——只有使用者按這顆鈕才動。
+    _reprobeModelRow(rowId) {
+        const row = this._getModelRows().find(r => r.id === rowId);
+        if (!row) return Promise.resolve();
+        const cfg = this._resolveModelRowConfig(row);
+        if (!this._nativeToolSupportCache) this._nativeToolSupportCache = this._loadNativeToolSupportCache();
+        delete this._nativeToolSupportCache[this._nativeProbeCacheKey(cfg.apiUrl, cfg.apiModel)];
+        this._saveNativeToolSupportCache();
+        if (this._visionProbeMemo) delete this._visionProbeMemo[cfg.apiUrl + '|' + cfg.apiModel];
+        return this._benchmarkModelRow(rowId);
     }
 
     // tw_stock_db客製: 2026-09-22使用者要求——圖片附件/File Access Point
@@ -137799,7 +137901,10 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const v = row.abilityTags && row.abilityTags.vision; if (v === true) return true; if (v === false) return false;
         this._visionProbeMemo = this._visionProbeMemo || {}; const cfg = this._resolveModelRowConfig(row), key = cfg.apiUrl + '|' + cfg.apiModel, m = this._visionProbeMemo[key];
         if (m && Date.now() - m.at < 10 * 60 * 1000) return m.ok;
-        const ok = await this._probeVisionSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel); this._visionProbeMemo[key] = { ok, at: Date.now() };
+        let ok = false;
+        try { ok = await this._probeVisionSupport(cfg.apiKey, cfg.apiUrl, cfg.apiModel); }
+        catch (err) { if (faIsTransientError(err)) return false; throw err; }   // 暫時無法判定：不記 memo、不寫 vision
+        this._visionProbeMemo[key] = { ok, at: Date.now() };
         if (ok) { row.abilityTags = Object.assign({}, row.abilityTags, { vision: true, testedAt: Date.now() }); try { this._saveAdvancedSettings(); } catch (_) { /* */ } }
         return ok;
     }
@@ -137859,7 +137964,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         try { response = await FaLlm.fetch(`${cfg.apiUrl}/chat/completions`, { method: 'POST', headers: { 'Authorization': `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ model: cfg.apiModel, messages, temperature: 0.2, max_tokens: maxTokens, stream: false }) }); }
         finally { clearTimeout(timeoutId); }
         if (!response.ok) throw new Error('HTTP ' + response.status);
-        const data = await response.json(); const content = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
+        const data = await faReadJsonResponse(response); const content = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
         if (this._isOpenRouter(cfg.apiUrl)) this._lastServed = { requested: cfg.apiModel, served: String(data.model || ''), provider: String((data.provider && (data.provider.name || data.provider)) || data.provider_name || '') };
         if (!content) throw new Error('回覆是空的（finish_reason：' + String((data.choices && data.choices[0] && data.choices[0].finish_reason) || '沒有') + '，耗時 ' + (Date.now() - t0v) + ' 毫秒）');
         if (vopts && vopts.meta) return { content, finishReason: String((data.choices && data.choices[0] && data.choices[0].finish_reason) || ''), ms: Date.now() - t0v };
@@ -137995,9 +138100,8 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             this._saveNativeToolSupportCache();
             return preset;
         }
-        const host = faRestrictedHost(apiUrl), failsBefore = faRestrictedFails[host] || 0;
+        // 暫時性失敗會丟出 FaTransient：這裡不寫快取（不是「不支援」），交給呼叫端標成暫時無法判定
         const supported = await this._probeNativeToolSupport(apiKey, apiUrl, apiModel);
-        if ((faRestrictedFails[host] || 0) > failsBefore) { this._log(`⚠️ ${apiModel}：連線失敗（瀏覽器限制），不快取為「不支援」。`); return false; }
         this._nativeToolSupportCache[key] = supported;
         this._saveNativeToolSupportCache();
         this._log(supported
@@ -139475,7 +139579,7 @@ ${sourceTool.handlerScript}
             if (!response.ok) {
                 return { ok: false, error: new Error(`LLM JSON 修復失敗: HTTP ${response.status}`) };
             }
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const content = data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '';
             const snippet = this._extractJsonSnippet(content);
             const parsed = this._tryParseJsonPayload(snippet);
@@ -142267,12 +142371,13 @@ ${sourceTool.handlerScript}
                             : '')}
                     <span style="font-size:11px; color:#94a3b8;" title="${row.abilityTags && row.abilityTags.testedAt ? `上次測試時間：${new Date(row.abilityTags.testedAt).toLocaleString('zh-TW')}` : '按右邊的Benchmark按鈕測試這個row有沒有原生tool call/vision(圖片理解)能力'}">${
                         (row.abilityTags && row.abilityTags.testing) ? '⏳ 測試中…'
-                        : (row.abilityTags && row.abilityTags.netFail) ? '連線失敗（瀏覽器限制，見上方出路）'
+                        : (row.abilityTags && row.abilityTags.unavailable) ? row.abilityTags.unavailable
                         : (row.abilityTags && row.abilityTags.testedAt)
                             ? ([row.abilityTags.toolCall ? '🔧 Tool Call' : null, row.abilityTags.vision ? '👁️ Vision' : null].filter(Boolean).join('　') || '（皆不支援）')
                             : '尚未測試'
                     }</span>
                     <button type="button" class="ai-advanced-btn ai-model-row-benchmark-btn" data-row-id="${row.id}" ${(row.abilityTags && row.abilityTags.testing) ? 'disabled' : ''} style="padding:1px 8px; font-size:10px;">${(row.abilityTags && row.abilityTags.testing) ? '測試中…' : 'Benchmark'}</button>
+                    <button type="button" class="ai-advanced-btn ai-model-row-reprobe-btn" data-row-id="${row.id}" ${(row.abilityTags && row.abilityTags.testing) ? 'disabled' : ''} title="清掉這個模型的快取後重新探測（用來修掉被暫時性失敗污染的結果）" style="padding:1px 8px; font-size:10px;">重新探測</button>
                     <button type="button" class="ai-advanced-btn ai-model-row-colu-btn" data-row-id="${row.id}" ${this._coluBenchBusy ? 'disabled' : ''} title="CoLU 接線題：測這個模型『串接多個工具』的能力（自己排 vs. 給它算好的計畫選），建議要用哪種輔助方式。會呼叫這個模型十幾次，按下去會先問你。" style="padding:1px 8px; font-size:10px;">${this._coluBenchBusy === row.id ? '測試中…' : 'CoLU'}</button>
                     ${row.coluProfile ? `<span style="font-size:11px; color:#94a3b8;" title="${this._escapeHtml(row.coluProfile.reason + '（' + new Date(row.coluProfile.testedAt).toLocaleString('zh-TW') + '）')}">🧭 接線：${this._escapeHtml(FaColuBench.ADVICE_LABEL[row.coluProfile.advice] || '')}${row.coluProfile.uml ? '｜' + this._escapeHtml(row.coluProfile.uml.route ? (FaUmlBench.ROUTE_LABEL[row.coluProfile.uml.route] || '') : 'UML：' + (FaUmlBench.ADVICE_LABEL[row.coluProfile.uml.advice] || '')) : ''}${row.coluProfile.preset ? '（內建測試結果）' : ''}</span>` : ''}
                     <label style="display:inline-flex; align-items:center; gap:3px; font-size:10px; color:#94a3b8; cursor:pointer;" title="標記這筆是embedding模型（呼叫/embeddings端點，不是/chat/completions）。RAG語意檢索需要計算向量時，如果有標記的row會優先呼叫它取得真正的embedding，沒有標記時退回內建的TF-IDF近似算法。">
@@ -157925,7 +158030,7 @@ _result
             });
 
             if (!response.ok) throw new Error("摘要請求失敗");
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const summaryResult = data.choices[0]?.message?.content || "（對話已壓縮）";
 
             // tw_stock_db客製: 不管是不是話題轉移，被壓縮掉的原始訊息一律
@@ -158458,7 +158563,7 @@ _result
             });
 
             if (!response.ok) return;
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const reply = data.choices[0]?.message?.content?.trim() || "";
             
             const jsonMatch = reply.match(/\{[\s\S]*\}/);
@@ -158510,7 +158615,7 @@ _result
                 });
 
                 if (summaryResponse.ok) {
-                    const sData = await summaryResponse.json();
+                    const sData = await faReadJsonResponse(summaryResponse);
                     const transitionText = sData.choices[0]?.message?.content || "使用者已轉移議題。";
 
                     // tw_stock_db客製: 使用者明確要求「封存只應該在轉移話題才
@@ -158615,7 +158720,7 @@ ${existingNodeSummaries}
             });
 
             if (!response.ok) return;
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const reply = data.choices[0]?.message?.content?.trim() || "";
             const jsonMatch = reply.match(/\{[\s\S]*\}/);
             if (!jsonMatch) return;
@@ -166743,6 +166848,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 區域變數乾淨很多。跟_runSubAgentTask的精神一樣（那個也是獨立
     // messages陣列），差別是這裡允許呼叫端傳入自訂apiKey/apiUrl/apiModel
     // （測別的端點/模型時不能依賴this._getApiConfig()目前設定的值）。
+    // 絕對看門狗：每個 benchmark 步驟都必須在模型總時間上限內結束；超時就中斷目前請求，丟 FaBenchCap（未計分）
+    _benchStepRace(p) {
+        const left = this._benchDeadline ? this._benchDeadline - Date.now() : (this.benchmarkModelCapMs || FA_BENCH_LIMITS.modelCapMs);
+        return faRaceDeadline(p, Math.max(1, left), () => {
+            this._benchAbortReason = '逾時，未計分';
+            this._benchStop = true;
+            if (this._benchController) this._benchController.abort();
+        }, () => faBenchAbort('FaBenchCap', '逾時，未計分'));
+    }
+
     async _benchmarkRunTurn(apiKey, apiUrl, apiModel, useNative, prompt, maxRounds, timeoutMs, onProgress) {
         const t0 = Date.now();
         const report = (msg) => { if (onProgress) onProgress(msg); };
@@ -166771,6 +166886,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let exportedYaml = '';
         try {
             for (let round = 0; round < maxRounds; round++) {
+                if (this._benchStop) throw faBenchAbort('FaBenchStop', '使用者已停止，未計分');
+                if (this._benchDeadline && Date.now() >= this._benchDeadline) throw faBenchAbort('FaBenchCap', '超過單一模型總時間上限，未計分');
                 const remaining = timeoutMs - (Date.now() - t0);
                 if (remaining <= 0) { timedOut = true; break; }
                 report(`第${round + 1}輪：送出請求…（已耗時${Math.round((Date.now() - t0) / 1000)}秒）`);
@@ -166806,23 +166923,30 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 }
 
                 const controller = this._createAbortController();
+                this._benchController = controller;
                 const timeoutId = setTimeout(() => controller.abort(), Math.max(5000, remaining));
                 let response;
                 try {
-                    response = await FaLlm.fetch(`${apiUrl}/chat/completions`, {
+                    // 等回應標頭也有上限（不只靠 abort：假的或不響應 abort 的實作也不能卡住）
+                    response = await faRaceDeadline(FaLlm.fetch(`${apiUrl}/chat/completions`, {
+                        __faBench: true,
                         method: 'POST',
                         headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
                         signal: controller.signal,
                         body: JSON.stringify(body),
-                    });
+                    }), Math.max(5000, remaining) + 1000, () => controller.abort(), () => faTemporaryTimeout('逾時（等待回應），稍後再測'));
                 } catch (err) {
                     clearTimeout(timeoutId);
+                    if (this._benchStop) throw faBenchAbort('FaBenchStop', this._benchAbortReason || '使用者已停止，未計分');
+                    // 5xx／連線錯誤／瀏覽器限制：整個模型未計分（丟給 benchmark 外層）；逾時（AbortError）仍照舊算成慢，計入分數
+                    const tr = err && err.name !== 'AbortError' ? faTransientFromNetwork(err) : null; if (tr) throw tr;
                     messages.push({ role: 'assistant', content: `[網路錯誤] ${String(err.message || err)}` });
                     break;
                 }
 
                 if (!response.ok) {
                     clearTimeout(timeoutId);
+                    const st = faTransientFromStatus(response.status); if (st) throw st;   // 5xx／429：暫時無法使用，整個模型未計分
                     const errText = await response.text().catch(() => '');
                     if (!useNative && this._isStopParamRejected(errText) && this._disableStopParam(errText)) {
                         round--;
@@ -166837,8 +166961,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 let roundFinishReason = null;
 
                 if (useNative) {
-                    clearTimeout(timeoutId);
-                    const data = await response.json();
+                    let data;
+                    try { data = await faReadJsonResponse(response, { controller, ms: Math.max(5000, remaining) }); }
+                    finally { clearTimeout(timeoutId); }
                     const choice = data.choices && data.choices[0];
                     const message = choice && choice.message;
                     if (!message) { messages.push({ role: 'assistant', content: '[回應格式異常]' }); break; }
@@ -166853,7 +166978,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                         const decoder = new TextDecoder('utf-8');
                         let buffer = '';
                         streamLoop: while (true) {
-                            const { done, value } = await reader.read();
+                            const { done, value } = await faReadStreamChunk(reader, { controller });
                             if (done) break;
                             buffer += decoder.decode(value, { stream: true });
                             const lines = buffer.split('\n');
@@ -166955,7 +167080,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 }
             }
         } catch (err) {
-            messages.push({ role: 'assistant', content: `[錯誤] ${String(err.message || err)}` });
+            if (this._benchStop && !faIsBenchAbort(err)) throw faBenchAbort('FaBenchStop', this._benchAbortReason || '使用者已停止，未計分');
+            if (faIsTransientError(err) || faIsBenchAbort(err)) throw err;   // 暫時無法使用／停止／超時：不當成這個模型的答案
+            if (err && err.name === 'AbortError') { timedOut = true; }   // 單純超過本輪時間＝慢，照舊計分
+            else messages.push({ role: 'assistant', content: `[錯誤] ${String(err.message || err)}` });
         }
         return { messages, elapsedMs: Date.now() - t0, timedOut, hitLengthLimit, repetitionDetected, exportedYaml };
     }
@@ -167083,7 +167211,19 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             chatBody.insertAdjacentHTML('beforeend', `<div id="${progressId}" style="margin:8px 0; padding:8px 10px; border:1px solid ${this._getThemePalette().windowBorder}; border-radius:6px; font-size:12px;">🧪 正在對 <b>${this._escapeHtml(model)}</b> 執行基準測試…</div>`);
         }
         const progressEl = document.getElementById(progressId);
-        const setProgress = (msg) => { this._log(msg); if (progressEl) progressEl.innerHTML = `🧪 <b>${this._escapeHtml(model)}</b>：${this._escapeHtml(msg)}`; };
+        // 進度列：顯示目前階段、已耗時，以及「停止」鈕（按下後本模型在下一次請求前中止，未計分）
+        const benchStart = Date.now();
+        let lastProgressMsg = '準備中…', benchTick = null;
+        const renderProgress = () => {
+            if (!progressEl) return;
+            const sec = Math.round((Date.now() - benchStart) / 1000);
+            progressEl.innerHTML = `🧪 <b>${this._escapeHtml(model)}</b>：${this._escapeHtml(lastProgressMsg)}（已耗時 ${sec} 秒，上限 ${Math.round((this.benchmarkModelCapMs || FA_BENCH_LIMITS.modelCapMs) / 1000)} 秒）<button type="button" class="bench-stop-btn" style="margin-left:8px; padding:1px 8px; font-size:11px;">停止</button>`;
+            const stopBtn = progressEl.querySelector('.bench-stop-btn');
+            if (stopBtn) stopBtn.onclick = () => { this._benchStop = true; if (this._benchController) this._benchController.abort(); lastProgressMsg = '正在停止…'; renderProgress(); };
+        };
+        const setProgress = (msg) => { lastProgressMsg = msg; this._log(msg); renderProgress(); };
+        if (progressEl) benchTick = setInterval(renderProgress, 1000);
+        renderProgress();
         // tw_stock_db客製: 使用者反映完整多步驟請求那幾項一等就是1-2分鐘，
         // 中途只看到一句沒變過的「測試中」文字，感覺像卡住——把
         // _benchmarkRunTurn每一輪實際在做什麼（送出請求／呼叫哪個工具／
@@ -167091,26 +167231,27 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const subProgress = (label) => (detail) => setProgress(`${label}：${detail}`);
 
         let report;
+        this._benchStop = false; this._benchAbortReason = ''; this._benchDeadline = Date.now() + (this.benchmarkModelCapMs || FA_BENCH_LIMITS.modelCapMs);
         try {
-            const useNative = await this._ensureNativeToolSupportProbed(apiKey, apiUrl, model);
+            const useNative = await this._benchStepRace(this._ensureNativeToolSupportProbed(apiKey, apiUrl, model));
             setProgress('①測試簡易回應速度…');
-            const test1 = await this._benchmarkTest1(apiKey, apiUrl, model, useNative, subProgress('①'));
+            const test1 = await this._benchStepRace(this._benchmarkTest1(apiKey, apiUrl, model, useNative, subProgress('①')));
             setProgress(`①完成：${test1.score}分`);
 
             setProgress('②測試單一工具呼叫…');
-            const test2 = await this._benchmarkTest2(apiKey, apiUrl, model, useNative, subProgress('②'));
+            const test2 = await this._benchStepRace(this._benchmarkTest2(apiKey, apiUrl, model, useNative, subProgress('②')));
             setProgress(`②完成：${test2.score}分`);
             // 工具要怎麼送給這個模型：原生 schema（tools 參數）或文字清單（[CALL:...]）二選一，不兩份都送。
             // 支援原生的模型再用文字清單測一次單一工具呼叫，兩個分數都記進模型卡，自動模式照卡片選（見 _shouldUseNativeToolCalls）
             let test2Text = null;
-            if (useNative) { setProgress('②-2用文字清單再測一次單一工具呼叫（比較哪種送法比較穩）…'); try { test2Text = await this._benchmarkTest2(apiKey, apiUrl, model, false, subProgress('②-2')); setProgress(`②-2完成：${test2Text.score}分`); } catch (_) { test2Text = null; } }
+            if (useNative) { setProgress('②-2用文字清單再測一次單一工具呼叫（比較哪種送法比較穩）…'); try { test2Text = await this._benchStepRace(this._benchmarkTest2(apiKey, apiUrl, model, false, subProgress('②-2'))); setProgress(`②-2完成：${test2Text.score}分`); } catch (err) { if (faIsTransientError(err) || faIsBenchAbort(err)) throw err; test2Text = null; } }
 
             setProgress('③-1測試完整多步驟請求（第1次）…');
-            const attempt1 = await this._benchmarkTest3Attempt(apiKey, apiUrl, model, useNative, subProgress('③-1'));
+            const attempt1 = await this._benchStepRace(this._benchmarkTest3Attempt(apiKey, apiUrl, model, useNative, subProgress('③-1')));
             setProgress(`③-1完成：${attempt1.score}分`);
 
             setProgress('③-2測試完整多步驟請求（第2次）…');
-            const attempt2 = await this._benchmarkTest3Attempt(apiKey, apiUrl, model, useNative, subProgress('③-2'));
+            const attempt2 = await this._benchStepRace(this._benchmarkTest3Attempt(apiKey, apiUrl, model, useNative, subProgress('③-2')));
             setProgress(`③-2完成：${attempt2.score}分`);
 
             const test3avg = Math.round((attempt1.score + attempt2.score) / 2);
@@ -167122,8 +167263,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const toolMode = !useNative ? 'text' : (test2Text && test2.score < 50 && test2Text.score >= test2.score + 15 ? 'text' : 'native');
             report = { model, apiUrl, useNative, test1, test2, test2Text, toolMode, attempt1, attempt2, test3avg, overallScore, verdict };
         } catch (err) {
-            report = { model, apiUrl, error: String(err.message || err) };
+            // 暫時無法使用／停止／超過總時間：未計分，不寫模型卡
+            if (faIsTransientError(err) || faIsBenchAbort(err)) report = { model, apiUrl, unavailable: err.reason };
+            else report = { model, apiUrl, error: String(err.message || err) };
         } finally {
+            if (benchTick) clearInterval(benchTick);
+            this._benchStop = false; this._benchDeadline = 0; this._benchController = null;
             this.generateAndDeliverFile = originalGenerateAndDeliverFile;
             this._benchmarkCapturedExport = null;
             this._log('✅ 已完成');
@@ -167139,7 +167284,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // API request重播；完整報告物件存在非可枚舉的_benchmarkReport屬性，
         // 只用來畫面渲染，見_renderSingleMessage），這樣就會跟著正常的
         // 訊息陣列存活過重繪，也順便可以被匯出/持久化。
-        const summary = report.error
+        const summary = report.unavailable
+            ? `🧪 ${report.model} 未計分：${report.unavailable}`
+            : report.error
             ? `🧪 ${report.model} 基準測試失敗：${report.error}`
             : `🧪 ${report.model} 基準測試完成，總分 ${report.overallScore}/100（${report.verdict}）`;
         const msg = { role: 'assistant', content: summary };
@@ -167147,7 +167294,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         this.messages.push(msg);
         this._persistChatHistory();
         this._renderMessageHistory();
-        if (!report.error) this._saveModelCard(report);
+        if (!report.error && !report.unavailable) this._saveModelCard(report);
     }
 
     // tw_stock_db客製: 見this.MODEL_CARDS_KEY的說明——每次/benchmark-model
@@ -167300,7 +167447,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 每輪對話都多一次網路往返。'native'/'text'手動模式不需要探測，
         // 直接跳過。
         if ((this.advancedSettings.toolCallMode || 'auto') === 'auto') {
-            await this._ensureNativeToolSupportProbed(apiKey, apiUrl, apiModel);
+            // 暫時無法判定（5xx／逾時等）不擋對話：這一輪先照文字式走，不寫快取，下一輪再試
+            try { await this._ensureNativeToolSupportProbed(apiKey, apiUrl, apiModel); }
+            catch (err) { if (!faIsTransientError(err)) throw err; this._log('⚠️ ' + err.reason + '：這一輪先用文字式工具呼叫。'); }
         }
 
         // tw_stock_db客製: 每次真正開始新一輪對話才歸零，見_turnPruneCount
@@ -167470,6 +167619,27 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 不小心互相污染；這個函式本身不會並行執行多份，但維持跟既有參數
     // 同一種傳遞方式，風格一致、也不用擔心以後有人改成並行呼叫）。
     async _loopFetch(apiKey, apiUrl, apiModel, retryAttempt = 1, genOverrides = null) {
+        try {
+            return await this._loopFetchOnce(apiKey, apiUrl, apiModel, retryAttempt, genOverrides);
+        } catch (err) {
+            if (!faIsTransientError(err)) throw err;
+            if (this.stopRequested) return '';
+            this._log('⚠️ ' + apiModel + '：' + err.reason + '，' + Math.round(FA_BENCH_LIMITS.retryDelayMs / 1000) + ' 秒後同一模型重試一次。');
+            await new Promise((r) => setTimeout(r, FA_BENCH_LIMITS.retryDelayMs));
+            if (this.stopRequested) return '';
+            try {
+                return await this._loopFetchOnce(apiKey, apiUrl, apiModel, retryAttempt, genOverrides);
+            } catch (err2) {
+                if (!faIsTransientError(err2)) throw err2;
+                // 仍失敗：只留一行人話（不露原始例外文字）；上層依「⚠️ 開頭的助理訊息」判定失敗，接著換下一個模型
+                this.messages.push({ role: 'assistant', content: '⚠️ ' + err2.reason });
+                this._renderMessageHistory();
+                return '';
+            }
+        }
+    }
+
+    async _loopFetchOnce(apiKey, apiUrl, apiModel, retryAttempt = 1, genOverrides = null) {
         if (this.stopRequested) {
             this._log('🛑 已停止 AI 回應');
             return "";
@@ -167574,6 +167744,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 });
 
                 if (!response.ok) {
+                    const trStatus = faTransientFromStatus(response.status);
+                    if (trStatus) { dropStream(); throw trStatus; }   // 暫時性：由 _loopFetch 退避重試一次，仍失敗才換模型
                     // tw_stock_db客製: 見_nextAutoFallbackModel的說明——清單裡還有
                     // 下一筆row時才會換，回傳的是完整resolved設定（不只是模型
                     // 名稱），因為不同row現在可能是完全不同的端點/金鑰/生成參數，
@@ -169066,7 +169238,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const errText = await response.text().catch(() => '');
                 throw new Error(`API錯誤(${response.status}): ${errText.slice(0, 300)}`);
             }
-            const data = await response.json();
+            const data = await faReadJsonResponse(response);
             const ch = data && data.choices && data.choices[0], text = String((ch && ch.message && ch.message.content) || '').trim();
             lastFinish = String((ch && ch.finish_reason) || '');
             // strictLength：回的字是被輸出上限截斷的（finish_reason=length，停在句子中間），不能當完整答案——丟出錯誤並帶著已寫的部分（e.partial），由呼叫端決定加大再問或標「被截斷」（藏書閣的回答用）
@@ -174298,6 +174470,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 }
                 const coluBtn = e.target.closest('.ai-model-row-colu-btn');
                 if (coluBtn) { this._coluBenchRow(coluBtn.dataset.rowId); return; }
+                const reprobeBtn = e.target.closest('.ai-model-row-reprobe-btn');
+                if (reprobeBtn) { this._reprobeModelRow(reprobeBtn.dataset.rowId); return; }
                 const benchmarkBtn = e.target.closest('.ai-model-row-benchmark-btn');
                 if (benchmarkBtn) {
                     this._benchmarkModelRow(benchmarkBtn.dataset.rowId);

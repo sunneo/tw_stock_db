@@ -15,7 +15,7 @@ assert.ok(flEnd > fl, 'FaLlm literal end not found');
 
 // 把 helpers 與 FaLlm 放進同一個函式作用域，window／location 由測試注入
 function load(win) {
-  const code = src.slice(a, flEnd) + '\nreturn { FaLlm, faNetworkFailure, faIsRestrictedTarget, FA_RESTRICTED_MSG, faRestrictedFails, faRestrictedHost };';
+  const code = src.slice(a, flEnd) + '\nreturn { FaLlm, faNetworkFailure, faIsRestrictedTarget, FA_RESTRICTED_MSG, faRestrictedFails, faRestrictedHost, faTransient, faIsTransientError, faTransientFromNetwork, faBenchAbort, faIsBenchAbort, FA_BENCH_LIMITS, faRaceDeadline, faTemporaryTimeout };';
   return new Function('window', 'location', 'URL', code)(win, win.location, URL);
 }
 function makeWin(href, extra) {
@@ -137,18 +137,18 @@ function makeBenchThis(L, rows, probeFor) {
   return { obj, logs };
 }
 const benchSrc = extractBenchmark();
-function benchFn(L) { return new Function('faRestrictedHost', 'faRestrictedFails', 'return ({ ' + benchSrc + ' })._benchmarkModelRow;')(L.faRestrictedHost, L.faRestrictedFails); }
+function benchFn(L) { const keys = Object.keys(L); return new Function(...keys, 'return ({ ' + benchSrc + ' })._benchmarkModelRow;')(...keys.map((k) => L[k])); }
 t('benchmark: restricted model is NOT pre-marked; probe is sent; failure marks 連線失敗 and does not write "unsupported"', async () => {
   const win = makeWin('https://sunneo.github.io/tw_stock_db/web/');
   const L = load(win);
   const row = { id: 'r1', cfg: { apiKey: 'k', apiUrl: RESTRICTED_URL, apiModel: 'm1' } };
   let probes = 0;
-  const { obj } = makeBenchThis(L, [row], (u) => { probes++; L.faRestrictedFails['172.17.32.50:8084'] = (L.faRestrictedFails['172.17.32.50:8084'] || 0) + 1; return false; });
+  const { obj } = makeBenchThis(L, [row], () => { probes++; throw L.faTransient('連線失敗（瀏覽器限制，見上方出路）'); });
   const fn = benchFn(L);
   await fn.call(Object.assign(obj, { _getModelRows: () => [row] }), 'r1');
   assert.strictEqual(probes, 2, 'tool and vision probes sent (not skipped)');
-  assert.strictEqual(row.abilityTags.netFail, true);
-  assert.strictEqual(row.abilityTags.toolCall, false);
+  assert.strictEqual(row.abilityTags.unavailable, '連線失敗（瀏覽器限制，見上方出路）');
+  assert.strictEqual(row.abilityTags.toolCall, undefined, 'no false written');
   assert.ok(!row.abilityTags.testing, 'no stuck testing flag');
   assert.ok(!row.abilityTags.mixedContent && !row.abilityTags.privateNet, 'no pre-block marker');
 });
@@ -160,7 +160,7 @@ t('benchmark: with one restricted model, the other model is still tested and get
   const probed = [];
   const { obj } = makeBenchThis(L, [bad, good], (u, m, kind) => {
     probed.push(m + ':' + kind);
-    if (m === 'bad') { L.faRestrictedFails['172.17.32.50:8084'] = (L.faRestrictedFails['172.17.32.50:8084'] || 0) + 1; return false; }
+    if (m === 'bad') throw L.faTransient('連線失敗（瀏覽器限制，見上方出路）');
     return kind === 'tool';
   });
   const fn = benchFn(L);
@@ -168,14 +168,14 @@ t('benchmark: with one restricted model, the other model is still tested and get
   await fn.call(ctx, 'bad');
   await fn.call(ctx, 'good');
   assert.deepStrictEqual(probed.sort(), ['bad:tool', 'bad:vision', 'good:tool', 'good:vision']);
-  assert.strictEqual(bad.abilityTags.netFail, true);
+  assert.ok(/瀏覽器限制/.test(bad.abilityTags.unavailable));
   assert.strictEqual(good.abilityTags.toolCall, true);
-  assert.strictEqual(good.abilityTags.netFail, undefined);
+  assert.strictEqual(good.abilityTags.unavailable, undefined);
 });
 t('wire-up: FaLlm network failure goes through faNetworkFailure; no pre-block left in fetch or probes', () => {
   assert.ok(src.includes('throw faNetworkFailure(netErr, u, window,'));
   assert.ok(!/faIsMixedContentBlocked|faIsPrivateNetworkTarget|FA_MIXED_CONTENT_MSG|FA_PRIVATE_NET_MSG/.test(src), 'old pre-block helpers removed');
-  assert.ok(src.includes("row.abilityTags.netFail) ? '連線失敗（瀏覽器限制，見上方出路）'"));
+  assert.ok(src.includes("(row.abilityTags && row.abilityTags.unavailable) ? row.abilityTags.unavailable"));
 });
 
 (async () => {
