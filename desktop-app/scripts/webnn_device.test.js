@@ -144,7 +144,8 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.deepStrictEqual(D.qwenStepOrder(undefined), ['native', 'cudaweb', 'transformers']);
   });
   await ok('qwenStepOrder：npu／gpu／cpu → webnn 第一位（位置 1）', () => {
-    for (const c of ['npu', 'gpu', 'cpu']) assert.ok(D.qwenStepOrder(c, 'qwen3-0.6b').indexOf('webnn') < 0); // Qwen 未驗證：不接 webnn
+    for (const c of ['npu', 'gpu']) assert.strictEqual(D.qwenStepOrder(c, 'qwen3-0.6b')[0], 'webnn'); // Qwen3-0.6B 已驗證 gpu／npu
+    assert.ok(D.qwenStepOrder('cpu', 'qwen3-0.6b').indexOf('webnn') < 0); // cpu 未驗證：不接 webnn
     assert.strictEqual(D.qwenStepOrder('cpu', 'slimsam-77-uniform')[0], 'webnn');
   });
   await ok('qwenStepOrder：webnn 之後是 native（位置 2）、cudaweb（位置 3）、transformers（位置 4）', () => {
@@ -262,9 +263,10 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.strictEqual(D.qwenFileForStep('no-such-model', 'webgpu'), null);
   });
   await ok('WebNN 閘門：未驗證模型 → 原本路線（任何選擇都不加 webnn，webnn 載入器不被呼叫）', async () => {
-    for (const ch of ['npu', 'gpu', 'cpu']) assert.deepStrictEqual(D.buildChain(ch, ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' }), ['webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' }), ['webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('gpu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' }), ['webnn', 'webgpu', 'wasm']);
     let spy = 0;
-    const chain = D.buildChain('npu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' });
+    const chain = D.buildChain('cpu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' });
     const map = { webnn: { name: 'webnn', run: async () => { spy++; return 'W'; } }, webgpu: { name: 'webgpu', run: async () => 'G' }, wasm: { name: 'wasm', run: async () => 'A' } };
     const r = await D.tryWithFallback(chain.map((x) => map[x]));
     assert.strictEqual(spy, 0); assert.strictEqual(r.step, 'webgpu');

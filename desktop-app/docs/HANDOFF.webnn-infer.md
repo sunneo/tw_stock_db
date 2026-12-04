@@ -219,3 +219,27 @@
 
 ### 不要做
 - 不要 `git add -A`；`web-lazy/chunks/studio.js`（訓練改動）、`features/FEATURES.md`、`judge-core.js`、`scripts/webnn-probe/qwen-decode-bench.js`（他人檔案）不要進 commit。
+
+## 交接（第六段，2026-12-05，webnn-offline-inference）
+
+### 已驗證的 Qwen（領導轉達，webnn-npu-2 的實測）
+- Qwen3-0.6B fp16：`ai-temp\qwen3-onnx\model_fp16.onnx`，sha256 `0f22b563c630f056c69a244a3850870f942f11547fa71661c12b1525557053bb`（onnx-community/Qwen3-0.6B-ONNX `onnx/model_fp16.onnx`）。提示詞「台灣的首都是哪裡？」（Qwen3 template，thinking 關）答「台灣的首都是台北市。」，與 fp16 wasm 參考 32/32 token 相同。
+- int4 QDQ 也正確，但較慢（0.8–0.94 tok/s，建立 9–12 s），不接。
+
+### 本段變更（commit 見下）
+- `WEBNN_VERIFIED['qwen3-0.6b'] = ['gpu','npu']`；`cpu` 不列入（未測）。`qwenFileForStep` 對 webnn-* 步驟給 fp16（既有 `qwenDtypeForStep` 已如此）。
+- node 測試 57 項通過，Qwen 未驗證的測試已改為 cpu。
+
+### GUI 實跑（eval-qwen06-npu.js／eval-qwen06-gpu.js，run-one.sh，各取一次量測鎖）
+| 裝置 | 後端（log） | 輸出驗證 | 答案 | 整段耗時（含載入） | NPU Neural % 平均（取樣行數） | iGPU % 平均 |
+|---|---|---|---|---|---|---|
+| npu | WebNN（NPU，transformers.js，實驗） | 通過 | 台灣的首都是台北市。 | 49.7 s | 0.0（7 列） | 0.1（7 列） |
+| gpu | WebNN（GPU，transformers.js，實驗） | 通過 | 台灣的首都是台北市。 | 46.5 s | 0.0（6 列） | 0.0（6 列） |
+- 注意：未分開解碼窗口（只有整段耗時）；取樣行數太少，百分比僅供參考。之前的「未驗證」結果是因為嵌入的模組還是舊版，已重建後重跑。
+
+### 下一步（待辦）
+- 等待領導指示；推理效率比較（§第四段 Todo 5）仍在暫停清單。
+- 設定說明文字（首次 NPU 載入需編譯 10–60 秒；只套用在已驗證模型）尚未更新。
+
+### 不要做
+- 不要 `git add -A`；`web-lazy/chunks/studio.js`（訓練改動）與他人檔案不要進 commit。

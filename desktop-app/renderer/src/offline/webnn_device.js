@@ -34,7 +34,8 @@
   // WebNN 已驗證清單（2026-12-05 指示：未驗證的模型／裝置一律走原本路線，webnn 不接）。
   // 只有 §11 有實測、與 wasm 真實輸入對得上的才加；新增 WEBNN_VERIFIED 需附 §11 實測。
   //   slimsam-77-uniform：cpu（§11：與 wasm 完全相同）；gpu（§11：接近但不完全相同，最大差約 1%，領導確認後列入）。npu：真圖輸出錯，不列入。
-  const WEBNN_VERIFIED = { 'slimsam-77-uniform': ['cpu', 'gpu'] };
+  //   qwen3-0.6b：gpu、npu（fp16 檔 onnx/model_fp16.onnx；chat 提示詞「台灣的首都是哪裡？」答「台灣的首都是台北市。」與 fp16 wasm 參考 32/32 token 相同；效率見 docs/HANDOFF.webnn-npu.md「Qwen 效率」）。cpu 不列入（未測）。int4 QDQ 也正確但較慢，不接。
+  const WEBNN_VERIFIED = { 'slimsam-77-uniform': ['cpu', 'gpu'], 'qwen3-0.6b': ['gpu', 'npu'] };
   function webnnVerified(modelId, choice) {
     const c = normalizeChoice(choice);
     const l = modelId ? WEBNN_VERIFIED[modelId] : null;
