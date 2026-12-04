@@ -112,3 +112,12 @@
 - Runner：`scratchpad\run-bench.sh <ep> <model> <timeout-sec> <log> [ref-out] [ref-in]`（取量測鎖、逾時、釋放鎖）。
 - 已修：`infer-local-probe.js` 的 fp16 KV 用 Float16Array（commit d6e9ac1fa）；fp16 NPU 首次錯誤是此探針的型別錯誤，不是模型錯誤。
 - 尚未有結果。
+
+## 結果與重排（領導 2026-12-05）
+- int4 QDQ（0.6B）webnn-gpu：session 建立 #1 10.1 s、#2 9.2 s；首 token 1520 ms；解碼 0.8 tok/s；**輸出錯誤**（"the capital of the capital of…"，提示詞 "The capital of Taiwan is"）。紀錄檔 `scratchpad\bench-int4-webnn-gpu.log`。效率數字在正確性確認前不採用。
+- 重排（先分因果，再碰 NPU）：
+  1. 同一 int4 檔在 wasm 上跑相同提示詞與解碼迴圈（進行中；參考輸出 `ai-temp\qwen3-bench\ref-int4-wasm.json`）。wasm 也錯 → 量化或解碼迴圈問題；wasm 對 → WebNN-GPU 問題。
+  2. fp16 在 wasm 上作第二參考（onnx-community fp16 已知正確於 transformers.js，列為對照）。
+  3. 解碼迴圈檢查：past_key_values 逐步回饋（已確認，`present.*` 輸出餵回）；position_ids 與 attention_mask 逐步前進（已確認，pastLen 累加）；取最後位置 logits 做 argmax（已確認）；session 建立兩次是為了量「第二次啟動」時間，解碼期間不重建 session。提示詞為無 chat template 的純文字（Qwen 無 BOS）；chat template 待做。
+- webnn-cpu／webnn-npu 排在 1–3 之後。
+- 量測鎖：webnn-cpu 的 bash 腳本被停止，其 electron 行程仍在執行；`scratchpad\release-after-cpu.sh` 會在它結束後，只在鎖為本 worker 所有時移除鎖。
