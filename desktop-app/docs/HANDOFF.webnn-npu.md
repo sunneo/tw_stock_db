@@ -226,4 +226,9 @@
   - 0.6B int4 wasm `disabled`：create 624／506 ms，建立成功；暖機解碼約 3.2 秒／token（約 0.31 tok/s），整輪 4 次 × 128 token 預計約 25 分鐘，依領導指示中止，**未取得 QBENCH 結果**。
   - 0.6B int4 的 `disabled` 已能建立 session，證實 `graphOptimizationLevel` 會影響建立是否成功，但 1.7B 的推論仍失敗；假說「DequantizeLinear 被折疊」仍未確立。
   - 取樣器健全性（0.6B fp16 webgpu 1 秒取樣）未執行。
-- **3b 原生 OpenVINO GenAI（開始 07:10）**：openvino 2026.5.0、openvino-genai 2026.5.0.0（`ai-temp\openvino-env`）。0.6B int4 sym g128 匯出中；1.7B 已有 `ai-temp\qwen3-ov\Qwen3-1.7B-int4-sym-g128`。量測腳本 `scripts/webnn-probe/ov-genai-bench.py`。結果待補。
+- **3b 原生 OpenVINO GenAI（開始 07:10）**：openvino 2026.5.0、openvino-genai 2026.5.0.0（`ai-temp\openvino-env`）。0.6B int4 sym g128 已匯出（`ai-temp\qwen3-ov\Qwen3-0.6B-int4-sym-g128`）。量測腳本 `scripts/webnn-probe/ov-genai-bench.py`；原始紀錄 `ai-temp\qwen3-ov\results-06b.jsonl`。
+  - **0.6B int4 OpenVINO（128 token，3 次中位數）**：
+    - NPU：cold 12,864 ms／warm 1,129 ms；首 token 約 2.6 秒；**1.206 tok/s**。NPU Neural 取樣 全程 0（同 ORT webnn-npu 的現象，尚未解釋）。chat2 答「東京」。
+    - GPU：cold 35,001 ms／warm 1,646 ms；首 token 68.5 ms；**56.922 tok/s**。chat2 答「東京」。
+    - CPU：cold 2,603 ms／warm 2,946 ms；首 token 103.1 ms；**46.534 tok/s**。chat2 答「東京」。
+  - 1.7B 量測進行中（NPU→GPU→CPU，紀錄 `ai-temp\qwen3-ov\results-17b.jsonl`）；結果待補。
