@@ -16,6 +16,7 @@ const which = process.argv[process.argv.length - 1];
 const MODELS = {
   "qwen3": "qwen3-onnx/model_quantized.onnx",
   "qwen3-int4": "qwen3-onnx/model_int4_sym_g128_qdq.onnx",
+  "qwen3-fp16": "qwen3-onnx/model_fp16.onnx",
   "slimsam": "slimsam/onnx/vision_encoder_quantized.onnx",
   "smolvlm-embed": "vlm-weights/smolvlm/embed_tokens_quantized.onnx",
 };
