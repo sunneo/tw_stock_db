@@ -106,3 +106,31 @@ Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local
 - Done (code + node test, no lock used): studio-lib `47e7f85` — `core/qwen3_layered_engine.js` stats: `reused`, `distinct` (distinct kind+layer graphs), `buildMs`, `sessCreateMs`, per-session `log` (key, bytes, buildMs, createMs, step, ep); `step()` returns `stepStats` deltas (created, reused, runMs, createMs, sessCreateMs, recompiles). Test: `tests/core/qwen3_layered_timing.test.js` (27 checks, fake ORT, ALL PASS).
 - Not yet done: the real measurement (3 steps each on wasm, webnn-gpu, webnn-npu, per-LUID sampler, §10 table). Needs the measurement lock; wait until the user says go or the lock is free of `webnn-npu-rootcause` / `webnn-offline-inferen-2` waiters.
 - Kokoro NaN diagnostic is paused (voice-fit lower priority).
+
+## 10. PAUSED (2026-12-05, via leader)
+
+### User words (verbatim)
+
+- 「先不動訓練」
+- 「我們先把推理接起來」
+
+### State at pause
+
+- No runs in progress; no runner or lock-wait job of this session is running. The measurement lock `ai-temp\fa-measure.lock` belongs to `webnn-offline-inference` (not us). Do not touch it.
+- Committed: studio-lib `47e7f85` (layered-engine create/run/reuse/recompile stats + node test, ALL PASS); outer pointer and handoff progress (§8, §9) committed.
+- Voice-fit runner: `VF_PAGE` option added; default page unchanged. Kokoro NaN diagnostic page written (scratchpad), NOT run.
+- Kokoro findings: phonemes from `renderer/src/tts/zh_g2p.js` are v1.0-style (arrows, `ɤ`); 9 of 41 symbols dropped against the v1.1-zh vocab. The NaN cause is still open.
+
+### Paused todo (in order, resume later)
+
+1. Kokoro: run the NaN diagnostic (`VF_PAGE=<scratchpad>\kokoro-diag-page.js`, `VF_PROC=wasm`) when the lock is free. Then fix phonemes (v1.1 vocab) or record the blocker.
+2. voice-fit L1 wasm, then webnn-gpu (target zf_001, pool zf_002–008; ECAPA rises and ends above the best single voice).
+3. Efficiency measurement: 3 steps each on wasm, webnn-gpu, webnn-npu; per-LUID NPU Neural % and iGPU % during the run phase only; record create vs run split per device, distinct graphs vs sessions, npu per-session create time; table in §10 as 「效率比較（訓練）」.
+4. L3 follow-up (NOT now): test "compile once and reuse sessions" for npu.
+5. Commit studio-lib, then outer pointer; send the leader a 5-line summary.
+
+### Traps
+
+- `zf_009.bin` does not exist; pool is zf_002..zf_008.
+- Respect `ai-temp\fa-measure.lock`; release it between runs; never remove another owner's lock.
+- Phoneme trap above: the earlier "phonemes are correct" note is wrong.
