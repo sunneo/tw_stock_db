@@ -104,3 +104,11 @@
 - 3. 3b（OpenVINO 原生）只在 3a 於 NPU 失敗時做，只做到能判斷 NPU 能否跑 Qwen；1.7B 匯出只在 3a 失敗時做。
 - 暫停（列為 paused）：Exp1 算子二分的殘留項目、Exp2 SlimSAM 子圖比對（`docs/INVESTIGATE.webnn.md` §11）。
 - 已停止：背景 OpenVINO int4 匯出（0.6B 尚在 trace 中，1.7B 未開始）。下次需要 3b 時再以 `scratchpad\export-ov.ps1` 重跑。
+
+## 結構調整（領導 2026-12-05：「逾時仍要有資料」）
+- 探針：`scripts/webnn-probe/qwen-decode-bench.js`，每行程一個 EP（`BENCH_EP`），紀錄檔 `BENCH_LOG` 逐行加時間戳：session 建立開始／結束、首 token、每個 token。
+- 順序：int4 QDQ 先（0.6B）：webnn-gpu（15 分鐘）→ webnn-cpu（15 分鐘）→ webnn-npu（30 分鐘）；之後 fp16。wasm 參考（`BENCH_REF_OUT`）於 NPU 之後做。
+- 若 webnn-gpu 15 分鐘內無法建立 session：停止，把紀錄檔最後幾行回報領導。
+- Runner：`scratchpad\run-bench.sh <ep> <model> <timeout-sec> <log> [ref-out] [ref-in]`（取量測鎖、逾時、釋放鎖）。
+- 已修：`infer-local-probe.js` 的 fp16 KV 用 Float16Array（commit d6e9ac1fa）；fp16 NPU 首次錯誤是此探針的型別錯誤，不是模型錯誤。
+- 尚未有結果。
