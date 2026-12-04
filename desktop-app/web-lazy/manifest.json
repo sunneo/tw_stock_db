@@ -73,6 +73,14 @@
    "size": 5868,
    "md5": "3f32fe154577c49e99e34639a7034974"
   },
+  "webnndev": {
+   "file": "chunks/webnndev.js",
+   "names": [
+    "FA_WEBNN_DEVICE_SRC"
+   ],
+   "size": 6700,
+   "md5": "45929f9d8e57af17e226e1770dc28648"
+  },
   "qwengpu": {
    "file": "chunks/qwengpu.js",
    "names": [
@@ -151,16 +159,16 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1891457,
-   "md5": "abd4d82a1a036a16cb73c75584a9a25b"
+   "size": 1904203,
+   "md5": "fde023a20a57c75538c7a3d4adc8e827"
   },
   "studioview": {
    "file": "chunks/studioview.js",
    "names": [
     "FA_STUDIO_VIEWER_HTML"
    ],
-   "size": 201602,
-   "md5": "816505309569cee1df9b80bab1b19722"
+   "size": 201282,
+   "md5": "9851d2eea77b564326c2f2164ccda883"
   },
   "behavior": {
    "file": "chunks/behavior.js",
@@ -280,8 +288,8 @@
    "names": [
     "FA_MOSS_WORKER_SRC"
    ],
-   "size": 25167,
-   "md5": "a021748869099c1648bb87e1c76c8455"
+   "size": 26018,
+   "md5": "d24983f5a904c89a21073d182057aa30"
   },
   "mossgpu": {
    "file": "chunks/mossgpu.js",
@@ -1883,8 +1891,8 @@
    "names": [
     "FaAudioRuntime"
    ],
-   "size": 4154,
-   "md5": "543b0c9e600d3a21ee8ef58adfd8d8f8"
+   "size": 4691,
+   "md5": "41ce662089f84d3c126f2e3ba6c0a928"
   },
   "musicnative": {
    "file": "chunks/musicnative.js",
@@ -2256,7 +2264,7 @@
   }
  },
  "core": {
-  "size": 7046027,
-  "md5": "6b05e1ec01dff2725bd7188b7981894b"
+  "size": 7050673,
+  "md5": "b847de475c808aea327adc8002149b66"
  }
 }
