@@ -100,3 +100,9 @@ Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local
 - 「聲音可以比較慢排」
 - Voice-fit is LOWER priority now. Stopped my queued voice-fit runner (it was waiting for the lock). Lock rule: take `ai-temp\fa-measure.lock` only when neither `webnn-npu-rootcause` nor `webnn-offline-inferen-2` is waiting; if unsure, wait for the user's go.
 - Non-lock work first: read-only analysis of the Kokoro NaN cause; training timing instrumentation code + node tests.
+
+## 9. Progress log (efficiency instrumentation, 2026-12-05)
+
+- Done (code + node test, no lock used): studio-lib `47e7f85` — `core/qwen3_layered_engine.js` stats: `reused`, `distinct` (distinct kind+layer graphs), `buildMs`, `sessCreateMs`, per-session `log` (key, bytes, buildMs, createMs, step, ep); `step()` returns `stepStats` deltas (created, reused, runMs, createMs, sessCreateMs, recompiles). Test: `tests/core/qwen3_layered_timing.test.js` (27 checks, fake ORT, ALL PASS).
+- Not yet done: the real measurement (3 steps each on wasm, webnn-gpu, webnn-npu, per-LUID sampler, §10 table). Needs the measurement lock; wait until the user says go or the lock is free of `webnn-npu-rootcause` / `webnn-offline-inferen-2` waiters.
+- Kokoro NaN diagnostic is paused (voice-fit lower priority).
