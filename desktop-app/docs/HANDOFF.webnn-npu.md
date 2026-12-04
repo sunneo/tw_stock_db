@@ -69,3 +69,7 @@
 - **不碰** `renderer/src/floating-assistant.js`（推理 worker 正在做 0.6B fp16 的 GUI 實跑）。
 - 量鎖：目前已釋放；取得前用 mkdir（HARNESS 防護 2），只刪自己的 owner.txt。
 - 本 worker 的 context 接近交接門檻：下一位接手者從本段開始。
+
+## 範圍更新（領導轉述使用者 2026-12-05 逐字：「先不動訓練」「我們先把推理接起來」）
+- 只做推理（Qwen3 0.6B／1.7B，Exp3）。Exp2 不做訓練子圖比對；若做，只用推理子圖。
+- 訓練 worker 暫停；量測鎖只與推理 worker 共用。
