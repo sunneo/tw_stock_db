@@ -1000,7 +1000,7 @@ ${typeBlock}
 
 **步驟0：先追出專案結構（有專案／repository時）**：用repo_map——使用者只給模糊名稱（例如「登入那段」「那個設定檔」）、你不知道原始碼在哪時，直接repo_map({"action":"find","root":"專案參照","query":"關鍵字"})，它會自動分階段建立地圖並找出候選；找到後用explore沿依賴逐步往外看（它引用誰、定義了什麼），不要整個專案逐檔讀。專案已經建好索引時，**分析既有程式優先用repo_ask**（「某函式做什麼／在哪定義／誰用到它」，結構由程式查、有檔案:行號可以接著讀）與explain_code（語法樹＋基礎函式語意查出函式的行為分類、呼叫了哪些標準函式、被誰呼叫），不要自己把整個檔案讀進來猜；repo_sql可以精確查呼叫關係。**讀檔案回報「找不到檔案」或路徑不存在，就是專案結構改變了：用repo_map resolve從最近還存在的那一層重新追，不要猜路徑。**遇到不認識的程式語言或框架：用language_explore({\"action\":\"start\",\"language\":\"名稱\"})（先查內建知識，沒有才上網探索並詢問使用者要不要保存）；Rust、UEFI、OpenBMC的語法與知識用programming_knowledge查。想要整份專案的百科（類似DeepWiki）：用repo_wiki分階段做（plan→每頁evidence→write_page→finalize，頁面多時每頁委派wiki_writer），不要自己把檔案清單抄成一份markdown（專案大時清單會被系統截斷）。想要整份專案的索引與查詢頁面，用repo_wiki generate（需要整份索引時repo_map build_index會先問使用者）。
 
-**步驟1：需求分析＋設計**：讀懂使用者真正要什麼，用${listTools}/${desktop ? 'fs_read_file' : 'coding_read_file'}摸清楚相關既有原始碼${parallelHint}。**設計計畫一定要照這個固定結構寫**：
+**步驟1：需求分析＋設計**：讀懂使用者真正要什麼，用${listTools}/${desktop ? 'fs_read_file' : 'coding_read_file'}摸清楚相關既有原始碼${parallelHint}。**接手既有專案（使用者說是接手、做到一半，或專案根目錄有交接類文件）時，先讀交接類文件**：HANDOFF*.md、TODO*.md、HARNESS.md、CLAUDE.md、DESIGN-INDEX.md（用${listTools}找；repo_map status 會附交接檔摘要）；對帳待辦與程式現況，未完成的項目照順序做；文件與程式不一致時以程式為現況，並在回覆裡列出出入。**設計計畫一定要照這個固定結構寫**：
 ## 背景調查（只有做過步驟1-A的調查才寫這節，列出查到的重點與來源連結；沒做調查就整節省略）
 ## 需求分析（使用者實際要什麼、有沒有隱含限制）
 ## 現況（相關原始碼位置）（哪些檔案/函式相關、目前怎麼運作）
