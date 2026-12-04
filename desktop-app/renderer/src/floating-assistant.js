@@ -161448,7 +161448,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const wl = this._webLoraFor(model);
         if (wl) { order = order.filter((d) => d !== 'webgpu'); if (!order.length) order = ['wasm']; if (log) log('已套用 LoRA「' + wl.id + '」：改用 CPU（WASM）的 q8 模型（GPU 版不支援併入 LoRA）'); }
         // WebNN（使用者選了 npu／gpu／cpu）：排在最前面；失敗就照原本的順序（WebGPU／WASM）重試，原因記在 __faWebnnLastReason。LoRA 只能 CPU（WASM），所以有 LoRA 時不加。
-        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !wl) ? WL.transformersDevice(wc) : null; if (wd) order = [wd].concat(order.filter((d) => d !== wd)); }
+        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !wl && !this._webnnSkipOnce) ? WL.transformersDevice(wc) : null; if (wd) order = [wd].concat(order.filter((d) => d !== wd)); }
         // 這個裝置用哪一版 transformers：WebGPU 通常是 4.2.0；SlimSAM 開了 samGpuLib2 時用 3.7.5；CPU 一律 3.7.5（見 FaVlm.webgpuLibFor）
         const libOf = (d) => d === 'webgpu' ? FaVlm.webgpuLibFor(model, { enabled: this._samGpuLib2On(), brokenPermanently: !!this._samGpuBroken }).lib : 'cpu';
         // 只看偏好的第一個裝置：若已載入的是後備裝置（例如先跑過 CPU），不能因此跳過 WebGPU，否則 GPU 偏好會在先跑過 CPU 後永遠拿到 CPU（真 Chrome 重現，O15b）
@@ -163768,9 +163768,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (model.id !== NATIVE_MODEL_ID || !this._nrQwenOptIn() || !FaVlm.wantsNativeBackend(devPref, gpu.available)) nativeWhy = '';
         else { const st = await this._nrNativeState(); nativeOk = !!st.ok; if (!st.ok) nativeWhy = st.reason; }
         // WebNN（使用者選了 npu／gpu／cpu）先試，嚴格單一裝置；成功就跳過原生與 cudaweb，失敗記一行原因後照原本順序
-        let webnnLd = null;
+        let webnnLd = null, webnnTried = false;
         { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !a._noAccel) ? WL.transformersDevice(wc) : null;
-          if (wd) { try { webnnLd = await this._vlmEnsureLoaded(model, [wd], cb.update || (() => {}), cb.log); if (cb.log) cb.log('後端：WebNN（' + wc.toUpperCase() + '，transformers.js，實驗）'); console.log('[llm] 後端：WebNN ' + wc); }
+          if (wd) { webnnTried = true; try { webnnLd = await this._vlmEnsureLoaded(model, [wd], cb.update || (() => {}), cb.log); if (cb.log) cb.log('後端：WebNN（' + wc.toUpperCase() + '，transformers.js，實驗）'); console.log('[llm] 後端：WebNN ' + wc); }
             catch (e) { const why = String((e && e.message) || e).replace(/s+/g, ' ').slice(0, 160); if (cb.log) cb.log('WebNN（' + wc + '）未使用：' + why + '；改用原路徑'); console.log('[llm] WebNN 未使用：' + why); } } }
         const bo = FaVlm.backendOrder(model, devPref, gpu.available, gpu.f16, nativeOk);
         if (webnnLd) bo.native = false;
@@ -163803,7 +163803,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (nativeWhy) { const msg = '原生未使用：' + nativeWhy + '；改用 ' + order.join('→'); if (cb.log) cb.log(msg); console.log('[llm] ' + msg); }
         const dev = { order, reason: bo.reason };
         if (!dev.order.length && !webnnLd) throw new Error(dev.reason);
-        const ld = webnnLd || await this._vlmEnsureLoaded(model, a._noAccel ? ['wasm'] : dev.order, cb.update || (() => {}), cb.log);
+        let ld = webnnLd; if (!ld) { this._webnnSkipOnce = !!webnnTried; try { ld = await this._vlmEnsureLoaded(model, a._noAccel ? ['wasm'] : dev.order, cb.update || (() => {}), cb.log); } finally { this._webnnSkipOnce = false; } }
         const slot = this._vlmSlotOf(ld.device); this._omLastDevice = this._omLastDevice || {}; this._omLastDevice[model.id] = ld.device; this._nrLastBackend = ld.device;
         const msgs = a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) }));
         const gen = Object.assign(FaVlm.textGenParams(model, { deterministic: !!(a.strict || a.deterministic) }), a.strict ? { repetition_penalty: 1.2, no_repeat_ngram_size: 5 } : {});
