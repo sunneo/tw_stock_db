@@ -85,3 +85,10 @@
 - 在驗證通過前，應用程式維持 webgpu／wasm，不接 WebNN。
 - 每個可用檔案必須回報：裝置、真實提示詞的正確性檢查（文字輸出與 logits 對 wasm 的差）、檔案路徑、sha256。
 - 只有通過上述檢查的 model+device 組合才可由推理 worker 接上 WebNN。
+
+## 進度更新（2026-12-05，無鎖準備）
+- [x] `ai-temp\openvino-env` 安裝完成：openvino-genai 2026.5.0.0、optimum 2.3.1、optimum-intel 2.3.0、transformers 4.57.6、torch 2.15.0（exit 0）。
+- [~] OpenVINO int4 sym g128 匯出，背景執行：`ai-temp\qwen3-ov\Qwen3-0.6B-int4-sym-g128`、`ai-temp\qwen3-ov\Qwen3-1.7B-int4-sym-g128`；日誌 `scratchpad\export-ov.log`；腳本 `scratchpad\export-ov.ps1`。
+- [ ] 3a 運算表預測：ORT 1.22 WebNN 運算表無法取得（GitHub blob 404，web-fetch 未取得資料）。待找到來源再比對。
+- [ ] 無 optimum 的標準 ONNX 匯出＋int4 QDQ：待 OV 匯出完成後做（同一 venv）。
+- 3a 載入與 3b 計時仍等量測鎖（目前 webnn-offline-inference 持有）。
