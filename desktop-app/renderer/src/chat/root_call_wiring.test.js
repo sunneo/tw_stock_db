@@ -29,4 +29,21 @@ it('路由門檻改用 route_deadline 的訊息，不再寫死「路由逾時」
   assert.ok(src.includes('RD.timeoutMessage(ROUTE_DEADLINE_MS)'));
 });
 
+it('路由器請求關掉推理（enable_thinking: false），否則推理會把 max_tokens 用完', () => {
+  assert.ok(src.includes('chat_template_kwargs: { enable_thinking: false }'));
+});
+
+it('路由器解析失敗不整輪重問（舊的 jsonRetryUsed 重問已移除）', () => {
+  assert.ok(!src.includes('let jsonRetryUsed') && !src.includes('jsonRetryUsed = true'));
+});
+
+it('路由門檻是設定 routerDeadlineMs，預設 12000', () => {
+  assert.ok(src.includes('routerDeadlineMs: 12000'));
+  assert.ok(src.includes('Number(this.advancedSettings.routerDeadlineMs) || 12000'));
+});
+
+it('字詞比對失敗時的領域線索有接上（domainsByCue）', () => {
+  assert.ok(src.includes('domainsByCue(t, index.domains, 2)'));
+});
+
 console.log('ALL ' + n + ' PASS');
