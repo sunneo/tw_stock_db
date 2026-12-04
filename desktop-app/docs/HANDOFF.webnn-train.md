@@ -85,3 +85,12 @@ Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local
 
 - The Kokoro phoneme trap above.
 - `zf_009.bin` does not exist; pool is zf_002..zf_008.
+
+### User words (2026-12-05, via leader, verbatim, added later)
+
+- 「intel ultra聽說載入npu需要編譯，需要10-60秒進行model compilation」
+
+### Todo addendum (efficiency item 4–5)
+
+- Record per device: number of distinct graphs vs sessions created (how many are recompiles of an identical graph), and per-session create time for npu. Hypothesis: the layered engine creates ~570 sessions and each NPU session recompiles (user words above; webnn-npu 10-step training 1135 s vs wasm 160 s).
+- L3 follow-up, NOT to implement now: "compile once and reuse sessions" is the fix to test.
