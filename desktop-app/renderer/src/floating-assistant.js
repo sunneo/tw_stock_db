@@ -4955,6 +4955,18 @@ const FA_TOPIC_LOCAL_SRC = "// 本地話題偵測（純函式，不碰 DOM、不
 /* SUBCHATHANDOFF-BEGIN */
 const FA_SUBCHAT_HANDOFF_SRC = "// 子對話交接內文（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 偵測到新話題、開出子對話時，用這裡的結果：子對話標題，以及一段交接 system 訊息。\n// 交接只放「從哪個父對話分出來」與舊話題最近幾則使用者訊息的短摘錄，不載入整段歷史。\n//\n// 所有數字都是上限，超過就截斷：\n//   TITLE_MAX      子對話標題（含省略號）最多幾個字\n//   PARENT_MAX     父對話標題在交接內文裡最多幾個字\n//   EXCERPT_MAX    每則摘錄最多幾個字\n//   EXCERPT_COUNT  最多摘錄幾則舊話題的使用者訊息（取最近的）\n//   TOTAL_MAX      交接內文總長上限（字）\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatHandoff = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var TITLE_MAX = 20;\n  var PARENT_MAX = 30;\n  var EXCERPT_MAX = 80;\n  var EXCERPT_COUNT = 3;\n  var TOTAL_MAX = 600;\n  var DEFAULT_TITLE = '新對話';\n\n  // 把任意文字壓成單行：換行、tab、連續空白都收成一個空白，前後去掉\n  function oneLine(s) {\n    return String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n  }\n\n  // 依「字元」（code point）截斷，不切斷字；超過就在結尾加省略號，總長不超過 max\n  function clip(s, max) {\n    var chars = Array.from(s);\n    if (chars.length <= max) return s;\n    if (max <= 1) return chars.slice(0, Math.max(0, max)).join('');\n    return chars.slice(0, max - 1).join('') + '…';\n  }\n\n  // 子對話標題：新訊息前 TITLE_MAX 字（去掉換行與多餘空白）；空的話用預設名稱\n  function titleOf(newText) {\n    var t = oneLine(newText);\n    return t ? clip(t, TITLE_MAX) : DEFAULT_TITLE;\n  }\n\n  // 舊話題最近幾則使用者訊息（只取 role === 'user' 且內容為字串的）\n  function recentUserTexts(oldTopicMessages) {\n    var list = Array.isArray(oldTopicMessages) ? oldTopicMessages : [];\n    var texts = [];\n    for (var i = 0; i < list.length; i++) {\n      var m = list[i];\n      if (!m || m.role !== 'user' || typeof m.content !== 'string') continue;\n      var t = oneLine(m.content);\n      if (t) texts.push(t);\n    }\n    return texts.slice(-EXCERPT_COUNT);\n  }\n\n  // 交接內文：第一行說明來源，之後是舊話題的摘錄（沒有舊話題就只有第一行）\n  function handoffText(parentTitle, oldTopicMessages) {\n    var parent = clip(oneLine(parentTitle) || '（未命名對話）', PARENT_MAX);\n    var lines = ['這個子對話是從〈' + parent + '〉分出來的。'];\n    var excerpts = recentUserTexts(oldTopicMessages);\n    if (excerpts.length) {\n      lines.push('前一個話題裡使用者最近說過：');\n      for (var i = 0; i < excerpts.length; i++) {\n        lines.push('・' + clip(excerpts[i], EXCERPT_MAX));\n      }\n    }\n    lines.push('請只針對下面的新問題回答；需要舊話題的細節時再問使用者。');\n    return clip(lines.join('\\n'), TOTAL_MAX);\n  }\n\n  // 對外入口：回傳 { title, handoff }。newText 是觸發轉移的那則使用者訊息。\n  function buildHandoff(parentTitle, oldTopicMessages, newText) {\n    return {\n      title: titleOf(newText),\n      handoff: handoffText(parentTitle, oldTopicMessages),\n    };\n  }\n\n  return {\n    buildHandoff: buildHandoff,\n    titleOf: titleOf,\n    TITLE_MAX: TITLE_MAX,\n    PARENT_MAX: PARENT_MAX,\n    EXCERPT_MAX: EXCERPT_MAX,\n    EXCERPT_COUNT: EXCERPT_COUNT,\n    TOTAL_MAX: TOTAL_MAX,\n  };\n}));\n";
 /* SUBCHATHANDOFF-END */
+/* TOOLRUN-BEGIN */
+const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 沒有配到領域的回合，主對話原本是每一次工具呼叫、每一次工具結果各自一則訊息，攤得很長。\n// 這裡把「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）\n// 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。\n//\n// 只收「純文字」的成員：帶有特殊顯示旗標（圖片、3D 場景、進度卡、下載卡…）的訊息一律不收，\n// 維持原本的渲染，才不會把圖片之類的最終產出藏進紀錄框。\n// 委派給領域（delegate_to_subagent）的那一段也不收：領域自己有執行紀錄框，行為不變。\n//\n// 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。\n//\n// 用法：\n//   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]\n//   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]\n//   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaToolRun = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 委派給領域的工具：這一段維持原本的領域執行紀錄框，不併進一般的工具框\n  const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);\n  // 允許出現的底線開頭屬性：只是內部記號，不影響渲染\n  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder']);\n\n  // 純文字訊息：沒有任何特殊顯示旗標（_displayX、_progressWidget、_card、_humanOnly…）\n  function isPlain(m) {\n    if (!m || typeof m !== 'object') return false;\n    for (const k of Object.getOwnPropertyNames(m)) {\n      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return false;\n    }\n    return true;\n  }\n  function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }\n  function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }\n  function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }\n  // 可以收進執行紀錄框的成員：純文字的工具呼叫、純文字的工具結果\n  function isMember(m) {\n    if (!isPlain(m)) return false;\n    if (m.role === 'tool') return true;\n    return isCallMsg(m);\n  }\n\n  // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；\n  // 中間被一般訊息（例如模型的文字回答）打斷就分成兩框。含委派領域的那段整段不收。\n  function groupToolRuns(messages) {\n    const out = [];\n    const arr = Array.isArray(messages) ? messages : [];\n    let run = [];\n    const flush = () => {\n      if (!run.length) return;\n      const hasCall = run.some(isCallMsg);\n      const delegated = run.some((m) => hasToolCalls(m) && m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name)));\n      if (hasCall && !delegated) out.push({ run: true, msgs: run });\n      else run.forEach((msg) => out.push({ run: false, msg }));\n      run = [];\n    };\n    for (const m of arr) {\n      if (isMember(m)) run.push(m);\n      else { flush(); out.push({ run: false, msg: m }); }\n    }\n    flush();\n    return out;\n  }\n\n  // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。\n  function runEntries(msgs, opts) {\n    const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;\n    const names = {};\n    const out = [];\n    for (const m of Array.isArray(msgs) ? msgs : []) {\n      if (m.role === 'assistant') {\n        if (isTextCall(m)) { out.push({ kind: 'call', line: '⚙️ ' + clean(m.content.trim()) }); continue; }\n        const text = typeof m.content === 'string' ? m.content.trim() : '';\n        if (text) out.push({ kind: 'text', line: '💬 ' + clean(text) });\n        for (const tc of m.tool_calls || []) {\n          const name = (tc && tc.function && tc.function.name) || '?';\n          const args = (tc && tc.function && tc.function.arguments) || '';\n          if (tc && tc.id) names[tc.id] = name;\n          out.push({ kind: 'call', line: '⚙️ 呼叫工具：' + name + '(' + clean(String(args)) + ')' });\n        }\n      } else if (m.role === 'tool') {\n        const name = names[m.tool_call_id] || '';\n        const body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);\n        out.push({ kind: 'result', line: '↳ 工具結果' + (name ? '（' + name + '）' : '') + '：' + clean(String(body == null ? '' : body)) });\n      }\n    }\n    return out;\n  }\n\n  // 匯出用：一個 <details> 框，格式與領域的執行紀錄一致（``` 會被換成 '''，避免撐破程式區塊）\n  function runMarkdown(msgs, opts) {\n    const entries = runEntries(msgs, opts);\n    const body = entries.map((e) => String(e.line).replace(/```/g, \"'''\")).join('\\n');\n    return [\n      '### 🔧 工具呼叫與結果',\n      '<details><summary>執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）</summary>',\n      '```text\\n' + body + '\\n```',\n      '</details>',\n    ].join('\\n\\n');\n  }\n\n  return { groupToolRuns, runEntries, runMarkdown, isPlain, isMember, DELEGATE_TOOLS };\n});\n";
+/* TOOLRUN-END */
+/* FALLBACKDOM-BEGIN */
+const FA_FALLBACK_DOMAIN_SRC = "// 沒配到領域時的退路選擇（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 規則（2026-12-04 使用者）：\n//   配到領域 → 照舊（不經過這裡）\n//   沒配到領域且有「預設領域」（設定 primaryDomainPreference）→ 預設領域\n//   沒配到領域也沒有預設 → 最簡領域（虛擬領域 general：只帶基本工具，缺工具走 request_additional_tools）\n// 預設領域設了但不存在、停用、或已在這次委派被排除：視同沒設定，退回最簡領域。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaFallbackDomain = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MINIMAL = 'general';\n\n  // opts: { domains: 領域表, preference: 設定的預設領域鍵（可空）, exclude: 這次不能用的鍵陣列 }\n  // 回傳 { key, why }：key 為 null 表示沒有任何退路（呼叫端維持原本行為）\n  function pickFallbackDomainKey(opts) {\n    const domains = (opts && opts.domains) || {};\n    const excl = new Set((opts && opts.exclude) || []);\n    const usable = (k) => !!k && !excl.has(k) && !!domains[k] && domains[k].enabled !== false;\n    const pref = String((opts && opts.preference) == null ? '' : opts.preference).trim();\n    if (pref && usable(pref)) return { key: pref, why: 'preference' };\n    if (usable(MINIMAL)) return { key: MINIMAL, why: pref ? 'preference-missing' : 'minimal' };\n    return { key: null, why: 'none' };\n  }\n\n  // 路由結果是否屬於「沒配到領域」：失敗、或沒有選出任何領域\n  function needsFallback(routed) {\n    return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;\n  }\n\n  // 根層級（主對話）直接呼叫工具時的判斷（2026-12-04 使用者：沒配到領域、且這回合要用工具，就交給預設領域）。\n  // 不攔的工具：委派與申請類（它們本來就是流程本身）。\n  const NEVER_REDIRECT = new Set([\"delegate_to_subagent\", \"request_additional_tools\", \"request_additional_tool\", \"get_tool_details\"]);\n  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或最簡領域可用）,\n  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }\n  // 回傳：run＝照舊直接執行；delegate＝改委派給退路領域；blocked＝這回合已委派成功，不再直接用工具\n  function rootCallAction(opts) {\n    const o = opts || {};\n    if (o.routeHasDomain) return \"run\";\n    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return \"run\";\n    if (o.turnFallback && o.turnFallback.ok) return \"blocked\";\n    if (o.turnFallback) return \"run\"; // 已試過委派但失敗：維持原本行為，不再重複委派\n    if (!o.hasFallback) return \"run\";\n    return \"delegate\";\n  }\n\n  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };\n});\n";
+/* FALLBACKDOM-END */
+/* ROUTEDEADLINE-BEGIN */
+const FA_ROUTE_DEADLINE_SRC = "// 根層級回合路由的等待門檻訊息（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 背景（2026-12-04 實測）：路由器 LLM 本身要 33 秒（含它自己的重試），最後回的是解析失敗；\n// 原本的 12 秒門檻先到，就把它記成「路由逾時」，真正的解析失敗訊息被蓋掉。\n// 這裡把門檻那一支的訊息寫清楚：是「路由器沒在門檻內回應」，不是字詞比對逾時。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaRouteDeadline = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 門檻到了還沒回應時的錯誤文字（改用字詞比對，不會把它當成路由器的回答）\n  function timeoutMessage(deadlineMs) {\n    const sec = Math.round(Number(deadlineMs) / 1000);\n    return '路由器 ' + sec + ' 秒內沒有回應，改用字詞比對';\n  }\n\n  // 門檻到了之後路由器才回來的結果：只記成紀錄，不採用（這一輪已經用字詞比對）\n  function lateResultLog(result) {\n    if (result && result.ok) return '🧭 路由器晚回（有結果，但這一輪已改用字詞比對，沒有採用）';\n    const why = result && result.error ? String(result.error) : '沒有結果';\n    return '🧭 路由器晚回（這一輪已改用字詞比對）：' + why.slice(0, 160);\n  }\n\n  return { timeoutMessage, lateResultLog };\n});\n";
+/* ROUTEDEADLINE-END */
+/* ROUTERREPLY-BEGIN */
+const FA_ROUTER_REPLY_SRC = "// 根層級回合路由器（路由子代理）的請求與回應判讀（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 實測根因（2026-12-04，scripts/eval/root-router-variants.eval.js）：\n//   路由器模型是推理模型（nemotron）。請求沒有關掉推理時，推理過程把 max_tokens 1500 用完：\n//   content 是空字串、finish_reason 是 length，解析器拿到空字串，回「Tokenizer 無法修復 JSON」。\n//   原本的做法是用同一份 prompt 重問一次，只會再燒一次推理，所以一輪要 20–34 秒、仍然失敗。\n//   實測：關掉推理（chat_template_kwargs.enable_thinking=false）→ 約 1 秒、直接輸出合法 JSON。\n//\n// 這裡的做法：(1) 請求一律關掉推理；(2) 回應解析失敗就直接回報原因，不整輪重問，交給字詞比對退路。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaRouterReply = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MAX_TOKENS = 1500; // 只給 JSON 用；推理已經關掉，不再需要大的預算\n\n  // 路由請求的參數（不含 model／messages 以外的呼叫端細節）\n  function requestBody(opt) {\n    const o = opt || {};\n    return {\n      model: o.model,\n      messages: [\n        { role: 'system', content: String(o.system || '') },\n        { role: 'user', content: String(o.user || '') },\n      ],\n      temperature: 0,\n      max_tokens: MAX_TOKENS,\n      stream: false,\n      // 關掉推理：推理會把 max_tokens 用完、content 變空（實測，見檔頭）\n      chat_template_kwargs: { enable_thinking: false },\n    };\n  }\n\n  // 從回應內容取出 JSON 物件：去掉 ``` 圍欄；內容前後若有說明文字，取第一個 { 到最後一個 } 之間。\n  function extractJsonObject(text) {\n    let t = String(text || '').trim();\n    t = t.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/, '').trim();\n    const a = t.indexOf('{'), b = t.lastIndexOf('}');\n    if (a < 0 || b <= a) return null;\n    try { return JSON.parse(t.slice(a, b + 1)); } catch (_) { return null; }\n  }\n\n  // 判讀一次路由回應。回傳 { ok:true, parsed } 或 { ok:false, reason }。\n  // reason：empty-length（推理用完了 token，沒有輸出）／empty（空回應）／not-json（有內容但不是 JSON 物件）\n  function classifyReply(r) {\n    const content = String((r && r.content) == null ? '' : (r && r.content));\n    if (!content.trim()) return { ok: false, reason: (r && r.finish) === 'length' ? 'empty-length' : 'empty' };\n    const obj = extractJsonObject(content);\n    if (!obj || typeof obj !== 'object') return { ok: false, reason: 'not-json' };\n    const parsed = {\n      tools: Array.isArray(obj.tools) ? obj.tools.map(String) : [],\n      domains: Array.isArray(obj.domains) ? obj.domains.map(String) : [],\n      reason: String(obj.reason || ''),\n    };\n    return { ok: true, parsed };\n  }\n\n  // 失敗原因的白話說明（給紀錄與路由結果用）\n  function failureText(reason) {\n    if (reason === 'empty-length') return '路由器的推理用完了輸出長度，沒有寫出 JSON';\n    if (reason === 'empty') return '路由器沒有回應內容';\n    return '路由器的回應不是 JSON 物件';\n  }\n\n  // 字詞比對：候選工具依排名取出所屬領域（去重、只留存在的領域、最多 max 個）\n  function lexicalDomains(candidates, knownDomains, max) {\n    const known = knownDomains || {};\n    const out = [];\n    for (const c of Array.isArray(candidates) ? candidates : []) {\n      const k = c && c.domain;\n      if (k && known[k] && out.indexOf(k) < 0) out.push(k);\n      if (out.length >= (max || 2)) break;\n    }\n    return out;\n  }\n\n\n  // 領域線索（手寫）：使用者怎麼說 → 領域鍵。只會指到已存在的領域；沒有線索就不猜。\n  // 2026-12-04 實測：「接手這個專案」字詞比對在工具層級選不到程式設計的工具，所以在領域層級補這張表。\n  const DOMAIN_CUES = {\n    \"專案\": [\"coding\"], \"接手\": [\"coding\"], \"程式\": [\"coding\"], \"程式碼\": [\"coding\"], \"原始碼\": [\"coding\"], \"程式設計\": [\"coding\"],\n    \"存取點\": [\"file_access_points\", \"desktop_ops\"], \"資料夾\": [\"desktop_ops\", \"file_access_points\"], \"檔案\": [\"file_access_points\", \"file_analysis\", \"desktop_ops\"],\n  };\n  // 依線索從文字挑領域（依命中的線索數排序、去重、最多 max 個；只留存在的領域）\n  function domainsByCue(text, knownDomains, max) {\n    const known = knownDomains || {};\n    const t = String(text || \"\");\n    const score = {};\n    for (const cue of Object.keys(DOMAIN_CUES)) {\n      if (!t.includes(cue)) continue;\n      for (const k of DOMAIN_CUES[cue]) { if (known[k]) score[k] = (score[k] || 0) + 1; }\n    }\n    return Object.keys(score).sort((a, b) => score[b] - score[a]).slice(0, max || 2);\n  }\n\n  return { requestBody, extractJsonObject, classifyReply, failureText, lexicalDomains, domainsByCue, MAX_TOKENS };\n});\n";
+/* ROUTERREPLY-END */
 /* SUBCHATSTATUS-BEGIN */
 const FA_SUBCHAT_STATUS_SRC = "// 子對話狀態模型（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 子對話索引的 status 只會是下面四種之一；連結卡片用 summarize 產生顯示文字。\n//\n// 狀態：\n//   running       進行中\n//   done          已完成（終態）\n//   waiting_user  等使用者回應（子對話出現需要使用者回答的卡片／對話框／權限確認）\n//   failed        失敗（終態）\n//\n// 事件：\n//   start   開始（或重新開始）一輪執行 → 任何狀態都回到 running\n//   finish  這一輪正常結束 → running／waiting_user 變 done；終態不動\n//   error   出錯 → running／waiting_user 變 failed；終態不動\n//   ask     子對話出現需要使用者回應的東西 → running 變 waiting_user；終態不復活\n//   answer  使用者已回應 → waiting_user 變 running；其他狀態不動\n//\n// 規則（測試會逐條驗證）：\n//   - done 與 failed 是終態：之後收到 finish／error／ask／answer 都忽略，只有 start 能離開（「不復活」）。\n//   - 未知的事件或狀態：原樣保留，不丟例外。\n//   - prev 為 null／undefined 視為尚未開始，等同 running 前的狀態（只有 start 有意義，其他事件忽略）。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatSubStatus = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var RUNNING = 'running';\n  var DONE = 'done';\n  var WAITING = 'waiting_user';\n  var FAILED = 'failed';\n  var STATUSES = [RUNNING, DONE, WAITING, FAILED];\n  var EVENTS = ['start', 'finish', 'error', 'ask', 'answer'];\n\n  var QUESTION_MAX = 30; // 等待回應時顯示的問題前幾個字\n  var REASON_MAX = 40;   // 失敗時顯示的原因前幾個字\n\n  function isTerminal(s) { return s === DONE || s === FAILED; }\n\n  // 下一個狀態。不認得的組合原樣回傳 prev。\n  function nextStatus(prev, event) {\n    var s = prev == null ? null : prev;\n    switch (event) {\n      case 'start':\n        return RUNNING;\n      case 'finish':\n        if (s === RUNNING || s === WAITING) return DONE;\n        return s;\n      case 'error':\n        if (s === RUNNING || s === WAITING) return FAILED;\n        return s;\n      case 'ask':\n        if (s === RUNNING) return WAITING;\n        return s;\n      case 'answer':\n        if (s === WAITING) return RUNNING;\n        return s;\n      default:\n        return s;\n    }\n  }\n\n  // 把任意文字壓成單行並依「字元」截斷（不切斷字）；超過就加省略號\n  function clip(s, max) {\n    var t = String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n    var chars = Array.from(t);\n    if (chars.length <= max) return t;\n    return chars.slice(0, max).join('') + '…';\n  }\n\n  // 連結卡片顯示文字。info 可選：{ question } 等待回應時的問題，{ reason } 失敗時的原因。\n  function summarize(status, info) {\n    var i = info || {};\n    if (status === RUNNING) return '進行中';\n    if (status === DONE) return '已完成';\n    if (status === WAITING) {\n      var q = clip(i.question, QUESTION_MAX);\n      return q ? '等你回應：' + q : '等你回應';\n    }\n    if (status === FAILED) {\n      var r = clip(i.reason, REASON_MAX);\n      return r ? '失敗：' + r : '失敗';\n    }\n    return '';\n  }\n\n  return {\n    RUNNING: RUNNING,\n    DONE: DONE,\n    WAITING: WAITING,\n    FAILED: FAILED,\n    STATUSES: STATUSES,\n    EVENTS: EVENTS,\n    QUESTION_MAX: QUESTION_MAX,\n    REASON_MAX: REASON_MAX,\n    isTerminal: isTerminal,\n    nextStatus: nextStatus,\n    summarize: summarize\n  };\n}));\n";
 /* SUBCHATSTATUS-END */
@@ -55483,7 +55495,9 @@ const holder = {};
         '簡報': ['deck', 'slide', 'presentation'], slide: ['deck', 'presentation'], deck: ['presentation'],
         '動畫': ['animation'], '語音': ['tts', 'speech', 'audio'], '朗讀': ['tts', 'speech'], '字幕': ['subtitle', 'transcribe'],
         '搜尋': ['search'], '網頁': ['web', 'page', 'browser'], '網址': ['url', 'fetch', 'web', 'page'], '抓取': ['fetch'], '讀取': ['fetch', 'read'], '表格': ['sheet', 'table', 'csv'], '試算表': ['sheet', 'csv'],
-        '圖表': ['chart', 'plot'], '統計': ['statistics', 'stats'], '翻譯': ['translate'], '截圖': ['screenshot']
+        '圖表': ['chart', 'plot'], '統計': ['statistics', 'stats'], '翻譯': ['translate'], '截圖': ['screenshot'],
+        // 2026-12-04：「接手專案／看程式」這類說法要能對到程式設計領域的工具（工具名與介紹多用 code、project、repo）
+        '專案': ['project', 'code', 'repo'], '接手': ['project', 'code', 'repo'], '程式': ['code', 'coding', 'program'], '程式碼': ['code'], '原始碼': ['code', 'source']
     };
 
     // ───────────────────────── 雜湊（同步、不依賴 crypto；53 位元） ─────────────────────────
@@ -114170,6 +114184,7 @@ class FloatingAssistant {
             // 問使用者要不要push；'auto'：測試通過就直接push，deploy類指令
             // 不論這個設定都一律要先問，見_faBuildCodingSystemPrompt的步驟7）。
             codingDomainEnabled: true,
+            routerDeadlineMs: 12000, // 根層級路由器等待門檻（毫秒，預設 12 秒；範圍 3–120 秒）
             codingPublishMode: 'ask',
             routeMode: 'manual', // 達成路線：manual＝先送計畫問使用者（預設）；auto＝直接做（有副作用的步驟仍一定先問）
             branchAskMode: 'ask', // 計畫分歧時：ask＝問使用者（預設）；recommended＝使用者說過「不要再問」，統一走建議的（/ask-mode 可切換）
@@ -115653,6 +115668,7 @@ class FloatingAssistant {
                 return out;
             })(),
             codingDomainEnabled: raw.codingDomainEnabled !== false,
+            routerDeadlineMs: Math.min(120000, Math.max(3000, Number(raw.routerDeadlineMs) || 12000)),
             codingPublishMode: raw.codingPublishMode === 'auto' ? 'auto' : 'ask',
             routeMode: raw.routeMode === 'auto' ? 'auto' : 'manual',
             branchAskMode: raw.branchAskMode === 'recommended' ? 'recommended' : 'ask',
@@ -134806,13 +134822,27 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const t0 = Date.now(); let index; try { index = this._compactIndex({ all: true }); } catch (_) { return; }
         const names = new Set(this._getRootToolNames() || []); let tools = [], domains = [], reason = '', source = 'router', error = '';
         try {
-            const r = await Promise.race([this._callRouterLLM(this._compactRootRoutePrompt(index), t, 'router'), new Promise((res) => setTimeout(() => res({ ok: false, error: '路由逾時' }), 12000))]);
+            // 門檻 12 秒（寫死）。路由器本身可能要更久（含它自己的重試）：門檻到了就改用字詞比對，路由器晚回的結果只記紀錄、不採用。
+            // 訊息與晚回紀錄見 renderer/src/chat/route_deadline.js（2026-12-04 實測：路由器 33.6 秒才回解析失敗，原本被記成「路由逾時」）。
+            // 門檻：設定 advancedSettings.routerDeadlineMs（預設 12000，不變；範圍 3–120 秒）
+            const ROUTE_DEADLINE_MS = Number(this.advancedSettings.routerDeadlineMs) || 12000;
+            const RD = this._routeDeadlineModule();
+            const pendingRoute = this._callRouterLLM(this._compactRootRoutePrompt(index), t, 'router');
+            let deadlineTimer = null;
+            const first = await Promise.race([pendingRoute.then((x) => ({ done: true, x })), new Promise((res) => { deadlineTimer = setTimeout(() => res({ done: false }), ROUTE_DEADLINE_MS); })]);
+            clearTimeout(deadlineTimer);
+            let r;
+            if (first.done) r = first.x;
+            else {
+                r = { ok: false, error: RD.timeoutMessage(ROUTE_DEADLINE_MS) };
+                pendingRoute.then((x) => this._log(RD.lateResultLog(x)), (e) => this._log(RD.lateResultLog({ ok: false, error: String((e && e.message) || e) })));
+            }
             if (r && r.ok && r.parsed && typeof r.parsed === 'object') {
                 const rs = FaCompactIndex.resolve(index, { names: Array.isArray(r.parsed.tools) ? r.parsed.tools.map(String) : [] });
                 tools = rs.names.filter((n) => !names.has(n)).slice(0, 4); domains = (Array.isArray(r.parsed.domains) ? r.parsed.domains.map(String) : []).filter((k) => index.domains[k] || (k === 'general' && this.domains.general)).slice(0, 2); reason = String(r.parsed.reason || '').replace(/\s+/g, ' ').slice(0, 160);
             } else error = String((r && r.error) || '路由沒有結果');
         } catch (e) { error = String((e && e.message) || e); }
-        if (error) { source = 'lexical'; try { const sel = FaCompactIndex.select(index, t, { exclude: Array.from(names) }); if (sel.confident) tools = sel.candidates.slice(0, 2).map((c) => c.name); } catch (_) { /* 不猜 */ } }
+        if (error) { source = 'lexical'; try { const sel = FaCompactIndex.select(index, t, { exclude: Array.from(names) }); if (sel.confident) { tools = sel.candidates.slice(0, 2).map((c) => c.name); domains = this._routerReplyModule().lexicalDomains(sel.candidates, index.domains, 2); } if (!domains.length) domains = this._routerReplyModule().domainsByCue(t, index.domains, 2); } catch (_) { /* 不猜 */ } }
         this._compactRoute = { turn: this._currentTurnUserText, tools, domains, reason, source, error, ms: Date.now() - t0 };
         if (tools.length) { this._compactExtra = this._compactExtra || new Set(); tools.forEach((n) => this._compactExtra.add(n)); this._cixHiddenMemo = null; }
         this._log('🧭 路由子代理（' + source + '，' + this._compactRoute.ms + ' 毫秒）：工具 ' + (tools.join('、') || '無') + '；領域 ' + (domains.join('、') || '無') + (reason ? '；' + reason : '') + (error ? '；（' + error + '）' : ''));
@@ -134827,7 +134857,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         if (cur && !cur._virtual) return; // 使用者或 host 自己登記了叫 general 的領域：不蓋掉
         if (has && Object.keys(this.domains)[0] === 'general') return;
         const gd = has ? cur : {
-            label: '通用（認識所有領域與工具的通用子代理：不確定該用哪個領域、跨領域、或其他領域都不合適時用它；缺工具它會自己申請）', toolNames: [], enabled: true, category: null, _virtual: true,
+            label: '通用（認識所有領域與工具的通用子代理：不確定該用哪個領域、跨領域、或其他領域都不合適時用它；缺工具它會自己申請）', toolNames: ['list_file_access_points', 'fap_read_file', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_stat', 'fs_grep', 'request_additional_tools', 'get_tool_details'], enabled: true, category: null, _virtual: true,
             systemPrompt: '你是「通用子代理」：你認識這個助理所有領域的所有工具（下面的索引，每個領域底下一行一個工具：名稱和一句話說明）。你自己手上只有少數基本工具；需要別的領域的工具時，呼叫 request_additional_tools({"need":"你要做什麼的一句話"}) 申請，成功後直接呼叫新工具。用最少的工具把任務做完，並如實回報結果。\n【資訊不足或意圖有歧義時不要猜、不要亂選工具或領域】只回這個 JSON（不要其他文字）：{"need_clarification":true,"question":"一句話的問題","options":["可能的選項A","可能的選項B"]}，由呼叫你的 orchestrator 決定追問使用者或補充後重派。',
             dynamicNote() { try { return FaCompactIndex.text(this._compactIndex({ all: true }), { budgetChars: this._compactBudgetChars(0.25) }).text; } catch (_) { return ''; } }
         };
@@ -140916,7 +140946,8 @@ ${sourceTool.handlerScript}
         const preferenceSelect = document.getElementById('ai-primary-domain-preference');
         if (preferenceSelect) {
             const currentPref = this.advancedSettings.primaryDomainPreference || '';
-            const options = ['<option value="">（沒有偏好）</option>']
+            // 「沒有預設」的選項顯示成「最簡領域」（值仍是空字串，使用者現有設定值不變）
+            const options = ['<option value="">最簡領域</option>']
                 .concat(entries.map(([key, d]) => `<option value="${this._escapeAttr(key)}">${this._escapeHtml(d.label || key)}</option>`));
             preferenceSelect.innerHTML = options.join('');
             preferenceSelect.value = entries.some(([key]) => key === currentPref) ? currentPref : '';
@@ -142054,7 +142085,11 @@ ${sourceTool.handlerScript}
     _exportConversationAsMarkdown(messagesOverride, titlePart, opts) {
         const all = messagesOverride || this._collectFullConversationForExport();
         const header = `# ${titlePart ? `對話：${titlePart}` : '對話紀錄匯出'}${opts && opts.transcript ? '（含 transcript）' : ''}\n\n匯出時間：${new Date().toLocaleString('zh-TW')}\n`;
-        const body = all.map(m => this._formatMessageForMarkdownExport(m, opts)).filter(Boolean).join('\n\n---\n\n');
+        // 工具呼叫與結果（連續的）放進同一個 <details> 執行紀錄框，格式同領域執行紀錄（見 renderer/src/chat/tool_run.js）
+        const T = this._toolRunModule();
+        const body = T.groupToolRuns(all).map((item) => item.run
+            ? T.runMarkdown(item.msgs, { clean: (s) => this._stripInlineBase64(s) })
+            : this._formatMessageForMarkdownExport(item.msg, opts)).filter(Boolean).join('\n\n---\n\n');
         this._downloadTextFile(`ai-conversation-${this._exportFileTitle(titlePart)}${opts && opts.transcript ? 'transcript-' : ''}${Date.now()}.md`, `${header}\n${body}\n`, 'text/markdown');
     }
 
@@ -166368,7 +166403,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 固定用這裡存的原始文字，不管壓縮幾次，重新接回去的內容永遠只有
         // 一層包裝。
         this._currentTurnUserText = userText;
-        this._compactWiden = false; this._compactExtra = new Set(); this._cixHiddenMemo = null; this._compactRoute = null; // 壓縮索引：每一輪重新開始（申請來的工具、放寬都只管這一輪）
+        this._compactWiden = false; this._compactExtra = new Set(); this._cixHiddenMemo = null; this._compactRoute = null; this._turnFallback = null; // 沒配到領域時根層級改委派的結果（每一輪重置，見 _rootCallAction） // 壓縮索引：每一輪重新開始（申請來的工具、放寬都只管這一輪）
         try { this._syncGeneralDomain(); await this._compactRootRoute(userText); this._intentRefreshPrompt(); } catch (_) { /* 路由出任何狀況都不擋對話 */ }
         if (this._intentOn()) { this._intentWiden = false; this._intentExtra = new Set(); this._intentMiss = new Set(); this._intentPlanCache = null; this._intentRecent = new Set((this._intentRecentTurns || []).slice(-3).flatMap((x) => x.names)); }
 
@@ -166974,6 +167009,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 // 統一執行工具邏輯
                 for (const task of toolTasks) {
                     try {
+                        // 文字模式（非原生）同一規則：沒配到領域、這一輪要用工具時改交給退路領域（見 _rootCallAction）
+                        const txtAct = this._rootCallAction(task.fnName);
+                        if (txtAct !== 'run') { this._pushToolResultMessage(task.fnName, await this._rootCallRedirect(txtAct, task.fnName)); this._renderMessageHistory(); invokedCount++; continue; }
                         const toolDefinition = this._getToolDefinition(task.fnName);
                         if (!toolDefinition) throw new Error(`找不到工具: ${task.fnName}`);
 
@@ -167390,6 +167428,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const fnName = tc.function && tc.function.name;
                 const rawArgs = (tc.function && tc.function.arguments) || '{}';
                 try {
+                    // 2026-12-04 使用者：沒配到領域、這一輪要用工具時，不讓根層級一個個直接呼叫（證據：129 次 fap_find_file），改交給預設領域（沒設才 general）
+                    const rootAct = this._rootCallAction(fnName);
+                    if (rootAct !== 'run') { this._pushToolResultMessage(fnName, await this._rootCallRedirect(rootAct, fnName), { tool_call_id: tc.id }); this._renderMessageHistory(); continue; }
                     const toolDefinition = this._getToolDefinition(fnName);
                     if (!toolDefinition) throw new Error(`找不到工具: ${fnName}`);
                     this._log(`執行工具（原生）: ${fnName}`);
@@ -168284,9 +168325,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 提高額度後這一輪仍然解析失敗（模型可能單純把整段回覆都寫成散文，
         // 不是被截斷），不要像原本一樣直接放棄，改成再送一次、這次額外
         // 附上「上一次沒有輸出合法JSON」的具體回饋+更強硬的格式要求，給
-        // 模型一次自我修正的機會——只重試一次（jsonRetryUsed旗標），避免
+        // 模型一次自我修正的機會——（2026-12-04 已取消重問：見 renderer/src/chat/router_reply.js），避免
         // 對一個穩定拒絕輸出JSON的模型無限重試下去。
-        let jsonRetryUsed = false;
         let effectiveUserText = userText;
         for (;;) {
             let response;
@@ -168303,12 +168343,14 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                         ],
                         temperature: 0,
                         // tw_stock_db客製: 路由回應本身應該只有幾個字的JSON，但
-                        // 見上面jsonRetryUsed宣告處的說明——這個上限要給推理
+                        // 見 renderer/src/chat/router_reply.js 的說明——這個上限要給推理
                         // 模型足夠空間先完整想過一輪CoT才輪得到輸出JSON，不能
                         // 只以「答案本身很短」估算，200太容易讓推理模型連CoT
                         // 都還沒寫完就被硬截斷、永遠生不出JSON。
                         max_tokens: 1500,
                         stream: false,
+                        // 關掉推理（實測：不關會把 max_tokens 用完、content 變空；關掉約 1 秒、直接輸出 JSON）。見 renderer/src/chat/router_reply.js
+                        chat_template_kwargs: { enable_thinking: false },
                     }),
                 });
             } catch (err) {
@@ -168343,20 +168385,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 return { ok: false, error: `路由子任務回應不是合法JSON: ${err.message}` };
             }
             const rawText = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
-            try {
-                const parsed = await this.repairJsonPayload(rawText);
-                return { ok: true, parsed };
-            } catch (err) {
-                // tw_stock_db客製: 見jsonRetryUsed宣告處的說明——提高max_tokens
-                // 後仍然拿到無法修復的非JSON內容時，最後一次機會：明確把上一次
-                // 的失敗內容回饋給模型、要求這次只輸出JSON，而不是直接放棄。
-                if (!jsonRetryUsed) {
-                    jsonRetryUsed = true;
-                    effectiveUserText = `${userText}\n\n[系統提示] 你上一次的回覆不是合法的JSON（開頭片段："${rawText.slice(0, 80).replace(/"/g, "'")}"），可能是因為輸出了推理過程或其他文字。這次請直接輸出符合要求格式的JSON物件本身，不要有任何開場白、解釋、markdown標記或推理過程。`;
-                    continue;
-                }
-                return { ok: false, error: `無法解析路由子任務的回應: ${err.message}` };
-            }
+            // 2026-12-04 實測：解析失敗的真正原因是推理用完了 max_tokens、content 是空的（見 renderer/src/chat/router_reply.js）。
+            // 現在請求已關掉推理；解析失敗不再整輪重問（同一份 prompt 只會再燒一次），直接回報原因，讓字詞比對接手。
+            const choice0 = data && data.choices && data.choices[0];
+            const judged = this._routerReplyModule().classifyReply({ content: rawText, finish: choice0 ? choice0.finish_reason : null });
+            if (judged.ok) return { ok: true, parsed: judged.parsed };
+            return { ok: false, error: '無法解析路由子任務的回應: ' + this._routerReplyModule().failureText(judged.reason) };
         }
     }
 
@@ -168641,11 +168675,14 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const availableDomains = Object.entries(this.domains)
             .filter(([, d]) => d.enabled && !d.internal)
             .map(([k, d]) => `${k}(${d.label})`);
-        // 壓縮索引開著：路由失敗、或路由說不需要任何領域，退回虛擬領域 general（認識所有工具的通用子代理），不是丟錯誤給申請者、也不是挑登錄表第一個領域
-        if (this._compactIxOn() && this.domains.general && !(ctx.delegationExclude || []).includes('general') && (!routed.ok || !routed.domains.length)) {
-            if (progress) progress.finish('路由沒有選定領域：交給通用子代理（general）');
-            this._log('🧭 路由' + (routed.ok ? '沒有選定領域' : '失敗（' + String(routed.error || '').slice(0, 60) + '）') + '：退回通用子代理 general');
-            return await this._delegateToSubagentDomain('general', task, ctx.delegationChain ? { delegationChain: ctx.delegationChain, delegationExclude: ctx.delegationExclude, shouldStop: ctx.shouldStop } : undefined);
+        // 沒配到領域（路由失敗、或沒選出任何領域）：2026-12-04 使用者規則——有設定「預設領域」（主Domain偏好）就走它；沒設定才走最簡領域 general。
+        // 規則與測試見 renderer/src/chat/fallback_domain.js。不是丟錯誤給申請者、也不是挑登錄表第一個領域。
+        const fb = this._fallbackDomainModule().needsFallback(routed) ? this._pickFallbackDomain(ctx) : { key: null, why: 'routed' };
+        if (fb.key) {
+            const label = fb.why === 'preference' ? '預設領域' : '最簡領域';
+            if (progress) progress.finish('路由沒有選定領域：交給' + label + '（' + fb.key + '）');
+            this._log('🧭 路由' + (routed.ok ? '沒有選定領域' : '失敗（' + String(routed.error || '').slice(0, 60) + '）') + '：退回' + label + ' ' + fb.key + '（' + fb.why + '）');
+            return await this._delegateToSubagentDomain(fb.key, task, ctx.delegationChain ? { delegationChain: ctx.delegationChain, delegationExclude: ctx.delegationExclude, shouldStop: ctx.shouldStop } : undefined);
         }
         if (!routed.ok) {
             if (progress) progress.fail(routed.error || '路由失敗');
@@ -171029,7 +171066,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 el.appendChild(archiveEl);
             } });
         });
-        this.messages.forEach((msg) => plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }));
+        // 沒配到領域的工具呼叫與結果：連續的收進同一個「執行紀錄」框（見 _renderToolRunFrame）。
+        // 看不見工具過程（showInternalTrace 關閉）時整段不畫，跟原本 _renderSingleMessage 對工具訊息的規則一致。
+        const showTrace = this.advancedSettings.showInternalTrace === true;
+        const lastMsg = this.messages[this.messages.length - 1];
+        this._toolRunModule().groupToolRuns(this.messages).forEach((item) => {
+            if (!item.run) { const msg = item.msg; plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }); return; }
+            if (!showTrace) return;
+            const msgs = item.msgs, isLive = msgs[msgs.length - 1] === lastMsg;
+            plan.push({ owner: msgs[0], sig: 'toolrun' + (isLive ? '!' : '') + '|' + msgs.map((m) => this._chatMsgSig(m)).join('/'), build: (el) => this._renderToolRunFrame(msgs, el, isLive) });
+        });
         plan.forEach((p) => { if (p.sig == null) p.sig = this._chatMsgSig(p.owner); const c = nodeCache.get(p.owner); if (c && c.sig === p.sig && c.el.parentNode === chatBody) p.reuse = c.el; });
         // 不再需要的節點（訊息被改掉、被壓縮移走、整批重畫、或不是本函式管的雜物）先拿掉；拿掉前把解碼好的圖收起來，換上新節點時重用，圖不會閃一下。
         const keptImgs = new Map(), reused = new Set(plan.filter((p) => p.reuse).map((p) => p.reuse));
@@ -171232,6 +171278,81 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             mediaEl.currentTime = Number(seekEl.value);
             seeking = false;
         });
+    }
+
+    // 工具呼叫與工具結果的「執行紀錄」框（純函式在 renderer/src/chat/tool_run.js，嵌入後用 new Function 載入，只載入一次）。
+    // 沒有配到領域時，連續的工具呼叫與結果收進同一個框，外觀與領域進度卡片一致；框內一行一筆。
+    // 沒配到領域的退路（純函式在 renderer/src/chat/fallback_domain.js，嵌入後用 new Function 載入，只載入一次）
+    _fallbackDomainModule() {
+        if (!this._fallbackDomainMod) { const holder = { exports: {} }; new Function('module', FA_FALLBACK_DOMAIN_SRC)(holder); this._fallbackDomainMod = holder.exports; }
+        return this._fallbackDomainMod;
+    }
+    // 路由門檻訊息的純函式（renderer/src/chat/route_deadline.js，嵌入後用 new Function 載入，只載入一次）
+    _routeDeadlineModule() {
+        if (!this._routeDeadlineMod) { const holder = { exports: {} }; new Function('module', FA_ROUTE_DEADLINE_SRC)(holder); this._routeDeadlineMod = holder.exports; }
+        return this._routeDeadlineMod;
+    }
+    // 路由器回應判讀的純函式（renderer/src/chat/router_reply.js，嵌入後用 new Function 載入，只載入一次）
+    _routerReplyModule() {
+        if (!this._routerReplyMod) { const holder = { exports: {} }; new Function('module', FA_ROUTER_REPLY_SRC)(holder); this._routerReplyMod = holder.exports; }
+        return this._routerReplyMod;
+    }
+    _pickFallbackDomain(ctx) {
+        return this._fallbackDomainModule().pickFallbackDomainKey({ domains: this.domains, preference: this.advancedSettings.primaryDomainPreference, exclude: (ctx && ctx.delegationExclude) || [] });
+    }
+    // 根層級要呼叫某個工具時：照舊執行（run）、交給退路領域（delegate）、或這一輪已交出去（blocked）。規則見 fallback_domain.js 的 rootCallAction。
+    _rootCallAction(fnName) {
+        const route = this._compactRoute;
+        const routeHasDomain = !!(route && Array.isArray(route.domains) && route.domains.length);
+        const hasFallback = !!this._pickFallbackDomain({ delegationExclude: [] }).key;
+        return this._fallbackDomainModule().rootCallAction({ fnName, routeHasDomain, hasFallback, turnFallback: this._turnFallback || null });
+    }
+    // 執行 delegate：委派給退路領域，回傳給根層級的工具結果（JSON 字串）。blocked：這一輪已交出去，請它直接回答。
+    async _rootCallRedirect(act, fnName) {
+        if (act === 'blocked') return JSON.stringify({ ok: false, redirected: true, error: '這一輪已經交給「' + this._turnFallback.key + '」處理，結果在前面的工具結果裡。請直接根據那個結果回答使用者，不要再呼叫工具。' });
+        const fb = this._pickFallbackDomain({ delegationExclude: [] });
+        const task = String(this._currentTurnUserText || '').trim() || '請完成使用者的需求';
+        this._log('🧭 根層級要呼叫工具「' + fnName + '」，但這一輪沒配到領域：改交給' + (fb.why === 'preference' ? '預設領域' : '最簡領域') + '（' + fb.key + '）');
+        const result = await this._delegateToSubagentDomain(fb.key, task);
+        const ok = !!(result && result.ok);
+        this._turnFallback = { key: fb.key, ok };
+        const note = ok ? '已由「' + fb.key + '」領域完成；請直接根據這個結果回答使用者，不要再呼叫工具。' : '交給「' + fb.key + '」失敗，請依下面的錯誤決定怎麼做。';
+        return JSON.stringify(Object.assign({}, result || { ok: false, error: '委派沒有回傳結果' }, { redirected_to: fb.key, note }));
+    }
+    _toolRunModule() {
+        if (!this._toolRunMod) { const holder = { exports: {} }; new Function('module', FA_TOOL_RUN_SRC)(holder); this._toolRunMod = holder.exports; }
+        return this._toolRunMod;
+    }
+    _renderToolRunFrame(msgs, container, isLive) {
+        const T = this._toolRunModule();
+        const entries = T.runEntries(msgs, { clean: (s) => this._stripInlineBase64(s) });
+        const wrap = document.createElement('div');
+        wrap.className = 'fa-toolrun';
+        wrap.style.cssText = 'margin-bottom:12px; max-width:95%; padding:8px 12px; border-radius:8px; background:rgba(99,102,241,0.08); border:1px solid rgba(99,102,241,0.28); font-size:12px; color:#6366f1;';
+        const head = document.createElement('div');
+        head.style.cssText = 'font-weight:bold;';
+        head.textContent = (isLive ? '🔄 ' : '🔧 ') + '工具呼叫與結果';
+        const status = document.createElement('div');
+        status.style.cssText = 'margin-top:4px; opacity:0.85;';
+        status.textContent = isLive ? '執行中…' : '完成';
+        wrap.append(head, status);
+        // 折疊狀態記在這一框的第一則訊息上（WeakMap，訊息被丟掉就回收）；預設展開，同領域框
+        if (!this._toolRunOpenState) this._toolRunOpenState = new WeakMap();
+        const key = msgs[0];
+        const det = document.createElement('details');
+        det.style.cssText = 'margin-top:8px;';
+        det.open = this._toolRunOpenState.get(key) !== false;
+        det.addEventListener('toggle', () => { this._toolRunOpenState.set(key, det.open); });
+        const sum = document.createElement('summary');
+        sum.style.cssText = 'cursor:pointer; opacity:0.85;';
+        sum.textContent = '執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）';
+        const box = document.createElement('div');
+        box.style.cssText = 'margin-top:6px; max-height:320px; overflow:auto; font:11px/1.5 ui-monospace,Consolas,monospace; color:#475569; white-space:pre-wrap; word-break:break-word;';
+        box.textContent = entries.map((e) => e.line).join('\n');
+        det.append(sum, box);
+        wrap.appendChild(det);
+        container.appendChild(wrap);
+        if (isLive) box.scrollTop = box.scrollHeight;
     }
 
     // tw_stock_db客製: 從 _renderMessageHistory() 拆出來的單則訊息渲染邏輯
