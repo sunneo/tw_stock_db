@@ -28,7 +28,6 @@ function logLine(s) {
 }
 
 app.whenReady().then(async () => {
-  logLine("START ep=" + EP + " model=" + MODEL);
   const srv = http.createServer((q, r) => {
     const p = decodeURIComponent(q.url.split("?")[0]);
     if (p === "/") { r.setHeader("content-type", "text/html"); r.end("<html><body>qwen-bench</body></html>"); return; }
@@ -63,6 +62,23 @@ app.whenReady().then(async () => {
     const med = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
     const row = { ep: cfg.ep, model: cfg.model, prompt: P.prompt, nNew: cfg.nNew };
     const eps = cfg.ep === 'wasm' ? ['wasm'] : cfg.ep === 'webgpu' ? ['webgpu'] : [{ name: 'webnn', deviceType: cfg.ep.slice(6) }];
+    const pfFail = (m) => { blog("PREFLIGHT FAIL " + m); throw new Error("PREFLIGHT FAIL " + m); };
+    const pfDev = cfg.ep.startsWith("webnn-") ? cfg.ep.slice(6) : null;
+    if (pfDev) {
+      if (typeof navigator.ml === "undefined") pfFail("(1) navigator.ml 不存在（WebNN 功能旗標未啟用）");
+      try { await navigator.ml.createContext({ deviceType: pfDev }); } catch (e) { pfFail("(2) createContext(" + pfDev + ") 失敗: " + ((e && e.message) || e)); }
+    }
+    try {
+      const tb = new Uint8Array(await (await fetch("/qwen3-bench/preflight-add.onnx")).arrayBuffer());
+      const ts = await ort.InferenceSession.create(tb, { executionProviders: eps, graphOptimizationLevel: "all" });
+      const xv = new ort.Tensor("float32", Float32Array.from([1, 2, 3, 4]), [1, 4]);
+      await ts.run({ x: xv, y: xv });
+      await ts.release();
+    } catch (e) { pfFail("(3) 1-op 模型以 " + cfg.ep + " 建立或執行失敗: " + ((e && e.message) || e)); }
+    const pfT = { int64: new ort.Tensor("int64", BigInt64Array.from([1n]), [1]), float32: new ort.Tensor("float32", Float32Array.from([1]), [1]) };
+    if (pfT.int64.type !== "int64" || pfT.float32.type !== "float32") pfFail("(4) 建構張量型別不符");
+    blog("PREFLIGHT OK ep=" + cfg.ep + (pfDev ? " device=" + pfDev : ""));
+    blog("START ep=" + cfg.ep + " model=" + cfg.model);
     let ref = null;
     if (cfg.refIn) { ref = await (await fetch('/' + cfg.refIn)).json(); blog('ref loaded ' + cfg.refIn); }
     try {
@@ -80,9 +96,13 @@ app.whenReady().then(async () => {
       const pastNames = inN.filter((n) => /^past_key_values/.test(n));
       const kvMeta = sess.inputMetadata ? sess.inputMetadata.find((m) => m.name === pastNames[0]) : null;
       const kvType = (kvMeta && kvMeta.type) || 'float32';
-      const H = kvMeta && typeof kvMeta.dims[1] === 'number' ? kvMeta.dims[1] : 8;
-      const D = kvMeta && typeof kvMeta.dims[3] === 'number' ? kvMeta.dims[3] : 128;
+      const H = kvMeta && kvMeta.dims && typeof kvMeta.dims[1] === 'number' ? kvMeta.dims[1] : 8; // Qwen3-0.6B：8 個 KV 頭
+      const D = kvMeta && kvMeta.dims && typeof kvMeta.dims[3] === 'number' ? kvMeta.dims[3] : 128; // head dim 128
       row.kvType = kvType; row.kvShape = [H, D]; row.layers = pastNames.length / 2;
+      const pfMeta = (name, want) => { const m = sess.inputMetadata ? sess.inputMetadata.find((q) => q.name === name) : null; if (!m) pfFail("(4) 模型沒有輸入 " + name); if (m.type !== want) pfFail("(4) 輸入 " + name + " 模型型別 " + m.type + "，建構的是 " + want); };
+      ["input_ids", "attention_mask", "position_ids"].forEach((n) => pfMeta(n, "int64"));
+      pastNames.forEach((n) => pfMeta(n, kvType));
+      blog("dtype check OK kvType=" + kvType + " ids=int64");
       const emptyKv = () => pastNames.map(() => new ort.Tensor(kvType, kvType === 'float16' ? mkHalf(0) : new Float32Array(0), [1, H, 0, D]));
       const presentOf = (n) => n.replace(/^past_key_values/, 'present');
       async function step(ids, past, pastLen) {
