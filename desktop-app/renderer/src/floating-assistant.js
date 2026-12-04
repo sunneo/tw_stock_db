@@ -1569,7 +1569,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     file_access_points: {
         enabled: true,
         label: '使用者授權的檔案存取點（File Access Point）',
-        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_apply_patch', 'fap_write_file', 'fap_find_file', 'fap_copy_from_storage', 'fap_copy_to_storage', 'fap_download_url', 'parse_uploaded_file', 'transcribe_media'],
+        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_apply_patch', 'fap_write_file', 'fap_find_file', 'fap_overview', 'fap_copy_from_storage', 'fap_copy_to_storage', 'fap_download_url', 'parse_uploaded_file', 'transcribe_media'],
         systemPrompt: '你是一個專門操作使用者授權的File Access Point（真實磁碟資料夾，不是persistentStorage/FileCache那套上傳檔案系統）的子任務助理。先用list_file_access_points確認有哪些已授權的資料夾（拿到id/label/real_path_hint/permission）。**使用者描述要操作哪個資料夾時，可能用三種方式講，你都要能對應到正確的File Access Point，不要因為使用者沒有直接講「fap:」開頭就放棄**：1) 直接講完整路徑（例如「/home/user/Shared/StepAction」或「D:\\Projects\\StepAction」）——比對每個access point的real_path_hint欄位，找出使用者講的路徑跟哪個real_path_hint相同、或使用者的路徑是以某個real_path_hint結尾/該real_path_hint是使用者路徑的子路徑；2) 直接用「fap:名稱」格式；3) 只講別名/資料夾名稱（例如「StepAction」）——比對label欄位。real_path_hint是使用者自己選填的，不是每個access point都一定有填，如果比對不到任何一個，才明確告知使用者「目前沒有找到對應的已授權資料夾，可以到Advance Settings的檔案存取管理新增，或者告訴我正確的別名」，不要一開始就用「沒有權限」這種話直接拒絕、也不要跳過list_file_access_points直接放棄。找到對應的access point後，用它的label或id組成「fap:<名稱或id>[/<路徑>]」格式的ref，交給fap_list_files/fap_find_file瀏覽/搜尋、fap_read_file讀純文字檔案內容、fap_write_file寫入純文字——這幾個工具的ref參數格式統一是「fap:<名稱或id>[/<路徑>]」，例如「fap:我的筆記/2026/todo.txt」。fap_read_file只支援純文字格式；**任何格式的二進位檔案（MP3/MP4/xlsx/pdf/pptx/圖片等）要在File Access Point跟persistentStorage之間搬動，用fap_copy_from_storage（persistentStorage→File Access Point，可選move=true變成真正移動）／fap_copy_to_storage（File Access Point→persistentStorage，讓fap_read_file讀不了的二進位檔案能改用parse_uploaded_file/transcribe_media等既有工具處理）**，不要嘗試用fap_read_file讀二進位內容再用fap_write_file寫回去，那樣會把內容當文字損毀。fap_download_url可以直接把一個網址的內容下載寫進File Access Point（受目標網站CORS限制，不是每個網址都抓得到）。fap_write_file/fap_copy_from_storage/fap_download_url都是真正的磁碟寫入，執行前務必先跟使用者確認要寫的內容/來源跟目標路徑，不要自作主張覆蓋重要檔案。如果某個File Access Point的permission不是"granted"，直接呼叫該工具即可——系統會自動在畫面上跳出一個授權對話框讓使用者當場點擊同意（不用先叫使用者去Advance Settings），呼叫會停在那裡等使用者回應；如果使用者在對話框裡選了拒絕，工具會回報明確的錯誤，屆時再如實告知使用者拒絕了授權。**要改既有檔案的某幾行（程式碼、字幕、設定檔）一律用fap_apply_patch（unified diff，跟git patch同格式），不要用fap_write_file整份覆寫**：流程=fap_read_file分頁（offset/start_line）把要改的區段讀完整→照讀到的內容手寫diff（context行逐字複製）→fap_apply_patch（可先check_only:true乾跑）→再fap_read_file讀回修改處確認結構正確；patch失敗（ok:false）就看stderr、重新讀檔後重寫，不要直接改用整份覆寫。fap_write_file只用在新增檔案，或使用者明確要求整份重寫。git相關操作（clone/pull/commit/push一個repo到某個File Access Point資料夾）不歸這個domain管，改委派給git_operations domain。',
     },
     git_operations: {
@@ -1595,7 +1595,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     coding: {
         enabled: true,
         label: '程式設計（評估／需求分析／設計計畫／git patch實作／語法檢查／測試／發佈，可中斷恢復）',
-        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_overview', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
         systemPrompt: _faBuildCodingSystemPrompt({ kind: 'web' }),
     },
     // tw_stock_db客製: 2026-09-20使用者要求——skills domain：建立Claude格式的skill（SKILL.md＋scripts/references）。
@@ -1635,7 +1635,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     research: {
         enabled: true,
         label: '研究／程式碼與檔案分析（唯讀，不修改/不執行）',
-        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
+        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'fap_overview', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
         systemPrompt: '你是一個專門做「研究/分析」的子任務助理——讀懂一批檔案（原始碼、文件、設定檔）並產出理解/報告，刻意不給任何寫入/執行類工具（不能寫入File Access Point、不能執行程式）。**收到任務的第一件事：判斷使用者真正想要的是「修改/實作」還是「分析/理解」**。如果任務明顯是要新增功能、修bug、改程式碼、寫新檔案，那不是這個domain該做的事——直接在回應裡明確指出「這個任務需要實際修改/執行，不是單純分析」，讓委派端知道應該改委派給有寫入能力的domain（File Access Point用file_access_points，桌面版真實磁碟用desktop_ops），不要自己勉強上，也不要因為手上沒有寫入工具就直接放棄不回答。如果任務是要看懂/摘要/抓出設計脈絡/找出可能的問題點，才是這個domain的範圍：先用list_file_access_points/fap_list_files摸清楚有哪些檔案跟目錄結構，再用fap_read_file/fap_find_file實際讀取內容——大檔案改用summarize_large_text，不要自己手動分段閱讀；使用者上傳的檔案用list_uploaded_files/parse_uploaded_file。花時間多讀、多思考再給出有條理的分析結論，不要只憑檔名/目錄結構猜測內容、也不要看了一兩個檔案就倉促下結論。',
     },
     docgen: {
@@ -1852,7 +1852,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
 // ============================================================
 const FA_PROG_COMMON_TOOLS = [
     'playbook_state', 'programming_domains', 'sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'language_explore',
-    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
+    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_overview', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
     'git_inspect', 'git_commit', 'coding_run_check', 'coding_run_tests',
     'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'job_run', 'job_gui', 'job_list', 'job_stop', 'browser_search', 'fetch_web_page',
 ];
@@ -55376,7 +55376,7 @@ const holder = {};
     // 程式設計相關領域（coding 與 11 個 prog_*）幾乎共用同一組約 28 個工具。依「階段」分成幾個共用的子領域（每個 ≤ 12 個工具）：
     // 探索 → 讀懂 → 研究 → 試驗 → 修改 → 驗證 → CI → 設計 → 日誌。協調者（原本的領域）只留自己的狀態工具與專屬工具，用 delegate_subtask 把階段交給子領域。
     const PHASE_GROUPS = {
-        ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
+        ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_overview', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
         ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
         ph_research: { phase: 'research', label: '階段・查資料與學新語言：知識卡、網路搜尋、抓網頁', tools: ['language_explore', 'programming_knowledge', 'browser_search', 'fetch_web_page'] },
         ph_sandbox: { phase: 'experiment', label: '階段・試驗：沙盒（HTML／Worker／Python／模擬後端）與腳本執行', tools: ['sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'python_execute', 'bash_execute'] },
@@ -80722,6 +80722,128 @@ const MODEL_ROW_STRING_FIELDS = ['reasoning_effort'];
 // 安全上限，避免使用者授權了一個極大的資料夾（例如整個使用者家目錄）時
 // 搜尋卡死/掃到天荒地老。三個上限任一觸發就停止，回傳目前已經找到的結果
 // 並標記truncated:true。
+/* FAPOVERVIEW-BEGIN */
+const FaFapOverview = (function () {
+const holder = {};
+(function (module, self) {
+// File Access Point 目錄概覽的純函式（無 DOM；UMD）。
+// 給 fap_overview（目錄概覽）與 fap_find_file（萬用字元列全部、預設略過雜訊目錄）共用。
+// 走訪（讀磁碟）在 floating-assistant.js 做；這裡只做「略過哪些」「怎麼摘要」「專案說明檔挑哪些」「開頭截取」。
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory();
+    else root.FaFapOverview = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+    'use strict';
+
+    // 預設略過：版本庫、套件目錄、建置輸出、快取。名稱完全相符就略過。
+    const SKIP_NAMES = new Set([
+        '.git', 'node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '__pycache__',
+        '.venv', 'venv', '.cache', 'coverage', 'target', '.gradle', '.idea', '.vscode',
+        '.pytest_cache', '.mypy_cache', '.tox', '.parcel-cache', '.turbo',
+    ]);
+    // 以相對路徑（從存取點根算起、用 / 分隔）前綴略過：AI 工具的工作樹副本會讓搜尋結果全是重複雜訊。
+    const SKIP_REL_PREFIXES = ['.claude/worktrees'];
+
+    // 專案說明與設定檔（只看存取點根目錄）。順序就是回傳順序。
+    const PROJECT_DOCS = [
+        'README.md', 'README.rst', 'README.txt', 'README', 'CLAUDE.md', 'AGENTS.md',
+        'package.json', 'requirements.txt', 'pyproject.toml', 'setup.py', 'setup.cfg',
+        'Cargo.toml', 'go.mod', 'pom.xml', 'build.gradle', 'CMakeLists.txt', 'composer.json',
+        'Gemfile', 'Makefile', 'Dockerfile', 'docker-compose.yml',
+    ];
+
+    function normRel(p) { return String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, ''); }
+
+    // 要不要略過這個項目。name＝單一段名稱；relPath＝從存取點根算起的完整相對路徑（可省略，只比名稱）。
+    function shouldSkip(name, relPath) {
+        if (SKIP_NAMES.has(String(name || ''))) return true;
+        const rp = normRel(relPath || name);
+        return SKIP_REL_PREFIXES.some((p) => rp === p || rp.indexOf(p + '/') === 0);
+    }
+
+    // 萬用：空字串、*、.、**、*.* 都代表「列全部」（回 true）。
+    function isMatchAll(query) {
+        const q = String(query == null ? '' : query).trim();
+        return q === '' || q === '*' || q === '.' || q === '**' || q === '*.*';
+    }
+
+    // entries＝[{rel:'src/a.js', type:'file'|'directory'}]（rel 從概覽起點算、用 /）。
+    // 回傳 { lines, text, totalFiles, totalDirs, exts, truncated }。
+    // depth＝顯示到第幾層（1＝只列第一層資料夾）；更深的檔案併入上層的計數，不逐一列。
+    // maxLines＝行數上限，超過就截斷並寫明剩幾行沒列。
+    function summarize(entries, opts) {
+        const o = opts || {};
+        const depth = Math.max(1, Math.floor(Number(o.depth) || 3));
+        const maxLines = Math.max(10, Math.floor(Number(o.maxLines) || 200));
+        const dirs = new Map(); // 相對路徑 → { files, dirs }（直接子項數）
+        const ensure = (p) => { if (!dirs.has(p)) dirs.set(p, { files: 0, dirs: 0 }); return dirs.get(p); };
+        ensure('');
+        let totalFiles = 0, totalDirs = 0;
+        const extCount = new Map();
+        for (const e of (entries || [])) {
+            const rel = normRel(e && e.rel);
+            if (!rel) continue;
+            const parts = rel.split('/');
+            for (let i = 1; i < parts.length; i++) ensure(parts.slice(0, i).join('/'));
+            const parent = parts.slice(0, -1).join('/');
+            if (e.type === 'directory') { ensure(rel); ensure(parent).dirs++; totalDirs++; }
+            else {
+                ensure(parent).files++; totalFiles++;
+                const dot = parts[parts.length - 1].lastIndexOf('.');
+                const ext = dot > 0 ? parts[parts.length - 1].slice(dot).toLowerCase() : '(無副檔名)';
+                extCount.set(ext, (extCount.get(ext) || 0) + 1);
+            }
+        }
+        const exts = Array.from(extCount.entries()).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([ext, count]) => ({ ext, count }));
+
+        const rootInfo = dirs.get('');
+        const all = [`（存取點根目錄）：${rootInfo.files} 個檔案、${rootInfo.dirs} 個子資料夾`];
+        const keys = Array.from(dirs.keys()).filter((k) => k !== '' && k.split('/').length <= depth).sort();
+        for (const k of keys) {
+            const info = dirs.get(k);
+            const segs = k.split('/');
+            const indent = '  '.repeat(segs.length - 1);
+            const deeper = info.dirs > 0 && segs.length === depth;
+            const counts = `${info.files} 個檔案` + (info.dirs ? `、${info.dirs} 個子資料夾` : '');
+            all.push(`${indent}${segs[segs.length - 1]}/（${counts}${deeper ? '；更深層未展開' : ''}）`);
+        }
+        let truncated = false;
+        let lines = all;
+        if (all.length > maxLines) {
+            truncated = true;
+            lines = all.slice(0, maxLines - 1);
+            lines.push(`…（還有 ${all.length - (maxLines - 1)} 行沒列：縮小 depth，或用 fap_overview 的 ref 指定子資料夾）`);
+        }
+        return { lines, text: lines.join('\n'), totalFiles, totalDirs, exts, truncated };
+    }
+
+    // 從存取點根目錄的檔名清單挑出專案說明／設定檔，依 PROJECT_DOCS 的順序回傳（大小寫不敏感，回傳實際檔名）。
+    function pickDocs(rootNames) {
+        const byLower = new Map();
+        for (const n of (rootNames || [])) byLower.set(String(n).toLowerCase(), String(n));
+        const out = [];
+        for (const d of PROJECT_DOCS) { const hit = byLower.get(d.toLowerCase()); if (hit) out.push(hit); }
+        return out;
+    }
+
+    // 開頭截取：最多 maxChars 字元與 maxLines 行；回傳 { text, truncated, totalChars }。
+    function headOf(text, maxChars, maxLines) {
+        const s = String(text == null ? '' : text);
+        const mc = Math.max(200, Math.floor(Number(maxChars) || 2500));
+        const ml = Math.max(5, Math.floor(Number(maxLines) || 60));
+        let out = s.split(/\r?\n/).slice(0, ml).join('\n');
+        let truncated = out.length < s.length && s.length > 0;
+        if (out.length > mc) { out = out.slice(0, mc); truncated = true; }
+        return { text: out, truncated, totalChars: s.length };
+    }
+
+    return { SKIP_NAMES, SKIP_REL_PREFIXES, PROJECT_DOCS, shouldSkip, isMatchAll, summarize, pickDocs, headOf };
+});
+
+}).call(null, undefined, holder);
+return holder.FaFapOverview;
+})();
+/* FAPOVERVIEW-END */
 const FAP_FIND_MAX_RESULTS = 200;
 const FAP_FIND_MAX_SCAN = 5000;
 const FAP_FIND_MAX_DEPTH = 8;
@@ -87618,7 +87740,7 @@ const FaDeckTools = (function () {
     // 領域登記用的工具名稱（子任務只看得到這些）
     const DOMAIN_TOOLS = ['generate_image', 'browser_get_elements', 'render_presentation', 'begin_presentation', 'add_chapters', 'finish_presentation', 'define_snippet', 'verify_presentation', 'article_outline', 'article_section', 'get_presentation_topic',
         'get_presentation_yaml', 'open_existing_presentation', 'list_source_images', 'cute_picture', 'make_object_sprite', 'make_character_sprite', 'pixel_art', 'import_uploaded_image', 'import_image_url', 'find_photo', 'emoji_picture', 'svg_picture', 'import_fap_image', 'get_3d_scene_topic',
-        'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_read_file',
+        'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'fap_overview', 'fap_read_file',
         'repo_ask', 'repo_read_doc',
         // 讀懂 pptx 與其他技能、照著做：pptx 轉草稿、抽圖、看圖、讀技能；要蒐集網頁畫面時用瀏覽器工具（有連線才可用）
         'list_remote_machines', 'delegate_to_machine', 'render_chart', 'pptx_to_deck', 'extract_pptx_images', 'interpret_image', 'skill_list', 'skill_read',
@@ -116205,7 +116327,8 @@ ${fnData.code}
             '申請你清單上沒有、但「其他可申請的工具」索引裡列出的工具。可以用一句話描述要做什麼（description），或直接給精確工具名（names）；成功後那些工具加進你的清單，下一步就能直接呼叫。描述不夠明確時會回一道字母選擇題，照 how 再呼叫一次並帶 choice。',
             async function (rawArgs) {
                 let parsed = {}; try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
-                if (!String(parsed.description || parsed.need || '').trim() && !(Array.isArray(parsed.names) ? parsed.names.length : parsed.names)) return JSON.stringify({ ok: false, error: '請給 description（你要做什麼）或 names（工具名稱）' });
+                // 只帶 choice（字母）回答上一次的選擇題時放行：description 與 names 由 _compactRequest 從待答題取回（根因修正 2026-12-04）
+                if (!String(parsed.description || parsed.need || '').trim() && !(Array.isArray(parsed.names) ? parsed.names.length : parsed.names) && !(parsed.choice && this._cixChoice)) return JSON.stringify({ ok: false, error: '請給 description（你要做什麼）或 names（工具名稱）' });
                 const have = this._getRootToolNames() || []; const res = this._compactRequest(parsed, have);
                 if (res.added_tools && res.added_tools.length) { this._compactExtra = this._compactExtra || new Set(); const real = res.added_tools.filter((n) => this.tools[n] || this._getCombinedToolEntries([n]).length); real.forEach((n) => this._compactExtra.add(n)); res.added_tools = real; this._intentPlanCache = null; this._log('🧭 壓縮索引：補進 ' + real.join('、')); this._intentRefreshPrompt(); }
                 return JSON.stringify(res);
@@ -116318,6 +116441,7 @@ ${fnData.code}
                 let parsed = {};
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const ref = String(parsed.ref || '').trim();
+                const cont = await this._fapContinueFromArgs(parsed); if (cont) return cont;
                 if (!ref) return JSON.stringify({ ok: false, error: '缺少ref參數（格式：fap:<名稱或id>[/<路徑>]，用list_file_access_points查詢可用的名稱）' });
                 try {
                     return JSON.stringify(await this._fapListFiles(ref));
@@ -116483,23 +116607,48 @@ ${fnData.code}
             }, required: ['url', 'ref'], additionalProperties: false }
         );
 
-        registerOptional('fap_find_file',
-            '在一個File Access Point（真實磁碟資料夾）底下遞迴搜尋檔名包含指定關鍵字的檔案/資料夾（不分大小寫、子字串比對）。有安全上限（最多掃5000個項目/找200筆結果/往下8層），超過會截斷並標記truncated:true。ref格式：`fap:<名稱或id>[/<起始路徑>]`（起始路徑留空＝從根目錄開始搜尋）。參數: {"ref":"fap:我的筆記", "query":"todo"}',
+        registerOptional('fap_overview',
+            '【接手或了解一個資料夾（File Access Point）先用這個】一次給出目錄概覽：每層資料夾的檔案數與子資料夾數（預設3層）、副檔名統計、以及根目錄專案說明／設定檔的開頭（README、package.json、requirements.txt、pyproject.toml、Makefile 等）。自動略過 .git、node_modules、建置輸出與 .claude/worktrees，有掃描與行數上限。不要用 fap_find_file 或 fap_list_files 一頁頁翻來列全部。ref 格式：`fap:<名稱或id>[/<子路徑>]`。參數: {"ref":"fap:我的專案","depth":3}',
             async function (rawArgs) {
                 let parsed = {};
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const ref = String(parsed.ref || '').trim();
+                if (!ref) return JSON.stringify({ ok: false, error: '缺少ref參數（格式：fap:<名稱或id>[/<子路徑>]，用list_file_access_points查詢可用的名稱）' });
+                try {
+                    return JSON.stringify(await this._fapOverview(ref, { depth: parsed.depth, includeSkipped: !!parsed.include_skipped }));
+                } catch (err) {
+                    return JSON.stringify({ ok: false, error: String(err.message || err) });
+                }
+            },
+            { type: 'object', properties: {
+                ref: { type: 'string', description: '格式：fap:<名稱或id>[/<子路徑>]' },
+                depth: { type: 'number', description: '顯示到第幾層（1–6，預設3）' },
+                include_skipped: { type: 'boolean', description: 'true＝連 .git、node_modules、建置輸出都列（預設 false）' },
+            }, required: ['ref'], additionalProperties: false }
+        );
+
+        registerOptional('fap_find_file',
+            '【要了解整個資料夾或接手專案，先用 fap_overview（目錄概覽），不要用這個工具翻頁列全部】query 留空或給 * 代表列全部（預設略過 .git、node_modules、建置輸出、.claude/worktrees）。翻下一頁：把上一筆回應的 continue 欄位原樣放進參數 continue（不要改 ref／query，也不要重新搜尋）。在一個File Access Point（真實磁碟資料夾）底下遞迴搜尋檔名包含指定關鍵字的檔案/資料夾（不分大小寫、子字串比對）。有安全上限（最多掃5000個項目/找200筆結果/往下8層），超過會截斷並標記truncated:true。ref格式：`fap:<名稱或id>[/<起始路徑>]`（起始路徑留空＝從根目錄開始搜尋）。參數: {"ref":"fap:我的筆記", "query":"todo"}',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                const ref = String(parsed.ref || '').trim();
+                const cont = await this._fapContinueFromArgs(parsed); if (cont) return cont;
                 if (!ref) return JSON.stringify({ ok: false, error: '缺少ref參數（格式：fap:<名稱或id>[/<路徑>]）' });
                 try {
-                    return JSON.stringify(await this._fapFindFile(ref, parsed.query));
+                    const res = await this._fapFindFile(ref, parsed.query, { includeSkipped: !!parsed.include_skipped });
+                    const note = this._fapRepeatNote('find', ref + '|' + String(parsed.query || '')); if (note) res.repeat_hint = note;
+                    return JSON.stringify(res);
                 } catch (err) {
                     return JSON.stringify({ ok: false, error: String(err.message || err) });
                 }
             },
             { type: 'object', properties: {
                 ref: { type: 'string', description: '格式：fap:<名稱或id>[/<起始路徑>]' },
-                query: { type: 'string', description: '要搜尋的檔名關鍵字（子字串、不分大小寫）' },
-            }, required: ['ref', 'query'], additionalProperties: false }
+                query: { type: 'string', description: '要搜尋的檔名關鍵字（子字串、不分大小寫）；留空或 * 代表列全部' },
+                continue: { type: 'string', description: '續頁：上一筆回應的 continue 欄位原樣貼回（不要改 ref／query）' },
+                include_skipped: { type: 'boolean', description: 'true＝連 .git、node_modules、建置輸出都列' },
+            }, required: ['ref'], additionalProperties: false }
         );
 
         // tw_stock_db客製: 2026-09-15使用者要求——git_operations，6個git工具
@@ -121813,19 +121962,95 @@ ${fnData.code}
         return { ok: true, access_point: rec.label, filename, sizeBytes: blob.size, source_url: u };
     }
 
-    async _fapFindFile(ref, query) {
+    // 續頁（根因修正 2026-12-04）：AI 把上一筆回應的 continue（big_content({...})）原樣當成
+    // 搜尋工具的參數送回；舊版這個欄位被忽略，搜尋又重跑一次，產生新的 bc_N、又從第 1 頁開始，
+    // 永遠翻不完。現在直接轉交 big_content 的 page 動作，接在上一頁後面，不重新搜尋。
+    async _fapContinueFromArgs(parsed) {
+        const c = parsed && parsed.continue;
+        if (c == null || c === '') return null;
+        let args = null;
+        if (typeof c === 'object') args = c;
+        else { const m = String(c).match(/big_content\s*\(\s*(\{[\s\S]*\})\s*\)/); if (m) { try { args = JSON.parse(m[1]); } catch (_) { args = null; } } }
+        if (!args || !args.id) return JSON.stringify({ ok: false, error: '續頁參數看不懂：請把上一筆回應的 continue 欄位原樣放進來（格式 big_content({"id":"bc_N","action":"page","cursor":"…"})），或直接呼叫 big_content 工具。' });
+        const bc = this.tools && this.tools.big_content;
+        if (!bc || typeof bc.callback !== 'function') return JSON.stringify({ ok: false, error: '找不到 big_content 工具，無法續頁' });
+        const out = await bc.callback.call(this, JSON.stringify(args));
+        const note = this._fapRepeatNote('continue', String(args.id));
+        return note ? String(out) + '\n\n【提示】' + note : out;
+    }
+
+    // 同一個工具、同一組參數連續呼叫超過門檻就提示改用目錄概覽。門檻依模型脈絡大小比例縮放（不寫死）：
+    // 脈絡每 16k token 給 1 次，下限 3、上限 12。
+    _fapRepeatNote(kind, key) {
+        const prev = this._fapRepeat || null;
+        const n = prev && prev.kind === kind && prev.key === key ? prev.n + 1 : 1;
+        this._fapRepeat = { kind, key, n };
+        const ctx = Number(this._getGenerationSettings().contextWindowTokens) || 32000;
+        const limit = Math.max(3, Math.min(12, Math.floor(ctx / 16000)));
+        if (n < limit) return null;
+        return `同一個搜尋／續頁已經連續呼叫 ${n} 次（門檻 ${limit}，依模型脈絡大小自動調整）。別再一頁頁翻：改用 fap_overview（目錄概覽）看整體結構，或換更精確的 query。`;
+    }
+
+    // 目錄概覽（fap_overview）：走訪存取點（有掃描上限、預設略過雜訊目錄），摘要成每層的計數、副檔名統計，
+    // 並附根目錄專案說明／設定檔的開頭。摘要純函式在 tools/fap_overview_core.js（有測試）。
+    async _fapOverview(ref, opts = {}) {
         const { rec, dirHandle, path } = await this._resolveFapDirectory(ref, { mode: 'read' });
-        const q = String(query || '').trim().toLowerCase();
-        if (!q) throw new Error('缺少query參數（要搜尋的檔名關鍵字）');
+        const depth = Math.max(1, Math.min(6, Math.floor(Number(opts.depth) || 3)));
+        const includeSkipped = !!opts.includeSkipped;
+        const MAX_SCAN = 4000, MAX_WALK_DEPTH = 12;
+        const entries = [], rootNames = [];
+        let scanned = 0, skippedEntries = 0, scanTruncated = false;
+        const walk = async (handle, rel, d) => {
+            for await (const [name, child] of handle.entries()) {
+                if (scanned >= MAX_SCAN) { scanTruncated = true; return; }
+                const crel = rel ? `${rel}/${name}` : name;
+                const full = path ? `${path}/${crel}` : crel;
+                if (!includeSkipped && FaFapOverview.shouldSkip(name, full)) { skippedEntries++; continue; }
+                scanned++;
+                if (!rel) rootNames.push(name);
+                if (child.kind === 'directory') {
+                    entries.push({ rel: crel, type: 'directory' });
+                    if (d < MAX_WALK_DEPTH) await walk(child, crel, d + 1);
+                } else {
+                    entries.push({ rel: crel, type: 'file' });
+                }
+            }
+        };
+        await walk(dirHandle, '', 0);
+        const sum = FaFapOverview.summarize(entries, { depth, maxLines: 200 });
+        const docs = [];
+        for (const nm of FaFapOverview.pickDocs(rootNames)) {
+            try {
+                const file = await (await dirHandle.getFileHandle(nm)).getFile();
+                if (file.size > 2 * 1024 * 1024) { docs.push({ name: nm, size: file.size, note: '檔案太大，只列名稱；要看內容用 fap_read_file 分段讀' }); continue; }
+                const h = FaFapOverview.headOf(await file.text(), 2500, 60);
+                docs.push({ name: nm, size: file.size, head: h.text, truncated: h.truncated });
+            } catch (err) { docs.push({ name: nm, error: String(err.message || err) }); }
+        }
+        const truncated = scanTruncated || sum.truncated;
+        return {
+            ok: true, access_point: rec.label, path: path || '', depth, scanned, skipped_entries: skippedEntries,
+            total_files: sum.totalFiles, total_dirs: sum.totalDirs, exts: sum.exts,
+            tree: sum.text, docs, truncated,
+            hint: truncated ? `結果被截斷（掃描上限 ${MAX_SCAN} 項或行數上限）：用 ref 指定子資料夾（fap:<名稱>/<子路徑>）再看，或把 depth 調小。` : undefined,
+            next: '要看某個子資料夾就把 ref 改成 fap:<名稱>/<子路徑>；要讀檔用 fap_read_file；要找檔名用 fap_find_file。',
+        };
+    }
+
+    async _fapFindFile(ref, query, opts = {}) {
+        const { rec, dirHandle, path } = await this._resolveFapDirectory(ref, { mode: 'read' });
+        const matchAll = FaFapOverview.isMatchAll(query);
+        const q = matchAll ? '' : String(query).trim().toLowerCase();
         const matches = [];
-        let scanned = 0;
+        let scanned = 0, skippedEntries = 0;
         const walk = async (handle, relPath, depth) => {
             if (matches.length >= FAP_FIND_MAX_RESULTS || scanned >= FAP_FIND_MAX_SCAN || depth > FAP_FIND_MAX_DEPTH) return;
             for await (const [name, childHandle] of handle.entries()) {
                 if (matches.length >= FAP_FIND_MAX_RESULTS || scanned >= FAP_FIND_MAX_SCAN) return;
-                scanned++;
                 const childRelPath = relPath ? `${relPath}/${name}` : name;
-                if (name.toLowerCase().includes(q)) {
+                if (!opts.includeSkipped && FaFapOverview.shouldSkip(name, childRelPath)) { skippedEntries++; continue; }
+                scanned++;
+                if (matchAll || name.toLowerCase().includes(q)) {
                     matches.push({ ref: `fap:${rec.label}/${childRelPath}`, name, type: childHandle.kind === 'file' ? 'file' : 'directory' });
                 }
                 if (childHandle.kind === 'directory' && depth < FAP_FIND_MAX_DEPTH) {
@@ -121835,8 +122060,9 @@ ${fnData.code}
         };
         await walk(dirHandle, path, 0);
         return {
-            ok: true, access_point: rec.label, query, scanned, matches,
+            ok: true, access_point: rec.label, query: matchAll ? '(全部)' : q, scanned, skipped_entries: skippedEntries, matches,
             truncated: matches.length >= FAP_FIND_MAX_RESULTS || scanned >= FAP_FIND_MAX_SCAN,
+            hint: (matches.length >= FAP_FIND_MAX_RESULTS || scanned >= FAP_FIND_MAX_SCAN) ? '結果被上限截斷：要看整體結構請用 fap_overview（目錄概覽）；要找特定檔名就縮小 query。' : undefined,
         };
     }
 
@@ -134848,6 +135074,10 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
     }
     // 申請：names（精確名稱，照舊）與／或 description（自然語言）。回傳給模型的 JSON 字串。沒把握不悄悄猜：回字母選擇題讓模型選。
     _compactRequest(parsed, alreadyHave) {
+        // 只帶 choice 回答：沿用上一次待答題的 description 與 names（伺服器端記住，不靠模型重述）
+        if (parsed && parsed.choice && this._cixChoice && !String(parsed.description || parsed.need || '').trim() && !(parsed.names && [].concat(parsed.names).length)) {
+            parsed = Object.assign({}, parsed, { description: this._cixChoice.desc, names: this._cixChoice.names || [] });
+        }
         const index = this._compactIndex(); const have = new Set(alreadyHave || []); const names = [].concat(Array.isArray(parsed.names) ? parsed.names : (parsed.names ? [parsed.names] : [])).map(String);
         let desc = String(parsed.description || parsed.need || '').trim(); const out = { ok: true };
         let load = []; if (names.length) { const r = FaCompactIndex.resolve(index, { names }); load = r.names.slice(); if (r.notFound.length) { out.not_found = r.notFound; const near = this._compactNearest(r.notFound); if (Object.keys(near).length) out.did_you_mean = near; if (!desc) desc = r.notFound.join(' ').replace(/[_\-]+/g, ' '); } } // 編出來的工具名：給最接近的真工具；沒給描述就拿名字當描述
@@ -134857,7 +135087,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             if (parsed.choice) { const sel0 = (this._cixChoice && this._cixChoice.key === ckey) ? { choices: this._cixChoice.choices } : FaCompactIndex.select(index, desc, { exclude: Array.from(have) }); const picked = FaCompactIndex.answer(sel0, parsed.choice); if (picked && picked.length) load = load.concat(picked); else if (picked) out.note = '沒有合適的工具：用現有工具完成，或如實告訴使用者做不到哪一部分。'; else out.note = 'choice 只能是選項的一個字母。'; }
             else { const sel = FaCompactIndex.select(index, desc, { exclude: Array.from(have) });
                 if (sel.confident) load = load.concat([sel.candidates[0].name]).concat(sel.candidates.slice(1).filter((c) => c.score >= sel.candidates[0].score * 0.8).map((c) => c.name));
-                else if (sel.choices.length) { this._cixChoice = { key: ckey, choices: sel.choices }; out.need_choice = true; out.question = FaCompactIndex.choiceQuestion(sel); out.how = '再呼叫一次 request_additional_tools，帶同一個 description 與 choice（一個字母）。'; }
+                else if (sel.choices.length) { this._cixChoice = { key: ckey, choices: sel.choices, desc, names: names.slice() }; out.need_choice = true; out.question = FaCompactIndex.choiceQuestion(sel); out.how = '再呼叫一次 request_additional_tools，只帶 choice（一個字母）即可，不用重給 description。'; }
                 else if (!load.length) out.note = '索引裡沒有符合「' + desc + '」的工具：不要宣稱它存在；用現有工具完成，或如實說明做不到。'; }
         }
         load = Array.from(new Set(load)).filter((n) => !have.has(n)); out.added_tools = load; if (!load.length && !out.need_choice && !out.note && !out.not_found) out.note = '這些工具已經在你的清單裡了。';
