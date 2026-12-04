@@ -4955,6 +4955,9 @@ const FA_TOPIC_LOCAL_SRC = "// 本地話題偵測（純函式，不碰 DOM、不
 /* SUBCHATHANDOFF-BEGIN */
 const FA_SUBCHAT_HANDOFF_SRC = "// 子對話交接內文（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 偵測到新話題、開出子對話時，用這裡的結果：子對話標題，以及一段交接 system 訊息。\n// 交接只放「從哪個父對話分出來」與舊話題最近幾則使用者訊息的短摘錄，不載入整段歷史。\n//\n// 所有數字都是上限，超過就截斷：\n//   TITLE_MAX      子對話標題（含省略號）最多幾個字\n//   PARENT_MAX     父對話標題在交接內文裡最多幾個字\n//   EXCERPT_MAX    每則摘錄最多幾個字\n//   EXCERPT_COUNT  最多摘錄幾則舊話題的使用者訊息（取最近的）\n//   TOTAL_MAX      交接內文總長上限（字）\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatHandoff = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var TITLE_MAX = 20;\n  var PARENT_MAX = 30;\n  var EXCERPT_MAX = 80;\n  var EXCERPT_COUNT = 3;\n  var TOTAL_MAX = 600;\n  var DEFAULT_TITLE = '新對話';\n\n  // 把任意文字壓成單行：換行、tab、連續空白都收成一個空白，前後去掉\n  function oneLine(s) {\n    return String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n  }\n\n  // 依「字元」（code point）截斷，不切斷字；超過就在結尾加省略號，總長不超過 max\n  function clip(s, max) {\n    var chars = Array.from(s);\n    if (chars.length <= max) return s;\n    if (max <= 1) return chars.slice(0, Math.max(0, max)).join('');\n    return chars.slice(0, max - 1).join('') + '…';\n  }\n\n  // 子對話標題：新訊息前 TITLE_MAX 字（去掉換行與多餘空白）；空的話用預設名稱\n  function titleOf(newText) {\n    var t = oneLine(newText);\n    return t ? clip(t, TITLE_MAX) : DEFAULT_TITLE;\n  }\n\n  // 舊話題最近幾則使用者訊息（只取 role === 'user' 且內容為字串的）\n  function recentUserTexts(oldTopicMessages) {\n    var list = Array.isArray(oldTopicMessages) ? oldTopicMessages : [];\n    var texts = [];\n    for (var i = 0; i < list.length; i++) {\n      var m = list[i];\n      if (!m || m.role !== 'user' || typeof m.content !== 'string') continue;\n      var t = oneLine(m.content);\n      if (t) texts.push(t);\n    }\n    return texts.slice(-EXCERPT_COUNT);\n  }\n\n  // 交接內文：第一行說明來源，之後是舊話題的摘錄（沒有舊話題就只有第一行）\n  function handoffText(parentTitle, oldTopicMessages) {\n    var parent = clip(oneLine(parentTitle) || '（未命名對話）', PARENT_MAX);\n    var lines = ['這個子對話是從〈' + parent + '〉分出來的。'];\n    var excerpts = recentUserTexts(oldTopicMessages);\n    if (excerpts.length) {\n      lines.push('前一個話題裡使用者最近說過：');\n      for (var i = 0; i < excerpts.length; i++) {\n        lines.push('・' + clip(excerpts[i], EXCERPT_MAX));\n      }\n    }\n    lines.push('請只針對下面的新問題回答；需要舊話題的細節時再問使用者。');\n    return clip(lines.join('\\n'), TOTAL_MAX);\n  }\n\n  // 對外入口：回傳 { title, handoff }。newText 是觸發轉移的那則使用者訊息。\n  function buildHandoff(parentTitle, oldTopicMessages, newText) {\n    return {\n      title: titleOf(newText),\n      handoff: handoffText(parentTitle, oldTopicMessages),\n    };\n  }\n\n  return {\n    buildHandoff: buildHandoff,\n    titleOf: titleOf,\n    TITLE_MAX: TITLE_MAX,\n    PARENT_MAX: PARENT_MAX,\n    EXCERPT_MAX: EXCERPT_MAX,\n    EXCERPT_COUNT: EXCERPT_COUNT,\n    TOTAL_MAX: TOTAL_MAX,\n  };\n}));\n";
 /* SUBCHATHANDOFF-END */
+/* TOOLRUN-BEGIN */
+const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 沒有配到領域的回合，主對話原本是每一次工具呼叫、每一次工具結果各自一則訊息，攤得很長。\n// 這裡把「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）\n// 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。\n//\n// 只收「純文字」的成員：帶有特殊顯示旗標（圖片、3D 場景、進度卡、下載卡…）的訊息一律不收，\n// 維持原本的渲染，才不會把圖片之類的最終產出藏進紀錄框。\n// 委派給領域（delegate_to_subagent）的那一段也不收：領域自己有執行紀錄框，行為不變。\n//\n// 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。\n//\n// 用法：\n//   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]\n//   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]\n//   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaToolRun = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 委派給領域的工具：這一段維持原本的領域執行紀錄框，不併進一般的工具框\n  const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);\n  // 允許出現的底線開頭屬性：只是內部記號，不影響渲染\n  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder']);\n\n  // 純文字訊息：沒有任何特殊顯示旗標（_displayX、_progressWidget、_card、_humanOnly…）\n  function isPlain(m) {\n    if (!m || typeof m !== 'object') return false;\n    for (const k of Object.getOwnPropertyNames(m)) {\n      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return false;\n    }\n    return true;\n  }\n  function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }\n  function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }\n  function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }\n  // 可以收進執行紀錄框的成員：純文字的工具呼叫、純文字的工具結果\n  function isMember(m) {\n    if (!isPlain(m)) return false;\n    if (m.role === 'tool') return true;\n    return isCallMsg(m);\n  }\n\n  // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；\n  // 中間被一般訊息（例如模型的文字回答）打斷就分成兩框。含委派領域的那段整段不收。\n  function groupToolRuns(messages) {\n    const out = [];\n    const arr = Array.isArray(messages) ? messages : [];\n    let run = [];\n    const flush = () => {\n      if (!run.length) return;\n      const hasCall = run.some(isCallMsg);\n      const delegated = run.some((m) => hasToolCalls(m) && m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name)));\n      if (hasCall && !delegated) out.push({ run: true, msgs: run });\n      else run.forEach((msg) => out.push({ run: false, msg }));\n      run = [];\n    };\n    for (const m of arr) {\n      if (isMember(m)) run.push(m);\n      else { flush(); out.push({ run: false, msg: m }); }\n    }\n    flush();\n    return out;\n  }\n\n  // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。\n  function runEntries(msgs, opts) {\n    const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;\n    const names = {};\n    const out = [];\n    for (const m of Array.isArray(msgs) ? msgs : []) {\n      if (m.role === 'assistant') {\n        if (isTextCall(m)) { out.push({ kind: 'call', line: '⚙️ ' + clean(m.content.trim()) }); continue; }\n        const text = typeof m.content === 'string' ? m.content.trim() : '';\n        if (text) out.push({ kind: 'text', line: '💬 ' + clean(text) });\n        for (const tc of m.tool_calls || []) {\n          const name = (tc && tc.function && tc.function.name) || '?';\n          const args = (tc && tc.function && tc.function.arguments) || '';\n          if (tc && tc.id) names[tc.id] = name;\n          out.push({ kind: 'call', line: '⚙️ 呼叫工具：' + name + '(' + clean(String(args)) + ')' });\n        }\n      } else if (m.role === 'tool') {\n        const name = names[m.tool_call_id] || '';\n        const body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);\n        out.push({ kind: 'result', line: '↳ 工具結果' + (name ? '（' + name + '）' : '') + '：' + clean(String(body == null ? '' : body)) });\n      }\n    }\n    return out;\n  }\n\n  // 匯出用：一個 <details> 框，格式與領域的執行紀錄一致（``` 會被換成 '''，避免撐破程式區塊）\n  function runMarkdown(msgs, opts) {\n    const entries = runEntries(msgs, opts);\n    const body = entries.map((e) => String(e.line).replace(/```/g, \"'''\")).join('\\n');\n    return [\n      '### 🔧 工具呼叫與結果',\n      '<details><summary>執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）</summary>',\n      '```text\\n' + body + '\\n```',\n      '</details>',\n    ].join('\\n\\n');\n  }\n\n  return { groupToolRuns, runEntries, runMarkdown, isPlain, isMember, DELEGATE_TOOLS };\n});\n";
+/* TOOLRUN-END */
 /* SUBCHATSTATUS-BEGIN */
 const FA_SUBCHAT_STATUS_SRC = "// 子對話狀態模型（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 子對話索引的 status 只會是下面四種之一；連結卡片用 summarize 產生顯示文字。\n//\n// 狀態：\n//   running       進行中\n//   done          已完成（終態）\n//   waiting_user  等使用者回應（子對話出現需要使用者回答的卡片／對話框／權限確認）\n//   failed        失敗（終態）\n//\n// 事件：\n//   start   開始（或重新開始）一輪執行 → 任何狀態都回到 running\n//   finish  這一輪正常結束 → running／waiting_user 變 done；終態不動\n//   error   出錯 → running／waiting_user 變 failed；終態不動\n//   ask     子對話出現需要使用者回應的東西 → running 變 waiting_user；終態不復活\n//   answer  使用者已回應 → waiting_user 變 running；其他狀態不動\n//\n// 規則（測試會逐條驗證）：\n//   - done 與 failed 是終態：之後收到 finish／error／ask／answer 都忽略，只有 start 能離開（「不復活」）。\n//   - 未知的事件或狀態：原樣保留，不丟例外。\n//   - prev 為 null／undefined 視為尚未開始，等同 running 前的狀態（只有 start 有意義，其他事件忽略）。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatSubStatus = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var RUNNING = 'running';\n  var DONE = 'done';\n  var WAITING = 'waiting_user';\n  var FAILED = 'failed';\n  var STATUSES = [RUNNING, DONE, WAITING, FAILED];\n  var EVENTS = ['start', 'finish', 'error', 'ask', 'answer'];\n\n  var QUESTION_MAX = 30; // 等待回應時顯示的問題前幾個字\n  var REASON_MAX = 40;   // 失敗時顯示的原因前幾個字\n\n  function isTerminal(s) { return s === DONE || s === FAILED; }\n\n  // 下一個狀態。不認得的組合原樣回傳 prev。\n  function nextStatus(prev, event) {\n    var s = prev == null ? null : prev;\n    switch (event) {\n      case 'start':\n        return RUNNING;\n      case 'finish':\n        if (s === RUNNING || s === WAITING) return DONE;\n        return s;\n      case 'error':\n        if (s === RUNNING || s === WAITING) return FAILED;\n        return s;\n      case 'ask':\n        if (s === RUNNING) return WAITING;\n        return s;\n      case 'answer':\n        if (s === WAITING) return RUNNING;\n        return s;\n      default:\n        return s;\n    }\n  }\n\n  // 把任意文字壓成單行並依「字元」截斷（不切斷字）；超過就加省略號\n  function clip(s, max) {\n    var t = String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n    var chars = Array.from(t);\n    if (chars.length <= max) return t;\n    return chars.slice(0, max).join('') + '…';\n  }\n\n  // 連結卡片顯示文字。info 可選：{ question } 等待回應時的問題，{ reason } 失敗時的原因。\n  function summarize(status, info) {\n    var i = info || {};\n    if (status === RUNNING) return '進行中';\n    if (status === DONE) return '已完成';\n    if (status === WAITING) {\n      var q = clip(i.question, QUESTION_MAX);\n      return q ? '等你回應：' + q : '等你回應';\n    }\n    if (status === FAILED) {\n      var r = clip(i.reason, REASON_MAX);\n      return r ? '失敗：' + r : '失敗';\n    }\n    return '';\n  }\n\n  return {\n    RUNNING: RUNNING,\n    DONE: DONE,\n    WAITING: WAITING,\n    FAILED: FAILED,\n    STATUSES: STATUSES,\n    EVENTS: EVENTS,\n    QUESTION_MAX: QUESTION_MAX,\n    REASON_MAX: REASON_MAX,\n    isTerminal: isTerminal,\n    nextStatus: nextStatus,\n    summarize: summarize\n  };\n}));\n";
 /* SUBCHATSTATUS-END */
@@ -142054,7 +142057,11 @@ ${sourceTool.handlerScript}
     _exportConversationAsMarkdown(messagesOverride, titlePart, opts) {
         const all = messagesOverride || this._collectFullConversationForExport();
         const header = `# ${titlePart ? `對話：${titlePart}` : '對話紀錄匯出'}${opts && opts.transcript ? '（含 transcript）' : ''}\n\n匯出時間：${new Date().toLocaleString('zh-TW')}\n`;
-        const body = all.map(m => this._formatMessageForMarkdownExport(m, opts)).filter(Boolean).join('\n\n---\n\n');
+        // 工具呼叫與結果（連續的）放進同一個 <details> 執行紀錄框，格式同領域執行紀錄（見 renderer/src/chat/tool_run.js）
+        const T = this._toolRunModule();
+        const body = T.groupToolRuns(all).map((item) => item.run
+            ? T.runMarkdown(item.msgs, { clean: (s) => this._stripInlineBase64(s) })
+            : this._formatMessageForMarkdownExport(item.msg, opts)).filter(Boolean).join('\n\n---\n\n');
         this._downloadTextFile(`ai-conversation-${this._exportFileTitle(titlePart)}${opts && opts.transcript ? 'transcript-' : ''}${Date.now()}.md`, `${header}\n${body}\n`, 'text/markdown');
     }
 
@@ -171029,7 +171036,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 el.appendChild(archiveEl);
             } });
         });
-        this.messages.forEach((msg) => plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }));
+        // 沒配到領域的工具呼叫與結果：連續的收進同一個「執行紀錄」框（見 _renderToolRunFrame）。
+        // 看不見工具過程（showInternalTrace 關閉）時整段不畫，跟原本 _renderSingleMessage 對工具訊息的規則一致。
+        const showTrace = this.advancedSettings.showInternalTrace === true;
+        const lastMsg = this.messages[this.messages.length - 1];
+        this._toolRunModule().groupToolRuns(this.messages).forEach((item) => {
+            if (!item.run) { const msg = item.msg; plan.push({ owner: msg, build: (el) => this._renderSingleMessage(msg, el, palette) }); return; }
+            if (!showTrace) return;
+            const msgs = item.msgs, isLive = msgs[msgs.length - 1] === lastMsg;
+            plan.push({ owner: msgs[0], sig: 'toolrun' + (isLive ? '!' : '') + '|' + msgs.map((m) => this._chatMsgSig(m)).join('/'), build: (el) => this._renderToolRunFrame(msgs, el, isLive) });
+        });
         plan.forEach((p) => { if (p.sig == null) p.sig = this._chatMsgSig(p.owner); const c = nodeCache.get(p.owner); if (c && c.sig === p.sig && c.el.parentNode === chatBody) p.reuse = c.el; });
         // 不再需要的節點（訊息被改掉、被壓縮移走、整批重畫、或不是本函式管的雜物）先拿掉；拿掉前把解碼好的圖收起來，換上新節點時重用，圖不會閃一下。
         const keptImgs = new Map(), reused = new Set(plan.filter((p) => p.reuse).map((p) => p.reuse));
@@ -171232,6 +171248,44 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             mediaEl.currentTime = Number(seekEl.value);
             seeking = false;
         });
+    }
+
+    // 工具呼叫與工具結果的「執行紀錄」框（純函式在 renderer/src/chat/tool_run.js，嵌入後用 new Function 載入，只載入一次）。
+    // 沒有配到領域時，連續的工具呼叫與結果收進同一個框，外觀與領域進度卡片一致；框內一行一筆。
+    _toolRunModule() {
+        if (!this._toolRunMod) { const holder = { exports: {} }; new Function('module', FA_TOOL_RUN_SRC)(holder); this._toolRunMod = holder.exports; }
+        return this._toolRunMod;
+    }
+    _renderToolRunFrame(msgs, container, isLive) {
+        const T = this._toolRunModule();
+        const entries = T.runEntries(msgs, { clean: (s) => this._stripInlineBase64(s) });
+        const wrap = document.createElement('div');
+        wrap.className = 'fa-toolrun';
+        wrap.style.cssText = 'margin-bottom:12px; max-width:95%; padding:8px 12px; border-radius:8px; background:rgba(99,102,241,0.08); border:1px solid rgba(99,102,241,0.28); font-size:12px; color:#6366f1;';
+        const head = document.createElement('div');
+        head.style.cssText = 'font-weight:bold;';
+        head.textContent = (isLive ? '🔄 ' : '🔧 ') + '工具呼叫與結果';
+        const status = document.createElement('div');
+        status.style.cssText = 'margin-top:4px; opacity:0.85;';
+        status.textContent = isLive ? '執行中…' : '完成';
+        wrap.append(head, status);
+        // 折疊狀態記在這一框的第一則訊息上（WeakMap，訊息被丟掉就回收）；預設展開，同領域框
+        if (!this._toolRunOpenState) this._toolRunOpenState = new WeakMap();
+        const key = msgs[0];
+        const det = document.createElement('details');
+        det.style.cssText = 'margin-top:8px;';
+        det.open = this._toolRunOpenState.get(key) !== false;
+        det.addEventListener('toggle', () => { this._toolRunOpenState.set(key, det.open); });
+        const sum = document.createElement('summary');
+        sum.style.cssText = 'cursor:pointer; opacity:0.85;';
+        sum.textContent = '執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）';
+        const box = document.createElement('div');
+        box.style.cssText = 'margin-top:6px; max-height:320px; overflow:auto; font:11px/1.5 ui-monospace,Consolas,monospace; color:#475569; white-space:pre-wrap; word-break:break-word;';
+        box.textContent = entries.map((e) => e.line).join('\n');
+        det.append(sum, box);
+        wrap.appendChild(det);
+        container.appendChild(wrap);
+        if (isLive) box.scrollTop = box.scrollHeight;
     }
 
     // tw_stock_db客製: 從 _renderMessageHistory() 拆出來的單則訊息渲染邏輯
