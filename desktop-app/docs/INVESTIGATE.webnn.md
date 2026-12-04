@@ -181,7 +181,16 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 2. 語音克隆訓練：目前沒有訓練程式可接，需另案設計。
 3. 網頁版 UI 要顯示 WebNN 選項（`floating-assistant.js` 不歸本 worker；需要的補丁說明已在上面：列出 `processors` 的 `available`／`reason` 並讓使用者選 `webnn-*`，送出時 backend 欄位就是該 id）。
 
-## 10. 離線推論接上 WebNN（L0 接線＋L1 驗證表，2026-12-04）
+### 10.1 L1 判定標準（實跑前寫定，不事後改）
+
+- 同一份模型（`ai-temp\qwen3-onnx\model_quantized.onnx`，617,687,575 bytes，onnx-community/Qwen3-0.6B-ONNX 的 onnx/model_quantized.onnx）、同一個 seed、同一批資料、同一個 cfg（seqLen 64、rank 8、lr 0.001、swap 關閉、10 步）。
+- 比較對象：`wasm`（參考）對 `webnn-cpu`、`webnn-gpu`、`webnn-npu` 各一次。
+- 通過條件：每一步 `|loss_webnn − loss_wasm| / loss_wasm ≤ 2%`，且 10 步全部通過。任一步超過即判為不通過（不是「大致一樣」）。
+- 必須附：機器、Electron 或 Chrome 版本、`--enable-features` 設定、實際使用的 ORT-web 版本與來源（CDN URL）、每一步 loss 數字、是否有算子退回（附算子名稱）、以及 session 建立失敗的退回原因。
+- 單步計時只當參考，不列入判定。
+- ORT-web 來源：應用程式既有引用的 CDN 版本（`onnxruntime-web@1.22.0`），由頁面執行時載入（領導確認，不另外安裝）。
+
+## 11. 離線推論接上 WebNN（L0 接線＋L1 驗證表，2026-12-04）
 
 **做了什麼（預設全部關閉，既有預設沒改）**
 - 共用純函式 `renderer/src/offline/webnn_device.js`（UMD，node 測 12 項；`scripts/webnn_device.test.js`）。設定鍵 `webnnInfer`，值 `off`（預設）／`npu`／`gpu`／`cpu`，存在 advancedSettings（localStorage，與其他離線設定同一處）。
@@ -217,3 +226,38 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 
 **需要領導決定／提供**
 - 要量模型，需要下載（依 HARNESS 由領導處理）：VLM（`smolvlm`／`florence2`，repo 名見 floating-assistant.js 的 VLM 模型清單）、SDXS 512（`skillsafeai/sdxs-512-dreamshaper-onnx-webgpu`，CPU 版 `lequangky/tipsy-sdxs-512-int8`）、Kokoro（kokoro-js 的 dtype 檔）、Qwen3 0.6B 的 ONNX 子圖、深度（Depth Anything small，fp32 約 25MB）、MoveNet（約 9MB）。大小與確切 URL 請領導從 `FaVlm` 與 `FA_ASSET_URLS` 清單核對後下載，這個 worker 不下載。
+
+### 11.1 批次二：本機模型實測（真 Electron 44.4.0 / Chromium 152.0.7977.78，`scripts/webnn-probe/infer-local-probe.js`）
+
+模型來自 `tw_stock_db\ai-temp\`（不下載）。ORT 從 app 既有的 CDN（onnxruntime-web 1.22.0）載入。量測鎖以 `mkdir ai-temp\fa-measure.lock` 取得，用完刪除（owner.txt 為本 worker）。每次 session 建立與執行都是新 session；`maxAbsDiffVsWasm` 是前 2048 個輸出值與 wasm 的最大差。
+
+| 模型 | ep | session 建立 | 執行 | 結果 |
+|---|---|---|---|---|
+| Qwen3-0.6B q8 ONNX（一步前向，4 個 token，空 KV） | wasm | 2761 ms | 1273 ms | ok（基準） |
+| 同上 | webnn-cpu／gpu／npu | 失敗 | — | `dequantizeLinear` 的 scale rank 不符（embed_tokens 反量化），三者同錯；應用程式會退回 wasm |
+| SlimSAM 影像編碼器（q8，1024×1024） | wasm | 1596 ms | 7220 ms | ok（基準） |
+| 同上 | webnn-cpu | 3681 ms | 6893 ms | ok，與 wasm 差 **0**（像是整張圖都退回 wasm，無法證明 WebNN 真的算） |
+| 同上 | webnn-gpu | 4869 ms | 7728 ms | ok，最大差 0.012（有差，走了不同數值路徑；無加速） |
+| 同上 | webnn-npu | 11184 ms | 6781 ms | ok，數值差較大（npu 疑似 fp16 路徑；未算最大差的完整數字，見 log） |
+| SmolVLM embed_tokens（q8，4 token） | wasm／webnn-cpu／gpu／npu | 441／795／60／29 ms | 11／1／0／0 ms | 四者輸出完全相同（差 0）；太小，且與 wasm 一致，像是退回 wasm，不能當成 WebNN 有執行 |
+
+**沒有量到（誠實說明）**
+- SmolVLM 完整 VLM（vision_encoder 與 decoder_model_merged）：只量了 embed_tokens，完整流程未量。
+- Florence-2：本機有資料夾，這一輪未量。
+- 單獨的 pose（MoveNet）：`ai-temp\pose-test` 只有 person.jpg，沒有模型檔，未量。
+- SDXS、Kokoro、Depth Anything：本機無模型，未量。
+- 「實際裝置」：JS 看不到 NPU 或 GPU 是否真的執行；只能從數值與耗時推斷。
+
+**結論**
+- 應用程式的退回鏈（webnn → wasm）在 session 建立失敗時會生效（Qwen3 的情形）。
+- 數值與耗時都沒有顯示 WebNN 的加速；SlimSAM 的 WebNN-GPU 與 NPU 的數值與 wasm 有差。
+- 網頁版與桌面版的預設都仍是 off，本批次沒有改任何預設值。
+
+### 11.2 本批次接線（2026-12-04，第二批）
+
+- MIDI 生成與 Basic Pitch（`renderer/src/music/audio_runtime.js` 的 `createSession`）：`opts.webnn` 或 `window.__faWebnnInferChoice` 為 npu／gpu／cpu 時，排在候選最前面試 `{name:'webnn',deviceType}`，失敗記原因並照原順序（wasm／webgpu）重試。
+- 克隆聲音的 MOSS TTS 推論（`renderer/src/tts/moss_worker.js` 的 `getSession`，`init` 帶入 `webnn`）：編碼器與 decode、prefill 的 ORT session 先試 `[webnn, wasm]`，失敗退回 wasm。GPU 的 moss_gpu_runners 路徑沒有改，維持原樣。
+- **未接：原生／WebGPU 的 Qwen 引擎（`_qwenModule`、整段解碼）**：這條路徑不經 transformers.js 或 ORT session，而是自己的 WebGPU 核心，不是 WebNN 的 op 集合，接上需要另外改寫，本批次不做。
+- **image-to-3d（`renderer/src/media/image3d_core.js`，入口 `/image-to-3d`）**：本身不建 session，深度、分割、姿態都透過 `_vlmEnsureLoaded`，所以已經套用到第一批的 VLM 接線（候選裝置排最前）。未單獨量。
+- 嵌入：`scripts/embed-code-ui.js` 完整執行失敗：`renderer/src/studio/train_processor_core.js` 不存在（ENOENT）。這是訓練子模組的未完成改動，不是本批次造成。本批次用一次性嵌入更新了 MUSICRT（audio_runtime）與 MOSSWORKER 兩個區塊，之後完整嵌入要重跑。
+- 訓練工作室的網頁版 UI（`probe().processors` 清單與 `cfg.processor`）：`renderer/src/floating-assistant.js` 工作區裡已有訓練 worker 尚未提交的同一檔案改動（`wantWeb`、`processors`、`cfg.processor`）。為了不覆蓋它們，本 worker 沒有提交 floating-assistant.js，也沒有另外再寫一份 UI。
