@@ -131,3 +131,12 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/mathkit-take
   - 待辦 5 DESIGN-INDEX：提交 `0ad8ce0e1`，`designIndexWriteDecision` 純函式，單元測試證明沒同意不寫。
   - 單元測試：`project_handoff_core` 17、`takeover_auto_wiring` 6、`handoff_overview_wiring` 9、`fap_takeover_wiring` 7、`fap_match` 10、`fap_overview_core` 9、`tool_request_wiring` 26，全數通過。
   - 驗收不再重跑（每項最多兩次已用完）。下一棒待辦：流程要自動建 SQLite 索引才能滿足「用到專案索引」；日誌要留下進度句；DESIGN-INDEX 出入要進回覆；`not-implemented` 規則排除註解。
+
+## 九、第二棒續作（領導 2026-12-04 驗收後的四項缺口）
+
+- 提交：`942d2f5fb`（強制流程建 SQLite 索引、進度句留證據、DESIGN-INDEX 出入注入、not-implemented 排除註解）、`00b8de27a`（建置產物）。
+- 情境二新一輪第 1 次（`udata-s4-run1`，通過）：耗時 219 秒、模型 2 次工具呼叫。追蹤句完整：「我找不到交接檔，我試著建立一下（找的是 HANDOFF、TODO、HARNESS、CLAUDE）」「我想要找看看 DESIGN-INDEX.md 來探索對應程式位置，並對照出入」「我試著建立 SQLite 專案索引」「SQLite 索引已建立（3 秒）」「掃描完成：3 批」「審查：確定 4；寫進索引：是。DESIGN-INDEX 有 2 處出入」。最終回覆報告 DESIGN-INDEX 兩處 missing_symbol（`multiplyNumbers`、`div`），沒有「未發現 DESIGN-INDEX」。注意：最終回覆本身沒有「我找不到」那句，它在追蹤與聊天訊息裡。
+- 情境二的資料夾留下 `.floating-assistant/`（這次建的索引），之後若要重跑要先刪除它。
+- 情境一重跑（`udata-s4-s1-run1`）：PASS true，16 次工具呼叫，177 秒（前次 15 次、161 秒），沒有退步。
+- 驗收次數：情境二新一輪用了 1 次（上限 2 次）；情境一用了 1 次。
+- 規則：not-implemented 排除註解後，情境二仍報 `pow` 的真未實作（第 9 行），註解提到的不報。
