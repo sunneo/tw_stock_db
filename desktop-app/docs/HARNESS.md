@@ -69,3 +69,4 @@
 - 驗收要誠實分三格：「接上且真跑通（附裝置與數字）」「接上但退回（附原因）」「未量」。NPU 是否真執行目前無法證明，寫「createContext npu ok，實際裝置未確定」。
 - **退回鏈（使用者 2026-12-04：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」）：** 推理與訓練一律 WebNN（選定裝置）→ WebGPU（ORT webgpu EP／transformers.js webgpu／專案 cudaweb 引擎）→ WASM，每一步失敗記一行原因再往下；不得從 WebNN 直接跳 WASM。沒選 WebNN 時從 WebGPU 起，等於原本行為。
 - **ORT 回 `[webnn] backend not found`／`[webgpu] backend not found` 是 bundle 問題，不是裝置問題**（2026-12-04 訓練 worker 跑 160 秒才發現落在 wasm）：載的是只有 wasm 的 `ort.min.js`／`ort.wasm*`。要用 webnn／webgpu 時載同版本的 `ort.webgpu.min.mjs` 或 `ort.all.min.mjs`；長時間量測前先用一行 session 建立確認 EP 已註冊。
+- **這台（Core Ultra 7 155U）的 NPU 使用率量法：** 沒有 *NPU* 計數器集；NPU 在 `\GPU Engine(*)\Utilization Percentage` 內是 LUID `0x00000000_0x0001161A`（引擎全是 `engtype_Neural`）；iGPU 是 `0x00000000_0x00011156`（3D/Copy/Video/Compute）。依 LUID 分開加總，參考 `ai-temp\l1-out2\gpu-npu-by-luid.csv`。LUID 開機後可能變，先用「全是 engtype_Neural」重新認一次。
