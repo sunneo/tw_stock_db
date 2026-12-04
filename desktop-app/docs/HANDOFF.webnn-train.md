@@ -1,0 +1,60 @@
+# HANDOFF — voice-fit L1 (WebNN training / voice clone)
+
+## 1. Opening prompt
+
+ROLE: worker
+LEADER: local_337eeb55-a831-4a49-8048-957fb5255f3a
+THRESHOLD: 50%
+
+Run the low-context-long-run skill as a worker. Read this document first, then continue from "Todo".
+
+## 2. Overview
+
+- Repo: `desktop-app` (branch `desktop-app`). studio-lib is a separate repo at `renderer/src/studio-lib`; its pushes to origin are 403 from this machine (local commits only).
+- Goal chain (user, 2026-12-04): WebNN as a selectable training processor for the offline training studio, plus voice-clone TTS trained on the user's own voice. Fallback chain is `webnn-<dev> → webgpu → wasm` with a per-step reason list.
+- Done and committed: training processor + fallback chain (studio-lib `ec1d458`, outer pointer `b5465e1f3`), WebNN layered-train L1 results (docs `bdd049ac9`, `5b11d5e77`), voice-fit core and host (outer `34e677c53`, studio-lib `3d4d9a4`), voice-fit runner (`3568cc0c3`, `8655bdda3`).
+- Models present (downloaded with user approval): `ai-temp\voicefit\kokoro-zh\` (onnx-community/Kokoro-82M-v1.1-zh-ONNX, `onnx\model_quantized.onnx`, 103 voice bins in `voices\`), `ai-temp\voicefit\ecapa\ecapa_tdnn.onnx`.
+- Voice-fit L1 status: NOT PASSED. Blocked: the Kokoro waveform output is all NaN on the wasm backend (see Traps).
+
+## 3. Todo
+
+1. Find why Kokoro `model_quantized.onnx` gives an all-NaN `waveform` on wasm (duration output is finite). Next checks, in order:
+   a. Run the same synth with the ORT webgpu bundle (`ort.webgpu.min.mjs`) on the `wasm` EP, to see if NaN is bundle-specific.
+   b. Check the NaN source by dumping intermediate outputs, if the model exposes them, or by re-exporting nothing (no new downloads without user approval).
+   c. If NaN is unfixable on q8, ask the leader whether to approve downloading the fp32 Kokoro variant (needs user approval; size and filename must be stated first).
+2. Once synth produces finite audio: run `node_modules\electron\dist\electron.exe scripts\webnn-probe\voicefit-l1.js` with `VF_PROC=wasm`, then `VF_PROC=webnn-gpu`, with `VF_GENS=10 VF_LAMBDA=8 VF_OUT=<json>`. Pass criterion: ECAPA cosine to the target rises across iterations and ends above the best single pool voice. Record iterations, curve, time, landed step in INVESTIGATE.webnn.md §10.3.
+3. Take and release the measurement lock (`ai-temp\fa-measure.lock`) — the runner does this itself. Do NOT remove another owner's lock.
+4. Document the user-WAV command in §10.3: `VF_WAV=<path to WAV> VF_OUT=<json> ... voicefit-l1.js` (runner already supports `VF_WAV`; not yet tested).
+5. Commit each step; report hashes + table + WALLS to the leader.
+
+## 4. Working style
+
+- Haiku worker: explore only what the task needs; use the listed commands; no whole-tree reads.
+- Never run `scripts/embed-code-ui.js` (webnn-infer re-embeds). Never edit `renderer/src/floating-assistant.js`.
+- Commit only files you changed, with explicit pathspec. Never stash/reset/switch branches. Do not push.
+- Do not run `find /` (full-disk search); it hangs for minutes.
+- Respect the measurement lock held by webnn-infer; wait, don't remove.
+- Model downloads need the user's explicit yes (stated filename, source, size).
+- Report short, outcome first, then a `WALLS:` line.
+
+## 5. Verbatim user words
+
+- 2026-12-04 (original, via leader): 「1. 要讓離線model支援webNN 2. 包括推理: LLM, VLM, diffusion, image-to-3d的相關models, midigenai, tts離線, tts用自己聲音訓練 3. 離線訓練工作室使用的訓練的處理器」
+- 2026-12-04 (via leader): 「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」
+- 2026-12-04 (via leader): 「我們這台有NPU，也有intel gpu, 可以跑一個gui實驗」
+- 2026-12-04 (user, in chat): "Yes, download it" — approval to download Qwen3-0.6B ONNX q8 (done) and, via leader, the Kokoro/ECAPA models (done).
+
+## 6. Handoff procedure (self-recursive)
+
+Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local_337eeb55-a831-4a49-8048-957fb5255f3a, THRESHOLD: 50%.
+
+## 7. Traps and shortcuts
+
+- Kokoro zh q8 on wasm: waveform is all NaN (67200 of 67200), while `duration` is finite. Silence check via `maxAbs` alone is misleading — `NaN > m` is false. Count NaN explicitly (page diagnostics already do this).
+- Full graph optimisation (`VF_KOPT=all`) does NOT fix the NaN.
+- Kokoro voice rows are fine (non-zero 256-dim rows at index 32 and 100 for zf_001/zm_009); style row index = unpadded token count.
+- Phonemes are correct for test text (e.g., 明天會下雨，記得帶傘。 → 41 IPA chars, 32 ids). Dependencies come from the app CDN: pinyin-pro@3.26.0, opencc-js@1.0.5/dist/esm/t2cn.js, onnxruntime-web@1.22.0.
+- Voice pool must only contain existing files: `zf_009.bin` does not exist; pool is zf_002..zf_008.
+- Runner exits with `L1 {...}` line; if the lock is busy it logs `VF 量測鎖被佔用` and waits (up to 60 min).
+- `find /` full-disk search is a known hang (killed twice).
+- Level: L1 (correctness). WALLS so far: Kokoro NaN on wasm (unresolved); webnn-gpu not yet run; WAV path untested; no §10.3 entry yet.
