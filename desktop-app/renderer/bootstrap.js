@@ -1013,12 +1013,23 @@ function patchCloudflareWording(root) {
       encoding: { type: "string", enum: ["text", "base64"], description: "選填，content是base64編碼的二進位內容時傳'base64'；預設text" },
     })
   );
+  // 根目錄守門（2026-12-04）：模型常把「授權的資料夾」寫成 "/"，這裡會列出整台電腦的根目錄，跟存取點無關。
+  // 回清楚說明並附上已授權的存取點名稱。純函式，測試見 renderer/src/tools/fs_root_guard.test.js。
+  function fsIsRootPath(p) {
+    const s = String(p == null ? "" : p).trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    return s === "" || /^[A-Za-z]:$/.test(s);
+  }
   fa.register_openai_tool(
     "fs_list_files",
-    "列出這台電腦上任意路徑（資料夾）底下的檔案/子資料夾，不需要先授權/註冊資料夾。**如果列出的檔案數量較多（大致抓3-5個以上）、且任務需要逐一讀取/處理每一個檔案**，不要自己一個個sequentially呼叫fs_read_file——改用batch_process_items把每個檔案獨立委派給平行子任務處理，避免把所有檔案內容塞進同一個對話歷史。參數: {\"path\":\"/home/user/Shared/KeywordDocs/StepAction\"}",
+    "列出這台電腦上任意路徑（資料夾）底下的檔案/子資料夾，不需要先授權/註冊資料夾。（要看已授權的資料夾請用 fap_list_files，不要傳 『/』 當作存取點；傳根目錄會被拒絕並附上存取點名稱。）**如果列出的檔案數量較多（大致抓3-5個以上）、且任務需要逐一讀取/處理每一個檔案**，不要自己一個個sequentially呼叫fs_read_file——改用batch_process_items把每個檔案獨立委派給平行子任務處理，避免把所有檔案內容塞進同一個對話歷史。參數: {\"path\":\"/home/user/Shared/KeywordDocs/StepAction\"}",
     async (rawArgs) => {
       let parsed = {};
       try { parsed = await fa.repairJsonPayload(String(rawArgs || "{}")); } catch (_) {}
+      if (fsIsRootPath(parsed.path)) {
+        const out = { ok: false, root_path: true, error: "「" + String(parsed.path == null ? "" : parsed.path) + "」是這台電腦的根目錄，不是你授權的資料夾，這裡不列出來。要看授權資料夾，請用 fap:<名稱> 當參數：先用 list_file_access_points 查名稱，再用 fap_list_files（可加 depth 看樹狀結構）。" };
+        try { const pts = await fa._listAllFapAccessPoints(); out.access_points = pts.map((p) => "fap:" + p.label); } catch (_) {}
+        return JSON.stringify(out);
+      }
       try {
         const entries = await window.desktopAPI.rawfs.readdir(parsed.path);
         return JSON.stringify({ ok: true, path: parsed.path, entries });
