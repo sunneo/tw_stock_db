@@ -243,3 +243,8 @@
 
 ### 不要做
 - 不要 `git add -A`；`web-lazy/chunks/studio.js`（訓練改動）與他人檔案不要進 commit。
+
+## 發布紀錄（領導）
+- 2026-12-05 v636（patch 62b74fa1d）：WEBNN_VERIFIED 開關（未驗證模型不走 WebNN）。
+- 2026-12-05 v637（desktop-app def86ab58、patch 3411f6aaa）：Qwen3-0.6B 進 WEBNN_VERIFIED（gpu、npu；fp16）；遠端 manifest 版本與檢查碼已核對。
+- 待辦：npu-2 驗證 Qwen3-1.7B fp16（wasm／webnn-npu／webnn-gpu）後，交 infer 開關＋GUI＋發布。
