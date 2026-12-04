@@ -73,6 +73,17 @@ function fakeApp(over) {
         assert.ok(app.messages[0].content.includes('"design_index_suggestion":{"entries":4,"ok":4,"written":false}'), '建議沒標未寫入');
     });
 
+    await t('只有 DESIGN-INDEX.md 不算交接檔：progress_found 為 0；有 TODO 才算', async () => {
+        const O = extractMethods(['async _handoffOverview(io)']);
+        const mk = (names) => ({ listEntries: async (dir) => (dir === '' ? names.map((n) => ({ name: n, kind: 'file' })) : []), readText: async () => 'x' });
+        const app = { _getAdaptiveContentBudgetChars: () => 500 };
+        const only = await O._handoffOverview.call(app, mk(['DESIGN-INDEX.md', 'package.json']));
+        assert.strictEqual(only.progress_found, 0, 'DESIGN-INDEX 被當成交接檔');
+        assert.strictEqual(only.found, 1);
+        const todo = await O._handoffOverview.call(app, mk(['DESIGN-INDEX.md', 'TODO.md']));
+        assert.strictEqual(todo.progress_found, 1);
+    });
+
     await t('沒寫參照但唯一已授權的資料夾：用它當專案', async () => {
         const app = fakeApp({ async _listAllFapAccessPoints() { return [{ label: 'mathkit' }]; } });
         await M._takeoverAutoRun.call(app, '接手這個專案');
