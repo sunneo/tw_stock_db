@@ -20,7 +20,7 @@ const PROMPT = process.env.BENCH_PROMPT || "qwen3-bench/prompt-0.6b.json";
 const LOG = process.env.BENCH_LOG || path.join(__dirname, "qwen-decode-bench.log");
 const REF_IN = process.env.BENCH_REF_IN || "";   // 例：qwen3-bench/ref-int4-wasm.json（AI 目錄相對路徑）
 const REF_OUT = process.env.BENCH_REF_OUT || ""; // 絕對路徑；僅 wasm 行程寫出
-const N_NEW = 64;
+const N_NEW = Number(process.env.BENCH_NNEW || 64); // 解碼 token 數（預設 64）
 const EXT = process.env.BENCH_EXTERNAL || ""; // 外部權重檔（AI 目錄相對路徑），以 URL 交給 ORT 的 externalData
 
 function logLine(s) {
