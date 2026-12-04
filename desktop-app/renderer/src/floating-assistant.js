@@ -1595,7 +1595,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     coding: {
         enabled: true,
         label: '程式設計（評估／需求分析／設計計畫／git patch實作／語法檢查／測試／發佈，可中斷恢復）',
-        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
         systemPrompt: _faBuildCodingSystemPrompt({ kind: 'web' }),
     },
     // tw_stock_db客製: 2026-09-20使用者要求——skills domain：建立Claude格式的skill（SKILL.md＋scripts/references）。
@@ -1635,7 +1635,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     research: {
         enabled: true,
         label: '研究／程式碼與檔案分析（唯讀，不修改/不執行）',
-        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
+        toolNames: ['list_file_access_points', 'fap_list_files', 'fap_read_file', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'list_uploaded_files', 'parse_uploaded_file', 'summarize_large_text', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight'],
         systemPrompt: '你是一個專門做「研究/分析」的子任務助理——讀懂一批檔案（原始碼、文件、設定檔）並產出理解/報告，刻意不給任何寫入/執行類工具（不能寫入File Access Point、不能執行程式）。**收到任務的第一件事：判斷使用者真正想要的是「修改/實作」還是「分析/理解」**。如果任務明顯是要新增功能、修bug、改程式碼、寫新檔案，那不是這個domain該做的事——直接在回應裡明確指出「這個任務需要實際修改/執行，不是單純分析」，讓委派端知道應該改委派給有寫入能力的domain（File Access Point用file_access_points，桌面版真實磁碟用desktop_ops），不要自己勉強上，也不要因為手上沒有寫入工具就直接放棄不回答。如果任務是要看懂/摘要/抓出設計脈絡/找出可能的問題點，才是這個domain的範圍：先用list_file_access_points/fap_list_files摸清楚有哪些檔案跟目錄結構，再用fap_read_file/fap_find_file實際讀取內容——大檔案改用summarize_large_text，不要自己手動分段閱讀；使用者上傳的檔案用list_uploaded_files/parse_uploaded_file。花時間多讀、多思考再給出有條理的分析結論，不要只憑檔名/目錄結構猜測內容、也不要看了一兩個檔案就倉促下結論。',
     },
     docgen: {
@@ -1852,7 +1852,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
 // ============================================================
 const FA_PROG_COMMON_TOOLS = [
     'playbook_state', 'programming_domains', 'sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'language_explore',
-    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
+    'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch',
     'git_inspect', 'git_commit', 'coding_run_check', 'coding_run_tests',
     'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'job_run', 'job_gui', 'job_list', 'job_stop', 'browser_search', 'fetch_web_page',
 ];
@@ -2882,14 +2882,14 @@ SUBAGENT_DOMAIN_REGISTRY.code_debug = {
     enabled: true,
     label: '除錯定位（貼上堆疊或 log：例外發生點在哪、是什麼問題、某個錯誤訊息是誰印的、誰呼叫誰；含中文的 log 也行）',
     category: 'programming',
-    toolNames: ['repo_map', 'repo_ask', 'repo_sql', 'log_triage', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'explain_code'],
+    toolNames: ['repo_map', 'project_review', 'repo_ask', 'repo_sql', 'log_triage', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'explain_code'],
     systemPrompt: '你是 FloatingAssistant 的「除錯定位」助理。使用者會貼堆疊（backtrace）或 log，問例外的發生點在哪、是什麼問題、某個錯誤訊息是誰造成的。\n做法：1) 先確認專案有資料庫索引（repo_map stats／index_start）；2) 把使用者貼的全文原封不動交給 repo_ask 的 action:locate（text 放全文），由程式用索引找發生點、呼叫鏈與印出該訊息的程式行；3) 如果貼的內容裡混有使用者自己的話與 log（含中文的句子也可能是 log），先用 log_triage 分類：它會用索引核對，認不出的行給你一題 A／B／C 選擇題，你只回一個字母，程式會核對你的答案；4) 依 locate 的結果說明三件事：發生點、什麼問題、誰造成；只能引用結果裡出現的 檔案:行，需要時用 coding_read_file 多看程式碼；5) 說明完用 repo_ask 的 action:check_citations 核對引用，不在範圍內的引用要撤掉或標明沒有根據。\n規矩：定位器說索引裡沒有、不確定、樹版本對不上的，照實說，不要編造；舊索引沒有 log 字串與呼叫資料時，請使用者重新建立索引，不要猜。'
 };
 SUBAGENT_DOMAIN_REGISTRY.aidoc_knowledge_expander = {
     enabled: true,
     label: 'AIDoc 行為說明擴充（讀程式碼找出還不認得的呼叫、錯誤碼、pragma、組語，查官方資料後補進定義，讓行為說明越來越完整）',
     category: 'programming',
-    toolNames: ['explain_code', 'behavior_define', 'ref_lookup', 'ref_define', 'lookup_error_code', 'explain_command_line', 'repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+    toolNames: ['explain_code', 'behavior_define', 'ref_lookup', 'ref_define', 'lookup_error_code', 'explain_command_line', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'coding_read_file', 'fap_read_file', 'fs_read_file', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
     systemPrompt: '你是 FloatingAssistant 的「AIDoc 行為說明擴充」助理。目標：讓程式的行為說明（explain_code、/aidoc explain、檢視器的行為說明）越來越準、越來越完整。\n流程：1) 用 explain_code（帶 root 與 path，或 text）取得行為說明，看結果最後的「還不認得的呼叫」「沒有收錄的 pragma」「沒有收錄的選項」；2) 讀那些呼叫所屬的函式庫文件或原始碼，弄清楚它做什麼、每個引數的意義、回傳值各種情況的意義；3) 用 behavior_define 補（add_api：函式的引數與回傳值語意；add_note：某個函式一句話說明；add_signature：把名稱歸進行為分類；add_mnemonic／add_idiom：組合語言）；錯誤碼、命令選項、pragma 用 ref_define 補；4) 再跑一次 explain_code 驗證新定義有生效、說明正確；5) 回報。\n也可以由專案的程式碼出發：先用 repo_ask 找出專案常用的、還沒有說明的函式庫呼叫，再依序補。\n' + FA_EXPAND_COMMON,
 };
 
@@ -55389,7 +55389,7 @@ const holder = {};
     // 探索 → 讀懂 → 研究 → 試驗 → 修改 → 驗證 → CI → 設計 → 日誌。協調者（原本的領域）只留自己的狀態工具與專屬工具，用 delegate_subtask 把階段交給子領域。
     const PHASE_GROUPS = {
         ph_files: { phase: 'explore', label: '階段・探索檔案：列目錄、找檔案、讀檔、搜尋、大檔分析', tools: ['list_file_access_points', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_grep', 'fs_stat', 'coding_read_file', 'analyze_large_file', 'get_large_file_analysis_chunk', 'batch_process_items'] },
-        ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
+        ph_repo: { phase: 'understand', label: '階段・讀懂專案：專案索引、程式碼問答、解釋程式', tools: ['repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define'] },
         ph_research: { phase: 'research', label: '階段・查資料與學新語言：知識卡、網路搜尋、抓網頁', tools: ['language_explore', 'programming_knowledge', 'browser_search', 'fetch_web_page'] },
         ph_sandbox: { phase: 'experiment', label: '階段・試驗：沙盒（HTML／Worker／Python／模擬後端）與腳本執行', tools: ['sandbox_capabilities', 'sandbox_html', 'sandbox_worker', 'sandbox_mock', 'sandbox_py_app', 'python_execute', 'bash_execute'] },
         ph_design: { phase: 'design', label: '階段・設計：UML、設計抉擇、骨架產生、互動確認', tools: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'ask_user_card', 'render_uml_diagram', 'glue_list', 'glue_define', 'glue_report'] },
@@ -117137,6 +117137,20 @@ ${fnData.code}
             }, required: ['action', 'root'], additionalProperties: false }
         );
 
+        registerOptional('project_review',
+            '【專案審查、程式碼審查、完整性檢查、找問題、沒寫完、沒用到、安全性、code review、static analysis】專案完整性檢查：掃原始碼，列出「沒寫完」（TODO、未實作、空函式、吞掉錯誤、交接文件提到但程式沒有的檔案或函式）、「沒用到」（宣告後沒有其他引用）、「安全性」（eval、字串組指令、關閉憑證驗證…）。有客觀證據的候選即為確定；誤報由你用封閉題（是／否／不確定）判定，回傳的 questions 要逐條作答後用 verdicts 帶回來。第二次只審有改動的檔。',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                try { return JSON.stringify(await this._projectReviewRun(parsed)); } catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+            },
+            { type: 'object', properties: {
+                root: { type: 'string', description: '專案資料夾：fap:<名稱或id>[/<子路徑>]' },
+                verdicts: { type: 'object', description: '對上次回傳 questions 的作答：{"key": "是"|"否"|"不確定"}（是＝真問題、否＝誤報、不確定＝待確認）' },
+                limit: { type: 'number', description: '回傳幾條（預設 40，最多 200）' },
+            }, required: ['root'], additionalProperties: false }
+        );
+
         registerOptional('repo_ask',
             '程式碼問答（類似doxygen＋語意搜尋）：問專案裡「某個函式／類別做什麼用」「在哪裡定義」「誰用到它」「跟什麼相關」「某功能的程式在哪」。需要先有repo_map索引（repo_map index_start，會問使用者並在背景建立；索引不完整時回答會註明）。question用自然語言，函式或檔案名稱照原樣寫，中英文都可以。回傳依索引整理的事實answer（定義位置、註解、簽名、呼叫它的檔案、依賴）與程式碼片段snippets——**用這些回答，說明用途要以snippets的程式碼為準，不要編造**。action:search只回相近的定義／檔案清單；action:stats看索引規模。使用者貼了堆疊（backtrace）或 log、問「例外在哪裡發生」「這個錯誤訊息是誰造成的」時，用 action:locate（text 放貼上的全文）：由程式用索引找出發生點、呼叫鏈、印出該訊息的程式行，你只負責依結果說明，說完用 action:check_citations 核對引用；action:callers（name 放函式名）查誰呼叫它。**你讀過程式碼確認了某個函式／檔案在做什麼之後，用 repo_map annotate 補進資料庫**，之後問同樣的問題（你、同事、匯出的HTML）就會直接得到這份說明。範例：repo_ask({"root":"fap:我的專案","question":"parse_config 是做什麼的"})、repo_ask({"root":"C:/src/openbmc","question":"誰用到 sdbusplus::bus"})。',
             async function (rawArgs) {
@@ -122099,6 +122113,95 @@ ${fnData.code}
             out.push({ path: d.rel, kind: d.kind, excerpt: ex.text, truncated: ex.truncated, total_chars: ex.totalChars });
         }
         return { found: docs.length, docs: out };
+    }
+
+    // 完整性檢查 B 層（project_review）：收集專案的文字檔（有數量與大小上限，略過雜訊目錄）。
+    async _projectReviewCollect(io, { maxFiles = 400, maxBytes = 300000 } = {}) {
+        const TEXT_EXT = /\.(m?js|cjs|ts|tsx|jsx|py|html?|css|md|json|go|rs|java|c|cc|cpp|h|hpp|cs|rb|php|sh)$/i;
+        const SKIP_DIR = /^(node_modules|\.git|dist|build|vendor|\.claude|\.floating-assistant|__pycache__|target|out|coverage)$/i;
+        const files = [], allRels = []; let truncated = false;
+        const walk = async (rel, depth) => {
+            if (depth > 8) { truncated = true; return; }
+            const list = (await io.listEntries(rel)) || [];
+            for (const e of list) {
+                const r = rel ? rel + '/' + e.name : e.name;
+                if (e.kind === 'directory') { if (!SKIP_DIR.test(e.name)) await walk(r, depth + 1); continue; }
+                allRels.push(r);
+                if (!TEXT_EXT.test(e.name)) continue;
+                if (files.length >= maxFiles) { truncated = true; continue; }
+                const text = await io.readText(r).catch(() => null);
+                if (text === null || text.length > maxBytes) continue;
+                files.push({ rel: r, text });
+            }
+        };
+        await walk('', 0);
+        return { files, allRels, truncated };
+    }
+    // 文件說有、程式沒有：交接文件裡反引號的檔案路徑（找不到）與「函式()」（程式裡沒有這個名字）
+    _projectReviewDocGaps(docs, allRels, files) {
+        const gaps = [], seen = new Set();
+        // 符號比對只看程式檔：文件（.md／.txt）自己寫的名字不算「程式裡有」
+        const all = files.filter((f) => !/\.(md|txt)$/i.test(f.rel)).map((f) => f.text).join('\n');
+        for (const d of docs || []) for (const m of String(d.text || '').matchAll(/`([^`\n]{2,120})`/g)) {
+            const tok = m[1].trim();
+            let kind = null, reason = '';
+            if (/^[\w.\-]+(\/[\w.\-]+)+\.[A-Za-z0-9]{1,5}$/.test(tok) && !allRels.some((r) => r === tok || r.endsWith('/' + tok))) { kind = 'doc-missing-file'; reason = '文件提到的檔案「' + tok + '」在專案裡找不到（可能改名或刪除）'; }
+            else if (/^[A-Za-z_$][\w$]*\(\)$/.test(tok)) { const name = tok.slice(0, -2); if (!new RegExp('(^|[^\\w$])' + name.replace(/\$/g, '\\$') + '([^\\w$]|$)').test(all)) { kind = 'doc-missing-symbol'; reason = '文件提到的函式「' + name + '()」在程式裡找不到（可能改名或還沒寫）'; } }
+            if (!kind) continue;
+            const k = kind + ':' + tok; if (seen.has(k)) continue; seen.add(k);
+            gaps.push({ file: d.rel, line: 0, category: '沒寫完', rule: kind, reason, confidence: 'medium', objective: true });
+        }
+        return gaps;
+    }
+    async _projectReviewRun(parsed) {
+        const root = this._codingRefFromArgs(parsed) || String(parsed.root || '').trim();
+        if (!root) return { ok: false, error: '缺少root（專案資料夾，格式 fap:<名稱或id>[/<子路徑>]）' };
+        const key = this._repoMapKey(root);
+        const io = await this._repoMapIo(key);
+        const col = await this._projectReviewCollect(io);
+        // 交接文件全文（只用來對照「文件說有、程式沒有」）
+        const dirEntries = [];
+        for (const dir of ['', 'docs']) { const l = await io.listEntries(dir).catch(() => null); for (const e of l || []) if (e && e.kind === 'file') dirEntries.push({ rel: dir ? dir + '/' + e.name : e.name, type: 'file' }); }
+        const docs = [];
+        for (const d of FaProjectHandoff.findHandoffDocs(dirEntries).slice(0, 6)) docs.push({ rel: d.rel, text: (await io.readText(d.rel).catch(() => null)) || '' });
+        // 上次的結果：沒改的檔沿用上次的規則候選（第二次只審有改動的檔）
+        let prev = null;
+        try { const r0 = await this.repoMapCache.get('review:' + key + '.json'); if (r0) prev = JSON.parse(await r0.blob.text()); } catch (_) { prev = null; }
+        const hashOf = (text) => _faRepoHash(text.length > 400000 ? text.slice(0, 400000) : text);
+        const fileHash = {}; for (const f of col.files) fileHash[f.rel] = hashOf(f.text);
+        const unchanged = new Set(col.files.filter((f) => prev && prev.files && prev.files[f.rel] === fileHash[f.rel]).map((f) => f.rel));
+        const changedFiles = col.files.filter((f) => !unchanged.has(f.rel));
+        const reused = ((prev && prev.candidates) || []).filter((c) => unchanged.has(c.file));
+        // AI 作答：是／否／不確定（也收 yes／no／unsure）；作答存下來，下次不再問
+        const VMAP = { '是': 'yes', 'yes': 'yes', '否': 'no', 'no': 'no', '不確定': 'unsure', 'unsure': 'unsure' };
+        const verdicts = Object.assign({}, prev && prev.verdicts || {});
+        if (parsed.verdicts && typeof parsed.verdicts === 'object') for (const [k, v] of Object.entries(parsed.verdicts)) if (VMAP[String(v).trim()]) verdicts[k] = VMAP[String(v).trim()];
+        const cand = [
+            ...reused,
+            ...FaProjectHandoff.scanRules(changedFiles),
+            ...FaProjectHandoff.unusedDeclarations(col.files),   // 「沒用到」要看整個專案，每次重算
+            ...this._projectReviewDocGaps(docs, col.allRels, col.files),
+        ];
+        const candKey = (c) => c.file + ':' + c.line + ':' + c.rule;
+        const withV = cand.map((c) => Object.assign({}, c, { verdict: verdicts[candKey(c)] || null }));
+        const rep = FaProjectHandoff.reviewReport(withV);
+        // 存：規則候選（不含每次重算的「沒用到」與文件對照）、檔案 hash、AI 判定
+        const storable = cand.filter((c) => c.rule !== 'unused-declaration' && !String(c.rule).startsWith('doc-missing-'));
+        await this.repoMapCache.put('review:' + key + '.json', 'application/json', new Blob([JSON.stringify({ at: Date.now(), files: fileHash, candidates: storable, verdicts })]));
+        const limit = Math.max(1, Math.min(200, Math.floor(Number(parsed.limit) || 40)));
+        const byCat = {}; for (const r of rep.rows) byCat[r.category] = (byCat[r.category] || 0) + 1;
+        const lineOf = (rel, line) => { const f = col.files.find((x) => x.rel === rel); if (!f || !line) return ''; return (f.text.split('\n')[line - 1] || '').trim().slice(0, 160); };
+        const questions = rep.rows.filter((r) => r.verdict === null).slice(0, 10).map((r) => ({
+            key: candKey(r), file: r.file, line: r.line, rule: r.rule, code: lineOf(r.file, r.line),
+            q: '這一行是「' + r.reason + '」的真問題嗎？只回答：是／否／不確定。',
+        }));
+        return {
+            ok: true, root: key, scanned_files: col.files.length, truncated: col.truncated, reviewed_now: changedFiles.length, reused: reused.length,
+            total: rep.total, confirmed: rep.confirmed, pending: rep.pending, by_category: byCat,
+            rows: rep.rows.slice(0, limit).map((r) => ({ file: r.file, line: r.line, category: r.category, severity: r.severity, status: r.status, rule: r.rule, reason: r.reason })),
+            questions,
+            next_action: questions.length ? '對 questions 逐條作答（是＝真問題、否＝誤報、不確定），再呼叫 project_review 並帶 verdicts：{key: "是"／"否"／"不確定"}；作答會存下來，下次不再問。' : '沒有待作答的項目。確定的問題照嚴重度處理。',
+        };
     }
 
     async _fapListFiles(ref, opts = {}) {
