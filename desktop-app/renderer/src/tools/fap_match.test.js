@@ -85,7 +85,17 @@ fs.writeFileSync(path.join(tmp, 'src', 'a.js'), '1');
 fs.writeFileSync(path.join(tmp, 'src', 'lib', 'b.js'), '2');
 fs.writeFileSync(path.join(tmp, 'src', 'lib', 'deep', 'c.ts'), '3');
 fs.writeFileSync(path.join(tmp, 'node_modules', 'x', 'bad.js'), '4');
-const self = { _resolveFapDirectory: async () => ({ rec: { label: 'proj' }, dirHandle: fsHandle(tmp), path: '' }) };
+// _fapListFiles 現在會附交接檔概要（_handoffOverview／_fapDirIo），假的 self 也要有這兩個方法（從原始碼抽出）
+globalThis.FaProjectHandoff = require('./project_handoff_core.js');
+const extractMethod = (name) => {
+    const i = fa.search(new RegExp('^    (async )?' + name + '\\(', 'm'));
+    const j = fa.indexOf('\n    }\n', i);
+    const t = fa.slice(i, j + 6).trim();
+    return new Function('return ' + (/^async\s/.test(t) ? 'async ' : '') + 'function ' + t.replace(/^async\s+/, ''))();
+};
+const self = { _resolveFapDirectory: async () => ({ rec: { label: 'proj' }, dirHandle: fsHandle(tmp), path: '' }), _getAdaptiveContentBudgetChars: () => 1200 };
+self._fapDirIo = extractMethod('_fapDirIo');
+self._handoffOverview = extractMethod('_handoffOverview');
 const run = (opts) => listFiles.call(self, 'fap:proj', opts);
 
 (async () => {
