@@ -181,6 +181,15 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     const r = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: p });
     assert.strictEqual(calls, 1); assert.strictEqual(r.cached, true); assert.strictEqual(r.ok, true);
   });
+  await ok('probeOnce：舊探針版本的裁定不再被讀取（鍵含 probeVersion）', async () => {
+    const st = mem();
+    st.setItem('faWebnnVerdict:qwen3:webnn:e1', JSON.stringify({ ok: false, reason: '輸出是空的', at: 0 }));
+    assert.notStrictEqual(D.verdictKey('qwen3', 'webnn', 'e1'), 'faWebnnVerdict:qwen3:webnn:e1');
+    assert.ok(D.verdictKey('qwen3', 'webnn', 'e1').indexOf('p' + D.PROBE_VERSION) >= 0);
+    let calls = 0;
+    const r = await D.probeOnce({ model: 'qwen3', step: 'webnn', env: 'e1', storage: st, kind: 'logits', probe: async () => { calls++; return [1, 2]; } });
+    assert.strictEqual(calls, 1); assert.strictEqual(r.cached, false); assert.strictEqual(r.ok, true);
+  });
   await ok('probeOnce：壞輸出 → fail 並快取 fail（之後仍 fail）', async () => {
     const st = mem();
     const r1 = await D.probeOnce({ model: 'qwen3', step: 'webgpu', env: 'e1', storage: st, kind: 'logits', probe: async () => [1274450688] });

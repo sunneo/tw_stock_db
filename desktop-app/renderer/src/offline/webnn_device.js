@@ -182,7 +182,10 @@
   //   opt: { model, step, env, storage, kind, probe: async () => out, ref?, tol?, bound?, logOnly? }
   //   logOnly（WebNN 關閉時的 webgpu）：不擋落點，只回傳原因供記錄。
   // 回傳 { ok, reason, cached, logOnly }。
-  function verdictKey(model, step, env) { return 'faWebnnVerdict:' + String(model) + ':' + String(step) + ':' + String(env || 'default'); }
+  // PROBE_VERSION：探針的內容（輸入圖樣、比對方式）改了就加一，舊版本的裁定不再被讀取。
+  //   v1 = 均勻灰色 32×32（會放過 SlimSAM npu 的錯誤輸出）；v2 = 固定種子非均勻圖樣＋與 wasm 參考比對。
+  const PROBE_VERSION = 2;
+  function verdictKey(model, step, env) { return 'faWebnnVerdict:p' + PROBE_VERSION + ':' + String(model) + ':' + String(step) + ':' + String(env || 'default'); }
   function readVerdict(storage, key) {
     try { const raw = storage && storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch (_) { return null; }
   }
@@ -229,6 +232,7 @@
     QWEN_FILES: QWEN_FILES,
     validateOutput: validateOutput,
     verdictKey: verdictKey,
+    PROBE_VERSION: PROBE_VERSION,
     readVerdict: readVerdict,
     writeVerdict: writeVerdict,
     probeOnce: probeOnce,
