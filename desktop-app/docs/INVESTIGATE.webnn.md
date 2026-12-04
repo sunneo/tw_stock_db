@@ -393,7 +393,7 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 - 四次的輸出字串完全相同：「台北是一座融合了历史与现代的城市，是台灣的重要城市之一。」
 - 驗證守門在這次沒有觸發（webgpu 輸出是正常文字）。
 - **結論：WebNN 三個裝置在 Qwen3 上都無法落點（模型的 dequantizeLinear 形狀問題，與 §11.1 相同）；app 實際只用到 WebGPU。WebNN 的 NPU 利用率沒有證據。**
-- NPU Neural：取樣 46 筆（含四次執行期間）最大 %，見 `ai-temp\webnn-gui\gpu-npu-gui.csv`（`npu_neural_sum` 欄）。
+- NPU Neural：取樣 43 筆有效列（含四次執行期間），`engtype_Neural` 全部是 0%（最大 0、平均 0）。見 `ai-temp\webnn-gui\gpu-npu-gui.csv`。取樣器偶爾回報「效能計數器樣本無效」（見該檔的 err 列），已跳過。
 
 **截圖：** 每個裝置只有 1 張（`ai-temp\webnn-gui\gui-{npu,gpu,cpu,off}-001.png`），因為生成只有約 10 秒。改用 PowerShell 螢幕擷取，沒有用 `webContents.capturePage()`。
 
