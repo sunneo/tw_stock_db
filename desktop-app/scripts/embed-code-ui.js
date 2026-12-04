@@ -235,6 +235,8 @@ embed('renderer/src/chat/handoff.js', 'SUBCHATHANDOFF-BEGIN', 'SUBCHATHANDOFF-EN
 embed('renderer/src/chat/sub_status.js', 'SUBCHATSTATUS-BEGIN', 'SUBCHATSTATUS-END', 'FA_SUBCHAT_STATUS_SRC');
 // 工具呼叫與結果的執行紀錄框（renderer/src/chat/tool_run.js，純函式、UMD）：沒配到領域時，連續的工具呼叫與結果收進同一框（畫面與匯出）。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/tool_run.js', 'TOOLRUN-BEGIN', 'TOOLRUN-END', 'FA_TOOL_RUN_SRC');
+// 沒配到領域的退路（renderer/src/chat/fallback_domain.js，純函式、UMD）：有預設領域用預設領域，沒有才用最簡領域 general。同上，嵌入後用 new Function 載入。
+embed('renderer/src/chat/fallback_domain.js', 'FALLBACKDOM-BEGIN', 'FALLBACKDOM-END', 'FA_FALLBACK_DOMAIN_SRC');
 // 遠端收件對話（renderer/src/chat/remote_inbox.js，純函式、UMD）：子對話 S6，遠端需求統一成子對話。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/remote_inbox.js', 'REMOTEINBOX-BEGIN', 'REMOTEINBOX-END', 'FA_REMOTE_INBOX_SRC');
 // 訓練結果回饋核心（renderer/src/training-bridge/feedback_core.js，純函式、UMD）：訓練事件→AI 對話，摘要硬上限 1500 字元、忙碌只排隊。同上，嵌入後用 new Function 載入。接線區塊 TRAINFB-WIRE 是手寫的，不在這裡生成。
