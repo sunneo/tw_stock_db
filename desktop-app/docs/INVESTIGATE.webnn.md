@@ -358,3 +358,5 @@ npu 從第 2 步起偏離，第 4 步起差距超過 10%，並非單步雜訊。
 **待辦**
 - 重跑探針（等量測鎖）：結果補在 §11 的最終落點表，並填入 errorKind。
 - 訓練 worker（`webtrain_worker_core.js` 的 ORT_URL）若要 WebNN，需要它自己依 processor 換成 webgpu 組建。
+
+**聲音擬合（voice fitting）L1：未量。** 原因：ai-temp 內沒有 ECAPA 或 Kokoro-82M 的模型檔；本機沒有找到錄音樣本的 IndexedDB 存放位置（`FloatingAssistantVoiceSamples`）。核心與宿主已有 node 測試（voice_fit_core 8 項、voice_fit_host 8 項），實跑需要：Kokoro 模型、ECAPA ONNX、使用者錄音，三者都要使用者或領導決定是否下載。
