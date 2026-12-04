@@ -161455,7 +161455,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         for (const d0 of order.slice(0, 1)) { const s0 = this._vlmSlotOf(d0); const loaded = this._vlmLoadedBy[s0]; if (loaded && loaded.modelId === model.id && loaded.device === d0 && this._vlmWks[s0] && (loaded.loraSha || '') === (wl ? wl.sha256 : '') && (loaded.lib || '') === libOf(d0)) return Object.assign({ tried: [] }, loaded); }
         const cores = this._omCores(); const th = FaVlm.resolveThreads(this._omSettings().maxCores, cores.hardware, cores.isolated, cores.reason); const tried = [];
         for (const dev of order) {
-            const dt = model.dtype[dev === 'webgpu' ? 'gpu' : 'cpu'];
+            const dt = (dev.indexOf('webnn-') === 0 && model.id === 'qwen3-0.6b' && faWebnnDev()) ? faWebnnDev().qwenDtypeForStep(dev) : model.dtype[dev === 'webgpu' ? 'gpu' : 'cpu']; // Qwen 在 WebNN 落點暫定用 fp16（§11.1：q8 的 DequantizeLinear 不相容），其他落點不變
             if (dev === 'webgpu' && libOf(dev) === null) { tried.push({ device: dev, error: 'SlimSAM 的 WebGPU 已永久停用' }); continue; }
             if (!dt) { tried.push({ device: dev, error: '這個模型沒有 ' + (dev === 'webgpu' ? 'GPU' : 'CPU') + ' 的設定' }); continue; }
             try {
@@ -161482,13 +161482,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // WebNN 落點的輸出驗證（只在 webnn-* 載入後跑一次，結果存 localStorage）：文字模型檢查文字非空（字元碼當數值，無 wasm 參考）；姿態 keypoints；分割 mask；深度 embedding
     async _vlmWebnnProbe(model, dev, slot, log) {
         const WL = faWebnnDev(); if (!WL) return { ok: true, reason: '' };
-        const arch = model.arch, isText = ['florence2', 'vision2seq', 'llava', 'paligemma', 'vit-gpt2'].indexOf(arch) >= 0;
+        const arch = model.arch, isText = ['florence2', 'vision2seq', 'llava', 'paligemma', 'vit-gpt2', 'causal-lm'].indexOf(arch) >= 0;
         const kind = arch === 'pose' ? 'keypoints' : arch === 'sam' ? 'mask' : 'embedding';
         const bound = isText ? 70000 : 1e4;
         const blob = await this._vlmProbeBlob();
         let storage = null; try { storage = window.localStorage; } catch (_) {}
         const pr = await WL.probeOnce({ model: model.id, step: dev, env: faWebnnInferChoice(), storage: storage, kind: kind, bound: bound, probe: async () => {
-            const res = await this._vlmRpc('run', { image: blob, prompt: 'Describe the image.', maxTokens: 8, grid: 2, maxSide: 64 }, null, null, slot);
+            const res = arch === 'causal-lm' ? await this._vlmRpc('chat', { messages: [{ role: 'user', content: '用一句話介紹台北。' }], maxTokens: 24, enableThinking: false }, null, null, slot) : await this._vlmRpc('run', { image: blob, prompt: 'Describe the image.', maxTokens: 8, grid: 2, maxSide: 64 }, null, null, slot);
             if (isText) { const raw = res && res.raw; if (typeof raw !== 'string' || !raw.length) throw new Error('沒有文字輸出'); return Array.from(raw, (c) => c.charCodeAt(0)); }
             const out = []; const walk = (x, d) => { if (x == null || d > 6) return; if (typeof x === 'number') { out.push(x); return; } if (typeof x === 'string') return; if (ArrayBuffer.isView(x)) { for (let i = 0; i < x.length; i++) out.push(Number(x[i])); return; } if (typeof x === 'object') for (const k of Object.keys(x)) walk(x[k], d + 1); };
             walk(res && (res.pose || res.segments || res.depth), 0); return out;
