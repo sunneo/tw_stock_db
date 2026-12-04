@@ -80879,7 +80879,7 @@ holder.FaReviewRules = {
   "entryNames": ["main", "default", "index", "app", "module", "exports", "handler", "render", "init", "setup", "run", "test", "describe", "it"],
   "rules": [
     { "id": "todo-marker", "category": "沒寫完", "pattern": "\\b(TODO|FIXME|XXX)\\b|寫到一半|未完成|做一半", "reason": "程式裡留有待辦、未完成或修正標記", "confidence": "high" },
-    { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "reason": "只丟「未實作」例外", "confidence": "high" },
+    { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "skipIfMatches": "^\\s*(//|#|\\*|/\\*|--)", "reason": "只丟「未實作」例外（註解裡提到的不算）", "confidence": "high" },
     { "id": "empty-function-body", "category": "沒寫完", "pattern": "function\\s+[A-Za-z_$][\\w$]*\\s*\\([^)]*\\)\\s*\\{\\s*\\}", "reason": "空函式本體", "confidence": "medium" },
     { "id": "python-placeholder", "category": "沒寫完", "languages": ["\\.py$"], "pattern": "^\\s*(pass|\\.\\.\\.)\\s*(#.*)?$", "reason": "Python 佔位（pass 或 ...）", "confidence": "low" },
     { "id": "silent-catch", "category": "沒寫完", "pattern": "catch\\s*(\\([^)]*\\))?\\s*\\{\\s*\\}", "skipIfMatches": "//|/\\*|console\\.|\\blog\\b|記錄|錯誤|destroy\\(|close\\(|dispose\\(|release\\(|cleanup|清理", "reason": "catch 空白吞掉錯誤（有註解、有記錄，或是清理資源時有意忽略，都不算）", "confidence": "medium" },
@@ -122314,6 +122314,15 @@ ${fnData.code}
         return { saved: true, findings: data.candidates.length, verdicts: Object.keys(data.verdicts || {}).length, path: '.floating-assistant/index/index.sqlite3' };
     }
     // 接手專案：程式強制觸發（不靠模型想起來）。有接手意圖＋專案參照（沒寫就用唯一已授權的資料夾）→ 先 repo_map status；沒有交接檔就自動 build（可續，直到 complete，最多 5 分鐘）、再 project_review；進度口吻與結果注入這一輪。
+    // 接手進度的記錄：評估可讀（this._takeoverTrace）、聊天區可見、console 留痕
+    _takeoverNote(msg) {
+        (this._takeoverTrace = this._takeoverTrace || []).push({ at: Date.now(), msg });
+        this._pushAssistantMessage(msg, null);
+        try { console.log('[接手自動掃描] ' + msg); } catch (_) { /* 沒有 console 就算了 */ }
+    }
+    // 接手專案：程式強制觸發（不靠模型想起來）。有接手意圖＋專案參照（沒寫就用唯一已授權的資料夾）→ 先 repo_map status；
+    // 沒有交接檔（HANDOFF／TODO／HARNESS／CLAUDE）就：自動 build（可續，直到 complete，最多 5 分鐘）→ 建 SQLite 專案索引（第一次寫入先問一次，§17.1）→ project_review（報告寫進索引）。
+    // 進度句與結果注入這一輪；DESIGN-INDEX 有出入時把出入清單一併注入，回覆要報告。
     async _takeoverAutoRun(userText) {
         const H = FaProjectHandoff;
         if (!H.isTakeoverIntent(userText)) return null;
@@ -122323,6 +122332,7 @@ ${fnData.code}
             if (Array.isArray(pts) && pts.length === 1 && (pts[0].label || pts[0].name)) ref = 'fap:' + (pts[0].label || pts[0].name);
         }
         if (!ref) return null;
+        const key = this._repoMapKey(ref);
         const t0 = Date.now();
         const st = await this._repoMapRun({ action: 'status', root: ref });
         if (!st || !st.ok) { this._log('🧭 接手自動掃描：讀不到狀態（' + String((st && st.error) || '未知') + '）'); return null; }
@@ -122330,22 +122340,51 @@ ${fnData.code}
             this.messages.push({ role: 'system', content: '[接手自動掃描] 專案有交接檔，已讀到摘要。照摘要與待辦接手，不要重新掃描全部。\n' + JSON.stringify(st).slice(0, 6000) });
             return { handoff: true };
         }
-        this._pushAssistantMessage('我找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE、DESIGN-INDEX），我試著建立一下：先掃描專案結構。', null);
+        this._takeoverNote('我找不到交接檔，我試著建立一下（找的是 HANDOFF、TODO、HARNESS、CLAUDE）：先掃描專案結構。');
+        // DESIGN-INDEX 不是交接檔，但有的話要拿來對照程式位置
+        const hand = await this._handoffOverview(await this._repoMapIo(key)).catch(() => null);
+        const di = hand && hand.docs ? hand.docs.find((d) => d.kind === 'design-index') : null;
+        if (di) this._takeoverNote(`我想要找看看 ${di.path} 來探索對應程式位置，並對照出入。`);
         let batches = 0, last = null;
         while (batches < 200 && Date.now() - t0 < 300000) {
             last = await this._repoMapRun({ action: 'build', root: ref });
             if (!last || !last.ok || last.phase === 'complete') break;
             batches++;
         }
-        const secs = Math.round((Date.now() - t0) / 1000);
         const complete = !!(last && last.phase === 'complete');
+        const mapSecs = Math.round((Date.now() - t0) / 1000);
+        // SQLite 專案索引：沒有才建；第一次寫入先問一次（§17.1），評估會代為同意並註明
+        let idxNote = '';
+        if (this._sqlDesktop() && this._idxCapable(key)) {
+            if (await this._idxHas(key)) idxNote = '專案已有 SQLite 索引，直接沿用。';
+            else {
+                const ans = await this.requestUserForm({ title: '💾 要在專案資料夾建立 SQLite 索引嗎？', description: `寫到「${key}/.floating-assistant/index/」（隱藏資料夾，自帶 .gitignore，不動原始碼）。第一次寫入需要同意（DESIGN.project-index.md §17.1）。`, choices: ['建立', '不要'] });
+                if (ans && ans.confirmed && ans.answer === '建立') {
+                    this._takeoverNote('我試著建立 SQLite 專案索引（寫進專案資料夾的隱藏索引資料夾）。');
+                    const ti = Date.now();
+                    await this._repoIndexStart(key, { approved: true });
+                    const job = this._repoJobs ? this._repoJobs.get(key) : null;
+                    let tmo = null; if (job && job.promise) await Promise.race([job.promise, new Promise((r) => { tmo = setTimeout(r, 300000); })]); if (tmo) clearTimeout(tmo);
+                    const ok = !!(job && job.state === 'done');
+                    idxNote = ok ? `SQLite 索引已建立（${Math.round((Date.now() - ti) / 1000)} 秒）。` : `SQLite 索引建立未完成（狀態 ${job ? job.state : '無'}）。`;
+                    this._takeoverNote(idxNote);
+                } else idxNote = '使用者不同意寫入 SQLite 索引，本次只用地圖。';
+            }
+        } else idxNote = '這個環境不支援 SQLite 索引（網頁版或沒有引擎），本次只用地圖。';
+        this._takeoverNote(`掃描${complete ? '完成' : '尚未完整（可再接續）'}：${batches + 1} 批，地圖用時 ${mapSecs} 秒。`);
         let rv = null, rvErr = null;
         try { rv = await this._projectReviewRun({ root: ref }); } catch (e) { rvErr = String((e && e.message) || e); }
         const idx = rv && rv.index_saved;
-        this._pushAssistantMessage(`掃描${complete ? '完成' : '尚未完整（可再接續）'}：${batches + 1} 批，用時 ${secs} 秒。` + (rv ? `審查：確定 ${rv.confirmed}、待確認 ${rv.pending}；寫進索引：${idx && idx.saved ? '是' : '否（' + ((idx && idx.reason) || '') + '）'}。` : `審查失敗：${rvErr}。`), null);
         const dIdx = rv && rv.reconcile && rv.reconcile.design_index;
-        const brief = { build: { batches: batches + 1, seconds: secs, complete }, review: rv ? { total: rv.total, confirmed: rv.confirmed, pending: rv.pending, by_category: rv.by_category, rows: (rv.rows || []).slice(0, 15), questions: (rv.questions || []).slice(0, 5), doc_vs_code: (rv.doc_vs_code || []).slice(0, 10), index_saved: idx || null, design_index_suggestion: dIdx ? { entries: dIdx.entries, ok: dIdx.ok, written: false } : null } : { error: rvErr } };
-        this.messages.push({ role: 'system', content: '[接手自動掃描結果] 專案沒有交接檔，已改用專案掃描與審查。回覆時先說「我找不到交接檔，我試著建立一下」與掃描結果，再照 rows 與 doc_vs_code 找出做到一半的位置，對照程式現況。DESIGN-INDEX 建議未經使用者同意不寫入，要寫就問使用者。\n' + JSON.stringify(brief).slice(0, 8000) });
+        const mismatches = rv ? (rv.doc_vs_code || []).filter((x) => String(x.kind || '').startsWith('design-index')).map((x) => ({ doc: x.doc, kind: x.kind, reason: x.reason })) : [];
+        this._takeoverNote(rv ? `審查：確定 ${rv.confirmed}、待確認 ${rv.pending}；寫進索引：${idx && idx.saved ? '是' : '否（' + ((idx && idx.reason) || '') + '）'}。` + (mismatches.length ? ` DESIGN-INDEX 有 ${mismatches.length} 處出入。` : '') : `審查失敗：${rvErr}。`);
+        const brief = {
+            build: { batches: batches + 1, seconds: mapSecs, complete },
+            sqlite_index: idxNote,
+            design_index: { found: !!di, path: di ? di.path : null, mismatches },
+            review: rv ? { total: rv.total, confirmed: rv.confirmed, pending: rv.pending, by_category: rv.by_category, rows: (rv.rows || []).slice(0, 15), questions: (rv.questions || []).slice(0, 5), doc_vs_code: (rv.doc_vs_code || []).slice(0, 10), index_saved: idx || null, design_index_suggestion: dIdx ? { entries: dIdx.entries, ok: dIdx.ok, written: false } : null } : { error: rvErr },
+        };
+        this.messages.push({ role: 'system', content: '[接手自動掃描結果] 專案沒有交接檔，已改用專案掃描、索引與審查。回覆時：1) 先說「我找不到交接檔，我試著建立一下」與掃描結果；2) design_index.found 為 true 時，說「我想要找看看 DESIGN-INDEX.md 來探索對應程式位置」，並逐條列出 design_index.mismatches 的出入（不可說沒有 DESIGN-INDEX）；3) 再照 rows 與 doc_vs_code 找出做到一半的位置。DESIGN-INDEX 建議未經同意不寫入，要寫就問使用者。\n' + JSON.stringify(brief).slice(0, 8000) });
         return { handoff: false, batches: batches + 1 };
     }
     async _projectReviewRun(parsed) {
@@ -130948,7 +130987,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             const hand = await this._handoffOverview(io).catch(() => null);
             const st = created ? { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action } : this._repoMapStatus(map);
             if (hand && hand.progress_found > 0) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
-            else { st.handoff_found = false; st.next_action = '找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE、DESIGN-INDEX）：改做專案掃描，呼叫repo_map的build（可重複呼叫，直到回報complete），用結構地圖看懂現況再接手。' + (st.next_action || ''); }
+            else { st.handoff_found = false; st.design_index_found = !!(hand && hand.docs && hand.docs.some((d) => d.kind === 'design-index')); st.next_action = '找不到交接檔（HANDOFF、TODO、HARNESS、CLAUDE；DESIGN-INDEX 不算交接檔）：改做專案掃描，呼叫repo_map的build（可重複呼叫，直到回報complete），用結構地圖看懂現況再接手。' + (st.next_action || ''); }
             return st;
         }
         let out;
