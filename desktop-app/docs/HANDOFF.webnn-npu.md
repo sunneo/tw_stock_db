@@ -219,4 +219,11 @@
   2. 0.6B int4 wasm `disabled`，與先前 0.31 tok/s 比較。
   3. 取樣器健全性：0.6B fp16 以 plain `webgpu` EP 解碼 64 token，1 秒取樣。iGPU 3D 明顯上升 → 取樣器有效；若仍約 0 → 取樣器有誤，修正後重跑 webnn-npu 64 token。
 - 排程：`scratchpad\run-gol.sh`（一次取鎖，07:06 起）。探針新增 `BENCH_GOL`（已提交）。
-- 結果寫入 `ai-temp\qwen3-bench\summary.tsv`（以 `append_rows.py` 追加，不覆寫）。結果待補。
+- 結果寫入 `ai-temp\qwen3-bench\summary.tsv`（以 `append_rows.py` 追加，不覆寫）。
+- **07:06–07:10 部分結果（領導指示「先做 3b」後中止，鎖已釋放）**：
+  - 1.7B int4 wasm `disabled`：session create 2011／5472 ms，首次推論回傳 `ERROR 2734161504`（疑為記憶體不足）。
+  - 1.7B int4 wasm `basic`：create 即 `Aborted()`。
+  - 0.6B int4 wasm `disabled`：create 624／506 ms，建立成功；暖機解碼約 3.2 秒／token（約 0.31 tok/s），整輪 4 次 × 128 token 預計約 25 分鐘，依領導指示中止，**未取得 QBENCH 結果**。
+  - 0.6B int4 的 `disabled` 已能建立 session，證實 `graphOptimizationLevel` 會影響建立是否成功，但 1.7B 的推論仍失敗；假說「DequantizeLinear 被折疊」仍未確立。
+  - 取樣器健全性（0.6B fp16 webgpu 1 秒取樣）未執行。
+- **3b 原生 OpenVINO GenAI（開始 07:10）**：openvino 2026.5.0、openvino-genai 2026.5.0.0（`ai-temp\openvino-env`）。0.6B int4 sym g128 匯出中；1.7B 已有 `ai-temp\qwen3-ov\Qwen3-1.7B-int4-sym-g128`。量測腳本 `scripts/webnn-probe/ov-genai-bench.py`。結果待補。
