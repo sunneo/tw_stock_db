@@ -119,5 +119,19 @@ async function t(name, fn) { await fn(); passed++; console.log('ok - ' + name); 
         assert.ok(!gaps.some((g) => g.reason.includes('helper')), 'helper() 在程式裡有，不該報');
     });
 
+    await t('對帳：待辦分四種狀態（找不到＝未開始；標已完成但找不到＝對不上；有程式有 TODO＝做一半）', async () => {
+        const ctxR = { _reconcileWords: extract('_reconcileWords') };
+        const reconcile = extract('_projectReconcile');
+        const docs = [{ rel: 'TODO.md', kind: 'todo', text: '## 待辦\n- [ ] 實作 `loadThing` 讀取設定\n- [ ] 寫 `missingFeature` 功能\n- [x] 完成 `ghostFn` 流程\n' }];
+        const files = [{ rel: 'src/a.js', text: 'function helper() {}\nfunction loadThing() { /* TODO */ }\n' }];
+        const r = reconcile.call(ctxR, docs, files);
+        const st = (s) => r.rows.find((x) => x.text.includes(s)).status;
+        assert.strictEqual(st('loadThing'), 'partial', '有程式且有 TODO 標記＝做一半');
+        assert.strictEqual(st('missingFeature'), 'notStarted', '找不到＝未開始');
+        assert.strictEqual(st('ghostFn'), 'mismatch', '文件標已完成但程式找不到＝對不上');
+        assert.ok(r.design_index && r.design_index.entries >= 1, '沒有 DESIGN-INDEX 時給建議內容');
+        assert.ok(r.design_index.md.includes('src/a.js'));
+    });
+
     console.log('\n' + passed + ' passed');
 })().catch((e) => { console.error(e); process.exit(1); });
