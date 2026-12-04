@@ -24,7 +24,9 @@
         '簡報': ['deck', 'slide', 'presentation'], slide: ['deck', 'presentation'], deck: ['presentation'],
         '動畫': ['animation'], '語音': ['tts', 'speech', 'audio'], '朗讀': ['tts', 'speech'], '字幕': ['subtitle', 'transcribe'],
         '搜尋': ['search'], '網頁': ['web', 'page', 'browser'], '網址': ['url', 'fetch', 'web', 'page'], '抓取': ['fetch'], '讀取': ['fetch', 'read'], '表格': ['sheet', 'table', 'csv'], '試算表': ['sheet', 'csv'],
-        '圖表': ['chart', 'plot'], '統計': ['statistics', 'stats'], '翻譯': ['translate'], '截圖': ['screenshot']
+        '圖表': ['chart', 'plot'], '統計': ['statistics', 'stats'], '翻譯': ['translate'], '截圖': ['screenshot'],
+        // 2026-12-04：「接手專案／看程式」這類說法要能對到程式設計領域的工具（工具名與介紹多用 code、project、repo）
+        '專案': ['project', 'code', 'repo'], '接手': ['project', 'code', 'repo'], '程式': ['code', 'coding', 'program'], '程式碼': ['code'], '原始碼': ['code', 'source']
     };
 
     // ───────────────────────── 雜湊（同步、不依賴 crypto；53 位元） ─────────────────────────
