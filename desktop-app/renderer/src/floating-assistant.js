@@ -80878,7 +80878,7 @@ holder.FaReviewRules = {
   ],
   "entryNames": ["main", "default", "index", "app", "module", "exports", "handler", "render", "init", "setup", "run", "test", "describe", "it"],
   "rules": [
-    { "id": "todo-marker", "category": "沒寫完", "pattern": "\\b(TODO|FIXME|XXX)\\b", "reason": "程式裡留有待辦或修正標記", "confidence": "high" },
+    { "id": "todo-marker", "category": "沒寫完", "pattern": "\\b(TODO|FIXME|XXX)\\b|寫到一半|未完成|做一半", "reason": "程式裡留有待辦、未完成或修正標記", "confidence": "high" },
     { "id": "not-implemented", "category": "沒寫完", "pattern": "(throw\\s+new\\s+Error\\(\\s*['\"`][^'\"`]*(未實作|not implemented|NotImplemented)|NotImplementedError)", "reason": "只丟「未實作」例外", "confidence": "high" },
     { "id": "empty-function-body", "category": "沒寫完", "pattern": "function\\s+[A-Za-z_$][\\w$]*\\s*\\([^)]*\\)\\s*\\{\\s*\\}", "reason": "空函式本體", "confidence": "medium" },
     { "id": "python-placeholder", "category": "沒寫完", "languages": ["\\.py$"], "pattern": "^\\s*(pass|\\.\\.\\.)\\s*(#.*)?$", "reason": "Python 佔位（pass 或 ...）", "confidence": "low" },
@@ -81096,7 +81096,8 @@ holder.FaReviewRules = {
         }
         // 一次計出每個識別字的出現次數（最長的 [\w$] 連續字串）：等同「前後都不是 [\w$]」的邊界比對，但不必對每個宣告掃全文
         const counts = new Map();
-        for (const f of all) for (const w of String(f.text || '').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
+        // 字串字面值先去掉：require('fs') 裡的 fs 不算引用（否則未用的匯入永遠被「引用」）
+        for (const f of all) for (const w of String(f.text || '').replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
         const out = [];
         for (const d of decls) {
             if (RULES.entryNames && RULES.entryNames.includes(d.name)) continue;
@@ -122240,6 +122241,14 @@ ${fnData.code}
         const storable = cand.filter((c) => c.rule !== 'unused-declaration' && !String(c.rule).startsWith('doc-missing-'));
         await this.repoMapCache.put('review:' + key + '.json', 'application/json', new Blob([JSON.stringify({ at: Date.now(), files: fileHash, candidates: storable, verdicts })]));
         const reconcile = this._projectReconcile(docs, col.files);
+        // 既有的 DESIGN-INDEX：每條用 validateDesignEntries 驗檔案與符號（改名、刪除、行號過期都會列出）
+        const indexBad = [];
+        const idxDoc = docs.find((d) => d.kind === 'design-index');
+        if (idxDoc) {
+            const ents = FaProjectHandoff.parseDesignIndex(idxDoc.text);
+            const checks = FaProjectHandoff.validateDesignEntries(ents, Object.fromEntries(col.files.map((f) => [f.rel, f.text])));
+            for (const v of checks) if (!v.ok) indexBad.push({ doc: idxDoc.rel, kind: 'design-index-' + v.reason, reason: '索引「' + v.entry.feature + '」指向 ' + v.entry.file + (v.entry.symbol ? ':' + v.entry.symbol : '') + '：' + v.reason + '（程式可能已改名或刪除）' });
+        }
         // 建立 DESIGN-INDEX.md：只在沒有既有索引、有建議內容、且使用者同意（§17.1 的同意表單）時寫入；不覆蓋既有檔案
         let designSaved = null;
         if (parsed.save_design_index && reconcile && reconcile.design_index && typeof io.writeText === 'function') {
@@ -122265,6 +122274,7 @@ ${fnData.code}
             // 文件與程式的出入：文件提到但程式沒有、以及對帳判定「對不上」。事實性（改名、路徑）照程式改文件；意圖衝突要用封閉題問使用者，不自己選。
             doc_vs_code: [
                 ...cand.filter((c) => String(c.rule).startsWith('doc-missing-')).map((c) => ({ doc: c.file, kind: c.rule, reason: c.reason })),
+                ...indexBad,
                 ...((reconcile && reconcile.rows) || []).filter((r) => r.status === 'mismatch').map((r) => ({ doc: r.doc, kind: 'mismatch', reason: r.evidence.join('；') })),
             ],
             doc_policy: '事實性出入（改名、路徑、已完成卻標未完成）：照程式現況修正文件並列出行號。意圖衝突：用封閉題問使用者（A 照文件改程式、B 照程式改文件、C 先不動），附兩邊證據，不自己選。',

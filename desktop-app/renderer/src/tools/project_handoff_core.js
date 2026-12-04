@@ -200,7 +200,8 @@
         }
         // 一次計出每個識別字的出現次數（最長的 [\w$] 連續字串）：等同「前後都不是 [\w$]」的邊界比對，但不必對每個宣告掃全文
         const counts = new Map();
-        for (const f of all) for (const w of String(f.text || '').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
+        // 字串字面值先去掉：require('fs') 裡的 fs 不算引用（否則未用的匯入永遠被「引用」）
+        for (const f of all) for (const w of String(f.text || '').replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ').match(/[\w$]+/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
         const out = [];
         for (const d of decls) {
             if (RULES.entryNames && RULES.entryNames.includes(d.name)) continue;
