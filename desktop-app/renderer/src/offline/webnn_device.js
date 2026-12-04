@@ -106,6 +106,20 @@
     return ['webnn'].concat(tail.filter((x) => x !== 'webnn'));
   }
 
+  // ORT 組建選擇（onnxruntime-web 1.22.0 同一個 CDN 版本）：
+  //   ort.wasm.min.mjs   → 只有 wasm 執行提供者（沒有 webnn／webgpu，註冊不了，會出現 "[webnn] backend not found"）
+  //   ort.webgpu.min.mjs → 有 webgpu 與 webnn 執行提供者（含 wasm）
+  // 鏈裡有 webnn 或 webgpu 才用 webgpu 組建；只有 wasm 的鏈維持原本的 wasm 組建。
+  const ORT_BUNDLE_WASM = 'ort.wasm.min.mjs', ORT_BUNDLE_GPU = 'ort.webgpu.min.mjs';
+  function ortBundleFor(chain) {
+    const c = Array.isArray(chain) ? chain : [];
+    return c.some((x) => x === 'webnn' || x === 'webgpu') ? ORT_BUNDLE_GPU : ORT_BUNDLE_WASM;
+  }
+  // 依使用者選擇：off → wasm 組建（與原本相同）；npu／gpu／cpu → webgpu 組建
+  function ortBundleForChoice(choice) {
+    return ortBundleFor(buildChain(choice, ['wasm']));
+  }
+
   return {
     CHOICES: CHOICES.slice(),
     DEFAULT_CHOICE: DEFAULT_CHOICE,
@@ -118,5 +132,9 @@
     fallbackReason: fallbackReason,
     tryWithFallback: tryWithFallback,
     buildChain: buildChain,
+    ortBundleFor: ortBundleFor,
+    ortBundleForChoice: ortBundleForChoice,
+    ORT_BUNDLE_WASM: ORT_BUNDLE_WASM,
+    ORT_BUNDLE_GPU: ORT_BUNDLE_GPU,
   };
 });

@@ -111,5 +111,27 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.deepStrictEqual(D.buildChain('off', ['wasm']), ['wasm']);
   });
 
+  // ── ORT 組建：只有 wasm 的 bundle 註冊不了 webnn／webgpu，鏈上有它們就必須換 webgpu 組建 ──
+  await ok('ortBundleFor：鏈裡有 webnn 或 webgpu → ort.webgpu.min.mjs', () => {
+    assert.strictEqual(D.ortBundleFor(['webnn', 'webgpu', 'wasm']), 'ort.webgpu.min.mjs');
+    assert.strictEqual(D.ortBundleFor(['webnn', 'wasm']), 'ort.webgpu.min.mjs');
+    assert.strictEqual(D.ortBundleFor(['webgpu', 'wasm']), 'ort.webgpu.min.mjs');
+  });
+  await ok('ortBundleFor：只有 wasm 的鏈 → ort.wasm.min.mjs（預設不變）', () => {
+    assert.strictEqual(D.ortBundleFor(['wasm']), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleFor([]), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleFor(undefined), 'ort.wasm.min.mjs');
+  });
+  await ok('ortBundleForChoice：off → wasm 組建；npu／gpu／cpu → webgpu 組建', () => {
+    assert.strictEqual(D.ortBundleForChoice('off'), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice(undefined), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice('npu'), 'ort.webgpu.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice('gpu'), 'ort.webgpu.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice('cpu'), 'ort.webgpu.min.mjs');
+  });
+  await ok('bundle 名稱常數與 CDN 檔名一致', () => {
+    assert.strictEqual(D.ORT_BUNDLE_WASM, 'ort.wasm.min.mjs'); assert.strictEqual(D.ORT_BUNDLE_GPU, 'ort.webgpu.min.mjs');
+  });
+
   console.log('webnn_device: ' + n + ' 項通過');
 })();

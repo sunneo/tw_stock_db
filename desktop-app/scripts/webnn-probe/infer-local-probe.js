@@ -73,7 +73,7 @@ app.whenReady().then(async () => {
         const sm = summarize(res); row.sum = { output: sm.output, dims: sm.dims, first: sm.first, l2: sm.l2_first2048 }; row._arr = sm._arr;
         row.ok = true;
         try { await s.release(); } catch (_) {}
-      } catch (e) { row.ok = false; row.error = String((e && e.message) || e).replace(/\\s+/g, ' ').slice(0, 300); }
+      } catch (e) { row.ok = false; row.error = String((e && e.message) || e).replace(/\\s+/g, ' ').slice(0, 300); row.errorKind = /backend not found/.test(row.error) ? 'bundle: 此組建沒有該執行提供者' : 'model/op/device: 實際的算子或裝置失敗'; }
       runs.push(row);
     }
     // 退回鏈（與 app 相同）：webnn-X（嚴格，只這一個 EP）→ webgpu → wasm；每個模型各自落在哪一步
