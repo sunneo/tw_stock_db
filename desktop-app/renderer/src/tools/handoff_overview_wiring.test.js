@@ -90,5 +90,34 @@ async function t(name, fn) { await fn(); passed++; console.log('ok - ' + name); 
         assert.ok(/'refresh', 'check', 'tree'/.test(fa), 'action 列舉要有 check');
     });
 
+    const collect = extract('_projectReviewCollect');
+    const docGaps = extract('_projectReviewDocGaps');
+    const reviewTree = {
+        'src': {
+            'a.js': 'function helper() {}\nfunction run() { return helper(); }\n// TODO 補上錯誤處理\n',
+            'b.js': "const x = eval('1+1');\n",
+        },
+        'node_modules': { 'x': { 'bad.js': 'eval(1)' } },
+        'HANDOFF.md': '下一步：做 `src/missing.js`，再補 `loadThing()`，`helper()` 已經有了。',
+    };
+    await t('project_review 收集：略過 node_modules；規則命中 TODO 與 eval', async () => {
+        const col = await collect.call(ctx, dirIo.call(ctx, fakeDir(reviewTree)));
+        assert.ok(!col.files.some((f) => f.rel.startsWith('node_modules')), 'node_modules 不該被收集');
+        const rules = FaProjectHandoff.scanRules(col.files);
+        assert.ok(rules.some((r) => r.rule === 'todo-marker' && r.file === 'src/a.js'));
+        assert.ok(rules.some((r) => r.rule === 'eval-call' && r.file === 'src/b.js'));
+    });
+
+    await t('project_review 文件對照：交接文件提到的不存在檔案與函式會被抓到，存在的不抓', async () => {
+        const col = await collect.call(ctx, dirIo.call(ctx, fakeDir(reviewTree)));
+        const docs = [{ rel: 'HANDOFF.md', text: reviewTree['HANDOFF.md'] }];
+        const gaps = docGaps.call(ctx, docs, col.allRels, col.files);
+        const reasons = gaps.map((g) => g.rule).sort();
+        assert.deepStrictEqual(reasons, ['doc-missing-file', 'doc-missing-symbol']);
+        assert.ok(gaps.some((g) => g.reason.includes('src/missing.js')));
+        assert.ok(gaps.some((g) => g.reason.includes('loadThing()')));
+        assert.ok(!gaps.some((g) => g.reason.includes('helper')), 'helper() 在程式裡有，不該報');
+    });
+
     console.log('\n' + passed + ' passed');
 })().catch((e) => { console.error(e); process.exit(1); });

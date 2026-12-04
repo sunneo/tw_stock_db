@@ -138,6 +138,19 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/pristine/mat
 
 ## 八、最後狀態
 
+### 進度紀錄（2026-12-04 本輪 worker，Haiku）
+
+- 第一步合併：工作樹 HEAD 已是 `1a48ca0f6`（含 desktop-app），無需另做。
+- 子模組：`renderer/src/gpgpu`（js-gpgpu 1.13.0）與 `renderer/src/studio-lib` 未初始化會讓 `embed-code-ui.js` 失敗（缺 `kernel_gen.js`），已用 `git submodule update --init desktop-app/renderer/src/gpgpu`、`…/studio-lib` 依 pin 檢出，不要改 pin。`D:\Downloads\js-gpgpu` 是 1.2.0，不能當來源。
+- 第 1 項 完成：提交 `8e89ee2c1`（`embedProjHandoff`，規則表先放進 `FaReviewRules`；核心 12 項通過；內嵌區塊可獨立執行）。
+- 第 2 項 完成：提交 `b6da37d8d`（`_handoffOverview`、`_fapDirIo`；`repo_map` status／根目錄 tree 與 `fap_list_files` 附 `handoff`；新測試 `handoff_overview_wiring.test.js` 6 項）。
+- 第 3 項 完成：提交 `2d33fc383`（程式設計提示步驟 1 加「接手既有專案先讀交接類文件」；`tool_request_wiring` 改 LF 抽取，26 項）。
+- 第 4 項（部分）：提交 `e7afee4b7`（status 找不到交接檔時引導 `build` 掃描，`handoff_found:false`）。實機觸發與同意流程待第 10 項驗收。
+- 第 5 項 完成：提交 `c091187c1`（`repo_map` action `check`，接 `indexIntegrity`，只標記不重建；單元層為靜態接線測試，行為待實機）。
+- 待做：第 6、7、8、9、10 項與 `D:\Downloads\js-gpgpu` 審查（報告放 `E:\Temp\`）。
+
+## 八之一、原狀態（保留）
+
 - 本文件提交前的程式最後提交：`4c25fcd20`（接手核心）。
 - 本文件的提交雜湊：見領導收到的 `HANDOFF READY` 訊息（提交後才知道）。
 - 下一個待辦：第 1 項（把核心模組嵌入 app；先處理 `embed-code-ui.js` 缺 `kernel_gen.js` 的問題）。
