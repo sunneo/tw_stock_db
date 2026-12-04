@@ -2006,6 +2006,14 @@
    "size": 27311,
    "md5": "cc9ac1bf844591cb0e123aed0023ccae"
   },
+  "fapoverview": {
+   "file": "chunks/fapoverview.js",
+   "names": [
+    "FaFapOverview"
+   ],
+   "size": 2956,
+   "md5": "609109451b61615c49af6d56efea3886"
+  },
   "decksrc": {
    "file": "chunks/decksrc.js",
    "names": [
@@ -2224,7 +2232,7 @@
   }
  },
  "core": {
-  "size": 7001280,
-  "md5": "be2f96594eeb1b514a8c430fe5eb9c19"
+  "size": 7005659,
+  "md5": "2590abbaa57fb8e853929e920f18b65b"
  }
 }
