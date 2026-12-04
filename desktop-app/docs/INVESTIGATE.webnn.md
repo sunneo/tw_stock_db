@@ -295,3 +295,29 @@ Chrome 158.0.8127.38（`C:\Program Files\Google\Chrome\Application\chrome.exe`�
 **SDXS（擴散）的鏈**
 - 現況（`faOrtCreateSessionWebnn`，floating-assistant.js，已提交於 e430ba232 以前的 batch）：`webnn → 模型自己的 ep`。選 WebGPU 變體（fp16）時，鏈是 `webnn → webgpu`；選 CPU 變體（int8）時是 `webnn → wasm`。
 - 使用者要求的完整鏈 `webnn → webgpu（fp16 檔）→ wasm（int8 檔，只有已下載才試）` **尚未實作**，列為後續工作：需要在 `_localSdSession` 取得另一個變體的快取檔，並為兩個變體的 session 分別準備 bytes。目前只有一個變體的 bytes 會被讀進記憶體。
+
+### 11.5 ORT 組建稽核（"[webnn] backend not found" 的原因）
+
+**原因**：`ort.wasm.min.mjs` 只註冊 wasm 執行提供者。鏈要求 webnn／webgpu 時，這個組建會回報 `backend not found`，與算子或裝置無關。`ort.webgpu.min.mjs`（1.22.0，同一 CDN）含 webgpu 與 webnn 執行提供者。
+
+**逐路徑稽核（網址與組建）**
+
+| 路徑 | 載入的組建 | 鏈 | 處理 |
+|---|---|---|---|
+| 離線 LLM（`llmWeb.loadOrt`，floating-assistant.js `loadOrt:` 約 126876） | 原為 wasm → 現為依選擇：off 仍 wasm，選 WebNN 改 webgpu | webnn→webgpu→wasm | 已切換（f48de031e） |
+| MOSS TTS（`mossOrtUrl()`，floating-assistant.js，worker `init` 的 `ortUrl`） | 同上 | webnn→webgpu→wasm | 已切換 |
+| SDXS 擴散（`_localSdSession` 約 136852、136990） | webgpu 組建（原本） | webnn→模型 ep | 不需改，已含 webnn |
+| MIDI（`music/audio_runtime.js` `ORT_URL`） | webgpu 組建（原本） | webnn→webgpu→eps | 不需改 |
+| 實驗性 `_gpuBenchOrt`（約 163425）、語音指紋 `_vpEnsureSession`（約 165060） | wasm（原本） | 不在鏈上 | 維持原樣 |
+| 訓練處理器（`studio-lib/web/webtrain_worker_core.js:20`，`ORT_URL`） | wasm 組建 | 訓練，不在本批推論範圍 | **需要訓練 worker 修改**（studio-lib，不是本批次的檔案）；本次未動 |
+| transformers.js（VLM、深度、分割、姿態、Kokoro） | transformers.js 3.7.5 內建的 onnxruntime，它的 `+esm` 含 webnn 字串（§3），應用程式不指定組建 | webnn-*→webgpu→wasm | 未改；transformers 內部決定，未另外驗證 |
+
+**原本的 Qwen3 WebNN 失敗不是組建問題**：§11.1 的探針 `infer-local-probe.js` 本來就載入 `ort.webgpu.min.mjs`，失敗訊息是 `dequantizeLinear` 的 rank 錯誤，屬於真實的模型／算子失敗，不是 "backend not found"。
+
+**可以區分的原因字串**：探針把每個錯誤標成 `errorKind`：含 `backend not found` 的是 `bundle: 此組建沒有該執行提供者`，其他是 `model/op/device: 實際的算子或裝置失敗`。鏈上每一步的原因也保留了 ORT 原文（`oneLine(err)`）。
+
+**測試**：`scripts/webnn_device.test.js` 新增 4 項（24 項通過）：鏈含 webnn／webgpu → webgpu 組建；只有 wasm → wasm 組建（預設不變）；off → wasm、npu／gpu／cpu → webgpu；常數與 CDN 檔名一致。
+
+**待辦**
+- 重跑探針（等量測鎖）：結果補在 §11 的最終落點表，並填入 errorKind。
+- 訓練 worker（`webtrain_worker_core.js` 的 ORT_URL）若要 WebNN，需要它自己依 processor 換成 webgpu 組建。
