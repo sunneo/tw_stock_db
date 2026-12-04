@@ -122064,11 +122064,50 @@ ${fnData.code}
 
     // depth 1（預設）：只列這一層，回傳 entries（原本的格式）。depth 2 以上：走訪到 depth 層（再多看一層只為了算檔案數），
     // 回傳 tree（每層資料夾名、檔案數、子資料夾數，摘要純函式在 tools/fap_overview_core.js）。兩種都略過雜訊目錄，除非 includeSkipped。
+    // 交接檔概要（repo_map status／根目錄 tree 與 fap_list_files 共用）：只看根目錄與 docs/，依種類排序（DESIGN-INDEX、HANDOFF、TODO、HARNESS、CLAUDE、DESIGN），每份附摘要。
+    // 摘要大小依模型窗口比例（_getAdaptiveContentBudgetChars），不寫死。純讀取，不寫檔。純函式在 tools/project_handoff_core.js（FaProjectHandoff）。
+    // io：{ listEntries(relDir) → [{name, kind}] 或 null, readText(rel) → 文字 }。
+    _fapDirIo(dirHandle) {
+        return {
+            listEntries: async (rel) => {
+                let d = dirHandle;
+                if (rel) { try { d = await dirHandle.getDirectoryHandle(rel); } catch (_) { return null; } }
+                const out = []; for await (const [n, h] of d.entries()) out.push({ name: n, kind: h.kind }); return out;
+            },
+            readText: async (rel) => {
+                const parts = String(rel).split('/'); const name = parts.pop(); let d = dirHandle;
+                for (const p of parts) d = await d.getDirectoryHandle(p);
+                return await (await (await d.getFileHandle(name)).getFile()).text();
+            },
+        };
+    }
+    async _handoffOverview(io) {
+        if (!io || typeof io.listEntries !== 'function' || typeof io.readText !== 'function') return null;
+        const entries = [];
+        for (const dir of ['', 'docs']) {
+            const list = await io.listEntries(dir);
+            if (!list) continue;
+            for (const e of list) if (e && e.kind === 'file') entries.push({ rel: dir ? dir + '/' + e.name : e.name, type: 'file' });
+        }
+        const docs = FaProjectHandoff.findHandoffDocs(entries);
+        if (!docs.length) return { found: 0, docs: [] };
+        const budget = this._getAdaptiveContentBudgetChars(0.02, 1200);
+        const out = [];
+        for (const d of docs.slice(0, 6)) {
+            const text = await io.readText(d.rel).catch(() => null);
+            const ex = text == null ? { text: '', truncated: false, totalChars: 0 } : FaProjectHandoff.excerptDoc(text, budget);
+            out.push({ path: d.rel, kind: d.kind, excerpt: ex.text, truncated: ex.truncated, total_chars: ex.totalChars });
+        }
+        return { found: docs.length, docs: out };
+    }
+
     async _fapListFiles(ref, opts = {}) {
         const { rec, dirHandle, path } = await this._resolveFapDirectory(ref, { mode: 'read' });
         const depth = Math.max(1, Math.min(6, Math.floor(Number(opts.depth) || 1)));
         const includeSkipped = !!opts.includeSkipped;
         const keep = (name, full) => includeSkipped || !FaFapOverview.shouldSkip(name, full);
+        // 交接檔排在最前面（有才附；沒有就不加欄位）
+        const handoff = await this._handoffOverview(this._fapDirIo(dirHandle)).catch(() => null);
         if (depth <= 1) {
             const entries = []; let skippedEntries = 0;
             for await (const [name, handle] of dirHandle.entries()) {
@@ -122081,7 +122120,7 @@ ${fnData.code}
                 }
             }
             entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'directory' ? -1 : 1)));
-            return { ok: true, access_point: rec.label, path, depth: 1, entries, skipped_entries: skippedEntries };
+            return { ok: true, access_point: rec.label, path, depth: 1, entries, skipped_entries: skippedEntries, handoff: handoff && handoff.found ? handoff : undefined };
         }
         const MAX_SCAN = 4000;
         const found = []; let scanned = 0, skippedEntries = 0, scanTruncated = false;
@@ -122101,7 +122140,7 @@ ${fnData.code}
         const sum = FaFapOverview.summarize(found, { depth, maxLines: 200 });
         const truncated = scanTruncated || sum.truncated;
         return {
-            ok: true, access_point: rec.label, path: path || '', depth, scanned, skipped_entries: skippedEntries,
+            ok: true, access_point: rec.label, path: path || '', depth, scanned, skipped_entries: skippedEntries, handoff: handoff && handoff.found ? handoff : undefined,
             total_files: sum.totalFiles, total_dirs: sum.totalDirs, exts: sum.exts, tree: sum.text, truncated,
             hint: truncated ? '結果被截斷（掃描上限 ' + MAX_SCAN + ' 項或行數上限）：用 ref 指定子資料夾（fap:<名稱>/<子路徑>）再看，或把 depth 調小。' : undefined,
         };
@@ -130570,7 +130609,13 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         let map = await this._repoMapLoad(key);
         const created = !map;
         if (!map) map = this._repoMapEmpty(key);
-        if (action === 'status') { if (created) return { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action }; return this._repoMapStatus(map); }
+        if (action === 'status') {
+            // 接手專案：有交接檔就附摘要，並把「先讀交接檔」放在下一步最前面
+            const hand = await this._handoffOverview(io).catch(() => null);
+            const st = created ? { ok: true, root: key, stage: 'none', next_action: this._repoMapStatus(map).next_action } : this._repoMapStatus(map);
+            if (hand && hand.found) { st.handoff = hand; st.next_action = '這個專案有交接文件（handoff）：先照摘要與完整檔案讀懂現況，再照待辦接手。' + (st.next_action || ''); }
+            return st;
+        }
         let out;
         if (action === 'build') {
             const did = await this._repoMapBuildStep(io, map, { focus: parsed.focus || parsed.path, include: parsed.include });
@@ -130608,6 +130653,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             let used = 0;
             for (const l of lines.slice(off)) { if (kept.length && (used + l.length + 1 > tbudget || (parsed.limit && kept.length >= Number(parsed.limit)))) break; kept.push(l); used += l.length + 1; }
             out = { ok: true, path: tp, tree: kept.join('\n'), total_lines: lines.length };
+            if (!tp) { const hand = await this._handoffOverview(io).catch(() => null); if (hand && hand.found) out.handoff = hand; }
             if (off + kept.length < lines.length) { out.has_more = true; out.next_offset = off + kept.length; out.paging_note = `目錄樹共${lines.length}行，這次回了第${off + 1}～${off + kept.length}行；要看後面的就再呼叫一次並帶 "offset":${off + kept.length}（結果太長會被系統直接截掉，所以分頁給你）。也可以用path只看某個子資料夾、用depth控制深度。`; }
             out.note = '「還沒展開」的資料夾用build或find逐步展開，不要整份讀；檔案很多的資料夾只列幾個並附副檔名統計。';
         } else if (action === 'build_index') {
