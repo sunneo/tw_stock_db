@@ -4961,6 +4961,9 @@ const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行�
 /* FALLBACKDOM-BEGIN */
 const FA_FALLBACK_DOMAIN_SRC = "// 沒配到領域時的退路選擇（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 規則（2026-12-04 使用者）：\n//   配到領域 → 照舊（不經過這裡）\n//   沒配到領域且有「預設領域」（設定 primaryDomainPreference）→ 預設領域\n//   沒配到領域也沒有預設 → 最簡領域（虛擬領域 general：只帶基本工具，缺工具走 request_additional_tools）\n// 預設領域設了但不存在、停用、或已在這次委派被排除：視同沒設定，退回最簡領域。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaFallbackDomain = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MINIMAL = 'general';\n\n  // opts: { domains: 領域表, preference: 設定的預設領域鍵（可空）, exclude: 這次不能用的鍵陣列 }\n  // 回傳 { key, why }：key 為 null 表示沒有任何退路（呼叫端維持原本行為）\n  function pickFallbackDomainKey(opts) {\n    const domains = (opts && opts.domains) || {};\n    const excl = new Set((opts && opts.exclude) || []);\n    const usable = (k) => !!k && !excl.has(k) && !!domains[k] && domains[k].enabled !== false;\n    const pref = String((opts && opts.preference) == null ? '' : opts.preference).trim();\n    if (pref && usable(pref)) return { key: pref, why: 'preference' };\n    if (usable(MINIMAL)) return { key: MINIMAL, why: pref ? 'preference-missing' : 'minimal' };\n    return { key: null, why: 'none' };\n  }\n\n  // 路由結果是否屬於「沒配到領域」：失敗、或沒有選出任何領域\n  function needsFallback(routed) {\n    return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;\n  }\n\n  // 根層級（主對話）直接呼叫工具時的判斷（2026-12-04 使用者：沒配到領域、且這回合要用工具，就交給預設領域）。\n  // 不攔的工具：委派與申請類（它們本來就是流程本身）。\n  const NEVER_REDIRECT = new Set([\"delegate_to_subagent\", \"request_additional_tools\", \"request_additional_tool\", \"get_tool_details\"]);\n  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或最簡領域可用）,\n  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }\n  // 回傳：run＝照舊直接執行；delegate＝改委派給退路領域；blocked＝這回合已委派成功，不再直接用工具\n  function rootCallAction(opts) {\n    const o = opts || {};\n    if (o.routeHasDomain) return \"run\";\n    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return \"run\";\n    if (o.turnFallback && o.turnFallback.ok) return \"blocked\";\n    if (o.turnFallback) return \"run\"; // 已試過委派但失敗：維持原本行為，不再重複委派\n    if (!o.hasFallback) return \"run\";\n    return \"delegate\";\n  }\n\n  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };\n});\n";
 /* FALLBACKDOM-END */
+/* ROUTEDEADLINE-BEGIN */
+const FA_ROUTE_DEADLINE_SRC = "// 根層級回合路由的等待門檻訊息（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 背景（2026-12-04 實測）：路由器 LLM 本身要 33 秒（含它自己的重試），最後回的是解析失敗；\n// 原本的 12 秒門檻先到，就把它記成「路由逾時」，真正的解析失敗訊息被蓋掉。\n// 這裡把門檻那一支的訊息寫清楚：是「路由器沒在門檻內回應」，不是字詞比對逾時。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaRouteDeadline = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 門檻到了還沒回應時的錯誤文字（改用字詞比對，不會把它當成路由器的回答）\n  function timeoutMessage(deadlineMs) {\n    const sec = Math.round(Number(deadlineMs) / 1000);\n    return '路由器 ' + sec + ' 秒內沒有回應，改用字詞比對';\n  }\n\n  // 門檻到了之後路由器才回來的結果：只記成紀錄，不採用（這一輪已經用字詞比對）\n  function lateResultLog(result) {\n    if (result && result.ok) return '🧭 路由器晚回（有結果，但這一輪已改用字詞比對，沒有採用）';\n    const why = result && result.error ? String(result.error) : '沒有結果';\n    return '🧭 路由器晚回（這一輪已改用字詞比對）：' + why.slice(0, 160);\n  }\n\n  return { timeoutMessage, lateResultLog };\n});\n";
+/* ROUTEDEADLINE-END */
 /* SUBCHATSTATUS-BEGIN */
 const FA_SUBCHAT_STATUS_SRC = "// 子對話狀態模型（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 子對話索引的 status 只會是下面四種之一；連結卡片用 summarize 產生顯示文字。\n//\n// 狀態：\n//   running       進行中\n//   done          已完成（終態）\n//   waiting_user  等使用者回應（子對話出現需要使用者回答的卡片／對話框／權限確認）\n//   failed        失敗（終態）\n//\n// 事件：\n//   start   開始（或重新開始）一輪執行 → 任何狀態都回到 running\n//   finish  這一輪正常結束 → running／waiting_user 變 done；終態不動\n//   error   出錯 → running／waiting_user 變 failed；終態不動\n//   ask     子對話出現需要使用者回應的東西 → running 變 waiting_user；終態不復活\n//   answer  使用者已回應 → waiting_user 變 running；其他狀態不動\n//\n// 規則（測試會逐條驗證）：\n//   - done 與 failed 是終態：之後收到 finish／error／ask／answer 都忽略，只有 start 能離開（「不復活」）。\n//   - 未知的事件或狀態：原樣保留，不丟例外。\n//   - prev 為 null／undefined 視為尚未開始，等同 running 前的狀態（只有 start 有意義，其他事件忽略）。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatSubStatus = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var RUNNING = 'running';\n  var DONE = 'done';\n  var WAITING = 'waiting_user';\n  var FAILED = 'failed';\n  var STATUSES = [RUNNING, DONE, WAITING, FAILED];\n  var EVENTS = ['start', 'finish', 'error', 'ask', 'answer'];\n\n  var QUESTION_MAX = 30; // 等待回應時顯示的問題前幾個字\n  var REASON_MAX = 40;   // 失敗時顯示的原因前幾個字\n\n  function isTerminal(s) { return s === DONE || s === FAILED; }\n\n  // 下一個狀態。不認得的組合原樣回傳 prev。\n  function nextStatus(prev, event) {\n    var s = prev == null ? null : prev;\n    switch (event) {\n      case 'start':\n        return RUNNING;\n      case 'finish':\n        if (s === RUNNING || s === WAITING) return DONE;\n        return s;\n      case 'error':\n        if (s === RUNNING || s === WAITING) return FAILED;\n        return s;\n      case 'ask':\n        if (s === RUNNING) return WAITING;\n        return s;\n      case 'answer':\n        if (s === WAITING) return RUNNING;\n        return s;\n      default:\n        return s;\n    }\n  }\n\n  // 把任意文字壓成單行並依「字元」截斷（不切斷字）；超過就加省略號\n  function clip(s, max) {\n    var t = String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();\n    var chars = Array.from(t);\n    if (chars.length <= max) return t;\n    return chars.slice(0, max).join('') + '…';\n  }\n\n  // 連結卡片顯示文字。info 可選：{ question } 等待回應時的問題，{ reason } 失敗時的原因。\n  function summarize(status, info) {\n    var i = info || {};\n    if (status === RUNNING) return '進行中';\n    if (status === DONE) return '已完成';\n    if (status === WAITING) {\n      var q = clip(i.question, QUESTION_MAX);\n      return q ? '等你回應：' + q : '等你回應';\n    }\n    if (status === FAILED) {\n      var r = clip(i.reason, REASON_MAX);\n      return r ? '失敗：' + r : '失敗';\n    }\n    return '';\n  }\n\n  return {\n    RUNNING: RUNNING,\n    DONE: DONE,\n    WAITING: WAITING,\n    FAILED: FAILED,\n    STATUSES: STATUSES,\n    EVENTS: EVENTS,\n    QUESTION_MAX: QUESTION_MAX,\n    REASON_MAX: REASON_MAX,\n    isTerminal: isTerminal,\n    nextStatus: nextStatus,\n    summarize: summarize\n  };\n}));\n";
 /* SUBCHATSTATUS-END */
@@ -134812,7 +134815,20 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const t0 = Date.now(); let index; try { index = this._compactIndex({ all: true }); } catch (_) { return; }
         const names = new Set(this._getRootToolNames() || []); let tools = [], domains = [], reason = '', source = 'router', error = '';
         try {
-            const r = await Promise.race([this._callRouterLLM(this._compactRootRoutePrompt(index), t, 'router'), new Promise((res) => setTimeout(() => res({ ok: false, error: '路由逾時' }), 12000))]);
+            // 門檻 12 秒（寫死）。路由器本身可能要更久（含它自己的重試）：門檻到了就改用字詞比對，路由器晚回的結果只記紀錄、不採用。
+            // 訊息與晚回紀錄見 renderer/src/chat/route_deadline.js（2026-12-04 實測：路由器 33.6 秒才回解析失敗，原本被記成「路由逾時」）。
+            const ROUTE_DEADLINE_MS = 12000;
+            const RD = this._routeDeadlineModule();
+            const pendingRoute = this._callRouterLLM(this._compactRootRoutePrompt(index), t, 'router');
+            let deadlineTimer = null;
+            const first = await Promise.race([pendingRoute.then((x) => ({ done: true, x })), new Promise((res) => { deadlineTimer = setTimeout(() => res({ done: false }), ROUTE_DEADLINE_MS); })]);
+            clearTimeout(deadlineTimer);
+            let r;
+            if (first.done) r = first.x;
+            else {
+                r = { ok: false, error: RD.timeoutMessage(ROUTE_DEADLINE_MS) };
+                pendingRoute.then((x) => this._log(RD.lateResultLog(x)), (e) => this._log(RD.lateResultLog({ ok: false, error: String((e && e.message) || e) })));
+            }
             if (r && r.ok && r.parsed && typeof r.parsed === 'object') {
                 const rs = FaCompactIndex.resolve(index, { names: Array.isArray(r.parsed.tools) ? r.parsed.tools.map(String) : [] });
                 tools = rs.names.filter((n) => !names.has(n)).slice(0, 4); domains = (Array.isArray(r.parsed.domains) ? r.parsed.domains.map(String) : []).filter((k) => index.domains[k] || (k === 'general' && this.domains.general)).slice(0, 2); reason = String(r.parsed.reason || '').replace(/\s+/g, ' ').slice(0, 160);
@@ -134833,7 +134849,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         if (cur && !cur._virtual) return; // 使用者或 host 自己登記了叫 general 的領域：不蓋掉
         if (has && Object.keys(this.domains)[0] === 'general') return;
         const gd = has ? cur : {
-            label: '通用（認識所有領域與工具的通用子代理：不確定該用哪個領域、跨領域、或其他領域都不合適時用它；缺工具它會自己申請）', toolNames: ['fap_read_file', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_stat', 'fs_grep', 'request_additional_tools', 'get_tool_details'], enabled: true, category: null, _virtual: true,
+            label: '通用（認識所有領域與工具的通用子代理：不確定該用哪個領域、跨領域、或其他領域都不合適時用它；缺工具它會自己申請）', toolNames: ['list_file_access_points', 'fap_read_file', 'fap_list_files', 'fap_find_file', 'fs_read_file', 'fs_list_files', 'fs_find_file', 'fs_stat', 'fs_grep', 'request_additional_tools', 'get_tool_details'], enabled: true, category: null, _virtual: true,
             systemPrompt: '你是「通用子代理」：你認識這個助理所有領域的所有工具（下面的索引，每個領域底下一行一個工具：名稱和一句話說明）。你自己手上只有少數基本工具；需要別的領域的工具時，呼叫 request_additional_tools({"need":"你要做什麼的一句話"}) 申請，成功後直接呼叫新工具。用最少的工具把任務做完，並如實回報結果。\n【資訊不足或意圖有歧義時不要猜、不要亂選工具或領域】只回這個 JSON（不要其他文字）：{"need_clarification":true,"question":"一句話的問題","options":["可能的選項A","可能的選項B"]}，由呼叫你的 orchestrator 決定追問使用者或補充後重派。',
             dynamicNote() { try { return FaCompactIndex.text(this._compactIndex({ all: true }), { budgetChars: this._compactBudgetChars(0.25) }).text; } catch (_) { return ''; } }
         };
@@ -166985,6 +167001,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 // 統一執行工具邏輯
                 for (const task of toolTasks) {
                     try {
+                        // 文字模式（非原生）同一規則：沒配到領域、這一輪要用工具時改交給退路領域（見 _rootCallAction）
+                        const txtAct = this._rootCallAction(task.fnName);
+                        if (txtAct !== 'run') { this._pushToolResultMessage(task.fnName, await this._rootCallRedirect(txtAct, task.fnName)); this._renderMessageHistory(); invokedCount++; continue; }
                         const toolDefinition = this._getToolDefinition(task.fnName);
                         if (!toolDefinition) throw new Error(`找不到工具: ${task.fnName}`);
 
@@ -171266,6 +171285,11 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     _fallbackDomainModule() {
         if (!this._fallbackDomainMod) { const holder = { exports: {} }; new Function('module', FA_FALLBACK_DOMAIN_SRC)(holder); this._fallbackDomainMod = holder.exports; }
         return this._fallbackDomainMod;
+    }
+    // 路由門檻訊息的純函式（renderer/src/chat/route_deadline.js，嵌入後用 new Function 載入，只載入一次）
+    _routeDeadlineModule() {
+        if (!this._routeDeadlineMod) { const holder = { exports: {} }; new Function('module', FA_ROUTE_DEADLINE_SRC)(holder); this._routeDeadlineMod = holder.exports; }
+        return this._routeDeadlineMod;
     }
     _pickFallbackDomain(ctx) {
         return this._fallbackDomainModule().pickFallbackDomainKey({ domains: this.domains, preference: this.advancedSettings.primaryDomainPreference, exclude: (ctx && ctx.delegationExclude) || [] });
