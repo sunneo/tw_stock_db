@@ -55,7 +55,8 @@
     const vocab = tok.model.vocab;
     const toIds = (ph) => { const ids = []; for (const ch of Array.from(ph)) { const v = vocab[ch]; if (v !== undefined) ids.push(v); } return ids; };
     const tK = performance.now();
-    const kr = await TP.createSessionWithFallback(ort, new Uint8Array(await (await fetch('/kokoro.onnx')).arrayBuffer()), {}, plan);
+    const kBytes = new Uint8Array(await (await fetch('/kokoro.onnx')).arrayBuffer());
+    const kr = cfg.kOpt ? { session: await ort.InferenceSession.create(kBytes, { executionProviders: ['wasm'], graphOptimizationLevel: cfg.kOpt, logSeverityLevel: 3 }), step: 'wasm-opt-' + cfg.kOpt, ep: 'wasm', reasons: [] } : await TP.createSessionWithFallback(ort, kBytes, {}, plan);
     const kokoro = kr.session;
     const tE = performance.now();
     const er = await TP.createSessionWithFallback(ort, new Uint8Array(await (await fetch('/ecapa.onnx')).arrayBuffer()), {}, plan);
@@ -64,7 +65,7 @@
     res.kokoroInputs = kokoro.inputNames; res.ecapaInputs = ecapaSess.inputNames;
     log('landed kokoro=' + kr.step + ' ecapa=' + er.step + ' inputs ' + JSON.stringify(kokoro.inputNames));
     const embedder = ECAPA.createEmbedder({ ort, session: ecapaSess, fbank: FB });
-    const embed = (w) => embedder.embed(w);
+    const embed = (w) => { let mx = 0; for (let i = 0; i < w.length; i++) { const a = Math.abs(w[i]); if (a > mx) mx = a; } if (!res.wavStats) res.wavStats = []; if (res.wavStats.length < 6) res.wavStats.push({ n: w.length, maxAbs: mx }); if (!(mx > 0)) throw new Error('合成音訊全為 0（kokoro 輸出名稱：' + kokoro.outputNames.join(',') + '）'); return embedder.embed(w); };
 
     const voiceCache = new Map();
     const loadVoice = async (id) => { if (!voiceCache.has(id)) voiceCache.set(id, new Float32Array(await (await fetch('/voice/' + id + '.bin')).arrayBuffer())); return voiceCache.get(id); };
@@ -81,13 +82,16 @@
       const chunks = ZH.textToChunks(text, deps, 440); const parts = [];
       for (const ph of chunks) {
         const ids = toIds(ph).slice(0, 510); const n = ids.length; const padded = [0, ...ids, 0];
+        if (!res.dbgPh) res.dbgPh = { text: text.slice(0, 20), ph: ph.slice(0, 120), phLen: Array.from(ph).length, nIds: n, first: ids.slice(0, 12) };
         const row = Math.min(509, n); const style = matrix.slice(row * 256, row * 256 + 256);
         const out = await kokoro.run({
           input_ids: new ort.Tensor('int64', BigInt64Array.from(padded.map(BigInt)), [1, padded.length]),
           style: new ort.Tensor('float32', style, [1, 256]),
           speed: new ort.Tensor('float32', Float32Array.of(1), [1]),
         });
-        parts.push(Float32Array.from(out[kokoro.outputNames[0]].data));
+        if (!res.kokoroOutputs) { res.kokoroOutputs = {}; for (const nm of kokoro.outputNames) { const t = out[nm]; res.kokoroOutputs[nm] = { dims: t.dims, n: t.data.length, maxAbs: (() => { let m = 0; const L = Math.min(t.data.length, 200000); for (let i = 0; i < L; i++) { const a = Math.abs(Number(t.data[i])); if (a > m) m = a; } return m; })(), nan: (() => { let c = 0; for (let i = 0; i < t.data.length; i++) if (Number.isNaN(Number(t.data[i]))) c++; return c; })(), nonzero: (() => { let c = 0; for (let i = 0; i < t.data.length; i++) if (Number(t.data[i]) !== 0) c++; return c; })() }; } log('kokoro outputs ' + JSON.stringify(res.kokoroOutputs)); }
+        const wfName = kokoro.outputNames.includes('waveform') ? 'waveform' : kokoro.outputNames[0];
+        parts.push(Float32Array.from(out[wfName].data));
       }
       return resample(concat(parts), 24000, 16000);
     }

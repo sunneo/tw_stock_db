@@ -26,7 +26,7 @@ const PROC = process.env.VF_PROC || 'wasm';
 const TARGET = process.env.VF_TARGET || 'zf_001';
 const POOL = (process.env.VF_POOL || 'zf_002,zf_003,zf_004,zf_005,zf_006,zf_007,zf_008').split(',').map((s) => s.trim()).filter(Boolean);
 const CFG = {
-  proc: PROC, wav: !!WAV, target: TARGET, pool: POOL,
+  proc: PROC, wav: !!WAV, target: TARGET, pool: POOL, kOpt: process.env.VF_KOPT || '',
   texts: ['今天天氣很好，我們去公園散步。', '請問車站怎麼走？', '這本書的內容很有趣。'],
   targetTexts: ['明天會下雨，記得帶傘。', '謝謝你的幫忙。'],
   gens: Number(process.env.VF_GENS || 10), lambda: Number(process.env.VF_LAMBDA || 8),
