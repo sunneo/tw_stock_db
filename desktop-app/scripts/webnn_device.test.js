@@ -229,5 +229,19 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     const r = await D.tryWithFallback([D.validatedStep('webnn', async () => ({ value: { text: '你好' }, out: [0.5] }), { kind: 'embeddings' })]);
     assert.deepStrictEqual(r.value, { text: '你好' }); assert.strictEqual(r.step, 'webnn');
   });
+  await ok("Qwen dtype：webnn-* 與 webnn 落點選 fp16，其他（webgpu／wasm／none）選 q8（暫定）", () => {
+    assert.strictEqual(D.qwenDtypeForStep("webnn-npu"), "fp16");
+    assert.strictEqual(D.qwenDtypeForStep("webnn-gpu"), "fp16");
+    assert.strictEqual(D.qwenDtypeForStep("webnn"), "fp16");
+    assert.strictEqual(D.qwenDtypeForStep("webgpu"), "q8");
+    assert.strictEqual(D.qwenDtypeForStep("wasm"), "q8");
+    assert.strictEqual(D.qwenDtypeForStep(undefined), "q8");
+  });
+  await ok("Qwen 檔名：fp16 指向 onnx/model_fp16.onnx，標記暫定；q8 不是暫定", () => {
+    const f = D.qwenFileForStep("webnn-npu");
+    assert.strictEqual(f.file, "onnx/model_fp16.onnx"); assert.strictEqual(f.provisional, true);
+    const g = D.qwenFileForStep("webgpu");
+    assert.strictEqual(g.file, "onnx/model_quantized.onnx"); assert.strictEqual(g.provisional, false);
+  });
   console.log('webnn_device: ' + n + ' 項通過');
 })();
