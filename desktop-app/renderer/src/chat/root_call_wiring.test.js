@@ -46,4 +46,14 @@ it('字詞比對失敗時的領域線索有接上（domainsByCue）', () => {
   assert.ok(src.includes('domainsByCue(t, index.domains, 2)'));
 });
 
+it('根層級工具框不受「顯示內部過程」開關影響而不畫（開關只傳進框裡決定細節）', () => {
+  assert.ok(src.includes('build: (el) => this._renderToolRunFrame(msgs, el, isLive, palette, showTrace)'));
+  assert.ok(src.includes("(showTrace ? '+' : '-')"), '開關切換要改 sig，不然快取會留舊框');
+});
+
+it('fap_find_file 列全部（query 留空或 *）改回樹狀摘要，不回大筆清單', () => {
+  assert.ok(src.includes('if (FaFapOverview.isMatchAll(parsed.query)) {'));
+  assert.ok(src.includes('const tree = await this._fapListFiles(ref, { depth: 2'));
+});
+
 console.log('ALL ' + n + ' PASS');

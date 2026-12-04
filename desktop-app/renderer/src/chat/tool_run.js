@@ -1,12 +1,14 @@
 // 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。
 //
-// 沒有配到領域的回合，主對話原本是每一次工具呼叫、每一次工具結果各自一則訊息，攤得很長。
-// 這裡把「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）
+// 主對話的根層級工具呼叫，不論有沒有配到領域，原本都是每一次呼叫、每一次結果各自一則訊息，攤得很長。
+// 這裡把同一回合「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）
 // 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。
 //
-// 只收「純文字」的成員：帶有特殊顯示旗標（圖片、3D 場景、進度卡、下載卡…）的訊息一律不收，
-// 維持原本的渲染，才不會把圖片之類的最終產出藏進紀錄框。
-// 委派給領域（delegate_to_subagent）的那一段也不收：領域自己有執行紀錄框，行為不變。
+// 規則：
+// - 委派給領域的那一則呼叫（delegate_to_subagent）與它的結果不收：領域自己有執行紀錄框，行為不變；
+//   前後的根層級工具呼叫各自成框。
+// - 帶特殊顯示旗標的結果（圖片、3D 場景、下載卡、進度卡…）也收進框，框裡仍用原本的渲染（見 isRich）。
+// - 「_reasoningDisplay」這類只是內部顯示用的非可枚舉屬性，不影響是否收框。
 //
 // 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。
 //
@@ -14,51 +16,71 @@
 //   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]
 //   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]
 //   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）
+//   isRich(m) → 這則訊息是否帶有需要用原本卡片渲染的顯示旗標
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.FaToolRun = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // 委派給領域的工具：這一段維持原本的領域執行紀錄框，不併進一般的工具框
+  // 委派給領域的工具：這一則與它的結果不收進一般的工具框，維持原本的領域執行紀錄框
   const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);
   // 允許出現的底線開頭屬性：只是內部記號，不影響渲染
-  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder']);
+  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder', '_reasoningDisplay']);
 
-  // 純文字訊息：沒有任何特殊顯示旗標（_displayX、_progressWidget、_card、_humanOnly…）
-  function isPlain(m) {
+  // 需要用原本卡片渲染的訊息（圖片、3D、下載卡、進度卡…）：有任何不在 BENIGN 名單內的底線屬性
+  function isRich(m) {
     if (!m || typeof m !== 'object') return false;
     for (const k of Object.getOwnPropertyNames(m)) {
-      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return false;
+      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return true;
     }
-    return true;
+    return false;
   }
   function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }
   function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }
   function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }
-  // 可以收進執行紀錄框的成員：純文字的工具呼叫、純文字的工具結果
-  function isMember(m) {
-    if (!isPlain(m)) return false;
-    if (m.role === 'tool') return true;
-    return isCallMsg(m);
+  function isDelegateCall(m) {
+    if (hasToolCalls(m)) return m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name));
+    if (isTextCall(m)) {
+      const t = m.content.trim();
+      return Array.from(DELEGATE_TOOLS).some((name) => t.startsWith('[CALL: ' + name) || t.startsWith('[CALL:' + name));
+    }
+    return false;
+  }
+  // 先找出所有委派呼叫的 tool_call_id，其結果也不收
+  function collectDelegateIds(arr) {
+    const ids = new Set();
+    for (const m of arr) {
+      if (!hasToolCalls(m)) continue;
+      for (const tc of m.tool_calls) {
+        if (tc && tc.id && DELEGATE_TOOLS.has(tc.function && tc.function.name)) ids.add(tc.id);
+      }
+    }
+    return ids;
+  }
+  // 可以收進執行紀錄框的成員：工具呼叫（非委派）、工具結果（非委派的結果）
+  function isMember(m, delegateIds) {
+    if (!m || typeof m !== 'object') return false;
+    if (m.role === 'tool') return !delegateIds.has(m.tool_call_id);
+    if (isCallMsg(m)) return !isDelegateCall(m);
+    return false;
   }
 
   // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；
-  // 中間被一般訊息（例如模型的文字回答）打斷就分成兩框。含委派領域的那段整段不收。
+  // 中間被一般訊息（例如模型的文字回答）或委派呼叫打斷就分成兩框。
   function groupToolRuns(messages) {
     const out = [];
     const arr = Array.isArray(messages) ? messages : [];
+    const delegateIds = collectDelegateIds(arr);
     let run = [];
     const flush = () => {
       if (!run.length) return;
-      const hasCall = run.some(isCallMsg);
-      const delegated = run.some((m) => hasToolCalls(m) && m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name)));
-      if (hasCall && !delegated) out.push({ run: true, msgs: run });
+      if (run.some(isCallMsg)) out.push({ run: true, msgs: run });
       else run.forEach((msg) => out.push({ run: false, msg }));
       run = [];
     };
     for (const m of arr) {
-      if (isMember(m)) run.push(m);
+      if (isMember(m, delegateIds)) run.push(m);
       else { flush(); out.push({ run: false, msg: m }); }
     }
     flush();
@@ -66,9 +88,10 @@
   }
 
   // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。
+  // opts.names：可選的共用對照表（tool_call_id → 工具名稱）；逐則呼叫時把同一份傳進來，結果才找得回名稱
   function runEntries(msgs, opts) {
     const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;
-    const names = {};
+    const names = (opts && opts.names) || {};
     const out = [];
     for (const m of Array.isArray(msgs) ? msgs : []) {
       if (m.role === 'assistant') {
@@ -102,5 +125,5 @@
     ].join('\n\n');
   }
 
-  return { groupToolRuns, runEntries, runMarkdown, isPlain, isMember, DELEGATE_TOOLS };
+  return { groupToolRuns, runEntries, runMarkdown, isRich, isMember, isDelegateCall, DELEGATE_TOOLS };
 });
