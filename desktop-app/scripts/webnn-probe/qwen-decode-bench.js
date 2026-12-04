@@ -21,6 +21,7 @@ const LOG = process.env.BENCH_LOG || path.join(__dirname, "qwen-decode-bench.log
 const REF_IN = process.env.BENCH_REF_IN || "";   // 例：qwen3-bench/ref-int4-wasm.json（AI 目錄相對路徑）
 const REF_OUT = process.env.BENCH_REF_OUT || ""; // 絕對路徑；僅 wasm 行程寫出
 const N_NEW = Number(process.env.BENCH_NNEW || 64); // 解碼 token 數（預設 64）
+const GOL = process.env.BENCH_GOL || "all"; // graphOptimizationLevel：disabled／basic／all（驗證 ORT 是否折疊 DequantizeLinear）
 const EXT = process.env.BENCH_EXTERNAL || ""; // 外部權重檔（AI 目錄相對路徑），以 URL 交給 ORT 的 externalData
 
 function logLine(s) {
@@ -44,7 +45,7 @@ app.whenReady().then(async () => {
     if (typeof msg === "string" && msg.startsWith("BLOG ")) logLine(msg.slice(5));
   });
   await w.loadURL("http://127.0.0.1:18792/");
-  const cfg = { model: MODEL, ep: EP, prompt: PROMPT, nNew: N_NEW, refIn: REF_IN, ext: EXT, extName: path.basename(EXT) };
+  const cfg = { model: MODEL, ep: EP, prompt: PROMPT, nNew: N_NEW, refIn: REF_IN, gol: GOL, ext: EXT, extName: path.basename(EXT) };
   const js = `(async () => {
     const cfg = ${JSON.stringify(cfg)};
     const blog = (m) => console.log('BLOG ' + m);
@@ -87,7 +88,7 @@ app.whenReady().then(async () => {
         blog('session-create ' + tag + ' start');
         const t0 = performance.now();
         const extOpt = cfg.ext ? { externalData: [{ path: cfg.extName, data: '/' + cfg.ext }] } : {};
-        const s = await ort.InferenceSession.create(bytes.slice(0), Object.assign({ executionProviders: eps, graphOptimizationLevel: 'all' }, extOpt));
+        const s = await ort.InferenceSession.create(bytes.slice(0), Object.assign({ executionProviders: eps, graphOptimizationLevel: cfg.gol }, extOpt));
         const ms = performance.now() - t0;
         blog('session-create ' + tag + ' end ms=' + Math.round(ms));
         return { s, ms };
@@ -100,7 +101,7 @@ app.whenReady().then(async () => {
       const kvType = (kvMeta && kvMeta.type) || 'float32';
       const H = kvMeta && kvMeta.dims && typeof kvMeta.dims[1] === 'number' ? kvMeta.dims[1] : 8; // Qwen3-0.6B：8 個 KV 頭
       const D = kvMeta && kvMeta.dims && typeof kvMeta.dims[3] === 'number' ? kvMeta.dims[3] : 128; // head dim 128
-      row.kvType = kvType; row.kvShape = [H, D]; row.layers = pastNames.length / 2;
+      row.gol = cfg.gol; row.kvType = kvType; row.kvShape = [H, D]; row.layers = pastNames.length / 2;
       const pfMeta = (name, want) => { const m = sess.inputMetadata ? sess.inputMetadata.find((q) => q.name === name) : null; if (!m) pfFail("(4) 模型沒有輸入 " + name); if (m.type !== want) pfFail("(4) 輸入 " + name + " 模型型別 " + m.type + "，建構的是 " + want); };
       ["input_ids", "attention_mask", "position_ids"].forEach((n) => pfMeta(n, "int64"));
       pastNames.forEach((n) => pfMeta(n, kvType));
