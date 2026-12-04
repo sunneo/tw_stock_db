@@ -15,14 +15,17 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
   await ok('大小寫與空白容錯', () => { assert.strictEqual(D.normalizeChoice(' NPU '), 'npu'); assert.strictEqual(D.choiceFromSettings({ webnnInfer: 'Gpu' }), 'gpu'); });
   await ok('transformers.js device 字串', () => {
     assert.strictEqual(D.transformersDevice('off'), null);
-    assert.strictEqual(D.transformersDevice('npu'), 'webnn-npu');
-    assert.strictEqual(D.transformersDevice('gpu'), 'webnn-gpu');
-    assert.strictEqual(D.transformersDevice('cpu'), 'webnn-cpu');
+    assert.strictEqual(D.transformersDevice('npu', 'slimsam-77-uniform'), null);
+    assert.strictEqual(D.transformersDevice('gpu', 'slimsam-77-uniform'), 'webnn-gpu');
+    assert.strictEqual(D.transformersDevice('cpu', 'slimsam-77-uniform'), 'webnn-cpu');
+    assert.strictEqual(D.transformersDevice('cpu'), null);
+    assert.strictEqual(D.transformersDevice('cpu', 'qwen3-0.6b'), null);
   });
   await ok('ORT execution providers：off 與原本完全相同；webnn 在前', () => {
     assert.deepStrictEqual(D.ortExecutionProviders('off', 'wasm'), ['wasm']);
     assert.deepStrictEqual(D.ortExecutionProviders('off', 'webgpu'), ['webgpu']);
-    assert.deepStrictEqual(D.ortExecutionProviders('npu', 'wasm'), [{ name: 'webnn', deviceType: 'npu' }, 'wasm']);
+    assert.deepStrictEqual(D.ortExecutionProviders('npu', 'wasm', 'slimsam-77-uniform'), ['wasm']);
+    assert.deepStrictEqual(D.ortExecutionProviders('cpu', 'wasm', 'slimsam-77-uniform'), [{ name: 'webnn', deviceType: 'cpu' }, 'wasm']);
   });
   await ok('webnnAvailable', () => {
     assert.strictEqual(D.webnnAvailable(undefined), false);
@@ -37,13 +40,14 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.deepStrictEqual(D.buildChain(undefined, undefined), ['wasm']);
   });
   await ok('buildChain：npu／gpu／cpu → webnn 在最前，後面接原本的 eps', () => {
-    assert.deepStrictEqual(D.buildChain('npu', ['webgpu', 'wasm']), ['webnn', 'webgpu', 'wasm']);
-    assert.deepStrictEqual(D.buildChain('gpu', ['wasm']), ['webnn', 'wasm']);
-    assert.deepStrictEqual(D.buildChain('cpu', ['webgpu', 'wasm']), ['webnn', 'webgpu', 'wasm']);
+    const V = { modelId: 'slimsam-77-uniform' };
+    assert.deepStrictEqual(D.buildChain('gpu', ['webgpu', 'wasm'], V), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['wasm'], V), ['webnn', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('npu', ['webgpu', 'wasm'], V), ['webgpu', 'wasm']);
   });
   await ok('buildChain：insertWebgpu 只在缺 webgpu 時補上，不重複', () => {
-    assert.deepStrictEqual(D.buildChain('npu', ['wasm'], { insertWebgpu: true }), ['webnn', 'webgpu', 'wasm']);
-    assert.deepStrictEqual(D.buildChain('npu', ['webgpu', 'wasm'], { insertWebgpu: true }), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['wasm'], { insertWebgpu: true, modelId: 'slimsam-77-uniform' }), ['webnn', 'webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['webgpu', 'wasm'], { insertWebgpu: true, modelId: 'slimsam-77-uniform' }), ['webnn', 'webgpu', 'wasm']);
     assert.deepStrictEqual(D.buildChain('off', ['wasm'], { insertWebgpu: true }), ['wasm']);
   });
 
@@ -125,9 +129,10 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
   await ok('ortBundleForChoice：off → wasm 組建；npu／gpu／cpu → webgpu 組建', () => {
     assert.strictEqual(D.ortBundleForChoice('off'), 'ort.wasm.min.mjs');
     assert.strictEqual(D.ortBundleForChoice(undefined), 'ort.wasm.min.mjs');
-    assert.strictEqual(D.ortBundleForChoice('npu'), 'ort.webgpu.min.mjs');
-    assert.strictEqual(D.ortBundleForChoice('gpu'), 'ort.webgpu.min.mjs');
-    assert.strictEqual(D.ortBundleForChoice('cpu'), 'ort.webgpu.min.mjs');
+    // 沒有 modelId＝未驗證：原本路線（wasm 組建）；WEBNN_VERIFIED 的模型才會走 webnn
+    assert.strictEqual(D.ortBundleForChoice('npu'), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice('gpu'), 'ort.wasm.min.mjs');
+    assert.strictEqual(D.ortBundleForChoice('cpu'), 'ort.wasm.min.mjs');
   });
   await ok('bundle 名稱常數與 CDN 檔名一致', () => {
     assert.strictEqual(D.ORT_BUNDLE_WASM, 'ort.wasm.min.mjs'); assert.strictEqual(D.ORT_BUNDLE_GPU, 'ort.webgpu.min.mjs');
@@ -139,10 +144,11 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.deepStrictEqual(D.qwenStepOrder(undefined), ['native', 'cudaweb', 'transformers']);
   });
   await ok('qwenStepOrder：npu／gpu／cpu → webnn 第一位（位置 1）', () => {
-    for (const c of ['npu', 'gpu', 'cpu']) assert.strictEqual(D.qwenStepOrder(c)[0], 'webnn');
+    for (const c of ['npu', 'gpu', 'cpu']) assert.ok(D.qwenStepOrder(c, 'qwen3-0.6b').indexOf('webnn') < 0); // Qwen 未驗證：不接 webnn
+    assert.strictEqual(D.qwenStepOrder('cpu', 'slimsam-77-uniform')[0], 'webnn');
   });
   await ok('qwenStepOrder：webnn 之後是 native（位置 2）、cudaweb（位置 3）、transformers（位置 4）', () => {
-    assert.deepStrictEqual(D.qwenStepOrder('npu'), ['webnn', 'native', 'cudaweb', 'transformers']);
+    assert.deepStrictEqual(D.qwenStepOrder('cpu', 'slimsam-77-uniform'), ['webnn', 'native', 'cudaweb', 'transformers']);
   });
   await ok('qwenStepOrder：WebNN 關閉時完全不含 webnn', () => {
     assert.ok(D.qwenStepOrder('off').indexOf('webnn') < 0);
@@ -247,10 +253,31 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     assert.strictEqual(D.qwenDtypeForStep(undefined), "q8");
   });
   await ok("Qwen 檔名：fp16 指向 onnx/model_fp16.onnx，標記暫定；q8 不是暫定", () => {
-    const f = D.qwenFileForStep("webnn-npu");
+    const f = D.qwenFileForStep('qwen3-0.6b', "webnn-npu");
     assert.strictEqual(f.file, "onnx/model_fp16.onnx"); assert.strictEqual(f.provisional, true);
-    const g = D.qwenFileForStep("webgpu");
+    const g = D.qwenFileForStep('qwen3-0.6b', "webgpu");
     assert.strictEqual(g.file, "onnx/model_quantized.onnx"); assert.strictEqual(g.provisional, false);
+    assert.strictEqual(D.qwenFileForStep('qwen3-1.7b', 'webnn-npu').file, null);
+    assert.strictEqual(D.qwenFileForStep('qwen3-1.7b', 'webnn-npu', { dtype: 'int4qdq' }).file, null);
+    assert.strictEqual(D.qwenFileForStep('no-such-model', 'webgpu'), null);
+  });
+  await ok('WebNN 閘門：未驗證模型 → 原本路線（任何選擇都不加 webnn，webnn 載入器不被呼叫）', async () => {
+    for (const ch of ['npu', 'gpu', 'cpu']) assert.deepStrictEqual(D.buildChain(ch, ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' }), ['webgpu', 'wasm']);
+    let spy = 0;
+    const chain = D.buildChain('npu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' });
+    const map = { webnn: { name: 'webnn', run: async () => { spy++; return 'W'; } }, webgpu: { name: 'webgpu', run: async () => 'G' }, wasm: { name: 'wasm', run: async () => 'A' } };
+    const r = await D.tryWithFallback(chain.map((x) => map[x]));
+    assert.strictEqual(spy, 0); assert.strictEqual(r.step, 'webgpu');
+  });
+  await ok('WebNN 閘門：沒有 modelId → 原本路線', () => {
+    assert.deepStrictEqual(D.buildChain('cpu', ['webgpu', 'wasm']), ['webgpu', 'wasm']);
+    assert.strictEqual(D.transformersDevice('npu'), null);
+  });
+  await ok('WebNN 閘門：已驗證模型＋未驗證裝置 → 原本路線；已驗證＋已驗證裝置 → webnn 在最前', () => {
+    assert.deepStrictEqual(D.buildChain('npu', ['wasm'], { modelId: 'slimsam-77-uniform' }), ['wasm']);
+    assert.deepStrictEqual(D.buildChain('cpu', ['wasm'], { modelId: 'slimsam-77-uniform' }), ['webnn', 'wasm']);
+    assert.strictEqual(D.webnnVerified('slimsam-77-uniform', 'npu'), false);
+    assert.strictEqual(D.webnnVerified('slimsam-77-uniform', 'gpu'), true);
   });
   await ok('VLM 探針種類：keypoints／mask 的上限擋掉 1e9（~1e9 垃圾）、NaN、空輸出', () => {
     assert.strictEqual(D.validateOutput('keypoints', [12, 40, 0.9, 88, 70, 0.4], null, { bound: 1e4 }).ok, true);

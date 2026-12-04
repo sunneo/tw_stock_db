@@ -31,16 +31,25 @@
     return normalizeChoice(settings && settings[SETTING_KEY]);
   }
 
-  function transformersDevice(choice) {
+  // WebNN 已驗證清單（2026-12-05 指示：未驗證的模型／裝置一律走原本路線，webnn 不接）。
+  // 只有 §11 有實測、與 wasm 真實輸入對得上的才加；新增 WEBNN_VERIFIED 需附 §11 實測。
+  //   slimsam-77-uniform：cpu（§11：與 wasm 完全相同）；gpu（§11：接近但不完全相同，最大差約 1%，領導確認後列入）。npu：真圖輸出錯，不列入。
+  const WEBNN_VERIFIED = { 'slimsam-77-uniform': ['cpu', 'gpu'] };
+  function webnnVerified(modelId, choice) {
     const c = normalizeChoice(choice);
-    return c === 'off' ? null : 'webnn-' + c;
+    const l = modelId ? WEBNN_VERIFIED[modelId] : null;
+    return !!(l && c !== 'off' && l.indexOf(c) >= 0);
+  }
+  function transformersDevice(choice, modelId) {
+    const c = normalizeChoice(choice);
+    return (c === 'off' || !webnnVerified(modelId, c)) ? null : 'webnn-' + c;
   }
 
   // base 是原本的 ORT 執行提供者（字串，例如 'wasm'／'webgpu'）
-  function ortExecutionProviders(choice, base) {
+  function ortExecutionProviders(choice, base, modelId) {
     const c = normalizeChoice(choice);
     const fallback = base == null ? 'wasm' : base;
-    if (c === 'off') return [fallback];
+    if (c === 'off' || !webnnVerified(modelId, c)) return [fallback];
     return [{ name: 'webnn', deviceType: c }, fallback];
   }
 
@@ -103,6 +112,7 @@
     const o = opt || {};
     let tail = base.slice();
     if (o.insertWebgpu && tail.indexOf('webgpu') < 0) tail = ['webgpu'].concat(tail);
+    if (!webnnVerified(o.modelId, c)) return tail; // 未驗證：原本路線，不加 webnn 步驟（沒有載入、沒有 session、沒有 compile）
     return ['webnn'].concat(tail.filter((x) => x !== 'webnn'));
   }
 
@@ -124,26 +134,29 @@
   //   off → 維持原本順序：native → cudaweb（q8／q4，預設關）→ transformers.js（webgpu → wasm）。
   //   npu／gpu／cpu → webnn（嚴格單一裝置，先試）→ native → cudaweb → transformers.js（webgpu → wasm）。
   // 實作上 webnn 成功就直接用、跳過其餘步驟；webnn 失敗才照原本順序。
-  function qwenStepOrder(choice) {
-    return normalizeChoice(choice) === 'off' ? ['native', 'cudaweb', 'transformers'] : ['webnn', 'native', 'cudaweb', 'transformers'];
+  function qwenStepOrder(choice, modelId) {
+    return webnnVerified(modelId, choice) ? ['webnn', 'native', 'cudaweb', 'transformers'] : ['native', 'cudaweb', 'transformers'];
   }
 
   // ── Qwen 在 WebNN 上的 dtype（暫定，尚未實測）──
   // q8（model_quantized.onnx）的 DequantizeLinear 在 WebNN 上 scale 的 rank 與 input 不符（§11.1）。
   // 暫定：webnn-* 落點改用 fp16（onnx/model_fp16.onnx，1,202,829,402 bytes，HEAD 確認；它不含 DequantizeLinear，但尚未實測）。
   // 其他落點維持 q8。這個函式只決定「選哪個檔」，實際載入點另外接；檔案不在本機時不能自動下載（會佔 1.2 GB）。
+  // 每個模型的 Qwen ONNX 檔（相對於模型倉庫）。null＝還沒有經 GUI 驗證的檔。int4qdq＝int4 sym g128 QDQ（webnn-npu-2 產出）。
   const QWEN_FILES = {
-    q8: 'onnx/model_quantized.onnx',
-    fp16: 'onnx/model_fp16.onnx',
-    q4f16: 'onnx/model_q4f16.onnx',
+    'qwen3-0.6b': { q8: 'onnx/model_quantized.onnx', fp16: 'onnx/model_fp16.onnx', q4f16: 'onnx/model_q4f16.onnx' },
+    'qwen3-1.7b': { q8: null, fp16: null, int4qdq: null },
   };
   function qwenDtypeForStep(step) {
     const s = String(step == null ? '' : step);
     return (s === 'webnn' || s.indexOf('webnn-') === 0) ? 'fp16' : 'q8';
   }
-  function qwenFileForStep(step) {
-    const d = qwenDtypeForStep(step);
-    return { dtype: d, file: QWEN_FILES[d], provisional: d === 'fp16' };
+  // opt.dtype 可指定（例如 'int4qdq'）；未指定就用 qwenDtypeForStep(step)。模型沒有列出 → null。
+  function qwenFileForStep(modelId, step, opt) {
+    const files = QWEN_FILES[modelId];
+    if (!files) return null;
+    const d = (opt && opt.dtype) || qwenDtypeForStep(step);
+    return { dtype: d, file: files[d] || null, provisional: d === 'fp16' };
   }
 
   // ── 輸出驗證（正確性守門）：一個落點只有在輸出合理時才算成功 ──
@@ -229,6 +242,8 @@
   return {
     qwenDtypeForStep: qwenDtypeForStep,
     qwenFileForStep: qwenFileForStep,
+    webnnVerified: webnnVerified,
+    WEBNN_VERIFIED: WEBNN_VERIFIED,
     QWEN_FILES: QWEN_FILES,
     validateOutput: validateOutput,
     verdictKey: verdictKey,

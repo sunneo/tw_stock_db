@@ -174,3 +174,48 @@
 ### 不要做
 - 不要 `git add -A`；`web-lazy/chunks/studio.js` 與 `features/FEATURES.md`、`judge-core.js` 不要進 commit。
 - 不要自動下載新模型。
+
+## 交接（第五段，2026-12-05，webnn-offline-inference；範圍已縮小）
+
+### 使用者原話（逐字，領導轉達；依時間）
+- 2026-12-05：「我偏好現在排，有任何進度跟待辦更新都要寫HANDOFF好可以日後繼續」
+- 2026-12-05：「intel ultra聽說載入npu需要編譯，需要10-60秒進行model compilation」
+- 2026-12-05：「看起來npu剛剛有起來一下下  但不確定推理跟訓練的效率跟gpu比起來怎麼樣」
+- 2026-12-05：「我偏好先把推理qwen 0.6b , 1.7b 跑起來」
+- 2026-12-05：「先不動訓練」「我們先把推理接起來」
+- 2026-12-05：「還沒調查好的，還沒確認的，都維持原樣的webgpu, wasm的路線  不接webnn」
+- 2026-12-05：「或讓webnn直接當沒有實作去fallback到webgpu/cudaweb」
+- 2026-12-05：「我要讓我們有限的額度就集中在處理qwen就好」
+
+### 目前範圍（最新，取代第四段的 Todo）
+1. **WEBNN_VERIFIED 閘門（已完成，本 commit）**：`renderer/src/offline/webnn_device.js`。`WEBNN_VERIFIED = { 'slimsam-77-uniform': ['cpu','gpu'] }`。`buildChain(choice, base, {modelId})`、`transformersDevice(choice, modelId)`、`ortExecutionProviders(choice, base, modelId)`、`qwenStepOrder(choice, modelId)` 只有模型＋裝置在清單內才加 webnn；其他一律原本路線。沒有 modelId＝沒有 webnn。
+   - 偏離：沒有做「webnn 步驟當 stub 失敗並印原因」，而是步驟整個不加入（同樣零成本、不載入、不建 session；結果與 stub 失敗後往下走相同）。VLM 載入處在未驗證時印「此模型尚未驗證 WebNN，使用原本路線」。
+   - SlimSAM gpu 列入是依領導指示（§11 為接近但不完全相同，最大差約 1%）；npu 不列入（真圖輸出錯）。
+   - Kokoro（`'kokoro'`）、SDXS（`'sdxs'`）、Qwen（`qwen3-*`）都不在清單內。
+2. **Qwen 檔案依模型選（已完成，本 commit）**：`QWEN_FILES` 改為 `{ 'qwen3-0.6b': {q8,fp16,q4f16}, 'qwen3-1.7b': {q8:null,fp16:null,int4qdq:null} }`；`qwenFileForStep(modelId, step, opt)`，`opt.dtype` 可指定 `'int4qdq'`；未列出的模型 → null；檔案為 null＝還沒有經驗證的檔。
+3. **等待（不做事）**：webnn-npu-2 擁有所有 Qwen-on-WebNN 驗證（fp16、int4 QDQ、1.7B 檔案與真實提示正確性）。領導會傳「已驗證」的 Qwen 檔案路徑；收到後把它填入 `QWEN_FILES` 並把該模型＋裝置加入 `WEBNN_VERIFIED`，再做一次 GUI 確認。**規則：新增 WEBNN_VERIFIED 需附 §11 實測。**
+
+### 暫停（移到這裡，不做）
+- SlimSAM 探針（真圖 256×256 仍會通過錯誤輸出；npu 不列入，所以目前不影響使用者）。
+- Kokoro 探針（worker 約 `renderer/src/floating-assistant.js` 80655 行起）。
+- SmolVLM GUI（`ai-temp\vlm-weights\smolvlm`）。
+- 推理效率比較（NPU vs GPU；`scripts/webnn-probe/infer-bench.js` 規格見第四段 Todo 5；含 NPU 編譯 10–60 s，NPU Neural 取樣只在編譯完成後開始）。
+- 訓練（使用者說先不動）。
+- 說明文字：領導要求 WebNN 設定說明加「首次載入 NPU 需編譯 10–60 秒」與「只套用在已驗證的模型（列出）」。本 commit 未改說明文字；待下一步做（不新增 UI，預設不變）。
+
+### 已完成的前置實測（保留，不要重做）
+- 探針修正：causal-lm 改 chat；VLM 非文字模型在 WebNN 載入前先用 wasm 取參考（`_vlmWebnnRef`，用 `_webnnSkipOnce` 避免遞迴）。
+- Qwen3-0.6B on wasm：chat 回傳 27 字，非空（`run-dbg2.log`）。
+- SlimSAM npu：64×64 seeded 探針通過（rel 1.6%），256×256 真圖仍錯（score 0.205、area 0 vs wasm 1.0157、13465）。⇒ 64px 探針不夠強，下次若重啟 SlimSAM 探針要用 256×256 與白方塊。
+
+### Traps（新增）
+- `_vlmEnsureLoaded` 會把已選的 WebNN 裝置排到最前；載非 WebNN 時必須設 `_webnnSkipOnce`，否則遞迴。
+- `_vlmSlotOf` 把所有 WebNN 與 wasm 都對到 `cpu` 槽；參考輸出要在 WebNN 載入前取得。
+- `ortBundleForChoice(choice)` 沒有 modelId → wasm 組建（與 off 相同）；這是刻意的。
+
+### 工具與鎖
+- 量測鎖 `ai-temp\fa-measure.lock`，與 webnn-npu-2、voicefit-l1 共用。用完立刻刪除自己的鎖（run-one.sh 有 trap）。
+- `scripts/webnn_device.test.js`：57 項通過。
+
+### 不要做
+- 不要 `git add -A`；`web-lazy/chunks/studio.js`（訓練改動）、`features/FEATURES.md`、`judge-core.js`、`scripts/webnn-probe/qwen-decode-bench.js`（他人檔案）不要進 commit。
