@@ -198,3 +198,16 @@
   3. NPU 證明：0.6B fp16 webnn-npu 解碼 128 token，1 秒取樣（`Get-Counter -SampleInterval 1`，時間戳 ms）；接著 webnn-gpu 相同對照。
 - 記錄：create、首 token、tok/s（3 次中位數）、答案、與 wasm 前 32 token 的一致性。
 - 結果待補。
+
+## 結果（領導 2026-12-05 07:05 回報後更正；實際排程於 03:26–03:47 本地時間已執行完成）
+- **更正**：領導回報「排程未執行」有誤。`run-int4-17b.sh` 於 03:26–03:47 完成（紀錄 `scratchpad\run-int4-17b.out`）。07:01 另行重啟一次，屬重複執行，已於 07:02 終止，鎖已釋放；重複寫入的紀錄列以 23:0x UTC 標示。
+- **1.7B int4 QDQ（1,360,039,092 B，sha256 0b2b48…2bd）**：
+  - wasm（chat 與第二題）：create 時逐字錯誤 `Aborted(). Build with -sASSERTIONS for more info.`（約 3 秒，PREFLIGHT OK 之後）。
+  - webnn-npu、webnn-gpu（無參考檔重跑，07:02–07:03）：同樣 `Aborted().`，皆在 create 階段，約 3 秒。
+  - 結論：1.7B int4 與 1.7B fp16 一樣，本機 wasm／NPU／GPU 都無法建立 session；**無法取得答案、tok/s 與一致性**。
+  - （重跑前一次的 NPU／GPU 因參考檔缺失回報 `nf`，屬排程錯誤，已更正。）
+- **0.6B fp16 128 token 解碼（chat 提示詞，1 秒取樣，`Get-Counter -SampleInterval 1`）**：
+  - webnn-npu：create 2713／2295 ms，首 token 1642 ms，**1.31 tok/s**；解碼窗內 NPU Neural avg 0.00 / max 0.00（290 列）；iGPU 3D avg 0.02 / max 0.93。
+  - webnn-gpu：create 3074／2755 ms，首 token 1965 ms，**0.97 tok/s**；解碼窗內 NPU Neural avg 0.00 / max 0.00（389 列）；iGPU 3D avg 0.01 / max 0.23。
+  - wasm fp16（chat，前一批）：1.34 tok/s。
+  - 解讀：webnn-npu 速度與 wasm 相當，但 NPU 計數器接近 0。依領導的判準，**「webnn-npu 可能實際在 CPU 上執行」**。但 GPU 路徑的 iGPU 計數器也幾乎為 0，取樣器可能沒有偵測到 WebNN 的工作，故**此結論尚未確立**；需以其他方式驗證（例如 Windows 工作管理員或 ETW 的 NPU 用量，或改用已知會用 NPU 的小型模型做對照）。
