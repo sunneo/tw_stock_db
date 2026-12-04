@@ -117148,6 +117148,7 @@ ${fnData.code}
                 root: { type: 'string', description: '專案資料夾：fap:<名稱或id>[/<子路徑>]' },
                 verdicts: { type: 'object', description: '對上次回傳 questions 的作答：{"key": "是"|"否"|"不確定"}（是＝真問題、否＝誤報、不確定＝待確認）' },
                 limit: { type: 'number', description: '回傳幾條（預設 40，最多 200）' },
+                save_design_index: { type: 'boolean', description: '沒有 DESIGN-INDEX.md 時，經使用者同意後建立（只建一次，不覆蓋既有檔案）' },
             }, required: ['root'], additionalProperties: false }
         );
 
@@ -122153,6 +122154,53 @@ ${fnData.code}
         }
         return gaps;
     }
+    // 對帳（reconcile）：待辦（TODO／HANDOFF 的項目）→ 找程式位置（先 DESIGN-INDEX，再關鍵字）→ classifyTodo 分四種狀態。證據由程式取得。
+    _reconcileWords(text) {
+        const s = String(text || ''), words = new Set();
+        for (const m of s.matchAll(/`([^`\n]+)`/g)) for (const w of m[1].match(/[A-Za-z_$][\w$]{3,}/g) || []) words.add(w);
+        for (const w of s.match(/[A-Za-z_$][\w$]{4,}/g) || []) words.add(w);
+        return [...words].slice(0, 12);
+    }
+    _projectReconcile(docs, files) {
+        const items = [];
+        for (const d of (docs || []).filter((x) => x.kind === 'todo' || x.kind === 'handoff')) for (const it of FaProjectHandoff.parseTodos(d.text)) items.push(Object.assign({ doc: d.rel }, it));
+        if (!items.length) return null;
+        const idx = (docs || []).find((d) => d.kind === 'design-index');
+        const entries = idx ? FaProjectHandoff.parseDesignIndex(idx.text) : [];
+        const textOf = {}; for (const f of files) textOf[f.rel] = f.text;
+        const rows = items.slice(0, 60).map((it) => {
+            const words = this._reconcileWords(it.text);
+            if (!words.length) return { doc: it.doc, n: it.n, text: it.text, checked: it.checked, status: 'unknown', evidence: ['待辦沒有可搜尋的程式名稱，需要人工指出位置'], hits: [] };
+            const hits = [];
+            for (const en of entries) if (words.some((w) => en.feature.includes(w) || w.includes(en.feature))) hits.push({ file: en.file, line: en.line || 1, via: 'DESIGN-INDEX' });
+            if (!hits.length) for (const f of files) {
+                if (hits.length >= 5) break;
+                const i = f.text.split('\n').findIndex((l) => words.some((w) => l.includes(w)));
+                if (i >= 0) hits.push({ file: f.rel, line: i + 1, via: '關鍵字' });
+            }
+            const markers = hits.reduce((n, h) => n + ((textOf[h.file] || '').match(/\b(TODO|FIXME)\b/g) || []).length, 0);
+            let r = FaProjectHandoff.classifyTodo({ hits, markers });
+            if (it.checked && !hits.length) r = { status: 'mismatch', evidence: ['文件標成已完成，但程式找不到對應位置'] };
+            return { doc: it.doc, n: it.n, text: it.text, checked: it.checked, status: r.status, evidence: r.evidence.slice(0, 6), hits: hits.slice(0, 5) };
+        });
+        const byStatus = {}; for (const r of rows) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
+        const next = rows.find((r) => ['partial', 'notStarted', 'mismatch', 'unknown'].includes(r.status)) || null;
+        // 沒有 DESIGN-INDEX 時：用對帳找到的位置產生建議內容並驗證（只回傳文字，不寫檔；寫檔要照 §17.1 同意）
+        let design = null;
+        if (!idx) {
+            const cand = [];
+            for (const r of rows) for (const h of r.hits || []) {
+                const decl = ((textOf[h.file] || '').split('\n')[h.line - 1] || '').match(/(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/);
+                cand.push({ feature: r.text.slice(0, 60), file: h.file, line: h.line, symbol: decl ? decl[1] : null, desc: '' });
+            }
+            if (cand.length) {
+                const checks = FaProjectHandoff.validateDesignEntries(cand.map((c) => ({ feature: c.feature, file: c.file, line: c.symbol ? null : c.line, symbol: c.symbol, desc: c.desc })), Object.fromEntries(files.map((f) => [f.rel, f.text])));
+                design = { md: FaProjectHandoff.buildDesignIndexMd(cand, new Date().toISOString()), entries: cand.length, ok: checks.filter((c) => c.ok).length, bad: checks.filter((c) => !c.ok).map((c) => ({ file: c.entry.file, reason: c.reason })) };
+            }
+        }
+        return { total: rows.length, by_status: byStatus, rows, next, design_index: design };
+    }
+
     async _projectReviewRun(parsed) {
         const root = this._codingRefFromArgs(parsed) || String(parsed.root || '').trim();
         if (!root) return { ok: false, error: '缺少root（專案資料夾，格式 fap:<名稱或id>[/<子路徑>]）' };
@@ -122163,7 +122211,7 @@ ${fnData.code}
         const dirEntries = [];
         for (const dir of ['', 'docs']) { const l = await io.listEntries(dir).catch(() => null); for (const e of l || []) if (e && e.kind === 'file') dirEntries.push({ rel: dir ? dir + '/' + e.name : e.name, type: 'file' }); }
         const docs = [];
-        for (const d of FaProjectHandoff.findHandoffDocs(dirEntries).slice(0, 6)) docs.push({ rel: d.rel, text: (await io.readText(d.rel).catch(() => null)) || '' });
+        for (const d of FaProjectHandoff.findHandoffDocs(dirEntries).slice(0, 6)) docs.push({ rel: d.rel, kind: d.kind, text: (await io.readText(d.rel).catch(() => null)) || '' });
         // 上次的結果：沒改的檔沿用上次的規則候選（第二次只審有改動的檔）
         let prev = null;
         try { const r0 = await this.repoMapCache.get('review:' + key + '.json'); if (r0) prev = JSON.parse(await r0.blob.text()); } catch (_) { prev = null; }
@@ -122188,6 +122236,15 @@ ${fnData.code}
         // 存：規則候選（不含每次重算的「沒用到」與文件對照）、檔案 hash、AI 判定
         const storable = cand.filter((c) => c.rule !== 'unused-declaration' && !String(c.rule).startsWith('doc-missing-'));
         await this.repoMapCache.put('review:' + key + '.json', 'application/json', new Blob([JSON.stringify({ at: Date.now(), files: fileHash, candidates: storable, verdicts })]));
+        const reconcile = this._projectReconcile(docs, col.files);
+        // 建立 DESIGN-INDEX.md：只在沒有既有索引、有建議內容、且使用者同意（§17.1 的同意表單）時寫入；不覆蓋既有檔案
+        let designSaved = null;
+        if (parsed.save_design_index && reconcile && reconcile.design_index && typeof io.writeText === 'function') {
+            const d = reconcile.design_index;
+            const ans = await this.requestUserForm({ title: '💾 要在專案根目錄建立 DESIGN-INDEX.md 嗎？', description: `內容由專案索引與對帳自動產生，未經人工確認，共 ${d.entries} 條（驗證通過 ${d.ok}、不通過 ${d.entries - d.ok}）。只會新建這一個檔，不動其他檔案。`, choices: ['建立', '不要'] });
+            if (ans && ans.confirmed && ans.answer === '建立') { await io.writeText('DESIGN-INDEX.md', d.md); designSaved = 'DESIGN-INDEX.md'; }
+            else designSaved = 'cancelled';
+        }
         const limit = Math.max(1, Math.min(200, Math.floor(Number(parsed.limit) || 40)));
         const byCat = {}; for (const r of rep.rows) byCat[r.category] = (byCat[r.category] || 0) + 1;
         const lineOf = (rel, line) => { const f = col.files.find((x) => x.rel === rel); if (!f || !line) return ''; return (f.text.split('\n')[line - 1] || '').trim().slice(0, 160); };
@@ -122200,6 +122257,14 @@ ${fnData.code}
             total: rep.total, confirmed: rep.confirmed, pending: rep.pending, by_category: byCat,
             rows: rep.rows.slice(0, limit).map((r) => ({ file: r.file, line: r.line, category: r.category, severity: r.severity, status: r.status, rule: r.rule, reason: r.reason })),
             questions,
+            reconcile,
+            design_index_saved: designSaved,
+            // 文件與程式的出入：文件提到但程式沒有、以及對帳判定「對不上」。事實性（改名、路徑）照程式改文件；意圖衝突要用封閉題問使用者，不自己選。
+            doc_vs_code: [
+                ...cand.filter((c) => String(c.rule).startsWith('doc-missing-')).map((c) => ({ doc: c.file, kind: c.rule, reason: c.reason })),
+                ...((reconcile && reconcile.rows) || []).filter((r) => r.status === 'mismatch').map((r) => ({ doc: r.doc, kind: 'mismatch', reason: r.evidence.join('；') })),
+            ],
+            doc_policy: '事實性出入（改名、路徑、已完成卻標未完成）：照程式現況修正文件並列出行號。意圖衝突：用封閉題問使用者（A 照文件改程式、B 照程式改文件、C 先不動），附兩邊證據，不自己選。',
             next_action: questions.length ? '對 questions 逐條作答（是＝真問題、否＝誤報、不確定），再呼叫 project_review 並帶 verdicts：{key: "是"／"否"／"不確定"}；作答會存下來，下次不再問。' : '沒有待作答的項目。確定的問題照嚴重度處理。',
         };
     }
