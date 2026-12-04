@@ -117,6 +117,8 @@ embed('renderer/src/gui/gui_bridge.js', 'GUIBRIDGE-BEGIN', 'GUIBRIDGE-END', 'FA_
 embed('renderer/src/gui/gui_render.js', 'GUIRENDER-BEGIN', 'GUIRENDER-END', 'FA_GUI_RENDER_SRC');
 // zenity 參數解析與對話框建構（renderer/src/gui/zenity.js，純函式，winetricks 相容）：同上，嵌入後執行時載入。
 embed('renderer/src/gui/zenity.js', 'GUIZENITY-BEGIN', 'GUIZENITY-END', 'FA_GUI_ZENITY_SRC');
+// WebNN 推論裝置選擇（純函式、UMD）：整份原始碼嵌入，執行時用 new Function 載入成 window.FaWebnnDevice（renderer/src/offline/webnn_device.js）。
+embed('renderer/src/offline/webnn_device.js', 'WEBNNDEV-BEGIN', 'WEBNNDEV-END', 'FA_WEBNN_DEVICE_SRC');
 // WebGPU 核心 cudaweb（renderer/src/gpu/gpu_core.js，DESIGN.webgpu-cuda.md 第一階段）：UMD 原始碼字串，執行時用 new Function 載入（window.FaGpuCore）。
 // G1：kernel_gen.js 先嵌入同一段字串（UMD，瀏覽器掛在 self.FaKernelGen），gpu_core 的 kg() 再取用，不另寫一份。
 embed('renderer/src/gpu/gpu_core.js', 'GPUCORE-BEGIN', 'GPUCORE-END', 'FA_GPU_CORE_SRC', 'renderer/src/gpu/kernel_gen.js');
