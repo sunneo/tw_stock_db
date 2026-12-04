@@ -94,3 +94,9 @@ Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local
 
 - Record per device: number of distinct graphs vs sessions created (how many are recompiles of an identical graph), and per-session create time for npu. Hypothesis: the layered engine creates ~570 sessions and each NPU session recompiles (user words above; webnn-npu 10-step training 1135 s vs wasm 160 s).
 - L3 follow-up, NOT to implement now: "compile once and reuse sessions" is the fix to test.
+
+### Priority change (2026-12-05, via leader, verbatim)
+
+- 「聲音可以比較慢排」
+- Voice-fit is LOWER priority now. Stopped my queued voice-fit runner (it was waiting for the lock). Lock rule: take `ai-temp\fa-measure.lock` only when neither `webnn-npu-rootcause` nor `webnn-offline-inferen-2` is waiting; if unsure, wait for the user's go.
+- Non-lock work first: read-only analysis of the Kokoro NaN cause; training timing instrumentation code + node tests.
