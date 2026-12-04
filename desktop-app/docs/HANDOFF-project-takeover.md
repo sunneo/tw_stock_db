@@ -154,7 +154,12 @@ cd E:/Temp/fa-takeover && node grading/grade.js E:/Temp/fa-takeover/pristine/mat
 - 第 9 項 部分完成：沒有 DESIGN-INDEX 時，對帳找到的位置產生建議內容（`buildDesignIndexMd`）並用 `validateDesignEntries` 驗證；`save_design_index:true` 經使用者同意（`requestUserForm`，選項「建立」）才寫入專案根目錄，不覆蓋既有檔案。實機還沒跑。
 - js-gpgpu 唯讀審查：76 條候選（沒寫完 50、沒用到 8、安全性 18）；人工核對 5 條（真 2、誤報或規則太寬 3）。報告：`E:\Temp\js-gpgpu-review.md`、`E:\Temp\js-gpgpu-review-manual.md`。已知誤報：`RegExp.exec` 被當成 `exec` 子程序；`silent-catch` 過寬；`eval-call` 沒限 JS。
 - 情境二資料：`E:\Temp\fa-takeover\scenario2-nohandoff\`（已刪交接檔，加 DESIGN-INDEX 一條指向已改名的 `multiplyNumbers`、未實作的 `pow`、沒用到的 `fs`）；評估檔 `E:\Temp\fa-takeover\takeover-s2-eval.js`（代為同意索引寫入，回報要註明）。
-- 待做：建置完成後實機驗收（情境一、情境二，每項最多兩次，啟動器 `E:\Temp\claude\s\417337385306\scratchpad\run-eval.js`）與文件最後狀態更新。
+- 實機驗收（真 Electron，獨立資料夾，埠 17931，代為同意索引寫入）：
+  - 情境一（有交接檔）：通過（第 1 次）。`grade.js` PASS true；模型第 2 次呼叫就讀 HANDOFF.md，共 15 次工具呼叫，約 161 秒。
+  - 情境二（刪交接檔）：未通過（兩次都用完）。第 1 次：模型只呼叫 `project_review`，漏掉索引改名與未用匯入。第 2 次：模型只讀檔，找到 mul 做一半、div 缺失、pow 未實作、索引改名，但沒有呼叫 `repo_map` 或 `project_review`，沒說「找不到交接檔、試著建立」，沒建立索引（約 137 秒）。
+  - 因此實機證明的部分：交接檔讀取與修正流程（情境一）。未證明的部分：找不到交接檔時自動觸發專案索引、用索引對帳（情境二）。
+  - 修正（已提交）：`project_review` 會驗證既有 DESIGN-INDEX、未用匯入不再被字串誤算為引用、待辦規則補「寫到一半」。
+- 待領導決定：情境二的缺口要不要再開一項（例如在 coding 提示裡強制「交接檔找不到就呼叫 repo_map status」，或改成程式強制觸發），目前不再重跑。
 
 ## 八之一、原狀態（保留）
 
