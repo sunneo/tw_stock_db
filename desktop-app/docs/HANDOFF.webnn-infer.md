@@ -106,3 +106,43 @@
 - 取樣器：`ai-temp\webnn-gui\sample-luid.ps1`；確認 ≥3 列再開 app。NPU LUID＝全部 engtype 都是 `engtype_Neural`（本機 0x0001161a）；iGPU 0x00011156。
 - GUI 評估：`FA_DEBUG_EVAL_FILE=<絕對路徑> FA_DISABLE_MAIN_OVERLAY=1 FA_BROWSER_CONTROL_PORT=17932 node_modules/electron/dist/electron.exe . --no-sandbox --user-data-dir=ai-temp\webnn-gui\app-ud`；結果在 `[eval-file] result:`。`app-ud\desktop-settings.json` 要有 `{"webnn":"on"}`。
 - 每次改 app 後：`node scripts/embed-code-ui.js`、`npm run build:assistant`，再測試與提交。
+
+## 交接（第三段，2026-12-04，接近 50%）
+
+### 已提交（desktop-app，依時間）
+- `8af18a086` VLM 落點（webnn-*）載入後跑一次輸出探針（32×32 灰色；文字模型檢查非空；姿態 keypoints、分割 mask、深度 embedding）。53 項 node 測試通過。
+- `aea7a5e1b` 探針 causal-lm 改用 chat（修正：原本走 run 得到空陣列）＋ Qwen 的 webnn-* 載入改 fp16（`qwenDtypeForStep`）。**GUI 未通過，未實測。**
+
+### 實測（GUI，本段）
+- **SlimSAM**（`slimsam-77-uniform`，slimsam-ud，grid 2，256×256 漸層＋白方塊）：
+  - webnn-cpu：與 wasm 完全相同（scores 1.0157／1.0102／1.016，area 13465／15696／13515）。
+  - webnn-gpu：接近但不相同（1.0145／1.0076／1.0068，area 13743／13585／13719）。
+  - webnn-npu：**探針通過但整體錯誤**（scores 0.205，area 0）。NPU Neural 平均 0.64%、最高 4.5%。
+  - off：webgpu 落點（1.0137／1.0049／1.001），與 wasm 不同。
+- **Qwen3 fp16 on WebNN**（3 次重跑）：全部「WebNN 輸出驗證（webnn-*）：未通過：輸出是空的」，之後退回 webgpu，文字正常。第 2、3 次顯示「（快取）」，因為失敗的 verdict 被重用。NPU Neural 0%。
+- 診斷：`arch` 為 `causal-lm`；chat 在 wasm 落點回傳 29 字（正常）；localStorage 沒有 `faWebnnVerdict:` 鍵。
+
+### Traps（新增）
+- **探針太弱**：單一灰色 32×32 會把錯誤藏起來（SlimSAM npu 通過但輸出是錯的）。探針要用固定種子的圖案，並與 wasm 參考比較。
+- **verdict 快取**：快取鍵沒有探針版本，舊的（有 bug 的）失敗結果會被永久重用。清除 localStorage 的 eval 也沒有生效（第 3 次重跑仍顯示「（快取）」），原因未明。
+- **空輸出探針 bug**：causal-lm 原本走 `run`，回傳空陣列，被判「輸出是空的」（已在 aea7a5e1b 修正）。但修正後 WebNN 落點仍回報「輸出是空的」，原因未查明：探針內的 chat 在 webnn 槽回傳什麼，尚未記錄。
+- **Kokoro 不是 WALL**：Kokoro worker 在 `renderer/src/floating-assistant.js` 約 121064 行（`kokoroJs`、`webnnDevice`）。之前搜尋只用小寫 "kokoro" 所以漏掉。
+- `studio.js`（訓練 worker）未提交，不要放進 commit。
+
+### Todo（依序，每步一個 commit）
+1. **探針版本**：verdict 快取鍵加入 `probeVersion`（`webnn_device.js` 的 `verdictKey`），舊版本的 verdict 不再被讀取。先確認探針在 wasm 上讀到非空輸出（chat 或 run 的 raw），再進行下一步。
+2. **探針輸入改成種子圖案**：固定種子的棋盤格＋漸層（SlimSAM 另加中心點 prompt）；與 wasm 參考比較（mask／score 容差）。預期：SlimSAM npu 探針失敗並退到 webgpu。結果寫進 `docs/INVESTIGATE.webnn.md` §11。
+3. **Kokoro 與 smolvlm**：Kokoro 模型在 `ai-temp\voicefit\kokoro-zh\`（onnx/model_quantized.onnx＋voices），探針「你好」kind audio。smolvlm 在 `ai-temp\vlm-weights\smolvlm`，用跟 slimsam 相同的方式指向本機（slimsam 用 slimsam-ud 的既有 cache）。SDXS／MIDI 維持 WALL（無模型，已接受）。
+4. 之後才能再跑 Qwen fp16 的 GUI（1 次，前提是 1–2 已完成，verdict 不再重用舊版本）。
+
+### 鎖與工具
+- 量測鎖 `ai-temp\fa-measure.lock`：目前已釋放（每次執行後都會刪除）。
+- GUI 腳本：`ai-temp\webnn-gui\run-slim.sh`（SlimSAM）、`run-qwen.sh`（Qwen），會取鎖、啟動取樣器與截圖迴圈。`eval-slim-*.js`、`eval-qwen-*.js`、`eval-dbg.js`。
+
+### 使用者原話（逐字，同前段）
+- 2026-12-04：「1. 要讓離線model支援webNN
+2. 包括推理: LLM, VLM, diffusion, image-to-3d的相關models, midigenai, tts離線, tts用自己聲音訓練
+3. 離線訓練工作室使用的訓練的處理器」
+- 2026-12-04（追加）：「這個要走幾個路徑 webnn->webgpu(cudaweb) -> wasm 一路fallback」
+- 2026-12-04（GUI 授權）：「我們這台有NPU，也有intel gpu, 可以跑一個gui實驗」
+- 領導轉達（fp16 Qwen 下載）：使用者答「Yes, both」；檔案 `ai-temp\qwen3-onnx\model_fp16.onnx`，1,202,829,402 B，sha256 `0f22b563c630f056c69a244a3850870f942f11547fa71661c12b1525557053bb`。
