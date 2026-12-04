@@ -30,5 +30,21 @@
     return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;
   }
 
-  return { pickFallbackDomainKey, needsFallback, MINIMAL };
+  // 根層級（主對話）直接呼叫工具時的判斷（2026-12-04 使用者：沒配到領域、且這回合要用工具，就交給預設領域）。
+  // 不攔的工具：委派與申請類（它們本來就是流程本身）。
+  const NEVER_REDIRECT = new Set(["delegate_to_subagent", "request_additional_tools", "request_additional_tool", "get_tool_details"]);
+  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或最簡領域可用）,
+  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }
+  // 回傳：run＝照舊直接執行；delegate＝改委派給退路領域；blocked＝這回合已委派成功，不再直接用工具
+  function rootCallAction(opts) {
+    const o = opts || {};
+    if (o.routeHasDomain) return "run";
+    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return "run";
+    if (o.turnFallback && o.turnFallback.ok) return "blocked";
+    if (o.turnFallback) return "run"; // 已試過委派但失敗：維持原本行為，不再重複委派
+    if (!o.hasFallback) return "run";
+    return "delegate";
+  }
+
+  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };
 });

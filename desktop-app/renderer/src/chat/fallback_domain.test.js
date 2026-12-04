@@ -56,4 +56,30 @@ it('最簡領域的鍵是 general', () => {
   assert.strictEqual(F.MINIMAL, 'general');
 });
 
+it('根層級工具呼叫：這回合路由已配到領域 → 照舊直接執行', () => {
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_find_file', routeHasDomain: true, hasFallback: true, turnFallback: null }), 'run');
+});
+
+it('根層級工具呼叫：沒配到領域、第一個工具（fap_find_file）→ 委派退路', () => {
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_find_file', routeHasDomain: false, hasFallback: true, turnFallback: null }), 'delegate');
+});
+
+it('根層級工具呼叫：申請與委派類不攔', () => {
+  for (const n of ['delegate_to_subagent', 'request_additional_tools', 'get_tool_details']) {
+    assert.strictEqual(F.rootCallAction({ fnName: n, routeHasDomain: false, hasFallback: true, turnFallback: null }), 'run', n);
+  }
+});
+
+it('根層級工具呼叫：這回合委派成功後，不再直接用工具（blocked）', () => {
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_read_file', routeHasDomain: false, hasFallback: true, turnFallback: { ok: true } }), 'blocked');
+});
+
+it('根層級工具呼叫：委派試過但失敗 → 照舊、不重複委派', () => {
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_read_file', routeHasDomain: false, hasFallback: true, turnFallback: { ok: false } }), 'run');
+});
+
+it('根層級工具呼叫：沒有任何退路 → 照舊', () => {
+  assert.strictEqual(F.rootCallAction({ fnName: 'fap_find_file', routeHasDomain: false, hasFallback: false, turnFallback: null }), 'run');
+});
+
 console.log('ALL ' + n + ' PASS');
