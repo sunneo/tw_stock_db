@@ -42,6 +42,14 @@
 4. **看下一批是否消失：** 沒消失就把補救改成程式強制的檢查。
 5. 以上都做過仍卡住，才換新的同等級（Haiku）worker 接手並附接手簡報；不以升級模型取代協助。
 
+## 2026-12-04 工具框與接手專案（領導 sunneo 這台）
+
+- 這台有 D:\ 與 E:\；上面「沒有 D/E 槽」「hungfu.lee 路徑」是另一台機器的規則，這台不適用。
+- 證據檔（使用者匯出的對話）：`C:\Users\sunneo\Desktop\ai-conversation-_fap-list-transcript-1796375022121.md`（6787 行，914KB）。不要整份讀：用 `grep -o "呼叫工具: [a-z_]*" 檔 | sort | uniq -c`、`grep -n "### 👤 使用者"`、`sed -n 起,迄p 檔 | cut -c1-300`。
+- 改程式要改來源模組（`renderer/src/…`），不是嵌入後的 `renderer/floating-assistant.js`；改完 `node --check`，跑動到的測試，不跑整套。
+- 真 Electron 驗證照記憶「桌面版實機驗證做法」：評估檔＋獨立 `--user-data-dir`＋換埠（不佔 17923），`FA_DEBUG_EVAL_FILE`；每項最多跑兩次。
+- 不發布、不推送；只在自己的工作樹提交，回報提交雜湊。
+
 ## 已驗證可行的做法
 
 - 窮舉／束搜尋用指令數當分數，不受 CPU 競爭影響；時間量測才需要量測鎖。
