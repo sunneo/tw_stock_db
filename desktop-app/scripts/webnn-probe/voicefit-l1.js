@@ -59,7 +59,7 @@ app.commandLine.appendSwitch('enable-features', 'WebMachineLearningNeuralNetwork
 app.whenReady().then(async () => {
   await acquireLock();
   let resolveResult; const resultP = new Promise((r) => { resolveResult = r; });
-  const PAGE = fs.readFileSync(path.join(__dirname, 'voicefit-l1-page.js'), 'utf8');
+  const PAGE = fs.readFileSync(path.resolve(__dirname, process.env.VF_PAGE || 'voicefit-l1-page.js'), 'utf8'); // VF_PAGE：診斷用替代頁（可為絕對路徑）
   const srv = http.createServer((q, r) => {
     const u = q.url.split('?')[0];
     const sendFile = (p, type) => { if (!fs.existsSync(p)) { r.writeHead(404); return r.end('missing ' + p); } const st = fs.statSync(p); r.writeHead(200, { 'content-type': type, 'content-length': st.size, 'access-control-allow-origin': '*' }); fs.createReadStream(p).pipe(r); };

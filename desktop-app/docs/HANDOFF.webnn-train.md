@@ -58,3 +58,30 @@ Run the low-context-long-run skill as a worker, with ROLE: worker, LEADER: local
 - Runner exits with `L1 {...}` line; if the lock is busy it logs `VF 量測鎖被佔用` and waits (up to 60 min).
 - `find /` full-disk search is a known hang (killed twice).
 - Level: L1 (correctness). WALLS so far: Kokoro NaN on wasm (unresolved); webnn-gpu not yet run; WAV path untested; no §10.3 entry yet.
+
+## 8. Progress log (2026-12-05)
+
+- Added `VF_PAGE` to `scripts/webnn-probe/voicefit-l1.js` so diagnostic pages can run through the same runner (lock + server). Default page unchanged.
+- Kokoro NaN diagnostic page is written (scratchpad `kokoro-diag-page.js`); it has NOT run yet: `ai-temp\fa-measure.lock` is held by `webnn-offline-inference` (since 2026-12-05 00:28). Waiting; not removing it.
+- Finding (verified against `ai-temp\voicefit\kokoro-zh\tokenizer.json`): `renderer/src/tts/zh_g2p.js` emits v1.0 tone arrows (`→ ↗ ↓ ↘`) and `ɤ`, none of which are in the v1.1-zh vocab. The v1.1-zh vocab uses tone digits `1–5`, Bopomofo `ㄅ…`, and some single CJK tokens. The smoke run dropped 9 of 41 phoneme symbols (32 ids kept). The earlier trap "phonemes are correct" is WRONG. Fix needs a v1.1 phonemizer; none is available locally.
+- App context: the app's own Kokoro is `Kokoro-82M-v1.0-ONNX` (floating-assistant.js ~79790). Its Chinese path uses the Edge API, not local Kokoro, so there is no app reference for v1.1-zh inputs.
+
+### User words (2026-12-05, via leader, verbatim)
+
+- 「看起來npu剛剛有起來一下下  但不確定推理跟訓練的效率跟gpu比起來怎麼樣」
+- 「我偏好現在排，有任何進度跟待辦更新都要寫HANDOFF好可以日後繼續」
+
+### Todo (updated)
+
+1. Run Kokoro NaN diagnostic (`VF_PAGE=<scratchpad>\kokoro-diag-page.js`, `VF_PROC=wasm`) once the lock is free. Decide: input-dependent NaN vs wasm kernel NaN.
+2. Fix phonemes (v1.1 vocab) or record the blocker; then get finite audio.
+3. voice-fit L1 wasm, then webnn-gpu (target zf_001, pool zf_002–008).
+4. Efficiency (leader request): instrument `studio-lib core/qwen3_layered_engine.js` per step (session create ms, run ms, sessions created, reuse). Write into result JSON.
+5. Efficiency: 3 steps each on wasm, webnn-gpu, webnn-npu with the LUID sampler (NPU Neural % and iGPU % during the run phase only). Table in §10 「效率比較（訓練）」: create vs run split per device, plus NPU/GPU busy %.
+6. Commit studio-lib, then the outer pointer; send the leader a 5-line summary.
+7. Lock: release `ai-temp\fa-measure.lock` between runs. A new worker `webnn-npu-rootcause` also shares it.
+
+### Traps (added)
+
+- The Kokoro phoneme trap above.
+- `zf_009.bin` does not exist; pool is zf_002..zf_008.
