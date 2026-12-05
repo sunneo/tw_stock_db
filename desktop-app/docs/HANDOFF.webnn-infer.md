@@ -451,3 +451,41 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md` 不是本段的檔案，不要進 commit。
 - 2026-12-05 v640（desktop-app abd9fe82c）：桌面版 llama.cpp（node-llama-cpp 3.22.4，Q8_0 官方 GGUF；Vulkan 全廠牌開、CUDA 待 NVIDIA 自我測試）；/llama-selftest。遠端版本與檢查碼已核對。
 - 待辦：使用者在 NVIDIA 新／舊、AMD 跑 /llama-selftest 回報；llama-cpu GUI 2–3 tok/s vs node 16.8 未解；下一個：Qwen 網頁 WebGPU（q4f16）。
+
+## 網頁版 Qwen：WebGPU（q4f16）→ WebNN → wasm（2026-12-06，webnn-offline-inference）
+
+### 使用者與領導的決定（摘要）
+- 「純web的部分是不是還是建議cudaweb為主」→ 方案 →「好」（網頁版 Qwen 要在純瀏覽器跑對）。
+- 領導裁定：0.6B WebGPU q4f16 **接受**（q4f16 與 q8 是不同量化，token 層級不同是預期的；不追 32-token 一致）。驗收標準：2 個短提示正確、一段連貫長回答、不循環。
+- 1.7B：網頁版不可用，留桌面版（見下）。
+
+### 程式變更
+- `renderer/src/floating-assistant.js`：新增 `_webQwenOrder(model, order)`，套在非原生路線的裝置順序上（`_llmGenerateInner`）。
+  - WebGPU 只給已驗證模型（`WEBGPU_VERIFIED = ['qwen3-0.6b']`）。
+  - WebNN 只在 `navigator.ml` 存在且 `WEBNN_VERIFIED` 有這對（`transformersDevice('gpu', id)`）時插在 WebGPU 與 wasm 之間。
+  - 1.7B 在網頁版（沒有桌面原生代理）回傳空陣列 → 明確錯誤「網頁版不可用」；桌面版 1.7B 仍走原生路線。
+- 桌面版原生路線（OV／llama）仍然最先，不受影響。
+
+### 實測
+- **1.7B q4f16 WebGPU（純瀏覽器，transformers.js 3.7.5）**：載入中止（`RuntimeError: Aborted()`，ort-wasm 載入階段，瀏覽器記憶體不足）。→ 1.7B 網頁版不可用，留桌面版。
+- **0.6B 純瀏覽器（無 WebNN 旗標，`navigator.ml` 為 false）**：
+  - 「台灣的首都是哪裡？」→ 「台灣的首都是台北市。」正確。首 chunk **2115 ms**，**1.93 tok/s**（只有 7 token，固定開銷主導）。
+  - 「1加1等於多少？」→ **待辦**（頁面重新載入時瀏覽器視窗關閉，結果未讀回）。
+  - 長回答（32 token，WebGPU）：連貫、不循環，10.3 tok/s（較早的一次）。與 wasm q8 參考的 token 不一致（首字「台灣」vs「台湾」），依領導裁定不追。
+- **GUI（桌面版，跳過原生路線，只跑網頁鏈，持鎖，無取樣器）**，3 個提示：
+  - 第 1 次（測試設定 `webnn: "on"`）：「台灣的首都是哪裡？」經 WebNN 路徑；WebNN 失敗訊息 `Unsupported device: "webnn-gpu"`（transformers.js 3.7.5 在這個 app 裡不認 webnn-gpu），第三個長提示 60 秒後「已卸載」失敗，原因未查明（閒置卸載或記憶體壓力的 worker 終止路徑）。
+  - 第 2 次（測試設定 `webnn: "off"`）：
+    - 「台灣的首都是哪裡？」→ 台北市，正確（GPU 整段解碼，app 自己的 WebGPU q4f16 核心）。
+    - 「1 加 1 等於多少？」→ 「1 + 1 = 2」正確但囉嗦。
+    - 「請詳細介紹台灣的歷史，寫三段。」→ 連貫完整，**但內容有不實政治敘述**（「台灣歷來都是中國領土之一」）。這是模型內容問題，不是路由問題。
+  - 注意：領導的摘要說「3 個提示都正確連貫」。正確的說法是：前兩個正確；第三個連貫完整但含不實政治敘述；第一次 GUI 執行 WebNN 不通、長提示被「已卸載」。
+
+### 已知問題（未解）
+- WebNN 在這個 app 的 transformers.js 路徑回報 `Unsupported device: "webnn-gpu"`；先前的 WebNN 成功依賴快取結論。網頁鏈的 WebNN 步驟在這台機器上實際不通。
+- 長請求被「已卸載」終止（第一次 GUI 執行），原因未查明。
+- 網頁版 WebGPU 速度低（≈1.9 tok/s 於短回答，約 10 tok/s 於長回答）：**L3 後續待辦**。
+- 「1加1」的純瀏覽器結果待補（頁面關閉後未讀回）。
+
+### 不要做
+- 不要在 NPU 上跑任何路線。
+- 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md` 不是本段的檔案，不要進 commit。

@@ -163996,6 +163996,20 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         document.body.appendChild(wrap);
         ta.focus(); ta.select();
     }
+    // 網頁版 Qwen 的裝置順序（領導裁定）：WebGPU 只給已驗證模型（WEBGPU_VERIFIED）→ WebNN 只在 navigator.ml 存在且 WEBNN_VERIFIED 有這對才加 → wasm。
+    // 只影響非原生路線；原生（桌面版）仍然最先。非 Qwen 模型原樣不動。
+    _webQwenOrder(model, order) {
+        if (!model || (model.id !== 'qwen3-0.6b' && model.id !== 'qwen3-1.7b')) return order;
+        // 1.7B 在網頁版不可用（實測 q4f16 WebGPU 與 wasm 都在載入時 Aborted，瀏覽器記憶體不足）：只留桌面版（有原生路線）。
+        if (model.id === 'qwen3-1.7b' && !this._ovProxyBase()) return [];
+        const WEBGPU_VERIFIED = ['qwen3-0.6b'];
+        let out = (order || []).filter((d) => d !== 'webgpu' || WEBGPU_VERIFIED.indexOf(model.id) >= 0);
+        const WL = faWebnnDev();
+        const wd = (WL && typeof navigator !== 'undefined' && navigator.ml) ? WL.transformersDevice('gpu', model.id) : null;
+        if (wd && out.indexOf(wd) < 0) { const at = out.indexOf('wasm'); if (at >= 0) out.splice(at, 0, wd); else out.push(wd); }
+        if (!out.length) out = ['wasm'];
+        return out;
+    }
     async _llmGenerateInner(model, a, cb) {
         cb = cb || {};
         { const ovOut = await this._nativeTryGenerate(model, a, cb); if (ovOut) return ovOut; }
@@ -164041,7 +164055,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const msg4 = 'GPU q4f16 整段解碼未使用：' + gr4.why + '；改用 transformers.js 原路徑'; if (cb.log) cb.log(msg4); console.log('[llm] ' + msg4);
         }
         this._qwenGpuRelease('改用 transformers.js（ORT）');   // 同一時間只留一種引擎：GPU 路線沒用上才會走到這裡，載入 ORT 前先釋放 GPU 引擎
-        const order = bo.order.filter((x) => x !== 'native');
+        const order = this._webQwenOrder(model, bo.order.filter((x) => x !== 'native'));
         if (!order.length && !webnnLd) throw new Error(bo.reason);
         if (nativeWhy) { const msg = '原生未使用：' + nativeWhy + '；改用 ' + order.join('→'); if (cb.log) cb.log(msg); console.log('[llm] ' + msg); }
         const dev = { order, reason: bo.reason };

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-05T04:18:14.111Z",
+  "generatedAt": "2026-12-05T04:40:46.891Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "dbdd6c84de7c89b7bc79275ab59af8f5",
-    "renderer/floating-assistant.js": "6207c9495efa22ec842fe629e09e1837",
-    "renderer/floating-assistant.min.js": "6207c9495efa22ec842fe629e09e1837",
+    "renderer/floating-assistant.js": "ffad796a9cb99e5a7c142052c55b6040",
+    "renderer/floating-assistant.min.js": "ffad796a9cb99e5a7c142052c55b6040",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -126,8 +126,8 @@
   "sizes": {
     "renderer/index.html": 6401,
     "renderer/bootstrap.js": 205282,
-    "renderer/floating-assistant.js": 18947941,
-    "renderer/floating-assistant.min.js": 18947941,
+    "renderer/floating-assistant.js": 18948393,
+    "renderer/floating-assistant.min.js": 18948393,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
