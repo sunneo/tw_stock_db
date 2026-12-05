@@ -449,3 +449,5 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 ### 不要做
 - 不要在 NPU 上跑任何路線。
 - 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md` 不是本段的檔案，不要進 commit。
+- 2026-12-05 v640（desktop-app abd9fe82c）：桌面版 llama.cpp（node-llama-cpp 3.22.4，Q8_0 官方 GGUF；Vulkan 全廠牌開、CUDA 待 NVIDIA 自我測試）；/llama-selftest。遠端版本與檢查碼已核對。
+- 待辦：使用者在 NVIDIA 新／舊、AMD 跑 /llama-selftest 回報；llama-cpu GUI 2–3 tok/s vs node 16.8 未解；下一個：Qwen 網頁 WebGPU（q4f16）。
