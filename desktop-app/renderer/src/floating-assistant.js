@@ -163805,23 +163805,77 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!this._offlineThinkingOn(model) || !a || a.enableThinking !== undefined || a.prefill) return a;
         return Object.assign({}, a, { enableThinking: true, maxTokens: (a.maxTokens || 512) + 1536 });
     }
-    // 原生 OpenVINO（桌面版）：OV-GPU → OV-CPU。只有下面 verified 列出的模型才會走（NPU 不在預設鏈：比 CPU 慢約 40 倍，1.7B 會 device lost）。
-    // 模型目錄暫時由 localStorage 'faOvModelDir:<模型 id>' 指定（開發用；正式版由設定頁給）。全部失敗或沒有設定 → 回 null，走既有路線。
+    // 原生 OpenVINO（桌面版）：OV-GPU → OV-CPU。不走 preload，改打本機 local-proxy 的 /ov/*（live-patch 名單內，已安裝的桌面版免重裝）。
+    // 只有 verified 列出的模型才會走（NPU 不在預設鏈：比 CPU 慢約 40 倍，1.7B 會 device lost）。失敗或非桌面版 → 回 null，走既有路線。
+    _ovProxyBase() {
+        try {
+            const api = String((this._getApiConfig && this._getApiConfig().apiUrl) || '');
+            const m = api.match(/^(https?:\/\/127\.0\.0\.1:\d+)\/nvidia$/);
+            if (m) return m[1];
+            if (/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin)) return location.origin;
+        } catch (_) { /* 讀不到就視為非桌面版 */ }
+        return null;
+    }
+    // 讀 /ov/generate 的 SSE：event: chunk（串流文字）、done（最終結果，text 已去掉 <think>）、error。
+    async _ovGenerateSse(base, body) {
+        const resp = await fetch(base + '/ov/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '', streamed = '', done = null;
+        const handle = (ev, data) => {
+            if (ev === 'chunk') streamed += String(data.text || '');
+            else if (ev === 'done') done = data;
+            else if (ev === 'error') throw new Error(String(data.error || '生成失敗'));
+        };
+        for (;;) {
+            const { value, done: end } = await reader.read();
+            if (end) break;
+            buf += dec.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf('\n\n')) >= 0) {
+                const block = buf.slice(0, idx);
+                buf = buf.slice(idx + 2);
+                let ev = 'message', data = '';
+                for (const line of block.split('\n')) {
+                    if (line.indexOf('event: ') === 0) ev = line.slice(7);
+                    else if (line.indexOf('data: ') === 0) data += line.slice(6);
+                }
+                if (data) handle(ev, JSON.parse(data));
+            }
+        }
+        if (!done) throw new Error('串流未完成');
+        return Object.assign({}, done, { text: done.text != null ? done.text : streamed });
+    }
     async _ovTryGenerate(model, a, cb) {
-        const ov = window.desktopAPI && window.desktopAPI.ov;
-        if (!ov || !model || !a || !Array.isArray(a.messages)) return null;
-        const verified = { 'qwen3-0.6b': ['GPU', 'CPU'], 'qwen3-1.7b': ['GPU', 'CPU'] }; // L1（2026-12-05 GUI，見 docs/HANDOFF.webnn-infer.md「OpenVINO」）：OV-GPU、OV-CPU 通過；NPU 不列入（慢、1.7B device lost）
+        if (!model || !a || !Array.isArray(a.messages)) return null;
+        const verified = { 'qwen3-0.6b': ['GPU', 'CPU'], 'qwen3-1.7b': ['GPU', 'CPU'] }; // L1（2026-12-05 GUI，見 docs/HANDOFF.webnn-infer.md「OpenVINO」）：OV-GPU、OV-CPU 通過；NPU 不列入
         let chain = verified[model.id] || (window.__faOvForceVerify === true ? ['GPU', 'CPU'] : []);
         if (Array.isArray(window.__faOvChainOverride)) chain = window.__faOvChainOverride; // 開發測試用：只跑指定裝置
         if (!chain.length) return null;
-        let modelDir = ''; try { modelDir = localStorage.getItem('faOvModelDir:' + model.id) || ''; } catch (_) { /* 讀不到就不用 */ }
-        if (!modelDir) return null;
+        const base = this._ovProxyBase();
+        if (!base) return null;
         const log = (cb && cb.log) || (() => {});
+        // 模型第一次使用：local-proxy 從 Hugging Face（OpenVINO 官方組織）下載到使用者資料夾；每個模型每次啟動只確認一次。
+        this._ovModelReady = this._ovModelReady || {};
+        if (!this._ovModelReady[model.id]) {
+            try {
+                const r = await fetch(base + '/ov/model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: model.id }) });
+                const j = await r.json();
+                if (!j || !j.ok) throw new Error((j && j.error) || '模型取得失敗');
+                this._ovModelReady[model.id] = true;
+            } catch (e) {
+                log('OpenVINO 未使用：' + String((e && e.message) || e).slice(0, 160) + '；改用原本路線');
+                return null;
+            }
+        }
         const reqId = 'ov-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const messages = a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) }));
+        const maxNewTokens = Math.min(a.maxTokens || 256, 256);
         const tried = [];
         for (const dev of chain) {
             try {
-                const r = await ov.generate({ requestId: reqId, modelDir, device: dev, messages: a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) })), maxNewTokens: a.maxTokens || 256 });
+                const r = await this._ovGenerateSse(base, { requestId: reqId, modelId: model.id, device: dev, messages, maxNewTokens });
                 if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
                 if (!r.text) throw new Error('輸出是空的');
                 log('後端：OpenVINO（' + dev + '，原生）');

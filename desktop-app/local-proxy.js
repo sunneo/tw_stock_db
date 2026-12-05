@@ -308,6 +308,234 @@ function buildFixedUpstreamHandler(getSecrets) {
 // 下一個，直到找到可用的，最多嘗試20次）。getSecrets（選填）：
 // async()=>{NVAPI_KEY,OPENROUTER_API_KEY}，提供時才會開放/nvidia這條固定
 // 上游路由（openrouter巢狀在它底下，見buildFixedUpstreamHandler說明）。
+// 原生 OpenVINO 路由（openvino-runner.js 是新檔：載入失敗只讓 /ov/* 回 503，前端退回既有路線）。
+// GET /ov/status；POST /ov/install、/ov/model {modelId}、/ov/devices、/ov/cancel {requestId}；POST /ov/generate {requestId,modelId,device,messages,maxNewTokens}（SSE：chunk／done／error）。
+// 原生 OpenVINO runner（內嵌於本檔：local-proxy.js 是 live-patch 名單內的檔案，新檔不會被熱更新送到已安裝的桌面版）。
+const OV_RUNNER_FACTORY = () => {
+  // openvino-runner.js —— 桌面版原生 OpenVINO GenAI（Qwen 離線 LLM）。主行程模組。
+  // 由 local-proxy.js 的 /ov/* 路由呼叫（live-patch 可更新；不需要 preload 或重新安裝）。
+  //   執行環境（openvino-node＋openvino-genai-node＋OpenVINO runtime）第一次使用時下載到 userData\ov-runtime。
+  //   模型（OpenVINO IR，int4）第一次使用時從 Hugging Face 下載到 userData\ov-models\<模型 id>。
+  // 不用 npm／npx：使用者機器沒有 npm；直接抓 tgz／檔案。解壓用系統的 System32\tar.exe。
+  "use strict";
+  const fs = require("fs");
+  const path = require("path");
+  const https = require("https");
+  const { execFile } = require("child_process");
+  const { createRequire } = require("module");
+
+  const OV_VERSION = "2026.5.0";
+  const GENAI_VERSION = "2026.5.0.0";
+  const RUNTIME_URL = `https://storage.openvinotoolkit.org/repositories/openvino/nodejs_bindings/${OV_VERSION}/${process.platform}/openvino_nodejs_bindings_${process.platform}_${OV_VERSION}_${process.arch}.tar.gz`;
+  const GENAI_RUNTIME_URL = `https://storage.openvinotoolkit.org/repositories/openvino_genai/nodejs_bindings/${GENAI_VERSION}/${process.platform}/openvino_genai_nodejs_bindings_${process.platform}_${GENAI_VERSION}_${process.arch}.tar.gz`;
+  const NPM_TGZ = {
+    "openvino-node": `https://registry.npmjs.org/openvino-node/-/openvino-node-${OV_VERSION}.tgz`,
+    "openvino-genai-node": `https://registry.npmjs.org/openvino-genai-node/-/openvino-genai-node-${OV_VERSION}.tgz`,
+  };
+  // 模型 id（應用程式內）→ Hugging Face repo（OpenVINO 官方預量化 int4 IR）
+  const MODEL_REPO = { "qwen3-0.6b": "OpenVINO/Qwen3-0.6B-int4-ov", "qwen3-1.7b": "OpenVINO/Qwen3-1.7B-int4-ov" };
+  const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+
+  let _mods = null;          // { ov, genai } 載入後快取
+  const _pipes = new Map();  // key = modelDir|device → pipeline
+  const _cancel = new Set(); // requestId 取消旗標
+
+  // 主行程才有 electron；其他情況（測試）用環境變數指定
+  function defaultUserData() {
+    try { return require("electron").app.getPath("userData"); } catch (_) { return process.env.FA_USER_DATA || null; }
+  }
+  function rootOf(ud) { return path.join(ud, "ov-runtime"); }
+  function modelsOf(ud) { return path.join(ud, "ov-models"); }
+  function readReady(ud) {
+    try { const r = JSON.parse(fs.readFileSync(path.join(rootOf(ud), "ready.json"), "utf8")); return r && r.version === OV_VERSION ? r : null; } catch (_) { return null; }
+  }
+  function status(ud) {
+    const models = {}; for (const id of Object.keys(MODEL_REPO)) models[id] = { installed: fs.existsSync(path.join(modelsOf(ud), id, ".complete")), repo: MODEL_REPO[id] };
+    return { ready: !!readReady(ud), version: OV_VERSION, platform: process.platform, arch: process.arch, models };
+  }
+
+  function httpGet(url, redirects = 0) {
+    return new Promise((resolve, reject) => {
+      https.get(url, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) { res.resume(); return resolve(httpGet(new URL(res.headers.location, url).toString(), redirects + 1)); }
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error("HTTP " + res.statusCode + "：" + url)); }
+        const chunks = []; res.on("data", (c) => chunks.push(c)); res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8"))); res.on("error", reject);
+      }).on("error", reject);
+    });
+  }
+  function download(url, dest, onProgress, redirects = 0) {
+    return new Promise((resolve, reject) => {
+      https.get(url, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) { res.resume(); return resolve(download(new URL(res.headers.location, url).toString(), dest, onProgress, redirects + 1)); }
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error("下載失敗 HTTP " + res.statusCode + "：" + url)); }
+        const total = Number(res.headers["content-length"]) || 0; let got = 0;
+        const out = fs.createWriteStream(dest);
+        res.on("data", (c) => { got += c.length; if (onProgress) onProgress(got, total); });
+        res.on("end", () => { if (total && got !== total) { out.destroy(); reject(new Error("下載不完整：" + got + "／" + total + " 位元組")); } });
+        res.pipe(out);
+        out.on("finish", () => out.close(() => resolve(dest)));
+        out.on("error", reject); res.on("error", reject);
+      }).on("error", reject);
+    });
+  }
+  function tarExtract(file, dest, strip) {
+    fs.mkdirSync(dest, { recursive: true });
+    const args = ["-xzf", file, "-C", dest]; if (strip) args.push("--strip-components=1");
+    return new Promise((resolve, reject) => execFile(TAR, args, (err, _so, se) => (err ? reject(new Error("解壓失敗：" + (se || err.message))) : resolve())));
+  }
+
+  // 第一次使用：下載並解壓 runtime（DLL）與兩個 npm 套件；已就緒就直接返回。
+  async function ensureRuntime(ud, onProgress) {
+    if (readReady(ud)) return status(ud);
+    const root = rootOf(ud); fs.mkdirSync(root, { recursive: true });
+    const prog = (stage) => (got, total) => { if (onProgress) onProgress({ stage, got, total }); };
+    const rt = path.join(root, "runtime.tar.gz");
+    await download(RUNTIME_URL, rt, prog("runtime"));
+    await tarExtract(rt, path.join(root, "node_modules", "openvino-node", "bin"), false);
+    fs.unlinkSync(rt);
+    for (const [name, url] of Object.entries(NPM_TGZ)) {
+      const f = path.join(root, name + ".tgz");
+      await download(url, f, prog(name));
+      await tarExtract(f, path.join(root, "node_modules", name), true);
+      fs.unlinkSync(f);
+    }
+    const ga = path.join(root, "genai-runtime.tar.gz");
+    await download(GENAI_RUNTIME_URL, ga, prog("genai-runtime"));
+    await tarExtract(ga, path.join(root, "node_modules", "openvino-genai-node", "bin"), false);
+    fs.unlinkSync(ga);
+    fs.writeFileSync(path.join(root, "ready.json"), JSON.stringify({ version: OV_VERSION, at: new Date().toISOString() }));
+    return status(ud);
+  }
+
+  // 第一次使用：從 Hugging Face 下載預量化 IR（清單來自 HF API；大小逐檔核對；完成後寫 .complete）
+  async function ensureModel(ud, modelId, onProgress) {
+    const repo = MODEL_REPO[modelId]; if (!repo) throw new Error("不支援的模型：" + modelId);
+    dirOk(ud, modelId);
+    const dir = path.join(modelsOf(ud), modelId);
+    if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, dir, cached: true };
+    fs.mkdirSync(dir, { recursive: true });
+    const tree = JSON.parse(await httpGet(`https://huggingface.co/api/models/${repo}/tree/main?recursive=true`));
+    const files = tree.filter((f) => f.type === "file");
+    const total = files.reduce((a, f) => a + (f.size || 0), 0); let done = 0;
+    for (const f of files) {
+      const dest = path.join(dir, f.path);
+      if (fs.existsSync(dest) && fs.statSync(dest).size === f.size) { done += f.size; continue; }
+      const base = done;
+      await download(`https://huggingface.co/${repo}/resolve/main/${f.path}`, dest, (got) => { if (onProgress) onProgress({ stage: "model", file: f.path, got: base + got, total }); });
+      if (fs.statSync(dest).size !== f.size) throw new Error("模型檔大小不符：" + f.path);
+      done += f.size;
+    }
+    fs.writeFileSync(path.join(dir, ".complete"), JSON.stringify({ repo, files: files.length, total, at: new Date().toISOString() }));
+    return { ok: true, dir, cached: false };
+  }
+  function dirOk(ud) { if (!ud) throw new Error("沒有 userData 目錄"); }
+
+  function mods(ud) {
+    if (_mods) return _mods;
+    if (!readReady(ud)) throw new Error("OpenVINO 執行環境尚未安裝（先呼叫 ensureRuntime）");
+    const req = createRequire(path.join(rootOf(ud), "noop.js"));
+    _mods = { ov: req("openvino-node").addon, genai: req("openvino-genai-node") };
+    return _mods;
+  }
+
+  function devices(ud) {
+    const { ov } = mods(ud);
+    const core = new ov.Core();
+    return core.getAvailableDevices().map((d) => {
+      let name = d; try { name = core.getProperty(d, "FULL_DEVICE_NAME"); } catch (_) { /* 沒有名稱就用代號 */ }
+      return { device: d, name: String(name) };
+    });
+  }
+
+  // 載入 LLM 管線；CACHE_DIR 放在 userData\ov-cache\<裝置>（NPU 編譯結果可重用）。
+  async function loadPipeline(ud, modelDir, device) {
+    const key = modelDir + "|" + device;
+    if (_pipes.has(key)) return { pipe: _pipes.get(key), initMs: 0, cached: true };
+    const { genai } = mods(ud);
+    const cacheDir = path.join(ud, "ov-cache", String(device).toUpperCase());
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const t0 = Date.now();
+    const pipe = await genai.LLMPipeline(modelDir, device, { CACHE_DIR: cacheDir });
+    _pipes.set(key, pipe);
+    return { pipe, initMs: Date.now() - t0, cached: false };
+  }
+
+  // Qwen3 對話格式，thinking 關：與 enable_thinking=false 的模板輸出相同（空的 think 區塊接在 assistant 開頭）。
+  // 生成設定關掉管線自己的 chat template（apply_chat_template=false），避免套用兩次。
+  function buildQwenPrompt(messages) {
+    let s = "";
+    for (const m of messages || []) {
+      const role = m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user";
+      s += "<|im_start|>" + role + "\n" + String(m.content || "") + "<|im_end|>\n";
+    }
+    return s + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+  }
+  function stripThink(text) { return String(text || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^\s+/, "").trim(); }
+
+  // 串流生成。modelId 必須已用 ensureModel 下載。onChunk(text) 每個片段呼叫一次；cancel(requestId) 可中止。
+  async function generate(ud, { requestId, modelId, device, messages, maxNewTokens, onChunk }) {
+    const modelDir = path.join(modelsOf(ud), String(modelId));
+    if (!fs.existsSync(path.join(modelDir, ".complete"))) throw new Error("模型尚未下載：" + modelId);
+    const { genai } = mods(ud);
+    const { pipe, initMs } = await loadPipeline(ud, modelDir, device);
+    const prompt = buildQwenPrompt(messages);
+    let first = null, n = 0; const t1 = Date.now();
+    const cfg = { max_new_tokens: Number(maxNewTokens) > 0 ? Number(maxNewTokens) : 256, do_sample: false, apply_chat_template: false };
+    const res = await pipe.generate(prompt, cfg, (chunk) => {
+      if (first === null) first = Date.now() - t1;
+      n++;
+      if (onChunk) { try { onChunk(String(chunk)); } catch (_) { /* 回呼出錯不影響生成 */ } }
+      return _cancel.has(requestId) ? genai.StreamingStatus.CANCEL : genai.StreamingStatus.RUNNING;
+    });
+    _cancel.delete(requestId);
+    const genMs = Date.now() - t1;
+    const raw = Array.isArray(res.texts) ? res.texts[0] : res;
+    return { text: stripThink(raw), raw: String(raw || ""), device, initMs, firstChunkMs: first, chunks: n, genMs, tokS: genMs > 0 ? +(n / (genMs / 1000)).toFixed(2) : null };
+  }
+  function cancel(requestId) { _cancel.add(String(requestId || "")); }
+  function unload() { _pipes.clear(); }
+
+  return { OV_VERSION, MODEL_REPO, defaultUserData, status, ensureRuntime, ensureModel, devices, loadPipeline, generate, cancel, unload, buildQwenPrompt, stripThink };
+};
+let _ovRunner = null;
+function ovRunner() {
+  if (!_ovRunner) { try { _ovRunner = OV_RUNNER_FACTORY(); } catch (e) { _ovRunner = { loadError: String((e && e.message) || e) }; } }
+  return _ovRunner;
+}
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const c = []; req.on('data', (d) => c.push(d));
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString('utf8') || '{}')); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}
+async function handleOvRoute(req, res) {
+  const R = ovRunner();
+  const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
+  if (R.loadError) return send(503, { ok: false, error: 'openvino-runner 載入失敗：' + R.loadError });
+  const ud = R.defaultUserData();
+  const p = req.url.split('?')[0];
+  if (req.method === 'GET' && p === '/ov/status') return send(200, Object.assign({ ok: true }, R.status(ud)));
+  if (req.method !== 'POST') return send(404, { ok: false, error: 'unknown ov route' });
+  const body = await readJsonBody(req);
+  if (p === '/ov/install') return send(200, { ok: true, status: await R.ensureRuntime(ud) });
+  if (p === '/ov/model') return send(200, Object.assign({ ok: true }, await R.ensureModel(ud, String(body.modelId || ''))));
+  if (p === '/ov/devices') return send(200, { ok: true, devices: R.devices(ud) });
+  if (p === '/ov/cancel') { R.cancel(body.requestId); return send(200, { ok: true }); }
+  if (p === '/ov/generate') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    const rid = String(body.requestId || '');
+    res.on('close', () => { if (!res.writableEnded) R.cancel(rid); });
+    const sse = (ev, obj) => { try { res.write('event: ' + ev + '\ndata: ' + JSON.stringify(obj) + '\n\n'); } catch (_) { /* 連線已關 */ } };
+    try {
+      const r = await R.generate(ud, { requestId: rid, modelId: String(body.modelId || ''), device: String(body.device || 'CPU'), messages: Array.isArray(body.messages) ? body.messages : [], maxNewTokens: body.maxNewTokens, onChunk: (t) => sse('chunk', { text: t }) });
+      sse('done', Object.assign({ ok: true }, r));
+    } catch (e) { sse('error', { ok: false, error: String((e && e.message) || e) }); }
+    res.end();
+    return;
+  }
+  send(404, { ok: false, error: 'unknown ov route' });
+}
 function buildRequestListener({ prefixes = ["/proxy/", "/git-proxy/"], getSecrets } = {}) {
   const nvidiaHandler = getSecrets ? buildFixedUpstreamHandler(getSecrets) : null;
   return (req, res) => {
@@ -332,6 +560,11 @@ function buildRequestListener({ prefixes = ["/proxy/", "/git-proxy/"], getSecret
     // GitHub/DuckDuckGo/Google News這些上游。
     // 2026-09-21：中文/粵語/日文/韓文語音（Microsoft Edge神經網路語音）——原本只有Cloudflare Worker有這條
     // /edge-tts路由，本機proxy一直沒實作，桌面版打過來只會得到unknown route。見edge-tts.js。
+    if (req.url.startsWith("/ov/")) {
+      setCorsHeaders(res, req);
+      handleOvRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
+      return;
+    }
     if (req.method === "POST" && req.url === "/edge-tts") {
       setCorsHeaders(res, req);
       handleEdgeTts(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
