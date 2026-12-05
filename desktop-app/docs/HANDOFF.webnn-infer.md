@@ -546,3 +546,11 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 路線：`renderer/src/floating-assistant.js` 的 `_vlmNativeTry`（閘門 `_vlmNativeGate` = smolvlm-256m）。在下載確認之前先試原生；失敗就快取結論（`faNativeBad:vlm-llama:<id>`）並回到網頁流程。
 - L1（GUI，單行程，持鎖）：紅色圓形白底測試圖，caption。回答「In this image there is a red circle.」，native=llama-server，21,052 ms（含第一次安裝與載入）。通過。
 - 注意：這是使用者於本工作階段直接同意執行官方 llama.cpp 與 sd 二進位後的測試。
+
+### v644（2026-12-06）與 stable-diffusion.cpp 批次（進行中）
+- v644 發布：desktop-app `5b7bca10d`（已由領導驗證發布）。
+- sd.cpp 釘選候選：`leejet/stable-diffusion.cpp` `master-1198-c7e2aaa`（2026-12-05），`sd-master-c7e2aaa-bin-win-vulkan-x64.zip`，32,495,124 bytes，sha256 `8b31f34fa08a62908a6fc533cbb490cf32d44baf63d07ec40baabce373d4285d`（GitHub API digest；下載後實際核對）。
+- 目錄對照（待決定）：
+  - SDXS-512（`sdxs-512-webgpu` / `sdxs-512-cpu-int8`）：目錄的權重是 ONNX（第三方轉檔）；官方權重 `IDKiro/sdxs-512-dreamshaper` 是 diffusers 資料夾（unet／text_encoder／vae_large），不是 sd.cpp 直接吃的單檔。sd.cpp 不能直接跑 → 留在網頁鏈。
+  - 候選 SD-turbo：`stabilityai/sd-turbo` 的 `sd_turbo.safetensors`（5,214,561,328 bytes，官方單檔），sd.cpp 可直接載入。目錄裡沒有，需要使用者決定是否加入。
+- 狀態：等使用者決定 SD-turbo 是否作為 sd.cpp 的 L1 模型；其餘（/sd 路由、下載與 sha256、桌面鏈 sd-vulkan → sd-cpu → 網頁）待決定後實作。
