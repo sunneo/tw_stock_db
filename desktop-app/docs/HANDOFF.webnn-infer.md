@@ -489,3 +489,17 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 ### 不要做
 - 不要在 NPU 上跑任何路線。
 - 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md` 不是本段的檔案，不要進 commit。
+
+### 修正（2026-12-06，領導指示：b6c28853a 的 WebNN 步驟問題）
+- 領導問：b6c28853a 是否把 WebNN 步驟經 transformers.js 跑、而非 v637 的 ORT 路徑（fp16、`WEBNN_VERIFIED`）？
+- 答：`_llmGenerateInner` 頂部的 WebNN 使用者選擇區塊與 `_vlmEnsureLoaded` 的 webnn 分支與 abd9fe82c 相同，未改。b6c28853a 新增的 `_webQwenOrder` 會在 `navigator.ml` 存在且 `WEBNN_VERIFIED` 通過時，自動把 `webnn-gpu` 插進 WebGPU 與 wasm 之間。這一段才是 transformers 路徑的 WebNN，桌面版 GUI 會因此在 `Unsupported device: "webnn-gpu"` 上失敗，並拖到長請求「已卸載」。
+- 修法：拿掉自動插入的 WebNN，網頁鏈變成 WebGPU（只限 `WEBGPU_VERIFIED`）→ wasm。使用者手動選的 WebNN 區塊維持 v637 行為，不變。
+- 建置：`node scripts/embed-code-ui.js`、`npm run build:assistant`、`node scripts/webnn_device.test.js`（57 項通過）。
+- GUI 驗證：`ai-temp\webnn-gui\app-ud\desktop-settings.json` 設 `{"webnn":"on"}`，跑 `eval-web-06.js`（原生跳過）。結果見下方的 GUI 紀錄。
+- 第二次修正：自動插入移除後，GUI（webnn on）仍走 WebNN，因為 `_llmGenerateInner` 頂部的使用者選擇區塊（與 `_vlmEnsureLoaded` 的 `order` 插入）仍用 transformers `webnn-gpu`。這條路線就是 v637 ORT 路徑以外的 transformers 路徑，長回答被「已卸載」。
+- 修法：Qwen（`/^qwen3-/`）不再走 transformers WebNN；兩處都加了條件。非 Qwen 模型行為不變。網頁鏈因此是 WebGPU（`WEBGPU_VERIFIED`）→ wasm。
+- GUI 驗證（run-webnn-v3，webnn on，原生跳過，單行程，持鎖）：
+  - 「台灣的首都是哪裡？」→ 台北市，WebGPU 整段解碼，8.7 秒，無 60 秒、無卸載。
+  - 「1 加 1 等於多少？」→ 含「1 + 1 = 2」，簡體中文囉嗦回答，13.6 秒。
+  - 「請詳細介紹台灣的歷史，寫三段。」→ 連貫，但含不實政治敘述（「台灣歷來都是中國領土之一」），9.6 秒。這是模型內容，不是路由問題。
+- 結論：WebNN step 不再經 transformers 路徑；網頁版 Qwen 不走 WebNN。若之後要恢復 WebNN，需改走 v637 的 ORT `webnn:` EP（`createSession`），不是 transformers。
