@@ -308,3 +308,43 @@
 ### 不要做（延續）
 - 不要在 OV-NPU 上跑 1.7B；NPU 不在預設鏈。
 - 不要 `git add -A`。
+
+## OpenVINO 原生（桌面版）— HTTP 路由改版與 L1（2026-12-05，webnn-offline-inference）
+
+### 領導轉達的決定（逐字重點）
+- 鏈＝OV-GPU → OV-CPU → 既有路線；**不跑 NPU**（1.7B 在 NPU 會 device lost）。
+- 不設 `ignore_eos`；thinking 關（手動接空的 `<think>\n\n</think>\n\n`）；`apply_chat_template=false`；`max_new_tokens` 最多 256；保留防禦性 `stripThink`。
+- 不新增 preload 命名空間（preload 不在 live-patch 名單，要整包安裝程式）；改走 live-patch 的 `local-proxy.js`。
+- 模型：HF 的 OpenVINO 組織 `OpenVINO/Qwen3-0.6B-int4-ov`、`OpenVINO/Qwen3-1.7B-int4-ov`，第一次使用時下載到使用者資料夾（`userData\ov-models\<id>`，`.complete` 標記）。
+
+### 本段變更
+- `local-proxy.js`（live-patch）：新增 `/ov/*` 路由。`GET /ov/status`；`POST /ov/install`、`/ov/model {modelId}`、`/ov/devices`、`/ov/cancel {requestId}`；`POST /ov/generate {requestId, modelId, device, messages, maxNewTokens}` 回 SSE（`chunk`／`done`／`error`）。客戶端斷線會取消生成。
+- `openvino-runner.js` **已併入 `local-proxy.js`**（`OV_RUNNER_FACTORY`）：`openvino-runner.js` 不在 `LIVE_PATCH_ALLOWED_FILES`，新檔不會被熱更新送到已安裝的桌面版。原檔已刪除。
+- `preload.js`、`main-ext.js`：還原為 `6530b2271` 的狀態（移除 `desktopAPI.ov` 與 `fa:ov:*`）。
+- `renderer/src/floating-assistant.js`：`_ovTryGenerate` 改打 `_ovProxyBase()`（由 `apiUrl` 的 `http://127.0.0.1:<port>/nvidia` 取得，或 `location.origin` 為 `127.0.0.1`）；網頁版取不到 base → 直接回 null。`_ovGenerateSse` 解析 SSE。模型第一次用時 `POST /ov/model`，每模型每次啟動只確認一次。`localStorage faOvModelDir:<id>` 已移除。
+- 建置：`node scripts/embed-code-ui.js`、`npm run build:assistant`（manifest 與 web-lazy 已重生）。`node scripts/webnn_device.test.js`：57 項通過。
+
+### 冒煙測試（本機 proxy，未經 GUI）
+- `ud-test2` 乾淨 userData：`/ov/status`、`/ov/devices`（CPU／GPU／NPU 三個）、`/ov/model qwen3-0.6b`（自 HF 下載）、`/ov/generate CPU`：答「台灣的首都是**台北市**。」，首 chunk 517 ms，init 2.7 s，13.66 tok/s。
+
+### L1 GUI 結果（HTTP 路由，preload **沒有** `ov` 命名空間）
+Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g.js`、`eval-ov-06c.js`、`eval-ov-17g.js`、`eval-ov-17c.js`；每個都走 `renderer` 的 `_llmGenerate` → `_ovTryGenerate` → `/ov/generate`，`maxTokens` 256。
+
+| 模型 | 裝置 | 後端（log） | 首 chunk | init | tok/s | 答案 |
+|---|---|---|---|---|---|---|
+| 0.6B int4 | GPU | openvino-gpu | 326 ms | 17.7 s（含首次模型下載） | 15.57 | 台灣的首都是**台北市**。 |
+| 0.6B int4 | CPU | openvino-cpu | 521 ms | 3.2 s | 13.16 | 台灣的首都是**台北市**。 |
+| 1.7B int4 | GPU | openvino-gpu | 631 ms | 17.9 s | 15.01 | 台灣的首都是台北市（Taipei）。台北市是台灣的行政中心… |
+| 1.7B int4 | CPU | openvino-cpu | 1652 ms | 4.1 s | 9.76 | 台灣的首都是**台北市**。台北市是台灣的行政中心… |
+
+- 注意：tok/s 是單次生成的估計（非中位數）；GPU 的 init 包含第一次模型下載（batch 的第一次執行）。
+- 數字與先前 localStorage 路線的 L1（40–52 tok/s）不同：本次每次生成都由 HTTP 路線與 SSE 串流，且 `max_new_tokens` 降為 256，不能直接比較。
+
+### 未完成／待領導決定
+- **`desktopAPI.ov` 命名空間**：領導要求保留給未來安裝程式使用。目前 preload 已移除它（HTTP 路線已通過測試）。若要恢復，需要：（1）`preload.js` 還原 `211e2fd2a` 的 `ov` 區段；（2）`main-ext.js` 的 `fa:ov:*` 改用 `require("./local-proxy.js")` 匯出的 runner（需在 local-proxy 的 `module.exports` 加上）；（3）渲染程序偏好 IPC、失敗退回 HTTP。這段尚未做、尚未測。
+- 桌面版「安裝版模擬」：本次測試等同於「preload 沒有 `ov`」的安裝版行為（repo 的 preload 即是），已用實際 Electron 執行。
+- NPU 未執行（依領導指示）。
+
+### 不要做（延續）
+- 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md`、`web-lazy/chunks/studio.js` 不是本段的檔案，不要進 commit。
+- 不要在 OV-NPU 上跑 1.7B。
