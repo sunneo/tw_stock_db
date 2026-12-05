@@ -1,5 +1,9 @@
 # WebNN 可行性調查（L0）
 
+> **WebNN 已停用（設計保留）**：使用者決定（2026-12-06）WebNN 不成熟，只保留設計、程式與測試，不在 GUI 與功能中啟用。
+> 總開關：`renderer/src/offline/webnn_device.js` 的 `WEBNN_ENABLED = false`（studio-lib 的 `core/train_processor_core.js` 另有同名開關；桌面版 `main-ext.js` 的 `WEBNN_ENABLED` 不讀設定、不加 `--enable-features` 旗標）。要重新啟用：三處改成 `true`，並還原 GUI 選項。
+
+
 日期：2026-12-01。機器：Windows 11 Pro 10.0.26300，Intel Core Ultra 7 155U，Intel AI Boost（NPU，裝置管理員 ComputeAccelerator 狀態 OK），Intel Xe-LPG 核顯（Intel(R) Graphics，顯示卡）。沒有 D:\、E:\ 槽。
 
 ## 1. 桌面版（Electron）

@@ -9,6 +9,8 @@ const thrower = (msg) => async () => { throw new Error(msg); };
 const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
 
 (async () => {
+  // 既有測試是 WebNN 開啟時的行為：先強制開（正式程式的 WEBNN_ENABLED 是 false）。關閉時的行為在最後一段測。
+  D.setEnabledForTest(true);
   // ── 設定與裝置字串（與舊行為相同）──
   await ok('預設值是 off', () => { assert.strictEqual(D.DEFAULT_CHOICE, 'off'); assert.strictEqual(D.choiceFromSettings({}), 'off'); assert.strictEqual(D.choiceFromSettings(null), 'off'); });
   await ok('不認得的值 → off', () => { assert.strictEqual(D.normalizeChoice('tpu'), 'off'); assert.strictEqual(D.normalizeChoice(undefined), 'off'); assert.strictEqual(D.normalizeChoice(42), 'off'); });
@@ -302,5 +304,23 @@ const val = (v, calls) => async () => { if (calls) calls.push(v); return v; };
     const c = await D.probeOnce({ model: 'm', step: 'webgpu', env: 'npu', storage: st, kind: 'keypoints', bound: 1e4, probe, logOnly: true });
     assert.strictEqual(c.ok, true);
   });
+  // ── 總開關關閉（WEBNN_ENABLED＝false 的正式設定）：任何 WebNN 設定都不接，回到原本路線 ──
+  D.setEnabledForTest(false);
+  await ok('switch off：WEBNN_ENABLED 預設 false，且所有 WebNN 選擇都退回 off／原本路線', () => {
+    assert.strictEqual(D.WEBNN_ENABLED, false);
+    assert.strictEqual(D.isEnabled(), false);
+    assert.strictEqual(D.normalizeChoice('gpu'), 'off');
+    assert.strictEqual(D.choiceFromSettings({ webnnInfer: 'npu' }), 'off');
+    assert.strictEqual(D.webnnVerified('qwen3-0.6b', 'gpu'), false);
+    assert.strictEqual(D.webnnVerified('slimsam-77-uniform', 'cpu'), false);
+    assert.strictEqual(D.transformersDevice('gpu', 'slimsam-77-uniform'), null);
+    assert.deepStrictEqual(D.ortExecutionProviders('cpu', 'wasm', 'slimsam-77-uniform'), ['wasm']);
+    assert.deepStrictEqual(D.buildChain('gpu', ['webgpu', 'wasm'], { modelId: 'qwen3-0.6b' }), ['webgpu', 'wasm']);
+    assert.deepStrictEqual(D.buildChain('npu', ['wasm'], { insertWebgpu: true, modelId: 'qwen3-0.6b' }), ['wasm']);
+    assert.deepStrictEqual(D.qwenStepOrder('gpu', 'qwen3-0.6b'), ['native', 'cudaweb', 'transformers']);
+    assert.strictEqual(D.ortBundleForChoice('gpu'), D.ORT_BUNDLE_WASM);
+    assert.strictEqual(D.WEBNN_VERIFIED['qwen3-0.6b'].indexOf('gpu') >= 0, true, '資料保留');
+  });
+  D.setEnabledForTest(true);
   console.log('webnn_device: ' + n + ' 項通過');
 })();

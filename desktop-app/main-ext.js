@@ -790,7 +790,9 @@ function installWebnn(ctx, ipcMain) {
   const E = ctx.electron; const app = E && E.app;
   const nodeFs = require("fs"), nodePath = require("path");
   const sf = () => nodePath.join(ctx.userDataDir(), "desktop-settings.json");
-  const readSetting = () => { try { const v = JSON.parse(String(nodeFs.readFileSync(sf(), "utf8")).replace(/^﻿/, "")); return v && v.webnn === "on" ? "on" : "off"; } catch (_) { return "off"; } };
+  // 總開關（2026-12-06 使用者決定：WebNN 不成熟，只留設計）。false＝不讀設定、不加 --enable-features，設定開關也不寫入。
+  const WEBNN_ENABLED = false;
+  const readSetting = () => { if (!WEBNN_ENABLED) return "off"; try { const v = JSON.parse(String(nodeFs.readFileSync(sf(), "utf8")).replace(/^﻿/, "")); return v && v.webnn === "on" ? "on" : "off"; } catch (_) { return "off"; } };
   const WEBNN_FEATURE = "WebMachineLearningNeuralNetwork";
   let activeThisRun = false;
   if (readSetting() === "on" && app && app.commandLine) {
@@ -805,6 +807,7 @@ function installWebnn(ctx, ipcMain) {
   ipcMain.handle("fa:webnn:get", async () => ({ setting: readSetting(), activeThisRun, electron: process.versions.electron || "", chrome: process.versions.chrome || "" }));
   ipcMain.handle("fa:webnn:set", async (_evt, p) => {
     const on = !!(p && p.on);
+    if (!WEBNN_ENABLED) return { ok: false, disabled: true, setting: "off", error: "WebNN 已停用（設計保留，未在桌面版啟用）" };
     try { await ctx.patchDesktopSettings({ webnn: on ? "on" : "off" }); return { ok: true, setting: on ? "on" : "off", restartRequired: true }; }
     catch (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
   });
