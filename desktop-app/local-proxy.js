@@ -497,6 +497,230 @@ const OV_RUNNER_FACTORY = () => {
 
   return { OV_VERSION, MODEL_REPO, defaultUserData, status, ensureRuntime, ensureModel, devices, loadPipeline, generate, cancel, unload, buildQwenPrompt, stripThink };
 };
+// ── 原生 llama.cpp（node-llama-cpp 3.22.4，Windows x64）：CPU／Vulkan／CUDA，第一次使用才下載，不重裝 ──
+// 執行環境：userData\llama-runtime\node_modules\…（由 npm registry 的 tgz 依 integrity 下載解壓，不需要 npm）。
+// 變體套件（@node-llama-cpp/win-x64、-vulkan、-cuda）依需要才下載；node-llama-cpp 用 build:"never"，不在使用者機器編譯。
+const LLAMA_NLC_VERSION = "3.22.4";
+// [路徑, 版本, 下載網址, integrity, 變體]。變體：'' 為共用，'cpu'／'vulkan'／'cuda'。由 npm install --package-lock-only 產生後過濾（Windows x64）。
+const LLAMA_NLC_LOCK = [["node_modules/@huggingface/jinja","0.5.13","https://registry.npmjs.org/@huggingface/jinja/-/jinja-0.5.13.tgz","sha512-jM17MqFily1iyT/1LD3r5w8/CZiyapVB0+7vOw48PfVtzyKsXStmHE4jVTyDAD05Tqv3un1xrS9ILUU1ugQAYQ==",""],["node_modules/@isaacs/fs-minipass","4.0.1","https://registry.npmjs.org/@isaacs/fs-minipass/-/fs-minipass-4.0.1.tgz","sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==",""],["node_modules/@kwsites/file-exists","1.1.1","https://registry.npmjs.org/@kwsites/file-exists/-/file-exists-1.1.1.tgz","sha512-m9/5YGR18lIwxSFDwfE3oA7bWuq9kdau6ugN4H2rJeyhFQZcG9AgSHkQtSD15a8WvTgfz9aikZMrKPHvbpqFiw==",""],["node_modules/@kwsites/promise-deferred","1.1.1","https://registry.npmjs.org/@kwsites/promise-deferred/-/promise-deferred-1.1.1.tgz","sha512-GaHYm+c0O9MjZRu0ongGBRbinu8gVAMd2UZjji6jVmqKtZluZnptXGWhz1E8j8D2HJ3f/yMxKAUC0b+57wncIw==",""],["node_modules/@node-llama-cpp/win-x64","3.22.4","https://registry.npmjs.org/@node-llama-cpp/win-x64/-/win-x64-3.22.4.tgz","sha512-5RxMuCV5P2dRlhqWgu/9LypXT2u7FKf8y65Qu0JDd4mTxBhobVt0H0ciwGmmhYi8yhBMWt7R93rlq+RW0oZSgw==","cpu"],["node_modules/@node-llama-cpp/win-x64-cuda","3.22.4","https://registry.npmjs.org/@node-llama-cpp/win-x64-cuda/-/win-x64-cuda-3.22.4.tgz","sha512-/dTAclSuGyIhPhYm/OUuDwBjRiY20zoSSPCK2WRLp/ryvXmIrpx4+GPNjAV+lhWy7TYY0Obhmz21jMuhQYrMgQ==","cuda"],["node_modules/@node-llama-cpp/win-x64-cuda-ext","3.22.4","https://registry.npmjs.org/@node-llama-cpp/win-x64-cuda-ext/-/win-x64-cuda-ext-3.22.4.tgz","sha512-Nf3df7qSMsyUM21XCAgczc69ouNOwOe1YJ7eputv3LFYBAhjJpxl6HUVUsypXRZ4yiyoW+wY+ScfSJz9kA3MaA==","cuda"],["node_modules/@node-llama-cpp/win-x64-vulkan","3.22.4","https://registry.npmjs.org/@node-llama-cpp/win-x64-vulkan/-/win-x64-vulkan-3.22.4.tgz","sha512-rkiHcMF+vr/kNn7yPGR5dtrtCCUn48iUNz/oCsk5rl1bdQ86zIVpg/FvyQMb1a8gdO9iBqELJLjXWGkFvMUqzg==","vulkan"],["node_modules/@reflink/reflink","0.1.19","https://registry.npmjs.org/@reflink/reflink/-/reflink-0.1.19.tgz","sha512-DmCG8GzysnCZ15bres3N5AHCmwBwYgp0As6xjhQ47rAUTUXxJiK+lLUxaGsX3hd/30qUpVElh05PbGuxRPgJwA==",""],["node_modules/@reflink/reflink-win32-x64-msvc","0.1.19","https://registry.npmjs.org/@reflink/reflink-win32-x64-msvc/-/reflink-win32-x64-msvc-0.1.19.tgz","sha512-E//yT4ni2SyhwP8JRjVGWr3cbnhWDiPLgnQ66qqaanjjnMiu3O/2tjCPQXlcGc/DEYofpDc9fvhv6tALQsMV9w==",""],["node_modules/@simple-git/args-pathspec","1.0.4","https://registry.npmjs.org/@simple-git/args-pathspec/-/args-pathspec-1.0.4.tgz","sha512-EtMX6XjRWSastG2SdkmSQByPtJ9dx/NIjnHbpQPCYt62j4RmSx5rgLTGpw0YCjF5h191gZOmBfheOT23cRSFdw==",""],["node_modules/@simple-git/argv-parser","3.0.0","https://registry.npmjs.org/@simple-git/argv-parser/-/argv-parser-3.0.0.tgz","sha512-MhLm6/9J7PiVZghJnaJG4tOc+rTotsSINJkjbUqZA7lYmYklOXdk+d0UZ8Pm8WFcMuxafx3oSUIYYYnPY92GTQ==",""],["node_modules/@tinyhttp/content-disposition","2.2.4","https://registry.npmjs.org/@tinyhttp/content-disposition/-/content-disposition-2.2.4.tgz","sha512-5Kc5CM2Ysn3vTTArBs2vESUt0AQiWZA86yc1TI3B+lxXmtEq133C1nxXNOgnzhrivdPZIh3zLj5gDnZjoLL5GA==",""],["node_modules/ansi-escapes","6.2.1","https://registry.npmjs.org/ansi-escapes/-/ansi-escapes-6.2.1.tgz","sha512-4nJ3yixlEthEJ9Rk4vPcdBRkZvQZlYyu8j4/Mqz5sgIkddmEnH2Yj2ZrnP9S3tQOvSNRUIgVNF/1yPpRAGNRig==",""],["node_modules/ansi-regex","6.6.0","https://registry.npmjs.org/ansi-regex/-/ansi-regex-6.6.0.tgz","sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9/xY0A9/diMewmHbEKz+FIraWaEWjlN5g==",""],["node_modules/ansi-styles","6.2.3","https://registry.npmjs.org/ansi-styles/-/ansi-styles-6.2.3.tgz","sha512-4Dj6M28JB+oAH8kFkTLUo+a2jwOFkuqb3yucU0CANcRRUbxS0cP0nZYCGjcc3BNXwRIsUVmDGgzawme7zvJHvg==",""],["node_modules/async-retry","1.3.3","https://registry.npmjs.org/async-retry/-/async-retry-1.3.3.tgz","sha512-wfr/jstw9xNi/0teMHrRW7dsz3Lt5ARhYNZ2ewpadnhaIp5mbALhOAP+EAdsC7t4Z6wqsDVv9+W6gm1Dk9mEyw==",""],["node_modules/bytes","3.1.2","https://registry.npmjs.org/bytes/-/bytes-3.1.2.tgz","sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==",""],["node_modules/chalk","5.6.2","https://registry.npmjs.org/chalk/-/chalk-5.6.2.tgz","sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==",""],["node_modules/chmodrp","1.0.2","https://registry.npmjs.org/chmodrp/-/chmodrp-1.0.2.tgz","sha512-TdngOlFV1FLTzU0o1w8MB6/BFywhtLC0SzRTGJU7T9lmdjlCWeMRt1iVo0Ki+ldwNk0BqNiKoc8xpLZEQ8mY1w==",""],["node_modules/chownr","3.0.0","https://registry.npmjs.org/chownr/-/chownr-3.0.0.tgz","sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==",""],["node_modules/ci-info","4.5.0","https://registry.npmjs.org/ci-info/-/ci-info-4.5.0.tgz","sha512-d1uM8k5UZEyPza1n/MG3ko8nKupKN0KJpFsipgPcgaCCvV+IqIfJ+NzTjetlLM+UcXZx3+cLrNr76+eAO7G1Mw==",""],["node_modules/cli-cursor","5.0.0","https://registry.npmjs.org/cli-cursor/-/cli-cursor-5.0.0.tgz","sha512-aCj4O5wKyszjMmDT4tZj93kxyydN/K5zPWSCe6/0AV/AA1pqe5ZBIw0a2ZfPQV7lL5/yb5HsUreJ6UFAF1tEQw==",""],["node_modules/cli-spinners","2.9.2","https://registry.npmjs.org/cli-spinners/-/cli-spinners-2.9.2.tgz","sha512-ywqV+5MmyL4E7ybXgKys4DugZbX0FC6LnwrhjuykIjnK9k8OQacQ7axGKnjDXWNhns0xot3bZI5h55H8yo9cJg==",""],["node_modules/cliui","8.0.1","https://registry.npmjs.org/cliui/-/cliui-8.0.1.tgz","sha512-BSeNnyus75C4//NQ9gQt1/csTXyo/8Sb+afLAkzAptFuMsod9HFokGNudZpi/oQV73hnVK+sR+5PVRMd+Dr7YQ==",""],["node_modules/cliui/node_modules/ansi-regex","5.0.1","https://registry.npmjs.org/ansi-regex/-/ansi-regex-5.0.1.tgz","sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==",""],["node_modules/cliui/node_modules/is-fullwidth-code-point","3.0.0","https://registry.npmjs.org/is-fullwidth-code-point/-/is-fullwidth-code-point-3.0.0.tgz","sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg==",""],["node_modules/cliui/node_modules/string-width","4.2.3","https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==",""],["node_modules/cliui/node_modules/strip-ansi","6.0.1","https://registry.npmjs.org/strip-ansi/-/strip-ansi-6.0.1.tgz","sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==",""],["node_modules/cmake-js","8.0.0","https://registry.npmjs.org/cmake-js/-/cmake-js-8.0.0.tgz","sha512-YbUP88RDwCvoQkZhRtGURYm9RIpWdtvZuhT87fKNoLjk8kIFIFeARpKfuZQGdwfH99GZpUmqSfcDrK62X7lTgg==",""],["node_modules/color-convert","2.0.1","https://registry.npmjs.org/color-convert/-/color-convert-2.0.1.tgz","sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==",""],["node_modules/color-name","1.1.4","https://registry.npmjs.org/color-name/-/color-name-1.1.4.tgz","sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==",""],["node_modules/commander","10.0.1","https://registry.npmjs.org/commander/-/commander-10.0.1.tgz","sha512-y4Mg2tXshplEbSGzx7amzPwKKOCGuoSRP/CjEdwwk0FOGlUbq6lKuoyDZTNZkmxHdJtp54hdfY/JUrdL7Xfdug==",""],["node_modules/cross-spawn","7.1.2","https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz","sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",""],["node_modules/cross-spawn/node_modules/isexe","2.0.0","https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz","sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",""],["node_modules/cross-spawn/node_modules/which","2.0.2","https://registry.npmjs.org/which/-/which-2.0.2.tgz","sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",""],["node_modules/debug","4.4.3","https://registry.npmjs.org/debug/-/debug-4.4.3.tgz","sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==",""],["node_modules/deep-extend","0.6.0","https://registry.npmjs.org/deep-extend/-/deep-extend-0.6.0.tgz","sha512-LOHxIOaPYdHlJRtCQfDIVZtfw/ufM8+rVj649RIHzcm/vGwQRXFt6OPqIFWsm2XEMrNIEtWR64sY1LEKD2vAOA==",""],["node_modules/emoji-regex","8.0.0","https://registry.npmjs.org/emoji-regex/-/emoji-regex-8.0.0.tgz","sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==",""],["node_modules/env-var","7.5.0","https://registry.npmjs.org/env-var/-/env-var-7.5.0.tgz","sha512-mKZOzLRN0ETzau2W2QXefbFjo5EF4yWq28OyKb9ICdeNhHJlOE/pHHnz4hdYJ9cNZXcJHo5xN4OT4pzuSHSNvA==",""],["node_modules/escalade","3.2.0","https://registry.npmjs.org/escalade/-/escalade-3.2.0.tgz","sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==",""],["node_modules/eventemitter3","5.0.4","https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz","sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==",""],["node_modules/filename-reserved-regex","3.0.0","https://registry.npmjs.org/filename-reserved-regex/-/filename-reserved-regex-3.0.0.tgz","sha512-hn4cQfU6GOT/7cFHXBqeBg2TbrMBgdD0kcjLhvSQYYwm3s4B6cjvBfb7nBALJLAXqmU5xajSa7X2NnUud/VCdw==",""],["node_modules/filenamify","6.0.0","https://registry.npmjs.org/filenamify/-/filenamify-6.0.0.tgz","sha512-vqIlNogKeyD3yzrm0yhRMQg8hOVwYcYRfjEoODd49iCprMn4HL85gK3HcykQE53EPIpX3HcAbGA5ELQv216dAQ==",""],["node_modules/fs-extra","11.4.1","https://registry.npmjs.org/fs-extra/-/fs-extra-11.4.1.tgz","sha512-KYAb4c9BJQI6QqGKthV68OHe0badztdXJWKo0WtBA9IuCFPTKvE5ZdUBglP833aMjhaSPNO4A5j/EkzZtGlKjA==",""],["node_modules/get-caller-file","2.0.5","https://registry.npmjs.org/get-caller-file/-/get-caller-file-2.0.5.tgz","sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==",""],["node_modules/get-east-asian-width","1.7.0","https://registry.npmjs.org/get-east-asian-width/-/get-east-asian-width-1.7.0.tgz","sha512-XjH1AECxf0giL2V1aU8vKyRR2ppRUb5c0EvT7zuJTokQ74bNo52zOtghqdWIqrhUD79fo3x0WfKZdOqxF6LG1Q==",""],["node_modules/graceful-fs","4.2.12","https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.12.tgz","sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==",""],["node_modules/ignore","7.0.17","https://registry.npmjs.org/ignore/-/ignore-7.0.17.tgz","sha512-0c3zcBRlWmcKhcIQWckzkYncJRv5HHB8O32wO/FcWL8DDXWDJgiEF6SX9ThbTv5h/eZ+xJK+VvDjjQ+cQJhp3Q==",""],["node_modules/ini","1.3.8","https://registry.npmjs.org/ini/-/ini-1.3.8.tgz","sha512-JV/yugV2uzW5iMRSiZAyDtQd+nxtUnjeLt0acNdw98kKLrvuRVyB80tsREOE7yvGVgalhZ6RNXCmEHkUKBKxew==",""],["node_modules/ipull","3.9.5","https://registry.npmjs.org/ipull/-/ipull-3.9.5.tgz","sha512-5w/yZB5lXmTfsvNawmvkCjYo4SJNuKQz/av8TC1UiOyfOHyaM+DReqbpU2XpWYfmY+NIUbRRH8PUAWsxaS+IfA==",""],["node_modules/ipull/node_modules/lifecycle-utils","2.1.0","https://registry.npmjs.org/lifecycle-utils/-/lifecycle-utils-2.1.0.tgz","sha512-AnrXnE2/OF9PHCyFg0RSqsnQTzV991XaZA/buhFDoc58xU7rhSCDgCz/09Lqpsn4MpoPHt7TRAXV1kWZypFVsA==",""],["node_modules/ipull/node_modules/parse-ms","3.0.0","https://registry.npmjs.org/parse-ms/-/parse-ms-3.0.0.tgz","sha512-Tpb8Z7r7XbbtBTrM9UhpkzzaMrqA2VXMT3YChzYltwV3P3pM6t8wl7TvpMnSTosz1aQAdVib7kdoys7vYOPerw==",""],["node_modules/ipull/node_modules/pretty-ms","8.0.0","https://registry.npmjs.org/pretty-ms/-/pretty-ms-8.0.0.tgz","sha512-ASJqOugUF1bbzI35STMBUpZqdfYKlJugy6JBziGi2EE+AL5JPJGSzvpeVXojxrr0ViUYoToUjb5kjSEGf7Y83Q==",""],["node_modules/ipull/node_modules/slice-ansi","7.1.2","https://registry.npmjs.org/slice-ansi/-/slice-ansi-7.1.2.tgz","sha512-iOBWFgUX7caIZiuutICxVgX1SdxwAVFFKwt1EvMYYec/NWO5meOJ6K5uQxhrYBdQJne4KxiqZc+KptFOWFSI9w==",""],["node_modules/is-fullwidth-code-point","5.1.0","https://registry.npmjs.org/is-fullwidth-code-point/-/is-fullwidth-code-point-5.1.0.tgz","sha512-5XHYaSyiqADb4RnZ1Bdad6cPp8Toise4TzEjcOYDHZkTCbKgiUl7WTUCpNWHuxmDt91wnsZBc9xinNzopv3JMQ==",""],["node_modules/is-interactive","2.0.0","https://registry.npmjs.org/is-interactive/-/is-interactive-2.0.0.tgz","sha512-qP1vozQRI+BMOPcjFzrjXuQvdak2pHNUMZoeG2eRbiSqyvbEf/wQtEOTOX1guk6E3t36RkaqiSt8A/6YElNxLQ==",""],["node_modules/is-unicode-supported","2.1.0","https://registry.npmjs.org/is-unicode-supported/-/is-unicode-supported-2.1.0.tgz","sha512-mE00Gnza5EEB3Ds0HfMyllZzbBrmLOX3vfWoj9A9PEnTfratQ/BcaJOuMhnkhjXvb2+FkY3VuHqtAGpTPmglFQ==",""],["node_modules/isexe","4.0.0","https://registry.npmjs.org/isexe/-/isexe-4.0.0.tgz","sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw==",""],["node_modules/jsonfile","6.2.1","https://registry.npmjs.org/jsonfile/-/jsonfile-6.2.1.tgz","sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q==",""],["node_modules/lifecycle-utils","4.5.2","https://registry.npmjs.org/lifecycle-utils/-/lifecycle-utils-4.5.2.tgz","sha512-3C1g98pNKGmtakPeIfRqvOiiBJflKAvNjo/WsDI/70vsOy/DJDoutsLM+wGuAdfcOitlbUQfl6UcfvyeIimh7g==",""],["node_modules/lodash.debounce","4.0.8","https://registry.npmjs.org/lodash.debounce/-/lodash.debounce-4.0.8.tgz","sha512-FT1yDzDYEoYWhnSGnpE/4Kj1fLZkDFyqRb7fNt6FdYOSxlUWAtp42Eh6Wb0rGIv/m9Bgo7x4GhQbm5Ys4SG5ow==",""],["node_modules/log-symbols","7.0.1","https://registry.npmjs.org/log-symbols/-/log-symbols-7.0.1.tgz","sha512-ja1E3yCr9i/0hmBVaM0bfwDjnGy8I/s6PP4DFp+yP+a+mrHO4Rm7DtmnqROTUkHIkqffC84YY7AeqX6oFk0WFg==",""],["node_modules/lowdb","7.0.1","https://registry.npmjs.org/lowdb/-/lowdb-7.0.1.tgz","sha512-neJAj8GwF0e8EpycYIDFqEPcx9Qz4GUho20jWFR7YiFeXzF1YMLdxB36PypcTSPMA+4+LvgyMacYhlr18Zlymw==",""],["node_modules/mimic-function","5.0.1","https://registry.npmjs.org/mimic-function/-/mimic-function-5.0.1.tgz","sha512-VP79XUPxV2CigYP3jWwAUFSku2aKqBH7uTAapFWCBqutsbmDo96KY5o8uh6U+/YSIn5OxJnXp73beVkpqMIGhA==",""],["node_modules/minimist","1.2.8","https://registry.npmjs.org/minimist/-/minimist-1.2.8.tgz","sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==",""],["node_modules/minipass","7.1.3","https://registry.npmjs.org/minipass/-/minipass-7.1.3.tgz","sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==",""],["node_modules/minizlib","3.1.0","https://registry.npmjs.org/minizlib/-/minizlib-3.1.0.tgz","sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==",""],["node_modules/ms","2.1.3","https://registry.npmjs.org/ms/-/ms-2.1.3.tgz","sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",""],["node_modules/nanoid","5.1.16","https://registry.npmjs.org/nanoid/-/nanoid-5.1.16.tgz","sha512-kVrnsrJqMR8+oLJnGEmSWw9BivK5mt7H3FZatVRjrc5wGqFYuBxX1yG7+A7Gi5AefkX6t/oCkizcQgpu0cY1dQ==",""],["node_modules/node-addon-api","8.9.2","https://registry.npmjs.org/node-addon-api/-/node-addon-api-8.9.2.tgz","sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==",""],["node_modules/node-api-headers","1.9.0","https://registry.npmjs.org/node-api-headers/-/node-api-headers-1.9.0.tgz","sha512-2oNILP4jXwRB4ywnYKjVk1YyJ96n2D4EOVJO6S3oYZ5PtbJrw3Yt9TpAuX3nBLMuzn74rnfGQrv13pS9vC+YiA==",""],["node_modules/node-llama-cpp","3.22.4","https://registry.npmjs.org/node-llama-cpp/-/node-llama-cpp-3.22.4.tgz","sha512-858llnlJZTvW8aFP5aBexBZBNZdKndcPTFnPGrobTFnDzw8mT8rdG0hG0mWhQpA7/9woApipXenu4OgM/BhVTQ==",""],["node_modules/onetime","7.0.0","https://registry.npmjs.org/onetime/-/onetime-7.0.0.tgz","sha512-VXJjc87FScF88uafS3JllDgvAm+c/Slfz06lorj2uAY34rlUu0Nt+v8wreiImcrgAjjIHp1rXpTDlLOGw29WwQ==",""],["node_modules/ora","9.4.1","https://registry.npmjs.org/ora/-/ora-9.4.1.tgz","sha512-6VlU9MLXbjVQD04AZCMX28hVtA5bUoadvUqO76MUCVA0ilwJbMiHsITRPfyVm6p/BC0Av/BXMujx39WCe1LEqw==",""],["node_modules/ora/node_modules/cli-spinners","3.4.0","https://registry.npmjs.org/cli-spinners/-/cli-spinners-3.4.0.tgz","sha512-bXfOC4QcT1tKXGorxL3wbJm6XJPDqEnij2gQ2m7ESQuE+/z9YFIWnl/5RpTiKWbMq3EVKR4fRLJGn6DVfu0mpw==",""],["node_modules/parse-ms","4.0.0","https://registry.npmjs.org/parse-ms/-/parse-ms-4.0.0.tgz","sha512-TXfryirbmq34y8QBwgqCVLi+8oA3oWx2eAnSn62ITyEhEYaWRlVZ2DvMM9eZbMs/RfxPu/PK/aBLyGj4IrqMHw==",""],["node_modules/path-key","3.1.1","https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz","sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",""],["node_modules/pretty-bytes","6.1.1","https://registry.npmjs.org/pretty-bytes/-/pretty-bytes-6.1.1.tgz","sha512-mQUvGU6aUFQ+rNvTIAcZuWGRT9a6f6Yrg9bHs4ImKF+HZCEK+plBvnAZYSIQztknZF2qnzNtr6F8s0+IuptdlQ==",""],["node_modules/pretty-ms","9.3.1","https://registry.npmjs.org/pretty-ms/-/pretty-ms-9.3.1.tgz","sha512-HzMy3Geq23nVALD/M2LliU+F+M+gVNsvkQWWqeBZ8HDiCgzo6YPJ/Omrmtq24EFrIsk0a3EkQGEd7bDOo+IhGA==",""],["node_modules/proper-lockfile","4.1.2","https://registry.npmjs.org/proper-lockfile/-/proper-lockfile-4.1.2.tgz","sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==",""],["node_modules/proper-lockfile/node_modules/retry","0.12.0","https://registry.npmjs.org/retry/-/retry-0.12.0.tgz","sha512-9LkiTwjUh6rT555DtE9rTX+BKByPfrMzEAtnlEtdEwr3Nkffwiihqe2bWADg+OQRjt9gl6ICdmB/ZFDCGAtSow==",""],["node_modules/rc","1.2.8","https://registry.npmjs.org/rc/-/rc-1.2.8.tgz","sha512-y3bGgqKj3QBdxLbLkomlohkvsA8gdAiUQlSBJnBhfn+BPxg4bc62d8TcBW15wavDfgexCgccckhcZvywyQYPOw==",""],["node_modules/require-directory","2.1.1","https://registry.npmjs.org/require-directory/-/require-directory-2.1.1.tgz","sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==",""],["node_modules/restore-cursor","5.1.0","https://registry.npmjs.org/restore-cursor/-/restore-cursor-5.1.0.tgz","sha512-oMA2dcrw6u0YfxJQXm342bFKX/E4sG9rbTzO9ptUcR/e8A33cHuvStiYOwH7fszkZlZ1z/ta9AAoPk2F4qIOHA==",""],["node_modules/restore-cursor/node_modules/signal-exit","4.1.0","https://registry.npmjs.org/signal-exit/-/signal-exit-4.1.0.tgz","sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw==",""],["node_modules/retry","0.13.1","https://registry.npmjs.org/retry/-/retry-0.13.1.tgz","sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==",""],["node_modules/semver","7.8.6","https://registry.npmjs.org/semver/-/semver-7.8.6.tgz","sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",""],["node_modules/shebang-command","2.0.0","https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz","sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",""],["node_modules/shebang-regex","3.0.0","https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz","sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",""],["node_modules/signal-exit","3.0.7","https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz","sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==",""],["node_modules/simple-git","4.1.0","https://registry.npmjs.org/simple-git/-/simple-git-4.1.0.tgz","sha512-FZJESy4Vxahk4eOadmRsWF5TjhCrfpDP563j8jAMbMEi/phIHPDgzN/tDkRIZ2GyQdLKEeXMPXqA8hhWjAdQZA==",""],["node_modules/sleep-promise","9.1.0","https://registry.npmjs.org/sleep-promise/-/sleep-promise-9.1.0.tgz","sha512-UHYzVpz9Xn8b+jikYSD6bqvf754xL2uBUzDFwiU6NcdZeifPr6UfgU43xpkPu67VMS88+TI2PSI7Eohgqf2fKA==",""],["node_modules/slice-ansi","8.0.0","https://registry.npmjs.org/slice-ansi/-/slice-ansi-8.0.0.tgz","sha512-stxByr12oeeOyY2BlviTNQlYV5xOj47GirPr4yA1hE9JCtxfQN0+tVbkxwCtYDQWhEKWFHsEK48ORg5jrouCAg==",""],["node_modules/stdin-discarder","0.3.2","https://registry.npmjs.org/stdin-discarder/-/stdin-discarder-0.3.2.tgz","sha512-eCPu1qRxPVkl5605OTWF8Wz40b4Mf45NY5LQmVPQ599knfs5QhASUm9GbJ5BDMDOXgrnh0wyEdvzmL//YMlw0A==",""],["node_modules/stdout-update","4.0.1","https://registry.npmjs.org/stdout-update/-/stdout-update-4.0.1.tgz","sha512-wiS21Jthlvl1to+oorePvcyrIkiG/6M3D3VTmDUlJm7Cy6SbFhKkAvX+YBuHLxck/tO3mrdpC/cNesigQc3+UQ==",""],["node_modules/stdout-update/node_modules/emoji-regex","10.6.0","https://registry.npmjs.org/emoji-regex/-/emoji-regex-10.6.0.tgz","sha512-toUI84YS5YmxW219erniWD0CIVOo46xGKColeNQRgOzDorgBi1v4D71/OFzgD9GO2UGKIv1C3Sp8DAn0+j5w7A==",""],["node_modules/stdout-update/node_modules/string-width","7.2.0","https://registry.npmjs.org/string-width/-/string-width-7.2.0.tgz","sha512-tsaTIkKW9b4N+AEj+SVA+WhJzV7/zMhcSu78mLKWSk7cXMOSHsBKFWUs0fWwq8QyK3MgJBQRX6Gbi4kYbdvGkQ==",""],["node_modules/steno","4.0.2","https://registry.npmjs.org/steno/-/steno-4.0.2.tgz","sha512-yhPIQXjrlt1xv7dyPQg2P17URmXbuM5pdGkpiMB3RenprfiBlvK415Lctfe0eshk90oA7/tNq7WEiMK8RSP39A==",""],["node_modules/string-width","8.3.0","https://registry.npmjs.org/string-width/-/string-width-8.3.0.tgz","sha512-ZbmZM0JCihQN91dWnxoipT2KOEyHqEyfRXUyjuRhW8b/xnqPDoq4gWEVApTVa9db2wN8mmoikgFBbjh71+cGeQ==",""],["node_modules/strip-ansi","7.2.0","https://registry.npmjs.org/strip-ansi/-/strip-ansi-7.2.0.tgz","sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==",""],["node_modules/strip-json-comments","2.0.1","https://registry.npmjs.org/strip-json-comments/-/strip-json-comments-2.0.1.tgz","sha512-4gB8na07fecVVkOI6Rs4e7T6NOTki5EmL7TUduTs6bu3EdnSycntVJ4re8kgZA+wx9IueI2Y11bfbgwtzuE0KQ==",""],["node_modules/tar","7.5.24","https://registry.npmjs.org/tar/-/tar-7.5.24.tgz","sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==",""],["node_modules/universalify","2.0.1","https://registry.npmjs.org/universalify/-/universalify-2.0.1.tgz","sha512-gptHNQghINnc/vTGIk0SOFGFNXw7JVrlRUtConJRlvaw6DuX0wO5Jeko9sWrMBhh+PsYAZ7oXAiOnf/UKogyiw==",""],["node_modules/url-join","4.0.1","https://registry.npmjs.org/url-join/-/url-join-4.0.1.tgz","sha512-jk1+QP6ZJqyOiuEI9AEWQfju/nB2Pw466kbA0LEZljHwKeMgd9WrAEgEGxjPDD2+TNbbb37rTyhEfrCXfuKXnA==",""],["node_modules/validate-npm-package-name","7.0.2","https://registry.npmjs.org/validate-npm-package-name/-/validate-npm-package-name-7.0.2.tgz","sha512-hVDIBwsRruT73PbK7uP5ebUt+ezEtCmzZz3F59BSr2F6OVFnJ/6h8liuvdLrQ88Xmnk6/+xGGuq+pG9WwTuy3A==",""],["node_modules/which","6.0.1","https://registry.npmjs.org/which/-/which-6.0.1.tgz","sha512-oGLe46MIrCRqX7ytPUf66EAYvdeMIZYn3WaocqqKZAxrBpkqHfL/qvTyJ/bTk5+AqHCjXmrv3CEWgy368zhRUg==",""],["node_modules/wrap-ansi","7.0.0","https://registry.npmjs.org/wrap-ansi/-/wrap-ansi-7.0.0.tgz","sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==",""],["node_modules/wrap-ansi/node_modules/ansi-regex","5.0.1","https://registry.npmjs.org/ansi-regex/-/ansi-regex-5.0.1.tgz","sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==",""],["node_modules/wrap-ansi/node_modules/ansi-styles","4.3.0","https://registry.npmjs.org/ansi-styles/-/ansi-styles-4.3.0.tgz","sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==",""],["node_modules/wrap-ansi/node_modules/is-fullwidth-code-point","3.0.0","https://registry.npmjs.org/is-fullwidth-code-point/-/is-fullwidth-code-point-3.0.0.tgz","sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg==",""],["node_modules/wrap-ansi/node_modules/string-width","4.2.3","https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==",""],["node_modules/wrap-ansi/node_modules/strip-ansi","6.0.1","https://registry.npmjs.org/strip-ansi/-/strip-ansi-6.0.1.tgz","sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==",""],["node_modules/y18n","5.0.8","https://registry.npmjs.org/y18n/-/y18n-5.0.8.tgz","sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==",""],["node_modules/yallist","5.0.0","https://registry.npmjs.org/yallist/-/yallist-5.0.0.tgz","sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==",""],["node_modules/yargs","17.7.3","https://registry.npmjs.org/yargs/-/yargs-17.7.3.tgz","sha512-GZtjxm/J/4TSxuL3FNYjCmLktBTnIw/rVmKSIyKeYAZpmJB2ig9VauCC5xsa82GNKVKDAqpOn3KVzNt0zmrU0g==",""],["node_modules/yargs-parser","21.1.1","https://registry.npmjs.org/yargs-parser/-/yargs-parser-21.1.1.tgz","sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==",""],["node_modules/yargs/node_modules/ansi-regex","5.0.1","https://registry.npmjs.org/ansi-regex/-/ansi-regex-5.0.1.tgz","sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==",""],["node_modules/yargs/node_modules/is-fullwidth-code-point","3.0.0","https://registry.npmjs.org/is-fullwidth-code-point/-/is-fullwidth-code-point-3.0.0.tgz","sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg==",""],["node_modules/yargs/node_modules/string-width","4.2.3","https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==",""],["node_modules/yargs/node_modules/strip-ansi","6.0.1","https://registry.npmjs.org/strip-ansi/-/strip-ansi-6.0.1.tgz","sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==",""],["node_modules/yoctocolors","2.2.0","https://registry.npmjs.org/yoctocolors/-/yoctocolors-2.2.0.tgz","sha512-xYqdZFUK/VYazNl/oCDYN+3WloWQwMfZxBoiNt6qNyk+xfOdi598muWE42rNZFp1kNOiqW936q5RhUdnpqElSg==",""]];
+// 模型：官方 Qwen GGUF（只有 Q8_0；Q4_K_M 只在社群倉庫 unsloth／bartowski，見 HANDOFF）。
+const LLAMA_MODELS = {
+  "qwen3-0.6b": { repo: "Qwen/Qwen3-0.6B-GGUF", file: "Qwen3-0.6B-Q8_0.gguf" },
+  "qwen3-1.7b": { repo: "Qwen/Qwen3-1.7B-GGUF", file: "Qwen3-1.7B-Q8_0.gguf" },
+};
+const LLAMA_VARIANT_PKG = { cpu: "@node-llama-cpp/win-x64", vulkan: "@node-llama-cpp/win-x64-vulkan", cuda: "@node-llama-cpp/win-x64-cuda" };
+const _llamaInst = {};      // variant → Llama（getLlama 結果）
+const _llamaLoaded = new Map(); // variant|modelId → { completion, initMs }
+const _llamaAbort = new Map();  // requestId → AbortController
+
+function llamaRoot(ud) { return path.join(ud, "llama-runtime"); }
+function llamaModelsDir(ud) { return path.join(ud, "llama-models"); }
+function llamaVariantOk(v) { return v === "cpu" || v === "vulkan" || v === "cuda"; }
+
+function llamaStatus(ud) {
+  const root = llamaRoot(ud);
+  const models = {};
+  for (const id of Object.keys(LLAMA_MODELS)) models[id] = { installed: fs.existsSync(path.join(llamaModelsDir(ud), id, ".complete")), repo: LLAMA_MODELS[id].repo };
+  return {
+    version: LLAMA_NLC_VERSION, platform: process.platform, arch: process.arch,
+    base: fs.existsSync(path.join(root, "base.complete")),
+    variants: { cpu: fs.existsSync(path.join(root, "cpu.complete")), vulkan: fs.existsSync(path.join(root, "vulkan.complete")), cuda: fs.existsSync(path.join(root, "cuda.complete")) },
+    models,
+  };
+}
+
+// 下載到 dest，可選 integrity（sha512-<base64> 或 sha256 hex）與大小檢查。
+function llamaDownload(url, dest, { integrity, sha256Hex, expectSize, onProgress } = {}, redirects = 0) {
+  const crypto = require("crypto");
+  return new Promise((resolve, reject) => {
+    if (redirects > 8) return reject(new Error("重新導向太多"));
+    https.get(url, { headers: { "User-Agent": "desktop-app" } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return resolve(llamaDownload(new URL(res.headers.location, url).toString(), dest, { integrity, sha256Hex, expectSize, onProgress }, redirects + 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error("HTTP " + res.statusCode + "：" + url)); }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = dest + ".part";
+      const out = fs.createWriteStream(tmp);
+      const h512 = crypto.createHash("sha512"), h256 = crypto.createHash("sha256");
+      const total = Number(res.headers["content-length"] || expectSize || 0);
+      let got = 0;
+      res.on("data", (c) => { got += c.length; h512.update(c); h256.update(c); if (onProgress) onProgress({ got, total }); });
+      res.pipe(out);
+      out.on("finish", () => {
+        out.close(() => {
+          try {
+            if (total && got !== total) throw new Error("下載不完整：" + got + "/" + total);
+            if (integrity) {
+              const want = String(integrity);
+              const have = "sha512-" + h512.digest("base64");
+              if (want.startsWith("sha512-") && have !== want) throw new Error("integrity 不符（sha512）");
+            }
+            if (sha256Hex && h256.digest("hex") !== sha256Hex) throw new Error("sha256 不符");
+            fs.renameSync(tmp, dest);
+            resolve(dest);
+          } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (_) { /* */ } reject(e); }
+        });
+      });
+      out.on("error", reject);
+      res.on("error", reject);
+    }).on("error", reject);
+  });
+}
+
+function llamaExtractTgz(tgz, dest) {
+  const { execFileSync } = require("child_process");
+  fs.mkdirSync(dest, { recursive: true });
+  const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  execFileSync(tar, ["-xzf", tgz, "-C", dest, "--strip-components=1"], { stdio: "ignore" });
+}
+
+// 安裝 node-llama-cpp 共用套件與（可選）一個變體。已存在 .complete 就跳過。
+async function llamaEnsureRuntime(ud, variant, onProgress) {
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("目前只支援 Windows x64（llama 執行環境）");
+  if (variant && !llamaVariantOk(variant)) throw new Error("未知的變體：" + variant);
+  const root = llamaRoot(ud);
+  const steps = [];
+  if (!fs.existsSync(path.join(root, "base.complete"))) steps.push({ marker: "base", entries: LLAMA_NLC_LOCK.filter((e) => !e[4]) });
+  if (variant && !fs.existsSync(path.join(root, variant + ".complete"))) {
+    const want = LLAMA_NLC_LOCK.filter((e) => e[4] === variant);
+    steps.push({ marker: variant, entries: want });
+  }
+  for (const st of steps) {
+    const n = st.entries.length;
+    let i = 0;
+    for (const [p, ver, url, integrity] of st.entries) {
+      i++;
+      const dest = path.join(root, p);
+      if (!fs.existsSync(path.join(dest, "package.json"))) {
+        const tgz = path.join(root, "_dl", p.replace(/[\\/]/g, "_") + ".tgz");
+        await llamaDownload(url, tgz, { integrity, onProgress: (x) => onProgress && onProgress({ stage: st.marker, index: i, total: n, name: p, got: x.got, size: x.total }) });
+        llamaExtractTgz(tgz, dest);
+        try { fs.rmSync(tgz, { force: true }); } catch (_) { /* */ }
+      }
+    }
+    fs.writeFileSync(path.join(root, st.marker + ".complete"), new Date().toISOString());
+  }
+  return llamaStatus(ud);
+}
+
+// 模型：HF tree API 取得檔案大小與 sha256（LFS oid），下載到 llama-models\<id>\，寫 .complete。
+async function llamaEnsureModel(ud, modelId, onProgress) {
+  const m = LLAMA_MODELS[modelId];
+  if (!m) throw new Error("未知的 llama 模型：" + modelId);
+  const dir = path.join(llamaModelsDir(ud), modelId);
+  if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, dir, cached: true };
+  const treeUrl = "https://huggingface.co/api/models/" + m.repo + "/tree/main?recursive=true";
+  const tree = await new Promise((resolve, reject) => {
+    https.get(treeUrl, (res) => {
+      let b = ""; res.setEncoding("utf8");
+      res.on("data", (c) => { b += c; });
+      res.on("end", () => { if (res.statusCode !== 200) return reject(new Error("HF tree HTTP " + res.statusCode)); try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+    }).on("error", reject);
+  });
+  const f = (Array.isArray(tree) ? tree : []).find((x) => x.path === m.file);
+  if (!f) throw new Error("HF 倉庫沒有檔案：" + m.file);
+  const url = "https://huggingface.co/" + m.repo + "/resolve/main/" + m.file;
+  const sha256Hex = f.lfs && f.lfs.oid ? String(f.lfs.oid) : undefined;
+  await llamaDownload(url, path.join(dir, m.file), { expectSize: f.size, sha256Hex, onProgress });
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, dir, cached: false };
+}
+
+// 載入 node-llama-cpp（共用套件）。variant 決定 getLlama 的 gpu；build:"never" 不在使用者機器編譯。
+async function llamaGetLlama(ud, variant) {
+  if (_llamaInst[variant]) return _llamaInst[variant];
+  if (!fs.existsSync(path.join(llamaRoot(ud), "base.complete"))) throw new Error("llama 執行環境尚未安裝");
+  const url = require("url").pathToFileURL(path.join(llamaRoot(ud), "node_modules", "node-llama-cpp", "dist", "index.js")).href;
+  const mod = await import(url);
+  const llama = await mod.getLlama({ gpu: variant === "cpu" ? false : variant, build: "never", progressLogs: false, logLevel: "error" });
+  _llamaInst[variant] = { llama, mod };
+  return _llamaInst[variant];
+}
+
+async function llamaLoadModel(ud, variant, modelId) {
+  const key = variant + "|" + modelId;
+  if (_llamaLoaded.has(key)) return { ..._llamaLoaded.get(key), initMs: 0 };
+  const dir = path.join(llamaModelsDir(ud), modelId);
+  if (!fs.existsSync(path.join(dir, ".complete"))) throw new Error("模型尚未下載：" + modelId);
+  const t0 = Date.now();
+  const { llama, mod } = await llamaGetLlama(ud, variant);
+  const model = await llama.loadModel({ modelPath: path.join(dir, LLAMA_MODELS[modelId].file) });
+  const ctx = await model.createContext({ contextSize: 2048 });
+  const completion = new mod.LlamaCompletion({ contextSequence: ctx.getSequence() });
+  const entry = { completion, initMs: Date.now() - t0 };
+  _llamaLoaded.set(key, entry);
+  return entry;
+}
+
+// 串流生成（thinking 關，與 OV 路線同一個 prompt）。onChunk(text) 每段呼叫一次。
+async function llamaGenerate(ud, { requestId, variant, modelId, messages, maxNewTokens, onChunk }) {
+  const entry = await llamaLoadModel(ud, variant, modelId);
+  const prompt = ovRunner().buildQwenPrompt(messages);
+  const ac = new AbortController();
+  _llamaAbort.set(String(requestId || ""), ac);
+  let first = null, n = 0; const t1 = Date.now();
+  try {
+    const res = await entry.completion.generateCompletionWithMeta(prompt, {
+      maxTokens: Number(maxNewTokens) > 0 ? Number(maxNewTokens) : 256,
+      temperature: 0,
+      signal: ac.signal,
+      stopOnAbortSignal: true,
+      onToken: (toks) => { n += toks.length; if (first === null) first = Date.now() - t1; },
+      onTextChunk: (t) => { if (onChunk) { try { onChunk(String(t)); } catch (_) { /* 回呼出錯不影響生成 */ } } },
+    });
+    const genMs = Date.now() - t1;
+    const raw = String(res.response || "");
+    return { text: ovRunner().stripThink(raw), raw, device: variant, initMs: entry.initMs, firstChunkMs: first, chunks: n, genMs, tokS: genMs > 0 ? +(n / (genMs / 1000)).toFixed(2) : null };
+  } finally { _llamaAbort.delete(String(requestId || "")); }
+}
+function llamaCancel(requestId) { const ac = _llamaAbort.get(String(requestId || "")); if (ac) ac.abort(); }
+
+// GPU 廠商（Electron getGPUInfo）。優先序：NVIDIA > AMD > Intel > other（獨立顯卡優先）。
+async function llamaGpuInfo() {
+  let devices = [];
+  try {
+    const { app } = require("electron");
+    const info = await app.getGPUInfo("basic");
+    devices = ((info && info.gpuDevice) || []).map((d) => ({ vendorId: d.vendorId, deviceId: d.deviceId, active: !!d.active, name: String(d.deviceString || d.vendorString || "") }));
+  } catch (e) { return { ok: false, error: String((e && e.message) || e), vendor: "unknown", devices: [] }; }
+  const ids = devices.map((d) => d.vendorId);
+  const vendor = ids.includes(0x10de) ? "nvidia" : ids.includes(0x1002) ? "amd" : ids.includes(0x8086) ? "intel" : "other";
+  const picked = devices.find((d) => (vendor === "nvidia" ? d.vendorId === 0x10de : vendor === "amd" ? d.vendorId === 0x1002 : d.vendorId === 0x8086));
+  return { ok: true, vendor, gpuName: picked ? picked.name : "", devices };
+}
+
+async function handleLlamaRoute(req, res) {
+  const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
+  const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
+  const p = req.url.split("?")[0];
+  if (!ud) return send(503, { ok: false, error: "沒有 userData" });
+  if (req.method === "GET" && p === "/llama/status") return send(200, Object.assign({ ok: true }, llamaStatus(ud)));
+  if (req.method === "GET" && p === "/llama/gpu") return send(200, await llamaGpuInfo());
+  if (req.method !== "POST") return send(404, { ok: false, error: "unknown llama route" });
+  const body = await readJsonBody(req);
+  if (p === "/llama/install") {
+    const st = await llamaEnsureRuntime(ud, body.variant ? String(body.variant) : "");
+    return send(200, Object.assign({ ok: true }, st));
+  }
+  if (p === "/llama/model") return send(200, Object.assign({ ok: true }, await llamaEnsureModel(ud, String(body.modelId || ""))));
+  if (p === "/llama/cancel") { llamaCancel(body.requestId); return send(200, { ok: true }); }
+  if (p === "/llama/generate") {
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    const rid = String(body.requestId || "");
+    res.on("close", () => { if (!res.writableEnded) llamaCancel(rid); });
+    const sse = (ev, obj) => { try { res.write("event: " + ev + "\ndata: " + JSON.stringify(obj) + "\n\n"); } catch (_) { /* 連線已關 */ } };
+    try {
+      const r = await llamaGenerate(ud, { requestId: rid, variant: String(body.variant || "cpu"), modelId: String(body.modelId || ""), messages: Array.isArray(body.messages) ? body.messages : [], maxNewTokens: body.maxNewTokens, onChunk: (t) => sse("chunk", { text: t }) });
+      sse("done", Object.assign({ ok: true }, r));
+    } catch (e) { sse("error", { ok: false, error: String((e && e.message) || e) }); }
+    res.end();
+    return;
+  }
+  send(404, { ok: false, error: "unknown llama route" });
+}
+
 let _ovRunner = null;
 function ovRunner() {
   if (!_ovRunner) { try { _ovRunner = OV_RUNNER_FACTORY(); } catch (e) { _ovRunner = { loadError: String((e && e.message) || e) }; } }
@@ -560,6 +784,11 @@ function buildRequestListener({ prefixes = ["/proxy/", "/git-proxy/"], getSecret
     // GitHub/DuckDuckGo/Google News這些上游。
     // 2026-09-21：中文/粵語/日文/韓文語音（Microsoft Edge神經網路語音）——原本只有Cloudflare Worker有這條
     // /edge-tts路由，本機proxy一直沒實作，桌面版打過來只會得到unknown route。見edge-tts.js。
+    if (req.url.startsWith("/llama/")) {
+      setCorsHeaders(res, req);
+      handleLlamaRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
+      return;
+    }
     if (req.url.startsWith("/ov/")) {
       setCorsHeaders(res, req);
       handleOvRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });

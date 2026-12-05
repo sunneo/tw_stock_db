@@ -163816,9 +163816,80 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         } catch (_) { /* 讀不到就視為非桌面版 */ }
         return null;
     }
-    // 讀 /ov/generate 的 SSE：event: chunk（串流文字）、done（最終結果，text 已去掉 <think>）、error。
-    async _ovGenerateSse(base, body) {
-        const resp = await fetch(base + '/ov/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // 原生執行路線（桌面版）：依 GPU 廠商排序，每條路線要過 _nativeGate 才會用；失敗或輸出不合格 → 下一條；全部失敗 → null（走既有網頁路線）。
+    // 新增一條路線的已驗證模型：在 _nativeGate 對應路線的廠商陣列加上模型 id（any＝所有廠商）。NPU 不在任何鏈裡。
+    _nativeGate() {
+        const both = ['qwen3-0.6b', 'qwen3-1.7b'];
+        return {
+            'ov-gpu': { intel: both },
+            'ov-cpu': { any: both },
+            'llama-vulkan': { any: both },   // 同一條 Vulkan 路徑；由執行期檢查保護（第一次生成失敗或輸出不合格 → 該機器改用下一條並快取結論）。
+            'llama-cpu': { any: both },
+            'llama-cuda': {},                // 尚未測試：維持關閉
+        };
+    }
+    _nativeChain(vendor) {
+        if (vendor === 'nvidia') return ['llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu'];
+        if (vendor === 'amd') return ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
+        if (vendor === 'intel') return ['ov-gpu', 'llama-vulkan', 'ov-cpu', 'llama-cpu'];
+        return ['ov-cpu', 'llama-cpu'];
+    }
+    _nativeAllowed(route, vendor, modelId) {
+        const g = this._nativeGate()[route] || {};
+        return (g.any || []).indexOf(modelId) >= 0 || (g[vendor] || []).indexOf(modelId) >= 0;
+    }
+    _nativeRoute(route) {
+        const R = {
+            'ov-gpu': { kind: 'ov', device: 'GPU' },
+            'ov-cpu': { kind: 'ov', device: 'CPU' },
+            'llama-cuda': { kind: 'llama', variant: 'cuda' },
+            'llama-vulkan': { kind: 'llama', variant: 'vulkan' },
+            'llama-cpu': { kind: 'llama', variant: 'cpu' },
+        };
+        return R[route] || null;
+    }
+    // GPU 廠商（local-proxy 的 /llama/gpu，Electron getGPUInfo）。一次就好，結果快取在這個 session。
+    async _nativeVendor(base) {
+        if (this._nativeVendorInfo) return this._nativeVendorInfo;
+        let info = { vendor: 'unknown', gpuName: '' };
+        try {
+            const j = await (await fetch(base + '/llama/gpu')).json();
+            if (j && j.ok) info = { vendor: j.vendor || 'unknown', gpuName: j.gpuName || '' };
+        } catch (_) { /* 讀不到就視為未知廠商 */ }
+        this._nativeVendorInfo = info;
+        return info;
+    }
+    // 第一次使用：ov 路線 POST /ov/model；llama 路線 POST /llama/install（變體）＋ /llama/model。每個 (路線, 模型) 每次啟動只確認一次。
+    async _nativeEnsure(base, route, modelId) {
+        this._nativeReady = this._nativeReady || {};
+        const key = route + '|' + modelId;
+        if (this._nativeReady[key]) return;
+        const R = this._nativeRoute(route);
+        const post = async (p, body) => {
+            const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const j = await r.json();
+            if (!j || !j.ok) throw new Error((j && j.error) || (p + ' 失敗'));
+            return j;
+        };
+        if (R.kind === 'ov') await post('/ov/model', { modelId });
+        else { await post('/llama/install', { variant: R.variant }); await post('/llama/model', { modelId }); }
+        this._nativeReady[key] = true;
+    }
+    // 執行期結論快取：第一次生成失敗或輸出不合格 → 這台機器的 (路線, 模型) 記下來，之後直接跳過（localStorage，可清除）。
+    _nativeBadKey(route, modelId) { return 'faNativeBad:' + route + ':' + modelId; }
+    _nativeBadVerdict(route, modelId) { try { return localStorage.getItem(this._nativeBadKey(route, modelId)); } catch (_) { return null; } }
+    _nativeMarkBad(route, modelId, why) { try { localStorage.setItem(this._nativeBadKey(route, modelId), String(why || '失敗').slice(0, 200)); } catch (_) { /* 寫不進就不快取 */ } }
+    // 輸出檢查：空字串、殘留的 think 區塊、殘留的特殊 token → 不合格（會換下一條路線）。
+    _nativeValidate(text) {
+        const t = String(text == null ? '' : text).trim();
+        if (!t) return '輸出是空的';
+        if (/<think>|<\/think>/.test(t)) return '輸出含 think 區塊';
+        if (/<\|im_/.test(t)) return '輸出含特殊 token';
+        return '';
+    }
+    // 讀 SSE：event: chunk（串流文字）、done（最終結果，text 已去掉 <think>）、error。url 為 /ov/generate 或 /llama/generate。
+    async _nativeSse(url, body) {
+        const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
@@ -163847,47 +163918,87 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!done) throw new Error('串流未完成');
         return Object.assign({}, done, { text: done.text != null ? done.text : streamed });
     }
-    async _ovTryGenerate(model, a, cb) {
+    // 路線鏈：vendor 來自 /llama/gpu；__faNativeChainOverride（測試用）指定路線時略過閘門，只跑指定路線。
+    async _nativeTryGenerate(model, a, cb) {
         if (!model || !a || !Array.isArray(a.messages)) return null;
-        const verified = { 'qwen3-0.6b': ['GPU', 'CPU'], 'qwen3-1.7b': ['GPU', 'CPU'] }; // L1（2026-12-05 GUI，見 docs/HANDOFF.webnn-infer.md「OpenVINO」）：OV-GPU、OV-CPU 通過；NPU 不列入
-        let chain = verified[model.id] || (window.__faOvForceVerify === true ? ['GPU', 'CPU'] : []);
-        if (Array.isArray(window.__faOvChainOverride)) chain = window.__faOvChainOverride; // 開發測試用：只跑指定裝置
-        if (!chain.length) return null;
         const base = this._ovProxyBase();
         if (!base) return null;
         const log = (cb && cb.log) || (() => {});
-        // 模型第一次使用：local-proxy 從 Hugging Face（OpenVINO 官方組織）下載到使用者資料夾；每個模型每次啟動只確認一次。
-        this._ovModelReady = this._ovModelReady || {};
-        if (!this._ovModelReady[model.id]) {
-            try {
-                const r = await fetch(base + '/ov/model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: model.id }) });
-                const j = await r.json();
-                if (!j || !j.ok) throw new Error((j && j.error) || '模型取得失敗');
-                this._ovModelReady[model.id] = true;
-            } catch (e) {
-                log('OpenVINO 未使用：' + String((e && e.message) || e).slice(0, 160) + '；改用原本路線');
-                return null;
-            }
-        }
-        const reqId = 'ov-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const override = Array.isArray(window.__faNativeChainOverride) ? window.__faNativeChainOverride : null;
+        const gpu = override ? { vendor: 'override', gpuName: '' } : await this._nativeVendor(base);
+        const chain = override || this._nativeChain(gpu.vendor);
         const messages = a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) }));
         const maxNewTokens = Math.min(a.maxTokens || 256, 256);
         const tried = [];
-        for (const dev of chain) {
+        for (const route of chain) {
+            const R = this._nativeRoute(route);
+            if (!R) continue;
+            if (!override && this._nativeBadVerdict(route, model.id)) { tried.push(route + '：先前驗證失敗，跳過（已快取）'); continue; }
+            if (!override && !this._nativeAllowed(route, gpu.vendor, model.id)) { tried.push(route + '：未驗證，跳過'); continue; }
+            try { await this._nativeEnsure(base, route, model.id); } catch (e) { tried.push(route + '：安裝失敗：' + String((e && e.message) || e).slice(0, 160)); continue; }
             try {
-                const r = await this._ovGenerateSse(base, { requestId: reqId, modelId: model.id, device: dev, messages, maxNewTokens });
+                const reqId = 'nat-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+                const url = base + (R.kind === 'ov' ? '/ov/generate' : '/llama/generate');
+                const body = { requestId: reqId, modelId: model.id, messages, maxNewTokens };
+                if (R.kind === 'ov') body.device = R.device; else body.variant = R.variant;
+                const r = await this._nativeSse(url, body);
                 if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
-                if (!r.text) throw new Error('輸出是空的');
-                log('後端：OpenVINO（' + dev + '，原生）');
-                return { ok: true, text: r.text, backend: 'openvino-' + dev.toLowerCase(), tokS: r.tokS, firstChunkMs: r.firstChunkMs, initMs: r.initMs };
-            } catch (e) { tried.push(dev + '：' + String((e && e.message) || e).slice(0, 160)); }
+                const bad = this._nativeValidate(r.text);
+                if (bad) throw new Error(bad);
+                log('後端：原生 ' + route + '（GPU 廠商：' + gpu.vendor + '）');
+                return { ok: true, text: r.text, backend: route, route, gpuVendor: gpu.vendor, gpuName: gpu.gpuName, tokS: r.tokS, firstChunkMs: r.firstChunkMs, initMs: r.initMs };
+            } catch (e) { const msg = String((e && e.message) || e).slice(0, 160); if (!override) this._nativeMarkBad(route, model.id, msg); tried.push(route + '：' + msg); }
         }
-        log('OpenVINO 未使用：' + tried.join('；') + '；改用原本路線');
+        log('原生路線未使用：' + tried.join('；') + '；改用原本路線');
         return null;
+    }
+    // 自我測試（/llama-selftest）：在目前的路線鏈上問「台灣的首都是哪裡？」，顯示路線、GPU 名稱、首 token、tok/s 與回答；結果可以複製貼回。
+    async _nativeSelfTest() {
+        const logs = [];
+        let r = null;
+        try {
+            const model = FaVlm.byId('qwen3-0.6b');
+            r = await this._nativeTryGenerate(model, { messages: [{ role: 'user', content: '台灣的首都是哪裡？' }], maxTokens: 256, deterministic: true }, { log: (m) => logs.push(String(m)) });
+        } catch (e) { logs.push(String((e && e.message) || e)); }
+        const gpu = this._nativeVendorInfo || {};
+        const report = [
+            '原生 GPU 自我測試（' + new Date().toISOString() + '）',
+            '路線：' + (r ? r.route : '無（沒有原生路線可用，會改走網頁路線）'),
+            'GPU 廠商：' + (gpu.vendor || '未知') + '　GPU 名稱：' + (gpu.gpuName || '未知'),
+            '首 token：' + (r && r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—'),
+            'tok/s：' + (r && r.tokS != null ? r.tokS : '—'),
+            '回答：' + (r ? r.text : '—'),
+            '路線紀錄：' + (logs.length ? logs.join(' | ') : '—'),
+        ].join('\n');
+        this._nativeSelfTestShow(report);
+        return report;
+    }
+    _nativeSelfTestShow(text) {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;';
+        const box = document.createElement('div');
+        box.style.cssText = 'background:#fff;color:#111;width:min(680px,92vw);padding:16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;';
+        const ta = document.createElement('textarea');
+        ta.readOnly = true; ta.value = text;
+        ta.style.cssText = 'width:100%;height:280px;font:12px/1.4 Consolas,monospace;box-sizing:border-box;';
+        const bar = document.createElement('div');
+        bar.style.cssText = 'display:flex;gap:8px;margin-top:10px;justify-content:flex-end;';
+        const copy = document.createElement('button');
+        copy.textContent = '複製結果';
+        copy.onclick = () => { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (_) { /* */ } copy.textContent = ok ? '已複製' : '請手動複製'; };
+        const close = document.createElement('button');
+        close.textContent = '關閉';
+        close.onclick = () => wrap.remove();
+        bar.append(copy, close);
+        box.append(ta, bar);
+        wrap.append(box);
+        wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+        document.body.appendChild(wrap);
+        ta.focus(); ta.select();
     }
     async _llmGenerateInner(model, a, cb) {
         cb = cb || {};
-        { const ovOut = await this._ovTryGenerate(model, a, cb); if (ovOut) return ovOut; }
+        { const ovOut = await this._nativeTryGenerate(model, a, cb); if (ovOut) return ovOut; }
         const gpu = await this._omGpuInfo();
         // 原生執行器（桌面版，先試）：工具折進 system 文字、預填靠輸出核對（見 FaVlm.nativeToolMessages／nativeWithPrefill）。失敗或不可用就退回 WebGPU／WASM，並把實際後端與原因寫進 log。
         const NATIVE_MODEL_ID = 'qwen3-0.6b';
