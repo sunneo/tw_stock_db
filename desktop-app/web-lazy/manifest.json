@@ -78,8 +78,8 @@
    "names": [
     "FA_WEBNN_DEVICE_SRC"
    ],
-   "size": 15226,
-   "md5": "aea64a6e983b2f1c4f8589a389a6d3c6"
+   "size": 16101,
+   "md5": "414e588daecc44d812061746242b2fbd"
   },
   "qwengpu": {
    "file": "chunks/qwengpu.js",
@@ -159,8 +159,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1905732,
-   "md5": "fe3d48fb8e5958723dea42abdd6653d9"
+   "size": 1906617,
+   "md5": "52e7e616def85921b8114e42105af876"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2264,7 +2264,7 @@
   }
  },
  "core": {
-  "size": 7061893,
-  "md5": "ada073cd2386549791e28adb809650f7"
+  "size": 7062011,
+  "md5": "28cf57ffd23af17afca8588eaea4c355"
  }
 }

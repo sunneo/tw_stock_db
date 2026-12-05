@@ -18,10 +18,19 @@
 })(typeof self !== 'undefined' ? self : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
   const CHOICES = ['off', 'npu', 'gpu', 'cpu'];
   const DEFAULT_CHOICE = 'off';
+  // 總開關（2026-12-06 使用者決定：WebNN 不成熟，只留設計、不在 GUI 與功能中啟用）。
+  // false＝關閉：normalizeChoice 一律回 'off'，webnnVerified 回 false，所以推論、訓練處理器、SDXS／SlimSAM 都不會走 WebNN（不載入、不建 session、不記錄）。
+  // 要重新啟用：改成 true（GUI 選項與 main-ext 的啟動參數也要一起還原）。WEBNN_VERIFIED 等資料保留不動。
+  const WEBNN_ENABLED = false;
+  let enabledNow = WEBNN_ENABLED;
+  function isEnabled() { return enabledNow; }
+  // 只給測試用：強制開或關（正式程式不呼叫）
+  function setEnabledForTest(v) { enabledNow = !!v; }
   const SETTING_KEY = 'webnnInfer';
   const REASON_MAX = 160;
 
   function normalizeChoice(v) {
+    if (!enabledNow) return DEFAULT_CHOICE;
     const s = String(v == null ? '' : v).trim().toLowerCase();
     return CHOICES.indexOf(s) >= 0 ? s : DEFAULT_CHOICE;
   }
@@ -37,6 +46,7 @@
   //   qwen3-0.6b：gpu、npu（fp16 檔 onnx/model_fp16.onnx；chat 提示詞「台灣的首都是哪裡？」答「台灣的首都是台北市。」與 fp16 wasm 參考 32/32 token 相同；效率見 docs/HANDOFF.webnn-npu.md「Qwen 效率」）。cpu 不列入（未測）。int4 QDQ 也正確但較慢，不接。
   const WEBNN_VERIFIED = { 'slimsam-77-uniform': ['cpu', 'gpu'], 'qwen3-0.6b': ['gpu', 'npu'] };
   function webnnVerified(modelId, choice) {
+    if (!enabledNow) return false;
     const c = normalizeChoice(choice);
     const l = modelId ? WEBNN_VERIFIED[modelId] : null;
     return !!(l && c !== 'off' && l.indexOf(c) >= 0);
@@ -244,6 +254,9 @@
     qwenDtypeForStep: qwenDtypeForStep,
     qwenFileForStep: qwenFileForStep,
     webnnVerified: webnnVerified,
+    WEBNN_ENABLED: WEBNN_ENABLED,
+    isEnabled: isEnabled,
+    setEnabledForTest: setEnabledForTest,
     WEBNN_VERIFIED: WEBNN_VERIFIED,
     QWEN_FILES: QWEN_FILES,
     validateOutput: validateOutput,

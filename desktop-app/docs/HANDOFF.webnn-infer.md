@@ -503,3 +503,9 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
   - 「1 加 1 等於多少？」→ 含「1 + 1 = 2」，簡體中文囉嗦回答，13.6 秒。
   - 「請詳細介紹台灣的歷史，寫三段。」→ 連貫，但含不實政治敘述（「台灣歷來都是中國領土之一」），9.6 秒。這是模型內容，不是路由問題。
 - 結論：WebNN step 不再經 transformers 路徑；網頁版 Qwen 不走 WebNN。若之後要恢復 WebNN，需改走 v637 的 ORT `webnn:` EP（`createSession`），不是 transformers。
+
+### 2026-12-06：WebNN 停用（設計保留）與 v641
+- 使用者決定：「我明白webnn不成熟了，我們可以只留下設計，不enable在gui跟功能內」。WebNN 程式、模組與測試保留；`WEBNN_ENABLED = false`（webnn_device.js、studio-lib train_processor_core.js、main-ext.js）。GUI 的 WebNN 設定區塊不再顯示；舊的 `webnn: "on"` 設定與 `webnnInfer` 都被忽略。
+- 要重新啟用：三處 `WEBNN_ENABLED` 改成 `true`，並還原 `floating-assistant.js` 的 `faWebnnEnabled()` 判斷（把進階設定分頁接回來）。
+- v641 發布：desktop-app `538fe955d`（網頁版 Qwen 0.6B 改走 WebGPU q4f16 → WASM；1.7B 只在桌面版；Qwen 暫不走 WebNN）。
+- 未解的 "Unsupported device webnn-gpu"（transformers.js）問題：WebNN 停用後不再觸發，視為無關緊要（待重新啟用時再查）。
