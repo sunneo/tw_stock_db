@@ -235,5 +235,8 @@
     - NPU：cold 21,521 ms／warm 1,641 ms 建立成功；**第一次 generate 即失敗**：`ZE_RESULT_ERROR_DEVICE_LOST`（code 0x70000001，裝置 hung／reset／移除）。Windows System 紀錄同時段有 Service Control Manager 7040 事件（07:29:58、07:30:28，內容未深究）。**無 tok/s、無答案**；裝置狀態是否已恢復未確認。
     - GPU：cold 45,774 ms／warm 2,222 ms；首 token 132.9 ms；**22.515 tok/s**；chat2 答「东京」。
     - CPU：cold 5,325 ms／warm 6,030 ms；首 token 201.5 ms；**23.772 tok/s**；chat2 答「东京」。
+  - **裝置遺失時間**：1.7B NPU 於 07:24:28（warm create 完成）之後、07:29:00（行程結束）之間的第一次 generate。
+  - **Windows System 紀錄檢查（07:20–07:36，唯讀，2026-12-05）**：無 Display、nvlddmkm、igfx、Kernel-Power、LiveKernelEvent、TDR 或 NPU 驅動重設事件。僅見：IsolationSession 服務啟動類型 07:29:58 與 07:30:28 各變更一次（自動↔指定）；07:28:54–07:28:56 約 40 筆 Configuration-Change-Monitor 事件；07:20:40、07:23:34 群組原則事件（07:23:34 另有 MDM 原則套用失敗 1085）。
+  - 結論：在紀錄中找不到與 NPU 裝置遺失對應的驅動重設或顯示器重置記錄，無法確認是否影響其他應用程式；未檢查 Application 紀錄與 Intel NPU 驅動的專屬紀錄。
   - 0.6B 與 1.7B 的 OV 列已追加到 `ai-temp\qwen3-bench\summary.tsv`（既有列未改）。
   - 待辦：(1) 重試 1.7B NPU 並確認裝置是否仍可用；(2) NPU 取樣為 0 的原因；(3) 1.7B 台北（chat1）答案尚未從紀錄確認。
