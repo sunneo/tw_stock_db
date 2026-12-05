@@ -163825,8 +163825,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         return {
             'ov-gpu': { intel: both },
             'ov-cpu': { any: both },
-            'llama-vulkan': { any: both },   // 同一條 Vulkan 路徑；由執行期檢查保護（第一次生成失敗或輸出不合格 → 該機器改用下一條並快取結論）。
-            'llama-cpu': { any: both },
+            'llama-vulkan': { any: both.concat(['qwen2.5-0.5b', 'qwen2.5-1.5b', 'granite-4.0-1b']) },   // 同一條 Vulkan 路徑；由執行期檢查保護（第一次生成失敗或輸出不合格 → 該機器改用下一條並快取結論）。
+            'llama-cpu': { any: both.concat(['qwen2.5-0.5b']) },
             'llama-cuda': {},                // 尚未測試：維持關閉
         };
     }

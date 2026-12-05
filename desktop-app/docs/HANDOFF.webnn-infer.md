@@ -509,3 +509,29 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 要重新啟用：三處 `WEBNN_ENABLED` 改成 `true`，並還原 `floating-assistant.js` 的 `faWebnnEnabled()` 判斷（把進階設定分頁接回來）。
 - v641 發布：desktop-app `538fe955d`（網頁版 Qwen 0.6B 改走 WebGPU q4f16 → WASM；1.7B 只在桌面版；Qwen 暫不走 WebNN）。
 - 未解的 "Unsupported device webnn-gpu"（transformers.js）問題：WebNN 停用後不再觸發，視為無關緊要（待重新啟用時再查）。
+
+### v642 與 Vulkan 接線（2026-12-06，webnn-offline-inference）
+- v642 發布：desktop-app `0c7deb3dd`（WebNN 停用）。
+- 盤點：`docs/INVENTORY.vulkan-offline-models.md`（commit c45bf3c18；§6 留在網頁版的功能已補）。
+- LLM 批次（第一批）：`local-proxy.js` 的 `LLAMA_MODELS` 加入官方 Q8_0 GGUF：qwen2.5-0.5b、qwen2.5-1.5b、smollm2-360m、granite-4.0-350m、granite-4.0-1b；提示格式由 `llamaPrompt` 依模型產生（granite 為無工具分支，手組）；回合結束標記由 `llamaCutStop` 截斷。
+- VLM 批次（第二批）：未完成。釘選 llama.cpp `b13016`（`llama-b13016-bin-win-vulkan-x64.zip`，38,631,857 bytes，sha256 `7d4874f7936fea638fa044c75ca19b9d70090c5ec58fce507069c9837922cf26`，已核對）。L1 需要執行下載的 `llama-server.exe`，自動模式拒絕了這個執行動作，等使用者明確同意。
+
+### 第三批（待辦）：圖片生成接 stable-diffusion.cpp
+- 使用者決定：「好，圖片生成也接 stable-diffusion.cpp」。排在 LLM 與 VLM 批次發布之後。
+- 範圍：官方 stable-diffusion.cpp Windows Vulkan 預建版（leejet/stable-diffusion.cpp releases 的 sd 執行檔），第一次使用下載到 userData，檢查大小與 sha256，釘選版本。
+- local-proxy.js 以子行程執行；提供 `/sd/status`、`/sd/install`、`/sd/generate`（回傳 PNG，回報進度）。
+- 模型：盤點目前目錄的生圖模型（SDXS、SD-turbo 等）與 sd.cpp 支援的對照；sd.cpp 跑不了的留在網頁鏈。
+- 路線：桌面版 sd-vulkan → sd-cpu（若在合理時間內可用）→ 既有網頁路徑；結論快取同 llama；絕不走 NPU。
+- L1：在 GUI 生成「a red apple on a white table」，回報步數、秒數、解析度，並檢查圖片內容。
+
+### LLM 批次 L1 結果（2026-12-06，GUI，單行程，持鎖）
+- 提示：「台灣的首都是哪裡？」「1 加 1 等於多少？」，`maxTokens` 64，`llama-vulkan`（override）：
+  - qwen2.5-0.5b：通過。「台北」「1 加 1 等於 2。」（第一句另有不實的中國相關敘述，屬模型內容）。
+  - qwen2.5-1.5b：通過。「台北市」「1 加 1 等於 2。」
+  - granite-4.0-1b：通過。「台北。」「The result of 1 plus 1 is 2.」（英文回答，正確）。
+  - granite-4.0-350m：不通過。「台灣的首都是首都。」且第二題英文。
+  - smollm2-360m：不通過。會把問題原文重述，沒有回答。
+- CPU 備援（`llama-cpu`）：qwen2.5-0.5b 通過，12.45 tok/s。
+- 閘門：`llama-vulkan` 加入 qwen2.5-0.5b、qwen2.5-1.5b、granite-4.0-1b；`llama-cpu` 加入 qwen2.5-0.5b。
+- 修正：`llamaCutStop` 在回傳前截斷回合結束標記（含 Granite 的 `<|end_of_role|>` 等）；之前標記會以文字輸出，被輸出檢查擋下。
+- 注意：沒有新下載或執行新的外部執行檔（LLM 路線用既有的 node-llama-cpp 執行環境）。

@@ -507,6 +507,12 @@ const LLAMA_NLC_LOCK = [["node_modules/@huggingface/jinja","0.5.13","https://reg
 const LLAMA_MODELS = {
   "qwen3-0.6b": { repo: "Qwen/Qwen3-0.6B-GGUF", file: "Qwen3-0.6B-Q8_0.gguf" },
   "qwen3-1.7b": { repo: "Qwen/Qwen3-1.7B-GGUF", file: "Qwen3-1.7B-Q8_0.gguf" },
+  // 官方 GGUF（Q8_0）。提示格式見 llamaPrompt。
+  "qwen2.5-0.5b": { repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF", file: "qwen2.5-0.5b-instruct-q8_0.gguf" },
+  "qwen2.5-1.5b": { repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF", file: "qwen2.5-1.5b-instruct-q8_0.gguf" },
+  "smollm2-360m": { repo: "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF", file: "smollm2-360m-instruct-q8_0.gguf" },
+  "granite-4.0-350m": { repo: "ibm-granite/granite-4.0-350m-GGUF", file: "granite-4.0-350m-Q8_0.gguf" },
+  "granite-4.0-1b": { repo: "ibm-granite/granite-4.0-1b-GGUF", file: "granite-4.0-1b-Q8_0.gguf" },
 };
 const LLAMA_VARIANT_PKG = { cpu: "@node-llama-cpp/win-x64", vulkan: "@node-llama-cpp/win-x64-vulkan", cuda: "@node-llama-cpp/win-x64-cuda" };
 const _llamaInst = {};      // variant → Llama（getLlama 結果）
@@ -655,9 +661,36 @@ async function llamaLoadModel(ud, variant, modelId) {
 }
 
 // 串流生成（thinking 關，與 OV 路線同一個 prompt）。onChunk(text) 每段呼叫一次。
+// 各模型的提示格式（純字串，不跑 jinja）。qwen3：ChatML＋空 think 區塊（ovRunner.buildQwenPrompt）；
+// qwen2.5／smollm2：ChatML（預設 system 與官方模板相同）；granite-4.0：官方模板的無工具分支（預設 system 與官方相同）。
+function llamaPrompt(modelId, messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  const id = String(modelId || "");
+  if (id.indexOf("qwen3-") === 0) return ovRunner().buildQwenPrompt(msgs);
+  const hasSys = !!(msgs[0] && msgs[0].role === "system");
+  const sys = hasSys ? String(msgs[0].content || "") : null;
+  const rest = hasSys ? msgs.slice(1) : msgs;
+  const role = (m) => (m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user");
+  if (id.indexOf("granite-") === 0) {
+    let out = "<|start_of_role|>system<|end_of_role|>" + (sys != null ? sys : "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.") + "<|end_of_text|>\n";
+    for (const m of rest) out += "<|start_of_role|>" + role(m) + "<|end_of_role|>" + String(m.content || "") + "<|end_of_text|>\n";
+    return out + "<|start_of_role|>assistant<|end_of_role|>";
+  }
+  const sysDefault = id.indexOf("smollm2-") === 0 ? "You are a helpful AI assistant named SmolLM, trained by Hugging Face" : "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.";
+  let out = "<|im_start|>system\n" + (sys != null ? sys : sysDefault) + "<|im_end|>\n";
+  for (const m of rest) out += "<|im_start|>" + role(m) + "\n" + String(m.content || "") + "<|im_end|>\n";
+  return out + "<|im_start|>assistant\n";
+}
+// 回合結束標記（各模型的 EOS 文字）：第一次出現就截斷；模型有時把它當成文字輸出。
+const LLAMA_STOP_MARKERS = ["<|im_end|>", "<|endoftext|>", "<|end_of_text|>", "<|im_start|>", "<|start_of_role|>", "<|end_of_role|>", "<|tool_call|>"];
+function llamaCutStop(text) {
+  let t = String(text || "");
+  for (const m of LLAMA_STOP_MARKERS) { const i = t.indexOf(m); if (i >= 0) t = t.slice(0, i); }
+  return t.replace(/s+$/, "");
+}
 async function llamaGenerate(ud, { requestId, variant, modelId, messages, maxNewTokens, onChunk }) {
   const entry = await llamaLoadModel(ud, variant, modelId);
-  const prompt = ovRunner().buildQwenPrompt(messages);
+  const prompt = llamaPrompt(modelId, messages);
   const ac = new AbortController();
   _llamaAbort.set(String(requestId || ""), ac);
   let first = null, n = 0; const t1 = Date.now();
@@ -672,7 +705,7 @@ async function llamaGenerate(ud, { requestId, variant, modelId, messages, maxNew
     });
     const genMs = Date.now() - t1;
     const raw = String(res.response || "");
-    return { text: ovRunner().stripThink(raw), raw, device: variant, initMs: entry.initMs, firstChunkMs: first, chunks: n, genMs, tokS: genMs > 0 ? +(n / (genMs / 1000)).toFixed(2) : null };
+    return { text: llamaCutStop(ovRunner().stripThink(raw)), raw, device: variant, initMs: entry.initMs, firstChunkMs: first, chunks: n, genMs, tokS: genMs > 0 ? +(n / (genMs / 1000)).toFixed(2) : null };
   } finally { _llamaAbort.delete(String(requestId || "")); }
 }
 function llamaCancel(requestId) { const ac = _llamaAbort.get(String(requestId || "")); if (ac) ac.abort(); }
