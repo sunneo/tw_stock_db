@@ -351,3 +351,30 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 2026-12-05 v638：發布中止（worker 未提交檔案，md5 不符），未送出。
 - 2026-12-05 v639（desktop-app 171fe6d81）：桌面版 Qwen 走原生 OpenVINO（local-proxy /ov/* HTTP；GPU→CPU；執行環境與 HF OpenVINO 模型第一次使用才下載；NPU 不在預設）。遠端版本與檢查碼已核對。
 - 待辦：L3 找 HTTP 路徑 tok/s 掉 3 倍的原因（0.6B GPU 15.6 vs 原生 56.9）。
+
+## OpenVINO 原生 — L3 效率量測（2026-12-05，webnn-offline-inference）
+
+### 量測方法
+- `scratchpad\ov-l3-measure.js`：同一行程內連續生成 3 次（第 1 次含初始化），分別走 **runner 直接呼叫**與 **HTTP `/ov/generate`**；userData＝`ai-temp\webnn-gui\app-ud`（已有 runtime 與兩個模型），GPU，`max_new_tokens` 256，提示為長回答（約 239–251 token）。
+- 不修改 live-patch 檔；runner 由 `local-proxy.js` 原始碼抽出 `OV_RUNNER_FACTORY` 呼叫。量測期間持有 `ai-temp\fa-measure.lock`（取得後已釋放）。
+
+### 結果（GPU，tok/s 由 runner 的 `genMs` 計算）
+| 模型 | 路徑 | run0（含初始化） | run1 | run2 |
+|---|---|---|---|---|
+| 0.6B int4 | runner 直接 | 32.8（init 2.4 s） | 41.6 | 42.5 |
+| 0.6B int4 | HTTP | 48.4（init 1.9 s） | 48.0 | 48.0 |
+| 1.7B int4 | runner 直接 | 20.1（init 3.0 s） | 21.9 | 22.0 |
+| 1.7B int4 | HTTP | 24.5（init 2.1 s） | 24.6 | 24.7 |
+
+### 結論
+- **HTTP 路徑沒有造成降速**：穩定狀態下 HTTP 與 runner 直接相同或更快（差異在量測誤差內或以上）。
+- **管線有快取**：run1 起 `init=0`；同一 proxy 行程內不會重建管線。
+- **初始化只影響第一次**：約 1–2 s，且只在行程的第一個請求出現。
+- **UI 逐 token 更新不在 OV 路徑**：`_ovTryGenerate` 不把 `cb.onChunk` 接到 DOM，SSE 只在渲染程序內累加；沒有逐 token 的 markdown 重繪可以批次化。
+- 先前 L1 batch 的 15.6／15.0 tok/s 與本次穩定狀態（42–48／22–25）差距大。L1 batch 是 GUI 環境（sample-luid 取樣器與截圖迴圈同時執行，Electron 渲染程序也在用 GPU），且每個 eval 都是新行程。本次 CLI 量測沒有 GUI 與取樣器負載。**這是最可能的原因，但沒有在 GUI 內重新量測來證實。**
+- 先前 IPC 路線 51.9／23.6 tok/s 的紀錄來自不同的量測條件（400 token 上限、當時的 GUI 狀態），不能直接比較。
+
+### 未做／待辦
+- 沒有程式碼修正：找不到「最大的原因」在程式路徑上。
+- 若要消除 run0 的額外 1–2 s，可在 `loadPipeline` 後做一次 1-token 暖機生成（未做，需要再一次發布）。
+- 若要確認 GUI 造成的降速，需要在 GUI 中重跑 L1，且**關閉**取樣器與截圖迴圈，這是未完成的驗證。
