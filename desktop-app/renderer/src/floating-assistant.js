@@ -161624,6 +161624,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const gpu = await this._omGpuInfo(); const dev = FaVlm.resolveDevice(model, p.device || set.device, gpu.available, gpu.f16);
         if (!dev.order.length) return { ok: false, error: dev.reason, hint: '到 Configure 的「離線模型」分頁選一個能用 CPU 的模型（例如 ' + FaVlm.DEFAULT_MODEL + '）' };
         const img = await this._vlmResolveImage(p); if (!img.blob) return { ok: false, cancelled: img.cancelled, error: img.error };
+        { const tbN = FaVlm.buildTask(model, p.task, p.prompt); const nv = await this._vlmNativeTry(model, img.blob, tbN.prompt, p.max_tokens);
+          if (nv) { const textN = FaVlm.formatResult(model, nv.text, tbN.task); if (textN) return { ok: true, text: textN, model: model.id, repo: model.repo, device: 'gpu', native: 'llama-server', task: tbN.task, note: tbN.note, language: model.lang, ms: nv.ms }; } }
         const usage = await this._omUsage(); const cached = (usage.byModel[model.id] || { bytes: 0 }).bytes; const need = FaVlm.estimateDownload(model, dev.order[0], cached);
         if (need > 20 * 1048576 && !p.confirmed) {
             if (p.fallback && !this._omSilent()) return { ok: false, error: '離線圖像轉文字的模型「' + model.label + '」還沒下載（約 ' + FaVlm.fmtBytes(need) + '）；自動備援不會自己下載。要用請直接呼叫 image_to_text，或到 Configure →「離線模型」下載。' };
@@ -161650,6 +161652,28 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             if (!text) return { ok: false, error: '模型沒有產生任何文字（圖片太小或沒有可辨識的內容？）', model: model.id, device: used.device };
             return { ok: true, text, model: model.id, repo: model.repo, device: used.device === 'webgpu' ? 'gpu' : 'cpu', threads: used.device === 'webgpu' ? undefined : used.threads.effective, task: tb.task, note: tb.note, language: model.lang, ms: Date.now() - t0, fell_back_from_gpu: downgraded || (used.tried && used.tried.some((x) => x.device === 'webgpu')) ? true : undefined };
         } catch (e) { if (prog) prog.fail(String((e && e.message) || e)); return { ok: false, error: String((e && e.message) || e), model: model.id, tried: e && e.tried }; }
+    }
+    // 原生 VLM（桌面版）：llama-server 子行程跑 SmolVLM（官方 GGUF＋mmproj，llama.cpp b13016）。只對閘門列出的模型；失敗就快取結論，回 null（走網頁流程）。
+    _vlmNativeGate() { return ['smolvlm-256m']; }
+    async _vlmNativeTry(model, blob, prompt, maxTokens) {
+        if (!model || this._vlmNativeGate().indexOf(model.id) < 0 || !blob) return null;
+        const base = this._ovProxyBase(); if (!base) return null;
+        const badKey = 'faNativeBad:vlm-llama:' + model.id;
+        try { if (localStorage.getItem(badKey)) return null; } catch (_) { /* 讀不到就照常試 */ }
+        try {
+            this._vlmNativeReady = this._vlmNativeReady || {};
+            if (!this._vlmNativeReady[model.id]) {
+                const ri = await fetch(base + '/vlm/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: model.id }) });
+                const ji = await ri.json(); if (!ji || !ji.ok) throw new Error((ji && ji.error) || '安裝失敗');
+                this._vlmNativeReady[model.id] = true;
+            }
+            const dataUrl = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result)); fr.onerror = () => reject(fr.error); fr.readAsDataURL(blob); });
+            const rg = await fetch(base + '/vlm/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: model.id, image: dataUrl, prompt: String(prompt || ''), maxTokens: maxTokens || 256 }) });
+            const jg = await rg.json();
+            if (!jg || !jg.ok) throw new Error((jg && jg.error) || '生成失敗');
+            if (!String(jg.text || '').trim()) throw new Error('輸出是空的');
+            return { text: String(jg.text), ms: jg.ms };
+        } catch (e) { try { localStorage.setItem(badKey, String((e && e.message) || e).slice(0, 200)); } catch (_) { /* */ } return null; }
     }
     // 離線深度估計（圖片轉 3D 的基礎層）。p：{image?, blob?, model?, device?, confirmed?, silent?}。回傳 { ok, depth:{w,h,data(Float32Array),srcW,srcH}, model, device, ms }；深度大＝近，尺寸是模型輸出的大小。
     async _depthEstimate(p) {

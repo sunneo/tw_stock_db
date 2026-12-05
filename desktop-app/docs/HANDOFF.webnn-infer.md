@@ -538,3 +538,11 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 
 ### v643（2026-12-06）
 - v643 發布：desktop-app `2d927c315`（已由領導驗證發布）。內容：LLM 批次（`3a5d09e3d`）與盤點補充。VLM 與 stable-diffusion.cpp 仍等使用者在本工作階段明確同意後才執行下載的執行檔。
+
+### VLM 批次（2026-12-06，webnn-offline-inference）
+- 執行環境：llama.cpp 官方 Windows Vulkan 預建版 `b13016`，`llama-b13016-bin-win-vulkan-x64.zip`，38,631,857 bytes，sha256 `7d4874f7936fea638fa044c75ca19b9d70090c5ec58fce507069c9837922cf26`（下載後核對，符合）。第一次使用時下載到 userData，解壓後以 `.complete` 標記。
+- 模型：`ggml-org/SmolVLM-256M-Instruct-GGUF` 的 `SmolVLM-256M-Instruct-Q8_0.gguf` 與 `mmproj-SmolVLM-256M-Instruct-Q8_0.gguf`，各用 HF LFS sha256 驗證。
+- 執行：`local-proxy.js` 的 `/vlm/status`、`/vlm/install`、`/vlm/generate`、`/vlm/stop`；子行程 `llama-server.exe -m … --mmproj … --host 127.0.0.1 --port <隨機> -ngl 99 -c 4096`；每個模型只一個 server；程式結束時 kill。
+- 路線：`renderer/src/floating-assistant.js` 的 `_vlmNativeTry`（閘門 `_vlmNativeGate` = smolvlm-256m）。在下載確認之前先試原生；失敗就快取結論（`faNativeBad:vlm-llama:<id>`）並回到網頁流程。
+- L1（GUI，單行程，持鎖）：紅色圓形白底測試圖，caption。回答「In this image there is a red circle.」，native=llama-server，21,052 ms（含第一次安裝與載入）。通過。
+- 注意：這是使用者於本工作階段直接同意執行官方 llama.cpp 與 sd 二進位後的測試。

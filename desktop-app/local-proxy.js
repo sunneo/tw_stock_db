@@ -724,6 +724,142 @@ async function llamaGpuInfo() {
   return { ok: true, vendor, gpuName: picked ? picked.name : "", devices };
 }
 
+// ── 圖像轉文字（VLM）：llama-server 子行程（官方 llama.cpp Windows Vulkan 預建版，釘選 b13016，sha256 已核對）──
+const LLAMA_SERVER_PIN = {
+  build: "b13016",
+  url: "https://github.com/ggml-org/llama.cpp/releases/download/b13016/llama-b13016-bin-win-vulkan-x64.zip",
+  sha256: "7d4874f7936fea638fa044c75ca19b9d70090c5ec58fce507069c9837922cf26",
+  size: 38631857,
+};
+const LLAMA_VLM = {
+  "smolvlm-256m": { repo: "ggml-org/SmolVLM-256M-Instruct-GGUF", file: "SmolVLM-256M-Instruct-Q8_0.gguf", mmproj: "mmproj-SmolVLM-256M-Instruct-Q8_0.gguf" },
+};
+const _vlmProcs = new Map(); // modelId → { proc, base, port, exited }
+
+function vlmServerDir(ud) { return path.join(ud, "llama-server", LLAMA_SERVER_PIN.build); }
+function vlmModelDir(ud, id) { return path.join(ud, "vlm-models", id); }
+
+function vlmStatus(ud) {
+  const models = {};
+  for (const id of Object.keys(LLAMA_VLM)) models[id] = { installed: fs.existsSync(path.join(vlmModelDir(ud, id), ".complete")), running: _vlmProcs.has(id) };
+  return { server: { build: LLAMA_SERVER_PIN.build, installed: fs.existsSync(path.join(vlmServerDir(ud), ".complete")) }, models };
+}
+
+// 下載並解壓官方 zip（sha256 與大小檢查）；zip 內是扁平檔案，用 Windows 內建 tar.exe 解壓。
+async function vlmEnsureServer(ud, onProgress) {
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("目前只支援 Windows x64（llama-server）");
+  const dir = vlmServerDir(ud);
+  if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, cached: true };
+  const zip = path.join(dir, "_dl", "server.zip");
+  await llamaDownload(LLAMA_SERVER_PIN.url, zip, { sha256Hex: LLAMA_SERVER_PIN.sha256, expectSize: LLAMA_SERVER_PIN.size, onProgress });
+  const { execFileSync } = require("child_process");
+  const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  execFileSync(tar, ["-xf", zip, "-C", dir], { stdio: "ignore" });
+  try { fs.rmSync(path.join(dir, "_dl"), { recursive: true, force: true }); } catch (_) { /* */ }
+  if (!fs.existsSync(path.join(dir, "llama-server.exe"))) throw new Error("解壓後找不到 llama-server.exe");
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, cached: false };
+}
+
+function vlmHfTree(repo) {
+  return new Promise((resolve, reject) => {
+    https.get("https://huggingface.co/api/models/" + repo + "/tree/main?recursive=true", (res) => {
+      let b = ""; res.setEncoding("utf8");
+      res.on("data", (c) => { b += c; });
+      res.on("end", () => { if (res.statusCode !== 200) return reject(new Error("HF tree HTTP " + res.statusCode)); try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+    }).on("error", reject);
+  });
+}
+
+// 模型兩個檔（權重＋mmproj），各自用 HF LFS sha256 驗證。
+async function vlmEnsureModel(ud, id, onProgress) {
+  const m = LLAMA_VLM[id];
+  if (!m) throw new Error("未知的 VLM：" + id);
+  const dir = vlmModelDir(ud, id);
+  if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, cached: true };
+  const tree = await vlmHfTree(m.repo);
+  for (const name of [m.file, m.mmproj]) {
+    const f = (Array.isArray(tree) ? tree : []).find((x) => x.path === name);
+    if (!f) throw new Error("HF 倉庫沒有檔案：" + name);
+    await llamaDownload("https://huggingface.co/" + m.repo + "/resolve/main/" + name, path.join(dir, name), { expectSize: f.size, sha256Hex: f.lfs && f.lfs.oid ? String(f.lfs.oid) : undefined, onProgress });
+  }
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, cached: false };
+}
+
+function vlmFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = require("net").createServer();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => { const port = srv.address().port; srv.close(() => resolve(port)); });
+  });
+}
+
+// 每個模型只保留一個 server；綁 127.0.0.1 與隨機埠。
+async function vlmStart(ud, id) {
+  if (_vlmProcs.has(id)) return _vlmProcs.get(id);
+  const m = LLAMA_VLM[id];
+  if (!m) throw new Error("未知的 VLM：" + id);
+  const dir = vlmModelDir(ud, id);
+  if (!fs.existsSync(path.join(dir, ".complete"))) throw new Error("VLM 模型尚未下載：" + id);
+  if (!fs.existsSync(path.join(vlmServerDir(ud), ".complete"))) throw new Error("llama-server 尚未安裝");
+  const port = await vlmFreePort();
+  const { spawn } = require("child_process");
+  const exe = path.join(vlmServerDir(ud), "llama-server.exe");
+  const proc = spawn(exe, ["-m", path.join(dir, m.file), "--mmproj", path.join(dir, m.mmproj), "--host", "127.0.0.1", "--port", String(port), "-ngl", "99", "-c", "4096"], { windowsHide: true, stdio: "ignore", cwd: vlmServerDir(ud) });
+  const rec = { proc, base: "http://127.0.0.1:" + port, port, exited: false };
+  proc.on("exit", () => { rec.exited = true; if (_vlmProcs.get(id) === rec) _vlmProcs.delete(id); });
+  _vlmProcs.set(id, rec);
+  const t0 = Date.now();
+  for (;;) {
+    if (rec.exited) { _vlmProcs.delete(id); throw new Error("llama-server 結束了（啟動失敗）"); }
+    try { const r = await fetch(rec.base + "/health"); if (r.ok) return rec; } catch (_) { /* 還沒就緒 */ }
+    if (Date.now() - t0 > 120000) { vlmStop(id); throw new Error("llama-server 啟動逾時"); }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+function vlmStop(id) { const rec = _vlmProcs.get(id); if (rec) { try { rec.proc.kill(); } catch (_) { /* */ } _vlmProcs.delete(id); } }
+function vlmStopAll() { for (const id of Array.from(_vlmProcs.keys())) vlmStop(id); }
+process.on("exit", vlmStopAll);
+
+async function vlmGenerate(ud, body) {
+  const id = String(body.modelId || "");
+  const rec = await vlmStart(ud, id);
+  const t0 = Date.now();
+  const r = await fetch(rec.base + "/v1/chat/completions", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: String(body.image || "") } }, { type: "text", text: String(body.prompt || "Describe this image.") }] }],
+      max_tokens: Math.max(16, Math.min(1024, Number(body.maxTokens) || 256)), temperature: 0, stream: false,
+    }),
+  });
+  if (!r.ok) throw new Error("llama-server HTTP " + r.status);
+  const j = await r.json();
+  const text = String((((j.choices || [])[0] || {}).message || {}).content || "").trim();
+  return { text, ms: Date.now() - t0 };
+}
+
+async function handleVlmRoute(req, res) {
+  const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
+  const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
+  const p = req.url.split("?")[0];
+  if (!ud) return send(503, { ok: false, error: "沒有 userData" });
+  if (req.method === "GET" && p === "/vlm/status") return send(200, Object.assign({ ok: true }, vlmStatus(ud)));
+  if (req.method !== "POST") return send(404, { ok: false, error: "unknown vlm route" });
+  const body = await readJsonBody(req);
+  if (p === "/vlm/install") {
+    await vlmEnsureServer(ud);
+    await vlmEnsureModel(ud, String(body.modelId || ""));
+    return send(200, Object.assign({ ok: true }, vlmStatus(ud)));
+  }
+  if (p === "/vlm/generate") {
+    try { return send(200, Object.assign({ ok: true }, await vlmGenerate(ud, body))); }
+    catch (e) { return send(200, { ok: false, error: String((e && e.message) || e).slice(0, 300) }); }
+  }
+  if (p === "/vlm/stop") { vlmStop(String(body.modelId || "")); return send(200, { ok: true }); }
+  send(404, { ok: false, error: "unknown vlm route" });
+}
+
 async function handleLlamaRoute(req, res) {
   const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
   const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
@@ -817,6 +953,11 @@ function buildRequestListener({ prefixes = ["/proxy/", "/git-proxy/"], getSecret
     // GitHub/DuckDuckGo/Google News這些上游。
     // 2026-09-21：中文/粵語/日文/韓文語音（Microsoft Edge神經網路語音）——原本只有Cloudflare Worker有這條
     // /edge-tts路由，本機proxy一直沒實作，桌面版打過來只會得到unknown route。見edge-tts.js。
+    if (req.url.startsWith("/vlm/")) {
+      setCorsHeaders(res, req);
+      handleVlmRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
+      return;
+    }
     if (req.url.startsWith("/llama/")) {
       setCorsHeaders(res, req);
       handleLlamaRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
