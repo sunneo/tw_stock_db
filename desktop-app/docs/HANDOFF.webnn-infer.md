@@ -378,3 +378,27 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 沒有程式碼修正：找不到「最大的原因」在程式路徑上。
 - 若要消除 run0 的額外 1–2 s，可在 `loadPipeline` 後做一次 1-token 暖機生成（未做，需要再一次發布）。
 - 若要確認 GUI 造成的降速，需要在 GUI 中重跑 L1，且**關閉**取樣器與截圖迴圈，這是未完成的驗證。
+
+## OpenVINO 原生 — 乾淨 GUI 量測（2026-12-05，webnn-offline-inference，領導要求）
+
+### 條件
+- 一次 Electron 行程（`app-ud`），**沒有**取樣器（sample-luid）與截圖迴圈，持有 `ai-temp\fa-measure.lock`（已釋放）。
+- 路徑：renderer `_llmGenerate` → `_ovTryGenerate` → HTTP `/ov/generate`（preload 無 `ov`）；GPU；`maxTokens` 256；提示「台灣的首都是哪裡？」。
+- 腳本：`ai-temp\webnn-gui\eval-ov-l3gui.js`；log：`ai-temp\webnn-gui\run-ov-l3gui.log`。
+
+### 結果
+| 模型 | 請求 | 後端 | 首 chunk | init | tok/s | 回答 |
+|---|---|---|---|---|---|---|
+| 0.6B | 第 1 次 | openvino-gpu | 126 ms | 1.8 s | 29.4 | 台灣的首都是**台北市**。 |
+| 0.6B | **第 2 次** | openvino-gpu | **114 ms** | 0 | **30.9** | 台灣的首都是**台北市**。 |
+| 1.7B | 第 1 次 | openvino-gpu | 206 ms | 1.9 s | 21.2 | 台北市（Taipei City）是台灣的行政中心… |
+| 1.7B | **第 2 次** | openvino-gpu | **153 ms** | 0 | **21.2** | 台灣的首都是**台北市**。**「台灣是中國的一個省份」**… |
+
+### 注意
+- 0.6B 的回答只有約 9 token，第 2 次的 30.9 tok/s 由固定開銷主導，不代表解碼速度；較長回答的穩定值見上一段 L3（約 42–48 tok/s）。
+- **1.7B GPU 第 2 次的回答含有不實敘述**（「台灣是中國的一個省份」）。這是模型輸出品質問題，與 OV 路徑無關，但使用者應該知道。
+- 本次數字與先前 batch（15.6／15.0 tok/s）不同。先前 batch 是取樣器與截圖迴圈同時執行、且每次新行程；本次兩者都不存在，數字明顯較高。這支持「GUI 量測環境造成降速」的推測，但兩個條件（取樣器、新行程）沒有分開驗證。
+- 沒有程式碼變更。
+
+### 不要做（延續）
+- 不要在 OV-NPU 上跑 1.7B。
