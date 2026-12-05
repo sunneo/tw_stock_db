@@ -161448,7 +161448,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const wl = this._webLoraFor(model);
         if (wl) { order = order.filter((d) => d !== 'webgpu'); if (!order.length) order = ['wasm']; if (log) log('已套用 LoRA「' + wl.id + '」：改用 CPU（WASM）的 q8 模型（GPU 版不支援併入 LoRA）'); }
         // WebNN（使用者選了 npu／gpu／cpu）：排在最前面；失敗就照原本的順序（WebGPU／WASM）重試，原因記在 __faWebnnLastReason。LoRA 只能 CPU（WASM），所以有 LoRA 時不加。
-        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !wl && !this._webnnSkipOnce) ? WL.transformersDevice(wc, model.id) : null; if (WL && wc !== 'off' && !WL.webnnVerified(model.id, wc) && log) log('此模型尚未驗證 WebNN，使用原本路線'); if (wd) order = [wd].concat(order.filter((d) => d !== wd)); }
+        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !wl && !this._webnnSkipOnce && !/^qwen3-/.test(model.id)) ? WL.transformersDevice(wc, model.id) : null; if (WL && wc !== 'off' && !WL.webnnVerified(model.id, wc) && log) log('此模型尚未驗證 WebNN，使用原本路線'); if (wd) order = [wd].concat(order.filter((d) => d !== wd)); }
         // 這個裝置用哪一版 transformers：WebGPU 通常是 4.2.0；SlimSAM 開了 samGpuLib2 時用 3.7.5；CPU 一律 3.7.5（見 FaVlm.webgpuLibFor）
         const libOf = (d) => d === 'webgpu' ? FaVlm.webgpuLibFor(model, { enabled: this._samGpuLib2On(), brokenPermanently: !!this._samGpuBroken }).lib : 'cpu';
         // 只看偏好的第一個裝置：若已載入的是後備裝置（例如先跑過 CPU），不能因此跳過 WebGPU，否則 GPU 偏好會在先跑過 CPU 後永遠拿到 CPU（真 Chrome 重現，O15b）
@@ -163996,7 +163996,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         document.body.appendChild(wrap);
         ta.focus(); ta.select();
     }
-    // 網頁版 Qwen 的裝置順序（領導裁定）：WebGPU 只給已驗證模型（WEBGPU_VERIFIED）→ WebNN 只在 navigator.ml 存在且 WEBNN_VERIFIED 有這對才加 → wasm。
+    // 網頁版 Qwen 的裝置順序：WebGPU 只給已驗證模型（WEBGPU_VERIFIED）→ wasm。WebNN 不在這條自動鏈（見下）。
     // 只影響非原生路線；原生（桌面版）仍然最先。非 Qwen 模型原樣不動。
     _webQwenOrder(model, order) {
         if (!model || (model.id !== 'qwen3-0.6b' && model.id !== 'qwen3-1.7b')) return order;
@@ -164004,9 +164004,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (model.id === 'qwen3-1.7b' && !this._ovProxyBase()) return [];
         const WEBGPU_VERIFIED = ['qwen3-0.6b'];
         let out = (order || []).filter((d) => d !== 'webgpu' || WEBGPU_VERIFIED.indexOf(model.id) >= 0);
-        const WL = faWebnnDev();
-        const wd = (WL && typeof navigator !== 'undefined' && navigator.ml) ? WL.transformersDevice('gpu', model.id) : null;
-        if (wd && out.indexOf(wd) < 0) { const at = out.indexOf('wasm'); if (at >= 0) out.splice(at, 0, wd); else out.push(wd); }
+        // WebNN 不放進這條自動鏈（實測：transformers 路徑回報 Unsupported device webnn-gpu，且長回答會被「已卸載」）；WebNN 只走使用者選擇的那一段（v637 行為不變）。
         if (!out.length) out = ['wasm'];
         return out;
     }
@@ -164026,7 +164024,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         else { const st = await this._nrNativeState(); nativeOk = !!st.ok; if (!st.ok) nativeWhy = st.reason; }
         // WebNN（使用者選了 npu／gpu／cpu）先試，嚴格單一裝置；成功就跳過原生與 cudaweb，失敗記一行原因後照原本順序
         let webnnLd = null, webnnTried = false;
-        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !a._noAccel) ? WL.transformersDevice(wc, model.id) : null;
+        { const WL = faWebnnDev(), wc = faWebnnInferChoice(), wd = (WL && wc !== 'off' && !a._noAccel && !/^qwen3-/.test(model.id)) ? WL.transformersDevice(wc, model.id) : null;
           if (wd) { webnnTried = true; try { webnnLd = await this._vlmEnsureLoaded(model, [wd], cb.update || (() => {}), cb.log); if (cb.log) cb.log('後端：WebNN（' + wc.toUpperCase() + '，transformers.js，實驗）'); console.log('[llm] 後端：WebNN ' + wc); }
             catch (e) { const why = String((e && e.message) || e).replace(/s+/g, ' ').slice(0, 160); if (cb.log) cb.log('WebNN（' + wc + '）未使用：' + why + '；改用原路徑'); console.log('[llm] WebNN 未使用：' + why); } } }
         const bo = FaVlm.backendOrder(model, devPref, gpu.available, gpu.f16, nativeOk);
