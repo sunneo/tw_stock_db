@@ -48,3 +48,15 @@
 1. 文字 LLM：加 Qwen2.5 0.5B／1.5B、SmolLM2 360M、Granite 4.0 350M／1B 到 `LLAMA_MODELS`（官方 Q8_0），每個做 L1（正確答案、首 token、tok/s、WALLS）。
 2. VLM：先決定 §3 的 (a) 或 (b)，再做。
 3. stable-diffusion.cpp：等 go。
+
+## 6. 留在網頁版（不接 llama.cpp，也不接 stable-diffusion.cpp）
+
+| 功能 | 模型／程式 | 現在的路線 | 原因 |
+|---|---|---|---|
+| 語音合成（英文） | Kokoro TTS（ONNX，`renderer/src/tts/…`） | 網頁版（瀏覽器，ORT） | 不是 LLM，不在 llama.cpp 範圍 |
+| 語音合成（多語） | MOSS-TTS-Nano（`FaMossTts`，ONNX） | 網頁版與桌面 ONNX | 同上 |
+| 圖像轉 3D 的深度與分割 | Depth Anything V2 Small、SlimSAM 77 | 網頁版與桌面 ONNX（`/image-to-3d`） | 視覺模型，ONNX 路線 |
+| 圖像轉 3D 的姿態 | MoveNet Thunder | 網頁版與桌面 ONNX | 同上 |
+| MIDI（播放、轉 mp3、作曲、audio_to_midi） | 音樂工具（`toolNames: midi_*`，`audio_to_midi`） | 本機工具，不是推論模型 | 不屬於 LLM 或生圖，沒有 llama.cpp 候選 |
+| 語音轉文字 | Whisper base（ONNX，`transcribe_media`） | 網頁版與桌面 ONNX | 音訊模型，不在 llama.cpp 範圍 |
+| 嵌入 | multilingual-e5-small（ONNX） | 網頁版 | 嵌入模型，不在 llama.cpp 範圍 |
