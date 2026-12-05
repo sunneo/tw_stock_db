@@ -248,3 +248,44 @@
 - 2026-12-05 v636（patch 62b74fa1d）：WEBNN_VERIFIED 開關（未驗證模型不走 WebNN）。
 - 2026-12-05 v637（desktop-app def86ab58、patch 3411f6aaa）：Qwen3-0.6B 進 WEBNN_VERIFIED（gpu、npu；fp16）；遠端 manifest 版本與檢查碼已核對。
 - 待辦：npu-2 驗證 Qwen3-1.7B fp16（wasm／webnn-npu／webnn-gpu）後，交 infer 開關＋GUI＋發布。
+
+## OpenVINO 原生（桌面版）— 交接（2026-12-05，webnn-offline-inference，領導任務）
+
+### 使用者原話（逐字，領導轉達）
+- 2026-12-05：「跑原生可以，網頁仍要把webNN 做好，桌面版要把原生openvino跑起來，這個可以嗎」
+- 2026-12-05：「先優先把openvino的做好」
+
+### L0.1 綁定選擇（有證據，不走 Python）
+- `openvino-genai-node` 2026.5.0 支援 win32 x64（npm 頁面）。`openvino-node` 2026.5.0 同版本。
+- 裝置：`openvino-node` 的 `Core.getAvailableDevices()` = CPU（Ultra 7 155U）、GPU（Intel Graphics iGPU）、NPU（Intel AI Boost）。
+- `LLMPipeline(modelDir, device, {CACHE_DIR})` 是 async 工廠函式（不是 constructor）。
+- **選擇：Node 綁定（openvino-genai-node），不用 Python。**
+
+### L0.3 執行環境的下載（可行，不需重裝）
+- `openvino-node` 與 `openvino-genai-node` 的 npm 套件只有 JS（53 KB／236 KB）；原生 DLL 由各自的 install 腳本從 `storage.openvinotoolkit.org` 抓：
+  - `…/nodejs_bindings/2026.5.0/win32/openvino_nodejs_bindings_win32_2026.5.0_x64.tar.gz`（82 MB，HEAD 200 確認）
+  - `…/openvino_genai/nodejs_bindings/2026.5.0.0/win32/openvino_genai_nodejs_bindings_win32_2026.5.0.0_x64.tar.gz`（10.6 MB）
+- 模組 `openvino-runner.js` 的 `ensureRuntime(userData)` 第一次使用時下載上述三個檔＋兩個 npm tgz（registry.npmjs.org），用系統的 `System32\tar.exe` 解壓到 `userData\ov-runtime\node_modules\…`，寫 `ready.json`。
+- 實測：乾淨的 userData 目錄（scratchpad ud-test2）完整安裝成功，並列出 3 個裝置。
+
+### L0.2 主行程模組（已寫，尚未接 IPC）
+- `openvino-runner.js`：`status`、`ensureRuntime`、`devices`、`loadPipeline`（CACHE_DIR＝`userData\ov-cache\<裝置>`）、`generate`（串流，`onChunk`；`cancel(requestId)`）、`buildQwenPrompt`（Qwen3 thinking 關，空 `<think></think>` 接在 assistant 開頭）、`stripThink`。
+- **接線限制（需領導決定）**：渲染程序的橋接要改 `preload.js`（新的 `desktopAPI.ov` 命名空間），而 preload 不在 live-patch 名單，要整包安裝程式才會生效。要改 `main-ext.js` 的 `fa:ov:*` IPC 也是（但它是 live-patch 的）。本段**尚未接**。開發時用 `electron .` 會直接載入 repo 的 preload，所以 L1 的 eval 可以跑。
+
+### L1 結果（未通過）
+- 1.7B int4 sym g128（`ai-temp\qwen3-ov\Qwen3-1.7B-int4-sym-g128`）：
+  - NPU：init 1.4 s（有 CACHE_DIR 的熱啟動）、首 chunk 6.4 s、122 chunks、0.58 tok/s；輸出以 `<think>` 開頭，**128 token 內沒有答案**。
+  - GPU：同樣以 `<think>` 開頭（中文思考），**128 token 內沒有答案**。
+- 0.6B int4 sym g128（`ai-temp\qwen3-ov\Qwen3-0.6B-int4-sym-g128`）NPU：同樣以 `<think>` 開頭，128 token 內沒有答案。
+- npu-2 的紀錄（同一個 chat 提示詞，`scripts/webnn-probe/ov-genai-bench.py`，`max_new_tokens=128, ignore_eos=True`）：0.6B NPU chat2 答「東京」；1.7B NPU 第一次 generate 出現 `ZE_RESULT_ERROR_DEVICE_LOST`。我的 1.7B NPU 沒有 device lost。
+- **差異（未解）**：同一個提示詞，我的 `generate` 配置是 `{max_new_tokens:128, do_sample:false}`，沒有 `ignore_eos`。未確認這是否造成差異。
+- 結論：**L1 未通過**。`OV_VERIFIED` 尚未建立，`_llmGenerateInner` 還沒有接上 OV 鏈（L0.4 未做）。不能把未經正確答案驗證的組合加入閘門。
+
+### 下一步（待領導決定）
+1. 對齊 npu-2 的 `GenerationConfig`（`ignore_eos`），重跑 0.6B／1.7B NPU 與 GPU，確認答案。
+2. 決定 preload.js 的橋接發佈方式（整包安裝程式，或改用 local-proxy 路由，live-patch）。
+3. L0.4 接線（`_llmGenerateInner` 桌面版 OV-NPU→OV-GPU→OV-CPU→既有鏈，`OV_VERIFIED` 閘門），等 L1 通過再加入。
+
+### 不要做
+- 不要 `git add -A`；`web-lazy/chunks/studio.js` 與他人檔案不要進 commit。
+- OV IR 模型的發佈來源（HF 倉庫？）尚未決定：模型檔案下載需要使用者同意。
