@@ -8,6 +8,15 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   // 環境基準線（renderer/src/env）：主行程的真實記憶體（瀏覽器的 deviceMemory 最多只回報到 8 GB）。舊版主程式沒有這個介面，renderer 會退回瀏覽器的估計
   systemInfo: () => ipcRenderer.invoke("fa:system:info"),
+  // 原生 OpenVINO（桌面版；main-ext.js 的 fa:ov:*）。preload 不在 live-patch 名單：這一段要整包安裝程式才會生效。
+  ov: {
+    status: () => ipcRenderer.invoke("fa:ov:status"),
+    ensure: () => ipcRenderer.invoke("fa:ov:ensure"),
+    generate: (o) => ipcRenderer.invoke("fa:ov:generate", o),
+    cancel: (requestId) => ipcRenderer.invoke("fa:ov:cancel", { requestId }),
+    onProgress: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on("fa:ov:progress", h); return () => ipcRenderer.removeListener("fa:ov:progress", h); },
+    onChunk: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on("fa:ov:chunk", h); return () => ipcRenderer.removeListener("fa:ov:chunk", h); },
+  },
   // 重新啟動（main-ext.js installAppRestart）：relaunch({landing}) 會關閉並重新開啟桌面版；takeLanding() 取出重啟前記下的分頁（取出即刪）
   app: {
     relaunch: (opts) => ipcRenderer.invoke("fa:app:relaunch", { landing: opts && typeof opts.landing === "string" ? opts.landing : "" }),

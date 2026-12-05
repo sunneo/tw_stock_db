@@ -238,6 +238,15 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
   }
   try { if (ctx.userDataDir) stageSweep(60 * 60 * 1000).catch(() => {}); } catch (_) { /* */ }
   try { if (ctx.electron && ctx.electron.app && ctx.userDataDir) ctx.electron.app.on("will-quit", () => { try { require("fs").rmSync(stageDir(), { recursive: true, force: true }); } catch (_) { /* */ } }); } catch (_) { /* */ }
+  // 原生 OpenVINO（openvino-runner.js）：執行環境第一次使用才下載（userDataov-runtime）；生成失敗回傳 {ok:false,error}
+  {
+    let ovRunner = null; const ovLoad = () => { if (!ovRunner) ovRunner = require("./openvino-runner.js"); return ovRunner; };
+    const ovUd = () => (ctx.electron && ctx.electron.app ? ctx.electron.app.getPath("userData") : null);
+    ipcMain.handle("fa:ov:status", async () => { const ud = ovUd(); return ud ? ovLoad().status(ud) : { ready: false, error: "no userData" }; });
+    ipcMain.handle("fa:ov:ensure", async (evt) => { const ud = ovUd(); if (!ud) return { ok: false, error: "no userData" }; try { const s = await ovLoad().ensureRuntime(ud, (p) => { try { evt.sender.send("fa:ov:progress", p); } catch (_) { /* 視窗已關 */ } }); return { ok: true, status: s }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } });
+    ipcMain.handle("fa:ov:generate", async (evt, o = {}) => { const ud = ovUd(); if (!ud) return { ok: false, error: "no userData" }; try { const r = await ovLoad().generate(ud, { requestId: String(o.requestId || ""), modelDir: String(o.modelDir || ""), device: String(o.device || "CPU"), messages: Array.isArray(o.messages) ? o.messages : [], maxNewTokens: o.maxNewTokens, onChunk: (t) => { try { evt.sender.send("fa:ov:chunk", { requestId: o.requestId, text: t }); } catch (_) { /* 視窗已關 */ } } }); return { ok: true, ...r }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } });
+    ipcMain.handle("fa:ov:cancel", async (_evt, o = {}) => { ovLoad().cancel(String(o.requestId || "")); return { ok: true }; });
+  }
   ipcMain.handle("fa:stage:sweep", async (_evt, { maxAgeMs } = {}) => ({ ok: true, removed: await stageSweep(Number(maxAgeMs) > 0 ? Number(maxAgeMs) : null) }));
 
   ipcMain.handle("fa:rawfs:readFile", async (_evt, { path: p, encoding } = {}) => {

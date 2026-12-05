@@ -289,3 +289,22 @@
 ### 不要做
 - 不要 `git add -A`；`web-lazy/chunks/studio.js` 與他人檔案不要進 commit。
 - OV IR 模型的發佈來源（HF 倉庫？）尚未決定：模型檔案下載需要使用者同意。
+
+### OpenVINO 原生 — L1 GUI 結果（2026-12-05，領導決定：鏈＝OV-GPU → OV-CPU → 既有路線；NPU 不在預設鏈；1.7B 不跑 NPU）
+- 接線：`main-ext.js` 的 `fa:ov:*` IPC（status／ensure／generate／cancel）；`preload.js` 的 `desktopAPI.ov`（**preload 不在 live-patch，需整包安裝程式**）；`renderer/src/floating-assistant.js` 的 `_ovTryGenerate`，在 `_llmGenerateInner` 最前面嘗試，失敗就記原因並回到既有路線。
+- 模型目錄暫由 localStorage `faOvModelDir:<模型 id>` 指定（開發用；正式版要設定頁）。沒設定就不走 OV。
+- 測試用 eval 在 `ai-temp\webnn-gui\eval-ov06.js`、`eval-ov06c.js`、`eval-ov17.js`、`eval-ov17c.js`（各自先 `window.__faOvChainOverride` 限定裝置）。
+
+| 模型 | 裝置 | 後端（log） | 首 chunk | init（載入） | tok/s | 答案 |
+|---|---|---|---|---|---|---|
+| 0.6B int4 | GPU | OpenVINO（GPU，原生） | 201 ms | 9.2 s | 51.9 | 台灣的首都是台北市。 |
+| 0.6B int4 | CPU | OpenVINO（CPU，原生） | 880 ms | 3.0 s | 39.8 | 台灣的首都是台北市。 |
+| 1.7B int4 | GPU | OpenVINO（GPU，原生） | 235 ms | 10.1 s | 23.6 | 台灣的首都是台北市。 |
+| 1.7B int4 | CPU | OpenVINO（CPU，原生） | 2.3 s | 5.4 s | 17.1 | 含台北，但另加政治評論（答案正確性待判斷） |
+- 注意：tok/s 是單次整段生成（最多 400 token）的估計，不是 npu-2 的中位數；取樣器（NPU/iGPU）未對應這些數字。
+- NPU 沒有執行（依領導指示）。
+- 之前 1.7B 在 GPU／CPU 的失敗（`std::bad_alloc`、wasm `Aborted`）發生在既有 WebGPU／wasm 路線，OV 路線未受影響。
+
+### 不要做（延續）
+- 不要在 OV-NPU 上跑 1.7B；NPU 不在預設鏈。
+- 不要 `git add -A`。
