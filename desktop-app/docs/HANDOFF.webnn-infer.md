@@ -402,3 +402,50 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 
 ### 不要做（延續）
 - 不要在 OV-NPU 上跑 1.7B。
+
+## 原生 llama.cpp（桌面版）— 任何 GPU 廠商（2026-12-05，webnn-offline-inference）
+
+### 使用者原話（逐字）
+- 「那我有一些有nvidia 老舊顯卡，有的有新顯卡，有的amd，怎麼cover」→ 方案 → 「好」
+- 「不是說用vulkan可以一體適用嗎，怎麼要關cuda,amd」（閘門修正）
+
+### 綁定選擇（有證據）
+- `node-llama-cpp` 3.22.4。Windows x64 的預建二進位是獨立 npm 套件：`@node-llama-cpp/win-x64`（CPU，34.6 MB）、`-vulkan`（76.3 MB 解壓）、`-cuda`（203.7 MB 解壓，另有 `-cuda-ext`）。`node-llama-cpp` 用裸 `import("@node-llama-cpp/win-x64-vulkan")` 找二進位，所以必須在同一棵 `node_modules` 下。
+- 依賴有約 20 個純 JS 套件，所以用 `npm install --package-lock-only` 在開發機解出完整依賴樹（含 integrity），過濾成 Windows x64 的 122 個（118 共用 + cpu／vulkan／cuda 變體）。執行期用 registry tgz＋sha512 驗證＋System32\tar.exe 解壓到 `userData\llama-runtime\node_modules`，不需要 npm、不重裝。
+- `getLlama({ gpu, build: "never" })`，不在使用者機器編譯。
+
+### 模型
+- 官方 `Qwen/Qwen3-0.6B-GGUF`、`Qwen/Qwen3-1.7B-GGUF` 存在，但**只有 Q8_0**（0.6B 639 MB、1.7B 1.83 GB）。Q4_K_M 只在社群倉庫（`unsloth/Qwen3-*-GGUF`、`bartowski/Qwen_Qwen3-*-GGUF`）。目前用官方 Q8_0；要換 Q4_K_M 只需改 `LLAMA_MODELS` 一處。
+- 第一次使用從 HF 下載到 `userData\llama-models\<id>\`，sha256 對 LFS oid。
+
+### 程式
+- `local-proxy.js`（live-patch）：`/llama/status`、`/llama/gpu`（Electron `getGPUInfo`）、`/llama/install {variant}`、`/llama/model {modelId}`、`/llama/generate`（SSE）、`/llama/cancel`。思考關（與 OV 同一個 prompt）。
+- 渲染：`_nativeGate`（每條路線一行，依廠商；`llama-vulkan` 對所有廠商開；`llama-cuda` 關）、`_nativeChain(vendor)`、`_nativeTryGenerate`（逐條、失敗或輸出不合格 → 下一條、全部失敗 → null 走網頁）、`_nativeValidate`、執行期結論快取（localStorage `faNativeBad:<路線>:<模型>`，只在生成或輸出失敗時寫；安裝失敗不寫）。
+- 廠商優先序 NVIDIA > AMD > Intel > other（獨立顯卡優先）。
+- 鏈：Intel → ov-gpu → llama-vulkan → ov-cpu → llama-cpu → web；NVIDIA → llama-cuda（關）→ llama-vulkan → ov-cpu → llama-cpu → web；AMD → llama-vulkan → ov-cpu → llama-cpu → web。CUDA 驗證後加在 Vulkan 前面。
+- 自我測試：`/llama-selftest`（在目前鏈上問「台灣的首都是哪裡？」，開啟可複製的視窗：路線、GPU 廠商與名稱、首 token、tok/s、回答、路線紀錄）。
+
+### 測試
+- 安裝（clean userData）：base＋vulkan 約 12 s；CPU 之後 1.4 s（已在快取）。
+- 純 Node 冒煙（HTTP 路由）：0.6B CPU 台北市（warm 16.8 tok/s）；Vulkan 台北市（冷啟動首 token 8.7 s、warm 27.2 tok/s）。
+- **GUI L1（單行程、無取樣器、無截圖、持鎖；`eval-llama-vk.js`、`eval-llama-cpu.js`；每個模型問兩次，第二次為報告值）**
+
+| 路線 | 模型 | 首 token（第二次） | tok/s（第二次） | 回答 |
+|---|---|---|---|---|
+| llama-vulkan | 0.6B | 33 ms | 29.5 | 台灣的首都是台北市。 |
+| llama-vulkan | 1.7B | 81 ms | 11.3 | 台灣的首都是台北市。 |
+| llama-cpu | 0.6B | 453 ms | 2.3 | 台灣的首都是台北市。 |
+| llama-cpu | 1.7B | 134 ms | 3.1 | 台灣的首都是台北市。 |
+
+- 注意：每個回答只有約 7 token，第二次的 tok/s 主要反映固定開銷，不是解碼速度。
+- **llama-cpu 在 GUI 內只有 2–3 tok/s，但純 Node 冒煙是 16.8 tok/s（0.6B）。差距尚未查明**（可能是 Electron 行程內的執行緒數、或 GUI 內的其他負載）。這會影響 CPU 路線的實際速度判斷，待辦。
+- Vulkan 在 Intel iGPU 上的首次生成有 shader 編譯（冷啟動首 token 8.7–9.3 s）。
+- 這次 GUI 結果是用 override 測試路線（略過閘門）。鏈上正常路徑（不用 override）尚未在 GUI 驗證。
+
+### 閘門（目前）
+- `llama-vulkan`：所有廠商開（執行期檢查保護）。`llama-cuda`：關（等 NVIDIA 機器的自我測試結果）。
+- 新增一條路線的模型：在 `_nativeGate` 對應路線加上模型 id。
+
+### 不要做
+- 不要在 NPU 上跑任何路線。
+- 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md` 不是本段的檔案，不要進 commit。
