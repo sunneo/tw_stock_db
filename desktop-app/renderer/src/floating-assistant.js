@@ -163805,8 +163805,36 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!this._offlineThinkingOn(model) || !a || a.enableThinking !== undefined || a.prefill) return a;
         return Object.assign({}, a, { enableThinking: true, maxTokens: (a.maxTokens || 512) + 1536 });
     }
+    // 原生 OpenVINO（桌面版）：OV-GPU → OV-CPU。只有下面 verified 列出的模型才會走（NPU 不在預設鏈：比 CPU 慢約 40 倍，1.7B 會 device lost）。
+    // 模型目錄暫時由 localStorage 'faOvModelDir:<模型 id>' 指定（開發用；正式版由設定頁給）。全部失敗或沒有設定 → 回 null，走既有路線。
+    async _ovTryGenerate(model, a, cb) {
+        const ov = window.desktopAPI && window.desktopAPI.ov;
+        if (!ov || !model || !a || !Array.isArray(a.messages)) return null;
+        const verified = { 'qwen3-0.6b': ['GPU', 'CPU'], 'qwen3-1.7b': ['GPU', 'CPU'] }; // L1（2026-12-05 GUI，見 docs/HANDOFF.webnn-infer.md「OpenVINO」）：OV-GPU、OV-CPU 通過；NPU 不列入（慢、1.7B device lost）
+        let chain = verified[model.id] || (window.__faOvForceVerify === true ? ['GPU', 'CPU'] : []);
+        if (Array.isArray(window.__faOvChainOverride)) chain = window.__faOvChainOverride; // 開發測試用：只跑指定裝置
+        if (!chain.length) return null;
+        let modelDir = ''; try { modelDir = localStorage.getItem('faOvModelDir:' + model.id) || ''; } catch (_) { /* 讀不到就不用 */ }
+        if (!modelDir) return null;
+        const log = (cb && cb.log) || (() => {});
+        const reqId = 'ov-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const tried = [];
+        for (const dev of chain) {
+            try {
+                const r = await ov.generate({ requestId: reqId, modelDir, device: dev, messages: a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) })), maxNewTokens: a.maxTokens || 256 });
+                if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
+                if (!r.text) throw new Error('輸出是空的');
+                log('後端：OpenVINO（' + dev + '，原生）');
+                return { ok: true, text: r.text, backend: 'openvino-' + dev.toLowerCase(), tokS: r.tokS, firstChunkMs: r.firstChunkMs, initMs: r.initMs };
+            } catch (e) { tried.push(dev + '：' + String((e && e.message) || e).slice(0, 160)); }
+        }
+        log('OpenVINO 未使用：' + tried.join('；') + '；改用原本路線');
+        return null;
+    }
     async _llmGenerateInner(model, a, cb) {
-        cb = cb || {}; const gpu = await this._omGpuInfo();
+        cb = cb || {};
+        { const ovOut = await this._ovTryGenerate(model, a, cb); if (ovOut) return ovOut; }
+        const gpu = await this._omGpuInfo();
         // 原生執行器（桌面版，先試）：工具折進 system 文字、預填靠輸出核對（見 FaVlm.nativeToolMessages／nativeWithPrefill）。失敗或不可用就退回 WebGPU／WASM，並把實際後端與原因寫進 log。
         const NATIVE_MODEL_ID = 'qwen3-0.6b';
         let nativeOk = false, nativeWhy = '';
