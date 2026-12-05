@@ -348,3 +348,6 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 ### 不要做（延續）
 - 不要 `git add -A`；`judge-core.js`、`features/FEATURES.md`、`web-lazy/chunks/studio.js` 不是本段的檔案，不要進 commit。
 - 不要在 OV-NPU 上跑 1.7B。
+- 2026-12-05 v638：發布中止（worker 未提交檔案，md5 不符），未送出。
+- 2026-12-05 v639（desktop-app 171fe6d81）：桌面版 Qwen 走原生 OpenVINO（local-proxy /ov/* HTTP；GPU→CPU；執行環境與 HF OpenVINO 模型第一次使用才下載；NPU 不在預設）。遠端版本與檢查碼已核對。
+- 待辦：L3 找 HTTP 路徑 tok/s 掉 3 倍的原因（0.6B GPU 15.6 vs 原生 56.9）。
