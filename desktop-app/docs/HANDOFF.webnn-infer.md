@@ -535,3 +535,6 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 閘門：`llama-vulkan` 加入 qwen2.5-0.5b、qwen2.5-1.5b、granite-4.0-1b；`llama-cpu` 加入 qwen2.5-0.5b。
 - 修正：`llamaCutStop` 在回傳前截斷回合結束標記（含 Granite 的 `<|end_of_role|>` 等）；之前標記會以文字輸出，被輸出檢查擋下。
 - 注意：沒有新下載或執行新的外部執行檔（LLM 路線用既有的 node-llama-cpp 執行環境）。
+
+### v643（2026-12-06）
+- v643 發布：desktop-app `2d927c315`（已由領導驗證發布）。內容：LLM 批次（`3a5d09e3d`）與盤點補充。VLM 與 stable-diffusion.cpp 仍等使用者在本工作階段明確同意後才執行下載的執行檔。
