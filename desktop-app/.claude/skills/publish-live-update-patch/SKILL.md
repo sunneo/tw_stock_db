@@ -1,18 +1,18 @@
 ---
 name: publish-live-update-patch
-description: 修改desktop-app的renderer前端檔案（floating-assistant.js／bootstrap.js／index.html）後，如何建置、驗證、發佈成desktop-app-patch分支上的live-update patch，讓已經安裝的桌面版使用者按「🔄 檢查更新」就能拿到。當使用者要求「發patch」「發布更新」「push一個live update」「更新desktop-app-patch」，或你自己改完renderer/src/floating-assistant.js／renderer/bootstrap.js／renderer/index.html準備收尾時使用。
+description: 修改desktop-app的渲染端（floating-assistant.js／bootstrap.js／index.html）、主行程模組（main-ext.js 等根目錄 .js）或預載腳本（preload.js）後，如何建置、驗證、發佈成desktop-app-patch分支上的live-update patch，讓已經安裝的桌面版使用者按「🔄 檢查更新」就能拿到（不必重新安裝）；也用來判斷「這次改的檔案舊安裝版收得到嗎」（只有 main.js、package.json、安裝檔不能熱更新；新檔案要放根目錄並被 require 到）。當使用者要求「發patch」「發布更新」「push一個live update」「更新desktop-app-patch」，或你自己改完上述檔案準備收尾時使用；動手前先讀 desktop-app/DESIGN-liveupdate.md。
 ---
 
 # 發佈desktop-app的Live Update Patch
 
-這份技能只管「怎麼把renderer前端的改動送到已安裝使用者手上」。live-update機制本身的完整設計（manifest-diff比對、userData/live-patch覆蓋目錄、md5驗證）在`desktop-app/README.FloatingAssitant.md`的「🔄 Live Update」章節，第一次做這件事建議先讀那份，這裡只給**操作流程＋踩過的坑**。
+這份技能只管「怎麼把改動（渲染端、主行程模組、預載腳本）送到已安裝使用者手上」。live-update機制本身的完整設計（哪些檔案能送、manifest-diff比對、userData/live-patch覆蓋目錄、md5驗證、更新流程）**以 `desktop-app/DESIGN-liveupdate.md` 為準，動手前先讀全文**；`README.FloatingAssitant.md` 的「Live Update」章節是舊版說明，已過時，不要拿它當依據。這裡只給**操作流程＋踩過的坑**。若發現這份技能與程式或設計文件不一致，**改這份技能**（以程式與 DESIGN-liveupdate.md 為準），不要另外記在別處。
 
 ## 鐵則（使用者講過很多次，不要再讓他重複）
 
 - **不准要求使用者重新建置／重新安裝**。已安裝的舊版主程式也必須收得到 patch；舊版主程式的限制（例如單檔下載上限 8,388,608 bytes）要靠 live patch 自己解掉（main.js 不能熱更新，但 `main-ext.js` 可以，啟動時載入，可以覆寫更新的處理）。
 - **大檔用「分檔下載再合併」**（manifest 的 `files[路徑].parts`，逐段驗 md5 再接回；`main.js` 的 `fetchLivePatchFile`），不是壓縮、不是改建置參數。使用者指定了做法就照做，做不到先說明、問怎麼辦，不要悄悄換別的做法。
 - **版本號單調遞增**：發之前先看遠端 manifest 的版本（別的 session 也會發）；過渡版也不能讓標籤倒退。
-- **manifest 的檔案清單以 `renderer/update-manifest.json` 為準**（含 main-ext.js、preload.js 等主行程模組，共 29 個），一律用 `scripts/make-live-patch.js`（`scripts/publish.sh` 內部也走它）組 patch 目錄，不要手動只複製 renderer 四個檔案（否則其他檔案 HTTP 404）。
+- **manifest 的檔案清單以 `renderer/update-manifest.json` 為準**（含 main-ext.js、preload.js 與所有被 require 到的主行程模組，還有 renderer/vendor；數量會變，目前 119 項，不要寫死），一律用 `scripts/make-live-patch.js`（`scripts/publish.sh` 內部也走它）組 patch 目錄，不要手動只複製 renderer 四個檔案（否則其他檔案 HTTP 404）。
 - **互換版已凍結在 v188（git 標籤 `live-patch-compat`），使用者指示「放在那邊不用管他了」：之後不要再重新凍結、不要再動它，一律只發新版（`manifest.v2.json`，內容放 `v2/`）。** 舊主程式（單檔 8MB 上限、不認得 parts、呼叫 main-ext 時不傳 electron）只會停在這份互換版；它帶著新的更新處理（`main-ext.js` 的 `installChunkedUpdater`、`installModuleOverlay`、`loadWithHeal`），舊機器套用、重啟後就改走新版。`scripts/make-live-patch.js` 看到 `live-patch-compat` 標籤就沿用根目錄那份互換版原封不動。**不要因為「大家應該都更新了」就動這個設計，這是公開產品。** 熱更新本身是「最新快照 + 逐檔 md5 比對」，不是一版一版往上升。
 
 ## 版號（先看這裡）
@@ -34,16 +34,24 @@ scripts/publish.sh -m "這次改了什麼" [--dry-run] [--no-web] [--version N] 
 
 ## 什麼會被熱更新、什麼不會
 
-白名單（`main.js`裡`LIVE_PATCH_ALLOWED_FILES`＋`LIVE_PATCH_MAIN_FILES`、`build-assistant.js`裡同名常數，**兩處要保持同步**）分兩類。**renderer前端（套用後立即生效）：**
+可更新的檔案 =（`main.js` 的 `LIVE_PATCH_ALLOWED_FILES`＋`LIVE_PATCH_MAIN_FILES` 基礎名單）＋（建置時 `build-assistant.js` 的 `collectMainModules` 從 `main.js`／`main-ext.js`／`preload.js` 順著 require 自動找出、寫進 `renderer/update-manifest.json` 的所有主行程模組）。**名單不再手動同步**，新增模組只要被 require 到、放在根目錄、`package.json` 的 `build.files` 涵蓋，就會自動進清單。分兩類。**renderer前端（套用後立即生效）：**
 
 - `renderer/index.html`
 - `renderer/bootstrap.js`
 - `renderer/floating-assistant.js`
 - `renderer/floating-assistant.min.js`
 
-**主行程模組（2026-09-30起，套用後要重新啟動app才生效，更新對話框會自動改成「重新啟動」）：** `local-proxy.js`、`browser-search.js`、`edge-tts.js`、`cli-format.js`、`coding-workspace.js`、`browser-control-server.js`（路徑相對於`desktop-app/`，patch分支裡放在根目錄，不在`renderer/`底下）。啟動時`main.js`最前面會先掛Module載入攔截，有通過md5驗證的覆蓋版本就用它（語法壞掉或載入丟例外退回內建版；`FA_DISABLE_MAIN_OVERLAY=1`可整個停用）。
+**主行程模組（2026-09-30起，套用後要重新啟動app才生效，更新對話框會自動改成「重新啟動」）：** 根目錄的 `*.js`（例如 `main-ext.js`、`local-proxy.js`、`browser-search.js`、`edge-tts.js`、`coding-*.js`、`computer-use-*.js`、`sqlite-engine.js`、`training-service*.js`、`judge-core.js` 等，實際清單看 `renderer/update-manifest.json` 裡非 `renderer/` 開頭的項目；路徑相對於`desktop-app/`，patch分支裡放在根目錄，不在`renderer/`底下）。啟動時`main.js`最前面會先掛Module載入攔截，有通過md5驗證的覆蓋版本就用它（語法壞掉或載入丟例外退回內建版；`FA_DISABLE_MAIN_OVERLAY=1`可整個停用）。
 
-**不能**被patch更新的只剩`main.js`／`preload.js`／`package.json`這類機制入口本身，改到它們只能靠使用者重新安裝新的installer——而且這個攔截機制本身要先有一次installer更新才會存在，舊版安裝的使用者第一次仍需重新安裝。
+**預載腳本 `preload.js` 也能熱更新**（下次啟動生效，`main.js` 的 `resolvePreloadPath`；覆蓋版載入後找不到 `window.desktopAPI` 會自動退回，見 `DESIGN-liveupdate.md` 第 3 節），所以新增 `desktopAPI.xxx` 不必重新安裝；新的主行程邏輯（IPC）一律寫在 `main-ext.js`。
+
+**不能**被patch更新的只有 `main.js`（機制入口）、`package.json`、安裝檔本身，改到它們只能靠使用者重新安裝新的installer。
+
+**⚠️ 新檔案能不能被送到舊安裝版，看這三條（2026-12-06 加，這裡以前寫錯過 preload，害人以為要重裝）：**
+1. 熱更新送的清單 = 渲染端四個檔 + 從 `main.js`／`main-ext.js`／`preload.js` 順著相對 `require` 找出來的主行程模組（`build-assistant.js` 的 `collectMainModules`，寫進 `renderer/update-manifest.json`）。**只被 `spawn`、讀檔、當資料用的檔案不在清單裡，舊安裝版收不到。**
+2. 主行程模組必須是**根目錄的扁平檔名**（`/^[\w.-]+\.js$/`）。子目錄模組載入器不認（v629 事故），建置的 `checkClosure` 會中止並要求改放根目錄。要保留單一來源就比照 `judge-core.js`：`build-assistant.js` 的 `syncJudgeCore()` 每次建置從 `renderer/src/...` 複製出根目錄副本。
+3. 非 `.js` 的檔案（`.py`、`.json`、模型、樣板）不能直接送：嵌成字串放進某個會被 `require` 的根目錄 `.js`，執行時再寫出去。
+動手前先讀 `desktop-app/DESIGN-liveupdate.md`（全文，每條附程式位置，不要重新從程式碼推）。發布前自問：這次改動的每個檔案，舊安裝版收得到嗎？
 
 ## 標準流程
 

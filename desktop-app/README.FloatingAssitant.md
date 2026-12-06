@@ -92,7 +92,7 @@ The desktop app has a top‑right **🔄 檢查更新** button (desktop‑only c
 
 **Web lazy loading:** the web build (`web/index.html`, `web/aiweb/index.html`) does not load the full `floating-assistant.js`; it loads `desktop-app/web-lazy/core.js` plus on-demand chunk files from `desktop-app/web-lazy/chunks/`, all pinned to the same commit SHA (`window.__FA_LAZY_BASE`). The desktop app keeps the single full file, so the chunk files are **not** part of the live-patch list (old installed `main.js` could not receive new files anyway). `scripts/web-lazy-check.js` (run by `scripts/publish.sh`) verifies the chunks match the manifest and, with `--remote <SHA>`, that every chunk URL answers HTTP 200. See `DESIGN.lazy-loading.md`.
 
-Applying an update writes these files into `<userData>/live-patch/renderer/` and points the `BrowserWindow` there via `loadFile()` — no reinstall, no full app relaunch. It never touches `main.js`/`preload.js` (main‑process code that's already loaded into memory) or the installer itself.
+Applying an update writes these files into `<userData>/live-patch/renderer/` and points the `BrowserWindow` there via `loadFile()` — no reinstall, no full app relaunch. (Outdated: it now also hot-patches main-process modules incl. `main-ext.js` and `preload.js`, applied on next start — see `DESIGN-liveupdate.md`, which is the source of truth. Only `main.js`, `package.json` and the installer itself cannot be hot-patched.)
 
 ### How comparison works
 
@@ -137,7 +137,7 @@ Only the four paths listed above are ever read from the remote manifest or downl
 
 ### AppImage version arbitration (Linux only)
 
-The Live Update mechanism above only hot‑patches the four renderer files — it deliberately never touches `main.js`/`preload.js` or the AppImage binary itself (see the "why not electron‑updater" note at the top of this section). On Linux, that leaves a real gap specific to AppImage packaging: unlike the NSIS installer (which upgrades in place at a fixed install directory), an AppImage is a standalone file a user typically re‑downloads to an arbitrary path (e.g. `~/Downloads/`), leaving the old `.AppImage` file, desktop shortcut, and "recent files" entry all still pointing at the stale build with no way to know a newer one exists on the same machine.
+The Live Update mechanism above only hot‑patches the four renderer files — it never touches `main.js`, `package.json` or the AppImage binary itself (`preload.js` and the main-process modules are hot-patched too, see `DESIGN-liveupdate.md`) (see the "why not electron‑updater" note at the top of this section). On Linux, that leaves a real gap specific to AppImage packaging: unlike the NSIS installer (which upgrades in place at a fixed install directory), an AppImage is a standalone file a user typically re‑downloads to an arbitrary path (e.g. `~/Downloads/`), leaving the old `.AppImage` file, desktop shortcut, and "recent files" entry all still pointing at the stale build with no way to know a newer one exists on the same machine.
 
 `main.js`'s "AppImage 版本仲裁" block (right after the Live Update IPC handlers) addresses just that narrow problem — it is **not** a real AppImage self‑updater (it never downloads, verifies, or replaces an `.AppImage` file):
 
