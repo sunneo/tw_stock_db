@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-06T05:58:14.805Z",
+  "generatedAt": "2026-12-06T06:02:58.175Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "dbdd6c84de7c89b7bc79275ab59af8f5",
@@ -111,7 +111,7 @@
     "judge-core.js": "94f3bdfd43f2da943628bdec06427029",
     "judge-runner.js": "27137af1c8e9d847e8b2229e81ad0ca4",
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
-    "local-proxy.js": "656bbb600569124a1ef667e9722120e9",
+    "local-proxy.js": "91291a7d8d089d8830f89dfd90f80b5d",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
     "main-ext.js": "da08d85f82fda5454ccfd2cda2c772ec",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
@@ -232,7 +232,7 @@
     "judge-core.js": 5947,
     "judge-runner.js": 35972,
     "knowledge-native.js": 6716,
-    "local-proxy.js": 108870,
+    "local-proxy.js": 109185,
     "lora-slot-build.js": 18366,
     "main-ext.js": 182418,
     "native-slot-model.js": 16878,
