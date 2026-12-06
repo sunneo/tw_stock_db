@@ -272,7 +272,7 @@
         tlOps.forEach(function (o2) {
           if (o2.op === 'split') { doSplit(o2.at); } else if (o2.op === 'remove_range') { doRemoveRange(o2.start, o2.end); }
           else if (o2.op === 'set_transition') { o2.n.forEach(function (ci) { if (clips[ci - 1]) { setTransition(clips[ci - 1].id, o2.dur != null ? { type: o2.type, dur: o2.dur } : { type: o2.type }); } }); }
-          else if (o2.op === 'clip_op') { o2.n.forEach(function (ci) { if (clips[ci - 1]) { setOpById(clips[ci - 1].id, o2.effect, o2.on); } }); }
+          else if (o2.op === 'clip_op') { o2.n.forEach(function (ci) { if (clips[ci - 1]) { applyClipOp(clips[ci - 1].id, o2.effect, o2.on); } }); }
         });
       } finally { inBatch = false; }
       tlOps.filter(function (o2) { return o2.op === 'add_video' || o2.op === 'add_picture' || o2.op === 'add_sound'; }).slice(0, 1).forEach(function (o2) {   // a file has to be chosen by the user: the picker opens (the Apply click is the user gesture)
@@ -627,23 +627,31 @@
       flash(T('已刪除 ', 'Removed ') + core.clock(r.a) + ' – ' + core.clock(r.b) + (rc.dropped + rd.dropped + ro.dropped ? T(';同時刪掉 ', '; also removed ') + (rc.dropped + rd.dropped + ro.dropped) + T(' 個在這段裡的逐字稿/配音/圖片', ' transcript lines / dubs / pictures inside it') : '') + T('(可「復原剪輯」)', ' (undo edit available)'));
     }
     // clip effects (reverse, flips, turn, mute): one undo step each; the clip is the one under the playhead (Ask AI and the agent name the clip by number). The preview shows flips, turn and mute; reverse shows in the exported video only.
-    var EFFECT_NAME = { reverse: [T('倒轉', 'reversed'), T('取消倒轉', 'not reversed')], flipH: [T('水平翻轉', 'flipped H'), T('取消水平翻轉', 'unflipped H')], flipV: [T('垂直翻轉', 'flipped V'), T('取消垂直翻轉', 'unflipped V')], rot90: [T('旋轉 90°', 'turned 90°'), T('旋轉 90°', 'turned 90°')], mute: [T('靜音', 'muted'), T('取消靜音', 'unmuted')] };
+    var EFFECT_NAME = { disable: [T('停用(變黑、無聲,時間位置不變)', 'disabled (black, silent; timing kept)'), T('啟用', 'enabled')], reverse: [T('倒轉', 'reversed'), T('取消倒轉', 'not reversed')], flipH: [T('水平翻轉', 'flipped H'), T('取消水平翻轉', 'unflipped H')], flipV: [T('垂直翻轉', 'flipped V'), T('取消垂直翻轉', 'unflipped V')], rot90: [T('旋轉 90°', 'turned 90°'), T('旋轉 90°', 'turned 90°')], mute: [T('靜音', 'muted'), T('取消靜音', 'unmuted')] };
     function setOpById(id, effect, on) {
       snap(); var r = tl.applyOp(clips, id, effect, on); if (!r.ok) { dropSnap(); msg(TLERR[r.error] || r.error); return false; }
       msg(''); clips = r.clips; project.clips = clips; save(); renderObjs(); previewOps(clips[curIdx]); return true;
     }
+    // reverse is a COPY: a reversed copy of the clip goes in right after it (the original stays). The transcript lines, dubs and pictures after the cut move by the copy's length.
+    function duplicateReverse(id) {
+      snap(); var r = tl.duplicateReversed(clips, id); if (!r.ok) { dropSnap(); msg(TLERR[r.error] || r.error); return null; }
+      var rc = tl.rippleInsert(cues, r.at, r.len, { end: 'end' }), rd = tl.rippleInsert(dubs, r.at, r.len, { end: 'duration' }), ro = tl.rippleInsert(ovs, r.at, r.len, { end: 'dur' });
+      msg(''); applyAnnotations(rc.items, rd.items, ro.items); clips = r.clips; project.clips = clips; save(); renderObjs(); previewOps(clips[curIdx]); return r;
+    }
+    function applyClipOp(id, effect, on) { return effect === 'reverse' ? !!duplicateReverse(id) : setOpById(id, effect, on); }
     function doClipOp(effect) {
       if (!clips.length) { msg(T('先載入影片', 'Load a video first')); return false; }
-      var loc = tl.locate(clips, tlNow()), c = clips[loc.i]; if (!c || !setOpById(c.id, effect)) { return false; }
-      var nc = clips.filter(function (x) { return x.id === c.id; })[0] || c, on = effect === 'rot90' ? true : !!nc[effect === 'reverse' ? 'rev' : effect];
+      var loc = tl.locate(clips, tlNow()), c = clips[loc.i]; if (!c || !applyClipOp(c.id, effect)) { return false; }
+      if (effect === 'reverse') { flash(T('已插入倒轉的複本(片段 #', 'Inserted a reversed copy (clip #') + (loc.i + 2) + T(');預覽不會倒著播,輸出的影片才會倒轉(可復原)', '); the preview does not play backwards, the exported video does (undo available)')); return true; }
+      var nc = clips.filter(function (x) { return x.id === c.id; })[0] || c, on = effect === 'rot90' ? true : !!nc[effect === 'disable' ? 'off' : effect];
       flash(T('片段 #', 'Clip #') + (loc.i + 1) + ' ' + EFFECT_NAME[effect][on ? 0 : 1] + T(' (可復原)', ' (undo available)') + (effect === 'reverse' && on ? T(';預覽不會倒著播,輸出的影片才會倒轉', '; the preview does not play backwards, the exported video does') : ''));
       return true;
     }
     function previewOps(c) {
-      if (!pv || !c) { return; } pv.muted = !!c.mute;
+      if (!pv || !c) { return; } pv.muted = !!c.mute || !!c.off; pv.style.visibility = c.off ? 'hidden' : '';
       pv.style.transform = ((c.rot ? 'rotate(' + c.rot + 'deg) ' : '') + (c.flipH ? 'scaleX(-1) ' : '') + (c.flipV ? 'scaleY(-1)' : '')).trim();
     }
-    function opBadges(c) { var s = ''; if (c.rev) { s += ' ⏪'; } if (c.flipH) { s += ' ↔'; } if (c.flipV) { s += ' ↕'; } if (c.rot) { s += ' ⟳' + c.rot + '°'; } if (c.mute) { s += ' 🔇'; } return s; }
+    function opBadges(c) { var s = ''; if (c.rev) { s += ' ⏪'; } if (c.flipH) { s += ' ↔'; } if (c.flipV) { s += ' ↕'; } if (c.rot) { s += ' ⟳' + c.rot + '°'; } if (c.mute) { s += ' 🔇'; } if (c.off) { s += ' 🚫'; } return s; }
     function putMedia(f) { return host.putFile ? host.putFile(f) : Promise.reject(new Error(T('這裡不能存檔案', 'No file storage here'))); }
     // merge: more videos go to the END of the timeline (one after the other)
     function addVideos(files) {
@@ -729,13 +737,14 @@
       });
     }
     var bSplit = el('button', '', '✂ ' + T('分割', 'Split')), mkA = el('input', 'mk'), mkB = el('input', 'mk'), bMkA = el('button', '', '['), bMkB = el('button', '', ']'), bCut = el('button', '', '🗑 ' + T('刪除這段', 'Remove range'));
-    var bAddVid = el('button', '', '➕ ' + T('加入影片', 'Add videos')), bAddImg = el('button', '', '🖼 ' + T('插入圖片', 'Insert picture')), bAddAud = el('button', '', '🎵 ' + T('插入聲音', 'Insert sound')), bUndoEdit = el('button', '', '↶ ' + T('復原', 'Undo')), bRedoEdit = el('button', '', '↷ ' + T('重做', 'Redo')), bRev = el('button', '', '⏪ ' + T('倒轉', 'Reverse')), bFlipH = el('button', '', '↔ ' + T('水平翻轉', 'Flip H')), bFlipV = el('button', '', '↕ ' + T('垂直翻轉', 'Flip V')), bRot = el('button', '', '⟳ ' + T('旋轉 90°', 'Turn 90°')), bMute = el('button', '', '🔇 ' + T('靜音', 'Mute')), bAddBgm = el('button', '', '🎼 ' + T('配樂', 'Soundtrack')), selBgm = el('select');
+    var bAddVid = el('button', '', '➕ ' + T('加入影片', 'Add videos')), bAddImg = el('button', '', '🖼 ' + T('插入圖片', 'Insert picture')), bAddAud = el('button', '', '🎵 ' + T('插入聲音', 'Insert sound')), bUndoEdit = el('button', '', '↶ ' + T('復原', 'Undo')), bRedoEdit = el('button', '', '↷ ' + T('重做', 'Redo')), bRev = el('button', '', '⏪ ' + T('倒轉複本', 'Reversed copy')), bOff = el('button', '', '🚫 ' + T('停用／啟用', 'Disable / enable')), bFlipH = el('button', '', '↔ ' + T('水平翻轉', 'Flip H')), bFlipV = el('button', '', '↕ ' + T('垂直翻轉', 'Flip V')), bRot = el('button', '', '⟳ ' + T('旋轉 90°', 'Turn 90°')), bMute = el('button', '', '🔇 ' + T('靜音', 'Mute')), bAddBgm = el('button', '', '🎼 ' + T('配樂', 'Soundtrack')), selBgm = el('select');
     var inVid = el('input'), inImg = el('input'), inAud = el('input'), inBgm = el('input'); inVid.type = inImg.type = inAud.type = inBgm.type = 'file'; inBgm.accept = 'audio/*,.m4a,.flac,.mid,.midi'; inBgm.style.display = 'none'; inVid.multiple = true; inVid.accept = 'video/*,audio/*,.mkv,.mov'; inImg.accept = 'image/*'; inAud.accept = 'audio/*,.m4a,.flac'; [inVid, inImg, inAud].forEach(function (i2) { i2.style.display = 'none'; });
     [bSplit, bMkA, bMkB, bCut, bAddVid, bAddImg, bAddAud, bUndoEdit, bAddBgm].forEach(function (b) { b.type = 'button'; }); bAddBgm.setAttribute('data-ve', 'add-soundtrack'); bAddBgm.setAttribute('data-needs', '1'); bAddBgm.title = T('選 MIDI 或 mp3／wav 當背景音樂:鋪滿整條時間軸、循環、淡入淡出(變成物件列的配音)', 'Pick a MIDI or mp3/wav as background music: spread over the whole timeline, looped, faded (it becomes a dub in the object list)'); selBgm.title = T('用對話裡剛做好的配樂', 'Use a soundtrack just made in the chat'); selBgm.style.display = 'none'; mkA.placeholder = T('起', 'from'); mkB.placeholder = T('迄', 'to'); mkA.setAttribute('data-ve', 'mark-a'); mkB.setAttribute('data-ve', 'mark-b');
     bSplit.setAttribute('data-ve', 'split-clip'); bCut.setAttribute('data-ve', 'cut-range'); bAddVid.setAttribute('data-ve', 'add-video'); bAddImg.setAttribute('data-ve', 'add-image'); bAddAud.setAttribute('data-ve', 'add-sound'); bUndoEdit.setAttribute('data-ve', 'undo-edit'); bUndoEdit.disabled = true; bRedoEdit.setAttribute('data-ve', 'redo-edit'); bRedoEdit.disabled = true;
     bUndoEdit.title = T('復原上一步(Ctrl+Z):剪輯、逐字稿時間、配音、圖片、效果;最多 50 步', 'Undo the last step (Ctrl+Z): clips, transcript timing, dubs, pictures, effects; up to 50 steps');
     bRedoEdit.title = T('重做剛復原的一步(Ctrl+Y 或 Ctrl+Shift+Z)', 'Redo the step just undone (Ctrl+Y or Ctrl+Shift+Z)');
-    bRev.title = T('把播放位置所在的片段倒著播(輸出的影片才會倒轉;預覽不倒轉)', 'Play the clip under the playhead backwards (only the exported video shows it)');
+    bRev.title = T('複製播放位置所在的片段、把複本倒著播,插在它後面(原片段不動;後面的逐字稿、配音、圖片往後移)', 'Copy the clip under the playhead, reverse the copy and insert it right after it (the original stays; transcript, dubs and pictures after it move later)');
+    bOff.title = T('停用播放位置所在的片段:畫面變黑、聲音關掉,時間位置不變(再按啟用)', 'Disable the clip under the playhead: black picture, no sound, timing kept (press again to enable)');
     bFlipH.title = T('把播放位置所在的片段左右翻轉(再按取消)', 'Mirror the clip under the playhead left-right (press again to undo)');
     bFlipV.title = T('把播放位置所在的片段上下翻轉(再按取消)', 'Mirror the clip under the playhead top-bottom (press again to undo)');
     bRot.title = T('把播放位置所在的片段順時針轉 90°(每按一次再轉 90°)', 'Turn the clip under the playhead 90° clockwise (each press turns 90° more)');
@@ -746,7 +755,7 @@
     bSplit.addEventListener('click', function () { doSplit(); }); bMkA.addEventListener('click', function () { mkA.value = core.clock(now()); }); bMkB.addEventListener('click', function () { mkB.value = core.clock(now()); });
     bCut.addEventListener('click', function () { var a = core.parseT(mkA.value), b = core.parseT(mkB.value); if (a === null || b === null) { msg(T('起、迄要填時間(mm:ss.s 或秒數),或按 [ ] 用播放位置', 'Fill from / to (mm:ss.s or seconds), or press [ ] to use the playhead')); return; } doRemoveRange(a, b); mkA.value = mkB.value = ''; });
     bAddVid.addEventListener('click', function () { inVid.click(); }); bAddImg.addEventListener('click', function () { inImg.click(); }); bAddAud.addEventListener('click', function () { inAud.click(); }); bUndoEdit.addEventListener('click', undoEdit); bRedoEdit.addEventListener('click', redoEdit);
-    bRev.addEventListener('click', function () { doClipOp('reverse'); }); bFlipH.addEventListener('click', function () { doClipOp('flipH'); }); bFlipV.addEventListener('click', function () { doClipOp('flipV'); }); bRot.addEventListener('click', function () { doClipOp('rot90'); }); bMute.addEventListener('click', function () { doClipOp('mute'); });
+    bRev.addEventListener('click', function () { doClipOp('reverse'); }); bFlipH.addEventListener('click', function () { doClipOp('flipH'); }); bFlipV.addEventListener('click', function () { doClipOp('flipV'); }); bRot.addEventListener('click', function () { doClipOp('rot90'); }); bMute.addEventListener('click', function () { doClipOp('mute'); }); bOff.addEventListener('click', function () { doClipOp('disable'); });
     // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) while the editor has the focus; inside text fields the field's own undo keeps working
     box.tabIndex = -1; box.addEventListener('keydown', function (e) {
       var tg = e.target && e.target.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT' || (e.target && e.target.isContentEditable)) { return; }
@@ -757,9 +766,9 @@
     selBgm.addEventListener('change', function () { var v2 = selBgm.value; selBgm.value = ''; if (v2) { addSoundtrack({ soundtrackId: v2 }); } });
     if (host.soundtrackRecent) { var fillBgm = function () { var l = host.soundtrackRecent() || []; selBgm.innerHTML = ''; var o0 = el('option', '', T('對話裡的配樂…', 'From the chat…')); o0.value = ''; selBgm.appendChild(o0); l.forEach(function (x) { var o1 = el('option', '', x.title); o1.value = x.id; selBgm.appendChild(o1); }); selBgm.style.display = l.length ? '' : 'none'; }; bAddBgm.addEventListener('mouseenter', fillBgm); fillBgm(); }
     inVid.addEventListener('change', function () { var l = inVid.files; var arr = Array.prototype.slice.call(l); inVid.value = ''; addVideos(arr); }); inImg.addEventListener('change', function () { var f = inImg.files && inImg.files[0]; inImg.value = ''; if (f) { addImage(f); } }); inAud.addEventListener('change', function () { var f = inAud.files && inAud.files[0]; inAud.value = ''; if (f) { addAudio(f); } });
-    [bRev, bFlipH, bFlipV, bRot, bMute].forEach(function (b) { b.type = 'button'; b.setAttribute('data-needs', '1'); });
-    bRedoEdit.type = 'button'; bRev.setAttribute('data-ve', 'clip-reverse'); bFlipH.setAttribute('data-ve', 'clip-fliph'); bFlipV.setAttribute('data-ve', 'clip-flipv'); bRot.setAttribute('data-ve', 'clip-rot90'); bMute.setAttribute('data-ve', 'clip-mute');
-    [bUndoEdit, bRedoEdit, bRev, bFlipH, bFlipV, bRot, bMute, bSplit, mkA, bMkA, mkB, bMkB, bCut, bAddVid, bAddImg, bAddAud, bAddBgm, selBgm, inVid, inImg, inAud, inBgm].forEach(function (n) { edBar.appendChild(n); });
+    [bRev, bFlipH, bFlipV, bRot, bMute, bOff].forEach(function (b) { b.type = 'button'; b.setAttribute('data-needs', '1'); });
+    bRedoEdit.type = 'button'; bOff.setAttribute('data-ve', 'clip-disable'); bRev.setAttribute('data-ve', 'clip-reverse'); bFlipH.setAttribute('data-ve', 'clip-fliph'); bFlipV.setAttribute('data-ve', 'clip-flipv'); bRot.setAttribute('data-ve', 'clip-rot90'); bMute.setAttribute('data-ve', 'clip-mute');
+    [bUndoEdit, bRedoEdit, bRev, bOff, bFlipH, bFlipV, bRot, bMute, bSplit, mkA, bMkA, mkB, bMkB, bCut, bAddVid, bAddImg, bAddAud, bAddBgm, selBgm, inVid, inImg, inAud, inBgm].forEach(function (n) { edBar.appendChild(n); });
     q = root.TwVideoJobs.create({ run: runJob, onChange: jobsChanged }); q.restore(project.jobs);
     box._ve = { attachCollab: attachCollab, detachCollab: detachCollab, shareDoc: shareDoc, project: project, say: msg, runOps: runOps, state: aiState, clips: function () { return clips; }, overlays: function () { return ovs; }, split: doSplit, removeRange: doRemoveRange, addVideos: addVideos, addImage: addImage, addAudio: addAudio, setTransition: setTransition, undoEdit: undoEdit, loadSrc: loadSrc, srcs: function () { return srcs; }, dubs: function () { return dubs; }, dubAudio: function (id) { return audios[id] && audios[id].el; }, queue: q, enqueueBurn: enqueueBurn, enqueueTranscribe: enqueueTranscribe, importText: importText, ask: submitAsk, applyAsk: applyAsk, addTtsDub: addTtsDub, cues: function () { return cues; }, addAt: addAt, edit: edit, video: null, setVideo: setVideo, tab: setTab, panel: function (hidden) { if (hidden !== undefined) { lay.panelHidden = !!hidden; applyPanel(); save(); } return !lay.panelHidden; },
       panelWidth: function (w) { if (w !== undefined) { lay.panelW = core.clampPanelWidth(w, box.clientWidth); applyPanel(); save(); } return lay.panelW; }, layout: function () { return lay; } };

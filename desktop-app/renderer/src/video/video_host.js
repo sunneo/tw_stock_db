@@ -118,18 +118,21 @@
             const hold = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }, sinks = {};
             const sinkOf = (fid) => sinks[fid] || (sinks[fid] = new MB.CanvasSink(srcs[fid].track, { width: W, height: H, fit: 'fill' }));
             // a still of the first (atEnd false) or last (atEnd true) picture a clip shows on the timeline; a reversed clip shows its source backwards
-            const still = async (c, atEnd) => { const L = c.out - c.in, s = Math.min(Math.max(c.in, TL.srcAt(c, atEnd ? L : 0)), Math.max(c.in, c.out - 0.05)), f = await sinkOf(c.fileId).getCanvas(s), h = hold(); if (f) TL.drawClip(h.getContext('2d'), f.canvas, W, H, c); return h; };
+            const still = async (c, atEnd) => { if (c.off) { const b = hold(), bc = b.getContext('2d'); bc.fillStyle = '#000'; bc.fillRect(0, 0, W, H); return b; } const L = c.out - c.in, s = Math.min(Math.max(c.in, TL.srcAt(c, atEnd ? L : 0)), Math.max(c.in, c.out - 0.05)), f = await sinkOf(c.fileId).getCanvas(s), h = hold(); if (f) TL.drawClip(h.getContext('2d'), f.canvas, W, H, c); return h; };
             let cur = null, curI = -1, last = null, frameCv = null, fx = {};   // fx[i] = { prevLast, nextFirst } of the cut into clip i
             const openCursor = (i) => { if (cur) cur.close(); cur = null; const c = clips[i]; if (!c.rev) { cur = self._videoClipCursor(sinkOf(c.fileId), c.in, c.out); } curI = i; last = null; };
             let pc = 0;
             const encode = (audio) => { const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d'); frameCv = hold(); fx = {}; cur = null; curI = -1; last = null; return self._encodeCanvasFramesToMp4(canvas, Math.max(1, Math.ceil(total * FPS)), FPS, async (n) => {
                 if (canceled) throw new Error('canceled');
-                const t = Math.min(total - 1e-6, n / FPS), loc = TL.locate(clips, t), lc = clips[loc.i]; if (loc.i !== curI) openCursor(loc.i);
+                const t = Math.min(total - 1e-6, n / FPS), loc = TL.locate(clips, t), lc = clips[loc.i];
+                if (lc.off) { if (loc.i !== curI) { if (cur) { cur.close(); cur = null; } curI = loc.i; last = null; } }   // a disabled clip is black: no cursor is needed
+                else if (loc.i !== curI) openCursor(loc.i);
                 let srcCv = null;
-                if (lc.rev) {   // a reversed clip: each picture is read at its own source time (no cursor runs backwards)
+                if (lc.off) { srcCv = null; }
+                else if (lc.rev) {   // a reversed clip: each picture is read at its own source time (no cursor runs backwards)
                     const s = Math.min(Math.max(lc.in, TL.srcAt(lc, loc.local)), Math.max(lc.in, lc.out - 0.05)), f = await sinkOf(lc.fileId).getCanvas(s); srcCv = f ? f.canvas : null;
                 } else { const f = await cur.advanceTo(loc.src); if (f) last = f; srcCv = last ? last.canvas : null; }
-                const fc = frameCv.getContext('2d'); fc.clearRect(0, 0, W, H); TL.drawClip(fc, srcCv, W, H, lc);
+                const fc = frameCv.getContext('2d'); fc.fillStyle = '#000'; fc.fillRect(0, 0, W, H); TL.drawClip(fc, srcCv, W, H, lc);
                 const tr = TL.transitionAt(clips, t);
                 if (tr) {
                     if (!fx[tr.i]) fx[tr.i] = { prevLast: await still(clips[tr.i - 1], true), nextFirst: await still(clips[tr.i], false) };
@@ -156,7 +159,7 @@
         const TL = window.TwVideoTimeline, SR = 48000, Off = window.OfflineAudioContext; if (!Off) return null;
         const off = new Off(2, Math.max(1, Math.ceil(total * SR)), SR); let any = false; const decoded = {}, reversed = {};
         for (let i = 0; i < clips.length; i++) {
-            const c = clips[i]; if (c.mute) continue;   // a muted clip keeps its picture but its own sound is left out
+            const c = clips[i]; if (c.mute || c.off) continue;   // a muted clip keeps its picture but its own sound is left out; a disabled clip has neither picture nor sound
             if (decoded[c.fileId] === undefined) { try { decoded[c.fileId] = await this._decodeAudioBuffer(srcs[c.fileId].rec.blob); } catch (_) { decoded[c.fileId] = null; } }
             let buf = decoded[c.fileId]; if (!buf) continue; any = true;
             let at = c.in;   // where in the buffer the clip starts (a reversed clip reads the time-reversed copy of the file's sound)

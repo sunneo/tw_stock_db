@@ -50,7 +50,7 @@
       '- {"op":"transcribe","start":"0:30","end":"1:00","every":10,"lang":"zh"}   (recognize the speech of that stretch of the video and ADD the lines; start default 0, end default the end of the video, or "secs" = how long from start; "every" optional: one separate job per N seconds; lang optional: zh en ja ko; it runs in the job queue, it is not instant)\n' +
       '- {"op":"split","at":"0:30"}   (cut the clip at that timeline time into two)\n- {"op":"remove_range","start":"0:10","end":"0:20"}   (take that stretch OUT of the video; what follows moves up)\n- {"op":"remove_clip","n":2}   (remove clip number 2 of the timeline)\n' +
       '- {"op":"set_transition","n":2,"type":"circle-open","dur":1}   (transition INTO clip n, n >= 2, or "all"; type: none fade fade-white dissolve slide-left slide-right slide-up slide-down push-left push-right push-up push-down wipe-left wipe-right wipe-up wipe-down split-h split-v circle-open circle-close blinds zoom; dur 0.2-3 s)\n' +
-      '- {"op":"clip_op","n":2,"effect":"reverse"}   (effect on clip n: reverse (plays backwards) / flipH / flipV (mirror) / rot90 (turn 90 degrees clockwise) / mute (its own sound off); "on": true or false sets it, left out = toggle)\n' +
+      '- {"op":"clip_op","n":2,"effect":"reverse"}   (effect on clip n: reverse = insert a REVERSED COPY of clip n right after it (the original stays); flipH / flipV (mirror) / rot90 (turn 90 degrees clockwise) / mute (its own sound off) / disable (black and silent, timing kept); "on": true or false sets flipH/flipV/mute/disable explicitly, left out = toggle)\n' +
       '- {"op":"add_video"} / {"op":"add_picture","at":"0:05"} / {"op":"add_sound","at":"0:05"}   (opens the file picker for the user to choose the file: merge another video at the end / overlay a picture / add a sound)\n' +
       'Line numbers are the numbers in the list. Do not invent actions. If the request cannot be done with these actions, return {"say":"why","edits":[]}.';
     return { system: system, user: 'Transcript:\n' + (cueLines(cues) || '(empty)') + tlInfo + '\n\nRequest: ' + String(text || '') };
@@ -122,7 +122,7 @@
           timeline.push({ op: 'set_transition', n: idx, type: e.type, dur: e.dur != null ? e.dur : null }); ok(e, W('轉場 ', 'Transition ') + e.type + W(' → 片段 ', ' into clip ') + (e.n === 'all' ? W('全部(', 'all (') + idx.length + ')' : e.n) + (e.dur != null ? ' ' + e.dur + 's' : ''));
         } else if (e.op === 'clip_op') {
           if (typeof e.n !== 'number' || e.n < 1 || e.n > sim.length) { return no(e, 'clipno'); }
-          var on2 = typeof e.on === 'boolean' ? e.on : undefined, rc2 = TL.applyOp(sim, sim[e.n - 1].id, e.effect, on2); if (!rc2.ok) { return no(e, 'effect'); }
+          var on2 = typeof e.on === 'boolean' ? e.on : undefined, rc2 = e.effect === 'reverse' ? TL.duplicateReversed(sim, sim[e.n - 1].id) : TL.applyOp(sim, sim[e.n - 1].id, e.effect, on2); if (!rc2.ok) { return no(e, rc2.error === 'full' ? 'full' : 'effect'); }
           sim = rc2.clips; timeline.push({ op: 'clip_op', n: [e.n], effect: e.effect, on: on2 === undefined ? null : on2 }); ok(e, W('片段 ', 'Clip ') + e.n + ' ' + e.effect + (on2 === undefined ? '' : (on2 ? ' on' : ' off')));
         } else {
           var a1, b1, st1 = TL.starts(sim);

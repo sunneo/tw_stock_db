@@ -10,8 +10,9 @@ eq('flags kept', [c[0].rev, c[0].flipH, c[0].flipV, c[0].rot, c[0].mute], [true,
 eq('turn 90 kept', c[1].rot, 90);
 
 // effects toggle / set / errors
-let r = T.applyOp(c, 'k2', 'reverse'); eq('reverse on', [r.ok, r.clips[1].rev], [true, true]);
-r = T.applyOp(r.clips, 'k2', 'reverse'); eq('reverse toggled off', r.clips[1].rev, false);
+let r = T.applyOp(c, 'k2', 'reverse'); eq('reverse in place is refused (it is a copy now)', [r.ok, r.error], [false, 'copy']);
+r = T.applyOp(c, 'k1', 'disable'); eq('disable on', r.clips[0].off, true); r = T.applyOp(r.clips, 'k1', 'disable'); eq('disable toggled off', r.clips[0].off, false); eq('disable set on', T.applyOp(c, 'k1', 'disable', true).clips[0].off, true);
+eq('disable clip has ops', T.clipHasOps(T.applyOp(c, 'k1', 'disable', true).clips[0]), true);
 r = T.applyOp(c, 'k1', 'mute', false); eq('mute set off', r.clips[0].mute, false);
 r = T.applyOp(c, 'k2', 'rot90'); r = T.applyOp(r.clips, 'k2', 'rot90'); r = T.applyOp(r.clips, 'k2', 'rot90'); r = T.applyOp(r.clips, 'k2', 'rot90'); eq('rot: four presses from 90 is 90', r.clips[1].rot, 90);
 eq('missing clip', T.applyOp(c, 'nope', 'reverse').error, 'missing');
@@ -44,12 +45,25 @@ x = rec(); T.drawClip(x.ctx, src, 8, 4, { rot: 90 }); eq('turn draws swapped', [
 x = rec(); T.drawClip(x.ctx, src, 8, 4, { flipH: true }); eq('flipH scales x', x.calls.filter((q) => q[0] === 'scale')[0], ['scale', -1, 1]);
 T.drawClip(rec().ctx, null, 8, 4, { flipH: true }); eq('null src is a no-op', 'ok', 'ok');
 
+// reverse inserts a copy right after the clip: copy reversed, original untouched, cut time = end of the clip
+const d = T.duplicateReversed(T.normalizeClips([{ id: 'k1', fileId: 'f', in: 0, out: 4 }, { id: 'k2', fileId: 'f', in: 1, out: 3 }]), 'k1');
+eq('dup ok', [d.ok, d.clips.map((x) => [x.id, x.in, x.out, x.rev]), d.at, d.len], [true, [['k1', 0, 4, false], ['k3', 0, 4, true], ['k2', 1, 3, false]], 4, 4]);
+eq('dup of reversed is forward', T.duplicateReversed([{ id: 'k1', fileId: 'f', in: 0, out: 4, rev: true, tr: { type: 'none', dur: 1 } }], 'k1').clips[1].rev, false);
+eq('dup missing', T.duplicateReversed([], 'k1').error, 'missing');
+const dl = T.duplicateReversed(T.normalizeClips([{ id: 'k1', fileId: 'f', in: 0, out: 2 }, { id: 'k2', fileId: 'f', in: 0, out: 3 }]), 'k1');
+eq('dup keeps later clip transition', dl.clips[2].tr.type, 'none');
+// ripple: items after the cut move by len; a cue spanning the cut grows; a dub spanning it keeps its length
+eq('ripple cues', T.rippleInsert([{ start: 1, end: 2 }, { start: 3, end: 4 }, { start: 1.5, end: 5 }], 2.5, 4, { end: 'end' }).items.map((x) => [x.start, x.end]), [[1, 2], [7, 8], [1.5, 9]]);
+eq('ripple dubs', T.rippleInsert([{ start: 1, duration: 2 }, { start: 3, duration: 1 }], 2, 4, { end: 'duration' }).items.map((x) => [x.start, x.duration]), [[1, 2], [7, 1]]);
+eq('ripple pictures', T.rippleInsert([{ start: 5, dur: 3 }], 2, 4, { end: 'dur' }).items.map((x) => [x.start, x.dur]), [[9, 3]]);
 // Ask AI: clip_op goes through the checked path
 const tl = { clips: T.normalizeClips([{ id: 'k1', fileId: 'f', in: 0, out: 5 }, { id: 'k2', fileId: 'f', in: 0, out: 4 }]), TL: T };
 const cues = [];
 let a = AI.applyEdits(cues, [{ op: 'clip_op', n: 2, effect: 'reverse' }], 9, false, { clips: tl.clips, TL: T, now: 0 });
 eq('ai clip_op applied', [a.applied.length, a.rejected.length, a.timeline && a.timeline[0] && a.timeline[0].op], [1, 0, 'clip_op']);
 eq('ai clip_op payload', a.timeline[0].n, [2]);
+a = AI.applyEdits(cues, [{ op: 'clip_op', n: 1, effect: 'reverse' }], 9, false, { clips: tl.clips, TL: T, now: 0 }); eq('ai reverse is a copy', [a.applied.length, a.timeline[0].effect], [1, 'reverse']);
+a = AI.applyEdits(cues, [{ op: 'clip_op', n: 1, effect: 'disable', on: true }], 9, false, { clips: tl.clips, TL: T, now: 0 }); eq('ai disable', [a.applied.length, a.timeline[0].on], [1, true]);
 a = AI.applyEdits(cues, [{ op: 'clip_op', n: 9, effect: 'reverse' }], 9, false, { clips: tl.clips, TL: T, now: 0 });
 eq('ai clip_op bad clip', a.rejected.map((q) => q.error), ['clipno']);
 a = AI.applyEdits(cues, [{ op: 'clip_op', n: 1, effect: 'zoom' }], 9, false, { clips: tl.clips, TL: T, now: 0 });
