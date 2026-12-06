@@ -23,7 +23,7 @@
     "FA_PYBRIDGE_FILES"
    ],
    "size": 899721,
-   "md5": "83db4d60261150aed9477b2a3e7a0ba8"
+   "md5": "580651d35d2f443a3ba224ec92c8aded"
   },
   "pyexamples": {
    "file": "chunks/pyexamples.js",
@@ -1291,8 +1291,8 @@
    "names": [
     "FaDocRender"
    ],
-   "size": 16101,
-   "md5": "1db5ca6d5c237052b7e376a79189e4f6"
+   "size": 19592,
+   "md5": "0c2cf4549da967ca1628f8b631746f01"
   },
   "docoffice": {
    "file": "chunks/docoffice.js",
@@ -2272,7 +2272,7 @@
   }
  },
  "core": {
-  "size": 7138020,
-  "md5": "43f1c5c30cd174cd5378fa16a3cba07e"
+  "size": 7196377,
+  "md5": "a896b5e781d41f880fc7c237dbef7343"
  }
 }

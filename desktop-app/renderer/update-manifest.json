@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-06T16:35:20.833Z",
+  "generatedAt": "2026-12-06T16:56:22.399Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
-    "renderer/bootstrap.js": "dbdd6c84de7c89b7bc79275ab59af8f5",
-    "renderer/floating-assistant.js": "aff81fd64cafd1c1e69aa8de33978f85",
-    "renderer/floating-assistant.min.js": "aff81fd64cafd1c1e69aa8de33978f85",
+    "renderer/bootstrap.js": "8bfcc4abd513de4448ad2b7678e8ab7f",
+    "renderer/floating-assistant.js": "7c53810b643e45b7c20b91344fcc004f",
+    "renderer/floating-assistant.min.js": "7c53810b643e45b7c20b91344fcc004f",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -113,7 +113,7 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "12801642aa3e4756f92e6d8075b2c7f3",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "60ce0bc13844bc89e442cb99904be586",
+    "main-ext.js": "8c9b582d06d41534af5d1de52f885f68",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
@@ -121,16 +121,16 @@
     "training-event-log.js": "e4131c2ee86900884ee5cdb9401a389d",
     "training-service-ipc.js": "2946cef747270f3f52107e3d9588dcdc",
     "training-service.js": "423be4723db872966191f1fa95b20f91",
-    "video-report-core.js": "870ce73b47a11edd6e5470e1f2e3b747",
-    "video-report-pipeline.js": "957688114a827b7cb84637f9173848e8",
+    "video-report-core.js": "078860c7aae46e4b883bb19ba13e4ffe",
+    "video-report-pipeline.js": "4ca983d46ea83b384403616cddb8cdb3",
     "video-report-py.js": "1a51d4da69ab0d7b68c0a070adc0bbc0",
-    "preload.js": "413bb316c7a151ff3ea0f87c45495189"
+    "preload.js": "dda6d4494740cd06421e25ac082f0477"
   },
   "sizes": {
     "renderer/index.html": 6401,
-    "renderer/bootstrap.js": 205282,
-    "renderer/floating-assistant.js": 19080246,
-    "renderer/floating-assistant.min.js": 19080246,
+    "renderer/bootstrap.js": 205537,
+    "renderer/floating-assistant.js": 19141406,
+    "renderer/floating-assistant.min.js": 19141406,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -237,7 +237,7 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 114095,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 184565,
+    "main-ext.js": 186248,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
@@ -245,9 +245,9 @@
     "training-event-log.js": 8543,
     "training-service-ipc.js": 4754,
     "training-service.js": 25521,
-    "video-report-core.js": 5427,
-    "video-report-pipeline.js": 5572,
+    "video-report-core.js": 7804,
+    "video-report-pipeline.js": 12779,
     "video-report-py.js": 19494,
-    "preload.js": 18217
+    "preload.js": 18709
   }
 }
