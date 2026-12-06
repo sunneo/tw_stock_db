@@ -170,7 +170,7 @@ def build_pptx(slides, out_path):
         slide = prs.slides.add_slide(blank)
         slide.shapes.add_picture(s["image"], Inches(0.4), Inches(0.4), width=Inches(8.4))
         tb = slide.shapes.add_textbox(Inches(9.0), Inches(0.4), Inches(4.0), Inches(6.7))
-        label = "第 %d 張｜%s – %s" % (s["index"], s["timeLabel"]["start"], s["timeLabel"]["end"])
+        label = "第 %d 張　%s – %s" % (s["index"], s["timeLabel"]["start"], s["timeLabel"]["end"])
         if s.get("cont"):
             label += "（續 %d/%d）" % s["cont"]
         body = s["text"] if s["text"] else "（此段沒有語音）"
@@ -209,7 +209,7 @@ def build_docx(plan, slides, out_path):
     doc.add_paragraph("影片長度：%s｜投影片：%d 張" % (plan["durationLabel"], len(slides)))
     doc.add_heading("投影片與逐字稿", level=2)
     for s in slides:
-        head = "第 %d 張（%s – %s）" % (s["index"], s["timeLabel"]["start"], s["timeLabel"]["end"])
+        head = "第 %d 張　%s – %s" % (s["index"], s["timeLabel"]["start"], s["timeLabel"]["end"])
         if s.get("cont"):
             head += "（續 %d/%d）" % s["cont"]
         doc.add_heading(head, level=3)

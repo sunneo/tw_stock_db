@@ -135,7 +135,8 @@ check('逐字稿優先：影格時間＝該頁第一段的起點', function () {
   assert.strictEqual(p.slides[1].frameOnly, true);
   assert.strictEqual(p.slides[2].start, 40);
   assert.strictEqual(p.slides[2].text, '甲'.repeat(170));
-  assert.strictEqual(p.slides[0].end, 39);
+  // 頁的時間範圍＝實際段落的起點到終點（第一頁的段落結束於 9 秒，不延伸到 39 秒的無字影格）
+  assert.strictEqual(p.slides[0].end, 9);
 });
 
 check('逐字稿優先：無一字頁（大量隨機長度段落，每張文字頁至少 minChars 字）', function () {
@@ -254,5 +255,35 @@ if (realSegs) {
   console.log('[實測｜真實樣本 12 段 35.67 秒]\n  ' + rows.join('\n  '));
   console.log('[合成長稿（真實段落×40，時間往後推，僅供看分布）]\n  ' + longRows.join('\n  '));
 }
+
+// ===== 回歸（2026-12-07）：長逐字稿不能併成一頁、每頁時間範圍是實際段落、每頁秒數上限生效 =====
+const CAP = { sentence: 160, normal: 160, summary: 400 };
+const MINC = { sentence: 0, normal: 8, summary: 20 };
+const SECS = { sentence: 30, normal: 60, summary: 120 };
+const LONG_A = synthSegs(SRC_SEGS, 60);            // 真實段落×60（約 31 分鐘）
+const LONG_A_DUR = SRC_DUR * 60;
+const sentE = 'Today we are going to learn about the present perfect tense and how it is used in everyday speech. ';
+const LONG_E = [{ start: 0, end: 1800, text: sentE.repeat(108) }];   // 一段 30 分鐘、約 9000 字（使用者回報的樣子）
+const enB = 'the quick brown fox jumps over the lazy dog and then the dog wakes up and looks around the room for food ';
+const LONG_B = []; for (let k = 0; k < 60; k++) LONG_B.push({ start: k * 20, end: k * 20 + 18, text: enB.repeat(3) });
+[['真實段落×60', LONG_A, LONG_A_DUR], ['單段30分鐘', LONG_E, 1800], ['英文長段×60', LONG_B, 1200]].forEach(function (c) {
+  ['sentence', 'normal', 'summary'].forEach(function (d) {
+    check('回歸 ' + c[0] + ' ' + d + '：每頁字數有上限（多段頁 ≤ 上限＋minChars；單段頁 ≤ 2×上限）、每頁秒數 ≤ 上限、頁範圍不重疊、文字一字不漏', function () {
+      const p = C.buildTranscriptPlan(c[1], c[2], { detail: d });
+      const txt = p.slides.filter(function (x) { return !x.frameOnly; });
+      txt.forEach(function (x) {
+        const L = TLen(x.text);
+        if (x.units > 1) assert.ok(L <= CAP[d] + MINC[d], c[0] + ' ' + d + ' 多段一頁 ' + L + ' 字超過上限');
+        else assert.ok(L <= 2 * CAP[d], c[0] + ' ' + d + ' 單段一頁 ' + L + ' 字超過 2×上限（應切句或切詞）');
+        assert.ok(x.end - x.start <= SECS[d] + 1e-6, c[0] + ' ' + d + ' 一頁 ' + (x.end - x.start).toFixed(2) + ' 秒超過 ' + SECS[d]);
+        assert.ok(x.end >= x.start, '頁範圍倒置');
+      });
+      for (let i = 1; i < txt.length; i++) assert.ok(txt[i - 1].end <= txt[i].start + 1e-6, '相鄰頁範圍重疊：' + txt[i - 1].end + ' > ' + txt[i].start);
+      assert.strictEqual(txt.map(function (x) { return x.text; }).join('').replace(/\s+/g, ''), c[1].map(function (s) { return String(s.text).trim(); }).join('').replace(/\s+/g, ''), '文字漏掉或重複');
+      assert.ok(p.slides.length > 1 || c[1].length === 1, '不該整支影片一頁');
+      if (c[2] > 600) txt.forEach(function (x) { assert.ok(x.end - x.start < c[2] / 4, '一頁涵蓋太多時間：' + (x.end - x.start).toFixed(0) + ' 秒'); });
+    });
+  });
+});
 
 console.log('video_report_core: ' + n + ' 項通過');
