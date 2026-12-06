@@ -4,7 +4,7 @@
 // Lines are named by their NUMBER in the list the model was shown (1-based, in time order) or by their id ("c3"); numbers are resolved against the list as it was BEFORE the batch, so an earlier action never renumbers a later one.
 (function (root, factory) { if (typeof module === 'object' && module.exports) { module.exports = factory(require('./video_edit_core.js')); } else { root.TwVideoEditAi = factory(root.TwVideoEdit); } }(typeof self !== 'undefined' ? self : this, function (core) {
   'use strict';
-  var OPS = ['set_text', 'set_time', 'add_cue', 'remove_cue', 'shift', 'replace_text', 'merge', 'translate', 'add_tts_dub', 'transcribe', 'split', 'remove_range', 'remove_clip', 'set_transition', 'add_video', 'add_picture', 'add_sound'], MAX_EDITS = 200, MAX_JOBS = 40;
+  var OPS = ['set_text', 'set_time', 'add_cue', 'remove_cue', 'shift', 'replace_text', 'merge', 'translate', 'add_tts_dub', 'transcribe', 'split', 'remove_range', 'remove_clip', 'set_transition', 'clip_op', 'add_video', 'add_picture', 'add_sound'], MAX_EDITS = 200, MAX_JOBS = 40;
   function isObj(x) { return x && typeof x === 'object' && !Array.isArray(x); }
   function str(x, n) { return String(x == null ? '' : x).slice(0, n || 500); }
   function num(x) { if (typeof x === 'number') { return isFinite(x) ? x : null; } var s = String(x == null ? '' : x).trim().replace(/\s*(?:秒|s|sec|seconds?)$/i, ''), neg = /^-/.test(s), t = core.parseT(s.replace(/^[-+]/, '')); return t === null ? null : neg ? -t : t; }
@@ -27,6 +27,7 @@
     else if (op === 'remove_range') { o.start = num(e.start); o.end = num(e.end); }
     else if (op === 'remove_clip') { o.n = ref(e.n != null ? e.n : e.clip); }
     else if (op === 'set_transition') { o.n = String(e.n != null ? e.n : e.clip).trim().toLowerCase() === 'all' ? 'all' : ref(e.n != null ? e.n : e.clip); o.type = str(e.type, 20).trim(); if (e.dur !== undefined) { o.dur = num(e.dur); } }
+    else if (op === 'clip_op') { o.n = ref(e.n != null ? e.n : e.clip); o.effect = str(e.effect, 20).trim(); if (typeof e.on === 'boolean') { o.on = e.on; } }
     else if (op === 'add_picture' || op === 'add_sound') { if (e.at !== undefined) { o.at = num(e.at); } }
     return o;
   }
@@ -49,6 +50,7 @@
       '- {"op":"transcribe","start":"0:30","end":"1:00","every":10,"lang":"zh"}   (recognize the speech of that stretch of the video and ADD the lines; start default 0, end default the end of the video, or "secs" = how long from start; "every" optional: one separate job per N seconds; lang optional: zh en ja ko; it runs in the job queue, it is not instant)\n' +
       '- {"op":"split","at":"0:30"}   (cut the clip at that timeline time into two)\n- {"op":"remove_range","start":"0:10","end":"0:20"}   (take that stretch OUT of the video; what follows moves up)\n- {"op":"remove_clip","n":2}   (remove clip number 2 of the timeline)\n' +
       '- {"op":"set_transition","n":2,"type":"circle-open","dur":1}   (transition INTO clip n, n >= 2, or "all"; type: none fade fade-white dissolve slide-left slide-right slide-up slide-down push-left push-right push-up push-down wipe-left wipe-right wipe-up wipe-down split-h split-v circle-open circle-close blinds zoom; dur 0.2-3 s)\n' +
+      '- {"op":"clip_op","n":2,"effect":"reverse"}   (effect on clip n: reverse (plays backwards) / flipH / flipV (mirror) / rot90 (turn 90 degrees clockwise) / mute (its own sound off); "on": true or false sets it, left out = toggle)\n' +
       '- {"op":"add_video"} / {"op":"add_picture","at":"0:05"} / {"op":"add_sound","at":"0:05"}   (opens the file picker for the user to choose the file: merge another video at the end / overlay a picture / add a sound)\n' +
       'Line numbers are the numbers in the list. Do not invent actions. If the request cannot be done with these actions, return {"say":"why","edits":[]}.';
     return { system: system, user: 'Transcript:\n' + (cueLines(cues) || '(empty)') + tlInfo + '\n\nRequest: ' + String(text || '') };
@@ -101,7 +103,7 @@
         e.items.forEach(function (it) { var tid = resolve(it.n); if (!tid) { return no({ op: 'translate', n: it.n }, 'missing'); } var rr = core.updateCue(cur, tid, { text: it.text }, dur); if (!rr.ok) { return no({ op: 'translate', n: it.n }, rr.error); } cur = rr.cues; done++; });
         if (done) { ok(e, W('整批改寫 ', 'rewrote ') + done + W(' 句', ' lines')); }
       }
-      else if (e.op === 'split' || e.op === 'remove_range' || e.op === 'remove_clip' || e.op === 'set_transition' || e.op === 'add_video' || e.op === 'add_picture' || e.op === 'add_sound') {
+      else if (e.op === 'split' || e.op === 'remove_range' || e.op === 'remove_clip' || e.op === 'set_transition' || e.op === 'clip_op' || e.op === 'add_video' || e.op === 'add_picture' || e.op === 'add_sound') {
         // timeline actions run AFTER the transcript edits, in the order given; each is checked against the clips as the earlier ones leave them (sim)
         if (e.op === 'add_video' || e.op === 'add_picture' || e.op === 'add_sound') {
           if (!sim || !sim.length) { return no(e, 'notl'); } var at0 = e.at != null ? e.at : (tlctx && tlctx.now != null ? tlctx.now : 0); if (at0 < 0) { return no(e, 'negative'); }
@@ -118,6 +120,10 @@
           var tr = { type: e.type }; if (e.dur != null) { tr.dur = e.dur; }
           idx.forEach(function (ci) { var rt = TL.setTransition(sim, sim[ci - 1].id, tr); if (rt.ok) { sim = rt.clips; } });
           timeline.push({ op: 'set_transition', n: idx, type: e.type, dur: e.dur != null ? e.dur : null }); ok(e, W('轉場 ', 'Transition ') + e.type + W(' → 片段 ', ' into clip ') + (e.n === 'all' ? W('全部(', 'all (') + idx.length + ')' : e.n) + (e.dur != null ? ' ' + e.dur + 's' : ''));
+        } else if (e.op === 'clip_op') {
+          if (typeof e.n !== 'number' || e.n < 1 || e.n > sim.length) { return no(e, 'clipno'); }
+          var on2 = typeof e.on === 'boolean' ? e.on : undefined, rc2 = TL.applyOp(sim, sim[e.n - 1].id, e.effect, on2); if (!rc2.ok) { return no(e, 'effect'); }
+          sim = rc2.clips; timeline.push({ op: 'clip_op', n: [e.n], effect: e.effect, on: on2 === undefined ? null : on2 }); ok(e, W('片段 ', 'Clip ') + e.n + ' ' + e.effect + (on2 === undefined ? '' : (on2 ? ' on' : ' off')));
         } else {
           var a1, b1, st1 = TL.starts(sim);
           if (e.op === 'remove_clip') { if (typeof e.n !== 'number' || e.n < 1 || e.n > sim.length) { return no(e, 'clipno'); } a1 = st1[e.n - 1]; b1 = a1 + (sim[e.n - 1].out - sim[e.n - 1].in); } else { a1 = e.start; b1 = e.end; }

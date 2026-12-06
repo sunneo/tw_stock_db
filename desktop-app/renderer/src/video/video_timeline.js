@@ -8,6 +8,8 @@
 (function (root, factory) { if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.TwVideoTimeline = factory(); } }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   var MAX_CLIPS = 100, MAX_OVERLAYS = 50, MIN_LEN = 0.1, EDGE = 0.05, TR_MIN = 0.2, TR_MAX = 3, TR_DEFAULT = 1;
+  // per-clip effects (no speed: the timeline time of a clip is its length, so the transcript/dubs/overlays keep their places)
+  var ROTS = [0, 90, 180, 270], EFFECTS = ['reverse', 'flipH', 'flipV', 'rot90', 'mute'];
   // [id, zh, en]
   var TRANSITION_LIST = [
     ['none', '無', 'None'], ['fade', '淡入淡出(經過黑色)', 'Fade (through black)'], ['dissolve', '交叉淡化', 'Cross dissolve'], ['fade-white', '淡入淡出(經過白色)', 'Fade (through white)'],
@@ -32,7 +34,7 @@
     (Array.isArray(list) ? list : []).forEach(function (c) {
       if (!c || out.length >= MAX_CLIPS) { return; } var a = +c.in, b = +c.out; if (!isFinite(a) || !isFinite(b) || a < 0 || b - a < MIN_LEN) { return; }
       var id = typeof c.id === 'string' && /^k\d+$/.test(c.id) && !seen[c.id] ? c.id : null; if (id) { seen[id] = 1; }
-      out.push({ id: id, fileId: c.fileId == null ? null : String(c.fileId), name: String(c.name || '').slice(0, 120), in: r3(a), out: r3(b), tr: cleanTr(c.tr) });
+      out.push({ id: id, fileId: c.fileId == null ? null : String(c.fileId), name: String(c.name || '').slice(0, 120), in: r3(a), out: r3(b), tr: cleanTr(c.tr), rev: !!c.rev, flipH: !!c.flipH, flipV: !!c.flipV, rot: ROTS.indexOf(+c.rot) >= 0 ? +c.rot : 0, mute: !!c.mute });
     });
     out.forEach(function (c, i) { if (!c.id) { var n = 0; out.forEach(function (x) { if (x.id) { n = Math.max(n, +x.id.slice(1)); } }); do { n++; } while (seen['k' + n]); c.id = 'k' + n; seen[c.id] = 1; } if (i === 0) { c.tr = { type: 'none', dur: TR_DEFAULT }; } });
     return out;
@@ -51,7 +53,10 @@
   function splitAt(clips, t) {
     if (clips.length >= MAX_CLIPS) { return { ok: false, error: 'full', clips: clips }; } var loc = locate(clips, t); if (!loc) { return { ok: false, error: 'empty', clips: clips }; }
     var c = clips[loc.i]; if (loc.local < EDGE || len(c) - loc.local < EDGE) { return { ok: false, error: 'edge', clips: clips }; }
-    var b = { id: nextId(clips, 'k'), fileId: c.fileId, name: c.name, in: loc.src, out: c.out, tr: { type: 'none', dur: TR_DEFAULT } }, a = Object.assign({}, c, { out: loc.src });
+    // a reversed clip plays its source from out down to in: the first half (played first) is the source part [out - local, out]
+    var a, b = { id: nextId(clips, 'k'), tr: { type: 'none', dur: TR_DEFAULT } };
+    if (c.rev) { a = Object.assign({}, c, { in: r3(c.out - loc.local) }); b = Object.assign({}, c, b, { in: c.in, out: r3(c.out - loc.local) }); }
+    else { a = Object.assign({}, c, { out: loc.src }); b = Object.assign({}, c, b, { in: loc.src, out: c.out }); }
     var next = clips.slice(); next.splice(loc.i, 1, a, b); return { ok: true, clips: next, id: b.id };
   }
   // take out [a, b] of the timeline (the clips after it move up). Returns the new list; error 'all' when nothing would be left.
@@ -69,6 +74,25 @@
     if (clips.length >= MAX_CLIPS) { return { ok: false, error: 'full', clips: clips }; }
     var one = normalizeClips([{ fileId: c.fileId, name: c.name, in: c.in == null ? 0 : c.in, out: c.out, tr: c.tr }]); if (!one.length) { return { ok: false, error: 'range', clips: clips }; }
     one[0].id = nextId(clips, 'k'); return { ok: true, clips: clips.concat(one), id: one[0].id };
+  }
+  // effects of a clip: reverse (plays backwards), flipH / flipV (mirror), rot90 (turn 90° clockwise), mute (its own sound off). `on` sets a flag to a value; without it the flag is toggled. Error 'missing' | 'effect'.
+  function applyOp(clips, id, effect, on) {
+    var i = -1; clips.forEach(function (c, k) { if (c.id === id) { i = k; } }); if (i < 0) { return { ok: false, error: 'missing', clips: clips }; }
+    if (EFFECTS.indexOf(effect) < 0) { return { ok: false, error: 'effect', clips: clips }; }
+    var c = clips[i], p = {};
+    if (effect === 'rot90') { p.rot = ((c.rot || 0) + 90) % 360; }
+    else { var key = effect === 'reverse' ? 'rev' : effect === 'mute' ? 'mute' : effect; p[key] = typeof on === 'boolean' ? on : !c[key]; }
+    var next = clips.slice(); next[i] = Object.assign({}, c, p); return { ok: true, clips: next };
+  }
+  function clipHasOps(c) { return !!(c && (c.rev || c.flipH || c.flipV || c.mute || c.rot)); }
+  // the source time of a clip at `u` seconds into it (forward: in + u; reversed: out - u)
+  function srcAt(c, u) { return r3(c.rev ? c.out - u : c.in + u); }
+  // draws one frame (a canvas/bitmap of the frame size W×H) into ctx with the clip's flips and turn; no effect = the plain stretch to W×H (as before)
+  function drawClip(ctx, src, W, H, c) {
+    if (!src) { return; } var rot = (c && c.rot) || 0, fh = !!(c && c.flipH), fv = !!(c && c.flipV);
+    if (!rot && !fh && !fv) { ctx.drawImage(src, 0, 0, W, H); return; }
+    var odd = rot === 90 || rot === 270, dw = odd ? H : W, dh = odd ? W : H;   // a turned frame is drawn with its sides swapped, so it fills the W×H frame again
+    ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(rot * Math.PI / 180); ctx.scale(fh ? -1 : 1, fv ? -1 : 1); ctx.drawImage(src, -dw / 2, -dh / 2, dw, dh); ctx.restore();
   }
   function setTransition(clips, id, tr) {
     var i = -1; clips.forEach(function (c, k) { if (c.id === id) { i = k; } }); if (i < 0) { return { ok: false, error: 'missing', clips: clips }; } if (i === 0) { return { ok: false, error: 'first', clips: clips }; }
@@ -156,5 +180,5 @@
     ctx.restore();
   }
 
-  return { TRANSITIONS: TRANSITIONS, TRANSITION_LIST: TRANSITION_LIST, TR_MIN: TR_MIN, TR_MAX: TR_MAX, TR_DEFAULT: TR_DEFAULT, MIN_LEN: MIN_LEN, EDGE: EDGE, normalizeClips: normalizeClips, fromVideo: fromVideo, total: total, starts: starts, locate: locate, splitAt: splitAt, removeRange: removeRange, append: append, setTransition: setTransition, windowOf: windowOf, transitionAt: transitionAt, rippleRemove: rippleRemove, normalizeOverlays: normalizeOverlays, addOverlay: addOverlay, updateOverlay: updateOverlay, removeOverlay: removeOverlay, activeOverlays: activeOverlays, drawTransition: drawTransition };
+  return { TRANSITIONS: TRANSITIONS, TRANSITION_LIST: TRANSITION_LIST, TR_MIN: TR_MIN, TR_MAX: TR_MAX, TR_DEFAULT: TR_DEFAULT, MIN_LEN: MIN_LEN, EDGE: EDGE, normalizeClips: normalizeClips, fromVideo: fromVideo, total: total, starts: starts, locate: locate, splitAt: splitAt, removeRange: removeRange, append: append, setTransition: setTransition, applyOp: applyOp, clipHasOps: clipHasOps, srcAt: srcAt, drawClip: drawClip, EFFECTS: EFFECTS, ROTS: ROTS, windowOf: windowOf, transitionAt: transitionAt, rippleRemove: rippleRemove, normalizeOverlays: normalizeOverlays, addOverlay: addOverlay, updateOverlay: updateOverlay, removeOverlay: removeOverlay, activeOverlays: activeOverlays, drawTransition: drawTransition };
 }));

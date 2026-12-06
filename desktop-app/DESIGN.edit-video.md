@@ -31,6 +31,15 @@
 - 驗證:`node scripts/video-tests/video_timeline.test.js`(純函式)、`scripts/eval/video_timeline.eval.js`(真 Electron+真 mediabunny:分割、刪除、合併、轉場、疊圖、插聲音、播放跨片段、輸出 MP4 的長度與畫面;AAC 音軌在該環境編不起來,所以音軌混合只驗到「退回無聲」)。
 - 未做:轉場在編輯器內的真實預覽、片段排序(拖曳)、片段內縮放/速度、圖片動畫。
 
+## 片段效果與復原／重做(`video_timeline.js` `applyOp`／`drawClip`,`video_edit_ui.js`)
+- **效果是片段的旗標**:`rev`(倒轉)、`flipH`／`flipV`(水平／垂直翻轉)、`rot`(0/90/180/270,順時針)、`mute`(該片段自己的聲音關掉;配音不受影響)。**沒有變速**:片段在時間軸上的長度就是來源範圍的長度,逐字稿、配音、疊圖的時間才不會跟著動。
+- **倒轉的實作**:輸出時(`_videoRenderTimeline`)倒轉片段的每一格用 mediabunny `CanvasSink.getCanvas` 依來源時間逐格讀(不能讓解碼器倒著跑);音軌用同一段來源音訊的時間反轉副本(`_videoTimelineAudio`)。**預覽不倒轉**(`<video>` 無法可靠倒著播),物件列的片段名稱後面標 ⏪。翻轉、旋轉、靜音預覽有效(CSS transform／muted)。
+- **切分與刪除**:倒轉片段切開時,先播的那一半是來源的後段(`splitAt` 依 `rev` 換算),兩半都保留效果。
+- **作用對象**:工具列的按鈕作用在播放位置所在的片段;Ask AI 與 agent 用片段編號(`clip_op`,工具 `video_clip_op`,`on` 可明確設定,不給就切換)。
+- **復原／重做**:每個會改變時間軸的動作(剪輯、刪除、轉場、效果、逐字稿時間、配音、圖片)都進 `editHist`(快照只含 JSON 的清單,沒有影片位元組),**最多 50 步**;重做堆疊 `editRedo` 最多 50 步,新的編輯清掉重做。按鈕在沒有可復原／重做時停用;快捷鍵 Ctrl+Z、Ctrl+Y 或 Ctrl+Shift+Z(焦點在編輯器內、不在文字框裡時)。協作中不提供重做(復原沿用原來的共用文件邏輯)。
+- **沒有統一**:逐字稿分頁裡的 ↶／↷ 仍是它自己的堆疊(只管文字);時間軸的復原不會把逐字稿文字的編輯倒回去,只還原當時快照裡的逐字稿。
+- 驗證:`node scripts/video-tests/video_effects.test.js`(純函式:旗標、切分／刪除倒轉片段、來源時間、畫格變換、Ask AI 的 clip_op)。UI 與實際輸出的倒轉**未實機驗證**。
+
 ## Ask AI 的時間軸動作
 封閉動作新增:`transcribe`{start,end|secs,every,lang}(**只產生請求**,套用時每一段在「工作佇列」排一個辨識工作,不是當場跑;`every` 把範圍切成每 N 秒一個工作,最多 40 個)、`split`{at}、`remove_range`{start,end}、`remove_clip`{n}、`set_transition`{n|'all',type,dur}、`add_video`/`add_picture`{at}/`add_sound`{at}(開檔案選擇,由使用者選檔)、以及原有的 `add_tts_dub`(可給 text+start+lang,不一定要引用某一句)。
 - `applyEdits(…, tlctx={clips, TL, now})` 逐項用 `TwVideoTimeline` 驗證:時間軸動作依序在「前面的動作做完之後的片段」上檢查(邊緣、範圍、轉場名稱、片段編號),壞的退回並說明。時間軸動作在逐字稿動作**之後**執行。

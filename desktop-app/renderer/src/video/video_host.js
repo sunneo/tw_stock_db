@@ -117,14 +117,19 @@
             const bitmaps = {}; for (const ov of ovs) { if (ov.fileId && !bitmaps[ov.fileId]) { try { const r = await self.fileCache.get(ov.fileId); bitmaps[ov.fileId] = r ? await createImageBitmap(r.blob) : null; } catch (_) { bitmaps[ov.fileId] = null; } } }
             const hold = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }, sinks = {};
             const sinkOf = (fid) => sinks[fid] || (sinks[fid] = new MB.CanvasSink(srcs[fid].track, { width: W, height: H, fit: 'fill' }));
-            const still = async (c, atEnd) => { const f = await sinkOf(c.fileId).getCanvas(atEnd ? Math.max(c.in, c.out - 0.05) : c.in), h = hold(); if (f) h.getContext('2d').drawImage(f.canvas, 0, 0, W, H); return h; };
+            // a still of the first (atEnd false) or last (atEnd true) picture a clip shows on the timeline; a reversed clip shows its source backwards
+            const still = async (c, atEnd) => { const L = c.out - c.in, s = Math.min(Math.max(c.in, TL.srcAt(c, atEnd ? L : 0)), Math.max(c.in, c.out - 0.05)), f = await sinkOf(c.fileId).getCanvas(s), h = hold(); if (f) TL.drawClip(h.getContext('2d'), f.canvas, W, H, c); return h; };
             let cur = null, curI = -1, last = null, frameCv = null, fx = {};   // fx[i] = { prevLast, nextFirst } of the cut into clip i
-            const openCursor = (i) => { if (cur) cur.close(); const c = clips[i]; cur = self._videoClipCursor(sinkOf(c.fileId), c.in, c.out); curI = i; last = null; };
+            const openCursor = (i) => { if (cur) cur.close(); cur = null; const c = clips[i]; if (!c.rev) { cur = self._videoClipCursor(sinkOf(c.fileId), c.in, c.out); } curI = i; last = null; };
             let pc = 0;
             const encode = (audio) => { const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d'); frameCv = hold(); fx = {}; cur = null; curI = -1; last = null; return self._encodeCanvasFramesToMp4(canvas, Math.max(1, Math.ceil(total * FPS)), FPS, async (n) => {
                 if (canceled) throw new Error('canceled');
-                const t = Math.min(total - 1e-6, n / FPS), loc = TL.locate(clips, t); if (loc.i !== curI) openCursor(loc.i);
-                const f = await cur.advanceTo(loc.src); if (f) last = f; const fc = frameCv.getContext('2d'); fc.clearRect(0, 0, W, H); if (last) fc.drawImage(last.canvas, 0, 0, W, H);
+                const t = Math.min(total - 1e-6, n / FPS), loc = TL.locate(clips, t), lc = clips[loc.i]; if (loc.i !== curI) openCursor(loc.i);
+                let srcCv = null;
+                if (lc.rev) {   // a reversed clip: each picture is read at its own source time (no cursor runs backwards)
+                    const s = Math.min(Math.max(lc.in, TL.srcAt(lc, loc.local)), Math.max(lc.in, lc.out - 0.05)), f = await sinkOf(lc.fileId).getCanvas(s); srcCv = f ? f.canvas : null;
+                } else { const f = await cur.advanceTo(loc.src); if (f) last = f; srcCv = last ? last.canvas : null; }
+                const fc = frameCv.getContext('2d'); fc.clearRect(0, 0, W, H); TL.drawClip(fc, srcCv, W, H, lc);
                 const tr = TL.transitionAt(clips, t);
                 if (tr) {
                     if (!fx[tr.i]) fx[tr.i] = { prevLast: await still(clips[tr.i - 1], true), nextFirst: await still(clips[tr.i], false) };
@@ -149,15 +154,21 @@
     // one stereo 48 kHz track for the whole timeline: each clip's own sound at its place (faded out/in around a transition), plus the dubs
     M._videoTimelineAudio = async function (clips, st, total, srcs, dubs, report) {
         const TL = window.TwVideoTimeline, SR = 48000, Off = window.OfflineAudioContext; if (!Off) return null;
-        const off = new Off(2, Math.max(1, Math.ceil(total * SR)), SR); let any = false; const decoded = {};
+        const off = new Off(2, Math.max(1, Math.ceil(total * SR)), SR); let any = false; const decoded = {}, reversed = {};
         for (let i = 0; i < clips.length; i++) {
-            const c = clips[i]; if (decoded[c.fileId] === undefined) { try { decoded[c.fileId] = await this._decodeAudioBuffer(srcs[c.fileId].rec.blob); } catch (_) { decoded[c.fileId] = null; } }
-            const buf = decoded[c.fileId]; if (!buf) continue; any = true;
+            const c = clips[i]; if (c.mute) continue;   // a muted clip keeps its picture but its own sound is left out
+            if (decoded[c.fileId] === undefined) { try { decoded[c.fileId] = await this._decodeAudioBuffer(srcs[c.fileId].rec.blob); } catch (_) { decoded[c.fileId] = null; } }
+            let buf = decoded[c.fileId]; if (!buf) continue; any = true;
+            let at = c.in;   // where in the buffer the clip starts (a reversed clip reads the time-reversed copy of the file's sound)
+            if (c.rev) {
+                if (!reversed[c.fileId]) { const rb = off.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate); for (let ch = 0; ch < buf.numberOfChannels; ch++) { const d = buf.getChannelData(ch), r = rb.getChannelData(ch), n = d.length; for (let k = 0; k < n; k++) r[k] = d[n - 1 - k]; } reversed[c.fileId] = rb; }
+                buf = reversed[c.fileId]; at = buf.duration - c.out;
+            }
             const src = off.createBufferSource(), g = off.createGain(); src.buffer = buf; src.connect(g); g.connect(off.destination); const len = c.out - c.in;
             const wIn = TL.windowOf(clips, i), wOut = TL.windowOf(clips, i + 1);
             if (wIn) { g.gain.setValueAtTime(0, st[i]); g.gain.linearRampToValueAtTime(1, st[i] + wIn.dur / 2); }
             if (wOut) { g.gain.setValueAtTime(1, Math.max(st[i], st[i] + len - wOut.dur / 2)); g.gain.linearRampToValueAtTime(0, st[i] + len); }
-            src.start(st[i], c.in, len);
+            src.start(st[i], at, len);
         }
         for (const d of (dubs || [])) { try { const b = await this._decodeAudioBuffer(d.blob), s = off.createBufferSource(); s.buffer = b; s.connect(off.destination); s.start(Math.max(0, d.start)); any = true; } catch (_) { report(T('有一個配音讀不到,略過', 'A dub could not be read: skipped')); } }
         return any ? off.startRendering() : null;

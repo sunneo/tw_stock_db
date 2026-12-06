@@ -30,6 +30,7 @@
   // ---- the editor's actions <-> the app's agent tools (video_*): the SAME closed actions, so the chat agent, the offline trainer, the plan templates and the CoLU catalog all drive the editor through one vocabulary
   var STR = { type: 'string' }, TIME = { type: 'string', description: 'seconds or m:ss(.s) on the timeline' };
   var TOOLS = {
+    video_clip_op: { op: 'clip_op', desc: '對影片編輯器裡第 n 個片段做效果:reverse 倒轉、flipH 水平翻轉、flipV 垂直翻轉、rot90 順時針轉 90 度、mute 關掉該片段自己的聲音。on 給 true/false 就設成那個狀態,不給就切換。預覽不倒轉,輸出的影片才會倒轉。回傳 {ok: true, applied: [], clips: 3, total: 12.5}', props: { n: { type: 'number', description: 'clip number, 1-based' }, effect: { type: 'string', enum: ['reverse', 'flipH', 'flipV', 'rot90', 'mute'] }, on: { type: 'boolean', description: 'optional: set the state explicitly' } }, required: ['n', 'effect'] },
     video_split: { op: 'split', desc: '在影片編輯器的時間軸上,把播放位置(或指定時間 at)的片段切成兩段。回傳 {ok: true, applied: [], clips: 2, total: 12.5}', props: { at: TIME } },
     video_cut_range: { op: 'remove_range', desc: '把影片編輯器時間軸上 start 到 end 之間的影片整段拿掉,後面的內容(逐字稿、配音、圖片)往前接。回傳 {ok: true, applied: [], clips: 2, total: 12.5}', props: { start: TIME, end: TIME }, required: ['start', 'end'] },
     video_cut_line: { op: 'remove_cue', desc: '把影片編輯器逐字稿第 n 句整句刪掉。回傳 {ok: true, applied: [], lines: 4, total: 12.5}', props: { n: { type: 'integer', description: 'line number, 1-based' } }, required: ['n'] },
@@ -41,7 +42,7 @@
     video_shift_lines: { op: 'shift', desc: '把影片編輯器的逐字稿整體提早(負數)或延後 seconds 秒。回傳 {ok: true, applied: [], lines: 5, total: 12.5}', props: { seconds: { type: 'number' } }, required: ['seconds'] },
     video_add_media: { op: 'add_video', desc: '在影片編輯器加入素材:kind=video 接在時間軸最後(合併)、picture 在 at 秒疊一張圖、sound 在 at 秒加一段聲音;會開檔案選擇讓使用者挑檔。回傳 {ok: true, applied: [], clips: 2, total: 12.5}', props: { kind: { type: 'string', enum: ['video', 'picture', 'sound'] }, at: TIME }, required: ['kind'] }
   };
-  var ARG_KEYS = { split: ['at'], remove_range: ['start', 'end'], remove_clip: ['n'], remove_cue: ['n'], set_transition: ['n', 'type', 'dur'], transcribe: ['start', 'end', 'secs', 'every', 'lang'], add_tts_dub: ['n', 'text', 'start', 'lang', 'voice'], set_text: ['n', 'text'], shift: ['seconds'], add_video: [], add_picture: ['at'], add_sound: ['at'] };
+  var ARG_KEYS = { clip_op: ['n', 'effect', 'on'], split: ['at'], remove_range: ['start', 'end'], remove_clip: ['n'], remove_cue: ['n'], set_transition: ['n', 'type', 'dur'], transcribe: ['start', 'end', 'secs', 'every', 'lang'], add_tts_dub: ['n', 'text', 'start', 'lang', 'voice'], set_text: ['n', 'text'], shift: ['seconds'], add_video: [], add_picture: ['at'], add_sound: ['at'] };
   function toOp(name, args) {
     var t = TOOLS[name]; if (!t) { return null; } var a = args || {}, op = t.op;
     if (name === 'video_add_media') { op = a.kind === 'picture' ? 'add_picture' : a.kind === 'sound' ? 'add_sound' : 'add_video'; }
