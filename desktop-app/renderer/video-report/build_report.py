@@ -28,9 +28,11 @@ BOX_W_PT = (4.0 - 0.2) * 72
 BOX_H_PT = (6.7 - 0.2) * 72
 
 
-def pick_font(exists=os.path.exists):
-    # 微軟正黑體檔案在本機就用它；不在（例如非 Windows）就用第一個退路字型
-    return PREFERRED_FONT if exists(FONT_FILE_HINT) else FALLBACK_FONTS[0]
+def pick_font(exists=os.path.exists, platform=sys.platform):
+    # 微軟正黑體檔案在本機就用它；不在就依平台退路：macOS 用 PingFang TC，其他（Linux 等）用 Noto Sans CJK TC
+    if exists(FONT_FILE_HINT):
+        return PREFERRED_FONT
+    return FALLBACK_FONTS[0] if platform == "darwin" else FALLBACK_FONTS[1]
 
 
 FONT = pick_font()

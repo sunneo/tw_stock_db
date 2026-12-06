@@ -1,7 +1,15 @@
 # 影片報告（命令列）：影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf
 
 每支影片產出三個同名檔（pdf 由 pptx 經 LibreOffice 轉出，頁數＝投影片數）。
-入口是 `scripts/video-report.js`；單檔流程在 `renderer/video-report/pipeline.js`（放在 renderer/ 底下是為了熱更新能送到舊安裝版）。
+入口是 `scripts/video-report.js`；單檔流程的原始碼在 `renderer/video-report/pipeline.js`。建置時 `build-assistant.js` 會把它產生成根目錄的扁平副本 `video-report-pipeline.js`（連同 `video-report-core.js`、`video-report-py.js`），桌面版主行程用的是這些根目錄檔（子資料夾的 .js 不會熱更新，所以要扁平）。不要手改根目錄副本。
+
+## 0. 遠端套件（一鍵產生）
+
+```
+node scripts/video-report/make-remote-kit.js --out <資料夾> [--force]
+```
+
+會把下面第 1 節的檔案（保持相對位置）加上 `README.md`（遠端用，來源在 `kit/README.md`）、`run-batch.ps1`（兩階段批次，可續跑）與 `KIT-FILES.txt` 複製到該資料夾。清單與 require 檢查在 `kit-manifest.js`，測試是 `kit-manifest.test.js`。
 
 ## 1. 要複製到遠端主機的檔案
 
@@ -18,7 +26,7 @@ renderer/video-report/video_report_core.js
 renderer/src/media/video_report_batch_core.js
 ```
 
-`video_report_core.js` 與 `video_report_batch_core.js` 是純 JavaScript，不依賴其他檔案。`renderer/video-report/` 整個資料夾（含 run-one.js 與 test）是遠端需要的執行檔；熱更新也是送這個資料夾。
+`video_report_core.js` 與 `video_report_batch_core.js` 是純 JavaScript，不依賴其他檔案。`renderer/video-report/` 的 .py 與 pipeline.js 是遠端需要的執行檔；桌面版熱更新送的是建置產生的根目錄扁平檔（見上段），不是這個資料夾。
 
 ## 2. 相依套件
 

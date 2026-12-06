@@ -49,6 +49,13 @@ class FitTest(unittest.TestCase):
         self.assertAlmostEqual(B.LINE_SPACING, 1.15)
         self.assertIn(B.FONT, [B.PREFERRED_FONT] + B.FALLBACK_FONTS)
 
+    def test_pick_font_fallbacks(self):
+        # 有微軟正黑體就用它
+        self.assertEqual(B.pick_font(lambda p: True, "win32"), B.PREFERRED_FONT)
+        # 沒有時：macOS 用 PingFang TC，Linux（沒有 darwin）用 Noto Sans CJK TC
+        self.assertEqual(B.pick_font(lambda p: False, "darwin"), "PingFang TC")
+        self.assertEqual(B.pick_font(lambda p: False, "linux"), "Noto Sans CJK TC")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
