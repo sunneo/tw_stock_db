@@ -126,6 +126,7 @@
     scanInfo.inputs = [];
     for (var si = 0; si < sources.length; si++) {
       var sr = sources[si], real = (sr.rec && (sr.rec.rootPath || sr.rec.realPathHint)) || null;
+      if (!real && deps.realPathOf && sr.rec) { try { real = (await deps.realPathOf(sr.rec.label)) || null; } catch (_) { real = null; } }
       var exists = null;
       if (real && deps.localExists) { try { exists = !!(await deps.localExists(String(real))); } catch (_) { exists = null; } }
       scanInfo.inputs.push({ ref: sr.ref, label: sr.rec && sr.rec.label, kind: sr.isDir ? '資料夾' : '檔案', realPath: real, realPathKnown: !!real, existsOnDisk: exists,
@@ -157,8 +158,10 @@
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
+    var outReal = (outRec && (outRec.rootPath || outRec.realPathHint)) || null;
+    if (!outReal && outRec && deps.realPathOf) { try { outReal = (await deps.realPathOf(outRec.label)) || null; } catch (_) { outReal = null; } }
     return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
-      outRealPath: (outRec && (outRec.rootPath || outRec.realPathHint)) || null };
+      outRealPath: outReal };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
