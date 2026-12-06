@@ -163979,8 +163979,33 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 執行期結論快取：第一次生成失敗或輸出不合格 → 這台機器的 (路線, 模型) 記下來，之後直接跳過（localStorage，可清除）。
     _nativeBadKey(route, modelId) { return 'faNativeBad:' + route + ':' + modelId; }
-    _nativeBadVerdict(route, modelId) { try { return localStorage.getItem(this._nativeBadKey(route, modelId)); } catch (_) { return null; } }
-    _nativeMarkBad(route, modelId, why) { try { localStorage.setItem(this._nativeBadKey(route, modelId), String(why || '失敗').slice(0, 200)); } catch (_) { /* 寫不進就不快取 */ } }
+    // modelId 為 '*'＝這條路線在這台機器上跑不起來（硬體／執行環境層級），所有模型都跳過。
+    // 值為 JSON {why, fp, at}；fp＝寫入當下的 GPU＋驅動指紋。指紋對不上（換卡、升級驅動）→ 視為沒有標記並清掉，不會永遠鎖死。
+    // 舊格式（純文字）仍視為有效，要清除可按「測 OpenVINO」重試，或之後的版本會自動清。回傳理由字串（有標記）或 null。
+    _nativeBadVerdict(route, modelId) {
+        const cur = this._nativeVendorInfo ? this._gpuFp(this._nativeVendorInfo) : '';
+        for (const k of [this._nativeBadKey(route, modelId), this._nativeBadKey(route, '*')]) {
+            let raw = null;
+            try { raw = localStorage.getItem(k); } catch (_) { raw = null; }
+            if (!raw) continue;
+            let o = null;
+            try { o = JSON.parse(raw); } catch (_) { o = null; }
+            if (o && typeof o === 'object') {
+                if (o.fp && cur && o.fp !== cur) { try { localStorage.removeItem(k); } catch (_) { /* */ } continue; }
+                return String(o.why || '失敗');
+            }
+            return raw;
+        }
+        return null;
+    }
+    _nativeMarkBad(route, modelId, why) {
+        const fp = this._nativeVendorInfo ? this._gpuFp(this._nativeVendorInfo) : '';
+        try { localStorage.setItem(this._nativeBadKey(route, modelId), JSON.stringify({ why: String(why || '失敗').slice(0, 300), fp, at: new Date().toISOString() })); } catch (_) { /* 寫不進就不快取 */ }
+    }
+    // 重試用：清掉這條路線的標記（指定模型＋全模型層級）。
+    _nativeClearBad(route, modelId) {
+        try { localStorage.removeItem(this._nativeBadKey(route, modelId)); localStorage.removeItem(this._nativeBadKey(route, '*')); } catch (_) { /* */ }
+    }
     // 輸出檢查：空字串、殘留的 think 區塊、殘留的特殊 token → 不合格（會換下一條路線）。
     _nativeValidate(text) {
         const t = String(text == null ? '' : text).trim();
@@ -164255,6 +164280,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             } else {
                 const m = (s.models || {})['qwen3-0.6b'] || {};
                 st.textContent = 'OpenVINO 執行環境：' + (s.ready ? '已安裝（版本 ' + s.version + '）' : '未安裝') + '　｜　模型 qwen3-0.6b：' + (m.installed ? '已安裝' : '未安裝');
+                await this._nativeVendor(base); // 取 GPU＋驅動指紋，讓不可用標記能判斷是否還有效
+                const badTxt = ['ov-cpu', 'ov-gpu'].map((r) => [r, this._nativeBadVerdict(r, '*')]).filter((x) => x[1]).map((x) => x[0] + ' 已標記不可用（' + x[1] + '）');
+                if (badTxt.length) st.textContent += '　｜　' + badTxt.join('；') + '；按「測 OpenVINO」可重試。';
                 if (s.ready && m.installed) acts.appendChild(mk('測 OpenVINO', () => this._ovTest(base, refresh, note)));
                 else acts.appendChild(mk('下載 OpenVINO', () => this._ovDownload(base, s, refresh, note)));
             }
@@ -164308,6 +164336,14 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             throw new Error(msg);
         } finally { t.abort = null; }
     }
+    // 白話化 OpenVINO 失敗訊息。只有 CPU 核心／指令集不支援的特徵（PagedAttention、intel_cpu、graph.cpp）才下結論；其餘不猜原因。
+    _ovPlainError(route, raw) {
+        const s = String(raw || '');
+        if (route === 'ov-cpu' && /PagedAttention|intel_cpu|graph\.cpp/i.test(s)) {
+            return { known: true, plain: '這台 CPU 不支援 OpenVINO 的 CPU 路線（可能缺少需要的指令集），已標記不可用；請用 llama 路線' };
+        }
+        return { known: false, plain: '這台跑不起來，已標記不可用' };
+    }
     // 測 OpenVINO：ov-cpu（Intel 顯示卡另測 ov-gpu）。先查忙不忙；結果寫入 faOfflineRouteProfile 並併入排序。
     async _ovTest(base, refresh, note) {
         const modelId = 'qwen3-0.6b';
@@ -164323,10 +164359,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         note.textContent = '實測中…（進度看右下角的下載卡片）';
         const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
         const nowIso = new Date().toISOString();
-        const measured = {}, rows = [];
+        const measured = {}, rows = [], failRaw = [];
         for (let i = 0; i < routes.length; i++) {
             const r = routes[i], s = t.steps[i];
             if (t.cancelled) { s.status = 'skipped'; rows.push(r + '：未測（已停止）'); continue; }
+            // 重試：先清掉上次的不可用標記，測試結果決定要不要再標記。
+            this._nativeClearBad(r, modelId);
             s.status = 'running'; s.detail = '暖機＋三次計時'; this._dlCardRender();
             try {
                 const m = await this._measureRoute(base, this._nativeRoute(r), modelId, messages);
@@ -164334,9 +164372,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 rows.push(r + '：通過　中位數 ' + m.tokS + ' tok/s（範圍 ' + m.min + '–' + m.max + '）　首 token 中位數 ' + (m.firstMs != null ? m.firstMs + ' ms' : '—') + (m.cold ? '　⚠ 冷啟動' : ''));
                 s.status = 'done'; s.detail = m.tokS + ' tok/s';
             } catch (e) {
-                const mm = String((e && e.message) || e).slice(0, 200);
-                rows.push(r + '：失敗 — ' + mm);
-                s.status = 'failed'; s.detail = mm.slice(0, 120);
+                const raw = String((e && e.message) || e);
+                const pe = this._ovPlainError(r, raw);
+                rows.push(r + '：失敗 — ' + pe.plain + (pe.known ? '' : '（錯誤摘要：' + raw.slice(0, 160) + (raw.length > 160 ? '…' : '') + '）'));
+                failRaw.push(r + '：' + raw);
+                // 硬體／執行環境層級：標記為這台不可用（所有模型都跳過），換卡或驅動變了會自動失效。
+                this._nativeMarkBad(r, '*', pe.plain + (pe.known ? '' : '：' + raw.slice(0, 160)));
+                s.status = 'failed'; s.detail = pe.plain.slice(0, 120);
             }
             this._dlCardRender();
         }
@@ -164344,6 +164386,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (ok) this._ovSaveProfile(gpu, measured);
         const report = ['測 OpenVINO（' + nowIso + '）', ok ? '結果：已寫入設定（OpenVINO 已併入排序）' : '結果：沒有路線通過實測，設定沒有改動', '路線（暖機一次不計分，三次計時取中位數）：']
             .concat(rows.map((x) => '• ' + x))
+            .concat(failRaw.length ? ['', '失敗原文（完整，可複製）：'].concat(failRaw) : [])
             .concat(['環境：GPU ' + (gpu.gpuName || '未知') + (gpu.driver ? '　驅動 ' + gpu.driver : '')])
             .join('\n');
         t.progress = null;
