@@ -30,6 +30,15 @@ _youtubeDownloadBatch ──► _youtubeDownloadOne（Python 在 Pyodide 裡跑 
 - 釘住的版本寫在 `FA_YTDLP_CONTRACT.version`（`renderer/src/floating-assistant.js`），安裝時用 `micropip.install('yt-dlp==<版本>')`，**不會**自動跟上游最新版。
 - 為什麼釘：不釘的話，上游一改我們就在使用者面前悄悄壞掉，而且不知道是哪一天、哪條管線壞的。
 - 試用新版本（不改程式碼）：在 app 執行 `/media-youtube-selfcheck <版本>`（寫入 `localStorage.fa_ytdlp_version_override`），重新整理頁面後生效；`/media-youtube-selfcheck reset` 清除。
+- **執行期更新（2026-12-06，桌面版，不用等我們維護）**：Configure → YouTube下載 的「更新 youtube-dl（yt-dlp）」按鈕，或對話打 `/media-youtube-download update`。流程：
+  1. 讀 PyPI `https://pypi.org/pypi/yt-dlp/json` 最新版（瀏覽器直讀，被擋就走本機代理 `/proxy/`）；沒有可安裝的純 Python wheel 就不登記（`FaYtNet.parsePypiLatest`）。
+  2. 登記：寫入 `fa_ytdlp_version_override`，狀態 `fa_ytdlp_update_state` = `staged`。**此時還沒換掉正在跑的 yt-dlp**。
+  3. 重新整理後，`_ensureYtDlpLoaded` 用 micropip 裝該版本，並讀 `yt_dlp.version.__version__` 比對；裝不起來或版本號不對 → 狀態 `rolled_back`、清掉 override、改裝釘住版本。
+  4. `_ytDlpContractCheck` 跑完：全過 → `active`；有失敗 → `rolled_back`（清掉 override，下次重新整理回到釘住版本）。
+  - **為什麼不是「下載到 userData 再原子替換執行檔」**：這裡的 yt-dlp 是 Pyodide 裡 micropip 裝的純 Python wheel，沒有可以熱換的執行檔，換版只能發生在重新載入時。舊版在驗證通過前都不會被拿掉。
+  - **誠實的代價**：更新是使用者主動按的，不是自動；契約自檢只能驗到我們有檢查的耦合點，新版若有沒被自檢覆蓋的行為變化，要靠實際下載才會發現。
+  - 下載失敗的錯誤像 `Requested format is not available`、`nsig extraction failed` 這類「yt-dlp 太舊」訊息時，錯誤文字後面會附上更新提示（`FaYtNet.isLikelyOutdatedError`，只提示、不自動更新）。
+  - 純函式（PyPI 解析、狀態記錄、摘要、錯誤判斷）在 `renderer/src/media/yt_net_core.js`（`FaYtNet`），測試：`node renderer/src/media/yt_net_core.test.js`。
 - 同一個常數物件還集中放了「橋接與上游耦合的其他細節」：`meriyah` / `astring` 版本、`formatSelector`、`jscStdinRegex`。橋接程式碼和自檢都讀它，不會兩邊各寫一份而不一致。
 
 ## 3. 契約自檢
@@ -43,7 +52,7 @@ _youtubeDownloadBatch ──► _youtubeDownloadOne（Python 在 Pyodide 裡跑 
 
 | 自檢項目 | 管線 | 我們的程式碼 | 上游對應位置 | 壞掉時怎麼辦 |
 |---|---|---|---|---|
-| A1 版本 | — | `FA_YTDLP_CONTRACT.version` | — | 只是提醒：目前不是釘住的版本（試用中） |
+| A1 版本 | — | `FA_YTDLP_CONTRACT.version` | — | 已安裝版本要等於「目前要求的版本」（釘住版，或試用／執行期更新登記的版本）；不等於時 `_ensureYtDlpLoaded` 會還原 |
 | B1 networking 公開 API | HTTP 橋接 | `PYODIDE_YTDLP_BRIDGE_SRC`（`@register_rh` 的 `FaYtFetchRH`） | `yt_dlp/networking/common.py`（`RequestHandler`、`Response`、`Features`） | 改 `FaYtFetchRH` 的方法簽章／`_send`／`_check_extensions` 去對齊新 API |
 | B2 fafetch 已註冊 | HTTP 橋接 | 同上＋`_ensureYtDlpLoaded` | 上游 request director 的註冊機制 | 只能在瀏覽器跑；失敗代表橋接根本沒生效，yt-dlp 會退回沒有網路能力的 urllib |
 | C1 `utils.Popen` 介面 | subprocess 墊片 | `PYODIDE_SUBPROCESS_SHIM_SRC`（`_FaPopen`） | `yt_dlp/utils/_utils.py` 的 `Popen` | 補齊缺少的方法（`communicate_or_kill`、`kill`、`__enter__/__exit__`…） |

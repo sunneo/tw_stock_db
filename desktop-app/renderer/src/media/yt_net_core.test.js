@@ -65,5 +65,22 @@ t('502,502,200 → 第 3 次成功', (() => { const r = run([{ status: 502, x: '
 t('一直 502 → 試滿 3 次後放棄', (() => { const r = run([{ status: 502, x: 'connect' }]); return !r.ok && r.used === 3 && /已試3\/3次/.test(r.msg); })());
 t('403 → 不重試只試 1 次', (() => { const r = run([{ status: 403, x: '' }]); return !r.ok && r.used === 1; })());
 
+// ---- yt-dlp 執行期更新：PyPI 解析、狀態記錄、錯誤提示 ----
+const goodPypi = { info: { version: '2026.12.1' }, releases: { '2026.12.1': [{ filename: 'yt_dlp-2026.12.1-py3-none-any.whl', yanked: false }, { filename: 'yt_dlp-2026.12.1.tar.gz', yanked: false }] } };
+t('PyPI 最新版有 none-any wheel → ok', (() => { const r = N.parsePypiLatest(goodPypi); return r.ok && r.version === '2026.12.1'; })());
+t('PyPI 只有 sdist → 不登記', !N.parsePypiLatest({ info: { version: '2026.12.2' }, releases: { '2026.12.2': [{ filename: 'yt_dlp-2026.12.2.tar.gz' }] } }).ok);
+t('PyPI wheel 被 yank → 不登記', !N.parsePypiLatest({ info: { version: '2026.12.1' }, releases: { '2026.12.1': [{ filename: 'yt_dlp-2026.12.1-py3-none-any.whl', yanked: true }] } }).ok);
+t('PyPI 版本號格式怪 → 不登記', !N.parsePypiLatest({ info: { version: '../evil' }, releases: {} }).ok);
+t('PyPI 缺 releases 清單 → 不登記', !N.parsePypiLatest({ info: { version: '2026.12.1' } }).ok);
+t('版本字串驗證', N.isVersionString('2026.8.19') && !N.isVersionString('') && !N.isVersionString('a b') && !N.isVersionString('1;rm'));
+t('狀態記錄解析：壞 JSON／未知狀態 → null', N.parseUpdateState('{bad') === null && N.parseUpdateState('{"status":"x"}') === null && N.parseUpdateState(null) === null);
+t('狀態記錄解析：staged 原樣回傳', N.parseUpdateState('{"status":"staged","from":"a","to":"b"}').to === 'b');
+t('摘要：無狀態只講目前版本', /目前使用 yt-dlp 2026.8.19/.test(N.summarizeUpdate(null, '2026.8.19', '2026.8.19')) && !/登記|失敗/.test(N.summarizeUpdate(null, '2026.8.19', '2026.8.19')));
+t('摘要：staged 提示要重新整理', /重新整理/.test(N.summarizeUpdate({ status: 'staged', to: '2026.12.1' }, '2026.8.19', '2026.8.19')));
+t('摘要：rolled_back 說明已還原與原因', /已還原為 2026.8.19：契約自檢/.test(N.summarizeUpdate({ status: 'rolled_back', to: '2026.12.1', reason: '契約自檢' }, '2026.8.19', '2026.8.19')));
+t('格式不對的 yt-dlp 錯誤不誤判成太舊', !N.isLikelyOutdatedError('Sign in to confirm you’re not a bot') && !N.isLikelyOutdatedError('The page needs to be reloaded'));
+t('nsig 失敗判成可能太舊', N.isLikelyOutdatedError('ERROR: nsig extraction failed: Some formats may be missing'));
+t('Requested format is not available 判成可能太舊', N.isLikelyOutdatedError('ERROR: Requested format is not available'));
+
 console.log(`yt_net_core: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

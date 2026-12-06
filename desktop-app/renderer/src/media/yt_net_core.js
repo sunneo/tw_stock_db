@@ -79,5 +79,53 @@
         return { kind: 'other', retryable: false, hint: '' };
     }
 
-    return { MAX_ATTEMPTS, backoffMs, isTransientHttp, proxyErrorText, describeFailure, diagnoseHtml, classifyYtDlpError };
+    // ===== yt-dlp 執行期更新（2026-12-06）：版本號、PyPI 回應、狀態記錄、錯誤提示（純函式） =====
+    // 更新流程：Configure／/media-youtube-download update 讀 PyPI 最新版 → 登記成 staged（localStorage
+    // fa_ytdlp_version_override）→ 使用者重新整理 → _ensureYtDlpLoaded 用 micropip 裝新版並驗證版本號 →
+    // 契約自檢全過 = active；任何一步失敗 = rolled_back，退回釘住的版本。
+    const VERSION_RE = /^[0-9][0-9A-Za-z.+-]*$/;
+    function isVersionString(v) { return VERSION_RE.test(String(v || '').trim()); }
+
+    // PyPI JSON（https://pypi.org/pypi/yt-dlp/json）→ { ok, version, reason }。
+    // 要求最新版有可安裝的純 Python wheel（none-any），否則 micropip 裝不起來，不登記。
+    function parsePypiLatest(json) {
+        const info = json && json.info;
+        const v = info && typeof info.version === 'string' ? info.version.trim() : '';
+        if (!isVersionString(v)) return { ok: false, version: '', reason: 'PyPI 回傳的版本號格式不合法' };
+        const files = json && json.releases && Array.isArray(json.releases[v]) ? json.releases[v] : null;
+        if (!files) return { ok: false, version: v, reason: `PyPI 沒有 ${v} 的檔案清單` };
+        const hasWheel = files.some((f) => f && !f.yanked && /\.whl$/i.test(String(f.filename || '')) && /none-any\.whl$/i.test(String(f.filename || '')));
+        if (!hasWheel) return { ok: false, version: v, reason: `${v} 沒有可安裝的純 Python wheel` };
+        return { ok: true, version: v, reason: '' };
+    }
+
+    // 狀態記錄：{ status: 'staged'|'active'|'rolled_back', from, to, reason, at }
+    const UPDATE_STATUSES = ['staged', 'active', 'rolled_back'];
+    function parseUpdateState(text) {
+        try {
+            const o = JSON.parse(String(text || ''));
+            if (o && typeof o === 'object' && UPDATE_STATUSES.indexOf(o.status) >= 0) return o;
+        } catch (_) { /* 壞掉就當沒有 */ }
+        return null;
+    }
+
+    // 給 Configure 面板與 /media-youtube-download update 顯示的一行摘要
+    function summarizeUpdate(state, current, pinned) {
+        const cur = `目前使用 yt-dlp ${current}（釘住的版本 ${pinned}）`;
+        if (!state) return cur;
+        if (state.status === 'staged') return `${cur}；已登記新版 ${state.to}，重新整理頁面後套用並自動驗證`;
+        if (state.status === 'active') return `${cur}；${state.to || current} 已通過驗證`;
+        if (state.status === 'rolled_back') return `${cur}；最近一次更新到 ${state.to} 失敗，已還原為 ${pinned}：${state.reason || '驗證未通過'}`;
+        return cur;
+    }
+
+    // 下載失敗的錯誤文字像不像「yt-dlp 太舊、跟不上 YouTube 改版」（只用來附上提示，不自動做任何事）
+    function isLikelyOutdatedError(text) {
+        return /Requested format is not available|Only images are available|nsig extraction failed|Signature extraction failed|Unable to extract (player|nsig|signature)/i.test(String(text || ''));
+    }
+
+    return {
+        MAX_ATTEMPTS, backoffMs, isTransientHttp, proxyErrorText, describeFailure, diagnoseHtml, classifyYtDlpError,
+        isVersionString, parsePypiLatest, parseUpdateState, summarizeUpdate, isLikelyOutdatedError,
+    };
 });
