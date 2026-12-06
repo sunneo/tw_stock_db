@@ -104,7 +104,10 @@
     return { label: label, entries: entries, readHead: readHead };
   }
 
+  // 版本標記：主控台第一行可以確認載入的是新版（分段匯出、逐行匯入、分段儲存）
+  var BUILD_MARK = '[musiclib] 資料庫版式 jsonl v2（分段匯出／逐行匯入／分段儲存）';
   function mount(container, opts) {
+    try { console.info(BUILD_MARK); } catch (_) { /* 沒有主控台就算了 */ }
     opts = opts || {};
     var lib = opts.library, host = opts.host || {}, queue = opts.queue || null;
     var q = '', scope = 'all', msg = '', sel = {}, unsub = null, expanded = {}, playTr = null, maxOn = false;
