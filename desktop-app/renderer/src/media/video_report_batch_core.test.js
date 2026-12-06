@@ -374,5 +374,74 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（存取點沒有記錄真實路徑，或瀏覽器看不到）') >= 0);
   });
 
+  // ---- 2026-12-07：Linux（POSIX）路徑、「該資料夾底下的 X」、使用者原文逐字測資 ----
+  // 使用者在 Linux 貼的原文（逐字）。指令名稱有時會帶在前面，兩種都要過。
+  const LINUX_USER = '幫我把/home/hungfu.lee/Videos/StepIntoEnglish/ 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"';
+  const LINUX_IN = '/home/hungfu.lee/Videos/StepIntoEnglish/';
+  const LINUX_OUT = LINUX_IN + '逐字稿投影片報告';
+  const WIN_USER = '幫我把C:' + BS + '影片' + BS + '課程_2-4' + BS + ' 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"';
+
+  check('使用者原文（Linux，逐字）：輸入、輸出、格式、prompt、無錯誤', function () {
+    const r = B.parseNatural(LINUX_USER);
+    assert.deepStrictEqual(r.inputPaths, [LINUX_IN]);
+    assert.strictEqual(r.outputPath, LINUX_OUT);
+    assert.strictEqual(r.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r.outputName, null);
+    assert.strictEqual(r.accessName, null);
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.ok(r.prompt.indexOf('keyframe') >= 0, 'prompt 要保留說明');
+    assert.ok(r.prompt.indexOf('該資料夾底下的') < 0 && r.prompt.indexOf('/home') < 0, '路徑與輸出位置不能留在說明裡');
+  });
+  check('使用者原文（前面帶 /media-transcribe-videos）：結果相同', function () {
+    const r = B.parseNatural('/media-transcribe-videos ' + LINUX_USER);
+    assert.deepStrictEqual(r.inputPaths, [LINUX_IN]);
+    assert.strictEqual(r.outputPath, LINUX_OUT);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('使用者原文（Windows 同一句型）：輸出是輸入資料夾底下的子資料夾', function () {
+    const r = B.parseNatural(WIN_USER);
+    assert.deepStrictEqual(r.inputPaths, ['C:' + BS + '影片' + BS + '課程_2-4' + BS]);
+    assert.strictEqual(r.outputPath, 'C:' + BS + '影片' + BS + '課程_2-4' + BS + '逐字稿投影片報告');
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+  });
+  check('Linux 寫法：有空白用引號、~/ 開頭、括號包住、結尾沒有斜線、的mp4 不進路徑', function () {
+    assert.deepStrictEqual(B.parseNatural('把 "/home/u/My Videos/課程 A/" 的mp4轉成逐字稿').inputPaths, ['/home/u/My Videos/課程 A/']);
+    assert.deepStrictEqual(B.parseNatural('~/Videos/課程/ 轉成逐字稿 pdf').inputPaths, ['~/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('（/home/u/Videos/課程/）轉成 docx').inputPaths, ['/home/u/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('/home/u/Videos/課程/的mp4轉成 pdf').inputPaths, ['/home/u/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('把/home/u/Videos/課程 轉成 pdf').inputPaths, ['/home/u/Videos/課程']);
+    assert.deepStrictEqual(B.parseNatural('把 "/home/u/Videos/課程" 轉').errors, []);
+  });
+  check('Linux 寫法：輸出到絕對路徑（POSIX）', function () {
+    const r = B.parseNatural('/home/u/Videos/課程/ 轉成逐字稿，輸出到 /home/u/out');
+    assert.deepStrictEqual(r.inputPaths, ['/home/u/Videos/課程/']);
+    assert.strictEqual(r.outputPath, '/home/u/out');
+    assert.strictEqual(r.outputName, null);
+  });
+  check('「該資料夾底下的 X」：引號名、裸名、輸入是存取點（解析成子資料夾，不當成輸出名稱）', function () {
+    const r1 = B.parseNatural('fap "課程" 的mp4轉成逐字稿，全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"');
+    assert.strictEqual(r1.accessName, '課程');
+    assert.strictEqual(r1.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r1.outputPath, null);
+    assert.strictEqual(r1.outputName, null);
+    assert.deepStrictEqual(r1.errors, []);
+    const r2 = B.parseNatural('fap "課程" 轉逐字稿，輸出到輸入資料夾底下的逐字稿投影片報告');
+    assert.strictEqual(r2.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r2.outputName, null);
+    assert.strictEqual(B.joinSubfolder('fap:課程', r1.outputSubfolder), 'fap:課程/逐字稿投影片報告');
+    assert.strictEqual(B.joinSubfolder('fap:課程/第一單元/', 'X'), 'fap:課程/第一單元/X');
+    assert.strictEqual(B.joinSubfolder('/home/u/v/a.mp4', 'X'), '/home/u/v/X');
+    assert.strictEqual(B.joinSubfolder('C:\\影片\\課程\\', '報告'), 'C:\\影片\\課程\\報告');
+  });
+  check('失敗：沒有輸入（只有 Linux 指令名稱或只有說明）→ 錯誤訊息附下一步', function () {
+    const r = B.parseNatural('/media-transcribe-videos 把 轉成逐字稿');
+    assert.strictEqual(r.errors.length, 1);
+    assert.ok(r.errors[0].indexOf('/home') >= 0, '錯誤訊息要舉 Linux 路徑例子');
+    assert.strictEqual(B.parseNatural('/media-transcribe-videos').errors.length, 1, '單獨的指令名稱不能被當成路徑');
+    assert.ok(B.parseNatural('轉成 pptx').errors.length === 1);
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

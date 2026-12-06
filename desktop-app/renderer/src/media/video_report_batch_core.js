@@ -272,13 +272,27 @@
   var PATH_CHARS_END = '\\s"\'“”‘’「」『』（）()，。；、,;!?！？\\n\\r';
   var WIN_PATH_RE = new RegExp('[A-Za-z]:[\\\\/][^' + PATH_CHARS_END + ']*', 'g');
   var UNC_PATH_RE = new RegExp('\\\\\\\\[^' + PATH_CHARS_END + ']+', 'g');
+  // POSIX 絕對路徑（/home/…）與 ~/ 路徑（Linux／Mac）。前面不能是英數或路徑字元（避免 and/or、pptx/docx 誤判）；
+  // 路徑內遇到「的mp4」「的影片」就停（「/home/…/課程/的mp4轉換…」）。
+  var PATH_BODY = '(?:(?!的(?:mp4|mkv|mov|webm|avi|影片|影像))[^' + PATH_CHARS_END + '])';
+  var POSIX_RE = new RegExp('(?<![A-Za-z0-9._\\-~\\/\\\\])(?:~\\/|\\/)' + PATH_BODY + '*', 'g');
   var QUOTED_RE = /「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』/g;
-  function isPathLike(t) { return /^[A-Za-z]:[\\\/]/.test(t) || /^\\\\[^\\]/.test(t); }
+  // 只有「~/…」或「/某/…」（至少兩段）才算 POSIX 路徑；單獨的 /media-transcribe-videos 不算
+  function isPosixPath(t) { return /^~\/./.test(t) || /^\/[^\/]+\//.test(t); }
+  function isPathLike(t) { return /^[A-Za-z]:[\\\/]/.test(t) || /^\\\\[^\\]/.test(t) || isPosixPath(t); }
+  // 「基底資料夾」＋「子資料夾名」。基底是影片檔就取它的上一層；基底可以是 fap:名稱/路徑 或本機路徑。
+  function joinSubfolder(base, sub) {
+    var b = String(base || '').replace(/[\\\/]+$/, '');
+    var last = b.split(/[\\\/]/).pop();
+    if (isVideoName(last)) b = b.slice(0, b.length - last.length).replace(/[\\\/]+$/, '');
+    var sep = (/\\/.test(b) && !/\//.test(b)) ? '\\' : '/';
+    return b + sep + String(sub || '').replace(/^[\\\/]+|[\\\/]+$/g, '');
+  }
   function cleanTail(t) { return String(t || '').replace(/[\s。，；、,;!?！？]+$/, ''); }
 
   function parseNatural(text) {
     var s = String(text || '');
-    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, chat: false, recursive: false, prompt: '', errors: [] };
+    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [] };
     // 1) --chat／--recursive／--out fap:…（旗標）
     if (/(^|\s)--chat(\s|$)/.test(s)) { res.chat = true; s = s.replace(/(^|\s)--chat(?=\s|$)/g, ' '); }
     if (/(^|\s)--recursive(\s|$)/.test(s)) { res.recursive = true; s = s.replace(/(^|\s)--recursive(?=\s|$)/g, ' '); }
@@ -292,9 +306,16 @@
     if (om) {
       var before = s.slice(0, om.index), rest = s.slice(om.index + om[0].length);
       var taken = null, consumed = 0, mq;
-      if ((mq = /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』)/.exec(rest))) {
+      // 「該資料夾底下的 X」「輸入資料夾底下的 X」→ X 是輸入資料夾底下的子資料夾（引號內或裸名都抓）
+      var sf = /^(?:該|此|這個|這)?(?:輸入|來源|影片)?(?:資料夾|夾)?(?:底下|裡面|裡|內)的?\s*/.exec(rest);
+      var sn = sf ? /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』|([^\s「」“”"'‘’（）()，。；、,;!?！？\n\r]+))/.exec(rest.slice(sf[0].length)) : null;
+      var subName = sn ? cleanTail(sn[1] || sn[2] || sn[3] || sn[4] || sn[5] || sn[6] || sn[7] || '') : '';
+      if (sf && sn && subName) {
+        res.outputSubfolder = res.outputSubfolder || subName;
+        s = before + ' ' + rest.slice(sf[0].length + sn[0].length);
+      } else if ((mq = /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』)/.exec(rest))) {
         taken = mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || ''; consumed = mq[0].length;
-      } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
+      } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\|~\/|\/)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
         taken = mq[0]; consumed = mq[0].length;
       } else if ((mq = /^fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/i.exec(rest))) {
         taken = mq[0]; consumed = mq[0].length;
@@ -324,7 +345,7 @@
       s = s.slice(0, nm.index) + ' ' + s.slice(nm.index + nm[0].length);
     }
     // 4) 完整路徑：括號內的、引號內的、其餘裸路徑（括號內或引號內的路徑可含空格）
-    s = s.replace(/[（(]\s*((?:[A-Za-z]:[\\\/]|\\\\)[^）)\n\r]*?)\s*[）)]/g, function (m, p) { res.inputPaths.push(normPathText(p)); return ' '; });
+    s = s.replace(/[（(]\s*((?:[A-Za-z]:[\\\/]|\\\\|~\/|\/(?=[^\/\s]+\/))[^）)\n\r]*?)\s*[）)]/g, function (m, p) { res.inputPaths.push(normPathText(p)); return ' '; });
     s = s.replace(QUOTED_RE, function (m, a, b, c, d, e, f) {
       var v = a || b || c || d || e || f || '';
       if (isPathLike(v.trim())) { res.inputPaths.push(normPathText(v)); return ' '; }
@@ -332,11 +353,16 @@
     });
     s = s.replace(WIN_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
     s = s.replace(UNC_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
+    s = s.replace(POSIX_RE, function (m) { if (!isPosixPath(m)) return m; res.inputPaths.push(normPathText(m)); return ' '; });
     // 5) 遞迴關鍵字（不影響其他解析）
     if (/資料夾內所有|資料夾裡所有|子資料夾|遞迴|包含子資料夾|全部資料夾/.test(String(text || ''))) res.recursive = true;
     res.prompt = s.replace(/\s+/g, ' ').trim();
+    // 6) 「該資料夾底下的 X」：輸入是完整路徑就直接算出輸出路徑；輸入是存取點的，由呼叫端接在輸入後面（outputSubfolder）
+    if (res.outputSubfolder && !res.outputRef && !res.outputPath && res.inputPaths.length) {
+      res.outputPath = joinSubfolder(res.inputPaths[0], res.outputSubfolder);
+    }
     if (!res.inputRefs.length && !res.accessName && !res.inputPaths.length) {
-      res.errors.push('找不到要轉的輸入：請給存取點（例如 fap "名稱"），或影片資料夾的完整路徑（例如 C:\\影片\\課程）。');
+      res.errors.push('找不到要轉的輸入：請給存取點（例如 fap "名稱"），或影片資料夾的完整路徑（Windows 例如 C:\\影片\\課程；Linux／Mac 例如 /home/你的帳號/Videos/課程，有空白就用引號）。');
     }
     return res;
   }
@@ -403,7 +429,7 @@
     buildRunResult: buildRunResult, formatBytes: formatBytes,
     // 網頁版不能跑（需要本機的 Python、ffmpeg、LibreOffice）：指令與工具一開始就用這句話結束，不走完流程
     DESKTOP_REQUIRED: '影片轉逐字稿報告需要桌面版（要用本機的 Python、ffmpeg、LibreOffice）。網頁版無法執行這個指令，請在桌面版開這個指令。',
-    decideOutput: decideOutput, defaultOutFor: defaultOutFor,
+    decideOutput: decideOutput, defaultOutFor: defaultOutFor, joinSubfolder: joinSubfolder,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,

@@ -121606,7 +121606,7 @@ ${fnData.code}
                     const res1 = B2.buildRunResult({ scan: r.scan || prep.scan, summary: r, outputs: r.outputs || [], outputDir: r.outputDir || prep.outRef || chatDir, diag: r.diag || null, outputRealPath: prep.outRealPath || null });
                     this._log(res1.text);
                     if (choice.chat && (r.chatFiles || []).length) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
-                    else if (choice.chat) this._log('⚠️ 對話輸出：沒有可交付的檔案（上面的清單是原因）');
+                    else if (choice.chat) this._cmdSay('⚠️ 對話輸出：沒有可交付的檔案（上面的清單是原因）');
                     if (choice.chat) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
                 }).catch((e) => { const msg = String((e && e.message) || e); if (nt) { nt.fail(vrId, '影片報告失敗：' + msg); } else { this._log('🎬 影片報告失敗：' + msg); } });
                 return JSON.stringify({ ok: true, started: true, status: 'started', output: where, to_process: todo, skipped: skipped, formats: prep.plan.deliver, chat: !!choice.chat, scan: prep.scan, note: '已通過輸入與輸出檢查，在背景轉換；完成後會列出成功／失敗／跳過與實際寫出的檔案（已確認存在）。' });
@@ -170060,7 +170060,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const fileArg = String(argsText || '').trim();
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(fileArg ? `⚠️ /media-extract-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-audio：目前沒有附加、也沒有最近上傳過的影片/音檔');
+            this._cmdSay(fileArg ? `⚠️ /media-extract-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-audio：目前沒有附加、也沒有最近上傳過的影片/音檔');
             return;
         }
         this.messages.push({ role: 'user', content: `🔊 擷取聲音：${record.filename}` });
@@ -170141,7 +170141,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 把完整路徑加成存取點：不在任何存取點底下時跳卡片問（預設只讀取；存取點目前一律讀寫，「只讀取」只是這次的用途提醒）。
     // 回傳 'fap:名稱' 或 null（取消／失敗）。桌面版才能用。
     async _videoReportAddRootCard(absPath, purpose, label, roots) {
-        if (!window.desktopAPI || !window.desktopAPI.roots) { this._log('⚠️ 路徑只能在桌面版使用；網頁版請先在檔案面板加入這個資料夾。'); return null; }
+        if (!window.desktopAPI || !window.desktopAPI.roots) {
+            this._cmdSay('⚠️ 網頁版瀏覽器不能直接讀本機路徑（' + String(absPath).replace(/[\\\/]+$/, '') + '）。請按「加入存取點」選這個資料夾，加好後再重新執行 /media-transcribe-videos（或直接寫存取點名稱 fap "名稱"）。');
+            return null;
+        }
         const isOut = purpose === 'output';
         const choices = isOut ? ['加入（讀寫，輸出用）', '取消'] : ['加入（只讀取，預設）', '加入（讀寫）', '取消'];
         const ans = await this.requestUserForm({ title: '📁 把這個資料夾加成存取點？', description: absPath + ' 不在任何存取點底下。加入後影片報告才能' + (isOut ? '寫入' : '讀取') + '它（存取點名稱：' + label + '）。注意：目前存取點一律可讀寫，「只讀取」只是提醒這次只用來讀取。', choices: choices });
@@ -170153,9 +170156,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const rec = await window.desktopAPI.roots.addByPath(String(absPath).replace(/[\\\/]+$/, ''), unique);
             // 原地更新呼叫端的 roots：同一次指令後面的輸出位置要能認到剛加的存取點（否則會再跳一次一樣的卡片）
             try { const fresh = (await window.desktopAPI.roots.list()) || []; roots.length = 0; fresh.forEach((r) => roots.push(r)); } catch (_) { /* 更新失敗就維持原樣 */ }
-            this._log('📁 已建立存取點「' + (rec && rec.label ? rec.label : unique) + '」→ 指向 ' + String(absPath).replace(/[\\\/]+$/, ''));
+            this._cmdSay('📁 已建立存取點「' + (rec && rec.label ? rec.label : unique) + '」→ 指向 ' + String(absPath).replace(/[\\\/]+$/, '') + '，接著處理指令。');
             return 'fap:' + (rec && rec.label ? rec.label : unique);
-        } catch (e) { this._log('⚠️ 加入存取點失敗：' + String((e && e.message) || e)); return null; }
+        } catch (e) { this._cmdSay('⚠️ 加入存取點失敗：' + String((e && e.message) || e) + '。可以到檔案面板手動加入這個資料夾後再重新執行。'); return null; }
     }
 
     // 把解析出來的輸入（存取點名稱、完整路徑）換成 fap 參數。回傳 {inputs:[…]} 或 {cancelled:true}
@@ -170206,11 +170209,18 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
 
     // /media-transcribe-videos <自然語言>：先抽出存取點名稱、完整路徑、輸出位置，剩下的當說明；沒有輸入才擋（訊息只說缺什麼）
+    // 影片報告指令的失敗、拒絕、取消：一律顯示在對話（不是只寫日誌，否則使用者看起來完全沒反應），附下一步。
+    _cmdSay(text) {
+        const t = String(text || '');
+        try { this._log(t); } catch (_) { /* 日誌失敗不影響對話顯示 */ }
+        try { this._pushAssistantMessage(t, null); this._persistChatHistory(); this._renderMessageHistory(); } catch (_) { /* 對話顯示失敗就只剩日誌 */ }
+    }
+
     async _handleMediaTranscribeVideosCommand(argsText) {
         const B = window.FaVideoReportBatch;
         // 內建後端網頁版也能跑；只有 python 後端需要桌面版（在 runPipeline 那裡才檢查）
         if (!B || !window.FaVideoReportFap || !window.FaVideoReportInapp) {
-            this._log('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入'); return;
+            this._cmdSay('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入，請重新整理頁面後再試。'); return;
         }
         const text = String(argsText || '').trim();
         const labels = await this._videoReportLabels();
@@ -170218,27 +170228,42 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let inputs = null, p = null;
         if (!text) {
             // 沒有任何字：先選一個存取點（原本的行為）
-            if (!labels.length) { this._log('⚠️ /media-transcribe-videos：還沒有存取點。先把資料夾加成存取點，或直接輸入要轉的存取點名稱或路徑'); return; }
+            if (!labels.length) { this._cmdSay('⚠️ /media-transcribe-videos：還沒有存取點。先在檔案面板把資料夾加成存取點（按「加入存取點」選資料夾），或在指令後面直接寫要轉的資料夾完整路徑，例如 /media-transcribe-videos 把 /home/你的帳號/Videos/課程 的mp4轉成逐字稿投影片。'); return; }
             const ans = await this.requestUserForm({ title: '🎬 /media-transcribe-videos 要用哪個存取點？', description: '選一個存取點，會轉它底下的影片（資料夾預設只掃第一層）。也可以直接在指令後面寫，例如：/media-transcribe-videos 把 fap "名稱" 的影片轉成逐字稿投影片。', choices: labels.map((l) => '存取點：' + l).concat(['取消']) });
-            if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._log('已取消 /media-transcribe-videos'); return; }
+            if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
             p = B.parseNatural('');
             inputs = ['fap:' + String(ans.answer).replace(/^存取點：/, '')];
         } else {
             p = B.parseNatural(text);
-            if (p.errors.length) { this._log('⚠️ /media-transcribe-videos：' + p.errors[0]); return; }
+            if (p.errors.length) {
+                this._cmdSay('⚠️ /media-transcribe-videos：' + p.errors[0] + '\n下一步：把要轉的資料夾寫成完整路徑（Windows：C:\\影片\\課程；Linux／Mac：/home/你的帳號/Videos/課程，有空白就用引號包住），或寫存取點名稱（fap "名稱"）。');
+                return;
+            }
             const got = await this._videoReportResolveInputs(p, roots, labels);
-            if (got.cancelled) { this._log('已取消 /media-transcribe-videos（沒有執行）'); return; }
+            if (got.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
             inputs = got.inputs;
         }
+        // 「該資料夾底下的 X」而輸入是存取點（不是完整路徑）：輸出 ＝ 輸入資料夾底下的 X
+        if (p.outputSubfolder && !p.outputRef && !p.outputPath && inputs && inputs.length) {
+            p = Object.assign({}, p, { outputRef: B.joinSubfolder(inputs[0], p.outputSubfolder) });
+        }
         const outGot = await this._videoReportResolveOutput(p, roots, labels);
-        if (outGot.cancelled) { this._log('已取消 /media-transcribe-videos（沒有執行）'); return; }
+        if (outGot.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
         const tool = this.tools && this.tools.video_report;
-        if (!tool || !tool.callback) { this._log('⚠️ /media-transcribe-videos：影片報告工具沒有登錄'); return; }
+        if (!tool || !tool.callback) { this._cmdSay('⚠️ /media-transcribe-videos：影片報告工具沒有登錄，請重新整理頁面後再試。'); return; }
         const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive }));
         let r = {}; try { r = JSON.parse(res); } catch (_) { r = { ok: false, error: String(res) }; }
-        if (!r.ok) { this._log(r.cancelled ? '已取消 /media-transcribe-videos（沒有執行）' : (/^⚠️/.test(String(r.error || '')) ? String(r.error) : '⚠️ /media-transcribe-videos：' + (r.error || '失敗'))); return; }
+        if (!r.ok) {
+            if (r.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
+            this._cmdSay(/^⚠️/.test(String(r.error || '')) ? String(r.error) : '⚠️ /media-transcribe-videos：' + (r.error || '失敗（沒有原因訊息）'));
+            return;
+        }
         this.messages.push({ role: 'user', content: '🎬 影片報告：' + inputs.join('、') + (p.prompt ? '（' + p.prompt + '）' : '') + ' → ' + r.output });
-        if (r.started === false) { this._persistChatHistory(); this._renderMessageHistory(); return; }
+        if (r.started === false) {
+            // 全部已完成跳過：結果（哪些跳過、輸出在哪）直接放進對話
+            this._pushAssistantMessage(String(r.text || '🎬 影片報告：沒有新產出（全部已完成跳過）。'), null);
+            this._persistChatHistory(); this._renderMessageHistory(); return;
+        }
         this._pushAssistantMessage('🎬 已開始影片報告：輸出到 ' + r.output + '，待處理 ' + r.to_process + ' 支、已完成跳過 ' + r.skipped + ' 支，格式 ' + (r.formats || []).join('、') + '。逐檔進度與最後清單會顯示在對話日誌。', null);
         this._persistChatHistory(); this._renderMessageHistory();
     }
@@ -170272,13 +170297,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
 
         const record = await this._resolveUploadedFileRecord(videoArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(videoArg ? `⚠️ /media-burn-subtitles：找不到符合「${videoArg}」的影片` : '⚠️ /media-burn-subtitles：目前沒有附加、也沒有最近上傳過的影片');
+            this._cmdSay(videoArg ? `⚠️ /media-burn-subtitles：找不到符合「${videoArg}」的影片` : '⚠️ /media-burn-subtitles：目前沒有附加、也沒有最近上傳過的影片');
             return;
         }
         // 影片本身其實是字幕檔（使用者只附了一個 .srt，或分類挑錯）——擋下來，
         // 不要拿去當音訊解碼（就是使用者回報的 "Unable to decode audio data"）。
         if (_faClassifyMediaFile(record.filename) === 'subtitle') {
-            this._log(`⚠️ /media-burn-subtitles：「${record.filename}」看起來是字幕檔，不是影片。請一起附加影片檔，或用 /media-burn-subtitles <影片> <字幕檔> 指定。`);
+            this._cmdSay(`⚠️ /media-burn-subtitles：「${record.filename}」看起來是字幕檔，不是影片。請一起附加影片檔，或用 /media-burn-subtitles <影片> <字幕檔> 指定。`);
             return;
         }
         this.messages.push({ role: 'user', content: `🎬 燒字幕：${record.filename}${subArg ? `　字幕：${subLabel || subArg}` : '（自動轉逐字稿）'}` });
@@ -170319,10 +170344,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
         let range = null;
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
-        if (!range) { this._log('⚠️ /media-extract-clip-range：請提供時間範圍，例如 /media-extract-clip-range 1:20-1:45'); return; }
+        if (!range) { this._cmdSay('⚠️ /media-extract-clip-range：請提供時間範圍，例如 /media-extract-clip-range 1:20-1:45'); return; }
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-extract-clip-range：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-extract-clip-range：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `✂️ 擷取片段（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）：${record.filename}` });
         const prog = this._createProgressWidget(`擷取片段：${record.filename}`);
         prog.update({ status: '裁切中（WebCodecs）…' });
@@ -170339,10 +170364,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
         let range = null;
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
-        if (!range) { this._log('⚠️ /media-extract-clip-range-audio：請提供時間範圍，例如 /media-extract-clip-range-audio 1:20-1:45'); return; }
+        if (!range) { this._cmdSay('⚠️ /media-extract-clip-range-audio：請提供時間範圍，例如 /media-extract-clip-range-audio 1:20-1:45'); return; }
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-extract-clip-range-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range-audio：目前沒有附加、也沒有最近上傳過的影片/音檔'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-extract-clip-range-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range-audio：目前沒有附加、也沒有最近上傳過的影片/音檔'); return; }
         this.messages.push({ role: 'user', content: `✂️🔊 擷取聲音片段（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）：${record.filename}` });
         const prog = this._createProgressWidget(`擷取聲音片段：${record.filename}`);
         prog.update({ status: '解碼音軌中…' });
@@ -170365,7 +170390,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-to-animated-gif：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animated-gif：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-to-animated-gif：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animated-gif：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `🎞️ 轉GIF${range ? `（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）` : ''}：${record.filename}` });
         const prog = this._createProgressWidget(`轉GIF：${record.filename}`);
         prog.update({ status: '讀取影片畫面…' });
@@ -170416,7 +170441,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     async _handleMediaToAnimationCommand(argsText) {
         const { opts, range, fileArg } = this._parseMediaToAnimationTokens(argsText);
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-to-animation：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animation：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-to-animation：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animation：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `🖼️ 轉2D動畫YAML${range ? `（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）` : ''}：${record.filename}` });
         const prog = this._createProgressWidget(`轉2D動畫：${record.filename}`);
         prog.update({ status: '讀取影片畫面…' });
@@ -170584,7 +170609,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 交給_synthesizeSpeech依文字語言自動判斷engine。
     async _handleMediaTextToSpeechCommand(argsText, opts) {
         const raw = String(argsText || '').trim();
-        if (!raw) { this._log('⚠️ /media-text-to-speech：請提供要念的文字，例如 /media-text-to-speech Hello world af_bella'); return; }
+        if (!raw) { this._cmdSay('⚠️ /media-text-to-speech：請提供要念的文字，例如 /media-text-to-speech Hello world af_bella'); return; }
         const tokens = raw.split(/\s+/);
         let voiceId = '';
         let text = raw;
@@ -170658,7 +170683,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(fileArg ? `⚠️ /media-dub-video：找不到符合「${fileArg}」的影片` : '⚠️ /media-dub-video：目前沒有附加、也沒有最近上傳過的影片');
+            this._cmdSay(fileArg ? `⚠️ /media-dub-video：找不到符合「${fileArg}」的影片` : '⚠️ /media-dub-video：目前沒有附加、也沒有最近上傳過的影片');
             return;
         }
         this.messages.push({
@@ -170672,7 +170697,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         } catch (err) {
             result = { ok: false, error: String(err && err.message || err) };
         }
-        if (!result.ok) { this._log(`⚠️ /media-dub-video：${result.error}`); }
+        if (!result.ok) { this._cmdSay(`⚠️ /media-dub-video：${result.error}`); }
     }
 
     // tw_stock_db客製: 2026-09-28使用者實測回報——他的實際用法是先打
