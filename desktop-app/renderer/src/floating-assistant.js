@@ -113449,6 +113449,10 @@ class FloatingAssistant {
         // 業務邏輯指令一律由外部（index.html）呼叫register_slash_command()掛進來。
         this.slashCommands = new Map();
         try { this._envInit(); } catch (_) { /* 環境偵測失敗就照舊 */ }
+        // 原生路線自我測試。/llama-selftest＝生成測試（在目前的路線鏈上問一題，會載入已安裝的模型；桌面版才註冊）；/selftest＝只偵測（不下載、不生成）。
+        // 兩者結果都在對話框，有「複製結果」按鈕，可以貼回給開發者。
+        if (typeof window !== 'undefined' && window.desktopAPI) this.register_slash_command('/llama-selftest', '', '原生路線自我測試：在目前的路線鏈上問一題，顯示路線、GPU、首 token、tok/s 與回答（會載入已安裝的模型）。結果可複製。', () => this._nativeSelfTest());
+        this.register_slash_command('/selftest', '', '路線偵測（只偵測，不下載、不生成）：GPU、CUDA 預檢、llama／OpenVINO 安裝狀態、不能用的路線與建議。結果可複製。', () => this._selfTestSlash());
         this.register_slash_command('/unit-catalog', '[json]',
             '把這個程式已登記的工具轉成「單元目錄」（每個工具一個單元：參數與型別、副作用、可用性、信任等級），顯示評量統計；加 json 會把完整目錄存成檔案。是讓離線小模型組合行為的第一步，設計見 DESIGN.unit-catalog.md。',
             (argsText, run) => (run || this)._unitCatalogSlash(argsText));
@@ -127650,7 +127654,7 @@ ${fnData.code}
         root.appendChild(viewBar);
         root.appendChild(this._gpuCompatControls());
         // WebNN 的完整設定在獨立分頁「WebNN／硬體加速」（見下一行）；這裡只放一行摘要與前往按鈕，讓 GPU 窗格的人也找得到
-        root.insertBefore(this._webnnGpuSummary(), root.firstChild);
+        // WebNN 摘要與「前往 WebNN 設定」按鈕已從 GPU 相容層移除（使用者決定：WebNN 只留設計，不在 GUI 啟用；_webnnGpuSummary 程式碼保留）。
         // 運算變體（自動調校，O9）是 GPU 相容層的一個區塊，放在同一個 gpu-compat 窗格（不另開分頁）
         const kHead = document.createElement('div'); kHead.textContent = '運算變體（自動調校，O9）'; kHead.style.cssText = 'font-weight:600; margin-top:14px;';
         root.appendChild(kHead); root.appendChild(this._kernelTuneControls());
@@ -127669,7 +127673,7 @@ ${fnData.code}
         // 獨立分頁：分頁清單裡一眼看得到「WebNN」「NPU」「神經網路」。桌面版設定頁不放入口（那頁只放 API 金鑰、執行權限、工作區，
         // 與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處），摘要與前往按鈕放在 GPU 相容層窗格頂部。
         this.registerAdvancedSettingsTab('offlinerun', 'offline-run', '離線模型執行方式', this._offlineRunControls());
-        if (faWebnnEnabled()) this.registerAdvancedSettingsTab('ai', 'webnn-accel', 'WebNN／NPU 硬體加速（實驗）', this._webnnControls());
+        // WebNN 分頁已從 Configure 移除（同上：程式碼與 WEBNN_VERIFIED 資料保留，不註冊分頁）。
     }
 
     // ===== Python API 轉接（執行技能包的 Python 腳本時，部分公開 API 其實是接到助理自己的工具／領域） =====
@@ -164174,6 +164178,17 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     .concat(d.rows.map((x) => x.label + '：' + x.status)).concat(d.blockers.map((b) => '不能用：' + b.route)).join('\n'));
             } catch (_) { /* */ }
         }).catch(() => { /* 偵測失敗不影響使用 */ });
+    }
+    // /selftest：只偵測，結果用對話框顯示（有複製按鈕）。不改使用者的順序設定。
+    async _selfTestSlash() {
+        const d = await this._offlineDetect();
+        const labels = d.order.map((r) => OFFLINE_ROUTE_LABEL[r]);
+        const text = ['路線偵測（只偵測，不下載、不生成）' + new Date().toISOString()]
+            .concat(d.rows.map((x) => x.label + '：' + x.status))
+            .concat(d.blockers.length ? ['不能用的路線與建議：'].concat(d.blockers.map((b) => '• ' + b.advice)) : ['所有路線都能用。'])
+            .concat(['偵測後可用的順序：' + (labels.join(' → ') || '網頁路線（沒有原生路線可用）')]).join('\n');
+        this._nativeSelfTestShow(text);
+        return text;
     }
     _nativeSelfTestShow(text) {
         const wrap = document.createElement('div');

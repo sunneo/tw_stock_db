@@ -596,3 +596,9 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 與要求的差異：沒有做「只在已安裝路線上跑極小生成」。理由：按鈕只做偵測，不載入模型；生成驗證仍由 /llama-selftest 手動做。OpenVINO GPU 的驅動版本未檢查（Electron basic 不提供），所以不判斷 OV GPU 驅動阻擋。
 - GUI 實機檢查（2026-12-06）：`npm run build:assistant` 重建 bundle；用 `FA_DISABLE_MAIN_OVERLAY=1` 加獨立 `--user-data-dir` 啟動，載入 repo 的 renderer（沒有動使用者安裝版的 live-patch 目錄）。結果：首次啟動旗標為 `1`，`faSelfTestLast` 有寫入，`faOfflineRouteProfile` 未寫（正確）；按下按鈕後顯示「已設定：OpenVINO GPU → Vulkan → OpenVINO CPU → CPU → 網頁 WebGPU → 網頁 wasm」，對話框為 OK 摘要；模擬 Vulkan loader 缺失後，跳出建議對話框（截圖有確認），順序自動去掉 Vulkan；之後用實際偵測重設回正常順序。
 - **TODO（WALLS，未驗證）**：① 算力門檻 7.5 是假設（node-llama-cpp 的 CMake 只列建置架構，沒有執行期最低算力）；② node-llama-cpp 3.22.4 的 `win-x64-cuda` 是哪個 CUDA 主版本未知，驅動門檻 580 取較嚴的值；③ NVIDIA 實機的 CUDA 生成未驗證，請在 NVIDIA 機器執行 /llama-selftest 與「自動設定／測試」。
+
+### 移除 Configure 殘留 WebNN，並把自我測試變成斜線指令（2026-12-06）
+- 使用者回報：Configure 殘留「WebNN（NPU／GPU 加速，實驗）」摘要與「前往 WebNN 設定」按鈕，按下去是空白頁。已移除：GPU 相容層窗格不再插入 `_webnnGpuSummary()`；WebNN 分頁不再註冊（`webnn-accel`）。程式碼（`_webnnControls`、`_webnnGpuSummary`、`webnn_device` 模組、`WEBNN_VERIFIED`）保留。
+- GUI 檢查：Configure（含隱藏窗格的 textContent）與可見頁面文字中 `WebNN`、`NPU`、`前往` 出現次數皆為 0。
+- 斜線指令：`/llama-selftest`（桌面版）與 `/selftest`（兩版都有）用 `register_slash_command` 註冊，輸入 `/` 會列在選單中。兩者結果都在對話框，有「複製結果」按鈕。`/llama-selftest` 會載入已安裝的模型，所以 GUI 檢查時沒有實際執行（新的設定檔沒有模型，可能觸發下載）；`/selftest` 只偵測，已實際執行並截圖確認。
+- 建置：`npm run build:assistant` 重建 bundle（renderer 的 floating-assistant.js、.min.js、update-manifest.json、web-lazy）。
