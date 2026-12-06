@@ -26,16 +26,6 @@
 
   var DEFAULT_FONT = 'Microsoft JhengHei';
   var DEFAULT_FONTS = { latin: DEFAULT_FONT, eastAsia: DEFAULT_FONT, mono: DEFAULT_FONT };
-  // 投影片版面（英吋）：兩邊（pptx 與 pdf）共用
-  var LAYOUT = {
-    W: 13.333, H: 7.5,
-    TITLE: { x: 0.6, y: 0.4, w: 12.1, h: 1.0 },
-    IMG: { x: 0.6, y: 1.6, w: 6.4, h: 5.2 },
-    TXT: { x: 7.2, y: 1.6, w: 5.5, h: 2.6 },
-    TXT_FULL: { x: 0.6, y: 1.6, w: 12.1, h: 2.6 },
-    TBL: { x: 7.2, y: 4.5, w: 5.5, h: 2.4 },
-    TBL_FULL: { x: 0.6, y: 4.5, w: 12.1, h: 2.4 }
-  };
 
   function fontsOf(opts) {
     var f = (opts && opts.fonts) || {};
@@ -118,20 +108,125 @@
     return zipStore(files);
   }
 
-  // ───────── 投影片共用版面 ─────────
-  // 每張投影片轉成 {title, lines, image:{dataUrl, x, y, w, h}|null, table:{head,rows}|null, textBox, tableBox}（英吋）
-  function slideLayout(sl) {
-    var out = { title: sl.title ? String(sl.title) : '', lines: (sl.lines || []).map(String), notes: sl.notes ? String(sl.notes) : '', image: null, table: null };
-    out.textBox = sl.image ? LAYOUT.TXT : LAYOUT.TXT_FULL;
-    out.tableBox = sl.image ? LAYOUT.TBL : LAYOUT.TBL_FULL;
-    if (sl.image) {
-      var im = FaDocRender.imgOf(sl.image);
-      if (!im) throw new Error('投影片「' + (sl.title || '') + '」的圖片格式不支援（只認 PNG、JPEG）');
-      var f = FaDocRender.fitBox(im.w, im.h, LAYOUT.IMG.w, LAYOUT.IMG.h);
-      out.image = { dataUrl: im.dataUrl, w: f.w, h: f.h, x: LAYOUT.IMG.x + (LAYOUT.IMG.w - f.w) / 2, y: LAYOUT.IMG.y + (LAYOUT.IMG.h - f.h) / 2 };
+  // ───────── 投影片版面（英吋；pptx 與 pdf 共用同一份計算結果）─────────
+  var PT = 72;
+  var SLIDE_W = 13.333, SLIDE_H = 7.5;          // 16:9 寬螢幕，pdf 頁寬 = SLIDE_W × 72 = 959.976 pt，與 pptx 一致
+  var AREA = { x: 0.6, y: 1.6, w: SLIDE_W - 1.2, h: 5.4 };  // 內容區（標題以下）
+  var TITLE = { x: 0.6, y: 0.4, w: SLIDE_W - 1.2, h: 1.0 };
+  var GAP = 0.4;                                  // 影格與文字欄之間的間距（英吋）
+  var FONT_MAX = 20, FONT_MIN = 12;               // 字級：先由 20 往下縮，最小 12
+  var LINE_H = 1.35, PARA_GAP = 0.45, BULLET_PT = 18;
+  var TBL_ROW_IN = 0.4, TBL_MAX_IN = 2.4;
+
+  function isCjk(cp) { return cp >= 0x2e80; }
+  // 粗估字寬（pt）：CJK 1 em，其他 0.55 em
+  function charW(ch, size) { return (isCjk(ch.codePointAt(0)) ? 1.0 : 0.55) * size; }
+  // 一段文字在寬度 widthPt 內排成幾行（貪婪換行，粗估）
+  function countLines(text, size, widthPt) {
+    var n = 1, cur = 0, chars = Array.from(String(text));
+    for (var i = 0; i < chars.length; i++) {
+      var cw = charW(chars[i], size);
+      if (cur + cw > widthPt && cur > 0) { n++; cur = cw; } else { cur += cw; }
     }
-    if (sl.table && Array.isArray(sl.table.rows)) out.table = { head: (sl.table.head || []).map(String), rows: sl.table.rows.map(function (r) { return r.map(function (c) { return String(c == null ? '' : c); }); }) };
-    return out;
+    return n;
+  }
+  // 段落清單（條列＋逐字稿）在指定字級與寬度下的高度（pt）
+  function itemsHeight(items, size, widthPt) {
+    var h = 0;
+    items.forEach(function (it) {
+      var w = widthPt - (it.bullet ? BULLET_PT : 0);
+      h += countLines(it.text, size, w) * size * LINE_H + size * PARA_GAP;
+    });
+    return h;
+  }
+  // 由大到小找能放進高度 hPt 的字級；都放不下回 0
+  function fitSize(items, widthPt, hPt) {
+    for (var s = FONT_MAX; s >= FONT_MIN; s--) {
+      if (itemsHeight(items, s, widthPt) <= hPt) return s;
+    }
+    return 0;
+  }
+  function tableHeightIn(tbl) {
+    if (!tbl) return 0;
+    return Math.min(TBL_MAX_IN, (tbl.rows.length + 1) * TBL_ROW_IN);
+  }
+  function imageAspect(im) { return im.w / im.h; }
+
+  // 版面：依影格比例與文字量決定影格與文字欄的位置大小（英吋）
+  function layoutFor(hasImage, aspect, tblH) {
+    var L = { image: null, text: null, table: null };
+    var textTop = AREA.y, textH = AREA.h - tblH - (tblH ? 0.2 : 0);
+    if (hasImage) {
+      var maxW = 6.4, maxH = AREA.h;                       // 影格框：左欄最寬 6.4 吋
+      var f = FaDocRender.fitBox(aspect, 1, maxW, maxH);  // 比例縮放
+      var imgW = f.w, imgH = f.h;
+      L.image = { x: AREA.x, y: AREA.y + (AREA.h - imgH) / 2, w: imgW, h: imgH };
+      var tx = AREA.x + imgW + GAP;
+      L.text = { x: tx, y: textTop, w: AREA.x + AREA.w - tx, h: textH };
+    } else {
+      L.text = { x: AREA.x, y: textTop, w: AREA.w, h: textH };
+    }
+    if (tblH) {
+      L.table = { x: L.text.x, y: AREA.y + textH + 0.2, w: L.text.w, h: tblH };
+    }
+    return L;
+  }
+
+  // 把一張投影片（輸入模型）拆成一頁或多頁（溢出時依文字量自動續頁）。
+  // 每頁：{ title, items:[{text,bullet}], image, table(只放第一頁), notes(只放第一頁) }
+  function paginateSlide(sl) {
+    var items = [];
+    (sl.lines || []).forEach(function (t) { items.push({ text: String(t), bullet: true }); });
+    if (sl.transcript) String(sl.transcript).split(/\n+/).forEach(function (p) { if (p.trim()) items.push({ text: p.trim(), bullet: false }); });
+    var im = null;
+    if (sl.image) {
+      im = FaDocRender.imgOf(sl.image);
+      if (!im) throw new Error('投影片「' + (sl.title || '') + '」的圖片格式不支援（只認 PNG、JPEG）');
+    }
+    var tbl = null;
+    if (sl.table && Array.isArray(sl.table.rows)) tbl = { head: (sl.table.head || []).map(String), rows: sl.table.rows.map(function (r) { return r.map(function (c) { return String(c == null ? '' : c); }); }) };
+    var L = layoutFor(!!im, im ? imageAspect(im) : 1, tableHeightIn(tbl));
+    var widthPt = L.text.w * PT, hPt = L.text.h * PT;
+    // 逐項放進頁面；放不下（以最小字級計）就換頁；單項超過一頁就按字切開
+    var pages = [], cur = [];
+    function fitsAt(list, size) { return itemsHeight(list, size, widthPt) <= hPt; }
+    items.forEach(function (it) {
+      var trial = cur.concat([it]);
+      if (fitsAt(trial, FONT_MIN)) { cur = trial; return; }
+      if (cur.length) { pages.push(cur); cur = []; }
+      var rest = it.text;
+      while (rest.length) {
+        var take = rest.length;
+        while (take > 1 && !fitsAt([{ text: rest.slice(0, take), bullet: it.bullet }], FONT_MIN)) take--;
+        cur.push({ text: rest.slice(0, take), bullet: it.bullet });
+        rest = rest.slice(take);
+        if (rest.length) { pages.push(cur); cur = []; }
+      }
+    });
+    if (cur.length || !pages.length) pages.push(cur);
+    var n = pages.length;
+    return pages.map(function (its, i) {
+      var title = sl.title ? String(sl.title) : '';
+      if (n > 1 && title) title = title + '（續 ' + (i + 1) + '/' + n + '）';
+      return { title: title, items: its, image: im, table: i === 0 ? tbl : null, notes: i === 0 && sl.notes ? String(sl.notes) : '' };
+    });
+  }
+
+  // 整份投影片 → 頁清單，並算好每頁的版面（pptx 與 pdf 都用這份結果）
+  function layoutSlides(spec) {
+    var pages = [];
+    (spec.slides || []).forEach(function (sl) { paginateSlide(sl).forEach(function (p) { pages.push(p); }); });
+    return pages.map(function (p) {
+      var tblH = tableHeightIn(p.table);
+      var L = layoutFor(!!p.image, p.image ? imageAspect(p.image) : 1, tblH);
+      var size = fitSize(p.items, L.text.w * PT, L.text.h * PT) || FONT_MIN;
+      var imgFit = p.image ? L.image : null;
+      return {
+        title: p.title, items: p.items, size: size, notes: p.notes,
+        image: imgFit ? { dataUrl: p.image.dataUrl, x: imgFit.x, y: imgFit.y, w: imgFit.w, h: imgFit.h } : null,
+        text: L.text, table: p.table ? { head: p.table.head, rows: p.table.rows, box: L.table } : null
+      };
+    });
   }
 
   // ───────── pptx ─────────
@@ -144,17 +239,20 @@
     var pres = new Pptx();
     pres.layout = 'LAYOUT_WIDE';
     pres.lang = langOf(opts);
-    (spec.slides || []).forEach(function (sl) {
-      var L = slideLayout(sl), s = pres.addSlide();
-      if (L.title) s.addText(L.title, { x: LAYOUT.TITLE.x, y: LAYOUT.TITLE.y, w: LAYOUT.TITLE.w, h: LAYOUT.TITLE.h, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
-      if (L.image) s.addImage({ data: L.image.dataUrl, x: L.image.x, y: L.image.y, w: L.image.w, h: L.image.h });
-      if (L.lines.length) s.addText(L.lines.map(function (t) { return { text: t, options: { bullet: true, breakLine: true } }; }), Object.assign({ fontFace: fonts.eastAsia, fontSize: 20, color: '111827', valign: 'top' }, L.textBox));
-      if (L.table) {
-        var rows = [L.table.head.map(function (h) { return { text: h, options: { bold: true, color: 'FFFFFF', fill: { color: '1E3A5F' } } }; })];
-        L.table.rows.forEach(function (r) { rows.push(r.map(function (c) { return { text: c, options: {} }; })); });
-        s.addTable(rows, Object.assign({ fontFace: fonts.eastAsia, fontSize: 14, color: '111827', border: { type: 'solid', color: 'D1D5DB', pt: 0.75 } }, L.tableBox));
+    layoutSlides(spec).forEach(function (P) {
+      var s = pres.addSlide();
+      if (P.title) s.addText(P.title, { x: TITLE.x, y: TITLE.y, w: TITLE.w, h: TITLE.h, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
+      if (P.image) s.addImage({ data: P.image.dataUrl, x: P.image.x, y: P.image.y, w: P.image.w, h: P.image.h });
+      if (P.items.length) {
+        s.addText(P.items.map(function (it) { return { text: it.text, options: it.bullet ? { bullet: true, breakLine: true, paraSpaceAfter: 6 } : { breakLine: true, paraSpaceAfter: 6 } }; }),
+          { x: P.text.x, y: P.text.y, w: P.text.w, h: P.text.h, fontFace: fonts.eastAsia, fontSize: P.size, color: '111827', valign: 'top' });
       }
-      if (L.notes) s.addNotes(L.notes);
+      if (P.table) {
+        var rows = [P.table.head.map(function (h) { return { text: h, options: { bold: true, color: 'FFFFFF', fill: { color: '1E3A5F' } } }; })];
+        P.table.rows.forEach(function (r) { rows.push(r.map(function (c) { return { text: c, options: {} }; })); });
+        s.addTable(rows, { x: P.table.box.x, y: P.table.box.y, w: P.table.box.w, fontFace: fonts.eastAsia, fontSize: 14, color: '111827', border: { type: 'solid', color: 'D1D5DB', pt: 0.75 } });
+      }
+      if (P.notes) s.addNotes(P.notes);
     });
     return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) {
       return out instanceof Uint8Array ? out : new Uint8Array(out);
@@ -162,25 +260,30 @@
   }
 
   // ───────── pdf ─────────
-  function pdfDocOf(doc, opts) { return FaDocRender.toPdfmake(doc); }
-  // 投影片 → pdfmake：每張投影片一頁（960×540 pt＝13.333×7.5 英吋），座標與 pptx 相同（英吋×72）
+  // 投影片 → pdfmake：每頁一張投影片（頁寬 SLIDE_W×72 pt，座標與 pptx 相同）
   function pdfSlidesOf(spec, opts) {
-    var fonts = fontsOf(opts), pt = function (inch) { return inch * 72; };
-    var content = [], images = {}, n = 0, slides = spec.slides || [];
-    slides.forEach(function (sl, i) {
-      var L = slideLayout(sl);
-      if (L.title) content.push({ text: L.title, absolutePosition: { x: pt(LAYOUT.TITLE.x), y: pt(LAYOUT.TITLE.y) }, width: pt(LAYOUT.TITLE.w), fontSize: 30, bold: true, color: '#1E3A5F' });
-      if (L.image) { var nm = 'img' + (++n); images[nm] = L.image.dataUrl; content.push({ image: nm, width: pt(L.image.w), height: pt(L.image.h), absolutePosition: { x: pt(L.image.x), y: pt(L.image.y) } }); }
-      if (L.lines.length) content.push({ ul: L.lines, fontSize: 20, color: '#111827', absolutePosition: { x: pt(L.textBox.x), y: pt(L.textBox.y) }, width: pt(L.textBox.w) });
-      if (L.table) {
-        var body = [L.table.head.map(function (h) { return { text: h, bold: true, color: '#ffffff', fillColor: '#1E3A5F' }; })];
-        L.table.rows.forEach(function (r) { body.push(r.map(function (c) { return { text: c }; })); });
-        content.push({ table: { headerRows: 1, widths: L.table.head.map(function () { return '*'; }), body: body }, fontSize: 14, absolutePosition: { x: pt(L.tableBox.x), y: pt(L.tableBox.y) }, width: pt(L.tableBox.w) });
+    var fonts = fontsOf(opts), pt = function (inch) { return inch * PT; };
+    var content = [], images = {}, n = 0, pages = layoutSlides(spec);
+    pages.forEach(function (P, i) {
+      if (P.title) content.push({ text: P.title, absolutePosition: { x: pt(TITLE.x), y: pt(TITLE.y) }, width: pt(TITLE.w), fontSize: 30, bold: true, color: '#1E3A5F' });
+      if (P.image) { var nm = 'img' + (++n); images[nm] = P.image.dataUrl; content.push({ image: nm, width: pt(P.image.w), height: pt(P.image.h), absolutePosition: { x: pt(P.image.x), y: pt(P.image.y) } }); }
+      if (P.items.length) {
+        content.push({
+          stack: P.items.map(function (it) { return it.bullet ? { ul: [it.text], margin: [0, 0, 0, P.size * 0.45] } : { text: it.text, margin: [0, 0, 0, P.size * 0.45] }; }),
+          fontSize: P.size, lineHeight: LINE_H, color: '#111827', absolutePosition: { x: pt(P.text.x), y: pt(P.text.y) }, width: pt(P.text.w)
+        });
       }
-      if (i < slides.length - 1) content.push({ text: '', pageBreak: 'after' });
+      if (P.table) {
+        var body = [P.table.head.map(function (h) { return { text: h, bold: true, color: '#ffffff', fillColor: '#1E3A5F' }; })];
+        P.table.rows.forEach(function (r) { body.push(r.map(function (c) { return { text: c }; })); });
+        content.push({ table: { headerRows: 1, widths: P.table.head.map(function () { return '*'; }), body: body }, fontSize: 14, absolutePosition: { x: pt(P.table.box.x), y: pt(P.table.box.y) }, width: pt(P.table.box.w) });
+      }
+      if (i < pages.length - 1) content.push({ text: '', pageBreak: 'after' });
     });
-    return { pageSize: { width: pt(LAYOUT.W), height: pt(LAYOUT.H) }, pageMargins: [0, 0, 0, 0], content: content, images: images, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
+    return { pageSize: { width: SLIDE_W * PT, height: SLIDE_H * PT }, pageMargins: [0, 0, 0, 0], content: content, images: images, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
   }
+
+  function pdfDocOf(doc, opts) { return FaDocRender.toPdfmake(doc); }
 
   function pdfBytes(input, opts) {
     var pdfmake = opts && opts.libs && opts.libs.pdfmake;
@@ -207,5 +310,5 @@
     } catch (e) { return Promise.reject(e); }
   }
 
-  return { render: render, zipStore: zipStore, crc32: crc32, LAYOUT: LAYOUT, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf, slideLayout: slideLayout };
+  return { render: render, zipStore: zipStore, crc32: crc32, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf, layoutSlides: layoutSlides, paginateSlide: paginateSlide, fitSize: fitSize, itemsHeight: itemsHeight, SLIDE_W: SLIDE_W, SLIDE_H: SLIDE_H, FONT_MIN: FONT_MIN, FONT_MAX: FONT_MAX };
 });

@@ -60,23 +60,21 @@ O.render('docx', doc, {}).then(function (bytes) {
   FakePres.prototype.write = () => Promise.resolve(new Uint8Array([0x50, 0x4b]));
   return O.render('pptx', spec, { libs: { PptxGenJS: FakePres } }).then(function () {
     const s1 = pptxCalls[0];
-    check('pptx slide: image placed inside IMG box', s1.images.length === 1 && s1.images[0].x >= O.LAYOUT.IMG.x && s1.images[0].x + s1.images[0].w <= O.LAYOUT.IMG.x + O.LAYOUT.IMG.w + 1e-9);
+    check('pptx slide: image placed inside content area', s1.images.length === 1 && s1.images[0].x >= 0.6 - 1e-9 && s1.images[0].x + s1.images[0].w <= 12.733 + 1e-9 && s1.images[0].y >= 1.6 - 1e-9 && s1.images[0].y + s1.images[0].h <= 7.0 + 1e-9);
     check('pptx slide: image aspect 2:1 kept', Math.abs(s1.images[0].w / s1.images[0].h - 2) < 1e-9);
-    check('pptx slide: table with header row + body rows', s1.tables.length === 1 && s1.tables[0].rows.length === 3 && s1.tables[0].o.x === O.LAYOUT.TBL.x);
+    check('pptx slide: table with header row + body rows', s1.tables.length === 1 && s1.tables[0].rows.length === 3 && s1.tables[0].o.x === s1.texts[1].o.x);
     check('pptx slide: notes attached', s1.notes[0] === '旁白');
-    check('pptx slide without image uses full-width text box', pptxCalls[1].texts[1].o.x === O.LAYOUT.TXT_FULL.x && pptxCalls[1].images.length === 0);
+    check('pptx slide without image uses full-width text box', Math.abs(pptxCalls[1].texts[1].o.x - 0.6) < 1e-9 && Math.abs(pptxCalls[1].texts[1].o.w - 12.133) < 1e-3 && pptxCalls[1].images.length === 0);
     return O.render('pdf', spec, { libs: { pdfmake: { createPdf: (def) => { global.__slides = def; return { getBuffer: (cb) => cb(new Uint8Array([0x25]).buffer) }; } } } });
   }).then(function () {
     const d = global.__slides;
-    check('pdf slides: landscape 13.333×7.5 in page', Math.abs(d.pageSize.width - 960) < 0.1 && Math.abs(d.pageSize.height - 540) < 0.1);
+    check('pdf slides: landscape 13.333×7.5 in page', Math.abs(d.pageSize.width - 13.333 * 72) < 1e-9 && Math.abs(d.pageSize.height - 540) < 1e-9);
     const img = d.content.find((c) => c.image);
     const pdfX = img.absolutePosition.x / 72, pdfY = img.absolutePosition.y / 72;
-    check('pdf slides: image position equals pptx position', Math.abs(pdfX - s1x()) < 1e-6 && Math.abs(pdfY - s1y()) < 1e-6, [pdfX, pdfY]);
+    check('pdf slides: image position equals pptx position', Math.abs(pdfX - pptxCalls[0].images[0].x) < 1e-6 && Math.abs(pdfY - pptxCalls[0].images[0].y) < 1e-6, [pdfX, pdfY]);
     check('pdf slides: one page break between two slides', d.content.filter((c) => c.pageBreak).length === 1);
     check('pdf slides: table present', d.content.some((c) => c.table && c.table.body.length === 3));
     console.log('docgen_office_images: ' + ok + ' passed, ' + bad.length + ' failed');
     if (bad.length) { console.log(bad.join('\n')); process.exit(1); }
   });
-  function s1x() { return O.LAYOUT.IMG.x + (O.LAYOUT.IMG.w - pptxCalls[0].images[0].w) / 2; }
-  function s1y() { return O.LAYOUT.IMG.y + (O.LAYOUT.IMG.h - pptxCalls[0].images[0].h) / 2; }
 }).catch(function (e) { console.error('docgen_office_images: unexpected', e); process.exit(1); });
