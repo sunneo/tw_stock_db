@@ -31,9 +31,34 @@ const FaMusicLibHost = (function () {
       });
     });
   }
+  // 分段儲存：每段一個鍵（CHUNK_PREFIX＋序號），筆數放在 META_KEY；寫入時同一個交易裡刪掉舊段、寫新段，失敗就整筆不算。
+  // KEY（舊版單一字串）只讀，寫入分段成功後就刪掉。
+  var META_KEY = KEY + ':meta', CHUNK_PREFIX = KEY + ':c:';
+  function chunkKey(i) { return CHUNK_PREFIX + String(i).padStart(6, '0'); }
   var io = {
     read: function () { return idbRun('readonly', function (st) { return st.get(KEY); }).then(function (v) { return v == null ? null : v; }); },
-    write: function (s) { return idbRun('readwrite', function (st) { return st.put(s, KEY); }).then(function () { /* 寫入完成 */ }); }
+    write: function (s) { return idbRun('readwrite', function (st) { return st.put(s, KEY); }).then(function () { /* 寫入完成 */ }); },
+    readChunks: async function () {
+      var n = await idbRun('readonly', function (st) { return st.get(META_KEY); });
+      if (n == null) return null;
+      var out = [];
+      for (var i = 0; i < n; i++) out.push(await idbRun('readonly', (function (k) { return function (st) { return st.get(k); }; })(chunkKey(i))));
+      return out;
+    },
+    writeChunks: function (chunks) {
+      return idbOpen().then(function (db) {
+        return new Promise(function (res, rej) {
+          var tx = db.transaction(STORE, 'readwrite'), st = tx.objectStore(STORE);
+          st.delete(IDBKeyRange.bound(CHUNK_PREFIX, CHUNK_PREFIX + '￿'));
+          for (var i = 0; i < chunks.length; i++) st.put(chunks[i], chunkKey(i));
+          st.put(chunks.length, META_KEY);
+          st.delete(KEY);
+          tx.oncomplete = function () { db.close(); res(); };
+          tx.onerror = function () { db.close(); rej(tx.error); };
+          tx.onabort = function () { db.close(); rej(tx.error || new Error('IndexedDB 交易中止')); };
+        });
+      });
+    }
   };
 
   function api() { return (typeof window !== 'undefined' && window.desktopAPI) || null; }
@@ -208,7 +233,7 @@ const FaMusicLibHost = (function () {
   function getLib() {
     if (lib) return lib;
     var hasIdb = typeof indexedDB !== 'undefined';
-    lib = FaMusicLib.createLibrary(hasIdb ? FaMusicLib.createJsonBackend(io) : FaMusicLib.createMemoryBackend());
+    lib = FaMusicLib.createLibrary(hasIdb ? FaMusicLib.createChunkedBackend(io) : FaMusicLib.createMemoryBackend());
     lib.persistent = hasIdb;
     lib.ready = lib.load().then(function () {
       // 佇列在載入後才建（建的時候會把上次沒跑完的「轉錄中」退回未轉錄）
@@ -1106,14 +1131,42 @@ const FaMusicLibHost = (function () {
       }
       return out;
     },
-    // 匯出：讓使用者選資料夾（desktopAPI.roots.browse），檔案寫進去（rawfs.writeFile）；取消回傳 null
-    exportToFolder: async function (text, fileName) {
-      var a = api(); if (!a || !a.roots || !a.roots.browse || !a.rawfs || !a.rawfs.writeFile) throw new Error('匯出的通道不存在（需要桌面版）');
-      var dir = await a.roots.browse();
-      if (!dir) return null;
-      var full = joinPath(dir, fileName);
-      await a.rawfs.writeFile(full, { base64: bytesToB64(new TextEncoder().encode(text)) });
-      return { path: full };
+    // 匯出（串流）：回傳 writer 或 null（使用者取消選資料夾）。writer.append(一段文字) 逐段寫；writer.finish() 結束，回傳 { path, chunks }。
+    //   桌面版：讓使用者選資料夾（roots.browse），先建空檔，之後每段 rawfs.appendFile 附加；寫到一半失敗會刪掉不完整的檔案再報錯。
+    //   舊版 app 沒有 appendFile：段落先收在記憶體，finish 時一次寫（只有小檔案能成功，會在畫面上說明）。
+    //   沒有桌面版：段落收成 Blob，finish 時下載（Blob 不會把整份拼成一個字串）。
+    exportBegin: async function (fileName) {
+      var a = api();
+      if (a && a.roots && a.roots.browse && a.rawfs && a.rawfs.writeFile) {
+        var dir = await a.roots.browse();
+        if (!dir) return null;
+        var full = joinPath(dir, fileName), canAppend = !!a.rawfs.appendFile, pieces = [], n = 0;
+        await a.rawfs.writeFile(full, { text: '' });
+        return {
+          path: full,
+          append: async function (text) {
+            n++;
+            if (!canAppend) { pieces.push(text); return; }
+            try { await a.rawfs.appendFile(full, { text: text }); }
+            catch (e) { try { await a.rawfs.remove(full, false); } catch (_) { /* 刪不掉就算了，錯誤訊息照常報 */ } throw new Error('寫入第 ' + n + ' 段時失敗（已刪除不完整的檔案）：' + String((e && e.message) || e)); }
+          },
+          finish: async function () {
+            if (!canAppend) await a.rawfs.writeFile(full, { text: pieces.join('') });
+            return { path: full, chunks: n };
+          }
+        };
+      }
+      var parts = [], count = 0;
+      return {
+        path: null,
+        append: async function (text) { count++; parts.push(text); },
+        finish: async function () {
+          var url = URL.createObjectURL(new Blob(parts, { type: 'application/json' }));
+          var link = document.createElement('a'); link.href = url; link.download = fileName; link.click();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          return { path: null, chunks: count };
+        }
+      };
     },
     removeFiles: async function (paths) {
       var a = api(); if (!a || !a.rawfs || !a.rawfs.remove) throw new Error('刪除檔案的通道不存在（需要桌面版）');

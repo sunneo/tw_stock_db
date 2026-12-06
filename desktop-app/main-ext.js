@@ -267,6 +267,15 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
     return { ok: true, path: target, sizeBytes: buf.length };
   });
 
+  // 附加寫入（匯出大檔一段一段寫用）：檔案不存在就建立；每次只接一段文字（UTF-8），不會把整份檔案拼成一個字串。
+  ipcMain.handle("fa:rawfs:appendFile", async (_evt, { path: p, text } = {}) => {
+    const target = path.resolve(rawFsPath(p));
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    const buf = Buffer.from(String(text ?? ""), "utf8");
+    await fs.appendFile(target, buf);
+    return { ok: true, path: target, sizeBytes: buf.length };
+  });
+
   ipcMain.handle("fa:rawfs:mkdir", async (_evt, { path: p } = {}) => {
     const target = path.resolve(rawFsPath(p));
     await fs.mkdir(target, { recursive: true });
