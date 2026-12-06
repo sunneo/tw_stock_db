@@ -71,7 +71,9 @@
     var model = {
       title: o.base || 'report',
       durationLabel: d.reportCore.fmtTime(duration),
-      slides: C.expandSlides(slides),
+      // 不在這裡續頁：字級縮小與溢出續頁交給統一入口 FaDocOffice（避免核心與入口重複續頁）。
+      // 因此 pdf／pptx 的頁數可能比關鍵影格多（溢出的投影片會續頁）；核心的 expandSlides 仍保留給其他用途。
+      slides: slides,
       transcript: plan.transcript
     };
 

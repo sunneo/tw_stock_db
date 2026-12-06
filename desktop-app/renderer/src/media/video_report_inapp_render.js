@@ -3,7 +3,7 @@
 // 同一份投影片資料（model）轉成投影片模型（pptx／pdf）或文件模型（docx）；pptx 投影片數＝pdf 頁數＝docx 的投影片區塊數。
 // 函式庫與入口由呼叫端注入（瀏覽器端：window.FaDocOffice、PptxGenJS、pdfMake；測試用假的）。
 // model: { title, durationLabel, slides:[{index,start,end,text,size,cont,image:Uint8Array(jpeg)}], transcript:[line] }
-// 已知限制（照實寫在報告）：FaDocOffice 投影片目前固定字級（20pt），沒有依 size 自動縮，續頁由核心 expandSlides 先切好。
+// 字級自動縮（最小 12）、溢出自動續頁（「（續 i/n）」）、影格比例、逐字稿欄都由入口 FaDocOffice 處理；核心不再切頁。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportInappRender = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
@@ -40,7 +40,7 @@
         requireImage(s, 'pptx／pdf');
         return {
           title: slideTitle(s),
-          lines: String(s.text || '').split(/\n+/).filter(Boolean),
+          transcript: String(s.text || ''),
           image: { data: s.image }
         };
       })

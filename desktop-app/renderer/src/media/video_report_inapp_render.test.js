@@ -62,6 +62,16 @@ function model(n) {
     assert.strictEqual(out[0], 37);
   });
 
+  await t('renderPdf：文字很長時入口自動續頁（頁數多於關鍵影格數）', async function () {
+    var captured = null;
+    var pdfMake = { createPdf: function (dd) { captured = dd; return { getBuffer: function (cb) { cb(new Uint8Array([1]).buffer); } }; } };
+    var m = model(1);
+    m.slides[0].text = new Array(60).join('這是一段很長很長的逐字稿內容，用來測試續頁。');
+    await RN.renderPdf(m, pdfMake, Office);
+    var pages = captured.content.filter(function (c) { return c.pageBreak === 'after'; }).length + 1;
+    assert.ok(pages > 1, '應續頁，實際 ' + pages + ' 頁');
+  });
+
   await t('renderDocx：經 FaDocOffice 內建 zip，影格以 media 檔收進去', async function () {
     var bytes = await RN.renderDocx(model(2), Office);
     var s = Buffer.from(bytes).toString('latin1');
