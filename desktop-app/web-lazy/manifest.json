@@ -2059,8 +2059,8 @@
    "names": [
     "FaMusicLib"
    ],
-   "size": 35308,
-   "md5": "7dbbb923f349064291c9bef728625e15"
+   "size": 38464,
+   "md5": "80aadbe8bb1f76a3e66d33dda27b2596"
   },
   "mlmd5": {
    "file": "chunks/mlmd5.js",
@@ -2251,16 +2251,16 @@
    "names": [
     "FaMusicLibUI"
    ],
-   "size": 54340,
-   "md5": "6a5a766ebad7d45d770e38be5ff33c1e"
+   "size": 55379,
+   "md5": "b363df682b998cc9d439d9d5c32d03b4"
   },
   "mlhost": {
    "file": "chunks/mlhost.js",
    "names": [
     "FaMusicLibHost"
    ],
-   "size": 54974,
-   "md5": "ed8f7c2f14c18491ea58ded94517e4a8"
+   "size": 56314,
+   "md5": "2bd073ed5c0f000e5e1e401296058ded"
   }
  },
  "core": {
