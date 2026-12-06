@@ -115129,7 +115129,34 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   }
   function cleanTail(t) { return String(t || '').replace(/[\s。，；、,;!?！？]+$/, ''); }
 
-  function parseNatural(text) {
+  // fap:名稱 的名稱邊界（純函式）：引號內的名稱照抓；有已知存取點清單（opts.labels）就取「最長的已知名稱」當前綴；
+  // 沒有清單就取到空白、全形標點、或中文助詞（的、把、從、到、是…）為止。回傳 {name, len}（len 含引號）。
+  var FAP_BARE_RE = new RegExp('^[^\\s的把將從到是在和與及請幫要用轉並或，。、；：！？,;!?（）()「」“”"\'‘’]+');
+  function takeFapToken(str, labels) {
+    var q = /^(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』)/.exec(str);
+    if (q) return { name: q[1] || q[2] || q[3] || q[4] || q[5] || q[6], len: q[0].length };
+    var known = (labels || []).filter(function (l) { return l && str.indexOf(l) === 0; })
+      .sort(function (a, b) { return b.length - a.length; });
+    if (known.length) return { name: known[0], len: known[0].length };
+    var b = FAP_BARE_RE.exec(str);
+    return b ? { name: b[0], len: b[0].length } : { name: '', len: 0 };
+  }
+  // 掃過所有 fap:…，把每個名稱交給 onRef，回傳去掉它們之後的字串
+  function scanFapRefs(s, labels, onRef) {
+    var out = '', i = 0, re = /fap:/gi, m;
+    while ((m = re.exec(s)) !== null) {
+      var start = m.index, t = takeFapToken(s.slice(start + 4), labels);
+      if (!t.name) continue;
+      out += s.slice(i, start) + ' ';
+      i = start + 4 + t.len; re.lastIndex = i;
+      onRef(t.name);
+    }
+    return out + s.slice(i);
+  }
+
+  // opts.labels：目前已有的存取點名稱（用來判斷 fap:名稱 的邊界）；沒給就用字元規則
+  function parseNatural(text, opts) {
+    var labels = (opts && opts.labels) || [];
     var s = String(text || '');
     var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [] };
     // 1) --chat／--recursive／--out fap:…（旗標）
@@ -115156,8 +115183,9 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         taken = mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || ''; consumed = mq[0].length;
       } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\|~\/|\/)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
         taken = mq[0]; consumed = mq[0].length;
-      } else if ((mq = /^fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/i.exec(rest))) {
-        taken = mq[0]; consumed = mq[0].length;
+      } else if (/^fap:/i.test(rest)) {
+        var ft = takeFapToken(rest.slice(4), labels);
+        taken = 'fap:' + ft.name; consumed = 4 + ft.len;
       } else if ((mq = /^(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(rest))) {
         taken = 'fap:' + (mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || mq[7] || ''); consumed = mq[0].length;
       } else if ((mq = /^([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+)/.exec(rest))) {
@@ -115175,9 +115203,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       }
     }
     // 3) 存取點的名稱：fap:名稱/路徑（整個參數）、fap "名稱"、存取點 "名稱"
-    s = s.replace(/fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/gi, function (m) {
-      var ref = normFapRef(m); res.inputRefs.push(ref); return ' ';
-    });
+    s = scanFapRefs(s, labels, function (name) { res.inputRefs.push('fap:' + name); });
     var nm = /(?:^|[\s把將從請把幫我])(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(s);
     if (nm) {
       res.accessName = cleanTail(nm[1] || nm[2] || nm[3] || nm[4] || nm[5] || nm[6] || nm[7] || '') || null;
