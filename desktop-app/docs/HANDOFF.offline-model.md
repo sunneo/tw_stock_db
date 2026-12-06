@@ -67,3 +67,4 @@ Continue from the handoff document at desktop-app/docs/HANDOFF.offline-model.md.
 - `git status` 可能有別的對話未提交的 `floating-assistant.js` 改動：只提交自己的區塊（臨時索引：`GIT_INDEX_FILE=… git read-tree HEAD && git apply --cached <我的 patch>`），之後把真實索引對齊新 HEAD（`git reset -q HEAD -- 我的檔案`，再 `git apply --cached` 重新套回對方已暫存的區塊）；`scripts/publish.sh` 會因別人未提交的來源變更拒絕發布，等對方提交再發，不要繞過。
 - `vlm_core.js` 的測試要求模型 id／repo 唯一：不要重複登錄 `qwen3-1.7b`（早就有）。
 - 估算函式 `estimateEngineBytes` 與實際配置要逐位元組對照（lm_head 分塊數曾寫死成 5 差 64 位元組）。
+- **原生執行包來源釘住（2026-12-06）**：`main-ext.js` 的 `NATIVE_GITHUB_BASE` 必須指向 `NATIVE_RUNTIME_MANIFEST` 所在的 commit（現為 `763c72e5`＝1.22.0-3，與分支 manifest.json 相同）。舊的 `eb7fd2a4`（1.22.0-2）四個 nr-*.js 分割段與清單不符，會讓安裝失敗「段 … 的 md5 不符」。換 commit 或改清單後一律先跑 `node scripts/check-native-parts.js`（要求 48/48、exit 0）再發布。

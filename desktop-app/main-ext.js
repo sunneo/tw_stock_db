@@ -903,9 +903,10 @@ const NATIVE_RUNTIME_VERSION = "1.22.0-3";
 const NATIVE_RUNTIME_LEGACY_VERSIONS = ["1.22.0-2", "1.22.0-1"];   // 1.22.0-2 仍可用（有 lora、沒有 prefill）
 // 執行包來源（見 main-ext.js 的 NRI）：來源 1 是 npm 官方庫的 tgz；來源 2 是 GitHub 分支 native-runtime-1.22.0，釘住 commit SHA 的 raw 網址。
 const NATIVE_NPM_TARBALL = "https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.22.0.tgz";
-// 1.22.0-2 的來源 2：分支 native-runtime-1.22.0 上「含新版 nr-*.js 分割段」的 commit。尚未推送，所以先留空：留空時安裝會在下載前明確失敗（不是靜默用舊版）。
+// 1.22.0-3 的來源 2：分支 native-runtime-1.22.0 上 manifest.json 與本檔 NATIVE_RUNTIME_MANIFEST 相同、所有分割段都已推送的 commit（763c72e5，已由 scripts/check-native-parts.js 核對 48/48 段）。
+// 注意：舊的 eb7fd2a4 是 1.22.0-2，其 nr-child／nr-engine／nr-host／nr-protocol 段與本清單不符，不可再用。
 // 推送後把這裡換成 https://raw.githubusercontent.com/sunneo/tw_stock_db/<新 commit SHA>（見 DESIGN.TODO.native-runner.md「1.22.0-2」一節）。
-const NATIVE_GITHUB_BASE = "https://raw.githubusercontent.com/sunneo/tw_stock_db/eb7fd2a43b3264a330b1c2b3bde58bdffaaaa4b3";
+const NATIVE_GITHUB_BASE = "https://raw.githubusercontent.com/sunneo/tw_stock_db/763c72e51f1410ce45006a0c63778d677305f6cb";
 function checkNativeRuntimeDir(dir, version) {
   version = version || NATIVE_RUNTIME_VERSION;
   const fsSync = require("fs"), pathM = require("path"), crypto = require("crypto");
