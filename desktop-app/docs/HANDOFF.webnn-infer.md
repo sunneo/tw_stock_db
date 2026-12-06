@@ -609,3 +609,18 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - /llama-selftest 原本會呼叫 `_nativeEnsure`，那會直接 POST `/llama/install` 與 `/ov/model` 下載，沒有問使用者。現在自我測試期間（`_nativeNoInstall`）只用已安裝的路線，未安裝的回報「未安裝（第一次使用時才會自動下載；自我測試不下載）」並換下一條路線。
 - GUI 檢查（桌面版）：送出 /llama-selftest 後，請求紀錄只有 GET /llama/gpu、/ov/status、/llama/status，POST 為 0；對話框有「複製結果」按鈕；沒有 AI 或服務商請求。/selftest 同樣只偵測。網頁版 GUI 沒有在這個環境實測（沒有可用的網頁部署）。
 - 指令清單（只列已確認在斜線選單中的）：/llama-selftest、/selftest。
+
+### 本機代理診斷：找不到代理、廠商未知（2026-12-06）
+- 現象：Kepler（沒有 NVIDIA 金鑰）跑 /selftest、/llama-selftest 顯示「找不到本機代理」與「GPU 廠商：未知」。
+- 原因（一）：`_ovProxyBase` 只看 `advancedSettings.apiUrl` 與 `location.origin`。bootstrap 只在有 NVIDIA 金鑰時才寫入 `apiUrl`（`floating_ai_base_url_key`），所以沒有 NVIDIA 金鑰的設定檔找不到代理。bootstrap 其實一定會寫 `gitCorsProxyUrl = localBase`，所以改為也接受它（`fa-local://app` 或 `http://127.0.0.1:<port>`）。影響範圍：LLM 的 /ov、/llama，VLM 的 /vlm，圖片的 /sd，以及兩個自我測試，都經由 `_ovProxyBase`。
+- 原因（二）：桌面版 live update 更新後主程式模組（local-proxy.js）要重啟才生效。舊代理缺 /llama/gpu、/llama/cuda-check、/llama/vulkan-check，回 404。
+- 新增 `_proxyState()`：網頁版回 `web`；沒有代理網址回 `none`；連不上（3 秒逾時）回 `unreachable`；`/llama/vulkan-check` 非 ok 回 `stale`；否則 `ok`。
+- 代理不是 `ok` 時，`_offlineDetect` 的廠商設為 `unmeasured`，不做廠商、CUDA、Vulkan 偵測，只列網頁路線並給一條建議；`/llama-selftest` 同樣只印建議、不跑模型。建議文字見 `_proxyProblemText`，固定包含 `OFFLINE_RESTART_HINT`：「請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）」。
+- 廠商未偵測時顯示「GPU 廠商：未偵測」，CUDA 那行也不印結論（不再印「未知」或「不適用（非 NVIDIA）」）。
+- 內在模式（`fa-local://app`）：`createInProcessFetchHandler` 與 HTTP 代理共用 `buildRequestListener`，所以 /llama、/ov、/vlm、/sd 都有服務，不需另外處理。
+- GUI 檢查（桌面版，`FA_DISABLE_MAIN_OVERLAY=1`，獨立 user-data-dir，攔截 POST 避免下載）：
+  - 清掉 `apiUrl`（模擬沒有 NVIDIA 金鑰）、代理正常：/selftest 找到代理，列出真實狀態（OpenVINO GPU、Vulkan、OpenVINO CPU、CPU 未安裝，網頁 WebGPU、wasm 可用）。
+  - 代理連不上（攔截 fetch 丟錯）：/selftest 與 /llama-selftest 都顯示「本機代理（http://127.0.0.1:52124）連不上。請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）」，沒有廠商或 CUDA 那行。
+  - 舊代理（攔截 /llama/vulkan-check 回 404）：/selftest 與 /llama-selftest 都顯示「本機代理是舊版（缺少新路由…）。請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）」，沒有廠商或 CUDA 結論。（先前一次量到 intel 是因為當時的檢查沒有等到，這次重跑已通過。）
+- 網頁版：`desktopAPI` 不存在時走 `web` 分支，文字是「網頁版沒有原生路線（不需要本機代理）」；這個環境沒有網頁部署，所以網頁版只看程式碼，沒有 GUI 實測。
+- **WALLS（未驗證）**：① 這次只驗證代理狀態判斷與文字，沒有在真的舊版安裝上（真的 live update 前後）實測；② 網頁版 GUI 未測；③ 代理在 `ok` 之後的 NVIDIA CUDA 實機仍未驗證（同上節的 TODO）。

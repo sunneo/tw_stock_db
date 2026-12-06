@@ -113293,6 +113293,8 @@ const OFFLINE_ELIGIBLE = {
     'web-webgpu': () => true,
     'web-wasm': () => true,
 };
+// 更新後（live update）主程式模組要重啟才生效；代理若還是舊版，就只能請使用者完全重開。
+const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）';
 class FloatingAssistant {
     // tw_stock_db客製: 2026-08-28使用者要求——讓host頁面能在`new FloatingAssistant()`
     // 之前，把PPT/PDF/markdown渲染用到的外部函式庫網址（pptxgenjs/pdfmake/
@@ -163886,6 +163888,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const api = String((this._getApiConfig && this._getApiConfig().apiUrl) || '');
             const m = api.match(/^(https?:\/\/127\.0\.0\.1:\d+)\/nvidia$/);
             if (m) return m[1];
+            const g = this.advancedSettings && this.advancedSettings.gitCorsProxyUrl;
+            if (typeof g === 'string' && (g === 'fa-local://app' || (g.indexOf('http://127.0.0.1:') === 0 && /^[0-9]+$/.test(g.slice(17))))) return g;
             if (/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin)) return location.origin;
         } catch (_) { /* 讀不到就視為非桌面版 */ }
         return null;
@@ -164050,6 +164054,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 自我測試（/llama-selftest）：在目前的路線鏈上問「台灣的首都是哪裡？」，顯示路線、GPU 名稱、首 token、tok/s 與回答；結果可以複製貼回。
     async _nativeSelfTest() {
+        const ps = await this._proxyState();
+        const stamp = '原生 GPU 自我測試（' + new Date().toISOString() + '）';
+        if (!ps.desktop) {
+            const t = stamp + '\n網頁版沒有原生路線（不需要本機代理）。這裡只能看網頁路線；看 WebGPU 與 wasm 請用 /selftest。';
+            this._nativeSelfTestShow(t); return t;
+        }
+        if (ps.state !== 'ok') {
+            const t = stamp + '\n' + this._proxyProblemText(ps) + '\n（沒有跑模型，也沒有偵測廠商或 CUDA。）';
+            this._nativeSelfTestShow(t); return t;
+        }
         const logs = [];
         let r = null;
         try {
@@ -164060,11 +164074,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             } finally { this._nativeNoInstall = false; }
         } catch (e) { logs.push(String((e && e.message) || e)); }
         const gpu = this._nativeVendorInfo || {};
+        const measuredV = !!(gpu.vendor && gpu.vendor !== 'unknown');
         const report = [
             '原生 GPU 自我測試（' + new Date().toISOString() + '）',
             '路線：' + (r ? r.route : '無（沒有原生路線可用，會改走網頁路線）'),
-            'GPU 廠商：' + (gpu.vendor || '未知') + '　GPU 名稱：' + (gpu.gpuName || '未知'),
-            'CUDA 預檢：' + (gpu.vendor === 'nvidia' ? (gpu.cudaOk ? '通過' : '未通過') + '（' + (gpu.cudaReason || '?') + '）' : '不適用（非 NVIDIA）'),
+            'GPU 廠商：' + (measuredV ? gpu.vendor : '未偵測') + '　GPU 名稱：' + (measuredV ? (gpu.gpuName || '未知') : '未偵測'),
+            'CUDA 預檢：' + (!measuredV ? '未偵測' : gpu.vendor === 'nvidia' ? (gpu.cudaOk ? '通過' : '未通過') + '（' + (gpu.cudaReason || '?') + '）' : '不適用（非 NVIDIA）'),
             '首 token：' + (r && r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—'),
             'tok/s：' + (r && r.tokS != null ? r.tokS : '—'),
             '回答：' + (r ? r.text : '—'),
@@ -164090,6 +164105,28 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         return m[reason] || ('CUDA 預檢未通過（' + (reason || '未知原因') + '）：CUDA 停用，改用 Vulkan。');
     }
     // 偵測（不下載、不生成）。回傳 { desktop, vendor, blockers:[{route,advice}], order:[路線…], rows:[{label,status}] }
+    // 本機代理狀態（桌面版）：ok＝代理連得上且有新路由；none＝沒有代理網址；unreachable＝連不上；stale＝舊代理（新路由回 404）。網頁版回 web。
+    async _proxyState() {
+        const desktop = !!(typeof window !== 'undefined' && window.desktopAPI);
+        if (!desktop) return { desktop: false, state: 'web', base: null };
+        const base = this._ovProxyBase();
+        if (!base) return { desktop: true, state: 'none', base: null };
+        try {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 3000);
+            let r;
+            try { r = await fetch(base + '/llama/vulkan-check', { signal: ctl.signal }); } finally { clearTimeout(timer); }
+            return { desktop: true, state: r.ok ? 'ok' : 'stale', base };
+        } catch (_) { return { desktop: true, state: 'unreachable', base }; }
+    }
+    _proxyProblemText(ps) {
+        const why = ps.state === 'none' ? '本機代理網址還沒有設定'
+            : ps.state === 'unreachable' ? '本機代理（' + ps.base + '）連不上'
+            : '本機代理是舊版（缺少新路由 /llama/gpu、/llama/cuda-check、/llama/vulkan-check）';
+        return why + '。' + OFFLINE_RESTART_HINT + '。';
+    }
+    // 偵測（不下載、不生成）。回傳 { desktop, vendor, blockers:[{route,advice}], order:[路線…], rows:[{label,status}] }
+    // 代理不 ok 時不偵測廠商／CUDA：vendor 留為 'unmeasured'，只列網頁路線。
     async _offlineDetect() {
         const desktop = !!(typeof window !== 'undefined' && window.desktopAPI);
         const blockers = [];
@@ -164100,10 +164137,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!webgpu) blockers.push({ route: 'web-webgpu', advice: '這個環境沒有 WebGPU：請用較新版本的 Chrome／Edge。網頁路線會改用 wasm。' });
         let vendor = 'web';
         if (desktop) {
-            const base = this._ovProxyBase();
-            if (!base) {
-                blockers.push({ route: 'native', advice: '找不到本機代理（127.0.0.1），原生路線不能用；會改用網頁路線。' });
+            const ps = await this._proxyState();
+            if (ps.state !== 'ok') {
+                vendor = 'unmeasured';
+                blockers.push({ route: 'native', advice: this._proxyProblemText(ps) });
             } else {
+                const base = ps.base;
                 const j = async (u) => { try { return await (await fetch(base + u)).json(); } catch (_) { return null; } };
                 const gpu = await this._nativeVendor(base);
                 vendor = gpu.vendor || 'unknown';
