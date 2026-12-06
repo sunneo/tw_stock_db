@@ -119,7 +119,24 @@
         items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec });
       }
     }
-    if (!items.length) throw new Error('輸入裡沒有影片（支援 mp4／mkv／mov／webm／avi）');
+    var scanInfo = { location: sources.map(function (s) { return s.ref; }).join('、'), recursive: !!o.recursive, exts: B.VIDEO_EXT.slice(), found: items.length,
+      entries: sources.reduce(function (n, s) { return n + (s.isDir && s.listed && s.listed.entries ? s.listed.entries.length : 1); }, 0),
+      sample: sources.reduce(function (acc, s) { return acc.concat(s.isDir && s.listed && s.listed.entries ? s.listed.entries.slice(0, 8).map(function (e) { return e.name; }) : []); }, []).slice(0, 10) };
+    // 診斷：每個輸入的真實路徑（桌面版＝存取點指向的資料夾；網頁版瀏覽器看不到，只能用使用者填的提示）、是否存在、找到幾支影片
+    scanInfo.inputs = [];
+    for (var si = 0; si < sources.length; si++) {
+      var sr = sources[si], real = (sr.rec && (sr.rec.rootPath || sr.rec.realPathHint)) || null;
+      var exists = null;
+      if (real && deps.localExists) { try { exists = !!(await deps.localExists(String(real))); } catch (_) { exists = null; } }
+      scanInfo.inputs.push({ ref: sr.ref, label: sr.rec && sr.rec.label, kind: sr.isDir ? '資料夾' : '檔案', realPath: real, realPathKnown: !!real, existsOnDisk: exists,
+        videosFound: items.filter(function (it) { return it.inRec === sr.rec; }).length });
+    }
+    if (!items.length) {
+      // 找不到任何影片：直接回傳「沒有找到影片」的結構化說明（不是「完成」）
+      var noVid = new Error(B.buildRunResult({ scan: scanInfo, summary: { ok: [], failed: [], skipped: [] }, outputs: [] }).text);
+      noVid.code = 'NO_VIDEOS'; noVid.scan = scanInfo;
+      throw noVid;
+    }
 
     // 4. 續跑判斷＋逐檔執行（逐檔獨立，失敗只記錄）
     var queue = [];
@@ -140,17 +157,18 @@
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
-    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly };
+    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
+      outRealPath: (outRec && (outRec.rootPath || outRec.realPathHint)) || null };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
-    var chatDir = prep.chatDir, chatItems = [];
-    var counter = 0;
+    var chatDir = prep.chatDir, chatItems = [], verified = [];
+    var counter = 0, diagItems = [], envSeen = null;
     var summary = await B.runBatch(queue, async function (q2) {
-      if (q2._err) throw new Error(q2._err);
-      var item = q2.item, n = ++counter;
+      if (q2._err) { diagItems.push({ name: q2.name, error: q2._err, diag: null }); throw new Error(q2._err); }
+      var item = q2.item, n = ++counter, lastDiag = null;
       var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
       try {
         // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
@@ -174,29 +192,59 @@
         var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
         var onVideoStage = function (s, d) { if (deps.onVideoStage) deps.onVideoStage(item.name, s, d); };
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
-        var res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
+        var res = null;
+        try {
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
+        } catch (pe) {
+          // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
+          diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
+          if (pe && typeof pe === 'object') pe.__diagRecorded = true;
+          if (!envSeen && pe && pe.diag && pe.diag.env) envSeen = pe.diag.env;
+          throw pe;
+        }
+        lastDiag = res && res.diag ? res.diag : null;
+        if (lastDiag && lastDiag.env && !envSeen) envSeen = lastDiag.env;
         for (var k = 0; k < plan.deliver.length; k++) {
           var fmt = plan.deliver[k], local = res.files && res.files[fmt], hasBytes = !!(res.bytes && res.bytes[fmt]);
           if (!local && !hasBytes) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
           // 資料夾輸出：每個要交付的檔走存取點的寫入通道（記憶體內的位元組直接寫；否則讀本機檔）
           if (outRef) {
             var b64 = hasBytes ? deps.bytesToBase64(res.bytes[fmt]) : await deps.readLocalBase64(local);
-            await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+            var target = childRef(outRef, item.base + '.' + fmt, deps.parseRef);
+            await deps.writeFile(target, b64);
+            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算；位元組與本機檔來源都適用）
+            var wsize = await deps.statFile(target);
+            if (!(wsize > 0)) throw new Error('寫入後驗證失敗：' + item.base + '.' + fmt + ' 在輸出位置找不到或是空檔（請確認輸出存取點可寫入）');
+            verified.push({ name: item.base + '.' + fmt, size: wsize, where: outRef });
           }
-          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
+          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話；這裡也確認本機檔存在且 > 0
           if (chatDir) {
             if (!local) throw new Error('對話交付需要本機檔案（網頁版請輸出到存取點資料夾）');
+            var lsize = deps.localStat ? await deps.localStat(local) : null;
+            var lsz = lsize && lsize.size != null ? lsize.size : 0;
+            if (!(lsz > 0)) throw new Error('轉換後驗證失敗：' + item.base + '.' + fmt + ' 沒有產生或是空檔');
             chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+            verified.push({ name: item.base + '.' + fmt, size: lsz, where: 'chat' });
           }
         }
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'done', '');
+        diagItems.push({ name: item.name, base: item.base, ok: true, diag: lastDiag, videoPath: videoPath });
         return { files: plan.deliver.slice() };
+      } catch (ve) {
+        // 流程成功但之後的驗證失敗（寫入／本機檔）：流程的診斷還是要留下
+        if (!(ve && ve.__diagRecorded)) diagItems.push({ name: item.name, base: item.base, error: String((ve && ve.message) || ve), diag: lastDiag, videoPath: videoPath });
+        throw ve;
       } finally {
         try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }
       }
     }, function (line) { if (deps.log) deps.log(line); });
 
     summary.chatFiles = chatItems;
+    summary.outputs = verified;
+    summary.outputDir = outRef || chatDir || null;
+    summary.scan = prep.scan || null;
+    // 診斷：環境（作業系統、Python、ffmpeg、LibreOffice 實際找到的路徑與版本）＋每支影片的階段結果
+    summary.diag = { kind: 'desktop', env: envSeen, items: diagItems };
     return summary;
   }
 

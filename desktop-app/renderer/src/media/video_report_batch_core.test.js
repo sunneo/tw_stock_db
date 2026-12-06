@@ -224,5 +224,155 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.strictEqual(B.defaultOutFor(''), null);
   });
 
+  // ---- 自然語言輸入（2026-12-06 使用者原文）----
+  const BS = String.fromCharCode(92);
+  const RUN = 'StepIntoEnglish蒙式美語概論線上課程_2-4';
+  const PATH = 'C:' + BS + 'Users' + BS + 'hungfu.lee' + BS + 'Videos' + BS + 'StepIntoEnglish' + BS + RUN;
+  const USER_L1 = '幫我把fap "' + RUN + '" (' + PATH + BS + ') 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf';
+  const USER_L2 = '全部一起輸出到' + PATH + BS + '逐字稿投影片報告';
+  check('自然語言：使用者原文兩行 → 存取點名稱、輸入路徑（括號內）、輸出路徑、三種格式、無錯誤', function () {
+    const r = B.parseNatural(USER_L1 + '\n' + USER_L2);
+    assert.strictEqual(r.accessName, RUN);
+    assert.deepStrictEqual(r.inputPaths, [PATH + BS]);
+    assert.strictEqual(r.outputPath, PATH + BS + '逐字稿投影片報告');
+    assert.strictEqual(r.outputName, null);
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+  });
+  check('自然語言：沒有引號的存取點名稱', function () {
+    const r = B.parseNatural('fap ' + RUN + ' 轉成逐字稿 pptx');
+    assert.strictEqual(r.accessName, RUN);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('自然語言：單引號、全形引號（“”、「」）', function () {
+    assert.strictEqual(B.parseNatural("fap '" + RUN + "' 轉").accessName, RUN);
+    assert.strictEqual(B.parseNatural('fap “' + RUN + '” 轉').accessName, RUN);
+    assert.strictEqual(B.parseNatural('存取點「' + RUN + '」 轉').accessName, RUN);
+  });
+  check('自然語言：fap:名稱/路徑 的完整參數仍然可用', function () {
+    const r = B.parseNatural('fap:' + RUN + '/第一單元 轉成 pdf');
+    assert.deepStrictEqual(r.inputRefs, ['fap:' + RUN + '/第一單元']);
+    assert.strictEqual(r.accessName, null);
+  });
+  check('自然語言：路徑含空格（用引號包住）與只給路徑沒給存取點', function () {
+    const r = B.parseNatural('把 "' + BS + BS + 'x' + BS + 'my videos' + BS + '課程 A" 轉成逐字稿');
+    assert.deepStrictEqual(r.inputPaths, [BS + BS + 'x' + BS + 'my videos' + BS + '課程 A']);
+    assert.strictEqual(r.accessName, null);
+    assert.deepStrictEqual(r.errors, []);
+    const r2 = B.parseNatural('把 "C:' + BS + 'my videos' + BS + '課程 A" 轉成逐字稿');
+    assert.deepStrictEqual(r2.inputPaths, ['C:' + BS + 'my videos' + BS + '課程 A']);
+  });
+  check('自然語言：輸出位置是存取點名稱（放到 X 資料夾）與 對話', function () {
+    assert.strictEqual(B.parseNatural('fap "' + RUN + '" 放到 課程庫 資料夾').outputName, '課程庫');
+    assert.strictEqual(B.parseNatural('fap "' + RUN + '" 放到對話 pdf').chat, true);
+    assert.strictEqual(B.parseNatural('fap "' + RUN + '" 輸出到存取點 課程庫').outputRef, 'fap:課程庫');
+  });
+  check('自然語言：只給存取點沒給輸出 → 沒有輸出位置（應跳卡片）', function () {
+    const r = B.parseNatural('fap "' + RUN + '" 轉成 pptx');
+    assert.strictEqual(r.outputPath, null); assert.strictEqual(r.outputRef, null); assert.strictEqual(r.outputName, null);
+    assert.deepStrictEqual(B.decideOutput({ prompt: r.prompt }), { mode: 'ask', reason: 'no-choice' });
+  });
+  check('自然語言：只給輸出路徑、沒給輸入 → 錯誤訊息只說缺什麼，不列整句說明', function () {
+    const r = B.parseNatural('全部一起輸出到' + PATH + BS + '逐字稿投影片報告');
+    assert.strictEqual(r.outputPath !== null, true);
+    assert.strictEqual(r.errors.length, 1);
+    assert.ok(r.errors[0].indexOf('找不到要轉的輸入') === 0);
+    assert.ok(r.errors[0].indexOf('全部一起') < 0, '錯誤訊息不可以把使用者整句原文列出來');
+  });
+  check('自然語言：什麼輸入都沒有 → errors 有一筆，說明缺存取點或路徑', function () {
+    const r = B.parseNatural('幫我轉成逐字稿');
+    assert.strictEqual(r.errors.length, 1);
+  });
+  check('自然語言：資料夾內所有 → recursive', function () {
+    assert.strictEqual(B.parseNatural('fap "' + RUN + '" 資料夾內所有影片 轉').recursive, true);
+    assert.strictEqual(B.parseNatural('fap "' + RUN + '" 轉').recursive, false);
+  });
+  check('完整路徑 → 存取點的相對路徑（不分大小寫、斜線不分、結尾斜線不影響）', function () {
+    const roots = [{ label: RUN, rootPath: PATH }, { label: 'other', rootPath: 'D:' + BS + 'x' }];
+    assert.deepStrictEqual(B.resolveToAccess(PATH + BS + '逐字稿投影片報告', roots), { label: RUN, rel: '逐字稿投影片報告' });
+    assert.deepStrictEqual(B.resolveToAccess(PATH.toLowerCase().replace(/\\/g, '/'), roots), { label: RUN, rel: '' });
+    assert.strictEqual(B.resolveToAccess('E:' + BS + 'elsewhere', roots), null);
+    assert.strictEqual(B.resolveToAccess('D:' + BS + 'xy', roots), null, '前綴相同但不是子資料夾不算');
+  });
+  check('fap 解析的錯誤訊息：只說缺什麼（不把整句當路徑）', function () {
+    const r = B.parseNatural('幫我把這個轉成pdf');
+    assert.ok(r.errors[0].indexOf('幫我') < 0);
+  });
+
+  // ---- 結束結果：不假完成 ----
+  const scan1 = { location: 'fap:vr-in', recursive: false, exts: ['mp4'], found: 0, entries: 2, sample: ['readme.txt', 'sub'] };
+  check('結束結果：找到 0 支影片 → no-videos，不是完成，訊息有位置／副檔名／建議', function () {
+    const r = B.buildRunResult({ scan: scan1, summary: { ok: [], failed: [], skipped: [] }, outputs: [] });
+    assert.strictEqual(r.status, 'no-videos');
+    assert.strictEqual(r.completed, false);
+    assert.ok(r.text.indexOf('找到 0 支影片') >= 0 && r.text.indexOf('fap:vr-in') >= 0 && r.text.indexOf('mp4') >= 0);
+    assert.ok(r.text.indexOf('遞迴') >= 0, '建議要寫遞迴');
+    assert.ok(r.text.indexOf('🎬 影片報告完成') < 0, '不可以印完成');
+    assert.ok(r.title.indexOf('完成') < 0);
+  });
+  check('結束結果：全部失敗 → failed，列出原因', function () {
+    const r = B.buildRunResult({ scan: { found: 1, location: 'fap:x' }, summary: { ok: [], failed: [{ name: 'a.mp4', error: 'ffprobe 讀不到長度' }], skipped: [] }, outputs: [] });
+    assert.strictEqual(r.status, 'failed');
+    assert.strictEqual(r.completed, false);
+    assert.ok(r.text.indexOf('ffprobe 讀不到長度') >= 0);
+  });
+  check('結束結果：有成功也有失敗 → partial（部分完成），附檔案清單與大小', function () {
+    const r = B.buildRunResult({ scan: { found: 2, location: 'fap:x' }, summary: { ok: [{ name: 'a.mp4' }], failed: [{ name: 'b.mp4', error: 'x' }], skipped: [] }, outputs: [{ name: 'a.pdf', size: 2048, where: 'fap:x/out' }], outputDir: 'fap:x/out' });
+    assert.strictEqual(r.status, 'partial');
+    assert.strictEqual(r.completed, true);
+    assert.strictEqual(r.counts.files, 1);
+    assert.ok(r.text.indexOf('成功 1、失敗 1、跳過 0') >= 0 && r.text.indexOf('a.pdf') >= 0 && r.text.indexOf('2.0 KB') >= 0 && r.text.indexOf('fap:x/out') >= 0);
+  });
+  check('結束結果：成功但沒有任何驗證過的檔案 → failed（不算完成）', function () {
+    const r = B.buildRunResult({ scan: { found: 1 }, summary: { ok: [{ name: 'a.mp4' }], failed: [], skipped: [] }, outputs: [] });
+    assert.strictEqual(r.status, 'failed');
+  });
+  check('結束結果：全部已完成跳過 → all-skipped（不是完成，也不是失敗）', function () {
+    const r = B.buildRunResult({ scan: { found: 1 }, summary: { ok: [], failed: [], skipped: [{ name: 'a.mp4', reason: '已完成' }] }, outputs: [] });
+    assert.strictEqual(r.status, 'all-skipped');
+    assert.strictEqual(r.completed, false);
+  });
+  check('結束結果：全部成功且有檔案 → done，結構化欄位齊全', function () {
+    const r = B.buildRunResult({ scan: { found: 1, location: 'fap:x', recursive: true }, summary: { ok: [{ name: 'a.mp4' }], failed: [], skipped: [] }, outputs: [{ name: 'a.pptx', size: 10 }, { name: 'a.pdf', size: 20 }], outputDir: 'fap:x/逐字稿投影片報告' });
+    assert.strictEqual(r.status, 'done');
+    assert.strictEqual(r.completed, true);
+    assert.deepStrictEqual(r.counts, { found: 1, ok: 1, failed: 0, skipped: 0, files: 2 });
+    assert.strictEqual(r.outputs.length, 2);
+    assert.ok(r.text.indexOf('遞迴') >= 0);
+  });
+  check('網頁版：可執行性說明是固定的一句話，說明需要桌面版', function () {
+    assert.ok(B.DESKTOP_REQUIRED.indexOf('需要桌面版') >= 0 && B.DESKTOP_REQUIRED.indexOf('Python') >= 0 && B.DESKTOP_REQUIRED.indexOf('ffmpeg') >= 0);
+  });
+  check('診斷：失敗時附環境（Python 找不到要寫原因）、輸入真實路徑、失敗階段與退出碼、stderr 尾段', function () {
+    const diag = {
+      kind: 'desktop',
+      env: { platform: 'linux', arch: 'x64', osRelease: '6.1', node: 'v22.0.0',
+        afterFailure: {
+          python: { cmd: null, reason: '找不到 Python（試過：python3→找不到指令；python→找不到指令）' },
+          ffmpeg: { cmd: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', version: 'ffmpeg version 6.1' },
+          ffprobe: { cmd: 'ffprobe', found: false, path: null, reason: '找不到指令（PATH 上沒有這個名稱）' },
+          soffice: { cmd: null, found: false, path: null, reason: '找不到 LibreOffice（試過：soffice、libreoffice）' } } },
+      items: [{ name: 'a 中文.mp4', ok: false, error: 'build_report.py 結束碼 1：boom', videoPath: '/tmp/a 中文.mp4',
+        diag: { failedStage: 'build', exitCode: 1, stderr: 'boom', stages: [{ name: 'probe', ok: true, ms: 12 }, { name: 'build', ok: false, ms: 900, error: 'build_report.py 結束碼 1：boom', exitCode: 1 }] } }]
+    };
+    const scan = { found: 1, location: 'fap:x', recursive: false, inputs: [{ ref: 'fap:x', label: 'x', kind: '資料夾', realPath: 'E:\\影片', realPathKnown: true, existsOnDisk: true, videosFound: 1 }] };
+    const r = B.buildRunResult({ scan: scan, summary: { ok: [], failed: [{ name: 'a 中文.mp4', error: 'build_report.py 結束碼 1：boom' }], skipped: [] }, outputs: [], diag: diag });
+    const t = r.text;
+    assert.ok(t.indexOf('【診斷資訊】') >= 0 && t.indexOf('版本：桌面版') >= 0);
+    assert.ok(t.indexOf('作業系統：linux x64') >= 0, '環境要寫作業系統');
+    assert.ok(t.indexOf('Python：找不到：找不到 Python（試過：python3→找不到指令') >= 0, 'Python 找不到要寫原因');
+    assert.ok(t.indexOf('ffmpeg：/usr/bin/ffmpeg（ffmpeg version 6.1）') >= 0);
+    assert.ok(t.indexOf('ffprobe：找不到：找不到指令') >= 0);
+    assert.ok(t.indexOf('輸入：fap:x（資料夾，存取點 x）；真實路徑：E:\\影片；磁碟上存在；找到 1 支影片') >= 0);
+    assert.ok(t.indexOf('失敗階段：產生檔案（build_report.py）') >= 0 && t.indexOf('退出碼 1') >= 0 && t.indexOf('stderr（尾段）：boom') >= 0);
+    assert.ok(t.indexOf('✔ 探測') >= 0 && t.indexOf('✘ 產生檔案') >= 0);
+    assert.strictEqual(r.diag, diag);
+  });
+  check('診斷：零產出也附環境與輸入（沒有影片時仍要看得到掃描到什麼）', function () {
+    const r = B.buildRunResult({ scan: { found: 0, location: 'fap:e', inputs: [{ ref: 'fap:e', label: 'e', kind: '資料夾', realPath: null, realPathKnown: false, existsOnDisk: null, videosFound: 0 }] }, summary: { ok: [], failed: [], skipped: [] }, outputs: [] });
+    assert.strictEqual(r.status, 'no-videos');
+    assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（網頁版瀏覽器看不到真實路徑）') >= 0);
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });
