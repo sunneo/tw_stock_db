@@ -1135,6 +1135,7 @@ async function handleSdRoute(req, res) {
 }
 
 let _llamaInstallBusy = false; // 下載卡片的串流安裝：同一時間只允許一個
+let _llamaGenCount = 0; // 生成中的請求數（「下載並測試」用來判斷要不要拒絕測量）
 async function handleLlamaRoute(req, res) {
   const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
   const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
@@ -1142,6 +1143,7 @@ async function handleLlamaRoute(req, res) {
   if (!ud) return send(503, { ok: false, error: "沒有 userData" });
   if (req.method === "GET" && p === "/llama/status") return send(200, Object.assign({ ok: true }, llamaStatus(ud)));
   if (req.method === "GET" && p === "/llama/gpu") return send(200, await llamaGpuInfo());
+  if (req.method === "GET" && p === "/llama/busy") return send(200, { ok: true, generating: _llamaGenCount > 0, installing: _llamaInstallBusy, cpus: require("os").cpus().length });
   if (req.method === "GET" && p === "/llama/cuda-check") return send(200, await llamaCudaCheck());
   if (req.method === "GET" && p === "/llama/vulkan-check") return send(200, await llamaVulkanCheck());
   if (req.method === "GET" && p === "/llama/plan") {
@@ -1171,15 +1173,30 @@ async function handleLlamaRoute(req, res) {
   }
   if (p === "/llama/model") return send(200, Object.assign({ ok: true }, await llamaEnsureModel(ud, String(body.modelId || ""))));
   if (p === "/llama/cancel") { llamaCancel(body.requestId); return send(200, { ok: true }); }
+  // 觸碰模型檔：循序讀完整個檔（不解碼），讓作業系統的檔案快取是熱的，之後的計時才不受冷讀影響。
+  if (p === "/llama/touch") {
+    const id = String(body.modelId || "");
+    if (!LLAMA_MODELS[id]) return send(400, { ok: false, error: "未知的模型" });
+    const file = path.join(llamaModelsDir(ud), id, LLAMA_MODELS[id].file);
+    const t0 = Date.now();
+    const bytes = await new Promise((resolve, reject) => {
+      let n = 0; const rs = fs.createReadStream(file, { highWaterMark: 4 << 20 });
+      rs.on("data", (c) => { n += c.length; }); rs.on("end", () => resolve(n)); rs.on("error", reject);
+    }).catch((e) => ({ error: String((e && e.message) || e) }));
+    if (typeof bytes !== "number") return send(500, { ok: false, error: bytes.error });
+    return send(200, { ok: true, bytes, ms: Date.now() - t0 });
+  }
   if (p === "/llama/generate") {
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
     const rid = String(body.requestId || "");
     res.on("close", () => { if (!res.writableEnded) llamaCancel(rid); });
     const sse = (ev, obj) => { try { res.write("event: " + ev + "\ndata: " + JSON.stringify(obj) + "\n\n"); } catch (_) { /* 連線已關 */ } };
+    _llamaGenCount++;
     try {
       const r = await llamaGenerate(ud, { requestId: rid, variant: String(body.variant || "cpu"), modelId: String(body.modelId || ""), messages: Array.isArray(body.messages) ? body.messages : [], maxNewTokens: body.maxNewTokens, onChunk: (t) => sse("chunk", { text: t }) });
       sse("done", Object.assign({ ok: true }, r));
     } catch (e) { sse("error", { ok: false, error: String((e && e.message) || e) }); }
+    finally { _llamaGenCount--; }
     res.end();
     return;
   }

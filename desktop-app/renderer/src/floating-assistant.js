@@ -83370,7 +83370,6 @@ async function _faMarkdownToPdfBlob(markdownText, heading, visualSnapshots) {
 const ADVANCED_SETTINGS_GROUPS = {
     ai: { label: 'AI', cats: ['llm-basic', 'llm-sampling', 'llm-debug', 'functions', 'skills', 'rag', 'subagent', 'domains', 'limits'], visible: true },
     // 離線模型執行方式：一個群組一頁，只有一個「自動設定／測試」按鈕（見 _offlineRunControls）。
-    offlinerun: { label: '離線模型執行方式', cats: ['offline-run'], visible: true },
     // 2026-09-30使用者要求：FileAccess是一個獨立分類，Git在它底下有獨立一頁（原本這兩個加YouTube全擠在同一頁）。
     fileaccess: { label: '檔案存取', cats: ['file-access', 'git'], visible: true },
     // YouTube下載設定在「多媒體」底下有自己的一頁。
@@ -127674,7 +127673,6 @@ ${fnData.code}
         this.registerAdvancedSettingsTab('ai', 'gpu-compat', 'GPU 相容層（numba／cupy／torch）', root);
         // 獨立分頁：分頁清單裡一眼看得到「WebNN」「NPU」「神經網路」。桌面版設定頁不放入口（那頁只放 API 金鑰、執行權限、工作區，
         // 與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處），摘要與前往按鈕放在 GPU 相容層窗格頂部。
-        this.registerAdvancedSettingsTab('offlinerun', 'offline-run', '離線模型執行方式', this._offlineRunControls());
         // WebNN 分頁已從 Configure 移除（同上：程式碼與 WEBNN_VERIFIED 資料保留，不註冊分頁）。
     }
 
@@ -163906,10 +163904,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             'llama-cuda': { any: both },     // 只在 CUDA 預檢通過（_nativeChain 的 cudaOk）時才進鏈；尚未在 NVIDIA 實機驗證
         };
     }
+    _gpuFp(g) { return ((g && g.gpuName) || '') + '|' + ((g && g.driver) || ''); }
+    // 設定過期：GPU 名稱或驅動版本變了就不用（要重新按「下載並測試」）。沒有指紋的舊格式視為有效。
+    _profFresh(prof) { return !prof.fp || prof.fp === this._gpuFp(this._nativeVendorInfo || {}); }
     _nativeChain(vendor, cudaOk) {
         // 自動設定寫入的順序優先（同一廠商才用）；沒有設定時走下面的預設鏈。網頁路線不在這條鏈裡。
         const prof = this._offlineProfile();
-        if (prof && prof.vendor === vendor) return prof.order.filter((r) => r.indexOf('web-') !== 0 && (r !== 'llama-cuda' || cudaOk));
+        if (prof && prof.vendor === vendor && this._profFresh(prof)) return prof.order.filter((r) => r.indexOf('web-') !== 0 && (r !== 'llama-cuda' || cudaOk));
         // NVIDIA：CUDA 預檢未通過 → 不放 llama-cuda，直接 llama-vulkan → ov-cpu → llama-cpu
         if (vendor === 'nvidia') return cudaOk ? ['llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu'] : ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
         if (vendor === 'amd') return ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
@@ -163936,7 +163937,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let info = { vendor: 'unknown', gpuName: '' };
         try {
             const j = await (await fetch(base + '/llama/gpu')).json();
-            if (j && j.ok) info = { vendor: j.vendor || 'unknown', gpuName: j.gpuName || '', cudaOk: false, cudaReason: '' };
+            if (j && j.ok) info = { vendor: j.vendor || 'unknown', gpuName: j.gpuName || '', driver: String((((j.devices || []).find((d) => d.name === j.gpuName)) || {}).driverVersion || ''), cudaOk: false, cudaReason: '' };
         } catch (_) { /* 讀不到就視為未知廠商 */ }
         if (info.vendor === 'nvidia') {
             try {
@@ -164359,16 +164360,82 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!done) throw new Error('串流未完成');
         return done;
     }
-    // 「下載並測試」：確認 → 卡片（逐步顯示：下載位元組與百分比、實測）→ 結果（卡片與對話框都有，可複製）。
+    // ── 應用程式內的對話框（取代 window.confirm；按鈕固定在底部，內容可捲動但一開始在最上面）──
+    _uiModal(text, buttons) {
+        return new Promise((resolve) => {
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;';
+            const box = document.createElement('div');
+            box.style.cssText = 'background:#fff;color:#111;width:min(640px,92vw);max-height:80vh;display:flex;flex-direction:column;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.3);font:13px/1.55 system-ui,sans-serif;';
+            const body = document.createElement('div');
+            body.style.cssText = 'padding:16px 18px;white-space:pre-wrap;overflow:auto;min-height:0;flex:1 1 auto;';
+            body.textContent = String(text || '');
+            const foot = document.createElement('div');
+            foot.style.cssText = 'flex:0 0 auto;display:flex;gap:8px;justify-content:flex-end;padding:10px 18px;border-top:1px solid #e5e5e5;';
+            let done = false;
+            const finish = (id) => { if (done) return; done = true; wrap.remove(); resolve(id); };
+            (buttons || []).forEach((b) => {
+                const btn = document.createElement('button');
+                btn.textContent = b.label;
+                btn.style.cssText = b.primary ? 'background:#2b7de9;color:#fff;border:none;padding:6px 14px;border-radius:5px;cursor:pointer;' : 'padding:6px 14px;border-radius:5px;cursor:pointer;';
+                btn.onclick = () => finish(b.id);
+                foot.appendChild(btn);
+            });
+            box.append(body, foot);
+            wrap.appendChild(box);
+            wrap.addEventListener('click', (e) => { if (e.target === wrap) finish('cancel'); });
+            document.body.appendChild(wrap);
+            body.scrollTop = 0;
+        });
+    }
+    // 電源狀態（navigator.getBattery；沒有電池 API 就回報未知）
+    async _batteryInfo() {
+        try {
+            if (!navigator.getBattery) return null;
+            const b = await navigator.getBattery();
+            return { charging: !!b.charging, level: Math.round(b.level * 100) };
+        } catch (_) { return null; }
+    }
+    // 一條路線：暖機一次（4 tokens，不計分）→ 三次計時（32 tokens）→ 取中位數。
+    async _measureRoute(base, R, modelId, messages) {
+        const rid = () => 'st-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const warm = await this._nativeSse(base + '/llama/generate', { requestId: rid(), modelId, variant: R.variant, messages, maxNewTokens: 4 });
+        if (!warm || !warm.ok) throw new Error((warm && warm.error) || '暖機生成失敗');
+        const timed = [];
+        for (let i = 0; i < 3; i++) {
+            const r = await this._nativeSse(base + '/llama/generate', { requestId: rid(), modelId, variant: R.variant, messages, maxNewTokens: 32 });
+            if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
+            const bad = this._nativeValidate(r.text);
+            if (bad) throw new Error(bad);
+            if (r.tokS == null) throw new Error('沒有 tok/s 數據');
+            timed.push({ tokS: r.tokS, firstChunkMs: r.firstChunkMs, text: r.text });
+        }
+        const med = (a) => { const s = a.slice().sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+        const tok = timed.map((x) => x.tokS);
+        const fts = timed.map((x) => x.firstChunkMs).filter((x) => x != null);
+        const firstMed = fts.length ? med(fts) : null;
+        const warmFirst = warm.firstChunkMs != null ? warm.firstChunkMs : null;
+        // 冷啟動：暖機的第一個 token 比計時的慢 3 倍以上（常見於剛下載完、檔案還沒在快取、防毒剛掃過）
+        const cold = warmFirst != null && firstMed != null && warmFirst > 3 * firstMed;
+        return { tokS: +med(tok).toFixed(2), min: +Math.min.apply(null, tok).toFixed(2), max: +Math.max.apply(null, tok).toFixed(2), firstMs: firstMed != null ? Math.round(firstMed) : null, warmFirstMs: warmFirst != null ? Math.round(warmFirst) : null, cold, runs: tok.map((x) => +x.toFixed(2)), text: timed[0].text };
+    }
+    // 「下載並測試」：先查忙不忙 → 確認（應用程式內的對話框）→ 下載（卡片顯示進度）→ 觸碰模型檔（暖快取）→ 每條路線暖機＋三次計時 → 依中位數排序寫入設定 → 結果。
     async _nativeInstallAndTest() {
         const stamp = '下載並測試（' + new Date().toISOString() + '）';
         const ps = await this._proxyState();
         if (!ps.desktop || ps.state !== 'ok') { this._nativeSelfTestShow(stamp + '\n' + this._proxyProblemText(ps) + '\n（沒有下載任何東西。）'); return; }
-        if (this._dlTask && this._dlTask.state === 'running') { this._nativeSelfTestShow('已經有一個「下載並測試」在進行中，請看右下角的下載卡片。'); return; }
+        if (this._dlTask && this._dlTask.state === 'running') { await this._uiModal('已經有一個「下載並測試」在進行中，請看右下角的下載卡片。', [{ id: 'ok', label: '知道了', primary: true }]); return; }
+        const base = ps.base;
+        // 拒絕在別的生成進行中時開始測試（測量會被干擾）
+        let busy = {};
+        try { busy = await (await fetch(base + '/llama/busy')).json(); } catch (_) { busy = {}; }
+        if (busy.generating || busy.installing) {
+            await this._uiModal('現在有生成或安裝正在進行，這次不測試（測量會被干擾）。請等它結束後再按「下載並測試」。', [{ id: 'ok', label: '知道了', primary: true }]);
+            return;
+        }
         // 卡片先出現（查詢安裝大小時不用乾等）；確認後才換成完整的步驟清單。
         this._dlTask = { title: '下載並測試（qwen3-0.6b）', state: 'running', message: '', result: '', progress: null, abort: null, cancelled: false, ui: null, steps: [{ label: '查詢安裝大小（只查大小，不下載）', status: 'running', detail: '' }] };
         this._dlCardRender();
-        const base = ps.base;
         const gpu = await this._nativeVendor(base);
         let vk = {};
         try { vk = await (await fetch(base + '/llama/vulkan-check')).json(); } catch (_) { vk = {}; }
@@ -164383,25 +164450,32 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             this._dlTask = null; this._dlCardRender();
             this._nativeSelfTestShow(stamp + '\n查不到安裝計畫（' + String((e && e.message) || e) + '）。沒有下載任何東西。'); return;
         }
-        const lines = (plan.items || []).map((i) => '• ' + i.label + '：' + this._fmtBytes(i.bytes));
-        const msg = '將下載（需要網路，會佔用磁碟空間）：\n' + (lines.join('\n') || '（沒有需要下載的項目，全部已安裝）')
-            + '\n合計：' + (plan.totalBytes != null ? this._fmtBytes(plan.totalBytes) : '部分大小未知')
-            + '\n\n本次不會下載 OpenVINO CPU（另外的大檔）。'
-            + '\n\n按「確定」開始下載並測試（進度會顯示在右下角的下載卡片）；按「取消」什麼都不做。';
+        const planItems = plan.items || [];
+        const needDownload = planItems.length > 0;
+        let msg;
+        if (!needDownload) {
+            msg = '不需要下載，全部已安裝。\n要開始實測嗎？';
+        } else {
+            msg = '需要下載約 ' + (plan.totalBytes != null ? this._fmtBytes(plan.totalBytes) : '（部分大小未知）') + '：\n'
+                + planItems.map((i) => '• ' + i.label + '　' + this._fmtBytes(i.bytes)).join('\n')
+                + '\n\nOpenVINO CPU 不在這次下載範圍。';
+        }
+        const choice = await this._uiModal(msg, needDownload
+            ? [{ id: 'cancel', label: '取消' }, { id: 'go', label: '下載並測試', primary: true }]
+            : [{ id: 'cancel', label: '取消' }, { id: 'go', label: '開始實測', primary: true }]);
         const cur = this._dlTask;
-        if (!cur || cur.cancelled || !window.confirm(msg)) { this._dlTask = null; this._dlCardRender(); return; }
+        if (!cur || cur.cancelled || choice !== 'go') { this._dlTask = null; this._dlCardRender(); return; }
 
         const t = cur;
         const installSteps = variants.map((v) => ({ key: 'install', variant: v, label: (v === 'vulkan' ? 'Vulkan' : v === 'cpu' ? 'CPU' : v) + ' 執行環境（llama.cpp ' + v + '）', status: 'waiting', detail: '' }));
         const modelStep = { key: 'model', label: '模型 ' + modelId, status: 'waiting', detail: '' };
         const testSteps = chain.filter((r) => r.indexOf('llama-') === 0).map((r) => ({ key: 'test', route: r, label: '實測 ' + r, status: 'waiting', detail: '' }));
         t.steps = installSteps.concat([modelStep], testSteps);
-        this._dlTask = t;
         this._dlCardRender();
         const setStep = (s, status, detail) => { s.status = status; s.detail = detail || ''; this._dlCardRender(); };
         const fmtPct = (got, total) => (total > 0 ? Math.min(100, Math.round(got / total * 100)) : null);
 
-        // 1) 下載（安裝變體、模型）：串流進度
+        // 1) 下載（變體、模型）：串流進度
         let failed = '';
         for (const s of installSteps.concat([modelStep])) {
             if (t.cancelled) { failed = '已停止'; break; }
@@ -164412,8 +164486,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const url = base + (s.key === 'install' ? '/llama/install' : '/llama/model');
                 const body = s.key === 'install' ? { variant: s.variant, stream: true } : { modelId, stream: true };
                 await this._dlSse(url, body, t, (x) => {
-                    // install 事件：{stage,index,total(套件數),name,got,size}；model 事件：{got,total(位元組)}
-                    const isInstall = x.stage !== undefined;
+                    const isInstall = x.stage !== undefined; // install：{stage,index,total(套件數),name,got,size}；model：{got,total(位元組)}
                     const got = x.got || 0, total = isInstall ? x.size : x.total;
                     const pct = fmtPct(got, total);
                     const where = isInstall ? '第 ' + x.index + ' ／ ' + x.total + ' 個套件（' + x.name + '）' : '模型檔';
@@ -164431,64 +164504,96 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         }
         if (failed) for (const s of testSteps) s.status = 'skipped';
 
-        // 2) 實測：鏈上每條 llama 路線各生成一次（短回答，64 tokens）。OpenVINO 不下載、不測，會寫明原因。
+        // 2) 觸碰模型檔（循序讀一遍，讓頁面快取是熱的），再測量
+        if (!failed) {
+            t.progress = { text: '讀一遍模型檔（讓快取是熱的，不計分）…', pct: 0 };
+            this._dlPaint();
+            try { await this._postJson(base + '/llama/touch', { modelId }); } catch (_) { /* 觸碰失敗不影響測量 */ }
+            t.progress = null;
+        }
+        const battery = await this._batteryInfo();
+        const measured = {}, failedR = {}, notes = [];
         const rows = [];
         if (chain.indexOf('ov-cpu') >= 0 || chain.indexOf('ov-gpu') >= 0) rows.push('OpenVINO：未測（這次不下載）');
         const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
+        const prevProf = this._offlineProfile();
         for (const s of testSteps) {
             if (failed) { rows.push(s.route + '：未測（下載步驟沒有完成）'); continue; }
             if (t.cancelled) { s.status = 'skipped'; rows.push(s.route + '：未測（已停止）'); continue; }
-            if (s.route === 'llama-vulkan' && !vk.ok) { s.status = 'skipped'; setStep(s, 'skipped', 'Vulkan 不能用'); rows.push(s.route + '：未測（Vulkan 的 loader 或顯示卡找不到）'); continue; }
+            if (s.route === 'llama-vulkan' && !vk.ok) { failedR[s.route] = true; s.status = 'skipped'; setStep(s, 'skipped', 'Vulkan 不能用'); rows.push(s.route + '：未測（Vulkan 的 loader 或顯示卡找不到）'); continue; }
             const R = this._nativeRoute(s.route);
-            setStep(s, 'running', '');
+            setStep(s, 'running', '暖機＋三次計時');
             try {
-                const reqId = 'st-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
-                const r = await this._nativeSse(base + '/llama/generate', { requestId: reqId, modelId, variant: R.variant, messages, maxNewTokens: 64 });
-                if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
-                const bad = this._nativeValidate(r.text);
-                if (bad) throw new Error(bad);
-                rows.push(s.route + '：通過　首 token ' + (r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—') + '　tok/s ' + (r.tokS != null ? r.tokS : '—') + '　回答：' + String(r.text).slice(0, 80));
-                setStep(s, 'done', '通過');
+                const m = await this._measureRoute(base, R, modelId, messages);
+                measured[s.route] = m;
+                const prevT = prevProf && prevProf.measured && prevProf.measured[s.route] && prevProf.measured[s.route].tokS;
+                if (prevT && this._profFresh(prevProf) && (m.tokS > prevT * 2 || m.tokS < prevT / 2)) notes.push(OFFLINE_ROUTE_LABEL[s.route] + '：這次和上次差很多（上次 ' + prevT + '、這次 ' + m.tokS + ' tok/s），可能是插電／背景工作影響，可重測');
+                if (m.cold) notes.push(OFFLINE_ROUTE_LABEL[s.route] + '：冷啟動（剛下載完，可能被防毒掃描），暖機那次比較慢，計分只用計時的三次');
+                rows.push(s.route + '：通過　中位數 ' + m.tokS + ' tok/s（範圍 ' + m.min + '–' + m.max + '）　首 token 中位數 ' + (m.firstMs != null ? m.firstMs + ' ms' : '—') + (m.cold ? '　⚠ 冷啟動' : ''));
+                setStep(s, 'done', m.tokS + ' tok/s');
             } catch (e) {
-                const m = String((e && e.message) || e).slice(0, 200);
-                rows.push(s.route + '：失敗 — ' + m);
-                setStep(s, 'failed', m.slice(0, 120));
+                const mm = String((e && e.message) || e).slice(0, 200);
+                failedR[s.route] = true;
+                rows.push(s.route + '：失敗 — ' + mm);
+                setStep(s, 'failed', mm.slice(0, 120));
             }
         }
 
-        // 3) 結果
-        const cudaLine = gpu.vendor === 'nvidia'
-            ? 'CUDA 預檢：' + (gpu.cudaOk ? '通過' : '未通過（' + (gpu.cudaReason || '?') + '）') + (gpu.cudaInfo && gpu.cudaInfo.driver ? '　驅動 ' + gpu.cudaInfo.driver : '')
-            : '';
-        const vkLine = vk.ok
-            ? 'Vulkan：裝置 ' + (vk.deviceName || '?') + (vk.driverVersion ? '　驅動 ' + vk.driverVersion : '') + '；API 版本未檢查（要實測才知道能不能跑）'
-            : 'Vulkan：不能用（loader ' + (vk.loader === false ? '缺少' : '有') + '，顯示卡 ' + (vk.deviceCount || 0) + ' 張）';
-        const doneNames = installSteps.filter((s) => s.status === 'done').map((s) => s.label).concat(modelStep.status === 'done' ? ['模型 ' + modelId] : []);
-        const report = [stamp, '結果：' + (failed ? (t.cancelled ? '已停止' : '失敗') + '（' + failed + '）' : '下載與實測完成'),
-            '已完成的下載：' + (doneNames.join('、') || '（無）'),
-            'GPU 廠商：' + gpu.vendor + (gpu.gpuName ? '　GPU 名稱：' + gpu.gpuName : ''), cudaLine, vkLine,
-            '路線實測（鏈上每條路線各生成一次）：'].concat(rows.map((x) => '• ' + x)).filter(Boolean).join('\n');
+        // 3) 排序並寫入設定（下載都完成、至少一條通過才寫）。依中位數 tok/s 由快到慢；沒測到的依原本順序放後面；失敗的丟掉；網頁路線放最後。
+        const nowIso = new Date().toISOString();
+        const fp = this._gpuFp(gpu);
+        const nativeOrder = chain.filter((r) => this._nativeRoute(r));
+        const okR = nativeOrder.filter((r) => measured[r] && !failedR[r]);
+        const reasons = [];
+        let profMsg = '';
+        if (!failed && okR.length) {
+            const byTok = okR.slice().sort((a, b) => measured[b].tokS - measured[a].tokS);
+            const rest = nativeOrder.filter((r) => !measured[r] && !failedR[r]);
+            const order = byTok.concat(rest, ['web-webgpu', 'web-wasm']);
+            okR.forEach((a) => okR.forEach((b) => {
+                if (nativeOrder.indexOf(a) < nativeOrder.indexOf(b) && measured[b].tokS > measured[a].tokS) reasons.push(OFFLINE_ROUTE_LABEL[a] + ' 在這台比 ' + OFFLINE_ROUTE_LABEL[b] + ' 慢（' + measured[a].tokS + ' vs ' + measured[b].tokS + ' tok/s）');
+            }));
+            const prof = { vendor: gpu.vendor, order, fp, gpuName: gpu.gpuName || '', driver: gpu.driver || '', at: nowIso, battery, reason: reasons.join('；'), measured: {} };
+            okR.forEach((r) => { const m = measured[r]; prof.measured[r] = { tokS: m.tokS, min: m.min, max: m.max, firstMs: m.firstMs, runs: m.runs, cold: m.cold, at: nowIso }; });
+            try { localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify(prof)); } catch (_) { /* 寫不進就不記 */ }
+            profMsg = '已設定：' + order.map((r) => OFFLINE_ROUTE_LABEL[r]).join(' → ');
+        }
+        const batteryTxt = battery ? (battery.charging ? '插電' : '使用電池') + '（' + battery.level + '%）' : '電源狀態未知';
+        const envLines = [
+            '環境：GPU ' + (gpu.gpuName || '未知') + (gpu.driver ? '　驅動 ' + gpu.driver : '') + (gpu.vendor === 'nvidia' ? '　CUDA ' + (gpu.cudaOk ? '通過' : '未通過（' + (gpu.cudaReason || '?') + '）') : ''),
+            '電源：' + batteryTxt + '　CPU 執行緒：node-llama-cpp 預設（本機 ' + (navigator.hardwareConcurrency || '?') + ' 個邏輯核心）　測量時間：' + nowIso,
+        ];
+        const headline = failed
+            ? (t.cancelled ? '結果：已停止（' + failed + '）' : '結果：失敗（' + failed + '）')
+            : (okR.length ? '結果：' + profMsg + (reasons.length ? '\n原因：' + reasons.join('；') : '') : '結果：沒有路線通過實測，設定沒有改動');
+        const report = [stamp, headline, '路線（暖機一次不計分，三次計時取中位數）：']
+            .concat(rows.map((x) => '• ' + x))
+            .concat(notes.length ? ['備註：'].concat(notes.map((x) => '• ' + x)) : [])
+            .concat(envLines)
+            .join('\n');
         t.progress = null;
         t.state = failed ? (t.cancelled ? 'stopped' : 'failed') : 'done';
-        t.message = failed ? (t.cancelled ? '已停止；下載中的檔案會在本機完成，之後不用重下' : failed) : '';
+        t.message = failed ? (t.cancelled ? '已停止；下載中的檔案會在本機完成，之後不用重下' : failed) : (profMsg || '沒有路線通過');
         t.result = report;
         this._dlCardRender();
         this._nativeSelfTestShow(report);
         return report;
     }
+    // 結果對話框：內容不超過 80% 視窗高；按鈕固定在底部；開啟時捲到最上面（不選取全文，選取會把捲軸拉到底）。
     _nativeSelfTestShow(text, action) {
         const wrap = document.createElement('div');
         wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;';
         const box = document.createElement('div');
-        box.style.cssText = 'background:#fff;color:#111;width:min(680px,92vw);padding:16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;';
+        box.style.cssText = 'background:#fff;color:#111;width:min(720px,92vw);max-height:80vh;display:flex;flex-direction:column;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.3);font:13px/1.5 system-ui,sans-serif;';
         const ta = document.createElement('textarea');
         ta.readOnly = true; ta.value = text;
-        ta.style.cssText = 'width:100%;height:280px;font:12px/1.4 Consolas,monospace;box-sizing:border-box;';
+        const lines = String(text || '').split('\n').length;
+        ta.style.cssText = 'flex:1 1 auto;min-height:80px;width:100%;box-sizing:border-box;padding:12px 14px;border:none;outline:none;resize:none;overflow:auto;font:12px/1.5 Consolas,monospace;height:' + Math.min(lines * 18 + 28, Math.round(window.innerHeight * 0.6)) + 'px;';
         const bar = document.createElement('div');
-        bar.style.cssText = 'display:flex;gap:8px;margin-top:10px;justify-content:flex-end;';
+        bar.style.cssText = 'flex:0 0 auto;display:flex;gap:8px;justify-content:flex-end;padding:10px 14px;border-top:1px solid #e5e5e5;';
         const copy = document.createElement('button');
         copy.textContent = '複製結果';
-        copy.onclick = () => { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (_) { /* */ } copy.textContent = ok ? '已複製' : '請手動複製'; };
+        copy.onclick = () => { ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (_) { /* */ } ta.setSelectionRange(0, 0); ta.scrollTop = 0; copy.textContent = ok ? '已複製' : '請手動複製'; };
         const close = document.createElement('button');
         close.textContent = '關閉';
         close.onclick = () => wrap.remove();
@@ -164501,10 +164606,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         }
         bar.append(...acts, close);
         box.append(ta, bar);
-        wrap.append(box);
+        wrap.appendChild(box);
         wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
         document.body.appendChild(wrap);
-        ta.focus(); ta.select();
+        ta.scrollTop = 0;
     }
     // 網頁版 Qwen 的裝置順序：WebGPU 只給已驗證模型（WEBGPU_VERIFIED）→ wasm。WebNN 不在這條自動鏈（見下）。
     // 只影響非原生路線；原生（桌面版）仍然最先。非 Qwen 模型原樣不動。
@@ -164712,6 +164817,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const root = document.createElement('div'); root.id = 'ai-om-pane'; root.style.cssText = 'font-size:13px; line-height:1.5;';
         this._omPaneRoot = root; this._omPaneRegistered = true;
         this.registerAdvancedSettingsTab('ai', 'offline-models', '離線模型管理', root);
+        this.registerAdvancedSettingsTab('ai', 'offline-run', '離線模型執行方式', this._offlineRunControls());
         this._omWirePane(root);
         const side = document.getElementById('ai-advanced-sidebar');
         if (side) side.addEventListener('click', (ev) => { const c = ev.target.closest('.ai-advanced-cat'); if (c && c.dataset.cat === 'offline-models') this._omRenderPane(); });
