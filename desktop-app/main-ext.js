@@ -95,6 +95,26 @@ async function judgeGate(senderId, lang, source) {
   await ctx.execConfirmGate(`［編譯並執行 ${lang} 程式來驗收］（${JUDGE_SANDBOX_NOTE}）\n${head}${String(source).length > head.length ? "\n…" : ""}`, os.tmpdir(), senderId);
   judgeGrants.set(senderId, Date.now() + JUDGE_LIMITS.grantMs);
 }
+// ---------- IPC: 通知中心的系統通知（renderer/src/notify；只在視窗不在前景時由渲染端呼叫）----------
+// 點擊：把送出通知的視窗拉到前景，並送 fa:notify:click 給渲染端（渲染端打開通知面板）。
+// 不在 Electron 裡（測試）或系統不支援時回傳 {ok:false}，不丟例外。
+ipcMain.handle("fa:notify:show", async (evt, { title, body, tag } = {}) => {
+  try {
+    let electron = ctx.electron; if (!electron) { try { electron = require("electron"); } catch (_) { electron = null; } }
+    const N = electron && electron.Notification;
+    if (!N || (typeof N.isSupported === "function" && !N.isSupported())) return { ok: false, error: "這個系統不支援系統通知" };
+    const n = new N({ title: String(title || "").slice(0, 120), body: String(body || "").slice(0, 300), silent: false });
+    n.on("click", () => {
+      try {
+        const BW = electron.BrowserWindow; const w = BW && BW.fromWebContents ? BW.fromWebContents(evt.sender) : null;
+        if (w) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+        evt.sender.send("fa:notify:click", { tag: String(tag || "") });
+      } catch (e) { console.warn("[notify] 點擊處理失敗：", e && e.message); }
+    });
+    n.show();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
 ipcMain.handle("fa:judge:available", async (_evt, { lang } = {}) => {
   try { const bad = judgeCheckLang(lang); if (bad) return judgeFail(bad); const r = await judgeRunner().available(lang); return { ok: !!r.ok, version: r.version, reason: r.reason, sandbox: JUDGE_SANDBOX_NOTE }; }
   catch (err) { return judgeFail(String((err && err.message) || err)); }

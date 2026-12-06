@@ -5272,6 +5272,580 @@ const FA_TRAIN_FB_SRC = "// 訓練結果 → AI 對話的回饋器（純函式�
     };
 })();
 /* TRAINFB-WIRE-END */
+/* NOTIFY-BEGIN */
+// 通知中心（設計：desktop-app/docs/REPORT.notify-center.md；來源在 renderer/src/notify/，由 scripts/embed-notify.js 嵌入，改來源後重跑）
+const FaNotifyCore = (function () {
+const holder = {};
+(function (module, self) {
+// notify_core.js — 通知中心的純函式核心（不碰 DOM、不做 I/O；node 與瀏覽器都能跑）。
+// 設計與查證結果見 desktop-app/docs/REPORT.notify-center.md。
+//
+// 一筆通知 = 一個長時間工作（例如「影片報告」批次）。同一個工作用同一個 id 反覆更新，不會一直新增。
+//   var n = FaNotifyCore.create({ now?, store?, max? })   // store = { load() -> array|null, save(array) }（可省）
+//   n.start({ id, source, title, progress?:{current,total}, message?, items?:[{key,label}], actions?:[{id,label,run}] }) -> id
+//   n.update(id, { message?, progress?, items? })          // items: 只更新有給 key 的子項（不存在就新增）
+//   n.setItem(id, key, { status, detail? })               // status: ok | failed | skipped | running | queued
+//   n.finish(id, { message? })    n.fail(id, reason)    n.cancel(id, message?)
+//   n.markRead(id) / n.markRead()   n.clear({ finishedOnly? })   n.remove(id)
+//   n.list() -> 最新在前的複本    n.get(id)    n.unreadCount()    n.summary(id)    n.estimateRemainingMs(id)
+//   n.invokeAction(id, actionId) -> 呼叫來源提供的 run（重新載入後 run 不在了，回 {ok:false}）
+//   n.subscribe(fn) -> 取消訂閱函式（每次變動都同步通知；畫面端自己節流）
+//
+// 狀態：queued -> running -> done | failed | canceled ；重新載入時仍是 queued／running 的會變成 interrupted（不自動續跑）。
+// 保留上限 max（預設 100）：超過時先丟最舊的「已結束」項目，進行中的永遠不丟。
+// 子項統計：summary() 回傳 {total, ok, failed, skipped, running, queued}。
+// 預估剩餘時間：只看已結束子項的實際耗時平均；樣本數 < MIN_SAMPLES（3）就回 null，不猜。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyCore = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var DEFAULT_MAX = 100, MIN_SAMPLES = 3;
+  var FINAL = { done: 1, failed: 1, canceled: 1, interrupted: 1 };
+  var SUB_STATUS = { queued: 1, running: 1, ok: 1, failed: 1, skipped: 1 };
+  var NOT_RUNNING = { queued: 1, running: 1 };
+
+  function str(v) { return v == null ? '' : String(v); }
+  function copyItem(it) {
+    return JSON.parse(JSON.stringify(it, function (k, v) { return k === 'run' ? undefined : v; }));
+  }
+
+  function create(opts) {
+    var o = opts || {};
+    var now = typeof o.now === 'function' ? o.now : function () { return Date.now(); };
+    var store = o.store || null;
+    var max = o.max > 0 ? Math.floor(o.max) : DEFAULT_MAX;
+    var items = [];           // 最舊在前；list() 會反過來
+    var handlers = Object.create(null);  // itemId -> { actionId -> run }（不存進 store）
+    var listeners = [];
+
+    function find(id) { for (var i = 0; i < items.length; i++) { if (items[i].id === id) { return items[i]; } } return null; }
+    function emit() {
+      if (store && typeof store.save === 'function') { try { store.save(items.map(copyItem)); } catch (e) { /* 存不下就算了，記憶體中仍可用 */ } }
+      listeners.slice().forEach(function (fn) { try { fn(); } catch (e) { /* 監聽者自己的錯誤不影響核心 */ } });
+    }
+    function trim() {
+      while (items.length > max) {
+        var idx = -1;
+        for (var i = 0; i < items.length; i++) { if (FINAL[items[i].status]) { idx = i; break; } }
+        if (idx < 0) { break; }  // 全部都還在進行中：不丟任何一筆
+        handlers[items[idx].id] = undefined; items.splice(idx, 1);
+      }
+    }
+    function touch(it) { it.updatedAt = now(); }
+    function mkSub(s) {
+      var st = SUB_STATUS[s.status] ? s.status : 'queued';
+      return { key: str(s.key), label: str(s.label), status: st, detail: str(s.detail), startedAt: null, endedAt: null };
+    }
+    function setSubStatus(sub, status, detail) {
+      var t = now();
+      if (status === 'running' && sub.startedAt == null) { sub.startedAt = t; }
+      if (status === 'ok' || status === 'failed' || status === 'skipped') {
+        if (sub.startedAt == null) { sub.startedAt = t; }
+        sub.endedAt = t;
+      }
+      if (status === 'queued' || status === 'running') { sub.endedAt = null; }
+      sub.status = status;
+      if (detail !== undefined) { sub.detail = str(detail); }
+    }
+    function applyProgress(it, p) {
+      if (!p || typeof p !== 'object') { return; }
+      if (p.current != null) { it.progress.current = Math.max(0, +p.current || 0); }
+      if (p.total != null) { it.progress.total = Math.max(0, +p.total || 0); }
+    }
+    function mergeItems(it, list) {
+      (Array.isArray(list) ? list : []).forEach(function (s) {
+        if (!s || typeof s !== 'object') { return; }
+        var key = str(s.key);
+        var sub = it.items.filter(function (x) { return x.key === key; })[0];
+        if (!sub) { sub = mkSub({ key: key, label: s.label != null ? s.label : key }); it.items.push(sub); }
+        if (s.label != null) { sub.label = str(s.label); }
+        if (s.status) { setSubStatus(sub, SUB_STATUS[s.status] ? s.status : sub.status, s.detail); }
+        else if (s.detail !== undefined) { sub.detail = str(s.detail); }
+      });
+      if (it.items.length && it.progress.total === 0) { it.progress.total = it.items.length; }
+    }
+
+    // 重新載入：進行中的變成中斷（不續跑）
+    function restore(list) {
+      items = [];
+      (Array.isArray(list) ? list : []).forEach(function (raw) {
+        if (!raw || typeof raw !== 'object' || !raw.id) { return; }
+        var it = copyItem(raw);
+        it.items = Array.isArray(it.items) ? it.items : [];
+        it.progress = it.progress || { current: 0, total: 0 };
+        it.actions = Array.isArray(it.actions) ? it.actions : [];
+        it.read = !!it.read;
+        if (NOT_RUNNING[it.status]) {
+          it.status = 'interrupted'; it.message = '中斷（頁面重新載入，未續跑）'; it.endedAt = it.endedAt || now();
+          it.items.forEach(function (s) { if (s.status === 'running' || s.status === 'queued') { s.status = 'failed'; s.detail = s.detail || '中斷'; s.endedAt = s.endedAt || now(); } });
+          it.read = false;
+        }
+        items.push(it);
+      });
+      trim();
+    }
+    if (store && typeof store.load === 'function') {
+      var loaded = null;
+      try { loaded = store.load(); } catch (e) { loaded = null; }
+      restore(loaded);
+    }
+
+    function start(spec) {
+      var s = spec || {};
+      var id = str(s.id) || ('n' + Math.random().toString(36).slice(2, 10));
+      var existing = find(id);
+      if (existing) {  // 同一個工作：更新同一筆
+        if (s.title != null) { existing.title = str(s.title); }
+        if (s.message != null) { existing.message = str(s.message); }
+        if (!FINAL[existing.status] && existing.status !== 'running') { existing.status = 'running'; }
+        applyProgress(existing, s.progress);
+        mergeItems(existing, s.items);
+        if (Array.isArray(s.actions)) { setActions(existing, s.actions); }
+        touch(existing); emit(); return id;
+      }
+      var it = {
+        id: id, source: str(s.source), title: str(s.title), status: s.queued ? 'queued' : 'running',
+        message: str(s.message), progress: { current: 0, total: 0 }, items: [], actions: [],
+        createdAt: now(), startedAt: now(), endedAt: null, updatedAt: now(), read: false
+      };
+      applyProgress(it, s.progress);
+      mergeItems(it, s.items);
+      setActions(it, s.actions);
+      items.push(it); trim(); emit(); return id;
+    }
+    function setActions(it, list) {
+      handlers[it.id] = Object.create(null);
+      it.actions = (Array.isArray(list) ? list : []).filter(function (a) { return a && a.id; }).map(function (a) {
+        if (typeof a.run === 'function') { handlers[it.id][str(a.id)] = a.run; }
+        return { id: str(a.id), label: str(a.label || a.id) };
+      });
+    }
+    function update(id, p) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      var s = p || {};
+      if (s.message != null) { it.message = str(s.message); }
+      if (s.title != null) { it.title = str(s.title); }
+      if (it.status === 'queued' && (s.progress || s.items)) { it.status = 'running'; it.startedAt = it.startedAt || now(); }
+      applyProgress(it, s.progress); mergeItems(it, s.items);
+      touch(it); emit(); return true;
+    }
+    function setItem(id, key, p) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      mergeItems(it, [{ key: key, status: p && p.status, detail: p && p.detail, label: p && p.label }]);
+      touch(it); emit(); return true;
+    }
+    function settle(id, status, message) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      it.status = status; it.endedAt = now(); touch(it);
+      if (message != null) { it.message = str(message); }
+      it.progress.current = status === 'done' ? Math.max(it.progress.current, it.progress.total) : it.progress.current;
+      it.items.forEach(function (s) { if (s.status === 'running' || s.status === 'queued') { setSubStatus(s, 'skipped', s.detail || '工作結束時未執行'); } });
+      it.read = false;
+      trim(); emit(); return true;
+    }
+    function finish(id, p) { return settle(id, 'done', p && p.message); }
+    function fail(id, reason) { return settle(id, 'failed', str(reason) || '失敗（原因未知）'); }
+    function cancel(id, message) { return settle(id, 'canceled', message != null ? message : '已取消'); }
+
+    function markRead(id) {
+      if (id == null) { items.forEach(function (it) { it.read = true; }); emit(); return true; }
+      var it = find(id); if (!it) { return false; }
+      it.read = true; emit(); return true;
+    }
+    function remove(id) {
+      var it = find(id); if (!it || NOT_RUNNING[it.status]) { return false; }
+      items = items.filter(function (x) { return x !== it; }); delete handlers[id]; emit(); return true;
+    }
+    function clear(p) {
+      var finishedOnly = !p || p.finishedOnly !== false;
+      items = items.filter(function (it) {
+        var drop = finishedOnly ? !!FINAL[it.status] : !NOT_RUNNING[it.status] || !!FINAL[it.status];
+        if (drop) { delete handlers[it.id]; }
+        return !drop;
+      });
+      emit();
+    }
+    function invokeAction(id, actionId) {
+      var it = find(id); if (!it) { return { ok: false, error: '找不到這筆通知' }; }
+      var run = handlers[id] && handlers[id][str(actionId)];
+      if (typeof run !== 'function') { return { ok: false, error: '這個動作在本次執行中已不可用（重新載入後來源需重新提供）' }; }
+      try { return { ok: true, result: run(copyItem(it)) }; } catch (e) { return { ok: false, error: str((e && e.message) || e) }; }
+    }
+
+    function summary(id) {
+      var it = find(id); if (!it) { return null; }
+      var out = { total: it.items.length, ok: 0, failed: 0, skipped: 0, running: 0, queued: 0 };
+      it.items.forEach(function (s) { out[s.status] = (out[s.status] || 0) + 1; });
+      return out;
+    }
+    function percent(it) {
+      if (!it.progress.total) { return null; }
+      return Math.min(100, Math.round((it.progress.current / it.progress.total) * 100));
+    }
+    // 只用已結束子項的實際耗時；樣本數不足回 null（畫面就不顯示）
+    function estimateRemainingMs(id) {
+      var it = find(id); if (!it || FINAL[it.status]) { return null; }
+      var samples = [];
+      items.forEach(function (x) {
+        x.items.forEach(function (s) {
+          if ((s.status === 'ok' || s.status === 'failed') && s.startedAt != null && s.endedAt != null && s.endedAt >= s.startedAt) {
+            samples.push(s.endedAt - s.startedAt);
+          }
+        });
+      });
+      if (samples.length < MIN_SAMPLES) { return null; }
+      var avg = samples.reduce(function (a, b) { return a + b; }, 0) / samples.length;
+      var left = it.progress.total ? Math.max(0, it.progress.total - it.progress.current) : it.items.filter(function (s) { return s.status === 'queued' || s.status === 'running'; }).length;
+      return Math.round(avg * left);
+    }
+    function unreadCount() { return items.filter(function (it) { return FINAL[it.status] && !it.read; }).length; }
+    function list() { return items.slice().reverse().map(copyItem); }
+    function get(id) { var it = find(id); return it ? copyItem(it) : null; }
+    function subscribe(fn) {
+      if (typeof fn !== 'function') { return function () {}; }
+      listeners.push(fn);
+      return function () { listeners = listeners.filter(function (x) { return x !== fn; }); };
+    }
+
+    return {
+      start: start, update: update, setItem: setItem, finish: finish, fail: fail, cancel: cancel,
+      markRead: markRead, remove: remove, clear: clear, list: list, get: get,
+      unreadCount: unreadCount, summary: summary, percent: function (id) { var it = find(id); return it ? percent(it) : null; },
+      estimateRemainingMs: estimateRemainingMs, invokeAction: invokeAction, subscribe: subscribe,
+      restore: restore, MAX: max
+    };
+  }
+
+  return { create: create, DEFAULT_MAX: DEFAULT_MAX, MIN_SAMPLES: MIN_SAMPLES };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyCore;
+})();
+const FaNotifyUi = (function () {
+const holder = {};
+(function (module, self) {
+// notify_ui.js — 通知中心的畫面（鈴鐺＋面板）與系統通知橋接。依賴 FaNotifyCore（notify_core.js）。
+// 設計見 desktop-app/docs/REPORT.notify-center.md。
+//   var ui = FaNotifyUi.mount({ core: n, doc: document, desktop: window.desktopAPI, hostEl: 頂列元素（可省，省略就固定在右上角）, dev: false })
+//   ui.bell（DOM）、ui.panel（DOM）、ui.open()、ui.close()、ui.isOpen()、ui.destroy()
+// 畫面更新節流：每 250 毫秒最多重畫一次（進度一直來也不會卡住頁面）。
+// 子項清單：一次只建 SUB_PAGE（50）筆，按「載入更多」才加，850 項也不會一次建立全部節點。
+// 系統通知：只在視窗不在前景時、工作完成或失敗才送。桌面版走 desktopAPI.notify（主行程，見 main-ext.js）；
+//   網頁版退路是瀏覽器 Notification API，且只在使用者已經授權時才用，本程式不主動要求授權。
+//   使用者可在面板底部關掉「系統通知」（存在 localStorage，預設開）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyUi = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var SUB_PAGE = 50, THROTTLE_MS = 250, KEY_SYS = 'fa_notify_system';
+  var STATE_TXT = { queued: '排隊中', running: '進行中', done: '完成', failed: '失敗', canceled: '已取消', interrupted: '中斷' };
+  var SUB_ICON = { queued: '○', running: '◐', ok: '✓', failed: '✗', skipped: '–' };
+
+  function fmtMs(ms) {
+    if (ms == null) { return ''; }
+    var s = Math.max(1, Math.round(ms / 1000));
+    if (s < 60) { return s + ' 秒'; }
+    var m = Math.floor(s / 60); s = s % 60;
+    if (m < 60) { return m + ' 分 ' + s + ' 秒'; }
+    return Math.floor(m / 60) + ' 小時 ' + (m % 60) + ' 分';
+  }
+  function el(doc, tag, text, css) {
+    var x = doc.createElement(tag);
+    if (text != null) { x.textContent = String(text); }
+    if (css) { x.style.cssText = css; }
+    return x;
+  }
+  function systemOn(storage) {
+    try { return !storage || storage.getItem(KEY_SYS) !== '0'; } catch (_) { return true; }
+  }
+
+  function mount(opts) {
+    var o = opts || {};
+    var core = o.core, doc = o.doc || (typeof document !== 'undefined' ? document : null);
+    if (!core || !doc) { throw new Error('FaNotifyUi.mount 需要 core 與 doc'); }
+    var desktop = o.desktop || null, storage = o.storage || null;
+    var open = false, pending = false, lastRender = 0, timer = null, subLimit = Object.create(null);
+    var expanded = Object.create(null);
+    var bell = el(doc, 'button', '通知');
+    bell.type = 'button'; bell.title = '通知中心';
+    bell.setAttribute('aria-label', '通知中心');
+    bell.style.cssText = 'position:relative; flex:0 0 auto; white-space:nowrap; min-width:38px; height:32px; box-sizing:border-box; padding:0 8px; cursor:pointer;';
+    var badge = el(doc, 'span', '', 'position:absolute; top:-6px; right:-6px; min-width:16px; height:16px; line-height:16px; padding:0 4px; border-radius:8px; background:#d93025; color:#fff; font:11px sans-serif; text-align:center; display:none;');
+    bell.appendChild(badge);
+    var panel = el(doc, 'div', null, 'display:none; position:fixed; width:min(480px, 94vw); max-height:72vh; overflow:auto; z-index:2147483000; background:#fff; color:#111; border:1px solid #bbb; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.25); padding:10px; font:13px/1.45 sans-serif;');
+    panel.setAttribute('role', 'dialog');
+    var bodyEl = el(doc, 'div');
+    panel.appendChild(bodyEl);
+
+    function bellText() {
+      var active = core.list().filter(function (x) { return x.status === 'running' || x.status === 'queued'; });
+      var unread = core.unreadCount();
+      if (active.length) {
+        var it = active[0], pct = core.percent(it.id);
+        badge.style.display = 'inline-block'; badge.style.background = '#1a73e8';
+        badge.textContent = active.length > 1 ? String(active.length) : (pct == null ? '…' : pct + '%');
+        bell.title = '進行中：' + it.title + (pct == null ? '' : '（' + pct + '%）') + '；點開看詳情';
+        return;
+      }
+      bell.title = unread ? '有 ' + unread + ' 則未讀通知' : '通知中心';
+      if (unread) { badge.style.display = 'inline-block'; badge.style.background = '#d93025'; badge.textContent = unread > 99 ? '99+' : String(unread); }
+      else { badge.style.display = 'none'; }
+    }
+
+    function renderItem(it) {
+      var card = el(doc, 'div', null, 'border:1px solid #ddd; border-radius:6px; padding:8px; margin:6px 0;' + (it.read || it.status === 'running' || it.status === 'queued' ? '' : 'background:#f4f8ff;'));
+      var head = el(doc, 'div', null, 'display:flex; gap:6px; align-items:baseline;');
+      head.appendChild(el(doc, 'span', it.title || '（未命名）', 'font-weight:600; flex:1 1 auto;'));
+      head.appendChild(el(doc, 'span', (STATE_TXT[it.status] || it.status), 'color:#555; font-size:12px;'));
+      card.appendChild(head);
+      if (it.source) { card.appendChild(el(doc, 'div', '來源：' + it.source, 'color:#777; font-size:12px;')); }
+      var pct = core.percent(it.id);
+      if (it.progress && it.progress.total) {
+        card.appendChild(el(doc, 'div', '第 ' + Math.min(it.progress.current + (it.status === 'running' ? 1 : 0), it.progress.total) + ' / ' + it.progress.total + ' 個' + (pct == null ? '' : '（' + pct + '%）'), 'margin-top:4px;'));
+      }
+      if (pct != null) {
+        var bar = el(doc, 'div', null, 'height:6px; background:#eee; border-radius:3px; overflow:hidden; margin-top:4px;');
+        bar.appendChild(el(doc, 'div', null, 'height:100%; width:' + pct + '%; background:' + (it.status === 'failed' ? '#d93025' : '#1a73e8') + ';'));
+        card.appendChild(bar);
+      }
+      if (it.status === 'running') {
+        var eta = core.estimateRemainingMs(it.id);
+        card.appendChild(el(doc, 'div', eta == null ? '預估剩餘時間：樣本不足，暫不顯示' : '預估剩餘約 ' + fmtMs(eta), 'color:#555; font-size:12px; margin-top:4px;'));
+      }
+      if (it.message) { card.appendChild(el(doc, 'div', it.message, 'margin-top:4px;' + (it.status === 'failed' ? 'color:#b00020;' : ''))); }
+      var sum = core.summary(it.id);
+      if (sum && sum.total) {
+        var line = '共 ' + sum.total + ' 項：成功 ' + sum.ok + '、失敗 ' + sum.failed + '、略過 ' + sum.skipped;
+        var toggle = el(doc, 'button', (expanded[it.id] ? '收起細項' : '展開細項（' + line + '）'), 'margin-top:6px; font-size:12px; cursor:pointer; background:none; border:none; color:#1a73e8; padding:0; text-align:left;');
+        toggle.type = 'button';
+        toggle.onclick = function () { expanded[it.id] = !expanded[it.id]; schedule(true); };
+        card.appendChild(toggle);
+        if (expanded[it.id]) { card.appendChild(renderSubs(it)); }
+      }
+      var btns = el(doc, 'div', null, 'display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; margin-top:6px;');
+      (it.actions || []).forEach(function (a) {
+        var b = el(doc, 'button', a.label);
+        b.type = 'button';
+        b.onclick = function () { var r = core.invokeAction(it.id, a.id); if (!r.ok) { flash(r.error); } };
+        btns.appendChild(b);
+      });
+      // 進行中：只有來源提供的動作（例如「取消」）；已結束：可移除
+      if (it.status !== 'running' && it.status !== 'queued') {
+        var rm = el(doc, 'button', '移除'); rm.type = 'button';
+        rm.onclick = function () { core.remove(it.id); };
+        btns.appendChild(rm);
+      }
+      if (btns.childNodes.length) { card.appendChild(btns); }
+      return card;
+    }
+    function renderSubs(it) {
+      var wrap = el(doc, 'div', null, 'margin-top:4px; max-height:260px; overflow:auto; border-top:1px dashed #ddd;');
+      var all = it.items || [];
+      var limit = subLimit[it.id] || SUB_PAGE;
+      all.slice(0, limit).forEach(function (s) {
+        var t = (SUB_ICON[s.status] || '') + ' ' + s.label + (s.detail ? '　' + s.detail : '');
+        wrap.appendChild(el(doc, 'div', t, 'padding:2px 0; font-size:12px;' + (s.status === 'failed' ? 'color:#b00020;' : '')));
+      });
+      if (all.length > limit) {
+        var more = el(doc, 'button', '載入更多（還有 ' + (all.length - limit) + ' 項）');
+        more.type = 'button';
+        more.onclick = function () { subLimit[it.id] = limit + SUB_PAGE; schedule(true); };
+        wrap.appendChild(more);
+      }
+      return wrap;
+    }
+    function flash(msg) { bodyEl.insertBefore(el(doc, 'div', msg, 'color:#b00020; margin-bottom:6px;'), bodyEl.firstChild); }
+
+    function paint() {
+      pending = false; lastRender = Date.now();
+      bodyEl.replaceChildren();
+      var head = el(doc, 'div', null, 'display:flex; gap:6px; align-items:center; justify-content:space-between; margin-bottom:6px;');
+      head.appendChild(el(doc, 'b', '通知中心'));
+      var btnRow = el(doc, 'div', null, 'display:flex; gap:6px;');
+      var mr = el(doc, 'button', '全部標為已讀'); mr.type = 'button'; mr.onclick = function () { core.markRead(); };
+      var cl = el(doc, 'button', '清除已完成'); cl.type = 'button'; cl.onclick = function () { core.clear({ finishedOnly: true }); };
+      btnRow.append(mr, cl); head.appendChild(btnRow); bodyEl.appendChild(head);
+      var list = core.list();
+      if (!list.length) { bodyEl.appendChild(el(doc, 'div', '目前沒有通知。', 'color:#777; padding:12px 0;')); }
+      var active = list.filter(function (x) { return x.status === 'running' || x.status === 'queued'; });
+      var rest = list.filter(function (x) { return !(x.status === 'running' || x.status === 'queued'); });
+      active.concat(rest).forEach(function (it) { bodyEl.appendChild(renderItem(it)); });
+      var sys = el(doc, 'label', null, 'display:block; margin-top:8px; color:#555; font-size:12px;');
+      var cb = el(doc, 'input'); cb.type = 'checkbox'; cb.checked = systemOn(storage);
+      cb.onchange = function () { try { if (storage) { storage.setItem(KEY_SYS, cb.checked ? '1' : '0'); } } catch (_) {} };
+      sys.append(cb, doc.createTextNode(' 工作完成或失敗時，視窗不在前景就顯示系統通知'));
+      bodyEl.appendChild(sys);
+      if (o.dev && typeof o.onDemo === 'function') {
+        var demo = el(doc, 'button', '工程用：示範工作（10 項）'); demo.type = 'button';
+        demo.style.cssText = 'margin-top:8px;'; demo.onclick = function () { o.onDemo(); };
+        bodyEl.appendChild(demo);
+      }
+      bellText();
+    }
+    function schedule(force) {
+      if (!open && !force) { bellText(); return; }
+      if (pending) { return; }
+      var wait = Math.max(0, THROTTLE_MS - (Date.now() - lastRender));
+      pending = true;
+      timer = setTimeout(function () { timer = null; if (open) { paint(); } else { pending = false; bellText(); } }, wait);
+    }
+
+    function place() {
+      var r = bell.getBoundingClientRect ? bell.getBoundingClientRect() : null;
+      var vw = (doc.defaultView && doc.defaultView.innerWidth) || 1024;
+      panel.style.top = (r ? r.bottom + 6 : 40) + 'px';
+      panel.style.right = Math.max(4, vw - (r ? r.right : vw - 12)) + 'px';
+    }
+    function openPanel() { open = true; panel.style.display = 'block'; place(); paint(); }
+    function closePanel() { open = false; panel.style.display = 'none'; }
+    bell.onclick = function () { if (open) { closePanel(); } else { openPanel(); core.markRead(); } };
+
+    // 系統通知：只在視窗不在前景時送
+    function inForeground() { return !!(doc.hasFocus && doc.hasFocus()) && doc.visibilityState !== 'hidden'; }
+    function sysNotify(it) {
+      if (!systemOn(storage) || inForeground()) { return; }
+      var title = (it.status === 'done' ? '完成：' : '失敗：') + it.title;
+      var sum = core.summary(it.id);
+      var body = sum && sum.total ? '成功 ' + sum.ok + '、失敗 ' + sum.failed + '、略過 ' + sum.skipped : (it.message || '');
+      if (desktop && typeof desktop.notify === 'function') {
+        try { desktop.notify({ title: title, body: body, tag: it.id, itemId: it.id }); } catch (_) {}
+        return;
+      }
+      var N = root.Notification || (doc.defaultView && doc.defaultView.Notification);
+      if (N && N.permission === 'granted') {
+        try { var n = new N(title, { body: body, tag: it.id }); n.onclick = function () { try { if (doc.defaultView) { doc.defaultView.focus(); } } catch (_) {} openPanel(); }; } catch (_) {}
+      }
+    }
+    var seen = Object.create(null);
+    core.list().forEach(function (it) { seen[it.id] = it.status; });
+    var unsub = core.subscribe(function () {
+      core.list().forEach(function (it) {
+        var prev = seen[it.id];
+        seen[it.id] = it.status;
+        if (prev !== it.status && (it.status === 'done' || it.status === 'failed')) { sysNotify(it); }
+      });
+      schedule(false);
+    });
+    if (desktop && typeof desktop.onNotifyClick === 'function') {
+      try { desktop.onNotifyClick(function () { openPanel(); }); } catch (_) {}
+    }
+    bellText();
+    return {
+      bell: bell, panel: panel,
+      open: openPanel, close: closePanel, isOpen: function () { return open; },
+      refresh: function () { schedule(true); },
+      destroy: function () { unsub(); if (timer) { clearTimeout(timer); } bell.remove(); panel.remove(); }
+    };
+  }
+
+  return { mount: mount, fmtMs: fmtMs, SUB_PAGE: SUB_PAGE, THROTTLE_MS: THROTTLE_MS, KEY_SYS: KEY_SYS };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyUi;
+})();
+const FaNotifyDemo = (function () {
+const holder = {};
+(function (module, self) {
+// notify_demo.js — 工程用示範來源：模擬一個有 10 個子項（成功、失敗附原因、略過）的長時間工作，驗證通知中心整條路。
+// 只給工程用／測試用入口（見 notify_ui.js 的 dev 旗標）使用，不給一般使用者看到。
+// 用法：FaNotifyDemo.run(core, { step: 400, schedule: setTimeout 相容函式（可省） }) -> { id, stop() }
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyDemo = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var ID = 'notify-demo';
+  var PLAN = [
+    { label: 'demo-01.mp4', result: 'ok' },
+    { label: 'demo-02.mp4', result: 'ok' },
+    { label: 'demo-03.mp4', result: 'failed', detail: '沒有音軌，無法轉逐字稿' },
+    { label: 'demo-04.mp4', result: 'ok' },
+    { label: 'demo-05.mp4', result: 'skipped', detail: '已有輸出，續跑時略過' },
+    { label: 'demo-06.mp4', result: 'ok' },
+    { label: 'demo-07.mp4', result: 'ok' },
+    { label: 'demo-08.mp4', result: 'failed', detail: '影片檔損毀（解碼失敗）' },
+    { label: 'demo-09.mp4', result: 'ok' },
+    { label: 'demo-10.mp4', result: 'ok' }
+  ];
+
+  function run(core, opts) {
+    var o = opts || {};
+    var step = o.step > 0 ? o.step : 400;
+    var sched = o.schedule || (typeof setTimeout === 'function' ? setTimeout : null);
+    var stopped = false, i = 0, ok = 0, failed = 0, skipped = 0;
+    var items = PLAN.map(function (p) { return { key: p.label, label: p.label, status: 'queued' }; });
+    core.start({ id: ID, source: '示範', title: '示範批次（10 支影片）', progress: { current: 0, total: PLAN.length }, items: items, message: '準備中…',
+      actions: [{ id: 'copy', label: '複製摘要', run: function () { return core.summary(ID); } }] });
+    function next() {
+      if (stopped) { return; }
+      if (i >= PLAN.length) {
+        var msg = '成功 ' + ok + '、失敗 ' + failed + '、略過 ' + skipped;
+        core.finish(ID, { message: msg });
+        return;
+      }
+      var p = PLAN[i];
+      core.update(ID, { message: '正在處理 ' + p.label });
+      core.setItem(ID, p.label, { status: 'running' });
+      sched(function () {
+        if (stopped) { return; }
+        core.setItem(ID, p.label, { status: p.result === 'failed' ? 'failed' : p.result, detail: p.detail || '' });
+        if (p.result === 'ok') { ok++; } else if (p.result === 'failed') { failed++; } else { skipped++; }
+        i++;
+        core.update(ID, { progress: { current: i } });
+        sched(next, step);
+      }, step);
+    }
+    if (sched) { sched(next, 50); }
+    return { id: ID, stop: function () { stopped = true; try { core.cancel(ID, '示範已停止'); } catch (_) {} } };
+  }
+
+  return { run: run, ID: ID, PLAN: PLAN };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyDemo;
+})();
+// notify_host.js — 把通知中心接到宿主（桌面版與網頁版的 bootstrap）。這段是接線膠水，只在 embed-notify.js 嵌入的區塊裡執行，
+// 此時 FaNotifyCore／FaNotifyUi／FaNotifyDemo 已經在同一個 scope 裡。
+// 宿主呼叫：window.FaNotifyMount(faInstance) -> 通知中心核心（同時設 faInstance.notify 與 window.faNotify）。
+// 沒有 DOM 或已掛過就直接回傳，不丟例外到宿主啟動流程。
+window.FaNotifyMount = function (host) {
+  try {
+    if (typeof document === 'undefined' || !document || !document.body) { return null; }
+    if (host && host.notify) { return host.notify; }
+    if (window.faNotify) { return window.faNotify; }
+    var LS_KEY = 'fa_notify_v1';
+    var ls = {
+      getItem: function (k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+      setItem: function (k, v) { try { localStorage.setItem(k, v); } catch (_) { /* 存不下就算了 */ } }
+    };
+    var store = {
+      load: function () { try { return JSON.parse(ls.getItem(LS_KEY) || 'null'); } catch (_) { return null; } },
+      save: function (list) { ls.setItem(LS_KEY, JSON.stringify(list)); }
+    };
+    var core = FaNotifyCore.create({ store: store, max: 100 });
+    var dev = false;
+    try { dev = ls.getItem('fa_notify_dev') === '1' || /[?&]notifydemo=1/.test(String(location.search || '')); } catch (_) { dev = false; }
+    var ui = FaNotifyUi.mount({
+      core: core, doc: document, desktop: window.desktopAPI || null, storage: ls, dev: dev,
+      onDemo: function () { FaNotifyDemo.run(core, {}); }
+    });
+    ui.bell.setAttribute('data-fa-notify', '1');
+    var anchor = document.getElementById('topbar-update-btn');
+    if (anchor && anchor.parentNode) { anchor.parentNode.insertBefore(ui.bell, anchor.nextSibling); }
+    else { ui.bell.style.position = 'fixed'; ui.bell.style.top = '8px'; ui.bell.style.right = '112px'; ui.bell.style.zIndex = '2147483000'; document.body.appendChild(ui.bell); }
+    document.body.appendChild(ui.panel);
+    window.faNotify = core;
+    if (host) { host.notify = core; }
+    return core;
+  } catch (e) {
+    try { console.error('[通知中心] 掛載失敗：' + String((e && e.message) || e)); } catch (_) { /* 主控台不可用 */ }
+    return null;
+  }
+};
+
+/* NOTIFY-END */
 /* GUIPYASYNC-BEGIN */
 const FA_GUI_PYASYNC_SRC = "// 判斷 Python 原始碼要不要走非同步路徑（只有會開視窗的程式才走，既有的 python 行為不動）。\n// 做法：先把字串與註解抹成空白（保留換行，讓行首的比對仍然有效），再只看「行首的 import／from」有沒有 gui、pygame、OpenGL 或 fa_swap（swap 的轉接層只在 Worker 路徑提供）。\n// 所以字串或註解裡出現 import gui 不會誤判，import guitar 也不會（比對到單字邊界為止）。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatPyAsync = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 把字串內容與 # 註解換成空白；換行保留。支援單引號、雙引號、三引號與字首（r、b、f、u 等）。\n  function blankOut(src) {\n    var s = String(src || ''), out = '', i = 0, n = s.length;\n    while (i < n) {\n      var c = s[i];\n      if (c === '#') { // 註解：到行尾為止\n        while (i < n && s[i] !== '\\n') { out += ' '; i++; }\n        continue;\n      }\n      if (c === '\"' || c === \"'\") {\n        var triple = s.substr(i, 3) === c + c + c;\n        var q = triple ? c + c + c : c;\n        out += q.replace(/./g, ' ');\n        i += q.length;\n        while (i < n) {\n          if (s[i] === '\\\\' && i + 1 < n) { out += (s[i + 1] === '\\n' ? '\\n' : '  '); i += 2; continue; }\n          if (s.substr(i, q.length) === q) { out += q.replace(/./g, ' '); i += q.length; break; }\n          if (!triple && s[i] === '\\n') break; // 單行字串遇到換行就結束（不完整的語法交給 Python 報錯）\n          out += (s[i] === '\\n' ? '\\n' : ' ');\n          i++;\n        }\n        continue;\n      }\n      out += c;\n      i++;\n    }\n    return out;\n  }\n\n  // 行首（允許縮排）的 import：import gui／import os, pygame.locals；行首的 from：from gui import …／from pygame.locals import …\n  var GUI_IMPORT = /^[ \\t]*(?:import[ \\t]+(?:[\\w.]+(?:[ \\t]+as[ \\t]+\\w+)?[ \\t]*,[ \\t]*)*(?:gui|pygame|fa_swap|OpenGL|pyopencl)(?![\\w])|from[ \\t]+(?:gui|pygame|fa_swap|OpenGL|pyopencl)(?![\\w]))/m;\n\n  // 讀使用者輸入（input()、sys.stdin）也要走 Worker：同步的 python 沒辦法在呼叫處等一行輸入\n  var STDIN_USE = /(?:^|[^\\w.])input[ \\t]*\\(|\\bsys\\.stdin\\b/;\n\n  function needsAsync(src) {\n    var code = blankOut(src);\n    return GUI_IMPORT.test(code) || STDIN_USE.test(code);\n  }\n\n  return { needsAsync: needsAsync, blankOut: blankOut };\n}));\n";
 /* GUIPYASYNC-END */

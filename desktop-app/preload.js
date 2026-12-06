@@ -8,6 +8,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   // 環境基準線（renderer/src/env）：主行程的真實記憶體（瀏覽器的 deviceMemory 最多只回報到 8 GB）。舊版主程式沒有這個介面，renderer 會退回瀏覽器的估計
   systemInfo: () => ipcRenderer.invoke("fa:system:info"),
+  // 通知中心的系統通知（見 main-ext.js 的 fa:notify:show）：notify({title, body, tag})；onNotifyClick(cb) 收點擊事件
+  notify: (opts) => ipcRenderer.invoke("fa:notify:show", { title: opts && opts.title, body: opts && opts.body, tag: opts && opts.tag }),
+  onNotifyClick: (cb) => { const h = (_e, d) => { try { cb(d); } catch (_) { /* 渲染端自己的錯誤 */ } }; ipcRenderer.on("fa:notify:click", h); return () => ipcRenderer.removeListener("fa:notify:click", h); },
   // 重新啟動（main-ext.js installAppRestart）：relaunch({landing}) 會關閉並重新開啟桌面版；takeLanding() 取出重啟前記下的分頁（取出即刪）
   app: {
     relaunch: (opts) => ipcRenderer.invoke("fa:app:relaunch", { landing: opts && typeof opts.landing === "string" ? opts.landing : "" }),

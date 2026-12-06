@@ -350,6 +350,8 @@ function patchCloudflareWording(root) {
     chatList: true,
   });
   window.fa = fa; // 方便除錯；正式功能不依賴這個全域變數
+  // 通知中心（設計：desktop-app/docs/REPORT.notify-center.md）：掛鈴鐺＋面板，fa.notify 給各功能共用。沒掛上也不影響啟動。
+  try { if (typeof window.FaNotifyMount === 'function') window.FaNotifyMount(fa); } catch (_) {}
   // 訓練結果回饋進 AI 對話（desktop-app/docs/DESIGN.guided-training-feedback.md）：把這個實例交給回饋器。沒有回饋器也不影響啟動。
   try { if (window.FaTrainingFeedback && typeof window.FaTrainingFeedback.attach === 'function') window.FaTrainingFeedback.attach(fa); } catch (_) {}
 
