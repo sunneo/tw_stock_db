@@ -323,13 +323,18 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
     const pyScripts = require("./video-report-py.js");
     const pyDir = pyScripts.ensure(nodePath.join(os.tmpdir(), "fa-video-report", "py"));
     const deliver = Array.isArray(job.deliver) ? job.deliver : ["pptx", "docx", "pdf"];
-    const res = await pipeline.processVideo(String(job.video || ""), String(job.outDir || ""), String(job.base || ""), {
-      python: job.python || process.env.FA_VIDEO_REPORT_PYTHON || "python",
-      soffice: job.soffice || process.env.FA_VIDEO_REPORT_SOFFICE || "soffice",
-      work: String(job.work || ""), deliver: deliver, build: job.build || { pptx: true, docx: true, pdf: true },
-      pptxKept: job.pptxKept !== false, pyDir: pyDir,
-    });
-    return { files: res.files };
+    // 失敗也回傳 diag（IPC 只會傳錯誤訊息，所以不能只丟例外）：環境事實、每個階段、失敗階段與退出碼
+    try {
+      const res = await pipeline.processVideo(String(job.video || ""), String(job.outDir || ""), String(job.base || ""), {
+        python: job.python || process.env.FA_VIDEO_REPORT_PYTHON || "python",
+        soffice: job.soffice || process.env.FA_VIDEO_REPORT_SOFFICE || "soffice",
+        work: String(job.work || ""), deliver: deliver, build: job.build || { pptx: true, docx: true, pdf: true },
+        pptxKept: job.pptxKept !== false, pyDir: pyDir,
+      });
+      return { files: res.files, diag: res.diag };
+    } catch (err) {
+      return { error: String((err && err.message) || err), diag: (err && err.diag) || null };
+    }
   });
 
   ipcMain.handle("fa:rawfs:find", async (_evt, { path: p, pattern, maxDepth, maxResults } = {}) => {

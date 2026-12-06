@@ -31,7 +31,7 @@ test('處理函式存在，且呼叫 video_report 工具（同一條流程）', 
   assert.ok(start > 0, '找不到處理函式');
   const body = src.slice(start, start + 4000);
   assert.ok(body.indexOf('this.tools.video_report') >= 0, '處理函式沒有呼叫 video_report 工具');
-  assert.ok(body.indexOf('parseSlashArgs') >= 0, '處理函式沒有用共用的參數解析');
+  assert.ok(body.indexOf('parseNatural') >= 0, '處理函式沒有用共用的自然語言解析');
   assert.ok(body.indexOf('requestUserForm') >= 0, '沒有參數時沒有跳選擇卡片');
 });
 
@@ -43,7 +43,7 @@ test('清冊（ai-features.yaml）列了這個斜線指令與 video_report 工�
 
 test('輸出位置：說明寫到對話／資料夾／卡片，工具參數有 chat 與 output', function () {
   const m = src.match(/'\/media-transcribe-videos', '[^']*',\s*'([^']*)'/);
-  ['放到對話', '--out', '取消'].forEach((w) => assert.ok(m[1].indexOf(w) >= 0, '說明缺「' + w + '」'));
+  ['放到對話', '輸出到', '取消'].forEach((w) => assert.ok(m[1].indexOf(w) >= 0, '說明缺「' + w + '」'));
   const toolStart = src.indexOf("registerOptional('video_report',");
   const toolEnd = src.indexOf("registerOptional('images_to_pdf',");
   assert.ok(toolStart > 0 && toolEnd > toolStart, '找不到 video_report 工具區塊');
@@ -59,6 +59,41 @@ test('卡片：選資料夾時預填輸入資料夾的逐字稿投影片報告�
   assert.ok(start > 0);
   const body = src.slice(start, start + 800);
   assert.ok(body.indexOf('defaultOutFor') >= 0 && body.indexOf("'存取點：'") >= 0 && body.indexOf("'取消'") >= 0);
+});
+
+test('假完成修正：結束訊息一律由 buildRunResult 產生，舊的「完成（輸出到…）」字串已移除', function () {
+  const toolStart = src.indexOf("registerOptional('video_report',");
+  const toolEnd = src.indexOf("registerOptional('images_to_pdf',");
+  const tool = src.slice(toolStart, toolEnd);
+  assert.ok(tool.indexOf('buildRunResult') >= 0, '工具結束訊息沒有用 buildRunResult');
+  assert.ok(tool.indexOf("'🎬 影片報告完成（輸出到 '") < 0, '舊的假完成字串還在');
+  assert.ok(tool.indexOf('todo === 0') >= 0, '全部已跳過時沒有明講（仍可能印完成）');
+  assert.ok(tool.indexOf("'no-videos' : 'error'") >= 0, '0 支影片沒有獨立狀態');
+});
+
+test('網頁版：指令與工具一開始就用固定說明結束（不走完流程）', function () {
+  const cmdStart = src.indexOf('async _handleMediaTranscribeVideosCommand(');
+  const body = src.slice(cmdStart, cmdStart + 800);
+  assert.ok(body.indexOf('DESKTOP_REQUIRED') >= 0, '指令沒有桌面版檢查的固定說明');
+  assert.ok(body.indexOf("window.desktopAPI") >= 0);
+  const toolStart = src.indexOf("registerOptional('video_report',");
+  assert.ok(src.slice(toolStart, toolStart + 9000).indexOf("status: 'no-desktop'") >= 0, '工具沒有網頁版的狀態');
+});
+
+test('存取點名稱：用資料夾名，重名加序號，結束時說明「已建立存取點 X → Y」', function () {
+  const start = src.indexOf('async _videoReportAddRootCard(');
+  assert.ok(start > 0);
+  const body = src.slice(start, start + 2000);
+  assert.ok(body.indexOf('(2)') >= 0 || body.indexOf("' (' + (k++) + ')'") >= 0, '重名沒有加序號');
+  assert.ok(body.indexOf('已建立存取點') >= 0, '沒有說明已建立的存取點與指向');
+  assert.ok(body.indexOf('Math.random') < 0, '不可以用隨機尾碼');
+});
+
+test('加入存取點後原地更新 roots：同一次指令的輸出位置要認得剛加的存取點（不再重跳卡片）', function () {
+  const start = src.indexOf('async _videoReportAddRootCard(');
+  assert.ok(start > 0);
+  const body = src.slice(start, start + 2000);
+  assert.ok(body.indexOf('roots.length = 0') >= 0 && body.indexOf('roots.push(') >= 0, '加入後沒有更新呼叫端的 roots');
 });
 
 console.log('video-report-command: ' + passed + ' 項通過');

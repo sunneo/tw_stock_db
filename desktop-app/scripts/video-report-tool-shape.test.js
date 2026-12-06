@@ -36,5 +36,5 @@ const iStarted = call.indexOf('started: true');
 assert.ok(iPrep > 0, '工具必須呼叫 FaVideoReportFap.prepare');
 assert.ok(iExec > iPrep, 'execute 必須在 prepare 之後');
 assert.ok(iStarted > iPrep, '「已開始」的回傳必須在同步檢查之後');
-assert.ok(call.indexOf("return JSON.stringify({ ok: false, error: String((e && e.message) || e) })") > iPrep, '檢查失敗要直接回傳錯誤');
+assert.ok(call.indexOf("catch (e) { return JSON.stringify({ ok: false, status:") > iPrep, '檢查失敗要直接回傳錯誤（含狀態）');
 console.log('video_report tool shape: 通過（4 個參數，callback 為函式；同步檢查在「已開始」之前）');
