@@ -1,7 +1,7 @@
 # 影片報告（逐字稿）咬住主執行緒：現況查證與量測
 
 分支：claude/vr-main-thread-514317（worktree nodomain-tool-frame-761515）
-狀態：**修正未完成，本次未提交程式變更**。量測已做，找到阻塞源頭；嘗試的修正（onnxruntime wasm proxy）實測卡住、已還原。
+狀態：**已修（Worker 版 Whisper 推論），修後量測見第 6 節**。第一輪只量測；onnxruntime wasm proxy 嘗試實測卡住、已還原（第 3.1 節）。
 
 ## 1. 現況查證（以程式碼為準）
 
@@ -102,3 +102,56 @@
 - 長影片：未量。
 - pdf 完整階段時間：未取全。
 - transformers.js 內部 log-mel 的單獨耗時：未量（歸在 transcribe 內）。
+
+## 6. 修後：Whisper 推論搬進 Web Worker
+
+### 6.1 做法
+
+- 來源：`renderer/src/floating-assistant.js`。
+- `WHISPER_WORKER_SRC`（常數，緊接 `WHISPER_SAMPLE_RATE`）：一段 module worker 原始碼，worker 內 `import()` 與主執行緒同一個 transformers.js CDN 網址（`FA_ASSET_URLS.transformersJs`，相對網址在主執行緒先轉成絕對網址），自己 `pipeline('automatic-speech-recognition', WHISPER_MODEL_ID, {device, dtype: WHISPER_DTYPE})`。模型快取沿用 transformers.js 的 `useBrowserCache`（Cache API），與主執行緒版同一份。進度（下載百分比、檔案就緒）經 postMessage 送回主執行緒。
+- `_getWhisperTranscriber(device, onProgress)`：先試 Worker 版；成功就回傳一個與主執行緒版**同介面**的 `transcriber(pcm, opts)`（回傳 `{text, chunks}`）。三個呼叫端共用這一個入口：影片報告內建後端（`_videoReportInappDeps.transcribe`）、`/media-transcribe`（`_transcribeMedia` 路徑，FA:137849 附近）、音樂庫歌詞轉錄（`fa._getWhisperTranscriber`），因此三者都自動走 Worker。
+- 主執行緒每次呼叫只做 `pcm.slice()` 複本、以 Transferable 傳給 worker，不搬走呼叫端的 PCM。
+- 退路（日誌講明）：
+  - Worker 建不起來（例如 `new Worker` 丟錯、CSP 擋）或 worker 內載入失敗：`_whisperWorkerFailed = true`，`_whisperWorkerNote` 寫「Whisper Worker 版建立失敗，退回主執行緒版：<原因>」，同時 `console.warn` 並經 onProgress 送出；之後整個 session 不再重試 Worker，直接走原本的主執行緒版（含 repo 備份分支的模型退路）。
+  - 瀏覽器沒有 Worker：日誌「瀏覽器沒有 Worker，Whisper 推論用主執行緒版」。
+  - 推論中途失敗：關掉 worker（下次重新建立）並把錯誤丟給呼叫端（呼叫端原本的裝置順序重試不變）。
+- 不適用 Worker 的情況（照舊走主執行緒版）：
+  - 原生編碼器路徑（`_whisperNativeAttach` 會換 `transcriber.model.sessions.model.run`）啟用時。
+  - GPU 編碼器路徑（`_whisperGpuOn()`）啟用時，且裝置不是 WebGPU。
+  - 判斷在 `_whisperWorkerEligible(device)`。
+- 沒有使用 onnxruntime wasm proxy（第 3.1 節的嘗試已移除）。
+
+### 6.2 量測（同一支 37 秒影片、同一套 longtask 與事件迴圈延遲量測、同一台機器、cpu 路徑）
+
+以下為整次 runOne 的階段數字。「推論」欄是 transcribe 階段（含 Whisper 推論；修後推論在 worker，主執行緒只剩等待）。
+
+| 版本 | 推論牆鐘 ms | 推論長任務數 | 推論總阻塞 ms | 推論最大單次阻塞 ms | 全流程長任務數 | 全流程總阻塞 ms | 全流程牆鐘 ms | 逐字稿 SHA-256（前 16 碼） | pptx／docx／pdf 位元組 | 頁數 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| 修前 A（HEAD，第 2 節的基準，較早一次） | 21 013 | 8 | 20 338 | 15 215 | — | — | — | 未記 | — | — |
+| 修前 B（HEAD，同一個量測頁） | 34 018 | 12 | 28 393 | 23 414 | 15 | 28 661 | 42 871 | 7b649667def7327c | 52802／13931／13819 | pdf 1 頁，投影片 1 張 |
+| **修後 C（Worker，第一次）** | **21 361** | **0** | **0** | **0** | 4 | 640 | 23 903 | 7b649667def7327c | 52802／13931／13819 | pdf 1 頁 |
+| **修後 D（Worker，第二次）** | **19 387** | **0** | **0** | **0** | 4 | 571 | 21 599 | 7b649667def7327c | 52802／13931／13819 | pdf 1 頁 |
+| 退路 E（Worker 建立被擋，`?badworker=1`） | 31 079 | 7 | 27 672 | 26 947 | 12 | 28 771 | 34 159 | 7b649667def7327c | 52802／13931／13819 | pdf 1 頁 |
+
+退路 E 的日誌：`Whisper Worker 版建立失敗，退回主執行緒版：測試：Worker 建立被擋`；它的阻塞與修前 B 同級，確認退路沒有壞掉。
+
+結論（有限）：
+- Whisper 階段的長任務從 8–12 次、最大 15–23 秒，降到 0 次（兩次都是）；全流程總阻塞從 20–29 秒降到 0.6 秒左右（剩下的是 pptx／pdf 產生的小段，最大 249–334 ms，與修前同樣未切片）。
+- 逐字稿指紋與三個檔案的位元組數在修前、修後、退路三者完全相同，產出的頁數相同。
+- 牆鐘沒有變慢：修後 C／D 的推論牆鐘 21.4 s／19.4 s，修前 A／B 為 21.0 s／34.0 s（B 較慢，原因未查）。
+
+### 6.3 限制與未驗
+
+- **只有一支影片，只有兩段逐字稿、一張投影片**。pptx／docx／pdf 的頁數一致只在這個極小樣本成立，較長影片的頁數比對**未做**。
+- 修後 C、D 各只跑一次，修前 A、B 是不同時間的兩次，數字有明顯變異（推論牆鐘 19–34 s）。
+- **Linux 未測**。Chrome Linux 的 Blob module worker 與 CDN import 應與本次量測一樣，但沒有實測；Linux 單執行緒（`numThreads = 1`）情況也未量。
+- **桌面版未測**。Electron 的 CSP 可能擋 Blob worker，此時會退回主執行緒版並在日誌講明；桌面版真機是否會建立 worker，未驗。
+- **WebGPU 路徑未測**。程式上 WebGPU 也會走 Worker（`device === 'webgpu'` 時用 `FA_ASSET_URLS.transformersJsWebGpu`），未實跑。
+- 原生編碼器與 GPU 編碼器路徑（不走 Worker）**未量、未改**。
+- 量測頁只驗證 cpu 路徑；`crossOriginIsolated` 在本量測環境回報為 true，與 Linux 使用者不同（第 1 節已寫）。
+- `renderer/floating-assistant.js` 與 `.min.js` 的重建：見第 6.4 節。
+
+### 6.4 建置產物
+
+- `renderer/src/floating-assistant.js` 是來源。`build-assistant.js` 會重新產生 `renderer/floating-assistant.js` 與 `.min.js`（兩個都要一起 commit）。
+- 見下方提交紀錄與建置結果（若建置失敗會寫在這裡）。
