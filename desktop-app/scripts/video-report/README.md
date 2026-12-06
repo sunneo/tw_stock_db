@@ -3,6 +3,24 @@
 每支影片產出三個同名檔（pdf 由 pptx 經 LibreOffice 轉出，頁數＝投影片數）。
 入口是 `scripts/video-report.js`；單檔流程的原始碼在 `renderer/video-report/pipeline.js`。建置時 `build-assistant.js` 會把它產生成根目錄的扁平副本 `video-report-pipeline.js`（連同 `video-report-core.js`、`video-report-py.js`），桌面版主行程用的是這些根目錄檔（子資料夾的 .js 不會熱更新，所以要扁平）。不要手改根目錄副本。
 
+## 0a. 桌面版斜線指令 `/media-transcribe-videos`
+
+桌面版對話框輸入 `/media-transcribe-videos`（輸入 `/` 會列出），跟命令列走同一條流程（`video_report` 工具）：
+
+- 沒有參數：跳選擇卡片，選一個存取點，會轉它底下的影片（資料夾預設只掃第一層）。
+- 有參數：`/media-transcribe-videos fap:課程/第一單元 只要 pptx 和 pdf`。`fap:名稱/路徑` 可以多個；路徑有空白就用引號包起來（`fap:"課程 A/第 1 單元"`）。其餘字詞是格式話，從話裡判讀（pptx／簡報、docx／文件、pdf；沒說就三個都產，pdf 一定由 pptx 轉出）。
+- 本機絕對路徑不收，會列出來請先把資料夾加成存取點。
+- **輸出位置**（可以同時選兩種）：
+  - 放到對話：說「放到對話」「貼到對話」「給我檔案」，或加 `--chat`。產出的 pptx／docx／pdf 交付到目前對話，可直接下載；每支影片一組，列出清單。檔案超過對話容量上限（檔案庫的一半）就不硬塞，列出來並說明原因，檔案留在暫存資料夾。
+  - 放到資料夾：說「放到 X 資料夾」，或加 `--out fap:X`。
+  - 兩者都要：兩種都說。
+  - **都沒說就跳卡片問**（放到對話／放到資料夾／兩者都要／取消）。不會自己預設。選資料夾時卡片預填輸入資料夾底下的「逐字稿投影片報告」，也列出所有存取點。取消＝整個不執行。
+  - 工具 `video_report` 也一樣：沒有 `output`、也沒有 `chat` 時，工具會跳同一張卡片，不會自己決定。
+- 背景批次，逐檔進度與最後清單顯示在對話日誌；已完成的檔案在資料夾輸出時下次自動跳過（續跑）。
+- 目前卡片一次只能選一個存取點；要選單一檔案或多個，直接在指令後面寫 `fap:…`。
+- 判讀邏輯（純函式 `decideOutput`）在 `renderer/src/media/video_report_batch_core.js`，單元測試在 `video_report_batch_core.test.js`。
+- 參數解析（`parseSlashArgs`）在 `renderer/src/media/video_report_batch_core.js`，有單元測試。清冊在 `features/ai-features.yaml`（id `media-transcribe-videos`）。
+
 ## 0. 遠端套件（一鍵產生）
 
 ```

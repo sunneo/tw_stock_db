@@ -738,6 +738,19 @@ clone、pull、status、log、commit、push（網頁版透過 worker 中繼）�
   - `/media-transcribe`
   - `/media-transcribe en`
 
+### 影片報告（逐字稿＋關鍵影格）（`media-transcribe-videos`）
+
+把影片（單檔、多檔或資料夾，用存取點）做成逐字稿＋關鍵影格報告：每支各產 pptx、docx、pdf。格式從話裡判讀，沒說就三個都產；輸出可放到對話或存取點資料夾，沒說就問；續跑、背景批次。
+
+- 可用平台：桌面版
+- 斜線指令：`/media-transcribe-videos`
+- 子代理人領域：`media_av`
+- AI 工具：`video_report`
+- 範例：
+  - `/media-transcribe-videos`
+  - `/media-transcribe-videos fap:課程/第一單元 只要 pptx 和 pdf 放到對話`
+  - `/media-transcribe-videos fap:課程 --out fap:輸出庫`
+
 ### 抽出影片聲音（`media-extract-audio`）
 
 把影片音軌存成 MP3（可在設定改 WAV）。

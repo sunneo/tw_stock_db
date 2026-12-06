@@ -113597,7 +113597,68 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     return lines.join('\n');
   }
 
+  // 斜線指令 /media-transcribe-videos 的參數：fap:存取點/路徑 可以有多個（路徑有空白就用引號包起來）；
+  // 其他字詞串成「格式話」（原話交給 parseFormats 判讀）。本機絕對路徑不收，列進 rejected 讓使用者知道。
+  // 回傳 {inputs:[fap:…], prompt:'…', rejected:['…']}
+  // --chat：輸出到對話；--out <fap:…>：輸出到存取點（路徑有空白就用引號）。
+  function parseSlashArgs(text) {
+    var src = String(text || '');
+    var toks = (src.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map(function (raw) {
+      return { raw: raw, t: raw.replace(/["']/g, '') };
+    });
+    var inputs = [], words = [], rejected = [], chat = false, out = null;
+    for (var i = 0; i < toks.length; i++) {
+      var raw = toks[i].raw, t = toks[i].t;
+      if (t === '--chat') { chat = true; continue; }
+      if (t === '--out') {
+        var nxt = toks[i + 1];
+        if (nxt && /^fap:/i.test(nxt.t) && nxt.t.length > 4) { out = nxt.t; i++; }
+        else { rejected.push(nxt ? nxt.raw : '--out'); if (nxt) i++; }
+        continue;
+      }
+      if (/^fap:/i.test(t)) { if (t.length > 4) inputs.push(t); else rejected.push(raw); continue; }
+      if (/^[a-zA-Z]:[\\\/]/.test(t) || /^[\\\/]/.test(t) || /\\/.test(t) || isVideoName(t)) { rejected.push(raw); continue; }
+      words.push(raw.replace(/^["']|["']$/g, ''));
+    }
+    return { inputs: inputs, prompt: words.join(' '), rejected: rejected, chat: chat, out: out };
+  }
+
+  // 輸出位置判讀（純函式）。p = {prompt, chat, out}（parseSlashArgs 的結果，或工具參數）。
+  // 回傳 {mode:'chat'|'folder'|'both'|'ask', out?:'fap:…', outHint?:'名稱', reason?}
+  //   mode 'ask'：沒有指定輸出位置（或只說了資料夾卻沒說是哪個），呼叫端要跳選擇卡片；不可以自己預設。
+  //   reason：'no-choice'＝什麼都沒說；'folder-path'＝說了資料夾但沒有路徑（卡片預填輸入所在的「逐字稿投影片報告」）
+  function decideOutput(p) {
+    var o = p || {}, text = String(o.prompt || '');
+    var hintM = text.match(/放到\s*([^\s資料夾夾對話]+)\s*(?:資料夾|夾)/) || text.match(/輸出到\s*存取點\s*([^\s，,。]+)/);
+    var outHint = hintM && hintM[1] !== '對話' ? hintM[1] : null;
+    var wantsChat = !!o.chat || /對話|貼到|給我檔案|給我下載|丟到對話|聊天/.test(text);
+    var out = o.out ? String(o.out) : null;
+    var wantsFolder = !!out || !!outHint || /資料夾|存取點/.test(text);
+    if (wantsChat && wantsFolder) {
+      if (out) return { mode: 'both', out: out };
+      if (outHint) return { mode: 'both', outHint: outHint };
+      return { mode: 'ask', reason: 'folder-path' };
+    }
+    if (wantsChat) return { mode: 'chat' };
+    if (wantsFolder) {
+      if (out) return { mode: 'folder', out: out };
+      if (outHint) return { mode: 'folder', outHint: outHint };
+      return { mode: 'ask', reason: 'folder-path' };
+    }
+    return { mode: 'ask', reason: 'no-choice' };
+  }
+
+  // 「輸入所在資料夾的逐字稿投影片報告」的預設路徑（給卡片預填）：輸入是影片檔 → 它的上一層；否則就是資料夾本身。
+  function defaultOutFor(ref) {
+    var s = String(ref || '').replace(/\/+$/, '');
+    if (!s) return null;
+    var last = s.split('/').pop();
+    var parent = isVideoName(last) ? s.slice(0, s.length - last.length).replace(/\/+$/, '') : s;
+    return parent + '/' + DEFAULT_OUT_NAME;
+  }
+
   return {
+    parseSlashArgs: parseSlashArgs, decideOutput: decideOutput, defaultOutFor: defaultOutFor,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
@@ -113698,12 +113759,16 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       sources.push({ ref: ref, rec: rec, parsed: p, isDir: isDir, listed: listed });
     }
 
-    // 2. 輸出存取點（必須可寫）
+    // 2. 輸出存取點（必須可寫）。只輸出到對話（chatOnly）時不需要存取點：結果留在 chatDir，由呼叫端交付到對話
     var first = sources[0];
-    var outRef = o.output ? String(o.output) : (first.isDir ? childRef(first.ref, OUT_DIR_NAME, deps.parseRef) : childRef(parentRef(first.ref, deps.parseRef), OUT_DIR_NAME, deps.parseRef));
-    var outP = deps.parseRef(outRef);
-    var outRec = await deps.resolveRec(outP.fapIdOrLabel);
-    await assertPerm(deps, outRec, 'readwrite', '無法寫入輸出資料夾');
+    var outRef = null, outP = null;
+    if (!o.chatOnly) {
+      outRef = o.output ? String(o.output) : (first.isDir ? childRef(first.ref, OUT_DIR_NAME, deps.parseRef) : childRef(parentRef(first.ref, deps.parseRef), OUT_DIR_NAME, deps.parseRef));
+      outP = deps.parseRef(outRef);
+      var outRec = await deps.resolveRec(outP.fapIdOrLabel);
+      await assertPerm(deps, outRec, 'readwrite', '無法寫入輸出資料夾');
+    }
+    if (o.chatOnly && !o.chatDir) throw new Error('只輸出到對話時需要 chatDir（本機暫存資料夾）');
 
     // 3. 展開成影片清單（資料夾遞迴或第一層；檔案直接收）
     var items = [];
@@ -113711,8 +113776,8 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var src = sources[s];
       if (src.isDir) {
         var entries = await listTree(deps, src.ref, !!o.recursive, '', [], 1);
-        var outRel = relUnder(outP.path, src.parsed.path);
-        if (outP.fapIdOrLabel !== src.parsed.fapIdOrLabel) outRel = '';
+        var outRel = outP ? relUnder(outP.path, src.parsed.path) : '';
+        if (outP && outP.fapIdOrLabel !== src.parsed.fapIdOrLabel) outRel = '';
         B.selectVideos(entries, { recursive: !!o.recursive, outRel: outRel }).forEach(function (v) {
           var found = entries.filter(function (x) { return x.rel === v.rel; })[0];
           items.push({ name: v.name, rel: v.rel, ref: found ? found.ref : childRef(src.ref, v.rel, deps.parseRef), inRec: src.rec, inLabel: src.rec.label });
@@ -113733,7 +113798,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var base = it.rel.replace(/\.[^./\\]+$/, '').split('/').join(' - ');
       it.base = base;
       var skip = null;
-      if (!o.force) {
+      if (!o.force && outRef) {
         var sizes = {};
         for (var d = 0; d < plan.deliver.length; d++) {
           var f = plan.deliver[d];
@@ -113744,12 +113809,13 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
-    return { outRef: outRef, plan: plan, queue: queue, opts: o };
+    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
+    var chatDir = prep.chatDir, chatItems = [];
     var counter = 0;
     var summary = await B.runBatch(queue, async function (q2) {
       if (q2._err) throw new Error(q2._err);
@@ -113770,13 +113836,19 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
-        var res = await deps.runPipeline({ video: videoPath, outDir: deps.join(work, 'out'), base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
-        // 輸出：每個要交付的檔走存取點的寫入通道
+        // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
+        var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
+        var res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
         for (var k = 0; k < plan.deliver.length; k++) {
           var fmt = plan.deliver[k], local = res.files && res.files[fmt];
           if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          var b64 = await deps.readLocalBase64(local);
-          await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          if (outRef) {
+            var b64 = await deps.readLocalBase64(local);
+            await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+          }
+          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
+          if (chatDir) chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
         }
         return { files: plan.deliver.slice() };
       } finally {
@@ -113784,6 +113856,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       }
     }, function (line) { if (deps.log) deps.log(line); });
 
+    summary.chatFiles = chatItems;
     return summary;
   }
 
@@ -114297,6 +114370,12 @@ class FloatingAssistant {
             '/media-burn-subtitles', '[<影片id或檔名>] [<字幕檔id或檔名>] [zh|en]',
             '把字幕燒進影片輸出新MP4（硬字幕、瀏覽器端、不上傳）。字幕檔留空＝自動先轉逐字稿（預設中文，要英文才加 en）；影片留空＝用最近上傳的',
             (argsText) => this._handleMediaBurnSubtitlesCommand(argsText)
+        );
+        // /media-transcribe-videos：影片→逐字稿＋關鍵影格報告（pptx／docx／pdf），跟 video_report 工具走同一條流程（fap 存取點、背景批次、續跑）
+        this.register_slash_command(
+            '/media-transcribe-videos', '[fap:存取點/路徑 …] [--out fap:存取點] [--chat] [要的格式，例如「pptx 和 pdf」]',
+            '把影片（單檔、多檔或資料夾，用存取點 fap:名稱/路徑）做成「逐字稿＋關鍵影格」報告：每支影片各產 pptx、docx、pdf。格式從話裡判讀（pptx／簡報、docx／文件、pdf；沒說就三個都產，pdf 一定由 pptx 轉出）。輸出位置：說「放到對話」就交付到對話（可直接下載）；說「放到 X 資料夾」或 --out fap:X 就放到存取點資料夾；兩者都要就兩個都說；都沒說會跳卡片問你（放到對話／放到資料夾／兩者都要／取消）。沒有參數＝先選一個存取點。資料夾輸出的預設位置是輸入資料夾底下的「逐字稿投影片報告」；已完成的檔案會跳過（續跑）。背景執行，進度在對話日誌。',
+            (argsText) => this._handleMediaTranscribeVideosCommand(argsText)
         );
         // tw_stock_db客製: 2026-09-22使用者要求新增的4個media指令。時間範圍
         // 格式跟/media-dub-video一致：<開始>-<結束>，可以是秒數或"分:秒"，
@@ -119114,11 +119193,11 @@ ${fnData.code}
         );
         // domain-gated 工具（registerOptional）：不出現在根層級的工具清單（不佔每一輪的 context），一般 AI 要用時透過 delegate_to_subagent 進 file_analysis／media_av domain 才看得到；離線訓練器規則與 /media-image-to-pdf 則直接呼叫。
         registerOptional('video_report',
-            '把影片（單檔、多檔或資料夾）做成「逐字稿＋關鍵影格」報告：每支影片各產 .pptx（每張投影片＝一個關鍵影格＋該段逐字稿）、.docx（逐字稿全文＋影格穿插、含時間戳）、.pdf（由 pptx 轉出，頁數＝投影片數）。使用者說「影片轉逐字稿」「關鍵影格」「簡報」「文件」「pdf」「批次」「資料夾」「存取點」都指這個工具。來源與輸出都可以是存取點（fap:名稱/路徑）。逐字稿用離線 Whisper。背景執行、逐檔回報進度，完成後列出成功／失敗／跳過清單。' +
+            '把影片（單檔、多檔或資料夾）做成「逐字稿＋關鍵影格」報告：每支影片各產 .pptx（每張投影片＝一個關鍵影格＋該段逐字稿）、.docx（逐字稿全文＋影格穿插、含時間戳）、.pdf（由 pptx 轉出，頁數＝投影片數）。使用者說「影片轉逐字稿」「關鍵影格」「簡報」「文件」「pdf」「批次」「資料夾」「存取點」都指這個工具。來源可以是存取點（fap:名稱/路徑）。逐字稿用離線 Whisper。背景執行、逐檔回報進度，完成後列出成功／失敗／跳過清單。' +
             '【輸入】inputs：fap:名稱/路徑 的陣列（單檔、多檔或資料夾都可以）。資料夾預設只掃第一層；recursive:true 才遞迴。只收 mp4／mkv／mov／webm／avi。\n' +
-            '【輸出】output：要寫入的 fap:名稱/路徑。不給＝輸入資料夾底下的「逐字稿投影片報告」。輸出存取點必須可寫入；唯讀會明確報錯，不會改寫到別處。\n' +
+            '【輸出位置】必須說清楚，沒說就不執行：chat:true＝放到對話（產出的檔案交付到目前對話，可直接下載）；output：fap:名稱/路徑＝放到存取點資料夾；兩者都要就 chat:true 加 output。使用者的話與參數都沒指定時，工具會跳卡片請使用者選（放到對話／放到資料夾／兩者都要／取消），取消就整個不執行，不要自己決定。\n' +
             '【格式】prompt：把使用者原話放進來，程式依關鍵字判讀（pptx／ppt／簡報／投影片；docx／word／文件；pdf）。都沒提就三個都產。只要 pdf 會先產 pptx 並保留。\n' +
-            '【續跑】輸出的檔案都在且大於 0 就跳過；force:true 才重做。\n' +
+            '【續跑】資料夾輸出：輸出的檔案都在且大於 0 就跳過；force:true 才重做。對話輸出每次都重做。\n' +
             '【執行】背景執行，立刻回傳；逐檔進度與最後清單顯示在對話日誌，不要重複呼叫。',
             async function (rawArgs) {
                 let parsed = {};
@@ -119130,22 +119209,34 @@ ${fnData.code}
                 }
                 let workRoot = '';
                 try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
-                const opts = { inputs: inputs, output: parsed.output ? String(parsed.output) : '', prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot };
+                let labels = [];
+                try { labels = ((await window.desktopAPI.roots.list()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { labels = []; }
+                const prompt = String(parsed.prompt || '');
+                const out0 = parsed.output ? String(parsed.output) : null;
+                const decision = window.FaVideoReportBatch.decideOutput({ prompt: prompt, chat: !!parsed.chat, out: out0 });
+                // 輸出位置沒指定就跳卡片（不預設）；取消＝整個不執行
+                const choice = await this._videoReportChooseOutput(inputs, decision, labels);
+                if (choice.cancelled) return JSON.stringify({ ok: false, cancelled: true, error: '已取消：沒有選輸出位置，什麼都沒執行。' });
+                const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-' + Date.now() : null;
+                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out };
                 const deps = this._videoReportFapDeps();
                 // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
                 let prep;
                 try { prep = await window.FaVideoReportFap.prepare(deps, opts); }
                 catch (e) { return JSON.stringify({ ok: false, error: String((e && e.message) || e) }); }
                 const todo = prep.queue.filter((q) => !q.skipReason).length, skipped = prep.queue.length - todo;
-                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + prep.outRef + '；逐檔進度會顯示在這裡。');
-                window.FaVideoReportFap.execute(deps, prep).then((r) => {
-                    this._log('🎬 影片報告完成（輸出到 ' + prep.outRef + '）\n' + window.FaVideoReportBatch.formatSummary(r));
+                const where = [choice.chat ? '對話' : null, choice.out ? choice.out : null].filter(Boolean).join(' + ');
+                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '；逐檔進度會顯示在這裡。');
+                window.FaVideoReportFap.execute(deps, prep).then(async (r) => {
+                    this._log('🎬 影片報告完成（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r));
+                    if (choice.chat) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
                 }).catch((e) => this._log('🎬 影片報告失敗：' + String((e && e.message) || e)));
-                return JSON.stringify({ ok: true, started: true, output: prep.outRef, to_process: todo, skipped: skipped, formats: prep.plan.deliver, note: '已通過輸入與輸出檢查，在背景轉換；逐檔進度與清單會顯示在對話日誌。' });
+                return JSON.stringify({ ok: true, started: true, output: where, to_process: todo, skipped: skipped, formats: prep.plan.deliver, chat: !!choice.chat, note: '已通過輸入與輸出檢查，在背景轉換；逐檔進度與清單會顯示在對話日誌。' });
             },
             { type: 'object', properties: {
                 inputs: { type: 'array', items: { type: 'string' }, description: 'fap:名稱/路徑 的陣列（單檔、多檔或資料夾）' },
-                output: { type: 'string', description: '（選填）輸出的 fap:名稱/路徑；不給＝輸入資料夾底下的「逐字稿投影片報告」' },
+                output: { type: 'string', description: '（選填）輸出到存取點資料夾：fap:名稱/路徑' },
+                chat: { type: 'boolean', description: '（選填）true＝產出的檔案交付到目前對話' },
                 prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
                 force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
@@ -167593,6 +167684,93 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         await this._deliverExistingCacheFile(
             result.audio_file_id,
             `📎 已擷取音軌：${result.filename}（${(result.sizeBytes / 1024 / 1024).toFixed(1)}MB WAV）`);
+    }
+
+    // 影片報告的輸出位置：沒指定就跳卡片（不預設）；取消＝回傳 {cancelled:true}，整個不執行。
+    // 回傳 {chat:boolean, out:'fap:…'|null}
+    async _videoReportChooseOutput(inputs, decision, labels) {
+        let mode = decision.mode;
+        if (mode === 'ask') {
+            const ans = await this.requestUserForm({ title: '🎬 影片報告要輸出到哪裡？', description: '你沒有說輸出位置。選一個：放到對話（產出的檔案直接在對話裡下載／開啟）、放到資料夾（接著再選資料夾）、或兩者都要。', choices: ['放到對話', '放到資料夾', '兩者都要', '取消'] });
+            const a = ans && ans.confirmed ? ans.answer : '取消';
+            if (a === '放到對話') mode = 'chat';
+            else if (a === '放到資料夾') mode = 'folder';
+            else if (a === '兩者都要') mode = 'both';
+            else return { cancelled: true };
+        }
+        if (mode === 'chat') return { chat: true, out: null };
+        let out = decision.out || (decision.outHint && labels.indexOf(decision.outHint) >= 0 ? 'fap:' + decision.outHint : null);
+        if (!out) {
+            out = await this._videoReportAskFolder(inputs, labels);
+            if (!out) return { cancelled: true };
+        }
+        return { chat: mode === 'both', out: out };
+    }
+
+    // 選資料夾的卡片：預填「輸入所在資料夾的逐字稿投影片報告」，另外列出所有存取點
+    async _videoReportAskFolder(inputs, labels) {
+        const pre = window.FaVideoReportBatch.defaultOutFor(inputs[0]);
+        const map = new Map(), choices = [];
+        if (pre) { const lab = '輸入所在資料夾的「逐字稿投影片報告」（' + pre + '）'; map.set(lab, pre); choices.push(lab); }
+        labels.forEach((l) => { const lab = '存取點：' + l; map.set(lab, 'fap:' + l); choices.push(lab); });
+        choices.push('取消');
+        const ans = await this.requestUserForm({ title: '📁 影片報告要放到哪個資料夾？', description: '選一個資料夾（預設是輸入資料夾底下的「逐字稿投影片報告」），或選一個存取點。', choices: choices });
+        if (!ans || !ans.confirmed || !map.has(ans.answer)) return null;
+        return map.get(ans.answer);
+    }
+
+    // 影片報告的對話輸出：把本機產出的檔案交付到對話（沿用 generateAndDeliverFile）。
+    // 超過檔案庫容量一半的不硬塞：列出來、保留在暫存資料夾並說明原因，不悄悄丟掉。
+    async _videoReportDeliverChat(files, chatDir) {
+        const rawfs = window.desktopAPI.rawfs;
+        const cap = (this.fileCache && this.fileCache.maxBytes) ? this.fileCache.maxBytes : 256 * 1024 * 1024;
+        const limit = Math.floor(cap * 0.5);
+        const MIME = { pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pdf: 'application/pdf' };
+        const delivered = [], tooBig = [];
+        for (const f of files) {
+            let size = 0;
+            try { const st = await rawfs.stat(f.local); size = st ? st.size : 0; } catch (_) { size = 0; }
+            if (size > limit) { tooBig.push(f.name + '（' + (size / 1048576).toFixed(1) + ' MB）'); continue; }
+            const b64 = (await rawfs.readFile(f.local, 'base64')).base64;
+            const bin = atob(b64), u8 = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+            await this.generateAndDeliverFile(new Blob([u8], { type: MIME[f.fmt] || 'application/octet-stream' }), f.name, MIME[f.fmt]);
+            delivered.push(f.name);
+        }
+        if (!tooBig.length) { try { await rawfs.remove(chatDir, true); } catch (_) { /* 暫存清不掉不影響結果 */ } }
+        let text = '🎬 影片報告已放到對話：' + (delivered.length ? delivered.join('、') : '（沒有檔案）');
+        if (tooBig.length) text += '\n⚠️ 以下檔案超過對話容量上限（' + (limit / 1048576).toFixed(0) + ' MB），沒有放進對話：' + tooBig.join('、') + '。檔案留在暫存資料夾 ' + chatDir + '；要的話請改用資料夾輸出重跑（--out 或 output）。';
+        this._pushAssistantMessage(text, null);
+        this._persistChatHistory(); this._renderMessageHistory();
+        return { delivered: delivered, tooBig: tooBig };
+    }
+
+    // /media-transcribe-videos [fap:存取點/路徑 …] [--out fap:…] [--chat] [要的格式話]：同 video_report 工具的流程（輸出位置沒說就跳卡片）
+    async _handleMediaTranscribeVideosCommand(argsText) {
+        const B = window.FaVideoReportBatch;
+        if (!B || !window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
+            this._log('⚠️ /media-transcribe-videos：影片報告只能在桌面版執行'); return;
+        }
+        const p = B.parseSlashArgs(argsText);
+        if (p.rejected.length) { this._log('⚠️ /media-transcribe-videos：這些不是存取點路徑（請用 fap:名稱/路徑，或先把資料夾加成存取點）：' + p.rejected.join('、')); return; }
+        let inputs = p.inputs;
+        if (!inputs.length) {
+            let roots = [];
+            try { roots = (await window.desktopAPI.roots.list()) || []; } catch (_) { roots = []; }
+            const labels = roots.map((r) => r && r.label).filter(Boolean);
+            if (!labels.length) { this._log('⚠️ /media-transcribe-videos：還沒有存取點。先把資料夾加成存取點，或用 /media-transcribe-videos fap:名稱/路徑 直接指定'); return; }
+            const ans = await this.requestUserForm({ title: '🎬 /media-transcribe-videos 要用哪個存取點？', description: '選一個存取點，會轉它底下的影片（資料夾預設只掃第一層）。要指定單一檔案或多個，請在指令後面直接輸入 fap:名稱/路徑。', choices: labels.map((l) => '存取點：' + l).concat(['取消']) });
+            if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._log('已取消 /media-transcribe-videos'); return; }
+            inputs = ['fap:' + String(ans.answer).replace(/^存取點：/, '')];
+        }
+        const tool = this.tools && this.tools.video_report;
+        if (!tool || !tool.callback) { this._log('⚠️ /media-transcribe-videos：影片報告工具沒有登錄'); return; }
+        const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: p.chat, output: p.out || '' }));
+        let r = {}; try { r = JSON.parse(res); } catch (_) { r = { ok: false, error: String(res) }; }
+        if (!r.ok) { this._log(r.cancelled ? '已取消 /media-transcribe-videos（沒有執行）' : '⚠️ /media-transcribe-videos：' + (r.error || '失敗')); return; }
+        this.messages.push({ role: 'user', content: '🎬 影片報告：' + inputs.join('、') + (p.prompt ? '（' + p.prompt + '）' : '') + ' → ' + r.output });
+        this._pushAssistantMessage('🎬 已開始影片報告：輸出到 ' + r.output + '，待處理 ' + r.to_process + ' 支、已完成跳過 ' + r.skipped + ' 支，格式 ' + (r.formats || []).join('、') + '。逐檔進度與最後清單會顯示在對話日誌。', null);
+        this._persistChatHistory(); this._renderMessageHistory();
     }
 
     // /media-burn-subtitles [<影片id或檔名>] [<字幕檔id或檔名>] [zh|en]

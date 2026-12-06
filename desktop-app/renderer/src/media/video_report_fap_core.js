@@ -90,12 +90,16 @@
       sources.push({ ref: ref, rec: rec, parsed: p, isDir: isDir, listed: listed });
     }
 
-    // 2. 輸出存取點（必須可寫）
+    // 2. 輸出存取點（必須可寫）。只輸出到對話（chatOnly）時不需要存取點：結果留在 chatDir，由呼叫端交付到對話
     var first = sources[0];
-    var outRef = o.output ? String(o.output) : (first.isDir ? childRef(first.ref, OUT_DIR_NAME, deps.parseRef) : childRef(parentRef(first.ref, deps.parseRef), OUT_DIR_NAME, deps.parseRef));
-    var outP = deps.parseRef(outRef);
-    var outRec = await deps.resolveRec(outP.fapIdOrLabel);
-    await assertPerm(deps, outRec, 'readwrite', '無法寫入輸出資料夾');
+    var outRef = null, outP = null;
+    if (!o.chatOnly) {
+      outRef = o.output ? String(o.output) : (first.isDir ? childRef(first.ref, OUT_DIR_NAME, deps.parseRef) : childRef(parentRef(first.ref, deps.parseRef), OUT_DIR_NAME, deps.parseRef));
+      outP = deps.parseRef(outRef);
+      var outRec = await deps.resolveRec(outP.fapIdOrLabel);
+      await assertPerm(deps, outRec, 'readwrite', '無法寫入輸出資料夾');
+    }
+    if (o.chatOnly && !o.chatDir) throw new Error('只輸出到對話時需要 chatDir（本機暫存資料夾）');
 
     // 3. 展開成影片清單（資料夾遞迴或第一層；檔案直接收）
     var items = [];
@@ -103,8 +107,8 @@
       var src = sources[s];
       if (src.isDir) {
         var entries = await listTree(deps, src.ref, !!o.recursive, '', [], 1);
-        var outRel = relUnder(outP.path, src.parsed.path);
-        if (outP.fapIdOrLabel !== src.parsed.fapIdOrLabel) outRel = '';
+        var outRel = outP ? relUnder(outP.path, src.parsed.path) : '';
+        if (outP && outP.fapIdOrLabel !== src.parsed.fapIdOrLabel) outRel = '';
         B.selectVideos(entries, { recursive: !!o.recursive, outRel: outRel }).forEach(function (v) {
           var found = entries.filter(function (x) { return x.rel === v.rel; })[0];
           items.push({ name: v.name, rel: v.rel, ref: found ? found.ref : childRef(src.ref, v.rel, deps.parseRef), inRec: src.rec, inLabel: src.rec.label });
@@ -125,7 +129,7 @@
       var base = it.rel.replace(/\.[^./\\]+$/, '').split('/').join(' - ');
       it.base = base;
       var skip = null;
-      if (!o.force) {
+      if (!o.force && outRef) {
         var sizes = {};
         for (var d = 0; d < plan.deliver.length; d++) {
           var f = plan.deliver[d];
@@ -136,12 +140,13 @@
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
-    return { outRef: outRef, plan: plan, queue: queue, opts: o };
+    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
+    var chatDir = prep.chatDir, chatItems = [];
     var counter = 0;
     var summary = await B.runBatch(queue, async function (q2) {
       if (q2._err) throw new Error(q2._err);
@@ -162,13 +167,19 @@
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
-        var res = await deps.runPipeline({ video: videoPath, outDir: deps.join(work, 'out'), base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
-        // 輸出：每個要交付的檔走存取點的寫入通道
+        // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
+        var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
+        var res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
         for (var k = 0; k < plan.deliver.length; k++) {
           var fmt = plan.deliver[k], local = res.files && res.files[fmt];
           if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          var b64 = await deps.readLocalBase64(local);
-          await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          if (outRef) {
+            var b64 = await deps.readLocalBase64(local);
+            await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+          }
+          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
+          if (chatDir) chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
         }
         return { files: plan.deliver.slice() };
       } finally {
@@ -176,6 +187,7 @@
       }
     }, function (line) { if (deps.log) deps.log(line); });
 
+    summary.chatFiles = chatItems;
     return summary;
   }
 

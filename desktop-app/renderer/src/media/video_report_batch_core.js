@@ -128,7 +128,68 @@
     return lines.join('\n');
   }
 
+  // 斜線指令 /media-transcribe-videos 的參數：fap:存取點/路徑 可以有多個（路徑有空白就用引號包起來）；
+  // 其他字詞串成「格式話」（原話交給 parseFormats 判讀）。本機絕對路徑不收，列進 rejected 讓使用者知道。
+  // 回傳 {inputs:[fap:…], prompt:'…', rejected:['…']}
+  // --chat：輸出到對話；--out <fap:…>：輸出到存取點（路徑有空白就用引號）。
+  function parseSlashArgs(text) {
+    var src = String(text || '');
+    var toks = (src.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map(function (raw) {
+      return { raw: raw, t: raw.replace(/["']/g, '') };
+    });
+    var inputs = [], words = [], rejected = [], chat = false, out = null;
+    for (var i = 0; i < toks.length; i++) {
+      var raw = toks[i].raw, t = toks[i].t;
+      if (t === '--chat') { chat = true; continue; }
+      if (t === '--out') {
+        var nxt = toks[i + 1];
+        if (nxt && /^fap:/i.test(nxt.t) && nxt.t.length > 4) { out = nxt.t; i++; }
+        else { rejected.push(nxt ? nxt.raw : '--out'); if (nxt) i++; }
+        continue;
+      }
+      if (/^fap:/i.test(t)) { if (t.length > 4) inputs.push(t); else rejected.push(raw); continue; }
+      if (/^[a-zA-Z]:[\\\/]/.test(t) || /^[\\\/]/.test(t) || /\\/.test(t) || isVideoName(t)) { rejected.push(raw); continue; }
+      words.push(raw.replace(/^["']|["']$/g, ''));
+    }
+    return { inputs: inputs, prompt: words.join(' '), rejected: rejected, chat: chat, out: out };
+  }
+
+  // 輸出位置判讀（純函式）。p = {prompt, chat, out}（parseSlashArgs 的結果，或工具參數）。
+  // 回傳 {mode:'chat'|'folder'|'both'|'ask', out?:'fap:…', outHint?:'名稱', reason?}
+  //   mode 'ask'：沒有指定輸出位置（或只說了資料夾卻沒說是哪個），呼叫端要跳選擇卡片；不可以自己預設。
+  //   reason：'no-choice'＝什麼都沒說；'folder-path'＝說了資料夾但沒有路徑（卡片預填輸入所在的「逐字稿投影片報告」）
+  function decideOutput(p) {
+    var o = p || {}, text = String(o.prompt || '');
+    var hintM = text.match(/放到\s*([^\s資料夾夾對話]+)\s*(?:資料夾|夾)/) || text.match(/輸出到\s*存取點\s*([^\s，,。]+)/);
+    var outHint = hintM && hintM[1] !== '對話' ? hintM[1] : null;
+    var wantsChat = !!o.chat || /對話|貼到|給我檔案|給我下載|丟到對話|聊天/.test(text);
+    var out = o.out ? String(o.out) : null;
+    var wantsFolder = !!out || !!outHint || /資料夾|存取點/.test(text);
+    if (wantsChat && wantsFolder) {
+      if (out) return { mode: 'both', out: out };
+      if (outHint) return { mode: 'both', outHint: outHint };
+      return { mode: 'ask', reason: 'folder-path' };
+    }
+    if (wantsChat) return { mode: 'chat' };
+    if (wantsFolder) {
+      if (out) return { mode: 'folder', out: out };
+      if (outHint) return { mode: 'folder', outHint: outHint };
+      return { mode: 'ask', reason: 'folder-path' };
+    }
+    return { mode: 'ask', reason: 'no-choice' };
+  }
+
+  // 「輸入所在資料夾的逐字稿投影片報告」的預設路徑（給卡片預填）：輸入是影片檔 → 它的上一層；否則就是資料夾本身。
+  function defaultOutFor(ref) {
+    var s = String(ref || '').replace(/\/+$/, '');
+    if (!s) return null;
+    var last = s.split('/').pop();
+    var parent = isVideoName(last) ? s.slice(0, s.length - last.length).replace(/\/+$/, '') : s;
+    return parent + '/' + DEFAULT_OUT_NAME;
+  }
+
   return {
+    parseSlashArgs: parseSlashArgs, decideOutput: decideOutput, defaultOutFor: defaultOutFor,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
