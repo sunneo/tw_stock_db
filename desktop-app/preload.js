@@ -134,6 +134,11 @@ contextBridge.exposeInMainWorld("desktopAPI", {
     get: () => ipcRenderer.invoke("fa:tray:get"),
     set: (patch) => ipcRenderer.invoke("fa:tray:set", patch),
   },
+  // 「影片→逐字稿投影片報告」的本機流程（固定子行程，見 main-ext.js 的 fa:videoReport:run）
+  videoReport: {
+    run: (job) => ipcRenderer.invoke("fa:videoReport:run", job || {}),
+    tempRoot: () => ipcRenderer.invoke("fa:videoReport:tempRoot"),
+  },
   exec: {
     getSettings: () => ipcRenderer.invoke("fa:exec:getSettings"),
     setSettings: (patch) => ipcRenderer.invoke("fa:exec:setSettings", patch),

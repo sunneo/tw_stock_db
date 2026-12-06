@@ -303,6 +303,42 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
     return { ok: true, path: target };
   });
 
+  // 「影片→逐字稿投影片報告」的本機流程：固定只跑 scripts/video-report/run-one.js（不接受任意指令），
+  // 在子行程（Electron 當 Node 用）裡跑，不阻塞主行程。來源影片與輸出都是本機暫存路徑，由渲染端的 fap 通道搬運。
+  ipcMain.handle("fa:videoReport:tempRoot", async () => require("path").join(require("os").tmpdir(), "fa-video-report", "work"));
+  ipcMain.handle("fa:videoReport:run", async (_evt, job = {}) => {
+    const { spawn } = require("child_process");
+    const os = require("os");
+    const nodePath = require("path");
+    const jobDir = nodePath.join(os.tmpdir(), "fa-video-report");
+    await fs.mkdir(jobDir, { recursive: true });
+    const jobFile = nodePath.join(jobDir, "job-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + ".json");
+    const payload = {
+      video: String(job.video || ""), outDir: String(job.outDir || ""), base: String(job.base || ""), work: String(job.work || ""),
+      deliver: Array.isArray(job.deliver) ? job.deliver : ["pptx", "docx", "pdf"], build: job.build || { pptx: true, docx: true, pdf: true },
+      pptxKept: job.pptxKept !== false,
+      python: job.python || process.env.FA_VIDEO_REPORT_PYTHON || "python",
+      soffice: job.soffice || process.env.FA_VIDEO_REPORT_SOFFICE || "soffice",
+    };
+    await fs.writeFile(jobFile, JSON.stringify(payload), "utf8");
+    const runOne = nodePath.join(__dirname, "scripts", "video-report", "run-one.js");
+    try {
+      return await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [runOne, jobFile], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true });
+        let out = "", err = "";
+        child.stdout.on("data", (d) => { out += d; });
+        child.stderr.on("data", (d) => { err += d; });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code !== 0) return reject(new Error(String(err || "").trim().split(/\r?\n/).slice(-3).join(" ") || ("子行程結束碼 " + code)));
+          try { const last = out.trim().split(/\r?\n/).pop(); resolve(JSON.parse(last)); } catch (e) { reject(new Error("無法解析子行程輸出：" + e.message)); }
+        });
+      });
+    } finally {
+      await fs.rm(jobFile, { force: true }).catch(() => {});
+    }
+  });
+
   ipcMain.handle("fa:rawfs:find", async (_evt, { path: p, pattern, maxDepth, maxResults } = {}) => {
     const startDir = path.resolve(rawFsPath(p));
     let regex;
