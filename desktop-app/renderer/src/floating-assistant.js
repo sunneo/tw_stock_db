@@ -113816,6 +113816,8 @@ class FloatingAssistant {
         this.register_slash_command('/voice-export', '[<語音代號>]', '匯出自己的聲音：錄音樣本下載 .wav（24kHz 單聲道參考音檔）與 .voice-sample.json（念的文字、各引擎的用法）；Kokoro 混合聲音下載 .bin 與 .voice.json。不帶代號會列出你的聲音。', (argsText) => this._handleVoiceExportCommand(argsText));
         this.register_slash_command('/voice-install', '[remove]', '安裝（或 remove 移除）零樣本聲音複製引擎（MOSS-TTS-Nano，約 727 MB，下載一次、之後離線可用）：裝好後，自己的錄音樣本與官方內建示範聲音就能念中文與英文，簡報旁白也能選。', (argsText) => this._handleVoiceInstallCommand(argsText));
         setTimeout(() => { try { this._vsReconcile().catch(() => {}); this._mossStatus().catch(() => {}); } catch (_) { /* */ } }, 2000);
+        // 桌面版第一次啟動：只做偵測的自我測試，跑一次（localStorage faSelfTestFirstRunDone）。見 _maybeFirstRunSelfTest。
+        setTimeout(() => { try { this._maybeFirstRunSelfTest(); } catch (_) { /* */ } }, 9000);
         this.register_slash_command('/voice-record', '', '開啟「建立聲音樣本」視窗，用麥克風錄自己的聲音（等同不帶參數的 /voice-create）。', () => this._voiceCreateDialog('record'));
         this.register_slash_command('/voice-delete', '<語音代號>', '刪除自己的聲音（我的聲音）。', (argsText) => this._handleVoiceDeleteCommand(argsText));
         this.register_slash_command('/tts-pronounce', '[詞=讀法｜delete 詞]', '發音字典（選用）：語音引擎把某個詞唸錯時，設定念的時候換成別的（同音）寫法；字幕與原文不變。不帶參數列出，delete 詞刪除。簡報旁白裡也可以在單一處直接寫 {顯示|讀音}：字幕顯示前者、語音念後者。', (argsText) => this._handlePronounceCommand(argsText));
@@ -127649,6 +127651,7 @@ ${fnData.code}
         this.registerAdvancedSettingsTab('ai', 'gpu-compat', 'GPU 相容層（numba／cupy／torch）', root);
         // 獨立分頁：分頁清單裡一眼看得到「WebNN」「NPU」「神經網路」。桌面版設定頁不放入口（那頁只放 API 金鑰、執行權限、工作區，
         // 與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處），摘要與前往按鈕放在 GPU 相容層窗格頂部。
+        this.registerAdvancedSettingsTab('ai', 'native-selftest', '自我測試（原生路線偵測）', this._selfTestControls());
         if (faWebnnEnabled()) this.registerAdvancedSettingsTab('ai', 'webnn-accel', 'WebNN／NPU 硬體加速（實驗）', this._webnnControls());
     }
 
@@ -164031,6 +164034,66 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         ].join('\n');
         this._nativeSelfTestShow(report);
         return report;
+    }
+    // ── 自我測試（Configure 按鈕＋桌面版第一次啟動）：只偵測，不下載、不跑生成。
+    // 不另開快取：CUDA 結論經 _nativeVendor 寫入 _nativeVendorInfo，_nativeChain 直接讀它；faNativeBad 只由真正的生成失敗寫入。
+    async _routeSelfCheck() {
+        const rows = [];
+        const add = (name, status, detail) => rows.push({ name, status, detail: detail || '' });
+        const desktop = !!(typeof window !== 'undefined' && window.desktopAPI);
+        add('WebGPU', (typeof navigator !== 'undefined' && navigator.gpu) ? '可用' : '不可用', '網頁路線（只給已驗證模型）');
+        add('wasm', typeof WebAssembly === 'object' ? '可用' : '不可用', '網頁路線最後退路');
+        let chain = ['網頁路線'];
+        if (desktop) {
+            const base = this._ovProxyBase();
+            if (!base) {
+                add('本機代理', '找不到', '沒有 127.0.0.1 代理網址');
+            } else {
+                const j = async (u) => { try { return await (await fetch(base + u)).json(); } catch (_) { return null; } };
+                const gpu = await this._nativeVendor(base);
+                add('GPU 廠商', gpu.vendor || '未知', gpu.gpuName || '');
+                if (gpu.vendor === 'nvidia') add('CUDA 預檢', gpu.cudaOk ? '通過' : '未通過', gpu.cudaReason || '');
+                const ll = await j('/llama/status');
+                const v = (ll && ll.variants) || {};
+                add('llama.cpp（Vulkan/CPU/CUDA）', ['cpu', 'vulkan', 'cuda'].map((k) => k + (v[k] ? ' 已安裝' : ' 未安裝')).join('、'), '未安裝的不會自動下載');
+                const ov = await j('/ov/status');
+                add('OpenVINO', ov ? (ov.ready ? '執行環境已就緒' : '執行環境未安裝') : '讀不到', 'NPU 不在任何鏈裡');
+                chain = this._nativeChain(gpu.vendor, gpu.cudaOk);
+            }
+        }
+        const text = ['自我測試（只偵測，不下載）' + new Date().toISOString()]
+            .concat(rows.map((r) => r.name + '：' + r.status + (r.detail ? '（' + r.detail + '）' : '')))
+            .concat(['會使用的路線鏈：' + chain.join(' → ')]).join('\n');
+        return { text, rows, chain, desktop };
+    }
+    _selfTestControls() {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'margin-top:8px;';
+        const btn = document.createElement('button');
+        btn.textContent = '執行自我測試（只偵測，不下載）';
+        const out = document.createElement('pre');
+        out.style.cssText = 'white-space:pre-wrap;font:12px/1.5 Consolas,monospace;margin:8px 0 0;';
+        let last = ''; try { last = localStorage.getItem('faSelfTestLast') || ''; } catch (_) { /* */ }
+        out.textContent = last || '尚未執行。';
+        btn.onclick = async () => {
+            btn.disabled = true; out.textContent = '偵測中…';
+            try {
+                const r = await this._routeSelfCheck();
+                out.textContent = r.text;
+                try { localStorage.setItem('faSelfTestLast', r.text); } catch (_) { /* */ }
+            } catch (e) { out.textContent = '自我測試失敗：' + String((e && e.message) || e); }
+            btn.disabled = false;
+        };
+        wrap.append(btn, out);
+        return wrap;
+    }
+    _maybeFirstRunSelfTest() {
+        try {
+            if (!(typeof window !== 'undefined' && window.desktopAPI)) return;
+            if (localStorage.getItem('faSelfTestFirstRunDone') === '1') return;
+            localStorage.setItem('faSelfTestFirstRunDone', '1');
+        } catch (_) { return; }
+        this._routeSelfCheck().then((r) => { try { localStorage.setItem('faSelfTestLast', r.text); } catch (_) { /* */ } }).catch(() => { /* 偵測失敗不影響使用 */ });
     }
     _nativeSelfTestShow(text) {
         const wrap = document.createElement('div');

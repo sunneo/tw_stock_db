@@ -577,3 +577,10 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 本機實測：`where nvidia-smi` 找不到 → 預檢結論為 `nvidia-smi-missing-or-failed`（不是 NVIDIA，走原鏈）。
 - **未驗證**：NVIDIA 實機上的 CUDA 生成、driver/算力門檻是否正確、`win-x64-cuda` 的 CUDA 主版本。請在 NVIDIA 機器上執行 `/llama-selftest` 確認「CUDA 預檢」與路線。
 - 未發布：本批只改 `desktop-app` 原始碼與 HANDOFF，未建置 renderer bundle、未發 patch。
+
+### 自我測試按鈕＋桌面版首次啟動（CUDA 預檢批次 L1 追加，2026-12-06，未做 GUI 實機檢查）
+- Configure（設定）→ AI 分類新增「自我測試（原生路線偵測）」，按鈕「執行自我測試（只偵測，不下載）」。網頁版只顯示 WebGPU／wasm；桌面版另列 GPU 廠商、CUDA 預檢、llama.cpp 變體安裝狀態、OpenVINO 就緒狀態、會使用的路線鏈。
+- 桌面版第一次啟動：約 9 秒後跑一次同樣的偵測，旗標 localStorage `faSelfTestFirstRunDone`；結果存 `faSelfTestLast`。只讀 `/llama/gpu`、`/llama/cuda-check`、`/llama/status`、`/ov/status`，不下載、不生成。未安裝的只顯示「未安裝」。
+- 沒有重用 `/llama-selftest`：那條會跑一次生成（大跑），與「只偵測」衝突。
+- 不另開快取：偵測結論經 `_nativeVendor` → `_nativeVendorInfo.cudaOk` 進 `_nativeChain`；`faNativeBad` 仍只由真正的生成失敗寫入。
+- 驗證：`node --check` 通過；用 Node 抽出 `_routeSelfCheck` 以假 fetch／window 執行，輸出與呼叫清單符合（只有 /llama/status、/ov/status）。**未做 GUI／DOM 實機檢查**（未建置 bundle、未啟動 app）。
