@@ -54,6 +54,26 @@ function add(f, n, prefix) {
   for (var i = 0; i < n; i++) { f.clock.t += 1000; f.st.addReport([{ kind: 'done', job: (prefix || 'job') + i, step: i }]); }
 }
 
+t('D-空庫：訊息庫是空的，對話框開啟後顯示「目前沒有訊息」（不是空白）', function () {
+  var f = fixture();
+  f.dlg.open();
+  assert.strictEqual(f.dlg._ctl.meta.textContent, '目前沒有訊息');
+  assert.ok(String(f.dlg._ctl.status.textContent).indexOf('目前沒有訊息') >= 0, '狀態列沒有空狀態文字');
+});
+
+t('D-指定訊息：openAt(id) 開啟並選到那一則；找不到的 id 只開啟並回傳 false', function () {
+  var f = fixture();
+  add(f, 3);
+  var msgs = f.st.listMessages();
+  var target = msgs[msgs.length - 1].id;   // 最舊的一則，不會是預設選取
+  assert.strictEqual(f.dlg.openAt(target), true);
+  assert.strictEqual(f.dlg.isOpen(), true);
+  assert.strictEqual(f.dlg.state().sel, target, '沒有選到指定的那一則');
+  f.dlg.close();
+  assert.strictEqual(f.dlg.openAt('msg_不存在'), false);
+  assert.strictEqual(f.dlg.isOpen(), true, '找不到訊息時仍應開啟對話框');
+});
+
 t('D1 開關：開啟聚焦對話框；Esc 與遮罩點擊關閉；關閉時通知（還原焦點到鈴鐺）', function () {
   var f = fixture();
   add(f, 3);
