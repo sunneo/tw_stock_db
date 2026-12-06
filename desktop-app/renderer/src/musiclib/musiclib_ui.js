@@ -104,7 +104,10 @@
     return { label: label, entries: entries, readHead: readHead };
   }
 
+  // 版本標記：主控台第一行可以確認載入的是新版（分段匯出、逐行匯入、分段儲存）
+  var BUILD_MARK = '[musiclib] 資料庫版式 jsonl v2（分段匯出／逐行匯入／分段儲存）';
   function mount(container, opts) {
+    try { console.info(BUILD_MARK); } catch (_) { /* 沒有主控台就算了 */ }
     opts = opts || {};
     var lib = opts.library, host = opts.host || {}, queue = opts.queue || null;
     var q = '', scope = 'all', msg = '', sel = {}, unsub = null, expanded = {}, playTr = null, maxOn = false;
@@ -944,63 +947,94 @@
     var dbOk = h('button', null, '確定匯入'), dbNo = h('button', null, '取消');
     dbOk.style.display = 'none'; dbNo.style.display = 'none';
     var dbStat = h('span', 'fml-st');
-    var dbIn = h('input'); dbIn.type = 'file'; dbIn.accept = '.json,application/json'; dbIn.style.display = 'none';
+    var dbIn = h('input'); dbIn.type = 'file'; dbIn.accept = '.json,.jsonl,application/json'; dbIn.style.display = 'none';
     dbBox.appendChild(bDbExp); dbBox.appendChild(dbMode); dbBox.appendChild(bDbImp); dbBox.appendChild(dbOk); dbBox.appendChild(dbNo); dbBox.appendChild(dbStat); dbBox.appendChild(dbIn);
     var dbNote = h('div', 'fml-foot', '匯出會把來源、紀錄、旋律索引、歌詞轉錄結果與衍生關係存成一個資料檔（檔名含日期，帶版本號）。匯入時以路徑比對：路徑與檔案大小、修改時間都相同才沿用索引與歌詞；檔案變了就標為索引過期；路徑找不到就標為消失，資料保留。讀不懂的檔案或較新版本的檔案會明確報錯，現有資料不會被改動。');
     tabPane.db.appendChild(dbBox); tabPane.db.appendChild(dbNote);
     function todayStr() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-    function downloadText(text, name) {
-      var url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-      var a = document.createElement('a'); a.href = url; a.download = name; a.click();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    }
+    // 匯出／匯入都是「一段一段」做（不把整份資料庫拼成一個字串）；進行中鎖住按鈕，錯誤訊息寫明階段與筆數。
+    var dbBusy = false;
+    function setDbBusy(on) { dbBusy = on; bDbExp.disabled = on; bDbImp.disabled = on; dbOk.disabled = on; dbNo.disabled = on; }
+    function errDetail(e) { var nm = e && e.name && e.name !== 'Error' ? e.name + '：' : ''; return nm + errText(e); }
     bDbExp.onclick = async function () {
-      var text = JSON.stringify(M.exportDb(lib), null, 1);
-      var name = 'fa-musiclib-db_' + todayStr() + '.json';
-      dbStat.textContent = '匯出中…';
+      if (dbBusy) return;
+      var name = 'fa-musiclib-db_' + todayStr() + '.jsonl';
+      var count = lib.records.length, writer = null, pieces = 0;
+      setDbBusy(true); dbStat.textContent = '準備匯出（共 ' + count + ' 筆）…';
       try {
-        if (host.library && host.library.exportToFolder) {
-          var r = await host.library.exportToFolder(text, name);
-          dbStat.textContent = r ? '已匯出到 ' + r.path + '（' + lib.records.length + ' 筆紀錄，資料版本 ' + M.VERSION + '）' : '已取消匯出';
-        } else {
-          downloadText(text, name);
-          dbStat.textContent = '已開始下載 ' + name;
+        writer = await host.library.exportBegin(name);
+        if (!writer) { dbStat.textContent = '已取消匯出'; return; }
+        var it = M.dbLineIter(lib);
+        for (;;) {
+          var piece = it();
+          if (piece == null) break;
+          await writer.append(piece); pieces++;
+          dbStat.textContent = '匯出中…第 ' + pieces + ' 段（共 ' + count + ' 筆）';
         }
-      } catch (e) { dbStat.textContent = '匯出失敗：' + errText(e); }
+        var r = await writer.finish();
+        dbStat.textContent = (r.path ? '已匯出到 ' + r.path : '已開始下載 ' + name) + '（' + count + ' 筆紀錄，資料版本 ' + M.VERSION + '，分 ' + r.chunks + ' 段寫入）';
+      } catch (e) {
+        dbStat.textContent = '匯出失敗（' + (writer ? '寫檔途中' : '準備階段') + '，已寫 ' + pieces + ' 段，共 ' + count + ' 筆）：' + errDetail(e);
+      } finally { setDbBusy(false); }
     };
     var pendingPlan = null;
     function clearImportAsk() { pendingPlan = null; dbOk.style.display = 'none'; dbNo.style.display = 'none'; }
     bDbImp.onclick = function () { clearImportAsk(); dbIn.value = ''; dbIn.click(); };
+    // 讀檔：一段一段讀（每段 8 MB，UTF-8 用串流解碼，字不會被切壞），不用 f.text() 整份讀進來
+    var DB_READ_BYTES = 8 * 1024 * 1024;
+    function readDbFile(f, onProgress) {
+      var dec = new TextDecoder('utf-8'), off = 0, flushed = false;
+      return M.readDbLines(async function () {
+        if (off >= f.size) { if (flushed) return null; flushed = true; var tail = dec.decode(); return tail ? tail : null; }
+        var end = Math.min(f.size, off + DB_READ_BYTES);
+        var bytes = new Uint8Array(await f.slice(off, end).arrayBuffer());
+        off = end;
+        return dec.decode(bytes, { stream: true });
+      }, { onProgress: onProgress });
+    }
     dbIn.onchange = async function () {
-      var f = dbIn.files && dbIn.files[0]; if (!f) return;
-      clearImportAsk(); dbStat.textContent = '讀取檔案中…';
-      var data;
-      try { data = JSON.parse(await f.text()); } catch (e) { dbStat.textContent = '匯入失敗：這個檔案讀不懂（' + errText(e) + '），現有資料沒有被改動'; return; }
-      var mode = dbMode.value;
-      var paths = (data && Array.isArray(data.records)) ? data.records.map(function (x) { return x && x.path; }).filter(function (p) { return typeof p === 'string'; }) : [];
-      var statMap = {};
-      try { statMap = host.library && host.library.statMany ? await host.library.statMany(paths) : {}; } catch (_) { statMap = {}; }
-      var plan = M.planImport(lib, data, { mode: mode, statOf: function (p) { return statMap[p] || null; } });
-      if (!plan.ok) { dbStat.textContent = '匯入失敗：' + plan.error + '；現有資料沒有被改動'; return; }
-      pendingPlan = plan;
-      var s = plan.stats;
-      dbStat.textContent = (mode === 'replace' ? '取代全部：現有 ' + lib.records.length + ' 筆紀錄會被換掉。' : '合併：') + '檔案共 ' + s.imported + ' 筆，新增 ' + s.added
-        + '、路徑已在曲庫（沿用現有）' + s.matched + '、補上索引或歌詞 ' + s.filledIndex + '、索引過期 ' + s.indexStale + '、檔案已消失（資料保留）' + s.missing
-        + (s.orphanDerived ? '、擷取產物找不到來源 ' + s.orphanDerived : '') + '。';
-      dbOk.textContent = mode === 'replace' ? '確定取代' : '確定匯入';
-      dbOk.style.display = ''; dbNo.style.display = '';
+      var f = dbIn.files && dbIn.files[0]; if (!f || dbBusy) return;
+      clearImportAsk(); setDbBusy(true);
+      var stage = '讀取檔案';
+      try {
+        dbStat.textContent = '讀取檔案中…（' + (f.size / 1048576).toFixed(1) + ' MB）';
+        var data = await readDbFile(f, function (n) { dbStat.textContent = '讀取檔案中…已讀 ' + n + ' 筆'; });
+        stage = '核對本機檔案';
+        var mode = dbMode.value;
+        var paths = (data && Array.isArray(data.records)) ? data.records.map(function (x) { return x && x.path; }).filter(function (p) { return typeof p === 'string'; }) : [];
+        dbStat.textContent = '核對本機檔案狀態中…（' + paths.length + ' 筆）';
+        var statMap = host.library && host.library.statMany ? await host.library.statMany(paths) : {};
+        stage = '規劃匯入';
+        var plan = M.planImport(lib, data, { mode: mode, statOf: function (p) { return statMap[p] || null; } });
+        if (!plan.ok) { dbStat.textContent = '匯入失敗（' + stage + '）：' + plan.error + '；現有資料沒有被改動'; return; }
+        pendingPlan = plan;
+        var s = plan.stats;
+        dbStat.textContent = (mode === 'replace' ? '取代全部：現有 ' + lib.records.length + ' 筆紀錄會被換掉。' : '合併：') + '檔案共 ' + s.imported + ' 筆，新增 ' + s.added
+          + '、路徑已在曲庫（沿用現有）' + s.matched + '、補上索引或歌詞 ' + s.filledIndex + '、索引過期 ' + s.indexStale + '、檔案已消失（資料保留）' + s.missing
+          + (s.orphanDerived ? '、擷取產物找不到來源 ' + s.orphanDerived : '') + '。';
+        dbOk.textContent = mode === 'replace' ? '確定取代' : '確定匯入';
+        dbOk.style.display = ''; dbNo.style.display = '';
+      } catch (e) {
+        dbStat.textContent = '匯入失敗（' + stage + '）：' + errDetail(e) + '；現有資料沒有被改動';
+      } finally { setDbBusy(false); }
     };
     dbNo.onclick = function () { clearImportAsk(); dbStat.textContent = '已取消匯入，資料沒有改動'; };
     dbOk.onclick = async function () {
-      if (!pendingPlan) return;
-      var plan = pendingPlan; clearImportAsk();
+      if (!pendingPlan || dbBusy) return;
+      var plan = pendingPlan; clearImportAsk(); setDbBusy(true);
+      // 先存起來，成功才換掉記憶體中的資料；存失敗就還原，畫面與磁碟一致
+      var oldSources = lib.sources, oldRecords = lib.records;
       try {
+        dbStat.textContent = '寫入中…（' + plan.records.length + ' 筆）';
         M.applyImport(lib, plan);
         await lib.save();
         msg = '匯入完成：' + lib.records.length + ' 筆紀錄';
         if (host.md5) startMd5({});   // 匯入的紀錄若是「找不到檔案」，本機檔案的 md5 算完後會自動接上（同內容、一對一才配）
         dbStat.textContent = msg;
-      } catch (e) { msg = '匯入寫入失敗：' + errText(e); dbStat.textContent = msg; }
+      } catch (e) {
+        lib.sources = oldSources; lib.records = oldRecords;
+        msg = '匯入寫入失敗（儲存階段，已還原為匯入前的資料）：' + errDetail(e); dbStat.textContent = msg;
+      } finally { setDbBusy(false); }
       render();
     };
 
