@@ -75,7 +75,8 @@ def main():
         text = _read_text(script)
         sys.path.insert(0, here)
         import fa_gpu
-        if text is None or not fa_gpu.script_needs_shim(text):
+        import fa_docgen  # pptx／docx／reportlab 墊片也要插入（見 fa_docgen.script_needs_docgen_shim）
+        if text is None or not (fa_gpu.script_needs_shim(text) or fa_docgen.script_needs_docgen_shim(text)):
             sys.path[:] = [os.path.dirname(script)] + [p for p in sys.path if p != here]
             sys.argv = [script] + argv[1:]
             runpy.run_path(script, run_name="__main__")

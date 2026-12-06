@@ -49519,6 +49519,330 @@ const holder = {};
 return holder.FaDocRender;
 })();
 /* DOCREND-END */
+/* DOCOFFICE-BEGIN */
+const FaDocOffice = (function () {
+const holder = {};
+(function (module, self) {
+/*
+ * 統一的 Office／PDF 輸出入口（UMD，桌面版與網頁版共用）：把「文件模型」或「投影片模型」變成檔案位元組。
+ *
+ *   render(kind, input, opts)  →  Promise<Uint8Array>
+ *     kind = 'docx'：input＝文件模型（同 docgen_render.js，區塊可含 {t:'img', data, w?, h?}）。純內建，離線可用。
+ *     kind = 'pdf' ：input＝文件模型 → toPdfmake；input＝投影片模型（有 slides、沒有 blocks）→ 每張投影片一頁。
+ *                    需要注入的 pdfmake（opts.libs.pdfmake，需已註冊 CJK 字型）。
+ *     kind = 'pptx'：input＝投影片模型。需要注入的 PptxGenJS（opts.libs.PptxGenJS）。
+ *
+ *   投影片模型：{ title, slides:[{ title, lines:[字串], notes?, image?: { data, … }, table?: { head:[], rows:[[]] } }] }
+ *     image.data＝Uint8Array／ArrayBuffer／base64／data: 網址（PNG 或 JPEG）。
+ *     版面（英吋，16:9 寬螢幕）：有圖時圖在左框 IMG（等比例置中），文字在右框 TXT，表格在右框下方 TBL；
+ *     沒有圖時文字用全寬 TXT_FULL，表格在其下方。pptx 與 pdf 共用同一組座標，所以兩邊位置一致。
+ *
+ *   opts.fonts  = { latin, eastAsia, mono }   三個字體欄位，預設皆為「Microsoft JhengHei」（微軟正黑體）
+ *   opts.lang   = 語言標籤，預設 'zh-TW'
+ *   opts.libs   = { pdfmake?, PptxGenJS? }    缺少時回傳明確錯誤（不改走外部程式）
+ *
+ *   zipStore(files) → Uint8Array；crc32(bytes)：內建 zip（STORE）寫入器，對外匯出。
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
+  // 嵌入 floating-assistant.js 時 self 是 holder，FaDocRender 是外層 const（見 embed-code-ui.js 的 DOCOFFICE 區塊）；獨立載入時走全域
+  else root.FaDocOffice = factory(typeof FaDocRender !== 'undefined' ? FaDocRender : root.FaDocRender);
+})(typeof self !== 'undefined' ? self : this, function (FaDocRender) {
+  'use strict';
+
+  var DEFAULT_FONT = 'Microsoft JhengHei';
+  var DEFAULT_FONTS = { latin: DEFAULT_FONT, eastAsia: DEFAULT_FONT, mono: DEFAULT_FONT };
+
+  function fontsOf(opts) {
+    var f = (opts && opts.fonts) || {};
+    return { latin: f.latin || DEFAULT_FONTS.latin, eastAsia: f.eastAsia || DEFAULT_FONTS.eastAsia, mono: f.mono || DEFAULT_FONTS.mono };
+  }
+  function langOf(opts) { return (opts && opts.lang) || 'zh-TW'; }
+
+  // ───────── CRC-32（zip 用，表格只算一次）─────────
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function utf8(s) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s);
+    var u = unescape(encodeURIComponent(s)), out = new Uint8Array(u.length);
+    for (var i = 0; i < u.length; i++) out[i] = u.charCodeAt(i);
+    return out;
+  }
+
+  // ───────── STORE 型 zip（不壓縮，格式最單純，Office 與 unzip 都能讀）─────────
+  function zipStore(files) {
+    var locals = [], centrals = [], offset = 0;
+    var now = new Date();
+    var dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+    var dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+    files.forEach(function (f) {
+      var name = utf8(f.name);
+      var data = typeof f.data === 'string' ? utf8(f.data) : f.data;
+      var crc = crc32(data);
+      var lh = new Uint8Array(30 + name.length), dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 0x0800, true);
+      dv.setUint16(8, 0, true); dv.setUint16(10, dosTime, true); dv.setUint16(12, dosDate, true);
+      dv.setUint32(14, crc, true); dv.setUint32(18, data.length, true); dv.setUint32(22, data.length, true);
+      dv.setUint16(26, name.length, true); dv.setUint16(28, 0, true);
+      lh.set(name, 30);
+      var ch = new Uint8Array(46 + name.length), cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true); cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true); cv.setUint16(30, 0, true); cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true); cv.setUint16(36, 0, true); cv.setUint32(38, 0, true); cv.setUint32(42, offset, true);
+      ch.set(name, 46);
+      locals.push(lh, data);
+      centrals.push(ch);
+      offset += lh.length + data.length;
+    });
+    var cdSize = centrals.reduce(function (a, c) { return a + c.length; }, 0);
+    var eocd = new Uint8Array(22), ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    var total = offset + cdSize + 22, out = new Uint8Array(total), p = 0;
+    locals.concat(centrals, [eocd]).forEach(function (part) { out.set(part, p); p += part.length; });
+    return out;
+  }
+
+  // ───────── docx ─────────
+  function docxBytes(doc, opts) {
+    var fonts = fontsOf(opts), lang = langOf(opts);
+    var parts = FaDocRender.toDocxParts(doc);
+    // 字體與語言：toDocxParts 寫死 Calibri／Microsoft JhengHei、en-US，這裡換成呼叫端指定的值（只動文字部件，二進位圖片不動）
+    Object.keys(parts).forEach(function (k) {
+      if (typeof parts[k] !== 'string') return;
+      parts[k] = parts[k]
+        .replace(/w:ascii="Calibri"/g, 'w:ascii="' + fonts.latin + '"')
+        .replace(/w:hAnsi="Calibri"/g, 'w:hAnsi="' + fonts.latin + '"')
+        .replace(/w:eastAsia="Microsoft JhengHei"/g, 'w:eastAsia="' + fonts.eastAsia + '"')
+        .replace(/w:lang w:val="en-US"/g, 'w:lang w:val="' + lang + '"');
+    });
+    var files = Object.keys(parts).map(function (k) { return { name: k, data: parts[k] }; });
+    return zipStore(files);
+  }
+
+  // ───────── 投影片版面（英吋；pptx 與 pdf 共用同一份計算結果）─────────
+  var PT = 72;
+  var SLIDE_W = 13.333, SLIDE_H = 7.5;          // 16:9 寬螢幕，pdf 頁寬 = SLIDE_W × 72 = 959.976 pt，與 pptx 一致
+  var AREA = { x: 0.6, y: 1.6, w: SLIDE_W - 1.2, h: 5.4 };  // 內容區（標題以下）
+  var TITLE = { x: 0.6, y: 0.4, w: SLIDE_W - 1.2, h: 1.0 };
+  var GAP = 0.4;                                  // 影格與文字欄之間的間距（英吋）
+  var FONT_MAX = 20, FONT_MIN = 12;               // 字級：先由 20 往下縮，最小 12
+  var LINE_H = 1.35, PARA_GAP = 0.45, BULLET_PT = 18;
+  var TBL_ROW_IN = 0.4, TBL_MAX_IN = 2.4;
+
+  function isCjk(cp) { return cp >= 0x2e80; }
+  // 粗估字寬（pt）：CJK 1 em，其他 0.55 em
+  function charW(ch, size) { return (isCjk(ch.codePointAt(0)) ? 1.0 : 0.55) * size; }
+  // 一段文字在寬度 widthPt 內排成幾行（貪婪換行，粗估）
+  function countLines(text, size, widthPt) {
+    var n = 1, cur = 0, chars = Array.from(String(text));
+    for (var i = 0; i < chars.length; i++) {
+      var cw = charW(chars[i], size);
+      if (cur + cw > widthPt && cur > 0) { n++; cur = cw; } else { cur += cw; }
+    }
+    return n;
+  }
+  // 段落清單（條列＋逐字稿）在指定字級與寬度下的高度（pt）
+  function itemsHeight(items, size, widthPt) {
+    var h = 0;
+    items.forEach(function (it) {
+      var w = widthPt - (it.bullet ? BULLET_PT : 0);
+      h += countLines(it.text, size, w) * size * LINE_H + size * PARA_GAP;
+    });
+    return h;
+  }
+  // 由大到小找能放進高度 hPt 的字級；都放不下回 0
+  function fitSize(items, widthPt, hPt) {
+    for (var s = FONT_MAX; s >= FONT_MIN; s--) {
+      if (itemsHeight(items, s, widthPt) <= hPt) return s;
+    }
+    return 0;
+  }
+  function tableHeightIn(tbl) {
+    if (!tbl) return 0;
+    return Math.min(TBL_MAX_IN, (tbl.rows.length + 1) * TBL_ROW_IN);
+  }
+  function imageAspect(im) { return im.w / im.h; }
+
+  // 版面：依影格比例與文字量決定影格與文字欄的位置大小（英吋）
+  function layoutFor(hasImage, aspect, tblH) {
+    var L = { image: null, text: null, table: null };
+    var textTop = AREA.y, textH = AREA.h - tblH - (tblH ? 0.2 : 0);
+    if (hasImage) {
+      var maxW = 6.4, maxH = AREA.h;                       // 影格框：左欄最寬 6.4 吋
+      var f = FaDocRender.fitBox(aspect, 1, maxW, maxH);  // 比例縮放
+      var imgW = f.w, imgH = f.h;
+      L.image = { x: AREA.x, y: AREA.y + (AREA.h - imgH) / 2, w: imgW, h: imgH };
+      var tx = AREA.x + imgW + GAP;
+      L.text = { x: tx, y: textTop, w: AREA.x + AREA.w - tx, h: textH };
+    } else {
+      L.text = { x: AREA.x, y: textTop, w: AREA.w, h: textH };
+    }
+    if (tblH) {
+      L.table = { x: L.text.x, y: AREA.y + textH + 0.2, w: L.text.w, h: tblH };
+    }
+    return L;
+  }
+
+  // 把一張投影片（輸入模型）拆成一頁或多頁（溢出時依文字量自動續頁）。
+  // 每頁：{ title, items:[{text,bullet}], image, table(只放第一頁), notes(只放第一頁) }
+  function paginateSlide(sl) {
+    var items = [];
+    (sl.lines || []).forEach(function (t) { items.push({ text: String(t), bullet: true }); });
+    if (sl.transcript) String(sl.transcript).split(/\n+/).forEach(function (p) { if (p.trim()) items.push({ text: p.trim(), bullet: false }); });
+    var im = null;
+    if (sl.image) {
+      im = FaDocRender.imgOf(sl.image);
+      if (!im) throw new Error('投影片「' + (sl.title || '') + '」的圖片格式不支援（只認 PNG、JPEG）');
+    }
+    var tbl = null;
+    if (sl.table && Array.isArray(sl.table.rows)) tbl = { head: (sl.table.head || []).map(String), rows: sl.table.rows.map(function (r) { return r.map(function (c) { return String(c == null ? '' : c); }); }) };
+    var L = layoutFor(!!im, im ? imageAspect(im) : 1, tableHeightIn(tbl));
+    var widthPt = L.text.w * PT, hPt = L.text.h * PT;
+    // 逐項放進頁面；放不下（以最小字級計）就換頁；單項超過一頁就按字切開
+    var pages = [], cur = [];
+    function fitsAt(list, size) { return itemsHeight(list, size, widthPt) <= hPt; }
+    items.forEach(function (it) {
+      var trial = cur.concat([it]);
+      if (fitsAt(trial, FONT_MIN)) { cur = trial; return; }
+      if (cur.length) { pages.push(cur); cur = []; }
+      var rest = it.text;
+      while (rest.length) {
+        var take = rest.length;
+        while (take > 1 && !fitsAt([{ text: rest.slice(0, take), bullet: it.bullet }], FONT_MIN)) take--;
+        cur.push({ text: rest.slice(0, take), bullet: it.bullet });
+        rest = rest.slice(take);
+        if (rest.length) { pages.push(cur); cur = []; }
+      }
+    });
+    if (cur.length || !pages.length) pages.push(cur);
+    var n = pages.length;
+    return pages.map(function (its, i) {
+      var title = sl.title ? String(sl.title) : '';
+      if (n > 1 && title) title = title + '（續 ' + (i + 1) + '/' + n + '）';
+      return { title: title, items: its, image: im, table: i === 0 ? tbl : null, notes: i === 0 && sl.notes ? String(sl.notes) : '' };
+    });
+  }
+
+  // 整份投影片 → 頁清單，並算好每頁的版面（pptx 與 pdf 都用這份結果）
+  function layoutSlides(spec) {
+    var pages = [];
+    (spec.slides || []).forEach(function (sl) { paginateSlide(sl).forEach(function (p) { pages.push(p); }); });
+    return pages.map(function (p) {
+      var tblH = tableHeightIn(p.table);
+      var L = layoutFor(!!p.image, p.image ? imageAspect(p.image) : 1, tblH);
+      var size = fitSize(p.items, L.text.w * PT, L.text.h * PT) || FONT_MIN;
+      var imgFit = p.image ? L.image : null;
+      return {
+        title: p.title, items: p.items, size: size, notes: p.notes,
+        image: imgFit ? { dataUrl: p.image.dataUrl, x: imgFit.x, y: imgFit.y, w: imgFit.w, h: imgFit.h } : null,
+        text: L.text, table: p.table ? { head: p.table.head, rows: p.table.rows, box: L.table } : null
+      };
+    });
+  }
+
+  // ───────── pptx ─────────
+  function pptxBytes(spec, opts) {
+    var Pptx = opts && opts.libs && opts.libs.PptxGenJS;
+    if (typeof Pptx !== 'function') {
+      return Promise.reject(new Error('pptx 需要 PptxGenJS（opts.libs.PptxGenJS）；未注入時不會改走外部程式'));
+    }
+    var fonts = fontsOf(opts);
+    var pres = new Pptx();
+    pres.layout = 'LAYOUT_WIDE';
+    pres.lang = langOf(opts);
+    layoutSlides(spec).forEach(function (P) {
+      var s = pres.addSlide();
+      if (P.title) s.addText(P.title, { x: TITLE.x, y: TITLE.y, w: TITLE.w, h: TITLE.h, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
+      if (P.image) s.addImage({ data: P.image.dataUrl, x: P.image.x, y: P.image.y, w: P.image.w, h: P.image.h });
+      if (P.items.length) {
+        s.addText(P.items.map(function (it) { return { text: it.text, options: it.bullet ? { bullet: true, breakLine: true, paraSpaceAfter: 6 } : { breakLine: true, paraSpaceAfter: 6 } }; }),
+          { x: P.text.x, y: P.text.y, w: P.text.w, h: P.text.h, fontFace: fonts.eastAsia, fontSize: P.size, color: '111827', valign: 'top' });
+      }
+      if (P.table) {
+        var rows = [P.table.head.map(function (h) { return { text: h, options: { bold: true, color: 'FFFFFF', fill: { color: '1E3A5F' } } }; })];
+        P.table.rows.forEach(function (r) { rows.push(r.map(function (c) { return { text: c, options: {} }; })); });
+        s.addTable(rows, { x: P.table.box.x, y: P.table.box.y, w: P.table.box.w, fontFace: fonts.eastAsia, fontSize: 14, color: '111827', border: { type: 'solid', color: 'D1D5DB', pt: 0.75 } });
+      }
+      if (P.notes) s.addNotes(P.notes);
+    });
+    return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) {
+      return out instanceof Uint8Array ? out : new Uint8Array(out);
+    });
+  }
+
+  // ───────── pdf ─────────
+  // 投影片 → pdfmake：每頁一張投影片（頁寬 SLIDE_W×72 pt，座標與 pptx 相同）
+  function pdfSlidesOf(spec, opts) {
+    var fonts = fontsOf(opts), pt = function (inch) { return inch * PT; };
+    var content = [], images = {}, n = 0, pages = layoutSlides(spec);
+    pages.forEach(function (P, i) {
+      if (P.title) content.push({ text: P.title, absolutePosition: { x: pt(TITLE.x), y: pt(TITLE.y) }, width: pt(TITLE.w), fontSize: 30, bold: true, color: '#1E3A5F' });
+      if (P.image) { var nm = 'img' + (++n); images[nm] = P.image.dataUrl; content.push({ image: nm, width: pt(P.image.w), height: pt(P.image.h), absolutePosition: { x: pt(P.image.x), y: pt(P.image.y) } }); }
+      if (P.items.length) {
+        content.push({
+          stack: P.items.map(function (it) { return it.bullet ? { ul: [it.text], margin: [0, 0, 0, P.size * 0.45] } : { text: it.text, margin: [0, 0, 0, P.size * 0.45] }; }),
+          fontSize: P.size, lineHeight: LINE_H, color: '#111827', absolutePosition: { x: pt(P.text.x), y: pt(P.text.y) }, width: pt(P.text.w)
+        });
+      }
+      if (P.table) {
+        var body = [P.table.head.map(function (h) { return { text: h, bold: true, color: '#ffffff', fillColor: '#1E3A5F' }; })];
+        P.table.rows.forEach(function (r) { body.push(r.map(function (c) { return { text: c }; })); });
+        content.push({ table: { headerRows: 1, widths: P.table.head.map(function () { return '*'; }), body: body }, fontSize: 14, absolutePosition: { x: pt(P.table.box.x), y: pt(P.table.box.y) }, width: pt(P.table.box.w) });
+      }
+      if (i < pages.length - 1) content.push({ text: '', pageBreak: 'after' });
+    });
+    return { pageSize: { width: SLIDE_W * PT, height: SLIDE_H * PT }, pageMargins: [0, 0, 0, 0], content: content, images: images, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
+  }
+
+  function pdfDocOf(doc, opts) { return FaDocRender.toPdfmake(doc); }
+
+  function pdfBytes(input, opts) {
+    var pdfmake = opts && opts.libs && opts.libs.pdfmake;
+    if (!pdfmake || typeof pdfmake.createPdf !== 'function') {
+      return Promise.reject(new Error('pdf 需要 pdfmake（opts.libs.pdfmake）；未注入時不會改走外部程式'));
+    }
+    var fonts = fontsOf(opts);
+    var isSlides = input && input.slides && !input.blocks;
+    var def = isSlides ? pdfSlidesOf(input, opts) : pdfDocOf(input, opts);
+    if (!isSlides) { def.defaultStyle = Object.assign({}, def.defaultStyle || {}, { font: fonts.latin }); def.language = langOf(opts); }
+    return new Promise(function (resolve, reject) {
+      try {
+        pdfmake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); });
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function render(kind, input, opts) {
+    try {
+      if (kind === 'docx') return Promise.resolve(docxBytes(input, opts || {}));
+      if (kind === 'pdf') return pdfBytes(input, opts || {});
+      if (kind === 'pptx') return pptxBytes(input, opts || {});
+      return Promise.reject(new Error('未知的輸出格式：' + kind + '（可用：docx、pdf、pptx）'));
+    } catch (e) { return Promise.reject(e); }
+  }
+
+  return { render: render, zipStore: zipStore, crc32: crc32, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf, layoutSlides: layoutSlides, paginateSlide: paginateSlide, fitSize: fitSize, itemsHeight: itemsHeight, SLIDE_W: SLIDE_W, SLIDE_H: SLIDE_H, FONT_MIN: FONT_MIN, FONT_MAX: FONT_MAX };
+});
+
+}).call(null, undefined, holder);
+return holder.FaDocOffice;
+})();
+/* DOCOFFICE-END */
 /* ARTOUT-BEGIN */
 const FaArticleOutline = (function () {
 const holder = {};
@@ -129215,6 +129539,19 @@ ${fnData.code}
         if (sub === 'close') { this._pySqlHandles.delete(String(a.db)); await h.close(); return { ok: true }; }
         throw new Error('不認得的 sqlite 操作：' + sub);
     }
+    // Python 的 pptx／docx／reportlab 墊片（renderer/src/pybridge/pptx、docx、reportlab）送來的文件模型 → 內建產生器 FaDocOffice.render → base64 位元組。
+    // pptx／pdf 才需要 CDN 函式庫（PptxGenJS、pdfmake＋CJK 字型）；docx 純內建，不載入任何函式庫。
+    async _pyBridgeDocgen(a) {
+        const kind = String(a.kind || '');
+        const libs = {};
+        if (kind === 'pptx') { await _faLoadScriptOnce(FA_ASSET_URLS.jszip); await _faLoadScriptOnce(FA_ASSET_URLS.pptxgenjs); libs.PptxGenJS = window.PptxGenJS; }
+        else if (kind === 'pdf') { await _faLoadScriptOnce(FA_ASSET_URLS.pdfmake); await _faLoadScriptOnce(FA_ASSET_URLS.pdfmakeFonts); await _faEnsureCjkFontRegistered(); libs.pdfmake = window.pdfMake; }
+        // pdf 只能用宿主已註冊的 CJK 字型（_faEnsureCjkFontRegistered 註冊為 NotoSansTC）；腳本指定的字名（如微軟正黑體）在這裡沒有字圖，改用註冊名
+        const fonts = kind === 'pdf' ? { latin: 'NotoSansTC', eastAsia: 'NotoSansTC', mono: 'NotoSansTC' } : (a.fonts || {});
+        const bytes = await FaDocOffice.render(kind, a.model || {}, { libs, fonts, lang: a.lang || 'zh-TW' });
+        return { b64: _faU8ToB64(bytes), size: bytes.length };
+    }
+
     async _pyBridgeDispatch(op, a, ctx) {
         const BC = BROWSER_CONTROL_TOOL_NAMES;
         const SEL = (s) => JSON.stringify(String(s || 'body'));
@@ -129248,6 +129585,7 @@ ${fnData.code}
         if (op === 'sim.note') { if (!this._pyBridgeSimSet) this._pyBridgeSimSet = new Set(); this._pyBridgeSimSet.add(String(a.api || '?')); return true; }
         if (op.indexOf('fs.') === 0) return await this._pyBridgeFs(op.slice(3), a);
         if (op.indexOf('sqlite.') === 0) return await this._pyBridgeSqlite(op.slice(7), a);
+        if (op === 'docgen.render') return await this._pyBridgeDocgen(a || {});
         if (op.indexOf('swap.') === 0) return await this._pyBridgeSwap(op.slice(5), a || {});
         if (op === 'pw.status') {
             const r = await this._bcCall('ping', {}, 10000);
