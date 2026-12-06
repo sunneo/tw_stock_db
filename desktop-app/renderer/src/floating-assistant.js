@@ -113449,9 +113449,9 @@ class FloatingAssistant {
         // 業務邏輯指令一律由外部（index.html）呼叫register_slash_command()掛進來。
         this.slashCommands = new Map();
         try { this._envInit(); } catch (_) { /* 環境偵測失敗就照舊 */ }
-        // 原生路線自我測試。/llama-selftest＝生成測試（在目前的路線鏈上問一題，會載入已安裝的模型；桌面版才註冊）；/selftest＝只偵測（不下載、不生成）。
+        // 原生路線自我測試。/llama-selftest＝生成測試（在目前的路線鏈上問一題，會載入已安裝的模型；兩版都註冊，網頁版只回報沒有原生路線）；/selftest＝只偵測（不下載、不生成）。
         // 兩者結果都在對話框，有「複製結果」按鈕，可以貼回給開發者。
-        if (typeof window !== 'undefined' && window.desktopAPI) this.register_slash_command('/llama-selftest', '', '原生路線自我測試：在目前的路線鏈上問一題，顯示路線、GPU、首 token、tok/s 與回答（會載入已安裝的模型）。結果可複製。', () => this._nativeSelfTest());
+        this.register_slash_command('/llama-selftest', '', '原生路線自我測試：在目前的路線鏈上問一題，顯示路線、GPU、首 token、tok/s 與回答（桌面版會載入已安裝的模型；網頁版沒有原生路線，只回報這一點）。結果可複製。', () => this._nativeSelfTest());
         this.register_slash_command('/selftest', '', '路線偵測（只偵測，不下載、不生成）：GPU、CUDA 預檢、llama／OpenVINO 安裝狀態、不能用的路線與建議。結果可複製。', () => this._selfTestSlash());
         this.register_slash_command('/unit-catalog', '[json]',
             '把這個程式已登記的工具轉成「單元目錄」（每個工具一個單元：參數與型別、副作用、可用性、信任等級），顯示評量統計；加 json 會把完整目錄存成檔案。是讓離線小模型組合行為的第一步，設計見 DESIGN.unit-catalog.md。',
@@ -163956,6 +163956,17 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             if (!j || !j.ok) throw new Error((j && j.error) || (p + ' 失敗'));
             return j;
         };
+        // 自我測試（this._nativeNoInstall）：只用已經安裝好的路線，沒有安裝就直接失敗換下一條，絕不下載。
+        if (this._nativeNoInstall) {
+            const st = await (await fetch(base + (R.kind === 'ov' ? '/ov/status' : '/llama/status'))).json();
+            const has = R.kind === 'ov'
+                ? !!(st && st.ready && st.models && st.models[modelId] && st.models[modelId].installed)
+                : !!(st && st.variants && st.variants[R.variant] && st.models && st.models[modelId] && st.models[modelId].installed);
+            if (!has) throw new Error('未安裝（第一次使用時才會自動下載；自我測試不下載）');
+            if (R.kind === 'ov') await post('/ov/model', { modelId }); else await post('/llama/model', { modelId });
+            this._nativeReady[key] = true;
+            return;
+        }
         if (R.kind === 'ov') await post('/ov/model', { modelId });
         else { await post('/llama/install', { variant: R.variant }); await post('/llama/model', { modelId }); }
         this._nativeReady[key] = true;
@@ -164043,7 +164054,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let r = null;
         try {
             const model = FaVlm.byId('qwen3-0.6b');
+            this._nativeNoInstall = true;
+            try {
             r = await this._nativeTryGenerate(model, { messages: [{ role: 'user', content: '台灣的首都是哪裡？' }], maxTokens: 256, deterministic: true }, { log: (m) => logs.push(String(m)) });
+            } finally { this._nativeNoInstall = false; }
         } catch (e) { logs.push(String((e && e.message) || e)); }
         const gpu = this._nativeVendorInfo || {};
         const report = [

@@ -602,3 +602,10 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - GUI 檢查：Configure（含隱藏窗格的 textContent）與可見頁面文字中 `WebNN`、`NPU`、`前往` 出現次數皆為 0。
 - 斜線指令：`/llama-selftest`（桌面版）與 `/selftest`（兩版都有）用 `register_slash_command` 註冊，輸入 `/` 會列在選單中。兩者結果都在對話框，有「複製結果」按鈕。`/llama-selftest` 會載入已安裝的模型，所以 GUI 檢查時沒有實際執行（新的設定檔沒有模型，可能觸發下載）；`/selftest` 只偵測，已實際執行並截圖確認。
 - 建置：`npm run build:assistant` 重建 bundle（renderer 的 floating-assistant.js、.min.js、update-manifest.json、web-lazy）。
+
+### 斜線指令攔截與 /llama-selftest 不下載（2026-12-06）
+- Kepler（v645）上打 /llama-selftest 被當成一般對話送給 AI：原因是 v645 沒有這個註冊（斜線指令只在 v645 之後的版本存在），送出路徑 `sendMessage` 找不到指令就走 AI。本版的攔截在 AI 呼叫之前（`firstToken` 在 `slashCommands` 找到就直接執行、return），不會送出模型請求。
+- /llama-selftest 改為兩版都註冊（網頁版只回報沒有原生路線，不載入任何模型）。
+- /llama-selftest 原本會呼叫 `_nativeEnsure`，那會直接 POST `/llama/install` 與 `/ov/model` 下載，沒有問使用者。現在自我測試期間（`_nativeNoInstall`）只用已安裝的路線，未安裝的回報「未安裝（第一次使用時才會自動下載；自我測試不下載）」並換下一條路線。
+- GUI 檢查（桌面版）：送出 /llama-selftest 後，請求紀錄只有 GET /llama/gpu、/ov/status、/llama/status，POST 為 0；對話框有「複製結果」按鈕；沒有 AI 或服務商請求。/selftest 同樣只偵測。網頁版 GUI 沒有在這個環境實測（沒有可用的網頁部署）。
+- 指令清單（只列已確認在斜線選單中的）：/llama-selftest、/selftest。
