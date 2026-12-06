@@ -1,19 +1,22 @@
 /*
- * 統一的 Office／PDF 輸出入口（UMD，桌面版與網頁版共用）：把「文件模型」或「投影片規格」變成檔案位元組。
+ * 統一的 Office／PDF 輸出入口（UMD，桌面版與網頁版共用）：把「文件模型」或「投影片模型」變成檔案位元組。
  *
  *   render(kind, input, opts)  →  Promise<Uint8Array>
- *     kind = 'docx'：input＝文件模型（同 docgen_render.js）。純內建：toDocxParts ＋ 內建 STORE 型 zip 寫入器。
- *                    不需要 JSZip、Python、LibreOffice、Word，離線可用。
- *     kind = 'pdf' ：input＝文件模型。toPdfmake ＋ 呼叫端注入的 pdfmake（opts.libs.pdfmake，需已註冊 CJK 字型）。
- *     kind = 'pptx'：input＝{ title, slides:[{ title, lines:[字串], notes? }] }。注入的 PptxGenJS（opts.libs.PptxGenJS）。
+ *     kind = 'docx'：input＝文件模型（同 docgen_render.js，區塊可含 {t:'img', data, w?, h?}）。純內建，離線可用。
+ *     kind = 'pdf' ：input＝文件模型 → toPdfmake；input＝投影片模型（有 slides、沒有 blocks）→ 每張投影片一頁。
+ *                    需要注入的 pdfmake（opts.libs.pdfmake，需已註冊 CJK 字型）。
+ *     kind = 'pptx'：input＝投影片模型。需要注入的 PptxGenJS（opts.libs.PptxGenJS）。
+ *
+ *   投影片模型：{ title, slides:[{ title, lines:[字串], notes?, image?: { data, … }, table?: { head:[], rows:[[]] } }] }
+ *     image.data＝Uint8Array／ArrayBuffer／base64／data: 網址（PNG 或 JPEG）。
+ *     版面（英吋，16:9 寬螢幕）：有圖時圖在左框 IMG（等比例置中），文字在右框 TXT，表格在右框下方 TBL；
+ *     沒有圖時文字用全寬 TXT_FULL，表格在其下方。pptx 與 pdf 共用同一組座標，所以兩邊位置一致。
  *
  *   opts.fonts  = { latin, eastAsia, mono }   三個字體欄位，預設皆為「Microsoft JhengHei」（微軟正黑體）
  *   opts.lang   = 語言標籤，預設 'zh-TW'
- *   opts.libs   = { pdfmake?, PptxGenJS? }    只有 pdf／pptx 需要；缺少時回傳明確錯誤（不假裝成功）
+ *   opts.libs   = { pdfmake?, PptxGenJS? }    缺少時回傳明確錯誤（不改走外部程式）
  *
- *   zipStore(files)  →  Uint8Array            files = [{ name, data: 字串或 Uint8Array }]，不壓縮（STORE）的 zip
- *
- * 字型與語言只是「預設值」，呼叫端可覆寫；沒有任何路徑會呼叫外部程式。
+ *   zipStore(files) → Uint8Array；crc32(bytes)：內建 zip（STORE）寫入器，對外匯出。
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
@@ -23,6 +26,16 @@
 
   var DEFAULT_FONT = 'Microsoft JhengHei';
   var DEFAULT_FONTS = { latin: DEFAULT_FONT, eastAsia: DEFAULT_FONT, mono: DEFAULT_FONT };
+  // 投影片版面（英吋）：兩邊（pptx 與 pdf）共用
+  var LAYOUT = {
+    W: 13.333, H: 7.5,
+    TITLE: { x: 0.6, y: 0.4, w: 12.1, h: 1.0 },
+    IMG: { x: 0.6, y: 1.6, w: 6.4, h: 5.2 },
+    TXT: { x: 7.2, y: 1.6, w: 5.5, h: 2.6 },
+    TXT_FULL: { x: 0.6, y: 1.6, w: 12.1, h: 2.6 },
+    TBL: { x: 7.2, y: 4.5, w: 5.5, h: 2.4 },
+    TBL_FULL: { x: 0.6, y: 4.5, w: 12.1, h: 2.4 }
+  };
 
   function fontsOf(opts) {
     var f = (opts && opts.fonts) || {};
@@ -92,8 +105,9 @@
   function docxBytes(doc, opts) {
     var fonts = fontsOf(opts), lang = langOf(opts);
     var parts = FaDocRender.toDocxParts(doc);
-    // 字體與語言：toDocxParts 寫死 Calibri／Microsoft JhengHei、en-US，這裡換成呼叫端指定的值
+    // 字體與語言：toDocxParts 寫死 Calibri／Microsoft JhengHei、en-US，這裡換成呼叫端指定的值（只動文字部件，二進位圖片不動）
     Object.keys(parts).forEach(function (k) {
+      if (typeof parts[k] !== 'string') return;
       parts[k] = parts[k]
         .replace(/w:ascii="Calibri"/g, 'w:ascii="' + fonts.latin + '"')
         .replace(/w:hAnsi="Calibri"/g, 'w:hAnsi="' + fonts.latin + '"')
@@ -104,21 +118,20 @@
     return zipStore(files);
   }
 
-  // ───────── pdf ─────────
-  function pdfBytes(doc, opts) {
-    var pdfmake = opts && opts.libs && opts.libs.pdfmake;
-    if (!pdfmake || typeof pdfmake.createPdf !== 'function') {
-      return Promise.reject(new Error('pdf 需要 pdfmake（opts.libs.pdfmake）；未注入時不會改走外部程式'));
+  // ───────── 投影片共用版面 ─────────
+  // 每張投影片轉成 {title, lines, image:{dataUrl, x, y, w, h}|null, table:{head,rows}|null, textBox, tableBox}（英吋）
+  function slideLayout(sl) {
+    var out = { title: sl.title ? String(sl.title) : '', lines: (sl.lines || []).map(String), notes: sl.notes ? String(sl.notes) : '', image: null, table: null };
+    out.textBox = sl.image ? LAYOUT.TXT : LAYOUT.TXT_FULL;
+    out.tableBox = sl.image ? LAYOUT.TBL : LAYOUT.TBL_FULL;
+    if (sl.image) {
+      var im = FaDocRender.imgOf(sl.image);
+      if (!im) throw new Error('投影片「' + (sl.title || '') + '」的圖片格式不支援（只認 PNG、JPEG）');
+      var f = FaDocRender.fitBox(im.w, im.h, LAYOUT.IMG.w, LAYOUT.IMG.h);
+      out.image = { dataUrl: im.dataUrl, w: f.w, h: f.h, x: LAYOUT.IMG.x + (LAYOUT.IMG.w - f.w) / 2, y: LAYOUT.IMG.y + (LAYOUT.IMG.h - f.h) / 2 };
     }
-    var fonts = fontsOf(opts);
-    var def = FaDocRender.toPdfmake(doc);
-    def.defaultStyle = Object.assign({}, def.defaultStyle || {}, { font: fonts.latin });
-    def.language = langOf(opts);
-    return new Promise(function (resolve, reject) {
-      try {
-        pdfmake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); });
-      } catch (e) { reject(e); }
-    });
+    if (sl.table && Array.isArray(sl.table.rows)) out.table = { head: (sl.table.head || []).map(String), rows: sl.table.rows.map(function (r) { return r.map(function (c) { return String(c == null ? '' : c); }); }) };
+    return out;
   }
 
   // ───────── pptx ─────────
@@ -132,14 +145,56 @@
     pres.layout = 'LAYOUT_WIDE';
     pres.lang = langOf(opts);
     (spec.slides || []).forEach(function (sl) {
-      var s = pres.addSlide();
-      if (sl.title) s.addText(String(sl.title), { x: 0.6, y: 0.4, w: 12.1, h: 1.0, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
-      var lines = (sl.lines || []).map(function (t) { return { text: String(t), options: { bullet: true, breakLine: true } }; });
-      if (lines.length) s.addText(lines, { x: 0.6, y: 1.6, w: 12.1, h: 5.4, fontFace: fonts.eastAsia, fontSize: 20, color: '111827', valign: 'top' });
-      if (sl.notes) s.addNotes(String(sl.notes));
+      var L = slideLayout(sl), s = pres.addSlide();
+      if (L.title) s.addText(L.title, { x: LAYOUT.TITLE.x, y: LAYOUT.TITLE.y, w: LAYOUT.TITLE.w, h: LAYOUT.TITLE.h, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
+      if (L.image) s.addImage({ data: L.image.dataUrl, x: L.image.x, y: L.image.y, w: L.image.w, h: L.image.h });
+      if (L.lines.length) s.addText(L.lines.map(function (t) { return { text: t, options: { bullet: true, breakLine: true } }; }), Object.assign({ fontFace: fonts.eastAsia, fontSize: 20, color: '111827', valign: 'top' }, L.textBox));
+      if (L.table) {
+        var rows = [L.table.head.map(function (h) { return { text: h, options: { bold: true, color: 'FFFFFF', fill: { color: '1E3A5F' } } }; })];
+        L.table.rows.forEach(function (r) { rows.push(r.map(function (c) { return { text: c, options: {} }; })); });
+        s.addTable(rows, Object.assign({ fontFace: fonts.eastAsia, fontSize: 14, color: '111827', border: { type: 'solid', color: 'D1D5DB', pt: 0.75 } }, L.tableBox));
+      }
+      if (L.notes) s.addNotes(L.notes);
     });
     return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) {
       return out instanceof Uint8Array ? out : new Uint8Array(out);
+    });
+  }
+
+  // ───────── pdf ─────────
+  function pdfDocOf(doc, opts) { return FaDocRender.toPdfmake(doc); }
+  // 投影片 → pdfmake：每張投影片一頁（960×540 pt＝13.333×7.5 英吋），座標與 pptx 相同（英吋×72）
+  function pdfSlidesOf(spec, opts) {
+    var fonts = fontsOf(opts), pt = function (inch) { return inch * 72; };
+    var content = [], images = {}, n = 0, slides = spec.slides || [];
+    slides.forEach(function (sl, i) {
+      var L = slideLayout(sl);
+      if (L.title) content.push({ text: L.title, absolutePosition: { x: pt(LAYOUT.TITLE.x), y: pt(LAYOUT.TITLE.y) }, width: pt(LAYOUT.TITLE.w), fontSize: 30, bold: true, color: '#1E3A5F' });
+      if (L.image) { var nm = 'img' + (++n); images[nm] = L.image.dataUrl; content.push({ image: nm, width: pt(L.image.w), height: pt(L.image.h), absolutePosition: { x: pt(L.image.x), y: pt(L.image.y) } }); }
+      if (L.lines.length) content.push({ ul: L.lines, fontSize: 20, color: '#111827', absolutePosition: { x: pt(L.textBox.x), y: pt(L.textBox.y) }, width: pt(L.textBox.w) });
+      if (L.table) {
+        var body = [L.table.head.map(function (h) { return { text: h, bold: true, color: '#ffffff', fillColor: '#1E3A5F' }; })];
+        L.table.rows.forEach(function (r) { body.push(r.map(function (c) { return { text: c }; })); });
+        content.push({ table: { headerRows: 1, widths: L.table.head.map(function () { return '*'; }), body: body }, fontSize: 14, absolutePosition: { x: pt(L.tableBox.x), y: pt(L.tableBox.y) }, width: pt(L.tableBox.w) });
+      }
+      if (i < slides.length - 1) content.push({ text: '', pageBreak: 'after' });
+    });
+    return { pageSize: { width: pt(LAYOUT.W), height: pt(LAYOUT.H) }, pageMargins: [0, 0, 0, 0], content: content, images: images, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
+  }
+
+  function pdfBytes(input, opts) {
+    var pdfmake = opts && opts.libs && opts.libs.pdfmake;
+    if (!pdfmake || typeof pdfmake.createPdf !== 'function') {
+      return Promise.reject(new Error('pdf 需要 pdfmake（opts.libs.pdfmake）；未注入時不會改走外部程式'));
+    }
+    var fonts = fontsOf(opts);
+    var isSlides = input && input.slides && !input.blocks;
+    var def = isSlides ? pdfSlidesOf(input, opts) : pdfDocOf(input, opts);
+    if (!isSlides) { def.defaultStyle = Object.assign({}, def.defaultStyle || {}, { font: fonts.latin }); def.language = langOf(opts); }
+    return new Promise(function (resolve, reject) {
+      try {
+        pdfmake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); });
+      } catch (e) { reject(e); }
     });
   }
 
@@ -152,5 +207,5 @@
     } catch (e) { return Promise.reject(e); }
   }
 
-  return { render: render, zipStore: zipStore, crc32: crc32, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf };
+  return { render: render, zipStore: zipStore, crc32: crc32, LAYOUT: LAYOUT, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf, slideLayout: slideLayout };
 });
