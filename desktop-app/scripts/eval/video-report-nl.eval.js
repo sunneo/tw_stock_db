@@ -135,7 +135,8 @@ return (async function () {
   // D) 存取點裡沒有影片（影片只在子資料夾，且沒說遞迴）→ 明確的「沒有找到影片」，不是完成，也沒有檔案
   s0 = lines.length;
   await window.desktopAPI.roots.addByPath(OUT + '/data/empty', 'vr-nl-empty').catch(() => {});
-  const pD = cmd.handler('把 fap "vr-nl-empty" 的影片轉成逐字稿 pdf', fa).catch((e) => 'threw: ' + String((e && e.message) || e));
+  // 這一步有明確輸出位置：否則工具會先跳「輸出到哪裡？」的卡片（在掃描輸入之前），評估檔沒有去點它就會卡住
+  const pD = cmd.handler('把 fap "vr-nl-empty" 的影片轉成逐字稿 pdf，輸出到 fap:vr-nl-empty/out', fa).catch((e) => 'threw: ' + String((e && e.message) || e));
   await sleep(2500);
   const seg = lines.slice(s0);
   await step('D_no_videos_warning', { warned: seg.some((l) => l.indexOf('沒有找到影片') >= 0), claimedComplete: seg.some((l) => l.indexOf('影片報告完成') >= 0), lines: seg.slice(-6), handler: await settle(pD) });

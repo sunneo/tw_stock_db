@@ -102,7 +102,7 @@ function diagnoseEnv(o) {
   const py = resolvePython(o && o.python);
   return {
     platform: process.platform, arch: process.arch, osRelease: os.release(), node: process.version,
-    python: py.found ? { cmd: py.cmd, path: py.cmd, version: py.probe.version } : { cmd: null, reason: '找不到 Python（試過：' + py.tried.map(function (t) { return t.cmd + '→' + (t.reason || '') ; }).join('；') + '）' },
+    python: py.cmd ? { cmd: py.cmd, path: py.cmd, version: py.probe.version } : { cmd: null, reason: '找不到 Python（試過：' + py.tried.map(function (t) { return t.cmd + '→' + (t.reason || '') ; }).join('；') + '）' },
     ffmpeg: probeCmd('ffmpeg', ['-version']),
     ffprobe: probeCmd('ffprobe', ['-version']),
     soffice: locateSoffice(o && o.soffice),

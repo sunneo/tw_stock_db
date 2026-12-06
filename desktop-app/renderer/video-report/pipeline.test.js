@@ -34,6 +34,13 @@ check('LibreOffice 找不到：寫出試過哪些名稱與原因（不啟動任�
   assert.ok(r.tried.length >= 2);
 });
 
+check('Python 找到時要回報找到（回歸：先前 py.found 永遠是 undefined，會誤判成找不到）', function () {
+  // 用目前跑測試的 node 執行檔當 Python：一定找得到
+  const env = P.diagnoseEnv({ python: process.execPath, soffice: '/fa-no-such-dir/soffice' });
+  assert.strictEqual(env.python.cmd, process.execPath, '找到的 Python 要回報路徑');
+  assert.ok(env.python.version, '找到的 Python 要有版本');
+});
+
 check('診斷環境：一定有平台、架構、Node 版本，工具欄位都有值（找到或找不到原因）', function () {
   const env = P.diagnoseEnv({ python: 'fa-no-such-python-zz9', soffice: '/fa-no-such-dir/soffice' });
   assert.strictEqual(env.platform, process.platform);
