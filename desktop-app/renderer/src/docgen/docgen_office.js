@@ -20,7 +20,8 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
-  else root.FaDocOffice = factory(root.FaDocRender);
+  // 嵌入 floating-assistant.js 時 self 是 holder，FaDocRender 是外層 const（見 embed-code-ui.js 的 DOCOFFICE 區塊）；獨立載入時走全域
+  else root.FaDocOffice = factory(typeof FaDocRender !== 'undefined' ? FaDocRender : root.FaDocRender);
 })(typeof self !== 'undefined' ? self : this, function (FaDocRender) {
   'use strict';
 
