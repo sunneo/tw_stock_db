@@ -7,7 +7,7 @@
 # Calibri 沒有中文字，會退到別的字體、行高算錯，文字就疊在一起。這裡一律明確指定中文字體：
 # 拉丁、東亞、複合（cs）三個欄位都用同一個字體，語言 zh-TW，不寫負的 charset。
 # 文字框：依字數自動縮小字級（最小 MIN_SIZE），還放不下就分頁（續頁沿用同一張關鍵影格）；行距 LINE_SPACING。
-import json, os, re, subprocess, sys
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.enum.text import MSO_ANCHOR
@@ -226,9 +226,49 @@ def build_docx(plan, slides, out_path):
 
 
 # ---------- pdf ----------
+def _lo_pids(marker):
+    # 找出命令列含有 marker（本次轉檔專用的 LibreOffice 設定檔資料夾名）的行程。不會碰使用者自己開的 LibreOffice。
+    pids = []
+    if os.name == "nt":
+        ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ('*' + $env:FA_LO_MARK + '*') } | ForEach-Object { $_.ProcessId }"
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                           env=dict(os.environ, FA_LO_MARK=marker))
+        pids = [int(x) for x in r.stdout.split() if x.strip().isdigit()]
+    else:
+        r = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and marker in parts[1] and parts[0].isdigit():
+                pids.append(int(parts[0]))
+    return [p for p in pids if p != os.getpid()]
+
+
+def _kill_lo(marker):
+    # 殺掉本次轉檔留下的 LibreOffice 行程（含 soffice.bin 子行程）；回傳殺掉的數量
+    pids = _lo_pids(marker)
+    for p in pids:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p)], capture_output=True)
+        else:
+            try:
+                os.kill(p, 9)
+            except OSError:
+                pass
+    return len(pids)
+
+
 def pptx_to_pdf(pptx_path, out_dir, soffice):
-    # LibreOffice 無頭轉檔；輸出檔名與 pptx 同名（.pdf）
-    subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", out_dir, pptx_path], check=True, timeout=600)
+    # LibreOffice 無頭轉檔；輸出檔名與 pptx 同名（.pdf）。
+    # 用獨立的設定檔資料夾（-env:UserInstallation），結束後只清掉這個設定檔的行程，不碰使用者自己的 LibreOffice。
+    profile_dir = tempfile.mkdtemp(prefix="fa-lo-")
+    marker = os.path.basename(profile_dir)
+    try:
+        cmd = [soffice, "-env:UserInstallation=" + pathlib.Path(profile_dir).as_uri(), "--headless", "--norestore",
+               "--convert-to", "pdf", "--outdir", out_dir, pptx_path]
+        subprocess.run(cmd, check=True, timeout=600, stdin=subprocess.DEVNULL, capture_output=True)
+    finally:
+        _kill_lo(marker)
+        shutil.rmtree(profile_dir, ignore_errors=True)
     return os.path.join(out_dir, os.path.splitext(os.path.basename(pptx_path))[0] + ".pdf")
 
 

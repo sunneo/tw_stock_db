@@ -58,4 +58,13 @@ test('產生套件：檔案齊全、有清單，已有內容時拒絕覆寫', fu
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('doctor 不啟動 LibreOffice（避免留下 soffice.bin）', function () {
+  const doctorSrc = fs.readFileSync(path.join(__dirname, 'doctor.js'), 'utf8');
+  assert.ok(!/probe\(\s*soffice\s*,/.test(doctorSrc), 'doctor.js 不可以用 probe 啟動 soffice');
+  const doctor = require('./doctor.js');
+  assert.strictEqual(doctor.locateSoffice(path.join(os.tmpdir(), 'no-such-soffice-xyz.exe')), null);
+  const self = doctor.locateSoffice(process.execPath);
+  assert.strictEqual(self, process.execPath, '找得到的絕對路徑應回傳該路徑（只看檔案，不執行）');
+});
+
 console.log('kit-manifest: ' + passed + ' 項通過');
