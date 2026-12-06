@@ -347,10 +347,11 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     const diag = {
       kind: 'desktop',
       env: { platform: 'linux', arch: 'x64', osRelease: '6.1', node: 'v22.0.0',
-        python: { cmd: null, reason: '找不到 Python（試過：python3→找不到指令；python→找不到指令）' },
-        ffmpeg: { cmd: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', version: 'ffmpeg version 6.1' },
-        ffprobe: { cmd: 'ffprobe', found: false, path: null, reason: '找不到指令（PATH 上沒有這個名稱）' },
-        soffice: { cmd: null, found: false, path: null, reason: '找不到 LibreOffice（試過：soffice、libreoffice）' } },
+        afterFailure: {
+          python: { cmd: null, reason: '找不到 Python（試過：python3→找不到指令；python→找不到指令）' },
+          ffmpeg: { cmd: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', version: 'ffmpeg version 6.1' },
+          ffprobe: { cmd: 'ffprobe', found: false, path: null, reason: '找不到指令（PATH 上沒有這個名稱）' },
+          soffice: { cmd: null, found: false, path: null, reason: '找不到 LibreOffice（試過：soffice、libreoffice）' } } },
       items: [{ name: 'a 中文.mp4', ok: false, error: 'build_report.py 結束碼 1：boom', videoPath: '/tmp/a 中文.mp4',
         diag: { failedStage: 'build', exitCode: 1, stderr: 'boom', stages: [{ name: 'probe', ok: true, ms: 12 }, { name: 'build', ok: false, ms: 900, error: 'build_report.py 結束碼 1：boom', exitCode: 1 }] } }]
     };

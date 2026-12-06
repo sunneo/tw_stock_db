@@ -193,12 +193,15 @@
     var env = d && d.env;
     if (env) {
       out.push('作業系統：' + env.platform + ' ' + env.arch + '（' + (env.osRelease || '?') + '），Node ' + (env.node || '?'));
-      out.push('Python：' + toolText(env.python));
-      out.push('ffmpeg：' + toolText(env.ffmpeg));
-      out.push('ffprobe：' + toolText(env.ffprobe));
-      out.push('LibreOffice（soffice）：' + toolText(env.soffice));
-    } else {
-      out.push('環境：沒有取得（流程還沒開始就失敗，或沒有進到轉換）');
+      // 工具路徑只在「實際執行失敗之後」才補上（失敗原因的補充，不是執行前的條件）
+      var af = env.afterFailure;
+      if (af) {
+        out.push('失敗後補充的工具狀態：');
+        out.push('  Python：' + toolText(af.python));
+        out.push('  ffmpeg：' + toolText(af.ffmpeg));
+        out.push('  ffprobe：' + toolText(af.ffprobe));
+        out.push('  LibreOffice（soffice）：' + toolText(af.soffice));
+      }
     }
     ((i.scan && i.scan.inputs) || []).forEach(function (x) {
       out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（網頁版瀏覽器看不到真實路徑）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');

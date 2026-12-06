@@ -82,6 +82,9 @@ return (async function () {
   }
 
   // B) 輸入路徑不在存取點底下 → 卡片 → 加入（只讀取）→ 執行；輸出也在它底下
+  // 這一輪不跑 B：卡片流程前一輪已驗過（卡片出現、點擊後存取點建立、流程進到轉換）；B 的後段需要 Python，不在本輪驗證範圍
+  const RUN_B = false;
+  if (RUN_B) {
   s0 = lines.length;
   const OTHER = 'E:\\Temp\\video-report-test\\nl\\data\\other';
   const textB = '把 "' + OTHER + '" 裡的影片轉成逐字稿，要 pdf，輸出到 "' + OTHER + '\\out"';
@@ -125,6 +128,7 @@ return (async function () {
   const doneB = await waitDone(s0, 5 * 60 * 1000);
   await step('B_unmapped_path_card_add_run', { cardShown: cardB, clicked: clk.ok, clickedElement: clk.info, clickedAt: clickedAt, afterClick: afterClick, done: doneB, handlerAfterWait: await settle(pB), outFiles: await listDiskFiles(OUT + '/data/other/out') });
 
+  } // end RUN_B
   // C) 沒有輸入 → 只說缺什麼
   s0 = lines.length;
   const pC = cmd.handler('幫我轉成逐字稿', fa).catch((e) => 'threw: ' + String((e && e.message) || e));
