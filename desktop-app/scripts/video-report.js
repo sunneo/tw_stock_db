@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const batch = require('../renderer/src/media/video_report_batch_core.js');
-const { processVideo } = require('./video-report/pipeline.js');
+const { processVideo } = require('../renderer/video-report/pipeline.js');
 
 function argList(args, name) { const out = []; for (let i = 0; i < args.length; i++) { if (args[i] === name && args[i + 1] !== undefined) out.push(args[i + 1]); } return out; }
 function flag(args, name) { return args.indexOf(name) >= 0; }
@@ -30,7 +30,19 @@ function listEntries(dir, recursive) {
 
 function main() {
   const args = process.argv.slice(2);
-  const inputs = args.filter(function (a, i) { return !a.startsWith('--') && (i === 0 || !['--out', '--prompt', '--python', '--soffice'].includes(args[i - 1])); });
+  const VALUE_OPTS = ['--out', '--prompt', '--python', '--soffice', '--only', '--skip', '--model', '--device', '--compute', '--language'];
+  const inputs = args.filter(function (a, i) { return !a.startsWith('--') && (i === 0 || !VALUE_OPTS.includes(args[i - 1])); });
+  if (flag(args, '--doctor')) {
+    const doctor = require('./video-report/doctor.js');
+    const rows = doctor.checkAll({ python: valueOf(args, '--python', 'python'), soffice: valueOf(args, '--soffice', 'soffice') });
+    console.log(doctor.formatReport(rows));
+    process.exitCode = rows.some((r) => r.status !== '有') ? 1 : 0;
+    return;
+  }
+  const whisper = {
+    model: valueOf(args, '--model', 'base'), device: valueOf(args, '--device', 'auto'), compute: valueOf(args, '--compute', 'auto'),
+    language: valueOf(args, '--language', 'auto'), noMultilingual: flag(args, '--no-multilingual')
+  };
   if (!inputs.length) { console.error('用法：node scripts/video-report.js <影片或資料夾> [--out 輸出資料夾] [--prompt "…"]'); process.exit(2); }
   const recursive = flag(args, '--recursive'), force = flag(args, '--force'), keepWork = flag(args, '--keep-work');
   const prompt = valueOf(args, '--prompt', '');
@@ -60,9 +72,15 @@ function main() {
   }
   if (!items.length) { console.error('輸入資料夾裡沒有影片'); process.exit(1); }
 
+  // 1-b. 名稱範圍（--only／--skip）：不在範圍的列為跳過，並寫明原因
+  const nameFilter = batch.filterByNames(items.filter(function (i) { return !i.error; }), { only: valueOf(args, '--only', ''), skip: valueOf(args, '--skip', '') });
+  const droppedNames = nameFilter.dropped.map(function (d) { return { name: d.name, reason: d.reason }; });
+  const keptSet = new Set(nameFilter.keep.map(function (i) { return i; }));
+  const kept = items.filter(function (i) { return i.error || keptSet.has(i); });
+
   // 2. 續跑判斷＋逐檔執行
   const sizeOf = function (p) { try { return fs.statSync(p).size; } catch (_) { return 0; } };
-  const runItems = items.map(function (it) {
+  const runItems = kept.map(function (it) {
     if (it.error) return { name: it.name, skipReason: null, fail: it.error };
     const base = it.rel.replace(/\.[^./\\]+$/, '').split('/').join(' - ');
     it.base = base;
@@ -83,7 +101,8 @@ function main() {
       const item = it.item;
       const r = processVideo(item.src, item.outDir, item.base, {
         python: python, soffice: soffice, work: path.join(item.outDir, '.work', item.base),
-        deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept
+        deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, whisper: whisper,
+        onLog: function (l) { console.log('  ' + l); }
       });
       if (!keepWork) {
         fs.rmSync(path.join(item.outDir, '.work', item.base), { recursive: true, force: true });
@@ -93,6 +112,7 @@ function main() {
     },
     function (line) { console.log(line); }
   ).then(function (summary) {
+    summary.skipped = droppedNames.concat(summary.skipped);
     console.log('\n' + batch.formatSummary(summary));
     if (summary.failed.length) process.exitCode = 1;
   });

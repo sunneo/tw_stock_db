@@ -98,6 +98,33 @@ check('formatSummary 列出成功、失敗、跳過', function () {
   assert.ok(s.includes('⏭ c.mp4（已完成）'));
 });
 
+check('名稱篩選：--only "2-*" 只留 2 開頭（比對不含副檔名的檔名）', function () {
+  const items = [{ name: '2-1 黃_字卡.mp4' }, { name: '1-4 Sight Words.mp4' }, { name: '2-29 x.mov' }, { name: '10-1 y.mp4' }];
+  const r = B.filterByNames(items, { only: '2-*' });
+  assert.deepStrictEqual(r.keep.map(x => x.name), ['2-1 黃_字卡.mp4', '2-29 x.mov']);
+  assert.strictEqual(r.dropped.length, 2);
+  assert.ok(r.dropped[0].reason.indexOf('--only') >= 0);
+});
+
+check('名稱篩選：--skip "0-*,1-*" 略過 0、1 開頭；多個樣式可用全形逗號', function () {
+  const items = [{ name: '0-1 a.mp4' }, { name: '1-4 b.mp4' }, { name: '2-1 c.mp4' }, { name: '1-1 d.mp4' }];
+  assert.deepStrictEqual(B.filterByNames(items, { skip: '0-*，1-*' }).keep.map(x => x.name), ['2-1 c.mp4']);
+  assert.deepStrictEqual(B.filterByNames(items, { skip: '0-*,1-*' }).dropped.map(x => x.reason), ['名稱符合 --skip', '名稱符合 --skip', '名稱符合 --skip']);
+});
+
+check('名稱篩選：skip 優先於 only；沒給樣式就全部保留', function () {
+  const items = [{ name: '2-1 a.mp4' }, { name: '2-2 b.mp4' }];
+  assert.deepStrictEqual(B.filterByNames(items, { only: '2-*', skip: '2-2*' }).keep.map(x => x.name), ['2-1 a.mp4']);
+  assert.strictEqual(B.filterByNames(items, {}).keep.length, 2);
+});
+
+check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要當一般字', function () {
+  assert.ok(B.matchesAny('a1.mp4', ['A?']));
+  assert.ok(B.matchesAny('x (1).mp4', ['x (1)']));
+  assert.ok(!B.matchesAny('x 1.mp4', ['x (1)']));
+  assert.ok(B.matchesAny('ab.mp4', ['a.b']) === false, '點是一般字元，不是任意字元');
+});
+
 (async function () {
   await checkAsync('runBatch 逐檔獨立：一支失敗不影響其他，跳過與進度正確', async function () {
     const progress = [];

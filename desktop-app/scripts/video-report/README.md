@@ -1,0 +1,108 @@
+# 影片報告（命令列）：影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf
+
+每支影片產出三個同名檔（pdf 由 pptx 經 LibreOffice 轉出，頁數＝投影片數）。
+入口是 `scripts/video-report.js`；單檔流程在 `renderer/video-report/pipeline.js`（放在 renderer/ 底下是為了熱更新能送到舊安裝版）。
+
+## 1. 要複製到遠端主機的檔案
+
+整個 `desktop-app/` 不用複製。只要下面這些（保持相對位置）：
+
+```
+scripts/video-report.js                     （命令列入口）
+scripts/video-report/doctor.js              （--doctor）
+scripts/video-report/requirements.txt
+renderer/video-report/pipeline.js           （單支流程）
+renderer/video-report/transcribe.py
+renderer/video-report/build_report.py
+renderer/video-report/video_report_core.js
+renderer/src/media/video_report_batch_core.js
+```
+
+`video_report_core.js` 與 `video_report_batch_core.js` 是純 JavaScript，不依賴其他檔案。`renderer/video-report/` 整個資料夾（含 run-one.js 與 test）是遠端需要的執行檔；熱更新也是送這個資料夾。
+
+## 2. 相依套件
+
+- **Node.js**（16 以上；本機測試用 v16.15.0）
+- **Python**（3.10 以上）加 `pip install -r scripts/video-report/requirements.txt`
+  - `faster-whisper`（逐字稿；第一次執行會下載模型到快取）
+  - `python-pptx`、`python-docx`（投影片與文件）
+  - `ctranslate2`（faster-whisper 的底層；用來偵測 CUDA）
+- **ffmpeg 與 ffprobe**（需要在 PATH 上）
+- **LibreOffice**（把 pptx 轉成 pdf；用 `--soffice` 指定路徑，Windows 預設會試 `C:/Program Files/LibreOffice/program/soffice.exe`）
+- **中文字體**：微軟正黑體（退路 PingFang TC、Noto Sans CJK TC）
+
+先跑環境檢查，它只列出缺的項目與安裝指令，不會自動安裝：
+
+```powershell
+node scripts/video-report.js --doctor --python python --soffice soffice
+```
+
+## 3. 跑一支
+
+```powershell
+node scripts/video-report.js "D:\影片\第1課.mp4" --out "D:\輸出" --python python --soffice soffice
+```
+
+## 4. 跑一批（資料夾）
+
+```powershell
+node scripts/video-report.js "D:\影片資料夾" --python python --soffice soffice
+```
+
+- 預設輸出到輸入資料夾底下的「逐字稿投影片報告」（它自己不會被當成輸入）。
+- 預設只掃第一層；`--recursive` 才遞迴。副檔名 mp4、mkv、mov、webm、avi。
+- 名稱範圍：`--only "2-*"` 只跑符合的；`--skip "0-*,1-*"` 略過符合的。比對的是不含副檔名的檔名，`*` 與 `?` 萬用，大小寫不分，多個樣式用逗號。被略過的會列在結尾的跳過清單，寫明原因。
+- 格式：`--prompt "要 pptx 和 pdf"`。關鍵字判讀：pptx／ppt／簡報／投影片；docx／word／文件；pdf。都沒提就三個都產；只要 pdf 會先產 pptx 並保留（`--drop-pptx` 改成刪掉中間檔）。
+
+## 5. 逐字稿的模型、裝置、語言
+
+| 參數 | 預設 | 說明 |
+|---|---|---|
+| `--model` | `base` | `base`（快）、`small`、`medium`、`large-v3`（最準、最吃資源）。第一次會下載。 |
+| `--device` | `auto` | `auto` 有 CUDA 就用 cuda，沒有就用 cpu。`cuda` 不可用時退回 cpu，原因印在輸出與 json 的 `fallbackReason`。 |
+| `--compute` | `auto` | cuda 用 float16、cpu 用 int8（faster-whisper 的 compute_type）。 |
+| `--language` | `auto` | `auto` 時每一段各自偵測語言（`multilingual=True`），適合中英夾雜。指定 `zh` 或 `en` 就整支用同一種語言。 |
+| `--no-multilingual` | 關 | 只在 `auto` 時有效：整支只偵測一種語言。 |
+
+**語言的依據**：這些行為來自安裝的 faster-whisper 1.2.1 原始碼 `faster_whisper/transcribe.py`。`language=None` 時只用前 30 秒偵測「整支影片的一種語言」；`multilingual=True` 時「對每一段做語言偵測」（原始碼註解：Perform language detection on every segment）。
+
+**實測（只有一支、定性，不是統計）**：同一支 `4-2 My Sound Book no.1.mp4`（35.7 秒，有英文拼讀）：
+- 強制 `--language zh`：英文被亂轉，例如 `H-A-A-N-T`、`R-U-L-I-N`、`M-M-M-M-M-N`。
+- 預設 `auto`＋多語言：英文正確，例如 `Step into English, my sound book, one.`、`Ah, ah, and fork.`。
+
+未量：品質的統計數字、大量影片的準確率、large-v3 的速度與品質差異。
+
+**GPU**：這台測試機 ctranslate2 偵測到的 CUDA 裝置是 0，所以 cuda 路徑沒有實際跑過（只驗證了偵測與退回 cpu 的邏輯）。遠端有 GPU 的主機要先用 `--doctor` 看 CUDA 是否「有」，再跑一支確認。
+
+## 6. 輸出在哪、怎麼續跑
+
+- 每支影片在輸出資料夾產生同名的 `.pptx`、`.docx`、`.pdf`。
+- 中間檔放在輸出資料夾底下的 `.<檔名>-work/`，一支跑完會自動清掉（`--keep-work` 保留）。
+- **續跑**：要交付的檔案都存在且大於 0 就跳過（清單裡寫「已完成（續跑）」）。`--force` 全部重做。
+- 單支失敗不影響其他支；最後列出成功、失敗（附原因）、跳過清單。有失敗時退出碼是 1。
+
+## 7. 遠端主機跑整批的建議流程
+
+1. 把第 1 節的檔案複製到遠端（例如 `D:\video-report\`）。
+2. 在遠端安裝第 2 節的相依套件，跑 `--doctor`，缺的依列出的指令自己安裝。
+3. 影片資料夾可以用網路磁碟或先複製過去。
+4. 跑 `node scripts/video-report.js <影片資料夾> --only "2-*" --python python --soffice soffice`。
+
+**目前沒有「把任務派給遠端主機跑命令列」的機制**（見 §8），所以遠端跑是手動的。
+
+## 8. 桌面版的遠端派工（delegate_to_machine）：能不能用、缺什麼
+
+- 桌面版有 `list_remote_machines`、`delegate_to_machine`（`renderer/src/remote/rg_dispatch.js`；群組用房間代號與密碼加入，走 Supabase 即時通道，內容經 rg_core 加密）。
+- 它派的是「子任務」：遠端那台的**應用程式與其模型**接手，用它自己的工具完成，結果是**文字**回來。
+- 影片報告要的三個輸出（pptx、docx、pdf）**不能用它回傳**：`_rgPullRefs` 只會取回圖片（6MB 內、最多 8 張）與文字（200KB 內），其他種類只列名稱（`skipped`）。
+- 遠端那台若是桌面版，影片報告的工具只在有存取點的情況下才可用（見 `video_report` 的說明），而且它的模型要決定去呼叫。
+- `DESIGN.remote-group.md` 的狀態寫「還沒有實作」，但程式碼裡已有 rg_dispatch.js；以程式碼為準，設計文件的狀態行過時。
+
+**缺什麼（要做的話）**：一個遠端任務執行器（接收命令列任務、在遠端跑 `video-report.js`、回報進度），以及大型輸出的傳輸（目前只能傳圖片與小文字）。這個 README 不做這件事。
+
+## 9. 常見問題
+
+- `--doctor` 顯示 CUDA「沒有」：正常，會用 cpu。
+- LibreOffice 找不到：用 `--soffice "C:\Program Files\LibreOffice\program\soffice.exe"`。
+- 投影片中文疊字：確認 `--doctor` 的中文字體是「有」；字體正確的版本已用舊檔第 171 張對照驗證過（只換字體名就正常）。
+- 逐字稿太長：投影片文字會自動縮字級（最小 12 pt），還放不下就分續頁（「（續 1/2）」）。

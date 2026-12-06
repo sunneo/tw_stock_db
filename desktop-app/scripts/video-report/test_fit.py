@@ -1,6 +1,6 @@
 # test_fit.py — build_report.py 的文字量估計、字級選擇、分頁（純函式）。執行：python -X utf8 test_fit.py
 import os, sys, unittest
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'renderer', 'video-report'))
 import build_report as B
 
 

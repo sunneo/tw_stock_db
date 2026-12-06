@@ -113564,6 +113564,31 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     return summary;
   }
 
+  // 名稱範圍篩選：--only "2-*" / --skip "0-*,1-*"。比對的是「不含副檔名的檔名」（例如 "2-1 黃_字卡操作…"），
+  // 萬用字元只有 * 與 ?，大小寫不分。多個樣式用逗號或全形逗號分開。
+  function globToRegExp(pat) {
+    var esc = String(pat).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp('^' + esc + '$', 'i');
+  }
+  function parsePatterns(text) {
+    return String(text || '').split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+  function matchesAny(name, patterns) {
+    var base = baseName(name);
+    return patterns.some(function (p) { return globToRegExp(p).test(base); });
+  }
+  // 回傳 {keep:[項目], dropped:[{name, reason}]}：only 有給就只留符合的；skip 符合的一律略過（skip 優先）
+  function filterByNames(items, opts) {
+    var o = opts || {}, only = parsePatterns(o.only), skip = parsePatterns(o.skip), keep = [], dropped = [];
+    (items || []).forEach(function (it) {
+      var nm = it.name || it.rel;
+      if (skip.length && matchesAny(nm, skip)) { dropped.push({ name: nm, reason: '名稱符合 --skip' }); return; }
+      if (only.length && !matchesAny(nm, only)) { dropped.push({ name: nm, reason: '名稱不在 --only 範圍' }); return; }
+      keep.push(it);
+    });
+    return { keep: keep, dropped: dropped };
+  }
+
   function formatSummary(summary) {
     var lines = ['成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、跳過 ' + summary.skipped.length];
     summary.ok.forEach(function (x) { lines.push('  ✔ ' + x.name); });
@@ -113576,7 +113601,8 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
-    isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary
+    isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary,
+    globToRegExp: globToRegExp, parsePatterns: parsePatterns, matchesAny: matchesAny, filterByNames: filterByNames
   };
 });
 
