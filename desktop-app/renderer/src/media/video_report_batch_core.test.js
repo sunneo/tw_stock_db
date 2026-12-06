@@ -476,5 +476,38 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.deepStrictEqual(r.errors, []);
   });
 
+  // ---- 2026-12-07：精細度（逐句／標準／概要）的說法、旗標、每頁字數與秒數 ----
+  const BASE_CMD = '幫我把fap:StepIntoEnglish_mxc3hu44的mp4轉換出逐字稿的投影片，要輸出pptx, docx, pdf ';
+  check('精細度：沒說就是 null（指令端當標準）；說法判讀：逐句／最細／每一句／細一點 → sentence', function () {
+    assert.strictEqual(B.parseNatural(BASE_CMD, {}).detail, null);
+    ['逐句', '最細', '詳細', '每一句', '細一點'].forEach(function (w) {
+      assert.strictEqual(B.parseNatural(BASE_CMD + '，' + w, {}).detail, 'sentence', w);
+    });
+  });
+  check('精細度：概要／簡短／粗一點 → summary；標準 → normal', function () {
+    ['概要', '簡短', '粗一點'].forEach(function (w) { assert.strictEqual(B.parseNatural(BASE_CMD + '，' + w, {}).detail, 'summary', w); });
+    assert.strictEqual(B.parseNatural(BASE_CMD + '，標準', {}).detail, 'normal');
+  });
+  check('精細度：旗標 --detail／--max-chars／--max-sec（優先於說法），旗標不留在說明裡', function () {
+    const r = B.parseNatural(BASE_CMD + '概要 --detail sentence --max-chars 120 --max-sec 15', {});
+    assert.strictEqual(r.detail, 'sentence');
+    assert.strictEqual(r.maxChars, 120);
+    assert.strictEqual(r.maxSec, 15);
+    assert.ok(r.prompt.indexOf('--') < 0, '說明不該留旗標：' + r.prompt);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('精細度：每頁大約N個字、每N秒一頁', function () {
+    const r = B.parseNatural(BASE_CMD + '每頁大約200個字', {});
+    assert.strictEqual(r.maxChars, 200);
+    const r2 = B.parseNatural(BASE_CMD + '每30秒一頁', {});
+    assert.strictEqual(r2.maxSec, 30);
+    assert.strictEqual(B.parseNatural(BASE_CMD + '每 45 秒換一頁', {}).maxSec, 45);
+  });
+  check('精細度：不認得的 --detail 值 → 錯誤訊息（列出三個值）', function () {
+    const r = B.parseNatural(BASE_CMD + '--detail foo', {});
+    assert.ok(r.errors.some(function (e) { return /sentence/.test(e) && /summary/.test(e); }), '錯誤：' + r.errors.join('｜'));
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

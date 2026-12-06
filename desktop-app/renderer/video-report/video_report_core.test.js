@@ -170,4 +170,89 @@ check('逐字稿優先：無聲間隔 ≤ 30 秒不補影格；段落數與逐�
   assert.strictEqual(p.transcript.length, 2);
 });
 
+// ===== 精細度三檔（sentence／normal／summary）＋每頁字數、每頁秒數 =====
+const fs = require('fs');
+const REAL = 'E:/Temp/video-report-test/work/transcript.json';
+function distOf(plan) {
+  const txt = plan.slides.filter(function (s) { return !s.frameOnly; }).map(function (s) { return TLen(s.text); }).sort(function (a, b) { return a - b; });
+  const med = txt.length ? txt[Math.floor(txt.length / 2)] : 0;
+  return { pages: plan.slides.length, text: txt.length, min: txt.length ? txt[0] : 0, median: med, max: txt.length ? txt[txt.length - 1] : 0 };
+}
+// 真實逐字稿（沒有檔案就跳過真實部分，但仍跑合成資料）
+let realSegs = null;
+if (fs.existsSync(REAL)) realSegs = JSON.parse(fs.readFileSync(REAL, 'utf8'));
+// 合成較長的逐字稿（同一份真實段落重複，時間往後推）：只用來看頁數分布，不是實測資料
+function synthSegs(base, reps) {
+  const out = []; const span = base.length ? (base[base.length - 1].end || 0) + 5 : 0;
+  for (let r = 0; r < reps; r++) base.forEach(function (s) { out.push({ start: s.start + r * span, end: s.end + r * span, text: s.text }); });
+  return out;
+}
+const SRC_SEGS = realSegs ? realSegs.segments : [
+  { start: 0, end: 4, text: '今天我們來學英文，這是一個很長的句子用來測試' },
+  { start: 4, end: 9, text: '嗯' }, { start: 9, end: 20, text: 'Hello everyone, welcome to the class today we are going to learn.' },
+];
+const SRC_DUR = realSegs ? realSegs.durationSec : 20;
+const LONG = synthSegs(SRC_SEGS, 40);
+const LONG_DUR = SRC_DUR * 40;
+
+check('精細度：逐句＝每個段落各一頁，段落不被切、不併（真實樣本與合成長稿）', function () {
+  [[SRC_SEGS, SRC_DUR], [LONG, LONG_DUR]].forEach(function (pair) {
+    const p = C.buildTranscriptPlan(pair[0], pair[1], { detail: 'sentence' });
+    const texts = p.slides.filter(function (s) { return !s.frameOnly; }).map(function (s) { return s.text; });
+    const segTexts = pair[0].map(function (s) { return String(s.text).trim(); }).filter(Boolean);
+    assert.deepStrictEqual(texts, segTexts, '逐句的每一頁都要是恰好一個逐字稿段落');
+    assert.strictEqual(p.detail, 'sentence');
+  });
+});
+check('精細度：概要的每頁文字不超過 400 字（單段本身超過才例外），而且頁數不多於標準', function () {
+  const s = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'summary' });
+  const n = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'normal' });
+  // 上限：每頁 ≤ maxChars（400）；只有短段併入時最多再多 minChars（20）字；單一段落本身超過的例外
+  s.slides.forEach(function (x) { if (!x.frameOnly && x.units > 1) assert.ok(TLen(x.text) <= 400 + 20, '概要併頁 ' + TLen(x.text) + ' 字超過 420'); });
+  assert.ok(s.slides.length <= n.slides.length, '概要頁數不該多於標準');
+});
+check('精細度：頁數 逐句 ≥ 標準 ≥ 概要（合成長稿）', function () {
+  const a = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'sentence' }).slides.length;
+  const b = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'normal' }).slides.length;
+  const c = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'summary' }).slides.length;
+  assert.ok(a >= b && b >= c, '頁數 ' + a + ' ' + b + ' ' + c);
+});
+check('精細度：不認得的檔位與沒給＝標準', function () {
+  const a = C.buildTranscriptPlan(LONG, LONG_DUR, {});
+  const b = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'normal' });
+  const c = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: '隨便' });
+  assert.deepStrictEqual(a.slides.map(function (x) { return x.start; }), b.slides.map(function (x) { return x.start; }));
+  assert.deepStrictEqual(c.slides.map(function (x) { return x.start; }), b.slides.map(function (x) { return x.start; }));
+});
+check('精細度：maxChars 覆寫字數上限（每頁最多 N 字，段落邊界換頁）', function () {
+  const p = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'normal', maxChars: 60 });
+  // 每頁 ≤ 60；短段併入最多再多 minChars（標準 8）字
+  p.slides.forEach(function (x) { if (!x.frameOnly && x.units > 1) assert.ok(TLen(x.text) <= 60 + 8, '一頁 ' + TLen(x.text) + ' 字超過 68'); });
+  assert.strictEqual(p.maxChars, 60);
+});
+check('精細度：maxSec 每頁最多幾秒（換頁只在段落邊界；單段本身超過才例外）', function () {
+  const p = C.buildTranscriptPlan(LONG, LONG_DUR, { detail: 'summary', maxSec: 10 });
+  p.slides.forEach(function (x) {
+    if (x.frameOnly) return;
+    // 邊界用 1e-6 容差（投影片起點四捨五入到毫秒，避免把下一段的起點誤算進來）
+    const segs = LONG.filter(function (s) { return s.start >= x.start - 1e-6 && s.start < x.end - 1e-6; });
+    const span = segs.length ? segs[segs.length - 1].end - x.start : 0;
+    assert.ok(span <= 10 || segs.length === 1, '一頁 ' + span + ' 秒超過 10 秒（段數 ' + segs.length + '）');
+  });
+  assert.strictEqual(p.maxSec, 10);
+});
+
+if (realSegs) {
+  const rows = ['sentence', 'normal', 'summary'].map(function (d) {
+    const r = distOf(C.buildTranscriptPlan(realSegs.segments, realSegs.durationSec, { detail: d }));
+    return d + ' 頁=' + r.pages + ' 有字頁=' + r.text + ' 每頁字數 最小=' + r.min + ' 中位=' + r.median + ' 最大=' + r.max;
+  });
+  const longRows = ['sentence', 'normal', 'summary'].map(function (d) {
+    const r = distOf(C.buildTranscriptPlan(LONG, LONG_DUR, { detail: d }));
+    return d + ' 頁=' + r.pages + ' 有字頁=' + r.text + ' 每頁字數 最小=' + r.min + ' 中位=' + r.median + ' 最大=' + r.max;
+  });
+  console.log('[實測｜真實樣本 12 段 35.67 秒]\n  ' + rows.join('\n  '));
+  console.log('[合成長稿（真實段落×40，時間往後推，僅供看分布）]\n  ' + longRows.join('\n  '));
+}
+
 console.log('video_report_core: ' + n + ' 項通過');

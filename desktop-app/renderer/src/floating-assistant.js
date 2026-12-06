@@ -121597,6 +121597,7 @@ ${fnData.code}
             '【輸出位置】必須說清楚，沒說就不執行：chat:true＝放到對話（產出的檔案交付到目前對話，可直接下載）；output：fap:名稱/路徑＝放到存取點資料夾；兩者都要就 chat:true 加 output。使用者的話與參數都沒指定時，工具會跳卡片請使用者選（放到對話／放到資料夾／兩者都要／取消），取消就整個不執行，不要自己決定。\n' +
             '【格式】prompt：把使用者原話放進來，程式依關鍵字判讀（pptx／ppt／簡報／投影片；docx／word／文件；pdf）。都沒提就三個都產。只要 pdf 會先產 pptx 並保留。\n' +
             '【續跑】資料夾輸出：輸出的檔案都在且大於 0 就跳過；force:true 才重做。對話輸出每次都重做。\n' +
+            '【精細度】detail：sentence＝逐句（每段一頁、不併短段，最細）；normal＝標準（預設）；summary＝概要（段落併大，頁數最少）。可再給 maxChars（每頁最多幾字）、maxSec（每頁最多幾秒）。使用者沒說就不要帶，用標準。\n' +
             '【執行】背景執行，立刻回傳；逐檔進度與最後清單顯示在對話日誌，不要重複呼叫。',
             async function (rawArgs) {
                 let parsed = {};
@@ -121619,7 +121620,9 @@ ${fnData.code}
                 const choice = await this._videoReportChooseOutput(inputs, decision, labels);
                 if (choice.cancelled) return JSON.stringify({ ok: false, cancelled: true, error: '已取消：沒有選輸出位置，什麼都沒執行。' });
                 const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-' + Date.now() : null;
-                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '' };
+                // 精細度（逐句／標準／概要，加上每頁字數、每頁秒數）：沒給就是標準；兩種後端共用同一個純函式
+                const planOpt = (parsed.detail || parsed.maxChars || parsed.maxSec) ? { detail: parsed.detail ? String(parsed.detail) : null, maxChars: Number(parsed.maxChars) > 0 ? Number(parsed.maxChars) : null, maxSec: Number(parsed.maxSec) > 0 ? Number(parsed.maxSec) : null } : null;
+                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '', plan: planOpt };
                 const deps = this._videoReportFapDeps();
                 // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
                 let prep;
@@ -121676,7 +121679,10 @@ ${fnData.code}
                 prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
                 force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' },
-                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' }
+                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' },
+                detail: { type: 'string', enum: ['sentence', 'normal', 'summary'], description: '（選填）逐字稿精細度：sentence＝逐句（每段一頁、不併短段，最細）；normal＝標準（預設）；summary＝概要（段落併大，頁數最少）' },
+                maxChars: { type: 'number', description: '（選填）每頁最多幾個字（覆寫精細度的字數上限）' },
+                maxSec: { type: 'number', description: '（選填）每頁最多幾秒（超過就在段落邊界換頁）' }
             }, required: ['inputs'] }
         );
         registerOptional('images_to_pdf',
@@ -170309,7 +170315,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (outGot.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
         const tool = this.tools && this.tools.video_report;
         if (!tool || !tool.callback) { this._cmdSay('⚠️ /media-transcribe-videos：影片報告工具沒有登錄，請重新整理頁面後再試。'); return; }
-        const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive }));
+        const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive, detail: p.detail, maxChars: p.maxChars, maxSec: p.maxSec }));
         let r = {}; try { r = JSON.parse(res); } catch (_) { r = { ok: false, error: String(res) }; }
         if (!r.ok) {
             if (r.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }

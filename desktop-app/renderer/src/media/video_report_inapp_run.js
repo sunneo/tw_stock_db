@@ -54,7 +54,7 @@
     // 3. 逐字稿優先：投影片邊界由逐字稿段落決定（與 Python 流程共用 video_report_core.buildTranscriptPlan）。
     // 一段不拆到兩頁、短段併入相鄰、影格取該頁第一段起點；無聲超過 30 秒才補無字影格。
     stage('frames');
-    var plan = d.reportCore.buildTranscriptPlan(segments, duration);
+    var plan = d.reportCore.buildTranscriptPlan(segments, duration, o.plan || {});
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];

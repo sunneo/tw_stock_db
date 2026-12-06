@@ -116,11 +116,24 @@
 
   function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
 
+  // 精細度三檔（使用者可選）：逐句＝每段一頁、不併短段；標準＝預設（SLIDE_MAX/MIN）；概要＝段落併大、頁數最少。
+  var DETAIL = {
+    sentence: { maxChars: Infinity, minChars: 0, perUnit: true },
+    normal: { maxChars: SLIDE_MAX_CHARS, minChars: SLIDE_MIN_CHARS, perUnit: false },
+    summary: { maxChars: 400, minChars: 20, perUnit: false }
+  };
+  var DETAIL_NAMES = ['sentence', 'normal', 'summary'];
+
+  // opts：detail（sentence|normal|summary，沒給或不認得就 normal）、maxChars（每頁最多幾字，>0 才生效）、
+  // maxSec（每頁最多幾秒，>0 才生效）、minChars／perUnit 可直接覆寫檔位的數字。
   function buildTranscriptPlan(segments, durationSec, opts) {
     var o = opts || {};
     var dur = Math.max(0, Number(durationSec) || 0);
-    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
-    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var det = DETAIL[o.detail] || DETAIL.normal;
+    var maxChars = Number(o.maxChars) > 0 ? Number(o.maxChars) : det.maxChars;
+    var minChars = o.minChars != null ? o.minChars : det.minChars;
+    var perUnit = o.perUnit != null ? !!o.perUnit : det.perUnit;
+    var maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : null;
     var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
     var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
       .sort(function (a, b) { return a - b; });
@@ -136,11 +149,21 @@
       var len = textLen(u.text);
       // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
       var silent = cur && u.start - cur.end > maxGap;
-      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      var tooLong = maxSec !== null && cur && u.end - cur.start > maxSec;
+      // 短段（< minChars）可以超出 maxChars，但最多到 maxChars + minChars（不會無限併）；頁首短於 minChars 一律接下一段（不留一字頁）
+      var overflow = cur && !(cur.chars + len <= maxChars || cur.chars < minChars || (len < minChars && cur.chars + len <= maxChars + minChars));
+      if (cur && (silent || perUnit || tooLong || overflow)) { groups.push(cur); cur = null; }
       if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
       cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
     });
     if (cur) groups.push(cur);
+    // 結尾的短頁（整支影片只有一段很短的話例外）併回前一頁，不留一字頁
+    // 但併進去後若超過 maxSec 就不併（秒數上限是硬限制；這種情況會留下短尾頁）
+    if (groups.length > 1 && groups[groups.length - 1].chars < minChars &&
+        !(maxSec !== null && groups[groups.length - 1].end - groups[groups.length - 2].start > maxSec)) {
+      var tailG = groups.pop(), prevG = groups[groups.length - 1];
+      prevG.parts = prevG.parts.concat(tailG.parts); prevG.chars += tailG.chars; prevG.end = Math.max(prevG.end, tailG.end);
+    }
 
     // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
     var fills = [];
@@ -169,15 +192,15 @@
 
     // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
     var items = groups.map(function (g) {
-      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
+      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false, units: g.parts.length };
     }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
     items.sort(function (a, b) { return a.start - b.start; });
     var slides = items.map(function (it, k, arr) {
-      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly, units: it.units || 0 };
     });
     return {
       durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
-      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars, maxSec: maxSec, detail: DETAIL[o.detail] ? o.detail : 'normal'
     };
   }
 
@@ -198,6 +221,6 @@
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
     fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
-    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS, DETAIL_NAMES: DETAIL_NAMES, DETAIL: DETAIL
   };
 });

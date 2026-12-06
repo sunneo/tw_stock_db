@@ -31,6 +31,7 @@ const cbSrc = full.slice(fnStart, fnEnd + '\n            }'.length).replace(/^  
 const RAW_USER = '/media-transcribe-videos 幫我把fap:StepIntoEnglish_mxc3hu44的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"\n\n逐字稿是中英文混合';
 const LINUX_PATH_USER = '幫我把/home/hungfu.lee/Videos/StepIntoEnglish/ 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"';
 const LABEL = 'StepIntoEnglish_mxc3hu44';
+const SENTENCE_USER = RAW_USER.replace('要輸出pptx, docx, pdf', '要輸出pptx, docx, pdf，逐句');
 
 // o: labels、answers(form)→答案、desktop、roots、prepareError、chatFiles
 function makeEnv(o) {
@@ -39,6 +40,7 @@ function makeEnv(o) {
   const win = { FaVideoReportBatch: B, FaVideoReportInapp: { ok: true } };
   win.FaVideoReportFap = {
     prepare: async function (deps, opts) {
+      calls.planSeen = opts.plan || null;
       if (o.prepareError) throw new Error(o.prepareError);
       return { queue: [{ name: 'lesson01.mp4' }], scan: {}, plan: { deliver: ['pptx', 'docx', 'pdf'] }, outRef: opts.output, outRealPath: null };
     },
@@ -93,6 +95,13 @@ async function run(text, o) {
 
 const allVisible = (env) => env.calls.msgs.concat(env.calls.logs).join('｜');
 let n = 0, pending = [];
+t('精細度：說「逐句」或 --max-chars 會經由處理器與真實 callback 傳到執行器的 prepare（plan 欄位）', async function () {
+  const env = await run(SENTENCE_USER, { labels: [LABEL], desktop: true });
+  assert.ok(env.calls.planSeen && env.calls.planSeen.detail === 'sentence', 'plan：' + JSON.stringify(env.calls.planSeen));
+  const env2 = await run('/media-transcribe-videos fap:' + LABEL + ' 的mp4轉成逐字稿 pdf --max-chars 90', { labels: [LABEL], desktop: true, answers: function (f) { return /輸出到哪裡/.test(f.title) ? '放到資料夾' : '存取點：' + LABEL; } });
+  assert.ok(env2.calls.planSeen && env2.calls.planSeen.maxChars === 90, 'plan2：' + JSON.stringify(env2.calls.planSeen));
+});
+
 function t(name, fn) { pending.push(async function () { await fn(); n++; console.log('ok - ' + name); }); }
 
 t('原文（fap: 直接接中文）＋「該資料夾底下的 "X"」：不跳卡片，直接執行；輸入、輸出、格式正確，結果顯示在對話', async function () {

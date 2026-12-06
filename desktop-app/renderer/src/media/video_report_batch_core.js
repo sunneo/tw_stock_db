@@ -319,7 +319,18 @@
   function parseNatural(text, opts) {
     var labels = (opts && opts.labels) || [];
     var s = String(text || '');
-    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [] };
+    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [], detail: null, maxChars: null, maxSec: null };
+    // 0) 精細度旗標（優先於說明文字）：--detail sentence|normal|summary、--max-chars N、--max-sec N
+    var DETAIL_FLAG = /(^|\s)--detail\s+(\S+)/.exec(s);
+    if (DETAIL_FLAG) {
+      s = s.replace(DETAIL_FLAG[0], ' ');
+      if (['sentence', 'normal', 'summary'].indexOf(DETAIL_FLAG[2]) >= 0) res.detail = DETAIL_FLAG[2];
+      else res.errors.push('--detail 只能是 sentence（逐句）、normal（標準）或 summary（概要）。');
+    }
+    var MC_FLAG = /(^|\s)--max-chars\s+(\d+)/.exec(s);
+    if (MC_FLAG) { s = s.replace(MC_FLAG[0], ' '); if (Number(MC_FLAG[2]) > 0) res.maxChars = Number(MC_FLAG[2]); }
+    var MS_FLAG = /(^|\s)--max-sec\s+(\d+)/.exec(s);
+    if (MS_FLAG) { s = s.replace(MS_FLAG[0], ' '); if (Number(MS_FLAG[2]) > 0) res.maxSec = Number(MS_FLAG[2]); }
     // 1) --chat／--recursive／--out fap:…（旗標）
     if (/(^|\s)--chat(\s|$)/.test(s)) { res.chat = true; s = s.replace(/(^|\s)--chat(?=\s|$)/g, ' '); }
     if (/(^|\s)--recursive(\s|$)/.test(s)) { res.recursive = true; s = s.replace(/(^|\s)--recursive(?=\s|$)/g, ' '); }
@@ -382,6 +393,16 @@
     s = s.replace(POSIX_RE, function (m) { if (!isPosixPath(m)) return m; res.inputPaths.push(normPathText(m)); return ' '; });
     // 5) 遞迴關鍵字（不影響其他解析）
     if (/資料夾內所有|資料夾裡所有|子資料夾|遞迴|包含子資料夾|全部資料夾/.test(String(text || ''))) res.recursive = true;
+    // 精細度的說法（沒有旗標才用）：逐句／最細／詳細／每一句／細一點 → sentence；概要／簡短／粗一點 → summary；標準 → normal
+    // 「每頁大約N個字」→ maxChars；「每N秒一頁」→ maxSec
+    if (!res.detail) {
+      var raw = String(text || '');
+      if (/逐句|最細|詳細|每一句|每句一頁|細一點/.test(raw)) res.detail = 'sentence';
+      else if (/概要|簡短|粗一點|精簡|大意/.test(raw)) res.detail = 'summary';
+      else if (/標準|一般|預設/.test(raw)) res.detail = 'normal';
+    }
+    if (res.maxChars == null) { var mcw = /每頁(?:大約|約|大概)?\s*(\d+)\s*個?字/.exec(String(text || '')); if (mcw && Number(mcw[1]) > 0) res.maxChars = Number(mcw[1]); }
+    if (res.maxSec == null) { var msw = /每\s*(\d+)\s*秒(?:一頁|換一頁|一張|換頁)?/.exec(String(text || '')); if (msw && Number(msw[1]) > 0) res.maxSec = Number(msw[1]); }
     res.prompt = s.replace(/\s+/g, ' ').trim();
     // 6) 「該資料夾底下的 X」：輸入是完整路徑就直接算出輸出路徑；輸入是存取點的，由呼叫端接在輸入後面（outputSubfolder）
     if (res.outputSubfolder && !res.outputRef && !res.outputPath && res.inputPaths.length) {

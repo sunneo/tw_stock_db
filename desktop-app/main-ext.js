@@ -349,7 +349,7 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
         python: job.python || process.env.FA_VIDEO_REPORT_PYTHON || "python",
         soffice: job.soffice || process.env.FA_VIDEO_REPORT_SOFFICE || "soffice",
         work: String(job.work || ""), deliver: deliver, build: job.build || { pptx: true, docx: true, pdf: true },
-        pptxKept: job.pptxKept !== false, pyDir: pyDir,
+        pptxKept: job.pptxKept !== false, pyDir: pyDir, plan: job.plan || null,
       });
       return { files: res.files, diag: res.diag };
     } catch (err) {
