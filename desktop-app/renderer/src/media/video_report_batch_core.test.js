@@ -1,0 +1,119 @@
+// video_report_batch_core.test.js — 批次核心的單元測試（格式判讀、列舉過濾、續跑、逐檔獨立）。
+'use strict';
+const assert = require('assert');
+const B = require('./video_report_batch_core.js');
+
+let n = 0;
+function check(name, fn) { fn(); n++; }
+async function checkAsync(name, fn) { await fn(); n++; }
+
+check('格式判讀：沒有關鍵字就三個都產', function () {
+  assert.deepStrictEqual(B.parseFormats('').formats, ['pptx', 'docx', 'pdf']);
+  assert.strictEqual(B.parseFormats('').explicit, false);
+  assert.deepStrictEqual(B.parseFormats('幫我做逐字稿報告').formats, ['pptx', 'docx', 'pdf']);
+});
+
+check('格式判讀：各種說法都對應', function () {
+  assert.deepStrictEqual(B.parseFormats('做成 pptx').formats, ['pptx']);
+  assert.deepStrictEqual(B.parseFormats('做成簡報').formats, ['pptx']);
+  assert.deepStrictEqual(B.parseFormats('做投影片').formats, ['pptx']);
+  assert.deepStrictEqual(B.parseFormats('輸出 Word 檔').formats, ['docx']);
+  assert.deepStrictEqual(B.parseFormats('產生文件').formats, ['docx']);
+  assert.deepStrictEqual(B.parseFormats('只要 PDF').formats, ['pdf']);
+  assert.deepStrictEqual(B.parseFormats('pptx 和 pdf').formats, ['pptx', 'pdf']);
+  assert.deepStrictEqual(B.parseFormats('docx、pdf、簡報都要').formats, ['pptx', 'docx', 'pdf']);
+});
+
+check('格式判讀：大小寫與 ppt 不誤判 pdf', function () {
+  assert.deepStrictEqual(B.parseFormats('PPTX').formats, ['pptx']);
+  assert.deepStrictEqual(B.parseFormats('給我 ppt').formats, ['pptx']);
+  assert.deepStrictEqual(B.parseFormats('做成 pdf').formats, ['pdf']);
+});
+
+check('planOutputs：只要 pdf 就必須先產 pptx，預設保留並標明', function () {
+  const p = B.planOutputs(['pdf'], true);
+  assert.deepStrictEqual(p.build, { pptx: true, docx: false, pdf: true });
+  assert.deepStrictEqual(p.deliver, ['pptx', 'pdf']);
+  assert.strictEqual(p.pptxOnlyForPdf, true);
+  assert.strictEqual(p.pptxKept, true);
+});
+
+check('planOutputs：只要 pdf 且不保留中間 pptx', function () {
+  const p = B.planOutputs(['pdf'], false);
+  assert.deepStrictEqual(p.deliver, ['pdf']);
+  assert.strictEqual(p.pptxKept, false);
+  assert.deepStrictEqual(p.build, { pptx: true, docx: false, pdf: true });
+});
+
+check('planOutputs：三個都要', function () {
+  const p = B.planOutputs(['pptx', 'docx', 'pdf'], true);
+  assert.deepStrictEqual(p.deliver, ['pptx', 'docx', 'pdf']);
+  assert.strictEqual(p.pptxOnlyForPdf, false);
+  assert.deepStrictEqual(p.build, { pptx: true, docx: true, pdf: true });
+});
+
+check('planOutputs：只要 docx 不產 pptx', function () {
+  const p = B.planOutputs(['docx'], true);
+  assert.deepStrictEqual(p.build, { pptx: false, docx: true, pdf: false });
+  assert.deepStrictEqual(p.deliver, ['docx']);
+});
+
+check('selectVideos：只取影片副檔名，預設只掃第一層', function () {
+  const e = [
+    { rel: 'a.mp4', name: 'a.mp4', type: 'file' }, { rel: 'b.MKV', name: 'b.MKV', type: 'file' },
+    { rel: 'c.txt', name: 'c.txt', type: 'file' }, { rel: 'sub', name: 'sub', type: 'directory' },
+    { rel: 'sub/d.mov', name: 'd.mov', type: 'file' }
+  ];
+  assert.deepStrictEqual(B.selectVideos(e, {}).map(x => x.rel), ['a.mp4', 'b.MKV']);
+  assert.deepStrictEqual(B.selectVideos(e, { recursive: true }).map(x => x.rel), ['a.mp4', 'b.MKV', 'sub/d.mov']);
+});
+
+check('selectVideos：略過輸出資料夾本身與 .git／node_modules', function () {
+  const e = [
+    { rel: '逐字稿投影片報告/x.mp4', name: 'x.mp4', type: 'file' },
+    { rel: '.git/y.mp4', name: 'y.mp4', type: 'file' },
+    { rel: 'node_modules/z.mp4', name: 'z.mp4', type: 'file' },
+    { rel: 'ok.webm', name: 'ok.webm', type: 'file' }
+  ];
+  assert.deepStrictEqual(B.selectVideos(e, { recursive: true, outRel: '逐字稿投影片報告' }).map(x => x.rel), ['ok.webm']);
+});
+
+check('isComplete：全部都在且大於 0 才算完成', function () {
+  assert.strictEqual(B.isComplete('A', ['pptx', 'pdf'], { 'A.pptx': 10, 'A.pdf': 5 }), true);
+  assert.strictEqual(B.isComplete('A', ['pptx', 'pdf'], { 'A.pptx': 10, 'A.pdf': 0 }), false);
+  assert.strictEqual(B.isComplete('A', ['pptx', 'docx', 'pdf'], { 'A.pptx': 10, 'A.pdf': 5 }), false);
+  assert.strictEqual(B.isComplete('A', [], {}), false);
+});
+
+check('baseName／extOf', function () {
+  assert.strictEqual(B.baseName('資料夾/影片 1.mp4'), '影片 1');
+  assert.strictEqual(B.extOf('x.MP4'), 'mp4');
+  assert.strictEqual(B.extOf('noext'), '');
+});
+
+check('formatSummary 列出成功、失敗、跳過', function () {
+  const s = B.formatSummary({ ok: [{ name: 'a.mp4' }], failed: [{ name: 'b.mp4', error: '壞檔' }], skipped: [{ name: 'c.mp4', reason: '已完成' }] });
+  assert.ok(s.includes('成功 1、失敗 1、跳過 1'));
+  assert.ok(s.includes('✘ b.mp4：壞檔'));
+  assert.ok(s.includes('⏭ c.mp4（已完成）'));
+});
+
+(async function () {
+  await checkAsync('runBatch 逐檔獨立：一支失敗不影響其他，跳過與進度正確', async function () {
+    const progress = [];
+    const items = [
+      { name: 'a.mp4' }, { name: 'b.mp4' }, { name: 'c.mp4', skipReason: '已完成' }, { name: 'd.mp4' }
+    ];
+    const s = await B.runBatch(items, async function (it) {
+      if (it.name === 'b.mp4') throw new Error('解碼失敗');
+      return { files: [it.name] };
+    }, function (l) { progress.push(l); });
+    assert.deepStrictEqual(s.ok.map(x => x.name), ['a.mp4', 'd.mp4']);
+    assert.deepStrictEqual(s.failed, [{ name: 'b.mp4', error: '解碼失敗' }]);
+    assert.deepStrictEqual(s.skipped, [{ name: 'c.mp4', reason: '已完成' }]);
+    assert.strictEqual(progress.length, 7); // a: 開始+完成，b: 開始+失敗，c: 跳過，d: 開始+完成
+    assert.ok(progress[0].startsWith('[1/4]'));
+  });
+
+  console.log('video_report_batch_core: ' + n + ' 項通過');
+})().catch(function (e) { console.error(e); process.exit(1); });

@@ -1,68 +1,101 @@
 #!/usr/bin/env node
-// video-report.js — 影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf（pdf 由 pptx 經 LibreOffice 轉出）。
-// 用法：node scripts/video-report.js <影片> <輸出資料夾> [--base 檔名] [--python 路徑] [--soffice 路徑] [--work 暫存資料夾]
-// 三個檔案同名放在輸出資料夾；中間檔（關鍵影格 jpg、plan.json、逐字稿 json）放在 --work（預設 <輸出資料夾>/.<檔名>-work）。
-// 規則見 renderer/src/media/video_report_core.js 檔頭。
+// video-report.js — 批次：影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf（pdf 由 pptx 經 LibreOffice 轉出）。
+// 用法：
+//   node scripts/video-report.js <影片或資料夾> [更多影片或資料夾 ...] [--out 輸出資料夾] [--prompt "要 pptx 和 pdf"]
+//          [--recursive] [--force] [--drop-pptx] [--python 路徑] [--soffice 路徑] [--keep-work]
+// 預設輸出：輸入資料夾底下的「逐字稿投影片報告」（單檔則是該檔所在資料夾）。
+// 續跑：要交付的檔案都在且大於 0 就跳過（--force 重做）。逐檔獨立：一支失敗不影響其他。
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
-const core = require('../renderer/src/media/video_report_core.js');
+const batch = require('../renderer/src/media/video_report_batch_core.js');
+const { processVideo } = require('./video-report/pipeline.js');
 
-function argOf(args, name, def) { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : def; }
+function argList(args, name) { const out = []; for (let i = 0; i < args.length; i++) { if (args[i] === name && args[i + 1] !== undefined) out.push(args[i + 1]); } return out; }
+function flag(args, name) { return args.indexOf(name) >= 0; }
+function valueOf(args, name, def) { const v = argList(args, name); return v.length ? v[v.length - 1] : def; }
 
-function run(cmd, args, opts) {
-  const r = spawnSync(cmd, args, Object.assign({ encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, opts || {}));
-  if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(cmd + ' 結束碼 ' + r.status + '：' + String(r.stderr || '').slice(-600));
-  return r;
+// 收集 raw 項目：每一個輸入回傳 {entries, root, outDefault}
+function listEntries(dir, recursive) {
+  const entries = [];
+  (function walk(d, rel) {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const r = rel ? rel + '/' + ent.name : ent.name;
+      if (ent.isDirectory()) { entries.push({ rel: r, name: ent.name, type: 'directory' }); if (recursive && batch.SKIP_DIRS.indexOf(ent.name) < 0) walk(path.join(d, ent.name), r); }
+      else if (ent.isFile()) entries.push({ rel: r, name: ent.name, type: 'file' });
+    }
+  })(dir, '');
+  return entries;
 }
 
 function main() {
   const args = process.argv.slice(2);
-  const video = args[0], outDir = args[1];
-  if (!video || !outDir) { console.error('用法：node scripts/video-report.js <影片> <輸出資料夾> [--base 檔名]'); process.exit(2); }
-  const absVideo = path.resolve(video), absOut = path.resolve(outDir);
-  const base = argOf(args, '--base', path.parse(absVideo).name);
-  const python = argOf(args, '--python', 'python');
-  const soffice = argOf(args, '--soffice', 'soffice');
-  const work = path.resolve(argOf(args, '--work', path.join(absOut, '.' + base + '-work')));
-  const scriptDir = __dirname;
-  fs.mkdirSync(work, { recursive: true });
-  fs.mkdirSync(absOut, { recursive: true });
+  const inputs = args.filter(function (a, i) { return !a.startsWith('--') && (i === 0 || !['--out', '--prompt', '--python', '--soffice'].includes(args[i - 1])); });
+  if (!inputs.length) { console.error('用法：node scripts/video-report.js <影片或資料夾> [--out 輸出資料夾] [--prompt "…"]'); process.exit(2); }
+  const recursive = flag(args, '--recursive'), force = flag(args, '--force'), keepWork = flag(args, '--keep-work');
+  const prompt = valueOf(args, '--prompt', '');
+  const pf = batch.parseFormats(prompt);
+  const plan = batch.planOutputs(pf.formats, !flag(args, '--drop-pptx'));
+  const python = valueOf(args, '--python', 'python');
+  const soffice = valueOf(args, '--soffice', 'soffice');
+  const outOpt = valueOf(args, '--out', null);
+  console.log('格式：' + (pf.explicit ? '依說明判讀' : '未指定，三種都產') + ' → ' + plan.deliver.join(' ') + (plan.pptxOnlyForPdf ? '（pdf 需要 pptx' + (plan.pptxKept ? '，pptx 保留在輸出資料夾）' : '，pptx 不保留）') : ''));
 
-  // 1. 長度
-  const probe = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', absVideo]);
-  const duration = parseFloat(String(probe.stdout).trim());
-  if (!isFinite(duration) || duration <= 0) throw new Error('ffprobe 讀不到影片長度');
+  // 1. 把輸入展開成影片清單（每支記下它的輸出資料夾）
+  const items = [];
+  for (const input of inputs) {
+    const abs = path.resolve(input);
+    if (!fs.existsSync(abs)) { items.push({ name: input, rel: input, error: '找不到這個路徑' }); continue; }
+    const st = fs.statSync(abs);
+    if (st.isDirectory()) {
+      const outDir = outOpt ? path.resolve(outOpt) : path.join(abs, batch.DEFAULT_OUT_NAME);
+      const outRel = path.relative(abs, outDir).split(path.sep).join('/');
+      const sel = batch.selectVideos(listEntries(abs, recursive), { recursive, outRel: outRel.startsWith('..') ? '' : outRel });
+      sel.forEach(function (v) { items.push({ name: v.name, rel: v.rel, src: path.join(abs, v.rel), outDir: outDir }); });
+    } else {
+      if (!batch.isVideoName(abs)) { items.push({ name: path.basename(abs), rel: abs, error: '不是影片副檔名（mp4／mkv／mov／webm／avi）' }); continue; }
+      const outDir = outOpt ? path.resolve(outOpt) : path.join(path.dirname(abs), batch.DEFAULT_OUT_NAME);
+      items.push({ name: path.basename(abs), rel: path.basename(abs), src: abs, outDir: outDir });
+    }
+  }
+  if (!items.length) { console.error('輸入資料夾裡沒有影片'); process.exit(1); }
 
-  // 2. 場景變化時間點（showinfo 把 pts_time 寫在 stderr）
-  const scene = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', absVideo, '-an', '-vf',
-    "select='gt(scene," + core.SCENE_THRESHOLD + ")',showinfo", '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
-  const sceneTimes = core.parseSceneTimes(scene.stderr);
-
-  // 3. 逐字稿（faster-whisper，離線）
-  const tJson = path.join(work, 'transcript.json');
-  run(python, ['-X', 'utf8', path.join(scriptDir, 'video-report', 'transcribe.py'), absVideo, tJson], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const tr = JSON.parse(fs.readFileSync(tJson, 'utf8'));
-
-  // 4. 規則決定關鍵影格與投影片
-  const plan0 = core.buildPlan(sceneTimes, duration, tr.segments);
-
-  // 5. 逐張抽取關鍵影格（-ss 放在 -i 後，精準到幀）
-  const slides = plan0.slides.map(function (s) {
-    const img = path.join(work, 'slide-' + String(s.index).padStart(3, '0') + '.jpg');
-    run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', absVideo, '-ss', String(s.start), '-frames:v', '1', '-q:v', '3', img]);
-    return Object.assign({}, s, { image: img, timeLabel: { start: core.fmtTime(s.start), end: core.fmtTime(s.end) } });
+  // 2. 續跑判斷＋逐檔執行
+  const sizeOf = function (p) { try { return fs.statSync(p).size; } catch (_) { return 0; } };
+  const runItems = items.map(function (it) {
+    if (it.error) return { name: it.name, skipReason: null, fail: it.error };
+    const base = it.rel.replace(/\.[^./\\]+$/, '').split('/').join(' - ');
+    it.base = base;
+    if (!force) {
+      const sizes = {};
+      plan.deliver.forEach(function (f) { sizes[base + '.' + f] = sizeOf(path.join(it.outDir, base + '.' + f)); });
+      if (batch.isComplete(base, plan.deliver, sizes)) return { name: it.name, skipReason: '已完成（續跑：' + plan.deliver.join('、') + ' 都在）' };
+    }
+    return { name: it.name, skipReason: null, item: it };
   });
+  console.log('共 ' + runItems.length + ' 項（影片與路徑）');
 
-  // 6. 計畫 → python 產生 pptx／docx，並把 pptx 轉 pdf
-  const plan = { title: base, durationLabel: core.fmtTime(duration), slides: slides, transcript: plan0.transcript };
-  const planPath = path.join(work, 'plan.json');
-  fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
-  const out = run(python, ['-X', 'utf8', path.join(scriptDir, 'video-report', 'build_report.py'), planPath, absOut, base, soffice]);
-  process.stdout.write(out.stdout);
-  console.log(JSON.stringify({ slides: slides.length, sceneCandidates: sceneTimes.length, durationSec: duration }));
+  // 錯誤項目（找不到、副檔名不對）直接記成失敗，其他逐檔獨立執行
+  const queue = runItems.map(function (r) { return r.fail ? { name: r.name, skipReason: null, _err: r.fail } : r; });
+  batch.runBatch(queue,
+    async function (it) {
+      if (it._err) throw new Error(it._err);
+      const item = it.item;
+      const r = processVideo(item.src, item.outDir, item.base, {
+        python: python, soffice: soffice, work: path.join(item.outDir, '.work', item.base),
+        deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept
+      });
+      if (!keepWork) {
+        fs.rmSync(path.join(item.outDir, '.work', item.base), { recursive: true, force: true });
+        try { fs.rmdirSync(path.join(item.outDir, '.work')); } catch (_) { /* 還有別支的中間檔就保留 */ }
+      }
+      return r.files;
+    },
+    function (line) { console.log(line); }
+  ).then(function (summary) {
+    console.log('\n' + batch.formatSummary(summary));
+    if (summary.failed.length) process.exitCode = 1;
+  });
 }
 
 try { main(); } catch (e) { console.error('[video-report] ' + (e && e.message || e)); process.exit(1); }

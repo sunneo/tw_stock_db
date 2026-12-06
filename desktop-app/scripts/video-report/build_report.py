@@ -56,17 +56,23 @@ def pptx_to_pdf(pptx_path, out_dir, soffice):
 
 
 def main():
-    plan_path, out_dir, base = sys.argv[1], sys.argv[2], sys.argv[3]
-    soffice = sys.argv[4] if len(sys.argv) > 4 else "soffice"
+    # plan.build = {pptx, docx, pdf}（要產哪些）；plan.paths = {pptx, docx, pdfDir}（寫到哪裡）。pdf 一律由 pptx 轉出。
+    plan_path, soffice = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "soffice")
     with open(plan_path, "r", encoding="utf-8") as f:
         plan = json.load(f)
-    os.makedirs(out_dir, exist_ok=True)
-    pptx = os.path.join(out_dir, base + ".pptx")
-    docx = os.path.join(out_dir, base + ".docx")
-    build_pptx(plan, pptx)
-    build_docx(plan, docx)
-    pdf = pptx_to_pdf(pptx, out_dir, soffice)
-    print(json.dumps({"pptx": pptx, "docx": docx, "pdf": pdf}, ensure_ascii=False))
+    build, paths = plan["build"], plan["paths"]
+    result = {}
+    if build.get("pptx"):
+        os.makedirs(os.path.dirname(paths["pptx"]), exist_ok=True)
+        build_pptx(plan, paths["pptx"])
+        result["pptx"] = paths["pptx"]
+    if build.get("docx"):
+        os.makedirs(os.path.dirname(paths["docx"]), exist_ok=True)
+        build_docx(plan, paths["docx"])
+        result["docx"] = paths["docx"]
+    if build.get("pdf"):
+        result["pdf"] = pptx_to_pdf(paths["pptx"], paths["pdfDir"], soffice)
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
