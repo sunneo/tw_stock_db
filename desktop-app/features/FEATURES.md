@@ -953,6 +953,7 @@ clone、pull、status、log、commit、push（網頁版透過 worker 中繼）�
   - `/media-youtube-download https://www.youtube.com/watch?v=xxxxxxxxxxx`
   - `/media-youtube-download-verbose https://www.youtube.com/watch?v=xxxxxxxxxxx`
   - `/media-youtube-selfcheck`
+  - `/media-youtube-download update`
 
 ## 網路與瀏覽器
 

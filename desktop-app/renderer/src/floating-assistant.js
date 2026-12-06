@@ -78550,7 +78550,55 @@ const holder = {};
         return { kind: 'other', retryable: false, hint: '' };
     }
 
-    return { MAX_ATTEMPTS, backoffMs, isTransientHttp, proxyErrorText, describeFailure, diagnoseHtml, classifyYtDlpError };
+    // ===== yt-dlp 執行期更新（2026-12-06）：版本號、PyPI 回應、狀態記錄、錯誤提示（純函式） =====
+    // 更新流程：Configure／/media-youtube-download update 讀 PyPI 最新版 → 登記成 staged（localStorage
+    // fa_ytdlp_version_override）→ 使用者重新整理 → _ensureYtDlpLoaded 用 micropip 裝新版並驗證版本號 →
+    // 契約自檢全過 = active；任何一步失敗 = rolled_back，退回釘住的版本。
+    const VERSION_RE = /^[0-9][0-9A-Za-z.+-]*$/;
+    function isVersionString(v) { return VERSION_RE.test(String(v || '').trim()); }
+
+    // PyPI JSON（https://pypi.org/pypi/yt-dlp/json）→ { ok, version, reason }。
+    // 要求最新版有可安裝的純 Python wheel（none-any），否則 micropip 裝不起來，不登記。
+    function parsePypiLatest(json) {
+        const info = json && json.info;
+        const v = info && typeof info.version === 'string' ? info.version.trim() : '';
+        if (!isVersionString(v)) return { ok: false, version: '', reason: 'PyPI 回傳的版本號格式不合法' };
+        const files = json && json.releases && Array.isArray(json.releases[v]) ? json.releases[v] : null;
+        if (!files) return { ok: false, version: v, reason: `PyPI 沒有 ${v} 的檔案清單` };
+        const hasWheel = files.some((f) => f && !f.yanked && /\.whl$/i.test(String(f.filename || '')) && /none-any\.whl$/i.test(String(f.filename || '')));
+        if (!hasWheel) return { ok: false, version: v, reason: `${v} 沒有可安裝的純 Python wheel` };
+        return { ok: true, version: v, reason: '' };
+    }
+
+    // 狀態記錄：{ status: 'staged'|'active'|'rolled_back', from, to, reason, at }
+    const UPDATE_STATUSES = ['staged', 'active', 'rolled_back'];
+    function parseUpdateState(text) {
+        try {
+            const o = JSON.parse(String(text || ''));
+            if (o && typeof o === 'object' && UPDATE_STATUSES.indexOf(o.status) >= 0) return o;
+        } catch (_) { /* 壞掉就當沒有 */ }
+        return null;
+    }
+
+    // 給 Configure 面板與 /media-youtube-download update 顯示的一行摘要
+    function summarizeUpdate(state, current, pinned) {
+        const cur = `目前使用 yt-dlp ${current}（釘住的版本 ${pinned}）`;
+        if (!state) return cur;
+        if (state.status === 'staged') return `${cur}；已登記新版 ${state.to}，重新整理頁面後套用並自動驗證`;
+        if (state.status === 'active') return `${cur}；${state.to || current} 已通過驗證`;
+        if (state.status === 'rolled_back') return `${cur}；最近一次更新到 ${state.to} 失敗，已還原為 ${pinned}：${state.reason || '驗證未通過'}`;
+        return cur;
+    }
+
+    // 下載失敗的錯誤文字像不像「yt-dlp 太舊、跟不上 YouTube 改版」（只用來附上提示，不自動做任何事）
+    function isLikelyOutdatedError(text) {
+        return /Requested format is not available|Only images are available|nsig extraction failed|Signature extraction failed|Unable to extract (player|nsig|signature)/i.test(String(text || ''));
+    }
+
+    return {
+        MAX_ATTEMPTS, backoffMs, isTransientHttp, proxyErrorText, describeFailure, diagnoseHtml, classifyYtDlpError,
+        isVersionString, parsePypiLatest, parseUpdateState, summarizeUpdate, isLikelyOutdatedError,
+    };
 });
 
 }).call(null, undefined, holder);
@@ -81644,11 +81692,11 @@ def _fa_prefer_ytfetch(handler, request):
 // 請求JSON之後有**三個**右括號（jsc、stringify、log各一個）。之前這裡只寫兩個，
 // 正規表示式從來沒有真的比對成功過，是契約自檢D4項目抓出來的。
 const FA_YTDLP_CONTRACT = {
-    version: '2026.8.19',
-    meriyah: '6.1.4',
+    version: '2026.12.6',
+    meriyah: '7.4.2',
     astring: '1.9.0',
     formatSelector: 'b[protocol^=http][vcodec!=none][acodec!=none]/bv*[protocol^=http][height<=1080]+ba[protocol^=http]',
-    jscStdinRegex: String.raw`jsc\((\{.*\})\)\)\);?\s*$`,
+    jscStdinRegex: String.raw`jsc(?:\.default)?\((\{.*\})\)\)\);?\s*$`,
 };
 
 // 契約自檢本體（在Pyodide裡執行，用yt-dlp自己的公開/半公開API逐條檢查耦合點，
@@ -113879,7 +113927,7 @@ class FloatingAssistant {
         // 直接貼YouTube連結測試，親眼看到真正的下載結果或錯誤訊息（包含
         // PO Token這個已知限制造成的失敗），不用透過AI轉述。
         this.register_slash_command(
-            '/media-youtube-download', '<YouTube連結或一段含連結的文字>',
+            '/media-youtube-download', '<YouTube連結或一段含連結的文字>｜update（更新 yt-dlp）',
             '下載YouTube影片（瀏覽器端跑真正的yt-dlp）。留空未設定Advance Settings的YouTube Data API金鑰/頻道ID時，直接跳過範圍驗證下載；有設定的話才會**只允許(a)你自己頻道的影片，或(b)Creative Commons授權的影片**，其餘會跳過並說明原因。⚠️已知限制：YouTube目前對多數影片會要求PO Token（這個app還沒實作的另一套反機器人驗證），很多影片會下載失敗、只剩storyboard縮圖格式可用，這是目前技術上的落差，不是操作錯誤。',
             (argsText) => this._handleMediaYoutubeDownloadCommand(argsText, false)
         );
@@ -142765,6 +142813,7 @@ ${sourceTool.handlerScript}
         if (gitAuthorEmailInput) gitAuthorEmailInput.value = this.advancedSettings.gitAuthorEmail || '';
         const youtubeApiKeyInput = document.getElementById('ai-youtube-api-key');
         if (youtubeApiKeyInput) youtubeApiKeyInput.value = this.advancedSettings.youtubeDataApiKey || '';
+        try { this._refreshYtDlpUpdateUi(); } catch (_) { /* 面板顯示失敗不影響其他設定 */ }
         const youtubeChannelIdInput = document.getElementById('ai-youtube-channel-id');
         if (youtubeChannelIdInput) youtubeChannelIdInput.value = this.advancedSettings.youtubeChannelId || '';
         const codingDomainEnabledInput = document.getElementById('ai-coding-domain-enabled');
@@ -150713,12 +150762,28 @@ _fa_os.path.join(_fa_os.path.dirname(_fa_vendor_mod.__file__), 'yt.solver.core.j
             } catch (err) {
                 throw new Error(`Python基礎套件（micropip）載入失敗：${String(err.message || err)}`);
             }
+            // 2026-12-06 執行期更新：要求的版本 = 釘住版本，或使用者按「更新 youtube-dl」登記的新版（staged）。
+            // 裝不起來或裝到的版本號不對 → 還原成釘住的版本（新版的失敗原因記進更新狀態），不讓整個下載功能壞掉。
+            const micropip = instance.pyimport('micropip');
+            const want = this._ytDlpVersion();
             try {
-                const micropip = instance.pyimport('micropip');
-                await micropip.install(`yt-dlp==${this._ytDlpVersion()}`);
+                await micropip.install(`yt-dlp==${want}`);
                 await instance.runPythonAsync('import yt_dlp');
+                const got = String(instance.runPython('import yt_dlp\nyt_dlp.version.__version__') || '');
+                if (got !== want) throw new Error(`載入的版本是 ${got}，預期 ${want}`);
+                this._ytDlpLoadedVersion = want;
             } catch (err) {
-                throw new Error(`yt-dlp安裝/載入失敗：${String(err.message || err)}`);
+                if (want === FA_YTDLP_CONTRACT.version) throw new Error(`yt-dlp安裝/載入失敗：${String(err.message || err)}`);
+                this._ytUpdateRecord({ status: 'rolled_back', reason: `新版 ${want} 載入失敗：${String(err.message || err).slice(0, 160)}` });
+                this._ytUpdateClearOverride();
+                try {
+                    await micropip.install(`yt-dlp==${FA_YTDLP_CONTRACT.version}`);
+                    await instance.runPythonAsync('import yt_dlp');
+                } catch (err2) {
+                    throw new Error(`yt-dlp安裝/載入失敗（已還原釘住版本仍失敗）：${String(err2.message || err2)}`);
+                }
+                // 同一個 Pyodide 裡新版可能已經 import 過，還原不一定替換得掉：照實記下真正載入的版本
+                this._ytDlpLoadedVersion = String(instance.runPython('import yt_dlp\nyt_dlp.version.__version__') || '');
             }
             instance.registerJsModule('_fa_yt_http_bridge', this._ytDlpHttpBridge());
             try {
@@ -150749,12 +150814,90 @@ _fa_os.path.join(_fa_os.path.dirname(_fa_vendor_mod.__file__), 'yt.solver.core.j
         return /^[0-9][0-9A-Za-z.+-]*$/.test(o) ? o : FA_YTDLP_CONTRACT.version;
     }
 
+    // tw_stock_db客製: 2026-12-06——yt-dlp 執行期更新（Configure 的「更新 youtube-dl（yt-dlp）」按鈕與
+    // /media-youtube-download update 共用）。不用等我們維護 app：查 PyPI 最新版 → 登記成 staged →
+    // 使用者重新整理後，_ensureYtDlpLoaded 裝新版並驗證版本號，_ytDlpContractCheck 全過才 active，
+    // 任何一步失敗就還原成釘住的版本（見 DESIGN.youtube-download.md §2）。
+    // Pyodide 裡的 yt-dlp 是 micropip 裝的純 Python wheel，沒有可以熱換的執行檔，所以「換版」只能在
+    // 重新載入時發生；舊版在整個過程中都不會被拿掉，直到新版驗證通過。
+    _ytUpdateStateText() {
+        try { return localStorage.getItem('fa_ytdlp_update_state') || ''; } catch (_) { return ''; }
+    }
+
+    _ytUpdateRecord(patch) {
+        const prev = FaYtNet.parseUpdateState(this._ytUpdateStateText()) || {};
+        const next = Object.assign({ from: FA_YTDLP_CONTRACT.version, to: this._ytDlpVersion() }, prev, { reason: '' }, patch, { at: Date.now() });
+        try { localStorage.setItem('fa_ytdlp_update_state', JSON.stringify(next)); } catch (_) { /* 沒有localStorage就只是看不到狀態 */ }
+        return next;
+    }
+
+    _ytUpdateClearOverride() {
+        try { localStorage.removeItem('fa_ytdlp_version_override'); } catch (_) { /* 忽略 */ }
+    }
+
+    // 從 PyPI 讀最新版（瀏覽器直接讀；被 CORS／CSP 擋就走本機代理 /proxy/）。回傳 FaYtNet.parsePypiLatest 的結果。
+    async _ytDlpFetchLatest() {
+        const url = 'https://pypi.org/pypi/yt-dlp/json';
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = setTimeout(() => { try { if (ctl) ctl.abort(); } catch (_) { /* 忽略 */ } }, 20000);
+        let json;
+        try {
+            const opts = { signal: ctl ? ctl.signal : undefined, headers: { Accept: 'application/json' } };
+            let resp;
+            try { resp = await fetch(url, opts); } catch (_) { resp = await fetch(this._resolveWebFetchProxyUrl() + url, opts); }
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            json = await resp.json();
+        } finally { clearTimeout(timer); }
+        return FaYtNet.parsePypiLatest(json);
+    }
+
+    // 回傳 { ok, message, staged? }。只登記，不會在這裡換掉正在跑的 yt-dlp。
+    async _ytDlpRuntimeUpdate() {
+        if (!(typeof window !== 'undefined' && window.desktopAPI)) return { ok: false, message: 'yt-dlp 更新只能在桌面版使用' };
+        if (this._ytDlpLoadPromise && !this._ytDlpReady) return { ok: false, message: 'yt-dlp 正在載入中，等它載入完再更新' };
+        const current = this._ytDlpLoadedVersion || this._ytDlpVersion();
+        let latest;
+        try { latest = await this._ytDlpFetchLatest(); } catch (err) {
+            return { ok: false, message: `查詢 PyPI 最新版失敗：${String((err && err.message) || err)}（網路或代理問題，目前的版本不受影響）` };
+        }
+        if (!latest.ok) return { ok: false, message: `不登記新版：${latest.reason}（目前的版本不受影響）` };
+        if (latest.version === current) return { ok: true, message: `已是 PyPI 最新版 ${current}，不用更新` };
+        try { localStorage.setItem('fa_ytdlp_version_override', latest.version); } catch (_) {
+            return { ok: false, message: '無法寫入設定（localStorage 不可用），沒有登記新版' };
+        }
+        this._ytUpdateRecord({ status: 'staged', from: current, to: latest.version, reason: '' });
+        return { ok: true, staged: true, message: `已登記 yt-dlp ${latest.version}（目前 ${current}）。請重新整理頁面套用；載入時會驗證版本、契約自檢全過才保留，失敗就自動還原為 ${FA_YTDLP_CONTRACT.version}。` };
+    }
+
+    // Configure 面板：顯示版本與狀態、desktop 才顯示
+    _refreshYtDlpUpdateUi() {
+        const box = document.getElementById('ai-ytdlp-update-box');
+        if (!box) return;
+        const desk = !!(typeof window !== 'undefined' && window.desktopAPI);
+        box.classList.toggle('hidden', !desk);
+        if (!desk) return;
+        const st = FaYtNet.parseUpdateState(this._ytUpdateStateText());
+        const line = document.getElementById('ai-ytdlp-version-line');
+        if (line) line.textContent = FaYtNet.summarizeUpdate(st, this._ytDlpLoadedVersion || this._ytDlpVersion(), FA_YTDLP_CONTRACT.version);
+        const reloadBtn = document.getElementById('ai-ytdlp-reload-btn');
+        if (reloadBtn) reloadBtn.classList.toggle('hidden', !(st && st.status === 'staged'));
+    }
+
+    async _handleMediaYoutubeUpdateCommand() {
+        this.messages.push({ role: 'user', content: '/media-youtube-download update' });
+        let r;
+        try { r = await this._ytDlpRuntimeUpdate(); } catch (err) { r = { ok: false, message: String((err && err.message) || err) }; }
+        this._pushAssistantMessage(`${r.ok ? '' : '⚠️ '}${r.message}`, null);
+        this._persistChatHistory();
+        this._renderMessageHistory();
+    }
+
     async _ytDlpContractCheck() {
         const instance = await this._ensureYtDlpLoaded();
         instance.runPython(PYODIDE_YTDLP_CONTRACT_SRC);
         const fn = instance.globals.get('fa_contract_check');
         const expected = instance.toPy({
-            version: FA_YTDLP_CONTRACT.version, meriyah: FA_YTDLP_CONTRACT.meriyah, astring: FA_YTDLP_CONTRACT.astring,
+            version: this._ytDlpVersion(), meriyah: FA_YTDLP_CONTRACT.meriyah, astring: FA_YTDLP_CONTRACT.astring,
             format: FA_YTDLP_CONTRACT.formatSelector, stdin_regex: FA_YTDLP_CONTRACT.jscStdinRegex,
         });
         let results;
@@ -150778,6 +150921,17 @@ _fa_os.path.join(_fa_os.path.dirname(_fa_vendor_mod.__file__), 'yt.solver.core.j
             results.push({ pipeline: 'JS簽章橋接', id: 'D9 core腳本＋meriyah/astring在瀏覽器可載入執行', ok: false, detail: String((e && e.message) || e) });
         }
         const failed = results.filter((r) => !r.ok);
+        // 2026-12-06：剛登記的新版（staged）跑完契約自檢 → 全過就 active；有失敗就還原（清掉試用版本，下次重新整理回到釘住的版本）
+        const pendingUpdate = FaYtNet.parseUpdateState(this._ytUpdateStateText());
+        if (pendingUpdate && pendingUpdate.status === 'staged' && pendingUpdate.to === this._ytDlpVersion()) {
+            if (failed.length) {
+                this._ytUpdateRecord({ status: 'rolled_back', reason: `契約自檢 ${failed.length} 項失敗：${failed.map((f) => f.id.split(' ')[0]).join('、')}` });
+                this._ytUpdateClearOverride();
+                console.warn(`[yt-dlp更新] 新版 ${pendingUpdate.to} 契約自檢失敗，已排定還原為 ${FA_YTDLP_CONTRACT.version}（重新整理後生效）`);
+            } else {
+                this._ytUpdateRecord({ status: 'active' });
+            }
+        }
         this._ytContract = { at: Date.now(), version: this._ytDlpVersion(), pinned: FA_YTDLP_CONTRACT.version, results, failed };
         if (failed.length) console.warn(`[yt-dlp契約自檢] ${failed.length}/${results.length}項失敗：`, failed);
         else console.log(`[yt-dlp契約自檢] ${results.length}項全數通過（yt-dlp ${this._ytDlpVersion()}）`);
@@ -151314,7 +151468,10 @@ _result
                 const splitNote = files.length > 1 ? (mergeNote || '（影片與音訊是分開的兩個檔案，尚未合併）') : '';
                 downloaded.push({ video_id: id, title, filename: names.join('、') + splitNote, size_bytes: totalBytes, file_id: lastId, debug_log: debugLog });
             } catch (err) {
-                failed.push({ video_id: id, title: checks[id].title, error: String(err.message || err) });
+                const emsg = String(err.message || err);
+                // 2026-12-06：錯誤像「yt-dlp 太舊」時附上更新提示（只提示，不自動更新）
+                const outdated = FaYtNet.isLikelyOutdatedError(emsg) ? '\n（可能是 yt-dlp 版本太舊：到 Advance Settings → YouTube下載 按「更新 youtube-dl（yt-dlp）」，或在對話打 /media-youtube-download update）' : '';
+                failed.push({ video_id: id, title: checks[id].title, error: emsg + outdated });
             }
         }
         progress.finish(`完成：成功${downloaded.length}支、跳過${skipped.length}支、失敗${failed.length}支`);
@@ -167476,6 +167633,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 除錯輸出，一般版維持精簡摘要。
     async _handleMediaYoutubeDownloadCommand(argsText, verbose) {
         const text = String(argsText || '').trim();
+        // 2026-12-06：/media-youtube-download update ＝ 更新 yt-dlp（同 Configure 的按鈕）
+        if (/^update$/i.test(text)) return this._handleMediaYoutubeUpdateCommand();
         const videoIds = this._youtubeExtractVideoIds(text);
         const cmdName = verbose ? '/media-youtube-download-verbose' : '/media-youtube-download';
         if (!videoIds.length) {
@@ -172398,6 +172557,14 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                                     <input type="password" id="ai-youtube-api-key" class="ai-advanced-input" placeholder="AIza...">
                                     <label class="ai-advanced-label" for="ai-youtube-channel-id">我的YouTube頻道ID</label>
                                     <input type="text" id="ai-youtube-channel-id" class="ai-advanced-input" placeholder="UC...">
+                                    <div id="ai-ytdlp-update-box" class="ai-advanced-stack hidden">
+                                        <label class="ai-advanced-label">yt-dlp 版本（桌面版）</label>
+                                        <p class="ai-advanced-hint" id="ai-ytdlp-version-line">讀取中…</p>
+                                        <button type="button" id="ai-ytdlp-update-btn" class="ai-advanced-btn">更新 youtube-dl（yt-dlp）</button>
+                                        <button type="button" id="ai-ytdlp-reload-btn" class="ai-advanced-btn hidden">重新整理頁面套用新版</button>
+                                        <p class="ai-advanced-hint" id="ai-ytdlp-update-status"></p>
+                                        <p class="ai-advanced-hint">按下後查 PyPI 最新版並登記；重新整理頁面才會套用。載入新版時會驗證版本號與契約自檢，失敗就自動還原，舊版本不會被先拿掉。也可以在對話打 <code>/media-youtube-download update</code>。</p>
+                                    </div>
                                 </div>
                             </div>
                             <div class="ai-advanced-pane hidden" data-pane="subagent">
@@ -176187,6 +176354,22 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 this._saveAdvancedSettings();
             });
         }
+        // 2026-12-06：yt-dlp 執行期更新按鈕（桌面版）；結果顯示在面板內，不用 alert／confirm
+        const ytdlpUpdateBtn = document.getElementById('ai-ytdlp-update-btn');
+        if (ytdlpUpdateBtn) {
+            ytdlpUpdateBtn.addEventListener('click', async () => {
+                const statusEl = document.getElementById('ai-ytdlp-update-status');
+                ytdlpUpdateBtn.disabled = true;
+                if (statusEl) statusEl.textContent = '查詢 PyPI 最新版中…';
+                let r;
+                try { r = await this._ytDlpRuntimeUpdate(); } catch (err) { r = { ok: false, message: String((err && err.message) || err) }; }
+                ytdlpUpdateBtn.disabled = false;
+                if (statusEl) statusEl.textContent = (r.ok ? '' : '⚠️ ') + r.message;
+                this._refreshYtDlpUpdateUi();
+            });
+        }
+        const ytdlpReloadBtn = document.getElementById('ai-ytdlp-reload-btn');
+        if (ytdlpReloadBtn) ytdlpReloadBtn.addEventListener('click', () => { try { location.reload(); } catch (_) { /* 忽略 */ } });
         const codingDomainEnabledInput = document.getElementById('ai-coding-domain-enabled');
         if (codingDomainEnabledInput) {
             codingDomainEnabledInput.addEventListener('change', () => {
