@@ -31,6 +31,46 @@
   function headings(doc) { return (doc.blocks || []).filter(function (b) { return b.t === 'h' && b.l <= 2; }); }
 
   // ───── Markdown ─────
+  // ───── 圖片（區塊 {t:'img', data, w?, h?}；data 可為 Uint8Array／ArrayBuffer／base64／data: 網址；只認 PNG 與 JPEG）─────
+  function imgBytes(data) {
+    if (data instanceof Uint8Array) return data;
+    if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data);
+    var s = String(data || ''), i = s.indexOf('base64,');
+    if (s.indexOf('data:') === 0 && i >= 0) s = s.slice(i + 7);
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(s, 'base64'));
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var k = 0; k < bin.length; k++) out[k] = bin.charCodeAt(k);
+    return out;
+  }
+  function b64Of(bytes) {
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+    var bin = ''; for (var k = 0; k < bytes.length; k++) bin += String.fromCharCode(bytes[k]); return btoa(bin);
+  }
+  function imgSize(b) {
+    var be32 = function (p) { return ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0; };
+    var be16 = function (p) { return (b[p] << 8) | b[p + 1]; };
+    if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { type: 'png', w: be32(16), h: be32(20) };
+    if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+      var p = 2;
+      while (p + 9 < b.length) {
+        if (b[p] !== 0xff) { p++; continue; }
+        var m = b[p + 1];
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { type: 'jpeg', w: be16(p + 7), h: be16(p + 5) };
+        p += 2 + be16(p + 2);
+      }
+    }
+    return null;
+  }
+  // 回傳 { bytes, type:'png'|'jpeg', w, h（像素）, dataUrl }；認不得的格式回 null
+  function imgOf(b) {
+    if (!b || b.data == null) return null;
+    var bytes = imgBytes(b.data), s = imgSize(bytes);
+    if (!s || !s.w || !s.h) return null;
+    return { bytes: bytes, type: s.type, w: s.w, h: s.h, dataUrl: 'data:' + (s.type === 'jpeg' ? 'image/jpeg' : 'image/png') + ';base64,' + b64Of(bytes) };
+  }
+  // 等比例塞進方框（回傳同單位的寬高）
+  function fitBox(w, h, maxW, maxH) { var s = Math.min(maxW / w, maxH / h); return { w: w * s, h: h * s }; }
+
   function toMarkdown(doc) {
     var o = ['# ' + plain(doc.title), ''];
     if (doc.subtitle) o.push('*' + plain(doc.subtitle) + '*', '');
@@ -99,7 +139,7 @@
   var PAL = { navy: '#1e3a5f', txt: '#1f2937', mut: '#6b7280', code: '#f3f4f6', line: '#d1d5db' };
   function pdfRuns(text) { return runs(text).map(function (r) { var n = { text: r.x }; if (r.b) n.bold = true; if (r.c) { n.background = '#eef0f3'; n.fontSize = 9.5; } return n; }); }
   function toPdfmake(doc) {
-    var c = [];
+    var c = [], images = {}, imgN = 0;
     c.push({ text: plain(doc.title), style: 'title' }); if (doc.subtitle) c.push({ text: plain(doc.subtitle), style: 'sub' });
     if (doc.meta) { var mm = []; if (doc.meta.version) mm.push('版本 ' + doc.meta.version); if (doc.meta.date) mm.push(doc.meta.date); if (doc.meta.template) mm.push('範本：' + doc.meta.template); if (mm.length) c.push({ text: mm.join('　|　'), style: 'sub', margin: [0, 0, 0, 10] }); }
     (doc.blocks || []).forEach(function (b) {
@@ -116,10 +156,14 @@
         c.push({ table: { widths: ['*'], body: [[{ text: src, style: 'code', fillColor: PAL.code }]] }, layout: 'noBorders', margin: [0, 2, 0, b.t === 'fig' && b.caption ? 2 : 10] });
         if (b.t === 'fig' && b.caption) c.push({ text: '圖：' + b.caption, style: 'sub', margin: [0, 0, 0, 10] });
       } else if (b.t === 'quote') c.push({ text: pdfRuns(b.x), style: 'quote' });
+      else if (b.t === 'img') {
+        var im = imgOf(b);
+        if (im) { var nm = 'img' + (++imgN); images[nm] = im.dataUrl; var f = fitBox(im.w * 0.75, im.h * 0.75, 480, 560); c.push({ image: nm, width: f.w, height: f.h, alignment: 'center', margin: [0, 4, 0, 8] }); }
+      }
       else if (b.t === 'pb') c.push({ text: '', pageBreak: 'after' });
     });
-    return {
-      pageSize: 'A4', pageMargins: [48, 56, 48, 56], content: c, defaultStyle: { font: 'NotoSansTC' },
+    var def = {
+      pageSize: 'A4', pageMargins: [48, 56, 48, 56], content: c, images: images, defaultStyle: { font: 'NotoSansTC' },
       footer: function (cur, total) { return { text: '第 ' + cur + ' / ' + total + ' 頁', alignment: 'center', fontSize: 8, color: PAL.mut, margin: [0, 8, 0, 0] }; },
       styles: {
         title: { fontSize: 24, bold: true, color: PAL.navy, margin: [0, 0, 0, 4] }, sub: { fontSize: 10.5, color: PAL.mut, italics: true },
@@ -130,6 +174,7 @@
         code: { fontSize: 8.5, color: PAL.txt, margin: [6, 5, 6, 5], preserveLeadingSpaces: true }
       }
     };
+    return def;
   }
 
   // ───── DOCX（最小可開的 OOXML；清單用縮排加符號，不另做編號定義）─────
@@ -148,7 +193,11 @@
       + b.rows.map(function (r) { return '<w:tr>' + b.head.map(function (_, i) { return tc(wruns(cell(r[i]), { sz: 19 })); }).join('') + '</w:tr>'; }).join('') + '</w:tbl>' + wp('', { after: 120 });
   }
   function toDocxParts(doc) {
-    var body = [];
+    var body = [], media = [];
+    var NSA = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+    var NSWP = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
+    var NSPIC = 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    var NSR = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     body.push(wp(wr(plain(doc.title), { b: true, sz: 48, color: '1E3A5F' }), { style: 'Title' }));
     if (doc.subtitle) body.push(wp(wr(plain(doc.subtitle), { sz: 21, color: '6B7280' })));
     if (doc.meta) { var mm = []; if (doc.meta.version) mm.push('版本 ' + doc.meta.version); if (doc.meta.date) mm.push(doc.meta.date); if (doc.meta.template) mm.push('範本：' + doc.meta.template); if (mm.length) body.push(wp(wr(mm.join('　|　'), { sz: 19, color: '6B7280' }))); }
@@ -162,6 +211,17 @@
         String(b.t === 'fig' ? b.src : b.x).replace(/\s+$/, '').split('\n').forEach(function (l) { body.push(wp(wr(l, { c: true, sz: 18 }), { shade: 'F3F4F6', after: 0 })); });
         if (b.t === 'fig' && b.caption) body.push(wp(wr('圖：' + b.caption, { sz: 19, color: '6B7280' }))); else body.push(wp('', { after: 80 }));
       } else if (b.t === 'quote') body.push(wp(wruns(b.x, { color: '6B7280' }), { ind: 360 }));
+      else if (b.t === 'img') {
+        var im = imgOf(b);
+        if (im) {
+          var k = media.length + 1, rid = 'rIdImg' + k, EMU = 914400;
+          var nat = { w: im.w / 96, h: im.h / 96 };
+          var sz = (b.w && b.h) ? { w: b.w, h: b.h } : (b.w ? { w: b.w, h: b.w * nat.h / nat.w } : fitBox(nat.w, nat.h, 6.0, 8.0));
+          var cx = Math.round(sz.w * EMU), cy = Math.round(sz.h * EMU);
+          media.push({ k: k, rid: rid, ext: im.type === 'jpeg' ? 'jpeg' : 'png', bytes: im.bytes });
+          body.push('<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" ' + NSWP + '><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + k + '" name="圖' + k + '"/><wp:cNvGraphicFramePr><a:graphicFrameLocks ' + NSA + ' noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic ' + NSA + '><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic ' + NSPIC + '><pic:nvPicPr><pic:cNvPr id="' + k + '" name="圖' + k + '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip ' + NSR + ' r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>');
+        }
+      }
       else if (b.t === 'pb') body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
     });
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -176,9 +236,16 @@
     parts['_rels/.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
     parts['word/_rels/document.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
     parts['word/styles.xml'] = styles;
-    parts['word/document.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body.join('') + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
+    if (media.length) {
+      var exts = {};
+      media.forEach(function (m) { exts[m.ext] = true; parts['word/media/image' + m.k + '.' + m.ext] = m.bytes; });
+      parts['word/_rels/document.xml.rels'] = parts['word/_rels/document.xml.rels'].replace('</Relationships>', media.map(function (m) { return '<Relationship Id="' + m.rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image' + m.k + '.' + m.ext + '"/>'; }).join('') + '</Relationships>');
+      var defs = Object.keys(exts).map(function (e) { return '<Default Extension="' + e + '" ContentType="image/' + (e === 'jpeg' ? 'jpeg' : 'png') + '"/>'; }).join('');
+      parts['[Content_Types].xml'] = parts['[Content_Types].xml'].replace('<Default Extension="rels"', defs + '<Default Extension="rels"');
+    }
+    parts['word/document.xml'] ='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body.join('') + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
     return parts;
   }
 
-  return { runs: runs, plain: plain, toMarkdown: toMarkdown, toMediaWiki: toMediaWiki, toHtml: toHtml, toPdfmake: toPdfmake, toDocxParts: toDocxParts, FORMATS: ['md', 'mediawiki', 'html', 'pdf', 'docx'] };
+  return { runs: runs, plain: plain, toMarkdown: toMarkdown, toMediaWiki: toMediaWiki, toHtml: toHtml, toPdfmake: toPdfmake, toDocxParts: toDocxParts, imgBytes: imgBytes, imgOf: imgOf, fitBox: fitBox, FORMATS: ['md', 'mediawiki', 'html', 'pdf', 'docx'] };
 });
