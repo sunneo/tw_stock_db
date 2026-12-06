@@ -114,8 +114,14 @@ return (async function () {
   const clk = cardB ? await clickChoice('加入（只讀取，預設）', 30000) : { ok: false, info: null };
   const clickedAt = Math.round((Date.now() - t0B) / 1000);
   // 點了之後每 5 秒記一次：卡片是否消失、是否有新的進度行
-  const afterClick = [];
-  for (let i = 0; i < 6; i++) { await sleep(5000); afterClick.push({ t: Math.round((Date.now() - t0B) / 1000), cardStillShown: (document.body.innerText || '').indexOf('把這個資料夾加成存取點') >= 0, waitingForUser: !!(fa._ctx && fa._ctx.waitingForUser), lastLines: lines.slice(s0).slice(-2) }); }
+  // 若流程又跳出「輸出用」的卡片（同一資料夾的第二次詢問），也點掉並記錄；修正後應該不會出現
+  const afterClick = []; let secondClicked = false;
+  for (let i = 0; i < 6; i++) {
+    await sleep(5000);
+    const sec = Array.from(document.querySelectorAll('button,div,span')).filter((e) => e.offsetParent && (e.textContent || '').trim() === '加入（讀寫，輸出用）' && e.children.length <= 2);
+    if (sec.length && !secondClicked) { sec[sec.length - 1].click(); secondClicked = true; }
+    afterClick.push({ t: Math.round((Date.now() - t0B) / 1000), cardStillShown: (document.body.innerText || '').indexOf('把這個資料夾加成存取點') >= 0, secondCardSeen: sec.length > 0, secondClicked: secondClicked, waitingForUser: !!(fa._ctx && fa._ctx.waitingForUser), lastLines: lines.slice(s0).slice(-2) });
+  }
   const doneB = await waitDone(s0, 5 * 60 * 1000);
   await step('B_unmapped_path_card_add_run', { cardShown: cardB, clicked: clk.ok, clickedElement: clk.info, clickedAt: clickedAt, afterClick: afterClick, done: doneB, handlerAfterWait: await settle(pB), outFiles: await listDiskFiles(OUT + '/data/other/out') });
 
