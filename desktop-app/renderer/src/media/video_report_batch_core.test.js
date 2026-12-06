@@ -343,6 +343,35 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
   check('網頁版：可執行性說明是固定的一句話，說明需要桌面版', function () {
     assert.ok(B.DESKTOP_REQUIRED.indexOf('需要桌面版') >= 0 && B.DESKTOP_REQUIRED.indexOf('Python') >= 0 && B.DESKTOP_REQUIRED.indexOf('ffmpeg') >= 0);
   });
+  check('診斷：失敗時附環境（Python 找不到要寫原因）、輸入真實路徑、失敗階段與退出碼、stderr 尾段', function () {
+    const diag = {
+      kind: 'desktop',
+      env: { platform: 'linux', arch: 'x64', osRelease: '6.1', node: 'v22.0.0',
+        python: { cmd: null, reason: '找不到 Python（試過：python3→找不到指令；python→找不到指令）' },
+        ffmpeg: { cmd: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', version: 'ffmpeg version 6.1' },
+        ffprobe: { cmd: 'ffprobe', found: false, path: null, reason: '找不到指令（PATH 上沒有這個名稱）' },
+        soffice: { cmd: null, found: false, path: null, reason: '找不到 LibreOffice（試過：soffice、libreoffice）' } },
+      items: [{ name: 'a 中文.mp4', ok: false, error: 'build_report.py 結束碼 1：boom', videoPath: '/tmp/a 中文.mp4',
+        diag: { failedStage: 'build', exitCode: 1, stderr: 'boom', stages: [{ name: 'probe', ok: true, ms: 12 }, { name: 'build', ok: false, ms: 900, error: 'build_report.py 結束碼 1：boom', exitCode: 1 }] } }]
+    };
+    const scan = { found: 1, location: 'fap:x', recursive: false, inputs: [{ ref: 'fap:x', label: 'x', kind: '資料夾', realPath: 'E:\\影片', realPathKnown: true, existsOnDisk: true, videosFound: 1 }] };
+    const r = B.buildRunResult({ scan: scan, summary: { ok: [], failed: [{ name: 'a 中文.mp4', error: 'build_report.py 結束碼 1：boom' }], skipped: [] }, outputs: [], diag: diag });
+    const t = r.text;
+    assert.ok(t.indexOf('【診斷資訊】') >= 0 && t.indexOf('版本：桌面版') >= 0);
+    assert.ok(t.indexOf('作業系統：linux x64') >= 0, '環境要寫作業系統');
+    assert.ok(t.indexOf('Python：找不到：找不到 Python（試過：python3→找不到指令') >= 0, 'Python 找不到要寫原因');
+    assert.ok(t.indexOf('ffmpeg：/usr/bin/ffmpeg（ffmpeg version 6.1）') >= 0);
+    assert.ok(t.indexOf('ffprobe：找不到：找不到指令') >= 0);
+    assert.ok(t.indexOf('輸入：fap:x（資料夾，存取點 x）；真實路徑：E:\\影片；磁碟上存在；找到 1 支影片') >= 0);
+    assert.ok(t.indexOf('失敗階段：產生檔案（build_report.py）') >= 0 && t.indexOf('退出碼 1') >= 0 && t.indexOf('stderr（尾段）：boom') >= 0);
+    assert.ok(t.indexOf('✔ 探測') >= 0 && t.indexOf('✘ 產生檔案') >= 0);
+    assert.strictEqual(r.diag, diag);
+  });
+  check('診斷：零產出也附環境與輸入（沒有影片時仍要看得到掃描到什麼）', function () {
+    const r = B.buildRunResult({ scan: { found: 0, location: 'fap:e', inputs: [{ ref: 'fap:e', label: 'e', kind: '資料夾', realPath: null, realPathKnown: false, existsOnDisk: null, videosFound: 0 }] }, summary: { ok: [], failed: [], skipped: [] }, outputs: [] });
+    assert.strictEqual(r.status, 'no-videos');
+    assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（網頁版瀏覽器看不到真實路徑）') >= 0);
+  });
 
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

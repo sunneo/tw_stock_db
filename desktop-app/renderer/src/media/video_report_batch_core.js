@@ -163,14 +163,60 @@
       outs.forEach(function (o) { lines.push('  📄 ' + o.name + '（' + formatBytes(o.size) + '）'); });
     }
     if (i.outputDir) lines.push('輸出位置：' + i.outputDir);
+    if (i.outputRealPath) lines.push('輸出的真實路徑：' + i.outputRealPath);
+    // 診斷資訊：每一次結束（成功、失敗、零產出）都附上，讓下一次失敗一眼看到真因
+    diagLines(i).forEach(function (x) { lines.push(x); });
     return {
-      status: status, title: title, counts: counts,
+      status: status, title: title, counts: counts, diag: i.diag || null,
       failures: failed.map(function (x) { return { name: x.name, error: x.error }; }),
       skipped: skipped.map(function (x) { return { name: x.name, reason: x.reason }; }),
       outputs: outs.map(function (o) { return { name: o.name, size: o.size, where: o.where || null }; }),
       outputDir: i.outputDir || null, scan: scan, lines: lines, text: lines.join('\n'),
       completed: status === 'done' || status === 'partial'
     };
+  }
+  // 診斷行（純函式，沒有資料就回傳空陣列）
+  var STAGE_LABEL = { probe: '探測（ffprobe 讀長度）', scene: '場景變化（ffmpeg）', transcribe: '轉錄（Python）', keyframes: '取影格（ffmpeg）', plan: '整理計畫', build: '產生檔案（build_report.py）', pptx: 'pptx', docx: 'docx', pdf: 'pdf（LibreOffice）' };
+  function stageLabel(name) { return STAGE_LABEL[name] || String(name || '?'); }
+  // 工具：找到就寫路徑與版本；找不到寫「找不到」＋原因
+  function toolText(t) {
+    if (!t) return '未檢查';
+    if (t.found === false || (!t.path && !t.cmd)) return '找不到：' + (t.reason || '未知原因');
+    if (t.found === false) return '找不到：' + (t.reason || '');
+    return (t.path || t.cmd) + '（' + (t.version || '版本未知') + '）';
+  }
+  function diagLines(i) {
+    var d = i.diag, out = [];
+    if (!d && !(i.scan && i.scan.inputs)) return out;
+    out.push('【診斷資訊】');
+    out.push('版本：' + (d && d.kind === 'web' ? '網頁版' : '桌面版'));
+    var env = d && d.env;
+    if (env) {
+      out.push('作業系統：' + env.platform + ' ' + env.arch + '（' + (env.osRelease || '?') + '），Node ' + (env.node || '?'));
+      out.push('Python：' + toolText(env.python));
+      out.push('ffmpeg：' + toolText(env.ffmpeg));
+      out.push('ffprobe：' + toolText(env.ffprobe));
+      out.push('LibreOffice（soffice）：' + toolText(env.soffice));
+    } else {
+      out.push('環境：沒有取得（流程還沒開始就失敗，或沒有進到轉換）');
+    }
+    ((i.scan && i.scan.inputs) || []).forEach(function (x) {
+      out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（網頁版瀏覽器看不到真實路徑）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');
+    });
+    ((d && d.items) || []).forEach(function (it) {
+      out.push('影片 ' + it.name + '：' + (it.ok ? '成功' : '失敗'));
+      if (it.videoPath) out.push('  來源（本機）：' + it.videoPath);
+      var st = (it.diag && it.diag.stages) || [];
+      st.forEach(function (s) {
+        out.push('  ' + (s.ok ? '✔' : '✘') + ' ' + stageLabel(s.name) + '（' + (s.ms != null ? s.ms + ' ms' : '耗時未知') + '）' + (!s.ok && s.error ? '：' + s.error : '') + (s.exitCode != null ? '，退出碼 ' + s.exitCode : ''));
+      });
+      if (!it.ok) {
+        out.push('  原始錯誤：' + it.error);
+        if (it.diag && it.diag.failedStage) out.push('  失敗階段：' + stageLabel(it.diag.failedStage) + (it.diag.exitCode != null ? '，退出碼 ' + it.diag.exitCode : ''));
+        if (it.diag && it.diag.stderr) out.push('  stderr（尾段）：' + it.diag.stderr);
+      }
+    });
+    return out;
   }
   function formatBytes(n) {
     n = Number(n) || 0;
