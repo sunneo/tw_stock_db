@@ -114751,11 +114751,24 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
   function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
 
+  // 精細度三檔（使用者可選）：逐句＝每段一頁、不併短段；標準＝預設（SLIDE_MAX/MIN）；概要＝段落併大、頁數最少。
+  var DETAIL = {
+    sentence: { maxChars: Infinity, minChars: 0, perUnit: true },
+    normal: { maxChars: SLIDE_MAX_CHARS, minChars: SLIDE_MIN_CHARS, perUnit: false },
+    summary: { maxChars: 400, minChars: 20, perUnit: false }
+  };
+  var DETAIL_NAMES = ['sentence', 'normal', 'summary'];
+
+  // opts：detail（sentence|normal|summary，沒給或不認得就 normal）、maxChars（每頁最多幾字，>0 才生效）、
+  // maxSec（每頁最多幾秒，>0 才生效）、minChars／perUnit 可直接覆寫檔位的數字。
   function buildTranscriptPlan(segments, durationSec, opts) {
     var o = opts || {};
     var dur = Math.max(0, Number(durationSec) || 0);
-    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
-    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var det = DETAIL[o.detail] || DETAIL.normal;
+    var maxChars = Number(o.maxChars) > 0 ? Number(o.maxChars) : det.maxChars;
+    var minChars = o.minChars != null ? o.minChars : det.minChars;
+    var perUnit = o.perUnit != null ? !!o.perUnit : det.perUnit;
+    var maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : null;
     var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
     var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
       .sort(function (a, b) { return a - b; });
@@ -114771,11 +114784,21 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var len = textLen(u.text);
       // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
       var silent = cur && u.start - cur.end > maxGap;
-      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      var tooLong = maxSec !== null && cur && u.end - cur.start > maxSec;
+      // 短段（< minChars）可以超出 maxChars，但最多到 maxChars + minChars（不會無限併）；頁首短於 minChars 一律接下一段（不留一字頁）
+      var overflow = cur && !(cur.chars + len <= maxChars || cur.chars < minChars || (len < minChars && cur.chars + len <= maxChars + minChars));
+      if (cur && (silent || perUnit || tooLong || overflow)) { groups.push(cur); cur = null; }
       if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
       cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
     });
     if (cur) groups.push(cur);
+    // 結尾的短頁（整支影片只有一段很短的話例外）併回前一頁，不留一字頁
+    // 但併進去後若超過 maxSec 就不併（秒數上限是硬限制；這種情況會留下短尾頁）
+    if (groups.length > 1 && groups[groups.length - 1].chars < minChars &&
+        !(maxSec !== null && groups[groups.length - 1].end - groups[groups.length - 2].start > maxSec)) {
+      var tailG = groups.pop(), prevG = groups[groups.length - 1];
+      prevG.parts = prevG.parts.concat(tailG.parts); prevG.chars += tailG.chars; prevG.end = Math.max(prevG.end, tailG.end);
+    }
 
     // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
     var fills = [];
@@ -114804,15 +114827,15 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
     // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
     var items = groups.map(function (g) {
-      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
+      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false, units: g.parts.length };
     }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
     items.sort(function (a, b) { return a.start - b.start; });
     var slides = items.map(function (it, k, arr) {
-      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly, units: it.units || 0 };
     });
     return {
       durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
-      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars, maxSec: maxSec, detail: DETAIL[o.detail] ? o.detail : 'normal'
     };
   }
 
@@ -114833,7 +114856,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
     fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
-    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS, DETAIL_NAMES: DETAIL_NAMES, DETAIL: DETAIL
   };
 });
 
@@ -115158,7 +115181,18 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   function parseNatural(text, opts) {
     var labels = (opts && opts.labels) || [];
     var s = String(text || '');
-    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [] };
+    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [], detail: null, maxChars: null, maxSec: null };
+    // 0) 精細度旗標（優先於說明文字）：--detail sentence|normal|summary、--max-chars N、--max-sec N
+    var DETAIL_FLAG = /(^|\s)--detail\s+(\S+)/.exec(s);
+    if (DETAIL_FLAG) {
+      s = s.replace(DETAIL_FLAG[0], ' ');
+      if (['sentence', 'normal', 'summary'].indexOf(DETAIL_FLAG[2]) >= 0) res.detail = DETAIL_FLAG[2];
+      else res.errors.push('--detail 只能是 sentence（逐句）、normal（標準）或 summary（概要）。');
+    }
+    var MC_FLAG = /(^|\s)--max-chars\s+(\d+)/.exec(s);
+    if (MC_FLAG) { s = s.replace(MC_FLAG[0], ' '); if (Number(MC_FLAG[2]) > 0) res.maxChars = Number(MC_FLAG[2]); }
+    var MS_FLAG = /(^|\s)--max-sec\s+(\d+)/.exec(s);
+    if (MS_FLAG) { s = s.replace(MS_FLAG[0], ' '); if (Number(MS_FLAG[2]) > 0) res.maxSec = Number(MS_FLAG[2]); }
     // 1) --chat／--recursive／--out fap:…（旗標）
     if (/(^|\s)--chat(\s|$)/.test(s)) { res.chat = true; s = s.replace(/(^|\s)--chat(?=\s|$)/g, ' '); }
     if (/(^|\s)--recursive(\s|$)/.test(s)) { res.recursive = true; s = s.replace(/(^|\s)--recursive(?=\s|$)/g, ' '); }
@@ -115221,6 +115255,16 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     s = s.replace(POSIX_RE, function (m) { if (!isPosixPath(m)) return m; res.inputPaths.push(normPathText(m)); return ' '; });
     // 5) 遞迴關鍵字（不影響其他解析）
     if (/資料夾內所有|資料夾裡所有|子資料夾|遞迴|包含子資料夾|全部資料夾/.test(String(text || ''))) res.recursive = true;
+    // 精細度的說法（沒有旗標才用）：逐句／最細／詳細／每一句／細一點 → sentence；概要／簡短／粗一點 → summary；標準 → normal
+    // 「每頁大約N個字」→ maxChars；「每N秒一頁」→ maxSec
+    if (!res.detail) {
+      var raw = String(text || '');
+      if (/逐句|最細|詳細|每一句|每句一頁|細一點/.test(raw)) res.detail = 'sentence';
+      else if (/概要|簡短|粗一點|精簡|大意/.test(raw)) res.detail = 'summary';
+      else if (/標準|一般|預設/.test(raw)) res.detail = 'normal';
+    }
+    if (res.maxChars == null) { var mcw = /每頁(?:大約|約|大概)?\s*(\d+)\s*個?字/.exec(String(text || '')); if (mcw && Number(mcw[1]) > 0) res.maxChars = Number(mcw[1]); }
+    if (res.maxSec == null) { var msw = /每\s*(\d+)\s*秒(?:一頁|換一頁|一張|換頁)?/.exec(String(text || '')); if (msw && Number(msw[1]) > 0) res.maxSec = Number(msw[1]); }
     res.prompt = s.replace(/\s+/g, ' ').trim();
     // 6) 「該資料夾底下的 X」：輸入是完整路徑就直接算出輸出路徑；輸入是存取點的，由呼叫端接在輸入後面（outputSubfolder）
     if (res.outputSubfolder && !res.outputRef && !res.outputPath && res.inputPaths.length) {
@@ -115502,7 +115546,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
@@ -115822,7 +115866,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     // 3. 逐字稿優先：投影片邊界由逐字稿段落決定（與 Python 流程共用 video_report_core.buildTranscriptPlan）。
     // 一段不拆到兩頁、短段併入相鄰、影格取該頁第一段起點；無聲超過 30 秒才補無字影格。
     stage('frames');
-    var plan = d.reportCore.buildTranscriptPlan(segments, duration);
+    var plan = d.reportCore.buildTranscriptPlan(segments, duration, o.plan || {});
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];
