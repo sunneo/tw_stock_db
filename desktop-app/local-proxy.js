@@ -716,7 +716,7 @@ async function llamaGpuInfo() {
   try {
     const { app } = require("electron");
     const info = await app.getGPUInfo("basic");
-    devices = ((info && info.gpuDevice) || []).map((d) => ({ vendorId: d.vendorId, deviceId: d.deviceId, active: !!d.active, name: String(d.deviceString || d.vendorString || "") }));
+    devices = ((info && info.gpuDevice) || []).map((d) => ({ vendorId: d.vendorId, deviceId: d.deviceId, active: !!d.active, name: String(d.deviceString || d.vendorString || ""), driverVersion: String(d.driverVersion || "") }));
   } catch (e) { return { ok: false, error: String((e && e.message) || e), vendor: "unknown", devices: [] }; }
   const ids = devices.map((d) => d.vendorId);
   const vendor = ids.includes(0x10de) ? "nvidia" : ids.includes(0x1002) ? "amd" : ids.includes(0x8086) ? "intel" : "other";
@@ -731,41 +731,139 @@ async function llamaGpuInfo() {
 // - 算力下限：node-llama-cpp 的 llama/CMakeLists.txt 只列 CI 建置目標（50…120a），沒有執行期最低算力。7.5（Turing）是本專案的假設，未經 NVIDIA 實卡驗證。
 const CUDA_PRECHECK = { minDriverMajor: 580, minComputeCap: 7.5, timeoutMs: 3000 };
 
-// 純函式（可單元測試）：err＝execFile 錯誤（含找不到 nvidia-smi），stdout＝`--format=csv` 輸出（含標題列）。
-function cudaVerdictFromSmi(err, stdout) {
-  const base = { ok: false, reason: "", gpuName: "", computeCap: null, driver: "", minDriverMajor: CUDA_PRECHECK.minDriverMajor, minComputeCap: CUDA_PRECHECK.minComputeCap };
-  if (err) return Object.assign(base, { reason: "nvidia-smi-missing-or-failed" });
-  const rows = String(stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    .filter((l) => !/^name\s*,/i.test(l)).map((l) => l.split(",").map((s) => s.trim()));
-  const row = rows.find((r) => r.length >= 3 && r[0]);
+// 純函式（可單元測試）。q＝{ err, stdout }：`--query-gpu=name,driver_version`（舊驅動也支援）；
+// c＝{ err, stdout }：`--query-gpu=compute_cap`（舊 nvidia-smi 可能不支援這個欄位；失敗只代表算力未知，不影響前面的判斷）。
+// 判斷順序：找不到 nvidia-smi → 執行失敗 → 沒有 NVIDIA 卡 → 驅動太舊 → 算力未知 → 算力太低 → ok。
+function cudaVerdictFromSmi(q, c) {
+  const base = { ok: false, reason: "", gpuName: "", driver: "", computeCap: null, minDriverMajor: CUDA_PRECHECK.minDriverMajor, minComputeCap: CUDA_PRECHECK.minComputeCap };
+  if (!q || q.err) {
+    const notFound = !!(q && q.err && q.err.code === "ENOENT");
+    return Object.assign(base, { reason: notFound ? "nvidia-smi-not-found" : "nvidia-smi-failed" });
+  }
+  const rows = String(q.stdout || "").split(/\r?\n/).map((s) => s.trim())
+    .filter((l) => l && !/^name\s*,/i.test(l)).map((l) => l.split(",").map((s) => s.trim()));
+  const row = rows.find((r) => r.length >= 2 && r[0]);
   if (!row) return Object.assign(base, { reason: "no-nvidia-gpu" });
-  const [name, ccStr, driver] = row;
-  const cc = parseFloat(ccStr);
+  const name = row[0], driver = row[1];
   const major = parseInt(driver, 10);
-  Object.assign(base, { gpuName: name, computeCap: Number.isFinite(cc) ? cc : null, driver });
-  if (!Number.isFinite(cc)) return Object.assign(base, { reason: "unknown-compute-cap" });
-  if (cc < CUDA_PRECHECK.minComputeCap) return Object.assign(base, { reason: "compute-cap-too-old" });
-  if (!Number.isFinite(major) || major < CUDA_PRECHECK.minDriverMajor) return Object.assign(base, { reason: "driver-too-old" });
+  Object.assign(base, { gpuName: name, driver });
+  if (!Number.isFinite(major)) return Object.assign(base, { reason: "driver-unknown" });
+  if (major < CUDA_PRECHECK.minDriverMajor) return Object.assign(base, { reason: "driver-too-old" });
+  let cc = null;
+  if (c && !c.err) {
+    const line = String(c.stdout || "").split(/\r?\n/).map((s) => s.trim()).find((l) => /^\d+(\.\d+)?$/.test(l));
+    if (line) cc = parseFloat(line);
+  }
+  Object.assign(base, { computeCap: cc });
+  if (cc == null) return Object.assign(base, { reason: "compute-cap-unknown" });
+  if (cc < CUDA_PRECHECK.minComputeCap) return Object.assign(base, { reason: "compute-too-low" });
   return Object.assign(base, { ok: true, reason: "ok" });
 }
 
-function llamaCudaCheck() {
-  return new Promise((resolve) => {
-    try {
-      const { execFile } = require("child_process");
-      execFile("nvidia-smi", ["--query-gpu=name,compute_cap,driver_version", "--format=csv"], { timeout: CUDA_PRECHECK.timeoutMs, windowsHide: true },
-        (err, stdout) => resolve(cudaVerdictFromSmi(err, stdout)));
-    } catch (e) { resolve(cudaVerdictFromSmi(e, "")); }
-  });
+// nvidia-smi 位置：PATH 找不到時，再試 Windows 驅動的標準位置（System32、NVSMI）。
+function nvidiaSmiCandidates() {
+  const sys = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  return ["nvidia-smi", path.join(sys, "System32", "nvidia-smi.exe"), path.join("C:\\Program Files", "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")];
 }
 
-// Vulkan 偵測（只看，不安裝）：loader＝系統 vulkan-1.dll 是否存在（Windows 驅動隨附）；deviceCount＝Electron 列出的顯示卡數。
-// 缺 loader 或沒有顯示卡 → 這條路線是「真的不能用」（阻擋），由設定頁的建議對話框說明；未安裝的 llama 變體不算阻擋（第一次使用自動下載）。
+async function llamaCudaCheck() {
+  const { execFile } = require("child_process");
+  const run = (exe, args) => new Promise((resolve) => {
+    try {
+      execFile(exe, args, { timeout: CUDA_PRECHECK.timeoutMs, windowsHide: true }, (err, stdout) => resolve({ err: err || null, stdout: String(stdout || "") }));
+    } catch (e) { resolve({ err: e, stdout: "" }); }
+  });
+  let exe = null, q = null;
+  for (const cand of nvidiaSmiCandidates()) {
+    q = await run(cand, ["--query-gpu=name,driver_version", "--format=csv"]);
+    if (!(q.err && q.err.code === "ENOENT")) { exe = cand; break; }
+  }
+  if (!exe) return cudaVerdictFromSmi(q, null); // 三個位置都找不到
+  const c = q.err ? null : await run(exe, ["--query-gpu=compute_cap", "--format=csv"]);
+  return cudaVerdictFromSmi(q, c);
+}
+
+// Vulkan 偵測（只看，不安裝）：loader＝系統 vulkan-1.dll 是否存在（Windows 驅動隨附）；devices＝Electron 列出的顯示卡。
+// 缺 loader 或沒有顯示卡 → 這條路線「不能用」。Vulkan API 版本要建立 Vulkan 實例才讀得到，本版不做，回報 null。
 async function llamaVulkanCheck() {
   const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
   const loader = process.platform === "win32" ? fs.existsSync(path.join(sysRoot, "System32", "vulkan-1.dll")) : null;
   const g = await llamaGpuInfo();
-  return { ok: loader !== false && (g.devices || []).length > 0, loader, deviceCount: (g.devices || []).length, vendor: g.vendor || "unknown" };
+  const devs = g.devices || [];
+  const pick = devs.find((d) => d.active) || devs[0] || null;
+  return {
+    ok: loader !== false && devs.length > 0, loader, deviceCount: devs.length, vendor: g.vendor || "unknown",
+    deviceName: pick ? pick.name : "", driverVersion: pick ? pick.driverVersion : "",
+    apiVersion: null, apiNote: "Vulkan API 版本需建立 Vulkan 實例才讀得到，本版未檢查；能不能真的執行要實測。",
+  };
+}
+
+// 取得遠端檔案大小：npm registry 的 HEAD 不回 Content-Length，所以用 Range: bytes=0-0 的 GET，
+// 從 Content-Range（bytes 0-0/總大小）讀總大小；只讀 header，不下載內容。失敗或不明回 null（畫面寫「大小未知」，不猜）。
+function llamaRemoteSize(url, redirects) {
+  const hops = redirects || 0;
+  return new Promise((resolve) => {
+    if (hops > 5) return resolve(null);
+    let req;
+    try {
+      req = https.get(url, { headers: { "User-Agent": "desktop-app", Range: "bytes=0-0" }, timeout: 8000 }, (res) => {
+        res.resume();
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) return resolve(llamaRemoteSize(new URL(res.headers.location, url).toString(), hops + 1));
+        const cr = /\/(\d+)\s*$/.exec(String(res.headers["content-range"] || ""));
+        if (res.statusCode === 206 && cr && Number(cr[1]) > 0) return resolve(Number(cr[1]));
+        const n = Number(res.headers["content-length"]);
+        resolve(res.statusCode === 200 && Number.isFinite(n) && n > 0 ? n : null);
+      });
+    } catch (_) { return resolve(null); }
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.on("error", () => resolve(null));
+  });
+}
+
+// HF tree API 取得模型檔大小（與 llamaEnsureModel 相同的來源）。
+function llamaHfFileSize(repo, file) {
+  return new Promise((resolve) => {
+    https.get("https://huggingface.co/api/models/" + repo + "/tree/main?recursive=true", (res) => {
+      let b = ""; res.setEncoding("utf8");
+      res.on("data", (c) => { b += c; });
+      res.on("end", () => {
+        if (res.statusCode !== 200) return resolve(null);
+        try { const f = (JSON.parse(b) || []).find((x) => x.path === file); resolve(f && Number(f.size) > 0 ? Number(f.size) : null); } catch (_) { resolve(null); }
+      });
+    }).on("error", () => resolve(null));
+  });
+}
+
+// 安裝計畫（只查大小，不下載）：共用 base（未安裝才列）＋ 指定變體（未安裝才列）＋ 模型（未下載才列）。
+// 回傳 { items:[{label,bytes|null}], totalBytes|null }。bytes 為 null 代表查不到大小。
+async function llamaInstallPlan(ud, variants, modelId) {
+  const root = llamaRoot(ud);
+  const items = [];
+  const sizeOf = async (entries) => {
+    let total = 0, unknown = 0;
+    for (let i = 0; i < entries.length; i += 8) {
+      const got = await Promise.all(entries.slice(i, i + 8).map((e) => llamaRemoteSize(e[2])));
+      for (const n of got) { if (n == null) unknown++; else total += n; }
+    }
+    return { total, unknown };
+  };
+  if (!fs.existsSync(path.join(root, "base.complete"))) {
+    const e = LLAMA_NLC_LOCK.filter((x) => !x[4]);
+    const s = await sizeOf(e);
+    items.push({ label: "llama.cpp 共用執行環境（" + e.length + " 個套件）", bytes: s.unknown ? null : s.total });
+  }
+  for (const v of variants) {
+    if (!llamaVariantOk(v) || fs.existsSync(path.join(root, v + ".complete"))) continue;
+    const e = LLAMA_NLC_LOCK.filter((x) => x[4] === v);
+    const s = await sizeOf(e);
+    items.push({ label: "llama.cpp " + v + " 變體（" + e.map((x) => x[0].split("/").pop()).join("、") + "）", bytes: s.unknown ? null : s.total });
+  }
+  const m = LLAMA_MODELS[modelId];
+  if (m && !fs.existsSync(path.join(llamaModelsDir(ud), modelId, ".complete"))) {
+    items.push({ label: "模型 " + modelId + "（" + m.file + "）", bytes: await llamaHfFileSize(m.repo, m.file) });
+  }
+  const known = items.every((i) => i.bytes != null);
+  return { ok: true, items, totalBytes: known ? items.reduce((a, i) => a + i.bytes, 0) : null };
 }
 
 // ── 圖像轉文字（VLM）：llama-server 子行程（官方 llama.cpp Windows Vulkan 預建版，釘選 b13016，sha256 已核對）──
@@ -1045,6 +1143,10 @@ async function handleLlamaRoute(req, res) {
   if (req.method === "GET" && p === "/llama/gpu") return send(200, await llamaGpuInfo());
   if (req.method === "GET" && p === "/llama/cuda-check") return send(200, await llamaCudaCheck());
   if (req.method === "GET" && p === "/llama/vulkan-check") return send(200, await llamaVulkanCheck());
+  if (req.method === "GET" && p === "/llama/plan") {
+    const q = new URLSearchParams(req.url.split("?")[1] || "");
+    return send(200, await llamaInstallPlan(ud, String(q.get("variants") || "").split(",").filter(Boolean), String(q.get("model") || "")));
+  }
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown llama route" });
   const body = await readJsonBody(req);
   if (p === "/llama/install") {

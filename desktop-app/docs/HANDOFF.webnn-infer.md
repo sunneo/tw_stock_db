@@ -624,3 +624,29 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
   - 舊代理（攔截 /llama/vulkan-check 回 404）：/selftest 與 /llama-selftest 都顯示「本機代理是舊版（缺少新路由…）。請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）」，沒有廠商或 CUDA 結論。（先前一次量到 intel 是因為當時的檢查沒有等到，這次重跑已通過。）
 - 網頁版：`desktopAPI` 不存在時走 `web` 分支，文字是「網頁版沒有原生路線（不需要本機代理）」；這個環境沒有網頁部署，所以網頁版只看程式碼，沒有 GUI 實測。
 - **WALLS（未驗證）**：① 這次只驗證代理狀態判斷與文字，沒有在真的舊版安裝上（真的 live update 前後）實測；② 網頁版 GUI 未測；③ 代理在 `ok` 之後的 NVIDIA CUDA 實機仍未驗證（同上節的 TODO）。
+
+### Kepler（GT 720 + 驅動 475.14）：nvidia-smi 誤判與「安裝並實測」（2026-12-06）
+- 使用者實機（v647，Win10 19045）：cmd 裡 nvidia-smi 正常（NVIDIA-SMI 475.14，CUDA 11.4，GT 720）；但預檢回報「找不到 nvidia-smi」。
+- 原因：舊的預檢用單一查詢 `--query-gpu=name,compute_cap,driver_version`；475 版的 nvidia-smi 不支援 `compute_cap` 欄位，整個查詢失敗，錯誤被誤判成「找不到」。
+- 修正（local-proxy.js）：
+  - 查詢拆成兩個：`name,driver_version`（一定支援）；`compute_cap` 另外查，失敗只代表算力未知，不影響前面的判斷。
+  - nvidia-smi 位置：PATH → `%SystemRoot%\System32\nvidia-smi.exe` → `C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe`。
+  - 原因代碼分開：`nvidia-smi-not-found`（三個位置都沒有）、`nvidia-smi-failed`（執行失敗）、`no-nvidia-gpu`、`driver-too-old`（驅動 < 580，先判斷）、`compute-cap-unknown`（查不到算力）、`compute-too-low`（< 7.5）、`ok`。
+  - Vulkan 檢查回報裝置名稱與驅動版本；Vulkan API 版本要建立 Vulkan 實例才讀得到，本版未檢查，回報 `null` 並註明。
+- 文字（renderer `_cudaAdvice`）：驅動太舊時寫「驅動 475.14 太舊（CUDA 需要 ≥ 580）：NVIDIA GeForce GT 720 的 CUDA 這一版不能用這個驅動，改用 Vulkan 或 CPU。（驅動本身沒有壞，不需要重裝。）」不叫使用者重裝驅動。
+- 單元測試：`scripts/cuda_precheck.test.js` 改為兩個查詢的輸入，含 GT 720／475.14（compute_cap 不支援）案例，10 項全過。
+- 「安裝並實測（需要下載）」：`/selftest` 與 `/llama-selftest` 的對話框在桌面版代理可用時出現此按鈕。
+  - 按下先查安裝計畫（`GET /llama/plan?variants=…&model=qwen3-0.6b`，只查大小：Range GET 讀 Content-Range，不下載內容），用 `window.confirm` 列出要下載的項目與大小；取消＝不送出任何請求。
+  - 確定後：`POST /llama/install`（鏈上的 llama 變體；Vulkan 只在 loader 與顯示卡都在時）→ `POST /llama/model`（qwen3-0.6b）→ 鏈上每條 llama 路線各生成一次（64 tokens）。OpenVINO 不下載、不測，會寫明原因。
+  - 結果對話框有「複製結果」。
+- GUI 檢查（桌面版，`FA_DISABLE_MAIN_OVERLAY=1`，獨立 user-data-dir，renderer 的 fetch 攔截）：
+  - 攔截 `/llama/gpu` 與 `/llama/cuda-check`，回傳 475.14 案例：/selftest 顯示「CUDA：不能用」、驅動 475.14 那段建議、Vulkan／CPU 未安裝、按鈕出現。
+  - 按按鈕、取消確認框：沒有任何 POST，對話框關閉。
+  - 確定（POST 與生成都攔截成假回應，沒有真的下載）：送出順序為 install vulkan → install cpu → model qwen3-0.6b → generate vulkan → generate cpu；結果對話框列出路線與「複製」。
+  - 真實計畫大小（`/llama/plan` 真的查詢）：共用執行環境 37.8 MB、vulkan 變體 23.5 MB、cpu 變體 11.6 MB、模型 609.8 MB，合計 682.7 MB。
+- **未驗證（WALLS）**：
+  - ① 「475 的 nvidia-smi 輸出」只在單元測試與渲染端的 `/llama/cuda-check` 攔截中驗證；真正的 nvidia-smi.exe（含 PATH 與 System32 搜尋）在這台開發機上沒有跑到（沒有 NVIDIA 驅動），renderer 也拿不到 proxy 網址來直接呼叫真路由。
+  - ② Kepler 上 Vulkan 能不能真的跑：要按「安裝並實測」才知道；API 版本未檢查。
+  - ③ 按下確定後的真下載與真生成沒有在這台機器執行（只用攔截的假回應驗證流程與文字）。
+  - ④ 網頁版這個按鈕不出現（只有桌面版）。
+  - ⑤ 7.5 算力門檻仍是假設（同上一節的 TODO）；驅動 580 門檻取較嚴的值。

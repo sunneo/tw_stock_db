@@ -163942,7 +163942,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             try {
                 const c = await (await fetch(base + '/llama/cuda-check')).json();
                 info.cudaOk = !!(c && c.ok);
-                info.cudaReason = (c && c.reason) || '';
+                info.cudaReason = (c && c.reason) || ''; info.cudaInfo = c || {};
             } catch (_) { info.cudaOk = false; info.cudaReason = 'cuda-check-unreachable'; }
         }
         this._nativeVendorInfo = info;
@@ -164085,7 +164085,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             '回答：' + (r ? r.text : '—'),
             '路線紀錄：' + (logs.length ? logs.join(' | ') : '—'),
         ].join('\n');
-        this._nativeSelfTestShow(report);
+        this._nativeSelfTestShow(report, this._installAction());
         return report;
     }
     // ── 離線模型執行方式：自動設定／測試（Configure「離線模型執行方式」分頁）──
@@ -164094,13 +164094,20 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     _offlineProfile() {
         try { const p = JSON.parse(localStorage.getItem(OFFLINE_PROFILE_KEY) || 'null'); return p && Array.isArray(p.order) ? p : null; } catch (_) { return null; }
     }
-    _cudaAdvice(reason) {
+    _cudaAdvice(reason, ci) {
+        const info = ci || {};
+        const gpu = info.gpuName || 'NVIDIA 顯示卡';
         const m = {
-            'nvidia-smi-missing-or-failed': '找不到 nvidia-smi：請到 nvidia.com/drivers 安裝或修復 NVIDIA 顯示驅動。CUDA 停用，改用 Vulkan（或 CPU）。',
+            'nvidia-smi-not-found': '找不到 nvidia-smi（PATH、System32、NVSMI 資料夾都沒有）：CUDA 停用，改用 Vulkan（或 CPU）。',
+            'nvidia-smi-failed': 'nvidia-smi 執行失敗：CUDA 停用，改用 Vulkan（或 CPU）。',
             'no-nvidia-gpu': '沒有偵測到 NVIDIA 顯示卡：CUDA 不會使用，改用 Vulkan（或 CPU）。',
-            'compute-cap-too-old': '這張 NVIDIA 顯示卡的算力低於預檢門檻：CUDA 停用，改用 Vulkan。',
-            'driver-too-old': 'NVIDIA 驅動版本低於預檢門檻：請到 nvidia.com/drivers 更新驅動，更新後再按一次「自動設定／測試」。CUDA 暫停，改用 Vulkan。',
-            'unknown-compute-cap': '無法讀取顯示卡算力：CUDA 停用，改用 Vulkan。',
+            // 驅動太舊：驅動本身能用，只是低於這一版 CUDA 的需求。不要叫使用者重裝驅動。
+            'driver-too-old': info.driver
+                ? '驅動 ' + info.driver + ' 太舊（CUDA 需要 ≥ 580）：' + gpu + ' 的 CUDA 這一版不能用這個驅動，改用 Vulkan 或 CPU。（驅動本身沒有壞，不需要重裝。）'
+                : '驅動版本太舊（CUDA 需要 ≥ 580）：改用 Vulkan 或 CPU。（不需要重裝驅動。）',
+            'compute-too-low': '顯示卡算力 ' + (info.computeCap != null ? info.computeCap : '?') + ' 低於 CUDA 需要的 7.5：CUDA 不支援，改用 Vulkan 或 CPU。',
+            'compute-cap-unknown': 'nvidia-smi 讀不到算力欄位：無法確認 CUDA 能不能用，改用 Vulkan（或 CPU）。',
+            'driver-unknown': '讀不到驅動版本：CUDA 停用，改用 Vulkan（或 CPU）。',
         };
         return m[reason] || ('CUDA 預檢未通過（' + (reason || '未知原因') + '）：CUDA 停用，改用 Vulkan。');
     }
@@ -164160,7 +164167,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                         ? '找不到 Vulkan 執行環境（System32\\vulkan-1.dll）：請到 NVIDIA／AMD／Intel 官網更新顯示卡驅動（驅動通常附 Vulkan）。之後會改用 CPU 或網頁路線。'
                         : '系統沒有列出可用的顯示卡：請確認顯示卡驅動正常。之後會改用 CPU 或網頁路線。' });
                 }
-                if (vendor === 'nvidia' && !gpu.cudaOk) blockers.push({ route: 'llama-cuda', advice: this._cudaAdvice(gpu.cudaReason) });
+                if (vendor === 'nvidia' && !gpu.cudaOk) blockers.push({ route: 'llama-cuda', advice: this._cudaAdvice(gpu.cudaReason, gpu.cudaInfo) });
             }
         }
         const eligible = OFFLINE_ROUTE_ORDER.filter((r) => st[r] && OFFLINE_ELIGIBLE[r](vendor));
@@ -164240,10 +164247,87 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             .concat(d.rows.map((x) => x.label + '：' + x.status))
             .concat(d.blockers.length ? ['不能用的路線與建議：'].concat(d.blockers.map((b) => '• ' + b.advice)) : ['所有路線都能用。'])
             .concat(['偵測後可用的順序：' + (labels.join(' → ') || '網頁路線（沒有原生路線可用）')]).join('\n');
-        this._nativeSelfTestShow(text);
+        this._nativeSelfTestShow(text, d.desktop && d.vendor !== 'unmeasured' ? this._installAction() : null);
         return text;
     }
-    _nativeSelfTestShow(text) {
+    // 「安裝並實測（需要下載）」：只有使用者按下才會動。先查安裝計畫（只查大小），確認框列出要下載什麼；取消＝什麼都不做。
+    _installAction() {
+        return { label: '安裝並實測（需要下載）', run: () => this._nativeInstallAndTest() };
+    }
+    _fmtBytes(n) {
+        if (n == null) return '大小未知';
+        return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+    }
+    async _postJson(url, body) {
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json();
+        if (!j || !j.ok) throw new Error((j && j.error) || (url + ' 失敗'));
+        return j;
+    }
+    async _nativeInstallAndTest() {
+        const stamp = '安裝並實測（' + new Date().toISOString() + '）';
+        const ps = await this._proxyState();
+        if (!ps.desktop || ps.state !== 'ok') { this._nativeSelfTestShow(stamp + '\n' + this._proxyProblemText(ps) + '\n（沒有下載任何東西。）'); return; }
+        const base = ps.base;
+        const gpu = await this._nativeVendor(base);
+        let vk = {};
+        try { vk = await (await fetch(base + '/llama/vulkan-check')).json(); } catch (_) { vk = {}; }
+        const chain = this._nativeChain(gpu.vendor, gpu.cudaOk);
+        // 要裝的 llama 變體 = 鏈上的 llama 路線；Vulkan 只在 loader 與顯示卡都找到時才裝；CUDA 只在預檢通過（已在鏈上）時才裝。
+        const variants = chain.map((r) => this._nativeRoute(r)).filter((R) => R && R.kind === 'llama').map((R) => R.variant)
+            .filter((v) => v !== 'vulkan' || vk.ok);
+        const modelId = 'qwen3-0.6b';
+        let plan;
+        try {
+            plan = await (await fetch(base + '/llama/plan?variants=' + encodeURIComponent(variants.join(',')) + '&model=' + modelId)).json();
+        } catch (e) {
+            this._nativeSelfTestShow(stamp + '\n查不到安裝計畫（' + String((e && e.message) || e) + '）。沒有下載任何東西。'); return;
+        }
+        const lines = (plan.items || []).map((i) => '• ' + i.label + '：' + this._fmtBytes(i.bytes));
+        const msg = '將下載（需要網路，會佔用磁碟空間）：\n' + (lines.join('\n') || '（沒有需要下載的項目，全部已安裝）')
+            + '\n合計：' + (plan.totalBytes != null ? this._fmtBytes(plan.totalBytes) : '部分大小未知')
+            + '\n\n本次不會下載 OpenVINO CPU（另外的大檔）。'
+            + '\n\n按「確定」開始下載並實測；按「取消」什麼都不做。';
+        if (!window.confirm(msg)) return;
+        const done = [];
+        try {
+            for (const v of variants) { await this._postJson(base + '/llama/install', { variant: v }); done.push('llama.cpp ' + v); }
+            await this._postJson(base + '/llama/model', { modelId });
+            done.push('模型 ' + modelId);
+        } catch (e) {
+            this._nativeSelfTestShow(stamp + '\n下載或安裝失敗：' + String((e && e.message) || e) + '\n已完成：' + (done.join('、') || '（無）') + '（已完成的項目保留，下次不會重下。）');
+            return;
+        }
+        // 實測：鏈上每條路線各生成一次（短回答，64 tokens）；OpenVINO 與沒有通過預檢的 Vulkan 不測，會寫明原因。
+        const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
+        const rows = [];
+        for (const route of chain) {
+            const R = this._nativeRoute(route);
+            if (!R) continue;
+            if (R.kind === 'ov') { rows.push(route + '：未測（OpenVINO 這次不下載）'); continue; }
+            if (route === 'llama-vulkan' && !vk.ok) { rows.push(route + '：未測（Vulkan 的 loader 或顯示卡找不到）'); continue; }
+            try {
+                const reqId = 'st-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+                const r = await this._nativeSse(base + '/llama/generate', { requestId: reqId, modelId, variant: R.variant, messages, maxNewTokens: 64 });
+                if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
+                const bad = this._nativeValidate(r.text);
+                if (bad) throw new Error(bad);
+                rows.push(route + '：通過　首 token ' + (r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—') + '　tok/s ' + (r.tokS != null ? r.tokS : '—') + '　回答：' + String(r.text).slice(0, 80));
+            } catch (e) { rows.push(route + '：失敗 — ' + String((e && e.message) || e).slice(0, 200)); }
+        }
+        const cudaLine = gpu.vendor === 'nvidia'
+            ? 'CUDA 預檢：' + (gpu.cudaOk ? '通過' : '未通過（' + (gpu.cudaReason || '?') + '）') + (gpu.cudaInfo && gpu.cudaInfo.driver ? '　驅動 ' + gpu.cudaInfo.driver : '')
+            : '';
+        const vkLine = vk.ok
+            ? 'Vulkan：裝置 ' + (vk.deviceName || '?') + (vk.driverVersion ? '　驅動 ' + vk.driverVersion : '') + '；API 版本未檢查（要實測才知道能不能跑）'
+            : 'Vulkan：不能用（loader ' + (vk.loader === false ? '缺少' : '有') + '，顯示卡 ' + (vk.deviceCount || 0) + ' 張）';
+        const report = [stamp, '已完成：' + (done.join('、') || '（沒有需要下載的項目）'),
+            'GPU 廠商：' + gpu.vendor + (gpu.gpuName ? '　GPU 名稱：' + gpu.gpuName : ''), cudaLine, vkLine,
+            '路線實測（鏈上每條路線各生成一次）：'].concat(rows.map((x) => '• ' + x)).filter(Boolean).join('\n');
+        this._nativeSelfTestShow(report);
+        return report;
+    }
+    _nativeSelfTestShow(text, action) {
         const wrap = document.createElement('div');
         wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;';
         const box = document.createElement('div');
@@ -164259,7 +164343,14 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const close = document.createElement('button');
         close.textContent = '關閉';
         close.onclick = () => wrap.remove();
-        bar.append(copy, close);
+        const acts = [copy];
+        if (action) {
+            const go = document.createElement('button');
+            go.textContent = action.label;
+            go.onclick = () => { wrap.remove(); Promise.resolve().then(() => action.run()).catch((e) => this._nativeSelfTestShow('執行失敗：' + String((e && e.message) || e))); };
+            acts.push(go);
+        }
+        bar.append(...acts, close);
         box.append(ta, bar);
         wrap.append(box);
         wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
