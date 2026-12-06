@@ -120854,13 +120854,15 @@ ${fnData.code}
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const inputs = (Array.isArray(parsed.inputs) ? parsed.inputs : (parsed.input ? [parsed.input] : [])).map(String).filter(Boolean);
                 if (!inputs.length) return JSON.stringify({ ok: false, error: '缺少輸入：給 inputs（fap:名稱/路徑 的陣列，單檔、多檔或資料夾）' });
-                if (!window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
-                    return JSON.stringify({ ok: false, error: '影片報告只能在桌面版執行（需要本機 ffmpeg 與 Python 通道）' });
+                // 內建後端（預設）網頁版也能跑：不需要主行程；只有 python 後端需要桌面版
+                if (!window.FaVideoReportFap || !window.FaVideoReportInapp) {
+                    return JSON.stringify({ ok: false, error: '影片報告的程式模組沒有載入' });
                 }
-                let workRoot = '';
-                try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
-                let labels = [];
-                try { labels = ((await window.desktopAPI.roots.list()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { labels = []; }
+                let workRoot = 'opfs-work';
+                if (this._videoReportDesktop()) {
+                    try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
+                }
+                const labels = await this._videoReportLabels();
                 const prompt = String(parsed.prompt || '');
                 const out0 = parsed.output ? String(parsed.output) : null;
                 const decision = window.FaVideoReportBatch.decideOutput({ prompt: prompt, chat: !!parsed.chat, out: out0 });
@@ -169417,16 +169419,15 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // /media-transcribe-videos [fap:存取點/路徑 …] [--out fap:…] [--chat] [要的格式話]：同 video_report 工具的流程（輸出位置沒說就跳卡片）
     async _handleMediaTranscribeVideosCommand(argsText) {
         const B = window.FaVideoReportBatch;
-        if (!B || !window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
-            this._log('⚠️ /media-transcribe-videos：影片報告只能在桌面版執行'); return;
+        // 內建後端網頁版也能跑；只有 python 後端需要桌面版（在 runPipeline 那裡才檢查）
+        if (!B || !window.FaVideoReportFap || !window.FaVideoReportInapp) {
+            this._log('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入'); return;
         }
         const p = B.parseSlashArgs(argsText);
         if (p.rejected.length) { this._log('⚠️ /media-transcribe-videos：這些不是存取點路徑（請用 fap:名稱/路徑，或先把資料夾加成存取點）：' + p.rejected.join('、')); return; }
         let inputs = p.inputs;
         if (!inputs.length) {
-            let roots = [];
-            try { roots = (await window.desktopAPI.roots.list()) || []; } catch (_) { roots = []; }
-            const labels = roots.map((r) => r && r.label).filter(Boolean);
+            const labels = await this._videoReportLabels();
             if (!labels.length) { this._log('⚠️ /media-transcribe-videos：還沒有存取點。先把資料夾加成存取點，或用 /media-transcribe-videos fap:名稱/路徑 直接指定'); return; }
             const ans = await this.requestUserForm({ title: '🎬 /media-transcribe-videos 要用哪個存取點？', description: '選一個存取點，會轉它底下的影片（資料夾預設只掃第一層）。要指定單一檔案或多個，請在指令後面直接輸入 fap:名稱/路徑。', choices: labels.map((l) => '存取點：' + l).concat(['取消']) });
             if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._log('已取消 /media-transcribe-videos'); return; }
@@ -170206,6 +170207,17 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         };
     }
 
+    // 桌面版才有主行程的影片報告通道與本機檔案（python 後端用）；網頁版只能用內建後端
+    _videoReportDesktop() { return !!(window.desktopAPI && window.desktopAPI.videoReport && window.desktopAPI.rawfs); }
+
+    // 存取點名稱：桌面版用 roots；網頁版用 fileAccessPoints（OPFS 或選過的資料夾）
+    async _videoReportLabels() {
+        if (window.desktopAPI && window.desktopAPI.roots) {
+            try { return ((await window.desktopAPI.roots.list()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { return []; }
+        }
+        try { return ((await this.fileAccessPoints.getAll()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { return []; }
+    }
+
     async _videoReportInappRun(job) {
         const blob = job && job.blob;
         if (!blob) throw new Error('內建後端需要影片內容（沒有收到 blob）');
@@ -170217,7 +170229,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
 
     _videoReportFapDeps() {
         const me = this;
-        const rawfs = window.desktopAPI.rawfs, vr = window.desktopAPI.videoReport;
+        // 網頁版沒有主行程（rawfs／videoReport 不存在）：內建後端不碰本機檔，python 後端才需要
+        const rawfs = (window.desktopAPI && window.desktopAPI.rawfs) || null, vr = (window.desktopAPI && window.desktopAPI.videoReport) || null;
+        const needDesktop = () => { throw new Error('進階的 Python 後端只能在桌面版執行；網頁版請用內建後端（預設）'); };
         const toBytes = (b64) => { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
         const toB64 = (buf) => { const u8 = new Uint8Array(buf); let out = ''; for (let i = 0; i < u8.length; i += 0x8000) out += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(out); };
         const fileOf = async (ref, mode) => { const { dirHandle, filename } = await me._resolveFapFileParent(ref, { mode }); const fh = await dirHandle.getFileHandle(filename); return fh.getFile(); };
@@ -170233,15 +170247,15 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const fh = await dirHandle.getFileHandle(filename, { create: true });
                 const w = await fh.createWritable(); await w.write(toBytes(b64)); await w.close();
             },
-            localStat: async (p) => { try { const st = await rawfs.stat(p); return st && st.isFile ? { size: st.size } : null; } catch (_) { return null; } },
-            stageFile: (p, b64) => rawfs.writeFile(p, { base64: b64 }),
-            readLocalBase64: async (p) => (await rawfs.readFile(p, 'base64')).base64,
-            removeLocal: (p) => rawfs.remove(p, true),
+            localStat: async (p) => { if (!rawfs) return null; try { const st = await rawfs.stat(p); return st && st.isFile ? { size: st.size } : null; } catch (_) { return null; } },
+            stageFile: (p, b64) => (rawfs ? rawfs.writeFile(p, { base64: b64 }) : needDesktop()),
+            readLocalBase64: async (p) => (rawfs ? (await rawfs.readFile(p, 'base64')).base64 : needDesktop()),
+            removeLocal: (p) => (rawfs ? rawfs.remove(p, true) : Promise.resolve()),
             bytesToBase64: toB64,
             join: (a, b) => String(a).replace(/[\\\/]+$/, '') + '/' + b,
             // 後端：預設內建（inapp）；只有明確指定 backend:'python' 才走 Python 流程
             isInapp: (o) => window.FaVideoReportInapp.resolveBackend(o && o.backend, '') === 'inapp',
-            runPipeline: (job) => (job.backend === 'python' ? vr.run(job) : me._videoReportInappRun(job)),
+            runPipeline: (job) => (job.backend === 'python' ? (vr ? vr.run(job) : needDesktop()) : me._videoReportInappRun(job)),
             log: (t) => me._log('🎬 ' + t),
         };
     }
