@@ -724,6 +724,41 @@ async function llamaGpuInfo() {
   return { ok: true, vendor, gpuName: picked ? picked.name : "", devices };
 }
 
+// ── CUDA 預檢（nvidia-smi）：通過才允許 llama-cuda，否則直接走 llama-vulkan ──
+// 門檻來源（不是 node-llama-cpp 文件裡的數字，請以實機為準）：
+// - 驅動下限：NVIDIA CUDA Compatibility 文件（docs.nvidia.com/deploy/cuda-compatibility）的 Windows 小版本相容下限：
+//   CUDA 12.x ≥ 527.41，CUDA 13.x ≥ 580。node-llama-cpp 3.22.4 的 win-x64-cuda 預建版是 CUDA 幾版，套件未說明（本機未安裝），故取較嚴的 580。
+// - 算力下限：node-llama-cpp 的 llama/CMakeLists.txt 只列 CI 建置目標（50…120a），沒有執行期最低算力。7.5（Turing）是本專案的假設，未經 NVIDIA 實卡驗證。
+const CUDA_PRECHECK = { minDriverMajor: 580, minComputeCap: 7.5, timeoutMs: 3000 };
+
+// 純函式（可單元測試）：err＝execFile 錯誤（含找不到 nvidia-smi），stdout＝`--format=csv` 輸出（含標題列）。
+function cudaVerdictFromSmi(err, stdout) {
+  const base = { ok: false, reason: "", gpuName: "", computeCap: null, driver: "", minDriverMajor: CUDA_PRECHECK.minDriverMajor, minComputeCap: CUDA_PRECHECK.minComputeCap };
+  if (err) return Object.assign(base, { reason: "nvidia-smi-missing-or-failed" });
+  const rows = String(stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    .filter((l) => !/^name\s*,/i.test(l)).map((l) => l.split(",").map((s) => s.trim()));
+  const row = rows.find((r) => r.length >= 3 && r[0]);
+  if (!row) return Object.assign(base, { reason: "no-nvidia-gpu" });
+  const [name, ccStr, driver] = row;
+  const cc = parseFloat(ccStr);
+  const major = parseInt(driver, 10);
+  Object.assign(base, { gpuName: name, computeCap: Number.isFinite(cc) ? cc : null, driver });
+  if (!Number.isFinite(cc)) return Object.assign(base, { reason: "unknown-compute-cap" });
+  if (cc < CUDA_PRECHECK.minComputeCap) return Object.assign(base, { reason: "compute-cap-too-old" });
+  if (!Number.isFinite(major) || major < CUDA_PRECHECK.minDriverMajor) return Object.assign(base, { reason: "driver-too-old" });
+  return Object.assign(base, { ok: true, reason: "ok" });
+}
+
+function llamaCudaCheck() {
+  return new Promise((resolve) => {
+    try {
+      const { execFile } = require("child_process");
+      execFile("nvidia-smi", ["--query-gpu=name,compute_cap,driver_version", "--format=csv"], { timeout: CUDA_PRECHECK.timeoutMs, windowsHide: true },
+        (err, stdout) => resolve(cudaVerdictFromSmi(err, stdout)));
+    } catch (e) { resolve(cudaVerdictFromSmi(e, "")); }
+  });
+}
+
 // ── 圖像轉文字（VLM）：llama-server 子行程（官方 llama.cpp Windows Vulkan 預建版，釘選 b13016，sha256 已核對）──
 const LLAMA_SERVER_PIN = {
   build: "b13016",
@@ -999,6 +1034,7 @@ async function handleLlamaRoute(req, res) {
   if (!ud) return send(503, { ok: false, error: "沒有 userData" });
   if (req.method === "GET" && p === "/llama/status") return send(200, Object.assign({ ok: true }, llamaStatus(ud)));
   if (req.method === "GET" && p === "/llama/gpu") return send(200, await llamaGpuInfo());
+  if (req.method === "GET" && p === "/llama/cuda-check") return send(200, await llamaCudaCheck());
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown llama route" });
   const body = await readJsonBody(req);
   if (p === "/llama/install") {
@@ -1238,4 +1274,4 @@ function createInProcessFetchHandler({ prefixes, getSecrets } = {}) {
   };
 }
 
-module.exports = { startLocalProxy, createInProcessFetchHandler };
+module.exports = { startLocalProxy, createInProcessFetchHandler, cudaVerdictFromSmi, CUDA_PRECHECK };

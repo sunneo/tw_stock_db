@@ -163875,11 +163875,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             'ov-cpu': { any: both },
             'llama-vulkan': { any: both.concat(['qwen2.5-0.5b', 'qwen2.5-1.5b', 'granite-4.0-1b']) },   // 同一條 Vulkan 路徑；由執行期檢查保護（第一次生成失敗或輸出不合格 → 該機器改用下一條並快取結論）。
             'llama-cpu': { any: both.concat(['qwen2.5-0.5b']) },
-            'llama-cuda': {},                // 尚未測試：維持關閉
+            'llama-cuda': { any: both },     // 只在 CUDA 預檢通過（_nativeChain 的 cudaOk）時才進鏈；尚未在 NVIDIA 實機驗證
         };
     }
-    _nativeChain(vendor) {
-        if (vendor === 'nvidia') return ['llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu'];
+    _nativeChain(vendor, cudaOk) {
+        // NVIDIA：CUDA 預檢未通過 → 不放 llama-cuda，直接 llama-vulkan → ov-cpu → llama-cpu
+        if (vendor === 'nvidia') return cudaOk ? ['llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu'] : ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
         if (vendor === 'amd') return ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
         if (vendor === 'intel') return ['ov-gpu', 'llama-vulkan', 'ov-cpu', 'llama-cpu'];
         return ['ov-cpu', 'llama-cpu'];
@@ -163904,8 +163905,15 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let info = { vendor: 'unknown', gpuName: '' };
         try {
             const j = await (await fetch(base + '/llama/gpu')).json();
-            if (j && j.ok) info = { vendor: j.vendor || 'unknown', gpuName: j.gpuName || '' };
+            if (j && j.ok) info = { vendor: j.vendor || 'unknown', gpuName: j.gpuName || '', cudaOk: false, cudaReason: '' };
         } catch (_) { /* 讀不到就視為未知廠商 */ }
+        if (info.vendor === 'nvidia') {
+            try {
+                const c = await (await fetch(base + '/llama/cuda-check')).json();
+                info.cudaOk = !!(c && c.ok);
+                info.cudaReason = (c && c.reason) || '';
+            } catch (_) { info.cudaOk = false; info.cudaReason = 'cuda-check-unreachable'; }
+        }
         this._nativeVendorInfo = info;
         return info;
     }
@@ -163976,7 +163984,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const log = (cb && cb.log) || (() => {});
         const override = Array.isArray(window.__faNativeChainOverride) ? window.__faNativeChainOverride : null;
         const gpu = override ? { vendor: 'override', gpuName: '' } : await this._nativeVendor(base);
-        const chain = override || this._nativeChain(gpu.vendor);
+        const chain = override || this._nativeChain(gpu.vendor, gpu.cudaOk);
         const messages = a.messages.map((m) => ({ role: m.role, content: String(m.content == null ? '' : m.content) }));
         const maxNewTokens = Math.min(a.maxTokens || 256, 256);
         const tried = [];
@@ -164015,6 +164023,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             '原生 GPU 自我測試（' + new Date().toISOString() + '）',
             '路線：' + (r ? r.route : '無（沒有原生路線可用，會改走網頁路線）'),
             'GPU 廠商：' + (gpu.vendor || '未知') + '　GPU 名稱：' + (gpu.gpuName || '未知'),
+            'CUDA 預檢：' + (gpu.vendor === 'nvidia' ? (gpu.cudaOk ? '通過' : '未通過') + '（' + (gpu.cudaReason || '?') + '）' : '不適用（非 NVIDIA）'),
             '首 token：' + (r && r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—'),
             'tok/s：' + (r && r.tokS != null ? r.tokS : '—'),
             '回答：' + (r ? r.text : '—'),

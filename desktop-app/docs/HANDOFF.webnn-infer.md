@@ -567,3 +567,13 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 ### v645（2026-12-06）
 - v645 發布：desktop-app `79d64cb97`（已由領導驗證發布）。內容：圖片生成的 sd.cpp 原生路線（sd-turbo，sd-server，Vulkan）。使用者已授權出貨 SD-turbo（「出貨 SD-turbo」）。
 - 下一批等領導指示，不另開批次。
+
+### CUDA 預檢批次（2026-12-06，READY TO PUBLISH，未在 NVIDIA 實機驗證）
+- 新增 `local-proxy.js`：`cudaVerdictFromSmi(err, stdout)`（純函式）、`llamaCudaCheck()`（`nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv`，3 秒逾時，`windowsHide`），路由 `GET /llama/cuda-check`。`CUDA_PRECHECK = { minDriverMajor: 580, minComputeCap: 7.5 }`。
+- 門檻來源：驅動下限取自 NVIDIA CUDA Compatibility 文件 Windows 小版本相容下限（CUDA 12.x ≥ 527.41，CUDA 13.x ≥ 580），取較嚴的 580，因為 node-llama-cpp 3.22.4 的 `win-x64-cuda` 是哪個 CUDA 主版本未說明（本機未安裝 cuda 套件）。算力 7.5 是**假設**：node-llama-cpp 的 `llama/CMakeLists.txt` 只列 CI 建置架構（50…120a），沒有執行期最低算力。
+- 渲染端：`_nativeVendor` 在 NVIDIA 時讀 `/llama/cuda-check`，結果存 `cudaOk`；`_nativeChain(vendor, cudaOk)`：cudaOk 為 true 才放 `llama-cuda`，否則鏈為 `llama-vulkan → ov-cpu → llama-cpu`。`_nativeGate` 的 `llama-cuda` 由 `{}` 改為 `{ any: both }`（僅在預檢通過時才會進鏈）。`/llama-selftest` 報告新增「CUDA 預檢」一行。
+- 非 NVIDIA 機器（含本機）：鏈不變；NVIDIA 且預檢失敗：鏈去掉 llama-cuda，其餘不變。失敗快取 `faNativeBad` 與 llama-cuda → llama-vulkan → cpu → web 的回退順序沿用。
+- 測試：`scripts/cuda_precheck.test.js`（假 nvidia-smi 輸出：新卡、舊卡、舊驅動、缺少、只有標題列、算力非數字、CRLF），8/8 通過。`node --check` 通過 `local-proxy.js` 與 `renderer/src/floating-assistant.js`。
+- 本機實測：`where nvidia-smi` 找不到 → 預檢結論為 `nvidia-smi-missing-or-failed`（不是 NVIDIA，走原鏈）。
+- **未驗證**：NVIDIA 實機上的 CUDA 生成、driver/算力門檻是否正確、`win-x64-cuda` 的 CUDA 主版本。請在 NVIDIA 機器上執行 `/llama-selftest` 確認「CUDA 預檢」與路線。
+- 未發布：本批只改 `desktop-app` 原始碼與 HANDOFF，未建置 renderer bundle、未發 patch。
