@@ -563,3 +563,7 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 渲染端：`_sdNativeRun`（在 `_localSdGenerateInner` 最前面），失敗就快取結論（`faNativeBad:sd-vulkan:sd-turbo`）並回到 SDXS 網頁路線。
 - L1（GUI，單行程，持鎖）：提示「a red apple on a white table」，seed 42，1 step，cfg 1.0，512×512，PNG 約 543 KB。第一次含啟動與載入 98.2 秒（sd 生圖 30.9 秒）；第二次 23.6 秒。
 - 內容檢查：我看過圖片（`scratchpad\sd-apple.png`）。畫面是三顆紅蘋果放在淺灰白色表面上，屬於油畫風格。與提示大致相符，但不是「一顆」、也不是明確的「桌子」。SmolVLM 原生 caption 說「painting of three red apples on a flat, white surface」。
+
+### v645（2026-12-06）
+- v645 發布：desktop-app `79d64cb97`（已由領導驗證發布）。內容：圖片生成的 sd.cpp 原生路線（sd-turbo，sd-server，Vulkan）。使用者已授權出貨 SD-turbo（「出貨 SD-turbo」）。
+- 下一批等領導指示，不另開批次。
