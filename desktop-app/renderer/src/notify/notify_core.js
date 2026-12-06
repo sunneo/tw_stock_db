@@ -118,6 +118,7 @@
       if (existing) {  // 同一個工作：更新同一筆
         if (s.title != null) { existing.title = str(s.title); }
         if (s.message != null) { existing.message = str(s.message); }
+        if (s.stage != null) { existing.stage = str(s.stage); }
         if (!FINAL[existing.status] && existing.status !== 'running') { existing.status = 'running'; }
         applyProgress(existing, s.progress);
         mergeItems(existing, s.items);
@@ -126,7 +127,7 @@
       }
       var it = {
         id: id, source: str(s.source), title: str(s.title), status: s.queued ? 'queued' : 'running',
-        message: str(s.message), progress: { current: 0, total: 0 }, items: [], actions: [],
+        message: str(s.message), stage: str(s.stage), progress: { current: 0, total: 0 }, items: [], actions: [],
         createdAt: now(), startedAt: now(), endedAt: null, updatedAt: now(), read: false
       };
       applyProgress(it, s.progress);
@@ -145,6 +146,7 @@
       var it = find(id); if (!it || FINAL[it.status]) { return false; }
       var s = p || {};
       if (s.message != null) { it.message = str(s.message); }
+      if (s.stage != null) { it.stage = str(s.stage); }
       if (s.title != null) { it.title = str(s.title); }
       if (it.status === 'queued' && (s.progress || s.items)) { it.status = 'running'; it.startedAt = it.startedAt || now(); }
       applyProgress(it, s.progress); mergeItems(it, s.items);

@@ -86,6 +86,7 @@
         var eta = core.estimateRemainingMs(it.id);
         card.appendChild(el(doc, 'div', eta == null ? '預估剩餘時間：樣本不足，暫不顯示' : '預估剩餘約 ' + fmtMs(eta), 'color:#555; font-size:12px; margin-top:4px;'));
       }
+      if (it.stage && (it.status === 'running' || it.status === 'queued')) { card.appendChild(el(doc, 'div', '階段：' + it.stage, 'margin-top:4px; color:#333;')); }
       if (it.message) { card.appendChild(el(doc, 'div', it.message, 'margin-top:4px;' + (it.status === 'failed' ? 'color:#b00020;' : ''))); }
       var sum = core.summary(it.id);
       if (sum && sum.total) {

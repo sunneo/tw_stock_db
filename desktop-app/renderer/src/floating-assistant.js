@@ -5397,6 +5397,7 @@ const holder = {};
       if (existing) {  // 同一個工作：更新同一筆
         if (s.title != null) { existing.title = str(s.title); }
         if (s.message != null) { existing.message = str(s.message); }
+        if (s.stage != null) { existing.stage = str(s.stage); }
         if (!FINAL[existing.status] && existing.status !== 'running') { existing.status = 'running'; }
         applyProgress(existing, s.progress);
         mergeItems(existing, s.items);
@@ -5405,7 +5406,7 @@ const holder = {};
       }
       var it = {
         id: id, source: str(s.source), title: str(s.title), status: s.queued ? 'queued' : 'running',
-        message: str(s.message), progress: { current: 0, total: 0 }, items: [], actions: [],
+        message: str(s.message), stage: str(s.stage), progress: { current: 0, total: 0 }, items: [], actions: [],
         createdAt: now(), startedAt: now(), endedAt: null, updatedAt: now(), read: false
       };
       applyProgress(it, s.progress);
@@ -5424,6 +5425,7 @@ const holder = {};
       var it = find(id); if (!it || FINAL[it.status]) { return false; }
       var s = p || {};
       if (s.message != null) { it.message = str(s.message); }
+      if (s.stage != null) { it.stage = str(s.stage); }
       if (s.title != null) { it.title = str(s.title); }
       if (it.status === 'queued' && (s.progress || s.items)) { it.status = 'running'; it.startedAt = it.startedAt || now(); }
       applyProgress(it, s.progress); mergeItems(it, s.items);
@@ -5613,6 +5615,7 @@ const holder = {};
         var eta = core.estimateRemainingMs(it.id);
         card.appendChild(el(doc, 'div', eta == null ? '預估剩餘時間：樣本不足，暫不顯示' : '預估剩餘約 ' + fmtMs(eta), 'color:#555; font-size:12px; margin-top:4px;'));
       }
+      if (it.stage && (it.status === 'running' || it.status === 'queued')) { card.appendChild(el(doc, 'div', '階段：' + it.stage, 'margin-top:4px; color:#333;')); }
       if (it.message) { card.appendChild(el(doc, 'div', it.message, 'margin-top:4px;' + (it.status === 'failed' ? 'color:#b00020;' : ''))); }
       var sum = core.summary(it.id);
       if (sum && sum.total) {
@@ -120199,11 +120202,20 @@ ${fnData.code}
                 catch (e) { return JSON.stringify({ ok: false, error: String((e && e.message) || e) }); }
                 const todo = prep.queue.filter((q) => !q.skipReason).length, skipped = prep.queue.length - todo;
                 const where = [choice.chat ? '對話' : null, choice.out ? choice.out : null].filter(Boolean).join(' + ');
-                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '；逐檔進度會顯示在這裡。');
+                // 進度與結果走通知中心（fa.notify，見 renderer/src/notify）；不再用狀態列當進度。通知中心沒掛上時才退回狀態列。
+                const nt = this.notify, vrId = 'vr-' + Date.now();
+                const vrItems = prep.queue.filter((q) => !q.skipReason).map((q) => ({ key: q.name, label: q.name }));
+                if (nt) { nt.start({ id: vrId, source: '影片報告', title: '影片報告（輸出到 ' + where + '）', stage: '轉換中', progress: { current: 0, total: todo }, items: vrItems, message: skipped + ' 支已完成跳過' }); }
+                else { this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '。'); }
                 window.FaVideoReportFap.execute(deps, prep).then(async (r) => {
-                    this._log('🎬 影片報告完成（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r));
+                    if (nt) {
+                        (r.ok || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'ok' }));
+                        (r.skipped || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'skipped', detail: x.reason || '' }));
+                        (r.failed || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'failed', detail: x.error || '' }));
+                        nt.finish(vrId, { message: '成功 ' + (r.ok || []).length + '、失敗 ' + (r.failed || []).length + '、略過 ' + (r.skipped || []).length + '（輸出到 ' + where + '）' });
+                    } else { this._log('🎬 影片報告完成（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r)); }
                     if (choice.chat) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
-                }).catch((e) => this._log('🎬 影片報告失敗：' + String((e && e.message) || e)));
+                }).catch((e) => { const msg = String((e && e.message) || e); if (nt) { nt.fail(vrId, '影片報告失敗：' + msg); } else { this._log('🎬 影片報告失敗：' + msg); } });
                 return JSON.stringify({ ok: true, started: true, output: where, to_process: todo, skipped: skipped, formats: prep.plan.deliver, chat: !!choice.chat, note: '已通過輸入與輸出檢查，在背景轉換；逐檔進度與清單會顯示在對話日誌。' });
             },
             { type: 'object', properties: {
