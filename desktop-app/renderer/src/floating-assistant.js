@@ -164252,7 +164252,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 「安裝並實測（需要下載）」：只有使用者按下才會動。先查安裝計畫（只查大小），確認框列出要下載什麼；取消＝什麼都不做。
     _installAction() {
-        return { label: '安裝並實測（需要下載）', run: () => this._nativeInstallAndTest() };
+        return { label: '下載並測試', run: () => this._nativeInstallAndTest() };
     }
     _fmtBytes(n) {
         if (n == null) return '大小未知';
@@ -164264,16 +164264,115 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!j || !j.ok) throw new Error((j && j.error) || (url + ' 失敗'));
         return j;
     }
+    // ── 下載卡片（只用於「下載並測試」）：固定在右下角，關閉結果對話框不會消失；狀態在 this._dlTask，重畫不遺失（重新整理頁面就沒了）。
+    _dlCardRender() {
+        const t = this._dlTask;
+        let card = document.getElementById('fa-dl-card');
+        if (!t) { if (card) card.remove(); return; }
+        if (!card) {
+            card = document.createElement('div');
+            card.id = 'fa-dl-card';
+            card.style.cssText = 'position:fixed;right:16px;bottom:16px;width:360px;max-height:70vh;overflow:auto;z-index:2147483646;background:#fff;color:#111;border:1px solid #bbb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25);padding:12px;font:12px/1.5 system-ui,sans-serif;';
+            document.body.appendChild(card);
+        }
+        card.replaceChildren();
+        const el = (tag, text, css) => { const x = document.createElement(tag); if (text != null) x.textContent = text; if (css) x.style.cssText = css; return x; };
+        const stateTxt = { running: '進行中', done: '完成', failed: '失敗', stopped: '已停止' }[t.state] || t.state;
+        const icon = { waiting: '○', running: '◐', done: '✓', failed: '✗', skipped: '–' };
+        const list = el('div', null, 'margin:6px 0;');
+        t.steps.forEach((s) => list.appendChild(el('div', icon[s.status] + ' ' + s.label + (s.detail ? '　' + s.detail : ''), s.status === 'failed' ? 'color:#b00020;' : '')));
+        const ptxt = el('div', t.progress ? t.progress.text : '');
+        const fill = el('div', null, 'height:100%;width:' + ((t.progress && t.progress.pct) || 0) + '%;background:#2b7de9;');
+        const bar = el('div', null, 'height:6px;background:#eee;border-radius:3px;overflow:hidden;');
+        bar.appendChild(fill);
+        t.ui = { ptxt, fill };
+        const btns = el('div', null, 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px;');
+        const mk = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b; };
+        if (t.state === 'running') btns.appendChild(mk('停止後續步驟', () => this._dlStop()));
+        else {
+            if (t.result) btns.appendChild(mk('複製結果', () => this._dlCopy()));
+            btns.appendChild(mk('關閉卡片', () => { this._dlTask = null; this._dlCardRender(); }));
+        }
+        card.append(el('div', t.title, 'font-weight:600;'), el('div', '狀態：' + stateTxt + (t.message ? '（' + t.message + '）' : ''), 'margin-top:4px;'), list, ptxt, bar, btns);
+        if (t.state === 'running' || t.progress) this._dlPaint();
+    }
+    _dlPaint() {
+        const t = this._dlTask;
+        if (!t || !t.ui) return;
+        t.ui.ptxt.textContent = t.progress ? t.progress.text : '';
+        t.ui.fill.style.width = ((t.progress && t.progress.pct) || 0) + '%';
+    }
+    _dlStop() {
+        const t = this._dlTask;
+        if (!t || t.state !== 'running') return;
+        t.cancelled = true;
+        t.message = '正在停止…';
+        if (t.abort) t.abort.abort();
+        this._dlCardRender();
+    }
+    _dlCopy() {
+        const t = this._dlTask;
+        if (!t || !t.result) return;
+        const ta = document.createElement('textarea');
+        ta.value = t.result; ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+        document.body.appendChild(ta); ta.select();
+        let ok = false; try { ok = document.execCommand('copy'); } catch (_) { /* */ }
+        ta.remove();
+        t.message = ok ? '已複製結果' : '請手動複製（打開結果對話框）';
+        this._dlCardRender();
+    }
+    // SSE 讀取（/llama/install、/llama/model 帶 stream:true）：event progress → onProgress；done → 回傳；error → 丟錯。t.abort 可中止。
+    async _dlSse(url, body, t, onProgress) {
+        const ac = new AbortController();
+        t.abort = ac;
+        let done = null, err = null;
+        try {
+            const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
+            if (!resp.ok || !resp.body) { const j = await resp.json().catch(() => null); throw new Error((j && j.error) || ('HTTP ' + resp.status)); }
+            const reader = resp.body.getReader();
+            const dec = new TextDecoder();
+            let buf = '';
+            for (;;) {
+                const { value, done: end } = await reader.read();
+                if (end) break;
+                buf += dec.decode(value, { stream: true });
+                let idx;
+                while ((idx = buf.indexOf('\n\n')) >= 0) {
+                    const block = buf.slice(0, idx);
+                    buf = buf.slice(idx + 2);
+                    let ev = 'message', data = '';
+                    for (const line of block.split('\n')) {
+                        if (line.indexOf('event: ') === 0) ev = line.slice(7);
+                        else if (line.indexOf('data: ') === 0) data += line.slice(6);
+                    }
+                    if (!data) continue;
+                    const obj = JSON.parse(data);
+                    if (ev === 'progress') { if (onProgress) onProgress(obj); }
+                    else if (ev === 'done') done = obj;
+                    else if (ev === 'error') err = String(obj.error || '失敗');
+                }
+            }
+        } catch (e) {
+            err = t.cancelled ? '已停止（畫面端；下載中的檔案會在本機完成，之後不用重下）' : String((e && e.message) || e);
+        } finally { t.abort = null; }
+        if (err) throw new Error(err);
+        if (!done) throw new Error('串流未完成');
+        return done;
+    }
+    // 「下載並測試」：確認 → 卡片（逐步顯示：下載位元組與百分比、實測）→ 結果（卡片與對話框都有，可複製）。
     async _nativeInstallAndTest() {
-        const stamp = '安裝並實測（' + new Date().toISOString() + '）';
+        const stamp = '下載並測試（' + new Date().toISOString() + '）';
         const ps = await this._proxyState();
         if (!ps.desktop || ps.state !== 'ok') { this._nativeSelfTestShow(stamp + '\n' + this._proxyProblemText(ps) + '\n（沒有下載任何東西。）'); return; }
+        if (this._dlTask && this._dlTask.state === 'running') { this._nativeSelfTestShow('已經有一個「下載並測試」在進行中，請看右下角的下載卡片。'); return; }
+        // 卡片先出現（查詢安裝大小時不用乾等）；確認後才換成完整的步驟清單。
+        this._dlTask = { title: '下載並測試（qwen3-0.6b）', state: 'running', message: '', result: '', progress: null, abort: null, cancelled: false, ui: null, steps: [{ label: '查詢安裝大小（只查大小，不下載）', status: 'running', detail: '' }] };
+        this._dlCardRender();
         const base = ps.base;
         const gpu = await this._nativeVendor(base);
         let vk = {};
         try { vk = await (await fetch(base + '/llama/vulkan-check')).json(); } catch (_) { vk = {}; }
         const chain = this._nativeChain(gpu.vendor, gpu.cudaOk);
-        // 要裝的 llama 變體 = 鏈上的 llama 路線；Vulkan 只在 loader 與顯示卡都找到時才裝；CUDA 只在預檢通過（已在鏈上）時才裝。
         const variants = chain.map((r) => this._nativeRoute(r)).filter((R) => R && R.kind === 'llama').map((R) => R.variant)
             .filter((v) => v !== 'vulkan' || vk.ok);
         const modelId = 'qwen3-0.6b';
@@ -164281,49 +164380,99 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         try {
             plan = await (await fetch(base + '/llama/plan?variants=' + encodeURIComponent(variants.join(',')) + '&model=' + modelId)).json();
         } catch (e) {
+            this._dlTask = null; this._dlCardRender();
             this._nativeSelfTestShow(stamp + '\n查不到安裝計畫（' + String((e && e.message) || e) + '）。沒有下載任何東西。'); return;
         }
         const lines = (plan.items || []).map((i) => '• ' + i.label + '：' + this._fmtBytes(i.bytes));
         const msg = '將下載（需要網路，會佔用磁碟空間）：\n' + (lines.join('\n') || '（沒有需要下載的項目，全部已安裝）')
             + '\n合計：' + (plan.totalBytes != null ? this._fmtBytes(plan.totalBytes) : '部分大小未知')
             + '\n\n本次不會下載 OpenVINO CPU（另外的大檔）。'
-            + '\n\n按「確定」開始下載並實測；按「取消」什麼都不做。';
-        if (!window.confirm(msg)) return;
-        const done = [];
-        try {
-            for (const v of variants) { await this._postJson(base + '/llama/install', { variant: v }); done.push('llama.cpp ' + v); }
-            await this._postJson(base + '/llama/model', { modelId });
-            done.push('模型 ' + modelId);
-        } catch (e) {
-            this._nativeSelfTestShow(stamp + '\n下載或安裝失敗：' + String((e && e.message) || e) + '\n已完成：' + (done.join('、') || '（無）') + '（已完成的項目保留，下次不會重下。）');
-            return;
+            + '\n\n按「確定」開始下載並測試（進度會顯示在右下角的下載卡片）；按「取消」什麼都不做。';
+        const cur = this._dlTask;
+        if (!cur || cur.cancelled || !window.confirm(msg)) { this._dlTask = null; this._dlCardRender(); return; }
+
+        const t = cur;
+        const installSteps = variants.map((v) => ({ key: 'install', variant: v, label: (v === 'vulkan' ? 'Vulkan' : v === 'cpu' ? 'CPU' : v) + ' 執行環境（llama.cpp ' + v + '）', status: 'waiting', detail: '' }));
+        const modelStep = { key: 'model', label: '模型 ' + modelId, status: 'waiting', detail: '' };
+        const testSteps = chain.filter((r) => r.indexOf('llama-') === 0).map((r) => ({ key: 'test', route: r, label: '實測 ' + r, status: 'waiting', detail: '' }));
+        t.steps = installSteps.concat([modelStep], testSteps);
+        this._dlTask = t;
+        this._dlCardRender();
+        const setStep = (s, status, detail) => { s.status = status; s.detail = detail || ''; this._dlCardRender(); };
+        const fmtPct = (got, total) => (total > 0 ? Math.min(100, Math.round(got / total * 100)) : null);
+
+        // 1) 下載（安裝變體、模型）：串流進度
+        let failed = '';
+        for (const s of installSteps.concat([modelStep])) {
+            if (t.cancelled) { failed = '已停止'; break; }
+            setStep(s, 'running', '');
+            t.progress = { text: '準備中…', pct: 0 };
+            this._dlPaint();
+            try {
+                const url = base + (s.key === 'install' ? '/llama/install' : '/llama/model');
+                const body = s.key === 'install' ? { variant: s.variant, stream: true } : { modelId, stream: true };
+                await this._dlSse(url, body, t, (x) => {
+                    // install 事件：{stage,index,total(套件數),name,got,size}；model 事件：{got,total(位元組)}
+                    const isInstall = x.stage !== undefined;
+                    const got = x.got || 0, total = isInstall ? x.size : x.total;
+                    const pct = fmtPct(got, total);
+                    const where = isInstall ? '第 ' + x.index + ' ／ ' + x.total + ' 個套件（' + x.name + '）' : '模型檔';
+                    t.progress = { text: where + '　' + this._fmtBytes(got) + ' / ' + (total ? this._fmtBytes(total) : '未知') + (pct != null ? '　' + pct + '%' : ''), pct: pct || 0 };
+                    this._dlPaint();
+                });
+                t.progress = null;
+                setStep(s, 'done', '');
+            } catch (e) {
+                failed = t.cancelled ? '已停止' : s.label + '：' + String((e && e.message) || e).slice(0, 200);
+                t.progress = null;
+                setStep(s, t.cancelled ? 'skipped' : 'failed', t.cancelled ? '已停止' : String((e && e.message) || e).slice(0, 120));
+                break;
+            }
         }
-        // 實測：鏈上每條路線各生成一次（短回答，64 tokens）；OpenVINO 與沒有通過預檢的 Vulkan 不測，會寫明原因。
-        const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
+        if (failed) for (const s of testSteps) s.status = 'skipped';
+
+        // 2) 實測：鏈上每條 llama 路線各生成一次（短回答，64 tokens）。OpenVINO 不下載、不測，會寫明原因。
         const rows = [];
-        for (const route of chain) {
-            const R = this._nativeRoute(route);
-            if (!R) continue;
-            if (R.kind === 'ov') { rows.push(route + '：未測（OpenVINO 這次不下載）'); continue; }
-            if (route === 'llama-vulkan' && !vk.ok) { rows.push(route + '：未測（Vulkan 的 loader 或顯示卡找不到）'); continue; }
+        if (chain.indexOf('ov-cpu') >= 0 || chain.indexOf('ov-gpu') >= 0) rows.push('OpenVINO：未測（這次不下載）');
+        const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
+        for (const s of testSteps) {
+            if (failed) { rows.push(s.route + '：未測（下載步驟沒有完成）'); continue; }
+            if (t.cancelled) { s.status = 'skipped'; rows.push(s.route + '：未測（已停止）'); continue; }
+            if (s.route === 'llama-vulkan' && !vk.ok) { s.status = 'skipped'; setStep(s, 'skipped', 'Vulkan 不能用'); rows.push(s.route + '：未測（Vulkan 的 loader 或顯示卡找不到）'); continue; }
+            const R = this._nativeRoute(s.route);
+            setStep(s, 'running', '');
             try {
                 const reqId = 'st-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
                 const r = await this._nativeSse(base + '/llama/generate', { requestId: reqId, modelId, variant: R.variant, messages, maxNewTokens: 64 });
                 if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
                 const bad = this._nativeValidate(r.text);
                 if (bad) throw new Error(bad);
-                rows.push(route + '：通過　首 token ' + (r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—') + '　tok/s ' + (r.tokS != null ? r.tokS : '—') + '　回答：' + String(r.text).slice(0, 80));
-            } catch (e) { rows.push(route + '：失敗 — ' + String((e && e.message) || e).slice(0, 200)); }
+                rows.push(s.route + '：通過　首 token ' + (r.firstChunkMs != null ? r.firstChunkMs + ' ms' : '—') + '　tok/s ' + (r.tokS != null ? r.tokS : '—') + '　回答：' + String(r.text).slice(0, 80));
+                setStep(s, 'done', '通過');
+            } catch (e) {
+                const m = String((e && e.message) || e).slice(0, 200);
+                rows.push(s.route + '：失敗 — ' + m);
+                setStep(s, 'failed', m.slice(0, 120));
+            }
         }
+
+        // 3) 結果
         const cudaLine = gpu.vendor === 'nvidia'
             ? 'CUDA 預檢：' + (gpu.cudaOk ? '通過' : '未通過（' + (gpu.cudaReason || '?') + '）') + (gpu.cudaInfo && gpu.cudaInfo.driver ? '　驅動 ' + gpu.cudaInfo.driver : '')
             : '';
         const vkLine = vk.ok
             ? 'Vulkan：裝置 ' + (vk.deviceName || '?') + (vk.driverVersion ? '　驅動 ' + vk.driverVersion : '') + '；API 版本未檢查（要實測才知道能不能跑）'
             : 'Vulkan：不能用（loader ' + (vk.loader === false ? '缺少' : '有') + '，顯示卡 ' + (vk.deviceCount || 0) + ' 張）';
-        const report = [stamp, '已完成：' + (done.join('、') || '（沒有需要下載的項目）'),
+        const doneNames = installSteps.filter((s) => s.status === 'done').map((s) => s.label).concat(modelStep.status === 'done' ? ['模型 ' + modelId] : []);
+        const report = [stamp, '結果：' + (failed ? (t.cancelled ? '已停止' : '失敗') + '（' + failed + '）' : '下載與實測完成'),
+            '已完成的下載：' + (doneNames.join('、') || '（無）'),
             'GPU 廠商：' + gpu.vendor + (gpu.gpuName ? '　GPU 名稱：' + gpu.gpuName : ''), cudaLine, vkLine,
             '路線實測（鏈上每條路線各生成一次）：'].concat(rows.map((x) => '• ' + x)).filter(Boolean).join('\n');
+        t.progress = null;
+        t.state = failed ? (t.cancelled ? 'stopped' : 'failed') : 'done';
+        t.message = failed ? (t.cancelled ? '已停止；下載中的檔案會在本機完成，之後不用重下' : failed) : '';
+        t.result = report;
+        this._dlCardRender();
         this._nativeSelfTestShow(report);
         return report;
     }

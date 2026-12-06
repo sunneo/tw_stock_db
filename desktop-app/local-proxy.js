@@ -1134,6 +1134,7 @@ async function handleSdRoute(req, res) {
   send(404, { ok: false, error: "unknown sd route" });
 }
 
+let _llamaInstallBusy = false; // 下載卡片的串流安裝：同一時間只允許一個
 async function handleLlamaRoute(req, res) {
   const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
   const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
@@ -1149,6 +1150,21 @@ async function handleLlamaRoute(req, res) {
   }
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown llama route" });
   const body = await readJsonBody(req);
+  // 下載卡片：stream:true 時以 SSE 回報進度（event progress／done／error），畫面端據此顯示位元組與百分比。
+  if (body.stream && (p === "/llama/install" || p === "/llama/model")) {
+    // 忙碌旗標：畫面端按「停止」後，proxy 仍會把目前的檔案下載完；這段時間不允許第二個安裝（避免同一資料夾被兩邊同時寫）。
+    if (_llamaInstallBusy) return send(409, { ok: false, error: "上一個下載還在進行（按了停止後，目前的檔案仍會在本機下載完成），請稍候再按" });
+    _llamaInstallBusy = true;
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    const sse = (ev, obj) => { try { res.write("event: " + ev + "\ndata: " + JSON.stringify(obj) + "\n\n"); } catch (_) { /* 連線已關（畫面端停止）：下載照樣跑完 */ } };
+    try {
+      if (p === "/llama/install") { const st = await llamaEnsureRuntime(ud, body.variant ? String(body.variant) : "", (x) => sse("progress", x)); sse("done", Object.assign({ ok: true }, st)); }
+      else { const r = await llamaEnsureModel(ud, String(body.modelId || ""), (x) => sse("progress", x)); sse("done", Object.assign({ ok: true }, r)); }
+    } catch (e) { sse("error", { ok: false, error: String((e && e.message) || e) }); }
+    finally { _llamaInstallBusy = false; }
+    res.end();
+    return;
+  }
   if (p === "/llama/install") {
     const st = await llamaEnsureRuntime(ud, body.variant ? String(body.variant) : "");
     return send(200, Object.assign({ ok: true }, st));
