@@ -554,3 +554,12 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
   - SDXS-512（`sdxs-512-webgpu` / `sdxs-512-cpu-int8`）：目錄的權重是 ONNX（第三方轉檔）；官方權重 `IDKiro/sdxs-512-dreamshaper` 是 diffusers 資料夾（unet／text_encoder／vae_large），不是 sd.cpp 直接吃的單檔。sd.cpp 不能直接跑 → 留在網頁鏈。
   - 候選 SD-turbo：`stabilityai/sd-turbo` 的 `sd_turbo.safetensors`（5,214,561,328 bytes，官方單檔），sd.cpp 可直接載入。目錄裡沒有，需要使用者決定是否加入。
 - 狀態：等使用者決定 SD-turbo 是否作為 sd.cpp 的 L1 模型；其餘（/sd 路由、下載與 sha256、桌面鏈 sd-vulkan → sd-cpu → 網頁）待決定後實作。
+
+### 圖片生成批次：stable-diffusion.cpp（2026-12-06，待授權確認，未 READY）
+- 執行環境：`leejet/stable-diffusion.cpp` `master-1198-c7e2aaa`，`sd-master-c7e2aaa-bin-win-vulkan-x64.zip`，32,495,124 bytes，sha256 `8b31f34fa08a62908a6fc533cbb490cf32d44baf63d07ec40baabce373d4285d`（下載後核對，符合）。內含 `sd-server.exe`（/sdapi/v1/txt2img、/sdapi/v1/progress）與 `sd-cli.exe`。
+- 模型：`stabilityai/sd-turbo` 的 `sd_turbo.safetensors`（5,214,561,328 bytes，HF LFS sha256 驗證）。授權：Stability AI Community License；`floating-assistant.js` 原本刻意不用 sd-turbo（社群授權），現在下載前的確認對話框有授權說明。**待領導向使用者確認授權後才能 READY。**
+- 目錄對照：SDXS 的官方權重是 diffusers 資料夾，sd.cpp 不能直接載入 → 留在網頁鏈。
+- 路由：`local-proxy.js` 的 `/sd/status`、`/sd/install`、`/sd/generate`（SSE，progress 每秒，done 回 PNG data URL）、`/sd/stop`；每個模型一個 sd-server，綁 127.0.0.1 與隨機埠，程式結束時 kill。
+- 渲染端：`_sdNativeRun`（在 `_localSdGenerateInner` 最前面），失敗就快取結論（`faNativeBad:sd-vulkan:sd-turbo`）並回到 SDXS 網頁路線。
+- L1（GUI，單行程，持鎖）：提示「a red apple on a white table」，seed 42，1 step，cfg 1.0，512×512，PNG 約 543 KB。第一次含啟動與載入 98.2 秒（sd 生圖 30.9 秒）；第二次 23.6 秒。
+- 內容檢查：我看過圖片（`scratchpad\sd-apple.png`）。畫面是三顆紅蘋果放在淺灰白色表面上，屬於油畫風格。與提示大致相符，但不是「一顆」、也不是明確的「桌子」。SmolVLM 原生 caption 說「painting of three red apples on a flat, white surface」。

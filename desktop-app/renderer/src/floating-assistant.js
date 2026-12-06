@@ -136940,14 +136940,38 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const rgba = FaLocalSd.toRgba(img, FaLocalSd.SIZE, FaLocalSd.SIZE), cv = document.createElement('canvas'); cv.width = cv.height = FaLocalSd.SIZE; cv.getContext('2d').putImageData(new ImageData(rgba, FaLocalSd.SIZE, FaLocalSd.SIZE), 0, 0);
         const blob = await new Promise((res) => cv.toBlob(res, 'image/png')); return { blob, dataUrl: cv.toDataURL('image/png'), stats: FaLocalSd.imageStats(rgba) };
     }
+    // 原生 sd.cpp（桌面版，sd-server 子行程 + SD-turbo，Vulkan）。失敗就快取結論並回 null（走原本的 SDXS 路線）。下載前先問使用者（約 5.2 GB）。
+    async _sdNativeRun(plan, say) {
+        const base = this._ovProxyBase(); if (!base) return null;
+        const id = 'sd-turbo', badKey = 'faNativeBad:sd-vulkan:' + id;
+        try { if (localStorage.getItem(badKey)) return null; } catch (_) { /* 讀不到就照常試 */ }
+        try {
+            const st = await (await fetch(base + '/sd/status')).json();
+            if (!st || !st.ok) throw new Error('sd 狀態讀取失敗');
+            const ready = !!(st.server && st.server.installed) && !!(st.models && st.models[id] && st.models[id].installed);
+            if (!ready) {
+                const okDl = await this._omAskDownload('要下載 SD-turbo（sd.cpp 原生生圖）嗎？', '「SD-turbo」\n來源：huggingface.co/stabilityai/sd-turbo\n大小：約 5.2 GB，另含 sd.cpp 執行檔（約 32 MB）。只下載這一次。\n授權：Stability AI Community License（商業用途請先確認授權條件）。');
+                if (!okDl) return null;
+            }
+            if (say) say('sd.cpp：準備中…');
+            const ri = await fetch(base + '/sd/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: id }) });
+            const ji = await ri.json(); if (!ji || !ji.ok) throw new Error((ji && ji.error) || '安裝失敗');
+            const t0 = Date.now();
+            const r = await this._nativeSse(base + '/sd/generate', { requestId: 'sd-' + Date.now().toString(36), modelId: id, prompt: String(plan.prompt || ''), steps: 1, cfg: 1.0, width: 512, height: 512, seed: plan.seed });
+            if (!r || !r.ok || !r.png) throw new Error((r && r.error) || '生成失敗');
+            const blob = await (await fetch(r.png)).blob();
+            return { model: { id: id, label: 'SD-turbo（sd.cpp 原生，Vulkan）' }, res: { blob: blob, stats: { flat: false } }, ms: Date.now() - t0 };
+        } catch (e) { try { localStorage.setItem(badKey, String((e && e.message) || e).slice(0, 200)); } catch (_) { /* */ } if (say) say('原生 sd 沒跑起來，改用本機 SDXS…'); return null; }
+    }
     async _localSdGenerate(a) { return this._envHeavy('localsd', 900 * 1048576, () => this._localSdGenerateInner(a)); }
     async _localSdGenerateInner(a) {
         const plan = FaLocalSd.plan(a); if (!plan.ok) return { ok: false, error: plan.error };
         const t0 = Date.now(), prog = this._createProgressWidget('🖼 本機生圖'); const say = (t) => { try { prog.update({ status: t }); } catch (_) { /* */ } };
         try {
-            let prep = await this._localSdPrepare({ onProgress: say }); if (!prep.ok) { try { prog.finish && prog.finish('沒有畫'); } catch (_) { /* */ } return prep; }
-            let res = null, model = prep.model, ep = prep.ep, usedNote = null;
-            try { res = await this._localSdRun(model, ep, plan, say); }
+            const nat = await this._sdNativeRun(plan, say);
+            let prep = nat ? { ok: true } : await this._localSdPrepare({ onProgress: say }); if (!prep.ok) { try { prog.finish && prog.finish('沒有畫'); } catch (_) { /* */ } return prep; }
+            let res = nat ? nat.res : null, model = nat ? nat.model : prep.model, ep = nat ? null : prep.ep, usedNote = null;
+            try { if (!res) res = await this._localSdRun(model, ep, plan, say); }
             catch (e1) {
                 // GPU 版失敗（常見是顯示卡沒有 f16）：自動改用 CPU 版（沒指定只用 GPU 時）
                 const g = (this.advancedSettings && this.advancedSettings.imageGen) || {};

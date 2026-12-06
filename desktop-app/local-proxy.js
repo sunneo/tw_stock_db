@@ -860,6 +860,138 @@ async function handleVlmRoute(req, res) {
   send(404, { ok: false, error: "unknown vlm route" });
 }
 
+// ── 圖片生成：stable-diffusion.cpp 的 sd-server 子行程（官方 Windows Vulkan 預建版，釘選 master-1198-c7e2aaa，sha256 已核對）──
+const SD_PIN = {
+  build: "master-1198-c7e2aaa",
+  url: "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1198-c7e2aaa/sd-master-c7e2aaa-bin-win-vulkan-x64.zip",
+  sha256: "8b31f34fa08a62908a6fc533cbb490cf32d44baf63d07ec40baabce373d4285d",
+  size: 32495124,
+};
+// sd.cpp 直接吃的單檔權重。SDXS 只有 diffusers 資料夾，不在這裡（留在網頁鏈）。
+const SD_MODELS = {
+  "sd-turbo": { repo: "stabilityai/sd-turbo", file: "sd_turbo.safetensors" },
+};
+const _sdProcs = new Map(); // modelId → { proc, base, port, exited }
+
+function sdServerDir(ud) { return path.join(ud, "sd-cpp", SD_PIN.build); }
+function sdModelDir(ud, id) { return path.join(ud, "sd-models", id); }
+
+function sdStatus(ud) {
+  const models = {};
+  for (const id of Object.keys(SD_MODELS)) models[id] = { installed: fs.existsSync(path.join(sdModelDir(ud, id), ".complete")), running: _sdProcs.has(id) };
+  return { backend: "sd-vulkan", build: SD_PIN.build, server: { installed: fs.existsSync(path.join(sdServerDir(ud), ".complete")) }, models };
+}
+
+async function sdEnsureBinary(ud, onProgress) {
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("目前只支援 Windows x64（sd.cpp）");
+  const dir = sdServerDir(ud);
+  if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, cached: true };
+  const zip = path.join(dir, "_dl", "sd.zip");
+  await llamaDownload(SD_PIN.url, zip, { sha256Hex: SD_PIN.sha256, expectSize: SD_PIN.size, onProgress });
+  const { execFileSync } = require("child_process");
+  const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  execFileSync(tar, ["-xf", zip, "-C", dir], { stdio: "ignore" });
+  try { fs.rmSync(path.join(dir, "_dl"), { recursive: true, force: true }); } catch (_) { /* */ }
+  if (!fs.existsSync(path.join(dir, "sd-server.exe"))) throw new Error("解壓後找不到 sd-server.exe");
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, cached: false };
+}
+
+async function sdEnsureModel(ud, id, onProgress) {
+  const m = SD_MODELS[id];
+  if (!m) throw new Error("未知的 sd.cpp 模型：" + id);
+  const dir = sdModelDir(ud, id);
+  if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, cached: true };
+  const tree = await vlmHfTree(m.repo);
+  const f = (Array.isArray(tree) ? tree : []).find((x) => x.path === m.file);
+  if (!f) throw new Error("HF 倉庫沒有檔案：" + m.file);
+  await llamaDownload("https://huggingface.co/" + m.repo + "/resolve/main/" + m.file, path.join(dir, m.file), { expectSize: f.size, sha256Hex: f.lfs && f.lfs.oid ? String(f.lfs.oid) : undefined, onProgress });
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, cached: false };
+}
+
+// 每個模型只保留一個 sd-server；綁 127.0.0.1 與隨機埠；載入 5GB 權重可能要一陣子，等 /sdapi/v1/progress 就緒。
+async function sdStart(ud, id) {
+  if (_sdProcs.has(id)) return _sdProcs.get(id);
+  const m = SD_MODELS[id];
+  if (!m) throw new Error("未知的 sd.cpp 模型：" + id);
+  const dir = sdModelDir(ud, id);
+  if (!fs.existsSync(path.join(dir, ".complete"))) throw new Error("sd.cpp 模型尚未下載：" + id);
+  if (!fs.existsSync(path.join(sdServerDir(ud), ".complete"))) throw new Error("sd-server 尚未安裝");
+  const port = await vlmFreePort();
+  const { spawn } = require("child_process");
+  const exe = path.join(sdServerDir(ud), "sd-server.exe");
+  const proc = spawn(exe, ["-m", path.join(dir, m.file), "--listen-ip", "127.0.0.1", "--listen-port", String(port)], { windowsHide: true, stdio: "ignore", cwd: sdServerDir(ud) });
+  const rec = { proc, base: "http://127.0.0.1:" + port, port, exited: false };
+  proc.on("exit", () => { rec.exited = true; if (_sdProcs.get(id) === rec) _sdProcs.delete(id); });
+  _sdProcs.set(id, rec);
+  const t0 = Date.now();
+  for (;;) {
+    if (rec.exited) { _sdProcs.delete(id); throw new Error("sd-server 結束了（啟動失敗）"); }
+    try { const r = await fetch(rec.base + "/sdapi/v1/progress"); if (r.ok) return rec; } catch (_) { /* 還沒就緒 */ }
+    if (Date.now() - t0 > 600000) { sdStop(id); throw new Error("sd-server 啟動逾時"); }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+function sdStop(id) { const rec = _sdProcs.get(id); if (rec) { try { rec.proc.kill(); } catch (_) { /* */ } _sdProcs.delete(id); } }
+function sdStopAll() { for (const id of Array.from(_sdProcs.keys())) sdStop(id); }
+process.on("exit", sdStopAll);
+
+// 生圖（SSE）：progress 事件每秒從 /sdapi/v1/progress 取進度；done 事件回傳 PNG data URL、步數與秒數。
+async function sdGenerateSse(ud, body, res, rid) {
+  const sse = (ev, obj) => { try { res.write("event: " + ev + "\ndata: " + JSON.stringify(obj) + "\n\n"); } catch (_) { /* 連線已關 */ } };
+  const id = String(body.modelId || "");
+  const steps = Math.max(1, Math.min(50, Number(body.steps) || 1));
+  const rec = await sdStart(ud, id);
+  sse("progress", { stage: "ready" });
+  const t0 = Date.now();
+  let done = false;
+  const poll = setInterval(async () => {
+    if (done) return;
+    try { const pr = await fetch(rec.base + "/sdapi/v1/progress"); const pj = await pr.json(); sse("progress", { stage: "sampling", progress: Number(pj.progress || 0), step: pj.state && pj.state.sampling_step, steps: pj.state && pj.state.sampling_steps }); } catch (_) { /* */ }
+  }, 1000);
+  try {
+    const r = await fetch(rec.base + "/sdapi/v1/txt2img", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: String(body.prompt || ""), negative_prompt: "", steps, cfg_scale: Number(body.cfg) || 1.0, width: Number(body.width) || 512, height: Number(body.height) || 512, seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : 42, sampler_name: "euler_a", batch_size: 1 }),
+    });
+    if (!r.ok) throw new Error("sd-server HTTP " + r.status);
+    const j = await r.json();
+    const b64 = (j.images && j.images[0]) || "";
+    if (!b64) throw new Error("sd-server 沒有回傳圖片");
+    done = true; clearInterval(poll);
+    sse("done", { ok: true, requestId: rid, png: "data:image/png;base64," + b64, steps, ms: Date.now() - t0, model: id, backend: "sd-vulkan" });
+  } catch (e) {
+    done = true; clearInterval(poll);
+    sse("error", { ok: false, error: String((e && e.message) || e).slice(0, 300) });
+  }
+}
+
+async function handleSdRoute(req, res) {
+  const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
+  const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
+  const p = req.url.split("?")[0];
+  if (!ud) return send(503, { ok: false, error: "沒有 userData" });
+  if (req.method === "GET" && p === "/sd/status") return send(200, Object.assign({ ok: true }, sdStatus(ud)));
+  if (req.method !== "POST") return send(404, { ok: false, error: "unknown sd route" });
+  const body = await readJsonBody(req);
+  if (p === "/sd/install") {
+    await sdEnsureBinary(ud);
+    await sdEnsureModel(ud, String(body.modelId || ""));
+    return send(200, Object.assign({ ok: true }, sdStatus(ud)));
+  }
+  if (p === "/sd/generate") {
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    const rid = String(body.requestId || "");
+    try { await sdGenerateSse(ud, body, res, rid); }
+    catch (e) { try { res.write("event: error\ndata: " + JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 300) }) + "\n\n"); } catch (_) { /* */ } }
+    res.end();
+    return;
+  }
+  if (p === "/sd/stop") { sdStop(String(body.modelId || "")); return send(200, { ok: true }); }
+  send(404, { ok: false, error: "unknown sd route" });
+}
+
 async function handleLlamaRoute(req, res) {
   const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
   const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
@@ -953,6 +1085,11 @@ function buildRequestListener({ prefixes = ["/proxy/", "/git-proxy/"], getSecret
     // GitHub/DuckDuckGo/Google News這些上游。
     // 2026-09-21：中文/粵語/日文/韓文語音（Microsoft Edge神經網路語音）——原本只有Cloudflare Worker有這條
     // /edge-tts路由，本機proxy一直沒實作，桌面版打過來只會得到unknown route。見edge-tts.js。
+    if (req.url.startsWith("/sd/")) {
+      setCorsHeaders(res, req);
+      handleSdRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
+      return;
+    }
     if (req.url.startsWith("/vlm/")) {
       setCorsHeaders(res, req);
       handleVlmRoute(req, res).catch((err) => { if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: String((err && err.message) || err) })); });
