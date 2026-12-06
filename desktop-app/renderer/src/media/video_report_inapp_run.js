@@ -1,5 +1,5 @@
 // video_report_inapp_run.js — 影片報告「應用程式內建後端」的單支影片流程 runOne（依賴注入，無 DOM、無 Python、無 LibreOffice）。
-// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 固定取樣時間點＋逐字稿段落起點（沿用 video_report_core.buildPlan）
+// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 逐字稿優先規劃（video_report_core.buildTranscriptPlan）
 //      → 每張投影片擷取關鍵影格 → 同一份投影片資料交給 pptx／docx／pdf 產生器 → 寫到 outDir。
 // 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
 // 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
@@ -32,7 +32,7 @@
   async function runOne(job, deps) {
     var o = job || {}, d = deps || {};
     need(d.probe, 'probe'); need(d.transcribe, 'transcribe'); need(d.captureFrame, 'captureFrame');
-    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildPlan, 'reportCore.buildPlan');
+    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildTranscriptPlan, 'reportCore.buildTranscriptPlan');
     var render = d.render || {};
     var deliver = (o.deliver && o.deliver.length ? o.deliver : ['pptx', 'docx', 'pdf']).slice();
     deliver.forEach(function (f) { need(render[f], 'render.' + f); });
@@ -51,14 +51,10 @@
     var tr = await d.transcribe(o.video, function (msg) { stage('transcribe', msg); });
     var segments = (tr && tr.segments) || [];
 
-    // 3. 候選時間點 → 沿用既有的關鍵影格選點與逐字稿分配（與 Python 流程同一套規則）
+    // 3. 逐字稿優先：投影片邊界由逐字稿段落決定（與 Python 流程共用 video_report_core.buildTranscriptPlan）。
+    // 一段不拆到兩頁、短段併入相鄰、影格取該頁第一段起點；無聲超過 30 秒才補無字影格。
     stage('frames');
-    // 候選 = 每一段有聲音的段落起點（使用者要求：每個聲音發生的畫面都有一張 keyframe）。
-    // minGap 只去掉幾乎同時的重複（0.5 秒內），不再用 5 秒去掉聲音段落；
-    // maxSlides 不限（超過就會丟掉聲音段落的影格，與要求衝突；長度由 limitSec 管）；
-    // 段落之間超過 MAX_GAP（30 秒）沒有任何候選時，chooseKeyframes 仍會補固定間隔影格。
-    var cand = segments.map(function (s) { return Number(s.start); }).filter(function (t) { return isFinite(t) && t >= 0; });
-    var plan = d.reportCore.buildPlan(cand, duration, segments, { minGap: 0.5, maxSlides: Infinity });
+    var plan = d.reportCore.buildTranscriptPlan(segments, duration);
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];

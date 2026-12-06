@@ -18,7 +18,8 @@ function fakeDeps(over) {
     transcribe: async function (video, onMsg) {
       if (onMsg) onMsg('轉錄中');
       var segs = [];
-      for (var s = 0; s < 65; s += 10) segs.push({ start: s, end: s + 9, text: '第' + s + '秒的講解內容，夠長所以會保留' });
+      // 每段約 88 字：兩段超過一頁上限（160 字），所以逐段各成一頁（逐字稿優先）
+      for (var s = 0; s < 65; s += 10) segs.push({ start: s, end: s + 9, text: '第' + s + '秒的講解內容' + '夠'.repeat(80) });
       return { segments: segs };
     },
     captureFrame: async function (video, t) { calls.frames.push(t); return new Uint8Array([1, 2, 3]); },
