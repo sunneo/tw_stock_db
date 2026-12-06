@@ -463,6 +463,12 @@ t('N2 背景工作：進行中卡片可取消；完成後變完成卡片；上�
   });
 });
 
+t('N3 全部訊息入口：openAllMessages 存在；沒有 DOM（node）時呼叫不丟錯', function () {
+  var L = load();
+  assert.strictEqual(typeof L.win.FaTrainingFeedback.openAllMessages, 'function');
+  L.win.FaTrainingFeedback.openAllMessages();   // 不丟錯即可
+});
+
 // 依序執行（非同步測試需要等）
 var chain = Promise.resolve();
 pending.forEach(function (p) {

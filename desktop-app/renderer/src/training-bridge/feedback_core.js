@@ -950,7 +950,7 @@
     }
     function showMeta() {
       var m = findMsg(st.sel);
-      if (!m) { meta.textContent = '請選取一則訊息'; css(jumpBtn, 'display:none;'); return; }
+      if (!m) { meta.textContent = allMsgs().length ? '請選取一則訊息' : '目前沒有訊息'; css(jumpBtn, 'display:none;'); return; }
       var replies = allMsgs().filter(function (x) { return x.replyTo === m.id; }).length;
       var parts = ['時間：' + fmt(m.time), '來源：' + sourceLabel(m.source), '類型：' + (TYPE_LBL[m.type] || m.type)];
       if (replies) parts.push('已有 ' + replies + ' 則回應');
@@ -971,6 +971,7 @@
     function updateStatus() {
       var all = allMsgs();
       var unread = all.filter(function (x) { return !x.read; }).length;
+      if (!all.length) { statusBar.textContent = '目前沒有訊息（訓練回報與 AI 的備註會出現在這裡）'; return; }
       var parts = ['共 ' + all.length + ' 則', '未讀 ' + unread, '符合 ' + st.rows.length + ' 則'];
       var m = findMsg(st.sel);
       if (m) parts.push('選取：' + fmt(m.time) + '（' + sourceLabel(m.source) + '）', '第 ' + st.page + ' / ' + (st.cache && st.cache.pages ? st.cache.pages : 0) + ' 頁');
@@ -1127,6 +1128,8 @@
     return {
       el: overlay,
       open: open, close: close, isOpen: function () { return st.open; },
+      // 開啟並選到指定訊息（找不到就只開啟，回傳 false）
+      openAt: function (mid) { open(); return jumpTo(mid); },
       select: select, move: move, goPage: goPage, jump: jumpTo, handleKey: handleKey,
       setFilter: function (name, value) {
         var map = { source: fSource, type: fType, status: fStatus, read: fRead };

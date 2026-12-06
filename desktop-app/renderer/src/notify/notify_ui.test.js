@@ -48,6 +48,20 @@ const now = () => clock;
 const tests = [];
 const check = (name, fn) => tests.push([name, fn]);
 
+check('全部訊息：通知面板標頭固定有按鈕（空通知也有），點了呼叫 onAll', () => {
+  const core = N.create({ now });
+  const doc = makeDoc({ v: true });
+  let n = 0;
+  const ui = U.mount({ core, doc, desktop: null, storage: null, onAll: () => { n++; } });
+  ui.open();
+  flush();
+  const b = findButton(ui.panel, '全部訊息');
+  assert.ok(b, '面板沒有「全部訊息」按鈕');
+  b.onclick();
+  assert.strictEqual(n, 1, '點了沒有呼叫 onAll');
+  ui.destroy();
+});
+
 check('鈴鐺：進行中顯示進度角標；完成後顯示未讀數', () => {
   const core = N.create({ now });
   const focused = { v: true };

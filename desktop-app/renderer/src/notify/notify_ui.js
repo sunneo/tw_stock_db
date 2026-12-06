@@ -139,7 +139,13 @@
       var btnRow = el(doc, 'div', null, 'display:flex; gap:6px;');
       var mr = el(doc, 'button', '全部標為已讀'); mr.type = 'button'; mr.onclick = function () { core.markRead(); };
       var cl = el(doc, 'button', '清除已完成'); cl.type = 'button'; cl.onclick = function () { core.clear({ finishedOnly: true }); };
-      btnRow.append(mr, cl); head.appendChild(btnRow); bodyEl.appendChild(head);
+      var btns = [mr, cl];
+      if (typeof o.onAll === 'function') {   // 固定的「全部訊息」入口（每次重畫都有，空通知時也有）
+        var al = el(doc, 'button', '全部訊息'); al.type = 'button';
+        al.onclick = function () { try { o.onAll(); } catch (_) { /* 開不了就算了，不影響面板 */ } };
+        btns.unshift(al);
+      }
+      btnRow.append.apply(btnRow, btns); head.appendChild(btnRow); bodyEl.appendChild(head);
       var list = core.list();
       if (!list.length) { bodyEl.appendChild(el(doc, 'div', '目前沒有通知。', 'color:#777; padding:12px 0;')); }
       var active = list.filter(function (x) { return x.status === 'running' || x.status === 'queued'; });

@@ -21,7 +21,8 @@ window.FaNotifyMount = function (host) {
     try { dev = ls.getItem('fa_notify_dev') === '1' || /[?&]notifydemo=1/.test(String(location.search || '')); } catch (_) { dev = false; }
     var ui = FaNotifyUi.mount({
       core: core, doc: document, desktop: window.desktopAPI || null, storage: ls, dev: dev,
-      onDemo: function () { FaNotifyDemo.run(core, {}); }
+      onDemo: function () { FaNotifyDemo.run(core, {}); },
+      onAll: function () { var F = window.FaTrainingFeedback; if (F && typeof F.openAllMessages === 'function') { F.openAllMessages(); } }
     });
     ui.bell.setAttribute('data-fa-notify', '1');
     var anchor = document.getElementById('topbar-update-btn');
