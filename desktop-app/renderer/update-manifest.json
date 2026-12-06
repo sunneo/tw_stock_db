@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-06T13:28:03.809Z",
+  "generatedAt": "2026-12-06T13:37:18.895Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "dbdd6c84de7c89b7bc79275ab59af8f5",
@@ -123,7 +123,7 @@
     "training-service.js": "423be4723db872966191f1fa95b20f91",
     "video-report-core.js": "870ce73b47a11edd6e5470e1f2e3b747",
     "video-report-pipeline.js": "957688114a827b7cb84637f9173848e8",
-    "video-report-py.js": "82d23c84eaacf3f7d1fef00637fbe495",
+    "video-report-py.js": "1a51d4da69ab0d7b68c0a070adc0bbc0",
     "preload.js": "d5dafbcfec20c32ed00f6b9f0d272a40"
   },
   "sizes": {
@@ -247,7 +247,7 @@
     "training-service.js": 25521,
     "video-report-core.js": 5427,
     "video-report-pipeline.js": 5572,
-    "video-report-py.js": 17405,
+    "video-report-py.js": 19494,
     "preload.js": 18117
   }
 }
