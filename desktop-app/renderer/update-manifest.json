@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-06T13:16:39.533Z",
+  "generatedAt": "2026-12-06T13:28:03.809Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "dbdd6c84de7c89b7bc79275ab59af8f5",
@@ -113,7 +113,7 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "12801642aa3e4756f92e6d8075b2c7f3",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "c5de21312b085ff15ffe94b43c3497a5",
+    "main-ext.js": "ab15f6972a6f4e837b7d9c6ed21301ff",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
@@ -121,6 +121,9 @@
     "training-event-log.js": "e4131c2ee86900884ee5cdb9401a389d",
     "training-service-ipc.js": "2946cef747270f3f52107e3d9588dcdc",
     "training-service.js": "423be4723db872966191f1fa95b20f91",
+    "video-report-core.js": "870ce73b47a11edd6e5470e1f2e3b747",
+    "video-report-pipeline.js": "957688114a827b7cb84637f9173848e8",
+    "video-report-py.js": "82d23c84eaacf3f7d1fef00637fbe495",
     "preload.js": "d5dafbcfec20c32ed00f6b9f0d272a40"
   },
   "sizes": {
@@ -234,7 +237,7 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 114095,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 185281,
+    "main-ext.js": 184045,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
@@ -242,6 +245,9 @@
     "training-event-log.js": 8543,
     "training-service-ipc.js": 4754,
     "training-service.js": 25521,
+    "video-report-core.js": 5427,
+    "video-report-pipeline.js": 5572,
+    "video-report-py.js": 17405,
     "preload.js": 18117
   }
 }
