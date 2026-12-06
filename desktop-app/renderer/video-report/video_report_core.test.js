@@ -64,4 +64,46 @@ check('buildPlan 把三件事串起來', function () {
   assert.strictEqual(p.transcript.length, 1);
 });
 
+// 聲音段：每個聲音段開始都有影格（即使畫面沒變化）
+check('voiceBlockStarts：停頓 ≥ 3 秒才開新段；連續講話只取段首', function () {
+  const segs = [{ start: 10, end: 12 }, { start: 12.5, end: 14 }, { start: 20, end: 22 }, { start: 22.5, end: 23 }, { start: 40, end: 41 }];
+  assert.deepStrictEqual(C.voiceBlockStarts(segs), [10, 20, 40]);
+  assert.deepStrictEqual(C.voiceBlockStarts([]), []);
+});
+
+check('沒有任何場景變化的講課影片：每個聲音段開始都有影格（不超過 5 秒的誤差）', function () {
+  const segs = [];
+  for (let t = 0; t < 600; t += 20) segs.push({ start: t + 1, end: t + 10, text: 'x' });  // 每 20 秒一段講話，段間停頓 10 秒
+  const p = C.buildPlan([], 600, segs);
+  const keys = p.keyTimes;
+  segs.forEach(function (s) {
+    const near = keys.some(function (k) { return k <= s.start && s.start - k < C.MIN_GAP_SEC + 1e-9; });
+    assert.ok(near, '聲音段 ' + s.start + ' 秒附近沒有影格');
+  });
+  assert.strictEqual(p.voiceBlocks, 30);
+  assert.strictEqual(p.capped, false);
+});
+
+check('聲音段密集時影格間隔仍 ≥ 5 秒（較早的保留），段首都在 5 秒內有影格', function () {
+  const segs = [];
+  for (let t = 0; t < 100; t += 4) segs.push({ start: t, end: t + 1, text: 'y' }); // 每 4 秒就停頓不到 3 秒→同一段
+  const p = C.buildPlan([], 100, segs);
+  const diffs = p.keyTimes.slice(1).map(function (t, i) { return t - p.keyTimes[i]; });
+  diffs.forEach(function (d) { assert.ok(d >= C.MIN_GAP_SEC - 1e-9, '間隔太近：' + d); });
+});
+
+check('影格上限：聲音段很多時不超過 MAX_SLIDES，並標 capped', function () {
+  const segs = [];
+  for (let t = 0; t < 4000; t += 8) segs.push({ start: t, end: t + 1, text: 'z' }); // 500 個聲音段（段間停頓 7 秒）
+  const p = C.buildPlan([], 4000, segs);
+  assert.ok(p.keyTimes.length <= C.MAX_SLIDES);
+  assert.strictEqual(p.capped, true);
+  assert.strictEqual(p.keyTimes[0], 0);
+});
+
+check('沒有逐字稿（靜音或失敗）時仍照舊：每 30 秒補一張', function () {
+  const p = C.buildPlan([], 100, []);
+  assert.deepStrictEqual(p.keyTimes, [0, 30, 60, 90]);
+});
+
 console.log('video_report_core: ' + n + ' 項通過');

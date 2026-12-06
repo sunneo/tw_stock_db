@@ -2,6 +2,7 @@
 'use strict';
 const assert = require('assert');
 const F = require('./video_report_fap_core.js');
+const B = require('./video_report_batch_core.js');
 
 // 假存取點：label → {perm:{read,readwrite}, realPathHint, tree:{name:{type:'directory'|'file', size, children}}}
 function makeWorld(points) {
@@ -25,7 +26,11 @@ function makeWorld(points) {
       return { entries: Object.keys(n.children).sort().map((k) => ({ name: k, type: n.children[k].type })) };
     },
     readFile: async (ref) => { const p = parseRef(ref), n = nodeAt(p.fapIdOrLabel, p.path); if (n.type !== 'file') throw new Error('NotFound'); return { size: n.size, arrayBuffer: async () => new Uint8Array(n.size).buffer }; },
-    statFile: async (ref) => { try { const p = parseRef(ref), n = nodeAt(p.fapIdOrLabel, p.path); return n.type === 'file' ? n.size : 0; } catch (_) { return 0; } },
+    statFile: async (ref) => {
+      const p = parseRef(ref), key = p.fapIdOrLabel + '/' + p.path;
+      if (world.writes[key] !== undefined) return world.noWriteStat ? 0 : 3; // 寫進去的檔案：大小 > 0（world.noWriteStat 模擬寫入後找不到）
+      try { const n = nodeAt(p.fapIdOrLabel, p.path); return n.type === 'file' ? n.size : 0; } catch (_) { return 0; }
+    },
     writeFile: async (ref, b64) => { const p = parseRef(ref); world.writes[p.fapIdOrLabel + '/' + p.path] = b64; },
     localStat: async (path) => (world.localFiles && world.localFiles[path]) ? { size: world.localFiles[path] } : null,
     stageFile: async (path, b64) => { world.staged.push(path); },
@@ -98,7 +103,8 @@ function sample() {
     assert.deepStrictEqual(r.summary.ok.map((x) => x.name), ['a.mp4', 'b.mov'], 'a.pdf 是 0 位元組，不算完成');
     world.points.MS.tree['逐字稿投影片報告'].children['a.pdf'].size = 4;
     const r2 = await F.run(deps, { inputs: ['fap:MS'], workRoot: 'W' });
-    assert.deepStrictEqual(r2.summary.skipped.map((x) => x.name), ['a.mp4']);
+    // r 已經把 a.mp4、b.mov 的輸出寫進存取點（且驗證存在），第二次跑兩支都跳過
+    assert.deepStrictEqual(r2.summary.skipped.map((x) => x.name), ['a.mp4', 'b.mov']);
     const r3 = await F.run(deps, { inputs: ['fap:MS'], workRoot: 'W', force: true });
     assert.strictEqual(r3.summary.skipped.length, 0);
   });
@@ -182,6 +188,8 @@ function sample() {
     const prep = await F.prepare(deps, { inputs: ['fap:MS/sub'], workRoot: 'W', prompt: 'pdf', chatOnly: true, chatDir: 'W/chat-1' });
     assert.strictEqual(prep.outRef, null);
     assert.strictEqual(prep.queue.filter((q) => !q.skipReason).length, 1, '對話輸出不做續跑跳過');
+    // 假裝 pipeline 真的寫出了本機檔（execute 會再確認存在且 > 0）
+    world.localFiles = { 'W/chat-1/1/c.pdf': 5, 'W/chat-1/1/c.pptx': 5 };
     const s = await F.execute(deps, prep);
     assert.deepStrictEqual(Object.keys(world.writes), [], '對話輸出不寫入存取點');
     assert.strictEqual(world.pipelineCalls[0].outDir, 'W/chat-1/1');
@@ -194,6 +202,43 @@ function sample() {
   await t('只輸出到對話：沒有 chatDir 直接丟錯（不靜默）', async () => {
     const { deps } = sample();
     await assert.rejects(F.prepare(deps, { inputs: ['fap:MS'], workRoot: 'W', chatOnly: true }), /chatDir/);
+  });
+
+  await t('假完成：存取點裡沒有影片 → 直接報錯（NO_VIDEOS），訊息說掃了哪裡、只掃第一層、副檔名，不是「完成」', async () => {
+    const { world, deps } = makeWorld({ 'EMPTY': { perm: { read: 'granted', readwrite: 'granted' }, realPathHint: '', tree: { 'readme.txt': { type: 'file', size: 3 }, 'sub': { type: 'directory', children: { 'x.mp4': { type: 'file', size: 9 } } } } } });
+    let err = null;
+    try { await F.prepare(deps, { inputs: ['fap:EMPTY'], output: 'fap:EMPTY/out', workRoot: 'W' }); } catch (e) { err = e; }
+    assert.ok(err, '應該報錯');
+    assert.strictEqual(err.code, 'NO_VIDEOS');
+    assert.ok(err.message.indexOf('沒有找到影片') >= 0, '訊息要說沒有找到影片');
+    assert.ok(err.message.indexOf('只掃第一層') >= 0, '訊息要說掃的範圍（只掃第一層）');
+    assert.ok(err.message.indexOf('找到 0 支影片') >= 0);
+    assert.ok(err.message.indexOf('副檔名：mp4 mkv mov webm avi') >= 0, '副檔名要列出影片副檔名，不是索引');
+    assert.ok(err.message.indexOf('遞迴') >= 0, '訊息要建議遞述（子資料夾）');
+    assert.ok(err.message.indexOf('🎬 影片報告完成') < 0 && err.message.indexOf('完成') < 0, '不可以印完成');
+    assert.strictEqual(world.pipelineCalls.length, 0);
+  });
+
+  await t('假完成：寫入後重新讀取找不到（或空檔）→ 該檔算失敗，結果不是完成', async () => {
+    const { world, deps } = sample();
+    world.noWriteStat = true;
+    const r = await F.run(deps, { inputs: ['fap:MS/sub'], workRoot: 'W', prompt: 'pdf' });
+    assert.strictEqual(r.summary.ok.length, 0);
+    assert.ok(r.summary.failed.length >= 1);
+    assert.ok(/寫入後驗證失敗/.test(r.summary.failed[0].error));
+    assert.deepStrictEqual(r.summary.outputs, []);
+    const res = B.buildRunResult({ scan: r.summary.scan, summary: r.summary, outputs: r.summary.outputs, outputDir: r.summary.outputDir });
+    assert.strictEqual(res.status, 'failed');
+    assert.strictEqual(res.completed, false);
+  });
+
+  await t('輸出清單：寫進去並驗證過的檔案才會列進 outputs（名稱、大小、位置）', async () => {
+    const { world, deps } = sample();
+    const r = await F.run(deps, { inputs: ['fap:MS/sub'], workRoot: 'W', prompt: 'pdf' });
+    assert.ok(r.summary.outputs.length >= 1);
+    assert.strictEqual(r.summary.outputs[0].where, 'fap:MS/sub/逐字稿投影片報告');
+    assert.ok(r.summary.outputs.every((o) => o.size > 0));
+    assert.ok(Object.keys(world.writes).length === r.summary.outputs.length);
   });
 
   console.log('video_report_fap_core: ' + n + ' 項通過');

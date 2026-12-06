@@ -119,7 +119,15 @@
         items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec });
       }
     }
-    if (!items.length) throw new Error('輸入裡沒有影片（支援 mp4／mkv／mov／webm／avi）');
+    var scanInfo = { location: sources.map(function (s) { return s.ref; }).join('、'), recursive: !!o.recursive, exts: B.VIDEO_EXT.slice(), found: items.length,
+      entries: sources.reduce(function (n, s) { return n + (s.isDir && s.listed && s.listed.entries ? s.listed.entries.length : 1); }, 0),
+      sample: sources.reduce(function (acc, s) { return acc.concat(s.isDir && s.listed && s.listed.entries ? s.listed.entries.slice(0, 8).map(function (e) { return e.name; }) : []); }, []).slice(0, 10) };
+    if (!items.length) {
+      // 找不到任何影片：直接回傳「沒有找到影片」的結構化說明（不是「完成」）
+      var noVid = new Error(B.buildRunResult({ scan: scanInfo, summary: { ok: [], failed: [], skipped: [] }, outputs: [] }).text);
+      noVid.code = 'NO_VIDEOS'; noVid.scan = scanInfo;
+      throw noVid;
+    }
 
     // 4. 續跑判斷＋逐檔執行（逐檔獨立，失敗只記錄）
     var queue = [];
@@ -140,13 +148,13 @@
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
-    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly };
+    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
-    var chatDir = prep.chatDir, chatItems = [];
+    var chatDir = prep.chatDir, chatItems = [], verified = [];
     var counter = 0;
     var summary = await B.runBatch(queue, async function (q2) {
       if (q2._err) throw new Error(q2._err);
@@ -176,10 +184,21 @@
           // 資料夾輸出：每個要交付的檔走存取點的寫入通道
           if (outRef) {
             var b64 = await deps.readLocalBase64(local);
-            await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+            var target = childRef(outRef, item.base + '.' + fmt, deps.parseRef);
+            await deps.writeFile(target, b64);
+            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算）
+            var wsize = await deps.statFile(target);
+            if (!(wsize > 0)) throw new Error('寫入後驗證失敗：' + item.base + '.' + fmt + ' 在輸出位置找不到或是空檔（請確認輸出存取點可寫入）');
+            verified.push({ name: item.base + '.' + fmt, size: wsize, where: outRef });
           }
-          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
-          if (chatDir) chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+          // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話；這裡也確認本機檔存在且 > 0
+          if (chatDir) {
+            var lsize = deps.localStat ? await deps.localStat(local) : null;
+            var lsz = lsize && lsize.size != null ? lsize.size : 0;
+            if (!(lsz > 0)) throw new Error('轉換後驗證失敗：' + item.base + '.' + fmt + ' 沒有產生或是空檔');
+            chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+            verified.push({ name: item.base + '.' + fmt, size: lsz, where: 'chat' });
+          }
         }
         return { files: plan.deliver.slice() };
       } finally {
@@ -188,6 +207,9 @@
     }, function (line) { if (deps.log) deps.log(line); });
 
     summary.chatFiles = chatItems;
+    summary.outputs = verified;
+    summary.outputDir = outRef || chatDir || null;
+    summary.scan = prep.scan || null;
     return summary;
   }
 

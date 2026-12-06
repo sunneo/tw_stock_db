@@ -120,6 +120,65 @@
     return { keep: keep, dropped: dropped };
   }
 
+  // 結束結果（結構化，之後交給通知中心也用這份）。輸入：
+  //   {scan:{location, recursive, exts, found, entries, sample}, summary:{ok:[{name}], failed:[{name,error}], skipped:[{name,reason}]},
+  //    outputs:[{name, size, where}] (只放「寫入後驗證存在且 >0」的檔案), outputDir}
+  // 回傳 {status, title, counts:{found, ok, failed, skipped, files}, failures, skipped, outputs, outputDir, scan, lines:[…], text}
+  //   status：'no-videos'（找不到影片）／'failed'（全部失敗或寫入驗證失敗）／'partial'（有成功也有失敗）／
+  //           'all-skipped'（全部已完成跳過，沒有新產出）／'done'（有成功、沒有失敗）
+  //   只有 'done' 與 'partial' 才算「完成」；其餘一律不印「完成」。
+  function buildRunResult(input) {
+    var i = input || {}, scan = i.scan || {}, sm = i.summary || { ok: [], failed: [], skipped: [] };
+    var outs = (i.outputs || []).filter(function (o) { return o && o.size > 0; });
+    var ok = sm.ok || [], failed = sm.failed || [], skipped = sm.skipped || [];
+    var found = Number(scan.found) || 0;
+    var status;
+    if (found === 0 && !ok.length && !failed.length && !skipped.length) status = 'no-videos';
+    else if (!ok.length && failed.length) status = 'failed';
+    else if (!ok.length && !failed.length && skipped.length) status = 'all-skipped';
+    else if (failed.length) status = 'partial';
+    else status = 'done';
+    // 有成功的項目卻沒有任何驗證過的檔案，也不算成功
+    if ((status === 'done' || status === 'partial') && !outs.length) status = 'failed';
+    var counts = { found: found, ok: ok.length, failed: failed.length, skipped: skipped.length, files: outs.length };
+    var title = {
+      'no-videos': '⚠️ 沒有找到影片，沒有產生任何檔案',
+      'failed': '❌ 影片報告失敗，沒有產生任何檔案',
+      'partial': '⚠️ 影片報告部分完成（有失敗）',
+      'all-skipped': '✔ 沒有新的影片需要處理（全部已完成跳過）',
+      'done': '🎬 影片報告完成'
+    }[status];
+    var lines = [title];
+    if (scan.location) lines.push('掃描位置：' + scan.location + '（' + (scan.recursive ? '遞迴，含子資料夾' : '只掃第一層') + '）');
+    lines.push('副檔名：' + (scan.exts ? scan.exts.join(' ') : 'mp4 mkv mov webm avi') + '；找到 ' + found + ' 支影片' + (scan.entries != null ? '（共 ' + scan.entries + ' 個項目）' : ''));
+    if (status === 'no-videos') {
+      lines.push('建議：確認存取點指到正確的資料夾；影片若在子資料夾，請說「資料夾內所有」（遞迴）；確認檔案副檔名是 mp4、mkv、mov、webm 或 avi。');
+      if (scan.sample && scan.sample.length) lines.push('資料夾裡的項目（前幾個）：' + scan.sample.join('、'));
+    }
+    if (status !== 'no-videos') lines.push('成功 ' + ok.length + '、失敗 ' + failed.length + '、跳過 ' + skipped.length);
+    failed.forEach(function (x) { lines.push('  ✘ ' + x.name + '：' + x.error); });
+    skipped.forEach(function (x) { lines.push('  ⏭ ' + x.name + '（' + x.reason + '）'); });
+    if (outs.length) {
+      lines.push('實際寫出的檔案（' + outs.length + ' 個，已確認存在）：');
+      outs.forEach(function (o) { lines.push('  📄 ' + o.name + '（' + formatBytes(o.size) + '）'); });
+    }
+    if (i.outputDir) lines.push('輸出位置：' + i.outputDir);
+    return {
+      status: status, title: title, counts: counts,
+      failures: failed.map(function (x) { return { name: x.name, error: x.error }; }),
+      skipped: skipped.map(function (x) { return { name: x.name, reason: x.reason }; }),
+      outputs: outs.map(function (o) { return { name: o.name, size: o.size, where: o.where || null }; }),
+      outputDir: i.outputDir || null, scan: scan, lines: lines, text: lines.join('\n'),
+      completed: status === 'done' || status === 'partial'
+    };
+  }
+  function formatBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+
   function formatSummary(summary) {
     var lines = ['成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、跳過 ' + summary.skipped.length];
     summary.ok.forEach(function (x) { lines.push('  ✔ ' + x.name); });
@@ -152,6 +211,108 @@
       words.push(raw.replace(/^["']|["']$/g, ''));
     }
     return { inputs: inputs, prompt: words.join(' '), rejected: rejected, chat: chat, out: out };
+  }
+
+  // 自然語言的指令輸入（純函式）。使用者會直接打一段話，例如：
+  //   幫我把fap "課程_2-4" (C:\影片\課程_2-4\) 的mp4轉成逐字稿投影片，要輸出pptx, docx, pdf
+  //   全部一起輸出到C:\影片\課程_2-4\逐字稿投影片報告
+  // 規則：先抽出明確的東西（fap:…、fap "名稱"、存取點 "名稱"、完整路徑、輸出位置），剩下的整段當說明（格式關鍵字在裡面）。
+  // 回傳 {accessName, inputRefs:[fap:…], inputPaths:[絕對路徑], outputRef:'fap:…'|null, outputPath:'絕對路徑'|null,
+  //       outputName:'名稱'|null, chat, recursive, prompt, errors:[]}
+  // errors 只在「真的找不到任何輸入」時才有；其他字句一律當說明，不判錯誤。
+  var PATH_CHARS_END = '\\s"\'“”‘’「」『』（）()，。；、,;!?！？\\n\\r';
+  var WIN_PATH_RE = new RegExp('[A-Za-z]:[\\\\/][^' + PATH_CHARS_END + ']*', 'g');
+  var UNC_PATH_RE = new RegExp('\\\\\\\\[^' + PATH_CHARS_END + ']+', 'g');
+  var QUOTED_RE = /「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』/g;
+  function isPathLike(t) { return /^[A-Za-z]:[\\\/]/.test(t) || /^\\\\[^\\]/.test(t); }
+  function cleanTail(t) { return String(t || '').replace(/[\s。，；、,;!?！？]+$/, ''); }
+
+  function parseNatural(text) {
+    var s = String(text || '');
+    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, chat: false, recursive: false, prompt: '', errors: [] };
+    // 1) --chat／--recursive／--out fap:…（旗標）
+    if (/(^|\s)--chat(\s|$)/.test(s)) { res.chat = true; s = s.replace(/(^|\s)--chat(?=\s|$)/g, ' '); }
+    if (/(^|\s)--recursive(\s|$)/.test(s)) { res.recursive = true; s = s.replace(/(^|\s)--recursive(?=\s|$)/g, ' '); }
+    s = s.replace(/--out\s+(fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+))/g, function (m, ref) {
+      if (res.outputRef == null) res.outputRef = normFapRef(ref);
+      return ' ';
+    });
+    // 2) 輸出位置的話：「輸出到／放到／存到／全部一起輸出到 X」
+    var outRe = /(?:全部一起|一起|全部)?(?:輸出|放|存|儲存|寫)(?:到|至|在)\s*/;
+    var om = outRe.exec(s);
+    if (om) {
+      var before = s.slice(0, om.index), rest = s.slice(om.index + om[0].length);
+      var taken = null, consumed = 0, mq;
+      if ((mq = /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』)/.exec(rest))) {
+        taken = mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || ''; consumed = mq[0].length;
+      } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
+        taken = mq[0]; consumed = mq[0].length;
+      } else if ((mq = /^fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/i.exec(rest))) {
+        taken = mq[0]; consumed = mq[0].length;
+      } else if ((mq = /^(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(rest))) {
+        taken = 'fap:' + (mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || mq[7] || ''); consumed = mq[0].length;
+      } else if ((mq = /^([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+)/.exec(rest))) {
+        taken = mq[1]; consumed = mq[0].length;
+      }
+      if (taken != null) {
+        // 吃掉後面可能接的「資料夾」「夾」
+        var tail = rest.slice(consumed).replace(/^\s*(資料夾|夾)/, function (m0) { consumed += m0.length; return ''; });
+        s = before + ' ' + rest.slice(consumed);
+        var tk = cleanTail(taken);
+        if (tk === '對話') res.chat = true;
+        else if (/^fap:/i.test(tk)) res.outputRef = res.outputRef || normFapRef(tk);
+        else if (isPathLike(tk)) res.outputPath = res.outputPath || normPathText(tk);
+        else res.outputName = res.outputName || tk.replace(/^fap:/i, '');
+      }
+    }
+    // 3) 存取點的名稱：fap:名稱/路徑（整個參數）、fap "名稱"、存取點 "名稱"
+    s = s.replace(/fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/gi, function (m) {
+      var ref = normFapRef(m); res.inputRefs.push(ref); return ' ';
+    });
+    var nm = /(?:^|[\s把將從請把幫我])(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(s);
+    if (nm) {
+      res.accessName = cleanTail(nm[1] || nm[2] || nm[3] || nm[4] || nm[5] || nm[6] || nm[7] || '') || null;
+      s = s.slice(0, nm.index) + ' ' + s.slice(nm.index + nm[0].length);
+    }
+    // 4) 完整路徑：括號內的、引號內的、其餘裸路徑（括號內或引號內的路徑可含空格）
+    s = s.replace(/[（(]\s*((?:[A-Za-z]:[\\\/]|\\\\)[^）)\n\r]*?)\s*[）)]/g, function (m, p) { res.inputPaths.push(normPathText(p)); return ' '; });
+    s = s.replace(QUOTED_RE, function (m, a, b, c, d, e, f) {
+      var v = a || b || c || d || e || f || '';
+      if (isPathLike(v.trim())) { res.inputPaths.push(normPathText(v)); return ' '; }
+      return m;
+    });
+    s = s.replace(WIN_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
+    s = s.replace(UNC_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
+    // 5) 遞迴關鍵字（不影響其他解析）
+    if (/資料夾內所有|資料夾裡所有|子資料夾|遞迴|包含子資料夾|全部資料夾/.test(String(text || ''))) res.recursive = true;
+    res.prompt = s.replace(/\s+/g, ' ').trim();
+    if (!res.inputRefs.length && !res.accessName && !res.inputPaths.length) {
+      res.errors.push('找不到要轉的輸入：請給存取點（例如 fap "名稱"），或影片資料夾的完整路徑（例如 C:\\影片\\課程）。');
+    }
+    return res;
+  }
+
+  function normFapRef(t) {
+    var v = String(t || '').replace(/^fap:/i, '').replace(/^[「“"‘'『](.*)[」”"’'』]$/, '$1').replace(/[，。；、,;]+$/, '');
+    return 'fap:' + v;
+  }
+  function normPathText(t) {
+    return String(t || '').trim().replace(/^[「“"‘'『（(]+|[」”"’'』）)]+$/g, '').replace(/[\s]+$/, '');
+  }
+  // 完整路徑對應到存取點：找最長的一個存取點根路徑（不分大小寫、斜線不分）。回傳 {label, rel} 或 null。
+  function normWin(p) { return String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase(); }
+  function resolveToAccess(absPath, roots) {
+    var a = normWin(absPath), best = null;
+    (roots || []).forEach(function (r) {
+      var rp = normWin((r && (r.rootPath || r.path)) || '');
+      if (!rp) return;
+      if (a === rp || a.indexOf(rp + '\\') === 0) {
+        if (!best || rp.length > best.len) best = { label: r.label, len: rp.length, orig: String(absPath).replace(/\//g, '\\').replace(/\\+$/, ''), rootLen: rp.length };
+      }
+    });
+    if (!best) return null;
+    var rel = best.orig.length > best.rootLen ? best.orig.slice(best.rootLen + 1).split('\\').join('/') : '';
+    return { label: best.label, rel: rel };
   }
 
   // 輸出位置判讀（純函式）。p = {prompt, chat, out}（parseSlashArgs 的結果，或工具參數）。
@@ -189,7 +350,11 @@
   }
 
   return {
-    parseSlashArgs: parseSlashArgs, decideOutput: decideOutput, defaultOutFor: defaultOutFor,
+    parseSlashArgs: parseSlashArgs, parseNatural: parseNatural, resolveToAccess: resolveToAccess, normFapRef: normFapRef,
+    buildRunResult: buildRunResult, formatBytes: formatBytes,
+    // 網頁版不能跑（需要本機的 Python、ffmpeg、LibreOffice）：指令與工具一開始就用這句話結束，不走完流程
+    DESKTOP_REQUIRED: '影片轉逐字稿報告需要桌面版（要用本機的 Python、ffmpeg、LibreOffice）。網頁版無法執行這個指令，請在桌面版開這個指令。',
+    decideOutput: decideOutput, defaultOutFor: defaultOutFor,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
