@@ -374,5 +374,140 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（存取點沒有記錄真實路徑，或瀏覽器看不到）') >= 0);
   });
 
+  // ---- 2026-12-07：Linux（POSIX）路徑、「該資料夾底下的 X」、使用者原文逐字測資 ----
+  // 使用者在 Linux 貼的原文（逐字）。指令名稱有時會帶在前面，兩種都要過。
+  const LINUX_USER = '幫我把/home/hungfu.lee/Videos/StepIntoEnglish/ 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"';
+  const LINUX_IN = '/home/hungfu.lee/Videos/StepIntoEnglish/';
+  const LINUX_OUT = LINUX_IN + '逐字稿投影片報告';
+  const WIN_USER = '幫我把C:' + BS + '影片' + BS + '課程_2-4' + BS + ' 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"';
+
+  check('使用者原文（Linux，逐字）：輸入、輸出、格式、prompt、無錯誤', function () {
+    const r = B.parseNatural(LINUX_USER);
+    assert.deepStrictEqual(r.inputPaths, [LINUX_IN]);
+    assert.strictEqual(r.outputPath, LINUX_OUT);
+    assert.strictEqual(r.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r.outputName, null);
+    assert.strictEqual(r.accessName, null);
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.ok(r.prompt.indexOf('keyframe') >= 0, 'prompt 要保留說明');
+    assert.ok(r.prompt.indexOf('該資料夾底下的') < 0 && r.prompt.indexOf('/home') < 0, '路徑與輸出位置不能留在說明裡');
+  });
+  check('使用者原文（前面帶 /media-transcribe-videos）：結果相同', function () {
+    const r = B.parseNatural('/media-transcribe-videos ' + LINUX_USER);
+    assert.deepStrictEqual(r.inputPaths, [LINUX_IN]);
+    assert.strictEqual(r.outputPath, LINUX_OUT);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('使用者原文（Windows 同一句型）：輸出是輸入資料夾底下的子資料夾', function () {
+    const r = B.parseNatural(WIN_USER);
+    assert.deepStrictEqual(r.inputPaths, ['C:' + BS + '影片' + BS + '課程_2-4' + BS]);
+    assert.strictEqual(r.outputPath, 'C:' + BS + '影片' + BS + '課程_2-4' + BS + '逐字稿投影片報告');
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+  });
+  check('Linux 寫法：有空白用引號、~/ 開頭、括號包住、結尾沒有斜線、的mp4 不進路徑', function () {
+    assert.deepStrictEqual(B.parseNatural('把 "/home/u/My Videos/課程 A/" 的mp4轉成逐字稿').inputPaths, ['/home/u/My Videos/課程 A/']);
+    assert.deepStrictEqual(B.parseNatural('~/Videos/課程/ 轉成逐字稿 pdf').inputPaths, ['~/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('（/home/u/Videos/課程/）轉成 docx').inputPaths, ['/home/u/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('/home/u/Videos/課程/的mp4轉成 pdf').inputPaths, ['/home/u/Videos/課程/']);
+    assert.deepStrictEqual(B.parseNatural('把/home/u/Videos/課程 轉成 pdf').inputPaths, ['/home/u/Videos/課程']);
+    assert.deepStrictEqual(B.parseNatural('把 "/home/u/Videos/課程" 轉').errors, []);
+  });
+  check('Linux 寫法：輸出到絕對路徑（POSIX）', function () {
+    const r = B.parseNatural('/home/u/Videos/課程/ 轉成逐字稿，輸出到 /home/u/out');
+    assert.deepStrictEqual(r.inputPaths, ['/home/u/Videos/課程/']);
+    assert.strictEqual(r.outputPath, '/home/u/out');
+    assert.strictEqual(r.outputName, null);
+  });
+  check('「該資料夾底下的 X」：引號名、裸名、輸入是存取點（解析成子資料夾，不當成輸出名稱）', function () {
+    const r1 = B.parseNatural('fap "課程" 的mp4轉成逐字稿，全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"');
+    assert.strictEqual(r1.accessName, '課程');
+    assert.strictEqual(r1.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r1.outputPath, null);
+    assert.strictEqual(r1.outputName, null);
+    assert.deepStrictEqual(r1.errors, []);
+    const r2 = B.parseNatural('fap "課程" 轉逐字稿，輸出到輸入資料夾底下的逐字稿投影片報告');
+    assert.strictEqual(r2.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r2.outputName, null);
+    assert.strictEqual(B.joinSubfolder('fap:課程', r1.outputSubfolder), 'fap:課程/逐字稿投影片報告');
+    assert.strictEqual(B.joinSubfolder('fap:課程/第一單元/', 'X'), 'fap:課程/第一單元/X');
+    assert.strictEqual(B.joinSubfolder('/home/u/v/a.mp4', 'X'), '/home/u/v/X');
+    assert.strictEqual(B.joinSubfolder('C:\\影片\\課程\\', '報告'), 'C:\\影片\\課程\\報告');
+  });
+  check('失敗：沒有輸入（只有 Linux 指令名稱或只有說明）→ 錯誤訊息附下一步', function () {
+    const r = B.parseNatural('/media-transcribe-videos 把 轉成逐字稿');
+    assert.strictEqual(r.errors.length, 1);
+    assert.ok(r.errors[0].indexOf('/home') >= 0, '錯誤訊息要舉 Linux 路徑例子');
+    assert.strictEqual(B.parseNatural('/media-transcribe-videos').errors.length, 1, '單獨的指令名稱不能被當成路徑');
+    assert.ok(B.parseNatural('轉成 pptx').errors.length === 1);
+  });
+
+  // ---- 2026-12-07：fap:名稱 後面直接接中文（不加空白） ----
+  const FAP_USER = '幫我把fap:StepIntoEnglish_mxc3hu44的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"\n\n逐字稿是中英文混合';
+  check('fap:名稱 接中文（無清單）：名稱在「的」前結束，輸出＝輸入資料夾底下的子資料夾，格式三種，說明不吞格式字眼', function () {
+    const r = B.parseNatural(FAP_USER, {});
+    assert.deepStrictEqual(r.inputRefs, ['fap:StepIntoEnglish_mxc3hu44']);
+    assert.strictEqual(r.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r.outputName, null);
+    assert.strictEqual(r.outputRef, null);
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.ok(r.prompt.indexOf('keyframe') >= 0 && r.prompt.indexOf('中英文混合') >= 0, 'prompt：' + r.prompt);
+    assert.ok(r.prompt.indexOf('fap:') < 0 && r.prompt.indexOf('逐字稿投影片報告') < 0, 'prompt 不該留存取點與輸出名：' + r.prompt);
+  });
+  check('fap:名稱 接中文（有已知清單）：取最長的已知名稱前綴，即使名稱含中文助詞', function () {
+    const r = B.parseNatural('把fap:課程的筆記本轉成逐字稿，輸出到 該資料夾底下的 "報告"', { labels: ['課程', '課程的筆記本'] });
+    assert.deepStrictEqual(r.inputRefs, ['fap:課程的筆記本']);
+    assert.strictEqual(r.outputSubfolder, '報告');
+    const r2 = B.parseNatural('fap:課程的mp4轉成 pdf', { labels: ['課程'] });
+    assert.deepStrictEqual(r2.inputRefs, ['fap:課程']);
+  });
+  check('fap:名稱 的邊界：空白、全形標點、引號都結束；fap:名稱/路徑 仍完整', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:abc_1，轉成 pdf').inputRefs, ['fap:abc_1']);
+    assert.deepStrictEqual(B.parseNatural('fap:abc-1.2 轉成 pdf').inputRefs, ['fap:abc-1.2']);
+    assert.deepStrictEqual(B.parseNatural('fap:abc/第一單元 轉成 pdf').inputRefs, ['fap:abc/第一單元']);
+    assert.deepStrictEqual(B.parseNatural('fap:"my course" 轉 pdf').inputRefs, ['fap:my course']);
+  });
+  check('Linux 原文（前一則）用無清單解析：路徑、子資料夾、無錯誤（不含指令名稱）', function () {
+    const r = B.parseNatural('幫我把/home/hungfu.lee/Videos/StepIntoEnglish/ 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"', {});
+    assert.deepStrictEqual(r.inputPaths, ['/home/hungfu.lee/Videos/StepIntoEnglish/']);
+    assert.strictEqual(r.outputPath, '/home/hungfu.lee/Videos/StepIntoEnglish/逐字稿投影片報告');
+    assert.deepStrictEqual(r.errors, []);
+  });
+
+  // ---- 2026-12-07：精細度（逐句／標準／概要）的說法、旗標、每頁字數與秒數 ----
+  const BASE_CMD = '幫我把fap:StepIntoEnglish_mxc3hu44的mp4轉換出逐字稿的投影片，要輸出pptx, docx, pdf ';
+  check('精細度：沒說就是 null（指令端當標準）；說法判讀：逐句／最細／每一句／細一點 → sentence', function () {
+    assert.strictEqual(B.parseNatural(BASE_CMD, {}).detail, null);
+    ['逐句', '最細', '詳細', '每一句', '細一點'].forEach(function (w) {
+      assert.strictEqual(B.parseNatural(BASE_CMD + '，' + w, {}).detail, 'sentence', w);
+    });
+  });
+  check('精細度：概要／簡短／粗一點 → summary；標準 → normal', function () {
+    ['概要', '簡短', '粗一點'].forEach(function (w) { assert.strictEqual(B.parseNatural(BASE_CMD + '，' + w, {}).detail, 'summary', w); });
+    assert.strictEqual(B.parseNatural(BASE_CMD + '，標準', {}).detail, 'normal');
+  });
+  check('精細度：旗標 --detail／--max-chars／--max-sec（優先於說法），旗標不留在說明裡', function () {
+    const r = B.parseNatural(BASE_CMD + '概要 --detail sentence --max-chars 120 --max-sec 15', {});
+    assert.strictEqual(r.detail, 'sentence');
+    assert.strictEqual(r.maxChars, 120);
+    assert.strictEqual(r.maxSec, 15);
+    assert.ok(r.prompt.indexOf('--') < 0, '說明不該留旗標：' + r.prompt);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('精細度：每頁大約N個字、每N秒一頁', function () {
+    const r = B.parseNatural(BASE_CMD + '每頁大約200個字', {});
+    assert.strictEqual(r.maxChars, 200);
+    const r2 = B.parseNatural(BASE_CMD + '每30秒一頁', {});
+    assert.strictEqual(r2.maxSec, 30);
+    assert.strictEqual(B.parseNatural(BASE_CMD + '每 45 秒換一頁', {}).maxSec, 45);
+  });
+  check('精細度：不認得的 --detail 值 → 錯誤訊息（列出三個值）', function () {
+    const r = B.parseNatural(BASE_CMD + '--detail foo', {});
+    assert.ok(r.errors.some(function (e) { return /sentence/.test(e) && /summary/.test(e); }), '錯誤：' + r.errors.join('｜'));
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

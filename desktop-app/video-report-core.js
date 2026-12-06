@@ -117,11 +117,79 @@
 
   function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
 
+  // 精細度三檔（使用者可選）：逐句＝每段一頁、不併短段；標準＝預設（SLIDE_MAX/MIN）；概要＝段落併大、頁數最少。
+  // maxSec：每頁最多幾秒（預設值依真實逐字稿的實測決定，見 docs/REPORT.vr-regression.md）
+  var DETAIL = {
+    sentence: { maxChars: 160, minChars: 0, perUnit: true, maxSec: 30 },
+    normal: { maxChars: SLIDE_MAX_CHARS, minChars: SLIDE_MIN_CHARS, perUnit: false, maxSec: 60 },
+    summary: { maxChars: 400, minChars: 20, perUnit: false, maxSec: 120 }
+  };
+
+  // 把一段很長的文字切成每片 ≤ target 字：先按句（。！？!?；;.），句還太長就按空白（英文詞），再不行才按字硬切。
+  // 只在「段落超過 2×maxChars 或超過 maxSec」時才用，所以正常的一句話不會被切。
+  function splitPieces(text, target) {
+    var sents = String(text).match(/[^。！？!?；;.]+[。！？!?；;.]*/g) || [String(text)];
+    var pieces = [], cur = '';
+    function push(x) { x = String(x || '').trim(); if (x) pieces.push(x); }
+    sents.forEach(function (raw) {
+      var sn = raw.trim();
+      if (!sn) return;
+      if (textLen(sn) > target) {
+        push(cur); cur = '';
+        var wc = '';
+        sn.split(/\s+/).forEach(function (w) {
+          if (textLen(w) > target) {
+            push(wc); wc = '';
+            for (var i = 0; i < w.length; i += target) push(w.slice(i, i + target));
+            return;
+          }
+          var trial = wc ? wc + ' ' + w : w;
+          if (textLen(trial) > target) { push(wc); wc = w; } else { wc = trial; }
+        });
+        push(wc);
+        return;
+      }
+      var t2 = cur ? cur + ' ' + sn : sn;
+      if (textLen(t2) > target) { push(cur); cur = sn; } else { cur = t2; }
+    });
+    push(cur);
+    return pieces;
+  }
+
+  // 過長的段落（字數 > 2×maxChars，或時間 > maxSec）切成片段，時間依字數比例內插（片段時間仍首尾相接）
+  function expandUnits(units, maxChars, maxSec) {
+    var out = [];
+    units.forEach(function (u) {
+      var len = textLen(u.text), dur = u.end - u.start;
+      var nChars = len > 2 * maxChars ? Math.ceil(len / maxChars) : 1;
+      var nTime = maxSec !== null && dur > maxSec ? Math.ceil(dur / maxSec) : 1;
+      var n = Math.max(nChars, nTime);
+      if (n <= 1) { out.push(u); return; }
+      var target = Math.max(1, Math.min(maxChars, Math.ceil(len / n)));
+      var pieces = splitPieces(u.text, target);
+      var total = pieces.reduce(function (a, x) { return a + textLen(x); }, 0) || 1, acc = 0;
+      pieces.forEach(function (x) {
+        var s0 = u.start + (u.end - u.start) * (acc / total);
+        acc += textLen(x);
+        var e0 = u.start + (u.end - u.start) * (acc / total);
+        out.push({ start: s0, end: e0, text: x });
+      });
+    });
+    return out;
+  }
+
+  var DETAIL_NAMES = ['sentence', 'normal', 'summary'];
+
+  // opts：detail（sentence|normal|summary，沒給或不認得就 normal）、maxChars（每頁最多幾字，>0 才生效）、
+  // maxSec（每頁最多幾秒，>0 才生效）、minChars／perUnit 可直接覆寫檔位的數字。
   function buildTranscriptPlan(segments, durationSec, opts) {
     var o = opts || {};
     var dur = Math.max(0, Number(durationSec) || 0);
-    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
-    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var det = DETAIL[o.detail] || DETAIL.normal;
+    var maxChars = Number(o.maxChars) > 0 ? Number(o.maxChars) : det.maxChars;
+    var minChars = o.minChars != null ? o.minChars : det.minChars;
+    var perUnit = o.perUnit != null ? !!o.perUnit : det.perUnit;
+    var maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : (det.maxSec || null);
     var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
     var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
       .sort(function (a, b) { return a - b; });
@@ -130,6 +198,7 @@
       return { start: st, end: en, text: String(s.text == null ? '' : s.text).trim() };
     }).filter(function (u) { return isFinite(u.start) && u.start >= 0 && u.text && (!dur || u.start < dur); })
       .sort(function (a, b) { return a.start - b.start; });
+    units = expandUnits(units, maxChars, maxSec);
 
     // 1) 段落分組：只在段落邊界換頁；超過 maxChars 且目前這頁與這段都不短才換頁
     var groups = [], cur = null;
@@ -137,11 +206,21 @@
       var len = textLen(u.text);
       // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
       var silent = cur && u.start - cur.end > maxGap;
-      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      var tooLong = maxSec !== null && cur && u.end - cur.start > maxSec;
+      // 短段（< minChars）可以超出 maxChars，但最多到 maxChars + minChars（不會無限併）；頁首短於 minChars 一律接下一段（不留一字頁）
+      var overflow = cur && !(cur.chars + len <= maxChars || cur.chars < minChars || (len < minChars && cur.chars + len <= maxChars + minChars));
+      if (cur && (silent || perUnit || tooLong || overflow)) { groups.push(cur); cur = null; }
       if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
       cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
     });
     if (cur) groups.push(cur);
+    // 結尾的短頁（整支影片只有一段很短的話例外）併回前一頁，不留一字頁
+    // 但併進去後若超過 maxSec 就不併（秒數上限是硬限制；這種情況會留下短尾頁）
+    if (groups.length > 1 && groups[groups.length - 1].chars < minChars &&
+        !(maxSec !== null && groups[groups.length - 1].end - groups[groups.length - 2].start > maxSec)) {
+      var tailG = groups.pop(), prevG = groups[groups.length - 1];
+      prevG.parts = prevG.parts.concat(tailG.parts); prevG.chars += tailG.chars; prevG.end = Math.max(prevG.end, tailG.end);
+    }
 
     // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
     var fills = [];
@@ -170,15 +249,18 @@
 
     // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
     var items = groups.map(function (g) {
-      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
-    }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
+      return { start: Math.round(g.start * 1000) / 1000, end: g.end, text: g.parts.join(' '), frameOnly: false, units: g.parts.length };
+    }).concat(fills.map(function (t) { return { start: t, end: t, text: '', frameOnly: true }; }));
     items.sort(function (a, b) { return a.start - b.start; });
     var slides = items.map(function (it, k, arr) {
-      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+      // 投影片時間範圍＝該頁實際段落的起點到終點（不是整段到下一頁）；無字影格與下一頁之間沒有段落，就到下一頁起點
+      var nextStart = k + 1 < arr.length ? arr[k + 1].start : dur;
+      var end = it.frameOnly ? nextStart : Math.max(it.start, Math.min(it.end, nextStart));
+      return { index: k + 1, start: it.start, end: end, text: it.text, frameOnly: it.frameOnly, units: it.units || 0 };
     });
     return {
       durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
-      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars, maxSec: maxSec, detail: DETAIL[o.detail] ? o.detail : 'normal'
     };
   }
 
@@ -199,6 +281,6 @@
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
     fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
-    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS, DETAIL_NAMES: DETAIL_NAMES, DETAIL: DETAIL
   };
 });

@@ -3,6 +3,7 @@
 // 用法：
 //   node scripts/video-report.js <影片或資料夾> [更多影片或資料夾 ...] [--out 輸出資料夾] [--prompt "要 pptx 和 pdf"]
 //          [--recursive] [--force] [--drop-pptx] [--python 路徑] [--soffice 路徑] [--keep-work]
+//          [--detail sentence|normal|summary] [--max-chars N] [--max-sec N]
 // 預設輸出：輸入資料夾底下的「逐字稿投影片報告」（單檔則是該檔所在資料夾）。
 // 續跑：要交付的檔案都在且大於 0 就跳過（--force 重做）。逐檔獨立：一支失敗不影響其他。
 'use strict';
@@ -30,7 +31,7 @@ function listEntries(dir, recursive) {
 
 function main() {
   const args = process.argv.slice(2);
-  const VALUE_OPTS = ['--out', '--prompt', '--python', '--soffice', '--only', '--skip', '--model', '--device', '--compute', '--language'];
+  const VALUE_OPTS = ['--detail', '--max-chars', '--max-sec', '--out', '--prompt', '--python', '--soffice', '--only', '--skip', '--model', '--device', '--compute', '--language'];
   const inputs = args.filter(function (a, i) { return !a.startsWith('--') && (i === 0 || !VALUE_OPTS.includes(args[i - 1])); });
   if (flag(args, '--help') || flag(args, '-h')) {
     console.log([
@@ -43,6 +44,9 @@ function main() {
       '  --recursive           資料夾要往下找子資料夾',
       '  --only "<樣式>"       只跑名稱符合的檔案，例如 "2-*"（多個用逗號）',
       '  --skip "<樣式>"       略過名稱符合的檔案，例如 "0-*,1-*"（skip 優先）',
+      '  --detail <sentence|normal|summary>  逐字稿精細度：sentence＝逐句（每段一頁、不併短段，最細）；normal＝標準（預設）；summary＝概要（段落併大，頁數最少）',
+      '  --max-chars <N>      每頁最多幾個字（覆寫精細度的字數上限）',
+      '  --max-sec <N>        每頁最多幾秒（超過就在段落邊界換頁）',
       '  --force               已有輸出也重做（預設續跑：輸出都在就跳過）',
       '  --model <名稱>        whisper 模型（tiny／base／small／medium／large-v3，預設 base）',
       '  --device <auto|cpu|cuda>   裝置（預設 auto；cuda 失敗會退回 cpu 並寫明原因）',
@@ -73,6 +77,11 @@ function main() {
   const pf = batch.parseFormats(prompt);
   const plan = batch.planOutputs(pf.formats, !flag(args, '--drop-pptx'));
   const python = valueOf(args, '--python', 'python');
+  // 精細度：沒給就是標準；數字要是正整數，detail 只認三個值
+  const detailOpt = valueOf(args, '--detail', null);
+  if (detailOpt !== null && ['sentence', 'normal', 'summary'].indexOf(detailOpt) < 0) { console.error('--detail 只能是 sentence、normal 或 summary'); process.exit(2); }
+  const maxCharsOpt = Number(valueOf(args, '--max-chars', '0')), maxSecOpt = Number(valueOf(args, '--max-sec', '0'));
+  const planOpt = { detail: detailOpt || null, maxChars: maxCharsOpt > 0 ? maxCharsOpt : null, maxSec: maxSecOpt > 0 ? maxSecOpt : null };
   const soffice = valueOf(args, '--soffice', 'soffice');
   const outOpt = valueOf(args, '--out', null);
   console.log('格式：' + (pf.explicit ? '依說明判讀' : '未指定，三種都產') + ' → ' + plan.deliver.join(' ') + (plan.pptxOnlyForPdf ? '（pdf 需要 pptx' + (plan.pptxKept ? '，pptx 保留在輸出資料夾）' : '，pptx 不保留）') : ''));
@@ -125,7 +134,7 @@ function main() {
       const item = it.item;
       const r = await processVideo(item.src, item.outDir, item.base, {
         python: python, soffice: soffice, work: path.join(item.outDir, '.work', item.base),
-        deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, whisper: whisper,
+        deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, whisper: whisper, plan: planOpt,
         onLog: function (l) { console.log('  ' + l); }
       });
       if (!keepWork) {

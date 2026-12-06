@@ -114751,11 +114751,79 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
   function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
 
+  // 精細度三檔（使用者可選）：逐句＝每段一頁、不併短段；標準＝預設（SLIDE_MAX/MIN）；概要＝段落併大、頁數最少。
+  // maxSec：每頁最多幾秒（預設值依真實逐字稿的實測決定，見 docs/REPORT.vr-regression.md）
+  var DETAIL = {
+    sentence: { maxChars: 160, minChars: 0, perUnit: true, maxSec: 30 },
+    normal: { maxChars: SLIDE_MAX_CHARS, minChars: SLIDE_MIN_CHARS, perUnit: false, maxSec: 60 },
+    summary: { maxChars: 400, minChars: 20, perUnit: false, maxSec: 120 }
+  };
+
+  // 把一段很長的文字切成每片 ≤ target 字：先按句（。！？!?；;.），句還太長就按空白（英文詞），再不行才按字硬切。
+  // 只在「段落超過 2×maxChars 或超過 maxSec」時才用，所以正常的一句話不會被切。
+  function splitPieces(text, target) {
+    var sents = String(text).match(/[^。！？!?；;.]+[。！？!?；;.]*/g) || [String(text)];
+    var pieces = [], cur = '';
+    function push(x) { x = String(x || '').trim(); if (x) pieces.push(x); }
+    sents.forEach(function (raw) {
+      var sn = raw.trim();
+      if (!sn) return;
+      if (textLen(sn) > target) {
+        push(cur); cur = '';
+        var wc = '';
+        sn.split(/\s+/).forEach(function (w) {
+          if (textLen(w) > target) {
+            push(wc); wc = '';
+            for (var i = 0; i < w.length; i += target) push(w.slice(i, i + target));
+            return;
+          }
+          var trial = wc ? wc + ' ' + w : w;
+          if (textLen(trial) > target) { push(wc); wc = w; } else { wc = trial; }
+        });
+        push(wc);
+        return;
+      }
+      var t2 = cur ? cur + ' ' + sn : sn;
+      if (textLen(t2) > target) { push(cur); cur = sn; } else { cur = t2; }
+    });
+    push(cur);
+    return pieces;
+  }
+
+  // 過長的段落（字數 > 2×maxChars，或時間 > maxSec）切成片段，時間依字數比例內插（片段時間仍首尾相接）
+  function expandUnits(units, maxChars, maxSec) {
+    var out = [];
+    units.forEach(function (u) {
+      var len = textLen(u.text), dur = u.end - u.start;
+      var nChars = len > 2 * maxChars ? Math.ceil(len / maxChars) : 1;
+      var nTime = maxSec !== null && dur > maxSec ? Math.ceil(dur / maxSec) : 1;
+      var n = Math.max(nChars, nTime);
+      if (n <= 1) { out.push(u); return; }
+      var target = Math.max(1, Math.min(maxChars, Math.ceil(len / n)));
+      var pieces = splitPieces(u.text, target);
+      var total = pieces.reduce(function (a, x) { return a + textLen(x); }, 0) || 1, acc = 0;
+      pieces.forEach(function (x) {
+        var s0 = u.start + (u.end - u.start) * (acc / total);
+        acc += textLen(x);
+        var e0 = u.start + (u.end - u.start) * (acc / total);
+        out.push({ start: s0, end: e0, text: x });
+      });
+    });
+    return out;
+  }
+
+  var DETAIL_NAMES = ['sentence', 'normal', 'summary'];
+
+  // opts：detail（sentence|normal|summary，沒給或不認得就 normal）、maxChars（每頁最多幾字，>0 才生效）、
+  // maxSec（每頁最多幾秒，>0 才生效）、minChars／perUnit 可直接覆寫檔位的數字。
   function buildTranscriptPlan(segments, durationSec, opts) {
     var o = opts || {};
     var dur = Math.max(0, Number(durationSec) || 0);
-    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
-    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var det = DETAIL[o.detail] || DETAIL.normal;
+    var maxChars = Number(o.maxChars) > 0 ? Number(o.maxChars) : det.maxChars;
+    var minChars = o.minChars != null ? o.minChars : det.minChars;
+    var perUnit = o.perUnit != null ? !!o.perUnit : det.perUnit;
+    var maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : (det.maxSec || null);
     var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
     var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
       .sort(function (a, b) { return a - b; });
@@ -114764,6 +114832,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       return { start: st, end: en, text: String(s.text == null ? '' : s.text).trim() };
     }).filter(function (u) { return isFinite(u.start) && u.start >= 0 && u.text && (!dur || u.start < dur); })
       .sort(function (a, b) { return a.start - b.start; });
+    units = expandUnits(units, maxChars, maxSec);
 
     // 1) 段落分組：只在段落邊界換頁；超過 maxChars 且目前這頁與這段都不短才換頁
     var groups = [], cur = null;
@@ -114771,11 +114840,21 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var len = textLen(u.text);
       // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
       var silent = cur && u.start - cur.end > maxGap;
-      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      var tooLong = maxSec !== null && cur && u.end - cur.start > maxSec;
+      // 短段（< minChars）可以超出 maxChars，但最多到 maxChars + minChars（不會無限併）；頁首短於 minChars 一律接下一段（不留一字頁）
+      var overflow = cur && !(cur.chars + len <= maxChars || cur.chars < minChars || (len < minChars && cur.chars + len <= maxChars + minChars));
+      if (cur && (silent || perUnit || tooLong || overflow)) { groups.push(cur); cur = null; }
       if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
       cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
     });
     if (cur) groups.push(cur);
+    // 結尾的短頁（整支影片只有一段很短的話例外）併回前一頁，不留一字頁
+    // 但併進去後若超過 maxSec 就不併（秒數上限是硬限制；這種情況會留下短尾頁）
+    if (groups.length > 1 && groups[groups.length - 1].chars < minChars &&
+        !(maxSec !== null && groups[groups.length - 1].end - groups[groups.length - 2].start > maxSec)) {
+      var tailG = groups.pop(), prevG = groups[groups.length - 1];
+      prevG.parts = prevG.parts.concat(tailG.parts); prevG.chars += tailG.chars; prevG.end = Math.max(prevG.end, tailG.end);
+    }
 
     // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
     var fills = [];
@@ -114804,15 +114883,18 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
     // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
     var items = groups.map(function (g) {
-      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
-    }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
+      return { start: Math.round(g.start * 1000) / 1000, end: g.end, text: g.parts.join(' '), frameOnly: false, units: g.parts.length };
+    }).concat(fills.map(function (t) { return { start: t, end: t, text: '', frameOnly: true }; }));
     items.sort(function (a, b) { return a.start - b.start; });
     var slides = items.map(function (it, k, arr) {
-      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+      // 投影片時間範圍＝該頁實際段落的起點到終點（不是整段到下一頁）；無字影格與下一頁之間沒有段落，就到下一頁起點
+      var nextStart = k + 1 < arr.length ? arr[k + 1].start : dur;
+      var end = it.frameOnly ? nextStart : Math.max(it.start, Math.min(it.end, nextStart));
+      return { index: k + 1, start: it.start, end: end, text: it.text, frameOnly: it.frameOnly, units: it.units || 0 };
     });
     return {
       durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
-      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars, maxSec: maxSec, detail: DETAIL[o.detail] ? o.detail : 'normal'
     };
   }
 
@@ -114833,7 +114915,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
     fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
-    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS, DETAIL_NAMES: DETAIL_NAMES, DETAIL: DETAIL
   };
 });
 
@@ -115111,13 +115193,65 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   var PATH_CHARS_END = '\\s"\'“”‘’「」『』（）()，。；、,;!?！？\\n\\r';
   var WIN_PATH_RE = new RegExp('[A-Za-z]:[\\\\/][^' + PATH_CHARS_END + ']*', 'g');
   var UNC_PATH_RE = new RegExp('\\\\\\\\[^' + PATH_CHARS_END + ']+', 'g');
+  // POSIX 絕對路徑（/home/…）與 ~/ 路徑（Linux／Mac）。前面不能是英數或路徑字元（避免 and/or、pptx/docx 誤判）；
+  // 路徑內遇到「的mp4」「的影片」就停（「/home/…/課程/的mp4轉換…」）。
+  var PATH_BODY = '(?:(?!的(?:mp4|mkv|mov|webm|avi|影片|影像))[^' + PATH_CHARS_END + '])';
+  var POSIX_RE = new RegExp('(?<![A-Za-z0-9._\\-~\\/\\\\])(?:~\\/|\\/)' + PATH_BODY + '*', 'g');
   var QUOTED_RE = /「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』/g;
-  function isPathLike(t) { return /^[A-Za-z]:[\\\/]/.test(t) || /^\\\\[^\\]/.test(t); }
+  // 只有「~/…」或「/某/…」（至少兩段）才算 POSIX 路徑；單獨的 /media-transcribe-videos 不算
+  function isPosixPath(t) { return /^~\/./.test(t) || /^\/[^\/]+\//.test(t); }
+  function isPathLike(t) { return /^[A-Za-z]:[\\\/]/.test(t) || /^\\\\[^\\]/.test(t) || isPosixPath(t); }
+  // 「基底資料夾」＋「子資料夾名」。基底是影片檔就取它的上一層；基底可以是 fap:名稱/路徑 或本機路徑。
+  function joinSubfolder(base, sub) {
+    var b = String(base || '').replace(/[\\\/]+$/, '');
+    var last = b.split(/[\\\/]/).pop();
+    if (isVideoName(last)) b = b.slice(0, b.length - last.length).replace(/[\\\/]+$/, '');
+    var sep = (/\\/.test(b) && !/\//.test(b)) ? '\\' : '/';
+    return b + sep + String(sub || '').replace(/^[\\\/]+|[\\\/]+$/g, '');
+  }
   function cleanTail(t) { return String(t || '').replace(/[\s。，；、,;!?！？]+$/, ''); }
 
-  function parseNatural(text) {
+  // fap:名稱 的名稱邊界（純函式）：引號內的名稱照抓；有已知存取點清單（opts.labels）就取「最長的已知名稱」當前綴；
+  // 沒有清單就取到空白、全形標點、或中文助詞（的、把、從、到、是…）為止。回傳 {name, len}（len 含引號）。
+  var FAP_BARE_RE = new RegExp('^[^\\s的把將從到是在和與及請幫要用轉並或，。、；：！？,;!?（）()「」“”"\'‘’]+');
+  function takeFapToken(str, labels) {
+    var q = /^(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』)/.exec(str);
+    if (q) return { name: q[1] || q[2] || q[3] || q[4] || q[5] || q[6], len: q[0].length };
+    var known = (labels || []).filter(function (l) { return l && str.indexOf(l) === 0; })
+      .sort(function (a, b) { return b.length - a.length; });
+    if (known.length) return { name: known[0], len: known[0].length };
+    var b = FAP_BARE_RE.exec(str);
+    return b ? { name: b[0], len: b[0].length } : { name: '', len: 0 };
+  }
+  // 掃過所有 fap:…，把每個名稱交給 onRef，回傳去掉它們之後的字串
+  function scanFapRefs(s, labels, onRef) {
+    var out = '', i = 0, re = /fap:/gi, m;
+    while ((m = re.exec(s)) !== null) {
+      var start = m.index, t = takeFapToken(s.slice(start + 4), labels);
+      if (!t.name) continue;
+      out += s.slice(i, start) + ' ';
+      i = start + 4 + t.len; re.lastIndex = i;
+      onRef(t.name);
+    }
+    return out + s.slice(i);
+  }
+
+  // opts.labels：目前已有的存取點名稱（用來判斷 fap:名稱 的邊界）；沒給就用字元規則
+  function parseNatural(text, opts) {
+    var labels = (opts && opts.labels) || [];
     var s = String(text || '');
-    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, chat: false, recursive: false, prompt: '', errors: [] };
+    var res = { accessName: null, inputRefs: [], inputPaths: [], outputRef: null, outputPath: null, outputName: null, outputSubfolder: null, chat: false, recursive: false, prompt: '', errors: [], detail: null, maxChars: null, maxSec: null };
+    // 0) 精細度旗標（優先於說明文字）：--detail sentence|normal|summary、--max-chars N、--max-sec N
+    var DETAIL_FLAG = /(^|\s)--detail\s+(\S+)/.exec(s);
+    if (DETAIL_FLAG) {
+      s = s.replace(DETAIL_FLAG[0], ' ');
+      if (['sentence', 'normal', 'summary'].indexOf(DETAIL_FLAG[2]) >= 0) res.detail = DETAIL_FLAG[2];
+      else res.errors.push('--detail 只能是 sentence（逐句）、normal（標準）或 summary（概要）。');
+    }
+    var MC_FLAG = /(^|\s)--max-chars\s+(\d+)/.exec(s);
+    if (MC_FLAG) { s = s.replace(MC_FLAG[0], ' '); if (Number(MC_FLAG[2]) > 0) res.maxChars = Number(MC_FLAG[2]); }
+    var MS_FLAG = /(^|\s)--max-sec\s+(\d+)/.exec(s);
+    if (MS_FLAG) { s = s.replace(MS_FLAG[0], ' '); if (Number(MS_FLAG[2]) > 0) res.maxSec = Number(MS_FLAG[2]); }
     // 1) --chat／--recursive／--out fap:…（旗標）
     if (/(^|\s)--chat(\s|$)/.test(s)) { res.chat = true; s = s.replace(/(^|\s)--chat(?=\s|$)/g, ' '); }
     if (/(^|\s)--recursive(\s|$)/.test(s)) { res.recursive = true; s = s.replace(/(^|\s)--recursive(?=\s|$)/g, ' '); }
@@ -115131,12 +115265,20 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     if (om) {
       var before = s.slice(0, om.index), rest = s.slice(om.index + om[0].length);
       var taken = null, consumed = 0, mq;
-      if ((mq = /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』)/.exec(rest))) {
+      // 「該資料夾底下的 X」「輸入資料夾底下的 X」→ X 是輸入資料夾底下的子資料夾（引號內或裸名都抓）
+      var sf = /^(?:該|此|這個|這)?(?:輸入|來源|影片)?(?:資料夾|夾)?(?:底下|裡面|裡|內)的?\s*/.exec(rest);
+      var sn = sf ? /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』|([^\s「」“”"'‘’（）()，。；、,;!?！？\n\r]+))/.exec(rest.slice(sf[0].length)) : null;
+      var subName = sn ? cleanTail(sn[1] || sn[2] || sn[3] || sn[4] || sn[5] || sn[6] || sn[7] || '') : '';
+      if (sf && sn && subName) {
+        res.outputSubfolder = res.outputSubfolder || subName;
+        s = before + ' ' + rest.slice(sf[0].length + sn[0].length);
+      } else if ((mq = /^(?:「([^」]*)」|“([^”]*)”|"([^"]*)"|‘([^’]*)’|'([^']*)'|『([^』]*)』)/.exec(rest))) {
         taken = mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || ''; consumed = mq[0].length;
-      } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
+      } else if ((mq = /^(?:[A-Za-z]:[\\\/]|\\\\|~\/|\/)[^\s"'“”‘’「」『』（）()，。；、,;!?！？\n\r]*/.exec(rest))) {
         taken = mq[0]; consumed = mq[0].length;
-      } else if ((mq = /^fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/i.exec(rest))) {
-        taken = mq[0]; consumed = mq[0].length;
+      } else if (/^fap:/i.test(rest)) {
+        var ft = takeFapToken(rest.slice(4), labels);
+        taken = 'fap:' + ft.name; consumed = 4 + ft.len;
       } else if ((mq = /^(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(rest))) {
         taken = 'fap:' + (mq[1] || mq[2] || mq[3] || mq[4] || mq[5] || mq[6] || mq[7] || ''); consumed = mq[0].length;
       } else if ((mq = /^([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+)/.exec(rest))) {
@@ -115154,16 +115296,14 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       }
     }
     // 3) 存取點的名稱：fap:名稱/路徑（整個參數）、fap "名稱"、存取點 "名稱"
-    s = s.replace(/fap:(?:「[^」]+」|“[^”]+”|"[^"]+"|\S+)/gi, function (m) {
-      var ref = normFapRef(m); res.inputRefs.push(ref); return ' ';
-    });
+    s = scanFapRefs(s, labels, function (name) { res.inputRefs.push('fap:' + name); });
     var nm = /(?:^|[\s把將從請把幫我])(?:fap|存取點)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』|([^\s（()「」“”"'‘’、，。,;；!?！？\n\r]+))/i.exec(s);
     if (nm) {
       res.accessName = cleanTail(nm[1] || nm[2] || nm[3] || nm[4] || nm[5] || nm[6] || nm[7] || '') || null;
       s = s.slice(0, nm.index) + ' ' + s.slice(nm.index + nm[0].length);
     }
     // 4) 完整路徑：括號內的、引號內的、其餘裸路徑（括號內或引號內的路徑可含空格）
-    s = s.replace(/[（(]\s*((?:[A-Za-z]:[\\\/]|\\\\)[^）)\n\r]*?)\s*[）)]/g, function (m, p) { res.inputPaths.push(normPathText(p)); return ' '; });
+    s = s.replace(/[（(]\s*((?:[A-Za-z]:[\\\/]|\\\\|~\/|\/(?=[^\/\s]+\/))[^）)\n\r]*?)\s*[）)]/g, function (m, p) { res.inputPaths.push(normPathText(p)); return ' '; });
     s = s.replace(QUOTED_RE, function (m, a, b, c, d, e, f) {
       var v = a || b || c || d || e || f || '';
       if (isPathLike(v.trim())) { res.inputPaths.push(normPathText(v)); return ' '; }
@@ -115171,11 +115311,26 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     });
     s = s.replace(WIN_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
     s = s.replace(UNC_PATH_RE, function (m) { res.inputPaths.push(normPathText(m)); return ' '; });
+    s = s.replace(POSIX_RE, function (m) { if (!isPosixPath(m)) return m; res.inputPaths.push(normPathText(m)); return ' '; });
     // 5) 遞迴關鍵字（不影響其他解析）
     if (/資料夾內所有|資料夾裡所有|子資料夾|遞迴|包含子資料夾|全部資料夾/.test(String(text || ''))) res.recursive = true;
+    // 精細度的說法（沒有旗標才用）：逐句／最細／詳細／每一句／細一點 → sentence；概要／簡短／粗一點 → summary；標準 → normal
+    // 「每頁大約N個字」→ maxChars；「每N秒一頁」→ maxSec
+    if (!res.detail) {
+      var raw = String(text || '');
+      if (/逐句|最細|詳細|每一句|每句一頁|細一點/.test(raw)) res.detail = 'sentence';
+      else if (/概要|簡短|粗一點|精簡|大意/.test(raw)) res.detail = 'summary';
+      else if (/標準|一般|預設/.test(raw)) res.detail = 'normal';
+    }
+    if (res.maxChars == null) { var mcw = /每頁(?:大約|約|大概)?\s*(\d+)\s*個?字/.exec(String(text || '')); if (mcw && Number(mcw[1]) > 0) res.maxChars = Number(mcw[1]); }
+    if (res.maxSec == null) { var msw = /每\s*(\d+)\s*秒(?:一頁|換一頁|一張|換頁)?/.exec(String(text || '')); if (msw && Number(msw[1]) > 0) res.maxSec = Number(msw[1]); }
     res.prompt = s.replace(/\s+/g, ' ').trim();
+    // 6) 「該資料夾底下的 X」：輸入是完整路徑就直接算出輸出路徑；輸入是存取點的，由呼叫端接在輸入後面（outputSubfolder）
+    if (res.outputSubfolder && !res.outputRef && !res.outputPath && res.inputPaths.length) {
+      res.outputPath = joinSubfolder(res.inputPaths[0], res.outputSubfolder);
+    }
     if (!res.inputRefs.length && !res.accessName && !res.inputPaths.length) {
-      res.errors.push('找不到要轉的輸入：請給存取點（例如 fap "名稱"），或影片資料夾的完整路徑（例如 C:\\影片\\課程）。');
+      res.errors.push('找不到要轉的輸入：請給存取點（例如 fap "名稱"），或影片資料夾的完整路徑（Windows 例如 C:\\影片\\課程；Linux／Mac 例如 /home/你的帳號/Videos/課程，有空白就用引號）。');
     }
     return res;
   }
@@ -115242,7 +115397,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     buildRunResult: buildRunResult, formatBytes: formatBytes,
     // 網頁版不能跑（需要本機的 Python、ffmpeg、LibreOffice）：指令與工具一開始就用這句話結束，不走完流程
     DESKTOP_REQUIRED: '影片轉逐字稿報告需要桌面版（要用本機的 Python、ffmpeg、LibreOffice）。網頁版無法執行這個指令，請在桌面版開這個指令。',
-    decideOutput: decideOutput, defaultOutFor: defaultOutFor,
+    decideOutput: decideOutput, defaultOutFor: defaultOutFor, joinSubfolder: joinSubfolder,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
     parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
@@ -115450,7 +115605,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
@@ -115770,7 +115925,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     // 3. 逐字稿優先：投影片邊界由逐字稿段落決定（與 Python 流程共用 video_report_core.buildTranscriptPlan）。
     // 一段不拆到兩頁、短段併入相鄰、影格取該頁第一段起點；無聲超過 30 秒才補無字影格。
     stage('frames');
-    var plan = d.reportCore.buildTranscriptPlan(segments, duration);
+    var plan = d.reportCore.buildTranscriptPlan(segments, duration, o.plan || {});
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];
@@ -121545,6 +121700,7 @@ ${fnData.code}
             '【輸出位置】必須說清楚，沒說就不執行：chat:true＝放到對話（產出的檔案交付到目前對話，可直接下載）；output：fap:名稱/路徑＝放到存取點資料夾；兩者都要就 chat:true 加 output。使用者的話與參數都沒指定時，工具會跳卡片請使用者選（放到對話／放到資料夾／兩者都要／取消），取消就整個不執行，不要自己決定。\n' +
             '【格式】prompt：把使用者原話放進來，程式依關鍵字判讀（pptx／ppt／簡報／投影片；docx／word／文件；pdf）。都沒提就三個都產。只要 pdf 會先產 pptx 並保留。\n' +
             '【續跑】資料夾輸出：輸出的檔案都在且大於 0 就跳過；force:true 才重做。對話輸出每次都重做。\n' +
+            '【精細度】detail：sentence＝逐句（每段一頁、不併短段，最細）；normal＝標準（預設）；summary＝概要（段落併大，頁數最少）。可再給 maxChars（每頁最多幾字）、maxSec（每頁最多幾秒）。使用者沒說就不要帶，用標準。\n' +
             '【執行】背景執行，立刻回傳；逐檔進度與最後清單顯示在對話日誌，不要重複呼叫。',
             async function (rawArgs) {
                 let parsed = {};
@@ -121567,7 +121723,9 @@ ${fnData.code}
                 const choice = await this._videoReportChooseOutput(inputs, decision, labels);
                 if (choice.cancelled) return JSON.stringify({ ok: false, cancelled: true, error: '已取消：沒有選輸出位置，什麼都沒執行。' });
                 const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-' + Date.now() : null;
-                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '' };
+                // 精細度（逐句／標準／概要，加上每頁字數、每頁秒數）：沒給就是標準；兩種後端共用同一個純函式
+                const planOpt = (parsed.detail || parsed.maxChars || parsed.maxSec) ? { detail: parsed.detail ? String(parsed.detail) : null, maxChars: Number(parsed.maxChars) > 0 ? Number(parsed.maxChars) : null, maxSec: Number(parsed.maxSec) > 0 ? Number(parsed.maxSec) : null } : null;
+                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '', plan: planOpt };
                 const deps = this._videoReportFapDeps();
                 // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
                 let prep;
@@ -121604,11 +121762,17 @@ ${fnData.code}
                         nt.finish(vrId, { message: '成功 ' + (r.ok || []).length + '、失敗 ' + (r.failed || []).length + '、略過 ' + (r.skipped || []).length + '（輸出到 ' + where + '）' });
                     } else { this._log('🎬 影片報告進度（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r)); }
                     const res1 = B2.buildRunResult({ scan: r.scan || prep.scan, summary: r, outputs: r.outputs || [], outputDir: r.outputDir || prep.outRef || chatDir, diag: r.diag || null, outputRealPath: prep.outRealPath || null });
-                    this._log(res1.text);
-                    if (choice.chat && (r.chatFiles || []).length) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
-                    else if (choice.chat) this._log('⚠️ 對話輸出：沒有可交付的檔案（上面的清單是原因）');
-                    if (choice.chat) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
-                }).catch((e) => { const msg = String((e && e.message) || e); if (nt) { nt.fail(vrId, '影片報告失敗：' + msg); } else { this._log('🎬 影片報告失敗：' + msg); } });
+                    // 完成的結果（成功／失敗／跳過清單、實際寫出的檔案）一律顯示在對話，不只寫日誌
+                    this._cmdSay(res1.text);
+                    if (choice.chat) {
+                        if ((r.chatFiles || []).length) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
+                        else this._cmdSay('⚠️ 對話輸出：沒有可交付的檔案（上面的清單是原因）');
+                    }
+                }).catch((e) => {
+                    const msg = String((e && e.message) || e);
+                    if (nt) { nt.fail(vrId, '影片報告失敗：' + msg); }
+                    this._cmdSay('🎬 影片報告失敗：' + msg + '。細節見上面的日誌；可以換小一點的輸入或先看看輸出資料夾是否可寫再重試。');
+                });
                 return JSON.stringify({ ok: true, started: true, status: 'started', output: where, to_process: todo, skipped: skipped, formats: prep.plan.deliver, chat: !!choice.chat, scan: prep.scan, note: '已通過輸入與輸出檢查，在背景轉換；完成後會列出成功／失敗／跳過與實際寫出的檔案（已確認存在）。' });
             },
             { type: 'object', properties: {
@@ -121618,7 +121782,10 @@ ${fnData.code}
                 prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
                 force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' },
-                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' }
+                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' },
+                detail: { type: 'string', enum: ['sentence', 'normal', 'summary'], description: '（選填）逐字稿精細度：sentence＝逐句（每段一頁、不併短段，最細）；normal＝標準（預設）；summary＝概要（段落併大，頁數最少）' },
+                maxChars: { type: 'number', description: '（選填）每頁最多幾個字（覆寫精細度的字數上限）' },
+                maxSec: { type: 'number', description: '（選填）每頁最多幾秒（超過就在段落邊界換頁）' }
             }, required: ['inputs'] }
         );
         registerOptional('images_to_pdf',
@@ -170060,7 +170227,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const fileArg = String(argsText || '').trim();
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(fileArg ? `⚠️ /media-extract-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-audio：目前沒有附加、也沒有最近上傳過的影片/音檔');
+            this._cmdSay(fileArg ? `⚠️ /media-extract-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-audio：目前沒有附加、也沒有最近上傳過的影片/音檔');
             return;
         }
         this.messages.push({ role: 'user', content: `🔊 擷取聲音：${record.filename}` });
@@ -170141,7 +170308,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 把完整路徑加成存取點：不在任何存取點底下時跳卡片問（預設只讀取；存取點目前一律讀寫，「只讀取」只是這次的用途提醒）。
     // 回傳 'fap:名稱' 或 null（取消／失敗）。桌面版才能用。
     async _videoReportAddRootCard(absPath, purpose, label, roots) {
-        if (!window.desktopAPI || !window.desktopAPI.roots) { this._log('⚠️ 路徑只能在桌面版使用；網頁版請先在檔案面板加入這個資料夾。'); return null; }
+        if (!window.desktopAPI || !window.desktopAPI.roots) {
+            this._cmdSay('⚠️ 網頁版瀏覽器不能直接讀本機路徑（' + String(absPath).replace(/[\\\/]+$/, '') + '）。請按「加入存取點」選這個資料夾，加好後再重新執行 /media-transcribe-videos（或直接寫存取點名稱 fap "名稱"）。');
+            return null;
+        }
         const isOut = purpose === 'output';
         const choices = isOut ? ['加入（讀寫，輸出用）', '取消'] : ['加入（只讀取，預設）', '加入（讀寫）', '取消'];
         const ans = await this.requestUserForm({ title: '📁 把這個資料夾加成存取點？', description: absPath + ' 不在任何存取點底下。加入後影片報告才能' + (isOut ? '寫入' : '讀取') + '它（存取點名稱：' + label + '）。注意：目前存取點一律可讀寫，「只讀取」只是提醒這次只用來讀取。', choices: choices });
@@ -170153,9 +170323,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const rec = await window.desktopAPI.roots.addByPath(String(absPath).replace(/[\\\/]+$/, ''), unique);
             // 原地更新呼叫端的 roots：同一次指令後面的輸出位置要能認到剛加的存取點（否則會再跳一次一樣的卡片）
             try { const fresh = (await window.desktopAPI.roots.list()) || []; roots.length = 0; fresh.forEach((r) => roots.push(r)); } catch (_) { /* 更新失敗就維持原樣 */ }
-            this._log('📁 已建立存取點「' + (rec && rec.label ? rec.label : unique) + '」→ 指向 ' + String(absPath).replace(/[\\\/]+$/, ''));
+            this._cmdSay('📁 已建立存取點「' + (rec && rec.label ? rec.label : unique) + '」→ 指向 ' + String(absPath).replace(/[\\\/]+$/, '') + '，接著處理指令。');
             return 'fap:' + (rec && rec.label ? rec.label : unique);
-        } catch (e) { this._log('⚠️ 加入存取點失敗：' + String((e && e.message) || e)); return null; }
+        } catch (e) { this._cmdSay('⚠️ 加入存取點失敗：' + String((e && e.message) || e) + '。可以到檔案面板手動加入這個資料夾後再重新執行。'); return null; }
     }
 
     // 把解析出來的輸入（存取點名稱、完整路徑）換成 fap 參數。回傳 {inputs:[…]} 或 {cancelled:true}
@@ -170206,11 +170376,18 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
 
     // /media-transcribe-videos <自然語言>：先抽出存取點名稱、完整路徑、輸出位置，剩下的當說明；沒有輸入才擋（訊息只說缺什麼）
+    // 影片報告指令的失敗、拒絕、取消：一律顯示在對話（不是只寫日誌，否則使用者看起來完全沒反應），附下一步。
+    _cmdSay(text) {
+        const t = String(text || '');
+        try { this._log(t); } catch (_) { /* 日誌失敗不影響對話顯示 */ }
+        try { this._pushAssistantMessage(t, null); this._persistChatHistory(); this._renderMessageHistory(); } catch (_) { /* 對話顯示失敗就只剩日誌 */ }
+    }
+
     async _handleMediaTranscribeVideosCommand(argsText) {
         const B = window.FaVideoReportBatch;
         // 內建後端網頁版也能跑；只有 python 後端需要桌面版（在 runPipeline 那裡才檢查）
         if (!B || !window.FaVideoReportFap || !window.FaVideoReportInapp) {
-            this._log('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入'); return;
+            this._cmdSay('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入，請重新整理頁面後再試。'); return;
         }
         const text = String(argsText || '').trim();
         const labels = await this._videoReportLabels();
@@ -170218,27 +170395,42 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let inputs = null, p = null;
         if (!text) {
             // 沒有任何字：先選一個存取點（原本的行為）
-            if (!labels.length) { this._log('⚠️ /media-transcribe-videos：還沒有存取點。先把資料夾加成存取點，或直接輸入要轉的存取點名稱或路徑'); return; }
+            if (!labels.length) { this._cmdSay('⚠️ /media-transcribe-videos：還沒有存取點。先在檔案面板把資料夾加成存取點（按「加入存取點」選資料夾），或在指令後面直接寫要轉的資料夾完整路徑，例如 /media-transcribe-videos 把 /home/你的帳號/Videos/課程 的mp4轉成逐字稿投影片。'); return; }
             const ans = await this.requestUserForm({ title: '🎬 /media-transcribe-videos 要用哪個存取點？', description: '選一個存取點，會轉它底下的影片（資料夾預設只掃第一層）。也可以直接在指令後面寫，例如：/media-transcribe-videos 把 fap "名稱" 的影片轉成逐字稿投影片。', choices: labels.map((l) => '存取點：' + l).concat(['取消']) });
-            if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._log('已取消 /media-transcribe-videos'); return; }
+            if (!ans || !ans.confirmed || !ans.answer || ans.answer === '取消') { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
             p = B.parseNatural('');
             inputs = ['fap:' + String(ans.answer).replace(/^存取點：/, '')];
         } else {
-            p = B.parseNatural(text);
-            if (p.errors.length) { this._log('⚠️ /media-transcribe-videos：' + p.errors[0]); return; }
+            p = B.parseNatural(text, { labels: labels });
+            if (p.errors.length) {
+                this._cmdSay('⚠️ /media-transcribe-videos：' + p.errors[0] + '\n下一步：把要轉的資料夾寫成完整路徑（Windows：C:\\影片\\課程；Linux／Mac：/home/你的帳號/Videos/課程，有空白就用引號包住），或寫存取點名稱（fap "名稱"）。');
+                return;
+            }
             const got = await this._videoReportResolveInputs(p, roots, labels);
-            if (got.cancelled) { this._log('已取消 /media-transcribe-videos（沒有執行）'); return; }
+            if (got.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
             inputs = got.inputs;
         }
+        // 「該資料夾底下的 X」而輸入是存取點（不是完整路徑）：輸出 ＝ 輸入資料夾底下的 X
+        if (p.outputSubfolder && !p.outputRef && !p.outputPath && inputs && inputs.length) {
+            p = Object.assign({}, p, { outputRef: B.joinSubfolder(inputs[0], p.outputSubfolder) });
+        }
         const outGot = await this._videoReportResolveOutput(p, roots, labels);
-        if (outGot.cancelled) { this._log('已取消 /media-transcribe-videos（沒有執行）'); return; }
+        if (outGot.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
         const tool = this.tools && this.tools.video_report;
-        if (!tool || !tool.callback) { this._log('⚠️ /media-transcribe-videos：影片報告工具沒有登錄'); return; }
-        const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive }));
+        if (!tool || !tool.callback) { this._cmdSay('⚠️ /media-transcribe-videos：影片報告工具沒有登錄，請重新整理頁面後再試。'); return; }
+        const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive, detail: p.detail, maxChars: p.maxChars, maxSec: p.maxSec }));
         let r = {}; try { r = JSON.parse(res); } catch (_) { r = { ok: false, error: String(res) }; }
-        if (!r.ok) { this._log(r.cancelled ? '已取消 /media-transcribe-videos（沒有執行）' : (/^⚠️/.test(String(r.error || '')) ? String(r.error) : '⚠️ /media-transcribe-videos：' + (r.error || '失敗'))); return; }
+        if (!r.ok) {
+            if (r.cancelled) { this._cmdSay('已取消 /media-transcribe-videos（沒有執行）。'); return; }
+            this._cmdSay(/^⚠️/.test(String(r.error || '')) ? String(r.error) : '⚠️ /media-transcribe-videos：' + (r.error || '失敗（沒有原因訊息）'));
+            return;
+        }
         this.messages.push({ role: 'user', content: '🎬 影片報告：' + inputs.join('、') + (p.prompt ? '（' + p.prompt + '）' : '') + ' → ' + r.output });
-        if (r.started === false) { this._persistChatHistory(); this._renderMessageHistory(); return; }
+        if (r.started === false) {
+            // 全部已完成跳過：結果（哪些跳過、輸出在哪）直接放進對話
+            this._pushAssistantMessage(String(r.text || '🎬 影片報告：沒有新產出（全部已完成跳過）。'), null);
+            this._persistChatHistory(); this._renderMessageHistory(); return;
+        }
         this._pushAssistantMessage('🎬 已開始影片報告：輸出到 ' + r.output + '，待處理 ' + r.to_process + ' 支、已完成跳過 ' + r.skipped + ' 支，格式 ' + (r.formats || []).join('、') + '。逐檔進度與最後清單會顯示在對話日誌。', null);
         this._persistChatHistory(); this._renderMessageHistory();
     }
@@ -170272,13 +170464,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
 
         const record = await this._resolveUploadedFileRecord(videoArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(videoArg ? `⚠️ /media-burn-subtitles：找不到符合「${videoArg}」的影片` : '⚠️ /media-burn-subtitles：目前沒有附加、也沒有最近上傳過的影片');
+            this._cmdSay(videoArg ? `⚠️ /media-burn-subtitles：找不到符合「${videoArg}」的影片` : '⚠️ /media-burn-subtitles：目前沒有附加、也沒有最近上傳過的影片');
             return;
         }
         // 影片本身其實是字幕檔（使用者只附了一個 .srt，或分類挑錯）——擋下來，
         // 不要拿去當音訊解碼（就是使用者回報的 "Unable to decode audio data"）。
         if (_faClassifyMediaFile(record.filename) === 'subtitle') {
-            this._log(`⚠️ /media-burn-subtitles：「${record.filename}」看起來是字幕檔，不是影片。請一起附加影片檔，或用 /media-burn-subtitles <影片> <字幕檔> 指定。`);
+            this._cmdSay(`⚠️ /media-burn-subtitles：「${record.filename}」看起來是字幕檔，不是影片。請一起附加影片檔，或用 /media-burn-subtitles <影片> <字幕檔> 指定。`);
             return;
         }
         this.messages.push({ role: 'user', content: `🎬 燒字幕：${record.filename}${subArg ? `　字幕：${subLabel || subArg}` : '（自動轉逐字稿）'}` });
@@ -170319,10 +170511,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
         let range = null;
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
-        if (!range) { this._log('⚠️ /media-extract-clip-range：請提供時間範圍，例如 /media-extract-clip-range 1:20-1:45'); return; }
+        if (!range) { this._cmdSay('⚠️ /media-extract-clip-range：請提供時間範圍，例如 /media-extract-clip-range 1:20-1:45'); return; }
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-extract-clip-range：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-extract-clip-range：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `✂️ 擷取片段（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）：${record.filename}` });
         const prog = this._createProgressWidget(`擷取片段：${record.filename}`);
         prog.update({ status: '裁切中（WebCodecs）…' });
@@ -170339,10 +170531,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
         let range = null;
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
-        if (!range) { this._log('⚠️ /media-extract-clip-range-audio：請提供時間範圍，例如 /media-extract-clip-range-audio 1:20-1:45'); return; }
+        if (!range) { this._cmdSay('⚠️ /media-extract-clip-range-audio：請提供時間範圍，例如 /media-extract-clip-range-audio 1:20-1:45'); return; }
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-extract-clip-range-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range-audio：目前沒有附加、也沒有最近上傳過的影片/音檔'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-extract-clip-range-audio：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-extract-clip-range-audio：目前沒有附加、也沒有最近上傳過的影片/音檔'); return; }
         this.messages.push({ role: 'user', content: `✂️🔊 擷取聲音片段（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）：${record.filename}` });
         const prog = this._createProgressWidget(`擷取聲音片段：${record.filename}`);
         prog.update({ status: '解碼音軌中…' });
@@ -170365,7 +170557,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (tokens.length && (range = this._parseDubRangeToken(tokens[tokens.length - 1]))) tokens.pop();
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-to-animated-gif：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animated-gif：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-to-animated-gif：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animated-gif：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `🎞️ 轉GIF${range ? `（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）` : ''}：${record.filename}` });
         const prog = this._createProgressWidget(`轉GIF：${record.filename}`);
         prog.update({ status: '讀取影片畫面…' });
@@ -170416,7 +170608,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     async _handleMediaToAnimationCommand(argsText) {
         const { opts, range, fileArg } = this._parseMediaToAnimationTokens(argsText);
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
-        if (!record) { this._log(fileArg ? `⚠️ /media-to-animation：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animation：目前沒有附加、也沒有最近上傳過的影片'); return; }
+        if (!record) { this._cmdSay(fileArg ? `⚠️ /media-to-animation：找不到符合「${fileArg}」的已上傳檔案` : '⚠️ /media-to-animation：目前沒有附加、也沒有最近上傳過的影片'); return; }
         this.messages.push({ role: 'user', content: `🖼️ 轉2D動畫YAML${range ? `（${_faFormatTimestamp(range.start)}-${_faFormatTimestamp(range.end)}）` : ''}：${record.filename}` });
         const prog = this._createProgressWidget(`轉2D動畫：${record.filename}`);
         prog.update({ status: '讀取影片畫面…' });
@@ -170584,7 +170776,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 交給_synthesizeSpeech依文字語言自動判斷engine。
     async _handleMediaTextToSpeechCommand(argsText, opts) {
         const raw = String(argsText || '').trim();
-        if (!raw) { this._log('⚠️ /media-text-to-speech：請提供要念的文字，例如 /media-text-to-speech Hello world af_bella'); return; }
+        if (!raw) { this._cmdSay('⚠️ /media-text-to-speech：請提供要念的文字，例如 /media-text-to-speech Hello world af_bella'); return; }
         const tokens = raw.split(/\s+/);
         let voiceId = '';
         let text = raw;
@@ -170658,7 +170850,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const fileArg = tokens.join(' ');
         const record = await this._resolveUploadedFileRecord(fileArg, { consumePendingAttachment: true, preferAv: true });
         if (!record) {
-            this._log(fileArg ? `⚠️ /media-dub-video：找不到符合「${fileArg}」的影片` : '⚠️ /media-dub-video：目前沒有附加、也沒有最近上傳過的影片');
+            this._cmdSay(fileArg ? `⚠️ /media-dub-video：找不到符合「${fileArg}」的影片` : '⚠️ /media-dub-video：目前沒有附加、也沒有最近上傳過的影片');
             return;
         }
         this.messages.push({
@@ -170672,7 +170864,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         } catch (err) {
             result = { ok: false, error: String(err && err.message || err) };
         }
-        if (!result.ok) { this._log(`⚠️ /media-dub-video：${result.error}`); }
+        if (!result.ok) { this._cmdSay(`⚠️ /media-dub-video：${result.error}`); }
     }
 
     // tw_stock_db客製: 2026-09-28使用者實測回報——他的實際用法是先打
