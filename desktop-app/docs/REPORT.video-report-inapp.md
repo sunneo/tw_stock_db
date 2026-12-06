@@ -91,3 +91,28 @@
 
 - 指令→後端→通知卡片→輸出位置 的端到端實跑**尚未完成**：後端 runOne 的 inapp 流程還沒寫（見 docs/HANDOFF-video-report-inapp.md）。
 - 真桌面版與網頁版實跑：未做。`E:/Temp/fa-measure.lock` 由另一個 session（owner=local_49f6c57d…，video-report-nl）持有，依規定不刪鎖，本次沒有啟動真桌面版，也沒有量測。
+
+## 11. 第三輪（2026-12-06，worker）實作與現況
+
+提交：892b30577（三種產生器＋單元測試）、b1fbcb4d5（接真依賴、runPipeline 分流、通知接線、嵌入）。
+
+已接上（程式已寫，單元測試通過；**未在真桌面版或網頁版實跑**）：
+- Whisper：`_videoReportInappDeps().transcribe` 走 `_decodeAudioForWhisper` → `_getWhisperTranscriber` → `_runWhisperWindowed`（與 /media-transcribe 同一條路徑，WebGPU 失敗退 CPU）。
+- 影格：`captureFrame` 用 video＋canvas，seek 後畫 jpg（寬上限 1280，品質 0.85）。
+- 關鍵影格候選＝每一段有聲音的段落起點（`minGap 0.5 秒`、`maxSlides 不限`）；段落間超過 30 秒沒有候選時，`chooseKeyframes` 補固定間隔影格。**每個聲音段落都有一張**（候選全進來，只去掉 0.5 秒內的重複）。
+- pptx：PptxGenJS（LAYOUT_WIDE，字體 Microsoft JhengHei，`lang: zh-TW`）；影格左、文字右，字級用核心的字級規則。
+- docx：`FaDocRender.toDocxParts`（docgen 同一套 XML）＋ 影格以 drawing 段落插入（docgen 模型本身不支援圖片，這是後處理，不動 docgen 檔）。
+- pdf：pdfMake，橫向 960×540 pt，每張一頁；中文字型沿用 `_faEnsureCjkFontRegistered`（Noto Sans TC）。
+- 後端分流：`fap` 執行器傳入 `backend`；預設 `inapp`，只有 `backend: 'python'` 才走舊流程。內建時不落地本機、位元組直接交付（網頁版可跑）。
+- 通知：入口 `deps.onVideoStage` → `nt.setItem(running)`、`nt.update(stage/progress)`；結束沿用既有的 `setItem ok/failed`＋`finish`。
+
+**未完成／未驗證（照實寫）**：
+1. **長影片分段解碼：未做。** 目前仍整檔 `decodeAudioData`（與 /media-transcribe 相同）。記憶體數字未量。這是使用者要求的項目，尚未達成。
+2. **長影片上限：未設**（`limitSec: null`），需實測後決定。
+3. **未量耗時與記憶體。** 數字一個都沒有。
+4. **未真實跑：** 真桌面版與網頁版都沒跑。原因：`E:/Temp/fa-measure.lock` 由 `video-report-nl`（owner 為領導 local_49f6c57d…）於 22:42:27 取得，owner.txt 還在，且該鎖對應的 Electron 行程仍在跑（PID 1267 等，2026-12-06 22:51 啟動）。依規則不刪別人的鎖，所以本輪沒有取得鎖、沒有啟動真實應用程式。
+5. pptx 中文字型：依賴 `Microsoft JhengHei` 的使用者機器字型；頁面轉圖看不疊字**尚未驗證**。
+6. CDN 依賴（pptxgenjs、pdfmake、JSZip、Noto Sans TC）仍需網路；離線 vendor 未決定。
+7. 嵌入：`scripts/embed-video-report.js` 的 SRC_FILES 已加入 video_report_core、inapp_run、inapp_render；`--check` 通過。
+
+單元測試（本輪）：inapp_run 10 項、inapp_render 5 項、fap_core 16 項、batch_core 32 項、inapp_core 12 項、video-report-command 6 項、tool-shape 通過。
