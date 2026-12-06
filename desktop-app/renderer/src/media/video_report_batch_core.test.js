@@ -142,5 +142,87 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.ok(progress[0].startsWith('[1/4]'));
   });
 
+  // 斜線指令參數解析
+  check('parseSlashArgs：沒有參數', function () {
+    const r = B.parseSlashArgs('');
+    assert.deepStrictEqual(r, { inputs: [], prompt: '', rejected: [], chat: false, out: null });
+  });
+  check('parseSlashArgs：多個存取點、引號含空白的路徑、格式話', function () {
+    const r = B.parseSlashArgs('fap:in/課程 A fap:"out 2/子資料夾" 要 pptx 和 pdf');
+    assert.deepStrictEqual(r.inputs, ['fap:in/課程', 'fap:out 2/子資料夾']);
+    assert.strictEqual(r.prompt, 'A 要 pptx 和 pdf');
+    assert.deepStrictEqual(r.rejected, []);
+  });
+  check('parseSlashArgs：引號包住整個 fap 參數（路徑含空白）', function () {
+    const r = B.parseSlashArgs('fap:"vr-min-in/4-2 My Sound Book no.1.mp4" docx');
+    assert.deepStrictEqual(r.inputs, ['fap:vr-min-in/4-2 My Sound Book no.1.mp4']);
+    assert.strictEqual(r.prompt, 'docx');
+  });
+  check('parseSlashArgs：本機絕對路徑與影片檔名不收，列進 rejected', function () {
+    const r = B.parseSlashArgs('D:\\影片\\a.mp4 /home/u/b.mov 4-2.mp4 pdf');
+    assert.deepStrictEqual(r.inputs, []);
+    assert.deepStrictEqual(r.rejected, ['D:\\影片\\a.mp4', '/home/u/b.mov', '4-2.mp4']);
+    assert.strictEqual(r.prompt, 'pdf');
+  });
+  check('parseSlashArgs：只有格式話，沒有輸入', function () {
+    const r = B.parseSlashArgs('只要 pdf');
+    assert.deepStrictEqual(r.inputs, []);
+    assert.strictEqual(r.prompt, '只要 pdf');
+    assert.strictEqual(B.parseFormats(r.prompt).formats.join(','), 'pdf');
+  });
+  check('parseSlashArgs：空的 fap: 會列進 rejected', function () {
+    const r = B.parseSlashArgs('fap: ');
+    assert.deepStrictEqual(r.inputs, []);
+    assert.deepStrictEqual(r.rejected, ['fap:']);
+  });
+
+  check('parseSlashArgs：--chat 與 --out fap:…', function () {
+    const r = B.parseSlashArgs('fap:in --chat --out fap:"out 2" pdf');
+    assert.deepStrictEqual(r.inputs, ['fap:in']);
+    assert.strictEqual(r.chat, true);
+    assert.strictEqual(r.out, 'fap:out 2');
+    assert.strictEqual(r.prompt, 'pdf');
+    assert.deepStrictEqual(r.rejected, []);
+  });
+  check('parseSlashArgs：--out 給的不是 fap: 或是絕對路徑 → rejected', function () {
+    const r = B.parseSlashArgs('fap:in --out D:\\輸出');
+    assert.strictEqual(r.out, null);
+    assert.deepStrictEqual(r.rejected, ['D:\\輸出']);
+  });
+
+  // 輸出位置判讀
+  check('decideOutput：什麼都沒說 → ask（no-choice）', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '只要 pdf' }), { mode: 'ask', reason: 'no-choice' });
+  });
+  check('decideOutput：放到對話 → chat', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '只要 pdf 放到對話' }), { mode: 'chat' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '貼到對話' }), { mode: 'chat' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '給我檔案' }), { mode: 'chat' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '', chat: true }), { mode: 'chat' });
+  });
+  check('decideOutput：--out → folder；放到 X 資料夾 → folder（名稱待解析）', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '', out: 'fap:vr-out' }), { mode: 'folder', out: 'fap:vr-out' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '放到 vr-out 資料夾' }), { mode: 'folder', outHint: 'vr-out' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '輸出到存取點 課程庫' }), { mode: 'folder', outHint: '課程庫' });
+  });
+  check('decideOutput：說了資料夾卻沒路徑 → ask（folder-path）', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '放到資料夾' }), { mode: 'ask', reason: 'folder-path' });
+  });
+  check('decideOutput：兩者都提 → both', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '放到對話，也放到 vr-out 資料夾' }), { mode: 'both', outHint: 'vr-out' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '對話', out: 'fap:x' }), { mode: 'both', out: 'fap:x' });
+    assert.deepStrictEqual(B.decideOutput({ prompt: '放到對話和資料夾' }), { mode: 'ask', reason: 'folder-path' });
+  });
+  check('decideOutput：輸出到對話 不會被當成資料夾', function () {
+    assert.deepStrictEqual(B.decideOutput({ prompt: '輸出到對話' }), { mode: 'chat' });
+  });
+
+  check('defaultOutFor：資料夾與影片檔的預設輸出位置', function () {
+    assert.strictEqual(B.defaultOutFor('fap:課程/第一單元'), 'fap:課程/第一單元/逐字稿投影片報告');
+    assert.strictEqual(B.defaultOutFor('fap:課程/第一單元/4-2.mp4'), 'fap:課程/第一單元/逐字稿投影片報告');
+    assert.strictEqual(B.defaultOutFor('fap:課程'), 'fap:課程/逐字稿投影片報告');
+    assert.strictEqual(B.defaultOutFor(''), null);
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

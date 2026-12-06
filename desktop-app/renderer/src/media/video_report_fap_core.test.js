@@ -177,5 +177,24 @@ function sample() {
     assert.deepStrictEqual(s.ok.map((x) => x.name), ['a.mp4', 'b.mov']);
   });
 
+  await t('只輸出到對話（chatOnly）：不需要存取點、不寫入任何存取點、結果在 chatDir，回傳 chatFiles', async () => {
+    const { world, deps } = sample();
+    const prep = await F.prepare(deps, { inputs: ['fap:MS/sub'], workRoot: 'W', prompt: 'pdf', chatOnly: true, chatDir: 'W/chat-1' });
+    assert.strictEqual(prep.outRef, null);
+    assert.strictEqual(prep.queue.filter((q) => !q.skipReason).length, 1, '對話輸出不做續跑跳過');
+    const s = await F.execute(deps, prep);
+    assert.deepStrictEqual(Object.keys(world.writes), [], '對話輸出不寫入存取點');
+    assert.strictEqual(world.pipelineCalls[0].outDir, 'W/chat-1/1');
+    // 只說 pdf：pdf 需要 pptx，pptx 保留並一起交付（跟資料夾輸出一致）
+    assert.deepStrictEqual(s.chatFiles.map((c) => c.name).sort(), ['c.pdf', 'c.pptx']);
+    const pdf = s.chatFiles.filter((c) => c.fmt === 'pdf')[0];
+    assert.strictEqual(pdf.local, 'W/chat-1/1/c.pdf');
+  });
+
+  await t('只輸出到對話：沒有 chatDir 直接丟錯（不靜默）', async () => {
+    const { deps } = sample();
+    await assert.rejects(F.prepare(deps, { inputs: ['fap:MS'], workRoot: 'W', chatOnly: true }), /chatDir/);
+  });
+
   console.log('video_report_fap_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

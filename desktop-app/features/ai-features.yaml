@@ -522,6 +522,13 @@ categories:
         platforms: [web, desktop]
         samples: ["/media-transcribe", "/media-transcribe en"]
         updated: 2026-09-26
+      - id: media-transcribe-videos
+        name: 影片報告（逐字稿＋關鍵影格）
+        summary: 把影片（單檔、多檔或資料夾，用存取點）做成逐字稿＋關鍵影格報告：每支各產 pptx、docx、pdf。格式從話裡判讀，沒說就三個都產；輸出可放到對話或存取點資料夾，沒說就問；續跑、背景批次。
+        how: { slash: ["/media-transcribe-videos"], domain: media_av, tools: [video_report] }
+        platforms: [desktop]
+        samples: ["/media-transcribe-videos", "/media-transcribe-videos fap:課程/第一單元 只要 pptx 和 pdf 放到對話", "/media-transcribe-videos fap:課程 --out fap:輸出庫"]
+        updated: 2026-12-06
       - id: media-extract-audio
         name: 抽出影片聲音
         summary: 把影片音軌存成 MP3（可在設定改 WAV）。
