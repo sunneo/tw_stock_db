@@ -164224,8 +164224,160 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             } catch (e) { rowsEl.textContent = '自動設定失敗：' + String((e && e.message) || e); }
             btn.disabled = false;
         };
-        wrap.append(btn, line, rowsEl);
+        wrap.append(btn, line, rowsEl, this._ovRunRow());
         return wrap;
+    }
+    // ── OpenVINO 手動下載／實測（離線模型執行方式分頁，自動設定下面的一列）。只在桌面版顯示；網頁版回傳空的元素。──
+    // 下載：先列出內容（應用程式內對話框），按「下載」才呼叫 /ov/install 與 /ov/model（stream），進度畫在右下角 #fa-dl-card。取消＝什麼都不做。
+    // 實測：暖機一次＋三次計時取中位數（_measureRoute），結果併入 faOfflineRouteProfile（_ovSaveProfile）。
+    _ovRunRow() {
+        const row = document.createElement('div');
+        if (!(typeof window !== 'undefined' && window.desktopAPI)) return row;
+        row.style.cssText = 'margin-top:14px;padding-top:10px;border-top:1px solid #ddd;';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-weight:600;';
+        title.textContent = 'OpenVINO（Intel CPU／GPU 路線）';
+        const st = document.createElement('div');
+        st.style.cssText = 'margin:6px 0;';
+        st.textContent = '讀取中…';
+        const acts = document.createElement('div');
+        acts.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+        const note = document.createElement('pre');
+        note.style.cssText = 'white-space:pre-wrap;font:12px/1.5 Consolas,monospace;margin:6px 0 0;';
+        const mk = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b; };
+        const refresh = async () => {
+            acts.replaceChildren();
+            const base = this._ovProxyBase();
+            let s = null;
+            if (base) { try { s = await (await fetch(base + '/ov/status')).json(); } catch (_) { s = null; } }
+            if (!base || !s || !s.ok) {
+                st.textContent = !base ? 'OpenVINO：本機代理網址還沒有設定。' : 'OpenVINO：本機代理連不上，或是舊版（沒有 /ov/status）。';
+            } else {
+                const m = (s.models || {})['qwen3-0.6b'] || {};
+                st.textContent = 'OpenVINO 執行環境：' + (s.ready ? '已安裝（版本 ' + s.version + '）' : '未安裝') + '　｜　模型 qwen3-0.6b：' + (m.installed ? '已安裝' : '未安裝');
+                if (s.ready && m.installed) acts.appendChild(mk('測 OpenVINO', () => this._ovTest(base, refresh, note)));
+                else acts.appendChild(mk('下載 OpenVINO', () => this._ovDownload(base, s, refresh, note)));
+            }
+            acts.appendChild(mk('重新讀取狀態', () => refresh()));
+        };
+        refresh();
+        row.append(title, st, acts, note);
+        return row;
+    }
+    async _ovDownload(base, s, refresh, note) {
+        const modelId = 'qwen3-0.6b';
+        if (this._dlTask && this._dlTask.state === 'running') { await this._uiModal('已經有一個下載在進行中，請看右下角的下載卡片。', [{ id: 'ok', label: '知道了', primary: true }]); return; }
+        const needRt = !s.ready;
+        const model = (s.models || {})[modelId] || {};
+        const needModel = !model.installed;
+        const lines = ['要下載的內容（按「下載」才會開始）：', ''];
+        if (needRt) lines.push('• OpenVINO 執行環境（openvino-runner，' + (s.platform || '?') + '／' + (s.arch || '?') + '）　大小：無法預先查詢');
+        if (needModel) lines.push('• 模型 ' + modelId + '（' + (model.repo || '?') + '）　大小：無法預先查詢');
+        lines.push('', '進度會顯示在右下角的下載卡片，可以按「停止後續步驟」。取消＝什麼都不做。');
+        const choice = await this._uiModal(lines.join('\n'), [{ id: 'cancel', label: '取消' }, { id: 'go', label: '下載', primary: true }]);
+        if (choice !== 'go') return;
+        const t = this._dlUse('下載 OpenVINO（' + modelId + '）');
+        t.steps = [];
+        note.textContent = '下載中…（進度看右下角的下載卡片）';
+        try {
+            if (needRt) await this._dlJsonStep(t, 'OpenVINO 執行環境（沒有進度條，完成前請稍候）', base + '/ov/install', {});
+            if (needModel) await this._dlStep(t, '模型 ' + modelId, base + '/ov/model', { modelId, stream: true });
+            note.textContent = '下載完成。按「測 OpenVINO」實測。';
+        } catch (e) {
+            note.textContent = '下載沒有完成：' + String((e && e.message) || e).slice(0, 200);
+        }
+        await refresh();
+    }
+    // 同 _dlStep，但對象是一般 JSON 回應（/ov/install 不是 SSE）；可用卡片的「停止後續步驟」中止。
+    async _dlJsonStep(t, label, url, body) {
+        const s = { label, status: 'running', detail: '' };
+        t.steps.push(s); t.progress = { text: label, pct: 0 }; this._dlCardRender();
+        const ac = new AbortController(); t.abort = ac;
+        try {
+            const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
+            const j = await resp.json().catch(() => null);
+            if (!resp.ok || !j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + resp.status));
+            t.progress = null; s.status = 'done';
+            if (t.steps.every((x) => x.status === 'done')) t.state = 'done';
+            this._dlCardRender();
+        } catch (e) {
+            t.progress = null;
+            const msg = t.cancelled ? '已停止（畫面端；本機的安裝可能仍在進行）' : String((e && e.message) || e);
+            s.status = t.cancelled ? 'skipped' : 'failed'; s.detail = msg.slice(0, 120);
+            t.state = t.cancelled ? 'stopped' : 'failed'; t.message = s.detail; this._dlCardRender();
+            throw new Error(msg);
+        } finally { t.abort = null; }
+    }
+    // 測 OpenVINO：ov-cpu（Intel 顯示卡另測 ov-gpu）。先查忙不忙；結果寫入 faOfflineRouteProfile 並併入排序。
+    async _ovTest(base, refresh, note) {
+        const modelId = 'qwen3-0.6b';
+        if (this._dlTask && this._dlTask.state === 'running') { await this._uiModal('已經有一個下載或實測在進行中，請看右下角的下載卡片。', [{ id: 'ok', label: '知道了', primary: true }]); return; }
+        let busy = {};
+        try { busy = await (await fetch(base + '/llama/busy')).json(); } catch (_) { busy = {}; }
+        if (busy.generating || busy.installing) { await this._uiModal('現在有生成或安裝正在進行，這次不測試（測量會被干擾）。請等它結束後再試。', [{ id: 'ok', label: '知道了', primary: true }]); return; }
+        const gpu = await this._nativeVendor(base);
+        const routes = ['ov-cpu'].concat(gpu.vendor === 'intel' ? ['ov-gpu'] : []);
+        const t = this._dlUse('測 OpenVINO（' + modelId + '）');
+        t.steps = routes.map((r) => ({ label: '實測 ' + r, status: 'waiting', detail: '' }));
+        t.progress = null; this._dlCardRender();
+        note.textContent = '實測中…（進度看右下角的下載卡片）';
+        const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
+        const nowIso = new Date().toISOString();
+        const measured = {}, rows = [];
+        for (let i = 0; i < routes.length; i++) {
+            const r = routes[i], s = t.steps[i];
+            if (t.cancelled) { s.status = 'skipped'; rows.push(r + '：未測（已停止）'); continue; }
+            s.status = 'running'; s.detail = '暖機＋三次計時'; this._dlCardRender();
+            try {
+                const m = await this._measureRoute(base, this._nativeRoute(r), modelId, messages);
+                measured[r] = Object.assign({}, m, { at: nowIso });
+                rows.push(r + '：通過　中位數 ' + m.tokS + ' tok/s（範圍 ' + m.min + '–' + m.max + '）　首 token 中位數 ' + (m.firstMs != null ? m.firstMs + ' ms' : '—') + (m.cold ? '　⚠ 冷啟動' : ''));
+                s.status = 'done'; s.detail = m.tokS + ' tok/s';
+            } catch (e) {
+                const mm = String((e && e.message) || e).slice(0, 200);
+                rows.push(r + '：失敗 — ' + mm);
+                s.status = 'failed'; s.detail = mm.slice(0, 120);
+            }
+            this._dlCardRender();
+        }
+        const ok = Object.keys(measured).length > 0;
+        if (ok) this._ovSaveProfile(gpu, measured);
+        const report = ['測 OpenVINO（' + nowIso + '）', ok ? '結果：已寫入設定（OpenVINO 已併入排序）' : '結果：沒有路線通過實測，設定沒有改動', '路線（暖機一次不計分，三次計時取中位數）：']
+            .concat(rows.map((x) => '• ' + x))
+            .concat(['環境：GPU ' + (gpu.gpuName || '未知') + (gpu.driver ? '　驅動 ' + gpu.driver : '')])
+            .join('\n');
+        t.progress = null;
+        t.state = ok ? 'done' : 'failed';
+        t.message = ok ? '已寫入設定' : '沒有路線通過';
+        t.result = report;
+        this._dlCardRender();
+        note.textContent = ok ? '實測完成，結果已寫入設定。' : '實測沒有通過，設定沒有改動。';
+        this._nativeSelfTestShow(report);
+        await refresh();
+    }
+    // 把 OpenVINO 實測併入 faOfflineRouteProfile：只沿用同一張顯示卡、設定沒過期的既有實測；排序＝實測由快到慢，沒測到的依原本順序放後面，網頁路線最後。
+    _ovSaveProfile(gpu, newMeasured) {
+        const nowIso = new Date().toISOString();
+        const prev = this._offlineProfile();
+        const fresh = !!(prev && prev.vendor === gpu.vendor && this._profFresh(prev));
+        const measured = Object.assign({}, fresh && prev.measured ? prev.measured : {}, newMeasured);
+        const native = (r) => !!this._nativeRoute(r) && (r !== 'llama-cuda' || !!gpu.cudaOk);
+        const byTok = Object.keys(measured).filter((r) => native(r) && measured[r] && measured[r].tokS != null).sort((a, b) => measured[b].tokS - measured[a].tokS);
+        const base = fresh ? prev.order : this._nativeChain(gpu.vendor, gpu.cudaOk);
+        const rest = base.filter((r) => native(r) && !(r in measured) && byTok.indexOf(r) < 0);
+        const order = byTok.concat(rest, ['web-webgpu', 'web-wasm']).filter((r, i, a) => a.indexOf(r) === i);
+        const prof = { vendor: gpu.vendor, order, fp: this._gpuFp(gpu), gpuName: gpu.gpuName || '', driver: gpu.driver || '', at: nowIso, battery: null, reason: '', measured: {} };
+        Object.keys(measured).forEach((r) => { const m = measured[r]; prof.measured[r] = { tokS: m.tokS, min: m.min, max: m.max, firstMs: m.firstMs, runs: m.runs, cold: !!m.cold, at: m.at || nowIso }; });
+        try { localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify(prof)); } catch (_) { /* 寫不進就不記 */ }
+        return order;
+    }
+    // 上次的 OpenVINO 實測（同一張顯示卡、設定沒過期才沿用）：「下載並測試」重跑時保留，不會被覆蓋掉。
+    _ovCarried(gpu) {
+        const out = {};
+        const p = this._offlineProfile();
+        if (!p || !p.measured || p.vendor !== gpu.vendor || !this._profFresh(p)) return out;
+        ['ov-cpu', 'ov-gpu'].forEach((r) => { const m = p.measured[r]; if (m && m.tokS != null) out[r] = m; });
+        return out;
     }
     // 第一次啟動（桌面版，只跑一次，localStorage faSelfTestFirstRunDone）：只偵測、記錄結果，不改使用者的順序設定。
     _maybeFirstRunSelfTest() {
@@ -164414,11 +164566,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 一條路線：暖機一次（4 tokens，不計分）→ 三次計時（32 tokens）→ 取中位數。
     async _measureRoute(base, R, modelId, messages) {
         const rid = () => 'st-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
-        const warm = await this._nativeSse(base + '/llama/generate', { requestId: rid(), modelId, variant: R.variant, messages, maxNewTokens: 4 });
+        // OpenVINO（R.kind==='ov'）走 /ov/generate（帶 device）；llama 走 /llama/generate（帶 variant）。
+        const gen = (n) => this._nativeSse(base + (R.kind === 'ov' ? '/ov/generate' : '/llama/generate'), Object.assign({ requestId: rid(), modelId, messages, maxNewTokens: n }, R.kind === 'ov' ? { device: R.device } : { variant: R.variant }));
+        const warm = await gen(4);
         if (!warm || !warm.ok) throw new Error((warm && warm.error) || '暖機生成失敗');
         const timed = [];
         for (let i = 0; i < 3; i++) {
-            const r = await this._nativeSse(base + '/llama/generate', { requestId: rid(), modelId, variant: R.variant, messages, maxNewTokens: 32 });
+            const r = await gen(32);
             if (!r || !r.ok) throw new Error((r && r.error) || '生成失敗');
             const bad = this._nativeValidate(r.text);
             if (bad) throw new Error(bad);
@@ -164529,7 +164683,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const battery = await this._batteryInfo();
         const measured = {}, failedR = {}, notes = [];
         const rows = [];
-        if (chain.indexOf('ov-cpu') >= 0 || chain.indexOf('ov-gpu') >= 0) rows.push('OpenVINO：未測（這次不下載）');
+        // OpenVINO：有上次的實測（同一張顯示卡、沒過期）就沿用並併入排序；沒有實測才印「未測」。
+        const ovCarry = this._ovCarried(gpu);
+        Object.assign(measured, ovCarry);
+        const ovRows = ['ov-cpu', 'ov-gpu'].filter((r) => chain.indexOf(r) >= 0 && ovCarry[r]).map((r) => r + '：沿用上次 OpenVINO 實測　中位數 ' + ovCarry[r].tokS + ' tok/s（' + (ovCarry[r].at || '') + '）');
+        if (ovRows.length) rows.push.apply(rows, ovRows);
+        else if (chain.indexOf('ov-cpu') >= 0 || chain.indexOf('ov-gpu') >= 0) rows.push(gpu.vendor === 'intel' ? 'OpenVINO：未測（需另外下載執行包；這次不下載）' : 'OpenVINO：未測（這台不是 Intel 顯示卡，OpenVINO 的 GPU 路線不適用；OpenVINO CPU 需另外下載，沒有實測，排序用預設順序）');
         const messages = [{ role: 'user', content: '台灣的首都是哪裡？' }];
         const prevProf = this._offlineProfile();
         for (const s of testSteps) {
@@ -164570,7 +164729,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 if (nativeOrder.indexOf(a) < nativeOrder.indexOf(b) && measured[b].tokS > measured[a].tokS) reasons.push(OFFLINE_ROUTE_LABEL[a] + ' 在這台比 ' + OFFLINE_ROUTE_LABEL[b] + ' 慢（' + measured[a].tokS + ' vs ' + measured[b].tokS + ' tok/s）');
             }));
             const prof = { vendor: gpu.vendor, order, fp, gpuName: gpu.gpuName || '', driver: gpu.driver || '', at: nowIso, battery, reason: reasons.join('；'), measured: {} };
-            okR.forEach((r) => { const m = measured[r]; prof.measured[r] = { tokS: m.tokS, min: m.min, max: m.max, firstMs: m.firstMs, runs: m.runs, cold: m.cold, at: nowIso }; });
+            okR.forEach((r) => { const m = measured[r]; prof.measured[r] = { tokS: m.tokS, min: m.min, max: m.max, firstMs: m.firstMs, runs: m.runs, cold: m.cold, at: m.at || nowIso }; });
             try { localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify(prof)); } catch (_) { /* 寫不進就不記 */ }
             profMsg = '已設定：' + order.map((r) => OFFLINE_ROUTE_LABEL[r]).join(' → ');
         }
