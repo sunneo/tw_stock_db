@@ -63,7 +63,7 @@ soffice --convert-to pdf（LibreOffice）：fa_docgen.install_soffice_redirect()
 - **尚未驗證**：
   - 網頁版真實 Pyodide 路徑（墊片在 `/fa_pybridge`、`_fa_pybridge.call` → `_pyBridgeDispatch`）。
   - 桌面版真實 Electron（檔案信箱路徑）。
-  - pptx、pdf 的中文疊字與圖片位置（需要看圖；本機沒有光柵化工具，pdf 要在瀏覽器開，pptx 要有 PowerPoint 或 LibreOffice 類工具）。
+  - 範圍已由領導縮小（2026-12-07）：只做網頁版 Pyodide 與桌面版把 build_report.py 原封不動跑通、產出檔存在、頁數對。中文視覺檢查不做，語言標記補 zh-TW 也不做，兩項都不記待辦。
   - 取得 `E:/Temp/fa-measure.lock` 的時機：截至本報告，鎖由 `video-report-inapp-desktop` 持有，按規則每 5 分鐘檢查一次，不搶。
 
 ## 6. 建置與嵌入注意
