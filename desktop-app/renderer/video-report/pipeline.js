@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const core = require('../../renderer/src/media/video_report_core.js');
+const core = require('./video_report_core.js');
 
 function run(cmd, args, opts) {
   const r = spawnSync(cmd, args, Object.assign({ encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, opts || {}));
@@ -33,7 +33,11 @@ function processVideo(video, outDir, base, opts) {
   const sceneTimes = core.parseSceneTimes(scene.stderr);
 
   const tJson = path.join(work, 'transcript.json');
-  run(o.python, ['-X', 'utf8', path.join(scriptDir, 'transcribe.py'), absVideo, tJson]);
+  const wh = o.whisper || {};
+  const whArgs = ['--model', wh.model || 'base', '--device', wh.device || 'auto', '--compute', wh.compute || 'auto', '--language', wh.language || 'auto'];
+  if (wh.noMultilingual) whArgs.push('--no-multilingual');
+  const tr0 = run(o.python, ['-X', 'utf8', path.join(scriptDir, 'transcribe.py'), absVideo, tJson].concat(whArgs));
+  if (o.onLog) o.onLog(String(tr0.stdout || '').trim().split(/\r?\n/).pop() || '');
   const tr = JSON.parse(fs.readFileSync(tJson, 'utf8'));
 
   const plan0 = core.buildPlan(sceneTimes, duration, tr.segments);

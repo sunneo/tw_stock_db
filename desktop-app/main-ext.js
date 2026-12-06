@@ -321,7 +321,10 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
       soffice: job.soffice || process.env.FA_VIDEO_REPORT_SOFFICE || "soffice",
     };
     await fs.writeFile(jobFile, JSON.stringify(payload), "utf8");
-    const runOne = nodePath.join(__dirname, "scripts", "video-report", "run-one.js");
+    // 腳本放在 renderer/video-report/（熱更新只會送 renderer/ 與頂層 .js）：有熱更新覆蓋就用覆蓋版，否則用安裝內建版
+    const overlayRunOne = nodePath.join(ctx.userDataDir(), "live-patch", "renderer", "video-report", "run-one.js");
+    const bundledRunOne = nodePath.join(__dirname, "renderer", "video-report", "run-one.js");
+    const runOne = require("fs").existsSync(overlayRunOne) ? overlayRunOne : bundledRunOne;
     try {
       return await new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [runOne, jobFile], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true });
