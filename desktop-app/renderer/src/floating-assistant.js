@@ -80967,6 +80967,38 @@ const WHISPER_STRIDE_LENGTH_S = 5;
 // Whisper模型的取樣率固定16kHz單聲道——_decodeAudioForWhisper一律把上傳的
 // 音訊重採樣成這個規格。
 const WHISPER_SAMPLE_RATE = 16000;
+// Whisper 整段推論搬進 Web Worker（見 docs/REPORT.vr-main-thread.md）：worker 內 import 同一個 transformers.js CDN 網址，
+// 自己載入 pipeline（同一份 Cache API 快取）；主執行緒只傳 PCM（複本，Transferable）與選項，收進度與結果。
+// 這段字串由 Blob 建成 module worker；建不起來（CSP／瀏覽器不支援）就退回主執行緒版，並在日誌講明。
+const WHISPER_WORKER_SRC = `
+let pipe = null;
+const post = (m, t) => self.postMessage(m, t || []);
+self.onmessage = async (ev) => {
+  const d = ev.data || {};
+  try {
+    if (d.type === 'load') {
+      const mod = await import(d.url);
+      const env = mod.env;
+      env.allowLocalModels = false;
+      env.useBrowserCache = true;
+      if (env.backends && env.backends.onnx && env.backends.onnx.wasm) env.backends.onnx.wasm.numThreads = (d.numThreads | 0) || 1;
+      pipe = await mod.pipeline('automatic-speech-recognition', d.modelId, {
+        device: d.device, dtype: d.dtype,
+        progress_callback: (p) => {
+          if (!p) return;
+          if (p.status === 'progress' && p.file && p.total) post({ type: 'progress', msg: '下載模型 ' + p.file + '：' + Math.round((p.loaded / p.total) * 100) + '%' });
+          else if (p.status === 'done' && p.file) post({ type: 'progress', msg: '模型檔案就緒：' + p.file });
+        },
+      });
+      post({ type: 'loaded' });
+    } else if (d.type === 'run') {
+      const out = await pipe(d.pcm, d.opts);
+      post({ type: 'result', id: d.id, out: { text: out && out.text, chunks: (out && out.chunks) || [] } });
+    }
+  } catch (e) {
+    post({ type: d.type === 'run' ? 'runError' : 'loadError', id: d.id, message: String((e && e.message) || e) });
+  }
+};`;
 // tw_stock_db客製: 2026-09-11——HuggingFace 抓不到（被擋/CDN 掛掉/離線）時的
 // 退路：從自家 repo 的 whisper-model-backup 分支抓同一份 q8 模型檔（大檔切成
 // 20MB 一份，見 web/tools/build-whisper-backup-branch.mjs 產生）。這裡列出
@@ -125004,7 +125036,28 @@ ${fnData.code}
     // （模型檔案本身也會被transformers.js/瀏覽器快取，換device重建也不會
     // 重新下載模型）。
     async _getWhisperTranscriber(device, onProgress) {
-        if (this._whisperTranscriber && this._whisperTranscriberDevice === device) return this._whisperTranscriber;
+        if (this._whisperTranscriber && this._whisperTranscriberDevice === device) {
+            if (this._whisperWorkerHolder) this._whisperWorkerHolder.onProgress = onProgress || null;
+            return this._whisperTranscriber;
+        }
+        // 先試 Worker 版（整段推論不在主執行緒）；建不起來或這次不適用就退回下面的主執行緒版。
+        if (!this._whisperWorkerFailed && this._whisperWorkerEligible(device)) {
+            try {
+                const w = await this._loadWhisperWorkerTranscriber(device, onProgress);
+                this._whisperTranscriber = w.fn; this._whisperTranscriberDevice = device; this._whisperWorkerHolder = w.holder;
+                this._whisperWorkerNote = 'Whisper 推論在 Web Worker 執行（' + (device === 'webgpu' ? 'WebGPU' : 'CPU') + '）';
+                return w.fn;
+            } catch (err) {
+                this._whisperWorkerFailed = true;
+                this._whisperWorkerNote = 'Whisper Worker 版建立失敗，退回主執行緒版：' + String((err && err.message) || err);
+                console.warn('[whisper] ' + this._whisperWorkerNote);
+                if (onProgress) { try { onProgress(this._whisperWorkerNote); } catch (_) { /* */ } }
+            }
+        } else if (!this._whisperWorkerFailed && typeof Worker === 'undefined') {
+            this._whisperWorkerNote = '瀏覽器沒有 Worker，Whisper 推論用主執行緒版';
+            console.warn('[whisper] ' + this._whisperWorkerNote);
+        }
+        this._whisperWorkerHolder = null;
         const mod = await this._ensureTransformersJsLoaded(device);
         const buildPipeline = () => mod.pipeline('automatic-speech-recognition', WHISPER_MODEL_ID, {
             device,
@@ -125041,6 +125094,57 @@ ${fnData.code}
         this._whisperTranscriberDevice = device;
         return transcriber;
     }
+    // Worker 版是否適用：原生編碼器路徑與 GPU 編碼器路徑都要直接拿 transformers.js 的 session（在主執行緒），那兩條照舊走主執行緒版。
+    _whisperWorkerEligible(device) {
+        try {
+            if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) return false;
+            if (device !== 'webgpu' && this._whisperGpuOn()) return false;
+            if (device !== 'webgpu' && typeof FaNativeOrt !== 'undefined' && this._nrOptIn() && this._nrAvailable() && FaNativeOrt.routed('whisper-base-encoder', (k) => localStorage.getItem(k)).native) return false;
+            return true;
+        } catch (_) { return false; }
+    }
+    // 在 module Worker 裡載入 transformers.js pipeline，回傳與主執行緒版同介面的 transcriber(pcm, opts)（回傳 {text, chunks}）。
+    // 建立失敗（Worker 建不起來、載入模型失敗）丟錯，由呼叫端退回主執行緒版。推論失敗會關掉 worker，下次重新載入。
+    async _loadWhisperWorkerTranscriber(device, onProgress) {
+        const rawUrl = device === 'webgpu' ? FA_ASSET_URLS.transformersJsWebGpu : FA_ASSET_URLS.transformersJs;
+        const url = new URL(rawUrl, (typeof location !== 'undefined' && location.href) || undefined).href;  // worker 內 import 要絕對網址
+        const numThreads = this._omThreadSupport().ok ? this._getWhisperWasmThreads() : 1;
+        const blobUrl = URL.createObjectURL(new Blob([WHISPER_WORKER_SRC], { type: 'text/javascript' }));
+        const holder = { onProgress: onProgress || null };
+        let worker;
+        try { worker = new Worker(blobUrl, { type: 'module' }); } catch (e) { URL.revokeObjectURL(blobUrl); throw e; }
+        const pending = new Map(); let seq = 0; let dead = null;
+        const failAll = (msg) => { if (!dead) dead = new Error(msg); pending.forEach((p) => p.reject(dead)); pending.clear(); };
+        const dispose = () => { try { worker.terminate(); } catch (_) { /* */ } try { URL.revokeObjectURL(blobUrl); } catch (_) { /* */ } failAll('Whisper Worker 已關閉'); };
+        worker.onerror = (ev) => failAll('Whisper Worker 錯誤：' + ((ev && ev.message) || 'unknown'));
+        worker.onmessageerror = () => failAll('Whisper Worker 訊息無法解析');
+        worker.onmessage = (ev) => {
+            const m = ev.data || {};
+            if (m.type === 'progress') { if (holder.onProgress) { try { holder.onProgress(m.msg); } catch (_) { /* */ } } return; }
+            const key = (m.type === 'loaded' || m.type === 'loadError') ? 'load' : m.id;
+            const p = pending.get(key); if (!p) return;
+            pending.delete(key);
+            if (m.type === 'loaded' || m.type === 'result') p.resolve(m.out);
+            else p.reject(new Error(m.message || 'Whisper Worker 錯誤'));
+        };
+        const call = (msg, transfer, key) => new Promise((resolve, reject) => {
+            if (dead) { reject(dead); return; }
+            pending.set(key, { resolve, reject });
+            worker.postMessage(msg, transfer || []);
+        });
+        try {
+            await call({ type: 'load', url, numThreads, modelId: WHISPER_MODEL_ID, device, dtype: WHISPER_DTYPE }, [], 'load');
+        } catch (e) { dispose(); throw e; }
+        const fn = async (pcm, opts) => {
+            const id = ++seq;
+            const copy = pcm.slice();   // 複本交給 worker（Transferable），呼叫端的 PCM 不被搬走
+            try { return await call({ type: 'run', id, pcm: copy, opts: opts || {} }, [copy.buffer], id); }
+            catch (e) { dispose(); throw e; }
+        };
+        fn.__faWorker = true;
+        return { fn: fn, holder: holder, dispose: dispose };
+    }
+
     // Whisper 編碼器的原生路徑（桌面版、啟用原生執行包、CPU 時）：把 transformers.js 的編碼器 session（transcriber.model.sessions.model）的 run 換成原生子程序，
     // 解碼器（逐字迴圈、KV 快取）維持網頁版。模型檔取自 transformers.js 已經放進瀏覽器快取的那一份（不另外下載），核對位元組數與 SHA-256 後寫進原生資料夾。
     // 原生第一次失敗就永久改回原本的網頁版 run，結果格式不變；不在註冊表或開關關閉時完全不碰（連信箱都不問）。
