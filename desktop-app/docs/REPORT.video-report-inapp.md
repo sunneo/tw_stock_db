@@ -79,3 +79,15 @@
 - 字體：微軟正黑體（與 pptxKit 既有預設相同）。
 - 長影片上限：不寫死數字，由實測後決定；未量前以參數傳入。
 - 風險：pptx／pdf 依賴 CDN（pptxgenjs、pdfmake、CJK 字型）。若要完全離線，需把這些檔放進 vendor 目錄，此為已知缺口，未處理。
+
+## 9. 進度回報（通知卡片）與其他長工作的現況
+
+- 影片報告的進度與結果一律走 fa.notify（通知卡片），不寫狀態列、不只印對話日誌。使用者硬性要求（2026-12-06）。
+- 本分支的轉接層：renderer/src/media/video_report_inapp_core.js 的 `makeRunNotifier(fa, opts)`。依 claude/notify-center-6bece5 的介面（docs/REPORT.notify-center.md 第二節）呼叫 `start`、`update`（每支一次：第幾支／總數／階段）、`setItem`、`finish`（附成功／失敗／跳過與檔案清單）、`fail`（附原因）。
+- **依賴**：claude/notify-center-6bece5 尚未合併到本分支。沒有 fa.notify 時丟錯，不退回舊輸出。單元測試用假的 fa.notify 驗證呼叫順序與內容，未對真實通知中心驗證。
+- 其他長工作目前的進度出口（摘自 claude/notify-center-6bece5 的 docs/REPORT.notify-center.md 第一節，未重新查證）：燒字幕、合成影片、語音輸入、批次分析、離線模型下載、離線訓練器整理，都是狀態列 `_log`；下載並測試用右下角單一卡片；訊息中心只綁訓練事件；/edit-video 有佇列但不是全域出口；音樂庫有自己的進度。統一方式由領導決定。
+
+## 10. 端到端狀態（未完成）
+
+- 指令→後端→通知卡片→輸出位置 的端到端實跑**尚未完成**：後端 runOne 的 inapp 流程還沒寫（見 docs/HANDOFF-video-report-inapp.md）。
+- 真桌面版與網頁版實跑：未做。`E:/Temp/fa-measure.lock` 由另一個 session（owner=local_49f6c57d…，video-report-nl）持有，依規定不刪鎖，本次沒有啟動真桌面版，也沒有量測。

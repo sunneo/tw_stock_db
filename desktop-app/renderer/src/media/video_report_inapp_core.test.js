@@ -93,21 +93,33 @@ check('checkDurationLimit：超過上限明確報錯；沒給上限不判斷', f
   assert.ok(bad.reason.indexOf('--backend python') >= 0, '要建議命令列版或遠端');
 });
 
-check('makeNotifier：沒有 fa.notify 時退回 log；有就用 start／update／finish', function () {
-  const logs = [];
-  const plain = C.makeNotifier(null, function (m) { logs.push(m); });
-  const id = plain.start('開始');
-  plain.update(id, '進度');
-  plain.finish(id, '完成');
-  assert.strictEqual(logs.length, 3);
+check('makeRunNotifier：沒有 fa.notify 就丟錯（不退回狀態列或日誌）', function () {
+  assert.throws(function () { C.makeRunNotifier(null, { total: 1 }); }, /通知中心未掛載/);
+  assert.throws(function () { C.makeRunNotifier({ notify: { start: function () {} } }, { total: 1 }); }, /通知中心未掛載/);
+});
 
+check('makeRunNotifier：依 notify-center 介面呼叫 start／update（每支一次階段）／setItem／finish／fail', function () {
   const calls = [];
-  const fa = { notify: { start: function (o) { calls.push(['start', o.title]); return 'N1'; }, update: function () { calls.push(['update']); }, finish: function () { calls.push(['finish']); } } };
-  const wired = C.makeNotifier(fa, function () {});
-  const id2 = wired.start('標題');
-  wired.update(id2, 'x', 0.5);
-  wired.finish(id2, 'y');
-  assert.deepStrictEqual(calls.map(function (c) { return c[0]; }), ['start', 'update', 'finish']);
+  const rec = function (name) { return function () { calls.push([name].concat(Array.from(arguments))); }; };
+  const fa = { notify: { start: rec('start'), update: rec('update'), setItem: rec('setItem'), finish: rec('finish'), fail: rec('fail') } };
+  const nt = C.makeRunNotifier(fa, { id: 'vr-1', title: '影片報告', total: 2, items: [{ key: 'a', label: 'a.mp4' }, { key: 'b', label: 'b.mp4' }] });
+  nt.begin();
+  nt.stage(1, 'transcribe', 'a');
+  nt.itemDone('a', 'ok', 'a.pptx');
+  nt.stage(2, 'pdf', 'b');
+  nt.itemDone('b', 'failed', '解碼失敗');
+  nt.finish(C.summarizeBatch([
+    { name: 'a.mp4', status: 'ok', files: [{ name: 'a.pptx', bytes: 1 }] },
+    { name: 'b.mp4', status: 'failed', reason: '解碼失敗' }
+  ], 'E:/out'));
+  assert.deepStrictEqual(calls.map(function (c) { return c[0]; }), ['start', 'update', 'setItem', 'setItem', 'update', 'setItem', 'setItem', 'finish']);
+  assert.strictEqual(calls[0][1].source, 'video-report');
+  assert.deepStrictEqual(calls[1][2].progress, { current: 0, total: 2 });
+  assert.strictEqual(calls[1][2].stage, '第 1/2 支 · 轉錄');
+  assert.strictEqual(calls[4][2].stage, '第 2/2 支 · 產 pdf');
+  assert.ok(calls[7][2].message.indexOf('成功 1，失敗 1，跳過 0') >= 0 && calls[7][2].message.indexOf('E:/out') >= 0);
+  nt.fail('x');
+  assert.deepStrictEqual(calls[calls.length - 1], ['fail', 'vr-1', 'x']);
 });
 
 console.log('全部 ' + n + ' 項通過');

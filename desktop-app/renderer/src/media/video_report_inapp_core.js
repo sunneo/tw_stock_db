@@ -151,29 +151,42 @@
     return { ok: true, reason: '' };
   }
 
-  // 通知轉接：fa.notify 的 start／update／finish 若存在就用，否則退回 log 訊息輸出。
-  // 回傳 { start(title), update(id, text, progress), finish(id, text) }；id 由 start 回傳。
-  function makeNotifier(fa, log) {
-    var out = typeof log === 'function' ? log : function () {};
+  // 通知卡片轉接（介面依 claude/notify-center-6bece5 的 REPORT.notify-center.md 第二節）：
+  //   fa.notify.start({ id, source, title, stage?, progress?:{current,total}, items?:[{key,label}], message? })
+  //   fa.notify.update(id, { stage?, message?, progress? })
+  //   fa.notify.setItem(id, key, { status:'queued'|'running'|'ok'|'failed'|'skipped', detail? })
+  //   fa.notify.finish(id, { message? })   fa.notify.fail(id, reason)
+  // 沒有 fa.notify 就丟錯，不退回狀態列或對話日誌（使用者明確要求：進度一律走通知卡片）。
+  // 每支影片一次階段更新（第幾支／總數／階段），結束附成功／失敗／跳過清單。
+  function makeRunNotifier(fa, opts) {
     var n = fa && fa.notify;
-    var canUse = n && typeof n.start === 'function' && typeof n.update === 'function' && typeof n.finish === 'function';
-    var seq = 0;
+    if (!n || typeof n.start !== 'function' || typeof n.update !== 'function' || typeof n.setItem !== 'function' ||
+        typeof n.finish !== 'function' || typeof n.fail !== 'function') {
+      throw new Error('通知中心未掛載（fa.notify 不存在），影片報告無法顯示進度卡片');
+    }
+    var o = opts || {};
+    var id = o.id || ('video-report-' + Date.now());
+    var total = Math.max(0, Number(o.total) || 0);
+    var items = (o.items || []).map(function (it) { return { key: it.key, label: it.label }; });
     return {
-      start: function (title) {
-        seq++;
-        var id = 'vr-' + seq;
-        if (canUse) { try { return n.start({ id: id, title: title }) || id; } catch (e) { /* 通知失敗不影響流程 */ } }
-        out('[影片報告] ' + title);
+      id: id,
+      begin: function () {
+        n.start({ id: id, source: 'video-report', title: o.title || '影片報告', progress: { current: 0, total: total }, items: items });
         return id;
       },
-      update: function (id, text, progress) {
-        if (canUse) { try { n.update(id, { text: text, progress: progress }); return; } catch (e) { /* ignore */ } }
-        out('[影片報告] ' + text);
+      // index：第幾支（從 1 起）；stage：STAGES 之一；key：該支影片的子項 key
+      stage: function (index, stage, key) {
+        n.update(id, { stage: progressMessage(index, total, stage), progress: { current: index - 1, total: total } });
+        if (key != null) n.setItem(id, key, { status: 'running', detail: STAGE_LABEL[stage] || stage });
       },
-      finish: function (id, text) {
-        if (canUse) { try { n.finish(id, { text: text }); return; } catch (e) { /* ignore */ } }
-        out('[影片報告] ' + text);
-      }
+      itemDone: function (key, status, detail) { n.setItem(id, key, { status: status, detail: detail || '' }); },
+      finish: function (batch) {
+        var s = batch || { total: 0, ok: 0, failed: [], skipped: [], files: [] };
+        var msg = '完成：成功 ' + s.ok + '，失敗 ' + s.failed.length + '，跳過 ' + s.skipped.length +
+          '，檔案 ' + s.files.length + ' 個' + (s.outDir ? '，輸出：' + s.outDir : '');
+        n.finish(id, { message: msg });
+      },
+      fail: function (reason) { n.fail(id, String(reason || '未知錯誤')); }
     };
   }
 
@@ -182,6 +195,6 @@
     MAX_SIZE: MAX_SIZE, MIN_SIZE: MIN_SIZE, BOX_W_PT: BOX_W_PT, BOX_H_PT: BOX_H_PT,
     resolveBackend: resolveBackend, textUnits: textUnits, blockHeightPt: blockHeightPt, fitSize: fitSize,
     splitPages: splitPages, expandSlides: expandSlides, summarizeBatch: summarizeBatch,
-    progressMessage: progressMessage, checkDurationLimit: checkDurationLimit, makeNotifier: makeNotifier
+    progressMessage: progressMessage, checkDurationLimit: checkDurationLimit, makeRunNotifier: makeRunNotifier
   };
 });
