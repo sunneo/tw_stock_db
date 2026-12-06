@@ -279,7 +279,7 @@
     var b = doc.createElement('button');
     b.className = 'fa-train-feedback';
     b.textContent = unread > 0 ? '訓練回報：' + unread + ' 則新訊息' : '訓練回報（已讀）';
-    b.setAttribute('aria-label', unread > 0 ? '訓練回報，未讀 ' + unread + ' 則，點開訊息中心' : '訓練回報，已讀，點開訊息中心');
+    b.setAttribute('aria-label', unread > 0 ? '訓練回報，未讀 ' + unread + ' 則，點開通知中心' : '訓練回報，已讀，點開通知中心');
     b.onclick = function () { if (typeof o.onOpen === 'function') o.onOpen(); };
     return b;
   }
@@ -661,7 +661,7 @@
     if (badge.style) badge.style.display = 'none';
     el.appendChild(icon);
     el.appendChild(badge);
-    el.setAttribute('aria-label', '訊息中心，未讀 0 則');
+    el.setAttribute('aria-label', '通知中心，未讀 0 則');
     return { el: el, badge: badge };
   }
   function updateBell(bell, unread) {
@@ -669,7 +669,7 @@
     var text = badgeText(n);
     bell.badge.textContent = text;
     if (bell.badge.style) bell.badge.style.display = text ? '' : 'none';
-    bell.el.setAttribute('aria-label', '訊息中心，未讀 ' + n + ' 則');
+    bell.el.setAttribute('aria-label', '通知中心，未讀 ' + n + ' 則');
   }
 
   // ── 背景工作（第 6 項）：轉接層。服務介面：list()／status(id)／cancel(id)，回傳值或 Promise 皆可。
@@ -851,10 +851,10 @@
     var overlay = mk('div', 'fa-msgd-overlay');
     css(overlay, 'position:fixed; left:0; top:0; right:0; bottom:0; display:none; align-items:center; justify-content:center; z-index:2147483200;');
     var dlg = mk('div', 'fa-msgd');
-    dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); dlg.setAttribute('aria-label', '訊息中心：全部訊息'); dlg.tabIndex = -1;
+    dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); dlg.setAttribute('aria-label', '訓練回報：全部訊息'); dlg.tabIndex = -1;
     css(dlg, 'position:relative; width:min(1100px, 92vw); height:min(720px, 86vh); min-width:640px; min-height:420px; display:flex; flex-direction:column; overflow:hidden; resize:both; border-radius:10px;');
     var title = mk('div', 'fa-msgd-title');
-    var titleText = mk('span', null, '訊息中心：全部訊息');
+    var titleText = mk('span', null, '訓練回報：全部訊息');
     var closeBtn = mk('button', 'fa-msgd-close', '×');
     closeBtn.setAttribute('aria-label', '關閉');
     title.appendChild(titleText); title.appendChild(closeBtn);
@@ -1237,7 +1237,7 @@
     root.className = 'fa-msgc';
     if (root.style) root.style.display = 'none';
     var head = doc.createElement('div'); head.className = 'fa-msgc-head';
-    var title = doc.createElement('span'); title.textContent = '訊息中心';
+    var title = doc.createElement('span'); title.textContent = '訓練回報';
     var markAll = doc.createElement('button'); markAll.className = 'fa-msgc-markall'; markAll.textContent = '全部已讀';
     head.appendChild(title); head.appendChild(markAll);
     var listBox = doc.createElement('div'); listBox.className = 'fa-msgc-list';

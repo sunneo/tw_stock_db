@@ -86,10 +86,9 @@ t('U2 樣式表：沒有寫死的顏色（#hex、rgb()）；紅圈用警示色�
   assert.ok(/\.fa-train-feedback\{[^}]*background:var\(--fa-msg-chip-bg\)/.test(css), '折疊鈕沒有用晶片的底色變數');
 });
 
-t('U3 FA 原始碼的接線區塊：元件的 cssText 沒有寫死顏色', function () {
+t('U3 FA 原始碼的接線區塊：內嵌的 cssText 沒有寫死顏色（訊息中心已併入通知中心，接線區塊不再自己畫面板）', function () {
   var region = src.slice(WIRE_A, WIRE_B);
   var cssTexts = region.match(/style\.cssText\s*=\s*'[^']*'/g) || [];
-  assert.ok(cssTexts.length >= 3, '找不到 cssText：' + cssTexts.length);
   cssTexts.forEach(function (c) {
     assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(c) && !/rgba?\(/.test(c) && !/background\s*:/.test(c) && !/color\s*:/.test(c), '內嵌了顏色：' + c.slice(0, 80));
   });
@@ -180,7 +179,7 @@ t('L2 小鈴鐺：固定寬度、焦點框只在鍵盤焦點時顯示（index.ht
   var html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
   assert.ok(/#topbar \.fa-msg-bell:focus-visible \{ outline: 2px solid var\(--fa-msg-acc, #2f81f7\);/.test(html));
   assert.ok(/#topbar \.fa-msg-bell:focus \{ outline: none; \}/.test(html), '滑鼠點了仍有黃色焦點框');
-  assert.ok(/width:38px; box-sizing:border-box;/.test(src.slice(WIRE_A, WIRE_B)), '鈴鐺沒有固定寬度');
+  assert.ok(!/renderBell\(document\)/.test(src.slice(WIRE_A, WIRE_B)), '訊息中心不應再建鈴鐺（只留通知中心的鈴鐺）');
 });
 
 var pass0 = 0;
