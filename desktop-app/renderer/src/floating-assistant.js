@@ -1780,8 +1780,9 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     media_av: {
         enabled: true,
         label: '影音處理（逐字稿／擷取聲音／燒字幕／動畫版影片／語音合成）',
-        toolNames: ['transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
+        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
         systemPrompt: '你是一個專門處理影片/音檔的子任務助理。能做的事：\n' +
+            '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式），背景批次執行\n' +
             '- transcribe_media：語音轉逐字稿（中文為預設語言，不做語言自動偵測；會產生一個.srt字幕檔）\n' +
             '- extract_audio：把音軌抽成音檔（預設MP3省空間）\n' +
             '- burn_subtitles：把字幕「燒進原本的影片」輸出新MP4（字幕來源可以是字幕檔或留空自動先轉逐字稿）\n' +
@@ -46809,6 +46810,7 @@ const holder = {};
     const SEED_ALIASES = {
         text_to_speech: '念出來 唸出來 讀出來 朗讀 配音 發音 說話 講出來 念給我聽 語音 聲音 tts read aloud speak',
         transcribe_media: '逐字稿 聽寫 字幕檔 語音轉文字 轉錄 聽打 轉成文字 stt',
+        video_report: '影片轉逐字稿 逐字稿報告 關鍵影格 影格 簡報 投影片 pptx 文件 docx word pdf 批次 資料夾 存取點 整理成報告 做成報告 逐字稿投影片報告',
         extract_audio: '抽出聲音 取出音訊 影片轉mp3 擷取聲音 提取音軌',
         concat_audio: '接音檔 合併音檔 串接聲音',
         burn_subtitles: '燒字幕 硬字幕 字幕壓進影片 加字幕',
@@ -113464,6 +113466,310 @@ const OFFLINE_ELIGIBLE = {
 };
 // 更新後（live update）主程式模組要重啟才生效；代理若還是舊版，就只能請使用者完全重開。
 const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）';
+// ==== VIDEO-REPORT-BEGIN（由 scripts/embed-video-report.js 從 renderer/src/media 原樣嵌入，改來源後重跑）====
+// video_report_batch_core.js — 「影片→逐字稿投影片報告」批次工具的純函式部分（無 I/O，node 可測）。
+// 與 I/O 無關的決定都在這裡：影片副檔名、輸入列舉的過濾、輸出格式判讀（關鍵字規則）、續跑判斷、逐檔獨立的批次迴圈。
+// 實際讀寫由呼叫端的 adapter 做（命令列用本機檔案；桌面版用存取點的 handle）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportBatch = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var VIDEO_EXT = ['mp4', 'mkv', 'mov', 'webm', 'avi'];
+  // 列舉時略過的資料夾（與 fap_list_files 的 FaFapOverview.shouldSkip 同方向；這裡給命令列用）
+  var SKIP_DIRS = ['.git', 'node_modules', '.venv', '__pycache__'];
+  var DEFAULT_OUT_NAME = '逐字稿投影片報告';
+  var ALL_FORMATS = ['pptx', 'docx', 'pdf'];
+
+  function extOf(name) { var b = String(name).split(/[\\\/]/).pop(); var i = b.lastIndexOf('.'); return i > 0 ? b.slice(i + 1).toLowerCase() : ''; }
+  function isVideoName(name) { return VIDEO_EXT.indexOf(extOf(name)) >= 0; }
+  function baseName(name) { var b = String(name).split(/[\\\/]/).pop(); var i = b.lastIndexOf('.'); return i > 0 ? b.slice(0, i) : b; }
+
+  // 格式判讀（程式關鍵字規則，不靠模型）。回傳 {formats:[...], explicit:boolean}。
+  // pptx：pptx／ppt／簡報／投影片／slides／powerpoint；docx：docx／word／文件；pdf：pdf。
+  // 沒有任何一個關鍵字 → 三個都產（explicit:false）。
+  var FORMAT_RULES = [
+    { fmt: 'pptx', re: /pptx|powerpoint|\bppt\b|簡報|投影片|slides?/i },
+    { fmt: 'docx', re: /docx|\bword\b|文件|文檔|文稿/i },
+    { fmt: 'pdf', re: /\bpdf\b/i }
+  ];
+  function parseFormats(prompt) {
+    var text = String(prompt || ''), got = [];
+    FORMAT_RULES.forEach(function (r) { if (r.re.test(text)) got.push(r.fmt); });
+    if (!got.length) return { formats: ALL_FORMATS.slice(), explicit: false };
+    return { formats: ALL_FORMATS.filter(function (f) { return got.indexOf(f) >= 0; }), explicit: true };
+  }
+
+  // 要真的產出哪些檔：pdf 一律由 pptx 轉出，所以要 pdf 就必須先產 pptx。
+  // keepIntermediate（預設 true）：只為了 pdf 而產的 pptx 是否保留在輸出資料夾。
+  // 回傳 {build:{pptx,docx,pdf} 要產的, deliver:[輸出資料夾裡要有的格式], pptxOnlyForPdf, pptxKept}
+  function planOutputs(formats, keepIntermediate) {
+    var keep = keepIntermediate !== false;
+    var wantPptx = formats.indexOf('pptx') >= 0, wantDocx = formats.indexOf('docx') >= 0, wantPdf = formats.indexOf('pdf') >= 0;
+    var pptxOnlyForPdf = wantPdf && !wantPptx;
+    var build = { pptx: wantPptx || wantPdf, docx: wantDocx, pdf: wantPdf };
+    var deliver = ALL_FORMATS.filter(function (f) {
+      if (f === 'pptx') return wantPptx || (pptxOnlyForPdf && keep);
+      return formats.indexOf(f) >= 0;
+    });
+    return { build: build, deliver: deliver, pptxOnlyForPdf: pptxOnlyForPdf, pptxKept: pptxOnlyForPdf && keep };
+  }
+
+  // 列舉結果過濾：entries = [{ rel:'相對路徑', name, type:'file'|'directory' }]。
+  // recursive=false 只看第一層；略過 SKIP_DIRS；略過輸出資料夾本身（outRel 是相對路徑，例如 '逐字稿投影片報告'）。
+  function selectVideos(entries, opts) {
+    var o = opts || {}, recursive = !!o.recursive, outRel = o.outRel ? String(o.outRel).replace(/\\/g, '/') : '';
+    var out = [];
+    (entries || []).forEach(function (e) {
+      var rel = String(e.rel || e.name).replace(/\\/g, '/');
+      var parts = rel.split('/');
+      if (parts.some(function (p) { return SKIP_DIRS.indexOf(p) >= 0; })) return;
+      if (outRel && (rel === outRel || rel.indexOf(outRel + '/') === 0)) return;
+      if (e.type !== 'file') return;
+      if (!recursive && parts.length > 1) return;
+      if (!isVideoName(e.name)) return;
+      out.push({ rel: rel, name: e.name });
+    });
+    out.sort(function (a, b) { return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0; });
+    return out;
+  }
+
+  // 續跑判斷：needed 是要交付的檔名清單（例如 ['X.pptx','X.docx','X.pdf']）；
+  // sizes 是 {檔名: 位元組數}（不存在就不給或給 undefined）。全部都在且大於 0 才算完成。
+  function isComplete(baseName, neededFormats, sizes) {
+    var s = sizes || {};
+    var ok = neededFormats.length > 0;
+    neededFormats.forEach(function (f) { if (!(s[baseName + '.' + f] > 0)) ok = false; });
+    return ok;
+  }
+
+  // 批次迴圈：逐檔獨立。run(item) 回傳 Promise；單檔失敗只記錄，不影響其他檔。
+  // items = [{ rel, name, skipReason? }]；skipReason 有值＝直接列為跳過（例如已完成）。
+  async function runBatch(items, run, onProgress) {
+    var summary = { ok: [], failed: [], skipped: [] }, total = (items || []).length;
+    for (var i = 0; i < total; i++) {
+      var it = items[i], tag = '[' + (i + 1) + '/' + total + ']';
+      if (it.skipReason) { summary.skipped.push({ name: it.name, reason: it.skipReason }); if (onProgress) onProgress(tag + ' 跳過 ' + it.name + '：' + it.skipReason); continue; }
+      if (onProgress) onProgress(tag + ' 開始 ' + it.name);
+      try {
+        var r = await run(it);
+        summary.ok.push({ name: it.name, result: r });
+        if (onProgress) onProgress(tag + ' 完成 ' + it.name);
+      } catch (e) {
+        var msg = String((e && e.message) || e);
+        summary.failed.push({ name: it.name, error: msg });
+        if (onProgress) onProgress(tag + ' 失敗 ' + it.name + '：' + msg);
+      }
+    }
+    return summary;
+  }
+
+  function formatSummary(summary) {
+    var lines = ['成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、跳過 ' + summary.skipped.length];
+    summary.ok.forEach(function (x) { lines.push('  ✔ ' + x.name); });
+    summary.skipped.forEach(function (x) { lines.push('  ⏭ ' + x.name + '（' + x.reason + '）'); });
+    summary.failed.forEach(function (x) { lines.push('  ✘ ' + x.name + '：' + x.error); });
+    return lines.join('\n');
+  }
+
+  return {
+    VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
+    isVideoName: isVideoName, baseName: baseName, extOf: extOf,
+    parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
+    isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary
+  };
+});
+
+// video_report_fap_core.js — 「影片→逐字稿投影片報告」批次在桌面版存取點（fap）上的執行邏輯。
+// 純函式＋依賴注入：所有存取點與檔案的實際讀寫、權限查詢、ffmpeg／python 流程都由應用程式傳進來
+// （deps），這裡只決定「要處理哪些檔、要不要略過、寫到哪裡、失敗怎麼記」。
+// deps（全部非同步，除了 parseRef／join／pathOf）：
+//   parseRef(ref) → {fapIdOrLabel, path}          （同 _parseFapRef）
+//   resolveRec(label) → rec                        （同 _resolveFapAccessPoint；rec.label、rec.realPathHint）
+//   queryPerm(rec, mode) → 'granted'|'prompt'|'denied'（不跳授權框）
+//   listDir(ref) → {entries:[{name,type}]}         （同 _fapListFiles(ref,{depth:1})：已略過 .git、node_modules 等）
+//   readFile(ref) → {size, arrayBuffer()}           （讀取一個檔案；不存在就丟錯）
+//   statFile(ref) → 位元組數（不存在回 0）
+//   writeFile(ref, base64)                          （寫入一個檔案；走 createWritable）
+//   localStat(path) → {size}|null                   （桌面版 rawfs.stat）
+//   stageFile(path, base64)                         （寫到本機暫存路徑）
+//   readLocalBase64(path) → base64                  （讀本機檔）
+//   removeLocal(path)                               （刪本機暫存資料夾）
+//   runPipeline({video, outDir, base, work, deliver, build, pptxKept, ...}) → {files:{pptx?,docx?,pdf?}}
+//   join(a, b) → 路徑
+//   log(text)                                       （逐檔進度，一行一則）
+// 規則：輸出資料夾由存取點決定；寫入只走 fap 的寫入通道；輸出存取點不可寫就明確丟錯，不會改寫到別處。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_batch_core.js'));
+  else root.FaVideoReportFap = factory(root.FaVideoReportBatch);
+})(typeof self !== 'undefined' ? self : this, function (B) {
+  'use strict';
+
+  var OUT_DIR_NAME = B.DEFAULT_OUT_NAME;
+
+  function trimSlash(s) { return String(s || '').replace(/^\/+|\/+$/g, ''); }
+  function parentRef(ref, parseRef) {
+    var p = parseRef(ref), parts = trimSlash(p.path).split('/').filter(Boolean);
+    parts.pop();
+    return 'fap:' + p.fapIdOrLabel + (parts.length ? '/' + parts.join('/') : '');
+  }
+  function childRef(ref, name, parseRef) {
+    var p = parseRef(ref), base = trimSlash(p.path);
+    return 'fap:' + p.fapIdOrLabel + '/' + (base ? base + '/' : '') + name;
+  }
+  // 輸出資料夾是否位於輸入資料夾底下，回傳相對路徑（否則 ''）
+  function relUnder(outPath, inPath) {
+    var o = trimSlash(outPath), i = trimSlash(inPath);
+    if (!i) return o;
+    if (o === i) return '';
+    return o.indexOf(i + '/') === 0 ? o.slice(i.length + 1) : '';
+  }
+
+  // 遞迴列舉：每層都呼叫 listDir（＝fap_list_files 的同一段列舉與略過規則），不另寫掃描。
+  async function listTree(deps, ref, recursive, prefix, out, depth) {
+    var got = await deps.listDir(ref);
+    var entries = (got && got.entries) || [];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i], rel = prefix ? prefix + '/' + e.name : e.name;
+      out.push({ rel: rel, name: e.name, type: e.type === 'directory' ? 'directory' : 'file', ref: childRef(ref, e.name, deps.parseRef) });
+      if (recursive && e.type === 'directory' && depth < 8) await listTree(deps, childRef(ref, e.name, deps.parseRef), true, rel, out, depth + 1);
+    }
+    return out;
+  }
+
+  function assertPerm(deps, rec, mode, what) {
+    return deps.queryPerm(rec, mode).then(function (perm) {
+      if (perm !== 'granted') {
+        var how = mode === 'readwrite' ? '不可寫入' : '不可讀取';
+        throw new Error('存取點「' + rec.label + '」' + how + '（目前權限：' + perm + '），' + what + '。不會改寫到別處，請到存取點設定重新授權後再試。');
+      }
+    });
+  }
+
+  // o: { inputs:[ref...], output?:ref, prompt?:string, recursive?:bool, force?:bool, python?, soffice? }
+  // 回傳 { summary:{ok,failed,skipped}, outputRef, formats }
+  // 同步檢查（工具回傳「已開始」之前做完）：輸入存在、可讀、輸出存取點可寫、唯讀就報錯。
+  // 回傳 {outRef, plan, queue, opts}；任何檢查不過就丟錯，錯誤直接給呼叫者。
+  async function prepare(deps, o) {
+    var inputs = (o && o.inputs) || [];
+    if (!inputs.length) throw new Error('沒有給輸入（單檔、多檔或資料夾，格式 fap:名稱/路徑）');
+    var pf = B.parseFormats(o.prompt || '');
+    var plan = B.planOutputs(pf.formats, o.keepPptx !== false);
+
+    // 1. 解析輸入：每個輸入是資料夾還是檔案（listDir 失敗就當檔案）
+    var sources = [];
+    for (var a = 0; a < inputs.length; a++) {
+      var ref = String(inputs[a]);
+      var p = deps.parseRef(ref);
+      var rec = await deps.resolveRec(p.fapIdOrLabel);
+      await assertPerm(deps, rec, 'read', '無法讀取來源');
+      var isDir = true, listed = null;
+      try { listed = await deps.listDir(ref); } catch (_) { isDir = false; }
+      if (!isDir) {
+        try { await deps.readFile(ref); }
+        catch (e) { throw new Error('找不到或無法讀取：' + ref + '（' + String((e && e.message) || e) + '）'); }
+      }
+      sources.push({ ref: ref, rec: rec, parsed: p, isDir: isDir, listed: listed });
+    }
+
+    // 2. 輸出存取點（必須可寫）
+    var first = sources[0];
+    var outRef = o.output ? String(o.output) : (first.isDir ? childRef(first.ref, OUT_DIR_NAME, deps.parseRef) : childRef(parentRef(first.ref, deps.parseRef), OUT_DIR_NAME, deps.parseRef));
+    var outP = deps.parseRef(outRef);
+    var outRec = await deps.resolveRec(outP.fapIdOrLabel);
+    await assertPerm(deps, outRec, 'readwrite', '無法寫入輸出資料夾');
+
+    // 3. 展開成影片清單（資料夾遞迴或第一層；檔案直接收）
+    var items = [];
+    for (var s = 0; s < sources.length; s++) {
+      var src = sources[s];
+      if (src.isDir) {
+        var entries = await listTree(deps, src.ref, !!o.recursive, '', [], 1);
+        var outRel = relUnder(outP.path, src.parsed.path);
+        if (outP.fapIdOrLabel !== src.parsed.fapIdOrLabel) outRel = '';
+        B.selectVideos(entries, { recursive: !!o.recursive, outRel: outRel }).forEach(function (v) {
+          var found = entries.filter(function (x) { return x.rel === v.rel; })[0];
+          items.push({ name: v.name, rel: v.rel, ref: found ? found.ref : childRef(src.ref, v.rel, deps.parseRef), inRec: src.rec, inLabel: src.rec.label });
+        });
+      } else {
+        var nm = src.parsed.path.split('/').filter(Boolean).pop() || src.ref;
+        if (!B.isVideoName(nm)) throw new Error('不是影片副檔名（mp4／mkv／mov／webm／avi）：' + nm);
+        items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec });
+      }
+    }
+    if (!items.length) throw new Error('輸入裡沒有影片（支援 mp4／mkv／mov／webm／avi）');
+
+    // 4. 續跑判斷＋逐檔執行（逐檔獨立，失敗只記錄）
+    var queue = [];
+    for (var q = 0; q < items.length; q++) {
+      var it = items[q];
+      if (it.error) { queue.push({ name: it.name, skipReason: null, _err: it.error }); continue; }
+      var base = it.rel.replace(/\.[^./\\]+$/, '').split('/').join(' - ');
+      it.base = base;
+      var skip = null;
+      if (!o.force) {
+        var sizes = {};
+        for (var d = 0; d < plan.deliver.length; d++) {
+          var f = plan.deliver[d];
+          sizes[base + '.' + f] = await deps.statFile(childRef(outRef, base + '.' + f, deps.parseRef));
+        }
+        if (B.isComplete(base, plan.deliver, sizes)) skip = '已完成（續跑：' + plan.deliver.join('、') + ' 都在）';
+      }
+      queue.push({ name: it.name, skipReason: skip, item: it });
+    }
+
+    return { outRef: outRef, plan: plan, queue: queue, opts: o };
+  }
+
+  // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
+  async function execute(deps, prep) {
+    var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
+    var counter = 0;
+    var summary = await B.runBatch(queue, async function (q2) {
+      if (q2._err) throw new Error(q2._err);
+      var item = q2.item, n = ++counter;
+      var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
+      try {
+        // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
+        var videoPath = null;
+        var f0 = await deps.readFile(item.ref);
+        var hint = item.inRec.realPathHint ? String(item.inRec.realPathHint).replace(/[\\\/]+$/, '') : '';
+        if (hint) {
+          var hintPath = hint + '/' + item.rel;
+          var st = await deps.localStat(hintPath);
+          if (st && st.size === f0.size) videoPath = hintPath;
+        }
+        if (!videoPath) {
+          videoPath = deps.join(work, 'src-' + item.name);
+          var bytes = await f0.arrayBuffer();
+          await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
+        }
+        var res = await deps.runPipeline({ video: videoPath, outDir: deps.join(work, 'out'), base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
+        // 輸出：每個要交付的檔走存取點的寫入通道
+        for (var k = 0; k < plan.deliver.length; k++) {
+          var fmt = plan.deliver[k], local = res.files && res.files[fmt];
+          if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
+          var b64 = await deps.readLocalBase64(local);
+          await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
+        }
+        return { files: plan.deliver.slice() };
+      } finally {
+        try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }
+      }
+    }, function (line) { if (deps.log) deps.log(line); });
+
+    return summary;
+  }
+
+  async function run(deps, o) {
+    var prep = await prepare(deps, o);
+    var summary = await execute(deps, prep);
+    return { summary: summary, outputRef: prep.outRef, formats: prep.plan.deliver };
+  }
+
+  return { run: run, prepare: prepare, execute: execute, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
+});
+// ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
     // tw_stock_db客製: 2026-08-28使用者要求——讓host頁面能在`new FloatingAssistant()`
     // 之前，把PPT/PDF/markdown渲染用到的外部函式庫網址（pptxgenjs/pdfmake/
@@ -118781,6 +119087,44 @@ ${fnData.code}
             { type: 'object', properties: { session: { type: 'string', description: '工作階段 id（不給就用最近一個）' }, ops: { type: 'array', items: { type: 'object' }, description: '編修指令' }, model_jsonl_read: { type: 'boolean', description: '把模型攤平成 JSONL 讀（levels 只攤前幾層、path 往下鑽某個節點）' }, levels: { type: 'number' }, path: { type: 'string', description: 'model_jsonl_read：要往下鑽的節點（JSON Pointer，例如 /classes）' }, model_jsonl: { type: 'array', items: { type: 'string' }, description: '整份模型的 JSONL 行（必須全部展開）；還原後取代目前的模型' }, next: { type: 'boolean', description: '小窗口分段寫：只回程式算出的下一格（焦點標頭、兄弟的命名、答法範例）；一次只做這一格' }, queue: { type: 'boolean', description: '套完 ops 後自動附上下一格（next_unit）；每次只回這一格的 ops，直到 done' }, auto_fix: { type: 'boolean', description: '讓程式找問題、小模型挑修法' }, use_model: { type: 'boolean', description: 'false＝不問模型，全用程式的預設修法' } } }
         );
         // domain-gated 工具（registerOptional）：不出現在根層級的工具清單（不佔每一輪的 context），一般 AI 要用時透過 delegate_to_subagent 進 file_analysis／media_av domain 才看得到；離線訓練器規則與 /media-image-to-pdf 則直接呼叫。
+        registerOptional('video_report',
+            '把影片（單檔、多檔或資料夾）做成「逐字稿＋關鍵影格」報告：每支影片各產 .pptx（每張投影片＝一個關鍵影格＋該段逐字稿）、.docx（逐字稿全文＋影格穿插、含時間戳）、.pdf（由 pptx 轉出，頁數＝投影片數）。使用者說「影片轉逐字稿」「關鍵影格」「簡報」「文件」「pdf」「批次」「資料夾」「存取點」都指這個工具。來源與輸出都可以是存取點（fap:名稱/路徑）。逐字稿用離線 Whisper。背景執行、逐檔回報進度，完成後列出成功／失敗／跳過清單。' +
+            '【輸入】inputs：fap:名稱/路徑 的陣列（單檔、多檔或資料夾都可以）。資料夾預設只掃第一層；recursive:true 才遞迴。只收 mp4／mkv／mov／webm／avi。\n' +
+            '【輸出】output：要寫入的 fap:名稱/路徑。不給＝輸入資料夾底下的「逐字稿投影片報告」。輸出存取點必須可寫入；唯讀會明確報錯，不會改寫到別處。\n' +
+            '【格式】prompt：把使用者原話放進來，程式依關鍵字判讀（pptx／ppt／簡報／投影片；docx／word／文件；pdf）。都沒提就三個都產。只要 pdf 會先產 pptx 並保留。\n' +
+            '【續跑】輸出的檔案都在且大於 0 就跳過；force:true 才重做。\n' +
+            '【執行】背景執行，立刻回傳；逐檔進度與最後清單顯示在對話日誌，不要重複呼叫。',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                const inputs = (Array.isArray(parsed.inputs) ? parsed.inputs : (parsed.input ? [parsed.input] : [])).map(String).filter(Boolean);
+                if (!inputs.length) return JSON.stringify({ ok: false, error: '缺少輸入：給 inputs（fap:名稱/路徑 的陣列，單檔、多檔或資料夾）' });
+                if (!window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
+                    return JSON.stringify({ ok: false, error: '影片報告只能在桌面版執行（需要本機 ffmpeg 與 Python 通道）' });
+                }
+                let workRoot = '';
+                try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
+                const opts = { inputs: inputs, output: parsed.output ? String(parsed.output) : '', prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot };
+                const deps = this._videoReportFapDeps();
+                // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
+                let prep;
+                try { prep = await window.FaVideoReportFap.prepare(deps, opts); }
+                catch (e) { return JSON.stringify({ ok: false, error: String((e && e.message) || e) }); }
+                const todo = prep.queue.filter((q) => !q.skipReason).length, skipped = prep.queue.length - todo;
+                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + prep.outRef + '；逐檔進度會顯示在這裡。');
+                window.FaVideoReportFap.execute(deps, prep).then((r) => {
+                    this._log('🎬 影片報告完成（輸出到 ' + prep.outRef + '）\n' + window.FaVideoReportBatch.formatSummary(r));
+                }).catch((e) => this._log('🎬 影片報告失敗：' + String((e && e.message) || e)));
+                return JSON.stringify({ ok: true, started: true, output: prep.outRef, to_process: todo, skipped: skipped, formats: prep.plan.deliver, note: '已通過輸入與輸出檢查，在背景轉換；逐檔進度與清單會顯示在對話日誌。' });
+            },
+            { type: 'object', properties: {
+                inputs: { type: 'array', items: { type: 'string' }, description: 'fap:名稱/路徑 的陣列（單檔、多檔或資料夾）' },
+                output: { type: 'string', description: '（選填）輸出的 fap:名稱/路徑；不給＝輸入資料夾底下的「逐字稿投影片報告」' },
+                prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
+                recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
+                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
+            }, required: ['inputs'] }
+        );
         registerOptional('images_to_pdf',
             '把圖片合成一份PDF：可以指定順序，每一頁可以縮放、旋轉、做影像處理（灰階、影像強化、色調強化、減少色彩、高斯模糊、馬賽克…）。純本地、不經過AI、幾秒完成。使用者說「圖片轉PDF／合併成PDF／縮放到A4／旋轉／灰階／影像強化／減色／模糊／馬賽克」就直接用這個，不要自己寫Python（沙盒裡沒有Pillow，裝不起來）、也不要用ImageMagick。\n' +
             '【最簡單】不給任何參數＝這個對話附加的全部圖片，依檔名的數字順序（1_、2_…10_，不是上傳順序）一張一頁。\n' +
@@ -167905,6 +168249,36 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const blob = await new Promise((res) => c.toBlob(res, fmt === 'png' ? 'image/png' : 'image/jpeg', quality)); c.width = c.height = 0;
         if (!blob) throw new Error('圖片編碼失敗'); return new Uint8Array(await blob.arrayBuffer());
     }
+    // 影片報告（video_report）用的存取點依賴：解析、權限、列舉都用既有的 fap 函式；寫入走 fap 的寫入通道；ffmpeg／Python 走 fa:videoReport:run。
+    _videoReportFapDeps() {
+        const me = this;
+        const rawfs = window.desktopAPI.rawfs, vr = window.desktopAPI.videoReport;
+        const toBytes = (b64) => { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
+        const toB64 = (buf) => { const u8 = new Uint8Array(buf); let out = ''; for (let i = 0; i < u8.length; i += 0x8000) out += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(out); };
+        const fileOf = async (ref, mode) => { const { dirHandle, filename } = await me._resolveFapFileParent(ref, { mode }); const fh = await dirHandle.getFileHandle(filename); return fh.getFile(); };
+        return {
+            parseRef: (ref) => me._parseFapRef(ref),
+            resolveRec: (label) => me._resolveFapAccessPoint(label),
+            queryPerm: (rec, mode) => rec.handle.queryPermission({ mode: mode === 'readwrite' ? 'readwrite' : 'read' }),
+            listDir: (ref) => me._fapListFiles(ref, { depth: 1 }),
+            readFile: (ref) => fileOf(ref, 'read'),
+            statFile: async (ref) => { try { return (await fileOf(ref, 'read')).size; } catch (_) { return 0; } },
+            writeFile: async (ref, b64) => {
+                const { dirHandle, filename } = await me._resolveFapFileParent(ref, { mode: 'readwrite', create: true });
+                const fh = await dirHandle.getFileHandle(filename, { create: true });
+                const w = await fh.createWritable(); await w.write(toBytes(b64)); await w.close();
+            },
+            localStat: async (p) => { try { const st = await rawfs.stat(p); return st && st.isFile ? { size: st.size } : null; } catch (_) { return null; } },
+            stageFile: (p, b64) => rawfs.writeFile(p, { base64: b64 }),
+            readLocalBase64: async (p) => (await rawfs.readFile(p, 'base64')).base64,
+            removeLocal: (p) => rawfs.remove(p, true),
+            bytesToBase64: toB64,
+            join: (a, b) => String(a).replace(/[\\\/]+$/, '') + '/' + b,
+            runPipeline: (job) => vr.run(job),
+            log: (t) => me._log('🎬 ' + t),
+        };
+    }
+
     async _imagesToPdfAdvanced(spec, onProgress) {
         spec = spec || {}; const say = (m) => { if (onProgress) onProgress(m); };
         // 1) 先驗證：全域處理、每一頁的處理、頁面大小——有錯一次講完，什麼都不做

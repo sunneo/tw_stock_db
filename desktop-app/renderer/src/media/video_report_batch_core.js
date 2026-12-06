@@ -1,0 +1,112 @@
+// video_report_batch_core.js — 「影片→逐字稿投影片報告」批次工具的純函式部分（無 I/O，node 可測）。
+// 與 I/O 無關的決定都在這裡：影片副檔名、輸入列舉的過濾、輸出格式判讀（關鍵字規則）、續跑判斷、逐檔獨立的批次迴圈。
+// 實際讀寫由呼叫端的 adapter 做（命令列用本機檔案；桌面版用存取點的 handle）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportBatch = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var VIDEO_EXT = ['mp4', 'mkv', 'mov', 'webm', 'avi'];
+  // 列舉時略過的資料夾（與 fap_list_files 的 FaFapOverview.shouldSkip 同方向；這裡給命令列用）
+  var SKIP_DIRS = ['.git', 'node_modules', '.venv', '__pycache__'];
+  var DEFAULT_OUT_NAME = '逐字稿投影片報告';
+  var ALL_FORMATS = ['pptx', 'docx', 'pdf'];
+
+  function extOf(name) { var b = String(name).split(/[\\\/]/).pop(); var i = b.lastIndexOf('.'); return i > 0 ? b.slice(i + 1).toLowerCase() : ''; }
+  function isVideoName(name) { return VIDEO_EXT.indexOf(extOf(name)) >= 0; }
+  function baseName(name) { var b = String(name).split(/[\\\/]/).pop(); var i = b.lastIndexOf('.'); return i > 0 ? b.slice(0, i) : b; }
+
+  // 格式判讀（程式關鍵字規則，不靠模型）。回傳 {formats:[...], explicit:boolean}。
+  // pptx：pptx／ppt／簡報／投影片／slides／powerpoint；docx：docx／word／文件；pdf：pdf。
+  // 沒有任何一個關鍵字 → 三個都產（explicit:false）。
+  var FORMAT_RULES = [
+    { fmt: 'pptx', re: /pptx|powerpoint|\bppt\b|簡報|投影片|slides?/i },
+    { fmt: 'docx', re: /docx|\bword\b|文件|文檔|文稿/i },
+    { fmt: 'pdf', re: /\bpdf\b/i }
+  ];
+  function parseFormats(prompt) {
+    var text = String(prompt || ''), got = [];
+    FORMAT_RULES.forEach(function (r) { if (r.re.test(text)) got.push(r.fmt); });
+    if (!got.length) return { formats: ALL_FORMATS.slice(), explicit: false };
+    return { formats: ALL_FORMATS.filter(function (f) { return got.indexOf(f) >= 0; }), explicit: true };
+  }
+
+  // 要真的產出哪些檔：pdf 一律由 pptx 轉出，所以要 pdf 就必須先產 pptx。
+  // keepIntermediate（預設 true）：只為了 pdf 而產的 pptx 是否保留在輸出資料夾。
+  // 回傳 {build:{pptx,docx,pdf} 要產的, deliver:[輸出資料夾裡要有的格式], pptxOnlyForPdf, pptxKept}
+  function planOutputs(formats, keepIntermediate) {
+    var keep = keepIntermediate !== false;
+    var wantPptx = formats.indexOf('pptx') >= 0, wantDocx = formats.indexOf('docx') >= 0, wantPdf = formats.indexOf('pdf') >= 0;
+    var pptxOnlyForPdf = wantPdf && !wantPptx;
+    var build = { pptx: wantPptx || wantPdf, docx: wantDocx, pdf: wantPdf };
+    var deliver = ALL_FORMATS.filter(function (f) {
+      if (f === 'pptx') return wantPptx || (pptxOnlyForPdf && keep);
+      return formats.indexOf(f) >= 0;
+    });
+    return { build: build, deliver: deliver, pptxOnlyForPdf: pptxOnlyForPdf, pptxKept: pptxOnlyForPdf && keep };
+  }
+
+  // 列舉結果過濾：entries = [{ rel:'相對路徑', name, type:'file'|'directory' }]。
+  // recursive=false 只看第一層；略過 SKIP_DIRS；略過輸出資料夾本身（outRel 是相對路徑，例如 '逐字稿投影片報告'）。
+  function selectVideos(entries, opts) {
+    var o = opts || {}, recursive = !!o.recursive, outRel = o.outRel ? String(o.outRel).replace(/\\/g, '/') : '';
+    var out = [];
+    (entries || []).forEach(function (e) {
+      var rel = String(e.rel || e.name).replace(/\\/g, '/');
+      var parts = rel.split('/');
+      if (parts.some(function (p) { return SKIP_DIRS.indexOf(p) >= 0; })) return;
+      if (outRel && (rel === outRel || rel.indexOf(outRel + '/') === 0)) return;
+      if (e.type !== 'file') return;
+      if (!recursive && parts.length > 1) return;
+      if (!isVideoName(e.name)) return;
+      out.push({ rel: rel, name: e.name });
+    });
+    out.sort(function (a, b) { return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0; });
+    return out;
+  }
+
+  // 續跑判斷：needed 是要交付的檔名清單（例如 ['X.pptx','X.docx','X.pdf']）；
+  // sizes 是 {檔名: 位元組數}（不存在就不給或給 undefined）。全部都在且大於 0 才算完成。
+  function isComplete(baseName, neededFormats, sizes) {
+    var s = sizes || {};
+    var ok = neededFormats.length > 0;
+    neededFormats.forEach(function (f) { if (!(s[baseName + '.' + f] > 0)) ok = false; });
+    return ok;
+  }
+
+  // 批次迴圈：逐檔獨立。run(item) 回傳 Promise；單檔失敗只記錄，不影響其他檔。
+  // items = [{ rel, name, skipReason? }]；skipReason 有值＝直接列為跳過（例如已完成）。
+  async function runBatch(items, run, onProgress) {
+    var summary = { ok: [], failed: [], skipped: [] }, total = (items || []).length;
+    for (var i = 0; i < total; i++) {
+      var it = items[i], tag = '[' + (i + 1) + '/' + total + ']';
+      if (it.skipReason) { summary.skipped.push({ name: it.name, reason: it.skipReason }); if (onProgress) onProgress(tag + ' 跳過 ' + it.name + '：' + it.skipReason); continue; }
+      if (onProgress) onProgress(tag + ' 開始 ' + it.name);
+      try {
+        var r = await run(it);
+        summary.ok.push({ name: it.name, result: r });
+        if (onProgress) onProgress(tag + ' 完成 ' + it.name);
+      } catch (e) {
+        var msg = String((e && e.message) || e);
+        summary.failed.push({ name: it.name, error: msg });
+        if (onProgress) onProgress(tag + ' 失敗 ' + it.name + '：' + msg);
+      }
+    }
+    return summary;
+  }
+
+  function formatSummary(summary) {
+    var lines = ['成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、跳過 ' + summary.skipped.length];
+    summary.ok.forEach(function (x) { lines.push('  ✔ ' + x.name); });
+    summary.skipped.forEach(function (x) { lines.push('  ⏭ ' + x.name + '（' + x.reason + '）'); });
+    summary.failed.forEach(function (x) { lines.push('  ✘ ' + x.name + '：' + x.error); });
+    return lines.join('\n');
+  }
+
+  return {
+    VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
+    isVideoName: isVideoName, baseName: baseName, extOf: extOf,
+    parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
+    isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary
+  };
+});
