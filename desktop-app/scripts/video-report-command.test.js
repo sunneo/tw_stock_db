@@ -71,13 +71,12 @@ test('假完成修正：結束訊息一律由 buildRunResult 產生，舊的「�
   assert.ok(tool.indexOf("'no-videos' : 'error'") >= 0, '0 支影片沒有獨立狀態');
 });
 
-test('網頁版：指令與工具一開始就用固定說明結束（不走完流程）', function () {
+test('網頁版：指令不再一律要求桌面版（內建後端網頁版可跑；守衛是 FaVideoReportInapp／FaVideoReportFap）', function () {
   const cmdStart = src.indexOf('async _handleMediaTranscribeVideosCommand(');
   const body = src.slice(cmdStart, cmdStart + 800);
-  assert.ok(body.indexOf('DESKTOP_REQUIRED') >= 0, '指令沒有桌面版檢查的固定說明');
-  assert.ok(body.indexOf("window.desktopAPI") >= 0);
-  const toolStart = src.indexOf("registerOptional('video_report',");
-  assert.ok(src.slice(toolStart, toolStart + 9000).indexOf("status: 'no-desktop'") >= 0, '工具沒有網頁版的狀態');
+  assert.ok(body.indexOf('DESKTOP_REQUIRED') < 0, '指令仍然一律要求桌面版（與內建後端網頁版衝突）');
+  assert.ok(body.indexOf('FaVideoReportInapp') >= 0, '指令沒有檢查內建後端模組');
+  assert.ok(body.indexOf('FaVideoReportFap') >= 0, '指令沒有檢查 fap 模組');
 });
 
 test('存取點名稱：用資料夾名，重名加序號，結束時說明「已建立存取點 X → Y」', function () {

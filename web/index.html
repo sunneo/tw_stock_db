@@ -12498,6 +12498,8 @@ function renderAiTab() {
     // 快照值不會跟著換，動態沿用才不會遇到這個問題），所以刻意不在這裡傳
     // 這個選項。
   }).setSystemPrompt(AI_SYSTEM_PROMPT);
+  // 通知中心（鈴鐺＋卡片）：桌面版 bootstrap.js 有掛，網頁版原本沒掛，影片報告等長工作的進度卡片會退回狀態列。
+  if (typeof window.FaNotifyMount === 'function') window.FaNotifyMount(aiConsoleInstance);
   registerAiCapabilities(aiConsoleInstance);
   registerAiSlashCommands(aiConsoleInstance);
   aiConsoleInstance.toggleWindow();

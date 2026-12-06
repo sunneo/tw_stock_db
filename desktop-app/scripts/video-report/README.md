@@ -1,6 +1,8 @@
 # 影片報告（命令列）：影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf
 
-每支影片產出三個同名檔（pdf 由 pptx 經 LibreOffice 轉出，頁數＝投影片數）。
+每支影片產出三個同名檔（pdf 與 pptx 的頁數＝投影片數）。
+
+**後端（2026-12-06 起）**：桌面版與網頁版的斜線指令預設用**應用程式內建後端**（`backend: inapp`）——內建 Whisper 轉逐字稿、瀏覽器取影格、內建 pptxgenjs／docgen／pdfmake 產檔。**不需要 Python，也不需要 LibreOffice**。下面以 Python 與 LibreOffice 為主的流程（本節以後的內容，以及命令列 `scripts/video-report.js`）是進階選項，只有明確指定 `backend: python` 才會用。內建後端目前的限制見 `docs/REPORT.video-report-inapp.md`（長影片上限與分段解碼尚未定案）。
 入口是 `scripts/video-report.js`；單檔流程的原始碼在 `renderer/video-report/pipeline.js`。建置時 `build-assistant.js` 會把它產生成根目錄的扁平副本 `video-report-pipeline.js`（連同 `video-report-core.js`、`video-report-py.js`），桌面版主行程用的是這些根目錄檔（子資料夾的 .js 不會熱更新，所以要扁平）。不要手改根目錄副本。
 
 ## 0a. 桌面版斜線指令 `/media-transcribe-videos`

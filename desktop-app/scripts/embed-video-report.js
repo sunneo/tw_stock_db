@@ -8,7 +8,18 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const SRC_FILES = ['renderer/src/media/video_report_batch_core.js', 'renderer/src/media/video_report_fap_core.js'];
+// 順序有依賴：video_report_core（關鍵影格與逐字稿分配，內建後端用）最先；inapp_run 依賴 inapp_core；
+// 內建後端的三種產生器（inapp_render）獨立。
+const SRC_FILES = [
+  'renderer/video-report/video_report_core.js',
+  'renderer/src/media/video_report_batch_core.js',
+  'renderer/src/media/video_report_fap_core.js',
+  'renderer/src/media/video_report_inapp_core.js',
+  'renderer/src/media/video_report_inapp_run.js',
+  'renderer/src/media/video_report_docgen_host.js',
+  'renderer/src/docgen/docgen_office.js',
+  'renderer/src/media/video_report_inapp_render.js',
+];
 const TARGET = path.join(ROOT, 'renderer', 'src', 'floating-assistant.js');
 const BEGIN = '// ==== VIDEO-REPORT-BEGIN（由 scripts/embed-video-report.js 從 renderer/src/media 原樣嵌入，改來源後重跑）====';
 const END = '// ==== VIDEO-REPORT-END ====';

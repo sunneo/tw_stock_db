@@ -5272,6 +5272,583 @@ const FA_TRAIN_FB_SRC = "// 訓練結果 → AI 對話的回饋器（純函式�
     };
 })();
 /* TRAINFB-WIRE-END */
+/* NOTIFY-BEGIN */
+// 通知中心（設計：desktop-app/docs/REPORT.notify-center.md；來源在 renderer/src/notify/，由 scripts/embed-notify.js 嵌入，改來源後重跑）
+const FaNotifyCore = (function () {
+const holder = {};
+(function (module, self) {
+// notify_core.js — 通知中心的純函式核心（不碰 DOM、不做 I/O；node 與瀏覽器都能跑）。
+// 設計與查證結果見 desktop-app/docs/REPORT.notify-center.md。
+//
+// 一筆通知 = 一個長時間工作（例如「影片報告」批次）。同一個工作用同一個 id 反覆更新，不會一直新增。
+//   var n = FaNotifyCore.create({ now?, store?, max? })   // store = { load() -> array|null, save(array) }（可省）
+//   n.start({ id, source, title, progress?:{current,total}, message?, items?:[{key,label}], actions?:[{id,label,run}] }) -> id
+//   n.update(id, { message?, progress?, items? })          // items: 只更新有給 key 的子項（不存在就新增）
+//   n.setItem(id, key, { status, detail? })               // status: ok | failed | skipped | running | queued
+//   n.finish(id, { message? })    n.fail(id, reason)    n.cancel(id, message?)
+//   n.markRead(id) / n.markRead()   n.clear({ finishedOnly? })   n.remove(id)
+//   n.list() -> 最新在前的複本    n.get(id)    n.unreadCount()    n.summary(id)    n.estimateRemainingMs(id)
+//   n.invokeAction(id, actionId) -> 呼叫來源提供的 run（重新載入後 run 不在了，回 {ok:false}）
+//   n.subscribe(fn) -> 取消訂閱函式（每次變動都同步通知；畫面端自己節流）
+//
+// 狀態：queued -> running -> done | failed | canceled ；重新載入時仍是 queued／running 的會變成 interrupted（不自動續跑）。
+// 保留上限 max（預設 100）：超過時先丟最舊的「已結束」項目，進行中的永遠不丟。
+// 子項統計：summary() 回傳 {total, ok, failed, skipped, running, queued}。
+// 預估剩餘時間：只看已結束子項的實際耗時平均；樣本數 < MIN_SAMPLES（3）就回 null，不猜。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyCore = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var DEFAULT_MAX = 100, MIN_SAMPLES = 3;
+  var FINAL = { done: 1, failed: 1, canceled: 1, interrupted: 1 };
+  var SUB_STATUS = { queued: 1, running: 1, ok: 1, failed: 1, skipped: 1 };
+  var NOT_RUNNING = { queued: 1, running: 1 };
+
+  function str(v) { return v == null ? '' : String(v); }
+  function copyItem(it) {
+    return JSON.parse(JSON.stringify(it, function (k, v) { return k === 'run' ? undefined : v; }));
+  }
+
+  function create(opts) {
+    var o = opts || {};
+    var now = typeof o.now === 'function' ? o.now : function () { return Date.now(); };
+    var store = o.store || null;
+    var max = o.max > 0 ? Math.floor(o.max) : DEFAULT_MAX;
+    var items = [];           // 最舊在前；list() 會反過來
+    var handlers = Object.create(null);  // itemId -> { actionId -> run }（不存進 store）
+    var listeners = [];
+
+    function find(id) { for (var i = 0; i < items.length; i++) { if (items[i].id === id) { return items[i]; } } return null; }
+    function emit() {
+      if (store && typeof store.save === 'function') { try { store.save(items.map(copyItem)); } catch (e) { /* 存不下就算了，記憶體中仍可用 */ } }
+      listeners.slice().forEach(function (fn) { try { fn(); } catch (e) { /* 監聽者自己的錯誤不影響核心 */ } });
+    }
+    function trim() {
+      while (items.length > max) {
+        var idx = -1;
+        for (var i = 0; i < items.length; i++) { if (FINAL[items[i].status]) { idx = i; break; } }
+        if (idx < 0) { break; }  // 全部都還在進行中：不丟任何一筆
+        handlers[items[idx].id] = undefined; items.splice(idx, 1);
+      }
+    }
+    function touch(it) { it.updatedAt = now(); }
+    function mkSub(s) {
+      var st = SUB_STATUS[s.status] ? s.status : 'queued';
+      return { key: str(s.key), label: str(s.label), status: st, detail: str(s.detail), startedAt: null, endedAt: null };
+    }
+    function setSubStatus(sub, status, detail) {
+      var t = now();
+      if (status === 'running' && sub.startedAt == null) { sub.startedAt = t; }
+      if (status === 'ok' || status === 'failed' || status === 'skipped') {
+        if (sub.startedAt == null) { sub.startedAt = t; }
+        sub.endedAt = t;
+      }
+      if (status === 'queued' || status === 'running') { sub.endedAt = null; }
+      sub.status = status;
+      if (detail !== undefined) { sub.detail = str(detail); }
+    }
+    function applyProgress(it, p) {
+      if (!p || typeof p !== 'object') { return; }
+      if (p.current != null) { it.progress.current = Math.max(0, +p.current || 0); }
+      if (p.total != null) { it.progress.total = Math.max(0, +p.total || 0); }
+    }
+    function mergeItems(it, list) {
+      (Array.isArray(list) ? list : []).forEach(function (s) {
+        if (!s || typeof s !== 'object') { return; }
+        var key = str(s.key);
+        var sub = it.items.filter(function (x) { return x.key === key; })[0];
+        if (!sub) { sub = mkSub({ key: key, label: s.label != null ? s.label : key }); it.items.push(sub); }
+        if (s.label != null) { sub.label = str(s.label); }
+        if (s.status) { setSubStatus(sub, SUB_STATUS[s.status] ? s.status : sub.status, s.detail); }
+        else if (s.detail !== undefined) { sub.detail = str(s.detail); }
+      });
+      if (it.items.length && it.progress.total === 0) { it.progress.total = it.items.length; }
+    }
+
+    // 重新載入：進行中的變成中斷（不續跑）
+    function restore(list) {
+      items = [];
+      (Array.isArray(list) ? list : []).forEach(function (raw) {
+        if (!raw || typeof raw !== 'object' || !raw.id) { return; }
+        var it = copyItem(raw);
+        it.items = Array.isArray(it.items) ? it.items : [];
+        it.progress = it.progress || { current: 0, total: 0 };
+        it.actions = Array.isArray(it.actions) ? it.actions : [];
+        it.read = !!it.read;
+        if (NOT_RUNNING[it.status]) {
+          it.status = 'interrupted'; it.message = '中斷（頁面重新載入，未續跑）'; it.endedAt = it.endedAt || now();
+          it.items.forEach(function (s) { if (s.status === 'running' || s.status === 'queued') { s.status = 'failed'; s.detail = s.detail || '中斷'; s.endedAt = s.endedAt || now(); } });
+          it.read = false;
+        }
+        items.push(it);
+      });
+      trim();
+    }
+    if (store && typeof store.load === 'function') {
+      var loaded = null;
+      try { loaded = store.load(); } catch (e) { loaded = null; }
+      restore(loaded);
+    }
+
+    function start(spec) {
+      var s = spec || {};
+      var id = str(s.id) || ('n' + Math.random().toString(36).slice(2, 10));
+      var existing = find(id);
+      if (existing) {  // 同一個工作：更新同一筆
+        if (s.title != null) { existing.title = str(s.title); }
+        if (s.message != null) { existing.message = str(s.message); }
+        if (s.stage != null) { existing.stage = str(s.stage); }
+        if (!FINAL[existing.status] && existing.status !== 'running') { existing.status = 'running'; }
+        applyProgress(existing, s.progress);
+        mergeItems(existing, s.items);
+        if (Array.isArray(s.actions)) { setActions(existing, s.actions); }
+        touch(existing); emit(); return id;
+      }
+      var it = {
+        id: id, source: str(s.source), title: str(s.title), status: s.queued ? 'queued' : 'running',
+        message: str(s.message), stage: str(s.stage), progress: { current: 0, total: 0 }, items: [], actions: [],
+        createdAt: now(), startedAt: now(), endedAt: null, updatedAt: now(), read: false
+      };
+      applyProgress(it, s.progress);
+      mergeItems(it, s.items);
+      setActions(it, s.actions);
+      items.push(it); trim(); emit(); return id;
+    }
+    function setActions(it, list) {
+      handlers[it.id] = Object.create(null);
+      it.actions = (Array.isArray(list) ? list : []).filter(function (a) { return a && a.id; }).map(function (a) {
+        if (typeof a.run === 'function') { handlers[it.id][str(a.id)] = a.run; }
+        return { id: str(a.id), label: str(a.label || a.id) };
+      });
+    }
+    function update(id, p) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      var s = p || {};
+      if (s.message != null) { it.message = str(s.message); }
+      if (s.stage != null) { it.stage = str(s.stage); }
+      if (s.title != null) { it.title = str(s.title); }
+      if (it.status === 'queued' && (s.progress || s.items)) { it.status = 'running'; it.startedAt = it.startedAt || now(); }
+      applyProgress(it, s.progress); mergeItems(it, s.items);
+      touch(it); emit(); return true;
+    }
+    function setItem(id, key, p) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      mergeItems(it, [{ key: key, status: p && p.status, detail: p && p.detail, label: p && p.label }]);
+      touch(it); emit(); return true;
+    }
+    function settle(id, status, message) {
+      var it = find(id); if (!it || FINAL[it.status]) { return false; }
+      it.status = status; it.endedAt = now(); touch(it);
+      if (message != null) { it.message = str(message); }
+      it.progress.current = status === 'done' ? Math.max(it.progress.current, it.progress.total) : it.progress.current;
+      it.items.forEach(function (s) { if (s.status === 'running' || s.status === 'queued') { setSubStatus(s, 'skipped', s.detail || '工作結束時未執行'); } });
+      it.read = false;
+      trim(); emit(); return true;
+    }
+    function finish(id, p) { return settle(id, 'done', p && p.message); }
+    function fail(id, reason) { return settle(id, 'failed', str(reason) || '失敗（原因未知）'); }
+    function cancel(id, message) { return settle(id, 'canceled', message != null ? message : '已取消'); }
+
+    function markRead(id) {
+      if (id == null) { items.forEach(function (it) { it.read = true; }); emit(); return true; }
+      var it = find(id); if (!it) { return false; }
+      it.read = true; emit(); return true;
+    }
+    function remove(id) {
+      var it = find(id); if (!it || NOT_RUNNING[it.status]) { return false; }
+      items = items.filter(function (x) { return x !== it; }); delete handlers[id]; emit(); return true;
+    }
+    function clear(p) {
+      var finishedOnly = !p || p.finishedOnly !== false;
+      items = items.filter(function (it) {
+        var drop = finishedOnly ? !!FINAL[it.status] : !NOT_RUNNING[it.status] || !!FINAL[it.status];
+        if (drop) { delete handlers[it.id]; }
+        return !drop;
+      });
+      emit();
+    }
+    function invokeAction(id, actionId) {
+      var it = find(id); if (!it) { return { ok: false, error: '找不到這筆通知' }; }
+      var run = handlers[id] && handlers[id][str(actionId)];
+      if (typeof run !== 'function') { return { ok: false, error: '這個動作在本次執行中已不可用（重新載入後來源需重新提供）' }; }
+      try { return { ok: true, result: run(copyItem(it)) }; } catch (e) { return { ok: false, error: str((e && e.message) || e) }; }
+    }
+
+    function summary(id) {
+      var it = find(id); if (!it) { return null; }
+      var out = { total: it.items.length, ok: 0, failed: 0, skipped: 0, running: 0, queued: 0 };
+      it.items.forEach(function (s) { out[s.status] = (out[s.status] || 0) + 1; });
+      return out;
+    }
+    function percent(it) {
+      if (!it.progress.total) { return null; }
+      return Math.min(100, Math.round((it.progress.current / it.progress.total) * 100));
+    }
+    // 只用已結束子項的實際耗時；樣本數不足回 null（畫面就不顯示）
+    function estimateRemainingMs(id) {
+      var it = find(id); if (!it || FINAL[it.status]) { return null; }
+      var samples = [];
+      items.forEach(function (x) {
+        x.items.forEach(function (s) {
+          if ((s.status === 'ok' || s.status === 'failed') && s.startedAt != null && s.endedAt != null && s.endedAt >= s.startedAt) {
+            samples.push(s.endedAt - s.startedAt);
+          }
+        });
+      });
+      if (samples.length < MIN_SAMPLES) { return null; }
+      var avg = samples.reduce(function (a, b) { return a + b; }, 0) / samples.length;
+      var left = it.progress.total ? Math.max(0, it.progress.total - it.progress.current) : it.items.filter(function (s) { return s.status === 'queued' || s.status === 'running'; }).length;
+      return Math.round(avg * left);
+    }
+    function unreadCount() { return items.filter(function (it) { return FINAL[it.status] && !it.read; }).length; }
+    function list() { return items.slice().reverse().map(copyItem); }
+    function get(id) { var it = find(id); return it ? copyItem(it) : null; }
+    function subscribe(fn) {
+      if (typeof fn !== 'function') { return function () {}; }
+      listeners.push(fn);
+      return function () { listeners = listeners.filter(function (x) { return x !== fn; }); };
+    }
+
+    return {
+      start: start, update: update, setItem: setItem, finish: finish, fail: fail, cancel: cancel,
+      markRead: markRead, remove: remove, clear: clear, list: list, get: get,
+      unreadCount: unreadCount, summary: summary, percent: function (id) { var it = find(id); return it ? percent(it) : null; },
+      estimateRemainingMs: estimateRemainingMs, invokeAction: invokeAction, subscribe: subscribe,
+      restore: restore, MAX: max
+    };
+  }
+
+  return { create: create, DEFAULT_MAX: DEFAULT_MAX, MIN_SAMPLES: MIN_SAMPLES };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyCore;
+})();
+const FaNotifyUi = (function () {
+const holder = {};
+(function (module, self) {
+// notify_ui.js — 通知中心的畫面（鈴鐺＋面板）與系統通知橋接。依賴 FaNotifyCore（notify_core.js）。
+// 設計見 desktop-app/docs/REPORT.notify-center.md。
+//   var ui = FaNotifyUi.mount({ core: n, doc: document, desktop: window.desktopAPI, hostEl: 頂列元素（可省，省略就固定在右上角）, dev: false })
+//   ui.bell（DOM）、ui.panel（DOM）、ui.open()、ui.close()、ui.isOpen()、ui.destroy()
+// 畫面更新節流：每 250 毫秒最多重畫一次（進度一直來也不會卡住頁面）。
+// 子項清單：一次只建 SUB_PAGE（50）筆，按「載入更多」才加，850 項也不會一次建立全部節點。
+// 系統通知：只在視窗不在前景時、工作完成或失敗才送。桌面版走 desktopAPI.notify（主行程，見 main-ext.js）；
+//   網頁版退路是瀏覽器 Notification API，且只在使用者已經授權時才用，本程式不主動要求授權。
+//   使用者可在面板底部關掉「系統通知」（存在 localStorage，預設開）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyUi = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var SUB_PAGE = 50, THROTTLE_MS = 250, KEY_SYS = 'fa_notify_system';
+  var STATE_TXT = { queued: '排隊中', running: '進行中', done: '完成', failed: '失敗', canceled: '已取消', interrupted: '中斷' };
+  var SUB_ICON = { queued: '○', running: '◐', ok: '✓', failed: '✗', skipped: '–' };
+
+  function fmtMs(ms) {
+    if (ms == null) { return ''; }
+    var s = Math.max(1, Math.round(ms / 1000));
+    if (s < 60) { return s + ' 秒'; }
+    var m = Math.floor(s / 60); s = s % 60;
+    if (m < 60) { return m + ' 分 ' + s + ' 秒'; }
+    return Math.floor(m / 60) + ' 小時 ' + (m % 60) + ' 分';
+  }
+  function el(doc, tag, text, css) {
+    var x = doc.createElement(tag);
+    if (text != null) { x.textContent = String(text); }
+    if (css) { x.style.cssText = css; }
+    return x;
+  }
+  function systemOn(storage) {
+    try { return !storage || storage.getItem(KEY_SYS) !== '0'; } catch (_) { return true; }
+  }
+
+  function mount(opts) {
+    var o = opts || {};
+    var core = o.core, doc = o.doc || (typeof document !== 'undefined' ? document : null);
+    if (!core || !doc) { throw new Error('FaNotifyUi.mount 需要 core 與 doc'); }
+    var desktop = o.desktop || null, storage = o.storage || null;
+    var open = false, pending = false, lastRender = 0, timer = null, subLimit = Object.create(null);
+    var expanded = Object.create(null);
+    var bell = el(doc, 'button', '通知');
+    bell.type = 'button'; bell.title = '通知中心';
+    bell.setAttribute('aria-label', '通知中心');
+    bell.style.cssText = 'position:relative; flex:0 0 auto; white-space:nowrap; min-width:38px; height:32px; box-sizing:border-box; padding:0 8px; cursor:pointer;';
+    var badge = el(doc, 'span', '', 'position:absolute; top:-6px; right:-6px; min-width:16px; height:16px; line-height:16px; padding:0 4px; border-radius:8px; background:#d93025; color:#fff; font:11px sans-serif; text-align:center; display:none;');
+    bell.appendChild(badge);
+    var panel = el(doc, 'div', null, 'display:none; position:fixed; width:min(480px, 94vw); max-height:72vh; overflow:auto; z-index:2147483000; background:#fff; color:#111; border:1px solid #bbb; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.25); padding:10px; font:13px/1.45 sans-serif;');
+    panel.setAttribute('role', 'dialog');
+    var bodyEl = el(doc, 'div');
+    panel.appendChild(bodyEl);
+
+    function bellText() {
+      var active = core.list().filter(function (x) { return x.status === 'running' || x.status === 'queued'; });
+      var unread = core.unreadCount();
+      if (active.length) {
+        var it = active[0], pct = core.percent(it.id);
+        badge.style.display = 'inline-block'; badge.style.background = '#1a73e8';
+        badge.textContent = active.length > 1 ? String(active.length) : (pct == null ? '…' : pct + '%');
+        bell.title = '進行中：' + it.title + (pct == null ? '' : '（' + pct + '%）') + '；點開看詳情';
+        return;
+      }
+      bell.title = unread ? '有 ' + unread + ' 則未讀通知' : '通知中心';
+      if (unread) { badge.style.display = 'inline-block'; badge.style.background = '#d93025'; badge.textContent = unread > 99 ? '99+' : String(unread); }
+      else { badge.style.display = 'none'; }
+    }
+
+    function renderItem(it) {
+      var card = el(doc, 'div', null, 'border:1px solid #ddd; border-radius:6px; padding:8px; margin:6px 0;' + (it.read || it.status === 'running' || it.status === 'queued' ? '' : 'background:#f4f8ff;'));
+      var head = el(doc, 'div', null, 'display:flex; gap:6px; align-items:baseline;');
+      head.appendChild(el(doc, 'span', it.title || '（未命名）', 'font-weight:600; flex:1 1 auto;'));
+      head.appendChild(el(doc, 'span', (STATE_TXT[it.status] || it.status), 'color:#555; font-size:12px;'));
+      card.appendChild(head);
+      if (it.source) { card.appendChild(el(doc, 'div', '來源：' + it.source, 'color:#777; font-size:12px;')); }
+      var pct = core.percent(it.id);
+      if (it.progress && it.progress.total) {
+        card.appendChild(el(doc, 'div', '第 ' + Math.min(it.progress.current + (it.status === 'running' ? 1 : 0), it.progress.total) + ' / ' + it.progress.total + ' 個' + (pct == null ? '' : '（' + pct + '%）'), 'margin-top:4px;'));
+      }
+      if (pct != null) {
+        var bar = el(doc, 'div', null, 'height:6px; background:#eee; border-radius:3px; overflow:hidden; margin-top:4px;');
+        bar.appendChild(el(doc, 'div', null, 'height:100%; width:' + pct + '%; background:' + (it.status === 'failed' ? '#d93025' : '#1a73e8') + ';'));
+        card.appendChild(bar);
+      }
+      if (it.status === 'running') {
+        var eta = core.estimateRemainingMs(it.id);
+        card.appendChild(el(doc, 'div', eta == null ? '預估剩餘時間：樣本不足，暫不顯示' : '預估剩餘約 ' + fmtMs(eta), 'color:#555; font-size:12px; margin-top:4px;'));
+      }
+      if (it.stage && (it.status === 'running' || it.status === 'queued')) { card.appendChild(el(doc, 'div', '階段：' + it.stage, 'margin-top:4px; color:#333;')); }
+      if (it.message) { card.appendChild(el(doc, 'div', it.message, 'margin-top:4px;' + (it.status === 'failed' ? 'color:#b00020;' : ''))); }
+      var sum = core.summary(it.id);
+      if (sum && sum.total) {
+        var line = '共 ' + sum.total + ' 項：成功 ' + sum.ok + '、失敗 ' + sum.failed + '、略過 ' + sum.skipped;
+        var toggle = el(doc, 'button', (expanded[it.id] ? '收起細項' : '展開細項（' + line + '）'), 'margin-top:6px; font-size:12px; cursor:pointer; background:none; border:none; color:#1a73e8; padding:0; text-align:left;');
+        toggle.type = 'button';
+        toggle.onclick = function () { expanded[it.id] = !expanded[it.id]; schedule(true); };
+        card.appendChild(toggle);
+        if (expanded[it.id]) { card.appendChild(renderSubs(it)); }
+      }
+      var btns = el(doc, 'div', null, 'display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; margin-top:6px;');
+      (it.actions || []).forEach(function (a) {
+        var b = el(doc, 'button', a.label);
+        b.type = 'button';
+        b.onclick = function () { var r = core.invokeAction(it.id, a.id); if (!r.ok) { flash(r.error); } };
+        btns.appendChild(b);
+      });
+      // 進行中：只有來源提供的動作（例如「取消」）；已結束：可移除
+      if (it.status !== 'running' && it.status !== 'queued') {
+        var rm = el(doc, 'button', '移除'); rm.type = 'button';
+        rm.onclick = function () { core.remove(it.id); };
+        btns.appendChild(rm);
+      }
+      if (btns.childNodes.length) { card.appendChild(btns); }
+      return card;
+    }
+    function renderSubs(it) {
+      var wrap = el(doc, 'div', null, 'margin-top:4px; max-height:260px; overflow:auto; border-top:1px dashed #ddd;');
+      var all = it.items || [];
+      var limit = subLimit[it.id] || SUB_PAGE;
+      all.slice(0, limit).forEach(function (s) {
+        var t = (SUB_ICON[s.status] || '') + ' ' + s.label + (s.detail ? '　' + s.detail : '');
+        wrap.appendChild(el(doc, 'div', t, 'padding:2px 0; font-size:12px;' + (s.status === 'failed' ? 'color:#b00020;' : '')));
+      });
+      if (all.length > limit) {
+        var more = el(doc, 'button', '載入更多（還有 ' + (all.length - limit) + ' 項）');
+        more.type = 'button';
+        more.onclick = function () { subLimit[it.id] = limit + SUB_PAGE; schedule(true); };
+        wrap.appendChild(more);
+      }
+      return wrap;
+    }
+    function flash(msg) { bodyEl.insertBefore(el(doc, 'div', msg, 'color:#b00020; margin-bottom:6px;'), bodyEl.firstChild); }
+
+    function paint() {
+      pending = false; lastRender = Date.now();
+      bodyEl.replaceChildren();
+      var head = el(doc, 'div', null, 'display:flex; gap:6px; align-items:center; justify-content:space-between; margin-bottom:6px;');
+      head.appendChild(el(doc, 'b', '通知中心'));
+      var btnRow = el(doc, 'div', null, 'display:flex; gap:6px;');
+      var mr = el(doc, 'button', '全部標為已讀'); mr.type = 'button'; mr.onclick = function () { core.markRead(); };
+      var cl = el(doc, 'button', '清除已完成'); cl.type = 'button'; cl.onclick = function () { core.clear({ finishedOnly: true }); };
+      btnRow.append(mr, cl); head.appendChild(btnRow); bodyEl.appendChild(head);
+      var list = core.list();
+      if (!list.length) { bodyEl.appendChild(el(doc, 'div', '目前沒有通知。', 'color:#777; padding:12px 0;')); }
+      var active = list.filter(function (x) { return x.status === 'running' || x.status === 'queued'; });
+      var rest = list.filter(function (x) { return !(x.status === 'running' || x.status === 'queued'); });
+      active.concat(rest).forEach(function (it) { bodyEl.appendChild(renderItem(it)); });
+      var sys = el(doc, 'label', null, 'display:block; margin-top:8px; color:#555; font-size:12px;');
+      var cb = el(doc, 'input'); cb.type = 'checkbox'; cb.checked = systemOn(storage);
+      cb.onchange = function () { try { if (storage) { storage.setItem(KEY_SYS, cb.checked ? '1' : '0'); } } catch (_) {} };
+      sys.append(cb, doc.createTextNode(' 工作完成或失敗時，視窗不在前景就顯示系統通知'));
+      bodyEl.appendChild(sys);
+      if (o.dev && typeof o.onDemo === 'function') {
+        var demo = el(doc, 'button', '工程用：示範工作（10 項）'); demo.type = 'button';
+        demo.style.cssText = 'margin-top:8px;'; demo.onclick = function () { o.onDemo(); };
+        bodyEl.appendChild(demo);
+      }
+      bellText();
+    }
+    function schedule(force) {
+      if (!open && !force) { bellText(); return; }
+      if (pending) { return; }
+      var wait = Math.max(0, THROTTLE_MS - (Date.now() - lastRender));
+      pending = true;
+      timer = setTimeout(function () { timer = null; if (open) { paint(); } else { pending = false; bellText(); } }, wait);
+    }
+
+    function place() {
+      var r = bell.getBoundingClientRect ? bell.getBoundingClientRect() : null;
+      var vw = (doc.defaultView && doc.defaultView.innerWidth) || 1024;
+      panel.style.top = (r ? r.bottom + 6 : 40) + 'px';
+      panel.style.right = Math.max(4, vw - (r ? r.right : vw - 12)) + 'px';
+    }
+    function openPanel() { open = true; panel.style.display = 'block'; place(); paint(); }
+    function closePanel() { open = false; panel.style.display = 'none'; }
+    bell.onclick = function () { if (open) { closePanel(); } else { openPanel(); core.markRead(); } };
+
+    // 系統通知：只在視窗不在前景時送
+    function inForeground() { return !!(doc.hasFocus && doc.hasFocus()) && doc.visibilityState !== 'hidden'; }
+    function sysNotify(it) {
+      if (!systemOn(storage) || inForeground()) { return; }
+      var title = (it.status === 'done' ? '完成：' : '失敗：') + it.title;
+      var sum = core.summary(it.id);
+      var body = sum && sum.total ? '成功 ' + sum.ok + '、失敗 ' + sum.failed + '、略過 ' + sum.skipped : (it.message || '');
+      if (desktop && typeof desktop.notify === 'function') {
+        try { desktop.notify({ title: title, body: body, tag: it.id, itemId: it.id }); } catch (_) {}
+        return;
+      }
+      var N = root.Notification || (doc.defaultView && doc.defaultView.Notification);
+      if (N && N.permission === 'granted') {
+        try { var n = new N(title, { body: body, tag: it.id }); n.onclick = function () { try { if (doc.defaultView) { doc.defaultView.focus(); } } catch (_) {} openPanel(); }; } catch (_) {}
+      }
+    }
+    var seen = Object.create(null);
+    core.list().forEach(function (it) { seen[it.id] = it.status; });
+    var unsub = core.subscribe(function () {
+      core.list().forEach(function (it) {
+        var prev = seen[it.id];
+        seen[it.id] = it.status;
+        if (prev !== it.status && (it.status === 'done' || it.status === 'failed')) { sysNotify(it); }
+      });
+      schedule(false);
+    });
+    if (desktop && typeof desktop.onNotifyClick === 'function') {
+      try { desktop.onNotifyClick(function () { openPanel(); }); } catch (_) {}
+    }
+    bellText();
+    return {
+      bell: bell, panel: panel,
+      open: openPanel, close: closePanel, isOpen: function () { return open; },
+      refresh: function () { schedule(true); },
+      destroy: function () { unsub(); if (timer) { clearTimeout(timer); } bell.remove(); panel.remove(); }
+    };
+  }
+
+  return { mount: mount, fmtMs: fmtMs, SUB_PAGE: SUB_PAGE, THROTTLE_MS: THROTTLE_MS, KEY_SYS: KEY_SYS };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyUi;
+})();
+const FaNotifyDemo = (function () {
+const holder = {};
+(function (module, self) {
+// notify_demo.js — 工程用示範來源：模擬一個有 10 個子項（成功、失敗附原因、略過）的長時間工作，驗證通知中心整條路。
+// 只給工程用／測試用入口（見 notify_ui.js 的 dev 旗標）使用，不給一般使用者看到。
+// 用法：FaNotifyDemo.run(core, { step: 400, schedule: setTimeout 相容函式（可省） }) -> { id, stop() }
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyDemo = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var ID = 'notify-demo';
+  var PLAN = [
+    { label: 'demo-01.mp4', result: 'ok' },
+    { label: 'demo-02.mp4', result: 'ok' },
+    { label: 'demo-03.mp4', result: 'failed', detail: '沒有音軌，無法轉逐字稿' },
+    { label: 'demo-04.mp4', result: 'ok' },
+    { label: 'demo-05.mp4', result: 'skipped', detail: '已有輸出，續跑時略過' },
+    { label: 'demo-06.mp4', result: 'ok' },
+    { label: 'demo-07.mp4', result: 'ok' },
+    { label: 'demo-08.mp4', result: 'failed', detail: '影片檔損毀（解碼失敗）' },
+    { label: 'demo-09.mp4', result: 'ok' },
+    { label: 'demo-10.mp4', result: 'ok' }
+  ];
+
+  function run(core, opts) {
+    var o = opts || {};
+    var step = o.step > 0 ? o.step : 400;
+    var sched = o.schedule || (typeof setTimeout === 'function' ? setTimeout : null);
+    var stopped = false, i = 0, ok = 0, failed = 0, skipped = 0;
+    var items = PLAN.map(function (p) { return { key: p.label, label: p.label, status: 'queued' }; });
+    core.start({ id: ID, source: '示範', title: '示範批次（10 支影片）', progress: { current: 0, total: PLAN.length }, items: items, message: '準備中…',
+      actions: [{ id: 'copy', label: '複製摘要', run: function () { return core.summary(ID); } }] });
+    function next() {
+      if (stopped) { return; }
+      if (i >= PLAN.length) {
+        var msg = '成功 ' + ok + '、失敗 ' + failed + '、略過 ' + skipped;
+        core.finish(ID, { message: msg });
+        return;
+      }
+      var p = PLAN[i];
+      core.update(ID, { message: '正在處理 ' + p.label });
+      core.setItem(ID, p.label, { status: 'running' });
+      sched(function () {
+        if (stopped) { return; }
+        core.setItem(ID, p.label, { status: p.result === 'failed' ? 'failed' : p.result, detail: p.detail || '' });
+        if (p.result === 'ok') { ok++; } else if (p.result === 'failed') { failed++; } else { skipped++; }
+        i++;
+        core.update(ID, { progress: { current: i } });
+        sched(next, step);
+      }, step);
+    }
+    if (sched) { sched(next, 50); }
+    return { id: ID, stop: function () { stopped = true; try { core.cancel(ID, '示範已停止'); } catch (_) {} } };
+  }
+
+  return { run: run, ID: ID, PLAN: PLAN };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyDemo;
+})();
+// notify_host.js — 把通知中心接到宿主（桌面版與網頁版的 bootstrap）。這段是接線膠水，只在 embed-notify.js 嵌入的區塊裡執行，
+// 此時 FaNotifyCore／FaNotifyUi／FaNotifyDemo 已經在同一個 scope 裡。
+// 宿主呼叫：window.FaNotifyMount(faInstance) -> 通知中心核心（同時設 faInstance.notify 與 window.faNotify）。
+// 沒有 DOM 或已掛過就直接回傳，不丟例外到宿主啟動流程。
+window.FaNotifyMount = function (host) {
+  try {
+    if (typeof document === 'undefined' || !document || !document.body) { return null; }
+    if (host && host.notify) { return host.notify; }
+    if (window.faNotify) { return window.faNotify; }
+    var LS_KEY = 'fa_notify_v1';
+    var ls = {
+      getItem: function (k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+      setItem: function (k, v) { try { localStorage.setItem(k, v); } catch (_) { /* 存不下就算了 */ } }
+    };
+    var store = {
+      load: function () { try { return JSON.parse(ls.getItem(LS_KEY) || 'null'); } catch (_) { return null; } },
+      save: function (list) { ls.setItem(LS_KEY, JSON.stringify(list)); }
+    };
+    var core = FaNotifyCore.create({ store: store, max: 100 });
+    var dev = false;
+    try { dev = ls.getItem('fa_notify_dev') === '1' || /[?&]notifydemo=1/.test(String(location.search || '')); } catch (_) { dev = false; }
+    var ui = FaNotifyUi.mount({
+      core: core, doc: document, desktop: window.desktopAPI || null, storage: ls, dev: dev,
+      onDemo: function () { FaNotifyDemo.run(core, {}); }
+    });
+    ui.bell.setAttribute('data-fa-notify', '1');
+    var anchor = document.getElementById('topbar-update-btn');
+    if (anchor && anchor.parentNode) { anchor.parentNode.insertBefore(ui.bell, anchor.nextSibling); }
+    else { ui.bell.style.position = 'fixed'; ui.bell.style.top = '8px'; ui.bell.style.right = '112px'; ui.bell.style.zIndex = '2147483000'; document.body.appendChild(ui.bell); }
+    document.body.appendChild(ui.panel);
+    window.faNotify = core;
+    if (host) { host.notify = core; }
+    return core;
+  } catch (e) {
+    try { console.error('[通知中心] 掛載失敗：' + String((e && e.message) || e)); } catch (_) { /* 主控台不可用 */ }
+    return null;
+  }
+};
+
+/* NOTIFY-END */
 /* GUIPYASYNC-BEGIN */
 const FA_GUI_PYASYNC_SRC = "// 判斷 Python 原始碼要不要走非同步路徑（只有會開視窗的程式才走，既有的 python 行為不動）。\n// 做法：先把字串與註解抹成空白（保留換行，讓行首的比對仍然有效），再只看「行首的 import／from」有沒有 gui、pygame、OpenGL 或 fa_swap（swap 的轉接層只在 Worker 路徑提供）。\n// 所以字串或註解裡出現 import gui 不會誤判，import guitar 也不會（比對到單字邊界為止）。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiChatPyAsync = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 把字串內容與 # 註解換成空白；換行保留。支援單引號、雙引號、三引號與字首（r、b、f、u 等）。\n  function blankOut(src) {\n    var s = String(src || ''), out = '', i = 0, n = s.length;\n    while (i < n) {\n      var c = s[i];\n      if (c === '#') { // 註解：到行尾為止\n        while (i < n && s[i] !== '\\n') { out += ' '; i++; }\n        continue;\n      }\n      if (c === '\"' || c === \"'\") {\n        var triple = s.substr(i, 3) === c + c + c;\n        var q = triple ? c + c + c : c;\n        out += q.replace(/./g, ' ');\n        i += q.length;\n        while (i < n) {\n          if (s[i] === '\\\\' && i + 1 < n) { out += (s[i + 1] === '\\n' ? '\\n' : '  '); i += 2; continue; }\n          if (s.substr(i, q.length) === q) { out += q.replace(/./g, ' '); i += q.length; break; }\n          if (!triple && s[i] === '\\n') break; // 單行字串遇到換行就結束（不完整的語法交給 Python 報錯）\n          out += (s[i] === '\\n' ? '\\n' : ' ');\n          i++;\n        }\n        continue;\n      }\n      out += c;\n      i++;\n    }\n    return out;\n  }\n\n  // 行首（允許縮排）的 import：import gui／import os, pygame.locals；行首的 from：from gui import …／from pygame.locals import …\n  var GUI_IMPORT = /^[ \\t]*(?:import[ \\t]+(?:[\\w.]+(?:[ \\t]+as[ \\t]+\\w+)?[ \\t]*,[ \\t]*)*(?:gui|pygame|fa_swap|OpenGL|pyopencl)(?![\\w])|from[ \\t]+(?:gui|pygame|fa_swap|OpenGL|pyopencl)(?![\\w]))/m;\n\n  // 讀使用者輸入（input()、sys.stdin）也要走 Worker：同步的 python 沒辦法在呼叫處等一行輸入\n  var STDIN_USE = /(?:^|[^\\w.])input[ \\t]*\\(|\\bsys\\.stdin\\b/;\n\n  function needsAsync(src) {\n    var code = blankOut(src);\n    return GUI_IMPORT.test(code) || STDIN_USE.test(code);\n  }\n\n  return { needsAsync: needsAsync, blankOut: blankOut };\n}));\n";
 /* GUIPYASYNC-END */
@@ -49363,6 +49940,46 @@ const holder = {};
   function headings(doc) { return (doc.blocks || []).filter(function (b) { return b.t === 'h' && b.l <= 2; }); }
 
   // ───── Markdown ─────
+  // ───── 圖片（區塊 {t:'img', data, w?, h?}；data 可為 Uint8Array／ArrayBuffer／base64／data: 網址；只認 PNG 與 JPEG）─────
+  function imgBytes(data) {
+    if (data instanceof Uint8Array) return data;
+    if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data);
+    var s = String(data || ''), i = s.indexOf('base64,');
+    if (s.indexOf('data:') === 0 && i >= 0) s = s.slice(i + 7);
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(s, 'base64'));
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var k = 0; k < bin.length; k++) out[k] = bin.charCodeAt(k);
+    return out;
+  }
+  function b64Of(bytes) {
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+    var bin = ''; for (var k = 0; k < bytes.length; k++) bin += String.fromCharCode(bytes[k]); return btoa(bin);
+  }
+  function imgSize(b) {
+    var be32 = function (p) { return ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0; };
+    var be16 = function (p) { return (b[p] << 8) | b[p + 1]; };
+    if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { type: 'png', w: be32(16), h: be32(20) };
+    if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+      var p = 2;
+      while (p + 9 < b.length) {
+        if (b[p] !== 0xff) { p++; continue; }
+        var m = b[p + 1];
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { type: 'jpeg', w: be16(p + 7), h: be16(p + 5) };
+        p += 2 + be16(p + 2);
+      }
+    }
+    return null;
+  }
+  // 回傳 { bytes, type:'png'|'jpeg', w, h（像素）, dataUrl }；認不得的格式回 null
+  function imgOf(b) {
+    if (!b || b.data == null) return null;
+    var bytes = imgBytes(b.data), s = imgSize(bytes);
+    if (!s || !s.w || !s.h) return null;
+    return { bytes: bytes, type: s.type, w: s.w, h: s.h, dataUrl: 'data:' + (s.type === 'jpeg' ? 'image/jpeg' : 'image/png') + ';base64,' + b64Of(bytes) };
+  }
+  // 等比例塞進方框（回傳同單位的寬高）
+  function fitBox(w, h, maxW, maxH) { var s = Math.min(maxW / w, maxH / h); return { w: w * s, h: h * s }; }
+
   function toMarkdown(doc) {
     var o = ['# ' + plain(doc.title), ''];
     if (doc.subtitle) o.push('*' + plain(doc.subtitle) + '*', '');
@@ -49431,7 +50048,7 @@ const holder = {};
   var PAL = { navy: '#1e3a5f', txt: '#1f2937', mut: '#6b7280', code: '#f3f4f6', line: '#d1d5db' };
   function pdfRuns(text) { return runs(text).map(function (r) { var n = { text: r.x }; if (r.b) n.bold = true; if (r.c) { n.background = '#eef0f3'; n.fontSize = 9.5; } return n; }); }
   function toPdfmake(doc) {
-    var c = [];
+    var c = [], images = {}, imgN = 0;
     c.push({ text: plain(doc.title), style: 'title' }); if (doc.subtitle) c.push({ text: plain(doc.subtitle), style: 'sub' });
     if (doc.meta) { var mm = []; if (doc.meta.version) mm.push('版本 ' + doc.meta.version); if (doc.meta.date) mm.push(doc.meta.date); if (doc.meta.template) mm.push('範本：' + doc.meta.template); if (mm.length) c.push({ text: mm.join('　|　'), style: 'sub', margin: [0, 0, 0, 10] }); }
     (doc.blocks || []).forEach(function (b) {
@@ -49448,10 +50065,14 @@ const holder = {};
         c.push({ table: { widths: ['*'], body: [[{ text: src, style: 'code', fillColor: PAL.code }]] }, layout: 'noBorders', margin: [0, 2, 0, b.t === 'fig' && b.caption ? 2 : 10] });
         if (b.t === 'fig' && b.caption) c.push({ text: '圖：' + b.caption, style: 'sub', margin: [0, 0, 0, 10] });
       } else if (b.t === 'quote') c.push({ text: pdfRuns(b.x), style: 'quote' });
+      else if (b.t === 'img') {
+        var im = imgOf(b);
+        if (im) { var nm = 'img' + (++imgN); images[nm] = im.dataUrl; var f = fitBox(im.w * 0.75, im.h * 0.75, 480, 560); c.push({ image: nm, width: f.w, height: f.h, alignment: 'center', margin: [0, 4, 0, 8] }); }
+      }
       else if (b.t === 'pb') c.push({ text: '', pageBreak: 'after' });
     });
-    return {
-      pageSize: 'A4', pageMargins: [48, 56, 48, 56], content: c, defaultStyle: { font: 'NotoSansTC' },
+    var def = {
+      pageSize: 'A4', pageMargins: [48, 56, 48, 56], content: c, images: images, defaultStyle: { font: 'NotoSansTC' },
       footer: function (cur, total) { return { text: '第 ' + cur + ' / ' + total + ' 頁', alignment: 'center', fontSize: 8, color: PAL.mut, margin: [0, 8, 0, 0] }; },
       styles: {
         title: { fontSize: 24, bold: true, color: PAL.navy, margin: [0, 0, 0, 4] }, sub: { fontSize: 10.5, color: PAL.mut, italics: true },
@@ -49462,6 +50083,7 @@ const holder = {};
         code: { fontSize: 8.5, color: PAL.txt, margin: [6, 5, 6, 5], preserveLeadingSpaces: true }
       }
     };
+    return def;
   }
 
   // ───── DOCX（最小可開的 OOXML；清單用縮排加符號，不另做編號定義）─────
@@ -49480,7 +50102,11 @@ const holder = {};
       + b.rows.map(function (r) { return '<w:tr>' + b.head.map(function (_, i) { return tc(wruns(cell(r[i]), { sz: 19 })); }).join('') + '</w:tr>'; }).join('') + '</w:tbl>' + wp('', { after: 120 });
   }
   function toDocxParts(doc) {
-    var body = [];
+    var body = [], media = [];
+    var NSA = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+    var NSWP = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
+    var NSPIC = 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    var NSR = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     body.push(wp(wr(plain(doc.title), { b: true, sz: 48, color: '1E3A5F' }), { style: 'Title' }));
     if (doc.subtitle) body.push(wp(wr(plain(doc.subtitle), { sz: 21, color: '6B7280' })));
     if (doc.meta) { var mm = []; if (doc.meta.version) mm.push('版本 ' + doc.meta.version); if (doc.meta.date) mm.push(doc.meta.date); if (doc.meta.template) mm.push('範本：' + doc.meta.template); if (mm.length) body.push(wp(wr(mm.join('　|　'), { sz: 19, color: '6B7280' }))); }
@@ -49494,6 +50120,17 @@ const holder = {};
         String(b.t === 'fig' ? b.src : b.x).replace(/\s+$/, '').split('\n').forEach(function (l) { body.push(wp(wr(l, { c: true, sz: 18 }), { shade: 'F3F4F6', after: 0 })); });
         if (b.t === 'fig' && b.caption) body.push(wp(wr('圖：' + b.caption, { sz: 19, color: '6B7280' }))); else body.push(wp('', { after: 80 }));
       } else if (b.t === 'quote') body.push(wp(wruns(b.x, { color: '6B7280' }), { ind: 360 }));
+      else if (b.t === 'img') {
+        var im = imgOf(b);
+        if (im) {
+          var k = media.length + 1, rid = 'rIdImg' + k, EMU = 914400;
+          var nat = { w: im.w / 96, h: im.h / 96 };
+          var sz = (b.w && b.h) ? { w: b.w, h: b.h } : (b.w ? { w: b.w, h: b.w * nat.h / nat.w } : fitBox(nat.w, nat.h, 6.0, 8.0));
+          var cx = Math.round(sz.w * EMU), cy = Math.round(sz.h * EMU);
+          media.push({ k: k, rid: rid, ext: im.type === 'jpeg' ? 'jpeg' : 'png', bytes: im.bytes });
+          body.push('<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" ' + NSWP + '><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + k + '" name="圖' + k + '"/><wp:cNvGraphicFramePr><a:graphicFrameLocks ' + NSA + ' noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic ' + NSA + '><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic ' + NSPIC + '><pic:nvPicPr><pic:cNvPr id="' + k + '" name="圖' + k + '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip ' + NSR + ' r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>');
+        }
+      }
       else if (b.t === 'pb') body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
     });
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -49508,13 +50145,19 @@ const holder = {};
     parts['_rels/.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
     parts['word/_rels/document.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
     parts['word/styles.xml'] = styles;
-    parts['word/document.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body.join('') + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
+    if (media.length) {
+      var exts = {};
+      media.forEach(function (m) { exts[m.ext] = true; parts['word/media/image' + m.k + '.' + m.ext] = m.bytes; });
+      parts['word/_rels/document.xml.rels'] = parts['word/_rels/document.xml.rels'].replace('</Relationships>', media.map(function (m) { return '<Relationship Id="' + m.rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image' + m.k + '.' + m.ext + '"/>'; }).join('') + '</Relationships>');
+      var defs = Object.keys(exts).map(function (e) { return '<Default Extension="' + e + '" ContentType="image/' + (e === 'jpeg' ? 'jpeg' : 'png') + '"/>'; }).join('');
+      parts['[Content_Types].xml'] = parts['[Content_Types].xml'].replace('<Default Extension="rels"', defs + '<Default Extension="rels"');
+    }
+    parts['word/document.xml'] ='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body.join('') + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
     return parts;
   }
 
-  return { runs: runs, plain: plain, toMarkdown: toMarkdown, toMediaWiki: toMediaWiki, toHtml: toHtml, toPdfmake: toPdfmake, toDocxParts: toDocxParts, FORMATS: ['md', 'mediawiki', 'html', 'pdf', 'docx'] };
+  return { runs: runs, plain: plain, toMarkdown: toMarkdown, toMediaWiki: toMediaWiki, toHtml: toHtml, toPdfmake: toPdfmake, toDocxParts: toDocxParts, imgBytes: imgBytes, imgOf: imgOf, fitBox: fitBox, FORMATS: ['md', 'mediawiki', 'html', 'pdf', 'docx'] };
 });
-
 }).call(null, undefined, holder);
 return holder.FaDocRender;
 })();
@@ -113665,6 +114308,130 @@ const OFFLINE_ELIGIBLE = {
 // 更新後（live update）主程式模組要重啟才生效；代理若還是舊版，就只能請使用者完全重開。
 const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）';
 // ==== VIDEO-REPORT-BEGIN（由 scripts/embed-video-report.js 從 renderer/src/media 原樣嵌入，改來源後重跑）====
+// video_report_core.js — 影片→逐字稿＋關鍵影格→投影片／文件的純函式核心（無 I/O，node 可測）。
+// 規則（寫死在這裡，也寫在 docs/DESIGN.video-report.md）：
+//  1. 關鍵影格候選：ffmpeg 場景變化分數 > SCENE_THRESHOLD 的時間點（由呼叫端用 ffmpeg 取得，這裡只解析）。
+//  2. 0 秒一定是第一張。相鄰兩張間隔 < MIN_GAP_SEC 的候選略過（取較早的），避免一閃就換頁。
+//  3. 任兩張之間若超過 MAX_GAP_SEC（30 秒）沒有任何候選，補一張固定間隔的影格（每 MAX_GAP_SEC 補一張）。
+//     這是「場景變化」與「固定間隔」兩者的聯集：場景變化稀少的講課影片（實測 4-2 號影片 0.3 門檻零個變化）仍會每 30 秒有一張。
+//     （使用者原話「取較少者」的解讀：不取兩者交集、不取其中較少的一種，而是「每 30 秒一張為底線、場景變化加上去」。）
+//  4. 每張投影片 = 一個關鍵影格；投影片涵蓋 [該影格時間, 下一張時間)，逐字稿取「開始時間落在此區間」的段落。
+//  5. 上限：最多 MAX_SLIDES 張；超過時保留等距取樣後的結果（不丟掉尾段），buildPlan 會標 capped:true。
+//  6. 聲音段（2026-12-06 新增）：逐字稿段落中，停頓 ≥ VOICE_BLOCK_GAP_SEC（3 秒）開始的那一段，它的段首也是候選影格。
+//     所以每個聲音段開始時，離它不超過 MIN_GAP_SEC（5 秒）一定有一張影格（較早的候選會先保留），講課畫面沒變化也會有投影片。
+//     候選仍受第 2、3 條的間隔與上限約束。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReport = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var SCENE_THRESHOLD = 0.3;
+  var MIN_GAP_SEC = 5;
+  var MAX_GAP_SEC = 30;
+  var MAX_SLIDES = 300;
+  // 聲音段：段與段之間停頓 ≥ 這個秒數才算新的聲音段（段首才是候選影格）
+  var VOICE_BLOCK_GAP_SEC = 3;
+
+  // 解析 ffmpeg `-vf "select='gt(scene,T)',showinfo"` 的 stderr，取出每行 pts_time。
+  function parseSceneTimes(stderr) {
+    var out = [], re = /pts_time:([0-9]+(?:\.[0-9]+)?)/g, m;
+    while ((m = re.exec(String(stderr || ''))) !== null) {
+      var t = parseFloat(m[1]);
+      if (isFinite(t) && t >= 0) out.push(t);
+    }
+    return out;
+  }
+
+  // 聲音段開始：逐字稿段落中，與前一段的間隔 ≥ VOICE_BLOCK_GAP_SEC（或第一段）的那一段開始時間。
+  // 連續講話（段與段之間停頓不到 VOICE_BLOCK_GAP_SEC）算同一個聲音段，只取段首。
+  function voiceBlockStarts(segments, gapSec) {
+    var gap = gapSec != null ? gapSec : VOICE_BLOCK_GAP_SEC;
+    var segs = (segments || []).filter(function (s) { return isFinite(Number(s.start)); })
+      .slice().sort(function (a, b) { return a.start - b.start; });
+    var starts = [], lastEnd = null;
+    segs.forEach(function (s) {
+      var st = Number(s.start), en = isFinite(Number(s.end)) ? Number(s.end) : st;
+      if (lastEnd === null || st - lastEnd >= gap) starts.push(st);
+      lastEnd = Math.max(lastEnd === null ? en : lastEnd, en);
+    });
+    return starts;
+  }
+
+  // 依上面規則＋聲音段開始時間，決定關鍵影格時間（升冪、去重、第一張必為 0）。
+  // 候選 ＝ 0 ∪ 場景變化 ∪ 聲音段開始。候選之間至少 MIN_GAP_SEC（較早的保留），超過 MAX_GAP_SEC 的空檔每 MAX_GAP_SEC 補一張。
+  // 上限 MAX_SLIDES：超過時等距取樣到上限（這時部分聲音段可能沒有自己的影格；回傳值會附 capped:true）。
+  function chooseKeyframes(sceneTimes, durationSec, opts) {
+    var o = opts || {};
+    var minGap = o.minGap != null ? o.minGap : MIN_GAP_SEC;
+    var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
+    var maxSlides = o.maxSlides != null ? o.maxSlides : MAX_SLIDES;
+    var dur = Math.max(0, Number(durationSec) || 0);
+    var voice = (o.voiceStarts || []).filter(function (t) { return t > 0 && t < dur; });
+    var cand = [0].concat((sceneTimes || []).filter(function (t) { return t > 0 && t < dur; })).concat(voice).sort(function (a, b) { return a - b; });
+    var picked = [];
+    cand.forEach(function (t) {
+      if (!picked.length || t - picked[picked.length - 1] >= minGap) picked.push(t);
+    });
+    // 補固定間隔影格：相鄰兩張超過 maxGap 就每 maxGap 補一張
+    var filled = [];
+    for (var i = 0; i < picked.length; i++) {
+      filled.push(picked[i]);
+      var end = i + 1 < picked.length ? picked[i + 1] : dur;
+      for (var t2 = picked[i] + maxGap; end - t2 >= minGap && t2 < end; t2 += maxGap) filled.push(t2);
+    }
+    filled = filled.map(function (t) { return Math.round(t * 1000) / 1000; });
+    if (filled.length > maxSlides) {
+      // 等距取樣到上限，第一張仍是 0
+      var step = (filled.length - 1) / (maxSlides - 1), keep = [];
+      for (var k = 0; k < maxSlides; k++) keep.push(filled[Math.round(k * step)]);
+      filled = keep.filter(function (v, idx, arr) { return idx === 0 || v !== arr[idx - 1]; });
+    }
+    return filled;
+  }
+
+  // 把 whisper 段落（{start,end,text}）依關鍵影格切成投影片。
+  function assignSegments(keyTimes, segments, durationSec) {
+    var dur = Number(durationSec) || 0;
+    var segs = (segments || []).slice().sort(function (a, b) { return a.start - b.start; });
+    return (keyTimes || []).map(function (start, i, arr) {
+      var end = i + 1 < arr.length ? arr[i + 1] : dur;
+      var text = segs.filter(function (s) { return s.start >= start && s.start < end; })
+        .map(function (s) { return String(s.text || '').trim(); }).filter(Boolean).join(' ');
+      return { index: i + 1, start: start, end: end, text: text };
+    });
+  }
+
+  function fmtTime(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(r) : p(m) + ':' + p(r);
+  }
+
+  // 逐字稿全文（docx 用）：每段一行，帶時間戳。
+  function transcriptLines(segments) {
+    return (segments || []).map(function (s) { return '[' + fmtTime(s.start) + '] ' + String(s.text || '').trim(); }).filter(function (l) { return l.length > 12; });
+  }
+
+  // 交給 python 端的計畫（JSON 可序列化）。聲音段開始一律當候選（見 chooseKeyframes）。
+  function buildPlan(sceneTimes, durationSec, segments, opts) {
+    var o = Object.assign({}, opts || {});
+    if (!o.voiceStarts) o.voiceStarts = voiceBlockStarts(segments, o.voiceGapSec);
+    var keys = chooseKeyframes(sceneTimes, durationSec, o);
+    var maxSlides = o.maxSlides != null ? o.maxSlides : MAX_SLIDES;
+    var voiceInRange = o.voiceStarts.filter(function (t) { return t > 0 && t < Number(durationSec || 0); }).length;
+    return {
+      durationSec: durationSec, keyTimes: keys, slides: assignSegments(keys, segments, durationSec), transcript: transcriptLines(segments),
+      voiceBlocks: o.voiceStarts.length, capped: keys.length >= maxSlides && voiceInRange + 1 > maxSlides
+    };
+  }
+
+  return {
+    SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
+    parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
+    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan
+  };
+});
+
 // video_report_batch_core.js — 「影片→逐字稿投影片報告」批次工具的純函式部分（無 I/O，node 可測）。
 // 與 I/O 無關的決定都在這裡：影片副檔名、輸入列舉的過濾、輸出格式判讀（關鍵字規則）、續跑判斷、逐檔獨立的批次迴圈。
 // 實際讀寫由呼叫端的 adapter 做（命令列用本機檔案；桌面版用存取點的 handle）。
@@ -114253,6 +115020,9 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
       try {
         // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
+        // 內建後端（deps.isInapp(o) 為真）：不需要本機檔，位元組直接交給流程（網頁版也能跑）；
+        // python 後端仍照舊先暫存到本機。
+        var inapp = typeof deps.isInapp === 'function' ? !!deps.isInapp(o) : false;
         var videoPath = null;
         var f0 = await deps.readFile(item.ref);
         var hint = item.inRec.realPathHint ? String(item.inRec.realPathHint).replace(/[\\\/]+$/, '') : '';
@@ -114261,16 +115031,18 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
           var st = await deps.localStat(hintPath);
           if (st && st.size === f0.size) videoPath = hintPath;
         }
-        if (!videoPath) {
+        if (!inapp && !videoPath) {
           videoPath = deps.join(work, 'src-' + item.name);
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
         // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
         var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
+        var onVideoStage = function (s, d) { if (deps.onVideoStage) deps.onVideoStage(item.name, s, d); };
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-          res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
@@ -114281,20 +115053,21 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         lastDiag = res && res.diag ? res.diag : null;
         if (lastDiag && lastDiag.env && !envSeen) envSeen = lastDiag.env;
         for (var k = 0; k < plan.deliver.length; k++) {
-          var fmt = plan.deliver[k], local = res.files && res.files[fmt];
-          if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          var fmt = plan.deliver[k], local = res.files && res.files[fmt], hasBytes = !!(res.bytes && res.bytes[fmt]);
+          if (!local && !hasBytes) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道（記憶體內的位元組直接寫；否則讀本機檔）
           if (outRef) {
-            var b64 = await deps.readLocalBase64(local);
+            var b64 = hasBytes ? deps.bytesToBase64(res.bytes[fmt]) : await deps.readLocalBase64(local);
             var target = childRef(outRef, item.base + '.' + fmt, deps.parseRef);
             await deps.writeFile(target, b64);
-            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算）
+            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算；位元組與本機檔來源都適用）
             var wsize = await deps.statFile(target);
             if (!(wsize > 0)) throw new Error('寫入後驗證失敗：' + item.base + '.' + fmt + ' 在輸出位置找不到或是空檔（請確認輸出存取點可寫入）');
             verified.push({ name: item.base + '.' + fmt, size: wsize, where: outRef });
           }
           // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話；這裡也確認本機檔存在且 > 0
           if (chatDir) {
+            if (!local) throw new Error('對話交付需要本機檔案（網頁版請輸出到存取點資料夾）');
             var lsize = deps.localStat ? await deps.localStat(local) : null;
             var lsz = lsize && lsize.size != null ? lsize.size : 0;
             if (!(lsz > 0)) throw new Error('轉換後驗證失敗：' + item.base + '.' + fmt + ' 沒有產生或是空檔');
@@ -114302,6 +115075,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
             verified.push({ name: item.base + '.' + fmt, size: lsz, where: 'chat' });
           }
         }
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'done', '');
         diagItems.push({ name: item.name, base: item.base, ok: true, diag: lastDiag, videoPath: videoPath });
         return { files: plan.deliver.slice() };
       } catch (ve) {
@@ -114329,6 +115103,712 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   }
 
   return { run: run, prepare: prepare, execute: execute, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
+});
+
+// video_report_inapp_core.js — 影片報告「應用程式內建後端」的純函式層（無 DOM、無 I/O，node 可測）。
+// 來源規則：字級與續頁移植自 renderer/video-report/build_report.py（text_units／block_height_pt／fit_size／split_pages）。
+// 這裡只決定：後端選擇、投影片文字如何切頁、批次結果結構、進度訊息、長影片上限判斷、通知轉接。
+// 實際的 Whisper 轉錄、瀏覽器取影格、pptx／docx／pdf 產檔都在呼叫端（floating-assistant.js）接線，這裡不碰。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportInapp = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var BACKEND_INAPP = 'inapp';
+  var BACKEND_PYTHON = 'python';
+  var BACKENDS = [BACKEND_INAPP, BACKEND_PYTHON];
+  var STAGES = ['transcribe', 'frames', 'pptx', 'docx', 'pdf'];
+  var STAGE_LABEL = {
+    transcribe: '轉錄', frames: '取影格', pptx: '產 pptx', docx: '產 docx', pdf: '產 pdf'
+  };
+
+  // 字級與版面：與 build_report.py 一致（吋換算成 pt，逐字稿框 4.0 吋寬、6.7 吋高，扣掉 0.2 吋內距）
+  var MAX_SIZE = 18;
+  var MIN_SIZE = 12;
+  var LINE_SPACING = 1.15;
+  var BOX_W_PT = (4.0 - 0.2) * 72;
+  var BOX_H_PT = (6.7 - 0.2) * 72;
+
+  // 後端選擇：預設 inapp。只有明確指定 python（參數）或設定為 python 才走 python。
+  // 無法辨識的值一律退回 inapp（不假裝選了 python）。
+  function resolveBackend(explicit, setting) {
+    var pick = explicit != null && explicit !== '' ? explicit : setting;
+    var v = String(pick == null ? '' : pick).trim().toLowerCase();
+    return v === BACKEND_PYTHON ? BACKEND_PYTHON : BACKEND_INAPP;
+  }
+
+  // CJK 字寬約一個字級；拉丁字母與數字約 0.55 個字級；空白不算（同 build_report.py）
+  function textUnits(s) {
+    var u = 0, str = String(s || '');
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charAt(i);
+      if (/\s/.test(ch)) continue;
+      u += str.charCodeAt(i) < 0x2E80 ? 0.55 : 1.0;
+    }
+    return u;
+  }
+
+  function blockHeightPt(paragraphs, size, widthPt) {
+    var w = widthPt == null ? BOX_W_PT : widthPt;
+    var lineH = size * 1.2 * LINE_SPACING;
+    var perLine = Math.max(1, w / size);
+    var lines = 0;
+    (paragraphs || []).forEach(function (para) {
+      var u = para ? textUnits(para) : 0.5;
+      lines += Math.max(1, Math.ceil(u / perLine));
+    });
+    return lines * lineH;
+  }
+
+  // 能放下的最大字級；都放不下回 null
+  function fitSize(paragraphs, maxSize, minSize, heightPt) {
+    var mx = maxSize == null ? MAX_SIZE : maxSize, mn = minSize == null ? MIN_SIZE : minSize;
+    var h = heightPt == null ? BOX_H_PT : heightPt;
+    for (var size = mx; size >= mn; size--) {
+      if (blockHeightPt(paragraphs, size) <= h) return size;
+    }
+    return null;
+  }
+
+  // 切頁：回傳 [{size, text}]。先以最小字級切，每頁盡量塞滿，字級取該頁放得下的最大值。
+  // 單段超長時逐字切（與 build_report.py 相同）。
+  function splitPages(text, maxSize, minSize, heightPt) {
+    var mx = maxSize == null ? MAX_SIZE : maxSize, mn = minSize == null ? MIN_SIZE : minSize;
+    var h = heightPt == null ? BOX_H_PT : heightPt;
+    var paragraphs = String(text == null ? '' : text).trim().split(/\n+/).filter(function (p) { return p; });
+    if (!paragraphs.length) paragraphs = [''];
+    var pages = [], cur = [];
+    paragraphs.forEach(function (para) {
+      var pieces = [para];
+      if (fitSize([para], mx, mn, h) == null) {
+        pieces = [];
+        var buf = '';
+        for (var i = 0; i < para.length; i++) {
+          var ch = para.charAt(i);
+          if (fitSize([buf + ch], mx, mn, h) == null) { pieces.push(buf); buf = ch; } else { buf += ch; }
+        }
+        if (buf) pieces.push(buf);
+      }
+      pieces.forEach(function (piece) {
+        var trial = cur.concat([piece]);
+        if (fitSize(trial, mx, mn, h) == null) { pages.push(cur); cur = [piece]; } else { cur = trial; }
+      });
+    });
+    if (cur.length) pages.push(cur);
+    return pages.map(function (pg) {
+      return { size: fitSize(pg, mx, mn, h) || mn, text: pg.join('\n') };
+    });
+  }
+
+  // 投影片展開：每張投影片依文字切頁；沒有文字的投影片仍保留一張（只有影格）。
+  // 輸入 slides 來自 video_report_core.assignSegments：[{index,start,end,text}]。
+  // 輸出：pptx 與 pdf 共用的同一份資料，頁數 = 輸出陣列長度（pptx 投影片數與 pdf 頁數必定相等）。
+  function expandSlides(slides) {
+    var out = [];
+    (slides || []).forEach(function (s) {
+      var pages = s.text ? splitPages(s.text) : [{ size: MAX_SIZE, text: '' }];
+      pages.forEach(function (pg, k) {
+        out.push(Object.assign({}, s, {
+          text: pg.text,
+          size: pg.size,
+          cont: pages.length > 1 ? [k + 1, pages.length] : null
+        }));
+      });
+    });
+    return out;
+  }
+
+  // 批次結果：items = [{name, status:'ok'|'failed'|'skipped', reason, files:[{name,bytes}], slides, durationSec}]
+  function summarizeBatch(items, outDir) {
+    var list = items || [];
+    var res = { total: list.length, ok: 0, failed: [], skipped: [], files: [], outDir: outDir || null, totalBytes: 0 };
+    list.forEach(function (it) {
+      if (it.status === 'ok') {
+        res.ok++;
+        (it.files || []).forEach(function (f) {
+          res.files.push({ name: f.name, bytes: Number(f.bytes) || 0 });
+          res.totalBytes += Number(f.bytes) || 0;
+        });
+      } else if (it.status === 'skipped') {
+        res.skipped.push({ name: it.name, reason: it.reason || '' });
+      } else {
+        res.failed.push({ name: it.name, reason: it.reason || '未知錯誤' });
+      }
+    });
+    return res;
+  }
+
+  // 進度文字：每支影片一次更新，格式「第 i/總數 支 · 階段」
+  function progressMessage(index, total, stage) {
+    var label = STAGE_LABEL[stage] || String(stage || '');
+    return '第 ' + index + '/' + total + ' 支 · ' + label;
+  }
+
+  // 長影片上限：超過就明確報錯，不卡死也不假成功。limitSec 由呼叫端傳入（尚未實測，不在這裡寫死）。
+  function checkDurationLimit(durationSec, limitSec) {
+    var d = Number(durationSec) || 0;
+    if (limitSec == null || !(Number(limitSec) > 0)) return { ok: true, reason: '' };
+    if (d > Number(limitSec)) {
+      return {
+        ok: false,
+        reason: '影片長度 ' + Math.round(d / 60) + ' 分鐘，超過應用程式內建後端的上限 ' + Math.round(Number(limitSec) / 60) +
+          ' 分鐘；請改用命令列版（--backend python）或遠端強主機處理'
+      };
+    }
+    return { ok: true, reason: '' };
+  }
+
+  // 通知卡片轉接（介面依 claude/notify-center-6bece5 的 REPORT.notify-center.md 第二節）：
+  //   fa.notify.start({ id, source, title, stage?, progress?:{current,total}, items?:[{key,label}], message? })
+  //   fa.notify.update(id, { stage?, message?, progress? })
+  //   fa.notify.setItem(id, key, { status:'queued'|'running'|'ok'|'failed'|'skipped', detail? })
+  //   fa.notify.finish(id, { message? })   fa.notify.fail(id, reason)
+  // 沒有 fa.notify 就丟錯，不退回狀態列或對話日誌（使用者明確要求：進度一律走通知卡片）。
+  // 每支影片一次階段更新（第幾支／總數／階段），結束附成功／失敗／跳過清單。
+  function makeRunNotifier(fa, opts) {
+    var n = fa && fa.notify;
+    if (!n || typeof n.start !== 'function' || typeof n.update !== 'function' || typeof n.setItem !== 'function' ||
+        typeof n.finish !== 'function' || typeof n.fail !== 'function') {
+      throw new Error('通知中心未掛載（fa.notify 不存在），影片報告無法顯示進度卡片');
+    }
+    var o = opts || {};
+    var id = o.id || ('video-report-' + Date.now());
+    var total = Math.max(0, Number(o.total) || 0);
+    var items = (o.items || []).map(function (it) { return { key: it.key, label: it.label }; });
+    return {
+      id: id,
+      begin: function () {
+        n.start({ id: id, source: 'video-report', title: o.title || '影片報告', progress: { current: 0, total: total }, items: items });
+        return id;
+      },
+      // index：第幾支（從 1 起）；stage：STAGES 之一；key：該支影片的子項 key
+      stage: function (index, stage, key) {
+        n.update(id, { stage: progressMessage(index, total, stage), progress: { current: index - 1, total: total } });
+        if (key != null) n.setItem(id, key, { status: 'running', detail: STAGE_LABEL[stage] || stage });
+      },
+      itemDone: function (key, status, detail) { n.setItem(id, key, { status: status, detail: detail || '' }); },
+      finish: function (batch) {
+        var s = batch || { total: 0, ok: 0, failed: [], skipped: [], files: [] };
+        var msg = '完成：成功 ' + s.ok + '，失敗 ' + s.failed.length + '，跳過 ' + s.skipped.length +
+          '，檔案 ' + s.files.length + ' 個' + (s.outDir ? '，輸出：' + s.outDir : '');
+        n.finish(id, { message: msg });
+      },
+      fail: function (reason) { n.fail(id, String(reason || '未知錯誤')); }
+    };
+  }
+
+  return {
+    BACKEND_INAPP: BACKEND_INAPP, BACKEND_PYTHON: BACKEND_PYTHON, BACKENDS: BACKENDS, STAGES: STAGES,
+    MAX_SIZE: MAX_SIZE, MIN_SIZE: MIN_SIZE, BOX_W_PT: BOX_W_PT, BOX_H_PT: BOX_H_PT,
+    resolveBackend: resolveBackend, textUnits: textUnits, blockHeightPt: blockHeightPt, fitSize: fitSize,
+    splitPages: splitPages, expandSlides: expandSlides, summarizeBatch: summarizeBatch,
+    progressMessage: progressMessage, checkDurationLimit: checkDurationLimit, makeRunNotifier: makeRunNotifier
+  };
+});
+
+// video_report_inapp_run.js — 影片報告「應用程式內建後端」的單支影片流程 runOne（依賴注入，無 DOM、無 Python、無 LibreOffice）。
+// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 固定取樣時間點＋逐字稿段落起點（沿用 video_report_core.buildPlan）
+//      → 每張投影片擷取關鍵影格 → 同一份投影片資料交給 pptx／docx／pdf 產生器 → 寫到 outDir。
+// 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
+// 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'));
+  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp);
+})(typeof self !== 'undefined' ? self : this, function (C) {
+  'use strict';
+
+  // 固定取樣間隔（秒）。場景偵測在瀏覽器內沒有 ffmpeg 等價物，先用固定網格當候選點，再由 chooseKeyframes 套 MIN/MAX_GAP。
+  // 數字尚未實測，只是起點；實測後再調。
+  var SAMPLE_STEP_SEC = 10;
+
+  function sampleGrid(durationSec, stepSec) {
+    var out = [], d = Number(durationSec) || 0, s = Number(stepSec) > 0 ? Number(stepSec) : SAMPLE_STEP_SEC;
+    for (var t = 0; t < d; t += s) out.push(Math.round(t * 1000) / 1000);
+    return out;
+  }
+
+  function need(fn, name) {
+    if (typeof fn !== 'function') throw new Error('內建後端缺少依賴：' + name + '（沒接上就不假裝完成）');
+  }
+
+  // job: { video, outDir, base, deliver:['pptx'|'docx'|'pdf'], limitSec?, onStage?(stage, detail) }
+  // deps: { probe(video)→{durationSec}, transcribe(video, onMsg)→{segments:[{start,end,text}]},
+  //         captureFrame(video, tSec)→Uint8Array, reportCore(video_report_core：fmtTime／buildPlan),
+  //         render:{ pptx(model)→Uint8Array, docx(model)→Uint8Array, pdf(model)→Uint8Array },
+  //         join(dir, name)→path, writeLocal(path, Uint8Array)→Promise }
+  // 回傳 { files:{fmt: 本機路徑}, slides: 投影片頁數（pptx 投影片數＝pdf 頁數＝docx 段落區塊數）, durationSec }
+  async function runOne(job, deps) {
+    var o = job || {}, d = deps || {};
+    need(d.probe, 'probe'); need(d.transcribe, 'transcribe'); need(d.captureFrame, 'captureFrame');
+    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildPlan, 'reportCore.buildPlan');
+    var render = d.render || {};
+    var deliver = (o.deliver && o.deliver.length ? o.deliver : ['pptx', 'docx', 'pdf']).slice();
+    deliver.forEach(function (f) { need(render[f], 'render.' + f); });
+    var stage = function (s, detail) { if (typeof o.onStage === 'function') o.onStage(s, detail || ''); };
+
+    // 1. 探長度；超過上限就明確報錯（不卡死、不假成功）
+    stage('probe');
+    var pr = await d.probe(o.video);
+    var duration = Number(pr && pr.durationSec) || 0;
+    if (!(duration > 0)) throw new Error('讀不到影片長度：' + o.video);
+    var lim = C.checkDurationLimit(duration, o.limitSec);
+    if (!lim.ok) throw new Error(lim.reason);
+
+    // 2. 內建 Whisper 轉逐字稿（每段一次進度；失敗直接丟出）
+    stage('transcribe');
+    var tr = await d.transcribe(o.video, function (msg) { stage('transcribe', msg); });
+    var segments = (tr && tr.segments) || [];
+
+    // 3. 候選時間點 → 沿用既有的關鍵影格選點與逐字稿分配（與 Python 流程同一套規則）
+    stage('frames');
+    // 候選 = 每一段有聲音的段落起點（使用者要求：每個聲音發生的畫面都有一張 keyframe）。
+    // minGap 只去掉幾乎同時的重複（0.5 秒內），不再用 5 秒去掉聲音段落；
+    // maxSlides 不限（超過就會丟掉聲音段落的影格，與要求衝突；長度由 limitSec 管）；
+    // 段落之間超過 MAX_GAP（30 秒）沒有任何候選時，chooseKeyframes 仍會補固定間隔影格。
+    var cand = segments.map(function (s) { return Number(s.start); }).filter(function (t) { return isFinite(t) && t >= 0; });
+    var plan = d.reportCore.buildPlan(cand, duration, segments, { minGap: 0.5, maxSlides: Infinity });
+    var slides = [];
+    for (var i = 0; i < plan.slides.length; i++) {
+      var s = plan.slides[i];
+      var img = await d.captureFrame(o.video, s.start);
+      if (!img || !img.length) throw new Error('第 ' + s.index + ' 張投影片影格擷取失敗（' + s.start + ' 秒）');
+      slides.push(Object.assign({}, s, { image: img }));
+    }
+
+    // 4. 同一份投影片資料交給各產生器（pptx 與 pdf 頁數必定相同）
+    var model = {
+      title: o.base || 'report',
+      durationLabel: d.reportCore.fmtTime(duration),
+      // 不在這裡續頁：字級縮小與溢出續頁交給統一入口 FaDocOffice（避免核心與入口重複續頁）。
+      // 因此 pdf／pptx 的頁數可能比關鍵影格多（溢出的投影片會續頁）；核心的 expandSlides 仍保留給其他用途。
+      slides: slides,
+      transcript: plan.transcript
+    };
+
+    // 5. 逐格式產檔並寫到 outDir
+    // files：寫到本機的路徑（桌面版；網頁版 writeLocal 回傳 null）；bytes：記憶體內的位元組（一律回傳，網頁版靠這個交付）
+    var files = {}, bytesOut = {};
+    for (var k = 0; k < deliver.length; k++) {
+      var fmt = deliver[k];
+      stage(fmt);
+      var bytes = await render[fmt](model);
+      if (!bytes || !bytes.length) throw new Error('產生 ' + fmt + ' 失敗（產生器回傳空內容）');
+      var local = d.join(o.outDir, (o.base || 'report') + '.' + fmt);
+      var wrote = await d.writeLocal(local, bytes);
+      files[fmt] = wrote || null;
+      bytesOut[fmt] = bytes;
+    }
+    return { files: files, bytes: bytesOut, slides: model.slides.length, durationSec: duration };
+  }
+
+  return { runOne: runOne, sampleGrid: sampleGrid, SAMPLE_STEP_SEC: SAMPLE_STEP_SEC };
+});
+
+// video_report_docgen_host.js — 嵌入用一行：統一入口 FaDocOffice 的工廠從 root.FaDocRender 取文件輸出層；
+// 頁面裡 FaDocRender 是 const（不掛在 window 上），這裡把它掛上去，FaDocOffice 才拿得到。只在嵌入區塊載入，node 測試不載入。
+if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRender;
+
+/*
+ * 統一的 Office／PDF 輸出入口（UMD，桌面版與網頁版共用）：把「文件模型」或「投影片模型」變成檔案位元組。
+ *
+ *   render(kind, input, opts)  →  Promise<Uint8Array>
+ *     kind = 'docx'：input＝文件模型（同 docgen_render.js，區塊可含 {t:'img', data, w?, h?}）。純內建，離線可用。
+ *     kind = 'pdf' ：input＝文件模型 → toPdfmake；input＝投影片模型（有 slides、沒有 blocks）→ 每張投影片一頁。
+ *                    需要注入的 pdfmake（opts.libs.pdfmake，需已註冊 CJK 字型）。
+ *     kind = 'pptx'：input＝投影片模型。需要注入的 PptxGenJS（opts.libs.PptxGenJS）。
+ *
+ *   投影片模型：{ title, slides:[{ title, lines:[字串], notes?, image?: { data, … }, table?: { head:[], rows:[[]] } }] }
+ *     image.data＝Uint8Array／ArrayBuffer／base64／data: 網址（PNG 或 JPEG）。
+ *     版面（英吋，16:9 寬螢幕）：有圖時圖在左框 IMG（等比例置中），文字在右框 TXT，表格在右框下方 TBL；
+ *     沒有圖時文字用全寬 TXT_FULL，表格在其下方。pptx 與 pdf 共用同一組座標，所以兩邊位置一致。
+ *
+ *   opts.fonts  = { latin, eastAsia, mono }   三個字體欄位，預設皆為「Microsoft JhengHei」（微軟正黑體）
+ *   opts.lang   = 語言標籤，預設 'zh-TW'
+ *   opts.libs   = { pdfmake?, PptxGenJS? }    缺少時回傳明確錯誤（不改走外部程式）
+ *
+ *   zipStore(files) → Uint8Array；crc32(bytes)：內建 zip（STORE）寫入器，對外匯出。
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
+  else root.FaDocOffice = factory(root.FaDocRender);
+})(typeof self !== 'undefined' ? self : this, function (FaDocRender) {
+  'use strict';
+
+  var DEFAULT_FONT = 'Microsoft JhengHei';
+  var DEFAULT_FONTS = { latin: DEFAULT_FONT, eastAsia: DEFAULT_FONT, mono: DEFAULT_FONT };
+
+  function fontsOf(opts) {
+    var f = (opts && opts.fonts) || {};
+    return { latin: f.latin || DEFAULT_FONTS.latin, eastAsia: f.eastAsia || DEFAULT_FONTS.eastAsia, mono: f.mono || DEFAULT_FONTS.mono };
+  }
+  function langOf(opts) { return (opts && opts.lang) || 'zh-TW'; }
+
+  // ───────── CRC-32（zip 用，表格只算一次）─────────
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function utf8(s) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s);
+    var u = unescape(encodeURIComponent(s)), out = new Uint8Array(u.length);
+    for (var i = 0; i < u.length; i++) out[i] = u.charCodeAt(i);
+    return out;
+  }
+
+  // ───────── STORE 型 zip（不壓縮，格式最單純，Office 與 unzip 都能讀）─────────
+  function zipStore(files) {
+    var locals = [], centrals = [], offset = 0;
+    var now = new Date();
+    var dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+    var dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+    files.forEach(function (f) {
+      var name = utf8(f.name);
+      var data = typeof f.data === 'string' ? utf8(f.data) : f.data;
+      var crc = crc32(data);
+      var lh = new Uint8Array(30 + name.length), dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 0x0800, true);
+      dv.setUint16(8, 0, true); dv.setUint16(10, dosTime, true); dv.setUint16(12, dosDate, true);
+      dv.setUint32(14, crc, true); dv.setUint32(18, data.length, true); dv.setUint32(22, data.length, true);
+      dv.setUint16(26, name.length, true); dv.setUint16(28, 0, true);
+      lh.set(name, 30);
+      var ch = new Uint8Array(46 + name.length), cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true); cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true); cv.setUint16(30, 0, true); cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true); cv.setUint16(36, 0, true); cv.setUint32(38, 0, true); cv.setUint32(42, offset, true);
+      ch.set(name, 46);
+      locals.push(lh, data);
+      centrals.push(ch);
+      offset += lh.length + data.length;
+    });
+    var cdSize = centrals.reduce(function (a, c) { return a + c.length; }, 0);
+    var eocd = new Uint8Array(22), ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    var total = offset + cdSize + 22, out = new Uint8Array(total), p = 0;
+    locals.concat(centrals, [eocd]).forEach(function (part) { out.set(part, p); p += part.length; });
+    return out;
+  }
+
+  // ───────── docx ─────────
+  function docxBytes(doc, opts) {
+    var fonts = fontsOf(opts), lang = langOf(opts);
+    var parts = FaDocRender.toDocxParts(doc);
+    // 字體與語言：toDocxParts 寫死 Calibri／Microsoft JhengHei、en-US，這裡換成呼叫端指定的值（只動文字部件，二進位圖片不動）
+    Object.keys(parts).forEach(function (k) {
+      if (typeof parts[k] !== 'string') return;
+      parts[k] = parts[k]
+        .replace(/w:ascii="Calibri"/g, 'w:ascii="' + fonts.latin + '"')
+        .replace(/w:hAnsi="Calibri"/g, 'w:hAnsi="' + fonts.latin + '"')
+        .replace(/w:eastAsia="Microsoft JhengHei"/g, 'w:eastAsia="' + fonts.eastAsia + '"')
+        .replace(/w:lang w:val="en-US"/g, 'w:lang w:val="' + lang + '"');
+    });
+    var files = Object.keys(parts).map(function (k) { return { name: k, data: parts[k] }; });
+    return zipStore(files);
+  }
+
+  // ───────── 投影片版面（英吋；pptx 與 pdf 共用同一份計算結果）─────────
+  var PT = 72;
+  var SLIDE_W = 13.333, SLIDE_H = 7.5;          // 16:9 寬螢幕，pdf 頁寬 = SLIDE_W × 72 = 959.976 pt，與 pptx 一致
+  var AREA = { x: 0.6, y: 1.6, w: SLIDE_W - 1.2, h: 5.4 };  // 內容區（標題以下）
+  var TITLE = { x: 0.6, y: 0.4, w: SLIDE_W - 1.2, h: 1.0 };
+  var GAP = 0.4;                                  // 影格與文字欄之間的間距（英吋）
+  var FONT_MAX = 20, FONT_MIN = 12;               // 字級：先由 20 往下縮，最小 12
+  var LINE_H = 1.35, PARA_GAP = 0.45, BULLET_PT = 18;
+  var TBL_ROW_IN = 0.4, TBL_MAX_IN = 2.4;
+
+  function isCjk(cp) { return cp >= 0x2e80; }
+  // 粗估字寬（pt）：CJK 1 em，其他 0.55 em
+  function charW(ch, size) { return (isCjk(ch.codePointAt(0)) ? 1.0 : 0.55) * size; }
+  // 一段文字在寬度 widthPt 內排成幾行（貪婪換行，粗估）
+  function countLines(text, size, widthPt) {
+    var n = 1, cur = 0, chars = Array.from(String(text));
+    for (var i = 0; i < chars.length; i++) {
+      var cw = charW(chars[i], size);
+      if (cur + cw > widthPt && cur > 0) { n++; cur = cw; } else { cur += cw; }
+    }
+    return n;
+  }
+  // 段落清單（條列＋逐字稿）在指定字級與寬度下的高度（pt）
+  function itemsHeight(items, size, widthPt) {
+    var h = 0;
+    items.forEach(function (it) {
+      var w = widthPt - (it.bullet ? BULLET_PT : 0);
+      h += countLines(it.text, size, w) * size * LINE_H + size * PARA_GAP;
+    });
+    return h;
+  }
+  // 由大到小找能放進高度 hPt 的字級；都放不下回 0
+  function fitSize(items, widthPt, hPt) {
+    for (var s = FONT_MAX; s >= FONT_MIN; s--) {
+      if (itemsHeight(items, s, widthPt) <= hPt) return s;
+    }
+    return 0;
+  }
+  function tableHeightIn(tbl) {
+    if (!tbl) return 0;
+    return Math.min(TBL_MAX_IN, (tbl.rows.length + 1) * TBL_ROW_IN);
+  }
+  function imageAspect(im) { return im.w / im.h; }
+
+  // 版面：依影格比例與文字量決定影格與文字欄的位置大小（英吋）
+  function layoutFor(hasImage, aspect, tblH) {
+    var L = { image: null, text: null, table: null };
+    var textTop = AREA.y, textH = AREA.h - tblH - (tblH ? 0.2 : 0);
+    if (hasImage) {
+      var maxW = 6.4, maxH = AREA.h;                       // 影格框：左欄最寬 6.4 吋
+      var f = FaDocRender.fitBox(aspect, 1, maxW, maxH);  // 比例縮放
+      var imgW = f.w, imgH = f.h;
+      L.image = { x: AREA.x, y: AREA.y + (AREA.h - imgH) / 2, w: imgW, h: imgH };
+      var tx = AREA.x + imgW + GAP;
+      L.text = { x: tx, y: textTop, w: AREA.x + AREA.w - tx, h: textH };
+    } else {
+      L.text = { x: AREA.x, y: textTop, w: AREA.w, h: textH };
+    }
+    if (tblH) {
+      L.table = { x: L.text.x, y: AREA.y + textH + 0.2, w: L.text.w, h: tblH };
+    }
+    return L;
+  }
+
+  // 把一張投影片（輸入模型）拆成一頁或多頁（溢出時依文字量自動續頁）。
+  // 每頁：{ title, items:[{text,bullet}], image, table(只放第一頁), notes(只放第一頁) }
+  function paginateSlide(sl) {
+    var items = [];
+    (sl.lines || []).forEach(function (t) { items.push({ text: String(t), bullet: true }); });
+    if (sl.transcript) String(sl.transcript).split(/\n+/).forEach(function (p) { if (p.trim()) items.push({ text: p.trim(), bullet: false }); });
+    var im = null;
+    if (sl.image) {
+      im = FaDocRender.imgOf(sl.image);
+      if (!im) throw new Error('投影片「' + (sl.title || '') + '」的圖片格式不支援（只認 PNG、JPEG）');
+    }
+    var tbl = null;
+    if (sl.table && Array.isArray(sl.table.rows)) tbl = { head: (sl.table.head || []).map(String), rows: sl.table.rows.map(function (r) { return r.map(function (c) { return String(c == null ? '' : c); }); }) };
+    var L = layoutFor(!!im, im ? imageAspect(im) : 1, tableHeightIn(tbl));
+    var widthPt = L.text.w * PT, hPt = L.text.h * PT;
+    // 逐項放進頁面；放不下（以最小字級計）就換頁；單項超過一頁就按字切開
+    var pages = [], cur = [];
+    function fitsAt(list, size) { return itemsHeight(list, size, widthPt) <= hPt; }
+    items.forEach(function (it) {
+      var trial = cur.concat([it]);
+      if (fitsAt(trial, FONT_MIN)) { cur = trial; return; }
+      if (cur.length) { pages.push(cur); cur = []; }
+      var rest = it.text;
+      while (rest.length) {
+        var take = rest.length;
+        while (take > 1 && !fitsAt([{ text: rest.slice(0, take), bullet: it.bullet }], FONT_MIN)) take--;
+        cur.push({ text: rest.slice(0, take), bullet: it.bullet });
+        rest = rest.slice(take);
+        if (rest.length) { pages.push(cur); cur = []; }
+      }
+    });
+    if (cur.length || !pages.length) pages.push(cur);
+    var n = pages.length;
+    return pages.map(function (its, i) {
+      var title = sl.title ? String(sl.title) : '';
+      if (n > 1 && title) title = title + '（續 ' + (i + 1) + '/' + n + '）';
+      return { title: title, items: its, image: im, table: i === 0 ? tbl : null, notes: i === 0 && sl.notes ? String(sl.notes) : '' };
+    });
+  }
+
+  // 整份投影片 → 頁清單，並算好每頁的版面（pptx 與 pdf 都用這份結果）
+  function layoutSlides(spec) {
+    var pages = [];
+    (spec.slides || []).forEach(function (sl) { paginateSlide(sl).forEach(function (p) { pages.push(p); }); });
+    return pages.map(function (p) {
+      var tblH = tableHeightIn(p.table);
+      var L = layoutFor(!!p.image, p.image ? imageAspect(p.image) : 1, tblH);
+      var size = fitSize(p.items, L.text.w * PT, L.text.h * PT) || FONT_MIN;
+      var imgFit = p.image ? L.image : null;
+      return {
+        title: p.title, items: p.items, size: size, notes: p.notes,
+        image: imgFit ? { dataUrl: p.image.dataUrl, x: imgFit.x, y: imgFit.y, w: imgFit.w, h: imgFit.h } : null,
+        text: L.text, table: p.table ? { head: p.table.head, rows: p.table.rows, box: L.table } : null
+      };
+    });
+  }
+
+  // ───────── pptx ─────────
+  function pptxBytes(spec, opts) {
+    var Pptx = opts && opts.libs && opts.libs.PptxGenJS;
+    if (typeof Pptx !== 'function') {
+      return Promise.reject(new Error('pptx 需要 PptxGenJS（opts.libs.PptxGenJS）；未注入時不會改走外部程式'));
+    }
+    var fonts = fontsOf(opts);
+    var pres = new Pptx();
+    pres.layout = 'LAYOUT_WIDE';
+    pres.lang = langOf(opts);
+    layoutSlides(spec).forEach(function (P) {
+      var s = pres.addSlide();
+      if (P.title) s.addText(P.title, { x: TITLE.x, y: TITLE.y, w: TITLE.w, h: TITLE.h, fontFace: fonts.latin, fontSize: 30, bold: true, color: '1E3A5F' });
+      if (P.image) s.addImage({ data: P.image.dataUrl, x: P.image.x, y: P.image.y, w: P.image.w, h: P.image.h });
+      if (P.items.length) {
+        s.addText(P.items.map(function (it) { return { text: it.text, options: it.bullet ? { bullet: true, breakLine: true, paraSpaceAfter: 6 } : { breakLine: true, paraSpaceAfter: 6 } }; }),
+          { x: P.text.x, y: P.text.y, w: P.text.w, h: P.text.h, fontFace: fonts.eastAsia, fontSize: P.size, color: '111827', valign: 'top' });
+      }
+      if (P.table) {
+        var rows = [P.table.head.map(function (h) { return { text: h, options: { bold: true, color: 'FFFFFF', fill: { color: '1E3A5F' } } }; })];
+        P.table.rows.forEach(function (r) { rows.push(r.map(function (c) { return { text: c, options: {} }; })); });
+        s.addTable(rows, { x: P.table.box.x, y: P.table.box.y, w: P.table.box.w, fontFace: fonts.eastAsia, fontSize: 14, color: '111827', border: { type: 'solid', color: 'D1D5DB', pt: 0.75 } });
+      }
+      if (P.notes) s.addNotes(P.notes);
+    });
+    return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) {
+      return out instanceof Uint8Array ? out : new Uint8Array(out);
+    });
+  }
+
+  // ───────── pdf ─────────
+  // 投影片 → pdfmake：每頁一張投影片（頁寬 SLIDE_W×72 pt，座標與 pptx 相同）
+  function pdfSlidesOf(spec, opts) {
+    var fonts = fontsOf(opts), pt = function (inch) { return inch * PT; };
+    var content = [], images = {}, n = 0, pages = layoutSlides(spec);
+    pages.forEach(function (P, i) {
+      if (P.title) content.push({ text: P.title, absolutePosition: { x: pt(TITLE.x), y: pt(TITLE.y) }, width: pt(TITLE.w), fontSize: 30, bold: true, color: '#1E3A5F' });
+      if (P.image) { var nm = 'img' + (++n); images[nm] = P.image.dataUrl; content.push({ image: nm, width: pt(P.image.w), height: pt(P.image.h), absolutePosition: { x: pt(P.image.x), y: pt(P.image.y) } }); }
+      if (P.items.length) {
+        content.push({
+          stack: P.items.map(function (it) { return it.bullet ? { ul: [it.text], margin: [0, 0, 0, P.size * 0.45] } : { text: it.text, margin: [0, 0, 0, P.size * 0.45] }; }),
+          fontSize: P.size, lineHeight: LINE_H, color: '#111827', absolutePosition: { x: pt(P.text.x), y: pt(P.text.y) }, width: pt(P.text.w)
+        });
+      }
+      if (P.table) {
+        var body = [P.table.head.map(function (h) { return { text: h, bold: true, color: '#ffffff', fillColor: '#1E3A5F' }; })];
+        P.table.rows.forEach(function (r) { body.push(r.map(function (c) { return { text: c }; })); });
+        content.push({ table: { headerRows: 1, widths: P.table.head.map(function () { return '*'; }), body: body }, fontSize: 14, absolutePosition: { x: pt(P.table.box.x), y: pt(P.table.box.y) }, width: pt(P.table.box.w) });
+      }
+      if (i < pages.length - 1) content.push({ text: '', pageBreak: 'after' });
+    });
+    return { pageSize: { width: SLIDE_W * PT, height: SLIDE_H * PT }, pageMargins: [0, 0, 0, 0], content: content, images: images, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
+  }
+
+  function pdfDocOf(doc, opts) { return FaDocRender.toPdfmake(doc); }
+
+  function pdfBytes(input, opts) {
+    var pdfmake = opts && opts.libs && opts.libs.pdfmake;
+    if (!pdfmake || typeof pdfmake.createPdf !== 'function') {
+      return Promise.reject(new Error('pdf 需要 pdfmake（opts.libs.pdfmake）；未注入時不會改走外部程式'));
+    }
+    var fonts = fontsOf(opts);
+    var isSlides = input && input.slides && !input.blocks;
+    var def = isSlides ? pdfSlidesOf(input, opts) : pdfDocOf(input, opts);
+    if (!isSlides) { def.defaultStyle = Object.assign({}, def.defaultStyle || {}, { font: fonts.latin }); def.language = langOf(opts); }
+    return new Promise(function (resolve, reject) {
+      try {
+        pdfmake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); });
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function render(kind, input, opts) {
+    try {
+      if (kind === 'docx') return Promise.resolve(docxBytes(input, opts || {}));
+      if (kind === 'pdf') return pdfBytes(input, opts || {});
+      if (kind === 'pptx') return pptxBytes(input, opts || {});
+      return Promise.reject(new Error('未知的輸出格式：' + kind + '（可用：docx、pdf、pptx）'));
+    } catch (e) { return Promise.reject(e); }
+  }
+
+  return { render: render, zipStore: zipStore, crc32: crc32, DEFAULT_FONTS: DEFAULT_FONTS, fontsOf: fontsOf, layoutSlides: layoutSlides, paginateSlide: paginateSlide, fitSize: fitSize, itemsHeight: itemsHeight, SLIDE_W: SLIDE_W, SLIDE_H: SLIDE_H, FONT_MIN: FONT_MIN, FONT_MAX: FONT_MAX };
+});
+
+// video_report_inapp_render.js — 影片報告「應用程式內建」的三種產生器（pptx／docx／pdf）。
+// 三種格式一律經統一入口 FaDocOffice.render（renderer/src/docgen/docgen_office.js），不另接 deck_export、不走外部程式。
+// 同一份投影片資料（model）轉成投影片模型（pptx／pdf）或文件模型（docx）；pptx 投影片數＝pdf 頁數＝docx 的投影片區塊數。
+// 函式庫與入口由呼叫端注入（瀏覽器端：window.FaDocOffice、PptxGenJS、pdfMake；測試用假的）。
+// model: { title, durationLabel, slides:[{index,start,end,text,size,cont,image:Uint8Array(jpeg)}], transcript:[line] }
+// 字級自動縮（最小 12）、溢出自動續頁（「（續 i/n）」）、影格比例、逐字稿欄都由入口 FaDocOffice 處理；核心不再切頁。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportInappRender = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var FONT = '微軟正黑體';
+  var FONTS = { latin: 'Microsoft JhengHei', eastAsia: 'Microsoft JhengHei', mono: 'Microsoft JhengHei' };
+  var PDF_FONTS = { latin: 'NotoSansTC', eastAsia: 'NotoSansTC', mono: 'NotoSansTC' };
+  var LANG = 'zh-TW';
+
+  function stamp(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(r) : p(m) + ':' + p(r);
+  }
+
+  function slideTitle(s) {
+    return '第 ' + s.index + ' 張' + (s.cont ? '（續 ' + s.cont[0] + '/' + s.cont[1] + '）' : '') + '　' + stamp(s.start) + ' – ' + stamp(s.end);
+  }
+
+  function requireImage(s, fmt) {
+    if (!s.image || !s.image.length) throw new Error('第 ' + s.index + ' 張沒有影格，無法產生 ' + fmt);
+  }
+
+  function requireOffice(Office) {
+    if (!Office || typeof Office.render !== 'function') throw new Error('統一文件入口 FaDocOffice 沒有載入');
+  }
+
+  // 投影片模型（FaDocOffice）：{ title, slides:[{ title, lines:[字串], image:{data}, notes? }] }
+  function toSlideSpec(model) {
+    return {
+      title: String(model.title || 'report'),
+      slides: (model.slides || []).map(function (s) {
+        requireImage(s, 'pptx／pdf');
+        return {
+          title: slideTitle(s),
+          transcript: String(s.text || ''),
+          image: { data: s.image }
+        };
+      })
+    };
+  }
+
+  // pptx：FaDocOffice 的 pptx（PptxGenJS）。
+  async function renderPptx(model, PptxGenJS, Office) {
+    requireOffice(Office);
+    if (typeof PptxGenJS !== 'function') throw new Error('pptx 需要 PptxGenJS 函式庫');
+    return Office.render('pptx', toSlideSpec(model), { libs: { PptxGenJS: PptxGenJS }, fonts: FONTS, lang: LANG });
+  }
+
+  // pdf：FaDocOffice 的 pdf（pdfmake，每張一頁 960×540 pt）。呼叫端必須先註冊中文字型（NotoSansTC）。
+  async function renderPdf(model, pdfMake, Office) {
+    requireOffice(Office);
+    if (!pdfMake || typeof pdfMake.createPdf !== 'function') throw new Error('pdf 需要 pdfMake 函式庫');
+    return Office.render('pdf', toSlideSpec(model), { libs: { pdfmake: pdfMake }, fonts: PDF_FONTS, lang: LANG });
+  }
+
+  // docx：FaDocOffice 的 docx（純內建，影格用 {t:'img'} 區塊）。
+  async function renderDocx(model, Office) {
+    requireOffice(Office);
+    var blocks = [];
+    (model.slides || []).forEach(function (s) {
+      requireImage(s, 'docx');
+      blocks.push({ t: 'h', l: 2, x: slideTitle(s) });
+      blocks.push({ t: 'img', data: s.image });
+      if (s.text) blocks.push({ t: 'p', x: String(s.text) });
+    });
+    if ((model.transcript || []).length) {
+      blocks.push({ t: 'pb' });
+      blocks.push({ t: 'h', l: 1, x: '逐字稿' });
+      model.transcript.forEach(function (l) { blocks.push({ t: 'p', x: String(l) }); });
+    }
+    return Office.render('docx', {
+      title: String(model.title || 'report'),
+      meta: { date: model.durationLabel ? '長度 ' + model.durationLabel : '' },
+      blocks: blocks
+    }, { fonts: FONTS, lang: LANG });
+  }
+
+  return { renderPptx: renderPptx, renderPdf: renderPdf, renderDocx: renderDocx, slideTitle: slideTitle, toSlideSpec: toSlideSpec, stamp: stamp, FONT: FONT };
 });
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
@@ -119666,13 +121146,15 @@ ${fnData.code}
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const inputs = (Array.isArray(parsed.inputs) ? parsed.inputs : (parsed.input ? [parsed.input] : [])).map(String).filter(Boolean);
                 if (!inputs.length) return JSON.stringify({ ok: false, error: '缺少輸入：給 inputs（fap:名稱/路徑 的陣列，單檔、多檔或資料夾）' });
-                if (!window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
-                    return JSON.stringify({ ok: false, status: 'no-desktop', error: window.FaVideoReportBatch ? window.FaVideoReportBatch.DESKTOP_REQUIRED : '影片轉報告需要桌面版' });
+                // 內建後端（預設）網頁版也能跑：不需要主行程；只有 python 後端需要桌面版
+                if (!window.FaVideoReportFap || !window.FaVideoReportInapp) {
+                    return JSON.stringify({ ok: false, error: '影片報告的程式模組沒有載入' });
                 }
-                let workRoot = '';
-                try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
-                let labels = [];
-                try { labels = ((await window.desktopAPI.roots.list()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { labels = []; }
+                let workRoot = 'opfs-work';
+                if (this._videoReportDesktop()) {
+                    try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
+                }
+                const labels = await this._videoReportLabels();
                 const prompt = String(parsed.prompt || '');
                 const out0 = parsed.output ? String(parsed.output) : null;
                 const decision = window.FaVideoReportBatch.decideOutput({ prompt: prompt, chat: !!parsed.chat, out: out0 });
@@ -119680,7 +121162,7 @@ ${fnData.code}
                 const choice = await this._videoReportChooseOutput(inputs, decision, labels);
                 if (choice.cancelled) return JSON.stringify({ ok: false, cancelled: true, error: '已取消：沒有選輸出位置，什麼都沒執行。' });
                 const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-' + Date.now() : null;
-                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out };
+                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '' };
                 const deps = this._videoReportFapDeps();
                 // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
                 let prep;
@@ -119695,16 +121177,33 @@ ${fnData.code}
                     this._log(res0.text);
                     return JSON.stringify(Object.assign({ ok: true, started: false }, res0));
                 }
-                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '；逐檔進度會顯示在這裡。');
+                // 進度與結果走通知中心（fa.notify，見 renderer/src/notify）；不再用狀態列當進度。通知中心沒掛上時才退回狀態列。
+                const nt = this.notify, vrId = 'vr-' + Date.now();
+                const vrItems = prep.queue.filter((q) => !q.skipReason).map((q) => ({ key: q.name, label: q.name }));
+                if (nt) { nt.start({ id: vrId, source: '影片報告', title: '影片報告（輸出到 ' + where + '）', stage: '轉換中', progress: { current: 0, total: todo }, items: vrItems, message: skipped + ' 支已完成跳過' }); }
+                else { this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '。'); }
+                // 逐檔進度走通知卡片：開始→該項 running＋階段文字；每階段更新文字；完成→進度計數
+                const STAGE_TXT = { probe: '讀取長度', transcribe: '轉錄', frames: '取影格', pptx: '產 pptx', docx: '產 docx', pdf: '產 pdf' };
+                let vrDone = 0;
+                deps.onVideoStage = (name, s, d) => {
+                    if (!nt) return;
+                    if (s === 'start') { nt.setItem(vrId, name, { status: 'running' }); nt.update(vrId, { stage: name + '：開始' }); }
+                    else if (s === 'done') { vrDone++; nt.update(vrId, { stage: '已完成 ' + vrDone + '/' + todo, progress: { current: vrDone, total: todo } }); }
+                    else nt.update(vrId, { stage: name + '：' + (STAGE_TXT[s] || s) + (d ? '（' + String(d).slice(0, 80) + '）' : '') });
+                };
                 window.FaVideoReportFap.execute(deps, prep).then(async (r) => {
+                    if (nt) {
+                        (r.ok || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'ok' }));
+                        (r.skipped || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'skipped', detail: x.reason || '' }));
+                        (r.failed || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'failed', detail: x.error || '' }));
+                        nt.finish(vrId, { message: '成功 ' + (r.ok || []).length + '、失敗 ' + (r.failed || []).length + '、略過 ' + (r.skipped || []).length + '（輸出到 ' + where + '）' });
+                    } else { this._log('🎬 影片報告進度（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r)); }
                     const res1 = B2.buildRunResult({ scan: r.scan || prep.scan, summary: r, outputs: r.outputs || [], outputDir: r.outputDir || prep.outRef || chatDir, diag: r.diag || null, outputRealPath: prep.outRealPath || null });
                     this._log(res1.text);
                     if (choice.chat && (r.chatFiles || []).length) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
                     else if (choice.chat) this._log('⚠️ 對話輸出：沒有可交付的檔案（上面的清單是原因）');
-                }).catch((e) => {
-                    const res2 = B2.buildRunResult({ scan: prep.scan, summary: { ok: [], failed: [{ name: '（整批）', error: String((e && e.message) || e) }], skipped: [] }, outputs: [], outputDir: prep.outRef || chatDir, diag: (e && e.diag) || null });
-                    this._log(res2.text);
-                });
+                    if (choice.chat) await this._videoReportDeliverChat(r.chatFiles || [], chatDir);
+                }).catch((e) => { const msg = String((e && e.message) || e); if (nt) { nt.fail(vrId, '影片報告失敗：' + msg); } else { this._log('🎬 影片報告失敗：' + msg); } });
                 return JSON.stringify({ ok: true, started: true, status: 'started', output: where, to_process: todo, skipped: skipped, formats: prep.plan.deliver, chat: !!choice.chat, scan: prep.scan, note: '已通過輸入與輸出檢查，在背景轉換；完成後會列出成功／失敗／跳過與實際寫出的檔案（已確認存在）。' });
             },
             { type: 'object', properties: {
@@ -119713,7 +121212,8 @@ ${fnData.code}
                 chat: { type: 'boolean', description: '（選填）true＝產出的檔案交付到目前對話' },
                 prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
-                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
+                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' },
+                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' }
             }, required: ['inputs'] }
         );
         registerOptional('images_to_pdf',
@@ -168289,13 +169789,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // /media-transcribe-videos <自然語言>：先抽出存取點名稱、完整路徑、輸出位置，剩下的當說明；沒有輸入才擋（訊息只說缺什麼）
     async _handleMediaTranscribeVideosCommand(argsText) {
         const B = window.FaVideoReportBatch;
-        if (!B || !window.desktopAPI || !window.desktopAPI.videoReport || !window.FaVideoReportFap) {
-            this._log('⚠️ /media-transcribe-videos：' + (window.FaVideoReportBatch ? window.FaVideoReportBatch.DESKTOP_REQUIRED : '影片轉報告需要桌面版')); return;
+        // 內建後端網頁版也能跑；只有 python 後端需要桌面版（在 runPipeline 那裡才檢查）
+        if (!B || !window.FaVideoReportFap || !window.FaVideoReportInapp) {
+            this._log('⚠️ /media-transcribe-videos：影片報告的程式模組沒有載入'); return;
         }
         const text = String(argsText || '').trim();
-        let roots = [];
-        try { roots = (await window.desktopAPI.roots.list()) || []; } catch (_) { roots = []; }
-        const labels = roots.map((r) => r && r.label).filter(Boolean);
+        const labels = await this._videoReportLabels();
+        const roots = labels.map((label) => ({ label: label }));
         let inputs = null, p = null;
         if (!text) {
             // 沒有任何字：先選一個存取點（原本的行為）
@@ -169005,9 +170505,114 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!blob) throw new Error('圖片編碼失敗'); return new Uint8Array(await blob.arrayBuffer());
     }
     // 影片報告（video_report）用的存取點依賴：解析、權限、列舉都用既有的 fap 函式；寫入走 fap 的寫入通道；ffmpeg／Python 走 fa:videoReport:run。
+    // 內建後端（不用 Python／LibreOffice）：流程在 runOne（video_report_inapp_run.js，依賴注入）。
+    // 這裡只把瀏覽器能力接上：Whisper（沿用 /media-transcribe 的同一條路徑）、video＋canvas 取影格、
+    // pptxgenjs／docgen／pdfmake 產檔。網頁版與桌面版都用同一份（不需要 rawfs）。
+    _videoReportInappDeps(blob) {
+        const me = this;
+        let vid = null, vidUrl = null;
+        const ensureVideo = async () => {
+            if (vid) return vid;
+            vidUrl = URL.createObjectURL(blob);
+            vid = document.createElement('video');
+            vid.muted = true; vid.preload = 'auto'; vid.playsInline = true; vid.src = vidUrl;
+            await new Promise((res, rej) => {
+                vid.onloadedmetadata = () => res();
+                vid.onerror = () => rej(new Error('影片讀不進來（格式不支援或檔案損壞）'));
+            });
+            return vid;
+        };
+        const seekTo = (v, t) => new Promise((res) => {
+            let settled = false;
+            const done = () => { if (settled) return; settled = true; v.removeEventListener('seeked', done); res(); };
+            v.addEventListener('seeked', done);
+            // 時間點與目前位置相同時不會觸發 seeked：限時，直接用目前畫面
+            setTimeout(done, 4000);
+            v.currentTime = Math.min(Math.max(0, t), Math.max(0, (Number(v.duration) || 0) - 0.05));
+        });
+        return {
+            probe: async () => { const v = await ensureVideo(); return { durationSec: Number.isFinite(v.duration) ? v.duration : 0 }; },
+            transcribe: async (_video, onMsg) => {
+                const log = (m) => { if (onMsg) onMsg(String(m).replace(/^🎙️\s*/, '')); };
+                const cpuOnly = me.advancedSettings.whisperDevicePreference === 'cpu' || me.advancedSettings.offlineDevicePreference === 'cpu';
+                const wantWebGpu = !cpuOnly && await me._isWebGpuAvailable();
+                const order = wantWebGpu ? ['webgpu', 'wasm'] : ['wasm'];
+                // 目前整檔解碼（與 /media-transcribe 相同）；分段解碼尚未實作，見 docs/REPORT.video-report-inapp.md
+                const audio = await me._decodeAudioForWhisper(blob);
+                let lastErr = null;
+                for (const device of order) {
+                    try {
+                        log('載入 Whisper 模型（' + (device === 'webgpu' ? 'WebGPU' : 'CPU') + '）…');
+                        const tr = await me._getWhisperTranscriber(device, log);
+                        const merged = await me._runWhisperWindowed(tr, audio.pcm, null, device, log);
+                        const segments = (merged.chunks || [])
+                            .map((c) => ({ start: Array.isArray(c.timestamp) ? c.timestamp[0] : null, end: Array.isArray(c.timestamp) ? c.timestamp[1] : null, text: String(c.text || '').trim() }))
+                            .filter((s) => s.start != null && Number.isFinite(s.start) && s.text);
+                        return { segments: segments, durationSec: audio.durationSeconds };
+                    } catch (err) {
+                        lastErr = err; me._whisperTranscriber = null; me._whisperTranscriberDevice = null;
+                    }
+                }
+                throw lastErr || new Error('Whisper 轉錄失敗');
+            },
+            captureFrame: async (_video, t) => {
+                const v = await ensureVideo();
+                await seekTo(v, t);
+                const w = v.videoWidth || 1280, h = v.videoHeight || 720, sc = Math.min(1, 1280 / w);
+                const cv = document.createElement('canvas');
+                cv.width = Math.max(1, Math.round(w * sc)); cv.height = Math.max(1, Math.round(h * sc));
+                cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+                const jpg = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.85));
+                if (!jpg) throw new Error('影格編碼失敗（canvas 沒有輸出）');
+                return new Uint8Array(await jpg.arrayBuffer());
+            },
+            reportCore: window.FaVideoReport,
+            join: (dir, name) => (dir ? String(dir).replace(/[\\\/]+$/, '') + '/' : '') + name,
+            // 桌面版寫到本機路徑並回傳路徑；網頁版沒有本機檔系統，回傳 null（位元組由 runOne 的 bytes 交付）
+            writeLocal: async (p, bytes) => {
+                const rawfs = window.desktopAPI && window.desktopAPI.rawfs;
+                if (!rawfs) return null;
+                let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                await rawfs.writeFile(p, { base64: btoa(bin) });
+                return p;
+            },
+            render: {
+                // 三種都經統一入口 window.FaDocOffice（不另接 deck_export）
+                pptx: async (model) => { await _faLoadScriptOnce(FA_ASSET_URLS.pptxgenjs); return window.FaVideoReportInappRender.renderPptx(model, window.PptxGenJS, window.FaDocOffice); },
+                pdf: async (model) => {
+                    await _faLoadScriptOnce(FA_ASSET_URLS.pdfmake); await _faLoadScriptOnce(FA_ASSET_URLS.pdfmakeFonts); await _faEnsureCjkFontRegistered();
+                    return window.FaVideoReportInappRender.renderPdf(model, window.pdfMake, window.FaDocOffice);
+                },
+                docx: async (model) => window.FaVideoReportInappRender.renderDocx(model, window.FaDocOffice),
+            },
+        };
+    }
+
+    // 桌面版才有主行程的影片報告通道與本機檔案（python 後端用）；網頁版只能用內建後端
+    _videoReportDesktop() { return !!(window.desktopAPI && window.desktopAPI.videoReport && window.desktopAPI.rawfs); }
+
+    // 存取點名稱：桌面版用 roots；網頁版用 fileAccessPoints（OPFS 或選過的資料夾）
+    async _videoReportLabels() {
+        if (window.desktopAPI && window.desktopAPI.roots) {
+            try { return ((await window.desktopAPI.roots.list()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { return []; }
+        }
+        try { return ((await this.fileAccessPoints.getAll()) || []).map((r) => r && r.label).filter(Boolean); } catch (_) { return []; }
+    }
+
+    async _videoReportInappRun(job) {
+        const blob = job && job.blob;
+        if (!blob) throw new Error('內建後端需要影片內容（沒有收到 blob）');
+        const deps = this._videoReportInappDeps(blob);
+        // limitSec：長影片上限尚未實測，先不設（null＝不限）；實測後在這裡給數字
+        const res = await window.FaVideoReportInappRun.runOne({ video: job.video, outDir: job.outDir, base: job.base, deliver: job.deliver, onStage: job.onStage, limitSec: null }, deps);
+        return { files: res.files, bytes: res.bytes, slides: res.slides };
+    }
+
     _videoReportFapDeps() {
         const me = this;
-        const rawfs = window.desktopAPI.rawfs, vr = window.desktopAPI.videoReport;
+        // 網頁版沒有主行程（rawfs／videoReport 不存在）：內建後端不碰本機檔，python 後端才需要
+        const rawfs = (window.desktopAPI && window.desktopAPI.rawfs) || null, vr = (window.desktopAPI && window.desktopAPI.videoReport) || null;
+        const needDesktop = () => { throw new Error('進階的 Python 後端只能在桌面版執行；網頁版請用內建後端（預設）'); };
         const toBytes = (b64) => { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
         const toB64 = (buf) => { const u8 = new Uint8Array(buf); let out = ''; for (let i = 0; i < u8.length; i += 0x8000) out += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(out); };
         const fileOf = async (ref, mode) => { const { dirHandle, filename } = await me._resolveFapFileParent(ref, { mode }); const fh = await dirHandle.getFileHandle(filename); return fh.getFile(); };
@@ -169023,16 +170628,21 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const fh = await dirHandle.getFileHandle(filename, { create: true });
                 const w = await fh.createWritable(); await w.write(toBytes(b64)); await w.close();
             },
-            localStat: async (p) => { try { const st = await rawfs.stat(p); return st && st.isFile ? { size: st.size } : null; } catch (_) { return null; } },
+            localStat: async (p) => { if (!rawfs) return null; try { const st = await rawfs.stat(p); return st && st.isFile ? { size: st.size } : null; } catch (_) { return null; } },
             // 診斷用：真實路徑（資料夾或檔案）是否存在
-            localExists: async (p) => { try { return !!(await rawfs.stat(p)); } catch (_) { return false; } },
-            stageFile: (p, b64) => rawfs.writeFile(p, { base64: b64 }),
-            readLocalBase64: async (p) => (await rawfs.readFile(p, 'base64')).base64,
-            removeLocal: (p) => rawfs.remove(p, true),
+            localExists: async (p) => { if (!rawfs) return false; try { return !!(await rawfs.stat(p)); } catch (_) { return false; } },
+            stageFile: (p, b64) => (rawfs ? rawfs.writeFile(p, { base64: b64 }) : needDesktop()),
+            readLocalBase64: async (p) => (rawfs ? (await rawfs.readFile(p, 'base64')).base64 : needDesktop()),
+            removeLocal: (p) => (rawfs ? rawfs.remove(p, true) : Promise.resolve()),
             bytesToBase64: toB64,
-            join: (a, b) => String(a).replace(/[\\\/]+$/, '') + '/' + b,
-            // 主行程回傳 {files,diag} 或 {error,diag}；錯誤連同診斷一起往上丟（diag 掛在 Error 上）
-            runPipeline: async (job) => { const r = await vr.run(job); if (r && r.error) { const e = new Error(r.error); e.diag = r.diag || null; throw e; } return r; },
+            join: (a, b) => String(a).replace(/[\/]+$/, '') + '/' + b,
+            // 後端：預設內建（inapp）；只有明確指定 backend:'python' 才走 Python 流程（主行程回傳 {files,diag} 或 {error,diag}，錯誤連同診斷往上丟）
+            isInapp: (o) => window.FaVideoReportInapp.resolveBackend(o && o.backend, '') === 'inapp',
+            runPipeline: async (job) => {
+              if (job.backend !== 'python') return me._videoReportInappRun(job);
+              if (!vr) needDesktop();
+              const r = await vr.run(job); if (r && r.error) { const e = new Error(r.error); e.diag = r.diag || null; throw e; } return r;
+            },
             log: (t) => me._log('🎬 ' + t),
         };
     }

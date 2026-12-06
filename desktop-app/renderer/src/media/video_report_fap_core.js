@@ -172,6 +172,9 @@
       var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
       try {
         // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
+        // 內建後端（deps.isInapp(o) 為真）：不需要本機檔，位元組直接交給流程（網頁版也能跑）；
+        // python 後端仍照舊先暫存到本機。
+        var inapp = typeof deps.isInapp === 'function' ? !!deps.isInapp(o) : false;
         var videoPath = null;
         var f0 = await deps.readFile(item.ref);
         var hint = item.inRec.realPathHint ? String(item.inRec.realPathHint).replace(/[\\\/]+$/, '') : '';
@@ -180,16 +183,18 @@
           var st = await deps.localStat(hintPath);
           if (st && st.size === f0.size) videoPath = hintPath;
         }
-        if (!videoPath) {
+        if (!inapp && !videoPath) {
           videoPath = deps.join(work, 'src-' + item.name);
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
         // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
         var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
+        var onVideoStage = function (s, d) { if (deps.onVideoStage) deps.onVideoStage(item.name, s, d); };
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-          res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
@@ -200,20 +205,21 @@
         lastDiag = res && res.diag ? res.diag : null;
         if (lastDiag && lastDiag.env && !envSeen) envSeen = lastDiag.env;
         for (var k = 0; k < plan.deliver.length; k++) {
-          var fmt = plan.deliver[k], local = res.files && res.files[fmt];
-          if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          var fmt = plan.deliver[k], local = res.files && res.files[fmt], hasBytes = !!(res.bytes && res.bytes[fmt]);
+          if (!local && !hasBytes) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道（記憶體內的位元組直接寫；否則讀本機檔）
           if (outRef) {
-            var b64 = await deps.readLocalBase64(local);
+            var b64 = hasBytes ? deps.bytesToBase64(res.bytes[fmt]) : await deps.readLocalBase64(local);
             var target = childRef(outRef, item.base + '.' + fmt, deps.parseRef);
             await deps.writeFile(target, b64);
-            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算）
+            // 寫入後重新讀取確認：存在且大小 > 0 才算產出（寫入函式沒丟錯不算；位元組與本機檔來源都適用）
             var wsize = await deps.statFile(target);
             if (!(wsize > 0)) throw new Error('寫入後驗證失敗：' + item.base + '.' + fmt + ' 在輸出位置找不到或是空檔（請確認輸出存取點可寫入）');
             verified.push({ name: item.base + '.' + fmt, size: wsize, where: outRef });
           }
           // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話；這裡也確認本機檔存在且 > 0
           if (chatDir) {
+            if (!local) throw new Error('對話交付需要本機檔案（網頁版請輸出到存取點資料夾）');
             var lsize = deps.localStat ? await deps.localStat(local) : null;
             var lsz = lsize && lsize.size != null ? lsize.size : 0;
             if (!(lsz > 0)) throw new Error('轉換後驗證失敗：' + item.base + '.' + fmt + ' 沒有產生或是空檔');
@@ -221,6 +227,7 @@
             verified.push({ name: item.base + '.' + fmt, size: lsz, where: 'chat' });
           }
         }
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'done', '');
         diagItems.push({ name: item.name, base: item.base, ok: true, diag: lastDiag, videoPath: videoPath });
         return { files: plan.deliver.slice() };
       } catch (ve) {
