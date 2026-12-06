@@ -645,17 +645,29 @@ async function llamaGetLlama(ud, variant) {
   return _llamaInst[variant];
 }
 
+// 卸載 keep 以外的已載入路線（dispose context 與 model），之後等 1.5 秒讓 GPU 記憶體與執行緒釋放。
+async function llamaUnloadOthers(keep) {
+  let any = false;
+  for (const [k, e] of Array.from(_llamaLoaded.entries())) {
+    if (k === keep) continue;
+    try { if (e.ctx) await e.ctx.dispose(); } catch (_) { /* 已釋放 */ }
+    try { if (e.model) await e.model.dispose(); } catch (_) { /* 已釋放 */ }
+    _llamaLoaded.delete(k); any = true;
+  }
+  if (any) await new Promise((r) => setTimeout(r, 1500));
+}
 async function llamaLoadModel(ud, variant, modelId) {
   const key = variant + "|" + modelId;
   if (_llamaLoaded.has(key)) return { ..._llamaLoaded.get(key), initMs: 0 };
   const dir = path.join(llamaModelsDir(ud), modelId);
   if (!fs.existsSync(path.join(dir, ".complete"))) throw new Error("模型尚未下載：" + modelId);
   const t0 = Date.now();
+  await llamaUnloadOthers(key);
   const { llama, mod } = await llamaGetLlama(ud, variant);
   const model = await llama.loadModel({ modelPath: path.join(dir, LLAMA_MODELS[modelId].file) });
   const ctx = await model.createContext({ contextSize: 2048 });
   const completion = new mod.LlamaCompletion({ contextSequence: ctx.getSequence() });
-  const entry = { completion, initMs: Date.now() - t0 };
+  const entry = { completion, initMs: Date.now() - t0, model, ctx };
   _llamaLoaded.set(key, entry);
   return entry;
 }
@@ -990,6 +1002,8 @@ async function handleVlmRoute(req, res) {
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown vlm route" });
   const body = await readJsonBody(req);
   if (p === "/vlm/install") {
+    if (!LLAMA_VLM[String(body.modelId || "")]) { const msg = "未知的 VLM：" + String(body.modelId || ""); return body.stream ? sseRun(res, async () => { throw new Error(msg); }) : send(400, { ok: false, error: msg }); }
+    if (body.stream) return sseRun(res, async (op) => { await vlmEnsureServer(ud, op); await vlmEnsureModel(ud, String(body.modelId || ""), op); return vlmStatus(ud); });
     await vlmEnsureServer(ud);
     await vlmEnsureModel(ud, String(body.modelId || ""));
     return send(200, Object.assign({ ok: true }, vlmStatus(ud)));
@@ -1118,6 +1132,8 @@ async function handleSdRoute(req, res) {
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown sd route" });
   const body = await readJsonBody(req);
   if (p === "/sd/install") {
+    if (!SD_MODELS[String(body.modelId || "")]) { const msg = "未知的 sd.cpp 模型：" + String(body.modelId || ""); return body.stream ? sseRun(res, async () => { throw new Error(msg); }) : send(400, { ok: false, error: msg }); }
+    if (body.stream) return sseRun(res, async (op) => { await sdEnsureBinary(ud, op); await sdEnsureModel(ud, String(body.modelId || ""), op); return sdStatus(ud); });
     await sdEnsureBinary(ud);
     await sdEnsureModel(ud, String(body.modelId || ""));
     return send(200, Object.assign({ ok: true }, sdStatus(ud)));
@@ -1136,6 +1152,14 @@ async function handleSdRoute(req, res) {
 
 let _llamaInstallBusy = false; // 下載卡片的串流安裝：同一時間只允許一個
 let _llamaGenCount = 0; // 生成中的請求數（「下載並測試」用來判斷要不要拒絕測量）
+// 通用 SSE 安裝串流（body.stream:true）：event progress／done／error；fn(onProgress) 做實際下載。
+async function sseRun(res, fn) {
+  res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  const sse = (ev, obj) => { try { res.write("event: " + ev + "\ndata: " + JSON.stringify(obj) + "\n\n"); } catch (_) { /* 連線已關：下載照樣跑完 */ } };
+  try { const r = await fn((x) => sse("progress", x)); sse("done", Object.assign({ ok: true }, r || {})); }
+  catch (e) { sse("error", { ok: false, error: String((e && e.message) || e) }); }
+  res.end();
+}
 async function handleLlamaRoute(req, res) {
   const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
   const ud = ovRunner().defaultUserData ? ovRunner().defaultUserData() : null;
@@ -1225,6 +1249,7 @@ async function handleOvRoute(req, res) {
   if (req.method !== 'POST') return send(404, { ok: false, error: 'unknown ov route' });
   const body = await readJsonBody(req);
   if (p === '/ov/install') return send(200, { ok: true, status: await R.ensureRuntime(ud) });
+  if (p === '/ov/model' && body.stream) return sseRun(res, (op) => R.ensureModel(ud, String(body.modelId || ''), op));
   if (p === '/ov/model') return send(200, Object.assign({ ok: true }, await R.ensureModel(ud, String(body.modelId || ''))));
   if (p === '/ov/devices') return send(200, { ok: true, devices: R.devices(ud) });
   if (p === '/ov/cancel') { R.cancel(body.requestId); return send(200, { ok: true }); }

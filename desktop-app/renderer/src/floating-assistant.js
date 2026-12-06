@@ -136978,8 +136978,8 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
                 if (!okDl) return null;
             }
             if (say) say('sd.cpp：準備中…');
-            const ri = await fetch(base + '/sd/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: id }) });
-            const ji = await ri.json(); if (!ji || !ji.ok) throw new Error((ji && ji.error) || '安裝失敗');
+            const tSd = this._dlUse('SD-turbo（sd.cpp）');
+            await this._dlStep(tSd, 'sd.cpp 執行檔與 SD-turbo', base + '/sd/install', { modelId: id, stream: true });
             const t0 = Date.now();
             const r = await this._nativeSse(base + '/sd/generate', { requestId: 'sd-' + Date.now().toString(36), modelId: id, prompt: String(plan.prompt || ''), steps: 1, cfg: 1.0, width: 512, height: 512, seed: plan.seed });
             if (!r || !r.ok || !r.png) throw new Error((r && r.error) || '生成失敗');
@@ -161711,8 +161711,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         try {
             this._vlmNativeReady = this._vlmNativeReady || {};
             if (!this._vlmNativeReady[model.id]) {
-                const ri = await fetch(base + '/vlm/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: model.id }) });
-                const ji = await ri.json(); if (!ji || !ji.ok) throw new Error((ji && ji.error) || '安裝失敗');
+                const tVlm = this._dlUse('SmolVLM（llama-server）');
+                await this._dlStep(tVlm, 'llama-server 與 ' + model.id, base + '/vlm/install', { modelId: model.id, stream: true });
                 this._vlmNativeReady[model.id] = true;
             }
             const dataUrl = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result)); fr.onerror = () => reject(fr.error); fr.readAsDataURL(blob); });
@@ -163972,8 +163972,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             this._nativeReady[key] = true;
             return;
         }
-        if (R.kind === 'ov') await post('/ov/model', { modelId });
-        else { await post('/llama/install', { variant: R.variant }); await post('/llama/model', { modelId }); }
+        const t = this._dlUse('下載：' + modelId + '（' + (R.label || route) + '）');
+        if (R.kind === 'ov') await this._dlStep(t, 'OpenVINO 模型 ' + modelId, base + '/ov/model', { modelId, stream: true });
+        else { await this._dlStep(t, (R.variant || 'llama') + ' 執行環境', base + '/llama/install', { variant: R.variant, stream: true }); await this._dlStep(t, '模型 ' + modelId, base + '/llama/model', { modelId, stream: true }); }
         this._nativeReady[key] = true;
     }
     // 執行期結論快取：第一次生成失敗或輸出不合格 → 這台機器的 (路線, 模型) 記下來，之後直接跳過（localStorage，可清除）。
@@ -164323,6 +164324,20 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         this._dlCardRender();
     }
     // SSE 讀取（/llama/install、/llama/model 帶 stream:true）：event progress → onProgress；done → 回傳；error → 丟錯。t.abort 可中止。
+    // 第一次使用的下載共用的薄包裝：_dlUse 開一張卡（已有進行中的就沿用）；_dlStep 加一步，SSE 進度畫在卡片上，失敗就丟錯給呼叫端。
+    _dlUse(title) {
+        if (!this._dlTask || this._dlTask.state !== 'running') this._dlTask = { title, state: 'running', message: '', result: '', progress: null, abort: null, cancelled: false, ui: null, steps: [] };
+        this._dlTask.title = this._dlTask.title || title; this._dlCardRender(); return this._dlTask;
+    }
+    async _dlStep(t, label, url, body) {
+        const s = { label, status: 'running', detail: '' }; t.steps.push(s); this._dlCardRender();
+        try {
+            await this._dlSse(url, body, t, (x) => { const got = x.got || 0, total = x.size != null ? x.size : x.total; const pct = total > 0 ? Math.min(100, Math.round(got / total * 100)) : null; t.progress = { text: label + '　' + this._fmtBytes(got) + (total ? ' / ' + this._fmtBytes(total) + (pct != null ? '　' + pct + '%' : '') : ''), pct: pct || 0 }; this._dlPaint(); });
+            t.progress = null; s.status = 'done';
+            if (t.steps.every((x) => x.status === 'done')) t.state = 'done';
+            this._dlCardRender();
+        } catch (e) { t.progress = null; s.status = t.cancelled ? 'skipped' : 'failed'; s.detail = String((e && e.message) || e).slice(0, 120); t.state = t.cancelled ? 'stopped' : 'failed'; t.message = s.detail; this._dlCardRender(); throw e; }
+    }
     async _dlSse(url, body, t, onProgress) {
         const ac = new AbortController();
         t.abort = ac;
@@ -164528,6 +164543,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 measured[s.route] = m;
                 const prevT = prevProf && prevProf.measured && prevProf.measured[s.route] && prevProf.measured[s.route].tokS;
                 if (prevT && this._profFresh(prevProf) && (m.tokS > prevT * 2 || m.tokS < prevT / 2)) notes.push(OFFLINE_ROUTE_LABEL[s.route] + '：這次和上次差很多（上次 ' + prevT + '、這次 ' + m.tokS + ' tok/s），可能是插電／背景工作影響，可重測');
+                if (s.route === 'llama-cpu' && prevT && m.tokS < prevT * 0.7) notes.push(OFFLINE_ROUTE_LABEL[s.route] + '：同一流程內量測，可能偏低（上次 ' + prevT + '、這次 ' + m.tokS + ' tok/s）');
                 if (m.cold) notes.push(OFFLINE_ROUTE_LABEL[s.route] + '：冷啟動（剛下載完，可能被防毒掃描），暖機那次比較慢，計分只用計時的三次');
                 rows.push(s.route + '：通過　中位數 ' + m.tokS + ' tok/s（範圍 ' + m.min + '–' + m.max + '）　首 token 中位數 ' + (m.firstMs != null ? m.firstMs + ' ms' : '—') + (m.cold ? '　⚠ 冷啟動' : ''));
                 setStep(s, 'done', m.tokS + ' tok/s');

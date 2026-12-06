@@ -698,3 +698,9 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - ⑤ Qwen 網頁版的 q8 下載（`confirm` 於 renderer/src/floating-assistant.js，約 127291 行）與 LoRA、語音等其他流程的 `window.confirm` 沒有改，不在這次範圍。
 
 **TODO（不在這次範圍）**：首次使用的原生下載（SD-turbo 約 5.2 GB、VLM 的 llama-server、LLM 模型）仍是各自的進度文字，尚未接到下載卡片。
+
+**補充（同批次）**
+- `/sd/install`、`/vlm/install` 先驗證模型 id（串流與非串流都是）：未知 id 直接回錯，不會先下載 sd.cpp／llama-server 執行檔（之前會先下載約 32／38 MB）。
+- 換路線時 proxy 先卸載其他路線的 model／context（`llamaUnloadOthers`），再載入新路線。純 Node 同順序（Vulkan → CPU，卸載）：CPU 中位數 11.2 與 9.09（單獨 CPU 12.72）。
+- 畫面端：CPU 中位數比上次儲存值低 30% 以上時註記「同一流程內量測，可能偏低」。
+- **WALLS（未驗證）**：「in-app full-flow CPU number after llamaUnloadOthers: unverified」——應用程式內完整流程（Vulkan → CPU）在卸載修正後的 CPU 數字沒有實測；下一次在 Intel／Kepler 實機跑「下載並測試」時再確認。
