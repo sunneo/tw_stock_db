@@ -57,5 +57,32 @@ class FitTest(unittest.TestCase):
         self.assertEqual(B.pick_font(lambda p: False, "linux"), "Noto Sans CJK TC")
 
 
+class LoCleanupTest(unittest.TestCase):
+    # 轉 pdf 後不能留下 LibreOffice 行程（使用者機器上曾留下 soffice.bin）。
+    # 需要本機有 LibreOffice：用 FA_TEST_SOFFICE 指定路徑；沒有就略過。
+    SOFFICE = os.environ.get("FA_TEST_SOFFICE", "C:/Program Files/LibreOffice/program/soffice.exe")
+
+    def test_no_soffice_left_after_pdf(self):
+        if not os.path.exists(self.SOFFICE):
+            self.skipTest("本機沒有 LibreOffice（用 FA_TEST_SOFFICE 指定）")
+        import tempfile
+        from pptx import Presentation
+        d = tempfile.mkdtemp(prefix="fa-lo-test-")
+        try:
+            prs = Presentation()
+            for i in range(2):
+                s = prs.slides.add_slide(prs.slide_layouts[5])
+                s.shapes.title.text = "測試投影片 %d" % (i + 1)
+            pptx = os.path.join(d, "t.pptx")
+            prs.save(pptx)
+            pdf = B.pptx_to_pdf(pptx, d, self.SOFFICE)
+            self.assertTrue(os.path.getsize(pdf) > 0)
+            # 本次及之前所有轉檔用的設定檔資料夾名都是 fa-lo-*；找不到任何行程才算乾淨
+            self.assertEqual(B._lo_pids("fa-lo-"), [])
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

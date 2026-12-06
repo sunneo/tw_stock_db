@@ -1,6 +1,7 @@
 // doctor.js — 「影片報告」環境檢查（node --doctor）：逐項列 有／沒有／版本；缺的只列出安裝指令，不執行安裝。
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 
 const FONT_CANDIDATES = [
@@ -15,6 +16,24 @@ function probe(cmd, args) {
     if (r.error) return { ok: false, out: String(r.error.code || r.error.message) };
     return { ok: r.status === 0, out: String(r.stdout || r.stderr || '').trim() };
   } catch (e) { return { ok: false, out: String((e && e.message) || e) }; }
+}
+
+// 找 soffice 的檔案位置，不執行它。絕對路徑（或含路徑分隔符）就看檔案在不在；只有名稱就沿 PATH 找。
+function locateSoffice(soffice) {
+  const s = String(soffice || 'soffice');
+  const isWin = process.platform === 'win32';
+  const names = isWin ? [s, s + '.exe'] : [s];
+  if (/[\\/]/.test(s) || /^[a-zA-Z]:/.test(s)) {
+    return names.find((n) => { try { return fs.statSync(n).isFile(); } catch (_) { return false; } }) || null;
+  }
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const d of dirs) {
+    for (const n of names) {
+      const full = path.join(d, n);
+      try { if (fs.statSync(full).isFile()) return full; } catch (_) { /* 找下一個 */ }
+    }
+  }
+  return null;
 }
 
 // 回傳 [{item, status: '有'|'沒有'|'部分', detail, install?}]
@@ -53,12 +72,14 @@ function checkAll(opts) {
     rows.push({ item: c, status: r.ok ? '有' : '沒有', detail: r.ok ? r.out.split(/\r?\n/)[0] : '找不到', install: r.ok ? null : 'Windows：winget install Gyan.FFmpeg（或 choco install ffmpeg）；macOS：brew install ffmpeg；Linux：apt install ffmpeg' });
   });
 
-  // Windows 版的 soffice.exe --version 不會把版本寫到 stdout（GUI 子系統），所以絕對路徑就以「檔案存在」為準
-  const so = probe(soffice, ['--version']);
-  const soAbsOk = /^([a-zA-Z]:[\\\/]|\/)/.test(soffice) && fs.existsSync(soffice);
-  const soOk = so.ok || soAbsOk;
-  const soDetail = so.out && so.ok ? so.out.split(/\r?\n/)[0] : (soAbsOk ? '找到檔案：' + soffice + '（版本資訊不可讀）' : '找不到（用 --soffice 指定路徑，例如 C:/Program Files/LibreOffice/program/soffice.exe）');
-  rows.push({ item: 'LibreOffice（soffice）', status: soOk ? '有' : '沒有', detail: soDetail, install: soOk ? null : 'Windows：winget install TheDocumentFoundation.LibreOffice；macOS：brew install --cask libreoffice；Linux：apt install libreoffice' });
+  // 不啟動 LibreOffice：只確認檔案存在（絕對路徑，或在 PATH 上找得到）。
+  // 啟動 soffice 會留下 soffice.bin 背景行程，所以版本欄寫「未檢查」。
+  const soPath = locateSoffice(soffice);
+  rows.push({
+    item: 'LibreOffice（soffice）', status: soPath ? '有' : '沒有',
+    detail: soPath ? '找到檔案：' + soPath + '（版本：未檢查，避免啟動 LibreOffice）' : '找不到（用 --soffice 指定路徑，例如 C:/Program Files/LibreOffice/program/soffice.exe）',
+    install: soPath ? null : 'Windows：winget install TheDocumentFoundation.LibreOffice；macOS：brew install --cask libreoffice；Linux：apt install libreoffice',
+  });
 
   // 字體：列出第一個找得到的；都沒有就提醒
   let font = null;
@@ -85,4 +106,4 @@ function formatReport(rows) {
   return out.join('\n');
 }
 
-module.exports = { checkAll: checkAll, formatReport: formatReport, FONT_CANDIDATES: FONT_CANDIDATES };
+module.exports = { checkAll: checkAll, formatReport: formatReport, FONT_CANDIDATES: FONT_CANDIDATES, locateSoffice: locateSoffice };
