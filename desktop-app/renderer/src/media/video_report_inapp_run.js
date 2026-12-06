@@ -76,17 +76,19 @@
     };
 
     // 5. 逐格式產檔並寫到 outDir
-    var files = {};
+    // files：寫到本機的路徑（桌面版；網頁版 writeLocal 回傳 null）；bytes：記憶體內的位元組（一律回傳，網頁版靠這個交付）
+    var files = {}, bytesOut = {};
     for (var k = 0; k < deliver.length; k++) {
       var fmt = deliver[k];
       stage(fmt);
       var bytes = await render[fmt](model);
       if (!bytes || !bytes.length) throw new Error('產生 ' + fmt + ' 失敗（產生器回傳空內容）');
       var local = d.join(o.outDir, (o.base || 'report') + '.' + fmt);
-      await d.writeLocal(local, bytes);
-      files[fmt] = local;
+      var wrote = await d.writeLocal(local, bytes);
+      files[fmt] = wrote || null;
+      bytesOut[fmt] = bytes;
     }
-    return { files: files, slides: model.slides.length, durationSec: duration };
+    return { files: files, bytes: bytesOut, slides: model.slides.length, durationSec: duration };
   }
 
   return { runOne: runOne, sampleGrid: sampleGrid, SAMPLE_STEP_SEC: SAMPLE_STEP_SEC };

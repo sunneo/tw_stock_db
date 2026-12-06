@@ -29,7 +29,7 @@ function fakeDeps(over) {
       pdf: async function (m) { calls.rendered.pdf = m.slides.length; return new Uint8Array([70]); }
     },
     join: function (dir, name) { return dir + '/' + name; },
-    writeLocal: async function (p, bytes) { calls.written.push({ p: p, n: bytes.length }); }
+    writeLocal: async function (p, bytes) { calls.written.push({ p: p, n: bytes.length }); return p; }
   };
   Object.keys(over || {}).forEach(function (k) { deps[k] = over[k]; });
   return { deps: deps, calls: calls };

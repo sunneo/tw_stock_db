@@ -154,6 +154,9 @@
       var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
       try {
         // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
+        // 內建後端（deps.isInapp(o) 為真）：不需要本機檔，位元組直接交給流程（網頁版也能跑）；
+        // python 後端仍照舊先暫存到本機。
+        var inapp = typeof deps.isInapp === 'function' ? !!deps.isInapp(o) : false;
         var videoPath = null;
         var f0 = await deps.readFile(item.ref);
         var hint = item.inRec.realPathHint ? String(item.inRec.realPathHint).replace(/[\\\/]+$/, '') : '';
@@ -162,25 +165,31 @@
           var st = await deps.localStat(hintPath);
           if (st && st.size === f0.size) videoPath = hintPath;
         }
-        if (!videoPath) {
+        if (!inapp && !videoPath) {
           videoPath = deps.join(work, 'src-' + item.name);
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
         // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
         var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
-        var res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
+        var onVideoStage = function (s, d) { if (deps.onVideoStage) deps.onVideoStage(item.name, s, d); };
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
+        var res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
         for (var k = 0; k < plan.deliver.length; k++) {
-          var fmt = plan.deliver[k], local = res.files && res.files[fmt];
-          if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          var fmt = plan.deliver[k], local = res.files && res.files[fmt], hasBytes = !!(res.bytes && res.bytes[fmt]);
+          if (!local && !hasBytes) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道（記憶體內的位元組直接寫；否則讀本機檔）
           if (outRef) {
-            var b64 = await deps.readLocalBase64(local);
+            var b64 = hasBytes ? deps.bytesToBase64(res.bytes[fmt]) : await deps.readLocalBase64(local);
             await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
           }
           // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
-          if (chatDir) chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+          if (chatDir) {
+            if (!local) throw new Error('對話交付需要本機檔案（網頁版請輸出到存取點資料夾）');
+            chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+          }
         }
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'done', '');
         return { files: plan.deliver.slice() };
       } finally {
         try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }

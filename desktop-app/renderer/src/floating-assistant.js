@@ -114242,6 +114242,100 @@ const OFFLINE_ELIGIBLE = {
 // 更新後（live update）主程式模組要重啟才生效；代理若還是舊版，就只能請使用者完全重開。
 const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新後主程式模組要重啟才生效）';
 // ==== VIDEO-REPORT-BEGIN（由 scripts/embed-video-report.js 從 renderer/src/media 原樣嵌入，改來源後重跑）====
+// video_report_core.js — 影片→逐字稿＋關鍵影格→投影片／文件的純函式核心（無 I/O，node 可測）。
+// 規則（寫死在這裡，也寫在 docs/DESIGN.video-report.md）：
+//  1. 關鍵影格候選：ffmpeg 場景變化分數 > SCENE_THRESHOLD 的時間點（由呼叫端用 ffmpeg 取得，這裡只解析）。
+//  2. 0 秒一定是第一張。相鄰兩張間隔 < MIN_GAP_SEC 的候選略過（取較早的），避免一閃就換頁。
+//  3. 任兩張之間若超過 MAX_GAP_SEC（30 秒）沒有任何候選，補一張固定間隔的影格（每 MAX_GAP_SEC 補一張）。
+//     這是「場景變化」與「固定間隔」兩者的聯集：場景變化稀少的講課影片（實測 4-2 號影片 0.3 門檻零個變化）仍會每 30 秒有一張。
+//     （使用者原話「取較少者」的解讀：不取兩者交集、不取其中較少的一種，而是「每 30 秒一張為底線、場景變化加上去」。）
+//  4. 每張投影片 = 一個關鍵影格；投影片涵蓋 [該影格時間, 下一張時間)，逐字稿取「開始時間落在此區間」的段落。
+//  5. 上限：最多 MAX_SLIDES 張；超過時保留等距取樣後的結果（不丟掉尾段）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReport = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var SCENE_THRESHOLD = 0.3;
+  var MIN_GAP_SEC = 5;
+  var MAX_GAP_SEC = 30;
+  var MAX_SLIDES = 300;
+
+  // 解析 ffmpeg `-vf "select='gt(scene,T)',showinfo"` 的 stderr，取出每行 pts_time。
+  function parseSceneTimes(stderr) {
+    var out = [], re = /pts_time:([0-9]+(?:\.[0-9]+)?)/g, m;
+    while ((m = re.exec(String(stderr || ''))) !== null) {
+      var t = parseFloat(m[1]);
+      if (isFinite(t) && t >= 0) out.push(t);
+    }
+    return out;
+  }
+
+  // 依上面規則從場景時間點決定關鍵影格時間（升冪、去重、第一張必為 0）。
+  function chooseKeyframes(sceneTimes, durationSec, opts) {
+    var o = opts || {};
+    var minGap = o.minGap != null ? o.minGap : MIN_GAP_SEC;
+    var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
+    var maxSlides = o.maxSlides != null ? o.maxSlides : MAX_SLIDES;
+    var dur = Math.max(0, Number(durationSec) || 0);
+    var cand = [0].concat((sceneTimes || []).filter(function (t) { return t > 0 && t < dur; })).sort(function (a, b) { return a - b; });
+    var picked = [];
+    cand.forEach(function (t) {
+      if (!picked.length || t - picked[picked.length - 1] >= minGap) picked.push(t);
+    });
+    // 補固定間隔影格：相鄰兩張超過 maxGap 就每 maxGap 補一張
+    var filled = [];
+    for (var i = 0; i < picked.length; i++) {
+      filled.push(picked[i]);
+      var end = i + 1 < picked.length ? picked[i + 1] : dur;
+      for (var t2 = picked[i] + maxGap; end - t2 >= minGap && t2 < end; t2 += maxGap) filled.push(t2);
+    }
+    filled = filled.map(function (t) { return Math.round(t * 1000) / 1000; });
+    if (filled.length > maxSlides) {
+      // 等距取樣到上限，第一張仍是 0
+      var step = (filled.length - 1) / (maxSlides - 1), keep = [];
+      for (var k = 0; k < maxSlides; k++) keep.push(filled[Math.round(k * step)]);
+      filled = keep.filter(function (v, idx, arr) { return idx === 0 || v !== arr[idx - 1]; });
+    }
+    return filled;
+  }
+
+  // 把 whisper 段落（{start,end,text}）依關鍵影格切成投影片。
+  function assignSegments(keyTimes, segments, durationSec) {
+    var dur = Number(durationSec) || 0;
+    var segs = (segments || []).slice().sort(function (a, b) { return a.start - b.start; });
+    return (keyTimes || []).map(function (start, i, arr) {
+      var end = i + 1 < arr.length ? arr[i + 1] : dur;
+      var text = segs.filter(function (s) { return s.start >= start && s.start < end; })
+        .map(function (s) { return String(s.text || '').trim(); }).filter(Boolean).join(' ');
+      return { index: i + 1, start: start, end: end, text: text };
+    });
+  }
+
+  function fmtTime(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(r) : p(m) + ':' + p(r);
+  }
+
+  // 逐字稿全文（docx 用）：每段一行，帶時間戳。
+  function transcriptLines(segments) {
+    return (segments || []).map(function (s) { return '[' + fmtTime(s.start) + '] ' + String(s.text || '').trim(); }).filter(function (l) { return l.length > 12; });
+  }
+
+  // 交給 python 端的計畫（JSON 可序列化）。
+  function buildPlan(sceneTimes, durationSec, segments, opts) {
+    var keys = chooseKeyframes(sceneTimes, durationSec, opts);
+    return { durationSec: durationSec, keyTimes: keys, slides: assignSegments(keys, segments, durationSec), transcript: transcriptLines(segments) };
+  }
+
+  return {
+    SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES,
+    parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments,
+    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan
+  };
+});
+
 // video_report_batch_core.js — 「影片→逐字稿投影片報告」批次工具的純函式部分（無 I/O，node 可測）。
 // 與 I/O 無關的決定都在這裡：影片副檔名、輸入列舉的過濾、輸出格式判讀（關鍵字規則）、續跑判斷、逐檔獨立的批次迴圈。
 // 實際讀寫由呼叫端的 adapter 做（命令列用本機檔案；桌面版用存取點的 handle）。
@@ -114598,6 +114692,9 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var work = deps.join(o.workRoot, 'job-' + Date.now() + '-' + n);
       try {
         // 來源：有實體路徑提示且大小一致 → 直接用本機檔（不複製）；否則把位元組暫存到本機
+        // 內建後端（deps.isInapp(o) 為真）：不需要本機檔，位元組直接交給流程（網頁版也能跑）；
+        // python 後端仍照舊先暫存到本機。
+        var inapp = typeof deps.isInapp === 'function' ? !!deps.isInapp(o) : false;
         var videoPath = null;
         var f0 = await deps.readFile(item.ref);
         var hint = item.inRec.realPathHint ? String(item.inRec.realPathHint).replace(/[\\\/]+$/, '') : '';
@@ -114606,25 +114703,31 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
           var st = await deps.localStat(hintPath);
           if (st && st.size === f0.size) videoPath = hintPath;
         }
-        if (!videoPath) {
+        if (!inapp && !videoPath) {
           videoPath = deps.join(work, 'src-' + item.name);
           var bytes = await f0.arrayBuffer();
           await deps.stageFile(videoPath, deps.bytesToBase64(bytes));
         }
         // 有對話輸出時，產物留在 chatDir/<序號>/（finally 只清 work，不清它）；只有資料夾輸出時照舊放在 work 裡
         var outDir = chatDir ? deps.join(chatDir, String(n)) : deps.join(work, 'out');
-        var res = await deps.runPipeline({ video: videoPath, outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice });
+        var onVideoStage = function (s, d) { if (deps.onVideoStage) deps.onVideoStage(item.name, s, d); };
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
+        var res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, onStage: onVideoStage });
         for (var k = 0; k < plan.deliver.length; k++) {
-          var fmt = plan.deliver[k], local = res.files && res.files[fmt];
-          if (!local) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
-          // 資料夾輸出：每個要交付的檔走存取點的寫入通道
+          var fmt = plan.deliver[k], local = res.files && res.files[fmt], hasBytes = !!(res.bytes && res.bytes[fmt]);
+          if (!local && !hasBytes) throw new Error('產生 ' + fmt + ' 失敗（pipeline 沒有回傳這個檔）');
+          // 資料夾輸出：每個要交付的檔走存取點的寫入通道（記憶體內的位元組直接寫；否則讀本機檔）
           if (outRef) {
-            var b64 = await deps.readLocalBase64(local);
+            var b64 = hasBytes ? deps.bytesToBase64(res.bytes[fmt]) : await deps.readLocalBase64(local);
             await deps.writeFile(childRef(outRef, item.base + '.' + fmt, deps.parseRef), b64);
           }
           // 對話輸出：記下本機路徑，由呼叫端讀出來交付到對話
-          if (chatDir) chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+          if (chatDir) {
+            if (!local) throw new Error('對話交付需要本機檔案（網頁版請輸出到存取點資料夾）');
+            chatItems.push({ name: item.base + '.' + fmt, fmt: fmt, local: local, item: item.base });
+          }
         }
+        if (deps.onVideoStage) deps.onVideoStage(item.name, 'done', '');
         return { files: plan.deliver.slice() };
       } finally {
         try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }
@@ -114843,6 +114946,266 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     splitPages: splitPages, expandSlides: expandSlides, summarizeBatch: summarizeBatch,
     progressMessage: progressMessage, checkDurationLimit: checkDurationLimit, makeRunNotifier: makeRunNotifier
   };
+});
+
+// video_report_inapp_run.js — 影片報告「應用程式內建後端」的單支影片流程 runOne（依賴注入，無 DOM、無 Python、無 LibreOffice）。
+// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 固定取樣時間點＋逐字稿段落起點（沿用 video_report_core.buildPlan）
+//      → 每張投影片擷取關鍵影格 → 同一份投影片資料交給 pptx／docx／pdf 產生器 → 寫到 outDir。
+// 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
+// 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'));
+  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp);
+})(typeof self !== 'undefined' ? self : this, function (C) {
+  'use strict';
+
+  // 固定取樣間隔（秒）。場景偵測在瀏覽器內沒有 ffmpeg 等價物，先用固定網格當候選點，再由 chooseKeyframes 套 MIN/MAX_GAP。
+  // 數字尚未實測，只是起點；實測後再調。
+  var SAMPLE_STEP_SEC = 10;
+
+  function sampleGrid(durationSec, stepSec) {
+    var out = [], d = Number(durationSec) || 0, s = Number(stepSec) > 0 ? Number(stepSec) : SAMPLE_STEP_SEC;
+    for (var t = 0; t < d; t += s) out.push(Math.round(t * 1000) / 1000);
+    return out;
+  }
+
+  function need(fn, name) {
+    if (typeof fn !== 'function') throw new Error('內建後端缺少依賴：' + name + '（沒接上就不假裝完成）');
+  }
+
+  // job: { video, outDir, base, deliver:['pptx'|'docx'|'pdf'], limitSec?, onStage?(stage, detail) }
+  // deps: { probe(video)→{durationSec}, transcribe(video, onMsg)→{segments:[{start,end,text}]},
+  //         captureFrame(video, tSec)→Uint8Array, reportCore(video_report_core：fmtTime／buildPlan),
+  //         render:{ pptx(model)→Uint8Array, docx(model)→Uint8Array, pdf(model)→Uint8Array },
+  //         join(dir, name)→path, writeLocal(path, Uint8Array)→Promise }
+  // 回傳 { files:{fmt: 本機路徑}, slides: 投影片頁數（pptx 投影片數＝pdf 頁數＝docx 段落區塊數）, durationSec }
+  async function runOne(job, deps) {
+    var o = job || {}, d = deps || {};
+    need(d.probe, 'probe'); need(d.transcribe, 'transcribe'); need(d.captureFrame, 'captureFrame');
+    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildPlan, 'reportCore.buildPlan');
+    var render = d.render || {};
+    var deliver = (o.deliver && o.deliver.length ? o.deliver : ['pptx', 'docx', 'pdf']).slice();
+    deliver.forEach(function (f) { need(render[f], 'render.' + f); });
+    var stage = function (s, detail) { if (typeof o.onStage === 'function') o.onStage(s, detail || ''); };
+
+    // 1. 探長度；超過上限就明確報錯（不卡死、不假成功）
+    stage('probe');
+    var pr = await d.probe(o.video);
+    var duration = Number(pr && pr.durationSec) || 0;
+    if (!(duration > 0)) throw new Error('讀不到影片長度：' + o.video);
+    var lim = C.checkDurationLimit(duration, o.limitSec);
+    if (!lim.ok) throw new Error(lim.reason);
+
+    // 2. 內建 Whisper 轉逐字稿（每段一次進度；失敗直接丟出）
+    stage('transcribe');
+    var tr = await d.transcribe(o.video, function (msg) { stage('transcribe', msg); });
+    var segments = (tr && tr.segments) || [];
+
+    // 3. 候選時間點 → 沿用既有的關鍵影格選點與逐字稿分配（與 Python 流程同一套規則）
+    stage('frames');
+    // 候選 = 每一段有聲音的段落起點（使用者要求：每個聲音發生的畫面都有一張 keyframe）。
+    // minGap 只去掉幾乎同時的重複（0.5 秒內），不再用 5 秒去掉聲音段落；
+    // maxSlides 不限（超過就會丟掉聲音段落的影格，與要求衝突；長度由 limitSec 管）；
+    // 段落之間超過 MAX_GAP（30 秒）沒有任何候選時，chooseKeyframes 仍會補固定間隔影格。
+    var cand = segments.map(function (s) { return Number(s.start); }).filter(function (t) { return isFinite(t) && t >= 0; });
+    var plan = d.reportCore.buildPlan(cand, duration, segments, { minGap: 0.5, maxSlides: Infinity });
+    var slides = [];
+    for (var i = 0; i < plan.slides.length; i++) {
+      var s = plan.slides[i];
+      var img = await d.captureFrame(o.video, s.start);
+      if (!img || !img.length) throw new Error('第 ' + s.index + ' 張投影片影格擷取失敗（' + s.start + ' 秒）');
+      slides.push(Object.assign({}, s, { image: img }));
+    }
+
+    // 4. 同一份投影片資料交給各產生器（pptx 與 pdf 頁數必定相同）
+    var model = {
+      title: o.base || 'report',
+      durationLabel: d.reportCore.fmtTime(duration),
+      slides: C.expandSlides(slides),
+      transcript: plan.transcript
+    };
+
+    // 5. 逐格式產檔並寫到 outDir
+    // files：寫到本機的路徑（桌面版；網頁版 writeLocal 回傳 null）；bytes：記憶體內的位元組（一律回傳，網頁版靠這個交付）
+    var files = {}, bytesOut = {};
+    for (var k = 0; k < deliver.length; k++) {
+      var fmt = deliver[k];
+      stage(fmt);
+      var bytes = await render[fmt](model);
+      if (!bytes || !bytes.length) throw new Error('產生 ' + fmt + ' 失敗（產生器回傳空內容）');
+      var local = d.join(o.outDir, (o.base || 'report') + '.' + fmt);
+      var wrote = await d.writeLocal(local, bytes);
+      files[fmt] = wrote || null;
+      bytesOut[fmt] = bytes;
+    }
+    return { files: files, bytes: bytesOut, slides: model.slides.length, durationSec: duration };
+  }
+
+  return { runOne: runOne, sampleGrid: sampleGrid, SAMPLE_STEP_SEC: SAMPLE_STEP_SEC };
+});
+
+// video_report_inapp_render.js — 影片報告「應用程式內建」的三種產生器（pptx／docx／pdf）。
+// 同一份投影片資料（model）交給三個產生器；頁數必須相同（pptx 投影片數＝pdf 頁數＝docx 的投影片區塊數）。
+// 函式庫由呼叫端注入（瀏覽器端用 floating-assistant.js 載入的 PptxGenJS／pdfMake／JSZip／FaDocRender），
+// 這個檔不碰 DOM、不載 CDN，node 可用假函式庫測。
+// model: { title, durationLabel, slides:[{index,start,end,text,size,cont,image:Uint8Array(jpeg)}], transcript:[line] }
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportInappRender = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var FONT = '微軟正黑體';          // pptx 字體（Microsoft JhengHei）
+  var FONT_PPTX = 'Microsoft JhengHei';
+  var PDF_FONT = 'NotoSansTC';      // 呼叫端用 _faEnsureCjkFontRegistered 註冊的中文字型
+
+  function b64(u8) {
+    var s = '', CH = 0x8000;
+    for (var i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+    return btoa(s);
+  }
+
+  function stamp(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(r) : p(m) + ':' + p(r);
+  }
+
+  function slideTitle(s) {
+    return '第 ' + s.index + ' 張' + (s.cont ? '（續 ' + s.cont[0] + '/' + s.cont[1] + '）' : '') + '　' + stamp(s.start) + ' – ' + stamp(s.end);
+  }
+
+  // JPEG 尺寸：讀 SOF 標記（0xC0–0xCF，排除 C4／C8／CC）。讀不到回傳 null。
+  function jpegSize(u8) {
+    if (!u8 || u8.length < 4 || u8[0] !== 0xFF || u8[1] !== 0xD8) return null;
+    var i = 2;
+    while (i + 9 < u8.length) {
+      if (u8[i] !== 0xFF) { i++; continue; }
+      var m = u8[i + 1];
+      if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+        return { h: (u8[i + 5] << 8) | u8[i + 6], w: (u8[i + 7] << 8) | u8[i + 8] };
+      }
+      var len = (u8[i + 2] << 8) | u8[i + 3];
+      i += 2 + len;
+    }
+    return null;
+  }
+
+  function requireImage(s, fmt) {
+    if (!s.image || !s.image.length) throw new Error('第 ' + s.index + ' 張沒有影格，無法產生 ' + fmt);
+  }
+
+  // ───────── pptx（PptxGenJS，16:9 寬版 13.33×7.5 吋）─────────
+  // 版面：左側影格（等比縮放放進 8.2×4.6 吋框）、右側文字（字級由核心決定）、上方標題列。
+  async function renderPptx(model, PptxGenJS) {
+    if (typeof PptxGenJS !== 'function') throw new Error('pptx 產生器沒有載入（PptxGenJS）');
+    var pres = new PptxGenJS();
+    pres.layout = 'LAYOUT_WIDE';
+    pres.title = String(model.title || 'report');
+    (model.slides || []).forEach(function (s) {
+      requireImage(s, 'pptx');
+      var slide = pres.addSlide();
+      slide.addText(slideTitle(s), { x: 0.4, y: 0.15, w: 12.5, h: 0.5, fontFace: FONT_PPTX, fontSize: 16, color: '1E3A5F', bold: true, lang: 'zh-TW' });
+      slide.addImage({ data: 'data:image/jpeg;base64,' + b64(s.image), x: 0.4, y: 0.9, w: 8.2, h: 4.6, sizing: { type: 'contain', w: 8.2, h: 4.6 } });
+      slide.addText(String(s.text || ''), { x: 8.85, y: 0.9, w: 4.1, h: 6.3, fontFace: FONT_PPTX, fontSize: s.size || 18, color: '111827', valign: 'top', lang: 'zh-TW' });
+    });
+    var out = await pres.write({ outputType: 'arraybuffer' });
+    return new Uint8Array(out);
+  }
+
+  // ───────── pdf（pdfMake，每張投影片一頁，橫向 960×540 pt）─────────
+  // 呼叫端必須先註冊中文字型（pdfMake.fonts.NotoSansTC）。頁數＝投影片數（每張一個 pageBreak）。
+  async function renderPdf(model, pdfMake) {
+    if (!pdfMake || typeof pdfMake.createPdf !== 'function') throw new Error('pdf 產生器沒有載入（pdfMake）');
+    var content = [];
+    (model.slides || []).forEach(function (s, i) {
+      requireImage(s, 'pdf');
+      content.push({
+        stack: [
+          { text: slideTitle(s), fontSize: 14, color: '#1E3A5F', bold: true, margin: [0, 0, 0, 6] },
+          {
+            columns: [
+              { width: 540, image: 'data:image/jpeg;base64,' + b64(s.image), fit: [540, 304] },
+              { width: '*', text: String(s.text || ''), fontSize: s.size || 18, lineHeight: 1.15, color: '#111827' }
+            ],
+            columnGap: 16
+          }
+        ],
+        pageBreak: i > 0 ? 'before' : undefined
+      });
+    });
+    var dd = {
+      pageSize: { width: 960, height: 540 },
+      pageOrientation: 'landscape',
+      pageMargins: [30, 24, 30, 24],
+      defaultStyle: { font: PDF_FONT },
+      info: { title: String(model.title || 'report') },
+      content: content
+    };
+    return await new Promise(function (resolve, reject) {
+      try {
+        pdfMake.createPdf(dd).getBuffer(function (buf) { resolve(new Uint8Array(buf)); });
+      } catch (e) { reject(e); }
+    });
+  }
+
+  // ───────── docx（docgen 文件模型＋JSZip；影格以 drawing 段落插入）─────────
+  // 文字結構交給 FaDocRender.toDocxParts（與 docgen 同一套 XML）；影格是 docgen 模型不支援的圖片，
+  // 所以先放 [[IMG:n]] 佔位段落，再換成 drawing 段落並補上 rels 與 media。
+  async function renderDocx(model, JSZip, FaDocRender) {
+    if (typeof JSZip !== 'function') throw new Error('docx 產生器沒有載入（JSZip）');
+    if (!FaDocRender || typeof FaDocRender.toDocxParts !== 'function') throw new Error('docx 產生器沒有載入（FaDocRender）');
+    var blocks = [];
+    (model.slides || []).forEach(function (s) {
+      requireImage(s, 'docx');
+      blocks.push({ t: 'h', l: 2, x: slideTitle(s) });
+      blocks.push({ t: 'p', x: '[[IMG:' + s.index + ']]' });
+      if (s.text) blocks.push({ t: 'p', x: String(s.text) });
+    });
+    if ((model.transcript || []).length) {
+      blocks.push({ t: 'pb' });
+      blocks.push({ t: 'h', l: 1, x: '逐字稿' });
+      model.transcript.forEach(function (l) { blocks.push({ t: 'p', x: String(l) }); });
+    }
+    var parts = FaDocRender.toDocxParts({
+      title: String(model.title || 'report'),
+      meta: { date: model.durationLabel ? '長度 ' + model.durationLabel : '' },
+      blocks: blocks
+    });
+    var doc = parts['word/document.xml'];
+    var rels = parts['word/_rels/document.xml.rels'];
+    var ct = parts['[Content_Types].xml'];
+    var EMU_W = 6.0 * 914400; // 6 吋寬
+    var ns = ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    doc = doc.replace('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' + ns + '>');
+    var media = {};
+    (model.slides || []).forEach(function (s) {
+      var sz = jpegSize(s.image) || { w: 16, h: 9 };
+      var cy = Math.round(EMU_W * sz.h / sz.w);
+      var cx = Math.round(EMU_W);
+      var rid = 'rIdImg' + s.index, name = 'img' + s.index + '.jpg', id = 1000 + s.index;
+      var drawing = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + id + '" name="' + name + '"/>'
+        + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="' + id + '" name="' + name + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+        + '<pic:blipFill><a:blip r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+      var re = new RegExp('<w:p\\b[^>]*>(?:(?!<w:p\\b)[\\s\\S])*?\\[\\[IMG:' + s.index + '\\]\\][\\s\\S]*?</w:p>');
+      if (!re.test(doc)) throw new Error('docx 佔位段落找不到：第 ' + s.index + ' 張');
+      doc = doc.replace(re, function () { return drawing; });
+      rels = rels.replace('</Relationships>', '<Relationship Id="' + rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/' + name + '"/></Relationships>');
+      media['word/media/' + name] = s.image;
+    });
+    ct = ct.replace('</Types>', '<Default Extension="jpg" ContentType="image/jpeg"/></Types>');
+    var zip = new JSZip();
+    Object.keys(parts).forEach(function (k) {
+      if (k === 'word/document.xml') zip.file(k, doc);
+      else if (k === 'word/_rels/document.xml.rels') zip.file(k, rels);
+      else if (k === '[Content_Types].xml') zip.file(k, ct);
+      else zip.file(k, parts[k]);
+    });
+    Object.keys(media).forEach(function (k) { zip.file(k, media[k]); });
+    return await zip.generateAsync({ type: 'uint8array', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  }
+
+  return { renderPptx: renderPptx, renderPdf: renderPdf, renderDocx: renderDocx, jpegSize: jpegSize, slideTitle: slideTitle, stamp: stamp, FONT: FONT };
 });
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
@@ -120194,7 +120557,7 @@ ${fnData.code}
                 const choice = await this._videoReportChooseOutput(inputs, decision, labels);
                 if (choice.cancelled) return JSON.stringify({ ok: false, cancelled: true, error: '已取消：沒有選輸出位置，什麼都沒執行。' });
                 const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-' + Date.now() : null;
-                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out };
+                const opts = { inputs: inputs, output: choice.out || '', prompt: prompt, recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: parsed.backend ? String(parsed.backend) : '' };
                 const deps = this._videoReportFapDeps();
                 // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
                 let prep;
@@ -120207,6 +120570,15 @@ ${fnData.code}
                 const vrItems = prep.queue.filter((q) => !q.skipReason).map((q) => ({ key: q.name, label: q.name }));
                 if (nt) { nt.start({ id: vrId, source: '影片報告', title: '影片報告（輸出到 ' + where + '）', stage: '轉換中', progress: { current: 0, total: todo }, items: vrItems, message: skipped + ' 支已完成跳過' }); }
                 else { this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '。'); }
+                // 逐檔進度走通知卡片：開始→該項 running＋階段文字；每階段更新文字；完成→進度計數
+                const STAGE_TXT = { probe: '讀取長度', transcribe: '轉錄', frames: '取影格', pptx: '產 pptx', docx: '產 docx', pdf: '產 pdf' };
+                let vrDone = 0;
+                deps.onVideoStage = (name, s, d) => {
+                    if (!nt) return;
+                    if (s === 'start') { nt.setItem(vrId, name, { status: 'running' }); nt.update(vrId, { stage: name + '：開始' }); }
+                    else if (s === 'done') { vrDone++; nt.update(vrId, { stage: '已完成 ' + vrDone + '/' + todo, progress: { current: vrDone, total: todo } }); }
+                    else nt.update(vrId, { stage: name + '：' + (STAGE_TXT[s] || s) + (d ? '（' + String(d).slice(0, 80) + '）' : '') });
+                };
                 window.FaVideoReportFap.execute(deps, prep).then(async (r) => {
                     if (nt) {
                         (r.ok || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'ok' }));
@@ -120224,7 +120596,8 @@ ${fnData.code}
                 chat: { type: 'boolean', description: '（選填）true＝產出的檔案交付到目前對話' },
                 prompt: { type: 'string', description: '（選填）使用者原話，用來判讀要 pptx／docx／pdf 哪些' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
-                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
+                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' },
+                backend: { type: 'string', enum: ['inapp', 'python'], description: '（選填）inapp＝應用程式內建（預設，不需要 Python／LibreOffice）；python＝進階：用本機 Python 流程（需要 Python 與 LibreOffice）' }
             }, required: ['inputs'] }
         );
         registerOptional('images_to_pdf',
@@ -169439,6 +169812,97 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!blob) throw new Error('圖片編碼失敗'); return new Uint8Array(await blob.arrayBuffer());
     }
     // 影片報告（video_report）用的存取點依賴：解析、權限、列舉都用既有的 fap 函式；寫入走 fap 的寫入通道；ffmpeg／Python 走 fa:videoReport:run。
+    // 內建後端（不用 Python／LibreOffice）：流程在 runOne（video_report_inapp_run.js，依賴注入）。
+    // 這裡只把瀏覽器能力接上：Whisper（沿用 /media-transcribe 的同一條路徑）、video＋canvas 取影格、
+    // pptxgenjs／docgen／pdfmake 產檔。網頁版與桌面版都用同一份（不需要 rawfs）。
+    _videoReportInappDeps(blob) {
+        const me = this;
+        let vid = null, vidUrl = null;
+        const ensureVideo = async () => {
+            if (vid) return vid;
+            vidUrl = URL.createObjectURL(blob);
+            vid = document.createElement('video');
+            vid.muted = true; vid.preload = 'auto'; vid.playsInline = true; vid.src = vidUrl;
+            await new Promise((res, rej) => {
+                vid.onloadedmetadata = () => res();
+                vid.onerror = () => rej(new Error('影片讀不進來（格式不支援或檔案損壞）'));
+            });
+            return vid;
+        };
+        const seekTo = (v, t) => new Promise((res) => {
+            let settled = false;
+            const done = () => { if (settled) return; settled = true; v.removeEventListener('seeked', done); res(); };
+            v.addEventListener('seeked', done);
+            // 時間點與目前位置相同時不會觸發 seeked：限時，直接用目前畫面
+            setTimeout(done, 4000);
+            v.currentTime = Math.min(Math.max(0, t), Math.max(0, (Number(v.duration) || 0) - 0.05));
+        });
+        return {
+            probe: async () => { const v = await ensureVideo(); return { durationSec: Number.isFinite(v.duration) ? v.duration : 0 }; },
+            transcribe: async (_video, onMsg) => {
+                const log = (m) => { if (onMsg) onMsg(String(m).replace(/^🎙️\s*/, '')); };
+                const cpuOnly = me.advancedSettings.whisperDevicePreference === 'cpu' || me.advancedSettings.offlineDevicePreference === 'cpu';
+                const wantWebGpu = !cpuOnly && await me._isWebGpuAvailable();
+                const order = wantWebGpu ? ['webgpu', 'wasm'] : ['wasm'];
+                // 目前整檔解碼（與 /media-transcribe 相同）；分段解碼尚未實作，見 docs/REPORT.video-report-inapp.md
+                const audio = await me._decodeAudioForWhisper(blob);
+                let lastErr = null;
+                for (const device of order) {
+                    try {
+                        log('載入 Whisper 模型（' + (device === 'webgpu' ? 'WebGPU' : 'CPU') + '）…');
+                        const tr = await me._getWhisperTranscriber(device, log);
+                        const merged = await me._runWhisperWindowed(tr, audio.pcm, null, device, log);
+                        const segments = (merged.chunks || [])
+                            .map((c) => ({ start: Array.isArray(c.timestamp) ? c.timestamp[0] : null, end: Array.isArray(c.timestamp) ? c.timestamp[1] : null, text: String(c.text || '').trim() }))
+                            .filter((s) => s.start != null && Number.isFinite(s.start) && s.text);
+                        return { segments: segments, durationSec: audio.durationSeconds };
+                    } catch (err) {
+                        lastErr = err; me._whisperTranscriber = null; me._whisperTranscriberDevice = null;
+                    }
+                }
+                throw lastErr || new Error('Whisper 轉錄失敗');
+            },
+            captureFrame: async (_video, t) => {
+                const v = await ensureVideo();
+                await seekTo(v, t);
+                const w = v.videoWidth || 1280, h = v.videoHeight || 720, sc = Math.min(1, 1280 / w);
+                const cv = document.createElement('canvas');
+                cv.width = Math.max(1, Math.round(w * sc)); cv.height = Math.max(1, Math.round(h * sc));
+                cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+                const jpg = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.85));
+                if (!jpg) throw new Error('影格編碼失敗（canvas 沒有輸出）');
+                return new Uint8Array(await jpg.arrayBuffer());
+            },
+            reportCore: window.FaVideoReport,
+            join: (dir, name) => (dir ? String(dir).replace(/[\\\/]+$/, '') + '/' : '') + name,
+            // 桌面版寫到本機路徑並回傳路徑；網頁版沒有本機檔系統，回傳 null（位元組由 runOne 的 bytes 交付）
+            writeLocal: async (p, bytes) => {
+                const rawfs = window.desktopAPI && window.desktopAPI.rawfs;
+                if (!rawfs) return null;
+                let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                await rawfs.writeFile(p, { base64: btoa(bin) });
+                return p;
+            },
+            render: {
+                pptx: async (model) => { await _faLoadScriptOnce(FA_ASSET_URLS.pptxgenjs); return window.FaVideoReportInappRender.renderPptx(model, window.PptxGenJS); },
+                pdf: async (model) => {
+                    await _faLoadScriptOnce(FA_ASSET_URLS.pdfmake); await _faLoadScriptOnce(FA_ASSET_URLS.pdfmakeFonts); await _faEnsureCjkFontRegistered();
+                    return window.FaVideoReportInappRender.renderPdf(model, window.pdfMake);
+                },
+                docx: async (model) => { await _faLoadScriptOnce(FA_ASSET_URLS.jszip); return window.FaVideoReportInappRender.renderDocx(model, window.JSZip, FaDocRender); },
+            },
+        };
+    }
+
+    async _videoReportInappRun(job) {
+        const blob = job && job.blob;
+        if (!blob) throw new Error('內建後端需要影片內容（沒有收到 blob）');
+        const deps = this._videoReportInappDeps(blob);
+        // limitSec：長影片上限尚未實測，先不設（null＝不限）；實測後在這裡給數字
+        const res = await window.FaVideoReportInappRun.runOne({ video: job.video, outDir: job.outDir, base: job.base, deliver: job.deliver, onStage: job.onStage, limitSec: null }, deps);
+        return { files: res.files, bytes: res.bytes, slides: res.slides };
+    }
+
     _videoReportFapDeps() {
         const me = this;
         const rawfs = window.desktopAPI.rawfs, vr = window.desktopAPI.videoReport;
@@ -169463,7 +169927,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             removeLocal: (p) => rawfs.remove(p, true),
             bytesToBase64: toB64,
             join: (a, b) => String(a).replace(/[\\\/]+$/, '') + '/' + b,
-            runPipeline: (job) => vr.run(job),
+            // 後端：預設內建（inapp）；只有明確指定 backend:'python' 才走 Python 流程
+            isInapp: (o) => window.FaVideoReportInapp.resolveBackend(o && o.backend, '') === 'inapp',
+            runPipeline: (job) => (job.backend === 'python' ? vr.run(job) : me._videoReportInappRun(job)),
             log: (t) => me._log('🎬 ' + t),
         };
     }
