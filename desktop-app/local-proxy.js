@@ -759,6 +759,15 @@ function llamaCudaCheck() {
   });
 }
 
+// Vulkan 偵測（只看，不安裝）：loader＝系統 vulkan-1.dll 是否存在（Windows 驅動隨附）；deviceCount＝Electron 列出的顯示卡數。
+// 缺 loader 或沒有顯示卡 → 這條路線是「真的不能用」（阻擋），由設定頁的建議對話框說明；未安裝的 llama 變體不算阻擋（第一次使用自動下載）。
+async function llamaVulkanCheck() {
+  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  const loader = process.platform === "win32" ? fs.existsSync(path.join(sysRoot, "System32", "vulkan-1.dll")) : null;
+  const g = await llamaGpuInfo();
+  return { ok: loader !== false && (g.devices || []).length > 0, loader, deviceCount: (g.devices || []).length, vendor: g.vendor || "unknown" };
+}
+
 // ── 圖像轉文字（VLM）：llama-server 子行程（官方 llama.cpp Windows Vulkan 預建版，釘選 b13016，sha256 已核對）──
 const LLAMA_SERVER_PIN = {
   build: "b13016",
@@ -1035,6 +1044,7 @@ async function handleLlamaRoute(req, res) {
   if (req.method === "GET" && p === "/llama/status") return send(200, Object.assign({ ok: true }, llamaStatus(ud)));
   if (req.method === "GET" && p === "/llama/gpu") return send(200, await llamaGpuInfo());
   if (req.method === "GET" && p === "/llama/cuda-check") return send(200, await llamaCudaCheck());
+  if (req.method === "GET" && p === "/llama/vulkan-check") return send(200, await llamaVulkanCheck());
   if (req.method !== "POST") return send(404, { ok: false, error: "unknown llama route" });
   const body = await readJsonBody(req);
   if (p === "/llama/install") {

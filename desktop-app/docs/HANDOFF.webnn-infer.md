@@ -584,3 +584,15 @@ Electron 以 `run-one.sh`（取量測鎖）執行 `ai-temp\webnn-gui\eval-ov-06g
 - 沒有重用 `/llama-selftest`：那條會跑一次生成（大跑），與「只偵測」衝突。
 - 不另開快取：偵測結論經 `_nativeVendor` → `_nativeVendorInfo.cudaOk` 進 `_nativeChain`；`faNativeBad` 仍只由真正的生成失敗寫入。
 - 驗證：`node --check` 通過；用 Node 抽出 `_routeSelfCheck` 以假 fetch／window 執行，輸出與呼叫清單符合（只有 /llama/status、/ov/status）。**未做 GUI／DOM 實機檢查**（未建置 bundle、未啟動 app）。
+
+### 離線模型執行方式：自動設定／測試＋建議對話框（CUDA 預檢批次 L2，2026-12-06）
+- Configure 新群組「離線模型執行方式」（群組 `offlinerun`，分頁 `offline-run`）：一個按鈕「自動設定／測試」、目前設定那一行、每條路線的狀態。舊的「自我測試」分頁已併入這裡。
+- 路線順序是資料：`OFFLINE_ROUTE_ORDER = ['ov-gpu','llama-cuda','llama-vulkan','ov-cpu','llama-cpu','web-webgpu','web-wasm']`，`OFFLINE_ELIGIBLE` 管廠商。使用者確認「cuda在vulkan前面ok」，所以 NVIDIA 是 CUDA → Vulkan；Intel 的 OpenVINO GPU 在最前；NPU 不在任何路線裡。
+- 寫入：桌面版按下按鈕後，把可用路線（照上面順序）寫進 localStorage `faOfflineRouteProfile`（`{vendor, order, at}`）。`_nativeChain` 只在廠商相同時採用它，否則用原本的廠商預設鏈。網頁版不寫設定，只顯示偵測結果。
+- 不能用的路線（阻擋）：Vulkan 缺 `vulkan-1.dll` 或列不到顯示卡；CUDA 預檢未通過（依原因給建議）；沒有 WebGPU；沒有本機代理。未安裝（llama 變體、OpenVINO）不算阻擋，第一次使用時自動下載（照舊的同意流程）。
+- 建議對話框：有阻擋時跳出（沿用 `_nativeSelfTestShow` 的文字對話框，可複製）；全部正常時跳一句 OK 摘要。
+- 新端點：`GET /llama/vulkan-check`（`loader`＝System32\vulkan-1.dll 是否存在，`deviceCount`＝Electron 列出的顯示卡數）。
+- 首次啟動（桌面版，只跑一次，旗標 localStorage `faSelfTestFirstRunDone`）：只偵測並把結果寫到 `faSelfTestLast`，不改順序設定。
+- 與要求的差異：沒有做「只在已安裝路線上跑極小生成」。理由：按鈕只做偵測，不載入模型；生成驗證仍由 /llama-selftest 手動做。OpenVINO GPU 的驅動版本未檢查（Electron basic 不提供），所以不判斷 OV GPU 驅動阻擋。
+- GUI 實機檢查（2026-12-06）：`npm run build:assistant` 重建 bundle；用 `FA_DISABLE_MAIN_OVERLAY=1` 加獨立 `--user-data-dir` 啟動，載入 repo 的 renderer（沒有動使用者安裝版的 live-patch 目錄）。結果：首次啟動旗標為 `1`，`faSelfTestLast` 有寫入，`faOfflineRouteProfile` 未寫（正確）；按下按鈕後顯示「已設定：OpenVINO GPU → Vulkan → OpenVINO CPU → CPU → 網頁 WebGPU → 網頁 wasm」，對話框為 OK 摘要；模擬 Vulkan loader 缺失後，跳出建議對話框（截圖有確認），順序自動去掉 Vulkan；之後用實際偵測重設回正常順序。
+- **TODO（WALLS，未驗證）**：① 算力門檻 7.5 是假設（node-llama-cpp 的 CMake 只列建置架構，沒有執行期最低算力）；② node-llama-cpp 3.22.4 的 `win-x64-cuda` 是哪個 CUDA 主版本未知，驅動門檻 580 取較嚴的值；③ NVIDIA 實機的 CUDA 生成未驗證，請在 NVIDIA 機器執行 /llama-selftest 與「自動設定／測試」。

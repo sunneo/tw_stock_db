@@ -83369,6 +83369,8 @@ async function _faMarkdownToPdfBlob(markdownText, heading, visualSnapshots) {
 // window.desktopAPI之類的全域變數，純粹由host自己決定要不要打開。
 const ADVANCED_SETTINGS_GROUPS = {
     ai: { label: 'AI', cats: ['llm-basic', 'llm-sampling', 'llm-debug', 'functions', 'skills', 'rag', 'subagent', 'domains', 'limits'], visible: true },
+    // 離線模型執行方式：一個群組一頁，只有一個「自動設定／測試」按鈕（見 _offlineRunControls）。
+    offlinerun: { label: '離線模型執行方式', cats: ['offline-run'], visible: true },
     // 2026-09-30使用者要求：FileAccess是一個獨立分類，Git在它底下有獨立一頁（原本這兩個加YouTube全擠在同一頁）。
     fileaccess: { label: '檔案存取', cats: ['file-access', 'git'], visible: true },
     // YouTube下載設定在「多媒體」底下有自己的一頁。
@@ -113276,6 +113278,21 @@ const FaLlm = {
     },
 };
 
+// ── 離線模型執行方式（設定頁）──
+// 路線順序是資料：自動設定依此順序、扣掉不能用的路線，寫進 localStorage faOfflineRouteProfile；沒有設定時用各廠商的預設鏈（_nativeChain）。
+// NVIDIA：CUDA 在 Vulkan 前面（使用者確認「cuda在vulkan前面ok」）；Intel：OpenVINO GPU 在最前；NPU 不在任何路線裡。
+const OFFLINE_ROUTE_ORDER = ['ov-gpu', 'llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu', 'web-webgpu', 'web-wasm'];
+const OFFLINE_ROUTE_LABEL = { 'ov-gpu': 'OpenVINO GPU', 'llama-cuda': 'CUDA', 'llama-vulkan': 'Vulkan', 'ov-cpu': 'OpenVINO CPU', 'llama-cpu': 'CPU', 'web-webgpu': '網頁 WebGPU', 'web-wasm': '網頁 wasm' };
+const OFFLINE_PROFILE_KEY = 'faOfflineRouteProfile';
+const OFFLINE_ELIGIBLE = {
+    'ov-gpu': (v) => v === 'intel',
+    'llama-cuda': (v) => v === 'nvidia',
+    'llama-vulkan': (v) => v === 'nvidia' || v === 'amd' || v === 'intel',
+    'ov-cpu': () => true,
+    'llama-cpu': () => true,
+    'web-webgpu': () => true,
+    'web-wasm': () => true,
+};
 class FloatingAssistant {
     // tw_stock_db客製: 2026-08-28使用者要求——讓host頁面能在`new FloatingAssistant()`
     // 之前，把PPT/PDF/markdown渲染用到的外部函式庫網址（pptxgenjs/pdfmake/
@@ -127651,7 +127668,7 @@ ${fnData.code}
         this.registerAdvancedSettingsTab('ai', 'gpu-compat', 'GPU 相容層（numba／cupy／torch）', root);
         // 獨立分頁：分頁清單裡一眼看得到「WebNN」「NPU」「神經網路」。桌面版設定頁不放入口（那頁只放 API 金鑰、執行權限、工作區，
         // 與 GPU 相容層無關；WebNN 屬於 AI 分組的硬體加速，只放這一處），摘要與前往按鈕放在 GPU 相容層窗格頂部。
-        this.registerAdvancedSettingsTab('ai', 'native-selftest', '自我測試（原生路線偵測）', this._selfTestControls());
+        this.registerAdvancedSettingsTab('offlinerun', 'offline-run', '離線模型執行方式', this._offlineRunControls());
         if (faWebnnEnabled()) this.registerAdvancedSettingsTab('ai', 'webnn-accel', 'WebNN／NPU 硬體加速（實驗）', this._webnnControls());
     }
 
@@ -163882,6 +163899,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         };
     }
     _nativeChain(vendor, cudaOk) {
+        // 自動設定寫入的順序優先（同一廠商才用）；沒有設定時走下面的預設鏈。網頁路線不在這條鏈裡。
+        const prof = this._offlineProfile();
+        if (prof && prof.vendor === vendor) return prof.order.filter((r) => r.indexOf('web-') !== 0 && (r !== 'llama-cuda' || cudaOk));
         // NVIDIA：CUDA 預檢未通過 → 不放 llama-cuda，直接 llama-vulkan → ov-cpu → llama-cpu
         if (vendor === 'nvidia') return cudaOk ? ['llama-cuda', 'llama-vulkan', 'ov-cpu', 'llama-cpu'] : ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
         if (vendor === 'amd') return ['llama-vulkan', 'ov-cpu', 'llama-cpu'];
@@ -164035,65 +164055,125 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         this._nativeSelfTestShow(report);
         return report;
     }
-    // ── 自我測試（Configure 按鈕＋桌面版第一次啟動）：只偵測，不下載、不跑生成。
-    // 不另開快取：CUDA 結論經 _nativeVendor 寫入 _nativeVendorInfo，_nativeChain 直接讀它；faNativeBad 只由真正的生成失敗寫入。
-    async _routeSelfCheck() {
-        const rows = [];
-        const add = (name, status, detail) => rows.push({ name, status, detail: detail || '' });
+    // ── 離線模型執行方式：自動設定／測試（Configure「離線模型執行方式」分頁）──
+    // 只偵測，不下載、不跑生成。桌面版把結果寫進 localStorage faOfflineRouteProfile，_nativeChain 讀它；
+    // 沒有設定、或廠商對不上時照舊用各廠商的預設鏈。網頁版沒有原生路線，只顯示偵測結果、不寫設定。
+    _offlineProfile() {
+        try { const p = JSON.parse(localStorage.getItem(OFFLINE_PROFILE_KEY) || 'null'); return p && Array.isArray(p.order) ? p : null; } catch (_) { return null; }
+    }
+    _cudaAdvice(reason) {
+        const m = {
+            'nvidia-smi-missing-or-failed': '找不到 nvidia-smi：請到 nvidia.com/drivers 安裝或修復 NVIDIA 顯示驅動。CUDA 停用，改用 Vulkan（或 CPU）。',
+            'no-nvidia-gpu': '沒有偵測到 NVIDIA 顯示卡：CUDA 不會使用，改用 Vulkan（或 CPU）。',
+            'compute-cap-too-old': '這張 NVIDIA 顯示卡的算力低於預檢門檻：CUDA 停用，改用 Vulkan。',
+            'driver-too-old': 'NVIDIA 驅動版本低於預檢門檻：請到 nvidia.com/drivers 更新驅動，更新後再按一次「自動設定／測試」。CUDA 暫停，改用 Vulkan。',
+            'unknown-compute-cap': '無法讀取顯示卡算力：CUDA 停用，改用 Vulkan。',
+        };
+        return m[reason] || ('CUDA 預檢未通過（' + (reason || '未知原因') + '）：CUDA 停用，改用 Vulkan。');
+    }
+    // 偵測（不下載、不生成）。回傳 { desktop, vendor, blockers:[{route,advice}], order:[路線…], rows:[{label,status}] }
+    async _offlineDetect() {
         const desktop = !!(typeof window !== 'undefined' && window.desktopAPI);
-        add('WebGPU', (typeof navigator !== 'undefined' && navigator.gpu) ? '可用' : '不可用', '網頁路線（只給已驗證模型）');
-        add('wasm', typeof WebAssembly === 'object' ? '可用' : '不可用', '網頁路線最後退路');
-        let chain = ['網頁路線'];
+        const blockers = [];
+        const st = {}; // route → { usable, installed }；installed 為 null 表示不適用（網頁路線）
+        const webgpu = !!(typeof navigator !== 'undefined' && navigator.gpu);
+        st['web-webgpu'] = { usable: webgpu, installed: null };
+        st['web-wasm'] = { usable: typeof WebAssembly === 'object', installed: null };
+        if (!webgpu) blockers.push({ route: 'web-webgpu', advice: '這個環境沒有 WebGPU：請用較新版本的 Chrome／Edge。網頁路線會改用 wasm。' });
+        let vendor = 'web';
         if (desktop) {
             const base = this._ovProxyBase();
             if (!base) {
-                add('本機代理', '找不到', '沒有 127.0.0.1 代理網址');
+                blockers.push({ route: 'native', advice: '找不到本機代理（127.0.0.1），原生路線不能用；會改用網頁路線。' });
             } else {
                 const j = async (u) => { try { return await (await fetch(base + u)).json(); } catch (_) { return null; } };
                 const gpu = await this._nativeVendor(base);
-                add('GPU 廠商', gpu.vendor || '未知', gpu.gpuName || '');
-                if (gpu.vendor === 'nvidia') add('CUDA 預檢', gpu.cudaOk ? '通過' : '未通過', gpu.cudaReason || '');
-                const ll = await j('/llama/status');
-                const v = (ll && ll.variants) || {};
-                add('llama.cpp（Vulkan/CPU/CUDA）', ['cpu', 'vulkan', 'cuda'].map((k) => k + (v[k] ? ' 已安裝' : ' 未安裝')).join('、'), '未安裝的不會自動下載');
-                const ov = await j('/ov/status');
-                add('OpenVINO', ov ? (ov.ready ? '執行環境已就緒' : '執行環境未安裝') : '讀不到', 'NPU 不在任何鏈裡');
-                chain = this._nativeChain(gpu.vendor, gpu.cudaOk);
+                vendor = gpu.vendor || 'unknown';
+                const v = ((await j('/llama/status')) || {}).variants || {};
+                const ov = (await j('/ov/status')) || {};
+                const vk = (await j('/llama/vulkan-check')) || {};
+                st['llama-cpu'] = { usable: true, installed: !!v.cpu };
+                st['ov-cpu'] = { usable: true, installed: !!ov.ready };
+                st['llama-vulkan'] = { usable: !!vk.ok, installed: !!v.vulkan };
+                st['llama-cuda'] = { usable: !!gpu.cudaOk, installed: !!v.cuda };
+                // OpenVINO GPU：只確認是 Intel 顯示卡；驅動版本未檢查（Electron basic 不提供），所以不做驅動阻擋判斷。
+                st['ov-gpu'] = { usable: vendor === 'intel', installed: !!ov.ready };
+                if (!vk.ok && OFFLINE_ELIGIBLE['llama-vulkan'](vendor)) {
+                    blockers.push({ route: 'llama-vulkan', advice: vk.loader === false
+                        ? '找不到 Vulkan 執行環境（System32\\vulkan-1.dll）：請到 NVIDIA／AMD／Intel 官網更新顯示卡驅動（驅動通常附 Vulkan）。之後會改用 CPU 或網頁路線。'
+                        : '系統沒有列出可用的顯示卡：請確認顯示卡驅動正常。之後會改用 CPU 或網頁路線。' });
+                }
+                if (vendor === 'nvidia' && !gpu.cudaOk) blockers.push({ route: 'llama-cuda', advice: this._cudaAdvice(gpu.cudaReason) });
             }
         }
-        const text = ['自我測試（只偵測，不下載）' + new Date().toISOString()]
-            .concat(rows.map((r) => r.name + '：' + r.status + (r.detail ? '（' + r.detail + '）' : '')))
-            .concat(['會使用的路線鏈：' + chain.join(' → ')]).join('\n');
-        return { text, rows, chain, desktop };
+        const eligible = OFFLINE_ROUTE_ORDER.filter((r) => st[r] && OFFLINE_ELIGIBLE[r](vendor));
+        const order = eligible.filter((r) => st[r].usable);
+        const rows = eligible.map((r) => ({
+            route: r,
+            label: OFFLINE_ROUTE_LABEL[r],
+            status: !st[r].usable ? '不能用'
+                : st[r].installed === null ? '可用'
+                : st[r].installed ? '可用（已安裝）' : '未安裝（第一次使用時自動下載）',
+        }));
+        return { desktop, vendor, blockers, order, rows };
     }
-    _selfTestControls() {
+    // 按鈕：偵測 → 桌面版寫入設定 → 有不能用的路線就跳建議對話框；全部正常就跳一句 OK 摘要。
+    async _offlineAutoSetup() {
+        const d = await this._offlineDetect();
+        const labels = d.order.map((r) => OFFLINE_ROUTE_LABEL[r]);
+        const line = d.desktop
+            ? '已設定：' + (labels.length ? labels.join(' → ') : '沒有可用路線（會走網頁路線）')
+            : '網頁版沒有原生路線，這裡只顯示偵測結果：' + (labels.join(' → ') || '—');
+        if (d.desktop) {
+            try { localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify({ vendor: d.vendor, order: d.order, at: new Date().toISOString() })); } catch (_) { /* */ }
+        }
+        if (d.blockers.length) {
+            this._nativeSelfTestShow(['建議（不能用的路線）：', ''].concat(d.blockers.map((b) => '• ' + b.advice))
+                .concat(['', '系統會自動改用其他路線，不需要手動切換。', line]).join('\n'));
+        } else {
+            this._nativeSelfTestShow('自動設定完成，所有路線都能用。\n' + line);
+        }
+        return { line, d };
+    }
+    _offlineRunControls() {
         const wrap = document.createElement('div');
         wrap.style.cssText = 'margin-top:8px;';
         const btn = document.createElement('button');
-        btn.textContent = '執行自我測試（只偵測，不下載）';
-        const out = document.createElement('pre');
-        out.style.cssText = 'white-space:pre-wrap;font:12px/1.5 Consolas,monospace;margin:8px 0 0;';
-        let last = ''; try { last = localStorage.getItem('faSelfTestLast') || ''; } catch (_) { /* */ }
-        out.textContent = last || '尚未執行。';
+        btn.textContent = '自動設定／測試';
+        const line = document.createElement('div');
+        line.style.cssText = 'margin:8px 0;font-weight:600;';
+        const rowsEl = document.createElement('pre');
+        rowsEl.style.cssText = 'white-space:pre-wrap;font:12px/1.5 Consolas,monospace;margin:0;';
+        const prof = this._offlineProfile();
+        line.textContent = prof
+            ? '目前設定：' + prof.order.map((r) => OFFLINE_ROUTE_LABEL[r]).join(' → ') + '（' + prof.at + '）'
+            : '目前設定：尚未設定（使用預設順序）';
+        rowsEl.textContent = '按「自動設定／測試」會偵測各路線並寫入順序。不會下載任何東西。';
         btn.onclick = async () => {
-            btn.disabled = true; out.textContent = '偵測中…';
+            btn.disabled = true; rowsEl.textContent = '偵測中…';
             try {
-                const r = await this._routeSelfCheck();
-                out.textContent = r.text;
-                try { localStorage.setItem('faSelfTestLast', r.text); } catch (_) { /* */ }
-            } catch (e) { out.textContent = '自我測試失敗：' + String((e && e.message) || e); }
+                const r = await this._offlineAutoSetup();
+                line.textContent = r.line;
+                rowsEl.textContent = r.d.rows.map((x) => x.label + '：' + x.status).join('\n') || '沒有可偵測的路線';
+            } catch (e) { rowsEl.textContent = '自動設定失敗：' + String((e && e.message) || e); }
             btn.disabled = false;
         };
-        wrap.append(btn, out);
+        wrap.append(btn, line, rowsEl);
         return wrap;
     }
+    // 第一次啟動（桌面版，只跑一次，localStorage faSelfTestFirstRunDone）：只偵測、記錄結果，不改使用者的順序設定。
     _maybeFirstRunSelfTest() {
         try {
             if (!(typeof window !== 'undefined' && window.desktopAPI)) return;
             if (localStorage.getItem('faSelfTestFirstRunDone') === '1') return;
             localStorage.setItem('faSelfTestFirstRunDone', '1');
         } catch (_) { return; }
-        this._routeSelfCheck().then((r) => { try { localStorage.setItem('faSelfTestLast', r.text); } catch (_) { /* */ } }).catch(() => { /* 偵測失敗不影響使用 */ });
+        this._offlineDetect().then((d) => {
+            try {
+                localStorage.setItem('faSelfTestLast', ['首次啟動偵測（只記錄，未改設定）' + new Date().toISOString()]
+                    .concat(d.rows.map((x) => x.label + '：' + x.status)).concat(d.blockers.map((b) => '不能用：' + b.route)).join('\n'));
+            } catch (_) { /* */ }
+        }).catch(() => { /* 偵測失敗不影響使用 */ });
     }
     _nativeSelfTestShow(text) {
         const wrap = document.createElement('div');
