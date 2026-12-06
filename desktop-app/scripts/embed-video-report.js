@@ -16,6 +16,8 @@ const SRC_FILES = [
   'renderer/src/media/video_report_fap_core.js',
   'renderer/src/media/video_report_inapp_core.js',
   'renderer/src/media/video_report_inapp_run.js',
+  'renderer/src/media/video_report_docgen_host.js',
+  'renderer/src/docgen/docgen_office.js',
   'renderer/src/media/video_report_inapp_render.js',
 ];
 const TARGET = path.join(ROOT, 'renderer', 'src', 'floating-assistant.js');

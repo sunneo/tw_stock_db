@@ -116,3 +116,19 @@
 7. 嵌入：`scripts/embed-video-report.js` 的 SRC_FILES 已加入 video_report_core、inapp_run、inapp_render；`--check` 通過。
 
 單元測試（本輪）：inapp_run 10 項、inapp_render 5 項、fap_core 16 項、batch_core 32 項、inapp_core 12 項、video-report-command 6 項、tool-shape 通過。
+
+## 12. 改用統一入口 FaDocOffice（2026-12-06，第四輪）
+
+- 已 cherry-pick（分支 claude/skills-builtin-docgen-cc1cb6）：`a400357d4`、`42cdec731` → 本分支 `7b54714df` 起的提交（統一入口 `renderer/src/docgen/docgen_office.js`）。未改入口作者的檔案。
+- 三種格式一律經 `FaDocOffice.render`：pptx（PptxGenJS）、pdf（pdfmake，每張一頁，座標與 pptx 相同）、docx（純內建，影格為 `{t:'img'}` 區塊）。不再接 deck_export，也不再自己做 drawing 後處理。
+- 嵌入：`video_report_docgen_host.js` 一行（把頁面 const 的 `FaDocRender` 掛到 self，入口工廠才拿得到）＋ `docgen_office.js` 嵌入 VIDEO-REPORT 區塊。`--check` 通過。
+- 單元測試：inapp_render 4 項（經真實 FaDocOffice，假 PptxGenJS／pdfMake）、docgen_office 29 項、docgen_office_images 21 項、inapp_run 10 項全綠。
+
+**入口缺的面（回報領導，由入口作者補；本分支不改它的檔）**：
+1. 投影片字級：固定 20pt，沒有依核心 `size` 自動縮；長文字會溢出版面。
+2. 續頁：核心 `expandSlides` 已先切頁（標題帶「續 n/m」），入口本身不會自動續頁。
+3. 影格位置：固定框內等比置中，沒有依影格比例或文字量調整。
+4. 逐字稿欄：投影片模型沒有逐字稿欄；逐字稿只放在 docx 末段。
+5. pdf 頁寬是 13.333 吋（約 959.98 pt），不是精確 960 pt。
+
+**未驗證**：真實檔的視覺（中文不疊字、影格在位）尚未以真機確認；瀏覽器內載入的 `FaDocOffice` 只靠 `video_report_docgen_host.js` 這一行橋接，尚未在真頁面跑過。真機實跑仍被 `E:/Temp/fa-measure.lock` 擋住（見 §11）。
