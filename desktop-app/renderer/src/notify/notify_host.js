@@ -29,7 +29,8 @@ window.FaNotifyMount = function (host) {
     else { ui.bell.style.position = 'fixed'; ui.bell.style.top = '8px'; ui.bell.style.right = '112px'; ui.bell.style.zIndex = '2147483000'; document.body.appendChild(ui.bell); }
     document.body.appendChild(ui.panel);
     window.faNotify = core;
-    if (host) { host.notify = core; }
+    window.faNotifyUi = ui;   // 面板開關給舊的訊息中心名稱轉接用（見 floating-assistant.js 的 TRAINFB 區塊）
+    if (host) { host.notify = core; host.notifyUi = ui; }
     return core;
   } catch (e) {
     try { console.error('[通知中心] 掛載失敗：' + String((e && e.message) || e)); } catch (_) { /* 主控台不可用 */ }

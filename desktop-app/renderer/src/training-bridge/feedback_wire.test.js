@@ -368,11 +368,11 @@ t('R6 小鈴鐺緊接在「檢查更新」右邊（標題列內）；找不到�
   };
   var L = load(), inst = fakeInst();
   try { L.win.FaTrainingFeedback.attach(inst); } finally { delete global.document; }
-  assert.strictEqual(bar.children.length, 3, '標題列應有三個節點');
+  // 訊息中心已併入通知中心：標題列只剩原本的兩個節點，不再有第二顆鈴鐺
+  assert.strictEqual(bar.children.length, 2, '標題列不應再多一顆訊息中心鈴鐺');
   assert.strictEqual(bar.children[0], upd);
-  assert.ok(bar.children[1].className === 'fa-msg-bell', '鈴鐺沒有緊接在檢查更新的右邊');
-  assert.strictEqual(bar.children[2], proxy);
-  assert.strictEqual(bodyKids.length, 2, '標題列內的鈴鐺不應再掛到 body（body 只有面板與查看所有訊息的對話框）');
+  assert.strictEqual(bar.children[1], proxy);
+  assert.strictEqual(bodyKids.length, 1, 'body 只剩「全部訊息」對話框（面板已併入通知中心）');
 
   var kids2 = [];
   global.document = {
@@ -382,7 +382,85 @@ t('R6 小鈴鐺緊接在「檢查更新」右邊（標題列內）；找不到�
   };
   var L2 = load(), inst2 = fakeInst();
   try { L2.win.FaTrainingFeedback.attach(inst2); } finally { delete global.document; }
-  assert.ok(kids2.some(function (n) { return n.className === 'fa-msg-bell' && n.style.position === 'fixed'; }), '找不到標題列時應退回浮動位置');
+  assert.ok(!kids2.some(function (n) { return n.className === 'fa-msg-bell'; }), '找不到標題列時也不應再浮出第二顆鈴鐺');
+});
+
+// ── N 系列：訊息中心併入通知中心（訓練回報與背景工作寫成 fa.notify 卡片）──
+function ticks(n) { var p = Promise.resolve(); for (var i = 0; i < n; i++) p = p.then(function () {}); return p; }
+function fakeNotify() {
+  var N = { cards: {}, subs: [] };
+  N.start = function (s) {
+    if (!N.cards[s.id]) N.cards[s.id] = { id: s.id, source: s.source, title: s.title, status: s.queued ? 'queued' : 'running', read: false, message: s.message || '', actions: s.actions || [], progress: s.progress || null };
+    else { N.cards[s.id].message = s.message || N.cards[s.id].message; if (s.actions) N.cards[s.id].actions = s.actions; if (s.progress) N.cards[s.id].progress = s.progress; }
+    return s.id;
+  };
+  N.finish = function (id, p) { var c = N.cards[id]; if (c && (c.status === 'running' || c.status === 'queued')) { c.status = 'done'; if (p && p.message) c.message = p.message; } };
+  N.fail = function (id, r) { var c = N.cards[id]; if (c && c.status === 'running') { c.status = 'failed'; c.message = r; } };
+  N.cancel = function (id, m) { var c = N.cards[id]; if (c && c.status === 'running') { c.status = 'canceled'; c.message = m; } };
+  N.remove = function (id) { delete N.cards[id]; };
+  N.get = function (id) { return N.cards[id] ? JSON.parse(JSON.stringify(N.cards[id])) : null; };
+  N.subscribe = function (fn) { N.subs.push(fn); return function () {}; };
+  return N;
+}
+function pump(L, rounds) {
+  var p = Promise.resolve();
+  for (var i = 0; i < (rounds || 3); i++) { L.flush(); p = p.then(function () { return ticks(5); }); }
+  return p;
+}
+t('N1 訓練回報變成通知卡片；通知卡片已讀 → 訓練回報也已讀；舊名稱開的是通知面板', function () {
+  var L = load(), N = fakeNotify(), ui = { opened: 0, flag: false };
+  ui.open = function () { ui.opened++; ui.flag = true; };
+  ui.close = function () { ui.flag = false; };
+  ui.isOpen = function () { return ui.flag; };
+  L.win.faNotify = N; L.win.faNotifyUi = ui;
+  L.win.FaTrainingFeedback.attach(fakeInst());
+  L.win.FaTrainingFeedback.push({ kind: 'eval', evalName: 'A組', score: 0.912, passed: true });
+  return pump(L).then(function () {
+    var ids = Object.keys(N.cards).filter(function (k) { return k.indexOf('train-msg-') === 0; });
+    assert.strictEqual(ids.length, 1, '訓練回報應有一張通知卡片，實際 ' + ids.length);
+    var c = N.cards[ids[0]];
+    assert.strictEqual(c.source, '訓練回報');
+    assert.strictEqual(c.status, 'done', '卡片應為完成狀態');
+    assert.ok(c.actions.some(function (a) { return a.id === 'open'; }), '卡片沒有「查看完整內容」');
+    assert.strictEqual(L.win.FaTrainingFeedback.store().unreadCount(), 1, '訓練回報應為未讀');
+    c.read = true; N.subs.forEach(function (f) { f(); });   // 通知面板標已讀
+    assert.strictEqual(L.win.FaTrainingFeedback.store().unreadCount(), 0, '通知卡片已讀，訓練回報未讀數沒降');
+    L.win.FaTrainingFeedback.openMessageCenter();
+    assert.strictEqual(ui.opened, 1, '舊的 openMessageCenter 沒有開通知面板');
+    assert.strictEqual(L.win.FaTrainingFeedback.messageCenter().isOpen(), true);
+    c.actions[0].run();   // 「查看完整內容」→ 全部訊息對話框，不應丟錯
+  });
+});
+
+t('N2 背景工作：進行中卡片可取消；完成後變完成卡片；上次中斷的卡片遇到仍在跑的工作會重建', function () {
+  var L = load(), N = fakeNotify(), cancelled = [], jobs = [{ id: 'job9', state: 'running', step: 5, totalSteps: 10, reason: '' }];
+  L.win.faNotify = N;
+  L.win.FaTrainingFeedback.__setService({
+    list: function () { return Promise.resolve({ ok: true, jobs: JSON.parse(JSON.stringify(jobs)) }); },
+    status: function () { return Promise.resolve({ ok: false }); },
+    cancel: function (id) { cancelled.push(id); return Promise.resolve({ ok: true, state: 'cancelled' }); }
+  });
+  L.win.FaTrainingFeedback.attach(fakeInst());
+  return pump(L, 2).then(function () {
+    var c = N.cards['train-task-job9'];
+    assert.ok(c, '沒有背景工作卡片');
+    assert.strictEqual(c.status, 'running');
+    assert.strictEqual(c.progress.current, 5);
+    assert.ok(c.actions.some(function (a) { return a.id === 'cancel'; }), '進行中的工作沒有取消按鈕');
+    return c.actions.filter(function (a) { return a.id === 'cancel'; })[0].run();
+  }).then(function () {
+    assert.deepStrictEqual(cancelled, ['job9'], '取消沒有送到服務');
+    jobs[0] = { id: 'job9', state: 'done', step: 10, totalSteps: 10, reason: '' };
+    return pump(L, 2);
+  }).then(function () {
+    assert.strictEqual(N.cards['train-task-job9'].status, 'done', '完成後卡片沒有變完成');
+    // 重新載入後：卡片是「已中斷」，工作還在跑 → 重建成進行中
+    N.cards['train-task-job2'] = { id: 'train-task-job2', source: '背景工作', title: 'x', status: 'interrupted', read: false, message: '', actions: [], progress: null };
+    jobs.push({ id: 'job2', state: 'running', step: 1, totalSteps: 4, reason: '' });
+    return pump(L, 2);
+  }).then(function () {
+    assert.strictEqual(N.cards['train-task-job2'].status, 'running', '中斷的卡片沒有在工作仍在跑時重建');
+  });
 });
 
 // 依序執行（非同步測試需要等）
