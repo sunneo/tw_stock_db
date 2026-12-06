@@ -89,4 +89,11 @@ test('存取點名稱：用資料夾名，重名加序號，結束時說明「�
   assert.ok(body.indexOf('Math.random') < 0, '不可以用隨機尾碼');
 });
 
+test('加入存取點後原地更新 roots：同一次指令的輸出位置要認得剛加的存取點（不再重跳卡片）', function () {
+  const start = src.indexOf('async _videoReportAddRootCard(');
+  assert.ok(start > 0);
+  const body = src.slice(start, start + 2000);
+  assert.ok(body.indexOf('roots.length = 0') >= 0 && body.indexOf('roots.push(') >= 0, '加入後沒有更新呼叫端的 roots');
+});
+
 console.log('video-report-command: ' + passed + ' 項通過');

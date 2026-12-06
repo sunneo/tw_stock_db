@@ -40,14 +40,22 @@ return (async function () {
     while (Date.now() - t0 < (timeoutMs || 30000)) { if (document.body.innerText.indexOf(text) >= 0) return true; await sleep(500); }
     return false;
   }
+  // 等 handler 的結果，但最多等 3 秒：沒結束就回報 PENDING，絕不卡住評估檔
+  async function settle(p) { return Promise.race([p.then((v) => 'SETTLED: ' + String(v)), sleep(3000).then(() => 'PENDING')]); }
+  // 點選項：回傳點到的元素資訊（標籤、子元素數、父層標籤），方便判斷點到的是不是可點的按鈕
   async function clickChoice(label, timeoutMs) {
     const t0 = Date.now();
     while (Date.now() - t0 < (timeoutMs || 30000)) {
       const els = Array.from(document.querySelectorAll('button,[role="button"],a,div,span')).filter((e) => e.offsetParent && (e.textContent || '').trim() === label && e.children.length <= 2);
-      if (els.length) { els[els.length - 1].click(); return true; }
+      if (els.length) {
+        const el = els[els.length - 1];
+        const info = { tag: el.tagName, cls: String(el.className || '').slice(0, 80), children: el.children.length, parentTag: el.parentElement && el.parentElement.tagName, count: els.length };
+        el.click();
+        return { ok: true, info: info };
+      }
       await sleep(500);
     }
-    return false;
+    return { ok: false, info: null };
   }
   async function listFiles(label, sub) {
     const out = [];
@@ -63,36 +71,68 @@ return (async function () {
   // A) 存取點名稱＋括號路徑＋輸出完整路徑（在存取點底下）
   let s0 = lines.length;
   const textA = '幫我把fap "vr-nl-in" (' + IN_DIR + '\\) 的mp4轉換出逐字稿的投影片，要輸出pptx, docx, pdf\n全部一起輸出到' + IN_DIR + '\\逐字稿投影片報告';
-  const pA = cmd.handler(textA, fa);
-  const doneA = await waitDone(s0);
-  await pA.catch(() => {});
-  await step('A_access_name_paren_path_output', { done: doneA, resultLines: lines.slice(s0).slice(-10), outFiles: await listDiskFiles(OUT + '/data/in-folder/逐字稿投影片報告') });
+  // A 已在上一輪通過，這一輪不重跑（RUN_A=false）；要重跑時改成 true
+  const RUN_A = false;
+  if (RUN_A) {
+    const pA = cmd.handler(textA, fa).catch((e) => 'threw: ' + String((e && e.message) || e));
+    const doneA = await waitDone(s0);
+    await step('A_access_name_paren_path_output', { done: doneA, pendingHandler: await settle(pA), resultLines: lines.slice(s0).slice(-10), outFiles: await listDiskFiles(OUT + '/data/in-folder/逐字稿投影片報告') });
+  } else {
+    await step('A_skipped', { reason: '上一輪已通過，本輪只重跑 B、C、D' });
+  }
 
   // B) 輸入路徑不在存取點底下 → 卡片 → 加入（只讀取）→ 執行；輸出也在它底下
   s0 = lines.length;
   const OTHER = 'E:\\Temp\\video-report-test\\nl\\data\\other';
   const textB = '把 "' + OTHER + '" 裡的影片轉成逐字稿，要 pdf，輸出到 "' + OTHER + '\\out"';
-  const pB = cmd.handler(textB, fa);
-  const cardB = await waitText('把這個資料夾加成存取點');
-  const clickedB = cardB ? await clickChoice('加入（只讀取，預設）') : false;
-  const doneB = await waitDone(s0);
-  await pB.catch(() => {});
-  await step('B_unmapped_path_card_add_run', { cardShown: cardB, clicked: clickedB, done: doneB, outFiles: await listDiskFiles(OUT + '/data/other/out') });
+  const pB = cmd.handler(textB, fa).catch((e) => 'threw: ' + String((e && e.message) || e));
+  // 診斷：卡片有沒有出現、在哪一層（聊天面板可見與否、等待旗標）
+  const diagB = []; const t0B = Date.now(); let cardB = false;
+  const snapB = () => {
+    const inner = document.body.innerText || '';
+    const input = document.getElementById('ai-input-text');
+    return {
+      t: Math.round((Date.now() - t0B) / 1000),
+      cardInInnerText: inner.indexOf('把這個資料夾加成存取點') >= 0,
+      cardInTextContent: (document.body.textContent || '').indexOf('把這個資料夾加成存取點') >= 0,
+      choiceVisible: Array.from(document.querySelectorAll('button,div,span')).some((e) => e.offsetParent && (e.textContent || '').trim() === '加入（只讀取，預設）'),
+      chatBodyPresent: !!document.getElementById('ai-chat-body'),
+      inputVisible: !!(input && input.offsetParent),
+      ctxIsActive: typeof fa._chatIsVisible === 'function' ? fa._chatIsVisible() : 'no-fn',
+      waitingForUser: !!(fa._ctx && fa._ctx.waitingForUser),
+      lastLines: lines.slice(s0).slice(-3)
+    };
+  };
+  while (Date.now() - t0B < 60 * 1000) {
+    const snap = snapB(); diagB.push(snap);
+    if (snap.cardInInnerText) { cardB = true; break; }
+    await sleep(3000);
+  }
+  await step('B_diag_before_click', { cardShown: cardB, samples: diagB.slice(-8), finalDiag: snapB() });
+  // 截圖取證的旗標：PowerShell 監看這個檔，出現就截整個螢幕
+  await raw.mkdir('E:/Temp/vr-nl-shots'); await raw.writeFile('E:/Temp/vr-nl-shots/B-wait.flag', { text: 'B wait ' + new Date().toISOString() });
+  const clk = cardB ? await clickChoice('加入（只讀取，預設）', 30000) : { ok: false, info: null };
+  const clickedAt = Math.round((Date.now() - t0B) / 1000);
+  // 點了之後每 5 秒記一次：卡片是否消失、是否有新的進度行
+  const afterClick = [];
+  for (let i = 0; i < 6; i++) { await sleep(5000); afterClick.push({ t: Math.round((Date.now() - t0B) / 1000), cardStillShown: (document.body.innerText || '').indexOf('把這個資料夾加成存取點') >= 0, waitingForUser: !!(fa._ctx && fa._ctx.waitingForUser), lastLines: lines.slice(s0).slice(-2) }); }
+  const doneB = await waitDone(s0, 5 * 60 * 1000);
+  await step('B_unmapped_path_card_add_run', { cardShown: cardB, clicked: clk.ok, clickedElement: clk.info, clickedAt: clickedAt, afterClick: afterClick, done: doneB, handlerAfterWait: await settle(pB), outFiles: await listDiskFiles(OUT + '/data/other/out') });
 
   // C) 沒有輸入 → 只說缺什麼
   s0 = lines.length;
-  await cmd.handler('幫我轉成逐字稿', fa).catch(() => {});
+  const pC = cmd.handler('幫我轉成逐字稿', fa).catch((e) => 'threw: ' + String((e && e.message) || e));
   await sleep(1500);
   const errC = lines.slice(s0).find((l) => l.indexOf('找不到要轉的輸入') >= 0) || null;
-  await step('C_no_input_message', { message: errC, startedAnything: lines.slice(s0).some((l) => l.indexOf('🎬 影片報告開始') === 0) });
+  await step('C_no_input_message', { message: errC, startedAnything: lines.slice(s0).some((l) => l.indexOf('🎬 影片報告開始') === 0), handler: await settle(pC) });
 
   // D) 存取點裡沒有影片（影片只在子資料夾，且沒說遞迴）→ 明確的「沒有找到影片」，不是完成，也沒有檔案
   s0 = lines.length;
   await window.desktopAPI.roots.addByPath(OUT + '/data/empty', 'vr-nl-empty').catch(() => {});
-  await cmd.handler('把 fap "vr-nl-empty" 的影片轉成逐字稿 pdf', fa).catch(() => {});
+  const pD = cmd.handler('把 fap "vr-nl-empty" 的影片轉成逐字稿 pdf', fa).catch((e) => 'threw: ' + String((e && e.message) || e));
   await sleep(2500);
   const seg = lines.slice(s0);
-  await step('D_no_videos_warning', { warned: seg.some((l) => l.indexOf('沒有找到影片') >= 0), claimedComplete: seg.some((l) => l.indexOf('影片報告完成') >= 0), lines: seg.slice(-6) });
+  await step('D_no_videos_warning', { warned: seg.some((l) => l.indexOf('沒有找到影片') >= 0), claimedComplete: seg.some((l) => l.indexOf('影片報告完成') >= 0), lines: seg.slice(-6), handler: await settle(pD) });
 
   fa._log = origLog;
   R.done = true;

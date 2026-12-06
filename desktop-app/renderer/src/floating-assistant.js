@@ -167957,6 +167957,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         let unique = name, k = 2; while (taken.indexOf(unique) >= 0) unique = name + ' (' + (k++) + ')';
         try {
             const rec = await window.desktopAPI.roots.addByPath(String(absPath).replace(/[\\\/]+$/, ''), unique);
+            // 原地更新呼叫端的 roots：同一次指令後面的輸出位置要能認到剛加的存取點（否則會再跳一次一樣的卡片）
+            try { const fresh = (await window.desktopAPI.roots.list()) || []; roots.length = 0; fresh.forEach((r) => roots.push(r)); } catch (_) { /* 更新失敗就維持原樣 */ }
             this._log('📁 已建立存取點「' + (rec && rec.label ? rec.label : unique) + '」→ 指向 ' + String(absPath).replace(/[\\\/]+$/, ''));
             return 'fap:' + (rec && rec.label ? rec.label : unique);
         } catch (e) { this._log('⚠️ 加入存取點失敗：' + String((e && e.message) || e)); return null; }
