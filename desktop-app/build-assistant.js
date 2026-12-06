@@ -55,6 +55,31 @@ const UPDATE_MANIFEST_PATH = path.join(__dirname, "renderer", "update-manifest.j
 (function syncJudgeCore() {
   try { const src = fs.readFileSync(path.join(__dirname, "renderer", "src", "recipe", "judge_core.js"), "utf8"); const out = "// 自動產生：由 build-assistant.js 從 renderer/src/recipe/judge_core.js 複製，請改原檔。\n" + src; const f = path.join(__dirname, "judge-core.js"); if (!fs.existsSync(f) || fs.readFileSync(f, "utf8") !== out) fs.writeFileSync(f, out); } catch (e) { console.warn("[build-assistant] judge-core.js 同步失敗：", e.message); }
 })();
+// 影片報告的扁平副本（熱更新只認根目錄的 .js，子目錄與 .py 都不能送）：
+//   renderer/video-report/ 是唯一來源；每次建置重產下列三個根目錄檔，不手改：
+//   video-report-core.js      ← video_report_core.js（純函式）
+//   video-report-pipeline.js  ← pipeline.js（非同步；根目錄副本的 .py 來自 video-report-py.js，所以 pyDirDefault 改成 null）
+//   video-report-py.js        ← transcribe.py、build_report.py 的原文（字串），ensure(dir) 寫到暫存資料夾（內容不同才覆寫）
+(function syncVideoReport() {
+  try {
+    const dir = path.join(__dirname, "renderer", "video-report");
+    const hdr = (name) => "// 自動產生：由 build-assistant.js 從 renderer/video-report/ 產生（" + name + "），請改原檔，不要手改這個副本。\n";
+    const core = fs.readFileSync(path.join(dir, "video_report_core.js"), "utf8");
+    const pipe = fs.readFileSync(path.join(dir, "pipeline.js"), "utf8");
+    const pyT = fs.readFileSync(path.join(dir, "transcribe.py"), "utf8");
+    const pyB = fs.readFileSync(path.join(dir, "build_report.py"), "utf8");
+    const pipeFlat = pipe.split("require('./video_report_core.js')").join("require('./video-report-core.js')").split("const pyDirDefault = __dirname;").join("const pyDirDefault = null;");
+    if (pipeFlat === pipe || pipeFlat.indexOf("pyDirDefault = null") < 0) throw new Error("pipeline.js 的根目錄副本改寫失敗（找不到錨點）");
+    const py = "'use strict';\n// 把影片報告的 Python 腳本以字串放在這裡（熱更新只送扁平 .js）。ensure(dir) 會把它們寫進 dir（內容不同才覆寫），回傳 dir。\n" +
+      "const fs = require('fs');\nconst path = require('path');\n" +
+      "const FILES = " + JSON.stringify({ "transcribe.py": pyT, "build_report.py": pyB }) + ";\n" +
+      "function ensure(dir) {\n  fs.mkdirSync(dir, { recursive: true });\n  for (const name of Object.keys(FILES)) {\n    const p = path.join(dir, name);\n    let cur = null;\n    try { cur = fs.readFileSync(p, 'utf8'); } catch (_) { /* 還沒有 */ }\n    if (cur !== FILES[name]) fs.writeFileSync(p, FILES[name], 'utf8');\n  }\n  return dir;\n}\n" +
+      "module.exports = { FILES: FILES, ensure: ensure };\n";
+    fs.writeFileSync(path.join(__dirname, "video-report-core.js"), hdr("video_report_core.js") + core, "utf8");
+    fs.writeFileSync(path.join(__dirname, "video-report-pipeline.js"), hdr("pipeline.js") + pipeFlat, "utf8");
+    fs.writeFileSync(path.join(__dirname, "video-report-py.js"), hdr("transcribe.py、build_report.py") + py, "utf8");
+  } catch (e) { console.error("[build-assistant] syncVideoReport 失敗：" + (e && e.message || e)); process.exit(1); }
+})();
 const { walkRequireClosure, checkClosure } = require("./scripts/live-patch-closure.js");
 // 主行程閉包：從 main.js、main-ext.js、preload.js 順著相對 require 一路找（有無 .js、子目錄都認）。見 scripts/live-patch-closure.js。
 function collectMainModules() {

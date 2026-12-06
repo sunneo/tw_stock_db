@@ -32,11 +32,35 @@ function main() {
   const args = process.argv.slice(2);
   const VALUE_OPTS = ['--out', '--prompt', '--python', '--soffice', '--only', '--skip', '--model', '--device', '--compute', '--language'];
   const inputs = args.filter(function (a, i) { return !a.startsWith('--') && (i === 0 || !VALUE_OPTS.includes(args[i - 1])); });
+  if (flag(args, '--help') || flag(args, '-h')) {
+    console.log([
+      '影片報告（命令列）：影片 → 逐字稿＋關鍵影格 → .pptx／.docx／.pdf',
+      '',
+      '用法：node scripts/video-report.js <影片或資料夾> [更多…] [選項]',
+      '',
+      '  --out <資料夾>        輸出資料夾（預設：輸入資料夾底下的「逐字稿投影片報告」）',
+      '  --prompt "<文字>"     格式關鍵字，例如 "要 pptx 和 pdf"（沒寫就三種都產）',
+      '  --recursive           資料夾要往下找子資料夾',
+      '  --only "<樣式>"       只跑名稱符合的檔案，例如 "2-*"（多個用逗號）',
+      '  --skip "<樣式>"       略過名稱符合的檔案，例如 "0-*,1-*"（skip 優先）',
+      '  --force               已有輸出也重做（預設續跑：輸出都在就跳過）',
+      '  --model <名稱>        whisper 模型（tiny／base／small／medium／large-v3，預設 base）',
+      '  --device <auto|cpu|cuda>   裝置（預設 auto；cuda 失敗會退回 cpu 並寫明原因）',
+      '  --compute <型別>      計算型別（預設 auto）',
+      '  --language <代碼|auto>     語言（預設 auto）；--no-multilingual 只偵測一次整支影片的語言',
+      '  --python <路徑>       Python 執行檔（預設 python）',
+      '  --soffice <路徑>      LibreOffice 的 soffice（預設 soffice）',
+      '  --doctor              檢查相依套件與字型，列出缺的項目與安裝指令（不會自動安裝）',
+      '  --help                顯示這份說明',
+    ].join('\n'));
+    return;
+  }
   if (flag(args, '--doctor')) {
     const doctor = require('./video-report/doctor.js');
     const rows = doctor.checkAll({ python: valueOf(args, '--python', 'python'), soffice: valueOf(args, '--soffice', 'soffice') });
     console.log(doctor.formatReport(rows));
-    process.exitCode = rows.some((r) => r.status !== '有') ? 1 : 0;
+    // CUDA 沒有只代表用 cpu，不算失敗
+    process.exitCode = rows.some((r) => r.status !== '有' && r.item.indexOf('CUDA') < 0) ? 1 : 0;
     return;
   }
   const whisper = {
@@ -99,7 +123,7 @@ function main() {
     async function (it) {
       if (it._err) throw new Error(it._err);
       const item = it.item;
-      const r = processVideo(item.src, item.outDir, item.base, {
+      const r = await processVideo(item.src, item.outDir, item.base, {
         python: python, soffice: soffice, work: path.join(item.outDir, '.work', item.base),
         deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, whisper: whisper,
         onLog: function (l) { console.log('  ' + l); }
