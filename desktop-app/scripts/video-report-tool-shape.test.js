@@ -29,4 +29,12 @@ assert.strictEqual(typeof cb, 'function', 'callback 必須是函式（不是字�
 assert.ok(schema && schema.type === 'object', '第四個參數是參數 schema');
 assert.ok(Array.isArray(schema.required) && schema.required.indexOf('inputs') >= 0, 'inputs 必填');
 assert.ok(schema.properties && schema.properties.inputs && schema.properties.inputs.type === 'array');
-console.log('video_report tool shape: 通過（4 個參數，callback 為函式）');
+// 接線：回傳「已開始」之前必須先同步做 prepare（錯誤直接回傳），轉換才交給 execute 在背景跑
+const iPrep = call.indexOf('FaVideoReportFap.prepare(');
+const iExec = call.indexOf('FaVideoReportFap.execute(');
+const iStarted = call.indexOf('started: true');
+assert.ok(iPrep > 0, '工具必須呼叫 FaVideoReportFap.prepare');
+assert.ok(iExec > iPrep, 'execute 必須在 prepare 之後');
+assert.ok(iStarted > iPrep, '「已開始」的回傳必須在同步檢查之後');
+assert.ok(call.indexOf("return JSON.stringify({ ok: false, error: String((e && e.message) || e) })") > iPrep, '檢查失敗要直接回傳錯誤');
+console.log('video_report tool shape: 通過（4 個參數，callback 為函式；同步檢查在「已開始」之前）');

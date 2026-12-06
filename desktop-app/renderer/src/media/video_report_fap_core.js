@@ -66,7 +66,9 @@
 
   // o: { inputs:[ref...], output?:ref, prompt?:string, recursive?:bool, force?:bool, python?, soffice? }
   // 回傳 { summary:{ok,failed,skipped}, outputRef, formats }
-  async function run(deps, o) {
+  // 同步檢查（工具回傳「已開始」之前做完）：輸入存在、可讀、輸出存取點可寫、唯讀就報錯。
+  // 回傳 {outRef, plan, queue, opts}；任何檢查不過就丟錯，錯誤直接給呼叫者。
+  async function prepare(deps, o) {
     var inputs = (o && o.inputs) || [];
     if (!inputs.length) throw new Error('沒有給輸入（單檔、多檔或資料夾，格式 fap:名稱/路徑）');
     var pf = B.parseFormats(o.prompt || '');
@@ -81,6 +83,10 @@
       await assertPerm(deps, rec, 'read', '無法讀取來源');
       var isDir = true, listed = null;
       try { listed = await deps.listDir(ref); } catch (_) { isDir = false; }
+      if (!isDir) {
+        try { await deps.readFile(ref); }
+        catch (e) { throw new Error('找不到或無法讀取：' + ref + '（' + String((e && e.message) || e) + '）'); }
+      }
       sources.push({ ref: ref, rec: rec, parsed: p, isDir: isDir, listed: listed });
     }
 
@@ -105,7 +111,7 @@
         });
       } else {
         var nm = src.parsed.path.split('/').filter(Boolean).pop() || src.ref;
-        if (!B.isVideoName(nm)) { items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec, error: '不是影片副檔名（mp4／mkv／mov／webm／avi）' }); continue; }
+        if (!B.isVideoName(nm)) throw new Error('不是影片副檔名（mp4／mkv／mov／webm／avi）：' + nm);
         items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec });
       }
     }
@@ -130,6 +136,12 @@
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
+    return { outRef: outRef, plan: plan, queue: queue, opts: o };
+  }
+
+  // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
+  async function execute(deps, prep) {
+    var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
     var counter = 0;
     var summary = await B.runBatch(queue, async function (q2) {
       if (q2._err) throw new Error(q2._err);
@@ -164,8 +176,14 @@
       }
     }, function (line) { if (deps.log) deps.log(line); });
 
-    return { summary: summary, outputRef: outRef, formats: plan.deliver };
+    return summary;
   }
 
-  return { run: run, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
+  async function run(deps, o) {
+    var prep = await prepare(deps, o);
+    var summary = await execute(deps, prep);
+    return { summary: summary, outputRef: prep.outRef, formats: prep.plan.deliver };
+  }
+
+  return { run: run, prepare: prepare, execute: execute, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
 });

@@ -113648,7 +113648,9 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
   // o: { inputs:[ref...], output?:ref, prompt?:string, recursive?:bool, force?:bool, python?, soffice? }
   // 回傳 { summary:{ok,failed,skipped}, outputRef, formats }
-  async function run(deps, o) {
+  // 同步檢查（工具回傳「已開始」之前做完）：輸入存在、可讀、輸出存取點可寫、唯讀就報錯。
+  // 回傳 {outRef, plan, queue, opts}；任何檢查不過就丟錯，錯誤直接給呼叫者。
+  async function prepare(deps, o) {
     var inputs = (o && o.inputs) || [];
     if (!inputs.length) throw new Error('沒有給輸入（單檔、多檔或資料夾，格式 fap:名稱/路徑）');
     var pf = B.parseFormats(o.prompt || '');
@@ -113663,6 +113665,10 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       await assertPerm(deps, rec, 'read', '無法讀取來源');
       var isDir = true, listed = null;
       try { listed = await deps.listDir(ref); } catch (_) { isDir = false; }
+      if (!isDir) {
+        try { await deps.readFile(ref); }
+        catch (e) { throw new Error('找不到或無法讀取：' + ref + '（' + String((e && e.message) || e) + '）'); }
+      }
       sources.push({ ref: ref, rec: rec, parsed: p, isDir: isDir, listed: listed });
     }
 
@@ -113687,7 +113693,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         });
       } else {
         var nm = src.parsed.path.split('/').filter(Boolean).pop() || src.ref;
-        if (!B.isVideoName(nm)) { items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec, error: '不是影片副檔名（mp4／mkv／mov／webm／avi）' }); continue; }
+        if (!B.isVideoName(nm)) throw new Error('不是影片副檔名（mp4／mkv／mov／webm／avi）：' + nm);
         items.push({ name: nm, rel: nm, ref: src.ref, inRec: src.rec });
       }
     }
@@ -113712,6 +113718,12 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
+    return { outRef: outRef, plan: plan, queue: queue, opts: o };
+  }
+
+  // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
+  async function execute(deps, prep) {
+    var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
     var counter = 0;
     var summary = await B.runBatch(queue, async function (q2) {
       if (q2._err) throw new Error(q2._err);
@@ -113746,10 +113758,16 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       }
     }, function (line) { if (deps.log) deps.log(line); });
 
-    return { summary: summary, outputRef: outRef, formats: plan.deliver };
+    return summary;
   }
 
-  return { run: run, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
+  async function run(deps, o) {
+    var prep = await prepare(deps, o);
+    var summary = await execute(deps, prep);
+    return { summary: summary, outputRef: prep.outRef, formats: prep.plan.deliver };
+  }
+
+  return { run: run, prepare: prepare, execute: execute, OUT_DIR_NAME: OUT_DIR_NAME, _listTree: listTree, _relUnder: relUnder, _parentRef: parentRef, _childRef: childRef };
 });
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
@@ -119088,11 +119106,16 @@ ${fnData.code}
                 try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return JSON.stringify({ ok: false, error: '無法取得暫存資料夾：' + String((e && e.message) || e) }); }
                 const opts = { inputs: inputs, output: parsed.output ? String(parsed.output) : '', prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force, workRoot: workRoot };
                 const deps = this._videoReportFapDeps();
-                this._log('🎬 影片報告開始：' + inputs.length + ' 個輸入，背景執行，逐檔進度會顯示在這裡。');
-                window.FaVideoReportFap.run(deps, opts).then((r) => {
-                    this._log('🎬 影片報告完成（輸出到 ' + r.outputRef + '）\n' + window.FaVideoReportBatch.formatSummary(r.summary));
+                // 先同步檢查（輸入存在、可讀、輸出可寫、唯讀報錯）：錯誤直接回傳給呼叫者，不是等背景日誌
+                let prep;
+                try { prep = await window.FaVideoReportFap.prepare(deps, opts); }
+                catch (e) { return JSON.stringify({ ok: false, error: String((e && e.message) || e) }); }
+                const todo = prep.queue.filter((q) => !q.skipReason).length, skipped = prep.queue.length - todo;
+                this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + prep.outRef + '；逐檔進度會顯示在這裡。');
+                window.FaVideoReportFap.execute(deps, prep).then((r) => {
+                    this._log('🎬 影片報告完成（輸出到 ' + prep.outRef + '）\n' + window.FaVideoReportBatch.formatSummary(r));
                 }).catch((e) => this._log('🎬 影片報告失敗：' + String((e && e.message) || e)));
-                return JSON.stringify({ ok: true, started: true, output: opts.output || '（輸入資料夾底下的「逐字稿投影片報告」）', note: '已在背景開始，逐檔進度與清單會顯示在對話日誌。' });
+                return JSON.stringify({ ok: true, started: true, output: prep.outRef, to_process: todo, skipped: skipped, formats: prep.plan.deliver, note: '已通過輸入與輸出檢查，在背景轉換；逐檔進度與清單會顯示在對話日誌。' });
             },
             { type: 'object', properties: {
                 inputs: { type: 'array', items: { type: 'string' }, description: 'fap:名稱/路徑 的陣列（單檔、多檔或資料夾）' },

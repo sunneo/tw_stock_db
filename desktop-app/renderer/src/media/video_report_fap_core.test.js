@@ -134,11 +134,10 @@ function sample() {
   await t('多檔輸入與壞檔：一支失敗不影響其他，清單與進度正確', async () => {
     const { world, deps } = sample();
     world.points.MS.tree['BROKEN.mp4'] = vid;
-    const r = await F.run(deps, { inputs: ['fap:MS/a.mp4', 'fap:MS/BROKEN.mp4', 'fap:MS/notes.txt'], output: 'fap:MS/out', workRoot: 'W', prompt: 'docx' });
+    const r = await F.run(deps, { inputs: ['fap:MS/a.mp4', 'fap:MS/BROKEN.mp4'], output: 'fap:MS/out', workRoot: 'W', prompt: 'docx' });
     assert.deepStrictEqual(r.summary.ok.map((x) => x.name), ['a.mp4']);
     assert.strictEqual(r.summary.failed[0].name, 'BROKEN.mp4');
     assert.match(r.summary.failed[0].error, /ffprobe/);
-    assert.strictEqual(r.summary.failed[1].name, 'notes.txt');
     assert.ok(world.logs.some((l) => l.indexOf('失敗 BROKEN.mp4') >= 0));
   });
 
@@ -149,6 +148,33 @@ function sample() {
     await F.run(deps, { inputs: ['fap:MS/a.mp4'], output: 'fap:MS/out', workRoot: 'W', prompt: 'docx' });
     assert.strictEqual(world.pipelineCalls[0].video, 'D:/videos/a.mp4');
     assert.strictEqual(world.staged.length, 0);
+  });
+
+  await t('同步檢查（prepare）：不存在的輸入檔直接丟錯，不開始轉換', async () => {
+    const { world, deps } = sample();
+    await assert.rejects(F.prepare(deps, { inputs: ['fap:MS/nope.mp4'], output: 'fap:MS/out', workRoot: 'W' }), /找不到或無法讀取：fap:MS\/nope\.mp4/);
+    assert.strictEqual(world.pipelineCalls.length, 0);
+  });
+
+  await t('同步檢查（prepare）：非影片副檔名的單檔直接丟錯', async () => {
+    const { deps } = sample();
+    await assert.rejects(F.prepare(deps, { inputs: ['fap:MS/notes.txt'], output: 'fap:MS/out', workRoot: 'W' }), /不是影片副檔名/);
+  });
+
+  await t('同步檢查（prepare）：唯讀輸出存取點直接丟錯，回傳前不跑任何轉換', async () => {
+    const { world, deps } = sample();
+    await assert.rejects(F.prepare(deps, { inputs: ['fap:MS'], output: 'fap:RO/x', workRoot: 'W' }), /存取點「RO」不可寫入/);
+    assert.strictEqual(world.pipelineCalls.length, 0);
+  });
+
+  await t('同步檢查（prepare）：通過後回傳待處理清單與輸出位置，轉換在 execute 才開始', async () => {
+    const { world, deps } = sample();
+    const prep = await F.prepare(deps, { inputs: ['fap:MS'], workRoot: 'W', prompt: 'pdf' });
+    assert.strictEqual(prep.outRef, 'fap:MS/逐字稿投影片報告');
+    assert.deepStrictEqual(prep.queue.map((q) => q.name), ['a.mp4', 'b.mov']);
+    assert.strictEqual(world.pipelineCalls.length, 0, 'prepare 不應該開始轉換');
+    const s = await F.execute(deps, prep);
+    assert.deepStrictEqual(s.ok.map((x) => x.name), ['a.mp4', 'b.mov']);
   });
 
   console.log('video_report_fap_core: ' + n + ' 項通過');
