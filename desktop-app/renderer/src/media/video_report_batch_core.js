@@ -204,7 +204,7 @@
       }
     }
     ((i.scan && i.scan.inputs) || []).forEach(function (x) {
-      out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（網頁版瀏覽器看不到真實路徑）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');
+      out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（存取點沒有記錄真實路徑，或瀏覽器看不到）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');
     });
     ((d && d.items) || []).forEach(function (it) {
       out.push('影片 ' + it.name + '：' + (it.ok ? '成功' : '失敗'));

@@ -114962,7 +114962,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       }
     }
     ((i.scan && i.scan.inputs) || []).forEach(function (x) {
-      out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（網頁版瀏覽器看不到真實路徑）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');
+      out.push('輸入：' + (x.ref || '') + '（' + (x.kind || '') + '，存取點 ' + (x.label || '-') + '）；真實路徑：' + (x.realPathKnown ? x.realPath : '未知（存取點沒有記錄真實路徑，或瀏覽器看不到）') + '；磁碟上' + (x.existsOnDisk === true ? '存在' : x.existsOnDisk === false ? '不存在' : '未確認') + '；找到 ' + x.videosFound + ' 支影片');
     });
     ((d && d.items) || []).forEach(function (it) {
       out.push('影片 ' + it.name + '：' + (it.ok ? '成功' : '失敗'));
@@ -115298,6 +115298,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     scanInfo.inputs = [];
     for (var si = 0; si < sources.length; si++) {
       var sr = sources[si], real = (sr.rec && (sr.rec.rootPath || sr.rec.realPathHint)) || null;
+      if (!real && deps.realPathOf && sr.rec) { try { real = (await deps.realPathOf(sr.rec.label)) || null; } catch (_) { real = null; } }
       var exists = null;
       if (real && deps.localExists) { try { exists = !!(await deps.localExists(String(real))); } catch (_) { exists = null; } }
       scanInfo.inputs.push({ ref: sr.ref, label: sr.rec && sr.rec.label, kind: sr.isDir ? '資料夾' : '檔案', realPath: real, realPathKnown: !!real, existsOnDisk: exists,
@@ -115329,8 +115330,10 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       queue.push({ name: it.name, skipReason: skip, item: it });
     }
 
+    var outReal = (outRec && (outRec.rootPath || outRec.realPathHint)) || null;
+    if (!outReal && outRec && deps.realPathOf) { try { outReal = (await deps.realPathOf(outRec.label)) || null; } catch (_) { outReal = null; } }
     return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
-      outRealPath: (outRec && (outRec.rootPath || outRec.realPathHint)) || null };
+      outRealPath: outReal };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
@@ -170155,7 +170158,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!tool || !tool.callback) { this._log('⚠️ /media-transcribe-videos：影片報告工具沒有登錄'); return; }
         const res = await tool.callback(JSON.stringify({ inputs: inputs, prompt: p.prompt, chat: outGot.chat, output: outGot.out || '', recursive: p.recursive }));
         let r = {}; try { r = JSON.parse(res); } catch (_) { r = { ok: false, error: String(res) }; }
-        if (!r.ok) { this._log(r.cancelled ? '已取消 /media-transcribe-videos（沒有執行）' : '⚠️ /media-transcribe-videos：' + (r.error || '失敗')); return; }
+        if (!r.ok) { this._log(r.cancelled ? '已取消 /media-transcribe-videos（沒有執行）' : (/^⚠️/.test(String(r.error || '')) ? String(r.error) : '⚠️ /media-transcribe-videos：' + (r.error || '失敗'))); return; }
         this.messages.push({ role: 'user', content: '🎬 影片報告：' + inputs.join('、') + (p.prompt ? '（' + p.prompt + '）' : '') + ' → ' + r.output });
         if (r.started === false) { this._persistChatHistory(); this._renderMessageHistory(); return; }
         this._pushAssistantMessage('🎬 已開始影片報告：輸出到 ' + r.output + '，待處理 ' + r.to_process + ' 支、已完成跳過 ' + r.skipped + ' 支，格式 ' + (r.formats || []).join('、') + '。逐檔進度與最後清單會顯示在對話日誌。', null);
@@ -170957,6 +170960,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         return {
             parseRef: (ref) => me._parseFapRef(ref),
             resolveRec: (label) => me._resolveFapAccessPoint(label),
+            // 診斷用：桌面版存取點對應的真實資料夾（主行程的授權清單）；網頁版沒有，回傳 null
+            realPathOf: async (label) => { if (!window.desktopAPI || !window.desktopAPI.roots) return null; const lc = String(label || '').toLowerCase(); const hit = ((await window.desktopAPI.roots.list()) || []).find((r) => String(r.label || '').toLowerCase() === lc); return hit && hit.rootPath ? hit.rootPath : null; },
             queryPerm: (rec, mode) => rec.handle.queryPermission({ mode: mode === 'readwrite' ? 'readwrite' : 'read' }),
             listDir: (ref) => me._fapListFiles(ref, { depth: 1 }),
             readFile: (ref) => fileOf(ref, 'read'),

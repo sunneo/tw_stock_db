@@ -371,7 +371,7 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
   check('診斷：零產出也附環境與輸入（沒有影片時仍要看得到掃描到什麼）', function () {
     const r = B.buildRunResult({ scan: { found: 0, location: 'fap:e', inputs: [{ ref: 'fap:e', label: 'e', kind: '資料夾', realPath: null, realPathKnown: false, existsOnDisk: null, videosFound: 0 }] }, summary: { ok: [], failed: [], skipped: [] }, outputs: [] });
     assert.strictEqual(r.status, 'no-videos');
-    assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（網頁版瀏覽器看不到真實路徑）') >= 0);
+    assert.ok(r.text.indexOf('【診斷資訊】') >= 0 && r.text.indexOf('真實路徑：未知（存取點沒有記錄真實路徑，或瀏覽器看不到）') >= 0);
   });
 
   console.log('video_report_batch_core: ' + n + ' 項通過');
