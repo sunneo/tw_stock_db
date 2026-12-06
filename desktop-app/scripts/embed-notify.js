@@ -15,6 +15,7 @@ const dir = 'renderer/src/notify/';
 const core = read(dir + 'notify_core.js');
 const ui = read(dir + 'notify_ui.js');
 const demo = read(dir + 'notify_demo.js');
+const batch = read(dir + 'notify_batch.js');
 const host = read(dir + 'notify_host.js');
 const wrap = (name, code) => 'const ' + name + ' = (function () {\nconst holder = {};\n(function (module, self) {\n' + code + '\n}).call(null, undefined, holder);\nreturn holder.' + name + ';\n})();\n';
 const block = BEGIN + '\n' +
@@ -22,7 +23,8 @@ const block = BEGIN + '\n' +
   wrap('FaNotifyCore', core) +
   wrap('FaNotifyUi', ui) +
   wrap('FaNotifyDemo', demo) +
+  wrap('FaNotifyBatch', batch) +
   host + '\n' + END;
 src = src.slice(0, a) + block + src.slice(b + END.length);
 fs.writeFileSync(outFile, src);
-console.log('已更新 通知中心（core ' + core.length + ' + ui ' + ui.length + ' + demo ' + demo.length + ' + host ' + host.length + ' 字元）');
+console.log('已更新 通知中心（core ' + core.length + ' + ui ' + ui.length + ' + demo ' + demo.length + ' + batch ' + batch.length + ' + host ' + host.length + ' 字元）');

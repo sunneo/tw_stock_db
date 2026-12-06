@@ -5888,6 +5888,138 @@ const holder = {};
 }).call(null, undefined, holder);
 return holder.FaNotifyDemo;
 })();
+const FaNotifyBatch = (function () {
+const holder = {};
+(function (module, self) {
+// notify_batch.js — 批次工作的共用轉接（純函式，不碰 DOM；node 與瀏覽器都能跑）。
+// 規則（使用者 2026-12-07 原話）：批次的進度與結果一律走通知卡片（fa.notify），不用狀態列、不只印在對話日誌。
+// 用法：
+//   var r = FaNotifyBatch.run({
+//     notify: fa.notify,                 // 必須有 start／update／setItem／finish／fail／cancel
+//     id: 'batch-analyze-1', source: '批次分析', title: '批次分析（5 項）',
+//     items: [{ key: '2330', label: '2330 台積電' }, ...],   // 也可以只給字串陣列，字串同時當 key 與 label
+//     run: function (item, ctx) { return Promise<結果>; },   // 單項失敗（throw）只記錄，不影響其他項
+//     skip: function (item) { return '已完成' | null; },     // 可省；回傳原因字串就列為跳過
+//     describe: function (result, item) { return '文字'; },  // 可省；成功項目在卡片上的說明
+//     concurrency: 1,                    // 可省；同時跑幾項（1～8）
+//     isStopped: function () { return false; },              // 可省；外部要求停止（例如使用者按停止）
+//     actionId: 'cancel'                 // 卡片上的取消按鈕（預設 cancel）
+//   }) -> Promise<{ ok:[{key,label,result}], failed:[{key,label,error}], skipped:[{key,label,reason}], cancelled:boolean, id }>
+//
+// 行為：
+//   - 開始：一張卡片，所有項目 queued；每項開始 running，結束 ok／failed（附原因）／skipped。
+//   - 進度：每完成一項 update(progress:{current,total}) 與 stage 文字（第幾項／總數）。
+//   - 取消：卡片的取消按鈕（或 isStopped）→ 不再認領新項目；已在跑的項目自然結束；未跑的標為跳過（已取消）；卡片狀態 canceled。
+//   - 結束：全部失敗（沒有任何成功）→ fail(id, 原因)；否則 finish(id, 成功／失敗／跳過統計）。
+//   - 沒有 notify 或必要方法不存在就丟錯（不退回狀態列）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaNotifyBatch = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var MAX_CONCURRENCY = 8;
+
+  function str(v) { return v == null ? '' : String(v); }
+  function normItems(list) {
+    return (Array.isArray(list) ? list : []).map(function (it, i) {
+      if (it && typeof it === 'object') {
+        var key = str(it.key != null ? it.key : (it.label != null ? it.label : i));
+        return { key: key, label: str(it.label != null ? it.label : key), raw: it };
+      }
+      var s = str(it);
+      return { key: s, label: s, raw: it };
+    });
+  }
+  function checkNotify(n) {
+    var need = ['start', 'update', 'setItem', 'finish', 'fail', 'cancel'];
+    if (!n) { throw new Error('通知中心未掛載（fa.notify 不存在），批次無法顯示進度卡片'); }
+    need.forEach(function (m) { if (typeof n[m] !== 'function') { throw new Error('通知中心缺少 ' + m + '，批次無法顯示進度卡片'); } });
+  }
+
+  function run(opts) {
+    var o = opts || {};
+    var n = o.notify;
+    checkNotify(n);
+    var items = normItems(o.items);
+    var total = items.length;
+    var id = str(o.id) || ('batch-' + Date.now());
+    var actionId = str(o.actionId) || 'cancel';
+    var concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(Number(o.concurrency) || 1)));
+    var cancelled = false;
+    var summary = { ok: [], failed: [], skipped: [], cancelled: false, id: id };
+    var stopped = function () { return cancelled || !!(typeof o.isStopped === 'function' && o.isStopped()); };
+
+    n.start({
+      id: id, source: str(o.source) || '批次', title: str(o.title) || '批次工作',
+      stage: total ? '準備中…' : '沒有項目', progress: { current: 0, total: total },
+      items: items.map(function (x) { return { key: x.key, label: x.label }; }),
+      actions: [{ id: actionId, label: '取消', run: function () {
+        if (cancelled) { return { ok: true, already: true }; }
+        cancelled = true;
+        n.start({ id: id, actions: [], message: '取消中：不再開始新的項目，已在執行的項目結束後停止' });
+        return { ok: true };
+      } }]
+    });
+
+    var next = 0, doneCount = 0;
+    function finishedCount() { return summary.ok.length + summary.failed.length + summary.skipped.length; }
+    function markRunning(x) { n.setItem(id, x.key, { status: 'running' }); n.update(id, { stage: '第 ' + (next) + '/' + total + ' 項：' + x.label }); }
+
+    async function worker() {
+      while (next < total && !stopped()) {
+        var idx = next++;
+        var x = items[idx];
+        var reason = typeof o.skip === 'function' ? o.skip(x.raw) : null;
+        if (reason) {
+          summary.skipped.push({ key: x.key, label: x.label, reason: str(reason) });
+          n.setItem(id, x.key, { status: 'skipped', detail: str(reason) });
+          continue;
+        }
+        markRunning(x);
+        try {
+          var result = await o.run(x.raw, { key: x.key, label: x.label, index: idx + 1, total: total });
+          var text = typeof o.describe === 'function' ? o.describe(result, x.raw) : '';
+          summary.ok.push({ key: x.key, label: x.label, result: result });
+          n.setItem(id, x.key, { status: 'ok', detail: str(text) });
+        } catch (err) {
+          var msg = str((err && err.message) || err) || '失敗（原因未知）';
+          summary.failed.push({ key: x.key, label: x.label, error: msg });
+          n.setItem(id, x.key, { status: 'failed', detail: msg });
+        }
+        doneCount++;
+        n.update(id, { progress: { current: finishedCount(), total: total } });
+      }
+    }
+
+    return (async function () {
+      var workers = [];
+      for (var w = 0; w < Math.min(concurrency, total || 1); w++) { workers.push(worker()); }
+      await Promise.all(workers);
+      // 沒有被認領到的項目（取消或停止）：標為跳過
+      for (var k = next; k < total; k++) {
+        var rest = items[k];
+        summary.skipped.push({ key: rest.key, label: rest.label, reason: '已取消，未執行' });
+        n.setItem(id, rest.key, { status: 'skipped', detail: '已取消，未執行' });
+      }
+      summary.cancelled = cancelled || (!!(typeof o.isStopped === 'function' && o.isStopped()) && next < total);
+      var counts = '成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、跳過 ' + summary.skipped.length;
+      if (summary.cancelled) {
+        n.cancel(id, '已取消（' + counts + '）');
+      } else if (total > 0 && summary.ok.length === 0 && summary.failed.length > 0) {
+        var first = summary.failed[0];
+        n.fail(id, '全部失敗（' + counts + '）。第一個原因：' + first.label + '：' + first.error);
+      } else {
+        n.finish(id, { message: '完成：' + counts });
+      }
+      return summary;
+    })();
+  }
+
+  return { run: run, MAX_CONCURRENCY: MAX_CONCURRENCY };
+}));
+
+}).call(null, undefined, holder);
+return holder.FaNotifyBatch;
+})();
 // notify_host.js — 把通知中心接到宿主（桌面版與網頁版的 bootstrap）。這段是接線膠水，只在 embed-notify.js 嵌入的區塊裡執行，
 // 此時 FaNotifyCore／FaNotifyUi／FaNotifyDemo 已經在同一個 scope 裡。
 // 宿主呼叫：window.FaNotifyMount(faInstance) -> 通知中心核心（同時設 faInstance.notify 與 window.faNotify）。
@@ -5920,7 +6052,8 @@ window.FaNotifyMount = function (host) {
     else { ui.bell.style.position = 'fixed'; ui.bell.style.top = '8px'; ui.bell.style.right = '112px'; ui.bell.style.zIndex = '2147483000'; document.body.appendChild(ui.bell); }
     document.body.appendChild(ui.panel);
     window.faNotify = core;
-    window.faNotifyUi = ui;   // 面板開關給舊的訊息中心名稱轉接用（見 floating-assistant.js 的 TRAINFB 區塊）
+    window.faNotifyUi = ui;
+    window.FaNotifyBatch = FaNotifyBatch;   // 批次共用轉接（runBatchSubAgents、影片報告）用 window.FaNotifyBatch.run   // 面板開關給舊的訊息中心名稱轉接用（見 floating-assistant.js 的 TRAINFB 區塊）
     if (host) { host.notify = core; host.notifyUi = ui; }
     return core;
   } catch (e) {
@@ -115761,7 +115894,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       } finally {
         try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }
       }
-    }, function (line) { if (deps.log) deps.log(line); });
+    }, function (line) { if (deps.log) deps.log(line); }, function () { return !!(deps.shouldStop && deps.shouldStop()); });
 
     summary.chatFiles = chatItems;
     summary.outputs = verified;
@@ -121856,7 +121989,10 @@ ${fnData.code}
                 // 進度與結果走通知中心（fa.notify，見 renderer/src/notify）；不再用狀態列當進度。通知中心沒掛上時才退回狀態列。
                 const nt = this.notify, vrId = 'vr-' + Date.now();
                 const vrItems = prep.queue.filter((q) => !q.skipReason).map((q) => ({ key: q.name, label: q.name }));
-                if (nt) { nt.start({ id: vrId, source: '影片報告', title: '影片報告（輸出到 ' + where + '）', stage: '轉換中', progress: { current: 0, total: todo }, items: vrItems, message: skipped + ' 支已完成跳過' }); }
+                // 卡片上的「取消」：不再開始新的一支（已在轉換的那支跑完），未開始的列為跳過、卡片狀態 canceled
+                let vrCancelled = false;
+                if (nt) { nt.start({ id: vrId, source: '影片報告', title: '影片報告（輸出到 ' + where + '）', stage: '轉換中', progress: { current: 0, total: todo }, items: vrItems, message: skipped + ' 支已完成跳過',
+                    actions: [{ id: 'cancel', label: '取消', run: function () { vrCancelled = true; nt.start({ id: vrId, actions: [], message: '取消中：不再開始新的影片，已在轉換的那支會跑完' }); return { ok: true }; } }] }); }
                 else { this._log('🎬 影片報告開始：' + todo + ' 支要處理，' + skipped + ' 支已完成跳過，輸出到 ' + where + '。'); }
                 // 逐檔進度走通知卡片：開始→該項 running＋階段文字；每階段更新文字；完成→進度計數
                 const STAGE_TXT = { probe: '讀取長度', transcribe: '轉錄', frames: '取影格', pptx: '產 pptx', docx: '產 docx', pdf: '產 pdf' };
@@ -121867,12 +122003,15 @@ ${fnData.code}
                     else if (s === 'done') { vrDone++; nt.update(vrId, { stage: '已完成 ' + vrDone + '/' + todo, progress: { current: vrDone, total: todo } }); }
                     else nt.update(vrId, { stage: name + '：' + (STAGE_TXT[s] || s) + (d ? '（' + String(d).slice(0, 80) + '）' : '') });
                 };
+                deps.shouldStop = () => vrCancelled;
                 window.FaVideoReportFap.execute(deps, prep).then(async (r) => {
                     if (nt) {
                         (r.ok || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'ok' }));
                         (r.skipped || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'skipped', detail: x.reason || '' }));
                         (r.failed || []).forEach((x) => nt.setItem(vrId, x.name, { status: 'failed', detail: x.error || '' }));
-                        nt.finish(vrId, { message: '成功 ' + (r.ok || []).length + '、失敗 ' + (r.failed || []).length + '、略過 ' + (r.skipped || []).length + '（輸出到 ' + where + '）' });
+                        const vrCounts = '成功 ' + (r.ok || []).length + '、失敗 ' + (r.failed || []).length + '、略過 ' + (r.skipped || []).length;
+                        if (vrCancelled) nt.cancel(vrId, '已取消（' + vrCounts + '）（輸出到 ' + where + '）');
+                        else nt.finish(vrId, { message: vrCounts + '（輸出到 ' + where + '）' });
                     } else { this._log('🎬 影片報告進度（輸出到 ' + where + '）\n' + window.FaVideoReportBatch.formatSummary(r)); }
                     const res1 = B2.buildRunResult({ scan: r.scan || prep.scan, summary: r, outputs: r.outputs || [], outputDir: r.outputDir || prep.outRef || chatDir, diag: r.diag || null, outputRealPath: prep.outRealPath || null });
                     // 完成的結果（成功／失敗／跳過清單、實際寫出的檔案）一律顯示在對話，不只寫日誌
@@ -175719,42 +175858,37 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const primaryRow = this._getModelRows()[0];
         const rowRpm = primaryRow && primaryRow.requestsPerMinute != null ? primaryRow.requestsPerMinute : null;
 
+        // 進度與結果走通知卡片（fa.notify，見 renderer/src/notify/notify_batch.js）；不再用狀態列或對話日誌當進度。
+        // 卡片上的「取消」只停止認領新項目（同既有停止語意）；使用者按停止（this.stopRequested）也一樣。
         const results = new Array(list.length);
-        let nextIdx = 0;
-        let doneCount = 0;
-        this._log(`↻ 批次分析開始：共${list.length}項，同時執行${n}個子任務…`);
-
-        const worker = async () => {
-            // tw_stock_db客製: 見_acquireBatchRateSlot()的說明——使用者按下
-            // 停止時，這裡也要停止「認領下一個item」，不是只讓已經在跑的
-            // item自然結束。放在while條件裡，每次要拿新item前都會重新檢查。
-            while (nextIdx < list.length && !this.stopRequested) {
-                const myIdx = nextIdx++;
-                const item = list[myIdx];
+        const batch = await window.FaNotifyBatch.run({
+            notify: this.notify,
+            id: 'batch-analyze-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+            source: '批次分析',
+            title: `批次分析（${list.length} 項，同時 ${n} 個）`,
+            // key 用序號（同一個項目可能出現兩次，不能拿項目文字當 key）
+            items: list.map((item, i) => ({ key: 'i' + i, label: item })),
+            concurrency: n,
+            isStopped: () => !!this.stopRequested,
+            run: async (raw) => {
+                const item = raw.label;
                 const prompt = `${instruction}\n\n這次只需要處理這一項：${item}。回答要精簡（2-4句話為原則），先講結論、再附一句關鍵理由，不需要完整的多段式分析架構。`;
-                let verdict;
+                // tw_stock_db客製: 2026-09-06——_runSubAgentTask回傳值改成
+                // {text, visual}，這裡只需要文字結論，取.text即可。
                 try {
-                    // tw_stock_db客製: 2026-09-06——_runSubAgentTask回傳值改成
-                    // {text, visual}，這裡只需要文字結論，取.text即可（批次分析
-                    // 本來就只收集短結論陣列，沒有渲染視覺內容的地方，不需要
-                    // 處理visual欄位）。
-                    verdict = (await this._runSubAgentTask(prompt, undefined, { rateLimitPerMinute: rowRpm })).text;
+                    return { verdict: (await this._runSubAgentTask(prompt, undefined, { rateLimitPerMinute: rowRpm })).text, stopped: false };
                 } catch (err) {
-                    verdict = err && err.isStopped ? '[已停止]' : `[子任務例外: ${err.message}]`;
+                    if (err && err.isStopped) return { verdict: '[已停止]', stopped: true };
+                    throw err;
                 }
-                results[myIdx] = { item, verdict };
-                doneCount++;
-                this._log(`↻ 批次分析進度：${doneCount}/${list.length}（${item} 完成）`);
-            }
-        };
-
-        await Promise.all(Array.from({ length: n }, () => worker()));
-        this._log(this.stopRequested ? '🛑 批次分析已停止。' : `✅ 批次分析完成，共${list.length}項。`);
-        // tw_stock_db客製: 提前停止時，還沒被任何worker認領到的項目
-        // results[idx]會是undefined（陣列稀疏），呼叫端（batch_process_items/
-        // analyze_large_file）目前都是直接map/reduce這個陣列，undefined項目
-        // 補一個明確的「已停止」標記，避免呼叫端在.verdict上意外拋出
-        // TypeError。
+            },
+            describe: (r) => (r.stopped ? '已停止' : String(r.verdict || '').slice(0, 80))
+        });
+        // 結果陣列與呼叫端原本的格式相同：{item, verdict}；未執行的項目補明確的「已停止」標記（陣列不會稀疏）。
+        const at = (key) => Number(String(key).slice(1));
+        batch.ok.forEach(x => { results[at(x.key)] = { item: list[at(x.key)], verdict: x.result.verdict }; });
+        batch.failed.forEach(x => { results[at(x.key)] = { item: list[at(x.key)], verdict: `[子任務例外: ${x.error}]` }; });
+        batch.skipped.forEach(x => { results[at(x.key)] = { item: list[at(x.key)], verdict: '[已停止，尚未執行]' }; });
         for (let i = 0; i < results.length; i++) {
             if (!results[i]) results[i] = { item: list[i], verdict: '[已停止，尚未執行]' };
         }
