@@ -2019,8 +2019,8 @@
    "names": [
     "FaYtNet"
    ],
-   "size": 2886,
-   "md5": "27aea06e12421210f8298671ebaa4c3c"
+   "size": 4307,
+   "md5": "fc93e30fe29065762030867e01b9991c"
   },
   "umlview": {
    "file": "chunks/umlview.js",
@@ -2264,7 +2264,7 @@
   }
  },
  "core": {
-  "size": 7099233,
-  "md5": "9c0ee8036b2d06af1152f9fd42ad1c39"
+  "size": 7115261,
+  "md5": "6336214bff4ea2c724dab9e190202fca"
  }
 }
