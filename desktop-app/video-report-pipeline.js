@@ -4,8 +4,8 @@
 // 來源：renderer/video-report/。建置時 build-assistant.js 會產生根目錄的扁平副本 video-report-pipeline.js（熱更新用），不要手改副本。
 // 注意：根目錄副本沒有 .py 檔，呼叫端要傳 o.pyDir（含 transcribe.py、build_report.py 的資料夾，見 video-report-py.js 的 ensure）。
 //
-// 診斷資訊：processVideo 成功時回傳 diag（環境事實＋每個階段的結果與耗時）；失敗時丟出的 Error 帶 err.diag
-// （失敗的階段、退出碼、stderr 尾段、已完成的階段）。工具找不到時一律寫「找不到＋原因」，不丟例外。
+// 診斷：只依「實際執行的結果」判斷成功與否。執行前不做任何環境探測（不找 Python、不找 ffmpeg、不找 LibreOffice）。
+// 每個階段都記下結果與耗時；失敗時才補上環境探測當原因的補充（env.afterFailure），不影響失敗本身的判定。
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -17,7 +17,6 @@ const core = require('./video-report-core.js');
 const pyDirDefault = null;
 
 function errTail(s, n) { return String(s || '').slice(-(n || 600)).trim(); }
-function uniq(list) { const seen = {}; return list.filter(function (x) { if (!x || seen[x]) return false; seen[x] = true; return true; }); }
 
 // 子行程（串流）：失敗時的 Error 帶 code、stderr 尾段與指令，給診斷用
 function runAsync(cmd, args) {
@@ -42,7 +41,7 @@ function runAsync(cmd, args) {
   });
 }
 
-// 同步探測：找得到、跑得起來與版本第一行；失敗回傳原因（不丟例外）。timeout 短，不會卡住
+// 只在「實際執行失敗之後」用來補充原因：同步探測，找不到或跑不起來都回傳原因，不丟例外
 function probeCmd(cmd, args) {
   const r = { cmd: cmd, found: false, path: null, version: null, reason: null };
   let res;
@@ -55,30 +54,13 @@ function probeCmd(cmd, args) {
   return r;
 }
 
-// Python：給的名稱找不到就依序試 python3、python（Linux 常只有 python3；Windows 常只有 python）
-function pythonCandidates(given) {
-  return uniq([given, 'python3', 'python']);
-}
-function resolvePython(given) {
-  const tried = [];
-  for (const c of pythonCandidates(given || 'python')) {
-    const p = probeCmd(c, ['--version']);
-    tried.push(p);
-    if (p.found) return { cmd: c, probe: p, tried: tried };
-  }
-  return { cmd: null, probe: null, tried: tried };
-}
-
-// LibreOffice：Windows 預設路徑、PATH 上的 soffice／libreoffice、Linux／macOS 常見路徑。
-// 只查檔案是否存在（或用 where／which 查 PATH），不啟動 soffice（避免留下殘留行程，見 doctor.js 的說明）。
+// LibreOffice：給的路徑排第一，其次 PATH 上的 soffice／libreoffice。只查檔案或用 where／which，不啟動（避免殘留行程）
 function sofficeCandidates(given) {
   const list = [];
   if (given && given !== 'soffice') list.push(given);
-  if (process.platform === 'win32') list.push('C:/Program Files/LibreOffice/program/soffice.exe', 'C:/Program Files (x86)/LibreOffice/program/soffice.exe');
+  if (process.platform === 'win32') list.push('C:/Program Files/LibreOffice/program/soffice.exe');
   list.push('soffice', 'libreoffice');
-  if (process.platform === 'linux') list.push('/usr/bin/soffice', '/usr/bin/libreoffice', '/snap/bin/libreoffice', '/opt/libreoffice/program/soffice');
-  if (process.platform === 'darwin') list.push('/Applications/LibreOffice.app/Contents/MacOS/soffice');
-  return uniq(list);
+  return list.filter(function (x, i, a) { return x && a.indexOf(x) === i; });
 }
 function locateSoffice(given) {
   const tried = [];
@@ -86,28 +68,32 @@ function locateSoffice(given) {
     if (c.indexOf('/') >= 0 || c.indexOf('\\') >= 0) {
       const ok = fs.existsSync(c);
       tried.push({ cmd: c, found: ok, path: ok ? c : null, reason: ok ? null : '檔案不存在' });
-      if (ok) return { cmd: c, found: true, path: c, version: '未檢查（不啟動 LibreOffice，避免殘留行程）', reason: null, tried: tried };
+      if (ok) return { cmd: c, found: true, path: c, version: '未檢查（不啟動 LibreOffice）', reason: null, tried: tried };
     } else {
       const w = spawnSync(process.platform === 'win32' ? 'where' : 'which', [c], { windowsHide: true, timeout: 5000, encoding: 'utf8' });
       const first = String(w.stdout || '').trim().split(/\r?\n/)[0];
       const ok = w.status === 0 && !!first;
       tried.push({ cmd: c, found: ok, path: ok ? first : null, reason: ok ? null : '不在 PATH 上' });
-      if (ok) return { cmd: c, found: true, path: first, version: '未檢查（不啟動 LibreOffice，避免殘留行程）', reason: null, tried: tried };
+      if (ok) return { cmd: c, found: true, path: first, version: '未檢查（不啟動 LibreOffice）', reason: null, tried: tried };
     }
   }
   return { cmd: null, found: false, path: null, version: null, reason: '找不到 LibreOffice（試過：' + tried.map(function (t) { return t.cmd; }).join('、') + '）', tried: tried };
 }
 
-// 環境事實（給診斷用）：作業系統、Node、Python、ffmpeg、ffprobe、LibreOffice 實際找到的路徑與版本
-function diagnoseEnv(o) {
-  const py = resolvePython(o && o.python);
-  return {
-    platform: process.platform, arch: process.arch, osRelease: os.release(), node: process.version,
-    python: py.found ? { cmd: py.cmd, path: py.cmd, version: py.probe.version } : { cmd: null, reason: '找不到 Python（試過：' + py.tried.map(function (t) { return t.cmd + '→' + (t.reason || '') ; }).join('；') + '）' },
+// 執行前的環境事實：只有平台、架構、作業系統版本、Node 版本（純讀取，不啟動任何外部程式，也不是成功的前置條件）
+function baseEnv() {
+  return { platform: process.platform, arch: process.arch, osRelease: os.release(), node: process.version };
+}
+
+// 失敗之後才呼叫：補上 Python、ffmpeg、ffprobe、LibreOffice 實際找到的路徑與版本（或找不到的原因）
+function diagnoseEnvAfterFailure(o) {
+  const py = probeCmd((o && o.python) || 'python', ['--version']);
+  return Object.assign(baseEnv(), {
+    python: py,
     ffmpeg: probeCmd('ffmpeg', ['-version']),
     ffprobe: probeCmd('ffprobe', ['-version']),
     soffice: locateSoffice(o && o.soffice),
-  };
+  });
 }
 
 // 階段紀錄：每個階段一筆 {name, ok, ms, error?, exitCode?, stderr?}；失敗時把已完成的階段與失敗資訊掛在錯誤上
@@ -137,13 +123,12 @@ async function processVideo(video, outDir, base, opts) {
   const absVideo = path.resolve(video);
   const pyDir = o.pyDir || pyDirDefault;
   const stages = [];
-  const env = diagnoseEnv(o);
+  const env = baseEnv();
   const diag = function (extra) { return Object.assign({ env: env, stages: stages.slice(), video: absVideo, outDir: path.resolve(outDir || '.') }, extra || {}); };
   try {
     if (!pyDir) throw new Error('缺少 pyDir（含 transcribe.py、build_report.py 的資料夾）');
-    if (!env.python.cmd) throw new Error('找不到 Python（' + env.python.reason + '）');
-    const python = env.python.cmd;
-    const soffice = env.soffice.cmd ? env.soffice.cmd : pickSoffice(o.soffice);
+    const python = o.python || 'python';
+    const soffice = pickSoffice(o.soffice);
     const work = path.resolve(o.work);
     const build = o.build || { pptx: true, docx: true, pdf: true };
     const deliver = o.deliver || ['pptx', 'docx', 'pdf'];
@@ -212,16 +197,19 @@ async function processVideo(video, outDir, base, opts) {
     return { files: files, slides: slides.length, durationSec: duration, sceneCandidates: sceneTimes.length, diag: diag({ buildStderr: built.stderr, pythonCmd: python, sofficeCmd: soffice }) };
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
-    err.diag = diag({ failedStage: err.stage || null, exitCode: err.exitCode !== undefined ? err.exitCode : null, stderr: err.stderr || null, failedCmd: err.cmd || null });
+    // 失敗之後才補環境探測（只是原因的補充，不改變失敗本身）
+    let after = null;
+    try { after = diagnoseEnvAfterFailure(o); } catch (_) { after = null; }
+    err.diag = diag({ failedStage: err.stage || null, exitCode: err.exitCode !== undefined ? err.exitCode : null, stderr: err.stderr || null, failedCmd: err.cmd || null, env: Object.assign({}, env, { afterFailure: after }) });
     throw err;
   }
 }
 
-// 沒有找到 LibreOffice 時的舊行為：沿用 soffice 名稱（由 PATH 解析）
+// 沒有 LibreOffice 偵測結果時沿用 soffice 名稱（由 PATH 解析；轉 pdf 那一步若失敗，錯誤會寫出來）
 function pickSoffice(given) {
   if (given && given !== 'soffice') return given;
   const win = 'C:/Program Files/LibreOffice/program/soffice.exe';
   return process.platform === 'win32' && fs.existsSync(win) ? win : 'soffice';
 }
 
-module.exports = { processVideo: processVideo, pickSoffice: pickSoffice, diagnoseEnv: diagnoseEnv, resolvePython: resolvePython, locateSoffice: locateSoffice, pythonCandidates: pythonCandidates, sofficeCandidates: sofficeCandidates, probeCmd: probeCmd };
+module.exports = { processVideo: processVideo, pickSoffice: pickSoffice, baseEnv: baseEnv, diagnoseEnvAfterFailure: diagnoseEnvAfterFailure, locateSoffice: locateSoffice, sofficeCandidates: sofficeCandidates, probeCmd: probeCmd };
