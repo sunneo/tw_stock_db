@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-06T16:56:22.399Z",
+  "generatedAt": "2026-12-06T17:42:11.437Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "8bfcc4abd513de4448ad2b7678e8ab7f",
-    "renderer/floating-assistant.js": "7c53810b643e45b7c20b91344fcc004f",
-    "renderer/floating-assistant.min.js": "7c53810b643e45b7c20b91344fcc004f",
+    "renderer/floating-assistant.js": "5954415aedd56b0919c6a933962a4d74",
+    "renderer/floating-assistant.min.js": "5954415aedd56b0919c6a933962a4d74",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -121,16 +121,16 @@
     "training-event-log.js": "e4131c2ee86900884ee5cdb9401a389d",
     "training-service-ipc.js": "2946cef747270f3f52107e3d9588dcdc",
     "training-service.js": "423be4723db872966191f1fa95b20f91",
-    "video-report-core.js": "078860c7aae46e4b883bb19ba13e4ffe",
-    "video-report-pipeline.js": "4ca983d46ea83b384403616cddb8cdb3",
+    "video-report-core.js": "a77d79969d8f4ca49fb6f25c53ca7741",
+    "video-report-pipeline.js": "f744f4e0f60ed127ae84cac852eae6ab",
     "video-report-py.js": "1a51d4da69ab0d7b68c0a070adc0bbc0",
     "preload.js": "dda6d4494740cd06421e25ac082f0477"
   },
   "sizes": {
     "renderer/index.html": 6401,
     "renderer/bootstrap.js": 205537,
-    "renderer/floating-assistant.js": 19141406,
-    "renderer/floating-assistant.min.js": 19141406,
+    "renderer/floating-assistant.js": 19143171,
+    "renderer/floating-assistant.min.js": 19143171,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -245,8 +245,8 @@
     "training-event-log.js": 8543,
     "training-service-ipc.js": 4754,
     "training-service.js": 25521,
-    "video-report-core.js": 7804,
-    "video-report-pipeline.js": 12779,
+    "video-report-core.js": 12605,
+    "video-report-pipeline.js": 12946,
     "video-report-py.js": 19494,
     "preload.js": 18709
   }
