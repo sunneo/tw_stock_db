@@ -126,6 +126,15 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
 });
 
 (async function () {
+  await checkAsync('runBatch 取消（shouldStop）：之後的檔案列為跳過「已取消，未執行」，不再開始', async function () {
+    const ran = [];
+    let stop = false;
+    const items = [{ name: 'a.mp4' }, { name: 'b.mp4' }, { name: 'c.mp4' }];
+    const s = await B.runBatch(items, async function (it) { ran.push(it.name); stop = true; return 1; }, null, function () { return stop; });
+    assert.deepStrictEqual(ran, ['a.mp4']);
+    assert.strictEqual(s.ok.length, 1);
+    assert.deepStrictEqual(s.skipped.map(function (x) { return x.reason; }), ['已取消，未執行', '已取消，未執行']);
+  });
   await checkAsync('runBatch 逐檔獨立：一支失敗不影響其他，跳過與進度正確', async function () {
     const progress = [];
     const items = [

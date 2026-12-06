@@ -76,10 +76,12 @@
 
   // 批次迴圈：逐檔獨立。run(item) 回傳 Promise；單檔失敗只記錄，不影響其他檔。
   // items = [{ rel, name, skipReason? }]；skipReason 有值＝直接列為跳過（例如已完成）。
-  async function runBatch(items, run, onProgress) {
+  // shouldStop()（可省）：為真就不再開始新的一檔（卡片的取消）；之後的檔案列為跳過「已取消，未執行」。
+  async function runBatch(items, run, onProgress, shouldStop) {
     var summary = { ok: [], failed: [], skipped: [] }, total = (items || []).length;
     for (var i = 0; i < total; i++) {
       var it = items[i], tag = '[' + (i + 1) + '/' + total + ']';
+      if (shouldStop && shouldStop()) { summary.skipped.push({ name: it.name, reason: '已取消，未執行' }); if (onProgress) onProgress(tag + ' 已取消，未執行 ' + it.name); continue; }
       if (it.skipReason) { summary.skipped.push({ name: it.name, reason: it.skipReason }); if (onProgress) onProgress(tag + ' 跳過 ' + it.name + '：' + it.skipReason); continue; }
       if (onProgress) onProgress(tag + ' 開始 ' + it.name);
       try {
