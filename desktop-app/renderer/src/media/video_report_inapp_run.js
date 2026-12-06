@@ -53,8 +53,12 @@
 
     // 3. 候選時間點 → 沿用既有的關鍵影格選點與逐字稿分配（與 Python 流程同一套規則）
     stage('frames');
-    // 固定網格當候選（取代 ffmpeg 場景時間）；buildPlan 只讀 sceneTimes，不認別的選項
-    var plan = d.reportCore.buildPlan(sampleGrid(duration, SAMPLE_STEP_SEC), duration, segments);
+    // 候選 = 每一段有聲音的段落起點（使用者要求：每個聲音發生的畫面都有一張 keyframe）。
+    // minGap 只去掉幾乎同時的重複（0.5 秒內），不再用 5 秒去掉聲音段落；
+    // maxSlides 不限（超過就會丟掉聲音段落的影格，與要求衝突；長度由 limitSec 管）；
+    // 段落之間超過 MAX_GAP（30 秒）沒有任何候選時，chooseKeyframes 仍會補固定間隔影格。
+    var cand = segments.map(function (s) { return Number(s.start); }).filter(function (t) { return isFinite(t) && t >= 0; });
+    var plan = d.reportCore.buildPlan(cand, duration, segments, { minGap: 0.5, maxSlides: Infinity });
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];
