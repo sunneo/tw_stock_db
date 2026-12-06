@@ -157,7 +157,8 @@ async function processVideo(video, outDir, base, opts) {
       return JSON.parse(fs.readFileSync(tJson, 'utf8'));
     });
 
-    const plan0 = core.buildPlan(sceneTimes, duration, tr.segments);
+    // 逐字稿優先：投影片邊界由逐字稿段落決定；場景偵測只在無聲超過 30 秒的間隔裡挑補影格的時間點
+    const plan0 = core.buildTranscriptPlan(tr.segments, duration, { sceneTimes: sceneTimes });
     const slides = await stage(stages, 'keyframes', async function () {
       const out = [];
       for (const s of plan0.slides) {

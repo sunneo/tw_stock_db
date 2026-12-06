@@ -103,6 +103,85 @@
     return (segments || []).map(function (s) { return '[' + fmtTime(s.start) + '] ' + String(s.text || '').trim(); }).filter(function (l) { return l.length > 12; });
   }
 
+  // ===== 逐字稿優先（2026-12-07，內建與命令列共用同一個函式）=====
+  // 投影片邊界由逐字稿段落決定，場景偵測只當無聲間隔的補充：
+  //  a. 一個逐字稿段落（whisper 段）絕不拆到兩張投影片；換頁只發生在段落邊界。
+  //  b. 一張投影片 = 一或多個完整段落；字數未超過 maxChars 就併入下一段，超過才換頁（不在句中切）。
+  //  c. 太短的段落（字數 < minChars，例如只有一兩個字）不單獨成頁：併入目前這頁（它不會開新頁）。
+  //  d. 投影片影格時間 ＝ 該頁第一個段落的起點（聲音開始的畫面）。
+  //  e. 兩段之間（或段前、段尾）沒有聲音超過 maxGap（30 秒）就補無字影格，每 maxGap 一張；
+  //     這種無聲間隔本身也是段落邊界（換頁）；
+  //     傳入 sceneTimes 時，補的影格改用 ±maxGap/2 內最近的場景變化時間（清晰度較佳）。
+  var SLIDE_MAX_CHARS = 160;
+  var SLIDE_MIN_CHARS = 8;
+
+  function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
+
+  function buildTranscriptPlan(segments, durationSec, opts) {
+    var o = opts || {};
+    var dur = Math.max(0, Number(durationSec) || 0);
+    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
+    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
+    var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
+      .sort(function (a, b) { return a - b; });
+    var units = (segments || []).map(function (s) {
+      var st = Number(s.start), en = isFinite(Number(s.end)) ? Number(s.end) : st;
+      return { start: st, end: en, text: String(s.text == null ? '' : s.text).trim() };
+    }).filter(function (u) { return isFinite(u.start) && u.start >= 0 && u.text && (!dur || u.start < dur); })
+      .sort(function (a, b) { return a.start - b.start; });
+
+    // 1) 段落分組：只在段落邊界換頁；超過 maxChars 且目前這頁與這段都不短才換頁
+    var groups = [], cur = null;
+    units.forEach(function (u) {
+      var len = textLen(u.text);
+      // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
+      var silent = cur && u.start - cur.end > maxGap;
+      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
+      cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
+    });
+    if (cur) groups.push(cur);
+
+    // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
+    var fills = [];
+    var fill = function (from, to, atFrom) {
+      var last = from;
+      for (var t = atFrom ? from : from + maxGap; t < to; t += maxGap) {
+        var pick = t, best = null;
+        // 場景變化只能用一次且要在上一張補影格之後（不會重複同一時間點）
+        scenes.forEach(function (s) {
+          if (s > Math.max(from, last) && s < to && Math.abs(s - t) <= maxGap / 2 && (best === null || Math.abs(s - t) < Math.abs(best - t))) best = s;
+        });
+        if (best !== null) pick = best;
+        pick = Math.round(pick * 1000) / 1000;
+        fills.push(pick); last = pick;
+      }
+    };
+    if (!groups.length) fill(0, dur, true);
+    else {
+      if (groups[0].start > maxGap) fill(0, groups[0].start, true);
+      for (var i = 1; i < groups.length; i++) {
+        if (groups[i].start - groups[i - 1].end > maxGap) fill(groups[i - 1].end, groups[i].start, false);
+      }
+      var lastEnd = groups[groups.length - 1].end;
+      if (dur - lastEnd > maxGap) fill(lastEnd, dur, false);
+    }
+
+    // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
+    var items = groups.map(function (g) {
+      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
+    }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
+    items.sort(function (a, b) { return a.start - b.start; });
+    var slides = items.map(function (it, k, arr) {
+      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+    });
+    return {
+      durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+    };
+  }
+
   // 交給 python 端的計畫（JSON 可序列化）。聲音段開始一律當候選（見 chooseKeyframes）。
   function buildPlan(sceneTimes, durationSec, segments, opts) {
     var o = Object.assign({}, opts || {});
@@ -119,6 +198,7 @@
   return {
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
-    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan
+    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
   };
 });

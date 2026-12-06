@@ -114737,6 +114737,85 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     return (segments || []).map(function (s) { return '[' + fmtTime(s.start) + '] ' + String(s.text || '').trim(); }).filter(function (l) { return l.length > 12; });
   }
 
+  // ===== 逐字稿優先（2026-12-07，內建與命令列共用同一個函式）=====
+  // 投影片邊界由逐字稿段落決定，場景偵測只當無聲間隔的補充：
+  //  a. 一個逐字稿段落（whisper 段）絕不拆到兩張投影片；換頁只發生在段落邊界。
+  //  b. 一張投影片 = 一或多個完整段落；字數未超過 maxChars 就併入下一段，超過才換頁（不在句中切）。
+  //  c. 太短的段落（字數 < minChars，例如只有一兩個字）不單獨成頁：併入目前這頁（它不會開新頁）。
+  //  d. 投影片影格時間 ＝ 該頁第一個段落的起點（聲音開始的畫面）。
+  //  e. 兩段之間（或段前、段尾）沒有聲音超過 maxGap（30 秒）就補無字影格，每 maxGap 一張；
+  //     這種無聲間隔本身也是段落邊界（換頁）；
+  //     傳入 sceneTimes 時，補的影格改用 ±maxGap/2 內最近的場景變化時間（清晰度較佳）。
+  var SLIDE_MAX_CHARS = 160;
+  var SLIDE_MIN_CHARS = 8;
+
+  function textLen(s) { return String(s == null ? '' : s).replace(/\s+/g, '').length; }
+
+  function buildTranscriptPlan(segments, durationSec, opts) {
+    var o = opts || {};
+    var dur = Math.max(0, Number(durationSec) || 0);
+    var maxChars = o.maxChars != null ? o.maxChars : SLIDE_MAX_CHARS;
+    var minChars = o.minChars != null ? o.minChars : SLIDE_MIN_CHARS;
+    var maxGap = o.maxGap != null ? o.maxGap : MAX_GAP_SEC;
+    var scenes = (o.sceneTimes || []).map(Number).filter(function (t) { return isFinite(t) && t > 0 && (!dur || t < dur); })
+      .sort(function (a, b) { return a - b; });
+    var units = (segments || []).map(function (s) {
+      var st = Number(s.start), en = isFinite(Number(s.end)) ? Number(s.end) : st;
+      return { start: st, end: en, text: String(s.text == null ? '' : s.text).trim() };
+    }).filter(function (u) { return isFinite(u.start) && u.start >= 0 && u.text && (!dur || u.start < dur); })
+      .sort(function (a, b) { return a.start - b.start; });
+
+    // 1) 段落分組：只在段落邊界換頁；超過 maxChars 且目前這頁與這段都不短才換頁
+    var groups = [], cur = null;
+    units.forEach(function (u) {
+      var len = textLen(u.text);
+      // 無聲超過 maxGap 也在段落邊界換頁（間隔裡補無字影格，見下）
+      var silent = cur && u.start - cur.end > maxGap;
+      if (cur && (silent || !(cur.chars + len <= maxChars || cur.chars < minChars || len < minChars))) { groups.push(cur); cur = null; }
+      if (!cur) cur = { start: u.start, end: u.end, chars: 0, parts: [] };
+      cur.parts.push(u.text); cur.chars += len; cur.end = Math.max(cur.end, u.end);
+    });
+    if (cur) groups.push(cur);
+
+    // 2) 無聲間隔補影格（from～to 之間每 maxGap 一張；有場景變化在 ±maxGap/2 內則改用它）
+    var fills = [];
+    var fill = function (from, to, atFrom) {
+      var last = from;
+      for (var t = atFrom ? from : from + maxGap; t < to; t += maxGap) {
+        var pick = t, best = null;
+        // 場景變化只能用一次且要在上一張補影格之後（不會重複同一時間點）
+        scenes.forEach(function (s) {
+          if (s > Math.max(from, last) && s < to && Math.abs(s - t) <= maxGap / 2 && (best === null || Math.abs(s - t) < Math.abs(best - t))) best = s;
+        });
+        if (best !== null) pick = best;
+        pick = Math.round(pick * 1000) / 1000;
+        fills.push(pick); last = pick;
+      }
+    };
+    if (!groups.length) fill(0, dur, true);
+    else {
+      if (groups[0].start > maxGap) fill(0, groups[0].start, true);
+      for (var i = 1; i < groups.length; i++) {
+        if (groups[i].start - groups[i - 1].end > maxGap) fill(groups[i - 1].end, groups[i].start, false);
+      }
+      var lastEnd = groups[groups.length - 1].end;
+      if (dur - lastEnd > maxGap) fill(lastEnd, dur, false);
+    }
+
+    // 3) 合併排序，算每頁區間 [起點, 下一頁起點)
+    var items = groups.map(function (g) {
+      return { start: Math.round(g.start * 1000) / 1000, text: g.parts.join(' '), frameOnly: false };
+    }).concat(fills.map(function (t) { return { start: t, text: '', frameOnly: true }; }));
+    items.sort(function (a, b) { return a.start - b.start; });
+    var slides = items.map(function (it, k, arr) {
+      return { index: k + 1, start: it.start, end: k + 1 < arr.length ? arr[k + 1].start : dur, text: it.text, frameOnly: it.frameOnly };
+    });
+    return {
+      durationSec: dur, keyTimes: slides.map(function (s) { return s.start; }), slides: slides,
+      transcript: transcriptLines(segments), frameOnlySlides: fills.length, maxChars: maxChars, minChars: minChars
+    };
+  }
+
   // 交給 python 端的計畫（JSON 可序列化）。聲音段開始一律當候選（見 chooseKeyframes）。
   function buildPlan(sceneTimes, durationSec, segments, opts) {
     var o = Object.assign({}, opts || {});
@@ -114753,7 +114832,8 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   return {
     SCENE_THRESHOLD: SCENE_THRESHOLD, MIN_GAP_SEC: MIN_GAP_SEC, MAX_GAP_SEC: MAX_GAP_SEC, MAX_SLIDES: MAX_SLIDES, VOICE_BLOCK_GAP_SEC: VOICE_BLOCK_GAP_SEC,
     parseSceneTimes: parseSceneTimes, chooseKeyframes: chooseKeyframes, assignSegments: assignSegments, voiceBlockStarts: voiceBlockStarts,
-    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan
+    fmtTime: fmtTime, transcriptLines: transcriptLines, buildPlan: buildPlan, buildTranscriptPlan: buildTranscriptPlan,
+    SLIDE_MAX_CHARS: SLIDE_MAX_CHARS, SLIDE_MIN_CHARS: SLIDE_MIN_CHARS
   };
 });
 
@@ -115635,7 +115715,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 });
 
 // video_report_inapp_run.js — 影片報告「應用程式內建後端」的單支影片流程 runOne（依賴注入，無 DOM、無 Python、無 LibreOffice）。
-// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 固定取樣時間點＋逐字稿段落起點（沿用 video_report_core.buildPlan）
+// 流程：探長度（上限檢查）→ 內建 Whisper 轉逐字稿 → 逐字稿優先規劃（video_report_core.buildTranscriptPlan）
 //      → 每張投影片擷取關鍵影格 → 同一份投影片資料交給 pptx／docx／pdf 產生器 → 寫到 outDir。
 // 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
 // 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
@@ -115668,7 +115748,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   async function runOne(job, deps) {
     var o = job || {}, d = deps || {};
     need(d.probe, 'probe'); need(d.transcribe, 'transcribe'); need(d.captureFrame, 'captureFrame');
-    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildPlan, 'reportCore.buildPlan');
+    need(d.join, 'join'); need(d.writeLocal, 'writeLocal'); need(d.reportCore && d.reportCore.buildTranscriptPlan, 'reportCore.buildTranscriptPlan');
     var render = d.render || {};
     var deliver = (o.deliver && o.deliver.length ? o.deliver : ['pptx', 'docx', 'pdf']).slice();
     deliver.forEach(function (f) { need(render[f], 'render.' + f); });
@@ -115687,14 +115767,10 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     var tr = await d.transcribe(o.video, function (msg) { stage('transcribe', msg); });
     var segments = (tr && tr.segments) || [];
 
-    // 3. 候選時間點 → 沿用既有的關鍵影格選點與逐字稿分配（與 Python 流程同一套規則）
+    // 3. 逐字稿優先：投影片邊界由逐字稿段落決定（與 Python 流程共用 video_report_core.buildTranscriptPlan）。
+    // 一段不拆到兩頁、短段併入相鄰、影格取該頁第一段起點；無聲超過 30 秒才補無字影格。
     stage('frames');
-    // 候選 = 每一段有聲音的段落起點（使用者要求：每個聲音發生的畫面都有一張 keyframe）。
-    // minGap 只去掉幾乎同時的重複（0.5 秒內），不再用 5 秒去掉聲音段落；
-    // maxSlides 不限（超過就會丟掉聲音段落的影格，與要求衝突；長度由 limitSec 管）；
-    // 段落之間超過 MAX_GAP（30 秒）沒有任何候選時，chooseKeyframes 仍會補固定間隔影格。
-    var cand = segments.map(function (s) { return Number(s.start); }).filter(function (t) { return isFinite(t) && t >= 0; });
-    var plan = d.reportCore.buildPlan(cand, duration, segments, { minGap: 0.5, maxSlides: Infinity });
+    var plan = d.reportCore.buildTranscriptPlan(segments, duration);
     var slides = [];
     for (var i = 0; i < plan.slides.length; i++) {
       var s = plan.slides[i];
@@ -115758,7 +115834,8 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
-  else root.FaDocOffice = factory(root.FaDocRender);
+  // 嵌入 floating-assistant.js 時 self 是 holder，FaDocRender 是外層 const（見 embed-code-ui.js 的 DOCOFFICE 區塊）；獨立載入時走全域
+  else root.FaDocOffice = factory(typeof FaDocRender !== 'undefined' ? FaDocRender : root.FaDocRender);
 })(typeof self !== 'undefined' ? self : this, function (FaDocRender) {
   'use strict';
 
