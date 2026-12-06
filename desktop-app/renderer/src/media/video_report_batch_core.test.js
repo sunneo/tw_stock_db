@@ -443,5 +443,38 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.ok(B.parseNatural('轉成 pptx').errors.length === 1);
   });
 
+  // ---- 2026-12-07：fap:名稱 後面直接接中文（不加空白） ----
+  const FAP_USER = '幫我把fap:StepIntoEnglish_mxc3hu44的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"\n\n逐字稿是中英文混合';
+  check('fap:名稱 接中文（無清單）：名稱在「的」前結束，輸出＝輸入資料夾底下的子資料夾，格式三種，說明不吞格式字眼', function () {
+    const r = B.parseNatural(FAP_USER, {});
+    assert.deepStrictEqual(r.inputRefs, ['fap:StepIntoEnglish_mxc3hu44']);
+    assert.strictEqual(r.outputSubfolder, '逐字稿投影片報告');
+    assert.strictEqual(r.outputName, null);
+    assert.strictEqual(r.outputRef, null);
+    assert.deepStrictEqual(r.errors, []);
+    assert.deepStrictEqual(B.parseFormats(r.prompt).formats, ['pptx', 'docx', 'pdf']);
+    assert.ok(r.prompt.indexOf('keyframe') >= 0 && r.prompt.indexOf('中英文混合') >= 0, 'prompt：' + r.prompt);
+    assert.ok(r.prompt.indexOf('fap:') < 0 && r.prompt.indexOf('逐字稿投影片報告') < 0, 'prompt 不該留存取點與輸出名：' + r.prompt);
+  });
+  check('fap:名稱 接中文（有已知清單）：取最長的已知名稱前綴，即使名稱含中文助詞', function () {
+    const r = B.parseNatural('把fap:課程的筆記本轉成逐字稿，輸出到 該資料夾底下的 "報告"', { labels: ['課程', '課程的筆記本'] });
+    assert.deepStrictEqual(r.inputRefs, ['fap:課程的筆記本']);
+    assert.strictEqual(r.outputSubfolder, '報告');
+    const r2 = B.parseNatural('fap:課程的mp4轉成 pdf', { labels: ['課程'] });
+    assert.deepStrictEqual(r2.inputRefs, ['fap:課程']);
+  });
+  check('fap:名稱 的邊界：空白、全形標點、引號都結束；fap:名稱/路徑 仍完整', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:abc_1，轉成 pdf').inputRefs, ['fap:abc_1']);
+    assert.deepStrictEqual(B.parseNatural('fap:abc-1.2 轉成 pdf').inputRefs, ['fap:abc-1.2']);
+    assert.deepStrictEqual(B.parseNatural('fap:abc/第一單元 轉成 pdf').inputRefs, ['fap:abc/第一單元']);
+    assert.deepStrictEqual(B.parseNatural('fap:"my course" 轉 pdf').inputRefs, ['fap:my course']);
+  });
+  check('Linux 原文（前一則）用無清單解析：路徑、子資料夾、無錯誤（不含指令名稱）', function () {
+    const r = B.parseNatural('幫我把/home/hungfu.lee/Videos/StepIntoEnglish/ 的mp4轉換出逐字稿的投影片，要有每個聲音發生的畫面的keyframe在投影片上，要輸出pptx, docx, pdf 全部一起輸出到 該資料夾底下的 "逐字稿投影片報告"', {});
+    assert.deepStrictEqual(r.inputPaths, ['/home/hungfu.lee/Videos/StepIntoEnglish/']);
+    assert.strictEqual(r.outputPath, '/home/hungfu.lee/Videos/StepIntoEnglish/逐字稿投影片報告');
+    assert.deepStrictEqual(r.errors, []);
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });
