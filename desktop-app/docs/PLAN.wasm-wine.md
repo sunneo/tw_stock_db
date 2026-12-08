@@ -37,6 +37,16 @@
 - Linux 的 ABI 小而規格清楚（號碼、暫存器慣例、errno），測試可以只用位元組組出來，不需要工具鏈。
 - 之後的 Windows 路 B 也要處理檔案與執行緒，那些 ABI 層的實作可以先在 Linux 上驗證。
 
+## 0D. OpenGL／Direct3D 是目標，Boxedwine 只拿來比效率（2026-12-09 使用者定案）
+
+使用者原話：「opengl, d3d是我們要攻破的，這邊我們只用來比較效率」。
+
+- **OpenGL（opengl32、gl*）與 Direct3D（d3d8／d9／11 等）要支援。** 這是本計畫的目標，不是「不做」的範圍。Boxedwine 網頁版不支援它們（readme 寫明：不能轉成 WebGL），那是 Boxedwine 的限制，不是我們的。
+- **轉接路線**：OpenGL 呼叫累積成 `gui/gui_bridge.js` 的 `glframe` 命令列表（有 `extern` 指令），整幀送出；Direct3D 要先決定轉到 WebGL2 或 WebGPU（`gpu/` 目錄已有 WebGPU 與 WebGL2 的路線，見 `renderer/src/gpgpu/core/kir_host_hooks.js` 的退路順序）。這一層（D3D→WebGPU 的著色器轉換）工作量大，要在 W2 之後另外規劃，目前只列為目標。
+- **Boxedwine 的角色**：只做效率與功能對照。對照時只能用它「能跑」的工作負載（整數迴圈、不含 GL／D3D 的 Win32 程式）；對需要 GL／D3D 的工作負載，Boxedwine 的結果寫「不適用（它不支援）」，不寫成 0 或失敗。
+- **W0 的決定規則不變**（§3）；但比較的基準只來自不含 GL／D3D 的程式，因為那是唯一可以兩邊都跑的。
+
+
 ## 0C. Linux ABI 分步（現在做）
 
 每步：做什麼、完成標準、怎麼量。倍數相對原生＝同一程式用 `gcc -m32 -static -O2` 編成原生在同一台機器跑。目標值都是**未量**。
@@ -140,7 +150,7 @@
 | JIT | 有（本計畫要做） | **未查到**是否有 JIT 或只是直譯 | 有（x86→wasm 區塊，搜尋摘要） | 有（但目標是原生） |
 | 授權 | 自有 | Boxedwine：GitHub 與 ecosystem 標 GPL-2.0，SourceForge 鏡像標 GPL-3（**互相矛盾，未核對 LICENSE 檔**）；內含 Wine 為 LGPL-2.1+（Wikipedia） | 主碼 BSD-2-Clause；另有 LICENSE.MIT 檔標為 unknown，**第三方元件授權未查** | MIT（搜尋摘要多處標示，**未核對 LICENSE 檔**） |
 | ABI 轉接層怎麼接 | 我們控制：DLL 匯出直接是 JS 函式 | 要改 Linux 系統呼叫層（Boxedwine 的 syscall 實作），綁死在它的 Wine 版本上 | 沒有 ABI 層：一切都是 PC 裝置，要在客體 OS 裡接 | 不適用（原生庫） |
-| 支援範圍 | 只有我們實作的 API 與 32 位元整數子集 | 整個 Win32 用戶端模擬，但 64 位元與 Direct3D 在網頁版受限（XDA 摘要，未查證） | 任何能在 PC 上跑的 OS，代價是最慢 | 32 位元程式、Linux 主機函式庫 |
+| 支援範圍 | 只有我們實作的 API 與 32 位元整數子集；GL／D3D 是目標（§0D） | 整個 Win32 用戶端模擬，但 64 位元與 Direct3D 在網頁版受限（XDA 摘要，未查證） | 任何能在 PC 上跑的 OS，代價是最慢 | 32 位元程式、Linux 主機函式庫 |
 | 速度（相對原生） | W1 目標 ≤ 3 倍（未量） | **未量**（W0） | **未量** | 不適用 |
 | 主要風險 | 工作量大；子集越大越慢 | GPL 元件只能獨立下載；版本綁定；橋接改不動 | 太重；沒有 ABI 層 | 不能在 wasm 跑 |
 
