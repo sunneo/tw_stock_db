@@ -4,6 +4,8 @@
 // 區塊本體放在一個 loop 裡；區塊末端是跳回自己（迴圈）就用 br_if 留在 wasm 裡迴圈，
 // 否則離開 loop，把狀態寫回狀態區，回傳下一個 eip（用 select 選跳躍目標或順序的下一條）。
 // call 與 ret 也在區塊末端：call 把返回位址壓進客體堆疊後回傳目標；ret 從客體堆疊彈出位址。
+// 串接（B1）：靜態目標直接 call_indirect 過去。動態目標（B3）：ret 與 call 暫存器先查返回快取（直接映射，見 x86_subset.js 的 cacheBase），
+// 命中才 call_indirect；未命中、位址被改寫、或深度超過 CHAIN_LIMIT，都回分派器。快取只影響速度，不影響結果。
 //
 // 限制（照實寫）：
 //   - 客體記憶體只用 wasm 線性記憶體的邊界檢查（越界會 trap），沒有直譯器那種 stateBase 檢查。
@@ -21,7 +23,7 @@
   const op = E.op;
 
   // 區域變數編號：0..7 是 EAX..EDI，8..11 是 ZF SF CF OF，之後是暫存。
-  const ZF = 8, SF = 9, CF = 10, OF = 11, A = 12, B = 13, R = 14, TK = 15, NEXT = 16, NLOCALS = 17;
+  const ZF = 8, SF = 9, CF = 10, OF = 11, A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, NLOCALS = 18;
   const ESP = 4;
 
   function translate(block, o) {
@@ -32,7 +34,7 @@
     // 串接（B1）：靜態目標的區塊若已編好（表中有項目），直接 call_indirect 過去，不回分派器。
     // 深度計數放在狀態區 slot 13；超過 CHAIN_LIMIT 就回分派器，避免無限遞迴堆疊。
     const chain = typeof o.slotOf === 'function';
-    const DEPTH = S + 52, CHAIN_LIMIT = 200;
+    const DEPTH = S + 52, CHAIN_LIMIT = 200;   // 深度同時限制靜態串接與動態返回的 wasm 巢狀深度
     const chainTo = (T) => {
       const idx = o.slotOf(T);
       emit(op.i32_const(idx)); emit(op.table_get); emit(op.ref_is_null);
@@ -48,6 +50,29 @@
       emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_store(0));
       emit(op.end);                                            // 結束深度判斷
       emit(op.end);                                            // 結束「是否已編好」判斷
+    };
+
+    // 動態目標（B3）：NEXT 是客體要去的位址（ret 的返回位址、call 暫存器的值）。
+    // 先查返回快取（直接映射：[cacheAddr + 8*(NEXT&255)]）；命中且深度未超過上限就 call_indirect 過去，
+    // 否則把 NEXT 回給分派器。快取只是加速：位址被客體改寫、或不在快取，結果都照樣正確。
+    // 結束時堆疊上是下一個 eip（i32）。
+    const dynChain = () => {
+      const CA = o.cacheAddr;
+      emit(op.local_get(NEXT)); emit(op.i32_const(255)); emit(op.i32_and);
+      emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_const(CA)); emit(op.i32_add); emit(op.local_set(EA));
+      emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_get(NEXT)); emit(op.i32_eq);
+      emit(op.if_i32);
+      emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(CHAIN_LIMIT)); emit(op.i32_ge_u);
+      emit(op.if_i32);
+      emit(op.local_get(NEXT));                                // 太深：回分派器
+      emit(op.else);
+      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.local_get(EA)); emit(op.i32_load(4)); emit(op.call_indirect);
+      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_store(0));
+      emit(op.end);
+      emit(op.else);
+      emit(op.local_get(NEXT));                                // 不在快取：回分派器（它會編譯並發佈）
+      emit(op.end);
     };
 
     // 進入：狀態區 → 區域變數
@@ -131,6 +156,7 @@
         case 'ret':
         case 'int':
         case 'call':
+        case 'calli':
           if (ins !== last) throw new Error('internal: terminal not last');
           break;
         default: throw new Error('translate: unknown op ' + ins.op);
@@ -150,6 +176,12 @@
       emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
       emit(op.local_get(ESP)); emit(op.i32_const(fall)); emit(op.i32_store(0));
       nextMode = 'static';
+    } else if (block.end === 'calli') {
+      // 間接 call：先讀目標（暫存器可能就是 esp），再壓返回位址，然後動態跳過去
+      emit(op.local_get(last.s)); emit(op.local_set(NEXT));
+      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+      emit(op.local_get(ESP)); emit(op.i32_const(block.fall)); emit(op.i32_store(0));
+      nextMode = 'dyn';
     } else if (block.end === 'jcc') {
       target = last.target; fall = block.fall;
       if (last.cc === -1) {
@@ -173,8 +205,8 @@
     if (nextMode === 'int') {
       emit(op.i32_const(S + 48)); emit(op.i32_const(vec)); emit(op.i32_store(0));
       emit(op.i32_const(fall));
-    } else if (nextMode === 'ret') {
-      emit(op.local_get(NEXT));
+    } else if (nextMode === 'ret' || nextMode === 'dyn') {
+      if (chain) dynChain(); else emit(op.local_get(NEXT));
     } else if (nextMode === 'select') {
       if (chain) {
         emit(op.local_get(TK)); emit(op.if_i32);
@@ -205,7 +237,7 @@
       const scan = X.scanBlock((a) => cpu.decodeAt(a), eip);
       const chain = !!cpu.table;
       const bytes = translate(scan, {
-        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536,
+        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase,
         slotOf: chain ? (e) => cpu.slotOf(e) : undefined,
         tableLength: () => (chain ? cpu.table.length : 0),
       });

@@ -51,7 +51,7 @@
     i32_eqz: [0x45], i32_eq: [0x46], i32_ne: [0x47],
     i32_lt_s: [0x48], i32_lt_u: [0x49],
     i32_add: [0x6a], i32_sub: [0x6b],
-    i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73],
+    i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73], i32_shl: [0x74],
     select: [0x1b],
     loop: [0x03, 0x40],           // loop（無回傳型別）
     end: [0x0b],

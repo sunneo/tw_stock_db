@@ -11,6 +11,7 @@
 //   70..7F cb             jcc rel8（全部條件，除了 PF 相關的 7A／7B）
 //   EB cb                 jmp rel8
 //   E8 cd                 call rel32
+//   FF /2（mod=11）        call r32（動態目標，B3）
 //   C3                    ret
 //   CD ib                 int ib（交給 onInt）
 // 其他一律丟出 "unsupported"。
@@ -23,6 +24,7 @@
   'use strict';
 
   const STATE_BYTES = 64;
+  const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
 
@@ -56,6 +58,11 @@
     if (b === 0xe8) { const r = i32(); return { op: 'call', target: (eip + 5 + r) >>> 0, len: 5 }; }
     if (b === 0xc3) return { op: 'ret', len: 1 };
     if (b === 0xcd) return { op: 'int', vec: u8(), len: 2 };
+    if (b === 0xff) {                       // FF /2 call r/m32（只支援 mod=11 暫存器）
+      const m = u8(); const mod = m >> 6, sub = (m >> 3) & 7, rm = m & 7;
+      if (mod === 3 && sub === 2) return { op: 'calli', s: rm, len: 2 };
+      unsupported(b);
+    }
     if (b === 0x01 || b === 0x39 || b === 0x89 || b === 0x8b) {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rm = m & 7;
       if (b === 0x01 || b === 0x39) {
@@ -92,7 +99,7 @@
       ins.eip = eip;
       instrs.push(ins);
       eip = (eip + ins.len) >>> 0;
-      if (ins.op === 'jcc' || ins.op === 'call' || ins.op === 'ret' || ins.op === 'int') {
+      if (ins.op === 'jcc' || ins.op === 'call' || ins.op === 'calli' || ins.op === 'ret' || ins.op === 'int') {
         return { start: start >>> 0, instrs, end: ins.op, fall: eip };
       }
     }
@@ -141,6 +148,7 @@
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
       this.stateBase = memBytes - STATE_BYTES;
+      this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
       this.S = new Int32Array(this.buf, this.stateBase, 16);
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
@@ -153,6 +161,8 @@
       // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
       this.table = (this.jit && opts.chain !== false) ? new WebAssembly.Table({ element: 'anyfunc', initial: 64 }) : null;
       this.slotIdx = new Map();
+      // 返回快取（B3）：[cacheBase + 8*(eip&255)] = eip，[+4] = 表索引；0xffffffff 表示空。
+      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
 
     // 取得 eip 對應的表索引；表不夠大就長大（只長不縮）。
@@ -167,7 +177,12 @@
     }
 
     setSlot(eip, fn) {
-      this.table.set(this.slotOf(eip), fn);
+      const idx = this.slotOf(eip);
+      this.table.set(idx, fn);
+      // 發佈到返回快取（同一個位置後來的會覆蓋；未命中就回分派器，結果仍正確）
+      const e = this.cacheBase + ((eip >>> 0) & (CACHE_ENTRIES - 1)) * 8;
+      this.dv.setUint32(e, eip >>> 0, true);
+      this.dv.setInt32(e + 4, idx, true);
     }
 
     decodeAt(eip) {
@@ -177,7 +192,7 @@
     }
 
     checkAddr(a) {
-      if (a >= this.stateBase - 3 || a < 0) throw new RangeError('guest address ' + hex(a) + ' outside guest RAM');
+      if (a >= this.cacheBase - 3 || a < 0) throw new RangeError('guest address ' + hex(a) + ' outside guest RAM');
       return a;
     }
 
@@ -225,6 +240,7 @@
         }
         case 'jcc': return condJS(S, ins.cc) ? ins.target : next;
         case 'call': this.push32(next | 0); return ins.target;
+        case 'calli': { const t = S[ins.s] >>> 0; this.push32(next | 0); return t; }   // 先讀目標再壓返回位址
         case 'ret': {
           const sp = S[4] >>> 0;
           const v = this.dv.getInt32(this.checkAddr(sp), true) >>> 0;
