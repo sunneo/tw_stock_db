@@ -29,10 +29,9 @@
         out[o] = dtype; o += 1;
         dv.setUint32(o, arr.length, true); o += 4;
         if (dtype === DT.F32) {
-            // 用 DataView 逐個寫：偏移不一定對齊 4 位元組，不能直接包 Float32Array
-            for (let i = 0; i < arr.length; i++) dv.setFloat32(o + i * 4, arr[i], true);
+            out.set(new Uint8Array(Float32Array.from(arr).buffer), o);   // 小端序整塊複製（run_group 只支援小端平台）
         } else {
-            for (let i = 0; i < arr.length; i++) dv.setFloat64(o + i * 8, arr[i], true);
+            out.set(new Uint8Array(Float64Array.from(arr).buffer), o);
         }
         return out;
     }
@@ -58,9 +57,9 @@
         const n = dv.getUint32(o, true); o += 4;
         const dtype = p[o]; o += 1;
         const count = dv.getUint32(o, true); o += 4;
-        const arr = new Float64Array(count);
-        if (dtype === DT.F32) { for (let i = 0; i < count; i++) arr[i] = dv.getFloat32(o + i * 4, true); }
-        else if (dtype === DT.F64) { for (let i = 0; i < count; i++) arr[i] = dv.getFloat64(o + i * 8, true); }
+        let arr;
+        if (dtype === DT.F32) arr = Float64Array.from(new Float32Array(p.buffer.slice(p.byteOffset + o, p.byteOffset + o + count * 4)));
+        else if (dtype === DT.F64) arr = new Float64Array(p.buffer.slice(p.byteOffset + o, p.byteOffset + o + count * 8));
         else throw new Error('未知的層資料型別：' + dtype);
         return { end: false, name, slice, n, arr, dtype };
     }

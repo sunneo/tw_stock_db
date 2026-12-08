@@ -20,18 +20,19 @@ function tcpTransport(socket) {
     };
 }
 
-// 在 127.0.0.1 上監聽；port=0 由系統指定。onConn(transport) 每個新連線呼叫一次。
-function listenLoopback(onConn, port) {
+// 監聽；預設 127.0.0.1（只給同機）。跨機一定要由呼叫端明確傳 host（run_group.js 會檢查 token）。
+// port=0 由系統指定。onConn(transport) 每個新連線呼叫一次。
+function listenLoopback(onConn, port, host) {
     return new Promise((resolve, reject) => {
         const server = net.createServer((socket) => onConn(tcpTransport(socket)));
         server.once('error', reject);
-        server.listen(port || 0, LOOPBACK, () => resolve({ server, port: server.address().port }));
+        server.listen(port || 0, host || LOOPBACK, () => resolve({ server, port: server.address().port }));
     });
 }
 
-function connectLoopback(port) {
+function connectLoopback(port, host) {
     return new Promise((resolve, reject) => {
-        const socket = net.createConnection({ host: LOOPBACK, port }, () => resolve(tcpTransport(socket)));
+        const socket = net.createConnection({ host: host || LOOPBACK, port }, () => resolve(tcpTransport(socket)));
         socket.once('error', reject);
     });
 }
