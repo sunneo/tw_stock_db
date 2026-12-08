@@ -1,0 +1,88 @@
+// 最小的 WebAssembly 二進位編碼器（純 JS，無相依）：只給 x86→wasm 區塊翻譯器用。
+// 只支援本專案翻譯器會用到的：一個匯入的記憶體（env.mem）、一個 () -> i32 的函式、i32 的指令。
+// 不做驗證；由 WebAssembly.Module 在編譯時驗證，錯誤會在那裡丟出。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineWasmEmit = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  function uleb(n) {
+    const out = [];
+    n = n >>> 0;
+    do {
+      let b = n & 0x7f;
+      n >>>= 7;
+      if (n !== 0) b |= 0x80;
+      out.push(b);
+    } while (n !== 0);
+    return out;
+  }
+
+  function sleb(n) {
+    const out = [];
+    n = n | 0;
+    for (;;) {
+      const b = n & 0x7f;
+      n >>= 7;
+      const done = (n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0);
+      out.push(done ? b : (b | 0x80));
+      if (done) break;
+    }
+    return out;
+  }
+
+  function str(s) {
+    const bytes = Array.from(new TextEncoder().encode(s));
+    return uleb(bytes.length).concat(bytes);
+  }
+
+  function section(id, body) {
+    return [id].concat(uleb(body.length), body);
+  }
+
+  // 指令構造器：每個函式回傳位元組陣列，方便組合。
+  const op = {
+    local_get: (i) => [0x20].concat(uleb(i)),
+    local_set: (i) => [0x21].concat(uleb(i)),
+    i32_const: (v) => [0x41].concat(sleb(v)),
+    // memarg = align（log2，i32 是 2）、offset；位址已在堆疊上
+    i32_load: (offset) => [0x28].concat(uleb(2), uleb(offset >>> 0)),
+    i32_store: (offset) => [0x36].concat(uleb(2), uleb(offset >>> 0)),
+    i32_eqz: [0x45], i32_eq: [0x46], i32_ne: [0x47],
+    i32_lt_s: [0x48], i32_lt_u: [0x49],
+    i32_add: [0x6a], i32_sub: [0x6b],
+    i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73],
+    select: [0x1b],
+    loop: [0x03, 0x40],           // loop（無回傳型別）
+    end: [0x0b],
+    br: (l) => [0x0c].concat(uleb(l)),
+    br_if: (l) => [0x0d].concat(uleb(l)),
+    ret: [0x0f],
+    unreachable: [0x00],
+  };
+
+  // 組出完整模組：
+  //   import env.mem（memory，min 頁數）；func 0: () -> i32，匯出名 "blk"；locals 為 i32 的個數。
+  // body 是函式本體（不含 locals 宣告與結尾的 end）。
+  function buildBlockModule(opts) {
+    const minPages = opts.minPages >>> 0;
+    const nLocals = opts.nLocals >>> 0;
+    const body = opts.body;
+
+    const typeSec = section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
+    const importSec = section(0x02, [0x01]
+      .concat(str('env'), str('mem'), [0x02, 0x00], uleb(minPages)));
+    const funcSec = section(0x03, [0x01, 0x00]);
+    const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(0)));
+
+    const locals = nLocals > 0 ? [0x01].concat(uleb(nLocals), [0x7f]) : [0x00];
+    const code = locals.concat(body, [0x0b]);
+    const codeSec = section(0x0a, [0x01].concat(uleb(code.length), code));
+
+    const bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+      .concat(typeSec, importSec, funcSec, exportSec, codeSec);
+    return Uint8Array.from(bytes);
+  }
+
+  return { uleb, sleb, op, buildBlockModule };
+}));

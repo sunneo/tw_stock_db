@@ -1,0 +1,179 @@
+// node renderer/src/winewasm/x86_subset_test.js
+// x86 子集（W1 L0 原型）的測試：直譯器 vs. 翻成 wasm 的區塊 vs. 等價 JS。
+// 只證明子集的正確性，不代表完整 x86。
+'use strict';
+const assert = require('assert');
+const X = require('./x86_subset.js');
+const J = require('./x86_jit.js');
+
+const MEM = 1 << 20;          // 1 MiB 客體記憶體
+const PROG = 0x1000;          // 程式放在這裡
+const ESP0 = 0x8000;          // 堆疊頂；[ESP0] 放 HALT 當返回位址
+const DATA = 0x4000;          // 資料區（ebx 指向這裡）
+let ok = 0;
+const check = (cond, msg) => { assert.ok(cond, msg); ok++; };
+
+function mkCpu(jit, threshold) {
+  return new X.X86Cpu({ memBytes: MEM, jit, threshold, jitFactory: jit ? J.makeFactory() : null });
+}
+function load(cpu, addr, bytes) { new Uint8Array(cpu.buf).set(bytes, addr); }
+function prep(cpu, regs) {
+  for (let i = 0; i < 8; i++) cpu.S[i] = (regs && regs[i] !== undefined ? regs[i] : 0) | 0;
+  cpu.S[4] = ESP0;
+  for (let i = 8; i < 12; i++) cpu.S[i] = 0;
+  cpu.dv.setUint32(ESP0, X.HALT, true);
+}
+function stateOf(cpu) { return Array.from(cpu.S); }
+// 比對用的記憶體視窗（程式、資料、堆疊）
+function windowOf(cpu) { return Array.from(new Uint8Array(cpu.buf, 0x0f00, 0x9000 - 0x0f00)); }
+
+// 小隨機數（xorshift32），結果可重現
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
+}
+const SPECIAL = [0, 1, -1, 0x7fffffff, -0x80000000, 0x7ffffffe, -0x7fffffff, 2, 0x10000, 255];
+
+// ---------- 1. 已知值的旗標真值表（直譯器） ----------
+function flagsFor(bytes, eax, ebx) {
+  const c = mkCpu(false);
+  load(c, PROG, bytes.concat([0xc3]));
+  prep(c, [eax, 0, 0, ebx]);
+  c.run(PROG);
+  return { eax: c.S[0], ZF: c.S[8], SF: c.S[9], CF: c.S[10], OF: c.S[11] };
+}
+let f;
+f = flagsFor([0x01, 0xd8], 0x7fffffff, 1);             // add eax,ebx
+check(f.eax === (0x80000000 | 0) && f.ZF === 0 && f.SF === 1 && f.CF === 0 && f.OF === 1, 'add 0x7fffffff+1 flags');
+f = flagsFor([0x01, 0xd8], -1, 1);                    // -1 + 1
+check(f.eax === 0 && f.ZF === 1 && f.SF === 0 && f.CF === 1 && f.OF === 0, 'add -1+1 flags');
+f = flagsFor([0x39, 0xd8], 0, 1);                     // cmp eax,ebx: 0-1
+check(f.ZF === 0 && f.SF === 1 && f.CF === 1 && f.OF === 0, 'cmp 0,1 flags');
+f = flagsFor([0x39, 0xd8], -0x80000000, 1);           // 0x80000000 - 1
+check(f.ZF === 0 && f.SF === 0 && f.CF === 0 && f.OF === 1, 'cmp INT_MIN,1 flags (OF)');
+f = flagsFor([0x4b], 0, 0);                            // dec ebx（ebx=0 → -1）
+check(f.ZF === 0 && f.SF === 1 && f.OF === 0, 'dec 0 flags');
+f = flagsFor([0x40], 0x7fffffff, 0);                   // inc eax overflow
+check(f.eax === (0x80000000 | 0) && f.OF === 1 && f.SF === 1, 'inc INT_MAX flags (OF)');
+
+// ---------- 2. 求和迴圈：直譯 vs JIT vs 等價 JS ----------
+// mov eax,0 ; mov ecx,n ; loop: add eax,ecx ; dec ecx ; cmp ecx,0 ; jne loop ; ret
+function sumBytes(n) {
+  const bytes = [0xb8, 0, 0, 0, 0, 0xb9, n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+  const loopStart = PROG + bytes.length;                  // add 的位址
+  bytes.push(0x01, 0xc8, 0x49, 0x83, 0xf9, 0x00);         // add eax,ecx ; dec ecx ; cmp ecx,0
+  const jneAt = PROG + bytes.length;
+  bytes.push(0x75, (loopStart - (jneAt + 2)) & 255);     // jne loop（rel8）
+  bytes.push(0xc3);
+  return bytes;
+}
+
+function refSum(n) {
+  let eax = 0, ecx = n | 0;
+  do { eax = (eax + ecx) | 0; ecx = (ecx - 1) | 0; } while (ecx !== 0);
+  return eax;
+}
+
+{
+  const N = 1000;
+  const bytes = sumBytes(N);
+  const a = mkCpu(false);
+  const b = mkCpu(true, 2);
+  load(a, PROG, bytes); load(b, PROG, bytes);
+  prep(a); prep(b);
+  const ea = a.run(PROG), eb = b.run(PROG);
+  check(ea === eb && eb === 0xdeadbee0 >>> 0, 'sum: 結束位址（直譯＝JIT＝HALT）');
+  check(JSON.stringify(stateOf(a)) === JSON.stringify(stateOf(b)), 'sum: CPU 狀態直譯＝JIT');
+  check(JSON.stringify(windowOf(a)) === JSON.stringify(windowOf(b)), 'sum: 記憶體直譯＝JIT');
+  check(a.S[0] === refSum(N) && a.S[1] === 0, 'sum: EAX＝JS 參考（' + refSum(N) + '）');
+  check(a.S[8] === 1 && a.S[9] === 0 && a.S[10] === 0 && a.S[11] === 0, 'sum: 結尾旗標 ZF=1 其餘 0');
+  check(b.stats.compiled >= 1 && b.stats.jitCalls >= 1, 'sum: JIT 確實有編譯並被呼叫');
+}
+
+// ---------- 3. 寫記憶體的迴圈（mov [ebx],eax） ----------
+function storeBytes(n) {
+  const bytes = [0xb8, 0, 0, 0, 0,                                      // mov eax,0
+    0xbb, 0x00, 0x20, 0, 0,                                              // mov ebx,0x2000
+    0xb9, n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; // mov ecx,n
+  const loopStart = PROG + bytes.length;
+  bytes.push(0x01, 0xc8);                // add eax,ecx
+  bytes.push(0x89, 0x03);                // mov [ebx],eax
+  bytes.push(0x49);                      // dec ecx
+  bytes.push(0x83, 0xf9, 0x00);          // cmp ecx,0
+  const jneAt = PROG + bytes.length;
+  bytes.push(0x75, (loopStart - (jneAt + 2)) & 255);
+  bytes.push(0xc3);
+  return bytes;
+}
+{
+  const N = 777;
+  const bytes = storeBytes(N);
+  const a = mkCpu(false), b = mkCpu(true, 2);
+  load(a, PROG, bytes); load(b, PROG, bytes);
+  prep(a); prep(b);
+  a.run(PROG); b.run(PROG);
+  check(a.dv.getInt32(0x2000, true) === refSum(N), 'store loop: [0x2000] 直譯＝JS 參考');
+  check(b.dv.getInt32(0x2000, true) === a.dv.getInt32(0x2000, true), 'store loop: [0x2000] JIT＝直譯');
+  check(JSON.stringify(windowOf(a)) === JSON.stringify(windowOf(b)), 'store loop: 記憶體視窗直譯＝JIT');
+  check(JSON.stringify(stateOf(a)) === JSON.stringify(stateOf(b)), 'store loop: CPU 狀態直譯＝JIT');
+}
+
+// ---------- 4. 逐指令隨機對拍：直譯 vs JIT（threshold=1，第一次就翻） ----------
+function fuzzOp(name, bytes, iters, opts) {
+  opts = opts || {};
+  const a = mkCpu(false), b = mkCpu(true, 1);
+  load(a, PROG, bytes); load(b, PROG, bytes);
+  const r = rng(0x9e3779b9 ^ name.length * 7919);
+  const pick = () => (r() & 1) ? SPECIAL[r() % SPECIAL.length] : (r() | 0);
+  for (let i = 0; i < iters; i++) {
+    const regs = [pick(), pick(), pick(), pick(), 0, pick(), pick(), pick()];
+    if (opts.mem) regs[3] = DATA + 4 * (r() % 16);      // ebx 指向資料區
+    // 資料區亂數（兩邊相同）
+    for (let k = 0; k < 64; k++) { const v = r() | 0; a.dv.setInt32(DATA + 4 * k, v, true); b.dv.setInt32(DATA + 4 * k, v, true); }
+    prep(a, regs); prep(b, regs);
+    const ea = a.run(PROG), eb = b.run(PROG);
+    if (ea !== eb || JSON.stringify(stateOf(a)) !== JSON.stringify(stateOf(b)) ||
+        JSON.stringify(windowOf(a)) !== JSON.stringify(windowOf(b))) {
+      assert.fail(name + ' 第 ' + i + ' 次不一致 regs=' + JSON.stringify(regs) +
+        ' interp=' + JSON.stringify(stateOf(a)) + ' jit=' + JSON.stringify(stateOf(b)));
+    }
+  }
+  check(b.stats.compiled > 0, name + ': 有實際編譯成 wasm');
+  return b.stats.compiled;
+}
+
+const ALU_OPS = {
+  'add eax,ebx': [0x01, 0xd8],
+  'cmp eax,ebx': [0x39, 0xd8],
+  'add eax,-1': [0x83, 0xc0, 0xff],
+  'sub eax,5': [0x83, 0xe8, 0x05],
+  'cmp eax,-128': [0x83, 0xf8, 0x80],
+  'inc eax': [0x40],
+  'dec ebx': [0x4b],
+  'mov eax,ebx': [0x89, 0xd8],
+};
+for (const k of Object.keys(ALU_OPS)) fuzzOp(k, ALU_OPS[k].concat([0xc3]), 300);
+
+// mov 讀寫記憶體
+fuzzOp('mov eax,[ebx]', [0x8b, 0x03, 0xc3], 300, { mem: true });
+fuzzOp('mov [ebx],ecx', [0x89, 0x0b, 0xc3], 300, { mem: true });
+
+// 以旗標結尾的分支：prefix ; jcc +5 ; mov ecx,1 ; ret
+const PREFIXES = [[0x39, 0xd8], [0x01, 0xd8], [0x83, 0xe8, 0x05], [0x83, 0xc0, 0xff], [0x40], [0x4b]];
+for (const pre of PREFIXES) {
+  for (const jcc of [0x74, 0x75]) {
+    const bytes = pre.concat([jcc, 0x05, 0xb9, 1, 0, 0, 0, 0xc3]);
+    fuzzOp('branch ' + pre.map((x) => x.toString(16)).join(' ') + ' j' + jcc.toString(16), bytes, 200);
+  }
+}
+
+// ---------- 5. 不支援的指令要丟出，不默默錯 ----------
+{
+  const c = mkCpu(false);
+  load(c, PROG, [0x90, 0xc3]);                  // nop（子集不支援）
+  prep(c);
+  assert.throws(() => c.run(PROG), /unsupported opcode 0x90/);
+  ok++;
+}
+
+console.log('x86_subset: ' + ok + ' assertions passed');
