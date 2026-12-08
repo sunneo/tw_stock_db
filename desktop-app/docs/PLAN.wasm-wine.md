@@ -58,6 +58,17 @@
 
 - **L-M1：靜態 ELF、write／exit（已完成，L0）。** 測試用位元組組出 ELF（`linux_abi_test.js`，11 斷言）：write(1)、壞 fd 回 -EBADF、未知號碼回 -ENOSYS、exit(7)。完成標準：輸出、結束碼、系統呼叫序列，直譯與 wasm 翻譯完全一致（已通過）。
 - **L-M2：指令集擴充到 nolibc 小程式。** 做 ALU 全套（adc／sbb／imul／mul／div／idiv、移位旋轉）、SIB 與各種 disp、call／ret／push／pop、所有 jcc、setcc、movzx／movsx、cdq、lea。完成：三支小程式（整數計算、字串處理、排序）直譯＝翻譯的輸出位元組一致，每支三組輸入。量：熱迴圈翻譯 ≤ 3 倍原生（目標，未量）。
+- **L-M2 狀態（2026-12-09）：程式與測試已完成，倍數未量。** 已實作：全部 jcc（14 種條件，去掉 PF 相關）、call rel32、push／pop；三種負載 `sum`（整數迴圈）、`mem`（K 輪記憶體讀寫）、`fib`（遞迴 call／ret）。測試 `workloads_test.js` 2133 斷言通過（直譯＝JIT＝JS 參考）。原生：`i686-w64-mingw32 gcc 15.2 -m32 -O2`；`asm` 模式執行同一份機器碼，`c` 模式是等價 C。量測腳本 `bench_l2.js` 已寫好，因為 `ai-temp/fa-measure.lock` 被群組訓練工人的 K=4 量測佔用，尚未執行（依使用者與 leader 指示，等鎖釋放後才量）。
+  - 倍數表（ns／客體指令的中位數，範圍為 5 次試驗的最小～最大；倍數＝該後端／原生 asm）：
+
+| 負載 | 動態指令數 | 原生 asm（基準） | 原生 C -O2 | wasm 翻譯 | 直譯器 | JS 參考 |
+|---|---|---|---|---|---|---|
+| sum（整數迴圈） | 未量 | 未量 | 未量 | 未量 | 未量 | 未量 |
+| mem（記憶體讀寫） | 未量 | 未量 | 未量 | 未量 | 未量 | 未量 |
+| fib（遞迴 call／ret） | 未量 | 未量 | 未量 | 未量 | 未量 | 未量 |
+
+  - 量測時要記錄：本機其他行程的 CPU 佔用（腳本前後各取一次）、原生執行器與 gcc 版本、機器（Intel Core Ultra 7 155U，14 邏輯處理器）。
+  - 原生 C 不是同一份指令流，只是同樣工作的參考；原生 asm 才是「同一份指令流」的基準。
 - **L-M3：一般系統呼叫。** read／open／close／fstat／lseek／getcwd（接 fapfs）、brk／mmap／munmap（固定上限的區段）、getpid、gettimeofday／clock_gettime、nanosleep。完成：小程式讀寫 `/mnt/<label>` 下的檔案，內容一致。
 - **L-M4：執行緒與 futex。** clone（含 CLONE_VM）→ Worker＋共享記憶體；futex WAIT／WAKE → `Atomics.wait／notify`；x86 的 LOCK 前綴 → `i32.atomic.rmw.*`。完成：兩執行緒對共享計數器 lock xadd 加總，結果等於理論值，連續 100 次。
 - **L-M5：信號。** rt_sigaction；同步 trap（越界、非法指令）投遞 SIGSEGV／SIGILL 給客體 handler；kill 自己。完成：客體 handler 收到 SIGSEGV 並能用 longjmp 離開。非同步信號只支援自己送給自己的情況（瀏覽器沒有真的信號）。
