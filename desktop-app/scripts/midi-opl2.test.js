@@ -113,4 +113,26 @@ test('打擊樂（第 10 聲道）與換音色不丟錯', () => {
   assert.ok(rms(mono(r.pcm), 0, r.frames) > 0.001);
 });
 
+test('pcmS16Stereo：浮點轉 s16 交錯立體聲、超出範圍夾住、單聲道複製到左右', () => {
+  const st = { length: 3, numberOfChannels: 2, sampleRate: 22050, getChannelData: (c) => (c === 0 ? new Float32Array([1, -1, 0.5]) : new Float32Array([0, 2, -2])) };
+  const out = O.pcmS16Stereo(st);
+  assert.strictEqual(out.rate, 22050);
+  assert.strictEqual(out.channels, 2);
+  assert.strictEqual(out.frames, 3);
+  assert.strictEqual(out.pcm.length, 3 * 4);
+  const dv = new DataView(out.pcm.buffer, out.pcm.byteOffset, out.pcm.byteLength);
+  assert.strictEqual(dv.getInt16(0, true), 32767);      // L[0]=1
+  assert.strictEqual(dv.getInt16(2, true), 0);          // R[0]=0
+  assert.strictEqual(dv.getInt16(4, true), -32767);     // L[1]=-1
+  assert.strictEqual(dv.getInt16(6, true), 32767);      // R[1]=2 → 夾到 1
+  assert.strictEqual(dv.getInt16(8, true), 16384);      // L[2]=0.5 → round(16383.5)
+  assert.strictEqual(dv.getInt16(10, true), -32767);    // R[2]=-2 → 夾到 -1
+  const mono = { length: 2, numberOfChannels: 1, sampleRate: 44100, getChannelData: () => new Float32Array([0.25, -0.25]) };
+  const m = O.pcmS16Stereo(mono);
+  const md = new DataView(m.pcm.buffer, m.pcm.byteOffset, m.pcm.byteLength);
+  assert.strictEqual(md.getInt16(0, true), md.getInt16(2, true));
+  assert.strictEqual(md.getInt16(4, true), md.getInt16(6, true));
+  assert.strictEqual(m.rate, 44100);
+});
+
 console.log('\n' + passed + ' 項通過');

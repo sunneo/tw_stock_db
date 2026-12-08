@@ -216,5 +216,16 @@
     return { rate: rate, channels: 2, frames: total, seconds: total / rate, pcm: pcm };
   }
 
-  return { parseGenmidi: parseGenmidi, parseSmf: parseSmf, freqToBlockFnum: freqToBlockFnum, renderSmf: renderSmf, NINST: NINST, MOD_OFF: MOD_OFF };
+  // AudioBuffer（或同介面的物件）→ {rate, channels: 2, frames, pcm（s16le 立體聲交錯）}；單聲道就兩邊相同
+  function pcmS16Stereo(buf) {
+    var n = buf.length, nc = buf.numberOfChannels, L = buf.getChannelData(0), R = nc > 1 ? buf.getChannelData(1) : L;
+    var pcm = new Uint8Array(n * 4), dv = new DataView(pcm.buffer), i;
+    for (i = 0; i < n; i++) {
+      dv.setInt16(i * 4, Math.round(clamp(L[i], -1, 1) * 32767), true);
+      dv.setInt16(i * 4 + 2, Math.round(clamp(R[i], -1, 1) * 32767), true);
+    }
+    return { rate: buf.sampleRate, channels: 2, frames: n, pcm: pcm };
+  }
+
+  return { parseGenmidi: parseGenmidi, parseSmf: parseSmf, freqToBlockFnum: freqToBlockFnum, renderSmf: renderSmf, NINST: NINST, MOD_OFF: MOD_OFF, pcmS16Stereo: pcmS16Stereo };
 }));

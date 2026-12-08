@@ -36,7 +36,7 @@ function extractMethods(names) {
         return src.slice(start, end + '\n    }'.length);
     });
 }
-const METHODS = ['_clangBase', '_clangSha256Hex', '_clangGunzip', '_clangGet', '_clangMergeItem', '_clangFetchSlices',
+const METHODS = ['_clangBase', '_clangFallbackBase', '_clangCacheName', '_clangFiles', '_clangSha256Hex', '_clangGunzip', '_clangGet', '_clangMergeItem', '_clangFetchSlices', '_clangInstallFetchShim', '_clangEnsure',
     '_llcClangRoute', '_llcAssetsInstall', '_terminalTryLliClang'];
 const Klass = new Function('"use strict"; return class T {\n' + extractMethods(METHODS).join('\n') + '\n};')();
 
@@ -62,8 +62,10 @@ check('1g 標記是註解行（非註解的 fa-llc 字樣不算）', T._llcClang
 
 // ---------- 2. 完整流程（需要 FA_CLANG_BUNDLE 與 FA_DOOM_UPLOAD）----------
 const BUNDLE = process.env.FA_CLANG_BUNDLE, UPLOAD = process.env.FA_DOOM_UPLOAD;
-if (!BUNDLE || !UPLOAD || !stubText) {
-    note('完整流程（需要 FA_CLANG_BUNDLE、FA_DOOM_UPLOAD）：未執行');
+// FA_DOOM_REMOTE=1：資產走真的網路（route 裡的 fa-llc-assets 網址），clang 套件也走真的網路（_clangEnsure 不替換）；不需要 FA_DOOM_UPLOAD
+const REMOTE = process.env.FA_DOOM_REMOTE === '1', OPL = process.env.FA_DOOM_OPL === '1';
+if ((!REMOTE && (!BUNDLE || !UPLOAD)) || !stubText) {
+    note('完整流程（需要 FA_CLANG_BUNDLE、FA_DOOM_UPLOAD；或 FA_DOOM_REMOTE=1）：未執行');
 } else {
     main().catch((e) => { console.error('測試程式錯誤：', e); process.exitCode = 2; }).then(() => {
         console.log('\n通過 ' + pass + '、失敗 ' + fail + '、略過 ' + skip);
@@ -77,8 +79,9 @@ process.exitCode = fail ? 1 : 0;
 async function main() {
     const route = T._llcClangRoute(stubText);
     const REAL = route.base;
-    // 假網路：REAL 底下的檔案＝UPLOAD 資料夾
-    global.fetch = async (url) => {
+    const realFetch0 = global.fetch;
+    // 假網路：REAL 底下的檔案＝UPLOAD 資料夾（REMOTE 模式不替換，走真的網路）
+    if (!REMOTE) global.fetch = async (url) => {
         const u = String(url);
         if (u.startsWith(REAL)) { const f = path.join(UPLOAD, u.slice(REAL.length)); if (fs.existsSync(f) && fs.statSync(f).isFile()) return new Response(fs.readFileSync(f), { status: 200 }); }
         return new Response('not found', { status: 404 });
@@ -86,7 +89,7 @@ async function main() {
     // 假的 Cache Storage
     class FakeCache {
         constructor() { this.m = new Map(); }
-        async match(u) { const v = this.m.get(u); return v ? new Response(v.slice(0), { status: 200 }) : undefined; }
+        async match(u) { const v = this.m.get(u); if (!v) return undefined; const ct = /\.wasm(\?|$)/.test(u) ? 'application/wasm' : /\.js(\?|$)/.test(u) ? 'text/javascript' : 'application/octet-stream'; return new Response(v.slice(0), { status: 200, headers: { 'content-type': ct } }); }
         async put(u, resp) { this.m.set(u, new Uint8Array(await resp.arrayBuffer())); }
         async delete(u) { return this.m.delete(u); }
     }
@@ -106,9 +109,22 @@ async function main() {
     T._terminalGuiScope = (s, fn) => fn();
     T._terminalGuiHost = () => ({ closeAll() {} });
     T._terminalFlushLive = () => {};
-    const bundleUrl = pathToFileURL(path.resolve(BUNDLE)).href;
-    const bundle = await import(bundleUrl);
-    T._clangEnsure = async () => ({ runClang: bundle.runClang });
+    if (REMOTE) {
+        // Node 沒有 window，也不能 import blob: 網址；瀏覽器才有的這兩樣在這裡用等價的假物件補上：
+        // Blob 記下文字，createObjectURL 把文字寫成暫存 .mjs 檔，回傳 file: 網址給 import()。
+        if (typeof global.window === 'undefined') global.window = global;
+        const RealBlob = global.Blob;
+        global.Blob = class extends RealBlob { constructor(parts, opts) { super(parts, opts); this._text = (parts || []).map((x) => String(x)).join(''); } };
+        const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'fa-clang-blob-'));
+        let n = 0;
+        URL.createObjectURL = (blob) => { const f = path.join(tmpDir, 'bundle-' + (n++) + '.mjs'); fs.writeFileSync(f, blob._text || ''); return pathToFileURL(f).href; };
+        URL.revokeObjectURL = () => {};
+    }
+    if (!REMOTE) {
+        const bundleUrl = pathToFileURL(path.resolve(BUNDLE)).href;
+        const bundle = await import(bundleUrl);
+        T._clangEnsure = async () => ({ runClang: bundle.runClang });
+    }
     // 寫進沙盒：啟動檔（路徑 examples/llc/doom/doom.ll，以 / 為根）
     store.files.set('/examples/llc/doom/doom.ll', new Uint8Array(Buffer.from(stubText, 'utf8')));
 
@@ -116,14 +132,16 @@ async function main() {
     const t0 = Date.now();
     const writes = [];
     const m = await T._llcAssetsInstall(store, '/examples/llc/doom', REAL, (s) => writes.push(s));
-    check('2a 資產清單：項目數 = UPLOAD 清單', m && m.items.length === JSON.parse(fs.readFileSync(path.join(UPLOAD, 'manifest.json'), 'utf8')).items.length, m && m.items.length);
+    if (REMOTE) check('2a 遠端資產清單：項目數 > 0（' + REAL + '）', !!m && m.items.length > 0, m && m.items.length);
+    else check('2a 資產清單：項目數 = UPLOAD 清單', m && m.items.length === JSON.parse(fs.readFileSync(path.join(UPLOAD, 'manifest.json'), 'utf8')).items.length, m && m.items.length);
     const wadSrc = path.join(ROOT, '..', 'ai-temp', 'doom-work', 'game', 'freedoom-0.13.0', 'freedoom1.wad');
     const wadOk = fs.existsSync(wadSrc) && Buffer.from(store.files.get('/examples/llc/doom/game/freedoom1.wad') || []).equals(fs.readFileSync(wadSrc));
     check('2b WAD 解壓後位元相同（切片→合併→沙盒）', wadOk);
     const llOk = m.items.filter((i) => i.path.endsWith('.ll')).every((i) => store.files.has('/examples/llc/doom/' + i.path));
     check('2c 每個 .ll 都寫進沙盒（src/）', llOk);
     // 2d. 破壞一片（假網路回壞的內容）→ 安裝失敗、不寫成品
-    {
+    if (REMOTE) note('2d 壞片測試：遠端模式略過（需要本機資產來竄改）');
+    else {
         const badStore = { files: new Map() }; const realFetch = global.fetch; const badCaches = new Map(); const savedCaches = global.caches;
         global.caches = { open: async (n) => { if (!badCaches.has(n)) badCaches.set(n, new FakeCache()); return badCaches.get(n); } };
         const wadPart = 'game__freedoom1.wad.gz.000';
@@ -138,14 +156,16 @@ async function main() {
     const req = createRequire(__filename);
     global.FaLlvm = req(LLVM_CORE);
     const FaLlvmHost = req(LLVM_HOST);
+    const FaMidiOpl = req(path.join(ROOT, 'renderer', 'src', 'music', 'midi_opl2.js'));   // 與 app 的 renderOpl 相同的渲染
     const pngDir = process.env.FA_DOOM_PNG_DIR || path.join(os.tmpdir(), 'fa-doom-png');
     fs.mkdirSync(pngDir, { recursive: true });
     const images = new Map(); const pending = new Map();
+    let musicBytes = 0;
     const audio = { open: 0, queue: 0, bytes: 0 };
     let frames = 0; const saved = []; const MAX_FRAMES = Number(process.env.FA_DOOM_FRAMES || 120);
     const gui = async (op, a) => {
         if (op === 'wait') return null;
-        if (op === 'audio') { if (a.cmd === 'stream_open') audio.open++; if (a.cmd === 'stream_queue') { audio.queue++; audio.bytes += a.data.length; } return; }
+        if (op === 'audio') { if (a.cmd === 'stream_open') audio.open++; if (a.cmd === 'stream_queue') { audio.queue++; audio.bytes += a.data.length; if (a.id === 'doom-music') musicBytes += a.data.length; } return; }
         if (op === 'image') {
             if (a.data !== undefined) { images.set(a.name, a.data); return; }
             const list = pending.get(a.name) || []; list[a.part] = a.chunk; pending.set(a.name, list);
@@ -163,10 +183,11 @@ async function main() {
     };
     const H = FaLlvmHost.create({
         gui, warn: (t) => process.stdout.write(String(t)), now: () => Date.now(),
+        renderOpl: (b, g) => FaMidiOpl.renderSmf(b, g, { rate: 22050, tail: 1 }),
         fs: { read: (p) => store.files.get(T._terminalResolvePath('/', p)) || null, write: (p, b) => store.files.set(T._terminalResolvePath('/', p), b), exists: (p) => store.files.has(T._terminalResolvePath('/', p)), remove: () => false },
     });
     const t1 = Date.now();
-    const ok = await T._terminalTryLliClang(session, 'examples/llc/doom/doom.ll', route, [], 0, H);
+    const ok = await T._terminalTryLliClang(session, 'examples/llc/doom/doom.ll', route, OPL ? ['-fa-opl'] : [], 0, H);
     const t2 = Date.now();
     check('2f 整條路線回傳 true（已處理）', ok === true);
     check('2i 音效串流已開且有資料送出（DG_sound_module）', audio.open > 0 && audio.queue > 0, 'open=' + audio.open + ' queue=' + audio.queue + ' base64 bytes=' + audio.bytes);
@@ -175,7 +196,8 @@ async function main() {
     console.log('     結束碼 ' + session.lastExitCode);
     // 2h. 第二次執行：用快取的 wasm（不再用 clang）
     const framesBefore = frames; const t3 = Date.now();
-    await T._terminalTryLliClang(session, 'examples/llc/doom/doom.ll', route, [], 0, H);
+    await T._terminalTryLliClang(session, 'examples/llc/doom/doom.ll', route, OPL ? ['-fa-opl'] : [], 0, H);
     console.log('     第二次執行（快取 wasm）' + (Date.now() - t3) + ' ms，畫面 +' + (frames - framesBefore));
     check('2h 第二次執行仍有畫面', frames > framesBefore);
+    if (OPL) check('2j 音樂（OPL2，-fa-opl）：doom-music 串流送出 PCM', musicBytes > 0, 'bytes=' + musicBytes);
 }
