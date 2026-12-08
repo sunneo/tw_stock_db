@@ -149523,6 +149523,10 @@ ${sourceTool.handlerScript}
         return { ok: true, exit_code: exit, stdout, stderr };
     }
 
+    _terminalAndOrNeedsJs(groups) {
+        return groups.length === 1 && groups[0].type === 'andor' && this._terminalSplitAndOr(groups[0].text).some((p) => { const w = p.cmd.trim().split(/\s+/)[0]; return TERMINAL_COMPOUND_INTERCEPT_NAMES.has(w) || w.includes('/'); });
+    }
+
     _terminalGroupCompoundLine(line) {
         const segments = this._terminalSplitTopLevelSemicolons(line);
         const groups = [];
@@ -150388,7 +150392,9 @@ ${sourceTool.handlerScript}
         // 真的含有JS攔截指令的複合行才會被拆開逐段執行，單純一般指令（含
         // `;`與否都一樣）維持原本整行一次送進WASM shell的行為。
         const groups = this._terminalGroupCompoundLine(trimmedRaw);
-        if (groups.length > 1) {
+        // 整行只有一段 &&／|| 串接、裡面有要 JS 攔截的指令（cd、clang、./程式…）時也要拆開，不然第一個指令會把整行吃掉
+        const andOrNeedsJs = this._terminalAndOrNeedsJs(groups);
+        if (groups.length > 1 || andOrNeedsJs) {
             for (const g of groups) {
                 if (session.ended || session._sigint) return;
                 await (g.type === 'andor' ? this._terminalRunAndOr(session, g.text, { streamToWidget: true })
@@ -151300,7 +151306,7 @@ ${sourceTool.handlerScript}
             return { ok: true, exit_code: pr.exitCode, stdout: pr.stdout, stderr: pr.stderr };
         }
         const groups = this._terminalGroupCompoundLine(trimmedLine);
-        if (groups.length > 1) {
+        if (groups.length > 1 || this._terminalAndOrNeedsJs(groups)) {
             let stdout = '', stderr = '', exitCode = 0;
             for (const g of groups) {
                 const r = g.type === 'andor'
