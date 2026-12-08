@@ -88,18 +88,18 @@ static int run_c(const char *name, int argc, char **argv) {
         a1 = atoi(argv[0]);
         result = c_sum(a1);
         QueryPerformanceCounter(&t0);
-        for (r = 0; r < reps; r++) result = c_sum(a1);
+        for (r = 0; r < reps; r++) result = c_sum(*(volatile int *)&a1);   /* volatile 讀取：避免 gcc 把純函式呼叫提到迴圈外 */
     } else if (strcmp(name, "mem") == 0) {
         a1 = atoi(argv[0]); a2 = atoi(argv[1]);
         mem = (volatile int *)VirtualAlloc(NULL, 65536, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         result = c_mem(a1, a2, mem);
         QueryPerformanceCounter(&t0);
-        for (r = 0; r < reps; r++) result = c_mem(a1, a2, mem);
+        for (r = 0; r < reps; r++) result = c_mem(*(volatile int *)&a1, *(volatile int *)&a2, mem);
     } else if (strcmp(name, "fib") == 0) {
         a1 = atoi(argv[0]);
         result = c_fib(a1);
         QueryPerformanceCounter(&t0);
-        for (r = 0; r < reps; r++) result = c_fib(a1);
+        for (r = 0; r < reps; r++) result = c_fib(*(volatile int *)&a1);
     } else {
         fprintf(stderr, "unknown workload %s\n", name);
         return 2;
