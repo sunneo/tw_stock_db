@@ -768,6 +768,7 @@
         // 一幀：像素（0xAARRGGBB）→ PNG → GUI 的 image（太大就分片）→ draw 一張圖。按鍵：GUI 的 key 事件 → doom 鍵碼（按下＝bit 8）。
         let dgWin = null; const dgKeys = [];
         const DG_KEYS = { ArrowUp: 0xad, ArrowDown: 0xaf, ArrowLeft: 0xac, ArrowRight: 0xae, Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Control: 0xa3, ' ': 0xa2, Shift: 0xb6, Alt: 0xb8 };
+        let dgAudio = null;
         async function dgOpen(w, h) {
             if (dgWin) return dgWin;
             const id = 'dg' + (++winSeq) + '_' + Math.random().toString(36).slice(2, 6), nid = 'c' + (++nodeSeq);
@@ -801,10 +802,23 @@
                 return dgKeys.length ? dgKeys.shift() : -1;
             },
             fa_dg_sleep_ms: async (ctx, ms) => { await sleep(Math.min(Math.max(0, ms | 0), 4)); },
+            // 音效（doomgeneric_sound_fa.c）：開一條 PCM 串流，之後每段混好的 s16 立體聲直接排進去
+            fa_dg_audio_open: async (ctx, rate, ch) => {
+                if (dgAudio) await gui('audio', { cmd: 'stream_close', id: dgAudio.id });
+                dgAudio = { id: 'doom-sfx', rate, ch };
+                await gui('audio', { cmd: 'stream_open', id: dgAudio.id, rate, channels: ch });
+            },
+            fa_dg_audio_push: async (ctx, ptr, frames) => {
+                if (!dgAudio || frames <= 0) return;
+                const u8 = new Uint8Array(ctx.dv().buffer, ptr, frames * dgAudio.ch * 2).slice();
+                await gui('audio', { cmd: 'stream_queue', id: dgAudio.id, data: bytesToBase64(u8) });
+            },
         });
         sigs.fa_dg_present = { params: ['ptr', 'i32', 'i32'], ret: 'void', async: true };
         sigs.fa_dg_next_key = { params: [], ret: 'i32', async: true };
         sigs.fa_dg_sleep_ms = { params: ['i32'], ret: 'void', async: true };
+        sigs.fa_dg_audio_open = { params: ['i32', 'i32'], ret: 'void', async: true };
+        sigs.fa_dg_audio_push = { params: ['ptr', 'i32'], ret: 'void', async: true };
         if (o.clIcd && o.clIcd.mod && o.clIcd.ops) useClIcd(o.clIcd, null);
         return { impls, SIGS: sigs, useClIcd, glStats, glState: gl, toS16, install(FaLlvm) { installs++; FaLlvm.registerHost(sigs); }, uninstall(FaLlvm) { if (--installs <= 0) { installs = 0; FaLlvm.unregisterHost(Object.keys(sigs)); } }, close() { closeAllFiles(); handles.clear(); Array.from(audioDevs.values()).forEach((d) => { gui('audio', { cmd: 'stream_close', id: d.id }); }); audioDevs.clear(); } };
     }

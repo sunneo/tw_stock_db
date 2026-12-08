@@ -141,9 +141,11 @@ async function main() {
     const pngDir = process.env.FA_DOOM_PNG_DIR || path.join(os.tmpdir(), 'fa-doom-png');
     fs.mkdirSync(pngDir, { recursive: true });
     const images = new Map(); const pending = new Map();
+    const audio = { open: 0, queue: 0, bytes: 0 };
     let frames = 0; const saved = []; const MAX_FRAMES = Number(process.env.FA_DOOM_FRAMES || 120);
     const gui = async (op, a) => {
         if (op === 'wait') return null;
+        if (op === 'audio') { if (a.cmd === 'stream_open') audio.open++; if (a.cmd === 'stream_queue') { audio.queue++; audio.bytes += a.data.length; } return; }
         if (op === 'image') {
             if (a.data !== undefined) { images.set(a.name, a.data); return; }
             const list = pending.get(a.name) || []; list[a.part] = a.chunk; pending.set(a.name, list);
@@ -167,6 +169,7 @@ async function main() {
     const ok = await T._terminalTryLliClang(session, 'examples/llc/doom/doom.ll', route, [], 0, H);
     const t2 = Date.now();
     check('2f 整條路線回傳 true（已處理）', ok === true);
+    check('2i 音效串流已開且有資料送出（DG_sound_module）', audio.open > 0 && audio.queue > 0, 'open=' + audio.open + ' queue=' + audio.queue + ' base64 bytes=' + audio.bytes);
     check('2g 有畫面（PNG 已寫出）', frames > 0 && saved.length > 0, 'frames=' + frames);
     console.log('     資產安裝 ' + (t1 - t0) + ' ms；編譯＋執行 ' + (t2 - t1) + ' ms；畫面 ' + frames + ' 幀；PNG：' + saved.length + ' 張 → ' + pngDir);
     console.log('     結束碼 ' + session.lastExitCode);
