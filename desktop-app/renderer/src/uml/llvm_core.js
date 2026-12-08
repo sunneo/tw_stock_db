@@ -444,7 +444,15 @@
             environ_sizes_get(pc, ps) { return sizes(envs, pc, ps); }, environ_get(e, buf) { return fill(envs, e, buf); },
             clock_time_get(id, prec, outp) { const ns = id === 1 ? BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1e6)) : BigInt(Date.now()) * 1000000n; dvOf().setBigUint64(outp, ns, true); return 0; },
             random_get(buf, len) { const m = u8(); for (let i = 0; i < len; i++) m[buf + i] = Math.floor(Math.random() * 256); return 0; },
-            proc_exit(code) { throw { wasiExit: code }; }
+            proc_exit(code) { throw { wasiExit: code }; },
+            // wasi-libc 的 stdio（printf、stdout 初始化）會用到以下幾個；沒有檔案系統的 WASI 路徑：fd 0–2 是字元裝置，其餘一律 EBADF／ENOENT
+            fd_close(fd) { return 0; },
+            fd_seek(fd, off, whence, outp) { dvOf().setBigUint64(outp, 0n, true); return fd <= 2 ? 0 : 8; },
+            fd_fdstat_get(fd, buf) { if (fd > 2) return 8; const dv = dvOf(); dv.setUint8(buf, 2); dv.setUint16(buf + 2, 0, true); dv.setBigUint64(buf + 8, 0xffffffffffffffffn, true); dv.setBigUint64(buf + 16, 0xffffffffffffffffn, true); return 0; },
+            fd_prestat_get(fd, buf) { return 8; },
+            fd_prestat_dir_name(fd, p, len) { return 8; },
+            path_open() { return 44; },
+            sched_yield() { return 0; }
         };
         const cat = (list) => { let t = 0; for (const c of list) t += c.length; const all = new Uint8Array(t); let o = 0; for (const c of list) { all.set(c, o); o += c.length; } return all; };
         return { imports: { wasi_snapshot_preview1: W }, stdout: () => cat(out), stderr: () => cat(err), write: (fd, b) => { (fd === 2 ? err : out).push(b); } };
