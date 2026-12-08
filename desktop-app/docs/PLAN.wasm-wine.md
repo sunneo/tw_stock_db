@@ -172,12 +172,12 @@
 
 ---
 
-## 5. 下載清單（這一批**不下載任何東西**，需要使用者同意，由 leader 去問）
+## 5. 下載清單（使用者 2026-12-09 同意下載 Boxedwine 網頁版；其餘未下載）
 
 | 檔名／項目 | 來源 | 大小 | 授權 | 用途 | 狀態 |
 |---|---|---|---|---|---|
-| Boxedwine 原始碼與 wasm 建置（或預編版） | github.com/danoon2/Boxedwine | 未查 | GPL-2.0（GitHub）／GPL-3（SourceForge 鏡像），**矛盾，未核對** | W0 功能與效能對照 | 待同意 |
-| Boxedwine 內附的 32 位元 Wine 建置 | 隨 Boxedwine 發行 | 未查 | Wine：LGPL-2.1+ | 同上 | 待同意（若 Boxedwine 決定要用） |
+| `Boxedwine26R1Web.zip`（release 26R1.0 的網頁版：SingleThreaded／MultiThreaded 兩組 `boxedwine.js`＋`boxedwine.wasm`（約 2.3 MB），附 Wine 6.0 精簡檔案系統；另含 Wine11 資料夾） | github.com/danoon2/Boxedwine/releases/download/26R1.0/ | 122,244,710 位元組（122 MB） | GitHub API 回報 GPL-2.0；**zip 內沒有 LICENSE 檔，未核對原始碼授權全文** | W0 效能與功能對照（求和迴圈、Win32 小程式） | 已下載（ai-temp/boxedwine-dl/）；sha256 `ebc634e921f7c65980a7094f3efad84873cede8011eb7dd204446ff1de982945`；未執行 |
+| Boxedwine 原始碼（repo `danoon2/Boxedwine`，預設分支 `master`） | github.com/danoon2/Boxedwine | 約 237 MB（GitHub API 的 size_kb，未下載） | GPL-2.0（GitHub API） | 之後若要核對授權全文或 wasm 的 JIT 有無，才需要 | 未下載，待需要時再問 |
 | v86 原始碼（參考用，不作依賴） | github.com/copy/v86 | 未查 | BSD-2-Clause；LICENSE.MIT 未核對 | 只讀 JIT 設計，**不下載** | 不需要 |
 | box86／box64 原始碼（參考用） | github.com/ptitSeb/box86、box64 | 未查 | MIT（搜尋摘要，未核對 LICENSE） | 只讀 DLL 轉接設計，**不下載** | 不需要 |
 | 原生對照的 C 工具鏈 | 本機（未確認是否已安裝 gcc／clang） | — | — | W0 原生基準 | 先確認本機，不需下載 |
@@ -189,8 +189,8 @@
 
 ## 6. 需要使用者決定的事
 
-1. **是否同意下載 Boxedwine（＋內附 Wine）做 W0 對照？** 大小與 GPL 版本未查到，同意後先查大小與授權檔再下載。
-2. **Boxedwine 的授權說法矛盾（GPL-2 vs GPL-3）**：要不要在 W0 之前核對它的 LICENSE 檔（我可以用網頁讀取，不下載）？
+1. ~~是否同意下載 Boxedwine 做 W0 對照？~~ 使用者已同意（2026-12-09）。已下載網頁版 zip，見 §5。
+2. **Boxedwine 的授權**：GitHub API 回報 GPL-2.0；SourceForge 鏡像先前標 GPL-3。下載的 zip 內沒有 LICENSE 檔，所以授權全文仍未核對。要不要現在去讀 repo 的 LICENSE 檔（網頁讀取，不下載）？
 3. **瀏覽器與 Electron 的 JSPI 支援**：目標最低版本是什麼？Electron 版本是否內建 JSPI 未查到。
 4. **是否接受 socket 只走代理（網頁版）**：這會改變「同一套程式在網頁與桌面行為一致」的程度。
 
