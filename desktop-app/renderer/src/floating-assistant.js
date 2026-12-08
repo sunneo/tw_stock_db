@@ -149773,6 +149773,10 @@ ${sourceTool.handlerScript}
                 const llCap = await this._terminalCaptureWrites(session, () => this._terminalTryLliHost(session, restArgsQuoted, opts.guiTimeoutSec));
                 if (llCap.result === true) return { exitCode: session.lastExitCode || 0, stdout: llCap.hadError ? '' : llCap.text, stderr: llCap.hadError ? llCap.text : '' };
             }
+            if (['clang', 'clang++', 'cc', 'c++'].includes(cmdName) && !this._terminalHasShellOps(restArgsQuoted)) {
+                const ccCap = await this._terminalCaptureWrites(session, () => this._terminalTryClang(session, cmdName, restArgsQuoted));
+                return { exitCode: session.lastExitCode || 0, stdout: ccCap.hadError ? '' : ccCap.text, stderr: ccCap.hadError ? ccCap.text : '' };
+            }
             // 用不到主機函式的 lli：照原本交給 wasi-sh 的 host builtin（同步）
             if (cmdName === 'lli') {
                 const shellPrefix = this._terminalBuildEnvPrefix(env);
@@ -150163,6 +150167,7 @@ ${sourceTool.handlerScript}
         // python／python3 的程式含 import gui 或 pygame 時走 Worker（見 _terminalTryPythonAsync）；其他 python 指令不受影響
         if ((cmdName === 'python' || cmdName === 'python3') && !this._terminalHasShellOps(restArgs) && await this._terminalTryPythonAsync(session, restArgs)) return;
         if (cmdName === 'lli' && !this._terminalHasShellOps(restArgs) && await this._terminalTryLliHost(session, restArgs)) return;
+        if ((cmdName === 'clang' || cmdName === 'clang++' || cmdName === 'cc' || cmdName === 'c++') && !this._terminalHasShellOps(restArgs)) { await this._terminalTryClang(session, cmdName, restArgs); return; }
         if (cmdName === 'zenity' && this._terminalHasShellOps(restArgs)) { await this._terminalRunShellText(session, trimmed, {}); return; }
         if (cmdName === 'zenity') { this._terminalSetExit(session, await this._terminalZenity(session, restArgs)); return; }
         if (cmdName === 'node') { this._terminalSetExit(session, await this._terminalNode(session, restArgs)); return; }
@@ -152351,6 +152356,114 @@ ${sourceTool.handlerScript}
             return res;
         } finally { H.uninstall(FaLlvm); }
     }
+    // clang 套件（step 2 前置）：第一次在終端機用 clang 系列指令時自動下載（約 104 MB），也可以到 Configure > 終端機 先下載。
+    // 來源：unpkg 上的 @yowasp/clang（與 tools/cxx.mjs 同一版）。檔案存在 Cache Storage，之後離線也能用。
+    // 載入方式：bundle 的 import.meta.url 換成 CDN 基底後用 blob 匯入；它抓 .wasm／.tar 時，fetch 攔截器改從快取讀。
+    _clangBase() { return 'https://unpkg.com/@yowasp/clang@22.0.0-git20695-13/gen/'; }
+    _clangCacheName() { return 'fa-clang-22.0.0-git20695-13'; }
+    _clangFiles() { return ['bundle.js', 'llvm.core.wasm', 'llvm.core2.wasm', 'llvm.core3.wasm', 'llvm.core4.wasm', 'llvm-resources.tar']; }
+    _clangInstallFetchShim() {
+        if (this._clangShimmed) return;
+        this._clangShimmed = true;
+        const orig = window.fetch.bind(window);
+        const base = this._clangBase();
+        window.fetch = async (input, init) => {
+            const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : ((input && input.url) || String(input)));
+            if (u.startsWith(base)) { const hit = await (await caches.open(this._clangCacheName())).match(u); if (hit) return hit; }
+            return orig(input, init);
+        };
+    }
+    async _clangCached() {
+        if (typeof caches === 'undefined') return false;
+        const cache = await caches.open(this._clangCacheName());
+        for (const f of this._clangFiles()) if (!(await cache.match(this._clangBase() + f))) return false;
+        return true;
+    }
+    // 回傳已載入的 @yowasp/clang 模組（{ runClang, ... }）；沒下載過就下載。onStatus(文字) 回報進度。
+    async _clangEnsure(onStatus) {
+        if (this._clangRt) return this._clangRt;
+        if (typeof caches === 'undefined') throw new Error('這個環境沒有 Cache Storage，無法快取 clang 套件');
+        if (!this._clangLoading) {
+            this._clangLoading = (async () => {
+                const base = this._clangBase();
+                const cache = await caches.open(this._clangCacheName());
+                const files = this._clangFiles();
+                for (let i = 0; i < files.length; i++) {
+                    const url = base + files[i];
+                    if (await cache.match(url)) continue;
+                    if (onStatus) onStatus('下載 clang 套件 ' + (i + 1) + '/' + files.length + '：' + files[i] + '…');
+                    const resp = await fetch(url);
+                    if (!resp.ok) throw new Error('下載失敗 HTTP ' + resp.status + '：' + url);
+                    await cache.put(url, resp);
+                }
+                this._clangInstallFetchShim();
+                const src = await (await cache.match(base + 'bundle.js')).text();
+                const patched = src.split('import.meta.url').join(JSON.stringify(base));
+                const blobUrl = URL.createObjectURL(new Blob([patched], { type: 'text/javascript' }));
+                try { this._clangRt = await import(blobUrl); }
+                finally { URL.revokeObjectURL(blobUrl); }
+                if (onStatus) onStatus('clang 套件就緒');
+                return this._clangRt;
+            })();
+        }
+        try { return await this._clangLoading; } finally { this._clangLoading = null; }
+    }
+
+    // clang／clang++／cc／c++：用 @yowasp/clang 在模擬器內編譯，目標 wasm32-wasip1（沒有 -c／-S／-E 時連結 wasm，加 --allow-undefined 與 --export-table）。
+    // 限制：來源只收文字檔（.c .cc .cpp .cxx .h .hpp .ll）；-I 目錄的標頭還沒有放進虛擬檔案系統（第 2 步處理 /usr 的 include/lib）。
+    async _terminalTryClang(session, cmdName, argsText) {
+        const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
+        const fail = (msg, code = 1) => { write(msg); this._terminalSetExit(session, code); return code; };
+        const toks = this._terminalTokenizeArgs(argsText);
+        const WITH_ARG = new Set(['-I', '-D', '-U', '-L', '-isystem', '-include', '-MF', '-MT']);
+        let out = 'a.out'; const flags = []; const srcs = [];
+        for (let i = 0; i < toks.length; i++) {
+            const t = toks[i];
+            if (t === '-o') out = toks[++i] || out;
+            else if (t.startsWith('-o') && t.length > 2) out = t.slice(2);
+            else if (WITH_ARG.has(t)) { flags.push(t); if (i + 1 < toks.length) flags.push(toks[++i]); }
+            else if (t.startsWith('-')) flags.push(t);
+            else srcs.push(t);
+        }
+        if (!srcs.length) return fail(cmdName + ': fatal error: no input files\r\n');
+        let rt;
+        try { rt = await this._clangEnsure((m) => write('\x1b[2m' + m + '\x1b[0m\r\n')); }
+        catch (e) { return fail(cmdName + ': clang 套件載入失敗：' + (e && e.message ? e.message : String(e)) + '\r\n'); }
+        const fsStore = await this._ensureTerminalFsStore(session, await this._terminalLoadRuntime(session, 'shell 執行環境', !!this._bashWasmRuntime, () => this._ensureBashWasmLoaded()));
+        const abs = (p) => this._terminalResolvePath(session.cwd, p);
+        const files = {}; const names = [];
+        for (const s of srcs) {
+            if (!/\.(c|cc|cpp|cxx|h|hpp|ll)$/i.test(s)) return fail(cmdName + ': ' + s + ': 目前只支援文字原始碼（.c .cc .cpp .cxx .h .hpp .ll）\r\n');
+            let bytes;
+            try { bytes = this._terminalSandboxFileBytes(fsStore, abs(s)); }
+            catch (_) { return fail(cmdName + ': ' + s + ': 找不到這個檔案（目前目錄 ' + session.cwd + '）\r\n'); }
+            const base = s.split('/').pop();
+            const key = (files[base] !== undefined ? names.length + '_' : '') + base;
+            files[key] = new TextDecoder().decode(bytes);
+            names.push(key);
+        }
+        const isCxx = cmdName === 'clang++' || cmdName === 'c++';
+        const compileOnly = flags.some((f) => f === '-c' || f === '-S' || f === '-E');
+        const outKey = 'out';
+        const args = [isCxx ? 'clang++' : 'clang'];
+        if (!flags.some((f) => f.startsWith('--target'))) args.push('--target=wasm32-wasip1');
+        args.push(...flags, ...names, '-o', outKey);
+        if (!compileOnly) args.push('-Wl,--allow-undefined', '-Wl,--export-table');
+        // clang 的診斷（stdout／stderr）經 options 收回來，寫進終端機（不然錯誤只會出現在主控台）
+        const diag = []; const dec = new TextDecoder();
+        const sink = (chunk) => { if (chunk) diag.push(dec.decode(chunk, { stream: true })); };
+        const flush = () => { const t = diag.join(''); diag.length = 0; if (t) write(t); };
+        let res;
+        try { res = await rt.runClang(args, files, { stdout: sink, stderr: sink }); }
+        catch (e) { flush(); return fail(cmdName + ': ' + (e && e.message ? e.message : String(e)) + '\r\n'); }
+        flush();
+        const bytes = res && res[outKey];
+        if (!bytes) return fail(cmdName + ': 沒有產生輸出\r\n');
+        this._writeBytesToTerminalFs(fsStore, abs(out), bytes);
+        this._terminalSetExit(session, 0);
+        return 0;
+    }
+
     // KIR 後端（DESIGN.webgpu-cuda.md §13 階段 4）：FA_KIR_SRC 沒有嵌入、載入失敗、或沒有 WebGL2／EXT_color_buffer_float 時，回傳的掛鉤是空的，host 全部用 JS 後端。
     _kirLoad() {
         if (this._kirMods !== undefined) return this._kirMods;
@@ -176588,6 +176701,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                             </div>
                             <div class="ai-advanced-pane hidden" data-pane="terminal">
                                 <div class="ai-advanced-stack">
+                                    <label class="ai-advanced-label">C/C++ 編譯器（clang、clang++、cc、c++）</label>
+                                    <p class="ai-advanced-hint">終端機裡的 clang 系列指令用的編譯器（@yowasp/clang 22，wasm）。第一次在終端機用到時會自動下載約 104 MB，之後從瀏覽器快取讀取，離線也能用；也可以先在這裡下載。</p>
+                                    <div><button type="button" id="ai-clang-predownload" class="ai-advanced-btn" style="padding:4px 9px; font-size:12px;">預先下載 clang 套件</button> <span class="ai-advanced-hint" id="ai-clang-status"></span></div>
                                     <label class="ai-advanced-label">/run-terminal 外觀</label>
                                     <p class="ai-advanced-hint">下面的設定預設只套用在「下一次開啟」的/run-terminal終端機（避免正在互動時畫面突然重排）。要讓已經開著的終端機也套用，按下面的「套用到全部已開啟的終端機」，或在任一個終端機上按右鍵→「套用主題與字型設定」。</p>
                                     <label class="ai-advanced-label" for="ai-terminal-font-family" style="font-weight:normal;">字體</label>
@@ -179838,6 +179954,19 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             this.advancedSettings.terminal = { ...(this.advancedSettings.terminal || {}), ...patch };
             this._saveAdvancedSettings();
         };
+        // clang 套件：設定頁的「預先下載」按鈕（與終端機第一次用到時的自動下載是同一條路徑）
+        const clangBtn = document.getElementById('ai-clang-predownload');
+        const clangStatus = document.getElementById('ai-clang-status');
+        if (clangBtn && clangStatus) {
+            const showClang = (t) => { clangStatus.textContent = t; };
+            this._clangCached().then((ok) => showClang(ok ? '已在瀏覽器快取（可離線使用）' : '尚未下載')).catch(() => showClang(''));
+            clangBtn.addEventListener('click', async () => {
+                clangBtn.disabled = true;
+                try { await this._clangEnsure(showClang); showClang('已下載並可使用'); }
+                catch (e) { showClang('下載失敗：' + (e && e.message ? e.message : String(e))); }
+                finally { clangBtn.disabled = false; }
+            });
+        }
         const terminalFontFamilyInput = document.getElementById('ai-terminal-font-family');
         if (terminalFontFamilyInput) {
             terminalFontFamilyInput.addEventListener('input', () => updateTerminalSetting({ fontFamily: terminalFontFamilyInput.value }));
