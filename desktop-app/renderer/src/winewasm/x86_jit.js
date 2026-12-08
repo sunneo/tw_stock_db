@@ -1,16 +1,15 @@
-// 熱基本區塊 → WebAssembly 函式（W1 的 L0 原型）。
+// 熱基本區塊 → WebAssembly 函式（L-M2 原型）。
 //
 // 形狀：進入時把 CPU 狀態（EAX..EDI、ZF SF CF OF）從客體記憶體的狀態區讀進 wasm 區域變數；
 // 區塊本體放在一個 loop 裡；區塊末端是跳回自己（迴圈）就用 br_if 留在 wasm 裡迴圈，
 // 否則離開 loop，把狀態寫回狀態區，回傳下一個 eip（用 select 選跳躍目標或順序的下一條）。
-// 所以熱迴圈整個在 wasm 裡跑，不會每圈回到 JS 分派器。
+// call 與 ret 也在區塊末端：call 把返回位址壓進客體堆疊後回傳目標；ret 從客體堆疊彈出位址。
 //
-// 限制（L0，照實寫）：
+// 限制（照實寫）：
 //   - 客體記憶體只用 wasm 線性記憶體的邊界檢查（越界會 trap），沒有直譯器那種 stateBase 檢查。
 //   - 旗標每次區塊結束都全寫回，沒有活性分析。
 //   - 不處理自我修改碼：解碼快取與翻譯結果都不會失效。
-//   - 同步 WebAssembly.Module 在瀏覽器主執行緒有大小限制（Chrome 對 >4KB 的同步編譯會拒絕）；
-//     這裡在 node 測試用同步版本，正式接到瀏覽器要改成 WebAssembly.compile（非同步）。
+//   - 同步 WebAssembly.Module 在瀏覽器主執行緒有大小限制；node 測試用同步版本，正式接到瀏覽器要改成 WebAssembly.compile。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./wasm_emit.js'), require('./x86_subset.js'));
@@ -35,7 +34,7 @@
 
     emit(op.loop);
 
-    // 一條 ALU 運算（加、減、比較、inc、dec 共用）：A = 目標；B = 來源；R = A op B；設旗標；必要時寫回。
+    // ALU 運算（加、減、比較、inc、dec 共用）：A = 目標；B = 來源；R = A op B；設旗標；必要時寫回。
     const alu = (isSub, write, d, src, keepCF) => {
       emit(op.local_get(d)); emit(op.local_set(A));
       if (src.imm !== undefined) emit(op.i32_const(src.imm)); else emit(op.local_get(src.reg));
@@ -49,16 +48,38 @@
         emit(op.i32_lt_u); emit(op.local_set(CF));
       }
       if (isSub) {
-        // OF = ((A^B)&(A^R)) < 0
-        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);
-        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);   // (A^B)
+        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
       } else {
-        // OF = ((A^R)&(B^R)) < 0
-        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
-        emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);
+        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
+        emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);   // (B^R)
       }
       emit(op.i32_and); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(OF));
       if (write) { emit(op.local_get(R)); emit(op.local_set(d)); }
+    };
+
+    // 條件（x86 編號 0..15）→ 0/1 放在堆疊上。與 X.condJS 一致。
+    const condEmit = (cc) => {
+      const Zg = () => emit(op.local_get(ZF)), Sg = () => emit(op.local_get(SF));
+      const Cg = () => emit(op.local_get(CF)), Og = () => emit(op.local_get(OF));
+      const SxO = () => { Sg(); Og(); emit(op.i32_xor); };
+      switch (cc) {
+        case 0: Og(); return;
+        case 1: Og(); emit(op.i32_eqz); return;
+        case 2: Cg(); return;
+        case 3: Cg(); emit(op.i32_eqz); return;
+        case 4: Zg(); return;
+        case 5: Zg(); emit(op.i32_eqz); return;
+        case 6: Cg(); Zg(); emit(op.i32_or); return;
+        case 7: Cg(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
+        case 8: Sg(); return;
+        case 9: Sg(); emit(op.i32_eqz); return;
+        case 12: SxO(); return;
+        case 13: SxO(); emit(op.i32_eqz); return;
+        case 14: SxO(); Zg(); emit(op.i32_or); return;
+        case 15: SxO(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
+        default: throw new Error('translate: bad cc ' + cc);
+      }
     };
 
     const instrs = block.instrs;
@@ -70,6 +91,14 @@
         case 'movrr': emit(op.local_get(ins.s)); emit(op.local_set(ins.d)); break;
         case 'load': emit(op.local_get(ins.base)); emit(op.i32_load(0)); emit(op.local_set(ins.d)); break;
         case 'store': emit(op.local_get(ins.base)); emit(op.local_get(ins.s)); emit(op.i32_store(0)); break;
+        case 'push':
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
+          break;
+        case 'pop':
+          emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+          break;
         case 'alu':
           alu(ins.alu !== 'add', ins.alu !== 'cmp', ins.d,
             ins.imm !== null ? { imm: ins.imm } : { reg: ins.s }, false);
@@ -80,41 +109,39 @@
         case 'jcc':
         case 'ret':
         case 'int':
+        case 'call':
           if (ins !== last) throw new Error('internal: terminal not last');
           break;
         default: throw new Error('translate: unknown op ' + ins.op);
       }
     }
 
-    // 末端：決定要不要在 wasm 裡迴圈
-    let nextMode; // 'self-loop' | 'select' | 'static' | 'ret'
+    // 末端
+    let nextMode; // 'select' | 'static' | 'self-jmp' | 'ret' | 'int'
     let target = 0, fall = 0, vec = 0;
     if (block.end === 'ret') {
-      // 放在 loop 裡：彈出返回位址，ESP += 4
       emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
       emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
       nextMode = 'ret';
+    } else if (block.end === 'call') {
+      // 壓入返回位址（順序的下一條），然後回傳目標
+      target = last.target; fall = block.fall;
+      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+      emit(op.local_get(ESP)); emit(op.i32_const(fall)); emit(op.i32_store(0));
+      nextMode = 'static';
     } else if (block.end === 'jcc') {
       target = last.target; fall = block.fall;
-      if (last.cc === 'jmp') {
+      if (last.cc === -1) {
         nextMode = target === block.start ? 'self-jmp' : 'static';
       } else {
-        if (last.cc === 'e') { emit(op.local_get(ZF)); emit(op.local_set(TK)); }
-        else { emit(op.local_get(ZF)); emit(op.i32_eqz); emit(op.local_set(TK)); }
-        if (target === block.start) {
-          emit(op.local_get(TK)); emit(op.br_if(0));   // 跳回自己：留在 wasm 迴圈
-          nextMode = 'select';
-        } else {
-          nextMode = 'select';
-        }
+        condEmit(last.cc); emit(op.local_set(TK));
+        if (target === block.start) { emit(op.local_get(TK)); emit(op.br_if(0)); }
+        nextMode = 'select';
       }
     } else if (block.end === 'int') {
-      fall = block.fall;
-      nextMode = 'int';
-      vec = last.vec;
+      fall = block.fall; nextMode = 'int'; vec = last.vec;
     } else {
-      fall = block.fall;
-      nextMode = 'static';
+      fall = block.fall; nextMode = 'static';
     }
 
     emit(op.end); // 結束 loop
@@ -123,25 +150,23 @@
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
 
     if (nextMode === 'int') {
-      // 中斷：向量寫進狀態區（slot 12），回傳順序的下一條；由分派器呼叫 onInt
       emit(op.i32_const(S + 48)); emit(op.i32_const(vec)); emit(op.i32_store(0));
       emit(op.i32_const(fall));
     } else if (nextMode === 'ret') {
       emit(op.local_get(NEXT));
     } else if (nextMode === 'select') {
-      // cond ? target : fall
       emit(op.i32_const(target)); emit(op.i32_const(fall)); emit(op.local_get(TK)); emit(op.select);
     } else if (nextMode === 'self-jmp') {
       emit(op.i32_const(target));
     } else if (nextMode === 'static') {
-      emit(op.i32_const(block.end === 'jcc' ? target : fall));
+      emit(op.i32_const(block.end === 'jcc' || block.end === 'call' ? target : fall));
     }
     emit(op.ret);
 
     return E.buildBlockModule({ minPages: o.minPages, nLocals: NLOCALS, body });
   }
 
-  // 工廠：給 X86Cpu.jitFactory 用。cpu 是 X86Cpu 實例，eip 是區塊起點。回傳 wasm 的 blk 函式。
+  // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式。
   function makeFactory() {
     return function (cpu, eip) {
       const scan = X.scanBlock((a) => cpu.decodeAt(a), eip);

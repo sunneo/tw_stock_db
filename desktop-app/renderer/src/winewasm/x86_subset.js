@@ -1,20 +1,22 @@
-// x86 子集（32 位元）：解碼＋直譯器＋基本區塊掃描。這是 W1 的 L0 原型，不是完整的 x86 模擬器。
+// x86 子集（32 位元）：解碼＋直譯器＋基本區塊掃描。這是 L-M2 的原型，不是完整的 x86 模擬器。
+// 作業系統無關：中斷（int n）只經 opts.onInt 掛鉤交給外面（Linux ABI 在 linux_abi.js）。
 //
-// 支援的指令（機器碼，全部是 32 位元運算元）：
-//   B8+r imm32        mov r32, imm32
-//   40+r / 48+r       inc r32 / dec r32（不改 CF）
-//   01 /r             add r/m32, r32        （只支援 mod=11 暫存器）
-//   39 /r             cmp r/m32, r32        （只支援 mod=11）
-//   83 /0 /5 /7 ib    add / sub / cmp r/m32, imm8（符號延伸，只支援 mod=11）
-//   89 /r  8B /r      mov r/m32, r32 ／ mov r32, r/m32（mod=11，或 mod=00 且 base 不是 ESP/EBP 的 [reg]）
-//   74 cb 75 cb EB cb je / jne / jmp rel8
-//   C3                ret（從堆疊彈出返回位址）
-// 其他一律丟出 "unsupported"，不猜。
+// 支援的指令（全部 32 位元運算元）：
+//   B8+r imm32            mov r32, imm32
+//   40+r / 48+r           inc / dec r32（不改 CF）
+//   50+r / 58+r           push / pop r32（pop esp 不支援）
+//   01 /r  39 /r          add / cmp r/m32, r32（mod=11）
+//   83 /0 /5 /7 ib        add / sub / cmp r/m32, imm8（mod=11）
+//   89 /r  8B /r          mov 存取（mod=11，或 mod=00 且 base 不是 ESP／EBP 的 [reg]）
+//   70..7F cb             jcc rel8（全部條件，除了 PF 相關的 7A／7B）
+//   EB cb                 jmp rel8
+//   E8 cd                 call rel32
+//   C3                    ret
+//   CD ib                 int ib（交給 onInt）
+// 其他一律丟出 "unsupported"。
 //
-// 狀態與記憶體：客體記憶體就是一塊 WebAssembly.Memory（線性記憶體）。最後 64 位元組是 CPU 狀態：
-//   slot 0..7 = EAX ECX EDX EBX ESP EBP ESI EDI（Int32）、slot 8..11 = ZF SF CF OF（0/1）。
-//   客體位址必須 < stateBase（直譯器會檢查；JIT 不檢查，見 x86_jit.js 的限制）。
-// 旗標只實作 ZF SF CF OF，全部在 add／sub／cmp／inc／dec 後更新，不做活性分析（L0）。
+// 狀態區（客體記憶體最後 64 位元組）：slot 0..7 = EAX ECX EDX EBX ESP EBP ESI EDI；8..11 = ZF SF CF OF（0/1）；12 = 待處理的中斷向量（0＝無）。
+// 旗標只實作 ZF SF CF OF（沒有 PF／AF）。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineX86Subset = factory(); }
 }(typeof self !== 'undefined' ? self : this, function () {
@@ -22,11 +24,13 @@
 
   const STATE_BYTES = 64;
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
-  const MAX_BLOCK = 256;          // 基本區塊最多幾條指令
+  const MAX_BLOCK = 256;
 
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
 
-  // 解碼一條指令。dv：客體記憶體的 DataView；回傳 {op, len, ...}
+  // jcc 條件碼（x86 的 0..15 編號）。-1 表示 jmp。10、11（PF）不支援。
+  const CC_UNSUPPORTED = new Set([10, 11]);
+
   function decode(dv, eip) {
     let p = eip;
     const u8 = () => dv.getUint8(p++);
@@ -37,16 +41,25 @@
     if (b >= 0xb8 && b <= 0xbf) return { op: 'movi', d: b - 0xb8, imm: i32(), len: 5 };
     if (b >= 0x40 && b <= 0x47) return { op: 'incdec', d: b - 0x40, delta: 1, len: 1 };
     if (b >= 0x48 && b <= 0x4f) return { op: 'incdec', d: b - 0x48, delta: -1, len: 1 };
-    if (b === 0x74) { const r = i8(); return { op: 'jcc', cc: 'e', target: (eip + 2 + r) >>> 0, len: 2 }; }
-    if (b === 0x75) { const r = i8(); return { op: 'jcc', cc: 'ne', target: (eip + 2 + r) >>> 0, len: 2 }; }
-    if (b === 0xeb) { const r = i8(); return { op: 'jcc', cc: 'jmp', target: (eip + 2 + r) >>> 0, len: 2 }; }
+    if (b >= 0x50 && b <= 0x57) return { op: 'push', s: b - 0x50, len: 1 };
+    if (b >= 0x58 && b <= 0x5f) {
+      if (b - 0x58 === 4) unsupported(b);
+      return { op: 'pop', d: b - 0x58, len: 1 };
+    }
+    if (b >= 0x70 && b <= 0x7f) {
+      const cc = b - 0x70;
+      if (CC_UNSUPPORTED.has(cc)) unsupported(b);
+      const r = i8();
+      return { op: 'jcc', cc, target: (eip + 2 + r) >>> 0, len: 2 };
+    }
+    if (b === 0xeb) { const r = i8(); return { op: 'jcc', cc: -1, target: (eip + 2 + r) >>> 0, len: 2 }; }
+    if (b === 0xe8) { const r = i32(); return { op: 'call', target: (eip + 5 + r) >>> 0, len: 5 }; }
     if (b === 0xc3) return { op: 'ret', len: 1 };
     if (b === 0xcd) return { op: 'int', vec: u8(), len: 2 };
     if (b === 0x01 || b === 0x39 || b === 0x89 || b === 0x8b) {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rm = m & 7;
       if (b === 0x01 || b === 0x39) {
         if (mod !== 3) unsupported(b);
-        // 01 /r：add rm, reg；39 /r：cmp rm, reg
         return { op: 'alu', alu: b === 0x01 ? 'add' : 'cmp', d: rm, s: reg, imm: null, len: 2 };
       }
       if (mod === 3) {
@@ -70,8 +83,7 @@
     return null;
   }
 
-  // 從 start 掃出一個基本區塊：到第一個控制轉移（je／jne／jmp／ret）為止，或到 MAX_BLOCK。
-  // 回傳 {start, instrs, end: 'jcc'|'ret'|'limit', fall}；fall 是區塊結束後順序的下一個 eip（limit 時用）。
+  // 基本區塊：到第一個控制轉移（jcc、call、ret、int）為止，或到 MAX_BLOCK。
   function scanBlock(decodeAt, start) {
     const instrs = [];
     let eip = start >>> 0;
@@ -80,15 +92,37 @@
       ins.eip = eip;
       instrs.push(ins);
       eip = (eip + ins.len) >>> 0;
-      if (ins.op === 'jcc') return { start: start >>> 0, instrs, end: 'jcc', fall: eip };
-      if (ins.op === 'ret') return { start: start >>> 0, instrs, end: 'ret', fall: eip };
-      if (ins.op === 'int') return { start: start >>> 0, instrs, end: 'int', fall: eip };
+      if (ins.op === 'jcc' || ins.op === 'call' || ins.op === 'ret' || ins.op === 'int') {
+        return { start: start >>> 0, instrs, end: ins.op, fall: eip };
+      }
     }
     return { start: start >>> 0, instrs, end: 'limit', fall: eip };
   }
 
+  // 條件是否成立（cc 同 x86 編號；-1＝無條件）
+  function condJS(S, cc) {
+    const Z = S[8] !== 0, N = S[9] !== 0, C = S[10] !== 0, O = S[11] !== 0;
+    switch (cc) {
+      case -1: return true;
+      case 0: return O;
+      case 1: return !O;
+      case 2: return C;
+      case 3: return !C;
+      case 4: return Z;
+      case 5: return !Z;
+      case 6: return C || Z;
+      case 7: return !(C || Z);
+      case 8: return N;
+      case 9: return !N;
+      case 12: return N !== O;
+      case 13: return N === O;
+      case 14: return Z || (N !== O);
+      case 15: return !(Z || (N !== O));
+      default: throw new Error('bad cc ' + cc);
+    }
+  }
+
   // 旗標：ZF SF CF OF。keepCF：inc／dec 不改 CF。
-  // add：r = a + b；sub／cmp：r = a - b。CF 與 OF 的公式與 x86 一致。
   function setFlagsJS(S, a, b, r, isSub, keepCF) {
     S[8] = r === 0 ? 1 : 0;
     S[9] = r < 0 ? 1 : 0;
@@ -97,7 +131,7 @@
   }
 
   class X86Cpu {
-    // opts: { memBytes (64KiB 的倍數，預設 1MiB), memory (可選：外部給的 WebAssembly.Memory), jit (預設 false), threshold (預設 50) }
+    // opts: { memBytes（預設 1MiB）, memory, jit（預設 false）, threshold（預設 50）, jitFactory, onInt }
     constructor(opts) {
       opts = opts || {};
       const memBytes = opts.memBytes || (1 << 20);
@@ -107,15 +141,14 @@
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
       this.stateBase = memBytes - STATE_BYTES;
-      this.S = new Int32Array(this.buf, this.stateBase, 16); // 0..7 暫存器，8..11 旗標，12 = 待處理的中斷向量（0＝無）
+      this.S = new Int32Array(this.buf, this.stateBase, 16);
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
-      this.dcache = new Map();   // eip → 解碼結果
-      this.hits = new Map();     // eip → 直譯時經過的次數
-      this.blocks = new Map();   // eip → 編好的 wasm 函式（null 表示這裡翻不了，之後不再試）
+      this.dcache = new Map();
+      this.hits = new Map();
+      this.blocks = new Map();   // eip → 編好的 wasm 函式（null＝翻不了）
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
-      this.jitFactory = opts.jitFactory || null; // 測試用：可換成別的翻譯器
-      // 中斷（int n）的掛鉤：核心不知道作業系統。onInt(vec, cpu) 回傳 undefined＝照順序往下，回傳數字＝改成那個 eip。
+      this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
     }
 
@@ -125,11 +158,16 @@
       return ins;
     }
 
-    reg(i) { return this.S[i]; }
-
     checkAddr(a) {
       if (a >= this.stateBase - 3 || a < 0) throw new RangeError('guest address ' + hex(a) + ' outside guest RAM');
       return a;
+    }
+
+    push32(v) {
+      const S = this.S;
+      const sp = (S[4] - 4) | 0;
+      this.dv.setInt32(this.checkAddr(sp >>> 0), v, true);
+      S[4] = sp;
     }
 
     // 直譯執行一條指令，回傳下一個 eip。
@@ -137,12 +175,20 @@
       const S = this.S;
       const ins = this.decodeAt(eip);
       this.stats.interp++;
+      const next = (eip + ins.len) >>> 0;
       switch (ins.op) {
-        case 'int': S[12] = ins.vec; return (eip + ins.len) >>> 0;
-        case 'movi': S[ins.d] = ins.imm; return (eip + ins.len) >>> 0;
-        case 'movrr': S[ins.d] = S[ins.s]; return (eip + ins.len) >>> 0;
-        case 'load': S[ins.d] = this.dv.getInt32(this.checkAddr(S[ins.base] >>> 0), true); return (eip + ins.len) >>> 0;
-        case 'store': this.dv.setInt32(this.checkAddr(S[ins.base] >>> 0), S[ins.s], true); return (eip + ins.len) >>> 0;
+        case 'int': S[12] = ins.vec; return next;
+        case 'movi': S[ins.d] = ins.imm; return next;
+        case 'movrr': S[ins.d] = S[ins.s]; return next;
+        case 'load': S[ins.d] = this.dv.getInt32(this.checkAddr(S[ins.base] >>> 0), true); return next;
+        case 'store': this.dv.setInt32(this.checkAddr(S[ins.base] >>> 0), S[ins.s], true); return next;
+        case 'push': this.push32(S[ins.s]); return next;
+        case 'pop': {
+          const sp = S[4] >>> 0;
+          S[ins.d] = this.dv.getInt32(this.checkAddr(sp), true);
+          S[4] = (sp + 4) | 0;
+          return next;
+        }
         case 'alu': {
           const a = S[ins.d];
           const b = ins.imm !== null ? ins.imm : S[ins.s];
@@ -150,30 +196,27 @@
           const r = isSub ? (a - b) | 0 : (a + b) | 0;
           setFlagsJS(S, a, b, r, isSub, false);
           if (ins.alu !== 'cmp') S[ins.d] = r;
-          return (eip + ins.len) >>> 0;
+          return next;
         }
         case 'incdec': {
           const a = S[ins.d];
           const r = (a + ins.delta) | 0;
           setFlagsJS(S, a, 1, r, ins.delta < 0, true);
           S[ins.d] = r;
-          return (eip + ins.len) >>> 0;
+          return next;
         }
-        case 'jcc': {
-          const taken = ins.cc === 'jmp' ? true : (ins.cc === 'e' ? S[8] !== 0 : S[8] === 0);
-          return taken ? ins.target : (eip + ins.len) >>> 0;
-        }
+        case 'jcc': return condJS(S, ins.cc) ? ins.target : next;
+        case 'call': this.push32(next | 0); return ins.target;
         case 'ret': {
-          const esp = S[4] >>> 0;
-          const v = this.dv.getInt32(this.checkAddr(esp), true) >>> 0;
-          S[4] = (esp + 4) | 0;
+          const sp = S[4] >>> 0;
+          const v = this.dv.getInt32(this.checkAddr(sp), true) >>> 0;
+          S[4] = (sp + 4) | 0;
           return v;
         }
         default: throw new Error('bad decoded op ' + ins.op);
       }
     }
 
-    // 嘗試把 eip 開頭的區塊翻成 wasm；成功放進 this.blocks，失敗記原因。
     tryCompile(eip) {
       const t0 = Date.now();
       try {
@@ -219,5 +262,5 @@
     }
   }
 
-  return { HALT, STATE_BYTES, MAX_BLOCK, decode, scanBlock, setFlagsJS, X86Cpu, hex };
+  return { HALT, STATE_BYTES, MAX_BLOCK, decode, scanBlock, condJS, setFlagsJS, X86Cpu, hex };
 }));
