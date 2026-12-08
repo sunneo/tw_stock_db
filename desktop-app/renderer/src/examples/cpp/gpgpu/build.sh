@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 OUT=${1:-out}
 mkdir -p "$OUT"
-for src in opencl_vecadd opencl_icd_reduce opencl_spirv_reduce; do
+for src in opencl_vecadd opencl_icd_reduce opencl_spirv_reduce interop_cl_gl nbody3d nbody3d_cl fluid3d fluid3d_cl; do
   node ../tools/cxx.mjs --ll   -I ../common -o "$OUT/$src.ll"   "$src.cpp"
   node ../tools/cxx.mjs --wasm -I ../common -o "$OUT/$src.wasm" "$src.cpp"
 done
