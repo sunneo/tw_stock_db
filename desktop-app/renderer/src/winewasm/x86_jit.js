@@ -29,6 +29,27 @@
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
     const S = o.stateAddr;
 
+    // 串接（B1）：靜態目標的區塊若已編好（表中有項目），直接 call_indirect 過去，不回分派器。
+    // 深度計數放在狀態區 slot 13；超過 CHAIN_LIMIT 就回分派器，避免無限遞迴堆疊。
+    const chain = typeof o.slotOf === 'function';
+    const DEPTH = S + 52, CHAIN_LIMIT = 200;
+    const chainTo = (T) => {
+      const idx = o.slotOf(T);
+      emit(op.i32_const(idx)); emit(op.table_get); emit(op.ref_is_null);
+      emit(op.if_i32);
+      emit(op.i32_const(T));                                  // 目標還沒編好：回分派器
+      emit(op.else);
+      emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(CHAIN_LIMIT)); emit(op.i32_ge_u);
+      emit(op.if_i32);
+      emit(op.i32_const(T));                                  // 太深：回分派器
+      emit(op.else);
+      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.i32_const(idx)); emit(op.call_indirect);        // 目標的結果（它結束時的 eip）就是我們的結果
+      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_store(0));
+      emit(op.end);                                            // 結束深度判斷
+      emit(op.end);                                            // 結束「是否已編好」判斷
+    };
+
     // 進入：狀態區 → 區域變數
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
 
@@ -155,26 +176,46 @@
     } else if (nextMode === 'ret') {
       emit(op.local_get(NEXT));
     } else if (nextMode === 'select') {
-      emit(op.i32_const(target)); emit(op.i32_const(fall)); emit(op.local_get(TK)); emit(op.select);
+      if (chain) {
+        emit(op.local_get(TK)); emit(op.if_i32);
+        chainTo(target);
+        emit(op.else);
+        chainTo(fall);
+        emit(op.end);
+      } else {
+        emit(op.i32_const(target)); emit(op.i32_const(fall)); emit(op.local_get(TK)); emit(op.select);
+      }
     } else if (nextMode === 'self-jmp') {
       emit(op.i32_const(target));
     } else if (nextMode === 'static') {
-      emit(op.i32_const(block.end === 'jcc' || block.end === 'call' ? target : fall));
+      const t = block.end === 'jcc' || block.end === 'call' ? target : fall;
+      if (chain) chainTo(t); else emit(op.i32_const(t));
     }
     emit(op.ret);
 
-    return E.buildBlockModule({ minPages: o.minPages, nLocals: NLOCALS, body });
+    return E.buildBlockModule({
+      minPages: o.minPages, nLocals: NLOCALS, body,
+      tableMin: chain ? o.tableLength() : undefined,
+    });
   }
 
   // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式。
   function makeFactory() {
     return function (cpu, eip) {
       const scan = X.scanBlock((a) => cpu.decodeAt(a), eip);
-      const bytes = translate(scan, { stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536 });
+      const chain = !!cpu.table;
+      const bytes = translate(scan, {
+        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536,
+        slotOf: chain ? (e) => cpu.slotOf(e) : undefined,
+        tableLength: () => (chain ? cpu.table.length : 0),
+      });
       const mod = new WebAssembly.Module(bytes);
-      const inst = new WebAssembly.Instance(mod, { env: { mem: cpu.memory } });
+      const env = { mem: cpu.memory };
+      if (chain) env.tbl = cpu.table;
+      const inst = new WebAssembly.Instance(mod, { env });
       const fn = inst.exports.blk;
       fn.wasmBytes = bytes.length;
+      if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表：之後其他區塊可以直接過來
       return fn;
     };
   }

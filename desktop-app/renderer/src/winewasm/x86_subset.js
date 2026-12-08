@@ -150,6 +150,24 @@
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
+      // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
+      this.table = (this.jit && opts.chain !== false) ? new WebAssembly.Table({ element: 'anyfunc', initial: 64 }) : null;
+      this.slotIdx = new Map();
+    }
+
+    // 取得 eip 對應的表索引；表不夠大就長大（只長不縮）。
+    slotOf(eip) {
+      let idx = this.slotIdx.get(eip);
+      if (idx === undefined) {
+        idx = this.slotIdx.size;
+        this.slotIdx.set(eip, idx);
+        if (idx >= this.table.length) this.table.grow(Math.max(64, idx + 1 - this.table.length));
+      }
+      return idx;
+    }
+
+    setSlot(eip, fn) {
+      this.table.set(this.slotOf(eip), fn);
     }
 
     decodeAt(eip) {
@@ -235,6 +253,7 @@
     // 執行到 HALT 為止，回傳最後的 eip。
     run(eip) {
       eip = eip >>> 0;
+      this.S[13] = 0;   // 串接深度（slot 13）：每次執行從 0 開始
       while (eip !== HALT) {
         const f = this.blocks.get(eip);
         if (f) {

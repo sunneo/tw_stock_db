@@ -59,6 +59,13 @@
     br_if: (l) => [0x0d].concat(uleb(l)),
     ret: [0x0f],
     unreachable: [0x00],
+    // 串接用：funcref 表（table 0）
+    table_get: [0x25, 0x00],
+    ref_is_null: [0xd1],
+    call_indirect: [0x11, 0x00, 0x00],   // type 0（() -> i32）、table 0；索引在堆疊頂
+    if_i32: [0x04, 0x7f],                // if（結果 i32）
+    else: [0x05],
+    i32_ge_u: [0x4f],
   };
 
   // 組出完整模組：
@@ -70,8 +77,14 @@
     const body = opts.body;
 
     const typeSec = section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
-    const importSec = section(0x02, [0x01]
-      .concat(str('env'), str('mem'), [0x02, 0x00], uleb(minPages)));
+    // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）
+    const imports = [].concat(str('env'), str('mem'), [0x02, 0x00], uleb(minPages));
+    let nImports = 1;
+    if (opts.tableMin !== undefined) {
+      imports.push(...str('env'), ...str('tbl'), 0x01, 0x70, 0x00, ...uleb(opts.tableMin >>> 0));
+      nImports = 2;
+    }
+    const importSec = section(0x02, uleb(nImports).concat(imports));
     const funcSec = section(0x03, [0x01, 0x00]);
     const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(0)));
 
