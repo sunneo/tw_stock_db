@@ -207,13 +207,18 @@ async function runCoordinator(o) {
         await local.impl.gradient({ params, seqs: warmSeq });
         for (const b of await Promise.all(wr)) remoteDevices.push(JSON.parse(Buffer.from(b).toString('utf8')).dev);
         // 第二次暖機（GPU 的 shader 編譯、CPU 的快取在第一次之後才穩定）：同時也量各工作者的速度，給自動分配用
+        // 量測要在「與實際探針同形狀」的呼叫上做：先暖機兩次（GPU 對新的序列數會重建緩衝，第一次很慢），再取 3 次中位數。
+        // 舊版只量一次，GPU 的首次成本被算進去，導致 GPU 分到的批次偏少。
         const probe = corpus.slice(0, 4);
+        const med = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+        const timeWorker = async (call) => { await call(); await call(); const ts = []; for (let i = 0; i < 3; i++) ts.push(await call()); return med(ts); };
         const rate = [];
-        const lt = await local.impl.gradient({ params, seqs: probe });
-        rate.push(probe.length / lt.ms);
+        rate.push(probe.length / await timeWorker(async () => (await local.impl.gradient({ params, seqs: probe })).ms));
         for (const r of remotes) {
-            const rb = await r.mux.request(WCLASS.TRAIN, encodeJob({ op: 'grad', cfg, slice: 1, n: probe.length, seqs: probe, names: layout }, params), STREAM.BULK);
-            rate.push(probe.length / JSON.parse(Buffer.from(rb).toString('utf8')).ms);
+            rate.push(probe.length / await timeWorker(async () => {
+                const rb = await r.mux.request(WCLASS.TRAIN, encodeJob({ op: 'grad', cfg, slice: 1, n: probe.length, seqs: probe, names: layout }, params), STREAM.BULK);
+                return JSON.parse(Buffer.from(rb).toString('utf8')).ms;
+            }));
         }
         if (o.autoSplit && workers > 1) {
             const total = sizes.reduce((a, b) => a + b, 0), R = rate.reduce((a, b) => a + b, 0);
