@@ -21,6 +21,8 @@ union SDL_Event { uint32_t type; unsigned char bytes[56]; };
 #define SDL_MOUSEBUTTONUP 0x402
 #define SDL_MOUSEWHEEL 0x403
 
+#define AUDIO_S16LSB 0x8010
+
 #define SDL_SCANCODE_ESCAPE 41
 #define SDL_SCANCODE_S 22
 #define SDL_SCANCODE_W 26
@@ -51,6 +53,12 @@ int SDL_RenderDrawPoint(void* r, int x, int y);
 void SDL_RenderPresent(void* r);
 int SDL_PollEvent(SDL_Event* e);
 void SDL_Delay(uint32_t ms);
+uint32_t SDL_OpenAudioDevice(const char* dev, int iscapture, const void* want, void* have, int allowed);
+int SDL_QueueAudio(uint32_t dev, const void* data, uint32_t len);
+uint32_t SDL_GetQueuedAudioSize(uint32_t dev);
+void SDL_ClearQueuedAudio(uint32_t dev);
+void SDL_PauseAudioDevice(uint32_t dev, int pause_on);
+void SDL_CloseAudioDevice(uint32_t dev);
 uint32_t SDL_GetTicks(void);
 }
 #endif

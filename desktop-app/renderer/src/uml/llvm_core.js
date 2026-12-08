@@ -472,7 +472,7 @@
     // 沒有 JSPI（舊瀏覽器）就丟出說明清楚的錯誤。abort.flag 設成真，下一次主機呼叫會以結束碼 130 結束。
     async function runHost(bytes, io, impls, abortRef, declares) {
         let mem = null, inst = null; const abort = abortRef || { flag: false }; const wasi = makeWasi(io, () => mem);
-        const ctx = { write: wasi.write, mem: () => mem, u8: () => new Uint8Array(mem.buffer), dv: () => new DataView(mem.buffer), table: () => inst.exports.table, abort, io };
+        const ctx = { write: wasi.write, mem: () => mem, u8: () => new Uint8Array(mem.buffer), dv: () => new DataView(mem.buffer), table: () => inst.exports.table || inst.exports.__indirect_function_table, abort, io };
         const module = await WebAssembly.compile(bytes); const used = WebAssembly.Module.imports(module).filter((x) => x.module === 'env').map((x) => x.name);
         const needJspi = used.some((n) => HOST[n] && HOST[n].async);
         if (needJspi && (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function')) throw new Error('這個瀏覽器沒有 JSPI（WebAssembly.Suspending），不能執行會等事件的程式（SDL2／GTK3）；請用 Chrome／Edge 137 以上或桌面版');

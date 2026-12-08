@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 OUT=${1:-out}
 mkdir -p "$OUT"
-for src in sdl2_pong; do
+for src in sdl2_pong sdl2_piano; do
   node ../tools/cxx.mjs --ll   -I ../common -o "$OUT/$src.ll"   "$src.cpp"
   node ../tools/cxx.mjs --wasm -I ../common -o "$OUT/$src.wasm" "$src.cpp"
 done

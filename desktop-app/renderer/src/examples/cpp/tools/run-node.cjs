@@ -26,7 +26,9 @@ async function main() {
     const ir = llPath ? fs.readFileSync(llPath, 'utf8') : '';
     const icd = X.wantsIcd(ir);
     const warns = [];
-    const o = { gui: async () => null, warn: (t) => warns.push(String(t)) };
+    // 無頭 gui 橋：音訊的佇列長度回 0 秒（讓程式持續送樣本），其餘視窗操作回 null（不開視窗）
+    const gui = async (op, args) => (op === "audio" ? (args && args.cmd === "stream_queued" ? { seconds: 0 } : { ok: true }) : null);
+    const o = { gui, warn: (t) => warns.push(String(t)) };
     if (icd) {
         const loader = ICD.createLoader({ cache: CACHE.createCache({}) });
         loader.registerDriver(ICD.makeClcDriver({ mods: { FaClc: CLC, FaSpv: SPV } }));

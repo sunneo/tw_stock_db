@@ -48,7 +48,7 @@ async function main() {
     const args = ['clang++', '--target=wasm32-wasip1', o.opt, '-std=c++17', '-fno-exceptions', '-fno-rtti'];
     if (o.inc.length) args.push('-I.');
     if (o.mode === 'll') args.push('-S', '-emit-llvm');
-    if (o.mode === 'wasm') args.push('-Wl,--allow-undefined'); // SDL/GL/CL 等主機函式留成 env 匯入
+    if (o.mode === 'wasm') args.push('-Wl,--allow-undefined', '-Wl,--export-table'); // 函式表匯出：回呼（GTK／GLib）經它呼叫 // SDL/GL/CL 等主機函式留成 env 匯入
     args.push(...names, '-o', outName);
     const res = await runClang(args, files);
     const bytes = res[outName];
