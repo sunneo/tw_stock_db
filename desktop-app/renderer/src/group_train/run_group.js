@@ -258,7 +258,7 @@ async function runCoordinator(o) {
             const compute = Math.max(lg.ms, ...infos.map((i) => i.ms));
             const loss = (lg.loss * shards[0].length + infos.reduce((a, i) => a + i.loss * i.n, 0)) / B;
             const bytes = (totalTx(muxes) - tx0) + infos.reduce((a, i) => a + i.tx, 0);
-            points.push({ step: s + 1, loss, wallMs: performance.now() - t0, stepMs: wall, computeMs: compute, adamMs, bytes });
+            points.push({ step: s + 1, loss, wallMs: performance.now() - t0, stepMs: wall, computeMs: compute, adamMs, bytes, workerMs: [lg.ms].concat(infos.map((i) => i.ms)) });
             if (s === 0 || (s + 1) % 5 === 0 || s + 1 === steps) log(`step ${s + 1}/${steps} loss ${loss.toFixed(5)} 步時 ${wall.toFixed(0)} ms（計算 ${compute.toFixed(0)}，更新 ${adamMs.toFixed(0)}）傳輸 ${bytes} B`);
         }
     } else {
@@ -285,7 +285,7 @@ async function runCoordinator(o) {
             const bytes = (totalTx(muxes) - tx0) + infos.reduce((a, i) => a + i.tx, 0);
             for (let j = 0; j < K; j++) {
                 const loss = (lr0.losses[j] + infos.reduce((a, i) => a + i.losses[j], 0)) / workers;
-                points.push({ step: r0 + j + 1, loss, wallMs: performance.now() - t0, stepMs: wall / K, computeMs: compute / K, adamMs: 0, bytes: bytes / K, roundEnd: j === K - 1 });
+                points.push({ step: r0 + j + 1, loss, wallMs: performance.now() - t0, stepMs: wall / K, computeMs: compute / K, adamMs: 0, bytes: bytes / K, roundEnd: j === K - 1, workerMs: [lr0.computeMs].concat(infos.map((i) => i.ms)).map((x) => x / K) });
             }
             const lastLoss = points[points.length - 1].loss;
             log(`第 ${r0 + 1}–${r0 + K} 步（一輪）末損失 ${lastLoss.toFixed(5)}；一輪 ${wall.toFixed(0)} ms（計算 ${compute.toFixed(0)}）傳輸 ${bytes} B`);
@@ -293,15 +293,22 @@ async function runCoordinator(o) {
     }
 
     const wallMs = performance.now() - t0;
+    // 計算利用率：所有工作者實際計算的毫秒加總，除以「工作者數 × 步時加總」。
+    // 1.0 ＝ 所有工作者每一刻都在算；低代表有人在等（同步、傳輸、更新）。
+    const sumWorkerMs = points.reduce((a, p) => a + p.workerMs.reduce((x, y) => x + y, 0), 0);
+    const sumStepMs = points.reduce((a, p) => a + p.stepMs, 0);
     const totals = {
         wallMs,
         computeMs: points.reduce((a, p) => a + p.computeMs, 0),   // 關鍵路徑上的計算（每步取最慢的工作者）
         bytes: points.reduce((a, p) => a + p.bytes, 0),
+        sumWorkerComputeMs: sumWorkerMs,                          // 所有工作者計算量加總
+        computeUtil: sumWorkerMs / (workers * sumStepMs),
+        seqPerSec: (B * steps) / (wallMs / 1000),                 // 端到端吞吐（序列／秒）
     };
     const out = {
         label: o.label, role: o.peers === 0 ? 'single' : 'group', mode, meta: {
             size: o.sizeName, cfg, batchPerWorker: sizes.join(','), workers, sync: o.sync, steps, paramCount: D.paramCount(layout), lr: o.lr,
-            devices: [local.device].concat(remoteDevices), autoSplit: !!o.autoSplit,
+            devices: [local.device].concat(remoteDevices), autoSplit: !!o.autoSplit, wire: o.wire || 'f32',
             dataSeed: DATA_SEED, initSeed: INIT_SEED, host: o.host || LOOPBACK, python: o.python,
         },
         totals, points,
