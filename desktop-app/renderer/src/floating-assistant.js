@@ -152401,9 +152401,95 @@ ${sourceTool.handlerScript}
     // clang 套件（step 2 前置）：第一次在終端機用 clang 系列指令時自動下載（約 104 MB），也可以到 Configure > 終端機 先下載。
     // 來源：unpkg 上的 @yowasp/clang（與 tools/cxx.mjs 同一版）。檔案存在 Cache Storage，之後離線也能用。
     // 載入方式：bundle 的 import.meta.url 換成 CDN 基底後用 blob 匯入；它抓 .wasm／.tar 時，fetch 攔截器改從快取讀。
-    _clangBase() { return 'https://unpkg.com/@yowasp/clang@22.0.0-git20695-13/gen/'; }
-    _clangCacheName() { return 'fa-clang-22.0.0-git20695-13'; }
-    _clangFiles() { return ['bundle.js', 'llvm.core.wasm', 'llvm.core2.wasm', 'llvm.core3.wasm', 'llvm.core4.wasm', 'llvm-resources.tar']; }
+    // 來源（切片）：本專案 vendor-assets 分支的 vendor/clang/<版本>/（由 scripts/clang-pack.js 產生，manifest.json＋<檔>.gz.NNN，每片 ≤20 MB）。
+    // 備用來源：unpkg 上的同一版套件（只在 vendor-assets 上還沒有 manifest.json 時才用；切片驗證失敗不會退回 unpkg）。
+    _clangBase() { return 'https://raw.githubusercontent.com/sunneo/tw_stock_db/vendor-assets/vendor/clang/22.0.0-git20695-13/'; }
+    _clangFallbackBase() { return 'https://unpkg.com/@yowasp/clang@22.0.0-git20695-13/gen/'; }
+    _clangCacheName() { return 'fa-clang-22.0.0-git20695-13-s1'; }
+    _clangFiles() { return ['bundle.js', 'llvm.core.wasm', 'llvm.core2.wasm', 'llvm.core3.wasm', 'llvm.core4.wasm', 'llvm-resources.tar', 'fa-overlay.tar']; }
+    async _clangSha256Hex(bytes) {
+        const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    async _clangGunzip(bytes) {
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    // 單次 GET：每次嘗試 120 秒絕對逾時，計時器涵蓋讀完本文（HARNESS 12）；5xx／逾時／網路錯誤重試 3 次；404 回 null；其餘非 2xx 直接丟錯。
+    async _clangGet(url) {
+        let lastErr = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), 120000);
+            try {
+                const resp = await fetch(url, { signal: ac.signal, cache: 'no-store' });
+                if (resp.status === 404) return null;
+                if (resp.status >= 500 || resp.status === 429) throw new Error('HTTP ' + resp.status);
+                if (!resp.ok) throw Object.assign(new Error('下載失敗 HTTP ' + resp.status + '：' + url), { fatal: true });
+                return new Uint8Array(await resp.arrayBuffer());
+            } catch (e) {
+                if (e && e.fatal) throw e;
+                lastErr = e && e.name === 'AbortError' ? new Error('逾時') : e;
+            } finally { clearTimeout(timer); }
+            await new Promise((r) => setTimeout(r, 1000 * attempt));
+        }
+        throw new Error('下載失敗（' + url + '）：' + (lastErr && lastErr.message));
+    }
+    // 合併＋核對一個 manifest 項目（純邏輯，getPart(file) → Uint8Array）：每片大小與 sha256 → 合併後 archive 大小與 sha256 → gunzip → 解壓後大小與 sha256。任何不符丟錯（訊息含片名）。
+    async _clangMergeItem(item, getPart) {
+        const chunks = []; let total = 0;
+        for (const p of item.parts) {
+            const buf = await getPart(p.file);
+            if (!buf) throw new Error('缺片：' + p.file);
+            if (buf.length !== p.size) throw new Error(p.file + ' 大小不符（預期 ' + p.size + '，實際 ' + buf.length + '）');
+            if ((await this._clangSha256Hex(buf)) !== p.sha256) throw new Error(p.file + ' sha256 不符');
+            chunks.push(buf); total += buf.length;
+        }
+        const gz = new Uint8Array(total);
+        let off = 0; for (const c of chunks) { gz.set(c, off); off += c.length; }
+        if (gz.length !== item.archive.size) throw new Error(item.id + '：合併後大小不符');
+        if ((await this._clangSha256Hex(gz)) !== item.archive.sha256) throw new Error(item.id + '：合併後 archive sha256 不符');
+        let raw;
+        try { raw = await this._clangGunzip(gz); } catch (_) { throw new Error(item.id + '：gunzip 失敗'); }
+        if (raw.length !== item.decompressed.size || (await this._clangSha256Hex(raw)) !== item.decompressed.sha256) throw new Error(item.id + '：解壓後大小或 sha256 不符');
+        return raw;
+    }
+    // 切片下載：manifest → 逐項目逐片（片以 parts/ 鍵存進快取，中斷後已完成的片不重下；每片驗過才存）→ 合併核對 → 放進快取（鍵＝base＋檔名）→ 刪掉該項目的片。
+    // 回傳 false 代表 manifest 不存在（404，尚未上傳）；其他任何失敗都丟錯，不靜默退回 unpkg。
+    async _clangFetchSlices(cache, onStatus) {
+        const base = this._clangBase();
+        const mraw = await this._clangGet(base + 'manifest.json');
+        if (!mraw) return false;
+        let m;
+        try { m = JSON.parse(new TextDecoder().decode(mraw)); } catch (_) { throw new Error('clang 清單不是合法 JSON'); }
+        if (!m || m.format !== 'fa-toolchain-slices' || m.version !== 1 || !Array.isArray(m.items)) throw new Error('clang 清單格式或版本不符');
+        for (let i = 0; i < m.items.length; i++) {
+            const it = m.items[i];
+            if (!it || !/^[A-Za-z0-9._-]{1,80}$/.test(String(it.id || ''))) throw new Error('clang 清單 id 不合法');
+            if (await cache.match(base + it.id)) continue;
+            if (onStatus) onStatus('下載 clang 套件 ' + (i + 1) + '/' + m.items.length + '：' + it.id + '…');
+            const getPart = async (file) => {
+                const p = it.parts.find((x) => x && x.file === file);
+                if (!p) throw new Error('清單沒有片：' + file);
+                const key = base + 'parts/' + file;
+                const hit = await cache.match(key);
+                if (hit) {
+                    const b = new Uint8Array(await hit.arrayBuffer());
+                    if (b.length === p.size && (await this._clangSha256Hex(b)) === p.sha256) return b;
+                    await cache.delete(key);
+                }
+                const b = await this._clangGet(base + file);
+                if (!b) throw new Error('缺片（HTTP 404）：' + file);
+                if (b.length !== p.size || (await this._clangSha256Hex(b)) !== p.sha256) throw new Error(file + ' 下載後大小或 sha256 不符（已丟棄，請重試）');
+                await cache.put(key, new Response(b));
+                return b;
+            };
+            const raw = await this._clangMergeItem(it, getPart);
+            await cache.put(base + it.id, new Response(raw, { headers: { 'content-type': 'application/octet-stream' } }));
+            for (const p of it.parts) await cache.delete(base + 'parts/' + p.file);
+        }
+        return true;
+    }
     _clangInstallFetchShim() {
         if (this._clangShimmed) return;
         this._clangShimmed = true;
@@ -152430,13 +152516,18 @@ ${sourceTool.handlerScript}
                 const base = this._clangBase();
                 const cache = await caches.open(this._clangCacheName());
                 const files = this._clangFiles();
-                for (let i = 0; i < files.length; i++) {
-                    const url = base + files[i];
-                    if (await cache.match(url)) continue;
-                    if (onStatus) onStatus('下載 clang 套件 ' + (i + 1) + '/' + files.length + '：' + files[i] + '…');
-                    const resp = await fetch(url);
-                    if (!resp.ok) throw new Error('下載失敗 HTTP ' + resp.status + '：' + url);
-                    await cache.put(url, resp);
+                const missing = [];
+                for (const f of files) if (!(await cache.match(base + f))) missing.push(f);
+                if (missing.length && !(await this._clangFetchSlices(cache, onStatus))) {
+                    // 尚未上傳切片：退回 unpkg 同版套件（存進快取時仍用 vendor 的鍵，之後的讀取路徑不變）
+                    for (let i = 0; i < missing.length; i++) {
+                        const f = missing[i];
+                        if (await cache.match(base + f)) continue;
+                        if (onStatus) onStatus('下載 clang 套件（備用來源）' + (i + 1) + '/' + missing.length + '：' + f + '…');
+                        const resp = await fetch(this._clangFallbackBase() + f);
+                        if (!resp.ok) throw new Error('下載失敗 HTTP ' + resp.status + '：' + f);
+                        await cache.put(base + f, resp);
+                    }
                 }
                 this._clangInstallFetchShim();
                 const src = await (await cache.match(base + 'bundle.js')).text();
@@ -152489,12 +152580,15 @@ ${sourceTool.handlerScript}
         const tag = this._clangCacheName();
         try { if (new TextDecoder().decode(this._terminalSandboxFileBytes(fsStore, marker)) === tag) return; } catch (_) { /* 還沒裝 */ }
         const cache = await caches.open(this._clangCacheName());
-        const tarResp = await cache.match(this._clangBase() + 'llvm-resources.tar');
-        if (!tarResp) return;
+        const tars = [];
+        for (const f of ['llvm-resources.tar', 'fa-overlay.tar']) {
+            const r = await cache.match(this._clangBase() + f);
+            if (!r) return;
+            tars.push(new Uint8Array(await r.arrayBuffer()));
+        }
         write('\x1b[2m安裝 clang 的標頭與函式庫到 /usr（include、lib/wasm32-wasip1、share）…\x1b[0m\r\n');
-        const buf = new Uint8Array(await tarResp.arrayBuffer());
         let n = 0;
-        for (const e of this._clangTarEntries(buf)) {
+        for (const buf of tars) for (const e of this._clangTarEntries(buf)) {
             const keep = e.name === 'include' || e.name.startsWith('include/') || e.name === 'lib/wasm32-wasip1' || e.name.startsWith('lib/wasm32-wasip1/') || e.name === 'share' || e.name.startsWith('share/');
             if (!keep) continue;
             const abs = '/usr/' + e.name;

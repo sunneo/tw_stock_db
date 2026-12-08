@@ -1,0 +1,19 @@
+fa-clang 套件說明與授權（覆蓋檔，由 scripts/clang-pack.js 打包進 fa-overlay.tar）
+
+一、來源
+  套件：@yowasp/clang 22.0.0-git20695-13（npm；本機副本 package.json、README.md 一併收在 share/doc/fa-clang/yowasp-clang/）
+  內容：LLVM／Clang／LLD 編譯成 WebAssembly 的工具鏈（llvm.core*.wasm、bundle.js）與 llvm-resources.tar（include、lib/wasm32-wasip1、share 的標頭與函式庫）。
+  我們的改動：本覆蓋檔（include/fa/ 內的標頭）。未改動上游編譯器與函式庫本體。
+
+二、授權宣告（照套件內實際檔案核對的結果）
+  - 套件 package.json 宣告 license: ISC（指 JavaScript 包裝與 API）。
+  - 套件內沒有附 LICENSE 或 NOTICE 檔（只有 package.json、README.md、lib/api.d.ts、gen/ 下的 bundle.js、*.wasm、*-resources.tar）。
+    因此本檔不替上游代為聲明完整條文。
+  - 內含的 LLVM／Clang／LLD 與 wasi-libc 等為上游專案；其授權（LLVM 為 Apache-2.0 with LLVM Exception）未在套件內找到原文，
+    要在發布前由擁有者對照上游 LICENSE 檔確認，未確認前不得宣稱已符合。
+
+三、覆蓋檔
+  include/fa/ 下的標頭為本專案自寫，與本專案同授權。
+
+四、用途與範圍
+  套件只在 floating-assistant 的終端機沙盒內執行（wasm），不是原生程式碼；沙盒的 /usr 由 llvm-resources.tar 與本覆蓋檔解出。
