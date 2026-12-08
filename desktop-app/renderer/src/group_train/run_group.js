@@ -189,8 +189,9 @@ async function runCoordinator(o) {
     const local = await makeTrainer(o.python, cfg, o.device || 'cpu');
     const layout = local.layout;
     const names = layout.map((x) => x[0]);
-    let params = fround(D.initParams(layout, INIT_SEED));
-    const corpus = D.makeCorpus({ V: cfg.V, T: cfg.T, M: CORPUS_M, seed: DATA_SEED });
+    const seedOff = o.seed || 0;   // 多種子：資料與初始化各加上偏移；0 ＝ 原本的固定種子
+    let params = fround(D.initParams(layout, INIT_SEED + seedOff));
+    const corpus = D.makeCorpus({ V: cfg.V, T: cfg.T, M: CORPUS_M, seed: DATA_SEED + seedOff });
     const { server, remotes } = await acceptPeers(o);
     const muxes = remotes.map((r) => r.mux);
     let current = null;
@@ -417,7 +418,7 @@ function main() {
     if (device !== 'cpu' && device !== 'gpu') throw new Error('未知的 --device：' + device + '（cpu／gpu）');
     const batches = kv.batches ? String(kv.batches).split(',').map(Number) : null;
     if (batches && batches.some((x) => !(x >= 1))) throw new Error('--batches 必須是逗號分隔的正整數，例如 --batches 6,2');
-    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR), device, batches, autoSplit: !!kv['auto-split'], wire: kv.wire || 'f32' };
+    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR), seed: num("seed", 0), device, batches, autoSplit: !!kv['auto-split'], wire: kv.wire || 'f32' };
     if (common.wire !== 'f32' && common.wire !== 'q8') throw new Error('未知的 --wire：' + common.wire + '（f32／q8）');
 
     if (cmd === 'node') return runNode({ connect: kv.connect, token: kv.token, python, device }).catch(fail);

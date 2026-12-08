@@ -163,3 +163,34 @@ node renderer/src/group_train/run_group.js coord --size large --steps 60 --batch
 node renderer/src/group_train/run_group.js node --connect 127.0.0.1:47201 --token <同上> --device cpu
 node renderer/src/group_train/run_gpu_check.js --size=large --seqs=2
 ```
+
+---
+
+# G3 補充：large 上 K=4 多種子量測（區域 SGD，同機 CPU＋GPU）
+
+設定：large（V256 d256 L4 H4 kvH2 F512 T64），60 步，3 個種子（0、1、2；資料與初始化都隨種子變）。
+單機為批次 8；兩行程為 CPU 批次 2、GPU 批次 6（自動分批，GPU 為協調端），每步資料與單機相同。
+目標損失＝同種子單機 CPU 最後一步的損失。
+
+| 種子 | 單機 CPU 牆鐘 | 單機 GPU 牆鐘 | 兩行程 K=4 牆鐘（到目標） | 兩行程 K=1 牆鐘 | 第 60 步損失：單機 CPU／K=4／K=1 |
+|---|---|---|---|---|---|
+| 0 | 28.1 s | 36.2 s（35.7 s 到目標） | 37.6 s（35.1 s 到目標，第 54 步） | 43.2 s（未到目標） | 4.10／3.94／4.12 |
+| 1 | 30.7 s | 42.4 s（未到目標） | 41.3 s（到目標，第 59 步） | 43.2 s（未到目標） | 3.94／3.90／3.95 |
+| 2 | 28.8 s | 39.4 s（未到目標） | 42.3 s（未到目標） | 42.0 s（未到目標） | 3.83／4.09／3.83 |
+
+- **速度**：三個種子上，最快的單機是 CPU。兩行程 K=4 的牆鐘比最快單機慢 25%～47%（種子 0：37.6 對 28.1 s；種子 1：41.3 對 30.7 s；種子 2：42.3 對 28.8 s）。**比最快單機慢。**
+- **原因**：large 每步的計算約 0.4 s（CPU）與 0.4 s（GPU），但兩行程的計算利用率只有 0.45 左右（單機 CPU 為 0.84）。K=4 下 IPC 每步平均約 36 ms，但 GPU 與 CPU 之間的參數／梯度交換、合併、以及 JS 端的 Adam 仍佔了大量時間；另外每輪 GPU 端要等最慢的 CPU 工作者。兩行程的 GPU 步時也高於單機 GPU（批次 6 對 8 並非線性縮放）。
+- **收斂**：第 60 步損失三個種子裡兩勝一負（K=4 比單機 CPU 好 0.16、0.04，差 0.26）。第 30 步損失三者看不出一致差異（5.21／5.31／5.32 對 5.29／5.16／5.21）。**種子之間變異比方法之間的差異還大**，不能據此宣稱 K=4 比較好或比較差。
+- K=1 在這組配置下沒有任何種子在 60 步內到達目標，時間也比 K=4 長（位元組：K=1 每次 1166 MB，K=4 為 292 MB）。
+
+## 結論（只適用這台機器、large、60 步、3 個種子）
+
+在 large 上，同機的 CPU＋GPU 兩行程 K=4 沒有比最快單機（CPU）快，收斂上也沒有可靠的改善或惡化。要讓兩行程贏過單機，需要先消掉 IPC 與合併的非計算時間，這是下一步。
+
+## 重現
+
+```powershell
+node renderer/src/group_train/run_group.js single --size large --steps 60 --batch 8 --sync 1 --seed 0 --device cpu --out ai-temp/group-train-g2/g3/k4/single_cpu_s0.json
+node renderer/src/group_train/run_group.js coord --size large --steps 60 --batch 4 --sync 4 --seed 0 --device gpu --auto-split --peers 1 --host 127.0.0.1 --port 47601 --token <至少 16 字元> --out ai-temp/group-train-g2/g3/k4/pair_k4_s0.json
+node renderer/src/group_train/run_group.js node --connect 127.0.0.1:47601 --token <同上> --device cpu
+```
