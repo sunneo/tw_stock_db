@@ -33,6 +33,7 @@ cl_context clCreateContext(const void* props, cl_uint n, const cl_device_id* dev
 cl_command_queue clCreateCommandQueue(cl_context c, cl_device_id d, cl_bitfield props, cl_int* err);
 cl_program clCreateProgramWithSource(cl_context c, cl_uint count, const char** strings, const size_t* lengths, cl_int* err);
 cl_int clBuildProgram(cl_program p, cl_uint n, const cl_device_id* devs, const char* opts, void* notify, void* ud);
+cl_program clCreateProgramWithIL(cl_context c, const void* il, size_t length, cl_int* err);
 cl_kernel clCreateKernel(cl_program p, const char* name, cl_int* err);
 cl_mem clCreateBuffer(cl_context c, cl_bitfield flags, size_t size, void* host, cl_int* err);
 cl_int clSetKernelArg(cl_kernel k, cl_uint idx, size_t size, const void* value);
