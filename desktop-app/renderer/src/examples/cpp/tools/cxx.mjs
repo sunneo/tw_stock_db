@@ -17,12 +17,13 @@ function bundlePath() {
 }
 
 function parse(argv) {
-    const o = { mode: null, out: null, srcs: [], opt: '-O2' };
+    const o = { mode: null, out: null, srcs: [], opt: '-O2', inc: [] };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--ll') o.mode = 'll';
         else if (a === '--wasm') o.mode = 'wasm';
         else if (a === '-o') o.out = argv[++i];
+        else if (a === '-I') o.inc.push(argv[++i]);
         else if (/^-O[0-3s]$/.test(a)) o.opt = a;
         else o.srcs.push(a);
     }
@@ -35,6 +36,8 @@ async function main() {
     const { runClang } = await import(pathToFileURL(bundlePath()).href);
     // 來源放進虛擬檔案系統（相對名稱），輸出名稱固定，取回後寫到使用者指定的路徑
     const files = {};
+    // -I 目錄：把裡面的 .h 放進虛擬檔案系統（同名），並加 -I.
+    for (const dir of o.inc) for (const h of fs.readdirSync(dir)) if (h.endsWith('.h')) files[h] = fs.readFileSync(path.join(dir, h), 'utf8');
     const names = o.srcs.map((p, i) => {
         const base = path.basename(p);
         const key = (files[base] !== undefined ? i + '_' : '') + base;
@@ -43,6 +46,7 @@ async function main() {
     });
     const outName = o.mode === 'll' ? 'out.ll' : 'out.wasm';
     const args = ['clang++', '--target=wasm32-wasip1', o.opt, '-std=c++17', '-fno-exceptions', '-fno-rtti'];
+    if (o.inc.length) args.push('-I.');
     if (o.mode === 'll') args.push('-S', '-emit-llvm');
     if (o.mode === 'wasm') args.push('-Wl,--allow-undefined'); // SDL/GL/CL 等主機函式留成 env 匯入
     args.push(...names, '-o', outName);
