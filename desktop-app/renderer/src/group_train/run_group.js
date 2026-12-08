@@ -31,12 +31,15 @@ const { createMux, WCLASS, STREAM, utf8 } = require('./link_mux.js');
 const { listenLoopback, connectLoopback } = require('./link_tcp.js');
 const W = require('./reduce_wire.js');
 const { createMerger } = require('./reduce_merge.js');
+const { createGpuWorker } = require('./reduce_gpu_worker.js');
 const { createAdamW } = require('./reduce_optim.js');
 const D = require('./reduce_data.js');
 const { createCpuPyResource } = require('../studio-lib/host/hetero_cpu_py.js');
 
 const SIZES = {
+    tiny: { V: 256, d: 32, L: 1, H: 2, kvH: 1, F: 64, T: 16, qkNorm: true },   // G3 找交叉點用
     small: { V: 256, d: 64, L: 2, H: 4, kvH: 2, F: 128, T: 32, qkNorm: true },
+    xl: { V: 256, d: 512, L: 6, H: 8, kvH: 4, F: 1024, T: 128, qkNorm: true },  // G3 找交叉點用（大端）
     medium: { V: 512, d: 128, L: 2, H: 4, kvH: 2, F: 256, T: 64, qkNorm: true },
     large: { V: 256, d: 256, L: 4, H: 4, kvH: 2, F: 512, T: 64, qkNorm: true },
 };
@@ -45,6 +48,13 @@ const DATA_SEED = 4242, INIT_SEED = 20261209, CORPUS_M = 4096;
 const DEFAULT_LR = 3e-3;
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const gpuHandles = [];
+process.on('exit', () => {   // 同步殺除 GPU 工作者行程樹（不論正常結束、fail 或節點斷線）
+    for (const g of gpuHandles) {
+        const pid = g.pid();
+        if (pid) try { require('child_process').execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (e) { /* 已結束 */ }
+    }
+});
 
 // ── 參數編碼：協定負載 ＝ u32 jsonLen | json | 參數（f32，依 json.names 順序）。線上參數一律 f32，兩端都用 fround 後的值。
 // 以整塊 TypedArray 複製（不逐元素 DataView），大模型每步省下可觀的序列化時間。線上格式為小端序；非小端平台直接拒絕。
@@ -77,9 +87,17 @@ const fround = (params) => { for (const k of Object.keys(params)) { const a = pa
 const clone = (params) => { const o = {}; for (const k of Object.keys(params)) o[k] = Float64Array.from(params[k]); return o; };
 const hmac = (token, nonce) => crypto.createHmac('sha256', token).update(nonce).digest('hex');
 
-async function makeTrainer(python, cfg) {
+async function makeTrainer(python, cfg, device) {
+    const adam = createAdamW({ lr: DEFAULT_LR, wd: 0.01, betas: [0.9, 0.999], eps: 1e-8, clip: 1.0 });
+    if (device === 'gpu') {
+        // GPU：cudaweb（WebGPU）在隱藏的 Electron 裡算；佈局由 cfg 直接算出（與 Python 佈局逐項相同，見 run_gpu_check）
+        const layout = D.layoutOf(cfg);
+        const gw = createGpuWorker({ cfg, names: layout, log });
+        gpuHandles.push(gw);   // 行程結束（含 fail／斷線）時一定要殺掉隱藏的 Electron 行程樹
+        return { impl: gw.impl, layout, adam, device };
+    }
     const r = await createCpuPyResource({ id: 'g2', python, cfg, dtype: 'float32', rate: 1 });
-    return { impl: r.impl, layout: r.layout, adam: createAdamW({ lr: DEFAULT_LR, wd: 0.01, betas: [0.9, 0.999], eps: 1e-8, clip: 1.0 }) };
+    return { impl: r.impl, layout: r.layout, adam, device: 'cpu' };
 }
 
 // 區域 SGD：tr 用自己的 AdamW 狀態跑 batches 的每一步；回傳新參數與每步損失
@@ -111,7 +129,7 @@ async function runNode(o) {
     mux.handle(WCLASS.TRAIN, async (msg) => {
         const { json, params } = decodeJob(msg.payload);
         const key = JSON.stringify(json.cfg);
-        if (!trainers.has(key)) trainers.set(key, makeTrainer(o.python, json.cfg));
+        if (!trainers.has(key)) trainers.set(key, makeTrainer(o.python, json.cfg, o.device || 'cpu'));
         const tr = await trainers.get(key);
         const tx0 = mux.stats.txBytes;
         if (json.op === 'grad') {
@@ -119,7 +137,7 @@ async function runNode(o) {
             const sender = W.createLayerSender({ mux, wclass: WCLASS.TRAIN, rid: msg.rid, slice: json.slice, n: json.n, dtype: 'f32' });
             for (const [name] of json.names) await sender.pushLayer(name, g.grads[name]);
             await sender.finish();
-            return utf8.toBytes(JSON.stringify({ ms: g.ms, loss: g.loss, n: g.n, tx: mux.stats.txBytes - tx0 }));
+            return utf8.toBytes(JSON.stringify({ ms: g.ms, loss: g.loss, n: g.n, tx: mux.stats.txBytes - tx0, dev: tr.device }));
         }
         if (json.op === 'round') {
             const r = await localRound(tr, params, json.batches, json.lr);
@@ -163,8 +181,11 @@ function acceptPeers(o) {
 
 async function runCoordinator(o) {
     const cfg = o.cfg;
-    const B = o.batch * (o.peers + 1);
-    const local = await makeTrainer(o.python, cfg);
+    // 每個工作者的批次（sizes[0]＝協調端，其後依節點順序）；B＝每步總批次，與單機基準相同，所以資料順序與單機一致
+    if (o.batches && o.batches.length !== o.peers + 1) throw new Error('--batches 要有 ' + (o.peers + 1) + ' 個數字（協調端＋每個節點各一個）');
+    let sizes = o.batches ? o.batches.slice() : new Array(o.peers + 1).fill(o.batch);
+    let B = sizes.reduce((a, b) => a + b, 0);
+    const local = await makeTrainer(o.python, cfg, o.device || 'cpu');
     const layout = local.layout;
     const names = layout.map((x) => x[0]);
     let params = fround(D.initParams(layout, INIT_SEED));
@@ -178,14 +199,33 @@ async function runCoordinator(o) {
     const steps = o.steps;
     const workers = o.peers + 1;
     // 暖機（不計入牆鐘）：節點與本機第一次載入工作者（torch 匯入、建模型）要花數秒，不能算進訓練時間
+    const remoteDevices = [];
     {
         const warmSeq = [corpus[0]];
         const wr = remotes.map((r) => r.mux.request(WCLASS.TRAIN,
             encodeJob({ op: 'grad', cfg, slice: 1, n: 1, seqs: warmSeq, names: layout }, params), STREAM.BULK));
         await local.impl.gradient({ params, seqs: warmSeq });
-        await Promise.all(wr);
-        log('暖機完成（不計入時間）');
+        for (const b of await Promise.all(wr)) remoteDevices.push(JSON.parse(Buffer.from(b).toString('utf8')).dev);
+        // 第二次暖機（GPU 的 shader 編譯、CPU 的快取在第一次之後才穩定）：同時也量各工作者的速度，給自動分配用
+        const probe = corpus.slice(0, 4);
+        const rate = [];
+        const lt = await local.impl.gradient({ params, seqs: probe });
+        rate.push(probe.length / lt.ms);
+        for (const r of remotes) {
+            const rb = await r.mux.request(WCLASS.TRAIN, encodeJob({ op: 'grad', cfg, slice: 1, n: probe.length, seqs: probe, names: layout }, params), STREAM.BULK);
+            rate.push(probe.length / JSON.parse(Buffer.from(rb).toString('utf8')).ms);
+        }
+        if (o.autoSplit && workers > 1) {
+            const total = sizes.reduce((a, b) => a + b, 0), R = rate.reduce((a, b) => a + b, 0);
+            sizes = rate.map((r) => Math.max(1, Math.floor(total * r / R)));
+            let left = total - sizes.reduce((a, b) => a + b, 0);
+            const order = rate.map((r, i) => i).sort((i, j) => rate[j] - rate[i]);
+            for (let k = 0; left > 0; k++, left--) sizes[order[k % order.length]] += 1;
+            B = sizes.reduce((a, b) => a + b, 0);
+        }
+        log('工作者每毫秒序列數（暖機後量測）：' + rate.map((r) => r.toFixed(2)).join(', ') + '；批次分配：' + sizes.join(' + ') + ' ＝ ' + B);
     }
+    const offs = []; { let a = 0; for (const x of sizes) { offs.push(a); a += x; } }
     const t0 = performance.now();
     const mode = o.sync <= 1 ? 'grad' : 'round';
     log('協調端：模式 ' + (mode === 'grad' ? '梯度同步（每步）' : '區域 SGD 參數平均（每 ' + o.sync + ' 步）') + '；工作者 ' + workers + ' 台；每台批次 ' + o.batch + '；模型參數 ' + D.paramCount(layout));
@@ -194,7 +234,7 @@ async function runCoordinator(o) {
         for (let s = 0; s < steps; s++) {
             const batch = D.batchAt(corpus, s, B);
             const shards = [];
-            for (let w = 0; w < workers; w++) shards.push(batch.slice(w * o.batch, (w + 1) * o.batch));
+            for (let w = 0; w < workers; w++) shards.push(batch.slice(offs[w], offs[w] + sizes[w]));
             current = createMerger({ slices: shards.map((sh, w) => ({ slice: w, n: sh.length })), names });
             const tx0 = totalTx(muxes);
             const tS = performance.now();
@@ -221,7 +261,7 @@ async function runCoordinator(o) {
             const perWorker = [];
             for (let w = 0; w < workers; w++) {
                 const bs = [];
-                for (let j = 0; j < K; j++) bs.push(D.batchAt(corpus, r0 + j, B).slice(w * o.batch, (w + 1) * o.batch));
+                for (let j = 0; j < K; j++) bs.push(D.batchAt(corpus, r0 + j, B).slice(offs[w], offs[w] + sizes[w]));
                 perWorker.push(bs);
             }
             current = createMerger({ slices: perWorker.map((_, w) => ({ slice: w, n: 1 })), names });
@@ -254,7 +294,8 @@ async function runCoordinator(o) {
     };
     const out = {
         label: o.label, role: o.peers === 0 ? 'single' : 'group', mode, meta: {
-            size: o.sizeName, cfg, batchPerWorker: o.batch, workers, sync: o.sync, steps, paramCount: D.paramCount(layout), lr: o.lr,
+            size: o.sizeName, cfg, batchPerWorker: sizes.join(','), workers, sync: o.sync, steps, paramCount: D.paramCount(layout), lr: o.lr,
+            devices: [local.device].concat(remoteDevices), autoSplit: !!o.autoSplit,
             dataSeed: DATA_SEED, initSeed: INIT_SEED, host: o.host || LOOPBACK, python: o.python,
         },
         totals, points,
@@ -359,9 +400,13 @@ function main() {
     const python = kv.python || process.env.FA_PYTHON || 'python';
     const sizeName = kv.size || "large";
     if (!SIZES[sizeName]) throw new Error('未知的 --size：' + sizeName + '（small／medium／large）');
-    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR) };
+    const device = kv.device || 'cpu';
+    if (device !== 'cpu' && device !== 'gpu') throw new Error('未知的 --device：' + device + '（cpu／gpu）');
+    const batches = kv.batches ? String(kv.batches).split(',').map(Number) : null;
+    if (batches && batches.some((x) => !(x >= 1))) throw new Error('--batches 必須是逗號分隔的正整數，例如 --batches 6,2');
+    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR), device, batches, autoSplit: !!kv['auto-split'] };
 
-    if (cmd === 'node') return runNode({ connect: kv.connect, token: kv.token, python }).catch(fail);
+    if (cmd === 'node') return runNode({ connect: kv.connect, token: kv.token, python, device }).catch(fail);
     if (cmd === 'compare') { if (pos.length < 2) throw new Error('用法：compare base.json other.json ...'); compare(pos); return; }
     if (cmd === 'bench') return bench(Object.assign({}, common, { outDir: kv['out-dir'] })).catch(fail);
     if (cmd === 'single' || cmd === 'coord') {

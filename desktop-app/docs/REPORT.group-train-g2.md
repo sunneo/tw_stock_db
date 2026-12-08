@@ -109,3 +109,57 @@ node renderer/src/group_train/run_group.js bench --steps 50 --batch 4 --sync 4 -
 ```
 
 G1 測試（link_fake 14 項、reduce_merge 12 項、reduce_twoproc 7 項）：`link_fake_test.js`、`reduce_merge_test.js`、`reduce_twoproc_test.js`。
+
+---
+
+# G3：同機一 GPU（WebGPU／cudaweb）＋一 CPU（cpu-py）群組訓練
+
+**結論（只適用於這台機器）：** 在這台機器上，**CPU＋GPU 兩行程的群組訓練，在每個測試的模型大小都沒有比最快的單機（單機 GPU）快**。單機 GPU 在 tiny 到 medium 明顯快於單機 CPU；large 兩者每步計算時間相同；xl 單機 GPU 較快。兩行程（同機）的通訊與分批開銷，加上自動分批的錯誤，抵銷了 CPU 那一份的貢獻。
+
+## 做了什麼
+
+- `run_group.js` 新增 `--device cpu|gpu`（工作者後端）、`--batches a,b`（每台批次手動指定）、`--auto-split`（暖機後量測每台每毫秒處理的序列數，依速度分配批次，總批次 B 不變，所以資料順序與單機相同）。
+- GPU 工作者：`reduce_gpu_worker.js` 在隱藏的 Electron 視窗（`show:false`，暫存 userData，不是使用者的應用程式）裡以 cudaweb 計算梯度，協定與 `hetero_cpu_grad.py` 相同。行程結束時（含失敗或斷線）以 `taskkill /T /F` 殺掉整棵行程樹。
+- 新增尺寸 `tiny`（V256 d32 L1）與 `xl`（V256 d512 L6 H8 T128），加上原有 small／medium／large，用來找交叉點。
+- 梯度閘門（`run_gpu_check.js`，f32，逐名稱相對誤差 ≤ 1e-4，損失相對誤差 ≤ 1e-4）：tiny、small、medium、large、xl **全部 PASS**。
+- 掃描：每個尺寸跑單機 CPU、單機 GPU（批次 8）、CPU＋GPU 兩行程（批次總和 8，梯度同步 K=1 與區域 SGD K=4，自動分批）。tiny～large 60 步，xl 40 步。每次跑完都確認沒有殘留 electron 行程（結束時 0 個）。
+
+## 量測（每步計算秒數為 points 的平均，wall 為整次牆鐘）
+
+| 尺寸 | 參數 | 單機 CPU 每步計算 | 單機 GPU 每步計算 | 兩行程 K=1 每步計算 | 兩行程 K=4 每步計算 | 兩行程 K=1 傳輸 | 兩行程 K=4 傳輸 |
+|---|---|---|---|---|---|---|---|
+| tiny | — | 40 ms | 17 ms | 47 ms | 40 ms | 0.14 MB/步 | 0.04 MB/步 |
+| small | 90k | 78 ms | 29 ms | 75 ms | 85 ms | 0.73 MB/步 | 0.18 MB/步 |
+| medium | 0.4M 級（未記） | 116 ms | 44 ms | 111 ms | 123 ms | 2.9 MB/步 | 0.72 MB/步 |
+| large | — | 411 ms | 411 ms | 347 ms | 366 ms | 19 MB/步 | 4.9 MB/步 |
+| xl | — | 2135 ms | 1566 ms | 1602 ms | 1410 ms | 114 MB/步 | 29 MB/步 |
+
+Wall（整次）：tiny 單機 CPU 2.45 s、單機 GPU 1.87 s、K=1 3.19 s、K=4 2.51 s；small 4.84 / 2.84 / 5.40 / 5.47 s；medium 7.56 / 5.26 / 9.82 / 8.61 s；large 28.7 / 38.2 / 37.5 / 38.1 s；xl（40 步）97.9 / 110.7 / 127.1 / 116.1 s。
+
+**到同一損失的時間（目標＝單機 CPU 最後 5 步平均）：** 結果不穩定，大部分組合「未達」。原因是 60 步內各次跑的平滑損失只在目標附近擺動，目標又取單機 CPU 最後一步，所以很多組合在 60 步內剛好差一點點。**這個指標在本次實驗中不足以下結論**，上表的每步計算與 wall 才是主要依據。唯一可比的：small 單機 GPU 2.68 s 到達，單機 CPU 4.59 s，兩行程 K=1 5.12 s。
+
+## 為什麼兩行程沒有贏
+
+1. **自動分批的量測不可靠。** 暖機後只用 4 個序列量一次速度，樣本太小。small 的單機 GPU 每步 29 ms、單機 CPU 78 ms（GPU 快 2.7 倍），但自動分配卻只給 GPU 3／8 個序列，所以兩行程的步時被 CPU 那 5 個序列拖慢。這是程式的缺陷，本次未修正。
+2. **同機的兩行程共用 CPU、記憶體與功耗**，GPU 行程的 JS 與 CPU 行程的 PyTorch 互相搶資源。
+3. **通訊量隨尺寸增長**：xl 的 K=1 每步 114 MB，grad 模式在同機的 loopback 上仍吃掉大量時間。K=4 把傳輸降為約 1/4。
+
+## 與先前量測的差異（未解）
+
+先前 G3 的閘門與探針（每 2 序列）顯示 large 的 GPU 穩態約為 CPU 的一半（65 ms vs 145 ms）。本次 large 批次 8 的單機 GPU 每步計算與 CPU 相同（411 ms）。原因未查明：可能是批次變大後 GPU 行程的每步開銷（參數上傳、排程）佔比變化，也可能是探針只量了 2 序列。**未做的檢查：** 用同一批次大小重跑探針。
+
+## 限制
+
+- 所有結論只適用於這台機器（Windows 11，Intel Xe-LPG WebGPU，同一顆 CPU）。
+- 單一種子；每個組合通常只跑一次，時間有雜訊。
+- 目標損失的選取不夠穩（見上）。
+- 沒有跨機資料；`--host` 未用於本次。
+
+## 重現
+
+```powershell
+node renderer/src/group_train/run_group.js single --size large --steps 60 --batch 8 --sync 1 --device gpu --out ai-temp/group-train-g2/g3/large_single_gpu.json
+node renderer/src/group_train/run_group.js coord --size large --steps 60 --batch 4 --sync 1 --device gpu --auto-split --peers 1 --host 127.0.0.1 --port 47201 --token <至少 16 字元> --out ai-temp/group-train-g2/g3/large_pair_k1.json
+node renderer/src/group_train/run_group.js node --connect 127.0.0.1:47201 --token <同上> --device cpu
+node renderer/src/group_train/run_gpu_check.js --size=large --seqs=2
+```

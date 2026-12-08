@@ -59,5 +59,21 @@
 
     function paramCount(layout) { return layout.reduce((s, [, n]) => s + n, 0); }
 
-    return { rng, makeCorpus, batchAt, initParams, paramCount };
+    // 由 cfg 直接算出參數佈局（與 cpu-py 工作者的 init 回傳、cudaweb 的 paramList 同一順序與長度）。
+    // GPU 工作者不經過 Python，所以用這個；run_gpu_check.js 會把它與 Python 的回傳逐項對照。
+    function layoutOf(cfg) {
+        const { V, d, L, H, F } = cfg;
+        const kvH = cfg.kvH || H;
+        const hd = d / H, kd = kvH * hd;
+        const out = [['emb', V * d], ['nf', d]];
+        for (let l = 0; l < L; l++) {
+            const p = 'L' + l + '.';
+            out.push([p + 'n1', d], [p + 'n2', d], [p + 'Wq', d * d], [p + 'Wk', d * kd], [p + 'Wv', d * kd], [p + 'Wo', d * d]);
+            if (cfg.qkNorm) out.push([p + 'qn', hd], [p + 'kn', hd]);   // 與 Python 佈局相同：qn／kn 緊接 Wo
+            out.push([p + 'Wg', d * F], [p + 'Wu', d * F], [p + 'Wd', F * d]);
+        }
+        return out;
+    }
+
+    return { rng, makeCorpus, batchAt, initParams, paramCount, layoutOf };
 });
