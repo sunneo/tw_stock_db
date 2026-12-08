@@ -1,0 +1,147 @@
+{
+  "format": "fa-toolchain-slices",
+  "version": 1,
+  "package": "@yowasp/clang",
+  "package_version": "22.0.0-git20695-13",
+  "base_url": "https://raw.githubusercontent.com/sunneo/tw_stock_db/vendor-assets/vendor/clang/22.0.0-git20695-13",
+  "items": [
+    {
+      "id": "bundle.js",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 24882,
+        "sha256": "bb1f8d82e1c92622340e57412223907553203568924f6dddbe7f623a7ca679b5"
+      },
+      "decompressed": {
+        "size": 253926,
+        "sha256": "d0af4569bff0c5b50fa51916ebec3d8ec1f7e8721adadbcbb43207434e4305eb"
+      },
+      "parts": [
+        {
+          "file": "bundle.js.gz.000",
+          "size": 24882,
+          "sha256": "bb1f8d82e1c92622340e57412223907553203568924f6dddbe7f623a7ca679b5"
+        }
+      ]
+    },
+    {
+      "id": "llvm.core.wasm",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 22646446,
+        "sha256": "d3c3a743fe238a2f4e659ada15be07df28087b81905226e533c2771c98d75c8e"
+      },
+      "decompressed": {
+        "size": 74467624,
+        "sha256": "543493113384141ee3a5a0007ed1064b9bce7e2db9636d0286c601d7d2c6af60"
+      },
+      "parts": [
+        {
+          "file": "llvm.core.wasm.gz.000",
+          "size": 20971520,
+          "sha256": "d74e7fa9ad53ab1a25b8edbf8a0afaf642027d4dd7d937f4fcbb6cf7ec2fad87"
+        },
+        {
+          "file": "llvm.core.wasm.gz.001",
+          "size": 1674926,
+          "sha256": "c81b47f02627259578a60de617245b58506c668e027fe2afe1c1210e2fb820ad"
+        }
+      ]
+    },
+    {
+      "id": "llvm.core2.wasm",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 13932,
+        "sha256": "199b17c6536748be1791c29c3d910ec7de7f09979a5f8fb1ede4eee686747c76"
+      },
+      "decompressed": {
+        "size": 37626,
+        "sha256": "960c326eb9b5db7aedbc169540421587a2d3f3ff987e93d6ad5b4da43430ffd4"
+      },
+      "parts": [
+        {
+          "file": "llvm.core2.wasm.gz.000",
+          "size": 13932,
+          "sha256": "199b17c6536748be1791c29c3d910ec7de7f09979a5f8fb1ede4eee686747c76"
+        }
+      ]
+    },
+    {
+      "id": "llvm.core3.wasm",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 1599,
+        "sha256": "fc8e4d20bd790852e786be54eaac8d023d83fae52b90ae1bc0064e7063c931c0"
+      },
+      "decompressed": {
+        "size": 5458,
+        "sha256": "63680c043192abac4700bbda6a78e4c19b139fa086b1e872d1c6915d37a428a8"
+      },
+      "parts": [
+        {
+          "file": "llvm.core3.wasm.gz.000",
+          "size": 1599,
+          "sha256": "fc8e4d20bd790852e786be54eaac8d023d83fae52b90ae1bc0064e7063c931c0"
+        }
+      ]
+    },
+    {
+      "id": "llvm.core4.wasm",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 478,
+        "sha256": "f113f7c353d1b746439702007ac1d13d2c703937695d4118553b17583a270c78"
+      },
+      "decompressed": {
+        "size": 787,
+        "sha256": "f544dc9cc46f88a0f22d1b839a4fb0853dce2d6e231d880bd19754c59a5a234d"
+      },
+      "parts": [
+        {
+          "file": "llvm.core4.wasm.gz.000",
+          "size": 478,
+          "sha256": "f113f7c353d1b746439702007ac1d13d2c703937695d4118553b17583a270c78"
+        }
+      ]
+    },
+    {
+      "id": "llvm-resources.tar",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 4264344,
+        "sha256": "c272159c53288bac09d905e41556079a2a4fedc41f3771068af804e5f5615690"
+      },
+      "decompressed": {
+        "size": 29634560,
+        "sha256": "3687836b08a7412da059c8ca041610a62fd74ec7b7e04f789f95a7f7ac2a4915"
+      },
+      "parts": [
+        {
+          "file": "llvm-resources.tar.gz.000",
+          "size": 4264344,
+          "sha256": "c272159c53288bac09d905e41556079a2a4fedc41f3771068af804e5f5615690"
+        }
+      ]
+    },
+    {
+      "id": "fa-overlay.tar",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 10644,
+        "sha256": "cd8e9c92398ea500b072c53347931d64b7ae048f3e37c08ec002c30af8be448e"
+      },
+      "decompressed": {
+        "size": 54272,
+        "sha256": "580fdc7e5297c459d5ac8932334cf1e5445a7841918c6072e5e1ceefe30a7627"
+      },
+      "parts": [
+        {
+          "file": "fa-overlay.tar.gz.000",
+          "size": 10644,
+          "sha256": "cd8e9c92398ea500b072c53347931d64b7ae048f3e37c08ec002c30af8be448e"
+        }
+      ]
+    }
+  ]
+}
