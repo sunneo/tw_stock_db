@@ -38,9 +38,10 @@
   const FZ = 1, FS = 2, FC = 4, FO = 8, FALL = 15;
   // 區域變數編號：0..7 是 EAX..EDI，8..11 是 ZF SF CF OF，之後是暫存。
   const ZF = 8, SF = 9, CF = 10, OF = 11;
-  const A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, CUR = 18, RES = 19, NLOCALS = 20;
+  const A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, CUR = 18, RES = 19, FL = 20, NLOCALS = 21;   // FL：燃料（非共享記憶體時放在區域變數）
   const ESP = 4;
   const MAX_CBLOCKS = 32;
+  const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
   const CHAIN_LIMIT = 200;
 
   // 條件讀取哪些旗標（jcc 的 cc）
@@ -73,6 +74,7 @@
   function collect(cpu, entry) {
     const blocks = new Map();
     const queue = [entry];
+    let ninstr = 0;
     while (queue.length) {
       const e = queue.shift();
       if (blocks.has(e)) continue;
@@ -80,6 +82,8 @@
       let sc;
       try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
       catch (err) { if (e === entry) throw err; continue; }
+      if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) continue;   // 位元組／指令上限：超過就視為區域外
+      ninstr += sc.instrs.length;
       blocks.set(e, sc);
       for (const s of successorsOf(sc)) if (!blocks.has(s)) queue.push(s);
     }
@@ -116,6 +120,34 @@
     const S = o.stateAddr;
     const chain = !!o.chain;
     const DEPTH = S + 52;   // 狀態區 slot 13：串接深度
+    const FUEL = S + 56;    // 狀態區 slot 14：燃料／停止旗標（與 x86_subset.js 的 FUEL_SLOT 相同）
+    const shared = !!o.shared;
+    const floor = o.stackFloor >>> 0;
+
+    // 燃料：每次回邊扣 1；扣完（≤0）或被要求停止，就把 resume 寫進 RES 並跳出到分派器。
+    // 狀態全部在區域變數裡，離開前會寫回，所以分派器拿到的是完整、可續跑的狀態。
+    // brDepth：在 if 本體裡要跳到 block 的深度。共享記憶體用原子的 rmw.sub（停止值不會被覆蓋）。
+    const fuelCheck = (resume, brDepth) => {
+      if (shared) {
+        emit(op.i32_const(FUEL)); emit(op.i32_const(1)); emit(op.i32_atomic_rmw_sub(0));   // 回傳舊值
+        emit(op.i32_const(2)); emit(op.i32_lt_s);                                          // 舊值 < 2 ⇔ 新值 < 1（即 ≤ 0）
+      } else {
+        // 非共享：燃料在區域變數 FL 裡扣（沒有其他執行緒會寫它），離開時才寫回狀態區
+        emit(op.local_get(FL)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(FL));
+        emit(op.local_get(FL)); emit(op.i32_const(1)); emit(op.i32_lt_s);   // 新值 < 1
+      }
+      emit(op.if_void);
+      resume();
+      emit(op.br(brDepth));
+      emit(op.end);
+    };
+    // 讀燃料（給 epilogue 判斷是否要停）
+    const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
+    // 堆疊下限：ESP 低於 floor 就 trap（呼叫端轉成「堆疊溢位」的明確錯誤），不會默默寫到記憶體之外
+    const stackCheck = () => {
+      emit(op.local_get(ESP)); emit(op.i32_const(floor)); emit(op.i32_lt_u);
+      emit(op.if_void); emit(op.unreachable); emit(op.end);
+    };
 
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
     const nodes = [];
@@ -197,7 +229,7 @@
         case 'load': emit(op.local_get(ins.base)); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
         case 'store': emit(op.local_get(ins.base)); emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
         case 'push':
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
           emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
           return;
         case 'pop':
@@ -237,9 +269,12 @@
 
     // ---- 進入 ----
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
+    if (!shared) { emit(op.i32_const(FUEL)); emit(op.i32_load(0)); emit(op.local_set(FL)); }
     emit(op.i32_const(entry)); emit(op.local_set(CUR));
     emit(op.block);
     emit(op.loop);
+    // 外層迴圈頭（每次分派）：燃料；離開時 CUR 就是還沒開始執行的下一個區塊，可以續跑
+    fuelCheck(() => { emit(op.local_get(CUR)); emit(op.local_set(RES)); }, 2);
 
     // ---- 分派：每個內部區塊一個 if；本體的每條路徑最後都是 br（回 loop 或離開 block）----
     for (const [eip, sc] of blocks) {
@@ -248,7 +283,11 @@
       const last = sc.instrs.length - 1;
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
-      if (selfLoop) emit(op.loop);
+      if (selfLoop) {
+        emit(op.loop);
+        // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
+        fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4);
+      }
       sc.instrs.forEach((ins, p) => {
         const i = s0 + p;
         const need = liveOut[i] & writes[i];
@@ -262,14 +301,14 @@
             emit(op.br(1));
             return;
           case 'call':
-            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
             emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
             emit(op.br(1));
             return;
           case 'calli':
             emit(op.local_get(ins.s)); emit(op.local_set(NEXT));   // 先讀目標（暫存器可能就是 esp）
-            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
             emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.local_get(NEXT)); emit(op.local_set(CUR));
             emit(op.br(1));
@@ -317,11 +356,14 @@
 
     // ---- 寫回狀態區 ----
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
+    if (!shared) { emit(op.i32_const(FUEL)); emit(op.local_get(FL)); emit(op.i32_store(0)); }
 
     // ---- 離開：系統呼叫直接回分派器；其他走返回快取 ----
     emit(op.local_get(RES)); emit(op.local_set(NEXT));
     if (chain) {
+      // 系統呼叫、或燃料已用完／被要求停止：直接回分派器（不再往下串接）
       emit(op.i32_const(S + 48)); emit(op.i32_load(0));
+      loadFuel(); emit(op.i32_const(1)); emit(op.i32_lt_s); emit(op.i32_or);
       emit(op.if_i32);
       emit(op.local_get(RES));
       emit(op.else);
@@ -333,7 +375,7 @@
     emit(op.ret);
 
     return E.buildBlockModule({
-      minPages: o.minPages, nLocals: NLOCALS, body,
+      minPages: o.minPages, nLocals: NLOCALS, body, shared,
       tableMin: chain ? o.tableLength() : undefined,
     });
   }
@@ -345,6 +387,7 @@
       const chain = !!cpu.table;
       const bytes = translate(blocks, eip, {
         stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase,
+        shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
       });
       const mod = new WebAssembly.Module(bytes);

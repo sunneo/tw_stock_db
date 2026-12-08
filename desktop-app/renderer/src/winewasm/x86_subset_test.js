@@ -23,7 +23,8 @@ function prep(cpu, regs) {
   for (let i = 8; i < 12; i++) cpu.S[i] = 0;
   cpu.dv.setUint32(ESP0, X.HALT, true);
 }
-function stateOf(cpu) { return Array.from(cpu.S); }
+// 狀態比對：不含燃料槽（slot 14）——它是計數器，直譯與翻譯扣的時機不同（見 x86_subset.js 的 FUEL_SLOT）
+function stateOf(cpu) { const a = Array.from(cpu.S); a[14] = 0; return a; }
 // 比對用的記憶體視窗（程式、資料、堆疊）
 function windowOf(cpu) { return Array.from(new Uint8Array(cpu.buf, 0x0f00, 0x9000 - 0x0f00)); }
 

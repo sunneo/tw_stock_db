@@ -92,7 +92,9 @@ const tb = new TextDecoder().decode(b.stdout);
 check(tb === text, 'JIT 的輸出與直譯相同');
 check(b.exitCode === a.exitCode, 'JIT 的結束碼與直譯相同');
 check(logStr(b.log) === logStr(a.log), 'JIT 的系統呼叫序列與直譯相同');
-check(JSON.stringify(Array.from(a.cpu.S)) === JSON.stringify(Array.from(b.cpu.S)), 'JIT 的 CPU 狀態與直譯相同');
+// 不含燃料槽（slot 14）：它是計數器，直譯與翻譯扣的時機不同
+const noFuel = (cpu) => { const x = Array.from(cpu.S); x[14] = 0; return x; };
+check(JSON.stringify(noFuel(a.cpu)) === JSON.stringify(noFuel(b.cpu)), 'JIT 的 CPU 狀態與直譯相同');
 check(b.cpu.stats.compiled >= 1 && b.cpu.stats.jitCalls >= 1, 'JIT 確實有編譯並被呼叫');
 
 // 4. 錯誤的 ELF 要丟錯，不默默跑

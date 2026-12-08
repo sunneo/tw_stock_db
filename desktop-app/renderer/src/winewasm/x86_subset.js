@@ -27,6 +27,18 @@
   const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
+  // 燃料與停止旗標（狀態區 slot 14）：每個迴圈回邊、每條直譯指令扣 1；≤0 就帶著完整狀態回分派器。
+  // 外部要求停止時寫入 STOP_VAL（遠小於 STOP_THRESH），分派器看到就停下來，與用完額度分開回報。
+  const FUEL_SLOT = 14;
+  const STOP_VAL = -0x40000000;
+  const STOP_THRESH = -0x20000000;
+  const DEFAULT_STACK_FLOOR = 0x8000;   // 客體堆疊的下限：ESP 不得低於此位址（否則是明確的堆疊溢位錯誤）
+  const MAX_CACHE_ENTRIES = 65536;      // 解碼快取與命中計數的上限（超過就清空）
+
+  // 客體層級的錯誤（堆疊溢位、越界、無效位址、被要求停止）。訊息說明原因。
+  class GuestFault extends Error {
+    constructor(msg) { super(msg); this.name = 'GuestFault'; }
+  }
 
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
 
@@ -144,7 +156,14 @@
       const memBytes = opts.memBytes || (1 << 20);
       if (memBytes % 65536 !== 0 || memBytes < 65536 * 2) throw new Error('memBytes must be a multiple of 64KiB (>= 128KiB)');
       this.memBytes = memBytes;
-      this.memory = opts.memory || new WebAssembly.Memory({ initial: memBytes / 65536 });
+      // shared：記憶體是 SharedArrayBuffer，另一個執行緒（Worker）可以寫停止旗標；需要跨來源隔離的環境。
+      this.shared = !!opts.shared;
+      this.memory = opts.memory || new WebAssembly.Memory(this.shared
+        ? { initial: memBytes / 65536, maximum: memBytes / 65536, shared: true }
+        : { initial: memBytes / 65536 });
+      this.stackFloor = opts.stackFloor !== undefined ? opts.stackFloor : DEFAULT_STACK_FLOOR;
+      this.maxCompiled = opts.maxCompiled || 2048;          // 翻譯快取（複合區塊）上限；超過就清空重來
+      this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
       this.stateBase = memBytes - STATE_BYTES;
@@ -153,6 +172,8 @@
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
       this.dcache = new Map();
+      this.compileCount = new Map();   // eip → 翻過幾次（只增不減；超過上限就永遠交給直譯）
+      this.lastEip = 0;
       this.hits = new Map();
       this.blocks = new Map();   // eip → 編好的 wasm 函式（null＝翻不了）
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
@@ -187,7 +208,13 @@
 
     decodeAt(eip) {
       let ins = this.dcache.get(eip);
-      if (ins === undefined) { ins = decode(this.dv, eip); this.dcache.set(eip, ins); }
+      if (ins === undefined) {
+        // 位址必須在客體 RAM 之內（最長一條指令 15 位元組，且不能進到狀態區／快取區）
+        if (eip < 0 || eip + 16 > this.cacheBase) throw new GuestFault('eip ' + hex(eip) + ' is outside guest RAM');
+        ins = decode(this.dv, eip);
+        if (this.dcache.size >= MAX_CACHE_ENTRIES) this.dcache.clear();
+        this.dcache.set(eip, ins);
+      }
       return ins;
     }
 
@@ -199,6 +226,9 @@
     push32(v) {
       const S = this.S;
       const sp = (S[4] - 4) | 0;
+      if ((sp >>> 0) < this.stackFloor) {
+        throw new GuestFault('guest stack overflow: esp would be ' + hex(sp >>> 0) + ', below the stack floor ' + hex(this.stackFloor) + ' (recursion too deep)');
+      }
       this.dv.setInt32(this.checkAddr(sp >>> 0), v, true);
       S[4] = sp;
     }
@@ -253,6 +283,15 @@
 
     tryCompile(eip) {
       const t0 = Date.now();
+      // 同一進入點翻太多次（例如自我修改碼或反覆清空）就永遠交給直譯，不會無限重翻
+      const n = (this.compileCount.get(eip) || 0) + 1;
+      this.compileCount.set(eip, n);
+      if (n > this.maxCompilesPerEip) {
+        this.blocks.set(eip, null);
+        this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + this.maxCompilesPerEip + ')' });
+        return;
+      }
+      if (this.blocks.size >= this.maxCompiled) this.flushCache();
       try {
         const factory = this.jitFactory;
         if (!factory) throw new Error('no jit factory');
@@ -266,26 +305,83 @@
       this.stats.compileMs += Date.now() - t0;
     }
 
-    // 執行到 HALT 為止，回傳最後的 eip。
-    run(eip) {
-      eip = eip >>> 0;
-      this.S[13] = 0;   // 串接深度（slot 13）：每次執行從 0 開始
-      while (eip !== HALT) {
-        const f = this.blocks.get(eip);
-        if (f) {
-          this.stats.jitCalls++;
-          eip = f() >>> 0;
-        } else {
-          if (f === undefined && this.jit) {
-            const n = (this.hits.get(eip) || 0) + 1;
-            this.hits.set(eip, n);
-            if (n >= this.threshold) { this.tryCompile(eip); continue; }
-          }
-          eip = this.step(eip);
-        }
-        if (this.S[12] !== 0) eip = this.trap(eip);
+    // 把 wasm 的 trap／越界轉成明確的客體錯誤（附近的 eip）。其他錯誤原樣丟出。
+    mapError(e, eip) {
+      if (e instanceof GuestFault) return e;
+      if (e instanceof WebAssembly.RuntimeError) {
+        const m = String(e.message || e);
+        if (/unreachable/.test(m)) return new GuestFault('guest stack overflow in compiled code (near eip ' + hex(eip) + ')');
+        if (/out of bounds/.test(m)) return new GuestFault('guest memory access out of bounds (near eip ' + hex(eip) + ')');
+        return new GuestFault('wasm trap: ' + m + ' (near eip ' + hex(eip) + ')');
       }
-      return eip;
+      return e;
+    }
+
+    // 有燃料的執行：最多用 budget 單位（迴圈回邊、直譯指令），用完或被要求停止就回傳，狀態完整、可以續跑。
+    // 回傳 { eip, reason }：reason 為 'halt'（到 HALT）、'budget'（額度用完）、'stopped'（外部要求停止）。
+    runSlice(eip, budget) {
+      eip = eip >>> 0;
+      const S = this.S;
+      const b = budget === undefined || budget === Infinity ? 0x3fffffff : Math.min(budget, 0x3fffffff);
+      // 設定額度，但不蓋掉另一個執行緒剛寫入的停止要求（CAS）
+      for (;;) {
+        const cur = Atomics.load(S, FUEL_SLOT);
+        if (cur < STOP_THRESH) return { eip, reason: 'stopped' };
+        if (Atomics.compareExchange(S, FUEL_SLOT, cur, b) === cur) break;
+      }
+      S[13] = 0;   // 串接深度（slot 13）：每次切片從 0 開始（分派器層級沒有 wasm 框架）
+      for (;;) {
+        if (eip === HALT) return { eip, reason: 'halt' };
+        const fuel = Atomics.load(S, FUEL_SLOT);
+        if (fuel <= 0) return { eip, reason: fuel < STOP_THRESH ? 'stopped' : 'budget' };
+        this.lastEip = eip;
+        const f = this.blocks.get(eip);
+        try {
+          if (f) {
+            this.stats.jitCalls++;
+            eip = f() >>> 0;
+          } else {
+            if (f === undefined && this.jit) {
+              const n = (this.hits.get(eip) || 0) + 1;
+              if (this.hits.size >= MAX_CACHE_ENTRIES) this.hits.clear();
+              this.hits.set(eip, n);
+              if (n >= this.threshold) { this.tryCompile(eip); continue; }
+            }
+            Atomics.sub(S, FUEL_SLOT, 1);
+            eip = this.step(eip);
+          }
+        } catch (e) {
+          throw this.mapError(e, eip);
+        }
+        if (S[12] !== 0) eip = this.trap(eip);
+      }
+    }
+
+    // 外部要求停止（例如 Worker 之外的 Ctrl+C）：寫入停止值；正在跑的 wasm 在下一個迴圈回邊就會停。
+    requestStop() {
+      Atomics.store(this.S, FUEL_SLOT, STOP_VAL);
+    }
+
+    // 執行到 HALT 為止，回傳最後的 eip。被要求停止時丟出 GuestFault（不會無限迴圈）。
+    run(eip) {
+      for (;;) {
+        const r = this.runSlice(eip, 0x3fffffff);
+        if (r.reason === 'halt') return r.eip;
+        if (r.reason === 'stopped') throw new GuestFault('guest stopped by request at eip ' + hex(r.eip));
+        eip = r.eip;
+      }
+    }
+
+    // 丟掉所有翻譯結果（表、快取區、命中計數）。下次遇到熱區塊會重新翻。
+    flushCache() {
+      this.blocks.clear();
+      this.hits.clear();
+      this.stats.flushes = (this.stats.flushes || 0) + 1;
+      if (this.table) {
+        for (let i = 0; i < this.slotIdx.size; i++) this.table.set(i, null);
+        this.slotIdx.clear();
+      }
+      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
 
     trap(eip) {
@@ -297,5 +393,5 @@
     }
   }
 
-  return { HALT, STATE_BYTES, MAX_BLOCK, decode, scanBlock, condJS, setFlagsJS, X86Cpu, hex };
+  return { HALT, STATE_BYTES, MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR, GuestFault, decode, scanBlock, condJS, setFlagsJS, X86Cpu, hex };
 }));

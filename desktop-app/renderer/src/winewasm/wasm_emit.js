@@ -54,6 +54,9 @@
     i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73], i32_shl: [0x74],
     select: [0x1b],
     loop: [0x03, 0x40],           // loop（無回傳型別）
+    // 原子操作（只用在共享記憶體的燃料／停止旗標上）：i32.atomic.load、i32.atomic.rmw.sub
+    i32_atomic_load: (offset) => [0xfe, 0x10].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_sub: (offset) => [0xfe, 0x1e].concat(uleb(2), uleb(offset >>> 0)),
     block: [0x02, 0x40],          // block（無回傳型別）
     if_void: [0x04, 0x40],        // if（無回傳型別）
     end: [0x0b],
@@ -80,7 +83,10 @@
 
     const typeSec = section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
     // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）
-    const imports = [].concat(str('env'), str('mem'), [0x02, 0x00], uleb(minPages));
+    // 共享記憶體（opts.shared）：限制旗標 0x03（有上限，且是 shared），上限 = 下限
+    const imports = opts.shared
+      ? [].concat(str('env'), str('mem'), [0x02, 0x03], uleb(minPages), uleb(minPages))
+      : [].concat(str('env'), str('mem'), [0x02, 0x00], uleb(minPages));
     let nImports = 1;
     if (opts.tableMin !== undefined) {
       imports.push(...str('env'), ...str('tbl'), 0x01, 0x70, 0x00, ...uleb(opts.tableMin >>> 0));
