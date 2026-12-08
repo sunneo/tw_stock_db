@@ -152410,51 +152410,135 @@ ${sourceTool.handlerScript}
     }
 
     // clang／clang++／cc／c++：用 @yowasp/clang 在模擬器內編譯，目標 wasm32-wasip1（沒有 -c／-S／-E 時連結 wasm，加 --allow-undefined 與 --export-table）。
-    // 限制：來源只收文字檔（.c .cc .cpp .cxx .h .hpp .ll）；-I 目錄的標頭還沒有放進虛擬檔案系統（第 2 步處理 /usr 的 include/lib）。
+    // /usr：第一次用到時把 clang 的 include（標頭）與 lib/wasm32-wasip1（函式庫）、share 裝進模擬器的 /usr，讓 ls／cat 看得到；編譯器本身用套件內建的同一份 sysroot。
+    // 使用者自己的標頭：-I 指到的沙盒目錄（不在 /usr 下）整個收進虛擬檔案系統；來源檔以路徑樹送進去（支援子目錄 include）。
+    // 限制：/usr 底下使用者自己加的檔案不會進編譯器（套件的 /usr 會蓋掉）；-l／-L 只認套件內建的函式庫；符號連結不裝進沙盒。
+    _mkdirpFs(fsStore, absDir) {
+        let cur = '';
+        for (const p of absDir.split('/').filter(Boolean)) {
+            cur += '/' + p;
+            try { fsStore.mkdirSync(cur, { uid: 0, gid: 0, mode: 0o755 }); } catch (_) { /* 已存在 */ }
+        }
+    }
+    // 解析 ustar（含 pax 的 path 覆寫）；回傳 [{ name, type, data }]
+    _clangTarEntries(buf) {
+        const dec = new TextDecoder();
+        const str = (o, n) => { let e = o; while (e < o + n && buf[e] !== 0) e++; return dec.decode(buf.subarray(o, e)); };
+        const oct = (o, n) => { const s = str(o, n).trim(); return s ? parseInt(s, 8) : 0; };
+        const out = []; let off = 0; let paxPath = null;
+        while (off + 512 <= buf.length && buf[off] !== 0) {
+            let name = str(off, 100);
+            const size = oct(off + 124, 12);
+            const t = buf[off + 156];
+            const type = t === 0 ? '0' : String.fromCharCode(t);
+            if (str(off + 257, 6).startsWith('ustar')) { const prefix = str(off + 345, 155); if (prefix) name = prefix + '/' + name; }
+            const data = buf.subarray(off + 512, off + 512 + size);
+            off += 512 + Math.ceil(size / 512) * 512;
+            if (type === 'x') { const m = /(?:^|\n)\d+ path=([^\n]*)/.exec(dec.decode(data)); if (m) paxPath = m[1]; continue; }
+            if (type === 'g') continue;
+            if (paxPath) { name = paxPath; paxPath = null; }
+            out.push({ name: name.replace(/^\.\//, '').replace(/\/$/, ''), type, data });
+        }
+        return out;
+    }
+    // 把套件的 include／lib／share 裝進沙盒的 /usr（只裝一次；標記檔記下套件版本）
+    async _clangInstallSysroot(session, fsStore, write) {
+        const marker = '/usr/share/fa-clang-sysroot';
+        const tag = this._clangCacheName();
+        try { if (new TextDecoder().decode(this._terminalSandboxFileBytes(fsStore, marker)) === tag) return; } catch (_) { /* 還沒裝 */ }
+        const cache = await caches.open(this._clangCacheName());
+        const tarResp = await cache.match(this._clangBase() + 'llvm-resources.tar');
+        if (!tarResp) return;
+        write('\x1b[2m安裝 clang 的標頭與函式庫到 /usr（include、lib/wasm32-wasip1、share）…\x1b[0m\r\n');
+        const buf = new Uint8Array(await tarResp.arrayBuffer());
+        let n = 0;
+        for (const e of this._clangTarEntries(buf)) {
+            const keep = e.name === 'include' || e.name.startsWith('include/') || e.name === 'lib/wasm32-wasip1' || e.name.startsWith('lib/wasm32-wasip1/') || e.name === 'share' || e.name.startsWith('share/');
+            if (!keep) continue;
+            const abs = '/usr/' + e.name;
+            if (e.type === '5') { this._mkdirpFs(fsStore, abs); continue; }
+            if (e.type !== '0') continue;
+            this._mkdirpFs(fsStore, abs.slice(0, abs.lastIndexOf('/')));
+            this._writeBytesToTerminalFs(fsStore, abs, e.data);
+            n++;
+        }
+        this._mkdirpFs(fsStore, '/usr/share');
+        this._writeBytesToTerminalFs(fsStore, marker, new TextEncoder().encode(tag));
+        write('\x1b[2m已安裝 ' + n + ' 個檔案到 /usr\x1b[0m\r\n');
+    }
+    // 把沙盒目錄裡的標頭與原始碼收進路徑樹（只收文字類與標頭；/usr 底下略過，套件已有）
+    _clangAddTree(fsStore, tree, absPath, bytes) {
+        const parts = absPath.replace(/^\/+/, '').split('/').filter(Boolean);
+        let node = tree;
+        for (let i = 0; i < parts.length - 1; i++) { node[parts[i]] = node[parts[i]] || {}; node = node[parts[i]]; }
+        node[parts[parts.length - 1]] = bytes;
+    }
+    _clangAddDirTree(fsStore, tree, absDir) {
+        if (absDir === '/usr' || absDir.startsWith('/usr/')) return;
+        let names = [];
+        try { names = fsStore.readdirSync(absDir); } catch (_) { return; }
+        for (const name of names) {
+            if (name.startsWith('.')) continue;
+            const child = absDir.replace(/\/$/, '') + '/' + name;
+            if (this._terminalIsDir(fsStore, child)) { this._clangAddDirTree(fsStore, tree, child); continue; }
+            if (!/\.(h|hh|hpp|hxx|inc|def|inl|ipp|tcc|c|cc|cpp|cxx)$/i.test(name)) continue;
+            this._clangAddTree(fsStore, tree, child, this._terminalSandboxFileBytes(fsStore, child));
+        }
+    }
+
     async _terminalTryClang(session, cmdName, argsText) {
         const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
         const fail = (msg, code = 1) => { write(msg); this._terminalSetExit(session, code); return code; };
         const toks = this._terminalTokenizeArgs(argsText);
-        const WITH_ARG = new Set(['-I', '-D', '-U', '-L', '-isystem', '-include', '-MF', '-MT']);
-        let out = 'a.out'; const flags = []; const srcs = [];
-        for (let i = 0; i < toks.length; i++) {
-            const t = toks[i];
-            if (t === '-o') out = toks[++i] || out;
-            else if (t.startsWith('-o') && t.length > 2) out = t.slice(2);
-            else if (WITH_ARG.has(t)) { flags.push(t); if (i + 1 < toks.length) flags.push(toks[++i]); }
-            else if (t.startsWith('-')) flags.push(t);
-            else srcs.push(t);
-        }
-        if (!srcs.length) return fail(cmdName + ': fatal error: no input files\r\n');
+        const WITH_ARG = new Set(['-D', '-U', '-L', '-include', '-MF', '-MT']);
+        const INC_ARG = new Set(['-I', '-isystem', '-iquote']);
         let rt;
         try { rt = await this._clangEnsure((m) => write('\x1b[2m' + m + '\x1b[0m\r\n')); }
         catch (e) { return fail(cmdName + ': clang 套件載入失敗：' + (e && e.message ? e.message : String(e)) + '\r\n'); }
         const fsStore = await this._ensureTerminalFsStore(session, await this._terminalLoadRuntime(session, 'shell 執行環境', !!this._bashWasmRuntime, () => this._ensureBashWasmLoaded()));
+        try { await this._clangInstallSysroot(session, fsStore, write); }
+        catch (e) { write('\x1b[33m' + cmdName + ': 無法把標頭裝進 /usr：' + (e && e.message ? e.message : String(e)) + '\x1b[0m\r\n'); }
         const abs = (p) => this._terminalResolvePath(session.cwd, p);
-        const files = {}; const names = [];
-        for (const s of srcs) {
-            if (!/\.(c|cc|cpp|cxx|h|hpp|ll)$/i.test(s)) return fail(cmdName + ': ' + s + ': 目前只支援文字原始碼（.c .cc .cpp .cxx .h .hpp .ll）\r\n');
+        const norm = (p) => { const o = []; for (const seg of p.split('/')) { if (!seg || seg === '.') continue; if (seg === '..') o.pop(); else o.push(seg); } return '/' + o.join('/'); };
+        const rel = (p) => norm(abs(p)).replace(/^\/+/, '');
+        // 旗標與 -I 目錄：-I 的值改成樹內的相對路徑（虛擬檔案系統的根就是沙盒的 /）
+        let out = 'a.out';
+        const flagsOut = []; const srcs2 = []; const incDirs = [];
+        for (let i = 0; i < toks.length; i++) {
+            const t = toks[i];
+            if (t === '-o') out = toks[++i] || out;
+            else if (t.startsWith('-o') && t.length > 2) out = t.slice(2);
+            else if (INC_ARG.has(t)) { const d = toks[++i] || '.'; incDirs.push(d); flagsOut.push(t, rel(d)); }
+            else if (t.startsWith('-I') && t.length > 2) { incDirs.push(t.slice(2)); flagsOut.push('-I' + rel(t.slice(2))); }
+            else if (WITH_ARG.has(t)) { flagsOut.push(t); if (i + 1 < toks.length) flagsOut.push(toks[++i]); }
+            else if (t.startsWith('-')) flagsOut.push(t);
+            else srcs2.push(t);
+        }
+        if (!srcs2.length) return fail(cmdName + ': fatal error: no input files\r\n');
+        // 路徑樹：來源檔與 -I 目錄裡的標頭
+        const tree = {};
+        const argsOut = [];
+        for (const s of srcs2) {
             let bytes;
             try { bytes = this._terminalSandboxFileBytes(fsStore, abs(s)); }
             catch (_) { return fail(cmdName + ': ' + s + ': 找不到這個檔案（目前目錄 ' + session.cwd + '）\r\n'); }
-            const base = s.split('/').pop();
-            const key = (files[base] !== undefined ? names.length + '_' : '') + base;
-            files[key] = new TextDecoder().decode(bytes);
-            names.push(key);
+            this._clangAddTree(fsStore, tree, norm(abs(s)), bytes);
+            argsOut.push(rel(s));
         }
+        for (const d of incDirs) this._clangAddDirTree(fsStore, tree, norm(abs(d)));
         const isCxx = cmdName === 'clang++' || cmdName === 'c++';
-        const compileOnly = flags.some((f) => f === '-c' || f === '-S' || f === '-E');
+        const compileOnly = flagsOut.some((f) => f === '-c' || f === '-S' || f === '-E');
         const outKey = 'out';
         const args = [isCxx ? 'clang++' : 'clang'];
-        if (!flags.some((f) => f.startsWith('--target'))) args.push('--target=wasm32-wasip1');
-        args.push(...flags, ...names, '-o', outKey);
+        if (!flagsOut.some((f) => f && f.startsWith('--target'))) args.push('--target=wasm32-wasip1');
+        args.push(...flagsOut.filter((f) => f !== null && f !== undefined), ...argsOut, '-o', outKey);
         if (!compileOnly) args.push('-Wl,--allow-undefined', '-Wl,--export-table');
         // clang 的診斷（stdout／stderr）經 options 收回來，寫進終端機（不然錯誤只會出現在主控台）
         const diag = []; const dec = new TextDecoder();
         const sink = (chunk) => { if (chunk) diag.push(dec.decode(chunk, { stream: true })); };
         const flush = () => { const t = diag.join(''); diag.length = 0; if (t) write(t); };
         let res;
-        try { res = await rt.runClang(args, files, { stdout: sink, stderr: sink }); }
+        try { res = await rt.runClang(args, tree, { stdout: sink, stderr: sink }); }
         catch (e) { flush(); return fail(cmdName + ': ' + (e && e.message ? e.message : String(e)) + '\r\n'); }
         flush();
         const bytes = res && res[outKey];
