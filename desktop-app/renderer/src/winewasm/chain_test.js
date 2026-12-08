@@ -46,11 +46,11 @@ for (const N of [1, 2, 37, 1000, 5000]) {
   check(bj.S[0] === ai.S[0], 'N=' + N + ': JIT 結果＝直譯');
   check(Array.from(bj.S.slice(0, 12)).join() === Array.from(ai.S.slice(0, 12)).join(), 'N=' + N + ': CPU 狀態一致');
   if (N >= 37) {
-    // 兩個區塊都必須已經進了串接表，而且確實是 wasm 函式
-    const s1 = bj.slotIdx.get(L1), s2 = bj.slotIdx.get(L2);
-    check(s1 !== undefined && s2 !== undefined, 'N=' + N + ': L1、L2 都有表索引');
-    check(bj.table.get(s1) !== null && bj.table.get(s2) !== null, 'N=' + N + ': L1、L2 都已發佈到串接表');
-    check(bj.stats.compiled >= 2, 'N=' + N + ': 有編譯兩個區塊');
+    // B2：L2 與 L1 合成同一個複合函式，只有進入點 L1 發佈到串接表；L2 沒有獨立的表項
+    const s0 = bj.slotIdx.get(0x1000);   // 程式起點 PROG 是唯一的進入點
+    check(s0 !== undefined && bj.table.get(s0) !== null, 'N=' + N + ': PROG 已發佈到串接表（複合函式）');
+    check(!bj.slotIdx.has(L1) && !bj.slotIdx.has(L2), 'N=' + N + ': L1、L2 併入複合函式，沒有獨立的表項');
+    check(bj.stats.compiled >= 1, 'N=' + N + ': 有編譯複合區塊');
   }
 }
 

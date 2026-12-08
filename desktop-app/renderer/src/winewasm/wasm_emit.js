@@ -54,6 +54,8 @@
     i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73], i32_shl: [0x74],
     select: [0x1b],
     loop: [0x03, 0x40],           // loop（無回傳型別）
+    block: [0x02, 0x40],          // block（無回傳型別）
+    if_void: [0x04, 0x40],        // if（無回傳型別）
     end: [0x0b],
     br: (l) => [0x0c].concat(uleb(l)),
     br_if: (l) => [0x0d].concat(uleb(l)),

@@ -1,15 +1,27 @@
-// 熱基本區塊 → WebAssembly 函式（L-M2 原型）。
+// 複合區塊 → WebAssembly 函式（B2）。
 //
-// 形狀：進入時把 CPU 狀態（EAX..EDI、ZF SF CF OF）從客體記憶體的狀態區讀進 wasm 區域變數；
-// 區塊本體放在一個 loop 裡；區塊末端是跳回自己（迴圈）就用 br_if 留在 wasm 裡迴圈，
-// 否則離開 loop，把狀態寫回狀態區，回傳下一個 eip（用 select 選跳躍目標或順序的下一條）。
-// call 與 ret 也在區塊末端：call 把返回位址壓進客體堆疊後回傳目標；ret 從客體堆疊彈出位址。
-// 串接（B1）：靜態目標直接 call_indirect 過去。動態目標（B3）：ret 與 call 暫存器先查返回快取（直接映射，見 x86_subset.js 的 cacheBase），
-// 命中才 call_indirect；未命中、位址被改寫、或深度超過 CHAIN_LIMIT，都回分派器。快取只影響速度，不影響結果。
+// 一個進入點（eip）對應一個 wasm 函式。從進入點出發，沿著靜態可達的基本區塊（jcc／jmp 的目標與 fall-through、
+// call 的目標與返回點）合成同一個函式，最多 MAX_CBLOCKS 個區塊；超過的目標視為「區域外」。
+//
+// 形狀：
+//   進入：8 個暫存器與 4 個旗標從狀態區讀進 wasm 區域變數；CUR = 進入點。
+//   block（離開）
+//     loop（分派）：對每個內部區塊 `if (CUR == start) { 本體 ; 設定 CUR ; br 回 loop }`。
+//       區塊內的跳躍（jcc／jmp／call／ret／間接 call）只是改 CUR 再回 loop：不寫回狀態、不做 wasm 呼叫。
+//       CUR 不是內部區塊的起點 → 離開 loop，RES = CUR，離開 block。
+//   寫回：暫存器與旗標寫回狀態區。
+//   離開點：若是系統呼叫（S[12] ≠ 0）直接回傳 RES，讓分派器去處理中斷；否則用 B3 的返回快取（dynChain）
+//     查 RES：命中就 call_indirect 到對應的複合函式，未命中或太深才回分派器。
+//
+// 返回與遞迴：call 把返回位址壓進客體堆疊、改 CUR；ret 從堆疊讀出位址、改 CUR。返回點若也在本複合函式內，
+// 就直接在 loop 裡接續（fib 的整段遞迴因此都不離開 wasm 函式）；返回點不在本函式內，才離開，交給 B3 返回表。
+// 間接 call（FF /2）的目標是動態的：同樣先在 loop 裡比對，比對不到就離開。
+//
+// 旗標活性分析：先在指令圖上做反向資料流（離開點與不確定的目標視為「所有旗標都活」），每個算術指令只計算
+// 之後真的會被讀到（或離開時需要）的旗標。
 //
 // 限制（照實寫）：
-//   - 客體記憶體只用 wasm 線性記憶體的邊界檢查（越界會 trap），沒有直譯器那種 stateBase 檢查。
-//   - 旗標每次區塊結束都全寫回，沒有活性分析。
+//   - 客體記憶體只用 wasm 線性記憶體的邊界檢查（越界會 trap），沒有直譯器那種 checkAddr 檢查。
 //   - 不處理自我修改碼：解碼快取與翻譯結果都不會失效。
 //   - 同步 WebAssembly.Module 在瀏覽器主執行緒有大小限制；node 測試用同步版本，正式接到瀏覽器要改成 WebAssembly.compile。
 (function (root, factory) {
@@ -22,42 +34,190 @@
   'use strict';
   const op = E.op;
 
+  // 旗標位元（活性分析用）
+  const FZ = 1, FS = 2, FC = 4, FO = 8, FALL = 15;
   // 區域變數編號：0..7 是 EAX..EDI，8..11 是 ZF SF CF OF，之後是暫存。
-  const ZF = 8, SF = 9, CF = 10, OF = 11, A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, NLOCALS = 18;
+  const ZF = 8, SF = 9, CF = 10, OF = 11;
+  const A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, CUR = 18, RES = 19, NLOCALS = 20;
   const ESP = 4;
+  const MAX_CBLOCKS = 32;
+  const CHAIN_LIMIT = 200;
 
-  function translate(block, o) {
+  // 條件讀取哪些旗標（jcc 的 cc）
+  function condFlags(cc) {
+    switch (cc) {
+      case -1: return 0;
+      case 0: case 1: return FO;
+      case 2: case 3: return FC;
+      case 4: case 5: return FZ;
+      case 6: case 7: return FC | FZ;
+      case 8: case 9: return FS;
+      case 12: case 13: return FS | FO;
+      case 14: case 15: return FZ | FS | FO;
+      default: throw new Error('translate: bad cc ' + cc);
+    }
+  }
+
+  // 區塊的靜態後繼（進入點的候選）。call 的返回點也收進來，讓 ret 能在本函式內接續。
+  function successorsOf(sc) {
+    const last = sc.instrs[sc.instrs.length - 1];
+    switch (sc.end) {
+      case 'jcc': return last.cc === -1 ? [last.target] : [last.target, sc.fall];
+      case 'call': return [last.target, sc.fall];
+      case 'calli': case 'limit': return [sc.fall];
+      default: return [];   // ret、int
+    }
+  }
+
+  // 從進入點收集內部區塊（BFS，進入點在最前）。非進入點的區塊若解碼失敗就排除（視為區域外）。
+  function collect(cpu, entry) {
+    const blocks = new Map();
+    const queue = [entry];
+    while (queue.length) {
+      const e = queue.shift();
+      if (blocks.has(e)) continue;
+      if (blocks.size >= MAX_CBLOCKS) break;
+      let sc;
+      try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
+      catch (err) { if (e === entry) throw err; continue; }
+      blocks.set(e, sc);
+      for (const s of successorsOf(sc)) if (!blocks.has(s)) queue.push(s);
+    }
+    return blocks;
+  }
+
+  // 條件（x86 編號 0..15）→ 0/1 放在堆疊上。與 X.condJS 一致。
+  function condEmit(emit, cc) {
+    const Zg = () => emit(op.local_get(ZF)), Sg = () => emit(op.local_get(SF));
+    const Cg = () => emit(op.local_get(CF)), Og = () => emit(op.local_get(OF));
+    const SxO = () => { Sg(); Og(); emit(op.i32_xor); };
+    switch (cc) {
+      case 0: Og(); return;
+      case 1: Og(); emit(op.i32_eqz); return;
+      case 2: Cg(); return;
+      case 3: Cg(); emit(op.i32_eqz); return;
+      case 4: Zg(); return;
+      case 5: Zg(); emit(op.i32_eqz); return;
+      case 6: Cg(); Zg(); emit(op.i32_or); return;
+      case 7: Cg(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
+      case 8: Sg(); return;
+      case 9: Sg(); emit(op.i32_eqz); return;
+      case 12: SxO(); return;
+      case 13: SxO(); emit(op.i32_eqz); return;
+      case 14: SxO(); Zg(); emit(op.i32_or); return;
+      case 15: SxO(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
+      default: throw new Error('translate: bad cc ' + cc);
+    }
+  }
+
+  function translate(blocks, entry, o) {
     const body = [];
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
     const S = o.stateAddr;
+    const chain = !!o.chain;
+    const DEPTH = S + 52;   // 狀態區 slot 13：串接深度
 
-    // 串接（B1）：靜態目標的區塊若已編好（表中有項目），直接 call_indirect 過去，不回分派器。
-    // 深度計數放在狀態區 slot 13；超過 CHAIN_LIMIT 就回分派器，避免無限遞迴堆疊。
-    const chain = typeof o.slotOf === 'function';
-    const DEPTH = S + 52, CHAIN_LIMIT = 200;   // 深度同時限制靜態串接與動態返回的 wasm 巢狀深度
-    const chainTo = (T) => {
-      const idx = o.slotOf(T);
-      emit(op.i32_const(idx)); emit(op.table_get); emit(op.ref_is_null);
-      emit(op.if_i32);
-      emit(op.i32_const(T));                                  // 目標還沒編好：回分派器
-      emit(op.else);
-      emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(CHAIN_LIMIT)); emit(op.i32_ge_u);
-      emit(op.if_i32);
-      emit(op.i32_const(T));                                  // 太深：回分派器
-      emit(op.else);
-      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
-      emit(op.i32_const(idx)); emit(op.call_indirect);        // 目標的結果（它結束時的 eip）就是我們的結果
-      emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_store(0));
-      emit(op.end);                                            // 結束深度判斷
-      emit(op.end);                                            // 結束「是否已編好」判斷
+    // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
+    const nodes = [];
+    const startOf = new Map();
+    for (const [eip, sc] of blocks) {
+      startOf.set(eip, nodes.length);
+      sc.instrs.forEach((ins, p) => nodes.push({ ins, sc, last: p === sc.instrs.length - 1 }));
+    }
+    const nodeOf = (eip) => (startOf.has(eip) ? startOf.get(eip) : -1);   // -1 = 離開
+
+    const retPoints = [];
+    for (const sc of blocks.values()) {
+      if (sc.end === 'call' || sc.end === 'calli') { const r = nodeOf(sc.fall); if (r >= 0) retPoints.push(r); }
+    }
+    const allStarts = [...startOf.values()];
+    const n = nodes.length;
+    const succ = new Array(n), reads = new Array(n).fill(0), writes = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      const { ins, sc, last } = nodes[i];
+      if (ins.op === 'alu') writes[i] = FZ | FS | FC | FO;
+      else if (ins.op === 'incdec') writes[i] = FZ | FS | FO;      // inc／dec 不改 CF
+      if (!last || sc.end === 'limit') { succ[i] = [last ? nodeOf(sc.fall) : i + 1]; continue; }
+      switch (sc.end) {
+        case 'jcc':
+          if (ins.cc === -1) succ[i] = [nodeOf(ins.target)];
+          else { reads[i] = condFlags(ins.cc); succ[i] = [nodeOf(ins.target), nodeOf(sc.fall)]; }
+          break;
+        case 'call': succ[i] = [nodeOf(ins.target)]; break;
+        case 'calli': succ[i] = allStarts.concat([-1]); break;   // 目標是動態的
+        case 'ret': succ[i] = retPoints.concat([-1]); break;      // 返回位址是動態的
+        case 'int': succ[i] = [-1]; break;
+        default: throw new Error('translate: end ' + sc.end);
+      }
+    }
+
+    // ---- 活性分析（反向資料流，直到不動為止）----
+    const liveIn = new Array(n).fill(0), liveOut = new Array(n).fill(0);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = n - 1; i >= 0; i--) {
+        let out = 0;
+        for (const s of succ[i]) out |= (s < 0 ? FALL : liveIn[s]);
+        const inn = reads[i] | (out & ~writes[i]);
+        if (out !== liveOut[i] || inn !== liveIn[i]) { changed = true; liveOut[i] = out; liveIn[i] = inn; }
+      }
+    }
+
+    // ---- 指令（與 B1 之前的語意相同；旗標只算 need 指定的）----
+    const alu = (isSub, write, d, src, keepCF, need) => {
+      emit(op.local_get(d)); emit(op.local_set(A));
+      if (src.imm !== undefined) emit(op.i32_const(src.imm)); else emit(op.local_get(src.reg));
+      emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(B)); emit(isSub ? op.i32_sub : op.i32_add); emit(op.local_set(R));
+      if (need & FZ) { emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); }
+      if (need & FS) { emit(op.local_get(R)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(SF)); }
+      if ((need & FC) && !keepCF) {
+        if (isSub) { emit(op.local_get(A)); emit(op.local_get(B)); }
+        else { emit(op.local_get(R)); emit(op.local_get(A)); }
+        emit(op.i32_lt_u); emit(op.local_set(CF));
+      }
+      if (need & FO) {
+        if (isSub) {
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);   // (A^B)
+          emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
+        } else {
+          emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
+          emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);   // (B^R)
+        }
+        emit(op.i32_and); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(OF));
+      }
+      if (write) { emit(op.local_get(R)); emit(op.local_set(d)); }
     };
 
-    // 動態目標（B3）：NEXT 是客體要去的位址（ret 的返回位址、call 暫存器的值）。
-    // 先查返回快取（直接映射：[cacheAddr + 8*(NEXT&255)]）；命中且深度未超過上限就 call_indirect 過去，
-    // 否則把 NEXT 回給分派器。快取只是加速：位址被客體改寫、或不在快取，結果都照樣正確。
-    // 結束時堆疊上是下一個 eip（i32）。
+    const emitInstr = (ins, need) => {
+      switch (ins.op) {
+        case 'movi': emit(op.i32_const(ins.imm)); emit(op.local_set(ins.d)); return;
+        case 'movrr': emit(op.local_get(ins.s)); emit(op.local_set(ins.d)); return;
+        case 'load': emit(op.local_get(ins.base)); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
+        case 'store': emit(op.local_get(ins.base)); emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
+        case 'push':
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
+          return;
+        case 'pop':
+          emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+          return;
+        case 'alu':
+          alu(ins.alu !== 'add', ins.alu !== 'cmp', ins.d,
+            ins.imm !== null ? { imm: ins.imm } : { reg: ins.s }, false, need);
+          return;
+        case 'incdec':
+          alu(ins.delta < 0, true, ins.d, { imm: 1 }, true, need);
+          return;
+        default: throw new Error('translate: unknown op ' + ins.op);
+      }
+    };
+
+    // 動態目標的快取分派（B3）：NEXT 是目標位址；命中且深度未超過上限就 call_indirect，否則回 NEXT。
+    const CA = o.cacheAddr;
     const dynChain = () => {
-      const CA = o.cacheAddr;
       emit(op.local_get(NEXT)); emit(op.i32_const(255)); emit(op.i32_and);
       emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_const(CA)); emit(op.i32_add); emit(op.local_set(EA));
       emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_get(NEXT)); emit(op.i32_eq);
@@ -75,153 +235,100 @@
       emit(op.end);
     };
 
-    // 進入：狀態區 → 區域變數
+    // ---- 進入 ----
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
-
+    emit(op.i32_const(entry)); emit(op.local_set(CUR));
+    emit(op.block);
     emit(op.loop);
 
-    // ALU 運算（加、減、比較、inc、dec 共用）：A = 目標；B = 來源；R = A op B；設旗標；必要時寫回。
-    const alu = (isSub, write, d, src, keepCF) => {
-      emit(op.local_get(d)); emit(op.local_set(A));
-      if (src.imm !== undefined) emit(op.i32_const(src.imm)); else emit(op.local_get(src.reg));
-      emit(op.local_set(B));
-      emit(op.local_get(A)); emit(op.local_get(B)); emit(isSub ? op.i32_sub : op.i32_add); emit(op.local_set(R));
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
-      emit(op.local_get(R)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(SF));
-      if (!keepCF) {
-        if (isSub) { emit(op.local_get(A)); emit(op.local_get(B)); }
-        else { emit(op.local_get(R)); emit(op.local_get(A)); }
-        emit(op.i32_lt_u); emit(op.local_set(CF));
+    // ---- 分派：每個內部區塊一個 if；本體的每條路徑最後都是 br（回 loop 或離開 block）----
+    for (const [eip, sc] of blocks) {
+      emit(op.local_get(CUR)); emit(op.i32_const(eip)); emit(op.i32_eq); emit(op.if_void);
+      const s0 = startOf.get(eip);
+      const last = sc.instrs.length - 1;
+      // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
+      const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
+      if (selfLoop) emit(op.loop);
+      sc.instrs.forEach((ins, p) => {
+        const i = s0 + p;
+        const need = liveOut[i] & writes[i];
+        if (p < last || sc.end === 'limit') { emitInstr(ins, need); return; }
+        // 末端
+        switch (sc.end) {
+          case 'ret':
+            emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+            emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+            emit(op.br(1));
+            return;
+          case 'call':
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+            emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
+            emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
+            emit(op.br(1));
+            return;
+          case 'calli':
+            emit(op.local_get(ins.s)); emit(op.local_set(NEXT));   // 先讀目標（暫存器可能就是 esp）
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+            emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
+            emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+            emit(op.br(1));
+            return;
+          case 'jcc':
+            if (selfLoop) {
+              // 自我跳躍：成立就 br_if 0 重跑（loop 內），不成立就離開到外層分派
+              if (ins.cc === -1) { emit(op.br(0)); return; }
+              condEmit(emit, ins.cc); emit(op.local_set(TK));
+              emit(op.local_get(TK)); emit(op.br_if(0));
+              emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
+              emit(op.br(2));
+              return;
+            }
+            if (ins.cc === -1) { emit(op.i32_const(ins.target)); emit(op.local_set(CUR)); }
+            else {
+              condEmit(emit, ins.cc); emit(op.local_set(TK));
+              emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
+              emit(op.local_set(CUR));
+            }
+            emit(op.br(1));
+            return;
+          case 'int':
+            // 系統呼叫：S[12] = 向量，RES = 返回後的 eip，直接離開 block（br 2：if、loop、block）
+            emit(op.i32_const(sc.fall)); emit(op.local_set(RES));
+            emit(op.i32_const(S + 48)); emit(op.i32_const(ins.vec)); emit(op.i32_store(0));
+            emit(op.br(2));
+            return;
+          default: throw new Error('translate: end ' + sc.end);
+        }
+      });
+      if (sc.end === 'limit') {
+        emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
+        emit(op.br(1));
       }
-      if (isSub) {
-        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);   // (A^B)
-        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
-      } else {
-        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
-        emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);   // (B^R)
-      }
-      emit(op.i32_and); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(OF));
-      if (write) { emit(op.local_get(R)); emit(op.local_set(d)); }
-    };
-
-    // 條件（x86 編號 0..15）→ 0/1 放在堆疊上。與 X.condJS 一致。
-    const condEmit = (cc) => {
-      const Zg = () => emit(op.local_get(ZF)), Sg = () => emit(op.local_get(SF));
-      const Cg = () => emit(op.local_get(CF)), Og = () => emit(op.local_get(OF));
-      const SxO = () => { Sg(); Og(); emit(op.i32_xor); };
-      switch (cc) {
-        case 0: Og(); return;
-        case 1: Og(); emit(op.i32_eqz); return;
-        case 2: Cg(); return;
-        case 3: Cg(); emit(op.i32_eqz); return;
-        case 4: Zg(); return;
-        case 5: Zg(); emit(op.i32_eqz); return;
-        case 6: Cg(); Zg(); emit(op.i32_or); return;
-        case 7: Cg(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
-        case 8: Sg(); return;
-        case 9: Sg(); emit(op.i32_eqz); return;
-        case 12: SxO(); return;
-        case 13: SxO(); emit(op.i32_eqz); return;
-        case 14: SxO(); Zg(); emit(op.i32_or); return;
-        case 15: SxO(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
-        default: throw new Error('translate: bad cc ' + cc);
-      }
-    };
-
-    const instrs = block.instrs;
-    const last = instrs[instrs.length - 1];
-    for (let k = 0; k < instrs.length; k++) {
-      const ins = instrs[k];
-      switch (ins.op) {
-        case 'movi': emit(op.i32_const(ins.imm)); emit(op.local_set(ins.d)); break;
-        case 'movrr': emit(op.local_get(ins.s)); emit(op.local_set(ins.d)); break;
-        case 'load': emit(op.local_get(ins.base)); emit(op.i32_load(0)); emit(op.local_set(ins.d)); break;
-        case 'store': emit(op.local_get(ins.base)); emit(op.local_get(ins.s)); emit(op.i32_store(0)); break;
-        case 'push':
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
-          emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
-          break;
-        case 'pop':
-          emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
-          break;
-        case 'alu':
-          alu(ins.alu !== 'add', ins.alu !== 'cmp', ins.d,
-            ins.imm !== null ? { imm: ins.imm } : { reg: ins.s }, false);
-          break;
-        case 'incdec':
-          alu(ins.delta < 0, true, ins.d, { imm: 1 }, true);
-          break;
-        case 'jcc':
-        case 'ret':
-        case 'int':
-        case 'call':
-        case 'calli':
-          if (ins !== last) throw new Error('internal: terminal not last');
-          break;
-        default: throw new Error('translate: unknown op ' + ins.op);
-      }
+      if (selfLoop) emit(op.end);   // 結束自我跳躍的 loop
+      emit(op.end);   // 結束 if
     }
 
-    // 末端
-    let nextMode; // 'select' | 'static' | 'self-jmp' | 'ret' | 'int'
-    let target = 0, fall = 0, vec = 0;
-    if (block.end === 'ret') {
-      emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
-      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
-      nextMode = 'ret';
-    } else if (block.end === 'call') {
-      // 壓入返回位址（順序的下一條），然後回傳目標
-      target = last.target; fall = block.fall;
-      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
-      emit(op.local_get(ESP)); emit(op.i32_const(fall)); emit(op.i32_store(0));
-      nextMode = 'static';
-    } else if (block.end === 'calli') {
-      // 間接 call：先讀目標（暫存器可能就是 esp），再壓返回位址，然後動態跳過去
-      emit(op.local_get(last.s)); emit(op.local_set(NEXT));
-      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
-      emit(op.local_get(ESP)); emit(op.i32_const(block.fall)); emit(op.i32_store(0));
-      nextMode = 'dyn';
-    } else if (block.end === 'jcc') {
-      target = last.target; fall = block.fall;
-      if (last.cc === -1) {
-        nextMode = target === block.start ? 'self-jmp' : 'static';
-      } else {
-        condEmit(last.cc); emit(op.local_set(TK));
-        if (target === block.start) { emit(op.local_get(TK)); emit(op.br_if(0)); }
-        nextMode = 'select';
-      }
-    } else if (block.end === 'int') {
-      fall = block.fall; nextMode = 'int'; vec = last.vec;
-    } else {
-      fall = block.fall; nextMode = 'static';
-    }
+    // 沒有任何內部區塊符合 CUR：離開
+    emit(op.local_get(CUR)); emit(op.local_set(RES));
+    emit(op.br(1));
+    emit(op.end);   // 結束 loop
+    emit(op.end);   // 結束 block
 
-    emit(op.end); // 結束 loop
-
-    // 離開：區域變數 → 狀態區
+    // ---- 寫回狀態區 ----
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
 
-    if (nextMode === 'int') {
-      emit(op.i32_const(S + 48)); emit(op.i32_const(vec)); emit(op.i32_store(0));
-      emit(op.i32_const(fall));
-    } else if (nextMode === 'ret' || nextMode === 'dyn') {
-      if (chain) dynChain(); else emit(op.local_get(NEXT));
-    } else if (nextMode === 'select') {
-      if (chain) {
-        emit(op.local_get(TK)); emit(op.if_i32);
-        chainTo(target);
-        emit(op.else);
-        chainTo(fall);
-        emit(op.end);
-      } else {
-        emit(op.i32_const(target)); emit(op.i32_const(fall)); emit(op.local_get(TK)); emit(op.select);
-      }
-    } else if (nextMode === 'self-jmp') {
-      emit(op.i32_const(target));
-    } else if (nextMode === 'static') {
-      const t = block.end === 'jcc' || block.end === 'call' ? target : fall;
-      if (chain) chainTo(t); else emit(op.i32_const(t));
+    // ---- 離開：系統呼叫直接回分派器；其他走返回快取 ----
+    emit(op.local_get(RES)); emit(op.local_set(NEXT));
+    if (chain) {
+      emit(op.i32_const(S + 48)); emit(op.i32_load(0));
+      emit(op.if_i32);
+      emit(op.local_get(RES));
+      emit(op.else);
+      dynChain();
+      emit(op.end);
+    } else {
+      emit(op.local_get(RES));
     }
     emit(op.ret);
 
@@ -231,15 +338,14 @@
     });
   }
 
-  // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式。
+  // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式（一個進入點 = 一個複合區塊）。
   function makeFactory() {
     return function (cpu, eip) {
-      const scan = X.scanBlock((a) => cpu.decodeAt(a), eip);
+      const blocks = collect(cpu, eip);
       const chain = !!cpu.table;
-      const bytes = translate(scan, {
+      const bytes = translate(blocks, eip, {
         stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase,
-        slotOf: chain ? (e) => cpu.slotOf(e) : undefined,
-        tableLength: () => (chain ? cpu.table.length : 0),
+        chain, tableLength: () => (chain ? cpu.table.length : 0),
       });
       const mod = new WebAssembly.Module(bytes);
       const env = { mem: cpu.memory };
@@ -247,10 +353,11 @@
       const inst = new WebAssembly.Instance(mod, { env });
       const fn = inst.exports.blk;
       fn.wasmBytes = bytes.length;
-      if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表：之後其他區塊可以直接過來
+      fn.nblocks = blocks.size;
+      if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
       return fn;
     };
   }
 
-  return { translate, makeFactory, NLOCALS };
+  return { translate, collect, makeFactory, NLOCALS };
 }));
