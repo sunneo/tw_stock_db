@@ -138,7 +138,7 @@ async function main() {
         try {
             const statuses = [];
             const ok = await T._clangFetchSlices.call(T, cache, (s) => statuses.push(s));
-            check('2e 完整下載成功（回傳 true）', ok === true);
+            check('2e 完整下載成功（回傳清單）', !!ok && Array.isArray(ok.items));
             let allSame = true;
             for (const [n, b] of Object.entries(expected)) {
                 const got = cache.m.get(base + n);
@@ -164,7 +164,7 @@ async function main() {
             const ok = await T._clangFetchSlices.call(T, cache, null);
             const refetched = log.filter((u) => first.parts.some((p) => u === base + p.file)).length;
             const expectedFetch = first.parts.length - Math.ceil(first.parts.length / 2);
-            check('2h 續傳：已完成的片不重下（只抓 ' + expectedFetch + ' 片）', ok === true && refetched === expectedFetch, '實際抓 ' + refetched);
+            check('2h 續傳：已完成的片不重下（只抓 ' + expectedFetch + ' 片）', !!ok && refetched === expectedFetch, '實際抓 ' + refetched);
             check('2i 續傳結果位元相同', Buffer.from(cache.m.get(base + first.id)).equals(Buffer.from(expected[first.id])));
         } finally { global.fetch = realFetch; }
     }
