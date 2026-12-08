@@ -445,14 +445,48 @@
             clock_time_get(id, prec, outp) { const ns = id === 1 ? BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1e6)) : BigInt(Date.now()) * 1000000n; dvOf().setBigUint64(outp, ns, true); return 0; },
             random_get(buf, len) { const m = u8(); for (let i = 0; i < len; i++) m[buf + i] = Math.floor(Math.random() * 256); return 0; },
             proc_exit(code) { throw { wasiExit: code }; },
-            // wasi-libc 的 stdio（printf、stdout 初始化）會用到以下幾個；沒有檔案系統的 WASI 路徑：fd 0–2 是字元裝置，其餘一律 EBADF／ENOENT
-            fd_close(fd) { return 0; },
-            fd_seek(fd, off, whence, outp) { dvOf().setBigUint64(outp, 0n, true); return fd <= 2 ? 0 : 8; },
-            fd_fdstat_get(fd, buf) { if (fd > 2) return 8; const dv = dvOf(); dv.setUint8(buf, 2); dv.setUint16(buf + 2, 0, true); dv.setBigUint64(buf + 8, 0xffffffffffffffffn, true); dv.setBigUint64(buf + 16, 0xffffffffffffffffn, true); return 0; },
-            fd_prestat_get(fd, buf) { return 8; },
-            fd_prestat_dir_name(fd, p, len) { return 8; },
-            path_open() { return 44; },
             sched_yield() { return 0; }
+        };
+        // 檔案：fd 3 是預開的目前目錄（io.fs 提供讀寫）；唯讀檔在 open 時整個讀進記憶體，寫檔在 close 時寫回。fd 0–2 是字元裝置。
+        const files = new Map(); let nextFd = 4; const isFile = (fd) => files.has(fd);
+        const fsW = W.fd_write, fsR = W.fd_read;
+        Object.assign(W, {
+            fd_prestat_get(fd, buf) { if (fd !== 3) return 8; const dv = dvOf(); dv.setUint8(buf, 0); dv.setUint32(buf + 4, 1, true); return 0; },
+            fd_prestat_dir_name(fd, p, len) { if (fd !== 3) return 8; u8().set([46], p); return 0; },
+            fd_fdstat_set_flags(fd, flags) { return 0; },
+            fd_fdstat_get(fd, buf) { const dv = dvOf(); let t = fd <= 2 ? 2 : fd === 3 ? 3 : isFile(fd) ? 4 : 0; if (!t) return 8; dv.setUint8(buf, t); dv.setUint16(buf + 2, 0, true); dv.setBigUint64(buf + 8, 0xffffffffffffffffn, true); dv.setBigUint64(buf + 16, 0xffffffffffffffffn, true); return 0; },
+            fd_filestat_get(fd, buf) { const f = files.get(fd); if (!f && fd > 2) return 8; const m = u8(); m.fill(0, buf, buf + 64); const dv = dvOf(); dv.setUint8(buf + 16, f ? 4 : 2); dv.setBigUint64(buf + 32, BigInt(f ? f.size() : 0), true); return 0; },
+            fd_close(fd) { const f = files.get(fd); if (f) { if (f.write && io.fs && io.fs.write) io.fs.write(f.path, Uint8Array.from(f.buf)); files.delete(fd); } return 0; },
+            fd_seek(fd, off, whence, outp) { const f = files.get(fd); if (!f) return fd <= 2 ? 0 : 8; const base = whence === 0 ? 0 : whence === 1 ? f.pos : f.size(); f.pos = base + Number(BigInt.asIntN(64, BigInt(off))); dvOf().setBigUint64(outp, BigInt(f.pos), true); return 0; },
+            fd_tell(fd, outp) { const f = files.get(fd); if (!f) return fd <= 2 ? 0 : 8; dvOf().setBigUint64(outp, BigInt(f.pos), true); return 0; },
+            path_open(dirfd, dirflags, pathp, pathlen, oflags, rightsBase, rightsInh, fdflags, fdp) {
+                if (dirfd !== 3) return 8;
+                const path = new TextDecoder().decode(u8().slice(pathp, pathp + pathlen));
+                const writing = (oflags & 1) !== 0 || (oflags & 8) !== 0 || (Number(BigInt.asUintN(32, BigInt(rightsBase))) & 64) !== 0;
+                const fdNo = nextFd++;
+                if (writing) { files.set(fdNo, { write: true, path, buf: [], pos: 0, size() { return this.buf.length; } }); }
+                else {
+                    const data = io.fs && io.fs.read ? io.fs.read(path) : null;
+                    if (!data) { nextFd--; return 44; }   // ENOENT
+                    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+                    files.set(fdNo, { write: false, path, data: bytes, pos: 0, size() { return bytes.length; } });
+                }
+                dvOf().setUint32(fdp, fdNo, true); return 0;
+            },
+            sched_yield() { return 0; }
+        });
+        W.fd_read = (fd, iovs, n, nr) => {
+            const f = files.get(fd); if (!f) return fsR(fd, iovs, n, nr);
+            if (f.write) return 8;
+            const dv = dvOf(), m = u8(); let total = 0;
+            for (let k = 0; k < n; k++) { const p = dv.getUint32(iovs + k * 8, true), l = dv.getUint32(iovs + k * 8 + 4, true); const take = Math.min(l, f.data.length - f.pos); if (take > 0) { m.set(f.data.subarray(f.pos, f.pos + take), p); f.pos += take; total += take; } if (take < l) break; }
+            dv.setUint32(nr, total, true); return 0;
+        };
+        W.fd_write = (fd, iovs, n, nw) => {
+            const f = files.get(fd); if (!f) return fsW(fd, iovs, n, nw);
+            const dv = dvOf(), m = u8(); let total = 0;
+            for (let k = 0; k < n; k++) { const p = dv.getUint32(iovs + k * 8, true), l = dv.getUint32(iovs + k * 8 + 4, true); for (let q = 0; q < l; q++) f.buf.push(m[p + q]); total += l; }
+            f.pos = f.buf.length; dv.setUint32(nw, total, true); return 0;
         };
         const cat = (list) => { let t = 0; for (const c of list) t += c.length; const all = new Uint8Array(t); let o = 0; for (const c of list) { all.set(c, o); o += c.length; } return all; };
         return { imports: { wasi_snapshot_preview1: W }, stdout: () => cat(out), stderr: () => cat(err), write: (fd, b) => { (fd === 2 ? err : out).push(b); } };

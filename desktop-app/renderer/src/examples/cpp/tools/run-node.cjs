@@ -28,7 +28,9 @@ async function main() {
     const warns = [];
     // 無頭 gui 橋：音訊的佇列長度回 0 秒（讓程式持續送樣本），其餘視窗操作回 null（不開視窗）
     const gui = async (op, args) => (op === "audio" ? (args && args.cmd === "stream_queued" ? { seconds: 0 } : { ok: true }) : null);
-    const o = { gui, warn: (t) => warns.push(String(t)) };
+    // 檔案系統（fopen 等）：無頭執行時直接讀寫磁碟（app 裡是終端機沙盒）
+    const dfs = { read: (p) => (fs.existsSync(p) ? fs.readFileSync(p) : null), write: (p, b) => fs.writeFileSync(p, b), exists: (p) => fs.existsSync(p), remove: (p) => fs.rmSync(p, { force: true }) };
+    const o = { gui, fs: dfs, warn: (t) => warns.push(String(t)) };
     if (icd) {
         const loader = ICD.createLoader({ cache: CACHE.createCache({}) });
         loader.registerDriver(ICD.makeClcDriver({ mods: { FaClc: CLC, FaSpv: SPV } }));
@@ -38,6 +40,7 @@ async function main() {
     host.install(L);
     const bytes = fs.readFileSync(wasmPath);
     const io = { args: ['prog'].concat(rest) };
+    io.fs = dfs;   // WASI 檔案（fd 3 預開目錄、fopen 讀寫）也走同一個檔案系統
     const r = await L.runHost(bytes, io, host.impls, undefined, null);
     process.stdout.write(Buffer.from(r.stdoutBytes || []).toString('utf8'));
     if (r.stderrBytes && r.stderrBytes.length) process.stderr.write(Buffer.from(r.stderrBytes).toString('utf8'));
