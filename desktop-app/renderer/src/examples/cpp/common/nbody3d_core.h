@@ -13,6 +13,7 @@
 #include "sdl2_min.h"
 #include "gl_min.h"
 #include "font7x13.h"
+#include "np_random.h"
 #ifdef NBODY_WITH_CL
 #include "opencl_min.h"
 #endif
@@ -29,13 +30,8 @@ static const int BTN_Y = 122, BTN_H = 20;
 static const int BTN_CPU_X = 140, BTN_GPU_X = 200, BTN_W = 50;
 static const uint32_t GLOW[10] = {0xFFFF00, 0xFFFF40, 0xFFFF80, 0xFFFFC0, 0xFFFFFF, 0xE0E000, 0xC0C000, 0xFFFF60, 0xFFFFA0, 0xFFFFE0};
 
-// 偽隨機（與 llc 版相同的線性同餘），回傳 [0,1)
-static uint32_t g_seed = 1;
-static float rnd01() {
-    g_seed = (g_seed * 1103515245u + 12345u) & 0x7fffffffu;
-    return (float)(g_seed >> 8) / 8388608.0f;
-}
-static float urand(float lo, float hi) { return lo + (hi - lo) * rnd01(); }
+// 亂數與 numpy.random.RandomState(seed) 位元相同（見 common/np_random.h），抽取順序與 nbody3d.py 一致
+static NpRandom g_rng(1);
 static float clampf(float v, float lo, float hi) {   // C 的 clampf：超過上限／下限時往限制移回一半，不是截斷
     if (v > hi) v = (v + hi) * 0.5f;
     if (v < lo) v = (v + lo) * 0.5f;
@@ -49,7 +45,7 @@ struct Sim {
     int loop = 0;
     float dt = 0.02f;                 // simulatetime_factor
     bool randomFactor = false;
-    float maxX = 0, maxY = 0, maxZ = 0, maxV = 0, gravity = 0, softening = 0, soft2 = 0;
+    double maxX = 0, maxY = 0, maxZ = 0, maxV = 0, gravity = 0, softening = 0, soft2 = 0;   // Python 版是 float64，用到 float32 陣列時才轉型
     float cx = 0, cy = 0, cz = 0;     // 叢集中心（findClusterCenter）
     int device = 0;                   // 0＝CPU，1＝GPU（OpenCL）
     bool gpuOk = false;
@@ -58,36 +54,39 @@ struct Sim {
     uint32_t cycleStart = 0;
     std::vector<float> x, y, z, vx, vy, vz, ms, pot, sx, sy, sz;
 
+    // Randomize_Parameters()：與 Python 的 randomize() 相同的順序與範圍
     void randomize() {
-        maxX = urand(10.0f, (float)SCREENX);
-        maxY = urand(10.0f, (float)SCREENY);
-        maxZ = urand(10.0f, (float)(SCREENX > SCREENY ? SCREENX : SCREENY));
-        maxV = urand(10.0f, SCREENY / 2.0f);
-        gravity = urand(10.0f, 60.0f);
-        softening = urand(50.0f, 200.0f);
+        maxX = g_rng.uniform(10.0, (double)SCREENX);
+        maxY = g_rng.uniform(10.0, (double)SCREENY);
+        maxZ = g_rng.uniform(10.0, (double)(SCREENX > SCREENY ? SCREENX : SCREENY));
+        maxV = g_rng.uniform(10.0, SCREENY / 2.0);
+        gravity = g_rng.uniform(10.0, 60.0);
+        softening = g_rng.uniform(50.0, 200.0);
         soft2 = softening * softening;
     }
+    // init_bodies()：先 x 全部、再 y 全部、再 z 全部（numpy 的陣列抽取順序），最後質量 randint(200, 300)
     void init() {
         x.assign(n, 0); y.assign(n, 0); z.assign(n, 0);
         vx.assign(n, 0); vy.assign(n, 0); vz.assign(n, 0);
         ms.assign(n, 0); pot.assign(n, 0);
         sx.assign(n, 0); sy.assign(n, 0); sz.assign(n, 0);
-        for (int i = 0; i < n; i++) {
-            x[i] = urand(0, maxX); y[i] = urand(0, maxY); z[i] = urand(0, maxZ);
-            ms[i] = (float)(int)urand(200.0f, 300.0f);
-        }
+        for (int i = 0; i < n; i++) x[i] = (float)g_rng.uniform(0.0, maxX);
+        for (int i = 0; i < n; i++) y[i] = (float)g_rng.uniform(0.0, maxY);
+        for (int i = 0; i < n; i++) z[i] = (float)g_rng.uniform(0.0, maxZ);
+        for (int i = 0; i < n; i++) ms[i] = (float)g_rng.randint(200, 300);
         loop = 0;
         cycleStart = SDL_GetTicks();
     }
     void pairwiseCpu() {
+        const float soft2f = (float)soft2, gf = (float)gravity;
         for (int i = 0; i < n; i++) {
             float ax = 0, ay = 0, az = 0, p = 0;
             float xi = x[i], yi = y[i], zi = z[i];
             for (int j = 0; j < n; j++) {
                 if (j == i) continue;
                 float dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
-                float inv = 1.0f / std::sqrt(dx * dx + dy * dy + dz * dz + soft2);
-                float s = gravity * ms[j] * inv * inv * inv;
+                float inv = 1.0f / std::sqrt(dx * dx + dy * dy + dz * dz + soft2f);
+                float s = gf * ms[j] * inv * inv * inv;
                 ax += s * dx; ay += s * dy; az += s * dz;
                 p += ms[j] * inv;
             }
@@ -381,6 +380,7 @@ int main(int argc, char** argv) {
     int n = argc >= 2 ? std::atoi(argv[1]) : 3072;
     int loops = argc >= 3 ? std::atoi(argv[2]) : 2000;
     long maxFrames = argc >= 4 ? std::strtol(argv[3], nullptr, 10) : 0;
+    uint32_t seed = argc >= 5 ? (uint32_t)std::strtoul(argv[4], nullptr, 10) : 1u;   // --seed（預設 1，與 Python 相同）
     if (n < 16) n = 16;
     if (n > MAXN) n = MAXN;
     if (loops < 1) loops = 2000;
@@ -388,9 +388,27 @@ int main(int argc, char** argv) {
     Sim s;
     s.n = n;
     s.loops = loops;
-    g_seed = 1;
+    g_rng.init(seed);
     s.randomize();
     s.init();
+    if (argc >= 6 && std::strcmp(argv[5], "dump") == 0) {   // 測試用：跑 steps 步（不畫圖）後印出狀態，與 Python 的 Sim 比對
+        int steps = argc >= 7 ? std::atoi(argv[6]) : 0;
+        std::printf("max_x %.17g max_y %.17g max_z %.17g max_v %.17g gravity %.17g softening %.17g\n",
+                    s.maxX, s.maxY, s.maxZ, s.maxV, s.gravity, s.softening);
+        for (int k = 0; k < steps; k++) {
+            s.pairwiseCpu();
+            float dt = s.dt;
+            for (int i = 0; i < s.n; i++) {
+                s.vx[i] += s.sx[i] * dt; s.vy[i] += s.sy[i] * dt; s.vz[i] += s.sz[i] * dt;
+                s.x[i] += clampf(s.vx[i], MIN_VELOCITY, (float)s.maxV) * dt;
+                s.y[i] += clampf(s.vy[i], MIN_VELOCITY, (float)s.maxV) * dt;
+                s.z[i] += clampf(s.vz[i], MIN_VELOCITY, (float)s.maxV) * dt;
+            }
+        }
+        for (int i = 0; i < s.n; i++)
+            std::printf("body %d x %.9g y %.9g z %.9g m %.9g\n", i, (double)s.x[i], (double)s.y[i], (double)s.z[i], (double)s.ms[i]);
+        return 0;
+    }
     s.setDevice(0);
 #ifdef NBODY_WITH_CL
     char why[200] = "";
@@ -494,7 +512,7 @@ int main(int argc, char** argv) {
         if (s.loop >= s.loops) {
             double secs = (double)(SDL_GetTicks() - s.cycleStart) / 1000.0;
             std::printf("%d %f\n", s.n, secs);
-            if (s.randomFactor) s.dt = urand(0.0f, 1.0f);
+            if (s.randomFactor) s.dt = (float)g_rng.uniform(0.0, 1.0);
             s.randomize();
             s.init();
             if (cam.tracking) { cam.snapX = s.maxX / 2.0f; cam.snapY = s.maxY / 2.0f; cam.snapZ = s.maxZ / 2.0f; }
