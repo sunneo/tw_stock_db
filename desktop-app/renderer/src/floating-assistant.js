@@ -86210,7 +86210,7 @@ const TERMINAL_SHELL_BUILTINS = [
 const TERMINAL_COMPOUND_INTERCEPT_NAMES = new Set([
     'cd', 'pwd', 'clear', 'exit', 'help', 'which', 'chmod', 'time',
     'ask-floating-ai-assistant', 'ask-ai-chat', 'gui', 'node', 'sync', 'sleep', 'curl', 'wget', 'httping', 'make', 'sqlite3', 'sqlite', 'sqlitebrowser',
-    'sh', 'bash', 'zenity', 'python', 'python3', 'lli',
+    'sh', 'bash', 'zenity', 'python', 'python3', 'lli', 'clang', 'clang++', 'cc', 'c++',
 ]);
 
 // tw_stock_db客製: 2026-09-25使用者最終要求——不再靠wasi-sh的host builtin
@@ -86222,7 +86222,7 @@ const TERMINAL_COMPOUND_INTERCEPT_NAMES = new Set([
 // 那份是「這一行第一個詞要不要被pre-interception攔截」，這份是「解析出來
 // 的AST裡，SimpleCommand節點要不要直接async dispatch，還是要合併進wasi-sh
 // batch」，兩者語意不同）。
-const TERMINAL_VIRTUAL_SCRIPT_COMMANDS = new Set(['zenity', 'gui', 'node', 'lli',
+const TERMINAL_VIRTUAL_SCRIPT_COMMANDS = new Set(['zenity', 'gui', 'node', 'lli', 'clang', 'clang++', 'cc', 'c++',
     'sleep', 'curl', 'wget', 'httping', 'date', 'ask-floating-ai-assistant', 'ask-ai-chat', 'make', 'time', 'export', 'sqlite3', 'sqlite', 'sqlitebrowser',
 ]);
 
@@ -151376,6 +151376,12 @@ ${sourceTool.handlerScript}
                 ? { ok: true, exit_code: tExit, stdout: '', stderr: captured.text }
                 : { ok: true, exit_code: 0, stdout: captured.text, stderr: '' };
         }
+        if (['clang', 'clang++', 'cc', 'c++'].includes(cmdNameOnly) && !this._terminalHasShellOps(restArgsForBuiltin)) {
+            const cc = await this._terminalCaptureWrites(session, () => this._terminalTryClang(session, cmdNameOnly, restArgsForBuiltin));
+            const ccExit = session.lastExitCode || 0;
+            this._terminalSetExit(session, ccExit);
+            return { ok: true, exit_code: ccExit, stdout: cc.hadError ? '' : cc.text, stderr: cc.hadError ? cc.text : '' };
+        }
         if (cmdNameOnly === 'make') {
             const captured = await this._terminalCaptureWrites(session, () => this._terminalRunMakeViaTool(session, restArgsForBuiltin));
             return captured.hadError
@@ -152346,9 +152352,17 @@ ${sourceTool.handlerScript}
             const stat = fsStore.statSync(abs);
             const buf = new Uint8Array(stat.size);
             fsStore.readSync(abs, buf, 0, stat.size);
-            text = new TextDecoder('utf-8').decode(buf);
+            // 開頭是  asm 的是 wasm 程式（clang 的輸出），不是 shell 腳本：交給 lli 執行
+            if (buf.length >= 4 && buf[0] === 0 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d) text = null;
+            else text = new TextDecoder('utf-8').decode(buf);
         } catch (_) {
             session.term.write(`\x1b[31mbash: ${filename}: 找不到這個檔案\x1b[0m\r\n`);
+            return;
+        }
+        if (text === null) {
+            try { await this._terminalRunShellText(session, `lli ${this._shQuote(filename)} ${String(argsText || '')}`, { streamToWidget: true }); }
+            catch (err) { session.term.write(`[31m執行失敗：${String(err.message || err)}[0m
+`); }
             return;
         }
         try { await this._hydrateReferencedFapMounts(session, fsStore, text); } catch (err) {
@@ -152768,6 +152782,8 @@ ${sourceTool.handlerScript}
     _clangBase() { return 'https://raw.githubusercontent.com/sunneo/tw_stock_db/vendor-assets/vendor/clang/22.0.0-git20695-13/'; }
     _clangFallbackBase() { return 'https://unpkg.com/@yowasp/clang@22.0.0-git20695-13/gen/'; }
     _clangCacheName() { return 'fa-clang-22.0.0-git20695-13-s1'; }
+    // WebAssembly.compileStreaming 只收 application/wasm；舊快取是 octet-stream，讀出時也要改標頭
+    _clangMime(name) { return /.wasm$/.test(name) ? 'application/wasm' : /.js$/.test(name) ? 'text/javascript' : 'application/octet-stream'; }
     _clangFiles() { return ['bundle.js', 'llvm.core.wasm', 'llvm.core2.wasm', 'llvm.core3.wasm', 'llvm.core4.wasm', 'llvm-resources.tar', 'fa-overlay.tar']; }
     async _clangSha256Hex(bytes) {
         const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -152847,7 +152863,7 @@ ${sourceTool.handlerScript}
                 return b;
             };
             const raw = await this._clangMergeItem(it, getPart);
-            await cache.put(base + it.id, new Response(raw, { headers: { 'content-type': 'application/octet-stream' } }));
+            await cache.put(base + it.id, new Response(raw, { headers: { 'content-type': this._clangMime(it.id) } }));
             for (const p of it.parts) await cache.delete(base + 'parts/' + p.file);
         }
         return m;   // 清單（呼叫端要用它的項目，例如 lli 的資產）；沒有清單時上面已經回 false
@@ -152859,7 +152875,7 @@ ${sourceTool.handlerScript}
         const base = this._clangBase();
         window.fetch = async (input, init) => {
             const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : ((input && input.url) || String(input)));
-            if (u.startsWith(base)) { const hit = await (await caches.open(this._clangCacheName())).match(u); if (hit) return hit; }
+            if (u.startsWith(base)) { const hit = await (await caches.open(this._clangCacheName())).match(u); if (hit) return /.wasm$/.test(u) && hit.headers.get('content-type') !== 'application/wasm' ? new Response(hit.body, { headers: { 'content-type': 'application/wasm' } }) : hit; }
             return orig(input, init);
         };
     }
@@ -153010,6 +153026,7 @@ ${sourceTool.handlerScript}
             if (!exists) {
                 const hit = await cache.match(base + it.id);
                 if (!hit) throw new Error('快取缺項目：' + it.id);
+                this._mkdirpFs(fsStore, dst.slice(0, dst.lastIndexOf('/')));   // 清單裡有子目錄（src/、game/），先建好
                 this._writeBytesToTerminalFs(fsStore, dst, new Uint8Array(await hit.arrayBuffer()));
             }
         }
@@ -153046,6 +153063,7 @@ ${sourceTool.handlerScript}
             if (diag.length) w(diag.join(''));
             wasm = res && res['out.wasm'];
             if (!wasm) return fail('lli: clang 沒有產生輸出\n');
+            this._mkdirpFs(fsStore, wasmAbs.slice(0, wasmAbs.lastIndexOf('/')));
             this._writeBytesToTerminalFs(fsStore, wasmAbs, wasm);
             this._writeBytesToTerminalFs(fsStore, keyAbs, new TextEncoder().encode(keyStr));
         }
@@ -153124,6 +153142,7 @@ ${sourceTool.handlerScript}
         const bytes = res && res[outKey];
         if (!bytes) return fail(cmdName + ': 沒有產生輸出\r\n');
         this._writeBytesToTerminalFs(fsStore, abs(out), bytes);
+        if (!compileOnly) (session.execMarks || (session.execMarks = new Set())).add(abs(out));   // 跟真的 linker 一樣，輸出直接可執行
         this._terminalSetExit(session, 0);
         return 0;
     }

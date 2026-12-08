@@ -30,8 +30,8 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 756874,
-   "md5": "174a546d48e9670ec410c312b7ef9e04"
+   "size": 760713,
+   "md5": "77daac75b9968496a2ccac7290fc8e26"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -1187,16 +1187,16 @@
    "names": [
     "FaLlvm"
    ],
-   "size": 59056,
-   "md5": "bdba31dfa5169b6d4192287685c87cff"
+   "size": 59203,
+   "md5": "3a2f9fe73ebd73daa61633d4ac29649b"
   },
   "llvmhost": {
    "file": "chunks/llvmhost.js",
    "names": [
     "FaLlvmHost"
    ],
-   "size": 52615,
-   "md5": "fb64557a43a7ea2a8aa144d7aa08e8a9"
+   "size": 57866,
+   "md5": "a44e8cca356a4744564247b0de14432b"
   },
   "trans": {
    "file": "chunks/trans.js",
@@ -1790,6 +1790,14 @@
    "size": 11213,
    "md5": "266662555de4e3c43e49bd59a6874d8a"
   },
+  "musicopl2": {
+   "file": "chunks/musicopl2.js",
+   "names": [
+    "FaMidiOpl"
+   ],
+   "size": 4996,
+   "md5": "733434766247365d02918b24efe23cf8"
+  },
   "musicsoundtrack": {
    "file": "chunks/musicsoundtrack.js",
    "names": [
@@ -2272,7 +2280,7 @@
   }
  },
  "core": {
-  "size": 7225958,
-  "md5": "38ed573c749393df8acb6724024b9f63"
+  "size": 7231441,
+  "md5": "1f3916a1b7e94900ab5d7169df70ab7b"
  }
 }
