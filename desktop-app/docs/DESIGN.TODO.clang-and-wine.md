@@ -8,7 +8,9 @@
 
 > TODO: 我們有機會在裡面支援類似wine的環境嗎?類似wine.wasm(wspi)，然後gui/audio/process/thread/socket等都接到我們現有的橋接 api，就像在raspberry pi可以用box86+wine執行windows上安裝的遊戲一樣
 
-第一段最後一句「甚至可以build出」沒有寫完，待使用者補。
+使用者補完第一段最後一句（2026-12-09，逐字）：
+
+> 甚至可以build出open source的幾套遊戲，例如doom in llc/lli
 
 ## TODO 1：clang／clang++
 
@@ -20,7 +22,9 @@
 - 散佈：照使用者指定，vendor assets 分支、壓縮、20 MB 切片、用到才下載，逐片驗雜湊（沿用原生執行包的做法）。
 - 風險：現有主機端只實作 API 的子集，編得過不代表跑得動，缺的函式要在連結時就講清楚；`pthread` 需要跨來源隔離。
 
-分步：C0 hello world 編譯並在 run terminal 執行 → C1 編出 `examples/llc` 對應的 C 版（gui、game）→ C2 OpenCL／GPGPU → C3 C++ 標準函式庫與多檔專案。
+分步：C0 hello world 編譯並在 run terminal 執行 → C1 編出 `examples/llc` 對應的 C 版（gui、game）→ C2 OpenCL／GPGPU → C3 C++ 標準函式庫與多檔專案 → C4 開源遊戲。
+
+C4：能用 clang 建置開源遊戲並在 run terminal 執行（使用者舉例 Doom）。建議從 doomgeneric 這類只需少數平台函式（畫面、按鍵、計時）的移植版開始，接 SDL2 橋接。程式是 GPL，遊戲資料另外有授權：預設用開源的 Freedoom，不附原版 WAD。聲音另需橋接的串流音訊。尚未查證 doomgeneric 在現有橋接上缺哪些函式。
 
 ## TODO 2：類 Wine 環境
 
