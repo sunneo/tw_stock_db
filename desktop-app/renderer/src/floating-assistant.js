@@ -152456,8 +152456,8 @@ ${sourceTool.handlerScript}
     }
     // 切片下載：manifest → 逐項目逐片（片以 parts/ 鍵存進快取，中斷後已完成的片不重下；每片驗過才存）→ 合併核對 → 放進快取（鍵＝base＋檔名）→ 刪掉該項目的片。
     // 回傳 false 代表 manifest 不存在（404，尚未上傳）；其他任何失敗都丟錯，不靜默退回 unpkg。
-    async _clangFetchSlices(cache, onStatus) {
-        const base = this._clangBase();
+    async _clangFetchSlices(cache, onStatus, baseArg) {
+        const base = baseArg || this._clangBase();
         const mraw = await this._clangGet(base + 'manifest.json');
         if (!mraw) return false;
         let m;
@@ -152488,7 +152488,7 @@ ${sourceTool.handlerScript}
             await cache.put(base + it.id, new Response(raw, { headers: { 'content-type': 'application/octet-stream' } }));
             for (const p of it.parts) await cache.delete(base + 'parts/' + p.file);
         }
-        return true;
+        return m;   // 清單（呼叫端要用它的項目，例如 lli 的資產）；沒有清單時上面已經回 false
     }
     _clangInstallFetchShim() {
         if (this._clangShimmed) return;
@@ -152622,6 +152622,88 @@ ${sourceTool.handlerScript}
         }
     }
 
+    // ---- lli 的 clang 路線（examples/llc/doom 等）：.ll 檔前 800 字元內有 "; fa-llc: clang" 時，不用小編譯器（它不支援 phi 等），
+    // 改用 wasm clang 把 .ll 連結成 wasm，再用 runHost 執行（同一套主機函式；畫面與鍵盤經 fa_dg_*）。標記（每行一個，放在檔案開頭的註解）：
+    //   ; fa-llc: clang
+    //   ; fa-llc-assets: <資產資料夾的網址，結尾是 /，裡面有 manifest.json（fa-toolchain-slices v1）>
+    //   ; fa-llc-args: <程式參數；不是 - 開頭的參數以 .ll 所在資料夾為基準>
+    //   ; fa-llc-out: <輸出的 wasm 檔名，預設 program.wasm>
+    _llcClangRoute(text) {
+        const head = String(text || '').slice(0, 800);
+        if (!/^;\s*fa-llc:\s*clang\s*$/m.test(head)) return null;
+        const url = /^;\s*fa-llc-assets:\s*(\S+)\s*$/m.exec(head), args = /^;\s*fa-llc-args:\s*(.*)$/m.exec(head), out = /^;\s*fa-llc-out:\s*(\S+)\s*$/m.exec(head);
+        return { base: url ? url[1].replace(/\/?$/, '/') : null, args: args ? args[1].trim().split(/\s+/).filter(Boolean) : [], out: out ? out[1] : 'program.wasm' };
+    }
+    // 把清單的檔案抓進快取（切片驗證、可續傳），再寫進沙盒：路徑＝資料夾＋item.path（沒有 path 就用 id）。沙盒裡已經有的檔不重寫。
+    async _llcAssetsInstall(fsStore, dirAbs, base, write) {
+        if (typeof caches === 'undefined') throw new Error('這個環境沒有 Cache Storage，無法快取資產');
+        const cache = await caches.open('fa-llc-assets-v1');
+        const m = await this._clangFetchSlices(cache, (s) => write('\x1b[2m' + s + '\x1b[0m\r\n'), base);
+        if (!m) throw new Error('找不到資產清單：' + base + 'manifest.json（還沒有上傳？）');
+        for (const it of m.items) {
+            const rel = it.path || it.id;
+            if (rel.startsWith('/') || rel.split('/').includes('..')) throw new Error('清單路徑不合法：' + rel);
+            const dst = dirAbs.replace(/\/+$/, '') + '/' + rel;
+            let exists = false; try { this._terminalSandboxFileBytes(fsStore, dst); exists = true; } catch (_) { /* 還沒有 */ }
+            if (!exists) {
+                const hit = await cache.match(base + it.id);
+                if (!hit) throw new Error('快取缺項目：' + it.id);
+                this._writeBytesToTerminalFs(fsStore, dst, new Uint8Array(await hit.arrayBuffer()));
+            }
+        }
+        return m;
+    }
+    async _terminalTryLliClang(session, fileArg, route, progArgs, guiTimeoutSec, H) {
+        const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
+        const fail = (msg) => { w(msg, true); session.lastExitCode = 1; return true; };
+        if (!route.base) return fail('lli: 這個 .ll 標示 fa-llc: clang，但沒有 fa-llc-assets 網址\n');
+        const fsStore = await this._ensureTerminalFsStore(session, await this._terminalLoadRuntime(session, 'shell 執行環境', !!this._bashWasmRuntime, () => this._ensureBashWasmLoaded()));
+        const dirRel = fileArg.indexOf('/') >= 0 ? fileArg.slice(0, fileArg.lastIndexOf('/')) : '.';
+        const dirAbs = this._terminalResolvePath(session.cwd, dirRel);
+        const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
+        let rt;
+        try { rt = await this._clangEnsure((s) => write('\x1b[2m' + s + '\x1b[0m\r\n')); }
+        catch (e) { return fail('lli: clang 套件載入失敗：' + (e && e.message ? e.message : String(e)) + '\n'); }
+        let m;
+        try { m = await this._llcAssetsInstall(fsStore, dirAbs, route.base, write); }
+        catch (e) { return fail('lli: 資產下載失敗：' + (e && e.message ? e.message : String(e)) + '\n'); }
+        const lls = m.items.filter((it) => /\.ll$/i.test(it.path || it.id));
+        const tree = {};
+        for (const it of lls) { const rel = it.path || it.id; tree[rel.split('/').pop()] = this._terminalSandboxFileBytes(fsStore, dirAbs.replace(/\/+$/, '') + '/' + rel); }
+        const wasmAbs = dirAbs.replace(/\/+$/, '') + '/build/' + route.out, keyAbs = wasmAbs + '.key';
+        const keyStr = m.items.map((it) => it.decompressed.sha256).join(',') + '|' + route.out;
+        let wasm = null;
+        try { if (new TextDecoder().decode(this._terminalSandboxFileBytes(fsStore, keyAbs)) === keyStr) wasm = this._terminalSandboxFileBytes(fsStore, wasmAbs); } catch (_) { wasm = null; }
+        if (!wasm) {   // 沒有快取（或資產變了）：用 clang 連結所有 .ll
+            write('\x1b[2m用 clang 連結 ' + lls.length + ' 個 .ll 成 wasm（第一次較慢，之後用快取）…\x1b[0m\r\n');
+            const diag = []; const dec = new TextDecoder();
+            const sink = (chunk) => { if (chunk) diag.push(dec.decode(chunk, { stream: true })); };
+            let res;
+            try { res = await rt.runClang(['clang', '--target=wasm32-wasip1', '-O2', '-w', '-Wl,--allow-undefined', '-o', 'out.wasm', ...Object.keys(tree), '-lm'], tree, { stdout: sink, stderr: sink }); }
+            catch (e) { if (diag.length) w(diag.join('')); return fail('lli: clang 連結失敗：' + (e && e.message ? e.message : String(e)) + '\n'); }
+            if (diag.length) w(diag.join(''));
+            wasm = res && res['out.wasm'];
+            if (!wasm) return fail('lli: clang 沒有產生輸出\n');
+            this._writeBytesToTerminalFs(fsStore, wasmAbs, wasm);
+            this._writeBytesToTerminalFs(fsStore, keyAbs, new TextEncoder().encode(keyStr));
+        }
+        H.install(FaLlvm);   // 登記 fa_dg_* 等簽名（async 的要靠它才會用 JSPI）；finally 由呼叫端的 H.uninstall 配對
+        const abort = { flag: false }; const cap = Number(guiTimeoutSec) || 0; let timer = null;
+        const unreg = this._terminalRegisterAbort(session, () => { abort.flag = true; });
+        if (cap) timer = setTimeout(() => { abort.flag = true; w('[逾時：超過 ' + cap + ' 秒，已停止程式並關閉視窗]\n', true); this._terminalGuiHost(session).closeAll(); }, cap * 1000);
+        // 標記裡的參數以 .ll 所在資料夾為基準（wasm 的工作目錄是終端機目前目錄，WASI 的 fopen 也是從那裡起算）
+        const argv = [route.out.replace(/\.wasm$/, '')].concat(route.args.map((a) => (a.startsWith('-') || dirRel === '.' ? a : dirRel + '/' + a)), progArgs);
+        try {
+            // 程式的 fopen 等走終端機沙盒（相對路徑從目前目錄起算）
+            const fsIo = { read: (p) => { try { return this._terminalSandboxFileBytes(fsStore, this._terminalResolvePath(session.cwd, p)); } catch (_) { return null; } }, write: (p, bytes) => { this._writeBytesToTerminalFs(fsStore, this._terminalResolvePath(session.cwd, p), bytes); } };
+            const r = await this._terminalGuiScope(session, () => FaLlvm.runHost(wasm, { args: argv, env: {}, fs: fsIo }, H.impls, abort, {}));
+            if (r.stdout) w(r.stdout); if (r.stderr) w(r.stderr, true); if (r.trap) w('trap: ' + r.trap + '\n', true);
+            session.lastExitCode = r.trap ? 1 : (r.exitCode || 0);
+        } catch (e) { w('lli: ' + String((e && e.message) || e) + '\n', true); session.lastExitCode = 1; }
+        finally { if (timer) clearTimeout(timer); unreg(); H.close(); try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } if (cap && abort.flag) this._terminalGuiHost(session).closeAll(); }
+        return true;
+    }
+
     async _terminalTryClang(session, cmdName, argsText) {
         const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
         const fail = (msg, code = 1) => { write(msg); this._terminalSetExit(session, code); return code; };
@@ -152713,6 +152795,7 @@ ${sourceTool.handlerScript}
         if (!fileArg || fileArg === '-' || !/\.ll$/i.test(fileArg)) return false;
         const runtime = await this._ensureBashWasmLoaded(); const fsStore = await this._ensureTerminalFsStore(session, runtime);
         let text; try { text = new TextDecoder('utf-8').decode(this._terminalSandboxFileBytes(fsStore, this._terminalResolvePath(session.cwd, fileArg))); } catch (_) { return false; }
+        const llcRoute = this._llcClangRoute(text); if (llcRoute) return await this._terminalTryLliClang(session, fileArg, llcRoute, progArgs, guiTimeoutSec, H);
         // IR 的註解 "; fa-opencl: icd"：cl* 呼叫改接 ICD 載入器（完整的 OpenCL C、圖像、Pipe、GPU／CPU 路由；DESIGN.pyopencl.md §12）。要在 parse 之前，新的簽名才登記得到
         try {
             const KM = this._kirLoad();

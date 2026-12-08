@@ -475,6 +475,10 @@
             },
             sched_yield() { return 0; }
         });
+        Object.assign(W, {
+            // 目錄與改名的 WASI 呼叫：沙盒的檔案系統只支援讀寫既有檔（path_open），其餘回 ENOSYS（52）；先前這些匯入缺少，程式（例如 Doom 的存檔目錄）會在實例化時就失敗
+            path_create_directory() { return 52; }, path_remove_directory() { return 52; }, path_unlink_file() { return 52; }, path_rename() { return 52; }, fd_fdstat_set_flags() { return 52; },
+        });
         W.fd_read = (fd, iovs, n, nr) => {
             const f = files.get(fd); if (!f) return fsR(fd, iovs, n, nr);
             if (f.write) return 8;

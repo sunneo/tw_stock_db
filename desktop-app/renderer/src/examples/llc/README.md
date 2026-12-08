@@ -8,6 +8,7 @@
     lli game/sdl2_pong.ll          # 乒乓球（SDL2）：w/s、方向鍵、滑鼠；第一個參數＝跑幾幀後離開
     lli gui/gtk3_widgets.ll        # GTK3 widget；參數 3＝自己按 3 次按鈕後離開
     lli gui/sdl2_gl_triangle.ll    # SDL2＋OpenGL 三角形：滑鼠左鍵拖曳旋轉、滾輪縮放
+    lli doom/doom.ll               # Doom（doomgeneric，GPL-2.0）：啟動檔；第一次下載資產（clang 路線），說明見 doom/README.md
 
 IR 裡 `declare` 了 SDL2／OpenGL／GTK3／printf 的函式、又沒有自己定義，編譯器就把它們編成 wasm 匯入（模組 `env`），由 `uml/llvm_host.js` 用 JS 實作：
 視窗、畫布、鍵盤、滑鼠經 GUI 橋接（跟 python 的 `gui`／`pygame`／`gl3d`、node 的 `gui` 同一套協定）；OpenGL 固定管線收成頂點批次，在 WebGL2 畫布上用 `flat` 程式畫；
