@@ -145,3 +145,11 @@ Doom 的第一版只需要畫面、按鍵、計時，所以 D1 可以與 C1 並�
 - 不改 `renderer/src/floating-assistant.js`、`main.js`、`preload.js`。
 - 不碰 `renderer/src/group_train/`、`docs/PLAN.wasm-wine.md`、wspi-wasm-assets 倉庫。
 - 不發版、不 push。
+
+## 8. 補充（使用者 2026-12-09）：模擬器內的 /usr 要有對應的 include 與 lib
+
+- **要求：** clang／clang++ 在模擬器（終端機沙盒）裡執行時，沙盒的 `/usr` 必須有與 clang 預期相同的 `include/`、`lib/`（含 `share/`），否則 `#include <stdio.h>` 與連結 libc 會失敗。
+- **依據（已核對）：** `@yowasp/clang` 的 `llvm-resources.tar` 內路徑以安裝前綴為根：`include/`（C 標頭與 `include/c++/v1`）、`lib/wasm32-wasip1/`（`libc.a`、`libc++.a`、`crt1*.o`）、`share/libc++/v1`。目標三元組必須是 `wasm32-wasip1`（`wasm32-wasi` 找不到標頭）。
+- **實作要點（C0 要做）：** 安裝工具鏈時把這個 tar 的 `include/`、`lib/`、`share/` 解到沙盒的 `/usr` 下，之後 clang 的預設搜尋路徑直接命中。切片下載後驗證 sha256，再解壓。
+- **驗收：** 沙盒內執行 `clang -print-search-dirs`、`echo '#include <stdio.h>' | clang -E -`、`clang hello.c -o hello && ./hello` 都成功，且 `/usr/include/c++/v1/iostream` 可以 `clang++` 編過。
+- **目前狀態：** 只在 Node 驗證（`ai-temp\clang-toolchain\hello`）。沙盒 `/usr` 尚未實作。
