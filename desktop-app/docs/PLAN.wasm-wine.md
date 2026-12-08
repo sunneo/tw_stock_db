@@ -44,6 +44,11 @@
 - **OpenGL（opengl32、gl*）與 Direct3D（d3d8／d9／11 等）要支援。** 這是本計畫的目標，不是「不做」的範圍。Boxedwine 網頁版不支援它們（readme 寫明：不能轉成 WebGL），那是 Boxedwine 的限制，不是我們的。
 - **轉接路線**：OpenGL 呼叫累積成 `gui/gui_bridge.js` 的 `glframe` 命令列表（有 `extern` 指令），整幀送出；Direct3D 要先決定轉到 WebGL2 或 WebGPU（`gpu/` 目錄已有 WebGPU 與 WebGL2 的路線，見 `renderer/src/gpgpu/core/kir_host_hooks.js` 的退路順序）。這一層（D3D→WebGPU 的著色器轉換）工作量大，要在 W2 之後另外規劃，目前只列為目標。
 - **Boxedwine 的角色**：只做效率與功能對照。對照時只能用它「能跑」的工作負載（整數迴圈、不含 GL／D3D 的 Win32 程式）；對需要 GL／D3D 的工作負載，Boxedwine 的結果寫「不適用（它不支援）」，不寫成 0 或失敗。
+- **圖形後端的選擇（使用者 2026-12-09 定案）：哪個快就哪個優先，並採用 cudaweb 的逐層退路。**
+  - 優先順序：WebGPU（若環境支援且通過探針）→ WebGL2 → 純 JS 墊片（與 `kir_host_hooks.js` 的退路一致）。哪一層快由實測決定，不預設 WebGPU 一定快；量測要在真 Chrome 做（HARNESS：內建瀏覽器沒有 WebGPU）。
+  - 每一層失敗都記一行原因再往下退，不得直接跳到最後一層；選定的後端與退路原因寫進執行日誌。
+  - 探針：第一次使用某後端時跑一個小的固定測試（固定輸入，與參考結果比對），不合格就算該層失敗往下退（同 HARNESS 的「探針要夠強」規矩）。
+  - 完成標準：WebGPU、WebGL2 各跑同一組 OpenGL 呼叫序列，量每幀時間，寫入 `docs/BENCH.*.json`；未量的層寫「未量」。
 - **W0 的決定規則不變**（§3）；但比較的基準只來自不含 GL／D3D 的程式，因為那是唯一可以兩邊都跑的。
 
 
