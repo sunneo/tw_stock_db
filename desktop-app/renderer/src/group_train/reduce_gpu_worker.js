@@ -45,6 +45,7 @@ function createGpuWorker(opts) {
     function flush() {
         if (!poll || queue.length === 0) return;
         current = queue.shift();
+        current.tSent = performance.now();   // 量 IPC 用：工作要送出的時刻
         poll.writeHead(200, Object.assign({ 'content-type': 'application/octet-stream' }, CORS));
         poll.end(Buffer.from(current.body.buffer, current.body.byteOffset, current.body.byteLength));
         poll = null;
@@ -68,10 +69,14 @@ function createGpuWorker(opts) {
             const hl = b.readUInt32LE(0);
             const hdr = JSON.parse(b.subarray(4, 4 + hl).toString('utf8'));
             if (!hdr.ok) { job.reject(new Error('GPU 工作者錯誤：' + hdr.error)); return; }
+            const tRecv = performance.now();
             const f = new Float32Array(b.buffer.slice(b.byteOffset + 4 + hl, b.byteOffset + b.length));
             const grads = {}; let k = 0;
             for (const [name, len] of job.names) { grads[name] = Float64Array.from(f.subarray(k, k + len)); k += len; }
-            job.resolve({ loss: hdr.loss, n: hdr.n, grads, ms: hdr.ms, computeMs: hdr.computeMs });
+            const tDone = performance.now();
+            // timing：encodeMs（Node 端打包）、rtMs（送出到結果抵達）、parseMs（Node 端解包成 Float64）；hdr.ms 是 Electron 內部計算時間
+            job.resolve({ loss: hdr.loss, n: hdr.n, grads, ms: hdr.ms, computeMs: hdr.computeMs,
+                timing: { encodeMs: job.encodeMs, rtMs: tRecv - job.tSent, parseMs: tDone - tRecv, bodyBytes: job.body.length } });
             return;
         }
         if (req.method === 'POST' && req.url === '/fatal') {
@@ -104,8 +109,10 @@ function createGpuWorker(opts) {
             gradient({ params, seqs }) {
                 return new Promise((resolve, reject) => {
                     if (dead) { reject(dead); return; }
+                    const te = performance.now();
                     const body = encodeGpuJob(o.cfg, o.names, params, seqs);
-                    queue.push({ body, names: o.names, resolve, reject });
+                    const encodeMs = performance.now() - te;
+                    queue.push({ body, names: o.names, resolve, reject, encodeMs });
                     flush();
                 });
             },
