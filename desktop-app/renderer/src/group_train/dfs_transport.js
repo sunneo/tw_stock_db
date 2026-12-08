@@ -26,10 +26,12 @@
             const dst = eps.get(to);
             if (!dst || !dst.up) return Promise.reject(new Error('節點不在線：' + to));
             const copy = JSON.parse(JSON.stringify(msg)); // 模擬線路：只能傳 JSON
-            return new Promise((resolve) => setTimeout(() => {
+            // delayMs＝0 用 setImmediate：Windows 的 setTimeout 最小粒度約 15 毫秒，會把每次往返拖慢十幾倍
+            const later = (fn) => (delayMs > 0 ? setTimeout(fn, delayMs) : setImmediate(fn));
+            return new Promise((resolve) => later(() => {
                 for (const h of dst.handlers) { try { h(from, copy); } catch (_) { /* 單一處理器出錯不影響其他 */ } }
                 resolve();
-            }, delayMs));
+            }));
         }
 
         return {

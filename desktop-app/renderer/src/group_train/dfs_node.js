@@ -45,6 +45,7 @@
             this.inflight = new Map();     // 節點 → 目前進行中的請求數
             this.seq = 0;
             this.stats = { hashFail: 0, fetched: 0, repaired: 0 };
+            this.ext = new Map();          // 擴充訊息種類 → fn(fromId, msg) → 可 JSON 序列化的值（只接受成員）
             this.t.onMessage((from, msg) => { this._onMessage(String(from), msg); });
         }
 
@@ -116,8 +117,13 @@
                         const list = [...this.manifests.values()].filter((m) => m.redistribute);
                         return ok({ manifests: list });
                     }
-                    default:
-                        throw new U.DfsError('UNKNOWN', '未知的訊息種類');
+                    default: {
+                        // 擴充訊息（例如切片池的 pool.claim）：由 handle(k, fn) 註冊；回傳值放在 reply 的 value 欄位
+                        const fn = this.ext.get(msg.k);
+                        if (!fn) throw new U.DfsError('UNKNOWN', '未知的訊息種類');
+                        const value = await fn(from, msg);
+                        return ok({ value: value === undefined ? null : value });
+                    }
                 }
             } catch (e) {
                 return fail(e);
@@ -325,6 +331,12 @@
                 }
             }
             return { repaired };
+        }
+
+        // 註冊擴充訊息處理函式（k 不可與內建種類 have/get/put/manifest/sync 重複）
+        handle(k, fn) {
+            if (['have', 'get', 'put', 'manifest', 'sync', 'reply'].includes(k)) throw new U.DfsError('CONFIG', '內建種類不能覆寫：' + k);
+            this.ext.set(k, fn);
         }
 
         status() {
