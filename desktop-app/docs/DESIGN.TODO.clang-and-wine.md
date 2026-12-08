@@ -1,0 +1,36 @@
+# TODO：內建 C/C++ 編譯器（clang）與類 Wine 環境
+
+寫於 2026-12-09。狀態：**只記錄與初步評估，尚未開工**。下面的外部資料只看過搜尋摘要，沒有實測。
+
+## 使用者原話（逐字，2026-12-09）
+
+> TODO: 我們有機會在裡面提供一個c/c++編譯器嗎?例如clang/clang++，在裡面放stub，放到vendor assets branch，用到才下載，用壓縮檔, 20MB切片的方式在github，提供可以build出examples/llc的相關程式，包括 gui, opencl, gpgpu的範圍。甚至可以build出
+
+> TODO: 我們有機會在裡面支援類似wine的環境嗎?類似wine.wasm(wspi)，然後gui/audio/process/thread/socket等都接到我們現有的橋接 api，就像在raspberry pi可以用box86+wine執行windows上安裝的遊戲一樣
+
+第一段最後一句「甚至可以build出」沒有寫完，待使用者補。
+
+## TODO 1：clang／clang++
+
+**判斷：可行。**
+
+- 現成基礎：clang＋lld 已有編成 WebAssembly、輸出也是 WebAssembly 的套件（[@yowasp/clang](https://socket.dev/npm/package/@yowasp/clang)）。搜尋到的大小是某次非瀏覽器執行下載約 102 MB（未查證）。
+- 建議做法：clang 直接輸出 wasm，把 SDL2／OpenGL／GTK3／OpenCL 的函式留成 `env` 匯入，接現有的 `uml/llvm_host.js`。不要走「clang 產生 .ll 再給現有的 IR 編譯器」：現有編譯器不支援 `phi`、wasm 內間接呼叫等，clang 的輸出會用到。
+- 要做的部分：stub 標頭檔（只宣告主機端有實作的函式）、C／C++ 標準函式庫的 sysroot、斜線指令或終端機指令 `clang`／`clang++`。
+- 散佈：照使用者指定，vendor assets 分支、壓縮、20 MB 切片、用到才下載，逐片驗雜湊（沿用原生執行包的做法）。
+- 風險：現有主機端只實作 API 的子集，編得過不代表跑得動，缺的函式要在連結時就講清楚；`pthread` 需要跨來源隔離。
+
+分步：C0 hello world 編譯並在 run terminal 執行 → C1 編出 `examples/llc` 對應的 C 版（gui、game）→ C2 OpenCL／GPGPU → C3 C++ 標準函式庫與多檔專案。
+
+## TODO 2：類 Wine 環境
+
+**判斷：小型、舊的 32 位元程式有機會；「像 Pi 上 box86＋Wine 那樣跑安裝的遊戲」目前不要期待。**
+
+- box86 的做法搬不過來：它把 x86 動態翻成 ARM 原生指令，並直接呼叫主機的原生函式庫。在 wasm 裡兩者都要另做。
+- 只把 Wine 編成 wasm 也不夠：Windows 的 `.exe` 是 x86 機器碼，還需要一個 x86 模擬器。
+- 現成方案：[Boxedwine](https://www.xda-developers.com/boxedwine-emulate-windows-applications-web-browsers/)（x86 模擬＋Wine，可編成 wasm，GPL-2.0）。搜尋摘要提到速度偏慢、網頁版發行版不支援 Direct3D 與 64 位元程式（未查證）。
+- 橋接：畫面、聲音、輸入可以接現有橋接；process／thread／socket 要在模擬器的系統呼叫層接，工作量大得多。瀏覽器沒有原始 socket，只能經代理。
+- 授權：GPL，只能當另外下載的獨立元件，不併進主程式。
+- Windows 桌面版本來就能直接執行 `.exe`，這功能主要對網頁版與非 Windows 有價值。
+
+分步：W0 拿 Boxedwine 原樣在 app 裡跑一個自寫的小程式並量速度 → 依結果決定要不要接橋接。
