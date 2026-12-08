@@ -7,10 +7,10 @@ fa-clang 套件說明與授權（覆蓋檔，由 scripts/clang-pack.js 打包進
 
 二、授權宣告（照套件內實際檔案核對的結果）
   - 套件 package.json 宣告 license: ISC（指 JavaScript 包裝與 API）。
-  - 套件內沒有附 LICENSE 或 NOTICE 檔（只有 package.json、README.md、lib/api.d.ts、gen/ 下的 bundle.js、*.wasm、*-resources.tar）。
-    因此本檔不替上游代為聲明完整條文。
-  - 內含的 LLVM／Clang／LLD 與 wasi-libc 等為上游專案；其授權（LLVM 為 Apache-2.0 with LLVM Exception）未在套件內找到原文，
-    要在發布前由擁有者對照上游 LICENSE 檔確認，未確認前不得宣稱已符合。
+  - 套件本身沒有附 LICENSE 或 NOTICE 檔。上游授權原文於 2026-12-09 從官方 GitHub 取得，收在本目錄的 licenses/：
+    llvm-LICENSE.TXT（llvm/llvm-project 的 llvm/LICENSE.TXT，Apache-2.0 with LLVM Exceptions）、
+    wasi-libc-LICENSE、wasi-libc-LICENSE-APACHE、wasi-libc-LICENSE-APACHE-LLVM、wasi-libc-LICENSE-MIT（WebAssembly/wasi-libc）。
+  - 取得的是上游預設分支當時的版本，不一定與套件建置用的提交完全相同。套件內其他第三方元件（若有）的授權未逐一核對。
 
 三、覆蓋檔
   include/fa/ 下的標頭為本專案自寫，與本專案同授權。
