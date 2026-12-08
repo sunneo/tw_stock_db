@@ -65,10 +65,11 @@ function encodeJob(json, params) {
     const flat = new Float32Array(nP);
     let k = 0;
     for (const [name, len] of json.names) { flat.set(params[name].subarray(0, len), k); k += len; }
-    const out = new Uint8Array(4 + jb.length + nP * 4);
+    const body = json.wire === 'q8' ? W.q8Pack(flat) : new Uint8Array(flat.buffer);
+    const out = new Uint8Array(4 + jb.length + body.length);
     new DataView(out.buffer).setUint32(0, jb.length, true);
     out.set(jb, 4);
-    out.set(new Uint8Array(flat.buffer), 4 + jb.length);
+    out.set(body, 4 + jb.length);
     return out;
 }
 function decodeJob(p) {
@@ -76,7 +77,7 @@ function decodeJob(p) {
     const json = JSON.parse(Buffer.from(p.subarray(4, 4 + jl)).toString('utf8'));
     const nP = json.names.reduce((s, [, n]) => s + n, 0);
     // slice 複製成對齊的新緩衝區，之後的 Float32Array 視圖才合法
-    const flat = new Float32Array(p.buffer.slice(p.byteOffset + 4 + jl, p.byteOffset + 4 + jl + nP * 4));
+    const flat = json.wire === 'q8' ? Float32Array.from(W.q8Unpack(p, 4 + jl, nP)) : new Float32Array(p.buffer.slice(p.byteOffset + 4 + jl, p.byteOffset + 4 + jl + nP * 4));
     const params = {};
     let k = 0;
     for (const [name, len] of json.names) { params[name] = Float64Array.from(flat.subarray(k, k + len)); k += len; }
@@ -134,14 +135,14 @@ async function runNode(o) {
         const tx0 = mux.stats.txBytes;
         if (json.op === 'grad') {
             const g = await tr.impl.gradient({ params, seqs: json.seqs });
-            const sender = W.createLayerSender({ mux, wclass: WCLASS.TRAIN, rid: msg.rid, slice: json.slice, n: json.n, dtype: 'f32' });
+            const sender = W.createLayerSender({ mux, wclass: WCLASS.TRAIN, rid: msg.rid, slice: json.slice, n: json.n, dtype: json.wire === 'q8' ? 'q8' : 'f32' });
             for (const [name] of json.names) await sender.pushLayer(name, g.grads[name]);
             await sender.finish();
             return utf8.toBytes(JSON.stringify({ ms: g.ms, loss: g.loss, n: g.n, tx: mux.stats.txBytes - tx0, dev: tr.device }));
         }
         if (json.op === 'round') {
             const r = await localRound(tr, params, json.batches, json.lr);
-            const sender = W.createLayerSender({ mux, wclass: WCLASS.TRAIN, rid: msg.rid, slice: json.slice, n: 1, dtype: 'f32' });
+            const sender = W.createLayerSender({ mux, wclass: WCLASS.TRAIN, rid: msg.rid, slice: json.slice, n: 1, dtype: json.wire === 'q8' ? 'q8' : 'f32' });
             for (const [name] of json.names) await sender.pushLayer(name, r.params[name]);
             await sender.finish();
             return utf8.toBytes(JSON.stringify({ ms: r.computeMs, losses: r.losses, tx: mux.stats.txBytes - tx0 }));
@@ -203,7 +204,7 @@ async function runCoordinator(o) {
     {
         const warmSeq = [corpus[0]];
         const wr = remotes.map((r) => r.mux.request(WCLASS.TRAIN,
-            encodeJob({ op: 'grad', cfg, slice: 1, n: 1, seqs: warmSeq, names: layout }, params), STREAM.BULK));
+            encodeJob({ op: 'grad', wire: o.wire, cfg, slice: 1, n: 1, seqs: warmSeq, names: layout }, params), STREAM.BULK));
         await local.impl.gradient({ params, seqs: warmSeq });
         for (const b of await Promise.all(wr)) remoteDevices.push(JSON.parse(Buffer.from(b).toString('utf8')).dev);
         // 第二次暖機（GPU 的 shader 編譯、CPU 的快取在第一次之後才穩定）：同時也量各工作者的速度，給自動分配用
@@ -216,7 +217,7 @@ async function runCoordinator(o) {
         rate.push(probe.length / await timeWorker(async () => (await local.impl.gradient({ params, seqs: probe })).ms));
         for (const r of remotes) {
             rate.push(probe.length / await timeWorker(async () => {
-                const rb = await r.mux.request(WCLASS.TRAIN, encodeJob({ op: 'grad', cfg, slice: 1, n: probe.length, seqs: probe, names: layout }, params), STREAM.BULK);
+                const rb = await r.mux.request(WCLASS.TRAIN, encodeJob({ op: 'grad', wire: o.wire, cfg, slice: 1, n: probe.length, seqs: probe, names: layout }, params), STREAM.BULK);
                 return JSON.parse(Buffer.from(rb).toString('utf8')).ms;
             }));
         }
@@ -244,7 +245,7 @@ async function runCoordinator(o) {
             const tx0 = totalTx(muxes);
             const tS = performance.now();
             const remoteP = remotes.map((r, i) => r.mux.request(WCLASS.TRAIN,
-                encodeJob({ op: 'grad', cfg, slice: i + 1, n: shards[i + 1].length, seqs: shards[i + 1], names: layout }, params), STREAM.BULK));
+                encodeJob({ op: 'grad', wire: o.wire, cfg, slice: i + 1, n: shards[i + 1].length, seqs: shards[i + 1], names: layout }, params), STREAM.BULK));
             const lg = await local.impl.gradient({ params, seqs: shards[0] });
             for (const nm of names) current.pushLayer(0, nm, lg.grads[nm]);
             const infos = (await Promise.all(remoteP)).map((b) => JSON.parse(Buffer.from(b).toString('utf8')));
@@ -273,7 +274,7 @@ async function runCoordinator(o) {
             const tx0 = totalTx(muxes);
             const tR = performance.now();
             const remoteP = remotes.map((rm, i) => rm.mux.request(WCLASS.TRAIN,
-                encodeJob({ op: "round", cfg, lr: o.lr, slice: i + 1, n: 1, batches: perWorker[i + 1], names: layout }, params), STREAM.BULK));
+                encodeJob({ op: "round", wire: o.wire, cfg, lr: o.lr, slice: i + 1, n: 1, batches: perWorker[i + 1], names: layout }, params), STREAM.BULK));
             const lr0 = await localRound(local, params, perWorker[0], o.lr);
             for (const nm of names) current.pushLayer(0, nm, lr0.params[nm]);
             const infos = (await Promise.all(remoteP)).map((b) => JSON.parse(Buffer.from(b).toString('utf8')));
@@ -409,7 +410,8 @@ function main() {
     if (device !== 'cpu' && device !== 'gpu') throw new Error('未知的 --device：' + device + '（cpu／gpu）');
     const batches = kv.batches ? String(kv.batches).split(',').map(Number) : null;
     if (batches && batches.some((x) => !(x >= 1))) throw new Error('--batches 必須是逗號分隔的正整數，例如 --batches 6,2');
-    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR), device, batches, autoSplit: !!kv['auto-split'] };
+    const common = { python, sizeName, cfg: SIZES[sizeName], steps: num("steps", 50), batch: num("batch", 4), sync: num("sync", 4), lr: num("lr", DEFAULT_LR), device, batches, autoSplit: !!kv['auto-split'], wire: kv.wire || 'f32' };
+    if (common.wire !== 'f32' && common.wire !== 'q8') throw new Error('未知的 --wire：' + common.wire + '（f32／q8）');
 
     if (cmd === 'node') return runNode({ connect: kv.connect, token: kv.token, python, device }).catch(fail);
     if (cmd === 'compare') { if (pos.length < 2) throw new Error('用法：compare base.json other.json ...'); compare(pos); return; }
