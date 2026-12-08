@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-08T17:24:23.923Z",
+  "date": "2026-12-08T17:29:10.791Z",
   "machine": {
     "cpu": "Intel(R) Core(TM) Ultra 7 155U",
     "cores": 14,
@@ -11,35 +11,35 @@
   "nInterp": 2000000,
   "nJit": 100000000,
   "js": {
-    "medianMs": 32.2101,
-    "nsPerGuestInstr": 0.08052524999999999,
+    "medianMs": 38.4309,
+    "nsPerGuestInstr": 0.09607725,
     "result": 987459712,
     "expected": 987459712
   },
   "interp": {
-    "medianMs": 345.4359,
-    "nsPerGuestInstr": 43.1794875,
+    "medianMs": 198.7389,
+    "nsPerGuestInstr": 24.8423625,
     "eax": -1453759936,
     "expected": -1453759936
   },
   "jit": {
-    "medianMs": 54.6715,
-    "firstRunMs": 349.6775,
-    "compileMs": 1,
+    "medianMs": 69.3077,
+    "firstRunMs": 427.8826,
+    "compileMs": 2,
     "failed": 0,
     "wasmBytes": [
       441
     ],
-    "nsPerGuestInstr": 0.13667875,
+    "nsPerGuestInstr": 0.17326925,
     "eax": 987459712,
     "expected": 987459712,
     "jitCalls": 5,
     "interpSteps": 211
   },
   "ratio": {
-    "interpOverJs": 536.2229549116582,
-    "jitOverJs": 1.697340275255277,
-    "jitOverInterp": 315.9195376018584
+    "interpOverJs": 258.56654410903724,
+    "jitOverJs": 1.803436817769035,
+    "jitOverInterp": 143.37432925923093
   },
   "correct": true
 }

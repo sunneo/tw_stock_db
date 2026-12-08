@@ -7,16 +7,65 @@
 
 ---
 
+## 0A. 定案順序與三層架構（2026-12-09，使用者定案）
+
+使用者原話（leader 轉述）：「好，linux abi dynarec wasm先，然後是windows abi wine wasm 的dynarec」。順序：**先 Linux ABI＋wasm dynarec，之後才是 Windows ABI／Wine 的 wasm dynarec。** 本節以下的 Linux 步驟是現在要做的；Windows 的 W0–W3（§1 起）排在後段，仍保留計畫。
+
+**三層：**
+
+1. **與作業系統無關的 x86 → wasm dynarec 核心**（之後 x86-64 也在這層）。解碼、直譯、熱區塊翻譯、旗標、CPU 狀態區。核心只知道三件事：客體記憶體、狀態區、中斷（x86 的 `int n`，x86-64 的 `syscall`）要交給外面。**核心不含任何 Windows 或 Linux 的假設。** L0 已實作：`renderer/src/winewasm/x86_subset.js`、`x86_jit.js`（掛鉤是 `onInt(vec, cpu)`）。
+2. **ABI 層**，兩個 OS 各一個，都只把系統呼叫或 DLL 呼叫翻成橋接 API：
+   - **Linux**（先做）：ELF 載入（PT_LOAD；動態連結、TLS 不做）、初始堆疊（argc／argv／envp／auxv）、系統呼叫（i386 用 `int 0x80`，x86-64 用 `syscall`）。檔案 → fapfs；行程 → 新 Worker（無 fork）；執行緒與 futex → Worker＋共享記憶體＋`Atomics.wait／notify`；mmap → 預先配置的 wasm 記憶體區段；signal → 同步 trap 轉 SIGSEGV／SIGILL；socket → 代理。
+   - **Windows**（後段）：PE 載入、IAT、DLL 轉接（見 §0B）。
+3. **現有橋接 API**：`gui/gui_bridge.js`（視窗、繪圖、事件）、`gui/audio_host.js`（PCM 串流）、`terminal/fapfs_core.js`（檔案）、`gui/gui_host.js`（事件佇列）。Linux 的 write 到 fd 1／2 目前是 JS sink，之後接終端機輸出。
+
+## 0B. Windows 的兩條路（後段才做，這裡先比較）
+
+| 項目 | 路 A：未改的 Wine 跑在 Linux ABI 上（Boxedwine 做法） | 路 B：直接做 DLL 轉接（box86 的庫轉接思路） |
+|---|---|---|
+| 做法 | Linux ABI 能跑 Wine 後，Wine 自己的 ntdll／kernel32 在模擬裡執行 | PE 載入，匯入表指向 JS 實作的 DLL 函式，不模擬 DLL 內部 |
+| 工作量 | Linux ABI 要先很完整（mmap 大量、futex、信號、socket 全要）；Wine 本身是大程式，相容性追不完 | DLL 函式一個一個做；範圍由使用者的程式決定 |
+| 速度 | 慢：Wine 的程式碼也被翻譯，且 Wine 的 SEH、APC、同步原語走信號與 futex 路徑 | 快：圖形、聲音、輸入直接接橋接，不翻 DLL 內部 |
+| 相容性 | 高（Wine 的 API 覆蓋廣） | 低，只有實作過的 API 能跑；缺的 API 要在載入時報清楚 |
+| 依賴 | Wine 的 GPL/LGPL 元件（授權與存放另議） | 無 Wine 程式碼 |
+| 風險 | 效能與除錯成本都大，且 Wine 版本綁死 | DLL 介面細節多（呼叫慣例、結構體佈局） |
+
+**建議：Windows 以路 B 為主，路 A 只當 W0 的對照基準。** 理由：路 B 比較快，符合「趨近原生」的目標；路 A 把 Wine 這個大程式也放進 dynarec，效能天花板會被拉低。但路 A 要的 Linux ABI 與路 B 要的檔案、執行緒、信號 ABI 大部分重疊，所以 **先做 Linux ABI 不浪費**。
+
+**為什麼 Linux 先做（你沒有查到理由不該如此，我照這個順序）：**
+- 靜態連結的 ELF 沒有載入器與動態連結的複雜度，能單獨驗證「dynarec＋系統呼叫邊界」，出錯時好查。
+- Linux 的 ABI 小而規格清楚（號碼、暫存器慣例、errno），測試可以只用位元組組出來，不需要工具鏈。
+- 之後的 Windows 路 B 也要處理檔案與執行緒，那些 ABI 層的實作可以先在 Linux 上驗證。
+
+## 0C. Linux ABI 分步（現在做）
+
+每步：做什麼、完成標準、怎麼量。倍數相對原生＝同一程式用 `gcc -m32 -static -O2` 編成原生在同一台機器跑。目標值都是**未量**。
+
+- **L-M1：靜態 ELF、write／exit（已完成，L0）。** 測試用位元組組出 ELF（`linux_abi_test.js`，11 斷言）：write(1)、壞 fd 回 -EBADF、未知號碼回 -ENOSYS、exit(7)。完成標準：輸出、結束碼、系統呼叫序列，直譯與 wasm 翻譯完全一致（已通過）。
+- **L-M2：指令集擴充到 nolibc 小程式。** 做 ALU 全套（adc／sbb／imul／mul／div／idiv、移位旋轉）、SIB 與各種 disp、call／ret／push／pop、所有 jcc、setcc、movzx／movsx、cdq、lea。完成：三支小程式（整數計算、字串處理、排序）直譯＝翻譯的輸出位元組一致，每支三組輸入。量：熱迴圈翻譯 ≤ 3 倍原生（目標，未量）。
+- **L-M3：一般系統呼叫。** read／open／close／fstat／lseek／getcwd（接 fapfs）、brk／mmap／munmap（固定上限的區段）、getpid、gettimeofday／clock_gettime、nanosleep。完成：小程式讀寫 `/mnt/<label>` 下的檔案，內容一致。
+- **L-M4：執行緒與 futex。** clone（含 CLONE_VM）→ Worker＋共享記憶體；futex WAIT／WAKE → `Atomics.wait／notify`；x86 的 LOCK 前綴 → `i32.atomic.rmw.*`。完成：兩執行緒對共享計數器 lock xadd 加總，結果等於理論值，連續 100 次。
+- **L-M5：信號。** rt_sigaction；同步 trap（越界、非法指令）投遞 SIGSEGV／SIGILL 給客體 handler；kill 自己。完成：客體 handler 收到 SIGSEGV 並能用 longjmp 離開。非同步信號只支援自己送給自己的情況（瀏覽器沒有真的信號）。
+- **L-M6：socket。** i386 的 socketcall（102）與 socket 系統呼叫 → 代理（網頁版 WebSocket；桌面版 Electron 主行程另議）。完成：回聲伺服器收送位元組一致。
+- **L-M7：x86-64 後端。** REX 前綴、64 位元暫存器（wasm i64）、`syscall` 指令；ABI 層換暫存器慣例。完成：L-M2 三支程式的 x86-64 版一致。
+- **之後：** Windows 後段（§1 的 W0–W3，以及 §0B 的路 B）。
+
+**瀏覽器的硬限制（寫進使用者文件）：** 無 fork、無 ptrace、無真信號；Atomics.wait 不能在頁面主執行緒用（客體要跑在 Worker）；wasm 記憶體的成長有上限，mmap 只能在預配置範圍內。
+
+---
+
 ## 0. 結論（先看這裡）
 
 1. **主路線：自建「x86 子集翻譯器＋ABI 轉接層」**，以 box86 的做法（熱區塊翻譯＋庫函式轉接）為設計參考，後端只有 wasm。
 2. **現成方案只當對照基準，不急著選定。** Boxedwine 是整個 Linux 核心＋Wine 的模擬，很難在它底下插入我們的橋接層；v86 是整台 PC 的模擬，沒有 ABI 層。兩者都得先用 W0 量了再決定（判準見 §3）。
-3. **L0 原型已驗證的事**（子集、node、未量原生）：翻成 wasm 的熱迴圈與等價 JS 差不多快（約 1.7–2.3 倍 JS，兩次量測），直譯器慢約 300–540 倍。翻譯、狀態同步、旗標都與直譯器一致（隨機對拍通過）。
+3. **L0 原型已驗證的事**（子集、node、未量原生）：翻成 wasm 的熱迴圈與等價 JS 差不多快（約 1.7–2.3 倍 JS，兩次量測），直譯器慢約 260–540 倍。翻譯、狀態同步、旗標都與直譯器一致（隨機對拍通過）。
 4. **需要使用者決定的事**見 §6；下載清單見 §5，**這一批沒有下載任何東西**。
 
 ---
 
-## 1. 每一步（W0–W3）
+## 1. Windows 後段：每一步（W0–W3）
+
+（排在 Linux ABI 之後。W0 的原生與 clang 基準是通用的，可以提早量。）
 
 每步都寫「做什麼」「完成標準」「怎麼量」。倍數一律是 **相對原生**：同一段程式、同一台機器、原生以 `-O2` 編成 x86 可執行檔，wasm 版的時間除以原生時間。原生對照還沒建好（見 §5），所以下列目標值都是**目標，未量**。
 
@@ -154,6 +203,8 @@
 - `wasm_emit.js`：最小 wasm 二進位編碼器（LEB128、區段、匯入記憶體、一個 `() -> i32` 函式）。
 - `x86_subset.js`：x86 子集解碼＋直譯器＋基本區塊掃描（指令集見檔頭）。
 - `x86_jit.js`：熱區塊翻成 wasm；區塊自迴圈留在 wasm 內（`br_if`）；末端以 `select` 選跳躍目標；旗標 ZF SF CF OF 每次區塊結束全寫回（沒有活性分析）。
+- `linux_abi.js`：最小靜態 ELF32 載入器（只載 PT_LOAD，i386 EM_386，ET_EXEC）＋ `int 0x80` 的 write／exit（其餘回 -ENOSYS）。核心仍不知道作業系統，只經 `onInt` 掛鉤接上。
+- `linux_abi_test.js`：用位元組組出 ELF，跑 write(1)、壞 fd、未知號碼、exit(7)，直譯與翻譯結果一致，11 個斷言全部通過。
 - `x86_subset_test.js`：39 個斷言，全部通過。內容：旗標真值表（已知值）、求和迴圈（直譯＝JIT＝JS 參考，狀態與記憶體都一致）、寫記憶體的迴圈、15 種 ALU／mov／分支組合的隨機對拍（每組 200–300 次，並確認確實有編成 wasm）、不支援指令要丟出。
 - `bench_l0.js`：量測，結果寫到 `docs/BENCH.wasm-wine-l0.json`。
 
@@ -168,7 +219,7 @@
 - 編譯：1 ms，wasm 位元組 441，失敗 0。
 - 正確性：三者結束狀態一致（`correct: true`）。
 - **沒有量原生 x86**：這台沒有編好的原生對照，所以上表只能比「等價 JS」。W0 補上原生後，才能寫出真正的「相對原生倍數」。
-- 直譯器兩次差很大（約 1.7 倍），寫進報告；JSON 檔是第二次（持鎖）的結果。
+- 直譯器量測差很大（三次：43、25、25 ns；兩次之間約 1.7 倍），寫進報告；JSON 檔是加入 int 分支之後、持鎖的那次（0.10／24.8／0.17 ns，約 258× 與 1.8× JS）。
 
 **L0 的限制（照實寫）**
 - 只有 32 位元整數子集，沒有 SIB、沒有 call／push／pop、沒有乘除、沒有 setcc。

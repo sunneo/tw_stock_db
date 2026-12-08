@@ -41,6 +41,7 @@
     if (b === 0x75) { const r = i8(); return { op: 'jcc', cc: 'ne', target: (eip + 2 + r) >>> 0, len: 2 }; }
     if (b === 0xeb) { const r = i8(); return { op: 'jcc', cc: 'jmp', target: (eip + 2 + r) >>> 0, len: 2 }; }
     if (b === 0xc3) return { op: 'ret', len: 1 };
+    if (b === 0xcd) return { op: 'int', vec: u8(), len: 2 };
     if (b === 0x01 || b === 0x39 || b === 0x89 || b === 0x8b) {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rm = m & 7;
       if (b === 0x01 || b === 0x39) {
@@ -81,6 +82,7 @@
       eip = (eip + ins.len) >>> 0;
       if (ins.op === 'jcc') return { start: start >>> 0, instrs, end: 'jcc', fall: eip };
       if (ins.op === 'ret') return { start: start >>> 0, instrs, end: 'ret', fall: eip };
+      if (ins.op === 'int') return { start: start >>> 0, instrs, end: 'int', fall: eip };
     }
     return { start: start >>> 0, instrs, end: 'limit', fall: eip };
   }
@@ -105,7 +107,7 @@
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
       this.stateBase = memBytes - STATE_BYTES;
-      this.S = new Int32Array(this.buf, this.stateBase, 12);
+      this.S = new Int32Array(this.buf, this.stateBase, 16); // 0..7 暫存器，8..11 旗標，12 = 待處理的中斷向量（0＝無）
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
       this.dcache = new Map();   // eip → 解碼結果
@@ -113,6 +115,8 @@
       this.blocks = new Map();   // eip → 編好的 wasm 函式（null 表示這裡翻不了，之後不再試）
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
       this.jitFactory = opts.jitFactory || null; // 測試用：可換成別的翻譯器
+      // 中斷（int n）的掛鉤：核心不知道作業系統。onInt(vec, cpu) 回傳 undefined＝照順序往下，回傳數字＝改成那個 eip。
+      this.onInt = opts.onInt || null;
     }
 
     decodeAt(eip) {
@@ -134,6 +138,7 @@
       const ins = this.decodeAt(eip);
       this.stats.interp++;
       switch (ins.op) {
+        case 'int': S[12] = ins.vec; return (eip + ins.len) >>> 0;
         case 'movi': S[ins.d] = ins.imm; return (eip + ins.len) >>> 0;
         case 'movrr': S[ins.d] = S[ins.s]; return (eip + ins.len) >>> 0;
         case 'load': S[ins.d] = this.dv.getInt32(this.checkAddr(S[ins.base] >>> 0), true); return (eip + ins.len) >>> 0;
@@ -189,15 +194,28 @@
       eip = eip >>> 0;
       while (eip !== HALT) {
         const f = this.blocks.get(eip);
-        if (f) { this.stats.jitCalls++; eip = f() >>> 0; continue; }
-        if (f === undefined && this.jit) {
-          const n = (this.hits.get(eip) || 0) + 1;
-          this.hits.set(eip, n);
-          if (n >= this.threshold) { this.tryCompile(eip); continue; }
+        if (f) {
+          this.stats.jitCalls++;
+          eip = f() >>> 0;
+        } else {
+          if (f === undefined && this.jit) {
+            const n = (this.hits.get(eip) || 0) + 1;
+            this.hits.set(eip, n);
+            if (n >= this.threshold) { this.tryCompile(eip); continue; }
+          }
+          eip = this.step(eip);
         }
-        eip = this.step(eip);
+        if (this.S[12] !== 0) eip = this.trap(eip);
       }
       return eip;
+    }
+
+    trap(eip) {
+      const vec = this.S[12];
+      this.S[12] = 0;
+      if (!this.onInt) throw new Error('int ' + hex(vec) + ' with no handler at ' + hex(eip));
+      const r = this.onInt(vec, this);
+      return r === undefined ? eip : (r >>> 0);
     }
   }
 

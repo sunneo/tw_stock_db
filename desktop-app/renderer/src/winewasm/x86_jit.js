@@ -79,6 +79,7 @@
           break;
         case 'jcc':
         case 'ret':
+        case 'int':
           if (ins !== last) throw new Error('internal: terminal not last');
           break;
         default: throw new Error('translate: unknown op ' + ins.op);
@@ -87,7 +88,7 @@
 
     // 末端：決定要不要在 wasm 裡迴圈
     let nextMode; // 'self-loop' | 'select' | 'static' | 'ret'
-    let target = 0, fall = 0;
+    let target = 0, fall = 0, vec = 0;
     if (block.end === 'ret') {
       // 放在 loop 裡：彈出返回位址，ESP += 4
       emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
@@ -107,6 +108,10 @@
           nextMode = 'select';
         }
       }
+    } else if (block.end === 'int') {
+      fall = block.fall;
+      nextMode = 'int';
+      vec = last.vec;
     } else {
       fall = block.fall;
       nextMode = 'static';
@@ -117,7 +122,11 @@
     // 離開：區域變數 → 狀態區
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
 
-    if (nextMode === 'ret') {
+    if (nextMode === 'int') {
+      // 中斷：向量寫進狀態區（slot 12），回傳順序的下一條；由分派器呼叫 onInt
+      emit(op.i32_const(S + 48)); emit(op.i32_const(vec)); emit(op.i32_store(0));
+      emit(op.i32_const(fall));
+    } else if (nextMode === 'ret') {
       emit(op.local_get(NEXT));
     } else if (nextMode === 'select') {
       // cond ? target : fall
