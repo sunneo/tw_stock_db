@@ -15,7 +15,7 @@ const method = (name) => {
 const NAMES = [
     '_terminalPromptText', '_terminalCompleteContext', '_terminalEscapeWord', '_terminalNameColor', '_terminalPaint', '_terminalDispWidth',
     '_terminalEntryInfo', '_terminalFormatColumns', '_terminalLs', '_handleTerminalTabComplete', '_terminalLongestCommonPrefix',
-    '_terminalIsDir', '_terminalHasShellOps', '_terminalTokenizeArgs', '_terminalResolvePath',
+    '_elfParseMem', '_terminalIsDir', '_terminalHasShellOps', '_terminalTokenizeArgs', '_terminalResolvePath',
 ];
 const App = new Function(`const TERMINAL_SHELL_BUILTINS = ['cd', 'echo', 'exit']; const TERMINAL_BUSYBOX_APPLETS = ['cat', 'ls', 'less']; const SANDBOX_COMMAND_REGISTRY = {};
 return class App {${NAMES.map(method).join('')}};`)();
@@ -109,5 +109,9 @@ const ok = (name, cond, extra) => { if (!cond) { console.error('FAIL ' + name, e
     s = await tab('ech'); ok('補指令', s.line === 'echo ', s.line);
     out = ''; s = await tab('la'); ok('la 唯一補完', s.line === 'la ', s.line);
     s = await tab('cat a.t'); ok('多段副檔名', s.line === 'cat a.tar.gz ', s.line);
+    const M = (t) => app._elfParseMem(t);
+    ok('--mem 256M', M('256M') === 256 * 1048576, M('256M')); ok('--mem 1g', M('1g') === 1073741824); ok('--mem 512K 太小', M('512K') === null);
+    ok('--mem 純數字視為 MiB', M('64') === 64 * 1048576); ok('--mem 8m 下限', M('8m') === 8 * 1048576); ok('--mem 2048M 上限', M('2048M') === 2048 * 1048576);
+    ok('--mem 4G 太大', M('4G') === null); ok('--mem abc 無效', M('abc') === null && M('') === null && M(undefined) === null); ok('--mem 位元組數', M('16777216') === 16777216);
     console.log(`terminal-ls-complete: ${passed} 通過${process.exitCode ? '，有失敗' : ''}`);
 })();

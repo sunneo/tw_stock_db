@@ -153459,6 +153459,16 @@ ${sourceTool.handlerScript}
         } catch (e) { session.term.write('\x1b[33m[OpenCL ICD 模式啟用失敗，改用預設墊片：' + String((e && e.message) || e).slice(0, 200) + ']\x1b[0m\r\n'); }
     }
     // 不是 .ll 的檔案：開頭是 \0asm 且匯入了 env 的主機函式（SDL／GL／OpenCL／GTK…）才走這裡，其他交給原本的 lli
+    // 客體記憶體大小：16M、256m、1G、512K、純數字（≤ 4096 視為 MiB，否則視為位元組）；範圍 8 MiB～2048 MiB，錯誤回傳 null
+    _elfParseMem(text) {
+        const m = /^\s*(\d+(?:\.\d+)?)\s*([kKmMgG]?)[bB]?\s*$/.exec(String(text == null ? '' : text));
+        if (!m) return null;
+        let n = Number(m[1]); const u = m[2].toLowerCase();
+        if (u === 'k') n *= 1024; else if (u === 'm') n *= 1048576; else if (u === 'g') n *= 1073741824; else n = n <= 4096 ? n * 1048576 : n;
+        n = Math.round(n);
+        if (!(n >= 8 * 1048576 && n <= 2048 * 1048576)) return null;
+        return n;
+    }
     _isElf(b) { return b.length > 52 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46; }
     // 引數字串拆成 argv 與重導向（< > >>）。引號裡的 < > 是一般字元。管線等其他運算子回傳 error。
     _elfParseArgs(argsText) {
@@ -153481,6 +153491,7 @@ ${sourceTool.handlerScript}
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
         const done = (code) => { session._elfExit = code; session.lastExitCode = code; this._terminalSetExit(session, code); };
         const p = this._elfParseArgs(argsText);
+        const memBytes = session._elfMem || 0; session._elfMem = null;
         if (p.error) { w(filename + ': ' + p.error + '\n', true); done(2); return; }
         let stdin = new Uint8Array(0);
         if (p.stdin !== null) {
@@ -153496,7 +153507,7 @@ ${sourceTool.handlerScript}
         for (const a of p.args) { try { preload(this._terminalResolvePath(session.cwd, a)); } catch (_) { /* 不是路徑 */ } }
         try { const dir = session.cwd === '/' ? '' : session.cwd; for (const n of fsStore.readdirSync(session.cwd).slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數 */ }
         const src = FA_WINE_SRC + '\n;self.onmessage = (e) => { const m = e.data; const files = m.files; const fsio = { read: (p) => files[p] || null, exists: (p) => !!files[p], write: (p, b) => self.postMessage({ file: { path: p, bytes: b.slice() } }) };'
-            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, maxInstructions: 2e11,'
+            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, memBytes: m.memBytes || undefined, maxInstructions: 2e11,'
             + ' onStdout: (b) => self.postMessage({ out: b.slice() }), onStderr: (b) => self.postMessage({ err: b.slice() }) }); self.postMessage({ end: { exitCode: r.exitCode, error: r.error } }); };';
         const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
         const saved = [];
@@ -153516,7 +153527,7 @@ ${sourceTool.handlerScript}
                     else if (m.file) { try { this._writeBytesToTerminalFs(fsStore, m.file.path, m.file.bytes); wrote = true; } catch (err) { w(filename + ': 寫不進 ' + m.file.path + '：' + String((err && err.message) || err) + '\n', true); } }
                     else if (m.end) resolve(m.end);
                 };
-                worker.postMessage({ bytes, argv0: filename, args: p.args, stdin, files, cwd: session.cwd });
+                worker.postMessage({ bytes, argv0: filename, args: p.args, stdin, files, cwd: session.cwd, memBytes });
             });
             if (p.stdout !== null) {
                 const target = this._terminalResolvePath(session.cwd, p.stdout);
@@ -153686,9 +153697,15 @@ ${sourceTool.handlerScript}
         return r;
     }
     async _terminalTryLliHostRun(session, argsText, guiTimeoutSec, H) {
-        const words = this._terminalTokenizeArgs(argsText); let i = 0, fileArg = null; const progArgs = [];
-        while (i < words.length) { const a = words[i]; if (a === '--fuel' || a === '-fuel' || a === '-l') { i += 2; continue; } if (/^-./.test(a) && a !== '-') { i++; continue; } fileArg = a; progArgs.push(...words.slice(i + 1)); break; }
+        const words = this._terminalTokenizeArgs(argsText); let i = 0, fileArg = null, memArg = null; const progArgs = [];
+        while (i < words.length) { const a = words[i]; if (a === '--mem' || a === '-mem') { memArg = words[i + 1] === undefined ? '' : words[i + 1]; i += 2; continue; } if (/^--?mem=/.test(a)) { memArg = a.replace(/^--?mem=/, ''); i++; continue; } if (a === '--fuel' || a === '-fuel' || a === '-l') { i += 2; continue; } if (/^-./.test(a) && a !== '-') { i++; continue; } fileArg = a; progArgs.push(...words.slice(i + 1)); break; }
         if (!fileArg || fileArg === '-') return false;
+        session._elfMem = null;
+        if (memArg !== null) {
+            const mb = this._elfParseMem(memArg);
+            if (mb === null) { session.term.write('\x1b[31mlli: --mem 的大小不對（例：--mem 256M，範圍 8M～2048M）\x1b[0m\r\n'); this._terminalSetExit(session, 2); return true; }
+            session._elfMem = mb;
+        }
         if (!/\.ll$/i.test(fileArg)) return await this._terminalTryLliWasm(session, fileArg, progArgs, guiTimeoutSec, H);
         const runtime = await this._ensureBashWasmLoaded(); const fsStore = await this._ensureTerminalFsStore(session, runtime);
         let text; try { text = new TextDecoder('utf-8').decode(this._terminalSandboxFileBytes(fsStore, this._terminalResolvePath(session.cwd, fileArg))); } catch (_) { return false; }
