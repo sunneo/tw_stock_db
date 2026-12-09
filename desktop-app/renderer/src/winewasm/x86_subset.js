@@ -127,7 +127,7 @@
       if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfc: 'cld', 0xfd: 'std' }[b] };
       if (b === 0x8c || b === 0x8e) {   // mov r/m16 ↔ 段暫存器（只有 GS 有意義；其他段是扁平的）
         const mo = modrm(32);
-        return { op: 'gx', k: 'movseg', to: b === 0x8e, seg: mo.reg, rm: mo.rm };
+        return { op: 'gx', k: 'movseg', to: b === 0x8e, seg: mo.reg, rm: mo.rm, o16 };
       }
       if (b >= 0xb8 && b <= 0xbf) {
         if (o16) return { op: 'gx', k: 'mov', size: 16, dst: { k: 'r', r: b - 0xb8 }, src: { k: 'i', v: i16() } };   // 66 B8+r：mov r16, imm16
@@ -502,6 +502,7 @@
       this.stateBase = memBytes - STATE_BYTES;
       this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
       this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
+      this.S[19] = this.stackFloor;   // 狀態區 slot 19：堆疊下限（每個執行緒可以不同；JIT 也從這裡讀）
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
       this.dcache = new Map();
@@ -559,8 +560,9 @@
     push32(v) {
       const S = this.S;
       const sp = (S[4] - 4) | 0;
-      if ((sp >>> 0) < this.stackFloor) {
-        throw new GuestFault('guest stack overflow: esp would be ' + hex(sp >>> 0) + ', below the stack floor ' + hex(this.stackFloor) + ' (recursion too deep)');
+      const floor = (this.S[19] >>> 0) || (this.stackFloor >>> 0);   // 0 ＝ 用預設下限（S.fill(0) 之後也一樣）
+      if ((sp >>> 0) < floor) {
+        throw new GuestFault('guest stack overflow: esp would be ' + hex(sp >>> 0) + ', below the stack floor ' + hex(floor) + ' (recursion too deep)');
       }
       this.dv.setInt32(this.checkAddr(sp >>> 0), v, true);
       S[4] = sp;
@@ -785,7 +787,8 @@
             if (ins.seg === 5) S[SLOT_GSSEL] = v;
           } else {        // mov r/m16, sreg
             const v = ins.seg === 5 ? S[SLOT_GSSEL] & 0xffff : 0;
-            if (ins.rm.k === 'r') S[ins.rm.r] = (S[ins.rm.r] & ~0xffff) | v;
+            // 暫存器目的地：32 位元運算元時高 16 位元補 0（glibc 的 TLS_GET_GS 用 movl %gs，會讀整個 32 位元）；66 前綴才合併低 16 位元
+            if (ins.rm.k === 'r') S[ins.rm.r] = ins.o16 ? ((S[ins.rm.r] & ~0xffff) | v) : v;
             else this.dv.setUint16(this.checkAddr(this.eaOf(ins.rm)), v, true);
           }
           return next;
@@ -1093,6 +1096,7 @@
       const vec = this.S[12];
       this.S[12] = 0;
       if (!this.onInt) throw new Error('int ' + hex(vec) + ' with no handler at ' + hex(eip));
+      this.trapEip = eip;   // 中斷之後的續行位址（系統呼叫要存的 eip）
       const r = this.onInt(vec, this);
       return r === undefined ? eip : (r >>> 0);
     }

@@ -43,9 +43,9 @@
     // 第二批（glibc 靜態啟動與 stdio 用到的）：
     time: 13, access: 33, readlink: 85, getrlimit: 76, mprotect: 125, writev: 146, rt_sigaction: 174, rt_sigprocmask: 175,
     sigaltstack: 186, madvise: 219, getdents64: 220, gettid: 224, getuid32: 199, getgid32: 200, geteuid32: 201, getegid32: 202,
-    set_thread_area: 243, set_tid_address: 258, prlimit64: 340, set_robust_list: 311, fstatat64: 300, clock_gettime64: 403,
+    set_thread_area: 243, set_tid_address: 258, prlimit64: 340, set_robust_list: 311, fstatat64: 300, clock_gettime64: 403, clone: 120, futex: 240, tkill: 238, tgkill: 270,
   };
-  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38 };
+  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, TIMEDOUT: 110 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -374,6 +374,119 @@
       return 0;
     };
 
+    // ---- 執行緒（G3-1）：單一 Worker 內的協作式排程 ----
+    // 每個執行緒的上下文：暫存器 0..7、旗標 8..11、GS 基底／選擇子、DF、PF（CTX_SLOTS），加上 eip。
+    // 切換只在「阻塞的系統呼叫」「執行緒結束」與「時間片結束（preempt）」發生；狀態全在 cpu.S 裡，所以切換安全。
+    const CTX_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19];
+    const MAIN_TID = 4242;
+    state.threads = [{ tid: MAIN_TID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false }];
+    state.cur = 0;
+    state.nextTid = MAIN_TID + 1;
+    const curThread = () => state.threads[state.cur];
+    const captureCtx = (cpu, eip) => {
+      const v = new Int32Array(CTX_SLOTS.length);
+      for (let i = 0; i < CTX_SLOTS.length; i++) v[i] = cpu.S[CTX_SLOTS[i]];
+      return { v, eip: eip >>> 0 };
+    };
+    const restoreCtx = (cpu, c) => {
+      for (let i = 0; i < CTX_SLOTS.length; i++) cpu.S[CTX_SLOTS[i]] = c.v[i];
+    };
+    const saveCur = (cpu, eip) => { curThread().ctx = captureCtx(cpu, eip); };
+    const liveCount = () => state.threads.filter((t) => t.status !== 'dead').length;
+    // 從目前執行緒往後（環狀、確定性）找下一個可執行的；找不到回 -1
+    const pickNext = () => {
+      const n = state.threads.length;
+      for (let k = 1; k <= n; k++) {
+        const i = (state.cur + k) % n;
+        if (state.threads[i].status === 'run') return i;
+      }
+      return -1;
+    };
+    // 切到第 idx 個執行緒（呼叫前，目前執行緒的上下文必須已存好）；回傳它的 eip
+    const switchTo = (cpu, idx) => {
+      const t = state.threads[idx];
+      restoreCtx(cpu, t.ctx);
+      state.cur = idx;
+      return t.ctx.eip;
+    };
+    // 目前執行緒阻塞或結束後，切到下一個可執行的；沒有就展開最早的定時等待（虛擬時間）；都沒有就是死結
+    const blockSwitch = (cpu) => {
+      let i = pickNext();
+      if (i < 0) {
+        const j = state.threads.findIndex((t) => t.status === 'futex' && t.timed);
+        if (j >= 0) {
+          const t = state.threads[j];
+          t.status = 'run'; t.timed = false; t.ctx.v[0] = -E.TIMEDOUT;
+          i = j;
+        }
+      }
+      if (i < 0) {
+        const waiting = state.threads.filter((t) => t.status === 'futex').map((t) => t.tid);
+        throw new Error('deadlock: no runnable thread (futex waiters ' + waiting.join(',') + ')');
+      }
+      return switchTo(cpu, i);
+    };
+    // 叫醒等在 addr 上的執行緒（最多 n 個，依執行緒表順序）；回傳叫醒的數目
+    const wakeN = (addr, n) => {
+      let k = 0;
+      for (const t of state.threads) {
+        if (k >= n) break;
+        if (t.status === 'futex' && t.waitAddr === addr) { t.status = 'run'; t.timed = false; t.ctx.v[0] = 0; k++; }
+      }
+      return k;
+    };
+    const readU32 = (cpu, addr) => {
+      const v = guestView(cpu, addr, 4);
+      return v ? new DataView(v.buffer, v.byteOffset, 4).getUint32(0, true) : null;
+    };
+    const writeU32 = (cpu, addr, val) => {
+      const v = guestView(cpu, addr, 4);
+      if (!v) return false;
+      new DataView(v.buffer, v.byteOffset, 4).setUint32(0, val >>> 0, true);
+      return true;
+    };
+    // 執行緒結束：清 CLONE_CHILD_CLEARTID 指定的位址並叫醒等它的人（glibc 的 pthread_join 靠這個）
+    const threadExit = (cpu) => {
+      const t = curThread();
+      t.status = 'dead';
+      if (t.clearTid) { writeU32(cpu, t.clearTid, 0); wakeN(t.clearTid, 1); }
+    };
+    // clone：只支援執行緒（CLONE_VM＋CLONE_THREAD）；行程（fork）在 G3-4
+    const CLONE_VM = 0x100, CLONE_THREAD = 0x10000, CLONE_SETTLS = 0x80000;
+    const CLONE_PARENT_SETTID = 0x100000, CLONE_CHILD_SETTID = 0x1000000, CLONE_CHILD_CLEARTID = 0x200000;
+    const doClone = (cpu, flags, stack, ptid, tls, ctid) => {
+      if ((flags & CLONE_VM) === 0 || (flags & CLONE_THREAD) === 0) return -E.NOSYS;
+      if (stack === 0) return -E.INVAL;
+      const tid = state.nextTid++;
+      const c = captureCtx(cpu, cpu.trapEip);
+      c.v[0] = 0;                 // 子執行緒從 clone 返回：eax＝0
+      c.v[4] = stack | 0;         // 子執行緒的 esp＝子堆疊
+      c.v[CTX_SLOTS.indexOf(19)] = MMAP_BASE;   // 子堆疊在 mmap 區段裡：下限只到 mmap 區段底（沒有每執行緒的保護頁）
+      if (flags & CLONE_SETTLS) {  // tls：struct user_desc（與 set_thread_area 相同的格式）
+        const v = guestView(cpu, tls >>> 0, 16);
+        if (!v) return -E.FAULT;
+        const d = new DataView(v.buffer, v.byteOffset, 16);
+        let entry = d.getInt32(0, true);
+        if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }
+        if (entry < 6 || entry > 8) return -E.INVAL;
+        c.v[CTX_SLOTS.indexOf(15)] = d.getInt32(4, true);
+        c.v[CTX_SLOTS.indexOf(16)] = (entry << 3) | 3;
+      }
+      if ((flags & CLONE_PARENT_SETTID) && !writeU32(cpu, ptid >>> 0, tid)) return -E.FAULT;
+      if ((flags & CLONE_CHILD_SETTID) && !writeU32(cpu, ctid >>> 0, tid)) return -E.FAULT;
+      const th = { tid, status: 'run', ctx: c, clearTid: (flags & CLONE_CHILD_CLEARTID) ? ctid >>> 0 : 0, waitAddr: 0, timed: false };
+      state.threads.push(th);
+      return tid;
+    };
+    // 時間片結束（runProgram 呼叫）：有其他可執行的執行緒就輪轉；否則繼續同一個
+    const preempt = (cpu, eip) => {
+      if (state.threads.length < 2) return eip;
+      const i = pickNext();
+      if (i < 0 || i === state.cur) return eip;
+      saveCur(cpu, eip);
+      return switchTo(cpu, i);
+    };
+
     // ---- 系統呼叫 ----
     const onInt = (vec, cpu) => {
       if (vec !== 0x80) throw new Error('linux: unsupported interrupt ' + X.hex(vec));
@@ -384,6 +497,7 @@
       switch (nr) {
         case SYS.exit:
         case SYS.exit_group:
+          if (nr === SYS.exit && liveCount() > 1) { threadExit(cpu); state.log.push({ nr, ret: 0 }); return blockSwitch(cpu); }
           flushAll();
           state.exitCode = S[3] & 0xff;
           state.log.push({ nr, ret: 0 });
@@ -509,7 +623,45 @@
           ret = 0;
           break;
         }
-        case SYS.set_tid_address: case SYS.gettid: ret = 4242; break;
+        case SYS.set_tid_address: curThread().clearTid = a1 >>> 0; ret = curThread().tid; break;
+        case SYS.gettid: ret = curThread().tid; break;
+        case SYS.clone: ret = doClone(cpu, a1 >>> 0, a2 >>> 0, a3 >>> 0, S[6] >>> 0, S[7] >>> 0); break;
+        case SYS.futex: {   // futex(uaddr=ebx, op=ecx, val=edx, timeout|val2=esi, uaddr2=edi, val3=ebp)；私有旗標（128）忽略
+          const cmd = a2 & 0x7f, uaddr = a1 >>> 0;
+          if (cmd === 0 || cmd === 9) {   // FUTEX_WAIT／WAIT_BITSET（位元遮罩視為全 1）
+            const now0 = readU32(cpu, uaddr);
+            if (now0 === null) { ret = -E.FAULT; break; }
+            if (now0 !== (a3 >>> 0)) { ret = -E.AGAIN; break; }
+            const t = curThread();
+            t.status = 'futex'; t.waitAddr = uaddr; t.timed = (S[6] >>> 0) !== 0;
+            saveCur(cpu, cpu.trapEip);
+            curThread().ctx.v[0] = 0;
+            state.log.push({ nr, ret: 0 });
+            return blockSwitch(cpu);
+          }
+          if (cmd === 1 || cmd === 10) { ret = wakeN(uaddr, a3 | 0); break; }   // FUTEX_WAKE(_BITSET)
+          if (cmd === 3 || cmd === 4) {   // FUTEX_REQUEUE／CMP_REQUEUE：叫醒 val 個，其餘最多 esi 個移到 edi
+            if (cmd === 4) {
+              const cv = readU32(cpu, uaddr);
+              if (cv === null) { ret = -E.FAULT; break; }
+              if (cv !== (S[5] >>> 0)) { ret = -E.AGAIN; break; }
+            }
+            const woke = wakeN(uaddr, a3 | 0);
+            const to = S[7] >>> 0, maxMove = S[6] | 0;
+            let moved = 0;
+            for (const t of state.threads) {
+              if (moved >= maxMove) break;
+              if (t.status === 'futex' && t.waitAddr === uaddr) { t.waitAddr = to; moved++; }
+            }
+            ret = woke; break;
+          }
+          ret = -E.NOSYS; break;
+        }
+        case SYS.tkill: case SYS.tgkill: {   // tkill(tid, sig)／tgkill(tgid, tid, sig)：信號投遞在 G3-2；這裡只檢查目標與 sig 0
+          const tid = nr === SYS.tgkill ? a2 : a1, sig = nr === SYS.tgkill ? a3 : a2;
+          if (!state.threads.some((t) => t.tid === tid && t.status !== 'dead')) { ret = -E.SRCH; break; }
+          ret = sig === 0 ? 0 : -E.NOSYS; break;
+        }
         case SYS.set_robust_list: case SYS.rt_sigaction: case SYS.rt_sigprocmask: case SYS.mprotect:
         case SYS.madvise: case SYS.sigaltstack: ret = 0; break;   // 沒有信號與記憶體保護：接受並忽略
         case SYS.getuid32: case SYS.geteuid32: case SYS.getgid32: case SYS.getegid32: ret = 0; break;
@@ -595,7 +747,7 @@
     };
     // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
     const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
-    return { onInt, state, flushAll, mapAnon };
+    return { onInt, state, flushAll, mapAnon, preempt };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -632,6 +784,7 @@
     const cpu = new X86(Object.assign({}, cpuOpts, { onInt: abi.onInt }));
     const { entry } = loadElf(cpu, elfBytes);
     cpu.S.fill(0);
+    cpu.S[19] = cpu.stackFloor;
     cpu.S[4] = (cpu.cacheBase - STACK_TOP_GAP) | 0;
     cpu.dv.setUint32(cpu.S[4] >>> 0, X.HALT, true);
     cpu.run(entry);
@@ -699,6 +852,7 @@
       }
       const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
       cpu.S.fill(0);
+      cpu.S[19] = cpu.stackFloor;
       // 輔助向量（glibc 要讀）：程式表頭位址與格式、頁面大小、直譯器基底（AT_BASE）、程式入口、時脈、安全模式（否）、uid／gid 等。
       const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [7, interpBase], [9, loaded.entry], [8, 0],
         [11, 0], [12, 0], [13, 0], [14, 0], [16, 0], [17, 100], [23, 0]];
@@ -721,7 +875,7 @@
         const r = cpu.runSlice(eip, chunk);
         if (r.reason === 'halt') break;
         if (r.reason === 'stopped') { error = 'stopped at eip ' + hex(r.eip); break; }
-        eip = r.eip;
+        eip = r.reason === 'budget' ? abi.preempt(cpu, r.eip) : r.eip;
       }
     } catch (e) {
       error = String(e && e.message || e);

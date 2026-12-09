@@ -154,6 +154,7 @@
     const FUEL = S + 56;    // 狀態區 slot 14：燃料／停止旗標（與 x86_subset.js 的 FUEL_SLOT 相同）
     const shared = !!o.shared;
     const floor = o.stackFloor >>> 0;
+    const FLOOR = S + 76;   // 狀態區 slot 19：堆疊下限（執行緒各自的值，執行時讀取；0 ＝ 用編譯時的預設值）
 
     // 燃料：每次回邊扣 1；扣完（≤0）或被要求停止，就把 resume 寫進 RES 並跳出到分派器。
     // 狀態全部在區域變數裡，離開前會寫回，所以分派器拿到的是完整、可續跑的狀態。
@@ -176,7 +177,10 @@
     const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
     // 堆疊下限：ESP 低於 floor 就 trap（呼叫端轉成「堆疊溢位」的明確錯誤），不會默默寫到記憶體之外
     const stackCheck = () => {
-      emit(op.local_get(ESP)); emit(op.i32_const(floor)); emit(op.i32_lt_u);
+      // 下限 ＝ 狀態區 slot 19 不為 0 時取它，否則取預設 floor：select(v, floor, v)
+      emit(op.local_get(ESP));
+      emit(op.i32_const(FLOOR)); emit(op.i32_load(0)); emit(op.i32_const(floor)); emit(op.i32_const(FLOOR)); emit(op.i32_load(0)); emit(op.select);
+      emit(op.i32_lt_u);
       emit(op.if_void); emit(op.unreachable); emit(op.end);
     };
 

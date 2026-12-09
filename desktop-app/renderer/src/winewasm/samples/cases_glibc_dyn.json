@@ -1,13 +1,100 @@
 [
-  { "name": "gdyn-hello-1", "prog": "glibc/dyn_hello", "args": ["a", "b"] },
-  { "name": "gdyn-hello-2", "prog": "glibc/dyn_hello", "args": [] },
-  { "name": "gdyn-hello-3", "prog": "glibc/dyn_hello", "args": ["x", "y", "z", "w"] },
-  { "name": "gdyn-mem-sort-1", "prog": "glibc/dyn_mem_sort", "args": ["5", "-3", "12", "0"] },
-  { "name": "gdyn-mem-sort-2", "prog": "glibc/dyn_mem_sort", "args": ["7"] },
-  { "name": "gdyn-mem-sort-3", "prog": "glibc/dyn_mem_sort", "args": ["100", "-100", "0", "-1", "2", "2"] },
-  { "name": "gdyn-fileio-hello", "prog": "glibc/dyn_fileio", "args": ["files/hello.txt", "files/gdyn_out1.txt"], "out": "files/gdyn_out1.txt" },
-  { "name": "gdyn-fileio-bin", "prog": "glibc/dyn_fileio", "args": ["files/bin.dat", "files/gdyn_out2.txt"], "out": "files/gdyn_out2.txt" },
-  { "name": "gdyn-fileio-missing", "prog": "glibc/dyn_fileio", "args": ["files/missing.txt", "files/gdyn_out3.txt"], "out": "files/gdyn_out3.txt" },
-  { "name": "gdyn-dlo-plugin", "prog": "glibc/dyn_dlo", "args": ["glibc/libplug.so"] },
-  { "name": "gdyn-dlo-missing", "prog": "glibc/dyn_dlo", "args": ["glibc/nope.so"] }
+  {
+    "name": "gdyn-hello-1",
+    "prog": "glibc/dyn_hello",
+    "args": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "gdyn-hello-2",
+    "prog": "glibc/dyn_hello",
+    "args": []
+  },
+  {
+    "name": "gdyn-hello-3",
+    "prog": "glibc/dyn_hello",
+    "args": [
+      "x",
+      "y",
+      "z",
+      "w"
+    ]
+  },
+  {
+    "name": "gdyn-mem-sort-1",
+    "prog": "glibc/dyn_mem_sort",
+    "args": [
+      "5",
+      "-3",
+      "12",
+      "0"
+    ]
+  },
+  {
+    "name": "gdyn-mem-sort-2",
+    "prog": "glibc/dyn_mem_sort",
+    "args": [
+      "7"
+    ]
+  },
+  {
+    "name": "gdyn-mem-sort-3",
+    "prog": "glibc/dyn_mem_sort",
+    "args": [
+      "100",
+      "-100",
+      "0",
+      "-1",
+      "2",
+      "2"
+    ]
+  },
+  {
+    "name": "gdyn-fileio-hello",
+    "prog": "glibc/dyn_fileio",
+    "args": [
+      "files/hello.txt",
+      "files/gdyn_out1.txt"
+    ],
+    "out": "files/gdyn_out1.txt"
+  },
+  {
+    "name": "gdyn-fileio-bin",
+    "prog": "glibc/dyn_fileio",
+    "args": [
+      "files/bin.dat",
+      "files/gdyn_out2.txt"
+    ],
+    "out": "files/gdyn_out2.txt"
+  },
+  {
+    "name": "gdyn-fileio-missing",
+    "prog": "glibc/dyn_fileio",
+    "args": [
+      "files/missing.txt",
+      "files/gdyn_out3.txt"
+    ],
+    "out": "files/gdyn_out3.txt"
+  },
+  {
+    "name": "gdyn-dlo-plugin",
+    "prog": "glibc/dyn_dlo",
+    "args": [
+      "glibc/libplug.so"
+    ]
+  },
+  {
+    "name": "gdyn-dlo-missing",
+    "prog": "glibc/dyn_dlo",
+    "args": [
+      "glibc/nope.so"
+    ]
+  },
+  {
+    "name": "gdyn-thr-basic",
+    "prog": "glibc/dyn_thr_basic",
+    "args": []
+  }
 ]
