@@ -153513,7 +153513,7 @@ ${sourceTool.handlerScript}
         for (const a of p.args) { try { preload(this._terminalResolvePath(session.cwd, a)); } catch (_) { /* 不是路徑 */ } }
         try { const dir = session.cwd === '/' ? '' : session.cwd; for (const n of fsStore.readdirSync(session.cwd).slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數 */ }
         const src = FA_WINE_SRC + '\n;self.onmessage = (e) => { const m = e.data; const files = m.files; const fsio = { read: (p) => files[p] || null, exists: (p) => !!files[p], write: (p, b) => self.postMessage({ file: { path: p, bytes: b.slice() } }) };'
-            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, memBytes: m.memBytes || undefined, maxInstructions: 2e11,'
+            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, memBytes: m.memBytes || undefined, maxInstructions: Infinity,'
             + ' onStdout: (b) => self.postMessage({ out: b.slice() }), onStderr: (b) => self.postMessage({ err: b.slice() }) }); self.postMessage({ end: { exitCode: r.exitCode, error: r.error } }); };';
         const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
         const saved = [];
