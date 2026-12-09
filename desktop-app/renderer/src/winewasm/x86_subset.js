@@ -120,7 +120,7 @@
       if (b === 0x90 && !gsSeg) return { op: 'nop' };
       if (rep !== null && b !== 0x0f && b !== 0xc3 && !(b >= 0xa4 && b <= 0xaf)) unsupported(b);
       // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
-      const ok16 = ((b < 0x40) && (b & 7) < 4) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
+      const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
         || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf);
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
@@ -180,7 +180,7 @@
       if (b < 0x40 && (b & 7) < 6) {   // 00..3D：八種 ALU 的六種形式
         const alu = ALU_NAMES[b >> 3], form = b & 7;
         if (form === 4) return { op: 'gx', k: 'alu', alu, size: 8, dst: { k: 'r8', r: 0 }, src: { k: 'i', v: u8() }, write: alu !== 'cmp' };
-        if (form === 5) return { op: 'gx', k: 'alu', alu, size: 32, dst: { k: 'r', r: 0 }, src: { k: 'i', v: i32() }, write: alu !== 'cmp' };
+        if (form === 5) return { op: 'gx', k: 'alu', alu, size: o16 ? 16 : 32, dst: { k: 'r', r: 0 }, src: { k: 'i', v: o16 ? i16() : i32() }, write: alu !== 'cmp' };   // 66 3D：cmp ax, imm16
         const size = (form & 1) ? (o16 ? 16 : 32) : 8;
         const mo = modrm(size);
         const dstIsRm = form < 2;
