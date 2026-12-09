@@ -1,14 +1,24 @@
-# 與 build.sh 相同：make 會產生 out/<名稱>.ll 與 out/<名稱>.wasm
-CXX_TOOL = node ../tools/cxx.mjs
-SRCS = gtk3_widgets sdl2_gl_triangle music_player midi_player
-OUT = out
-all: $(foreach s,$(SRCS),$(OUT)/$(s).ll $(OUT)/$(s).wasm)
-$(OUT)/%.ll: %.cpp ../common/gtk_min.h ../common/sdl2_min.h ../common/gl_min.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --ll -I ../common -o $@ $<
-$(OUT)/%.wasm: %.cpp ../common/gtk_min.h ../common/sdl2_min.h ../common/gl_min.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --wasm -I ../common -o $@ $<
+# 在終端機：make（全部編譯）、make gtk3_widgets（只編一個）、make clean
+# 終端機的 make 看不到檔案時間：改了原始碼後先 make clean 再 make
+CXX = clang++
+CXXFLAGS = -O2
+PROGS = gtk3_widgets midi_player music_player sdl2_gl_triangle
+
+all: $(PROGS)
+
+gtk3_widgets: gtk3_widgets.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+midi_player: midi_player.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+music_player: music_player.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+sdl2_gl_triangle: sdl2_gl_triangle.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
 clean:
-	rm -rf $(OUT)
+	rm -f $(PROGS)
+
 .PHONY: all clean

@@ -91,7 +91,7 @@ embedPyBridge();
 function embedPyExamples() {
     const dir = resolveSrc(root, 'renderer/src/examples');
     const out = {};
-    (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== 'out' && n !== '__pycache__' && r !== 'cpp/tools') walk(p, r); } else if (/\.mid$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll|c|cpp|h)$/.test(n) || n === 'README.md') && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
+    (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== 'out' && n !== '__pycache__' && r !== 'cpp/tools') walk(p, r); } else if (/\.mid$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll|c|cpp|h)$/.test(n) || n === 'README.md' || (n === 'Makefile' && r.startsWith('cpp/'))) && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
     const a = src.indexOf('/* PYEXAMPLES-BEGIN */'), b = src.indexOf('/* PYEXAMPLES-END */');
     if (a < 0 || b < 0) throw new Error('找不到 PYEXAMPLES 標記');
     src = src.slice(0, a) + '/* PYEXAMPLES-BEGIN */\nconst FA_PY_EXAMPLES = ' + lit(out) + ';\n' + src.slice(b);

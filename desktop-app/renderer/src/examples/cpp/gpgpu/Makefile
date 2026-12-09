@@ -1,16 +1,36 @@
-# 與 build.sh 相同：make 會產生 out/<名稱>.ll 與 out/<名稱>.wasm
-CXX_TOOL = node ../tools/cxx.mjs
-OUT = out
-SRCS = opencl_vecadd opencl_icd_reduce opencl_spirv_reduce interop_cl_gl nbody3d nbody3d_cl fluid3d fluid3d_cl
-ICD = opencl_icd_reduce opencl_spirv_reduce
-all: $(foreach s,$(SRCS),$(OUT)/$(s).ll $(OUT)/$(s).wasm)
-$(OUT)/%.ll: %.cpp ../common/opencl_min.h ../common/spirv_reduce_il.h ../common/gl_min.h ../common/sdl2_min.h ../common/nbody3d_core.h ../common/fluid3d_core.h ../common/font7x13.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --ll -I ../common -o $@ $<
-	@if echo "$(ICD)" | grep -qw "$*"; then { echo '; fa-opencl: icd'; cat $@; } > $@.tmp && mv $@.tmp $@; fi
-$(OUT)/%.wasm: %.cpp ../common/opencl_min.h ../common/spirv_reduce_il.h ../common/gl_min.h ../common/sdl2_min.h ../common/nbody3d_core.h ../common/fluid3d_core.h ../common/font7x13.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --wasm -I ../common -o $@ $<
+# 在終端機：make（全部編譯）、make fluid3d（只編一個）、make clean
+# 終端機的 make 看不到檔案時間：改了原始碼後先 make clean 再 make
+CXX = clang++
+CXXFLAGS = -O2
+PROGS = fluid3d fluid3d_cl interop_cl_gl nbody3d nbody3d_cl opencl_icd_reduce opencl_spirv_reduce opencl_vecadd
+
+all: $(PROGS)
+
+fluid3d: fluid3d.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+fluid3d_cl: fluid3d_cl.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+interop_cl_gl: interop_cl_gl.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+nbody3d: nbody3d.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+nbody3d_cl: nbody3d_cl.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+opencl_icd_reduce: opencl_icd_reduce.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+opencl_spirv_reduce: opencl_spirv_reduce.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+opencl_vecadd: opencl_vecadd.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
 clean:
-	rm -rf $(OUT)
+	rm -f $(PROGS)
+
 .PHONY: all clean

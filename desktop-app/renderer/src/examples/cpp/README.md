@@ -9,6 +9,13 @@ clang++ -O2 sdl2_pong.cpp -o pong && ./pong
 
 其他範例照同樣寫法換檔名即可。
 
+每個資料夾都有 Makefile：
+
+```sh
+make            # 全部編譯
+make clean      # 刪掉編出來的程式（改了原始碼要先做這步）
+```
+
 | 資料夾 | 範例 |
 |---|---|
 | game | sdl2_pong、sdl2_piano |

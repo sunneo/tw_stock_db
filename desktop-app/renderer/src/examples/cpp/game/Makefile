@@ -1,14 +1,18 @@
-# 與 build.sh 相同：make 會產生 out/<名稱>.ll 與 out/<名稱>.wasm
-CXX_TOOL = node ../tools/cxx.mjs
-SRCS = sdl2_pong sdl2_piano
-OUT = out
-all: $(foreach s,$(SRCS),$(OUT)/$(s).ll $(OUT)/$(s).wasm)
-$(OUT)/%.ll: %.cpp ../common/sdl2_min.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --ll -I ../common -o $@ $<
-$(OUT)/%.wasm: %.cpp ../common/sdl2_min.h
-	@mkdir -p $(OUT)
-	$(CXX_TOOL) --wasm -I ../common -o $@ $<
+# 在終端機：make（全部編譯）、make sdl2_piano（只編一個）、make clean
+# 終端機的 make 看不到檔案時間：改了原始碼後先 make clean 再 make
+CXX = clang++
+CXXFLAGS = -O2
+PROGS = sdl2_piano sdl2_pong
+
+all: $(PROGS)
+
+sdl2_piano: sdl2_piano.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+sdl2_pong: sdl2_pong.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@
+
 clean:
-	rm -rf $(OUT)
+	rm -f $(PROGS)
+
 .PHONY: all clean
