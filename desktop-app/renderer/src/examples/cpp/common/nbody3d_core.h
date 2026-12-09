@@ -16,6 +16,8 @@
 #include "np_random.h"
 #ifdef NBODY_WITH_CL
 #include "opencl_min.h"
+// 終端機提供的查詢：上一次核心實際跑在哪（2＝CPU；其他值＝GPU）
+extern "C" int fa_cl_backend(void);
 #endif
 
 static const int SCREENX = 1400, SCREENY = 800;   // 隨機盒子的範圍（與 Python 版相同）
@@ -303,6 +305,13 @@ static void hudText(const char* str, int x0, int y0) {
     }
 }
 
+static void label(int x, int y, const char* str) {
+    glBegin(GL_POINTS);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    hudText(str, x, y);
+    glEnd();
+}
+
 static void line(const Sim& s, int y, float r, float g, float b, const char* fmt, ...) {
     (void)s;
     char buf[200];
@@ -347,6 +356,9 @@ static void drawHud(const Sim& s, const Cam& cam, float size, float ms, bool sho
     line(s, 105, W3[0], W3[1], W3[2], "camera tracking: %s[C]", cam.tracking ? "on" : "off");
     line(s, 125, W3[0], W3[1], W3[2], "compute source:");
     if (s.note[0]) line(s, 145, Y3[0], Y3[1], Y3[2], "%s", s.note);
+#ifdef NBODY_WITH_CL
+    else if (s.device == 1 && fa_cl_backend() == 2) line(s, 145, Y3[0], Y3[1], Y3[2], "OpenCL kernel running on CPU (no GPU)");
+#endif
     else if (s.device == 1) line(s, 145, Y3[0], Y3[1], Y3[2], "GPU: OpenCL kernel (pairwise)");
     else line(s, 145, W3[0], W3[1], W3[2], "CPU: wasm integration");
     line(s, 165, G3[0], G3[1], G3[2], "MAX_X:%.1f MAX_Y:%.1f MAX_Z:%.1f", (double)s.maxX, (double)s.maxY, (double)s.maxZ);
@@ -371,8 +383,8 @@ static void drawHud(const Sim& s, const Cam& cam, float size, float ms, bool sho
         fillRect((float)(b.x + b.w), (float)b.y, 1.0f, (float)b.h, 1, 1, 1);
     }
     // 按鈕與滑桿的文字
-    line(s, BTN_Y + 15, W3[0], W3[1], W3[2], "CPU");
-    line(s, BTN_Y + 15, W3[0], W3[1], W3[2], "GPU");
+    label(BTN_CPU_X + 14, BTN_Y + 6, "CPU");
+    label(BTN_GPU_X + 14, BTN_Y + 6, "GPU");
 }
 
 // ---------------------------------------------------------------- 主程式

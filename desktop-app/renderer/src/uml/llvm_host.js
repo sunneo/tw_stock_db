@@ -671,23 +671,23 @@
                     if (k.args.some((a) => a === undefined)) return -52; const args = k.def.params.map((pa, i) => { const a = k.args[i]; if (a.mem) { const E = CL_ELEM[pa.type]; return new E(a.mem.data.buffer, a.mem.data.byteOffset, Math.floor(a.mem.size / E.BYTES_PER_ELEMENT)); } return a.scalar; });
                     // 有 KIR 版本且一維：走 kirRun（緩衝區複製進出；之後階段改成留在 GPU 紋理）；失敗就退回 JS
                     const kirK = dim === 1 && (kirRun || kirDev) && k.prog && k.prog.kir && k.prog.kir[k.name];
-                    // 常駐裝置路徑：所有指標參數都是 float（f32），輸出只有一個，且不與輸入同一個緩衝區；任何一步失敗就同步主機副本、退回 JS
+                    // 常駐裝置路徑：所有指標參數都是 float（f32），輸出可以有多個，但不與其他參數同一個緩衝區；任何一步失敗就同步主機副本、退回 JS
                     if (kirK && kirDev && kirTranslate) {
                         const ptrs = k.def.params.map((pa, i) => ({ pa, i, a: k.args[i] })).filter((x) => x.pa.ptr);
                         const okTypes = ptrs.every((x) => x.pa.type === 'float' && x.a.mem);
                         const outDecl = kirK.params.filter((q) => q.kind === 'buf' && q.access === 'out');
                         // 打包緩衝區需要 kirDev.allocPacked／view；沒有（舊版的裝置掛鉤）就不走裝置路徑
                         const canDev = ptrs.every((x) => x.a.mem && (!rootOf(x.a.mem).packParts || (kirDev.allocPacked && kirDev.view)));
-                        if (okTypes && outDecl.length === 1 && canDev) {
+                        if (okTypes && outDecl.length >= 1 && canDev) {
                             try {
                                 const N = gs[0], binds = {}, scal = {};
-                                const outName = outDecl[0].name; const ox = ptrs.find((x) => x.pa.name === outName); if (!ox) throw new Error('找不到輸出參數');
-                                const outMem = ox.a.mem;
-                                for (const x of ptrs) if (x.a.mem === outMem && x.pa.name !== outName) throw new Error('輸出與輸入是同一個緩衝區');
+                                const outNames = outDecl.map((q) => q.name), outMems = new Map();
+                                for (const nm of outNames) { const ox = ptrs.find((x) => x.pa.name === nm); if (!ox) throw new Error('找不到輸出參數'); outMems.set(nm, ox.a.mem); }
+                                for (const [nm, mem] of outMems) for (const x of ptrs) if (x.a.mem === mem && x.pa.name !== nm) throw new Error('輸出與其他參數是同一個緩衝區');
                                 for (const x of ptrs) {
-                                    if (x.pa.name === outName) {
+                                    if (outMems.has(x.pa.name)) {
                                         // 輸出：一般緩衝區只配置（它馬上會被覆寫）；打包的 view 要先保證同一張紋理上其他部分是最新的
-                                        const dv = outMem.parentMem ? ensureDev(outMem) : allocDev(outMem);
+                                        const dv = x.a.mem.parentMem ? ensureDev(x.a.mem) : allocDev(x.a.mem);
                                         if (!dv) throw new Error('緩衝區沒有有效的資料');
                                         binds[x.pa.name] = dv;
                                     } else {
@@ -697,8 +697,8 @@
                                     }
                                 }
                                 for (const q of kirK.params) if (q.kind === 'scalar') { const pa = k.def.params.find((z) => z.name === q.name); scal[q.name] = k.args[k.def.params.indexOf(pa)].scalar; }
-                                kirDev.dispatch(kirK, binds, binds[outName], scal, N);
-                                setDevNew(outMem); clBackend = kirDevKind === 'webgpu' ? 3 : 1;
+                                kirDev.dispatch(kirK, binds, binds[outNames[0]], scal, N);
+                                for (const mem of outMems.values()) setDevNew(mem); clBackend = kirDevKind === 'webgpu' ? 3 : 1;
                                 return 0;
                             } catch (e) { warn('OpenCL：常駐裝置執行失敗，退回主機：' + e.message + '\n'); }
                         }

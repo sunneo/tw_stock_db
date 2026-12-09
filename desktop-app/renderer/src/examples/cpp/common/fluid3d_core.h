@@ -115,6 +115,8 @@ struct Fluid {
 };
 
 #ifdef FLUID_WITH_CL
+// 終端機提供的查詢：上一次核心實際跑在哪（2＝CPU；其他值＝GPU）
+extern "C" int fa_cl_backend(void);
 // ---------------------------------------------------------------- OpenCL：密度與力（float32，每個粒子一個工作項目）
 static const char* kFluidSrc =
     "__kernel void density(__global const float* px, __global const float* py, __global const float* pz, __global float* rho,\n"
@@ -287,6 +289,14 @@ static void textLine(int y, float r, float g, float b, const char* fmt, ...) {
     glEnd();
 }
 
+static const char* sourceName(bool clActive) {
+    if (!clActive) return "CPU";
+#ifdef FLUID_WITH_CL
+    if (fa_cl_backend() == 2) return "OpenCL on CPU";
+#endif
+    return "GPU (OpenCL)";
+}
+
 static void fillRect(float x, float y, float w, float h, float r, float g, float b) {
     glBegin(GL_QUADS);
     glColor3f(r, g, b);
@@ -341,15 +351,18 @@ static void drawFrame(const Fluid& f, const View& v, bool hasClCapable, bool clA
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glPointSize(1.0f);
-    textLine(5, 1, 1, 1, "%d particles | source: %s | %.1f ms per step | step %d", f.n, clActive ? "GPU (OpenCL)" : "CPU", (double)smoothMs, f.steps);
+    textLine(5, 1, 1, 1, "%d particles | source: %s | %.1f ms per step | step %d", f.n, sourceName(clActive), (double)smoothMs, f.steps);
     if (note && note[0]) textLine(25, 1.0f, 0.8f, 0.4f, "%s", note);
     textLine(45, 0.667f, 0.667f, 0.667f, "drag rotate  wheel zoom  space shake  P pause  R reset  Esc quit");
 #ifdef FLUID_WITH_CL
     // CPU／GPU 按鈕（右上）
     fillRect(500, 8, 60, 20, clActive ? 0.19f : 0.12f, clActive ? 0.19f : 0.48f, clActive ? 0.19f : 0.12f);
     fillRect(570, 8, 60, 20, clActive ? 0.12f : 0.19f, clActive ? 0.48f : 0.19f, clActive ? 0.12f : 0.19f);
-    textLine(516, 14, 1, 1, "CPU");
-    textLine(586, 14, 1, 1, "GPU");
+    glBegin(GL_POINTS);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    hudText("CPU", 520, 14);
+    hudText("GPU", 590, 14);
+    glEnd();
 #endif
 }
 
