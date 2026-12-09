@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include "sdl2_min.h"
+#include "../common/sdl2_min.h"
 
 static const int kRate = 44100;
 static const float kPi = 3.14159265f;

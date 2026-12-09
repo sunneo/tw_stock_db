@@ -2,8 +2,8 @@
 // 用 clCreateProgramWithIL 載入 common/spirv_reduce_il.h 的 SPIR-V 位元組（同一個核心）。
 // 需要 ICD 模式（build.sh 會加 "; fa-opencl: icd"）。輸出與 opencl_icd_reduce 相同。
 #include <cstdio>
-#include "opencl_min.h"
-#include "spirv_reduce_il.h"
+#include "../common/opencl_min.h"
+#include "../common/spirv_reduce_il.h"
 
 static const int kGroups = 4, kLocal = 64, kN = kGroups * kLocal;
 

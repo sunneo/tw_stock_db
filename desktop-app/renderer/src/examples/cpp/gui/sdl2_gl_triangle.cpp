@@ -2,8 +2,8 @@
 // 滑鼠左鍵拖曳旋轉、滾輪縮放；Esc 離開。命令列第一個參數＝跑幾幀後離開（測試用）。
 #include <cstdio>
 #include <cstdlib>
-#include "sdl2_min.h"
-#include "gl_min.h"
+#include "../common/sdl2_min.h"
+#include "../common/gl_min.h"
 
 static const int W = 640, H = 480;
 

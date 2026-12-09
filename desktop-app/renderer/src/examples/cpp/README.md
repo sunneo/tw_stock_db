@@ -4,10 +4,10 @@
 
 ```sh
 cd /work/examples/cpp/game
-clang++ -O2 -I ../common sdl2_pong.cpp -o pong && ./pong
+clang++ -O2 sdl2_pong.cpp -o pong && ./pong
 ```
 
-其他範例照同樣寫法換檔名即可（都要加 `-I ../common`）。
+其他範例照同樣寫法換檔名即可。
 
 | 資料夾 | 範例 |
 |---|---|

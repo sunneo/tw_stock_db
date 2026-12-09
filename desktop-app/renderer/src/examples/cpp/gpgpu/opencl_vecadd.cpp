@@ -3,7 +3,7 @@
 // 用法：opencl_vecadd [N=1024]。成功印 "vadd OK, n=N c=…"，不符印 "vadd MISMATCH at i: …" 並以 1 結束。
 #include <cstdio>
 #include <cstdlib>
-#include "opencl_min.h"
+#include "../common/opencl_min.h"
 
 static const char* kSrc =
     "__kernel void vadd(__global const float*a,__global const float*b,__global float*c,int n){"

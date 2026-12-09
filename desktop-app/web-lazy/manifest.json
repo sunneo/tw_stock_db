@@ -30,8 +30,8 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 883924,
-   "md5": "2abfbda5690bc347cb4ad726fe731a9d"
+   "size": 884061,
+   "md5": "5ac682c2abbc86bb1d7053dca9cc5e9b"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -2280,7 +2280,7 @@
   }
  },
  "core": {
-  "size": 7231744,
-  "md5": "5d450966f8983c97e5b1cfd979db7f47"
+  "size": 7232507,
+  "md5": "e9985f1ce893da1fcfc04ba23abfc3a2"
  }
 }

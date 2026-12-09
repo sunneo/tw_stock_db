@@ -3,7 +3,7 @@
 // 需要 ICD 模式（build.sh 會在 .ll 第一行加 "; fa-opencl: icd"）。
 // 成功印 "red OK sum=%.1f"，不符印 "red MISMATCH sum=%.1f err=%d"。
 #include <cstdio>
-#include "opencl_min.h"
+#include "../common/opencl_min.h"
 
 static const char* kSrc =
     "__kernel void red(__global const float* x, __global float* out, __local float* t) { "

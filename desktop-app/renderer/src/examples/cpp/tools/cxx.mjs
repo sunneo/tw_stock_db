@@ -41,7 +41,7 @@ async function main() {
     const names = o.srcs.map((p, i) => {
         const base = path.basename(p);
         const key = (files[base] !== undefined ? i + '_' : '') + base;
-        files[key] = fs.readFileSync(p, 'utf8');
+        files[key] = fs.readFileSync(p, 'utf8').replace(/\"[.][.]\/common\//g, '"');   // 標頭都攤平在虛擬根目錄
         return key;
     });
     const outName = o.mode === 'll' ? 'out.ll' : 'out.wasm';

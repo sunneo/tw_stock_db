@@ -4,7 +4,7 @@
 // 第二個參數＝自動點擊的間隔（毫秒，預設 50）：測試用，讓無頭執行能跑完。
 #include <cstdio>
 #include <cstdlib>
-#include "gtk_min.h"
+#include "../common/gtk_min.h"
 
 static void* gLabel = nullptr;
 static void* gEntry = nullptr;

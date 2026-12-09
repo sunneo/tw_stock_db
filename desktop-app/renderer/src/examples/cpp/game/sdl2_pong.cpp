@@ -4,7 +4,7 @@
 // 結束時印出 "frames=%d best=%d"；每次漏接印 "missed! rally = %d"。
 #include <cstdio>
 #include <cstdlib>
-#include "sdl2_min.h"
+#include "../common/sdl2_min.h"
 
 static const int W = 640, H = 480;
 static const int PADDLE_X = 20, PADDLE_W = 12, PADDLE_H = 90;

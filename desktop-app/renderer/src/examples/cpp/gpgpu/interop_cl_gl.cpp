@@ -4,9 +4,9 @@
 // 結束時印 "interop OK frames=<幀數> n=<點數> checksum=<小數>"；checksum 是最後一幀位置讀回的總和（只在結束時讀回一次）。
 #include <cstdio>
 #include <cstdlib>
-#include "sdl2_min.h"
-#include "gl_min.h"
-#include "opencl_min.h"
+#include "../common/sdl2_min.h"
+#include "../common/gl_min.h"
+#include "../common/opencl_min.h"
 
 static const char* kSrc =
     "__kernel void wave(__global float* v, float t, int n) {\n"

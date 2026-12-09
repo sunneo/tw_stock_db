@@ -3,7 +3,7 @@
 // 只用佇列模式（callback 給 NULL）。音訊裝置一開始是暫停的，SDL_PauseAudioDevice(dev, 0) 才開始播。
 #include <cstdio>
 #include <cstdlib>
-#include "sdl2_min.h"
+#include "../common/sdl2_min.h"
 
 static const int kRate = 44100;
 static const int kChunk = kRate / 60;            // 每幀約 1/60 秒的樣本
