@@ -150549,7 +150549,7 @@ ${sourceTool.handlerScript}
         // 用run()當一個新script執行（跟_runTerminalShellLine同一條路徑，
         // 只是command換成檔案內容），變相繞過「沒有exec」這個限制。
         if (cmdName === 'sh' || cmdName === 'bash') {
-            // sh -c '字串'：-c 不是腳本檔名，整行交給 shell 自己的 sh -c（引號、位置參數、後面的管線都照它的規則）
+            // sh -c '字串'：-c 不是腳本檔名，整行交給 shell 自己的 sh -c（引號、位置參數照它的規則）。限制：wasm shell 的 sh -c 接管線或重導向時拿不到輸出
             if (/^-[a-z]*c(\s|$)/.test(restArgs)) { const cr = await this._terminalRunShellText(session, `sh ${restArgs}`, {}); this._terminalSetExit(session, cr.exit_code); return; }
             const scriptParts = restArgs.split(/\s+/).filter(Boolean);
             const scriptFile = scriptParts[0];
