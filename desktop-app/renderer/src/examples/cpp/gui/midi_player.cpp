@@ -1,16 +1,19 @@
 // MIDI 播放器（C++ 版，對應 llc/gui/midi_player.ll）：解析標準 MIDI 檔（SMF 0／1、變長時間、running status、tempo 表），
 // 12 聲部正弦合成，捲動的 piano roll。
+// 空白＝暫停、R＝從頭、Esc 離開。
 // 用法：midi_player [檔.mid|-] [跑幾幀後離開]。沒給檔或給 "-" 就用內嵌示範曲。
 // 檔案用 fopen／fread 讀（wasm 的 wasi-libc 呼叫 llvm_host 的 stdio；run terminal 裡是終端機沙盒的檔案）。
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include "../common/sdl2_min.h"
+#include "../common/sdl2_text.h"
 
 static const int kRate = 44100;
 static const int kMaxNotes = 4096;
 static const int kVoices = 12;
+static const int kChunk = 512;                   // 一次合成的樣本數（約 12 毫秒）
+static const uint32_t kTargetBytes = kRate / 12 * 2;   // 佇列保持約 80 毫秒：一幀比 16 毫秒長也不會斷音
 
 struct Note { uint32_t start, end; uint8_t pitch, vel; };     // tick（不是秒）
 static Note gNotes[kMaxNotes];
@@ -110,10 +113,71 @@ static bool loadMidi(const char* path) {
 
 static float midiHz(int pitch) { return 440.0f * std::pow(2.0f, (pitch - 69) / 12.0f); }
 
+// 合成 kChunk 個樣本（從第 pos 個樣本開始）；音的頭尾漸進漸出，不會有爆音
+static void synth(int16_t* buf, double pos, float* phase) {
+    const double ticksPerSec = gTicksPerQuarter * 1e6 / gTempo;
+    const double t0 = pos / kRate * ticksPerSec, t1 = (pos + kChunk) / kRate * ticksPerSec;
+    static int active[64];
+    int count = 0;
+    for (int k = 0; k < gNoteCount && count < 64; k++)
+        if (gNotes[k].start < t1 && gNotes[k].end > t0) active[count++] = k;
+    for (int i = 0; i < kChunk; i++) {
+        double tick = (pos + i) / kRate * ticksPerSec;
+        float mix = 0.0f;
+        int sounding = 0;
+        for (int j = 0; j < count && sounding < kVoices; j++) {
+            const Note& n = gNotes[active[j]];
+            if (tick < n.start || tick >= n.end) continue;
+            float in = (float)((tick - n.start) / ticksPerSec) / 0.005f;
+            float out = (float)((n.end - tick) / ticksPerSec) / 0.02f;
+            float env = in < out ? in : out;
+            if (env > 1.0f) env = 1.0f;
+            float& ph = phase[n.pitch & 127];                    // 相位跟著音高走，別的音結束時不會跳
+            mix += 0.08f * env * (n.vel / 127.0f) * std::sin(2.0f * 3.14159265f * ph);
+            ph += midiHz(n.pitch) / kRate;
+            if (ph >= 1.0f) ph -= 1.0f;
+            sounding++;
+        }
+        buf[i] = (int16_t)(mix * 16000.0f);
+    }
+}
+
+static void box(void* ren, int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+    SDL_Rect rc{x, y, w, h};
+    SDL_SetRenderDrawColor(ren, r, g, b, 255);
+    SDL_RenderFillRect(ren, &rc);
+}
+
+// 畫面與 llc 版相同：由右往左捲動的 piano roll（白線＝現在，亮色＝正在響的音）、進度列、說明
+static void draw(void* ren, double nowSec, double songSec, bool paused, bool fromFile) {
+    SDL_SetRenderDrawColor(ren, 16, 18, 26, 255);
+    SDL_RenderClear(ren);
+    const double secPerTick = gTempo / 1e6 / gTicksPerQuarter;
+    int drawn = 0;
+    for (int k = 0; k < gNoteCount && drawn < 190; k++) {
+        double s = gNotes[k].start * secPerTick, e = gNotes[k].end * secPerTick;
+        int x0 = 100 + (int)((s - nowSec) * 60), x1 = 100 + (int)((e - nowSec) * 60);
+        if (x1 <= 0 || x0 >= 640) continue;
+        bool on = s <= nowSec && e > nowSec;
+        box(ren, x0, (96 - gNotes[k].pitch) * 4 + 6, x1 - x0 > 2 ? x1 - x0 : 2, 3, on ? 255 : 80, on ? 210 : 170, on ? 80 : 230);
+        drawn++;
+    }
+    box(ren, 100, 0, 1, 250, 255, 255, 255);
+    box(ren, 0, 246, (int)(640 * (nowSec < songSec ? nowSec / songSec : 1.0)), 4, 90, 200, 120);
+    if (paused) { box(ren, 590, 10, 8, 20, 255, 180, 60); box(ren, 606, 10, 8, 20, 255, 180, 60); }
+    char line[48];
+    std::snprintf(line, sizeof line, "%s  NOTES %d", paused ? "PAUSED " : "PLAYING", gNoteCount);
+    sdlText(ren, 8, 262, line, 255, 210, 90);
+    sdlText(ren, 8, 280, "SPACE PAUSE  R RESTART  ESC QUIT", 220, 220, 220);
+    sdlText(ren, 8, 298, fromFile ? "SOURCE: FILE" : "SOURCE: DEMO", 220, 220, 220);
+    SDL_RenderPresent(ren);
+}
+
 int main(int argc, char** argv) {
     const char* file = argc >= 2 ? argv[1] : "-";
     long limit = argc >= 3 ? std::strtol(argv[2], nullptr, 10) : 0;
-    if (std::strcmp(file, "-") == 0 || !loadMidi(file)) {
+    bool fromFile = std::strcmp(file, "-") != 0 && loadMidi(file);
+    if (!fromFile) {
         if (std::strcmp(file, "-") != 0) std::printf("讀不到 MIDI，改用內嵌示範曲\n");
         gNoteCount = 0; gEndTick = 0; loadDemo();
     }
@@ -132,41 +196,28 @@ int main(int argc, char** argv) {
     double tSamples = 0.0;                    // 已合成的樣本數
     long frames = 0;
     bool running = true;
-    static float ph[kVoices];
-    int voiceOf[kVoices];
-    for (int v = 0; v < kVoices; v++) { ph[v] = 0.0f; voiceOf[v] = -1; }
+    static float phase[128];
+    bool paused = false;
 
     while (running) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { running = false; break; }
-            if (e.type == SDL_KEYDOWN && sdl_event_scancode(&e) == SDL_SCANCODE_ESCAPE) { running = false; break; }
+            if (e.type != SDL_KEYDOWN) continue;
+            int32_t sc = sdl_event_scancode(&e);
+            if (sc == SDL_SCANCODE_ESCAPE) { running = false; break; }
+            if (sc == 44) { paused = !paused; if (paused) { tSamples -= SDL_GetQueuedAudioSize(dev) / 2; SDL_ClearQueuedAudio(dev); } }   // 空白
+            else if (sc == 21) { tSamples = 0.0; SDL_ClearQueuedAudio(dev); }   // R
         }
         if (!running) break;
-        if (SDL_GetQueuedAudioSize(dev) < (uint32_t)(kRate / 30 * 2)) {
-            static int16_t buf[kRate / 60];
-            const int n = kRate / 60;
-            for (int i = 0; i < n; i++) {
-                double tSec = (tSamples + i) / kRate;
-                double tick = tSec * gTicksPerQuarter * 1e6 / gTempo;   // 目前的 tick
-                float mix = 0.0f;
-                // 同時發聲的音（最多 kVoices 個，依序分配聲部）
-                int sounding = 0;
-                for (int k = 0; k < gNoteCount && sounding < kVoices; k++) {
-                    if (tick >= gNotes[k].start && tick < gNotes[k].end) {
-                        float f = midiHz(gNotes[k].pitch);
-                        mix += 0.08f * std::sin(2.0f * 3.14159265f * ph[sounding]) * (gNotes[k].vel / 127.0f);
-                        ph[sounding] += f / kRate;
-                        if (ph[sounding] >= 1.0f) ph[sounding] -= 1.0f;
-                        sounding++;
-                    }
-                }
-                buf[i] = (int16_t)(mix * 16000.0f);
-            }
-            SDL_QueueAudio(dev, buf, (uint32_t)(n * sizeof(int16_t)));
-            tSamples += n;
+        while (!paused && SDL_GetQueuedAudioSize(dev) < kTargetBytes) {
+            static int16_t buf[kChunk];
+            synth(buf, tSamples, phase);
+            SDL_QueueAudio(dev, buf, (uint32_t)sizeof(buf));
+            tSamples += kChunk;
         }
-        SDL_RenderPresent(ren);
+        double heard = (tSamples - SDL_GetQueuedAudioSize(dev) / 2) / kRate;   // 扣掉還在佇列裡的
+        draw(ren, heard > 0 ? heard : 0, songSec, paused, fromFile);
         SDL_Delay(16);
         frames++;
         if (limit > 0 && frames >= limit) break;
