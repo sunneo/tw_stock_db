@@ -1111,11 +1111,13 @@
     const MAIN_TID = PID;
     // 每個執行緒的信號狀態：mask（阻塞集合）、pending（指定給它的待處理）、infos（待處理信號的 siginfo）、
     // alt（替代堆疊；flags＝2 表示停用）、savedMask（rt_sigsuspend 時要在 sigreturn 還原的遮罩）
-    state.threads = [{ tid: MAIN_TID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false,
+    state.threads = [{ tid: MAIN_TID, tlsUsed: new Set(), status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false,
       mask: 0n, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
     state.cur = 0;
     state.nextTid = MAIN_TID + 1;
     const curThread = () => state.threads[state.cur];
+    // TLS 表的項目配置：最小的空閒 6..8；都用完回 -1（Linux 回 ESRCH）
+    const allocTls = (set) => { for (let e = 6; e <= 8; e++) if (!set.has(e)) return e; return -1; };
     const captureCtx = (cpu, eip) => {
       const v = new Int32Array(CTX_SLOTS.length);
       for (let i = 0; i < CTX_SLOTS.length; i++) v[i] = cpu.S[CTX_SLOTS[i]];
@@ -1219,8 +1221,12 @@
     // clone：只支援執行緒（CLONE_VM＋CLONE_THREAD）；行程（fork）在 G3-4
     const CLONE_VM = 0x100, CLONE_THREAD = 0x10000, CLONE_SETTLS = 0x80000;
     const CLONE_PARENT_SETTID = 0x100000, CLONE_CHILD_SETTID = 0x1000000, CLONE_CHILD_CLEARTID = 0x200000;
+    const CLONE_VFORK = 0x4000;
     const doClone = (cpu, flags, stack, ptid, tls, ctid) => {
-      if ((flags & (CLONE_VM | CLONE_THREAD)) === 0) return doFork(cpu, stack >>> 0);   // 沒有 CLONE_VM／CLONE_THREAD：行程（fork）
+      const vfork = (flags & CLONE_VFORK) !== 0;
+      if ((flags & (CLONE_VM | CLONE_THREAD)) === 0) return doFork(cpu, stack >>> 0, vfork);   // 沒有 CLONE_VM／CLONE_THREAD：行程（fork）
+      // CLONE_VM＋CLONE_VFORK（不含 CLONE_THREAD）：glibc 的 posix_spawn。以 vfork 語意處理（見 doFork）
+      if ((flags & CLONE_VM) && (flags & CLONE_THREAD) === 0 && vfork) return doFork(cpu, stack >>> 0, true);
       if ((flags & CLONE_VM) === 0 || (flags & CLONE_THREAD) === 0) return -E.NOSYS;
       if (stack === 0) return -E.INVAL;
       const tid = state.nextTid++;
@@ -1228,13 +1234,15 @@
       c.v[0] = 0;                 // 子執行緒從 clone 返回：eax＝0
       c.v[4] = stack | 0;         // 子執行緒的 esp＝子堆疊
       c.v[CTX_SLOTS.indexOf(19)] = MMAP_BASE;   // 子堆疊在 mmap 區段裡：下限只到 mmap 區段底（沒有每執行緒的保護頁）
+      const childTls = new Set(curThread().tlsUsed);   // TLS 表是每個執行緒的：子執行緒複製父執行緒的（與 Linux 相同）
       if (flags & CLONE_SETTLS) {  // tls：struct user_desc（與 set_thread_area 相同的格式）
         const v = guestView(cpu, tls >>> 0, 16);
         if (!v) return -E.FAULT;
         const d = new DataView(v.buffer, v.byteOffset, 16);
         let entry = d.getInt32(0, true);
-        if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }
+        if (entry === -1) { entry = allocTls(childTls); if (entry < 0) return -E.SRCH; d.setInt32(0, entry, true); }
         if (entry < 6 || entry > 8) return -E.INVAL;
+        childTls.add(entry);
         c.v[CTX_SLOTS.indexOf(15)] = d.getInt32(4, true);
         c.v[CTX_SLOTS.indexOf(22 + entry - 6)] = d.getInt32(4, true);
         c.v[CTX_SLOTS.indexOf(16)] = (entry << 3) | 3;
@@ -1242,7 +1250,7 @@
       if ((flags & CLONE_PARENT_SETTID) && !writeU32(cpu, ptid >>> 0, tid)) return -E.FAULT;
       if ((flags & CLONE_CHILD_SETTID) && !writeU32(cpu, ctid >>> 0, tid)) return -E.FAULT;
       // 子執行緒繼承建立者的信號遮罩（與 Linux 相同），待處理與替代堆疊都從空開始
-      const th = { tid, status: 'run', ctx: c, clearTid: (flags & CLONE_CHILD_CLEARTID) ? ctid >>> 0 : 0, waitAddr: 0, timed: false,
+      const th = { tid, status: 'run', ctx: c, tlsUsed: childTls, clearTid: (flags & CLONE_CHILD_CLEARTID) ? ctid >>> 0 : 0, waitAddr: 0, timed: false,
         mask: curThread().mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null };
       state.threads.push(th);
       return tid;
@@ -1483,13 +1491,24 @@
     // ---- 行程（G3-4）----
     // fork：子行程的記憶體與暫存器由主機複製（x86_subset 的 forkFrom）；這裡只交出行程狀態。
     // 子行程拿到與父行程相同的檔案描述（參照計數加一），管道與檔案位置因此在兩者之間共用，與 Linux 相同。
-    const doFork = (cpu, stack) => {
+    // vfork（含 posix_spawn 的 CLONE_VM＋CLONE_VFORK）：父行程在子行程 exec 或結束前暫停（主機排程）。
+    // 記憶體仍是複製（不共享）；子行程結束或 exec 時，主機把父行程堆疊窗口 [espLo, 堆疊頂) 的內容寫回父行程，
+    // 讓 glibc 的 posix_spawn 能經由共享的堆疊（args.err）收到 exec 失敗的 errno。
+    const doFork = (cpu, stack, vfork) => {
       if (!host) return -E.NOSYS;
       const c = captureCtx(cpu, cpu.trapEip);
+      const espLo = c.v[4] >>> 0;
       c.v[0] = 0;   // 子行程從 fork 返回：eax＝0
-      if (stack) c.v[4] = stack | 0;
-      return host.fork({ fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
-        mmapUsed: state.mmapUsed, inos: state.inos, mask: curThread().mask, ctx: c });
+      if (stack) {
+        c.v[4] = stack | 0;
+        c.v[CTX_SLOTS.indexOf(19)] = MMAP_BASE;   // 給定的子堆疊在 mmap 區段裡（posix_spawn）：下限同執行緒，只到 mmap 區段底
+      }
+      const st = { fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
+        mmapUsed: state.mmapUsed, inos: state.inos, mask: curThread().mask, ctx: c, tlsUsed: curThread().tlsUsed, cwd };
+      if (vfork) st.vfork = { espLo };
+      const r = host.fork(st);
+      if (vfork && r > 0) state.vforkHalt = true;   // 父行程在這個系統呼叫之後交給主機暫停（見 onInt 的返回）
+      return r;
     };
     // 子行程的初始化（主機建好子行程的記憶體後呼叫）：複製父行程的狀態；唯一的執行緒從 fork 返回的位置續跑。回傳續行 eip。
     const installFork = (cpu, st) => {
@@ -1499,6 +1518,8 @@
       state.brk = st.brk; state.brkMin = st.brkMin; state.brkMax = st.brkMax;
       state.mmapUsed.set(st.mmapUsed);
       for (const [k, v] of st.inos) state.inos.set(k, v);
+      state.threads[0].tlsUsed = new Set(st.tlsUsed);
+      cwd = st.cwd;   // 工作目錄由父行程繼承（fork 之後 exec 的 wineserver 靠它）
       const t = state.threads[0];
       t.mask = st.mask; t.ctx = st.ctx;
       state.cur = 0;
@@ -1546,7 +1567,7 @@
       for (const [sg, a] of [...state.sigact]) if (a.handler > 1) state.sigact.delete(sg);
       state.mmapUsed.fill(0);
       state.execPending = false; state.idle = false;
-      state.threads = [{ tid: PID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false, mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
+      state.threads = [{ tid: PID, tlsUsed: new Set(), status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false, mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
       state.cur = 0;
       state.nextTid = PID + 1;
     };
@@ -1622,7 +1643,8 @@
           state.execPending = true;   // 主機換上新的 CPU 後從新入口續跑
           return X.HALT;
         }
-        case SYS.fork: case SYS.vfork: ret = doFork(cpu, 0); break;
+        case SYS.fork: ret = doFork(cpu, 0, false); break;
+        case SYS.vfork: ret = doFork(cpu, 0, true); break;
         case SYS.wait4: {
           if (!host) { ret = -E.CHILD; break; }
           const w = host.waitFind(a1 | 0);
@@ -1878,8 +1900,9 @@
           if (!v) { ret = -E.FAULT; break; }
           const d = new DataView(v.buffer, v.byteOffset, 16);
           let entry = d.getInt32(0, true);
-          if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }   // 由核心挑選：GDT 的 TLS 項目是 6..8
+          if (entry === -1) { entry = allocTls(curThread().tlsUsed); if (entry < 0) { ret = -E.SRCH; break; } d.setInt32(0, entry, true); }   // 由核心挑選：最小的空閒 TLS 項目（GDT 6..8）
           if (entry < 6 || entry > 8) { ret = -E.INVAL; break; }
+          curThread().tlsUsed.add(entry);
           S[22 + entry - 6] = d.getInt32(4, true);   // 表項目（狀態區 slot 22..24）；mov gs／fs 載入時才生效
           ret = 0;
           break;
@@ -2267,6 +2290,8 @@
       curThread().ioWait = null;
       S[0] = ret;
       state.log.push({ nr, ret });
+      // vfork：父行程在這裡交給主機暫停（續行位址是 vforkStop，由主機記下）
+      if (state.vforkHalt) { state.vforkHalt = false; return X.HALT; }
       // 系統呼叫返回前：有可投遞的信號就先進處理器（框架記下的 eax 是 ret）
       return withSignals(cpu, cpu.trapEip);
     };
@@ -2380,8 +2405,25 @@
       child.cpu = new X86(Object.assign({}, cpuOpts, { onInt: child.abi.onInt, onSignal: child.abi.onSignal }));
       child.cpu.forkFrom(parent.cpu);
       child.eip = child.abi.installFork(child.cpu, st);
+      if (st.vfork) {   // vfork：父行程暫停到子行程 exec 或結束；堆疊窗口在那時寫回（見 releaseVfork）
+        const hi = (parent.cpu.cacheBase - STACK_TOP_GAP) >>> 0;
+        child.vforkParent = parent;
+        child.vforkLo = st.vfork.espLo >>> 0;
+        child.vforkHi = hi > child.vforkLo ? hi : child.vforkLo;
+        parent.vforkWait = true;
+        parent.vforkStop = st.ctx.eip >>> 0;   // 父行程被暫停時的續行位址（int 0x80 之後）
+      }
       procs.push(child);
       return pid;
+    };
+    // vfork 的釋放：把子行程堆疊窗口的內容寫回父行程，父行程可以再排程。子行程結束或 exec 成功時呼叫。
+    const releaseVfork = (c) => {
+      const par = c.vforkParent;
+      if (!par) return;
+      c.vforkParent = null;
+      const n = c.vforkHi - c.vforkLo;
+      if (n > 0 && c.cpu && par.cpu) new Uint8Array(par.cpu.buf, c.vforkLo, n).set(new Uint8Array(c.cpu.buf, c.vforkLo, n));
+      par.vforkWait = false;
     };
     // wait4 的查詢：沒有符合的子行程回 undefined；有但都還沒結束回 false；否則回第一個已結束（殭屍）的子行程
     const waitFind = (parent, pidArg) => {
@@ -2392,6 +2434,7 @@
     };
     // 行程結束：記下結束狀態（wait 的編碼）、關掉它的 fd，並通知父行程 SIGCHLD
     const finish = (p) => {
+      releaseVfork(p);
       const s = p.abi.state;
       p.exitCode = s.exitCode; p.killedBy = s.killedBy;
       p.status = s.killedBy ? (s.killedBy & 0x7f) : ((s.exitCode & 0xff) << 8);
@@ -2438,6 +2481,7 @@
       const cpu2 = new X86(Object.assign({}, cpuOpts, { onInt: p.abi.onInt, onSignal: p.abi.onSignal }));
       p.abi.execPrepare();
       const entry = loadImage(cpu2, p.abi, image, argv, envp);
+      releaseVfork(p);   // vfork 子行程 exec 成功：父行程的堆疊窗口在舊記憶體被丟掉前寫回
       p.abi.startMain(cpu2, entry);
       p.pendingExec = { cpu: cpu2, entry };
       return 0;
@@ -2460,14 +2504,14 @@
         let q = null;
         for (let k = 0; k < procs.length; k++) {
           const c = procs[(rr + k) % procs.length];
-          if (c.zombie) continue;
+          if (c.zombie || c.vforkWait) continue;   // vfork 的父行程等子行程 exec 或結束
           if (c.abi.state.idle) { const e = c.abi.resume(c.cpu); if (e === null) continue; c.eip = e; }
           q = c; rr = (rr + k + 1) % procs.length;
           break;
         }
         if (q === null) {
           let best = null;
-          for (const c of procs) if (!c.zombie) { const d = c.abi.nextDeadline(); if (d !== null && (best === null || d < best)) best = d; }
+          for (const c of procs) if (!c.zombie && !c.vforkWait) { const d = c.abi.nextDeadline(); if (d !== null && (best === null || d < best)) best = d; }
           if (best === null) { error = 'deadlock: no runnable thread'; break; }
           vt.ms += Math.max(0, best - root.abi.now());
           for (const c of procs) if (!c.zombie) c.abi.tick();
@@ -2477,6 +2521,7 @@
         if (r.reason === 'halt') {
           if (q.abi.state.exitCode !== null) { finish(q); if (q === root) break; }
           else if (q.pendingExec) { q.cpu = q.pendingExec.cpu; q.eip = q.pendingExec.entry; q.pendingExec = null; q.abi.state.execPending = false; }
+          else if (q.vforkStop !== undefined && q.vforkStop !== null) { q.eip = q.vforkStop; q.vforkStop = null; }   // vfork 的父行程：停在 fork 之後，等子行程釋放
           continue;
         }
         if (r.reason === 'stopped') { error = 'stopped at eip ' + hex(r.eip); break; }

@@ -1,0 +1,5 @@
+spawn ok: r=0 pid_ok=1
+hello 2 args
+arg[1]=arg
+spawned child: waited=1 exited=1 code=2
+missing spawn: r=2 enoent=1

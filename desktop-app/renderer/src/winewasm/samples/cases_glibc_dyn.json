@@ -192,5 +192,10 @@
     "name": "gdyn-fork-exec",
     "prog": "glibc/dyn_fork_exec",
     "args": []
+  },
+  {
+    "name": "gdyn-posix-spawn",
+    "prog": "glibc/dyn_posix_spawn",
+    "args": []
   }
 ]

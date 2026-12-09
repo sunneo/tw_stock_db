@@ -341,6 +341,11 @@
           const mo = modrm(size);
           return { op: 'gx', k: 'xadd', size, dst: mo.rm, src: mo.regop };
         }
+        if (b2 === 0xc7) {   // cmpxchg8b m64（0F C7 /1）：比較 edx:eax 與 m64，相等就存 ecx:ebx
+          const mo = modrm(32);
+          if (mo.reg !== 1 || mo.rm.k !== "m") throw new Error("unsupported 0F C7 /" + mo.reg);
+          return { op: "gx", k: "cmpxchg8b", dst: mo.rm };
+        }
         if (b2 === 0xb0 || b2 === 0xb1) {   // cmpxchg r/m, r
           const size = b2 === 0xb0 ? 8 : 32;
           const mo = modrm(size);
@@ -897,6 +902,19 @@
           this.writeOp(ins.src, ins.size, a);   // 先寫來源（舊的目的值），再寫目的（和）
           this.writeOp(ins.dst, ins.size, f.r);
           setAllFlags(S, f);
+          return next;
+        }
+        case 'cmpxchg8b': {
+          const a = this.checkAddr(this.eaOf(ins.dst));
+          this.checkAddr(a + 7);
+          const lo = this.dv.getUint32(a, true), hi = this.dv.getUint32(a + 4, true);
+          if (lo === (S[0] >>> 0) && hi === (S[2] >>> 0)) {
+            this.dv.setUint32(a, S[3] >>> 0, true); this.dv.setUint32(a + 4, S[1] >>> 0, true);
+            setAllFlags(S, aluJS('cmp', 32, 0, 0, 0));   // ZF＝1
+          } else {
+            S[0] = lo | 0; S[2] = hi | 0;
+            setAllFlags(S, aluJS('cmp', 32, 1, 0, 0));   // ZF＝0
+          }
           return next;
         }
         case 'cmpxchg': {
