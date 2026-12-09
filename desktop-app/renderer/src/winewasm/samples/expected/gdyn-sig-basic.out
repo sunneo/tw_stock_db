@@ -1,0 +1,9 @@
+handler sig=10 code=-6
+after raise usr1=1 code=-6
+handler sig=12 code=0
+after kill usr2=1 pid_ok=1
+ignored usr1=1
+usr1 is ign=1
+handler sig=15 code=-6
+term once=1 reset_to_default=1
+done

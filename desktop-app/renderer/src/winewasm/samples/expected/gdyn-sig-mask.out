@@ -1,0 +1,8 @@
+blocked: count=0
+pending usr1=1
+handler sig=10 count=1
+unblocked: count=1
+restored: usr1 blocked=0
+handler sig=10 count=2
+after handler: usr2 blocked=0
+done count=2

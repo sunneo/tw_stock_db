@@ -1,0 +1,3 @@
+child got usr1 on target=1 usr2=0
+child after unblock usr2=1
+main done usr1=1 usr2=1

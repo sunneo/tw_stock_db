@@ -7,3 +7,7 @@ for p in hello mem_sort fileio dlo thr_basic; do
   gcc $CFLAGS -no-pie -Wl,-Ttext-segment=0x10000 -o "dyn_$p.elf" "$p.c" -ldl || exit 1
 done
 gcc $CFLAGS -shared -fPIC -o libplug.so libplug.c || exit 1
+# G3-2 信號樣本（同樣是動態連結的 i386 程式）。sig_thread 另外需要 pthread。
+for p in sig_basic sig_mask sig_fault sig_ill sig_altstack sig_alarm sig_thread; do
+  gcc $CFLAGS -no-pie -Wl,-Ttext-segment=0x10000 -o "dyn_$p.elf" "$p.c" -lpthread || exit 1
+done

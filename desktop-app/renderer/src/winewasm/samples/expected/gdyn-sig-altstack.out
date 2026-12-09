@@ -1,0 +1,6 @@
+handler sig=10 on_altstack=1
+ran=1 on_alt=1
+ss_flags after=0 size_ok=1
+handler sig=10 on_altstack=0
+ran=2 on_alt=0
+done

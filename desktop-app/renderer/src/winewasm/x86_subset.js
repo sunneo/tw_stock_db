@@ -52,6 +52,12 @@
   class GuestFault extends Error {
     constructor(msg) { super(msg); this.name = 'GuestFault'; }
   }
+  // 會變成信號的客體錯誤（G3-2）：sig 為 Linux 信號編號，code 為 si_code，addr 為 si_addr（不知道時為 -1）。
+  // 名字仍是 GuestFault、訊息不變：沒有處理器時照舊丟出給主機。
+  class GuestSignal extends GuestFault {
+    constructor(sig, code, addr, msg) { super(msg); this.sig = sig; this.code = code; this.addr = addr; }
+  }
+  const SIG_ILL = 4, SIG_FPE = 8, SIG_SEGV = 11;
 
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
   function hex2(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }
@@ -71,7 +77,8 @@
     const fail = (msg) => {
       const bytes = [];
       for (let i = 0; i < 8 && eip + i < dv.byteLength; i++) bytes.push(hex2(dv.getUint8(eip + i)));
-      throw new Error(msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
+      // 無法解碼的運算碼 → SIGILL（ILL_ILLOPC＝1）；訊息與原本的 Error 相同
+      throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
     };
     const unsupported = (b) => fail('unsupported opcode ' + hex(b));
     let gsSeg = false;   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
@@ -124,6 +131,7 @@
       if (b === 0x9c) return { op: 'gx', k: 'pushf' };
       if (b === 0x9d) return { op: 'gx', k: 'popf' };
       if (b === 0xc9) return { op: 'gx', k: 'leave' };
+      if (b === 0xc8) { const sz = i16() & 0xffff; const lvl = u8() & 31; return { op: 'gx', k: 'enter', sz, lvl }; }   // enter imm16, imm8
       if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfc: 'cld', 0xfd: 'std' }[b] };
       if (b === 0x8c || b === 0x8e) {   // mov r/m16 ↔ 段暫存器（只有 GS 有意義；其他段是扁平的）
         const mo = modrm(32);
@@ -513,6 +521,7 @@
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
+      this.onSignal = opts.onSignal || null;   // 客體同步錯誤的處理器（linux_abi 提供；沒有就照舊丟出）
       // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
       this.table = (this.jit && opts.chain !== false) ? new WebAssembly.Table({ element: 'anyfunc', initial: 64 }) : null;
       this.slotIdx = new Map();
@@ -544,7 +553,7 @@
       let ins = this.dcache.get(eip);
       if (ins === undefined) {
         // 位址必須在客體 RAM 之內（最長一條指令 15 位元組，且不能進到狀態區／快取區）
-        if (eip < 0 || eip + 16 > this.cacheBase) throw new GuestFault('eip ' + hex(eip) + ' is outside guest RAM');
+        if (eip < 0 || eip + 16 > this.cacheBase) throw new GuestSignal(SIG_SEGV, 1, eip >>> 0, 'eip ' + hex(eip) + ' is outside guest RAM');
         ins = decode(this.dv, eip);
         if (this.dcache.size >= MAX_CACHE_ENTRIES) this.dcache.clear();
         this.dcache.set(eip, ins);
@@ -553,7 +562,7 @@
     }
 
     checkAddr(a) {
-      if (a >= this.cacheBase - 3 || a < 0) throw new RangeError('guest address ' + hex(a) + ' outside guest RAM');
+      if (a >= this.cacheBase - 3 || a < 0) throw new GuestSignal(SIG_SEGV, 1, a >>> 0, 'guest address ' + hex(a) + ' outside guest RAM');
       return a;
     }
 
@@ -716,19 +725,19 @@
           const d = this.readOp(ins.src, 32);
           if (kind === 'div') {
             const dv = BigInt(d >>> 0);
-            if (dv === 0n) throw new GuestFault('divide by zero at eip ' + hex(eip));
+            if (dv === 0n) throw new GuestSignal(SIG_FPE, 1, -1, 'divide by zero at eip ' + hex(eip));
             const n = (BigInt(S[2] >>> 0) << 32n) | BigInt(S[0] >>> 0);
             const q = n / dv, rem = n % dv;
-            if (q > 0xffffffffn) throw new GuestFault('divide overflow at eip ' + hex(eip));
+            if (q > 0xffffffffn) throw new GuestSignal(SIG_FPE, 2, -1, 'divide overflow at eip ' + hex(eip));
             S[0] = Number(q) | 0; S[2] = Number(rem) | 0;
             return next;
           }
           // idiv
           const dv = BigInt(d | 0);
-          if (dv === 0n) throw new GuestFault('divide by zero at eip ' + hex(eip));
+          if (dv === 0n) throw new GuestSignal(SIG_FPE, 1, -1, 'divide by zero at eip ' + hex(eip));
           const n = (BigInt(S[2] | 0) << 32n) + BigInt(S[0] >>> 0);
           const q = n / dv, rem = n % dv;
-          if (q > 2147483647n || q < -2147483648n) throw new GuestFault('divide overflow at eip ' + hex(eip));
+          if (q > 2147483647n || q < -2147483648n) throw new GuestSignal(SIG_FPE, 2, -1, 'divide overflow at eip ' + hex(eip));
           S[0] = Number(q) | 0; S[2] = Number(rem) | 0;
           return next;
         }
@@ -745,6 +754,13 @@
           const sp = S[4] >>> 0;
           S[5] = this.dv.getInt32(this.checkAddr(sp), true);
           S[4] = (sp + 4) | 0;
+          return next;
+        }
+        case 'enter': {   // enter sz, lvl（只支援巢狀層級 0；層級 > 0 直接報不支援，不靜默做錯）
+          if (ins.lvl !== 0) throw new GuestFault('enter with nesting level ' + ins.lvl + ' is not supported at eip ' + hex(eip));
+          this.push32(S[5]);
+          S[5] = S[4];
+          S[4] = (S[4] - ins.sz) | 0;
           return next;
         }
         case 'pushf': {
@@ -1019,7 +1035,8 @@
       if (e instanceof WebAssembly.RuntimeError) {
         const m = String(e.message || e);
         if (/unreachable/.test(m)) return new GuestFault('guest stack overflow in compiled code (near eip ' + hex(eip) + ')');
-        if (/out of bounds/.test(m)) return new GuestFault('guest memory access out of bounds (near eip ' + hex(eip) + ')');
+        // 編譯後的程式碼：wasm 不回報位址，si_addr 不知道（-1）；精確位址只在直譯路徑有
+        if (/out of bounds/.test(m)) return new GuestSignal(SIG_SEGV, 1, -1, 'guest memory access out of bounds (near eip ' + hex(eip) + ')');
         return new GuestFault('wasm trap: ' + m + ' (near eip ' + hex(eip) + ')');
       }
       return e;
@@ -1059,7 +1076,13 @@
             eip = this.step(eip);
           }
         } catch (e) {
-          throw this.mapError(e, eip);
+          const mapped = this.mapError(e, eip);
+          // 客體同步錯誤（SIGSEGV／SIGFPE／SIGILL）：若主機有處理器，由它決定從哪裡續行（處理器或信號框架）
+          if (mapped instanceof GuestSignal && this.onSignal) {
+            const next = this.onSignal(mapped, eip, this);
+            if (typeof next === 'number') { eip = next >>> 0; if (eip === HALT) return { eip, reason: 'halt' }; continue; }
+          }
+          throw mapped;
         }
         if (S[12] !== 0) eip = this.trap(eip);
       }
@@ -1104,6 +1127,6 @@
 
   return {
     HALT, STATE_BYTES, MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,
-    GuestFault, decode, scanBlock, condJS, setFlagsJS, aluJS, shiftJS, regByte, X86Cpu, hex,
+    GuestFault, GuestSignal, SIG_ILL, SIG_FPE, SIG_SEGV, decode, scanBlock, condJS, setFlagsJS, aluJS, shiftJS, regByte, X86Cpu, hex,
   };
 }));

@@ -96,5 +96,40 @@
     "name": "gdyn-thr-basic",
     "prog": "glibc/dyn_thr_basic",
     "args": []
+  },
+  {
+    "name": "gdyn-sig-basic",
+    "prog": "glibc/dyn_sig_basic",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-mask",
+    "prog": "glibc/dyn_sig_mask",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-fault",
+    "prog": "glibc/dyn_sig_fault",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-ill",
+    "prog": "glibc/dyn_sig_ill",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-altstack",
+    "prog": "glibc/dyn_sig_altstack",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-alarm",
+    "prog": "glibc/dyn_sig_alarm",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-thread",
+    "prog": "glibc/dyn_sig_thread",
+    "args": []
   }
 ]

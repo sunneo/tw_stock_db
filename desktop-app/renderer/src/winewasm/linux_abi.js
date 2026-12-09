@@ -44,8 +44,10 @@
     time: 13, access: 33, readlink: 85, getrlimit: 76, mprotect: 125, writev: 146, rt_sigaction: 174, rt_sigprocmask: 175,
     sigaltstack: 186, madvise: 219, getdents64: 220, gettid: 224, getuid32: 199, getgid32: 200, geteuid32: 201, getegid32: 202,
     set_thread_area: 243, set_tid_address: 258, prlimit64: 340, set_robust_list: 311, fstatat64: 300, clock_gettime64: 403, clone: 120, futex: 240, tkill: 238, tgkill: 270,
+    // 信號（G3-2）：
+    kill: 37, alarm: 27, pause: 29, setitimer: 104, getitimer: 105, sigreturn: 119, rt_sigreturn: 173, rt_sigpending: 176, rt_sigsuspend: 179,
   };
-  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, TIMEDOUT: 110 };
+  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -180,6 +182,8 @@
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
       fds: new Map(), inos: new Map(), mmapCap, mmapUsed: new Uint8Array(mmapCap / PAGE), sleptMs: 0, sleeps: [],
+      // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
+      sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
     };
     const now = () => clock() + state.sleptMs;
 
@@ -379,7 +383,10 @@
     // 切換只在「阻塞的系統呼叫」「執行緒結束」與「時間片結束（preempt）」發生；狀態全在 cpu.S 裡，所以切換安全。
     const CTX_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19];
     const MAIN_TID = 4242;
-    state.threads = [{ tid: MAIN_TID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false }];
+    // 每個執行緒的信號狀態：mask（阻塞集合）、pending（指定給它的待處理）、infos（待處理信號的 siginfo）、
+    // alt（替代堆疊；flags＝2 表示停用）、savedMask（rt_sigsuspend 時要在 sigreturn 還原的遮罩）
+    state.threads = [{ tid: MAIN_TID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false,
+      mask: 0n, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
     state.cur = 0;
     state.nextTid = MAIN_TID + 1;
     const curThread = () => state.threads[state.cur];
@@ -405,13 +412,22 @@
     // 切到第 idx 個執行緒（呼叫前，目前執行緒的上下文必須已存好）；回傳它的 eip
     const switchTo = (cpu, idx) => {
       const t = state.threads[idx];
-      restoreCtx(cpu, t.ctx);
       state.cur = idx;
+      // 切入前先投遞它的待處理信號（會改寫 t.ctx）；沒有信號時，rt_sigsuspend 留下的遮罩在這裡還原
+      const s = nextDeliverable(t);
+      if (s !== 0) { if (deliver(cpu, t, s) === 'fatal') return fatalExit(s); }
+      else if (t.savedMask !== null) { t.mask = t.savedMask; t.savedMask = null; }
+      restoreCtx(cpu, t.ctx);
       return t.ctx.eip;
     };
-    // 目前執行緒阻塞或結束後，切到下一個可執行的；沒有就展開最早的定時等待（虛擬時間）；都沒有就是死結
+    // 目前執行緒阻塞或結束後，切到下一個可執行的；沒有就先讓計時器（虛擬時間）走到期，再展開最早的定時等待；都沒有就是死結
     const blockSwitch = (cpu) => {
       let i = pickNext();
+      if (i < 0 && state.alarm !== null) {
+        state.sleptMs += Math.max(0, state.alarm.deadline - now());
+        checkTimers();
+        i = pickNext();
+      }
       if (i < 0) {
         const j = state.threads.findIndex((t) => t.status === 'futex' && t.timed);
         if (j >= 0) {
@@ -474,17 +490,235 @@
       }
       if ((flags & CLONE_PARENT_SETTID) && !writeU32(cpu, ptid >>> 0, tid)) return -E.FAULT;
       if ((flags & CLONE_CHILD_SETTID) && !writeU32(cpu, ctid >>> 0, tid)) return -E.FAULT;
-      const th = { tid, status: 'run', ctx: c, clearTid: (flags & CLONE_CHILD_CLEARTID) ? ctid >>> 0 : 0, waitAddr: 0, timed: false };
+      // 子執行緒繼承建立者的信號遮罩（與 Linux 相同），待處理與替代堆疊都從空開始
+      const th = { tid, status: 'run', ctx: c, clearTid: (flags & CLONE_CHILD_CLEARTID) ? ctid >>> 0 : 0, waitAddr: 0, timed: false,
+        mask: curThread().mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null };
       state.threads.push(th);
       return tid;
     };
     // 時間片結束（runProgram 呼叫）：有其他可執行的執行緒就輪轉；否則繼續同一個
     const preempt = (cpu, eip) => {
-      if (state.threads.length < 2) return eip;
+      checkTimers();
+      if (state.threads.length < 2) return withSignals(cpu, eip);
       const i = pickNext();
-      if (i < 0 || i === state.cur) return eip;
+      if (i < 0 || i === state.cur) return withSignals(cpu, eip);
       saveCur(cpu, eip);
       return switchTo(cpu, i);
+    };
+
+    // ---- 信號（G3-2）----
+    // 信號集合用 BigInt：第 n 號信號是 bit n-1。同步錯誤（SIGSEGV／SIGFPE／SIGILL）在出錯的執行緒上立刻投遞；
+    // 其餘信號指定執行緒（tgkill）或行程（kill、計時器）。預設動作：忽略類丟棄，其餘視為致命（行程以 128+sig 結束）。
+    const SG = { ILL: 4, FPE: 8, KILL: 9, USR1: 10, SEGV: 11, USR2: 12, ALRM: 14, TERM: 15, CHLD: 17, CONT: 18, STOP: 19, TSTP: 20, TTIN: 21, TTOU: 22, URG: 23, WINCH: 28 };
+    const MASK64 = (1n << 64n) - 1n;
+    const sigbit = (s) => 1n << BigInt(s - 1);
+    const UNBLOCKABLE = sigbit(SG.KILL) | sigbit(SG.STOP);
+    // 預設為忽略的信號（停止類也視為忽略：沒有工作控制）
+    const DEFAULT_IGNORE = sigbit(SG.CHLD) | sigbit(SG.CONT) | sigbit(SG.URG) | sigbit(SG.WINCH) | sigbit(SG.TSTP) | sigbit(SG.TTIN) | sigbit(SG.TTOU) | sigbit(SG.STOP);
+    const SA_SIGINFO = 4, SA_RESTORER = 0x04000000, SA_ONSTACK = 0x08000000, SA_NODEFER = 0x40000000, SA_RESETHAND = 0x80000000;
+    const SS_ONSTACK = 1, SS_DISABLE = 2, MINSIGSTKSZ = 2048;
+    const SI_USER = 0, SI_KERNEL = 0x80, SI_TKILL = -6, SEGV_MAPERR = 1, FPE_INTDIV = 1, FPE_INTOVF = 2, ILL_ILLOPC = 1;
+    // 信號框架（仿 Linux i386 的 rt_sigframe，偏移量相對於框架起點 F）：
+    //   F+0 pretcode（回傳位址＝restorer）、F+4 sig、F+8 &info、F+12 &uc、F+16 siginfo（128）、F+144 ucontext（236）、F+380 retcode（8）
+    //   ucontext：+0 uc_flags、+4 uc_link、+8 uc_stack（sp、flags、size）、+20 gregs（19 個 int）、+96 fpregs 指標（0：不存浮點）、
+    //   +100 oldmask、+104 cr2、+108 uc_sigmask（8 位元組有效，其餘補 0）
+    const FRAME = 392, INFO_OFF = 16, UC_OFF = 144, UC_SIZE = 236, RETCODE_OFF = 380;
+    const RETCODE = [0xb8, 0xad, 0, 0, 0, 0xcd, 0x80];   // mov $173, %eax; int $0x80（rt_sigreturn）
+    // 舊式框架（沒有 SA_SIGINFO，glibc 用 __restore＝pop 後 sigreturn）：pretcode、sig、sigcontext（+8，與 gregs 同順序，22 欄）、
+    // extramask（+96）、retcode（+104）。sigcontext 的 oldmask 在 +88、cr2 在 +92。
+    const RETCODE_OLD = [0xb8, 0x77, 0, 0, 0, 0xcd, 0x80];   // mov $119, %eax; int $0x80（sigreturn）
+    const RETCODE_OLD_OFF = 104;
+    const PID = 4242;
+    const actOf = (s) => state.sigact.get(s) || { handler: 0, flags: 0, restorer: 0, mask: 0n };
+    const ignoredNow = (s) => { const h = actOf(s).handler; return h === 1 || (h === 0 && (DEFAULT_IGNORE & sigbit(s)) !== 0n); };
+    const lowestSig = (bits) => { for (let s = 1; s <= 64; s++) if (bits & sigbit(s)) return s; return 0; };
+    const sigSaneSet = (set) => set & MASK64 & ~UNBLOCKABLE;
+    const readSigSet = (cpu, addr) => {
+      const v = guestView(cpu, addr >>> 0, 8);
+      if (!v) return null;
+      const d = new DataView(v.buffer, v.byteOffset, 8);
+      return (BigInt(d.getUint32(4, true)) << 32n) | BigInt(d.getUint32(0, true));
+    };
+    const writeSigSet = (cpu, addr, set) => {
+      const v = guestView(cpu, addr >>> 0, 8);
+      if (!v) return false;
+      const d = new DataView(v.buffer, v.byteOffset, 8);
+      d.setUint32(0, Number(set & 0xffffffffn), true);
+      d.setUint32(4, Number((set >> 32n) & 0xffffffffn), true);
+      return true;
+    };
+    const onAltStack = (t, sp) => t.alt.flags !== SS_DISABLE && t.alt.size > 0 && sp >= t.alt.sp && sp < t.alt.sp + t.alt.size;
+    // 被信號叫醒的執行緒：離開阻塞狀態，系統呼叫的結果是 -EINTR
+    const wakeForSignal = (t) => {
+      if (t.status === 'futex' || t.status === 'sig') { t.status = 'run'; t.timed = false; t.ctx.v[0] = -E.INTR; }
+    };
+    // 指定給執行緒的信號（tgkill、同步錯誤不經這裡）
+    const raiseThread = (t, s, info) => {
+      if (ignoredNow(s)) return;
+      t.pending |= sigbit(s); t.infos.set(s, info);
+      if (!(t.mask & sigbit(s))) wakeForSignal(t);
+    };
+    // 行程導向（kill、計時器）：給目前執行緒（若沒阻塞），否則給第一個沒阻塞的；全部阻塞就留在行程的待處理集合
+    const raiseProc = (s, info) => {
+      if (ignoredNow(s)) return;
+      const n = state.threads.length;
+      for (let k = 0; k < n; k++) {
+        const t = state.threads[(state.cur + k) % n];
+        if (t.status !== 'dead' && !(t.mask & sigbit(s))) { raiseThread(t, s, info); return; }
+      }
+      state.pendingProc |= sigbit(s); state.infos.set(s, info);
+    };
+    // 下一個可投遞的信號（沒有回 0）；被忽略的待處理信號在這裡丟掉
+    const nextDeliverable = (t) => {
+      let bits = (t.pending | state.pendingProc) & ~t.mask & MASK64;
+      while (bits !== 0n) {
+        const s = lowestSig(bits);
+        if (!ignoredNow(s)) return s;
+        t.pending &= ~sigbit(s); state.pendingProc &= ~sigbit(s); bits &= ~sigbit(s);
+      }
+      return 0;
+    };
+    // 把 ctx 的旗標打包成 EFLAGS（保留位元 1，IF＝1）
+    const ctxEflags = (v) => ((v[10] & 1) | ((v[15] & 1) << 2) | ((v[8] & 1) << 6) | ((v[9] & 1) << 7) | ((v[14] & 1) << 10) | ((v[11] & 1) << 11) | 0x202);
+    // 在 t 的堆疊（或替代堆疊）上建立信號框架，並把 t.ctx 改成處理器入口（t.ctx 必須已擷取、eip 為續行位址）。
+    // 框架寫不進客體記憶體時回 false。
+    const setupFrame = (cpu, t, s, info) => {
+      const act = actOf(s);
+      const c = t.ctx, v = c.v;
+      const esp = v[4] >>> 0;
+      const useAlt = (act.flags & SA_ONSTACK) !== 0 && t.alt.flags !== SS_DISABLE && t.alt.size > 0 && !onAltStack(t, esp);
+      const base = useAlt ? t.alt.sp + t.alt.size : esp;
+      if (base < FRAME + 64) return false;
+      const F = ((((base - FRAME) & ~15) >>> 0) - 4) >>> 0;   // 讓 F+4 是 16 的倍數（ABI：進入函式時的對齊）
+      const oldMask = t.savedMask !== null ? t.savedMask : t.mask;
+      const buf = new Uint8Array(FRAME), d = new DataView(buf.buffer);
+      const classic = (act.flags & SA_SIGINFO) === 0;
+      const hasRestorer = (act.flags & SA_RESTORER) !== 0 && act.restorer !== 0;
+      const retOff = classic ? RETCODE_OLD_OFF : RETCODE_OFF;
+      if (!hasRestorer) buf.set(classic ? RETCODE_OLD : RETCODE, retOff);
+      d.setUint32(0, (hasRestorer ? act.restorer : F + retOff) >>> 0, true);
+      d.setUint32(4, s, true);
+      // gregs：GS FS ES DS EDI ESI EBP ESP EBX EDX ECX EAX TRAPNO ERR EIP CS EFL UESP SS（sigcontext 的前 19 欄順序相同）
+      const gregs = [v[13] & 0xffff, 0, 0x2b, 0x2b, v[7], v[6], v[5], esp, v[3], v[2], v[1], v[0], 0, 0, c.eip, 0x23, ctxEflags(v), esp, 0x2b];
+      const addrV = info.addr !== undefined ? info.addr : 0;
+      if (classic) {
+        for (let i = 0; i < gregs.length; i++) d.setInt32(8 + 4 * i, gregs[i] | 0, true);   // sigcontext
+        d.setUint32(88, Number(oldMask & 0xffffffffn), true);     // sigcontext.oldmask
+        d.setUint32(92, addrV >>> 0, true);                       // sigcontext.cr2
+        d.setUint32(96, Number((oldMask >> 32n) & 0xffffffffn), true);   // extramask
+      } else {
+        d.setUint32(8, (F + INFO_OFF) >>> 0, true);
+        d.setUint32(12, (F + UC_OFF) >>> 0, true);
+        // siginfo：si_signo、si_errno、si_code；同步錯誤是 si_addr，其餘是 si_pid／si_uid
+        d.setInt32(INFO_OFF, s, true); d.setInt32(INFO_OFF + 4, 0, true); d.setInt32(INFO_OFF + 8, info.code | 0, true);
+        if (info.addr !== undefined) d.setUint32(INFO_OFF + 12, info.addr >>> 0, true);
+        else { d.setUint32(INFO_OFF + 12, info.pid >>> 0, true); d.setUint32(INFO_OFF + 16, 0, true); }
+        // ucontext
+        const U = UC_OFF;
+        d.setUint32(U, 0, true); d.setUint32(U + 4, 0, true);
+        const onAlt = onAltStack(t, esp);
+        d.setUint32(U + 8, t.alt.sp >>> 0, true);
+        d.setInt32(U + 12, onAlt ? SS_ONSTACK : (t.alt.flags & SS_DISABLE), true);
+        d.setUint32(U + 16, t.alt.size >>> 0, true);
+        for (let i = 0; i < gregs.length; i++) d.setInt32(U + 20 + 4 * i, gregs[i] | 0, true);
+        d.setUint32(U + 96, 0, true);
+        d.setUint32(U + 100, Number(oldMask & 0xffffffffn), true);
+        d.setUint32(U + 104, addrV >>> 0, true);
+        d.setUint32(U + 108, Number(oldMask & 0xffffffffn), true);
+        d.setUint32(U + 112, Number((oldMask >> 32n) & 0xffffffffn), true);
+      }
+      const view = guestView(cpu, F, FRAME);
+      if (!view) return false;
+      view.set(buf);
+      // 處理器入口：esp 指向框架（pretcode），eip＝handler，DF 清掉
+      v[4] = F | 0;
+      v[14] = 0;
+      // 在替代堆疊上執行時，堆疊下限（slot 19）改成替代堆疊的底；sigreturn 時用 altFrames 還原
+      if (useAlt) { (t.altFrames || (t.altFrames = [])).push({ F, floor: v[16] }); v[16] = t.alt.sp | 0; }
+      c.eip = act.handler >>> 0;
+      t.mask = sigSaneSet(oldMask | act.mask | ((act.flags & SA_NODEFER) !== 0 ? 0n : sigbit(s)));
+      t.savedMask = null;
+      if ((act.flags & SA_RESETHAND) !== 0) state.sigact.set(s, { handler: 0, flags: 0, restorer: 0, mask: 0n });
+      return true;
+    };
+    // 投遞一個信號到 t（t.ctx 已擷取）：有處理器就建框架；預設致命 → 'fatal'；否則 'handled'
+    const deliver = (cpu, t, s) => {
+      const act = actOf(s);
+      const info = t.infos.get(s) || state.infos.get(s) || { code: SI_USER, pid: PID };
+      t.pending &= ~sigbit(s); state.pendingProc &= ~sigbit(s);
+      t.infos.delete(s); state.infos.delete(s);
+      if (act.handler === 0) return 'fatal';
+      return setupFrame(cpu, t, s, info) ? 'handled' : 'fatal';
+    };
+    // 致命信號：行程以 128+sig 結束（與 shell 的慣例相同；這不是真的被信號殺死）
+    const fatalExit = (s) => { flushAll(); state.killedBy = s; state.exitCode = 128 + s; return X.HALT; };
+    // 系統呼叫或時間片結束後：如果目前執行緒有可投遞的信號，建框架並回傳處理器入口；否則回傳 eip
+    const withSignals = (cpu, eip) => {
+      checkTimers();
+      const t = curThread();
+      const s = nextDeliverable(t);
+      if (s === 0) return eip;
+      t.ctx = captureCtx(cpu, eip);
+      if (deliver(cpu, t, s) === 'fatal') return fatalExit(s);
+      restoreCtx(cpu, t.ctx);
+      return t.ctx.eip;
+    };
+    // sigreturn：從 esp-4 的框架還原暫存器與遮罩，回傳續行 eip；框架讀不到回 null
+    const restoreFrame = (cpu, classic) => {
+      // 框架位置：rt 的 restorer 只剩 pretcode 被 ret 取走（esp-4）；舊式 __restore 還多一個 pop（sig），所以是 esp-8
+      const F = (cpu.S[4] - (classic ? 8 : 4)) >>> 0;
+      const v = guestView(cpu, F, FRAME);
+      if (!v) return null;
+      const d = new DataView(v.buffer, v.byteOffset, FRAME);
+      const gb = classic ? 8 : UC_OFF + 20;   // gregs（相對於 F）：舊式是 sigcontext，rt 是 ucontext.uc_mcontext
+      const G = (i) => d.getInt32(gb + 4 * i, true);
+      const S = cpu.S;
+      S[7] = G(4); S[6] = G(5); S[5] = G(6); S[4] = G(7); S[3] = G(8); S[2] = G(9); S[1] = G(10); S[0] = G(11);
+      const efl = G(16);
+      S[8] = (efl >> 6) & 1; S[9] = (efl >> 7) & 1; S[10] = efl & 1; S[11] = (efl >> 11) & 1;
+      S[17] = (efl >> 10) & 1; S[18] = (efl >> 2) & 1;
+      const th = curThread();
+      const top = th.altFrames && th.altFrames.length > 0 ? th.altFrames[th.altFrames.length - 1] : null;
+      if (top !== null && top.F === F) { th.altFrames.pop(); S[19] = top.floor; }
+      let mask;
+      if (classic) mask = (BigInt(d.getUint32(96, true)) << 32n) | BigInt(d.getUint32(88, true));
+      else {
+        mask = readSigSet(cpu, F + UC_OFF + 108);
+        if (mask === null) return null;
+      }
+      curThread().mask = sigSaneSet(mask);
+      return G(14) >>> 0;
+    };
+    // 計時器（虛擬時間）：到期就產生行程導向的 SIGALRM，週期計時器重新裝上
+    const checkTimers = () => {
+      const a = state.alarm;
+      if (a === null || now() < a.deadline) return;
+      if (a.interval > 0) { while (a.deadline <= now()) a.deadline += a.interval; }
+      else state.alarm = null;
+      raiseProc(SG.ALRM, { code: SI_KERNEL, pid: 0 });
+    };
+    // rt_sigsuspend／pause：暫時換掉遮罩並等信號。已有可投遞的信號就直接進處理器（-EINTR）。
+    const suspendWith = (cpu, mask) => {
+      const t = curThread();
+      t.savedMask = t.mask;
+      t.mask = sigSaneSet(mask);
+      if (nextDeliverable(t) !== 0) { cpu.S[0] = -E.INTR; return withSignals(cpu, cpu.trapEip); }
+      t.status = 'sig';
+      saveCur(cpu, cpu.trapEip);
+      return blockSwitch(cpu);
+    };
+    // 同步錯誤（由 runSlice 呼叫）：在出錯的執行緒上立刻投遞（被阻塞時強制解除，與 Linux 相同）。
+    // 沒有處理器或預設動作 → 回 undefined，由主機看到原本的錯誤（與之前相同）。
+    const onSignal = (ge, eip, cpu) => {
+      const s = ge.sig;
+      const act = actOf(s);
+      if (act.handler === 0 || act.handler === 1) return undefined;
+      const t = curThread();
+      t.mask &= ~sigbit(s);
+      t.ctx = captureCtx(cpu, eip);
+      if (!setupFrame(cpu, t, s, { code: ge.code, addr: ge.addr })) return undefined;
+      restoreCtx(cpu, t.ctx);
+      return t.ctx.eip;
     };
 
     // ---- 系統呼叫 ----
@@ -596,6 +830,11 @@
           if (!v) { ret = -E.FAULT; break; }
           const d = new DataView(v.buffer, v.byteOffset, 8);
           const ms = d.getUint32(0, true) * 1000 + d.getUint32(4, true) / 1e6;
+          if (state.alarm !== null && state.alarm.deadline <= now() + ms) {   // 計時器先到：虛擬時間走到計時器，信號打斷 nanosleep
+            state.sleptMs += Math.max(0, state.alarm.deadline - now());
+            checkTimers();
+            ret = -E.INTR; break;
+          }
           state.sleeps.push(ms);
           state.sleptMs += ms;
           ret = 0;
@@ -657,13 +896,133 @@
           }
           ret = -E.NOSYS; break;
         }
-        case SYS.tkill: case SYS.tgkill: {   // tkill(tid, sig)／tgkill(tgid, tid, sig)：信號投遞在 G3-2；這裡只檢查目標與 sig 0
-          const tid = nr === SYS.tgkill ? a2 : a1, sig = nr === SYS.tgkill ? a3 : a2;
-          if (!state.threads.some((t) => t.tid === tid && t.status !== 'dead')) { ret = -E.SRCH; break; }
-          ret = sig === 0 ? 0 : -E.NOSYS; break;
+        case SYS.tkill: case SYS.tgkill: {   // tkill(tid, sig)／tgkill(tgid, tid, sig)：指定執行緒的信號
+          const isTg = nr === SYS.tgkill;
+          const tid = isTg ? a2 | 0 : a1 | 0, sg = isTg ? a3 | 0 : a2 | 0;
+          if (isTg && (a1 | 0) !== PID) { ret = -E.SRCH; break; }
+          const t = state.threads.find((x) => x.tid === tid && x.status !== 'dead');
+          if (!t) { ret = -E.SRCH; break; }
+          if (sg < 0 || sg > 64) { ret = -E.INVAL; break; }
+          if (sg !== 0) raiseThread(t, sg, { code: SI_TKILL, pid: PID });
+          ret = 0; break;
         }
-        case SYS.set_robust_list: case SYS.rt_sigaction: case SYS.rt_sigprocmask: case SYS.mprotect:
-        case SYS.madvise: case SYS.sigaltstack: ret = 0; break;   // 沒有信號與記憶體保護：接受並忽略
+        case SYS.kill: {   // kill(pid, sig)：本行程的 pid 是 4242；0、-1、-4242 也指向它
+          const pid = a1 | 0, sg = a2 | 0;
+          if (sg < 0 || sg > 64) { ret = -E.INVAL; break; }
+          if (!(pid === PID || pid === 0 || pid === -1 || pid === -PID)) { ret = -E.SRCH; break; }
+          if (sg !== 0) raiseProc(sg, { code: SI_USER, pid: PID });
+          ret = 0; break;
+        }
+        case SYS.rt_sigaction: {   // rt_sigaction(sig, act, oact, sigsetsize)；kernel_sigaction＝{handler, flags, restorer, mask}（20 位元組）
+          const sg = a1 | 0;
+          if ((S[6] >>> 0) !== 8 || sg < 1 || sg > 64 || ((sg === SG.KILL || sg === SG.STOP) && (a2 >>> 0) !== 0)) { ret = -E.INVAL; break; }
+          const old = actOf(sg);
+          if ((a2 >>> 0) !== 0) {
+            const v = guestView(cpu, a2 >>> 0, 20);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 20);
+            const mask = readSigSet(cpu, (a2 >>> 0) + 12);
+            if (mask === null) { ret = -E.FAULT; break; }
+            state.sigact.set(sg, { handler: d.getUint32(0, true), flags: d.getUint32(4, true), restorer: d.getUint32(8, true), mask: sigSaneSet(mask) });
+          }
+          if ((a3 >>> 0) !== 0) {
+            const v = guestView(cpu, a3 >>> 0, 20);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 20);
+            d.setUint32(0, old.handler >>> 0, true); d.setUint32(4, old.flags >>> 0, true); d.setUint32(8, old.restorer >>> 0, true);
+            if (!writeSigSet(cpu, (a3 >>> 0) + 12, old.mask)) { ret = -E.FAULT; break; }
+          }
+          ret = 0; break;
+        }
+        case SYS.rt_sigprocmask: {   // rt_sigprocmask(how, set, oset, sigsetsize)：SIG_BLOCK＝0、SIG_UNBLOCK＝1、SIG_SETMASK＝2
+          if ((S[6] >>> 0) !== 8) { ret = -E.INVAL; break; }
+          const t = curThread();
+          const cur = t.mask;
+          if ((a2 >>> 0) !== 0) {
+            const set = readSigSet(cpu, a2 >>> 0);
+            if (set === null) { ret = -E.FAULT; break; }
+            const how = a1 | 0;
+            let next;
+            if (how === 0) next = cur | set;
+            else if (how === 1) next = cur & ~set;
+            else if (how === 2) next = set;
+            else { ret = -E.INVAL; break; }
+            t.mask = sigSaneSet(next);
+          }
+          if ((a3 >>> 0) !== 0 && !writeSigSet(cpu, a3 >>> 0, cur)) { ret = -E.FAULT; break; }
+          ret = 0; break;   // 解除阻塞的待處理信號在 withSignals 投遞（在系統呼叫返回前）
+        }
+        case SYS.rt_sigpending: {   // rt_sigpending(set, sigsetsize)：待處理且被阻塞的信號
+          if ((a2 >>> 0) !== 8) { ret = -E.INVAL; break; }
+          const t = curThread();
+          if (!writeSigSet(cpu, a1 >>> 0, (t.pending | state.pendingProc) & t.mask & MASK64)) { ret = -E.FAULT; break; }
+          ret = 0; break;
+        }
+        case SYS.rt_sigsuspend: {   // rt_sigsuspend(mask, sigsetsize)
+          if ((a2 >>> 0) !== 8) { ret = -E.INVAL; break; }
+          const set = readSigSet(cpu, a1 >>> 0);
+          if (set === null) { ret = -E.FAULT; break; }
+          return suspendWith(cpu, set);
+        }
+        case SYS.pause: return suspendWith(cpu, curThread().mask);
+        case SYS.sigreturn: case SYS.rt_sigreturn: {   // 從信號框架還原；框架壞掉就對自己送 SIGSEGV
+          const back = restoreFrame(cpu, nr === SYS.sigreturn);
+          if (back === null) { raiseThread(curThread(), SG.SEGV, { code: SEGV_MAPERR, addr: S[4] >>> 0 }); return withSignals(cpu, cpu.trapEip); }
+          return withSignals(cpu, back);
+        }
+        case SYS.sigaltstack: {   // sigaltstack(ss, oss)：stack_t＝{sp, flags, size}（12 位元組）
+          const t = curThread();
+          const onAlt = onAltStack(t, S[4] >>> 0);
+          if ((a2 >>> 0) !== 0) {
+            const v = guestView(cpu, a2 >>> 0, 12);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 12);
+            d.setUint32(0, t.alt.sp >>> 0, true);
+            d.setInt32(4, onAlt ? SS_ONSTACK : (t.alt.flags & SS_DISABLE), true);
+            d.setUint32(8, t.alt.size >>> 0, true);
+          }
+          if ((a1 >>> 0) !== 0) {
+            const v = guestView(cpu, a1 >>> 0, 12);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 12);
+            const sp = d.getUint32(0, true), flags = d.getInt32(4, true), size = d.getUint32(8, true);
+            if (onAlt) { ret = -E.PERM; break; }
+            if ((flags & ~SS_DISABLE) !== 0) { ret = -E.INVAL; break; }
+            if ((flags & SS_DISABLE) !== 0) t.alt = { sp: 0, size: 0, flags: SS_DISABLE };
+            else if (size < MINSIGSTKSZ) { ret = -E.NOMEM; break; }
+            else t.alt = { sp, size, flags: 0 };
+          }
+          ret = 0; break;
+        }
+        case SYS.alarm: {   // alarm(sec)：虛擬時間的 SIGALRM；回傳前一次剩餘秒數
+          const prev = state.alarm !== null ? Math.max(0, Math.ceil((state.alarm.deadline - now()) / 1000)) : 0;
+          state.alarm = (a1 >>> 0) > 0 ? { deadline: now() + (a1 >>> 0) * 1000, interval: 0 } : null;
+          ret = prev; break;
+        }
+        case SYS.setitimer: case SYS.getitimer: {   // 只支援 ITIMER_REAL（0）；itimerval＝{interval{sec,usec}, value{sec,usec}}（各 4 位元組）
+          if ((a1 | 0) !== 0) { ret = -E.INVAL; break; }
+          const outAddr = nr === SYS.setitimer ? a3 >>> 0 : a2 >>> 0;
+          const cur = state.alarm;
+          const remain = cur !== null ? Math.max(0, cur.deadline - now()) : 0;
+          const ivl = cur !== null ? cur.interval : 0;
+          if (outAddr !== 0) {
+            const v = guestView(cpu, outAddr, 16);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 16);
+            d.setUint32(0, Math.floor(ivl / 1000) >>> 0, true); d.setUint32(4, Math.floor((ivl % 1000) * 1000) >>> 0, true);
+            d.setUint32(8, Math.floor(remain / 1000) >>> 0, true); d.setUint32(12, Math.floor((remain % 1000) * 1000) >>> 0, true);
+          }
+          if (nr === SYS.setitimer && (a2 >>> 0) !== 0) {
+            const v = guestView(cpu, a2 >>> 0, 16);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 16);
+            const ivNew = d.getUint32(0, true) * 1000 + d.getUint32(4, true) / 1000;
+            const valNew = d.getUint32(8, true) * 1000 + d.getUint32(12, true) / 1000;
+            state.alarm = valNew > 0 ? { deadline: now() + valNew, interval: ivNew } : null;
+          }
+          ret = 0; break;
+        }
+        case SYS.set_robust_list: case SYS.mprotect: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
         case SYS.getuid32: case SYS.geteuid32: case SYS.getgid32: case SYS.getegid32: ret = 0; break;
         case SYS.getrlimit: {   // 所有資源都是「無限制」（0xffffffff）
           const v = guestView(cpu, a2 >>> 0, 8);
@@ -743,11 +1102,12 @@
       }
       S[0] = ret;
       state.log.push({ nr, ret });
-      return undefined;
+      // 系統呼叫返回前：有可投遞的信號就先進處理器（框架記下的 eax 是 ret）
+      return withSignals(cpu, cpu.trapEip);
     };
     // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
     const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
-    return { onInt, state, flushAll, mapAnon, preempt };
+    return { onInt, onSignal, state, flushAll, mapAnon, preempt };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -781,7 +1141,7 @@
     const X86 = X.X86Cpu;
     const out = [];
     const abi = createInt80({ sink: (fd, b) => { if (fd === 1) out.push(b); } });
-    const cpu = new X86(Object.assign({}, cpuOpts, { onInt: abi.onInt }));
+    const cpu = new X86(Object.assign({}, cpuOpts, { onInt: abi.onInt, onSignal: abi.onSignal }));
     const { entry } = loadElf(cpu, elfBytes);
     cpu.S.fill(0);
     cpu.S[19] = cpu.stackFloor;
@@ -835,7 +1195,7 @@
     try {
       if (memBytes < MMAP_BASE + mmapCap + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
       abi = createInt80({ sink, stdin: toBytes(opts.stdin), fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap });
-      cpu = new X86(Object.assign(cpuOpts, { onInt: abi.onInt }));
+      cpu = new X86(Object.assign(cpuOpts, { onInt: abi.onInt, onSignal: abi.onSignal }));
       const loaded = loadElf(cpu, bytes, 0);
       entry = loaded.entry;
       if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');

@@ -1,0 +1,3 @@
+segv sig=11 code=1 addr=0x40000000
+fpe sig=8 code=1
+done
