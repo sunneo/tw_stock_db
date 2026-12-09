@@ -51,8 +51,15 @@
     pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309,     socketcall: 102, sched_yield: 158,
     // 行程（G3-4）：
     fork: 2, vfork: 190, wait4: 114, getppid: 64, execve: 11,
+    // 檔案系統與目錄（wineserver 里程碑 3）：
+    chdir: 12, fchdir: 133, mkdir: 39, mkdirat: 296, rmdir: 40, unlink: 10, unlinkat: 301, rename: 38, renameat: 302,
+    chmod: 15, fchmod: 94, fchmodat: 306, umask: 60, ftruncate: 93, ftruncate64: 194, pwrite64: 181,
+    statfs: 99, fstatfs: 100, statfs64: 268, fstatfs64: 269, statx: 383, faccessat: 307, faccessat2: 439,
+    flock: 143, fsync: 118, fdatasync: 148,
+    // 雜項（wineserver 里程碑 3）：
+    getrandom: 355, ugetrlimit: 191, sched_getaffinity: 242, sched_setaffinity: 241, setsid: 66, epoll_create: 254, getrusage: 77,
   };
-  const E = { CHILD: 10, NOEXEC: 8, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
+  const E = { ISDIR: 21, NOTEMPTY: 39, CHILD: 10, NOEXEC: 8, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -168,6 +175,11 @@
     }
     return '/' + parts.join('/');
   }
+  // 絕對路徑的父目錄（'/a/b' → '/a'，'/a' → '/'）。
+  function parentOf(p) {
+    const i = p.lastIndexOf('/');
+    return i <= 0 ? '/' : p.slice(0, i);
+  }
 
   // 建一個 Linux int 0x80 掛鉤。
   //   opts.sink(fd, Uint8Array)：write 到 fd 1、2 的內容。
@@ -180,7 +192,8 @@
     const sink = opts.sink || (() => {});
     const stdin = opts.stdin || new Uint8Array(0);
     const fs = opts.fs || NO_FS;
-    const cwd = opts.cwd || '/';
+    let cwd = opts.cwd || '/';           // chdir／fchdir 會改它（每個行程各自一份）
+    let umaskVal = 0o22;
     const clock = opts.clock || (() => Date.now());
     const mmapCap = opts.mmapCap || MMAP_CAP;
     const vt = opts.vt || { ms: 0 };   // 虛擬時間：同一組行程共用（子行程看到的時鐘與父行程相同）
@@ -223,6 +236,13 @@
       const readable = acc !== 1, writable = acc !== 0;
       if (writable && !fs.write) return -E.ROFS;
       if (state.fds.size >= 256) return -E.MFILE;
+      if (fs.isDir && fs.isDir(p)) {   // 目錄：只能唯讀開啟（給 getdents、fchdir 用）
+        if (writable) return -E.ISDIR;
+        const fdd = allocFd();
+        state.fds.set(fdd, { dir: true, path: p, data: new Uint8Array(0), len: 0, pos: 0, readable: true, writable: false, append: false, dirty: false, refs: 1, nonblock: false });
+        return fdd;
+      }
+      if (fs.isDir && (flags & 0x40) && !fs.isDir(parentOf(p))) return -E.NOENT;   // 父目錄不存在
       const existing = fs.read(p);
       const f = { path: p, data: new Uint8Array(0), len: 0, pos: 0, readable, writable, append: !!(flags & 0x400), dirty: false, refs: 1, nonblock: false };
       if (existing === null || existing === undefined) {
@@ -251,6 +271,7 @@
     };
     const sysRead = (cpu, fd, buf, len) => {
       const f = state.fds.get(fd);
+      if (f && f.dir) return -E.ISDIR;
       if (f && f.kind === 'stdio') return stdRead(cpu, f.n, buf, len);
       if (f && f.kind) return kindRead(cpu, f, buf, len);
       if (!f && fd === 0) return stdRead(cpu, 0, buf, len);
@@ -316,6 +337,7 @@
     // fdq：SCM_RIGHTS 的 fd 批次（串流，依位元組順序交付）；msgs／dgram：資料報（每筆保留邊界）
     const newPipe = () => ({ buf: new Uint8Array(PIPE_CAP), head: 0, count: 0, readers: 1, writers: 1, fdq: [], msgs: [], dgram: false });
     const unixNames = opts.unixNames || new Map();   // AF_UNIX 位址名稱 → 綁定它的 socket desc
+    const fileLocks = opts.fileLocks || new Map();   // 記錄鎖：路徑 → {type（0 讀、1 寫）, pid}（行程之間共用；整個檔案範圍）
     const pipeTake = (P, n) => {
       const k = Math.min(n, P.count);
       const out = new Uint8Array(k);
@@ -436,6 +458,34 @@
       const r = isSend ? sockSendBuf(cpu, d, buf, len, d.nonblock) : sockRecvBuf(cpu, d, buf, len, d.nonblock);
       d.nonblock = save;
       return r;
+    };
+    // 記錄鎖（F_GETLK 5／F_SETLK 6／F_SETLKW 7；fcntl64 的 12／13／14）。struct flock（32 位元）：type、whence、start、len、pid；
+    // flock64（i386 的封裝）：start、len 為 8 位元組，pid 在 20。鎖的範圍一律視為整個檔案；衝突時 SETLKW 也不等，直接 EAGAIN。
+    const sysLock = (cpu, fd, cmd, ptr, is64) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      if (!d.path || d.kind || d.dir) return -E.INVAL;
+      const size = is64 ? 24 : 16, pidOff = is64 ? 20 : 12;
+      const v = guestView(cpu, ptr, size);
+      if (!v) return -E.FAULT;
+      const dv = new DataView(v.buffer, v.byteOffset, size);
+      const type = dv.getInt16(0, true);
+      const key = d.path;
+      const owner = fileLocks.get(key);
+      const conflict = !!owner && owner.pid !== PID && (type === 1 || owner.type === 1);
+      if (cmd === 5 || cmd === 12) {   // F_GETLK
+        if (!conflict) dv.setInt16(0, 2, true);   // F_UNLCK
+        else { dv.setInt16(0, owner.type === 1 ? 1 : 0, true); dv.setInt32(pidOff, owner.pid, true); }
+        return 0;
+      }
+      if (type === 2) {   // F_UNLCK
+        if (owner && owner.pid === PID) fileLocks.delete(key);
+        return 0;
+      }
+      if (type !== 0 && type !== 1) return -E.INVAL;
+      if (conflict) return -E.AGAIN;
+      fileLocks.set(key, { type: type === 1 ? 1 : 0, pid: PID });
+      return 0;
     };
     const sysFcntl = (fd, cmd, arg) => {
       const d = srcDesc(fd);
@@ -920,13 +970,22 @@
         if (fd >= 0 && fd <= 2) return { mode: 0o20620, size: 0, ino: 1 + fd };
         const f = state.fds.get(fd);
         if (!f) return -E.BADF;
+        if (f.dir) return fsStatPath(f.path);
         if (f.kind) {
           if (f.ino === undefined) f.ino = 0x100000 + (++anonSeq);
           return { mode: f.kind === 'sock' ? 0o140777 : 0o10600, size: 0, ino: f.ino };
         }
         return { mode: 0o100644, size: f.len, ino: inodeOf(f.path) };
       }
-      const p = resolvePath(cwd, path);
+      return fsStatPath(resolvePath(cwd, path));
+    };
+    // 路徑的狀態：fs 有 stat（guest_fs）就用它（目錄、socket、權限都對）；否則退回「只有檔案」的舊行為。
+    const fsStatPath = (p) => {
+      if (fs.stat) {
+        const s = fs.stat(p);
+        if (typeof s === 'number') return s;
+        return { mode: s.mode, size: s.size, ino: s.ino, dev: s.dev, nlink: s.nlink };
+      }
       const data = fs.read(p);
       if (data === null || data === undefined) return -E.NOENT;
       return { mode: 0o100644, size: data.length, ino: inodeOf(p) };
@@ -945,8 +1004,9 @@
       if (!v) return -E.FAULT;
       v.fill(0);
       const dv = new DataView(v.buffer, v.byteOffset, 96);
+      dv.setUint32(0, (st.dev || 1) >>> 0, true);    // st_dev（u64 的低 32 位）
       dv.setUint32(12, st.ino >>> 0, true);          // __st_ino
-      dv.setUint32(16, st.mode, true); dv.setUint32(20, 1, true);
+      dv.setUint32(16, st.mode, true); dv.setUint32(20, st.nlink || 1, true);
       dv.setUint32(44, st.size >>> 0, true); dv.setUint32(48, Math.floor(st.size / 4294967296), true);   // st_size（i64）
       dv.setUint32(52, 4096, true);
       dv.setUint32(56, Math.ceil(st.size / 512), true);   // st_blocks（u64）
@@ -1373,7 +1433,11 @@
       const s = ge.sig;
       const act = actOf(s);
       // 預設動作（或忽略）：同步錯誤（SIGSEGV 等）殺死行程，與 Linux 相同（不會變成主機錯誤）
-      if (act.handler === 0 || act.handler === 1) return s === SG.ILL ? undefined : fatalExit(s);   // SIGILL 預設動作保留為主機錯誤（模擬器未支援的指令）
+      if (act.handler === 0 || act.handler === 1) {
+        // 記下致命錯誤的位置（除錯用：執行結果的 fault 欄位）
+        state.lastFault = { sig: s, eip: eip >>> 0, addr: (ge.addr === undefined ? 0 : ge.addr) >>> 0, code: ge.code | 0 };
+        return s === SG.ILL ? undefined : fatalExit(s);   // SIGILL 預設動作保留為主機錯誤（模擬器未支援的指令）
+      }
       const t = curThread();
       t.mask &= ~sigbit(s);
       t.ctx = captureCtx(cpu, eip);
@@ -1455,6 +1519,45 @@
     // 新映像載好後：主執行緒從入口開始（暫存器已由主機設好）
     const startMain = (cpu, entry) => { state.threads[0].ctx = captureCtx(cpu, entry); };
 
+    // ---- 目錄與檔案系統（wineserver 里程碑 3）----
+    // fs 沒有該操作（例如舊的注入介面）就回 -EROFS。
+    const fsCall = (name, ...args) => (typeof fs[name] === 'function' ? fs[name](...args) : -E.ROFS);
+    // getdents64：目錄項目是 {d_ino u64, d_off i64, d_reclen u16, d_type u8, name…NUL}，每筆 8 位元組對齊。
+    // f.pos 是目前的項目索引；d_off 記成「下一筆的索引」。項目清單在第一次讀取時取一次（. 與 .. 在前）。
+    const sysGetdents = (cpu, fd, buf, count) => {
+      const f = state.fds.get(fd);
+      if (!f) return -E.BADF;
+      if (!f.dir) return -E.NOTDIR;
+      const out = guestView(cpu, buf, count);
+      if (!out) return -E.FAULT;
+      if (!f.dents) {
+        const names = fs.list ? fs.list(f.path) : [];
+        f.dents = ['.', '..'].concat(Array.isArray(names) ? names : []);
+      }
+      const dv = new DataView(out.buffer, out.byteOffset, count);
+      let off = 0;
+      while (f.pos < f.dents.length) {
+        const name = f.dents[f.pos];
+        const nb = new TextEncoder().encode(name);
+        const reclen = (19 + nb.length + 1 + 7) & ~7;
+        if (off + reclen > count) { if (off === 0) return -E.INVAL; break; }
+        const child = name === '.' ? f.path : name === '..' ? parentOf(f.path) : (f.path === '/' ? '/' : f.path + '/') + name;
+        const st = fs.stat ? fs.stat(child) : null;
+        const ok = st && typeof st === 'object';
+        f.pos++;
+        dv.setUint32(off, (ok ? st.ino : 1) >>> 0, true); dv.setUint32(off + 4, 0, true);
+        dv.setUint32(off + 8, f.pos, true); dv.setUint32(off + 12, 0, true);
+        dv.setUint16(off + 16, reclen, true);
+        dv.setUint8(off + 18, ok && (st.mode & 0o170000) === 0o040000 ? 4 : 8);   // DT_DIR／DT_REG
+        out.set(nb, off + 19);
+        for (let k = off + 19 + nb.length; k < off + reclen; k++) out[k] = 0;
+        off += reclen;
+      }
+      return off;
+    };
+    // getrandom 用的決定性 xorshift（模擬用；不是密碼學亂數）
+    let rngState = 0x9e3779b9 | 0;
+
     // ---- 系統呼叫 ----
     const onInt = (vec, cpu) => {
       if (vec !== 0x80) throw new Error('linux: unsupported interrupt ' + X.hex(vec));
@@ -1523,7 +1626,9 @@
         case SYS.dup: ret = dupFrom(a1, 0, false); break;
         case SYS.dup2: ret = a1 === a2 ? (state.fds.has(a1) ? a1 : -E.BADF) : dupTo(a1, a2, false); break;
         case SYS.dup3: ret = a1 === a2 ? -E.INVAL : dupTo(a1, a2, (a3 & 0x80000) !== 0); break;
-        case SYS.fcntl: case SYS.fcntl64: ret = sysFcntl(a1, a2, a3); break;
+        case SYS.fcntl: case SYS.fcntl64:
+          ret = ((a2 >= 5 && a2 <= 7) || (a2 >= 12 && a2 <= 14)) ? sysLock(cpu, a1, a2, a3 >>> 0, a2 >= 12) : sysFcntl(a1, a2, a3);
+          break;
         case SYS.poll: ret = sysPoll(cpu, SYS.poll, a1 >>> 0, a2 >>> 0, a3 | 0); break;
         case SYS.ppoll: {   // ppoll(fds, nfds, timespec*, sigmask, sigsetsize)：timespec 為 null 就是無限等待
           const tsp = a3 >>> 0;
@@ -1613,7 +1718,7 @@
           ret = nfd;
           break;
         }
-        case SYS.epoll_create1: {
+        case SYS.epoll_create1: case SYS.epoll_create: {
           if (state.fds.size > 254) { ret = -E.MFILE; break; }
           const nfd = allocFd();
           state.fds.set(nfd, { kind: 'epoll', interest: new Map(), readable: false, writable: false, nonblock: false, refs: 1 });
@@ -1908,7 +2013,7 @@
         }
         case SYS.set_robust_list: case SYS.mprotect: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
         case SYS.getuid32: case SYS.geteuid32: case SYS.getgid32: case SYS.getegid32: ret = 0; break;
-        case SYS.getrlimit: {   // 所有資源都是「無限制」（0xffffffff）
+        case SYS.getrlimit: case SYS.ugetrlimit: {   // 所有資源都是「無限制」（0xffffffff）
           const v = guestView(cpu, a2 >>> 0, 8);
           if (!v) { ret = -E.FAULT; break; }
           new DataView(v.buffer, v.byteOffset, 8).setUint32(0, 0xffffffff, true);
@@ -1961,7 +2066,148 @@
           ret = err !== null ? err : total;
           break;
         }
-        case SYS.getdents64: ret = -E.NOTDIR; break;   // 沒有目錄
+        case SYS.getdents64: ret = sysGetdents(cpu, a1, a2 >>> 0, a3 >>> 0); break;
+        case SYS.chdir: {
+          const path = readCStr(cpu, a1 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          const p = resolvePath(cwd, path);
+          if (fs.isDir && fs.isDir(p)) { cwd = p; ret = 0; break; }
+          ret = (fs.exists && fs.exists(p)) ? -E.NOTDIR : -E.NOENT;
+          break;
+        }
+        case SYS.fchdir: {
+          const f = state.fds.get(a1);
+          if (!f) { ret = -E.BADF; break; }
+          if (!f.dir) { ret = -E.NOTDIR; break; }
+          cwd = f.path; ret = 0; break;
+        }
+        case SYS.mkdir: case SYS.mkdirat: case SYS.rmdir: case SYS.unlink: case SYS.unlinkat: case SYS.chmod: case SYS.fchmodat: {
+          const isAt = nr === SYS.mkdirat || nr === SYS.unlinkat || nr === SYS.fchmodat;
+          const path = readCStr(cpu, (isAt ? a2 : a1) >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          if (isAt && a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }   // dirfd 只支援 AT_FDCWD
+          const p = resolvePath(cwd, path);
+          if (nr === SYS.mkdir || nr === SYS.mkdirat) ret = fsCall('mkdir', p, (isAt ? a3 : a2) & ~umaskVal & 0o7777);
+          else if (nr === SYS.rmdir || (nr === SYS.unlinkat && (a3 & 0x200) !== 0)) ret = fsCall('rmdir', p);   // AT_REMOVEDIR
+          else if (nr === SYS.unlink || nr === SYS.unlinkat) ret = fsCall('unlink', p);
+          else ret = fsCall('chmod', p, (isAt ? a3 : a2) & 0o7777);
+          break;
+        }
+        case SYS.rename: case SYS.renameat: {   // renameat(olddirfd, old, newdirfd, new)：new 在 esi
+          const isAt = nr === SYS.renameat;
+          const pa = readCStr(cpu, (isAt ? a2 : a1) >>> 0);
+          const pb = readCStr(cpu, (isAt ? S[6] : a2) >>> 0);
+          if (pa === null || pb === null) { ret = -E.FAULT; break; }
+          if (isAt && a1 !== -100) { ret = -E.NOSYS; break; }
+          ret = fsCall('rename', resolvePath(cwd, pa), resolvePath(cwd, pb));
+          break;
+        }
+        case SYS.fchmod: {
+          const f = state.fds.get(a1);
+          if (!f) { ret = -E.BADF; break; }
+          ret = fsCall('chmod', f.path, a2 & 0o7777);
+          break;
+        }
+        case SYS.umask: { ret = umaskVal; umaskVal = a1 & 0o777; break; }
+        case SYS.ftruncate: case SYS.ftruncate64: {
+          const f = state.fds.get(a1);
+          if (!f) { ret = -E.BADF; break; }
+          if (f.dir) { ret = -E.ISDIR; break; }
+          if (!f.writable || f.kind) { ret = -E.INVAL; break; }
+          const len = nr === SYS.ftruncate ? (a2 >>> 0) : (a2 >>> 0) + (a3 >>> 0) * 4294967296;
+          if (len > MAX_FILE) { ret = -E.FBIG; break; }
+          const old = f.len;
+          ensure(f, len);
+          if (len > old) f.data.fill(0, old, len);
+          f.len = len; f.dirty = true;
+          ret = 0; break;
+        }
+        case SYS.pwrite64: {   // pwrite64(fd, buf, count, off_lo=esi, off_hi=edi)：不動檔案位置
+          const f = state.fds.get(a1);
+          if (!f) { ret = -E.BADF; break; }
+          if (f.kind || f.dir) { ret = -E.SPIPE; break; }
+          const off = (S[6] >>> 0) + (S[7] >>> 0) * 4294967296;
+          const saved = f.pos;
+          f.pos = off;
+          ret = sysWrite(cpu, a1, a2 >>> 0, a3 >>> 0);
+          f.pos = saved;
+          break;
+        }
+        case SYS.statfs: case SYS.statfs64: case SYS.fstatfs: case SYS.fstatfs64: {
+          const isFd = nr === SYS.fstatfs || nr === SYS.fstatfs64;
+          if (isFd ? !(state.fds.has(a1) || (a1 >= 0 && a1 <= 2)) : readCStr(cpu, a1 >>> 0) === null) { ret = isFd ? -E.BADF : -E.FAULT; break; }
+          const is64 = nr === SYS.statfs64 || nr === SYS.fstatfs64;
+          const bufArg = is64 ? a3 : a2;
+          const size = is64 ? 84 : 64;   // i386 的 struct statfs（64）與 statfs64（84）；寫超過就會蓋到呼叫者的堆疊
+          const v = guestView(cpu, bufArg >>> 0, size);
+          if (!v) { ret = -E.FAULT; break; }
+          v.fill(0);
+          const dv = new DataView(v.buffer, v.byteOffset, size);
+          dv.setUint32(0, 0xEF53, true);    // f_type：ext2／3／4
+          dv.setUint32(4, 4096, true);      // f_bsize
+          dv.setUint32(8, 1 << 20, true);   // f_blocks（低 32 位）
+          dv.setUint32(12, 1 << 19, true); dv.setUint32(16, 1 << 19, true);   // f_bfree、f_bavail
+          dv.setUint32(20, 1 << 16, true); dv.setUint32(24, 1 << 15, true);   // f_files、f_ffree
+          ret = 0; break;
+        }
+        case SYS.statx: {   // statx(dirfd, path, flags, mask, buf)：buf 在 edi
+          const flags = a3 | 0;
+          const path = readCStr(cpu, a2 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          let st;
+          if (path === '' && (flags & 0x1000) !== 0) st = fileStat(a1, undefined);   // AT_EMPTY_PATH
+          else if (a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }
+          else st = fileStat(undefined, path);
+          if (typeof st === 'number') { ret = st; break; }
+          const v = guestView(cpu, S[7] >>> 0, 256);
+          if (!v) { ret = -E.FAULT; break; }
+          v.fill(0);
+          const dv = new DataView(v.buffer, v.byteOffset, 256);
+          dv.setUint32(0, 0x7ff, true);                          // stx_mask（STATX_BASIC_STATS）
+          dv.setUint32(4, 4096, true);                           // stx_blksize
+          dv.setUint32(16, st.nlink || 1, true);                 // stx_nlink
+          dv.setUint16(28, st.mode, true);                       // stx_mode
+          dv.setUint32(32, st.ino >>> 0, true);                  // stx_ino（u64）
+          dv.setUint32(40, st.size >>> 0, true); dv.setUint32(44, Math.floor(st.size / 4294967296), true);   // stx_size
+          dv.setUint32(48, Math.ceil(st.size / 512), true);      // stx_blocks
+          dv.setUint32(136, 0, true); dv.setUint32(140, (st.dev || 1) >>> 0, true);   // stx_rdev／dev（主、次）
+          ret = 0; break;
+        }
+        case SYS.faccessat: case SYS.faccessat2: {   // faccessat(dirfd, path, mode, flags)：只支援 AT_FDCWD 與絕對路徑
+          const path = readCStr(cpu, a2 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          if (a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }
+          ret = (fs.exists && fs.exists(resolvePath(cwd, path))) ? 0 : -E.NOENT;
+          break;
+        }
+        case SYS.flock: ret = state.fds.has(a1) ? 0 : -E.BADF; break;   // 單一主機：沒有真的鎖（只要 fd 有效就成功）
+        case SYS.fsync: case SYS.fdatasync: {
+          const f = state.fds.get(a1);
+          if (!f) { ret = -E.BADF; break; }
+          flushFile(f); ret = 0; break;
+        }
+        case SYS.getrandom: {   // getrandom(buf, len, flags)：決定性亂數（模擬用）
+          const len = a2 >>> 0;
+          const v = len > 0 ? guestView(cpu, a1 >>> 0, len) : null;
+          if (len > 0 && !v) { ret = -E.FAULT; break; }
+          if (v) for (let k = 0; k < len; k++) { rngState ^= rngState << 13; rngState ^= rngState >>> 17; rngState ^= rngState << 5; v[k] = rngState & 0xff; }
+          ret = len; break;
+        }
+        case SYS.sched_getaffinity: {   // sched_getaffinity(pid, len, mask)：只有 cpu 0
+          const len = a2 >>> 0;
+          if (len === 0) { ret = -E.INVAL; break; }
+          const v = guestView(cpu, a3 >>> 0, len);
+          if (!v) { ret = -E.FAULT; break; }
+          v.fill(0); v[0] = 1;
+          ret = Math.min(len, 8); break;
+        }
+        case SYS.sched_setaffinity: ret = 0; break;
+        case SYS.setsid: ret = PID; break;
+        case SYS.getrusage: {   // getrusage(who, buf)：全部填零（struct rusage 72 位元組）
+          const v = guestView(cpu, a2 >>> 0, 72);
+          if (!v) { ret = -E.FAULT; break; }
+          v.fill(0); ret = 0; break;
+        }
         case SYS.fstatat64: {   // fstatat64(dirfd, path, buf, flags)：只支援 AT_FDCWD 與絕對路徑；AT_EMPTY_PATH 才用 dirfd
           const path = readCStr(cpu, a2 >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
@@ -2080,6 +2326,7 @@
     const vt = { ms: 0 };
     const sharedIn = { data: toBytes(opts.stdin), pos: 0 };
     const unixNames = new Map();
+    const fileLocks = new Map();
     const procs = [];
     let nextPid = 4243;
     const root = { pid: 4242, parent: null, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
@@ -2090,7 +2337,7 @@
       exec: (image, argv, envp) => execProc(p, image, argv, envp),
     });
     const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt,
-      pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames });
+      pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames, fileLocks });
     const forkChild = (parent, st) => {
       const pid = nextPid++;
       const child = { pid, parent, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
@@ -2206,7 +2453,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {

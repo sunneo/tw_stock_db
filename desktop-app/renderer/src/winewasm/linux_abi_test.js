@@ -57,13 +57,13 @@ const movEcx = (v) => [0xb9].concat(u32(v));
 const movEdx = (v) => [0xba].concat(u32(v));
 const INT80 = [0xcd, 0x80];
 
-// 程式：write(1, msg, 12) ; write(5, msg, 12)（壞的 fd）；未知號碼 99 ; exit(7)
+// 程式：write(1, msg, 12) ; write(5, msg, 12)（壞的 fd）；未知號碼 998（i386 未分配；99 已是 statfs） ; exit(7)
 const MSG = 'hello, wasm\n';
 function prog(msgAddr) {
   return [].concat(
     movEax(4), movEbx(1), movEcx(msgAddr), movEdx(12), INT80,
     movEax(4), movEbx(5), movEcx(msgAddr), movEdx(12), INT80,
-    movEax(99), INT80,
+    movEax(998), INT80,
     movEax(1), movEbx(7), INT80);
 }
 
@@ -85,7 +85,7 @@ check(a.exitCode === 7, 'exit(7) 的結束碼是 7，實際 ' + a.exitCode);
 
 // 2. 系統呼叫記錄（號碼、回傳值）
 const logStr = (log) => log.map((e) => e.nr + '->' + e.ret).join(' ');
-check(logStr(a.log) === '4->12 4->-9 99->-38 1->0', '系統呼叫序列 write→12、壞 fd→-9、未知→-38、exit→0；實際 ' + logStr(a.log));
+check(logStr(a.log) === '4->12 4->-9 998->-38 1->0', '系統呼叫序列 write→12、壞 fd→-9、未知→-38、exit→0；實際 ' + logStr(a.log));
 
 // 3. 翻譯版與直譯版一致
 const tb = new TextDecoder().decode(b.stdout);

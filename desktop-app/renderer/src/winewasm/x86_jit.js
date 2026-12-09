@@ -555,7 +555,7 @@
 
     const emitGx = (ins) => {
       // 16 位元運算元與第二批通用指令尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器。
-      if (ins.size === 16) throw new Error('translate: 16-bit operand not translated');
+      if (ins.size === 16 || ins.o16) throw new Error('translate: 16-bit operand not translated');
       switch (ins.k) {
         case 'alu': aluGx(ins); return;
         case 'incdec': incdecGx(ins); return;

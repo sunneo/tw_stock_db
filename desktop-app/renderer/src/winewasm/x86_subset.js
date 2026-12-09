@@ -121,6 +121,7 @@
       if (rep !== null && b !== 0x0f && b !== 0xc3 && !(b >= 0xa4 && b <= 0xaf)) unsupported(b);
       // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
       const ok16 = ((b < 0x40) && (b & 7) < 4) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
+        || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf);
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
       if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
@@ -162,8 +163,8 @@
       if (b === 0xc2) return { op: 'ret', pop: i16() & 0xffff };   // ret imm16：返回後 esp 再加 imm16
       if (b === 0xcd) return { op: 'int', vec: u8() };
       if (b === 0xf4) return { op: 'hlt' };
-      if (b === 0x98) return { op: 'gx', k: 'cwde' };
-      if (b === 0x99) return { op: 'gx', k: 'cdq' };
+      if (b === 0x98) return { op: 'gx', k: 'cwde', o16 };   // 66 98：cbw（AX＝符號延伸的 AL）
+      if (b === 0x99) return { op: 'gx', k: 'cdq', o16 };    // 66 99：cwd（DX＝AX 的符號）
       if (b >= 0x91 && b <= 0x97) return { op: 'gx', k: 'xchg', size: 32, a: { k: 'r', r: 0 }, b: { k: 'r', r: b - 0x90 } };
       if (b === 0x68) return { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
       if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
@@ -239,7 +240,7 @@
         return { op: 'gx', k: 'mov', size, dst: mo.rm, src: { k: 'i', v: imm } };
       }
       if (b === 0xc0 || b === 0xc1 || (b >= 0xd0 && b <= 0xd3)) {
-        const size = (b & 1) ? 32 : 8;
+        const size = (b & 1) ? (o16 ? 16 : 32) : 8;   // 66 前綴：16 位元（c1／d1／d3 的 16 位元形式）
         const mo = modrm(size);
         const kind = SHIFT_NAMES[mo.reg];
         if (!kind) unsupported(b);
@@ -484,6 +485,21 @@
     return { r, cf, of };
   }
 
+  // 16 位元移位／旋轉（與 shiftJS 同樣的旗標定義，寬度是 16）。c 是 1..31。
+  function shiftJS16(kind, a, c) {
+    a &= 0xffff;
+    let r, cf, of;
+    switch (kind) {
+      case 'shl': r = c >= 16 ? 0 : (a << c) & 0xffff; cf = c <= 16 ? (a >>> (16 - c)) & 1 : 0; of = ((r >>> 15) ^ cf) & 1; break;
+      case 'shr': r = c >= 16 ? 0 : a >>> c; cf = c <= 16 ? (a >>> (c - 1)) & 1 : 0; of = (a >>> 15) & 1; break;
+      case 'sar': { const sa = (a << 16) >> 16; r = (sa >> Math.min(c, 15)) & 0xffff; cf = (sa >> Math.min(c - 1, 15)) & 1; of = 0; break; }
+      case 'rol': { const k = c & 15; r = k ? ((a << k) | (a >>> (16 - k))) & 0xffff : a; cf = r & 1; of = ((r >>> 15) ^ cf) & 1; break; }
+      case 'ror': { const k = c & 15; r = k ? ((a >>> k) | (a << (16 - k))) & 0xffff : a; cf = (r >>> 15) & 1; of = ((r >>> 15) ^ ((r >>> 14) & 1)) & 1; break; }
+      default: throw new Error('bad shift ' + kind);
+    }
+    return { r, cf, of };
+  }
+
   function regByte(S, r) { return (S[r & 3] >>> ((r >> 2) ? 8 : 0)) & 0xff; }
   function setRegByte(S, r, v) {
     const idx = r & 3, sh = (r >> 2) ? 8 : 0;
@@ -657,8 +673,12 @@
         }
         case 'setcc': this.writeOp(ins.dst, 8, condJS(S, ins.cc) ? 1 : 0); return next;
         case 'cmov': if (condJS(S, ins.cc)) S[ins.d] = this.readOp(ins.src, 32) | 0; return next;
-        case 'cdq': S[2] = S[0] >> 31; return next;
-        case 'cwde': S[0] = (S[0] << 16) >> 16; return next;
+        case 'cdq':
+          if (ins.o16) { S[2] = (S[2] & ~0xffff) | ((S[0] & 0x8000) ? 0xffff : 0); return next; }   // cwd
+          S[2] = S[0] >> 31; return next;
+        case 'cwde':
+          if (ins.o16) { S[0] = (S[0] & ~0xffff) | (((S[0] << 24) >> 24) & 0xffff); return next; }   // cbw
+          S[0] = (S[0] << 16) >> 16; return next;
         case 'push': this.push32(this.readOp(ins.src, 32) | 0); return next;
         case 'pop': {
           const sp = S[4] >>> 0;
@@ -675,6 +695,14 @@
             this.writeOp(ins.dst, 8, f8.r);
             if (ins.kind !== 'rol' && ins.kind !== 'ror') { S[8] = f8.r === 0 ? 1 : 0; S[9] = (f8.r >>> 7) & 1; S[18] = pfOf(f8.r); }
             S[10] = f8.cf; S[11] = f8.of;
+            return next;
+          }
+          if (ins.size === 16) {
+            if (c === 0) return next;
+            const f16 = shiftJS16(ins.kind, this.readOp(ins.dst, 16), c);
+            this.writeOp(ins.dst, 16, f16.r);
+            if (ins.kind !== 'rol' && ins.kind !== 'ror') { S[8] = f16.r === 0 ? 1 : 0; S[9] = (f16.r >>> 15) & 1; S[18] = pfOf(f16.r); }
+            S[10] = f16.cf; S[11] = f16.of;
             return next;
           }
           if (ins.size !== 32) throw new GuestFault('shift of size ' + ins.size + ' is not supported at eip ' + hex(eip));
