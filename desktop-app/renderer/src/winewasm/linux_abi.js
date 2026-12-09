@@ -50,7 +50,7 @@
     rt_sigtimedwait: 177, select: 142, pselect6: 308, eventfd2: 328, epoll_create1: 329, epoll_ctl: 255, epoll_wait: 256, epoll_pwait: 319,
     pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309, socketcall: 102, sched_yield: 158,
   };
-  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97 };
+  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -303,7 +303,9 @@
     // dup 的 fd 共用同一個 desc，O_NONBLOCK 與檔案位置都在 desc 上（與 Linux 相同）。
     const PIPE_CAP = 65536;
     let anonSeq = 0;
-    const newPipe = () => ({ buf: new Uint8Array(PIPE_CAP), head: 0, count: 0, readers: 1, writers: 1 });
+    // fdq：SCM_RIGHTS 的 fd 批次（串流，依位元組順序交付）；msgs／dgram：資料報（每筆保留邊界）
+    const newPipe = () => ({ buf: new Uint8Array(PIPE_CAP), head: 0, count: 0, readers: 1, writers: 1, fdq: [], msgs: [], dgram: false });
+    const unixNames = new Map();   // AF_UNIX 位址名稱 → 綁定它的 socket desc
     const pipeTake = (P, n) => {
       const k = Math.min(n, P.count);
       const out = new Uint8Array(k);
@@ -350,7 +352,12 @@
     };
     // 關閉一個描述：釋放端點（讀端減 readers、寫端減 writers）；檔案在最後一個 fd 關閉時寫出
     const closeDesc = (d) => {
-      if (d.kind) { if (d.rx) d.rx.readers--; if (d.tx) d.tx.writers--; }
+      if (d.kind === 'sock') {
+        if (d.path && unixNames.get(d.path) === d) unixNames.delete(d.path);
+        if (d.listening) for (const s of d.backlog) closeDesc(s);   // 還沒 accept 的連線一起關掉
+        d.backlog = [];
+      }
+      if (d.kind) { if (d.rx && !d.shutR) d.rx.readers--; if (d.tx && !d.shutW) d.tx.writers--; }
       else flushFile(d);
     };
     const closeFd = (n) => {
@@ -395,12 +402,14 @@
     // socketpair（AF_UNIX＋SOCK_STREAM）；SOCK_DGRAM 與其他位址族尚未支援
     const sysSocketpair = (cpu, domain, type, ptr) => {
       if (domain !== 1) return -E.AFNOSUPPORT;
-      if ((type & 0xff) !== 1) return -E.SOCKTNOSUPPORT;
+      const base = type & 0xff;
+      if (base !== 1 && base !== 2) return -E.SOCKTNOSUPPORT;
       if (!guestView(cpu, ptr, 8)) return -E.FAULT;
       if (state.fds.size > 254) return -E.MFILE;
       const A = newPipe(), B = newPipe(), nb = (type & 0x800) !== 0;
-      const x = allocFd(); state.fds.set(x, { kind: 'sock', rx: A, tx: B, readable: true, writable: true, nonblock: nb, refs: 1 });
-      const y = allocFd(); state.fds.set(y, { kind: 'sock', rx: B, tx: A, readable: true, writable: true, nonblock: nb, refs: 1 });
+      A.dgram = B.dgram = base === 2;
+      const x = allocFd(); state.fds.set(x, { kind: 'sock', stype: base, rx: A, tx: B, readable: true, writable: true, nonblock: nb, refs: 1 });
+      const y = allocFd(); state.fds.set(y, { kind: 'sock', stype: base, rx: B, tx: A, readable: true, writable: true, nonblock: nb, refs: 1 });
       if (type & 0x80000) { state.cloexec.add(x); state.cloexec.add(y); }
       const v = guestView(cpu, ptr, 8);
       const dv = new DataView(v.buffer, v.byteOffset, 8);
@@ -414,7 +423,7 @@
       if (!d.kind || d.kind !== 'sock') return -88;   // ENOTSOCK
       const save = d.nonblock;
       if (flags & 0x40) d.nonblock = true;
-      const r = isSend ? pipeWrite(cpu, d, buf, len) : pipeRead(cpu, d, buf, len);
+      const r = isSend ? sockSendBuf(cpu, d, buf, len, d.nonblock) : sockRecvBuf(cpu, d, buf, len, d.nonblock);
       d.nonblock = save;
       return r;
     };
@@ -440,6 +449,7 @@
       let r = 0;
       if (d.kind === 'efd') { if (d.cnt > 0) r |= 1; r |= 4; }
       else if (d.kind === 'stdio') { if (d.readable) r |= 1; if (d.writable) r |= 4; }
+      else if (d.listening) { if (d.backlog.length > 0) r |= 1; }
       else if (d.kind) {
         if (d.rx && d.rx.count > 0) r |= 1;
         if (d.rx && d.rx.writers === 0) r |= 0x10;
@@ -482,8 +492,8 @@
       if (!d && fd >= 0 && fd <= 2) { d = { kind: 'stdio', n: fd, readable: fd === 0, writable: fd !== 0, nonblock: false, refs: 1 }; state.fds.set(fd, d); }
       return d;
     };
-    const kindRead = (cpu, d, buf, len) => (d.kind === 'efd' ? eventRead(cpu, d, buf, len) : pipeRead(cpu, d, buf, len));
-    const kindWrite = (cpu, d, buf, len) => (d.kind === 'efd' ? eventWrite(cpu, d, buf, len) : pipeWrite(cpu, d, buf, len));
+    const kindRead = (cpu, d, buf, len) => (d.kind === 'efd' ? eventRead(cpu, d, buf, len) : d.kind === 'sock' ? sockRecvBuf(cpu, d, buf, len, d.nonblock) : pipeRead(cpu, d, buf, len));
+    const kindWrite = (cpu, d, buf, len) => (d.kind === 'efd' ? eventWrite(cpu, d, buf, len) : d.kind === 'sock' ? sockSendBuf(cpu, d, buf, len, d.nonblock) : pipeWrite(cpu, d, buf, len));
     const EFD_MAX = 2 ** 53 - 2;
     const eventRead = (cpu, d, buf, len) => {
       if (len < 8) return -E.INVAL;
@@ -619,6 +629,275 @@
         return hits.length;
       }
       return blockFor(() => collect().length > 0, deadline);
+    };
+    // ---- 3b-2：AF_UNIX socket（socket／bind／listen／accept／connect）、dgram、SCM_RIGHTS ----
+    // 名稱來自 sockaddr_un（family=1，路徑是 NUL 結尾；以 NUL 開頭的是 abstract 名稱）。
+    const nameOf = (cpu, addr, alen) => {
+      if (alen < 2 || alen > 110) return -E.INVAL;
+      const v = guestView(cpu, addr, alen);
+      if (!v) return -E.FAULT;
+      const b = v.slice(0, alen);
+      if (b[0] !== 1 || b[1] !== 0) return -E.AFNOSUPPORT;
+      const abstract = alen > 2 && b[2] === 0;
+      let end = alen;
+      if (!abstract) { end = 2; while (end < alen && b[end] !== 0) end++; }
+      if (end === 2) return -E.INVAL;
+      let s = '';
+      for (let i = 2; i < end; i++) s += String.fromCharCode(b[i]);
+      return s;
+    };
+    const writeUnixAddr = (cpu, addrPtr, lenPtr, name) => {
+      const lv = guestView(cpu, lenPtr, 4);
+      if (!lv) return -E.FAULT;
+      const ldv = new DataView(lv.buffer, lv.byteOffset, 4);
+      const bytes = [];
+      if (name) { for (let i = 0; i < name.length; i++) bytes.push(name.charCodeAt(i)); if (name[0] !== '\0') bytes.push(0); }
+      const total = 2 + bytes.length;
+      const avail = ldv.getUint32(0, true);
+      if (addrPtr !== 0 && avail > 0) {
+        const k = Math.min(avail, total);
+        const av = guestView(cpu, addrPtr, k);
+        if (!av) return -E.FAULT;
+        const full = new Uint8Array(total);
+        full[0] = 1; full.set(bytes, 2);
+        av.set(full.subarray(0, k));
+      }
+      ldv.setUint32(0, total, true);
+      return 0;
+    };
+    const sysSocket = (domain, type, proto) => {
+      if (domain !== 1) return -E.AFNOSUPPORT;
+      const base = type & 0xff;
+      if (base !== 1 && base !== 2) return -E.SOCKTNOSUPPORT;
+      if (state.fds.size > 254) return -E.MFILE;
+      const n = allocFd();
+      state.fds.set(n, { kind: 'sock', stype: base, rx: null, tx: null, path: null, peerPath: null, listening: false, backlog: [], readable: true, writable: true, nonblock: (type & 0x800) !== 0, refs: 1 });
+      if (type & 0x80000) state.cloexec.add(n);
+      return n;
+    };
+    const sockOf = (fd) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      return d.kind === 'sock' ? d : -88;   // ENOTSOCK
+    };
+    const sysBind = (cpu, fd, addr, alen) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (d.path) return -E.INVAL;
+      const name = nameOf(cpu, addr, alen);
+      if (typeof name === 'number') return name;
+      if (unixNames.has(name)) return -E.ADDRINUSE;
+      d.path = name; unixNames.set(name, d);
+      return 0;
+    };
+    const sysListen = (fd) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (d.stype !== 1) return -E.OPNOTSUPP;
+      if (!d.path) return -E.INVAL;
+      d.listening = true;
+      return 0;
+    };
+    const sysConnect = (cpu, fd, addr, alen) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (d.rx) return -E.ISCONN;
+      const name = nameOf(cpu, addr, alen);
+      if (typeof name === 'number') return name;
+      const target = unixNames.get(name);
+      if (!target || !target.listening) return -E.CONNREFUSED;
+      if (target.stype !== d.stype) return -E.PROTOTYPE;
+      if (target.backlog.length >= 16) return -E.AGAIN;
+      const A = newPipe(), B = newPipe();
+      A.dgram = B.dgram = d.stype === 2;
+      d.rx = A; d.tx = B; d.peerPath = name;
+      target.backlog.push({ kind: 'sock', stype: target.stype, rx: B, tx: A, path: name, peerPath: d.path || null, listening: false, backlog: [], readable: true, writable: true, nonblock: false, refs: 1 });
+      return 0;
+    };
+    const sysAccept = (cpu, fd, addrPtr, lenPtr, flags) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (!d.listening) return -E.INVAL;
+      if (d.backlog.length === 0) {
+        if (d.nonblock || (flags & 0x800) !== 0) return -E.AGAIN;
+        return blockFor(() => d.backlog.length > 0);
+      }
+      if (state.fds.size > 254) return -E.MFILE;
+      const s = d.backlog[0];
+      if (addrPtr !== 0 && lenPtr !== 0) {
+        const r = writeUnixAddr(cpu, addrPtr, lenPtr, s.peerPath);
+        if (r < 0) return r;
+      }
+      d.backlog.shift();
+      const n = allocFd();
+      s.nonblock = (flags & 0x800) !== 0;
+      state.fds.set(n, s);
+      if (flags & 0x80000) state.cloexec.add(n);
+      return n;
+    };
+    const sysNames = (cpu, fd, addr, lenPtr, peer) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (peer) { if (!d.rx) return -E.NOTCONN; return writeUnixAddr(cpu, addr, lenPtr, d.peerPath); }
+      return writeUnixAddr(cpu, addr, lenPtr, d.path);
+    };
+    const sysShutdown = (fd, how) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      if (!d.rx) return -E.NOTCONN;
+      if ((how === 0 || how === 2) && !d.shutR) { d.shutR = true; d.rx.readers--; }
+      if ((how === 1 || how === 2) && !d.shutW) { d.shutW = true; d.tx.writers--; }
+      return 0;
+    };
+    // 收送核心：回傳 {data, fds}、負的 errno，或 blockFor 物件（呼叫端原樣回傳）
+    const sockRecvRaw = (d, len, nb) => {
+      const P = d.rx;
+      if (!P) return -E.NOTCONN;
+      if (d.shutR || len === 0) return { data: new Uint8Array(0), fds: null };
+      if (P.dgram) {
+        if (P.msgs.length === 0) {
+          if (P.writers === 0) return { data: new Uint8Array(0), fds: null };
+          if (nb) return -E.AGAIN;
+          return blockFor(() => P.msgs.length > 0 || P.writers === 0);
+        }
+        const m = P.msgs.shift();
+        P.count -= m.data.length;
+        return { data: m.data.subarray(0, Math.min(len, m.data.length)), fds: m.fds };
+      }
+      if (P.count === 0) {
+        if (P.writers === 0) return { data: new Uint8Array(0), fds: null };
+        if (nb) return -E.AGAIN;
+        return blockFor(() => P.count > 0 || P.writers === 0);
+      }
+      const data = pipeTake(P, len);
+      const batch = P.fdq.length > 0 ? P.fdq.shift() : null;
+      return { data, fds: batch ? batch.fds : null };
+    };
+    const sockSendRaw = (d, data, fds, nb) => {
+      const P = d.tx;
+      if (!P) return -E.NOTCONN;
+      if (d.shutW || P.readers === 0) {
+        raiseThread(curThread(), SG.PIPE, { code: SI_USER, pid: PID });
+        return -E.PIPE;
+      }
+      if (P.dgram) {
+        if (data.length > PIPE_CAP) return -E.MSGSIZE;
+        if (P.count + data.length > PIPE_CAP) {
+          if (nb) return -E.AGAIN;
+          return blockFor(() => P.count + data.length <= PIPE_CAP || P.readers === 0);
+        }
+        P.msgs.push({ data: data.slice(), fds });
+        P.count += data.length;
+        return data.length;
+      }
+      if (P.count >= PIPE_CAP) {
+        if (nb) return -E.AGAIN;
+        return blockFor(() => P.count < PIPE_CAP || P.readers === 0);
+      }
+      const n = pipePut(P, data);
+      if (fds && n > 0) P.fdq.push({ fds });
+      return n;
+    };
+    const sockSendBuf = (cpu, d, buf, len, nb) => {
+      if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
+      return sockSendRaw(d, len > 0 ? guestView(cpu, buf, len).slice(0, len) : new Uint8Array(0), null, nb);
+    };
+    const sockRecvBuf = (cpu, d, buf, len, nb) => {
+      if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
+      const r = sockRecvRaw(d, len, nb);
+      if (typeof r === 'number' || r.block) return r;
+      if (r.data.length > 0) guestView(cpu, buf, r.data.length).set(r.data);
+      return r.data.length;
+    };
+    // sendmsg／recvmsg：msghdr＝{name, namelen, iov, iovlen, control, controllen, flags}（28 位元組）；SCM_RIGHTS 的 fd 依序傳遞
+    const readIov = (cpu, mh) => {
+      const mv = guestView(cpu, mh, 28);
+      if (!mv) return null;
+      const md = new DataView(mv.buffer, mv.byteOffset, 28);
+      const iov = md.getUint32(8, true), iovlen = md.getUint32(12, true);
+      const segs = [];
+      for (let i = 0; i < iovlen; i++) {
+        const iv = guestView(cpu, iov + 8 * i, 8);
+        if (!iv) return null;
+        const id = new DataView(iv.buffer, iv.byteOffset, 8);
+        segs.push([id.getUint32(0, true), id.getUint32(4, true)]);
+      }
+      return { md, mh, segs, ctl: md.getUint32(16, true), ctlLen: md.getUint32(20, true) };
+    };
+    const sysSendmsg = (cpu, fd, mh, flags) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      const io = readIov(cpu, mh);
+      if (!io) return -E.FAULT;
+      const parts = [];
+      let total = 0;
+      for (const [b, l] of io.segs) {
+        if (l === 0) continue;
+        const v = guestView(cpu, b, l);
+        if (!v) return -E.FAULT;
+        parts.push(v.slice(0, l)); total += l;
+      }
+      const data = new Uint8Array(total);
+      let o = 0;
+      for (const p of parts) { data.set(p, o); o += p.length; }
+      let fds = null;
+      if (io.ctlLen >= 12) {
+        const cv = guestView(cpu, io.ctl, io.ctlLen);
+        if (!cv) return -E.FAULT;
+        const cd = new DataView(cv.buffer, cv.byteOffset, io.ctlLen);
+        let off = 0;
+        while (off + 12 <= io.ctlLen) {
+          const clen = cd.getUint32(off, true), level = cd.getInt32(off + 4, true), type = cd.getInt32(off + 8, true);
+          if (clen < 12 || off + clen > io.ctlLen) break;
+          if (level === 1 && type === 1) {
+            fds = fds || [];
+            for (let j = off + 12; j + 4 <= off + clen; j += 4) {
+              const dd = state.fds.get(cd.getInt32(j, true));
+              if (!dd) return -E.BADF;
+              fds.push(dd);
+            }
+          }
+          off += (clen + 3) & ~3;
+        }
+      }
+      const r = sockSendRaw(d, data, fds, d.nonblock || (flags & 0x40) !== 0);
+      if (typeof r === 'number' && r >= 0 && fds) for (const dd of fds) dd.refs++;   // 傳送中的參照（接收端安裝時轉交）
+      return r;
+    };
+    const sysRecvmsg = (cpu, fd, mh, flags) => {
+      const d = sockOf(fd);
+      if (typeof d === 'number') return d;
+      const io = readIov(cpu, mh);
+      if (!io) return -E.FAULT;
+      let cap = 0;
+      for (const [, l] of io.segs) cap += l;
+      const r = sockRecvRaw(d, cap, d.nonblock || (flags & 0x40) !== 0);
+      if (typeof r === 'number' || r.block) return r;
+      let o = 0;
+      for (const [b, l] of io.segs) {
+        if (o >= r.data.length) break;
+        const k = Math.min(l, r.data.length - o);
+        if (k > 0) { const v = guestView(cpu, b, k); if (!v) return -E.FAULT; v.set(r.data.subarray(o, o + k)); }
+        o += k;
+      }
+      const incoming = r.fds || [];
+      const fit = io.ctlLen >= 12 ? Math.min(incoming.length, (io.ctlLen - 12) >> 2) : 0;
+      for (let i = fit; i < incoming.length; i++) if (--incoming[i].refs === 0) closeDesc(incoming[i]);   // 放不下的直接關掉
+      let used = 0;
+      if (fit > 0) {
+        const nums = [];
+        for (let i = 0; i < fit; i++) { const n = allocFd(); state.fds.set(n, incoming[i]); nums.push(n); }
+        used = 12 + 4 * fit;
+        const cv = guestView(cpu, io.ctl, used);
+        if (!cv) return -E.FAULT;
+        const cd = new DataView(cv.buffer, cv.byteOffset, used);
+        cd.setUint32(0, used, true); cd.setInt32(4, 1, true); cd.setInt32(8, 1, true);
+        nums.forEach((n, i) => cd.setInt32(12 + 4 * i, n, true));
+      }
+      io.md.setUint32(4, 0, true);
+      io.md.setUint32(20, used, true);
+      io.md.setInt32(24, 0, true);
+      return r.data.length;
     };
     // 檔案狀態：fd 0..2 是字元裝置；檔案是一般檔（沒有目錄）。
     // 每個路徑一個固定的 inode（ld.so 用 st_dev／st_ino 判斷「這個 .so 是否已經載入」，不能撞號）。
@@ -1151,6 +1430,15 @@
           if (a1 === 8) { ret = sysSocketpair(cpu, w(0), w(1), ad.getUint32(12, true)); break; }
           if (a1 === 9 || a1 === 11) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), true); break; }
           if (a1 === 10 || a1 === 12) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), false); break; }
+          if (a1 === 1) { ret = sysSocket(w(0), w(1), w(2)); break; }
+          if (a1 === 2) { ret = sysBind(cpu, w(0), ad.getUint32(4, true), w(2)); break; }
+          if (a1 === 3) { ret = sysConnect(cpu, w(0), ad.getUint32(4, true), w(2)); break; }
+          if (a1 === 4) { ret = sysListen(w(0)); break; }
+          if (a1 === 5 || a1 === 18) { ret = sysAccept(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), a1 === 18 ? w(3) : 0); break; }
+          if (a1 === 6 || a1 === 7) { ret = sysNames(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), a1 === 7); break; }
+          if (a1 === 13) { ret = sysShutdown(w(0), w(1)); break; }
+          if (a1 === 16) { ret = sysSendmsg(cpu, w(0), ad.getUint32(4, true), w(2)); break; }
+          if (a1 === 17) { ret = sysRecvmsg(cpu, w(0), ad.getUint32(4, true), w(2)); break; }
           if (a1 === 14 || a1 === 15) {   // setsockopt／getsockopt：基本項（SOL_SOCKET 的 SO_TYPE／SO_ERROR／緩衝大小）
             const sd = state.fds.get(w(0));
             if (!sd || sd.kind !== 'sock') { ret = -88; break; }   // ENOTSOCK

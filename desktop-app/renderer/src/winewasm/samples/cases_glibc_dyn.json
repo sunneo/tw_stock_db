@@ -156,5 +156,10 @@
     "name": "gdyn-io-events",
     "prog": "glibc/dyn_io_events",
     "args": []
+  },
+  {
+    "name": "gdyn-io-unix",
+    "prog": "glibc/dyn_io_unix",
+    "args": []
   }
 ]
