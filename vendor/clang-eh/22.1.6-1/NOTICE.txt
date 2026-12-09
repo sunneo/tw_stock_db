@@ -1,0 +1,3 @@
+libcxxabi-eh.a: libc++abi and libunwind from llvm-project, tag llvmorg-22.1.6, built for wasm32-wasip1 with -fwasm-exceptions.
+License: Apache License 2.0 with LLVM Exceptions (LICENSE.TXT).
+Build script: desktop-app/scripts/clang-eh-build.js (branch desktop-app). One include path in demangle/DemangleConfig.h is rewritten in memory during the build.

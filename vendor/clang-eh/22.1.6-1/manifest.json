@@ -1,0 +1,25 @@
+{
+  "format": "fa-toolchain-slices",
+  "version": 1,
+  "items": [
+    {
+      "id": "libcxxabi-eh.a",
+      "slice_bytes": 20971520,
+      "archive": {
+        "size": 83326,
+        "sha256": "149a73a8b60b81d20cfb15f6b708f2f48f530161a2bc14b7c633abfe76e81055"
+      },
+      "decompressed": {
+        "size": 319774,
+        "sha256": "c605996fcd47d1b434d6c854e6da78753bd342a5ce98786f624d2e41384eb3cf"
+      },
+      "parts": [
+        {
+          "file": "libcxxabi-eh.a.gz.000",
+          "size": 83326,
+          "sha256": "149a73a8b60b81d20cfb15f6b708f2f48f530161a2bc14b7c633abfe76e81055"
+        }
+      ]
+    }
+  ]
+}
