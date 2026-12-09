@@ -169,12 +169,33 @@
     - 同一份機器碼在原生 asm 的離散很小（sum 0.081–0.090，mem 0.062–0.068，fib 0.146–0.153），所以相對倍數是可信的；JS 那一列的離散則不可信。
   - 量測時要記錄：本機其他行程的 CPU 佔用（腳本前後各取一次）、原生執行器與 gcc 版本、機器（Intel Core Ultra 7 155U，14 邏輯處理器）。
   - 原生 C 不是同一份指令流，只是同樣工作的參考；原生 asm 才是「同一份指令流」的基準。
+- **L1：真的 32 位元 Linux 小程式在直譯與翻譯上執行（2026-12-09，已完成，見下段）。**
 - **L-M3：一般系統呼叫。** read／open／close／fstat／lseek／getcwd（接 fapfs）、brk／mmap／munmap（固定上限的區段）、getpid、gettimeofday／clock_gettime、nanosleep。完成：小程式讀寫 `/mnt/<label>` 下的檔案，內容一致。
 - **L-M4：執行緒與 futex。** clone（含 CLONE_VM）→ Worker＋共享記憶體；futex WAIT／WAKE → `Atomics.wait／notify`；x86 的 LOCK 前綴 → `i32.atomic.rmw.*`。完成：兩執行緒對共享計數器 lock xadd 加總，結果等於理論值，連續 100 次。
 - **L-M5：信號。** rt_sigaction；同步 trap（越界、非法指令）投遞 SIGSEGV／SIGILL 給客體 handler；kill 自己。完成：客體 handler 收到 SIGSEGV 並能用 longjmp 離開。非同步信號只支援自己送給自己的情況（瀏覽器沒有真的信號）。
 - **L-M6：socket。** i386 的 socketcall（102）與 socket 系統呼叫 → 代理（網頁版 WebSocket；桌面版 Electron 主行程另議）。完成：回聲伺服器收送位元組一致。
 - **L-M7：x86-64 後端。** REX 前綴、64 位元暫存器（wasm i64）、`syscall` 指令；ABI 層換暫存器慣例。完成：L-M2 三支程式的 x86-64 版一致。
 - **之後：** Windows 後段（§1 的 W0–W3，以及 §0B 的路 B）。
+
+**L1 狀態（2026-12-09）：** 程式在 `renderer/src/winewasm/samples/`，原始碼與 WSL 編出的 ELF 都在裡面。
+
+- 編譯：WSL（Ubuntu-22.04，gcc 11.4）`gcc -m32 -static -nostdlib -ffreestanding -O2 -fno-pic -march=i686 -mno-sse -mno-mmx`，入口與 `int 0x80` 包裝在 `nolibc.h`（`build.sh`）。連結位址 0x10000（預設的 0x08048000 超過 1 MiB 客體記憶體）。
+- 三支：`intcalc`（argv[1]：乘、除、模、移位、旋轉、變動位移次數）、`strproc`（stdin：大小寫轉換、wc 式統計、逐行反向）、`sort`（stdin：以 brk 配置陣列、遞迴快速排序）。
+- 基準：`record_wsl.js` 在 WSL 原生執行 `cases.json` 的九個案例（每支三組輸入），把 stdout 與結束碼存進 `expected/`。
+- 指令清單（`objdump -d` 的助記詞，三支合計）：mov（含 movb、movl、moffs）、lea、xor、sub、add、and、cmp、test、inc、dec、incl、push、pop、call、ret、jmp、jcc（jne je ja jbe jg jle jl jge jns）、imul、mul、neg、shl、shr、sar、ror、setbe、sbb、cmovs、cmovle、movzbl、movsbl、xchg、nop、int、hlt。ALU 全套（含 or、adc）也已解碼。清單內的都有直譯與翻譯，只有 hlt 例外：翻譯會退回直譯，直譯執行時丟錯（程式不會執行到它）。
+- 系統呼叫：1 exit、252 exit_group、3 read（只支援 fd 0）、4 write（fd 1、2）、45 brk；其他回 -ENOSYS。初始堆疊依 i386 慣例放 argc、argv、NULL、envp、NULL、AT_NULL。
+- 入口：`runElf(bytes, {args, argv0, stdin, onStdout, onStderr, shouldStop, maxInstructions, jit, threshold, memBytes})` → `{exitCode, error, stdout, stderr, log, stats}`。`error` 是字串（不支援的指令含位址與前 8 個位元組；不能卡死：燃料切片＋`maxInstructions`＋`shouldStop`）。舊的 `runElf(cpuOpts, bytes)` 保留給 linux_abi_test。
+- 測試：
+  - `samples_test.js`：九個案例各跑直譯與翻譯，stdout 與結束碼必須與 WSL 原生逐位元組一致（18 次）；另外四個失敗路徑（不支援的 pushf、`jmp $` 無窮迴圈、無窮遞迴的堆疊溢位、外部要求停止），各跑直譯與翻譯（8 次）。
+  - `ops_diff_test.js`：隨機 4000 條單一指令（ALU 全套、移位、乘除、條件、ModRM／SIB、8 位元運算元），直譯與翻譯的暫存器、旗標、記憶體必須一致。3866 條由翻譯執行，49 條是翻譯不了的（8 位元移位，留給直譯）、85 條兩邊都同樣丟錯（除以零或商溢位）。這是「直譯＝翻譯」的一致性測試，不是與真實 CPU 比對。
+  - 既有 7 個測試仍全過。`x86_subset_test.js` 原本用 `nop`（0x90）當「不支援」的例子，nop 現在支援，改用 `pushf`（0x9c）。
+- 已知限制（照實寫）：
+  - 8 位元的移位與 8 位元 mul 不支援（直譯丟明確錯誤）；div／idiv 只有直譯，翻譯會退回直譯。
+  - 只有 `samples/` 的指令經過與真實 CPU 的比對（WSL）。其他指令的旗標（例如 adc／sbb 的 CF、rol／ror 的 OF、mul 的 ZF／SF）只有直譯＝翻譯的一致性，沒有與原生比對。未定義的旗標依 `x86_subset.js` 開頭的約定。
+  - 沒有檔案系統（L-M3）：open 等回 -ENOSYS；stdin 是一次給定的 Uint8Array，不是串流。
+  - 自我修改碼沒有偵測（與 B2 相同）。
+  - `runElf` 的停止是切片式的：翻譯後的程式在一個切片內（20 萬燃料單位）不會看到 `shouldStop`，延遲最多一個切片。
+  - 還沒有接到終端機（接線由領導做）。
 
 **瀏覽器的硬限制（寫進使用者文件）：** 無 fork、無 ptrace、無真信號；Atomics.wait 不能在頁面主執行緒用（客體要跑在 Worker）；wasm 記憶體的成長有上限，mmap 只能在預配置範圍內。
 

@@ -1,0 +1,11 @@
+[
+  { "name": "intcalc-1000", "prog": "intcalc", "args": ["1000"] },
+  { "name": "intcalc-0", "prog": "intcalc", "args": ["0"] },
+  { "name": "intcalc-neg", "prog": "intcalc", "args": ["-37"] },
+  { "name": "strproc-1", "prog": "strproc", "stdin": "inputs/strproc-1.txt" },
+  { "name": "strproc-2", "prog": "strproc", "stdin": "inputs/strproc-2.txt" },
+  { "name": "strproc-3", "prog": "strproc", "stdin": "inputs/strproc-3.txt" },
+  { "name": "sort-1", "prog": "sort", "stdin": "inputs/sort-1.txt" },
+  { "name": "sort-2", "prog": "sort", "stdin": "inputs/sort-2.txt" },
+  { "name": "sort-3", "prog": "sort", "stdin": "inputs/sort-3.txt" }
+]

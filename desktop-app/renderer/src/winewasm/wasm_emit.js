@@ -71,6 +71,15 @@
     if_i32: [0x04, 0x7f],                // if（結果 i32）
     else: [0x05],
     i32_ge_u: [0x4f],
+    // 通用指令（L-M2 以後）用到的運算
+    i32_gt_u: [0x4b], i32_le_u: [0x4d], i32_ge_s: [0x4e],
+    i32_mul: [0x6c], i32_shr_s: [0x75], i32_shr_u: [0x76], i32_rotl: [0x77], i32_rotr: [0x78],
+    i32_load8_u: (offset) => [0x2d].concat(uleb(0), uleb(offset >>> 0)),
+    i32_load8_s: (offset) => [0x2c].concat(uleb(0), uleb(offset >>> 0)),
+    i32_store8: (offset) => [0x3a].concat(uleb(0), uleb(offset >>> 0)),
+    i64_const: (v) => [0x42].concat(sleb(v)),   // 只給 32 位元有號範圍內的常數
+    i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
+    i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],
   };
 
   // 組出完整模組：

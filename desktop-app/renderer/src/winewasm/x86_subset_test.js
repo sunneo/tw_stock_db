@@ -171,9 +171,9 @@ for (const pre of PREFIXES) {
 // ---------- 5. 不支援的指令要丟出，不默默錯 ----------
 {
   const c = mkCpu(false);
-  load(c, PROG, [0x90, 0xc3]);                  // nop（子集不支援）
+  load(c, PROG, [0x9c, 0xc3]);                  // pushf（子集不支援；nop 已在 L-M2 支援，不再拿來當例子）
   prep(c);
-  assert.throws(() => c.run(PROG), /unsupported opcode 0x90/);
+  assert.throws(() => c.run(PROG), /unsupported opcode 0x9c/);
   ok++;
 }
 

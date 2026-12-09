@@ -1,0 +1,4 @@
+one
+two  three
+	four: 4 & x
+last line no newline
