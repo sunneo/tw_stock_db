@@ -11,6 +11,9 @@ static const char* kSrc =
     "for (int s = 32; s > 0; s >>= 1) { if (l < s) t[l] += t[l + s]; barrier(CLK_LOCAL_MEM_FENCE); } "
     "if (l == 0) out[get_group_id(0)] = t[0]; }";
 
+// 匯出這個符號：終端機執行編出的 wasm 時啟用 OpenCL ICD 載入器
+extern "C" __attribute__((export_name("fa_opencl_icd"), used)) void fa_opencl_icd(void) {}
+
 static const int kGroups = 4, kLocal = 64, kN = kGroups * kLocal;
 
 int main() {

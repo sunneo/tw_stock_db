@@ -5,6 +5,9 @@
 #include "../common/opencl_min.h"
 #include "../common/spirv_reduce_il.h"
 
+// 匯出這個符號：終端機執行編出的 wasm 時啟用 OpenCL ICD 載入器
+extern "C" __attribute__((export_name("fa_opencl_icd"), used)) void fa_opencl_icd(void) {}
+
 static const int kGroups = 4, kLocal = 64, kN = kGroups * kLocal;
 
 int main() {
