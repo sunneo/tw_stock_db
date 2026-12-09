@@ -1,7 +1,7 @@
 // 指令差分測試：隨機產生單一指令（含 ModRM／SIB／位移、8 位元運算元、移位、乘除、條件等），
 // 同一組初始狀態分別用直譯器與 wasm 翻譯執行，比對暫存器、旗標與記憶體的最後狀態必須相同。
 // 這是「直譯＝翻譯」的一致性測試，不是與真實 CPU 比對（真實比對見 samples_test.js，用的是 WSL 原生結果）。
-// 不支援的指令（8 位元移位、8 位元 mul、hlt）兩邊都要丟出相同的錯誤。
+// 不支援的指令（8 位元 mul、hlt）兩邊都要丟出相同的錯誤；8 位元移位與旋轉由 ops_shift8_test.js 窮舉。
 'use strict';
 const assert = require('assert');
 const X = require('./x86_subset.js');

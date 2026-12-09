@@ -405,8 +405,60 @@
     };
 
     // 移位／旋轉（只支援 32 位元）。次數為變數（cl）時，次數為 0 就什麼都不做（用 if 包起來）。
+    // 8 位元移位／旋轉（與 x86_subset.js 的 shiftJS8 同一組公式；計數已遮成 0..31）。
+    // rol／ror 只改 CF／OF（ZF／SF／PF 不動）；計數為 0 時整個指令不做事。
+    const shiftGx8 = (ins) => {
+      const variable = !!ins.cnt.cl;
+      if (!variable && (ins.cnt.imm & 31) === 0) return;
+      if (variable) { emit(op.local_get(1)); emit(op.i32_const(31)); emit(op.i32_and); }
+      else emit(op.i32_const(ins.cnt.imm & 31));
+      emit(op.local_set(B));
+      loadOp(ins.dst, 8); emit(op.local_set(A));
+      if (variable) { emit(op.local_get(B)); emit(op.if_void); }
+      const kEmit = () => { emit(op.local_get(B)); emit(op.i32_const(7)); emit(op.i32_and); };
+      switch (ins.kind) {
+        case 'shl':
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.local_get(CF)); emit(op.i32_xor); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        case 'shr':
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shr_u); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(A)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        case 'sar':
+          emit(op.local_get(A)); emit(op.i32_const(24)); emit(op.i32_shl); emit(op.i32_const(24)); emit(op.i32_shr_s); emit(op.local_set(T2));
+          emit(op.local_get(T2)); emit(op.local_get(B)); emit(op.i32_shr_s); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(T2)); emit(op.local_get(B)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_shr_s); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.i32_const(0)); emit(op.local_set(OF));
+          break;
+        case 'rol':
+          emit(op.local_get(A)); kEmit(); emit(op.i32_shl);
+          emit(op.local_get(A)); emit(op.i32_const(8)); kEmit(); emit(op.i32_sub); emit(op.i32_shr_u);
+          emit(op.i32_or); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(R)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.local_get(CF)); emit(op.i32_xor); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        case 'ror':
+          emit(op.local_get(A)); kEmit(); emit(op.i32_shr_u);
+          emit(op.local_get(A)); emit(op.i32_const(8)); kEmit(); emit(op.i32_sub); emit(op.i32_shl);
+          emit(op.i32_or); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(R)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.local_get(R)); emit(op.i32_const(6)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        default: throw new Error('translate: bad shift ' + ins.kind);
+      }
+      if (ins.kind !== 'rol' && ins.kind !== 'ror') {
+        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
+        emit(op.local_get(R)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.local_set(SF));
+      }
+      storeOp(ins.dst, 8, () => emit(op.local_get(R)));
+      if (variable) emit(op.end);
+    };
+
     const shiftGx = (ins) => {
-      if (ins.size !== 32) throw new Error('translate: 8-bit shift not supported');
+      if (ins.size === 8) return shiftGx8(ins);
       const variable = !!ins.cnt.cl;
       if (!variable && (ins.cnt.imm & 31) === 0) return;   // 次數為 0：什麼都不做
       if (variable) { emit(op.local_get(1)); emit(op.i32_const(31)); emit(op.i32_and); }
