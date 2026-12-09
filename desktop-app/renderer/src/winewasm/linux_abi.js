@@ -67,6 +67,9 @@
   const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段（靜態程式）
   // 動態連結（G2）：ld.so＋libc.so 要更大的 mmap 區段與客體記憶體（見 runProgram）
   const DYN_MEM = 32 << 20, DYN_MMAP_CAP = 16 << 20;
+  // ET_DYN（PIE）主程式的載入基底：和 ET_EXEC 同一段 [0x10000, …)，不放在 NULL 頁。
+  // 基底 0 時 AT_PHDR＝0x34、主程式映像在 0 起，ld.so 的 dynamic 段掃描會崩潰（G4 里程碑 4 的現象）。
+  const ET_DYN_BASE = 0x10000;
   const MAX_FILE = 64 << 20;       // 單一檔案的上限（超過回 -EFBIG）
   const DEFAULT_CHUNK = 200000;    // 每個切片的燃料（超過就回來檢查停止與次數上限）
   const DEFAULT_MAX_INSTR = 2000000000;
@@ -2375,7 +2378,10 @@
     };
     // 載入一個 ELF 映像到 cpu：（動態連結時）直譯器放進 mmap 區段、堆疊與輔助向量、brk。回傳入口位址。
     const loadImage = (cpu, abi, image, argv, envp) => {
-      const loaded = loadElf(cpu, image, 0);
+      // ET_DYN 主程式載到 ET_DYN_BASE（核心的 load bias 作法）；ET_EXEC 必須在自己的位址（基底 0）。
+      const imgU8 = image instanceof Uint8Array ? image : Uint8Array.from(image);
+      const mainBase = parseElfHeader(imgU8).type === 3 ? (ET_DYN_BASE - dynSpan(imgU8).minV) >>> 0 : 0;
+      const loaded = loadElf(cpu, imgU8, mainBase);
       if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       let entry = loaded.entry, interpBase = 0;
       if (loaded.interp) {
