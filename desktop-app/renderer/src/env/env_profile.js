@@ -37,7 +37,7 @@
     };
     function policyOf(tier, overrides) { return Object.assign({}, POLICIES[tier] || POLICIES.mid, overrides || {}); }
     // 這些錯誤訊息代表「記憶體不夠」（WebAssembly、WebGPU、ArrayBuffer、onnxruntime 的各種說法；也包含 Worker 回報的數字錯誤碼）
-    const OOM_RE = /out of memory|oom|allocation failed|array buffer allocation|cannot allocate|memory access out of bounds|failed to allocate|device (?:was )?lost|context lost|std::bad_alloc|記憶體不足|Invalid (?:typed )?array length|Invalid string length|無法配置/i;
+    const OOM_RE = /out of memory|\boom\b|allocation failed|array buffer allocation|cannot allocate|memory access out of bounds|failed to allocate|device (?:was )?lost|context lost|std::bad_alloc|記憶體不足|Invalid (?:typed )?array length|Invalid string length|無法配置/i;
     function isOom(e) { const t = typeof e === 'number' ? 'code ' + e : String((e && (e.message || e.reason)) || e || ''); return OOM_RE.test(t) || (typeof e === 'number' && e > 1000000); }
 
     class Governor {

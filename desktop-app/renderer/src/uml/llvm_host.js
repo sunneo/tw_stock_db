@@ -830,20 +830,32 @@
                 if (opl && typeof render !== 'function' && typeof FaMidiOpl !== 'undefined') { render = (b) => FaMidiOpl.renderSmf(b, dgGenmidi, { rate: 22050, tail: 1 }); }
                 if (opl && !dgGenmidi) { if (!dgMusicWarned) { dgMusicWarned = true; warn('音樂（OPL2）：沒有收到 GENMIDI 音色表（WAD 裡沒有？）\n'); } return; }
                 if (typeof render !== 'function') { if (!dgMusicWarned) { dgMusicWarned = true; warn(opl ? '音樂（OPL2）：這裡還沒接上 OPL 渲染（renderOpl），音樂不出聲\n' : '音樂：這裡還沒接上 MIDI 合成器（renderMidi），音樂不出聲\n'); } return; }
-                const r = await render(bytes, dgGenmidi);
-                if (token !== dgMusicToken || !r || !r.pcm) return;
-                const id = 'doom-music', pcm = r.pcm, CH = 262144;
-                await gui('audio', { cmd: 'stream_open', id, rate: r.rate, channels: r.channels, volume: dgMusicVol / 127 });
-                const sendAll = async () => { for (let k = 0; k < pcm.length; k += CH) { await gui('audio', { cmd: 'stream_queue', id, data: bytesToBase64(pcm.subarray(k, Math.min(pcm.length, k + CH))) }); } };
-                await sendAll();
-                dgMusic = { id, timer: null };
-                if (loop) {
-                    dgMusic.timer = setInterval(async () => {
-                        if (!dgMusic || token !== dgMusicToken) return;
-                        const q = await gui('audio', { cmd: 'stream_queued', id });
-                        if (q && q.seconds < 2 && dgMusic && token === dgMusicToken) await sendAll();
-                    }, 1000);
-                }
+                // 這裡不能等：這是遊戲主迴圈呼叫的函式，整首歌離線渲染要好幾秒，等它的話換曲時畫面會整個停住。渲染與送出都放到背景做。
+                const genmidi = dgGenmidi;
+                const startMusic = async () => {
+                    await sleep(0);
+                    const r = await render(bytes, genmidi);
+                    if (token !== dgMusicToken || !r || !r.pcm) return;
+                    const id = 'doom-music', pcm = r.pcm, CH = 262144;
+                    await gui('audio', { cmd: 'stream_open', id, rate: r.rate, channels: r.channels, volume: dgMusicVol / 127 });
+                    if (token !== dgMusicToken) return;
+                    dgMusic = { id, timer: null };
+                    let sending = false;
+                    const sendAll = async () => {
+                        sending = true;
+                        try { for (let k = 0; k < pcm.length && token === dgMusicToken; k += CH) { await gui('audio', { cmd: 'stream_queue', id, data: bytesToBase64(pcm.subarray(k, Math.min(pcm.length, k + CH))) }); await sleep(0); } }   // 段與段之間讓遊戲跑
+                        finally { sending = false; }
+                    };
+                    await sendAll();
+                    if (loop && dgMusic && token === dgMusicToken) {
+                        dgMusic.timer = setInterval(async () => {
+                            if (sending || !dgMusic || token !== dgMusicToken) return;
+                            const q = await gui('audio', { cmd: 'stream_queued', id });
+                            if (q && q.seconds < 2 && !sending && dgMusic && token === dgMusicToken) await sendAll();
+                        }, 1000);
+                    }
+                };
+                startMusic().catch((e) => { warn('音樂播放失敗：' + String((e && e.message) || e) + '\n'); });
             },
             fa_dg_music_stop: async () => { dgMusicStop(); },
             fa_dg_music_pause: async (ctx, on) => { if (dgMusic) await gui('audio', { cmd: 'stream_pause', id: dgMusic.id, on: !!on }); },
@@ -860,7 +872,7 @@
         sigs.fa_dg_music_pause = { params: ['i32'], ret: 'void', async: true };
         sigs.fa_dg_music_volume = { params: ['i32'], ret: 'void', async: true };
         if (o.clIcd && o.clIcd.mod && o.clIcd.ops) useClIcd(o.clIcd, null);
-        return { impls, SIGS: sigs, useClIcd, glStats, glState: gl, toS16, install(FaLlvm) { installs++; FaLlvm.registerHost(sigs); }, uninstall(FaLlvm) { if (--installs <= 0) { installs = 0; FaLlvm.unregisterHost(Object.keys(sigs)); } }, close() { closeAllFiles(); handles.clear(); Array.from(audioDevs.values()).forEach((d) => { gui('audio', { cmd: 'stream_close', id: d.id }); }); audioDevs.clear(); } };
+        return { impls, SIGS: sigs, useClIcd, glStats, glState: gl, toS16, install(FaLlvm) { installs++; FaLlvm.registerHost(sigs); }, uninstall(FaLlvm) { if (--installs <= 0) { installs = 0; FaLlvm.unregisterHost(Object.keys(sigs)); } }, close() { dgMusicStop(); closeAllFiles(); handles.clear(); Array.from(audioDevs.values()).forEach((d) => { gui('audio', { cmd: 'stream_close', id: d.id }); }); audioDevs.clear(); } };
     }
     return { create, SIGS, clCompile, formatC, scancodeOf, keycodeOf };
 });
