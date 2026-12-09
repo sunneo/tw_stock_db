@@ -1,0 +1,5 @@
+timeout r=0 revents=0
+woke r=1 a=0 b=1
+got=go
+pollout r=1 out=1
+hup r=1 hup=1

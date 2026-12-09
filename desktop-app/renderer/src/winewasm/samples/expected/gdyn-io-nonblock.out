@@ -1,0 +1,11 @@
+getfl nonblock=1 getfd cloexec=1
+empty read=-1 errno_eagain=1
+fionread=3
+read=3 data=abc
+dup shares nonblock=1
+after clear via dup, orig nonblock=0
+eof read=0
+epipe write=-1 errno_epipe=1
+dup2 target=17
+via dup2 got=Z
+done

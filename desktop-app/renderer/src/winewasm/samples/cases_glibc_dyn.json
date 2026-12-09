@@ -131,5 +131,25 @@
     "name": "gdyn-sig-thread",
     "prog": "glibc/dyn_sig_thread",
     "args": []
+  },
+  {
+    "name": "gdyn-io-pipe",
+    "prog": "glibc/dyn_io_pipe",
+    "args": []
+  },
+  {
+    "name": "gdyn-io-nonblock",
+    "prog": "glibc/dyn_io_nonblock",
+    "args": []
+  },
+  {
+    "name": "gdyn-io-socketpair",
+    "prog": "glibc/dyn_io_socketpair",
+    "args": []
+  },
+  {
+    "name": "gdyn-io-poll",
+    "prog": "glibc/dyn_io_poll",
+    "args": []
   }
 ]

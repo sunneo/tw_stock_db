@@ -46,8 +46,10 @@
     set_thread_area: 243, set_tid_address: 258, prlimit64: 340, set_robust_list: 311, fstatat64: 300, clock_gettime64: 403, clone: 120, futex: 240, tkill: 238, tgkill: 270,
     // 信號（G3-2）：
     kill: 37, alarm: 27, pause: 29, setitimer: 104, getitimer: 105, sigreturn: 119, rt_sigreturn: 173, rt_sigpending: 176, rt_sigsuspend: 179,
+    // I/O（G3-3）：
+    pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309, socketcall: 102, sched_yield: 158,
   };
-  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110 };
+  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -184,6 +186,7 @@
       fds: new Map(), inos: new Map(), mmapCap, mmapUsed: new Uint8Array(mmapCap / PAGE), sleptMs: 0, sleeps: [],
       // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
+      cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
     };
     const now = () => clock() + state.sleptMs;
 
@@ -210,7 +213,7 @@
       if (writable && !fs.write) return -E.ROFS;
       if (state.fds.size >= 256) return -E.MFILE;
       const existing = fs.read(p);
-      const f = { path: p, data: new Uint8Array(0), len: 0, pos: 0, readable, writable, append: !!(flags & 0x400), dirty: false };
+      const f = { path: p, data: new Uint8Array(0), len: 0, pos: 0, readable, writable, append: !!(flags & 0x400), dirty: false, refs: 1, nonblock: false };
       if (existing === null || existing === undefined) {
         if (!(flags & 0x40)) return -E.NOENT;   // O_CREAT
         if (writable) f.dirty = true;           // 建立空檔：關閉時寫出
@@ -234,6 +237,7 @@
         return Math.max(n, 0);
       }
       const f = state.fds.get(fd);
+      if (f && f.kind) return pipeRead(cpu, f, buf, len);
       if (!f || !f.readable) return -E.BADF;
       if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
       const n = Math.max(0, Math.min(len, f.len - f.pos));
@@ -248,6 +252,7 @@
         return len;
       }
       const f = state.fds.get(fd);
+      if (f && f.kind) return pipeWrite(cpu, f, buf, len);
       if (!f || !f.writable) return -E.BADF;
       if (!guestView(cpu, buf, len)) return -E.FAULT;
       if (f.append) f.pos = f.len;
@@ -262,6 +267,7 @@
       if (fd >= 0 && fd <= 2) return -E.SPIPE;
       const f = state.fds.get(fd);
       if (!f) return -E.BADF;
+      if (f.kind) return -E.SPIPE;
       const base = whence === 0 ? 0 : whence === 1 ? f.pos : whence === 2 ? f.len : -1;
       if (base < 0) return -E.INVAL;
       const np = base + off;
@@ -280,6 +286,179 @@
       if (n > 0) guestView(cpu, buf, n).set(f.data.subarray(off, off + n));
       return n;
     };
+    // ---- 管道、socketpair、阻塞 I/O（G3-3）----
+    // 管道是環狀緩衝區；readers／writers 是還開著的端點數。fd 指向「開啟的描述」（desc，refs 計數）：
+    // 管道讀端 {rx}、寫端 {tx}；socketpair 端點 {rx, tx}（rx 讀 peer 寫的管道、tx 寫給 peer）。
+    // dup 的 fd 共用同一個 desc，O_NONBLOCK 與檔案位置都在 desc 上（與 Linux 相同）。
+    const PIPE_CAP = 65536;
+    let anonSeq = 0;
+    const newPipe = () => ({ buf: new Uint8Array(PIPE_CAP), head: 0, count: 0, readers: 1, writers: 1 });
+    const pipeTake = (P, n) => {
+      const k = Math.min(n, P.count);
+      const out = new Uint8Array(k);
+      for (let i = 0; i < k; i++) out[i] = P.buf[(P.head + i) % PIPE_CAP];
+      P.head = (P.head + k) % PIPE_CAP; P.count -= k;
+      return out;
+    };
+    const pipePut = (P, bytes) => {
+      const k = Math.min(bytes.length, PIPE_CAP - P.count);
+      for (let i = 0; i < k; i++) P.buf[(P.head + P.count + i) % PIPE_CAP] = bytes[i];
+      P.count += k;
+      return k;
+    };
+    // 阻塞：回傳這個物件，onInt 看到後讓執行緒等到 ready() 成立（或 deadline 到了）再重跑系統呼叫
+    const blockFor = (ready, deadline = null) => ({ block: true, ready, deadline });
+    const pipeRead = (cpu, d, buf, len) => {
+      const P = d.rx;
+      if (!P || !d.readable) return -E.BADF;
+      if (len === 0) return 0;
+      if (!guestView(cpu, buf, len)) return -E.FAULT;
+      if (P.count === 0) {
+        if (P.writers === 0) return 0;
+        if (d.nonblock) return -E.AGAIN;
+        return blockFor(() => P.count > 0 || P.writers === 0);
+      }
+      const out = pipeTake(P, len);
+      guestView(cpu, buf, out.length).set(out);
+      return out.length;
+    };
+    const pipeWrite = (cpu, d, buf, len) => {
+      const P = d.tx;
+      if (!P || !d.writable) return -E.BADF;
+      if (len === 0) return 0;
+      if (!guestView(cpu, buf, len)) return -E.FAULT;
+      if (P.readers === 0) return -E.PIPE;
+      if (P.count >= PIPE_CAP) {
+        if (d.nonblock) return -E.AGAIN;
+        return blockFor(() => P.count < PIPE_CAP || P.readers === 0);
+      }
+      return pipePut(P, guestView(cpu, buf, len).slice(0, len));
+    };
+    // 關閉一個描述：釋放端點（讀端減 readers、寫端減 writers）；檔案在最後一個 fd 關閉時寫出
+    const closeDesc = (d) => {
+      if (d.kind) { if (d.rx) d.rx.readers--; if (d.tx) d.tx.writers--; }
+      else flushFile(d);
+    };
+    const closeFd = (n) => {
+      const d = state.fds.get(n);
+      if (!d) return false;
+      state.fds.delete(n); state.cloexec.delete(n);
+      if (--d.refs === 0) closeDesc(d);
+      return true;
+    };
+    const dupFrom = (fd, min, cloexec) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      if (state.fds.size >= 256) return -E.MFILE;
+      let n = Math.max(min, 0);
+      while (state.fds.has(n)) n++;
+      state.fds.set(n, d); d.refs++;
+      if (cloexec) state.cloexec.add(n); else state.cloexec.delete(n);
+      return n;
+    };
+    const dupTo = (fd, nfd, cloexec) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      if (nfd < 0 || nfd >= 256) return -E.BADF;
+      if (fd === nfd) return fd;
+      closeFd(nfd);
+      state.fds.set(nfd, d); d.refs++;
+      if (cloexec) state.cloexec.add(nfd); else state.cloexec.delete(nfd);
+      return nfd;
+    };
+    const sysPipe = (cpu, ptr, flags) => {
+      if (!guestView(cpu, ptr, 8)) return -E.FAULT;
+      if (state.fds.size > 254) return -E.MFILE;
+      const P = newPipe(), nb = (flags & 0x800) !== 0;
+      const fr = allocFd(); state.fds.set(fr, { kind: 'pipe', rx: P, tx: null, readable: true, writable: false, nonblock: nb, refs: 1 });
+      const fw = allocFd(); state.fds.set(fw, { kind: 'pipe', rx: null, tx: P, readable: false, writable: true, nonblock: nb, refs: 1 });
+      if (flags & 0x80000) { state.cloexec.add(fr); state.cloexec.add(fw); }
+      const v = guestView(cpu, ptr, 8);
+      const dv = new DataView(v.buffer, v.byteOffset, 8);
+      dv.setInt32(0, fr, true); dv.setInt32(4, fw, true);
+      return 0;
+    };
+    // socketpair（AF_UNIX＋SOCK_STREAM）；SOCK_DGRAM 與其他位址族尚未支援
+    const sysSocketpair = (cpu, domain, type, ptr) => {
+      if (domain !== 1) return -E.AFNOSUPPORT;
+      if ((type & 0xff) !== 1) return -E.SOCKTNOSUPPORT;
+      if (!guestView(cpu, ptr, 8)) return -E.FAULT;
+      if (state.fds.size > 254) return -E.MFILE;
+      const A = newPipe(), B = newPipe(), nb = (type & 0x800) !== 0;
+      const x = allocFd(); state.fds.set(x, { kind: 'sock', rx: A, tx: B, readable: true, writable: true, nonblock: nb, refs: 1 });
+      const y = allocFd(); state.fds.set(y, { kind: 'sock', rx: B, tx: A, readable: true, writable: true, nonblock: nb, refs: 1 });
+      if (type & 0x80000) { state.cloexec.add(x); state.cloexec.add(y); }
+      const v = guestView(cpu, ptr, 8);
+      const dv = new DataView(v.buffer, v.byteOffset, 8);
+      dv.setInt32(0, x, true); dv.setInt32(4, y, true);
+      return 0;
+    };
+    // send／recv（sendto／recvfrom 忽略位址，AF_UNIX stream 用不到）：MSG_DONTWAIT（0x40）只對這一次呼叫生效
+    const sockIo = (cpu, fd, buf, len, flags, isSend) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      if (!d.kind || d.kind !== 'sock') return -88;   // ENOTSOCK
+      const save = d.nonblock;
+      if (flags & 0x40) d.nonblock = true;
+      const r = isSend ? pipeWrite(cpu, d, buf, len) : pipeRead(cpu, d, buf, len);
+      d.nonblock = save;
+      return r;
+    };
+    const sysFcntl = (fd, cmd, arg) => {
+      const d = state.fds.get(fd);
+      if (!d) return -E.BADF;
+      switch (cmd) {
+        case 0: return dupFrom(fd, arg, false);                 // F_DUPFD
+        case 1030: return dupFrom(fd, arg, true);               // F_DUPFD_CLOEXEC
+        case 1: return state.cloexec.has(fd) ? 1 : 0;           // F_GETFD
+        case 2: if (arg & 1) state.cloexec.add(fd); else state.cloexec.delete(fd); return 0;   // F_SETFD
+        case 3: return (d.readable && d.writable ? 2 : d.writable ? 1 : 0) | (d.nonblock ? 0x800 : 0) | (d.append ? 0x400 : 0);   // F_GETFL
+        case 4: d.nonblock = (arg & 0x800) !== 0; if (!d.kind) d.append = (arg & 0x400) !== 0; return 0;   // F_SETFL
+        default: return -E.INVAL;
+      }
+    };
+    // poll 的單一 fd 就緒遮罩（POLLIN 1、POLLOUT 4、POLLERR 8、POLLHUP 0x10、POLLNVAL 0x20）
+    const pollMask = (fd, ev) => {
+      if (fd < 0) return 0;
+      if (fd <= 2) return (fd === 0 ? 1 : 4) & ev;
+      const d = state.fds.get(fd);
+      if (!d) return 0x20;
+      let r = 0;
+      if (d.kind) {
+        if (d.rx && d.rx.count > 0) r |= 1;
+        if (d.rx && d.rx.writers === 0) r |= 0x10;
+        if (d.tx && d.tx.readers === 0) r |= 0x8;
+        if (d.tx && d.tx.readers > 0 && d.tx.count < PIPE_CAP) r |= 4;
+      } else {
+        if (d.readable) r |= 1;
+        if (d.writable) r |= 4;
+      }
+      return r & (ev | 0x18);
+    };
+    // poll／ppoll：timeout 用虛擬時間的 deadline；重跑時沿用第一次算的 deadline（t.ioWait）
+    const sysPoll = (cpu, nr, ptr, nfds, timeoutMs) => {
+      const t = curThread();
+      const len = (nfds >>> 0) * 8;
+      if (len > 0 && !guestView(cpu, ptr, len)) return -E.FAULT;
+      const scan = (write) => {
+        if (len === 0) return 0;
+        const v = guestView(cpu, ptr, len);
+        const dv = new DataView(v.buffer, v.byteOffset, len);
+        let n = 0;
+        for (let i = 0; i < nfds; i++) {
+          const fd = dv.getInt32(8 * i, true), ev = dv.getInt16(8 * i + 4, true);
+          const rev = fd < 0 ? 0 : pollMask(fd, ev);
+          if (write) dv.setInt16(8 * i + 6, rev, true);
+          if (rev) n++;
+        }
+        return n;
+      };
+      const w = t.ioWait && t.ioWait.nr === nr ? t.ioWait : null;
+      const deadline = w ? w.deadline : (timeoutMs < 0 ? null : now() + timeoutMs);
+      const n = scan(true);
+      if (n > 0 || (deadline !== null && now() >= deadline)) return n;
+      return blockFor(() => scan(false) > 0, deadline);
+    };
     // 檔案狀態：fd 0..2 是字元裝置；檔案是一般檔（沒有目錄）。
     // 每個路徑一個固定的 inode（ld.so 用 st_dev／st_ino 判斷「這個 .so 是否已經載入」，不能撞號）。
     const inodeOf = (p) => {
@@ -291,6 +470,10 @@
         if (fd >= 0 && fd <= 2) return { mode: 0o20620, size: 0, ino: 1 + fd };
         const f = state.fds.get(fd);
         if (!f) return -E.BADF;
+        if (f.kind) {
+          if (f.ino === undefined) f.ino = 0x100000 + (++anonSeq);
+          return { mode: f.kind === 'sock' ? 0o140777 : 0o10600, size: 0, ino: f.ino };
+        }
         return { mode: 0o100644, size: f.len, ino: inodeOf(f.path) };
       }
       const p = resolvePath(cwd, path);
@@ -401,7 +584,24 @@
     const saveCur = (cpu, eip) => { curThread().ctx = captureCtx(cpu, eip); };
     const liveCount = () => state.threads.filter((t) => t.status !== 'dead').length;
     // 從目前執行緒往後（環狀、確定性）找下一個可執行的；找不到回 -1
+    // I/O 等待（G3-3）：status 'io' 的執行緒在 ready() 成立或 deadline（虛擬時間）到了就變回 'run'
+    const wakeIO = () => {
+      const ms = now();
+      for (const t of state.threads) {
+        if (t.status === 'io' && (t.ready() || (t.ioDeadline !== null && ms >= t.ioDeadline))) t.status = 'run';
+      }
+    };
+    // 目前執行緒等待 I/O：ctx 的 eip 指回 int 0x80，醒來後整個系統呼叫重跑；被信號打斷則改成 -EINTR（見 wakeForSignal）
+    const blockOn = (cpu, ready, deadline) => {
+      const t = curThread();
+      t.status = 'io'; t.ready = ready; t.ioDeadline = deadline;
+      t.ioWait = { nr: cpu.S[0] | 0, deadline };
+      t.ioEip = cpu.trapEip;
+      saveCur(cpu, cpu.trapEip - 2);
+      return blockSwitch(cpu);
+    };
     const pickNext = () => {
+      wakeIO();
       const n = state.threads.length;
       for (let k = 1; k <= n; k++) {
         const i = (state.cur + k) % n;
@@ -427,6 +627,11 @@
         state.sleptMs += Math.max(0, state.alarm.deadline - now());
         checkTimers();
         i = pickNext();
+      }
+      if (i < 0) {   // I/O 等待的 deadline（poll、ppoll 的 timeout）：讓虛擬時間走到最早的一個
+        let best = null;
+        for (const t of state.threads) if (t.status === 'io' && t.ioDeadline !== null && (best === null || t.ioDeadline < best)) best = t.ioDeadline;
+        if (best !== null) { state.sleptMs += Math.max(0, best - now()); i = pickNext(); }
       }
       if (i < 0) {
         const j = state.threads.findIndex((t) => t.status === 'futex' && t.timed);
@@ -551,6 +756,10 @@
     // 被信號叫醒的執行緒：離開阻塞狀態，系統呼叫的結果是 -EINTR
     const wakeForSignal = (t) => {
       if (t.status === 'futex' || t.status === 'sig') { t.status = 'run'; t.timed = false; t.ctx.v[0] = -E.INTR; }
+      else if (t.status === 'io') {   // 被信號打斷：系統呼叫以 -EINTR 結束（不重跑）
+        t.status = 'run'; t.ready = null; t.ioDeadline = null; t.ioWait = null;
+        t.ctx.eip = t.ioEip >>> 0; t.ctx.v[0] = -E.INTR;
+      }
     };
     // 指定給執行緒的信號（tgkill、同步錯誤不經這裡）
     const raiseThread = (t, s, info) => {
@@ -751,13 +960,42 @@
           ret = sysOpen(cpu, path, a3);
           break;
         }
-        case SYS.close: {
-          const f = state.fds.get(a1);
-          if (a1 >= 0 && a1 <= 2) ret = 0;
-          else if (!f) ret = -E.BADF;
-          else { flushFile(f); state.fds.delete(a1); ret = 0; }
+        case SYS.close:
+          ret = (a1 >= 0 && a1 <= 2) ? 0 : (closeFd(a1) ? 0 : -E.BADF);
+          break;
+        case SYS.pipe: ret = sysPipe(cpu, a1 >>> 0, 0); break;
+        case SYS.pipe2: ret = sysPipe(cpu, a1 >>> 0, a2 | 0); break;
+        case SYS.dup: ret = dupFrom(a1, 0, false); break;
+        case SYS.dup2: ret = a1 === a2 ? (state.fds.has(a1) ? a1 : -E.BADF) : dupTo(a1, a2, false); break;
+        case SYS.dup3: ret = a1 === a2 ? -E.INVAL : dupTo(a1, a2, (a3 & 0x80000) !== 0); break;
+        case SYS.fcntl: case SYS.fcntl64: ret = sysFcntl(a1, a2, a3); break;
+        case SYS.poll: ret = sysPoll(cpu, SYS.poll, a1 >>> 0, a2 >>> 0, a3 | 0); break;
+        case SYS.ppoll: {   // ppoll(fds, nfds, timespec*, sigmask, sigsetsize)：timespec 為 null 就是無限等待
+          const tsp = a3 >>> 0;
+          let tms = -1;
+          if (tsp !== 0) {
+            const tv = guestView(cpu, tsp, 8);
+            if (!tv) { ret = -E.FAULT; break; }
+            const td = new DataView(tv.buffer, tv.byteOffset, 8);
+            tms = td.getInt32(0, true) * 1000 + Math.ceil(td.getInt32(4, true) / 1e6);
+          }
+          ret = sysPoll(cpu, SYS.ppoll, a1 >>> 0, a2 >>> 0, tms);
           break;
         }
+        case SYS.socketcall: {   // socketcall(call=ebx, args=ecx)：socketpair（8）、send（9）、recv（10）、sendto（11）、recvfrom（12）
+          const av = guestView(cpu, a2 >>> 0, 16);
+          if (!av) { ret = -E.FAULT; break; }
+          const ad = new DataView(av.buffer, av.byteOffset, 16);
+          const w = (i) => ad.getInt32(4 * i, true);
+          if (a1 === 8) { ret = sysSocketpair(cpu, w(0), w(1), ad.getUint32(12, true)); break; }
+          if (a1 === 9 || a1 === 11) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), true); break; }
+          if (a1 === 10 || a1 === 12) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), false); break; }
+          ret = -E.NOSYS;
+          break;
+        }
+        case SYS.sched_yield:
+          S[0] = 0;
+          return preempt(cpu, cpu.trapEip);
         case SYS.lseek: ret = sysLseek(a1, a2, a3); break;
         case 140: {   // _llseek(fd, off_hi=ecx, off_lo=edx, result*=esi, whence=edi)：glibc i386 的 64 位元 lseek
           const off = (S[1] | 0) * 4294967296 + (S[2] >>> 0);
@@ -849,7 +1087,22 @@
           ret = 0;
           break;
         }
-        case SYS.ioctl: ret = (a1 >= 0 && a1 <= 2) ? -E.NOTTY : -E.BADF; break;
+        case SYS.ioctl: {
+          if (a1 >= 0 && a1 <= 2) { ret = -E.NOTTY; break; }
+          const d = state.fds.get(a1);
+          if (!d) { ret = -E.BADF; break; }
+          if (a2 === 0x541b || a2 === 0x5421) {   // FIONREAD（可讀位元組）／FIONBIO（非阻塞旗標）
+            const iv = guestView(cpu, a3 >>> 0, 4);
+            if (!iv) { ret = -E.FAULT; break; }
+            const id = new DataView(iv.buffer, iv.byteOffset, 4);
+            if (a2 === 0x541b) id.setInt32(0, d.kind ? (d.rx ? d.rx.count : 0) : Math.max(0, d.len - d.pos), true);
+            else d.nonblock = id.getInt32(0, true) !== 0;
+            ret = 0;
+            break;
+          }
+          ret = -E.NOTTY;
+          break;
+        }
         case SYS.set_thread_area: {   // struct user_desc：entry_number、base_addr、limit、flags（16 位元組）
           const v = guestView(cpu, a1 >>> 0, 16);
           if (!v) { ret = -E.FAULT; break; }
@@ -1100,6 +1353,8 @@
         }
         default: ret = -E.NOSYS;
       }
+      if (ret !== null && typeof ret === 'object' && ret.block) return blockOn(cpu, ret.ready, ret.deadline);
+      curThread().ioWait = null;
       S[0] = ret;
       state.log.push({ nr, ret });
       // 系統呼叫返回前：有可投遞的信號就先進處理器（框架記下的 eax 是 ret）
