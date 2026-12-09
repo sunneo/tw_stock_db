@@ -1,0 +1,4 @@
+exit: exited=1 code=3
+term: signaled=1 sig=15
+segv: signaled=1 sig=11
+nochild: r=-1 errno=10

@@ -172,5 +172,20 @@
     "prog": "glibc/dyn_sig_jitfault",
     "args": [],
     "expectRerun": true
+  },
+  {
+    "name": "gdyn-fork-pipe",
+    "prog": "glibc/dyn_fork_pipe",
+    "args": []
+  },
+  {
+    "name": "gdyn-fork-status",
+    "prog": "glibc/dyn_fork_status",
+    "args": []
+  },
+  {
+    "name": "gdyn-fork-sigchld",
+    "prog": "glibc/dyn_fork_sigchld",
+    "args": []
   }
 ]

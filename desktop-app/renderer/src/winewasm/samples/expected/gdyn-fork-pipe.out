@@ -1,0 +1,3 @@
+child ppid_ok=1
+parent got: child says hi
+waited same=1 exited=1 code=7

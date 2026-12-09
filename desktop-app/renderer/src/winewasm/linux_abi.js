@@ -48,9 +48,11 @@
     kill: 37, alarm: 27, pause: 29, setitimer: 104, getitimer: 105, sigreturn: 119, rt_sigreturn: 173, rt_sigpending: 176, rt_sigsuspend: 179,
     // I/O（G3-3）：
     rt_sigtimedwait: 177, select: 142, pselect6: 308, eventfd2: 328, epoll_create1: 329, epoll_ctl: 255, epoll_wait: 256, epoll_pwait: 319,
-    pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309, socketcall: 102, sched_yield: 158,
+    pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309,     socketcall: 102, sched_yield: 158,
+    // 行程（G3-4）：
+    fork: 2, vfork: 190, wait4: 114, getppid: 64, execve: 11,
   };
-  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
+  const E = { CHILD: 10, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -181,6 +183,11 @@
     const cwd = opts.cwd || '/';
     const clock = opts.clock || (() => Date.now());
     const mmapCap = opts.mmapCap || MMAP_CAP;
+    const vt = opts.vt || { ms: 0 };   // 虛擬時間：同一組行程共用（子行程看到的時鐘與父行程相同）
+    const host = opts.host || null;    // 行程主機（runProgram）：fork、wait 需要行程表時才有；沒有＝單一行程（舊介面）
+    const PID = opts.pid || 4242, PPID = opts.ppid || 1;
+    // stdin 的讀取位置在同一組行程之間共用（與 Linux 相同：它們共用同一個開啟的描述）
+    const sin = opts.stdinShared || { data: stdin, pos: 0 };
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
@@ -190,6 +197,9 @@
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
     };
     const now = () => clock() + state.sleptMs;
+    // 虛擬時間的偏移量存在 vt（同一組行程共用）；idle：行程內所有執行緒都在等待（由主機排程）
+    Object.defineProperty(state, 'sleptMs', { get: () => vt.ms, set: (v) => { vt.ms = v; }, enumerable: true, configurable: true });
+    state.idle = false;
 
     // ---- 檔案 ----
     // 開啟的檔案：{ path, data（可長大的 Uint8Array）, len, pos, readable, writable, append, dirty }
@@ -232,9 +242,9 @@
     const stdRead = (cpu, fd, buf, len) => {
       if (fd === 0) {
         if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
-        const n = Math.min(len, stdin.length - state.stdinPos);
-        if (n > 0) guestView(cpu, buf, n).set(stdin.subarray(state.stdinPos, state.stdinPos + n));
-        state.stdinPos += Math.max(n, 0);
+        const n = Math.min(len, sin.data.length - sin.pos);
+        if (n > 0) guestView(cpu, buf, n).set(sin.data.subarray(sin.pos, sin.pos + n));
+        sin.pos += Math.max(n, 0);
         return Math.max(n, 0);
       }
       return -E.BADF;
@@ -305,7 +315,7 @@
     let anonSeq = 0;
     // fdq：SCM_RIGHTS 的 fd 批次（串流，依位元組順序交付）；msgs／dgram：資料報（每筆保留邊界）
     const newPipe = () => ({ buf: new Uint8Array(PIPE_CAP), head: 0, count: 0, readers: 1, writers: 1, fdq: [], msgs: [], dgram: false });
-    const unixNames = new Map();   // AF_UNIX 位址名稱 → 綁定它的 socket desc
+    const unixNames = opts.unixNames || new Map();   // AF_UNIX 位址名稱 → 綁定它的 socket desc
     const pipeTake = (P, n) => {
       const k = Math.min(n, P.count);
       const out = new Uint8Array(k);
@@ -1005,7 +1015,7 @@
     // 每個執行緒的上下文：暫存器 0..7、旗標 8..11、GS 基底／選擇子、DF、PF（CTX_SLOTS），加上 eip。
     // 切換只在「阻塞的系統呼叫」「執行緒結束」與「時間片結束（preempt）」發生；狀態全在 cpu.S 裡，所以切換安全。
     const CTX_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19];
-    const MAIN_TID = 4242;
+    const MAIN_TID = PID;
     // 每個執行緒的信號狀態：mask（阻塞集合）、pending（指定給它的待處理）、infos（待處理信號的 siginfo）、
     // alt（替代堆疊；flags＝2 表示停用）、savedMask（rt_sigsuspend 時要在 sigreturn 還原的遮罩）
     state.threads = [{ tid: MAIN_TID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false,
@@ -1081,6 +1091,7 @@
           i = j;
         }
       }
+      if (i < 0 && host) { state.idle = true; return X.HALT; }   // 行程內沒有可執行的：交給主機（它會先推進其他行程或虛擬時間）
       if (i < 0) {
         const waiting = state.threads.filter((t) => t.status === 'futex').map((t) => t.tid);
         throw new Error('deadlock: no runnable thread (futex waiters ' + waiting.join(',') + ')');
@@ -1116,6 +1127,7 @@
     const CLONE_VM = 0x100, CLONE_THREAD = 0x10000, CLONE_SETTLS = 0x80000;
     const CLONE_PARENT_SETTID = 0x100000, CLONE_CHILD_SETTID = 0x1000000, CLONE_CHILD_CLEARTID = 0x200000;
     const doClone = (cpu, flags, stack, ptid, tls, ctid) => {
+      if ((flags & (CLONE_VM | CLONE_THREAD)) === 0) return doFork(cpu, stack >>> 0);   // 沒有 CLONE_VM／CLONE_THREAD：行程（fork）
       if ((flags & CLONE_VM) === 0 || (flags & CLONE_THREAD) === 0) return -E.NOSYS;
       if (stack === 0) return -E.INVAL;
       const tid = state.nextTid++;
@@ -1173,7 +1185,6 @@
     // extramask（+96）、retcode（+104）。sigcontext 的 oldmask 在 +88、cr2 在 +92。
     const RETCODE_OLD = [0xb8, 0x77, 0, 0, 0, 0xcd, 0x80];   // mov $119, %eax; int $0x80（sigreturn）
     const RETCODE_OLD_OFF = 104;
-    const PID = 4242;
     const actOf = (s) => state.sigact.get(s) || { handler: 0, flags: 0, restorer: 0, mask: 0n };
     const ignoredNow = (s) => { const h = actOf(s).handler; return h === 1 || (h === 0 && (DEFAULT_IGNORE & sigbit(s)) !== 0n); };
     const lowestSig = (bits) => { for (let s = 1; s <= 64; s++) if (bits & sigbit(s)) return s; return 0; };
@@ -1361,7 +1372,8 @@
     const onSignal = (ge, eip, cpu) => {
       const s = ge.sig;
       const act = actOf(s);
-      if (act.handler === 0 || act.handler === 1) return undefined;
+      // 預設動作（或忽略）：同步錯誤（SIGSEGV 等）殺死行程，與 Linux 相同（不會變成主機錯誤）
+      if (act.handler === 0 || act.handler === 1) return s === SG.ILL ? undefined : fatalExit(s);   // SIGILL 預設動作保留為主機錯誤（模擬器未支援的指令）
       const t = curThread();
       t.mask &= ~sigbit(s);
       t.ctx = captureCtx(cpu, eip);
@@ -1369,6 +1381,50 @@
       restoreCtx(cpu, t.ctx);
       return t.ctx.eip;
     };
+
+    // ---- 行程（G3-4）----
+    // fork：子行程的記憶體與暫存器由主機複製（x86_subset 的 forkFrom）；這裡只交出行程狀態。
+    // 子行程拿到與父行程相同的檔案描述（參照計數加一），管道與檔案位置因此在兩者之間共用，與 Linux 相同。
+    const doFork = (cpu, stack) => {
+      if (!host) return -E.NOSYS;
+      const c = captureCtx(cpu, cpu.trapEip);
+      c.v[0] = 0;   // 子行程從 fork 返回：eax＝0
+      if (stack) c.v[4] = stack | 0;
+      return host.fork({ fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
+        mmapUsed: state.mmapUsed, inos: state.inos, mask: curThread().mask, ctx: c });
+    };
+    // 子行程的初始化（主機建好子行程的記憶體後呼叫）：複製父行程的狀態；唯一的執行緒從 fork 返回的位置續跑。回傳續行 eip。
+    const installFork = (cpu, st) => {
+      for (const [fd, d] of st.fds) { d.refs++; state.fds.set(fd, d); }
+      for (const fd of st.cloexec) state.cloexec.add(fd);
+      for (const [sg, a] of st.sigact) state.sigact.set(sg, a);
+      state.brk = st.brk; state.brkMin = st.brkMin; state.brkMax = st.brkMax;
+      state.mmapUsed.set(st.mmapUsed);
+      for (const [k, v] of st.inos) state.inos.set(k, v);
+      const t = state.threads[0];
+      t.mask = st.mask; t.ctx = st.ctx;
+      state.cur = 0;
+      restoreCtx(cpu, st.ctx);
+      return st.ctx.eip >>> 0;
+    };
+    // 主機排程用：行程內所有執行緒都在等待時，等到有可執行的就回傳續行 eip；還是沒有就回 null
+    const resume = (cpu) => {
+      if (!state.idle) return null;
+      const i = pickNext();
+      if (i < 0) return null;
+      state.idle = false;
+      return switchTo(cpu, i);
+    };
+    // 最早的定時等待（alarm、I/O 的 timeout）的虛擬時間；沒有就回 null
+    const nextDeadline = () => {
+      let best = null;
+      const cand = (v) => { if (v !== null && (best === null || v < best)) best = v; };
+      if (state.alarm !== null) cand(state.alarm.deadline);
+      for (const t of state.threads) if (t.status === 'io' && t.ioDeadline !== null && t.ioDeadline !== undefined) cand(t.ioDeadline);
+      return best;
+    };
+    // 行程結束：關掉所有 fd（管道的另一端因此會看到 EOF）
+    const releaseAll = () => { flushAll(); for (const fd of [...state.fds.keys()]) closeFd(fd); };
 
     // ---- 系統呼叫 ----
     const onInt = (vec, cpu) => {
@@ -1385,7 +1441,24 @@
           state.exitCode = S[3] & 0xff;
           state.log.push({ nr, ret: 0 });
           return X.HALT;
-        case SYS.getpid: ret = 4242; break;
+        case SYS.getpid: ret = PID; break;
+        case SYS.getppid: ret = PPID; break;
+        case SYS.fork: case SYS.vfork: ret = doFork(cpu, 0); break;
+        case SYS.wait4: {
+          if (!host) { ret = -E.CHILD; break; }
+          const w = host.waitFind(a1 | 0);
+          if (w === undefined) { ret = -E.CHILD; break; }   // 沒有符合的子行程
+          if (w === false) {                                // 有子行程，但都還沒結束
+            if (a3 & 1) { ret = 0; break; }                 // WNOHANG
+            ret = blockFor(() => { const r = host.waitFind(a1 | 0); return r !== false && r !== undefined; });
+            break;
+          }
+          host.reap(w);
+          if ((a2 >>> 0) !== 0 && !writeU32(cpu, a2 >>> 0, w.status)) { ret = -E.FAULT; break; }
+          if ((S[6] >>> 0) !== 0) { const v = guestView(cpu, S[6] >>> 0, 72); if (!v) { ret = -E.FAULT; break; } v.fill(0); }
+          ret = w.pid;
+          break;
+        }
         case SYS.read: ret = sysRead(cpu, a1, a2 >>> 0, a3 >>> 0); break;
         case SYS.write: ret = sysWrite(cpu, a1, a2 >>> 0, a3 >>> 0); break;
         case SYS.open: {
@@ -1878,7 +1951,7 @@
     };
     // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
     const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
-    return { onInt, onSignal, state, flushAll, mapAnon, preempt };
+    return { onInt, onSignal, state, flushAll, mapAnon, preempt, installFork, resume, nextDeadline, tick: () => checkTimers(), releaseAll, raiseProc, now };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -1961,15 +2034,61 @@
       memBytes, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
-    let cpu = null, abi = null, entry = 0;
+    // 行程表（G3-4）：每個行程有自己的 CPU（記憶體）與 abi 狀態；虛擬時間、stdin、AF_UNIX 名稱登錄表在它們之間共用。
+    const vt = { ms: 0 };
+    const sharedIn = { data: toBytes(opts.stdin), pos: 0 };
+    const unixNames = new Map();
+    const procs = [];
+    let nextPid = 4243;
+    const root = { pid: 4242, parent: null, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
+    const mkHost = (p) => ({
+      fork: (st) => forkChild(p, st),
+      waitFind: (pidArg) => waitFind(p, pidArg),
+      reap: (c) => { c.reaped = true; },
+    });
+    const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt,
+      pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames });
+    const forkChild = (parent, st) => {
+      const pid = nextPid++;
+      const child = { pid, parent, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
+      child.abi = mkAbi(child);
+      child.cpu = new X86(Object.assign({}, cpuOpts, { onInt: child.abi.onInt, onSignal: child.abi.onSignal }));
+      child.cpu.forkFrom(parent.cpu);
+      child.eip = child.abi.installFork(child.cpu, st);
+      procs.push(child);
+      return pid;
+    };
+    // wait4 的查詢：沒有符合的子行程回 undefined；有但都還沒結束回 false；否則回第一個已結束（殭屍）的子行程
+    const waitFind = (parent, pidArg) => {
+      const kids = procs.filter((c) => c.parent === parent && !c.reaped && (pidArg <= 0 || c.pid === pidArg));
+      if (kids.length === 0) return undefined;
+      const z = kids.find((c) => c.zombie);
+      return z === undefined ? false : z;
+    };
+    // 行程結束：記下結束狀態（wait 的編碼）、關掉它的 fd，並通知父行程 SIGCHLD
+    const finish = (p) => {
+      const s = p.abi.state;
+      p.exitCode = s.exitCode; p.killedBy = s.killedBy;
+      p.status = s.killedBy ? (s.killedBy & 0x7f) : ((s.exitCode & 0xff) << 8);
+      p.abi.releaseAll();
+      p.zombie = true;
+      if (p !== root) {
+        p.cpu = null;   // 記憶體交給垃圾回收
+        if (!p.parent.zombie) p.parent.abi.raiseProc(17, { code: s.killedBy ? 2 : 1, pid: p.pid, status: p.status });
+      }
+    };
     let exitCode = null, error = null;
+    const chunk = opts.chunk || DEFAULT_CHUNK;
+    const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
+    let slices = 0, rr = 0;
     try {
       if (memBytes < MMAP_BASE + mmapCap + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
-      abi = createInt80({ sink, stdin: toBytes(opts.stdin), fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap });
-      cpu = new X86(Object.assign(cpuOpts, { onInt: abi.onInt, onSignal: abi.onSignal }));
+      root.abi = mkAbi(root);
+      root.cpu = new X86(Object.assign({}, cpuOpts, { onInt: root.abi.onInt, onSignal: root.abi.onSignal }));
+      procs.push(root);
+      const cpu = root.cpu, abi = root.abi;
       const loaded = loadElf(cpu, bytes, 0);
-      entry = loaded.entry;
-      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
+      root.eip = loaded.entry;
       // 動態連結：把直譯器（PT_INTERP，例如 /lib/ld-linux.so.2）放進 mmap 區段，執行從它的入口開始（AT_BASE＝它的位址）。
       let interpBase = 0;
       if (loaded.interp) {
@@ -1979,8 +2098,9 @@
         const a = abi.mapAnon(cpu, span.bytes);
         if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
         interpBase = (a - span.minV) >>> 0;
-        entry = loadElf(cpu, ib, interpBase).entry;
+        root.eip = loadElf(cpu, ib, interpBase).entry;
       }
+      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
       cpu.S.fill(0);
       cpu.S[19] = cpu.stackFloor;
@@ -1993,30 +2113,45 @@
       abi.state.brk = loaded.brkStart;
       abi.state.brkMin = loaded.brkStart;
       abi.state.brkMax = MMAP_BASE - PAGE;
-    } catch (e) {
-      return { exitCode: null, error: 'load: ' + (e && e.message || e), stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    }
-    const chunk = opts.chunk || DEFAULT_CHUNK;
-    const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
-    let eip = entry, slices = 0;
-    try {
+      procs.length = 0; procs.push(root);
+      // 排程：輪流執行可執行的行程；全部都在等待時推進虛擬時間（alarm、I/O 的 timeout）；都沒有就是死結。
       for (;;) {
-        if (opts.shouldStop && opts.shouldStop()) { error = 'stopped by request at eip ' + hex(cpu.lastEip); break; }
-        if (++slices > maxSlices) { error = 'instruction limit reached (' + (maxSlices * chunk) + ' units) near eip ' + hex(cpu.lastEip); break; }
-        const r = cpu.runSlice(eip, chunk);
-        if (r.reason === 'halt') break;
+        if (opts.shouldStop && opts.shouldStop()) { error = 'stopped by request at eip ' + hex(root.cpu.lastEip); break; }
+        if (++slices > maxSlices) { error = 'instruction limit reached (' + (maxSlices * chunk) + ' units) near eip ' + hex(root.cpu.lastEip); break; }
+        let q = null;
+        for (let k = 0; k < procs.length; k++) {
+          const c = procs[(rr + k) % procs.length];
+          if (c.zombie) continue;
+          if (c.abi.state.idle) { const e = c.abi.resume(c.cpu); if (e === null) continue; c.eip = e; }
+          q = c; rr = (rr + k + 1) % procs.length;
+          break;
+        }
+        if (q === null) {
+          let best = null;
+          for (const c of procs) if (!c.zombie) { const d = c.abi.nextDeadline(); if (d !== null && (best === null || d < best)) best = d; }
+          if (best === null) { error = 'deadlock: no runnable thread'; break; }
+          vt.ms += Math.max(0, best - root.abi.now());
+          for (const c of procs) if (!c.zombie) c.abi.tick();
+          continue;
+        }
+        const r = q.cpu.runSlice(q.eip, chunk);
+        if (r.reason === 'halt') {
+          if (q.abi.state.exitCode !== null) { finish(q); if (q === root) break; }
+          continue;
+        }
         if (r.reason === 'stopped') { error = 'stopped at eip ' + hex(r.eip); break; }
-        eip = r.reason === 'budget' ? abi.preempt(cpu, r.eip) : r.eip;
+        q.eip = r.reason === 'budget' ? q.abi.preempt(q.cpu, r.eip) : r.eip;
       }
     } catch (e) {
       error = String(e && e.message || e);
-      if (!/eip/.test(error)) error += ' (near eip ' + hex(cpu.lastEip) + ')';
+      if (!/eip/.test(error)) error += ' (near eip ' + hex(root.cpu ? root.cpu.lastEip : 0) + ')';
     }
     if (error === null) {
-      exitCode = abi.state.exitCode;
+      exitCode = root.abi.state.exitCode;
       if (exitCode === null) error = 'program stopped without calling exit';
     }
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: abi.state.log, stats: cpu.stats };
+    if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null };
   }
 
   function concat(list) {

@@ -1031,6 +1031,11 @@
     }
 
     // 把 wasm 的 trap／越界轉成明確的客體錯誤（附近的 eip）。其他錯誤原樣丟出。
+    // 行程 fork：把父 CPU 的整個記憶體（含狀態區）複製過來；返回快取裡的表索引屬於父 CPU 的函式表，要清空。
+    forkFrom(parent) {
+      new Uint8Array(this.buf).set(new Uint8Array(parent.buf));
+      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
+    }
     mapError(e, eip) {
       if (e instanceof GuestFault) return e;
       if (e instanceof WebAssembly.RuntimeError) {
