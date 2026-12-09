@@ -1,0 +1,12 @@
+[
+  { "name": "glibc-hello-1", "prog": "glibc/hello", "args": ["a", "b"] },
+  { "name": "glibc-hello-2", "prog": "glibc/hello", "args": [] },
+  { "name": "glibc-hello-3", "prog": "glibc/hello", "args": ["x", "y", "z", "w"] },
+  { "name": "glibc-mem-sort-1", "prog": "glibc/mem_sort", "args": ["5", "-3", "12", "0"] },
+  { "name": "glibc-mem-sort-2", "prog": "glibc/mem_sort", "args": ["7"] },
+  { "name": "glibc-mem-sort-3", "prog": "glibc/mem_sort", "args": ["100", "-100", "0", "-1", "2", "2"] },
+  { "name": "glibc-fileio-hello", "prog": "glibc/fileio", "args": ["files/hello.txt", "files/glibc_out1.txt"], "out": "files/glibc_out1.txt" },
+  { "name": "glibc-fileio-bin", "prog": "glibc/fileio", "args": ["files/bin.dat", "files/glibc_out2.txt"], "out": "files/glibc_out2.txt" },
+  { "name": "glibc-fileio-empty", "prog": "glibc/fileio", "args": ["files/empty.txt", "files/glibc_out3.txt"], "out": "files/glibc_out3.txt" },
+  { "name": "glibc-fileio-missing", "prog": "glibc/fileio", "args": ["files/missing.txt", "files/glibc_out4.txt"], "out": "files/glibc_out4.txt" }
+]

@@ -33,7 +33,10 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const STATE_BYTES = 64;
+  // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
+  // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
+  const STATE_BYTES = 80;
+  const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
@@ -54,7 +57,7 @@
   function hex2(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }
 
   // jcc 條件碼（x86 的 0..15 編號）。-1 表示 jmp。10、11（PF）不支援。
-  const CC_UNSUPPORTED = new Set([10, 11]);
+  const CC_UNSUPPORTED = new Set();   // 10、11（PF）已支援：奇偶旗標在 slot 18
   const ALU_NAMES = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'];
   const SHIFT_NAMES = ['rol', 'ror', null, null, 'shl', 'shr', 'shl', 'sar'];   // /2 rcl、/3 rcr 不支援
 
@@ -64,12 +67,14 @@
     const u8 = () => dv.getUint8(p++);
     const i8 = () => dv.getInt8(p++);
     const i32 = () => { const v = dv.getInt32(p, true); p += 4; return v; };
+    const i16 = () => { const v = dv.getInt16(p, true); p += 2; return v; };
     const fail = (msg) => {
       const bytes = [];
       for (let i = 0; i < 8 && eip + i < dv.byteLength; i++) bytes.push(hex2(dv.getUint8(eip + i)));
       throw new Error(msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
     };
     const unsupported = (b) => fail('unsupported opcode ' + hex(b));
+    let gsSeg = false;   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
     // ModRM（＋SIB、位移）。size：8 或 32，決定 r/m 與 reg 欄是 r8 還是 r32。
     const modrm = (size) => {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rmRaw = m & 7;
@@ -89,17 +94,45 @@
           base = rmRaw;
         }
         if (mod === 1) disp = i8(); else if (mod === 2) disp = i32();
-        rm = { k: 'm', base, index, scale, disp };
+        rm = { k: 'm', base, index, scale, disp, gs: gsSeg };
       }
       return { mod, reg, rmRaw, rm, regop: size === 8 ? { k: 'r8', r: reg } : { k: 'r', r: reg } };
     };
     const body = () => {
       let b = u8();
-      let pfx = false;
-      while (b === 0x66 || b === 0x2e) { pfx = true; b = u8(); }   // 66／2E 只在 nop 上有意義
-      if (b === 0x90) return { op: 'nop' };
-      if (pfx && b !== 0x0f) unsupported(b);
-      if (b >= 0xb8 && b <= 0xbf) return { op: 'movi', d: b - 0xb8, imm: i32() };
+      let pfx = false, rep = null, o16 = false;
+      for (;;) {
+        if (b === 0x66) { pfx = true; o16 = true; b = u8(); continue; }     // 66：16 位元運算元（只有下面允許的指令）
+        if (b === 0x2e) { pfx = true; b = u8(); continue; }                  // 2E（CS，忽略）
+        if (b === 0x65) { gsSeg = true; b = u8(); continue; }                // GS 段覆寫
+        if (b === 0xf0) { b = u8(); continue; }                              // lock：只有一個執行緒，忽略
+        if (b === 0x26 || b === 0x36 || b === 0x3e) { b = u8(); continue; }  // ES、SS、DS（扁平，忽略；3E 也當 notrack）
+        if (b === 0xf3 || b === 0xf2) { rep = b === 0xf3 ? 'rep' : 'repne'; b = u8(); continue; }
+        break;
+      }
+      if (b === 0x90 && !gsSeg) return { op: 'nop' };
+      if (rep !== null && b !== 0x0f && b !== 0xc3 && !(b >= 0xa4 && b <= 0xaf)) unsupported(b);
+      // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
+      const ok16 = ((b < 0x40) && (b & 7) < 4) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
+        || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf);
+      if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
+      if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
+        const size = (b & 1) ? (o16 ? 16 : 32) : 8;
+        const kind = { 0xa4: 'movs', 0xa5: 'movs', 0xa6: 'cmps', 0xa7: 'cmps', 0xaa: 'stos', 0xab: 'stos', 0xac: 'lods', 0xad: 'lods', 0xae: 'scas', 0xaf: 'scas' }[b];
+        return { op: 'str', kind, size, rep };
+      }
+      if (b === 0x9c) return { op: 'gx', k: 'pushf' };
+      if (b === 0x9d) return { op: 'gx', k: 'popf' };
+      if (b === 0xc9) return { op: 'gx', k: 'leave' };
+      if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfc: 'cld', 0xfd: 'std' }[b] };
+      if (b === 0x8c || b === 0x8e) {   // mov r/m16 ↔ 段暫存器（只有 GS 有意義；其他段是扁平的）
+        const mo = modrm(32);
+        return { op: 'gx', k: 'movseg', to: b === 0x8e, seg: mo.reg, rm: mo.rm };
+      }
+      if (b >= 0xb8 && b <= 0xbf) {
+        if (o16) return { op: 'gx', k: 'mov', size: 16, dst: { k: 'r', r: b - 0xb8 }, src: { k: 'i', v: i16() } };   // 66 B8+r：mov r16, imm16
+        return { op: 'movi', d: b - 0xb8, imm: i32() };
+      }
       if (b >= 0x40 && b <= 0x47) return { op: 'incdec', d: b - 0x40, delta: 1 };
       if (b >= 0x48 && b <= 0x4f) return { op: 'incdec', d: b - 0x48, delta: -1 };
       if (b >= 0x50 && b <= 0x57) return { op: 'push', s: b - 0x50 };
@@ -126,7 +159,7 @@
       if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
       if (b >= 0xa0 && b <= 0xa3) {   // mov al／eax ↔ [disp32]（絕對位址）
         const size = (b & 1) ? 32 : 8;
-        const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32() };
+        const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32(), gs: gsSeg };
         const reg = size === 8 ? { k: 'r8', r: 0 } : { k: 'r', r: 0 };
         return b < 0xa2 ? { op: 'gx', k: 'mov', size, dst: reg, src: m } : { op: 'gx', k: 'mov', size, dst: m, src: reg };
       }
@@ -137,7 +170,7 @@
         const alu = ALU_NAMES[b >> 3], form = b & 7;
         if (form === 4) return { op: 'gx', k: 'alu', alu, size: 8, dst: { k: 'r8', r: 0 }, src: { k: 'i', v: u8() }, write: alu !== 'cmp' };
         if (form === 5) return { op: 'gx', k: 'alu', alu, size: 32, dst: { k: 'r', r: 0 }, src: { k: 'i', v: i32() }, write: alu !== 'cmp' };
-        const size = (form & 1) ? 32 : 8;
+        const size = (form & 1) ? (o16 ? 16 : 32) : 8;
         const mo = modrm(size);
         const dstIsRm = form < 2;
         // 舊的 01（add）與 39（cmp）且 mod=11：保留舊的形式
@@ -147,33 +180,33 @@
         return { op: 'gx', k: 'alu', alu, size, dst: dstIsRm ? mo.rm : mo.regop, src: dstIsRm ? mo.regop : mo.rm, write: alu !== 'cmp' };
       }
       if (b === 0x80 || b === 0x81 || b === 0x83) {
-        const size = b === 0x80 ? 8 : 32;
+        const size = b === 0x80 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
-        const imm = b === 0x81 ? i32() : (b === 0x80 ? u8() : i8());
+        const imm = b === 0x81 ? (o16 ? i16() : i32()) : (b === 0x80 ? u8() : i8());
         const alu = ALU_NAMES[mo.reg];
-        if (b === 0x83 && mo.mod === 3 && (mo.reg === 0 || mo.reg === 5 || mo.reg === 7)) {
+        if (b === 0x83 && !o16 && mo.mod === 3 && (mo.reg === 0 || mo.reg === 5 || mo.reg === 7)) {
           return { op: 'alu', alu: mo.reg === 0 ? 'add' : (mo.reg === 5 ? 'sub' : 'cmp'), d: mo.rmRaw, s: -1, imm };
         }
         return { op: 'gx', k: 'alu', alu, size, dst: mo.rm, src: { k: 'i', v: imm }, write: alu !== 'cmp' };
       }
       if (b === 0x84 || b === 0x85) {
-        const size = b === 0x84 ? 8 : 32;
+        const size = b === 0x84 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
         return { op: 'gx', k: 'alu', alu: 'test', size, dst: mo.rm, src: mo.regop, write: false };
       }
       if (b === 0x86 || b === 0x87) {
-        const size = b === 0x86 ? 8 : 32;
+        const size = b === 0x86 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
         return { op: 'gx', k: 'xchg', size, a: mo.rm, b: mo.regop };
       }
       if (b >= 0x88 && b <= 0x8b) {
-        const size = (b & 1) ? 32 : 8;
+        const size = (b & 1) ? (o16 ? 16 : 32) : 8;
         const mo = modrm(size);
         const dstIsRm = b === 0x88 || b === 0x89;
         if (size === 32 && mo.mod === 3) {   // 舊的 movrr
           return dstIsRm ? { op: 'movrr', d: mo.rmRaw, s: mo.reg } : { op: 'movrr', d: mo.reg, s: mo.rmRaw };
         }
-        if (size === 32 && mo.mod === 0 && mo.rmRaw !== 4 && mo.rmRaw !== 5) {   // 舊的 store／load
+        if (size === 32 && mo.mod === 0 && mo.rmRaw !== 4 && mo.rmRaw !== 5 && !gsSeg) {   // 舊的 store／load
           return dstIsRm ? { op: 'store', base: mo.rmRaw, s: mo.reg } : { op: 'load', d: mo.reg, base: mo.rmRaw };
         }
         return { op: 'gx', k: 'mov', size, dst: dstIsRm ? mo.rm : mo.regop, src: dstIsRm ? mo.regop : mo.rm };
@@ -181,7 +214,7 @@
       if (b === 0x8d) {
         const mo = modrm(32);
         if (mo.mod === 3) unsupported(b);
-        return { op: 'gx', k: 'lea', d: mo.reg, mem: mo.rm };
+        return { op: 'gx', k: 'lea', d: mo.reg, mem: Object.assign({}, mo.rm, { gs: false }) };   // lea 不做段基底
       }
       if (b === 0x8f) {
         const mo = modrm(32);
@@ -189,10 +222,10 @@
         return { op: 'gx', k: 'pop', dst: mo.rm };
       }
       if (b === 0xc6 || b === 0xc7) {
-        const size = b === 0xc6 ? 8 : 32;
+        const size = b === 0xc6 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
         if (mo.reg !== 0) unsupported(b);
-        const imm = size === 8 ? u8() : i32();
+        const imm = size === 8 ? u8() : (size === 16 ? i16() : i32());
         return { op: 'gx', k: 'mov', size, dst: mo.rm, src: { k: 'i', v: imm } };
       }
       if (b === 0xc0 || b === 0xc1 || (b >= 0xd0 && b <= 0xd3)) {
@@ -212,15 +245,16 @@
         return { op: 'gx', k: 'imul', d: mo.reg, src: mo.rm, imm };
       }
       if (b === 0xf6 || b === 0xf7) {
-        const size = b === 0xf6 ? 8 : 32;
+        const size = b === 0xf6 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
         const sub = mo.reg;
+        if (size === 16 && sub < 2) unsupported(b);   // 16 位元的 test 立即數：未做
         if (sub === 0 || sub === 1) {
           const imm = size === 8 ? u8() : i32();
           return { op: 'gx', k: 'alu', alu: 'test', size, dst: mo.rm, src: { k: 'i', v: imm }, write: false };
         }
         if (sub === 2 || sub === 3) return { op: 'gx', k: 'unary', kind: sub === 2 ? 'not' : 'neg', size, dst: mo.rm };
-        if (size === 8) unsupported(b);   // 8 位元的 mul／div 不支援
+        if (size !== 32) unsupported(b);   // 8、16 位元的 mul／div 不支援
         return { op: 'gx', k: 'muldiv', kind: ['mul', 'mul', 'mul', 'mul', 'mul', 'imul1', 'div', 'idiv'][sub], src: mo.rm };
       }
       if (b === 0xfe) {
@@ -230,12 +264,16 @@
       }
       if (b === 0xff) {
         const mo = modrm(32);
+        if (o16 && mo.reg > 1) unsupported(b);
         switch (mo.reg) {
-          case 0: return { op: 'gx', k: 'incdec', size: 32, dst: mo.rm, delta: 1 };
-          case 1: return { op: 'gx', k: 'incdec', size: 32, dst: mo.rm, delta: -1 };
+          case 0: return { op: 'gx', k: 'incdec', size: o16 ? 16 : 32, dst: mo.rm, delta: 1 };
+          case 1: return { op: 'gx', k: 'incdec', size: o16 ? 16 : 32, dst: mo.rm, delta: -1 };
           case 2:
             if (mo.mod === 3) return { op: 'calli', s: mo.rmRaw };          // 舊的形式（暫存器）
             return { op: 'calli', s: -1, mem: mo.rm };                     // 記憶體間接呼叫
+          case 4:   // jmp r/m32（間接跳躍，switch 表用；3E 前綴的 notrack 也是這個）
+            if (mo.mod === 3) return { op: 'jmpi', s: mo.rmRaw, mem: null };
+            return { op: 'jmpi', s: -1, mem: mo.rm };
           case 6: return { op: 'gx', k: 'push', src: mo.rm };
           default: unsupported(b);
         }
@@ -266,7 +304,46 @@
           const mo = modrm(8);
           return { op: 'gx', k: 'movx', signed: b2 === 0xbe, d: mo.reg, src: mo.rm };
         }
-        if (b2 === 0x1f) { modrm(32); return { op: 'nop' }; }
+        if (b2 === 0x1e || (b2 >= 0x18 && b2 <= 0x1f)) { modrm(32); return { op: 'nop' }; }   // endbr32（F3 0F 1E FB）、prefetch、多位元組 nop
+        if (b2 === 0xa2) return { op: 'gx', k: 'cpuid' };
+        if (b2 === 0xa3 || b2 === 0xab || b2 === 0xb3 || b2 === 0xbb) {   // bt／bts／btr／btc r/m32, r32
+          const mo = modrm(32);
+          return { op: 'gx', k: 'bt', kind: { 0xa3: 'bt', 0xab: 'bts', 0xb3: 'btr', 0xbb: 'btc' }[b2], dst: mo.rm, src: mo.regop, imm: null };
+        }
+        if (b2 === 0xba) {   // 群組 8：bt／bts／btr／btc r/m32, imm8（位元位置取模 32，不移動位址）
+          const mo = modrm(32);
+          if (mo.reg < 4) unsupported(b2);
+          const imm = u8() & 31;
+          return { op: 'gx', k: 'bt', kind: ['', '', '', '', 'bt', 'bts', 'btr', 'btc'][mo.reg], dst: mo.rm, src: null, imm };
+        }
+        if (b2 === 0xbc || b2 === 0xbd) {   // bsf／bsr r32, r/m32（F3 0F BC 是 tzcnt，不支援）
+          if (rep !== null) unsupported(b2);
+          const mo = modrm(32);
+          return { op: 'gx', k: 'bitscan', rev: b2 === 0xbd, d: mo.reg, src: mo.rm };
+        }
+        if (b2 >= 0xc8 && b2 <= 0xcf) return { op: 'gx', k: 'bswap', d: b2 - 0xc8 };
+        if (b2 === 0xc0 || b2 === 0xc1) {   // xadd r/m, r
+          const size = b2 === 0xc0 ? 8 : 32;
+          const mo = modrm(size);
+          return { op: 'gx', k: 'xadd', size, dst: mo.rm, src: mo.regop };
+        }
+        if (b2 === 0xb0 || b2 === 0xb1) {   // cmpxchg r/m, r
+          const size = b2 === 0xb0 ? 8 : 32;
+          const mo = modrm(size);
+          return { op: 'gx', k: 'cmpxchg', size, dst: mo.rm, src: mo.regop };
+        }
+        if (b2 === 0xa4 || b2 === 0xac) {   // shld／shrd r/m32, r32, imm8
+          const mo = modrm(32);
+          return { op: 'gx', k: 'shd', left: b2 === 0xa4, dst: mo.rm, src: mo.regop, cnt: { imm: u8() & 31 } };
+        }
+        if (b2 === 0xa5 || b2 === 0xad) {   // shld／shrd r/m32, r32, cl
+          const mo = modrm(32);
+          return { op: 'gx', k: 'shd', left: b2 === 0xa5, dst: mo.rm, src: mo.regop, cnt: { cl: true } };
+        }
+        if (b2 === 0xb7 || b2 === 0xbf) {   // movzx／movsx r32, r/m16
+          const mo = modrm(32);
+          return { op: 'gx', k: 'movx16', signed: b2 === 0xbf, d: mo.reg, src: mo.rm };
+        }
         fail('unsupported opcode 0x0f ' + hex(b2));
       }
       unsupported(b);
@@ -286,7 +363,7 @@
       ins.eip = eip;
       instrs.push(ins);
       eip = (eip + ins.len) >>> 0;
-      if (ins.op === 'jcc' || ins.op === 'call' || ins.op === 'calli' || ins.op === 'ret' || ins.op === 'int' || ins.op === 'hlt') {
+      if (ins.op === 'jcc' || ins.op === 'call' || ins.op === 'calli' || ins.op === 'jmpi' || ins.op === 'ret' || ins.op === 'int' || ins.op === 'hlt') {
         return { start: start >>> 0, instrs, end: ins.op, fall: eip };
       }
     }
@@ -311,13 +388,19 @@
       case 12: return N !== O;
       case 13: return N === O;
       case 14: return Z || (N !== O);
+      case 10: return S[18] !== 0;    // jp
+      case 11: return S[18] === 0;    // jnp
       case 15: return !(Z || (N !== O));
       default: throw new Error('bad cc ' + cc);
     }
   }
 
   // 旗標：ZF SF CF OF。keepCF：inc／dec 不改 CF。（舊的 alu 形式使用）
+  // 奇偶旗標 PF（slot 18）：結果低 8 位元中 1 的個數為偶數時 PF＝1。JIT 用同樣的 xor 摺疊算。
+  function pfOf(r) { let x = r & 0xff; x ^= x >> 4; x ^= x >> 2; x ^= x >> 1; return (~x) & 1; }
+
   function setFlagsJS(S, a, b, r, isSub, keepCF) {
+    S[18] = pfOf(r);
     S[8] = r === 0 ? 1 : 0;
     S[9] = r < 0 ? 1 : 0;
     if (!keepCF) S[10] = isSub ? ((a >>> 0) < (b >>> 0) ? 1 : 0) : ((r >>> 0) < (a >>> 0) ? 1 : 0);
@@ -327,9 +410,9 @@
   // 通用 ALU（寬度 8 或 32）：回傳結果與四個旗標。a、b 可以是有號或無號，內部轉成該寬度的無號值。
   // add／adc／sub／sbb／cmp 算 CF、OF；and／or／xor／test 的 CF、OF 為 0；ZF、SF 由結果算。
   function aluJS(alu, size, a, b, cin) {
-    const m1 = size === 8 ? 256 : 4294967296, sh = size - 1;
-    a = size === 8 ? (a & 0xff) : (a >>> 0);
-    b = size === 8 ? (b & 0xff) : (b >>> 0);
+    const m1 = size === 8 ? 256 : size === 16 ? 65536 : 4294967296, sh = size - 1;
+    a = size === 8 ? (a & 0xff) : size === 16 ? (a & 0xffff) : (a >>> 0);
+    b = size === 8 ? (b & 0xff) : size === 16 ? (b & 0xffff) : (b >>> 0);
     cin = cin ? 1 : 0;
     let r, cf = 0, of = 0;
     switch (alu) {
@@ -357,7 +440,7 @@
     return { r, zf: r === 0 ? 1 : 0, sf: (r >>> sh) & 1, cf, of };
   }
 
-  function setAllFlags(S, f) { S[8] = f.zf; S[9] = f.sf; S[10] = f.cf; S[11] = f.of; }
+  function setAllFlags(S, f) { S[8] = f.zf; S[9] = f.sf; S[10] = f.cf; S[11] = f.of; S[18] = pfOf(f.r); }
 
   // 32 位元移位／旋轉（c 為 1..31）。回傳 {r（無號）, cf, of}。
   // 旋轉不改 ZF、SF（由呼叫端決定）。OF 用 c=1 的定義（c>1 時 x86 未定義，這裡與 JIT 一致）。
@@ -400,7 +483,7 @@
       this.dv = new DataView(this.buf);
       this.stateBase = memBytes - STATE_BYTES;
       this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
-      this.S = new Int32Array(this.buf, this.stateBase, 16);
+      this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
       this.dcache = new Map();
@@ -471,16 +554,18 @@
       let a = o.disp;
       if (o.base >= 0) a += S[o.base];
       if (o.index >= 0) a += S[o.index] * o.scale;
+      if (o.gs) a += S[SLOT_GSBASE];   // GS 段覆寫：加上 set_thread_area 設定的基底
       return a >>> 0;
     }
 
     readOp(o, size) {
       switch (o.k) {
-        case 'r': return this.S[o.r];
+        case 'r': return size === 16 ? (this.S[o.r] & 0xffff) : this.S[o.r];
         case 'r8': return regByte(this.S, o.r);
-        case 'i': return size === 8 ? (o.v & 0xff) : o.v;
+        case 'i': return size === 8 ? (o.v & 0xff) : size === 16 ? (o.v & 0xffff) : o.v;
         case 'm': {
           const a = this.checkAddr(this.eaOf(o));
+          if (size === 16) { this.checkAddr(a + 1); return this.dv.getUint16(a, true); }
           return size === 8 ? this.dv.getUint8(a) : this.dv.getInt32(a, true);
         }
         default: throw new Error('bad operand kind ' + o.k);
@@ -489,10 +574,14 @@
 
     writeOp(o, size, v) {
       switch (o.k) {
-        case 'r': this.S[o.r] = v | 0; return;
+        case 'r':
+          if (size === 16) this.S[o.r] = (this.S[o.r] & ~0xffff) | (v & 0xffff);   // 16 位元：只改低 16 位元
+          else this.S[o.r] = v | 0;
+          return;
         case 'r8': setRegByte(this.S, o.r, v); return;
         case 'm': {
           const a = this.checkAddr(this.eaOf(o));
+          if (size === 16) { this.checkAddr(a + 1); this.dv.setUint16(a, v & 0xffff, true); return; }
           if (size === 8) this.dv.setUint8(a, v & 0xff); else this.dv.setInt32(a, v | 0, true);
           return;
         }
@@ -555,7 +644,7 @@
           const a = this.readOp(ins.dst, 32);
           const f = shiftJS(ins.kind, a, c);
           this.writeOp(ins.dst, 32, f.r);
-          if (ins.kind !== 'rol' && ins.kind !== 'ror') { S[8] = f.r === 0 ? 1 : 0; S[9] = (f.r >>> 31) & 1; }
+          if (ins.kind !== 'rol' && ins.kind !== 'ror') { S[8] = f.r === 0 ? 1 : 0; S[9] = (f.r >>> 31) & 1; S[18] = pfOf(f.r); }
           S[10] = f.cf; S[11] = f.of;
           return next;
         }
@@ -574,7 +663,7 @@
           const lo = BigInt.asIntN(32, P);
           const r = Number(lo) | 0;
           const of = lo === P ? 0 : 1;
-          S[8] = r === 0 ? 1 : 0; S[9] = r < 0 ? 1 : 0; S[10] = of; S[11] = of;
+          S[8] = r === 0 ? 1 : 0; S[9] = r < 0 ? 1 : 0; S[10] = of; S[11] = of; S[18] = pfOf(r);
           S[ins.d] = r;
           return next;
         }
@@ -585,7 +674,7 @@
             const lo = Number(P & 0xffffffffn), hi = Number(P >> 32n);
             S[0] = lo | 0; S[2] = hi | 0;
             const of = hi !== 0 ? 1 : 0;
-            S[8] = lo === 0 ? 1 : 0; S[9] = (lo >>> 31) & 1; S[10] = of; S[11] = of;
+            S[8] = lo === 0 ? 1 : 0; S[9] = (lo >>> 31) & 1; S[10] = of; S[11] = of; S[18] = pfOf(lo);
             return next;
           }
           if (kind === 'imul1') {
@@ -593,7 +682,7 @@
             const lo = BigInt.asUintN(32, P), hi = BigInt.asUintN(32, P >> 32n);
             S[0] = Number(lo) | 0; S[2] = Number(hi) | 0;
             const of = BigInt.asIntN(32, P) === P ? 0 : 1;
-            S[8] = lo === 0n ? 1 : 0; S[9] = Number((lo >> 31n) & 1n); S[10] = of; S[11] = of;
+            S[8] = lo === 0n ? 1 : 0; S[9] = Number((lo >> 31n) & 1n); S[10] = of; S[11] = of; S[18] = pfOf(Number(lo & 0xffn));
             return next;
           }
           const d = this.readOp(ins.src, 32);
@@ -615,8 +704,197 @@
           S[0] = Number(q) | 0; S[2] = Number(rem) | 0;
           return next;
         }
+        default: return this.stepExt(ins, eip, next);
+      }
+    }
+
+    // 第二批通用指令（字串以外）：旗標、堆疊旗標、段暫存器、位元運算、交換與比較交換、雙精度移位、16 位元擴充。
+    stepExt(ins, eip, next) {
+      const S = this.S;
+      switch (ins.k) {
+        case 'leave': {
+          S[4] = S[5];
+          const sp = S[4] >>> 0;
+          S[5] = this.dv.getInt32(this.checkAddr(sp), true);
+          S[4] = (sp + 4) | 0;
+          return next;
+        }
+        case 'pushf': {
+          const v = (S[10] & 1) | ((S[18] & 1) << 2) | ((S[8] & 1) << 6) | ((S[9] & 1) << 7) | ((S[11] & 1) << 11) | 0x202;
+          this.push32(v);
+          return next;
+        }
+        case 'popf': {
+          const sp = S[4] >>> 0;
+          const v = this.dv.getInt32(this.checkAddr(sp), true);
+          S[4] = (sp + 4) | 0;
+          S[10] = v & 1; S[18] = (v >> 2) & 1; S[8] = (v >> 6) & 1; S[9] = (v >> 7) & 1; S[11] = (v >> 11) & 1;
+          return next;
+        }
+        case 'flag': {
+          switch (ins.which) {
+            case 'clc': S[10] = 0; break;
+            case 'stc': S[10] = 1; break;
+            case 'cmc': S[10] = S[10] ? 0 : 1; break;
+            case 'cld': S[SLOT_DF] = 0; break;
+            case 'std': S[SLOT_DF] = 1; break;
+            default: throw new Error('bad flag op ' + ins.which);
+          }
+          return next;
+        }
+        case 'cpuid': {
+          // 只回報最大葉 0、全部為 0：客體（glibc）會選不用 SSE 等擴充的 i686 實作。
+          S[0] = 0; S[1] = 0; S[2] = 0; S[3] = 0;
+          return next;
+        }
+        case 'movseg': {
+          if (ins.to) {   // mov sreg, r/m16：只有 GS 會記錄；其他段是扁平的，忽略寫入
+            const v = ins.rm.k === 'r' ? (S[ins.rm.r] & 0xffff) : this.dv.getUint16(this.checkAddr(this.eaOf(ins.rm)), true);
+            if (ins.seg === 5) S[SLOT_GSSEL] = v;
+          } else {        // mov r/m16, sreg
+            const v = ins.seg === 5 ? S[SLOT_GSSEL] & 0xffff : 0;
+            if (ins.rm.k === 'r') S[ins.rm.r] = (S[ins.rm.r] & ~0xffff) | v;
+            else this.dv.setUint16(this.checkAddr(this.eaOf(ins.rm)), v, true);
+          }
+          return next;
+        }
+        case 'bt': {
+          let bit, addr = -1, val;
+          if (ins.imm !== null) {
+            bit = ins.imm;
+          } else {
+            const off = this.readOp(ins.src, 32) | 0;
+            if (ins.dst.k === 'r') bit = off & 31;
+            else {   // 記憶體位元字串：位元偏移可以超出運算元，位址要跟著移動（4 位元組為單位，算術右移）
+              const base = this.checkAddr(this.eaOf(ins.dst));
+              addr = base + ((off >> 5) << 2);
+              bit = off & 31;
+            }
+          }
+          if (addr < 0 && ins.dst.k === 'r') val = S[ins.dst.r];
+          else {
+            if (addr < 0) addr = this.checkAddr(this.eaOf(ins.dst));
+            this.checkAddr(addr); this.checkAddr(addr + 3);
+            val = this.dv.getInt32(addr, true);
+          }
+          const cf = (val >>> bit) & 1;
+          S[10] = cf;
+          let nv = val;
+          if (ins.kind === 'bts') nv = val | (1 << bit);
+          else if (ins.kind === 'btr') nv = val & ~(1 << bit);
+          else if (ins.kind === 'btc') nv = val ^ (1 << bit);
+          if (ins.kind !== 'bt') {
+            if (addr < 0 && ins.dst.k === 'r') S[ins.dst.r] = nv;
+            else this.dv.setInt32(addr, nv, true);
+          }
+          return next;
+        }
+        case 'bitscan': {
+          const v = this.readOp(ins.src, 32) >>> 0;
+          if (v === 0) { S[8] = 1; return next; }   // ZF＝1，目的暫存器不變
+          S[8] = 0;
+          let i = 0;
+          if (ins.rev) { i = 31; while (((v >>> i) & 1) === 0) i--; }
+          else { while (((v >>> i) & 1) === 0) i++; }
+          S[ins.d] = i;
+          S[9] = 0; S[10] = 0; S[11] = 0; S[18] = 0;   // SF、CF、OF、PF 在 bsf／bsr 是未定義的，固定為 0
+          return next;
+        }
+        case 'bswap': {
+          const v = S[ins.d] >>> 0;
+          S[ins.d] = (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24)) | 0;
+          return next;
+        }
+        case 'xadd': {
+          const a = this.readOp(ins.dst, ins.size), b = this.readOp(ins.src, ins.size);
+          const f = aluJS('add', ins.size, a, b, 0);
+          this.writeOp(ins.src, ins.size, a);   // 先寫來源（舊的目的值），再寫目的（和）
+          this.writeOp(ins.dst, ins.size, f.r);
+          setAllFlags(S, f);
+          return next;
+        }
+        case 'cmpxchg': {
+          const acc = ins.size === 8 ? regByte(S, 0) : S[0];
+          const d = this.readOp(ins.dst, ins.size);
+          const f = aluJS('cmp', ins.size, acc, d, 0);
+          setAllFlags(S, f);
+          if (f.zf) this.writeOp(ins.dst, ins.size, this.readOp(ins.src, ins.size));
+          else {
+            this.writeOp(ins.dst, ins.size, d);   // x86 總是寫目的
+            if (ins.size === 8) setRegByte(S, 0, d); else S[0] = d | 0;
+          }
+          return next;
+        }
+        case 'shd': {
+          const c = ins.cnt.cl ? (S[1] & 31) : ins.cnt.imm;
+          if (c === 0) return next;
+          const d = this.readOp(ins.dst, 32) >>> 0, s = this.readOp(ins.src, 32) >>> 0;
+          let r, cf;
+          if (ins.left) { r = ((d << c) | (s >>> (32 - c))) | 0; cf = (d >>> (32 - c)) & 1; }
+          else { r = ((d >>> c) | (s << (32 - c))) | 0; cf = (d >>> (c - 1)) & 1; }
+          S[10] = cf; S[8] = r === 0 ? 1 : 0; S[9] = r < 0 ? 1 : 0; S[11] = 0; S[18] = pfOf(r);   // OF 未定義，固定為 0
+          this.writeOp(ins.dst, 32, r);
+          return next;
+        }
+        case 'movx16': {
+          const v = ins.src.k === 'r' ? (S[ins.src.r] & 0xffff) : this.dv.getUint16(this.checkAddr(this.eaOf(ins.src)), true);
+          S[ins.d] = ins.signed ? ((v << 16) >> 16) : v;
+          return next;
+        }
         default: throw new GuestFault('unsupported general op ' + ins.k + ' at eip ' + hex(eip));
       }
+    }
+
+    // 字串指令（movs cmps stos lods scas，含 rep／repe／repne）。方向由 DF（slot 17）決定。整個 rep 迴圈在一次直譯內做完，
+    // 每次存取都經過位址檢查，所以計數再大也會在越界時以錯誤結束。
+    stepStr(ins, next) {
+      const S = this.S, dv = this.dv;
+      const sz = ins.size >> 3;
+      const step = S[SLOT_DF] ? -sz : sz;
+      const chk = (a) => { a >>>= 0; this.checkAddr(a); this.checkAddr(a + sz - 1); return a; };
+      const ld = (a) => (sz === 1 ? dv.getUint8(a) : sz === 2 ? dv.getUint16(a, true) : dv.getInt32(a, true));
+      const st = (a, v) => { if (sz === 1) dv.setUint8(a, v & 0xff); else if (sz === 2) dv.setUint16(a, v & 0xffff, true); else dv.setInt32(a, v | 0, true); };
+      const acc = () => (sz === 1 ? regByte(S, 0) : sz === 2 ? (S[0] & 0xffff) : S[0]);
+      const once = () => {
+        switch (ins.kind) {
+          case 'movs': {
+            const v = ld(chk(S[6])); st(chk(S[7]), v);
+            S[6] = (S[6] + step) | 0; S[7] = (S[7] + step) | 0;
+            break;
+          }
+          case 'stos': st(chk(S[7]), acc()); S[7] = (S[7] + step) | 0; break;
+          case 'lods': {
+            const v = ld(chk(S[6]));
+            if (sz === 1) setRegByte(S, 0, v); else if (sz === 2) S[0] = (S[0] & ~0xffff) | v; else S[0] = v | 0;
+            S[6] = (S[6] + step) | 0;
+            break;
+          }
+          case 'cmps': {
+            const f = aluJS('cmp', ins.size, ld(chk(S[6])), ld(chk(S[7])), 0);
+            setAllFlags(S, f);
+            S[6] = (S[6] + step) | 0; S[7] = (S[7] + step) | 0;
+            break;
+          }
+          case 'scas': {
+            const f = aluJS('cmp', ins.size, acc(), ld(chk(S[7])), 0);
+            setAllFlags(S, f);
+            S[7] = (S[7] + step) | 0;
+            break;
+          }
+          default: throw new Error('bad string op ' + ins.kind);
+        }
+      };
+      if (ins.rep === null) { once(); return next; }
+      const conditional = ins.kind === 'cmps' || ins.kind === 'scas';
+      while ((S[1] >>> 0) !== 0) {
+        once();
+        S[1] = (S[1] - 1) | 0;
+        if (conditional) {
+          if (ins.rep === 'rep' && S[8] === 0) break;      // repe：ZF＝0 就停
+          if (ins.rep === 'repne' && S[8] !== 0) break;    // repne：ZF＝1 就停
+        }
+      }
+      return next;
     }
 
     // 直譯執行一條指令，回傳下一個 eip。
@@ -630,6 +908,8 @@
         case 'nop': return next;
         case 'hlt': throw new GuestFault('hlt executed at eip ' + hex(eip));
         case 'gx': return this.stepGx(ins, eip, next);
+        case 'str': return this.stepStr(ins, next);
+        case 'jmpi': return (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0;
         case 'movi': S[ins.d] = ins.imm; return next;
         case 'movrr': S[ins.d] = S[ins.s]; return next;
         case 'load': S[ins.d] = this.dv.getInt32(this.checkAddr(S[ins.base] >>> 0), true); return next;

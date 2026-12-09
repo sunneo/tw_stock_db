@@ -146,6 +146,10 @@ function fuzzOp(name, bytes, iters, opts) {
 const ALU_OPS = {
   'add eax,ebx': [0x01, 0xd8],
   'cmp eax,ebx': [0x39, 0xd8],
+  'and eax,ebx': [0x21, 0xd8],   // G1：PF 的來源（jp／jnp）
+  'or eax,ebx': [0x09, 0xd8],
+  'xor eax,ebx': [0x31, 0xd8],
+  'test eax,ebx': [0x85, 0xd8],
   'add eax,-1': [0x83, 0xc0, 0xff],
   'sub eax,5': [0x83, 0xe8, 0x05],
   'cmp eax,-128': [0x83, 0xf8, 0x80],
@@ -160,9 +164,9 @@ fuzzOp('mov eax,[ebx]', [0x8b, 0x03, 0xc3], 300, { mem: true });
 fuzzOp('mov [ebx],ecx', [0x89, 0x0b, 0xc3], 300, { mem: true });
 
 // 以旗標結尾的分支：prefix ; jcc +5 ; mov ecx,1 ; ret
-const PREFIXES = [[0x39, 0xd8], [0x01, 0xd8], [0x83, 0xe8, 0x05], [0x83, 0xc0, 0xff], [0x40], [0x4b]];
+const PREFIXES = [[0x39, 0xd8], [0x01, 0xd8], [0x83, 0xe8, 0x05], [0x83, 0xc0, 0xff], [0x40], [0x4b], [0x21, 0xd8]];
 for (const pre of PREFIXES) {
-  for (const jcc of [0x74, 0x75]) {
+  for (const jcc of [0x74, 0x75, 0x7a, 0x7b]) {   // je jne jp jnp
     const bytes = pre.concat([jcc, 0x05, 0xb9, 1, 0, 0, 0, 0xc3]);
     fuzzOp('branch ' + pre.map((x) => x.toString(16)).join(' ') + ' j' + jcc.toString(16), bytes, 200);
   }
@@ -171,9 +175,37 @@ for (const pre of PREFIXES) {
 // ---------- 5. 不支援的指令要丟出，不默默錯 ----------
 {
   const c = mkCpu(false);
-  load(c, PROG, [0x9c, 0xc3]);                  // pushf（子集不支援；nop 已在 L-M2 支援，不再拿來當例子）
+  load(c, PROG, [0xd9, 0xc0, 0xc3]);           // fld st(0)：x87 還沒做（pushf 已在 G1 支援，不再拿來當例子）
   prep(c);
-  assert.throws(() => c.run(PROG), /unsupported opcode 0x9c/);
+  assert.throws(() => c.run(PROG), /unsupported opcode 0xd9/);
+  ok++;
+}
+
+// ---------- 6. G1：16 位元運算元（66 前綴）與奇偶旗標 PF（slot 18） ----------
+{
+  // add ax,bx：只改低 16 位元；0x0003 的 1 個數為 2（偶數）→ PF＝1；SF＝bit15＝0；ZF＝0
+  const c = mkCpu(false);
+  load(c, PROG, [0x66, 0x01, 0xd8, 0xc3]);
+  prep(c, [0xabcd0001 | 0, 0, 0, 2, 0, 0, 0, 0]);   // eax, ecx, edx, ebx
+  c.run(PROG);
+  check(c.S[0] === (0xabcd0003 | 0) && c.S[18] === 1 && c.S[9] === 0 && c.S[8] === 0, 'add ax,bx：高 16 位元保留、PF 由低 8 位元算');
+  ok++;
+}
+{
+  // and eax,ebx：結果 1 → 1 個數為奇數 → PF＝0；結果 3 → 偶數 → PF＝1
+  const c1 = mkCpu(false); load(c1, PROG, [0x21, 0xd8, 0xc3]); prep(c1, [1, 0, 0, 1, 0, 0, 0, 0]); c1.run(PROG);
+  check(c1.S[18] === 0 && c1.S[0] === 1, 'and eax,ebx（結果 1）：PF＝0');
+  const c2 = mkCpu(false); load(c2, PROG, [0x21, 0xd8, 0xc3]); prep(c2, [3, 0, 0, 3, 0, 0, 0, 0]); c2.run(PROG);
+  check(c2.S[18] === 1 && c2.S[0] === 3, 'and eax,ebx（結果 3）：PF＝1');
+  ok += 2;
+}
+{
+  // mov ax,0x1234：只寫低 16 位元；mov ax,[ebx] 的 16 位元讀取
+  const c = mkCpu(false);
+  load(c, PROG, [0x66, 0xb8, 0x34, 0x12, 0xc3]);
+  prep(c, [0xffff0000 | 0, 0, 0, 0, 0, 0, 0, 0]);
+  c.run(PROG);
+  check(c.S[0] === (0xffff1234 | 0), 'mov ax,imm16：只改低 16 位元');
   ok++;
 }
 

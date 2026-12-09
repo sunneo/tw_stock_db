@@ -40,6 +40,10 @@
     exit: 1, read: 3, write: 4, open: 5, close: 6, lseek: 19, getpid: 20, ioctl: 54, brk: 45,
     stat: 106, fstat: 108, uname: 122, gettimeofday: 78, mmap: 90, munmap: 91, nanosleep: 162,
     getcwd: 183, mmap2: 192, stat64: 195, fstat64: 197, clock_gettime: 265, exit_group: 252, openat: 295,
+    // 第二批（glibc 靜態啟動與 stdio 用到的）：
+    time: 13, access: 33, readlink: 85, getrlimit: 76, mprotect: 125, writev: 146, rt_sigaction: 174, rt_sigprocmask: 175,
+    sigaltstack: 186, madvise: 219, getdents64: 220, gettid: 224, getuid32: 199, getgid32: 200, geteuid32: 201, getegid32: 202,
+    set_thread_area: 243, set_tid_address: 258, prlimit64: 340, set_robust_list: 311, fstatat64: 300, clock_gettime64: 403,
   };
   const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38 };
   const PAGE = 0x1000;
@@ -69,7 +73,7 @@
     const entry = dv.getUint32(24, true);
     const phoff = dv.getUint32(28, true), phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
     const limit = cpu.cacheBase;
-    let maxEnd = 0;
+    let maxEnd = 0, phAddr = 0;
     for (let i = 0; i < phnum; i++) {
       const p = phoff + i * phentsize;
       if (p + 32 > u8.length) throw new Error('ELF: program header out of range');
@@ -82,9 +86,10 @@
       new Uint8Array(cpu.buf, vaddr, memsz).fill(0);
       new Uint8Array(cpu.buf, vaddr, filesz).set(u8.subarray(off, off + filesz));
       maxEnd = Math.max(maxEnd, vaddr + memsz);
+      if (phoff >= off && phoff < off + filesz) phAddr = vaddr + (phoff - off);   // 程式表頭在記憶體中的位址（AT_PHDR）
     }
     const brkStart = Math.ceil(maxEnd / PAGE) * PAGE;
-    return { entry: entry >>> 0, brkStart };
+    return { entry: entry >>> 0, brkStart, phdr: phAddr >>> 0, phnum, phent: phentsize };
   }
 
   // 客體記憶體的範圍檢查（上限是快取區，不是狀態區：快取區不能被客體寫）。回傳 Uint8Array 視窗或 null。
@@ -328,6 +333,17 @@
           break;
         }
         case SYS.lseek: ret = sysLseek(a1, a2, a3); break;
+        case 140: {   // _llseek(fd, off_hi=ecx, off_lo=edx, result*=esi, whence=edi)：glibc i386 的 64 位元 lseek
+          const off = (S[1] | 0) * 4294967296 + (S[2] >>> 0);
+          const pos = sysLseek(a1, off, S[7]);
+          if (pos < 0) { ret = pos; break; }
+          const v = guestView(cpu, S[6] >>> 0, 8);
+          if (!v) { ret = -E.FAULT; break; }
+          const dv = new DataView(v.buffer, v.byteOffset, 8);
+          dv.setUint32(0, pos >>> 0, true); dv.setUint32(4, Math.floor(pos / 4294967296), true);
+          ret = 0;
+          break;
+        }
         case SYS.stat: case SYS.stat64: {
           const path = readCStr(cpu, a1 >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
@@ -396,6 +412,96 @@
           break;
         }
         case SYS.ioctl: ret = (a1 >= 0 && a1 <= 2) ? -E.NOTTY : -E.BADF; break;
+        case SYS.set_thread_area: {   // struct user_desc：entry_number、base_addr、limit、flags（16 位元組）
+          const v = guestView(cpu, a1 >>> 0, 16);
+          if (!v) { ret = -E.FAULT; break; }
+          const d = new DataView(v.buffer, v.byteOffset, 16);
+          let entry = d.getInt32(0, true);
+          if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }   // 由核心挑選：GDT 的 TLS 項目是 6..8
+          if (entry < 6 || entry > 8) { ret = -E.INVAL; break; }
+          S[15] = d.getInt32(4, true);          // GS 段基底（狀態區 slot 15）
+          S[16] = (entry << 3) | 3;             // GS 選擇子（狀態區 slot 16）
+          ret = 0;
+          break;
+        }
+        case SYS.set_tid_address: case SYS.gettid: ret = 4242; break;
+        case SYS.set_robust_list: case SYS.rt_sigaction: case SYS.rt_sigprocmask: case SYS.mprotect:
+        case SYS.madvise: case SYS.sigaltstack: ret = 0; break;   // 沒有信號與記憶體保護：接受並忽略
+        case SYS.getuid32: case SYS.geteuid32: case SYS.getgid32: case SYS.getegid32: ret = 0; break;
+        case SYS.getrlimit: {   // 所有資源都是「無限制」（0xffffffff）
+          const v = guestView(cpu, a2 >>> 0, 8);
+          if (!v) { ret = -E.FAULT; break; }
+          new DataView(v.buffer, v.byteOffset, 8).setUint32(0, 0xffffffff, true);
+          new DataView(v.buffer, v.byteOffset, 8).setUint32(4, 0xffffffff, true);
+          ret = 0;
+          break;
+        }
+        case SYS.prlimit64: {   // old_limit＝esi：16 位元組，cur 與 max 都是無限制
+          if (S[6] !== 0) {
+            const v = guestView(cpu, S[6] >>> 0, 16);
+            if (!v) { ret = -E.FAULT; break; }
+            v.fill(0xff);
+          }
+          ret = 0;
+          break;
+        }
+        case SYS.readlink: {
+          const path = readCStr(cpu, a1 >>> 0);
+          ret = path === null ? -E.FAULT : -E.NOENT;   // 沒有 /proc：找不到
+          break;
+        }
+        case SYS.access: {
+          const path = readCStr(cpu, a1 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          const p = resolvePath(cwd, path);
+          ret = (fs.exists && fs.exists(p)) ? 0 : -E.NOENT;
+          break;
+        }
+        case SYS.time: {
+          const sec = Math.floor(now() / 1000);
+          if (a1 !== 0) {
+            const v = guestView(cpu, a1 >>> 0, 4);
+            if (!v) { ret = -E.FAULT; break; }
+            new DataView(v.buffer, v.byteOffset, 4).setUint32(0, sec >>> 0, true);
+          }
+          ret = sec;
+          break;
+        }
+        case SYS.writev: {   // writev(fd, iov, iovcnt)：iovec＝{base, len}（各 4 位元組）
+          const cnt = a3 | 0;
+          const iov = a2 >>> 0;
+          if (cnt < 0 || !guestView(cpu, iov, cnt * 8)) { ret = -E.FAULT; break; }
+          let total = 0, err = null;
+          for (let i = 0; i < cnt; i++) {
+            const base = cpu.dv.getUint32(iov + i * 8, true), len = cpu.dv.getUint32(iov + i * 8 + 4, true);
+            const r = sysWrite(cpu, a1, base, len);
+            if (r < 0) { err = r; break; }
+            total += r;
+          }
+          ret = err !== null ? err : total;
+          break;
+        }
+        case SYS.getdents64: ret = -E.NOTDIR; break;   // 沒有目錄
+        case SYS.fstatat64: {   // fstatat64(dirfd, path, buf, flags)：只支援 AT_FDCWD 與絕對路徑；AT_EMPTY_PATH 才用 dirfd
+          const path = readCStr(cpu, a2 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          let st;
+          if (path === '' && (a1 >>> 0) !== 0 && (S[6] & 0x1000)) st = fileStat(a1, undefined);
+          else if (a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }
+          else st = fileStat(undefined, path);
+          ret = typeof st === 'number' ? st : writeStat64(cpu, a3 >>> 0, st);
+          break;
+        }
+        case SYS.clock_gettime64: {   // struct timespec64：sec（i64）、nsec（i64）
+          const v = guestView(cpu, a2 >>> 0, 16);
+          if (!v) { ret = -E.FAULT; break; }
+          const ms = now();
+          const d = new DataView(v.buffer, v.byteOffset, 16);
+          d.setUint32(0, Math.floor(ms / 1000) >>> 0, true); d.setUint32(4, 0, true);
+          d.setUint32(8, Math.floor((ms % 1000) * 1e6) >>> 0, true); d.setUint32(12, 0, true);
+          ret = 0;
+          break;
+        }
         default: ret = -E.NOSYS;
       }
       S[0] = ret;
@@ -406,7 +512,8 @@
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
-  function buildInitialStack(cpu, argv, envp) {
+  // aux：[[type, value], …] 的輔助向量（AT_PHDR 等）。AT_RANDOM 由這裡補上（16 位元組，固定內容）。
+  function buildInitialStack(cpu, argv, envp, aux) {
     const enc = new TextEncoder();
     let p = (cpu.cacheBase - STACK_TOP_GAP) >>> 0;   // 字串與堆疊都在快取區之下（客體位址不得進入 [cacheBase, memBytes)）
     const putStr = (s) => {
@@ -417,9 +524,13 @@
       dst[b.length] = 0;   // NUL 結尾
       return p;
     };
+    p -= 16;
+    const randomAddr = p;
+    for (let i = 0; i < 16; i++) cpu.dv.setUint8(randomAddr + i, (i * 73 + 41) & 0xff);   // AT_RANDOM：glibc 用來設定堆疊保護（非真亂數）
     const argAddrs = argv.map(putStr);
     const envAddrs = envp.map(putStr);
-    const words = [argv.length].concat(argAddrs, [0], envAddrs, [0], [0, 0]);   // argc, argv…, NULL, envp…, NULL, AT_NULL(0,0)
+    const auxFlat = [].concat(...(aux || []).map((pr) => [pr[0], pr[1]]), [25, randomAddr]);   // AT_RANDOM＝25
+    const words = [argv.length].concat(argAddrs, [0], envAddrs, [0], auxFlat, [0, 0]);   // argc, argv…, NULL, envp…, NULL, aux…, AT_NULL(0,0)
     p = (p - words.length * 4) & ~15;
     if (p < cpu.stackFloor + 0x1000) throw new Error('initial stack does not fit in guest RAM');
     for (let i = 0; i < words.length; i++) cpu.dv.setUint32(p + i * 4, words[i] >>> 0, true);
@@ -486,7 +597,10 @@
       if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
       cpu.S.fill(0);
-      const esp = buildInitialStack(cpu, argv, []);
+      // 輔助向量（glibc 靜態啟動要讀）：程式表頭位址與格式、頁面大小、入口、時脈、安全模式（否）、uid／gid 等。
+      const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [9, loaded.entry], [7, 0], [8, 0],
+        [11, 0], [12, 0], [13, 0], [14, 0], [16, 0], [17, 100], [23, 0]];
+      const esp = buildInitialStack(cpu, argv, (opts.env || []).map(String), aux);
       if (esp < MMAP_BASE + MMAP_CAP) throw new Error('initial stack overlaps the mmap region');
       cpu.S[4] = esp | 0;
       abi.state.brk = loaded.brkStart;

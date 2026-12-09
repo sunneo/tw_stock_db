@@ -38,12 +38,14 @@
   const op = E.op;
 
   // 旗標位元（活性分析用）
-  const FZ = 1, FS = 2, FC = 4, FO = 8, FALL = 15;
+  const FZ = 1, FS = 2, FC = 4, FO = 8, FP = 16, FALL = 31;
   // 區域變數編號：0..7 是 EAX..EDI，8..11 是 ZF SF CF OF，之後是暫存。
   const ZF = 8, SF = 9, CF = 10, OF = 11;
   const A = 12, B = 13, R = 14, TK = 15, NEXT = 16, EA = 17, CUR = 18, RES = 19, FL = 20;   // FL：燃料（非共享記憶體時放在區域變數）
   const T1 = 21, T2 = 22;   // 通用指令的暫存（值、高位元）
-  const NLOCALS = 23;
+  const PFL = 23;           // 奇偶旗標 PF（狀態區 slot 18）
+  const PFT = 24;           // PF 計算專用的暫存（不與 T1 共用：T1 可能正裝著要寫回的結果）
+  const NLOCALS = 25;
   const ESP = 4;
   const MAX_CBLOCKS = 32;
   const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
@@ -58,6 +60,7 @@
       case 4: case 5: return FZ;
       case 6: case 7: return FC | FZ;
       case 8: case 9: return FS;
+      case 10: case 11: return FP;
       case 12: case 13: return FS | FO;
       case 14: case 15: return FZ | FS | FO;
       default: throw new Error('translate: bad cc ' + cc);
@@ -68,7 +71,7 @@
   function gxFlagUse(ins) {
     switch (ins.k) {
       case 'alu': return { reads: (ins.alu === 'adc' || ins.alu === 'sbb') ? FC : 0, writes: FALL };
-      case 'incdec': return { reads: 0, writes: FZ | FS | FO };
+      case 'incdec': return { reads: 0, writes: FZ | FS | FO | FP };
       case 'shift': {
         const rot = ins.kind === 'rol' || ins.kind === 'ror';
         const w = rot ? (FC | FO) : FALL;
@@ -90,7 +93,7 @@
     switch (sc.end) {
       case 'jcc': return last.cc === -1 ? [last.target] : [last.target, sc.fall];
       case 'call': return [last.target, sc.fall];
-      case 'calli': case 'limit': return [sc.fall];
+      case 'calli': case 'jmpi': case 'limit': return [sc.fall];
       default: return [];   // ret、int、hlt
     }
   }
@@ -131,6 +134,8 @@
       case 7: Cg(); Zg(); emit(op.i32_or); emit(op.i32_eqz); return;
       case 8: Sg(); return;
       case 9: Sg(); emit(op.i32_eqz); return;
+      case 10: emit(op.local_get(PFL)); return;                 // jp
+      case 11: emit(op.local_get(PFL)); emit(op.i32_eqz); return;   // jnp
       case 12: SxO(); return;
       case 13: SxO(); emit(op.i32_eqz); return;
       case 14: SxO(); Zg(); emit(op.i32_or); return;
@@ -192,8 +197,8 @@
     const succ = new Array(n), reads = new Array(n).fill(0), writes = new Array(n).fill(0);
     for (let i = 0; i < n; i++) {
       const { ins, sc, last } = nodes[i];
-      if (ins.op === 'alu') writes[i] = FZ | FS | FC | FO;
-      else if (ins.op === 'incdec') writes[i] = FZ | FS | FO;      // inc／dec 不改 CF
+      if (ins.op === 'alu') writes[i] = FZ | FS | FC | FO | FP;
+      else if (ins.op === 'incdec') writes[i] = FZ | FS | FO | FP;      // inc／dec 不改 CF
       else if (ins.op === 'gx') { const u = gxFlagUse(ins); reads[i] = u.reads; writes[i] = u.writes; }
       if (!last || sc.end === 'limit') { succ[i] = [last ? nodeOf(sc.fall) : i + 1]; continue; }
       switch (sc.end) {
@@ -202,7 +207,7 @@
           else { reads[i] = condFlags(ins.cc); succ[i] = [nodeOf(ins.target), nodeOf(sc.fall)]; }
           break;
         case 'call': succ[i] = [nodeOf(ins.target)]; break;
-        case 'calli': succ[i] = allStarts.concat([-1]); break;   // 目標是動態的
+        case 'calli': case 'jmpi': succ[i] = allStarts.concat([-1]); break;   // 目標是動態的
         case 'ret': succ[i] = retPoints.concat([-1]); break;      // 返回位址是動態的
         case 'int': succ[i] = [-1]; break;
         default: throw new Error('translate: end ' + sc.end);
@@ -229,6 +234,7 @@
       emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(B)); emit(isSub ? op.i32_sub : op.i32_add); emit(op.local_set(R));
       if (need & FZ) { emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); }
+      if (need & FP) pfEmit();
       if (need & FS) { emit(op.local_get(R)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(SF)); }
       if ((need & FC) && !keepCF) {
         if (isSub) { emit(op.local_get(A)); emit(op.local_get(B)); }
@@ -251,6 +257,8 @@
     // ---- 通用運算元 ----
     // 有效位址（推到堆疊上）：base + index*scale + disp，32 位元回繞
     const addrEmit = (m) => {
+      // GS 段覆寫的位址尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器（直譯器會加上 GS 基底）。
+      if (m.gs) throw new Error('translate: GS segment operand not translated');
       let have = false;
       if (m.base >= 0) { emit(op.local_get(m.base)); have = true; }
       if (m.index >= 0) {
@@ -299,12 +307,20 @@
       }
     };
     // 旗標（A、B 是運算元，R 是結果，都已在區域變數裡）。withCarry：adc／sbb 讀舊的 CF。skipCF：inc／dec 不改 CF。
+    // 奇偶旗標 PF：R 低 8 位元的 xor 摺疊；bit0＝奇偶，PF＝bit0 為 0（與 X.pfOf 相同，以 PFT 為暫存）。
+    const pfEmit = () => {
+      emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(PFT));
+      for (const s of [4, 2, 1]) {
+        emit(op.local_get(PFT)); emit(op.local_get(PFT)); emit(op.i32_const(s)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.local_set(PFT));
+      }
+      emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
+    };
     const setFlags = (alu2, size, withCarry, skipCF) => {
       const sh = size - 1;
       const isAdd = alu2 === 'add' || alu2 === 'adc';
       const isSub = alu2 === 'sub' || alu2 === 'sbb' || alu2 === 'cmp';
       const isLogic = !isAdd && !isSub;
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
       emit(op.local_get(R)); emit(op.i32_const(sh)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
       if (isLogic) { emit(op.i32_const(0)); emit(op.local_set(OF)); }
       else {
@@ -428,7 +444,7 @@
         else if (ins.kind === 'shr') { emit(op.local_get(A)); emit(op.i32_const(31)); emit(op.i32_shr_u); }
         else emit(op.i32_const(0));
         emit(op.local_set(OF));
-        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
         emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(SF));
       }
       storeOp(ins.dst, 32, () => emit(op.local_get(R)));
@@ -443,7 +459,7 @@
       emit(op.local_get(A)); emit(op.i64_extend_i32_s); emit(op.local_get(B)); emit(op.i64_extend_i32_s); emit(op.i64_mul);
       emit(op.local_get(R)); emit(op.i64_extend_i32_s); emit(op.i64_ne);
       emit(op.local_set(OF)); emit(op.local_get(OF)); emit(op.local_set(CF));
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
       emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(SF));
       emit(op.local_get(R)); emit(op.local_set(ins.d));
     };
@@ -464,11 +480,13 @@
       if (ins.kind === 'mul') { emit(op.local_get(T2)); emit(op.i32_const(0)); emit(op.i32_ne); }
       else { emit(op.local_get(T2)); emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_s); emit(op.i32_ne); }
       emit(op.local_set(OF)); emit(op.local_get(OF)); emit(op.local_set(CF));
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
       emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(SF));
     };
 
     const emitGx = (ins) => {
+      // 16 位元運算元與第二批通用指令尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器。
+      if (ins.size === 16) throw new Error('translate: 16-bit operand not translated');
       switch (ins.k) {
         case 'alu': aluGx(ins); return;
         case 'incdec': incdecGx(ins); return;
@@ -568,7 +586,7 @@
     };
 
     // ---- 進入 ----
-    for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
+    for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); } emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL));
     if (!shared) { emit(op.i32_const(FUEL)); emit(op.i32_load(0)); emit(op.local_set(FL)); }
     emit(op.i32_const(entry)); emit(op.local_set(CUR));
     emit(op.block);
@@ -604,6 +622,11 @@
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
             emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
+            emit(op.br(1));
+            return;
+          case 'jmpi':   // 間接跳躍：目標是動態的，沒有返回位址
+            if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));
+            emit(op.local_set(CUR));
             emit(op.br(1));
             return;
           case 'calli':
@@ -656,7 +679,7 @@
     emit(op.end);   // 結束 block
 
     // ---- 寫回狀態區 ----
-    for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
+    for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); } emit(op.i32_const(S + 4 * 18)); emit(op.local_get(PFL)); emit(op.i32_store(0));
     if (!shared) { emit(op.i32_const(FUEL)); emit(op.local_get(FL)); emit(op.i32_store(0)); }
 
     // ---- 離開：系統呼叫直接回分派器；其他走返回快取 ----

@@ -51,7 +51,7 @@ function makeElf(code) {
   return new Uint8Array(b);
 }
 const LIMIT_CASES = [
-  { name: 'unsupported-pushf', code: [0x9c, 0xc3], expect: /unsupported opcode 0x9c at eip 0x1[0-9a-f]+ \(bytes 9c c3/ },
+  { name: 'unsupported-x87', code: [0xd9, 0xc0, 0xc3], expect: /unsupported opcode 0xd9 at eip 0x1[0-9a-f]+ \(bytes d9 c0 c3/ },
   { name: 'infinite-loop', code: [0xeb, 0xfe], expect: /instruction limit reached/, opts: { maxInstructions: 2000000 } },
   { name: 'infinite-recursion', code: [0xe8, 0xfb, 0xff, 0xff, 0xff], expect: /stack overflow/ },
 ];

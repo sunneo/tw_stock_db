@@ -231,6 +231,52 @@
 
 ---
 
+## 0F. Wine 執行路線（2026-12-09 使用者選定路線 A：在我們的 x86→wasm 與 Linux ABI 上跑真正的 Wine）
+
+路線 A 的意思：不改寫成 DLL 轉接（那是 W2），而是讓 Wine 本體（ntdll／kernel32 等）在我們的 x86 直譯＋翻譯與 Linux ABI 上執行。每一關都有可執行的完成條件；做不到的寫「未查到」或「未做」，不猜。
+
+### 關卡
+
+- **G1：glibc 靜態 i386 程式。** 完成條件：WSL（Ubuntu-22.04）用 `gcc -m32 -static -O2 -fno-pic -march=i686 -mno-sse -mno-mmx -Wl,-Ttext-segment=0x10000` 編出的程式（hello、malloc／qsort／字串、檔案讀寫），直譯與 JIT 的 stdout、結束碼、寫出的檔案，都與 WSL 原生一致，每支至少 3 組輸入。**狀態：完成**（`samples_glibc_test.js`：10 案例 × 直譯／JIT ＝ 20 次全部一致）。
+- **G2：動態連結的 i386 ELF。** 完成條件：WSL 上 `gcc -m32`（不加 `-static`）編的 hello，經 PT_INTERP 載入 ld-linux，libc.so 從注入的 rootfs 讀，輸出與 WSL 原生一致；需要 mmap 檔案映射、MAP_FIXED、mprotect。**狀態：未做。** rootfs 的來源（WSL 內既有的 /lib32，或下載）還沒決定；下載需要使用者同意。
+- **G3：執行緒、信號、socket／pipe、行程。** 完成條件：clone（共享記憶體）＋futex 的程式輸出正確；SIGSEGV 等信號能送達客體處理函式；unix socket 與 pipe 收發正確；fork／exec 的替代方案（wineserver 當獨立行程，以 unix socket＋fd 傳遞）能跑。**狀態：未做。** Boxedwine 如何處理 fork／exec：**未查到**（本次沒有查證，不寫推測）。
+- **G4：Wine 本體。** 完成條件：Wine 的 ntdll 與 wineserver 在 G2、G3 之上啟動並印出版本字串。**狀態：未做，需要使用者同意下載。** 來源、檔名、大小：**未查到**（本次沒有查證）。在取得使用者同意前不下載。
+- **G5：GUI 程式。** 完成條件：一支 Win32 視窗程式的繪製經 gui_bridge 顯示，聲音經 audio_host 播放。**狀態：未做。** 目前 gui_bridge／audio_host 的介面細節：**未查到**（本次沒有讀）。
+
+### CPU 需求（Wine 與 glibc 會用到的）
+
+| 項目 | 狀態 | 備註 |
+|---|---|---|
+| 32 位元整數 ALU、mov、移位、乘除 | 已做 | 直譯＋JIT |
+| 16 位元運算元（66 前綴） | 已做（直譯） | 通用形式、string ops、`mov r16,imm16`；JIT 暫不翻，整個區塊退回直譯 |
+| 8 位元 mul／div | 未做 | 直譯與 JIT 都丟出 unsupported |
+| 奇偶旗標 PF、jp／jnp | 已做（G1） | 存在狀態區 slot 18；JIT 用 xor 摺疊算，與直譯比對一致 |
+| cmov、bt／bts／btr／btc、bsf／bsr、bswap、xadd、cmpxchg、shld／shrd | 已做（直譯） | JIT 未翻的指令退回直譯 |
+| rep movs／stos／lods／cmps／scas、DF | 已做（直譯） | |
+| pushf／popf、leave、flag 指令（cld、std 等） | 已做（直譯） | |
+| 段前綴 GS（TLS） | 已做 | GS 基底在狀態區 slot 15；含 moffs 形式（`mov %gs:0x14,%eax`，glibc 的 stack canary 用這個） |
+| 其他段（FS、ES、DS、SS 等） | 扁平，寫入忽略 | 與 Linux i386 的 glibc 一致 |
+| cpuid | 部分 | 只回報最大葉 0、全部為 0，讓 glibc 選 i686 路徑；詳細葉未做 |
+| rdtsc（0F 31） | 未做 | |
+| x87（D8–DF） | 未做 | 測試以 `D9 C0` 驗證會丟出 unsupported |
+| SSE／SSE2／MMX | 未做 | cpuid 不回報，glibc 不會用 |
+| int 0x80 | 已做 | |
+| sysenter／syscall（0F 34／0F 05） | 未做 | |
+| lock 前綴 | 忽略 | 目前只有一個執行緒 |
+
+### Linux 系統呼叫需求
+
+- **已做**（`linux_abi.js`）：exit 1、read 3、write 4、open 5、close 6、lseek 19、getpid 20、ioctl 54、brk 45、stat／fstat 系列、mmap2 192、munmap 91、uname 122、writev 146、rt_sigaction 174、rt_sigprocmask 175、getrlimit 76、prlimit64 340、set_thread_area 243、set_tid_address 258、set_robust_list 311、_llseek 140（G1 新增）、access 33、time 13、readlink 85（-ENOENT）、mprotect 125（回 0，不真的改權限）、madvise 219、sigaltstack 186、getdents64 220（-ENOTDIR）、gettid 224、uid／gid 系列、fstatat64 300、clock_gettime64 403。
+- **未做**：clone 120、futex 240、execve 11、socket 系列、pipe 42／331、真正的信號投遞、檔案映射（G2 需要）。
+
+### 已知限制（目前）
+
+- JIT 不翻 16 位元運算元與 8 位元 mul／div，這些區塊退回直譯；速度較慢，結果一致。
+- 沒有 vDSO：glibc 的 gs:0x10 指向 `_dl_sysinfo_int80`（靜態 glibc 內建的 `int $0x80; ret`），由 glibc 自己寫入。
+- 結束碼的驗證：WSL 的 `wsl … ./x; echo $?` 在這台機器上會遺失結束碼（連 `sh -c "exit 5"` 也回 0）；樣本的結束碼改用 `run_case.sh` 印出的 `EXIT=` 取得（與 L-M3 相同的基準）。
+
+---
+
 ## 0. 結論（先看這裡）
 
 1. **主路線：自建「x86 子集翻譯器＋ABI 轉接層」**，以 box86 的做法（熱區塊翻譯＋庫函式轉接）為設計參考，後端只有 wasm。
