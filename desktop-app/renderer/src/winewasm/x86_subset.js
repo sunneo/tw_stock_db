@@ -1082,7 +1082,12 @@
           // 編譯區塊越界（wasm 不回報位址）且區塊沒有非堆疊的寫入：從區塊起點在直譯器重跑，直到出錯，取得精確 eip 與 si_addr
           // 注意：S[13]（串接深度）比進入時大，表示越界發生在串接的後繼區塊（f 已寫回結束狀態）：這時不能從 f 的進入點重跑
           if (f && f.reexec && S[13] === d0 && e instanceof WebAssembly.RuntimeError && /out of bounds/.test(String(e.message || e))) {
-            try { eip = this.rerunFrom(eip); continue; } catch (e2) { err = e2; eip = this.lastEip; }
+            // 測試鉤子：stats.rerun＝進入回退重跑的次數；stats.rerunPrecise＝重跑取得精確錯誤（GuestSignal）的次數
+            this.stats.rerun = (this.stats.rerun || 0) + 1;
+            try { eip = this.rerunFrom(eip); continue; } catch (e2) {
+              err = e2; eip = this.lastEip;
+              if (e2 instanceof GuestSignal) this.stats.rerunPrecise = (this.stats.rerunPrecise || 0) + 1;
+            }
           }
           const mapped = this.mapError(err, eip);
           // 客體同步錯誤（SIGSEGV／SIGFPE／SIGILL）：若主機有處理器，由它決定從哪裡續行（處理器或信號框架）

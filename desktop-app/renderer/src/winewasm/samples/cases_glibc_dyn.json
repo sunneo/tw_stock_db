@@ -170,6 +170,7 @@
   {
     "name": "gdyn-sig-jitfault",
     "prog": "glibc/dyn_sig_jitfault",
-    "args": []
+    "args": [],
+    "expectRerun": true
   }
 ]

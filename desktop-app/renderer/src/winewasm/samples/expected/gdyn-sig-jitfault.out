@@ -1,3 +1,2 @@
-sigsegv addr=0x123 code=1
-faulted in hot loop
-hits=1
+warm=94276
+sigsegv addr=0xfffff3d4 code=1

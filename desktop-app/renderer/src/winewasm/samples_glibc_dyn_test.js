@@ -53,6 +53,8 @@ for (const c of cases) {
       argv0: path.basename(c.prog), fs: fsys, cwd: CWD, env: ['LD_LIBRARY_PATH=/lib'] });
     assert.strictEqual(r.error, null, label + ': ' + r.error);
     assert.strictEqual(r.exitCode, expCode, label + ': exit code');
+    // 測試鉤子：標了 expectRerun 的案例，JIT 執行必須真的走到回退重跑並取得精確錯誤（stats.rerunPrecise）
+    if (c.expectRerun && jit) assert.ok(r.stats && r.stats.rerunPrecise >= 1, label + ': JIT fallback (rerun) path was not taken');
     assert.ok(Buffer.from(r.stdout).equals(expOut),
       label + ': stdout differs\n--- expected\n' + expOut.toString('latin1') + '\n--- got\n' + Buffer.from(r.stdout).toString('latin1'));
     if (expFile !== null) {
