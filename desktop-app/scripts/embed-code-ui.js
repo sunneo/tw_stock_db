@@ -92,6 +92,14 @@ function embedPyExamples() {
     const dir = resolveSrc(root, 'renderer/src/examples');
     const out = {};
     (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== 'out' && n !== '__pycache__' && r !== 'cpp/tools') walk(p, r); } else if (/\.mid$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll|c|cpp|h)$/.test(n) || n === 'README.md' || (n === 'Makefile' && r.startsWith('cpp/'))) && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
+    // 32 位元 Linux 的小程式：直接用執行器測試的那一份（不另外複製二進位檔）
+    const wineDir = resolveSrc(root, 'renderer/src/winewasm/samples');
+    for (const n of fs.readdirSync(wineDir).sort()) {
+        const p = path.join(wineDir, n);
+        if (/\.elf$/.test(n)) out['linux32/' + n.replace(/\.elf$/, '') + '.b64'] = fs.readFileSync(p).toString('base64');
+        else if (/^(intcalc|strproc|sort)\.c$|^nolibc\.h$/.test(n)) out['linux32/' + n] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+    }
+    out['linux32/README.md'] = fs.readFileSync(path.join(resolveSrc(root, 'renderer/src/winewasm'), 'EXAMPLES.md'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* PYEXAMPLES-BEGIN */'), b = src.indexOf('/* PYEXAMPLES-END */');
     if (a < 0 || b < 0) throw new Error('找不到 PYEXAMPLES 標記');
     src = src.slice(0, a) + '/* PYEXAMPLES-BEGIN */\nconst FA_PY_EXAMPLES = ' + lit(out) + ';\n' + src.slice(b);
@@ -193,6 +201,14 @@ function closureOf(dir, entries) {
     if (a < 0 || b < 0) throw new Error('找不到 HEADSVC 標記');
     src = src.slice(0, a) + '/* HEADSVC-BEGIN */\nconst FA_HEAD_SRC = ' + lit(s) + ';\n' + src.slice(b);
     console.log('已更新 FA_HEAD_SRC（' + s.length + ' 字元）');
+})();
+// 32 位元 Linux 程式執行器（renderer/src/winewasm）：四個模組串成一段給 Worker 用的原始碼（各自掛在 self 上）
+(function embedWine() {
+    const s = ['wasm_emit', 'x86_subset', 'x86_jit', 'linux_abi'].map((n) => fs.readFileSync(resolveSrc(root, 'renderer/src/winewasm/' + n + '.js'), 'utf8').replace(/\r\n/g, '\n')).join('\n;\n');
+    const a = src.indexOf('/* WINE-BEGIN */'), b = src.indexOf('/* WINE-END */');
+    if (a < 0 || b < 0) throw new Error('找不到 WINE 標記');
+    src = src.slice(0, a) + '/* WINE-BEGIN */\nconst FA_WINE_SRC = ' + lit(s) + ';\n' + src.slice(b);
+    console.log('已更新 FA_WINE_SRC（' + s.length + ' 字元）');
 })();
 // Qwen3 q8 整段 GPU 解碼（DESIGN.webgpu-cuda.md §7.13）：nn_ops＋infer_ops＋onnx_lite＋attn_ops＋qwen_decode＋qwen_gpu 串成一段 CommonJS 原始碼，
 // new Function(FA_QWEN_SRC)() 回傳 { decode: FaQwenDecode, gpu: FaQwenGpu }（./gpu_core.js 對應到呼叫端先載入好的 window.FaGpuCore）。
