@@ -91,7 +91,8 @@
     // the pointer as "mouse" ({kind: down | up | move, x, y, button} with x and y inside the canvas), the wheel as "wheel" ({x, y, dy}),
     // and "resize" ({width, height}: the canvas's new size in pixels when its window is resized or maximized)
     // fit: the canvas keeps its width x height as the drawing space and is scaled (centered, whole picture visible) to fill the area it is given (grow)
-    canvas: { props: ['width', 'height', 'fps', 'fit', 'gl', 'transparent'], events: ['key', 'frame', 'mouse', 'wheel', 'resize', 'glerror'] }
+    // grab: a click locks the pointer to the canvas (Right Ctrl releases it); while locked the movement comes as "look" ({dx, dy, buttons})
+    canvas: { props: ['width', 'height', 'fps', 'fit', 'gl', 'transparent', 'grab'], events: ['key', 'frame', 'mouse', 'look', 'wheel', 'resize', 'glerror'] }
   };
   // layout and look hints every node may carry: grow = share of the free space in its parent (0 none, 1-10 weight; a row grows sideways,
   // a column downwards), gap = space between its children and pad = inner space (pixels), role = a named look from the design system
@@ -120,7 +121,7 @@
     switch (name) {
       case 'text': case 'value': case 'placeholder': case 'lang': case 'keys': return text(v, name);
       case 'icon': if (typeof v !== 'string' || v.length > 8) { throw new Error('icon must be a short text (a symbol or emoji, at most 8 characters)'); } return v;
-      case 'enabled': case 'checked': case 'visible': case 'secret': case 'expanded': case 'numbers': case 'fit': case 'gl': case 'transparent': case 'prose': case 'wrap': return bool(v, name);
+      case 'enabled': case 'checked': case 'visible': case 'secret': case 'expanded': case 'numbers': case 'fit': case 'gl': case 'transparent': case 'grab': case 'prose': case 'wrap': return bool(v, name);
       case 'rows': return num(v, name, 1, 1000);
       case 'grow': return num(v, name, 0, 10);
       case 'gap': case 'pad': return num(v, name, 0, 32);
@@ -626,7 +627,7 @@
       if (typeof value !== 'string' || node.children.indexOf(value) < 0) { return null; }
       node.selected = value;
     }
-    if ((eventName === 'key' || eventName === 'frame' || eventName === 'mouse' || eventName === 'wheel' || eventName === 'resize' || eventName === 'glerror' || eventName === 'caret' || eventName === 'ref') && value === undefined) { return null; } // these always carry a value
+    if ((eventName === 'key' || eventName === 'frame' || eventName === 'mouse' || eventName === 'look' || eventName === 'wheel' || eventName === 'resize' || eventName === 'glerror' || eventName === 'caret' || eventName === 'ref') && value === undefined) { return null; } // these always carry a value
     var ev = { v: VERSION, event: eventName, id: winId, node: nodeId };
     if (value !== undefined) {
       if (node.kind === 'tree' && (eventName === 'select' || eventName === 'toggle')) {
@@ -659,6 +660,11 @@
         if (!isFinite(mx) || !isFinite(my)) { return null; }
         var button = Number.isInteger(value.button) && value.button >= 0 && value.button <= 4 ? value.button : 0;
         ev.value = { kind: kind, x: Math.min(node.width, Math.max(0, mx)), y: Math.min(node.height, Math.max(0, my)), button: button };
+      } else if (eventName === 'look') {
+        // {dx, dy, buttons}: pointer movement while locked and the buttons held (1 left, 2 right, 4 middle)
+        var ldx = Math.round(Number(value && value.dx)), ldy = Math.round(Number(value && value.dy)), held = Number(value && value.buttons);
+        if (!isFinite(ldx) || !isFinite(ldy)) { return null; }
+        ev.value = { dx: Math.max(-10000, Math.min(10000, ldx)), dy: Math.max(-10000, Math.min(10000, ldy)), buttons: Number.isInteger(held) ? held & 7 : 0 };
       } else if (eventName === 'wheel') {
         // {x, y, dy}: the pointer inside the canvas and the wheel's scroll (browser units, clamped to -1000..1000; 0 is refused)
         var wx = Math.round(Number(value.x)), wy = Math.round(Number(value.y)), dy = Number(value.dy);

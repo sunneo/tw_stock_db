@@ -34,6 +34,10 @@
       var move = name === 'mouse' && /"kind":"move"/.test(line);
       if (name === 'frame' || name === 'caret') { for (var i = q.length - 1; i >= 0; i--) { if (q[i].name === name && (name === 'frame' || q[i].node === nodeOf(line))) { q.splice(i, 1); } } }
       else if (move && q.length && q[q.length - 1].move) { q.pop(); }
+      else if (name === 'look' && q.length && q[q.length - 1].name === 'look') {
+        var was = JSON.parse(q[q.length - 1].line), now = JSON.parse(line);
+        if (was.node === now.node && was.value.buttons === now.value.buttons) { now.value.dx += was.value.dx; now.value.dy += was.value.dy; line = JSON.stringify(now); q.pop(); }
+      }
       q.push({ name: name, line: line, move: move, node: name === 'caret' ? nodeOf(line) : null });
       if (q.length > QUEUE_MAX) { q.shift(); }
       var w = waiters[winId];

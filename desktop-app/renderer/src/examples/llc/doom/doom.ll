@@ -1,5 +1,5 @@
 ; fa-llc: clang
-; fa-llc-assets: https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/doom/
+; fa-llc-assets: https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/doom-2/
 ; fa-llc-args: -iwad game/freedoom1.wad
 ; fa-llc-out: doom.wasm
 ; Doom（doomgeneric，GPL-2.0）的啟動檔：本檔不含 Doom 的程式碼，只有上面的標記。

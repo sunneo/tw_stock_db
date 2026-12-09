@@ -170,6 +170,7 @@
   // them, so any palette (light or dark) keeps the same look. Spacing is 4/8/12/16, text sizes are em steps of --gui-fs, radius is --gui-radius.
   // role="..." on a node picks a named look (toolbar, sidebar, statusbar, card, panel, heading, title, muted, primary, danger, ...).
   var GUI_CSS = [
+    '.gui-canvas:focus{outline:2px solid var(--gui-accent);outline-offset:-2px}',
     '.gui-window{--gui-bg:#ffffff;--gui-fg:#1f2328;--gui-accent:#2563eb;--gui-danger:#dc2626;--gui-muted:#6b7280;--gui-on-accent:#ffffff;',
     '--gui-radius:6px;--gui-fs:14px;--gui-s1:4px;--gui-s2:8px;--gui-s3:12px;--gui-s4:16px;',
     '--gui-surface:color-mix(in srgb,var(--gui-fg) 4%,var(--gui-bg));--gui-surface2:color-mix(in srgb,var(--gui-fg) 9%,var(--gui-bg));',
@@ -995,11 +996,46 @@
         }
         if (n.gl) { paintGl(el, n, function (msg) { onEvent('glerror', n.id, msg); }, opts && opts.extern ? function (name) { return opts.extern(n.id, name); } : null); }
         else { paintFrame(el.getContext('2d'), n.frame || [], el.width, el.height, function (name) { return opts && opts.image ? opts.image(n.id, name) : null; }, !!n.transparent); }
+        // a focused canvas keeps Tab and Alt (the browser would move the focus away), and releases the keys still held when the focus leaves
+        var heldKeys = {};
+        var locked = function () { return !!n.grab && doc.pointerLockElement === el; };
         on('keydown', function (e) {
-          if (GAME_KEYS.indexOf(e.key) >= 0) { e.preventDefault(); }
+          if (e.code === 'ControlRight' && locked()) { e.preventDefault(); doc.exitPointerLock(); return; }
+          if (GAME_KEYS.indexOf(e.key) >= 0 || e.key === 'Tab' || e.key === 'Alt') { e.preventDefault(); }
+          heldKeys[e.key] = true;
           onEvent('key', n.id, { key: e.key, down: true });
         });
-        on('keyup', function (e) { onEvent('key', n.id, { key: e.key, down: false }); });
+        on('keyup', function (e) {
+          if (e.key === 'Alt') { e.preventDefault(); }
+          if (!heldKeys[e.key]) { return; }
+          delete heldKeys[e.key];
+          onEvent('key', n.id, { key: e.key, down: false });
+        });
+        el.addEventListener('blur', function () {
+          Object.keys(heldKeys).forEach(function (k) { onEvent('key', n.id, { key: k, down: false }); });
+          heldKeys = {};
+        });
+        if (n.grab) {
+          el.title = '點一下鎖定滑鼠；按右 Ctrl 釋放';
+          var look = function (e, dx, dy) { onEvent('look', n.id, { dx: dx, dy: dy, buttons: e.buttons || 0 }); };
+          el.addEventListener('mousedown', function (e) {
+            if (e.preventDefault) { e.preventDefault(); }
+            if (el.focus) { el.focus(); }
+            if (locked()) { look(e, 0, 0); return; }
+            // the click that takes the pointer is not passed on (it would fire a shot)
+            if (el.requestPointerLock) { try { var p = el.requestPointerLock(); if (p && p.catch) { p.catch(function () { /* refused: the next click tries again */ }); } } catch (err) { /* no pointer lock here */ } }
+          });
+          el.addEventListener('mouseup', function (e) { if (locked()) { look(e, 0, 0); } });
+          el.addEventListener('mousemove', function (e) { if (locked()) { look(e, e.movementX || 0, e.movementY || 0); } });
+          el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+          var wasLocked = false;
+          var onLock = function () {
+            if (wasLocked && !locked()) { onEvent('look', n.id, { dx: 0, dy: 0, buttons: 0 }); }
+            wasLocked = locked();
+            if (!wasLocked && el.isConnected === false) { doc.removeEventListener('pointerlockchange', onLock); }
+          };
+          if (doc.addEventListener) { doc.addEventListener('pointerlockchange', onLock); }
+        }
         // the pointer, in canvas pixels (the canvas may be drawn smaller than its size)
         function pointer(kind) {
           return function (e) {

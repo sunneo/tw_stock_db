@@ -781,6 +781,8 @@
         // ---- Doom 等 clang 路線程式的畫面與鍵盤（wasm 的 env 匯入 fa_dg_*；平台層見 examples/llc/doom 的說明）。
         // 一幀：像素（0xAARRGGBB）→ PNG → GUI 的 image（太大就分片）→ draw 一張圖。按鍵：GUI 的 key 事件 → doom 鍵碼（按下＝bit 8）。
         let dgWin = null; const dgKeys = [];
+        // 滑鼠：程式呼叫過 fa_dg_mouse 才鎖定滑鼠（舊的 Doom 資產不呼叫）。pressed 記住兩次讀取之間按過的鍵，點很快也不會漏。
+        const dgMouse = { wanted: false, dx: 0, dy: 0, buttons: 0, pressed: 0, sent: 0, dirty: false };
         const DG_KEYS = { ArrowUp: 0xad, ArrowDown: 0xaf, ArrowLeft: 0xac, ArrowRight: 0xae, Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Control: 0xa3, ' ': 0xa2, Shift: 0xb6, Alt: 0xb8 };
         let dgAudio = null;
         // 音樂（doomgeneric_music_fa.c）：歌曲（MIDI）交給 o.renderMidi(bytes) 離線渲染成 s16 PCM（由 app 提供：用 app 的 MIDI 合成器），再排進串流 doom-music；循環時靠計時器補排。
@@ -793,17 +795,21 @@
             if (dgWin) return dgWin;
             const id = 'dg' + (++winSeq) + '_' + Math.random().toString(36).slice(2, 6), nid = 'c' + (++nodeSeq);
             await gui('open', { id, title: 'Doom', width: Math.min(1200, w + 24) });
-            await gui('add', { id, parent: 'root', node: { id: nid, kind: 'canvas', width: w, height: h, fps: 0, fit: true } });
+            await gui('add', { id, parent: 'root', node: { id: nid, kind: 'canvas', width: w, height: h, fps: 0, fit: true, grab: dgMouse.wanted } });
+            if (dgMouse.wanted) await gui('add', { id, parent: 'root', node: { id: 'h' + (++nodeSeq), kind: 'label', text: '點畫面鎖定滑鼠（左鍵開火）；按右 Ctrl 釋放' } });
             dgWin = { id, nid, w, h, gone: false }; return dgWin;
         }
         Object.assign(impls, {
             fa_dg_present: async (ctx, ptr, w, h) => {
-                const d = await dgOpen(w, h), dv = ctx.dv(), n = w * h, rgba = new Uint8Array(n * 4);
-                for (let i = 0; i < n; i++) { const p = dv.getUint32(ptr + 4 * i, true), q = 4 * i; rgba[q] = (p >>> 16) & 255; rgba[q + 1] = (p >>> 8) & 255; rgba[q + 2] = p & 255; rgba[q + 3] = 255; }
-                const b64 = bytesToBase64(await encodePngRgba(rgba, w, h));
-                if (b64.length <= 65536) await gui('image', { id: d.id, node: d.nid, name: 'frame', data: 'data:image/png;base64,' + b64 });
-                else { const chunks = []; for (let o = 0; o < b64.length; o += 65536) chunks.push(b64.slice(o, o + 65536)); for (let k = 0; k < chunks.length; k++) await gui('image', { id: d.id, node: d.nid, name: 'frame', mime: 'png', parts: chunks.length, part: k, chunk: chunks[k] }); }
-                await gui('draw', { id: d.id, node: d.nid, ops: [['image', 'frame', 0, 0, w, h]] });
+                // 使用者關掉視窗後的下一幀：和按鍵那邊一樣以 0 結束，不是錯誤
+                try {
+                    const d = await dgOpen(w, h), dv = ctx.dv(), n = w * h, rgba = new Uint8Array(n * 4);
+                    for (let i = 0; i < n; i++) { const p = dv.getUint32(ptr + 4 * i, true), q = 4 * i; rgba[q] = (p >>> 16) & 255; rgba[q + 1] = (p >>> 8) & 255; rgba[q + 2] = p & 255; rgba[q + 3] = 255; }
+                    const b64 = bytesToBase64(await encodePngRgba(rgba, w, h));
+                    if (b64.length <= 65536) await gui('image', { id: d.id, node: d.nid, name: 'frame', data: 'data:image/png;base64,' + b64 });
+                    else { const chunks = []; for (let o = 0; o < b64.length; o += 65536) chunks.push(b64.slice(o, o + 65536)); for (let k = 0; k < chunks.length; k++) await gui('image', { id: d.id, node: d.nid, name: 'frame', mime: 'png', parts: chunks.length, part: k, chunk: chunks[k] }); }
+                    await gui('draw', { id: d.id, node: d.nid, ops: [['image', 'frame', 0, 0, w, h]] });
+                } catch (e) { if (/is not open/.test(String(e && e.message))) throw { wasiExit: 0 }; throw e; }
             },
             fa_dg_next_key: async () => {
                 if (!dgWin) return -1;
@@ -812,6 +818,7 @@
                         const ev = await gui('wait', { id: dgWin.id, timeout: 0 });
                         if (!ev) break;
                         if (ev.event === 'close') { dgWin.gone = true; throw { wasiExit: 0 }; }   // 使用者關掉視窗：程式以 0 結束
+                        if (ev.event === 'look' && ev.value) { dgMouse.dx += ev.value.dx; dgMouse.dy += ev.value.dy; dgMouse.buttons = ev.value.buttons; dgMouse.pressed |= ev.value.buttons; dgMouse.dirty = true; }
                         if (ev.event === 'key' && ev.value) {
                             const key = String(ev.value.key), code = DG_KEYS[key] !== undefined ? DG_KEYS[key] : (/^[a-zA-Z0-9]$/.test(key) ? key.toLowerCase().charCodeAt(0) : null);
                             if (code !== null) dgKeys.push(((ev.value.down ? 1 : 0) << 8) | code);
@@ -820,6 +827,15 @@
                     if (!dgKeys.length) await sleep(0);
                 }
                 return dgKeys.length ? dgKeys.shift() : -1;
+            },
+            // 上次之後的滑鼠位移寫到兩個 int，回傳按住的按鈕（1 左、2 右、4 中）；沒有變化回 -1
+            fa_dg_mouse: (ctx, pdx, pdy) => {
+                dgMouse.wanted = true;
+                const now = dgMouse.buttons | dgMouse.pressed;
+                if (!dgMouse.dirty && now === dgMouse.sent) return -1;
+                const dv = ctx.dv(); dv.setInt32(pdx, dgMouse.dx, true); dv.setInt32(pdy, dgMouse.dy, true);
+                dgMouse.dx = 0; dgMouse.dy = 0; dgMouse.pressed = 0; dgMouse.dirty = false; dgMouse.sent = now;
+                return now;
             },
             fa_dg_sleep_ms: async (ctx, ms) => { await sleep(Math.min(Math.max(0, ms | 0), 4)); },
             // 音效（doomgeneric_sound_fa.c）：開一條 PCM 串流，之後每段混好的 s16 立體聲直接排進去
@@ -877,6 +893,7 @@
         });
         sigs.fa_dg_present = { params: ['ptr', 'i32', 'i32'], ret: 'void', async: true };
         sigs.fa_dg_next_key = { params: [], ret: 'i32', async: true };
+        sigs.fa_dg_mouse = { params: ['ptr', 'ptr'], ret: 'i32' };
         sigs.fa_dg_sleep_ms = { params: ['i32'], ret: 'void', async: true };
         sigs.fa_dg_audio_open = { params: ['i32', 'i32'], ret: 'void', async: true };
         sigs.fa_dg_audio_push = { params: ['ptr', 'i32'], ret: 'void', async: true };

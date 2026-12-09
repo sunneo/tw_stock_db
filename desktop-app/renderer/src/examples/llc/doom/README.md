@@ -6,7 +6,7 @@
 本資料夾只有**啟動檔** `doom.ll`（自寫，不含 Doom 的程式碼）。它開頭的註解是標記：
 
     ; fa-llc: clang                              ← lli 改走 clang 路線（小編譯器不支援 phi 等，吃不下 Doom）
-    ; fa-llc-assets: https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/doom/
+    ; fa-llc-assets: https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/doom-2/
     ; fa-llc-args: -iwad game/freedoom1.wad      ← 程式參數（以本資料夾為基準）
     ; fa-llc-out: doom.wasm
 
@@ -16,7 +16,7 @@
    - `src/*.ll`：doomgeneric 用 `clang --target=wasm32-wasip1 -S -emit-llvm` 逐檔產生的 IR（83 個檔）。
    - `game/freedoom1.wad`：Freedoom 0.13.0 的遊戲資料（不附原版 WAD）。
 2. 用 wasm clang 把 `src/*.ll` 連結成 `build/doom.wasm`（第二次起用快取，資產變了會重編）。
-3. 用 `runHost` 執行；畫面每幀送到 GUI 視窗，鍵盤經 GUI 事件送進遊戲（方向鍵、Enter、Esc、Ctrl＝開火、空白＝開門、Shift＝跑）。
+3. 用 `runHost` 執行；畫面每幀送到 GUI 視窗，鍵盤經 GUI 事件送進遊戲（方向鍵、Enter、Esc、Ctrl＝開火、空白＝開門、Shift＝跑）。先點一下畫面讓鍵盤進遊戲（Tab＝地圖）；滑鼠：點畫面鎖定，左右＝轉向、左鍵＝開火、右鍵＝橫移、中鍵＝前進，按右 Ctrl 釋放（瀏覽器的 Esc 也會釋放）。
 
 聲音：
 - **音效**：自寫的音效模組（不用 SDL_mixer）把 WAD 的 DS 音效混成 22050 Hz 立體聲，經音訊串流（`stream_open`／`stream_queue`）播出。
@@ -36,5 +36,5 @@
 
 - 沒有實際在 app GUI 裡跑過（只在 Node 用同一段程式驗證到標題畫面）。
 - 第一次執行需要 clang 套件（約 27 MB，見 `renderer/src/floating-assistant.js` 的 `_clangBase`）加上 Doom 資產（約 16 MB）。
-- 資產已上傳到 `wspi-wasm-assets` 的 `main` 分支 `doom/` 路徑（提交 `7a50febc44ba6f2225ecd3c3bb0075ded62b1d72`），內容與 `ai-temp/doom-assets/upload/doom` 相同。
+- 資產在 `wspi-wasm-assets` 的 `main` 分支 `doom-2/`（含滑鼠支援），內容與 `ai-temp/doom-assets/upload/doom` 相同。舊的 `doom/` 保留給還沒更新的版本。
 - 執行的速度與幀率未在瀏覽器量測。
