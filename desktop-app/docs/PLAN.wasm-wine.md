@@ -306,9 +306,11 @@
 - **結果：成功。** `ldd` 顯示 `libc.so.6 => /home/user/g2-glibc/lib/libc.so.6`，PE32 hello 印出 `hello from wine32`。**未改善**：退出碼仍為 0（見上）。
 - 不需要 patchelf；沒有安裝任何套件。
 
-### 里程碑 3／4（未開始）
+### 里程碑 3／4（2026-12-09 worker）
 
-- 下一步：wineserver 在我們的 linux_abi 上啟動（需要 socket、共享記憶體與 fork 行為的支援）；wineprefix 預先建好後放進客體檔案系統。
+- 里程碑 3 達成（`e4887bd3c`）：wineserver 在 linux_abi 上接受連線。
+- 里程碑 4 進行中。已修：ET_DYN 主程式基底（`aac165454`，`samples/pie`）、readlink `/proc/self/exe`（`6c13e21a7`）、解譯器 66 3D（`009787105`）。wine 現在載入 ntdll.so 並進入 `__wine_main`。
+- 停在：wine 的地址空間探測（mmap 非固定 hint 被忽略，客體 RAM 只有 32 MiB）→ exit 1。下一步見 `docs/HANDOFF-wasm-wine.md` §3 第 3 項。
 
 ### CPU 需求（Wine 與 glibc 會用到的）
 
