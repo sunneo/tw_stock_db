@@ -29,7 +29,8 @@ Commit 紀錄（branch `desktop-app`）：
 
 ## 3. 待辦（依序）
 
-1. **退出碼遺失的定位（下一步，第一項）。** 現象：`hello.exe` main 回 7，`wine` 回 0；`cmd /c "exit 5"` 也回 0。已知：`WINEDEBUG=+relay` 顯示 `msvcrt.exit(7)` → `KERNEL32.ExitProcess(7)` 確實呼叫，但之後沒有帶 7 的 `NtTerminateProcess`；Unix 側最後的 `exit_group(0)` 來自執行 hello 的行程（strace）。ntdll 的 `abort_process`／`exit_process` 會保留非零值（`get_unix_exit_code`）。下一步：在 WSL 原生用 `WINEDEBUG=+relay,+process` 對照，確認 `ExitProcess` 之後 `RtlExitUserProcess`／`NtTerminateProcess` 實際傳入的值，找出在哪一層被改成 0。
+1. **【已解決，2026-12-09，worker 重測】退出碼並沒有遺失，是測試腳本的假象。** 自編 wine 的實際行為：`hello.exe`（main 回 7）→ 退出碼 7；`cmd /c "exit 5"` → 5；mingw 的 `ExitProcess(5)` 測試 exe → 5；`main` 回 7 的 exe → 7；多次重跑一致。原因：凡是「`wine ...; echo $?`」或 `sh` 腳本最後一行是 `echo`，`$?` 取到的是 echo 的 0。正確的取法：`wine ...` 放在腳本最後一行，或在同一行 `wine ...; rc=$?; echo rc=$rc`（不要把 echo 放在 wine 之後而拿外層 `$?`）。relay 也顯示 `msvcrt.exit(7)` → `ExitProcess(7)` 正確。下方舊的觀察（strace 的 exit_group(0)、relay 缺 NtTerminateProcess）作廢，不要再依它追查。里程碑 3 以這個結論為準。
+   - 舊紀錄（保留以便對照，已作廢）：現象：`hello.exe` main 回 7，`wine` 回 0；`cmd /c "exit 5"` 也回 0。已知：`WINEDEBUG=+relay` 顯示 `msvcrt.exit(7)` → `KERNEL32.ExitProcess(7)` 確實呼叫，但之後沒有帶 7 的 `NtTerminateProcess`；Unix 側最後的 `exit_group(0)` 來自執行 hello 的行程（strace）。ntdll 的 `abort_process`／`exit_process` 會保留非零值（`get_unix_exit_code`）。下一步：在 WSL 原生用 `WINEDEBUG=+relay,+process` 對照，確認 `ExitProcess` 之後 `RtlExitUserProcess`／`NtTerminateProcess` 實際傳入的值，找出在哪一層被改成 0。
 2. **里程碑 3：wineserver 在我們的 linux_abi 上起來並接受連線。** 需要：wineprefix 預先建好放進客體檔案系統；socket、共享記憶體（或替代）、fork 行為的支援；逐一找缺的 syscall／指令並補，每個可驗證的進展就 commit。
 3. **里程碑 4：wine 在我們的 ABI 上跑 hello。**
 4. **G5：GUI**（之後才做）。
