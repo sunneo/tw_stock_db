@@ -1,0 +1,111 @@
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -345,10 +345,40 @@
+ /* build a path to a binary and exec it */
+ static int build_path_and_exec( pid_t *pid, const char *dir, const char *name, char **argv )
+ {
+-    int ret;
++    /* wine-glibc-linux_abi patch: posix_spawn 在我們的 ABI 上（clone(CLONE_VM|CLONE_VFORK)）不支援，
++       改用 fork＋execve；exec 失敗的 errno 透過 CLOEXEC 管線回報給父行程。 */
++    int ret, fds[2], err = 0;
++    ssize_t n;
+ 
+     argv[0] = build_path( dir, name );
+-    ret = posix_spawn( pid, argv[0], NULL, NULL, argv, environ );
++    if (pipe2( fds, O_CLOEXEC ) == -1) { ret = errno; free( argv[0] ); return ret; }
++    *pid = fork();
++    if (*pid == -1)
++    {
++        ret = errno;
++        close( fds[0] );
++        close( fds[1] );
++        free( argv[0] );
++        return ret;
++    }
++    if (*pid == 0)
++    {
++        close( fds[0] );
++        execve( argv[0], argv, environ );
++        err = errno;
++        n = write( fds[1], &err, sizeof(err) );
++        (void)n;
++        _exit( 127 );
++    }
++    close( fds[1] );
++    ret = 0;
++    n = read( fds[0], &err, sizeof(err) );
++    if (n == (ssize_t)sizeof(err))
++    {
++        ret = err;
++        waitpid( *pid, NULL, 0 );
++    }
++    close( fds[0] );
+     free( argv[0] );
+     return ret;
+ }
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -177,7 +177,7 @@
+ static struct file_view *arm64ec_view;
+ 
+ ULONG_PTR user_space_wow_limit = 0;
+-struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
++struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x00f00000;
+ 
+ /* TEB allocation blocks */
+ static void *teb_block;
+--- a/dlls/ntdll/thread.c
++++ b/dlls/ntdll/thread.c
+@@ -36,7 +36,7 @@
+ WINE_DECLARE_DEBUG_CHANNEL(pid);
+ WINE_DECLARE_DEBUG_CHANNEL(timestamp);
+ 
+-struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
++struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x00f00000;
+ 
+ struct debug_info
+ {
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -40,7 +40,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(process);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x00f00000;
+ 
+ typedef struct
+ {
+--- a/dlls/kernel32/sync.c
++++ b/dlls/kernel32/sync.c
+@@ -41,7 +41,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x00f00000;
+ 
+ 
+ static void get_create_object_attributes( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *nameW,
+--- a/dlls/kernelbase/sync.c
++++ b/dlls/kernelbase/sync.c
+@@ -40,7 +40,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+ 
+-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
++static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x00f00000;
+ 
+ /* check if current version is NT or Win95 */
+ static inline BOOL is_version_nt(void)
+--- a/dlls/ntoskrnl.exe/instr.c
++++ b/dlls/ntoskrnl.exe/instr.c
+@@ -496,7 +496,7 @@
+ #define SIB_BASE( sib, rex )    (((sib) & 7) | (((rex) & REX_B) ? 8 : 0))
+ 
+ /* keep in sync with dlls/ntdll/thread.c:thread_init */
+-static const BYTE *wine_user_shared_data = (BYTE *)0x7ffe0000;
++static const BYTE *wine_user_shared_data = (BYTE *)0x00f00000;
+ static const BYTE *user_shared_data      = (BYTE *)0xfffff78000000000;
+ 
+ static inline DWORD64 *get_int_reg( CONTEXT *context, int index )
