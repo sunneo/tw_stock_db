@@ -149019,7 +149019,10 @@ ${sourceTool.handlerScript}
     // 共用——兩處都要組出一模一樣的prompt文字，寫兩份容易漏改。
     _terminalPromptText(session) {
         if (session.pending != null) return '\x1b[90m> \x1b[0m'; // 語法還沒結束（引號/續行/heredoc/if…fi…）：跟一般shell一樣顯示PS2
-        return `\x1b[32m${session.cwd}\x1b[0m $ `;
+        // 預設 PS1：\u@\h:\w\$（家目錄 /work 縮成 ~），user@host 粗體綠、路徑粗體藍
+        const home = '/work'; const cwd = String(session.cwd || '/');
+        const shown = cwd === home ? '~' : (cwd.startsWith(home + '/') ? '~' + cwd.slice(home.length) : cwd);
+        return `\x1b[01;32muser@wasm\x1b[00m:\x1b[01;34m${shown}\x1b[00m$ `;
     }
 
     _writeTerminalPrompt(session) {
@@ -149386,51 +149389,208 @@ ${sourceTool.handlerScript}
     // `/`進入子目錄）；多個候選比照bash「先印出所有選項，同時補到
     // 候選共同的最長前綴」的行為，不用等第二次按Tab才列出來。
     async _handleTerminalTabComplete(session) {
-        if (session.cursorPos !== session.line.length) return;
-        const line = session.line;
-        const lastSpace = line.lastIndexOf(' ');
-        const isFirstWord = lastSpace === -1;
-        const partial = isFirstWord ? line : line.slice(lastSpace + 1);
-        let matches;
-        let dirPrefix = '';
-        if (isFirstWord) {
+        const line = session.line, pos = Math.max(0, Math.min(line.length, session.cursorPos));
+        const cx = this._terminalCompleteContext(line, pos);
+        const text = cx.text;
+        let names;   // [{name, isDir, isExec}]：name 是這個字（含路徑前綴）接在 typedDir 之後的檔名部分
+        let typedDir = '';
+        let namePrefix = text;
+        if (cx.cmdPos && !text.includes('/') && !text.startsWith('~')) {
             const candidates = [
-                ...TERMINAL_SHELL_BUILTINS,
-                ...TERMINAL_BUSYBOX_APPLETS,
-                ...Object.keys(this._terminalProgramBundles || {}),
-                ...Object.keys(SANDBOX_COMMAND_REGISTRY),
+                ...TERMINAL_SHELL_BUILTINS, ...TERMINAL_BUSYBOX_APPLETS, 'll', 'la', 'l',
+                ...Object.keys(this._terminalProgramBundles || {}), ...Object.keys(SANDBOX_COMMAND_REGISTRY),
             ];
-            matches = [...new Set(candidates.filter(c => c.startsWith(partial)))].sort();
+            names = [...new Set(candidates.filter((c) => c.startsWith(text)))].sort().map((name) => ({ name, isDir: false, isExec: true, cmd: true }));
         } else {
-            const slashIdx = partial.lastIndexOf('/');
-            const dirPart = slashIdx === -1 ? '' : partial.slice(0, slashIdx + 1);
-            const namePrefix = slashIdx === -1 ? partial : partial.slice(slashIdx + 1);
-            dirPrefix = dirPart;
-            let runtime;
-            try { runtime = await this._ensureBashWasmLoaded(); } catch (_) { return; }
-            const fsStore = await this._ensureTerminalFsStore(session, runtime);
-            const absDir = this._terminalResolvePath(session.cwd, dirPart || '.');
-            let entries;
-            try { entries = fsStore.readdirSync(absDir); } catch (_) { entries = []; }
-            matches = entries.filter(name => name.startsWith(namePrefix)).sort().map(name => dirPrefix + name);
+            const slash = text.lastIndexOf('/');
+            typedDir = slash === -1 ? '' : text.slice(0, slash + 1);
+            namePrefix = slash === -1 ? text : text.slice(slash + 1);
+            let dirForFs = typedDir;
+            if (dirForFs === '~' || dirForFs === '~/') dirForFs = '/work/';
+            else if (dirForFs.startsWith('~/')) dirForFs = '/work/' + dirForFs.slice(2);
+            else if (text === '~') { dirForFs = ''; typedDir = ''; namePrefix = '~'; }
+            const absDir = this._terminalResolvePath(session.cwd, dirForFs || '.');
+            let view;
+            try { await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded()); view = await this._terminalFsView(session, [absDir]); } catch (_) { return; }
+            let entries; try { entries = view.readdirSync(absDir); } catch (_) { entries = []; }
+            if (text === '~') { names = [{ name: '~', isDir: true, isExec: false }]; typedDir = ''; }
+            else {
+                const wantDot = namePrefix.startsWith('.');
+                names = entries.filter((n) => n.startsWith(namePrefix) && (wantDot || !n.startsWith('.'))).sort().map((name) => {
+                    const info = this._terminalEntryInfo(session, view, (absDir === '/' ? '' : absDir) + '/' + name) || { isDir: false, isExec: false };
+                    return { name, isDir: info.isDir, isExec: info.isExec };
+                });
+                if (cx.dirsOnly) names = names.filter((n) => n.isDir);
+            }
         }
-        if (!matches.length) return;
-        if (matches.length === 1) {
-            const completion = matches[0];
-            const remainder = completion.slice(partial.length);
-            session.line = line + remainder + (isFirstWord ? ' ' : '');
-            session.cursorPos = session.line.length;
+        if (!names.length) return;
+        const common = this._terminalLongestCommonPrefix(names.map((n) => n.name));
+        const single = names.length === 1 ? names[0] : null;
+        const advance = common.length > namePrefix.length || (single && single.name === common);
+        if (!advance) {
+            // 沒有可以再補的字：列出所有候選（目錄藍、可執行綠）
+            const items = names.map((n) => ({ plain: n.name + (n.isDir ? '/' : ''), shown: this._terminalPaint(n.name, n.cmd ? '' : this._terminalNameColor(n.name, n.isDir, n.isExec)) + (n.isDir ? '/' : '') }));
+            session.term.write('\r\n' + this._terminalFormatColumns(items, (session.term && session.term.cols) || 80) + '\r\n');
             this._redrawTerminalLine(session);
             return;
         }
-        session.term.write('\r\n' + matches.join('  '));
-        const commonPrefix = this._terminalLongestCommonPrefix(matches);
-        if (commonPrefix.length > partial.length) {
-            session.line = line + commonPrefix.slice(partial.length);
-            session.cursorPos = session.line.length;
-        }
-        session.term.write('\r\n');
+        let completed = typedDir + common;
+        let tail = line.slice(pos);
+        let suffix = '';
+        if (single) suffix = single.isDir ? '/' : (cx.quote || '') + (tail.startsWith(' ') ? '' : ' ');
+        const escaped = this._terminalEscapeWord(completed, cx.quote, cx.tilde);
+        const head = line.slice(0, cx.start) + (cx.quote || '');
+        session.line = head + escaped + suffix + tail;
+        session.cursorPos = (head + escaped + suffix).length;
         this._redrawTerminalLine(session);
+    }
+
+    // 游標前的這個字：起點、去掉引號與跳脫後的文字、是否在引號裡、是不是指令位置、這行的指令名稱
+    _terminalCompleteContext(line, pos) {
+        let quote = null, wordStart = -1, buf = '', cmdPos = true, cmdWord = '', afterRedirect = false;
+        const PREFIX_CMDS = new Set(['sudo', 'time', 'env', 'exec', 'nohup', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'xargs']);
+        const finish = () => {
+            if (wordStart < 0) return;
+            if (afterRedirect) afterRedirect = false;
+            else if (cmdPos) { if (PREFIX_CMDS.has(buf)) { /* 後面還是指令位置 */ } else { cmdPos = false; cmdWord = buf; } }
+            wordStart = -1; buf = '';
+        };
+        for (let i = 0; i < pos; i++) {
+            const c = line[i];
+            if (quote) {
+                if (c === quote) { quote = null; continue; }
+                if (quote === '"' && c === '\\' && i + 1 < pos) { buf += line[++i]; continue; }
+                buf += c; continue;
+            }
+            if (c === '\\') { if (wordStart < 0) wordStart = i; if (i + 1 < pos) buf += line[++i]; continue; }
+            if (c === "'" || c === '"') { if (wordStart < 0) wordStart = i; quote = c; continue; }
+            if (/\s/.test(c)) { finish(); continue; }
+            if (c === '|' || c === ';' || c === '&' || c === '(' || c === '`') { finish(); cmdPos = true; cmdWord = ''; afterRedirect = false; continue; }
+            if (c === '<' || c === '>') { finish(); afterRedirect = true; continue; }
+            if (wordStart < 0) wordStart = i;
+            buf += c;
+        }
+        const start = wordStart < 0 ? pos : wordStart;
+        return { start, text: buf, quote, cmdPos: cmdPos && !afterRedirect, dirsOnly: !cmdPos && /^(cd|pushd|rmdir)$/.test(cmdWord), tilde: buf.startsWith('~') };
+    }
+
+    // 補進命令列的字：不在引號裡時，特殊字元前面加反斜線（開頭的 ~ 保留給家目錄）
+    _terminalEscapeWord(t, quote) {
+        if (quote === "'") return t.replace(/'/g, "'\\''");
+        if (quote === '"') return t.replace(/(["$`\\])/g, '\\$1');
+        return t.replace(/[^A-Za-z0-9_\-.\/~:@%+,=\u0080-\uffff]/g, '\\$&');
+    }
+
+    // 檔名顏色（同 Ubuntu 的 dircolors 預設）：目錄粗體藍、可執行粗體綠、壓縮檔紅、圖片影音洋紅
+    _terminalNameColor(name, isDir, isExec) {
+        if (isDir) return '01;34';
+        if (isExec) return '01;32';
+        if (/\.(tar|tgz|gz|bz2|xz|zip|7z|rar|zst|lz4|deb|rpm|jar)$/i.test(name)) return '01;31';
+        if (/\.(jpe?g|png|gif|bmp|svg|webp|ico|mp3|wav|ogg|flac|mid|midi|mp4|mkv|webm|avi|mov)$/i.test(name)) return '01;35';
+        return '';
+    }
+    _terminalPaint(name, color) { return color ? `\x1b[${color}m${name}\x1b[0m` : name; }
+    _terminalDispWidth(str) {
+        let w = 0;
+        for (const ch of String(str)) {
+            const c = ch.codePointAt(0);
+            w += (c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || c >= 0x20000)) ? 2 : 1;
+        }
+        return w;
+    }
+    // 一個檔案的資訊。可執行＝chmod +x 標過的、檔案模式有 x 位、或 /bin /usr/bin 裡的指令
+    _terminalEntryInfo(session, view, abs) {
+        let st; try { st = view.statSync(abs); } catch (_) { return null; }
+        const isDir = this._terminalIsDir(view, abs);
+        const mode = (st && st.mode) || 0;
+        const isExec = !isDir && !!((session.execMarks && session.execMarks.has(abs)) || (mode & 0o111) || /^\/(usr\/)?bin\//.test(abs));
+        return { isDir, isExec, mode, size: (st && st.size) || 0, mtime: (st && (st.mtimeMs || (st.mtime && +st.mtime))) || 0 };
+    }
+    // 由上往下、由左往右排成欄（同 ls 在終端機的排法）。items: [{plain, shown}]
+    _terminalFormatColumns(items, width) {
+        if (!items.length) return '';
+        const w = items.map((i) => this._terminalDispWidth(i.plain));
+        let best = 1, colW = [Math.max(...w)];
+        for (let c = Math.min(items.length, Math.max(1, Math.floor(width / 3))); c >= 1; c--) {
+            const rows = Math.ceil(items.length / c), cw = [];
+            for (let k = 0; k < c; k++) { let m = 0; for (let r = 0; r < rows; r++) { const idx = k * rows + r; if (idx < items.length) m = Math.max(m, w[idx]); } cw.push(m); }
+            if (cw.reduce((x, y) => x + y, 0) + 2 * (c - 1) <= width) { best = c; colW = cw; break; }
+        }
+        const rows = Math.ceil(items.length / best), out = [];
+        for (let r = 0; r < rows; r++) {
+            let ln = '';
+            for (let k = 0; k < best; k++) {
+                const idx = k * rows + r; if (idx >= items.length) break;
+                const last = (k + 1) * rows + r >= items.length;
+                ln += items[idx].shown + (last ? '' : ' '.repeat(colW[k] - w[idx] + 2));
+            }
+            out.push(ln);
+        }
+        return out.join('\r\n');
+    }
+    // ls：上色、-a -A -l -F -1 -C -h -d -p。其他旗標（-R -t -S -r…）回傳 false，交給 busybox（不上色）。
+    async _terminalLs(session, argsText) {
+        if (this._terminalHasShellOps(argsText)) return false;
+        const o = { a: false, A: false, l: false, F: false, one: false, C: false, h: false, d: false, p: false, color: true };
+        const paths = []; let endOpts = false;
+        for (const a of this._terminalTokenizeArgs(argsText)) {
+            if (!endOpts && a === '--') { endOpts = true; continue; }
+            if (!endOpts && a.startsWith('--')) {
+                if (/^--color(=(auto|always|tty|yes|force|if-tty))?$/.test(a)) o.color = true;
+                else if (/^--color=(never|no|none)$/.test(a)) o.color = false;
+                else if (a === '--all') o.a = true; else if (a === '--almost-all') o.A = true; else if (a === '--human-readable') o.h = true;
+                else return false;
+                continue;
+            }
+            if (!endOpts && a.length > 1 && a[0] === '-') {
+                for (const ch of a.slice(1)) { if (ch === '1') o.one = true; else if ('aAlFChdp'.includes(ch)) o[ch] = true; else return false; }
+                continue;
+            }
+            paths.push(a);
+        }
+        if (o.l) o.C = false;
+        const targets = paths.length ? paths : ['.'];
+        let view;
+        try { view = await this._terminalFsView(session, targets); } catch (_) { return false; }
+        const cols = (session.term && session.term.cols) || 80;
+        const plainOut = !!session.headless || !!session._capturing || o.one;
+        const paint = (n, info) => (o.color ? this._terminalPaint(n, this._terminalNameColor(n, info.isDir, info.isExec)) : n);
+        const mark = (info) => (o.F ? (info.isDir ? '/' : (info.isExec ? '*' : '')) : (o.p && info.isDir ? '/' : ''));
+        const sizeText = (n) => { if (!o.h) return String(n); if (n < 1024) return String(n); const u = 'KMGT'; let v = n, i = -1; do { v /= 1024; i++; } while (v >= 1024 && i < 3); return (v < 10 ? v.toFixed(1) : String(Math.round(v))) + u[i]; };
+        const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const dateText = (ms) => { const d = new Date(ms || Date.now()); return MON[d.getMonth()] + ' ' + String(d.getDate()).padStart(2, ' ') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+        const perm = (info) => (info.isDir ? 'd' : '-') + (info.isDir || info.isExec ? 'rwxr-xr-x' : 'rw-r--r--');
+        const render = (rows) => {   // rows: [{name, info}]
+            if (!rows.length) return '';
+            if (o.l) {
+                const sw = Math.max(...rows.map((r) => sizeText(r.info.size).length));
+                return rows.map((r) => perm(r.info) + ' 1 user user ' + sizeText(r.info.size).padStart(sw, ' ') + ' ' + dateText(r.info.mtime) + ' ' + paint(r.name, r.info) + mark(r.info)).join('\r\n');
+            }
+            if (plainOut) return rows.map((r) => paint(r.name, r.info) + mark(r.info)).join('\r\n');
+            return this._terminalFormatColumns(rows.map((r) => ({ plain: r.name + mark(r.info), shown: paint(r.name, r.info) + mark(r.info) })), cols);
+        };
+        const byName = (x, y) => { const a = x.name.replace(/^\./, '').toLowerCase(), b = y.name.replace(/^\./, '').toLowerCase(); return a < b ? -1 : a > b ? 1 : (x.name < y.name ? -1 : x.name > y.name ? 1 : 0); };
+        const files = [], dirs = []; let status = 0;
+        for (const t of targets) {
+            const abs = this._terminalResolvePath(session.cwd, t);
+            const info = this._terminalEntryInfo(session, view, abs);
+            if (!info) { session.term.write(`\x1b[31mls: ${t}: No such file or directory\x1b[0m\r\n`); status = 2; continue; }
+            if (info.isDir && !o.d) dirs.push({ t, abs }); else files.push({ name: t, info });
+        }
+        const blocks = [];
+        if (files.length) blocks.push(render(files.sort(byName)));
+        for (const d of dirs.sort((x, y) => byName({ name: x.t }, { name: y.t }))) {
+            let names; try { names = view.readdirSync(d.abs); } catch (_) { session.term.write(`\x1b[31mls: ${d.t}: cannot open directory\x1b[0m\r\n`); status = 2; continue; }
+            if (!(o.a || o.A)) names = names.filter((n) => !n.startsWith('.'));
+            names = names.slice(); if (o.a) names.push('.', '..');
+            const rows = names.map((name) => ({ name, info: this._terminalEntryInfo(session, view, name === '.' ? d.abs : name === '..' ? this._terminalResolvePath(d.abs, '..') : (d.abs === '/' ? '' : d.abs) + '/' + name) || { isDir: false, isExec: false, size: 0, mtime: 0 } })).sort(byName);
+            const body = render(rows);
+            blocks.push((targets.length > 1 ? d.t + ':' + (body ? '\r\n' : '') : '') + body);
+        }
+        const text = blocks.filter((b) => b !== '').join('\r\n\r\n');
+        if (text) session.term.write(text + '\r\n');
+        this._terminalSetExit(session, status);
+        return true;
     }
 
     _terminalLongestCommonPrefix(strings) {
@@ -150511,6 +150671,15 @@ ${sourceTool.handlerScript}
         const cmdName = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
         const restArgs = firstSpace === -1 ? '' : trimmed.slice(firstSpace + 1).trim();
 
+        if (cmdName === 'ls' || cmdName === 'll' || cmdName === 'la' || cmdName === 'l') {
+            // 同 Ubuntu 的 ~/.bashrc：ll='ls -alF'、la='ls -A'、l='ls -CF'；ls 自己上色
+            const flags = { ll: ' -alF', la: ' -A', l: ' -CF' }[cmdName] || '';
+            let done = false;
+            try { done = await this._terminalLs(session, flags + (restArgs ? ' ' + restArgs : '')); }
+            catch (err) { session.term.write(`\x1b[31m${String((err && err.message) || err)}\x1b[0m\r\n`); this._terminalSetExit(session, 2); return; }
+            if (done) return;
+            if (cmdName !== 'ls') { await this._runTerminalCommand(session, 'ls' + flags + (restArgs ? ' ' + restArgs : '')); return; }
+        }
         if (cmdName === 'clear') { session.term.clear(); return; }
         // tw_stock_db客製: 2026-09-18——嵌入對話的widget沒有「關閉視窗」這個
         // 概念（訊息本身還是對話歷史的一部分，不會被移除），exit改成標記
@@ -153995,11 +154164,13 @@ ${sourceTool.handlerScript}
         const orig = session.term.write.bind(session.term);
         let buf = '';
         session.term.write = (text) => { buf += String(text); return orig(text); };
+        session._capturing = (session._capturing || 0) + 1;
         let result;
         try {
             result = await fn();
         } finally {
             session.term.write = orig;
+            session._capturing--;
         }
         const hadError = /\x1b\[31m/.test(buf);
         const text = buf.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r\n/g, '\n');
