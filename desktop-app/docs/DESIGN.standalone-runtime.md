@@ -142,6 +142,93 @@ host = {
 
 ---
 
+### 3.2 網路傳輸介面（socket 提供者）
+
+現況（實測）：`linux_abi.js` 目前**沒有任何 socket、connect、poll、epoll、pipe 系統呼叫**（SYS 清單 grep 0 筆）。這些是 G3 第 3 批的範圍。本節先定介面，讓第 3 批有明確的接點。
+
+```text
+host.net = {
+  dns:     { resolve(name) -> Promise<string[]> },          // 解析由 host／轉接點做，見下
+  connect: (host, port, opts) -> Promise<Channel | errno>,  // 只提供位元組串流（TCP 語意）
+}
+Channel = {
+  read(maxBytes) -> Promise<Uint8Array | null>,             // null＝對端關閉
+  write(bytes) -> Promise<number>,
+  readable() -> boolean, writable() -> boolean,             // 供 poll／select 用
+  close(),
+}
+```
+
+**可替換的提供者（三種實作，同一介面）：**
+
+| 提供者 | 怎麼連 | 能做什麼 | 限制 |
+|---|---|---|---|
+| 瀏覽器 WebSocket 直連 | 客體的 `connect` 只能連到一個 WebSocket 端點（由 host 指定），端點代理到目標 | 連到自家服務 | 瀏覽器**不能開任意 TCP**，所以「直連」只對 WebSocket 服務端點有效，不能直接連任意主機 |
+| Cloudflare 轉接點 | 瀏覽器 ⇄ WebSocket ⇄ Cloudflare Worker ⇄（Workers 的 TCP 外連）⇄ 目標主機 | 任意 TCP 目標（依 Worker 的外連能力） | 只轉 TCP 位元組；UDP 不通；外連能力與配額需依當時文件查證 |
+| 測試假實作 | 記憶體內的管道或腳本化對端 | 單元測試、可重現的網路行為 | 不代表真實網路 |
+
+**DNS：** 客體的 resolver 本來會用 UDP 查 DNS，而瀏覽器與 Workers 都沒有 UDP。因此 DNS **不由客體發查詢**：由 host 或轉接點解析（例如轉接點代查，或以 DoH 查詢），客體的名稱解析經由 `host.net.dns` 取得位址。這是設計決定，不是實測結果。
+
+**TLS：** 由客體自己做（rootfs 內的 OpenSSL／glibc 負責），轉接點與 host **只轉位元組，不看內容**。隱含需求：客體需要亂數來源（`getrandom`、`/dev/urandom`），由 host 提供，未實作。
+
+**轉接點的認證、白名單與限制（轉接點必須具備的安全控制）：**
+- 認證：短效權杖，由 app 的工作階段發出；**權杖不放在 URL 查詢字串**（隱私規則），而是放在連線第一則訊息或標頭。
+- 白名單：每位使用者可連的 `host:port` 清單；預設拒絕。
+- 連線數限制：每個工作階段的同時連線數上限、每連線的位元組速率上限、閒置逾時。
+- 日誌：只記錄目標與位元組數，不記錄內容。
+
+**與 linux_abi 的對接（第 3 批）：**
+- `socket(AF_INET, SOCK_STREAM)`、`connect`、`sendto`／`recvfrom`、`poll`／`select` 映射到 `Channel`；`poll` 查 `readable()`／`writable()`。
+- 同步難題：客體在 Worker 內以同步方式執行系統呼叫，網路 I/O 卻是非同步的。橋接方式：SharedArrayBuffer 環形佇列＋`Atomics.wait`，網路 I/O 在主執行緒（或服務工作者）完成後喚醒客體。SharedArrayBuffer 需要跨來源隔離的標頭（COOP／COEP），這點要在 host 端確認。
+- `AF_UNIX`（X11 或 IPC 用）是本機通道，不經過 `host.net`，與第 3 批的 pipe 共用實作。
+
+### 3.3 顯示後端
+
+Wine 的輸出有兩條路，取捨如下：
+
+| 選項 | 做法 | 優點 | 缺點 |
+|---|---|---|---|
+| **A. X11 伺服器（JS 實作子集）** | 客體跑標準 Wine 的 X11 驅動（winex11），X 協定經 AF_UNIX 到 host；host 用 canvas 當 X 伺服器 | 沿用 Wine 上游驅動，不需改 Wine | 要實作 X 協定子集與多個擴充（RENDER、XFIXES、XInput2、RandR…）；依賴 AF_UNIX（第 3 批）；工作量最大 |
+| **B. wasm 專用 Wine 驅動** | 新增一個 Wine 驅動（仿 winex11 的結構），直接用 `host.window` 介面建立視窗、交付影格、拉取事件 | 路徑最短，沒有 X 協定；介面就是本文件的 host 介面 | 是 Wine 的本地修改，需要長期維護；與上游的差距要定期合併 |
+| **C. 只做影格（不跑 Wine 驅動）** | 只給純 Win32 程式的 GDI 位元影像用，host 收到像素後畫 canvas | 最小 | 只對不需要 Wine 的情況有效，不能跑 Wine 本體 |
+
+**建議：B 為第一條路（最快看到畫面），A 保留為之後的通用路徑。** 這是建議，取捨需使用者確認。
+
+**輸入與系統整合（host 必須提供）：**
+- 鍵盤與 **中文 IME 組字事件**：瀏覽器的 `compositionstart`／`compositionupdate`／`compositionend` 要對應到 Win32 的 `WM_IME_*` 訊息。組字文字要能送進 IME 上下文；這一點需要實際測試，尚未驗證。
+- 滑鼠：移動、按鍵、滾輪；指標鎖定（現有 `gui_render.js:1001`、`:1026`）。
+- 剪貼簿：瀏覽器剪貼簿 API 是**非同步**的，但 Win32 的 `GetClipboardData` 是同步呼叫。做法：貼上事件時預先取值放入快取，客體再同步讀取。
+- 檔案開啟／儲存對話框：`comdlg32` 是 Wine 本體的程式碼，可以跑；但選檔的實際 UI 要由 host 提供（瀏覽器的檔案選擇器），選到的檔案映射進掛載（見 §3.4）。
+- 字型：中文字型由 host 以唯讀掛載提供。**授權要逐一確認**：例如 Noto Sans TC 為 SIL OFL（需查證目前版本）；Windows 系統字型（如微軟正黑體）是微軟的，不可散布，只能由使用者自行提供。
+
+### 3.4 檔案掛載
+
+- 映射：`Z:` ＝ 客體的 `/`（Wine 預設）；`C:` ＝ 虛擬的 `drive_c` 目錄（Wine prefix，放在沙盒）；使用者選取的資料夾掛成另一個磁碟機（例如 `D:`），或掛在 `/mnt/user/<id>`。
+- 介面：沿用 `host.fs`（§3.1），每個掛載點帶能力旗標 `ro`／`rw`。
+- 寫回策略（建議，待決定）：
+  - 沙盒內（OPFS 或記憶體）的檔案：寫入即時生效，不需要確認。
+  - 使用者資料夾：檔案關閉時寫回（與 `linux_abi.js` 現有 close／exit 時寫回的行為一致），寫回前檢查 mtime，若外部已改動則不覆寫、回報衝突。
+  - 寫回的目標需要使用者在瀏覽器中授權一次（File System Access API 的目錄控制代碼），授權是使用者手勢，host 不可替使用者代為授權。
+- Notepad++ 之類會寫 `%APPDATA%` 設定檔的程式：寫進 `C:` 的沙盒，不寫回使用者資料夾，除非使用者明確要求。
+
+### 3.5 媒體裝置（麥克風、喇叭、攝影機）
+
+| 裝置 | host 介面 | 現有程式 | 備註 |
+|---|---|---|---|
+| 喇叭 | `host.audio.createContext`；客體的 DirectSound／winmm 寫入環形緩衝，host 以 AudioWorklet 播放 | `gui/audio_host.js`（已有 AudioContext 注入點） | 延遲與取樣率轉換要量測 |
+| 麥克風 | `host.media.microphone(opts) -> Channel`；`getUserMedia` 取得後經 worklet 寫入環形緩衝 | 無 | 需要使用者授權（瀏覽器權限提示），host 不可自動授權 |
+| 攝影機 | `host.media.camera(opts) -> frame source`；`getUserMedia` 影格轉成客體可讀的格式 | 無 | Windows 的攝影機 API（Media Foundation）很重，**需求依用例決定**，不在此先做 |
+
+這些都必須由使用者在瀏覽器中授權，且權限提示不可由 peer 或腳本代為點擊。
+
+### 3.6 其餘 host 介面（時間、中止、剪貼簿）
+
+- 時間：`host.clock`（§3）。Win32 的 `timeGetTime`、`QueryPerformanceCounter` 與 Linux 的 `clock_gettime` 都要映射到同一個時鐘。**關鍵決定：** 虛擬時間（依指令數前進，與協作式排程一致）還是真實時間。遊戲常用忙碌等待（busy-wait）判斷時間，純虛擬時間會讓它們卡住；純真實時間又讓慢速執行的結果不可重現。建議：時間讀取用真實時間，但測試模式用虛擬時間。
+- 中止：`host.abort`（§3）。
+- 剪貼簿：`host.clipboard`（§3），非同步，搭配 §3.3 的預取快取。
+
+---
+
 ## 4. 分階段搬遷計畫
 
 每一階段都**不改行為**（除非明講），而且有可獨立執行的驗證。
@@ -228,6 +315,123 @@ host = {
 6. **`gpu/gpu_core.js` 是 3 行的轉接檔**（`module.exports = require('../gpgpu/core/gpu_core.js')`，實測）。嵌入時 `resolveSrc` 會把它改指向 gpgpu；若 `GPGPU_VERSION` 為空（`embed-code-ui.js:14–22`，找不到 `js-gpgpu` 時），嵌入的會是這個轉接檔本身。**未驗證**這條路徑在沒有 gpgpu 時是否會壞掉；P5 前要確認。
 7. **剪貼簿**沒有現成實作；要新增，不是搬遷。
 8. **gpgpu 的 UMD 名稱**：`root.FaGpuCore` 與 `embed-code-ui.js` 的 `FA_GPU_CORE_SRC` 是同一個核心的兩種載入方式，拆包時要保持單一來源，避免兩份並存。
+
+---
+
+## 6. 圖形接線（GL／D3D→WebGL）
+
+圖形後端必須可替換：canvas 與 WebGL context 由 host 注入，核心不自己建立 canvas。
+
+```text
+host.graphics = {
+  canvas(w, h) -> HTMLCanvasElement | OffscreenCanvas,
+  webgl2(attrs) -> WebGL2RenderingContext | null,   // 由 host 建立，核心只拿到 context
+  present(frame) -> void,                            // 客體交付的影格
+}
+```
+
+### 6.1 分階段
+
+**(a) 軟體渲染模式（不需要 GL）**：先用引擎的軟體渲染路徑驗證輸入、聲音、時間與效能，不碰圖形後端。第一個可行的遊戲用例屬於這一階段（見 §7）。
+
+**(b) OpenGL 1.x 固定管線 → WebGL：兩條路比較**
+
+| 路線 | 做法 | 優點 | 缺點 |
+|---|---|---|---|
+| **B1. Mesa 軟體 GL 跑在 Wine 內** | 用 Mesa 的軟體光柵器（如 softpipe）在客體內渲染，影格交給 §6 的 `present` | 自主，不需要自寫 GL 轉譯，行為接近原生 | 純 CPU 渲染，慢；Mesa 本身要編進 rootfs（需要另外的建置與授權查證） |
+| **B2. 自寫 GL→WebGL 轉譯層** | 替換 Wine 的 `opengl32`／WGL 提供者為我們的 shim：客體把 GL 呼叫序列化成命令流，經共享記憶體交給 host，host 在主執行緒重播到 WebGL2 | 快，能用 GPU | 工作量大；固定管線要用 host 產生的 ES 3.0 萬用著色器模擬 |
+
+**介面（B2）：**
+- 誰提供 `opengl32`：Wine 的 `opengl32.dll` 與 WGL 由 **我們的 shim 取代**（在 Wine 的 GL 驅動層，仿 winex11 的 GLX 驅動位置），負責像素格式、`wglCreateContext`、`wglMakeCurrent`。
+- 命令流跨 wasm 邊界：客體側把命令（操作碼＋參數）寫入 SharedArrayBuffer 環形緩衝；大型資料（頂點、紋理）先複製進緩衝或另一塊共享區；host 在 `requestAnimationFrame` 時批次重播。跨邊界的成本要用 §6.3 的量測驗證。
+- WebGL 狀態對應：GL 的 `glEnable`、`glBlendFunc`、`glDepthFunc`、`glViewport`、`glScissor` 直接對應 WebGL2 的同名狀態；需要 host 端的影子狀態以避免重複設定。
+- 固定管線子集（第一版）：`glBegin`／`glEnd`（即時模式）、`glVertex`／`glColor`／`glTexCoord`、`glMatrixMode`／`glLoadIdentity`／`glFrustum`／`glOrtho`、`glTexImage2D`／`glBindTexture`、`glDrawArrays`／`glDrawElements`（GL 1.1 頂點陣列）、`glClear`、`glBlendFunc`、`glAlphaFunc`。**不含**：顯示列表（可在 host 端後補）、`glFog` 與多重紋理（列為第二版，需依用例決定）。
+- 紋理子集：RGBA8、RGB8、調色盤紋理（若用例需要）；mipmap 第一版不做，列入風險。
+
+**(c) D3D：最後**
+
+- Wine 的 wined3d 會把 D3D 轉成 OpenGL（需要 GL 3.x 以上的核心設定）。WebGL2 只對應到 GL ES 3.0 的功能，因此要評估能否只跑 D3D9 的固定功能子集。工作量很大，不在第一階段。
+- DXVK 把 D3D 轉成 Vulkan，瀏覽器沒有 Vulkan；要走 Vulkan→WebGPU 的翻譯層，技術上存在可能性，但未調查。列為可能性，不列為計畫。
+
+### 6.2 網路（UDP 需求）
+
+目前沒有需要 UDP 的用例。通用的 UDP 需求，目前無用例；若將來需要，應由轉接點做 WebSocket↔UDP 中繼，與 §3.2 的 TCP 轉接並列，不在第一版範圍。
+
+### 6.3 取得方式與量測
+
+- **遊戲檔**：必須是使用者自己擁有的副本。本文件**不散布、不下載**任何遊戲檔。掛載介面（§3.4）以「使用者自行提供」的形式接收檔案。
+- **效能量測方法（提案，尚未量測）**：
+  - 以固定場景（或遊戲的 timedemo 功能）跑固定幀數，量牆鐘時間與客體指令數，算出幀率與每秒指令數。
+  - JIT 與直譯器用同一場景比較，計算加速比。
+  - 量測要在瀏覽器內做，因 Node 與瀏覽器的 wasm 效能不同；Node 的數字只能當作相對比較。
+- **幀率目標（提案值，需以實測校正）**：
+  - 軟體渲染 640×480：目標 ≥ 15 fps（timedemo）。
+  - OpenGL 第一階段（B1，Mesa 軟體 GL）：目標 ≥ 5 fps，只確認功能正確。
+  - OpenGL 第二階段（B2，WebGL 轉譯）：目標 ≥ 30 fps 於 640×480。
+  - 這些數字是提案，不是已量到的結果。
+
+---
+
+## 7. 用例可行性
+
+每個用例列出：合法取得方式（可散布／使用者自備／自由授權）、卡點清單、與目前進度。**本文件不下載任何東西**；任何下載都需要使用者同意，並記錄 SHA-256。
+
+### 7.0 建議用例順序
+
+1. **notepad++**（純 GDI，驗證畫面與輸入）
+2. **Quake 共享版**（id 的第一章；散布條款需查證）：先軟體渲染，再 GLQuake（GL→WebGL 第一個目標）；之後 Quake II 試玩版（ref_gl）、Quake III Arena 試玩版（散布條款需查證）。授權最乾淨的備選：OpenArena（GPL）、AssaultCube、Sauerbraten（有 Windows 建置，OpenGL）。
+3. **Diablo 1 共享版**（DirectDraw 與效能）
+4. **D3D**：90 年代末的 D3D 試玩版（例如 Unreal Tournament 試玩版）。**是否能合法取得、檔案是否仍在，尚未查證，需先查證來源。**
+5. **LINE**：最後，屬重型用例，依 G3 與 G4 的實測結果決定。
+
+### 7.1 notepad++（第 1 順位）
+
+- **重要更正**：notepad++ 是 Windows 的 PE 程式，**不是 Linux ELF**。要在我們的堆疊上跑，必須先讓 **Wine 本體（G4）** 在 G2、G3 之上啟動。G4 目前未做，且 `PLAN.wasm-wine.md` 記載需使用者同意下載。因此它**不是**「G3 之後就能跑」的用例，而是 G4 之後的第一個用例。若要做成不經 Wine 的 Win32 直譯，那是另一個範圍，本文件不規劃。
+- 取得：notepad++ 為 GPL；**使用者自備**安裝檔或可攜版，我們不散布。
+- 卡點清單：
+  - 純 GDI 繪圖（`BitBlt`、`TextOut` 等）→ §3.3 的 wasm 驅動；
+  - 中文 IME 組字（`WM_IME_*`）→ §3.3；
+  - 檔案開啟／儲存對話框 → §3.3＋§3.4；
+  - 中文字型 → §3.3（host 提供）；
+  - 設定檔寫入 `%APPDATA%` → §3.4 的 `C:` 沙盒。
+- 進度：G4 未做。
+
+### 7.2 Quake 共享版與後續
+
+- 取得：Quake 第一章共享版的散布條款**需查證**（id 原始授權文字未核對）。Quake II、Quake III 試玩版同樣需查證。OpenArena（GPL）、Sauerbraten 為自由授權，可以作為備選。
+- 卡點清單：
+  - 軟體渲染：只需 §3.3 的影格輸出、§3.1 的輸入與 §3.6 的時間；
+  - GLQuake：§6.1(b) 的 B2 轉譯層（第一個 GL 目標）；
+  - 音效：§3.5 的喇叭；
+  - 時間：遊戲以時間函式推進，需要 §3.6 的決定。
+- 進度：未開始。
+
+### 7.3 Diablo 1 共享版
+
+- 取得：共享版的 `spawn.mpq` **需查證散布條款**（本文件只記錄 leader 的說法，未核對授權文字）。使用者自備為預設。
+- Diablo II：**不列為目標**。它沒有合法的共享版；已下架的試玩版取得與散布的合法性不明。
+- 卡點清單：
+  - DirectDraw（8 位元調色盤、全螢幕）→ 需要一個 ddraw 後端接 canvas（§3.3 的同類驅動，另加調色盤轉換）；
+  - DirectSound → §3.5 的 `audio_host`；
+  - 時間函式（`timeGetTime`、`QueryPerformanceCounter`）→ §3.6 的時間決定；
+  - 滑鼠 → §3.3 的指標與 Win32 訊息（Diablo 使用的輸入 API **未查證**）；
+  - JIT 效能是否足夠 → 用它當效能驗證目標（§6.3），排在 notepad++ 之後。
+- 進度：未開始。
+
+### 7.4 D3D 試玩版（第 4 順位）
+
+- 取得：**是否能合法取得、檔案是否仍在，尚未查證，需先查證來源。** 使用者自備為預設。
+- 卡點：§6.1(c) 的 D3D 路線；工作量最大。
+
+### 7.5 LINE（最後）
+
+- 取得：LINE 為商業軟體，**使用者自備**，我們不散布。
+- 卡點清單：
+  - 網路：TLS 與認證、WebSocket 轉接點（§3.2）；
+  - 通話：麥克風與攝影機（§3.5），攝影機 API 需求依實際實作而定；
+  - 圖形：Qt 或其他 UI 框架的繪製路徑，**未查證**；
+  - 其餘依 G3、G4 的實測結果，**不保證可行**。
+- 進度：未開始。
 
 ---
 
