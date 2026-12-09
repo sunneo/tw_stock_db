@@ -97,7 +97,7 @@ function embedPyExamples() {
     for (const n of fs.readdirSync(wineDir).sort()) {
         const p = path.join(wineDir, n);
         if (/\.elf$/.test(n)) out['linux32/' + n.replace(/\.elf$/, '') + '.b64'] = fs.readFileSync(p).toString('base64');
-        else if (/^(intcalc|strproc|sort)\.c$|^nolibc\.h$/.test(n)) out['linux32/' + n] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+        else if (/^(intcalc|strproc|sort|filecat|filecopy|mmapfill)\.c$|^nolibc\.h$/.test(n)) out['linux32/' + n] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
     }
     out['linux32/README.md'] = fs.readFileSync(path.join(resolveSrc(root, 'renderer/src/winewasm'), 'EXAMPLES.md'), 'utf8').replace(/\r\n/g, '\n');
     const a = src.indexOf('/* PYEXAMPLES-BEGIN */'), b = src.indexOf('/* PYEXAMPLES-END */');
