@@ -1069,12 +1069,23 @@
         if (off % PAGE !== 0) return -E.INVAL;
       }
       let start;
+      const MAP_FIXED_NOREPLACE = 0x100000;
       if (flags & 0x10) {                                // MAP_FIXED
         if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + n * PAGE > MMAP_BASE + state.mmapCap) return -E.NOMEM;
         start = (addr - MMAP_BASE) / PAGE;
       } else {
-        start = findFree(n);
-        if (start < 0) return -E.NOMEM;
+        // 提示位址（G4）：落在 mmap 區段內且整段空閒就照提示配置（Linux 的行為；wine 的 reserve_area
+        // 依賴這點）。MAP_FIXED_NOREPLACE 不接受別處：提示不可用就回 -EEXIST，讓呼叫者自己退讓。
+        const hintStart = (addr >>> 0) >= MMAP_BASE && addr % PAGE === 0 && addr + n * PAGE <= MMAP_BASE + state.mmapCap
+          ? ((addr >>> 0) - MMAP_BASE) / PAGE : -1;
+        let hintFree = hintStart >= 0;
+        if (hintFree) for (let k = 0; k < n; k++) if (state.mmapUsed[hintStart + k]) { hintFree = false; break; }
+        if (hintFree) start = hintStart;
+        else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;
+        else {
+          start = findFree(n);
+          if (start < 0) return -E.NOMEM;
+        }
       }
       state.mmapUsed.fill(1, start, start + n);
       const a = MMAP_BASE + start * PAGE;
@@ -1096,7 +1107,7 @@
     // ---- 執行緒（G3-1）：單一 Worker 內的協作式排程 ----
     // 每個執行緒的上下文：暫存器 0..7、旗標 8..11、GS 基底／選擇子、DF、PF（CTX_SLOTS），加上 eip。
     // 切換只在「阻塞的系統呼叫」「執行緒結束」與「時間片結束（preempt）」發生；狀態全在 cpu.S 裡，所以切換安全。
-    const CTX_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19];
+    const CTX_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
     const MAIN_TID = PID;
     // 每個執行緒的信號狀態：mask（阻塞集合）、pending（指定給它的待處理）、infos（待處理信號的 siginfo）、
     // alt（替代堆疊；flags＝2 表示停用）、savedMask（rt_sigsuspend 時要在 sigreturn 還原的遮罩）
@@ -1225,6 +1236,7 @@
         if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }
         if (entry < 6 || entry > 8) return -E.INVAL;
         c.v[CTX_SLOTS.indexOf(15)] = d.getInt32(4, true);
+        c.v[CTX_SLOTS.indexOf(22 + entry - 6)] = d.getInt32(4, true);
         c.v[CTX_SLOTS.indexOf(16)] = (entry << 3) | 3;
       }
       if ((flags & CLONE_PARENT_SETTID) && !writeU32(cpu, ptid >>> 0, tid)) return -E.FAULT;
@@ -1868,8 +1880,7 @@
           let entry = d.getInt32(0, true);
           if (entry === -1) { entry = 6; d.setInt32(0, entry, true); }   // 由核心挑選：GDT 的 TLS 項目是 6..8
           if (entry < 6 || entry > 8) { ret = -E.INVAL; break; }
-          S[15] = d.getInt32(4, true);          // GS 段基底（狀態區 slot 15）
-          S[16] = (entry << 3) | 3;             // GS 選擇子（狀態區 slot 16）
+          S[22 + entry - 6] = d.getInt32(4, true);   // 表項目（狀態區 slot 22..24）；mov gs／fs 載入時才生效
           ret = 0;
           break;
         }
@@ -2109,7 +2120,7 @@
           if (path === null) { ret = -E.FAULT; break; }
           if (isAt && a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }   // dirfd 只支援 AT_FDCWD
           const p = resolvePath(cwd, path);
-          if (nr === SYS.mkdir || nr === SYS.mkdirat) ret = fsCall('mkdir', p, (isAt ? a3 : a2) & ~umaskVal & 0o7777);
+          if (nr === SYS.mkdir || nr === SYS.mkdirat) ret = typeof fsStatPath(p) === 'object' ? -E.EXIST : fsCall('mkdir', p, (isAt ? a3 : a2) & ~umaskVal & 0o7777);   // 已存在就是 EEXIST（不管 fs 有沒有 mkdir）
           else if (nr === SYS.rmdir || (nr === SYS.unlinkat && (a3 & 0x200) !== 0)) ret = fsCall('rmdir', p);   // AT_REMOVEDIR
           else if (nr === SYS.unlink || nr === SYS.unlinkat) ret = fsCall('unlink', p);
           else ret = fsCall('chmod', p, (isAt ? a3 : a2) & 0o7777);

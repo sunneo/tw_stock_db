@@ -275,7 +275,7 @@
     // 有效位址（推到堆疊上）：base + index*scale + disp，32 位元回繞
     const addrEmit = (m) => {
       // GS 段覆寫的位址尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器（直譯器會加上 GS 基底）。
-      if (m.gs) throw new Error('translate: GS segment operand not translated');
+      if (m.gs || m.fs) throw new Error('translate: GS/FS segment operand not translated');
       let have = false;
       if (m.base >= 0) { emit(op.local_get(m.base)); have = true; }
       if (m.index >= 0) {

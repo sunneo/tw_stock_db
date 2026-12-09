@@ -35,8 +35,10 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 80;
+  const STATE_BYTES = 128;
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
+  // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
+  const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
   const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
@@ -81,7 +83,7 @@
       throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
     };
     const unsupported = (b) => fail('unsupported opcode ' + hex(b));
-    let gsSeg = false;   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
+    let gsSeg = false, fsSeg = false;   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
     // ModRM（＋SIB、位移）。size：8 或 32，決定 r/m 與 reg 欄是 r8 還是 r32。
     const modrm = (size) => {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rmRaw = m & 7;
@@ -101,7 +103,7 @@
           base = rmRaw;
         }
         if (mod === 1) disp = i8(); else if (mod === 2) disp = i32();
-        rm = { k: 'm', base, index, scale, disp, gs: gsSeg };
+        rm = { k: 'm', base, index, scale, disp, gs: gsSeg, fs: fsSeg };
       }
       return { mod, reg, rmRaw, rm, regop: size === 8 ? { k: 'r8', r: reg } : { k: 'r', r: reg } };
     };
@@ -112,6 +114,7 @@
         if (b === 0x66) { pfx = true; o16 = true; b = u8(); continue; }     // 66：16 位元運算元（只有下面允許的指令）
         if (b === 0x2e) { pfx = true; b = u8(); continue; }                  // 2E（CS，忽略）
         if (b === 0x65) { gsSeg = true; b = u8(); continue; }                // GS 段覆寫
+        if (b === 0x64) { fsSeg = true; b = u8(); continue; }                // FS 段覆寫（G4：Wine 的 TEB）
         if (b === 0xf0) { b = u8(); continue; }                              // lock：只有一個執行緒，忽略
         if (b === 0x26 || b === 0x36 || b === 0x3e) { b = u8(); continue; }  // ES、SS、DS（扁平，忽略；3E 也當 notrack）
         if (b === 0xf3 || b === 0xf2) { rep = b === 0xf3 ? 'rep' : 'repne'; b = u8(); continue; }
@@ -121,7 +124,7 @@
       if (rep !== null && b !== 0x0f && b !== 0xc3 && !(b >= 0xa4 && b <= 0xaf)) unsupported(b);
       // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
       const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
-        || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99
+        || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99 || b === 0x8c || b === 0x8e   // 8C／8E：mov r16 ↔ 段暫存器（66 前綴）
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf);
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
       if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
@@ -170,7 +173,7 @@
       if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
       if (b >= 0xa0 && b <= 0xa3) {   // mov al／eax ↔ [disp32]（絕對位址）
         const size = (b & 1) ? 32 : 8;
-        const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32(), gs: gsSeg };
+        const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32(), gs: gsSeg, fs: fsSeg };
         const reg = size === 8 ? { k: 'r8', r: 0 } : { k: 'r', r: 0 };
         return b < 0xa2 ? { op: 'gx', k: 'mov', size, dst: reg, src: m } : { op: 'gx', k: 'mov', size, dst: m, src: reg };
       }
@@ -217,7 +220,7 @@
         if (size === 32 && mo.mod === 3) {   // 舊的 movrr
           return dstIsRm ? { op: 'movrr', d: mo.rmRaw, s: mo.reg } : { op: 'movrr', d: mo.reg, s: mo.rmRaw };
         }
-        if (size === 32 && mo.mod === 0 && mo.rmRaw !== 4 && mo.rmRaw !== 5 && !gsSeg) {   // 舊的 store／load
+        if (size === 32 && mo.mod === 0 && mo.rmRaw !== 4 && mo.rmRaw !== 5 && !gsSeg && !fsSeg) {   // 舊的 store／load
           return dstIsRm ? { op: 'store', base: mo.rmRaw, s: mo.reg } : { op: 'load', d: mo.reg, base: mo.rmRaw };
         }
         return { op: 'gx', k: 'mov', size, dst: dstIsRm ? mo.rm : mo.regop, src: dstIsRm ? mo.regop : mo.rm };
@@ -225,7 +228,7 @@
       if (b === 0x8d) {
         const mo = modrm(32);
         if (mo.mod === 3) unsupported(b);
-        return { op: 'gx', k: 'lea', d: mo.reg, mem: Object.assign({}, mo.rm, { gs: false }) };   // lea 不做段基底
+        return { op: 'gx', k: 'lea', d: mo.reg, mem: Object.assign({}, mo.rm, { gs: false, fs: false }) };   // lea 不做段基底
       }
       if (b === 0x8f) {
         const mo = modrm(32);
@@ -601,6 +604,7 @@
       if (o.base >= 0) a += S[o.base];
       if (o.index >= 0) a += S[o.index] * o.scale;
       if (o.gs) a += S[SLOT_GSBASE];   // GS 段覆寫：加上 set_thread_area 設定的基底
+      if (o.fs) a += S[SLOT_FSBASE];   // FS 段覆寫（G4）
       return a >>> 0;
     }
 
@@ -827,11 +831,13 @@
           return next;
         }
         case 'movseg': {
-          if (ins.to) {   // mov sreg, r/m16：只有 GS 會記錄；其他段是扁平的，忽略寫入
+          if (ins.to) {   // mov sreg, r/m16：gs、fs 載入 set_thread_area 表項目的基底；ES、DS、SS 是扁平的，忽略
             const v = ins.rm.k === 'r' ? (S[ins.rm.r] & 0xffff) : this.dv.getUint16(this.checkAddr(this.eaOf(ins.rm)), true);
-            if (ins.seg === 5) S[SLOT_GSSEL] = v;
+            const e = (v >> 3) - 6, base = (e >= 0 && e <= 2) ? S[SLOT_TLS0 + e] : 0;
+            if (ins.seg === 5) { S[SLOT_GSSEL] = v; S[SLOT_GSBASE] = base; }
+            else if (ins.seg === 4) { S[SLOT_FSSEL] = v; S[SLOT_FSBASE] = base; }
           } else {        // mov r/m16, sreg
-            const v = ins.seg === 5 ? S[SLOT_GSSEL] & 0xffff : 0;
+            const v = ins.seg === 5 ? S[SLOT_GSSEL] & 0xffff : ins.seg === 4 ? S[SLOT_FSSEL] & 0xffff : 0;
             // 暫存器目的地：32 位元運算元時高 16 位元補 0（glibc 的 TLS_GET_GS 用 movl %gs，會讀整個 32 位元）；66 前綴才合併低 16 位元
             if (ins.rm.k === 'r') S[ins.rm.r] = ins.o16 ? ((S[ins.rm.r] & ~0xffff) | v) : v;
             else this.dv.setUint16(this.checkAddr(this.eaOf(ins.rm)), v, true);
