@@ -252,7 +252,7 @@
 
 ### G4 細節：自己編 Wine（2026-12-09 使用者定案：「我們自己編，一樣放 wasm assets 那邊」）
 
-**(a) 版本與來源。** 候選：Wine 10.0 stable，官方網址 `https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz`（網址取自 Wine 10.0 公告的搜尋結果，**本次沒有實際取得檔案**）。檔名與網址：已查到候選，但未以 HTTP 確認；**大小：未查到**；**SHA-256：未查到**（取得後才記錄）。Wine 10.x 的後續點版本放在 `10.x/` 資料夾；版本定案前不寫死。
+**(a) 版本與來源。** 候選：Wine 10.0 stable，官方網址 `https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz`（網址取自 Wine 10.0 公告的搜尋結果，**本次沒有實際取得檔案**）。檔名與網址：已查到候選，但未以 HTTP 確認；**大小：32011244 位元組**；**SHA-256：c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601**（2026-12-09 使用者同意下載，取得於 ai-temp/wine-src，大小與 sha256 已核對；**未與官方簽章比對**）。Wine 10.x 的後續點版本放在 `10.x/` 資料夾；版本定案前不寫死。
 
 **(b) WSL 的建置依賴（2026-12-09 唯讀檢查結果）。**
 
@@ -266,7 +266,7 @@
 | libfreetype-dev:i386、libgnutls28-dev、libx11-dev:i386 | **未安裝** | 選用；最小化建置可用 `--without-*` 省略 |
 | 多架構（dpkg --add-architecture i386） | **未設定** | 只有在要連結 i386 的選用函式庫時需要 |
 
-需要使用者同意才安裝：bison、flex、（若 configure 要求）gcc-mingw-w64、（若需要）i386 多架構與對應 -dev。
+需要使用者同意才安裝（尚未同意，本輪沒有安裝）：bison、flex、m4、gcc-mingw-w64（若 configure 要求）、i386 多架構與對應 -dev（需要 sudo）。
 
 **建置步驟（草案，未實測）。** 腳本：`renderer/src/winewasm/wine-build/build-wine32.sh`。它不下載，只在 tarball 存在、且 SHA-256 與腳本內釘死的值相同時才繼續；值未填時拒絕執行。流程：校驗 → 解開 → `CC="gcc -m32" ../wine-10.0/configure --enable-win32 --without-x --without-alsa --without-pulse --without-gnutls --without-freetype` → `make -j` → 產出 32 位元的 `wine`、`wineserver` 與 builtin DLL。
 
@@ -280,8 +280,8 @@
 
 | 名稱 | 來源 | 預估大小 | 用途 |
 |---|---|---|---|
-| wine-10.0.tar.xz | https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz | 未查到 | Wine 原始碼（G4） |
-| glibc-2.35.tar.xz | 未查到（候選 GNU 官方 ftp） | 未查到 | 使用者空間 ld-linux／libc（G2、G4） |
+| wine-10.0.tar.xz | https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz | 32011244 位元組，sha256=c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601（已取得；未與官方簽章比對） | Wine 原始碼（G4） |
+| glibc-2.35.tar.xz | https://ftp.gnu.org/gnu/glibc/glibc-2.35.tar.xz | 18165952 位元組，sha256=5123732f6b67ccd319305efd399971d58592122bcc2a6518a1bd2510dd0cf52e（已取得；未與官方簽章比對） | 使用者空間 ld-linux／libc（G2、G4） |
 | bison、flex | WSL apt | 未查到 | Wine configure 需要 |
 | gcc-mingw-w64（若實測需要） | WSL apt | 未查到 | 建 PE builtin DLL |
 
