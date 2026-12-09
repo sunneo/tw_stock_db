@@ -704,7 +704,7 @@
       if (end === 2) return -E.INVAL;
       let s = '';
       for (let i = 2; i < end; i++) s += String.fromCharCode(b[i]);
-      return s;
+      return abstract ? s : resolvePath(cwd, s);   // 路徑名稱相對於行程的 cwd（與 Linux 相同）；abstract 名稱原樣
     };
     const writeUnixAddr = (cpu, addrPtr, lenPtr, name) => {
       const lv = guestView(cpu, lenPtr, 4);
@@ -747,6 +747,12 @@
       const name = nameOf(cpu, addr, alen);
       if (typeof name === 'number') return name;
       if (unixNames.has(name)) return -E.ADDRINUSE;
+      // 路徑型名稱：在檔案系統建立 socket 檔（stat 會是 S_IFSOCK；chmod、unlink 對它有效）。abstract 名稱（以 NUL 開頭）不建檔。
+      if (name.charCodeAt(0) !== 0 && fs.mkSock) {
+        const r = fs.mkSock(name);
+        if (r === -E.EXIST) return -E.ADDRINUSE;
+        if (r < 0) return r;
+      }
       d.path = name; unixNames.set(name, d);
       return 0;
     };

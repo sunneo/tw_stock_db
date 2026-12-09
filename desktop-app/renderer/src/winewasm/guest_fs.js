@@ -34,6 +34,7 @@
     const files = new Map();
     const dirs = new Set(['/']);
     const modes = new Map();      // path → 權限位元（不含型別）
+    const sockets = new Set();    // bind 建立的 socket 檔（stat 回 S_IFSOCK）
     const inos = new Map();       // path → inode（每個路徑固定一個，ld.so 與 wineserver 用 dev／ino 判斷身分）
     let nextIno = 2000;
     const inoOf = (p) => { if (!inos.has(p)) inos.set(p, nextIno++); return inos.get(p); };
@@ -88,7 +89,16 @@
         const p = norm(path);
         if (dirs.has(p)) return E_ISDIR;
         if (!files.has(p)) return E_NOENT;
-        files.delete(p); modes.delete(p);
+        files.delete(p); modes.delete(p); sockets.delete(p);
+        return 0;
+      },
+      // AF_UNIX bind 用：建立 socket 檔（內容空白）。已存在回 E_EXIST。
+      mkSock(path) {
+        const p = norm(path);
+        if (files.has(p) || dirs.has(p)) return E_EXIST;
+        if (!dirs.has(parentOf(p))) return E_NOENT;
+        files.set(p, new Uint8Array(0));
+        sockets.add(p);
         return 0;
       },
       rename(from, to) {
@@ -128,7 +138,10 @@
       stat(path) {
         const p = norm(path);
         if (dirs.has(p)) return { mode: 0o40000 | (modes.get(p) !== undefined ? modes.get(p) : 0o755), size: 4096, ino: inoOf(p), dev: 0x801, nlink: 2 };
-        if (files.has(p)) return { mode: 0o100000 | (modes.get(p) !== undefined ? modes.get(p) : 0o644), size: files.get(p).length, ino: inoOf(p), dev: 0x801, nlink: 1 };
+        if (files.has(p)) {
+          const type = sockets.has(p) ? 0o140000 : 0o100000;
+          return { mode: type | (modes.get(p) !== undefined ? modes.get(p) : (sockets.has(p) ? 0o777 : 0o644)), size: files.get(p).length, ino: inoOf(p), dev: 0x801, nlink: 1 };
+        }
         return E_NOENT;
       },
       chmod(path, mode) {
