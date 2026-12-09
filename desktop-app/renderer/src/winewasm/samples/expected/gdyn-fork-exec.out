@@ -1,0 +1,5 @@
+hello 3 args
+arg[1]=exec
+arg[2]=arg
+exec child: waited=1 exited=1 code=3
+missing exec: exited=1 code=5

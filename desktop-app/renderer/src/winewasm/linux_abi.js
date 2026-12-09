@@ -52,7 +52,7 @@
     // 行程（G3-4）：
     fork: 2, vfork: 190, wait4: 114, getppid: 64, execve: 11,
   };
-  const E = { CHILD: 10, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
+  const E = { CHILD: 10, NOEXEC: 8, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
@@ -1426,6 +1426,35 @@
     // 行程結束：關掉所有 fd（管道的另一端因此會看到 EOF）
     const releaseAll = () => { flushAll(); for (const fd of [...state.fds.keys()]) closeFd(fd); };
 
+    // execve（G3-4）：主機負責載入新映像（新的 CPU）；這裡只讀參數、檢查檔案，成功就讓 CPU 停下，由主機換上新的 CPU。
+    const readStrArr = (cpu, addr) => {
+      const out = [];
+      if (addr === 0) return out;
+      for (let i = 0; i < 4096; i++) {
+        const v = readU32(cpu, addr + 4 * i);
+        if (v === null) return null;
+        if (v === 0) return out;
+        const str = readCStr(cpu, v);
+        if (str === null) return null;
+        out.push(str);
+      }
+      return out;
+    };
+    // exec 前：關掉 close-on-exec 的 fd、自訂的信號處理器改回預設、記憶體區段清空、只留一個執行緒（遮罩保留）
+    const execPrepare = () => {
+      const mask = curThread().mask;
+      for (const fd of [...state.cloexec]) closeFd(fd);
+      state.cloexec.clear();
+      for (const [sg, a] of [...state.sigact]) if (a.handler > 1) state.sigact.delete(sg);
+      state.mmapUsed.fill(0);
+      state.execPending = false; state.idle = false;
+      state.threads = [{ tid: PID, status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false, mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
+      state.cur = 0;
+      state.nextTid = PID + 1;
+    };
+    // 新映像載好後：主執行緒從入口開始（暫存器已由主機設好）
+    const startMain = (cpu, entry) => { state.threads[0].ctx = captureCtx(cpu, entry); };
+
     // ---- 系統呼叫 ----
     const onInt = (vec, cpu) => {
       if (vec !== 0x80) throw new Error('linux: unsupported interrupt ' + X.hex(vec));
@@ -1443,6 +1472,19 @@
           return X.HALT;
         case SYS.getpid: ret = PID; break;
         case SYS.getppid: ret = PPID; break;
+        case SYS.execve: {
+          if (!host) { ret = -E.NOSYS; break; }
+          const path = readCStr(cpu, a1 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          const argv = readStrArr(cpu, a2 >>> 0), envp = readStrArr(cpu, a3 >>> 0);
+          if (argv === null || envp === null) { ret = -E.FAULT; break; }
+          const image = fs.read(resolvePath(cwd, path));
+          if (!image) { ret = -E.NOENT; break; }
+          const r = host.exec(image, argv, envp);
+          if (r < 0) { ret = r; break; }
+          state.execPending = true;   // 主機換上新的 CPU 後從新入口續跑
+          return X.HALT;
+        }
         case SYS.fork: case SYS.vfork: ret = doFork(cpu, 0); break;
         case SYS.wait4: {
           if (!host) { ret = -E.CHILD; break; }
@@ -1951,7 +1993,7 @@
     };
     // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
     const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
-    return { onInt, onSignal, state, flushAll, mapAnon, preempt, installFork, resume, nextDeadline, tick: () => checkTimers(), releaseAll, raiseProc, now };
+    return { onInt, onSignal, state, flushAll, mapAnon, preempt, installFork, resume, nextDeadline, tick: () => checkTimers(), releaseAll, raiseProc, now, execPrepare, startMain };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -2045,6 +2087,7 @@
       fork: (st) => forkChild(p, st),
       waitFind: (pidArg) => waitFind(p, pidArg),
       reap: (c) => { c.reaped = true; },
+      exec: (image, argv, envp) => execProc(p, image, argv, envp),
     });
     const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt,
       pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames });
@@ -2077,6 +2120,43 @@
         if (!p.parent.zombie) p.parent.abi.raiseProc(17, { code: s.killedBy ? 2 : 1, pid: p.pid, status: p.status });
       }
     };
+    // 載入一個 ELF 映像到 cpu：（動態連結時）直譯器放進 mmap 區段、堆疊與輔助向量、brk。回傳入口位址。
+    const loadImage = (cpu, abi, image, argv, envp) => {
+      const loaded = loadElf(cpu, image, 0);
+      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
+      let entry = loaded.entry, interpBase = 0;
+      if (loaded.interp) {
+        const ib = opts.fs && typeof opts.fs.read === 'function' ? opts.fs.read(loaded.interp) : null;
+        if (!ib) throw new Error('interpreter not found: ' + loaded.interp);
+        const span = dynSpan(ib);
+        const a = abi.mapAnon(cpu, span.bytes);
+        if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
+        interpBase = (a - span.minV) >>> 0;
+        entry = loadElf(cpu, ib, interpBase).entry;
+      }
+      cpu.S.fill(0);
+      cpu.S[19] = cpu.stackFloor;
+      // 輔助向量（glibc 要讀）：程式表頭位址與格式、頁面大小、直譯器基底（AT_BASE）、程式入口、時脈、安全模式（否）、uid／gid 等。
+      const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [7, interpBase], [9, loaded.entry], [8, 0],
+        [11, 0], [12, 0], [13, 0], [14, 0], [16, 0], [17, 100], [23, 0]];
+      const esp = buildInitialStack(cpu, argv, envp, aux);
+      if (esp < MMAP_BASE + mmapCap) throw new Error('initial stack overlaps the mmap region');
+      cpu.S[4] = esp | 0;
+      abi.state.brk = loaded.brkStart;
+      abi.state.brkMin = loaded.brkStart;
+      abi.state.brkMax = MMAP_BASE - PAGE;
+      return entry;
+    };
+    // execve：驗證表頭（不合格回 -ENOEXEC，行程不變）；通過後建新的 CPU 載入新映像，由排程器換上（見 halt 分支）
+    const execProc = (p, image, argv, envp) => {
+      try { parseElfHeader(image); } catch (e) { return -E.NOEXEC; }
+      const cpu2 = new X86(Object.assign({}, cpuOpts, { onInt: p.abi.onInt, onSignal: p.abi.onSignal }));
+      p.abi.execPrepare();
+      const entry = loadImage(cpu2, p.abi, image, argv, envp);
+      p.abi.startMain(cpu2, entry);
+      p.pendingExec = { cpu: cpu2, entry };
+      return 0;
+    };
     let exitCode = null, error = null;
     const chunk = opts.chunk || DEFAULT_CHUNK;
     const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
@@ -2086,34 +2166,8 @@
       root.abi = mkAbi(root);
       root.cpu = new X86(Object.assign({}, cpuOpts, { onInt: root.abi.onInt, onSignal: root.abi.onSignal }));
       procs.push(root);
+      root.eip = loadImage(root.cpu, root.abi, bytes, [opts.argv0 || 'prog'].concat((opts.args || []).map(String)), (opts.env || []).map(String));
       const cpu = root.cpu, abi = root.abi;
-      const loaded = loadElf(cpu, bytes, 0);
-      root.eip = loaded.entry;
-      // 動態連結：把直譯器（PT_INTERP，例如 /lib/ld-linux.so.2）放進 mmap 區段，執行從它的入口開始（AT_BASE＝它的位址）。
-      let interpBase = 0;
-      if (loaded.interp) {
-        const ib = opts.fs && typeof opts.fs.read === 'function' ? opts.fs.read(loaded.interp) : null;
-        if (!ib) throw new Error('interpreter not found: ' + loaded.interp);
-        const span = dynSpan(ib);
-        const a = abi.mapAnon(cpu, span.bytes);
-        if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
-        interpBase = (a - span.minV) >>> 0;
-        root.eip = loadElf(cpu, ib, interpBase).entry;
-      }
-      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
-      const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
-      cpu.S.fill(0);
-      cpu.S[19] = cpu.stackFloor;
-      // 輔助向量（glibc 要讀）：程式表頭位址與格式、頁面大小、直譯器基底（AT_BASE）、程式入口、時脈、安全模式（否）、uid／gid 等。
-      const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [7, interpBase], [9, loaded.entry], [8, 0],
-        [11, 0], [12, 0], [13, 0], [14, 0], [16, 0], [17, 100], [23, 0]];
-      const esp = buildInitialStack(cpu, argv, (opts.env || []).map(String), aux);
-      if (esp < MMAP_BASE + mmapCap) throw new Error('initial stack overlaps the mmap region');
-      cpu.S[4] = esp | 0;
-      abi.state.brk = loaded.brkStart;
-      abi.state.brkMin = loaded.brkStart;
-      abi.state.brkMax = MMAP_BASE - PAGE;
-      procs.length = 0; procs.push(root);
       // 排程：輪流執行可執行的行程；全部都在等待時推進虛擬時間（alarm、I/O 的 timeout）；都沒有就是死結。
       for (;;) {
         if (opts.shouldStop && opts.shouldStop()) { error = 'stopped by request at eip ' + hex(root.cpu.lastEip); break; }
@@ -2137,6 +2191,7 @@
         const r = q.cpu.runSlice(q.eip, chunk);
         if (r.reason === 'halt') {
           if (q.abi.state.exitCode !== null) { finish(q); if (q === root) break; }
+          else if (q.pendingExec) { q.cpu = q.pendingExec.cpu; q.eip = q.pendingExec.entry; q.pendingExec = null; q.abi.state.execPending = false; }
           continue;
         }
         if (r.reason === 'stopped') { error = 'stopped at eip ' + hex(r.eip); break; }

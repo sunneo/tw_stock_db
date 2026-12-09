@@ -187,5 +187,10 @@
     "name": "gdyn-fork-sigchld",
     "prog": "glibc/dyn_fork_sigchld",
     "args": []
+  },
+  {
+    "name": "gdyn-fork-exec",
+    "prog": "glibc/dyn_fork_exec",
+    "args": []
   }
 ]
