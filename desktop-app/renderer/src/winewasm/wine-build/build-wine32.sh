@@ -1,9 +1,13 @@
 #!/bin/sh
-# 自建 32 位元 Wine（G4）。依 docs/PLAN.wasm-wine.md §0F「原則」與「G4 細節」。
+# 自建 32 位元 Wine 10.0（G4）。依 docs/PLAN.wasm-wine.md 的「G4 細節」。
 #
-# 不下載任何東西：來源 tarball 必須已在 $WINE_SRC_TAR，而且 SHA-256 與下面釘死的值相同才會繼續。
-# 來源 wine-10.0.tar.xz 的 SHA-256 已釘死（見下）；glibc 2.35 的 SHA-256 也已釘死，但本腳本尚未建 glibc。
-# 這份腳本**尚未實測**：configure 的選項與所需套件，要在 WSL 上實際跑過才算定案。
+# 不下載任何東西：來源 tarball 必須已在 $WINE_SRC_TAR，且 SHA-256 與下面釘死的值相同才會繼續。
+# 建置一律在 WSL 的 ext4（$HOME 底下）進行；/mnt/* 是 Windows 掛載（慢、權限與符號連結不正確），拒絕使用。
+# 不自動安裝任何套件；缺套件時 configure 會失敗並列出名稱，由使用者決定安裝。
+#
+# 用法（在 WSL 內執行）：
+#   WINE_WORK=$HOME/wine-build sh build-wine32.sh
+# 產物：$WINE_PREFIX（預設 $HOME/wine-install，ext4）；可用 WINE_OUT 另外複製一份（例如 ai-temp/wine-install，不進 repo）。
 set -eu
 
 WINE_VERSION=10.0
@@ -13,15 +17,18 @@ WINE_BYTES=32011244
 WINE_SHA256=c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601
 WINE_SRC_TAR=${WINE_SRC_TAR:-/mnt/c/Users/hungfu.lee/Downloads/SRC/tw_stock_db/ai-temp/wine-src/wine-$WINE_VERSION.tar.xz}
 
-# glibc 2.35：G2／G4 的使用者空間來源（本腳本尚未用到，建置腳本待寫）
-GLIBC_VERSION=2.35
-GLIBC_URL=https://ftp.gnu.org/gnu/glibc/glibc-2.35.tar.xz
-GLIBC_BYTES=18165952
-GLIBC_SHA256=5123732f6b67ccd319305efd399971d58592122bcc2a6518a1bd2510dd0cf52e
 WORK=${WINE_WORK:-$HOME/wine-build}
+WINE_PREFIX=${WINE_PREFIX:-$HOME/wine-install}
+JOBS=${WINE_JOBS:-4}   # 機器只有 2 GiB 記憶體：預設不用全部核心
 
+case "$WORK" in
+  /mnt/*|/c/*|/d/*) echo "拒絕執行：WINE_WORK=$WORK 在 Windows 掛載上；請用 WSL 的 ext4（例如 \$HOME/wine-build）。" >&2; exit 2 ;;
+esac
+case "$WINE_PREFIX" in
+  /mnt/*) echo "拒絕執行：WINE_PREFIX=$WINE_PREFIX 在 Windows 掛載上；安裝樹請先放 ext4，完成後再用 WINE_OUT 複製。" >&2; exit 2 ;;
+esac
 if [ -z "$WINE_SHA256" ]; then
-  echo "拒絕執行：WINE_SHA256 尚未釘死（來源：$WINE_URL）。見 docs/PLAN.wasm-wine.md §0F G4。" >&2
+  echo "拒絕執行：WINE_SHA256 尚未釘死（來源：$WINE_URL）。" >&2
   exit 2
 fi
 if [ ! -f "$WINE_SRC_TAR" ]; then
@@ -30,12 +37,26 @@ if [ ! -f "$WINE_SRC_TAR" ]; then
 fi
 echo "$WINE_SHA256  $WINE_SRC_TAR" | sha256sum -c -
 
+START=$(date +%s)
+rm -rf "$WORK/wine-$WINE_VERSION" "$WORK/build32"
 mkdir -p "$WORK"
 tar -xf "$WINE_SRC_TAR" -C "$WORK"
 mkdir -p "$WORK/build32"
 cd "$WORK/build32"
-# 只建 32 位元；不需要 X、音訊、GnuTLS、FreeType（最小化，之後再依需要加回）
-CC="gcc -m32" "$WORK/wine-$WINE_VERSION/configure" --enable-win32 \
+# 純 32 位元：CC 為 gcc -m32 時 configure 只產生 i386 的 wine、wineserver 與 builtin DLL（不含 wow64）。
+# 不需要 X、音訊、GnuTLS、FreeType（最小化，之後再依需要加回）。
+CC="gcc -m32" CXX="g++ -m32" "$WORK/wine-$WINE_VERSION/configure" \
+  --prefix="$WINE_PREFIX" \
   --without-x --without-alsa --without-pulse --without-gnutls --without-freetype
-make -j"$(nproc)"
-echo "完成（未實測）：$WORK/build32"
+make -j"$JOBS"
+make install
+END=$(date +%s)
+echo "完成：$WINE_PREFIX（建置 $((END - START)) 秒，${JOBS} 個平行工作）"
+du -sh "$WINE_PREFIX"
+
+if [ -n "${WINE_OUT:-}" ]; then
+  case "$WINE_OUT" in /mnt/*) ;; *) echo "WINE_OUT 應為 Windows 掛載路徑（例如 /mnt/c/.../ai-temp/wine-install）" >&2; exit 2 ;; esac
+  mkdir -p "$WINE_OUT"
+  cp -a "$WINE_PREFIX/." "$WINE_OUT/"
+  echo "已複製到 $WINE_OUT"
+fi

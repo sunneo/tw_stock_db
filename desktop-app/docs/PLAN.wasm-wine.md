@@ -289,6 +289,16 @@
 | bison、flex | WSL apt | 未查到 | Wine configure 需要 |
 | gcc-mingw-w64（若實測需要） | WSL apt | 未查到 | 建 PE builtin DLL |
 
+### G4 進度（2026-12-09）：自編 Wine 10.0
+
+- **選擇：純 32 位元（不含 wow64）。** 理由：目標是 PE32 程式與我們的 glibc 2.35（32 位元）rootfs；純 i386 時 `wine`、`wineserver`、`ntdll.so` 都是 ELF32，與 linux_abi 的 i386 ABI 一致。wow64 需要 64 位元的 wine 與 wine64 的分工，範圍大，留到之後。做法：`CC="gcc -m32"` 讓 configure 只產生 32 位元目標（`--enable-win32` 不是 Wine 10 的選項，configure 會警告，已移除）。
+- **建置位置：** WSL ext4 `$HOME/wine-build`（腳本拒絕 `/mnt/*`）；安裝樹 `$HOME/wine-install`，副本 `ai-temp/wine-install`（`ai-temp/` 已被 git 排除，不進 repo）。
+- **configure：** 成功。缺的選用套件（只影響對應功能，不影響核心）：wayland、opencl、pcap、dbus、sane、usb、v4l2、gphoto2、ffmpeg、gstreamer、oss、freetype、gnutls、x11（皆以 `--without-*` 或未安裝停用）；`msgfmt`（gettext）未裝，只影響翻譯。**沒有需要立刻裝的必要套件**（bison、flex、m4、gcc-mingw-w64-i686 已在 WSL）。
+- **產物：** `wine` 為 ELF32（dynamic，interpreter `/lib/ld-linux.so.2`），安裝樹 **731 MB**。
+- **建置時間：** 未精確計時。make 在 WSL 呼叫結束時會收到 SIGHUP，中斷後須續跑（增量建置，多段完成）；WSL 的 detached 背景工作在呼叫結束時會被終止，所以長建置一律前景分段（每段 < 10 分鐘）。
+- **第一個驗證（WSL 原生）：** `i686-w64-mingw32-gcc` 編出的 PE32 `hello.exe` 經自編 `wine hello.exe` 印出字串，**成功**。
+- **待查：退出碼沒有傳遞。** hello.exe 的 main 回 7，`wine` 回 0；`wine cmd /c "exit 5"` 也回 0。尚未查原因（可能是 ntdll／wineserver 的結束路徑），不擋 hello 的驗證。
+
 ### CPU 需求（Wine 與 glibc 會用到的）
 
 | 項目 | 狀態 | 備註 |
