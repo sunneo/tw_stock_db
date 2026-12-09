@@ -538,7 +538,7 @@ int main(int argc, char** argv) {
         drawScene(s, cam, size, ctrX, ctrY, ctrZ);
         drawHud(s, cam, size, ms, showHelp);
         SDL_GL_SwapWindow(win);
-        SDL_Delay(16);
+        SDL_Delay(1);   // 與 llc 版相同：只讓出事件迴圈，畫面更新率由 swap interval 控制
 
         frames++;
         if (maxFrames > 0 && frames >= maxFrames) break;
