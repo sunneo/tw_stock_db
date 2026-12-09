@@ -50,8 +50,9 @@
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
   const MEM_DEFAULT = 8 << 20;     // runElf 新介面的客體記憶體
-  const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段
-  const MMAP_PAGES = MMAP_CAP / PAGE;
+  const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段（靜態程式）
+  // 動態連結（G2）：ld.so＋libc.so 要更大的 mmap 區段與客體記憶體（見 runProgram）
+  const DYN_MEM = 32 << 20, DYN_MMAP_CAP = 16 << 20;
   const MAX_FILE = 64 << 20;       // 單一檔案的上限（超過回 -EFBIG）
   const DEFAULT_CHUNK = 200000;    // 每個切片的燃料（超過就回來檢查停止與次數上限）
   const DEFAULT_MAX_INSTR = 2000000000;
@@ -60,36 +61,73 @@
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
 
   // 把 ELF32 映像載進 cpu 的客體記憶體，回傳 {entry, brkStart}（brkStart＝所有 PT_LOAD 之後、頁對齊的位址）。格式不合就丟錯。
-  function loadElf(cpu, bytes) {
-    const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
-    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  // 解析 ELF 表頭（只接受 ELF32、小端、EM_386；ET_EXEC 或 ET_DYN）。回傳 {type, entry, phoff, phentsize, phnum}。
+  function parseElfHeader(u8) {
     if (u8.length < 52) throw new Error('ELF: file too small');
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     if (dv.getUint32(0, false) !== 0x7f454c46) throw new Error('ELF: bad magic');
     if (u8[4] !== 1) throw new Error('ELF: not ELFCLASS32');
     if (u8[5] !== 1) throw new Error('ELF: not little-endian');
     const type = dv.getUint16(16, true), machine = dv.getUint16(18, true);
-    if (type !== 2) throw new Error('ELF: only ET_EXEC (static) is supported, got type ' + type);
+    if (type !== 2 && type !== 3) throw new Error('ELF: only ET_EXEC or ET_DYN is supported, got type ' + type);
     if (machine !== 3) throw new Error('ELF: machine is not EM_386, got ' + machine);
-    const entry = dv.getUint32(24, true);
-    const phoff = dv.getUint32(28, true), phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
-    const limit = cpu.cacheBase;
-    let maxEnd = 0, phAddr = 0;
-    for (let i = 0; i < phnum; i++) {
-      const p = phoff + i * phentsize;
+    return { type, entry: dv.getUint32(24, true), phoff: dv.getUint32(28, true), phentsize: dv.getUint16(42, true), phnum: dv.getUint16(44, true) };
+  }
+  // 程式表頭的讀取（越界就丟錯）。
+  function phdrsOf(u8, h) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), out = [];
+    for (let i = 0; i < h.phnum; i++) {
+      const p = h.phoff + i * h.phentsize;
       if (p + 32 > u8.length) throw new Error('ELF: program header out of range');
-      if (dv.getUint32(p, true) !== 1) continue; // 只載 PT_LOAD
-      const off = dv.getUint32(p + 4, true), vaddr = dv.getUint32(p + 8, true);
-      const filesz = dv.getUint32(p + 16, true), memsz = dv.getUint32(p + 20, true);
-      if (off + filesz > u8.length) throw new Error('ELF: segment data out of range');
-      if (vaddr + memsz > limit) throw new Error('ELF: segment at ' + X.hex(vaddr) + ' does not fit guest RAM');
-      if (filesz > memsz) throw new Error('ELF: filesz larger than memsz');
-      new Uint8Array(cpu.buf, vaddr, memsz).fill(0);
-      new Uint8Array(cpu.buf, vaddr, filesz).set(u8.subarray(off, off + filesz));
-      maxEnd = Math.max(maxEnd, vaddr + memsz);
-      if (phoff >= off && phoff < off + filesz) phAddr = vaddr + (phoff - off);   // 程式表頭在記憶體中的位址（AT_PHDR）
+      out.push({ type: dv.getUint32(p, true), off: dv.getUint32(p + 4, true), vaddr: dv.getUint32(p + 8, true),
+        filesz: dv.getUint32(p + 16, true), memsz: dv.getUint32(p + 20, true), pOff: p });
+    }
+    return out;
+  }
+  // PT_INTERP 的路徑（沒有就回 null）。
+  function elfInterp(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+    const h = parseElfHeader(u8);
+    const ph = phdrsOf(u8, h).find((p) => p.type === 3);
+    if (!ph) return null;
+    return new TextDecoder().decode(u8.subarray(ph.off, ph.off + ph.filesz)).replace(/\0+$/, '');
+  }
+  // ET_DYN 要放多大：PT_LOAD 的範圍（頁對齊）。回傳 {minV, bytes}。
+  function dynSpan(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+    const h = parseElfHeader(u8);
+    let lo = Infinity, hi = 0;
+    for (const p of phdrsOf(u8, h)) {
+      if (p.type !== 1) continue;
+      lo = Math.min(lo, Math.floor(p.vaddr / PAGE) * PAGE);
+      hi = Math.max(hi, Math.ceil((p.vaddr + p.memsz) / PAGE) * PAGE);
+    }
+    if (lo === Infinity) throw new Error('ELF: no PT_LOAD');
+    return { minV: lo, bytes: hi - lo };
+  }
+  // 把 PT_LOAD 段載進客體記憶體：位址 = base + vaddr（ET_EXEC 的 base 必須是 0）。
+  function loadElf(cpu, bytes, base) {
+    const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+    const h = parseElfHeader(u8);
+    base = (base || 0) >>> 0;
+    if (h.type === 2 && base !== 0) throw new Error('ELF: ET_EXEC must be loaded at its own addresses');
+    const limit = cpu.cacheBase;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let maxEnd = 0, phAddr = 0, interp = null;
+    for (const p of phdrsOf(u8, h)) {
+      if (p.type === 3) { interp = new TextDecoder().decode(u8.subarray(p.off, p.off + p.filesz)).replace(/\0+$/, ''); continue; }
+      if (p.type !== 1) continue;   // 只載 PT_LOAD
+      const a = (base + p.vaddr) >>> 0;
+      if (p.off + p.filesz > u8.length) throw new Error('ELF: segment data out of range');
+      if (a + p.memsz > limit) throw new Error('ELF: segment at ' + X.hex(a) + ' does not fit guest RAM');
+      if (p.filesz > p.memsz) throw new Error('ELF: filesz larger than memsz');
+      new Uint8Array(cpu.buf, a, p.memsz).fill(0);
+      new Uint8Array(cpu.buf, a, p.filesz).set(u8.subarray(p.off, p.off + p.filesz));
+      maxEnd = Math.max(maxEnd, a + p.memsz);
+      if (h.phoff >= p.off && h.phoff < p.off + p.filesz) phAddr = a + (h.phoff - p.off);   // 程式表頭在記憶體中的位址（AT_PHDR）
     }
     const brkStart = Math.ceil(maxEnd / PAGE) * PAGE;
-    return { entry: entry >>> 0, brkStart, phdr: phAddr >>> 0, phnum, phent: phentsize };
+    return { entry: (base + h.entry) >>> 0, brkStart, phdr: phAddr >>> 0, phnum: h.phnum, phent: h.phentsize, interp };
   }
 
   // 客體記憶體的範圍檢查（上限是快取區，不是狀態區：快取區不能被客體寫）。回傳 Uint8Array 視窗或 null。
@@ -137,10 +175,11 @@
     const fs = opts.fs || NO_FS;
     const cwd = opts.cwd || '/';
     const clock = opts.clock || (() => Date.now());
+    const mmapCap = opts.mmapCap || MMAP_CAP;
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
-      fds: new Map(), mmapUsed: new Uint8Array(MMAP_PAGES), sleptMs: 0, sleeps: [],
+      fds: new Map(), inos: new Map(), mmapCap, mmapUsed: new Uint8Array(mmapCap / PAGE), sleptMs: 0, sleeps: [],
     };
     const now = () => clock() + state.sleptMs;
 
@@ -226,18 +265,34 @@
       f.pos = np;
       return np;
     };
+    // pread：從 off 讀，不動 f.pos。
+    const sysPread = (cpu, fd, buf, len, off) => {
+      if (fd >= 0 && fd <= 2) return -E.SPIPE;
+      const f = state.fds.get(fd);
+      if (!f || !f.readable) return -E.BADF;
+      if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
+      if (off < 0) return -E.INVAL;
+      const n = Math.max(0, Math.min(len, f.len - off));
+      if (n > 0) guestView(cpu, buf, n).set(f.data.subarray(off, off + n));
+      return n;
+    };
     // 檔案狀態：fd 0..2 是字元裝置；檔案是一般檔（沒有目錄）。
+    // 每個路徑一個固定的 inode（ld.so 用 st_dev／st_ino 判斷「這個 .so 是否已經載入」，不能撞號）。
+    const inodeOf = (p) => {
+      if (!state.inos.has(p)) state.inos.set(p, 1000 + state.inos.size);
+      return state.inos.get(p);
+    };
     const fileStat = (fd, path) => {
       if (fd !== undefined) {
         if (fd >= 0 && fd <= 2) return { mode: 0o20620, size: 0, ino: 1 + fd };
         const f = state.fds.get(fd);
         if (!f) return -E.BADF;
-        return { mode: 0o100644, size: f.len, ino: 100 + fd };
+        return { mode: 0o100644, size: f.len, ino: inodeOf(f.path) };
       }
       const p = resolvePath(cwd, path);
       const data = fs.read(p);
       if (data === null || data === undefined) return -E.NOENT;
-      return { mode: 0o100644, size: data.length, ino: 1000 + p.length };
+      return { mode: 0o100644, size: data.length, ino: inodeOf(p) };
     };
     const writeStatOld = (cpu, addr, st) => {   // i386 的 struct stat（64 位元組）
       const v = guestView(cpu, addr, 64);
@@ -271,26 +326,49 @@
     };
 
     // ---- 記憶體（mmap 區段、brk）----
-    const mmapAlloc = (cpu, len, flags, fd, addr) => {
-      if (flags & 0x10) return -E.NOSYS;                 // MAP_FIXED：不支援
-      if (!(flags & 0x20)) return -E.NOSYS;              // 只支援匿名（MAP_ANONYMOUS）
-      if (fd !== -1) return -E.NOSYS;                    // 不支援檔案對應
+    // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
+    const findFree = (n) => {
+      const used = state.mmapUsed, total = used.length;
+      for (let i = 0; i + n <= total; i++) {
+        let j = 0;
+        while (j < n && !used[i + j]) j++;
+        if (j === n) return i;
+        i += j;
+      }
+      return -1;
+    };
+    // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
+    // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
+    const mmapAlloc = (cpu, len, flags, fd, addr, off) => {
       if (len <= 0) return -E.INVAL;
       const n = Math.ceil(len / PAGE);
-      if (n > MMAP_PAGES) return -E.NOMEM;
-      for (let i = 0; i + n <= MMAP_PAGES; i++) {
-        let ok = true;
-        for (let j = 0; j < n; j++) if (state.mmapUsed[i + j]) { ok = false; i += j; break; }
-        if (!ok) continue;
-        state.mmapUsed.fill(1, i, i + n);
-        const a = MMAP_BASE + i * PAGE;
-        guestView(cpu, a, n * PAGE).fill(0);
-        return a;
+      const isAnon = (flags & 0x20) !== 0;
+      let f = null;
+      if (!isAnon) {
+        f = state.fds.get(fd);
+        if (!f || !f.readable) return -E.BADF;
+        if (off % PAGE !== 0) return -E.INVAL;
       }
-      return -E.NOMEM;
+      let start;
+      if (flags & 0x10) {                                // MAP_FIXED
+        if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + n * PAGE > MMAP_BASE + state.mmapCap) return -E.NOMEM;
+        start = (addr - MMAP_BASE) / PAGE;
+      } else {
+        start = findFree(n);
+        if (start < 0) return -E.NOMEM;
+      }
+      state.mmapUsed.fill(1, start, start + n);
+      const a = MMAP_BASE + start * PAGE;
+      const view = guestView(cpu, a, n * PAGE);
+      view.fill(0);
+      if (f) {
+        const avail = Math.max(0, Math.min(n * PAGE, f.len - off));
+        if (avail > 0) view.set(f.data.subarray(off, off + avail));
+      }
+      return a;
     };
     const mmapFree = (addr, len) => {
-      if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + MMAP_CAP || len <= 0) return -E.INVAL;
+      if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + state.mmapCap || len <= 0) return -E.INVAL;
       const i = (addr - MMAP_BASE) / PAGE, n = Math.ceil(len / PAGE);
       state.mmapUsed.fill(0, i, i + n);
       return 0;
@@ -363,12 +441,19 @@
           ret = state.brk;
           break;
         }
-        case SYS.mmap2: ret = mmapAlloc(cpu, a2 >>> 0, S[6], S[7], a1); break;   // ecx=len esi=flags edi=fd
-        case SYS.mmap: {   // 舊式：ebx 指向 6 個 u32 的結構
+        case SYS.mmap2:   // ebx=addr ecx=len esi=flags edi=fd ebp=pgoff（頁為單位）
+          ret = mmapAlloc(cpu, a2 >>> 0, S[6], S[7], a1 >>> 0, (S[5] >>> 0) * PAGE);
+          break;
+        case SYS.mmap: {   // 舊式：ebx 指向 6 個 u32：addr, len, prot, flags, fd, offset（位元組）
           const v = guestView(cpu, a1 >>> 0, 24);
           if (!v) { ret = -E.FAULT; break; }
           const d = new DataView(v.buffer, v.byteOffset, 24);
-          ret = mmapAlloc(cpu, d.getUint32(4, true), d.getUint32(12, true), d.getInt32(16, true), d.getUint32(0, true));
+          ret = mmapAlloc(cpu, d.getUint32(4, true), d.getUint32(12, true), d.getInt32(16, true), d.getUint32(0, true), d.getUint32(20, true));
+          break;
+        }
+        case 180: {   // pread64(fd, buf, count, offset_lo=esi, offset_hi=edi)：不動檔案位置
+          const off = (S[6] >>> 0) + (S[7] >>> 0) * 4294967296;
+          ret = sysPread(cpu, a1, a2 >>> 0, a3 >>> 0, off);
           break;
         }
         case SYS.munmap: ret = mmapFree(a1 >>> 0, a2 >>> 0); break;
@@ -508,7 +593,9 @@
       state.log.push({ nr, ret });
       return undefined;
     };
-    return { onInt, state, flushAll };
+    // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
+    const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
+    return { onInt, state, flushAll, mapAnon };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -580,28 +667,43 @@
     };
     const useJit = opts.jit !== false;
     const X86 = X.X86Cpu;
-    const memBytes = opts.memBytes || MEM_DEFAULT;
+    // 有 PT_INTERP 的程式是動態連結：要更大的客體記憶體與 mmap 區段（放 ld.so＋libc.so）。
+    let dynamic = false;
+    try { dynamic = elfInterp(bytes) !== null; } catch (e) { dynamic = false; }   // 錯誤的表頭由下面的 loadElf 報告
+    const memBytes = opts.memBytes || (dynamic ? DYN_MEM : MEM_DEFAULT);
+    const mmapCap = opts.mmapCap || (dynamic ? DYN_MMAP_CAP : MMAP_CAP);
     // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
-      memBytes, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + MMAP_CAP,
+      memBytes, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
     let cpu = null, abi = null, entry = 0;
     let exitCode = null, error = null;
     try {
-      if (memBytes < MMAP_BASE + MMAP_CAP + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + MMAP_CAP + 0x20000) + ')');
-      abi = createInt80({ sink, stdin: toBytes(opts.stdin), fs: opts.fs, cwd: opts.cwd, clock: opts.clock });
+      if (memBytes < MMAP_BASE + mmapCap + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
+      abi = createInt80({ sink, stdin: toBytes(opts.stdin), fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap });
       cpu = new X86(Object.assign(cpuOpts, { onInt: abi.onInt }));
-      const loaded = loadElf(cpu, bytes);
+      const loaded = loadElf(cpu, bytes, 0);
       entry = loaded.entry;
       if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
+      // 動態連結：把直譯器（PT_INTERP，例如 /lib/ld-linux.so.2）放進 mmap 區段，執行從它的入口開始（AT_BASE＝它的位址）。
+      let interpBase = 0;
+      if (loaded.interp) {
+        const ib = opts.fs && typeof opts.fs.read === 'function' ? opts.fs.read(loaded.interp) : null;
+        if (!ib) throw new Error('interpreter not found: ' + loaded.interp);
+        const span = dynSpan(ib);
+        const a = abi.mapAnon(cpu, span.bytes);
+        if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
+        interpBase = (a - span.minV) >>> 0;
+        entry = loadElf(cpu, ib, interpBase).entry;
+      }
       const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
       cpu.S.fill(0);
-      // 輔助向量（glibc 靜態啟動要讀）：程式表頭位址與格式、頁面大小、入口、時脈、安全模式（否）、uid／gid 等。
-      const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [9, loaded.entry], [7, 0], [8, 0],
+      // 輔助向量（glibc 要讀）：程式表頭位址與格式、頁面大小、直譯器基底（AT_BASE）、程式入口、時脈、安全模式（否）、uid／gid 等。
+      const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [7, interpBase], [9, loaded.entry], [8, 0],
         [11, 0], [12, 0], [13, 0], [14, 0], [16, 0], [17, 100], [23, 0]];
       const esp = buildInitialStack(cpu, argv, (opts.env || []).map(String), aux);
-      if (esp < MMAP_BASE + MMAP_CAP) throw new Error('initial stack overlaps the mmap region');
+      if (esp < MMAP_BASE + mmapCap) throw new Error('initial stack overlaps the mmap region');
       cpu.S[4] = esp | 0;
       abi.state.brk = loaded.brkStart;
       abi.state.brkMin = loaded.brkStart;

@@ -1,0 +1,9 @@
+#!/bin/sh
+# G2 樣本：動態連結的 i386 程式（PT_INTERP＋libc.so，靠執行環境的 rootfs 提供）與 dlopen 用的 .so。
+# 在 WSL（Ubuntu-22.04）執行：sh build-dyn.sh（於本目錄）。-no-pie 讓程式是 ET_EXEC，位址與靜態版一致（0x10000）。
+cd "$(dirname "$0")" || exit 1
+CFLAGS="-m32 -O2 -fno-pic -march=i686 -mno-sse -mno-mmx"
+for p in hello mem_sort fileio dlo; do
+  gcc $CFLAGS -no-pie -Wl,-Ttext-segment=0x10000 -o "dyn_$p.elf" "$p.c" -ldl || exit 1
+done
+gcc $CFLAGS -shared -fPIC -o libplug.so libplug.c || exit 1

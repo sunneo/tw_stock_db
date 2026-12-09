@@ -245,7 +245,7 @@
 ### 關卡
 
 - **G1：glibc 靜態 i386 程式。** 完成條件：WSL（Ubuntu-22.04）用 `gcc -m32 -static -O2 -fno-pic -march=i686 -mno-sse -mno-mmx -Wl,-Ttext-segment=0x10000` 編出的程式（hello、malloc／qsort／字串、檔案讀寫），直譯與 JIT 的 stdout、結束碼、寫出的檔案，都與 WSL 原生一致，每支至少 3 組輸入。**狀態：完成**（`samples_glibc_test.js`：10 案例 × 直譯／JIT ＝ 20 次全部一致）。
-- **G2：動態連結的 i386 ELF。** 完成條件：WSL 上 `gcc -m32`（不加 `-static`）編的 hello，經 PT_INTERP 載入 ld-linux，libc.so 從注入的 rootfs 讀，輸出與 WSL 原生一致；需要 mmap 檔案映射、MAP_FIXED、mprotect。**狀態：未做。** rootfs 的來源（WSL 內既有的 /lib32，或下載）還沒決定；下載需要使用者同意。
+- **G2：動態連結的 i386 ELF。** 完成條件：（a）動態連結的 hello、mem_sort、fileio，以及用 dlopen 載入自編 .so 的小程式，直譯與 JIT 的 stdout、結束碼、寫出的檔案與 WSL 原生逐位元組一致；（b）既有測試全過；（c）新增指令有 ops_diff 式對拍。 **狀態：（a）（b）（c）達成，但使用者空間目前是「暫代」：rootfs 的 ld-linux.so.2／libc.so.6／libm.so.6 取自 WSL 的 Ubuntu glibc 2.35 套件（與 WSL 原生執行是同一份檔案），不是我們自己編的。** 自己編的 glibc 2.35 需要 bison，WSL 目前沒有（需要使用者同意：`sudo apt-get install bison`，sudo 由使用者執行）；腳本 `renderer/src/winewasm/wine-build/build-glibc32.sh` 已寫好，釘死大小 18165952 與 SHA-256 `5123732f…dd0cf52e`，缺 bison 時拒絕執行（已驗證）。換成自編 rootfs 之後，要重跑 `samples_glibc_dyn_test.js`，因為 rootfs 的位元組會變。 **G2 新增的 CPU 與系統呼叫**（見下方表）：rdtsc（確定性計數器）、jecxz、8 位元移位與旋轉、16 位元 test 立即數、ret imm16、_llseek 以外的 pread64（180）、mmap2 的檔案對應／MAP_FIXED、inode 依路徑配號（修正 ld.so 誤判「已載入」）。
 - **G3：執行緒、信號、socket／pipe、行程。** 完成條件：clone（共享記憶體）＋futex 的程式輸出正確；SIGSEGV 等信號能送達客體處理函式；unix socket 與 pipe 收發正確；fork／exec 的替代方案（wineserver 當獨立行程，以 unix socket＋fd 傳遞）能跑。**狀態：未做。** Boxedwine 如何處理 fork／exec：**未查到**（本次沒有查證，不寫推測）。
 - **G4：Wine 本體。** 完成條件：Wine 的 ntdll 與 wineserver 在 G2、G3 之上啟動並印出版本字串。**狀態：未做，需要使用者同意下載。** 來源、檔名、大小：**未查到**（本次沒有查證）。在取得使用者同意前不下載。
 - **G5：GUI 程式。** 完成條件：一支 Win32 視窗程式的繪製經 gui_bridge 顯示，聲音經 audio_host 播放。**狀態：未做。** 目前 gui_bridge／audio_host 的介面細節：**未查到**（本次沒有讀）。
@@ -299,7 +299,9 @@
 | 段前綴 GS（TLS） | 已做 | GS 基底在狀態區 slot 15；含 moffs 形式（`mov %gs:0x14,%eax`，glibc 的 stack canary 用這個） |
 | 其他段（FS、ES、DS、SS 等） | 扁平，寫入忽略 | 與 Linux i386 的 glibc 一致 |
 | cpuid | 部分 | 只回報最大葉 0、全部為 0，讓 glibc 選 i686 路徑；詳細葉未做 |
-| rdtsc（0F 31） | 未做 | |
+| rdtsc（0F 31） | 已做（G2） | 確定性計數器（每次讀取遞增），不是真的時脈 |
+| jecxz、ret imm16、8 位元移位與旋轉 | 已做（G2） | jecxz 與 ret imm16 直譯＋JIT；8 位元移位只直譯（JIT 退回直譯） |
+| 16 位元 test 立即數（66 F7 /0） | 已做（G2） | |
 | x87（D8–DF） | 未做 | 測試以 `D9 C0` 驗證會丟出 unsupported |
 | SSE／SSE2／MMX | 未做 | cpuid 不回報，glibc 不會用 |
 | int 0x80 | 已做 | |
@@ -309,7 +311,8 @@
 ### Linux 系統呼叫需求
 
 - **已做**（`linux_abi.js`）：exit 1、read 3、write 4、open 5、close 6、lseek 19、getpid 20、ioctl 54、brk 45、stat／fstat 系列、mmap2 192、munmap 91、uname 122、writev 146、rt_sigaction 174、rt_sigprocmask 175、getrlimit 76、prlimit64 340、set_thread_area 243、set_tid_address 258、set_robust_list 311、_llseek 140（G1 新增）、access 33、time 13、readlink 85（-ENOENT）、mprotect 125（回 0，不真的改權限）、madvise 219、sigaltstack 186、getdents64 220（-ENOTDIR）、gettid 224、uid／gid 系列、fstatat64 300、clock_gettime64 403。
-- **未做**：clone 120、futex 240、execve 11、socket 系列、pipe 42／331、真正的信號投遞、檔案映射（G2 需要）。
+- **G2 新增**：pread64 180、mmap2 的檔案對應（頁對齊的位移，內容複製，MAP_PRIVATE 語意）、MAP_FIXED（區段內）、mprotect 只回 0（不強制權限）、munmap 切割、fstat 的 inode 依路徑配號。MAP_SHARED 的寫入不會回寫檔案。
+- **未做**：clone 120、futex 240、execve 11、socket 系列、pipe 42／331、真正的信號投遞。
 
 ### 已知限制（目前）
 

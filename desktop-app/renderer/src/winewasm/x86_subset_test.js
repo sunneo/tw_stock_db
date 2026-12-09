@@ -150,6 +150,13 @@ const ALU_OPS = {
   'or eax,ebx': [0x09, 0xd8],
   'xor eax,ebx': [0x31, 0xd8],
   'test eax,ebx': [0x85, 0xd8],
+  'shl al,3': [0xc0, 0xe0, 0x03],          // G2：8 位元移位（直譯）
+  'sar al,1': [0xd0, 0xf8],
+  'shr bl,cl': [0xd2, 0xeb],
+  'rol al,3': [0xc0, 0xc0, 0x03],
+  'ror ah,5': [0xc0, 0xcc, 0x05],
+  'test ax,imm16': [0x66, 0xf7, 0xc0, 0x34, 0x12],   // G2：16 位元 test 立即數
+  'and ax,bx': [0x66, 0x21, 0xd8],
   'add eax,-1': [0x83, 0xc0, 0xff],
   'sub eax,5': [0x83, 0xe8, 0x05],
   'cmp eax,-128': [0x83, 0xf8, 0x80],
@@ -180,6 +187,10 @@ for (const pre of PREFIXES) {
   assert.throws(() => c.run(PROG), /unsupported opcode 0xd9/);
   ok++;
 }
+
+// G2：jecxz（ECX＝0 才跳）與 ret imm16（返回後多加 imm16）逐指令對拍
+fuzzOp('jecxz', [0xe3, 0x05, 0xb9, 1, 0, 0, 0, 0xc3], 300);
+fuzzOp('ret 4', [0xc2, 0x04, 0x00], 200);
 
 // ---------- 6. G1：16 位元運算元（66 前綴）與奇偶旗標 PF（slot 18） ----------
 {

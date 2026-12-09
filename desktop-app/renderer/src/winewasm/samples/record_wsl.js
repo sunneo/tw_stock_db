@@ -13,7 +13,8 @@ const WSL_DIR = '/mnt/c/Users/hungfu.lee/Downloads/SRC/tw_stock_db/desktop-app/r
 const EXPECTED = path.join(DIR, 'expected');
 const cases = JSON.parse(fs.readFileSync(path.join(DIR, 'cases.json'), 'utf8'))
   .concat(JSON.parse(fs.readFileSync(path.join(DIR, 'cases_fs.json'), 'utf8')))
-  .concat(JSON.parse(fs.readFileSync(path.join(DIR, 'cases_glibc.json'), 'utf8')));
+  .concat(JSON.parse(fs.readFileSync(path.join(DIR, 'cases_glibc.json'), 'utf8')))
+  .concat(JSON.parse(fs.readFileSync(path.join(DIR, 'cases_glibc_dyn.json'), 'utf8')));
 
 // 把 fixtures.js 的檔案寫到 files/，WSL 原生執行才讀得到
 fs.mkdirSync(path.join(DIR, 'files'), { recursive: true });

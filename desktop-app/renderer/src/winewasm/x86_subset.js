@@ -147,9 +147,11 @@
         return { op: 'jcc', cc, target: (p + r) >>> 0 };
       }
       if (b === 0xeb) { const r = i8(); return { op: 'jcc', cc: -1, target: (p + r) >>> 0 }; }
+      if (b === 0xe3) { const r = i8(); return { op: 'jcc', cc: -2, target: (p + r) >>> 0 }; }   // jecxz：cc＝-2 表示 ECX＝0
       if (b === 0xe9) { const r = i32(); return { op: 'jcc', cc: -1, target: (p + r) >>> 0 }; }
       if (b === 0xe8) { const r = i32(); return { op: 'call', target: (p + r) >>> 0 }; }
-      if (b === 0xc3) return { op: 'ret' };
+      if (b === 0xc3) return { op: 'ret', pop: 0 };
+      if (b === 0xc2) return { op: 'ret', pop: i16() & 0xffff };   // ret imm16：返回後 esp 再加 imm16
       if (b === 0xcd) return { op: 'int', vec: u8() };
       if (b === 0xf4) return { op: 'hlt' };
       if (b === 0x98) return { op: 'gx', k: 'cwde' };
@@ -248,9 +250,8 @@
         const size = b === 0xf6 ? 8 : (o16 ? 16 : 32);
         const mo = modrm(size);
         const sub = mo.reg;
-        if (size === 16 && sub < 2) unsupported(b);   // 16 位元的 test 立即數：未做
         if (sub === 0 || sub === 1) {
-          const imm = size === 8 ? u8() : i32();
+          const imm = size === 8 ? u8() : (size === 16 ? i16() : i32());
           return { op: 'gx', k: 'alu', alu: 'test', size, dst: mo.rm, src: { k: 'i', v: imm }, write: false };
         }
         if (sub === 2 || sub === 3) return { op: 'gx', k: 'unary', kind: sub === 2 ? 'not' : 'neg', size, dst: mo.rm };
@@ -306,6 +307,7 @@
         }
         if (b2 === 0x1e || (b2 >= 0x18 && b2 <= 0x1f)) { modrm(32); return { op: 'nop' }; }   // endbr32（F3 0F 1E FB）、prefetch、多位元組 nop
         if (b2 === 0xa2) return { op: 'gx', k: 'cpuid' };
+        if (b2 === 0x31) return { op: 'gx', k: 'rdtsc' };   // rdtsc：確定性的計數器（見 stepExt）
         if (b2 === 0xa3 || b2 === 0xab || b2 === 0xb3 || b2 === 0xbb) {   // bt／bts／btr／btc r/m32, r32
           const mo = modrm(32);
           return { op: 'gx', k: 'bt', kind: { 0xa3: 'bt', 0xab: 'bts', 0xb3: 'btr', 0xbb: 'btc' }[b2], dst: mo.rm, src: mo.regop, imm: null };
@@ -375,6 +377,7 @@
     const Z = S[8] !== 0, N = S[9] !== 0, C = S[10] !== 0, O = S[11] !== 0;
     switch (cc) {
       case -1: return true;
+      case -2: return S[1] === 0;   // jecxz
       case 0: return O;
       case 1: return !O;
       case 2: return C;
@@ -453,6 +456,21 @@
       case 'sar': r = ((a | 0) >> c) >>> 0; cf = ((a | 0) >> (c - 1)) & 1; of = 0; break;
       case 'rol': r = ((a << c) | (a >>> (32 - c))) >>> 0; cf = r & 1; of = ((r >>> 31) ^ cf) & 1; break;
       case 'ror': r = ((a >>> c) | (a << (32 - c))) >>> 0; cf = r >>> 31; of = ((r >>> 31) ^ ((r >>> 30) & 1)) & 1; break;
+      default: throw new Error('bad shift ' + kind);
+    }
+    return { r, cf, of };
+  }
+
+  // 8 位元移位／旋轉（與 shiftJS 同樣的旗標定義，寬度是 8）。c 是 1..31。
+  function shiftJS8(kind, a, c) {
+    a &= 0xff;
+    let r, cf, of;
+    switch (kind) {
+      case 'shl': r = (a << c) & 0xff; cf = c <= 8 ? (a >>> (8 - c)) & 1 : 0; of = ((r >>> 7) ^ cf) & 1; break;
+      case 'shr': r = c >= 8 ? 0 : a >>> c; cf = c <= 8 ? (a >>> (c - 1)) & 1 : 0; of = (a >>> 7) & 1; break;
+      case 'sar': { const sa = (a << 24) >> 24; r = (sa >> Math.min(c, 7)) & 0xff; cf = (sa >> Math.min(c - 1, 7)) & 1; of = 0; break; }
+      case 'rol': { const k = c & 7; r = k ? ((a << k) | (a >>> (8 - k))) & 0xff : a; cf = r & 1; of = ((r >>> 7) ^ cf) & 1; break; }
+      case 'ror': { const k = c & 7; r = k ? ((a >>> k) | (a << (8 - k))) & 0xff : a; cf = (r >>> 7) & 1; of = ((r >>> 7) ^ ((r >>> 6) & 1)) & 1; break; }
       default: throw new Error('bad shift ' + kind);
     }
     return { r, cf, of };
@@ -639,7 +657,15 @@
         }
         case 'shift': {
           const c = ins.cnt.cl ? (S[1] & 31) : (ins.cnt.imm & 31);
-          if (ins.size !== 32) throw new GuestFault('8-bit shift is not supported at eip ' + hex(eip));
+          if (ins.size === 8) {
+            if (c === 0) return next;
+            const f8 = shiftJS8(ins.kind, this.readOp(ins.dst, 8), c);
+            this.writeOp(ins.dst, 8, f8.r);
+            if (ins.kind !== 'rol' && ins.kind !== 'ror') { S[8] = f8.r === 0 ? 1 : 0; S[9] = (f8.r >>> 7) & 1; S[18] = pfOf(f8.r); }
+            S[10] = f8.cf; S[11] = f8.of;
+            return next;
+          }
+          if (ins.size !== 32) throw new GuestFault('shift of size ' + ins.size + ' is not supported at eip ' + hex(eip));
           if (c === 0) return next;   // 次數為 0：旗標與運算元都不變
           const a = this.readOp(ins.dst, 32);
           const f = shiftJS(ins.kind, a, c);
@@ -740,6 +766,12 @@
             case 'std': S[SLOT_DF] = 1; break;
             default: throw new Error('bad flag op ' + ins.which);
           }
+          return next;
+        }
+        case 'rdtsc': {
+          // 不是真的時脈：每次讀取回傳遞增的計數（確定性，重跑結果一致）。EDX:EAX。
+          this.rdtscCount = (this.rdtscCount || 0) + 1;
+          S[0] = this.rdtscCount | 0; S[2] = 0;
           return next;
         }
         case 'cpuid': {
@@ -947,7 +979,7 @@
         case 'ret': {
           const sp = S[4] >>> 0;
           const v = this.dv.getInt32(this.checkAddr(sp), true) >>> 0;
-          S[4] = (sp + 4) | 0;
+          S[4] = (sp + 4 + (ins.pop | 0)) | 0;
           return v;
         }
         default: throw new Error('bad decoded op ' + ins.op);
