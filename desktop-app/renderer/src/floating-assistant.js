@@ -4486,6 +4486,7 @@ const holder = {};
       if (popped) { front(); return ctl; }
       var r = el.getBoundingClientRect(), st = load(id), start = clamp(st && st.rect ? st.rect : { left: Math.max(20, r.left), top: Math.max(20, Math.min(r.top, window.innerHeight - 420)), width: Math.max(MINW, Math.min(r.width, 960)), height: Math.max(MINH, Math.min(Math.max(r.height, 520), window.innerHeight - 40)) });
       saved = el.getAttribute('style') || ''; ph = h('div', 'fwin-ph'); ph.style.height = Math.min(Math.max(r.height, 60), 220) + 'px'; ph.appendChild(h('span', null, '📌 ' + (titleText || '這個介面') + ' 已彈出成視窗')); var back = h('button', 'fwin-btn', '⤓ 收回'); back.onclick = function () { dock(); }; ph.appendChild(back);
+      if (opts.band === 'term') ph.style.display = 'none';   // 終端機的視窗放在蓋住文字的浮層裡：佔位框只會壓住文字（收回用標題列的 ⤓）；元素仍保留，dock() 靠它找回原位
       homeParent = el.parentNode; homeNext = el.nextSibling; if (homeParent) homeParent.insertBefore(ph, el);
       el.classList.add('fwin-pop'); if (!bar) el.classList.add('fwin-notitle'); el.style.height = ''; popped = true; maxed = false; apply(start); front();
       // position:fixed 被祖先（transform／filter…）改成相對於祖先時，位置會不對：改搬到 document.body
