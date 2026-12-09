@@ -1060,11 +1060,15 @@
 
     tryCompile(eip) {
       const t0 = Date.now();
+      // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
+      if (!this.badEips) this.badEips = new Set();
+      if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }
       // 同一進入點翻太多次（例如自我修改碼或反覆清空）就永遠交給直譯，不會無限重翻
       const n = (this.compileCount.get(eip) || 0) + 1;
       this.compileCount.set(eip, n);
       if (n > this.maxCompilesPerEip) {
         this.blocks.set(eip, null);
+        this.badEips.add(eip);
         this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + this.maxCompilesPerEip + ')' });
         return;
       }
@@ -1077,6 +1081,7 @@
         this.stats.compiled++;
       } catch (e) {
         this.blocks.set(eip, null);
+        this.badEips.add(eip);
         this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e) });
       }
       this.stats.compileMs += Date.now() - t0;
@@ -1136,6 +1141,8 @@
           }
         } catch (e) {
           let err = e;
+          // 直譯器逃脫中出錯（env.esc）：出錯的是那一條指令，eip 改用它（狀態區已寫回該指令之前的暫存器）
+          if (this.escFault !== undefined) { eip = this.escFault; this.escFault = undefined; }
           // 編譯區塊越界（wasm 不回報位址）且區塊沒有非堆疊的寫入：從區塊起點在直譯器重跑，直到出錯，取得精確 eip 與 si_addr
           // 注意：S[13]（串接深度）比進入時大，表示越界發生在串接的後繼區塊（f 已寫回結束狀態）：這時不能從 f 的進入點重跑
           if (f && f.reexec && S[13] === d0 && e instanceof WebAssembly.RuntimeError && /out of bounds/.test(String(e.message || e))) {

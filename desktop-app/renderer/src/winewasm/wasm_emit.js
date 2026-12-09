@@ -68,6 +68,8 @@
     table_get: [0x25, 0x00],
     ref_is_null: [0xd1],
     call_indirect: [0x11, 0x00, 0x00],   // type 0（() -> i32）、table 0；索引在堆疊頂
+    call: (idx) => [0x10].concat(uleb(idx >>> 0)),   // 直接呼叫函式索引 idx
+    drop: [0x1a],
     if_i32: [0x04, 0x7f],                // if（結果 i32）
     else: [0x05],
     i32_ge_u: [0x4f],
@@ -76,6 +78,8 @@
     i32_mul: [0x6c], i32_shr_s: [0x75], i32_shr_u: [0x76], i32_rotl: [0x77], i32_rotr: [0x78],
     i32_load8_u: (offset) => [0x2d].concat(uleb(0), uleb(offset >>> 0)),
     i32_load8_s: (offset) => [0x2c].concat(uleb(0), uleb(offset >>> 0)),
+    i32_load16_s: (offset) => [0x2e].concat(uleb(0), uleb(offset >>> 0)),
+    i32_load16_u: (offset) => [0x2f].concat(uleb(0), uleb(offset >>> 0)),
     i32_store8: (offset) => [0x3a].concat(uleb(0), uleb(offset >>> 0)),
     i64_const: (v) => [0x42].concat(sleb(v)),   // 只給 32 位元有號範圍內的常數
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
@@ -90,8 +94,12 @@
     const nLocals = opts.nLocals >>> 0;
     const body = opts.body;
 
-    const typeSec = section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
-    // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）
+    // 型別 0：() -> i32（blk）；型別 1：(i32, i32) -> i32（escape：直譯器執行一條指令，回傳下一個 eip）
+    const typeSec = opts.escape
+      ? section(0x01, [0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f])
+      : section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
+    // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）；
+    // 若 opts.escape，再匯入 env.esc（函式，索引 0；此時 blk 的函式索引是 1）
     // 共享記憶體（opts.shared）：限制旗標 0x03（有上限，且是 shared），上限 = 下限
     const imports = opts.shared
       ? [].concat(str('env'), str('mem'), [0x02, 0x03], uleb(minPages), uleb(minPages))
@@ -99,11 +107,16 @@
     let nImports = 1;
     if (opts.tableMin !== undefined) {
       imports.push(...str('env'), ...str('tbl'), 0x01, 0x70, 0x00, ...uleb(opts.tableMin >>> 0));
-      nImports = 2;
+      nImports++;
+    }
+    if (opts.escape) {
+      imports.push(...str('env'), ...str('esc'), 0x00, ...uleb(1));
+      nImports++;
     }
     const importSec = section(0x02, uleb(nImports).concat(imports));
     const funcSec = section(0x03, [0x01, 0x00]);
-    const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(0)));
+    const blkIdx = opts.escape ? 1 : 0;
+    const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(blkIdx)));
 
     const locals = nLocals > 0 ? [0x01].concat(uleb(nLocals), [0x7f]) : [0x00];
     const code = locals.concat(body, [0x0b]);

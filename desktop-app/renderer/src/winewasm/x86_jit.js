@@ -151,6 +151,7 @@
     const body = [];
     let memWrite = false;
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
+    let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
     // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
     // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
     const nullGuard = () => {
@@ -274,10 +275,10 @@
     // ---- 通用運算元 ----
     // 有效位址（推到堆疊上）：base + index*scale + disp，32 位元回繞
     const addrEmit = (m) => {
-      // GS 段覆寫的位址尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器（直譯器會加上 GS 基底）。
-      if (m.gs || m.fs) throw new Error('translate: GS/FS segment operand not translated');
+      // GS／FS 段覆寫：基底在狀態區 slot 15（GS）或 20（FS），與直譯器相同，最後加上去（位址 32 位元回繞）。
       let have = false;
-      if (m.base >= 0) { emit(op.local_get(m.base)); have = true; }
+      if (m.gs || m.fs) { emit(op.i32_const(S + 4 * (m.gs ? 15 : 20))); emit(op.i32_load(0)); have = true; }
+      if (m.base >= 0) { emit(op.local_get(m.base)); if (have) emit(op.i32_add); have = true; }
       if (m.index >= 0) {
         emit(op.local_get(m.index));
         if (m.scale !== 1) { emit(op.i32_const(m.scale)); emit(op.i32_mul); }
@@ -579,6 +580,18 @@
             if (ins.signed) { emit(op.i32_const(24)); emit(op.i32_shl); emit(op.i32_const(24)); emit(op.i32_shr_s); }
           });
           return;
+        case 'movx16':   // movzx／movsx r32, r/m16：暫存器來源取低 16 位元；記憶體來源用 16 位元載入
+          storeOp({ k: 'r', r: ins.d }, 32, () => {
+            if (ins.src.k === 'r') {
+              emit(op.local_get(ins.src.r));
+              if (ins.signed) { emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); }
+              else { emit(op.i32_const(0xffff)); emit(op.i32_and); }
+            } else {
+              addrEmit(ins.src); nullGuard();
+              emit(ins.signed ? op.i32_load16_s(0) : op.i32_load16_u(0));
+            }
+          });
+          return;
         case 'setcc': storeOp(ins.dst, 8, () => condEmit(emit, ins.cc)); return;
         case 'cmov':
           condEmit(emit, ins.cc); emit(op.if_void);
@@ -654,8 +667,35 @@
       emit(op.end);
     };
 
+    // ---- 直譯器逃脫（escape）：翻譯器沒有能力 inline 的指令，改由 JS 的直譯器執行一條（同一份語意）。
+    // 先把區域變數寫回狀態區，呼叫 env.esc(eip, 下一個 eip)，再從狀態區載回來；直譯器可能改了任何暫存器或旗標。
+    const writeBackRegs = () => {
+      for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
+      emit(op.i32_const(S + 4 * 18)); emit(op.local_get(PFL)); emit(op.i32_store(0));
+    };
+    const reloadRegs = () => {
+      for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
+      emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL));
+    };
+    const escapeEmit = (ins) => {
+      hasEsc = true; memWrite = true;   // 直譯器可能寫記憶體，且有副作用：不能從進入點重跑
+      writeBackRegs();
+      emit(op.i32_const(ins.eip)); emit(op.i32_const((ins.eip + ins.len) >>> 0)); emit(op.call(0)); emit(op.drop);
+      reloadRegs();
+    };
+    // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
+    const emitSafe = (ins, need) => {
+      const mark = body.length;
+      try { emitInstr(ins, need); }
+      catch (e) {
+        if (!/^translate:/.test(String(e && e.message))) throw e;
+        body.length = mark;
+        escapeEmit(ins);
+      }
+    };
+
     // ---- 進入 ----
-    for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); } emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL));
+    reloadRegs();
     if (!shared) { emit(op.i32_const(FUEL)); emit(op.i32_load(0)); emit(op.local_set(FL)); }
     emit(op.i32_const(entry)); emit(op.local_set(CUR));
     emit(op.block);
@@ -678,7 +718,7 @@
       sc.instrs.forEach((ins, p) => {
         const i = s0 + p;
         const need = liveOut[i] & writes[i];
-        if (p < last || sc.end === 'limit') { emitInstr(ins, need); return; }
+        if (p < last || sc.end === 'limit') { emitSafe(ins, need); return; }
         // 末端
         switch (sc.end) {
           case 'ret':
@@ -730,6 +770,12 @@
             emit(op.i32_const(S + 48)); emit(op.i32_const(ins.vec)); emit(op.i32_store(0));
             emit(op.br(2));
             return;
+          case 'hlt':
+            // hlt 由直譯器執行（它會丟出錯誤）；不能回分派器，否則會在同一個 eip 無限回圈
+            escapeEmit(ins);
+            emit(op.i32_const(sc.fall)); emit(op.local_set(RES));
+            emit(op.br(2));
+            return;
           default: throw new Error('translate: end ' + sc.end);
         }
       });
@@ -771,6 +817,7 @@
     return E.buildBlockModule({
       minPages: o.minPages, nLocals: NLOCALS, body, shared,
       tableMin: chain ? o.tableLength() : undefined,
+      escape: hasEsc,
     });
   }
 
@@ -787,6 +834,16 @@
       const mod = new WebAssembly.Module(bytes);
       const env = { mem: cpu.memory };
       if (chain) env.tbl = cpu.table;
+      // 直譯器逃脫：執行 eip 那一條指令（與直譯器完全相同的語意），回傳下一個 eip；必須等於順序的下一條（fall）。
+      // cpu.escFault 記下出錯的 eip：若直譯器丟出例外（例如客體錯誤），執行迴圈用它當精確的出錯位置。
+      env.esc = (eip, fall) => {
+        cpu.escFault = eip >>> 0;
+        const nx = cpu.step(eip >>> 0) >>> 0;
+        cpu.escFault = undefined;
+        if (nx !== (fall >>> 0)) throw new Error('escape: next eip ' + nx.toString(16) + ' != fall ' + (fall >>> 0).toString(16));
+        cpu.stats.escape = (cpu.stats.escape || 0) + 1;
+        return nx;
+      };
       const inst = new WebAssembly.Instance(mod, { env });
       const fn = inst.exports.blk;
       fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
