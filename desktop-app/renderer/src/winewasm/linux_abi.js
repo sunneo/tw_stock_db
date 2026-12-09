@@ -1027,11 +1027,20 @@
     };
     // readlink(path, buf, bufsiz)：/proc/self/exe 回程式的映像路徑（wine 用它找 ntdll.so，見 loader/main.c 的 load_ntdll）。
     // 其他路徑一律回 -EINVAL（「不是符號連結」）：客體檔案系統沒有符號連結，glibc 的 realpath 才能逐段走完。
-    const sysReadlink = (cpu, path, buf, size) => {
-      if (path !== '/proc/self/exe') return -E.INVAL;
-      if (!exe) return -E.NOENT;
+    const sysReadlink = (cpu, path, buf, size, cwd) => {
+      let target;
+      if (path === '/proc/self/exe') {
+        if (!exe) return -E.NOENT;
+        target = exe;
+      } else {
+        // 其他路徑交給 fs 介面的 readlink(p)（例如 wine 前綴的 dosdevices/c: → ../drive_c）。
+        // 沒有 readlink 介面或回 null：一律 EINVAL（與原本行為相同；wine 的 dlopen 路徑依賴這個回傳）。
+        const p = resolvePath(cwd, path);
+        target = fs.readlink ? fs.readlink(p) : null;
+        if (target == null) return -E.INVAL;
+      }
       if (size <= 0) return -E.INVAL;
-      const bytes = new TextEncoder().encode(exe).subarray(0, size);
+      const bytes = new TextEncoder().encode(target).subarray(0, size);
       const v = guestView(cpu, buf, bytes.length);
       if (!v) return -E.FAULT;
       v.set(bytes);
@@ -2090,7 +2099,7 @@
         }
         case SYS.readlink: {
           const path = readCStr(cpu, a1 >>> 0);
-          ret = path === null ? -E.FAULT : sysReadlink(cpu, path, a2 >>> 0, a3 | 0);
+          ret = path === null ? -E.FAULT : sysReadlink(cpu, path, a2 >>> 0, a3 | 0, cwd);
           break;
         }
         case SYS.access: {
