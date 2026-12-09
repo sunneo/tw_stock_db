@@ -145,9 +145,21 @@
     }
   }
 
+  // 最近一次 translate 是否「沒有非堆疊的記憶體寫入」：這種區塊越界時可以在直譯器從頭重跑，取得精確的 eip 與 si_addr
+  let lastReexec = false;
   function translate(blocks, entry, o) {
     const body = [];
+    let memWrite = false;
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
+    // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
+    // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
+    const nullGuard = () => {
+      emit(op.local_set(T2));
+      emit(op.i32_const(0x7fffffff));
+      emit(op.local_get(T2));
+      emit(op.local_get(T2)); emit(op.i32_const(4096)); emit(op.i32_lt_u);
+      emit(op.select);
+    };
     const S = o.stateAddr;
     const chain = !!o.chain;
     const DEPTH = S + 52;   // 狀態區 slot 13：串接深度
@@ -287,7 +299,7 @@
           emit(op.i32_const(255)); emit(op.i32_and);
           return;
         case 'i': emit(op.i32_const(size === 8 ? (o2.v & 0xff) : o2.v)); return;
-        case 'm': addrEmit(o2); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
+        case 'm': addrEmit(o2); nullGuard(); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
         default: throw new Error('translate: bad operand ' + o2.k);
       }
     };
@@ -305,7 +317,7 @@
           return;
         }
         case 'm':
-          addrEmit(o2); valueFn();
+          addrEmit(o2); nullGuard(); memWrite = true; valueFn();
           emit(size === 8 ? op.i32_store8(0) : op.i32_store(0));
           return;
         default: throw new Error('translate: bad destination ' + o2.k);
@@ -600,8 +612,8 @@
         case 'nop': return;
         case 'movi': emit(op.i32_const(ins.imm)); emit(op.local_set(ins.d)); return;
         case 'movrr': emit(op.local_get(ins.s)); emit(op.local_set(ins.d)); return;
-        case 'load': emit(op.local_get(ins.base)); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
-        case 'store': emit(op.local_get(ins.base)); emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
+        case 'load': emit(op.local_get(ins.base)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
+        case 'store': emit(op.local_get(ins.base)); nullGuard(); memWrite = true; emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
         case 'push':
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
           emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
@@ -754,6 +766,7 @@
       emit(op.local_get(RES));
     }
     emit(op.ret);
+    lastReexec = !memWrite;
 
     return E.buildBlockModule({
       minPages: o.minPages, nLocals: NLOCALS, body, shared,
@@ -776,6 +789,7 @@
       if (chain) env.tbl = cpu.table;
       const inst = new WebAssembly.Instance(mod, { env });
       const fn = inst.exports.blk;
+      fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
       fn.wasmBytes = bytes.length;
       fn.nblocks = blocks.size;
       if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取

@@ -1,0 +1,4 @@
+sum=6048000
+sigsegv #1 addr=0x123 code=1
+sigsegv #2 addr=0x0 code=1
+done hits=2

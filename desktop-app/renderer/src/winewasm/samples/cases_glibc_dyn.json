@@ -161,5 +161,15 @@
     "name": "gdyn-io-unix",
     "prog": "glibc/dyn_io_unix",
     "args": []
+  },
+  {
+    "name": "gdyn-sig-null",
+    "prog": "glibc/dyn_sig_null",
+    "args": []
+  },
+  {
+    "name": "gdyn-sig-jitfault",
+    "prog": "glibc/dyn_sig_jitfault",
+    "args": []
   }
 ]

@@ -562,7 +562,8 @@
     }
 
     checkAddr(a) {
-      if (a >= this.cacheBase - 3 || a < 0) throw new GuestSignal(SIG_SEGV, 1, a >>> 0, 'guest address ' + hex(a) + ' outside guest RAM');
+      // 位址 0 起的第一頁不屬於客體（空指標）：與 JIT 的 nullGuard 相同，回 SIGSEGV
+      if (a >= this.cacheBase - 3 || a < 0 || (a >>> 0) < 4096) throw new GuestSignal(SIG_SEGV, 1, a >>> 0, 'guest address ' + hex(a) + ' outside guest RAM');
       return a;
     }
 
@@ -1061,6 +1062,7 @@
         if (fuel <= 0) return { eip, reason: fuel < STOP_THRESH ? 'stopped' : 'budget' };
         this.lastEip = eip;
         const f = this.blocks.get(eip);
+        const d0 = S[13];   // 進入區塊時的串接深度（被串接呼叫時不是 0）
         try {
           if (f) {
             this.stats.jitCalls++;
@@ -1076,7 +1078,13 @@
             eip = this.step(eip);
           }
         } catch (e) {
-          const mapped = this.mapError(e, eip);
+          let err = e;
+          // 編譯區塊越界（wasm 不回報位址）且區塊沒有非堆疊的寫入：從區塊起點在直譯器重跑，直到出錯，取得精確 eip 與 si_addr
+          // 注意：S[13]（串接深度）比進入時大，表示越界發生在串接的後繼區塊（f 已寫回結束狀態）：這時不能從 f 的進入點重跑
+          if (f && f.reexec && S[13] === d0 && e instanceof WebAssembly.RuntimeError && /out of bounds/.test(String(e.message || e))) {
+            try { eip = this.rerunFrom(eip); continue; } catch (e2) { err = e2; eip = this.lastEip; }
+          }
+          const mapped = this.mapError(err, eip);
           // 客體同步錯誤（SIGSEGV／SIGFPE／SIGILL）：若主機有處理器，由它決定從哪裡續行（處理器或信號框架）
           if (mapped instanceof GuestSignal && this.onSignal) {
             const next = this.onSignal(mapped, eip, this);
@@ -1086,6 +1094,18 @@
         }
         if (S[12] !== 0) eip = this.trap(eip);
       }
+    }
+
+    // 直譯器重跑（JIT 越界後的精確回報）：從 start 單步執行；出錯時 lastEip 是出錯的指令，錯誤原樣丟出。
+    // 最多跑 4096 步，之後回傳目前的 eip 讓外層繼續（直譯器才是參考語意，這裡不會改變結果）。
+    rerunFrom(start) {
+      let e = start >>> 0;
+      for (let i = 0; i < 4096; i++) {
+        if (e === HALT) return e;
+        this.lastEip = e;
+        e = this.step(e) >>> 0;
+      }
+      return e;
     }
 
     // 外部要求停止（例如 Worker 之外的 Ctrl+C）：寫入停止值；正在跑的 wasm 在下一個迴圈回邊就會停。

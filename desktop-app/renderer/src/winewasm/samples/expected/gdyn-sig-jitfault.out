@@ -1,0 +1,3 @@
+sigsegv addr=0x123 code=1
+faulted in hot loop
+hits=1
