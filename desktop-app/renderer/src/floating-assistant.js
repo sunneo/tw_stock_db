@@ -153243,6 +153243,35 @@ ${sourceTool.handlerScript}
         return true;
     }
 
+    // C++ 例外用的函式庫（libc++abi＋libunwind 的 wasm 例外版，由 scripts/clang-eh-build.js 建置）。套件本身附的沒有例外支援。
+    _clangEhBase() { return 'https://raw.githubusercontent.com/sunneo/tw_stock_db/vendor-assets/vendor/clang-eh/22.1.6-1/'; }
+    // 取得函式庫位元組（有快取就不下載）；取不到回傳 null，呼叫端照舊（不含例外支援）編譯
+    async _clangEhLib(session) {
+        const base = this._clangEhBase(), url = base + 'libcxxabi-eh.a';
+        const ac = new AbortController();
+        const unreg = this._terminalRegisterAbort(session, () => ac.abort());
+        try {
+            const cache = await caches.open(this._clangCacheName());
+            let hit = await cache.match(url);
+            if (!hit) {
+                const status = (t, transient) => { if (!transient) session.term.write('\x1b[2m' + t + '\x1b[0m\r\n'); };
+                if (!(await this._clangFetchSlices(cache, status, base, ac.signal))) return null;
+                hit = await cache.match(url);
+            }
+            return hit ? new Uint8Array(await hit.arrayBuffer()) : null;
+        } catch (e) {
+            session.term.write('\x1b[33m[C++ 例外函式庫取不到，這次不含例外支援：' + String((e && e.message) || e).slice(0, 160) + ']\x1b[0m\r\n');
+            return null;
+        } finally { unreg(); }
+    }
+    // 這次編譯要不要開例外支援：有 C++（clang++ 或 .cpp 來源）、輸出是 wasm（目的檔或執行檔）、使用者沒有關掉。
+    // 產生 .ll／組語的不開：例外的 IR 指令終端機的 lli 直譯器不認得。
+    _clangWantsEh(isCxx, flags, sources) {
+        const cxx = isCxx || sources.some((f) => /\.(cpp|cc|cxx|C|c\+\+)$/.test(f));
+        const off = flags.some((f) => ['-fno-exceptions', '-fno-cxx-exceptions', '-fno-wasm-exceptions', '-S', '-E', '-emit-llvm', '-nostdlib', '-fsyntax-only'].includes(f)
+            || (f && f.startsWith('--target=') && !f.startsWith('--target=wasm32')));
+        return cxx && !off;
+    }
     async _terminalTryClang(session, cmdName, argsText) {
         const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
         const fail = (msg, code = 1) => { write(msg); this._terminalSetExit(session, code); return code; };
@@ -153290,7 +153319,13 @@ ${sourceTool.handlerScript}
         const outKey = 'out';
         const args = [isCxx ? 'clang++' : 'clang'];
         if (!flagsOut.some((f) => f && f.startsWith('--target'))) args.push('--target=wasm32-wasip1');
-        args.push(...flagsOut.filter((f) => f !== null && f !== undefined), ...argsOut, '-o', outKey);
+        const userFlags = flagsOut.filter((f) => f !== null && f !== undefined);
+        const ehLib = this._clangWantsEh(isCxx, userFlags, srcs2) ? await this._clangEhLib(session) : null;
+        if (ehLib) args.push('-fwasm-exceptions');
+        args.push(...userFlags, ...argsOut);
+        // 例外函式庫放在套件預設的 libc++abi 前面：同名符號取先出現的這份
+        if (ehLib && !compileOnly) { tree['fa-eh'] = { 'libcxxabi-eh.a': ehLib }; args.push('fa-eh/libcxxabi-eh.a'); }
+        args.push('-o', outKey);
         if (!compileOnly) args.push('-Wl,--allow-undefined', '-Wl,--export-table');
         // clang 的診斷（stdout／stderr）經 options 收回來，寫進終端機（不然錯誤只會出現在主控台）
         const diag = []; const dec = new TextDecoder();
