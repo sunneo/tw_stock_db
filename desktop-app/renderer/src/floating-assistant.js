@@ -151426,7 +151426,7 @@ ${sourceTool.handlerScript}
             const scriptParts = restArgsForBuiltin.split(/\s+/).filter(Boolean);
             const scriptFile = scriptParts[0];
             if (!scriptFile) return { ok: true, exit_code: 2, stdout: '', stderr: `usage: ${cmdNameOnly} <script檔案> [參數...]\n` };
-            const captured = await this._terminalCaptureWrites(session, () => this._terminalRunScriptFile(session, scriptFile, scriptParts.slice(1).join(' ')));
+            const captured = await this._terminalCaptureWrites(session, () => this._terminalRunScriptFile(session, scriptFile, scriptParts.slice(1).join(' '), opts.guiTimeoutSec));
             return captured.hadError
                 ? { ok: true, exit_code: 1, stdout: '', stderr: captured.text }
                 : { ok: true, exit_code: 0, stdout: captured.text, stderr: '' };
@@ -151464,7 +151464,7 @@ ${sourceTool.handlerScript}
             if (!session.execMarks || !session.execMarks.has(abs)) {
                 return { ok: true, exit_code: 126, stdout: '', stderr: `bash: ${cmdNameOnly}: 權限不足（用chmod +x先授權可執行）\n` };
             }
-            const captured = await this._terminalCaptureWrites(session, () => this._terminalRunScriptFile(session, cmdNameOnly, restArgsForBuiltin));
+            const captured = await this._terminalCaptureWrites(session, () => this._terminalRunScriptFile(session, cmdNameOnly, restArgsForBuiltin, opts.guiTimeoutSec));
             return captured.hadError
                 ? { ok: true, exit_code: 1, stdout: '', stderr: captured.text }
                 : { ok: true, exit_code: 0, stdout: captured.text, stderr: '' };
@@ -152353,7 +152353,7 @@ ${sourceTool.handlerScript}
     // 內容當文字，跟_runTerminalShellLine同一種做法（整段文字當command
     // 丟給run()），變相繞過「沒有exec」這個限制。`sh`/`bash`兩個指令名稱
     // 跟`./script.sh`（見_runTerminalCommand裡含斜線的分支）共用這個helper。
-    async _terminalRunScriptFile(session, filename, argsText) {
+    async _terminalRunScriptFile(session, filename, argsText, guiTimeoutSec) {
         let runtime;
         try { runtime = await this._ensureBashWasmLoaded(); } catch (err) {
             session.term.write(`\x1b[31m${String(err.message || err)}\x1b[0m\r\n`);
@@ -152378,7 +152378,7 @@ ${sourceTool.handlerScript}
             return;
         }
         if (text === null) {
-            try { await this._terminalRunShellText(session, `lli ${this._shQuote(filename)} ${String(argsText || '')}`, { streamToWidget: true }); }
+            try { await this._terminalRunShellText(session, `lli ${this._shQuote(filename)} ${String(argsText || '')}`, { streamToWidget: true, guiTimeoutSec }); }
             catch (err) { session.term.write(`[31m執行失敗：${String(err.message || err)}[0m
 `); }
             return;
@@ -152811,25 +152811,60 @@ ${sourceTool.handlerScript}
         const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
         return new Uint8Array(await new Response(stream).arrayBuffer());
     }
-    // 單次 GET：每次嘗試 120 秒絕對逾時，計時器涵蓋讀完本文（HARNESS 12）；5xx／逾時／網路錯誤重試 3 次；404 回 null；其餘非 2xx 直接丟錯。
-    async _clangGet(url) {
+    // 單次 GET：邊收邊算。30 秒完全沒有新資料才算逾時（慢但有在動的下載不砍掉）；5xx／逾時／網路錯誤重試 3 次；404 回 null；其餘非 2xx 直接丟錯。
+    // o.signal：使用者中斷；o.onBytes(已收)：進度；o.minRate（位元組／秒）：開始 12 秒後平均速度低於它就丟 slow 錯誤，讓呼叫端換來源。
+    async _clangGet(url, o = {}) {
         let lastErr = null;
+        const stopped = () => Object.assign(new Error('已中斷下載'), { fatal: true, aborted: true });
         for (let attempt = 1; attempt <= 3; attempt++) {
+            if (o.signal && o.signal.aborted) throw stopped();
             const ac = new AbortController();
-            const timer = setTimeout(() => ac.abort(), 120000);
+            const onAbort = () => ac.abort();
+            if (o.signal) o.signal.addEventListener('abort', onAbort);
+            let timer = null;
+            const alive = () => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), 30000); };
+            const started = Date.now();
+            let got = 0, slowTimer = null, slow = false;
+            if (o.minRate) slowTimer = setInterval(() => { const sec = (Date.now() - started) / 1000; if (sec >= 12 && got / sec < o.minRate) { slow = true; ac.abort(); } }, 1000);
             try {
+                alive();
                 const resp = await fetch(url, { signal: ac.signal, cache: 'no-store' });
                 if (resp.status === 404) return null;
                 if (resp.status >= 500 || resp.status === 429) throw new Error('HTTP ' + resp.status);
                 if (!resp.ok) throw Object.assign(new Error('下載失敗 HTTP ' + resp.status + '：' + url), { fatal: true });
-                return new Uint8Array(await resp.arrayBuffer());
+                if (!resp.body || !resp.body.getReader) return new Uint8Array(await resp.arrayBuffer());
+                const reader = resp.body.getReader(), chunks = [];
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    chunks.push(value); got += value.length; alive();
+                    if (o.onBytes) o.onBytes(got);
+                }
+                const out = new Uint8Array(got);
+                let off = 0; for (const c of chunks) { out.set(c, off); off += c.length; }
+                return out;
             } catch (e) {
+                if (o.signal && o.signal.aborted) throw stopped();
+                if (slow) throw Object.assign(new Error('下載太慢：' + url), { slow: true });
                 if (e && e.fatal) throw e;
-                lastErr = e && e.name === 'AbortError' ? new Error('逾時') : e;
-            } finally { clearTimeout(timer); }
+                lastErr = e && e.name === 'AbortError' ? new Error('30 秒沒有收到資料') : e;
+            } finally { clearTimeout(timer); clearInterval(slowTimer); if (o.signal) o.signal.removeEventListener('abort', onAbort); }
             await new Promise((r) => setTimeout(r, 1000 * attempt));
         }
-        throw new Error('下載失敗（' + url + '）：' + (lastErr && lastErr.message));
+        throw Object.assign(new Error('下載失敗（' + url + '）：' + (lastErr && lastErr.message)), { network: true });
+    }
+    // 進度文字：已收／總量、平均速度
+    _clangProgress(label, got, total, started) {
+        const sec = Math.max(0.001, (Date.now() - started) / 1000), mb = (n) => (n / 1048576).toFixed(1);
+        return label + '　' + mb(got) + (total ? '／' + mb(total) : '') + ' MB，' + Math.round(got / 1024 / sec) + ' KB/s';
+    }
+    // 備用來源（unpkg 上的同版原始套件）整檔下載，用清單的大小與 sha256 核對是同一份
+    async _clangFetchUpstream(item, label, onStatus, signal) {
+        const started = Date.now();
+        const raw = await this._clangGet(this._clangFallbackBase() + item.id, { signal, onBytes: (n) => { if (onStatus) onStatus(this._clangProgress(label + '（unpkg）', n, item.decompressed.size, started), true); } });
+        if (!raw) throw new Error('unpkg 沒有 ' + item.id);
+        if (raw.length !== item.decompressed.size || (await this._clangSha256Hex(raw)) !== item.decompressed.sha256) throw new Error(item.id + '：unpkg 的內容與清單不符');
+        return raw;
     }
     // 合併＋核對一個 manifest 項目（純邏輯，getPart(file) → Uint8Array）：每片大小與 sha256 → 合併後 archive 大小與 sha256 → gunzip → 解壓後大小與 sha256。任何不符丟錯（訊息含片名）。
     async _clangMergeItem(item, getPart) {
@@ -152852,18 +152887,23 @@ ${sourceTool.handlerScript}
     }
     // 切片下載：manifest → 逐項目逐片（片以 parts/ 鍵存進快取，中斷後已完成的片不重下；每片驗過才存）→ 合併核對 → 放進快取（鍵＝base＋檔名）→ 刪掉該項目的片。
     // 回傳 false 代表 manifest 不存在（404，尚未上傳）；其他任何失敗都丟錯，不靜默退回 unpkg。
-    async _clangFetchSlices(cache, onStatus, baseArg) {
+    async _clangFetchSlices(cache, onStatus, baseArg, signal) {
         const base = baseArg || this._clangBase();
-        const mraw = await this._clangGet(base + 'manifest.json');
+        const mraw = await this._clangGet(base + 'manifest.json', { signal });
         if (!mraw) return false;
         let m;
         try { m = JSON.parse(new TextDecoder().decode(mraw)); } catch (_) { throw new Error('clang 清單不是合法 JSON'); }
         if (!m || m.format !== 'fa-toolchain-slices' || m.version !== 1 || !Array.isArray(m.items)) throw new Error('clang 清單格式或版本不符');
+        let preferUpstream = false;   // GitHub 一旦太慢，之後有備用來源的項目直接走備用
         for (let i = 0; i < m.items.length; i++) {
             const it = m.items[i];
             if (!it || !/^[A-Za-z0-9._-]{1,80}$/.test(String(it.id || ''))) throw new Error('clang 清單 id 不合法');
             if (await cache.match(base + it.id)) continue;
-            if (onStatus) onStatus('下載 clang 套件 ' + (i + 1) + '/' + m.items.length + '：' + it.id + '…');
+            const label = '下載 ' + (baseArg ? '資產 ' : 'clang 套件 ') + (i + 1) + '/' + m.items.length + '：' + it.id;
+            if (onStatus) onStatus(label + '…');
+            // 只有 clang 套件本身（不含我們自己加的 overlay、也不含其他資產）在 unpkg 有同一份
+            const hasUpstream = !baseArg && it.id !== 'fa-overlay.tar' && !!it.decompressed;
+            const itemStarted = Date.now(); let itemGot = 0;
             const getPart = async (file) => {
                 const p = it.parts.find((x) => x && x.file === file);
                 if (!p) throw new Error('清單沒有片：' + file);
@@ -152874,13 +152914,24 @@ ${sourceTool.handlerScript}
                     if (b.length === p.size && (await this._clangSha256Hex(b)) === p.sha256) return b;
                     await cache.delete(key);
                 }
-                const b = await this._clangGet(base + file);
+                const before = itemGot;
+                const b = await this._clangGet(base + file, { signal, minRate: hasUpstream ? 80 * 1024 : 0, onBytes: (n) => { itemGot = before + n; if (onStatus) onStatus(this._clangProgress(label, itemGot, it.archive && it.archive.size, itemStarted), true); } });
                 if (!b) throw new Error('缺片（HTTP 404）：' + file);
                 if (b.length !== p.size || (await this._clangSha256Hex(b)) !== p.sha256) throw new Error(file + ' 下載後大小或 sha256 不符（已丟棄，請重試）');
                 await cache.put(key, new Response(b));
                 return b;
             };
-            const raw = await this._clangMergeItem(it, getPart);
+            let raw = null;
+            if (preferUpstream && hasUpstream) { try { raw = await this._clangFetchUpstream(it, label, onStatus, signal); } catch (e) { if (e && e.aborted) throw e; preferUpstream = false; } }
+            if (!raw) {
+                try { raw = await this._clangMergeItem(it, getPart); }
+                catch (e) {
+                    if (!hasUpstream || !(e && (e.slow || e.network))) throw e;   // 內容不符（壞片）照舊報錯，不換來源
+                    if (onStatus) onStatus('GitHub 下載' + (e && e.slow ? '太慢' : '失敗') + '，改用 unpkg 的同版套件');
+                    raw = await this._clangFetchUpstream(it, label, onStatus, signal);
+                    preferUpstream = true;
+                }
+            }
             await cache.put(base + it.id, new Response(raw, { headers: { 'content-type': this._clangMime(it.id) } }));
             for (const p of it.parts) await cache.delete(base + 'parts/' + p.file);
         }
@@ -152916,7 +152967,19 @@ ${sourceTool.handlerScript}
         for (const [re, to] of edits) { if (!re.test(out)) throw new Error('clang 套件的虛擬檔案系統跟預期不同，無法補上 ".." 支援'); out = out.replace(re, () => to); }
         return out;
     }
-    async _clangEnsure(onStatus) {
+    // 終端機用：進度在同一行更新，Ctrl+C 中斷下載（已下載完的部分留在快取，下次接著抓）
+    async _clangEnsureForTerminal(session) {
+        let inLine = false;
+        const status = (t, transient) => {
+            session.term.write((inLine ? '\r\x1b[2K' : '') + '\x1b[2m' + t + '\x1b[0m' + (transient ? '' : '\r\n'));
+            inLine = !!transient;
+        };
+        const ac = new AbortController();
+        const unreg = this._terminalRegisterAbort(session, () => ac.abort());
+        try { return await this._clangEnsure(status, ac.signal); }
+        finally { unreg(); if (inLine) session.term.write('\r\n'); }
+    }
+    async _clangEnsure(onStatus, signal) {
         if (this._clangRt) return this._clangRt;
         if (typeof caches === 'undefined') throw new Error('這個環境沒有 Cache Storage，無法快取 clang 套件');
         if (!this._clangLoading) {
@@ -152926,13 +152989,13 @@ ${sourceTool.handlerScript}
                 const files = this._clangFiles();
                 const missing = [];
                 for (const f of files) if (!(await cache.match(base + f))) missing.push(f);
-                if (missing.length && !(await this._clangFetchSlices(cache, onStatus))) {
+                if (missing.length && !(await this._clangFetchSlices(cache, onStatus, undefined, signal))) {
                     // 尚未上傳切片：退回 unpkg 同版套件（存進快取時仍用 vendor 的鍵，之後的讀取路徑不變）
                     for (let i = 0; i < missing.length; i++) {
                         const f = missing[i];
                         if (await cache.match(base + f)) continue;
                         if (onStatus) onStatus('下載 clang 套件（備用來源）' + (i + 1) + '/' + missing.length + '：' + f + '…');
-                        const resp = await fetch(this._clangFallbackBase() + f);
+                        const resp = await fetch(this._clangFallbackBase() + f, { signal });
                         if (!resp.ok) throw new Error('下載失敗 HTTP ' + resp.status + '：' + f);
                         await cache.put(base + f, resp);
                     }
@@ -153017,22 +153080,29 @@ ${sourceTool.handlerScript}
         for (let i = 0; i < parts.length - 1; i++) { node[parts[i]] = node[parts[i]] || {}; node = node[parts[i]]; }
         node[parts[parts.length - 1]] = bytes;
     }
-    // #include "相對路徑"：跟真的編譯器一樣從引用它的檔案所在資料夾找，找到的標頭（與它再引用的）一起送進虛擬檔案系統
-    _clangAddQuoteIncludes(fsStore, tree, absPath, bytes, seen) {
+    // #include "相對路徑"：跟真的編譯器一樣從引用它的檔案所在資料夾找；<…> 與引號找不到時從 -I 目錄找。
+    // 找到的標頭（與它再引用的）一起送進虛擬檔案系統：路徑含 ".." 時目標可能不在任何 -I 目錄裡面。
+    _clangAddQuoteIncludes(fsStore, tree, absPath, bytes, seen, incDirs = []) {
         const dir = absPath.slice(0, absPath.lastIndexOf('/'));
-        const re = /^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"/gm;
+        const re = /^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)/gm;
         const text = new TextDecoder().decode(bytes);
         let m;
         while ((m = re.exec(text))) {
-            if (m[1].startsWith('/')) continue;
-            const parts = [];
-            for (const seg of (dir + '/' + m[1]).split('/')) { if (!seg || seg === '.') continue; if (seg === '..') parts.pop(); else parts.push(seg); }
-            const file = '/' + parts.join('/');
-            if (seen.has(file) || file.startsWith('/usr/')) continue;
-            seen.add(file);
-            let data; try { data = this._terminalSandboxFileBytes(fsStore, file); } catch (_) { continue; }   // 找不到就讓編譯器自己報錯
-            this._clangAddTree(fsStore, tree, file, data);
-            this._clangAddQuoteIncludes(fsStore, tree, file, data, seen);
+            const name = m[1] || m[2];
+            if (name.startsWith('/')) continue;
+            for (const from of (m[1] ? [dir, ...incDirs] : incDirs)) {
+                const parts = [];
+                for (const seg of (from + '/' + name).split('/')) { if (!seg || seg === '.') continue; if (seg === '..') parts.pop(); else parts.push(seg); }
+                const file = '/' + parts.join('/');
+                if (file.startsWith('/usr/')) continue;
+                let data; try { data = this._terminalSandboxFileBytes(fsStore, file); } catch (_) { continue; }   // 找不到就讓編譯器自己報錯
+                if (!seen.has(file)) {
+                    seen.add(file);
+                    this._clangAddTree(fsStore, tree, file, data);
+                    this._clangAddQuoteIncludes(fsStore, tree, file, data, seen, incDirs);
+                }
+                break;
+            }
         }
     }
     _clangAddDirTree(fsStore, tree, absDir) {
@@ -153089,7 +153159,7 @@ ${sourceTool.handlerScript}
         const dirAbs = this._terminalResolvePath(session.cwd, dirRel);
         const write = (s) => session.term.write(String(s).replace(/\r?\n/g, '\r\n'));
         let rt;
-        try { rt = await this._clangEnsure((s) => write('\x1b[2m' + s + '\x1b[0m\r\n')); }
+        try { rt = await this._clangEnsureForTerminal(session); }
         catch (e) { return fail('lli: clang 套件載入失敗：' + (e && e.message ? e.message : String(e)) + '\n'); }
         let m;
         try { m = await this._llcAssetsInstall(fsStore, dirAbs, route.base, write); }
@@ -153152,7 +153222,7 @@ ${sourceTool.handlerScript}
         const WITH_ARG = new Set(['-D', '-U', '-L', '-include', '-MF', '-MT']);
         const INC_ARG = new Set(['-I', '-isystem', '-iquote']);
         let rt;
-        try { rt = await this._clangEnsure((m) => write('\x1b[2m' + m + '\x1b[0m\r\n')); }
+        try { rt = await this._clangEnsureForTerminal(session); }
         catch (e) { return fail(cmdName + ': clang 套件載入失敗：' + (e && e.message ? e.message : String(e)) + '\r\n'); }
         const fsStore = await this._ensureTerminalFsStore(session, await this._terminalLoadRuntime(session, 'shell 執行環境', !!this._bashWasmRuntime, () => this._ensureBashWasmLoaded()));
         try { await this._clangInstallSysroot(session, fsStore, write); }
@@ -153186,7 +153256,7 @@ ${sourceTool.handlerScript}
         }
         for (const d of incDirs) this._clangAddDirTree(fsStore, tree, norm(abs(d)));
         const seenInc = new Set();
-        for (const f of srcs2) this._clangAddQuoteIncludes(fsStore, tree, norm(abs(f)), this._terminalSandboxFileBytes(fsStore, abs(f)), seenInc);
+        for (const f of srcs2) this._clangAddQuoteIncludes(fsStore, tree, norm(abs(f)), this._terminalSandboxFileBytes(fsStore, abs(f)), seenInc, incDirs.map((d) => norm(abs(d))));
         const isCxx = cmdName === 'clang++' || cmdName === 'c++';
         const compileOnly = flagsOut.some((f) => f === '-c' || f === '-S' || f === '-E');
         const outKey = 'out';

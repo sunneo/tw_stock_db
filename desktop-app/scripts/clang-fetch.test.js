@@ -43,7 +43,7 @@ function extractMethods(names) {
     }
     return out;
 }
-const METHODS = ['_clangBase', '_clangMime', '_clangSha256Hex', '_clangGunzip', '_clangGet', '_clangMergeItem', '_clangFetchSlices'];
+const METHODS = ['_clangBase', '_clangMime', '_clangSha256Hex', '_clangGunzip', '_clangGet', '_clangProgress', '_clangFetchUpstream', '_clangFallbackBase', '_clangMergeItem', '_clangFetchSlices'];
 const Klass = new Function('"use strict"; return class T {\n' + extractMethods(METHODS).join('\n') + '\n};')();
 
 // ---- 假的 Cache Storage 與 fetch ----
