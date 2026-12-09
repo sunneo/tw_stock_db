@@ -195,6 +195,7 @@
     const sink = opts.sink || (() => {});
     const stdin = opts.stdin || new Uint8Array(0);
     const fs = opts.fs || NO_FS;
+    const exe = opts.exe || null;   // /proc/self/exe 的映像路徑（客體路徑；沒有就是 null）
     let cwd = opts.cwd || '/';           // chdir／fchdir 會改它（每個行程各自一份）
     let umaskVal = 0o22;
     const clock = opts.clock || (() => Date.now());
@@ -1021,6 +1022,18 @@
       dv.setUint32(56, Math.ceil(st.size / 512), true);   // st_blocks（u64）
       dv.setUint32(88, st.ino >>> 0, true);          // st_ino（u64）
       return 0;
+    };
+    // readlink(path, buf, bufsiz)：/proc/self/exe 回程式的映像路徑（wine 用它找 ntdll.so，見 loader/main.c 的 load_ntdll）。
+    // 其他路徑一律回 -EINVAL（「不是符號連結」）：客體檔案系統沒有符號連結，glibc 的 realpath 才能逐段走完。
+    const sysReadlink = (cpu, path, buf, size) => {
+      if (path !== '/proc/self/exe') return -E.INVAL;
+      if (!exe) return -E.NOENT;
+      if (size <= 0) return -E.INVAL;
+      const bytes = new TextEncoder().encode(exe).subarray(0, size);
+      const v = guestView(cpu, buf, bytes.length);
+      if (!v) return -E.FAULT;
+      v.set(bytes);
+      return bytes.length;
     };
     const sysGetcwd = (cpu, buf, size) => {
       const bytes = new TextEncoder().encode(cwd);
@@ -2041,7 +2054,7 @@
         }
         case SYS.readlink: {
           const path = readCStr(cpu, a1 >>> 0);
-          ret = path === null ? -E.FAULT : -E.NOENT;   // 沒有 /proc：找不到
+          ret = path === null ? -E.FAULT : sysReadlink(cpu, path, a2 >>> 0, a3 | 0);
           break;
         }
         case SYS.access: {
@@ -2338,18 +2351,20 @@
     const fileLocks = new Map();
     const procs = [];
     let nextPid = 4243;
-    const root = { pid: 4242, parent: null, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
+    // 程式的映像路徑：opts.exe，或 argv0 是絕對路徑時就用它（與 Linux 的 /proc/self/exe 同義）。
+    const exeGuest = opts.exe || (opts.argv0 && String(opts.argv0).startsWith('/') ? String(opts.argv0) : null);
+    const root = { pid: 4242, parent: null, exe: exeGuest, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
     const mkHost = (p) => ({
       fork: (st) => forkChild(p, st),
       waitFind: (pidArg) => waitFind(p, pidArg),
       reap: (c) => { c.reaped = true; },
       exec: (image, argv, envp) => execProc(p, image, argv, envp),
     });
-    const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt,
+    const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt, exe: p.exe,
       pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames, fileLocks });
     const forkChild = (parent, st) => {
       const pid = nextPid++;
-      const child = { pid, parent, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
+      const child = { pid, parent, exe: parent.exe, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
       child.abi = mkAbi(child);
       child.cpu = new X86(Object.assign({}, cpuOpts, { onInt: child.abi.onInt, onSignal: child.abi.onSignal }));
       child.cpu.forkFrom(parent.cpu);
