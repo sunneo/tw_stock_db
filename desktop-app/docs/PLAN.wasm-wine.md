@@ -297,7 +297,18 @@
 - **產物：** `wine` 為 ELF32（dynamic，interpreter `/lib/ld-linux.so.2`），安裝樹 **731 MB**。
 - **建置時間：** 未精確計時。make 在 WSL 呼叫結束時會收到 SIGHUP，中斷後須續跑（增量建置，多段完成）；WSL 的 detached 背景工作在呼叫結束時會被終止，所以長建置一律前景分段（每段 < 10 分鐘）。
 - **第一個驗證（WSL 原生）：** `i686-w64-mingw32-gcc` 編出的 PE32 `hello.exe` 經自編 `wine hello.exe` 印出字串，**成功**。
-- **待查：退出碼沒有傳遞。** hello.exe 的 main 回 7，`wine` 回 0；`wine cmd /c "exit 5"` 也回 0。尚未查原因（可能是 ntdll／wineserver 的結束路徑），不擋 hello 的驗證。
+- **待查：退出碼沒有傳遞。** hello.exe 的 main 回 7，`wine` 回 0；`wine cmd /c "exit 5"` 也回 0。已查到的：`WINEDEBUG=+relay` 顯示 `msvcrt.exit(7)` → `KERNEL32.ExitProcess(7)` 確實呼叫到，但之後沒有對應的 `NtTerminateProcess` 帶 7；Unix 側最後的 `exit_group(0)` 來自執行 hello 的行程（strace）。ntdll 的 `abort_process`／`exit_process` 會保留非零值（`get_unix_exit_code`），所以值是在 ExitProcess→RtlExitUserProcess→NtTerminateProcess 這段內部丟失，尚未定位。
+
+### G4 步驟 2：連結到我們的 glibc 2.35（2026-12-09）
+
+- **直接用 rootfs 的 ld-linux 執行 wine：不可行。** 以 `ld-linux.so.2 --library-path` 啟動會出現 `could not exec the wine loader`（wine 會 re-exec 自己，路徑對不上），而且 ntdll.so 的搜尋路徑寫死在二進位裡（`WINEDLLDIR0`、`WINEDLLPATH` 都沒有生效）。
+- **改採：重新連結 ELF。** `wine-build/relink-wine-glibc.sh` 以 `LDFLAGS=-Wl,--dynamic-linker=...ld-linux.so.2 -Wl,-rpath,...` 只重連 `loader/wine`、`loader/wine-preloader`、`server/wineserver`，runtime 複製到 WSL ext4 `$HOME/g2-glibc/lib`（不在 /mnt）。
+- **結果：成功。** `ldd` 顯示 `libc.so.6 => /home/user/g2-glibc/lib/libc.so.6`，PE32 hello 印出 `hello from wine32`。**未改善**：退出碼仍為 0（見上）。
+- 不需要 patchelf；沒有安裝任何套件。
+
+### 里程碑 3／4（未開始）
+
+- 下一步：wineserver 在我們的 linux_abi 上啟動（需要 socket、共享記憶體與 fork 行為的支援）；wineprefix 預先建好後放進客體檔案系統。
 
 ### CPU 需求（Wine 與 glibc 會用到的）
 
