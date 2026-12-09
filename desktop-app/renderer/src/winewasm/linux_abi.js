@@ -922,7 +922,9 @@
           if (level === 1 && type === 1) {
             fds = fds || [];
             for (let j = off + 12; j + 4 <= off + clen; j += 4) {
-              const dd = state.fds.get(cd.getInt32(j, true));
+              const sfd = cd.getInt32(j, true);
+              let dd = state.fds.get(sfd);
+              if (!dd && sfd >= 0 && sfd <= 2) { dd = { kind: 'stdio', n: sfd, readable: sfd === 0, writable: sfd !== 0, nonblock: false, refs: 1 }; state.fds.set(sfd, dd); }   // 0–2 是隱含的 stdio，按需要具體化（同 dup 的做法）
               if (!dd) return -E.BADF;
               fds.push(dd);
             }

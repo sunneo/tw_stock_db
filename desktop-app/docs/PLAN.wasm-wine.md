@@ -308,7 +308,11 @@
 
 ### 里程碑 3／4（2026-12-09 worker）
 
+- **【暫時偏離】wine 源碼補丁（commit `04ee50518`）**：`dlls/ntdll/unix/loader.c` 的 posix_spawn 改為 fork＋execve；KUSER_SHARED_DATA 位址 0x7ffe0000 → 0x00f00000。使用者定案的優先順序是「先在 linux_abi 做 vfork 語意、不改 wine」。這裡暫時改 wine 只為讓里程碑 4 往前走。之後要評估是否改回 linux_abi 做法（已在 linux_abi 做了 vfork 語意，見下），再決定 loader.c 補丁去留。
 - 里程碑 3 達成（`e4887bd3c`）：wineserver 在 linux_abi 上接受連線。
+- 里程碑 4 的 vfork 語意（`4e1ddf1bb`，在 linux_abi 做、不改 wine）：clone(CLONE_VM|CLONE_VFORK) 與 vfork 的子行程仍是記憶體複製，父行程暫停到子行程 exec 或結束；結束或 exec 時把父行程堆疊窗口 [espLo, 堆疊頂) 寫回父行程，讓 glibc posix_spawn 經由 args.err 收到 exec 失敗的 errno。**限制：** 子行程在堆疊窗口之外寫入的記憶體不會回寫（Linux 的 vfork 會共享）；每次 fork／vfork 都要複製整個客體記憶體（256 MiB 時約 256 MiB 的複製）。
+- 里程碑 4 的 TLS 表：每執行緒配置最小空閒 6..8，用完回 -ESRCH；clone、fork 複製，exec 清空。cmpxchg8b（0F C7 /1）已支援。fork 會繼承工作目錄（之前 fork 後 exec 的 wineserver 會 bind 到錯的路徑）。
+- 記憶體（待做）：終端機預設傳 `memBytes`＝256 MiB 給 runElf（設定 → 終端機，`lli --mem` 可覆蓋）；linux_abi 的 DYN_MEM 與 DYN_MMAP_CAP 待改為 256 MiB／236 MiB，並沿用 memBytes 參數。
 - 里程碑 4 進行中。已修：ET_DYN 主程式基底（`aac165454`，`samples/pie`）、readlink `/proc/self/exe`（`6c13e21a7`）、解譯器 66 3D（`009787105`）。wine 現在載入 ntdll.so 並進入 `__wine_main`。
 - 停在：wine 的地址空間探測（mmap 非固定 hint 被忽略，客體 RAM 只有 32 MiB）→ exit 1。下一步見 `docs/HANDOFF-wasm-wine.md` §3 第 3 項。
 
