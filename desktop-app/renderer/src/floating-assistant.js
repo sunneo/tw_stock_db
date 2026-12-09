@@ -149523,6 +149523,7 @@ ${sourceTool.handlerScript}
             if (inD) { cur += c; if (c === '"') inD = false; continue; }
             if (c === "'") { inS = true; cur += c; continue; }
             if (c === '"') { inD = true; cur += c; continue; }
+            if (c === '$' && n === '(') { const end = this._terminalSkipDollarParen(text, i); cur += text.slice(i, end); i = end - 1; continue; }
             if ((c === '&' && n === '&') || (c === '|' && n === '|')) {
                 parts.push({ op, cmd: cur.trim() });
                 op = c + n; cur = ''; i++;
@@ -149618,6 +149619,47 @@ ${sourceTool.handlerScript}
     // 現在改由我們自己的parser/executor接手這一層。
     // ============================================================
 
+    // s[i..] 是 $( 或 $((：回傳對應右括號的下一個位置（引號內的括號不算；沒收尾就到字尾）。
+    _terminalSkipDollarParen(s, i) {
+        let depth = 0, j = i + 1, inS = false, inD = false;
+        for (; j < s.length; j++) {
+            const c = s[j];
+            if (inS) { if (c === "'") inS = false; continue; }
+            if (c === '\\') { j++; continue; }
+            if (inD) { if (c === '"') inD = false; else if (c === '$' && s[j + 1] === '(') j = this._terminalSkipDollarParen(s, j) - 1; continue; }
+            if (c === "'") inS = true;
+            else if (c === '"') inD = true;
+            else if (c === '(') depth++;
+            else if (c === ')' && --depth === 0) return j + 1;
+        }
+        return s.length;
+    }
+
+    // 單引號以外有沒有 $( 或 $((（雙引號內照樣會展開）：有的話 JS 的 echo 快路徑算不出來，要交給 shell。
+    _terminalHasSubstitution(text) {
+        const s = String(text || '');
+        let inS = false, inD = false;
+        for (let i = 0; i < s.length; i++) {
+            const c = s[i];
+            if (inS) { if (c === "'") inS = false; continue; }
+            if (c === '\\') { i++; continue; }
+            if (c === '"') inD = !inD;
+            else if (c === "'" && !inD) inS = true;
+            else if (c === '$' && s[i + 1] === '(') return true;
+        }
+        return false;
+    }
+
+    // 賦值右邊的展開：$( )／$(( ))／反引號要由 shell 算（不能把原文存進變數，i=$((i+1)) 會永遠不變），其餘照 JS 展開。
+    async _terminalExpandAssignment(session, rawValue, env) {
+        const w = this._terminalExpandWord(rawValue, env);
+        if (!w.hasDynamic) return w.text;
+        const r = await this._terminalRunWasmLine(session, `${this._terminalBuildEnvPrefix(env)}_fa_v=${rawValue}\nprintf %s "$_fa_v"`, { streamToWidget: false });
+        if (!r.ok) return '';
+        if (r.stderr && session.term) session.term.write(String(r.stderr).replace(/\r?\n/g, '\r\n'));
+        return String(r.stdout || '');
+    }
+
     // ---- 詞法掃描：quote-aware，產生word/標點符號token流 ----
     _terminalLexShell(text) {
         const s = String(text || '');
@@ -149642,7 +149684,9 @@ ${sourceTool.handlerScript}
             while (i < n) {
                 const ch = s[i];
                 if (inS) { if (ch === "'") inS = false; i++; continue; }
-                if (inD) { if (ch === '"') inD = false; i++; continue; }
+                // $( )／$(( )) 整段留在同一個詞裡：裡面的括號、空白、運算子都是它的一部分
+                if (!inBt && ch === '$' && s[i + 1] === '(') { i = this._terminalSkipDollarParen(s, i); continue; }
+                if (inD) { if (ch === '\\') { i += 2; continue; } if (ch === '"') inD = false; i++; continue; }
                 if (inBt) { if (ch === '`') inBt = false; i++; continue; }
                 if (ch === "'") { inS = true; i++; continue; }
                 if (ch === '"') { inD = true; i++; continue; }
@@ -150113,12 +150157,12 @@ ${sourceTool.handlerScript}
         }
     }
     async _terminalExecSimpleCommand(session, node, env, opts) {
-        for (const a of node.assignments) this._terminalApplyShellAssignment(session, env, a.name, this._terminalExpandWord(a.valueWordSrc, env).text);
+        for (const a of node.assignments) this._terminalApplyShellAssignment(session, env, a.name, await this._terminalExpandAssignment(session, a.valueWordSrc, env));
         if (!node.argvWords.length) return { exitCode: 0, stdout: '', stderr: '' };
         const rawCmdName = node.argvWords[0];
         // 快路徑（手機實測：連 echo hi 都要等很久）：echo／pwd 這種純輸出的指令在 JS 直接算出結果，不碰 bash wasm、檔案系統與 FAP 掛載。
         // 只有沒有重導向、沒有 shell 運算子的簡單寫法才走這裡；其餘照舊走 shell。
-        if ((rawCmdName === 'echo' || rawCmdName === 'pwd') && !(node.redirects && node.redirects.length) && !node.argvWords.slice(1).some((w) => this._terminalHasShellOps(w))) {
+        if ((rawCmdName === 'echo' || rawCmdName === 'pwd') && !(node.redirects && node.redirects.length) && !node.argvWords.slice(1).some((w) => this._terminalHasShellOps(w) || this._terminalHasSubstitution(w))) {
             if (rawCmdName === 'pwd') return { exitCode: 0, stdout: (session.cwd || '/') + '\n', stderr: '' };
             const words = node.argvWords.slice(1).map((w) => this._terminalExpandWord(w, env).text);
             const noNewline = words[0] === '-n'; if (noNewline) words.shift();
@@ -150165,7 +150209,8 @@ ${sourceTool.handlerScript}
         // 每一次呼叫最前面）。
         if (rawCmdName === 'export') {
             for (const w of node.argvWords.slice(1)) {
-                const expanded = this._terminalExpandWord(w, env).text;
+                const assign = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(w);
+                const expanded = assign ? `${assign[1]}=${await this._terminalExpandAssignment(session, assign[2], env)}` : this._terminalExpandWord(w, env).text;
                 const m = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(expanded);
                 if (!session.userExportedEnv) session.userExportedEnv = new Map();
                 if (m) {
@@ -150268,7 +150313,8 @@ ${sourceTool.handlerScript}
                 for (const part of node.parts) {
                     if (session.ended || session._sigint) break;
                     if (part.type === 'SimpleCommand' && !part.argvWords.length && part.assignments.length) {
-                        for (const a of part.assignments) this._terminalApplyShellAssignment(session, env, a.name, this._terminalExpandWord(a.valueWordSrc, env).text);
+                        await flushBatch();   // x=$(…) 要看得到前面指令的結果
+                        for (const a of part.assignments) this._terminalApplyShellAssignment(session, env, a.name, await this._terminalExpandAssignment(session, a.valueWordSrc, env));
                         continue;
                     }
                     const aiPipe = (part.type === 'SimpleCommand' && !part.assignments.length) ? this._terminalSplitAiPipe(part.srcText) : null;
@@ -150458,7 +150504,7 @@ ${sourceTool.handlerScript}
         if (cmdName === 'pwd') { session.term.write(session.cwd + '\r\n'); return; }
         // tw_stock_db客製: 2026-11-20 echo 快路徑放在任何載入／await 之前（v499 的 echo 快路徑在 AST 路徑，前面還要先 _ensureTerminalProgramLoaded，手機上因此仍會等）。
         // 只處理沒有 shell 運算子、第一個參數不是旗標（-n 除外）的寫法；其餘照舊交給 shell。
-        if (cmdName === 'echo' && !this._terminalHasShellOps(restArgs)) {
+        if (cmdName === 'echo' && !this._terminalHasShellOps(restArgs) && !this._terminalHasSubstitution(restArgs)) {
             let eargs = this._terminalTokenizeArgs(restArgs);
             let newline = true;
             if (eargs[0] === '-n') { newline = false; eargs = eargs.slice(1); }
@@ -150503,6 +150549,8 @@ ${sourceTool.handlerScript}
         // 用run()當一個新script執行（跟_runTerminalShellLine同一條路徑，
         // 只是command換成檔案內容），變相繞過「沒有exec」這個限制。
         if (cmdName === 'sh' || cmdName === 'bash') {
+            // sh -c '字串'：-c 不是腳本檔名，整行交給 shell 自己的 sh -c（引號、位置參數、後面的管線都照它的規則）
+            if (/^-[a-z]*c(\s|$)/.test(restArgs)) { const cr = await this._terminalRunShellText(session, `sh ${restArgs}`, {}); this._terminalSetExit(session, cr.exit_code); return; }
             const scriptParts = restArgs.split(/\s+/).filter(Boolean);
             const scriptFile = scriptParts[0];
             if (!scriptFile) { session.term.write(`usage: ${cmdName} <script檔案> [參數...]\r\n`); return; }
@@ -151438,6 +151486,7 @@ ${sourceTool.handlerScript}
         // （不需要先chmod +x、直接把檔案內容當script執行）也只有互動輸入
         // 路徑有實作，補上terminal_run對應版本。
         if (cmdNameOnly === 'sh' || cmdNameOnly === 'bash') {
+            if (/^\s*-[a-z]*c(\s|$)/.test(restArgsForBuiltin)) return this._terminalRunShellText(session, `sh ${restArgsForBuiltin}`, opts);
             const scriptParts = restArgsForBuiltin.split(/\s+/).filter(Boolean);
             const scriptFile = scriptParts[0];
             if (!scriptFile) return { ok: true, exit_code: 2, stdout: '', stderr: `usage: ${cmdNameOnly} <script檔案> [參數...]\n` };
