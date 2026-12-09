@@ -151,5 +151,10 @@
     "name": "gdyn-io-poll",
     "prog": "glibc/dyn_io_poll",
     "args": []
+  },
+  {
+    "name": "gdyn-io-events",
+    "prog": "glibc/dyn_io_events",
+    "args": []
   }
 ]

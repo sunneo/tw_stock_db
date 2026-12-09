@@ -47,6 +47,7 @@
     // 信號（G3-2）：
     kill: 37, alarm: 27, pause: 29, setitimer: 104, getitimer: 105, sigreturn: 119, rt_sigreturn: 173, rt_sigpending: 176, rt_sigsuspend: 179,
     // I/O（G3-3）：
+    rt_sigtimedwait: 177, select: 142, pselect6: 308, eventfd2: 328, epoll_create1: 329, epoll_ctl: 255, epoll_wait: 256, epoll_pwait: 319,
     pipe: 42, pipe2: 331, dup: 41, dup2: 63, dup3: 330, fcntl: 55, fcntl64: 221, poll: 168, ppoll: 309, socketcall: 102, sched_yield: 158,
   };
   const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97 };
@@ -228,7 +229,7 @@
       state.fds.set(fd, f);
       return fd;
     };
-    const sysRead = (cpu, fd, buf, len) => {
+    const stdRead = (cpu, fd, buf, len) => {
       if (fd === 0) {
         if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
         const n = Math.min(len, stdin.length - state.stdinPos);
@@ -236,8 +237,13 @@
         state.stdinPos += Math.max(n, 0);
         return Math.max(n, 0);
       }
+      return -E.BADF;
+    };
+    const sysRead = (cpu, fd, buf, len) => {
       const f = state.fds.get(fd);
-      if (f && f.kind) return pipeRead(cpu, f, buf, len);
+      if (f && f.kind === 'stdio') return stdRead(cpu, f.n, buf, len);
+      if (f && f.kind) return kindRead(cpu, f, buf, len);
+      if (!f && fd === 0) return stdRead(cpu, 0, buf, len);
       if (!f || !f.readable) return -E.BADF;
       if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
       const n = Math.max(0, Math.min(len, f.len - f.pos));
@@ -245,14 +251,19 @@
       f.pos += n;
       return n;
     };
-    const sysWrite = (cpu, fd, buf, len) => {
+    const stdWrite = (cpu, fd, buf, len) => {
       if (fd === 1 || fd === 2) {
         if (!guestView(cpu, buf, len)) return -E.FAULT;
         sink(fd, guestView(cpu, buf, len).slice());
         return len;
       }
+      return -E.BADF;
+    };
+    const sysWrite = (cpu, fd, buf, len) => {
       const f = state.fds.get(fd);
-      if (f && f.kind) return pipeWrite(cpu, f, buf, len);
+      if (f && f.kind === 'stdio') return stdWrite(cpu, f.n, buf, len);
+      if (f && f.kind) return kindWrite(cpu, f, buf, len);
+      if (!f && (fd === 1 || fd === 2)) return stdWrite(cpu, fd, buf, len);
       if (!f || !f.writable) return -E.BADF;
       if (!guestView(cpu, buf, len)) return -E.FAULT;
       if (f.append) f.pos = f.len;
@@ -327,7 +338,10 @@
       if (!P || !d.writable) return -E.BADF;
       if (len === 0) return 0;
       if (!guestView(cpu, buf, len)) return -E.FAULT;
-      if (P.readers === 0) return -E.PIPE;
+      if (P.readers === 0) {   // 寫入已沒有讀者：先送 SIGPIPE（預設致命、忽略時只回 EPIPE）
+        raiseThread(curThread(), SG.PIPE, { code: SI_USER, pid: PID });
+        return -E.PIPE;
+      }
       if (P.count >= PIPE_CAP) {
         if (d.nonblock) return -E.AGAIN;
         return blockFor(() => P.count < PIPE_CAP || P.readers === 0);
@@ -347,7 +361,7 @@
       return true;
     };
     const dupFrom = (fd, min, cloexec) => {
-      const d = state.fds.get(fd);
+      const d = srcDesc(fd);
       if (!d) return -E.BADF;
       if (state.fds.size >= 256) return -E.MFILE;
       let n = Math.max(min, 0);
@@ -357,7 +371,7 @@
       return n;
     };
     const dupTo = (fd, nfd, cloexec) => {
-      const d = state.fds.get(fd);
+      const d = srcDesc(fd);
       if (!d) return -E.BADF;
       if (nfd < 0 || nfd >= 256) return -E.BADF;
       if (fd === nfd) return fd;
@@ -405,7 +419,7 @@
       return r;
     };
     const sysFcntl = (fd, cmd, arg) => {
-      const d = state.fds.get(fd);
+      const d = srcDesc(fd);
       if (!d) return -E.BADF;
       switch (cmd) {
         case 0: return dupFrom(fd, arg, false);                 // F_DUPFD
@@ -424,7 +438,9 @@
       const d = state.fds.get(fd);
       if (!d) return 0x20;
       let r = 0;
-      if (d.kind) {
+      if (d.kind === 'efd') { if (d.cnt > 0) r |= 1; r |= 4; }
+      else if (d.kind === 'stdio') { if (d.readable) r |= 1; if (d.writable) r |= 4; }
+      else if (d.kind) {
         if (d.rx && d.rx.count > 0) r |= 1;
         if (d.rx && d.rx.writers === 0) r |= 0x10;
         if (d.tx && d.tx.readers === 0) r |= 0x8;
@@ -458,6 +474,151 @@
       const n = scan(true);
       if (n > 0 || (deadline !== null && now() >= deadline)) return n;
       return blockFor(() => scan(false) > 0, deadline);
+    };
+    // ---- 3b：eventfd、epoll、select、rt_sigtimedwait ----
+    // fd 0..2 沒有在表裡時是標準輸入輸出；被 dup 過就放進表（kind 'stdio'，n 是原本的 fd）
+    const srcDesc = (fd) => {
+      let d = state.fds.get(fd);
+      if (!d && fd >= 0 && fd <= 2) { d = { kind: 'stdio', n: fd, readable: fd === 0, writable: fd !== 0, nonblock: false, refs: 1 }; state.fds.set(fd, d); }
+      return d;
+    };
+    const kindRead = (cpu, d, buf, len) => (d.kind === 'efd' ? eventRead(cpu, d, buf, len) : pipeRead(cpu, d, buf, len));
+    const kindWrite = (cpu, d, buf, len) => (d.kind === 'efd' ? eventWrite(cpu, d, buf, len) : pipeWrite(cpu, d, buf, len));
+    const EFD_MAX = 2 ** 53 - 2;
+    const eventRead = (cpu, d, buf, len) => {
+      if (len < 8) return -E.INVAL;
+      if (!guestView(cpu, buf, 8)) return -E.FAULT;
+      if (d.cnt === 0) {
+        if (d.nonblock) return -E.AGAIN;
+        return blockFor(() => d.cnt > 0);
+      }
+      const v = d.sem ? 1 : d.cnt;
+      d.cnt -= v;
+      const bv = guestView(cpu, buf, 8), dv = new DataView(bv.buffer, bv.byteOffset, 8);
+      dv.setUint32(0, v % 4294967296, true); dv.setUint32(4, Math.floor(v / 4294967296), true);
+      return 8;
+    };
+    const eventWrite = (cpu, d, buf, len) => {
+      if (len < 8) return -E.INVAL;
+      if (!guestView(cpu, buf, 8)) return -E.FAULT;
+      const bv = guestView(cpu, buf, 8), dv = new DataView(bv.buffer, bv.byteOffset, 8);
+      const v = dv.getUint32(4, true) * 4294967296 + dv.getUint32(0, true);
+      if (v === 0xffffffffffffffff) return -E.INVAL;
+      if (d.cnt + v > EFD_MAX) {
+        if (d.nonblock) return -E.AGAIN;
+        return blockFor(() => d.cnt + v <= EFD_MAX);
+      }
+      d.cnt += v;
+      return 8;
+    };
+    // rt_sigtimedwait：取走 set 裡第一個待處理信號（不管遮罩）；沒有就等（timeout 用虛擬時間）
+    const sigWaitTake = (t, set) => {
+      const p = (t.pending | state.pendingProc) & set;
+      if (p === 0n) return null;
+      let s = 1;
+      while (((p >> BigInt(s - 1)) & 1n) === 0n) s++;
+      const bit = sigbit(s);
+      if (t.pending & bit) t.pending &= ~bit; else state.pendingProc &= ~bit;
+      const info = t.infos.get(s) || state.infos.get(s) || { code: SI_USER, pid: PID };
+      t.infos.delete(s); state.infos.delete(s);
+      return { s, info };
+    };
+    // select／pselect6：fd_set 是位元組陣列（bit fd 在 byte fd>>3）；回傳的遮罩寫回客體記憶體
+    const fdBit = (bytes, fd) => (bytes[fd >> 3] >> (fd & 7)) & 1;
+    const sysSelect = (cpu, nfds, rp, wp, ep, tmoPtr, isPselect) => {
+      const t = curThread();
+      if (nfds < 0 || nfds > 1024) return -E.INVAL;
+      const nb = (nfds + 7) >> 3;
+      const readSet = (p) => {
+        if (p === 0 || nb === 0) return null;
+        const v = guestView(cpu, p, nb);
+        return v ? Uint8Array.from(v) : undefined;
+      };
+      const rIn = readSet(rp), wIn = readSet(wp), eIn = readSet(ep);
+      if (rIn === undefined || wIn === undefined || eIn === undefined) return -E.FAULT;
+      let deadline = null, tmo = -1;
+      if (tmoPtr !== 0) {
+        const tv = guestView(cpu, tmoPtr, 8);
+        if (!tv) return -E.FAULT;
+        const td = new DataView(tv.buffer, tv.byteOffset, 8);
+        const sec = td.getInt32(0, true), frac = td.getInt32(4, true);
+        tmo = sec * 1000 + Math.ceil(frac / (isPselect ? 1e6 : 1000));
+      }
+      const w = t.ioWait && t.ioWait.nr === cpu.S[0] ? t.ioWait : null;
+      deadline = w ? w.deadline : (tmo < 0 ? null : now() + tmo);
+      const scan = () => {
+        const rO = new Uint8Array(nb), wO = new Uint8Array(nb), eO = new Uint8Array(nb);
+        let count = 0;
+        for (let fd = 0; fd < nfds; fd++) {
+          const inR = rIn && fdBit(rIn, fd), inW = wIn && fdBit(wIn, fd);
+          if (!inR && !inW && !(eIn && fdBit(eIn, fd))) continue;
+          if (!(fd <= 2) && !state.fds.get(fd)) return { bad: true };
+          if (inR && (pollMask(fd, 1) & 0x19)) { rO[fd >> 3] |= 1 << (fd & 7); count++; }
+          if (inW && (pollMask(fd, 4) & 0x0c)) { wO[fd >> 3] |= 1 << (fd & 7); count++; }
+        }
+        return { rO, wO, eO, count };
+      };
+      const first = scan();
+      if (first.bad) return -E.BADF;
+      if (first.count > 0 || (deadline !== null && now() >= deadline)) {
+        scanOut(cpu, rp, nb, first.rO);
+        scanOut(cpu, wp, nb, first.wO);
+        scanOut(cpu, ep, nb, first.eO);
+        return first.count;
+      }
+      return blockFor(() => { const x = scan(); return x.bad || x.count > 0; }, deadline);
+    };
+    // 寫回 select 的結果遮罩（客體的 fd_set 只保留就緒的位元）
+    const scanOut = (cpu, p, nb, out) => {
+      if (p === 0 || nb === 0) return;
+      const v = guestView(cpu, p, nb);
+      if (v) v.set(out);
+    };
+    // epoll：interest 是 fd → {events, lo, hi}；水平觸發，就緒的依加入順序回傳
+    const sysEpollCtl = (cpu, epfd, op, fd, evPtr) => {
+      const ep = state.fds.get(epfd);
+      if (!ep || ep.kind !== 'epoll') return -E.INVAL;
+      if (!srcDesc(fd) && !(fd >= 0 && fd <= 2)) return -E.BADF;
+      let events = 0, lo = 0, hi = 0;
+      if (op !== 2) {
+        const v = guestView(cpu, evPtr, 12);
+        if (!v) return -E.FAULT;
+        const dv = new DataView(v.buffer, v.byteOffset, 12);
+        events = dv.getUint32(0, true); lo = dv.getUint32(4, true); hi = dv.getUint32(8, true);
+      }
+      const has = ep.interest.has(fd);
+      if (op === 1) { if (has) return -E.EXIST; ep.interest.set(fd, { events, lo, hi }); return 0; }
+      if (op === 3) { if (!has) return -E.NOENT; ep.interest.set(fd, { events, lo, hi }); return 0; }
+      if (op === 2) { if (!has) return -E.NOENT; ep.interest.delete(fd); return 0; }
+      return -E.INVAL;
+    };
+    const sysEpollWait = (cpu, epfd, evPtr, maxev, tmo) => {
+      const ep = state.fds.get(epfd);
+      if (!ep || ep.kind !== 'epoll') return -E.INVAL;
+      if (maxev <= 0) return -E.INVAL;
+      const t = curThread();
+      const w = t.ioWait && t.ioWait.nr === cpu.S[0] ? t.ioWait : null;
+      const deadline = w ? w.deadline : (tmo < 0 ? null : now() + tmo);
+      const collect = () => {
+        const hits = [];
+        for (const [fd, it] of ep.interest) {
+          const m = pollMask(fd, it.events | 0x18 | 1 | 4) & (it.events | 0x18);
+          if (m) hits.push({ rev: m, lo: it.lo, hi: it.hi });
+          if (hits.length >= maxev) break;
+        }
+        return hits;
+      };
+      const hits = collect();
+      if (hits.length > 0 || (deadline !== null && now() >= deadline)) {
+        const v = hits.length ? guestView(cpu, evPtr, hits.length * 12) : null;
+        if (hits.length && !v) return -E.FAULT;
+        if (v) {
+          const dv = new DataView(v.buffer, v.byteOffset, v.byteLength);
+          hits.forEach((h, i) => { dv.setUint32(12 * i, h.rev, true); dv.setUint32(12 * i + 4, h.lo, true); dv.setUint32(12 * i + 8, h.hi, true); });
+        }
+        return hits.length;
+      }
+      return blockFor(() => collect().length > 0, deadline);
     };
     // 檔案狀態：fd 0..2 是字元裝置；檔案是一般檔（沒有目錄）。
     // 每個路徑一個固定的 inode（ld.so 用 st_dev／st_ino 判斷「這個 .so 是否已經載入」，不能撞號）。
@@ -592,9 +753,9 @@
       }
     };
     // 目前執行緒等待 I/O：ctx 的 eip 指回 int 0x80，醒來後整個系統呼叫重跑；被信號打斷則改成 -EINTR（見 wakeForSignal）
-    const blockOn = (cpu, ready, deadline) => {
+    const blockOn = (cpu, ready, deadline, sigWait = false) => {
       const t = curThread();
-      t.status = 'io'; t.ready = ready; t.ioDeadline = deadline;
+      t.status = 'io'; t.ready = ready; t.ioDeadline = deadline; t.sigWait = sigWait;
       t.ioWait = { nr: cpu.S[0] | 0, deadline };
       t.ioEip = cpu.trapEip;
       saveCur(cpu, cpu.trapEip - 2);
@@ -714,7 +875,7 @@
     // ---- 信號（G3-2）----
     // 信號集合用 BigInt：第 n 號信號是 bit n-1。同步錯誤（SIGSEGV／SIGFPE／SIGILL）在出錯的執行緒上立刻投遞；
     // 其餘信號指定執行緒（tgkill）或行程（kill、計時器）。預設動作：忽略類丟棄，其餘視為致命（行程以 128+sig 結束）。
-    const SG = { ILL: 4, FPE: 8, KILL: 9, USR1: 10, SEGV: 11, USR2: 12, ALRM: 14, TERM: 15, CHLD: 17, CONT: 18, STOP: 19, TSTP: 20, TTIN: 21, TTOU: 22, URG: 23, WINCH: 28 };
+    const SG = { ILL: 4, FPE: 8, KILL: 9, USR1: 10, SEGV: 11, USR2: 12, PIPE: 13, ALRM: 14, TERM: 15, CHLD: 17, CONT: 18, STOP: 19, TSTP: 20, TTIN: 21, TTOU: 22, URG: 23, WINCH: 28 };
     const MASK64 = (1n << 64n) - 1n;
     const sigbit = (s) => 1n << BigInt(s - 1);
     const UNBLOCKABLE = sigbit(SG.KILL) | sigbit(SG.STOP);
@@ -756,7 +917,7 @@
     // 被信號叫醒的執行緒：離開阻塞狀態，系統呼叫的結果是 -EINTR
     const wakeForSignal = (t) => {
       if (t.status === 'futex' || t.status === 'sig') { t.status = 'run'; t.timed = false; t.ctx.v[0] = -E.INTR; }
-      else if (t.status === 'io') {   // 被信號打斷：系統呼叫以 -EINTR 結束（不重跑）
+      else if (t.status === 'io' && !t.sigWait) {   // 被信號打斷：系統呼叫以 -EINTR 結束（不重跑；sigtimedwait 例外，它自己取信號）
         t.status = 'run'; t.ready = null; t.ioDeadline = null; t.ioWait = null;
         t.ctx.eip = t.ioEip >>> 0; t.ctx.v[0] = -E.INTR;
       }
@@ -961,7 +1122,7 @@
           break;
         }
         case SYS.close:
-          ret = (a1 >= 0 && a1 <= 2) ? 0 : (closeFd(a1) ? 0 : -E.BADF);
+          ret = state.fds.has(a1) ? (closeFd(a1), 0) : ((a1 >= 0 && a1 <= 2) ? 0 : -E.BADF);
           break;
         case SYS.pipe: ret = sysPipe(cpu, a1 >>> 0, 0); break;
         case SYS.pipe2: ret = sysPipe(cpu, a1 >>> 0, a2 | 0); break;
@@ -983,16 +1144,83 @@
           break;
         }
         case SYS.socketcall: {   // socketcall(call=ebx, args=ecx)：socketpair（8）、send（9）、recv（10）、sendto（11）、recvfrom（12）
-          const av = guestView(cpu, a2 >>> 0, 16);
+          const av = guestView(cpu, a2 >>> 0, 20);
           if (!av) { ret = -E.FAULT; break; }
-          const ad = new DataView(av.buffer, av.byteOffset, 16);
+          const ad = new DataView(av.buffer, av.byteOffset, 20);
           const w = (i) => ad.getInt32(4 * i, true);
           if (a1 === 8) { ret = sysSocketpair(cpu, w(0), w(1), ad.getUint32(12, true)); break; }
           if (a1 === 9 || a1 === 11) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), true); break; }
           if (a1 === 10 || a1 === 12) { ret = sockIo(cpu, w(0), ad.getUint32(4, true), ad.getUint32(8, true), w(3), false); break; }
+          if (a1 === 14 || a1 === 15) {   // setsockopt／getsockopt：基本項（SOL_SOCKET 的 SO_TYPE／SO_ERROR／緩衝大小）
+            const sd = state.fds.get(w(0));
+            if (!sd || sd.kind !== 'sock') { ret = -88; break; }   // ENOTSOCK
+            if (a1 === 14) { ret = 0; break; }
+            const ov = guestView(cpu, ad.getUint32(12, true), 4), lv = guestView(cpu, ad.getUint32(16, true), 4);
+            if (!ov || !lv) { ret = -E.FAULT; break; }
+            const optv = w(2) === 3 ? (sd.stype || 1) : w(2) === 8 || w(2) === 7 ? 65536 : 0;   // SO_TYPE、SO_RCVBUF／SO_SNDBUF；其餘（含 SO_ERROR）為 0
+            new DataView(ov.buffer, ov.byteOffset, 4).setInt32(0, optv, true);
+            new DataView(lv.buffer, lv.byteOffset, 4).setInt32(0, 4, true);
+            ret = 0; break;
+          }
           ret = -E.NOSYS;
           break;
         }
+        case SYS.rt_sigtimedwait: {   // rt_sigtimedwait(set, info*, timeout*, sigsetsize)
+          const set = readSigSet(cpu, a1 >>> 0);
+          if (set === null) { ret = -E.FAULT; break; }
+          const t = curThread();
+          const got = sigWaitTake(t, set);
+          if (got) {
+            if (a2 !== 0) {
+              const iv = guestView(cpu, a2 >>> 0, 128);
+              if (!iv) { ret = -E.FAULT; break; }
+              const id = new DataView(iv.buffer, iv.byteOffset, 128);
+              id.setInt32(0, got.s, true); id.setInt32(4, 0, true); id.setInt32(8, got.info.code | 0, true);
+              id.setUint32(12, (got.info.addr !== undefined ? got.info.addr : got.info.pid) >>> 0, true);
+            }
+            ret = got.s;
+            break;
+          }
+          let dl = null;
+          const w2 = t.ioWait && t.ioWait.nr === SYS.rt_sigtimedwait ? t.ioWait : null;
+          if (w2) dl = w2.deadline;
+          else if (a3 !== 0) {
+            const tv = guestView(cpu, a3 >>> 0, 8);
+            if (!tv) { ret = -E.FAULT; break; }
+            const td = new DataView(tv.buffer, tv.byteOffset, 8);
+            const ms = td.getInt32(0, true) * 1000 + Math.ceil(td.getInt32(4, true) / 1e6);
+            if (ms <= 0) { ret = -E.AGAIN; break; }
+            dl = now() + ms;
+          }
+          if (dl !== null && now() >= dl) { ret = -E.AGAIN; break; }
+          const wob = blockFor(() => ((t.pending | state.pendingProc) & set) !== 0n, dl);
+          wob.sigWait = true;
+          ret = wob;
+          break;
+        }
+        case SYS.select: case SYS.pselect6: {   // _newselect(n, r, w, e, timeval*)；pselect6(n, r, w, e, timespec*, sigmask)
+          ret = sysSelect(cpu, a1 | 0, a2 >>> 0, S[2] >>> 0, S[6] >>> 0, S[7] >>> 0, nr === SYS.pselect6);
+          break;
+        }
+        case SYS.eventfd2: {
+          if (state.fds.size > 254) { ret = -E.MFILE; break; }
+          const nfd = allocFd();
+          state.fds.set(nfd, { kind: 'efd', cnt: a1 >>> 0, sem: (a2 & 1) !== 0, readable: true, writable: true, nonblock: (a2 & 0x800) !== 0, refs: 1 });
+          if (a2 & 0x80000) state.cloexec.add(nfd);
+          ret = nfd;
+          break;
+        }
+        case SYS.epoll_create1: {
+          if (state.fds.size > 254) { ret = -E.MFILE; break; }
+          const nfd = allocFd();
+          state.fds.set(nfd, { kind: 'epoll', interest: new Map(), readable: false, writable: false, nonblock: false, refs: 1 });
+          if (a1 & 0x80000) state.cloexec.add(nfd);
+          ret = nfd;
+          break;
+        }
+        case SYS.epoll_ctl: ret = sysEpollCtl(cpu, a1, a2, a3, S[6] >>> 0); break;
+        case SYS.epoll_wait: ret = sysEpollWait(cpu, a1, a2 >>> 0, a3 | 0, S[6] | 0); break;
+        case SYS.epoll_pwait: ret = sysEpollWait(cpu, a1, a2 >>> 0, a3 | 0, S[6] | 0); break;
         case SYS.sched_yield:
           S[0] = 0;
           return preempt(cpu, cpu.trapEip);
@@ -1353,7 +1581,7 @@
         }
         default: ret = -E.NOSYS;
       }
-      if (ret !== null && typeof ret === 'object' && ret.block) return blockOn(cpu, ret.ready, ret.deadline);
+      if (ret !== null && typeof ret === 'object' && ret.block) return blockOn(cpu, ret.ready, ret.deadline, !!ret.sigWait);
       curThread().ioWait = null;
       S[0] = ret;
       state.log.push({ nr, ret });

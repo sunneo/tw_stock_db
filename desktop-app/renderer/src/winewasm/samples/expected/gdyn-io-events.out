@@ -1,0 +1,17 @@
+via dup1
+eventfd got=12
+eventfd empty r=-1 eagain=1
+epoll_ctl add=0
+epoll empty=0
+epoll ready=1 fd=3
+epoll_ctl add dup=-1 eexist=0
+epoll_ctl del=0
+epoll after del=0
+select ready=1 isset=1
+select timeout=0
+pselect writable=1
+sigtimedwait sig=10 code=0
+sigtimedwait timeout=-1 errno_eagain=1
+sigpipe write=-1 hits=1 eh=1
+so_type=1 len=4
+done
