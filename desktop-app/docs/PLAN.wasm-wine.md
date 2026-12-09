@@ -235,6 +235,13 @@
 
 路線 A 的意思：不改寫成 DLL 轉接（那是 W2），而是讓 Wine 本體（ntdll／kernel32 等）在我們的 x86 直譯＋翻譯與 Linux ABI 上執行。每一關都有可執行的完成條件；做不到的寫「未查到」或「未做」，不猜。
 
+### 原則：所有進到執行環境的東西都要能從原始碼自己重建（2026-12-09 使用者定案）
+
+- **因為我們要的就是認真的、自己可以掌控的環境。** Wine、glibc 的使用者空間、翻譯器，都必須能從原始碼重建。
+- 版本釘死；來源網址與 **SHA-256** 寫進 repo；建置腳本放進 repo；建置要可重現（同一份來源、同一套 WSL 環境，產物位元組一致）。
+- **不引入黑盒的預編二進位。** Boxedwine 只當效能與功能對照，不當依賴。
+- 沒有釘死 SHA-256 的來源，建置腳本一律拒絕執行（見下面 G4 的腳本）。
+
 ### 關卡
 
 - **G1：glibc 靜態 i386 程式。** 完成條件：WSL（Ubuntu-22.04）用 `gcc -m32 -static -O2 -fno-pic -march=i686 -mno-sse -mno-mmx -Wl,-Ttext-segment=0x10000` 編出的程式（hello、malloc／qsort／字串、檔案讀寫），直譯與 JIT 的 stdout、結束碼、寫出的檔案，都與 WSL 原生一致，每支至少 3 組輸入。**狀態：完成**（`samples_glibc_test.js`：10 案例 × 直譯／JIT ＝ 20 次全部一致）。
@@ -242,6 +249,41 @@
 - **G3：執行緒、信號、socket／pipe、行程。** 完成條件：clone（共享記憶體）＋futex 的程式輸出正確；SIGSEGV 等信號能送達客體處理函式；unix socket 與 pipe 收發正確；fork／exec 的替代方案（wineserver 當獨立行程，以 unix socket＋fd 傳遞）能跑。**狀態：未做。** Boxedwine 如何處理 fork／exec：**未查到**（本次沒有查證，不寫推測）。
 - **G4：Wine 本體。** 完成條件：Wine 的 ntdll 與 wineserver 在 G2、G3 之上啟動並印出版本字串。**狀態：未做，需要使用者同意下載。** 來源、檔名、大小：**未查到**（本次沒有查證）。在取得使用者同意前不下載。
 - **G5：GUI 程式。** 完成條件：一支 Win32 視窗程式的繪製經 gui_bridge 顯示，聲音經 audio_host 播放。**狀態：未做。** 目前 gui_bridge／audio_host 的介面細節：**未查到**（本次沒有讀）。
+
+### G4 細節：自己編 Wine（2026-12-09 使用者定案：「我們自己編，一樣放 wasm assets 那邊」）
+
+**(a) 版本與來源。** 候選：Wine 10.0 stable，官方網址 `https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz`（網址取自 Wine 10.0 公告的搜尋結果，**本次沒有實際取得檔案**）。檔名與網址：已查到候選，但未以 HTTP 確認；**大小：未查到**；**SHA-256：未查到**（取得後才記錄）。Wine 10.x 的後續點版本放在 `10.x/` 資料夾；版本定案前不寫死。
+
+**(b) WSL 的建置依賴（2026-12-09 唯讀檢查結果）。**
+
+| 套件 | WSL 狀態 | 用途 |
+|---|---|---|
+| gcc-multilib | 已安裝 | `gcc -m32` |
+| libc6-dev-i386 | 已安裝 | i386 的 libc 標頭與 libc.a |
+| libglib2.0-dev、libasound2-dev | 已安裝 | 選用（音訊、部分 Wine 組件） |
+| bison、flex | **未安裝** | Wine 的 parser 產生器，configure 需要 |
+| gcc-mingw-w64-i686（與 x86_64 版） | **未安裝** | 建 PE 的 builtin DLL（Wine 的 ntdll 等）；是否可以略過，**未查到**，需在 WSL 實測 configure |
+| libfreetype-dev:i386、libgnutls28-dev、libx11-dev:i386 | **未安裝** | 選用；最小化建置可用 `--without-*` 省略 |
+| 多架構（dpkg --add-architecture i386） | **未設定** | 只有在要連結 i386 的選用函式庫時需要 |
+
+需要使用者同意才安裝：bison、flex、（若 configure 要求）gcc-mingw-w64、（若需要）i386 多架構與對應 -dev。
+
+**建置步驟（草案，未實測）。** 腳本：`renderer/src/winewasm/wine-build/build-wine32.sh`。它不下載，只在 tarball 存在、且 SHA-256 與腳本內釘死的值相同時才繼續；值未填時拒絕執行。流程：校驗 → 解開 → `CC="gcc -m32" ../wine-10.0/configure --enable-win32 --without-x --without-alsa --without-pulse --without-gnutls --without-freetype` → `make -j` → 產出 32 位元的 `wine`、`wineserver` 與 builtin DLL。
+
+**(c) 使用者空間與授權。** Wine 的 ntdll 等會呼叫 glibc；我們的 Linux 層要的 ld-linux.so 與 libc.so 同樣從原始碼重建，不用 WSL 內現成的 `.so` 當依賴（WSL 的 glibc 版本是 2.35，屬於 Ubuntu 的套件，不是我們釘死的版本）。候選：glibc 2.35 原始碼（網址與 SHA-256：**未查到**）。授權：Wine 與 glibc 都是 LGPL 系列（Wine 為 LGPL-2.1-or-later、glibc 為 LGPL-2.1-or-later；**依各自 COPYING 文件，尚未逐檔對照**）。隨附方式：與 Doom 相同，`licenses/` 放授權全文，`source/` 放對應原始碼的 tar（含建置腳本與來源 SHA-256）。
+
+**(d) 產物切片（沿用 `scripts/slice-pack.js`，即 doom-assets/build.mjs 的做法）。** 每個檔案 gzip 後切成每片 ≤20 MB，寫出 `manifest.json`（格式 fa-toolchain-slices v1，含每片 SHA-256）；`UPLOAD.txt` 列出大小與 SHA-256。目標：`sunneo/wspi-wasm-assets` 的新資料夾 `wine/`（舊資料夾不動）。
+
+**(e) 精簡策略（估大小：未查到，建置後實測）。** 只留跑 console 與簡單 GUI exe 需要的：ntdll、kernel32、user32、gdi32、msvcrt 等 builtin DLL，加上 wine、wineserver 與 ld-linux、libc。其餘（wow64、d3d、各種 driver、字型與語系資料）先不放。
+
+**需要使用者同意的下載與安裝清單（本輪沒有執行任何下載或安裝）：**
+
+| 名稱 | 來源 | 預估大小 | 用途 |
+|---|---|---|---|
+| wine-10.0.tar.xz | https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz | 未查到 | Wine 原始碼（G4） |
+| glibc-2.35.tar.xz | 未查到（候選 GNU 官方 ftp） | 未查到 | 使用者空間 ld-linux／libc（G2、G4） |
+| bison、flex | WSL apt | 未查到 | Wine configure 需要 |
+| gcc-mingw-w64（若實測需要） | WSL apt | 未查到 | 建 PE builtin DLL |
 
 ### CPU 需求（Wine 與 glibc 會用到的）
 
