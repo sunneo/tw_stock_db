@@ -608,7 +608,21 @@
             const rootOf = (m) => m.parentMem || m;
             const syncHost = (m) => { const r = rootOf(m); if (r.hostOk) return true; if (!kirDev || !r.dev) return false; const N = r.size / 4; const got = kirDev.download(r.dev); const apply = (res) => { if (!res || res.length < N) return false; new Float32Array(r.data.buffer, r.data.byteOffset, N).set(res.subarray(0, N)); r.hostOk = true; return true; }; if (got && typeof got.then === 'function') { if (!asyncRb) throw new Error('讀回是非同步的（WebGPU），但這個 host 沒有開 asyncReadback（需要 JSPI）'); return got.then(apply); } return apply(got); };
             const setHostNew = (m) => { const r = rootOf(m); r.hostOk = true; r.devOk = false; };
-            const setDevNew = (m) => { const r = rootOf(m); r.devOk = true; r.hostOk = false; };
+            // prefetched 還沒被程式讀就又被覆寫＝上次白抓了：之後不再預抓它，直到程式再讀一次
+            const setDevNew = (m) => { const r = rootOf(m); r.devOk = true; r.hostOk = false; if (r.prefetched) { r.prefetched = false; r.wasRead = false; } };
+            // 程式的讀回（clEnqueueReadBuffer）：非同步讀回時，把「之前讀過、現在裝置上較新」的其他緩衝區一起抓，N 個緩衝區只等一趟
+            const readForHost = (m) => {
+                const r = rootOf(m); r.wasRead = true; r.prefetched = false;
+                const sr = syncHost(m);
+                if (!(sr && typeof sr.then === 'function')) return sr;
+                const extra = [];
+                for (const h of handles.values()) {
+                    if (h === r || h.kind !== 'clmem' || h.parentMem || h.glBuf || !h.wasRead || h.hostOk || !h.devOk || !h.dev) continue;
+                    const q = syncHost(h);
+                    if (q && typeof q.then === 'function') { h.prefetched = true; extra.push(q.catch(() => false)); }   // 預抓失敗不影響這次的讀回；真的讀它時會再抓
+                }
+                return extra.length ? Promise.all([sr, ...extra]).then((all) => all[0]) : sr;
+            };
             // 配置 root 的裝置緩衝區（不上傳）；回傳 m 的裝置物件
             const allocDev = (m) => {
                 const r = rootOf(m);
@@ -650,7 +664,7 @@
                     if (flags & (8 | 32)) data.set(ctx.u8().subarray(host, host + size)); errOut(ctx, err, 0); return mk({ kind: 'clmem', size, data, dev: null, hostOk: true, devOk: false });
                 },
                 clEnqueueWriteBuffer: (ctx, q, b, blocking, off, size, ptr) => { const buf = clH(b, 'clmem'); off = Number(off); size = Number(size); if (!clH(q, 'clq')) return -36; if (!buf) return -38; if (off + size > buf.size || !ptr) return -30; if (!syncHost(buf)) return -9999; buf.data.set(ctx.u8().subarray(ptr, ptr + size), off); setHostNew(buf); return 0; },
-                clEnqueueReadBuffer: (ctx, q, b, blocking, off, size, ptr) => { const buf = clH(b, 'clmem'); off = Number(off); size = Number(size); if (!clH(q, 'clq')) return -36; if (!buf) return -38; if (off + size > buf.size || !ptr) return -30; const fin = (ok) => { if (!ok) return -9999; copyOut(ctx, buf, off, size, ptr); return 0; }; const sr = syncHost(buf); return sr && typeof sr.then === 'function' ? sr.then(fin) : fin(sr); },
+                clEnqueueReadBuffer: (ctx, q, b, blocking, off, size, ptr) => { const buf = clH(b, 'clmem'); off = Number(off); size = Number(size); if (!clH(q, 'clq')) return -36; if (!buf) return -38; if (off + size > buf.size || !ptr) return -30; const fin = (ok) => { if (!ok) return -9999; copyOut(ctx, buf, off, size, ptr); return 0; }; const sr = readForHost(buf); return sr && typeof sr.then === 'function' ? sr.then(fin) : fin(sr); },
                 clCreateProgramWithSource: (ctx, c, count, strs, lens, err) => {
                     if (!clH(c, 'clctx')) { errOut(ctx, err, -34); return 0; } const dv = ctx.dv(); let src = '';
                     for (let i = 0; i < count; i++) { const sp = dv.getUint32(strs + 4 * i, true); src += cstr(ctx, sp); }
