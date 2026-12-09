@@ -170,7 +170,7 @@
   - 量測時要記錄：本機其他行程的 CPU 佔用（腳本前後各取一次）、原生執行器與 gcc 版本、機器（Intel Core Ultra 7 155U，14 邏輯處理器）。
   - 原生 C 不是同一份指令流，只是同樣工作的參考；原生 asm 才是「同一份指令流」的基準。
 - **L1：真的 32 位元 Linux 小程式在直譯與翻譯上執行（2026-12-09，已完成，見下段）。**
-- **L-M3：一般系統呼叫。** read／open／close／fstat／lseek／getcwd（接 fapfs）、brk／mmap／munmap（固定上限的區段）、getpid、gettimeofday／clock_gettime、nanosleep。完成：小程式讀寫 `/mnt/<label>` 下的檔案，內容一致。
+- **L-M3：一般系統呼叫（2026-12-09，已完成，見下段；接 fapfs 與終端機接線未做）。** read／open／close／fstat／lseek／getcwd（接 fapfs）、brk／mmap／munmap（固定上限的區段）、getpid、gettimeofday／clock_gettime、nanosleep。完成：小程式讀寫 `/mnt/<label>` 下的檔案，內容一致。
 - **L-M4：執行緒與 futex。** clone（含 CLONE_VM）→ Worker＋共享記憶體；futex WAIT／WAKE → `Atomics.wait／notify`；x86 的 LOCK 前綴 → `i32.atomic.rmw.*`。完成：兩執行緒對共享計數器 lock xadd 加總，結果等於理論值，連續 100 次。
 - **L-M5：信號。** rt_sigaction；同步 trap（越界、非法指令）投遞 SIGSEGV／SIGILL 給客體 handler；kill 自己。完成：客體 handler 收到 SIGSEGV 並能用 longjmp 離開。非同步信號只支援自己送給自己的情況（瀏覽器沒有真的信號）。
 - **L-M6：socket。** i386 的 socketcall（102）與 socket 系統呼叫 → 代理（網頁版 WebSocket；桌面版 Electron 主行程另議）。完成：回聲伺服器收送位元組一致。
@@ -192,10 +192,40 @@
 - 已知限制（照實寫）：
   - 8 位元的移位與 8 位元 mul 不支援（直譯丟明確錯誤）；div／idiv 只有直譯，翻譯會退回直譯。
   - 只有 `samples/` 的指令經過與真實 CPU 的比對（WSL）。其他指令的旗標（例如 adc／sbb 的 CF、rol／ror 的 OF、mul 的 ZF／SF）只有直譯＝翻譯的一致性，沒有與原生比對。未定義的旗標依 `x86_subset.js` 開頭的約定。
-  - 沒有檔案系統（L-M3）：open 等回 -ENOSYS；stdin 是一次給定的 Uint8Array，不是串流。
+  - 當時還沒有檔案系統（L-M3 已補，見下段）；stdin 是一次給定的 Uint8Array，不是串流。
   - 自我修改碼沒有偵測（與 B2 相同）。
   - `runElf` 的停止是切片式的：翻譯後的程式在一個切片內（20 萬燃料單位）不會看到 `shouldStop`，延遲最多一個切片。
   - 還沒有接到終端機（接線由領導做）。
+
+**L-M3 狀態（2026-12-09）：** 一般系統呼叫完成。檔案系統是注入的介面（形狀與終端機的 `llFs` 相同），接 fapfs（`/mnt/<label>`）與終端機的接線由領導做，這一輪沒有碰。
+
+- 系統呼叫（int 0x80；`linux_abi.js` 檔頭有完整表）：
+  - 行程：exit、exit_group（結束時把未關閉的可寫檔案交給 `fs.write`）、getpid（固定 4242）。
+  - 檔案：open、openat（只接受 AT_FDCWD 或絕對路徑）、close、read（fd 0 與檔案）、write（fd 1、2 與檔案）、lseek、stat、stat64、fstat、fstat64、getcwd。
+  - 記憶體：brk、mmap（舊式結構）、mmap2、munmap。mmap 只支援匿名、非固定位址，區段是固定的 2 MiB（4 MiB 起、以頁為單位配置）；munmap 只接受 mmap 給過的範圍。
+  - 時間：gettimeofday、clock_gettime、nanosleep（只記錄時間、虛擬時鐘前進，不真的睡）。
+  - 其他：uname（固定值）、ioctl（fd 0–2 回 -ENOTTY，其他回 -EBADF）。
+  - 其餘回 -ENOSYS。
+- 檔案系統介面：`runElf(bytes, { fs, cwd, … })`，`fs` 是 `{ read(path) → Uint8Array|null, write(path, Uint8Array), exists(path) }`。路徑先用 `cwd` 解析、消去 `.` 與 `..`。沒有注入 `fs` 時讀不到任何檔案，寫入回 -EROFS。寫入的檔案在 close 或 exit 時整個交給 `fs.write` 一次；客體出錯而沒有 close 的檔案不會寫出。`fs.read` 不應丟錯（呼叫端沒有 try），丟錯會讓整個執行以錯誤結束。
+- 記憶體決定：新的 `runElf` 預設客體記憶體由 1 MiB 改為 **8 MiB**（`MEM_DEFAULT`）。理由：mmap 區段（2 MiB）與堆疊都需要空間。堆疊底線設在 mmap 區段之上，堆疊不會長進 mmap。`memBytes` 可設定，必須是 64 KiB 的倍數，且至少 6.25 MiB。舊的 `runElfCpu` 路徑與 linux_abi_test 仍是 1 MiB。gcc 預設的 0x08048000 連結位址在 8 MiB 內仍放不下，樣本繼續用 `-Ttext-segment=0x10000`。
+- 樣本（`samples/`，同一份 `build.sh` 旗標）：
+  - `filecat`：argv[1] 的檔案原樣印到 stdout；先 lseek 量大小，讀完核對位元組數；找不到回 1（訊息到 stderr）。
+  - `filecopy`：argv[1] 複製到 argv[2]，64 KiB 分塊，處理部分寫入；stdout 印 `copied N`；來源打不開回 1 且不建立目的檔。
+  - `mmapfill`：argv[1]＝大小、argv[2]＝種子。mmap2 一段匿名記憶體，先檢查初始全為 0，再用 LCG 填入，算加權總和，munmap；結束碼＝總和的低 7 位元。
+  - 輸入：`samples/fixtures.js`（小檔 `files/hello.txt`、`files/empty.txt`、`files/bin.dat` 進 git；1.2 MB 的 `files/big.bin` 由程式產生，`files/.gitignore` 排除）。`record_wsl.js` 會先把它們寫到 `files/` 給 WSL 讀。
+  - 案例（`cases_fs.json`）：filecat 四組、filecopy 四組（含 1.2 MB 的 big.bin，與來源不存在）、mmapfill 三組（4 KiB、1 MiB、2 MiB）。
+- 基準：`expected/` 的 `.out`／`.code` 是 WSL 原生的 stdout 與結束碼；寫出的檔案記為 `.file`（「大小 sha256」，來源不存在時為 `absent`，表示沒有建立）。
+- 測試：
+  - `samples_fs_test.js`：11 個案例各跑直譯與翻譯（22 次），stdout、結束碼與寫出的檔案（大小與 sha256）都與 WSL 原生一致。另外用位元組直接組出 int 0x80 序列（`mov` 暫存器＋`int 0x80`），逐一核對 21 個系統呼叫的回傳值，直譯與翻譯各跑一次；這涵蓋樣本沒用到的呼叫（stat、getcwd、uname、ioctl、nanosleep、mmap2／munmap、getpid、gettimeofday、未支援號碼的 -ENOSYS）。
+  - 既有的 `samples_test.js`（18＋8 次）、`ops_diff_test.js` 與既有 7 個測試仍全過。
+- 未做或限制（照實寫）：
+  - 沒有接 fapfs，也沒有接終端機；`fs` 目前只能由呼叫端注入。
+  - 沒有目錄（`getdents`）、沒有 `dup`、`pipe`、`fcntl`；`openat` 的 dirfd 不支援（非絕對、非 AT_FDCWD 的路徑回 -ENOSYS）；ioctl 除了 fd 0–2 之外一律 -EBADF。
+  - mmap 不支援檔案對應與 MAP_FIXED；區段超過 2 MiB 回 -ENOMEM；munmap 不切割區段。
+  - 時間是虛擬的：nanosleep 不睡，clock 讀宿主的 `Date.now` 加上虛擬睡眠時間。
+  - 檔案大小上限 64 MiB（超過回 -EFBIG）。fd 的位置是每個 fd 各自的；沒有共享的 fd 表（行程還只有一個）。
+  - 客體 RAM 8 MiB 下，0x08048000 連結位址的程式載不進來（與 L1 相同）。
+  - 寫出檔案的位元組與 WSL 原生一致，但寫入的時機（close 或 exit 才整個寫）與原生不同：原生是逐次寫入。
 
 **瀏覽器的硬限制（寫進使用者文件）：** 無 fork、無 ptrace、無真信號；Atomics.wait 不能在頁面主執行緒用（客體要跑在 Worker）；wasm 記憶體的成長有上限，mmap 只能在預配置範圍內。
 

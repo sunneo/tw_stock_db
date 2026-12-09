@@ -1,0 +1,13 @@
+[
+  { "name": "filecat-hello", "prog": "filecat", "args": ["files/hello.txt"] },
+  { "name": "filecat-bin", "prog": "filecat", "args": ["files/bin.dat"] },
+  { "name": "filecat-empty", "prog": "filecat", "args": ["files/empty.txt"] },
+  { "name": "filecat-missing", "prog": "filecat", "args": ["files/missing.txt"] },
+  { "name": "filecopy-hello", "prog": "filecopy", "args": ["files/hello.txt", "files/copy-hello.txt"], "out": "files/copy-hello.txt" },
+  { "name": "filecopy-bin", "prog": "filecopy", "args": ["files/bin.dat", "files/copy-bin.dat"], "out": "files/copy-bin.dat" },
+  { "name": "filecopy-big", "prog": "filecopy", "args": ["files/big.bin", "files/copy-big.bin"], "out": "files/copy-big.bin" },
+  { "name": "filecopy-missing", "prog": "filecopy", "args": ["files/missing.txt", "files/copy-missing.txt"], "out": "files/copy-missing.txt" },
+  { "name": "mmapfill-4k", "prog": "mmapfill", "args": ["4096", "1"] },
+  { "name": "mmapfill-1m", "prog": "mmapfill", "args": ["1048576", "7"] },
+  { "name": "mmapfill-2m", "prog": "mmapfill", "args": ["2097152", "3"] }
+]

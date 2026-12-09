@@ -1,17 +1,28 @@
-// Linux ABI 層：最小的靜態 ELF32 載入器＋ int 0x80 系統呼叫（Linux i386 慣例）。
+// Linux ABI 層：靜態 ELF32 載入器＋ int 0x80 系統呼叫（Linux i386 慣例）。
 // 核心（x86_subset.js／x86_jit.js）不知道作業系統；這裡只透過 onInt 掛鉤接上來。
 //
 // 支援範圍（照實寫）：
 //   ELF：ELFCLASS32、小端、EM_386(3)、ET_EXEC(2)、只看 PT_LOAD（類型 1）段；動態連結、TLS、重定位一律不支援。
-//   系統呼叫（int 0x80，eax＝號碼，ebx／ecx／edx 為參數，結果放 eax，失敗回負的 errno）：
-//     1 exit(code)、252 exit_group(code) → 結束，exitCode＝code 的低 8 位元
-//     3 read(fd, buf, len)     → 只支援 fd 0（stdin）；讀到的位元組寫進客體記憶體；EOF 回 0
-//     4 write(fd, buf, len)    → fd 1、2 寫到 sink；其他 fd 回 -EBADF(9)
-//     45 brk(addr)             → brk(0) 回目前位置；範圍內就設定，否則回目前位置（與 Linux 相同）
-//   其他號碼回 -ENOSYS(38)。檔案相關呼叫（open 等）尚未支援（L-M3）。
+//   系統呼叫（int 0x80，eax＝號碼，ebx／ecx／edx／esi／edi／ebp 為參數，結果放 eax，失敗回負的 errno）：
+//     行程： 1 exit、252 exit_group（結束時把未關閉的可寫檔案交給 fs.write）、20 getpid（固定 4242）
+//     stdio：3 read（fd 0＝stdin；檔案）、4 write（fd 1、2＝sink；檔案）
+//     檔案： 5 open、295 openat（dirfd 只接受 AT_FDCWD 或絕對路徑）、6 close、19 lseek、
+//            106 stat、108 fstat（舊的 struct stat）、195 stat64、197 fstat64、183 getcwd
+//     記憶體：45 brk、90 mmap（舊式，參數在記憶體結構裡）、192 mmap2、91 munmap（只接受匿名、固定區段）
+//     時間： 78 gettimeofday、265 clock_gettime、162 nanosleep（只記錄，不真的睡；虛擬時鐘會前進）
+//     其他： 122 uname（固定值）、54 ioctl（fd 0／1／2 回 -ENOTTY，其他 -EBADF）
+//   其他號碼回 -ENOSYS。
 //
-// 初始堆疊（與 Linux 的 i386 慣例一致）：[esp]＝argc，之後是 argv 指標、NULL、envp 指標、NULL、auxv（只放 AT_NULL）。
-// 字串放在堆疊上方的客體記憶體。
+// 檔案系統：runElf(bytes, { fs, cwd }) 注入介面，和終端機的 llFs 同形：
+//   fs.read(path) → Uint8Array|null、fs.write(path, Uint8Array)、fs.exists(path) → boolean。
+//   path 一律是解析過的絕對路徑（相對路徑已用 cwd 接上、消去 . 與 ..）。沒有注入 fs 時，讀不到任何檔案，寫入回 -EROFS。
+//   寫入的檔案在 close 或 exit 時一次交給 fs.write（整個內容，不是逐次）。
+//
+// 記憶體配置（runElf 新介面，預設 8 MiB 客體記憶體）：
+//   [0x10000, brk 上限)  ELF 與 brk 堆積區（brk 上限 = MMAP_BASE − 4 KiB）
+//   [MMAP_BASE, MMAP_BASE + MMAP_CAP) = [4 MiB, 6 MiB)  mmap 區段（頁為單位、固定 2 MiB，匿名、零填）
+//   [6 MiB, 快取區)  堆疊（向下長，底線 stackFloor）
+// 舊的 runElfCpu 路徑（linux_abi_test 用）維持原來的 1 MiB 配置。
 //
 // 兩個入口：
 //   runElf(bytes, opts)        → {exitCode, error, stdout, stderr, log, stats}（給終端機接線用，與頁面無關）
@@ -25,16 +36,24 @@
 }(typeof self !== 'undefined' ? self : this, function (X) {
   'use strict';
 
-  const SYS = { exit: 1, read: 3, write: 4, brk: 45, exit_group: 252 };
-  const EBADF = 9, ENOSYS = 38, EFAULT = 14;
-  const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與客體記憶體上限（stateBase）的距離
-  const STACK_RESERVE = 0x20000;   // brk 的上限與堆疊之間保留的空間
+  const SYS = {
+    exit: 1, read: 3, write: 4, open: 5, close: 6, lseek: 19, getpid: 20, ioctl: 54, brk: 45,
+    stat: 106, fstat: 108, uname: 122, gettimeofday: 78, mmap: 90, munmap: 91, nanosleep: 162,
+    getcwd: 183, mmap2: 192, stat64: 195, fstat64: 197, clock_gettime: 265, exit_group: 252, openat: 295,
+  };
+  const E = { PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38 };
   const PAGE = 0x1000;
+  const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
+  const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
+  const MEM_DEFAULT = 8 << 20;     // runElf 新介面的客體記憶體
+  const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段
+  const MMAP_PAGES = MMAP_CAP / PAGE;
+  const MAX_FILE = 64 << 20;       // 單一檔案的上限（超過回 -EFBIG）
   const DEFAULT_CHUNK = 200000;    // 每個切片的燃料（超過就回來檢查停止與次數上限）
   const DEFAULT_MAX_INSTR = 2000000000;
+  const NO_FS = { read: () => null, write: null, exists: () => false };
 
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
-  function hex2(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }
 
   // 把 ELF32 映像載進 cpu 的客體記憶體，回傳 {entry, brkStart}（brkStart＝所有 PT_LOAD 之後、頁對齊的位址）。格式不合就丟錯。
   function loadElf(cpu, bytes) {
@@ -49,7 +68,7 @@
     if (machine !== 3) throw new Error('ELF: machine is not EM_386, got ' + machine);
     const entry = dv.getUint32(24, true);
     const phoff = dv.getUint32(28, true), phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
-    const limit = cpu.stateBase;
+    const limit = cpu.cacheBase;
     let maxEnd = 0;
     for (let i = 0; i < phnum; i++) {
       const p = phoff + i * phentsize;
@@ -68,52 +87,322 @@
     return { entry: entry >>> 0, brkStart };
   }
 
+  // 客體記憶體的範圍檢查（上限是快取區，不是狀態區：快取區不能被客體寫）。回傳 Uint8Array 視窗或 null。
+  function guestView(cpu, addr, len) {
+    addr = addr >>> 0;
+    if (len < 0 || addr + len > cpu.cacheBase) return null;
+    return new Uint8Array(cpu.buf, addr, len);
+  }
+
+  // 讀客體的 NUL 結尾字串（上限 4096）。失敗回 null。
+  function readCStr(cpu, addr) {
+    const out = [];
+    for (let i = 0; i < 4096; i++) {
+      const a = (addr + i) >>> 0;
+      if (a >= cpu.cacheBase) return null;
+      const c = cpu.dv.getUint8(a);
+      if (c === 0) return new TextDecoder().decode(Uint8Array.from(out));
+      out.push(c);
+    }
+    return null;
+  }
+
+  // 解析路徑：相對路徑接上 cwd，消去 . 與 ..，回傳絕對路徑。
+  function resolvePath(cwd, p) {
+    const full = p.startsWith('/') ? p : (cwd.replace(/\/+$/, '') + '/' + p);
+    const parts = [];
+    for (const seg of full.split('/')) {
+      if (seg === '' || seg === '.') continue;
+      if (seg === '..') { parts.pop(); continue; }
+      parts.push(seg);
+    }
+    return '/' + parts.join('/');
+  }
+
   // 建一個 Linux int 0x80 掛鉤。
-  //   opts.sink(fd, Uint8Array)：write 的內容（fd 1、2）。
+  //   opts.sink(fd, Uint8Array)：write 到 fd 1、2 的內容。
   //   opts.stdin：Uint8Array（read(0) 從這裡讀，讀完回 0）。
   //   opts.brkStart／brkMax：brk 的範圍。
+  //   opts.fs、opts.cwd：檔案系統（見檔頭）。opts.clock()：毫秒（預設 Date.now）。
   // 回傳 { onInt, state }：state.exitCode 在 exit 後有值；state.log 記錄每次系統呼叫（號碼、回傳值）。
   function createInt80(opts) {
     opts = opts || {};
     const sink = opts.sink || (() => {});
     const stdin = opts.stdin || new Uint8Array(0);
-    const state = { exitCode: null, log: [], stdinPos: 0, brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0 };
+    const fs = opts.fs || NO_FS;
+    const cwd = opts.cwd || '/';
+    const clock = opts.clock || (() => Date.now());
+    const state = {
+      exitCode: null, log: [], stdinPos: 0,
+      brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
+      fds: new Map(), mmapUsed: new Uint8Array(MMAP_PAGES), sleptMs: 0, sleeps: [],
+    };
+    const now = () => clock() + state.sleptMs;
+
+    // ---- 檔案 ----
+    // 開啟的檔案：{ path, data（可長大的 Uint8Array）, len, pos, readable, writable, append, dirty }
+    const flushFile = (f) => {
+      if (f.writable && f.dirty) { fs.write(f.path, f.data.slice(0, f.len)); f.dirty = false; }
+    };
+    const flushAll = () => { for (const f of state.fds.values()) flushFile(f); };
+    const ensure = (f, n) => {
+      if (n > MAX_FILE) return false;
+      if (n > f.data.length) {
+        const grown = new Uint8Array(Math.max(n, f.data.length * 2, 4096));
+        grown.set(f.data.subarray(0, f.len));
+        f.data = grown;
+      }
+      return true;
+    };
+    const allocFd = () => { let fd = 3; while (state.fds.has(fd)) fd++; return fd; };
+    const sysOpen = (cpu, path, flags) => {
+      const p = resolvePath(cwd, path);
+      const acc = flags & 3;
+      const readable = acc !== 1, writable = acc !== 0;
+      if (writable && !fs.write) return -E.ROFS;
+      if (state.fds.size >= 256) return -E.MFILE;
+      const existing = fs.read(p);
+      const f = { path: p, data: new Uint8Array(0), len: 0, pos: 0, readable, writable, append: !!(flags & 0x400), dirty: false };
+      if (existing === null || existing === undefined) {
+        if (!(flags & 0x40)) return -E.NOENT;   // O_CREAT
+        if (writable) f.dirty = true;           // 建立空檔：關閉時寫出
+      } else {
+        if ((flags & 0x40) && (flags & 0x80)) return -E.EXIST;   // O_CREAT|O_EXCL
+        if (existing.length > MAX_FILE) return -E.FBIG;
+        f.data = Uint8Array.from(existing); f.len = existing.length;
+        if ((flags & 0x200) && writable) { f.len = 0; f.dirty = true; }   // O_TRUNC
+      }
+      if (!f.readable && !f.writable) return -E.INVAL;
+      const fd = allocFd();
+      state.fds.set(fd, f);
+      return fd;
+    };
+    const sysRead = (cpu, fd, buf, len) => {
+      if (fd === 0) {
+        if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
+        const n = Math.min(len, stdin.length - state.stdinPos);
+        if (n > 0) guestView(cpu, buf, n).set(stdin.subarray(state.stdinPos, state.stdinPos + n));
+        state.stdinPos += Math.max(n, 0);
+        return Math.max(n, 0);
+      }
+      const f = state.fds.get(fd);
+      if (!f || !f.readable) return -E.BADF;
+      if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
+      const n = Math.max(0, Math.min(len, f.len - f.pos));
+      if (n > 0) guestView(cpu, buf, n).set(f.data.subarray(f.pos, f.pos + n));
+      f.pos += n;
+      return n;
+    };
+    const sysWrite = (cpu, fd, buf, len) => {
+      if (fd === 1 || fd === 2) {
+        if (!guestView(cpu, buf, len)) return -E.FAULT;
+        sink(fd, guestView(cpu, buf, len).slice());
+        return len;
+      }
+      const f = state.fds.get(fd);
+      if (!f || !f.writable) return -E.BADF;
+      if (!guestView(cpu, buf, len)) return -E.FAULT;
+      if (f.append) f.pos = f.len;
+      if (!ensure(f, f.pos + len)) return -E.FBIG;
+      f.data.set(guestView(cpu, buf, len), f.pos);
+      f.pos += len;
+      if (f.pos > f.len) f.len = f.pos;
+      f.dirty = true;
+      return len;
+    };
+    const sysLseek = (fd, off, whence) => {
+      if (fd >= 0 && fd <= 2) return -E.SPIPE;
+      const f = state.fds.get(fd);
+      if (!f) return -E.BADF;
+      const base = whence === 0 ? 0 : whence === 1 ? f.pos : whence === 2 ? f.len : -1;
+      if (base < 0) return -E.INVAL;
+      const np = base + off;
+      if (np < 0 || np > MAX_FILE) return -E.INVAL;
+      f.pos = np;
+      return np;
+    };
+    // 檔案狀態：fd 0..2 是字元裝置；檔案是一般檔（沒有目錄）。
+    const fileStat = (fd, path) => {
+      if (fd !== undefined) {
+        if (fd >= 0 && fd <= 2) return { mode: 0o20620, size: 0, ino: 1 + fd };
+        const f = state.fds.get(fd);
+        if (!f) return -E.BADF;
+        return { mode: 0o100644, size: f.len, ino: 100 + fd };
+      }
+      const p = resolvePath(cwd, path);
+      const data = fs.read(p);
+      if (data === null || data === undefined) return -E.NOENT;
+      return { mode: 0o100644, size: data.length, ino: 1000 + p.length };
+    };
+    const writeStatOld = (cpu, addr, st) => {   // i386 的 struct stat（64 位元組）
+      const v = guestView(cpu, addr, 64);
+      if (!v) return -E.FAULT;
+      const dv = new DataView(v.buffer, v.byteOffset, 64);
+      dv.setUint16(0, 1, true); dv.setUint32(4, st.ino >>> 0, true);
+      dv.setUint16(8, st.mode, true); dv.setUint16(10, 1, true);
+      dv.setUint32(20, st.size >>> 0, true); dv.setUint32(24, 4096, true); dv.setUint32(28, Math.ceil(st.size / 512), true);
+      return 0;
+    };
+    const writeStat64 = (cpu, addr, st) => {   // i386 的 struct stat64（96 位元組）
+      const v = guestView(cpu, addr, 96);
+      if (!v) return -E.FAULT;
+      v.fill(0);
+      const dv = new DataView(v.buffer, v.byteOffset, 96);
+      dv.setUint32(12, st.ino >>> 0, true);          // __st_ino
+      dv.setUint32(16, st.mode, true); dv.setUint32(20, 1, true);
+      dv.setUint32(44, st.size >>> 0, true); dv.setUint32(48, Math.floor(st.size / 4294967296), true);   // st_size（i64）
+      dv.setUint32(52, 4096, true);
+      dv.setUint32(56, Math.ceil(st.size / 512), true);   // st_blocks（u64）
+      dv.setUint32(88, st.ino >>> 0, true);          // st_ino（u64）
+      return 0;
+    };
+    const sysGetcwd = (cpu, buf, size) => {
+      const bytes = new TextEncoder().encode(cwd);
+      if (size < bytes.length + 1) return -E.RANGE;
+      const v = guestView(cpu, buf, bytes.length + 1);
+      if (!v) return -E.FAULT;
+      v.set(bytes); v[bytes.length] = 0;
+      return bytes.length + 1;
+    };
+
+    // ---- 記憶體（mmap 區段、brk）----
+    const mmapAlloc = (cpu, len, flags, fd, addr) => {
+      if (flags & 0x10) return -E.NOSYS;                 // MAP_FIXED：不支援
+      if (!(flags & 0x20)) return -E.NOSYS;              // 只支援匿名（MAP_ANONYMOUS）
+      if (fd !== -1) return -E.NOSYS;                    // 不支援檔案對應
+      if (len <= 0) return -E.INVAL;
+      const n = Math.ceil(len / PAGE);
+      if (n > MMAP_PAGES) return -E.NOMEM;
+      for (let i = 0; i + n <= MMAP_PAGES; i++) {
+        let ok = true;
+        for (let j = 0; j < n; j++) if (state.mmapUsed[i + j]) { ok = false; i += j; break; }
+        if (!ok) continue;
+        state.mmapUsed.fill(1, i, i + n);
+        const a = MMAP_BASE + i * PAGE;
+        guestView(cpu, a, n * PAGE).fill(0);
+        return a;
+      }
+      return -E.NOMEM;
+    };
+    const mmapFree = (addr, len) => {
+      if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + MMAP_CAP || len <= 0) return -E.INVAL;
+      const i = (addr - MMAP_BASE) / PAGE, n = Math.ceil(len / PAGE);
+      state.mmapUsed.fill(0, i, i + n);
+      return 0;
+    };
+
+    // ---- 系統呼叫 ----
     const onInt = (vec, cpu) => {
       if (vec !== 0x80) throw new Error('linux: unsupported interrupt ' + X.hex(vec));
       const S = cpu.S;
       const nr = S[0];
+      const a1 = S[3], a2 = S[1], a3 = S[2];   // ebx ecx edx
       let ret;
-      if (nr === SYS.exit || nr === SYS.exit_group) {
-        state.exitCode = S[3] & 0xff;
-        state.log.push({ nr, ret: 0 });
-        return X.HALT;
-      } else if (nr === SYS.read) {
-        const fd = S[3], buf = S[1] >>> 0, len = S[2] >>> 0;
-        if (fd !== 0) ret = -EBADF;
-        else if (buf + len > cpu.stateBase) ret = -EFAULT;
-        else {
-          const n = Math.min(len, stdin.length - state.stdinPos);
-          new Uint8Array(cpu.buf, buf, n).set(stdin.subarray(state.stdinPos, state.stdinPos + n));
-          state.stdinPos += n;
-          ret = n;
+      switch (nr) {
+        case SYS.exit:
+        case SYS.exit_group:
+          flushAll();
+          state.exitCode = S[3] & 0xff;
+          state.log.push({ nr, ret: 0 });
+          return X.HALT;
+        case SYS.getpid: ret = 4242; break;
+        case SYS.read: ret = sysRead(cpu, a1, a2 >>> 0, a3 >>> 0); break;
+        case SYS.write: ret = sysWrite(cpu, a1, a2 >>> 0, a3 >>> 0); break;
+        case SYS.open: {
+          const path = readCStr(cpu, a1 >>> 0);
+          ret = path === null ? -E.FAULT : sysOpen(cpu, path, a2);
+          break;
         }
-      } else if (nr === SYS.write) {
-        const fd = S[3], buf = S[1] >>> 0, len = S[2] >>> 0;
-        if (fd !== 1 && fd !== 2) ret = -EBADF;
-        else if (buf + len > cpu.stateBase) ret = -EFAULT;
-        else { sink(fd, new Uint8Array(cpu.buf, buf, len).slice()); ret = len; }
-      } else if (nr === SYS.brk) {
-        const addr = S[3] >>> 0;
-        if (addr >= state.brkMin && addr <= state.brkMax) state.brk = addr;
-        ret = state.brk;
-      } else {
-        ret = -ENOSYS;
+        case SYS.openat: {
+          const path = readCStr(cpu, a2 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          if (a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }   // dirfd 只支援 AT_FDCWD
+          ret = sysOpen(cpu, path, a3);
+          break;
+        }
+        case SYS.close: {
+          const f = state.fds.get(a1);
+          if (a1 >= 0 && a1 <= 2) ret = 0;
+          else if (!f) ret = -E.BADF;
+          else { flushFile(f); state.fds.delete(a1); ret = 0; }
+          break;
+        }
+        case SYS.lseek: ret = sysLseek(a1, a2, a3); break;
+        case SYS.stat: case SYS.stat64: {
+          const path = readCStr(cpu, a1 >>> 0);
+          if (path === null) { ret = -E.FAULT; break; }
+          const st = fileStat(undefined, path);
+          ret = typeof st === 'number' ? st : (nr === SYS.stat ? writeStatOld(cpu, a2 >>> 0, st) : writeStat64(cpu, a2 >>> 0, st));
+          break;
+        }
+        case SYS.fstat: case SYS.fstat64: {
+          const st = fileStat(a1, undefined);
+          ret = typeof st === 'number' ? st : (nr === SYS.fstat ? writeStatOld(cpu, a2 >>> 0, st) : writeStat64(cpu, a2 >>> 0, st));
+          break;
+        }
+        case SYS.getcwd: ret = sysGetcwd(cpu, a1 >>> 0, a2 >>> 0); break;
+        case SYS.brk: {
+          const addr = a1 >>> 0;
+          if (addr >= state.brkMin && addr <= state.brkMax) state.brk = addr;
+          ret = state.brk;
+          break;
+        }
+        case SYS.mmap2: ret = mmapAlloc(cpu, a2 >>> 0, S[6], S[7], a1); break;   // ecx=len esi=flags edi=fd
+        case SYS.mmap: {   // 舊式：ebx 指向 6 個 u32 的結構
+          const v = guestView(cpu, a1 >>> 0, 24);
+          if (!v) { ret = -E.FAULT; break; }
+          const d = new DataView(v.buffer, v.byteOffset, 24);
+          ret = mmapAlloc(cpu, d.getUint32(4, true), d.getUint32(12, true), d.getInt32(16, true), d.getUint32(0, true));
+          break;
+        }
+        case SYS.munmap: ret = mmapFree(a1 >>> 0, a2 >>> 0); break;
+        case SYS.gettimeofday: {
+          const v = guestView(cpu, a1 >>> 0, 8);
+          if (!v) { ret = -E.FAULT; break; }
+          const ms = now();
+          const d = new DataView(v.buffer, v.byteOffset, 8);
+          d.setUint32(0, Math.floor(ms / 1000) >>> 0, true);
+          d.setUint32(4, Math.floor((ms % 1000) * 1000) >>> 0, true);
+          ret = 0;
+          break;
+        }
+        case SYS.clock_gettime: {
+          const v = guestView(cpu, a2 >>> 0, 8);
+          if (!v) { ret = -E.FAULT; break; }
+          const ms = now();
+          const d = new DataView(v.buffer, v.byteOffset, 8);
+          d.setUint32(0, Math.floor(ms / 1000) >>> 0, true);
+          d.setUint32(4, Math.floor((ms % 1000) * 1e6) >>> 0, true);
+          ret = 0;
+          break;
+        }
+        case SYS.nanosleep: {   // 不真的睡：記錄時間，虛擬時鐘前進
+          const v = guestView(cpu, a1 >>> 0, 8);
+          if (!v) { ret = -E.FAULT; break; }
+          const d = new DataView(v.buffer, v.byteOffset, 8);
+          const ms = d.getUint32(0, true) * 1000 + d.getUint32(4, true) / 1e6;
+          state.sleeps.push(ms);
+          state.sleptMs += ms;
+          ret = 0;
+          break;
+        }
+        case SYS.uname: {
+          const v = guestView(cpu, a1 >>> 0, 390);
+          if (!v) { ret = -E.FAULT; break; }
+          v.fill(0);
+          const fields = ['Linux', 'wasm-wine', '6.1.0', '#1', 'i686', '(none)'];
+          fields.forEach((s, i) => { const b = new TextEncoder().encode(s); v.set(b.subarray(0, 64), i * 65); });
+          ret = 0;
+          break;
+        }
+        case SYS.ioctl: ret = (a1 >= 0 && a1 <= 2) ? -E.NOTTY : -E.BADF; break;
+        default: ret = -E.NOSYS;
       }
       S[0] = ret;
       state.log.push({ nr, ret });
       return undefined;
     };
-    return { onInt, state };
+    return { onInt, state, flushAll };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -148,18 +437,18 @@
     cpu.S[4] = (cpu.cacheBase - STACK_TOP_GAP) | 0;
     cpu.dv.setUint32(cpu.S[4] >>> 0, X.HALT, true);
     cpu.run(entry);
-    let total = 0; for (const b of out) total += b.length;
-    const stdout = new Uint8Array(total); let p = 0; for (const b of out) { stdout.set(b, p); p += b.length; }
-    return { exitCode: abi.state.exitCode, stdout, cpu, log: abi.state.log };
+    return { exitCode: abi.state.exitCode, stdout: concat(out), cpu, log: abi.state.log };
   }
 
   // 新的入口（與頁面無關）。
   //   opts.args：argv[1..] 的字串陣列；argv[0] 是 opts.argv0（預設 'prog'）。
   //   opts.stdin：Uint8Array 或字串（read(0) 的內容）。
   //   opts.onStdout(Uint8Array)、opts.onStderr(Uint8Array)：每次 write 的內容（同時也收進回傳值）。
+  //   opts.fs：{ read(path), write(path, bytes), exists(path) }；opts.cwd：目前目錄（預設 '/'）。
   //   opts.shouldStop()：回傳 true 就停（每個切片檢查一次）。
   //   opts.maxInstructions：燃料的總上限（近似指令數，預設 2e9）；超過就以錯誤結束，不會卡死。
-  //   opts.jit（預設 true）、opts.threshold（熱區塊門檻，預設 50）、opts.memBytes（預設 1 MiB）。
+  //   opts.jit（預設 true）、opts.threshold（熱區塊門檻，預設 50）、opts.memBytes（預設 8 MiB，最小 8 MiB：mmap 區段要放得下）。
+  //   opts.clock()：毫秒（預設 Date.now）。
   // 回傳 {exitCode（正常結束才有值）, error（字串；null 表示正常）, stdout, stderr, log, stats}。
   function runElf(a, b) {
     if (a instanceof Uint8Array || Array.isArray(a)) return runProgram(a, b || {});
@@ -180,25 +469,29 @@
     };
     const useJit = opts.jit !== false;
     const X86 = X.X86Cpu;
+    const memBytes = opts.memBytes || MEM_DEFAULT;
+    // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
-      memBytes: opts.memBytes || (1 << 20), jit: useJit, threshold: opts.threshold || 50, chain: useJit,
+      memBytes, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + MMAP_CAP,
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
     let cpu = null, abi = null, entry = 0;
     let exitCode = null, error = null;
     try {
-      abi = createInt80({ sink, stdin: toBytes(opts.stdin) });
+      if (memBytes < MMAP_BASE + MMAP_CAP + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + MMAP_CAP + 0x20000) + ')');
+      abi = createInt80({ sink, stdin: toBytes(opts.stdin), fs: opts.fs, cwd: opts.cwd, clock: opts.clock });
       cpu = new X86(Object.assign(cpuOpts, { onInt: abi.onInt }));
       const loaded = loadElf(cpu, bytes);
       entry = loaded.entry;
+      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       const argv = [opts.argv0 || 'prog'].concat((opts.args || []).map(String));
       cpu.S.fill(0);
       const esp = buildInitialStack(cpu, argv, []);
+      if (esp < MMAP_BASE + MMAP_CAP) throw new Error('initial stack overlaps the mmap region');
       cpu.S[4] = esp | 0;
       abi.state.brk = loaded.brkStart;
       abi.state.brkMin = loaded.brkStart;
-      abi.state.brkMax = esp - STACK_RESERVE;
-      if (abi.state.brkMax <= loaded.brkStart) throw new Error('no room for the heap between the image and the stack');
+      abi.state.brkMax = MMAP_BASE - PAGE;
     } catch (e) {
       return { exitCode: null, error: 'load: ' + (e && e.message || e), stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
     }
@@ -232,5 +525,9 @@
     return out;
   }
 
-  return { loadElf, createInt80, runElf, buildInitialStack, SYS, ENOSYS, EBADF };
+  return {
+    loadElf, createInt80, runElf, buildInitialStack, resolvePath,
+    SYS, E, MEM_DEFAULT, MMAP_BASE, MMAP_CAP,
+    ENOSYS: E.NOSYS, EBADF: E.BADF,
+  };
 }));

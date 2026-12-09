@@ -1,0 +1,3 @@
+# record_wsl.js 會把 fixtures.js 的 big.bin 寫到這裡給 WSL 讀；WSL 版 filecopy 的輸出也寫在這裡。都不進 git。
+big.bin
+copy-*
