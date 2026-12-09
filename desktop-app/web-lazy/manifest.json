@@ -38,8 +38,8 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 230562,
-   "md5": "fbf41bdb2651c2da2a1aca582640aa88"
+   "size": 255042,
+   "md5": "00eaa015c4c0ebda7654a8455e1747ca"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -2288,7 +2288,7 @@
   }
  },
  "core": {
-  "size": 7255027,
-  "md5": "8c655b2e702939413078b85bd6b8d40b"
+  "size": 7257064,
+  "md5": "b644c4970518c53343cbc01d126e3000"
  }
 }
