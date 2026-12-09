@@ -34,7 +34,13 @@ Commit 紀錄（branch `desktop-app`）：
 2. **【達成，2026-12-09，commit `e4887bd3c`】里程碑 3：wineserver 在我們的 linux_abi 上起來並接受連線。** 驗證：`node renderer/src/winewasm/samples/wsconnect/run_wsconnect.js <快照目錄>`（launcher fork 出靜態 wineserver -f，client 掃 `/tmp/.wine-0/server-*/socket` 後 connect 成功，結束碼 0，輸出 `wsconnect: PASS`）。快照目錄需含 `home/user/{launcher,client,wineserver-static}`、`home/user/wine-install/share/wine/nls/*.nls`、`home/user/wineprefix/{system.reg,user.reg,userdef.reg}`（不進 repo）。本里程碑的細節與缺口已全部補完，下面的盤點保留作為紀錄。下一步是里程碑 4（wine 在 linux_abi 上跑 hello）。
    - **進度（2026-12-09 worker）：** (a) 已做：靜態化 wineserver（`renderer/src/winewasm/wine-build/link-wineserver-static.sh`，產物 WSL `$HOME/wineserver-static`，靜態 ELF32 非 PIE）。WSL 原生常駐、`WINESERVER=… wine hello.exe` 正確（rc 7）。(b) 已盤點 wineserver 的系統呼叫（`strace -f` 整棵行程樹，原始 log 在 WSL `$HOME/exitprobe/ws_strace.txt`）。linux_abi 的 socketcall 子呼叫（socket、bind、connect、listen、accept、sendmsg、recvmsg、setsockopt、shutdown）、pipe2、epoll_ctl／epoll_wait、futex、clone（執行緒）、execve 已在 G3 實作，**不用再補**。(c) **仍缺（需補，依 wineserver 會用到的程度排序）：** statx 383、faccessat2 439、unlink 10、rename 38、chmod 15、mkdir 39、chdir 12、fchdir 133、umask 60、ftruncate64 194、pwrite64 181、fstatfs64 269、getrandom 355、ugetrlimit 191、sched_setaffinity 241、sched_getaffinity 242、rseq 386、setsid 66、_llseek 140、epoll_create 254、getrusage 77。另需確認：wineserver 以 `clone(CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD)`（fork 語意，無 CLONE_VM）建子行程，linux_abi 的 `doClone` 目前只支援執行緒，這是 G3-4 的 fork；要先確認 fork 路徑能跑。(d) 下一步：把 `ws_strace` 的缺口依序補進 `linux_abi.js` 的 `SYS` 表與 switch，每補一批就用 `wineserver-static` 的客體版跑一次，直到 `wineserver -f` 常駐並接受 socket 連線。
    - 原本的需求仍有效：wineprefix 預先建好放進客體檔案系統；共享記憶體（或替代）。
-3. **里程碑 4：wine 在我們的 ABI 上跑 hello。**
+3. **里程碑 4：wine 在我們的 ABI 上跑 hello。【進行中，卡在動態 PIE 的載入，2026-12-09】**
+   - 現況：自編 wine（`bin/wine`，動態、PIE，interp＝`/home/user/g2-glibc/lib/ld-linux.so.2`）在 linux_abi 上 brk 一次後就 SIGSEGV（eip 0x41dbf0、addr 0x34）。
+   - 隔離實驗：**最小 PIE 動態 hello**（`pie_hello`，只有 puts）同樣在 ld.so 崩潰（同一 eip、同一 addr）。**ET_EXEC 的動態樣本（samples_glibc_dyn_test）正常**，所以問題是 linux_abi 對 **ET_DYN 主程式**的處理，不是 wine 本身。
+   - 已排除：`AT_PHDR`（0x34，PT_LOAD 從 vaddr 0 起，計算正確）；直譯器的載入位址 0x400000。崩潰點是 ld.so 的 dynamic 段掃描迴圈（`mov (%eax),%ecx`，ld.so 內部偏移 0x1dbf0）。
+   - 下一步（按順序）：(a) 查 ld.so 在 0x1dbf0 的迴圈是讀哪個指標（往前看 disassembly，找 `l_ld`／`_DYNAMIC` 的來源）；候選：PT_DYNAMIC 位址、`_DYNAMIC` 的 GOT 重定位，或 auxv 缺項（AT_RANDOM 25 目前沒給，但 ET_EXEC 樣本也沒給，需比較）；(b) 修好後跑 `pie_hello`，再跑 wine。
+   - 探針（scratchpad，不進 repo）：`scratchpad/wine_probe.js`（環境變數 `BIN=/home/user/pie_hello` 或預設 wine；需 `MSYS_NO_PATHCONV=1`）；快照 `scratchpad/guest_wine/`（由 `make_wine_snapshot.sh` 產生，含 g2-glibc、wine 本體、ntdll 與 kernel32／kernelbase／msvcrt 的 PE、hello.exe、nls、wineprefix 最小集）。
+   - 旁注（待查，與 hello 無關）：WSL 原生 `pie_hello`（main 回 3）用系統 libc 與 g2-glibc 的 $? 都是 0。mingw 的 exe 退出碼是正確的，所以這個疑點限於 Linux 的 PIE 小程式，需要另外查，不要當成 wine 的退出碼問題。
 4. **G5：GUI**（之後才做）。
 
 每個里程碑完成都回報 leader：結果在前，最後一行 `WALLS:`。
