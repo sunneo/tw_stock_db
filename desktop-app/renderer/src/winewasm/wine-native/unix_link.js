@@ -13,7 +13,8 @@ const REPO = path.resolve(__dirname, '../../../../..');
 const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolchain/yowasp-clang/x/package/gen/bundle.js');
 const OBJDIR = path.join(os.tmpdir(), 'wine_unix_obj');
 const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFile', 'NtClose',
-  'NtAllocateVirtualMemory', 'NtTerminateProcess', 'server_init_process'];
+  'NtAllocateVirtualMemory', 'NtTerminateProcess', 'server_init_process',
+  'NtQueryVolumeInformationFile'];   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
 
 async function main() {
   const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;
@@ -24,7 +25,7 @@ async function main() {
   const sink = (c) => { if (c && typeof c === 'object') log.push(Buffer.from(Object.values(c)).toString('utf8')); };
   // --import-memory：與 x86 客體共用線性記憶體（同 M0 的 unix_skel），指標直接可用；
   // 資料段與堆疊由 wasm-ld 置於低位址，客體的映像區自 0x00200000 起（見 m0_run.js 的版面）
-  const args = ['wasm-ld', '--no-entry', '--import-memory', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
+  const args = ['wasm-ld', '--no-entry', '--import-memory', '--global-base=524288', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',

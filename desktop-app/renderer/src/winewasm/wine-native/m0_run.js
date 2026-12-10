@@ -10,6 +10,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
+const { UnixHost } = require('./unix_host.js');   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { deriveSyscalls } = require('./nt_table.js');
 
@@ -74,7 +75,19 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
+  let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
   const HANDLERS = {
+    // NtOpenFile(FileHandle*, DesiredAccess, ObjectAttributes*, IoStatusBlock*, ShareAccess, OpenOptions)：指標皆為客體位址，
+    // Unix 側與客體共用線性記憶體，直接以原參數呼叫 unix 側的 NtOpenFile（語意見 unix/file.c NtOpenFile）
+    // NtQueryVolumeInformationFile(FileHandle, IoStatusBlock*, FsInformation*, Length, FsInformationClass)：Unix 側實作（file.c）
+    NtQueryVolumeInformationFile: (arg) => {
+      if (!unix) return { status: 0xC0000002 };
+      return { status: unix.u.NtQueryVolumeInformationFile(arg(0), arg(1), arg(2), arg(3), arg(4)) >>> 0 };
+    },
+    NtOpenFile: (arg) => {
+      if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
+      return { status: unix.u.NtOpenFile(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)) >>> 0 };
+    },
     NtWriteFile: (arg) => {
       const handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
       const status = handle === STDOUT_HANDLE ? skel.exports.nt_write_file(handle, buf, len) : STATUS_INVALID_HANDLE;
@@ -176,6 +189,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
   let entry = exe.entry;
+  if (process.env.M1_INIT) {
+    // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
+    unix = await new UnixHost({ memory, teb: TEB }).init().then((u) => u.loadUnix());
+    const st = unix.u.server_init_process() >>> 0;
+    if (st !== 0) throw new Error('server_init_process 失敗：0x' + st.toString(16));
+  }
   if (process.env.M1_INIT) {
     // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
     // CONTEXT 的 Eip＝exe 入口，Esp＝exe 堆疊；LdrInitializeThunk 應以 NtContinue(CONTEXT*) 結束。

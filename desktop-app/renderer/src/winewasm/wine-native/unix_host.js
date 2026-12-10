@@ -92,22 +92,37 @@ class UnixHost {
       self.srv.boot(self.cfgDir, c.vcwd);           // 伺服端登錄初始化＋第一個行程與執行緒
       return 0;
     };
-    // 握手：版本（855）＋請求 fd（SCM_RIGHTS）。msghdr／cmsghdr 為 wasm32 佈局（見 wsrv_host.js）
+    // recvmsg：(1) 握手：版本（855）＋請求 fd（SCM_RIGHTS）；(2) 之後為伺服端 sendmsg 交出的物件（get_handle_fd 的
+    // SCM_RIGHTS：iov 內為 handle，cmsg 內為 fd）。物件以新的 client fd 代表，與伺服端的宿主 fd 共用同一檔案。
     c.onRecvmsg = (fd, msgP) => {
       const o = c.fds.get(fd);
       if (!o || o.t !== 'srv') return fail(c, 9);
-      if (self.handshook) return fail(c, 11);
-      self.handshook = true;
       const iov = c.rd32(msgP + 8), ctl = c.rd32(msgP + 16), ctlLen = c.rd32(msgP + 20);
-      c.wr32(c.rd32(iov), SERVER_PROTOCOL_VERSION);
-      const reqFd = c.nextFd++;
-      c.fds.set(reqFd, { t: 'req' });
+      if (!self.handshook) {
+        self.handshook = true;
+        c.wr32(c.rd32(iov), SERVER_PROTOCOL_VERSION);
+        const reqFd = c.nextFd++;
+        c.fds.set(reqFd, { t: 'req' });
+        if (ctlLen >= 16) {
+          c.wr32(ctl, 16); c.wr32(ctl + 4, 1); c.wr32(ctl + 8, 1); c.wr32(ctl + 12, reqFd);
+          c.wr32(msgP + 20, 16);
+        }
+        c.wr32(msgP + 24, 0);
+        return 4;
+      }
+      const d = self.srv.delivered.shift();
+      if (!d) return fail(c, 11);                // EAGAIN：伺服端沒有待交出的 fd
+      const sobj = self.srv.fds.get(d.fd);
+      if (!sobj) return fail(c, 9);
+      const cfd = c.nextFd++;
+      c.fds.set(cfd, sobj.t === 'host' ? { t: 'host', hfd: sobj.hfd } : { ...sobj });
+      c.wr32(c.rd32(iov), d.handle);
       if (ctlLen >= 16) {
-        c.wr32(ctl, 16); c.wr32(ctl + 4, 1); c.wr32(ctl + 8, 1); c.wr32(ctl + 12, reqFd);
+        c.wr32(ctl, 16); c.wr32(ctl + 4, 1); c.wr32(ctl + 8, 1); c.wr32(ctl + 12, cfd);
         c.wr32(msgP + 20, 16);
       }
       c.wr32(msgP + 24, 0);
-      return 4;
+      return d.len;
     };
     // 通道 sendmsg：交給伺服端的 fd 登記為 inflight（伺服端以同一代號取用，見 thread_get_inflight_fd）
     c.onSendmsg = (fd) => {

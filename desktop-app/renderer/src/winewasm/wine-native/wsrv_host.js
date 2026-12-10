@@ -136,7 +136,11 @@ function LIBC(w) {
   const setErr = (e) => { if (w.errnoPtr) w.wr32(w.errnoPtr, e); };
 
   // 路徑：絕對路徑規範化；相對路徑以虛擬 cwd 解析；宿主路徑一律在 HOST_ROOT 之下
-  const absOf = (p) => (p.startsWith('/') ? path.posix.normalize(p) : path.posix.join(w.vcwd, p));
+  // 規範化：去除結尾的 '/'（根目錄除外），使符號連結表以無結尾斜線的路徑查找
+  const absOf = (p) => {
+    const r = p.startsWith('/') ? path.posix.normalize(p) : path.posix.join(w.vcwd, p);
+    return r.length > 1 && r.endsWith('/') ? r.slice(0, -1) : r;
+  };
   // 解析中間元件的符號連結（最後一個元件不跟隨，lstat 語意）：例如 /wineprefix/dosdevices/c:/windows → /wineprefix/drive_c/windows
   const resolveDirs = (abs, depth = 0) => {
     if (!w.symlinks || depth > 16) return abs;
@@ -153,6 +157,14 @@ function LIBC(w) {
     return cur;
   };
   const hostOf = (absPath) => path.join(HOST_ROOT, resolveDirs(absPath).slice(1));
+  // open／opendir 跟隨最後一個元件的符號連結（與 open(2) 相同）
+  const followAll = (abs, depth = 0) => {
+    const p = resolveDirs(abs);
+    if (w.symlinks && w.symlinks.has(p) && depth < 16) {
+      return followAll(path.posix.resolve(path.posix.dirname(p), w.symlinks.get(p)), depth + 1);
+    }
+    return p;
+  };
 
   // stat64 的 wasm32 佈局（OFFS=1 量測：大小 112；st_dev 0 st_ino 8 st_mode 16 st_nlink 20 st_uid 24 st_gid 28
   // st_rdev 32 st_size 40 st_blksize 48 st_blocks 56 st_atim 64 st_mtim 80 st_ctim 96；時間為 __timespec64）
@@ -202,7 +214,7 @@ function LIBC(w) {
 
   // ---- 開啟／目錄 ----
   L.open64 = (pathP, flags) => {
-    const abs = absOf(w.cstr(pathP));
+    const abs = followAll(absOf(w.cstr(pathP)));
     const hp = hostOf(abs);
     if (fs.existsSync(hp) && fs.statSync(hp).isDirectory()) { const fd = w.nextFd++; w.fds.set(fd, { t: 'dir', path: abs }); return fd; }
     const acc = flags & 3;
@@ -526,7 +538,7 @@ function LIBC(w) {
   const dirs = new Map();
   const DT = { file: 8, dir: 4 };
   const openDir = (pathP) => {
-    const abs = absOf(w.cstr(pathP));
+    const abs = followAll(absOf(w.cstr(pathP)));
     try {
       const names = fs.readdirSync(hostOf(abs));
       const dp = w.malloc(16);
