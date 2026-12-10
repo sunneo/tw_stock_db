@@ -132,5 +132,58 @@ t('viewerFor：未知 kind 退回 text', () => {
     assert.strictEqual(FP.viewerFor('nope'), 'text'); assert.strictEqual(FP.viewerFor('table'), 'table-viewer');
 });
 
+// ===== 補缺口（L0）=====
+t('補缺口：planGapFill 把有既有路線的缺口對到路線，其餘標 ai_evaluate', () => {
+    const plan = FP.planGapFill([{ module: 'numpy', reason: 'x' }, { module: 'foo', reason: 'y' }, { module: 'urllib', reason: 'z' }]);
+    assert.strictEqual(plan[0].route, 'pyodide_package'); assert.deepStrictEqual(plan[0].packages, ['numpy']);
+    assert.strictEqual(plan[1].action, 'ai_evaluate');
+    assert.strictEqual(plan[2].route, 'browser_control');
+});
+t('補缺口：validateGlue 拒絕禁用呼叫、超行數、計畫外的 import／resolves', () => {
+    const plan = FP.planGapFill([{ module: 'numpy', reason: '' }]);
+    assert.strictEqual(FP.validateGlue({ resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: 'x = eval("1")' }, plan).ok, false);
+    assert.strictEqual(FP.validateGlue({ resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: 'import os\nos.system("ls")' }, plan).ok, false);
+    assert.strictEqual(FP.validateGlue({ resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: new Array(70).fill('x=1').join('\n') }, plan).ok, false);
+    assert.strictEqual(FP.validateGlue({ resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: 'import pandas' }, plan).ok, false);
+    assert.strictEqual(FP.validateGlue({ resolves: ['foo'], route: 'x', packages: [], code: 'x=1' }, plan).ok, false);
+});
+t('補缺口：合格的 glue 通過（計畫內的 numpy 可 import）', () => {
+    const plan = FP.planGapFill([{ module: 'numpy', reason: '' }]);
+    const v = FP.validateGlue({ resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: 'import numpy as np\nX = np.array([1])' }, plan);
+    assert.strictEqual(v.ok, true, JSON.stringify(v.errors));
+});
+t('補缺口：parseGlueReply 從回覆取出 JSON；route none 明確回傳不硬寫', () => {
+    const plan = FP.planGapFill([{ module: 'tkinter', reason: '' }]);
+    const none = FP.parseGlueReply('好的：{"resolves":[],"route":"none","code":"","reason":"沒有 GUI"}', plan);
+    assert.strictEqual(none.ok, false); assert.strictEqual(none.none, true);
+    assert.strictEqual(FP.parseGlueReply('沒有 JSON', plan).ok, false);
+});
+t('補缺口：buildScript 帶 glue 時接在標頭之後、模板本體之前；沒有 glue 時與原來相同', () => {
+    const plain = FP.buildScript('text_calc', { expression: '1+1' });
+    const same = FP.buildScript('text_calc', { expression: '1+1' }, undefined);
+    assert.strictEqual(plain.script, same.script);
+    const g = FP.buildScript('text_calc', { expression: '1+1' }, { code: 'GLUE_MARK = 1' });
+    assert.ok(g.script.indexOf('GLUE_MARK = 1') > -1);
+    assert.ok(g.script.indexOf('GLUE_MARK = 1') < g.script.indexOf('import ast'));
+});
+t('補缺口：runTemplate 的 glue.resolves 會把已解決的缺口從 gaps 移除（替身 runner）', async () => {
+    const runner = async () => ({ stdout: '<<FA_BLOCKS>>[{"kind":"text","text":"4"}]<<END_FA_BLOCKS>>', stderr: '', returncode: 0 });
+    const withGlue = await FP.runTemplate('text_calc', { expression: '2+2' }, { runner, glue: { code: 'import numpy as np', resolves: ['numpy'] } });
+    assert.strictEqual(withGlue.ok, true); assert.strictEqual(withGlue.gaps, undefined);
+    const noGlue = await FP.runTemplate('text_calc', { expression: '2+2' }, { runner, glue: { code: 'import numpy as np', resolves: [] } });
+    assert.ok(noGlue.gaps && noGlue.gaps.some((g) => g.module === 'numpy'));
+});
+t('補缺口：makeProposal 產生 JSONL；fromJsonl 讀回相同模板；缺行或壞 glue 被拒', () => {
+    const glue = { resolves: ['numpy'], route: 'pyodide_package', packages: ['numpy'], code: 'import numpy as np' };
+    const p = FP.makeProposal('text_calc', glue);
+    assert.strictEqual(p.ok, true, JSON.stringify(p.errors)); assert.strictEqual(p.requires_user_consent, true);
+    const back = FP.fromJsonl(p.jsonl);
+    assert.strictEqual(back.ok, true); assert.strictEqual(back.template.id, p.id); assert.strictEqual(back.template.base, 'text_calc');
+    assert.deepStrictEqual(back.template.glue.resolves, ['numpy']);
+    assert.strictEqual(FP.fromJsonl(p.jsonl.split('\n').slice(0, 2).join('\n')).ok, false);
+    assert.strictEqual(FP.fromJsonl(p.jsonl.replace('import numpy as np', 'x = eval("1")')).ok, false);
+    assert.strictEqual(FP.makeProposal('text_calc', { resolves: ['x'], route: 'y', packages: [], code: 'exec(1)' }).ok, false);
+});
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exitCode = 1;

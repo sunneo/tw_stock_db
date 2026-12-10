@@ -182,13 +182,15 @@ emit("text", text="%s = %s" % (expr, val))
     }
 
     // buildScript：回傳 { ok, script } 或 { ok:false, errors }。腳本只含固定模板＋base64 參數。
-    function buildScript(templateId, params) {
+    function buildScript(templateId, params, glue) {
         const t = TEMPLATES[String(templateId)];
         if (!t) return { ok: false, errors: ['未知模板'] };
         const v = validateParams(templateId, params);
         if (!v.ok) return { ok: false, errors: v.errors };
         const b64 = utf8ToB64(JSON.stringify(params || {}));
-        const script = HEADER.replace('__B64__', b64) + t.body + FOOTER;
+        // glue（缺口銜接段，見下方「補缺口」）接在標頭之後、模板本體之前；沒有 glue 時與之前完全相同。
+        const gluePart = glue && glue.code ? String(glue.code) + '\n' : '';
+        const script = HEADER.replace('__B64__', b64) + gluePart + t.body + FOOTER;
         return { ok: true, script, template: t.id };
     }
 
@@ -308,9 +310,11 @@ emit("text", text="%s = %s" % (expr, val))
     // 結果物件只取決於 runner 的輸出，與 sink／mode 無關（顯示不影響結果）。
     async function runTemplate(templateId, params, opts) {
         const o = opts || {};
-        const built = buildScript(templateId, params);
+        const built = buildScript(templateId, params, o.glue);
         if (!built.ok) return { ok: false, error: "參數不合格：" + built.errors.join("；"), template: String(templateId) };
-        const gaps = supportReport(built.script).unsupported;
+        // 剩下的缺口＝supportReport 找到、且沒有被已驗證的 glue 解決的模組（glue.resolves 列出的模組視為已銜接）
+        const resolved = (o.glue && Array.isArray(o.glue.resolves)) ? o.glue.resolves : [];
+        const gaps = supportReport(built.script).unsupported.filter((u) => resolved.indexOf(u.module) < 0);
         if (typeof o.runner !== "function") return { ok: false, error: "沒有 runner", template: built.template, gaps };
         let run;
         try { run = await o.runner(built.script); }
@@ -321,8 +325,113 @@ emit("text", text="%s = %s" % (expr, val))
         return res;
     }
 
+    // ===== 補缺口（設計核心，2026-12-10；設計見 DESIGN.python-fallback-handler.md 第十一節）=====
+    // 模板是「現成的結合零件」。模板有缺口（supportReport 的 gaps）時，不是死路、也不是靜默忽略，而是走封閉流程：
+    //   1. planGapFill：每個缺口對應到一條既有路線（現成的 browser control、pyodide 套件…），或標為 ai_evaluate（交給 AI 評估）。
+    //   2. buildGluePrompt／parseGlueReply：AI 只寫「銜接段 glue」，回覆必須是 JSON 物件（resolves、route、packages、code）。
+    //   3. validateGlue：格式、禁用呼叫、import 與套件只能來自計畫中的路線，resolves 只能是計畫中的缺口。
+    //   4. runTemplate({glue})：執行；只有 glue 解決的缺口才會從 gaps 移除（驗證通過才算）。
+    //   5. makeProposal／toJsonl：驗證通過的 glue 可提議存成新模板（JSONL）；實際存檔要使用者同意，由宿主做。
+    const GLUE_MAX_LINES = 60;
+    const GLUE_FORBIDDEN = /\b(exec|eval|compile|__import__|globals|locals|breakpoint|input)\s*\(|\bos\.system\b|\bos\.popen\b|\bopen\s*\(\s*['"]\/|\bsubprocess\b/;
+    // 缺口 → 既有路線。allow＝這條路線允許 import 的模組（不含標準函式庫，標準函式庫永遠允許）。
+    const GAP_ROUTES = {
+        urllib: { route: 'browser_control', api: 'fa_bridge.tool(tab_navigate／get_page_text)', allow: ['fa_bridge'] },
+        requests: { route: 'browser_control', api: 'fa_bridge.tool(tab_navigate／get_page_text)', allow: ['fa_bridge'] },
+        http: { route: 'browser_control', api: 'fa_bridge.tool(tab_navigate／get_page_text)', allow: ['fa_bridge'] },
+        numpy: { route: 'pyodide_package', api: 'pyodide.loadPackage(numpy)', allow: ['numpy'], packages: ['numpy'] },
+        pandas: { route: 'pyodide_package', api: 'pyodide.loadPackage(pandas)', allow: ['pandas'], packages: ['pandas'] },
+        matplotlib: { route: 'pyodide_package', api: 'pyodide.loadPackage(matplotlib)', allow: ['matplotlib'], packages: ['matplotlib'] },
+        PIL: { route: 'micropip', api: 'micropip.install(pillow)', allow: ['PIL'], packages: ['pillow'] },
+    };
+    // planGapFill：gaps（supportReport 的 unsupported）→ 計畫。沒有既有路線的一律 ai_evaluate。
+    function planGapFill(gaps) {
+        return (gaps || []).map((g) => {
+            const r = GAP_ROUTES[g.module];
+            if (r) return { module: g.module, action: 'use_existing', route: r.route, api: r.api, allow: r.allow.slice(), packages: (r.packages || []).slice(), reason: g.reason };
+            return { module: g.module, action: 'ai_evaluate', route: 'ai_evaluate', api: null, allow: [], packages: [], reason: g.reason };
+        });
+    }
+    // buildGluePrompt：給 AI 的提示（只要 JSON）。模板與參數固定，AI 不改模板本體。
+    function buildGluePrompt(plan, templateId, params) {
+        const gapLines = (plan || []).map((p) => '- ' + p.module + '：' + (p.action === 'use_existing' ? '既有路線 ' + p.route + '（' + p.api + '）' : '沒有既有路線，請評估能否用上面的路線銜接；不能就回 route:"none"') + '；原因：' + (p.reason || '—'));
+        return [
+            '你要替 Python 模板補一段「銜接程式」（glue）。模板是現成零件；你只寫缺口那一小段，其餘由模板負責。',
+            '模板：' + String(templateId),
+            '參數（JSON，不可改寫）：' + JSON.stringify(params || {}),
+            '缺口：', gapLines.join('\n'),
+            '只回傳一個 JSON 物件，欄位：resolves（字串陣列，本次解決的模組名）、route（路線名）、packages（字串陣列，要先載入的套件）、code（Python 銜接程式，最多 ' + GLUE_MAX_LINES + ' 行；不得 exec／eval／compile／open 絕對路徑／os.system／subprocess）。',
+            '若現有路線接不起來，回傳 {"resolves":[],"route":"none","code":"","reason":"說明"}，不要硬寫。',
+        ].join('\n');
+    }
+    // validateGlue：o 是 AI 回傳的物件；plan 是 planGapFill 的結果（有就用它檢查 resolves 與 import 範圍）。
+    function validateGlue(o, plan) {
+        const errors = [];
+        if (!o || typeof o !== 'object') return { ok: false, errors: ['不是 JSON 物件'], none: false };
+        if (o.route === 'none') return { ok: false, errors: ['AI 判定無法銜接：' + String(o.reason || '未說明')], none: true };
+        const resolves = Array.isArray(o.resolves) ? o.resolves.map(String) : [];
+        const packages = Array.isArray(o.packages) ? o.packages.map(String) : [];
+        const code = typeof o.code === 'string' ? o.code : '';
+        if (!resolves.length) errors.push('resolves 不可空');
+        if (!code.trim()) errors.push('code 不可空');
+        if (code.split('\n').length > GLUE_MAX_LINES) errors.push('code 超過 ' + GLUE_MAX_LINES + ' 行');
+        const bad = code.match(GLUE_FORBIDDEN);
+        if (bad) errors.push('code 含禁用呼叫：' + bad[0]);
+        // 沒有 plan（makeProposal／fromJsonl）時，允許範圍＝所有既有路線（GAP_ROUTES），與計畫檢查一致。
+        const routes = plan || Object.keys(GAP_ROUTES).map((k) => GAP_ROUTES[k]);
+        const allow = new Set(SUPPORTED_STDLIB.concat(...routes.map((p) => p.allow || [])));
+        for (const mod of scanImports(code)) if (!allow.has(mod)) errors.push('import 不在計畫允許的範圍：' + mod);
+        if (plan) {
+            const pkgOk = new Set((plan || []).reduce((acc, p) => acc.concat(p.packages || []), []));
+            for (const pk of packages) if (!pkgOk.has(pk)) errors.push('套件不在計畫中：' + pk);
+            for (const r of resolves) if (!plan.some((p) => p.module === r)) errors.push('resolves 含非缺口模組：' + r);
+        }
+        return { ok: errors.length === 0, errors, none: false, glue: { resolves, route: String(o.route || ''), packages, code } };
+    }
+    // parseGlueReply：從 AI 回覆取出第一個 JSON 物件並驗證。
+    function parseGlueReply(text, plan) {
+        const m = /\{[\s\S]*\}/.exec(String(text || ''));
+        if (!m) return { ok: false, errors: ['回覆裡沒有 JSON 物件'], none: false };
+        let o;
+        try { o = JSON.parse(m[0]); } catch (err) { return { ok: false, errors: ['JSON 解析失敗：' + String((err && err.message) || err)], none: false }; }
+        return validateGlue(o, plan);
+    }
+    // makeProposal：驗證通過的 glue → 新模板的提議（需要使用者同意才存）。id＝基底模板＋缺口名稱。
+    function makeProposal(baseTemplateId, glue) {
+        const base = TEMPLATES[String(baseTemplateId)];
+        if (!base) return { ok: false, errors: ['未知基底模板'] };
+        const v = validateGlue({ resolves: glue.resolves, route: glue.route, packages: glue.packages, code: glue.code });
+        if (!v.ok) return { ok: false, errors: v.errors };
+        const id = base.id + '+' + glue.resolves.join('+').replace(/[^A-Za-z0-9_+]/g, '_');
+        const tpl = { id, title: base.title + '（銜接：' + glue.resolves.join('、') + '）', keywords: base.keywords.slice(), params: base.params, base: base.id, glue: v.glue };
+        return { ok: true, status: 'proposed', requires_user_consent: true, id, template: tpl, jsonl: toJsonl(tpl) };
+    }
+    // toJsonl／fromJsonl：模板庫格式（每行一個 JSON 物件）：header、base、glue 三種 kind。
+    function toJsonl(tpl) {
+        return [
+            JSON.stringify({ kind: 'header', id: tpl.id, title: tpl.title, keywords: tpl.keywords, params: tpl.params }),
+            JSON.stringify({ kind: 'base', template: tpl.base }),
+            JSON.stringify(Object.assign({ kind: 'glue' }, tpl.glue)),
+        ].join('\n') + '\n';
+    }
+    function fromJsonl(text) {
+        const lines = String(text || '').split('\n').filter((l) => l.trim());
+        const byKind = {};
+        for (const l of lines) {
+            let o; try { o = JSON.parse(l); } catch (err) { return { ok: false, errors: ['JSONL 行解析失敗'] }; }
+            if (!o || !o.kind) return { ok: false, errors: ['缺少 kind'] };
+            byKind[o.kind] = o;
+        }
+        if (!byKind.header || !byKind.base || !byKind.glue) return { ok: false, errors: ['缺少 header／base／glue 其中一行'] };
+        const glue = { resolves: byKind.glue.resolves, route: byKind.glue.route, packages: byKind.glue.packages, code: byKind.glue.code };
+        const v = validateGlue({ resolves: glue.resolves, route: glue.route, packages: glue.packages, code: glue.code });
+        if (!v.ok) return { ok: false, errors: v.errors };
+        return { ok: true, template: { id: byKind.header.id, title: byKind.header.title, keywords: byKind.header.keywords, params: byKind.header.params, base: byKind.base.template, glue: v.glue } };
+    }
+
     return {
         LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
+        GLUE_MAX_LINES, GLUE_FORBIDDEN, GAP_ROUTES, planGapFill, buildGluePrompt, validateGlue, parseGlueReply, makeProposal, toJsonl, fromJsonl,
         pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor, resolveShowTerminal, runPlan,
         scanImports, supportReport, transcript, runTemplate, SUPPORTED_STDLIB, UNSUPPORTED,
     };

@@ -291,3 +291,41 @@ L0 現況：**三個模板覆蓋 5 個領域**（file_analysis、research、imag
 3. 移除 `UNSUPPORTED` 出口，改為「缺能力 → 待補清單」。
 4. selenium 轉接層（10.3）。
 5. 領域模板補齊（10.2 的 22 個計畫項）。
+
+## 十一、補缺口（gap-fill）設計核心（2026-12-10，使用者原話見 HANDOFF 第 13 節）
+
+### 11.1 核心原則
+- 模板是**現成的結合零件**（JSONL）。模板不夠時，不是「不支援」，也不是靜默忽略，而是 AI 只補**缺口那一段**（glue），驗證後執行，之後才考慮晉升為新模板。
+- AI 寫的是銜接段，不是整支腳本；模板本體與參數固定。
+- 沒有任何一步可以跳過驗證；晉升成新模板必須由使用者同意。
+
+### 11.2 封閉流程（gap-fill loop）
+1. **找缺口**：`runTemplate` 以 `supportReport` 找出模組缺口（gaps）。
+2. **計畫**：`planGapFill(gaps)` 把每個缺口對到既有路線（`GAP_ROUTES`：urllib／requests／http → browser_control；numpy／pandas／matplotlib → pyodide_package；PIL → micropip），沒有路線的標 `ai_evaluate`。
+3. **AI 寫 glue**：`buildGluePrompt` 組提示（模板與參數固定，AI 只回 JSON：`resolves`、`route`、`packages`、`code`）；AI 判定接不起來時回 `route:"none"`，不硬寫。宿主用既有 AI 呼叫路徑（`_umlModel()` → `M.gen`，見 `_routePlan` 附近）送出。
+4. **驗證**：`parseGlueReply` → `validateGlue`：不得空、≤60 行、禁用呼叫（exec／eval／compile／__import__／globals／locals／breakpoint／input／os.system／os.popen／subprocess／絕對路徑 open）、import 只能來自計畫路線與標準函式庫、套件只能來自計畫、`resolves` 只能是計畫中的缺口。
+5. **執行**：`runTemplate(..., {glue})`；只有 `glue.resolves` 列出的模組會從 gaps 移除。執行路徑與靜默／驗證模式相同（同一 runner）。
+6. **晉升（提議）**：`makeProposal(baseId, glue)` → `{requires_user_consent:true, jsonl}`；`toJsonl`／`fromJsonl` 是模板庫格式（header／base／glue 三行）。**實際存檔要使用者同意**，由宿主做。
+
+### 11.3 與既有設計的對照（先前設計文件，本次研究）
+| 既有設計 | 對應到這裡的做法 | 差異／目前狀態 |
+|---|---|---|
+| DESIGN.fn-template.md 第二階段（範本有槽位、黏合範本、晉升門檻：同一範本在不同問題上通過 N 次才晉升）| glue＝黏合範本；`makeProposal` 產生候選 | **未實作晉升門檻**（N 次）與候選統計；目前只提議、需使用者同意 |
+| DESIGN.fn-template.md「判題器作為證據」 | 驗收＝`interpret` 的 ok／blocks 格式檢查 | 只有格式檢查，沒有判題器 |
+| DESIGN.skill-recipes.md §四「缺口 → UML 設計 → 設計出來的工具」（skill_compile design → 草稿 disabled → 使用者啟用）| 晉升產物＝JSONL 候選，對應「設計出來的工具」草稿 | **存放位置未定**（模板庫 vs 設計出來的工具 vs skill）；未接 skill_compile |
+| DESIGN.unit-catalog.md §二十五 缺口驅動的探索迴圈（discover_core.js）| 缺口→計畫→提議 的形狀相同 | 未共用 discover_core.js；待決定要不要合併 |
+| DESIGN.matrix-fallback.md 後備鏈（out of scope → fallback）| python_fallback 是倒數第二個 handler | 尚未在 FA 內自動觸發（候選插入點：`_noToolClaimNudge` 附近，約 174690／174989）|
+| DESIGN.colu.md 固定路線＋工具反思 | runTemplate 是固定路線；glue 不能改路線 | 一致 |
+
+### 11.4 本次完成（核心，純函式，可單元測試）
+- `renderer/src/pyfallback/pyfallback_core.js`：`planGapFill`、`buildGluePrompt`、`validateGlue`、`parseGlueReply`、`makeProposal`、`toJsonl`、`fromJsonl`；`buildScript(templateId, params, glue)`；`runTemplate` 的 `glue` 選項。
+- 修正（同次）：`validateGlue` 沒有計畫時（makeProposal／fromJsonl）原本只允許標準函式庫，會拒絕合格的 numpy glue；已改為允許所有既有路線。
+- 測試：`pyfallback_core.test.js` 32 項全過（新增 7 項補缺口測試）；`parity.test.js` 11、`silent.test.js` 10、`selenium_shim_test.py` 全過。
+
+### 11.5 目前缺口（待補清單，當成 bug）
+1. **宿主沒有接線**：`floating-assistant.js` 尚未在 `runTemplate` 回傳 gaps 後呼叫 AI 寫 glue，也沒有 gap-fill 的使用者同意介面。（等 leader 發版完成後，以 Edit 接線。）
+2. **pyodide_package 路線未實跑**：glue 宣告的 `packages` 目前沒有被 runner 事先載入（需要 `pyodide.loadPackage`）；numpy 的 glue 目前只會在純 Python 測試替身中跑過。
+3. **browser_control 路線未實跑**：`fa_bridge.tool(...)` 在 glue 內的呼叫路徑沒有端到端驗證（需要 pybridge 與 host 環境）。
+4. **晉升機制未定**：存放位置（模板庫／設計出來的工具／skill）與 N 次通過門檻都未決定，需要使用者或 leader 決定。
+5. **`ai_evaluate` 沒有實際路線**：沒有既有路線的缺口，目前只能由 AI 回 `route:"none"`；能力邊界要靠之後補模板或補路線。
+6. 既有 22 個領域模板（10.2 計畫項）仍未做，與 gap-fill 並行。

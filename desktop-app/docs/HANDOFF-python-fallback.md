@@ -143,3 +143,12 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
 - leader 查證：工作區的 `floating-assistant.js` 沒有損壞，差異只有預期的三處（PYFB 區塊、`_pyFallbackRun` 方法、`FA_PYBRIDGE_FILES` 的 6 個 selenium 鍵）。已逐鍵比對確認，並 commit 為 `50861540f`。
 - 不要執行整包 `scripts/embed-code-ui.js`（會把其他 session 未提交的媒體模組寫進 FA）。之後的改動一律用 Edit 做局部替換。
 - 仍未完成：show_terminal=true 的終端機實跑未驗證（需要瀏覽器與 busybox 環境）；網頁版 Pyodide 與 bash emulator 的實跑；22 個領域模板；XPath 等定位方式（待補清單）。
+
+## 13. 使用者原話補充（補缺口，2026-12-10，經 leader 轉達，逐字）
+
+> jsonl模板如果真有不支援，AI自己評估要不要自己寫銜接的 code template本來就是提供現成結合用，然後AI要自己去把缺口寫出來並視情況做成新的code template 我記得這是之前設計code template時期的核心目錄
+
+要點：
+- 模板是現成結合零件。缺口時 AI 自己評估是否寫銜接段（glue），寫出來後驗證、執行，視情況提議成新模板。
+- 設計與研究對照、目前缺口清單：設計文件第十一節（11.3、11.5）。
+- 核心純函式已實作並有測試（11.4）；宿主（FA）接線與晉升的存放位置、N 次門檻尚未完成，等 leader 發版後與決定。
