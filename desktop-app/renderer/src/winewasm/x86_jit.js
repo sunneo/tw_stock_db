@@ -928,8 +928,23 @@
           if (ins.to) {
             // 寫入 ES／DS／SS 只是扁平段（直譯器忽略）；暫存器來源沒有副作用，直接省略。
             if (ins.rm.k === 'r' && ins.seg !== 4 && ins.seg !== 5) return;
-            // 寫入 fs／gs（要查 TLS 表）與記憶體來源留給直譯器
-            throw new Error('translate: unsupported general op movseg (write fs/gs or memory source)');
+            // 寫入 ES／DS／SS 的記憶體來源仍逃脫（讀取仍要做位址檢查，留給直譯器）
+            if (ins.seg !== 4 && ins.seg !== 5) throw new Error('translate: unsupported general op movseg (write ES/DS/SS from memory)');
+            // 寫入 fs／gs：選擇子存入槽（gs＝16、fs＝21）；段基底＝TLS 表項目 (v>>3)−6（0..2 有效，否則 0）→ 基底槽（gs＝15、fs＝20）。
+            // 無分支：m＝−(t <u 3)，索引 t&m（無效時讀槽 22 再與 0 相與）。
+            const selSlot = ins.seg === 5 ? 16 : 21, baseSlot = ins.seg === 5 ? 15 : 20;
+            if (ins.rm.k === 'r') { emit(op.local_get(ins.rm.r)); emit(op.i32_const(0xffff)); emit(op.i32_and); }
+            else loadOp16(ins.rm);
+            emit(op.local_set(T1));   // v（16 位元）
+            emit(op.i32_const(S + 4 * selSlot)); emit(op.local_get(T1)); emit(op.i32_store(0));
+            emit(op.local_get(T1)); emit(op.i32_const(3)); emit(op.i32_shr_u); emit(op.i32_const(6)); emit(op.i32_sub); emit(op.local_set(T2));   // t＝(v>>3)−6
+            emit(op.i32_const(0)); emit(op.local_get(T2)); emit(op.i32_const(3)); emit(op.i32_lt_u); emit(op.i32_sub); emit(op.local_set(T1));   // m＝−(t <u 3)
+            emit(op.local_get(T2)); emit(op.local_get(T1)); emit(op.i32_and); emit(op.local_set(T2));   // 索引＝t&m
+            emit(op.i32_const(S + 4 * baseSlot));
+            emit(op.local_get(T2)); emit(op.i32_const(2)); emit(op.i32_shl); emit(op.i32_const(S + 4 * 22)); emit(op.i32_add); emit(op.i32_load(0));   // S[TLS0 + idx]（SLOT_TLS0＝22）
+            emit(op.local_get(T1)); emit(op.i32_and);
+            emit(op.i32_store(0));
+            return;
           }
           const sel = ins.seg === 5 ? 16 : ins.seg === 4 ? 21 : -1;
           const valueFn = () => {

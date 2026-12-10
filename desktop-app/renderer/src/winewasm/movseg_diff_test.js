@@ -97,11 +97,11 @@ for (let it = 0; it < ITER; it++) {
 }
 
 // 8C 的兩種形式在 JIT 中都應翻譯（不逃脫）：單獨執行、檢查逃脫報告沒有 movseg
-for (const code of [[0x8c, 0xe8], [0x8c, 0x2b], [0x66, 0x8c, 0x2b]]) {   // mov %gs,%eax；mov %gs,(%ebx)；66 mov %gs,(%ebx)
+for (const code of [[0x8c, 0xe8], [0x8c, 0x2b], [0x66, 0x8c, 0x2b], [0x8e, 0xe8], [0x8e, 0xe0], [0x8e, 0x2b]]) {   // 8E：gs／fs 寫入（暫存器與記憶體來源）也不逃脫   // mov %gs,%eax；mov %gs,(%ebx)；66 mov %gs,(%ebx)
   const cpu = mkCpu(true);
   const init = { regs: [0, 1, 2, MEMBASE, 0, 5, 6, 7], flags: [0, 0, 0, 0], mem: new Array(SCRATCH_LEN).fill(0), gs: 0x33, fs: 0x3b, tls: [0, 0, 0] };
   for (let k = 0; k < 3; k++) runOnce(cpu, code, init);
   const esc = J.report(cpu).escapes.filter((e) => /movseg/.test(e.desc || '') && e.hits > 0);
   assert.strictEqual(esc.length, 0, 'mov sreg read form escaped in JIT: ' + code.map((x) => x.toString(16)).join(' '));
 }
-console.log('movseg_diff: ' + n + ' mov sreg cases interp == jit (registers, flags, selectors, bases, memory); ' + decodeErr + ' with the same error on both sides; 8C read forms do not escape');
+console.log('movseg_diff: ' + n + ' mov sreg cases interp == jit (registers, flags, selectors, bases, memory); ' + decodeErr + ' with the same error on both sides; 8C reads and 8E fs/gs writes do not escape');
