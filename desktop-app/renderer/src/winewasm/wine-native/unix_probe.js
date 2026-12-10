@@ -127,6 +127,19 @@ async function main() {
   setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
   patchLog.push({ file: 'sysroot/kernel/asm/unistd_32.h', why: '核心建置產物：由 arch/x86/entry/syscalls/syscall_32.tbl 產生（' + nr.length + ' 個 __NR_ 定義）' });
   patchLog.push({ file: 'sysroot/kernel/asm/*', why:'核心建置時產生的 asm/X.h 包裝（#include <asm-generic/X.h>）：原始碼樹未含產生結果，依 generic-y 規則產生 ' + wrappers + ' 個' });
+  // ABI=1：受測側（clang wasm32）輸出 abi_layout_check.c 的 LLVM IR，供 abi_layout_test.js 與 PE 側比對（見 PLAN §17.4）
+  if (process.env.ABI) {
+    const sb = (c) => { if (c && typeof c === 'object') process.stderr.write(Buffer.from(Object.values(c)).toString('utf8')); };
+    const shimDir = process.env.ABI_SHIM;   // 協定標頭的替代（去掉內部 ntuser.h，見 abi_layout_test.js）
+    const cfile = path.join(HERE, 'abi_layout_check.c');
+    setPath(files, 'abi/abi_layout_check.c', fs.readFileSync(cfile));
+    setPath(files, 'abishim/wine/server_protocol.h', fs.readFileSync(path.join(shimDir, 'wine/server_protocol.h')));
+    const ir = await runClang(['clang', '--target=wasm32', '-S', '-emit-llvm', '-O0', '-o', 'abi.ll', '-D__i386__',
+      '-Iabishim', '-Iwine/include', '-Iwine/build/include', '-isystem', 'sysroot/glibc', '-w', 'abi/abi_layout_check.c'], files, { stderr: sb, stdout: sb });
+    fs.writeFileSync(path.join(os.tmpdir(), 'abi_wasm.ll'), Buffer.from(ir['abi.ll']));
+    process.stdout.write('ABI wasm IR -> ' + path.join(os.tmpdir(), 'abi_wasm.ll') + '\n');
+    return;
+  }
   // OFFS=1：量測 wasm32 版的結構佈局（同一 sysroot 與 clang），讀回 offs.c 中 export 的數值（見 PLAN §17）
   if (process.env.OFFS) {
     const { runLLVM } = await import(pathToFileURL(BUNDLE).href);

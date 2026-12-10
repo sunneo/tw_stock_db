@@ -77,14 +77,21 @@ async function main() {
   if (r3.status !== 0) throw new Error('create_file 失敗：0x' + r3.status.toString(16));
   const handle = Buffer.from(r3.reply).readUInt32LE(8);
 
-  // write：async 的 handle@16、pos@56（8 位元組）；變長資料＝內容
+  // get_handle_fd：handle@12；回覆 type@8 cacheable@12 access@16 options@20；fd 由 sendmsg（SCM_RIGHTS）交給 client。
+  // regular file 的 I/O 由 client 直接對 unix fd 寫入（見 PLAN §17.3），故此處取得 fd 後由宿主寫入並讀回驗證。
+  const gh = hdr(C.get_handle_fd, 0);
+  gh.writeUInt32LE(handle, 12);
+  const r4 = w.call(C.get_handle_fd, gh);
+  console.log('get_handle_fd status', '0x' + r4.status.toString(16));
+  if (r4.status !== 0) throw new Error('get_handle_fd 失敗：0x' + r4.status.toString(16));
+  const got = w.delivered[w.delivered.length - 1];
+  if (!got || got.handle !== handle) throw new Error('未收到 fd 交接（sendmsg）：' + JSON.stringify(got));
+  console.log('  delivered handle', got.handle, 'host fd', got.fd, 'cmsg len', got.cmLen);
   const payload = Buffer.from('hello from wsrv\n');
-  const wr = hdr(C.write, 0);
-  wr.writeUInt32LE(handle, 16);
-  wr.writeBigUInt64LE(0n, 56);
-  wr.writeUInt32LE(payload.length, 4);
-  const r4 = w.call(C.write, wr, payload);
-  console.log('write status', '0x' + r4.status.toString(16));
+  fs.writeSync(got.fd, payload, 0, payload.length, 0);
+  const back = fs.readFileSync(path.join(require('os').tmpdir(), 'hello_wsrv.txt'));
+  console.log('  file content matches payload:', back.equals(payload));
+  if (!back.equals(payload)) throw new Error('寫入內容不符');
 
   // close_handle：handle@12
   const ch = hdr(C.close_handle, 0);

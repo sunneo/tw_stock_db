@@ -411,14 +411,17 @@ debug.c、env.c、file.c、loader.c、loadorder.c、process.c、registry.c、sec
 §13.1 寫「wasm32 與 i386 都是 32 位元指標，結構對齊與 Wine 的 ABI 一致」——**這只對指標與 long 成立，對 64 位元欄位不成立**：
 
 - clang wasm32：`long long` 的對齊為 **8**（`__alignof__(long long) == 8`）。
-- gcc -m32（i386 SysV）：結構內 `long long` 的對齊為 **4**。
+- gcc -m32 於 **Linux** 的 i386 SysV：結構內 `long long` 的對齊為 **4**（glibc 結構的來源）。
+- i686-w64-mingw32-gcc（**PE 側**）：採 MSVC 相容的 **8** 位元組對齊，與 wasm32 一致（守衛實測，見 §17.4）。
+
+更正：本節原先的標題把 PE 與 wasm32 併為「不一致」，**不對**。實際的不一致是 **Linux i386（glibc 結構）與 wasm32**；PE 與 wasm32 在 64 位元欄位上一致。
 
 實測 `struct stat64`（`OFFS=1 node unix_probe.js`，wasm32 版）：大小 **112**；st_dev 0、st_ino 8、st_mode 16、st_nlink 20、st_uid 24、st_gid 28、st_rdev 32、st_size 40、st_blksize 48、st_blocks 56、st_atim 64、st_mtim 80、st_ctim 96。
 i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 位元組對齊）。
 
 **影響與規則**：
 1. 伺服端與 Unix 側都是 wasm32（clang）編的，它們之間的結構以 **wasm32 佈局**為準；宿主寫入 libc 結構時必須用 wasm32 佈局（已按 OFFS 量測寫入 `wsrv_host.js`），不能用 i386 gcc 的佈局。
-2. Wine 協定結構（`server_protocol.h`）以 `__pad` 欄位手動對齊，所以 i386 PE 側與 wasm32 伺服端對協定結構的佈局一致（已核對 `write_request`、`init_process_done_request` 的 8 位元組欄位位於 8 的倍數）。
+2. Wine 協定結構與 NT 公開結構：PE 側（mingw）與 Unix 側（clang wasm32）以 `abi_layout_test.js` 逐項比對（62 項，全數一致，§17.4）。
 3. 含 64 位元欄位的 libc 結構（stat64、itimerspec 等）與協定以外的共用結構，需逐一以 OFFS 量測，不可假設與 i386 相同。
 
 ### 17.2 第二批的設計（已寫入程式）
@@ -442,4 +445,18 @@ i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 
 
 **待辦（下一批）**：`get_handle_fd` 回傳 fd 的路徑：伺服端以 sendmsg（SCM_RIGHTS）把 fd 送回 client，宿主須以 sendmsg 墊片把 fd 代號記入捕捉表（對應 PLAN §16 的 fd 物件交接）。`write` 的驗收改為：取 get_handle_fd 的 fd 後由 unix 側寫入。
 
-**尚未達成**：M1_INIT 改走真 Unix 側＋真 wineserver（M0／M1_INIT 仍用舊 unix_skel.c 的捷徑）。unix 側 194 個匯入中 hello 路徑的實作尚未連結。
+### 17.3a 更新：get_handle_fd 的 fd 交接已通過
+
+`sendmsg`（SCM_RIGHTS）墊片（`wsrv_host.js` L.sendmsg／`__sendmsg64`）把伺服端交出的 fd 記入 `w.delivered`；`wsrv_hello.js` 取得 fd 後由宿主寫入並讀回，內容相符。cmsg 長度 16 = CMSG_LEN(4) 於 wasm32 的值。
+
+**尚未達成**：M1_INIT 改走真 Unix 側＋真 wineserver（M0／M1_INIT 仍用舊 unix_skel.c 的捷徑）；unix 側 194 個匯入中 hello 路徑的實作尚未連結；NtOpenFile 驗收未做。
+
+### 17.4 ABI 佈局守衛（abi_layout_test.js）
+
+- 以同一份 `abi_layout_check.c` 分別由 **PE 側**（i686-w64-mingw32-gcc，組合語言中的 `.long`）與 **Unix 側**（clang wasm32，LLVM IR 常數）輸出 60 個 NT 公開結構與協定結構的 sizeof／offsetof，逐項比對；協定標頭以 `ntuser.h` 的 `struct hid_input` 取代內部 include（只替換這一處）。
+- 結果：**62 項全數一致**（含 probe）。
+- 自我測試（守衛不失效的證明）：probe `int`＋`long long`：PE=8、wasm32=8（一致，MSVC 相容對齊）；**Linux i386（gcc -m32）=4**（不同，被偵測）。這正是 §17.1 更正的重點：不一致的是 glibc 的 Linux i386 佈局，不是 PE。
+- 守衛不一致時的處置：以 PE 側為準；Unix 側以 `__attribute__((aligned(4)))` 或欄位複製轉換，不改 Wine 原始碼。目前無不一致項，無需轉換。
+- 執行：`node abi_layout_test.js`（需 WSL Ubuntu-22.04 的 mingw 與 Wine 原始碼；退出碼 0 為通過）。
+
+**尚未守衛**：unix_call 參數結構（`dlls/ntdll/unixlib.h`）、TEB 全結構、glibc `struct stat64`（其來源是 Linux i386 佈局，屬 §17.1 的例外，改以 OFFS 量測守護）。

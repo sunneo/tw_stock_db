@@ -26,6 +26,7 @@ class Wsrv {
     this.nextCapture = 100000;
     this.fdOwn = new Set();    // 宿主真實 fd（由 open64 開啟）
     this.stderr = [];          // fputs／fwrite 等寫到 stderr 的內容（宿主）
+    this.delivered = [];       // sendmsg 交給 client 的物件：{ handle, fd }（見 L.sendmsg）
   }
 
   // ---- 記憶體存取 ----
@@ -264,6 +265,24 @@ function LIBC(w) {
   L.__fcntl_time64 = fcntl;
   L.fcntl = fcntl;
   L.__fcntl64 = fcntl;
+  // sendmsg：伺服端把 fd 交給 client 的唯一途徑（request.c send_client_fd，SCM_RIGHTS）。
+  // 宿主不走 socket：從 msghdr 讀出 cmsg 中的 fd 與 iov 中的 handle，記入 w.delivered（物件交接）。
+  // wasm32 佈局：msghdr { name@0 namelen@4 iov@8 iovlen@12 control@16 controllen@20 flags@24 }；
+  // cmsghdr { len@0 level@4 type@8 data@12 }；iovec { base@0 len@4 }。
+  L.sendmsg = (fd, msgP, flags) => {
+    if (!w.capture.has(fd)) { setErr(EBADF); return -1; }
+    const iov = w.rd32(msgP + 8), iovlen = w.rd32(msgP + 12);
+    const ctl = w.rd32(msgP + 16), ctlLen = w.rd32(msgP + 20);
+    if (!iovlen || !ctlLen) { setErr(EINVAL); return -1; }
+    const cmLen = w.rd32(ctl), level = w.rd32(ctl + 4), type = w.rd32(ctl + 8);
+    if (level !== 1 || type !== 1) { setErr(EINVAL); return -1; }   // SOL_SOCKET／SCM_RIGHTS
+    const passFd = w.rd32(ctl + 12);
+    const handle = w.rd32(w.rd32(iov));
+    const len = w.rd32(iov + 4);
+    w.delivered.push({ handle, fd: passFd, len, cmLen });
+    return len;
+  };
+  L.__sendmsg64 = L.sendmsg;   // 實際匯入名（_FILE_OFFSET_BITS=64 的別名）
   // 處理器數：宿主報告 1 個 CPU（與單執行緒宿主一致；Wine 只用於決定預設執行緒數）
   L.sched_getaffinity = (pid, size, maskP) => { w.u8().fill(0, maskP, maskP + size); w.u8()[maskP] = 1; return 0; };
   L.sysconf = () => 1;
