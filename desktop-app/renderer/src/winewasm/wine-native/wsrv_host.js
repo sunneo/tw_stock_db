@@ -612,8 +612,101 @@ function LIBC(w) {
     const p = w.malloc(len); w.u8().fill(0, p, p + len); w.putBytes(p, Uint8Array.from(buf.subarray(0, got)));
     return p;
   };
+  // sscanf（C locale）：支援空白、字面字元、%d %i %u %x %o %s %c %n，長度修飾 h/l/ll（wasm32 的 long 為 4 位元組）
+  const scanf = (strP, fmtP, va) => {
+    const s = w.cstr(strP), f = w.cstr(fmtP), ar = vaReader(va);
+    let si = 0, count = 0;
+    for (let fi = 0; fi < f.length; fi++) {
+      const c = f[fi];
+      if (/\s/.test(c)) { while (si < s.length && /\s/.test(s[si])) si++; continue; }
+      if (c !== '%') { if (s[si] !== c) break; si++; continue; }
+      fi++;
+      let len = '';
+      while (fi < f.length && /[hlLqjzt]/.test(f[fi])) len += f[fi++];
+      const conv = f[fi];
+      if (conv === '%') { if (s[si] !== '%') break; si++; continue; }
+      if (conv === 'n') { const p = ar.i32(); if (p) w.wr32(p, si); continue; }
+      if (conv !== 'c') while (si < s.length && /\s/.test(s[si])) si++;
+      if (si >= s.length && conv !== 'n') break;
+      if ('diuxXo'.includes(conv)) {
+        const rest = s.slice(si);
+        const re = conv === 'x' || conv === 'X' ? /^[+-]?(0[xX])?[0-9a-fA-F]+/
+          : conv === 'o' ? /^[+-]?[0-7]+/
+          : conv === 'i' ? /^[+-]?(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)/
+          : /^[+-]?[0-9]+/;
+        const m = re.exec(rest);
+        if (!m) break;
+        const text = m[0];
+        const neg = text[0] === '-';
+        let body = text.replace(/^[+-]/, '');
+        let radix = conv === 'x' || conv === 'X' ? 16 : conv === 'o' ? 8 : 10;
+        if (conv === 'i') {
+          if (/^0[xX]/.test(body)) { radix = 16; body = body.slice(2); }
+          else if (/^0/.test(body)) radix = 8;
+        } else if (radix === 16 && /^0[xX]/.test(body)) body = body.slice(2);
+        let v = parseInt(body, radix) >>> 0;
+        if (neg) v = (-v) >>> 0;
+        const p = ar.i32();
+        if (len === 'll' || len === 'j' || len === 'q') { w.wr32(p, v); w.wr32(p + 4, 0); }
+        else if (len === 'h') { w.u8()[p] = v & 0xff; w.u8()[p + 1] = (v >> 8) & 0xff; }
+        else w.wr32(p, v);
+        si += text.length; count++;
+      } else if (conv === 's') {
+        const m = /^\S+/.exec(s.slice(si));
+        if (!m) break;
+        const p = ar.i32();
+        w.putBytes(p, Buffer.from(m[0] + '\0', 'latin1'));
+        si += m[0].length; count++;
+      } else if (conv === 'c') {
+        const p = ar.i32();
+        w.u8()[p] = s.charCodeAt(si) & 0xff; si++; count++;
+      } else break;
+    }
+    return count;
+  };
+  L.__isoc99_sscanf = (strP, fmtP, va) => scanf(strP, fmtP, va);
+  L.sscanf = L.__isoc99_sscanf;
   L.munmap = () => 0;
   // uname：struct utsname（6 欄位，各 65 位元組）；報告與 WSL 的 Linux i686 宿主相同的欄位值
+  // glibc ctype 表（C locale，ASCII）：索引可到 -128..255；位元值與 glibc 小端序的 _IS* 相同
+  let ctypeB = 0, ctypeLow = 0, ctypeUp = 0;
+  const ctypeTables = () => {
+    if (ctypeB) return;
+    const bits = { upper: 0x100, lower: 0x200, alpha: 0x400, digit: 0x800, xdigit: 0x1000, space: 0x2000,
+      print: 0x4000, graph: 0x8000, blank: 0x1, cntrl: 0x2, punct: 0x4, alnum: 0x8 };
+    const tb = w.malloc(384 * 2), base = tb + 128 * 2;
+    const tl = w.malloc(384 * 4), baseL = tl + 128 * 4;
+    const tu = w.malloc(384 * 4), baseU = tu + 128 * 4;
+    const u8 = w.u8();
+    for (let i = -128; i < 256; i++) {
+      let v = 0;
+      if (i >= 0 && i < 128) {
+        const ch = String.fromCharCode(i);
+        if (/[A-Z]/.test(ch)) v |= bits.upper | bits.alpha | bits.alnum | bits.print | bits.graph;
+        if (/[a-z]/.test(ch)) v |= bits.lower | bits.alpha | bits.alnum | bits.print | bits.graph;
+        if (/[0-9]/.test(ch)) v |= bits.digit | bits.alnum | bits.print | bits.graph;
+        if (/[0-9a-fA-F]/.test(ch)) v |= bits.xdigit;
+        if (/[ \t\n\v\f\r]/.test(ch)) v |= bits.space;
+        if (ch === ' ' || ch === '\t') v |= bits.blank;
+        if (i < 32 || i === 127) v |= bits.cntrl;
+        if (i >= 32 && i < 127 && !/[A-Za-z0-9 ]/.test(ch)) v |= bits.punct | bits.print | bits.graph;
+        if (ch === ' ') v |= bits.print;
+        w.wr32(baseL + i * 4, ch.toLowerCase().charCodeAt(0));
+        w.wr32(baseU + i * 4, ch.toUpperCase().charCodeAt(0));
+      } else {
+        w.wr32(baseL + i * 4, i & 0xffffffff);
+        w.wr32(baseU + i * 4, i & 0xffffffff);
+      }
+      u8[base + i * 2] = v & 0xff;
+      u8[base + i * 2 + 1] = (v >> 8) & 0xff;
+    }
+    ctypeB = w.malloc(4); w.wr32(ctypeB, base);
+    ctypeLow = w.malloc(4); w.wr32(ctypeLow, baseL);
+    ctypeUp = w.malloc(4); w.wr32(ctypeUp, baseU);
+  };
+  L.__ctype_b_loc = () => { ctypeTables(); return ctypeB; };
+  L.__ctype_tolower_loc = () => { ctypeTables(); return ctypeLow; };
+  L.__ctype_toupper_loc = () => { ctypeTables(); return ctypeUp; };
   L.uname = (bufP) => {
     const fields = ['Linux', 'localhost', '5.15.0', '#1 SMP', 'i686', ''];
     w.u8().fill(0, bufP, bufP + 6 * 65);

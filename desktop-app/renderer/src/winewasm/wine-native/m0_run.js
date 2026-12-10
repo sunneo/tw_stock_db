@@ -14,7 +14,8 @@ const { UnixHost } = require('./unix_host.js');
 const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作）
   NtOpenFile: 6, NtQueryVolumeInformationFile: 5, NtOpenKey: 3, NtQuerySystemInformation: 4,
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
-  NtQueryValueKey: 6,
+  NtQueryValueKey: 6, NtQueryInformationProcess: 5,
+  NtQueryVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { deriveSyscalls } = require('./nt_table.js');
@@ -155,6 +156,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   const exe = loadImage(cpu, exeBuf, EXE_IMAGE_BASE, { 'ntdll.dll': ntdll });
 
   sys = deriveSyscalls(cpu, ntdll);
+  // 0x88 的存根是 call *%fs:0xc0（WOW32Reserved），不符合 deriveSyscalls 的 mov/call 形式：依 ntsyscalls.h 補上名稱
+  if (!sys.byNum.has(0x88)) { sys.byNum.set(0x88, 'NtQueryInformationProcess'); }
   cpu.dv.setUint32(sys.slot, TRAP, true);
   new Uint8Array(cpu.buf, TRAP, 3).set([0xcd, 0x2e, 0xc3]);
 
@@ -165,6 +168,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.dv.setUint32(TEB + 0x20, 0x1000, true);        // ClientId.UniqueProcess
   cpu.dv.setUint32(TEB + 0x24, 0x1004, true);        // ClientId.UniqueThread
   cpu.dv.setUint32(TEB + 0x30, PEB, true);
+  cpu.dv.setUint32(TEB + 0xc0, TRAP, true);          // WOW32Reserved：i386 ntdll 的 call *%fs:0xc0 系統呼叫分派器（同 sys.slot）
   cpu.dv.setUint32(PEB + 0x10, PARAMS, true);
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
   // RTL_USER_PROCESS_PARAMETERS（i386）：MaximumLength／Length／Flags，以及 UNICODE_STRING 欄位（寬字串放在 PARAMS+0x200 起）
@@ -232,7 +236,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   } catch (e) {
     // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
     // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。
-    const eip = (lastCaller !== null ? lastCaller : cpu.lastEip) >>> 0;
+    // 同步錯誤（缺頁等）：x86 直譯器回報的精確客體 eip（guestEip）；syscall 失敗才用呼叫者
+    const eip = (e.guestEip !== undefined ? e.guestEip : (lastCaller !== null ? lastCaller : cpu.lastEip)) >>> 0;
     let best = null;
     for (const [n, a] of Object.entries(ntdll.exports)) if (a <= eip && (!best || a > best[1])) best = [n, a];
     throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +

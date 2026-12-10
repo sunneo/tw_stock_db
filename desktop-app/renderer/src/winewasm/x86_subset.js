@@ -1287,6 +1287,7 @@
             const next = this.onSignal(mapped, eip, this);
             if (typeof next === 'number') { eip = next >>> 0; if (eip === HALT) return { eip, reason: 'halt' }; continue; }
           }
+          mapped.guestEip = eip >>> 0;   // 出錯的客體指令（重跑後的精確位址；syscall 陷阱以外的同步錯誤用它回報）
           throw mapped;
         }
         if (S[12] !== 0) eip = this.trap(eip);
