@@ -1,16 +1,26 @@
-// M1 批次 B1：量測「真實 Wine unix 檔案」用 yowasp-clang 編成 wasm32 時的缺口（只做語法檢查，不連結）。
-// 用途：列出每個檔案的錯誤（缺標頭、缺 libc 函式、缺 Linux 型別），作為墊片範圍的依據。
+// M1 批次 B2：用真實的 i386 glibc 標頭當 sysroot，量測「真實 Wine unix 檔案」以 yowasp-clang 編成 wasm32 的缺口（只做語法檢查，不連結）。
+// 來源：
+//   - Wine 10.0 原始碼樹（WSL：wine-full/wine-10.0）
+//   - i386 glibc 2.35 的 usr/include（WSL：glibc32-build/install/usr/include）：與原生編譯時的 libc 宣告相同（經驗對齊）
+//   - 核心標頭 linux/、asm/：WSL 主機的 /usr/include（glibc32 install 內沒有；asm 取 x86_64 版，見 PLAN §14）
+// 不自造標頭（B1 的空標頭已移除）：缺的標頭直接報錯。
 // 用法：node unix_probe.js [檔名...]    （預設：dlls/ntdll/unix 內所有 .c）
-// 來源：WSL 內的 Wine 10.0 原始碼樹（\\wsl.localhost 路徑直接讀取，不複製）。
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
 const HERE = __dirname;
 const REPO = path.resolve(HERE, '..', '..', '..', '..', '..');
 const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolchain/yowasp-clang/x/package/gen/bundle.js');
-const WINE = process.env.WINE_SRC || '//wsl.localhost/Ubuntu-22.04/home/user/wine-full/wine-10.0';
+const WSL = '//wsl.localhost/Ubuntu-22.04';
+const WINE = process.env.WINE_SRC || WSL + '/home/user/wine-full/wine-10.0';
+const GLIBC_INC = process.env.GLIBC_INC || WSL + '/home/user/glibc32-build/install/usr/include';
+const KERNEL_LINUX = process.env.KERNEL_LINUX || WSL + '/usr/include/linux';
+const KERNEL_ASM = process.env.KERNEL_ASM || WSL + '/usr/include/x86_64-linux-gnu/asm';
+const KERNEL_ASM_GENERIC = process.env.KERNEL_ASM_GENERIC || WSL + '/usr/include/asm-generic';
+const BUILD_INC = process.env.BUILD_INC || WSL + '/home/user/wine-mingw-cfg/include';   // Wine 建置目錄（config.h 等）
 
 // 不編的檔：硬體／架構專屬（signal_* 由 wasm 墊片取代，見 PLAN），以及與本路徑無關的硬體驅動
 const SKIP = new Set(['signal_arm.c', 'signal_arm64.c', 'signal_i386.c', 'signal_x86_64.c', 'tape.c', 'serial.c', 'cdrom.c']);
@@ -22,19 +32,58 @@ function setPath(tree, rel, buf) {
   for (const p of parts.slice(0, -1)) { if (!node[p]) node[p] = {}; node = node[p]; }
   node[parts[parts.length - 1]] = buf;
 }
-// 把 rel 底下（遞迴可選）符合 re 的檔案讀進虛擬檔案表；路徑相對 WINE
-function stage(files, rel, re, recursive) {
-  const abs = path.join(WINE, rel);
-  for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
-    const r = rel + '/' + ent.name;
-    if (ent.isDirectory()) { if (recursive) stage(files, r, re, recursive); continue; }
-    if (re.test(ent.name)) setPath(files, r, fs.readFileSync(path.join(WINE, r)));
+// 內嵌組合語言與 x86 專屬屬性的「替代」：只在放進虛擬 FS 時改寫，磁碟上的原始檔不動；每一筆都記入報告（見 PLAN §14）
+// 格式：{ match: 檔名結尾, from: 原文（字串，必須出現且只出現一次）, to: 替代, why: 理由 }
+const PATCHES = [
+  { match: 'bits/pthreadtypes-arch.h', from: '# define __cleanup_fct_attribute __attribute__ ((__regparm__ (1)))', to: '# define __cleanup_fct_attribute',
+    why: 'glibc 以 #ifndef __x86_64__ 啟用 regparm（x86 專屬屬性）；wasm32 不支援，改為空定義（清理函式的呼叫慣例只影響 x86 寄存器傳參）' },
+  { match: 'wine/unix/system.c', from: '__asm__ __volatile__( "fxsave %0" : "=m" (*state) : "m" (*state) );', to: '/* fxsave 已替代：緩衝區已清零，MxCsr_Mask 為 0，結果等同「不支援 DAZ」 */',
+    why: 'have_sse_daz_mode 以 fxsave 讀 x86 的 MxCsr_Mask（主機 CPU 特性）；wasm32 沒有 x86 寄存器，替代為零值（不支援 DAZ），是保守結果' },
+  // CPUID 三個 x86 組合語言函式（__ASM_GLOBAL_FUNC，328–393 行）：整段替代為「無 CPU 特性」的 C 版本。
+  // 結果：have_cpuid() 回 0，檢測流程在 448 行早退（與「沒有 cpuid 指令」的老 CPU 相同路徑）。
+  { match: 'wine/unix/system.c', lines: [328, 393], check: /^extern void do_cpuid/, to: [
+    'extern void do_cpuid( unsigned int ax, unsigned int cx, unsigned int *p )   /* wasm32 替代：不執行 cpuid */',
+    '{ (void)ax; (void)cx; p[0] = p[1] = p[2] = p[3] = 0; }',
+    'extern UINT64 do_xgetbv( unsigned int cx )   /* wasm32 替代：不執行 xgetbv */',
+    '{ (void)cx; return 0; }',
+    'static int have_cpuid(void)   /* wasm32 替代：回 0 */',
+    '{ return 0; }',
+  ].join('\n'), why: 'do_cpuid／do_xgetbv／have_cpuid 為 x86 組合語言（cpuid、xgetbv）；wasm32 不能執行，替代為「無特性」，對應 Wine 在沒有 cpuid 的 CPU 上的早退路徑' },
+  { match: 'wine/include/winnt.h', from: 'for (;;) __asm__ __volatile__( "int $0x29" :: "c" ((ULONG_PTR)code) : "memory" );', to: 'for (;;) __builtin_trap();',
+    why: '__fastfail 的 int $0x29 內嵌組合語言（x86 專屬）；替代為陷阱（行程終止），對應 Wine 的 fastfail 語意（不返回）' },
+];
+const patchLog = [];
+function applyPatches(rel, buf) {
+  let s = buf.toString('utf8'), changed = false;
+  for (const p of PATCHES) {
+    if (!rel.endsWith(p.match)) continue;
+    if (p.lines) {   // 行區間替代：起訖行（1 起算，含頭尾）的第一行必須符合 check
+      const L = s.split('\n');
+      const [a, b] = p.lines;
+      if (!p.check.test(L[a - 1])) throw new Error('補丁 ' + p.match + ' 第 ' + a + ' 行不符：' + L[a - 1]);
+      L.splice(a - 1, b - a + 1, p.to);
+      s = L.join('\n'); changed = true;
+    } else {
+      const n = s.split(p.from).length - 1;
+      if (n !== 1) throw new Error('補丁 ' + p.match + ' 的原文出現 ' + n + ' 次（應為 1）');
+      s = s.replace(p.from, p.to); changed = true;
+    }
+    patchLog.push({ file: rel, why: p.why });
+  }
+  return changed ? Buffer.from(s, 'utf8') : buf;
+}
+// 把主機目錄 absDir（遞迴）中符合 re 的檔案放進虛擬檔案表的 dest 之下（必要時套用補丁）
+function stageAbs(files, absDir, dest, re) {
+  for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const a = absDir + '/' + ent.name, d = dest + '/' + ent.name;
+    if (ent.isDirectory()) stageAbs(files, a, d, re);
+    else if (re.test(ent.name)) setPath(files, d, applyPatches(d, fs.readFileSync(a)));
   }
 }
 
-// wasm32 的 config.h：ILP32（long=4、指標=4、size_t=4），小端。功能旗標先不開，讓缺口顯形。
+// wasm32 的 config.h：ILP32（long=4、指標=4、size_t=4），小端。功能旗標依缺口逐步補（B2 先最小）。
 const CONFIG_H = [
-  '/* M1 B1 探測用的 wasm32 config.h（ILP32、小端）；功能旗標依缺口逐步補。 */',
+  '/* wasm32 的 config.h（ILP32、小端）；功能旗標依缺口逐步補。 */',
   '#define SIZEOF_LONG 4',
   '#define SIZEOF_VOID_P 4',
   '#define WORDS_BIGENDIAN 0',
@@ -46,42 +95,49 @@ const CONFIG_H = [
 async function main() {
   const { runClang } = await import(pathToFileURL(BUNDLE).href);
   const files = {};
-  stage(files, 'include', /\.(h|rh)$/, true);
-  stage(files, 'dlls/ntdll/unix', /\.(h|c)$/, false);
-  stage(files, 'dlls/ntdll', /\.h$/, false);
-  files['config.h'] = Buffer.from(CONFIG_H);
-  fs.mkdirSync(path.join(HERE, 'shim'), { recursive: true });   // 墊片標頭的位置（B1 尚未提供）
+  stageAbs(files, WINE + '/include', 'wine/include', /\.(h|rh)$/);      // Wine 的標頭（.rh 為 widl 之外的 Wine 產物）
+  stageAbs(files, WINE + '/dlls/ntdll/unix', 'wine/unix', /\.(h|c)$/);
+  stageAbs(files, WINE + '/dlls/ntdll', 'wine/ntdll', /\.h$/);
+  stageAbs(files, BUILD_INC, 'wine/build/include', /\.(h|rh)$/);      // WSL 建置目錄的 include（含 config.h）：與原生建置相同的來源
+  stageAbs(files, GLIBC_INC, 'sysroot/glibc', /\.h$/);
+  stageAbs(files, KERNEL_LINUX, 'sysroot/kernel/linux', /\.h$/);
+  stageAbs(files, KERNEL_ASM, 'sysroot/kernel/asm', /\.h$/);
+  stageAbs(files, KERNEL_ASM_GENERIC, 'sysroot/kernel/asm-generic', /\.h$/);
   const want = process.argv.slice(2);
-  const srcs = want.length ? want : fs.readdirSync(path.join(WINE, 'dlls/ntdll/unix')).filter((n) => /\.c$/.test(n)).sort();
+  const srcs = want.length ? want : fs.readdirSync(WINE + '/dlls/ntdll/unix').filter((n) => /\.c$/.test(n)).sort();
   const report = {};
   for (const name of srcs) {
     if (SKIP.has(name)) { report[name] = 'skipped（硬體／架構專屬）'; continue; }
-    const key = 'dlls/ntdll/unix/' + name;
-    if (!files.dlls.ntdll.unix[name]) { report[name] = 'not found'; continue; }
-    const args = ['clang', '--target=wasm32', '-fsyntax-only', '-fno-strict-aliasing', '-std=gnu11', '-w',
-      '-I.', '-Iinclude', '-Idlls/ntdll', '-Idlls/ntdll/unix', '-Ishim', '-include', 'config.h', '-ferror-limit=0', '-D__i386__', key];
+    const key = 'wine/unix/' + name;
+    const obj = name.replace(/\.c$/, '.o');
+    // 旗標與 WSL 內 Wine 的 compile_commands.json 中 dlls/ntdll/unix/*.c 的旗標一致（gcc -m32 → clang wasm32）。
+    // 差異：-D__i386__（gcc -m32 會隱含定義；wasm32 不會，Wine 標頭需要它選 i386 佈局）、-isystem 指向 i386 glibc（同原生 /usr/include）。
+    // PP=1：只做預處理（-E），把展開後的原始碼寫到 TMPDIR（用於定位內嵌組合語言等來源）
+    const mode = process.env.PP ? ['-E', '-o', name + '.i'] : ['-c', '-o', obj];
+    const args = ['clang', '--target=wasm32', ...mode, '-fno-strict-aliasing', '-std=gnu11', '-w',
+      '-Iwine/unix', '-Iwine/ntdll', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
+      '-D__WINESRC__', '-D_NTSYSTEM_', '-D_ACRTIMP=', '-DWINBASEAPI=', '-DWINE_UNIX_LIB', '-fvisibility=hidden', '-D__i386__',
+      // 安裝路徑（compile_commands 中是未展開的 ${bindir} 等）：取 WSL 原生安裝 prefix（/home/user/wine-install），只是字串，見 PLAN §14
+      '-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
+      '-DSYSTEMDLLPATH="/home/user/wine-install/lib/wine/i386-windows"',
+      '-D__GNUC_MINOR__=7',   // clang 自報 GCC 4.2；winnt.h 在 4.7 以下改走 i386 內嵌組合語言（xchgl），wasm32 不能編。clang 支援 __atomic 內建，改報 4.7 讓 Wine 走內建路徑（見 PLAN §14）
+      '-ferror-limit=0', key];
     // 執行器回傳的是位元組區塊（物件，key 為索引）與 null（區塊結束）；依序拼成文字再依換行切行
     let text = '';
     const sink = (chunk) => { if (chunk && typeof chunk === 'object') text += Buffer.from(Object.values(chunk)).toString('utf8'); };
-    // 每輪遇到 fatal 的「缺標頭」就在虛擬 shim/ 放一個空標頭，再重跑；收集所有非 fatal 錯誤（未宣告函式、未知型別）
-    let missing = [], errs = [];
-    for (let round = 0; round < 80; round++) {
-      text = '';
-      try {
-        await runClang(args, files, { stderr: sink, stdout: sink });
-        errs = []; break;
-      } catch (e) {
-        errs = text.split('\n').filter((l) => /error:/.test(l));
-        const mh = errs.map((l) => l.match(/fatal error: '([^']+)' file not found/)).find(Boolean);
-        if (!mh) break;
-        missing.push(mh[1]);
-        setPath(files, 'shim/' + mh[1], Buffer.from('/* 探測用空標頭 */\n'));
-      }
+    let errs = [];
+    try {
+      const r = await runClang(args, files, { stderr: sink, stdout: sink });
+      if (r && r[obj]) fs.writeFileSync(path.join(os.tmpdir(), 'wine_unix_obj', obj), Buffer.from(r[obj]));
+      if (process.env.PP && r && r[name + '.i']) fs.writeFileSync(path.join(os.tmpdir(), name + '.i'), Buffer.from(r[name + '.i']));
+    } catch (e) {
+      errs = text.split('\n').filter((l) => /error:/.test(l));
     }
-    report[name] = { missingHeaders: missing, errors: errs.length, first: errs };
-    process.stderr.write(name + ': ' + (typeof report[name] === 'string' ? report[name] : report[name].errors + ' errors') + '\n');
+    report[name] = { errors: errs.length, first: errs };
+    process.stderr.write(name + ': ' + (errs.length ? errs.length + ' errors' : 'OK') + '\n');
   }
-  const out = path.join(process.env.TMPDIR || require('os').tmpdir(), 'unix_probe.json');
+  report._patches = patchLog;
+  const out = path.join(process.env.TMPDIR || os.tmpdir(), 'unix_probe.json');
   fs.writeFileSync(out, JSON.stringify(report, null, 2));
   process.stdout.write(out + '\n');
 }

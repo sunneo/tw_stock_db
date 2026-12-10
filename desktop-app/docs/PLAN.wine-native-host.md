@@ -285,3 +285,51 @@ M0 的簡化（之後要改）：
 1. 生成完整的 wasm32 `config.h`（HAVE_* 依 wasm32 實際能力）與正確的 include 順序（Wine 的 build 產物）。
 2. 建 `shim/` 目錄（libc 標頭與墊片），每個符號一行註解（語意來源）。
 3. 重跑探測，目標：先讓 env.c、debug.c、thread.c（最少依賴）通過語法檢查，再擴大。
+
+## 14. B2：真實 unix 檔案編入 wasm32（已編 14 個 .o，尚未可載入）
+
+### 14.1 已編入（真實 Wine 10.0 原始碼，clang wasm32 → .o）
+
+debug.c、env.c、file.c、loader.c、loadorder.c、process.c、registry.c、security.c、server.c、socket.c、sync.c、system.c、thread.c、virtual.c（14 個，全部 `OK`）。跳過 5 個硬體／架構專屬：signal_arm.c、signal_arm64.c、signal_i386.c、signal_x86_64.c、tape.c、serial.c、cdrom.c（cdrom／serial／tape 屬硬體，signal_* 屬 x86 信號框，由 wasm 陷阱層取代）。
+
+### 14.2 sysroot 與旗標（與原生一致的來源）
+
+- libc 標頭：WSL 的 i386 glibc 2.35 `glibc32-build/install/usr/include`（`-isystem`）。與原生編譯時的 libc 宣告相同。
+- 核心標頭：`linux/`（主機 /usr/include/linux）、`asm/`（主機 x86_64 版，**不是 i386 版**，只用於 socket／termios 等少數結構，需於下一批核對）、`asm-generic/`。
+- 建置目錄：`wine-mingw-cfg/include`（含 config.h）。注意：這份 config.h 是 PE（mingw）建置的產物；Unix 側原生建置應該用 Linux i386 的 config.h，這一點待辦（見 14.5）。
+- 旗標：與 WSL 內 `compile_commands.json` 的 `dlls/ntdll/unix/*.c` 一致（`-D__WINESRC__ -D_NTSYSTEM_ -D_ACRTIMP= -DWINBASEAPI= -DWINE_UNIX_LIB -fvisibility=hidden -fno-strict-aliasing`）。
+- **旗標差異（三項，皆記錄）**：
+  1. `-D__i386__`：gcc `-m32` 會隱含定義，wasm32 不會；Wine 標頭需要它選 i386 佈局。
+  2. `-D__GNUC_MINOR__=7`：clang 自報 GCC 4.2，winnt.h 在 4.7 以下改走 i386 內嵌組合語言（xchgl）；clang 支援 __atomic 內建，改報 4.7 走內建路徑。
+  3. `-DBINDIR/LIBDIR/DATADIR/SYSTEMDLLPATH`：compile_commands 中是未展開的 `${bindir}`；取 WSL 原生安裝 prefix（`/home/user/wine-install`），只是字串。
+
+### 14.3 內嵌組合語言（14 處的分類與替代）
+
+每一處替代都由 `unix_probe.js` 的 PATCHES 在放進虛擬 FS 時套用（磁碟上的 Wine 原始檔不動），報告的 `_patches` 列出每一筆與理由：
+
+| 位置 | 內容 | 分類 | 替代 |
+|---|---|---|---|
+| system.c have_sse_daz_mode | `fxsave`（MxCsr_Mask） | CPU 特性 | 緩衝區已清零的替代（不支援 DAZ，保守） |
+| system.c do_cpuid／do_xgetbv／have_cpuid（328–393 行） | cpuid、xgetbv 組合語言 | CPU 特性 | 「無特性」C 版（have_cpuid=0，走早退路徑） |
+| winnt.h __fastfail | `int $0x29` | 陷阱 | `__builtin_trap()`（行程終止，對應不返回） |
+| pthreadtypes-arch.h（glibc） | `__regparm__` 屬性 | x86 呼叫慣例 | 空定義（清理函式的寄存器傳參，wasm 無此概念） |
+
+其餘 `__asm__("" ...)`（glibc 符號改名）與 `__asm__ __volatile__("" ::: "memory")`、`rep; nop`（pause）是無害或可移植的，保留。
+
+### 14.4 尚未可載入：193 個函式 import（wasm-ld --allow-undefined 連結 14 個 .o）
+
+完整清單在 `unix_probe` 的連結輸出（`$TMPDIR/unix_imports.txt`，本機暫存，不進 git）。依來源分類：
+
+- **libc／POSIX（墊片實作，語意對照 glibc）**：strcmp、getenv、strlen、snprintf、vsnprintf、asprintf、open64、read、write、close、lseek64、pread64、pwrite64、fstat/stat/lstat 的 `*_time64` 變體、fchdir、chdir、getcwd、umask、fchmod、fsync、poll、readdir64、opendir、closedir、dup、dup2、pipe、pipe2、fork、execv、execve、execvp、posix_spawn、waitpid、_exit、realpath、getrlimit64、setrlimit64、sysconf、times、usleep、select、gettimeofday、clock_gettime、mktime、localtime、gmtime、ctime、asctime、strftime、uname、getrandom、sysinfo、mmap64、munmap、mprotect、madvise、mlock、munlock、msync、sigaction、sigaltstack、sigemptyset、sigaddset、pthread_* 系列（create、join、mutex、key、attr、self、setspecific、sigmask）、dlopen／dlsym／dlclose／dlerror／dladdr、getauxval、sscanf（`__isoc99_sscanf`）、strtol、strtok、qsort、bsearch 等。
+- **Wine 內部（由 signal_i386.c 或其他未編入的 unix 檔提供）**：signal_init_process、signal_alloc_thread、signal_start_thread、signal_init_threading、signal_free_thread、signal_set_full_context、call_user_apc_dispatcher、call_user_exception_dispatcher、call_raise_user_exception_dispatcher、NtCallbackReturn、NtGetContextThread、NtSetContextThread、NtSetLdtEntries、get_native_context、get_wow_context、get_thread_ldt_entry、get_thread_wow64_context、set_thread_wow64_context、unwind_builtin_dll、set_process_instrumentation_callback。
+- **硬體（跳過的 unix 檔，需替代）**：cdrom_DeviceIoControl、serial_DeviceIoControl、tape_DeviceIoControl、serial_FlushBuffersFile（替代為「不支援」狀態）。
+- **PE／Unix 橋（我們的 C 層，與 PE 側共用記憶體）**：`__wine_syscall_dispatcher`、`__wine_unix_call_dispatcher`。
+
+### 14.5 下一批（B3）與未做的事
+
+1. Unix 側 config.h：從 WSL 的 Linux i386 建置取得（目前用的是 mingw 建置的 config.h，已知不對）。
+2. `asm/` 核對：主機 x86_64 版 asm 標頭換成 i386 版（需 WSL 的 i386 核心標頭，目前沒有）。
+3. 墊片檔 `shim/`（每個符號一行，附語意來源）：先做 libc／POSIX 的 193 個中的前幾十個，目標是讓 `env.o`、`debug.o`、`thread.o` 在 wasm-ld 連結時的未定義符號縮減到「Wine 內部」一類。
+4. 橋接：`__wine_unix_call_dispatcher` 與 PE 側 `__wine_unix_call` 對接（M1 的 unix_call 路徑）。
+5. 之後才能產生第一個「可載入」的 Unix 側模組：必須 193 個 import 全部有實作（或明確的「未實作」回傳）。
+6. 在 14.4 的條件之前，M0 仍用 `unix_skel.c`（骨架），不是真 Unix 側。
