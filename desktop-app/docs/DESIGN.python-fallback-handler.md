@@ -144,3 +144,35 @@
 3. L1：桌面版 run_command 路線。
 4. L1：存檔詢問（skill 優先，JS 版模板之後再說）。
 5. L2：量測、模板擴充、video／widget viewer。
+
+## 八、靜默執行：預設不開 bash 模擬終端機（2026-12-10 使用者要求）
+
+使用者原話（經 leader 轉達，逐字）：「跑python emulator那條線/所有bridge/code template接線的時候，預設不跳bash emulator terminal」
+
+### 要求
+備援處理器、pybridge、code template 這整條路徑，**預設不彈出 bash 模擬終端機視窗或分頁**（不論桌面版 run_command 或網頁版 Pyodide）。用靜默／背景執行，輸出走 blocks 與對話卡片。需要看終端機時才用明確選項開啟，預設 `show_terminal=false`。
+
+### 稽核：哪些路徑會開終端機（Grep 查證）
+
+| 路徑 | 位置（floating-assistant.js） | 會不會開 bash 模擬終端機 | 處理 |
+|---|---|---|---|
+| `python_fallback`（備援，L0） | 工具註冊約 123589；`_pyFallbackRun` 約 132246 | **不會**：只呼叫 `_runPyodideIsolated`（獨立 Worker，沒有 UI）；方法本體不含任何 `_createTerminalForAI`／`_runTerminalCommand` | 已靜默；`show_terminal` 預設 false，靜態測試守住（`silent.test.js`） |
+| `python_execute`（網頁版 Pyodide） | 約 123317 起 | **不會**：`isolated:true` 走 Worker；非 isolated 走主執行緒 Pyodide，兩者都不建立終端機分頁 | 不改（既有路徑，無 terminal UI） |
+| `run_command`（桌面版真 shell） | `renderer/bootstrap.js` 約 817–870，呼叫 `window.desktopAPI.exec.run` | **不會**：主行程以 `spawn/execFile` 且 `windowsHide:true`（`main-ext.js` 459、492；`main.js` 1084、1278），輸出由程式收回，沒有終端機面板 | 不改。pybridge 的改寫（`fa._pyBridgeWrap`）也只改指令，不開終端機 |
+| `terminal_create` 工具 | 約 124536；呼叫 `_createTerminalForAI`（148951） | **會**：推一張可見的終端機卡片到對話並掛載 WASM bash session（使用者看得到） | 這是 AI 明確要求建終端機的工具，語意本來就是開終端機；不改 |
+| `skill_run_script`（技能包腳本，pybridge 路徑之一） | 約 123812–123830：`_createTerminalForAI({name:'skill-'+safe})`，再 `_runTerminalCommand(session,'python3 …')` | **會**：每次執行都建立可見的 `skill-<name>` 終端機並在 bash WASM 裡跑 `python3` 啟動檔 | **未改，列為 L1 待決定**（見下） |
+| 終端機面板（`/run-terminal`） | `_terminal*` 系列（例如 `_terminalRunPythonWorker` 約 118753） | 使用者自己開的終端機；在裡面跑 python 當然顯示在終端機 | 不屬於這條路徑 |
+
+參考 `docs/HANDOFF.run-terminal-python.md`：終端機內的 python 路徑（Pyodide、`fa_swap` 注入）仍是終端機裡的執行；備援與 pybridge 不走那條。
+
+### 已做（L0）
+- `resolveShowTerminal(a)`：只有布林 `true` 才要求開終端機；字串 `"true"`、數字 `1` 一律視為 false（不猜）。
+- `runPlan(a)`：回傳 `{path:'pyodide_worker', showTerminal, opensTerminal:false}`；`opensTerminal` 目前恆為 false。
+- 工具 schema 新增 `show_terminal`（boolean，選填，預設 false）。
+- `_pyFallbackRun` 每個回傳值都附 `terminal:{requested, opened:false, note}`，誠實標示「沒有開」。
+- 測試：`renderer/src/pyfallback/silent.test.js`（9 項：核心預設與嚴格布林；靜態檢查註冊區塊與方法本體不含 `_createTerminalForAI`、`_runTerminalCommand`、`_ensureBashWasmLoaded`、`_resolveTerminalSession`、`_getMountedTerminalSessions`、`_ensureTerminalFsStore`、`terminal_create`）。
+
+### 未做（需要決定）
+1. **`show_terminal=true` 的實作**：L0 只標示「未實作」，結果仍以 blocks 回傳。要真的顯示，L1 需要在可見的終端機分頁裡跑同一個腳本（或顯示輸出卡片）。這是實作選擇，請 leader 確認要哪一種。
+2. **`skill_run_script` 預設會開終端機**（約 123812）。它是既有行為，改預設值會改變使用者已經習慣的技能包執行方式，依 HARNESS 防護 5 不擅自改。建議 L1 做法：加 `show_terminal` 參數（預設 false），預設改走 Worker 靜默執行（沿用 `_runPyodideIsolated` 或 pybridge 的 rpc），`true` 才走現有終端機路徑。**請 leader 決定是否改預設。**
+3. 桌面版 `run_command` 的 pybridge 路徑（`_pyBridgeServe`）已確認不開終端機，但沒有端到端執行過。

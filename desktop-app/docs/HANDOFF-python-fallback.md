@@ -82,3 +82,13 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
 - **FA 中 `registerOptional` 的 `this` 綁定**：與既有工具相同，用 `async function (rawArgs)` 寫法，不要改成箭頭函式。
 - **Pyodide 的 stdout 是 UTF-8，但 Windows 主控台是 cp950。** 腳本輸出用 `json.dumps(..., ensure_ascii=True)`，避免中文被主控台亂碼（已改）。
 - **不要把使用者文字拼進 Python 原始碼。** 參數一律 base64(JSON)；核心測試「參數不進原始碼」守住這點。
+
+## 8. 使用者原話補充（2026-12-10，經 leader 轉達，逐字）
+
+> 跑python emulator那條線/所有bridge/code template接線的時候，預設不跳bash emulator terminal
+
+要點：備援處理器、pybridge、code template 整條路徑預設靜默（不論桌面版 run_command 或網頁版 Pyodide），輸出走 blocks 與對話卡片；需要看終端機時用明確選項（`show_terminal=true`，預設 false）。稽核與未決事項見設計文件第八節。
+
+- 已做：`resolveShowTerminal`、`runPlan`、工具 schema 的 `show_terminal`、`_pyFallbackRun` 回傳的 `terminal` 欄位、`renderer/src/pyfallback/silent.test.js`（9 項）。
+- 未做（待 leader 決定）：`show_terminal=true` 的實際顯示方式；`skill_run_script` 目前預設會開 `skill-<name>` 終端機（約 floating-assistant.js 123812），是否改預設值。
+- 待辦 1 之前先處理上述決定，或照設計文件第八節的建議做。

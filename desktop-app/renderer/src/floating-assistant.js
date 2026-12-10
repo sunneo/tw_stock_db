@@ -44846,9 +44846,19 @@ emit("text", text="%s = %s" % (expr, val))
         };
     }
 
+    // resolveShowTerminal：是否要求開啟 bash 模擬終端機視窗。預設 false（2026-12-10 使用者要求：備援／pybridge／模板路徑預設靜默）。
+    // 只有明確的布林 true 才算要求；字串 "true"、數字 1 一律視為 false（不猜）。
+    function resolveShowTerminal(a) { return !!a && a.show_terminal === true; }
+
+    // runPlan：不執行、只回傳「這次會走哪條路、會不會開終端機」。測試用來證明預設路徑不開終端機。
+    function runPlan(a) {
+        const showTerminal = resolveShowTerminal(a);
+        return { path: 'pyodide_worker', showTerminal, opensTerminal: false, note: showTerminal ? 'L0 未實作終端機顯示，結果以 blocks 回傳' : '靜默執行（Worker，無終端機）' };
+    }
+
     return {
         LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
-        pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor,
+        pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor, resolveShowTerminal, runPlan,
     };
 });
 
@@ -123597,6 +123607,7 @@ ${fnData.code}
                 need: { type: 'string', description: '要做的事（使用者原話）' },
                 template: { type: 'string', enum: ['text_calc', 'table_from_data', 'svg_chart'], description: '不給就依 need 自動選' },
                 params: { type: 'object', description: '依所選模板的欄位填' },
+                show_terminal: { type: 'boolean', description: '（選填，預設 false）true 才要求開啟終端機顯示；預設靜默執行，結果走 blocks' },
             }, required: ['need'] }
         );
         registerOptional('python_execute',
@@ -132243,17 +132254,20 @@ ${fnData.code}
         return true;
     }
     // Python 備援（L0，設計見 docs/DESIGN.python-fallback-handler.md）：只跑 FaPyFallback 的固定模板，經網頁版 Pyodide 隔離 Worker（_runPyodideIsolated，與 python_execute isolated:true 同一路徑）。
+    // 靜默：本方法不呼叫 _createTerminalForAI／_runTerminalCommand（不開 bash 模擬終端機）；show_terminal 預設 false（2026-12-10 使用者要求）。
     async _pyFallbackRun(a) {
         if (this.advancedSettings && this.advancedSettings.pythonFallback === 'off') return { ok: false, error: 'Python 備援已關閉（設定 pythonFallback 為 off）' };
+        const plan = FaPyFallback.runPlan(a);
+        const withTerminal = (res) => Object.assign(res, { terminal: { requested: plan.showTerminal, opened: false, note: plan.note } });
         const need = String((a && a.need) || '').slice(0, FaPyFallback.LIMITS.needChars);
         const pick = FaPyFallback.pickTemplate(a && a.template, need, (a && a.params) || {});
-        if (!pick.ok) return pick;
+        if (!pick.ok) return withTerminal(pick);
         const built = FaPyFallback.buildScript(pick.template.id, pick.params);
-        if (!built.ok) return { ok: false, error: '參數不合格：' + built.errors.join('；'), template: pick.template.id };
+        if (!built.ok) return withTerminal({ ok: false, error: '參數不合格：' + built.errors.join('；'), template: pick.template.id });
         let r;
         try { r = await this._runPyodideIsolated(built.script, {}); }
-        catch (err) { return { ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: pick.template.id }; }
-        return FaPyFallback.interpret({ stdout: r.stdout, stderr: r.stderr, returncode: r.returncode }, { template: pick.template.id });
+        catch (err) { return withTerminal({ ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: pick.template.id }); }
+        return withTerminal(FaPyFallback.interpret({ stdout: r.stdout, stderr: r.stderr, returncode: r.returncode }, { template: pick.template.id }));
     }
     _pyBridgeEnabled() { return (this._pyBridgeDepth || 0) > 0 && (this.advancedSettings && this.advancedSettings.pythonApiBridge) !== 'off'; }
     // 回傳 {command, args, runId, rpc} 或 null（不是 python 腳本、或橋接沒開）。兩種寫法都處理：完整指令行，或 command+args。

@@ -254,8 +254,18 @@ emit("text", text="%s = %s" % (expr, val))
         };
     }
 
+    // resolveShowTerminal：是否要求開啟 bash 模擬終端機視窗。預設 false（2026-12-10 使用者要求：備援／pybridge／模板路徑預設靜默）。
+    // 只有明確的布林 true 才算要求；字串 "true"、數字 1 一律視為 false（不猜）。
+    function resolveShowTerminal(a) { return !!a && a.show_terminal === true; }
+
+    // runPlan：不執行、只回傳「這次會走哪條路、會不會開終端機」。測試用來證明預設路徑不開終端機。
+    function runPlan(a) {
+        const showTerminal = resolveShowTerminal(a);
+        return { path: 'pyodide_worker', showTerminal, opensTerminal: false, note: showTerminal ? 'L0 未實作終端機顯示，結果以 blocks 回傳' : '靜默執行（Worker，無終端機）' };
+    }
+
     return {
         LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
-        pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor,
+        pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor, resolveShowTerminal, runPlan,
     };
 });
