@@ -26,6 +26,8 @@ const WINE_ENV = 'WINEPREFIX=/home/user/.m0prefix WINEDEBUG=-all';
 const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
 const TEB = 0x00300000, PEB = 0x00310000, PARAMS = 0x00320000, TRAP = 0x00330000;
 const STACK_TOP = 0x00280000, STACK_LOW = 0x00200000, MEM_BYTES = 0x02000000;
+const CTX = 0x00380000, LDR = 0x003a0000;   // M1：CONTEXT 與 PEB_LDR_DATA（不與堆疊重疊）
+const ALLOC_BASE = 0x01400000;               // ntdll 之後的空閒區（NtAllocateVirtualMemory 的配置起點）
 const STDOUT_HANDLE = 0x1234;
 const STATUS_SUCCESS = 0, STATUS_INVALID_HANDLE = 0xC0000008;
 
@@ -68,6 +70,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   });
 
   let cpu = null, sys = null;
+  let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
+  const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   const HANDLERS = {
     NtWriteFile: (arg) => {
@@ -80,6 +84,32 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       skel.exports.nt_terminate_process(arg(1));
       return { halt: true };
     },
+    // NtAllocateVirtualMemory(ProcessHandle, BaseAddress*, ZeroBits, RegionSize*, AllocationType, Protect)
+    // 客體記憶體是平坦的：沒有保護位元（Protect 尚未強制，見 PLAN §12）；BaseAddress 為 0 時從 ALLOC_BASE 配置（向上取整到頁）。
+    NtAllocateVirtualMemory: (arg) => {
+      const pBase = arg(1), pSize = arg(3), dv = cpu.dv;
+      const want = dv.getUint32(pSize, true), size = Math.ceil(want / 0x1000) * 0x1000;
+      let base = dv.getUint32(pBase, true);
+      if (base === 0) {
+        base = nextAlloc;
+        if (base + size > MEM_BYTES) return { status: 0xC0000017 };   // STATUS_NO_MEMORY
+        nextAlloc += size;
+      }
+      dv.setUint32(pBase, base, true);
+      dv.setUint32(pSize, size, true);
+      return { status: STATUS_SUCCESS };
+    },
+    // NtFreeVirtualMemory(ProcessHandle, BaseAddress*, RegionSize*, FreeType)：暫不回收（配置器只往上長），只回報成功（見 PLAN §12）
+    NtFreeVirtualMemory: () => ({ status: STATUS_SUCCESS }),
+    // NtContinue(CONTEXT*, TestAlert)：把 CONTEXT 裝回暫存器並跳到 Eip（i386 CONTEXT 偏移：Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）
+    NtContinue: (arg) => {
+      const C = arg(0), dv = cpu.dv;
+      cpu.S[7] = dv.getUint32(C + 0x9c, true); cpu.S[6] = dv.getUint32(C + 0xa0, true);
+      cpu.S[3] = dv.getUint32(C + 0xa4, true); cpu.S[2] = dv.getUint32(C + 0xa8, true);
+      cpu.S[1] = dv.getUint32(C + 0xac, true); cpu.S[0] = dv.getUint32(C + 0xb0, true);
+      cpu.S[5] = dv.getUint32(C + 0xb4, true); cpu.S[4] = dv.getUint32(C + 0xc4, true);
+      return { jump: dv.getUint32(C + 0xb8, true) };
+    },
   };
   const onInt = (vec, c) => {
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
@@ -89,8 +119,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const name = sys.byNum.get(num);
     const h = name && HANDLERS[name];
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '）');
+    const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）
+    trace.push(name + ' <- 0x' + caller.toString(16));
     const r = h(arg);
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
+    if (r.jump !== undefined) return r.jump;   // NtContinue：暫存器已由處理器裝好，跳到 CONTEXT.Eip
     c.S[0] = r.status | 0;
     return TRAP + 2;                // 陷阱之後的 ret
   };
@@ -114,8 +147,42 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
-  cpu.S[4] = STACK_TOP - 4; cpu.dv.setUint32(cpu.S[4], X.HALT, true);
-  cpu.run(exe.entry);
+  let entry = exe.entry;
+  if (process.env.M1_INIT) {
+    // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
+    // CONTEXT 的 Eip＝exe 入口，Esp＝exe 堆疊；LdrInitializeThunk 應以 NtContinue(CONTEXT*) 結束。
+    cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
+    cpu.dv.setUint32(PEB + 0x0c, LDR, true);
+    cpu.dv.setUint32(LDR + 0x00, 0x30, true);   // PEB_LDR_DATA.Length
+    cpu.dv.setUint32(LDR + 0x04, 1, true);      // Initialized
+    for (const off of [0x0c, 0x14, 0x1c]) {     // InLoadOrder／InMemoryOrder／InInitializationOrder：空的循環串列
+      cpu.dv.setUint32(LDR + off, LDR + off, true);
+      cpu.dv.setUint32(LDR + off + 4, LDR + off, true);
+    }
+    cpu.dv.setUint32(CTX + 0x00, 0x10007, true);           // ContextFlags＝CONTEXT_FULL
+    cpu.dv.setUint32(CTX + 0x90, 0x3b, true);              // SegFs
+    cpu.dv.setUint32(CTX + 0xb8, exe.entry, true);         // Eip
+    cpu.dv.setUint32(CTX + 0xbc, 0x23, true);              // SegCs
+    cpu.dv.setUint32(CTX + 0xc0, 0x202, true);             // EFlags
+    cpu.dv.setUint32(CTX + 0xc4, STACK_TOP - 0x100, true); // Esp
+    cpu.dv.setUint32(CTX + 0xc8, 0x2b, true);              // SegSs
+    cpu.S[4] = STACK_TOP - 0x100 - 8;
+    cpu.dv.setUint32(cpu.S[4], X.HALT, true);              // 返回哨兵
+    cpu.dv.setUint32(cpu.S[4] + 4, CTX, true);             // LdrInitializeThunk 的第一個參數
+    entry = ntdll.exports.LdrInitializeThunk;
+  } else {
+    cpu.S[4] = STACK_TOP - 4; cpu.dv.setUint32(cpu.S[4], X.HALT, true);
+  }
+  try {
+    cpu.run(entry);
+  } catch (e) {
+    // 錯誤回報：eip 與最近的 ntdll 匯出名稱（M1 逐步找缺口用）
+    const eip = cpu.lastEip >>> 0;
+    let best = null;
+    for (const [n, a] of Object.entries(ntdll.exports)) if (a <= eip && (!best || a > best[1])) best = [n, a];
+    throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
+      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；'));
+  }
   return { stdout: Buffer.concat(stdout).toString('latin1'), exitCode, syscalls: sys.byName };
 }
 

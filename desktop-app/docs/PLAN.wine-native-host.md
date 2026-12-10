@@ -214,3 +214,22 @@ M0 的簡化（之後要改）：
 - 我們的 PE 載入器與 Unix 側的行為，以 WSL 原生 Wine 為準。寬鬆（剝 `@N`、默默略過缺項、猜測位址）會掩蓋錯誤；M0 的 0x4569B0 缺頁就是例子：我們剝掉 `@N` 而綁定成功，原生卻綁錯。
 - `pe_load.js` 的匯入名必須完全相同，對不到就丟錯。與原生比對（`m0_run.js --native`）通過才算過。
 - 同步記錄於 `docs/HARNESS.md` 末尾。
+
+## 12. M1 批次 2：ntdll 初始化路徑（進行中）
+
+已做（`node m0_run.js`，環境變數 `M1_INIT=1`）：
+
+- 以執行緒啟動路徑啟動：`LdrInitializeThunk(CONTEXT*)`（stdcall，ntdll 匯出），CONTEXT 的 Eip＝exe 入口、Esp＝exe 堆疊；`PEB->Ldr`（空的 PEB_LDR_DATA 循環串列）與 `ImageBaseAddress` 已填。
+- `NtContinue`：從 CONTEXT 裝回暫存器（i386 偏移 Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）並跳到 Eip。
+- `NtAllocateVirtualMemory`：從 `ALLOC_BASE`（0x01400000）以 bump 配置器配置，向上取整到頁，寫回 `*BaseAddress`、`*RegionSize`。**限制：Protect 尚未強制**（客體記憶體是平坦的，沒有保護位元）；**限制：沒有回收**。
+- `NtFreeVirtualMemory`：只回報成功（沒有回收，見上）。
+- 錯誤回報：失敗時附上系統呼叫軌跡末 5 筆（名稱與呼叫者位址）。
+
+目前的卡點（實測）：
+
+- `LdrInitializeThunk` 跑過 `NtAllocateVirtualMemory`、`NtFreeVirtualMemory` 後，進入 `_init_user_process_params`（ntdll loader.c:4365 之前的 `init_user_process_params`），呼叫 `RtlSetCurrentDirectory_U` 時讀 `PEB->ProcessParameters` 的欄位為 0，觸發客體位址 0x0 的缺頁。
+- 原因：我們只填了 PEB 與 `ProcessParameters` 的 StandardOutput（+0x1c），沒有 CurrentDirectory（+0x24）、DllPath、ImagePathName、CommandLine、Environment。真實 Wine 的 unix 側會先建立這個結構。
+- 下一步：建立完整的 RTL_USER_PROCESS_PARAMETERS（字串放在客體記憶體），之後的卡點依軌跡逐一處理。
+- 錯誤回報的 eip 為 0（`lastEip` 在這條路徑上沒有記到）；要改為從客體 eip 取得，才能直接指出出錯的指令。已列為待修。
+
+注意：`M1_INIT` 模式尚未通過；預設模式（M0）仍通過，且與原生 Wine 相同。
