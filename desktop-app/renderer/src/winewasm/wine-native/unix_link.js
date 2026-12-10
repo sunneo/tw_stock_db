@@ -14,7 +14,8 @@ const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolc
 const OBJDIR = path.join(os.tmpdir(), 'wine_unix_obj');
 const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFile', 'NtClose',
   'NtAllocateVirtualMemory', 'NtTerminateProcess', 'server_init_process',
-  'NtQueryVolumeInformationFile'];   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
+  'NtQueryVolumeInformationFile', 'NtOpenKey',
+  'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtClose', 'NtQueryValueKey'];   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
 
 async function main() {
   const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;

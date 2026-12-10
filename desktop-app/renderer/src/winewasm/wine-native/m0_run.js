@@ -10,7 +10,12 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
-const { UnixHost } = require('./unix_host.js');   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
+const { UnixHost } = require('./unix_host.js');
+const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作）
+  NtOpenFile: 6, NtQueryVolumeInformationFile: 5, NtOpenKey: 3, NtQuerySystemInformation: 4,
+  NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
+  NtQueryValueKey: 6,
+};   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { deriveSyscalls } = require('./nt_table.js');
 
@@ -77,17 +82,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
   const HANDLERS = {
-    // NtOpenFile(FileHandle*, DesiredAccess, ObjectAttributes*, IoStatusBlock*, ShareAccess, OpenOptions)：指標皆為客體位址，
-    // Unix 側與客體共用線性記憶體，直接以原參數呼叫 unix 側的 NtOpenFile（語意見 unix/file.c NtOpenFile）
-    // NtQueryVolumeInformationFile(FileHandle, IoStatusBlock*, FsInformation*, Length, FsInformationClass)：Unix 側實作（file.c）
-    NtQueryVolumeInformationFile: (arg) => {
-      if (!unix) return { status: 0xC0000002 };
-      return { status: unix.u.NtQueryVolumeInformationFile(arg(0), arg(1), arg(2), arg(3), arg(4)) >>> 0 };
-    },
-    NtOpenFile: (arg) => {
-      if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
-      return { status: unix.u.NtOpenFile(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)) >>> 0 };
-    },
+    // Unix 側（unix_min.wasm）實作的系統呼叫：客體指標與 Unix 側共用線性記憶體，直接以原參數呼叫同名函式。
+    // 名稱與參數個數見 UNIX_SYSCALLS（須與 unix_link.js 的入口清單一致）。
     NtWriteFile: (arg) => {
       const handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
       const status = handle === STDOUT_HANDLE ? skel.exports.nt_write_file(handle, buf, len) : STATUS_INVALID_HANDLE;
@@ -125,6 +121,17 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       return { jump: dv.getUint32(C + 0xb8, true) };
     },
   };
+  // Unix 側轉交：UNIX_SYSCALLS 的每個名稱以客體參數呼叫 unix 側同名函式（回傳 NTSTATUS）
+  for (const [name, argc] of Object.entries(UNIX_SYSCALLS)) {
+    HANDLERS[name] = (arg) => {
+      if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
+      const args = [];
+      for (let i = 0; i < argc; i++) args.push(arg(i));
+      const st = unix.u[name](...args) >>> 0;
+      if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));
+      return { status: st };
+    };
+  }
   const onInt = (vec, c) => {
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
     const esp = c.S[4] >>> 0;

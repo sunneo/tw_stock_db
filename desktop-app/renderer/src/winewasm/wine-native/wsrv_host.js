@@ -613,6 +613,13 @@ function LIBC(w) {
     return p;
   };
   L.munmap = () => 0;
+  // uname：struct utsname（6 欄位，各 65 位元組）；報告與 WSL 的 Linux i686 宿主相同的欄位值
+  L.uname = (bufP) => {
+    const fields = ['Linux', 'localhost', '5.15.0', '#1 SMP', 'i686', ''];
+    w.u8().fill(0, bufP, bufP + 6 * 65);
+    fields.forEach((f, i) => w.putBytes(bufP + i * 65, Buffer.from(f + '\0', 'latin1')));
+    return 0;
+  };
 
   // pthread TLS（單執行緒）：NtCurrentTeb 以 teb_key 取值；未設定者回傳 w.tebValue
   L.pthread_key_create = (keyP) => { const k = w.nextKey++; w.wr32(keyP, k); return 0; };
