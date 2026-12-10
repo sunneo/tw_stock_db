@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 function parseArgs(argv) {
-  const o = { root: null, lib: path.resolve(__dirname, '..', '..'), jit: false, max: 2e9, debug: '-all', args: ['hello.exe'], tail: 0, stderrFile: null };
+  const o = { root: null, lib: path.resolve(__dirname, '..', '..'), jit: true, max: 2e9, debug: '-all', args: ['hello.exe'], tail: 0, stderrFile: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--root') o.root = argv[++i];
@@ -89,7 +89,14 @@ function runProbe(o) {
   if (o.stderrFile) fs.writeFileSync(o.stderrFile, err);
   // jit：本次執行是否開啟 JIT（fork／exec 行程沿用同一組選項）；stats：JIT 統計（interp 直譯步數、jitCalls、compiled 區塊數、escape 逃脫次數、flushes、failed）；eip：錯誤時的停止位址
   const eipMatch = /eip (0x[0-9a-f]+)/.exec(r.error || '');
-  const summary = { reached, jit: o.jit, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stats: r.stats || null, eip: eipMatch ? eipMatch[1] : null, stderrTail: err.slice(-600) };
+  // JIT 報告（逃脫前 5 名、編譯失敗）：只讀，由 x86_jit.report 產生
+  const jrep = r.jitCpu ? require(path.join(o.lib, 'x86_jit.js')).report(r.jitCpu) : { escapes: [], failed: [] };
+  const st = r.stats || {};
+  const secs = Math.max((Date.now() - t0) / 1000, 1e-3);
+  const jitTop5 = jrep.escapes.slice(0, 5).map((e) => ({ hex: e.hex, hits: e.hits, desc: e.desc, reason: e.reason }));
+  const summary = { reached, jit: o.jit, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stats: st, eip: eipMatch ? eipMatch[1] : null, escTop5: jitTop5, failedCompiles: jrep.failed.length, interpPerSec: Math.round((st.interp || 0) / secs), stderrTail: err.slice(-600) };
+  // 固定格式的統計行：interp 步數、JIT 呼叫、區塊數、逃脫次數（總計）、編譯失敗數、每秒 interp 步數（下界；JIT 內指令數未計）
+  console.log('JITSTAT jit=' + o.jit + ' interp=' + (st.interp || 0) + ' jitCalls=' + (st.jitCalls || 0) + ' compiled=' + (st.compiled || 0) + ' escapes=' + (st.escape || 0) + ' failedCompiles=' + jrep.failed.length + ' interpPerSec=' + summary.interpPerSec + ' secs=' + secs.toFixed(1));
   console.log(JSON.stringify(summary));
   if (o.tail > 0) {
     const lines = Array.isArray(r.log) ? r.log.map((e) => JSON.stringify(e)) : [];
