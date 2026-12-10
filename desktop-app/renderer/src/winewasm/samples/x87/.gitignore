@@ -3,3 +3,6 @@ probe*
 *.log
 *.err
 r*.txt
+env_diff
+fx_diff
+trans_diff

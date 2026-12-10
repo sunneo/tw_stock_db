@@ -11,7 +11,7 @@ const argv = process.argv.slice(2);
 const opt = (k, d) => (argv.indexOf(k) >= 0 ? argv[argv.indexOf(k) + 1] : d);
 const MODES = opt('--modes', 'interp,jit').split(',');
 const ELF = path.join(DIR, opt('--elf', 'x87_diff'));
-const expected = fs.readFileSync(path.join(DIR, 'x87_native.out'), 'latin1').split('\n');
+const expected = fs.readFileSync(path.join(DIR, opt('--expected', 'x87_native.out')), 'latin1').split('\n');
 const MODE_OPTS = {
   interp: { jit: false, pageProt: true },
   jit: { jit: true, pageProt: true, threshold: 2 },

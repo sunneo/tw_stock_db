@@ -182,9 +182,9 @@ for (const pre of PREFIXES) {
 // ---------- 5. 不支援的指令要丟出，不默默錯 ----------
 {
   const c = mkCpu(false);
-  load(c, PROG, [0xd9, 0xfe, 0xc3]);           // fsin：超越函數尚未實作（x87 其餘已支援）
+  load(c, PROG, [0xdf, 0x20, 0xc3]);           // fbld (%eax)：BCD 尚未實作（x87 其餘已支援）
   prep(c);
-  assert.throws(() => c.run(PROG), /unsupported opcode 0xd9/);
+  assert.throws(() => c.run(PROG), /unsupported opcode 0xdf/);
   ok++;
 }
 

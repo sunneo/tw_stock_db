@@ -320,6 +320,7 @@
     S[8] = rel === 'eq' || rel === 'un' ? 1 : 0;
     S[10] = rel === 'lt' || rel === 'un' ? 1 : 0;
     S[9] = 0; S[11] = 0;
+    S[18] = rel === 'un' ? 1 : 0;   // PF＝無序（fcomi、fucomi 的 unordered 設 ZF PF CF）
   }
   function setCC(f, rel) {   // fcom 系：C3 C2 C0
     f.sw &= ~(SW_C0 | SW_C2 | SW_C3);
@@ -382,6 +383,213 @@
     if (qa & 4n) f.sw |= SW_C0;     // Q2
     if (qa & 1n) f.sw |= SW_C1;     // Q0
     if (qa & 2n) f.sw |= SW_C3;     // Q1
+  }
+
+  // ---------- 超越函數（400 位元定點 BigInt 計算後，正確捨入到 64 位元有效數） ----------
+  // 注意：硬體使用自己的範圍縮減與多項式，最後一位元可能與本實作不同；samples/x87 的原生比對會記錄差異。
+  const FB = 400n, FX_ONE = 1n << FB;
+  function mulF(a, b) { return (a * b) >> FB; }
+  function divF(a, b) { return (a << FB) / b; }
+  function atanInvF(n) {   // atan(1/n)，定點
+    const n2 = n * n; let p = FX_ONE / n, sum = 0n, k = 0n, sg = 1n;
+    while (p !== 0n) { sum += sg * (p / (2n * k + 1n)); p = p / n2; k++; sg = -sg; }
+    return sum;
+  }
+  const PI_F = 16n * atanInvF(5n) - 4n * atanInvF(239n);
+  const HALF_PI_F = PI_F / 2n;
+  function atanhF(t) {
+    const t2 = mulF(t, t); let p = t, sum = 0n, k = 0n;
+    while (p !== 0n) { sum += p / (2n * k + 1n); p = mulF(p, t2); k++; }
+    return sum;
+  }
+  const LN2_F = 2n * atanhF(FX_ONE / 3n);
+  const INV_LN2_F = divF(FX_ONE, LN2_F);
+  function expF(y) {   // |y| 不大
+    let sum = FX_ONE, term = FX_ONE, n = 1n;
+    while (term !== 0n) { term = mulF(term, y) / n; sum += term; n++; }
+    return sum;
+  }
+  function sinCosR(r) {   // |r| ≤ π/4
+    const r2 = mulF(r, r);
+    let s = r, t = r, n = 1n;
+    for (;;) { t = -mulF(t, r2) / ((2n * n) * (2n * n + 1n)); if (t === 0n) break; s += t; n++; }
+    let c = FX_ONE, u = FX_ONE; n = 1n;
+    for (;;) { u = -mulF(u, r2) / ((2n * n - 1n) * (2n * n)); if (u === 0n) break; c += u; n++; }
+    return [s, c];
+  }
+  function sinCosAbs(A) {   // A ≥ 0，定點；回傳 [sin A, cos A]
+    const k = (A + HALF_PI_F / 2n) / HALF_PI_F;
+    const r = A - k * HALF_PI_F;
+    const [s, c] = sinCosR(r);
+    switch (Number(k % 4n)) {
+      case 0: return [s, c];
+      case 1: return [c, -s];
+      case 2: return [-s, -c];
+      default: return [-c, s];
+    }
+  }
+  function atanSmallF(z) {   // |z| ≤ 1，定點：四次半角縮減後泰勒展開，最後乘 16
+    const neg = z < 0n; let a = neg ? -z : z;
+    for (let i = 0; i < 4; i++) { const s = isqrt((FX_ONE + mulF(a, a)) << FB); a = divF(a, FX_ONE + s); }
+    const a2 = mulF(a, a); let p = a, sum = a, n = 1n, sg = -1n;
+    for (;;) { p = mulF(p, a2); if (p === 0n) break; sum += sg * (p / (2n * n + 1n)); sg = -sg; n++; }
+    sum *= 16n;
+    return neg ? -sum : sum;
+  }
+  function fixedAbs(x) { const sh = BigInt(x.e) + FB; return sh >= 0n ? x.sig << sh : x.sig >> -sh; }
+  function fixedSigned(x) { const v = fixedAbs(x); return x.neg ? -v : v; }
+  function tinyVal(x) { return x.sig !== 0n && x.e + bitlen(x.sig) - 1 < -200; }   // |x| < 2^-200
+  function bigVal(x) { return x.e + bitlen(x.sig) - 1 >= 63; }                    // |x| ≥ 2^63
+  // 誤差內貼近 64 位元網格的值視為精確（tolBits：容許的誤差位元數，單位同 a）
+  function packSnap(neg, a, e, tolBits, rc) {
+    const L = bitlen(a), shift = L - 64;
+    if (shift > 0) {
+      const sh = BigInt(shift), unit = 1n << sh, low = a & (unit - 1n), tol = 1n << BigInt(tolBits);
+      if (low < tol) return packF(neg, a - low, e, false, 64, rc);
+      if (unit - low < tol) return packF(neg, a - low + unit, e, false, 64, rc);
+    }
+    return packF(neg, a, e, false, 64, rc);
+  }
+  function fixedOut(V, rc) {   // 定點 → 80 位元（單次捨入到 64 位元有效數）
+    const neg = V < 0n, a = neg ? -V : V;
+    if (a === 0n) return { r: ZERO80(false), flags: {} };
+    return packSnap(neg, a, -400, 20, rc);
+  }
+  function lnFromParts(sig, e) {   // ln(sig·2^e)，sig > 0，定點
+    const L = BigInt(bitlen(sig)), E = BigInt(e) + L - 1n;
+    const M = sig << (FB - (L - 1n));                 // [1, 2) 的定點
+    return E * LN2_F + 2n * atanhF(divF(M - FX_ONE, M + FX_ONE));
+  }
+  function lnFixedPos(Yf) {   // ln(Y)，Y 為正的定點，任意大小（分解成 2^E·M，M∈[1,2)）
+    const L = BigInt(bitlen(Yf)), E = L - FB - 1n;
+    const M = E >= 0n ? Yf >> E : Yf << -E;
+    return E * LN2_F + 2n * atanhF(divF(M - FX_ONE, M + FX_ONE));
+  }
+  function mulByFixed(y, V, rc) {   // y × V（y 為 80 位元內部數值，V 為定點）
+    const vneg = V < 0n, a = vneg ? -V : V, neg = y.neg !== vneg;
+    const prod = y.sig * a;
+    if (prod === 0n) return { r: ZERO80(neg), flags: {} };
+    return packSnap(neg, prod, y.e - 400, 20 + bitlen(y.sig), rc);
+  }
+  function magGreater(a, b) {   // |a| > |b|，兩者皆為有限非零
+    const m = Math.min(a.e, b.e);
+    return (a.sig << BigInt(a.e - m)) > (b.sig << BigInt(b.e - m));
+  }
+  function ratioF(a, b) {   // |a| / |b| 的定點（要求 |a| ≤ |b|）
+    const shift = BigInt(a.e - b.e) + FB;
+    return shift >= 0n ? (a.sig << shift) / b.sig : a.sig / (b.sig << -shift);
+  }
+  function trans(f, name) {
+    const rc = rcOf(f.cw);
+    f.sw &= ~(SW_C1 | SW_C2);
+    const put = (res) => { raise(f, res.flags); return res.r; };
+    const nan = (x, y) => { const n = nanOut(x, y); raise(f, { ie: !!((x.k === 'n' && x.snan) || (y && y.k === 'n' && y.snan)) }); return n.r; };
+    const one = CONST[0xe8];
+    const invalid = () => { raise(f, { ie: true }); return { r: DEF_NAN, flags: {} }; };
+
+    if (name === 'fsin' || name === 'fcos' || name === 'fptan' || name === 'fsincos') {
+      const x = getST(f, 0);
+      if (x.k === 'n') { putST(f, 0, nan(x, x)); return; }
+      if (x.k === 'i') { raise(f, { ie: true }); putST(f, 0, DEF_NAN); if (name === 'fptan' || name === 'fsincos') push(f, one); return; }
+      if (bigVal(x)) { f.sw |= SW_C2; return; }   // |x| ≥ 2^63：超出範圍，ST 不變
+      let sinRes, cosRes, tanRes;
+      if (x.sig === 0n) {
+        sinRes = { r: ZERO80(x.neg), flags: {} }; cosRes = { r: one, flags: {} }; tanRes = sinRes;
+      } else if (tinyVal(x)) {
+        sinRes = { r: packF(x.neg, x.sig, x.e, false, 64, rc).r, flags: {} }; cosRes = { r: one, flags: {} }; tanRes = sinRes;
+      } else {
+        const [sv, cv] = sinCosAbs(fixedAbs(x));
+        const sg = x.neg ? -sv : sv;
+        sinRes = fixedOut(sg, rc); cosRes = fixedOut(cv, rc); tanRes = fixedOut(divF(sg, cv), rc);
+      }
+      if (name === 'fsin') putST(f, 0, put(sinRes));
+      else if (name === 'fcos') putST(f, 0, put(cosRes));
+      else if (name === 'fptan') { putST(f, 0, put(tanRes)); push(f, one); }
+      else { putST(f, 0, put(sinRes)); push(f, put(cosRes)); }
+      f.sw &= ~SW_C2;
+      return;
+    }
+
+    if (name === 'f2xm1') {
+      const x = getST(f, 0);
+      if (x.k === 'n') { putST(f, 0, nan(x, x)); return; }
+      if (x.k === 'i') { if (x.neg) { putST(f, 0, { se: 0xbfff, m: 0x8000000000000000n }); } else putST(f, 0, INF80(false)); return; }
+      if (x.sig === 0n) { putST(f, 0, ZERO80(x.neg)); return; }
+      if (tinyVal(x)) { putST(f, 0, put(packF(x.neg, x.sig * LN2_F, x.e - 400, false, 64, rc))); return; }   // 2^x−1 ≈ x·ln2
+      if (x.e + bitlen(x.sig) - 1 >= 1) { putST(f, 0, put({ r: packF(x.neg, x.sig, x.e, false, 64, rc).r, flags: { pe: true } })); return; }   // |x| ≥ 2：硬體回傳原值（實測）
+      putST(f, 0, put(fixedOut(expF(mulF(fixedSigned(x), LN2_F)) - FX_ONE, rc)));
+      return;
+    }
+
+    if (name === 'fyl2x' || name === 'fyl2xp1') {
+      const x = getST(f, 0), y = getST(f, 1);
+      let res;
+      const yZero = y.k === 'f' && y.sig === 0n;
+      if (x.k === 'n' || y.k === 'n') res = { r: nan(x, y), flags: {} };
+      else if (x.k === 'i') {   // 對數的無窮
+        if (name === 'fyl2x' ? x.neg : (x.neg || false)) res = { r: DEF_NAN, flags: { ie: true } };
+        else if (yZero) res = { r: DEF_NAN, flags: { ie: true } };
+        else res = { r: INF80(y.neg), flags: {} };
+      } else if (name === 'fyl2x' && x.sig === 0n) {   // log2(±0) = −∞（ZE）
+        res = yZero ? { r: DEF_NAN, flags: { ie: true } } : { r: INF80(!y.neg), flags: { ze: true } };
+      } else if (name === 'fyl2x' && x.neg) {
+        res = { r: DEF_NAN, flags: { ie: true } };
+      } else if (name === 'fyl2xp1' && x.neg && x.sig !== 0n && x.e + bitlen(x.sig) - 1 >= 0) {
+        res = { r: DEF_NAN, flags: { ie: true } };   // x ≤ −1 無定義
+      } else if (name === 'fyl2xp1' && x.sig === 0n) {   // log2(1+0) = 0
+        res = y.k === 'i' ? { r: DEF_NAN, flags: { ie: true } } : { r: ZERO80(y.neg), flags: {} };
+      } else if (yZero) {
+        const logNegZ = name === 'fyl2x' ? (x.e + bitlen(x.sig) - 1 < 0) : x.neg;
+        res = { r: ZERO80(y.neg !== logNegZ), flags: {} };
+      } else if (y.k === 'i') {
+        const logZero = name === 'fyl2x' ? (x.e === -63 && x.sig === (1n << 63n)) : false;
+        if (logZero) res = { r: DEF_NAN, flags: { ie: true } };
+        else {
+          const logNeg = name === 'fyl2x' ? (x.e + bitlen(x.sig) - 1 < 0) : x.neg;
+          res = { r: INF80(y.neg !== logNeg), flags: {} };
+        }
+      } else if (name === 'fyl2x' && x.e === -63 && x.sig === (1n << 63n)) {
+        res = { r: ZERO80(y.neg), flags: {} };   // log2(1) = 0
+      } else if (name === 'fyl2x') {
+        res = mulByFixed(y, divF(lnFromParts(x.sig, x.e), LN2_F), rc);
+      } else if (tinyVal(x)) {   // log2(1+x) ≈ x / ln2
+        const P = y.sig * x.sig * INV_LN2_F;
+        res = { r: packF(y.neg !== x.neg, P < 0n ? -P : P, y.e + x.e - 400, false, 64, rc).r, flags: {} };
+        if (P === 0n) res = { r: ZERO80(false), flags: {} };
+      } else {
+        const Yf = FX_ONE + fixedSigned(x);   // 1+x 的定點
+        if (Yf <= 0n) res = { r: DEF_NAN, flags: { ie: true } };
+        else res = mulByFixed(y, divF(lnFixedPos(Yf), LN2_F), rc);
+      }
+      pop(f);
+      putST(f, 0, put(res));
+      return;
+    }
+
+    if (name === 'fpatan') {
+      const x = getST(f, 0), y = getST(f, 1);
+      if (x.k === 'n' || y.k === 'n') { pop(f); putST(f, 0, put({ r: nan(x, y), flags: {} })); return; }
+      const yZero = y.k === 'f' && y.sig === 0n, xZero = x.k === 'f' && x.sig === 0n;
+      let V;
+      if (yZero) V = x.neg ? PI_F : 0n;
+      else if (xZero) V = HALF_PI_F;
+      else if (y.k === 'i' && x.k === 'i') V = x.neg ? (3n * PI_F) / 4n : PI_F / 4n;
+      else if (y.k === 'i') V = HALF_PI_F;
+      else if (x.k === 'i') V = x.neg ? PI_F : 0n;
+      else {
+        const yBig = magGreater(y, x);
+        let a = atanSmallF(yBig ? ratioF(x, y) : ratioF(y, x));
+        if (yBig) a = HALF_PI_F - a;
+        if (x.neg) a = PI_F - a;
+        V = a;
+      }
+      if (y.neg) V = -V;
+      pop(f);
+      if (V === 0n) putST(f, 0, ZERO80(y.neg));
+      else putST(f, 0, put(fixedOut(V, rc)));
+      return;
+    }
+    throw new Error('x87: unknown transcendental ' + name);
   }
 
   function execX87(cpu, ins, next, mkSig, mkIll) {
@@ -524,6 +732,10 @@
         if (reg === 5) { const c = CONST[0xe8 + i]; if (c) { push(f, c); break; } return unsup(); }   // 常數（d9 e8..ee）
         if (reg === 6) {   // f4 fxtract、f5 fprem1、f6 fdecstp、f7 fincstp；其餘為超越函數
           switch (i) {
+            case 0: trans(f, 'f2xm1'); break;
+            case 1: trans(f, 'fyl2x'); break;
+            case 2: trans(f, 'fptan'); break;
+            case 3: trans(f, 'fpatan'); break;
             case 4: fxtract(f); break;
             case 5: fprem(f, 1); break;
             case 6: f.sw = (f.sw & ~0x3800) | (((top(f) + 7) & 7) << 11); break;   // fdecstp
@@ -536,6 +748,10 @@
           switch (i) {
             case 0: fprem(f, 0); break;                                                   // fprem（截斷）
             case 2: { const res = sqrtOp(getST(f, 0), precBits(f.cw), rcOf(f.cw)); res.flags.up = !!res.flags.up; putST(f, 0, res.r); if (raise(f, res.flags)) return mkSig('x87 unmasked exception'); break; }
+            case 1: trans(f, 'fyl2xp1'); break;
+            case 3: trans(f, 'fsincos'); break;
+            case 6: trans(f, 'fsin'); break;
+            case 7: trans(f, 'fcos'); break;
             case 4: frndint(f); break;
             case 5: fscale(f); break;
             default: return unsup();
@@ -546,7 +762,7 @@
       }
       case 0xda: {
         if (reg <= 3) {   // fcmovb／e／be／u
-          const cond = [S[10] !== 0, S[8] !== 0, S[10] !== 0 || S[8] !== 0, false][reg];
+          const cond = [S[10] !== 0, S[8] !== 0, S[10] !== 0 || S[8] !== 0, S[18] !== 0][reg];
           if (cond) setRaw(f, phys(f, 0), getRaw(f, i));
           break;
         }
@@ -555,7 +771,7 @@
       }
       case 0xdb: {
         if (reg <= 3) {   // fcmovnb／ne／nbe／nu
-          const cond = [S[10] === 0, S[8] === 0, S[10] === 0 && S[8] === 0, true][reg];
+          const cond = [S[10] === 0, S[8] === 0, S[10] === 0 && S[8] === 0, S[18] === 0][reg];
           if (cond) setRaw(f, phys(f, 0), getRaw(f, i));
           break;
         }
@@ -638,6 +854,7 @@
     const o = cpu.checkSpan(a >>> 0, 28, NEED_W), dv = cpu.dv;
     dv.setUint16(o, f.cw, true); dv.setUint16(o + 4, f.sw & 0xffff, true); dv.setUint16(o + 8, f.tw, true);
     dv.setUint32(o + 12, f.fip >>> 0, true); dv.setUint32(o + 16, 0, true); dv.setUint32(o + 20, f.fdp >>> 0, true); dv.setUint32(o + 24, 0, true);
+    f.cw |= 0x3f;   // 存完後遮罩所有例外（FNSTENV 的行為）
   }
   function fldenv(cpu, f, a) {
     const o = cpu.checkSpan(a >>> 0, 28, NEED_R), dv = cpu.dv;
@@ -662,8 +879,49 @@
     }
   }
 
+  // fxsave／fxrstor（512 位元組）：CW SW 摘要標籤、FOP、FIP／FDP（未模擬，寫 0）、MXCSR（0x1f80）、ST(i) 於 32+16i、XMM 區（無 SSE，寫 0）
+  function fxState(cpu, ins, next) {
+    const f = cpu.fpu || (cpu.fpu = newState());
+    const a = cpu.eaOf(ins.mem) >>> 0, dv = cpu.dv;
+    if (ins.save) {
+      const o = cpu.checkSpan(a, 512, NEED_W);
+      for (let k = 0; k < 512; k++) dv.setUint8(o + k, 0);
+      dv.setUint16(o, f.cw, true); dv.setUint16(o + 2, f.sw & 0xffff, true);
+      let abr = 0;
+      for (let p = 0; p < 8; p++) if (((f.tw >> (2 * p)) & 3) !== TAG_EMPTY) abr |= 1 << p;
+      dv.setUint8(o + 4, abr);
+      dv.setUint32(o + 8, f.fip >>> 0, true); dv.setUint32(o + 16, f.fdp >>> 0, true);
+      dv.setUint32(o + 24, 0x1f80, true); dv.setUint32(o + 28, 0xffff, true);
+      for (let i = 0; i < 8; i++) {
+        const r = getRaw(f, i), p = o + 32 + 16 * i;
+        dv.setUint32(p, Number(r.m & 0xffffffffn), true); dv.setUint32(p + 4, Number(r.m >> 32n), true); dv.setUint16(p + 8, r.se, true);
+      }
+    } else {
+      const o = cpu.checkSpan(a, 512, NEED_R);
+      f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 2, true);
+      f.fip = dv.getUint32(o + 8, true); f.fdp = dv.getUint32(o + 16, true);
+      const abr = dv.getUint8(o + 4);
+      const vals = [];
+      for (let i = 0; i < 8; i++) {
+        const p = o + 32 + 16 * i;
+        vals.push({ se: dv.getUint16(p + 8, true), m: (BigInt(dv.getUint32(p + 4, true)) << 32n) | BigInt(dv.getUint32(p, true)) });
+      }
+      let tw = 0;
+      const t = top(f);
+      for (let i = 0; i < 8; i++) {
+        const phys = (t + i) & 7;
+        const v = vals[i];
+        f.regs[phys] = { se: v.se, m: v.m };
+        const tag = (abr >> phys) & 1 ? tagOf(v.se, v.m) : TAG_EMPTY;
+        tw |= tag << (2 * phys);
+      }
+      f.tw = tw;
+    }
+    return next;
+  }
+
   return {
-    execX87,
+    execX87, fxState,
     newState, dec80, dec32, dec64, roundToInt, toF32, toF64, addOp, mulOp, divOp, sqrtOp, cmp, packF, fromBigInt,
     tagOf, bitlen, isqrt, INF80, ZERO80, DEF_NAN,
     SW_IE, SW_DE, SW_ZE, SW_OE, SW_UE, SW_PE, SW_SF, SW_ES, SW_C0, SW_C1, SW_C2, SW_C3, CW_DEFAULT,

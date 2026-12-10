@@ -51,7 +51,7 @@ function makeElf(code) {
   return new Uint8Array(b);
 }
 const LIMIT_CASES = [
-  { name: 'unsupported-x87', code: [0xd9, 0xfe, 0xc3], expect: /unsupported opcode 0xd9 at eip 0x1[0-9a-f]+ \(bytes d9 fe c3/ },   // fsin 尚未實作（x87 其餘已支援）
+  { name: 'unsupported-x87', code: [0xdf, 0x20, 0xc3], expect: /unsupported opcode 0xdf at eip 0x1[0-9a-f]+ \(bytes df 20 c3/ },   // fbld 尚未實作（BCD；其餘 x87 已支援）
   { name: 'infinite-loop', code: [0xeb, 0xfe], expect: /instruction limit reached/, opts: { maxInstructions: 2000000 } },
   // 無窮遞迴：堆疊一路長到 guard（未映射頁）→ SIGSEGV（Linux 語意；不再是固定下限的「堆疊溢位」錯誤）
   { name: 'infinite-recursion', code: [0xe8, 0xfb, 0xff, 0xff, 0xff], expectSig: 11 },

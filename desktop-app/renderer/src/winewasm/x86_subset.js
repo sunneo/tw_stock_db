@@ -371,6 +371,11 @@
           const mo = modrm(32);
           return { op: 'gx', k: 'movx16', signed: b2 === 0xbf, d: mo.reg, src: mo.rm };
         }
+        if (b2 === 0xae) {   // 群組 15：fxsave／fxrstor（記憶體）；mod=3 的 lfence／mfence／sfence 在單一執行緒模型下為 nop
+          const mo = modrm(32);
+          if (mo.mod !== 3 && (mo.reg === 0 || mo.reg === 1)) return { op: 'x87state', save: mo.reg === 0, mem: mo.rm };
+          return { op: 'nop' };
+        }
         fail('unsupported opcode 0x0f ' + hex(b2));
       }
       unsupported(b);
@@ -1061,6 +1066,7 @@
         case 'nop': return next;
         case 'hlt': throw new GuestFault('hlt executed at eip ' + hex(eip));
         case 'gx': return this.stepGx(ins, eip, next);
+        case 'x87state': return X87.fxState(this, ins, next);
         case 'x87': return X87.execX87(this, ins, next, (msg) => new GuestSignal(SIG_FPE, 1, eip >>> 0, msg + ' at eip ' + hex(eip)), (msg) => {
           const dvv = this.dv, bytes = []; for (let i = 0; i < 8 && eip + i < dvv.byteLength; i++) bytes.push(hex2(dvv.getUint8(eip + i)));
           throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
