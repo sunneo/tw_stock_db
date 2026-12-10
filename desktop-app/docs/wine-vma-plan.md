@@ -85,3 +85,24 @@
 - 瀏覽器內 4 GiB Memory 的實際上限與 rss（未量測）。
 - IndexedDB 換入延遲（未量測），決定 B 的可行性。
 - 與 `memBytes` 相依的 JIT 界線（`nullGuard`、`checkAddr`）在新語意下的正確性，需以 `strdiv_diff_test` 等既有差異測試回歸。
+
+## 步驟 A 實作記錄（4 GiB 位址空間）
+
+**語意變更（必須明示）**
+
+- 客體位址空間 = 線性記憶體 = 4 GiB（`runElf` 預設 `addrSpace`）。mmap 區段上限 `TASK_SIZE` = 0xC0000000（同 Linux i386 的 3 GiB）；匿名 mmap 由高往低（top-down）配置，第一頁落在 0xBFFFF000。
+- `memBytes`（預設 8 MiB，動態程式 32 MiB）改為**提交上限**：可寫入（prot≠0）的映射總量超過它，`mmap` 回 `ENOMEM`；PROT_NONE 保留（例如 Wine 的 preloader 保留）不計入。檢查在 `MAP_FIXED` 切割之前做。
+- **未映射但位於位址空間內的存取不再 SIGSEGV。** 記憶體檢查只看範圍（不看映射），JIT 的每次存取檢查映射成本太高。因此 `gdyn-sig-fault`（0x40000000）與 `gdyn-sig-jitfault`（0xfffff3d4）在 `samples/cases_glibc_dyn.json` 標記 `knownDivergence`，由 `samples_glibc_dyn_test.js` 略過並列出原因。`gdyn-sig-null`（前 4 KiB）仍 SIGSEGV。
+- `mprotect` 仍不改變權限（只做範圍與對齊檢查）。
+
+**已驗證**
+
+- `addrspace_test.js`：0x90000000 讀寫、interp 與 jit 相同。
+- `vma_diff_test.js`：20 個 mmap2／munmap／mprotect 操作的結果類別與 WSL 原生相同。
+- 其餘 winewasm 回歸（見各測試檔）通過。
+
+**未完成**
+
+- 終端機設定說明（`memBytes` 語意）尚未寫入。
+- `c0000017`（ntdll 載入失敗）是否消失尚未重測（需要 hello 的 rootfs 執行）。
+- 映射級的未映射存取檢查（若要恢復 SIGSEGV 語意）未實作。

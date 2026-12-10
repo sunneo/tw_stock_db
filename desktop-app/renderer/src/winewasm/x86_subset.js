@@ -588,8 +588,10 @@
 
     checkAddr(a) {
       // 位址 0 起的第一頁不屬於客體（空指標）：與 JIT 的 nullGuard 相同，回 SIGSEGV
-      if (a >= this.cacheBase - 3 || a < 0 || (a >>> 0) < 4096) throw new GuestSignal(SIG_SEGV, 1, a >>> 0, 'guest address ' + hex(a) + ' outside guest RAM');
-      return a;
+      // 位址以無號 32 位元看待（4 GiB 位址空間的上半部 ≥ 2 GiB 時，有號相加的結果為負，仍是合法位址）
+      const u = a >>> 0;
+      if (u >= this.cacheBase - 3 || u < 4096) throw new GuestSignal(SIG_SEGV, 1, u, 'guest address ' + hex(u) + ' outside guest RAM');
+      return u;
     }
 
     push32(v) {
@@ -1090,8 +1092,18 @@
 
     // 把 wasm 的 trap／越界轉成明確的客體錯誤（附近的 eip）。其他錯誤原樣丟出。
     // 行程 fork：把父 CPU 的整個記憶體（含狀態區）複製過來；返回快取裡的表索引屬於父 CPU 的函式表，要清空。
-    forkFrom(parent) {
-      new Uint8Array(this.buf).set(new Uint8Array(parent.buf));
+    // ranges（可選）：只複製父行程有用到的 [s, e) 區段（4 GiB 位址空間時不能整段複製）。
+    // 子行程的記憶體是新配置的（全零），未列出的區段因此與父行程的全零一致。
+    forkFrom(parent, ranges) {
+      if (!ranges) {
+        new Uint8Array(this.buf).set(new Uint8Array(parent.buf));
+      } else {
+        const src = new Uint8Array(parent.buf), dst = new Uint8Array(this.buf);
+        for (const [s, e] of ranges) {
+          const lo = Math.max(0, s >>> 0), hi = Math.min(e, parent.memBytes);
+          if (hi > lo) dst.set(src.subarray(lo, hi), lo);
+        }
+      }
       for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
     mapError(e, eip) {

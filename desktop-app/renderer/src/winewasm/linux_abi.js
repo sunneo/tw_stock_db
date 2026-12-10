@@ -67,6 +67,9 @@
   const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段（靜態程式）
   // 動態連結（G2）：ld.so＋libc.so 要更大的 mmap 區段與客體記憶體（見 runProgram）
   const DYN_MEM = 32 << 20, DYN_MMAP_CAP = 16 << 20;
+  // 4 GiB 位址空間（步驟 A）：客體線性記憶體即位址空間；mmap 區段到 TASK_SIZE（3 GiB，同 Linux i386）為止。
+  // memBytes（或預設 8 MiB／32 MiB）改為「提交上限」：可寫入的匿名映射總量超過它就 ENOMEM（PROT_NONE 保留不計）。
+  const ADDR_SPACE = 4 * 1024 * 1024 * 1024, TASK_SIZE = 0xc0000000;   // 注意：4 << 30 在 JS 會溢位成 0
   // ET_DYN（PIE）主程式的載入基底：和 ET_EXEC 同一段 [0x10000, …)，不放在 NULL 頁。
   // 基底 0 時 AT_PHDR＝0x34、主程式映像在 0 起，ld.so 的 dynamic 段掃描會崩潰（G4 里程碑 4 的現象）。
   const ET_DYN_BASE = 0x10000;
@@ -208,7 +211,7 @@
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
-      fds: new Map(), inos: new Map(), mmapCap, vma: new VmaTable(MMAP_BASE, MMAP_BASE + mmapCap), sleptMs: 0, sleeps: [],
+      fds: new Map(), inos: new Map(), mmapCap, commitLimit: opts.commitLimit || Infinity, vma: new VmaTable(MMAP_BASE, MMAP_BASE + mmapCap), sleptMs: 0, sleeps: [],
       // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
@@ -1061,7 +1064,7 @@
     // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
     // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
     // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
-    const mmapAlloc = (cpu, len, flags, fd, addr, off) => {
+    const mmapAlloc = (cpu, len, flags, fd, addr, off, prot = 3) => {
       if (len <= 0) return -E.INVAL;
       const n = Math.ceil(len / PAGE);
       const isAnon = (flags & 0x20) !== 0;
@@ -1074,8 +1077,12 @@
       let a;
       const MAP_FIXED_NOREPLACE = 0x100000;
       const vma = state.vma;
+      // 提交上限（memBytes）：可寫入（prot≠0）的映射總量不得超過；PROT_NONE 保留不計。檢查在任何切割之前做。
+      const nc = (prot & 7) === 0;
+      const committedAfter = (replacedLo, replacedHi) => vma.committedBytes() - (replacedHi > replacedLo ? vma.committedIn(replacedLo, replacedHi) : 0) + (nc ? 0 : n * PAGE);
       if (flags & 0x10) {                                // MAP_FIXED：覆蓋既有區間（切割）
         if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + n * PAGE > MMAP_BASE + state.mmapCap) return -E.NOMEM;
+        if (committedAfter(addr, addr + n * PAGE) > state.commitLimit) return -E.NOMEM;
         vma.unmap(addr, addr + n * PAGE);
         a = addr >>> 0;
       } else {
@@ -1086,11 +1093,12 @@
         if (hintOk) a = addr >>> 0;
         else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;   // 只有真的與既有區間重疊（或超出範圍）才拒絕
         else {
+          if (committedAfter(0, 0) > state.commitLimit) return -E.NOMEM;
           a = vma.findTopDown(n * PAGE);
           if (a < 0) return -E.NOMEM;
         }
       }
-      vma.insert(a, a + n * PAGE);
+      vma.insert(a, a + n * PAGE, nc);
       const view = guestView(cpu, a, n * PAGE);
       view.fill(0);
       if (f) {
@@ -1821,13 +1829,13 @@
           break;
         }
         case SYS.mmap2:   // ebx=addr ecx=len esi=flags edi=fd ebp=pgoff（頁為單位）
-          ret = mmapAlloc(cpu, a2 >>> 0, S[6], S[7], a1 >>> 0, (S[5] >>> 0) * PAGE);
+          ret = mmapAlloc(cpu, a2 >>> 0, S[6], S[7], a1 >>> 0, (S[5] >>> 0) * PAGE, S[2] | 0);
           break;
         case SYS.mmap: {   // 舊式：ebx 指向 6 個 u32：addr, len, prot, flags, fd, offset（位元組）
           const v = guestView(cpu, a1 >>> 0, 24);
           if (!v) { ret = -E.FAULT; break; }
           const d = new DataView(v.buffer, v.byteOffset, 24);
-          ret = mmapAlloc(cpu, d.getUint32(4, true), d.getUint32(12, true), d.getInt32(16, true), d.getUint32(0, true), d.getUint32(20, true));
+          ret = mmapAlloc(cpu, d.getUint32(4, true), d.getUint32(12, true), d.getInt32(16, true), d.getUint32(0, true), d.getUint32(20, true), d.getUint32(8, true));
           break;
         }
         case 180: {   // pread64(fd, buf, count, offset_lo=esi, offset_hi=edi)：不動檔案位置
@@ -2331,7 +2339,7 @@
     const envAddrs = envp.map(putStr);
     const auxFlat = [].concat(...(aux || []).map((pr) => [pr[0], pr[1]]), [25, randomAddr]);   // AT_RANDOM＝25
     const words = [argv.length].concat(argAddrs, [0], envAddrs, [0], auxFlat, [0, 0]);   // argc, argv…, NULL, envp…, NULL, aux…, AT_NULL(0,0)
-    p = (p - words.length * 4) & ~15;
+    p = ((p - words.length * 4) & ~15) >>> 0;   // 無號：堆疊在 2 GiB 以上時不得變成負數
     if (p < cpu.stackFloor + 0x1000) throw new Error('initial stack does not fit in guest RAM');
     for (let i = 0; i < words.length; i++) cpu.dv.setUint32(p + i * 4, words[i] >>> 0, true);
     return p;
@@ -2384,11 +2392,12 @@
     // 有 PT_INTERP 的程式是動態連結：要更大的客體記憶體與 mmap 區段（放 ld.so＋libc.so）。
     let dynamic = false;
     try { dynamic = elfInterp(bytes) !== null; } catch (e) { dynamic = false; }   // 錯誤的表頭由下面的 loadElf 報告
-    const memBytes = opts.memBytes || (dynamic ? DYN_MEM : MEM_DEFAULT);
-    const mmapCap = opts.mmapCap || (dynamic ? DYN_MMAP_CAP : MMAP_CAP);
+    const addrSpace = opts.addrSpace || ADDR_SPACE;
+    const commitLimit = opts.memBytes || (dynamic ? DYN_MEM : MEM_DEFAULT);
+    const mmapCap = opts.mmapCap || (TASK_SIZE - MMAP_BASE);
     // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
-      memBytes, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
+      memBytes: addrSpace, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
     // 行程表（G3-4）：每個行程有自己的 CPU（記憶體）與 abi 狀態；虛擬時間、stdin、AF_UNIX 名稱登錄表在它們之間共用。
@@ -2408,13 +2417,21 @@
       exec: (image, argv, envp) => execProc(p, image, argv, envp),
     });
     const mkAbi = (p) => createInt80({ sink, stdinShared: sharedIn, fs: opts.fs, cwd: opts.cwd, clock: opts.clock, mmapCap, vt, exe: p.exe,
-      pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames, fileLocks });
+      pid: p.pid, ppid: p.parent ? p.parent.pid : 1, host: mkHost(p), unixNames, fileLocks, commitLimit });
+    // 父行程用到的記憶體區段：低段（ELF＋brk）、VMA 區間（mmap）、堆疊（esp 以下 1 MiB 到快取區）。
+    const usedRanges = (proc) => {
+      const stt = proc.abi.state, cpu = proc.cpu, R = [[0x10000, Math.max(0x10000, (stt.brk || 0) >>> 0) + PAGE]];
+      for (const v of stt.vma.iv) R.push([v.s, v.e]);
+      const esp = cpu.S[4] >>> 0;
+      R.push([Math.max(0, esp - (1 << 20)), cpu.cacheBase + 0x1000]);
+      return R;
+    };
     const forkChild = (parent, st) => {
       const pid = nextPid++;
       const child = { pid, parent, exe: parent.exe, zombie: false, reaped: false, cpu: null, abi: null, eip: 0, status: 0, exitCode: null, killedBy: 0 };
       child.abi = mkAbi(child);
       child.cpu = new X86(Object.assign({}, cpuOpts, { onInt: child.abi.onInt, onSignal: child.abi.onSignal }));
-      child.cpu.forkFrom(parent.cpu);
+      child.cpu.forkFrom(parent.cpu, usedRanges(parent));
       child.eip = child.abi.installFork(child.cpu, st);
       if (st.vfork) {   // vfork：父行程暫停到子行程 exec 或結束；堆疊窗口在那時寫回（見 releaseVfork）
         const hi = (parent.cpu.cacheBase - STACK_TOP_GAP) >>> 0;
@@ -2506,7 +2523,7 @@
     const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
     let slices = 0, rr = 0;
     try {
-      if (memBytes < MMAP_BASE + mmapCap + 0x20000) throw new Error('memBytes ' + memBytes + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
+      if (addrSpace < MMAP_BASE + mmapCap + 0x20000) throw new Error('address space ' + addrSpace + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
       root.abi = mkAbi(root);
       root.cpu = new X86(Object.assign({}, cpuOpts, { onInt: root.abi.onInt, onSignal: root.abi.onSignal }));
       procs.push(root);

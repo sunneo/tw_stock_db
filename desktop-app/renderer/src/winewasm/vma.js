@@ -14,6 +14,9 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  // 同一區間的殘段（保留 nc 旗標）。
+  function piece(v, s, e) { return v.nc ? { s, e, nc: true } : { s, e }; }
+
   class VmaTable {
     // lo／hi：可配置的位址範圍（半開）。所有區間都落在此範圍內。
     constructor(lo, hi) {
@@ -46,12 +49,13 @@
     }
 
     // 插入區間（呼叫者需先確認不重疊，或先 unmap）。
-    insert(s, e) {
+    // nc（noCommit）：PROT_NONE 保留；不計入提交量（只有 nc 為假的區間才佔提交上限）。
+    insert(s, e, nc) {
       if (!(e > s)) return;
       const iv = this.iv;
       let lo = 0, hi = iv.length;
       while (lo < hi) { const mid = (lo + hi) >>> 1; if (iv[mid].s < s) lo = mid + 1; else hi = mid; }
-      iv.splice(lo, 0, { s, e });
+      iv.splice(lo, 0, nc ? { s, e, nc: true } : { s, e });
     }
 
     // 移除 [s, e) 範圍內的所有佔用（切割與者：左右殘段保留）。
@@ -60,8 +64,8 @@
       const out = [];
       for (const v of this.iv) {
         if (v.e <= s || v.s >= e) { out.push(v); continue; }      // 無交集
-        if (v.s < s) out.push({ s: v.s, e: s });                  // 左殘段
-        if (v.e > e) out.push({ s: e, e: v.e });                  // 右殘段
+        if (v.s < s) out.push(piece(v, v.s, s));                  // 左殘段
+        if (v.e > e) out.push(piece(v, e, v.e));                  // 右殘段
       }
       this.iv = out;
     }
@@ -83,7 +87,21 @@
       return pos >= e;
     }
 
-    // 目前佔用的總位元組數（簿記用：提交量的上界）。
+    // [s,e) 內已提交的位元組數（與 committedBytes 同口徑）。
+    committedIn(s, e) {
+      let n = 0;
+      for (const v of this.iv) if (!v.nc && v.e > s && v.s < e) n += Math.min(v.e, e) - Math.max(v.s, s);
+      return n;
+    }
+
+    // 已提交的位元組數（不含 PROT_NONE 保留）：mmap 的提交上限依此判斷。
+    committedBytes() {
+      let n = 0;
+      for (const v of this.iv) if (!v.nc) n += v.e - v.s;
+      return n;
+    }
+
+    // 目前佔用的總位元組數（簿記用）。
     usedBytes() {
       let n = 0;
       for (const v of this.iv) n += v.e - v.s;
@@ -92,7 +110,7 @@
 
     clone() {
       const t = new VmaTable(this.lo, this.hi);
-      t.iv = this.iv.map((v) => ({ s: v.s, e: v.e }));
+      t.iv = this.iv.map((v) => piece(v, v.s, v.e));
       return t;
     }
 
