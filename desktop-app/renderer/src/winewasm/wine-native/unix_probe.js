@@ -127,6 +127,21 @@ async function main() {
   setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
   patchLog.push({ file: 'sysroot/kernel/asm/unistd_32.h', why: '核心建置產物：由 arch/x86/entry/syscalls/syscall_32.tbl 產生（' + nr.length + ' 個 __NR_ 定義）' });
   patchLog.push({ file: 'sysroot/kernel/asm/*', why:'核心建置時產生的 asm/X.h 包裝（#include <asm-generic/X.h>）：原始碼樹未含產生結果，依 generic-y 規則產生 ' + wrappers + ' 個' });
+  // OFFS=1：量測 wasm32 版的結構佈局（同一 sysroot 與 clang），讀回 offs.c 中 export 的數值（見 PLAN §17）
+  if (process.env.OFFS) {
+    const { runLLVM } = await import(pathToFileURL(BUNDLE).href);
+    const src = fs.readFileSync(path.join(HERE, 'offs.c'));
+    setPath(files, 'wine/offs/offs.c', src);
+    const sb = (c) => { if (c && typeof c === 'object') process.stderr.write(Buffer.from(Object.values(c)).toString('utf8')); };
+    const oo = await runClang(['clang', '--target=wasm32', '-c', '-o', 'offs.o', '-D__i386__', '-D_FILE_OFFSET_BITS=64', '-D_TIME_BITS=64', '-D_GNU_SOURCE',
+      '-Iwine/server', '-Iwine/include', '-Iwine/build/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel', '-w', 'wine/offs/offs.c'], files, { stderr: sb, stdout: sb });
+    const lk = await runLLVM(['wasm-ld', '--no-entry', '--export-all', '--allow-undefined', 'offs.o', '-o', 'offs.wasm'], { 'offs.o': oo['offs.o'] }, { stderr: sb, stdout: sb });
+    const { instance } = await WebAssembly.instantiate(lk['offs.wasm'], {});
+    const out = {};
+    for (const [k, v] of Object.entries(instance.exports)) if (typeof v === 'function' && v.length === 0) out[k] = v();
+    process.stdout.write(JSON.stringify(out, null, 1) + '\n');
+    return;
+  }
   // WSRV=1：建置 wineserver 獨立模組（B3）：wsrv_entry.c（unity 包含 request.c）＋ server/*.c（不含 request.o），連結為 wsrv.wasm
   if (process.env.WSRV) {
     const { runLLVM } = await import(pathToFileURL(BUNDLE).href);
@@ -153,7 +168,7 @@ async function main() {
     }
     const lt = [];
     const lk = (c) => { if (c && typeof c === 'object') lt.push(Buffer.from(Object.values(c)).toString('utf8')); };
-    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_call', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
+    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_call', '--export=wsrv_boot', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
     const m = new WebAssembly.Module(res['wsrv.wasm']);
     const imps = WebAssembly.Module.imports(m);
     fs.writeFileSync(path.join(os.tmpdir(), 'wsrv.wasm'), Buffer.from(res['wsrv.wasm']));
