@@ -143,6 +143,7 @@
       if (p.filesz > p.memsz) throw new Error('ELF: filesz larger than memsz');
       new Uint8Array(cpu.buf, a, p.memsz).fill(0);
       new Uint8Array(cpu.buf, a, p.filesz).set(u8.subarray(p.off, p.off + p.filesz));
+      cpu.setProt(a, a + p.memsz, 7);   // 頁權限：段以 RWX 映射（未依 p_flags 細分，見 PLAN）
       maxEnd = Math.max(maxEnd, a + p.memsz);
       if (h.phoff >= p.off && h.phoff < p.off + p.filesz) phAddr = a + (h.phoff - p.off);   // 程式表頭在記憶體中的位址（AT_PHDR）
     }
@@ -1099,6 +1100,7 @@
         }
       }
       vma.insert(a, a + n * PAGE, nc);
+      cpu.setProt(a, a + n * PAGE, prot & 7);   // 頁權限表
       const view = guestView(cpu, a, n * PAGE);
       view.fill(0);
       if (f) {
@@ -1107,9 +1109,10 @@
       }
       return a;
     };
-    const mmapFree = (addr, len) => {
+    const mmapFree = (cpu, addr, len) => {
       if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + state.mmapCap || len <= 0) return -E.INVAL;
       state.vma.unmap(addr, addr + Math.ceil(len / PAGE) * PAGE);
+      cpu.unmapProt(addr, addr + Math.ceil(len / PAGE) * PAGE);   // 頁權限：拆除後未映射
       return 0;
     };
 
@@ -1824,7 +1827,11 @@
         case SYS.getcwd: ret = sysGetcwd(cpu, a1 >>> 0, a2 >>> 0); break;
         case SYS.brk: {
           const addr = a1 >>> 0;
-          if (addr >= state.brkMin && addr <= state.brkMax) state.brk = addr;
+          if (addr >= state.brkMin && addr <= state.brkMax) {
+            const old = state.brk;
+            state.brk = addr;
+            if (cpu && addr > old) cpu.setProt(old, addr, 3); else if (cpu && addr < old) cpu.unmapProt(addr, old);   // 頁權限表
+          }
           ret = state.brk;
           break;
         }
@@ -1843,7 +1850,7 @@
           ret = sysPread(cpu, a1, a2 >>> 0, a3 >>> 0, off);
           break;
         }
-        case SYS.munmap: ret = mmapFree(a1 >>> 0, a2 >>> 0); break;
+        case SYS.munmap: ret = mmapFree(cpu, a1 >>> 0, a2 >>> 0); break;
         case SYS.gettimeofday: {
           const v = guestView(cpu, a1 >>> 0, 8);
           if (!v) { ret = -E.FAULT; break; }
@@ -2084,6 +2091,7 @@
           if (lo >= MMAP_BASE && end <= MMAP_BASE + state.mmapCap) {
             ret = state.vma.coveredFully(lo, end) ? 0 : -E.NOMEM;
           } else ret = 0;
+          if (ret === 0) cpu.setProt(lo, end, a3 & 7);   // 頁權限表：PROT_NONE 之後存取會 SIGSEGV（SEGV_ACCERR／MAPERR）
           break;
         }
         case SYS.set_robust_list: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
@@ -2422,6 +2430,7 @@
     const usedRanges = (proc) => {
       const stt = proc.abi.state, cpu = proc.cpu, R = [[0x10000, Math.max(0x10000, (stt.brk || 0) >>> 0) + PAGE]];
       for (const v of stt.vma.iv) R.push([v.s, v.e]);
+      R.push([cpu.protBase, cpu.memBytes]);   // 頁權限表（在客體記憶體的頂端）
       const esp = cpu.S[4] >>> 0;
       R.push([Math.max(0, esp - (1 << 20)), cpu.cacheBase + 0x1000]);
       return R;
@@ -2495,6 +2504,7 @@
         abi.state.modules.push({ name: 'interp:' + loaded.interp, base: interpBase, lo: (interpBase + span.minV) >>> 0, hi: (interpBase + span.minV + span.bytes) >>> 0 });
       }
       cpu.S.fill(0);
+      cpu.setProt(cpu.stackFloor, cpu.cacheBase, 3);   // 頁權限：堆疊區讀寫
       cpu.S[19] = cpu.stackFloor;
       // 輔助向量（glibc 要讀）：程式表頭位址與格式、頁面大小、直譯器基底（AT_BASE）、程式入口、時脈、安全模式（否）、uid／gid 等。
       const aux = [[3, loaded.phdr], [4, loaded.phent], [5, loaded.phnum], [6, PAGE], [7, interpBase], [9, loaded.entry], [8, 0],
@@ -2511,6 +2521,7 @@
     const execProc = (p, image, argv, envp) => {
       try { parseElfHeader(image); } catch (e) { return -E.NOEXEC; }
       const cpu2 = new X86(Object.assign({}, cpuOpts, { onInt: p.abi.onInt, onSignal: p.abi.onSignal }));
+      cpu2.unmapProt(0, cpu2.cacheBase);   // 頁權限：新映像由 loadImage 重新映射
       p.abi.execPrepare();
       const entry = loadImage(cpu2, p.abi, image, argv, envp);
       releaseVfork(p);   // vfork 子行程 exec 成功：父行程的堆疊窗口在舊記憶體被丟掉前寫回
@@ -2526,6 +2537,7 @@
       if (addrSpace < MMAP_BASE + mmapCap + 0x20000) throw new Error('address space ' + addrSpace + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
       root.abi = mkAbi(root);
       root.cpu = new X86(Object.assign({}, cpuOpts, { onInt: root.abi.onInt, onSignal: root.abi.onSignal }));
+      root.cpu.unmapProt(0, root.cpu.cacheBase);   // 頁權限：先全部未映射
       procs.push(root);
       root.eip = loadImage(root.cpu, root.abi, bytes, [opts.argv0 || 'prog'].concat((opts.args || []).map(String)), (opts.env || []).map(String));
       const cpu = root.cpu, abi = root.abi;

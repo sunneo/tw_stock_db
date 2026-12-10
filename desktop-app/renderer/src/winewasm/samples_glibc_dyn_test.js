@@ -42,7 +42,6 @@ function memFs() {
 
 let ok = 0;
 for (const c of cases) {
-  if (c.knownDivergence) { console.log('skip ' + c.name + ': ' + c.knownDivergence); continue; }   // 已知的語意差異（見 PLAN），不計入「與原生相同」
   const elf = fs.readFileSync(path.join(SAMPLES, c.prog + '.elf'));
   const expOut = fs.readFileSync(path.join(SAMPLES, 'expected', c.name + '.out'));
   const expCode = parseInt(fs.readFileSync(path.join(SAMPLES, 'expected', c.name + '.code'), 'utf8'), 10);

@@ -194,15 +194,29 @@
     // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
     // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
     // 界線與直譯器的 checkAddr 相同：位址 < 4096，或最後一個位元組 ≥ cacheAddr−3 都越界（sz＝存取寬度，位元組）。
-    const nullGuard = (sz = 4) => {
+    // 記憶體守衛：位址範圍（null 頁、狀態區／快取區之下）＋頁權限表（每頁一個位元組：bit0 讀、bit1 寫、bit2 執行；0＝未映射）。
+    // need：1 讀、2 寫、3 讀寫。跨頁存取另檢查末位元組所在頁。失敗：呼叫 env.fault(addr, need) 記下精確位址與需求，再 unreachable。
+    const nullGuard = (sz = 4, need = 1) => {
       const LIMG = (o.cacheAddr | 0) - 2 - sz;
+      const PB = o.protAddr | 0;
       emit(op.local_set(T2));
-      emit(op.i32_const(0x7fffffff));
-      emit(op.local_get(T2));
       emit(op.local_get(T2)); emit(op.i32_const(4096)); emit(op.i32_lt_u);
       emit(op.local_get(T2)); emit(op.i32_const(LIMG)); emit(op.i32_ge_u);
       emit(op.i32_or);
-      emit(op.select);
+      emit(op.local_get(T2)); emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
+      emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_const(need)); emit(op.i32_ne);
+      emit(op.i32_or);
+      if (sz > 1) {
+        emit(op.local_get(T2)); emit(op.i32_const(sz - 1)); emit(op.i32_add); emit(op.i32_const(12)); emit(op.i32_shr_u);
+        emit(op.i32_const(PB)); emit(op.i32_add); emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and);
+        emit(op.i32_const(need)); emit(op.i32_ne);
+        emit(op.i32_or);
+      }
+      emit(op.if_void);
+      emit(op.local_get(T2)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop);
+      emit(op.unreachable);
+      emit(op.end);
+      emit(op.local_get(T2));
     };
     const S = o.stateAddr;
     const chain = !!o.chain;
@@ -343,7 +357,7 @@
           emit(op.i32_const(255)); emit(op.i32_and);
           return;
         case 'i': emit(op.i32_const(size === 8 ? (o2.v & 0xff) : o2.v)); return;
-        case 'm': addrEmit(o2); nullGuard(size === 8 ? 1 : 4); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
+        case 'm': addrEmit(o2); nullGuard(size === 8 ? 1 : 4, 1); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
         default: throw new Error('translate: bad operand ' + o2.k);
       }
     };
@@ -361,7 +375,7 @@
           return;
         }
         case 'm':
-          addrEmit(o2); nullGuard(size === 8 ? 1 : 4); memWrite = true; valueFn();
+          addrEmit(o2); nullGuard(size === 8 ? 1 : 4, 2); memWrite = true; valueFn();
           emit(size === 8 ? op.i32_store8(0) : op.i32_store(0));
           return;
         default: throw new Error('translate: bad destination ' + o2.k);
@@ -642,7 +656,7 @@
       switch (o2.k) {
         case 'r': emit(op.local_get(o2.r)); emit(op.i32_const(0xffff)); emit(op.i32_and); return;
         case 'i': emit(op.i32_const(o2.v & 0xffff)); return;
-        case 'm': addrEmit(o2); nullGuard(2); emit(op.i32_load16_u(0)); return;
+        case 'm': addrEmit(o2); nullGuard(2, 1); emit(op.i32_load16_u(0)); return;
         default: throw new Error('translate: 16-bit bad operand ' + o2.k);
       }
     };
@@ -654,7 +668,7 @@
           emit(op.local_set(o2.r));
           return;
         case 'm':
-          addrEmit(o2); nullGuard(2); memWrite = true; valueFn(); emit(op.i32_store16(0));
+          addrEmit(o2); nullGuard(2, 2); memWrite = true; valueFn(); emit(op.i32_store16(0));
           return;
         default: throw new Error('translate: 16-bit bad destination ' + o2.k);
       }
@@ -793,12 +807,12 @@
       memWrite = true;
       const body = () => {
         if (ins.kind === 'movs') {
-          emit(op.local_get(7));
-          emit(op.local_get(6)); emit(sz === 1 ? op.i32_load8_u(0) : sz === 2 ? op.i32_load16_u(0) : op.i32_load(0));
+          emit(op.local_get(7)); nullGuard(sz, 2);
+          emit(op.local_get(6)); nullGuard(sz, 1); emit(sz === 1 ? op.i32_load8_u(0) : sz === 2 ? op.i32_load16_u(0) : op.i32_load(0));
           emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
           emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6));
         } else {
-          emit(op.local_get(7)); emit(op.local_get(0));
+          emit(op.local_get(7)); nullGuard(sz, 2); emit(op.local_get(0));
           emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
         }
         emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
@@ -862,7 +876,7 @@
     };
     // cmpxchg8b m64：比較 EDX:EAX 與記憶體的 64 位元；相等 → 記憶體＝ECX:EBX、ZF＝1；不等 → EDX:EAX＝記憶體、ZF＝0（旗標為直譯器的常數結果）。
     const cmpxchg8bGx = (ins) => {
-      addrEmit(ins.dst); nullGuard(8); emit(op.local_set(T2));
+      addrEmit(ins.dst); nullGuard(8, 3); emit(op.local_set(T2));
       emit(op.local_get(T2)); emit(op.i32_load(0)); emit(op.local_set(A));
       emit(op.local_get(T2)); emit(op.i32_load(4)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(0)); emit(op.i32_eq);
@@ -940,7 +954,7 @@
         case 'push':
           loadOp(ins.src, 32); emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
-          emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(0));
+          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           return;
         case 'pushf': {
           // EFLAGS＝0x202 | CF | PF<<2 | ZF<<6 | SF<<7 | OF<<11（與直譯器相同）
@@ -949,7 +963,7 @@
           bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11);
           emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
-          emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(0));
+          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           memWrite = true;
           return;
         }
@@ -997,10 +1011,10 @@
         case 'movi': emit(op.i32_const(ins.imm)); emit(op.local_set(ins.d)); return;
         case 'movrr': emit(op.local_get(ins.s)); emit(op.local_set(ins.d)); return;
         case 'load': emit(op.local_get(ins.base)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
-        case 'store': emit(op.local_get(ins.base)); nullGuard(); memWrite = true; emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
+        case 'store': emit(op.local_get(ins.base)); nullGuard(4, 2); memWrite = true; emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
         case 'push':
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
-          emit(op.local_get(ESP)); emit(op.local_get(ins.s)); emit(op.i32_store(0));
+          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(ins.s)); emit(op.i32_store(0));
           return;
         case 'pop':
           emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));
@@ -1053,7 +1067,7 @@
       hasEsc = true; memWrite = true;   // 直譯器可能寫記憶體，且有副作用：不能從進入點重跑
       escRecs.push({ eip: ins.eip, desc: describeIns(ins), reason: String(reason || 'end ' + ins.op) });
       writeBackRegs();
-      emit(op.i32_const(ins.eip)); emit(op.i32_const((ins.eip + ins.len) >>> 0)); emit(op.call(0)); emit(op.drop);
+      emit(op.i32_const(ins.eip)); emit(op.i32_const((ins.eip + ins.len) >>> 0)); emit(op.call(1)); emit(op.drop);
       reloadRegs();
     };
     // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
@@ -1102,7 +1116,7 @@
             return;
           case 'call':
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
-            emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
+            emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
             emit(op.br(1));
             return;
@@ -1115,7 +1129,7 @@
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));   // 先讀目標（暫存器或記憶體可能就是 esp）
             emit(op.local_set(NEXT));
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
-            emit(op.local_get(ESP)); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
+            emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.local_get(NEXT)); emit(op.local_set(CUR));
             emit(op.br(1));
             return;
@@ -1201,7 +1215,7 @@
       const chain = !!cpu.table;
       const escRecs = [];
       const bytes = translate(blocks, eip, {
-        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase,
+        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase,
         shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
         escRecs,
@@ -1214,6 +1228,7 @@
       if (chain) env.tbl = cpu.table;
       // 直譯器逃脫：執行 eip 那一條指令（與直譯器完全相同的語意），回傳下一個 eip；必須等於順序的下一條（fall）。
       // cpu.escFault 記下出錯的 eip：若直譯器丟出例外（例如客體錯誤），執行迴圈用它當精確的出錯位置。
+      env.fault = (addr, need) => { cpu.jitFault = { addr: addr >>> 0, need: need | 0 }; return 0; };   // 守衛失敗的精確位址（見 mapError）
       env.esc = (eip, fall) => {
         cpu.escFault = eip >>> 0;
         const rec = cpu.escInfo && cpu.escInfo.get(eip >>> 0);

@@ -97,9 +97,8 @@
     const body = opts.body;
 
     // 型別 0：() -> i32（blk）；型別 1：(i32, i32) -> i32（escape：直譯器執行一條指令，回傳下一個 eip）
-    const typeSec = opts.escape
-      ? section(0x01, [0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f])
-      : section(0x01, [0x01, 0x60, 0x00, 0x01, 0x7f]);
+    // 型別：0 ＝ () -> i32（blk）；1 ＝ (i32, i32) -> i32（env.esc 與 env.fault 共用）
+    const typeSec = section(0x01, [0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f]);
     // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）；
     // 若 opts.escape，再匯入 env.esc（函式，索引 0；此時 blk 的函式索引是 1）
     // 共享記憶體（opts.shared）：限制旗標 0x03（有上限，且是 shared），上限 = 下限
@@ -111,13 +110,16 @@
       imports.push(...str('env'), ...str('tbl'), 0x01, 0x70, 0x00, ...uleb(opts.tableMin >>> 0));
       nImports++;
     }
+    // 函式匯入（順序即函式索引）：0 ＝ env.fault（每個區塊都有；記憶體檢查失敗時回報位址與需求）；1 ＝ env.esc（opts.escape）。
+    imports.push(...str('env'), ...str('fault'), 0x00, ...uleb(1));
+    nImports++;
     if (opts.escape) {
       imports.push(...str('env'), ...str('esc'), 0x00, ...uleb(1));
       nImports++;
     }
     const importSec = section(0x02, uleb(nImports).concat(imports));
     const funcSec = section(0x03, [0x01, 0x00]);
-    const blkIdx = opts.escape ? 1 : 0;
+    const blkIdx = opts.escape ? 2 : 1;   // 函式匯入之後才是 blk
     const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(blkIdx)));
 
     const locals = nLocals > 0 ? [0x01].concat(uleb(nLocals), [0x7f]) : [0x00];

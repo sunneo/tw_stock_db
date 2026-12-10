@@ -61,6 +61,9 @@
     constructor(sig, code, addr, msg) { super(msg); this.sig = sig; this.code = code; this.addr = addr; }
   }
   const SIG_ILL = 4, SIG_FPE = 8, SIG_SEGV = 11;
+  const PROT_PAGE = 4096, NEED_R = 1, NEED_W = 2, NEED_X = 4;   // 存取需求位元（與 PROT_READ／WRITE／EXEC 同值）
+  const PROT_MAPPED = 8;   // 頁權限表的「已映射」位元：區分 SEGV_MAPERR（未映射）與 SEGV_ACCERR（映射了但權限不符，例如 PROT_NONE）
+  const SEGV_MAPERR = 1, SEGV_ACCERR = 2;
 
   function hex(n) { return '0x' + (n >>> 0).toString(16); }
   function hex2(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }
@@ -532,8 +535,14 @@
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
-      this.stateBase = memBytes - STATE_BYTES;
+      // 頁權限表：每 4 KiB 一個位元組（bit0 讀、bit1 寫、bit2 執行；0＝未映射）。放在記憶體最頂端（長度 memBytes/4096）。
+      // 客體位址不得進入 [cacheBase, memBytes)。
+      this.protBase = memBytes - memBytes / PROT_PAGE;
+      this.stateBase = this.protBase - STATE_BYTES;
       this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
+      this.prot = new Uint8Array(this.buf, this.protBase, memBytes / PROT_PAGE);
+      // 預設（裸 CPU）：客體 RAM 全部可讀寫執行，與舊的範圍檢查行為相同；linux_abi 會改成實際映射。
+      this.prot.fill(15, 0, Math.ceil(this.cacheBase / PROT_PAGE));
       this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
       this.S[19] = this.stackFloor;   // 狀態區 slot 19：堆疊下限（每個執行緒可以不同；JIT 也從這裡讀）
       this.jit = !!opts.jit;
@@ -586,13 +595,40 @@
       return ins;
     }
 
-    checkAddr(a) {
-      // 位址 0 起的第一頁不屬於客體（空指標）：與 JIT 的 nullGuard 相同，回 SIGSEGV
+    // 檢查一次存取的首位元組（多位元組存取由呼叫者再檢查末位元組：兩者涵蓋至多兩頁）。
+    // need：NEED_R（預設）、NEED_W、或 NEED_R|NEED_W。失敗：未映射（SEGV_MAPERR）或權限不符（SEGV_ACCERR）。
+    checkAddr(a, need = NEED_R) {
       // 位址以無號 32 位元看待（4 GiB 位址空間的上半部 ≥ 2 GiB 時，有號相加的結果為負，仍是合法位址）
       const u = a >>> 0;
-      if (u >= this.cacheBase - 3 || u < 4096) throw new GuestSignal(SIG_SEGV, 1, u, 'guest address ' + hex(u) + ' outside guest RAM');
+      if (u >= this.cacheBase - 3 || u < 4096) this.segvFault(u, need, 0);   // 空指標頁與快取區之外：永遠不可存取
+      const p = this.prot[u >>> 12];
+      if ((p & need) !== need) this.segvFault(u, need, p);
       return u;
     }
+    // 多位元組存取（n 位元組）：首位元組與末位元組都要檢查（跨頁時末位元組在另一頁）。
+    checkSpan(a, n, need = NEED_R) {
+      const u = this.checkAddr(a, need);
+      if (n > 1 && (u & 0xfff) + n - 1 > 0xfff) this.checkAddr(u + n - 1, need);
+      return u;
+    }
+    segvFault(u, need, p) { throw this.segvSignal(u, need, p); }
+    segvSignal(u, need, p) {
+      if (!(p & PROT_MAPPED)) return new GuestSignal(SIG_SEGV, SEGV_MAPERR, u, 'guest address ' + hex(u) + ' outside guest RAM (unmapped)');
+      return new GuestSignal(SIG_SEGV, SEGV_ACCERR, u, 'guest address ' + hex(u) + ' protection violation (prot ' + (p & 7) + ', need ' + need + ')');
+    }
+    // 頁權限：把 [lo, hi) 所覆蓋的頁設為已映射、權限 perms（1 讀、2 寫、4 執行；0＝PROT_NONE，映射了但不可存取）。
+    // 取消執行權限時，清掉所有已翻譯的區塊（串接的區塊不再逐一檢查，靠這裡保證不會執行到無執行權限的頁）。
+    setProt(lo, hi, perms) { this.setProtRange(lo, hi, (perms & 7) | PROT_MAPPED); }
+    // 取消映射：[lo, hi) 變成未映射（SEGV_MAPERR）。
+    unmapProt(lo, hi) { this.setProtRange(lo, hi, 0); }
+    setProtRange(lo, hi, v) {
+      const a = Math.floor((lo >>> 0) / PROT_PAGE), b = Math.min(Math.ceil((hi >>> 0) / PROT_PAGE), this.prot.length);
+      let dropX = false;
+      for (let i = a; i < b; i++) { if ((this.prot[i] & NEED_X) && !(v & NEED_X)) dropX = true; this.prot[i] = v; }
+      if (dropX && this.blocks) this.flushCache();
+    }
+    // 頁權限的值（未映射＝0；超出表範圍也是 0）。
+    protOf(addr) { const i = (addr >>> 0) >>> 12; return i < this.prot.length ? this.prot[i] : 0; }
 
     push32(v) {
       const S = this.S;
@@ -601,7 +637,7 @@
       if ((sp >>> 0) < floor) {
         throw new GuestFault('guest stack overflow: esp would be ' + hex(sp >>> 0) + ', below the stack floor ' + hex(floor) + ' (recursion too deep)');
       }
-      this.dv.setInt32(this.checkAddr(sp >>> 0), v, true);
+      this.dv.setInt32(this.checkSpan(sp >>> 0, 4, NEED_W), v, true);
       S[4] = sp;
     }
 
@@ -622,8 +658,8 @@
         case 'r8': return regByte(this.S, o.r);
         case 'i': return size === 8 ? (o.v & 0xff) : size === 16 ? (o.v & 0xffff) : o.v;
         case 'm': {
-          const a = this.checkAddr(this.eaOf(o));
-          if (size === 16) { this.checkAddr(a + 1); return this.dv.getUint16(a, true); }
+          const a = this.checkSpan(this.eaOf(o), size === 8 ? 1 : size === 16 ? 2 : 4, NEED_R);
+          if (size === 16) return this.dv.getUint16(a, true);
           return size === 8 ? this.dv.getUint8(a) : this.dv.getInt32(a, true);
         }
         default: throw new Error('bad operand kind ' + o.k);
@@ -638,8 +674,8 @@
           return;
         case 'r8': setRegByte(this.S, o.r, v); return;
         case 'm': {
-          const a = this.checkAddr(this.eaOf(o));
-          if (size === 16) { this.checkAddr(a + 1); this.dv.setUint16(a, v & 0xffff, true); return; }
+          const a = this.checkSpan(this.eaOf(o), size === 8 ? 1 : size === 16 ? 2 : 4, NEED_W);
+          if (size === 16) { this.dv.setUint16(a, v & 0xffff, true); return; }
           if (size === 8) this.dv.setUint8(a, v & 0xff); else this.dv.setInt32(a, v | 0, true);
           return;
         }
@@ -694,7 +730,7 @@
         case 'push': this.push32(this.readOp(ins.src, 32) | 0); return next;
         case 'pop': {
           const sp = S[4] >>> 0;
-          const v = this.dv.getInt32(this.checkAddr(sp), true);
+          const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           this.writeOp(ins.dst, 32, v);   // 目的地是 [esp+...] 時，位址在 esp 增加之後才算（x86 的規定）
           return next;
@@ -793,7 +829,7 @@
         case 'leave': {
           S[4] = S[5];
           const sp = S[4] >>> 0;
-          S[5] = this.dv.getInt32(this.checkAddr(sp), true);
+          S[5] = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           return next;
         }
@@ -811,7 +847,7 @@
         }
         case 'popf': {
           const sp = S[4] >>> 0;
-          const v = this.dv.getInt32(this.checkAddr(sp), true);
+          const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           S[10] = v & 1; S[18] = (v >> 2) & 1; S[8] = (v >> 6) & 1; S[9] = (v >> 7) & 1; S[11] = (v >> 11) & 1;
           return next;
@@ -840,7 +876,7 @@
         }
         case 'movseg': {
           if (ins.to) {   // mov sreg, r/m16：gs、fs 載入 set_thread_area 表項目的基底；ES、DS、SS 是扁平的，忽略
-            const v = ins.rm.k === 'r' ? (S[ins.rm.r] & 0xffff) : this.dv.getUint16(this.checkAddr(this.eaOf(ins.rm)), true);
+            const v = ins.rm.k === 'r' ? (S[ins.rm.r] & 0xffff) : this.dv.getUint16(this.checkSpan(this.eaOf(ins.rm), 2), true);
             const e = (v >> 3) - 6, base = (e >= 0 && e <= 2) ? S[SLOT_TLS0 + e] : 0;
             if (ins.seg === 5) { S[SLOT_GSSEL] = v; S[SLOT_GSBASE] = base; }
             else if (ins.seg === 4) { S[SLOT_FSSEL] = v; S[SLOT_FSBASE] = base; }
@@ -848,27 +884,28 @@
             const v = ins.seg === 5 ? S[SLOT_GSSEL] & 0xffff : ins.seg === 4 ? S[SLOT_FSSEL] & 0xffff : 0;
             // 暫存器目的地：32 位元運算元時高 16 位元補 0（glibc 的 TLS_GET_GS 用 movl %gs，會讀整個 32 位元）；66 前綴才合併低 16 位元
             if (ins.rm.k === 'r') S[ins.rm.r] = ins.o16 ? ((S[ins.rm.r] & ~0xffff) | v) : v;
-            else this.dv.setUint16(this.checkAddr(this.eaOf(ins.rm)), v, true);
+            else this.dv.setUint16(this.checkSpan(this.eaOf(ins.rm), 2, NEED_W), v, true);
           }
           return next;
         }
         case 'bt': {
           let bit, addr = -1, val;
+          const bneed = ins.kind === 'bt' ? NEED_R : (NEED_R | NEED_W);   // bts／btr／btc 會寫回
           if (ins.imm !== null) {
             bit = ins.imm;
           } else {
             const off = this.readOp(ins.src, 32) | 0;
             if (ins.dst.k === 'r') bit = off & 31;
             else {   // 記憶體位元字串：位元偏移可以超出運算元，位址要跟著移動（4 位元組為單位，算術右移）
-              const base = this.checkAddr(this.eaOf(ins.dst));
+              const base = this.checkAddr(this.eaOf(ins.dst), bneed);
               addr = base + ((off >> 5) << 2);
               bit = off & 31;
             }
           }
           if (addr < 0 && ins.dst.k === 'r') val = S[ins.dst.r];
           else {
-            if (addr < 0) addr = this.checkAddr(this.eaOf(ins.dst));
-            this.checkAddr(addr); this.checkAddr(addr + 3);
+            if (addr < 0) addr = this.checkAddr(this.eaOf(ins.dst), bneed);
+            this.checkAddr(addr, bneed); this.checkAddr(addr + 3, bneed);
             val = this.dv.getInt32(addr, true);
           }
           const cf = (val >>> bit) & 1;
@@ -908,8 +945,8 @@
           return next;
         }
         case 'cmpxchg8b': {
-          const a = this.checkAddr(this.eaOf(ins.dst));
-          this.checkAddr(a + 7);
+          const a = this.checkAddr(this.eaOf(ins.dst), NEED_R | NEED_W);
+          this.checkAddr(a + 7, NEED_R | NEED_W);
           const lo = this.dv.getUint32(a, true), hi = this.dv.getUint32(a + 4, true);
           if (lo === (S[0] >>> 0) && hi === (S[2] >>> 0)) {
             this.dv.setUint32(a, S[3] >>> 0, true); this.dv.setUint32(a + 4, S[1] >>> 0, true);
@@ -944,7 +981,7 @@
           return next;
         }
         case 'movx16': {
-          const v = ins.src.k === 'r' ? (S[ins.src.r] & 0xffff) : this.dv.getUint16(this.checkAddr(this.eaOf(ins.src)), true);
+          const v = ins.src.k === 'r' ? (S[ins.src.r] & 0xffff) : this.dv.getUint16(this.checkSpan(this.eaOf(ins.src), 2), true);
           S[ins.d] = ins.signed ? ((v << 16) >> 16) : v;
           return next;
         }
@@ -958,18 +995,18 @@
       const S = this.S, dv = this.dv;
       const sz = ins.size >> 3;
       const step = S[SLOT_DF] ? -sz : sz;
-      const chk = (a) => { a >>>= 0; this.checkAddr(a); this.checkAddr(a + sz - 1); return a; };
+      const chk = (a, need = NEED_R) => { a >>>= 0; this.checkAddr(a, need); this.checkAddr(a + sz - 1, need); return a; };
       const ld = (a) => (sz === 1 ? dv.getUint8(a) : sz === 2 ? dv.getUint16(a, true) : dv.getInt32(a, true));
       const st = (a, v) => { if (sz === 1) dv.setUint8(a, v & 0xff); else if (sz === 2) dv.setUint16(a, v & 0xffff, true); else dv.setInt32(a, v | 0, true); };
       const acc = () => (sz === 1 ? regByte(S, 0) : sz === 2 ? (S[0] & 0xffff) : S[0]);
       const once = () => {
         switch (ins.kind) {
           case 'movs': {
-            const v = ld(chk(S[6])); st(chk(S[7]), v);
+            const v = ld(chk(S[6])); st(chk(S[7], NEED_W), v);
             S[6] = (S[6] + step) | 0; S[7] = (S[7] + step) | 0;
             break;
           }
-          case 'stos': st(chk(S[7]), acc()); S[7] = (S[7] + step) | 0; break;
+          case 'stos': st(chk(S[7], NEED_W), acc()); S[7] = (S[7] + step) | 0; break;
           case 'lods': {
             const v = ld(chk(S[6]));
             if (sz === 1) setRegByte(S, 0, v); else if (sz === 2) S[0] = (S[0] & ~0xffff) | v; else S[0] = v | 0;
@@ -1007,6 +1044,7 @@
     // 直譯執行一條指令，回傳下一個 eip。
     step(eip) {
       const S = this.S;
+      { const p = this.prot[eip >>> 12] | 0; if (!(p & NEED_X)) this.segvFault(eip >>> 0, NEED_X, p); }   // 執行權限（未映射頁的 p＝0）
       const ins = this.decodeAt(eip);
       this.stats.interp++;
       const next = (eip + ins.len) >>> 0;
@@ -1019,12 +1057,12 @@
         case 'jmpi': return (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0;
         case 'movi': S[ins.d] = ins.imm; return next;
         case 'movrr': S[ins.d] = S[ins.s]; return next;
-        case 'load': S[ins.d] = this.dv.getInt32(this.checkAddr(S[ins.base] >>> 0), true); return next;
-        case 'store': this.dv.setInt32(this.checkAddr(S[ins.base] >>> 0), S[ins.s], true); return next;
+        case 'load': S[ins.d] = this.dv.getInt32(this.checkSpan(S[ins.base] >>> 0, 4), true); return next;
+        case 'store': this.dv.setInt32(this.checkSpan(S[ins.base] >>> 0, 4, NEED_W), S[ins.s], true); return next;
         case 'push': this.push32(S[ins.s]); return next;
         case 'pop': {
           const sp = S[4] >>> 0;
-          S[ins.d] = this.dv.getInt32(this.checkAddr(sp), true);
+          S[ins.d] = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           return next;
         }
@@ -1053,7 +1091,7 @@
         }
         case 'ret': {
           const sp = S[4] >>> 0;
-          const v = this.dv.getInt32(this.checkAddr(sp), true) >>> 0;
+          const v = this.dv.getInt32(this.checkSpan(sp, 4), true) >>> 0;
           S[4] = (sp + 4 + (ins.pop | 0)) | 0;
           return v;
         }
@@ -1063,6 +1101,7 @@
 
     tryCompile(eip) {
       const t0 = Date.now();
+      if (!(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
       if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }
@@ -1106,10 +1145,11 @@
       }
       for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
-    mapError(e, eip) {
+    mapError(e, eip, jf) {
       if (e instanceof GuestFault) return e;
       if (e instanceof WebAssembly.RuntimeError) {
         const m = String(e.message || e);
+        if (jf && /unreachable/.test(m)) return this.segvSignal(jf.addr, jf.need, this.protOf(jf.addr));   // 守衛精確回報
         if (/unreachable/.test(m)) return new GuestFault('guest stack overflow in compiled code (near eip ' + hex(eip) + ')');
         // 編譯後的程式碼：wasm 不回報位址，si_addr 不知道（-1）；精確位址只在直譯路徑有
         if (/out of bounds/.test(m)) return new GuestSignal(SIG_SEGV, 1, -1, 'guest memory access out of bounds (near eip ' + hex(eip) + ')');
@@ -1154,11 +1194,12 @@
           }
         } catch (e) {
           let err = e;
+          const jf = this.jitFault; this.jitFault = null;   // 守衛失敗（env.fault）記下的精確位址與需求
           // 直譯器逃脫中出錯（env.esc）：出錯的是那一條指令，eip 改用它（狀態區已寫回該指令之前的暫存器）
           if (this.escFault !== undefined) { eip = this.escFault; this.escFault = undefined; }
           // 編譯區塊越界（wasm 不回報位址）且區塊沒有非堆疊的寫入：從區塊起點在直譯器重跑，直到出錯，取得精確 eip 與 si_addr
           // 注意：S[13]（串接深度）比進入時大，表示越界發生在串接的後繼區塊（f 已寫回結束狀態）：這時不能從 f 的進入點重跑
-          if (f && f.reexec && S[13] === d0 && e instanceof WebAssembly.RuntimeError && /out of bounds/.test(String(e.message || e))) {
+          if (f && f.reexec && S[13] === d0 && e instanceof WebAssembly.RuntimeError && (/out of bounds/.test(String(e.message || e)) || (jf && /unreachable/.test(String(e.message || e))))) {
             // 測試鉤子：stats.rerun＝進入回退重跑的次數；stats.rerunPrecise＝重跑取得精確錯誤（GuestSignal）的次數
             this.stats.rerun = (this.stats.rerun || 0) + 1;
             try { eip = this.rerunFrom(eip); continue; } catch (e2) {
@@ -1166,7 +1207,7 @@
               if (e2 instanceof GuestSignal) this.stats.rerunPrecise = (this.stats.rerunPrecise || 0) + 1;
             }
           }
-          const mapped = this.mapError(err, eip);
+          const mapped = this.mapError(err, eip, jf);
           // 客體同步錯誤（SIGSEGV／SIGFPE／SIGILL）：若主機有處理器，由它決定從哪裡續行（處理器或信號框架）
           if (mapped instanceof GuestSignal && this.onSignal) {
             const next = this.onSignal(mapped, eip, this);

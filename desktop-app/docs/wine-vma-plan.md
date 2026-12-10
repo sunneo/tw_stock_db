@@ -106,3 +106,41 @@
 - 終端機設定說明（`memBytes` 語意）尚未寫入。
 - `c0000017`（ntdll 載入失敗）是否消失尚未重測（需要 hello 的 rootfs 執行）。
 - 映射級的未映射存取檢查（若要恢復 SIGSEGV 語意）未實作。
+
+## 步驟 A 補充：頁權限表（取代範圍檢查；恢復 SIGSEGV 語意）
+
+**設計**
+
+- 頁權限表：客體記憶體頂端一段，每 4 KiB 一個位元組。bit0 讀、bit1 寫、bit2 執行（與 PROT_READ／WRITE／EXEC 同值），bit3 ＝「已映射」。0 ＝未映射。長度 = memBytes/4096（4 GiB 時 1 MiB）。
+- 直譯器 `checkAddr(a, need)`：空指標頁與快取區之外仍不可存取；其餘查 `prot[a>>>12] & need`。多位元組存取用 `checkSpan(a, n, need)` 同時檢查首末位元組（跨頁時兩頁都要有權限）。
+- 指令取得（`step`）檢查執行權限（bit2）。
+- JIT：守衛 `nullGuard(sz, need)` 改為範圍＋頁權限位元組載入（首頁；多位元組另查末頁）。失敗時呼叫 `env.fault(addr, need)` 記下精確位址與需求，再 `unreachable`；`mapError` 依 `jitFault` 產生 SIGSEGV（SEGV_MAPERR 若未映射，SEGV_ACCERR 若映射了但權限不符）。區塊內的串接（chain）不逐一檢查：翻譯時只翻可執行頁；取消執行權限時清空區塊快取（`setProt`）。
+- 維護：ELF 段（RWX，未依 p_flags 細分）、初始堆疊 `[stackFloor, cacheBase)` 讀寫、mmap/munmap（`mmapAlloc`／`mmapFree`）、mprotect（設定權限）、brk（成長給讀寫、縮小取消映射）、exec（新 CPU 先全部未映射再載入）、fork（`forkFrom` 同時複製權限表）。
+- 模組介面：`wasm_emit` 的函式匯入改為 `env.fault`（索引 0，必有）與 `env.esc`（索引 1，有逃脫時），`blk` 的索引隨之移動。
+
+**語意（回到 Linux 的行為）**
+
+- 未映射的存取 → SIGSEGV（SEGV_MAPERR）；PROT_NONE 或權限不符 → SIGSEGV（SEGV_ACCERR）；si_addr 為出錯的位址（跨頁時為末位元組所在頁內的位址）。
+- `gdyn-sig-fault`、`gdyn-sig-jitfault` 的期望恢復原樣（不再略過）。
+- 已知限制：ELF 段是 RWX（未依 p_flags）；mprotect 只改權限，不做 VMA 分割的權限合併；JIT 的精確位址在守衛失敗時由 `env.fault` 提供（與直譯器相同）。
+
+**測試**
+
+- `prot_test.js`（24 次執行，interp 與 jit 信號、si_code、si_addr 相同）：未映射讀／寫（MAPERR）；PROT_NONE 讀／寫／執行（ACCERR）；唯讀頁寫（ACCERR）；mprotect 後可存取；munmap 後 MAPERR；跨頁讀（末頁未映射）；RW 頁取指令（ACCERR）；保護頁（堆疊旁）push（ACCERR）；escape 路徑（DF＝1 的 rep stosb 交給直譯器，PROT_NONE 頁 ACCERR）。
+- `addrspace_test.js`：先以 mmap2 映射 0x90000000，讀寫 interp 與 jit 相同；未映射位址 SIGSEGV。
+- 其餘回歸（vma、vma_diff、guest_fs、linux_abi、m4、samples fs／glibc／glibc_dyn 64 runs／pie、chain、x86_subset、workloads、ops／alu16／strdiv／shd／ops_shift8 差異測試）全過。seg_movx16_diff_test 在 ITER=2000 會停住（HEAD 也一樣；隨機 ESP 讓直譯器走過大量垃圾位元組、沒有步數上限），以 ITER=300 通過；此為既有測試問題，未在本次修改。
+
+**速度（prot_bench.js，2M 次迴圈，每次 3 次 32 位元記憶體存取；同一機器、交錯量測三次）**
+
+| 版本 | 直譯 | JIT |
+|---|---|---|
+| 範圍檢查（HEAD） | 437／447／456 ms | 16／16／14 ms |
+| 頁權限表 | 466／473／497 ms | 21／20／23 ms |
+
+- 直譯：約 +5%（在雜訊範圍內）。JIT：約 +40%（超過 15% 的門檻）。
+- 成本來源：每次存取多一次位元組載入與比較；32 位元存取一律檢查末頁。優化方向（不降語意）：區塊進入時批次驗證（同一基底、同一頁的連續存取合併）、或一頁快取（TLB 式：記住上次通過的頁號與需求）。尚未實作，待討論。
+
+**未完成**
+
+- 終端機設定說明（`memBytes` 語意）尚未寫入。
+- `c0000017`（ntdll 載入失敗）是否消失尚未重測。

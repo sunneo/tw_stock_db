@@ -110,8 +110,7 @@
   {
     "name": "gdyn-sig-fault",
     "prog": "glibc/dyn_sig_fault",
-    "args": [],
-    "knownDivergence": "4 GiB 位址空間：0x40000000 在位址空間內且未映射，不再 SIGSEGV（見 docs/wine-vma-plan.md 的語意變更）"
+    "args": []
   },
   {
     "name": "gdyn-sig-ill",
@@ -172,7 +171,6 @@
     "name": "gdyn-sig-jitfault",
     "prog": "glibc/dyn_sig_jitfault",
     "args": [],
-    "knownDivergence": "4 GiB 位址空間：未映射但位址空間內的存取不再 SIGSEGV（見 docs/wine-vma-plan.md 的語意變更）",
     "expectRerun": true
   },
   {

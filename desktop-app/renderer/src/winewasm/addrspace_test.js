@@ -27,8 +27,12 @@ function makeElfBytes(code) {
 }
 
 // mov dword [addr], imm32 ; mov eax, [addr] ; mov ebx, eax ; exit(ebx)
+// mmap2(addr, 4096, RW, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED, -1, 0)：先映射（頁權限表：未映射的存取會 SIGSEGV）
+function mapFirst(addr) {
+  return [0xb8, 192, 0, 0, 0, 0xbb, ...u32(addr), 0xb9, 0, 0x10, 0, 0, 0xba, 3, 0, 0, 0, 0xbe, 0x32, 0, 0, 0, 0xbf, 0xff, 0xff, 0xff, 0xff, 0x31, 0xed, 0xcd, 0x80];
+}
 function program(addr, val) {
-  return [0xc7, 0x05, ...u32(addr), ...u32(val), 0xa1, ...u32(addr), 0x89, 0xc3, 0xb8, 1, 0, 0, 0, 0xcd, 0x80];
+  return [...mapFirst(addr), 0xc7, 0x05, ...u32(addr), ...u32(val), 0xa1, ...u32(addr), 0x89, 0xc3, 0xb8, 1, 0, 0, 0, 0xcd, 0x80];
 }
 
 for (const jit of [false, true]) {
@@ -37,7 +41,7 @@ for (const jit of [false, true]) {
   const r = runElf(makeElfBytes(program(0x90000000, 0x5a5a1234)), { jit, threshold: 2, maxInstructions: MAX_INSTR, memBytes: MEM_4G });
   assert.strictEqual(r.error, null, 'high write/read ' + label + ': ' + r.error);
   assert.strictEqual(r.exitCode, 0x34, 'high write/read ' + label + ': exit code (low byte of 0x5a5a1234)');
-  // 2) 4 GiB 之外（0xFFFFFFF0 以上）應為 SIGSEGV，不是靜默寫入
+  // 2) 未映射的位址（0xFFFFFFF0）應為 SIGSEGV，不是靜默寫入
   const r2 = runElf(makeElfBytes(program(0xfffffff0, 1)), { jit, threshold: 2, maxInstructions: MAX_INSTR, memBytes: MEM_4G });
   assert.ok(r2.error || r2.fault, 'past-state access must fault ' + label + ' (got exit ' + r2.exitCode + ')');
 }
