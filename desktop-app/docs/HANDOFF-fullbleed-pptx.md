@@ -15,7 +15,7 @@
 - [x] L0：python 路徑（build_report.py）滿版貫通（`plan.layout` → `expand_slides` → `build_pptx`）；`parseLayout` 與 fap／main-ext／工具描述接線。
 - [x] L1：空白區域偵測（`choose_caption_band`，Python 與 `renderer/src/media/video_report_layout_core.js` 共用 `scripts/video-report/fullbleed_golden.json`）；文字效果（淡灰 alpha 底、a:ln 亮外框、a:outerShdw 暗陰影）；自動縮字與續頁（`split_pages` 參數化文字框尺寸）。
 - [x] L2（pdf）：LibreOffice 不呈現文字外框與陰影（已實測，見 §6）→ 滿版 pdf 改由「燒字版」（`bake_fullbleed_image`，PIL 把底色、陰影、外框、文字畫進影格）轉出。
-- [ ] L2（瀏覽器內建後端）：未做。`video_report_inapp_*` 與 FaDocOffice（PptxGenJS）尚未接 layout；fap 會記一行「內建後端尚未支援滿版」。原因：PptxGenJS 不在本機 node_modules，無法實機驗證；且 FaDocOffice 為多份文件共用，需要另案。
+- [x] L2（瀏覽器內建後端，2026-12-10 第二輪）：`video_report_inapp_run.js` 接 `layout`，偵測空白帶（灰階由 `grayGridFromBytes` 在瀏覽器取得，測試注入假的）；`video_report_inapp_render.js` 的 `renderPptxFullbleed`（PptxGenJS 原生：影格 sizing cover／contain、文字框淡灰半透明＋亮字＋亮外框＋暗陰影）與 `renderPdfFullbleed`（canvas 燒字 `bakeFullbleedDataUrl` 後經 pdfmake 整頁放入）。pptx 已用假 PptxGenJS 驗證幾何；pdf 的 canvas 燒字與 PptxGenJS 真實輸出**尚未在瀏覽器實機驗證**。
 - [x] 測試與產檔驗證（見 §6）；斜線指令說明（`features/ai-features.yaml` 與生成的 FEATURES.md）、工具描述、`scripts/video-report/README.md`。
 
 ## 3. 現況（2026-12-10 調查）
@@ -69,6 +69,7 @@
 「media-transcribes-video的pptx也要可以用參數/prompt做成滿版deck/pptx，滿版的方式就是整張圖填滿畫面，而裡面的逐字稿，則是用當下畫面的空白區域或下方，用淡灰透明背景，跟具有亮色前景, 亮色outline, 暗色shadow的字體」
 
 ## 8. 待辦順序（依序）
+（第二輪：瀏覽器後端已接；剩下實機驗證，見 §6。）
 1. L0：`build_report.py` 加 `layout` 分支（`fullbleed`：cover 裁切、文字框固定放下方），用 `plan.layout` 觸發；預設路徑不動。`pipeline.js` 寫入 `plan.layout`。以既有 `plan.json` 產一份滿版 pptx 並用 python-pptx 讀回檢查。
 2. L0：`parseLayout` 與 fap／main-ext／floating-assistant 最小接線。
 3. L1：空白區域偵測（網格邊緣密度，候選優先序：下方、上方、其他；閾值常數）；黃金測資同時給 Python 與 JS 測試。文字效果（alpha 底、a:ln、a:outerShdw）；自動縮字與續頁沿用既有 `split_pages`（參數化文字框尺寸）。
@@ -82,6 +83,11 @@
 
 ## 10. 發版協議與凍結
 - 不發版、不 push。根目錄扁平副本不手改。
+
+## 0b. 使用者原話（第二輪，2026-12-10，經領導轉達，逐字）
+「瀏覽器內建後端不支援滿版什麼意思  我們本來瀏覽器就可以產生pptx, 也可以放圖，把圖放滿版面很難嗎? 甚至我們本來的media-presentation也可以做到滿版 也可以從那個deck/yaml轉成具有滿版的pptx」
+- 現成的瀏覽器 pptx 產生器：`renderer/src/deck/deck_export.js` 的 `exportPptx`（media-presentation，PptxGenJS，經 `AiChatMarkdown.pptxKit`）。deck 的 visual 已有 `fit: contain|cover` 與 `fullscreen`（collage）；未另造 deck schema。
+- 瀏覽器影片報告的 pptx：`video_report_inapp_render.js`（統一入口 FaDocOffice 的標準版面；滿版另走 `renderPptxFullbleed`，同一個注入的 PptxGenJS）。
 
 ## 11. 收尾狀態
 - 本次提交：見 git log（分支 desktop-app）。未 push、未發版。

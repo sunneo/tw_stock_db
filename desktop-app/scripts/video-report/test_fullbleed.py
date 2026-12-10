@@ -21,6 +21,11 @@ class GoldenTest(unittest.TestCase):
             b = B.choose_caption_band(c['density'], c['caption'])
             self.assertEqual({'r0': b['r0'], 'r1': b['r1'], 'zone': b['zone']}, c['expect'], c['name'])
 
+    def test_fit_cases(self):
+        for c in self.g['fitCases']:
+            got = B.split_pages(c['text'], height_pt=c['heightPt'], width_pt=c['widthPt'])
+            self.assertEqual([[s, t] for s, t in got], c['expect'], c['text'][:20])
+
     def test_edge_density_matches_golden(self):
         e = self.g['edgeDensity']
         got = B.edge_density(e['gray'], e['cols'], e['rows'])

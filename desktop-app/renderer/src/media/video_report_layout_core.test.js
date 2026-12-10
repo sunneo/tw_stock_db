@@ -23,6 +23,13 @@ check('黃金：edgeDensity 與 Python 一致', function () {
   });
 });
 
+check('黃金：文字分頁與字級與 Python split_pages 一致', function () {
+  golden.fitCases.forEach(function (c) {
+    const got = L.splitPages(c.text, c.widthPt, c.heightPt);
+    assert.deepStrictEqual(got, c.expect, c.text.slice(0, 20));
+  });
+});
+
 check('cover 裁切：4:3 影格上下裁成 16:9', function () {
   const b = L.coverCropBox(400, 300, 16 / 9);
   assert.strictEqual(b[0], 0); assert.strictEqual(b[2], 400);

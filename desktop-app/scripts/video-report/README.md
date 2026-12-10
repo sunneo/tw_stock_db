@@ -186,5 +186,5 @@ node scripts/video-report.js "D:\影片資料夾" --python python --soffice soff
 - 參數：`fit=cover|contain`（預設 cover＝等比填滿後中央裁切；contain＝完整放進、四周黑邊）、`caption=auto|bottom`（auto＝找空白區域，下方優先、上方次之、再中間；找不到就放下方）。
 - 文字效果：淡灰半透明底、亮色字、亮色外框、暗色陰影；文字太長自動縮字，還放不下就續頁（同一張影格）。
 - pdf：LibreOffice 不呈現文字外框與陰影，所以滿版的 pdf 改由「燒字版」轉出（文字與底色預先畫進影格圖）；找不到 CJK 字型時退回直接轉出並在結果註明。
-- 內建（瀏覽器）後端尚未支援滿版，會記一行說明後以預設版面產生。
+- 瀏覽器內建後端也支援滿版（PptxGenJS 原生 pptx；pdf 由 canvas 燒字後整頁放入）。實機驗證尚未做。
 - 測試：`python -X utf8 scripts/video-report/test_fullbleed.py`（與 `renderer/src/media/video_report_layout_core.test.js` 共用 `fullbleed_golden.json`）。

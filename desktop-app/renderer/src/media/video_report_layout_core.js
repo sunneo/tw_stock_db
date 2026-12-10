@@ -96,9 +96,94 @@
     return { widthPt: (b[2] - 2 * FB_INSET_LR_IN) * 72, heightPt: (b[3] - 2 * FB_INSET_TB_IN) * 72 - FB_TITLE_PT * 1.2 * LINE_SPACING };
   }
 
+  // ───── 文字量估計與分頁（與 build_report.py text_units／block_height_pt／fit_size／split_pages 同式）─────
+  var MAX_SIZE = 18, MIN_SIZE = 12;
+  function textUnits(s) {
+    var u = 0;
+    Array.from(String(s)).forEach(function (ch) {
+      if (/\s/.test(ch)) return;
+      u += ch.codePointAt(0) < 0x2E80 ? 0.55 : 1.0;
+    });
+    return u;
+  }
+  function blockHeightPt(paras, size, widthPt) {
+    var lineH = size * 1.2 * LINE_SPACING, perLine = Math.max(1, widthPt / size), lines = 0;
+    paras.forEach(function (p) {
+      var u = p ? textUnits(p) : 0.5;
+      lines += Math.max(1, Math.ceil(u / perLine));
+    });
+    return lines * lineH;
+  }
+  function fitSize(paras, maxSize, minSize, heightPt, widthPt) {
+    for (var size = maxSize; size >= minSize; size--) {
+      if (blockHeightPt(paras, size, widthPt) <= heightPt) return size;
+    }
+    return null;
+  }
+  // 回傳 [[字級, 這一頁的文字], ...]（與 split_pages 相同：先逐段、超長段逐字切，每頁盡量塞滿）
+  function splitPages(text, widthPt, heightPt, maxSize, minSize) {
+    var mx = maxSize || MAX_SIZE, mn = minSize || MIN_SIZE;
+    var paragraphs = String(text || '').trim().split(/\n+/).filter(Boolean);
+    if (!paragraphs.length) paragraphs = [''];
+    var pages = [], cur = [];
+    paragraphs.forEach(function (para) {
+      var pieces = [para];
+      if (fitSize([para], mx, mn, heightPt, widthPt) === null) {
+        pieces = [];
+        var buf = '';
+        Array.from(para).forEach(function (ch) {
+          if (fitSize([buf + ch], mx, mn, heightPt, widthPt) === null) { pieces.push(buf); buf = ch; } else { buf += ch; }
+        });
+        if (buf) pieces.push(buf);
+      }
+      pieces.forEach(function (piece) {
+        var trial = cur.concat([piece]);
+        if (fitSize(trial, mx, mn, heightPt, widthPt) === null) { pages.push(cur); cur = [piece]; } else { cur = trial; }
+      });
+    });
+    if (cur.length) pages.push(cur);
+    return pages.map(function (pg) {
+      var size = fitSize(pg, mx, mn, heightPt, widthPt) || mn;
+      return [size, pg.join('\n')];
+    });
+  }
+
+  // 瀏覽器端：JPEG／PNG 位元組 → w×h 灰階矩陣（與 PIL convert('L') 同一公式 R·299+G·587+B·114）。
+  // 只在瀏覽器執行（需要 createImageBitmap 與 canvas）；純函式測試不會走到這裡。
+  // fit：cover（中央裁切）或 contain（等比放進、四周黑邊）——與 build_report.py slide_gray 相同的「投影片樣子」
+  async function grayGridFromBytes(bytes, w, h, fit) {
+    var blob = new Blob([bytes]);
+    var bmp = await createImageBitmap(blob);
+    var cv = (typeof OffscreenCanvas === 'function') ? new OffscreenCanvas(w, h) : document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    var ctx = cv.getContext('2d');
+    if (fit === 'contain') {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+      var sc = Math.min(w / bmp.width, h / bmp.height), nw = Math.max(1, Math.round(bmp.width * sc)), nh = Math.max(1, Math.round(bmp.height * sc));
+      ctx.drawImage(bmp, Math.floor((w - nw) / 2), Math.floor((h - nh) / 2), nw, nh);
+    } else {
+      var c = coverCropBox(bmp.width, bmp.height, w / h);
+      ctx.drawImage(bmp, c[0], c[1], c[2] - c[0], c[3] - c[1], 0, 0, w, h);
+    }
+    var d = ctx.getImageData(0, 0, w, h).data, out = [];
+    for (var y = 0; y < h; y++) {
+      var row = [];
+      for (var x = 0; x < w; x++) {
+        var i = (y * w + x) * 4;
+        row.push(Math.round((d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000));
+      }
+      out.push(row);
+    }
+    if (bmp.close) bmp.close();
+    return out;
+  }
+
   return {
     GRID_COLS: GRID_COLS, GRID_ROWS: GRID_ROWS, BAND_ROWS: BAND_ROWS, DEFAULT_BAND_ROWS: DEFAULT_BAND_ROWS,
-    CAPTION_EDGE_MAX: CAPTION_EDGE_MAX, edgeDensity: edgeDensity, chooseCaptionBand: chooseCaptionBand,
-    coverCropBox: coverCropBox, captionBoxInches: captionBoxInches, captionFitMetrics: captionFitMetrics
+    CAPTION_EDGE_MAX: CAPTION_EDGE_MAX, SAMPLE_W: 160, SAMPLE_H: 90, LINE_SPACING: LINE_SPACING,
+    edgeDensity: edgeDensity, chooseCaptionBand: chooseCaptionBand,
+    coverCropBox: coverCropBox, captionBoxInches: captionBoxInches, captionFitMetrics: captionFitMetrics,
+    textUnits: textUnits, blockHeightPt: blockHeightPt, fitSize: fitSize, splitPages: splitPages,
+    grayGridFromBytes: grayGridFromBytes
   };
 });

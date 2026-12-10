@@ -80,5 +80,67 @@ function model(n) {
     assert.ok(s.indexOf('[[IMG:') < 0, '殘留佔位');
   });
 
+  // ── 滿版（layout=fullbleed）：假 PptxGenJS 記錄呼叫，驗證幾何與樣式；頁數＝分頁後的頁數
+  function fakePptx() {
+    var log = { slides: [] };
+    function Pres() { this.layout = null; this.background = null; }
+    Pres.prototype.addSlide = function () {
+      var sl = { images: [], texts: [], background: null };
+      log.slides.push(sl);
+      return { set background(v) { sl.background = v; }, get background() { return sl.background; },
+        addImage: function (o) { sl.images.push(o); }, addText: function (runs, o) { sl.texts.push({ runs: runs, o: o }); } };
+    };
+    Pres.prototype.write = function () { return Promise.resolve(new Uint8Array([80, 75])); };
+    return { ctor: Pres, log: log };
+  }
+  var JPG = new Uint8Array([255, 216, 255, 217]);
+  var fbModel = {
+    title: 't', durationLabel: '00:10',
+    layout: { mode: 'fullbleed', fit: 'cover', caption: 'auto' },
+    slides: [
+      { index: 1, start: 0, end: 5, text: '大家好，今天談頭肩底。', image: JPG, band: { r0: 5, r1: 9, zone: 'bottom' } },
+      { index: 2, start: 5, end: 9, text: '甲乙丙丁戊己庚辛壬癸'.repeat(300), image: JPG, band: { r0: 0, r1: 4, zone: 'top' } }
+    ]
+  };
+  await t('滿版 pptx：每頁一張整張影格（cover）＋疊在空白帶的文字框（淡灰半透明、亮字、亮外框、暗陰影）', async function () {
+    var f = fakePptx();
+    var bytes = await RN.renderPptxFullbleed(fbModel, f.ctor);
+    assert.ok(bytes.length > 0);
+    var n = f.log.slides.length;
+    assert.ok(n > 2, '長文字應續頁，頁數 ' + n);
+    var s0 = f.log.slides[0];
+    assert.strictEqual(s0.images.length, 1);
+    assert.deepStrictEqual([s0.images[0].x, s0.images[0].y, s0.images[0].w, s0.images[0].h], [0, 0, 13.333, 7.5]);
+    assert.strictEqual(s0.images[0].sizing.type, 'cover');
+    var tx = s0.texts[0].o;
+    assert.strictEqual(tx.fill.color, 'A6A6A6');
+    assert.strictEqual(tx.fill.transparency, 50);
+    assert.strictEqual(tx.outline.color, 'FFFFFF');
+    assert.strictEqual(tx.shadow.type, 'outer');
+    assert.ok(Math.abs(tx.y - 4.3233) < 0.01, '下方帶的 y：' + tx.y);
+    assert.ok(tx.y + tx.h <= 7.5 + 1e-9 && tx.x + tx.w <= 13.334);
+    assert.strictEqual(s0.texts[0].runs[0].text, '第 1 張　00:00 – 00:05');
+  });
+  await t('滿版 pptx：contain 用黑底＋sizing contain；上方帶 band 的文字框在上方', async function () {
+    var f = fakePptx();
+    var m = { title: 't', layout: { mode: 'fullbleed', fit: 'contain', caption: 'auto' }, slides: [fbModel.slides[1]] };
+    await RN.renderPptxFullbleed(m, f.ctor);
+    var s = f.log.slides[0];
+    assert.strictEqual(s.background.color, '000000');
+    assert.strictEqual(s.images[0].sizing.type, 'contain');
+    assert.ok(s.texts[0].o.y < 1.0, '上方帶');
+  });
+  await t('滿版 pptx：沒有空白帶的投影片退到下方預設帶', async function () {
+    var f = fakePptx();
+    var m = { title: 't', layout: fbModel.layout, slides: [{ index: 1, start: 0, end: 5, text: '短', image: JPG }] };
+    await RN.renderPptxFullbleed(m, f.ctor);
+    assert.ok(f.log.slides[0].texts[0].o.y > 4, '預設下方');
+  });
+  await t('fbPages：文字溢出續頁，標題帶「（續 i/n）」', async function () {
+    var pages = RN.fbPages(fbModel);
+    assert.ok(pages.length >= 3);
+    assert.ok(/（續 2\/\d+）$/.test(pages[1].title) || /續/.test(pages[1].title));
+  });
+
   console.log('\n' + pass + ' 項通過');
 })();

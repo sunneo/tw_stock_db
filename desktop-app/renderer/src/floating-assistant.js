@@ -115953,6 +115953,196 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   };
 });
 
+// video_report_layout_core.js — 影片報告「滿版」版面的純函式（空白文字帶偵測、cover 裁切、文字框位置）。
+// 與 renderer/video-report/build_report.py 的同名函式一致（同一組常數、同一套比較順序）；兩邊共用黃金測資
+// scripts/video-report/fullbleed_golden.json，改任一邊的數字或規則都要同時改另一邊並重跑兩邊的測試。
+// 無 DOM、無 I/O：灰階矩陣（二維陣列，0–255）由呼叫端準備（瀏覽器端用 canvas 取像素，Python 端用 PIL）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportLayout = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var GRID_COLS = 16;
+  var GRID_ROWS = 9;
+  var BAND_ROWS = [4, 3];        // 候選帶高（格數）
+  var DEFAULT_BAND_ROWS = 4;     // 找不到空白區域時的下方預設帶
+  var CAPTION_EDGE_MAX = 12.0;   // 平均邊緣強度上限（超過 = 忙，不能放字）
+  var SLIDE_W_IN = 13.333;
+  var SLIDE_H_IN = 7.5;
+  var FB_MARGIN_IN = 0.4;
+  var FB_PAD_IN = 0.15;
+  var FB_INSET_LR_IN = 0.15;
+  var FB_INSET_TB_IN = 0.08;
+  var FB_TITLE_PT = 14;
+  var LINE_SPACING = 1.15;
+
+  // 每格平均邊緣強度：右邊與下方像素差的絕對值和（與 Python edge_density 同式）
+  function edgeDensity(gray, cols, rows) {
+    cols = cols || GRID_COLS; rows = rows || GRID_ROWS;
+    var H = gray.length, W = H ? gray[0].length : 0, sums = [], cnts = [], r, c, y, x;
+    for (r = 0; r < rows; r++) { sums.push(new Array(cols).fill(0)); cnts.push(new Array(cols).fill(0)); }
+    for (y = 0; y < H; y++) {
+      var row = gray[y], gy = Math.min(rows - 1, Math.floor(y * rows / H));
+      for (x = 0; x < W; x++) {
+        var dx = x + 1 < W ? Math.abs(row[x + 1] - row[x]) : 0;
+        var dy = y + 1 < H ? Math.abs(gray[y + 1][x] - row[x]) : 0;
+        var gx = Math.min(cols - 1, Math.floor(x * cols / W));
+        sums[gy][gx] += dx + dy; cnts[gy][gx] += 1;
+      }
+    }
+    var out = [];
+    for (r = 0; r < rows; r++) {
+      var line = [];
+      for (c = 0; c < cols; c++) line.push(cnts[r][c] ? sums[r][c] / cnts[r][c] : 0);
+      out.push(line);
+    }
+    return out;
+  }
+
+  // 空白文字帶（與 Python choose_caption_band 同規則）：
+  // auto：全寬候選帶（高 4 或 3 格）中平均強度 ≤ edgeMax 的；優先序 下方 > 上方 > 其他，同區取強度低、再取較高的帶；
+  //       都不合格 → 下方預設帶（zone 'fallback'）。bottom：直接下方預設帶。
+  function chooseCaptionBand(density, caption, edgeMax) {
+    var rows = density.length, lim = edgeMax == null ? CAPTION_EDGE_MAX : edgeMax;
+    if (!rows) return { r0: 0, r1: 0, zone: 'fallback', score: null };
+    var fallback = { r0: rows - DEFAULT_BAND_ROWS, r1: rows, zone: 'fallback', score: null };
+    if (caption === 'bottom') return { r0: fallback.r0, r1: fallback.r1, zone: 'bottom', score: null };
+    var best = null, bestKey = null;
+    BAND_ROWS.forEach(function (h) {
+      for (var r0 = 0; r0 <= rows - h; r0++) {
+        var r1 = r0 + h, sum = 0, n = 0;
+        for (var r = r0; r < r1; r++) for (var c = 0; c < density[r].length; c++) { sum += density[r][c]; n++; }
+        var score = n ? sum / n : 0;
+        if (score > lim) continue;
+        var zone = r1 === rows ? 0 : (r0 === 0 ? 1 : 2);
+        var key = [zone, score, -h, -r0];
+        if (!bestKey || cmpKey(key, bestKey) < 0) {
+          bestKey = key;
+          best = { r0: r0, r1: r1, zone: ['bottom', 'top', 'other'][zone], score: Math.round(score * 1000) / 1000 };
+        }
+      }
+    });
+    return best || fallback;
+  }
+  function cmpKey(a, b) {
+    for (var i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; }
+    return 0;
+  }
+
+  // cover 裁切區塊（與 Python cover_crop_box 同式）：回傳 [left, top, right, bottom]（像素）
+  function coverCropBox(w, h, ar) {
+    if (w / h > ar) {
+      var nw = Math.max(1, Math.round(h * ar)), left = Math.floor((w - nw) / 2);
+      return [left, 0, left + nw, h];
+    }
+    var nh = Math.max(1, Math.round(w / ar)), top = Math.floor((h - nh) / 2);
+    return [0, top, w, top + nh];
+  }
+
+  // 文字帶的位置（吋）：[x, y, w, h]
+  function captionBoxInches(band) {
+    var rowH = SLIDE_H_IN / GRID_ROWS;
+    return [FB_MARGIN_IN, band.r0 * rowH + FB_PAD_IN, SLIDE_W_IN - 2 * FB_MARGIN_IN, (band.r1 - band.r0) * rowH - 2 * FB_PAD_IN];
+  }
+
+  // 文字框可放的寬高（pt）：扣內距與標題行
+  function captionFitMetrics(band) {
+    var b = captionBoxInches(band);
+    return { widthPt: (b[2] - 2 * FB_INSET_LR_IN) * 72, heightPt: (b[3] - 2 * FB_INSET_TB_IN) * 72 - FB_TITLE_PT * 1.2 * LINE_SPACING };
+  }
+
+  // ───── 文字量估計與分頁（與 build_report.py text_units／block_height_pt／fit_size／split_pages 同式）─────
+  var MAX_SIZE = 18, MIN_SIZE = 12;
+  function textUnits(s) {
+    var u = 0;
+    Array.from(String(s)).forEach(function (ch) {
+      if (/\s/.test(ch)) return;
+      u += ch.codePointAt(0) < 0x2E80 ? 0.55 : 1.0;
+    });
+    return u;
+  }
+  function blockHeightPt(paras, size, widthPt) {
+    var lineH = size * 1.2 * LINE_SPACING, perLine = Math.max(1, widthPt / size), lines = 0;
+    paras.forEach(function (p) {
+      var u = p ? textUnits(p) : 0.5;
+      lines += Math.max(1, Math.ceil(u / perLine));
+    });
+    return lines * lineH;
+  }
+  function fitSize(paras, maxSize, minSize, heightPt, widthPt) {
+    for (var size = maxSize; size >= minSize; size--) {
+      if (blockHeightPt(paras, size, widthPt) <= heightPt) return size;
+    }
+    return null;
+  }
+  // 回傳 [[字級, 這一頁的文字], ...]（與 split_pages 相同：先逐段、超長段逐字切，每頁盡量塞滿）
+  function splitPages(text, widthPt, heightPt, maxSize, minSize) {
+    var mx = maxSize || MAX_SIZE, mn = minSize || MIN_SIZE;
+    var paragraphs = String(text || '').trim().split(/\n+/).filter(Boolean);
+    if (!paragraphs.length) paragraphs = [''];
+    var pages = [], cur = [];
+    paragraphs.forEach(function (para) {
+      var pieces = [para];
+      if (fitSize([para], mx, mn, heightPt, widthPt) === null) {
+        pieces = [];
+        var buf = '';
+        Array.from(para).forEach(function (ch) {
+          if (fitSize([buf + ch], mx, mn, heightPt, widthPt) === null) { pieces.push(buf); buf = ch; } else { buf += ch; }
+        });
+        if (buf) pieces.push(buf);
+      }
+      pieces.forEach(function (piece) {
+        var trial = cur.concat([piece]);
+        if (fitSize(trial, mx, mn, heightPt, widthPt) === null) { pages.push(cur); cur = [piece]; } else { cur = trial; }
+      });
+    });
+    if (cur.length) pages.push(cur);
+    return pages.map(function (pg) {
+      var size = fitSize(pg, mx, mn, heightPt, widthPt) || mn;
+      return [size, pg.join('\n')];
+    });
+  }
+
+  // 瀏覽器端：JPEG／PNG 位元組 → w×h 灰階矩陣（與 PIL convert('L') 同一公式 R·299+G·587+B·114）。
+  // 只在瀏覽器執行（需要 createImageBitmap 與 canvas）；純函式測試不會走到這裡。
+  // fit：cover（中央裁切）或 contain（等比放進、四周黑邊）——與 build_report.py slide_gray 相同的「投影片樣子」
+  async function grayGridFromBytes(bytes, w, h, fit) {
+    var blob = new Blob([bytes]);
+    var bmp = await createImageBitmap(blob);
+    var cv = (typeof OffscreenCanvas === 'function') ? new OffscreenCanvas(w, h) : document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    var ctx = cv.getContext('2d');
+    if (fit === 'contain') {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+      var sc = Math.min(w / bmp.width, h / bmp.height), nw = Math.max(1, Math.round(bmp.width * sc)), nh = Math.max(1, Math.round(bmp.height * sc));
+      ctx.drawImage(bmp, Math.floor((w - nw) / 2), Math.floor((h - nh) / 2), nw, nh);
+    } else {
+      var c = coverCropBox(bmp.width, bmp.height, w / h);
+      ctx.drawImage(bmp, c[0], c[1], c[2] - c[0], c[3] - c[1], 0, 0, w, h);
+    }
+    var d = ctx.getImageData(0, 0, w, h).data, out = [];
+    for (var y = 0; y < h; y++) {
+      var row = [];
+      for (var x = 0; x < w; x++) {
+        var i = (y * w + x) * 4;
+        row.push(Math.round((d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000));
+      }
+      out.push(row);
+    }
+    if (bmp.close) bmp.close();
+    return out;
+  }
+
+  return {
+    GRID_COLS: GRID_COLS, GRID_ROWS: GRID_ROWS, BAND_ROWS: BAND_ROWS, DEFAULT_BAND_ROWS: DEFAULT_BAND_ROWS,
+    CAPTION_EDGE_MAX: CAPTION_EDGE_MAX, SAMPLE_W: 160, SAMPLE_H: 90, LINE_SPACING: LINE_SPACING,
+    edgeDensity: edgeDensity, chooseCaptionBand: chooseCaptionBand,
+    coverCropBox: coverCropBox, captionBoxInches: captionBoxInches, captionFitMetrics: captionFitMetrics,
+    textUnits: textUnits, blockHeightPt: blockHeightPt, fitSize: fitSize, splitPages: splitPages,
+    grayGridFromBytes: grayGridFromBytes
+  };
+});
+
 // video_report_batch_core.js — 「影片→逐字稿投影片報告」批次工具的純函式部分（無 I/O，node 可測）。
 // 與 I/O 無關的決定都在這裡：影片副檔名、輸入列舉的過濾、輸出格式判讀（關鍵字規則）、續跑判斷、逐檔獨立的批次迴圈。
 // 實際讀寫由呼叫端的 adapter 做（命令列用本機檔案；桌面版用存取點的 handle）。
@@ -116634,10 +116824,6 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
-    // 內建後端尚未接滿版（見 docs/HANDOFF-fullbleed-pptx.md §8）：明說一次，不默默改版面
-    if (prep.layout && typeof deps.isInapp === 'function' && deps.isInapp(o) && deps.log) {
-      deps.log('內建後端尚未支援滿版版面，本次以預設版面產生（桌面版 python 後端才有滿版）');
-    }
     var chatDir = prep.chatDir, chatItems = [], verified = [];
     var counter = 0, diagItems = [], envSeen = null;
     var summary = await B.runBatch(queue, async function (q2) {
@@ -116938,9 +117124,9 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 // 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
 // 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'));
-  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp);
-})(typeof self !== 'undefined' ? self : this, function (C) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'), require('./video_report_layout_core.js'));
+  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp, root.FaVideoReportLayout);
+})(typeof self !== 'undefined' ? self : this, function (C, LAY) {
   'use strict';
 
   // 固定取樣間隔（秒）。場景偵測在瀏覽器內沒有 ffmpeg 等價物，先用固定網格當候選點，再由 chooseKeyframes 套 MIN/MAX_GAP。
@@ -116994,7 +117180,13 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       var s = plan.slides[i];
       var img = await d.captureFrame(o.video, s.start);
       if (!img || !img.length) throw new Error('第 ' + s.index + ' 張投影片影格擷取失敗（' + s.start + ' 秒）');
-      slides.push(Object.assign({}, s, { image: img }));
+      var band = null;
+      if (o.layout && o.layout.mode === 'fullbleed') {
+        // 滿版：偵測這張影格的空白文字帶（與 build_report.py 同一套規則；灰階矩陣由 deps.grayGrid 或瀏覽器 canvas 取得）
+        var gray = d.grayGrid ? await d.grayGrid(img, LAY.SAMPLE_W, LAY.SAMPLE_H, o.layout.fit) : await LAY.grayGridFromBytes(img, LAY.SAMPLE_W, LAY.SAMPLE_H, o.layout.fit);
+        band = LAY.chooseCaptionBand(LAY.edgeDensity(gray), o.layout.caption);
+      }
+      slides.push(Object.assign({}, s, { image: img, band: band }));
     }
 
     // 4. 同一份投影片資料交給各產生器（pptx 與 pdf 頁數必定相同）
@@ -117006,6 +117198,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       slides: slides,
       transcript: plan.transcript
     };
+    if (o.layout && o.layout.mode === 'fullbleed') model.layout = { mode: 'fullbleed', fit: o.layout.fit, caption: o.layout.caption };
 
     // 5. 逐格式產檔並寫到 outDir
     // files：寫到本機的路徑（桌面版；網頁版 writeLocal 回傳 null）；bytes：記憶體內的位元組（一律回傳，網頁版靠這個交付）
@@ -117353,11 +117546,13 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
 // model: { title, durationLabel, slides:[{index,start,end,text,size,cont,image:Uint8Array(jpeg)}], transcript:[line] }
 // 字級自動縮（最小 12）、溢出自動續頁（「（續 i/n）」）、影格比例、逐字稿欄都由入口 FaDocOffice 處理；核心不再切頁。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaVideoReportInappRender = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_layout_core.js')); else root.FaVideoReportInappRender = factory(root.FaVideoReportLayout);
+})(typeof self !== 'undefined' ? self : this, function (LAY) {
   'use strict';
 
   var FONT = '微軟正黑體';
+  // 滿版（model.layout = {mode:'fullbleed', fit, caption}）：與 build_report.py 同一組版面常數（見 video_report_layout_core.js）
+  var FB = { BG: 'A6A6A6', BG_ALPHA: 50, TEXT: 'FFFFFF', OUTLINE_PT: 1.0, SHADOW: '000000', SHADOW_ALPHA: 75, TITLE_PT: 14, PX_W: 1920, PX_H: 1080, SLIDE_W: 13.333, SLIDE_H: 7.5, PX_PER_IN: 1920 / 13.333 };
   var FONTS = { latin: 'Microsoft JhengHei', eastAsia: 'Microsoft JhengHei', mono: 'Microsoft JhengHei' };
   var PDF_FONTS = { latin: 'NotoSansTC', eastAsia: 'NotoSansTC', mono: 'NotoSansTC' };
   var LANG = 'zh-TW';
@@ -117395,15 +117590,135 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     };
   }
 
-  // pptx：FaDocOffice 的 pptx（PptxGenJS）。
+  // ───── 滿版（model.layout = {mode:'fullbleed', fit, caption}）─────
+  // 每張影格整張填滿；逐字稿疊在 model.slides[i].band（空白帶，見 video_report_layout_core.js）；
+  // 文字太長就分頁（同一張影格延續，標題加「（續 i/n）」）。字級與分頁用同一套 splitPages。
+  function fbPages(model) {
+    var out = [];
+    (model.slides || []).forEach(function (s) {
+      requireImage(s, 'pptx／pdf');
+      var band = s.band || { r0: LAY.GRID_ROWS - LAY.DEFAULT_BAND_ROWS, r1: LAY.GRID_ROWS, zone: 'fallback' };
+      var m = LAY.captionFitMetrics(band);
+      var body = String(s.text || '');
+      var pages = body ? LAY.splitPages(body, m.widthPt, m.heightPt) : [[FB.TITLE_PT + 4, '（此段沒有語音）']];
+      var base = slideTitle(s);
+      pages.forEach(function (pg, k) {
+        out.push({ image: s.image, fit: model.layout.fit, band: band, size: pg[0], text: pg[1],
+          title: base + (pages.length > 1 ? '（續 ' + (k + 1) + '/' + pages.length + '）' : '') });
+      });
+    });
+    return out;
+  }
+
+  function bytesToBase64(bytes) {
+    var s = '', chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(s);
+  }
+
+  // pptx 滿版：PptxGenJS 原生物件（影格 sizing cover／contain 填滿投影片；文字框：淡灰半透明底、亮字、亮外框、暗陰影，文字可編輯）
+  async function renderPptxFullbleed(model, PptxGenJS) {
+    var pres = new PptxGenJS();
+    pres.layout = 'LAYOUT_WIDE';
+    fbPages(model).forEach(function (p) {
+      var s = pres.addSlide();
+      if (p.fit === 'contain') s.background = { color: FB.SHADOW };
+      s.addImage({ data: 'data:image/jpeg;base64,' + bytesToBase64(p.image), x: 0, y: 0, w: FB.SLIDE_W, h: FB.SLIDE_H,
+        sizing: { type: p.fit === 'contain' ? 'contain' : 'cover', w: FB.SLIDE_W, h: FB.SLIDE_H } });
+      var b = LAY.captionBoxInches(p.band);
+      var runs = [{ text: p.title, options: { fontSize: FB.TITLE_PT, bold: true, breakLine: true } }];
+      p.text.split('\n').forEach(function (line) { runs.push({ text: line, options: { fontSize: p.size, breakLine: true } }); });
+      s.addText(runs, { x: b[0], y: b[1], w: b[2], h: b[3], fontFace: FONTS.eastAsia, color: FB.TEXT, valign: 'top',
+        fill: { color: FB.BG, transparency: 100 - FB.BG_ALPHA },
+        outline: { size: FB.OUTLINE_PT, color: FB.TEXT },
+        shadow: { type: 'outer', color: FB.SHADOW, blur: 3, offset: 2, angle: 45, opacity: FB.SHADOW_ALPHA / 100 } });
+    });
+    return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) {
+      return out instanceof Uint8Array ? out : new Uint8Array(out);
+    });
+  }
+
+  // pdf 滿版：pdfmake 不能畫文字外框與陰影，所以每頁先用 canvas 把底色與文字畫進影格（燒字），再整頁放進 pdf（同 build_report.py 的燒字版）
+  function wrapCanvas(text, ctx, widthPx) {
+    var lines = [], cur = '';
+    Array.from(String(text)).forEach(function (ch) {
+      if (cur && ctx.measureText(cur + ch).width > widthPx) { lines.push(cur); cur = ch; } else { cur += ch; }
+    });
+    lines.push(cur);
+    return lines;
+  }
+  async function bakeFullbleedDataUrl(p) {
+    var bmp = await createImageBitmap(new Blob([p.image], { type: 'image/jpeg' }));
+    var cv = document.createElement('canvas');
+    cv.width = FB.PX_W; cv.height = FB.PX_H;
+    var ctx = cv.getContext('2d');
+    if (p.fit === 'contain') {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, FB.PX_W, FB.PX_H);
+      var sc = Math.min(FB.PX_W / bmp.width, FB.PX_H / bmp.height), nw = bmp.width * sc, nh = bmp.height * sc;
+      ctx.drawImage(bmp, (FB.PX_W - nw) / 2, (FB.PX_H - nh) / 2, nw, nh);
+    } else {
+      var c = LAY.coverCropBox(bmp.width, bmp.height, FB.PX_W / FB.PX_H);
+      ctx.drawImage(bmp, c[0], c[1], c[2] - c[0], c[3] - c[1], 0, 0, FB.PX_W, FB.PX_H);
+    }
+    var k = FB.PX_PER_IN, pt = k / 72, b = LAY.captionBoxInches(p.band);
+    var x = b[0] * k, y = b[1] * k, w = b[2] * k, h = b[3] * k;
+    ctx.fillStyle = 'rgba(166,166,166,' + (FB.BG_ALPHA / 100) + ')';
+    ctx.fillRect(x, y, w, h);
+    var inset = 0.15 * k, tw = w - 2 * inset, rows = [];
+    var items = [{ t: p.title, sz: FB.TITLE_PT }];
+    p.text.split('\n').forEach(function (line) { items.push({ t: line, sz: p.size }); });
+    items.forEach(function (it) {
+      ctx.font = (it.sz * pt) + 'px "Microsoft JhengHei", "PingFang TC", sans-serif';
+      wrapCanvas(it.t, ctx, tw).forEach(function (line) { rows.push({ line: line, font: ctx.font, px: it.sz * pt }); });
+    });
+    var cy = y + 0.08 * k;
+    rows.forEach(function (r) {
+      ctx.font = r.font; ctx.textBaseline = 'top';
+      ctx.shadowColor = 'rgba(0,0,0,' + (FB.SHADOW_ALPHA / 100) + ')'; ctx.shadowBlur = 4; ctx.shadowOffsetX = 3; ctx.shadowOffsetY = 3;
+      ctx.fillStyle = '#' + FB.TEXT;
+      ctx.fillText(r.line, x + inset, cy);
+      cy += r.px * 1.2 * LAY.LINE_SPACING;
+    });
+    ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
+    cy = y + 0.08 * k;
+    rows.forEach(function (r) {
+      ctx.font = r.font; ctx.textBaseline = 'top';
+      ctx.strokeStyle = '#' + FB.TEXT; ctx.lineWidth = Math.max(1, FB.OUTLINE_PT * pt / 2);
+      ctx.strokeText(r.line, x + inset, cy);
+      cy += r.px * 1.2 * LAY.LINE_SPACING;
+    });
+    return cv.toDataURL('image/jpeg', 0.92);
+  }
+  async function renderPdfFullbleed(model, pdfMake) {
+    var content = [], images = {}, pages = fbPages(model);
+    for (var i = 0; i < pages.length; i++) {
+      var nm = 'p' + i;
+      images[nm] = await bakeFullbleedDataUrl(pages[i]);
+      var item = { image: nm, width: FB.SLIDE_W * 72, height: FB.SLIDE_H * 72, absolutePosition: { x: 0, y: 0 } };
+      if (i > 0) item.pageBreak = 'before';
+      content.push(item);
+    }
+    var def = { pageSize: { width: FB.SLIDE_W * 72, height: FB.SLIDE_H * 72 }, pageMargins: [0, 0, 0, 0], content: content, images: images, language: LANG };
+    return new Promise(function (resolve, reject) {
+      try { pdfMake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); }); }
+      catch (e) { reject(e); }
+    });
+  }
+
+  // pptx：FaDocOffice 的 pptx（PptxGenJS）。滿版版面另走 renderPptxFullbleed（同一個 PptxGenJS 函式庫）。
   async function renderPptx(model, PptxGenJS, Office) {
-    requireOffice(Office);
     if (typeof PptxGenJS !== 'function') throw new Error('pptx 需要 PptxGenJS 函式庫');
+    if (model.layout && model.layout.mode === 'fullbleed') return renderPptxFullbleed(model, PptxGenJS);
+    requireOffice(Office);
     return Office.render('pptx', toSlideSpec(model), { libs: { PptxGenJS: PptxGenJS }, fonts: FONTS, lang: LANG });
   }
 
   // pdf：FaDocOffice 的 pdf（pdfmake，每張一頁 960×540 pt）。呼叫端必須先註冊中文字型（NotoSansTC）。
   async function renderPdf(model, pdfMake, Office) {
+    if (model.layout && model.layout.mode === 'fullbleed') {
+      if (!pdfMake || typeof pdfMake.createPdf !== 'function') throw new Error('pdf 需要 pdfMake 函式庫');
+      return renderPdfFullbleed(model, pdfMake);
+    }
     requireOffice(Office);
     if (!pdfMake || typeof pdfMake.createPdf !== 'function') throw new Error('pdf 需要 pdfMake 函式庫');
     return Office.render('pdf', toSlideSpec(model), { libs: { pdfmake: pdfMake }, fonts: PDF_FONTS, lang: LANG });
@@ -117431,7 +117746,8 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     }, { fonts: FONTS, lang: LANG });
   }
 
-  return { renderPptx: renderPptx, renderPdf: renderPdf, renderDocx: renderDocx, slideTitle: slideTitle, toSlideSpec: toSlideSpec, stamp: stamp, FONT: FONT };
+  return { renderPptx: renderPptx, renderPdf: renderPdf, renderDocx: renderDocx, slideTitle: slideTitle, toSlideSpec: toSlideSpec, stamp: stamp, FONT: FONT,
+    fbPages: fbPages, renderPptxFullbleed: renderPptxFullbleed, renderPdfFullbleed: renderPdfFullbleed, bakeFullbleedDataUrl: bakeFullbleedDataUrl };
 });
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
@@ -173294,7 +173610,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!blob) throw new Error('內建後端需要影片內容（沒有收到 blob）');
         const deps = this._videoReportInappDeps(blob);
         // limitSec：長影片上限尚未實測，先不設（null＝不限）；實測後在這裡給數字
-        const res = await window.FaVideoReportInappRun.runOne({ video: job.video, outDir: job.outDir, base: job.base, deliver: job.deliver, onStage: job.onStage, limitSec: null }, deps);
+        const res = await window.FaVideoReportInappRun.runOne({ video: job.video, outDir: job.outDir, base: job.base, deliver: job.deliver, onStage: job.onStage, limitSec: null, layout: job.layout || null }, deps);
         return { files: res.files, bytes: res.bytes, slides: res.slides };
     }
 

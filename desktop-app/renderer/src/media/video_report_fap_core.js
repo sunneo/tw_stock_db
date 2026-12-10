@@ -173,10 +173,6 @@
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
-    // 內建後端尚未接滿版（見 docs/HANDOFF-fullbleed-pptx.md §8）：明說一次，不默默改版面
-    if (prep.layout && typeof deps.isInapp === 'function' && deps.isInapp(o) && deps.log) {
-      deps.log('內建後端尚未支援滿版版面，本次以預設版面產生（桌面版 python 後端才有滿版）');
-    }
     var chatDir = prep.chatDir, chatItems = [], verified = [];
     var counter = 0, diagItems = [], envSeen = null;
     var summary = await B.runBatch(queue, async function (q2) {

@@ -12,6 +12,7 @@ const ROOT = path.join(__dirname, '..');
 // 內建後端的三種產生器（inapp_render）獨立。
 const SRC_FILES = [
   'renderer/video-report/video_report_core.js',
+  'renderer/src/media/video_report_layout_core.js',
   'renderer/src/media/video_report_batch_core.js',
   'renderer/src/media/video_report_fap_core.js',
   'renderer/src/media/video_report_inapp_core.js',

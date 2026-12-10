@@ -4,9 +4,9 @@
 // 所有 I/O 都從 deps 注入（瀏覽器端接 video＋canvas、Whisper、pptxgenjs、docgen、pdfmake；測試用假的）。
 // 失敗一律丟錯（不假成功）；進度每階段經 job.onStage 回報，由呼叫端轉成通知卡片。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'));
-  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp);
-})(typeof self !== 'undefined' ? self : this, function (C) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_report_inapp_core.js'), require('./video_report_layout_core.js'));
+  else root.FaVideoReportInappRun = factory(root.FaVideoReportInapp, root.FaVideoReportLayout);
+})(typeof self !== 'undefined' ? self : this, function (C, LAY) {
   'use strict';
 
   // 固定取樣間隔（秒）。場景偵測在瀏覽器內沒有 ffmpeg 等價物，先用固定網格當候選點，再由 chooseKeyframes 套 MIN/MAX_GAP。
@@ -60,7 +60,13 @@
       var s = plan.slides[i];
       var img = await d.captureFrame(o.video, s.start);
       if (!img || !img.length) throw new Error('第 ' + s.index + ' 張投影片影格擷取失敗（' + s.start + ' 秒）');
-      slides.push(Object.assign({}, s, { image: img }));
+      var band = null;
+      if (o.layout && o.layout.mode === 'fullbleed') {
+        // 滿版：偵測這張影格的空白文字帶（與 build_report.py 同一套規則；灰階矩陣由 deps.grayGrid 或瀏覽器 canvas 取得）
+        var gray = d.grayGrid ? await d.grayGrid(img, LAY.SAMPLE_W, LAY.SAMPLE_H, o.layout.fit) : await LAY.grayGridFromBytes(img, LAY.SAMPLE_W, LAY.SAMPLE_H, o.layout.fit);
+        band = LAY.chooseCaptionBand(LAY.edgeDensity(gray), o.layout.caption);
+      }
+      slides.push(Object.assign({}, s, { image: img, band: band }));
     }
 
     // 4. 同一份投影片資料交給各產生器（pptx 與 pdf 頁數必定相同）
@@ -72,6 +78,7 @@
       slides: slides,
       transcript: plan.transcript
     };
+    if (o.layout && o.layout.mode === 'fullbleed') model.layout = { mode: 'fullbleed', fit: o.layout.fit, caption: o.layout.caption };
 
     // 5. 逐格式產檔並寫到 outDir
     // files：寫到本機的路徑（桌面版；網頁版 writeLocal 回傳 null）；bytes：記憶體內的位元組（一律回傳，網頁版靠這個交付）
