@@ -155575,7 +155575,10 @@ _fa_os.path.join(_fa_os.path.dirname(_fa_vendor_mod.__file__), 'yt.solver.core.j
                 await micropip.install(`yt-dlp==${want}`);
                 await instance.runPythonAsync('import yt_dlp');
                 const got = String(instance.runPython('import yt_dlp\nyt_dlp.version.__version__') || '');
-                if (got !== want) throw new Error(`載入的版本是 ${got}，預期 ${want}`);
+                // PyPI 會把版本號正規化（2026.12.06 → 2026.12.6，PEP 440 去掉數字段的前導 0），
+                // 而 yt_dlp.version.__version__ 保留原字串；兩邊都正規化後再比，不然會誤判成載入失敗。
+                const normVer = v => String(v).trim().split(".").map(x => /^\d+$/.test(x) ? String(Number(x)) : x).join(".");
+                if (normVer(got) !== normVer(want)) throw new Error(`載入的版本是 ${got}，預期 ${want}`);
                 this._ytDlpLoadedVersion = want;
             } catch (err) {
                 if (want === FA_YTDLP_CONTRACT.version) throw new Error(`yt-dlp安裝/載入失敗：${String(err.message || err)}`);
