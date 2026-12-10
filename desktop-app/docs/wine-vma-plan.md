@@ -210,3 +210,15 @@
 - 3ff9983ae 之前 mmap 視窗只有 2 MB，top-down 把配置擠到視窗頂端，與固定位址的 KUSD／保留區衝突（c0000018）。這是「小視窗＋固定位址衝突」造成的，不是 top-down 本身的語意錯誤。
 - 步驟 A 後視窗為 3 GiB（TASK_SIZE 0xC0000000），top-down 的配置落在 0xBFFFF000 附近；Linux 也是 top-down，所以保留 top-down。
 - 固定位址的 KUSD 與保留區的相容性（例如 KUSD 位址應納入保留區 VMA，或由 loader 指定的位址應先於 top-down 配置）仍待處理，屬於 wineboot 之後的工作。
+
+## 效能基準套件（samples/bench）
+
+**內容**：`bench.c`（單一 C 檔，八個計算基準）、`build.sh`（靜態 `bench_static`、動態 `bench_dyn`；i686、無 SSE、`-Ttext-segment=0x10000`）、`record_wsl.sh`（WSL 原生記錄 `expected/*.out`）、`bench_run.js`（矩陣：interp／jit（pageProt 開）／jit-nopp（pageProt 關））。二進位與計時檔不進 repo（見 `.gitignore`）。校驗和以 `expected/*.out` 逐位元組比對，計時只供參考。
+
+**基準**：reduce（64 MiB int32 的和／最大最小，步長 1、2、16）、memops（memset／memcpy／memmove 1–64 MiB，含重疊）、image（1920×1080 RGBA 的 3×3 模糊與銳化、灰階、直方圖、雙線性縮放、alpha 混合；`-d N` 只縮減列數）、fixmm（256×256 整數矩陣乘＋定點多項式）、crypto（CRC32、Adler-32、SHA-256 壓縮）、sort（qsort 1M＋篩質數 10M）、strings（strlen／strcmp／memchr 大量呼叫）、hash（開放定址雜湊表插入查詢）。
+
+**x87 缺口（重要）**：目前直譯器與 JIT **完全不支援 x87 浮點**（也沒有 SSE）。原本的 fp 基準在 `fild`（0xdb）處即報 unsupported，所以改為整數定點的 fixmm。浮點基準待 x87 實作後加回。這是 glibc printf／strtod／libm 與 Wine（ntdll 的 fnstenv 等）的硬缺口，列為最優先待辦。
+
+**快速規模（-d 16）結果**：static 與 dyn 各 interp／jit／jit-nopp 共 6 組，校驗和全部與 WSL 原生相同。jit 相對 interp 的加速：reduce 約 45×、image 約 38×、fixmm 約 96×、crypto 約 55×、sort 約 18×、strings 約 22×、hash 約 9×、memops 約 2×。interp 整組約 37–49 秒，jit 約 1.5–2.6 秒。
+
+**限制（待辦）**：(1) 完整規模（-d 1）尚未跑；(2) 無指令計數器，只能報牆鐘，不能報指令／秒；(3) strings 的 strcmp 相等次數全為 0，檢查力偏弱，要改成有相等也有不等的分布；(4) 與 WSL 原生比值需在完整規模下記錄。
