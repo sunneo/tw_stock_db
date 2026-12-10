@@ -136,6 +136,7 @@
     const limit = cpu.cacheBase;
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     let maxEnd = 0, minStart = 0xffffffff, phAddr = 0, interp = null;
+    const segs = [];
     for (const p of phdrsOf(u8, h)) {
       if (p.type === 3) { interp = new TextDecoder().decode(u8.subarray(p.off, p.off + p.filesz)).replace(/\0+$/, ''); continue; }
       if (p.type !== 1) continue;   // 只載 PT_LOAD
@@ -147,11 +148,12 @@
       new Uint8Array(cpu.buf, a, p.filesz).set(u8.subarray(p.off, p.off + p.filesz));
       cpu.setProt(a, a + p.memsz, 7);   // 頁權限：段以 RWX 映射（未依 p_flags 細分，見 PLAN）
       maxEnd = Math.max(maxEnd, a + p.memsz);
+      segs.push([Math.floor(a / PAGE) * PAGE, Math.ceil((a + p.memsz) / PAGE) * PAGE]);
       minStart = Math.min(minStart, a);
       if (h.phoff >= p.off && h.phoff < p.off + p.filesz) phAddr = a + (h.phoff - p.off);   // 程式表頭在記憶體中的位址（AT_PHDR）
     }
     const brkStart = Math.ceil(maxEnd / PAGE) * PAGE;
-    return { entry: (base + h.entry) >>> 0, brkStart, minStart: minStart >>> 0, phdr: phAddr >>> 0, phnum: h.phnum, phent: h.phentsize, interp };
+    return { entry: (base + h.entry) >>> 0, brkStart, segs, minStart: minStart >>> 0, phdr: phAddr >>> 0, phnum: h.phnum, phent: h.phentsize, interp };
   }
 
   // 客體記憶體的範圍檢查（上限是快取區，不是狀態區：快取區不能被客體寫）。回傳 Uint8Array 視窗或 null。
@@ -234,7 +236,7 @@
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
-      fds: new Map(), inos: new Map(), mmapCap, commitLimit: opts.commitLimit || Infinity, vma: new VmaTable(MMAP_BASE, MMAP_BASE + mmapCap), sleptMs: 0, sleeps: [],
+      fds: new Map(), inos: new Map(), mmapCap, commitLimit: opts.commitLimit || Infinity, vma: new VmaTable(MMAP_MIN_ADDR, TASK_SIZE), sleptMs: 0, sleeps: [],
       // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
@@ -1087,8 +1089,6 @@
     // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
     // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
     // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
-    // ELF 映像（主程式與直譯器）的範圍：提示位址不可與之重疊（頁權限表預設把整段低記憶體標成已映射，不能用來判斷）
-    const overlapsImage = (a, b) => (state.modules || []).some((m) => a < m.hi && m.lo < b);
     const mmapAlloc = (cpu, len, flags, fd, addr, off, prot = 3) => {
       if (len <= 0) return -E.INVAL;
       const n = Math.ceil(len / PAGE);
@@ -1106,7 +1106,7 @@
       const nc = (prot & 7) === 0;
       const committedAfter = (replacedLo, replacedHi) => vma.committedBytes() - (replacedHi > replacedLo ? vma.committedIn(replacedLo, replacedHi) : 0) + (nc ? 0 : n * PAGE);
       if (flags & 0x10) {                                // MAP_FIXED：覆蓋既有區間（切割）
-        if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + n * PAGE > MMAP_BASE + state.mmapCap) return -E.NOMEM;
+        if (addr % PAGE !== 0 || addr < MMAP_MIN_ADDR || addr + n * PAGE > TASK_SIZE) return -E.NOMEM;
         if (committedAfter(addr, addr + n * PAGE) > state.commitLimit) return -E.NOMEM;
         vma.unmap(addr, addr + n * PAGE);
         a = addr >>> 0;
@@ -1115,7 +1115,7 @@
         // 依賴這點）。MAP_FIXED_NOREPLACE 不接受別處：提示不可用就回 -EEXIST，讓呼叫者自己退讓。
         // 空閒區間（VMA 表與頁權限表都沒有）即接受，不限於 mmap 區段；wine-preloader 的低位址保留（0x10000 起）依賴這點，否則無限重試 EEXIST。
         const hintOk = (addr >>> 0) >= MMAP_MIN_ADDR && addr % PAGE === 0 && (addr >>> 0) + n * PAGE <= TASK_SIZE
-          && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE) && !overlapsImage(addr >>> 0, (addr >>> 0) + n * PAGE);
+          && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE);
         if (hintOk) a = addr >>> 0;
         else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;   // 只有真的與既有區間重疊（或超出範圍）才拒絕
         else {
@@ -2515,6 +2515,7 @@
       const imgU8 = image instanceof Uint8Array ? image : Uint8Array.from(image);
       const mainBase = parseElfHeader(imgU8).type === 3 ? (ET_DYN_BASE - dynSpan(imgU8).minV) >>> 0 : 0;
       const loaded = loadElf(cpu, imgU8, mainBase);
+      for (const [sa, sb] of loaded.segs) abi.state.vma.insert(sa, sb, true);
       // 低位址映像（段從 MMAP_BASE 以下開始）不得延伸進靜態 mmap 區段；段從 MMAP_BASE 以上開始的固定位址映像（如 wine-preloader 的 0x7d400000）合法
       if (loaded.minStart < MMAP_BASE && loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       if (loaded.brkStart > TASK_SIZE) throw new Error('program image is above the task size');
@@ -2529,7 +2530,9 @@
         const a = abi.mapAnon(cpu, span.bytes);
         if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
         interpBase = (a - span.minV) >>> 0;
-        entry = loadElf(cpu, ib, interpBase).entry;
+        const li = loadElf(cpu, ib, interpBase);
+        for (const [sa, sb] of li.segs) abi.state.vma.insert(sa, sb, true);
+        entry = li.entry;
         abi.state.modules.push({ name: 'interp:' + loaded.interp, base: interpBase, lo: (interpBase + span.minV) >>> 0, hi: (interpBase + span.minV + span.bytes) >>> 0 });
       }
       cpu.S.fill(0);

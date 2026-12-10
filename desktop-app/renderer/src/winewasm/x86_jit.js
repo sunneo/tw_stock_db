@@ -923,6 +923,17 @@
             if (ins.signed) { emit(op.i32_const(24)); emit(op.i32_shl); emit(op.i32_const(24)); emit(op.i32_shr_s); }
           });
           return;
+        case 'movseg':   // mov r/m16, sreg（讀取，暫存器目的地）：gs 選擇子在狀態區 slot 16、fs 在 21；ES／DS／SS 為 0
+          if (ins.to || ins.rm.k !== 'r') throw new Error('translate: unsupported general op movseg (form)');   // 寫入 sreg 與記憶體形式逃脫給直譯器
+          { const sel = ins.seg === 5 ? 16 : ins.seg === 4 ? 21 : -1;
+            storeOp({ k: 'r', r: ins.rm.r }, 32, () => {
+              if (ins.o16) { emit(op.local_get(ins.rm.r)); emit(op.i32_const(-65536)); emit(op.i32_and); }   // 66 前綴：保留高 16 位元
+              if (sel < 0) emit(op.i32_const(0));
+              else { emit(op.i32_const(S + 4 * sel)); emit(op.i32_load(0)); emit(op.i32_const(0xffff)); emit(op.i32_and); }
+              if (ins.o16) emit(op.i32_or);
+            });
+          }
+          return;
         case 'movx16':   // movzx／movsx r32, r/m16：暫存器來源取低 16 位元；記憶體來源用 16 位元載入
           storeOp({ k: 'r', r: ins.d }, 32, () => {
             if (ins.src.k === 'r') {
