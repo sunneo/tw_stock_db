@@ -251,7 +251,7 @@
     // ---- 檔案 ----
     // 開啟的檔案：{ path, data（可長大的 Uint8Array）, len, pos, readable, writable, append, dirty }
     const flushFile = (f) => {
-      if (f.writable && f.dirty) { fs.write(f.path, f.data.slice(0, f.len)); f.dirty = false; }
+      if (f.writable && f.dirty) { if (!f.unlinked) fs.write(f.path, f.data.slice(0, f.len)); f.dirty = false; }   // 已 unlink 的檔案不再寫回（內容仍由仍開啟的描述物件保留）
     };
     const flushAll = () => { for (const f of state.fds.values()) flushFile(f); };
     const ensure = (f, n) => {
@@ -1091,6 +1091,39 @@
     // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
     // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
     // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
+    // ---- MAP_SHARED（階段 1）：切換點同步 ----
+    // 共享映射記錄 {lo, hi, obj, off}：obj 是共享物件（匿名映射為新建物件；檔案映射為 fd 的描述物件，dup／SCM_RIGHTS 傳遞後共用）。
+    // 一次只有一個行程在跑：切離時把它的共享區寫回物件（copy-out），切入時把物件拷進它的記憶體（copy-in），順序一致。
+    // 只有可寫（w）的共享映射同步；唯讀的保持私有（建立時的內容即是快照）。
+    // 匿名物件有版本號 ver：copy-out 時遞增，copy-in 若自己的 seen 已等於 ver 就略過（沒有其他行程寫過）。
+    // 檔案物件沒有版本號（一般 write() 不會遞增），每次都 copy-in。
+    const syncRecOut = (cpu, r) => {
+      if (!r.w) return;
+      const view = guestView(cpu, r.lo, r.hi - r.lo);
+      if (!view) return;
+      const n = Math.max(0, Math.min(r.hi - r.lo, r.obj.len - r.off));
+      if (n > 0) r.obj.data.set(view.subarray(0, n), r.off);
+      if (r.obj.anon) { r.obj.ver = (r.obj.ver || 0) + 1; r.seen = r.obj.ver; }
+      else if (n > 0) r.obj.dirty = true;
+    };
+    const syncRecIn = (cpu, r) => {
+      if (!r.w) return;
+      if (r.obj.anon) { if (r.seen === (r.obj.ver || 0)) return; r.seen = r.obj.ver || 0; }
+      const view = guestView(cpu, r.lo, r.hi - r.lo);
+      if (!view) return;
+      const n = Math.max(0, Math.min(r.hi - r.lo, r.obj.len - r.off));
+      view.fill(0);
+      if (n > 0) view.set(r.obj.data.subarray(r.off, r.off + n));
+    };
+    const syncAllOut = (cpu) => { for (const r of state.sharedMaps || []) syncRecOut(cpu, r); };
+    const syncAllIn = (cpu) => { for (const r of state.sharedMaps || []) syncRecIn(cpu, r); };
+    // 拆除 [lo, hi) 內的共享映射：先寫回（記憶體仍有效），再移除（部分重疊以整筆移除，階段 1 的限制）
+    const dropShared = (cpu, lo, hi) => {
+      if (!state.sharedMaps || state.sharedMaps.length === 0) return;
+      const keep = [];
+      for (const r of state.sharedMaps) { if (r.lo < hi && r.hi > lo) syncRecOut(cpu, r); else keep.push(r); }
+      state.sharedMaps = keep;
+    };
     const mmapAlloc = (cpu, len, flags, fd, addr, off, prot = 3) => {
       if (len <= 0) return -E.INVAL;
       const n = Math.ceil(len / PAGE);
@@ -1110,6 +1143,7 @@
       if (flags & 0x10) {                                // MAP_FIXED：覆蓋既有區間（切割）
         if (addr % PAGE !== 0 || addr < MMAP_MIN_ADDR || addr + n * PAGE > MMAP_TOP) return -E.NOMEM;
         if (committedAfter(addr, addr + n * PAGE) > state.commitLimit) return -E.NOMEM;
+        dropShared(cpu, addr, addr + n * PAGE);
         vma.unmap(addr, addr + n * PAGE);
         a = addr >>> 0;
       } else {
@@ -1136,10 +1170,16 @@
         // 檔案映射登錄（符號化用）：路徑、映射起點、檔案偏移；探針以 eip − lo + off 換算為檔案內位址
         if (f.path) { if (!state.fileMaps) state.fileMaps = []; state.fileMaps.push({ path: f.path, lo: a, hi: a + n * PAGE, off }); }
       }
+      if ((flags & 0x01) !== 0) {   // MAP_SHARED：登錄共享記錄（匿名＝新物件；檔案＝描述物件）
+        if (!state.sharedMaps) state.sharedMaps = [];
+        const w = (prot & 2) !== 0;
+        state.sharedMaps.push(isAnon ? { lo: a, hi: a + n * PAGE, obj: { data: new Uint8Array(n * PAGE), len: n * PAGE, anon: true, ver: 0 }, off: 0, w, seen: 0 } : { lo: a, hi: a + n * PAGE, obj: f, off, w, seen: 0 });
+      }
       return a;
     };
     const mmapFree = (cpu, addr, len) => {
       if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + state.mmapCap || len <= 0) return -E.INVAL;
+      dropShared(cpu, addr, addr + Math.ceil(len / PAGE) * PAGE);
       state.vma.unmap(addr, addr + Math.ceil(len / PAGE) * PAGE);
       cpu.unmapProt(addr, addr + Math.ceil(len / PAGE) * PAGE);   // 頁權限：拆除後未映射
       return 0;
@@ -1544,7 +1584,8 @@
         c.v[4] = stack | 0;
         c.v[CTX_SLOTS.indexOf(19)] = MMAP_BASE;   // 給定的子堆疊在 mmap 區段裡（posix_spawn）：下限同執行緒，只到 mmap 區段底
       }
-      const st = { fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
+      syncAllOut(cpu);   // 父行程的共享區先寫回，子行程第一次切入時 copy-in
+      const st = { sharedMaps: (state.sharedMaps || []).map((r) => Object.assign({}, r)), fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
         vma: state.vma.clone(), inos: state.inos, mask: curThread().mask, ctx: c, tlsUsed: curThread().tlsUsed, cwd };
       if (vfork) st.vfork = { espLo };
       const r = host.fork(st);
@@ -1553,6 +1594,7 @@
     };
     // 子行程的初始化（主機建好子行程的記憶體後呼叫）：複製父行程的狀態；唯一的執行緒從 fork 返回的位置續跑。回傳續行 eip。
     const installFork = (cpu, st) => {
+      state.sharedMaps = st.sharedMaps || [];
       for (const [fd, d] of st.fds) { d.refs++; state.fds.set(fd, d); }
       for (const fd of st.cloexec) state.cloexec.add(fd);
       for (const [sg, a] of st.sigact) state.sigact.set(sg, a);
@@ -1607,6 +1649,7 @@
       state.cloexec.clear();
       for (const [sg, a] of [...state.sigact]) if (a.handler > 1) state.sigact.delete(sg);
       state.vma.reset();
+      state.sharedMaps = [];
       state.execPending = false; state.idle = false;
       state.threads = [{ tid: PID, tlsUsed: new Set(), status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false, mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
       state.cur = 0;
@@ -2121,6 +2164,7 @@
             ret = state.vma.coveredFully(lo, end) ? 0 : -E.NOMEM;
           } else ret = 0;
           if (ret === 0) cpu.setProt(lo, end, a3 & 7);   // 頁權限表：PROT_NONE 之後存取會 SIGSEGV（SEGV_ACCERR／MAPERR）
+          if (ret === 0 && state.sharedMaps) for (const r of state.sharedMaps) if (r.lo < end && r.hi > lo) r.w = (a3 & 2) !== 0;   // 共享映射的可寫性跟著改（部分重疊以整筆為準）
           break;
         }
         case SYS.set_robust_list: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
@@ -2201,7 +2245,7 @@
           const p = resolvePath(cwd, path, fs);
           if (nr === SYS.mkdir || nr === SYS.mkdirat) ret = typeof fsStatPath(p) === 'object' ? -E.EXIST : fsCall('mkdir', p, (isAt ? a3 : a2) & ~umaskVal & 0o7777);   // 已存在就是 EEXIST（不管 fs 有沒有 mkdir）
           else if (nr === SYS.rmdir || (nr === SYS.unlinkat && (a3 & 0x200) !== 0)) ret = fsCall('rmdir', p);   // AT_REMOVEDIR
-          else if (nr === SYS.unlink || nr === SYS.unlinkat) ret = fsCall('unlink', p);
+          else if (nr === SYS.unlink || nr === SYS.unlinkat) { ret = fsCall('unlink', p); if (ret === 0) for (const d of state.fds.values()) if (d.path === p) d.unlinked = true; }
           else ret = fsCall('chmod', p, (isAt ? a3 : a2) & 0o7777);
           break;
         }
@@ -2353,7 +2397,7 @@
     };
     // 載入器用：在 mmap 區段配 len 位元組的匿名零填記憶體，回傳位址（失敗回負的 errno）。
     const mapAnon = (cpu, len) => mmapAlloc(cpu, len, 0x22, -1, 0, 0);
-    return { onInt, onSignal, state, flushAll, mapAnon, preempt, installFork, resume, nextDeadline, tick: () => checkTimers(), releaseAll, raiseProc, now, execPrepare, startMain };
+    return { onInt, onSignal, state, flushAll, mapAnon, preempt, installFork, resume, nextDeadline, tick: () => checkTimers(), releaseAll, raiseProc, now, execPrepare, startMain, syncOut: (cpu) => syncAllOut(cpu), syncIn: (cpu) => syncAllIn(cpu) };
   }
 
   // 初始堆疊：字串放在上方，指標區在下方。回傳 esp（指向 argc）。
@@ -2560,6 +2604,7 @@
       try { parseElfHeader(image); } catch (e) { return -E.NOEXEC; }
       const cpu2 = new X86(Object.assign({}, cpuOpts, { onInt: p.abi.onInt, onSignal: p.abi.onSignal }));
       cpu2.unmapProt(0, cpu2.cacheBase);   // 頁權限：新映像由 loadImage 重新映射
+      p.abi.syncOut(p.cpu);   // 舊映像的共享區先寫回（execPrepare 會清空記錄）
       p.abi.execPrepare();
       const entry = loadImage(cpu2, p.abi, image, argv, envp);
       releaseVfork(p);   // vfork 子行程 exec 成功：父行程的堆疊窗口在舊記憶體被丟掉前寫回
@@ -2571,7 +2616,7 @@
     let exitCode = null, error = null;
     const chunk = opts.chunk || DEFAULT_CHUNK;
     const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
-    let slices = 0, rr = 0, idleStreak = 0;
+    let slices = 0, rr = 0, idleStreak = 0, lastRun = null, lastWrote = false;
     const IDLE_STREAK_LIMIT = 1000000;
     try {
       if (addrSpace < MMAP_BASE + mmapCap + 0x20000) throw new Error('address space ' + addrSpace + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
@@ -2601,7 +2646,9 @@
           for (const c of procs) if (!c.zombie) c.abi.tick();
           continue;
         }
+        if (lastRun !== q) { if (lastRun && lastRun.abi && lastRun.cpu && lastWrote) lastRun.abi.syncOut(lastRun.cpu); q.abi.syncIn(q.cpu); lastRun = q; }
         const r = q.cpu.runSlice(q.eip, chunk);
+        lastWrote = true;   // 每個執行過的片都可能寫過共享區（阻塞的 int 0x80 之前的指令也會執行）：切離時一律寫回
         // 每個行程的 eip 取樣（每切片記一次）：供探針找熱點
         { const ek = (q.cpu.lastEip >>> 0).toString(16); if (!q.eipHist) q.eipHist = new Map(); q.eipHist.set(ek, (q.eipHist.get(ek) || 0) + 1); }
         if (r.reason === 'halt') {
@@ -2609,7 +2656,7 @@
           // 連續多次沒有實際進展就是死結，報錯而不是無限循環。
           if (q.abi.state.idle && q.abi.state.exitCode === null) { slices--; if (++idleStreak > IDLE_STREAK_LIMIT) { error = 'deadlock: blocked threads make no progress (eip ' + hex(q.eip) + ')'; break; } continue; }
           idleStreak = 0;
-          if (q.abi.state.exitCode !== null) { finish(q); if (q === root) break; }
+          if (q.abi.state.exitCode !== null) { q.abi.syncOut(q.cpu); lastRun = null; finish(q); if (q === root) break; }
           else if (q.pendingExec) { q.cpu = q.pendingExec.cpu; q.eip = q.pendingExec.entry; q.pendingExec = null; q.abi.state.execPending = false; }
           else if (q.vforkStop !== undefined && q.vforkStop !== null) { q.eip = q.vforkStop; q.vforkStop = null; }   // vfork 的父行程：停在 fork 之後，等子行程釋放
           continue;
