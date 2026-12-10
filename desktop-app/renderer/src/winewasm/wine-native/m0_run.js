@@ -157,8 +157,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     'wine_server_fd_to_handle', 'wine_server_handle_to_fd', 'wine_spawnvp', 'system_time_precise'];
   const unixCall = (c) => {
     const esp = c.S[4] >>> 0;
-    const code = c.dv.getUint32(esp + 8, true) >>> 0;     // 第 2 個參數（stdcall：呼叫者返回位址在 esp，參數在 esp+4 起）
-    const argsP = c.dv.getUint32(esp + 12, true) >>> 0;   // 第 3 個參數：客體的 args 結構
+    // stdcall：[esp]＝返回位址；第 1 個參數 handle 是 UINT64（unixlib_handle_t，占 esp+4..esp+12）；code 在 esp+12，args 在 esp+16
+    const code = c.dv.getUint32(esp + 12, true) >>> 0;
+    const argsP = c.dv.getUint32(esp + 16, true) >>> 0;   // args 結構（客體位址）
     const name = UNIX_CALL_NAMES[code];
     if (!name) throw new Error('未實作的 unix 呼叫 code ' + code);
     if (!unix) throw new Error('unix 呼叫 ' + name + '：Unix 側尚未啟動');
@@ -167,7 +168,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const st = fn(argsP) >>> 0;
     if (process.env.UNIX_TRACE) console.log('UNIXCALL', name, 'args 0x' + argsP.toString(16), '->', '0x' + st.toString(16));
     c.S[0] = st | 0;
-    return UCALL + 2;   // 陷阱之後的 ret 12（stdcall，清掉 3 個參數）
+    return UCALL + 2;   // 陷阱之後的 ret 16（stdcall：handle 8 + code 4 + args 4）
   };
   const onInt = (vec, c) => {
     if (vec === 0x2f) return unixCall(c);
@@ -197,7 +198,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   if (!sys.byNum.has(0x88)) { sys.byNum.set(0x88, 'NtQueryInformationProcess'); }
   cpu.dv.setUint32(sys.slot, TRAP, true);
   new Uint8Array(cpu.buf, TRAP, 3).set([0xcd, 0x2e, 0xc3]);
-  new Uint8Array(cpu.buf, UCALL, 5).set([0xcd, 0x2f, 0xc2, 0x0c, 0x00]);   // int 0x2f; ret 12
+  new Uint8Array(cpu.buf, UCALL, 5).set([0xcd, 0x2f, 0xc2, 0x10, 0x00]);   // int 0x2f; ret 16
   cpu.dv.setUint32(NTDLL_BASE + coffRva(ntdllBuf, '___wine_unix_call_dispatcher'), UCALL, true);   // Unix 側初始化時設定的分派器指標（unix/loader.c）
 
   // TEB／PEB／RTL_USER_PROCESS_PARAMETERS（只放已用到的欄位）

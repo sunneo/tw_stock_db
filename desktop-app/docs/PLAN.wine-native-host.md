@@ -488,4 +488,8 @@ i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 
 - **過渡 2（同上期限）**：`virtual.c` 的 `views_tree` 由 `virtual_init` 初始化；模擬器沒有呼叫 `virtual_init`，補丁在首次使用時以相同的 `wine_rb_init(&views_tree, compare_view)` 初始化。
 - **堆疊保護**：平坦記憶體，`VPROT_RWX|COMMITTED`，未強制保護（見 §12）。
 
-**目前阻礙**：PE loader 經 `unixcall_load_so_dll`（code 0）要求 Unix 側載入內建 dll；wasm 中沒有 `.so` 可 `dlopen`，且 kernel32 等內建 dll 是 PE 映像。下一步依 leader 指示：(1) 以 `NtCreateSection`＋`NtMapViewOfSection(SEC_IMAGE)` 載入 PE（含 kernel32、kernelbase 等依賴），再接 `load_so_dll` 的 PE 路徑，直到 `kernel32 hello.exe`。
+**更正（取代上一版的阻礙敘述）**：上一版把 unix 呼叫 code 0 當成 load_so_dll，是誤讀。__wine_unix_call_dispatcher 的第 1 個參數 handle 是 UINT64（unixlib_handle_t，占 8 位元組），code 在 esp+12、args 在 esp+16，stdcall 以 ret 16 清理；實際呼叫是 code 2＝unixcall_wine_dbg_write（ntdll 的 __wine_dbg_output），已通過。
+
+**原生對照（WSL，WINEDEBUG=+loaddll,+module,+file，hello.exe）**：原生對 kernel32、kernelbase、ucrtbase、msvcrt、sechost、advapi32、rpcrt4、ws2_32 等內建 dll 全部走 load_native_dll→build_module（"builtin"），**沒有任何 load_so_dll 呼叫**（無 "trying … as so lib" 紀錄）。loader.c 只在檔案不是 PE（STATUS_INVALID_IMAGE_NOT_MZ）時才呼叫 load_so_dll。因此 kernel32 hello 路徑不需要把內建 dll 做成 .so；有 unix 端的 .so 模組（M3 的 win32u 等）才需要 load_so_dll。
+
+**目前阻礙**：virtual FS 的 prefix 沒有 windows\system32 的 PE 檔，loader 回 STATUS_DLL_NOT_FOUND（c0000135，"could not load kernel32.dll"）。下一步：把原生 prefix 的內建 PE（kernel32、kernelbase、ucrtbase、msvcrt、ntdll，來源 ~/.m0prefix/drive_c/windows/system32，附 sha256）放入虛擬 FS，並實作 NtCreateSection（SEC_IMAGE）＋NtMapViewOfSection（經 Unix 側 virtual.c 與 map_image_into_view 路徑）。
