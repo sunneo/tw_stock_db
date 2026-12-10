@@ -44586,6 +44586,276 @@ const holder = {};
 return holder.FaUmlEdit;
 })();
 /* UMLE-END */
+/* PYFB-BEGIN */
+const FaPyFallback = (function () {
+const holder = {};
+(function (module, self) {
+// Python 備援 handler 的純函式核心（UMD，不碰 DOM、不呼叫模型、不執行程式）。
+// 設計見 docs/DESIGN.python-fallback-handler.md。
+//   pickTemplate(templateId, need, params)：選模板（模型指定的優先；否則依關鍵字計分；都不合就回 no_template）
+//   validateParams(templateId, params)：依模板的欄位表檢查型別與上限
+//   buildScript(templateId, params)：組出 Python 腳本。參數以 base64(JSON) 傳入，不把使用者文字拼進原始碼
+//   parseBlocks(stdout)：從 stdout 取出 <<FA_BLOCKS>>…<<END_FA_BLOCKS>> 之間的 blocks 清單，依 kind 與上限驗證
+//   interpret(run, opts)：把 {stdout, stderr, returncode} 轉成工具回傳值
+//   viewerFor(kind)：blocks 的 kind → viewer 名稱（L0 只定義對照，viewer 實作在 L1）
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory();
+    else root.FaPyFallback = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+    'use strict';
+
+    const LIMITS = {
+        blocks: 50, textChars: 20000, svgChars: 500000, imageChars: 5000000, videoChars: 5000000,
+        tableRows: 500, tableCols: 50, paramJsonChars: 200000, needChars: 2000, stdoutChars: 2000000,
+    };
+    const KINDS = ['text', 'table', 'svg', 'image', 'video', 'chart', 'widget'];
+    const VIEWER = {
+        text: 'text', table: 'table-viewer', svg: 'inline-svg', image: 'inline-image',
+        video: 'inline-video', chart: 'chart-viewer', widget: 'widget-registry',
+    };
+    const MARK_BEGIN = '<<FA_BLOCKS>>';
+    const MARK_END = '<<END_FA_BLOCKS>>';
+
+    // ===== 模板（L0：3 個）。Python 原始碼是固定的；模型只能選模板、填 params。=====
+    // 段落順序固定：準備資料 → 計算／處理 → 輸出整形 → viewer 接線（emit）。
+    const HEADER = String.raw`import base64, json, sys
+P = json.loads(base64.b64decode("__B64__").decode("utf-8"))
+BLOCKS = []
+def emit(kind, **kw):
+    b = {"kind": kind}
+    b.update(kw)
+    BLOCKS.append(b)
+`;
+    const FOOTER = String.raw`
+sys.stdout.write("\n<<FA_BLOCKS>>" + json.dumps(BLOCKS, ensure_ascii=True) + "<<END_FA_BLOCKS>>\n")
+`;
+    const TEMPLATES = {
+        table_from_data: {
+            id: 'table_from_data',
+            title: '表格資料整理（csv → 排序 → 表格）',
+            keywords: ['表格', 'csv', 'CSV', '排序', '整理', '統計', '試算表', '列表', '欄位'],
+            params: {
+                csv: { type: 'string', required: true, maxChars: 1000000, desc: 'csv 文字（第一列是欄位名）' },
+                sort_by: { type: 'string', required: false, desc: '排序用的欄位名（不在欄位裡就不排）' },
+                desc: { type: 'boolean', required: false, desc: '是否由大到小' },
+                title: { type: 'string', required: false, desc: '表格標題' },
+            },
+            body: String.raw`import csv, io
+text = str(P.get("csv", ""))
+rows = list(csv.reader(io.StringIO(text)))
+if not rows:
+    raise SystemExit("csv 是空的")
+header, body = rows[0], rows[1:]
+key = P.get("sort_by")
+if key in header:
+    i = header.index(key)
+    body.sort(key=lambda r: (r[i] if i < len(r) else ""), reverse=bool(P.get("desc")))
+emit("text", text="共 %d 列" % len(body))
+emit("table", title=str(P.get("title", "")), columns=header, rows=body[:500])
+`,
+        },
+        svg_chart: {
+            id: 'svg_chart',
+            title: '長條圖（labels／values → SVG）',
+            keywords: ['圖', '畫', '長條', '柱狀', '圓餅', 'chart', 'Chart', '視覺化', '圖表'],
+            params: {
+                labels: { type: 'array', required: true, maxItems: 200, desc: '每一根長條的名稱' },
+                values: { type: 'array', required: true, maxItems: 200, desc: '每一根長條的數值（數字）' },
+                title: { type: 'string', required: false, desc: '圖的標題' },
+            },
+            body: String.raw`import html
+labels = [str(x) for x in P["labels"]]
+values = [float(x) for x in P["values"]]
+if len(labels) != len(values) or not labels:
+    raise SystemExit("labels 與 values 長度要相同且不能是空的")
+W, H, PAD = 640, 360, 40
+top = PAD + 20
+n = len(values)
+mx = max(max(values), 0) or 1.0
+bw = (W - 2 * PAD) / n
+parts = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">' % (W, H, W, H)]
+parts.append('<text x="%d" y="24" font-size="16">%s</text>' % (PAD, html.escape(str(P.get("title", "")))))
+for i, (lab, v) in enumerate(zip(labels, values)):
+    h = (H - top - PAD) * max(v, 0) / mx
+    x = PAD + i * bw + bw * 0.15
+    y = H - PAD - h
+    parts.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#4e79a7"/>' % (x, y, bw * 0.7, h))
+    parts.append('<text x="%.1f" y="%d" font-size="12" text-anchor="middle">%s</text>' % (x + bw * 0.35, H - PAD + 16, html.escape(lab)))
+    parts.append('<text x="%.1f" y="%.1f" font-size="12" text-anchor="middle">%s</text>' % (x + bw * 0.35, y - 4, "%g" % v))
+parts.append("</svg>")
+emit("svg", title=str(P.get("title", "")), svg="".join(parts))
+`,
+        },
+        text_calc: {
+            id: 'text_calc',
+            title: '算式計算（白名單 AST，只允許數字與四則／次方／取餘）',
+            keywords: ['計算', '算', '等於', '多少', '加', '減', '乘', '除', '百分之', '%', '平方', '次方'],
+            params: {
+                expression: { type: 'string', required: true, maxChars: 200, desc: '算式，例如 (3+4)*2**3' },
+            },
+            body: String.raw`import ast, operator
+OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+       ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod, ast.FloorDiv: operator.floordiv}
+def ev(n):
+    if isinstance(n, ast.Expression):
+        return ev(n.body)
+    if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+        return n.value
+    if isinstance(n, ast.BinOp) and type(n.op) in OPS:
+        a = ev(n.left)
+        b = ev(n.right)
+        if isinstance(n.op, ast.Pow) and abs(b) > 1000:
+            raise ValueError("指數太大")
+        return OPS[type(n.op)](a, b)
+    if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+        v = ev(n.operand)
+        return v if isinstance(n.op, ast.UAdd) else -v
+    raise ValueError("不允許的運算式")
+expr = str(P.get("expression", ""))
+val = ev(ast.parse(expr, mode="eval"))
+emit("text", text="%s = %s" % (expr, val))
+`,
+        },
+    };
+
+    function templateIds() { return Object.keys(TEMPLATES); }
+
+    // 關鍵字計分：模板的 keywords 在需求文字裡出現一次加 1。沒有任何命中回傳 0。
+    function score(template, need) {
+        const s = String(need || '');
+        let n = 0;
+        for (const k of template.keywords) if (s.indexOf(k) >= 0) n++;
+        return n;
+    }
+
+    // pickTemplate：templateId 有給就必須是合法 id（不合法不猜）；沒給就依 need 計分，同分取清單前面的。
+    function pickTemplate(templateId, need, params) {
+        if (templateId !== undefined && templateId !== null && templateId !== '') {
+            const t = TEMPLATES[String(templateId)];
+            if (!t) return { ok: false, reason: 'unknown_template', error: '沒有這個模板：' + String(templateId) + '。可用：' + templateIds().join('、') };
+            return { ok: true, template: t, params: params || {}, by: 'model' };
+        }
+        let best = null, bestScore = 0;
+        for (const id of templateIds()) {
+            const sc = score(TEMPLATES[id], need);
+            if (sc > bestScore) { best = id; bestScore = sc; }
+        }
+        if (!best) return { ok: false, reason: 'no_template', error: '沒有合適的模板（需求不屬於表格整理、長條圖、算式計算）' };
+        return { ok: true, template: TEMPLATES[best], params: params || {}, by: 'keyword' };
+    }
+
+    // validateParams：回傳 { ok, errors }。只檢查型別、必填、上限；內容對不對由模板執行時判斷。
+    function validateParams(templateId, params) {
+        const t = TEMPLATES[String(templateId)];
+        const errors = [];
+        if (!t) return { ok: false, errors: ['未知模板'] };
+        const p = params || {};
+        let json = '';
+        try { json = JSON.stringify(p); } catch (_) { return { ok: false, errors: ['params 無法序列化'] }; }
+        if (json.length > LIMITS.paramJsonChars) errors.push('params 太大（上限 ' + LIMITS.paramJsonChars + ' 字元）');
+        for (const [name, spec] of Object.entries(t.params)) {
+            const v = p[name];
+            if (v === undefined || v === null) { if (spec.required) errors.push('缺少必填欄位 ' + name); continue; }
+            if (spec.type === 'string' && typeof v !== 'string') errors.push(name + ' 應為字串');
+            else if (spec.type === 'boolean' && typeof v !== 'boolean') errors.push(name + ' 應為布林值');
+            else if (spec.type === 'array') {
+                if (!Array.isArray(v)) errors.push(name + ' 應為陣列');
+                else if (spec.maxItems && v.length > spec.maxItems) errors.push(name + ' 超過 ' + spec.maxItems + ' 項');
+            }
+            if (spec.type === 'string' && spec.maxChars && v.length > spec.maxChars) errors.push(name + ' 超過 ' + spec.maxChars + ' 字元');
+        }
+        for (const k of Object.keys(p)) if (!t.params[k]) errors.push('未知欄位 ' + k);
+        return { ok: errors.length === 0, errors };
+    }
+
+    function utf8ToB64(s) {
+        if (typeof Buffer !== 'undefined') return Buffer.from(s, 'utf8').toString('base64');
+        return btoa(unescape(encodeURIComponent(s)));
+    }
+
+    // buildScript：回傳 { ok, script } 或 { ok:false, errors }。腳本只含固定模板＋base64 參數。
+    function buildScript(templateId, params) {
+        const t = TEMPLATES[String(templateId)];
+        if (!t) return { ok: false, errors: ['未知模板'] };
+        const v = validateParams(templateId, params);
+        if (!v.ok) return { ok: false, errors: v.errors };
+        const b64 = utf8ToB64(JSON.stringify(params || {}));
+        const script = HEADER.replace('__B64__', b64) + t.body + FOOTER;
+        return { ok: true, script, template: t.id };
+    }
+
+    // parseBlocks：從 stdout 取出最後一組標記之間的 JSON，驗證 kind 與上限。
+    function parseBlocks(stdout) {
+        const out = String(stdout || '');
+        if (out.length > LIMITS.stdoutChars) return { ok: false, error: 'stdout 太大', blocks: [], warnings: [] };
+        const a = out.lastIndexOf(MARK_BEGIN), b = out.lastIndexOf(MARK_END);
+        if (a < 0 || b < 0 || b < a) return { ok: false, error: '腳本沒有輸出 blocks 標記', blocks: [], warnings: [] };
+        let raw;
+        try { raw = JSON.parse(out.slice(a + MARK_BEGIN.length, b)); }
+        catch (err) { return { ok: false, error: 'blocks JSON 解析失敗：' + String((err && err.message) || err), blocks: [], warnings: [] }; }
+        if (!Array.isArray(raw)) return { ok: false, error: 'blocks 不是陣列', blocks: [], warnings: [] };
+        const warnings = [];
+        let list = raw;
+        if (list.length > LIMITS.blocks) { warnings.push('blocks 超過 ' + LIMITS.blocks + '，已截斷'); list = list.slice(0, LIMITS.blocks); }
+        const blocks = [];
+        for (const b0 of list) {
+            if (!b0 || typeof b0 !== 'object' || KINDS.indexOf(b0.kind) < 0) { warnings.push('略過不認得的 block：' + (b0 && b0.kind)); continue; }
+            const blk = Object.assign({}, b0);
+            if (blk.kind === 'text') {
+                blk.text = String(blk.text || '');
+                if (blk.text.length > LIMITS.textChars) { blk.text = blk.text.slice(0, LIMITS.textChars); warnings.push('文字已截斷'); }
+            } else if (blk.kind === 'svg') {
+                blk.svg = String(blk.svg || '');
+                if (blk.svg.length > LIMITS.svgChars) { warnings.push('svg 過大，略過'); continue; }
+                if (!/^\s*<svg[\s>]/.test(blk.svg)) { warnings.push('svg 格式不對，略過'); continue; }
+            } else if (blk.kind === 'image') {
+                if (typeof blk.src !== 'string' || !/^data:image\//.test(blk.src) || blk.src.length > LIMITS.imageChars) { warnings.push('image 來源不合法，略過'); continue; }
+            } else if (blk.kind === 'video') {
+                if (typeof blk.src !== 'string' || !(/^data:video\//.test(blk.src) || /^https:\/\//.test(blk.src)) || blk.src.length > LIMITS.videoChars) { warnings.push('video 來源不合法，略過'); continue; }
+            } else if (blk.kind === 'table') {
+                const cols = Array.isArray(blk.columns) ? blk.columns.slice(0, LIMITS.tableCols) : [];
+                const rows = Array.isArray(blk.rows) ? blk.rows : [];
+                if (rows.length > LIMITS.tableRows) warnings.push('表格列數超過 ' + LIMITS.tableRows + '，已截斷');
+                blk.columns = cols.map(String);
+                blk.rows = rows.slice(0, LIMITS.tableRows).map((r) => (Array.isArray(r) ? r.slice(0, LIMITS.tableCols).map((c) => String(c == null ? '' : c)) : []));
+            } else if (blk.kind === 'widget') {
+                if (typeof blk.widget !== 'string' || !blk.widget) { warnings.push('widget 缺少名稱，略過'); continue; }
+            }
+            blocks.push(blk);
+        }
+        return { ok: true, blocks, warnings };
+    }
+
+    // viewerFor：blocks 的 kind 對應到 viewer。不認得的 kind 退回 text。
+    function viewerFor(kind) { return VIEWER[kind] || 'text'; }
+
+    // interpret：{stdout, stderr, returncode} → 工具回傳值（給模型與對話顯示用）。
+    function interpret(run, opts) {
+        const o = opts || {};
+        const r = run || {};
+        if (r.returncode && r.returncode !== 0) {
+            return { ok: false, error: '腳本執行失敗（returncode ' + r.returncode + '）', stderr: String(r.stderr || '').slice(0, 4000), template: o.template || null };
+        }
+        const parsed = parseBlocks(r.stdout);
+        if (!parsed.ok) return { ok: false, error: parsed.error, stderr: String(r.stderr || '').slice(0, 4000), template: o.template || null };
+        return {
+            ok: true, template: o.template || null, blocks: parsed.blocks, warnings: parsed.warnings,
+            viewers: parsed.blocks.map((b) => viewerFor(b.kind)),
+            // 存檔詢問（L0 只回傳旗標；真正存檔在 L1）
+            ask_save: parsed.blocks.length > 0,
+        };
+    }
+
+    return {
+        LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
+        pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor,
+    };
+});
+
+}).call(null, undefined, holder);
+return holder.FaPyFallback;
+})();
+/* PYFB-END */
 /* ROUTE-BEGIN */
 const FaRoute = (function () {
 const holder = {};
@@ -123314,6 +123584,21 @@ ${fnData.code}
             }, required: ['id', 'action'], additionalProperties: false }
         );
 
+        // Python 備援（L0 骨架，設計見 docs/DESIGN.python-fallback-handler.md）：倒數第二的備援 handler。只跑固定模板（FaPyFallback），模型只選模板、填 params。
+        // 設定 pythonFallback 為 'off' 即關閉（預設開）。L0 只能手動呼叫；自動觸發與存檔詢問在 L1。
+        registerOptional('python_fallback',
+            '倒數第二個備援：現有工具都處理不了、而需求是「計算算式」「表格整理（csv 排序）」「畫長條圖」時使用。用固定的程式模板在 Python 沙盒執行（模型不自由寫程式），輸出一串 blocks（text、table、svg…）。' +
+            'template 可省略（依 need 自動選）；params 依模板欄位填：text_calc{expression}、table_from_data{csv,sort_by?,desc?,title?}、svg_chart{labels[],values[],title?}。回傳 blocks 與 ask_save（成功後可問使用者要不要存起來）。',
+            async function (rawArgs) {
+                let a = {}; try { a = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                try { return JSON.stringify(await this._pyFallbackRun(a)); } catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+            },
+            { type: 'object', properties: {
+                need: { type: 'string', description: '要做的事（使用者原話）' },
+                template: { type: 'string', enum: ['text_calc', 'table_from_data', 'svg_chart'], description: '不給就依 need 自動選' },
+                params: { type: 'object', description: '依所選模板的欄位填' },
+            }, required: ['need'] }
+        );
         registerOptional('python_execute',
             '在瀏覽器沙盒內執行一段Python腳本（Pyodide=CPython編譯成wasm，標準函式庫齊全；額外套件可以在腳本開頭用`import micropip; await micropip.install("套件名")`安裝純Python套件，或直接import常見科學計算套件如numpy/pandas讓Pyodide自動載入，第一次載入某個套件會花一點時間；Pyodide 發行版有的套件（micropip、numpy、pandas、pillow、fonttools…）執行前會依腳本的 import 自動載入；沒有 wasm 版的套件裝不起來——例如 img2pdf／pikepdf：圖片轉PDF請改用images_to_pdf工具，或PIL的Image.save(路徑,"PDF")）。腳本執行過程本身是完全隔離的沙盒，不會碰到使用者電腦真正的檔案系統，也沒有對外網路連線能力（micropip.install只能裝Pyodide自己索引到的套件，不是任意網路存取）；但輸入/輸出兩端（見input_files/real_input_files/output_ref參數）如果目前環境已經提供對應能力，可以直接對接真實磁碟路徑。工作目錄是/work，input_files/real_input_files會先寫進這裡，執行後/work底下所有檔案都會依output_ref規則處理（見output_ref參數說明）。腳本頂層程式碼可以直接寫（不需要包在函式或用exec），支援top-level await。**`import subprocess`後`subprocess.run(["python3","other.py"])`／`subprocess.run(["sh","-c","..."])`真的能動**（回頭呼叫另一支python腳本或busybox shell指令，看得到同一份/work內容；子腳本有獨立的變數空間，不會跟呼叫端互相污染；`Popen`只支援`communicate()`/`wait()`這種等到完成才回傳的簡化語意，沒有真正的背景行程控制）。**任務裡如果提到一個真實檔案（絕對路徑如"/home/user/xxx.py"，或使用者提過的File Access Point裡的檔案），尤其使用者說「我改過了」這種暗示要讀取最新內容的情境，用real_input_files直接把它讀進來，不要因為「我沒辦法存取你的檔案系統」就放棄或叫使用者貼上程式碼——兩種參照格式各自需要對應的能力，只有兩者都用不上時才會得到明確錯誤，如實告知使用者即可**。⚠️沒有逾時中斷機制，避免寫真正的無窮迴圈。參數: {"script":"print(\'hello\')\\nwith open(\'/work/out.txt\',\'w\') as f: f.write(\'done\')", "input_files":{"data.csv":"..."}, "real_input_files":{"compute_pi.py":"/home/user/AI-Workspace/compute_pi.py"}, "output_ref":"fap:我的專案/results"}**平行運算**：multiprocessing（Pool.map/starmap/apply_async/imap_unordered、Process、Queue）與concurrent.futures.ProcessPoolExecutor可以用——底層是瀏覽器Web Worker（每個worker一份獨立Pyodide，不共用記憶體，所以Value/Array/Manager/Pipe不能用，改用Pool回傳值或Queue彙整結果）；規則跟真實multiprocessing一樣：進入點要放在`if __name__ == \'__main__\':`底下，交給worker的函式必須是模組最上層定義的具名函式（lambda/巢狀函式無法pickle）。shell裡的`python`指令無法等待worker，會自動改成單執行緒依序執行（結果相同、沒有加速）。**編修使用者的📎附件**：用attachment_files參數（{"工作目錄相對檔名":"附件file_id或檔名"}，二進位檔也行，file_id用list_uploaded_files查）把附件放進工作目錄，腳本讀取、修改後寫回同名檔案（或寫成新檔案）即可；執行完畢後，「新增或內容有變」的檔案會存回persistentStorage並直接在對話裡顯示下載卡片給使用者（原封不動的輸入檔不會重複產出），你只需要用一兩句話說明改了什麼、不要把整份檔案內容貼回對話。',
             async function (rawArgs) {
@@ -131956,6 +132241,19 @@ ${fnData.code}
         // 每次都確認在 sys.path 最前面，並清掉先前載入過的別的 playwright（讓 import 拿到轉接版）
         pyodide.runPython("import sys\nif '/fa_pybridge' not in sys.path:\n    sys.path.insert(0, '/fa_pybridge')\nfor _m in [k for k in sys.modules if k in ('playwright', 'openai', 'anthropic') or k.startswith('playwright.') or k.startswith('openai.') or k.startswith('anthropic.')]:\n    if not getattr(sys.modules[_m], '__file__', '').startswith('/fa_pybridge'):\n        del sys.modules[_m]\nimport fa_bridge\nfa_bridge.ACTIVE = True\nfa_bridge.install_hooks()\n");
         return true;
+    }
+    // Python 備援（L0，設計見 docs/DESIGN.python-fallback-handler.md）：只跑 FaPyFallback 的固定模板，經網頁版 Pyodide 隔離 Worker（_runPyodideIsolated，與 python_execute isolated:true 同一路徑）。
+    async _pyFallbackRun(a) {
+        if (this.advancedSettings && this.advancedSettings.pythonFallback === 'off') return { ok: false, error: 'Python 備援已關閉（設定 pythonFallback 為 off）' };
+        const need = String((a && a.need) || '').slice(0, FaPyFallback.LIMITS.needChars);
+        const pick = FaPyFallback.pickTemplate(a && a.template, need, (a && a.params) || {});
+        if (!pick.ok) return pick;
+        const built = FaPyFallback.buildScript(pick.template.id, pick.params);
+        if (!built.ok) return { ok: false, error: '參數不合格：' + built.errors.join('；'), template: pick.template.id };
+        let r;
+        try { r = await this._runPyodideIsolated(built.script, {}); }
+        catch (err) { return { ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: pick.template.id }; }
+        return FaPyFallback.interpret({ stdout: r.stdout, stderr: r.stderr, returncode: r.returncode }, { template: pick.template.id });
     }
     _pyBridgeEnabled() { return (this._pyBridgeDepth || 0) > 0 && (this.advancedSettings && this.advancedSettings.pythonApiBridge) !== 'off'; }
     // 回傳 {command, args, runId, rpc} 或 null（不是 python 腳本、或橋接沒開）。兩種寫法都處理：完整指令行，或 command+args。

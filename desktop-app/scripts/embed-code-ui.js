@@ -521,6 +521,15 @@ function embedKir() {
 }
 embedKir();
 embedLrCfgl();
+// Python 備援 handler 的純函式核心（renderer/src/pyfallback/pyfallback_core.js，UMD）：模板、參數驗證、建立腳本、解析 blocks。設計見 docs/DESIGN.python-fallback-handler.md。
+// 寫法同 FaRoute／FaGram：IIFE＋holder，結果成為 const FaPyFallback。
+(function embedPyFallback() {
+    const core = fs.readFileSync(resolveSrc(root, 'renderer/src/pyfallback/pyfallback_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const a = src.indexOf('/* PYFB-BEGIN */'), b = src.indexOf('/* PYFB-END */');
+    if (a < 0 || b < 0) throw new Error('找不到 PYFB 標記');
+    src = src.slice(0, a) + '/* PYFB-BEGIN */\nconst FaPyFallback = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaPyFallback;\n})();\n' + src.slice(b);
+    console.log('已更新 FaPyFallback（' + core.length + ' 字元）');
+})();
 // 專案接手核心（renderer/src/tools/project_handoff_core.js，UMD）：瀏覽器端沒有 require，規則表 review_rules.json 先放進 holder.FaReviewRules 再執行核心。
 // 2026-12-04 接手專案：交接檔探索、待辦對帳、設計索引、完整性與靜態分析純函式。
 function embedProjHandoff() {
