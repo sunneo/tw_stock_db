@@ -88,6 +88,10 @@
       case 'muldiv': return { reads: 0, writes: (ins.kind === 'mul' || ins.kind === 'imul1') ? FALL : 0 };
       case 'imul': return { reads: 0, writes: FALL };
       case 'setcc': case 'cmov': return { reads: condFlags(ins.cc), writes: 0 };
+      case 'flag':   // clc／stc 寫 CF；cmc 讀寫 CF；cld／std 只改 DF（不是旗標位元）
+        if (ins.which === 'cmc') return { reads: FC, writes: FC };
+        if (ins.which === 'clc' || ins.which === 'stc') return { reads: 0, writes: FC };
+        return { reads: 0, writes: 0 };
       default: return { reads: 0, writes: 0 };
     }
   }
@@ -713,6 +717,94 @@
       storeOp16(ins.dst, () => emit(op.local_get(R)));
     };
 
+    // 無號除法（F7 /6，32 位元）：除數為 0 或商超過 32 位元時，交給直譯器（它會丟出 SIGFPE 或溢位錯誤；此時還沒改任何暫存器）。
+    // 否則商 → EAX、餘數 → EDX（64 位元運算；直譯器的語意相同，除法不影響旗標）。
+    const divGx = (ins) => {
+      loadOp(ins.src, 32); emit(op.local_set(T1));
+      const n64 = () => {   // ((EDX<<32)|EAX)，無號 64 位元
+        emit(op.local_get(2)); emit(op.i64_extend_i32_u); emit(op.i64_const(32)); emit(op.i64_shl);
+        emit(op.local_get(0)); emit(op.i64_extend_i32_u); emit(op.i64_or);
+      };
+      const d64 = () => { emit(op.local_get(T1)); emit(op.i64_extend_i32_u); };
+      emit(op.local_get(T1)); emit(op.i32_eqz); emit(op.if_void);
+      escapeEmit(ins, 'div: divide by zero（直譯器丟 SIGFPE）');
+      emit(op.else);
+      n64(); d64(); emit(op.i64_div_u); emit(op.i64_const(32)); emit(op.i64_shr_u); emit(op.i32_wrap_i64);
+      emit(op.if_void);
+      escapeEmit(ins, 'div: quotient overflow（直譯器丟 SIGFPE）');
+      emit(op.else);
+      // 商與餘數都由原始的 EDX:EAX 算出，先放進暫存（R、T2），最後才寫回 EAX、EDX
+      n64(); d64(); emit(op.i64_div_u); emit(op.i32_wrap_i64); emit(op.local_set(T2));
+      n64(); d64(); emit(op.i64_rem_u); emit(op.i32_wrap_i64); emit(op.local_set(R));
+      emit(op.local_get(T2)); emit(op.local_set(0));
+      emit(op.local_get(R)); emit(op.local_set(2));
+      emit(op.end);
+      emit(op.end);
+    };
+
+    // 旗標指令：clc／stc／cmc（CF）、cld／std（DF 在狀態區 slot 17）。
+    const flagGx = (ins) => {
+      switch (ins.which) {
+        case 'clc': emit(op.i32_const(0)); emit(op.local_set(CF)); return;
+        case 'stc': emit(op.i32_const(1)); emit(op.local_set(CF)); return;
+        case 'cmc': emit(op.local_get(CF)); emit(op.i32_eqz); emit(op.local_set(CF)); return;
+        case 'cld': emit(op.i32_const(S + 4 * 17)); emit(op.i32_const(0)); emit(op.i32_store(0)); return;
+        case 'std': emit(op.i32_const(S + 4 * 17)); emit(op.i32_const(1)); emit(op.i32_store(0)); return;
+        default: throw new Error('translate: flag op ' + ins.which + ' not translated');
+      }
+    };
+
+    // 字串指令 movs／stos（8 與 32 位元；rep 與單次）。快速路徑條件（執行時判斷）：DF＝0、來源與目的的整段範圍都在客體 RAM 內
+    // （位址 ≥4096、結束位址 ≤ cacheAddr−4，與直譯器的 checkAddr 一致）。條件不成立就逃脫給直譯器（它會在正確的元素丟出錯誤）。
+    // 快速路徑是逐元素的迴圈，順序與直譯器相同（重疊時同樣的結果）；快速路徑不會出錯，所以不需要中途寫回狀態。
+    const strOp = (ins) => {
+      if (ins.kind !== 'movs' && ins.kind !== 'stos') throw new Error('translate: string op ' + ins.kind + ' not translated');
+      if (ins.size !== 8 && ins.size !== 32) throw new Error('translate: string op size ' + ins.size + ' not translated');
+      const sz = ins.size >> 3;
+      const rep = ins.rep !== null && ins.rep !== undefined;
+      const LIM = o.cacheAddr - 4;
+      // 次數 n（rep＝ECX；單次＝1）→ T1
+      if (rep) emit(op.local_get(1)); else emit(op.i32_const(1));
+      emit(op.local_set(T1));
+      // 整段範圍（i64）：start + n*sz ≤ LIM
+      const rangeOk = (reg) => {
+        emit(op.local_get(reg)); emit(op.i64_extend_i32_u);
+        emit(op.local_get(T1)); emit(op.i64_extend_i32_u); emit(op.i64_const(sz)); emit(op.i64_mul); emit(op.i64_add);
+        emit(op.i64_const(LIM)); emit(op.i64_le_u);
+      };
+      const floorOk = (reg) => { emit(op.local_get(reg)); emit(op.i32_const(4096)); emit(op.i32_ge_u); };
+      if (ins.kind === 'movs') { rangeOk(6); rangeOk(7); emit(op.i32_and); floorOk(6); emit(op.i32_and); floorOk(7); emit(op.i32_and); }
+      else { rangeOk(7); floorOk(7); emit(op.i32_and); }
+      emit(op.i32_const(S + 4 * 17)); emit(op.i32_load(0)); emit(op.i32_eqz); emit(op.i32_and);   // DF＝0
+      emit(op.if_void);
+      memWrite = true;
+      const body = () => {
+        if (ins.kind === 'movs') {
+          emit(op.local_get(7));
+          emit(op.local_get(6)); emit(sz === 1 ? op.i32_load8_u(0) : op.i32_load(0));
+          emit(sz === 1 ? op.i32_store8(0) : op.i32_store(0));
+          emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6));
+        } else {
+          emit(op.local_get(7)); emit(op.local_get(0));
+          emit(sz === 1 ? op.i32_store8(0) : op.i32_store(0));
+        }
+        emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
+      };
+      if (rep) {
+        emit(op.block); emit(op.loop);
+        emit(op.local_get(1)); emit(op.i32_eqz); emit(op.br_if(1));
+        body();
+        emit(op.local_get(1)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(1));
+        emit(op.br(0));
+        emit(op.end); emit(op.end);
+      } else {
+        body();
+      }
+      emit(op.else);
+      escapeEmit(ins, 'string op: 範圍或 DF 不在快速路徑，交給直譯器');
+      emit(op.end);
+    };
+
     const emitGx = (ins) => {
       // 16 位元的 ALU、mov、立即數移位已翻譯；其餘 16 位元形式丟出翻譯錯誤，單一指令改走逃脫。
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
@@ -778,7 +870,10 @@
         case 'shd': shdGx(ins); return;
         case 'unary': unaryGx(ins); return;
         case 'imul': imulGx(ins); return;
-        case 'muldiv': mulGx(ins); return;
+        case 'muldiv':
+          if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins); else mulGx(ins);
+          return;
+        case 'flag': flagGx(ins); return;
         default: throw new Error('translate: unsupported general op ' + ins.k);
       }
     };
@@ -806,6 +901,7 @@
           alu(ins.delta < 0, true, ins.d, { imm: 1 }, true, need);
           return;
         case 'gx': emitGx(ins); return;
+        case 'str': strOp(ins); return;
         default: throw new Error('translate: unknown op ' + ins.op);
       }
     };
