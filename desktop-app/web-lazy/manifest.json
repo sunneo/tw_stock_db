@@ -1155,8 +1155,8 @@
    "names": [
     "FaPyFallback"
    ],
-   "size": 11920,
-   "md5": "f5d1b04eb9356b23c27014fd7fbed982"
+   "size": 17011,
+   "md5": "0a723665d3591b5dff98375e2f850293"
   },
   "route": {
    "file": "chunks/route.js",
@@ -2296,7 +2296,7 @@
   }
  },
  "core": {
-  "size": 7271672,
-  "md5": "d9671b5fd472c0fdf01932c5d510c1e1"
+  "size": 7276127,
+  "md5": "9656c21f03ded6f46b7b1db775878bd8"
  }
 }
