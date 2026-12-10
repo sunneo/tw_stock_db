@@ -978,6 +978,15 @@
         case 'bt': btGx(ins); return;
         case 'cmpxchg8b': cmpxchg8bGx(ins); return;
         case 'rdtsc': rdtscGx(ins); return;
+        case 'bswap': {   // bswap r32：位元組反轉（與直譯器相同的運算式）
+          const d = ins.d;
+          emit(op.local_get(d)); emit(op.i32_const(24)); emit(op.i32_shl);
+          emit(op.local_get(d)); emit(op.i32_const(0xff00)); emit(op.i32_and); emit(op.i32_const(8)); emit(op.i32_shl); emit(op.i32_or);
+          emit(op.local_get(d)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(0xff00)); emit(op.i32_and); emit(op.i32_or);
+          emit(op.local_get(d)); emit(op.i32_const(24)); emit(op.i32_shr_u); emit(op.i32_or);
+          emit(op.local_set(d));
+          return;
+        }
         default: throw new Error('translate: unsupported general op ' + ins.k);
       }
     };

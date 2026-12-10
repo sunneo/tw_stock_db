@@ -48,6 +48,7 @@ function genStackFlags() {
 function genExtra() {
   const R = [0, 1, 2, 3, 5, 6, 7];
   const k = ri(8);
+  if (ri(12) === 0) return [0x0f, 0xc8 + pick(R)];                      // bswap r32
   if (ri(12) === 0) return [0x0f, 0x31];                                  // rdtsc
   if (ri(10) === 0) { const m = pick([3, 6, 7]); return ri(2) ? [0x0f, 0xc7, 0x40 | (1 << 3) | m, (ri(64) - 32) & 0xff] : [0x0f, 0xc7, (1 << 3) | m]; }   // cmpxchg8b m64（記憶體形式）
   if (k === 0) return [0x0f, 0xc1, ...rmBytes(pick(R))];                 // xadd r/m32, r32
