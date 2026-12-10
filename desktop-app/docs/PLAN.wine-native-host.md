@@ -403,3 +403,43 @@ debug.c、env.c、file.c、loader.c、loadorder.c、process.c、registry.c、sec
 - 尚未有任何請求被實際處理；`wsrv_call` 目前只能在 `current` 已設定時呼叫，否則 handler 會解參考空指標（第二批處理）。
 - 86 個匯入中多數是 Unix 設施（epoll、inotify、ptrace、socket）；hello 路徑不需要，保持具名存根以免靜默。
 - M0 仍是骨架；unix 側 194 個 import 與本批的 86 個是兩組，都尚未實作。
+
+## 17. 第二批：傳輸墊片、宿主 fd 層、hello 路徑墊片（進行中）
+
+### 17.1 重要發現：wasm32 與 i386 的結構對齊不一致（修正 §13.1 的說法）
+
+§13.1 寫「wasm32 與 i386 都是 32 位元指標，結構對齊與 Wine 的 ABI 一致」——**這只對指標與 long 成立，對 64 位元欄位不成立**：
+
+- clang wasm32：`long long` 的對齊為 **8**（`__alignof__(long long) == 8`）。
+- gcc -m32（i386 SysV）：結構內 `long long` 的對齊為 **4**。
+
+實測 `struct stat64`（`OFFS=1 node unix_probe.js`，wasm32 版）：大小 **112**；st_dev 0、st_ino 8、st_mode 16、st_nlink 20、st_uid 24、st_gid 28、st_rdev 32、st_size 40、st_blksize 48、st_blocks 56、st_atim 64、st_mtim 80、st_ctim 96。
+i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 位元組對齊）。
+
+**影響與規則**：
+1. 伺服端與 Unix 側都是 wasm32（clang）編的，它們之間的結構以 **wasm32 佈局**為準；宿主寫入 libc 結構時必須用 wasm32 佈局（已按 OFFS 量測寫入 `wsrv_host.js`），不能用 i386 gcc 的佈局。
+2. Wine 協定結構（`server_protocol.h`）以 `__pad` 欄位手動對齊，所以 i386 PE 側與 wasm32 伺服端對協定結構的佈局一致（已核對 `write_request`、`init_process_done_request` 的 8 位元組欄位位於 8 的倍數）。
+3. 含 64 位元欄位的 libc 結構（stat64、itimerspec 等）與協定以外的共用結構，需逐一以 OFFS 量測，不可假設與 i386 相同。
+
+### 17.2 第二批的設計（已寫入程式）
+
+- **傳輸墊片**（`wsrv_host.js` 的 `Wsrv.call`）：請求結構（固定大小）與變長資料複製進 wsrv 的記憶體；`wsrv_call(req, reqbuf, vardata, replybuf)` 內部與 Wine 的 `call_req_handler` 相同步驟（把請求複製到 `current->req`、設定 `req_data`、清錯誤、呼叫 handler），只省略寫回 fd；回覆與 `reply_data` 由宿主讀回。
+- **fd 層**：檔案用宿主（Node）真實的 fd；回覆用「捕捉 fd」（`newCapture`，寫入即收進宿主陣列）。兩個模組只拿代號。
+- **libc 墊片（已實作）**：malloc、free（不回收）、realloc、strlen、strcmp、strncmp、strcasecmp、memcmp、strcpy、strcat、strdup、strrchr、tolower、getpid（固定 1000）、__errno_location、open64、close、write、writev、read、pread64、pwrite64、__fstat64_time64、__stat64_time64、__lstat64_time64、sigemptyset、sigaddset、sigprocmask（無訊號，回 0）、__clock_gettime64。
+- **仍是具名存根**：printf 族（變長參數，需先確定 wasm32 變長呼叫的參數傳遞）、strerror、perror、fputs、fwrite、exit、__assert_fail、ctype 表（__ctype_b_loc）、以及其餘 Unix 設施。
+- **引導**：`wsrv_boot(process_fd, thread_fd)` 呼叫 `create_process` 與 `create_thread`，設定 `current`。
+
+### 17.3 實測結果（`node wsrv_hello.js`，真 wineserver 模組，經傳輸墊片）
+
+| 請求 | 狀態 | 備註 |
+|---|---|---|
+| init_first_thread | 0x0 通過 | pid/tid 由 reply 讀回；reply／wait fd 經 inflight 表登記，不經 recvmsg |
+| init_process_done | 0x0 通過 | |
+| create_file | 0x0 通過 | 回 handle；Unix 名以 '/' 起頭，宿主對映到暫存目錄 |
+| write | 0xC0000024 | **設計上如此**：regular file 的 fd_ops.write 是 no_fd_write；Wine 的 client 對 regular file 先以 get_handle_fd 取得 unix fd，再自行 write，伺服端 write 請求只用於 pipe／裝置 |
+| close_handle | 0x0 通過 | |
+| terminate_process | 0x0 通過 | |
+
+**待辦（下一批）**：`get_handle_fd` 回傳 fd 的路徑：伺服端以 sendmsg（SCM_RIGHTS）把 fd 送回 client，宿主須以 sendmsg 墊片把 fd 代號記入捕捉表（對應 PLAN §16 的 fd 物件交接）。`write` 的驗收改為：取 get_handle_fd 的 fd 後由 unix 側寫入。
+
+**尚未達成**：M1_INIT 改走真 Unix 側＋真 wineserver（M0／M1_INIT 仍用舊 unix_skel.c 的捷徑）。unix 側 194 個匯入中 hello 路徑的實作尚未連結。
