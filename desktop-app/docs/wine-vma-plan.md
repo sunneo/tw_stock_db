@@ -21,7 +21,9 @@
 | 1 GiB（16384 頁） | 成功 | ~2.0 MB | ~0 |
 
 結論（Node）：4 GiB 線性記憶體可以建立，未觸碰的頁不佔實體記憶體（rss 只增加幾 MB，與大小無關）。
-未量測：Chrome／Edge（瀏覽器對單一 Memory 的上限與 OS 記憶體壓力行為），以及實際填入資料後的 rss。**在上 A 之前必須在目標瀏覽器（Electron renderer）量測。**
+內建瀏覽器（Chrome 156，`https://example.com` 頁面的 javascript_tool）：`new WebAssembly.Memory({initial: 65536, maximum: 65536})` 成功，`buffer.byteLength` = 4294967296；`Uint8Array` 寫入第 0 位元組、第 3 GiB、最後一個位元組都成功讀回。16384／32768 頁也成功。頁面無法讀取 rss，所以「實體記憶體增量」在瀏覽器內未直接量測（Node 的量測只能作為參考）。
+
+未量測：Electron renderer（桌面 App 的實際執行環境，與上面的 Chrome 版本不同）、實際填入大量資料後的 rss、以及 OS 記憶體壓力下的行為。**在把 A 設為預設前，必須在 Electron renderer 的實際頁面量測。**
 
 ## 3. 方案比較
 
