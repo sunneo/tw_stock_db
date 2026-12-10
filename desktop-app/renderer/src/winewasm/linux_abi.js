@@ -1133,6 +1133,8 @@
       if (f) {
         const avail = Math.max(0, Math.min(n * PAGE, f.len - off));
         if (avail > 0) view.set(f.data.subarray(off, off + avail));
+        // 檔案映射登錄（符號化用）：路徑、映射起點、檔案偏移；探針以 eip − lo + off 換算為檔案內位址
+        if (f.path) { if (!state.fileMaps) state.fileMaps = []; state.fileMaps.push({ path: f.path, lo: a, hi: a + n * PAGE, off }); }
       }
       return a;
     };
@@ -2444,7 +2446,7 @@
     const fileLocks = new Map();
     const procs = [];
     // 統計加總：所有行程（根與 fork／exec 的子行程）的數值欄位相加；JIT 的 escapes 等結構不加總（見 x86_jit.report）
-    const aggregateStats = (ps) => { const out = Object.assign({}, ps[0].cpu.stats); for (const p of ps.slice(1)) { const st = p.cpu && p.cpu.stats; if (!st) continue; for (const k of Object.keys(st)) if (typeof st[k] === "number") out[k] = (out[k] || 0) + st[k]; } return out; };
+    const aggregateStats = (ps) => { let out = null; for (const p of ps) { const st = p.cpu && p.cpu.stats; if (!st) continue; if (out === null) { out = Object.assign({}, st); continue; } for (const k of Object.keys(st)) if (typeof st[k] === "number") out[k] = (out[k] || 0) + st[k]; } return out; };
     let nextPid = 4243;
     // 程式的映像路徑：opts.exe，或 argv0 是絕對路徑時就用它（與 Linux 的 /proc/self/exe 同義）。
     const exeGuest = opts.exe || (opts.argv0 && String(opts.argv0).startsWith('/') ? String(opts.argv0) : null);
@@ -2624,7 +2626,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: aggregateStats(procs),  modules: root.abi.state.modules || [], procs: procs.map((p) => ({ pid: p.pid, name: p.name || (p === root ? (opts.argv0 || "prog") : (p.parent && p.parent.name) || null), zombie: !!p.zombie, cpu: p.cpu || null, modules: (function m(q) { while (q && !(q.abi && q.abi.state.modules && q.abi.state.modules.length)) q = q.parent; return q ? q.abi.state.modules : []; })(p), eip: p.cpu ? (p.cpu.lastEip >>> 0).toString(16) : null, eipHist: p.eipHist ? Array.from(p.eipHist.entries()) : [] })), jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: aggregateStats(procs),  modules: root.abi.state.modules || [], procs: procs.map((p) => ({ fileMaps: (function chain(q) { const arr = []; for (let x = q; x; x = x.parent) if (x.abi && x.abi.state.fileMaps) arr.push(...x.abi.state.fileMaps); return arr.reverse(); })(p), pid: p.pid, name: p.name || (p === root ? (opts.argv0 || "prog") : (p.parent && p.parent.name) || null), zombie: !!p.zombie, cpu: p.cpu || null, modules: (function m(q) { while (q && !(q.abi && q.abi.state.modules && q.abi.state.modules.length)) q = q.parent; return q ? q.abi.state.modules : []; })(p), eip: p.cpu ? (p.cpu.lastEip >>> 0).toString(16) : null, eipHist: p.eipHist ? Array.from(p.eipHist.entries()) : [] })), jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {

@@ -97,12 +97,36 @@ function runProbe(o) {
   const jitTop5 = jrep.escapes.slice(0, 5).map((e) => ({ hex: e.hex, hits: e.hits, desc: e.desc, reason: e.reason }));
   const summary = { reached, jit: o.jit, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stats: st, eip: eipMatch ? eipMatch[1] : null, escTop5: jitTop5, failedCompiles: jrep.failed.length, interpPerSec: Math.round((st.interp || 0) / secs), stderrTail: err.slice(-600) };
   // 固定格式的統計行：interp 步數、JIT 呼叫、區塊數、逃脫次數（總計）、編譯失敗數、每秒 interp 步數（下界；JIT 內指令數未計）
+  // 符號化：eip → (檔案路徑, 檔案內偏移)；映射（fileMaps）優先，其次模組表。nm -n 經由 WSL 取得符號（每檔快取）。
+  const hostToWsl = (p) => p.replace(/^([A-Za-z]):/, (m, d) => "/mnt/" + d.toLowerCase()).replace(/\\/g, "/");
+  const symCache = new Map();
+  const loadSyms = (hostPath) => {
+    if (symCache.has(hostPath)) return symCache.get(hostPath);
+    const res = require("child_process").spawnSync("wsl", ["-d", "Ubuntu-22.04", "--", "nm", "-n", hostToWsl(hostPath)], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    const syms = [];
+    for (const line of String(res.stdout || "").split("\n")) { const m = /^([0-9a-f]+) [TtWwVv] (\S+)/.exec(line); if (m) syms.push([parseInt(m[1], 16), m[2]]); }
+    symCache.set(hostPath, syms);
+    return syms;
+  };
+  const nearestSym = (syms, off) => { let lo = 0, hi = syms.length - 1, best = null; while (lo <= hi) { const mid = (lo + hi) >> 1; if (syms[mid][0] <= off) { best = syms[mid]; lo = mid + 1; } else hi = mid - 1; } return best; };
+  const resolveEip = (p, eip) => {
+    for (let i = p.fileMaps.length - 1; i >= 0; i--) { const m = p.fileMaps[i]; if (eip >= m.lo && eip < m.hi) return { path: m.path, off: eip - m.lo + m.off }; }
+    for (const md of (p.modules || [])) if (eip >= md.lo && eip < md.hi) return { path: md.name.indexOf("interp:") === 0 ? md.name.slice(7) : "/home/user/wine-install/bin/wine", off: eip - md.base };
+    return null;
+  };
+  const symbolOf = (p, eipHex) => {
+    const rs = resolveEip(p, parseInt(eipHex, 16));
+    if (!rs) return "?";
+    const hostPath = path.join(o.root, rs.path);
+    const sym = nearestSym(loadSyms(hostPath), rs.off);
+    return rs.path.split("/").pop() + ":" + (sym ? sym[1] + "+0x" + (rs.off - sym[0]).toString(16) : "0x" + rs.off.toString(16));
+  };
   // 每個行程的摘要（pid、名稱、步數、JIT 呼叫、逃脫、編譯失敗、eip、eip 取樣前 10 名）：所有行程都列出
   const xj = require(path.join(o.lib, "x86_jit.js"));
   for (const p of (r.procs || [])) {
     const st2 = (p.cpu && p.cpu.stats) || {};
     const jr = p.cpu ? xj.report(p.cpu) : { escapes: [], failed: [] };
-    const top = p.eipHist.slice().sort((x, y) => y[1] - x[1]).slice(0, 10);
+    const top = p.eipHist.slice().sort((x, y) => y[1] - x[1]).slice(0, 10).map((e) => [e[0], e[1], symbolOf(p, e[0])]);
     console.log("PIDSUM " + JSON.stringify({ pid: p.pid, name: p.name, zombie: p.zombie, eip: p.eip, steps: st2.interp || 0, jitCalls: st2.jitCalls || 0, compiled: st2.compiled || 0, escapes: jr.totalEscHits || 0, failed: (jr.failed || []).length, eipTop: top, samples: p.eipHist.reduce((t, e) => t + e[1], 0), modules: (p.modules || []).map((m) => [m.name || m.path, m.base, m.end]) }));
   }
   console.log('JITSTAT jit=' + o.jit + ' interp=' + (st.interp || 0) + ' jitCalls=' + (st.jitCalls || 0) + ' compiled=' + (st.compiled || 0) + ' escapes=' + (st.escape || 0) + ' failedCompiles=' + jrep.failed.length + ' interpPerSec=' + summary.interpPerSec + ' secs=' + secs.toFixed(1));
