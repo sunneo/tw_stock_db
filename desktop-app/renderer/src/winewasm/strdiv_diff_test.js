@@ -35,6 +35,15 @@ function genInstr() {
   return pick([[0x11, 0xd8], [0xa4], [0xa5]]);
 }
 
+// 旗標進出堆疊：pushf／popf（前面接 ALU，讓 PF 等旗標必須是最新的；popf 前先 push imm32，避免彈出 HALT 哨兵）
+function genStackFlags() {
+  const alu = pick([[0x01, 0xd8], [0x29, 0xd8], [0x21, 0xd8], [0x31, 0xd8], [0x39, 0xd8], [0x11, 0xd8], [0x19, 0xd8], [0x83, 0xc0, ri(256)], [0x3c, ri(256)]]);
+  const pre = ri(2) ? alu : [];
+  const v = ri(0x100000000) >>> 0;
+  if (ri(2)) return [...pre, 0x9c, 0x58];                         // pushf; pop eax
+  return [...pre, 0x68, v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24, 0x9d];   // push imm32; popf
+}
+
 function mkCpu(jit) {
   const opts = { memBytes: 1 << 20, jit: jit, threshold: 1, chain: jit };
   if (jit) opts.jitFactory = J.makeFactory();
@@ -67,7 +76,7 @@ const cpuI = mkCpu(false), cpuJ = mkCpu(true);
 const memErr = (e) => e && /outside guest RAM|out of bounds|outside|guest address/.test(e);
 const stats = { ok: 0, bothErr: 0, div: 0, divErr: 0, str: 0, flag: 0 };
 for (let it = 0; it < ITER; it++) {
-  const code = genInstr();
+  const code = ri(4) === 0 ? genStackFlags() : genInstr();
   const init = {
     regs: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i === 4 ? 0 : ri(0x100000000) | 0)),
     flags: [ri(2), ri(2), ri(2), ri(2)],

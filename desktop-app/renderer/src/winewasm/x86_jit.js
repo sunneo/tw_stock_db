@@ -88,11 +88,18 @@
       case 'muldiv': return { reads: 0, writes: (ins.kind === 'mul' || ins.kind === 'imul1') ? FALL : 0 };
       case 'imul': return { reads: 0, writes: FALL };
       case 'setcc': case 'cmov': return { reads: condFlags(ins.cc), writes: 0 };
+      case 'pushf': return { reads: FALL, writes: 0 };   // 讀全部旗標（PF 也要是最新的）
+      case 'popf': return { reads: 0, writes: FALL };    // 寫 CF、PF、ZF、SF、OF（DF 不是旗標位元）
       case 'flag':   // clc／stc 寫 CF；cmc 讀寫 CF；cld／std 只改 DF（不是旗標位元）
         if (ins.which === 'cmc') return { reads: FC, writes: FC };
         if (ins.which === 'clc' || ins.which === 'stc') return { reads: 0, writes: FC };
         return { reads: 0, writes: 0 };
-      default: return { reads: 0, writes: 0 };
+      // 不讀旗標的通用指令（翻譯後不碰旗標）；其餘未知種類保守地讀全部旗標（可能逃脫給直譯器）
+      case 'bitscan': case 'bswap': case 'bt': case 'cdq': case 'cwde': case 'cmpxchg': case 'cpuid':
+      case 'enter': case 'lea': case 'leave': case 'movseg': case 'movx': case 'movx16': case 'mov':
+      case 'pop': case 'push': case 'rdtsc': case 'xadd': case 'xchg':
+        return { reads: 0, writes: 0 };
+      default: return { reads: FALL, writes: 0 };
     }
   }
 
@@ -861,6 +868,24 @@
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
           emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(0));
           return;
+        case 'pushf': {
+          // EFLAGS＝0x202 | CF | PF<<2 | ZF<<6 | SF<<7 | OF<<11（與直譯器相同）
+          emit(op.i32_const(0x202));
+          const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shl); } emit(op.i32_or); };
+          bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11);
+          emit(op.local_set(T1));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+          emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(0));
+          memWrite = true;
+          return;
+        }
+        case 'popf': {
+          emit(op.local_get(ESP)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(T1));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+          const bit = (reg, sh) => { emit(op.local_get(T1)); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shr_u); } emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(reg)); };
+          bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11);
+          return;
+        }
         case 'pop':
           emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
