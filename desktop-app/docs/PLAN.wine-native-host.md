@@ -233,3 +233,9 @@ M0 的簡化（之後要改）：
 - 錯誤回報的 eip 為 0（`lastEip` 在這條路徑上沒有記到）；要改為從客體 eip 取得，才能直接指出出錯的指令。已列為待修。
 
 注意：`M1_INIT` 模式尚未通過；預設模式（M0）仍通過，且與原生 Wine 相同。
+
+### 12.1 批次 A 更新（ProcessParameters）
+
+- 已填 RTL_USER_PROCESS_PARAMETERS 的 CurrentDirectory、DllPath、ImagePathName、CommandLine（UNICODE_STRING，字串在 PARAMS+0x200 起）；Environment 仍為 0（環境區塊待補）。
+- 卡點前移：`RtlSetCurrentDirectory_U` 要求 `NtOpenFile`（開目錄）。這需要真實的檔案層（對應 Wine 的 server create_file／file.c），不能用假的成功回應掩蓋；這一項屬於 §12 步驟 C／B。
+- 錯誤回報的 eip 目前顯示為 TRAP 位址（0x330000），不是出錯的客體指令；仍待修。

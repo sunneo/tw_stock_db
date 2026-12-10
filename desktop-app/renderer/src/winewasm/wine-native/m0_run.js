@@ -145,6 +145,32 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.dv.setUint32(TEB + 0x30, PEB, true);
   cpu.dv.setUint32(PEB + 0x10, PARAMS, true);
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
+  // RTL_USER_PROCESS_PARAMETERS（i386）：MaximumLength／Length／Flags，以及 UNICODE_STRING 欄位（寬字串放在 PARAMS+0x200 起）
+  {
+    const dv = cpu.dv;
+    let strAt = PARAMS + 0x200;
+    const put = (text) => {   // 寫入 UTF-16LE 字串，回傳 UNICODE_STRING 的位址（用於欄位）
+      const bytes = Buffer.from(text + '\0', 'utf16le');
+      new Uint8Array(cpu.dv.buffer).set(bytes, strAt);
+      const us = { len: bytes.length - 2, max: bytes.length, buf: strAt };
+      strAt += bytes.length + 4;
+      return us;
+    };
+    const setUS = (off, us) => {
+      dv.setUint16(PARAMS + off, us.len, true);
+      dv.setUint16(PARAMS + off + 2, us.max, true);
+      dv.setUint32(PARAMS + off + 4, us.buf, true);
+    };
+    dv.setUint32(PARAMS + 0x00, 0x400, true);   // MaximumLength
+    dv.setUint32(PARAMS + 0x04, 0x400, true);   // Length
+    dv.setUint32(PARAMS + 0x08, 0x1, true);     // Flags：NORMALIZED
+    setUS(0x24, put('C:\\'));                  // CurrentDirectory.DosPath
+    dv.setUint32(PARAMS + 0x2c, 0, true);      // CurrentDirectory.Handle
+    setUS(0x30, put('C:\\'));                  // DllPath
+    setUS(0x38, put('C:\\m0.exe'));            // ImagePathName
+    setUS(0x40, put('m0.exe'));                // CommandLine
+    dv.setUint32(PARAMS + 0x48, 0, true);      // Environment（空；環境區塊待補）
+  }
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
   let entry = exe.entry;
