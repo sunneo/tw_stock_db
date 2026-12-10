@@ -179,3 +179,12 @@ node scripts/video-report.js "D:\影片資料夾" --python python --soffice soff
 - LibreOffice 找不到：用 `--soffice "C:\Program Files\LibreOffice\program\soffice.exe"`。
 - 投影片中文疊字：確認 `--doctor` 的中文字體是「有」；字體正確的版本已用舊檔第 171 張對照驗證過（只換字體名就正常）。
 - 逐字稿太長：投影片文字會自動縮字級（最小 12 pt），還放不下就分續頁（「（續 1/2）」）。
+
+## 滿版版面（pptx 整張圖填滿＋逐字稿疊在畫面上）
+
+- 觸發：prompt 說「滿版」「全版」「整張圖填滿」「字幕疊在畫面上」，或直接寫參數 `layout=fullbleed`。預設版面不變（左圖右字）。
+- 參數：`fit=cover|contain`（預設 cover＝等比填滿後中央裁切；contain＝完整放進、四周黑邊）、`caption=auto|bottom`（auto＝找空白區域，下方優先、上方次之、再中間；找不到就放下方）。
+- 文字效果：淡灰半透明底、亮色字、亮色外框、暗色陰影；文字太長自動縮字，還放不下就續頁（同一張影格）。
+- pdf：LibreOffice 不呈現文字外框與陰影，所以滿版的 pdf 改由「燒字版」轉出（文字與底色預先畫進影格圖）；找不到 CJK 字型時退回直接轉出並在結果註明。
+- 內建（瀏覽器）後端尚未支援滿版，會記一行說明後以預設版面產生。
+- 測試：`python -X utf8 scripts/video-report/test_fullbleed.py`（與 `renderer/src/media/video_report_layout_core.test.js` 共用 `fullbleed_golden.json`）。

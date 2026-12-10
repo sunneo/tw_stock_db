@@ -1782,7 +1782,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
         label: '影音處理（逐字稿／擷取聲音／燒字幕／動畫版影片／語音合成）',
         toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
         systemPrompt: '你是一個專門處理影片/音檔的子任務助理。能做的事：\n' +
-            '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式），背景批次執行\n' +
+            '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式；使用者說「滿版」或 layout=fullbleed 時 pptx 為滿版版面，fit=contain 不裁切、caption=bottom 字幕放下方），背景批次執行\n' +
             '- transcribe_media：語音轉逐字稿（中文為預設語言，不做語言自動偵測；會產生一個.srt字幕檔）\n' +
             '- extract_audio：把音軌抽成音檔（預設MP3省空間）\n' +
             '- burn_subtitles：把字幕「燒進原本的影片」輸出新MP4（字幕來源可以是字幕檔或留空自動先轉逐字稿）\n' +
@@ -115928,6 +115928,23 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     return { formats: ALL_FORMATS.filter(function (f) { return got.indexOf(f) >= 0; }), explicit: true };
   }
 
+  // 版面判讀（程式關鍵字＋參數，不靠模型）。回傳 {mode:'default'|'fullbleed', fit:'cover'|'contain', caption:'auto'|'bottom', explicit}
+  //   參數（可直接寫在 prompt 裡）：layout=fullbleed|default、fit=cover|contain、caption=auto|bottom；參數優先於關鍵字。
+  //   滿版關鍵字：滿版、全版、整張圖（填滿）、字幕疊在畫面上、full-bleed。完整顯示（不裁切）→ fit=contain；放下方 → caption=bottom。
+  //   沒有任何關鍵字與參數 → 預設版面（與舊行為相同）。
+  var LAYOUT_KV_RE = /\b(layout|fit|caption)\s*[=:＝]\s*([A-Za-z一-鿿-]+)/gi;
+  function parseLayout(prompt) {
+    var text = String(prompt || ''), kv = {};
+    text.replace(LAYOUT_KV_RE, function (m, k, v) { kv[k.toLowerCase()] = v.toLowerCase(); return m; });
+    var mode = null;
+    if (kv.layout) mode = /^(fullbleed|full-bleed|滿版)$/.test(kv.layout) ? 'fullbleed' : (/^(default|standard|預設|標準)$/.test(kv.layout) ? 'default' : null);
+    if (!mode && /滿版|全版|整張圖|整張影格|填滿(畫面|投影片|整張|整個)|字幕疊在|疊在(畫面|影格|圖)上|full-?bleed/i.test(text)) mode = 'fullbleed';
+    if (mode !== 'fullbleed') return { mode: 'default', fit: 'cover', caption: 'auto', explicit: !!Object.keys(kv).length };
+    var fit = kv.fit === 'contain' || kv.fit === 'cover' ? kv.fit : (/完整顯示|不裁切|不要裁|不裁掉|contain/i.test(text) ? 'contain' : 'cover');
+    var cap = kv.caption === 'bottom' || kv.caption === 'auto' ? kv.caption : (/放(在)?(下方|底部|下面)|字幕在下|bottom/i.test(text) ? 'bottom' : 'auto');
+    return { mode: 'fullbleed', fit: fit, caption: cap, explicit: true };
+  }
+
   // 要真的產出哪些檔：pdf 一律由 pptx 轉出，所以要 pdf 就必須先產 pptx。
   // keepIntermediate（預設 true）：只為了 pdf 而產的 pptx 是否保留在輸出資料夾。
   // 回傳 {build:{pptx,docx,pdf} 要產的, deliver:[輸出資料夾裡要有的格式], pptxOnlyForPdf, pptxKept}
@@ -115973,10 +115990,12 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
   // 批次迴圈：逐檔獨立。run(item) 回傳 Promise；單檔失敗只記錄，不影響其他檔。
   // items = [{ rel, name, skipReason? }]；skipReason 有值＝直接列為跳過（例如已完成）。
-  async function runBatch(items, run, onProgress) {
+  // shouldStop()（可省）：為真就不再開始新的一檔（卡片的取消）；之後的檔案列為跳過「已取消，未執行」。
+  async function runBatch(items, run, onProgress, shouldStop) {
     var summary = { ok: [], failed: [], skipped: [] }, total = (items || []).length;
     for (var i = 0; i < total; i++) {
       var it = items[i], tag = '[' + (i + 1) + '/' + total + ']';
+      if (shouldStop && shouldStop()) { summary.skipped.push({ name: it.name, reason: '已取消，未執行' }); if (onProgress) onProgress(tag + ' 已取消，未執行 ' + it.name); continue; }
       if (it.skipReason) { summary.skipped.push({ name: it.name, reason: it.skipReason }); if (onProgress) onProgress(tag + ' 跳過 ' + it.name + '：' + it.skipReason); continue; }
       if (onProgress) onProgress(tag + ' 開始 ' + it.name);
       try {
@@ -116376,7 +116395,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
     decideOutput: decideOutput, defaultOutFor: defaultOutFor, joinSubfolder: joinSubfolder,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
-    parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
+    parseFormats: parseFormats, parseLayout: parseLayout, planOutputs: planOutputs, selectVideos: selectVideos,
     isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary,
     globToRegExp: globToRegExp, parsePatterns: parsePatterns, matchesAny: matchesAny, filterByNames: filterByNames
   };
@@ -116446,6 +116465,12 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         throw new Error('存取點「' + rec.label + '」' + how + '（目前權限：' + perm + '），' + what + '。不會改寫到別處，請到存取點設定重新授權後再試。');
       }
     });
+  }
+
+  // 版面（預設 null＝舊版面；滿版＝{mode:'fullbleed', fit, caption}），由 prompt 的關鍵字／參數判讀（見 B.parseLayout）
+  function layoutOf(prompt) {
+    var lay = B.parseLayout(prompt || '');
+    return lay.mode === 'fullbleed' ? { mode: 'fullbleed', fit: lay.fit, caption: lay.caption } : null;
   }
 
   // o: { inputs:[ref...], output?:ref, prompt?:string, recursive?:bool, force?:bool, python?, soffice? }
@@ -116544,13 +116569,17 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
 
     var outReal = (outRec && (outRec.rootPath || outRec.realPathHint)) || null;
     if (!outReal && outRec && deps.realPathOf) { try { outReal = (await deps.realPathOf(outRec.label)) || null; } catch (_) { outReal = null; } }
-    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
+    return { outRef: outRef, plan: plan, layout: layoutOf(o.prompt), queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
       outRealPath: outReal };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
+    // 內建後端尚未接滿版（見 docs/HANDOFF-fullbleed-pptx.md §8）：明說一次，不默默改版面
+    if (prep.layout && typeof deps.isInapp === 'function' && deps.isInapp(o) && deps.log) {
+      deps.log('內建後端尚未支援滿版版面，本次以預設版面產生（桌面版 python 後端才有滿版）');
+    }
     var chatDir = prep.chatDir, chatItems = [], verified = [];
     var counter = 0, diagItems = [], envSeen = null;
     var summary = await B.runBatch(queue, async function (q2) {
@@ -116581,7 +116610,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, layout: prep.layout, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });
@@ -116624,7 +116653,7 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
       } finally {
         try { await deps.removeLocal(work); } catch (_) { /* 暫存清不掉不影響結果 */ }
       }
-    }, function (line) { if (deps.log) deps.log(line); }, function () { return !!(deps.shouldStop && deps.shouldStop()); });
+    }, function (line) { if (deps.log) deps.log(line); });
 
     summary.chatFiles = chatItems;
     summary.outputs = verified;

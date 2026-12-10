@@ -64,6 +64,12 @@
     });
   }
 
+  // 版面（預設 null＝舊版面；滿版＝{mode:'fullbleed', fit, caption}），由 prompt 的關鍵字／參數判讀（見 B.parseLayout）
+  function layoutOf(prompt) {
+    var lay = B.parseLayout(prompt || '');
+    return lay.mode === 'fullbleed' ? { mode: 'fullbleed', fit: lay.fit, caption: lay.caption } : null;
+  }
+
   // o: { inputs:[ref...], output?:ref, prompt?:string, recursive?:bool, force?:bool, python?, soffice? }
   // 回傳 { summary:{ok,failed,skipped}, outputRef, formats }
   // 同步檢查（工具回傳「已開始」之前做完）：輸入存在、可讀、輸出存取點可寫、唯讀就報錯。
@@ -160,13 +166,17 @@
 
     var outReal = (outRec && (outRec.rootPath || outRec.realPathHint)) || null;
     if (!outReal && outRec && deps.realPathOf) { try { outReal = (await deps.realPathOf(outRec.label)) || null; } catch (_) { outReal = null; } }
-    return { outRef: outRef, plan: plan, queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
+    return { outRef: outRef, plan: plan, layout: layoutOf(o.prompt), queue: queue, opts: o, chatDir: o.chatDir ? String(o.chatDir) : null, chatOnly: !!o.chatOnly, scan: scanInfo,
       outRealPath: outReal };
   }
 
   // 背景執行（長時間的轉換）：逐檔獨立，回傳 summary。
   async function execute(deps, prep) {
     var outRef = prep.outRef, plan = prep.plan, queue = prep.queue, o = prep.opts;
+    // 內建後端尚未接滿版（見 docs/HANDOFF-fullbleed-pptx.md §8）：明說一次，不默默改版面
+    if (prep.layout && typeof deps.isInapp === 'function' && deps.isInapp(o) && deps.log) {
+      deps.log('內建後端尚未支援滿版版面，本次以預設版面產生（桌面版 python 後端才有滿版）');
+    }
     var chatDir = prep.chatDir, chatItems = [], verified = [];
     var counter = 0, diagItems = [], envSeen = null;
     var summary = await B.runBatch(queue, async function (q2) {
@@ -197,7 +207,7 @@
         if (deps.onVideoStage) deps.onVideoStage(item.name, 'start', '');
         var res = null;
         try {
-        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
+        res = await deps.runPipeline({ video: videoPath || item.name, blob: inapp ? f0 : null, backend: inapp ? 'inapp' : 'python', outDir: outDir, base: item.base, work: deps.join(work, 'work'), deliver: plan.deliver, build: plan.build, pptxKept: plan.pptxKept, layout: prep.layout, python: o.python, soffice: o.soffice, plan: o.plan || null, onStage: onVideoStage });
         } catch (pe) {
           // 流程失敗：把它的診斷（環境、已完成的階段、失敗階段與退出碼）記下來，錯誤照舊往上丟
           diagItems.push({ name: item.name, base: item.base, error: String((pe && pe.message) || pe), diag: (pe && pe.diag) || null, videoPath: videoPath });

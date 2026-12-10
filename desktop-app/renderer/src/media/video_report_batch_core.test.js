@@ -518,5 +518,26 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.ok(r.errors.some(function (e) { return /sentence/.test(e) && /summary/.test(e); }), '錯誤：' + r.errors.join('｜'));
   });
 
+  check('版面判讀：沒有關鍵字與參數就是預設版面', function () {
+    assert.strictEqual(B.parseLayout('要 pptx').mode, 'default');
+    assert.strictEqual(B.parseLayout('').explicit, false);
+  });
+  check('版面判讀：自然語言觸發滿版', function () {
+    ['做成滿版的簡報', '整張圖填滿畫面', '字幕疊在畫面上', '全版 pptx', 'full-bleed deck', '滿版'].forEach(function (p) {
+      const r = B.parseLayout(p);
+      assert.strictEqual(r.mode, 'fullbleed', p);
+      assert.strictEqual(r.fit, 'cover', p);
+      assert.strictEqual(r.caption, 'auto', p);
+    });
+  });
+  check('版面判讀：參數 layout/fit/caption', function () {
+    assert.deepStrictEqual(
+      (({ mode, fit, caption }) => ({ mode, fit, caption }))(B.parseLayout('要 pptx layout=fullbleed fit=contain caption=bottom')),
+      { mode: 'fullbleed', fit: 'contain', caption: 'bottom' });
+    assert.strictEqual(B.parseLayout('滿版 layout=default').mode, 'default');
+    assert.strictEqual(B.parseLayout('完整顯示 不裁切 滿版').fit, 'contain');
+    assert.strictEqual(B.parseLayout('滿版，字幕放下方').caption, 'bottom');
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });

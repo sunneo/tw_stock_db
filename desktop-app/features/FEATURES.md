@@ -740,7 +740,7 @@ clone、pull、status、log、commit、push（網頁版透過 worker 中繼）�
 
 ### 影片報告（逐字稿＋關鍵影格）（`media-transcribe-videos`）
 
-把影片（單檔、多檔或資料夾，用存取點）做成逐字稿＋關鍵影格報告：每支各產 pptx、docx、pdf。格式從話裡判讀，沒說就三個都產；輸出可放到對話或存取點資料夾，沒說就問；續跑、背景批次。
+把影片（單檔、多檔或資料夾，用存取點）做成逐字稿＋關鍵影格報告：每支各產 pptx、docx、pdf。格式從話裡判讀，沒說就三個都產；輸出可放到對話或存取點資料夾，沒說就問；續跑、背景批次。pptx 可選「滿版」版面（說「滿版」或 layout=fullbleed）：影格整張填滿投影片，逐字稿疊在空白處（沒有就放下方），淡灰半透明底、亮字亮外框暗陰影；fit=contain 不裁切，caption=bottom 字幕放下方。預設版面不變。滿版目前只在桌面版 python 後端有效。
 
 - 可用平台：桌面版
 - 斜線指令：`/media-transcribe-videos`
@@ -750,6 +750,7 @@ clone、pull、status、log、commit、push（網頁版透過 worker 中繼）�
   - `/media-transcribe-videos`
   - `/media-transcribe-videos fap:課程/第一單元 只要 pptx 和 pdf 放到對話`
   - `/media-transcribe-videos fap:課程 --out fap:輸出庫`
+  - `/media-transcribe-videos fap:課程 滿版 pptx`
 
 ### 抽出影片聲音（`media-extract-audio`）
 

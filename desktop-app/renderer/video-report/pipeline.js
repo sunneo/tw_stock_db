@@ -115,7 +115,7 @@ async function stage(log, name, fn) {
   }
 }
 
-// opts: { python, soffice, work, deliver:[格式], build:{pptx,docx,pdf}, pptxKept, whisper:{model,device,compute,language,noMultilingual}, pyDir, onLog }
+// opts: { python, soffice, work, deliver:[格式], build:{pptx,docx,pdf}, pptxKept, layout:{mode,fit,caption}|null, whisper:{model,device,compute,language,noMultilingual}, pyDir, onLog }
 // 回傳 Promise<{ files:{pptx?,docx?,pdf?}, slides, durationSec, sceneCandidates, diag }>
 async function processVideo(video, outDir, base, opts) {
   const o = opts || {};
@@ -174,7 +174,9 @@ async function processVideo(video, outDir, base, opts) {
       ? path.join(outDir, base + '.pptx') : path.join(work, base + '.pptx');
     const plan = {
       title: base, durationLabel: core.fmtTime(duration), slides: slides, transcript: plan0.transcript,
-      build: build, paths: { pptx: pptxPath, docx: path.join(outDir, base + '.docx'), pdfDir: outDir }
+      build: build, paths: { pptx: pptxPath, docx: path.join(outDir, base + '.docx'), pdfDir: outDir },
+      // 版面：null＝預設（左圖右字）；{mode:'fullbleed', fit, caption}＝滿版（見 build_report.py normalize_layout）
+      layout: o.layout || null
     };
     const planPath = path.join(work, 'plan.json');
     await stage(stages, 'plan', async function () { fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8'); });

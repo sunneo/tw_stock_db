@@ -31,6 +31,23 @@
     return { formats: ALL_FORMATS.filter(function (f) { return got.indexOf(f) >= 0; }), explicit: true };
   }
 
+  // 版面判讀（程式關鍵字＋參數，不靠模型）。回傳 {mode:'default'|'fullbleed', fit:'cover'|'contain', caption:'auto'|'bottom', explicit}
+  //   參數（可直接寫在 prompt 裡）：layout=fullbleed|default、fit=cover|contain、caption=auto|bottom；參數優先於關鍵字。
+  //   滿版關鍵字：滿版、全版、整張圖（填滿）、字幕疊在畫面上、full-bleed。完整顯示（不裁切）→ fit=contain；放下方 → caption=bottom。
+  //   沒有任何關鍵字與參數 → 預設版面（與舊行為相同）。
+  var LAYOUT_KV_RE = /\b(layout|fit|caption)\s*[=:＝]\s*([A-Za-z一-鿿-]+)/gi;
+  function parseLayout(prompt) {
+    var text = String(prompt || ''), kv = {};
+    text.replace(LAYOUT_KV_RE, function (m, k, v) { kv[k.toLowerCase()] = v.toLowerCase(); return m; });
+    var mode = null;
+    if (kv.layout) mode = /^(fullbleed|full-bleed|滿版)$/.test(kv.layout) ? 'fullbleed' : (/^(default|standard|預設|標準)$/.test(kv.layout) ? 'default' : null);
+    if (!mode && /滿版|全版|整張圖|整張影格|填滿(畫面|投影片|整張|整個)|字幕疊在|疊在(畫面|影格|圖)上|full-?bleed/i.test(text)) mode = 'fullbleed';
+    if (mode !== 'fullbleed') return { mode: 'default', fit: 'cover', caption: 'auto', explicit: !!Object.keys(kv).length };
+    var fit = kv.fit === 'contain' || kv.fit === 'cover' ? kv.fit : (/完整顯示|不裁切|不要裁|不裁掉|contain/i.test(text) ? 'contain' : 'cover');
+    var cap = kv.caption === 'bottom' || kv.caption === 'auto' ? kv.caption : (/放(在)?(下方|底部|下面)|字幕在下|bottom/i.test(text) ? 'bottom' : 'auto');
+    return { mode: 'fullbleed', fit: fit, caption: cap, explicit: true };
+  }
+
   // 要真的產出哪些檔：pdf 一律由 pptx 轉出，所以要 pdf 就必須先產 pptx。
   // keepIntermediate（預設 true）：只為了 pdf 而產的 pptx 是否保留在輸出資料夾。
   // 回傳 {build:{pptx,docx,pdf} 要產的, deliver:[輸出資料夾裡要有的格式], pptxOnlyForPdf, pptxKept}
@@ -481,7 +498,7 @@
     decideOutput: decideOutput, defaultOutFor: defaultOutFor, joinSubfolder: joinSubfolder,
     VIDEO_EXT: VIDEO_EXT, SKIP_DIRS: SKIP_DIRS, DEFAULT_OUT_NAME: DEFAULT_OUT_NAME, ALL_FORMATS: ALL_FORMATS,
     isVideoName: isVideoName, baseName: baseName, extOf: extOf,
-    parseFormats: parseFormats, planOutputs: planOutputs, selectVideos: selectVideos,
+    parseFormats: parseFormats, parseLayout: parseLayout, planOutputs: planOutputs, selectVideos: selectVideos,
     isComplete: isComplete, runBatch: runBatch, formatSummary: formatSummary,
     globToRegExp: globToRegExp, parsePatterns: parsePatterns, matchesAny: matchesAny, filterByNames: filterByNames
   };
