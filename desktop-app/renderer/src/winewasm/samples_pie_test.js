@@ -33,7 +33,7 @@ let ok = 0;
 for (const jit of [false, true]) {
   const label = 'pie_hello' + (jit ? ' [jit]' : ' [interp]');
   const fsys = { read: fsRead, write: () => {}, exists: (p) => fsRead(p) !== null };
-  const r = runElf(elf, { args: [], stdin: new Uint8Array(0), jit, threshold: 2, maxInstructions: MAX_INSTR,
+  const r = runElf(elf, { pageProt: process.env.PAGEPROT !== '0', args: [], stdin: new Uint8Array(0), jit, threshold: 2, maxInstructions: MAX_INSTR,
     argv0: 'pie_hello', fs: fsys, cwd: '/w', env: ['LD_LIBRARY_PATH=/lib'] });
   assert.strictEqual(r.error, null, label + ': ' + r.error);
   assert.strictEqual(r.exitCode, expCode, label + ': exit code');

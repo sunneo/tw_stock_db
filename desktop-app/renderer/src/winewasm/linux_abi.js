@@ -2376,6 +2376,7 @@
   //   opts.shouldStop()：回傳 true 就停（每個切片檢查一次）。
   //   opts.maxInstructions：燃料的總上限（近似指令數，預設 2e9）；超過就以錯誤結束，不會卡死。
   //   opts.jit（預設 true）、opts.threshold（熱區塊門檻，預設 50）、opts.memBytes（預設 8 MiB，最小 8 MiB：mmap 區段要放得下）。
+  //   opts.pageProt（預設 true）：關閉則只做位址範圍檢查，未映射／PROT_NONE 存取不產生 SIGSEGV（較快；Wine 與依賴保護頁的程式需要開啟）。
   //   opts.clock()：毫秒（預設 Date.now）。
   // 回傳 {exitCode（正常結束才有值）, error（字串；null 表示正常）, stdout, stderr, log, stats}。
   function runElf(a, b) {
@@ -2406,6 +2407,7 @@
     // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
       memBytes: addrSpace, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
+      pageProt: opts.pageProt !== false,   // 頁權限檢查（預設開；關閉見 x86_subset.js）
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
     // 行程表（G3-4）：每個行程有自己的 CPU（記憶體）與 abi 狀態；虛擬時間、stdin、AF_UNIX 名稱登錄表在它們之間共用。

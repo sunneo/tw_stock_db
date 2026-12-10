@@ -36,7 +36,7 @@ for (const c of cases) {
   for (const jit of [false, true]) {
     const label = c.name + (jit ? ' [jit]' : ' [interp]');
     const fsys = memFs();
-    const r = runElf(elf, { args: c.args || [], stdin: new Uint8Array(0), jit, threshold: 2, maxInstructions: MAX_INSTR,
+    const r = runElf(elf, { pageProt: process.env.PAGEPROT !== '0', args: c.args || [], stdin: new Uint8Array(0), jit, threshold: 2, maxInstructions: MAX_INSTR,
       argv0: path.basename(c.prog), fs: fsys, cwd: CWD });
     assert.strictEqual(r.error, null, label + ': ' + r.error);
     assert.strictEqual(r.exitCode, expCode, label + ': exit code');

@@ -118722,6 +118722,8 @@ class FloatingAssistant {
                 resourceCountLimit: 3,
                 // 32 位元 Linux 程式（ELF）在終端機裡執行時的客體記憶體（MB）。預設 256；lli --mem 可單次覆蓋。範圍 8～2048。
                 elfMemMB: 256,
+                // 保護頁檢查（頁權限表；未映射／PROT_NONE 存取 SIGSEGV）。預設開；關閉較快但 Wine 與依賴保護頁的程式需要開啟。lli --no-pageprot 可單次關閉。
+                elfPageProt: true,
             },
         };
     }
@@ -120177,6 +120179,7 @@ class FloatingAssistant {
             resourcePolicy: ['focus', 'viewport', 'count', 'unlimited'].includes(raw.resourcePolicy) ? raw.resourcePolicy : defaults.resourcePolicy,
             resourceCountLimit: Number.isFinite(countLimitNum) && countLimitNum >= 1 ? Math.round(countLimitNum) : defaults.resourceCountLimit,
             elfMemMB: Number.isFinite(Number(raw.elfMemMB)) && Number(raw.elfMemMB) >= 8 && Number(raw.elfMemMB) <= 2048 ? Math.round(Number(raw.elfMemMB)) : defaults.elfMemMB,
+            elfPageProt: typeof raw.elfPageProt === 'boolean' ? raw.elfPageProt : defaults.elfPageProt,
             // tw_stock_db客製: 2026-11-20 bash 執行環境的來源與下載（見 _bashSettings）
             bashSource: ['auto', 'imported', 'custom', 'jsdelivr', 'backup'].includes(raw.bashSource) ? raw.bashSource : 'auto',
             bashCustomUrl: /^https?:\/\//i.test(String(raw.bashCustomUrl || '').trim()) ? String(raw.bashCustomUrl).trim() : '',
@@ -146697,6 +146700,8 @@ ${sourceTool.handlerScript}
         if (terminalResourceCountLimitInput) terminalResourceCountLimitInput.value = term.resourceCountLimit;
         const terminalElfMemInput = document.getElementById('ai-terminal-elf-mem');
         if (terminalElfMemInput) terminalElfMemInput.value = term.elfMemMB;
+        const terminalPageProtInput = document.getElementById('ai-terminal-elf-pageprot');
+        if (terminalPageProtInput) terminalPageProtInput.checked = term.elfPageProt !== false;
         // tw_stock_db客製: 2026-11-20 bash 執行環境的來源設定回填（設定 > 終端機 的下載區）
         const bsCfg = this._bashSettings();
         const bsSrc = document.getElementById('ai-bash-source'); if (bsSrc) bsSrc.value = bsCfg.source;
@@ -153498,6 +153503,8 @@ ${sourceTool.handlerScript}
         const p = this._elfParseArgs(argsText);
         const cfgMB = Number(this.advancedSettings && this.advancedSettings.terminal && this.advancedSettings.terminal.elfMemMB) || 256;
         const memBytes = session._elfMem || Math.min(2048, Math.max(8, cfgMB)) * 1048576; session._elfMem = null;
+        const ppArg = session._elfPageProt; session._elfPageProt = null;
+        const pageProt = (ppArg === null || ppArg === undefined) ? !(this.advancedSettings && this.advancedSettings.terminal && this.advancedSettings.terminal.elfPageProt === false) : ppArg;
         if (p.error) { w(filename + ': ' + p.error + '\n', true); done(2); return; }
         let stdin = new Uint8Array(0);
         if (p.stdin !== null) {
@@ -153513,7 +153520,7 @@ ${sourceTool.handlerScript}
         for (const a of p.args) { try { preload(this._terminalResolvePath(session.cwd, a)); } catch (_) { /* 不是路徑 */ } }
         try { const dir = session.cwd === '/' ? '' : session.cwd; for (const n of fsStore.readdirSync(session.cwd).slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數 */ }
         const src = FA_WINE_SRC + '\n;self.onmessage = (e) => { const m = e.data; const files = m.files; const fsio = { read: (p) => files[p] || null, exists: (p) => !!files[p], write: (p, b) => self.postMessage({ file: { path: p, bytes: b.slice() } }) };'
-            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, memBytes: m.memBytes || undefined, maxInstructions: Infinity,'
+            + ' const r = self.WineLinuxAbi.runElf(m.bytes, { argv0: m.argv0, args: m.args, stdin: m.stdin, fs: fsio, cwd: m.cwd, memBytes: m.memBytes || undefined, pageProt: m.pageProt !== false, maxInstructions: Infinity,'
             + ' onStdout: (b) => self.postMessage({ out: b.slice() }), onStderr: (b) => self.postMessage({ err: b.slice() }) }); self.postMessage({ end: { exitCode: r.exitCode, error: r.error } }); };';
         const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
         const saved = [];
@@ -153533,7 +153540,7 @@ ${sourceTool.handlerScript}
                     else if (m.file) { try { this._writeBytesToTerminalFs(fsStore, m.file.path, m.file.bytes); wrote = true; } catch (err) { w(filename + ': 寫不進 ' + m.file.path + '：' + String((err && err.message) || err) + '\n', true); } }
                     else if (m.end) resolve(m.end);
                 };
-                worker.postMessage({ bytes, argv0: filename, args: p.args, stdin, files, cwd: session.cwd, memBytes });
+                worker.postMessage({ bytes, argv0: filename, args: p.args, stdin, files, cwd: session.cwd, memBytes, pageProt });
             });
             if (p.stdout !== null) {
                 const target = this._terminalResolvePath(session.cwd, p.stdout);
@@ -153703,10 +153710,11 @@ ${sourceTool.handlerScript}
         return r;
     }
     async _terminalTryLliHostRun(session, argsText, guiTimeoutSec, H) {
-        const words = this._terminalTokenizeArgs(argsText); let i = 0, fileArg = null, memArg = null; const progArgs = [];
-        while (i < words.length) { const a = words[i]; if (a === '--mem' || a === '-mem') { memArg = words[i + 1] === undefined ? '' : words[i + 1]; i += 2; continue; } if (/^--?mem=/.test(a)) { memArg = a.replace(/^--?mem=/, ''); i++; continue; } if (a === '--fuel' || a === '-fuel' || a === '-l') { i += 2; continue; } if (/^-./.test(a) && a !== '-') { i++; continue; } fileArg = a; progArgs.push(...words.slice(i + 1)); break; }
+        const words = this._terminalTokenizeArgs(argsText); let i = 0, fileArg = null, memArg = null, pageProtArg = null; const progArgs = [];
+        while (i < words.length) { const a = words[i]; if (a === '--no-pageprot' || a === '--pageprot=off') { pageProtArg = false; i++; continue; } if (a === '--pageprot' || a === '--pageprot=on') { pageProtArg = true; i++; continue; } if (a === '--mem' || a === '-mem') { memArg = words[i + 1] === undefined ? '' : words[i + 1]; i += 2; continue; } if (/^--?mem=/.test(a)) { memArg = a.replace(/^--?mem=/, ''); i++; continue; } if (a === '--fuel' || a === '-fuel' || a === '-l') { i += 2; continue; } if (/^-./.test(a) && a !== '-') { i++; continue; } fileArg = a; progArgs.push(...words.slice(i + 1)); break; }
         if (!fileArg || fileArg === '-') return false;
         session._elfMem = null;
+        session._elfPageProt = pageProtArg;
         if (memArg !== null) {
             const mb = this._elfParseMem(memArg);
             if (mb === null) { session.term.write('\x1b[31mlli: --mem 的大小不對（例：--mem 256M，範圍 8M～2048M）\x1b[0m\r\n'); this._terminalSetExit(session, 2); return true; }
@@ -177964,6 +177972,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                                     <p class="ai-advanced-hint">只有選「數量上限」政策時才有作用。</p>
                                     <label class="ai-advanced-label" for="ai-terminal-elf-mem" style="font-weight:normal; margin-top:8px;">32 位元 Linux 程式的客體記憶體（MB）</label>
                                     <input type="number" id="ai-terminal-elf-mem" class="ai-advanced-input" min="8" max="2048" step="8">
+                                    <label class="ai-advanced-label" for="ai-terminal-elf-pageprot" style="font-weight:normal; margin-top:8px;"><input type="checkbox" id="ai-terminal-elf-pageprot"> 保護頁檢查（未映射／PROT_NONE 存取 SIGSEGV）。關閉可加速，但未映射／PROT_NONE 存取不會 SIGSEGV，Wine 與依賴保護頁的程式需要開啟</label>
                                     <p class="ai-advanced-hint">在終端機執行 ELF 程式（含 wine）時使用，預設 256，範圍 8～2048。單次可用「lli --mem 512M 程式」覆蓋。</p>
                                     <div class="ai-bash-dl-box" style="margin-top:12px; border-top:1px solid #334155; padding-top:10px;">
                                         <div style="font-weight:600; margin-bottom:4px;">bash 執行環境（ls、cat、shell 指令）：下載來源與快取</div>
@@ -181247,6 +181256,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 else terminalElfMemInput.value = (this.advancedSettings.terminal && this.advancedSettings.terminal.elfMemMB) || 256;
             });
         }
+        const terminalPageProtInput = document.getElementById('ai-terminal-elf-pageprot');
+        if (terminalPageProtInput) terminalPageProtInput.addEventListener('change', () => updateTerminalSetting({ elfPageProt: !!terminalPageProtInput.checked }));
         // tw_stock_db客製: 2026-11-20 bash 執行環境的來源與快取管理（設定 > 終端機）：來源、自訂網址、逾時、預載、重試、清除快取、從檔案匯入。
         const bashSrcSel = document.getElementById('ai-bash-source');
         if (bashSrcSel) bashSrcSel.addEventListener('change', () => updateTerminalSetting({ bashSource: bashSrcSel.value }));

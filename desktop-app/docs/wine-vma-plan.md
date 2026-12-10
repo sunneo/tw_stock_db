@@ -144,3 +144,49 @@
 
 - 終端機設定說明（`memBytes` 語意）尚未寫入。
 - `c0000017`（ntdll 載入失敗）是否消失尚未重測。
+
+## pageProt 可選（預設開；關閉可加速）
+
+**做法**
+
+- `X86Cpu` 選項 `pageProt`（預設 true）；`runElf` 選項 `pageProt` 經 `cpuOpts` 傳給根行程、exec、fork 的 CPU。
+- 開：每次存取查頁權限表（Wine 必須開）。關：只做位址範圍檢查（空指標頁與快取區之上仍 SIGSEGV；未映射／PROT_NONE 存取不 SIGSEGV，即 04ef1a3ed 的語意）。取指令的執行權限檢查與翻譯時的執行權限檢查同樣只在開啟時進行。
+- JIT：守衛在翻譯時決定（`PP = o.pageProt !== false`），關閉時只發射範圍比較，執行期沒有判斷。
+- 終端機：`lli --no-pageprot`（或 `--pageprot=off`）單次關閉；`--pageprot` 或 `--pageprot=on` 單次開啟；全域設定 `advancedSettings.terminal.elfPageProt`（預設 true），設定頁在「32 位元 Linux 程式的客體記憶體」下方（與 `--mem` 同一區），說明文字：「關閉可加速，但未映射／PROT_NONE 存取不會 SIGSEGV，Wine 與依賴保護頁的程式需要開啟」。
+- 注意：終端機的 worker 執行的是 `floating-assistant.js` 內嵌的 `FA_WINE_SRC` 副本（由 `scripts/embed-code-ui.js` 產生，再由 `build-assistant.js` 重建壓縮版）。**在重新產生之前，終端機不會看到這次的 linux_abi／JIT 變更（包括 pageProt 選項本身）。** 這一步屬於發版流程，尚未執行。
+
+**測試**
+
+- `prot_test.js` 24 runs（預設開）通過；`prot_off_test.js`（新）8 runs：關閉時未映射讀寫往返、PROT_NONE 存取不 SIGSEGV；空指標頁與 0xfffff000 仍 SIGSEGV；interp 與 jit 相同。
+- `samples_glibc_dyn_test.js`：開啟 64 runs 通過（gdyn-sig-fault、gdyn-sig-jitfault 必須通過，knownDivergence 已不存在）；`PAGEPROT=0` 時 60 runs 通過，兩個 sig-fault 案例標示為預期差異（跳過）。
+- 其餘 `samples_glibc_test`、`samples_pie_test`、`workloads_test` 支援 `PAGEPROT=0`；兩種模式都通過。
+- 預設模式完整回歸全過（prot、prot_off、addrspace、vma、vma_diff、guest_fs、linux_abi、m4、samples fs／glibc／pie、chain、x86_subset、workloads、ops_diff、alu16、strdiv、shd、ops_shift8）。
+
+**速度（同一機器；pageProt 開 → 關）**
+
+| 項目 | 開 | 關 | 差 |
+|---|---|---|---|
+| prot_bench 直譯（2M 迴圈，三次） | 474／486／495 ms | 484／473／475 ms | 雜訊內 |
+| prot_bench JIT（三次） | 20／21／20 ms | 18／18／17 ms | 約 −15% |
+| samples_glibc_dyn（整組） | 16.6 s（64 runs） | 13.9 s（60 runs，跳過 4 個預期差異 run） | 約 −16% |
+| samples_glibc（整組） | 1.91 s | 1.77 s | 約 −7% |
+| samples_pie（整組） | 0.54 s | 0.47 s | 約 −13% |
+| workloads_test | 0.139 s | 0.120 s | 太短，只供參考 |
+
+**待辦（每項都要量測前後數字與正確性測試：interp／jit／escape 一致、與 WSL 原生信號行為一致）**
+
+- (0) 信號與開銷量測：部分完成。SIGSEGV 計數（以 `segvSignal` 包裝）：glibc-dyn 整組 10 次，全部 SEGV_MAPERR，位址前幾名 0x123（4 次）、0x40000000（2）、0x0（2）、0xfffff3d4（2）——都來自 gdyn-sig-fault／jitfault 的預期案例。Wine 探針（hello.exe）0 次，因為停在 wineserver 啟動，還沒進入故障路徑。**尚未量測**：SIGFPE、SIGILL、各 fault 的平均耗時、Wine 真正跑到 ntdll 之後的信號次數。
+- (1a) 固定絕對位址的存取在翻譯時驗證一次，並以保護版本號（epoch）保護；mprotect／munmap／mremap 影響到該頁就讓依賴的區塊失效（沿用自修改碼失效機制）。
+- (1b) 區塊內合併：同基底暫存器、相鄰位移的存取只檢查一次範圍；esp 相關存取（push／pop／call／ret）在區塊進入時驗一次堆疊範圍。
+- (1c) rep movs／stos／cmps 整段只檢查一次（目前是每次迭代檢查）。
+- (1d) 每個存取點的一頁快取（TLB 式）。
+- (2a) 精確例外不重跑整個區塊：每個可能故障的存取點記側表（客體 eip 與暫存器還原方式），故障時直接還原。
+- (2b) MAP_GROWSDOWN 堆疊往下成長由主機端直接處理，不上拋信號（Linux 核心也是如此）。
+- (2c) 信號框預先配置、sigreturn 快路徑。
+- (2) 依 (0) 的結果：SIGSEGV 次數目前很低，(2a)–(2c) **暫緩**，等 (0) 完成並顯示次數高時再做。
+- (3) 客體線性記憶體只長到最高映射位址，超出的位址由 wasm 越界陷阱處理。需先實測 Wine 的高位址保留區是否讓這個策略失效；未做。
+
+**未完成**
+
+- 終端機內嵌 `FA_WINE_SRC` 尚未重新產生（見上方注意事項）。
+- ntdll `c0000017` 仍未重測（wineserver 啟動問題，HEAD 同樣）。

@@ -16,7 +16,7 @@ function patch(bytes, patches, value) {
   return bytes;
 }
 function cpuFor(jit, threshold) {
-  return new X.X86Cpu({ memBytes: MEM, jit, threshold, jitFactory: jit ? J.makeFactory() : null });
+  return new X.X86Cpu({ memBytes: MEM, jit, threshold, jitFactory: jit ? J.makeFactory() : null, pageProt: process.env.PAGEPROT !== '0' });
 }
 function runGuest(cpu, bytes) {
   new Uint8Array(cpu.buf).set(bytes, PROG);

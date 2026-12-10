@@ -196,21 +196,25 @@
     // 界線與直譯器的 checkAddr 相同：位址 < 4096，或最後一個位元組 ≥ cacheAddr−3 都越界（sz＝存取寬度，位元組）。
     // 記憶體守衛：位址範圍（null 頁、狀態區／快取區之下）＋頁權限表（每頁一個位元組：bit0 讀、bit1 寫、bit2 執行；0＝未映射）。
     // need：1 讀、2 寫、3 讀寫。跨頁存取另檢查末位元組所在頁。失敗：呼叫 env.fault(addr, need) 記下精確位址與需求，再 unreachable。
+    // pageProt 在翻譯時決定：開＝範圍檢查＋頁權限位元組（每種存取碼各一版）；關＝只有範圍檢查（執行期不判斷）。
+    const PP = o.pageProt !== false;
     const nullGuard = (sz = 4, need = 1) => {
-      const LIMG = (o.cacheAddr | 0) - 2 - sz;
+      const LIMG = (o.cacheAddr | 0) - 2 - sz;   // 範圍上限已涵蓋末位元組
       const PB = o.protAddr | 0;
       emit(op.local_set(T2));
       emit(op.local_get(T2)); emit(op.i32_const(4096)); emit(op.i32_lt_u);
       emit(op.local_get(T2)); emit(op.i32_const(LIMG)); emit(op.i32_ge_u);
       emit(op.i32_or);
-      emit(op.local_get(T2)); emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
-      emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_const(need)); emit(op.i32_ne);
-      emit(op.i32_or);
-      if (sz > 1) {
-        emit(op.local_get(T2)); emit(op.i32_const(sz - 1)); emit(op.i32_add); emit(op.i32_const(12)); emit(op.i32_shr_u);
-        emit(op.i32_const(PB)); emit(op.i32_add); emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and);
-        emit(op.i32_const(need)); emit(op.i32_ne);
+      if (PP) {
+        emit(op.local_get(T2)); emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
+        emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_const(need)); emit(op.i32_ne);
         emit(op.i32_or);
+        if (sz > 1) {
+          emit(op.local_get(T2)); emit(op.i32_const(sz - 1)); emit(op.i32_add); emit(op.i32_const(12)); emit(op.i32_shr_u);
+          emit(op.i32_const(PB)); emit(op.i32_add); emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and);
+          emit(op.i32_const(need)); emit(op.i32_ne);
+          emit(op.i32_or);
+        }
       }
       emit(op.if_void);
       emit(op.local_get(T2)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop);
@@ -1215,7 +1219,7 @@
       const chain = !!cpu.table;
       const escRecs = [];
       const bytes = translate(blocks, eip, {
-        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase,
+        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
         shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
         escRecs,

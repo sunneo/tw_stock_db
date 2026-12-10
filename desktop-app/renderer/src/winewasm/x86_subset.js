@@ -525,6 +525,8 @@
       const memBytes = opts.memBytes || (1 << 20);
       if (memBytes % 65536 !== 0 || memBytes < 65536 * 2) throw new Error('memBytes must be a multiple of 64KiB (>= 128KiB)');
       this.memBytes = memBytes;
+      // pageProt（預設開）：未映射／PROT_NONE 的存取 → SIGSEGV（Wine 需要）。關閉：只做位址範圍檢查（快，未映射存取不會 SIGSEGV）。
+      this.pageProt = opts.pageProt !== false;
       // shared：記憶體是 SharedArrayBuffer，另一個執行緒（Worker）可以寫停止旗標；需要跨來源隔離的環境。
       this.shared = !!opts.shared;
       this.memory = opts.memory || new WebAssembly.Memory(this.shared
@@ -601,6 +603,7 @@
       // 位址以無號 32 位元看待（4 GiB 位址空間的上半部 ≥ 2 GiB 時，有號相加的結果為負，仍是合法位址）
       const u = a >>> 0;
       if (u >= this.cacheBase - 3 || u < 4096) this.segvFault(u, need, 0);   // 空指標頁與快取區之外：永遠不可存取
+      if (!this.pageProt) return u;
       const p = this.prot[u >>> 12];
       if ((p & need) !== need) this.segvFault(u, need, p);
       return u;
@@ -608,7 +611,10 @@
     // 多位元組存取（n 位元組）：首位元組與末位元組都要檢查（跨頁時末位元組在另一頁）。
     checkSpan(a, n, need = NEED_R) {
       const u = this.checkAddr(a, need);
-      if (n > 1 && (u & 0xfff) + n - 1 > 0xfff) this.checkAddr(u + n - 1, need);
+      if (n > 1) {
+        if (this.pageProt) { if ((u & 0xfff) + n - 1 > 0xfff) this.checkAddr(u + n - 1, need); }
+        else if (u + n - 1 >= this.cacheBase - 3) this.segvFault(u + n - 1, need, 0);
+      }
       return u;
     }
     segvFault(u, need, p) { throw this.segvSignal(u, need, p); }
@@ -1044,7 +1050,7 @@
     // 直譯執行一條指令，回傳下一個 eip。
     step(eip) {
       const S = this.S;
-      { const p = this.prot[eip >>> 12] | 0; if (!(p & NEED_X)) this.segvFault(eip >>> 0, NEED_X, p); }   // 執行權限（未映射頁的 p＝0）
+      if (this.pageProt) { const p = this.prot[eip >>> 12] | 0; if (!(p & NEED_X)) this.segvFault(eip >>> 0, NEED_X, p); }   // 執行權限（未映射頁的 p＝0）
       const ins = this.decodeAt(eip);
       this.stats.interp++;
       const next = (eip + ins.len) >>> 0;
@@ -1101,7 +1107,7 @@
 
     tryCompile(eip) {
       const t0 = Date.now();
-      if (!(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
+      if (this.pageProt && !(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
       if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }

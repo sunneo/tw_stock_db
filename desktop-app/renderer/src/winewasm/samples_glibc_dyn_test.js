@@ -41,7 +41,12 @@ function memFs() {
 }
 
 let ok = 0;
+// 頁權限檢查（預設開）。PAGEPROT=0 時關閉：未映射／PROT_NONE 存取不 SIGSEGV，下列兩案例是預期差異（不比對）。
+const PAGEPROT = process.env.PAGEPROT !== '0';
+const DIVERGENT_WHEN_OFF = new Set(['gdyn-sig-fault', 'gdyn-sig-jitfault']);
+let skippedDivergent = 0;
 for (const c of cases) {
+  if (!PAGEPROT && DIVERGENT_WHEN_OFF.has(c.name)) { skippedDivergent++; continue; }
   const elf = fs.readFileSync(path.join(SAMPLES, c.prog + '.elf'));
   const expOut = fs.readFileSync(path.join(SAMPLES, 'expected', c.name + '.out'));
   const expCode = parseInt(fs.readFileSync(path.join(SAMPLES, 'expected', c.name + '.code'), 'utf8'), 10);
@@ -50,7 +55,7 @@ for (const c of cases) {
     const label = c.name + (jit ? ' [jit]' : ' [interp]');
     const fsys = memFs();
     const r = runElf(elf, { args: c.args || [], stdin: new Uint8Array(0), jit, threshold: 2, maxInstructions: MAX_INSTR,
-      argv0: path.basename(c.prog), fs: fsys, cwd: CWD, env: ['LD_LIBRARY_PATH=/lib'] });
+      argv0: path.basename(c.prog), fs: fsys, cwd: CWD, env: ['LD_LIBRARY_PATH=/lib'], pageProt: PAGEPROT });
     assert.strictEqual(r.error, null, label + ': ' + r.error);
     assert.strictEqual(r.exitCode, expCode, label + ': exit code');
     // 測試鉤子：標了 expectRerun 的案例，JIT 執行必須真的走到回退重跑並取得精確錯誤（stats.rerunPrecise）
@@ -70,4 +75,4 @@ for (const c of cases) {
     ok++;
   }
 }
-console.log('samples_glibc_dyn: ' + ok + ' runs passed (' + cases.length + ' cases x interp/jit: stdout, exit code and written files byte-equal to WSL-native)');
+console.log('samples_glibc_dyn: ' + ok + ' runs passed (' + cases.length + ' cases x interp/jit: stdout, exit code and written files byte-equal to WSL-native; pageProt ' + (PAGEPROT ? 'on' : 'off, ' + skippedDivergent + ' expected-divergence cases skipped') + ')');

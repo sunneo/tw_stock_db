@@ -40,7 +40,7 @@ function elf(c) {
 const bytes = elf(code());
 for (const [label, jit] of [['interp', false], ['jit', true]]) {
   const t0 = process.hrtime.bigint();
-  const r = runElf(bytes, { jit, threshold: 2, maxInstructions: 2e9 });
+  const r = runElf(bytes, { jit, threshold: 2, maxInstructions: 2e9, pageProt: process.env.PAGEPROT !== '0' });   // PAGEPROT=0：關閉頁權限檢查
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   console.log(label + ': ' + ms.toFixed(0) + ' ms, exit=' + r.exitCode + (r.error ? ', error=' + r.error : ''));
 }
