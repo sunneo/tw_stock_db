@@ -126,3 +126,14 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
 
 ### 注意
 - 發版期間不新增未追蹤檔案（leader 指示）。程式碼改動等 leader 回覆「已發版」後再做。
+
+## 11. 未完成：floating-assistant.js 工作區版本被破壞（需使用者決定如何還原）
+
+- 狀況：嘗試把新的 `_pyFallbackRun`（預設回顯、`show_terminal=true` 才在終端機實跑）與重新嵌入的 `FA_PYBRIDGE_FILES`（含 selenium 轉接層）寫進 `renderer/src/floating-assistant.js` 時，寫入結果錯誤，工作區版本的 diff 幾乎整檔（約 18 萬行）。HEAD 的版本沒有被改動（已提交的部分都在 a634ffec7 以前）。
+- 還原動作（`git checkout -- renderer/src/floating-assistant.js`）被權限分類器拒絕，因此沒有執行。在使用者同意前，不應再改寫該檔。
+- 已提交、未受影響：`renderer/src/pyfallback/pyfallback_core.js`（不再有「不支援」出口，runTemplate 回傳 gaps）、`renderer/src/pybridge/selenium/`（selenium 轉接層，走 pw.* 同一 browser control）、`renderer/src/pyfallback/selenium_shim_test.py`（8 項，替身 bridge 全過）、`parity.test.js`、`silent.test.js`（後者要讀 FA 的方法本體，目前會因工作區 FA 被破壞而失敗；HEAD 的 FA 讀得到）。
+- 待做（需先還原 FA）：
+  1. 還原 FA 到 HEAD（需使用者核准的 git 操作），再做 `_pyFallbackRun` 改寫與 PYBRIDGE 重新嵌入。
+  2. 嵌入時只能替換 `PYFB`、`PYBRIDGE` 區塊與 `_pyFallbackRun` 方法本體，並用 `git diff -U0 | grep '^@@'` 確認只有這些區域變動。不要執行整包 `scripts/embed-code-ui.js`（會把其他 session 未提交的媒體模組寫進 FA）。
+  3. 重跑 `silent.test.js`、`parity.test.js`、`selenium_shim_test.py`。
+- 領域→模板：L0 仍是 3 個模板、5 個領域（見設計文件第十節）。
