@@ -56,7 +56,12 @@ function runOnce(cpu, code, init) {
   cpu.dv.setUint32(ESP0, X.HALT, true);
   new Uint8Array(cpu.buf, SCRATCH, SCRATCH_LEN).set(init.mem);
   let err = null;
-  try { cpu.run(PROG); } catch (e) { err = String(e && e.message || e); }
+  // 有上限的執行：隨機的 ESP 可能讓 ret 跳進迴圈（HEAD 也會卡住）；達上限兩邊同樣記為錯誤
+  try {
+    const r = cpu.runSlice(PROG, 200000);
+    if (r.reason === 'budget') err = 'instruction budget exceeded';
+    else if (r.reason !== 'halt') err = 'stopped: ' + r.reason;
+  } catch (e) { err = String(e && e.message || e); }
   return {
     err,
     regs: Array.from(cpu.S.slice(0, 8)),

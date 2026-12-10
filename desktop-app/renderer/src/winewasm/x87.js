@@ -1,0 +1,672 @@
+// x87 浮點單元（32 位元保護模式）：軟體實作，給直譯器（x86_subset.js）使用；JIT 以直譯器逃脫執行（同一份語意）。
+//
+// 數值：每個暫存器是 80 位元擴展精度的位元樣式 {se（符號＋15 位元指數）, m（64 位元有效數，bit63 為整數位）}。
+// 運算用 BigInt 精確計算，再只捨入一次：加、減、乘、除、開方、餘數都是精確的。
+// 捨入：RC（0 最近偶數、1 向下、2 向上、3 向零）。精度控制 PC（24／53／64 位元有效數）只影響
+// add、sub、mul、div、sqrt 的結果；載入與儲存的格式轉換用目標格式本身的精度。
+// 次常態（denormal）：80 位元的最小 LSB 固定為 2^-16445，不受 PC 影響（見 PLAN 的假設）。
+//
+// 狀態（cpu.fpu）：cw（控制字）、sw（狀態字，TOP 在 bit 11..13）、tw（標籤字，每個實體暫存器 2 位元）、
+// regs（8 個實體暫存器，每個 {se, m}）、fip／fdp（環境用，未模擬真正的指令指標）。ST(i) ＝ regs[(top+i)&7]。
+//
+// 尚未實作：超越函數（fsin、fcos、fptan、fpatan、f2xm1、fyl2x、fyl2xp1、fsincos）與 fbld／fbstp（BCD）。
+// 遇到會丟出 unsupported 錯誤（不是靜默錯誤）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineX87 = factory(); }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const SW_IE = 1, SW_DE = 2, SW_ZE = 4, SW_OE = 8, SW_UE = 16, SW_PE = 32, SW_SF = 64, SW_ES = 128;
+  const SW_C0 = 0x100, SW_C1 = 0x200, SW_C2 = 0x400, SW_C3 = 0x4000;
+  const CW_DEFAULT = 0x037f;   // 全部例外遮罩、擴展精度、最近偶數
+  const TAG_VALID = 0, TAG_ZERO = 1, TAG_SPECIAL = 2, TAG_EMPTY = 3;
+  const NEED_R = 1, NEED_W = 2;   // 與 x86_subset.js 的 NEED_R／NEED_W 同值
+
+  // ---------- BigInt 工具 ----------
+  function bitlen(n) { return n === 0n ? 0 : n.toString(2).length; }
+  function isqrt(n) {   // floor(sqrt(n))，n ≥ 0
+    if (n < 2n) return n;
+    // 從大於平方根的起點做牛頓法（序列單調遞減，收斂到 floor(sqrt(n))）；不可用 Number 起點再線性修正（大數會掃描數十億次）
+    let x = 1n << BigInt((bitlen(n) >> 1) + 1);
+    for (;;) { const y = (x + n / x) >> 1n; if (y >= x) break; x = y; }
+    return x;
+  }
+
+  // ---------- 內部數值 ----------
+  // {k: 'f'（有限，值 ＝ sig × 2^e）| 'i'（無窮）| 'n'（NaN）, neg, sig, e, snan, pay}
+  function dec80(se, m) {
+    const neg = (se & 0x8000) !== 0, ex = se & 0x7fff;
+    if (ex === 0x7fff) {
+      if ((m & 0x7fffffffffffffffn) === 0n) return { k: 'i', neg };
+      return { k: 'n', neg, snan: (m & 0x4000000000000000n) === 0n, pay: m };
+    }
+    if (ex === 0) return m === 0n ? { k: 'f', neg, sig: 0n, e: 0 } : { k: 'f', neg, sig: m, e: -16445, dn: true };
+    if ((m >> 63n) === 0n) return { k: 'n', neg: true, snan: true, pay: 0n };   // unnormal＝無效運算元：視同 SNaN，運算輸出不定數並設 IE
+    return { k: 'f', neg, sig: m, e: ex - 16383 - 63 };
+  }
+  function dec32(bits) {
+    const neg = (bits >>> 31) !== 0, ex = (bits >>> 23) & 0xff, fr = bits & 0x7fffff;
+    if (ex === 0xff) return fr === 0 ? { k: 'i', neg } : { k: 'n', neg, snan: (fr & 0x400000) === 0, pay: BigInt(fr) << 40n };
+    if (ex === 0) return fr === 0 ? { k: 'f', neg, sig: 0n, e: 0 } : { k: 'f', neg, sig: BigInt(fr), e: -149 };
+    return { k: 'f', neg, sig: BigInt(fr | 0x800000), e: ex - 150 };
+  }
+  function dec64(hi, lo) {
+    const neg = (hi >>> 31) !== 0, ex = (hi >>> 20) & 0x7ff;
+    const fr = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo >>> 0);
+    if (ex === 0x7ff) return fr === 0n ? { k: 'i', neg } : { k: 'n', neg, snan: (fr & (1n << 51n)) === 0n, pay: (fr << 11n) | (1n << 63n) };
+    if (ex === 0) return fr === 0n ? { k: 'f', neg, sig: 0n, e: 0 } : { k: 'f', neg, sig: fr, e: -1074 };
+    return { k: 'f', neg, sig: fr | (1n << 52n), e: ex - 1075 };
+  }
+  const DEF_NAN = { se: 0xffff, m: 0xc000000000000000n };   // 不定數（負的 QNaN）
+  const INF80 = (neg) => ({ se: (neg ? 0x8000 : 0) | 0x7fff, m: 0x8000000000000000n });
+  const ZERO80 = (neg) => ({ se: neg ? 0x8000 : 0, m: 0n });
+
+  // ---------- 捨入核心 ----------
+  // 值 ＝ sig × 2^e（另加 sticky：sig 之下還有非零位元）。p：有效數位元數；minE：最小常態的最高位指數；
+  // minLSB：次常態的最小 LSB 指數。回傳 {keep, lsbExp, inexact}：keep × 2^lsbExp 即捨入結果。
+  function roundCore(neg, sig, e, sticky, p, minE, minLSB, rc) {
+    const L = bitlen(sig);
+    const E = e + L - 1;
+    const pe = E < minE ? E - minLSB + 1 : p;
+    const shift = L - pe;
+    let keep, rem = 0n, half = 0n;
+    if (shift > 0) {
+      const sh = BigInt(shift);
+      keep = sig >> sh;
+      rem = sig & ((1n << sh) - 1n);
+      half = 1n << (sh - 1n);
+    } else {
+      keep = sig << BigInt(-shift);
+    }
+    const inexact = rem !== 0n || sticky;
+    let up = false;
+    if (inexact) {
+      if (rc === 0) up = rem > half || (rem === half && (sticky || (keep & 1n) === 1n));
+      else if (rc === 1) up = neg;
+      else if (rc === 2) up = !neg;
+    }
+    if (up) keep += 1n;
+    return { keep, lsbExp: e + shift, inexact, up };
+  }
+  // 80 位元編碼（keep × 2^lsbExp）；溢位依 RC 決定無窮或最大有限值。
+  function encode80(neg, keep, lsbExp, rc, inexact, up, p = 64) {
+    const fl = { ov: false, un: false, pe: inexact, up: !!up };
+    if (keep === 0n) { fl.un = inexact; return { r: ZERO80(neg), flags: fl }; }
+    const bl = bitlen(keep);
+    const E = lsbExp + bl - 1;
+    if (E > 16383) {
+      fl.ov = true; fl.pe = true;
+      const toInf = rc === 0 || (rc === 1 && neg) || (rc === 2 && !neg);
+      fl.up = toInf;   // 溢位成無窮＝量值增加（C1）；溢位成最大有限值＝未增加
+      return { r: toInf ? INF80(neg) : { se: (neg ? 0x8000 : 0) | 0x7ffe, m: ((1n << BigInt(p)) - 1n) << BigInt(64 - p) }, flags: fl };   // 最大有限值（截成 p 位）
+    }
+    if (E < -16382) {   // 次常態：指數欄 0，m ＝ keep × 2^(lsbExp+16445)
+      fl.un = inexact;
+      return { r: { se: neg ? 0x8000 : 0, m: keep << BigInt(lsbExp + 16445) }, flags: fl };
+    }
+    return { r: { se: (neg ? 0x8000 : 0) | (E + 16383), m: keep << BigInt(64 - bl) }, flags: fl };
+  }
+  // 80 位元運算的結果：以 p 位元精度捨入後編碼
+  function packF(neg, sig, e, sticky, p, rc) {
+    if (sig === 0n) return { r: ZERO80(neg), flags: { pe: sticky } };
+    // 次常態的最小 LSB 隨精度控制縮小：2^(-16382 - p + 1)（p＝64 時即 2^-16445）
+    const c = roundCore(neg, sig, e, sticky, p, -16382, -16381 - p, rc);
+    return encode80(neg, c.keep, c.lsbExp, rc, c.inexact, c.up, p);
+  }
+
+  // ---------- 運算（輸入、輸出都是內部數值／80 位元；回傳 {r, flags}） ----------
+  function nanOut(a, b) {
+    const n = a.k === 'n' ? a : b;
+    const ie = (a.k === 'n' && a.snan) || (b.k === 'n' && b.snan);
+    return { r: { se: (n.neg ? 0x8000 : 0) | 0x7fff, m: (n.pay | (1n << 63n) | (1n << 62n)) & 0xffffffffffffffffn }, flags: { ie } };
+  }
+  function addOp(a, b, p, rc) {
+    if (a.k === 'n' || b.k === 'n') return nanOut(a, b);
+    if (a.k === 'i' || b.k === 'i') {
+      if (a.k === 'i' && b.k === 'i' && a.neg !== b.neg) return { r: DEF_NAN, flags: { ie: true } };
+      return { r: INF80(a.k === 'i' ? a.neg : b.neg), flags: {} };
+    }
+    if (a.sig === 0n && b.sig === 0n) return { r: ZERO80(a.neg === b.neg ? a.neg : rc === 1), flags: {} };
+    if (a.sig === 0n) return packF(b.neg, b.sig, b.e, false, p, rc);
+    if (b.sig === 0n) return packF(a.neg, a.sig, a.e, false, p, rc);
+    const emin = Math.min(a.e, b.e);
+    const s = (a.neg ? -1n : 1n) * (a.sig << BigInt(a.e - emin)) + (b.neg ? -1n : 1n) * (b.sig << BigInt(b.e - emin));
+    if (s === 0n) return { r: ZERO80(rc === 1), flags: {} };
+    return packF(s < 0n, s < 0n ? -s : s, emin, false, p, rc);
+  }
+  function negate(x) { return x.k === 'n' ? x : Object.assign({}, x, { neg: !x.neg }); }
+  function subOp(a, b, p, rc) { return addOp(a, negate(b), p, rc); }
+  function mulOp(a, b, p, rc) {
+    if (a.k === 'n' || b.k === 'n') return nanOut(a, b);
+    const neg = a.neg !== b.neg;
+    if (a.k === 'i' || b.k === 'i') {
+      if ((a.k === 'f' && a.sig === 0n) || (b.k === 'f' && b.sig === 0n)) return { r: DEF_NAN, flags: { ie: true } };
+      return { r: INF80(neg), flags: {} };
+    }
+    if (a.sig === 0n || b.sig === 0n) return { r: ZERO80(neg), flags: {} };
+    return packF(neg, a.sig * b.sig, a.e + b.e, false, p, rc);
+  }
+  function divOp(a, b, p, rc) {
+    if (a.k === 'n' || b.k === 'n') return nanOut(a, b);
+    const neg = a.neg !== b.neg;
+    if (a.k === 'i') return b.k === 'i' ? { r: DEF_NAN, flags: { ie: true } } : { r: INF80(neg), flags: {} };
+    if (b.k === 'i') return { r: ZERO80(neg), flags: {} };
+    if (b.sig === 0n) {
+      if (a.sig === 0n) return { r: DEF_NAN, flags: { ie: true } };
+      return { r: INF80(neg), flags: { ze: true } };
+    }
+    if (a.sig === 0n) return { r: ZERO80(neg), flags: {} };
+    const k = Math.max(0, 70 + bitlen(b.sig) - bitlen(a.sig));
+    const num = a.sig << BigInt(k);
+    const q = num / b.sig, rem = num % b.sig;
+    return packF(neg, q, a.e - b.e - k, rem !== 0n, p, rc);
+  }
+  function divrOp(a, b, p, rc) { return divOp(b, a, p, rc); }
+  function sqrtOp(a, p, rc) {
+    if (a.k === 'n') return nanOut(a, a);
+    if (a.k === 'i') return a.neg ? { r: DEF_NAN, flags: { ie: true } } : { r: INF80(false), flags: {} };
+    if (a.sig === 0n) return { r: ZERO80(a.neg), flags: {} };
+    if (a.neg) return { r: DEF_NAN, flags: { ie: true } };
+    let sig = a.sig, e = a.e;
+    if (e & 1) { sig <<= 1n; e -= 1; }
+    const kk = 68;
+    const big = sig << BigInt(2 * kk);
+    const r = isqrt(big);
+    return packF(false, r, (e - 2 * kk) / 2, r * r !== big, p, rc);
+  }
+  // 有序比較：'gt' | 'lt' | 'eq' | 'un'
+  function ordVal(x) {   // 精確的整數刻度（無窮以極大值代表）
+    if (x.k === 'i') return x.neg ? -(1n << 40000n) : (1n << 40000n);
+    if (x.sig === 0n) return 0n;
+    const v = x.sig << BigInt(x.e + 16600);
+    return x.neg ? -v : v;
+  }
+  function cmp(a, b) {
+    if (a.k === 'n' || b.k === 'n') return 'un';
+    const va = ordVal(a), vb = ordVal(b);
+    if (va === vb) return 'eq';
+    return va > vb ? 'gt' : 'lt';
+  }
+  // 以 rc 把有限值捨入成整數（BigInt，有號）
+  function roundToInt(x, rc) {
+    if (x.sig === 0n) return 0n;
+    if (x.e >= 0) return (x.neg ? -1n : 1n) * (x.sig << BigInt(x.e));
+    const sh = BigInt(-x.e);
+    const keep = x.sig >> sh;
+    const rem = x.sig & ((1n << sh) - 1n);
+    const half = 1n << (sh - 1n);
+    let up = false;
+    if (rem !== 0n) {
+      if (rc === 0) up = rem > half || (rem === half && (keep & 1n) === 1n);
+      else if (rc === 1) up = x.neg;
+      else if (rc === 2) up = !x.neg;
+    }
+    const m = keep + (up ? 1n : 0n);
+    return x.neg ? -m : m;
+  }
+  // 整數 ↔ 80 位元（精確）
+  function fromBigInt(v) {
+    if (v === 0n) return { se: 0, m: 0n };
+    const neg = v < 0n, a = neg ? -v : v;
+    return packF(neg, a, 0, false, 64, 0).r;
+  }
+
+  // ---------- 浮點格式轉換（數值 → 位元；依目標格式的精度捨入） ----------
+  function encFloat(x, p, minE, maxE, minLSB, rc, fl, o) {
+    if (x.k === 'n') return o.nan(x);
+    if (x.k === 'i') return o.inf(x.neg);
+    if (x.sig === 0n) return o.zero(x.neg);
+    const c = roundCore(x.neg, x.sig, x.e, false, p, minE, minLSB, rc);
+    if (c.inexact) fl.pe = true;
+    if (c.keep === 0n) { if (c.inexact) fl.ue = true; return o.zero(x.neg); }
+    const bl = bitlen(c.keep);
+    const E = c.lsbExp + bl - 1;
+    if (E > maxE) {
+      fl.oe = true; fl.pe = true;
+      const toInf = rc === 0 || (rc === 1 && x.neg) || (rc === 2 && !x.neg);
+      return toInf ? o.inf(x.neg) : o.max(x.neg);
+    }
+    if (E < minE) { if (c.inexact) fl.ue = true; return o.denorm(x.neg, c.keep, c.lsbExp - minLSB); }
+    return o.norm(x.neg, c.keep, E, bl);
+  }
+  // 單精度：回傳 32 位元無號整數
+  function toF32(x, rc, fl) {
+    return encFloat(x, 24, -126, 127, -149, rc, fl, {
+      nan: (n) => ((n.neg ? 0x80000000 : 0) | 0x7fc00000 | (Number((n.pay >> 40n) & 0x3fffffn))) >>> 0,
+      inf: (neg) => ((neg ? 0x80000000 : 0) | 0x7f800000) >>> 0,
+      zero: (neg) => (neg ? 0x80000000 : 0) >>> 0,
+      max: (neg) => ((neg ? 0x80000000 : 0) | 0x7f7fffff) >>> 0,
+      denorm: (neg, keep, sh) => ((neg ? 0x80000000 : 0) | Number(keep << BigInt(sh))) >>> 0,
+      norm: (neg, keep, E, bl) => ((neg ? 0x80000000 : 0) | ((E + 127) << 23) | Number((keep << BigInt(24 - bl)) & 0x7fffffn)) >>> 0,
+    });
+  }
+  // 倍精度：回傳 {hi, lo}（都是無號 32 位元）
+  function toF64(x, rc, fl) {
+    return encFloat(x, 53, -1022, 1023, -1074, rc, fl, {
+      nan: (n) => ({ hi: ((n.neg ? 0x80000000 : 0) | 0x7ff80000 | Number((n.pay >> 43n) & 0x7ffffn)) >>> 0, lo: 0 }),
+      inf: (neg) => ({ hi: ((neg ? 0x80000000 : 0) | 0x7ff00000) >>> 0, lo: 0 }),
+      zero: (neg) => ({ hi: (neg ? 0x80000000 : 0) >>> 0, lo: 0 }),
+      max: (neg) => ({ hi: ((neg ? 0x80000000 : 0) | 0x7fefffff) >>> 0, lo: 0xffffffff }),
+      denorm: (neg, keep, sh) => { const v = keep << BigInt(sh); return { hi: ((neg ? 0x80000000 : 0) | Number(v >> 32n)) >>> 0, lo: Number(v & 0xffffffffn) }; },
+      norm: (neg, keep, E, bl) => {
+        const f = (keep << BigInt(53 - bl)) & ((1n << 52n) - 1n);
+        return { hi: ((neg ? 0x80000000 : 0) | ((E + 1023) << 20) | Number(f >> 32n)) >>> 0, lo: Number(f & 0xffffffffn) };
+      },
+    });
+  }
+
+  // ---------- 狀態 ----------
+  function newState() {
+    return { cw: CW_DEFAULT, sw: 0, tw: 0xffff, regs: [0, 1, 2, 3, 4, 5, 6, 7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+  }
+  function tagOf(se, m) {
+    const ex = se & 0x7fff;
+    if (ex === 0x7fff) return TAG_SPECIAL;
+    if (ex === 0) return m === 0n ? TAG_ZERO : TAG_SPECIAL;
+    if ((m >> 63n) === 0n) return TAG_SPECIAL;
+    return TAG_VALID;
+  }
+  function top(f) { return (f.sw >> 11) & 7; }
+  function phys(f, i) { return (top(f) + i) & 7; }
+  function setTag(f, p, se, m) { f.tw = (f.tw & ~(3 << (2 * p))) | (tagOf(se, m) << (2 * p)); }
+  function setRaw(f, p, r) { f.regs[p] = { se: r.se, m: r.m }; setTag(f, p, r.se, r.m); }
+  function getRaw(f, i) { const r = f.regs[phys(f, i)]; return { se: r.se, m: r.m }; }
+  // 讀 ST(i) 為內部數值；空的暫存器（堆疊下溢）回傳不定數並設 IE＋SF
+  function getST(f, i) {
+    const p = phys(f, i);
+    if (((f.tw >> (2 * p)) & 3) === TAG_EMPTY) { f.sw |= SW_IE | SW_SF; return dec80(DEF_NAN.se, DEF_NAN.m); }
+    const r = f.regs[p];
+    return dec80(r.se, r.m);
+  }
+  function putST(f, i, r) { setRaw(f, phys(f, i), r); }
+  function push(f, r) { f.sw = (f.sw & ~0x3800) | (((top(f) + 7) & 7) << 11); setRaw(f, top(f), r); }
+  function pop(f) { const p = top(f); f.tw |= (TAG_EMPTY << (2 * p)); f.sw = (f.sw & ~0x3800) | (((p + 1) & 7) << 11); }
+  // 記錄例外；回傳「有未遮罩的例外」（上層要丟 SIGFPE）
+  function raise(f, fl) {
+    if ('up' in fl) f.sw = (f.sw & ~SW_C1) | (fl.up ? SW_C1 : 0);   // 捨入進位 → C1
+    let bits = 0;
+    if (fl.ie) bits |= SW_IE;
+    if (fl.de) bits |= SW_DE;
+    if (fl.ze) bits |= SW_ZE;
+    if (fl.oe || fl.ov) bits |= SW_OE;
+    if (fl.ue || fl.un) bits |= SW_UE;
+    if (fl.pe) bits |= SW_PE;
+    f.sw |= bits;
+    const unmasked = bits & ~f.cw & 0x3f;
+    if (unmasked) f.sw |= SW_ES;
+    return unmasked !== 0;
+  }
+  function precBits(cw) { const pc = (cw >> 8) & 3; return pc === 0 ? 24 : pc === 2 ? 53 : 64; }
+  function rcOf(cw) { return (cw >> 10) & 3; }
+
+  // ---------- 指令執行 ----------
+  // ins：{ b（0xd8..0xdf）, reg（ModRM 的 reg 欄）, mem（記憶體運算元描述或 null）, sti（暫存器形式的 r/m 欄） }
+  // 回傳 next；未遮罩例外時呼叫 mkSig(msg) 取得要丟出的 GuestSignal（SIGFPE）。
+  const CONST = {
+    0xe8: { se: 0x3fff, m: 0x8000000000000000n },           // fld1
+    0xe9: { se: 0x4000, m: 0xd49a784bcd1b8afen },           // fldl2t
+    0xea: { se: 0x3fff, m: 0xb8aa3b295c17f0bcn },           // fldl2e
+    0xeb: { se: 0x4000, m: 0xc90fdaa22168c235n },           // fldpi
+    0xec: { se: 0x3ffd, m: 0x9a209a84fbcff799n },           // fldlg2
+    0xed: { se: 0x3ffe, m: 0xb17217f7d1cf79acn },           // fldln2
+    0xee: { se: 0, m: 0n },                                  // fldz
+  };
+  // 算術表：fn(a, b)，a、b 為內部數值。0 add，1 mul，4 sub（a−b），5 subr（b−a），6 div（a/b），7 divr（b/a）
+  const ARITH = { 0: addOp, 1: mulOp, 4: subOp, 5: (a, b, p, rc) => subOp(b, a, p, rc), 6: divOp, 7: divrOp };
+  // DC／DE 暫存器形式（ST(i) ← ST(i) op ST(0)）的 reg 與 ARITH 鍵的對應（SDM 的 FSUBR 與 FSUB 互換）
+  const ARITH_DC = { 0: 0, 1: 1, 4: 5, 5: 4, 6: 7, 7: 6 };
+
+  function setFlagsFromRel(S, rel) {   // fcomi／fucomi：ZF、CF（PF 未模擬）
+    S[8] = rel === 'eq' || rel === 'un' ? 1 : 0;
+    S[10] = rel === 'lt' || rel === 'un' ? 1 : 0;
+    S[9] = 0; S[11] = 0;
+  }
+  function setCC(f, rel) {   // fcom 系：C3 C2 C0
+    f.sw &= ~(SW_C0 | SW_C2 | SW_C3);
+    if (rel === 'lt') f.sw |= SW_C0;
+    else if (rel === 'eq') f.sw |= SW_C3;
+    else if (rel === 'un') f.sw |= SW_C0 | SW_C2 | SW_C3;
+  }
+  // fcom／fucom：無效例外（fcom：任何 NaN；fucom：只有 SNaN）
+  function compare(f, x, y, quiet) {
+    const rel = cmp(x, y);
+    if (rel === 'un') {
+      const sn = (x.k === 'n' && x.snan) || (y.k === 'n' && y.snan);
+      if (!quiet || sn) raise(f, { ie: true });
+    }
+    return rel;
+  }
+  function fxam(f, r) {
+    const neg = (r.se & 0x8000) !== 0, ex = r.se & 0x7fff;
+    let c;   // C3 C2 C0
+    if (ex === 0x7fff) c = (r.m & 0x7fffffffffffffffn) === 0n ? 0b011 : 0b001;
+    else if (ex === 0) c = r.m === 0n ? 0b100 : 0b110;
+    else c = (r.m >> 63n) === 0n ? 0b000 : 0b010;   // 非正規化的有效數（unnormal）＝不支援
+    f.sw &= ~(SW_C0 | SW_C1 | SW_C2 | SW_C3);
+    if (c & 1) f.sw |= SW_C0;
+    if (c & 2) f.sw |= SW_C2;
+    if (c & 4) f.sw |= SW_C3;
+    if (neg) f.sw |= SW_C1;
+  }
+  function fprem(f, partial) {   // fprem（截斷）與 fprem1（捨入）：餘數到 ST0
+    const a = getST(f, 0), b = getST(f, 1);
+    if (a.k !== 'f' || b.k !== 'f' || b.sig === 0n) {
+      if (a.k === 'n' || b.k === 'n') { putST(f, 0, nanOut(a, b).r); return; }
+      if (a.k === 'f' && b.k === 'i') { return; }   // 有限 mod 無窮＝自身
+      raise(f, { ie: true }); putST(f, 0, DEF_NAN); f.sw &= ~(SW_C0 | SW_C1 | SW_C2 | SW_C3); return;
+    }
+    if (a.sig === 0n) { putST(f, 0, { se: (a.neg ? 0x8000 : 0), m: 0n }); f.sw &= ~(SW_C0 | SW_C1 | SW_C2 | SW_C3); return; }
+    // 指數差 ≥ 64 時只做部分歸約（C2＝1），與硬體一致的做法：一次消去 64 位元的商
+    const d = (a.e + bitlen(a.sig)) - (b.e + bitlen(b.sig));
+    const n = d >= 64 ? d - 63 : 0;
+    const A = (a.neg ? -1n : 1n) * (a.sig << BigInt(a.e - Math.min(a.e, b.e - n)));
+    const Bv = (b.neg ? -1n : 1n) * (b.sig << BigInt(b.e - Math.min(a.e, b.e - n)));
+    const base = Math.min(a.e, b.e - n);
+    const bb = Bv << BigInt(n);
+    const q0 = A / bb;   // 截斷商
+    let q = q0;
+    let r = A - q0 * bb;
+    // 捨入版（fprem1）：商取最近的整數
+    if (partial === 1) {
+      const twice = 2n * (r < 0n ? -r : r), absb = bb < 0n ? -bb : bb;
+      if (twice > absb || (twice === absb && (q0 & 1n) === 1n)) { q = q0 + (r * bb > 0n ? 1n : -1n); r = A - q * bb; }
+    }
+    const rneg = r < 0n;
+    const ra = rneg ? -r : r;
+    const rr = ra === 0n ? { se: a.neg ? 0x8000 : 0, m: 0n } : packF(rneg !== false ? rneg : false, ra, base, false, 64, 0).r;
+    const sgn = a.neg ? 0x8000 : 0;
+    putST(f, 0, ra === 0n ? { se: sgn, m: 0n } : Object.assign({}, rr, { se: (rneg ? 0x8000 : 0) | (rr.se & 0x7fff) }));
+    const qa = q < 0n ? -q : q;
+    f.sw &= ~(SW_C0 | SW_C1 | SW_C2 | SW_C3);
+    if (n > 0) { f.sw |= SW_C2; }
+    if (qa & 4n) f.sw |= SW_C0;     // Q2
+    if (qa & 1n) f.sw |= SW_C1;     // Q0
+    if (qa & 2n) f.sw |= SW_C3;     // Q1
+  }
+
+  function execX87(cpu, ins, next, mkSig, mkIll) {
+    const f = cpu.fpu || (cpu.fpu = newState());
+    const S = cpu.S, dv = cpu.dv;
+    const b = ins.b, reg = ins.reg;
+    const fault = () => { if (f.sw & SW_ES) { f.sw &= ~SW_ES; return mkSig('x87 unmasked exception (sw ' + f.sw.toString(16) + ')'); } return null; };
+    const arith = (fn, a, x) => { const res = fn(a, x, precBits(f.cw), rcOf(f.cw)); res.flags.up = !!res.flags.up; if (a.dn || (x && x.dn)) res.flags.de = true; return res; };
+    const unsup = () => mkIll('unsupported opcode 0x' + b.toString(16));   // 與其他未支援運算碼同樣回報 SIGILL
+
+    // ---- 記憶體形式 ----
+    if (ins.mem) {
+      const a = cpu.eaOf(ins.mem);
+      const rdRd = (n) => cpu.checkSpan(a >>> 0, n, NEED_R);
+      const wrRd = (n) => cpu.checkSpan(a >>> 0, n, NEED_W);
+      const rdF64 = () => { const o = rdRd(8); return dec64(dv.getUint32(o + 4, true), dv.getUint32(o, true)); };
+      const rdF80 = () => { const o = rdRd(10); return { se: dv.getUint16(o + 8, true), m: (BigInt(dv.getUint32(o + 4, true)) << 32n) | BigInt(dv.getUint32(o, true)) }; };   // 原始形式（push 使用）
+      const rdInt = (n) => {
+        const o = rdRd(n);
+        if (n === 2) return BigInt(dv.getInt16(o, true));
+        if (n === 4) return BigInt(dv.getInt32(o, true));
+        return (BigInt(dv.getInt32(o + 4, true)) << 32n) | BigInt(dv.getUint32(o, true));
+      };
+      const wrInt = (v, n) => {
+        const o = wrRd(n);
+        if (n === 2) dv.setInt16(o, Number(v), true);
+        else if (n === 4) dv.setInt32(o, Number(v), true);
+        else { const u = BigInt.asUintN(64, v); dv.setUint32(o, Number(u & 0xffffffffn), true); dv.setUint32(o + 4, Number(u >> 32n), true); }
+      };
+      // 整數存入：NaN／超範圍 → 不定整數（最小值）並設 IE
+      const toIntStore = (bits, truncate) => {
+        const rc = truncate ? 3 : rcOf(f.cw);
+        const lim = 1n << BigInt(bits - 1);
+        const x = getST(f, 0);
+        if (x.k !== 'f') { raise(f, { ie: true }); return -lim; }
+        const v = roundToInt(x, rc);
+        if (v >= lim || v < -lim) { raise(f, { ie: true }); return -lim; }
+        return v;
+      };
+      switch (b) {
+        case 0xd8: case 0xdc: {   // 單精度／倍精度浮點：ST0 op= m32／m64，或比較
+          const o = reg; const x = b === 0xd8 ? dec32(dv.getUint32(rdRd(4), true)) : rdF64();
+          if (o === 2 || o === 3) { setCC(f, compare(f, getST(f, 0), x, false)); if (o === 3) pop(f); break; }
+          const fn = ARITH[o]; if (!fn) return unsup();
+          const res = arith(fn, getST(f, 0), x);
+          putST(f, 0, res.r);
+          if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
+          break;
+        }
+        case 0xda: case 0xde: {   // 整數 m32／m16 的算術與比較
+          const x = dec64bitsInt(rdInt(b === 0xda ? 4 : 2));
+          if (reg === 2 || reg === 3) { setCC(f, compare(f, getST(f, 0), x, false)); if (reg === 3) pop(f); break; }
+          const fn = ARITH[reg]; if (!fn) return unsup();
+          const res = arith(fn, getST(f, 0), x);
+          putST(f, 0, res.r); if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
+          break;
+        }
+        case 0xd9: {
+          switch (reg) {
+            case 0: { const o = rdRd(4); push(f, toE80(dec32(dv.getUint32(o, true)))); break; }
+            case 2: case 3: { const v = toF32(getST(f, 0), rcOf(f.cw), {}); dv.setUint32(wrRd(4), v, true); if (reg === 3) pop(f); break; }
+            case 4: fldenv(cpu, f, a); break;
+            case 5: f.cw = dv.getUint16(rdRd(2), true); break;
+            case 6: fnstenv(cpu, f, a); break;
+            case 7: dv.setUint16(wrRd(2), f.cw, true); break;
+            default: return unsup();
+          }
+          break;
+        }
+        case 0xdb: {
+          switch (reg) {
+            case 0: push(f, fromBigInt(rdInt(4))); break;
+            case 1: { wrInt(toIntStore(32, true), 4); pop(f); break; }
+            case 2: { wrInt(toIntStore(32, false), 4); break; }
+            case 3: { wrInt(toIntStore(32, false), 4); pop(f); break; }
+            case 5: push(f, rdF80()); break;
+            case 7: { const o = wrRd(10); const r = getRaw(f, 0); dv.setUint32(o, Number(r.m & 0xffffffffn), true); dv.setUint32(o + 4, Number(r.m >> 32n), true); dv.setUint16(o + 8, r.se, true); pop(f); break; }
+            default: return unsup();
+          }
+          break;
+        }
+        case 0xdd: {
+          switch (reg) {
+            case 0: push(f, toE80(rdF64())); break;
+            case 1: { wrInt(toIntStore(64, true), 8); pop(f); break; }
+            case 2: case 3: {
+              const v = toF64(getST(f, 0), rcOf(f.cw), {}); const o = wrRd(8);
+              dv.setUint32(o, v.lo >>> 0, true); dv.setUint32(o + 4, v.hi >>> 0, true);
+              if (reg === 3) pop(f); break;
+            }
+            case 4: frstor(cpu, f, a); break;
+            case 6: fnsave(cpu, f, a); break;
+            case 7: dv.setUint16(wrRd(2), fswTop(f), true); break;
+            default: return unsup();
+          }
+          break;
+        }
+        case 0xdf: {
+          switch (reg) {
+            case 0: push(f, fromBigInt(rdInt(2))); break;
+            case 1: { wrInt(toIntStore(16, true), 2); pop(f); break; }
+            case 2: { wrInt(toIntStore(16, false), 2); break; }
+            case 3: { wrInt(toIntStore(16, false), 2); pop(f); break; }
+            case 5: push(f, fromBigInt(rdInt(8))); break;
+            case 7: { wrInt(toIntStore(64, false), 8); pop(f); break; }
+            default: return unsup();
+          }
+          break;
+        }
+        default: return unsup();
+      }
+      const sig = fault(); if (sig) return sig;   // 此處只可能是被 raise 的未遮罩例外
+      return next;
+    }
+
+    // ---- 暫存器形式（ST(i)） ----
+    const i = ins.sti;
+    switch (b) {
+      case 0xd8: {   // ST0 op= ST(i)
+        if (reg === 2 || reg === 3) { setCC(f, compare(f, getST(f, 0), getST(f, i), false)); if (reg === 3) pop(f); break; }
+        const fn = ARITH[reg]; if (!fn) return unsup();
+        const res = arith(fn, getST(f, 0), getST(f, i)); putST(f, 0, res.r);
+        if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
+        break;
+      }
+      case 0xd9: {
+        if (reg === 0) { push(f, getRaw(f, i)); break; }                          // fld ST(i)
+        if (reg === 1) { const x = getRaw(f, 0), y = getRaw(f, i); setRaw(f, phys(f, 0), y); setRaw(f, phys(f, i), x); break; }   // fxch
+        if (reg === 2) { if (i === 0) break; return unsup(); }                    // fnop
+        if (reg === 4) {
+          switch (i) {
+            case 0: { const r = getRaw(f, 0); putST(f, 0, { se: r.se ^ 0x8000, m: r.m }); break; }   // fchs
+            case 1: { const r = getRaw(f, 0); putST(f, 0, { se: r.se & 0x7fff, m: r.m }); break; }   // fabs
+            case 4: { setCC(f, compare(f, getST(f, 0), dec80(0, 0n), false)); break; }               // ftst（有序比較）
+            case 5: fxam(f, getRaw(f, 0)); break;                                                     // fxam
+            default: return unsup();
+          }
+          break;
+        }
+        if (reg === 5) { const c = CONST[0xe8 + i]; if (c) { push(f, c); break; } return unsup(); }   // 常數（d9 e8..ee）
+        if (reg === 6) {   // f4 fxtract、f5 fprem1、f6 fdecstp、f7 fincstp；其餘為超越函數
+          switch (i) {
+            case 4: fxtract(f); break;
+            case 5: fprem(f, 1); break;
+            case 6: f.sw = (f.sw & ~0x3800) | (((top(f) + 7) & 7) << 11); break;   // fdecstp
+            case 7: f.sw = (f.sw & ~0x3800) | (((top(f) + 1) & 7) << 11); break;   // fincstp
+            default: return unsup();
+          }
+          break;
+        }
+        if (reg === 7) {   // f8 fprem、fa fsqrt、fb fsincos（未實作）、fc frndint、fd fscale；其餘為超越函數
+          switch (i) {
+            case 0: fprem(f, 0); break;                                                   // fprem（截斷）
+            case 2: { const res = sqrtOp(getST(f, 0), precBits(f.cw), rcOf(f.cw)); res.flags.up = !!res.flags.up; putST(f, 0, res.r); if (raise(f, res.flags)) return mkSig('x87 unmasked exception'); break; }
+            case 4: frndint(f); break;
+            case 5: fscale(f); break;
+            default: return unsup();
+          }
+          break;
+        }
+        return unsup();   // fsin fcos（reg 6/7 的其餘）與 f2xm1 等
+      }
+      case 0xda: {
+        if (reg <= 3) {   // fcmovb／e／be／u
+          const cond = [S[10] !== 0, S[8] !== 0, S[10] !== 0 || S[8] !== 0, false][reg];
+          if (cond) setRaw(f, phys(f, 0), getRaw(f, i));
+          break;
+        }
+        if (reg === 5 && i === 1) { setCC(f, compare(f, getST(f, 0), getST(f, 1), true)); pop(f); pop(f); break; }   // fucompp
+        return unsup();
+      }
+      case 0xdb: {
+        if (reg <= 3) {   // fcmovnb／ne／nbe／nu
+          const cond = [S[10] === 0, S[8] === 0, S[10] === 0 && S[8] === 0, true][reg];
+          if (cond) setRaw(f, phys(f, 0), getRaw(f, i));
+          break;
+        }
+        if (reg === 4 && i === 2) { f.sw &= ~0x80ff; break; }                    // fnclex
+        if (reg === 4 && i === 3) { ninit(f); break; }                          // fninit
+        if (reg === 5 || reg === 6) {                                           // fucomi／fcomi
+          setFlagsFromRel(S, compare(f, getST(f, 0), getST(f, i), reg === 5));
+          break;
+        }
+        return unsup();
+      }
+      case 0xdc: {   // ST(i) op= ST0（反向對應見 ARITH_DC）
+        const fn = ARITH[ARITH_DC[reg]]; if (fn === undefined) return unsup();
+        const res = arith(fn, getST(f, i), getST(f, 0)); putST(f, i, res.r);
+        if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
+        break;
+      }
+      case 0xdd: {
+        if (reg === 0) { const p = phys(f, i); f.tw |= (TAG_EMPTY << (2 * p)); break; }   // ffree
+        if (reg === 2) { setRaw(f, phys(f, i), getRaw(f, 0)); break; }                     // fst ST(i)
+        if (reg === 3) { setRaw(f, phys(f, i), getRaw(f, 0)); pop(f); break; }           // fstp ST(i)
+        if (reg === 4 || reg === 5) { setCC(f, compare(f, getST(f, 0), getST(f, i), true)); if (reg === 5) pop(f); break; }   // fucom／fucomp
+        return unsup();
+      }
+      case 0xde: {   // ST(i) op= ST0，然後彈出
+        if (reg === 3 && i === 1) { setCC(f, compare(f, getST(f, 0), getST(f, 1), false)); pop(f); pop(f); break; }   // fcompp
+        const fn = ARITH[ARITH_DC[reg]]; if (fn === undefined) return unsup();
+        const res = arith(fn, getST(f, i), getST(f, 0)); putST(f, i, res.r); pop(f);
+        if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
+        break;
+      }
+      case 0xdf: {
+        if (reg === 4 && i === 0) { S[0] = (S[0] & ~0xffff) | fswTop(f); break; }   // fnstsw ax
+        if (reg === 5 || reg === 6) { setFlagsFromRel(S, compare(f, getST(f, 0), getST(f, i), reg === 5)); pop(f); break; }   // fucomip／fcomip
+        return unsup();
+      }
+      default: return unsup();
+    }
+    const sig = fault(); if (sig) return sig;
+    return next;
+  }
+  function toE80(x) { return x.k === 'n' ? { se: 0x7fff, m: 0xc000000000000000n } : x.k === 'i' ? INF80(x.neg) : (x.sig === 0n ? ZERO80(x.neg) : packF(x.neg, x.sig, x.e, false, 64, 0).r); }
+  function dec64bitsInt(v) { return v === 0n ? { k: 'f', neg: false, sig: 0n, e: 0 } : { k: 'f', neg: v < 0n, sig: v < 0n ? -v : v, e: 0 }; }
+  function fscale(f) {   // ST0 × 2^trunc(ST1)
+    const x = getST(f, 0), y = getST(f, 1);
+    if (x.k !== 'f' || x.sig === 0n) { if (x.k === 'n' || y.k === 'n') putST(f, 0, nanOut(x, y).r); return; }
+    if (y.k === 'n') { putST(f, 0, nanOut(x, y).r); return; }
+    let n;   // 整數部分（超出範圍時夾住，結果會溢位或下溢）
+    if (y.k === 'i') n = y.neg ? -100000 : 100000;
+    else if (y.sig === 0n) n = 0;
+    else if (y.e >= 0) n = y.neg ? -100000 : 100000;
+    else { const t = y.sig >> BigInt(-y.e); n = Math.max(-100000, Math.min(100000, Number(y.neg ? -t : t))); }
+    const res = packF(x.neg, x.sig, x.e + n, false, 64, rcOf(f.cw));
+    putST(f, 0, res.r);
+    raise(f, res.flags);
+  }
+  function fxtract(f) {
+    const x = getST(f, 0);
+    if (x.k !== 'f' || x.sig === 0n) { push(f, { se: x.neg ? 0x8000 : 0, m: 0n }); return; }
+    const E = x.e + bitlen(x.sig) - 1;
+    const sigR = packF(x.neg, x.sig, -(bitlen(x.sig) - 1), false, 64, 0).r;   // 有效數（1 ≤ |v| < 2）
+    putST(f, 0, sigR);
+    push(f, fromBigInt(BigInt(E)));
+  }
+  function frndint(f) {
+    f.sw &= ~SW_C1;   // 沒有捨入進位時 C1 清為 0
+    const x = getST(f, 0);
+    if (x.k === 'n') { putST(f, 0, nanOut(x, x).r); raise(f, { ie: !!x.snan }); return; }   // NaN：轉成 QNaN（SNaN 設 IE）
+    if (x.k !== 'f' || x.e >= 0) return;                // 無窮、零與已是整數者不變
+    const v = roundToInt(x, rcOf(f.cw));
+    putST(f, 0, v === 0n ? ZERO80(x.neg) : fromBigInt(v));
+    const sh = BigInt(-x.e), tr = x.sig >> sh;   // 截斷值；捨入後量值增加 → C1
+    const inexact = (x.sig & ((1n << sh) - 1n)) !== 0n;
+    raise(f, { pe: inexact, up: (v < 0n ? -v : v) > tr });
+  }
+  function fswTop(f) { return f.sw & 0xffff; }
+  function ninit(f) { f.cw = CW_DEFAULT; f.sw = 0; f.tw = 0xffff; }
+  // 環境（32 位元保護模式，fnstenv 28 位元組）
+  function fnstenv(cpu, f, a) {
+    const o = cpu.checkSpan(a >>> 0, 28, NEED_W), dv = cpu.dv;
+    dv.setUint16(o, f.cw, true); dv.setUint16(o + 4, f.sw & 0xffff, true); dv.setUint16(o + 8, f.tw, true);
+    dv.setUint32(o + 12, f.fip >>> 0, true); dv.setUint32(o + 16, 0, true); dv.setUint32(o + 20, f.fdp >>> 0, true); dv.setUint32(o + 24, 0, true);
+  }
+  function fldenv(cpu, f, a) {
+    const o = cpu.checkSpan(a >>> 0, 28, NEED_R), dv = cpu.dv;
+    f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 4, true); f.tw = dv.getUint16(o + 8, true);
+    f.fip = dv.getUint32(o + 12, true); f.fdp = dv.getUint32(o + 20, true);
+  }
+  function fnsave(cpu, f, a) {
+    fnstenv(cpu, f, a);
+    const o = cpu.checkSpan(a >>> 0, 108, NEED_W), dv = cpu.dv;
+    for (let k = 0; k < 8; k++) {
+      const r = getRaw(f, k), p = o + 28 + 10 * k;
+      dv.setUint32(p, Number(r.m & 0xffffffffn), true); dv.setUint32(p + 4, Number(r.m >> 32n), true); dv.setUint16(p + 8, r.se, true);
+    }
+    ninit(f);
+  }
+  function frstor(cpu, f, a) {
+    fldenv(cpu, f, a);
+    const o = cpu.checkSpan(a >>> 0, 108, NEED_R), dv = cpu.dv;
+    for (let k = 0; k < 8; k++) {
+      const p = o + 28 + 10 * k;
+      setRaw(f, phys(f, k), { se: dv.getUint16(p + 8, true), m: (BigInt(dv.getUint32(p + 4, true)) << 32n) | BigInt(dv.getUint32(p, true)) });
+    }
+  }
+
+  return {
+    execX87,
+    newState, dec80, dec32, dec64, roundToInt, toF32, toF64, addOp, mulOp, divOp, sqrtOp, cmp, packF, fromBigInt,
+    tagOf, bitlen, isqrt, INF80, ZERO80, DEF_NAN,
+    SW_IE, SW_DE, SW_ZE, SW_OE, SW_UE, SW_PE, SW_SF, SW_ES, SW_C0, SW_C1, SW_C2, SW_C3, CW_DEFAULT,
+    TAG_VALID, TAG_ZERO, TAG_SPECIAL, TAG_EMPTY,
+  };
+}));

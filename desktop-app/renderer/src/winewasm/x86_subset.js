@@ -61,6 +61,8 @@
     constructor(sig, code, addr, msg) { super(msg); this.sig = sig; this.code = code; this.addr = addr; }
   }
   const SIG_ILL = 4, SIG_FPE = 8, SIG_SEGV = 11;
+  // x87 語意（x87.js）：node 用 require；瀏覽器載入時為全域 WineX87
+  const X87 = (typeof require === 'function') ? require('./x87.js') : (typeof self !== 'undefined' ? self : this).WineX87;
   const PROT_PAGE = 4096, NEED_R = 1, NEED_W = 2, NEED_X = 4;   // 存取需求位元（與 PROT_READ／WRITE／EXEC 同值）
   const PROT_MAPPED = 8;   // 頁權限表的「已映射」位元：區分 SEGV_MAPERR（未映射）與 SEGV_ACCERR（映射了但權限不符，例如 PROT_NONE）
   const SEGV_MAPERR = 1, SEGV_ACCERR = 2;
@@ -125,6 +127,8 @@
         break;
       }
       if (b === 0x90 && !gsSeg) return { op: 'nop' };
+      // x87 浮點（D8..DF）：記憶體或 ST(i) 形式，語意在 x87.js
+      if (b >= 0xd8 && b <= 0xdf && !pfx && rep === null) { const mo = modrm(32); return { op: 'x87', b, reg: mo.reg, mem: mo.mod === 3 ? null : mo.rm, sti: mo.rmRaw }; }
       if (rep !== null && b !== 0x0f && b !== 0xc3 && !(b >= 0xa4 && b <= 0xaf)) unsupported(b);
       // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
       const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
@@ -1057,6 +1061,10 @@
         case 'nop': return next;
         case 'hlt': throw new GuestFault('hlt executed at eip ' + hex(eip));
         case 'gx': return this.stepGx(ins, eip, next);
+        case 'x87': return X87.execX87(this, ins, next, (msg) => new GuestSignal(SIG_FPE, 1, eip >>> 0, msg + ' at eip ' + hex(eip)), (msg) => {
+          const dvv = this.dv, bytes = []; for (let i = 0; i < 8 && eip + i < dvv.byteLength; i++) bytes.push(hex2(dvv.getUint8(eip + i)));
+          throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
+        });
         case 'str': return this.stepStr(ins, next);
         case 'jmpi': return (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0;
         case 'movi': S[ins.d] = ins.imm; return next;

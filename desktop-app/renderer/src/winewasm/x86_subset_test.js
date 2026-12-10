@@ -182,7 +182,7 @@ for (const pre of PREFIXES) {
 // ---------- 5. 不支援的指令要丟出，不默默錯 ----------
 {
   const c = mkCpu(false);
-  load(c, PROG, [0xd9, 0xc0, 0xc3]);           // fld st(0)：x87 還沒做（pushf 已在 G1 支援，不再拿來當例子）
+  load(c, PROG, [0xd9, 0xfe, 0xc3]);           // fsin：超越函數尚未實作（x87 其餘已支援）
   prep(c);
   assert.throws(() => c.run(PROG), /unsupported opcode 0xd9/);
   ok++;
