@@ -11,11 +11,13 @@ const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { UnixHost } = require('./unix_host.js');
+const { makeSystem32Overlay, makeNlsOverlay } = require('./host_overlay.js');
 const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作）
   NtOpenFile: 6, NtQueryVolumeInformationFile: 5, NtOpenKey: 3, NtQuerySystemInformation: 4,
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
   NtQueryValueKey: 6, NtQueryInformationProcess: 5,
-  NtQueryVirtualMemory: 6,
+  NtQueryVirtualMemory: 6, NtFsControlFile: 10,
+  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { deriveSyscalls } = require('./nt_table.js');
@@ -147,6 +149,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       const args = [];
       for (let i = 0; i < argc; i++) args.push(arg(i));
       const st = unix.u[name](...args) >>> 0;
+      if (process.env.UNIX_TRACE && (name === 'NtOpenFile' || name === 'NtOpenKey')) { const oa = args[2] >>> 0; const np = memory.buffer.byteLength ? new DataView(memory.buffer).getUint32(oa + 8, true) : 0; const nl = new DataView(memory.buffer).getUint16(np, true); const nb = new DataView(memory.buffer).getUint32(np + 4, true); console.log('UNIXNAME', name, Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le')); }
       if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));
       return { status: st };
     };
@@ -236,17 +239,22 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     dv.setUint32(PARAMS + 0x08, 0x1, true);     // Flags：NORMALIZED
     setUS(0x24, put('C:\\'));                  // CurrentDirectory.DosPath
     dv.setUint32(PARAMS + 0x2c, 0, true);      // CurrentDirectory.Handle
-    setUS(0x30, put('C:\\'));                  // DllPath
+    dv.setUint32(PARAMS + 0x30, 0, true); dv.setUint32(PARAMS + 0x34, 0, true);   // DllPath（UNICODE_STRING 清零）：原生為 NULL（in (null)），系統 dll 由 WINESYSTEMDLLPATH 搜尋
     setUS(0x38, put('C:\\m0.exe'));            // ImagePathName
     setUS(0x40, put('m0.exe'));                // CommandLine
-    dv.setUint32(PARAMS + 0x48, 0, true);      // Environment（空；環境區塊待補）
+    // 環境區塊（UTF-16，NAME=VALUE 以 NUL 分隔、結尾雙 NUL）：與原生 unix/env.c 相同的變數。
+    // WINESYSTEMDLLPATH＝系統 dll 搜尋路徑（NT 名稱）；內建 dll 由宿主覆蓋層（host_overlay.js）提供於 C:\windows\system32。
+    const envText = ['WINESYSTEMDLLPATH=\\??\\C:\\windows\\system32', 'SystemRoot=C:\\windows', 'SystemDrive=C:'].join('\0') + '\0\0';
+    const envBytes = Buffer.from(envText, 'utf16le');
+    new Uint8Array(cpu.dv.buffer).set(envBytes, PARAMS + 0x600);
+    dv.setUint32(PARAMS + 0x48, PARAMS + 0x600, true);      // Environment
   }
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
   let entry = exe.entry;
   if (process.env.M1_INIT) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
-    unix = await new UnixHost({ memory, teb: TEB }).init().then((u) => u.loadUnix());
+    unix = await new UnixHost({ memory, teb: TEB, overlays: [makeSystem32Overlay(), makeNlsOverlay()] }).init().then((u) => u.loadUnix());
     const st = unix.u.server_init_process() >>> 0;
     if (st !== 0) throw new Error('server_init_process 失敗：0x' + st.toString(16));
   }

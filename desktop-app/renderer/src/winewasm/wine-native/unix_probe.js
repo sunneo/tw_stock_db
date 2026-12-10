@@ -64,7 +64,19 @@ const PATCHES = [
     '{',
     '    struct file_view *view;',
     '    static BOOL tree_ready;',
-    '    if (!tree_ready) { wine_rb_init( &views_tree, compare_view ); tree_ready = TRUE; }',   // virtual_init 之前（無 virtual_init 的模擬器）初始化 view 樹
+    '    if (!tree_ready) {',
+    '        wine_rb_init( &views_tree, compare_view );',
+    '        /* 模擬器不呼叫 virtual_init：此處建立自由範圍（配置區 ALLOC_BASE..MEM_BYTES）與保留區 */',
+    '        address_space_start = (void *)0x01400000;',
+    '        user_space_limit = (void *)0x02000000;',
+    '        host_addr_space_limit = (void *)0x02000000;',
+    '        free_ranges = malloc( 1024 * sizeof(*free_ranges) );',
+    '        free_ranges[0].base = (void *)0x01400000;',
+    '        free_ranges[0].end = (void *)0x02000000;',
+    '        free_ranges_end = free_ranges + 1;',
+    '        mmap_add_reserved_area( (void *)0x01400000, 0x00c00000 );',
+    '        tree_ready = TRUE;',
+    '    }',   // virtual_init 之前（無 virtual_init 的模擬器）初始化 view 樹
     '    if ((UINT_PTR)base & page_mask || size & page_mask) return STATUS_INVALID_PARAMETER;',
     '    if (find_view_range( base, size )) return STATUS_CONFLICTING_ADDRESSES;',
     '    if (!(view = alloc_view())) return STATUS_NO_MEMORY;',
@@ -78,6 +90,21 @@ const PATCHES = [
     '',
     'static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )',
   ].join('\n'), why: 'M1 過渡：模擬器把映像與堆疊等直接放在共用記憶體；Unix 側 virtual.c 的 view 樹需知道它們（NtQueryVirtualMemory 的 AllocationBase）。正途是 NtCreateSection＋NtMapViewOfSection(SEC_IMAGE)，見 PLAN §18' },
+  // 映像／堆疊等 adopt 的區域必須自自由範圍移除：原生 register_view 只在位於保留區時才更新自由範圍，
+  // 模擬器未建立保留區，導致配置器把已占用的位址再分配（NtFsControlFile 之後 NLS 映射時觸發 virtual.c:1610 斷言）
+  { match: 'wine/unix/virtual.c', from: '    register_view( view );\n    return STATUS_SUCCESS;', to: [
+    '    wine_rb_put( &views_tree, view->base, &view->entry );',
+    '    if ((char *)view->base + view->size > (char *)0x01400000 && (char *)view->base < (char *)0x02000000)',
+    '        free_ranges_insert_view( view );   /* 與配置區（ALLOC_BASE..MEM_BYTES）重疊者才自自由範圍扣除；映像區位於其下 */',
+    '    return STATUS_SUCCESS;'].join('\n'),
+    why: 'M2 過渡：與配置區重疊的 adopt view 必須佔用自由範圍，否則後續 NtMapViewOfSection 會選到已占用位址。' },
+  // 模擬器的配置區：自由範圍限定於 wasm 線性記憶體中的 mmap 區（ALLOC_BASE..MEM_BYTES，見 m0_run.js），
+  // 不得分配到 unix 模組的資料段（0x80000 起）或客體映像區。
+  { match: 'wine/unix/virtual.c', from: '    free_ranges[0].base = (void *)0;\n    free_ranges[0].end = (void *)~0;', to: [
+    '    free_ranges[0].base = (void *)0x01400000;   /* ALLOC_BASE */',
+    '    free_ranges[0].end = (void *)0x02000000;    /* MEM_BYTES */',
+    '    mmap_add_reserved_area( (void *)0x01400000, 0x00c00000 );   /* 保留區：使配置區內的 view 增刪時同步自由範圍 */'].join('\n'),
+    why: 'M2 過渡：配置器只使用 wasm 記憶體內的 mmap 區；取代原生以保留區推導的全位址空間。' },
 ];
 const patchLog = [];
 function applyPatches(rel, buf) {

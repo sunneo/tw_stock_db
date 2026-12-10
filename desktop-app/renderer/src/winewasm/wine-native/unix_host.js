@@ -18,7 +18,8 @@ const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
 const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
 
 class UnixHost {
-  constructor({ memory, teb, cfgDir = '/wineprefix' }) {
+  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [] }) {
+    this.overlays = overlays;   // 宿主檔案覆蓋層（host_overlay.js）：兩個 Wsrv 實例共用
     this.memory = memory;
     this.teb = teb;
     this.cfgDir = cfgDir;
@@ -33,9 +34,11 @@ class UnixHost {
   async init() {
     this.srv = await new Wsrv().load();     // 真 wineserver 模組（自己的記憶體）
     this.srv.tebValue = this.teb;
+    this.srv.overlays = this.overlays;
     this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
     this.ctx.mem = this.memory;
     this.ctx.tebValue = this.teb;
+    this.ctx.overlays = this.overlays;
     this.codes = require('./wsrv_hello.js').requestCodes();
     this.wireHooks();
     return this;
@@ -183,6 +186,12 @@ class UnixHost {
     const str = Buffer.from(this.cfgDir + '\0', 'latin1');
     const sp = this.ctx.malloc(str.length); this.ctx.putBytes(sp, str);
     this.ctx.wr32(cfgAddr, sp);
+    // data_dir（loader.c 的 init_paths）：NLS 檔位於 <data_dir>/nls（覆蓋層掛載於 /usr/share/wine/nls）
+    const dataAddr = this.u.data_dir && this.u.data_dir.value;
+    if (dataAddr === undefined) throw new Error('data_dir 未匯出（見 unix_link.js）');
+    const dstr = Buffer.from('/usr/share/wine\0', 'latin1');
+    const dp = this.ctx.malloc(dstr.length); this.ctx.putBytes(dp, dstr);
+    this.ctx.wr32(dataAddr, dp);
     this.setupPrefix();
     return this;
   }

@@ -157,6 +157,15 @@ function LIBC(w) {
     return cur;
   };
   const hostOf = (absPath) => path.join(HOST_ROOT, resolveDirs(absPath).slice(1));
+  // 宿主檔案覆蓋層（host_overlay.js）：虛擬路徑 w.overlay.mount 以下的檔案由 provider 提供（唯讀）；回傳相對路徑，否則 null
+  const ovlRel = (abs) => {
+    const r = resolveDirs(abs);
+    for (const ov of (w.overlays || [])) {
+      if (r === ov.mount) return { ov, rel: '' };
+      if (r.startsWith(ov.mount + '/')) return { ov, rel: r.slice(ov.mount.length + 1) };
+    }
+    return null;
+  };
   // open／opendir 跟隨最後一個元件的符號連結（與 open(2) 相同）
   const followAll = (abs, depth = 0) => {
     const p = resolveDirs(abs);
@@ -193,12 +202,19 @@ function LIBC(w) {
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
     if (o.t === 'dir') return fillStat({ isDirectory: () => true, size: 0 }, bufP);
+    if (o.t === 'ovl') return fillStat({ size: o.size, isDirectory: () => false }, bufP);
     if (o.t === 'host') return fillStat(fs.fstatSync(o.hfd), bufP);
     return fillStat({ size: 0 }, bufP, 0o10600);     // 管線／捕捉：FIFO 型
   };
   // stat：符號連結（虛擬表 w.symlinks）：lstat 報告 S_IFLNK，stat 跟隨到目標
   const statAbs = (abs, follow, bufP) => {
     if (w.statOverride) { const r = w.statOverride(abs, bufP); if (r !== undefined) return r; }
+    const oh = ovlRel(abs);
+    if (oh !== null) {
+      const st = oh.ov.stat(oh.rel);
+      if (!st) { setErr(ENOENT); return -1; }
+      return fillStat({ size: st.size, isDirectory: () => st.isDirectory }, bufP);
+    }
     if (w.symlinks && w.symlinks.has(abs)) {
       const target = w.symlinks.get(abs);
       if (!follow) return fillStat({ size: target.length }, bufP, 0o120777);
@@ -213,8 +229,19 @@ function LIBC(w) {
   L.stat = L.__stat64_time64; L.lstat = L.__lstat64_time64;
 
   // ---- 開啟／目錄 ----
+  // 覆蓋層的開啟：唯讀；目錄回 dir fd；檔案回 ovl fd（含位置，read 依 provider 按需讀取）
+  const ovlOpen = (abs, oh, flags) => {
+    if ((flags & 3) !== 0 || (flags & O.CREAT)) { setErr(EACCES); return -1; }
+    const st = oh.ov.stat(oh.rel);
+    if (!st) { setErr(ENOENT); return -1; }
+    const fd = w.nextFd++;
+    w.fds.set(fd, st.isDirectory ? { t: 'dir', path: abs } : { t: 'ovl', rel: oh.rel, size: st.size, pos: 0, ov: oh.ov });
+    return fd;
+  };
   L.open64 = (pathP, flags) => {
     const abs = followAll(absOf(w.cstr(pathP)));
+    const oh = ovlRel(abs);
+    if (oh !== null) return ovlOpen(abs, oh, flags);
     const hp = hostOf(abs);
     if (fs.existsSync(hp) && fs.statSync(hp).isDirectory()) { const fd = w.nextFd++; w.fds.set(fd, { t: 'dir', path: abs }); return fd; }
     const acc = flags & 3;
@@ -258,6 +285,8 @@ function LIBC(w) {
   L.access = (pathP) => {
     const abs = absOf(w.cstr(pathP));
     if (w.accessOverride) { const r = w.accessOverride(abs); if (r !== undefined) return r; }
+    const ah = ovlRel(abs);
+    if (ah !== null) { if (ah.ov.stat(ah.rel)) return 0; setErr(ENOENT); return -1; }
     if (fs.existsSync(hostOf(abs))) return 0;
     setErr(ENOENT); return -1;
   };
@@ -317,6 +346,7 @@ function LIBC(w) {
       const got = fs.readSync(o.hfd, tmp, 0, n, null);
       w.putBytes(bufP, tmp.subarray(0, got)); return got;
     }
+    if (o.t === 'ovl') { const b = o.ov.read(o.rel, o.pos, n); o.pos += b.length; w.putBytes(bufP, b); return b.length; }
     if (o.t === 'pipe_r') {
       if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');
       const take = o.q.buf.splice(0, Math.min(n, o.q.buf.length));
@@ -327,6 +357,7 @@ function LIBC(w) {
   };
   L.pread64 = (fd, bufP, n, off) => {
     const o = w.fds.get(fd);
+    if (o && o.t === 'ovl') { const b = o.ov.read(o.rel, Number(BigInt.asIntN(64, BigInt(off))), n); w.putBytes(bufP, b); return b.length; }
     if (!o || o.t !== 'host') { setErr(EBADF); return -1; }
     const tmp = Buffer.alloc(n);
     const got = fs.readSync(o.hfd, tmp, 0, n, Number(BigInt.asIntN(64, BigInt(off))));
@@ -606,6 +637,7 @@ function LIBC(w) {
   L.mmap64 = (addr, len, prot, flags, fd, off) => {
     if (fd < 0) { const p = w.malloc(len); w.u8().fill(0, p, p + len); return p; }
     const o = w.fds.get(fd);
+    if (o && o.t === 'ovl') { const p = w.malloc(len); w.u8().fill(0, p, p + len); w.putBytes(p, o.ov.read(o.rel, Number(BigInt.asIntN(64, BigInt(off))), len)); return p; }
     if (!o || o.t !== 'host') { setErr(EBADF); return -1; }
     const buf = Buffer.alloc(len);
     const got = fs.readSync(o.hfd, buf, 0, len, Number(BigInt.asIntN(64, BigInt(off))));
@@ -667,6 +699,8 @@ function LIBC(w) {
   L.__isoc99_sscanf = (strP, fmtP, va) => scanf(strP, fmtP, va);
   L.sscanf = L.__isoc99_sscanf;
   L.munmap = () => 0;
+  // mprotect：平坦記憶體沒有頁保護位元（PLAN §12），保護變更以成功回報，不改變內容
+  L.mprotect = () => 0;
   // uname：struct utsname（6 欄位，各 65 位元組）；報告與 WSL 的 Linux i686 宿主相同的欄位值
   // glibc ctype 表（C locale，ASCII）：索引可到 -128..255；位元值與 glibc 小端序的 _IS* 相同
   let ctypeB = 0, ctypeLow = 0, ctypeUp = 0;

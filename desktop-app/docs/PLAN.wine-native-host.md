@@ -493,3 +493,25 @@ i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 
 **原生對照（WSL，WINEDEBUG=+loaddll,+module,+file，hello.exe）**：原生對 kernel32、kernelbase、ucrtbase、msvcrt、sechost、advapi32、rpcrt4、ws2_32 等內建 dll 全部走 load_native_dll→build_module（"builtin"），**沒有任何 load_so_dll 呼叫**（無 "trying … as so lib" 紀錄）。loader.c 只在檔案不是 PE（STATUS_INVALID_IMAGE_NOT_MZ）時才呼叫 load_so_dll。因此 kernel32 hello 路徑不需要把內建 dll 做成 .so；有 unix 端的 .so 模組（M3 的 win32u 等）才需要 load_so_dll。
 
 **目前阻礙**：virtual FS 的 prefix 沒有 windows\system32 的 PE 檔，loader 回 STATUS_DLL_NOT_FOUND（c0000135，"could not load kernel32.dll"）。下一步：把原生 prefix 的內建 PE（kernel32、kernelbase、ucrtbase、msvcrt、ntdll，來源 ~/.m0prefix/drive_c/windows/system32，附 sha256）放入虛擬 FS，並實作 NtCreateSection（SEC_IMAGE）＋NtMapViewOfSection（經 Unix 側 virtual.c 與 map_image_into_view 路徑）。
+
+### 18.4 宿主檔案覆蓋層與 M2 的 PE 映像載入（進行中）
+
+- **覆蓋層（已實作，`wine-native/host_overlay.js`）**：唯讀、按需讀取，不把 system32 的 PE 複製進 repo。
+  介面為 provider（`stat`、`read(rel, off, len)`、`list`）；Node 版 `TreeProvider` 讀 WSL 安裝樹
+  `wine-install/lib/wine/i386-windows`，瀏覽器版之後只換 provider（wspi-wasm-assets 的 wine/ 資產，HTTP 按需並依 manifest 驗證 SHA-256）。
+  `Overlay.manifestJSON()` 記錄每個實際讀取過的檔案（大小與 SHA-256）。
+  掛載點：`/wineprefix/drive_c/windows/system32`（`makeSystem32Overlay`）與 `/usr/share/wine/nls`（`makeNlsOverlay`，locale.nls 與 c_*.nls）。
+- **wsrv 掛接**：`wsrv_host.js` 的 stat／open／access／read／pread64／fstat／mmap64 對覆蓋層路徑走 provider；寫入或建立一律 EACCES。`unix_host.js` 把同一組覆蓋層同時設給 wineserver 與 Unix 側實例。
+- **環境區塊（已實作，`m0_run.js`）**：與原生 `unix/env.c` 相同的 `WINESYSTEMDLLPATH=\??\C:\windows\system32`、`SystemRoot`、`SystemDrive`；`DllPath` 清零（原生為 NULL，即 `in (null)`）。
+- **新增轉發（已實作）**：`NtFsControlFile`（10 參數）、`NtInitializeNlsFiles`（3）、`NtCreateSection`（7）、`NtMapViewOfSection`（10）、`NtProtectVirtualMemory`（5）；libc `mprotect` 以成功回報（平坦記憶體，見 §12）；匯出並設定 `data_dir`（`/usr/share/wine`）。
+- **已驗證**：LdrLoadDll 的 `\??\C:\windows\system32\kernel32.dll` 經覆蓋層開啟成功；映像檢查 ioctl 成功；`NtInitializeNlsFiles` 進入 `NtCreateSection`／映射。普通 M0（`node m0_run.js`）仍輸出 `M1 ok`。
+
+**目前阻塞**：`NtInitializeNlsFiles` 的 `NtMapViewOfSection` 以 NULL 基址請求（`map_section` 先令 `*ptr = NULL`），但搜尋選到 `0x260000`（與已 adopt 的堆疊 `0x200000..0x280000` 重疊），在 `virtual.c:1611` 斷言 `view->protect & VPROT_SYSTEM`。
+
+- 根因：模擬器不呼叫 `virtual_init`，`virtual_map_section` 所依賴的自由範圍、保留區、位址上下限（`address_space_start`、`user_space_limit`、`host_addr_space_limit`）都未初始化。
+- 已加 patch（`unix_probe.js`）：在 adopt 的一次性初始化中建立自由範圍（配置區 `0x01400000..0x02000000`）、登記保留區，並設定位址上下限。搜尋仍不受其限制，因此這些設定尚不足以。
+- 未查明：`find_reserved_free_area_outside_preloader` 的 `preload_reserve_start/end` 初值，以及為何候選落在配置區外。
+- 下一步：先查明上述初值；若無法限定在配置區，改為呼叫完整 `virtual_init`（需處理 `alloc_virtual_heap` 與 reserve_area 的探測 mmap，而目前 mmap 忽略位址提示）。
+
+**過渡期限（沿用 §18.3）**：M2 之前必須以正式的 `NtCreateSection`／`NtMapViewOfSection(SEC_IMAGE)` 取代 `virtual_adopt_guest_view`。
+其餘未完成：固定位址 mmap（檔案與匿名）、syswow64 覆蓋層、kernel32／kernelbase／ucrtbase／msvcrt 載入、`kernel32 hello.exe` 輸出與原生比對（"hello from wine32\n"，exit 7）。
