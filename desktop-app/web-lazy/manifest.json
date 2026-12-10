@@ -22,8 +22,8 @@
    "names": [
     "FA_PYBRIDGE_FILES"
    ],
-   "size": 899721,
-   "md5": "580651d35d2f443a3ba224ec92c8aded"
+   "size": 905410,
+   "md5": "96687c39afffb570de8a1b36dbe6bff2"
   },
   "pyexamples": {
    "file": "chunks/pyexamples.js",
@@ -1155,8 +1155,8 @@
    "names": [
     "FaPyFallback"
    ],
-   "size": 12041,
-   "md5": "61545b64fb69c8b5fd40d2522fe9bbe2"
+   "size": 11920,
+   "md5": "f5d1b04eb9356b23c27014fd7fbed982"
   },
   "route": {
    "file": "chunks/route.js",
@@ -2296,7 +2296,7 @@
   }
  },
  "core": {
-  "size": 7263514,
-  "md5": "764fef243d4adb0df43c815b1e1e553e"
+  "size": 7271672,
+  "md5": "d9671b5fd472c0fdf01932c5d510c1e1"
  }
 }

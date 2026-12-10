@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-10T14:35:47.109Z",
+  "generatedAt": "2026-12-10T14:51:42.554Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "8bfcc4abd513de4448ad2b7678e8ab7f",
-    "renderer/floating-assistant.js": "2bd8e1e1b4b83f9294f0a69c8e507e5d",
-    "renderer/floating-assistant.min.js": "2bd8e1e1b4b83f9294f0a69c8e507e5d",
+    "renderer/floating-assistant.js": "989a4d71a1eb8ae30bc845e2afc0e4df",
+    "renderer/floating-assistant.min.js": "989a4d71a1eb8ae30bc845e2afc0e4df",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -123,14 +123,14 @@
     "training-service.js": "423be4723db872966191f1fa95b20f91",
     "video-report-core.js": "077cb8cc508472e1cbad5d81cf0d76d8",
     "video-report-pipeline.js": "374099c721d5d5a23611d947eef1edae",
-    "video-report-py.js": "bf8ebf0c8ab5d7bc6cc0013ec9401c89",
+    "video-report-py.js": "75f87f944617a4d5133cc34f79c783d9",
     "preload.js": "dda6d4494740cd06421e25ac082f0477"
   },
   "sizes": {
     "renderer/index.html": 6401,
     "renderer/bootstrap.js": 205537,
-    "renderer/floating-assistant.js": 19781211,
-    "renderer/floating-assistant.min.js": 19781211,
+    "renderer/floating-assistant.js": 19794937,
+    "renderer/floating-assistant.min.js": 19794937,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -247,7 +247,7 @@
     "training-service.js": 25521,
     "video-report-core.js": 17391,
     "video-report-pipeline.js": 13175,
-    "video-report-py.js": 36900,
+    "video-report-py.js": 35670,
     "preload.js": 18709
   }
 }
