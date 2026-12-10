@@ -25,6 +25,7 @@ function parseArgs(argv) {
     else if (a === '--lib') o.lib = path.resolve(argv[++i]);
     else if (a === '--jit') o.jit = argv[++i] === '1';
     else if (a === '--max') o.max = Number(argv[++i]);
+    else if (a === '--chunk') o.chunk = Number(argv[++i]);
     else if (a === '--debug') o.debug = argv[++i];
     else if (a === '--args') o.args = argv[++i].split(' ').filter(Boolean);
     else if (a === '--tail') o.tail = Number(argv[++i]);
@@ -79,7 +80,7 @@ function runProbe(o) {
   const stderr = [];
   const t0 = Date.now();
   const r = runElf(elf, {
-    args: o.args, stdin: new Uint8Array(0), jit: o.jit, threshold: 2, maxInstructions: o.max,
+    args: o.args, stdin: new Uint8Array(0), jit: o.jit, threshold: 2, maxInstructions: o.max, chunk: o.chunk || undefined,
     argv0: '/home/user/wine-install/bin/wine', fs: fsys, cwd: '/home/user', env,
     onStdout: () => {}, onStderr: (b) => stderr.push(Buffer.from(b).toString('latin1')),
   });
@@ -96,6 +97,14 @@ function runProbe(o) {
   const jitTop5 = jrep.escapes.slice(0, 5).map((e) => ({ hex: e.hex, hits: e.hits, desc: e.desc, reason: e.reason }));
   const summary = { reached, jit: o.jit, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stats: st, eip: eipMatch ? eipMatch[1] : null, escTop5: jitTop5, failedCompiles: jrep.failed.length, interpPerSec: Math.round((st.interp || 0) / secs), stderrTail: err.slice(-600) };
   // 固定格式的統計行：interp 步數、JIT 呼叫、區塊數、逃脫次數（總計）、編譯失敗數、每秒 interp 步數（下界；JIT 內指令數未計）
+  // 每個行程的摘要（pid、名稱、步數、JIT 呼叫、逃脫、編譯失敗、eip、eip 取樣前 10 名）：所有行程都列出
+  const xj = require(path.join(o.lib, "x86_jit.js"));
+  for (const p of (r.procs || [])) {
+    const st2 = (p.cpu && p.cpu.stats) || {};
+    const jr = p.cpu ? xj.report(p.cpu) : { escapes: [], failed: [] };
+    const top = p.eipHist.slice().sort((x, y) => y[1] - x[1]).slice(0, 10);
+    console.log("PIDSUM " + JSON.stringify({ pid: p.pid, name: p.name, zombie: p.zombie, eip: p.eip, steps: st2.interp || 0, jitCalls: st2.jitCalls || 0, compiled: st2.compiled || 0, escapes: jr.totalEscHits || 0, failed: (jr.failed || []).length, eipTop: top, samples: p.eipHist.reduce((t, e) => t + e[1], 0), modules: (p.modules || []).map((m) => [m.name || m.path, m.base, m.end]) }));
+  }
   console.log('JITSTAT jit=' + o.jit + ' interp=' + (st.interp || 0) + ' jitCalls=' + (st.jitCalls || 0) + ' compiled=' + (st.compiled || 0) + ' escapes=' + (st.escape || 0) + ' failedCompiles=' + jrep.failed.length + ' interpPerSec=' + summary.interpPerSec + ' secs=' + secs.toFixed(1));
   console.log(JSON.stringify(summary));
   if (o.tail > 0) {

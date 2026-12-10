@@ -2562,13 +2562,15 @@
       const entry = loadImage(cpu2, p.abi, image, argv, envp);
       releaseVfork(p);   // vfork 子行程 exec 成功：父行程的堆疊窗口在舊記憶體被丟掉前寫回
       p.abi.startMain(cpu2, entry);
+      p.name = argv && argv.length ? String(argv[0]) : p.name;   // 行程名（execve 的 argv[0]），供探針的每 pid 摘要
       p.pendingExec = { cpu: cpu2, entry };
       return 0;
     };
     let exitCode = null, error = null;
     const chunk = opts.chunk || DEFAULT_CHUNK;
     const maxSlices = Math.ceil((opts.maxInstructions || DEFAULT_MAX_INSTR) / chunk);
-    let slices = 0, rr = 0;
+    let slices = 0, rr = 0, idleStreak = 0;
+    const IDLE_STREAK_LIMIT = 1000000;
     try {
       if (addrSpace < MMAP_BASE + mmapCap + 0x20000) throw new Error('address space ' + addrSpace + ' is too small for the mmap layout (need at least ' + (MMAP_BASE + mmapCap + 0x20000) + ')');
       root.abi = mkAbi(root);
@@ -2598,7 +2600,13 @@
           continue;
         }
         const r = q.cpu.runSlice(q.eip, chunk);
+        // 每個行程的 eip 取樣（每切片記一次）：供探針找熱點
+        { const ek = (q.cpu.lastEip >>> 0).toString(16); if (!q.eipHist) q.eipHist = new Map(); q.eipHist.set(ek, (q.eipHist.get(ek) || 0) + 1); }
         if (r.reason === 'halt') {
+          // 阻塞（idle：等 I/O、futex、wait4）的片沒有執行任何指令：不計入預算（slices 退回），避免空轉耗盡單位。
+          // 連續多次沒有實際進展就是死結，報錯而不是無限循環。
+          if (q.abi.state.idle && q.abi.state.exitCode === null) { slices--; if (++idleStreak > IDLE_STREAK_LIMIT) { error = 'deadlock: blocked threads make no progress (eip ' + hex(q.eip) + ')'; break; } continue; }
+          idleStreak = 0;
           if (q.abi.state.exitCode !== null) { finish(q); if (q === root) break; }
           else if (q.pendingExec) { q.cpu = q.pendingExec.cpu; q.eip = q.pendingExec.entry; q.pendingExec = null; q.abi.state.execPending = false; }
           else if (q.vforkStop !== undefined && q.vforkStop !== null) { q.eip = q.vforkStop; q.vforkStop = null; }   // vfork 的父行程：停在 fork 之後，等子行程釋放
@@ -2616,7 +2624,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: aggregateStats(procs),  modules: root.abi.state.modules || [], jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: aggregateStats(procs),  modules: root.abi.state.modules || [], procs: procs.map((p) => ({ pid: p.pid, name: p.name || (p === root ? (opts.argv0 || "prog") : (p.parent && p.parent.name) || null), zombie: !!p.zombie, cpu: p.cpu || null, modules: (function m(q) { while (q && !(q.abi && q.abi.state.modules && q.abi.state.modules.length)) q = q.parent; return q ? q.abi.state.modules : []; })(p), eip: p.cpu ? (p.cpu.lastEip >>> 0).toString(16) : null, eipHist: p.eipHist ? Array.from(p.eipHist.entries()) : [] })), jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {
