@@ -2464,6 +2464,9 @@
       const loaded = loadElf(cpu, imgU8, mainBase);
       if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
       let entry = loaded.entry, interpBase = 0;
+      // 模組表（給 eip 取樣與符號查找）：主程式與直譯器各記 {name, base, lo, hi}（客體位址）。
+      const mainSpan = dynSpan(imgU8);
+      abi.state.modules = [{ name: 'main', base: mainBase, lo: (mainBase + mainSpan.minV) >>> 0, hi: (mainBase + mainSpan.minV + mainSpan.bytes) >>> 0 }];
       if (loaded.interp) {
         const ib = opts.fs && typeof opts.fs.read === 'function' ? opts.fs.read(loaded.interp) : null;
         if (!ib) throw new Error('interpreter not found: ' + loaded.interp);
@@ -2472,6 +2475,7 @@
         if (a < 0) throw new Error('no room in the mmap region for the interpreter (errno ' + (-a) + ')');
         interpBase = (a - span.minV) >>> 0;
         entry = loadElf(cpu, ib, interpBase).entry;
+        abi.state.modules.push({ name: 'interp:' + loaded.interp, base: interpBase, lo: (interpBase + span.minV) >>> 0, hi: (interpBase + span.minV + span.bytes) >>> 0 });
       }
       cpu.S.fill(0);
       cpu.S[19] = cpu.stackFloor;
@@ -2547,7 +2551,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, modules: root.abi.state.modules || [], jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {
