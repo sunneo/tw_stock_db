@@ -210,6 +210,8 @@ async function main() {
       '-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
       '-DSYSTEMDLLPATH="/home/user/wine-install/lib/wine/i386-windows"',
       '-D__GNUC_MINOR__=7',   // clang 自報 GCC 4.2；winnt.h 在 4.7 以下改走 i386 內嵌組合語言（xchgl），wasm32 不能編。clang 支援 __atomic 內建，改報 4.7 讓 Wine 走內建路徑（見 PLAN §14）
+      // FFS=1：每個函式／資料各自成段，讓 wasm-ld --gc-sections 能只保留可達者（見 PLAN §18）
+      ...(process.env.FFS ? ['-ffunction-sections', '-fdata-sections'] : []),
       '-ferror-limit=0', key];
     // 執行器回傳的是位元組區塊（物件，key 為索引）與 null（區塊結束）；依序拼成文字再依換行切行
     let text = '';

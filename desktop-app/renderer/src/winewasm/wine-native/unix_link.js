@@ -1,0 +1,41 @@
+// Unix 側最小可達集合：把 wine_unix_obj 下的 .o 以 --gc-sections 連結，只保留自指定入口可達的函式，
+// 並列出仍需要的匯入（即必須由宿主或墊片提供的函式）。用於 M1_INIT 的 hello 路徑（見 PLAN §18）。
+// 用法：node unix_link.js [入口名 ...]（預設：NtOpenFile NtCreateFile NtWriteFile NtReadFile NtClose
+//       NtAllocateVirtualMemory NtTerminateProcess server_init_process）
+// 產出：$TMPDIR/unix_min.wasm、$TMPDIR/unix_min_imports.txt
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const REPO = path.resolve(__dirname, '../../../../..');
+const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolchain/yowasp-clang/x/package/gen/bundle.js');
+const OBJDIR = path.join(os.tmpdir(), 'wine_unix_obj');
+const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFile', 'NtClose',
+  'NtAllocateVirtualMemory', 'NtTerminateProcess', 'server_init_process'];
+
+async function main() {
+  const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;
+  const { runLLVM } = await import(pathToFileURL(BUNDLE).href);
+  const files = {};
+  for (const f of fs.readdirSync(OBJDIR)) if (f.endsWith('.o')) files[f] = fs.readFileSync(path.join(OBJDIR, f));
+  const log = [];
+  const sink = (c) => { if (c && typeof c === 'object') log.push(Buffer.from(Object.values(c)).toString('utf8')); };
+  // --import-memory：與 x86 客體共用線性記憶體（同 M0 的 unix_skel），指標直接可用；
+  // 資料段與堆疊由 wasm-ld 置於低位址，客體的映像區自 0x00200000 起（見 m0_run.js 的版面）
+  const args = ['wasm-ld', '--no-entry', '--import-memory', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
+    '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
+    ...entries.map((e) => '--export=' + e), ...Object.keys(files), '-o', 'unix_min.wasm'];
+  const res = await runLLVM(args, files, { stderr: sink, stdout: sink });
+  const outPath = path.join(os.tmpdir(), 'unix_min.wasm');
+  fs.writeFileSync(outPath, Buffer.from(res['unix_min.wasm']));
+  const mod = new WebAssembly.Module(res['unix_min.wasm']);
+  const imps = WebAssembly.Module.imports(mod).filter((i) => i.kind === 'function');
+  const exps = WebAssembly.Module.exports(mod).filter((e) => e.kind === 'function');
+  fs.writeFileSync(path.join(os.tmpdir(), 'unix_min_imports.txt'), imps.map((i) => i.module + '.' + i.name).join('\n') + '\n');
+  console.log(`入口 ${entries.length} 個，保留匯出 ${exps.length} 個，需要的匯入 ${imps.length} 個 -> ${outPath}`);
+  for (const i of imps) console.log('  import ' + i.module + '.' + i.name);
+}
+
+main().catch((e) => { console.error('連結失敗：' + e.message); process.exit(1); });

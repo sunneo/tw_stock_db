@@ -460,3 +460,21 @@ i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 
 - 執行：`node abi_layout_test.js`（需 WSL Ubuntu-22.04 的 mingw 與 Wine 原始碼；退出碼 0 為通過）。
 
 **尚未守衛**：unix_call 參數結構（`dlls/ntdll/unixlib.h`）、TEB 全結構、glibc `struct stat64`（其來源是 Linux i386 佈局，屬 §17.1 的例外，改以 OFFS 量測守護）。
+
+## 18. M1_INIT 走真 Unix 側：可達集合量測（進行中）
+
+### 18.1 量測方法與結果（`FFS=1 node unix_probe.js` → `node unix_link.js`）
+
+- 以 `-ffunction-sections -fdata-sections` 重編 14 個 unix 物件（未加此旗標時 wasm-ld 只能以整個 .o 為單位 gc，結果不可用）。
+- 入口（`unix_link.js` 的預設）：NtOpenFile、NtCreateFile、NtWriteFile、NtReadFile、NtClose、NtAllocateVirtualMemory、NtTerminateProcess、server_init_process。
+- 各入口單獨可達的匯入數：NtClose 36、NtTerminateProcess 13、NtOpenFile 51、server_init_process 60、NtAllocateVirtualMemory 79、NtWriteFile 96。
+- 八個入口合併的可達匯入：**122**（`unix_min_imports.txt`）。gc 確實生效（單入口結果彼此不同），但 NtWriteFile 與 NtAllocateVirtualMemory 會經由伺服端請求與 virtual 子系統牽涉大量 libc。
+- 連結結果：`--import-memory` 可行；資料段＋堆疊 1024..149792 位元組（堆疊 64 KB），低於客體映像區 0x00200000，與 m0_run.js 的版面不衝突。
+
+### 18.2 尚未完成（下一批的阻礙，依序）
+
+1. **TEB／%fs**：unix 側 `ntdll_get_thread_data()` 讀 `NtCurrentTeb()->GdiTebBatch`（unix_private.h:119）。wasm 沒有 %fs；需由宿主提供 TEB 指標（客體 TEB 位於 0x00300000，見 m0_run.js）。尚未確認 NtCurrentTeb 在 wasm 建置中的實際定義（未在可達匯入清單中看到）。
+2. **傳輸墊片**：unix 側 `send_request` 以 `write(request_fd)` 送出固定結構與變長資料（server.c:182）、`read_reply_data` 以 `read(reply_fd)` 取回（server.c:220）。宿主以這兩個 fd 攔截、轉交 wsrv（需補上 reply header 的 error 欄位，wsrv_call 目前只回傳 status）。
+3. **122 個匯入**：多數屬未走到的子系統（pthread、signal、socket、dl、ioctl）。依 hello 路徑實際執行時命中者逐一實作，其餘保持具名存根。
+
+**狀態**：可達集合已量測；unix 模組可以以共用記憶體連結。**尚未**執行任何 unix 入口，故 NtOpenFile／M1_INIT 尚未通過。
