@@ -14,6 +14,7 @@ const MAX_INSTR = 500000000;
 const NATIVE = [
   'OK', 'EEXIST', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK',
   'EEXIST', 'OK', 'EEXIST', 'OK', 'OK', 'OK', 'EEXIST', 'OK',
+  'OK', 'ENOMEM', 'OK', 'OK',
 ];
 
 // 與 vma_seq.c 同一組操作：kind 1＝MAP_FIXED_NOREPLACE、2＝MAP_FIXED、0＝munmap。
@@ -26,6 +27,8 @@ const OPS = [
   { kind: 1, off: 0x2000, len: 0x1000 }, { kind: 1, off: 0x3000, len: 0x1000 },
   { kind: 0, off: 0x1000, len: 0x1000 }, { kind: 1, off: 0x1000, len: 0x1000 },
   { kind: 1, off: 0x3000, len: 0x1000 }, { kind: 0, off: 0x10000, len: 0x1000 },
+  { kind: 3, off: 0x3000, len: 0x1000 }, { kind: 3, off: 0x3000, len: 0x2000 },
+  { kind: 3, off: 0x2000, len: 0x1000 }, { kind: 3, off: 0x0000, len: 0x1000 },
 ];
 
 const REG_OP = { eax: 0xb8, ebx: 0xbb, ecx: 0xb9, edx: 0xba, esi: 0xbe, edi: 0xbf };
@@ -61,6 +64,8 @@ function buildProgram() {
     const addr = MMAP_BASE + o.off;
     if (o.kind === 0) {
       code = code.concat(callBytes([91, addr, o.len]));
+    } else if (o.kind === 3) {
+      code = code.concat(callBytes([125, addr, o.len, 1]));   // mprotect(addr, len, PROT_READ)
     } else {
       const flags = 0x22 | (o.kind === 1 ? 0x100000 : 0x10);   // MAP_PRIVATE|MAP_ANONYMOUS（+ NOREPLACE 或 FIXED）
       code = code.concat(callBytes([192, addr, o.len, 3, flags, -1]));
@@ -84,9 +89,9 @@ for (const jit of [false, true]) {
   const r = runElf(elf, { jit, threshold: 2, maxInstructions: MAX_INSTR });
   assert.strictEqual(r.error, null, label + ': ' + r.error);
   assert.strictEqual(r.exitCode, 0, label + ': exit code');
-  const rets = r.log.filter((e) => e.nr === 192 || e.nr === 91).map((e) => e.ret);
+  const rets = r.log.filter((e) => e.nr === 192 || e.nr === 91 || e.nr === 125).map((e) => e.ret);
   assert.strictEqual(rets.length, OPS.length, label + ': syscall count');
-  const got = rets.map((v, i) => (OPS[i].kind === 0 ? (v === 0 ? 'OK' : classOf(v)) : classOf(v)));
+  const got = rets.map((v) => (v === 0 ? 'OK' : classOf(v)));
   assert.deepStrictEqual(got, NATIVE, label + ': result classes differ from WSL native');
 }
 console.log('vma_diff: ' + OPS.length + ' mmap/munmap calls, result classes equal to WSL native (interp and jit)');

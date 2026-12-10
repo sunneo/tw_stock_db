@@ -2068,7 +2068,17 @@
           }
           ret = 0; break;
         }
-        case SYS.set_robust_list: case SYS.mprotect: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
+        case SYS.mprotect: {
+          // 沒有記憶體保護（只接受並忽略 prot）。但在 mmap 視窗內，VMA 表是權威：
+          // 未對齊 → EINVAL；範圍內有未映射的頁 → ENOMEM（與 Linux 相同）。視窗外（ELF 段、brk）不在表內，維持接受。
+          const lo = a1 >>> 0, len = a2 >>> 0, end = lo + Math.ceil(len / PAGE) * PAGE;
+          if (lo % PAGE !== 0) { ret = -E.INVAL; break; }
+          if (lo >= MMAP_BASE && end <= MMAP_BASE + state.mmapCap) {
+            ret = state.vma.coveredFully(lo, end) ? 0 : -E.NOMEM;
+          } else ret = 0;
+          break;
+        }
+        case SYS.set_robust_list: case SYS.madvise: ret = 0; break;   // 沒有記憶體保護：接受並忽略
         case SYS.getuid32: case SYS.geteuid32: case SYS.getgid32: case SYS.getegid32: ret = 0; break;
         case SYS.getrlimit: case SYS.ugetrlimit: {   // 所有資源都是「無限制」（0xffffffff）
           const v = guestView(cpu, a2 >>> 0, 8);
