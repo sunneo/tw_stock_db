@@ -66,6 +66,7 @@
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
   const MEM_DEFAULT = 8 << 20;     // runElf 新介面的客體記憶體
   const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段（靜態程式）
+  const MMAP_MIN_ADDR = 0x10000;   // Linux 預設 mmap_min_addr（64 KiB）：提示／NOREPLACE 可落在這之上的任何空閒位址
   // 動態連結（G2）：ld.so＋libc.so 要更大的 mmap 區段與客體記憶體（見 runProgram）
   const DYN_MEM = 32 << 20, DYN_MMAP_CAP = 16 << 20;
   // 4 GiB 位址空間（步驟 A）：客體線性記憶體即位址空間；mmap 區段到 TASK_SIZE（3 GiB，同 Linux i386）為止。
@@ -1086,6 +1087,8 @@
     // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
     // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
     // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
+    // ELF 映像（主程式與直譯器）的範圍：提示位址不可與之重疊（頁權限表預設把整段低記憶體標成已映射，不能用來判斷）
+    const overlapsImage = (a, b) => (state.modules || []).some((m) => a < m.hi && m.lo < b);
     const mmapAlloc = (cpu, len, flags, fd, addr, off, prot = 3) => {
       if (len <= 0) return -E.INVAL;
       const n = Math.ceil(len / PAGE);
@@ -1110,8 +1113,9 @@
       } else {
         // 提示位址（G4）：落在 mmap 區段內且整段空閒就照提示配置（Linux 的行為；wine 的 reserve_area
         // 依賴這點）。MAP_FIXED_NOREPLACE 不接受別處：提示不可用就回 -EEXIST，讓呼叫者自己退讓。
-        const hintOk = (addr >>> 0) >= MMAP_BASE && addr % PAGE === 0 && addr + n * PAGE <= MMAP_BASE + state.mmapCap
-          && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE);
+        // 空閒區間（VMA 表與頁權限表都沒有）即接受，不限於 mmap 區段；wine-preloader 的低位址保留（0x10000 起）依賴這點，否則無限重試 EEXIST。
+        const hintOk = (addr >>> 0) >= MMAP_MIN_ADDR && addr % PAGE === 0 && (addr >>> 0) + n * PAGE <= TASK_SIZE
+          && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE) && !overlapsImage(addr >>> 0, (addr >>> 0) + n * PAGE);
         if (hintOk) a = addr >>> 0;
         else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;   // 只有真的與既有區間重疊（或超出範圍）才拒絕
         else {

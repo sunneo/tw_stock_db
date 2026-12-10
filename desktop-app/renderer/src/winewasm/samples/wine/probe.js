@@ -87,7 +87,9 @@ function runProbe(o) {
   const markers = { c0000017: /c0000017/.test(err), wineboot: /wineboot/.test(err), startExe: /start\.exe/.test(err) };
   const reached = markers.c0000017 || markers.wineboot || markers.startExe;
   if (o.stderrFile) fs.writeFileSync(o.stderrFile, err);
-  const summary = { reached, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stderrTail: err.slice(-600) };
+  // jit：本次執行是否開啟 JIT（fork／exec 行程沿用同一組選項）；stats：JIT 統計（interp 直譯步數、jitCalls、compiled 區塊數、escape 逃脫次數、flushes、failed）；eip：錯誤時的停止位址
+  const eipMatch = /eip (0x[0-9a-f]+)/.exec(r.error || '');
+  const summary = { reached, jit: o.jit, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stats: r.stats || null, eip: eipMatch ? eipMatch[1] : null, stderrTail: err.slice(-600) };
   console.log(JSON.stringify(summary));
   if (o.tail > 0) {
     const lines = Array.isArray(r.log) ? r.log.map((e) => JSON.stringify(e)) : [];
