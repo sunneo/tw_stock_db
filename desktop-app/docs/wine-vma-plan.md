@@ -190,3 +190,23 @@
 
 - 終端機內嵌 `FA_WINE_SRC` 尚未重新產生（見上方注意事項）。
 - ntdll `c0000017` 仍未重測（wineserver 啟動問題，HEAD 同樣）。
+
+## 堆疊：移除固定下限，改為 RLIMIT_STACK ＋ guard（修 HEAD 的 guest stack overflow）
+
+**原因**：`push` 與 JIT 的 `stackCheck` 用固定下限（步驟 A 之後＝0xC0000000，mmap 視窗的頂端）判斷溢位。Wine 會把 ESP 切到自己在 mmap 區段配置的執行緒堆疊（位於下限之下），被誤判為「堆疊溢位」（esp＝0x89fd74，eip 0x41bc90 在 ntdll 映像內）。
+
+**改法（Linux 語意）**：
+- 移除解釋器 `push32` 與 JIT `stackCheck` 的下限判斷。
+- 主堆疊上限＝ RLIMIT_STACK（`runElf` 的 `stackRlimit`，預設 8 MiB）：堆疊區 ＝ `[cacheBase−stackRlimit, cacheBase)`，讀寫。其下方未映射，就是 guard。
+- 溢位＝存取落在未映射（或 PROT_NONE）頁 → SIGSEGV（頁權限表，SEGV_MAPERR）。無窮遞迴因此得到 SIGSEGV（信號結束，exit 128+11＝139），不再是 GuestFault。
+- `cpu.stackFloor` 保留作記錄；`S[19]` 不再用於判斷。
+
+**測試**：`samples_test` 無窮遞迴改為期望 SIGSEGV（exit 139）；`safety_child` 改為期望 GuestSignal sig 11。以上全部與回歸（x86_subset、chain、prot、prot_off、addrspace、vma、vma_diff、guest_fs、linux_abi、m4、samples fs／glibc／glibc_dyn 64 runs／pie、workloads、差異測試）通過。
+
+**正式探針（HEAD）**：不再出現 stack overflow；走到 `wineboot`（c0000017 已通過）。2e9 單位上限（約 330 秒）內停住，stderr 目前為：`run_wineboot boot event wait timed out`、`load_apiset_dll failed to load apiset: c000000f`。下一個擋點屬於 wineboot／wineserver 的事件等待（fork／wait4 假說待驗證）。
+
+**KUSD 位址與 top-down 的相容性（記錄，不退回 first-fit）**：
+- 我們的 loader 補丁把 KUSER_SHARED_DATA 移到 0x00f00000（Wine 的 virtual_alloc_first_teb 會嘗試在 0x7ffe0000 之類的位址映射，失敗時回 c0000018）。
+- 3ff9983ae 之前 mmap 視窗只有 2 MB，top-down 把配置擠到視窗頂端，與固定位址的 KUSD／保留區衝突（c0000018）。這是「小視窗＋固定位址衝突」造成的，不是 top-down 本身的語意錯誤。
+- 步驟 A 後視窗為 3 GiB（TASK_SIZE 0xC0000000），top-down 的配置落在 0xBFFFF000 附近；Linux 也是 top-down，所以保留 top-down。
+- 固定位址的 KUSD 與保留區的相容性（例如 KUSD 位址應納入保留區 VMA，或由 loader 指定的位址應先於 top-down 配置）仍待處理，屬於 wineboot 之後的工作。

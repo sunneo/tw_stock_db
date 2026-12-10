@@ -227,8 +227,6 @@
     const DEPTH = S + 52;   // 狀態區 slot 13：串接深度
     const FUEL = S + 56;    // 狀態區 slot 14：燃料／停止旗標（與 x86_subset.js 的 FUEL_SLOT 相同）
     const shared = !!o.shared;
-    const floor = o.stackFloor >>> 0;
-    const FLOOR = S + 76;   // 狀態區 slot 19：堆疊下限（執行緒各自的值，執行時讀取；0 ＝ 用編譯時的預設值）
 
     // 燃料：每次回邊扣 1；扣完（≤0）或被要求停止，就把 resume 寫進 RES 並跳出到分派器。
     // 狀態全部在區域變數裡，離開前會寫回，所以分派器拿到的是完整、可續跑的狀態。
@@ -249,14 +247,6 @@
     };
     // 讀燃料（給 epilogue 判斷是否要停）
     const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
-    // 堆疊下限：ESP 低於 floor 就 trap（呼叫端轉成「堆疊溢位」的明確錯誤），不會默默寫到記憶體之外
-    const stackCheck = () => {
-      // 下限 ＝ 狀態區 slot 19 不為 0 時取它，否則取預設 floor：select(v, floor, v)
-      emit(op.local_get(ESP));
-      emit(op.i32_const(FLOOR)); emit(op.i32_load(0)); emit(op.i32_const(floor)); emit(op.i32_const(FLOOR)); emit(op.i32_load(0)); emit(op.select);
-      emit(op.i32_lt_u);
-      emit(op.if_void); emit(op.unreachable); emit(op.end);
-    };
 
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
     const nodes = [];
@@ -957,7 +947,7 @@
           return;
         case 'push':
           loadOp(ins.src, 32); emit(op.local_set(T1));
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           return;
         case 'pushf': {
@@ -966,7 +956,7 @@
           const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shl); } emit(op.i32_or); };
           bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11);
           emit(op.local_set(T1));
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           memWrite = true;
           return;
@@ -1017,7 +1007,7 @@
         case 'load': emit(op.local_get(ins.base)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
         case 'store': emit(op.local_get(ins.base)); nullGuard(4, 2); memWrite = true; emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
         case 'push':
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(ins.s)); emit(op.i32_store(0));
           return;
         case 'pop':
@@ -1119,7 +1109,7 @@
             emit(op.br(1));
             return;
           case 'call':
-            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
             emit(op.br(1));
@@ -1132,7 +1122,7 @@
           case 'calli':
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));   // 先讀目標（暫存器或記憶體可能就是 esp）
             emit(op.local_set(NEXT));
-            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP)); stackCheck();
+            emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.local_get(NEXT)); emit(op.local_set(CUR));
             emit(op.br(1));

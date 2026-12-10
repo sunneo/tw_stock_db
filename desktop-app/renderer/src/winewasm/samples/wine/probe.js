@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 function parseArgs(argv) {
-  const o = { root: null, lib: path.resolve(__dirname, '..', '..'), jit: false, max: 2e9, debug: '-all', args: ['hello.exe'], tail: 0 };
+  const o = { root: null, lib: path.resolve(__dirname, '..', '..'), jit: false, max: 2e9, debug: '-all', args: ['hello.exe'], tail: 0, stderrFile: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--root') o.root = argv[++i];
@@ -28,6 +28,7 @@ function parseArgs(argv) {
     else if (a === '--debug') o.debug = argv[++i];
     else if (a === '--args') o.args = argv[++i].split(' ').filter(Boolean);
     else if (a === '--tail') o.tail = Number(argv[++i]);
+    else if (a === '--stderr') o.stderrFile = argv[++i];   // 完整 stderr 寫到此檔
     else throw new Error('未知參數：' + a);
   }
   if (!o.root) throw new Error('需要 --root <rootfs 目錄>');
@@ -85,6 +86,7 @@ function runProbe(o) {
   const err = stderr.join('') || Buffer.from(r.stderr || []).toString('latin1');
   const markers = { c0000017: /c0000017/.test(err), wineboot: /wineboot/.test(err), startExe: /start\.exe/.test(err) };
   const reached = markers.c0000017 || markers.wineboot || markers.startExe;
+  if (o.stderrFile) fs.writeFileSync(o.stderrFile, err);
   const summary = { reached, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stderrTail: err.slice(-600) };
   console.log(JSON.stringify(summary));
   if (o.tail > 0) {

@@ -62,6 +62,7 @@
   const E = { ISDIR: 21, NOTEMPTY: 39, CHILD: 10, NOEXEC: 8, PERM: 1, NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, EXIST: 17, NOTDIR: 20, INVAL: 22, MFILE: 24, NOTTY: 25, SPIPE: 29, ROFS: 30, FBIG: 27, RANGE: 34, NOSYS: 38, AGAIN: 11, SRCH: 3, INTR: 4, TIMEDOUT: 110, PIPE: 32, SOCKTNOSUPPORT: 94, AFNOSUPPORT: 97, PROTOTYPE: 91, MSGSIZE: 90, ADDRINUSE: 98, ISCONN: 106, NOTCONN: 107, CONNREFUSED: 111, OPNOTSUPP: 95 };
   const PAGE = 0x1000;
   const STACK_TOP_GAP = 0x100;     // 初始字串的最高位址與快取區的距離
+  const STACK_RLIMIT = 8 << 20;     // 主堆疊的 RLIMIT_STACK（Linux 預設 8 MiB）
   const STACK_RESERVE = 0x20000;   // 舊路徑的 brk 上限與堆疊之間保留的空間
   const MEM_DEFAULT = 8 << 20;     // runElf 新介面的客體記憶體
   const MMAP_BASE = 4 << 20, MMAP_CAP = 2 << 20;   // mmap 固定區段（靜態程式）
@@ -2406,7 +2407,7 @@
     const mmapCap = opts.mmapCap || (TASK_SIZE - MMAP_BASE);
     // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
-      memBytes: addrSpace, jit: useJit, threshold: opts.threshold || 50, stackFloor: MMAP_BASE + mmapCap,
+      memBytes: addrSpace, jit: useJit, threshold: opts.threshold || 50, stackRlimit: opts.stackRlimit || STACK_RLIMIT,   // 主堆疊上限（RLIMIT_STACK，預設 8 MiB）；其下方未映射即 guard
       pageProt: opts.pageProt !== false,   // 頁權限檢查（預設開；關閉見 x86_subset.js）
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };

@@ -81,7 +81,11 @@ cases['infinite-recursion'] = () => {
   const msgs = [];
   for (const [name, jit] of MODES) {
     const c = mk(jit); load(c, bytes);
-    msgs.push(name + ': ' + expectFault(() => c.run(PROG), /stack overflow/));
+    // 無窮遞迴：堆疊長到 guard（未映射頁）→ SIGSEGV（GuestSignal，sig 11）
+    let err = null;
+    try { c.run(PROG); } catch (e) { err = e; }
+    assert.ok(err && err.sig === 11, name + ': 應為 SIGSEGV，實際：' + (err && err.message));
+    msgs.push(name + ': SIGSEGV ' + err.message);
   }
   return msgs.join(' | ');
 };

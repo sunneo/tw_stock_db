@@ -53,14 +53,20 @@ function makeElf(code) {
 const LIMIT_CASES = [
   { name: 'unsupported-x87', code: [0xd9, 0xc0, 0xc3], expect: /unsupported opcode 0xd9 at eip 0x1[0-9a-f]+ \(bytes d9 c0 c3/ },
   { name: 'infinite-loop', code: [0xeb, 0xfe], expect: /instruction limit reached/, opts: { maxInstructions: 2000000 } },
-  { name: 'infinite-recursion', code: [0xe8, 0xfb, 0xff, 0xff, 0xff], expect: /stack overflow/ },
+  // 無窮遞迴：堆疊一路長到 guard（未映射頁）→ SIGSEGV（Linux 語意；不再是固定下限的「堆疊溢位」錯誤）
+  { name: 'infinite-recursion', code: [0xe8, 0xfb, 0xff, 0xff, 0xff], expectSig: 11 },
 ];
 for (const lc of LIMIT_CASES) {
   for (const jit of [false, true]) {
     const r = runElf(makeElf(lc.code), Object.assign({ jit, threshold: 2, maxInstructions: 50000000 }, lc.opts || {}));
     const label = 'limit ' + lc.name + (jit ? ' [jit]' : ' [interp]');
-    assert.ok(r.error && lc.expect.test(r.error), label + ': got error ' + JSON.stringify(r.error));
-    assert.strictEqual(r.exitCode, null, label + ': exitCode must be null on error');
+    if (lc.expectSig) {
+      assert.ok(r.fault && r.fault.sig === lc.expectSig, label + ': expected SIGSEGV fault, got ' + JSON.stringify(r));
+    } else {
+      assert.ok(r.error && lc.expect.test(r.error), label + ': got error ' + JSON.stringify(r.error));
+    }
+    // 信號結束：exitCode 為 128+信號（Linux shell 慣例）；其他錯誤 exitCode 為 null
+    assert.strictEqual(r.exitCode, lc.expectSig ? 128 + lc.expectSig : null, label + ': exitCode');
     ok++;
   }
 }

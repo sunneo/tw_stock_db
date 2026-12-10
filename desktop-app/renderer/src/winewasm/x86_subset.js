@@ -532,7 +532,6 @@
       this.memory = opts.memory || new WebAssembly.Memory(this.shared
         ? { initial: memBytes / 65536, maximum: memBytes / 65536, shared: true }
         : { initial: memBytes / 65536 });
-      this.stackFloor = opts.stackFloor !== undefined ? opts.stackFloor : DEFAULT_STACK_FLOOR;
       this.maxCompiled = opts.maxCompiled || 2048;          // 翻譯快取（複合區塊）上限；超過就清空重來
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
@@ -543,6 +542,9 @@
       this.stateBase = this.protBase - STATE_BYTES;
       this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
       this.prot = new Uint8Array(this.buf, this.protBase, memBytes / PROT_PAGE);
+      // 堆疊下限（僅供記錄與初始化）：不再用來判斷溢位。溢位＝存取落在未映射／保護頁（SIGSEGV，頁權限表）。
+      // stackRlimit（RLIMIT_STACK）：主堆疊的上限，堆疊區＝ [cacheBase−stackRlimit, cacheBase)；其下方未映射，就是 guard。
+      this.stackFloor = opts.stackFloor !== undefined ? opts.stackFloor : (opts.stackRlimit ? this.cacheBase - opts.stackRlimit : DEFAULT_STACK_FLOOR);
       // 預設（裸 CPU）：客體 RAM 全部可讀寫執行，與舊的範圍檢查行為相同；linux_abi 會改成實際映射。
       this.prot.fill(15, 0, Math.ceil(this.cacheBase / PROT_PAGE));
       this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
@@ -639,10 +641,6 @@
     push32(v) {
       const S = this.S;
       const sp = (S[4] - 4) | 0;
-      const floor = (this.S[19] >>> 0) || (this.stackFloor >>> 0);   // 0 ＝ 用預設下限（S.fill(0) 之後也一樣）
-      if ((sp >>> 0) < floor) {
-        throw new GuestFault('guest stack overflow: esp would be ' + hex(sp >>> 0) + ', below the stack floor ' + hex(floor) + ' (recursion too deep)');
-      }
       this.dv.setInt32(this.checkSpan(sp >>> 0, 4, NEED_W), v, true);
       S[4] = sp;
     }
