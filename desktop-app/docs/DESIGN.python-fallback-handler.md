@@ -208,3 +208,86 @@
 - `renderer/src/pyfallback/parity.test.js`（11 項）：支援性檢查、模板無不支援 import、靜默與驗證模式結果 deepEqual（三個模板各一）、失敗與參數不合格兩種模式一致、參數不合格時不執行 runner。替身 runner 是本機 `python -I`；找不到 python 時印出 SKIP。
 - `renderer/src/pyfallback/silent.test.js`（10 項）：預設靜默、嚴格布林、靜態檢查只有 `_pyFallbackShow` 碰終端機，且 sink 只在 visible 時呼叫。
 - 未涵蓋：網頁版 Pyodide 實跑（需要瀏覽器或 Node 的 Pyodide）；桌面版；bash emulator。
+
+## 十、第三次修訂（2026-12-10，覆寫第八、九節中「不支援就列出」與「預設不回顯」的說法）
+
+使用者原話（經 leader 轉達，逐字）：
+> 不應該存在任何"不支援的語法"，我們是code template (jsonl) convert成python
+> 另外code template應該要cover所有我們的domain的需求
+> 裡面的playwright, selenium都要接到一樣的browser control
+> terminal沒有指定要看就維持回顯就好，沒有要求的時候，就是像是transcript裡面的一段動作行為跟文字而已
+
+### 10.1 不再有「不支援」出口
+- 模板是 **JSONL**（每列一個步驟：`op`＋參數），由**轉換器（convert）** 產生 Python。使用者與模型不直接寫 Python。
+- 轉換器保證產出的 Python 在 emulator 一定跑得動。模板需要的能力若現在缺，就由轉換器接到 **bridge／既有工具**實作；**缺什麼就補**。
+- 「缺能力」是 **bug，不是正常結果**：列進 HANDOFF 的待補清單，直到補上。不得以「不支援」之類的訊息結束一次執行。
+- 因此移除 `UNSUPPORTED` 明細表、`supportReport` 的「列為不支援並不執行」出口。第九節的 `parity.test.js` 中「不支援 import 明確列出」相關測試要改為：**轉換後的腳本一定通過 emulator 實跑**（見 10.5）。
+
+### 10.2 領域→模板對照（照 floating-assistant.js 的領域清單逐一盤點）
+來源：`SUBAGENT_DOMAIN_REGISTRY`（floating-assistant.js 1485–1835，27 個 key）＋`desktop_ops`（`renderer/bootstrap.js` 817 起）＋動態的 `skill_*`（技能包）。`FA_PROGRAMMING_PLAYBOOKS`（1861）是程式設計的流程，不是領域，另外處理。
+「L0 狀態」欄：**有**＝目前已有可跑的模板；**計畫**＝只寫在這裡，尚未實作（目標：下一步補上，至少每個領域一個）。
+
+| 領域 key（行號） | 內容（摘要） | 模板 id（計畫） | L0 狀態 | 能力接線 |
+|---|---|---|---|---|
+| knowledge（1487） | 使用者的知識庫查詢 | `knowledge_query` | 計畫 | 既有 knowledge_* 工具 |
+| webedit（1494） | 網頁編輯器 | `web_page_scaffold` | 計畫 | webedit_open |
+| editors（1501） | SVG／圖片／3D 編輯器 | `svg_edit` | 計畫 | 既有編輯器工具 |
+| computer_use（1508） | 電腦操作（桌面限定） | `desktop_window_list` | 計畫 | browser_control（桌面面向） |
+| music（1515） | MIDI 與音樂知識 | `midi_render` | 計畫 | 既有音樂工具 |
+| worksheet（1522） | 學習單、練習卷 | `worksheet_html` | 計畫 | docgen |
+| translate（1529） | 中英互譯 | `translate_text` | 計畫 | fa_llm bridge |
+| mcp（1537） | MCP 外部工具包 | `mcp_call` | 計畫 | MCP 工具 |
+| file_analysis（1543） | 上傳檔案解讀 | `table_from_data` | **有** | 既有檔案工具；csv 解析 |
+| file_access_points（1570） | 檔案存取點 | `fap_read_write` | 計畫 | fap_* 工具 |
+| git_operations（1576） | git 操作 | `git_status_report` | 計畫 | run_command（桌面）；網頁版待補 |
+| feature_guide（1586） | 功能說明 | `feature_text_card` | 計畫 | 純文字 |
+| coding（1596） | 程式設計 | `code_run` | 計畫 | 同 code_execution 的 runner |
+| skills（1612，預設關） | 建立 Skill | `skill_scaffold` | 計畫 | skill_create |
+| browser_control（1619） | 控制 Chrome 分頁 | `browser_scrape` | 計畫 | **統一 browser control**（見 10.3） |
+| research（1636） | 唯讀研究與分析 | `table_from_data` | **有**（同模板，唯讀流程） | — |
+| docgen（1642） | 文件撰寫 | `doc_outline` | 計畫 | docgen |
+| image（1649） | 圖像生成 | `svg_chart` | **有**（畫圖） | SVG；擴散模型另接 |
+| drawing（1656） | 向量圖、流程圖、圖片處理 | `svg_chart` | **有**（共用） | SVG |
+| scene_3d（1663） | 3D 場景 | `scene3d_spec` | 計畫 | 既有 3D 工具 |
+| interactive_component（1669） | 互動元件 | `widget_card` | 計畫 | 互動卡片 |
+| animation_2d（1675） | 2D 多邊形動畫 | `svg_animation` | 計畫 | SVG |
+| ai_functions（1686） | AI 自製函式 | `ai_function_run` | 計畫 | 既有自製函式 |
+| browser_search（1727，預設關） | 網路搜尋 | `web_search_table` | 計畫 | fetch_web_page（經 browser control） |
+| unit_catalog（1760） | 函式庫單元目錄 | `unit_lookup` | 計畫 | 既有 catalog |
+| big_content（1772） | 大型內容分段 | `json_paged_query` | 計畫 | 分段讀取 |
+| media_av（1781） | 影音處理 | `media_plan` | 計畫 | 既有影音工具 |
+| video_editing（1804） | 影片編修 | `video_cut_plan` | 計畫 | 既有影片工具 |
+| code_execution（1821） | 程式執行環境 | `text_calc` | **有**（算式） | runner |
+| desktop_ops（bootstrap 817，桌面） | 真 shell、檔案 | `run_command_bridge` | 計畫 | run_command |
+| skill_*（動態） | 技能包腳本 | `skill_script_run` | 計畫 | pybridge（playwright／selenium 轉接） |
+
+L0 現況：**三個模板覆蓋 5 個領域**（file_analysis、research、image、drawing、code_execution）。其餘 **22 個領域＝待補清單**，每個領域都要有至少一個模板才算完成（驗收見 10.6）。
+
+### 10.3 browser control 統一
+- playwright 與 selenium 都是模板裡的**同一種操作**：`browser.open／goto／click／fill／text／screenshot／close`。
+- 轉換器把這些 op 接到**同一套 browser control**：`renderer/src/pybridge/fa_bridge.py` 的 `tool(...)` → 助理的 `tab_create／tab_navigate／get_page_text／tab_eval／screenshot／tab_close`（既有）。
+- playwright 轉接層已存在（pybridge，技能包執行時接；見 DESIGN.python-api-bridge.md）。
+- **selenium 轉接層尚未有**：要新增 `selenium.webdriver` 的常用子集（`webdriver.Chrome()`、`get`、`find_element(By.…)`、`.click()`、`.send_keys()`、`.text`、`get_screenshot_as_png()`、`quit()`），內部走同一個 browser control，不另外開瀏覽器。
+- 禁止：任一腳本自己啟動瀏覽器行程。
+
+### 10.4 terminal 行為（修正）
+- **預設（沒指定）＝回顯**：不開終端機面板。把這次執行當成一段「動作＋文字」顯示在對話裡（同一份 transcript，`$ python … / 輸出 / [exit N]`）。
+- **`show_terminal=true`**：才在終端機分頁裡**實跑**（同一份腳本、同一條 runner，只是跑在終端機自己的 emulator 內：python 走 `_terminalRunPythonWorker`，bash 走 busybox ash）。
+- 兩種模式的**結果物件**仍必須相同（沿用 10.5 的一致性測試）。
+- 目前程式碼（commit 7a4ef9bcc）預設是「不回顯也不開」，與本節不符，**待修正**（見 10.7）。
+
+### 10.5 驗收（新增一列，加入第六節驗收清單）
+| 項目 | 內容 | 驗收方式 |
+|---|---|---|
+| **轉換器保證可執行** | 每個模板 JSONL 轉成的 Python，在 **Pyodide（網頁版 python emulator）與 busybox bash emulator 所用的 python 路徑**都實跑通過；結果與靜默模式一致；缺能力以待補清單記錄，不以「不支援」結束 | 實跑 log（stdout、exit code）；缺能力清單為空或有 HANDOFF 追蹤項 |
+
+### 10.6 領域覆蓋驗收
+- 完成條件：第 10.2 表的每一列「L0 狀態」都是「有」，且各模板通過 10.5。
+- 目前：5 個領域有；22 個待補；每補一個領域就把表格那一列改為「有」並附測試名。
+
+### 10.7 待修正（依序，等發版完成後做）
+1. `_pyFallbackRun`：預設改為回顯（transcript 進對話），不建立終端機分頁；`show_terminal=true` 才真的在終端機 emulator 實跑。
+2. 驗證模式實跑：`_terminalRunPythonWorker`（約 floating-assistant.js 154315）與 `_runPyodideIsolated` 共用同一 runner 介面。bash emulator 路徑實跑。
+3. 移除 `UNSUPPORTED` 出口，改為「缺能力 → 待補清單」。
+4. selenium 轉接層（10.3）。
+5. 領域模板補齊（10.2 的 22 個計畫項）。

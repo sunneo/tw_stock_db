@@ -102,3 +102,27 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
 - 已做：`FaPyFallback.runTemplate` 為唯一路徑；`parity.test.js` 11 項；設計文件第九節與驗收清單新增一列。
 - 未做／需確認：驗證模式目前是「同一 runner 執行後回顯到終端機分頁」，不是在終端機自己的 python 裡執行（差距與理由見設計文件第九節）；bash emulator 未驗證；網頁版 Pyodide 實跑未在本測試涵蓋。
 - 待 leader 決定：是否要求把 `_terminalRunPythonWorker` 改成共用 runner（L2）。
+
+## 10. 使用者原話補充（第三次，2026-12-10，經 leader 轉達，逐字）
+
+> 不應該存在任何"不支援的語法"，我們是code template (jsonl) convert成python
+> 另外code template應該要cover所有我們的domain的需求
+> 裡面的playwright, selenium都要接到一樣的browser control
+> terminal沒有指定要看就維持回顯就好，沒有要求的時候，就是像是transcript裡面的一段動作行為跟文字而已
+
+要點：
+- 不得有「不支援」出口。JSONL 模板由轉換器轉成 Python，轉換器保證可執行；缺能力＝待補清單（當成 bug）。
+- 領域→模板對照表在設計文件第十節 10.2（27 個 SUBAGENT 領域＋desktop_ops＋skill_*）。L0 現況：3 個模板覆蓋 5 個領域，22 個待補。
+- playwright 與 selenium 一律接同一套 browser control；selenium 轉接層尚未實作。
+- terminal：預設回顯（transcript 進對話，不開面板）；`show_terminal=true` 才在終端機 emulator 實跑。
+
+### 待補清單（當成 bug，直到補上）
+1. 預設行為：目前程式碼預設「不回顯也不開」，需改為回顯。（`_pyFallbackRun`）
+2. 驗證模式真的在 emulator 內實跑：`_terminalRunPythonWorker`／bash emulator 路徑未接上。
+3. 移除 `UNSUPPORTED` 出口；改為轉換器保證可執行。
+4. selenium 轉接層（介面對齊常用子集，內部走同一 browser control）。
+5. 22 個領域的模板（設計文件 10.2 「計畫」列）。
+6. 網頁版 Pyodide 與 bash emulator 的實跑驗證（設計 10.5）。
+
+### 注意
+- 發版期間不新增未追蹤檔案（leader 指示）。程式碼改動等 leader 回覆「已發版」後再做。
