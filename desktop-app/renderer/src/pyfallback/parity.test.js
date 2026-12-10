@@ -93,7 +93,7 @@ const SAMPLES = {
                 assert.strictEqual(silent.ok, true, id + ' 靜默失敗：' + silent.error);
                 assert.deepStrictEqual(verbose, silent, id + ' 兩種模式結果不同');
                 // 靜默不顯示；驗證模式顯示恰一次，且內容含輸出
-                assert.strictEqual(shown.length, 1, '只有驗證模式應該顯示一次');
+                assert.strictEqual(shown.length, 2, '每次執行都回顯一次（靜默也回顯到對話）');
                 assert.ok(shown[0].indexOf('[exit 0]') >= 0);
             });
         }

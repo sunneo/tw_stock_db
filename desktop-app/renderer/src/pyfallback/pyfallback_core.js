@@ -261,7 +261,7 @@ emit("text", text="%s = %s" % (expr, val))
     // runPlan：不執行、只回傳「這次會走哪條路、會不會顯示終端機」。路徑只有一條（共用 runner），show_terminal 只決定顯示。
     function runPlan(a) {
         const showTerminal = resolveShowTerminal(a);
-        return { path: 'shared_runner', showTerminal, opensTerminal: showTerminal, note: showTerminal ? '同一 runner 執行；結果另外回顯到終端機分頁（驗證模式）' : '同一 runner 執行；靜默（不開終端機）' };
+        return { path: showTerminal ? "terminal_emulator" : "chat_echo", showTerminal, opensTerminal: showTerminal, note: showTerminal ? "在終端機 emulator 內實跑（驗證模式）；結果取自終端機輸出" : "靜默：不開終端機，結果與執行過程回顯在對話中" };
     }
 
     // ===== 支援性檢查（emulator 不支援的 import 明確列出，不假成功）=====
@@ -301,23 +301,23 @@ emit("text", text="%s = %s" % (expr, val))
         return '$ python ' + String(name || 'script') + '  （同一 runner，顯示用）\r\n' + String(r.stdout || '') + (r.stderr ? '\n[stderr]\n' + String(r.stderr) : '') + '\n[exit ' + (r.returncode == null ? '?' : r.returncode) + ']\n';
     }
 
-    // runTemplate：唯一的執行路徑。silent 與驗證模式都走這裡；visible 只決定要不要把 transcript 交給 sink 顯示。
-    // opts：{ runner(script) → Promise<{stdout, stderr, returncode}>, visible: bool, sink(text) }
-    // 回傳的結果物件與 visible 無關（兩種模式必須相同）。
+    // runTemplate：唯一的執行路徑（靜默與終端機驗證都走這裡）。
+    // 2026-12-10 第三次修訂：沒有「不支援」出口。轉換器保證腳本可執行；runner 照常執行，
+    // supportReport 找到的缺口（缺能力）只附在結果的 gaps 欄位當待補清單（當成 bug），不擋執行。
+    // opts：{ runner(script) → Promise<{stdout, stderr, returncode}>, sink(text) → 顯示用（可省略）, mode: "chat" | "terminal" }
+    // 結果物件只取決於 runner 的輸出，與 sink／mode 無關（顯示不影響結果）。
     async function runTemplate(templateId, params, opts) {
         const o = opts || {};
         const built = buildScript(templateId, params);
-        if (!built.ok) return { ok: false, error: '參數不合格：' + built.errors.join('；'), template: String(templateId) };
-        const rep = supportReport(built.script);
-        if (rep.unsupported.length) {
-            return { ok: false, error: 'emulator 不支援（未執行）：' + rep.unsupported.map((u) => u.module + '（' + u.reason + '）').join('；'), template: built.template, unsupported: rep.unsupported };
-        }
-        if (typeof o.runner !== 'function') return { ok: false, error: '沒有 runner', template: built.template };
+        if (!built.ok) return { ok: false, error: "參數不合格：" + built.errors.join("；"), template: String(templateId) };
+        const gaps = supportReport(built.script).unsupported;
+        if (typeof o.runner !== "function") return { ok: false, error: "沒有 runner", template: built.template, gaps };
         let run;
         try { run = await o.runner(built.script); }
-        catch (err) { return { ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: built.template }; }
+        catch (err) { return { ok: false, error: "Python 執行失敗：" + String((err && err.message) || err), template: built.template, gaps }; }
         const res = interpret(run, { template: built.template });
-        if (o.visible && typeof o.sink === "function") await o.sink(transcript(built.template + ".py", run));
+        if (gaps.length) res.gaps = gaps;
+        if (typeof o.sink === "function") await o.sink(transcript(built.template + ".py", run));
         return res;
     }
 

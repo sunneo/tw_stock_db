@@ -27,9 +27,9 @@ t('resolveShowTerminal：布林 true 才要求', () => {
     assert.strictEqual(FP.resolveShowTerminal({ show_terminal: true }), true);
     assert.strictEqual(FP.resolveShowTerminal({ show_terminal: false }), false);
 });
-t('runPlan：預設不開終端機，路徑為共用 runner', () => {
+t('runPlan：預設不開終端機，路徑為對話回顯', () => {
     const p = FP.runPlan({ need: '畫長條圖' });
-    assert.strictEqual(p.opensTerminal, false); assert.strictEqual(p.showTerminal, false); assert.strictEqual(p.path, 'shared_runner');
+    assert.strictEqual(p.opensTerminal, false); assert.strictEqual(p.showTerminal, false); assert.strictEqual(p.path, 'chat_echo');
 });
 t('runPlan：show_terminal=true 才 opensTerminal=true（同一 runner，只多顯示）', () => {
     const p = FP.runPlan({ show_terminal: true });
@@ -71,7 +71,7 @@ t('靜態：show_terminal 在工具 schema 中；未給時 resolveShowTerminal �
 
 t('靜態：只有 _pyFallbackShow（驗證模式顯示）可以碰終端機，且只在 visible 時被呼叫', () => {
     for (const k of ['_createTerminalForAI']) assert.ok(showBlock.indexOf(k) >= 0);
-    assert.ok(/if \(o\.visible && typeof o\.sink === "function"\)/.test(fs.readFileSync(path.join(__dirname, 'pyfallback_core.js'), 'utf8')), 'runTemplate 必須只在 visible 時呼叫 sink');
+    assert.ok(/if \(typeof o\.sink === "function"\)/.test(fs.readFileSync(path.join(__dirname, 'pyfallback_core.js'), 'utf8')), 'runTemplate 在有 sink 時才顯示');
 });
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
