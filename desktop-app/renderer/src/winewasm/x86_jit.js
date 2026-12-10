@@ -899,7 +899,7 @@
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'mov') { storeOp16(ins.dst, () => loadOp16(ins.src)); return; }
-      if (ins.size === 16 || ins.o16) throw new Error('translate: 16-bit operand not translated');
+      if ((ins.size === 16 || ins.o16) && ins.k !== 'movseg') throw new Error('translate: 16-bit operand not translated');   // movseg 自行處理 66 前綴
       switch (ins.k) {
         case 'alu': aluGx(ins); return;
         case 'incdec': incdecGx(ins); return;
@@ -923,17 +923,30 @@
             if (ins.signed) { emit(op.i32_const(24)); emit(op.i32_shl); emit(op.i32_const(24)); emit(op.i32_shr_s); }
           });
           return;
-        case 'movseg':   // mov r/m16, sreg（讀取，暫存器目的地）：gs 選擇子在狀態區 slot 16、fs 在 21；ES／DS／SS 為 0
-          if (ins.to || ins.rm.k !== 'r') throw new Error('translate: unsupported general op movseg (form)');   // 寫入 sreg 與記憶體形式逃脫給直譯器
-          { const sel = ins.seg === 5 ? 16 : ins.seg === 4 ? 21 : -1;
+        case 'movseg': {
+          // 讀取：mov r/m16, sreg（gs 選擇子在狀態區 slot 16、fs 在 21；ES／CS／SS／DS 為 0）；暫存器與記憶體目的地都翻譯
+          if (ins.to) {
+            // 寫入 ES／DS／SS 只是扁平段（直譯器忽略）；暫存器來源沒有副作用，直接省略。
+            if (ins.rm.k === 'r' && ins.seg !== 4 && ins.seg !== 5) return;
+            // 寫入 fs／gs（要查 TLS 表）與記憶體來源留給直譯器
+            throw new Error('translate: unsupported general op movseg (write fs/gs or memory source)');
+          }
+          const sel = ins.seg === 5 ? 16 : ins.seg === 4 ? 21 : -1;
+          const valueFn = () => {
+            if (sel < 0) { emit(op.i32_const(0)); return; }
+            emit(op.i32_const(S + 4 * sel)); emit(op.i32_load(0)); emit(op.i32_const(0xffff)); emit(op.i32_and);
+          };
+          if (ins.rm.k === 'r') {
             storeOp({ k: 'r', r: ins.rm.r }, 32, () => {
               if (ins.o16) { emit(op.local_get(ins.rm.r)); emit(op.i32_const(-65536)); emit(op.i32_and); }   // 66 前綴：保留高 16 位元
-              if (sel < 0) emit(op.i32_const(0));
-              else { emit(op.i32_const(S + 4 * sel)); emit(op.i32_load(0)); emit(op.i32_const(0xffff)); emit(op.i32_and); }
+              valueFn();
               if (ins.o16) emit(op.i32_or);
             });
+          } else {
+            storeOp16(ins.rm, valueFn);   // 記憶體目的地：16 位元寫入（與直譯器的 setUint16 相同）
           }
           return;
+        }
         case 'movx16':   // movzx／movsx r32, r/m16：暫存器來源取低 16 位元；記憶體來源用 16 位元載入
           storeOp({ k: 'r', r: ins.d }, 32, () => {
             if (ins.src.k === 'r') {

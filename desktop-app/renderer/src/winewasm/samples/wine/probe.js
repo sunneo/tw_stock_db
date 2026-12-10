@@ -127,7 +127,7 @@ function runProbe(o) {
     const st2 = (p.cpu && p.cpu.stats) || {};
     const jr = p.cpu ? xj.report(p.cpu) : { escapes: [], failed: [] };
     const top = p.eipHist.slice().sort((x, y) => y[1] - x[1]).slice(0, 10).map((e) => [e[0], e[1], symbolOf(p, e[0])]);
-    console.log("PIDSUM " + JSON.stringify({ pid: p.pid, name: p.name, zombie: p.zombie, eip: p.eip, steps: st2.interp || 0, jitCalls: st2.jitCalls || 0, compiled: st2.compiled || 0, escapes: jr.totalEscHits || 0, failed: (jr.failed || []).length, eipTop: top, samples: p.eipHist.reduce((t, e) => t + e[1], 0), modules: (p.modules || []).map((m) => [m.name || m.path, m.base, m.end]) }));
+    console.log("PIDSUM " + JSON.stringify({ pid: p.pid, name: p.name, zombie: p.zombie, eip: p.eip, steps: st2.interp || 0, jitCalls: st2.jitCalls || 0, compiled: st2.compiled || 0, escapes: jr.totalEscHits || 0, failed: (jr.failed || []).length, eipTop: top, samples: p.eipHist.reduce((t, e) => t + e[1], 0), modules: (p.modules || []).map((m) => [m.name || m.path, m.base, m.end]), fileMaps: (p.fileMaps || []).map((m) => [m.path, m.lo, m.hi, m.off]) }));
   }
   console.log('JITSTAT jit=' + o.jit + ' interp=' + (st.interp || 0) + ' jitCalls=' + (st.jitCalls || 0) + ' compiled=' + (st.compiled || 0) + ' escapes=' + (st.escape || 0) + ' failedCompiles=' + jrep.failed.length + ' interpPerSec=' + summary.interpPerSec + ' secs=' + secs.toFixed(1));
   console.log(JSON.stringify(summary));
