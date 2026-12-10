@@ -50,8 +50,8 @@ function sliceBetween(text, startMarker, endMarker) {
 // python_fallback 的註冊區塊：從註冊名稱到下一個 registerOptional('python_execute'
 const toolBlock = sliceBetween(src, "registerOptional('python_fallback',", "registerOptional('python_execute',");
 // _pyFallbackRun 方法本體：到下一個 _pyBridgeEnabled 方法
-const methodBlock = sliceBetween(src, '    async _pyFallbackRun(a) {', '    async _pyFallbackShow(');
-const showBlock = sliceBetween(src, '    async _pyFallbackShow(', '    _pyBridgeEnabled() {');
+const methodBlock = sliceBetween(src, '    async _pyFallbackRun(a) {', '    _pyFallbackEcho(text) {');
+const showBlock = sliceBetween(src, '    async _pyFallbackTerminalRun(', '    _pyBridgeEnabled() {');
 
 const TERMINAL_CALLS = ['_createTerminalForAI', '_runTerminalCommand', '_ensureBashWasmLoaded', '_resolveTerminalSession', '_getMountedTerminalSessions', '_ensureTerminalFsStore', "registerOptional('terminal_create'"];
 
@@ -69,8 +69,10 @@ t('靜態：show_terminal 在工具 schema 中；未給時 resolveShowTerminal �
     assert.ok(methodBlock.indexOf('FaPyFallback.resolveShowTerminal(a)') >= 0);
 });
 
-t('靜態：只有 _pyFallbackShow（驗證模式顯示）可以碰終端機，且只在 visible 時被呼叫', () => {
-    for (const k of ['_createTerminalForAI']) assert.ok(showBlock.indexOf(k) >= 0);
+t('靜態：只有 _pyFallbackTerminalRun（show_terminal=true 才會走）碰終端機；回顯路徑不碰', () => {
+    assert.ok(showBlock.indexOf('_createTerminalForAI') >= 0);
+    const echoBlock = sliceBetween(src, '    _pyFallbackEcho(text) {', '    async _pyFallbackTerminalRun(');
+    for (const k of TERMINAL_CALLS) assert.ok(echoBlock.indexOf(k) < 0, '回顯路徑含 ' + k);
     assert.ok(/if \(typeof o\.sink === "function"\)/.test(fs.readFileSync(path.join(__dirname, 'pyfallback_core.js'), 'utf8')), 'runTemplate 在有 sink 時才顯示');
 });
 
