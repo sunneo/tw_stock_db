@@ -222,3 +222,18 @@
 **快速規模（-d 16）結果**：static 與 dyn 各 interp／jit／jit-nopp 共 6 組，校驗和全部與 WSL 原生相同。jit 相對 interp 的加速：reduce 約 45×、image 約 38×、fixmm 約 96×、crypto 約 55×、sort 約 18×、strings 約 22×、hash 約 9×、memops 約 2×。interp 整組約 37–49 秒，jit 約 1.5–2.6 秒。
 
 **限制（待辦）**：(1) 完整規模（-d 1）尚未跑；(2) 無指令計數器，只能報牆鐘，不能報指令／秒；(3) strings 的 strcmp 相等次數全為 0，檢查力偏弱，要改成有相等也有不等的分布；(4) 與 WSL 原生比值需在完整規模下記錄。
+
+## x87 超越函數：限制與選項（2026-12-10）
+
+- **預設 `fpuTrans: 'accurate'`**：fsin、fcos、fsincos、fptan、fpatan、f2xm1、fyl2x、fyl2xp1 以 400 位元定點 BigInt 計算，單次捨入到 64 位元有效數，數學上較準確。
+- **與 WSL 原生比對**（`samples/x87/trans_diff.c`，9944 行）：多數結果相同；其餘為末位元差異與 C1／PE 狀態差異。硬體的超越函數不是正確捨入，末位依 CPU 型號而異，因此沒有單一「原生」可完全對齊。
+- **選項 `fpuTrans: 'intel'`（低優先，以後做）**：模擬硬體的截斷 π 範圍縮減（大輸入的 fsin 等），目標是逼近特定 CPU 的輸出。尚未實作。
+- **影響範圍**（i686 glibc／libm，objdump 掃描）：
+  - 不受影響：`sin`、`cos`、`tan`、`sincos`（libm 內沒有 fsin／fcos／fptan／fsincos 指令）。
+  - 會受影響：`exp`（`__ieee754_exp` 經 f2xm1）、`log`（`__ieee754_log` 經 fyl2x）、`atan`（經 fpatan），以及 `pow`、`exp2`、`log2`、`log10`、`log1p`、`expm1`、`asinh`、`acosh`、`atanh` 的 finite 變體。
+  - 因此程式呼叫這些函數時，末位可能與原生 CPU 不同。這是已知限制，不是 bug。
+
+## BCD（fbld／fbstp）
+
+- 已實作，與原生逐位元組相同（`samples/x87/bcd_diff.c`，73 行，直譯與 JIT）。
+- 涵蓋：正負與負零的 fbld；四種 RC 的 fbstp；超出 18 位數與不定值的 IE；PE 與 C1 旗標。

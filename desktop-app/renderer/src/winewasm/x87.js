@@ -592,6 +592,23 @@
     throw new Error('x87: unknown transcendental ' + name);
   }
 
+  // ---------- BCD（fbld／fbstp）：10 位元組、18 位數字，每位元組兩位數（低位在低半位元組），byte9 bit7 為符號 ----------
+  function bcdLoad(dv, o) {   // 回傳 BigInt（有號）
+    let v = 0n;
+    for (let i = 8; i >= 0; i--) { const b = dv.getUint8(o + i); v = v * 100n + BigInt((b >> 4) & 0xf) * 10n + BigInt(b & 0xf); }
+    return (dv.getUint8(o + 9) & 0x80) ? -v : v;
+  }
+  function bcdStore(dv, o, v) {   // v 為整數 BigInt，|v| < 1e18；符號位元由呼叫端設定
+    let a = v < 0n ? -v : v;
+    for (let i = 0; i < 9; i++) {
+      const lo = Number(a % 10n); a /= 10n;
+      const hi = Number(a % 10n); a /= 10n;
+      dv.setUint8(o + i, (hi << 4) | lo);
+    }
+    dv.setUint8(o + 9, 0);
+  }
+  const BCD_INDEFINITE = [0, 0, 0, 0, 0, 0, 0, 0xc0, 0xff, 0xff];   // fbstp 的不定值
+
   function execX87(cpu, ins, next, mkSig, mkIll) {
     const f = cpu.fpu || (cpu.fpu = newState());
     const S = cpu.S, dv = cpu.dv;
@@ -693,6 +710,24 @@
             case 1: { wrInt(toIntStore(16, true), 2); pop(f); break; }
             case 2: { wrInt(toIntStore(16, false), 2); break; }
             case 3: { wrInt(toIntStore(16, false), 2); pop(f); break; }
+            case 4: { const o = rdRd(10); const v = bcdLoad(dv, o); push(f, v === 0n && (dv.getUint8(o + 9) & 0x80) ? ZERO80(true) : fromBigInt(v)); break; }   // fbld
+            case 6: {   // fbstp：依 RC 捨入到整數；超出 18 位數或非有限值 → IE，寫不定值；彈出
+              const x = getST(f, 0), o = wrRd(10);
+              const v = x.k === 'f' ? roundToInt(x, rcOf(f.cw)) : null;
+              if (v === null || (v < 0n ? -v : v) >= 1000000000000000000n) {
+                raise(f, { ie: true });
+                for (let k = 0; k < 10; k++) dv.setUint8(o + k, BCD_INDEFINITE[k]);
+              } else {
+                // 旗標：捨入損失位元 → PE；捨入後的量值大於截斷值 → C1
+                const inexact = x.e < 0 && (x.sig & ((1n << BigInt(-x.e)) - 1n)) !== 0n;
+                const trunc = x.e >= 0 ? (x.sig << BigInt(x.e)) : (x.sig >> BigInt(-x.e));
+                const mag = v < 0n ? -v : v;
+                raise(f, { pe: inexact, up: mag > trunc });
+                bcdStore(dv, o, v);
+                dv.setUint8(o + 9, x.neg ? 0x80 : 0);
+              }
+              pop(f); break;
+            }
             case 5: push(f, fromBigInt(rdInt(8))); break;
             case 7: { wrInt(toIntStore(64, false), 8); pop(f); break; }
             default: return unsup();
