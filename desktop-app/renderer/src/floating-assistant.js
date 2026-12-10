@@ -1452,7 +1452,7 @@ const FA_TASK_EXPECT = [
     { domain: 'image', ask: /(畫|繪製|生成|產生|做一張|做個|製作).{0,12}(圖|插畫|海報|圖片|流程圖|示意圖|logo)|generate|draw/i, not: /(解讀|描述|看看|看一下|分析|比較|辨識|讀圖|說明這張)/, tools: ['generate_image', 'render_drawing', 'render_uml_diagram'] },
     { domain: 'music', ask: /(作曲|編曲|寫.{0,6}(歌|曲|旋律)|做.{0,6}(音樂|配樂|歌)|拆軌|轉.{0,4}midi|compose|soundtrack)/i, not: /(播放|聽聽|只要播)/, tools: ['midi_compose', 'midi_compose_tree', 'midi_song_jsonl', 'audio_to_midi', 'soundtrack_make', 'music_topic', 'midi_to_mp3'] },
     { domain: 'coding', ask: /(寫|新增|實作|修(正|改|掉)?|優化|轉換|重構).{0,14}(程式|函式|function|bug|code|類別|class|腳本)/i, not: /(解釋|說明|讀懂|分析|review|評論)/i, tools: ['write_code', 'fix_code', 'optimize_code', 'convert_code', 'merge_patch', 'uml_to_code', 'fap_apply_patch', 'fap_write_file', 'attachment_apply_patch'] },
-    { domain: 'editors', ask: /(剪|切|裁|合併|加字幕|燒字幕|配音|轉場|轉成.{0,6}(3d|3D))/, not: /(教我|怎麼|如何|說明)/, tools: ['video_cut_range', 'video_cut_clip', 'video_cut_line', 'video_split', 'video_add_media', 'video_tts_dub', 'video_set_transition', 'video_transcribe', 'video_set_line', 'video_shift_lines', 'image_to_3d', 'edit_svg_open', 'edit_picture_open', 'edit_3d_open', 'edit_video_open'] },
+    { domain: 'editors', ask: /(剪|切|裁|合併|加字幕|燒字幕|配音|轉場|轉成.{0,6}(3d|3D))/, not: /(教我|怎麼|如何|說明)/, tools: ['video_cut_range', 'video_cut_clip', 'video_cut_line', 'video_split', 'video_add_media', 'video_tts_dub', 'video_set_transition', 'video_transcribe', 'video_set_line', 'video_shift_lines', 'image_to_3d', 'edit_svg_open', 'edit_picture_open', 'edit_3d_open', 'edit_video_open', 'burn_subtitles'] },
 ];
 // 簡報的輸出狀態機：最終產物＝播放器（有 visual）。目前狀態依這次的呼叫紀錄推斷，下一步寫成「要呼叫哪個工具、帶什麼」
 function faDeckContract() {
@@ -82015,6 +82015,13 @@ FA_TASK_TOOL_HINTS.push({
     neg: /(怎麼|如何|為什麼|為何|是什麼|能不能|可不可以|可以嗎|有沒有|支援|設定|教我|說明)|語音(轉文字|辨識|輸入|轉錄)|轉(成)?逐字稿|(辨識|轉錄|聽寫)/i,
     tools: ['text_to_speech'],
     note: '【這個需求有專用工具：text_to_speech】使用者要把文字念成語音，直接呼叫 text_to_speech，不要說「沒有語音工具」或「建議用瀏覽器／其他服務」。text 就是使用者要念的那段字，一個字都不要改、不要翻譯、不要加標點或改大小寫；voice 留空（依文字語言自動選）；使用者指定了聲音才填。它是工具，不是 skill，不用去找 SKILL.md。',
+});
+FA_TASK_TOOL_HINTS.push({
+    id: 'burn_subtitles',
+    re: /(燒錄?|燒進|燒入|壓進|壓入|嵌入|內嵌|硬)\s*字幕|字幕[^，。\n]{0,6}(燒|壓|嵌)[^，。\n]{0,6}(進|入|到|在)?[^，。\n]{0,4}(影片|視頻|mp4|畫面)|(加|疊|貼)[^，。\n]{0,3}字幕[^，。\n]{0,8}(到|在|進|上)[^，。\n]{0,6}(影片|視頻|mp4|畫面)|burn[- ]?(in)?\s*(the\s*)?sub(title)?s?|hard[- ]?sub/i,
+    neg: /(下載|抓取|取得)[^，。\n]{0,6}字幕|字幕(翻譯|校對|轉成?文字)/i,
+    tools: ['burn_subtitles', 'transcribe_media', 'list_uploaded_files'],
+    note: '【這個需求有專用工具：burn_subtitles】使用者要把字幕「燒進影片」（硬字幕、燒錄字幕、內嵌字幕）。直接呼叫 burn_subtitles({video, subtitle})：video 填 file_id 或檔名（沒指定就用最近上傳的影片）；subtitle 填 .srt 字幕檔的 file_id，使用者沒有字幕檔就留空，工具會先自動轉逐字稿再燒（預設中文，英文影片加 language:"en"）。成品是一支新的 MP4（video_file_id），音訊保留，原檔不動；全程在瀏覽器內完成，第一次會下載語音辨識模型，要等結果回來才能說做好了。不要說「沒有燒錄字幕的工具」或叫使用者改用其他軟體；使用者想自己手動剪輯時，才提 /edit-video 編輯器裡的「🔥 燒錄字幕」按鈕。',
 });
 FA_TASK_TOOL_HINTS.push({
     id: 'merge_pdfs',
