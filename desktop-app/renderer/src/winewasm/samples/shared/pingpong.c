@@ -10,6 +10,12 @@ static int sc(int n, int a, int b, int c) {
   return r;
 }
 
+static int sc4(int n, int a, int b, int c, int d) {   /* 需要第四個參數（esi）的系統呼叫 */
+  int r;
+  __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c), "S"(d) : "memory");
+  return r;
+}
+
 static unsigned g_pgoff;   /* mmap2 的第六個參數（ebp）：用全域變數傳入，避免佔用 ebp 以外的暫存器 */
 static int mmap2(unsigned addr, unsigned len, unsigned prot, unsigned flags, int fd) {
   int r;
@@ -38,7 +44,7 @@ void _start_c(void) {
     p[0] = p[0] + 1;
     p[1] = 1;
   }
-  sc(114, pid, 0, 0);   /* wait4(pid, NULL, 0, NULL) */
+  sc4(114, pid, 0, 0, 0);   /* wait4(pid, NULL, 0, NULL)：esi＝rusage＝NULL（sc 不設定 esi，核心會寫入隨機位址） */
   char buf[32] = "counter=";
   int v = p[0], k = 0, digits[12];
   do { digits[k++] = v % 10; v /= 10; } while (v > 0);
