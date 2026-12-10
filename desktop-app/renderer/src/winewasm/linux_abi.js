@@ -79,6 +79,7 @@
   const ET_DYN_BASE = 0x10000;
   const MAX_FILE = 64 << 20;       // 單一檔案的上限（超過回 -EFBIG）
   const DEFAULT_CHUNK = 200000;    // 每個切片的燃料（超過就回來檢查停止與次數上限）
+  const UNIT_MS = 1e-6;            // 虛擬時鐘：一個指令單位＝1 奈秒（毫秒為單位）。wineserver 的 16 毫秒計時器因此約每 1600 萬單位才觸發一次
   const DEFAULT_MAX_INSTR = 2000000000;
   const NO_FS = { read: () => null, write: null, exists: () => false };
 
@@ -230,7 +231,7 @@
     let umaskVal = 0o22;
     const clock = opts.clock || (() => Date.now());
     const mmapCap = opts.mmapCap || MMAP_CAP;
-    const vt = opts.vt || { ms: 0 };   // 虛擬時間：同一組行程共用（子行程看到的時鐘與父行程相同）
+    const vt = opts.vt || { ms: 0, units: 0 };   // 虛擬時間：同一組行程共用（子行程看到的時鐘與父行程相同）。units：已執行的指令單位（見 UNIT_MS）
     const host = opts.host || null;    // 行程主機（runProgram）：fork、wait 需要行程表時才有；沒有＝單一行程（舊介面）
     const PID = opts.pid || 4242, PPID = opts.ppid || 1;
     // stdin 的讀取位置在同一組行程之間共用（與 Linux 相同：它們共用同一個開啟的描述）
@@ -243,7 +244,9 @@
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
     };
-    const now = () => clock() + state.sleptMs;
+    // 時鐘（毫秒）：預設為虛擬時鐘＝已執行的指令單位×UNIT_MS＋睡眠偏移，與真實時間無關（決定性、單調）；
+    // 有 opts.clock（測試注入）時沿用注入的時鐘。clock_gettime 與 deadline 都用這個 now()。
+    const now = () => (opts.clock ? clock() : vt.units * UNIT_MS) + state.sleptMs;
     // 虛擬時間的偏移量存在 vt（同一組行程共用）；idle：行程內所有執行緒都在等待（由主機排程）
     Object.defineProperty(state, 'sleptMs', { get: () => vt.ms, set: (v) => { vt.ms = v; }, enumerable: true, configurable: true });
     state.idle = false;
@@ -1249,12 +1252,15 @@
     // 目前執行緒阻塞或結束後，切到下一個可執行的；沒有就先讓計時器（虛擬時間）走到期，再展開最早的定時等待；都沒有就是死結
     const blockSwitch = (cpu) => {
       let i = pickNext();
+      // 多行程（有主機排程）：本行程沒有可執行的執行緒就交給主機。虛擬時間只由主機在「全系統都沒有可執行的」時推進，
+      // 不能在這裡推進——否則一個行程的睡眠會把其他行程的時鐘一起往前拉（時序錯亂）。
+      if (i < 0 && host) { state.idle = true; return X.HALT; }
       if (i < 0 && state.alarm !== null) {
         state.sleptMs += Math.max(0, state.alarm.deadline - now());
         checkTimers();
         i = pickNext();
       }
-      if (i < 0) {   // I/O 等待的 deadline（poll、ppoll 的 timeout）：讓虛擬時間走到最早的一個
+      if (i < 0) {   // I/O 等待的 deadline（poll、ppoll 的 timeout）：讓虛擬時間走到最早的一個（單行程）
         let best = null;
         for (const t of state.threads) if (t.status === 'io' && t.ioDeadline !== null && (best === null || t.ioDeadline < best)) best = t.ioDeadline;
         if (best !== null) { state.sleptMs += Math.max(0, best - now()); i = pickNext(); }
@@ -1943,19 +1949,25 @@
           ret = 0;
           break;
         }
-        case SYS.nanosleep: {   // 不真的睡：記錄時間，虛擬時鐘前進
-          const v = guestView(cpu, a1 >>> 0, 8);
-          if (!v) { ret = -E.FAULT; break; }
-          const d = new DataView(v.buffer, v.byteOffset, 8);
-          const ms = d.getUint32(0, true) * 1000 + d.getUint32(4, true) / 1e6;
-          if (state.alarm !== null && state.alarm.deadline <= now() + ms) {   // 計時器先到：虛擬時間走到計時器，信號打斷 nanosleep
-            state.sleptMs += Math.max(0, state.alarm.deadline - now());
-            checkTimers();
-            ret = -E.INTR; break;
+        case SYS.nanosleep: {   // 阻塞到虛擬時間的 deadline（與 epoll_wait 相同機制）：其他行程照常執行，醒來時重跑系統呼叫
+          const t = curThread();
+          const resumed = t.ioWait && t.ioWait.nr === cpu.S[0];
+          let end = resumed ? t.nanoEnd : null;
+          if (!resumed) {
+            const v = guestView(cpu, a1 >>> 0, 8);
+            if (!v) { ret = -E.FAULT; break; }
+            const d = new DataView(v.buffer, v.byteOffset, 8);
+            const ms = d.getUint32(0, true) * 1000 + d.getUint32(4, true) / 1e6;
+            end = now() + ms;
+            t.nanoEnd = end;
+            state.sleeps.push(ms);
           }
-          state.sleeps.push(ms);
-          state.sleptMs += ms;
-          ret = 0;
+          if (state.alarm !== null && state.alarm.deadline <= now()) {   // 計時器已到：信號打斷 nanosleep
+            checkTimers(); t.nanoEnd = null; ret = -E.INTR; break;
+          }
+          if (now() >= end) { t.nanoEnd = null; ret = 0; break; }
+          const stop = state.alarm !== null ? Math.min(end, state.alarm.deadline) : end;   // 計時器可能比睡眠先到：在它到期時醒來
+          ret = blockFor(() => false, stop);
           break;
         }
         case SYS.uname: {
@@ -2484,7 +2496,7 @@
       jitFactory: useJit ? jitModule().makeFactory() : null,
     };
     // 行程表（G3-4）：每個行程有自己的 CPU（記憶體）與 abi 狀態；虛擬時間、stdin、AF_UNIX 名稱登錄表在它們之間共用。
-    const vt = { ms: 0 };
+    const vt = { ms: 0, units: 0 };
     const sharedIn = { data: toBytes(opts.stdin), pos: 0 };
     const unixNames = new Map();
     const fileLocks = new Map();
@@ -2648,6 +2660,9 @@
         }
         if (lastRun !== q) { if (lastRun && lastRun.abi && lastRun.cpu && lastWrote) lastRun.abi.syncOut(lastRun.cpu); q.abi.syncIn(q.cpu); lastRun = q; }
         const r = q.cpu.runSlice(q.eip, chunk);
+        // 虛擬時鐘前進：本片實際執行的指令單位（燃料用掉的部分；阻塞的片幾乎不耗燃料）
+        { const left = q.cpu.S[14] | 0; vt.units += Math.max(0, chunk - Math.max(0, left)); }
+        if (!q.zombie) q.abi.tick();   // 計時器（alarm）在虛擬時間到期時投遞（其他行程執行中也要照常到期）
         lastWrote = true;   // 每個執行過的片都可能寫過共享區（阻塞的 int 0x80 之前的指令也會執行）：切離時一律寫回
         // 每個行程的 eip 取樣（每切片記一次）：供探針找熱點
         { const ek = (q.cpu.lastEip >>> 0).toString(16); if (!q.eipHist) q.eipHist = new Map(); q.eipHist.set(ek, (q.eipHist.get(ek) || 0) + 1); }
