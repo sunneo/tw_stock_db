@@ -329,3 +329,20 @@ L0 現況：**三個模板覆蓋 5 個領域**（file_analysis、research、imag
 4. **晉升機制未定**：存放位置（模板庫／設計出來的工具／skill）與 N 次通過門檻都未決定，需要使用者或 leader 決定。
 5. **`ai_evaluate` 沒有實際路線**：沒有既有路線的缺口，目前只能由 AI 回 `route:"none"`；能力邊界要靠之後補模板或補路線。
 6. 既有 22 個領域模板（10.2 計畫項）仍未做，與 gap-fill 並行。
+
+### 11.6 宿主接線、晉升與實跑（2026-12-10 第二輪，v710 發版後）
+- **觸發**（L0 限定）：`_pyFallbackRun` 讀 `need` 文字，提到 UNSUPPORTED 或有既有路線的模組（numpy／requests／PIL…）時，走 `_pyFallbackFillGlue`：`planGapFill` → `buildGluePrompt` → `_umlModel().gen` → `parseGlueReply`。驗證通過才以 `runTemplate({glue})` 執行；失敗就照舊執行，結果附 `glue_note` 與缺口。`fill_gaps:false` 可關閉。
+- **注意**：模板本身目前沒有缺口（基底模板只用標準函式庫）。所以觸發來源是「需求提到的模組」，而不是模板內部。模板有缺口的情況要等模板庫擴充後才會出現。
+- **晉升**：同一模板＋同一段銜接（以 prop.id＋程式碼雜湊區分）每成功一次計數（`advancedSettings.pyfbGlueStats`）。成功 **N=3** 次才 `makeProposal` → 存入 `advancedSettings.pyfbTemplates`，並用既有的 `_designedRegister` 登記成「設計出來的工具」**草稿**（`draft:true, enabled:false, fromSkill:'python_fallback'`）。使用者在面板啟用＝同意；未啟用前 `python_fallback` 拒絕執行該模板。
+- **晉升模板的執行入口**：設計出來的工具的處理程式只能呼叫 `helpers.pyfallback`（`_executeCustomTool` 的 helpers 新增的唯一入口；其他工具不開放）。執行時依 `pyfbTemplates` 還原「基底模板＋已驗證的銜接段」（`fromJsonl` 再驗一次）。
+- **驗證（實跑）**：
+  - pyodide_package 路線：在 Pyodide v0.26.4（CDN，瀏覽器內）實跑 numpy 銜接腳本，輸出 `numpy sum=3`、`2+3 = 5` 的 blocks；`loadPackagesFromImports` 單獨跑也能自動載入 numpy（FA 的隔離 Worker 在 floating-assistant.js 約 157580 行就是這樣做的）。
+  - browser_control 路線：**未實跑**（需要 pybridge 與 host 的瀏覽器控制）。只有 selenium_shim_test.py 的替身 bridge 測試（8 項）覆蓋 fa_bridge.tool 路由。
+- **測試**：core 32、parity 11、silent 16（新增 6 項靜態接線檢查）、selenium shim OK。`node --check` 通過。
+
+### 11.7 更新後的缺口清單
+1. 晉升模板的「啟用」只能在「設計出來的工具」面板做；沒有 python_fallback 的 schema 列舉（`template` enum 不含晉升 id，只有設計出來的工具的 handler 能用）。
+2. browser_control 路線沒有端到端驗證（見 11.6）。
+3. `ai_evaluate` 缺口沒有實際路線：只能由 AI 回 `route:"none"`。
+4. 觸發只看需求文字，還沒有「模板本身有缺口」的來源（需要模板庫擴充）。
+5. N=3 與存放位置是本輪的預設值，尚未經使用者確認；沒有可以刪除晉升模板的 UI。

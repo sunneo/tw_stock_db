@@ -76,5 +76,33 @@ t('靜態：只有 _pyFallbackTerminalRun（show_terminal=true 才會走）碰�
     assert.ok(/if \(typeof o\.sink === "function"\)/.test(fs.readFileSync(path.join(__dirname, 'pyfallback_core.js'), 'utf8')), 'runTemplate 在有 sink 時才顯示');
 });
 
+// ---- 3. 補缺口宿主接線與晉升（靜態：確認接線存在，行為由 pyfallback_core.test.js 覆蓋）----
+const fillBlock = sliceBetween(src, '    _pyFallbackKnown(id) {', '    _pyFallbackHash(s) {');
+t('補缺口：晉升模板未啟用（對應的設計出來的工具沒啟用）時拒絕執行', () => {
+    assert.ok(methodBlock.indexOf('尚未啟用') >= 0);
+    assert.ok(fillBlock.indexOf('!!(tool && tool.enabled)') >= 0);
+});
+t('補缺口：AI 銜接段沒通過驗證就照舊執行（只有 fill.ok 才帶 glue）', () => {
+    assert.ok(methodBlock.indexOf('if (fill.ok) glue = fill.glue; else glueNote = fill.note;') >= 0);
+});
+t('補缺口：只有 glue 執行成功且沒有剩下缺口才計數', () => {
+    assert.ok(methodBlock.indexOf('res.ok && !(res.gaps && res.gaps.length)') >= 0);
+});
+t('晉升：成功 N=3 次才提議；提議登記成草稿（draft:true、enabled:false），需使用者啟用', () => {
+    const cnt = sliceBetween(src, '    _pyFallbackCountSuccess(templateId, glue) {', '    _pyFallbackPropose(prop, key, N) {');
+    assert.ok(cnt.indexOf('const N = 3;') >= 0 && cnt.indexOf('e.count >= N') >= 0);
+    const prop = sliceBetween(src, '    _pyFallbackPropose(prop, key, N) {', '    _pyFallbackHash(s) {');
+    assert.ok(prop.indexOf('draft: true, enabled: false') >= 0);
+    assert.ok(prop.indexOf("fromSkill: 'python_fallback'") >= 0);
+});
+t('晉升：設計出來的工具的處理程式只能呼叫 helpers.pyfallback（唯一入口）', () => {
+    assert.ok(src.indexOf('pyfallback: (pa) => this._pyFallbackRun(pa)') >= 0);
+    assert.ok(src.indexOf("helpers.pyfallback({ template:") >= 0);
+});
+t('設定：pyfbTemplates／pyfbGlueStats 有預設值，並在 normalize 中保留', () => {
+    assert.ok(src.indexOf('pyfbTemplates: [], //') >= 0 && src.indexOf('pyfbGlueStats: {}, //') >= 0);
+    assert.ok(src.indexOf('            pyfbTemplates,\n            pyfbGlueStats,') >= 0);
+});
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exitCode = 1;
