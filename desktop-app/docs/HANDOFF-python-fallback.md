@@ -1,0 +1,84 @@
+# HANDOFF：Python 備援 handler（倒數第二個 handler，冷啟動接手用）
+
+更新：2026-12-10（worker 收尾時寫入）。設計主文件：[`DESIGN.python-fallback-handler.md`](DESIGN.python-fallback-handler.md)。
+
+## 1. 開場提示（給接手的 worker）
+
+- ROLE: worker
+- LEADER: local_337eeb55-a831-4a49-8048-957fb5255f3a
+- 先讀 `docs/HARNESS.md`、`docs/HANDOFF.md` 開頭，再讀本檔與設計主文件。
+- 不 push、不發版（發版由 leader 做）。只 commit，且用明確路徑：`git commit --author="IceCold Sunneo <sunneo@users.noreply.github.com>" -m "…" -- <檔案>`，不用 `git add -A`／`commit -a`。
+- 回覆與文件一律繁體中文。
+- 不碰 Wine 那條線（`docs/HANDOFF-wasm-wine.md`、`renderer/src/winewasm`）。
+
+## 2. 概覽
+
+目標：讓既有的 Python 路徑成為「所有現有工具都處理不了時的倒數第二個 handler」（最後一個是照實說做不到）。
+
+使用者原話（逐字）在設計主文件「使用者原話」段。重點：
+- 必須透過 **code template**（模型只選模板、填欄位，不自由寫整份程式）。
+- 最終輸出要能接 **viewer/widget**，並可穿插 svg、image、video、widget。
+- 重複使用的腳本可記錄到「AI > 設計出來的工具」或 skill。
+
+### 目前狀態
+
+| 項目 | 狀態 | 證據 |
+|---|---|---|
+| 盤點與設計文件 | 完成 | commit `41e850e16`，`docs/DESIGN.python-fallback-handler.md` |
+| 核心純函式（模板、參數驗證、建腳本、解析 blocks） | 完成 | `renderer/src/pyfallback/pyfallback_core.js` |
+| 核心單元測試 | 25/25 通過 | `node renderer/src/pyfallback/pyfallback_core.test.js` |
+| 生成的 Python 實跑 | 3 個模板都跑通；輸出往返解析正確 | 本機 Python 3.13：`python -I <腳本>`，stdout 含 `<<FA_BLOCKS>>…<<END_FA_BLOCKS>>`，經 `interpret` 得到 `ok:true` 與正確 blocks |
+| FA 接線（L0） | 完成：`PYFB` 區塊、工具 `python_fallback`、方法 `_pyFallbackRun` | `renderer/src/floating-assistant.js` 3 個純新增 hunk；`node --check` 通過；嵌入區塊在瀏覽器式 context 中可載入 |
+| 嵌入閉包檢查 | 通過（51 個 FA_*_SRC） | `node scripts/embed-code-ui.js` 輸出 |
+| commit | `8f1c8e71c`（L0）、`41e850e16`（設計） | `git log --oneline -3` |
+
+L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存檔詢問。**未在真瀏覽器或真桌面版中端到端執行過 `python_fallback`**（只驗證了核心與腳本本身）。
+
+## 3. 待辦（依序）
+
+1. **L1 自動觸發**：插入點 A＝`_noToolClaimNudge` 的呼叫點（`renderer/src/floating-assistant.js` 約 174690、174989）。條件：`capNudge` 為空、模型確實宣稱做不到（`FaCapReflect.claimsNoTool`）、`FaRoute.classify` 為 `program`。觸發後呼叫 `_pyFallbackRun`，成功就把 blocks 交回對話；失敗才說做不到並附原因。
+2. **L1 工具可見性**：`python_fallback` 是 `registerOptional`，會被領域閘門擋住。先查 `_domainGatedToolNames` 的用法（約 120384 的 `registerOptional` 定義），決定掛到哪個領域才看得見。
+3. **L1 blocks 穿插顯示**：至少 text、table、svg、image。先確認 `_deliverToolResultFile`（約 121845 附近）對 svg／image 的支援（未驗證）。table 可參考 DESIGN.data-viewers.md 的表格檢視器。
+4. **L1 桌面版路線**：用 `run_command` 執行 python（需要桌面版環境；路徑見 `renderer/bootstrap.js` 的 `run_command` 改寫）。
+5. **L1 存檔詢問**：成功後問使用者要不要存。skill 優先（`skill_create` 的 scripts/）；「設計出來的工具」要 JS 版模板（`register_designed_tool` 的 handler 是 JavaScript，不能直接放 Python）。
+6. **L1 測試**：上限與截斷（核心已有）、非法 kind（已有）、逾時看門狗（HARNESS 防護 12）、關閉開關 `pythonFallback:'off'` 的行為（未測）。
+7. **L2**：更多模板（JSON 轉換、字串、日期）；模板歸納（對應 `DESIGN.fn-template.md`，目前只是設計）；video／widget viewer；量測成功率與耗時，寫進文件，未量寫「未量」。
+
+## 4. 工作方式
+
+- 有進度就 commit，commit 前跑 `node renderer/src/pyfallback/pyfallback_core.test.js`。
+- 改了 `renderer/src/` 之後不用跑 build，leader 會發版。若改了 `renderer/src/pyfallback/pyfallback_core.js`，**必須重新執行** `node scripts/embed-code-ui.js` 讓 FA 內嵌區塊同步（它會寫進 `renderer/src/floating-assistant.js`）。
+- 每個主張附證據：行號、指令輸出、測試名。未驗證要寫未驗證。
+- 進度回報：結果在前（commit hash、驗證了什麼、還缺什麼），結尾一行 `WALLS:`。
+
+## 5. 使用者原話（2026-12-10，逐字）
+
+> 我們應該也有python emulator, api bridge,
+> 我要讓python emulator成為所有現有tool無法處理時的倒數第二個handler
+> 他必須是透過code template
+>
+> 而如果最終輸出可以找到對應格式的viewer，應在code template最後一環接上 viewers/widgets
+> 讓最終輸出也要可以接受穿插svg/image,video/widgets
+>
+> 如果使用者想要重複使用，產生的scripts可以被記錄到 "AI > 設計出來的工具" 或 skills
+
+## 6. 交接程序
+
+1. 讀本檔、設計主文件、`git log --oneline -5`。
+2. 跑 `node renderer/src/pyfallback/pyfallback_core.test.js`，應為 25 passed。
+3. 從待辦 1 開始；每完成一段就 commit，結尾附 `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`。
+4. context 到門檻（50%）時寫交接、commit，SendMessage 給 leader「HANDOFF READY」。
+
+## 7. 陷阱與捷徑
+
+- **`floating-assistant.js` 含超長行，`grep` 會倒出大量內容，且常被判成二進位。** 一律用 `grep -a -n -o -E '.{0,80}關鍵字.{0,80}' <檔> | head -20 | cut -c1-240`，或用 Grep 工具的 `-o`。`git diff` 也要 `-U0`。
+- **`node scripts/embed-code-ui.js` 會重寫整個 FA，也會寫出其他區塊。** 執行後先看 `git diff --stat` 與 `git diff -U0 renderer/src/floating-assistant.js | grep '^@@'`：應該只有自己的 hunk，而且是純新增（`grep '^-'` 不得有內容）。本次執行時只有我的 3 個 hunk 出現。
+- **別的 session 正在改 `renderer/video-report/build_report.py`、`renderer/video-report/pipeline.js`。** 執行 embed 後它們也出現在 `git status`，不是我改的，不要還原、不要提交。提交只用明確路徑。
+- **`Edit` 前要先 `Read` 那個範圍。** 本次 `Read` 的 `offset/limit` 單行即可。
+- **`mcp__ccd_turn__update_plan` 必須帶 `scope`**（`first_task`／`continuation`／`new_task`），否則被拒。
+- **`python` 可用**（Python 3.13.14，`python -I` 可跑）。`which python` 會指到 WindowsApps，不要被誤導。
+- **`embed` 的寫法**：新模組的區塊要在 FA 裡先有 `/* X-BEGIN */ /* X-END */` 標記，`embed-code-ui.js` 才會替換；標記不存在會直接丟錯（不會默默略過）。
+- **`_runPyodideIsolated` 回傳欄位**：`stdout`、`stderr`、`returncode`、`files`（見 `python_execute` 的 isolated 分支）。
+- **FA 中 `registerOptional` 的 `this` 綁定**：與既有工具相同，用 `async function (rawArgs)` 寫法，不要改成箭頭函式。
+- **Pyodide 的 stdout 是 UTF-8，但 Windows 主控台是 cp950。** 腳本輸出用 `json.dumps(..., ensure_ascii=True)`，避免中文被主控台亂碼（已改）。
+- **不要把使用者文字拼進 Python 原始碼。** 參數一律 base64(JSON)；核心測試「參數不進原始碼」守住這點。
