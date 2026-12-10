@@ -115,17 +115,20 @@
     };
     const body = () => {
       let b = u8();
-      let pfx = false, rep = null, o16 = false;
+      let pfx = false, rep = null, o16 = false, csP = false;
       for (;;) {
         if (b === 0x66) { pfx = true; o16 = true; b = u8(); continue; }     // 66：16 位元運算元（只有下面允許的指令）
-        if (b === 0x2e) { pfx = true; b = u8(); continue; }                  // 2E（CS，忽略）
+        if (b === 0x2e) { csP = true; b = u8(); continue; }                  // 2E（CS 覆寫）：只接受讀取記憶體的形式（見下）
         if (b === 0x65) { gsSeg = true; b = u8(); continue; }                // GS 段覆寫
         if (b === 0x64) { fsSeg = true; b = u8(); continue; }                // FS 段覆寫（G4：Wine 的 TEB）
+        if (b === 0x9b) { const nx = dv.getUint8(p); if (nx >= 0xd8 && nx <= 0xdf) { b = u8(); continue; } return { op: 'nop' }; }   // fwait（9B）：沒有待處理的 x87 例外，忽略；接 x87 時只跳過 9B
         if (b === 0xf0) { b = u8(); continue; }                              // lock：只有一個執行緒，忽略
         if (b === 0x26 || b === 0x36 || b === 0x3e) { b = u8(); continue; }  // ES、SS、DS（扁平，忽略；3E 也當 notrack）
         if (b === 0xf3 || b === 0xf2) { rep = b === 0xf3 ? 'rep' : 'repne'; b = u8(); continue; }
         break;
       }
+      // CS 覆寫：扁平模型下 CS 基底為 0，讀取記憶體照常；寫入 CS 段在使用者模式會 #GP（原生已驗證），所以只接受讀取形式，其餘丟錯
+      if (csP && !(b === 0x8a || b === 0x8b || b === 0x8d || b === 0x84 || b === 0x85 || (b < 0x40 && ((b & 7) === 2 || (b & 7) === 3)))) unsupported(b);
       if (b === 0x90 && !gsSeg) return { op: 'nop' };
       // x87 浮點（D8..DF）：記憶體或 ST(i) 形式，語意在 x87.js
       if (b >= 0xd8 && b <= 0xdf && !pfx && rep === null) { const mo = modrm(32); return { op: 'x87', b, reg: mo.reg, mem: mo.mod === 3 ? null : mo.rm, sti: mo.rmRaw }; }
@@ -133,7 +136,8 @@
       // 66 只允許在「16 位元有意義」的通用形式上（ALU、mov、test、xchg、inc／dec、not／neg 與其立即數形式）
       const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
         || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99 || b === 0x8c || b === 0x8e   // 8C／8E：mov r16 ↔ 段暫存器（66 前綴）
-        || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf);
+        || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf)
+        || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b;   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
       if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
         const size = (b & 1) ? (o16 ? 16 : 32) : 8;
@@ -179,14 +183,16 @@
       if (b === 0x68) return { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
       if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
       if (b >= 0xa0 && b <= 0xa3) {   // mov al／eax ↔ [disp32]（絕對位址）
-        const size = (b & 1) ? 32 : 8;
+        const size = (b & 1) ? (o16 ? 16 : 32) : 8;
         const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32(), gs: gsSeg, fs: fsSeg };
         const reg = size === 8 ? { k: 'r8', r: 0 } : { k: 'r', r: 0 };
         return b < 0xa2 ? { op: 'gx', k: 'mov', size, dst: reg, src: m } : { op: 'gx', k: 'mov', size, dst: m, src: reg };
       }
       if (b >= 0xb0 && b <= 0xb7) return { op: 'gx', k: 'mov', size: 8, dst: { k: 'r8', r: b - 0xb0 }, src: { k: 'i', v: u8() } };
       if (b === 0xa8) return { op: 'gx', k: 'alu', alu: 'test', size: 8, dst: { k: 'r8', r: 0 }, src: { k: 'i', v: u8() }, write: false };
-      if (b === 0xa9) return { op: 'gx', k: 'alu', alu: 'test', size: 32, dst: { k: 'r', r: 0 }, src: { k: 'i', v: i32() }, write: false };
+      if (b === 0xa9) return { op: 'gx', k: 'alu', alu: 'test', size: o16 ? 16 : 32, dst: { k: 'r', r: 0 }, src: { k: 'i', v: o16 ? i16() : i32() }, write: false };
+      if (b === 0x06 || b === 0x0e || b === 0x16 || b === 0x1e) return { op: 'gx', k: 'push', src: { k: 'i', v: b === 0x0e ? 0x23 : 0x2b }, seg: true };   // push es／cs／ss／ds：扁平模型，固定選擇子（CS＝0x23，其餘＝0x2b，與 Linux 一致）
+      if (b === 0x07 || b === 0x17 || b === 0x1f) return { op: 'gx', k: 'popseg' };   // pop es／ss／ds：只調整 esp（段暫存器扁平，寫入忽略）
       if (b < 0x40 && (b & 7) < 6) {   // 00..3D：八種 ALU 的六種形式
         const alu = ALU_NAMES[b >> 3], form = b & 7;
         if (form === 4) return { op: 'gx', k: 'alu', alu, size: 8, dst: { k: 'r8', r: 0 }, src: { k: 'i', v: u8() }, write: alu !== 'cmp' };
@@ -261,9 +267,10 @@
         return { op: 'gx', k: 'shift', kind, size, dst: mo.rm, cnt };
       }
       if (b === 0x69 || b === 0x6b) {
-        const mo = modrm(32);
-        const imm = b === 0x69 ? i32() : i8();
-        return { op: 'gx', k: 'imul', d: mo.reg, src: mo.rm, imm };
+        const sz = o16 ? 16 : 32;
+        const mo = modrm(sz);
+        const imm = b === 0x69 ? (o16 ? i16() : i32()) : i8();
+        return { op: 'gx', k: 'imul', d: mo.reg, src: mo.rm, imm, size: sz };
       }
       if (b === 0xf6 || b === 0xf7) {
         const size = b === 0xf6 ? 8 : (o16 ? 16 : 32);
@@ -274,8 +281,7 @@
           return { op: 'gx', k: 'alu', alu: 'test', size, dst: mo.rm, src: { k: 'i', v: imm }, write: false };
         }
         if (sub === 2 || sub === 3) return { op: 'gx', k: 'unary', kind: sub === 2 ? 'not' : 'neg', size, dst: mo.rm };
-        if (size !== 32) unsupported(b);   // 8、16 位元的 mul／div 不支援
-        return { op: 'gx', k: 'muldiv', kind: ['mul', 'mul', 'mul', 'mul', 'mul', 'imul1', 'div', 'idiv'][sub], src: mo.rm };
+        return { op: 'gx', k: 'muldiv', kind: ['mul', 'mul', 'mul', 'mul', 'mul', 'imul1', 'div', 'idiv'][sub], src: mo.rm, size };
       }
       if (b === 0xfe) {
         const mo = modrm(8);
@@ -664,6 +670,40 @@
       return a >>> 0;
     }
 
+    // 8／16 位元的 mul／imul／div／idiv。8 位元：AX 為被除數／乘積（商 AL、餘數 AH）；16 位元：DX:AX（商 AX、餘數 DX）
+    muldivSub(ins, eip, next) {
+      const S = this.S, sz = ins.size, mask = sz === 8 ? 0xff : 0xffff;
+      const signed = ins.kind === 'imul1' || ins.kind === 'idiv';
+      const toS = (v) => (sz === 8 ? (v << 24) >> 24 : (v << 16) >> 16);
+      const src = this.readOp(ins.src, sz) & mask;
+      if (ins.kind === 'mul' || ins.kind === 'imul1') {
+        const a = sz === 8 ? (S[0] & 0xff) : (S[0] & 0xffff);
+        const P = BigInt(signed ? toS(a) : a) * BigInt(signed ? toS(src) : src);
+        const lo = Number(BigInt.asUintN(16, P));
+        let fits;
+        if (sz === 8) { S[0] = (S[0] & ~0xffff) | lo; fits = signed ? BigInt.asIntN(8, P) === P : (P >> 8n) === 0n; }
+        else {
+          const hi = Number(BigInt.asUintN(16, P >> 16n));
+          S[0] = (S[0] & ~0xffff) | lo; S[2] = (S[2] & ~0xffff) | hi;
+          fits = signed ? BigInt.asIntN(16, P) === P : (P >> 16n) === 0n;
+        }
+        const of = fits ? 0 : 1, half = sz === 8 ? (lo & 0xff) : lo;
+        S[8] = half === 0 ? 1 : 0; S[9] = (half >> (sz - 1)) & 1; S[10] = of; S[11] = of; S[18] = pfOf(half & 0xff);
+        return next;
+      }
+      const d = signed ? BigInt(toS(src)) : BigInt(src);
+      if (d === 0n) throw new GuestSignal(SIG_FPE, 1, -1, 'divide by zero at eip ' + hex(eip));
+      let n;
+      if (sz === 8) n = signed ? BigInt((S[0] << 16) >> 16) : BigInt(S[0] & 0xffff);
+      else { const u = (((S[2] & 0xffff) << 16) | (S[0] & 0xffff)) >>> 0; n = signed ? BigInt(u | 0) : BigInt(u); }
+      const q = n / d, rem = n % d;
+      const lim = signed ? (1n << BigInt(sz - 1)) : (1n << BigInt(sz));
+      if (q >= lim || (signed && q < -lim)) throw new GuestSignal(SIG_FPE, 2, -1, 'divide overflow at eip ' + hex(eip));
+      if (sz === 8) S[0] = (S[0] & ~0xffff) | ((Number(rem) & 0xff) << 8) | (Number(q) & 0xff);
+      else { S[0] = (S[0] & ~0xffff) | (Number(q) & 0xffff); S[2] = (S[2] & ~0xffff) | (Number(rem) & 0xffff); }
+      return next;
+    }
+
     readOp(o, size) {
       switch (o.k) {
         case 'r': return size === 16 ? (this.S[o.r] & 0xffff) : this.S[o.r];
@@ -739,12 +779,25 @@
         case 'cwde':
           if (ins.o16) { S[0] = (S[0] & ~0xffff) | (((S[0] << 24) >> 24) & 0xffff); return next; }   // cbw
           S[0] = (S[0] << 16) >> 16; return next;
-        case 'push': this.push32(this.readOp(ins.src, 32) | 0); return next;
+        case 'push':
+          if (ins.seg) {   // 段暫存器的 32 位元 push：只寫低 16 位元，高半保留（本機原生的行為）
+            const sp = ((S[4] - 4) | 0) >>> 0;
+            this.dv.setUint16(this.checkSpan(sp, 4, NEED_W), this.readOp(ins.src, 16), true);
+            S[4] = sp | 0;
+            return next;
+          }
+          this.push32(this.readOp(ins.src, 32) | 0); return next;
         case 'pop': {
           const sp = S[4] >>> 0;
           const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           this.writeOp(ins.dst, 32, v);   // 目的地是 [esp+...] 時，位址在 esp 增加之後才算（x86 的規定）
+          return next;
+        }
+        case 'popseg': {   // pop es／ss／ds：只調整 esp（扁平段，不寫入）
+          const sp = S[4] >>> 0;
+          this.checkSpan(sp, 4);
+          S[4] = (sp + 4) | 0;
           return next;
         }
         case 'shift': {
@@ -783,17 +836,20 @@
           return next;
         }
         case 'imul': {
-          const x = ins.imm === null ? S[ins.d] : (this.readOp(ins.src, 32) | 0);
-          const y = ins.imm === null ? (this.readOp(ins.src, 32) | 0) : ins.imm;
+          const sz = ins.size === 16 ? 16 : 32;   // 66 前綴：16 位元乘法（只改低 16 位元，旗標依 16 位元結果）
+          const sx = (v) => (sz === 16 ? (v << 16) >> 16 : v | 0);
+          const x = ins.imm === null ? sx(S[ins.d]) : sx(this.readOp(ins.src, sz));
+          const y = ins.imm === null ? sx(this.readOp(ins.src, sz)) : sx(ins.imm);
           const P = BigInt(x) * BigInt(y);
-          const lo = BigInt.asIntN(32, P);
-          const r = Number(lo) | 0;
+          const lo = BigInt.asIntN(sz, P);
+          const r = Number(lo);
           const of = lo === P ? 0 : 1;
           S[8] = r === 0 ? 1 : 0; S[9] = r < 0 ? 1 : 0; S[10] = of; S[11] = of; S[18] = pfOf(r);
-          S[ins.d] = r;
+          S[ins.d] = sz === 16 ? ((S[ins.d] & ~0xffff) | (r & 0xffff)) : r;
           return next;
         }
         case 'muldiv': {
+          if (ins.size === 8 || ins.size === 16) return this.muldivSub(ins, eip, next);
           const kind = ins.kind;
           if (kind === 'mul') {
             const P = BigInt(S[0] >>> 0) * BigInt(this.readOp(ins.src, 32) >>> 0);

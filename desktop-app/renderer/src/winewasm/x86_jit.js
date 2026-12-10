@@ -985,6 +985,7 @@
           emit(op.local_get(0)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); emit(op.local_set(0));
           return;
         case 'push':
+          if (ins.seg) throw new Error('translate: 段暫存器 push（交給直譯器）');
           loadOp(ins.src, 32); emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
@@ -1015,8 +1016,9 @@
         case 'shift': shiftGx(ins); return;
         case 'shd': shdGx(ins); return;
         case 'unary': unaryGx(ins); return;
-        case 'imul': imulGx(ins); return;
+        case 'imul': if (ins.size === 16) throw new Error('translate: 16-bit imul（交給直譯器）'); imulGx(ins); return;
         case 'muldiv':
+          if (ins.size === 8 || ins.size === 16) throw new Error('translate: 8/16-bit mul/div（交給直譯器）');
           if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins); else mulGx(ins);
           return;
         case 'flag': flagGx(ins); return;

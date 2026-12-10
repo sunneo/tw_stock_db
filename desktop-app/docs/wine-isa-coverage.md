@@ -53,3 +53,11 @@
 node renderer/src/winewasm/wine-build/isa-scan.js
 ```
 （需要 WSL 的 `Ubuntu-22.04`、`objdump`，以及 `probe-root-local` 安裝樹；輸出寫到系統暫存目錄的 `wine-isa-forms.json`，可用環境變數 `ISA_OUT` 改路徑，不進版控。）
+
+## 6. 第一批補齊的結果
+
+- 補齊：66 前綴的 moffs16（a1／a3）、test ax,imm16（a9）、imul r16（69／6b）；8／16 位元 mul／imul／div／idiv（f6／f7）；fwait（9B）前綴；push／pop es、ss、ds（06 07 16 17 1e 1f）與 push cs、ds（0e、1e 系列，32 位元 push 只寫低 16 位元）；CS 覆寫（2e）只接受讀取記憶體的形式。
+- 掃描結果（同一組 17.8M 實例、460 形式）：不支援的形式 122 → 105；不支援的實例 3,394,753 → 1,988,812。
+- 剩餘主要項目（依實例數）：`2e` 以外的 `fs` 段 `pop %fs`（0f a1，678,679，需要與 8E 寫入 fs 同樣的語意）、`int3`（15,605，屬陷阱而非解碼）、`(bad)`（資料）、SSE／SSE2（movdqa、movaps、movdqu、pmovmskb、pcmpeqb、pxor、pminub、palignr 等）。
+- 差分測試：`renderer/src/winewasm/isa_native_diff_test.js`，樣本程式 `samples/isa/native_exec.c`（WSL 原生 Linux i386 執行），每類 300 個案例，直譯器與 JIT 都要與原生相同（暫存器、有定義的旗標、資料區、錯誤訊號）。mul／div 的 109 個除錯案例兩邊都是 SIGFPE。
+- 既有回歸：28／28 通過。
