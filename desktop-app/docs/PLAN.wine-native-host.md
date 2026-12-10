@@ -191,3 +191,20 @@ M0 的簡化（之後要改）：
 
 - **與 WSL 原生 Wine 的比對：受阻。** WSL 的 `/home/user/wine-install/bin/wine` 能跑 `hello.exe`（輸出 `hello from wine32`），但跑 `m0.exe` 時在 `0x004569B0` 出現 execute 缺頁（每個執行緒一次）。m0.exe 的入口在 `0x401000`，節表正常，所以原因不在 exe 本身；尚未查明是原生 Wine 的 stdout handle、執行緒或 wine-install 本身的問題。在查明之前，M0 的比對只對照期望字串。
 - 下一步：共用記憶體（取代 wbuf 複製）、ntdll 初始化路徑、再進 M1（`NtCreateFile`、`NtQueryInformationProcess` 等）。
+
+## 10. M1 狀態（2026-12-10）
+
+已完成（實測：模擬器與 WSL 原生 Wine 的 stdout 相同）：
+
+- **共用線性記憶體**：PE 側（x86 客體）與 wasm32 Unix 側匯入同一個 `WebAssembly.Memory`；`wbuf` 複製已移除，客體指標直接給 `nt_write_file`。
+- **系統呼叫號碼與分派點從 ntdll 推出**（`wine-native/nt_table.js`）：掃描 `Nt*`／`Zw*` 匯出的存根（`b8 num; ba disp; ff d2`），從存根推出分派點，再從分派點的 `ff 25 slot` 推出 slot。不再硬寫 RVA。推出 244 個 Nt 存根。
+- **依號碼分派**：`onInt` 以號碼查表（`byNum`）找到 `Nt` 名稱，再呼叫 `HANDLERS` 內的實作；未實作的號碼會明確丟錯（列出名稱與號碼）。
+- **原生比對已通過**：`import 庫用 dlltool -k`（匯入名不帶 @N），WSL 原生 Wine 輸出與模擬器相同（`node m0_run.js --native`）。
+- TEB 補上 StackBase、StackLimit、Self、ClientId。
+
+未完成（M1 剩下的部分，誠實標示）：
+
+1. **ntdll 初始化沒有執行**：`LdrInitializeThunk`、`RtlUserThreadStart`、PEB 的 Ldr 資料、載入器的模組清單都沒有建立；我們直接呼叫 exe 的入口。
+2. **只有兩個系統呼叫實作**（NtWriteFile、NtTerminateProcess）；其餘 242 個 Nt 存根只能推出號碼，還沒有實作。
+3. `pe_load.js` 仍然剝除 `@N`（與原生不同）。匯入名已改為不帶 @N，所以目前不影響結果；之後要改為與原生一致。
+4. Unix 側仍是骨架，沒有 libc 墊片與 wine 的 unix 檔案（`dlls/ntdll/unix`）。
