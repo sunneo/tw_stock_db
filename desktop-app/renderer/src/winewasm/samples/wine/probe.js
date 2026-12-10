@@ -1,0 +1,100 @@
+// Wine 探針（正式版，取代 scratchpad 裡各自漂移的 wine_probe*.js）。
+// 在 linux_abi 上跑自編的 wine（wine hello.exe），客體檔案系統用 guest_fs.js 的 createGuestFs（記憶體內，支援 mkdir／chmod／stat 模式）。
+//
+// 用法：
+//   node samples/wine/probe.js --root <rootfs 目錄> [--lib <winewasm 目錄>] [--jit 0|1] [--max N]
+//                              [--debug 'err+all,+loaddll'] [--args 'hello.exe'] [--tail N]
+//   --root  由 wine-build/make-probe-rootfs.sh 組出的客體根目錄（見該腳本；內容不進 repo）
+//   --lib   linux_abi.js／guest_fs.js 所在的 winewasm 目錄（預設：本檔案的上兩層；二分時指向別的 commit）
+//
+// 根目錄的 manifest：
+//   .guestmodes.json  { "/tmp/.wine-0": 448, ... }   目錄權限（主機檔案系統無法保存 0700 之類的模式）
+//   .guestlinks.json  { "/home/user/wineprefix/dosdevices/c:": "../drive_c", ... }   符號連結
+// 這兩個檔不會被載入成客體檔案。
+//
+// 輸出一行 JSON 摘要：reached＝true 表示走到 ntdll c0000017（或更遠：wineboot 等），二分的判準。
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+function parseArgs(argv) {
+  const o = { root: null, lib: path.resolve(__dirname, '..', '..'), jit: false, max: 2e9, debug: '-all', args: ['hello.exe'], tail: 0 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--root') o.root = argv[++i];
+    else if (a === '--lib') o.lib = path.resolve(argv[++i]);
+    else if (a === '--jit') o.jit = argv[++i] === '1';
+    else if (a === '--max') o.max = Number(argv[++i]);
+    else if (a === '--debug') o.debug = argv[++i];
+    else if (a === '--args') o.args = argv[++i].split(' ').filter(Boolean);
+    else if (a === '--tail') o.tail = Number(argv[++i]);
+    else throw new Error('未知參數：' + a);
+  }
+  if (!o.root) throw new Error('需要 --root <rootfs 目錄>');
+  return o;
+}
+
+// 把主機的 rootfs 目錄載入成 createGuestFs（路徑：主機的 <root>/x → 客體的 /x）。
+function loadGuestFs(createGuestFs, root) {
+  const dirs = [], files = {};
+  const modesFile = path.join(root, '.guestmodes.json'), linksFile = path.join(root, '.guestlinks.json');
+  const modes = fs.existsSync(modesFile) ? JSON.parse(fs.readFileSync(modesFile, 'utf8')) : {};
+  const links = fs.existsSync(linksFile) ? JSON.parse(fs.readFileSync(linksFile, 'utf8')) : {};
+  const walk = (hdir, gdir) => {
+    for (const ent of fs.readdirSync(hdir, { withFileTypes: true })) {
+      if (ent.name === '.guestmodes.json' || ent.name === '.guestlinks.json') continue;
+      const hp = path.join(hdir, ent.name), gp = gdir === '/' ? '/' + ent.name : gdir + '/' + ent.name;
+      if (ent.isDirectory()) { dirs.push(gp); walk(hp, gp); }
+      else if (ent.isFile()) files[gp] = new Uint8Array(fs.readFileSync(hp));
+    }
+  };
+  walk(root, '/');
+  const fsObj = createGuestFs({ files, dirs });
+  for (const [p, m] of Object.entries(modes)) fsObj.chmod(p, m);
+  const origStat = fsObj.stat.bind(fsObj);
+  fsObj.readlink = (p) => (Object.prototype.hasOwnProperty.call(links, p) ? links[p] : null);
+  fsObj.isDir = (p) => { const st = origStat(p); return typeof st === 'object' && (st.mode & 0o170000) === 0o040000; };
+  // dosdevices 符號連結：列目錄時要看得到（wine 掃描 dosdevices）
+  const origList = fsObj.list.bind(fsObj);
+  fsObj.list = (p) => {
+    const names = origList(p);
+    if (!Array.isArray(names)) return names;
+    const pre = p.endsWith('/') ? p : p + '/';
+    for (const k of Object.keys(links)) if (k.startsWith(pre) && !k.slice(pre.length).includes('/') && !names.includes(k.slice(pre.length))) names.push(k.slice(pre.length));
+    return names.sort();
+  };
+  const origExists = fsObj.exists.bind(fsObj);
+  fsObj.exists = (p) => origExists(p) || Object.prototype.hasOwnProperty.call(links, p);
+  return fsObj;
+}
+
+function runProbe(o) {
+  const { runElf } = require(path.join(o.lib, 'linux_abi.js'));
+  const { createGuestFs } = require(path.join(o.lib, 'guest_fs.js'));
+  const fsys = loadGuestFs(createGuestFs, o.root);
+  const elf = new Uint8Array(fs.readFileSync(path.join(o.root, 'home/user/wine-install/bin/wine')));
+  const env = ['WINEPREFIX=/home/user/wineprefix', 'WINEDEBUG=' + o.debug, 'WINESERVER=/home/user/wineserver-static',
+    'HOME=/home/user', 'USER=user', 'PATH=/usr/bin:/bin'];
+  const stderr = [];
+  const t0 = Date.now();
+  const r = runElf(elf, {
+    args: o.args, stdin: new Uint8Array(0), jit: o.jit, threshold: 2, maxInstructions: o.max,
+    argv0: '/home/user/wine-install/bin/wine', fs: fsys, cwd: '/home/user', env,
+    onStdout: () => {}, onStderr: (b) => stderr.push(Buffer.from(b).toString('latin1')),
+  });
+  const err = stderr.join('') || Buffer.from(r.stderr || []).toString('latin1');
+  const markers = { c0000017: /c0000017/.test(err), wineboot: /wineboot/.test(err), startExe: /start\.exe/.test(err) };
+  const reached = markers.c0000017 || markers.wineboot || markers.startExe;
+  const summary = { reached, error: r.error || null, exitCode: r.exitCode, ms: Date.now() - t0, markers, stderrTail: err.slice(-600) };
+  console.log(JSON.stringify(summary));
+  if (o.tail > 0) {
+    const lines = Array.isArray(r.log) ? r.log.map((e) => JSON.stringify(e)) : [];
+    console.log(lines.slice(-o.tail).join('\n'));
+  }
+  return summary;
+}
+
+if (require.main === module) {
+  runProbe(parseArgs(process.argv.slice(2)));
+}
+module.exports = { runProbe, loadGuestFs, parseArgs };
