@@ -173,15 +173,34 @@
   }
 
   // 解析路徑：相對路徑接上 cwd，消去 . 與 ..，回傳絕對路徑。
-  function resolvePath(cwd, p) {
-    const full = p.startsWith('/') ? p : (cwd.replace(/\/+$/, '') + '/' + p);
+  // 規範化路徑（去 "." 與 ".."）。
+  function normSegs(full) {
     const parts = [];
     for (const seg of full.split('/')) {
       if (seg === '' || seg === '.') continue;
       if (seg === '..') { parts.pop(); continue; }
       parts.push(seg);
     }
-    return '/' + parts.join('/');
+    return parts;
+  }
+  // 路徑解析：中間各段若是符號連結（fs.readlink 有回值），就照 Linux 展開（最多 40 次，與 ELOOP 的上限相同）。
+  // 最後一段不展開（lstat／readlink 語意）。例：/home/user/wineprefix/dosdevices/c:/windows/x → …/drive_c/windows/x。
+  function resolvePath(cwd, p, fsImpl) {
+    let full = p.startsWith('/') ? p : (cwd.replace(/\/+$/, '') + '/' + p);
+    for (let hop = 0; hop < 40; hop++) {
+      const parts = normSegs(full);
+      let next = null;
+      if (fsImpl && typeof fsImpl.readlink === 'function') {
+        for (let i = 1; i < parts.length; i++) {
+          const pre = '/' + parts.slice(0, i).join('/');
+          const t = fsImpl.readlink(pre);
+          if (t != null) { next = (t.startsWith('/') ? t : parentOf(pre) + '/' + t) + '/' + parts.slice(i).join('/'); break; }
+        }
+      }
+      if (next === null) return '/' + parts.join('/');
+      full = next;
+    }
+    return '/' + normSegs(full).join('/');
   }
   // 絕對路徑的父目錄（'/a/b' → '/a'，'/a' → '/'）。
   function parentOf(p) {
@@ -240,7 +259,7 @@
     };
     const allocFd = () => { let fd = 3; while (state.fds.has(fd)) fd++; return fd; };
     const sysOpen = (cpu, path, flags) => {
-      const p = resolvePath(cwd, path);
+      const p = resolvePath(cwd, path, fs);
       const acc = flags & 3;
       const readable = acc !== 1, writable = acc !== 0;
       if (writable && !fs.write) return -E.ROFS;
@@ -715,7 +734,7 @@
       if (end === 2) return -E.INVAL;
       let s = '';
       for (let i = 2; i < end; i++) s += String.fromCharCode(b[i]);
-      return abstract ? s : resolvePath(cwd, s);   // 路徑名稱相對於行程的 cwd（與 Linux 相同）；abstract 名稱原樣
+      return abstract ? s : resolvePath(cwd, s, fs);   // 路徑名稱相對於行程的 cwd（與 Linux 相同）；abstract 名稱原樣
     };
     const writeUnixAddr = (cpu, addrPtr, lenPtr, name) => {
       const lv = guestView(cpu, lenPtr, 4);
@@ -996,7 +1015,7 @@
         }
         return { mode: 0o100644, size: f.len, ino: inodeOf(f.path) };
       }
-      return fsStatPath(resolvePath(cwd, path));
+      return fsStatPath(resolvePath(cwd, path, fs));
     };
     // 路徑的狀態：fs 有 stat（guest_fs）就用它（目錄、socket、權限都對）；否則退回「只有檔案」的舊行為。
     const fsStatPath = (p) => {
@@ -1042,7 +1061,7 @@
       } else {
         // 其他路徑交給 fs 介面的 readlink(p)（例如 wine 前綴的 dosdevices/c: → ../drive_c）。
         // 沒有 readlink 介面或回 null：一律 EINVAL（與原本行為相同；wine 的 dlopen 路徑依賴這個回傳）。
-        const p = resolvePath(cwd, path);
+        const p = resolvePath(cwd, path, fs);
         target = fs.readlink ? fs.readlink(p) : null;
         if (target == null) return -E.INVAL;
       }
@@ -1649,7 +1668,7 @@
           if (path === null) { ret = -E.FAULT; break; }
           const argv = readStrArr(cpu, a2 >>> 0), envp = readStrArr(cpu, a3 >>> 0);
           if (argv === null || envp === null) { ret = -E.FAULT; break; }
-          const image = fs.read(resolvePath(cwd, path));
+          const image = fs.read(resolvePath(cwd, path, fs));
           if (!image) { ret = -E.NOENT; break; }
           const r = host.exec(image, argv, envp);
           if (r < 0) { ret = r; break; }
@@ -2122,7 +2141,7 @@
         case SYS.access: {
           const path = readCStr(cpu, a1 >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
-          const p = resolvePath(cwd, path);
+          const p = resolvePath(cwd, path, fs);
           ret = (fs.exists && fs.exists(p)) ? 0 : -E.NOENT;
           break;
         }
@@ -2154,7 +2173,7 @@
         case SYS.chdir: {
           const path = readCStr(cpu, a1 >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
-          const p = resolvePath(cwd, path);
+          const p = resolvePath(cwd, path, fs);
           if (fs.isDir && fs.isDir(p)) { cwd = p; ret = 0; break; }
           ret = (fs.exists && fs.exists(p)) ? -E.NOTDIR : -E.NOENT;
           break;
@@ -2170,7 +2189,7 @@
           const path = readCStr(cpu, (isAt ? a2 : a1) >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
           if (isAt && a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }   // dirfd 只支援 AT_FDCWD
-          const p = resolvePath(cwd, path);
+          const p = resolvePath(cwd, path, fs);
           if (nr === SYS.mkdir || nr === SYS.mkdirat) ret = typeof fsStatPath(p) === 'object' ? -E.EXIST : fsCall('mkdir', p, (isAt ? a3 : a2) & ~umaskVal & 0o7777);   // 已存在就是 EEXIST（不管 fs 有沒有 mkdir）
           else if (nr === SYS.rmdir || (nr === SYS.unlinkat && (a3 & 0x200) !== 0)) ret = fsCall('rmdir', p);   // AT_REMOVEDIR
           else if (nr === SYS.unlink || nr === SYS.unlinkat) ret = fsCall('unlink', p);
@@ -2183,7 +2202,7 @@
           const pb = readCStr(cpu, (isAt ? S[6] : a2) >>> 0);
           if (pa === null || pb === null) { ret = -E.FAULT; break; }
           if (isAt && a1 !== -100) { ret = -E.NOSYS; break; }
-          ret = fsCall('rename', resolvePath(cwd, pa), resolvePath(cwd, pb));
+          ret = fsCall('rename', resolvePath(cwd, pa, fs), resolvePath(cwd, pb, fs));
           break;
         }
         case SYS.fchmod: {
@@ -2261,7 +2280,7 @@
           const path = readCStr(cpu, a2 >>> 0);
           if (path === null) { ret = -E.FAULT; break; }
           if (a1 !== -100 && !path.startsWith('/')) { ret = -E.NOSYS; break; }
-          ret = (fs.exists && fs.exists(resolvePath(cwd, path))) ? 0 : -E.NOENT;
+          ret = (fs.exists && fs.exists(resolvePath(cwd, path, fs))) ? 0 : -E.NOENT;
           break;
         }
         case SYS.flock: ret = state.fds.has(a1) ? 0 : -E.BADF; break;   // 單一主機：沒有真的鎖（只要 fd 有效就成功）
