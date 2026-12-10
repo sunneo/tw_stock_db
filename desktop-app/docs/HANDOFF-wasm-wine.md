@@ -1,77 +1,162 @@
-# HANDOFF：wasm 版類 Wine（worker 接續用）
+# HANDOFF：wasm 版類 Wine（冷啟動接手用）
 
-更新：2026-12-10（HANDOFF READY 時的狀態）
+更新：2026-12-10（worker 收尾時寫入；commit 後的 hash 見 leader 的 HANDOFF READY 訊息）
 
-## 1. 開頭提示
+## 0. 一句話
+
+新主線是 **Cygwin 式 wine-native-host**：用自己編的 Wine 10.0（PE 側 ntdll／kernel32 等與 Unix 側、wineserver 全部編成 wasm32），
+由 x86 直譯器在 wasm 上執行 PE 映像。**舊 Linux ABI 路線（`linux_abi.js`、`samples/wine/probe.js`）只是對照基準**，不再是主線。
+主要設計文件：`docs/PLAN.wine-native-host.md`（§16 wineserver 獨立模組、§17 第二批墊片、§18 M1_INIT 走真 Unix 側，§18.3 過渡機制，§18.4 覆蓋層與 M2 阻塞）。
+
+## 1. 開頭提示（給接手的 worker）
 
 - ROLE: worker
-- LEADER: local_337eeb55-a831-4a49-8048-957fb5255f3a
-- THRESHOLD: 50%
+- LEADER: local_337eeb55-a831-4a49-8048-957fb5255f3a（Desktop-App(hungfu)）
+- 不 push、不發版。worker 只 commit（明確路徑 `git add -- <路徑>`），發版由 leader 做。
+- 不 stash、不 reset、不切分支。其他 session 可能同時改檔，`git diff` 出現非自己的 hunk 先確認，不要還原。
 
-接手前先讀本文件。不要重做已完成的里程碑。**只做「最高價值」的一條：JIT 開啟重跑正式探針 → 看 hello 走到哪 → 修那個擋點。** 其餘（bench 補強、SSE 掃描、JIT f64 內聯、fpuTrans）不要開新的。
+## 2. 目前進度
 
-## 2. 目前狀態
+| 里程碑 | 狀態 |
+|---|---|
+| M0：PE ntdll 在 wasm unix 側 + 共用記憶體 + 表驅動系統呼叫 | **通過**（`node m0_run.js` 輸出 `M1 ok`；`--native` 也通過） |
+| M1_INIT：客體 `hello.exe` 的進程初始化走真 Unix 側與真 wineserver | 進行中，見 §3 |
+| M2：kernel32 載入，`hello.exe` 輸出與原生相同（"hello from wine32\n"，exit 7） | **未達成**（卡點見 §3） |
+| M3：GUI（notepad++、Quake 共享版、Diablo 共享版、LINE 等用例） | 未開始 |
 
-- 分支 `desktop-app`，全部只在本機，未 push。
-- **已 commit（本工作）**：
-  - `4097b312f`、`cceae1a8a`、`6065b22e2`、`607de0bb0`：x87 第一、二階段（軟體 80 位元、超越函數、fnstenv／fnsave／fxsave、PF 旗標）。
-  - `1ce66df56`：x87 BCD（fbld／fbstp，與原生逐位元組相同）＋ PLAN（docs/wine-vma-plan.md，超越函數限制與 fpuTrans 選項）。
-  - `b27390ab0`：`pop esp`（0x5c）支援（直譯與 JIT）；loadImage 的「映像過大」檢查改看最低段位址（wine-preloader 的固定位址 0x7d400000 合法）。
-  - `0c600e730`：另一個 session 的 commit，訊息與我的工作相同，改了 `desktop-app/renderer/...` 與 `web-lazy/` 的發版檔，**不是我的範圍，不要納入**。
-- **未 commit（進行中，需驗證後再 commit）：**
-  - `renderer/src/winewasm/linux_abi.js`：`mmapAlloc` 的提示位址與 MAP_FIXED_NOREPLACE：現在接受 `MMAP_MIN_ADDR`（0x10000）以上、TASK_SIZE 以下、不與 VMA 或 `state.modules`（ELF 映像範圍）重疊的空閒區間（`overlapsImage`）。
-  - `renderer/src/winewasm/samples/wine/probe.js`：summary 多了 `jit`、`stats`、`eip` 三個欄位。
-- 回歸：25 個 `*_test.js`，上一次執行 24 通過、1 個未確認（執行尚未結束；見 `$TMPDIR/results.txt`）。commit 前必須 25 全綠。
+M1_INIT 目前狀態：
+- 真 wineserver 通過 `init_first_thread`、`NtOpenKey`（登錄樹由真 prefix 的 system.reg／user.reg／userdef.reg 載入）。
+- `LdrLoadDll` 會打開 `\??\C:\windows\system32\kernel32.dll`，經宿主覆蓋層成功（不複製 PE 進 repo）。
+- `NtFsControlFile`（映像檢查）成功，接著 `NtInitializeNlsFiles` 要映射 `locale.nls`。
 
-## 3. 待辦（依序，只做第 1 項）
+**卡點（M2 阻塞）**：`NtInitializeNlsFiles` → `NtMapViewOfSection`（基址為 NULL）選到 `0x260000`，與已 adopt 的堆疊 `0x200000..0x280000` 重疊，觸發
+`wine/unix/virtual.c:1610` 斷言 `view->protect & VPROT_SYSTEM`（`ntdll!RtlGetLocaleFileMappingAddress+0x42`）。
 
-1. **【當前】JIT 開啟重跑正式探針，找 hello 的擋點。**
-   - 探針預設 `jit: false`（`probe.js` 的 `parseArgs`）。**這是已知問題**：之前的 10 分鐘探針全是直譯器。leader 已指示改為預設 JIT 開（`--jit 1`，threshold 2，與 bench 一致），並保留 `--jit 0` 對照。
-   - 目前卡點：wine-preloader 的低位址保留（`mmap2` 0x10000 起的區段）反覆回 EEXIST（20,000+ 次），是擋點之一；JIT 開啟時同一處（eip 0xbffdfc90）停住，計數器（interp、jitCalls）不前進 → 是 syscall 重試迴圈，不是直譯器慢。
-   - 下一步：確認 probe 預設 JIT 開；跑到 2e9 指令；記錄到達的步驟（apiset、SEC_COMMIT、wineboot 完成、hello 印出）、耗時、每秒指令數（用 interp 步數＋JIT 區塊估算）；看 `log` 的 syscall 直方圖（`state.log`，`nr`／`ret`）找重試的 syscall。
-2. 修完擋點後：回歸 25 全綠、commit（只加自己的檔案）、通知 leader。
-3. 之後（**不要先做**）：SSE 掃描、指令計數器、JIT f64 內聯、bench 補強、wineboot 完成後的 hello 印出。
+- 根因（已確認）：模擬器**不呼叫 `virtual_init`**，`virtual_map_section` 依賴的自由範圍（`free_ranges`）、保留區（`reserved_areas`）、位址上下限（`address_space_start`、`user_space_limit`、`host_addr_space_limit`）都未初始化。
+- 已嘗試（無效）：在 adopt 的一次性初始化中建立自由範圍 `0x01400000..0x02000000`、登記保留區、設定上下限。映射仍選到 `0x260000`。
+- 未查明：`find_reserved_free_area_outside_preloader`（virtual.c ~1864）的 `preload_reserve_start/end` 初值，以及候選為何落在配置區外。
+- **下一步（具體）**：
+  1. 讀 `unix/virtual.c` 約 1864–1890 行，確認 `preload_reserve_start/end` 來源；若為 0，設定為配置區之外的安全值，或讓 `find_reserved_free_area_outside_preloader` 只在配置區搜尋。
+  2. 若 1 不足：改為呼叫完整 `virtual_init`（需處理 `alloc_virtual_heap` 與 `reserve_area` 的探測 mmap；目前 mmap 忽略位址提示）。
+  3. 完成後接 `NtCreateSection`／`NtMapViewOfSection(SEC_IMAGE)` 取代過渡用的 `virtual_adopt_guest_view`（PLAN §18.3 的過渡期限：M2 前必須取代）。
 
-## 4. 探針指令與環境
+## 3. 回歸狀態（2026-12-10 收尾時實測）
 
-- 探針：`node samples/wine/probe.js --root <rootfs> --lib <winewasm 目錄> [--jit 0|1] [--max N] [--stderr 檔案]`（工作目錄 `renderer/src/winewasm/samples/wine`）。輸出一行 JSON：`reached`、`jit`、`error`、`stats`、`eip`、`stderrTail`。
-- 客體 rootfs（不進 repo）：
-  - WSL：`/home/user/probe-root`（由 `wine-build/make-probe-rootfs.sh <來源> <輸出>` 組出，來源 `/home/user/probe-src`，來源須通過 `wine-build/probe-rootfs.sha256` 驗證）。
-  - Windows 本機副本（Node 讀 UNC 很慢，建議用這個）：`C:/Users/hungfu.lee/AppData/Local/Temp/probe-root-local`（1.4 GB）。
-- Node 在 Windows 端執行（WSL 無 node）。WSL 只跑 `strace`、`readelf`、`objdump`、gcc。
-- 原生參考（WSL）：`/home/user/native_boot.strace`（`strace -f` 的 wineboot 完整序列；`native_boot.out` 有 `hello from wine32`）。原生在 apisetschema.dll 的 SEC_COMMIT 後，wineserver 以 `sendmsg(28, SCM_RIGHTS=[35])` 回傳 fd，回傳值 4。
-- x87 差異：`samples/x87/x87_run.js --elf <名稱> --expected <out> --modes interp,jit`；bcd_diff、fx_diff、env_diff 都已與原生相同。
+| 測試 | 指令（工作目錄見註） | 結果 |
+|---|---|---|
+| x86 子集 | `node renderer/src/winewasm/x86_subset_test.js` | exit 0 |
+| linux ABI M4 | `node renderer/src/winewasm/linux_abi_m4_test.js` | exit 0（對照基準） |
+| ABI 版面 | `node renderer/src/winewasm/wine-native/abi_layout_test.js` | exit 0 |
+| wsrv hello | `node renderer/src/winewasm/wine-native/wsrv_hello.js` | **exit 1（未通過，見下）** |
+| M0 | `node renderer/src/winewasm/wine-native/m0_run.js` | exit 0，輸出 `M1 ok` |
+| M0 原生對照 | `node renderer/src/winewasm/wine-native/m0_run.js --native` | exit 0 |
+| M1_INIT | `UNIX_TRACE=1 M1_INIT=1 node renderer/src/winewasm/wine-native/m0_run.js` | exit 1（預期：§2 卡點） |
 
-## 5. 使用者原話（leader 轉述，以此為準）
+- **wsrv_hello 失敗**：`wsrv.wasm` 的 `init_registry` 呼叫 `fatal_error`，宿主 `L.exit` 拋出 `exit(1)`。
+  用 `fedb59b80` 版的 `wsrv_host.js` 重跑仍同樣失敗，因此**不是 dbab10c92 引入**。
+  M1_INIT 走的 `UnixHost` 初始化路徑同一個伺服端載入登錄成功（NtOpenKey 回 0），所以差異多半在 `wsrv_hello.js` 的啟動步驟。**未查明，列為待辦 0。**
+  `wsrv.wasm` 預設路徑 `%TEMP%\wsrv.wasm`（環境變數 `WSRV_WASM` 可覆寫）；建置指令未在本文件驗證，請看 PLAN §16／§17。
+- 註：`wine-native` 目錄下的 `*_test.js`／`m0_run.js` 等請在該目錄內執行（相對路徑）。
 
-- 「wine要可以跑得動windows exe，要有wine的runtime」
-- 「我們自己編，一樣放wasm assets那邊」
-- 「因為我們要的就是認真的，自己可以掌控的環境」
-- 「Boxedwine 只是效能／功能對照」
-- 「獨立 repo：wine on web、python-bridge、webgl 要設計得夠獨立、接出來的變成可活動的接線」
-- 後續用例：notepad++、Quake 共享版、Diablo 共享版、LINE；counter strike 不用。
-- 「大概最多用到周用量 90%」（週用量 80%，約剩 10%；週重置約 1 天 22 小時後）。之後的工作只做 §3 第 1 項。
+## 4. 檔案地圖
 
-## 6. 工作風格與交接程序
+主線（`renderer/src/winewasm/wine-native/`）：
+- `wsrv_entry.c`：wineserver 的 unity build 入口（導出 `wsrv_call`、`wsrv_boot`、`wsrv_set_config_dir_fd`、`wsrv_set_server_dir_fd`、`wsrv_init`）。
+- `wsrv_host.js`：`Wsrv` 類（fd 表 `fds`、libc 墊片 `LIBC(w)`：open／stat／read／mmap／printf／scanf 等）。覆蓋層掛接在 `ovlRel`、`ovlOpen`。
+- `unix_host.js`：`UnixHost({memory, teb, cfgDir, overlays})`；`init()` 建立 wineserver（`srv`）與 Unix 側（`ctx`）兩個實例；設定 `config_dir`、`data_dir`。
+- `host_overlay.js`：宿主檔案覆蓋層（provider 介面 `stat`／`read`／`list`；`TreeProvider` 讀 WSL 安裝樹；`Overlay` 記錄 SHA-256 清單）。掛載點：`/wineprefix/drive_c/windows/system32`、`/usr/share/wine/nls`。
+- `m0_run.js`：M0／M1 驅動（x86 客體、TEB／PEB／PARAMS 版面、`UNIX_SYSCALLS` 轉發表、環境區塊、M1_INIT 區段）。
+- `unix_probe.js`：從 WSL 的 `/home/user/wine-full/wine-10.0` 編譯 Unix 側原始碼成 `%TEMP%\wine_unix_obj\*.o`，並套用 `PATCHES` 表（`{match, from, to, why}`）。**執行 `node unix_probe.js`（重建目標檔），再 `node unix_link.js`（連結 `%TEMP%\unix_min.wasm`）**。
+- `unix_link.js`：連結 DEFAULT_ENTRIES（入口表）與匯出 `config_dir`、`data_dir`。
+- `pe_load.js`：`loadImage`（段映射、基址重定位、匯出與匯入表）。
+- `unix_openfile.js`：開檔驗收腳本（`argv[2]` 可覆寫 NT 路徑）。
+- `wsrv_hello.js`：伺服端請求測試（目前未通過，見 §3）。
+- `abi_layout_test.js`、`abi_layout_check.c`、`offs.c`：ABI 版面測試與檢查。
+- `nt_table.js`、`ntdll_imports.def`、`shim/`：系統呼叫表與墊片資料。
+- `m0_console.c`、`unix_skel.c`、`unix_run.js`：早期骨架與執行器。
 
-- 繁體中文回報；結果在前；最後一行 `WALLS:`。
-- 不 push。commit 只加自己改的檔案（`git add -- <路徑>`），不 stash、不 reset、不切分支。
-- 不安裝、不下載任何東西。
-- 長輸出一律 `| tail`／`grep`，不要把整份日誌讀進 context。
-- 每個可驗證進展就 commit，並通知 leader（SendMessage）。
-- 交接：未提交的自己的工作先 commit 或說明；覆寫本文件；回報 `HANDOFF READY`，然後停手。
+其他（`renderer/src/winewasm/`）：`x86_subset.js`（直譯器與 JIT 基礎；`runSlice` 精確 eip 已修）、`linux_abi.js`（對照基準）、各 `*_test.js`。
 
-## 7. 陷阱與捷徑
+文件：`docs/PLAN.wine-native-host.md`（主計畫）、本文件。
 
-- **「單位」不是指令數。** `maxInstructions` 的燃料會被 syscall 的重試消耗；30M 單位只執行了約 4M 條指令。估算每秒指令數時要用 interp 步數＋JIT 區塊，不能直接用單位數。
-- **不要用 `Stop-Process -Force` 停背景 node。** 會把輸出一併丟掉。要停的程式只停自己啟動的、用 PID。
-- **Node 讀 `\\wsl.localhost` 很慢。** 同時跑多個探針會明顯變慢，用本機副本、一次只跑一個。
-- **頁權限表預設把整段低記憶體標成已映射**（`x86_subset.js` 的 `prot.fill(15, …)`，linux_abi 不清除）。判斷「空閒」不能只看 prot，要看 VMA 表（`state.vma`）與映像範圍（`state.modules`）。
-- **wine-preloader 固定位址**：text 0x7d400000，ET_EXEC，會在 wine 之前執行，並且 execve wine。native 的 execve 序列：wine → wine-preloader → wine（ET_DYN）。
-- **ld.so 與 symbol**：`modules` 目前只回報主映像（preloader）。要符號化 eip 必須把直譯器的基底（`interp:` 項目）與 ld.so 的符號對齊。
-- **WSL 殺背景程序**：長跑的 WSL 命令要用 `run_in_background`，不要 `nohup … &`。
-- **wine 重建（WSL）**：`make -j8` 在 `$HOME/wine-build/build32`，`make install` → `$HOME/wine-install`，之後 `relink-wine-glibc.sh`，再用 `snap_wine.sh` 複製到 rootfs。源碼補丁：`renderer/src/winewasm/wine-build/patches/wine10-linux_abi-m4.patch`。
-- **`sh -c` 字串裡的 `$var`、單引號巢狀會失真。** 一律寫成腳本檔（heredoc `<<'EOF'`）再執行。
-- **glibc 連結在 `/mnt`（drvfs）上會失敗：** 建置與 runtime 在 WSL ext4（`$HOME`）。
-- **CRLF：** `x86_subset.js`、`linux_abi.js`、`x86_jit.js` 是 LF（維持）；`x87.js` 是 CRLF。git 的 LF→CRLF 警告無害。
-- **既有回歸：** `renderer/src/winewasm/*_test.js` 共 25 個，全部必須 exit 0（`$TMPDIR/runall.sh`，結果寫到 `$TMPDIR/results.txt`）。
+## 5. 工具鏈
+
+- **C 編譯**：`yowasp-clang`（經 `runLLVM`，由 yowasp 套件提供；`wasm-ld` 連結）。`--global-base` 必須是十進位（`524288`）。不用 sudo 安裝任何東西。
+- **WSL**：發行版 `Ubuntu-22.04`。
+  - Wine 原始碼：`/home/user/wine-full/wine-10.0`（含 `dlls/ntdll/unix/*.c`、`include/wine/server_protocol.h`、`ntsyscalls.h`）。
+  - Wine 安裝樹（PE 內建 dll，覆蓋層來源）：`/home/user/wine-install/lib/wine/i386-windows`；NLS：`/home/user/wine-install/share/wine/nls`。
+  - 原生對照：`/home/user/wine-install/bin/wine`；原生前綴 `/home/user/.m0prefix`；`WINEDEBUG` 追蹤可用。
+  - PE 工具：`i686-w64-mingw32-objdump`、`nm`；mingw ntdll 映像 `/home/user/wine-mingw-cfg/dlls/ntdll/i386-windows/ntdll.dll`（ImageBase `0x7bc00000`；模擬器載入於 `0x01000000`，轉換：模擬器位址 = PE 位址 − `0x7bc00000` + `0x01000000`）。
+  - 測試程式：`/home/user/hello.c`（`printf("hello from wine32\n"); return 7;`）、`/home/user/hello.exe`（MinGW i386，匯入 KERNEL32.dll 與 msvcrt.dll）。
+- **i386 glibc sysroot**：Unix 側以 i386 glibc 標頭編譯；**具體路徑未在本次收尾驗證**，接手時請以 `unix_probe.js` 的設定為準。
+- **Node**：在 Windows 端執行。WSL 內無 node。
+- **原生 registry 來源**：`/home/user/.wine`（system.reg 1750829 bytes、user.reg 22710、userdef.reg 4026）。宿主副本在 `%TEMP%\wineprefix\`（不進 repo）。
+
+記憶體版面（`m0_run.js`，客體位址 = wasm 線性記憶體位址）：
+`NTDLL_BASE 0x01000000`、`EXE_IMAGE_BASE 0x00400000`、`TEB 0x00300000`、`PEB 0x00310000`、`PARAMS 0x00320000`、`TRAP 0x00330000`、`STACK 0x00200000..0x00280000`、`CTX 0x00380000`、`LDR 0x003a0000`、`ALLOC_BASE 0x01400000`、`MEM_BYTES 0x02000000`。
+
+## 6. 已驗證與未驗證
+
+已驗證（有執行證據）：
+- M0：PE ntdll 在 wasm unix 側運行，輸出與退出碼與原生相同。
+- x86 子集、linux_abi_m4、abi_layout 回歸全通過（§3）。
+- 真 wineserver：`init_first_thread`、`NtOpenKey`（真 prefix 登錄）通過。
+- NT 路徑 `\??\C:\windows\system32\kernel32.dll` 經覆蓋層開啟成功；映像檢查 ioctl 成功。
+- 原生對照：內建 PE dll 走 `build_module`（不走 `load_so_dll`）；`load_so_dll`（unix call 0）只在非 PE 檔案時呼叫。
+- unix call 參數偏移：`unixlib_handle_t` 為 8 位元組，code 在 esp+12，args 在 esp+16，trap 以 `ret 16` 清理。
+
+未驗證／未完成：
+- `wsrv_hello.js` 未通過（§3，原因未明）。
+- M2：`NtInitializeNlsFiles`／`NtMapViewOfSection` 的基址選擇（§2 卡點）；kernel32／kernelbase／ucrtbase／msvcrt 尚未載入；`hello.exe` 未印出。
+- 固定位址 mmap（檔案與匿名）未實作（目前 mmap 忽略位址提示）；mprotect 為成功回報的墊片（平坦記憶體，無頁保護）。
+- syswow64 覆蓋層未做（目前只有 system32 與 NLS）。
+- 覆蓋層的 SHA-256 清單尚未寫入檔案（`Overlay.manifestJSON()` 可用，待 PLAN §18.4 記錄）。
+- 已知近似：symlink／stat／socket 模擬不完整；沒有真正的訊號；epoll 無事件；`l_intl.nls` 複製到宿主暫存。
+
+## 7. 使用者原話
+
+以下為 leader 轉述的使用者原話（**逐字以 leader 訊息為準；若與 leader 原訊息不同，以 leader 原訊息為準**）：
+
+- 「稍後先commit, push, deploy，留下HANDOFF，因為撞到90% 周用量，我有其他需求要跑」（via leader，2026-12-10）
+- 「wine要可以跑得動windows exe，要有wine的runtime」（via leader）
+- 「我們自己編，一樣放wasm assets那邊」（via leader）
+- 「因為我們要的就是認真的，自己可以掌控的環境」（via leader）
+- 「Boxedwine 只是效能／功能對照」（via leader）
+- 「獨立 repo：wine on web、python-bridge、webgl 要設計得夠獨立、接出來的變成可活動的接線」（via leader）
+- 後續用例：notepad++、Quake 共享版、Diablo 共享版、LINE；counter strike 不用。（via leader）
+- 「大概最多用到周用量 90%」（via leader）。目前周用量已接近 90%，**之後只做 §8 第 0 項以內的必要工作，其餘留給使用者排程**。
+
+## 8. 待辦順序（依序）
+
+0. 查明 `wsrv_hello.js` 的 `init_registry` 失敗原因（§3），回歸恢復全綠。
+1. M2 阻塞（§2）：`preload_reserve`／完整 `virtual_init` 決策 → `NtMapViewOfSection` 基址正確 → NLS 映射通過。
+2. 以 `NtCreateSection`／`NtMapViewOfSection(SEC_IMAGE)` 取代過渡的 `virtual_adopt_guest_view`（PLAN §18.3 期限）。
+3. 固定位址 mmap（檔案與匿名）與 kernel32／kernelbase／ucrtbase／msvcrt 載入。
+4. `hello.exe` 輸出 "hello from wine32\n"、exit 7，與原生比對（`m0_run.js --native` 形式，指向 `/home/user/hello.exe`）。→ **M2 里程碑**，報告 leader。
+5. M3：GUI 路徑（窗口系統、字型、notepad++ 等用例）。
+6. 效能優化（JIT、直譯器熱點；以 BENCH 為準，不做假驗收）。
+7. 上傳 `wine/` 資產到 wspi-wasm-assets：HTTP 按需、依 manifest 驗證 SHA-256；**附授權清單**（Wine 為 LGPL，各 dll 與字型授權需逐一列出）。
+
+## 9. 工作方式
+
+- 連續做；小段可驗證就 commit。不做假驗收：沒跑過的測試不寫成通過。
+- 以原生為準，不寬鬆：PE 載入與 Unix 側必須與原生 Wine 一致；不一致就報錯，不加 lenient 捷徑。
+- 比對原生時用 `WINEDEBUG=+loaddll,+module,+file`，先看原生行為再寫。
+- 回報格式：繁體中文；結果在前；最後一行 `WALLS:`（卡住時寫卡點與已排除項目）。卡住超過 3 次嘗試或需要 leader 決策才回報，否則持續做。
+- 長輸出用 `| tail`／`grep`，不要整份讀進 context。
+- 每批 commit 訊息列出「編入檔案／墊片清單」，並以 `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>` 結尾。
+
+## 10. 發版協議與凍結
+
+- worker：只 commit，不 push，不發版。
+- leader：收到 worker 的 commit 後發版（push、deploy）。
+- 凍結：leader 說「發版」或「freeze」時，worker 不改 desktop-app 檔案，直到 leader 說「已發版」。
+- 不編輯 `features/FEATURES.md`、`judge-core.js`、`video-report-*.js`。`docs/HARNESS.md` 由 leader 維護（只能 append）。
+- `docs/PLAN.wine-native-host.md` 由 worker 維護（§18 為現行段落）。
+
+## 11. 收尾狀態（本次）
+
+- 未 push、未發版（依協議，由 leader 處理）。
+- 本次 commit 只包含：本文件與 PLAN 的更新（若有）。已驗證的代碼已在 `dbab10c92`。
+- 本次未修改 `wsrv_host.js`、`m0_run.js` 等代碼。
+- 停止所有工作；不啟動背景探針。
