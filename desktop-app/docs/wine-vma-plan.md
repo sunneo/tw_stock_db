@@ -1,0 +1,83 @@
+# wasm 版類 Wine：位址空間與 VMA 計畫（PLAN）
+
+狀態：計畫草稿。尚未實作 VMA 簿記；本文件記錄現況、量測、兩案比較與分階段步驟。
+
+## 1. 現況（為什麼 ntdll 載入失敗）
+
+- 客體 RAM 是單一 `memBytes`（預設 256 MB）的 wasm Memory，客體位址 = 記憶體偏移。
+- linux_abi 的 mmap 區段是固定的 `[MMAP_BASE, MMAP_BASE + MMAP_CAP)`（靜態 4 MiB～6 MiB，動態程式 `DYN_MMAP_CAP`），以 `mmapUsed` 位元圖記帳。
+- 結果：`MAP_FIXED_NOREPLACE` 的探測範圍落在 RAM 之內，全部回 `EEXIST`（260,861 次），連 wine preloader 的保留探測也失敗；`mmap` 沒有 4 GB 的使用者位址空間。
+- 原生：32 位元 wine 的使用者位址空間約 3～4 GB，保留探測從 `0x82000000`（長 `0x7DC00000`）開始並成功。Wine 的 ntdll 依此在高位址保留約 2 GB 的 PROT_NONE 區域，再把 PE 映像放進去。
+- 所以 `c0000017`（STATUS_NO_MEMORY）是「客體沒有可保留的高位址」，不是 wineserver 或 fstat 的問題。
+
+## 2. 量測：WebAssembly.Memory 的保留成本（Node）
+
+實驗腳本：`scratchpad/wasm_mem_exp.js`（不在 repo）。`new WebAssembly.Memory({initial: N, maximum: N})`：
+
+| 大小 | 結果 | 新增 rss | 新增 heapUsed |
+|---|---|---|---|
+| 4 GiB（65536 頁） | 成功，`buffer.byteLength` = 4294967296 | ~1.1 MB | ~0 |
+| 2 GiB（32768 頁） | 成功 | ~2.0 MB | ~0 |
+| 1 GiB（16384 頁） | 成功 | ~2.0 MB | ~0 |
+
+結論（Node）：4 GiB 線性記憶體可以建立，未觸碰的頁不佔實體記憶體（rss 只增加幾 MB，與大小無關）。
+未量測：Chrome／Edge（瀏覽器對單一 Memory 的上限與 OS 記憶體壓力行為），以及實際填入資料後的 rss。**在上 A 之前必須在目標瀏覽器（Electron renderer）量測。**
+
+## 3. 方案比較
+
+### 方案 A：4 GiB 線性記憶體、不換出（提交上限記帳）
+
+- 客體 RAM = 一個 `maximum = 4 GiB` 的 wasm Memory（或 `initial` 為提交上限、`maximum` 為 4 GiB；wasm `memory.grow` 可按需增長）。
+- 位址空間 = 4 GiB 的 VMA 簿記（見第 4 節）；PROT_NONE 保留只是簿記，不碰頁。
+- `memBytes` 語意變更：從「位址空間大小」改為「提交上限（實際可用的實體頁上限）」；位址空間固定為 4 GiB（或 `TASK_SIZE`）。
+- 優點：改動最小；JIT 與直譯器的記憶體存取不變（線性偏移），零額外指令。
+- 缺點：超過實體記憶體時整個分頁會崩潰（無換出）；瀏覽器實際上限（32 位元 wasm 可達 4 GiB，但各瀏覽器實作與系統可用記憶體可能更低）。
+
+### 方案 B：軟體 MMU（頁框池 + 軟體頁表 + IndexedDB 換出）
+
+- 頁框池：例如 256 MB 的 wasm Memory（即現在 `--mem` 的語意）。
+- 軟體頁表：客體虛擬頁 → 頁框；冷頁換出到 IndexedDB（以頁號為 key，必要時壓縮），缺頁時換入。
+- 代價（估計，需量測）：
+  - 每次記憶體存取多一次 TLB 比對（JIT 內聯：`tlb[addr>>12]` 命中才直接用 base+offset，約多 3～4 條指令；直譯器同理）。
+  - IndexedDB 是非同步 API。同步 syscall 與換入必須在 Worker 內以 `Atomics.wait` 等待輔助 Worker，或在缺頁時暫停客體、以可重入的方式回到排程器（JIT 區塊需要可中斷的出口）。
+  - 每次換入的延遲為 IndexedDB 讀取（毫秒級），對 wine 啟動（大量頁面觸碰）會非常慢。
+- 優點：實體記憶體上限固定；可支援超過 RAM 的工作集。
+- 缺點：實作量大、效能成本高、與 JIT 的內聯存取有交互作用。
+
+### 混合（建議的後續方向）
+
+- A 為主：預設 4 GiB 位址空間 + wasm Memory 按需增長。
+- 超過提交上限時才換出：把最冷的頁移到 IndexedDB，並只在那時走 B 的軟體頁表慢路徑。
+- 只有 A 在目標環境實際撞到記憶體上限、且 B 的換入延遲可接受時才啟用。
+
+## 4. VMA 簿記（A、B 共用，先做）
+
+- 區間表：排序陣列 `{start, end, prot, flags, kind: 'anon'|'file', path?}`，以 start 排序，二分搜尋。
+- mmap：
+  - `MAP_FIXED_NOREPLACE`：只有與既有區間**真的重疊**才回 `EEXIST`。
+  - `MAP_FIXED`：覆蓋舊區間（切割被覆蓋的區間）。
+  - 非 FIXED：Linux 風格 top-down，從 `mmap_base`（棧下方）往下找空洞；超過上限回 `ENOMEM`。
+- munmap：依區間切割。
+- mprotect：切割並可能與相鄰同屬性區間合併。
+- mremap、madvise：先做最小語意（MREMAP_MAYMOVE 與 MADV_DONTNEED 的記帳）。
+- 位址空間上限：先以 `0xc0000000`（3 GiB，與 i386 Linux 的預設使用者上限接近）為 `TASK_SIZE`，可改為 `0xffffe000`。
+
+## 5. 語意變更（必須明示）
+
+- `memBytes`／`--mem`／終端機設定目前的 256 MB 是「RAM 與位址空間共用」的上限。
+- 改後：`memBytes` 表示**提交上限（實體頁）**；位址空間由 `TASK_SIZE` 決定（與 `memBytes` 無關）。
+- 在改變預設值前，需先確認 `memory` 的 top-of-memory 狀態區（`stateBase`、`cacheBase`）的位置如何隨新語意移動，因為目前 `checkAddr` 與 JIT 的界線都依 `memBytes` 計算。
+
+## 6. 分階段步驟
+
+1. **VMA 簿記（A、B 共用）**：在 linux_abi 內以區間表取代 `mmapUsed` 位元圖；單元測試涵蓋：NOREPLACE 重疊／不重疊、FIXED 覆蓋與切割、munmap 切割、mprotect 切割與合併、top-down 選址、超出上限回 ENOMEM。
+2. **與原生差異測試**：同一組 mmap 序列在 WSL 原生執行，比對回傳位址與 errno。
+3. **位址空間擴充（A）**：`TASK_SIZE` 提升到 3 GiB；客體 Memory 改為 `maximum=4 GiB`、`initial` 為提交上限；在 Electron renderer 量測 rss。
+4. **讓 hello 通過 ntdll 映像載入**（c0000017 消失）。
+5. 再依測量決定是否做 B（或 A+B 混合）。
+
+## 7. 目前未決
+
+- 瀏覽器內 4 GiB Memory 的實際上限與 rss（未量測）。
+- IndexedDB 換入延遲（未量測），決定 B 的可行性。
+- 與 `memBytes` 相依的 JIT 界線（`nullGuard`、`checkAddr`）在新語意下的正確性，需以 `strdiv_diff_test` 等既有差異測試回歸。
