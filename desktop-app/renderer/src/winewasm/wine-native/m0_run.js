@@ -72,6 +72,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   let cpu = null, sys = null;
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
+  let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   const HANDLERS = {
     NtWriteFile: (arg) => {
@@ -117,9 +118,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const arg = (i) => c.dv.getUint32(esp + 8 + 4 * i, true);   // 存根：call *edx 之後，參數在 esp+8
     const num = c.S[0] >>> 0;
     const name = sys.byNum.get(num);
+    const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
+    lastCaller = caller;
     const h = name && HANDLERS[name];
-    if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '）');
-    const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）
+    if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
     trace.push(name + ' <- 0x' + caller.toString(16));
     const r = h(arg);
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
@@ -202,8 +204,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   try {
     cpu.run(entry);
   } catch (e) {
-    // 錯誤回報：eip 與最近的 ntdll 匯出名稱（M1 逐步找缺口用）
-    const eip = cpu.lastEip >>> 0;
+    // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
+    // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。
+    const eip = (lastCaller !== null ? lastCaller : cpu.lastEip) >>> 0;
     let best = null;
     for (const [n, a] of Object.entries(ntdll.exports)) if (a <= eip && (!best || a > best[1])) best = [n, a];
     throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +

@@ -239,3 +239,49 @@ M0 的簡化（之後要改）：
 - 已填 RTL_USER_PROCESS_PARAMETERS 的 CurrentDirectory、DllPath、ImagePathName、CommandLine（UNICODE_STRING，字串在 PARAMS+0x200 起）；Environment 仍為 0（環境區塊待補）。
 - 卡點前移：`RtlSetCurrentDirectory_U` 要求 `NtOpenFile`（開目錄）。這需要真實的檔案層（對應 Wine 的 server create_file／file.c），不能用假的成功回應掩蓋；這一項屬於 §12 步驟 C／B。
 - 錯誤回報的 eip 目前顯示為 TRAP 位址（0x330000），不是出錯的客體指令；仍待修。
+
+## 13. B 的依賴清單（真實 dlls/ntdll/unix，wasm32 語法檢查）
+
+量測工具：`renderer/src/winewasm/wine-native/unix_probe.js`（只做 `clang -fsyntax-only`，不連結）。來源為 WSL 內 Wine 10.0 原始碼樹（`\\wsl.localhost` 直接讀取）；標頭遇到缺的就放空的探測標頭（`shim/`）後重跑，所以下列是「第一層」清單，不是最終清單。
+
+### 13.1 wasm32 的 ABI 性質（請記入 PLAN）
+
+- wasm32 與 i386 PE 側都是 **32 位元指標、long=4、size_t=4、小端**，因此 Wine 的結構（UNICODE_STRING、LIST_ENTRY、CONTEXT、TEB／PEB）對齊與 i386 PE 側一致，不必翻譯欄位。這是選 wasm32 的主要理由之一。
+- 探測時以 `-D__i386__` 讓 Wine 標頭選 i386 的 CONTEXT 與 TEB 佈局（wasm32 本身沒有 CPU 巨集，不定義會報「You need to define a CONTEXT for your CPU」）。
+- 生成的 `config.h`（探測用）：SIZEOF_LONG 4、SIZEOF_VOID_P 4、WORDS_BIGENDIAN 0；功能旗標（HAVE_*）尚未開，由下一批依缺口補。
+
+### 13.2 檔案狀態（14 個檔，跳過 5 個硬體／架構專屬：signal_arm*、signal_i386、signal_x86_64、tape、serial、cdrom）
+
+每個檔的錯誤數（第一層，含探測標頭造成的雜訊）：debug 68、env 167、file 588、loader 159、loadorder 80、process 176、registry 61、security 55、server 263、socket 1179、sync 103、system 202、thread 110、virtual 534。**沒有任何檔能通過語法檢查**，所以目前沒有「能直接編」的檔。
+
+### 13.3 缺的標頭（需要墊片或 wasm32 版）
+
+- libc／POSIX：assert.h、fcntl.h、stdio.h、stdlib.h、string.h、ctype.h、errno.h、locale.h、langinfo.h、time.h、signal.h、pthread.h、unistd.h、sys/types.h、sys/stat.h、sys/ioctl.h、sys/socket.h、sys/time.h、sys/mman.h、sys/wait.h、dirent.h、poll.h、spawn.h、dlfcn.h。
+- COM／OLE（Wine 由 widl 從 .idl 產生，需要 build 目錄的產物）：wtypes.h、objidl(base).h、unknwn.h、urlmon.h、propidl.h、oaidl.h、oleidl.h。**這些不是墊片問題，是 Wine 建置產物**，要從 WSL 的 build 目錄取得。
+
+### 13.4 libc／POSIX 函式（未宣告，依 shim 墊片範圍排序）
+
+- 記憶體與字串：malloc、calloc、realloc、free、memcpy、memmove、memset、memcmp、strlen、strcmp、strncmp、strcpy、strcat、strchr、strrchr、strpbrk、strcspn、strdup、strerror、strtol、strtok、atoi、snprintf、vsnprintf、asprintf、printf、fprintf、vfprintf、perror、setbuf、qsort、bsearch、abort、exit、_exit、getenv、putenv、unsetenv、setlocale、nl_langinfo、isatty、isprint、strcasecmp。
+- 宽字元（部分來自 Wine 自身 ntdll 的 wcs 函式，不是 libc）：wcslen、wcscpy、wcscat、wcscmp、wcsncmp、wcschr、wcsrchr、wcsspn、wcscspn、wcsnicmp、wcsicmp、ntdll_umbstowcs、ntdll_wcstoumbs（後兩者為 Wine 內部）。
+- 檔案與 I/O：open、close、read、write、pread、pwrite、lseek、fstat、stat、lstat、fstatat、fstatvfs、fstatfs、fchmod、fchdir、chdir、getcwd、realpath、mkdir、symlink、umask、opendir、readdir、closedir、dup、dup2、pipe、poll、fcntl、fsync、ioctl、writev、realpath。
+- 行程與執行：fork、execv、execve、execvp、posix_spawn、waitpid、setsid、socketpair、getpid、getuid、getpwuid、getrlimit、setrlimit、sysconf、times、usleep、select、gettimeofday、mktime、localtime、time。
+- 訊號與執行緒：signal、sigaction、sigaltstack、sigemptyset、sigaddset、pthread_sigmask、pthread_mutex_lock／unlock、pthread_setspecific。
+- 動態載入：dlopen、dlsym、dlclose、dlerror、dladdr。
+- Socket：socket、connect、send、sendmsg、recvmsg、getsockopt、setsockopt、getsockname、getpeername、htons、CMSG_*。
+- 記憶體映射：mmap、munmap（實際 mmap 語意需對照 Wine 的 virtual.c 用法，見 §13.6）。
+- Wine 自身（不是 libc，應由 Wine 原始碼提供）：TRACE、WARN、ERR、FIXME、MESSAGE、TRACE_ON、debugstr_*、ARRAY_SIZE、assert（assert 為 libc）。這些因探測標頭缺失，Wine 的 debug.h 無法展開，屬於第一層雜訊；下一批以正確的 include 順序重測。
+
+### 13.5 asm 限制
+
+- 有 14 處「invalid input constraint in asm」（x86 內嵌組合語言），需確認來源檔；wasm32 不能編譯 x86 內嵌組合語言，這些必須改由墊片或由 PE 側（x86）實作。
+
+### 13.6 墊片的設計原則（照 leader 指示）
+
+- 墊片集中在一個檔，每個符號列出「語意來源」（對照 glibc 行為與 Wine 的用法）；不做寬鬆（與原生不同的地方要記錄，見 §11）。
+- 真實 mmap 語意：Wine 的 virtual.c 依賴對 4GB 位址空間的保留與 MAP_FIXED 等行為；在平坦的線性記憶體中以我們的配置器取代，這部分要逐一列出，不能默默簡化。
+
+### 13.7 下一批（B2）
+
+1. 生成完整的 wasm32 `config.h`（HAVE_* 依 wasm32 實際能力）與正確的 include 順序（Wine 的 build 產物）。
+2. 建 `shim/` 目錄（libc 標頭與墊片），每個符號一行註解（語意來源）。
+3. 重跑探測，目標：先讓 env.c、debug.c、thread.c（最少依賴）通過語法檢查，再擴大。
