@@ -137,3 +137,9 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
   2. 嵌入時只能替換 `PYFB`、`PYBRIDGE` 區塊與 `_pyFallbackRun` 方法本體，並用 `git diff -U0 | grep '^@@'` 確認只有這些區域變動。不要執行整包 `scripts/embed-code-ui.js`（會把其他 session 未提交的媒體模組寫進 FA）。
   3. 重跑 `silent.test.js`、`parity.test.js`、`selenium_shim_test.py`。
 - 領域→模板：L0 仍是 3 個模板、5 個領域（見設計文件第十節）。
+
+## 12. 第 11 節已解除（2026-12-10，leader 核實後）
+
+- leader 查證：工作區的 `floating-assistant.js` 沒有損壞，差異只有預期的三處（PYFB 區塊、`_pyFallbackRun` 方法、`FA_PYBRIDGE_FILES` 的 6 個 selenium 鍵）。已逐鍵比對確認，並 commit 為 `50861540f`。
+- 不要執行整包 `scripts/embed-code-ui.js`（會把其他 session 未提交的媒體模組寫進 FA）。之後的改動一律用 Edit 做局部替換。
+- 仍未完成：show_terminal=true 的終端機實跑未驗證（需要瀏覽器與 busybox 環境）；網頁版 Pyodide 與 bash emulator 的實跑；22 個領域模板；XPath 等定位方式（待補清單）。
