@@ -73,8 +73,8 @@ function loadImage(cpu, buf, base, modules) {
         if (th === 0) break;
         if (th & 0x80000000) throw new Error('PE：不支援以序號匯入');
         const name = cstr(base + (th & 0x7fffffff) + 2);
-        // stdcall 的修飾名（name@N）對到匯出的裸名
-        const target = mod.exports[name] !== undefined ? mod.exports[name] : mod.exports[name.replace(/@\d+$/, '')];
+        // 與原生一致：名稱必須完全相同（不剝 stdcall 的 @N）；對不到就丟錯，不寬鬆綁定
+        const target = mod.exports[name];
         if (target === undefined) throw new Error('PE：無法解析匯入 ' + dll + '!' + name);
         dv.setUint32(ft + 4 * i, target, true);
       }
