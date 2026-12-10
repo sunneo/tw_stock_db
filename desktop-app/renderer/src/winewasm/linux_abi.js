@@ -309,8 +309,10 @@
       f.dirty = true;
       return len;
     };
+    // fd 0..2 是否仍是「標準輸出入」：表裡沒有項目，或項目就是 stdio。dup 可能把 0..2 空出的號碼配給真檔案。
+    const stdioFd = (fd) => { const d = state.fds.get(fd); return !d || d.kind === 'stdio'; };
     const sysLseek = (fd, off, whence) => {
-      if (fd >= 0 && fd <= 2) return -E.SPIPE;
+      if (fd >= 0 && fd <= 2 && stdioFd(fd)) return -E.SPIPE;
       const f = state.fds.get(fd);
       if (!f) return -E.BADF;
       if (f.kind) return -E.SPIPE;
@@ -323,7 +325,7 @@
     };
     // pread：從 off 讀，不動 f.pos。
     const sysPread = (cpu, fd, buf, len, off) => {
-      if (fd >= 0 && fd <= 2) return -E.SPIPE;
+      if (fd >= 0 && fd <= 2 && stdioFd(fd)) return -E.SPIPE;
       const f = state.fds.get(fd);
       if (!f || !f.readable) return -E.BADF;
       if (len > 0 && !guestView(cpu, buf, len)) return -E.FAULT;
@@ -507,7 +509,7 @@
     // poll 的單一 fd 就緒遮罩（POLLIN 1、POLLOUT 4、POLLERR 8、POLLHUP 0x10、POLLNVAL 0x20）
     const pollMask = (fd, ev) => {
       if (fd < 0) return 0;
-      if (fd <= 2) return (fd === 0 ? 1 : 4) & ev;
+      if (fd <= 2 && stdioFd(fd)) return (fd === 0 ? 1 : 4) & ev;
       const d = state.fds.get(fd);
       if (!d) return 0x20;
       let r = 0;
@@ -979,7 +981,7 @@
     };
     const fileStat = (fd, path) => {
       if (fd !== undefined) {
-        if (fd >= 0 && fd <= 2) return { mode: 0o20620, size: 0, ino: 1 + fd };
+        if (fd >= 0 && fd <= 2 && stdioFd(fd)) return { mode: 0o20620, size: 0, ino: 1 + fd };
         const f = state.fds.get(fd);
         if (!f) return -E.BADF;
         if (f.dir) return fsStatPath(f.path);
@@ -1891,7 +1893,7 @@
           break;
         }
         case SYS.ioctl: {
-          if (a1 >= 0 && a1 <= 2) { ret = -E.NOTTY; break; }
+          if (a1 >= 0 && a1 <= 2 && stdioFd(a1)) { ret = -E.NOTTY; break; }
           const d = state.fds.get(a1);
           if (!d) { ret = -E.BADF; break; }
           if (a2 === 0x541b || a2 === 0x5421) {   // FIONREAD（可讀位元組）／FIONBIO（非阻塞旗標）
