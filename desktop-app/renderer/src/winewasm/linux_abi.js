@@ -2443,6 +2443,8 @@
     const unixNames = new Map();
     const fileLocks = new Map();
     const procs = [];
+    // 統計加總：所有行程（根與 fork／exec 的子行程）的數值欄位相加；JIT 的 escapes 等結構不加總（見 x86_jit.report）
+    const aggregateStats = (ps) => { const out = Object.assign({}, ps[0].cpu.stats); for (const p of ps.slice(1)) { const st = p.cpu && p.cpu.stats; if (!st) continue; for (const k of Object.keys(st)) if (typeof st[k] === "number") out[k] = (out[k] || 0) + st[k]; } return out; };
     let nextPid = 4243;
     // 程式的映像路徑：opts.exe，或 argv0 是絕對路徑時就用它（與 Linux 的 /proc/self/exe 同義）。
     const exeGuest = opts.exe || (opts.argv0 && String(opts.argv0).startsWith('/') ? String(opts.argv0) : null);
@@ -2614,7 +2616,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, modules: root.abi.state.modules || [], jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: aggregateStats(procs),  modules: root.abi.state.modules || [], jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {
