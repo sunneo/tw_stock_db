@@ -369,3 +369,37 @@ debug.c、env.c、file.c、loader.c、loadorder.c、process.c、registry.c、sec
 - 最小集合：NtOpenFile、NtCreateFile、NtWriteFile、NtClose 與 init 流程（LdrInitializeThunk 路徑）。
 - 依 15.4 的決定，先在獨立模組實作 server 端的 create_file、write、init_first_thread 等請求；unix 側墊片以 PLAN §14.4 的 194 個 import 為清單。
 - 要連結成「可載入模組」，unix 側的 194 個 import 中需要實作（或明確回傳未實作）的部分，才能載入；本批尚未達成。
+
+## 16. wineserver 獨立模組（option A，B3）：結構與第一批
+
+決定（領導 2026-12-10）：server 是獨立 wasm 模組，自己的線性記憶體與全域狀態；Wine 原始碼符號不改。
+
+### 16.1 已完成（第一批）
+
+- **進入點**：`renderer/src/winewasm/wine-native/wsrv_entry.c`。unity build：直接 `#include "request.c"`（取得 static 的 `req_handlers`），不修改 Wine 原始碼；`request.o` 不另外連結。匯出 `wsrv_call(req_code, reqbuf, replybuf)`。
+- **建置**：`WSRV=1 node unix_probe.js`。編入 42 個物件（server/*.c 去掉 request.c，加上 wsrv_entry.c）；連結 `--export=wsrv_call --export=memory --allow-undefined`（**gc 開啟**，所以匯入清單是從 wsrv_call 可達的真實集合）。
+- **輸出**：`wsrv.wasm`（暫存，不進 git）與 `wsrv_imports.txt`。
+- **宿主載入**：`wsrv_host.js`（`load()`）。所有函式匯入都是**具名的未實作存根**（呼叫即丟出「wsrv 未實作的匯入：名稱」，不靜默）。實測：模組可實例化，匯出 `memory` 與 `wsrv_call`。
+
+### 16.2 可達匯入清單（86 個函式）
+
+- **標準 C（墊片，語意對照 glibc）**：fprintf、vfprintf、fputs、fputc、fwrite、fgets、fclose、fdopen、fdopendir、snprintf、sprintf、strcmp、strncmp、strcasecmp、strlen、strcpy、strcat、strrchr、strdup、memcmp、tolower、strtoul、__isoc99_sscanf、__ctype_b_loc、strerror、perror、exit、__assert_fail、malloc、free、realloc、__errno_location。
+- **Unix 檔案與行程（宿主墊片，以宿主持有的 fd 表實作）**：open64、close、read、write、writev、pread64、pwrite64、dup、pipe、fchmod、fchdir、chdir?（未列）、mkdir、rmdir、unlink、link、rename、readlink、realpath、ftruncate64、posix_fadvise64、fstat/stat/lstat 的 `*_time64`、readdir64、closedir、getuid、getpid、kill、waitpid、alarm、sigemptyset、sigaddset、sigprocmask、tcgetattr、tcsetattr。
+- **非同步與事件（宿主排程，同一 Worker、無執行緒）**：poll、epoll_create、epoll_ctl、inotify_init、inotify_add_watch、inotify_rm_watch、ptrace。
+- **記憶體與時間**：mmap64、munmap、__clock_gettime64。
+- **Socket**：bind、getsockname、__getsockopt64、__sendmsg64、__recvmsg64、__cmsg_nxthdr。
+- **其他**：sched_getaffinity、sched_setaffinity、inet_ntop、readdir64、sprintf。
+
+### 16.3 下一批（第二批，hello 路徑）
+
+1. 宿主 fd 表（JS 持有；兩模組只拿代號）。
+2. 傳輸墊片 `server_call`：把 request 複製進 wsrv 的記憶體、呼叫 `wsrv_call`、把 reply（與變長資料）複製回來；先做通用正確版本。
+3. `current` 執行緒結構：init_first_thread 之前需要的最小 thread／process 物件（由 wsrv 的 request 處理建立）。
+4. 先實作 hello 路徑會用到的墊片：open64／write／close／fstat／getpid／malloc（已由模組內的 libc 提供，需確認）等，其餘保持具名存根。
+5. 請求：init_first_thread、init_process_done、create_file、write、close、terminate_process。
+
+### 16.4 未做與風險
+
+- 尚未有任何請求被實際處理；`wsrv_call` 目前只能在 `current` 已設定時呼叫，否則 handler 會解參考空指標（第二批處理）。
+- 86 個匯入中多數是 Unix 設施（epoll、inotify、ptrace、socket）；hello 路徑不需要，保持具名存根以免靜默。
+- M0 仍是骨架；unix 側 194 個 import 與本批的 86 個是兩組，都尚未實作。

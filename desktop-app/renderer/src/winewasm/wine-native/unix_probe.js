@@ -127,6 +127,40 @@ async function main() {
   setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
   patchLog.push({ file: 'sysroot/kernel/asm/unistd_32.h', why: '核心建置產物：由 arch/x86/entry/syscalls/syscall_32.tbl 產生（' + nr.length + ' 個 __NR_ 定義）' });
   patchLog.push({ file: 'sysroot/kernel/asm/*', why:'核心建置時產生的 asm/X.h 包裝（#include <asm-generic/X.h>）：原始碼樹未含產生結果，依 generic-y 規則產生 ' + wrappers + ' 個' });
+  // WSRV=1：建置 wineserver 獨立模組（B3）：wsrv_entry.c（unity 包含 request.c）＋ server/*.c（不含 request.o），連結為 wsrv.wasm
+  if (process.env.WSRV) {
+    const { runLLVM } = await import(pathToFileURL(BUNDLE).href);
+    const fsrc = fs.readFileSync(path.join(HERE, 'wsrv_entry.c'));
+    setPath(files, 'wine/wsrv/wsrv_entry.c', fsrc);
+    const sargs = ['-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-Iwine/wsrv', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
+      '-D__WINESRC__', '-D_NTSYSTEM_', '-D_ACRTIMP=', '-DWINBASEAPI=', '-fvisibility=hidden', '-D__i386__', '-D__GNUC_MINOR__=7',
+      '-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
+      '-DSYSTEMDLLPATH="/home/user/wine-install/lib/wine/i386-windows"', '-fno-strict-aliasing', '-std=gnu11', '-w', '-ferror-limit=0'];
+    const objs = {};
+    const srvFiles = fs.readdirSync(WINE + '/server').filter((n) => /\.c$/.test(n) && n !== 'request.c').sort();
+    const all = ['wsrv_entry.c', ...srvFiles];
+    for (const name of all) {
+      const key = name === 'wsrv_entry.c' ? 'wine/wsrv/wsrv_entry.c' : 'wine/server/' + name;
+      const obj = name.replace(/\.c$/, '.o');
+      let t = '';
+      const sk = (c) => { if (c && typeof c === 'object') t += Buffer.from(Object.values(c)).toString('utf8'); };
+      try {
+        const r = await runClang(['clang', '--target=wasm32', '-c', '-o', obj, ...sargs, '-Iwine/server', key], files, { stderr: sk, stdout: sk });
+        objs[obj] = r[obj];
+      } catch (e) {
+        throw new Error('wsrv 編譯失敗 ' + name + '：' + t.split('\n').filter((l) => /error:/.test(l)).slice(0, 3).join(' | '));
+      }
+    }
+    const lt = [];
+    const lk = (c) => { if (c && typeof c === 'object') lt.push(Buffer.from(Object.values(c)).toString('utf8')); };
+    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_call', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
+    const m = new WebAssembly.Module(res['wsrv.wasm']);
+    const imps = WebAssembly.Module.imports(m);
+    fs.writeFileSync(path.join(os.tmpdir(), 'wsrv.wasm'), Buffer.from(res['wsrv.wasm']));
+    fs.writeFileSync(path.join(os.tmpdir(), 'wsrv_imports.txt'), imps.map((i) => i.module + '.' + i.name + ' ' + i.kind).join('\n'));
+    process.stdout.write('wsrv objects ' + Object.keys(objs).length + ', imports ' + imps.length + ' -> ' + path.join(os.tmpdir(), 'wsrv.wasm') + '\n');
+    return;
+  }
   const want = process.argv.slice(2);
   // SRC_SUB=server：編 server/*.c（同樣的 sysroot 與旗標；server 另加 -Iwine/server）
   const SUB = process.env.SRC_SUB === 'server' ? 'server' : 'dlls/ntdll/unix';
