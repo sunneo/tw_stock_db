@@ -74,6 +74,8 @@
 
 1. **VMA 簿記（A、B 共用）**：在 linux_abi 內以區間表取代 `mmapUsed` 位元圖；單元測試涵蓋：NOREPLACE 重疊／不重疊、FIXED 覆蓋與切割、munmap 切割、mprotect 切割與合併、top-down 選址、超出上限回 ENOMEM。
 2. **與原生差異測試**：同一組 mmap 序列在 WSL 原生執行，比對回傳位址與 errno。
+   - **狀態：語意層完成**（`renderer/src/winewasm/vma_diff_test.js`）。16 個操作（NOREPLACE 重疊／相接、FIXED 覆蓋與切割、munmap 切割、拆除後重放、未映射 munmap）的結果類別（OK／EEXIST）與 WSL 原生 gcc 編譯的 `vma_seq.c` 相同，interp 與 jit 皆相同。
+   - **未比對**：位址本身（原生與客體位址空間不同，改比對類別；top-down 位址由 `vma_test.js` 單元測試固定）。
 3. **位址空間擴充（A）**：`TASK_SIZE` 提升到 3 GiB；客體 Memory 改為 `maximum=4 GiB`、`initial` 為提交上限；在 Electron renderer 量測 rss。
 4. **讓 hello 通過 ntdll 映像載入**（c0000017 消失）。
 5. 再依測量決定是否做 B（或 A+B 混合）。
