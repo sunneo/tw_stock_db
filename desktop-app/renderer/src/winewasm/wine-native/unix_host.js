@@ -1,0 +1,176 @@
+// M1 B4：Unix 側（unix_min.wasm，真 Wine unix 程式碼）的宿主。
+// - 與客體共用線性記憶體（--import-memory）；指標直接可用。
+// - libc 墊片與 fd 表來自 wsrv_host.js 的 LIBC（伺服端與 Unix 側共用同一實作）。
+// - Unix 側專屬的傳輸與握手以掛鉤設定：寫入 request fd → 伺服端 wsrv（Wsrv.call）；
+//   伺服端通道的 connect／recvmsg（版本 855＋請求 fd）／sendmsg（交出 fd，登記 inflight）；
+//   回覆佇列依 init_first_thread 的 reply_fd 對應管線。
+// - NtCurrentTeb 在 unix 側是 pthread_getspecific(teb_key)（thread.c:1596）：TLS 墊片回傳宿主設定的 TEB。
+// - wineserver 的啟動（posix_spawn）與 socket 檔：in-process 模擬（見 PLAN §18）。
+// 任何未實作的匯入呼叫即丟錯（具名存根），不靜默。
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Wsrv, LIBC } = require('./wsrv_host.js');
+
+const SERVER_PROTOCOL_VERSION = 855;   // server_protocol.h:6778
+const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
+const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
+
+class UnixHost {
+  constructor({ memory, teb, cfgDir = '/wineprefix' }) {
+    this.memory = memory;
+    this.teb = teb;
+    this.cfgDir = cfgDir;
+    this.reqBuf = [];
+    this.pending = null;
+    this.replyQ = null;
+    this.handshook = false;
+    this.serverStarted = false;
+    this.codes = null;
+  }
+
+  async init() {
+    this.srv = await new Wsrv().load();     // 真 wineserver 模組（自己的記憶體）
+    this.srv.tebValue = this.teb;
+    this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
+    this.ctx.mem = this.memory;
+    this.ctx.tebValue = this.teb;
+    this.codes = require('./wsrv_hello.js').requestCodes();
+    this.wireHooks();
+    return this;
+  }
+
+  // ---- 請求傳輸 ----
+  reqAppend(bytes) {
+    const RS = this.srv.exp.wsrv_request_size();
+    for (const b of bytes) this.reqBuf.push(b);
+    for (;;) {
+      if (!this.pending) {
+        if (this.reqBuf.length < RS) return;
+        const hdr = Buffer.from(this.reqBuf.splice(0, RS));
+        this.pending = { code: hdr.readInt32LE(0), reqSize: hdr.readUInt32LE(4), header: hdr, var: [] };
+      }
+      const need = this.pending.reqSize - this.pending.var.length;
+      if (need > 0) {
+        if (this.reqBuf.length === 0) return;
+        const take = this.reqBuf.splice(0, Math.min(need, this.reqBuf.length));
+        for (const b of take) this.pending.var.push(b);
+      }
+      if (this.pending.var.length < this.pending.reqSize) return;
+      const p = this.pending;
+      this.pending = null;
+      this.dispatch(p.code, p.header, Uint8Array.from(p.var));
+    }
+  }
+
+  dispatch(code, header, varBytes) {
+    if (code === this.codes.init_first_thread) {
+      // reply_fd（@24）對應的管線寫端 → 此執行緒的回覆佇列（管線讀端由 unix 側的 read(reply_fd) 取得）
+      const rf = header.readInt32LE(24);
+      const o = this.ctx.fds.get(rf);
+      if (!o || o.t !== 'pipe_w') throw new Error('init_first_thread 的 reply_fd ' + rf + ' 不是管線寫端');
+      this.replyQ = o.q;
+    }
+    const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    const reply = Buffer.from(r.reply);
+    reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
+    reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
+    if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
+    for (const b of reply) this.replyQ.buf.push(b);
+    for (const b of r.replyVar) this.replyQ.buf.push(b);
+  }
+
+  // ---- 掛鉤（連結 Unix 側上下文與傳輸）----
+  wireHooks() {
+    const c = this.ctx, self = this;
+    c.onRequest = (bytes) => self.reqAppend(bytes);
+    c.onConnect = (fd) => {
+      const o = c.fds.get(fd);
+      o.t = 'srv'; self.srvFd = fd;
+      self.srv.boot(self.cfgDir);           // 伺服端登錄初始化＋第一個行程與執行緒
+      return 0;
+    };
+    // 握手：版本（855）＋請求 fd（SCM_RIGHTS）。msghdr／cmsghdr 為 wasm32 佈局（見 wsrv_host.js）
+    c.onRecvmsg = (fd, msgP) => {
+      const o = c.fds.get(fd);
+      if (!o || o.t !== 'srv') return fail(c, 9);
+      if (self.handshook) return fail(c, 11);
+      self.handshook = true;
+      const iov = c.rd32(msgP + 8), ctl = c.rd32(msgP + 16), ctlLen = c.rd32(msgP + 20);
+      c.wr32(c.rd32(iov), SERVER_PROTOCOL_VERSION);
+      const reqFd = c.nextFd++;
+      c.fds.set(reqFd, { t: 'req' });
+      if (ctlLen >= 16) {
+        c.wr32(ctl, 16); c.wr32(ctl + 4, 1); c.wr32(ctl + 8, 1); c.wr32(ctl + 12, reqFd);
+        c.wr32(msgP + 20, 16);
+      }
+      c.wr32(msgP + 24, 0);
+      return 4;
+    };
+    // 通道 sendmsg：交給伺服端的 fd 登記為 inflight（伺服端以同一代號取用，見 thread_get_inflight_fd）
+    c.onSendmsg = (fd) => {
+      const o = c.fds.get(fd);
+      if (!o || o.t !== 'srv') return;
+      const last = c.delivered[c.delivered.length - 1];
+      if (!last) return;
+      self.srv.fds.set(last.fd, { t: 'capture', buf: [] });
+      if (!self.srv.exp.wsrv_add_inflight(last.fd, last.fd)) throw new Error('伺服端 inflight 表已滿');
+    };
+    // wineserver 的啟動與 socket 檔（in-process 模擬）
+    c.posixSpawnHook = null;
+    c.statOverride = (abs, bufP) => {
+      if (self.serverStarted && path.posix.basename(abs) === SOCKET_NAME) {
+        const dv = c.dv();
+        c.u8().fill(0, bufP, bufP + 112);
+        dv.setUint32(bufP + 16, 0o140700, true);   // S_IFSOCK | 0700
+        dv.setUint32(bufP + 20, 1, true);
+        dv.setUint32(bufP + 24, 1000, true);
+        dv.setUint32(bufP + 28, 1000, true);
+        return 0;
+      }
+      return undefined;
+    };
+    // 伺服端目錄：伺服端啟動後建立自己的 server-<dev>-<ino>（由宿主代為建立）
+    // 名稱格式 server-<dev>-<ino>，兩者皆為十六進位（server.c 的 server_dir）
+    c.mkdirOnChdir = (abs) => self.serverStarted && /\/server-[0-9a-f]+-[0-9a-f]+$/.test(abs);
+    // 環境、TLS、行程：
+    const L = {};
+    L.posix_spawn = (pidP) => { self.serverStarted = true; if (pidP) c.wr32(pidP, 4242); return 0; };
+    L.waitpid = (pid, statP) => { if (statP) c.wr32(statP, 0); return pid; };
+    L.pthread_getspecific = (k) => (c.tls.has(k) ? c.tls.get(k) : self.teb);
+    L.getenv = (nameP) => LIBC(c).getenv(nameP);
+    c.extraLibc = L;
+  }
+
+  // 匯入表：LIBC（共用）＋ Unix 側專屬覆寫
+  importTable() {
+    return { ...LIBC(this.ctx), ...this.ctx.extraLibc };
+  }
+
+  async loadUnix() {
+    const mod = new WebAssembly.Module(fs.readFileSync(UNIX_WASM));
+    const L = this.importTable();
+    const env = { memory: this.memory };
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      if (imp.kind !== 'function') continue;
+      env[imp.name] = L[imp.name] || ((...a) => { throw new Error('unix 未實作的匯入：' + imp.name); });
+    }
+    const inst = await WebAssembly.instantiate(mod, { env });
+    this.u = inst.exports;
+    // 堆積自模組的 __heap_base 起算（模組資料之後）；malloc 墊片與之共用同一記憶體
+    this.ctx.heapTop = this.u.__heap_base.value;
+    this.ctx.errnoPtr = this.ctx.malloc(4);
+    // loader.c 的 init_paths 在 Wine 的 main 中執行；此處代為設定 config_dir
+    const cfgAddr = this.u.config_dir && this.u.config_dir.value;
+    if (cfgAddr === undefined) throw new Error('config_dir 未匯出（見 unix_link.js）');
+    const str = Buffer.from(this.cfgDir + '\0', 'latin1');
+    const sp = this.ctx.malloc(str.length); this.ctx.putBytes(sp, str);
+    this.ctx.wr32(cfgAddr, sp);
+    return this;
+  }
+}
+
+function fail(c, errno) { c.wr32(c.errnoPtr, errno); return -1; }
+
+module.exports = { UnixHost, UNIX_WASM };

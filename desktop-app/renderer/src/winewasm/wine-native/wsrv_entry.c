@@ -56,6 +56,24 @@ unsigned int wsrv_reply_size( void ) { return sizeof(union generic_reply); }
 
 /* 宿主引導（對應 client 連線後的 create_process＋create_thread）：fd 為宿主的假 fd 代號。
  * 成功回 1，並設定 current 為第一個執行緒（handler 的 current 前提）。 */
+/* 伺服端啟動時的登錄初始化（對應 main.c 的 init_registry；設定 prefix_type 與 supported_machines）。
+ * 必須在 wsrv_boot 前呼叫，否則 init_first_thread 的回覆沒有 supported_machines（見 PLAN §18）。 */
+unsigned int wsrv_init( void )
+{
+    /* 與 main.c 相同順序：先建立根目錄與符號連結（init_directories），再載入登錄。
+     * intl 檔以 NULL 傳入（宿主不提供 locale 檔；見 PLAN §18）。 */
+    init_directories( NULL );
+    init_registry();
+    return 1;
+}
+
+/* 設定設定目錄的 fd（request.c 的 config_dir_fd；對應 create_server_dir 中的 open(".")）。
+ * 登錄初始化的 fchdir(config_dir_fd) 需要它；由宿主在 wsrv_init 前開啟設定目錄後呼叫。 */
+void wsrv_set_config_dir_fd( int fd )
+{
+    config_dir_fd = fd;
+}
+
 unsigned int wsrv_boot( int process_fd, int thread_fd )
 {
     struct process *p = create_process( process_fd, NULL, 0, NULL, NULL, NULL, 0, NULL );

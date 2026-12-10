@@ -26,6 +26,8 @@ async function main() {
   // 資料段與堆疊由 wasm-ld 置於低位址，客體的映像區自 0x00200000 起（見 m0_run.js 的版面）
   const args = ['wasm-ld', '--no-entry', '--import-memory', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
+    // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
+    '--export=config_dir',
     ...entries.map((e) => '--export=' + e), ...Object.keys(files), '-o', 'unix_min.wasm'];
   const res = await runLLVM(args, files, { stderr: sink, stdout: sink });
   const outPath = path.join(os.tmpdir(), 'unix_min.wasm');

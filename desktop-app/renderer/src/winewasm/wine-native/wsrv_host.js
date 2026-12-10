@@ -1,97 +1,110 @@
-// M1 B3 第二批：宿主層（JS）。載入 wineserver 獨立模組 wsrv.wasm，提供：
-//   - libc 墊片（hello 路徑會走到的函式，語意對照 glibc i386）；其餘仍是「具名未實作」存根（呼叫即丟錯，不靜默）
-//   - malloc／free／realloc：配置在 wsrv 自己的線性記憶體內（記憶體不足時 memory.grow）
-//   - fd 層：檔案用宿主（Node）真實的 fd；回覆用「捕捉 fd」（寫入即收進宿主緩衝，對應 server 的 reply_fd）
-//   - 傳輸墊片 call()：把請求結構與變長資料複製進 wsrv 記憶體，呼叫 wsrv_call，讀回 status 與回覆
-// 注意：本層只實作 hello 路徑需要的部分；其他請求與函式保持具名存根。
+// M1 B3／B4：宿主層（JS）——伺服端（wsrv.wasm）與 Unix 側（unix_min.wasm）共用的 libc 墊片與 fd 表。
+// 兩個模組同在宿主程序內：伺服端有自己的線性記憶體；Unix 側與客體共用記憶體（--import-memory）。
+// - Wsrv：一個模組的上下文（記憶體、堆積、fd 表、虛擬 cwd、傳輸掛鉤）。
+// - LIBC(w)：以上下文 w 實作的 libc 墊片（語意對照 glibc i386／wasm32）。未列出的匯入由呼叫端以具名存根處理，不靜默。
+// - fd 表 w.fds：t 為 capture | host | dir | pipe_r | pipe_w | req | sock | srv；模組只持有代號。
+// - 路徑：Unix 絕對路徑對映到 HOST_ROOT（宿主暫存目錄）之下；相對路徑以虛擬 cwd 解析；不改宿主行程的 cwd。
+// - stat：Windows 無 uid 與 Unix 權限位，一律報告擁有者為目前使用者、模式為 owner-only（見 PLAN §18）。
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
 const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
+const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
+const UID = 1000;
 
-const ENOENT = 2, EBADF = 9, EACCES = 13, EEXIST = 17, EINVAL = 22;
-// glibc i386 的 open 旗標值（Linux）
+const ENOENT = 2, EBADF = 9, EACCES = 13, EEXIST = 17, EINVAL = 22, ENOSYS = 38;
 const O = { WRONLY: 1, RDWR: 2, CREAT: 0o100, EXCL: 0o200, TRUNC: 0o1000, APPEND: 0o2000 };
+const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C' };
 
 class Wsrv {
   constructor() {
     this.exp = null;
     this.mem = null;
-    this.errnoPtr = 0;
     this.heapTop = 0;
-    this.blocks = new Map();   // 指標 → 配置大小（供 realloc 複製）
-    this.capture = new Map();  // 捕捉 fd → 寫入的位元組陣列（回覆用）
-    this.nextCapture = 100000;
-    this.fdOwn = new Set();    // 宿主真實 fd（由 open64 開啟）
-    this.stderr = [];          // fputs／fwrite 等寫到 stderr 的內容（宿主）
-    this.delivered = [];       // sendmsg 交給 client 的物件：{ handle, fd }（見 L.sendmsg）
+    this.blocks = new Map();     // 指標 → 配置大小（供 realloc）
+    this.fds = new Map();        // fd → 物件（見檔首）
+    this.nextFd = 3;
+    this.vcwd = '/';
+    this.errnoPtr = 0;
+    this.stderr = [];            // 寫到 stdout／stderr 的內容（宿主，供檢查）
+    this.delivered = [];         // sendmsg 交出的 fd（物件交接）：{ handle, fd, len, cmLen }
+    this.envPtr = new Map();
+    this.tls = new Map();
+    this.nextKey = 1;
+    this.tebValue = 0;
+    // 傳輸掛鉤（由 unix_host.js 設定；伺服端單獨使用時為 null）
+    this.onRequest = null;       // (bytes) 寫入請求 fd
+    this.onRecvmsg = null;       // (fd, msgP) → 伺服端通道的 recvmsg（握手）
+    this.onConnect = null;       // (fd) → connect
+    this.onSendmsg = null;       // (fd, msgP) 通道 sendmsg 之後（登記 inflight）
+    this.statOverride = null;    // (absPath, bufP) → 結果或 undefined
+    this.accessOverride = null;  // (absPath) → 結果或 undefined
+    this.mkdirOnChdir = null;    // (absPath) → true 表示 chdir 前建立該目錄
   }
 
-  // ---- 記憶體存取 ----
+  // ---- 記憶體 ----
   u8() { return new Uint8Array(this.mem.buffer); }
   dv() { return new DataView(this.mem.buffer); }
   rd32(p) { return this.dv().getUint32(p, true); }
   wr32(p, v) { this.dv().setUint32(p, v >>> 0, true); }
-  rd64(p) { return this.dv().getBigUint64(p, true); }
-  wr64(p, v) { this.dv().setBigUint64(p, BigInt.asUintN(64, BigInt(v)), true); }
   cstr(p) {
+    if (!p) return '';
     const u = this.u8(); let e = p;
     while (u[e] !== 0) e++;
-    return Buffer.from(u.subarray(p, e)).toString('utf8');
+    return Buffer.from(u.subarray(p, e)).toString('latin1');
   }
   bytes(p, n) { return Uint8Array.from(this.u8().subarray(p, p + n)); }
   putBytes(p, arr) { this.u8().set(arr, p); }
 
-  // ---- malloc（bump，8 位元組前導存放大小；free 不回收）----
   malloc(n) {
     n = Math.max(1, n >>> 0);
     const need = 8 + ((n + 15) & ~15);
     if (this.heapTop + need > this.mem.buffer.byteLength) {
-      const pages = Math.ceil((this.heapTop + need - this.mem.buffer.byteLength) / 65536);
-      this.mem.grow(pages);
+      this.mem.grow(Math.ceil((this.heapTop + need - this.mem.buffer.byteLength) / 65536));
     }
     const hdr = this.heapTop;
     this.wr32(hdr, n);
-    const p = hdr + 8;
     this.heapTop += need;
-    this.blocks.set(p, n);
-    return p;
+    this.blocks.set(hdr + 8, n);
+    return hdr + 8;
   }
 
-  // ---- 載入 ----
+  // ---- 載入（伺服端）----
   async load() {
     const mod = new WebAssembly.Module(fs.readFileSync(WASM));
+    const L = LIBC(this);
     const env = {};
-    const self = this;
     for (const imp of WebAssembly.Module.imports(mod)) {
       if (imp.kind !== 'function') continue;
-      const impl = LIBC(self)[imp.name];
-      env[imp.name] = impl || (() => { throw new Error('wsrv 未實作的匯入：' + imp.name); });
+      env[imp.name] = L[imp.name] || (() => { throw new Error('wsrv 未實作的匯入：' + imp.name); });
     }
     const inst = await WebAssembly.instantiate(mod, { env });
     this.exp = inst.exports;
     this.mem = inst.exports.memory;
-    // 堆積從目前的記憶體尾端開始（資料段與堆疊之後）
     this.heapTop = (this.mem.buffer.byteLength + 15) & ~15;
     this.errnoPtr = this.malloc(4);
     return this;
   }
 
-  // ---- 引導：建立第一個行程與執行緒（fd 為捕捉 fd）----
-  boot() {
+  // 伺服端的登錄初始化與第一個行程／執行緒（對應 main.c 的 init_registry，以及 create_process／create_thread）
+  boot(cfgDir = '/wineprefix') {
+    // 設定目錄 fd（request.c create_server_dir 的 open(".")）：登錄初始化需要 fchdir(config_dir_fd)
+    const pp = this.malloc(cfgDir.length + 1);
+    this.putBytes(pp, Buffer.from(cfgDir + '\0', 'latin1'));
+    const cfgFd = LIBC(this).open64(pp, 0);
+    if (cfgFd < 0) throw new Error('設定目錄無法開啟：' + cfgDir);
+    this.exp.wsrv_set_config_dir_fd(cfgFd);
+    if (!this.exp.wsrv_init()) throw new Error('wsrv_init 失敗');
     const procFd = this.newCapture(), thrFd = this.newCapture();
-    const ok = this.exp.wsrv_boot(procFd, thrFd);
-    if (!ok) throw new Error('wsrv_boot 失敗');
-    this.procFd = procFd; this.thrFd = thrFd;
-    return ok;
+    if (!this.exp.wsrv_boot(procFd, thrFd)) throw new Error('wsrv_boot 失敗');
+    return 1;
   }
 
-  newCapture() { const fd = this.nextCapture++; this.capture.set(fd, []); return fd; }
+  newCapture() { const fd = this.nextFd++; this.fds.set(fd, { t: 'capture', buf: [] }); return fd; }
 
   // ---- 傳輸墊片：處理一個請求 ----
-  // reqBytes：固定大小的請求（Uint8Array，長度 ≤ wsrv_request_size()）；varBytes：變長資料（可選）
   call(reqCode, reqBytes, varBytes = null) {
     const RS = this.exp.wsrv_request_size();
     const reqP = this.malloc(RS);
@@ -99,9 +112,9 @@ class Wsrv {
     this.putBytes(reqP, buf);
     let varP = 0;
     if (varBytes && varBytes.length) { varP = this.malloc(varBytes.length); this.putBytes(varP, varBytes); }
-    const repP = this.malloc(this.exp.wsrv_reply_size());
-    const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
     const repSize = this.exp.wsrv_reply_size();
+    const repP = this.malloc(repSize);
+    const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
     const reply = this.bytes(repP, repSize);
     const dp = this.exp.wsrv_reply_data_ptr(), dn = this.exp.wsrv_reply_data_size();
     const replyVar = dn ? this.bytes(dp, dn) : new Uint8Array(0);
@@ -109,11 +122,242 @@ class Wsrv {
   }
 }
 
-// ---- libc 墊片（hello 路徑）----
+// ---- 共用 libc ----
 function LIBC(w) {
   const L = {};
+  const setErr = (e) => { if (w.errnoPtr) w.wr32(w.errnoPtr, e); };
+
+  // 路徑：絕對路徑規範化；相對路徑以虛擬 cwd 解析；宿主路徑一律在 HOST_ROOT 之下
+  const absOf = (p) => (p.startsWith('/') ? path.posix.normalize(p) : path.posix.join(w.vcwd, p));
+  const hostOf = (absPath) => path.join(HOST_ROOT, absPath.slice(1));
+
+  // stat64 的 wasm32 佈局（OFFS=1 量測：大小 112；st_dev 0 st_ino 8 st_mode 16 st_nlink 20 st_uid 24 st_gid 28
+  // st_rdev 32 st_size 40 st_blksize 48 st_blocks 56 st_atim 64 st_mtim 80 st_ctim 96；時間為 __timespec64）
+  const fillStat = (st, bufP, modeOverride) => {
+    const dv = w.dv();
+    w.u8().fill(0, bufP, bufP + 112);
+    const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : false;
+    const mode = modeOverride !== undefined ? modeOverride : (isDir ? 0o40700 : 0o100600);
+    dv.setBigUint64(bufP + 8, BigInt(st.ino || 0), true);
+    dv.setUint32(bufP + 16, mode, true);
+    dv.setUint32(bufP + 20, 1, true);
+    dv.setUint32(bufP + 24, UID, true);
+    dv.setUint32(bufP + 28, UID, true);
+    dv.setBigUint64(bufP + 40, BigInt(st.size || 0), true);
+    dv.setUint32(bufP + 48, 4096, true);
+    dv.setBigUint64(bufP + 56, BigInt(Math.ceil((st.size || 0) / 512)), true);
+    const now = Date.now();
+    for (const [o, ms] of [[64, st.atimeMs ?? now], [80, st.mtimeMs ?? now], [96, st.ctimeMs ?? now]]) {
+      const sec = Math.floor(ms / 1000);
+      dv.setBigInt64(bufP + o, BigInt(sec), true);
+      dv.setUint32(bufP + o + 8, Math.round((ms - sec * 1000) * 1e6) >>> 0, true);
+    }
+    return 0;
+  };
+  L.__fstat64_time64 = (fd, bufP) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t === 'dir') return fillStat({ isDirectory: () => true, size: 0 }, bufP);
+    if (o.t === 'host') return fillStat(fs.fstatSync(o.hfd), bufP);
+    return fillStat({ size: 0 }, bufP, 0o10600);     // 管線／捕捉：FIFO 型
+  };
+  const statPath = (follow) => (pathP, bufP) => {
+    const abs = absOf(w.cstr(pathP));
+    if (w.statOverride) { const r = w.statOverride(abs, bufP); if (r !== undefined) return r; }
+    try { return fillStat(follow ? fs.statSync(hostOf(abs)) : fs.lstatSync(hostOf(abs)), bufP); }
+    catch (e) { setErr(ENOENT); return -1; }
+  };
+  L.__stat64_time64 = statPath(true);
+  L.__lstat64_time64 = statPath(false);
+  L.stat = L.__stat64_time64; L.lstat = L.__lstat64_time64;
+
+  // ---- 開啟／目錄 ----
+  L.open64 = (pathP, flags) => {
+    const abs = absOf(w.cstr(pathP));
+    const hp = hostOf(abs);
+    if (fs.existsSync(hp) && fs.statSync(hp).isDirectory()) { const fd = w.nextFd++; w.fds.set(fd, { t: 'dir', path: abs }); return fd; }
+    const acc = flags & 3;
+    const creat = (flags & O.CREAT) !== 0, trunc = (flags & O.TRUNC) !== 0, app = (flags & O.APPEND) !== 0, excl = (flags & O.EXCL) !== 0;
+    try {
+      if (excl && creat && fs.existsSync(hp)) { setErr(EEXIST); return -1; }
+      if (!creat && !fs.existsSync(hp)) { setErr(ENOENT); return -1; }
+      let mode;
+      if (acc === 0) mode = 'r';
+      else if (creat || trunc) mode = app ? 'a' : (trunc ? 'w' : (fs.existsSync(hp) ? 'r+' : 'w'));
+      else mode = 'r+';
+      const hfd = fs.openSync(hp, mode);
+      const fd = w.nextFd++; w.fds.set(fd, { t: 'host', hfd });
+      return fd;
+    } catch (e) { setErr(e.code === 'EACCES' || e.code === 'EPERM' ? EACCES : EINVAL); return -1; }
+  };
+  L.open = L.open64;
+  L.chdir = (pathP) => {
+    const abs = absOf(w.cstr(pathP));
+    const hp = hostOf(abs);
+    if (!fs.existsSync(hp) && w.mkdirOnChdir && w.mkdirOnChdir(abs)) fs.mkdirSync(hp, { recursive: true });
+    if (!fs.existsSync(hp) || !fs.statSync(hp).isDirectory()) { setErr(ENOENT); return -1; }
+    w.vcwd = abs; return 0;
+  };
+  L.fchdir = (fd) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'dir') { setErr(EBADF); return -1; }
+    w.vcwd = o.path; return 0;
+  };
+  L.getcwd = (bufP, size) => {
+    const s = Buffer.from(w.vcwd + '\0', 'latin1');
+    if (s.length > size) { setErr(34); return 0; }
+    w.putBytes(bufP, s); return bufP;
+  };
+  L.mkdir = (pathP) => {
+    try { fs.mkdirSync(hostOf(absOf(w.cstr(pathP)))); return 0; }
+    catch (e) { setErr(e.code === 'EEXIST' ? EEXIST : ENOENT); return -1; }
+  };
+  L.access = (pathP) => {
+    const abs = absOf(w.cstr(pathP));
+    if (w.accessOverride) { const r = w.accessOverride(abs); if (r !== undefined) return r; }
+    if (fs.existsSync(hostOf(abs))) return 0;
+    setErr(ENOENT); return -1;
+  };
+  L.realpath = (pathP, resP) => {
+    const abs = absOf(w.cstr(pathP));
+    const hp = hostOf(abs);
+    if (!fs.existsSync(hp) && !fs.existsSync(path.dirname(hp))) { setErr(ENOENT); return 0; }
+    const dst = resP || w.malloc(abs.length + 1);
+    w.putBytes(dst, Buffer.from(abs + '\0', 'latin1'));
+    return dst;
+  };
+  // symlink：Windows 上建立符號連結需要權限；記入虛擬表並回 0（路徑解析尚未跟隨此表，見 PLAN §18）
+  w.symlinks = w.symlinks || new Map();
+  L.symlink = (targetP, linkP) => {
+    const link = absOf(w.cstr(linkP));
+    if (w.symlinks.has(link)) { setErr(EEXIST); return -1; }
+    w.symlinks.set(link, w.cstr(targetP)); return 0;
+  };
+  L.unlink = (pathP) => { try { fs.unlinkSync(hostOf(absOf(w.cstr(pathP)))); return 0; } catch (e) { setErr(ENOENT); return -1; } };
+
+  // ---- fd 操作（統一表）----
+  L.close = (fd) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t === 'host') fs.closeSync(o.hfd);
+    w.fds.delete(fd); return 0;
+  };
+  L.write = (fd, bufP, n) => {
+    const data = w.bytes(bufP, n);
+    const o = w.fds.get(fd);
+    if (o) {
+      if (o.t === 'capture') { for (const b of data) o.buf.push(b); return n; }
+      if (o.t === 'pipe_w') { for (const b of data) o.q.buf.push(b); return n; }
+      if (o.t === 'host') return fs.writeSync(o.hfd, data);
+      if (o.t === 'req') { if (!w.onRequest) throw new Error('寫入請求 fd 但未設定傳輸'); w.onRequest(data); return n; }
+      setErr(EBADF); return -1;
+    }
+    if (fd === 1 || fd === 2) { w.stderr.push(Buffer.from(data).toString('latin1')); if (fd === 2) process.stderr.write(Buffer.from(data)); return n; }
+    setErr(EBADF); return -1;
+  };
+  L.writev = (fd, iovP, cnt) => {
+    let t = 0;
+    for (let i = 0; i < cnt; i++) t += L.write(fd, w.rd32(iovP + 8 * i), w.rd32(iovP + 8 * i + 4));
+    return t;
+  };
+  L.read = (fd, bufP, n) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t === 'host') {
+      const tmp = Buffer.alloc(n);
+      const got = fs.readSync(o.hfd, tmp, 0, n, null);
+      w.putBytes(bufP, tmp.subarray(0, got)); return got;
+    }
+    if (o.t === 'pipe_r') {
+      if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');
+      const take = o.q.buf.splice(0, Math.min(n, o.q.buf.length));
+      w.putBytes(bufP, Uint8Array.from(take)); return take.length;
+    }
+    if (o.t === 'capture') return 0;
+    setErr(EBADF); return -1;
+  };
+  L.pread64 = (fd, bufP, n, off) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'host') { setErr(EBADF); return -1; }
+    const tmp = Buffer.alloc(n);
+    const got = fs.readSync(o.hfd, tmp, 0, n, Number(BigInt.asIntN(64, BigInt(off))));
+    w.putBytes(bufP, tmp.subarray(0, got)); return got;
+  };
+  L.pwrite64 = (fd, bufP, n, off) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'host') { setErr(EBADF); return -1; }
+    return fs.writeSync(o.hfd, w.bytes(bufP, n), 0, n, Number(BigInt.asIntN(64, BigInt(off))));
+  };
+  L.ftruncate64 = (fd, len) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t !== 'host') return 0;
+    try { fs.ftruncateSync(o.hfd, Number(BigInt.asIntN(64, BigInt(len)))); return 0; }
+    catch (e) { setErr(EINVAL); return -1; }
+  };
+  // fcntl（time64 版名稱）：F_GETFL=3 回 O_RDWR；其餘旗標設定視為成功
+  L.fcntl = (fd, cmd) => {
+    if (!w.fds.has(fd)) { setErr(EBADF); return -1; }
+    if (cmd === 3) return 2;
+    return 0;
+  };
+  L.__fcntl_time64 = L.fcntl; L.__fcntl64 = L.fcntl;
+  L.dup = (fd) => { const o = w.fds.get(fd); if (!o) { setErr(EBADF); return -1; } const n = w.nextFd++; w.fds.set(n, o); return n; };
+
+  // ---- 管線與套接字（統一表）----
+  L.pipe = (arrP) => {
+    const q = { buf: [] };
+    const rd = w.nextFd++, wr = w.nextFd++;
+    w.fds.set(rd, { t: 'pipe_r', q }); w.fds.set(wr, { t: 'pipe_w', q });
+    w.wr32(arrP, rd); w.wr32(arrP + 4, wr); return 0;
+  };
+  L.pipe2 = (arrP) => L.pipe(arrP);
+  L.socket = () => { const fd = w.nextFd++; w.fds.set(fd, { t: 'sock' }); return fd; };
+  L.setsockopt = () => 0; L.__setsockopt64 = L.setsockopt;
+  L.getsockopt = () => 0; L.__getsockopt64 = L.getsockopt;
+  L.connect = (fd) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'sock') { setErr(EBADF); return -1; }
+    if (!w.onConnect) { setErr(ENOSYS); return -1; }
+    return w.onConnect(fd);
+  };
+  L.recvmsg = (fd, msgP) => {
+    if (!w.onRecvmsg) { setErr(ENOSYS); return -1; }
+    return w.onRecvmsg(fd, msgP);
+  };
+  L.__recvmsg64 = L.recvmsg;
+  // sendmsg：SCM_RIGHTS 的 fd 交給對端（記入 delivered；物件交接）。wasm32 佈局：
+  // msghdr { name@0 namelen@4 iov@8 iovlen@12 control@16 controllen@20 flags@24 }；cmsghdr { len@0 level@4 type@8 data@12 }；iovec { base@0 len@4 }
+  const sendmsg = (fd, msgP) => {
+    if (!w.fds.has(fd)) { setErr(EBADF); return -1; }
+    const iov = w.rd32(msgP + 8), iovlen = w.rd32(msgP + 12);
+    const ctl = w.rd32(msgP + 16), ctlLen = w.rd32(msgP + 20);
+    if (!iovlen) { setErr(EINVAL); return -1; }
+    const len = w.rd32(iov + 4);
+    const handle = len >= 4 ? w.rd32(w.rd32(iov)) : 0;
+    if (ctlLen >= 16 && w.rd32(ctl + 4) === 1 && w.rd32(ctl + 8) === 1) {
+      w.delivered.push({ handle, fd: w.rd32(ctl + 12), len, cmLen: w.rd32(ctl) });
+    }
+    if (w.onSendmsg) w.onSendmsg(fd, msgP);
+    return len;
+  };
+  L.sendmsg = sendmsg; L.__sendmsg64 = sendmsg;
+  // __cmsg_nxthdr（glibc CMSG_NXTHDR；wasm32 的 CMSG_ALIGN 為 4）
+  L.__cmsg_nxthdr = (msgP, cmsgP) => {
+    const ctl = w.rd32(msgP + 16), ctlLen = w.rd32(msgP + 20);
+    if (ctlLen < 12) return 0;
+    if (!cmsgP) return ctl;
+    const len = w.rd32(cmsgP);
+    if (len < 12) return 0;
+    const next = cmsgP + ((len + 3) & ~3);
+    if (next + 12 > ctl + ctlLen) return 0;
+    return next;
+  };
+
+  // ---- 記憶體與字串 ----
   L.malloc = (n) => w.malloc(n);
-  L.free = (p) => { if (p) w.blocks.delete(p); };   // 不回收（見 README）
+  L.calloc = (n, m) => { const p = w.malloc(n * m); w.u8().fill(0, p, p + n * m); return p; };
+  L.free = (p) => { if (p) w.blocks.delete(p); };
   L.realloc = (p, n) => {
     const q = w.malloc(n);
     if (p) { const old = w.blocks.get(p) || 0; w.u8().copyWithin(q, p, p + Math.min(old, n)); }
@@ -123,179 +367,136 @@ function LIBC(w) {
   L.strcmp = (a, b) => { const u = w.u8(); let i = 0; for (;;) { const x = u[a + i], y = u[b + i]; if (x !== y) return x - y; if (!x) return 0; i++; } };
   L.strncmp = (a, b, n) => { const u = w.u8(); for (let i = 0; i < n; i++) { const x = u[a + i], y = u[b + i]; if (x !== y) return x - y; if (!x) return 0; } return 0; };
   L.strcasecmp = (a, b) => { const u = w.u8(); let i = 0; for (;;) { let x = u[a + i], y = u[b + i]; x = (x >= 65 && x <= 90) ? x + 32 : x; y = (y >= 65 && y <= 90) ? y + 32 : y; if (x !== y) return x - y; if (!x) return 0; i++; } };
-  L.memcmp = (a, b, n) => { const u = w.u8(); for (let i = 0; i < n; i++) { if (u[a + i] !== u[b + i]) return u[a + i] - u[b + i]; } return 0; };
+  L.memcmp = (a, b, n) => { const u = w.u8(); for (let i = 0; i < n; i++) if (u[a + i] !== u[b + i]) return u[a + i] - u[b + i]; return 0; };
   L.strcpy = (d, s) => { const u = w.u8(); let i = 0; for (;; i++) { u[d + i] = u[s + i]; if (!u[s + i]) break; } return d; };
-  L.strcat = (d, s) => { const u = w.u8(); const e = d + L.strlen(d); L.strcpy(e, s); return d; };
+  L.strcat = (d, s) => { L.strcpy(d + L.strlen(d), s); return d; };
   L.strdup = (s) => { const n = L.strlen(s); const q = w.malloc(n + 1); w.u8().copyWithin(q, s, s + n + 1); return q; };
   L.strrchr = (s, c) => { const u = w.u8(); let r = 0; for (let p = s; ; p++) { if (u[p] === (c & 255)) r = p; if (!u[p]) break; } return r; };
+  L.strchr = (s, c) => { const u = w.u8(); for (let p = s; ; p++) { if (u[p] === (c & 255)) return p; if (!u[p]) return 0; } };
+  L.strpbrk = (s, acc) => { const u = w.u8(); const set = new Set(w.bytes(acc, L.strlen(acc))); for (let p = s; u[p]; p++) if (set.has(u[p])) return p; return 0; };
+  L.strcspn = (s, rej) => { const u = w.u8(); const set = new Set(w.bytes(rej, L.strlen(rej))); let i = 0; while (u[s + i] && !set.has(u[s + i])) i++; return i; };
+  L.strerror = (e) => { const m = Buffer.from('errno ' + e + '\0', 'latin1'); const p = w.malloc(m.length); w.putBytes(p, m); return p; };
+  L.atoi = (p) => parseInt(w.cstr(p), 10) | 0;
   L.tolower = (c) => (c >= 65 && c <= 90) ? c + 32 : c;
-  L.getpid = () => 1000;   // 宿主固定的行程號（server 只用於日誌與 unix_pid 比對）
-  L.getuid = () => 1000;   // 宿主固定的使用者號（server 用於 token 的預設擁有者）
+  L.getpid = () => 1000;   // 宿主固定的行程號
+  L.getuid = () => UID;
+  L.getgid = () => UID;
+  L.geteuid = () => UID;
   L.__errno_location = () => w.errnoPtr;
-  const setErr = (e) => w.wr32(w.errnoPtr, e);
 
-  // 檔案（宿主真實 fd）
-  // Unix 路徑對映：以 '/' 起頭者落在宿主暫存目錄下（HOST_ROOT），不以宿主路徑直接開啟（見 PLAN §17）
-  const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
-  L.open64 = (pathP, flags, mode) => {
-    let p = w.cstr(pathP);
-    if (p.startsWith('/')) p = path.join(HOST_ROOT, p.slice(1));
-    const acc = flags & 3;
-    let f;
-    const creat = (flags & O.CREAT) !== 0, trunc = (flags & O.TRUNC) !== 0, app = (flags & O.APPEND) !== 0, excl = (flags & O.EXCL) !== 0;
-    try {
-      if (excl && creat && fs.existsSync(p)) { setErr(EEXIST); return -1; }
-      if (acc === 0) f = fs.openSync(p, 'r');
-      else if (creat || trunc) f = fs.openSync(p, app ? 'a' : (trunc ? 'w' : (fs.existsSync(p) ? 'r+' : 'w')));
-      else f = fs.openSync(p, acc === 2 ? 'r+' : 'r+');
-    } catch (e) {
-      setErr(e.code === 'ENOENT' ? ENOENT : (e.code === 'EACCES' || e.code === 'EPERM' ? EACCES : EINVAL));
-      return -1;
-    }
-    w.fdOwn.add(f);
-    return f;
+  // 環境變數（固定表）
+  L.getenv = (nameP) => {
+    const k = w.cstr(nameP);
+    if (!(k in ENV)) return 0;
+    if (!w.envPtr.has(k)) { const s = Buffer.from(ENV[k] + '\0', 'latin1'); const p = w.malloc(s.length); w.putBytes(p, s); w.envPtr.set(k, p); }
+    return w.envPtr.get(k);
   };
-  // realpath：規範化路徑（不存在的檔案僅要求其父目錄存在，與 create 的情況一致）；失敗回 0 並設 ENOENT
-  L.realpath = (pathP, resP) => {
-    const p = w.cstr(pathP);
-    const host = p.startsWith('/') ? path.join(HOST_ROOT, p.slice(1)) : p;
-    let ok = fs.existsSync(host) || fs.existsSync(path.dirname(host));
-    if (!ok) { setErr(ENOENT); return 0; }
-    const out = p.startsWith('/') ? path.posix.normalize(p) : p;
-    let dst = resP;
-    if (!dst) dst = w.malloc(out.length + 1);
-    const b = Buffer.from(out + '\0', 'latin1');
-    w.putBytes(dst, b);
-    return dst;
-  };
-  // ftruncate64：覆寫建立時截斷（宿主 fd 實際截斷；捕捉 fd 無內容可截，回 0）
-  L.ftruncate64 = (fd, len) => {
-    if (w.capture.has(fd)) return 0;
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    try { fs.ftruncateSync(fd, Number(BigInt.asIntN(64, BigInt(len)))); } catch (e) { setErr(EINVAL); return -1; }
-    return 0;
-  };
-  L.close = (fd) => {
-    if (w.capture.has(fd)) { w.capture.delete(fd); return 0; }
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    try { fs.closeSync(fd); } catch (e) { setErr(EBADF); return -1; }
-    w.fdOwn.delete(fd);
-    return 0;
-  };
-  L.write = (fd, bufP, n) => {
-    const data = w.bytes(bufP, n);
-    if (w.capture.has(fd)) { w.capture.get(fd).push(...data); return n; }
-    if (fd === 1 || fd === 2) { w.stderr.push(Buffer.from(data).toString('latin1')); return n; }
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    return fs.writeSync(fd, data);
-  };
-  L.writev = (fd, iovP, cnt) => {
-    let total = 0;
-    for (let i = 0; i < cnt; i++) {
-      const base = w.rd32(iovP + 8 * i), len = w.rd32(iovP + 8 * i + 4);
-      total += L.write(fd, base, len);
-    }
-    return total;
-  };
-  L.read = (fd, bufP, n) => {
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    const tmp = Buffer.alloc(n);
-    const got = fs.readSync(fd, tmp, 0, n, null);
-    w.putBytes(bufP, tmp.subarray(0, got));
-    return got;
-  };
-  L.pread64 = (fd, bufP, n, off) => {
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    const tmp = Buffer.alloc(n);
-    const got = fs.readSync(fd, tmp, 0, n, Number(BigInt.asIntN(64, off)));
-    w.putBytes(bufP, tmp.subarray(0, got));
-    return got;
-  };
-  L.pwrite64 = (fd, bufP, n, off) => {
-    if (!w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    return fs.writeSync(fd, w.bytes(bufP, n), 0, n, Number(BigInt.asIntN(64, off)));
-  };
-  // struct stat64 的 wasm32 佈局（由 OFFS=1 量測，見 PLAN §17）：大小 112；
-  // st_dev@0 st_ino@8 st_mode@16 st_nlink@20 st_uid@24 st_gid@28 st_rdev@32 st_size@40 st_blksize@48 st_blocks@56
-  // st_atim@64 st_mtim@80 st_ctim@96（各為 __timespec64：秒 8 位元組、奈秒 4 位元組、其後 4 位元組填充）
-  const fillStat = (st, bufP) => {
-    const dv = w.dv();
-    w.u8().fill(0, bufP, bufP + 112);
-    dv.setBigUint64(bufP + 0, BigInt(st.dev || 0), true);
-    dv.setBigUint64(bufP + 8, BigInt(st.ino || 0), true);
-    dv.setUint32(bufP + 16, st.mode >>> 0, true);
-    dv.setUint32(bufP + 20, st.nlink >>> 0, true);
-    dv.setUint32(bufP + 24, st.uid >>> 0, true);
-    dv.setUint32(bufP + 28, st.gid >>> 0, true);
-    dv.setBigUint64(bufP + 32, BigInt(st.rdev || 0), true);
-    dv.setBigUint64(bufP + 40, BigInt(st.size), true);
-    dv.setUint32(bufP + 48, 4096, true);
-    dv.setBigUint64(bufP + 56, BigInt(Math.ceil(st.size / 512)), true);
-    for (const [o, ms] of [[64, st.atimeMs], [80, st.mtimeMs], [96, st.ctimeMs]]) {
-      const sec = Math.floor(ms / 1000);
-      dv.setBigInt64(bufP + o, BigInt(sec), true);
-      dv.setUint32(bufP + o + 8, Math.round((ms - sec * 1000) * 1e6) >>> 0, true);
-    }
-    return 0;
-  };
-  L.__fstat64_time64 = (fd, bufP) => {
-    try { return fillStat(fs.fstatSync(fd), bufP); } catch (e) { setErr(EBADF); return -1; }
-  };
-  L.__stat64_time64 = (pathP, bufP) => {
-    try { return fillStat(fs.statSync(w.cstr(pathP)), bufP); } catch (e) { setErr(ENOENT); return -1; }
-  };
-  L.__lstat64_time64 = L.__stat64_time64;
+  L.unsetenv = () => 0;
 
-  // 訊號：wineserver 在 hello 路徑只做遮罩設定，宿主沒有非同步訊號；回 0（見 PLAN §16.4）
-  L.sigemptyset = (p) => { w.u8().fill(0, p, p + 8); return 0; };
-  L.sigaddset = () => 0;
-  L.sigprocmask = () => 0;
+  // printf 族：wasm32 的變長參數以指向緩衝區的指標傳入；依型別大小（4／8）對齊讀取
+  const vaReader = (va) => {
+    let p = va;
+    return {
+      i32: () => { const v = w.rd32(p); p += 4; return v; },
+      i64: () => { p = (p + 7) & ~7; const v = w.dv().getBigInt64(p, true); p += 8; return v; },
+      f64: () => { p = (p + 7) & ~7; const v = w.dv().getFloat64(p, true); p += 8; return v; },
+    };
+  };
+  const format = (fmtP, va) => {
+    const f = w.cstr(fmtP);
+    const ar = vaReader(va);
+    let out = '';
+    for (let i = 0; i < f.length; i++) {
+      const c = f[i];
+      if (c !== '%') { out += c; continue; }
+      let j = i + 1;
+      while (j < f.length && /[-+ #0]/.test(f[j])) j++;
+      while (j < f.length && /[0-9.]/.test(f[j])) j++;
+      let len = '';
+      while (j < f.length && /[hlLqjzt]/.test(f[j])) len += f[j++];
+      const conv = f[j]; i = j;
+      if (conv === '%') { out += '%'; continue; }
+      const wide = /[ljzqtL]/.test(len);
+      switch (conv) {
+        case 's': { const p = ar.i32(); out += p ? w.cstr(p) : '(null)'; break; }
+        case 'c': out += String.fromCharCode(ar.i32() & 255); break;
+        case 'd': case 'i': out += (wide ? ar.i64() : BigInt(ar.i32() | 0)).toString(); break;
+        case 'u': out += (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(); break;
+        case 'x': case 'X': { const v = wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0); const s = v.toString(16); out += conv === 'X' ? s.toUpperCase() : s; break; }
+        case 'o': out += (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(8); break;
+        case 'p': out += '0x' + (ar.i32() >>> 0).toString(16); break;
+        case 'f': case 'g': case 'e': out += String(ar.f64()); break;
+        default: throw new Error('printf：未支援的轉換 %' + conv);
+      }
+    }
+    return Buffer.from(out, 'latin1');
+  };
+  const emit = (fp, b) => { if (fp === 2) process.stderr.write(b); else w.stderr.push(b.toString('latin1')); };
+  L.fprintf = (fp, fmtP, va) => { const b = format(fmtP, va); emit(fp, b); return b.length; };
+  L.vfprintf = L.fprintf;
+  L.printf = (fmtP, va) => { const b = format(fmtP, va); emit(1, b); return b.length; };
+  L.snprintf = (buf, size, fmtP, va) => {
+    const b = format(fmtP, va);
+    if (size) { const n = Math.min(b.length, size - 1); w.putBytes(buf, Uint8Array.from(b.subarray(0, n))); w.u8()[buf + n] = 0; }
+    return b.length;
+  };
+  L.vsnprintf = L.snprintf;
+  L.asprintf = (retP, fmtP, va) => {
+    const b = format(fmtP, va);
+    const p = w.malloc(b.length + 1); w.putBytes(p, Uint8Array.from(b)); w.u8()[p + b.length] = 0;
+    w.wr32(retP, p); return b.length;
+  };
+  L.perror = (msgP) => { const e = w.rd32(w.errnoPtr); process.stderr.write((msgP ? w.cstr(msgP) + ': ' : '') + 'errno ' + e + '\n'); };
+  L.exit = (code) => { throw new Error('exit(' + code + ')'); };
+  L._exit = L.exit;
+  L.abort = () => { throw new Error('abort()'); };
+  L.__assert_fail = (a, f, l) => { throw new Error('assert: ' + w.cstr(a) + ' (' + w.cstr(f) + ':' + l + ')'); };
+
+  // 時間
   L.__clock_gettime64 = (clk, tsP) => {
     const ns = process.hrtime.bigint();
     w.dv().setBigInt64(tsP, ns / 1000000000n, true);
     w.dv().setBigInt64(tsP + 8, ns % 1000000000n, true);
     return 0;
   };
-  // fcntl（變長參數，time64 版名稱）：F_GETFD=1 F_SETFD=2 F_GETFL=3 F_SETFL=4；捕捉 fd 與宿主 fd 皆視為成功
-  const fcntl = (fd, cmd, arg) => {
-    if (!w.capture.has(fd) && !w.fdOwn.has(fd)) { setErr(EBADF); return -1; }
-    if (cmd === 3) return 2;   // O_RDWR（與 Wine 建立的匿名 fd 一致）
+  L.__gettimeofday64 = (tvP) => {
+    const ms = Date.now();
+    w.dv().setBigInt64(tvP, BigInt(Math.floor(ms / 1000)), true);
+    w.dv().setBigInt64(tvP + 8, BigInt((ms % 1000) * 1000), true);
     return 0;
   };
-  L.__fcntl_time64 = fcntl;
-  L.fcntl = fcntl;
-  L.__fcntl64 = fcntl;
-  // sendmsg：伺服端把 fd 交給 client 的唯一途徑（request.c send_client_fd，SCM_RIGHTS）。
-  // 宿主不走 socket：從 msghdr 讀出 cmsg 中的 fd 與 iov 中的 handle，記入 w.delivered（物件交接）。
-  // wasm32 佈局：msghdr { name@0 namelen@4 iov@8 iovlen@12 control@16 controllen@20 flags@24 }；
-  // cmsghdr { len@0 level@4 type@8 data@12 }；iovec { base@0 len@4 }。
-  L.sendmsg = (fd, msgP, flags) => {
-    if (!w.capture.has(fd)) { setErr(EBADF); return -1; }
-    const iov = w.rd32(msgP + 8), iovlen = w.rd32(msgP + 12);
-    const ctl = w.rd32(msgP + 16), ctlLen = w.rd32(msgP + 20);
-    if (!iovlen || !ctlLen) { setErr(EINVAL); return -1; }
-    const cmLen = w.rd32(ctl), level = w.rd32(ctl + 4), type = w.rd32(ctl + 8);
-    if (level !== 1 || type !== 1) { setErr(EINVAL); return -1; }   // SOL_SOCKET／SCM_RIGHTS
-    const passFd = w.rd32(ctl + 12);
-    const handle = w.rd32(w.rd32(iov));
-    const len = w.rd32(iov + 4);
-    w.delivered.push({ handle, fd: passFd, len, cmLen });
-    return len;
-  };
-  L.__sendmsg64 = L.sendmsg;   // 實際匯入名（_FILE_OFFSET_BITS=64 的別名）
-  // 處理器數：宿主報告 1 個 CPU（與單執行緒宿主一致；Wine 只用於決定預設執行緒數）
+  L.usleep = () => 0;
+  L.sched_yield = () => 0;
+
+  // 訊號與處理器（in-process：不投遞非同步訊號，已知限制見 PLAN §18）
+  L.sigemptyset = (p) => { w.u8().fill(0, p, p + 8); return 0; };
+  L.sigaddset = () => 0;
+  L.sigprocmask = () => 0;
+  L.pthread_sigmask = () => 0;
+  L.sigaction = () => 0;
+  L.sigaltstack = () => 0;
   L.sched_getaffinity = (pid, size, maskP) => { w.u8().fill(0, maskP, maskP + size); w.u8()[maskP] = 1; return 0; };
   L.sysconf = () => 1;
   L.get_nprocs = () => 1;
-  // epoll：引導時 fd 層會建立 epoll 並登記 fd；本批不跑伺服端的請求迴圈，所以 epoll_wait 不回報事件（見 PLAN §17）
-  L.epoll_create = () => w.newCapture();
-  L.epoll_ctl = (epfd, op, fd) => { if (!w.capture.has(epfd)) { setErr(EBADF); return -1; } return 0; };
+
+  // epoll（伺服端引導時登記 fd；不回報事件，見 PLAN §17）
+  L.epoll_create = () => { const fd = w.nextFd++; w.fds.set(fd, { t: 'capture', buf: [] }); return fd; };
+  L.epoll_create1 = L.epoll_create;
+  L.epoll_ctl = (epfd) => { if (!w.fds.has(epfd)) { setErr(EBADF); return -1; } return 0; };
   L.epoll_wait = () => 0;
-  L.fprintf = undefined;   // 具名存根（變長參數，見 PLAN）
+
+  // pthread TLS（單執行緒）：NtCurrentTeb 以 teb_key 取值；未設定者回傳 w.tebValue
+  L.pthread_key_create = (keyP) => { const k = w.nextKey++; w.wr32(keyP, k); return 0; };
+  L.pthread_setspecific = (k, v) => { w.tls.set(k, v); return 0; };
+  L.pthread_getspecific = (k) => (w.tls.has(k) ? w.tls.get(k) : w.tebValue);
+  L.pthread_self = () => 1;
+  L.pthread_mutex_lock = () => 0;
+  L.pthread_mutex_unlock = () => 0;
+
   return L;
 }
 
-module.exports = { Wsrv, WASM };
+module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID };
 
 if (require.main === module) {
   (async () => {
