@@ -39,6 +39,7 @@
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
+  const SLOT_RDTSC = 25;   // rdtsc 的計數器（狀態區，直譯器與 JIT 共用同一份）
   const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
@@ -826,8 +827,8 @@
         }
         case 'rdtsc': {
           // 不是真的時脈：每次讀取回傳遞增的計數（確定性，重跑結果一致）。EDX:EAX。
-          this.rdtscCount = (this.rdtscCount || 0) + 1;
-          S[0] = this.rdtscCount | 0; S[2] = 0;
+          S[SLOT_RDTSC] = (S[SLOT_RDTSC] + 1) | 0;
+          S[0] = S[SLOT_RDTSC]; S[2] = 0;
           return next;
         }
         case 'cpuid': {

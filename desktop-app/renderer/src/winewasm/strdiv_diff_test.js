@@ -44,6 +44,22 @@ function genStackFlags() {
   return [...pre, 0x68, v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24, 0x9d];   // push imm32; popf
 }
 
+// 新增：xadd、cmpxchg（32 位元，暫存器或記憶體）、bt／bts／btr／btc（暫存器目的；暫存器或立即數位元號）、16 位元 movs／stos
+function genExtra() {
+  const R = [0, 1, 2, 3, 5, 6, 7];
+  const k = ri(8);
+  if (ri(12) === 0) return [0x0f, 0x31];                                  // rdtsc
+  if (ri(10) === 0) { const m = pick([3, 6, 7]); return ri(2) ? [0x0f, 0xc7, 0x40 | (1 << 3) | m, (ri(64) - 32) & 0xff] : [0x0f, 0xc7, (1 << 3) | m]; }   // cmpxchg8b m64（記憶體形式）
+  if (k === 0) return [0x0f, 0xc1, ...rmBytes(pick(R))];                 // xadd r/m32, r32
+  if (k === 1) return [0x0f, 0xb1, ...rmBytes(pick(R))];                 // cmpxchg r/m32, r32
+  if (k === 2) return [0x0f, pick([0xa3, 0xab, 0xb3, 0xbb]), 0xc0 | (pick(R) << 3) | pick(R)];   // bt／bts／btr／btc r32, r32
+  if (k === 3) return [0x0f, 0xba, 0xc0 | (pick([4, 5, 6, 7]) << 3) | pick(R), ri(64)];           // bt* r32, imm8
+  if (k === 4) return [0xf3, 0x66, 0xa5];                                 // rep movsw
+  if (k === 5) return [0x66, 0xab];                                       // stosw
+  if (k === 6) return [0x66, 0xa5];                                       // movsw
+  return [0x66, 0xf3, 0xab];                                              // rep stosw
+}
+
 function mkCpu(jit) {
   const opts = { memBytes: 1 << 20, jit: jit, threshold: 1, chain: jit };
   if (jit) opts.jitFactory = J.makeFactory();
@@ -76,7 +92,7 @@ const cpuI = mkCpu(false), cpuJ = mkCpu(true);
 const memErr = (e) => e && /outside guest RAM|out of bounds|outside|guest address/.test(e);
 const stats = { ok: 0, bothErr: 0, div: 0, divErr: 0, str: 0, flag: 0 };
 for (let it = 0; it < ITER; it++) {
-  const code = ri(4) === 0 ? genStackFlags() : genInstr();
+  const code = ri(4) === 0 ? genStackFlags() : ri(3) === 0 ? genExtra() : genInstr();
   const init = {
     regs: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i === 4 ? 0 : ri(0x100000000) | 0)),
     flags: [ri(2), ri(2), ri(2), ri(2)],
@@ -94,6 +110,8 @@ for (let it = 0; it < ITER; it++) {
   init.regs[1] = roll < 8 ? ri(24) : roll < 9 ? 0 : 0x20000;
   init.regs[6] = roll === 9 ? 0x100 : MEMBASE + ri(64);
   init.regs[7] = roll === 9 ? 0x100 : MEMBASE + ri(64);
+  // 記憶體運算元的基底（EBX／ESI／EDI）固定在 scratch 區，避免隨機位址落在快取區（直譯器與 JIT 的越界界線不同，見文件）
+  init.regs[3] = MEMBASE + ri(64);
   if (ri(16) === 0) init.regs[7] = 0x0ffff0;                      // 接近 RAM 的分界
   const label = 'iteration ' + it + ' code ' + code.map((x) => x.toString(16).padStart(2, '0')).join(' ');
   if (process.env.TRACE) console.error(label);

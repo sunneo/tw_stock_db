@@ -88,6 +88,8 @@
       case 'muldiv': return { reads: 0, writes: (ins.kind === 'mul' || ins.kind === 'imul1') ? FALL : 0 };
       case 'imul': return { reads: 0, writes: FALL };
       case 'setcc': case 'cmov': return { reads: condFlags(ins.cc), writes: 0 };
+      case 'bt': return { reads: 0, writes: FC };                   // 只寫 CF（bts／btr／btc 也只寫 CF）
+      case 'xadd': case 'cmpxchg': case 'cmpxchg8b': return { reads: 0, writes: FALL };   // 等同 add／cmp 的全部旗標
       case 'pushf': return { reads: FALL, writes: 0 };   // 讀全部旗標（PF 也要是最新的）
       case 'popf': return { reads: 0, writes: FALL };    // 寫 CF、PF、ZF、SF、OF（DF 不是旗標位元）
       case 'flag':   // clc／stc 寫 CF；cmc 讀寫 CF；cld／std 只改 DF（不是旗標位元）
@@ -95,9 +97,9 @@
         if (ins.which === 'clc' || ins.which === 'stc') return { reads: 0, writes: FC };
         return { reads: 0, writes: 0 };
       // 不讀旗標的通用指令（翻譯後不碰旗標）；其餘未知種類保守地讀全部旗標（可能逃脫給直譯器）
-      case 'bitscan': case 'bswap': case 'bt': case 'cdq': case 'cwde': case 'cmpxchg': case 'cpuid':
+      case 'bitscan': case 'bswap': case 'cdq': case 'cwde': case 'cpuid':
       case 'enter': case 'lea': case 'leave': case 'movseg': case 'movx': case 'movx16': case 'mov':
-      case 'pop': case 'push': case 'rdtsc': case 'xadd': case 'xchg':
+      case 'pop': case 'push': case 'rdtsc': case 'xchg':
         return { reads: 0, writes: 0 };
       default: return { reads: FALL, writes: 0 };
     }
@@ -191,11 +193,15 @@
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
     // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
-    const nullGuard = () => {
+    // 界線與直譯器的 checkAddr 相同：位址 < 4096，或最後一個位元組 ≥ cacheAddr−3 都越界（sz＝存取寬度，位元組）。
+    const nullGuard = (sz = 4) => {
+      const LIMG = (o.cacheAddr | 0) - 2 - sz;
       emit(op.local_set(T2));
       emit(op.i32_const(0x7fffffff));
       emit(op.local_get(T2));
       emit(op.local_get(T2)); emit(op.i32_const(4096)); emit(op.i32_lt_u);
+      emit(op.local_get(T2)); emit(op.i32_const(LIMG)); emit(op.i32_ge_u);
+      emit(op.i32_or);
       emit(op.select);
     };
     const S = o.stateAddr;
@@ -337,7 +343,7 @@
           emit(op.i32_const(255)); emit(op.i32_and);
           return;
         case 'i': emit(op.i32_const(size === 8 ? (o2.v & 0xff) : o2.v)); return;
-        case 'm': addrEmit(o2); nullGuard(); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
+        case 'm': addrEmit(o2); nullGuard(size === 8 ? 1 : 4); emit(size === 8 ? op.i32_load8_u(0) : op.i32_load(0)); return;
         default: throw new Error('translate: bad operand ' + o2.k);
       }
     };
@@ -355,7 +361,7 @@
           return;
         }
         case 'm':
-          addrEmit(o2); nullGuard(); memWrite = true; valueFn();
+          addrEmit(o2); nullGuard(size === 8 ? 1 : 4); memWrite = true; valueFn();
           emit(size === 8 ? op.i32_store8(0) : op.i32_store(0));
           return;
         default: throw new Error('translate: bad destination ' + o2.k);
@@ -636,7 +642,7 @@
       switch (o2.k) {
         case 'r': emit(op.local_get(o2.r)); emit(op.i32_const(0xffff)); emit(op.i32_and); return;
         case 'i': emit(op.i32_const(o2.v & 0xffff)); return;
-        case 'm': addrEmit(o2); nullGuard(); emit(op.i32_load16_u(0)); return;
+        case 'm': addrEmit(o2); nullGuard(2); emit(op.i32_load16_u(0)); return;
         default: throw new Error('translate: 16-bit bad operand ' + o2.k);
       }
     };
@@ -648,7 +654,7 @@
           emit(op.local_set(o2.r));
           return;
         case 'm':
-          addrEmit(o2); nullGuard(); memWrite = true; valueFn(); emit(op.i32_store16(0));
+          addrEmit(o2); nullGuard(2); memWrite = true; valueFn(); emit(op.i32_store16(0));
           return;
         default: throw new Error('translate: 16-bit bad destination ' + o2.k);
       }
@@ -766,7 +772,7 @@
     // 快速路徑是逐元素的迴圈，順序與直譯器相同（重疊時同樣的結果）；快速路徑不會出錯，所以不需要中途寫回狀態。
     const strOp = (ins) => {
       if (ins.kind !== 'movs' && ins.kind !== 'stos') throw new Error('translate: string op ' + ins.kind + ' not translated');
-      if (ins.size !== 8 && ins.size !== 32) throw new Error('translate: string op size ' + ins.size + ' not translated');
+      if (ins.size !== 8 && ins.size !== 16 && ins.size !== 32) throw new Error('translate: string op size ' + ins.size + ' not translated');
       const sz = ins.size >> 3;
       const rep = ins.rep !== null && ins.rep !== undefined;
       const LIM = o.cacheAddr - 4;
@@ -788,12 +794,12 @@
       const body = () => {
         if (ins.kind === 'movs') {
           emit(op.local_get(7));
-          emit(op.local_get(6)); emit(sz === 1 ? op.i32_load8_u(0) : op.i32_load(0));
-          emit(sz === 1 ? op.i32_store8(0) : op.i32_store(0));
+          emit(op.local_get(6)); emit(sz === 1 ? op.i32_load8_u(0) : sz === 2 ? op.i32_load16_u(0) : op.i32_load(0));
+          emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
           emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6));
         } else {
           emit(op.local_get(7)); emit(op.local_get(0));
-          emit(sz === 1 ? op.i32_store8(0) : op.i32_store(0));
+          emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
         }
         emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
       };
@@ -812,6 +818,74 @@
       emit(op.end);
     };
 
+    // xadd r/m32, r32：A＝目的、B＝來源；R＝和；寫來源（舊的目的值），再寫目的（和）；旗標同 add。
+    const xaddGx = (ins) => {
+      if (ins.size !== 32) throw new Error('translate: xadd size ' + ins.size + ' not translated');
+      loadOp(ins.dst, 32); emit(op.local_set(A));
+      loadOp(ins.src, 32); emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_add); emit(op.local_set(R));
+      setFlags('add', 32, false, false);
+      storeOp(ins.src, 32, () => emit(op.local_get(A)));
+      storeOp(ins.dst, 32, () => emit(op.local_get(R)));
+    };
+    // cmpxchg r/m32, r32：比較 EAX 與目的；相等（ZF）→ 目的＝來源；不等 → EAX＝目的。目的總是被寫（與直譯器相同）。
+    const cmpxchgGx = (ins) => {
+      if (ins.size !== 32) throw new Error('translate: cmpxchg size ' + ins.size + ' not translated');
+      emit(op.local_get(0)); emit(op.local_set(A));
+      loadOp(ins.dst, 32); emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.local_set(R));
+      setFlags('cmp', 32, false, false);
+      emit(op.local_get(ZF)); emit(op.if_void);
+      storeOp(ins.dst, 32, () => loadOp(ins.src, 32));
+      emit(op.else);
+      storeOp(ins.dst, 32, () => emit(op.local_get(B)));
+      emit(op.local_get(B)); emit(op.local_set(0));
+      emit(op.end);
+    };
+    // bt／bts／btr／btc，目的是暫存器：位元號＝立即數或暫存器的低 5 位元；CF＝該位元；修改形式再寫回。記憶體位元字串形式逃脫。
+    const btGx = (ins) => {
+      if (ins.dst.k !== 'r') throw new Error('translate: bt memory form not translated');
+      if (ins.imm !== null) emit(op.i32_const(ins.imm & 31));
+      else { loadOp(ins.src, 32); emit(op.i32_const(31)); emit(op.i32_and); }
+      emit(op.local_set(B));
+      emit(op.local_get(ins.dst.r)); emit(op.local_get(B)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+      if (ins.kind === 'bt') return;
+      emit(op.i32_const(1)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.local_set(T1));   // 位元遮罩
+      emit(op.local_get(ins.dst.r));
+      switch (ins.kind) {
+        case 'bts': emit(op.local_get(T1)); emit(op.i32_or); break;
+        case 'btr': emit(op.local_get(T1)); emit(op.i32_const(-1)); emit(op.i32_xor); emit(op.i32_and); break;
+        case 'btc': emit(op.local_get(T1)); emit(op.i32_xor); break;
+        default: throw new Error('translate: bt kind ' + ins.kind + ' not translated');
+      }
+      emit(op.local_set(ins.dst.r));
+    };
+    // cmpxchg8b m64：比較 EDX:EAX 與記憶體的 64 位元；相等 → 記憶體＝ECX:EBX、ZF＝1；不等 → EDX:EAX＝記憶體、ZF＝0（旗標為直譯器的常數結果）。
+    const cmpxchg8bGx = (ins) => {
+      addrEmit(ins.dst); nullGuard(8); emit(op.local_set(T2));
+      emit(op.local_get(T2)); emit(op.i32_load(0)); emit(op.local_set(A));
+      emit(op.local_get(T2)); emit(op.i32_load(4)); emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(0)); emit(op.i32_eq);
+      emit(op.local_get(B)); emit(op.local_get(2)); emit(op.i32_eq); emit(op.i32_and); emit(op.local_set(R));
+      emit(op.local_get(R)); emit(op.if_void);
+      memWrite = true;
+      emit(op.local_get(T2)); emit(op.local_get(3)); emit(op.i32_store(0));
+      emit(op.local_get(T2)); emit(op.local_get(1)); emit(op.i32_store(4));
+      emit(op.i32_const(0)); emit(op.local_set(A)); emit(op.i32_const(0)); emit(op.local_set(B)); emit(op.i32_const(0)); emit(op.local_set(R));
+      setFlags('cmp', 32, false, false);
+      emit(op.else);
+      emit(op.local_get(A)); emit(op.local_set(0)); emit(op.local_get(B)); emit(op.local_set(2));
+      emit(op.i32_const(1)); emit(op.local_set(A)); emit(op.i32_const(0)); emit(op.local_set(B)); emit(op.i32_const(1)); emit(op.local_set(R));
+      setFlags('cmp', 32, false, false);
+      emit(op.end);
+    };
+    // rdtsc：計數器在狀態區 slot 25（與直譯器共用）：先加一再讀，EDX＝0
+    const rdtscGx = (ins) => {
+      const RS = S + 4 * 25;
+      emit(op.i32_const(RS)); emit(op.i32_const(RS)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.i32_const(RS)); emit(op.i32_load(0)); emit(op.local_set(0));
+      emit(op.i32_const(0)); emit(op.local_set(2));
+    };
     const emitGx = (ins) => {
       // 16 位元的 ALU、mov、立即數移位已翻譯；其餘 16 位元形式丟出翻譯錯誤，單一指令改走逃脫。
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
@@ -899,6 +973,11 @@
           if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins); else mulGx(ins);
           return;
         case 'flag': flagGx(ins); return;
+        case 'xadd': xaddGx(ins); return;
+        case 'cmpxchg': cmpxchgGx(ins); return;
+        case 'bt': btGx(ins); return;
+        case 'cmpxchg8b': cmpxchg8bGx(ins); return;
+        case 'rdtsc': rdtscGx(ins); return;
         default: throw new Error('translate: unsupported general op ' + ins.k);
       }
     };
