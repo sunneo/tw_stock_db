@@ -1012,7 +1012,7 @@
           return;
         case 'pop':
           emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));
-          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+          if (ins.d !== 4) { emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP)); }   // pop esp：不加 4（載入值即新 esp）
           return;
         case 'alu':
           alu(ins.alu !== 'add', ins.alu !== 'cmp', ins.d,

@@ -5,7 +5,7 @@
 //   舊的固定形式（原本的 L-M1 子集，JIT 也保留這些形式）：
 //     B8+r imm32            mov r32, imm32
 //     40+r / 48+r           inc / dec r32（不改 CF）
-//     50+r / 58+r           push / pop r32（pop esp 不支援）
+//     50+r / 58+r           push / pop r32（pop esp：esp 取得載入的值，不再加 4）
 //     01 /r（mod=11）39 /r  add / cmp r/m32, r32
 //     83 /0 /5 /7 ib（mod=11）add / sub / cmp r/m32, imm8
 //     89 /r  8B /r          mov（mod=11；或 mod=00 且 base 是 [reg]，不含 ESP／EBP）
@@ -157,7 +157,6 @@
       if (b >= 0x48 && b <= 0x4f) return { op: 'incdec', d: b - 0x48, delta: -1 };
       if (b >= 0x50 && b <= 0x57) return { op: 'push', s: b - 0x50 };
       if (b >= 0x58 && b <= 0x5f) {
-        if (b - 0x58 === 4) unsupported(b);   // pop esp 不支援
         return { op: 'pop', d: b - 0x58 };
       }
       if (b >= 0x70 && b <= 0x7f) {
@@ -1080,8 +1079,9 @@
         case 'push': this.push32(S[ins.s]); return next;
         case 'pop': {
           const sp = S[4] >>> 0;
-          S[ins.d] = this.dv.getInt32(this.checkSpan(sp, 4), true);
-          S[4] = (sp + 4) | 0;
+          const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
+          if (ins.d === 4) S[4] = v;   // pop esp：載入的值覆寫 esp（不加 4）
+          else { S[ins.d] = v; S[4] = (sp + 4) | 0; }
           return next;
         }
         case 'alu': {

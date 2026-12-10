@@ -134,7 +134,7 @@
     if (h.type === 2 && base !== 0) throw new Error('ELF: ET_EXEC must be loaded at its own addresses');
     const limit = cpu.cacheBase;
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    let maxEnd = 0, phAddr = 0, interp = null;
+    let maxEnd = 0, minStart = 0xffffffff, phAddr = 0, interp = null;
     for (const p of phdrsOf(u8, h)) {
       if (p.type === 3) { interp = new TextDecoder().decode(u8.subarray(p.off, p.off + p.filesz)).replace(/\0+$/, ''); continue; }
       if (p.type !== 1) continue;   // 只載 PT_LOAD
@@ -146,10 +146,11 @@
       new Uint8Array(cpu.buf, a, p.filesz).set(u8.subarray(p.off, p.off + p.filesz));
       cpu.setProt(a, a + p.memsz, 7);   // 頁權限：段以 RWX 映射（未依 p_flags 細分，見 PLAN）
       maxEnd = Math.max(maxEnd, a + p.memsz);
+      minStart = Math.min(minStart, a);
       if (h.phoff >= p.off && h.phoff < p.off + p.filesz) phAddr = a + (h.phoff - p.off);   // 程式表頭在記憶體中的位址（AT_PHDR）
     }
     const brkStart = Math.ceil(maxEnd / PAGE) * PAGE;
-    return { entry: (base + h.entry) >>> 0, brkStart, phdr: phAddr >>> 0, phnum: h.phnum, phent: h.phentsize, interp };
+    return { entry: (base + h.entry) >>> 0, brkStart, minStart: minStart >>> 0, phdr: phAddr >>> 0, phnum: h.phnum, phent: h.phentsize, interp };
   }
 
   // 客體記憶體的範圍檢查（上限是快取區，不是狀態區：快取區不能被客體寫）。回傳 Uint8Array 視窗或 null。
@@ -2510,7 +2511,9 @@
       const imgU8 = image instanceof Uint8Array ? image : Uint8Array.from(image);
       const mainBase = parseElfHeader(imgU8).type === 3 ? (ET_DYN_BASE - dynSpan(imgU8).minV) >>> 0 : 0;
       const loaded = loadElf(cpu, imgU8, mainBase);
-      if (loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
+      // 低位址映像（段從 MMAP_BASE 以下開始）不得延伸進靜態 mmap 區段；段從 MMAP_BASE 以上開始的固定位址映像（如 wine-preloader 的 0x7d400000）合法
+      if (loaded.minStart < MMAP_BASE && loaded.brkStart >= MMAP_BASE - PAGE) throw new Error('program image is too large (overlaps the mmap region)');
+      if (loaded.brkStart > TASK_SIZE) throw new Error('program image is above the task size');
       let entry = loaded.entry, interpBase = 0;
       // 模組表（給 eip 取樣與符號查找）：主程式與直譯器各記 {name, base, lo, hi}（客體位址）。
       const mainSpan = dynSpan(imgU8);
