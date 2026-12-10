@@ -79,6 +79,11 @@
         if ((ins.cnt.imm & 31) === 0) return { reads: 0, writes: 0 };
         return { reads: 0, writes: w };
       }
+      case 'shd':
+        // 次數是 CL 時可能為 0：旗標保持原樣，所以也算「讀」（與 shift 相同的道理）
+        if (ins.cnt.cl) return { reads: FALL, writes: FALL };
+        if ((ins.cnt.imm & 31) === 0) return { reads: 0, writes: 0 };
+        return { reads: 0, writes: FALL };
       case 'unary': return { reads: 0, writes: ins.kind === 'neg' ? FALL : 0 };
       case 'muldiv': return { reads: 0, writes: (ins.kind === 'mul' || ins.kind === 'imul1') ? FALL : 0 };
       case 'imul': return { reads: 0, writes: FALL };
@@ -99,6 +104,26 @@
   }
 
   // 從進入點收集內部區塊（BFS，進入點在最前）。非進入點的區塊若解碼失敗就排除（視為區域外）。
+  // 指令的文字描述（給逃脫登記與黑名單檢討）：opcode、子種類、運算元大小、16 位元前綴、各運算元的形式（暫存器／記憶體／立即數、段覆寫）
+  function describeIns(ins) {
+    const opd = (x) => {
+      if (!x) return '-';
+      if (x.k === 'm') return 'm' + (x.gs ? '(gs)' : x.fs ? '(fs)' : '');
+      return x.k;
+    };
+    const parts = [ins.op + (ins.k ? '.' + ins.k : '')];
+    if (ins.size !== undefined) parts.push('size' + ins.size);
+    if (ins.o16) parts.push('o16');
+    if (ins.alu) parts.push(ins.alu);
+    if (ins.kind) parts.push(ins.kind);
+    if (ins.dst) parts.push('dst=' + opd(ins.dst));
+    if (ins.src) parts.push('src=' + opd(ins.src));
+    if (ins.mem) parts.push('mem' + (ins.mem.gs ? '(gs)' : ins.mem.fs ? '(fs)' : ''));
+    if (ins.a) parts.push('a=' + opd(ins.a));
+    if (ins.b) parts.push('b=' + opd(ins.b));
+    return parts.join(' ');
+  }
+
   function collect(cpu, entry) {
     const blocks = new Map();
     const queue = [entry];
@@ -152,6 +177,7 @@
     let memWrite = false;
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
     let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
+    const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
     // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
     const nullGuard = () => {
@@ -554,8 +580,144 @@
       emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(SF));
     };
 
+    // shld／shrd（0F A4／A5／AC／AD）：與直譯器相同；計數為 0 時什麼都不做（不寫目的地、不改旗標）；OF 固定為 0。
+    // 計數是立即數時直接展開；是 CL 時在執行時判斷（c＝ECX&31，為 0 就跳過）。
+    const shdGx = (ins) => {
+      const compute = () => {   // 前提：B＝c（1..31）、T1＝目的地的值、T2＝來源的值
+        if (ins.left) {
+          emit(op.local_get(T1)); emit(op.local_get(B)); emit(op.i32_shl);
+          emit(op.local_get(T2)); emit(op.i32_const(32)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.i32_shr_u);
+          emit(op.i32_or); emit(op.local_set(R));
+          emit(op.local_get(T1)); emit(op.i32_const(32)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.i32_shr_u);
+          emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        } else {
+          emit(op.local_get(T1)); emit(op.local_get(B)); emit(op.i32_shr_u);
+          emit(op.local_get(T2)); emit(op.i32_const(32)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.i32_shl);
+          emit(op.i32_or); emit(op.local_set(R));
+          emit(op.local_get(T1)); emit(op.local_get(B)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_shr_u);
+          emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        }
+        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+        emit(op.local_get(R)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(SF));
+        emit(op.i32_const(0)); emit(op.local_set(OF));
+        pfEmit();
+        storeOp(ins.dst, 32, () => emit(op.local_get(R)));
+      };
+      if (ins.cnt.cl) {
+        emit(op.local_get(1)); emit(op.i32_const(31)); emit(op.i32_and); emit(op.local_set(B));
+        emit(op.local_get(B)); emit(op.if_void);
+        loadOp(ins.dst, 32); emit(op.local_set(T1));
+        loadOp(ins.src, 32); emit(op.local_set(T2));
+        compute();
+        emit(op.end);
+        return;
+      }
+      const c = ins.cnt.imm & 31;
+      if (c === 0) return;
+      emit(op.i32_const(c)); emit(op.local_set(B));
+      loadOp(ins.dst, 32); emit(op.local_set(T1));
+      loadOp(ins.src, 32); emit(op.local_set(T2));
+      compute();
+    };
+
+    // ---- 16 位元運算元（66 前綴）：只改低 16 位元；旗標用 16 位元的寬度（SF 看第 15 位元、CF／OF 用 16 位元）----
+    const loadOp16 = (o2) => {
+      switch (o2.k) {
+        case 'r': emit(op.local_get(o2.r)); emit(op.i32_const(0xffff)); emit(op.i32_and); return;
+        case 'i': emit(op.i32_const(o2.v & 0xffff)); return;
+        case 'm': addrEmit(o2); nullGuard(); emit(op.i32_load16_u(0)); return;
+        default: throw new Error('translate: 16-bit bad operand ' + o2.k);
+      }
+    };
+    const storeOp16 = (o2, valueFn) => {
+      switch (o2.k) {
+        case 'r':
+          emit(op.local_get(o2.r)); emit(op.i32_const(~0xffff)); emit(op.i32_and);
+          valueFn(); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or);
+          emit(op.local_set(o2.r));
+          return;
+        case 'm':
+          addrEmit(o2); nullGuard(); memWrite = true; valueFn(); emit(op.i32_store16(0));
+          return;
+        default: throw new Error('translate: 16-bit bad destination ' + o2.k);
+      }
+    };
+    const alu16Gx = (ins) => {
+      if (ins.alu === 'adc' || ins.alu === 'sbb') throw new Error('translate: 16-bit ' + ins.alu + ' not translated');
+      // 前提：A＝目的地（16 位元）、B＝來源（16 位元）、R＝結果（16 位元）
+      loadOp16(ins.dst); emit(op.local_set(A));
+      loadOp16(ins.src); emit(op.local_set(B));
+      const isSub = ins.alu === 'sub' || ins.alu === 'cmp';
+      switch (ins.alu) {
+        case 'add': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_add); break;
+        case 'sub': case 'cmp': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub); break;
+        case 'and': case 'test': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_and); break;
+        case 'or': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_or); break;
+        case 'xor': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor); break;
+        default: throw new Error('translate: 16-bit alu ' + ins.alu + ' not translated');
+      }
+      emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+      emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
+      pfEmit();
+      if (isSub) {
+        // CF＝A<B（無號）；OF＝((A^B)&(A^R)) 的第 15 位元
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_lt_u); emit(op.local_set(CF));
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);
+        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
+        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+      } else if (ins.alu === 'add') {
+        // CF＝R<A（無號，16 位元進位）；OF＝((A^R)&(B^R)) 的第 15 位元
+        emit(op.local_get(R)); emit(op.local_get(A)); emit(op.i32_lt_u); emit(op.local_set(CF));
+        emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
+        emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);
+        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+      } else {
+        // and／or／xor／test：CF＝OF＝0
+        emit(op.i32_const(0)); emit(op.local_set(CF)); emit(op.i32_const(0)); emit(op.local_set(OF));
+      }
+      if (ins.write) storeOp16(ins.dst, () => emit(op.local_get(R)));
+    };
+
+    // 16 位元移位：立即數計數 1..15 的 shl／shr／sar（與直譯器的 shiftJS16 相同的 CF、OF 定義）；
+    // CL 計數、計數 ≥16、旋轉留給逃脫。
+    const shift16Gx = (ins) => {
+      if (ins.cnt.cl) throw new Error('translate: 16-bit shift by CL not translated');
+      const c = ins.cnt.imm & 31;
+      if (c === 0) return;   // 次數為 0：什麼都不做（不寫目的地、不改旗標）
+      if (c > 15) throw new Error('translate: 16-bit shift count ' + c + ' not translated');
+      if (ins.kind !== 'shl' && ins.kind !== 'shr' && ins.kind !== 'sar') throw new Error('translate: 16-bit shift ' + ins.kind + ' not translated');
+      loadOp16(ins.dst); emit(op.local_set(A));
+      switch (ins.kind) {
+        case 'shl':   // R＝(A<<c)&0xffff；CF＝A 的第 16−c 位元；OF＝msb(R)^CF
+          emit(op.local_get(A)); emit(op.i32_const(c)); emit(op.i32_shl); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.i32_const(16 - c)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
+          emit(op.local_get(CF)); emit(op.i32_xor); emit(op.local_set(OF));
+          break;
+        case 'shr':   // R＝A>>c；CF＝A 的第 c−1 位元；OF＝msb(A)
+          emit(op.local_get(A)); emit(op.i32_const(c)); emit(op.i32_shr_u); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.i32_const(c - 1)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(A)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        case 'sar':   // 有號 16 位元：sa＝符號延伸的 A（暫存在 B）；R＝(sa>>c)&0xffff；CF＝sa 的第 c−1 位元；OF＝0
+          emit(op.local_get(A)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); emit(op.local_set(B));
+          emit(op.local_get(B)); emit(op.i32_const(c)); emit(op.i32_shr_s); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(B)); emit(op.i32_const(c - 1)); emit(op.i32_shr_s); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.i32_const(0)); emit(op.local_set(OF));
+          break;
+      }
+      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+      emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
+      pfEmit();
+      storeOp16(ins.dst, () => emit(op.local_get(R)));
+    };
+
     const emitGx = (ins) => {
-      // 16 位元運算元與第二批通用指令尚未翻譯：丟出翻譯錯誤，整個區塊交給直譯器。
+      // 16 位元的 ALU、mov、立即數移位已翻譯；其餘 16 位元形式丟出翻譯錯誤，單一指令改走逃脫。
+      if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'mov') { storeOp16(ins.dst, () => loadOp16(ins.src)); return; }
       if (ins.size === 16 || ins.o16) throw new Error('translate: 16-bit operand not translated');
       switch (ins.k) {
         case 'alu': aluGx(ins); return;
@@ -613,6 +775,7 @@
           storeOp(ins.dst, 32, () => emit(op.local_get(T1)));   // 位址在 esp 增加之後才算
           return;
         case 'shift': shiftGx(ins); return;
+        case 'shd': shdGx(ins); return;
         case 'unary': unaryGx(ins); return;
         case 'imul': imulGx(ins); return;
         case 'muldiv': mulGx(ins); return;
@@ -677,8 +840,9 @@
       for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
       emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL));
     };
-    const escapeEmit = (ins) => {
+    const escapeEmit = (ins, reason) => {
       hasEsc = true; memWrite = true;   // 直譯器可能寫記憶體，且有副作用：不能從進入點重跑
+      escRecs.push({ eip: ins.eip, desc: describeIns(ins), reason: String(reason || 'end ' + ins.op) });
       writeBackRegs();
       emit(op.i32_const(ins.eip)); emit(op.i32_const((ins.eip + ins.len) >>> 0)); emit(op.call(0)); emit(op.drop);
       reloadRegs();
@@ -690,7 +854,7 @@
       catch (e) {
         if (!/^translate:/.test(String(e && e.message))) throw e;
         body.length = mark;
-        escapeEmit(ins);
+        escapeEmit(ins, e.message);
       }
     };
 
@@ -772,7 +936,7 @@
             return;
           case 'hlt':
             // hlt 由直譯器執行（它會丟出錯誤）；不能回分派器，否則會在同一個 eip 無限回圈
-            escapeEmit(ins);
+            escapeEmit(ins, 'end hlt');
             emit(op.i32_const(sc.fall)); emit(op.local_set(RES));
             emit(op.br(2));
             return;
@@ -826,11 +990,16 @@
     return function (cpu, eip) {
       const blocks = collect(cpu, eip);
       const chain = !!cpu.table;
+      const escRecs = [];
       const bytes = translate(blocks, eip, {
         stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase,
         shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
+        escRecs,
       });
+      // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
+      if (!cpu.escInfo) cpu.escInfo = new Map();
+      for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
       const mod = new WebAssembly.Module(bytes);
       const env = { mem: cpu.memory };
       if (chain) env.tbl = cpu.table;
@@ -838,6 +1007,8 @@
       // cpu.escFault 記下出錯的 eip：若直譯器丟出例外（例如客體錯誤），執行迴圈用它當精確的出錯位置。
       env.esc = (eip, fall) => {
         cpu.escFault = eip >>> 0;
+        const rec = cpu.escInfo && cpu.escInfo.get(eip >>> 0);
+        if (rec) rec.hits++;
         const nx = cpu.step(eip >>> 0) >>> 0;
         cpu.escFault = undefined;
         if (nx !== (fall >>> 0)) throw new Error('escape: next eip ' + nx.toString(16) + ' != fall ' + (fall >>> 0).toString(16));
@@ -854,5 +1025,17 @@
     };
   }
 
-  return { translate, collect, makeFactory, NLOCALS };
+  // 黑名單檢討報告（給收斂時的檢討用）：
+  //   escapes：每個被逃脫（esc）的指令，依命中次數由多到少：{eip, hex, desc, reason, hits}
+  //   failed：編譯整個區塊失敗的進入點（應為空；有的話也要列出），{eip, why, hits（進入次數無法統計，固定 1）}
+  // 只讀，不改變執行；cpu 沒有執行過 JIT 時回傳空表。
+  function report(cpu) {
+    const esc = [];
+    if (cpu.escInfo) for (const r of cpu.escInfo.values()) esc.push({ eip: r.eip, hex: '0x' + (r.eip >>> 0).toString(16), desc: r.desc, reason: r.reason, hits: r.hits });
+    esc.sort((a, b) => b.hits - a.hits || a.eip - b.eip);
+    const failed = ((cpu.stats && cpu.stats.failed) || []).map((f) => ({ eip: f.eip, why: f.why }));
+    return { escapes: esc, failed, totalEscHits: esc.reduce((s, r) => s + r.hits, 0) };
+  }
+
+  return { translate, collect, makeFactory, report, NLOCALS };
 }));

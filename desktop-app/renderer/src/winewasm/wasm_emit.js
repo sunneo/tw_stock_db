@@ -81,6 +81,7 @@
     i32_load16_s: (offset) => [0x2e].concat(uleb(0), uleb(offset >>> 0)),
     i32_load16_u: (offset) => [0x2f].concat(uleb(0), uleb(offset >>> 0)),
     i32_store8: (offset) => [0x3a].concat(uleb(0), uleb(offset >>> 0)),
+    i32_store16: (offset) => [0x3b].concat(uleb(0), uleb(offset >>> 0)),
     i64_const: (v) => [0x42].concat(sleb(v)),   // 只給 32 位元有號範圍內的常數
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
     i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],

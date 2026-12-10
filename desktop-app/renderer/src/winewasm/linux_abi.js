@@ -2547,7 +2547,7 @@
       if (exitCode === null) error = 'program stopped without calling exit';
     }
     if (!root.abi) return { exitCode: null, error, stdout: concat(outs), stderr: concat(errs), log: [], stats: null };
-    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, fault: root.abi.state.lastFault || null };
+    return { exitCode: error === null ? exitCode : null, error, stdout: concat(outs), stderr: concat(errs), log: root.abi.state.log, stats: root.cpu ? root.cpu.stats : null, jitCpu: root.cpu || null, fault: root.abi.state.lastFault || null };
   }
 
   function concat(list) {
