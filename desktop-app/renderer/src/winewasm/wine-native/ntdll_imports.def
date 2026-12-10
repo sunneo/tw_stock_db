@@ -1,0 +1,4 @@
+LIBRARY ntdll.dll
+EXPORTS
+NtWriteFile@36
+NtTerminateProcess@8

@@ -166,3 +166,28 @@ PE 側（不修改）：`dlls/ntdll/*.c` 49,246 行；kernelbase 41,256；kernel
 1. 確認 clang（wasm32）與 wasi-libc 是否可用（WSL）；不可用則先決定墊片方案。
 2. 以 mingw 編出不修改的 PE `ntdll.dll`，確認它的匯入表與我們的載入器相容。
 3. 寫 `unix_call` 登錄與 `__wine_syscall_dispatcher` 的替換版本（僅 10 個系統呼叫），跑 M1 的最小 PE。
+
+## 9. M0 狀態（2026-12-10）
+
+已完成（都在 WSL 與 Node 實測）：
+
+- **PE ntdll.dll 照抄編成**：`configure --enable-win32 --with-mingw=i686-w64-mingw32 --without-x --without-freetype` 跑完（rc=0，PE_ARCHS=i386）；`make dlls/ntdll/i386-windows/ntdll.dll` 成功，3,315,648 位元組（WSL `/home/user/wine-mingw-cfg`，不在 repo）。
+- **wasm32 工具鏈**：WSL 沒有 clang／wasi-libc（未安裝，也沒有用 sudo 安裝）。改用 repo 內的 `ai-temp/clang-toolchain/yowasp-clang`（`@yowasp/clang` 套件，clang＋wasm-ld 以 Node 執行）。freestanding 的 `clang --target=wasm32 -nostdlib -ffreestanding -c` ＋ `wasm-ld --no-entry` 已驗證（約 0.6 秒，不需要 sysroot）。Unix 側用自備最小 libc（目前只有骨架，沒有 mem*／str*／printf）。
+- **M0 程式**（`renderer/src/winewasm/wine-native/`）：
+  - `m0_console.c`：只靠 ntdll 的 PE console 程式（mingw i686，`-nostdlib`）。stdout 的 handle 從 PEB→ProcessParameters→StandardOutput 取得（與原生 Wine 同一路徑）。
+  - `unix_skel.c`：wasm32 Unix 側骨架，只有 `nt_write_file`（stdout）與 `nt_terminate_process`。
+  - `pe_load.js`：PE32 載入器（節映射、HIGHLOW 基底重定位、匯出表、名稱匯入；stdcall 的 `name@N` 對到匯出的裸名）。
+  - `m0_run.js`：執行。ntdll 映射在 0x01000000、程式在 0x00400000、TEB 0x00300000、PEB 0x00310000；ntdll 的 `___wine_syscall`（RVA 0xcd50，`jmp *slot`）的 slot 指向 `int 0x2e; ret` 陷阱；陷阱交給 JS 的 `onInt`，依 eax 分派，參數從 `esp+8` 讀取，再呼叫 wasm 骨架。
+  - 結果：`M0 ok`——stdout 為 `M0: hello from PE ntdll via the wasm unix side\n`，結束碼 0。
+
+M0 的簡化（之後要改）：
+
+1. 資料是「複製進出」wasm 記憶體（`wbuf`），不是共用線性記憶體（選項 A 的目標）。
+2. 系統呼叫存根的 slot RVA（0xcd50）是硬寫，之後改為匯出查詢或由 PE 結構推得。
+3. 沒有執行 ntdll 的初始化（`LdrInitializeThunk`），TEB／PEB 只放 M0 用到的欄位。
+4. 陷阱是 `int 0x2e`，不是 Wine 的 `__wine_syscall_dispatcher` 框架；參數語意只到 M0 的兩個呼叫。
+
+未完成：
+
+- **與 WSL 原生 Wine 的比對：受阻。** WSL 的 `/home/user/wine-install/bin/wine` 能跑 `hello.exe`（輸出 `hello from wine32`），但跑 `m0.exe` 時在 `0x004569B0` 出現 execute 缺頁（每個執行緒一次）。m0.exe 的入口在 `0x401000`，節表正常，所以原因不在 exe 本身；尚未查明是原生 Wine 的 stdout handle、執行緒或 wine-install 本身的問題。在查明之前，M0 的比對只對照期望字串。
+- 下一步：共用記憶體（取代 wbuf 複製）、ntdll 初始化路徑、再進 M1（`NtCreateFile`、`NtQueryInformationProcess` 等）。
