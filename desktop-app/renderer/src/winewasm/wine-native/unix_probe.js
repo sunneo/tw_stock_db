@@ -17,10 +17,14 @@ const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolc
 const WSL = '//wsl.localhost/Ubuntu-22.04';
 const WINE = process.env.WINE_SRC || WSL + '/home/user/wine-full/wine-10.0';
 const GLIBC_INC = process.env.GLIBC_INC || WSL + '/home/user/glibc32-build/install/usr/include';
+// 核心 UAPI 標頭：WSL 內的 Linux 6.18.18 原始碼樹（uapi 版，依 __i386__ 取 i386 變體；不需安裝任何東西）
+const KERNEL_TREE = process.env.KERNEL_TREE || WSL + '/home/user/repo_auto1.ipccli.bakdir/openbmc-meta-intel/local-sources/linux-aspeed';
+// linux/：取主機的 /usr/include/linux（與本機原生編譯所用的同一組，見 PLAN §15；6.18 的 uapi 會引入 linux/compiler.h，主機版沒有）
 const KERNEL_LINUX = process.env.KERNEL_LINUX || WSL + '/usr/include/linux';
-const KERNEL_ASM = process.env.KERNEL_ASM || WSL + '/usr/include/x86_64-linux-gnu/asm';
-const KERNEL_ASM_GENERIC = process.env.KERNEL_ASM_GENERIC || WSL + '/usr/include/asm-generic';
-const BUILD_INC = process.env.BUILD_INC || WSL + '/home/user/wine-mingw-cfg/include';   // Wine 建置目錄（config.h 等）
+const KERNEL_ASM = process.env.KERNEL_ASM || KERNEL_TREE + '/arch/x86/include/uapi/asm';
+const KERNEL_ASM_GENERIC = process.env.KERNEL_ASM_GENERIC || KERNEL_TREE + '/include/uapi/asm-generic';
+// Linux i386 建置的 Wine 建置目錄（WSL：wine-build/build32，已編出 dlls/ntdll/unix/*.o）：config.h 與生成標頭的來源
+const BUILD_INC = process.env.BUILD_INC || WSL + '/home/user/wine-build/build32/include';
 
 // 不編的檔：硬體／架構專屬（signal_* 由 wasm 墊片取代，見 PLAN），以及與本路徑無關的硬體驅動
 const SKIP = new Set(['signal_arm.c', 'signal_arm64.c', 'signal_i386.c', 'signal_x86_64.c', 'tape.c', 'serial.c', 'cdrom.c']);
@@ -97,25 +101,48 @@ async function main() {
   const files = {};
   stageAbs(files, WINE + '/include', 'wine/include', /\.(h|rh)$/);      // Wine 的標頭（.rh 為 widl 之外的 Wine 產物）
   stageAbs(files, WINE + '/dlls/ntdll/unix', 'wine/unix', /\.(h|c)$/);
+  stageAbs(files, WINE + '/server', 'wine/server', /\.(h|c)$/);     // in-process wineserver 的來源（B3）
   stageAbs(files, WINE + '/dlls/ntdll', 'wine/ntdll', /\.h$/);
   stageAbs(files, BUILD_INC, 'wine/build/include', /\.(h|rh)$/);      // WSL 建置目錄的 include（含 config.h）：與原生建置相同的來源
   stageAbs(files, GLIBC_INC, 'sysroot/glibc', /\.h$/);
   stageAbs(files, KERNEL_LINUX, 'sysroot/kernel/linux', /\.h$/);
   stageAbs(files, KERNEL_ASM, 'sysroot/kernel/asm', /\.h$/);
   stageAbs(files, KERNEL_ASM_GENERIC, 'sysroot/kernel/asm-generic', /\.h$/);
+  // 核心的 generic-y 規則：x86 樹沒有覆寫的 asm/X.h，由 asm-generic/X.h 包裝（原始碼樹中這些包裝是建置時產生的，這裡依同一規則產生）
+  let wrappers = 0;
+  for (const f of fs.readdirSync(KERNEL_ASM_GENERIC)) {
+    if (!f.endsWith('.h')) continue;
+    const have = files.sysroot && files.sysroot.kernel && files.sysroot.kernel.asm && files.sysroot.kernel.asm[f];
+    if (have) continue;
+    setPath(files, 'sysroot/kernel/asm/' + f, Buffer.from('#include <asm-generic/' + f + '>\n'));
+    wrappers++;
+  }
+  // unistd_32.h：核心建置時由 syscall_32.tbl 產生（scripts/syscalltbl.sh 的規則：abi 為 i386 或 common 的每行 → #define __NR_<name> <num>）
+  const tbl = fs.readFileSync(KERNEL_TREE + '/arch/x86/entry/syscalls/syscall_32.tbl', 'utf8');
+  const nr = [];
+  for (const line of tbl.split('\n')) {
+    const m = line.match(/^(\d+)\s+(\S+)\s+(\S+)/);
+    if (m && (m[2] === 'i386' || m[2] === 'common')) nr.push('#define __NR_' + m[3] + ' ' + m[1]);
+  }
+  setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
+  patchLog.push({ file: 'sysroot/kernel/asm/unistd_32.h', why: '核心建置產物：由 arch/x86/entry/syscalls/syscall_32.tbl 產生（' + nr.length + ' 個 __NR_ 定義）' });
+  patchLog.push({ file: 'sysroot/kernel/asm/*', why:'核心建置時產生的 asm/X.h 包裝（#include <asm-generic/X.h>）：原始碼樹未含產生結果，依 generic-y 規則產生 ' + wrappers + ' 個' });
   const want = process.argv.slice(2);
-  const srcs = want.length ? want : fs.readdirSync(WINE + '/dlls/ntdll/unix').filter((n) => /\.c$/.test(n)).sort();
+  // SRC_SUB=server：編 server/*.c（同樣的 sysroot 與旗標；server 另加 -Iwine/server）
+  const SUB = process.env.SRC_SUB === 'server' ? 'server' : 'dlls/ntdll/unix';
+  const SUBKEY = SUB === 'server' ? 'wine/server' : 'wine/unix';
+  const srcs = want.length ? want : fs.readdirSync(WINE + '/' + SUB).filter((n) => /\.c$/.test(n)).sort();
   const report = {};
   for (const name of srcs) {
-    if (SKIP.has(name)) { report[name] = 'skipped（硬體／架構專屬）'; continue; }
-    const key = 'wine/unix/' + name;
+    if (SUB !== 'server' && SKIP.has(name)) { report[name] = 'skipped（硬體／架構專屬）'; continue; }
+    const key = SUBKEY + '/' + name;
     const obj = name.replace(/\.c$/, '.o');
     // 旗標與 WSL 內 Wine 的 compile_commands.json 中 dlls/ntdll/unix/*.c 的旗標一致（gcc -m32 → clang wasm32）。
     // 差異：-D__i386__（gcc -m32 會隱含定義；wasm32 不會，Wine 標頭需要它選 i386 佈局）、-isystem 指向 i386 glibc（同原生 /usr/include）。
     // PP=1：只做預處理（-E），把展開後的原始碼寫到 TMPDIR（用於定位內嵌組合語言等來源）
     const mode = process.env.PP ? ['-E', '-o', name + '.i'] : ['-c', '-o', obj];
     const args = ['clang', '--target=wasm32', ...mode, '-fno-strict-aliasing', '-std=gnu11', '-w',
-      '-Iwine/unix', '-Iwine/ntdll', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
+      '-Iwine/unix', '-Iwine/ntdll', '-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
       '-D__WINESRC__', '-D_NTSYSTEM_', '-D_ACRTIMP=', '-DWINBASEAPI=', '-DWINE_UNIX_LIB', '-fvisibility=hidden', '-D__i386__',
       // 安裝路徑（compile_commands 中是未展開的 ${bindir} 等）：取 WSL 原生安裝 prefix（/home/user/wine-install），只是字串，見 PLAN §14
       '-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
@@ -128,7 +155,7 @@ async function main() {
     let errs = [];
     try {
       const r = await runClang(args, files, { stderr: sink, stdout: sink });
-      if (r && r[obj]) fs.writeFileSync(path.join(os.tmpdir(), 'wine_unix_obj', obj), Buffer.from(r[obj]));
+      if (r && r[obj]) fs.writeFileSync(path.join(os.tmpdir(), SUB === 'server' ? 'wine_server_obj' : 'wine_unix_obj', obj), Buffer.from(r[obj]));
       if (process.env.PP && r && r[name + '.i']) fs.writeFileSync(path.join(os.tmpdir(), name + '.i'), Buffer.from(r[name + '.i']));
     } catch (e) {
       errs = text.split('\n').filter((l) => /error:/.test(l));

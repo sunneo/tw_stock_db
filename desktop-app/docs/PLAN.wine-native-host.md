@@ -333,3 +333,39 @@ debug.c、env.c、file.c、loader.c、loadorder.c、process.c、registry.c、sec
 4. 橋接：`__wine_unix_call_dispatcher` 與 PE 側 `__wine_unix_call` 對接（M1 的 unix_call 路徑）。
 5. 之後才能產生第一個「可載入」的 Unix 側模組：必須 193 個 import 全部有實作（或明確的「未實作」回傳）。
 6. 在 14.4 的條件之前，M0 仍用 `unix_skel.c`（骨架），不是真 Unix 側。
+
+## 15. 三項待辦完成：config.h／asm 來源、server 編入、合併衝突（B3 前置）
+
+### 15.1 config.h 改用 Linux i386 建置（已做）
+
+- 來源：WSL `wine-build/build32/include`（`configure` 以 `CC=gcc -m32` 建置，`dlls/ntdll/unix/*.o` 已在該樹中）。舊的 `wine-mingw-cfg/include/config.h` 是 PE（mingw）建置的產物，不再用於 Unix 側。
+- 注意：`wine-build/build32/config.log` 在核對時被 `make -n` 觸發的 configure 重寫（時間戳 2026-12-10 19:14）；`config.h`、`config.status`、`Makefile` 未變（時間戳 12-09）。`config.log` 只是日誌。
+
+### 15.2 asm 標頭：改 i386 變體（已做，來源混合，見註）
+
+- `asm/`：Linux 6.18.18 原始碼樹的 `arch/x86/include/uapi/asm`（`__i386__` 選 i386 變體）；缺的 `asm/X.h` 依核心 generic-y 規則包裝到 `asm-generic/X.h`；`asm/unistd_32.h` 由 `arch/x86/entry/syscalls/syscall_32.tbl` 產生（i386 與 common 的列）。
+- `asm-generic/`：同一原始碼樹。
+- `linux/`：**主機的 `/usr/include/linux`**（與本機原生編譯所用的同一組）。原因：6.18 的 uapi `filter.h` 引入 `linux/compiler.h`，主機版沒有；本機原生編譯用主機版。
+- 註：`asm/` 與 `linux/` 來自不同版本（核心 6.18 vs 主機 linux-libc-dev），都是 uapi（向後相容）。若日後要完全一致，需要與 WSL 原生 build 對應的核心標頭。
+
+### 15.3 server/*.c 編入 wasm32（42 個，全部 OK）
+
+- `SRC_SUB=server node unix_probe.js`：同 sysroot 與旗標，另加 `-Iwine/server`。42 個 .c 全部產生 .o（serial.c 在 unix 側的跳過清單中，已修正為只對 unix 目錄生效）。
+- 內嵌組合語言：server/*.c 無內嵌組合語言（grep 確認）。
+- 連結（`--no-gc-sections`，否則 lld 會丟棄未匯出的程式碼與其未定義引用）：
+  - server 單獨：42 個 .o → **129 個函式 import**
+  - unix 單獨：14 個 .o → **194 個 import**
+  - unix＋server 合併：**連結失敗，重複符號**：`user_shared_data`、`supported_machines`、`supported_machines_count`、`native_machine`、`server_start_time` 等（兩邊各自定義同名全域）。
+
+### 15.4 設計結論（需要領導決定）
+
+- 原生 Wine 中 wineserver 是獨立行程，它的全域（機器列表、啟動時間、user_shared_data）與 ntdll unix 側各自獨立。**「in-process」若要把兩者放進同一個 wasm 模組，必須先處理全域衝突**：
+  - 方案 A：server 編成獨立 wasm 模組（自己的線性記憶體與狀態），以 `server_call` 跨模組呼叫（傳輸層）。最貼近原生（兩個行程），衝突自然消失。建議採用。
+  - 方案 B：同一模組，但把 server 的全域以前綴重新命名（改寫符號）。會改動真實原始碼的符號，不建議。
+- 我建議採用方案 A，等領導確認再做 (3)。
+
+### 15.5 第 (3) 項（尚未開始）
+
+- 最小集合：NtOpenFile、NtCreateFile、NtWriteFile、NtClose 與 init 流程（LdrInitializeThunk 路徑）。
+- 依 15.4 的決定，先在獨立模組實作 server 端的 create_file、write、init_first_thread 等請求；unix 側墊片以 PLAN §14.4 的 194 個 import 為清單。
+- 要連結成「可載入模組」，unix 側的 194 個 import 中需要實作（或明確回傳未實作）的部分，才能載入；本批尚未達成。
