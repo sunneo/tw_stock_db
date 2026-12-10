@@ -58,11 +58,12 @@ unsigned int wsrv_reply_size( void ) { return sizeof(union generic_reply); }
  * 成功回 1，並設定 current 為第一個執行緒（handler 的 current 前提）。 */
 /* 伺服端啟動時的登錄初始化（對應 main.c 的 init_registry；設定 prefix_type 與 supported_machines）。
  * 必須在 wsrv_boot 前呼叫，否則 init_first_thread 的回覆沒有 supported_machines（見 PLAN §18）。 */
+struct fd *load_intl_file( void );   /* unicode.c */
 unsigned int wsrv_init( void )
 {
     /* 與 main.c 相同順序：先建立根目錄與符號連結（init_directories），再載入登錄。
-     * intl 檔以 NULL 傳入（宿主不提供 locale 檔；見 PLAN §18）。 */
-    init_directories( NULL );
+     * intl 檔由 load_intl_file（unicode.c）載入，與 main.c 相同；宿主於 /usr/share/wine/nls 提供 l_intl.nls。 */
+    init_directories( load_intl_file() );
     init_registry();
     return 1;
 }
@@ -83,4 +84,11 @@ unsigned int wsrv_boot( int process_fd, int thread_fd )
     if (!t) return 0;
     current = t;
     return 1;
+}
+
+/* 設定伺服端目錄的 fd（request.c 的 server_dir_fd；對應 create_server_dir 中的 open(".")）。
+ * 登錄初始化的 fchdir(server_dir_fd) 需要它；宿主於連線時傳入 unix 側目前的目錄（即 server-<dev>-<ino>）。 */
+void wsrv_set_server_dir_fd( int fd )
+{
+    server_dir_fd = fd;
 }

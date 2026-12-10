@@ -11,7 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Wsrv, LIBC } = require('./wsrv_host.js');
+const { Wsrv, LIBC, HOST_ROOT } = require('./wsrv_host.js');
 
 const SERVER_PROTOCOL_VERSION = 855;   // server_protocol.h:6778
 const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
@@ -73,6 +73,7 @@ class UnixHost {
       this.replyQ = o.q;
     }
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
@@ -88,7 +89,7 @@ class UnixHost {
     c.onConnect = (fd) => {
       const o = c.fds.get(fd);
       o.t = 'srv'; self.srvFd = fd;
-      self.srv.boot(self.cfgDir);           // 伺服端登錄初始化＋第一個行程與執行緒
+      self.srv.boot(self.cfgDir, c.vcwd);           // 伺服端登錄初始化＋第一個行程與執行緒
       return 0;
     };
     // 握手：版本（855）＋請求 fd（SCM_RIGHTS）。msghdr／cmsghdr 為 wasm32 佈局（見 wsrv_host.js）
@@ -167,7 +168,19 @@ class UnixHost {
     const str = Buffer.from(this.cfgDir + '\0', 'latin1');
     const sp = this.ctx.malloc(str.length); this.ctx.putBytes(sp, str);
     this.ctx.wr32(cfgAddr, sp);
+    this.setupPrefix();
     return this;
+  }
+
+  // 前綴（prefix）：wineboot 建立的 drive_c 與 dosdevices/c:（符號連結 → ../drive_c）。
+  // Unix 側的 nt_to_unix 以 lstat／readlink 解析磁碟機字母（見 wsrv_host.js 的 statAbs／readlink）。
+  setupPrefix() {
+    const pre = path.join(HOST_ROOT, this.cfgDir.slice(1));
+    fs.mkdirSync(path.join(pre, 'drive_c'), { recursive: true });
+    fs.mkdirSync(path.join(pre, 'dosdevices'), { recursive: true });
+    this.ctx.symlinks = this.ctx.symlinks || new Map();
+    this.ctx.symlinks.set(this.cfgDir + '/dosdevices/c:', '../drive_c');
+    this.srv.symlinks = this.ctx.symlinks;   // 伺服端開啟 unix 名稱時看到同一份路徑視圖（create_file 的 open）
   }
 }
 

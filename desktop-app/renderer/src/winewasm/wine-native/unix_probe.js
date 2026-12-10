@@ -181,7 +181,7 @@ async function main() {
     }
     const lt = [];
     const lk = (c) => { if (c && typeof c === 'object') lt.push(Buffer.from(Object.values(c)).toString('utf8')); };
-    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_call', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
+    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_set_server_dir_fd', '--export=wsrv_call', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
     const m = new WebAssembly.Module(res['wsrv.wasm']);
     const imps = WebAssembly.Module.imports(m);
     fs.writeFileSync(path.join(os.tmpdir(), 'wsrv.wasm'), Buffer.from(res['wsrv.wasm']));
