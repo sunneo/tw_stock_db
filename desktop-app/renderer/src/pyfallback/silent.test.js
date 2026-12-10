@@ -27,13 +27,13 @@ t('resolveShowTerminal：布林 true 才要求', () => {
     assert.strictEqual(FP.resolveShowTerminal({ show_terminal: true }), true);
     assert.strictEqual(FP.resolveShowTerminal({ show_terminal: false }), false);
 });
-t('runPlan：預設不開終端機，路徑為 Pyodide Worker', () => {
+t('runPlan：預設不開終端機，路徑為共用 runner', () => {
     const p = FP.runPlan({ need: '畫長條圖' });
-    assert.strictEqual(p.opensTerminal, false); assert.strictEqual(p.showTerminal, false); assert.strictEqual(p.path, 'pyodide_worker');
+    assert.strictEqual(p.opensTerminal, false); assert.strictEqual(p.showTerminal, false); assert.strictEqual(p.path, 'shared_runner');
 });
-t('runPlan：show_terminal=true 仍然 opensTerminal=false（L0 未實作，誠實標示）', () => {
+t('runPlan：show_terminal=true 才 opensTerminal=true（同一 runner，只多顯示）', () => {
     const p = FP.runPlan({ show_terminal: true });
-    assert.strictEqual(p.showTerminal, true); assert.strictEqual(p.opensTerminal, false);
+    assert.strictEqual(p.showTerminal, true); assert.strictEqual(p.opensTerminal, true);
 });
 
 // ---- 2. 靜態：FA 原始碼 ----
@@ -50,7 +50,8 @@ function sliceBetween(text, startMarker, endMarker) {
 // python_fallback 的註冊區塊：從註冊名稱到下一個 registerOptional('python_execute'
 const toolBlock = sliceBetween(src, "registerOptional('python_fallback',", "registerOptional('python_execute',");
 // _pyFallbackRun 方法本體：到下一個 _pyBridgeEnabled 方法
-const methodBlock = sliceBetween(src, '    async _pyFallbackRun(a) {', '    _pyBridgeEnabled() {');
+const methodBlock = sliceBetween(src, '    async _pyFallbackRun(a) {', '    async _pyFallbackShow(');
+const showBlock = sliceBetween(src, '    async _pyFallbackShow(', '    _pyBridgeEnabled() {');
 
 const TERMINAL_CALLS = ['_createTerminalForAI', '_runTerminalCommand', '_ensureBashWasmLoaded', '_resolveTerminalSession', '_getMountedTerminalSessions', '_ensureTerminalFsStore', "registerOptional('terminal_create'"];
 
@@ -63,9 +64,14 @@ t('靜態：_pyFallbackRun 本體不呼叫任何終端機函式', () => {
 t('靜態：_pyFallbackRun 走 _runPyodideIsolated（Worker，無終端機）', () => {
     assert.ok(methodBlock.indexOf('this._runPyodideIsolated(') >= 0);
 });
-t('靜態：show_terminal 在工具 schema 中、預設（未給時）由 runPlan 視為 false', () => {
+t('靜態：show_terminal 在工具 schema 中；未給時 resolveShowTerminal 視為 false', () => {
     assert.ok(toolBlock.indexOf('show_terminal: { type: \'boolean\'') >= 0);
-    assert.ok(methodBlock.indexOf('FaPyFallback.runPlan(a)') >= 0);
+    assert.ok(methodBlock.indexOf('FaPyFallback.resolveShowTerminal(a)') >= 0);
+});
+
+t('靜態：只有 _pyFallbackShow（驗證模式顯示）可以碰終端機，且只在 visible 時被呼叫', () => {
+    for (const k of ['_createTerminalForAI']) assert.ok(showBlock.indexOf(k) >= 0);
+    assert.ok(/if \(o\.visible && typeof o\.sink === "function"\)/.test(fs.readFileSync(path.join(__dirname, 'pyfallback_core.js'), 'utf8')), 'runTemplate 必須只在 visible 時呼叫 sink');
 });
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

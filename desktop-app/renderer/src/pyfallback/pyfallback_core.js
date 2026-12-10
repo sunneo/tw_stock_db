@@ -258,14 +258,72 @@ emit("text", text="%s = %s" % (expr, val))
     // 只有明確的布林 true 才算要求；字串 "true"、數字 1 一律視為 false（不猜）。
     function resolveShowTerminal(a) { return !!a && a.show_terminal === true; }
 
-    // runPlan：不執行、只回傳「這次會走哪條路、會不會開終端機」。測試用來證明預設路徑不開終端機。
+    // runPlan：不執行、只回傳「這次會走哪條路、會不會顯示終端機」。路徑只有一條（共用 runner），show_terminal 只決定顯示。
     function runPlan(a) {
         const showTerminal = resolveShowTerminal(a);
-        return { path: 'pyodide_worker', showTerminal, opensTerminal: false, note: showTerminal ? 'L0 未實作終端機顯示，結果以 blocks 回傳' : '靜默執行（Worker，無終端機）' };
+        return { path: 'shared_runner', showTerminal, opensTerminal: showTerminal, note: showTerminal ? '同一 runner 執行；結果另外回顯到終端機分頁（驗證模式）' : '同一 runner 執行；靜默（不開終端機）' };
+    }
+
+    // ===== 支援性檢查（emulator 不支援的 import 明確列出，不假成功）=====
+    // Pyodide 內建的標準函式庫（本核心的模板只用這些；清單外的一律列為「未確認支援」）。
+    const SUPPORTED_STDLIB = ['sys', 'json', 'csv', 'io', 'base64', 'html', 'ast', 'operator', 'math', 're', 'datetime', 'collections', 'itertools', 'functools', 'string', 'random', 'time', 'textwrap', 'decimal', 'fractions', 'statistics', 'heapq', 'bisect', 'copy', 'enum', 'dataclasses', 'typing', 'hashlib', 'struct', 'array', 'unicodedata'];
+    // 明確不支援（給理由）。
+    const UNSUPPORTED = {
+        subprocess: '沒有子行程（Pyodide 不能開 shell）', socket: '沒有原始網路', ctypes: '沒有原生函式庫', multiprocessing: '沒有多行程', threading: 'Pyodide 無執行緒',
+        tkinter: '沒有 GUI 工具包', urllib: '沒有網路（需透過 pybridge 的 fetch）', requests: '沒有網路（需透過 pybridge 的 fetch）', http: '沒有網路（需透過 pybridge）', ftplib: '沒有網路', smtplib: '沒有網路',
+        numpy: '需要 Pyodide loadPackage（目前未載入）', pandas: '需要 Pyodide loadPackage（目前未載入）', matplotlib: '需要 Pyodide loadPackage（目前未載入）', PIL: '需要 micropip（目前未載入）',
+    };
+    // scanImports：找出腳本裡所有 import 的頂層模組名。
+    function scanImports(script) {
+        const mods = new Set();
+        const re = /^\s*(?:import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)|from\s+([A-Za-z_][\w.]*)\s+import\b)/gm;
+        let m;
+        while ((m = re.exec(String(script || ''))) !== null) {
+            const list = m[1] ? m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]) : [m[2]];
+            for (const full of list) mods.add(full.split('.')[0]);
+        }
+        return Array.from(mods);
+    }
+    // supportReport：{supported:[…], unsupported:[{module, reason}]}。未知模組不猜，列為未確認。
+    function supportReport(script) {
+        const supported = [], unsupported = [];
+        for (const mod of scanImports(script)) {
+            if (UNSUPPORTED[mod]) unsupported.push({ module: mod, reason: UNSUPPORTED[mod] });
+            else if (SUPPORTED_STDLIB.indexOf(mod) >= 0) supported.push(mod);
+            else unsupported.push({ module: mod, reason: '未在已驗證支援清單內（未確認 emulator 能否執行）' });
+        }
+        return { supported, unsupported };
+    }
+
+    // transcript：驗證模式要顯示的文字（與結果同源，只是排版）。
+    function transcript(name, run) {
+        const r = run || {};
+        return '$ python ' + String(name || 'script') + '  （同一 runner，顯示用）\r\n' + String(r.stdout || '') + (r.stderr ? '\n[stderr]\n' + String(r.stderr) : '') + '\n[exit ' + (r.returncode == null ? '?' : r.returncode) + ']\n';
+    }
+
+    // runTemplate：唯一的執行路徑。silent 與驗證模式都走這裡；visible 只決定要不要把 transcript 交給 sink 顯示。
+    // opts：{ runner(script) → Promise<{stdout, stderr, returncode}>, visible: bool, sink(text) }
+    // 回傳的結果物件與 visible 無關（兩種模式必須相同）。
+    async function runTemplate(templateId, params, opts) {
+        const o = opts || {};
+        const built = buildScript(templateId, params);
+        if (!built.ok) return { ok: false, error: '參數不合格：' + built.errors.join('；'), template: String(templateId) };
+        const rep = supportReport(built.script);
+        if (rep.unsupported.length) {
+            return { ok: false, error: 'emulator 不支援（未執行）：' + rep.unsupported.map((u) => u.module + '（' + u.reason + '）').join('；'), template: built.template, unsupported: rep.unsupported };
+        }
+        if (typeof o.runner !== 'function') return { ok: false, error: '沒有 runner', template: built.template };
+        let run;
+        try { run = await o.runner(built.script); }
+        catch (err) { return { ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: built.template }; }
+        const res = interpret(run, { template: built.template });
+        if (o.visible && typeof o.sink === "function") await o.sink(transcript(built.template + ".py", run));
+        return res;
     }
 
     return {
         LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
         pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor, resolveShowTerminal, runPlan,
+        scanImports, supportReport, transcript, runTemplate, SUPPORTED_STDLIB, UNSUPPORTED,
     };
 });

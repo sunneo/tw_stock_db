@@ -92,3 +92,13 @@ L0 尚未做：自動觸發、桌面版 run_command 路線、viewer 實作、存
 - 已做：`resolveShowTerminal`、`runPlan`、工具 schema 的 `show_terminal`、`_pyFallbackRun` 回傳的 `terminal` 欄位、`renderer/src/pyfallback/silent.test.js`（9 項）。
 - 未做（待 leader 決定）：`show_terminal=true` 的實際顯示方式；`skill_run_script` 目前預設會開 `skill-<name>` 終端機（約 floating-assistant.js 123812），是否改預設值。
 - 待辦 1 之前先處理上述決定，或照設計文件第八節的建議做。
+
+## 9. 使用者原話補充（驗證模式，2026-12-10，經 leader 轉達，逐字）
+
+> 以前開發這個terminal的主要動機是驗證我們的python emulator, bash emulator有沒有辦法執行AI自己設計的一切script
+
+要點：終端機是驗證工具，不移除，預設不彈；`show_terminal=true` 為驗證模式；靜默與驗證模式必須同一條執行路徑、只差顯示；code template 與備援腳本要能在兩種 emulator 下執行並比對輸出；emulator 不支援的語法或套件要明確列出，不假成功。
+
+- 已做：`FaPyFallback.runTemplate` 為唯一路徑；`parity.test.js` 11 項；設計文件第九節與驗收清單新增一列。
+- 未做／需確認：驗證模式目前是「同一 runner 執行後回顯到終端機分頁」，不是在終端機自己的 python 裡執行（差距與理由見設計文件第九節）；bash emulator 未驗證；網頁版 Pyodide 實跑未在本測試涵蓋。
+- 待 leader 決定：是否要求把 `_terminalRunPythonWorker` 改成共用 runner（L2）。

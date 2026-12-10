@@ -113,6 +113,7 @@
 |---|---|---|
 | **L0 骨架** | 純函式模組＋3 個模板＋blocks 解析＋工具 `python_fallback` 手動呼叫（不自動觸發） | `node renderer/src/pyfallback/pyfallback_core.test.js` 全綠；生成的 Python 用本機 python 執行、輸出標記正確；`node --check` 通過 |
 | **L1 正確** | 自動觸發（插入點 A）；blocks 穿插顯示（text／table／svg／image）；桌面版 run_command 路線；錯誤與逾時的誠實回報；存檔詢問；上限與截斷的測試 | 真的在桌面版輸入三類需求（計算、表格、畫圖），各跑通一次；失敗時說做不到並附原因；單元測試覆蓋上限與非法 kind |
+| **L1 驗證模式一致性**（2026-12-10 補充） | 同一份模板腳本，靜默與 `show_terminal=true` 都走 `FaPyFallback.runTemplate` 唯一路徑，結果物件完全相同；驗證模式只多一次 transcript 顯示到終端機分頁。emulator 不支援的 import（subprocess、socket、numpy 未載入…）明確列出、不執行、不假成功。 | `node renderer/src/pyfallback/parity.test.js`（11 項；替身 runner 為本機 `python -I`，網頁版 Pyodide 實跑須另行驗證）；`silent.test.js`（10 項） |
 | **L2 效率** | 更多模板；模板自動歸納（從成功案例長出新模板，對應 DESIGN.fn-template.md）；video／widget 的實際 viewer；Python 腳本型「設計出來的工具」 | 以真實任務的成功率與耗時量測，寫進文件；未量測寫「未量」 |
 
 ## 三、L0 實作範圍（本次）
@@ -176,3 +177,34 @@
 1. **`show_terminal=true` 的實作**：L0 只標示「未實作」，結果仍以 blocks 回傳。要真的顯示，L1 需要在可見的終端機分頁裡跑同一個腳本（或顯示輸出卡片）。這是實作選擇，請 leader 確認要哪一種。
 2. **`skill_run_script` 預設會開終端機**（約 123812）。它是既有行為，改預設值會改變使用者已經習慣的技能包執行方式，依 HARNESS 防護 5 不擅自改。建議 L1 做法：加 `show_terminal` 參數（預設 false），預設改走 Worker 靜默執行（沿用 `_runPyodideIsolated` 或 pybridge 的 rpc），`true` 才走現有終端機路徑。**請 leader 決定是否改預設。**
 3. 桌面版 `run_command` 的 pybridge 路徑（`_pyBridgeServe`）已確認不開終端機，但沒有端到端執行過。
+
+## 九、驗證模式（2026-12-10 補充，覆寫第八節的「show_terminal 未實作」說明）
+
+使用者補充背景（經 leader 轉達，逐字）：「以前開發這個terminal的主要動機是驗證我們的python emulator, bash emulator有沒有辦法執行AI自己設計的一切script」
+
+### 定位
+- 終端機是**驗證工具，不移除**。預設靜默；`show_terminal=true`（驗證模式）時，同一份腳本的執行過程與輸出可見地留在終端機分頁，方便檢查 emulator 能否跑 AI 自己設計的 script。
+- **靜默與驗證模式必須是同一條執行路徑**，只差顯示。不做兩套實作。
+
+### 實作（目前）
+- 唯一執行路徑：`FaPyFallback.runTemplate(id, params, {runner, visible, sink})`。
+  - 先組腳本、再過支援性檢查（`supportReport`），不支援的 import 直接回 `ok:false` 並列出模組與理由，**不執行**。
+  - 再呼叫 `runner(script)`（宿主傳入 `_runPyodideIsolated`，網頁版 Pyodide 隔離 Worker）。
+  - `interpret` 產生結果物件。結果與 `visible` 無關。
+  - 只有 `visible` 為真時，才把 `transcript(…)` 交給 `sink`。
+- 宿主 `_pyFallbackRun` 的 `sink` 呼叫 `_pyFallbackShow`，建立終端機分頁並寫入 transcript；回傳的 `terminal.opened` 只在真的寫入後才為 true。
+
+### 與使用者要求的差距（需 leader 確認）
+- 使用者要求的是「**在 python emulator 的 terminal 裡可見地執行**」。目前驗證模式是**執行一次（同一 runner），再把 transcript 回顯到終端機分頁**，不是在終端機自己的 python 裡跑。原因：終端機內既有的 python 路徑 `_terminalRunPythonWorker`（約 floating-assistant.js 154315）自成一套 Worker 與 GUI／檔案系統處理，與 `_runPyodideIsolated` 不同；強行讓兩者共用需要重構它，風險高，本次未做。
+- 真正「在終端機 python 裡執行」的版本，需要把 `_terminalRunPythonWorker` 改成接受同一個 runner 與 output 回呼（L2 項目）。
+- **bash emulator（busybox ash）** 本身沒有 Python 直譯器；Python 只透過終端機的 python 指令路徑（上述 `_terminalTryPythonAsync`）。本次未驗證 bash emulator 能否執行模板腳本。
+
+### 支援性（不假成功）
+- 明確不支援（附理由）：subprocess、socket、ctypes、multiprocessing、threading、tkinter、urllib／requests／http（沒有網路，需透過 pybridge）、ftplib、smtplib；numpy、pandas、matplotlib（需 loadPackage，目前未載入）、PIL（需 micropip）。
+- 未在已驗證清單內的模組：列為「未確認」，不猜。
+- 內建三個模板只用標準函式庫（csv、io、json、base64、html、ast、operator、sys），全部在清單內（測試：模板無不支援 import）。
+
+### 測試
+- `renderer/src/pyfallback/parity.test.js`（11 項）：支援性檢查、模板無不支援 import、靜默與驗證模式結果 deepEqual（三個模板各一）、失敗與參數不合格兩種模式一致、參數不合格時不執行 runner。替身 runner 是本機 `python -I`；找不到 python 時印出 SKIP。
+- `renderer/src/pyfallback/silent.test.js`（10 項）：預設靜默、嚴格布林、靜態檢查只有 `_pyFallbackShow` 碰終端機，且 sink 只在 visible 時呼叫。
+- 未涵蓋：網頁版 Pyodide 實跑（需要瀏覽器或 Node 的 Pyodide）；桌面版；bash emulator。

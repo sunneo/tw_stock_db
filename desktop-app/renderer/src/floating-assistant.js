@@ -44850,15 +44850,73 @@ emit("text", text="%s = %s" % (expr, val))
     // 只有明確的布林 true 才算要求；字串 "true"、數字 1 一律視為 false（不猜）。
     function resolveShowTerminal(a) { return !!a && a.show_terminal === true; }
 
-    // runPlan：不執行、只回傳「這次會走哪條路、會不會開終端機」。測試用來證明預設路徑不開終端機。
+    // runPlan：不執行、只回傳「這次會走哪條路、會不會顯示終端機」。路徑只有一條（共用 runner），show_terminal 只決定顯示。
     function runPlan(a) {
         const showTerminal = resolveShowTerminal(a);
-        return { path: 'pyodide_worker', showTerminal, opensTerminal: false, note: showTerminal ? 'L0 未實作終端機顯示，結果以 blocks 回傳' : '靜默執行（Worker，無終端機）' };
+        return { path: 'shared_runner', showTerminal, opensTerminal: showTerminal, note: showTerminal ? '同一 runner 執行；結果另外回顯到終端機分頁（驗證模式）' : '同一 runner 執行；靜默（不開終端機）' };
+    }
+
+    // ===== 支援性檢查（emulator 不支援的 import 明確列出，不假成功）=====
+    // Pyodide 內建的標準函式庫（本核心的模板只用這些；清單外的一律列為「未確認支援」）。
+    const SUPPORTED_STDLIB = ['sys', 'json', 'csv', 'io', 'base64', 'html', 'ast', 'operator', 'math', 're', 'datetime', 'collections', 'itertools', 'functools', 'string', 'random', 'time', 'textwrap', 'decimal', 'fractions', 'statistics', 'heapq', 'bisect', 'copy', 'enum', 'dataclasses', 'typing', 'hashlib', 'struct', 'array', 'unicodedata'];
+    // 明確不支援（給理由）。
+    const UNSUPPORTED = {
+        subprocess: '沒有子行程（Pyodide 不能開 shell）', socket: '沒有原始網路', ctypes: '沒有原生函式庫', multiprocessing: '沒有多行程', threading: 'Pyodide 無執行緒',
+        tkinter: '沒有 GUI 工具包', urllib: '沒有網路（需透過 pybridge 的 fetch）', requests: '沒有網路（需透過 pybridge 的 fetch）', http: '沒有網路（需透過 pybridge）', ftplib: '沒有網路', smtplib: '沒有網路',
+        numpy: '需要 Pyodide loadPackage（目前未載入）', pandas: '需要 Pyodide loadPackage（目前未載入）', matplotlib: '需要 Pyodide loadPackage（目前未載入）', PIL: '需要 micropip（目前未載入）',
+    };
+    // scanImports：找出腳本裡所有 import 的頂層模組名。
+    function scanImports(script) {
+        const mods = new Set();
+        const re = /^\s*(?:import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)|from\s+([A-Za-z_][\w.]*)\s+import\b)/gm;
+        let m;
+        while ((m = re.exec(String(script || ''))) !== null) {
+            const list = m[1] ? m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]) : [m[2]];
+            for (const full of list) mods.add(full.split('.')[0]);
+        }
+        return Array.from(mods);
+    }
+    // supportReport：{supported:[…], unsupported:[{module, reason}]}。未知模組不猜，列為未確認。
+    function supportReport(script) {
+        const supported = [], unsupported = [];
+        for (const mod of scanImports(script)) {
+            if (UNSUPPORTED[mod]) unsupported.push({ module: mod, reason: UNSUPPORTED[mod] });
+            else if (SUPPORTED_STDLIB.indexOf(mod) >= 0) supported.push(mod);
+            else unsupported.push({ module: mod, reason: '未在已驗證支援清單內（未確認 emulator 能否執行）' });
+        }
+        return { supported, unsupported };
+    }
+
+    // transcript：驗證模式要顯示的文字（與結果同源，只是排版）。
+    function transcript(name, run) {
+        const r = run || {};
+        return '$ python ' + String(name || 'script') + '  （同一 runner，顯示用）\r\n' + String(r.stdout || '') + (r.stderr ? '\n[stderr]\n' + String(r.stderr) : '') + '\n[exit ' + (r.returncode == null ? '?' : r.returncode) + ']\n';
+    }
+
+    // runTemplate：唯一的執行路徑。silent 與驗證模式都走這裡；visible 只決定要不要把 transcript 交給 sink 顯示。
+    // opts：{ runner(script) → Promise<{stdout, stderr, returncode}>, visible: bool, sink(text) }
+    // 回傳的結果物件與 visible 無關（兩種模式必須相同）。
+    async function runTemplate(templateId, params, opts) {
+        const o = opts || {};
+        const built = buildScript(templateId, params);
+        if (!built.ok) return { ok: false, error: '參數不合格：' + built.errors.join('；'), template: String(templateId) };
+        const rep = supportReport(built.script);
+        if (rep.unsupported.length) {
+            return { ok: false, error: 'emulator 不支援（未執行）：' + rep.unsupported.map((u) => u.module + '（' + u.reason + '）').join('；'), template: built.template, unsupported: rep.unsupported };
+        }
+        if (typeof o.runner !== 'function') return { ok: false, error: '沒有 runner', template: built.template };
+        let run;
+        try { run = await o.runner(built.script); }
+        catch (err) { return { ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: built.template }; }
+        const res = interpret(run, { template: built.template });
+        if (o.visible && typeof o.sink === "function") await o.sink(transcript(built.template + ".py", run));
+        return res;
     }
 
     return {
         LIMITS, KINDS, MARK_BEGIN, MARK_END, templateIds, TEMPLATES: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { id: t.id, title: t.title, params: t.params }])),
         pickTemplate, validateParams, buildScript, parseBlocks, interpret, viewerFor, resolveShowTerminal, runPlan,
+        scanImports, supportReport, transcript, runTemplate, SUPPORTED_STDLIB, UNSUPPORTED,
     };
 });
 
@@ -132282,21 +132340,29 @@ ${fnData.code}
         pyodide.runPython("import sys\nif '/fa_pybridge' not in sys.path:\n    sys.path.insert(0, '/fa_pybridge')\nfor _m in [k for k in sys.modules if k in ('playwright', 'openai', 'anthropic') or k.startswith('playwright.') or k.startswith('openai.') or k.startswith('anthropic.')]:\n    if not getattr(sys.modules[_m], '__file__', '').startswith('/fa_pybridge'):\n        del sys.modules[_m]\nimport fa_bridge\nfa_bridge.ACTIVE = True\nfa_bridge.install_hooks()\n");
         return true;
     }
-    // Python 備援（L0，設計見 docs/DESIGN.python-fallback-handler.md）：只跑 FaPyFallback 的固定模板，經網頁版 Pyodide 隔離 Worker（_runPyodideIsolated，與 python_execute isolated:true 同一路徑）。
-    // 靜默：本方法不呼叫 _createTerminalForAI／_runTerminalCommand（不開 bash 模擬終端機）；show_terminal 預設 false（2026-12-10 使用者要求）。
+    // Python 備援（L0，設計見 docs/DESIGN.python-fallback-handler.md §八）。
+    // 唯一執行路徑：FaPyFallback.runTemplate → this._runPyodideIsolated（網頁版 Pyodide 隔離 Worker）。
+    // show_terminal=true（驗證模式）只多一步：把同一份 transcript 顯示到終端機分頁；結果與靜默模式相同（2026-12-10 使用者要求）。
     async _pyFallbackRun(a) {
         if (this.advancedSettings && this.advancedSettings.pythonFallback === 'off') return { ok: false, error: 'Python 備援已關閉（設定 pythonFallback 為 off）' };
-        const plan = FaPyFallback.runPlan(a);
-        const withTerminal = (res) => Object.assign(res, { terminal: { requested: plan.showTerminal, opened: false, note: plan.note } });
+        const visible = FaPyFallback.resolveShowTerminal(a);
         const need = String((a && a.need) || '').slice(0, FaPyFallback.LIMITS.needChars);
         const pick = FaPyFallback.pickTemplate(a && a.template, need, (a && a.params) || {});
-        if (!pick.ok) return withTerminal(pick);
-        const built = FaPyFallback.buildScript(pick.template.id, pick.params);
-        if (!built.ok) return withTerminal({ ok: false, error: '參數不合格：' + built.errors.join('；'), template: pick.template.id });
-        let r;
-        try { r = await this._runPyodideIsolated(built.script, {}); }
-        catch (err) { return withTerminal({ ok: false, error: 'Python 執行失敗：' + String((err && err.message) || err), template: pick.template.id }); }
-        return withTerminal(FaPyFallback.interpret({ stdout: r.stdout, stderr: r.stderr, returncode: r.returncode }, { template: pick.template.id }));
+        if (!pick.ok) return Object.assign(pick, { terminal: { requested: visible, opened: false } });
+        let shown = false;
+        const runner = (script) => this._runPyodideIsolated(script, {});
+        const sink = async (text) => { shown = await this._pyFallbackShow(pick.template.id, text); };
+        const res = await FaPyFallback.runTemplate(pick.template.id, pick.params, { runner, visible, sink });
+        return Object.assign(res, { terminal: { requested: visible, opened: shown } });
+    }
+    // 驗證模式的顯示：建立一個終端機分頁並寫入 transcript。失敗回 false（不假裝有開）。
+    async _pyFallbackShow(name, text) {
+        try {
+            const t = await this._createTerminalForAI({ name: 'py-' + name, initialCommand: '' });
+            const s = this._resolveTerminalSession(t.id).session;
+            s.term.write(String(text).replace(/\r?\n/g, '\r\n'));
+            return true;
+        } catch (_) { return false; }
     }
     _pyBridgeEnabled() { return (this._pyBridgeDepth || 0) > 0 && (this.advancedSettings && this.advancedSettings.pythonApiBridge) !== 'off'; }
     // 回傳 {command, args, runId, rpc} 或 null（不是 python 腳本、或橋接沒開）。兩種寫法都處理：完整指令行，或 command+args。
