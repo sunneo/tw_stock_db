@@ -1150,6 +1150,14 @@
    "size": 15367,
    "md5": "0768b905a7d99e12fa9c3933655048df"
   },
+  "pyfb": {
+   "file": "chunks/pyfb.js",
+   "names": [
+    "FaPyFallback"
+   ],
+   "size": 12041,
+   "md5": "61545b64fb69c8b5fd40d2522fe9bbe2"
+  },
   "route": {
    "file": "chunks/route.js",
    "names": [
@@ -2288,7 +2296,7 @@
   }
  },
  "core": {
-  "size": 7259562,
-  "md5": "834bcda6a6e2cf3b8a8a17ad0f3b5509"
+  "size": 7263514,
+  "md5": "764fef243d4adb0df43c815b1e1e553e"
  }
 }
