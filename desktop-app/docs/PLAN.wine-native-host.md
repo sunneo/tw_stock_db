@@ -1,0 +1,168 @@
+# 計畫：Wine 原生宿主（Cygwin 式）——PE 側照抄，Unix 側換成我們的宿主
+
+狀態：設計（M0 之前）。來源：Wine 10.0 原始碼（`ai-temp/wine-src/wine-10.0.tar.xz`，SHA-256 同 `wine-build/build-wine32.sh` 釘死的值；WSL 內解開於 `/home/user/wine-full/wine-10.0`）。
+所有數字都是在該原始碼樹上量到的（行數＝`wc -l`，呼叫次數＝`grep`）；未驗證的項目在對應段落標註「待驗證」。
+
+## 0. 結論
+
+- 採用 Cygwin 式分層：**PE 側**（ntdll.dll、kernelbase、kernel32、user32、gdi32、win32u 等 Windows DLL，i686 PE，用 mingw 編）原樣使用，由我們的 x86 JIT／直譯器執行；**Unix 側**（`dlls/ntdll/unix/*.c` 與 `win32u` 的 unix 呼叫）以我們的 wasm 宿主實作；**wineserver** 編成同一個 wasm 模組內的函式庫，保留 292 個請求的結構與 handler，只替換傳輸層。
+- Unix 側與 wineserver 用 **選項 A：clang 編成 wasm32，與 x86 JIT 共用同一個線性記憶體**（理由見 §3）。
+- 「現有模擬 Linux ABI 跑原生 Wine ELF」保留為對照基準（oracle）與回退；本計畫不再為它新增機制（依使用者方向）。
+- 改動原則：**PE 側零修改**；Unix 側只替換少數檔（約 8 個，約 1 萬行；其餘 Unix 檔照編，靠 libc 墊片）；wineserver 只換 socket 傳輸（`server.c` 與 `request.c` 的傳輸片段），其餘 47k 行不動。
+- 里程碑：M1 ntdll 最小 PE；M2 hello.exe（kernel32 console）；M3 notepad（user32／win32u＋canvas 驅動）。每一步以原生 Wine（WSL）為對照。
+
+## 1. 接縫（seams）
+
+### 1.1 PE 側 → Unix 側的兩條路
+
+1. **NT 系統呼叫**：`__wine_syscall_dispatcher`。i386 上的實作是 **call＋框架**，不是 `int 0x2e`（`int $0x2e` 只出現在 arm64ec 檔）。它在 `dlls/ntdll/unix/signal_i386.c:2599`（組語），先把系統呼叫框架存入 TEB（`movl %fs:0x1f8,%ecx`，即 `x86_thread_data()->syscall_frame`），然後轉到 Unix 側的處理函式。系統呼叫編號表：`dlls/ntdll/ntsyscalls.h`（488 筆）。
+   - 注意：這段組語**位於 Unix 側的 `signal_i386.c`**。所以替換 Unix 側必然要替換這個檔（它本來就是 Unix 側）。PE 側看不到差異。
+2. **Unix 呼叫（unixlib）**：`__wine_unix_call_dispatcher(handle, code, args)`，PE 側的全域指標由 Unix 側的 `loader.c` 在初始化時填入（`unix/loader.c:1577`）。Unix 側的分派表是 `unix_call_funcs[]`（`unix/loader.c:1009`，16 筆：`load_so_dll`、`unwind_builtin_dll`、`unixcall_wine_dbg_write`、`unixcall_wine_server_call`、`unixcall_wine_server_fd_to_handle`、`handle_to_fd`、`spawnvp`、`system_time_precise` 等）。win32u 有自己的表 `__wine_unix_call_funcs`（`dlls/win32u/syscall.c:76`）。
+
+### 1.2 伺服器路徑
+
+- `dlls/ntdll/unix/server.c`（1970 行）：`send_request`、`wait_reply`、`read_reply_data`；傳輸是 `socketpair` 加 `SCM_RIGHTS`（`server.c` 第 915、961 行附近）。
+- `server/request.c` 有 4 處 `SCM_RIGHTS`（fd 傳遞）。
+
+### 1.3 Unix 側檔案清單（`dlls/ntdll/unix/`，21 個 .c 檔，51,871 行；另有 `unix_private.h` 577、`dwarf.h` 1,140）
+
+| 檔案 | 行數 | 職責 | 處置（M＝自實作接線、R＝照編靠墊片、O＝省略） |
+|---|---:|---|---|
+| virtual.c | 6,505 | 虛擬記憶體、映像／檔案映射、NtAllocateVirtualMemory | R＋M：改接我們的 VMA（`vma.js`）與 pageProt |
+| file.c | 7,363 | NtCreateFile／NtReadFile／NtWriteFile 等 | R：後端換成 `guest_fs`，路徑表以固定磁碟對照 |
+| system.c | 4,407 | NtQuerySystemInformation 等 | R＋M（時間改虛擬時鐘） |
+| env.c | 2,473 | 環境、驅動器對照 | R |
+| signal_i386.c | 2,847 | 例外、信號、系統呼叫組語 | **M（替換）**：改為我們的陷阱模型（§4.2） |
+| signal_x86_64.c、signal_arm*.c | 3,110＋1,312＋1,739 | 其他架構 | O（只需 i386） |
+| thread.c | 2,628 | 執行緒建立（pthread_create、TEB） | **M（替換）**：改為排程器的執行緒 |
+| process.c | 1,974 | 行程建立、執行 | **M（替換）**：NT 行程在同一宿主內建立 |
+| loader.c | 2,189 | 載入器初始化、unixlib 載入、dlopen | **M（替換）**：不做 dlopen，直接登錄 unixlib 表 |
+| sync.c | 2,815 | NT 事件、互斥、信號量 | **M（替換）**：排程器上的等待物件 |
+| server.c | 1,970 | 伺服器傳輸 | **M（只換傳輸）**：保留 request／reply 結構 |
+| socket.c | 2,601 | AFD／socket | R（之後；M3 以前不需要） |
+| security.c | 1,036 | 權杖、SID | R（先簡化） |
+| registry.c | 879 | 登錄（經由伺服器） | R |
+| debug.c | 394 | OutputDebugString | R |
+| loadorder.c | 437 | 載入順序設定 | R |
+| cdrom.c、serial.c、tape.c | 3,119＋1,487＋586 | 光碟、序列埠、磁帶 | O |
+| dwarf.h | 1,140 | 除錯資訊讀取 | O |
+
+PE 側（不修改）：`dlls/ntdll/*.c` 49,246 行；kernelbase 41,256；kernel32 12,657；user32 42,501；gdi32 16,088；win32u 41 檔 73,720 行；winex11.drv 23 檔 29,847 行（它是 win32u 驅動的參考實作）；`dlls/` 下共 710 個目錄。
+
+### 1.4 Unix 側對宿主的全部相依（`dlls/ntdll/unix` 內的呼叫次數）
+
+| 類別 | 呼叫（次數） | 處置 |
+|---|---|---|
+| 檔案 | open 21、stat／fstat／lstat 67、read／write／pread／pwrite 41、mkdir 3、ioctl 136 | 必須（經 `guest_fs` 墊片）；ioctl 只留 FS 與終端必需的 |
+| 記憶體 | mmap 15、munmap 11、mprotect 4、madvise 2 | 必須（VMA＋pageProt） |
+| 信號／例外 | sigaction 41、pthread_sigmask 18、sigaltstack 1 | **自實作**（陷阱模型取代） |
+| 執行緒 | pthread_* 約 15、sched_yield 1 | **自實作**（排程器執行緒） |
+| 行程 | fork 6、waitpid 4、prctl 2、setrlimit 5 | 省略（NT 行程改在宿主內建立；fork 不需要） |
+| 通訊 | sendmsg／recvmsg 7、socket／socketpair／poll 4 | 伺服器傳輸改 in-process 佇列；AFD 之後再說 |
+| 時間 | clock_gettime 4、gettimeofday 3 | **可直接用**：虛擬時鐘（已提交於 `18757067c`） |
+| 動態載入 | dlopen／dlsym 6 | 省略（unixlib 直接登錄） |
+| 其他 | uname、sysinfo、sigaltstack | 可直接用／小墊片 |
+
+**必須自實作**（我們沒有、Wine 原本靠 pthread／信號）：NT 物件表（現在只有 fd 表）、NT 同步物件（事件／互斥／信號量，接排程器）、執行緒與 TEB 的建立、例外派送。
+**可直接用我們已有的**：VMA（`vma.js`）與 pageProt、`guest_fs`、排程器（執行緒、futex、I/O 等待與 deadline）、虛擬時鐘、stdout／stderr 接收器、陷阱（`onInt`／`onSignal`）與 FS 基底槽位（`SLOT_FSBASE`）、TLS 表（`set_thread_area`）。
+**可省略**：fork／vfork、preloader、ELF exec、SCM_RIGHTS、dlopen、cdrom／serial／tape、x86_64／ARM 的信號程式、WoW64、ptrace／dwarf、inotify（M1–M2 不需要）。
+
+## 2. wineserver
+
+- 規模：`server/*.c` 42 檔、47,223 行；`server/*.h` 8,351 行；`protocol.def` 4,081 行，定義 **292 個請求**。
+- Unix 相依（`server/*.c` 內呼叫次數）：setsockopt 22、fstat 19、fcntl 16、poll 14、sigaction 10、getsockopt 8、dup 8、kill 7、inotify 約 15（5 檔）、mmap 4、pipe 3、epoll_ctl 2、clock_gettime 2、socketpair／sendmsg／recvmsg 各 1、`SCM_RIGHTS` 4（`request.c`）。epoll 在 `fd.c`。
+- 做法（不重寫 handler）：
+  1. **傳輸墊片**：以 in-process 訊息佇列實作 `socketpair`／`sendmsg`／`recvmsg`／`poll`，保留 `protocol.def` 產生的 request／reply 結構與 292 個 handler。
+  2. **fd 傳遞**：`SCM_RIGHTS` 變成「物件交接」——同一位址空間內直接傳遞物件參考，不需要 fd 轉移。
+  3. **主迴圈**：`fd.c` 的 poll 迴圈改為由排程器驅動（沒有可讀時阻塞為 `blockFor`，deadline 用虛擬時鐘）。
+  4. **inotify／kill／signal**：M1–M2 用不到，先以「不支援」回傳；kill 只需在同一行程內處理。
+  5. **mmap（`mapping.c`）**：tmpmap 與共享映射在 wineserver 內就是同一個線性記憶體區段，這正好是我們 MAP_SHARED 缺口（見 `shared_map_test`）的正式解法。
+- 預估：傳輸墊片約 600–900 行 C；其餘不動。這是「保留 handler、只換傳輸」的唯一可行做法——重寫 47k 行不現實。
+
+## 3. 執行模型：選項 A（clang→wasm，共用線性記憶體）
+
+- **PE 側**：x86 機器碼，由我們的 JIT（wasm）或直譯器（JS）執行，客體記憶體是一塊 `WebAssembly.Memory`。
+- **Unix 側與 wineserver**：C 程式以 clang 的 `wasm32` 目標編譯，匯入同一塊 `WebAssembly.Memory`。客體位址 `g` 對映到宿主指標 `base + g`，與 Wine 自己的「客體指標」模型一致。
+- 選 A 的理由：
+  1. **保留 Wine 的 C 程式碼**（使用者的方向：照抄、只補接線）。B 要以 JS 重寫 ~5 萬行 Unix 側 C 加上 47k 行 wineserver，不可行。
+  2. **wineserver 沒有 JS 版的現實選項**：它是 47k 行 C，只能編譯。
+  3. **資料路徑不繞道**：NtReadFile、請求封送都在同一記憶體內操作，不需要逐位元組的 JS↔客體複製。
+  4. 與 JIT 相容：JIT 產生的 wasm 模組已匯入同一記憶體（`x86_jit.js`）；Unix 側模組同樣匯入即可。
+- 選 B（JS）只用於：排程器、虛擬時鐘、stdin／stdout 與 VMA 等**已經是 JS 的**部分（現有 `linux_abi.js` 的主體）。
+- 代價與風險：需要一個 libc 墊片（或 wasi-libc 的子集），覆蓋 Unix 側實際用到的函式；**待驗證**：WSL 是否已安裝 clang 與 wasm 目標（`clang --target=wasm32`），以及 wasi-libc 是否存在。
+
+## 4. 執行緒、信號與例外、記憶體、檔案、時間、I/O 與圖形
+
+### 4.1 執行緒
+- NT 執行緒 → 我們排程器的執行緒（`state.threads`）。Unix 側不再呼叫 `pthread_create`。
+- 排程是協作式（以指令片為單位切換）：一個系統呼叫處理函式執行期間不會被搶佔，因此 Unix 側的 C 程式**不需要鎖**。阻塞以「回傳 block 結果」交給排程器（與 `epoll_wait` 相同機制，見 `timer_test`）。
+- 等待物件（`NtWaitForSingleObject` 等）：事件、互斥、信號量以排程器的等待者清單實作；超時走虛擬 deadline。
+
+### 4.2 信號與例外（SEH）
+- 不使用 Unix 信號。例外由我們的陷阱模型捕捉（CPU 的 `GuestFault`／`GuestSignal`，已有 SIGSEGV／SIGILL 等）。
+- 派送方式與 `signal_i386.c` 相同：建立 CONTEXT 記錄，把 eip 改為 PE 側的 `KiUserExceptionDispatcher`，由 PE 程式碼完成 SEH 鏈走訪。這些 PE 程式碼不需修改。
+- 非同步事件（APC、計時器）同理，改由排程器在指令片邊界投遞。
+
+### 4.3 段暫存器與 TEB
+- `fs` 指向 TEB：我們已有 FS 基底槽位（`SLOT_FSBASE`，20）與 TLS 表（`set_thread_area`）。每個執行緒有自己的 TEB 與 `syscall_frame`（`fs:0x1f8`）。
+- 系統呼叫框架由 PE 側的 `__wine_syscall_dispatcher`（我們替換的 `signal_i386.c` 版本）寫入。
+
+### 4.4 虛擬記憶體
+- `NtAllocateVirtualMemory`、`NtFreeVirtualMemory`、`NtProtectVirtualMemory`、`NtMapViewOfSection`（映像與檔案映射）由 `virtual.c` 的邏輯接到我們的 VMA（`vma.js`）與 pageProt。
+- PE 映像的重定位與匯入解析在 PE 側的 `loader.c` 中進行，它只需要映像映射（`NtMapViewOfSection`）。
+
+### 4.5 檔案
+- `guest_fs` 作為後端。NT 路徑 → 客體路徑由固定對照表（例如 `C:\` → `/home/user/...`，不需要 Wine 的 dosdevices 符號連結機制）。
+- 讀寫、stat、目錄列舉都已存在於 `linux_abi.js`（`guest_fs` 與 `flushFile` 等）。
+
+### 4.6 時間
+- `NtQuerySystemTime`、`NtQueryPerformanceCounter`、`clock_gettime` 皆用虛擬時鐘（`now()`，1 單位＝1 ns）。決定性、可與原生比對。
+
+### 4.7 輸入輸出與圖形
+- 控制台：`NtWriteFile` 到控制台 handle 接到 stdout 接收器（已存在）；stdin 同理。
+- 圖形：win32u 的 `user_driver_funcs`（`include/wine/gdi_driver.h`、`dlls/win32u/win32u_private.h`）是驅動介面；我們寫 **winewasm.drv**，實作該表中視窗管理與呈現（present／blit）的部分，對接 canvas（JS）。
+- win32u 內建軟體繪圖（`dlls/win32u/dibdrv`）：可直接用，不必 X11 或 WebGL 起步。
+- 輸入：DOM 事件 → wineserver 的 input 佇列（`server/queue.c`，4,186 行，維持不動）。
+- 字型：win32u 的 freetype 路徑需要另外編譯（待評估）；M3 前可先用內建點陣字型。
+
+## 5. 建置
+
+- **PE 側**：`i686-w64-mingw32-gcc` 已安裝於 WSL（`/usr/bin/i686-w64-mingw32-gcc`，已驗證）。Wine 10 的 configure 可以用 mingw 交叉編譯 PE 模組（`MODULE`）；我們只需要 PE 模組，不需要 Unix 側的 `.so`（`UNIXLIB`）。**待驗證**：configure 在只有 mingw 時是否可以完整跑過。
+- **Unix 側**：以 clang（`wasm32`）編譯 `dlls/ntdll/unix/*.c` 中照編的檔案與替換檔，連結到墊片。**待驗證**：clang 是否可用。
+- **wineserver**：`server/*.c` 以 clang（`wasm32`）編譯，加上傳輸墊片。
+- **修改清單**（PE 側零修改）：
+  - Unix 側替換：`signal_i386.c`（2,847）、`thread.c`（2,628）、`process.c`（1,974）、`loader.c`（2,189）、`sync.c`（2,815）——合計約 1.2 萬行重寫或裁剪（估計實際新寫 ~5–6k 行，其餘為裁剪）。
+  - Unix 側小改：`server.c`（傳輸，約 300–500 行）、`virtual.c`（接 VMA，估計 ~800 行）、`file.c`（路徑與後端，估計 ~500 行）、`system.c`（時間，估計 ~100 行）。
+  - wineserver：傳輸墊片新增 ~600–900 行；`request.c` 的 SCM_RIGHTS 段改寫（~100 行）；`fd.c` 主迴圈改寫（~300 行）。
+  - 新檔：libc 墊片、winewasm.drv（~2–4k 行）、JS 宿主膠水。
+- 原則的達成程度：PE 側完全不改；Unix 側不是「單一目標檔」，因為信號、執行緒、載入器三者是互相依賴的一組，只能成組替換。這是需要明說的偏離。
+
+## 6. 里程碑與原生對照
+
+| 里程碑 | 目標 | 必要的 Unix 側與伺服器 | 驗收（與原生 Wine 比對） |
+|---|---|---|---|
+| M0 | 工具鏈：clang→wasm32、libc 墊片、PE ntdll.dll 以 mingw 編出且不修改 | 無 | ntdll.dll 可被 PE 載入器解析（匯入表、重定位） |
+| M1 | 最小 PE（只用 ntdll）：NtWriteFile 到控制台、NtTerminateProcess、RtlGetVersion | 系統呼叫分派（約 10 個）、NtMapViewOfSection（映像）、NtAllocateVirtualMemory、伺服器初始化握手（init_process 等，需要 wineserver 的最小子集） | 輸出與結束碼與原生相同；比對伺服器請求序列（`WINEDEBUG=+server`） |
+| M2 | hello.exe（kernel32 console） | kernelbase／kernel32 需要的系統呼叫與伺服器請求（約數十個）、控制台 I/O、GetCommandLine、ExitProcess | 輸出 `hello from wine32` 與原生相同；伺服器請求序列與原生比對 |
+| M3 | notepad（GUI） | user32／win32u、wineserver 的視窗與佇列（`window.c` 3,174、`queue.c` 4,186）、winewasm.drv（canvas）、輸入 | 畫面（截圖）與操作序列、伺服器請求序列與原生比對 |
+
+- 對照方法：同一個 exe 在 WSL 原生 Wine（`/home/user/wine-install`，已建置）與我們的宿主各跑一次，比對 (a) stdout 與結束碼；(b) 伺服器請求序列——原生以 `WINEDEBUG=+server` 取得（`server/request.c` 內有 20 處除錯輸出），我們的宿主以同一格式記錄；(c) 對 M3 再比對畫面截圖。
+- 注意：Wine 10 沒有專門的 NT 系統呼叫追蹤頻道（`ntdll` 內搜不到 `TRACE_(syscall)`，待驗證）。因此「NT 系統呼叫序列」以伺服器請求序列代替；若需要 NT 層級，於 M1 時在我們的 Unix 側記錄，並與原生的 `strace`（Unix 層）交叉比對。
+- 現有 Linux ABI 路線（`linux_abi.js`＋原生 Wine ELF）在此計畫中是 **oracle**：它跑的是原生 Wine 的 Unix 側，可以用來檢查 M1–M2 的行為是否與原生一致。
+
+## 7. 風險與未知
+
+1. **工具鏈**：clang→wasm32 與 libc 墊片是否現成可用（待驗證）；墊片的大小決定 M0 的工期。
+2. **wineserver 的 wasm 化**：47k 行 C、大量 `poll`／`epoll`；傳輸墊片能否在不改 handler 的前提下跑完 M1（待 M1 實測）。
+3. **x86 覆蓋**：PE 側的 x86 指令必須全數可執行（使用者方向：直譯器一定要跑得動）。ISA 靜態掃描進行中（含 PE dll），結果會決定 M1 前需要補的指令。
+4. **效能**：每個系統呼叫是 JS↔wasm 的邊界（若 Unix 側在 wasm 內、JIT 也在 wasm 內則幾乎為零）；M2 的 kernel32 啟動會有數百個請求，需要量測。
+5. **執行緒語意**：協作排程下，Wine 內假設「另一執行緒會並行推進」的等待（例如忙等旗標）會在我們這裡要靠指令片切換才會前進；需要確認 Wine 的 PE 側沒有這類忙等（待 M1 觀察）。
+6. **圖形與字型**：win32u 的 freetype 字型路徑與 dibdrv 的效能（待 M3 量測）。
+7. **授權**：Wine 為 LGPL-2.1+。我們修改的 Unix 側與伺服器檔案屬於衍生作品，需保留授權聲明並標示修改處。
+8. **除錯**：客體沒有 gdb；以我們的探針（`samples/wine/probe.js`）與伺服器請求記錄為主。
+
+## 8. 下一步（M0 起點）
+
+1. 確認 clang（wasm32）與 wasi-libc 是否可用（WSL）；不可用則先決定墊片方案。
+2. 以 mingw 編出不修改的 PE `ntdll.dll`，確認它的匯入表與我們的載入器相容。
+3. 寫 `unix_call` 登錄與 `__wine_syscall_dispatcher` 的替換版本（僅 10 個系統呼叫），跑 M1 的最小 PE。
