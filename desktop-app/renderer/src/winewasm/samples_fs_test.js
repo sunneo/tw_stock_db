@@ -113,8 +113,8 @@ function buildSyscallProgram(strAddr) {
   code = code.concat([0xb8, 1, 0, 0, 0], [0xbb, 0, 0, 0, 0], [0xcd, 0x80]);   // exit(0)
   return code;
 }
-// mmap 的匿名配置為 top-down（VMA 區間表），區段上限 TASK_SIZE（0xC0000000，4 GiB 位址空間）：第一頁 = 0xC0000000 − 0x1000 = 0xBFFFF000。
-const SYS_EXPECT = [4242, -25, -9, 0, 0, 0, -38, 0xbffff000, 0, 3, 0, 24, 0, 5, 0, -9, 0, 3, 5, 0, 4242];
+// mmap 的匿名配置為 top-down（VMA 區間表），上限 MMAP_TOP（0xFF000000；堆疊在其上方，同原生的 mmap_base 位於堆疊之下）：第一頁 = 0xFF000000 − 0x1000 = 0xFEFFF000。
+const SYS_EXPECT = [4242, -25, -9, 0, 0, 0, -38, 0xfefff000, 0, 3, 0, 24, 0, 5, 0, -9, 0, 3, 5, 0, 4242];
 const codeLen = buildSyscallProgram(0).length;
 const strAddr = 0x10000 + 84 + codeLen;   // 84 = 52（ELF 表頭）+ 32（程式表頭）
 const sysCode = buildSyscallProgram(strAddr).concat(Array.from(PATH_STR));

@@ -71,7 +71,9 @@
   const DYN_MEM = 32 << 20, DYN_MMAP_CAP = 16 << 20;
   // 4 GiB 位址空間（步驟 A）：客體線性記憶體即位址空間；mmap 區段到 TASK_SIZE（3 GiB，同 Linux i386）為止。
   // memBytes（或預設 8 MiB／32 MiB）改為「提交上限」：可寫入的匿名映射總量超過它就 ENOMEM（PROT_NONE 保留不計）。
-  const ADDR_SPACE = 4 * 1024 * 1024 * 1024, TASK_SIZE = 0xc0000000;   // 注意：4 << 30 在 JS 會溢位成 0
+  // 使用者位址上限與原生（64 位元核心上的 32 位元行程）相同：0xFFFFE000。原生的保留可以結束在 0xC0F00000 以上（已由 strace 證實）。
+  // mmap 視窗的上限 MMAP_TOP 低於堆疊：堆疊位於快取區之下（cacheBase − 堆疊 rlimit），mmap 由 MMAP_TOP 往下配置，不與堆疊重疊。
+  const ADDR_SPACE = 4 * 1024 * 1024 * 1024, TASK_SIZE = 0xffffe000, MMAP_TOP = 0xff000000;   // 注意：4 << 30 在 JS 會溢位成 0
   // ET_DYN（PIE）主程式的載入基底：和 ET_EXEC 同一段 [0x10000, …)，不放在 NULL 頁。
   // 基底 0 時 AT_PHDR＝0x34、主程式映像在 0 起，ld.so 的 dynamic 段掃描會崩潰（G4 里程碑 4 的現象）。
   const ET_DYN_BASE = 0x10000;
@@ -236,7 +238,7 @@
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
-      fds: new Map(), inos: new Map(), mmapCap, commitLimit: opts.commitLimit || Infinity, vma: new VmaTable(MMAP_MIN_ADDR, TASK_SIZE), sleptMs: 0, sleeps: [],
+      fds: new Map(), inos: new Map(), mmapCap, commitLimit: opts.commitLimit || Infinity, vma: new VmaTable(MMAP_MIN_ADDR, MMAP_TOP), sleptMs: 0, sleeps: [],
       // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
@@ -1106,7 +1108,7 @@
       const nc = (prot & 7) === 0;
       const committedAfter = (replacedLo, replacedHi) => vma.committedBytes() - (replacedHi > replacedLo ? vma.committedIn(replacedLo, replacedHi) : 0) + (nc ? 0 : n * PAGE);
       if (flags & 0x10) {                                // MAP_FIXED：覆蓋既有區間（切割）
-        if (addr % PAGE !== 0 || addr < MMAP_MIN_ADDR || addr + n * PAGE > TASK_SIZE) return -E.NOMEM;
+        if (addr % PAGE !== 0 || addr < MMAP_MIN_ADDR || addr + n * PAGE > MMAP_TOP) return -E.NOMEM;
         if (committedAfter(addr, addr + n * PAGE) > state.commitLimit) return -E.NOMEM;
         vma.unmap(addr, addr + n * PAGE);
         a = addr >>> 0;
@@ -1114,7 +1116,7 @@
         // 提示位址（G4）：落在 mmap 區段內且整段空閒就照提示配置（Linux 的行為；wine 的 reserve_area
         // 依賴這點）。MAP_FIXED_NOREPLACE 不接受別處：提示不可用就回 -EEXIST，讓呼叫者自己退讓。
         // 空閒區間（VMA 表與頁權限表都沒有）即接受，不限於 mmap 區段；wine-preloader 的低位址保留（0x10000 起）依賴這點，否則無限重試 EEXIST。
-        const hintOk = (addr >>> 0) >= MMAP_MIN_ADDR && addr % PAGE === 0 && (addr >>> 0) + n * PAGE <= TASK_SIZE
+        const hintOk = (addr >>> 0) >= MMAP_MIN_ADDR && addr % PAGE === 0 && (addr >>> 0) + n * PAGE <= MMAP_TOP
           && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE);
         if (hintOk) a = addr >>> 0;
         else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;   // 只有真的與既有區間重疊（或超出範圍）才拒絕
@@ -2428,7 +2430,7 @@
     try { dynamic = elfInterp(bytes) !== null; } catch (e) { dynamic = false; }   // 錯誤的表頭由下面的 loadElf 報告
     const addrSpace = opts.addrSpace || ADDR_SPACE;
     const commitLimit = opts.memBytes || (dynamic ? DYN_MEM : MEM_DEFAULT);
-    const mmapCap = opts.mmapCap || (TASK_SIZE - MMAP_BASE);
+    const mmapCap = opts.mmapCap || (MMAP_TOP - MMAP_BASE);
     // 堆疊不得長進 mmap 區段：堆疊底線設在 mmap 區段之上。
     const cpuOpts = {
       memBytes: addrSpace, jit: useJit, threshold: opts.threshold || 50, stackRlimit: opts.stackRlimit || STACK_RLIMIT,   // 主堆疊上限（RLIMIT_STACK，預設 8 MiB）；其下方未映射即 guard
