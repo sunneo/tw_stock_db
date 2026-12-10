@@ -29,11 +29,11 @@
 //   runElf(cpuOpts, bytes)     → 舊的介面（linux_abi_test 使用）：回傳 {exitCode, stdout, cpu, log}
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./x86_subset.js'));
+    module.exports = factory(require('./x86_subset.js'), require('./vma.js').VmaTable);
   } else {
-    root.WineLinuxAbi = factory(root.WineX86Subset);
+    root.WineLinuxAbi = factory(root.WineX86Subset, root.VmaTable);
   }
-}(typeof self !== 'undefined' ? self : this, function (X) {
+}(typeof self !== 'undefined' ? self : this, function (X, VmaTable) {
   'use strict';
 
   const SYS = {
@@ -208,7 +208,7 @@
     const state = {
       exitCode: null, log: [], stdinPos: 0,
       brk: opts.brkStart || 0, brkMin: opts.brkStart || 0, brkMax: opts.brkMax || 0,
-      fds: new Map(), inos: new Map(), mmapCap, mmapUsed: new Uint8Array(mmapCap / PAGE), sleptMs: 0, sleeps: [],
+      fds: new Map(), inos: new Map(), mmapCap, vma: new VmaTable(MMAP_BASE, MMAP_BASE + mmapCap), sleptMs: 0, sleeps: [],
       // 信號（G3-2）：處理器表（行程共用）、行程導向的待處理集合與其資訊、計時器（虛擬時間）、被信號結束的編號
       sigact: new Map(), pendingProc: 0n, infos: new Map(), alarm: null, killedBy: 0,
       cloexec: new Set(),   // 設了 FD_CLOEXEC 的 fd（每個 fd 各自一份，不是 desc 共用）
@@ -1059,16 +1059,6 @@
 
     // ---- 記憶體（mmap 區段、brk）----
     // 在 mmap 區段找 n 個連續空頁；找不到回 -1。
-    const findFree = (n) => {
-      const used = state.mmapUsed, total = used.length;
-      for (let i = 0; i + n <= total; i++) {
-        let j = 0;
-        while (j < n && !used[i + j]) j++;
-        if (j === n) return i;
-        i += j;
-      }
-      return -1;
-    };
     // 匿名或檔案對應（MAP_PRIVATE 語意：檔案內容複製進來；MAP_SHARED 的寫入不會回寫檔案）。
     // addr：MAP_FIXED 時必須是頁對齊、位於區段內；否則 addr 只是提示，忽略。off：檔案位移（位元組）。
     const mmapAlloc = (cpu, len, flags, fd, addr, off) => {
@@ -1081,27 +1071,26 @@
         if (!f || !f.readable) return -E.BADF;
         if (off % PAGE !== 0) return -E.INVAL;
       }
-      let start;
+      let a;
       const MAP_FIXED_NOREPLACE = 0x100000;
-      if (flags & 0x10) {                                // MAP_FIXED
+      const vma = state.vma;
+      if (flags & 0x10) {                                // MAP_FIXED：覆蓋既有區間（切割）
         if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + n * PAGE > MMAP_BASE + state.mmapCap) return -E.NOMEM;
-        start = (addr - MMAP_BASE) / PAGE;
+        vma.unmap(addr, addr + n * PAGE);
+        a = addr >>> 0;
       } else {
         // 提示位址（G4）：落在 mmap 區段內且整段空閒就照提示配置（Linux 的行為；wine 的 reserve_area
         // 依賴這點）。MAP_FIXED_NOREPLACE 不接受別處：提示不可用就回 -EEXIST，讓呼叫者自己退讓。
-        const hintStart = (addr >>> 0) >= MMAP_BASE && addr % PAGE === 0 && addr + n * PAGE <= MMAP_BASE + state.mmapCap
-          ? ((addr >>> 0) - MMAP_BASE) / PAGE : -1;
-        let hintFree = hintStart >= 0;
-        if (hintFree) for (let k = 0; k < n; k++) if (state.mmapUsed[hintStart + k]) { hintFree = false; break; }
-        if (hintFree) start = hintStart;
-        else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;
+        const hintOk = (addr >>> 0) >= MMAP_BASE && addr % PAGE === 0 && addr + n * PAGE <= MMAP_BASE + state.mmapCap
+          && !vma.overlaps(addr >>> 0, (addr >>> 0) + n * PAGE);
+        if (hintOk) a = addr >>> 0;
+        else if (flags & MAP_FIXED_NOREPLACE) return -E.EXIST;   // 只有真的與既有區間重疊（或超出範圍）才拒絕
         else {
-          start = findFree(n);
-          if (start < 0) return -E.NOMEM;
+          a = vma.findTopDown(n * PAGE);
+          if (a < 0) return -E.NOMEM;
         }
       }
-      state.mmapUsed.fill(1, start, start + n);
-      const a = MMAP_BASE + start * PAGE;
+      vma.insert(a, a + n * PAGE);
       const view = guestView(cpu, a, n * PAGE);
       view.fill(0);
       if (f) {
@@ -1112,8 +1101,7 @@
     };
     const mmapFree = (addr, len) => {
       if (addr % PAGE !== 0 || addr < MMAP_BASE || addr + len > MMAP_BASE + state.mmapCap || len <= 0) return -E.INVAL;
-      const i = (addr - MMAP_BASE) / PAGE, n = Math.ceil(len / PAGE);
-      state.mmapUsed.fill(0, i, i + n);
+      state.vma.unmap(addr, addr + Math.ceil(len / PAGE) * PAGE);
       return 0;
     };
 
@@ -1517,7 +1505,7 @@
         c.v[CTX_SLOTS.indexOf(19)] = MMAP_BASE;   // 給定的子堆疊在 mmap 區段裡（posix_spawn）：下限同執行緒，只到 mmap 區段底
       }
       const st = { fds: state.fds, cloexec: state.cloexec, sigact: state.sigact, brk: state.brk, brkMin: state.brkMin, brkMax: state.brkMax,
-        mmapUsed: state.mmapUsed, inos: state.inos, mask: curThread().mask, ctx: c, tlsUsed: curThread().tlsUsed, cwd };
+        vma: state.vma.clone(), inos: state.inos, mask: curThread().mask, ctx: c, tlsUsed: curThread().tlsUsed, cwd };
       if (vfork) st.vfork = { espLo };
       const r = host.fork(st);
       if (vfork && r > 0) state.vforkHalt = true;   // 父行程在這個系統呼叫之後交給主機暫停（見 onInt 的返回）
@@ -1529,7 +1517,7 @@
       for (const fd of st.cloexec) state.cloexec.add(fd);
       for (const [sg, a] of st.sigact) state.sigact.set(sg, a);
       state.brk = st.brk; state.brkMin = st.brkMin; state.brkMax = st.brkMax;
-      state.mmapUsed.set(st.mmapUsed);
+      state.vma = st.vma.clone();
       for (const [k, v] of st.inos) state.inos.set(k, v);
       state.threads[0].tlsUsed = new Set(st.tlsUsed);
       cwd = st.cwd;   // 工作目錄由父行程繼承（fork 之後 exec 的 wineserver 靠它）
@@ -1578,7 +1566,7 @@
       for (const fd of [...state.cloexec]) closeFd(fd);
       state.cloexec.clear();
       for (const [sg, a] of [...state.sigact]) if (a.handler > 1) state.sigact.delete(sg);
-      state.mmapUsed.fill(0);
+      state.vma.reset();
       state.execPending = false; state.idle = false;
       state.threads = [{ tid: PID, tlsUsed: new Set(), status: 'run', ctx: null, clearTid: 0, waitAddr: 0, timed: false, mask, pending: 0n, infos: new Map(), alt: { sp: 0, size: 0, flags: 2 }, savedMask: null }];
       state.cur = 0;

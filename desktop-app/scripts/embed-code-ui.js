@@ -202,9 +202,9 @@ function closureOf(dir, entries) {
     src = src.slice(0, a) + '/* HEADSVC-BEGIN */\nconst FA_HEAD_SRC = ' + lit(s) + ';\n' + src.slice(b);
     console.log('已更新 FA_HEAD_SRC（' + s.length + ' 字元）');
 })();
-// 32 位元 Linux 程式執行器（renderer/src/winewasm）：四個模組串成一段給 Worker 用的原始碼（各自掛在 self 上）
+// 32 位元 Linux 程式執行器（renderer/src/winewasm）：五個模組（含 vma）串成一段給 Worker 用的原始碼（各自掛在 self 上）
 (function embedWine() {
-    const s = ['wasm_emit', 'x86_subset', 'x86_jit', 'linux_abi'].map((n) => fs.readFileSync(resolveSrc(root, 'renderer/src/winewasm/' + n + '.js'), 'utf8').replace(/\r\n/g, '\n')).join('\n;\n');
+    const s = ['wasm_emit', 'x86_subset', 'x86_jit', 'vma', 'linux_abi'].map((n) => fs.readFileSync(resolveSrc(root, 'renderer/src/winewasm/' + n + '.js'), 'utf8').replace(/\r\n/g, '\n')).join('\n;\n');
     const a = src.indexOf('/* WINE-BEGIN */'), b = src.indexOf('/* WINE-END */');
     if (a < 0 || b < 0) throw new Error('找不到 WINE 標記');
     src = src.slice(0, a) + '/* WINE-BEGIN */\nconst FA_WINE_SRC = ' + lit(s) + ';\n' + src.slice(b);
