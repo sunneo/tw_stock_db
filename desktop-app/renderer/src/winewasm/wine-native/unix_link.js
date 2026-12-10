@@ -16,7 +16,8 @@ const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFil
   'NtAllocateVirtualMemory', 'NtTerminateProcess', 'server_init_process',
   'NtQueryVolumeInformationFile', 'NtOpenKey',
   'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtClose', 'NtQueryValueKey',
-  'NtQueryInformationProcess', 'NtQueryVirtualMemory'];   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
+  'NtQueryInformationProcess', 'NtQueryVirtualMemory',
+  'virtual_adopt_guest_view', 'unixcall_wine_dbg_write', 'unixcall_wine_server_call'];   // PE→Unix 呼叫（UNIX_CALL_NAMES）   // M1 過渡：登錄模擬器映像區段（見 unix_probe.js 的 virtual.c 補丁）   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
 
 async function main() {
   const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;

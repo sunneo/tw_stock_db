@@ -55,6 +55,29 @@ const PATCHES = [
   ].join('\n'), why: 'do_cpuid／do_xgetbv／have_cpuid 為 x86 組合語言（cpuid、xgetbv）；wasm32 不能執行，替代為「無特性」，對應 Wine 在沒有 cpuid 的 CPU 上的早退路徑' },
   { match: 'wine/include/winnt.h', from: 'for (;;) __asm__ __volatile__( "int $0x29" :: "c" ((ULONG_PTR)code) : "memory" );', to: 'for (;;) __builtin_trap();',
     why: '__fastfail 的 int $0x29 內嵌組合語言（x86 專屬）；替代為陷阱（行程終止），對應 Wine 的 fastfail 語意（不返回）' },
+  // [wasm 過渡，PLAN §18，須於 M2 前改為 NtCreateSection＋NtMapViewOfSection(SEC_IMAGE)]：
+  // 把已存在於共用記憶體中的區段（ntdll、exe、堆疊、TEB／PEB 等）登錄為 view 樹的 view，不重新映射、不清零內容。
+  // 與 create_view 相同的 view 樹操作（alloc_view／set_page_vprot／register_view），略過 alloc_pages_vprot。
+  { match: 'wine/unix/virtual.c', from: 'static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )', to: [
+    '/* wasm 過渡：登錄既有區段為 view（見 PLAN §18）；不映射、不清零 */',
+    'NTSTATUS virtual_adopt_guest_view( void *base, size_t size, unsigned int vprot )',
+    '{',
+    '    struct file_view *view;',
+    '    static BOOL tree_ready;',
+    '    if (!tree_ready) { wine_rb_init( &views_tree, compare_view ); tree_ready = TRUE; }',   // virtual_init 之前（無 virtual_init 的模擬器）初始化 view 樹
+    '    if ((UINT_PTR)base & page_mask || size & page_mask) return STATUS_INVALID_PARAMETER;',
+    '    if (find_view_range( base, size )) return STATUS_CONFLICTING_ADDRESSES;',
+    '    if (!(view = alloc_view())) return STATUS_NO_MEMORY;',
+    '    view->base    = base;',
+    '    view->size    = size;',
+    '    view->protect = vprot;',
+    '    set_page_vprot( base, size, vprot );',
+    '    register_view( view );',
+    '    return STATUS_SUCCESS;',
+    '}',
+    '',
+    'static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )',
+  ].join('\n'), why: 'M1 過渡：模擬器把映像與堆疊等直接放在共用記憶體；Unix 側 virtual.c 的 view 樹需知道它們（NtQueryVirtualMemory 的 AllocationBase）。正途是 NtCreateSection＋NtMapViewOfSection(SEC_IMAGE)，見 PLAN §18' },
 ];
 const patchLog = [];
 function applyPatches(rel, buf) {

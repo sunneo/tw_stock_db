@@ -478,3 +478,14 @@ i386 gcc（WSL 量測）：大小 108，st_blocks 52、st_atim 60（時間為 4 
 3. **122 個匯入**：多數屬未走到的子系統（pthread、signal、socket、dl、ioctl）。依 hello 路徑實際執行時命中者逐一實作，其餘保持具名存根。
 
 **狀態**：可達集合已量測；unix 模組可以以共用記憶體連結。**尚未**執行任何 unix 入口，故 NtOpenFile／M1_INIT 尚未通過。
+
+### 18.3 已執行的 Unix 側路徑與過渡機制（M1_INIT）
+
+- **已通過**：`server_init_process` 與 wineserver 初始化（真 registry：WSL 原生 prefix 的 `system.reg`／`user.reg`／`userdef.reg`，來源 `~/.wine`，sha256 記於提交訊息）；`NtOpenFile`、`NtQueryVolumeInformationFile`、`NtOpenKey`、`NtCreateKey`、`NtQueryValueKey`、`NtClose`、`NtQueryInformationToken`、`NtQuerySystemInformation`、`NtQueryInformationProcess`、`NtQueryVirtualMemory` 經 Unix 側（`m0_run.js` 的 `UNIX_SYSCALLS` 表）執行。
+- **TEB 欄位（對齊 native `unix/virtual.c` 的 init_teb）**：`WOW32Reserved`（0xc0）＝系統呼叫分派器（i386 ntdll 的 `call *%fs:0xc0`）；`ActivationContextStackPointer`（0x1a8）指向內嵌的 `ActivationContextStack`（0x184），`FrameListCache` 自我連結。
+- **PE→Unix 呼叫**：`___wine_unix_call_dispatcher`（以 COFF 符號表定位，非寫死）指向 `int 0x2f; ret 12` 陷阱；code 對應 `unixlib.h` 的 `ntdll_unix_funcs`，目前連結 `unixcall_wine_dbg_write`、`unixcall_wine_server_call`。
+- **過渡 1（PLAN 期限：M2 前必須改掉）**：模擬器把 ntdll、exe、堆疊、TEB／PEB／PARAMS／TRAP／CTX／LDR 直接放在共用記憶體中，M1 啟動時以 `virtual_adopt_guest_view`（`unix_probe.js` 對 `virtual.c` 的補丁，與 `create_view` 相同的 view 樹操作，略過映射、不清零）登錄為 view，使 `NtQueryVirtualMemory` 的 `AllocationBase` 正確。**正途**：PE 映像改由 `NtCreateSection`＋`NtMapViewOfSection(SEC_IMAGE)` 載入（與原生相同，之後 LoadLibrary 的 dll 也走同一條）。
+- **過渡 2（同上期限）**：`virtual.c` 的 `views_tree` 由 `virtual_init` 初始化；模擬器沒有呼叫 `virtual_init`，補丁在首次使用時以相同的 `wine_rb_init(&views_tree, compare_view)` 初始化。
+- **堆疊保護**：平坦記憶體，`VPROT_RWX|COMMITTED`，未強制保護（見 §12）。
+
+**目前阻礙**：PE loader 經 `unixcall_load_so_dll`（code 0）要求 Unix 側載入內建 dll；wasm 中沒有 `.so` 可 `dlopen`，且 kernel32 等內建 dll 是 PE 映像。下一步依 leader 指示：(1) 以 `NtCreateSection`＋`NtMapViewOfSection(SEC_IMAGE)` 載入 PE（含 kernel32、kernelbase 等依賴），再接 `load_so_dll` 的 PE 路徑，直到 `kernel32 hello.exe`。

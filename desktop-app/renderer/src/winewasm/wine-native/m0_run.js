@@ -32,6 +32,7 @@ const WINE_ENV = 'WINEPREFIX=/home/user/.m0prefix WINEDEBUG=-all';
 // 客體佈局（固定位址）
 const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
 const TEB = 0x00300000, PEB = 0x00310000, PARAMS = 0x00320000, TRAP = 0x00330000;
+const UCALL = TRAP + 0x10;   // PE→Unix 呼叫陷阱：int 0x2f; ret 12（見 unixCall）
 const STACK_TOP = 0x00280000, STACK_LOW = 0x00200000, MEM_BYTES = 0x02000000;
 const CTX = 0x00380000, LDR = 0x003a0000;   // M1：CONTEXT 與 PEB_LDR_DATA（不與堆疊重疊）
 const ALLOC_BASE = 0x01400000;               // ntdll 之後的空閒區（NtAllocateVirtualMemory 的配置起點）
@@ -58,6 +59,23 @@ function buildExe() {
       `i686-w64-mingw32-gcc -O1 -nostdlib -ffreestanding -Wl,-e,_start -o m0.exe '${toWsl(path.join(HERE, 'm0_console.c'))}' libntdll_imp.a && ` +
       `mkdir -p '${dir}' && cp m0.exe '${dir}/m0.exe' && cp ${NTDLL_WSL} '${dir}/ntdll.dll'`);
   return { exe: fs.readFileSync(path.join(os.tmpdir(), 'm0', 'm0.exe')), ntdll: fs.readFileSync(path.join(os.tmpdir(), 'm0', 'ntdll.dll')) };
+}
+
+// 從 PE 的 COFF 符號表找出符號的 RVA（ntdll 的私有符號如 ___wine_unix_call_dispatcher 不在匯出表中）
+function coffRva(buf, name) {
+  const pe = buf.readUInt32LE(0x3c);
+  const nsec = buf.readUInt16LE(pe + 6), symOff = buf.readUInt32LE(pe + 12), nsym = buf.readUInt32LE(pe + 16);
+  const secTab = pe + 24 + buf.readUInt16LE(pe + 20);
+  const strTab = symOff + nsym * 18;
+  const cstr = (p) => { let e = p; while (buf[e]) e++; return buf.toString('latin1', p, e); };
+  for (let i = 0; i < nsym;) {
+    const s = symOff + i * 18;
+    const nm = buf.readUInt32LE(s) === 0 ? cstr(strTab + buf.readUInt32LE(s + 4)) : buf.toString('latin1', s, s + 8).replace(/\0.*$/, '');
+    const value = buf.readUInt32LE(s + 8), secNo = buf.readInt16LE(s + 12), aux = buf[s + 17];
+    if (nm === name && secNo > 0 && secNo <= nsec) return buf.readUInt32LE(secTab + (secNo - 1) * 40 + 12) + value;
+    i += 1 + aux;
+  }
+  throw new Error('PE 符號未找到：' + name);
 }
 
 async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
@@ -133,7 +151,26 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       return { status: st };
     };
   }
+  // PE → Unix 呼叫（__wine_unix_call_dispatcher，stdcall：handle、code、args）。code 對應 unixlib.h 的 enum ntdll_unix_funcs，
+  // 實作為 unix/loader.c 的 unix_call_funcs[code]（即 unixcall_<name>）。只接已連結的 code；其他 code 直接報錯（不做寬鬆處理）。
+  const UNIX_CALL_NAMES = ['load_so_dll', 'unwind_builtin_dll', 'wine_dbg_write', 'wine_server_call',
+    'wine_server_fd_to_handle', 'wine_server_handle_to_fd', 'wine_spawnvp', 'system_time_precise'];
+  const unixCall = (c) => {
+    const esp = c.S[4] >>> 0;
+    const code = c.dv.getUint32(esp + 8, true) >>> 0;     // 第 2 個參數（stdcall：呼叫者返回位址在 esp，參數在 esp+4 起）
+    const argsP = c.dv.getUint32(esp + 12, true) >>> 0;   // 第 3 個參數：客體的 args 結構
+    const name = UNIX_CALL_NAMES[code];
+    if (!name) throw new Error('未實作的 unix 呼叫 code ' + code);
+    if (!unix) throw new Error('unix 呼叫 ' + name + '：Unix 側尚未啟動');
+    const fn = unix.u['unixcall_' + name];
+    if (!fn) throw new Error('unix 側未連結 unixcall_' + name);
+    const st = fn(argsP) >>> 0;
+    if (process.env.UNIX_TRACE) console.log('UNIXCALL', name, 'args 0x' + argsP.toString(16), '->', '0x' + st.toString(16));
+    c.S[0] = st | 0;
+    return UCALL + 2;   // 陷阱之後的 ret 12（stdcall，清掉 3 個參數）
+  };
   const onInt = (vec, c) => {
+    if (vec === 0x2f) return unixCall(c);
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
     const esp = c.S[4] >>> 0;
     const arg = (i) => c.dv.getUint32(esp + 8 + 4 * i, true);   // 存根：call *edx 之後，參數在 esp+8
@@ -160,6 +197,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   if (!sys.byNum.has(0x88)) { sys.byNum.set(0x88, 'NtQueryInformationProcess'); }
   cpu.dv.setUint32(sys.slot, TRAP, true);
   new Uint8Array(cpu.buf, TRAP, 3).set([0xcd, 0x2e, 0xc3]);
+  new Uint8Array(cpu.buf, UCALL, 5).set([0xcd, 0x2f, 0xc2, 0x0c, 0x00]);   // int 0x2f; ret 12
+  cpu.dv.setUint32(NTDLL_BASE + coffRva(ntdllBuf, '___wine_unix_call_dispatcher'), UCALL, true);   // Unix 側初始化時設定的分派器指標（unix/loader.c）
 
   // TEB／PEB／RTL_USER_PROCESS_PARAMETERS（只放已用到的欄位）
   cpu.dv.setUint32(TEB + 0x04, STACK_TOP, true);     // StackBase
@@ -168,7 +207,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.dv.setUint32(TEB + 0x20, 0x1000, true);        // ClientId.UniqueProcess
   cpu.dv.setUint32(TEB + 0x24, 0x1004, true);        // ClientId.UniqueThread
   cpu.dv.setUint32(TEB + 0x30, PEB, true);
-  cpu.dv.setUint32(TEB + 0xc0, TRAP, true);          // WOW32Reserved：i386 ntdll 的 call *%fs:0xc0 系統呼叫分派器（同 sys.slot）
+  cpu.dv.setUint32(TEB + 0xc0, TRAP, true);
+  // 活化內容堆疊（native：unix/virtual.c init_teb）：ActivationContextStackPointer(0x1a8) 指向內嵌的 ActivationContextStack(0x184)，FrameListCache(0x188) 自我連結
+  cpu.dv.setUint32(TEB + 0x1a8, TEB + 0x184, true);
+  cpu.dv.setUint32(TEB + 0x188, TEB + 0x188, true);   // FrameListCache.Flink
+  cpu.dv.setUint32(TEB + 0x18c, TEB + 0x188, true);   // FrameListCache.Blink
   cpu.dv.setUint32(PEB + 0x10, PARAMS, true);
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
   // RTL_USER_PROCESS_PARAMETERS（i386）：MaximumLength／Length／Flags，以及 UNICODE_STRING 欄位（寬字串放在 PARAMS+0x200 起）
@@ -209,6 +252,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   if (process.env.M1_INIT) {
     // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
     // CONTEXT 的 Eip＝exe 入口，Esp＝exe 堆疊；LdrInitializeThunk 應以 NtContinue(CONTEXT*) 結束。
+    // M1 過渡（PLAN §18）：把模擬器直接放在共用記憶體中的區段登錄為 Unix 側 virtual.c 的 view（NtQueryVirtualMemory 的 AllocationBase 來源）。
+    // 正途是 NtCreateSection＋NtMapViewOfSection(SEC_IMAGE)，M2 前必須改掉。保護位元：VPROT_READ|WRITE|EXEC|COMMITTED（平坦記憶體，見 §12）。
+    const VPROT_RWX_COMMITTED = 0x01 | 0x02 | 0x04 | 0x20;
+    const pageUp = (n) => (n + 0xfff) & ~0xfff;
+    const peSizeOf = (buf) => buf.readUInt32LE(buf.readUInt32LE(0x3c) + 0x50);   // OptionalHeader.SizeOfImage
+    const regions = [
+      [NTDLL_BASE, pageUp(peSizeOf(ntdllBuf))], [EXE_IMAGE_BASE, pageUp(peSizeOf(exeBuf))],
+      [STACK_LOW, STACK_TOP - STACK_LOW], [TEB, 0x1000], [PEB, 0x1000], [PARAMS, 0x1000],
+      [TRAP, 0x1000], [CTX, 0x1000], [LDR, 0x1000],
+    ];
+    for (const [base, size] of regions) {
+      const st = unix.u.virtual_adopt_guest_view(base, size, VPROT_RWX_COMMITTED) >>> 0;
+      if (st !== 0) throw new Error('virtual_adopt_guest_view 失敗：0x' + base.toString(16) + ' 狀態 0x' + st.toString(16));
+    }
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);
     cpu.dv.setUint32(LDR + 0x00, 0x30, true);   // PEB_LDR_DATA.Length
