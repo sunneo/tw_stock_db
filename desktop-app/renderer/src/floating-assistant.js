@@ -85153,9 +85153,30 @@ function _faRunWhenIdle(fn) {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 4000 });
     else setTimeout(run, 2000);
 }
+// 外部程式庫的「後路」：CDN（jsdelivr／cdnjs）連不上（DNS、被擋、502）時，改從本專案 vendor-assets 分支的原樣備份載入
+// （vendor/<套件>/，各有 README 與 LICENSE；清單見該分支 vendor/README.md）。比對網址結尾，不改原本的 CDN 網址設定。
+const FA_VENDOR_MIRROR_BASE = 'https://raw.githubusercontent.com/sunneo/tw_stock_db/vendor-assets/vendor/';
+const FA_VENDOR_MIRROR_MAP = [
+    ['xterm@5.3.0/lib/xterm.js', 'xterm/xterm.js'], ['xterm@5.3.0/css/xterm.css', 'xterm/xterm.css'],
+    ['mermaid@10.9.1/dist/mermaid.min.js', 'mermaid/mermaid.min.js'], ['mp4-muxer@5.2.2/build/mp4-muxer.min.js', 'mp4-muxer/mp4-muxer.min.js'],
+    ['js-yaml/4.1.0/js-yaml.min.js', 'js-yaml/js-yaml.min.js'], ['marked/12.0.2/marked.min.js', 'marked/marked.min.js'],
+    ['dompurify/3.1.6/purify.min.js', 'dompurify/purify.min.js'], ['KaTeX/0.16.11/katex.min.js', 'katex/katex.min.js'],
+    ['KaTeX/0.16.11/katex.min.css', 'katex/katex.min.css'], ['jszip/3.10.1/jszip.min.js', 'jszip/jszip.min.js'],
+    ['pdfmake/0.2.9/pdfmake.min.js', 'pdfmake/pdfmake.min.js'], ['pdfmake/0.2.9/vfs_fonts.js', 'pdfmake/vfs_fonts.js'],
+    ['pptxgenjs@3.12.0/dist/pptxgen.bundle.js', 'pptxgenjs/pptxgen.bundle.js'],
+    ['chinese-traditional-400-normal.ttf', 'fonts-noto-sans-tc/chinese-traditional-400-normal.ttf'],
+    ['chinese-traditional-700-normal.ttf', 'fonts-noto-sans-tc/chinese-traditional-700-normal.ttf'],
+];
+function _faMirrorUrl(url) {
+    if (typeof url !== 'string' || !/^https?:\/\/(cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\//.test(url)) return null;
+    for (const [tail, rel] of FA_VENDOR_MIRROR_MAP) if (url.endsWith(tail)) return FA_VENDOR_MIRROR_BASE + rel;
+    return null;
+}
 function _faLoadScriptOnce(url) {
-    const p0 = _faLoadScriptOnceRaw(url), alt = _faAssetFallback.get(url);
-    return alt && alt !== url ? p0.catch(() => _faLoadScriptOnceRaw(alt)) : p0;
+    const alts = [_faAssetFallback.get(url), _faMirrorUrl(url)].filter((a, i, arr) => a && a !== url && arr.indexOf(a) === i);
+    let p = _faLoadScriptOnceRaw(url);
+    for (const alt of alts) p = p.catch(() => _faLoadScriptOnceRaw(alt));
+    return p;
 }
 function _faLoadScriptOnceRaw(url) {
     if (_faExportScriptCache.has(url)) return _faExportScriptCache.get(url);
@@ -85187,7 +85208,7 @@ function _faLoadScriptOnceRaw(url) {
 const _faScriptTextCache = new Map();
 function _faFetchScriptText(url) {
     if (_faScriptTextCache.has(url)) return _faScriptTextCache.get(url);
-    const alt = _faAssetFallback.get(url);
+    const alt = _faAssetFallback.get(url) || _faMirrorUrl(url);
     const p = fetch(url).catch(e => { if (!alt) throw e; return fetch(alt); })
         .then(r => { if (!r.ok && alt && alt !== url) return fetch(alt); return r; })
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
@@ -85205,6 +85226,12 @@ function _faFetchScriptText(url) {
 // 由這裡直接把id設在建立出來的<link>上，呼叫端改用document.getElementById
 // 判斷即可（見_ensureMarkdownLibsLoaded的katex.min.css用法）。
 function _faLoadStyleOnce(url, rewriteBaseUrl, elementId) {
+    const mirror = _faMirrorUrl(url);
+    const p0 = _faLoadStyleOnceRaw(url, rewriteBaseUrl, elementId);
+    // 備份的 katex.min.css 旁邊就有 fonts/ 資料夾：字型網址的基底一併換成備份的資料夾
+    return mirror ? p0.catch(() => _faLoadStyleOnceRaw(mirror, rewriteBaseUrl ? mirror.replace(/[^/]+$/, '') : rewriteBaseUrl, elementId)) : p0;
+}
+function _faLoadStyleOnceRaw(url, rewriteBaseUrl, elementId) {
     const cacheKey = 'style:' + url;
     if (_faExportScriptCache.has(cacheKey)) return _faExportScriptCache.get(cacheKey);
     const p = fetch(url)
