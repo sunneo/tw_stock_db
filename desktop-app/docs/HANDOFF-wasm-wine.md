@@ -1,6 +1,6 @@
 # HANDOFF：wasm 版類 Wine（冷啟動接手用）
 
-更新：2026-12-10（worker 收尾時寫入；commit 後的 hash 見 leader 的 HANDOFF READY 訊息）
+更新：2026-12-12（worker：M2 NLS 映射修正，見 §2.1；代碼 commit `47804b136`）
 
 ## 0. 一句話
 
@@ -39,6 +39,25 @@ M1_INIT 目前狀態：
   1. 讀 `unix/virtual.c` 約 1864–1890 行，確認 `preload_reserve_start/end` 來源；若為 0，設定為配置區之外的安全值，或讓 `find_reserved_free_area_outside_preloader` 只在配置區搜尋。
   2. 若 1 不足：改為呼叫完整 `virtual_init`（需處理 `alloc_virtual_heap` 與 `reserve_area` 的探測 mmap；目前 mmap 忽略位址提示）。
   3. 完成後接 `NtCreateSection`／`NtMapViewOfSection(SEC_IMAGE)` 取代過渡用的 `virtual_adopt_guest_view`（PLAN §18.3 的過渡期限：M2 前必須取代）。
+
+### 2.1 2026-12-12 worker 進度（commit `47804b136`）
+
+原卡點（`virtual.c:1610` 斷言）已解除，根因有三，皆已修：
+1. `map_view` 的 NULL 基址在 `start == address_space_start` 且 `end == host_addr_space_limit` 時走 `anon_mmap_alloc` 分支（virtual.c ~2067）。模擬器的 mmap 以 libc malloc 配置，堆積長進客體堆疊，NLS 映射得到 `0x260000`。→ 修：`wsrv_host.js` 的 Unix 側 mmap／munmap 改為 arena（`w.arena`，地址提示、`MAP_FIXED`、`MAP_FIXED_NOREPLACE`，munmap 真正釋放）；`w.heapLimit` 防止堆積超出區前。
+2. 配置區上限不得超過 `x86_subset.js` 的 `cacheBase`（頁權限表、狀態區、快取區在記憶體頂端，`cacheBase` = `0x1FFD780`）。曾取 `MEM_BYTES`，arena 配置把頁權限表清零，結果 `0x1011ac0` 取指時報 unmapped。→ 上限改 `0x01FD0000`（`unix_host.js` 預設、`unix_probe.js` 的自由範圍與保留區同步）。
+3. 32 位元 `pages_vprot` 是平坦表（virtual.c:204），`virtual_init` 配置它；adopt 路徑未配置，`set_page_vprot` 寫入空指標。→ adopt 初始化改以 `alloc_virtual_heap` 配置 view 區塊、free_ranges、pages_vprot（與 `virtual_init` 相同）。
+
+**目前卡點（M2 阻塞，已換位置）**：`NtInitializeNlsFiles` → `map_section` → 伺服端 `map_view` 回 `STATUS_INVALID_PARAMETER`（0xc000000d）；之後 `RtlAllocateHeap` 讀 `0x460` 報 unmapped。
+- 已確認（客戶端請求解碼，`unix_host.js` dispatch 的 header 字）：mapping handle `0x0c`、access `SECTION_MAP_READ`（4）、base `0x01400000`、size `0xbd000`（locale.nls 771670 位元組，頁取整）、start `0`。
+- 已排除：NLS 檔的 fstat 大小正確（overlay fd 17／18 = 771670）；process->views 在此之前無 map_view（無重疊）；base 頁對齊。
+- **未排除**（伺服端 `server/mapping.c` `DECL_HANDLER(map_view)` 1545–1560）：`mapping->size`（由 `create_mapping` 的 size 0 → 檔案大小取得）、`mapping->flags & SEC_IMAGE`。`create_mapping`（63）與 `get_mapping_info`（65）的回覆字除錯輸出讀不到（`r.reply` 的 Buffer 轉換有問題，已移除除錯行，未 commit）。
+- **下一步（具體）**：
+  1. 在 `unix_host.js` `dispatch` 以 `Buffer.from(r.reply.buffer, r.reply.byteOffset, r.reply.length)` 讀回覆，印 create_mapping／get_mapping_info 的 size（reply offset 8，8 位元組）與 flags；**先確認 size 是否為 0**（若是：查 `create_mapping` 的檔案大小路徑）。
+  2. 若 size 正確：查 `flags` 是否帶 `SEC_IMAGE`（`NtCreateSection` 的 `sec_flags`）。
+  3. 兩者都正確仍失敗：在 wsrv 的 `map_view` 處理（`wsrv_entry.c` 附近）印 `is_valid_view_addr` 的分支。
+  4. `hello.exe` 輸出與 exit 7 尚未驗證；通過 NLS 後才會接 kernel32 載入（§8 第 2–4 項）。
+- 本輪回歸（`47804b136` 時實測）：`m0_run.js` → `M1 ok`（exit 0）；`m0_run.js --native` exit 0；`x86_subset_test.js` exit 0；`linux_abi_m4_test.js` exit 0；`abi_layout_test.js` exit 0。`wsrv_hello.js` 未重跑（沿用下方 §3 既有結果）。
+- 環境備忘：WSL 原始碼可用 `\\wsl$\Ubuntu-22.04\home\user\wine-full\wine-10.0\...` 以 Read／Grep 讀取（比 `wsl -- bash -c` 穩定）；Git Bash 會改寫 `/home/...` 路徑，用 `MSYS_NO_PATHCONV=1`；PowerShell 內的雙引號 bash 指令容易被截斷，複雜指令改用 `Write` 寫成腳本再執行。
 
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
