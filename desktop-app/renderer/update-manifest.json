@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-12T04:12:36.915Z",
+  "generatedAt": "2026-12-12T17:50:21.348Z",
   "files": {
     "renderer/index.html": "4686343a09d480b1287503d9108b28a1",
     "renderer/bootstrap.js": "8bfcc4abd513de4448ad2b7678e8ab7f",
-    "renderer/floating-assistant.js": "cef189c6662b81a832e99687e1f93c83",
-    "renderer/floating-assistant.min.js": "cef189c6662b81a832e99687e1f93c83",
+    "renderer/floating-assistant.js": "c366d516e1c0ff3d1b491e2f2668490b",
+    "renderer/floating-assistant.min.js": "c366d516e1c0ff3d1b491e2f2668490b",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -113,7 +113,7 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "12801642aa3e4756f92e6d8075b2c7f3",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "ecd6636caf7a27fb8bbea1c97f9752bd",
+    "main-ext.js": "fda1af23ca3172b130ac07e946b90963",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
@@ -123,14 +123,14 @@
     "training-service.js": "423be4723db872966191f1fa95b20f91",
     "video-report-core.js": "077cb8cc508472e1cbad5d81cf0d76d8",
     "video-report-pipeline.js": "374099c721d5d5a23611d947eef1edae",
-    "video-report-py.js": "75f87f944617a4d5133cc34f79c783d9",
+    "video-report-py.js": "4540a39d882bcd6a7502d26724895ab6",
     "preload.js": "dda6d4494740cd06421e25ac082f0477"
   },
   "sizes": {
     "renderer/index.html": 6401,
     "renderer/bootstrap.js": 205537,
-    "renderer/floating-assistant.js": 19804483,
-    "renderer/floating-assistant.min.js": 19804483,
+    "renderer/floating-assistant.js": 20107027,
+    "renderer/floating-assistant.min.js": 20107027,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -237,7 +237,7 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 114095,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 186300,
+    "main-ext.js": 187794,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
@@ -247,7 +247,7 @@
     "training-service.js": 25521,
     "video-report-core.js": 17391,
     "video-report-pipeline.js": 13175,
-    "video-report-py.js": 35670,
+    "video-report-py.js": 35500,
     "preload.js": 18709
   }
 }
