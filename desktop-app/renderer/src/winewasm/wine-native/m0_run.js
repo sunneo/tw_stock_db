@@ -88,7 +88,12 @@ function coffRva(buf, name) {
   throw new Error('PE 符號未找到：' + name);
 }
 
-async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
+// opts（網頁／桌面 Worker 的執行器用；命令列工具不傳）：
+//   init     是否啟動 Unix 側（預設讀 M1_INIT）；real 是否走真映射流程（預設 init && REAL_EXE≠0）
+//   overlays 覆蓋層陣列（預設：開發機的 Wine 安裝樹）；exeName 主程式在 /work 下的檔名；args 命令列（不含 argv[0]）
+//   onStdout／onStderr(Uint8Array) 客體寫 fd 1／2 時即時回呼（串流輸出）
+async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
+  const INIT = opts.init !== undefined ? opts.init : !!process.env.M1_INIT;
   const memory = new WebAssembly.Memory({ initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
   const stdout = [];
   let exitCode = null;
@@ -96,17 +101,17 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     if (p + n > memory.buffer.byteLength) throw new Error('客體指標越界：' + p.toString(16) + '+' + n);
     return new Uint8Array(memory.buffer, p, n);
   };
-  const { instance: skel } = await WebAssembly.instantiate(skelBytes, {
+  const skel = skelBytes ? (await WebAssembly.instantiate(skelBytes, {
     env: {
       memory,
       host_write: (p, n) => stdout.push(Buffer.from(bytesAt(p, n))),
       host_exit: (code) => { exitCode = code >>> 0; },
     },
-  });
+  })).instance : null;   // 舊路徑（REAL 以外）才需要；網頁版不帶
 
   let cpu = null, sys = null;
   let dbgOverlays = [];          // 差分除錯器：M1_INIT 的覆蓋層（修補 API 用）
-  const tsink = traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
+  const tsink = opts.trace !== undefined ? opts.trace : traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
@@ -223,7 +228,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu = new X.X86Cpu({ memory, memBytes: MEM_BYTES, onInt });
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
-  const REAL = !!process.env.M1_INIT && process.env.REAL_EXE !== '0';
+  const REAL = opts.real !== undefined ? opts.real : (INIT && process.env.REAL_EXE !== '0');
   let ntdll = REAL ? null : loadImage(cpu, ntdllBuf, NTDLL_BASE, {});
   const exe = REAL ? { entry: 0 } : loadImage(cpu, exeBuf, EXE_IMAGE_BASE, { 'ntdll.dll': ntdll });
   let ntdllRange = [0, 0];   // PE ntdll 的位址範圍：nt+ 只記錄來自範圍外的呼叫（原生 relay 只記經匯入表的呼叫，ntdll 內部直接呼叫的 Nt* 不會出現）
@@ -289,20 +294,21 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
   let entry = exe.entry;
-  if (process.env.M1_INIT) {
+  if (INIT) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
     // 主程式檔案（exe）的覆蓋層：宿主目錄（buildExe 放 m0.exe 之處）掛在虛擬路徑 /work，供 load_main_exe 以 argv[1]＝/work/<exe> 載入
     const { Overlay, TreeProvider } = require('./host_overlay.js');
-    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
+    dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
+    unix.onFdData = (fd, bytes) => { if (fd === 1 && opts.onStdout) opts.onStdout(bytes); else if (fd === 2 && opts.onStderr) opts.onStderr(bytes); };
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
     // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
-    unix.setMainArgv(['wine', '/work/' + (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
+    unix.setMainArgv(['wine', '/work/' + (opts.exeName || (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')), ...(opts.args || [])]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
     const startupInfoSize = unix.u.server_init_process() >>> 0;
     if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
   }
-  if (process.env.M1_INIT) {
+  if (INIT) {
     // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
     // CONTEXT 的 Eip＝exe 入口，Esp＝exe 堆疊；LdrInitializeThunk 應以 NtContinue(CONTEXT*) 結束。
     // M1 過渡（PLAN §18）：把模擬器直接放在共用記憶體中的區段登錄為 Unix 側 virtual.c 的 view（NtQueryVirtualMemory 的 AllocationBase 來源）。
@@ -474,4 +480,5 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 1; });
+if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 1; });
+module.exports = { runEmulator, coffRva };

@@ -236,7 +236,7 @@ function LIBC(w) {
     try { return fillStat(follow ? fs.statSync(hostOf(abs)) : fs.lstatSync(hostOf(abs)), bufP); }
     catch (e) { setErr(ENOENT); return -1; }
   };
-  const statPath = (follow) => (pathP, bufP) => statAbs(absOf(w.cstr(pathP)), follow, bufP);
+  const statPath = (follow) => (pathP, bufP) => { const r = statAbs(absOf(w.cstr(pathP)), follow, bufP); if (process.env.STATDBG) console.log('STATDBG ' + absOf(w.cstr(pathP)) + ' -> ' + r); return r; };
   L.__stat64_time64 = statPath(true);
   L.__lstat64_time64 = statPath(false);
   L.stat = L.__stat64_time64; L.lstat = L.__lstat64_time64;
@@ -338,7 +338,7 @@ function LIBC(w) {
     const data = w.bytes(bufP, n);
     const o = w.fds.get(fd);
     if (o) {
-      if (o.t === 'capture') { for (const b of data) o.buf.push(b); return n; }
+      if (o.t === 'capture') { for (const b of data) o.buf.push(b); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
       if (o.t === 'pipe_w') { for (const b of data) o.q.buf.push(b); return n; }
       if (o.t === 'host') return fs.writeSync(o.hfd, data);
       if (o.t === 'req') { if (!w.onRequest) throw new Error('寫入請求 fd 但未設定傳輸'); w.onRequest(data); return n; }
@@ -533,7 +533,12 @@ function LIBC(w) {
     const f = w.cstr(fmtP);
     if (f !== '%Z') throw new Error('strftime：未支援的格式 ' + f);
     const t = Number(BigInt.asIntN(64, BigInt(Date.now() / 1000 | 0)));
-    const abbr = require('child_process').execFileSync('date', ['+%Z', '-d', '@' + t], { env: { ...process.env, LC_ALL: 'C' } }).toString().trim();
+    let abbr;
+    try { abbr = require('child_process').execFileSync('date', ['+%Z', '-d', '@' + t], { env: { ...process.env, LC_ALL: 'C' } }).toString().trim(); }
+    catch (e) {   // 網頁版沒有 date(1)：UTC 以外的區域用 Intl 的短名（例 GMT+8；與 tzdata 縮寫不同，只影響時區名稱比對的分支）
+      abbr = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(new Date()).find((x) => x.type === 'timeZoneName').value;
+      if (abbr === 'GMT') abbr = 'UTC';
+    }
     const b = Buffer.from(abbr, 'latin1');
     if (b.length + 1 > max) return 0;
     w.putBytes(buf, Uint8Array.from(b)); w.u8()[buf + b.length] = 0;
@@ -965,7 +970,7 @@ function LIBC(w) {
   return L;
 }
 
-module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID };
+module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV };
 
 if (require.main === module) {
   (async () => {

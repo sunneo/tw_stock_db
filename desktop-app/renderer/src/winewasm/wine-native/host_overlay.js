@@ -49,7 +49,7 @@ class Overlay {
     return this.provider.read(rel, off, len);
   }
   _record(rel) {
-    if (this.manifest[rel]) return;
+    if (this.noManifest || this.manifest[rel]) return;   // noManifest：網頁版（資產在下載時已驗證 SHA-256，這裡不重算）
     if (this.patches.has(rel)) {
       const b = this.patches.get(rel);
       this.manifest[rel] = { size: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex'), patched: true };

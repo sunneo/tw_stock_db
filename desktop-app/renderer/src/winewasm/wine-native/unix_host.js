@@ -47,7 +47,7 @@ class UnixHost {
     // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
     this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x01000000], [0x10000000, 0x20000000], [0x60000000, 0x7c000000], [0x7c000000, 0x7ffe0000]] };   // KUSER_SHARED_DATA；主程式區（exe 的偏好基址 0x400000）；DLL 映射區（伺服端 map_addr 範圍）
     this.ctx.heapLimit = this.arena.base;
-    this.codes = require('./wsrv_hello.js').requestCodes();
+    this.codes = require('./request_codes.json');   // server_protocol.h 的 enum request（由 wsrv_hello.requestCodes() 產生；網頁版不能讀 Wine 原始碼）
     this.wireHooks();
     return this;
   }
@@ -161,7 +161,7 @@ class UnixHost {
       if (!o || o.t !== 'srv') return;
       const last = c.delivered[c.delivered.length - 1];
       if (!last) return;
-      self.srv.fds.set(last.fd, { t: 'capture', buf: [] });
+      self.srv.fds.set(last.fd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
       if (!self.srv.exp.wsrv_add_inflight(last.fd, last.fd)) throw new Error('伺服端 inflight 表已滿');
     };
     // wineserver 的啟動與 socket 檔（in-process 模擬）

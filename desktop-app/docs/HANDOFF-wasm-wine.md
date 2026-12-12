@@ -219,6 +219,44 @@ PE 側會載入真的 kernel32／kernelbase（`C:\windows\system32` → 覆蓋�
 下一步：PE 側 NtWriteFile 以外的 Nt* 逐一補；把 JS 版 NtContinue／NtAllocateVirtualMemory 等舊處理器移除；
 M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 nt 層比對。
 
+### 2.8 2026-12-13 M3（console 版）：接進終端機，桌面與網頁共用同一條路
+
+終端機裡 `chmod +x hello.exe && ./hello.exe` 會用 Wine（wasm）在 Worker 裡跑 i386 console 程式（`_terminalRunPe`，floating-assistant.js；`_peInfo` 判斷 MZ／PE／machine／subsystem；
+非 i386 或 GUI 子系統會明確報錯）。**已在真 Electron 實測**（`scripts/eval/wine_console.eval.js`）：資產經 HTTP 下載並驗證 SHA-256、輸出 `hello from wine32`、結束碼 7，第二次走 Cache Storage。
+
+結構：
+- `wine-native/web/shims.js`：Buffer、path、記憶體 fs（目錄也有各自的 inode，否則 unix 側分不出 `/work` 屬於 C: 還是 Z:）、os、process 等 Node 墊片；宿主程式（wsrv_host／unix_host／m0_run）不改成網頁版。
+- `wine-native/web/worker_entry.js`：Worker 入口（MemProvider 覆蓋層、下載＋快取、`runConsole`）；`web/assets_loader.js`：依 manifest 驗證大小與 SHA-256。
+- `tools/build_web_runtime.js`：打包成單一 Worker 腳本；`scripts/embed-code-ui.js` 的 `embedWineConsole` 把它內嵌成 `FA_WINE_CONSOLE_SRC`（標記 `WINECON-BEGIN/END`）。
+- `tools/build_wine_assets.js`：產出 `wine/`（unix_min.wasm、wsrv.wasm、6 個 PE dll、7 個 nls、前綴登錄檔、manifest.json、LICENSES.md，約 23 MB）。**前綴登錄檔會去識別化**（建置機的使用者名稱、電腦名稱、公司名換成通用名稱，殘留即失敗）。
+- `web/node_vm_test.js`：在「沒有 Node 全域」的 vm 沙箱跑打包後的 Worker（抓殘留的 Node 相依）。`m0_run.js` 的 `runEmulator(…, opts)` 供 Worker 用（overlays／onStdout／exeName／args）。
+- 設定：`advancedSettings.terminal.wineAssetsBase`（http／https，空＝預設 `https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine/`）。
+
+**未完成／要注意**
+- 資產**還沒上傳**到 wspi-wasm-assets（對外動作，要使用者確認）；上傳前預設網址會 404，開發時用本機 http 伺服器＋`wineAssetsBase`。
+- 只有 hello.exe／m0.exe 驗證過；其他 console 程式可能需要更多 dll（ucrtbase、advapi32…）與更多預建 NLS 區段，缺項會直接報錯，不會假成功。命令列參數（`args`）傳遞未驗證。
+- 停止（Ctrl+C）與逾時走 Worker terminate；stdin 尚未接。GUI（user32／win32u／視窗系統）仍是下一階段。
+- 驗證方式：`node tools/build_wine_assets.js`、`node tools/build_web_runtime.js`、`node web/node_vm_test.js <worker.js> <assets 目錄> <exe> 'hello from wine32\r\n' 7`；真 Electron：`XDG_CONFIG_HOME=<空目錄>`（否則會載入使用者的 live-patch）＋`FA_DEBUG_EVAL_FILE`。
+
+### 2.8 2026-12-13 M3（console 版）：接進終端機，桌面與網頁共用同一條路
+
+終端機裡 `chmod +x hello.exe && ./hello.exe` 會用 Wine（wasm）在 Worker 裡跑 i386 console 程式（`_terminalRunPe`，floating-assistant.js；`_peInfo` 判斷 MZ／PE／machine／subsystem；
+非 i386 或 GUI 子系統會明確報錯）。**已在真 Electron 實測**（`scripts/eval/wine_console.eval.js`）：資產經 HTTP 下載並驗證 SHA-256、輸出 `hello from wine32`、結束碼 7，第二次走 Cache Storage。
+
+結構：
+- `wine-native/web/shims.js`：Buffer、path、記憶體 fs（目錄也有各自的 inode，否則 unix 側分不出 `/work` 屬於 C: 還是 Z:）、os、process 等 Node 墊片；宿主程式（wsrv_host／unix_host／m0_run）不改成網頁版。
+- `wine-native/web/worker_entry.js`：Worker 入口（MemProvider 覆蓋層、下載＋快取、`runConsole`）；`web/assets_loader.js`：依 manifest 驗證大小與 SHA-256。
+- `tools/build_web_runtime.js`：打包成單一 Worker 腳本；`scripts/embed-code-ui.js` 的 `embedWineConsole` 把它內嵌成 `FA_WINE_CONSOLE_SRC`（標記 `WINECON-BEGIN/END`）。
+- `tools/build_wine_assets.js`：產出 `wine/`（unix_min.wasm、wsrv.wasm、6 個 PE dll、7 個 nls、前綴登錄檔、manifest.json、LICENSES.md，約 23 MB）。**前綴登錄檔會去識別化**（建置機的使用者名稱、電腦名稱、公司名換成通用名稱，殘留即失敗）。
+- `web/node_vm_test.js`：在「沒有 Node 全域」的 vm 沙箱跑打包後的 Worker（抓殘留的 Node 相依）。`m0_run.js` 的 `runEmulator(…, opts)` 供 Worker 用（overlays／onStdout／exeName／args）。
+- 設定：`advancedSettings.terminal.wineAssetsBase`（http／https，空＝預設 `https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine/`）。
+
+**未完成／要注意**
+- 資產**還沒上傳**到 wspi-wasm-assets（對外動作，要使用者確認）；上傳前預設網址會 404，開發時用本機 http 伺服器＋`wineAssetsBase`。
+- 只有 hello.exe／m0.exe 驗證過；其他 console 程式可能需要更多 dll（ucrtbase、advapi32…）與更多預建 NLS 區段，缺項會直接報錯，不會假成功。命令列參數（`args`）傳遞未驗證。
+- 停止（Ctrl+C）與逾時走 Worker terminate；stdin 尚未接。GUI（user32／win32u／視窗系統）仍是下一階段。
+- 驗證方式：`node tools/build_wine_assets.js`、`node tools/build_web_runtime.js`、`node web/node_vm_test.js <worker.js> <assets 目錄> <exe> 'hello from wine32\r\n' 7`；真 Electron：`XDG_CONFIG_HOME=<空目錄>`（否則會載入使用者的 live-patch）＋`FA_DEBUG_EVAL_FILE`。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

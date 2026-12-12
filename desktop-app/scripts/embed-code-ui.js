@@ -210,6 +210,16 @@ function closureOf(dir, entries) {
     src = src.slice(0, a) + '/* WINE-BEGIN */\nconst FA_WINE_SRC = ' + lit(s) + ';\n' + src.slice(b);
     console.log('已更新 FA_WINE_SRC（' + s.length + ' 字元）');
 })();
+// Windows 主控台程式（.exe）執行器（renderer/src/winewasm/wine-native）：Wine 10 的 Unix 側＋wineserver（wasm）加 x86 直譯器，打包成一段給 Worker 用的原始碼。
+// 資產（wasm、內建 PE dll、登錄檔）不內嵌，執行時依 manifest 下載並驗證 SHA-256。
+(function embedWineConsole() {
+    const { build } = require(resolveSrc(root, 'renderer/src/winewasm/wine-native/tools/build_web_runtime.js'));
+    const s = build().out.replace(/\r\n/g, '\n');
+    const a = src.indexOf('/* WINECON-BEGIN */'), b = src.indexOf('/* WINECON-END */');
+    if (a < 0 || b < 0) throw new Error('找不到 WINECON 標記');
+    src = src.slice(0, a) + '/* WINECON-BEGIN */\nconst FA_WINE_CONSOLE_SRC = ' + lit(s) + ';\n' + src.slice(b);
+    console.log('已更新 FA_WINE_CONSOLE_SRC（' + s.length + ' 字元）');
+})();
 // Qwen3 q8 整段 GPU 解碼（DESIGN.webgpu-cuda.md §7.13）：nn_ops＋infer_ops＋onnx_lite＋attn_ops＋qwen_decode＋qwen_gpu 串成一段 CommonJS 原始碼，
 // new Function(FA_QWEN_SRC)() 回傳 { decode: FaQwenDecode, gpu: FaQwenGpu }（./gpu_core.js 對應到呼叫端先載入好的 window.FaGpuCore）。
 (function embedQwenGpu() {

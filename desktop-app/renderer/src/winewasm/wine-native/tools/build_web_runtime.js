@@ -1,0 +1,91 @@
+// 把 wine-native 的宿主程式打包成單一 Worker 腳本（網頁與桌面共用）：
+//   node tools/build_web_runtime.js [輸出檔，預設 $TMPDIR/wine_web_worker.js]
+// 做法：從 web/worker_entry.js 出發，沿 require('./…') 收集 CommonJS 模組，包成極小的模組登錄表；
+// fs／path／os／crypto／child_process／url 與 Buffer／process 由 web/shims.js 提供（宿主程式本身不改）。
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const ENTRY = path.resolve(__dirname, '../web/worker_entry.js');
+const SHIMS = path.resolve(__dirname, '../web/shims.js');
+const BUILTIN = new Set(['fs', 'path', 'os', 'crypto', 'child_process', 'url']);
+
+function build() {
+const mods = new Map();   // 絕對路徑 → 原始碼
+function add(file) {
+  if (mods.has(file)) return;
+  let src = fs.readFileSync(file, 'utf8');
+  if (file.endsWith('.json')) src = 'module.exports = ' + src.trim() + ';';
+  mods.set(file, src);
+  const re = /require\(\s*(['"])([^'"]+)\1\s*\)/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const name = m[2];
+    if (BUILTIN.has(name)) continue;
+    if (!name.startsWith('.')) throw new Error(file + '：未處理的外部相依 ' + name);
+    let t = path.resolve(path.dirname(file), name);
+    if (!fs.existsSync(t) && fs.existsSync(t + '.js')) t += '.js';
+    if (!fs.existsSync(t)) {
+      // 條件式相依（例如 x86_subset 的 typeof require 判斷）找不到時，在執行期才會丟錯；這裡只警告
+      console.warn('警告：' + file + ' 的 require(' + name + ') 找不到檔案');
+      continue;
+    }
+    add(t);
+  }
+}
+add(ENTRY);
+
+const root = path.resolve(__dirname, '../..');   // renderer/src/winewasm
+const key = (f) => path.relative(root, f).replace(/\\/g, '/');
+let out = '// 由 wine-native/tools/build_web_runtime.js 產生，勿手改。\n\'use strict\';\n(function () {\n';
+out += 'const SH = (function () { const module = { exports: {} };\n' + fs.readFileSync(SHIMS, 'utf8') + '\nreturn module.exports; })();\n';
+out += 'const Buffer = SH.Buffer, process = SH.process; self.Buffer = Buffer;\n';
+out += 'const defs = {};\n';
+for (const [f, src] of mods) {
+  out += 'defs[' + JSON.stringify(key(f)) + '] = function (module, exports, require, __dirname, __filename) {\n' + src + '\n};\n';
+}
+out += `const cache = {};
+function dirOf(k) { const i = k.lastIndexOf('/'); return i < 0 ? '' : k.slice(0, i); }
+function norm(p) { const o = []; for (const s of p.split('/')) { if (!s || s === '.') continue; if (s === '..') o.pop(); else o.push(s); } return o.join('/'); }
+function load(k) {
+  if (cache[k]) return cache[k].exports;
+  if (!defs[k]) throw new Error('模組不存在：' + k);
+  const module = cache[k] = { exports: {} };
+  const req = (name) => {
+    if (SH.MODULES[name]) return SH.MODULES[name];
+    let t = norm(dirOf(k) + '/' + name);
+    if (!defs[t] && defs[t + '.js']) t += '.js';
+    return load(t);
+  };
+  defs[k].call(module.exports, module, module.exports, req, '/' + dirOf(k), '/' + k);
+  return module.exports;
+}
+const entry = load(${JSON.stringify(key(ENTRY))});
+self.WineConsole = entry;
+self.onmessage = async (e) => {
+  const m = e.data;
+  if (!m || m.type !== 'run') return;
+  Object.assign(process.env, m.env || {});
+  process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });
+  const t = (b) => b;
+  try {
+    const exitCode = await entry.runConsole(m, (x) => self.postMessage(x));
+    self.postMessage({ type: 'end', exitCode });
+  } catch (err) {
+    self.postMessage({ type: 'end', exitCode: null, error: String(err && err.stack || err) });
+  }
+};
+})();
+`;
+return { out, mods, key };
+}
+
+module.exports = { build };
+if (require.main === module) {
+const { out, mods, key } = build();
+const dest = process.argv[2] || path.join(os.tmpdir(), 'wine_web_worker.js');
+fs.writeFileSync(dest, out);
+console.log('已寫出 ' + dest + '（' + out.length + ' 位元組，' + mods.size + ' 個模組）');
+for (const f of mods.keys()) console.log('  ' + key(f));
+}

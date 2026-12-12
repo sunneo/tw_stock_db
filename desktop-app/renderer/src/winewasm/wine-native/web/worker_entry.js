@@ -1,0 +1,74 @@
+// 網頁／桌面 Worker 的 Wine 主控台執行器入口（由 tools/build_web_runtime.js 打包成單一檔）。
+// 訊息協定：
+//   主執行緒 → Worker：{ type:'run', assets, exe:Uint8Array, exeName, args:[…], env?:{…} }
+//     assets：{ unixWasm, wsrv:Uint8Array, dlls:{ 'kernel32.dll':Uint8Array… }, nls:{ 'locale.nls':… }, prefix:{ 'system.reg':… } }（由 assets_loader 下載並驗證）
+//   Worker → 主執行緒：{ type:'stdout'|'stderr', bytes } 串流；{ type:'end', exitCode, error? }
+'use strict';
+const { runEmulator } = require('../m0_run.js');
+const { Overlay } = require('../host_overlay.js');
+const fs = require('fs');
+const { loadWineAssets } = require('./assets_loader.js');
+
+// 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
+// 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
+async function fetchWithCache(base, rel, fresh) {
+  const url = base + rel;
+  let cache = null;
+  try { cache = typeof caches !== 'undefined' ? await caches.open('fa-wine-assets-v1') : null; } catch (_) { cache = null; }
+  if (cache && !fresh) { const hit = await cache.match(url); if (hit) return new Uint8Array(await hit.arrayBuffer()); }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('下載失敗 ' + url + '（HTTP ' + r.status + '）');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (cache) { try { await cache.put(url, new Response(bytes.slice())); } catch (_) { /* 配額不足就不快取 */ } }
+  return bytes;
+}
+
+// 記憶體內的唯讀樹（provider 介面：stat／read／list）；tree：相對路徑 → Uint8Array
+class MemProvider {
+  constructor(tree) { this.tree = tree; }
+  stat(rel) {
+    if (rel === '') return { size: 0, isDirectory: true };
+    const f = this.tree[rel]; if (f) return { size: f.length, isDirectory: false };
+    const pre = rel + '/'; if (Object.keys(this.tree).some((k) => k.startsWith(pre))) return { size: 0, isDirectory: true };
+    return null;
+  }
+  read(rel, off, len) { const f = this.tree[rel]; if (!f) throw new Error('覆蓋層：沒有 ' + rel); return f.subarray(off, Math.min(off + len, f.length)); }
+  list(rel) {
+    const pre = rel ? rel + '/' : ''; const out = new Set();
+    for (const k of Object.keys(this.tree)) if (k.startsWith(pre)) out.add(k.slice(pre.length).split('/')[0]);
+    return out.size ? [...out] : null;
+  }
+}
+
+async function runConsole(msg, post) {
+  let A = msg.assets;
+  if (!A) {
+    if (!msg.base) throw new Error('缺少 assets 或 base');
+    const prog = (d, t, f) => post({ type: 'progress', done: d, total: t, file: f });
+    try { A = await loadWineAssets((rel) => fetchWithCache(msg.base, rel, false), { onProgress: prog }); }
+    catch (e) { post({ type: 'stderr', bytes: new TextEncoder().encode('資產驗證失敗，清除快取重試：' + e.message + '\n') }); A = await loadWineAssets((rel) => fetchWithCache(msg.base, rel, true), { onProgress: prog }); }
+  }
+  const mk = (mount, tree) => { const o = new Overlay(new MemProvider(tree), mount); o.noManifest = true; return o; };
+  const dllTree = {}, dllTree2 = {}, nlsTree = {};
+  for (const [k, v] of Object.entries(A.dlls)) { dllTree[k] = v; dllTree2['i386-windows/' + k] = v; }
+  for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
+  const overlays = [
+    mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
+    mk('/work', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
+  ];
+  // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
+  fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
+  fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
+  fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
+  for (const [k, v] of Object.entries(A.prefix)) fs.writeFileSync('/tmp/wineprefix/' + k, v);
+  // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
+  require('../wsrv_host.js').ENV.WINEDEBUG = (msg.env && msg.env.WINEDEBUG) || '-all';
+  const ntdll = Buffer.from(A.dlls['ntdll.dll']);
+  const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
+    init: true, real: true, overlays, exeName: msg.exeName, args: msg.args || [], trace: null,
+    onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
+  });
+  return r.exitCode;
+}
+
+module.exports = { runConsole, MemProvider };
