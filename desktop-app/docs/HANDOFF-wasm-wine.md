@@ -79,6 +79,23 @@ NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe`
 - 除錯開關（`UNIX_TRACE=1`）：`MAPDBG` 印 create_mapping／get_mapping_info 回覆解碼與 map_view 請求；`MMAPDBG` 印 arena 映射的位址、長度、複製的位元組數；`UNIX` 印每次 unix 呼叫。
 - 陷阱：`wsrv_init` 與 `main.c` 順序不同會默默出錯（缺 init_memory 時 page_mask＝0，症狀是 map_view 回 `STATUS_INVALID_PARAMETER`，看起來像伺服端拒絕）。以後伺服端行為異常先比對 `main.c` 的初始化清單。
 
+### 2.3 2026-12-12 worker 進度（commit `3fd367f8a`）：M1_INIT 通過（m0.exe）；JS 除錯器
+
+- **M1_INIT 通過**：`M1_INIT=1 node m0_run.js --native` 輸出 `M0: hello from PE ntdll via the wasm unix side`、exit 0，與原生比對一致（native compare ok）。
+- **根因（除錯器 watch 找到）**：`_signal_start_thread`（ntdll）以 CONTEXT 頁取整 − 0xf0000 為新堆疊並 `rep stos` 清零。`CTX` 原為 0x380000，清零範圍覆蓋 TEB（0x300000）、PEB、PARAMS、TRAP，`TEB.Peb` 被清為 0，m0.exe 的 `fs:0x30` 讀到 0 而崩潰。→ `CTX` 改 0x2f0000（清零範圍 0x1ff000..0x2ef000，不與其他區段重疊）。**教訓**：客體記憶體布局要容得下原生的堆疊假設（`_signal_start_thread` 要求 CONTEXT 下方至少 0xf0000 的可寫堆疊區）。
+- **JS 除錯器**：`renderer/src/winewasm/wine-native/guest_debug.js`（`GuestDebugger`）。單步直譯（`cpu.step`，不走 JIT），每位址可設斷點；停在斷點時可讀寫暫存器／旗標／`fsBase`、讀寫記憶體、改 eip 改流程，`onBreak` 回傳 `'continue'` 續跑；watch 範圍以逐指令比對位元組，報告是哪個 eip 寫入（old／new）。
+  - 用法（在 `renderer/src/winewasm/wine-native` 目錄）：
+    - `DBG=1 M1_INIT=1 DBG_BP=0x401049 node m0_run.js`：斷點，印暫存器與最近 8 條指令。
+    - `DBG=1 M1_INIT=1 DBG_WATCH=0x300030:4:TEB.Peb node m0_run.js`：列出寫入該位址的 eip（本次找到 `_signal_start_thread+0x1b` 的 `rep stos`）。
+    - `DBG_SCRIPT=path.js`：模組匯出 `onBreak(dbg, info)`；`dbg.regs()`、`dbg.setReg('eax', v)`、`dbg.read32(addr)`、`dbg.writeMem(addr, bytes)`、`dbg.setReg('eip', addr)`；回傳 `'continue'` 續跑、其他值停下。每次執行重新載入腳本，改完直接重跑即可。
+  - 原生對照工具（WSL）：`winedbg`、`gdb`、`strace` 皆存在（`/home/user/wine-install/bin/winedbg`、`/usr/bin/gdb`、`/usr/bin/strace`）；`WINEDEBUG=+relay,+seh` 追 PE 呼叫。尚未對 m0.exe 做逐暫存器原生比對（M1 已一致，故未需要）。
+- **下一步（hello.exe 目標）**：
+  1. `hello.exe`（`/home/user/hello.exe`，MinGW i386，匯入 KERNEL32.dll 與 msvcrt.dll）目前 m0_run 只會載 m0.exe。先加 `M1_EXE=<路徑>`（WSL 檔案複製到 `%TEMP%`），確認 `pe_load.js` 的匯入解析對 kernel32 的需求（不寬鬆，找不到就丟錯）。
+  2. 載入 kernel32／kernelbase／ucrtbase／msvcrt（覆蓋層 `system32`）；每個 DLL 依原生順序跑 `DllMain`（`LdrInitializeThunk` 路徑）。
+  3. 用 `DBG` 逐步追第一個失敗點；每個失敗都以原生 `winedbg`／`WINEDEBUG=+relay` 比對。
+  4. 結束碼：原生為 **0**（見 §2.2 修正），以原生為準。
+- 回歸（`3fd367f8a` 提交前）：`m0_run.js` plain／`--native`、`M1_INIT=1 m0_run.js --native`、`x86_subset_test.js`、`linux_abi_m4_test.js`、`abi_layout_test.js`（62/62）皆 exit 0。`wsrv_hello.js` 未重跑（§3 既有失敗）。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
