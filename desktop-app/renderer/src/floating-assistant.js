@@ -86723,7 +86723,7 @@ const TERMINAL_BUSYBOX_APPLETS = [
 // 檔案，不是額外的一份指令白名單管制。
 const TERMINAL_SHELL_BUILTINS = [
     'cd', 'pwd', 'clear', 'exit', 'help', 'which', 'chmod', 'time', 'sh', 'bash',
-    'ask-floating-ai-assistant', 'ask-ai-chat', 'gui', 'node', 'sync', 'sqlite3', 'sqlite', 'sqlitebrowser',
+    'ask-floating-ai-assistant', 'ask-ai-chat', 'gui', 'node', 'wine', 'sync', 'sqlite3', 'sqlite', 'sqlitebrowser',
     // tw_stock_db客製: 2026-09-25使用者要求——sleep（busybox applet清單裡沒有）、
     // curl/wget/httping（非同步網路請求，SANDBOX_COMMAND_REGISTRY那條host
     // builtin路徑要求同步callback做不到，見_runTerminalCommand裡的說明）。
@@ -86741,7 +86741,7 @@ const TERMINAL_SHELL_BUILTINS = [
 const TERMINAL_COMPOUND_INTERCEPT_NAMES = new Set([
     'cd', 'pwd', 'clear', 'exit', 'help', 'which', 'chmod', 'time',
     'ask-floating-ai-assistant', 'ask-ai-chat', 'gui', 'node', 'sync', 'sleep', 'curl', 'wget', 'httping', 'make', 'sqlite3', 'sqlite', 'sqlitebrowser',
-    'sh', 'bash', 'zenity', 'python', 'python3', 'lli', 'clang', 'clang++', 'cc', 'c++',
+    'sh', 'bash', 'zenity', 'python', 'python3', 'lli', 'clang', 'clang++', 'cc', 'c++', 'wine',
 ]);
 
 // tw_stock_db客製: 2026-09-25使用者最終要求——不再靠wasi-sh的host builtin
@@ -86753,7 +86753,7 @@ const TERMINAL_COMPOUND_INTERCEPT_NAMES = new Set([
 // 那份是「這一行第一個詞要不要被pre-interception攔截」，這份是「解析出來
 // 的AST裡，SimpleCommand節點要不要直接async dispatch，還是要合併進wasi-sh
 // batch」，兩者語意不同）。
-const TERMINAL_VIRTUAL_SCRIPT_COMMANDS = new Set(['zenity', 'gui', 'node', 'lli', 'clang', 'clang++', 'cc', 'c++',
+const TERMINAL_VIRTUAL_SCRIPT_COMMANDS = new Set(['zenity', 'gui', 'node', 'lli', 'wine', 'clang', 'clang++', 'cc', 'c++',
     'sleep', 'curl', 'wget', 'httping', 'date', 'ask-floating-ai-assistant', 'ask-ai-chat', 'make', 'time', 'export', 'sqlite3', 'sqlite', 'sqlitebrowser',
 ]);
 
@@ -151447,6 +151447,7 @@ ${sourceTool.handlerScript}
                 else if (cmdName === 'node') return await this._terminalNode(session, restArgsRaw, opts.guiTimeoutSec);
                 else if (cmdName === 'gui') return await this._terminalGui(session, expandedArgv.slice(1), env, opts.guiTimeoutSec);
                 else if (cmdName === 'zenity') return await this._terminalZenity(session, restArgsQuoted, opts.guiTimeoutSec);
+                else if (cmdName === 'wine') await this._terminalWine(session, restArgsQuoted, opts.guiTimeoutSec);
                 else if (cmdName === 'sqlitebrowser') return await this._terminalSqliteBrowser(session, expandedArgv.slice(1));
                 else if (cmdName === 'make') await this._terminalRunMakeViaTool(session, restArgsRaw);
             });
@@ -151837,6 +151838,7 @@ ${sourceTool.handlerScript}
         if ((cmdName === 'clang' || cmdName === 'clang++' || cmdName === 'cc' || cmdName === 'c++') && !this._terminalHasShellOps(restArgs)) { await this._terminalTryClang(session, cmdName, restArgs); return; }
         if (cmdName === 'zenity' && this._terminalHasShellOps(restArgs)) { await this._terminalRunShellText(session, trimmed, {}); return; }
         if (cmdName === 'zenity') { this._terminalSetExit(session, await this._terminalZenity(session, restArgs)); return; }
+        if (cmdName === 'wine') { await this._terminalWine(session, restArgs); return; }
         if (cmdName === 'node') { this._terminalSetExit(session, await this._terminalNode(session, restArgs)); return; }
         if (cmdName === 'gui') { this._terminalSetExit(session, await this._terminalGui(session, this._terminalTokenizeArgs(restArgs), null)); return; }
         if (cmdName === 'sqlite3' || cmdName === 'sqlite') { await this._terminalSqlite(session, this._terminalTokenizeArgs(restArgs), null); return; }
@@ -154475,6 +154477,22 @@ ${sourceTool.handlerScript}
     _isPe(b) { return !!this._peInfo(b); }
     // Windows 主控台程式（i386 PE）：用 Wine 10（wasm）在 Worker 裡跑；資產（wasm、內建 dll、登錄檔）第一次執行時依 manifest 下載並驗證 SHA-256，之後走瀏覽器快取。
     // 桌面版與網頁版共用同一條路。目前只支援 i386、console 子系統；GUI（user32／win32u）尚未接入，64 位元不支援。
+    // wine <程式.exe> [參數…]：等同直接輸入 ./程式.exe；wine 本身只是啟動器（沒有 wineserver 以外的前置設定）。
+    async _terminalWine(session, argsText, guiTimeoutSec) {
+        const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
+        const words = this._terminalTokenizeArgs(argsText);
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 主控台程式；視窗程式還不支援）\r\n'); this._terminalSetExit(session, words.length ? 0 : 1); return; }
+        if (words[0] === '--version') { session.term.write('wine-10.0（wasm 移植版）\r\n'); this._terminalSetExit(session, 0); return; }
+        const file = words[0];
+        const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+        const abs = this._terminalResolvePath(session.cwd, file);
+        let buf;
+        try { const st = fsStore.statSync(abs); buf = new Uint8Array(st.size); fsStore.readSync(abs, buf, 0, st.size); }
+        catch (_) { w('wine: ' + file + ': 找不到這個檔案（目前目錄 ' + session.cwd + '）'); this._terminalSetExit(session, 127); return; }
+        if (!this._isPe(buf)) { w('wine: ' + file + ': 不是 Windows 可執行檔（PE）'); this._terminalSetExit(session, 126); return; }
+        const rest = words.slice(1).map((a) => this._shQuote(a)).join(' ');
+        await this._terminalRunPe(session, fsStore, file, buf, rest, guiTimeoutSec);
+    }
     async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec) {
         fsStore = fsStore || await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
