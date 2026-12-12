@@ -404,12 +404,14 @@ function LIBC(w) {
     if (o.t === 'pipe_r') {
       if (o.q.buf.length === 0 && w.srvRef && w.srvRef.exp.wsrv_poll) {
         // 客體在等伺服端喚醒（select 逾時、視窗計時器…）：代替伺服端的主迴圈推進時間，到期的計時器會把回覆寫進這條管線
-        const sab = new Int32Array(new SharedArrayBuffer(4));
+        // 睡到下一個計時器：有 SharedArrayBuffer（跨來源隔離）用 Atomics.wait；沒有就忙等（Worker 裡 Atomics.wait 也要求 SAB）
+        let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
+        const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
           if (o.q.buf.length) break;
           if (ms < 0) break;
-          if (ms > 0) Atomics.wait(sab, 0, 0, Math.min(ms, 1000));
+          if (ms > 0) sleepMs(Math.min(ms, 1000));
         }
       }
       if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');

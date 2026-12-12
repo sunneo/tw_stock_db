@@ -17,7 +17,9 @@ const HE = require('../host_env.js');
 const OUT = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'wine-assets'));
 const W = path.join(OUT, 'wine');
 const TMP = os.tmpdir();
-const DLLS = ['ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll', 'tzres.dll', 'apisetschema.dll'];
+const DLLS = ['ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll', 'tzres.dll', 'apisetschema.dll',
+  // GUI 程式（user32 系列）：win32u 的 Unix 側已編進 unix_min.wasm；以下是 PE 側與它們的相依
+  'win32u.dll', 'user32.dll', 'gdi32.dll', 'imm32.dll', 'advapi32.dll', 'sechost.dll', 'rpcrt4.dll', 'ucrtbase.dll', 'ole32.dll', 'combase.dll', 'coml2.dll', 'uxtheme.dll'];
 const NLS = ['locale.nls', 'l_intl.nls', 'sortdefault.nls', 'normnfc.nls', 'c_1252.nls', 'c_437.nls', 'c_20127.nls'];
 const REGS = ['system.reg', 'user.reg', 'userdef.reg', 'boot_volatile_machine.reg', 'boot_volatile_user.reg'];
 
@@ -41,7 +43,7 @@ for (const f of NLS) put('nls/' + f, need(path.join(nlsDir, f)));
 // 換完後再掃一次，仍殘留就失敗（不默默放行）。
 const secrets = [os.userInfo().username, os.hostname()];
 const cn = /"ComputerName"="([^"]+)"/.exec(need(path.join(TMP, 'wineprefix', 'system.reg')).toString('utf8'));
-if (cn) secrets.push(cn[1]);
+if (cn && cn[1] !== 'WASM-WINE') secrets.push(cn[1]);   // 已去識別化的前綴（電腦名稱就是 WASM-WINE）：不當成洩漏
 const leaks = [];
 for (const f of REGS) {
   let t = need(path.join(TMP, 'wineprefix', f)).toString('utf8');
