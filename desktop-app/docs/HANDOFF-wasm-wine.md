@@ -59,6 +59,26 @@ M1_INIT 目前狀態：
 - 本輪回歸（`47804b136` 時實測）：`m0_run.js` → `M1 ok`（exit 0）；`m0_run.js --native` exit 0；`x86_subset_test.js` exit 0；`linux_abi_m4_test.js` exit 0；`abi_layout_test.js` exit 0。`wsrv_hello.js` 未重跑（沿用下方 §3 既有結果）。
 - 環境備忘：WSL 原始碼可用 `\\wsl$\Ubuntu-22.04\home\user\wine-full\wine-10.0\...` 以 Read／Grep 讀取（比 `wsl -- bash -c` 穩定）；Git Bash 會改寫 `/home/...` 路徑，用 `MSYS_NO_PATHCONV=1`；PowerShell 內的雙引號 bash 指令容易被截斷，複雜指令改用 `Write` 寫成腳本再執行。
 
+### 2.2 2026-12-12 worker 進度（commit `652c97267`，HANDOFF READY）
+
+NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe` 自身程式碼。已修（每條都與原生對照或原始碼確認）：
+1. `wsrv_init` 未呼叫 `init_memory()`（`server/main.c:235`）→ `page_mask` 為 0，`map_view` 頁取整檢查誤判。→ `wsrv_entry.c` 依 main.c 順序呼叫。
+2. `sysconf` 全回 1 → 改 glibc 數值（CLK_TCK 100、PAGESIZE 4096、NPROCESSORS 1、PHYS_PAGES＝線性記憶體頁數）；未知名稱 -1／EINVAL。
+3. 未呼叫 `init_environment()`（`loader.c` 在 `virtual_init` 後）→ `system_lcid` 為 0，`locale_init` 查無條目（`_locale_init.cold` 讀 NULL+4）。→ `unix_link.js` 匯出；`m0_run.js` M1_INIT adopt 後呼叫。
+4. `setlocale`／`nl_langinfo` 未實作 → 與 glibc 同行為（初始 C；C／POSIX／C.UTF-8；CODESET＝ANSI_X3.4-1968 或 UTF-8）。`ENV.LANG` 改 `C.UTF-8`（與原生 WSL 登入 shell 相同）。
+5. `NtAllocateVirtualMemory` 由 PE 側位元組配置器（起點 0x01400000）服務，與 unix arena 重疊。→ M1_INIT 起轉交 unix `virtual.c`；M0 備援保留。
+6. `NtQueryDefaultLocale`、`NtGetNlsSectionPtr` 加入 `UNIX_SYSCALLS` 與 unix 入口。
+
+**目前卡點**：M1_INIT（`UNIX_TRACE=1 M1_INIT=1 node m0_run.js`）失敗於 `eip 0x401049`（m0.exe，`mov 0x10(%eax),%eax`，`eax`＝0）。前一個 ntdll 呼叫是 `NtQueryInformationProcess`／`NtContinue`。下一步：
+  a. 對照 `m0_console.c` 的 `_start` 與 `libntdll_imp.a` 的呼叫順序，找出 `eax` 來源（多半是某個 Nt 呼叫的輸出參數未寫入，或 TEB／PEB 欄位為 0）；
+  b. 用原生比對 `WINEDEBUG=+seh,+relay`（WSL，`/home/user/wine-m0/m0.exe`）確認原生在同一點取得的值；
+  c. 修成與原生一致，不加容忍。
+- **HANDOFF 修正**：原生 `wine /home/user/hello.exe` 在本 WSL 環境的結束碼實測為 **0**（`rc=0`，輸出 `hello from wine32`），不是 §2.1 所寫的 7。§2.1 第 4 項寫「尚未驗證」，此為實測結果。目標改為「輸出與原生一致、結束碼與原生一致（目前原生為 0）」；若要 7 需先查原生為何是 0（hello.c 的 `return 7` 經 mingw CRT 的 exit 路徑）。
+- 回歸（`652c97267` 提交前實測）：`m0_run.js` plain 與 `--native`：輸出 `M0: hello from PE ntdll via the wasm unix side` 與原生相同；`x86_subset_test.js` exit 0；`linux_abi_m4_test.js` exit 0；`abi_layout_test.js` exit 0（62/62）。`wsrv_hello.js` 未重跑（§3 既有失敗）。
+- 建置：`WSRV=1 node unix_probe.js`（重建 wsrv.wasm，約數分鐘，含 yowasp-llvm 下載）→ `node unix_link.js`（unix_min.wasm）。只改 JS（wsrv_host.js、m0_run.js、unix_host.js）不需重建。
+- 除錯開關（`UNIX_TRACE=1`）：`MAPDBG` 印 create_mapping／get_mapping_info 回覆解碼與 map_view 請求；`MMAPDBG` 印 arena 映射的位址、長度、複製的位元組數；`UNIX` 印每次 unix 呼叫。
+- 陷阱：`wsrv_init` 與 `main.c` 順序不同會默默出錯（缺 init_memory 時 page_mask＝0，症狀是 map_view 回 `STATUS_INVALID_PARAMETER`，看起來像伺服端拒絕）。以後伺服端行為異常先比對 `main.c` 的初始化清單。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
