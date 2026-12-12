@@ -717,7 +717,20 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
       }
       if (intact) local = { version: state.appliedVersion || baselineVersion, files: { ...baseline.files, ...state.files }, overrideActive: true };
     }
+    // 沒有覆蓋目錄時（從沒套用過 patch）：版號用「已確認版號」記錄（見 confirmVersion）；只影響顯示，不影響載入哪份檔案。
+    if (!local.overrideActive) {
+      const seen = await readJson(seenVersionFile(), null);
+      if (seen && seen.baselineVersion === baselineVersion && typeof seen.version === "string" && seen.version) local.version = seen.version;
+    }
     return { baseline, baselineVersion, stateFile, local };
+  }
+  // 已確認版號：遠端版號與本機不同、但「沒有任何檔案要換」＝本機內容與遠端相同（例如只改了熱更新清單之外的檔案），
+  // 把版號記下來讓畫面跟上。不能寫 state.json：main.js 看到有效 state 會改從 live-patch/renderer/ 載入，而沒套用過 patch 時那裡沒有檔案。
+  const seenVersionFile = () => path.join(path.dirname(patchDir()), "live-patch-seen-version.json");
+  async function confirmVersion(local, baselineVersion, remote) {
+    const rv = remote && remote.version ? String(remote.version) : "";
+    if (!rv || local.overrideActive || String(local.version) === rv) return;
+    try { await fs.mkdir(path.dirname(seenVersionFile()), { recursive: true }); await writeJson(seenVersionFile(), { schema: 1, baselineVersion, version: rv, at: new Date().toISOString() }); local.version = rv; } catch (_) { /* 寫不了就維持原顯示 */ }
   }
   // 遠端 manifest：先讀新版格式 manifest.v2.json（單一大檔 + 分段），沒有就用 manifest.json（舊版主程式也看得懂的互換版）
   async function loadRemote() {
@@ -732,7 +745,8 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
   const changedFiles = (baseline, local, remote) => Object.keys(remote.files).filter((rel) => allowedRel(rel, baseline) && remote.files[rel] && typeof remote.files[rel].md5 === "string" && local.files[rel] !== remote.files[rel].md5);
   async function check() {
     await refreshBase();
-    const { baseline, local } = await loadLocal(); const remote = await loadRemote(); const files = changedFiles(baseline, local, remote);
+    const { baseline, baselineVersion, local } = await loadLocal(); const remote = await loadRemote(); const files = changedFiles(baseline, local, remote);
+    if (!files.length) await confirmVersion(local, baselineVersion, remote);
     console.log("[main-ext] 檢查更新：目前 " + local.version + "，遠端 " + (remote.version || "?") + "，來源 " + BASE.slice(-12) + "，要更新 " + files.length + " 個檔案" + (files.length ? "：" + files.slice(0, 8).join("、") : ""));
     const prompt = autoPrompt && files.length > 0; if (prompt) autoPrompt = false; // 只提示一次
     return { ok: true, currentVersion: local.version, remoteVersion: remote.version || null, notes: remote.notes || "", publishedAt: remote.publishedAt || null, hasUpdate: files.length > 0, changedFiles: files, autoPrompt: prompt };
@@ -750,6 +764,7 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
         await writeJson(stateFile, { schema: 1, appliedVersion: rv, appliedAt: new Date().toISOString(), baselineVersion, files: { ...local.files } });
         return { ok: true, appliedVersion: rv, changedFiles: [] };
       }
+      await confirmVersion(local, baselineVersion, remote);
       return { ok: true, appliedVersion: local.version, changedFiles: [] };
     }
 
