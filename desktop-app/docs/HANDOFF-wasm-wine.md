@@ -173,6 +173,15 @@ NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe`
 
 以下為 leader 轉述的使用者原話（**逐字以 leader 訊息為準；若與 leader 原訊息不同，以 leader 原訊息為準**）：
 
+- 2026-12-12（leader 轉達，優先於逐個手動除錯）：「我剛突然有個這個porting的點子是debugger，指令層級的，「你也可以對比strace，或產生全程visible/debug的wsl的wine，追蹤每一個路徑的暫存器發生什麼，以及內容是哪個檔案改的，或建立一個類gdb/winedbg，來確認每一個位置都是斷點，並做到可以js這端隨改隨跑，就是即使在斷點，也能parch file跟reg, mem來更改狀態甚至流程」可以在當下知道哪個虛擬環境沒對齊」
+  - 要求（leader 拆解）：把 `guest_debug.js` 擴成「差分除錯器」，分層 L0 先貫通、再加深：
+    1. 原生參考軌跡：WSL 用 gdb（batch／Python）或 winedbg、`WINEDEBUG=+relay,+server,+loaddll`，加 strace，對 m0.exe 與 `/home/user/hello.exe` 產生機器可讀 JSONL 軌跡（PE／Nt 系統呼叫、伺服端請求、檔案開啟路徑、必要處暫存器快照）。腳本放 `renderer/src/winewasm/wine-native/tools/`，只 commit 腳本與小型黃金檔。
+    2. 我們這端同格式軌跡：Nt 系統呼叫入口、unix_call、wineserver 請求、檔案開啟、（可選）逐指令暫存器雜湊。
+    3. 對齊比對器：逐事件比對，第一個分歧停下並報告哪一層沒對齊（系統呼叫參數／回傳、伺服端請求序列、檔案路徑、載入順序、暫存器），附雙方內容與最近 N 個事件。
+    4. 斷點處即時修補（JS 隨改隨跑）：patch 檔案（覆蓋層內容）、登錄值（wineserver 登錄樹）、記憶體、暫存器、eip 改流程後續跑；`DBG_SCRIPT` 與互動指令兩種；寫成明確 API 並寫進本文件用法。
+    5. 用這套工具推進 hello.exe：比對器定位分歧→修→再比，直到輸出與原生一致。
+  - 不 push、不發版（同前）。
+
 - 「稍後先commit, push, deploy，留下HANDOFF，因為撞到90% 周用量，我有其他需求要跑」（via leader，2026-12-10）
 - 「wine要可以跑得動windows exe，要有wine的runtime」（via leader）
 - 「我們自己編，一樣放wasm assets那邊」（via leader）
@@ -183,6 +192,8 @@ NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe`
 - 「大概最多用到周用量 90%」（via leader）。目前周用量已接近 90%，**之後只做 §8 第 0 項以內的必要工作，其餘留給使用者排程**。
 
 ## 8. 待辦順序（依序）
+
+00. **（最優先，見 §7 2026-12-12 原話）差分除錯器**：L0 先貫通——(1) 原生參考 JSONL 軌跡（`tools/`，gdb/winedbg/WINEDEBUG/strace）→ (2) 我們這端同格式軌跡（Nt 入口、unix_call、伺服端請求、檔案開啟）→ (3) 對齊比對器（第一個分歧，分層報告）→ (4) 斷點處即時修補 API（覆蓋層檔案、登錄值、記憶體、暫存器、eip；`DBG_SCRIPT` 與互動）→ (5) 用它推進 hello.exe 至輸出與原生一致。現有基礎：`guest_debug.js`（`GuestDebugger`：斷點、讀寫暫存器／記憶體、改 eip、watch 逐指令報寫入者）、`m0_run.js` 的 `DBG=1`（見 §2.3）。
 
 0. 查明 `wsrv_hello.js` 的 `init_registry` 失敗原因（§3），回歸恢復全綠。
 1. M2 阻塞（§2）：`preload_reserve`／完整 `virtual_init` 決策 → `NtMapViewOfSection` 基址正確 → NLS 映射通過。
