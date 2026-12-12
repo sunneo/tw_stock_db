@@ -214,7 +214,9 @@ PE 側會載入真的 kernel32／kernelbase（`C:\windows\system32` → 覆蓋�
   `NtContinue` 先呼叫 unix 的 `NtTestAlert`（原生有 select flags=3 timeout=0）；unix 側 `exit()` 視為行程結束；nt+ 事件只記錄呼叫者在 ntdll 之外的（原生 relay 同樣）。
 - 前綴註冊檔：原生 booted 擷取之後，要把 `m0prefix/{user,system}.reg` 複製到 `$TMPDIR/wineprefix/`（原生行程會把 LocaleName 等寫進 live 登錄；我們載舊檔會多出幾十個 set_key_value）。
 
-下一步：hello.exe（`M1_EXE`，需 kernel32 的 WriteFile 路徑／ConsoleOutput）；PE 側 NtWriteFile 以外的 Nt* 逐一補；把 JS 版 NtContinue／NtAllocateVirtualMemory 等舊處理器移除；
+**hello.exe 也通過**：`M1_EXE=~/wine-work/hello.exe M1_INIT=1 node m0_run.js`（原生參考 `capture_native.js ~/wine-work/hello.exe out.jsonl --norelay`，黃金檔 `tools/golden/hello.native.srv.jsonl`）：623／623 個 srv 事件相符，stdout `hello from wine32\r\n`、結束碼 7，與原生 wine 相同。為此補了 NtGetNextThread／NtQueryInformationThread／NtWow64IsProcessorFeaturePresent，以及前綴預建的 NLS 區段 CP20127（原生暖機那次執行留下的狀態；新程式若多開別的 NLS 區段，要照樣加進 m0_run.js 的 `wasm_prepare_nls` 清單）。
+
+下一步：PE 側 NtWriteFile 以外的 Nt* 逐一補；把 JS 版 NtContinue／NtAllocateVirtualMemory 等舊處理器移除；
 M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 nt 層比對。
 
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
