@@ -36,7 +36,10 @@ const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
 const TEB = 0x00300000, PEB = 0x00310000, PARAMS = 0x00320000, TRAP = 0x00330000;
 const UCALL = TRAP + 0x10;   // PE→Unix 呼叫陷阱：int 0x2f; ret 12（見 unixCall）
 const STACK_TOP = 0x00280000, STACK_LOW = 0x00200000, MEM_BYTES = 0x02000000;
-const CTX = 0x00380000, LDR = 0x003a0000;   // M1：CONTEXT 與 PEB_LDR_DATA（不與堆疊重疊）
+// M1：CONTEXT 放在執行緒堆疊的頂端：_signal_start_thread 會清零 (CTX 頁取整) − 0xf0000 起的 0xf0000 位元組（即新堆疊），
+// 因此 CTX 必須位於 TEB（0x300000）之前、且 CTX−0xf0000 之後不與 TEB／PEB／PARAMS／TRAP 重疊（原為 0x380000，清零範圍
+// 0x290000..0x380000 把 TEB.Peb 清成 0；見 HANDOFF §2.3）。
+const CTX = 0x002f0000, LDR = 0x003a0000;
 const ALLOC_BASE = 0x01400000;               // ntdll 之後的空閒區（NtAllocateVirtualMemory 的配置起點）
 const STDOUT_HANDLE = 0x1234;
 const STATUS_SUCCESS = 0, STATUS_INVALID_HANDLE = 0xC0000008;
@@ -303,8 +306,37 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   } else {
     cpu.S[4] = STACK_TOP - 4; cpu.dv.setUint32(cpu.S[4], X.HALT, true);
   }
+  // 除錯模式（DBG=1）：guest_debug.js 單步執行。環境變數：
+  //   DBG_BP=0x401049,0x...   斷點（十六進位位址，逗號分隔）
+  //   DBG_WATCH=0x...:len:label,...  watch 範圍（寫入事件報告是哪一條指令寫的）
+  //   DBG_SCRIPT=path.js      模組匯出 onBreak(dbg, info)：可讀寫暫存器／記憶體／eip，回傳 'continue' 續跑；沒有腳本則停下
+  const runDebug = (entryAddr) => {
+    const { GuestDebugger } = require('./guest_debug.js');
+    const hx = (v) => '0x' + (v >>> 0).toString(16);
+    const dbg = new GuestDebugger(cpu, { halt: X.HALT });
+    for (const a of (process.env.DBG_BP || '').split(',').filter(Boolean)) dbg.setBreak(parseInt(a, 16));
+    for (const spec of (process.env.DBG_WATCH || '').split(',').filter(Boolean)) {
+      const [a, l, lab] = spec.split(':');
+      dbg.watch(parseInt(a, 16), parseInt(l, 16), lab || '');
+    }
+    const script = process.env.DBG_SCRIPT ? require(path.resolve(process.env.DBG_SCRIPT)) : null;
+    const onBreak = (d, info) => {
+      console.log('DBG break ' + hx(info.eip) + ' 第' + info.hits + '次 step ' + info.step);
+      console.log(d.dump());
+      return script && typeof script.onBreak === 'function' ? script.onBreak(d, info) : undefined;
+    };
+    const r = dbg.run(entryAddr, { onBreak });
+    for (const ev of dbg.events) {
+      console.log('DBG write ' + ev.label + ' @' + hx(ev.addr) + ' 由 eip ' + hx(ev.eip) + ' 寫入（step ' + ev.step + '）old=' +
+        Buffer.from(ev.old).toString('hex') + ' new=' + Buffer.from(ev.new).toString('hex'));
+    }
+    console.log('DBG end reason=' + r.reason + ' eip=' + hx(r.eip) + ' steps=' + dbg.steps);
+    if (r.reason === 'fault') throw r.error;
+    if (r.reason === 'break' || r.reason === 'steps') throw new Error('DBG 停在 ' + hx(r.eip) + '（未續跑）');
+  };
   try {
-    cpu.run(entry);
+    if (process.env.DBG) runDebug(entry);
+    else cpu.run(entry);
   } catch (e) {
     // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
     // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。
