@@ -14,7 +14,7 @@ const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
 const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
 const UID = 1000;
 
-const ENOENT = 2, EBADF = 9, EACCES = 13, EEXIST = 17, EINVAL = 22, ENOSYS = 38;
+const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EEXIST = 17, EINVAL = 22, ENOSYS = 38;
 const O = { WRONLY: 1, RDWR: 2, CREAT: 0o100, EXCL: 0o200, TRUNC: 0o1000, APPEND: 0o2000 };
 const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C' };
 
@@ -42,6 +42,10 @@ class Wsrv {
     this.statOverride = null;    // (absPath, bufP) → 結果或 undefined
     this.accessOverride = null;  // (absPath) → 結果或 undefined
     this.mkdirOnChdir = null;    // (absPath) → true 表示 chdir 前建立該目錄
+    // Unix 側與客體共用記憶體時：匿名／檔案映射只從 arena（{base,end,used}）配置，堆積上限 heapLimit（見 unix_host.js）。
+    // 未設定（伺服端單獨使用，自己的記憶體）時維持舊行為。
+    this.arena = null;
+    this.heapLimit = 0;
   }
 
   // ---- 記憶體 ----
@@ -61,6 +65,7 @@ class Wsrv {
   malloc(n) {
     n = Math.max(1, n >>> 0);
     const need = 8 + ((n + 15) & ~15);
+    if (this.heapLimit && this.heapTop + need > this.heapLimit) throw new Error('堆積超出上限 0x' + this.heapLimit.toString(16) + '（與客體區段重疊）');
     if (this.heapTop + need > this.mem.buffer.byteLength) {
       this.mem.grow(Math.ceil((this.heapTop + need - this.mem.buffer.byteLength) / 65536));
     }
@@ -634,7 +639,60 @@ function LIBC(w) {
   };
 
   // mmap64：唯讀檔案映射以複製實作（伺服端載入 l_intl.nls 等）；匿名映射為零填充。MAP_FAILED＝-1
+  // Unix 側（w.arena 已設定）：映射只配置在 arena 內，地址提示與 MAP_FIXED／MAP_FIXED_NOREPLACE 依 Linux 語意處理；
+  // 區外（客體映像、堆疊、TEB 等）一律視為已占用，不默默成功。munmap 真正釋放 arena 區段。
+  const MAP_FIXED = 0x10, MAP_FIXED_NOREPLACE = 0x100000, PG = 4096;
+  const arenaTake = (s, size) => {
+    const A = w.arena;
+    if (s < A.base || s + size > A.end) return false;
+    for (const [us, ue] of A.used) if (s < ue && us < s + size) return false;
+    return true;
+  };
+  const arenaCarve = (s, e) => {
+    const out = [];
+    for (const [us, ue] of w.arena.used) {
+      if (ue <= s || us >= e) { out.push([us, ue]); continue; }
+      if (us < s) out.push([us, s]);
+      if (ue > e) out.push([e, ue]);
+    }
+    w.arena.used = out;
+  };
+  const arenaMap = (addr, len, flags, fd, off) => {
+    const A = w.arena;
+    const size = Math.max(PG, Math.ceil(len / PG) * PG);
+    let at = -1;
+    if (flags & MAP_FIXED) {
+      if (!addr || addr < A.base || addr + size > A.end) { setErr(ENOMEM); return -1; }
+      arenaCarve(addr, addr + size); at = addr;
+    } else if (addr && arenaTake(addr, size)) {
+      at = addr;
+    } else if (addr && (flags & MAP_FIXED_NOREPLACE)) {
+      setErr(EEXIST); return -1;
+    } else {
+      let cur = A.base;
+      for (const [us, ue] of [...A.used].sort((x, y) => x[0] - y[0])) {
+        if (cur + size <= us) break;
+        if (ue > cur) cur = ue;
+      }
+      if (cur + size <= A.end) at = cur;
+    }
+    if (at < 0) { setErr(ENOMEM); return -1; }
+    const data = fd >= 0 ? (() => {
+      const o = w.fds.get(fd);
+      if (o && o.t === 'ovl') return o.ov.read(o.rel, Number(BigInt.asIntN(64, BigInt(off))), len);
+      if (!o || o.t !== 'host') return undefined;
+      const buf = Buffer.alloc(len);
+      const got = fs.readSync(o.hfd, buf, 0, len, Number(BigInt.asIntN(64, BigInt(off))));
+      return Uint8Array.from(buf.subarray(0, got));
+    })() : null;
+    if (fd >= 0 && data === undefined) { setErr(EBADF); return -1; }
+    w.arena.used.push([at, at + size]); w.arena.used.sort((x, y) => x[0] - y[0]);
+    w.u8().fill(0, at, at + size);
+    if (data) w.putBytes(at, data);
+    return at;
+  };
   L.mmap64 = (addr, len, prot, flags, fd, off) => {
+    if (w.arena) return arenaMap(addr, len, flags, fd, off);
     if (fd < 0) { const p = w.malloc(len); w.u8().fill(0, p, p + len); return p; }
     const o = w.fds.get(fd);
     if (o && o.t === 'ovl') { const p = w.malloc(len); w.u8().fill(0, p, p + len); w.putBytes(p, o.ov.read(o.rel, Number(BigInt.asIntN(64, BigInt(off))), len)); return p; }
@@ -698,7 +756,11 @@ function LIBC(w) {
   };
   L.__isoc99_sscanf = (strP, fmtP, va) => scanf(strP, fmtP, va);
   L.sscanf = L.__isoc99_sscanf;
-  L.munmap = () => 0;
+  // munmap：arena 內的區段真正釋放（可被之後的映射重用）；區外（客體區段）為無動作，記入偏離清單
+  L.munmap = (addr, len) => {
+    if (w.arena && addr >= w.arena.base && addr < w.arena.end) arenaCarve(addr, addr + Math.ceil(len / PG) * PG);
+    return 0;
+  };
   // mprotect：平坦記憶體沒有頁保護位元（PLAN §12），保護變更以成功回報，不改變內容
   L.mprotect = () => 0;
   // uname：struct utsname（6 欄位，各 65 位元組）；報告與 WSL 的 Linux i686 宿主相同的欄位值

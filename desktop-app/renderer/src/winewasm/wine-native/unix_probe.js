@@ -60,23 +60,31 @@ const PATCHES = [
   // 與 create_view 相同的 view 樹操作（alloc_view／set_page_vprot／register_view），略過 alloc_pages_vprot。
   { match: 'wine/unix/virtual.c', from: 'static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )', to: [
     '/* wasm 過渡：登錄既有區段為 view（見 PLAN §18）；不映射、不清零 */',
+    'static void *alloc_virtual_heap( SIZE_T size );   /* 定義於下方（virtual_init 用）；此處前置宣告 */',
     'NTSTATUS virtual_adopt_guest_view( void *base, size_t size, unsigned int vprot )',
     '{',
     '    struct file_view *view;',
     '    static BOOL tree_ready;',
     '    if (!tree_ready) {',
-    '        wine_rb_init( &views_tree, compare_view );',
-    '        /* 模擬器不呼叫 virtual_init：此處建立自由範圍（配置區 ALLOC_BASE..MEM_BYTES）與保留區 */',
+    '        /* 模擬器不呼叫 virtual_init：與 virtual_init 相同地配置 view 區塊（view 區、自由範圍、32 位元 pages_vprot 平坦表），',
+    '           全部在配置區（ALLOC_BASE..ARENA_END）內；pages_vprot 未配置時 set_page_vprot 會寫到空指標（原先的缺陷） */',
+    '        size_t hsz;',
     '        address_space_start = (void *)0x01400000;',
-    '        user_space_limit = (void *)0x02000000;',
-    '        host_addr_space_limit = (void *)0x02000000;',
-    '        free_ranges = malloc( 1024 * sizeof(*free_ranges) );',
+    '        user_space_limit = (void *)0x01FD0000;',
+    '        host_addr_space_limit = (void *)0x01FD0000;',
+    '        mmap_add_reserved_area( (void *)0x01400000, 0x00bd0000 );',
+    '        hsz = 2 * view_block_size + (1U << (32 - page_shift));',
+    '        view_block_start = alloc_virtual_heap( hsz );',
+    '        assert( view_block_start != MAP_FAILED );',
+    '        view_block_end = view_block_start + view_block_size / sizeof(*view_block_start);',
+    '        free_ranges = (void *)((char *)view_block_start + view_block_size);',
+    '        pages_vprot = (void *)((char *)view_block_start + 2 * view_block_size);',
+    '        wine_rb_init( &views_tree, compare_view );',
     '        free_ranges[0].base = (void *)0x01400000;',
-    '        free_ranges[0].end = (void *)0x02000000;',
+    '        free_ranges[0].end = (void *)0x01FD0000;',
     '        free_ranges_end = free_ranges + 1;',
-    '        mmap_add_reserved_area( (void *)0x01400000, 0x00c00000 );',
     '        tree_ready = TRUE;',
-    '    }',   // virtual_init 之前（無 virtual_init 的模擬器）初始化 view 樹
+    '    }',
     '    if ((UINT_PTR)base & page_mask || size & page_mask) return STATUS_INVALID_PARAMETER;',
     '    if (find_view_range( base, size )) return STATUS_CONFLICTING_ADDRESSES;',
     '    if (!(view = alloc_view())) return STATUS_NO_MEMORY;',
@@ -94,16 +102,16 @@ const PATCHES = [
   // 模擬器未建立保留區，導致配置器把已占用的位址再分配（NtFsControlFile 之後 NLS 映射時觸發 virtual.c:1610 斷言）
   { match: 'wine/unix/virtual.c', from: '    register_view( view );\n    return STATUS_SUCCESS;', to: [
     '    wine_rb_put( &views_tree, view->base, &view->entry );',
-    '    if ((char *)view->base + view->size > (char *)0x01400000 && (char *)view->base < (char *)0x02000000)',
-    '        free_ranges_insert_view( view );   /* 與配置區（ALLOC_BASE..MEM_BYTES）重疊者才自自由範圍扣除；映像區位於其下 */',
+    '    if ((char *)view->base + view->size > (char *)0x01400000 && (char *)view->base < (char *)0x01FD0000)',
+    '        free_ranges_insert_view( view );   /* 與配置區（ALLOC_BASE..ARENA_END）重疊者才自自由範圍扣除；映像區位於其下 */',
     '    return STATUS_SUCCESS;'].join('\n'),
     why: 'M2 過渡：與配置區重疊的 adopt view 必須佔用自由範圍，否則後續 NtMapViewOfSection 會選到已占用位址。' },
-  // 模擬器的配置區：自由範圍限定於 wasm 線性記憶體中的 mmap 區（ALLOC_BASE..MEM_BYTES，見 m0_run.js），
+  // 模擬器的配置區：自由範圍限定於 wasm 線性記憶體中的 mmap 區（ALLOC_BASE..ARENA_END，見 m0_run.js），
   // 不得分配到 unix 模組的資料段（0x80000 起）或客體映像區。
   { match: 'wine/unix/virtual.c', from: '    free_ranges[0].base = (void *)0;\n    free_ranges[0].end = (void *)~0;', to: [
     '    free_ranges[0].base = (void *)0x01400000;   /* ALLOC_BASE */',
-    '    free_ranges[0].end = (void *)0x02000000;    /* MEM_BYTES */',
-    '    mmap_add_reserved_area( (void *)0x01400000, 0x00c00000 );   /* 保留區：使配置區內的 view 增刪時同步自由範圍 */'].join('\n'),
+    '    free_ranges[0].end = (void *)0x01FD0000;    /* ARENA_END（須低於 cacheBase） */',
+    '    mmap_add_reserved_area( (void *)0x01400000, 0x00bd0000 );   /* 保留區：使配置區內的 view 增刪時同步自由範圍 */'].join('\n'),
     why: 'M2 過渡：配置器只使用 wasm 記憶體內的 mmap 區；取代原生以保留區推導的全位址空間。' },
 ];
 const patchLog = [];

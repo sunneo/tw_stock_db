@@ -18,9 +18,13 @@ const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
 const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
 
 class UnixHost {
-  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [] }) {
+  // arena：Unix 側匿名／檔案映射的配置區，預設 0x01400000..0x01FD0000（與 unix_probe.js 的自由範圍一致）。
+  // 上限必須低於 x86_subset 的 cacheBase（頁權限表、狀態區、快取區在記憶體頂端；曾因上限取 MEM_BYTES 而把頁權限表清零）。
+  // 客體映像、堆疊、TEB 等皆在區外；堆積上限也設在區前，兩者不得重疊（原先 malloc 堆積長進客體堆疊，NLS 映射被配到 0x260000）。
+  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [], arena = { base: 0x01400000, end: 0x01FD0000 } }) {
     this.overlays = overlays;   // 宿主檔案覆蓋層（host_overlay.js）：兩個 Wsrv 實例共用
     this.memory = memory;
+    this.arena = arena;
     this.teb = teb;
     this.cfgDir = cfgDir;
     this.reqBuf = [];
@@ -39,6 +43,8 @@ class UnixHost {
     this.ctx.mem = this.memory;
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
+    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [] };
+    this.ctx.heapLimit = this.arena.base;
     this.codes = require('./wsrv_hello.js').requestCodes();
     this.wireHooks();
     return this;
