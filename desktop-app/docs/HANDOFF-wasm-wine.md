@@ -132,6 +132,31 @@ node tools\align.js $env:TEMP\native_m0.jsonl $env:TEMP\ours_m0.jsonl
 
 **回歸（本次 commit 前實測）**：`m0_run.js` plain、`--native`、`M1_INIT=1 m0_run.js --native`：皆 exit 0（`M1 ok`、`native compare ok`）；`x86_subset_test.js` 76 通過；`linux_abi_m4_test.js` 18 通過；`abi_layout_test.js` 62/62。`wsrv_hello.js` 仍沿用 §3 既有失敗，未重跑。
 
+### 2.5 2026-12-12 worker 進度：init_process 補段（事件 #0–#7 已與原生相同）
+
+**已做（每項有證據）**
+- 原始碼（WSL `dlls/ntdll/unix/loader.c` `start_main_thread`）順序：`server_init_process` → `virtual_map_user_shared_data` → `init_cpu_info` → `init_files` → `init_startup_info` → `init_thread_stack` → `NtCreateKeyedEvent` → `load_ntdll` → `load_wow64_ntdll` → `load_apiset_dll` → `server_init_process_done`。`init_environment` 在 `virtual_init` 之後、`start_main_thread` 之前。
+- `unix_link.js` 增加匯出 `virtual_map_user_shared_data`、`init_cpu_info`、`init_files`、`init_startup_info`、`server_init_process_done`。`m0_run.js` 以 `M1_STEPS=…` 開啟這四步（**預設不呼叫**，保留既有通過的 M1 路徑）。
+- **客體記憶體 `MEM_BYTES` 0x02000000 → 0x80400000**（m0_run.js）：原生 32 位元 Wine 的 KUSER_SHARED_DATA 固定在 `0x7ffe0000`，`virtual_map_user_shared_data` 必須映射它；x86_subset 的頁權限表／狀態區／快取區由 memBytes 推導於頂端，故頂端留 4 MiB。wasm 線性記憶體惰性提交（Node 實測配置 2 GiB 後 RSS 約 34 MB）。**這是版面決定，瀏覽器的記憶體成本待 leader 確認。**
+- `wsrv_host.js`：arena 外登記固定位址範圍 `A.fixed`（`unix_host.js` 設為 `[0x7ffe0000, 0x7ffe1000)`）；MAP_FIXED 維持 Linux 語意（覆蓋既有映射，只要求範圍合法）。新增 libc `umask`（回前值，初值 022）與 `__time64`（i64）墊片。
+- 近似（未驗證）：USD 以**複製**實作（`mmap64` 的既有語意），不是共享映射，因此 kernel 端更新（TickCount 等）不會反映；待改為真共享映射。
+
+**對齊結果**（`TRACE_OUT=… M1_STEPS=virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info M1_INIT=1 node m0_run.js` 後 `tools/align.js tools/golden/m0.native.jsonl <ours>`）
+- 事件 #0–#7 相符：init_first_thread、open_mapping、get_handle_fd、close_handle、get_token_sid、create_key（Software\Wine）、get_key_value（0xc0000034）、close_handle。
+- **分歧於 #8**：原生 `get_startup_info`，我們 `open_key`（層 server-request）。
+
+**分歧根因（已證實）**
+- `init_startup_info`（env.c:2042）：`startup_info_size == 0` 時走 `build_initial_params`，**不發** `get_startup_info`。`startup_info_size`（env.c:70，全域非靜態）目前沒有被設定。
+- 原生證據（WSL 實測 `WINEDEBUG=+server wine m0.exe`）：`init_first_thread` 回覆 **`info_size=4070`**；該行程由父行程的 `new_process`（`info_size=364`＋env，`cmdline`、`imagepath` 等）建立，子行程的 `get_startup_info` 回傳這份資料。我們的根行程沒有父行程，回覆 `info_size=0`。
+- `server_init_process()` 的回傳值就是 info_size（`server.c:1660`），**不是錯誤碼**。原本 m0_run 把非 0 當失敗、0 當成功，是寬鬆寫法；已改為非 0 明確丟錯（行為不變）。
+
+**下一步（具體）**
+1. 宿主模擬啟動器（父行程）：以真伺服端 `new_process` 建立子行程、帶入啟動資訊（cmdline `m0.exe`、imagepath、curdir、env 內容與原生一致），使 `init_first_thread` 回 `info_size` 與原生相同；再由真 `get_startup_info` 取得。不寫特例，參數來源與原生 `wine` 啟動器一致。
+2. 接著 `get_token_sid`、`create_key`、`get_key_value` 等與原生比對，然後 `init_thread_stack`、`NtCreateKeyedEvent`、`load_ntdll`（需 `open_builtin_pe_file`＋`map_image_view` 在 preferred base 0x7bc00000 → 模擬器版面的映射，見 §2 M2 阻塞），`load_apiset_dll`。
+3. **已知差異（未修）**：`init_cpu_info` 呼叫 `create_logical_proc_info`，目前為 stub（回 `c0000002`，印 fixme）；原生在 WSL 會成功（讀 sysfs）。這會影響 NtQuerySystemInformation 結果，需以等效的來源補齊，不能當成正確。
+
+**回歸（本次提交前實測）**：`m0_run.js`（plain）exit 0、`--native` exit 0（native compare ok）、`M1_INIT=1 m0_run.js --native` exit 0、`M1_INIT=1 m0_run.js` exit 0；`x86_subset_test.js` 76 通過；`linux_abi_m4_test.js` 18 通過；`abi_layout_test.js` 62/62。`wsrv_hello.js` 仍沿用 §3 既有失敗。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

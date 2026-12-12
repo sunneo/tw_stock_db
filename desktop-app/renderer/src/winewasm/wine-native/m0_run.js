@@ -36,7 +36,10 @@ const WINE_ENV = 'WINEPREFIX=/home/user/.m0prefix WINEDEBUG=-all';
 const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
 const TEB = 0x00300000, PEB = 0x00310000, PARAMS = 0x00320000, TRAP = 0x00330000;
 const UCALL = TRAP + 0x10;   // PE→Unix 呼叫陷阱：int 0x2f; ret 12（見 unixCall）
-const STACK_TOP = 0x00280000, STACK_LOW = 0x00200000, MEM_BYTES = 0x02000000;
+// MEM_BYTES：客體線性記憶體。原生 32 位元 Wine 的 KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 會映射它），
+// 所以記憶體必須涵蓋該位址；x86_subset 的狀態區與快取區位於記憶體頂端（protBase/stateBase/cacheBase 由 memBytes 推導），故頂端留 4 MiB。
+// wasm 線性記憶體惰性提交（Node 實測 2 GiB 配置後 RSS 約 34 MB）。
+const STACK_TOP = 0x00280000, STACK_LOW = 0x00200000, MEM_BYTES = 0x80400000;
 // M1：CONTEXT 放在執行緒堆疊的頂端：_signal_start_thread 會清零 (CTX 頁取整) − 0xf0000 起的 0xf0000 位元組（即新堆疊），
 // 因此 CTX 必須位於 TEB（0x300000）之前、且 CTX−0xf0000 之後不與 TEB／PEB／PARAMS／TRAP 重疊（原為 0x380000，清零範圍
 // 0x290000..0x380000 把 TEB.Peb 清成 0；見 HANDOFF §2.3）。
@@ -268,8 +271,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
     dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay()];
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
-    const st = unix.u.server_init_process() >>> 0;
-    if (st !== 0) throw new Error('server_init_process 失敗：0x' + st.toString(16));
+    // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
+    // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
+    const startupInfoSize = unix.u.server_init_process() >>> 0;
+    if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
   }
   if (process.env.M1_INIT) {
     // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
@@ -291,6 +296,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // 與 loader.c 相同順序：virtual_init 之後呼叫 init_environment（init_unix_codepage、init_locale 設定 system_lcid、l_intl.nls）。
     // 缺它時 system_lcid 為 0，NtInitializeNlsFiles 回 lcid 0，ntdll locale_init 查無條目（_locale_init.cold 讀 NULL+4）。
     unix.u.init_environment();
+    // start_main_thread（loader.c）的非靜態步驟，依原順序（server_init_process 之後）：
+    // virtual_map_user_shared_data → init_cpu_info → init_files → init_startup_info。
+    // 每段都是真 Unix 側函式；補上後以 align.js 比對原生軌跡，分歧位置前移。
+    // 目前預設不呼叫（保留既有通過的 M1 路徑）；M1_STEPS=virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info 開啟對齊實驗。
+    // 開啟後會卡在 init_startup_info（根行程無父行程的啟動資訊，見 HANDOFF §2.5）。
+    const STEPS = (process.env.M1_STEPS || '').split(',').filter(Boolean);
+    for (const fn of STEPS) unix.u[fn]();
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);
     cpu.dv.setUint32(LDR + 0x00, 0x30, true);   // PEB_LDR_DATA.Length

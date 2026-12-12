@@ -18,7 +18,8 @@ const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFil
   'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtClose', 'NtQueryValueKey',
   'NtQueryInformationProcess', 'NtQueryVirtualMemory',
   'virtual_adopt_guest_view', 'init_environment', 'unixcall_wine_dbg_write', 'unixcall_wine_server_call', 'NtFsControlFile',
-  'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtCreateSection', 'NtMapViewOfSection', 'NtProtectVirtualMemory'];   // 映像／NLS 區段（PLAN §18.4）   // PE→Unix 呼叫（UNIX_CALL_NAMES）   // M1 過渡：登錄模擬器映像區段（見 unix_probe.js 的 virtual.c 補丁）   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
+  'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtCreateSection', 'NtMapViewOfSection', 'NtProtectVirtualMemory',
+  'virtual_map_user_shared_data', 'init_cpu_info', 'init_files', 'init_startup_info', 'server_init_process_done'];   // start_main_thread 的非靜態步驟（loader.c 順序，見 HANDOFF §2.5）   // 映像／NLS 區段（PLAN §18.4）   // PE→Unix 呼叫（UNIX_CALL_NAMES）   // M1 過渡：登錄模擬器映像區段（見 unix_probe.js 的 virtual.c 補丁）   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
 
 async function main() {
   const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;

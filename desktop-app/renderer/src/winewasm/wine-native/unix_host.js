@@ -44,7 +44,8 @@ class UnixHost {
     this.ctx.mem = this.memory;
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
-    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [] };
+    // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
+    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000]] };
     this.ctx.heapLimit = this.arena.base;
     this.codes = require('./wsrv_hello.js').requestCodes();
     this.wireHooks();

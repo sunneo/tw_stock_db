@@ -463,6 +463,11 @@ function LIBC(w) {
   L.strerror = (e) => { const m = Buffer.from('errno ' + e + '\0', 'latin1'); const p = w.malloc(m.length); w.putBytes(p, m); return p; };
   L.atoi = (p) => parseInt(w.cstr(p), 10) | 0;
   L.tolower = (c) => (c >= 65 && c <= 90) ? c + 32 : c;
+  // umask：與 glibc 相同，回傳前一個遮罩（行程初值 022）；init_files 先設 0777 再還原（file.c:3091）。
+  let umaskVal = 0o022;
+  L.umask = (m) => { const old = umaskVal; umaskVal = m & 0o777; return old; };
+  // __time64（glibc，time_t 為 64 位元）：回傳 i64（BigInt），非 NULL 的 tP 同時寫入。
+  L.__time64 = (tP) => { const t = BigInt(Math.floor(Date.now() / 1000)); if (tP) w.dv().setBigInt64(tP, t, true); return t; };
   L.getpid = () => 1000;   // 宿主固定的行程號
   L.getuid = () => UID;
   L.getgid = () => UID;
@@ -676,9 +681,11 @@ function LIBC(w) {
   // Unix 側（w.arena 已設定）：映射只配置在 arena 內，地址提示與 MAP_FIXED／MAP_FIXED_NOREPLACE 依 Linux 語意處理；
   // 區外（客體映像、堆疊、TEB 等）一律視為已占用，不默默成功。munmap 真正釋放 arena 區段。
   const MAP_FIXED = 0x10, MAP_FIXED_NOREPLACE = 0x100000, PG = 4096;
+  // 可供固定位址映射的範圍：arena 之外，由宿主登記（A.fixed，見 unix_host.js：KUSER_SHARED_DATA 0x7ffe0000）。
+  const inFixedRange = (s, size) => (w.arena.fixed || []).some(([fb, fe]) => s >= fb && s + size <= fe);
   const arenaTake = (s, size) => {
     const A = w.arena;
-    if (s < A.base || s + size > A.end) return false;
+    if (!((s >= A.base && s + size <= A.end) || inFixedRange(s, size))) return false;
     for (const [us, ue] of A.used) if (s < ue && us < s + size) return false;
     return true;
   };
@@ -696,7 +703,8 @@ function LIBC(w) {
     const size = Math.max(PG, Math.ceil(len / PG) * PG);
     let at = -1;
     if (flags & MAP_FIXED) {
-      if (!addr || addr < A.base || addr + size > A.end) { setErr(ENOMEM); return -1; }
+      // 固定位址（Linux 語意：覆蓋既有映射）：只要求範圍在 arena 或登記的固定範圍內，重疊區段由 arenaCarve 取代。
+      if (!addr || !((addr >= A.base && addr + size <= A.end) || inFixedRange(addr, size))) { setErr(ENOMEM); return -1; }
       arenaCarve(addr, addr + size); at = addr;
     } else if (addr && arenaTake(addr, size)) {
       at = addr;
