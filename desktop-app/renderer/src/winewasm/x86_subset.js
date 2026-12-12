@@ -344,9 +344,10 @@
           return { op: 'gx', k: 'bt', kind: ['', '', '', '', 'bt', 'bts', 'btr', 'btc'][mo.reg], dst: mo.rm, src: null, imm };
         }
         if (b2 === 0xbc || b2 === 0xbd) {   // bsf／bsr r32, r/m32（F3 0F BC 是 tzcnt，不支援）
-          if (rep !== null) unsupported(b2);
+          if (rep === 'repne') unsupported(b2);
           const mo = modrm(32);
-          return { op: 'gx', k: 'bitscan', rev: b2 === 0xbd, d: mo.reg, src: mo.rm };
+          // F3 0F BC／BD ＝ tzcnt／lzcnt（BMI1／ABM；現代編譯器產生的 Windows 程式會用到）：來源為 0 時結果 32、CF＝1
+          return { op: 'gx', k: 'bitscan', rev: b2 === 0xbd, cnt: rep === 'rep', d: mo.reg, src: mo.rm };
         }
         if (b2 >= 0xc8 && b2 <= 0xcf) return { op: 'gx', k: 'bswap', d: b2 - 0xc8 };
         if (b2 === 0xc0 || b2 === 0xc1) {   // xadd r/m, r
@@ -990,6 +991,11 @@
         }
         case 'bitscan': {
           const v = this.readOp(ins.src, 32) >>> 0;
+          if (ins.cnt) {   // tzcnt／lzcnt：CF＝來源為 0，ZF＝結果為 0；其餘旗標未定義（固定 0）
+            const n = v === 0 ? 32 : (ins.rev ? Math.clz32(v) : 31 - Math.clz32(v & -v));
+            S[ins.d] = n; S[10] = v === 0 ? 1 : 0; S[8] = n === 0 ? 1 : 0; S[9] = 0; S[11] = 0; S[18] = 0;
+            return next;
+          }
           if (v === 0) { S[8] = 1; return next; }   // ZF＝1，目的暫存器不變
           S[8] = 0;
           let i = 0;

@@ -21,6 +21,7 @@ class Buffer extends Uint8Array {
   static alloc(n) { return new Buffer(n); }
   static concat(list) { let n = 0; for (const b of list) n += b.length; const r = new Buffer(n); let o = 0; for (const b of list) { r.set(b, o); o += b.length; } return r; }
   static isBuffer(b) { return b instanceof Buffer; }
+  static compare(a, b) { const n = Math.min(a.length, b.length); for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return a.length === b.length ? 0 : (a.length < b.length ? -1 : 1); }
   subarray(a, b) { const u = super.subarray(a, b); return new Buffer(u.buffer, u.byteOffset, u.length); }
   slice(a, b) { return this.subarray(a, b); }
   toString(enc, a = 0, b = this.length) {
@@ -124,6 +125,8 @@ const fs = (() => {
     },
   };
   api.lstatSync = api.statSync;
+  // 擴充（非 Node API）：列出前綴底下所有檔案 { 路徑: Uint8Array }（檔案橋接用：執行結束後找出被寫過的檔案）
+  api.__files = (prefix) => { const o = {}; for (const [k, f] of files) if (k.startsWith(prefix)) o[k] = f.data.subarray(0, f.size); return o; };
   return api;
 })();
 

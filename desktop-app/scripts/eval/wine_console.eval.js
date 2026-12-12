@@ -15,4 +15,12 @@ R.first = { code: r.exit_code, stdout: JSON.stringify(String(r.stdout || '')).sl
 const t1 = Date.now();
 const r2 = await fa._terminalRunCommand(session, './hello.exe', { guiTimeoutSec: 120 });
 R.second = { code: r2.exit_code, stdout: JSON.stringify(String(r2.stdout || '')).slice(0, 200), ms: Date.now() - t1 };
+// 檔案橋接：讀終端機的 in.txt、寫 out.txt 回終端機
+const fio = new Uint8Array(await (await fetch('http://127.0.0.1:18765/fio.exe')).arrayBuffer());
+fa._writeBytesToTerminalFs(fsStore, '/work/fio.exe', fio);
+fa._writeBytesToTerminalFs(fsStore, '/work/in.txt', new TextEncoder().encode('hello bridge'));
+await fa._runTerminalCommand(session, 'chmod +x fio.exe');
+const r3 = await fa._terminalRunCommand(session, './fio.exe', { guiTimeoutSec: 120 });
+const cat = await fa._terminalRunCommand(session, 'cat out.txt', { guiTimeoutSec: 20 });
+R.fio = { code: r3.exit_code, stdout: String(r3.stdout || '').slice(-80), out_txt: String(cat.stdout || '') };
 return R;

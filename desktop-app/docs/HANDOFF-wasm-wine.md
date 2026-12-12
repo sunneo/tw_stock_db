@@ -238,6 +238,26 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 停止（Ctrl+C）與逾時走 Worker terminate；stdin 尚未接。GUI（user32／win32u／視窗系統）仍是下一階段。
 - 驗證方式：`node tools/build_wine_assets.js`、`node tools/build_web_runtime.js`、`node web/node_vm_test.js <worker.js> <assets 目錄> <exe> 'hello from wine32\r\n' 7`；真 Electron：`XDG_CONFIG_HOME=<空目錄>`（否則會載入使用者的 live-patch）＋`FA_DEBUG_EVAL_FILE`。
 
+### 2.9 2026-12-13 資產已上傳；檔案橋接完成；GUI（win32u）進行中（未提交）
+
+**已完成並實測**
+- 資產已上傳 wspi-wasm-assets（commit dafd313，`wine/`，含 LGPL 全文與對應原始碼 tar）；用公開 raw 網址下載並驗證 SHA-256 通過。
+- 檔案橋接：Worker 收 `files`（終端機虛擬檔案系統含 FAP 掛載的預載快照）與 `cwd`，放進宿主 memfs 的 `/tmp/<路徑>`，Windows 路徑 `Z:\work\x`＝終端機 `/work/x`；結束時新增／改過的檔案以 `{type:'file'}` 送回主執行緒寫回（`_terminalRunPe`）。真 Electron 實測 `fio.exe`（讀 in.txt 寫 out.txt）通過。通用 Nt 轉交：`nt_syscalls.json`＋unix 側 `--export-if-defined`。
+- 修掉的真 bug：(1) 客戶端 fd 號與伺服端 fd 號共用號碼空間，覆蓋伺服端暫存檔（unix_host `onSendmsg` 現在另配 server fd）；(2) 覆蓋層目錄不能列舉（大小寫不敏感查檔失敗，USER32.dll 找不到）；(3) wasm 堆疊在 0..64K，被 Wine 的 IS_INTRESOURCE 誤判（unix_link 加 `--no-stack-first`）；(4) MAP_SHARED 映射兩個記憶體各一份：`wsrv_host.js` 的 `SHARED_MAPS`／`sharedSync` 在每個伺服端請求後把變動抄到客戶端（session 共用記憶體）；(5) x86：tzcnt／lzcnt（F3 0F BC／BD）。
+- win32u 的 Unix 側編進 unix_min.wasm：`SRC_SUB=win32u FFS=1 node unix_probe.js` 編 46 個檔成 `w32u_*.o`，`node unix_link.js` 連結。補丁（unix_probe.js PATCHES）：winnt.h YieldProcessor、dibdrv/primitives.c 內嵌組合語言、virtual.c `get_builtin_unix_funcs`（無 dlopen，win32u.so 直接用 `__wine_unix_call_funcs`）、winstation.c（不啟動 explorer：`is_service=TRUE` 讓伺服端建桌面視窗）、class.c（register_desktop_class 只做一次）。m0_run.js：unix call 以 handle＝unixlib_entry_t 表經 `__indirect_function_table` 呼叫；服務表 1（NtUser／NtGdi）經 `KeServiceDescriptorTable` 分派；unix_host 補 sin／cos／pow／strstr／pthread_once／mutex 墊片。
+
+**進行中：g0.exe（`~/wine-work/gui/g0.c`，WinMain＋視窗＋WM_PAINT＋計時器）**
+- 現況：win32u 初始化、桌面視窗建立都通了；卡在 `update_display_cache → get_monitor_update_serial → get_shared_desktop` 無限迴圈（回 STATUS_PENDING 不停）。已確認 session 物件 seq=4、id=1 且客戶端拷貝正確；正在 winstation.c 加暫時除錯補丁（unix_probe.js PATCHES 第一項，`why: 'TMPDEBUG'`，**提交前必須刪掉**）印 lock／object 的 seq／id。`write` 要先宣告（`#include <unistd.h>` 或改用別的輸出）。`w32.sh` 之類的建置腳本要看得到 unix_probe 的錯誤。
+- 除錯環境變數：UNIX_TRACE、OPENDBG、RECVDBG、HDRDBG、SHAREDDBG、SPINDBG（片段 eip）、FDBG（unix 側 fd1／2 直接印）；`node --prof` ＋ `--prof-process` 可找卡住的 wasm 函式。
+- 原生 wine 是 `--without-x` 建的，不能跑 g0.exe 當對照（只有 +server 的請求序列可比；原生也會啟動 explorer）。
+
+**接下來（使用者要求的 GUI 全套接線）**
+1. 過了 update_display_cache 之後：寫自己的 user driver（win32u 內的 C，`wasmdrv`）：視窗表面（記憶體 DIB，`window_surface` flush 把像素送主執行緒）、`@gui` canvas 橋接（`renderer/src/gui/gui_bridge.js` 協定：draw／image／key／frame 事件）、輸入事件（滑鼠／鍵盤→`NtUserSendHardwareInput`／server 輸入）。
+2. `KeUserModeCallback`（win32u 呼叫 PE 側視窗程序）是 JS 匯入，需要在模擬器內做巢狀進入 PE（`pKiUserCallbackDispatcher`）；目前沒實作。
+3. 還要的 DLL（user32／gdi32／win32u／imm32…）加進 `build_wine_assets.js` 的 DLLS 並重新上傳；GUI 子系統（subsystem 2）放行 `_terminalRunPe`。
+4. 與終端機一致的其他接線：socket 接主程式（假 socket server／client，winsock→FAP）、與 python／cpp／gtk／sdl 同一套 job 層；`wine x.exe` 命令。
+5. 提交前：跑 m0／hello 的 align（595／623）、x86_subset／linux_abi_m4／abi_layout 回歸（unix_host 的 sendmsg fd 改動與 SHARED_MAPS 都動到核心路徑，尚未重跑）；`git restore` 建置副產物；刪 TMPDEBUG。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

@@ -12,6 +12,7 @@ const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { UnixHost } = require('./unix_host.js');
 const { makeSystem32Overlay, makeNlsOverlay } = require('./host_overlay.js');
+const NT_ARGC = require('./nt_syscalls.json');   // 系統呼叫名 → 參數個數（ntsyscalls.h）
 const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作）
   NtOpenFile: 6, NtQueryVolumeInformationFile: 5, NtOpenKey: 3, NtQuerySystemInformation: 4,
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
@@ -184,6 +185,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   }
   // PE → Unix 呼叫（__wine_unix_call_dispatcher，stdcall：handle、code、args）。code 對應 unixlib.h 的 enum ntdll_unix_funcs，
   // 實作為 unix/loader.c 的 unix_call_funcs[code]（即 unixcall_<name>）。只接已連結的 code；其他 code 直接報錯（不做寬鬆處理）。
+  let ntdllUnixHandle = 0;
   const UNIX_CALL_NAMES = ['load_so_dll', 'unwind_builtin_dll', 'wine_dbg_write', 'wine_server_call',
     'wine_server_fd_to_handle', 'wine_server_handle_to_fd', 'wine_spawnvp', 'system_time_precise'];
   const unixCall = (c) => {
@@ -191,11 +193,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // stdcall：[esp]＝返回位址；第 1 個參數 handle 是 UINT64（unixlib_handle_t，占 esp+4..esp+12）；code 在 esp+12，args 在 esp+16
     const code = c.dv.getUint32(esp + 12, true) >>> 0;
     const argsP = c.dv.getUint32(esp + 16, true) >>> 0;   // args 結構（客體位址）
-    const name = UNIX_CALL_NAMES[code];
-    if (!name) throw new Error('未實作的 unix 呼叫 code ' + code);
-    if (!unix) throw new Error('unix 呼叫 ' + name + '：Unix 側尚未啟動');
-    const fn = unix.u['unixcall_' + name];
-    if (!fn) throw new Error('unix 側未連結 unixcall_' + name);
+    if (!unix) throw new Error('unix 呼叫 code ' + code + '：Unix 側尚未啟動');
+    // handle（unixlib_handle_t）就是該 Unix 函式庫的 unixlib_entry_t 表位址（ntdll 的 unix_call_funcs、win32u 的 __wine_unix_call_funcs…）：
+    // 依 code 取表項（wasm32 的函式指標＝間接函式表索引），經匯出的 __indirect_function_table 呼叫
+    const handle = c.dv.getUint32(esp + 4, true) >>> 0;
+    const fidx = handle ? c.dv.getUint32(handle + 4 * code, true) >>> 0 : 0;
+    const tbl = unix.u.__indirect_function_table;
+    const fn = fidx && tbl && tbl.get(fidx);
+    if (!fn) throw new Error('未實作的 unix 呼叫：handle 0x' + handle.toString(16) + ' code ' + code);
+    const name = handle === ntdllUnixHandle ? (UNIX_CALL_NAMES[code] || 'code' + code) : 'h' + handle.toString(16) + ':' + code;
     const st = fn(argsP) >>> 0;
     if (process.env.UNIX_TRACE) console.log('UNIXCALL', name, 'args 0x' + argsP.toString(16), '->', '0x' + st.toString(16));
     c.S[0] = st | 0;
@@ -210,7 +216,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const name = sys.byNum.get(num);
     const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
     lastCaller = caller;
-    const h = name && HANDLERS[name];
+    let h = name && HANDLERS[name];
+    if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
+      const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）
+      const dvu = new DataView(memory.buffer);
+      const funcs = dvu.getUint32(ent, true), limit = dvu.getUint32(ent + 8, true), argt = dvu.getUint32(ent + 12, true), id = num & 0xfff;
+      if (!funcs || id >= limit) throw new Error('未登記的系統呼叫表／號碼 0x' + num.toString(16));
+      const fn = unix.u.__indirect_function_table.get(dvu.getUint32(funcs + 4 * id, true));
+      const argc = new Uint8Array(memory.buffer)[argt + id] / 4;
+      h = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = fn(...args) >>> 0; if (process.env.UNIX_TRACE) console.log('W32U 0x' + num.toString(16), args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16)); return { status: st }; };
+    }
+    if (!h && name && unix && NT_ARGC[name] !== undefined && unix.u[name]) {   // 通用轉交：unix 側有同名函式就直接呼叫（參數個數取自 ntsyscalls.h）
+      const argc = NT_ARGC[name];
+      h = HANDLERS[name] = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = unix.u[name](...args) >>> 0; if (process.env.UNIX_TRACE) console.log('UNIX*', name, '->', '0x' + st.toString(16)); return { status: st }; };
+    }
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
     trace.push(name + ' <- 0x' + caller.toString(16));
     // 原生 relay 只記經匯入表的呼叫；ntdll 內部直接呼叫的 Nt*（呼叫者在 ntdll 映像內）不會出現，我們這端比照
@@ -301,10 +320,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
+    if (opts.cwd) unix.ctx.vcwd = opts.cwd;   // 行程的目前資料夾（終端機的 cwd）；之後 getcwd／相對路徑以它為準
     unix.onFdData = (fd, bytes) => { if (fd === 1 && opts.onStdout) opts.onStdout(bytes); else if (fd === 2 && opts.onStderr) opts.onStderr(bytes); };
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
     // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
-    unix.setMainArgv(['wine', '/work/' + (opts.exeName || (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')), ...(opts.args || [])]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
+    unix.setMainArgv(['wine', (opts.exeDir || '/work') + '/' + (opts.exeName || (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')), ...(opts.args || [])]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
     const startupInfoSize = unix.u.server_init_process() >>> 0;
     if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
   }
@@ -442,7 +462,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   };
   try {
     if (process.env.DBG) runDebug(entry);
-    else cpu.run(entry);
+    else if (process.env.SPINDBG) {   // 卡住時看客體 eip：每 SPINDBG 個指令的片段印一次（最多 12 次）
+      let ev = entry, n = 0;
+      for (;;) { const r = cpu.runSlice(ev, +process.env.SPINDBG); if (r.reason === 'halt') break; ev = r.eip; if (n++ < 12) console.log('SPIN eip=0x' + (r.eip >>> 0).toString(16), r.reason, 'caller=0x' + (lastCaller >>> 0).toString(16)); }
+    } else cpu.run(entry);
   } catch (e) {
     // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
     // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。

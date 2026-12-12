@@ -54,7 +54,7 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
-    mk('/work', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
+    mk('/.wine-exe', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
   ];
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
@@ -63,12 +63,31 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(A.prefix)) fs.writeFileSync('/tmp/wineprefix/' + k, v);
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
   require('../wsrv_host.js').ENV.WINEDEBUG = (msg.env && msg.env.WINEDEBUG) || '-all';
+  // 檔案橋接：終端機的虛擬檔案系統（含 FAP 掛載）以「預載快照」交給 Worker，放進宿主記憶體檔案系統的 /tmp/<終端機路徑>，
+  // Wine 的 Unix 路徑 /work/x 與 Windows 路徑 Z:\work\x 就直接對到同一份；執行結束後把新增或被改過的檔案送回主執行緒寫回終端機。
+  const before = {};
+  for (const [p, b] of Object.entries(msg.files || {})) {
+    fs.mkdirSync('/tmp' + p.slice(0, p.lastIndexOf('/')) || '/tmp', { recursive: true });
+    fs.writeFileSync('/tmp' + p, b); before[p] = b.length + ':' + hashOf(b);
+  }
+  if (msg.cwd) fs.mkdirSync('/tmp' + msg.cwd, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
-    init: true, real: true, overlays, exeName: msg.exeName, args: msg.args || [], trace: null,
+    init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: msg.cwd || undefined, args: msg.args || [], trace: null,
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
   });
+  // 寫回：只看使用者檔案區（終端機路徑底下），排除 Wine 自己的暫存（/tmp 內的 .wine-*、wineprefix、wasm 與 wineserver 檔）
+  const roots = new Set([...Object.keys(msg.files || {}).map((p) => '/' + p.split('/')[1]), ...(msg.cwd ? ['/' + msg.cwd.split('/')[1]] : [])]);
+  for (const [k, data] of Object.entries(fs.__files('/tmp/'))) {
+    const p = k.slice(4);
+    if (!roots.has('/' + p.split('/')[1])) continue;
+    if (before[p] === data.length + ':' + hashOf(data)) continue;
+    post({ type: 'file', path: p, bytes: Uint8Array.from(data) });
+  }
   return r.exitCode;
 }
+
+// 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
+function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
 module.exports = { runConsole, MemProvider };

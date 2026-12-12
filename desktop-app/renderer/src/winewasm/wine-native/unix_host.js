@@ -91,12 +91,14 @@ class UnixHost {
         ' start=0x' + hv.getBigUint64(40, true).toString(16) + ' hdr_len=' + header.length);
     }
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
+    if (process.env.UNIX_TRACE && varBytes.length) console.log('REQVAR', Object.keys(this.codes).find((k) => this.codes[k] === code), varBytes.length, JSON.stringify(Buffer.from(varBytes.subarray(0, 64)).toString('utf16le')));
     if (process.env.KEYDBG && (code === this.codes.set_key_value || code === this.codes.create_key || code === this.codes.open_key)) { const hv = new DataView(header.buffer, header.byteOffset, header.length); const nl = code === this.codes.set_key_value ? hv.getUint32(20, true) : 0; console.log('KEYDBG ' + Object.keys(this.codes).find((k) => this.codes[k] === code) + ' ' + Buffer.from(varBytes).subarray(0, code === this.codes.set_key_value ? nl : 200).toString('utf16le').replace(/\0.*/s, '')); }
     if (process.env.OPENMAPDBG && code === this.codes.open_mapping) console.log('OPENMAP ' + Buffer.from(varBytes).toString('utf16le') + ' -> 0x' + (r.status >>> 0).toString(16));
     if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
     if (process.env.UNIX_TRACE && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
     if (process.env.UNIX_TRACE && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
-    if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
+    if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
@@ -141,7 +143,7 @@ class UnixHost {
         c.wr32(msgP + 24, 0);
         return 4;
       }
-      const d = self.srv.delivered.shift();
+      const d = self.srv.delivered.shift(); if (process.env.RECVDBG) console.log('RECVMSG', d && JSON.stringify(d), [...self.srv.fds].filter(([k]) => k >= 70).map(([k, v]) => k + ':' + v.t + (v.path || v.hfd || '')).join(' '));
       if (!d) return fail(c, 11);                // EAGAIN：伺服端沒有待交出的 fd
       const sobj = self.srv.fds.get(d.fd);
       if (!sobj) return fail(c, 9);
@@ -161,8 +163,10 @@ class UnixHost {
       if (!o || o.t !== 'srv') return;
       const last = c.delivered[c.delivered.length - 1];
       if (!last) return;
-      self.srv.fds.set(last.fd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
-      if (!self.srv.exp.wsrv_add_inflight(last.fd, last.fd)) throw new Error('伺服端 inflight 表已滿');
+      // client 的 fd 代號（last.fd）與伺服端自己的 fd 代號是兩個號碼空間：伺服端另配一個 fd 給這個物件（原本共用同一個號碼，會蓋掉伺服端的檔案，例如共用記憶體的暫存檔）
+      const sfd = self.srv.nextFd++;
+      self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
+      if (!self.srv.exp.wsrv_add_inflight(last.fd, sfd)) throw new Error('伺服端 inflight 表已滿');
     };
     // wineserver 的啟動與 socket 檔（in-process 模擬）
     c.posixSpawnHook = null;
@@ -187,6 +191,11 @@ class UnixHost {
     L.waitpid = (pid, statP) => { if (statP) c.wr32(statP, 0); return pid; };
     L.pthread_getspecific = (k) => (c.tls.has(k) ? c.tls.get(k) : self.teb);
     L.getenv = (nameP) => LIBC(c).getenv(nameP);
+    // win32u（GUI）新增的 libc 匯入：數學函式用 JS 的 Math；strstr；pthread_once（單執行緒：第一次呼叫時執行 init 函式）
+    L.sin = Math.sin; L.cos = Math.cos; L.atan2 = Math.atan2; L.pow = Math.pow; L.hypot = Math.hypot; L.log = Math.log; L.round = (x) => Math.sign(x) * Math.round(Math.abs(x));
+    L.strstr = (hp, np) => { const u = c.u8(); let n = 0; while (u[np + n]) n++; if (!n) return hp; for (let p = hp; u[p]; p++) { let i = 0; while (i < n && u[p + i] === u[np + i]) i++; if (i === n) return p; } return 0; };
+    L.pthread_once = (ctl, fnIdx) => { if (c.rd32(ctl) === 0) { c.wr32(ctl, 1); self.u.__indirect_function_table.get(fnIdx)(); } return 0; };
+    L.pthread_mutexattr_init = () => 0; L.pthread_mutexattr_settype = () => 0; L.pthread_mutexattr_destroy = () => 0; L.pthread_mutex_init = () => 0; L.pthread_mutex_destroy = () => 0;   // 單執行緒：互斥鎖不需要真的鎖
     c.extraLibc = L;
   }
 

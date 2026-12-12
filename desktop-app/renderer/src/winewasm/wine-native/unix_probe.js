@@ -39,6 +39,17 @@ function setPath(tree, rel, buf) {
 // 內嵌組合語言與 x86 專屬屬性的「替代」：只在放進虛擬 FS 時改寫，磁碟上的原始檔不動；每一筆都記入報告（見 PLAN §14）
 // 格式：{ match: 檔名結尾, from: 原文（字串，必須出現且只出現一次）, to: 替代, why: 理由 }
 const PATCHES = [
+  // 伺服端自己建桌面視窗需要本行程已登記桌面視窗類別（#32769）。原生由 explorer 行程登記；這裡在 get_desktop_window 前先登記（register_desktop_class 改成只做一次）
+  { match: 'win32u/class.c', from: 'void register_desktop_class(void)\n{\n', to: 'void register_desktop_class(void)\n{\n    static BOOL done;\n    if (done) return;\n    done = TRUE;\n', why: 'wasm：get_desktop_window 提早登記桌面類別，init_user 之後不再重複登記' },
+  // win32u：第一次用到桌面時原生會另外啟動 explorer.exe /desktop（NtCreateUserProcess）。wasm 沒有行程，改成請伺服端自己建桌面視窗（與「服務視窗站」相同的路徑：force＝1）
+  { match: 'win32u/winstation.c', from: '    else\n        is_service = FALSE;\n\n    SERVER_START_REQ( get_desktop_window )', to: '    else\n        is_service = TRUE;   /* wasm：不啟動 explorer.exe，由伺服端建桌面視窗 */\n\n    SERVER_START_REQ( get_desktop_window )', why: 'wasm 沒有行程可啟動 explorer.exe；force＝1 讓伺服端自己建立桌面視窗' },
+  // 內建 PE dll 的 Unix 側（unixlib）：wasm 沒有 dlopen。靜態連進來的 win32u 直接提供它的 __wine_unix_call_funcs（unix_path 以 win32u.so 結尾者）
+  { match: 'wine/unix/virtual.c', from: '        if (builtin->unix_path && !builtin->unix_handle)\n        {\n            builtin->unix_handle = dlopen( builtin->unix_path, RTLD_NOW );',
+    to: '        { size_t pl = builtin->unix_path ? strlen( builtin->unix_path ) : 0;\n          if (!wow && pl >= 9 && !strcmp( builtin->unix_path + pl - 9, "win32u.so" )) { *funcs = __wine_unix_call_funcs; status = STATUS_SUCCESS; break; } }\n        if (builtin->unix_path && !builtin->unix_handle)\n        {\n            builtin->unix_handle = dlopen( builtin->unix_path, RTLD_NOW );',
+    why: 'wasm 沒有 dlopen；win32u 的 Unix 側是靜態連進 unix_min.wasm 的（符號 __wine_unix_call_funcs）' },
+  { match: 'include/winnt.h', from: '__asm__ __volatile__( "rep; nop" : : : "memory" );', to: '__asm__ __volatile__( "" : : : "memory" ); /* wasm32 無 pause 指令 */', why: 'YieldProcessor 的 x86 pause（rep; nop）在 wasm32 無法編；改為純記憶體屏障' },
+  // win32u／dibdrv：x86 內嵌組合語言（rep stos／movs 等）在 wasm32 無法編；全部改走檔案內已有的純 C 分支（#else）
+  { match: 'dibdrv/primitives.c', all: true, from: '#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))', to: '#if 0 /* wasm32：無 x86 內嵌組合語言 */', why: 'wasm32 無 x86 內嵌組合語言（rep stos 等）；走原本的 C 迴圈' },
   { match: 'bits/pthreadtypes-arch.h', from: '# define __cleanup_fct_attribute __attribute__ ((__regparm__ (1)))', to: '# define __cleanup_fct_attribute',
     why: 'glibc 以 #ifndef __x86_64__ 啟用 regparm（x86 專屬屬性）；wasm32 不支援，改為空定義（清理函式的呼叫慣例只影響 x86 寄存器傳參）' },
   { match: 'wine/unix/system.c', from: '__asm__ __volatile__( "fxsave %0" : "=m" (*state) : "m" (*state) );', to: '/* fxsave 已替代：緩衝區已清零，MxCsr_Mask 為 0，結果等同「不支援 DAZ」 */',
@@ -196,6 +207,7 @@ function applyPatches(rel, buf) {
       s = L.join('\n'); changed = true;
     } else {
       const n = s.split(p.from).length - 1;
+      if (p.all) { if (n < 1) throw new Error('補丁 ' + p.match + ' 找不到原文'); s = s.split(p.from).join(p.to); changed = true; patchLog.push({ file: rel, why: p.why }); continue; }
       if (n !== 1) throw new Error('補丁 ' + p.match + ' 的原文出現 ' + n + ' 次（應為 1）');
       s = s.replace(p.from, p.to); changed = true;
     }
@@ -229,6 +241,7 @@ async function main() {
   stageAbs(files, WINE + '/include', 'wine/include', /\.(h|rh)$/);      // Wine 的標頭（.rh 為 widl 之外的 Wine 產物）
   stageAbs(files, WINE + '/dlls/ntdll/unix', 'wine/unix', /\.(h|c)$/);
   stageAbs(files, WINE + '/server', 'wine/server', /\.(h|c)$/);     // in-process wineserver 的來源（B3）
+  stageAbs(files, WINE + '/dlls/win32u', 'wine/win32u', /\.(h|c|inc)$/);   // win32u 的 Unix 側（GUI；SRC_SUB=win32u 編成 w32u_*.o，連進 unix_min.wasm）
   stageAbs(files, WINE + '/dlls/ntdll', 'wine/ntdll', /\.h$/);
   stageAbs(files, BUILD_INC, 'wine/build/include', /\.(h|rh)$/);      // WSL 建置目錄的 include（含 config.h）：與原生建置相同的來源
   stageAbs(files, GLIBC_INC, 'sysroot/glibc', /\.h$/);
@@ -321,24 +334,27 @@ async function main() {
   }
   const want = process.argv.slice(2);
   // SRC_SUB=server：編 server/*.c（同樣的 sysroot 與旗標；server 另加 -Iwine/server）
-  const SUB = process.env.SRC_SUB === 'server' ? 'server' : 'dlls/ntdll/unix';
-  const SUBKEY = SUB === 'server' ? 'wine/server' : 'wine/unix';
-  const srcs = want.length ? want : fs.readdirSync(WINE + '/' + SUB).filter((n) => /\.c$/.test(n)).sort();
+  const W32U = process.env.SRC_SUB === 'win32u';
+  const SUB = process.env.SRC_SUB === 'server' ? 'server' : W32U ? 'dlls/win32u' : 'dlls/ntdll/unix';
+  const SUBKEY = SUB === 'server' ? 'wine/server' : W32U ? 'wine/win32u' : 'wine/unix';
+  let srcs = want.length ? want : fs.readdirSync(WINE + '/' + SUB).filter((n) => /\.c$/.test(n)).sort();
+  if (W32U && !want.length) srcs = [...srcs, ...fs.readdirSync(WINE + '/dlls/win32u/dibdrv').filter((n) => /\.c$/.test(n)).sort().map((n) => 'dibdrv/' + n)];
   const report = {};
   for (const name of srcs) {
+    if (W32U && name === 'main.c') { report[name] = 'skipped（PE 側：DllMain 與系統呼叫轉接，不在 win32u.so）'; continue; }
     if (SUB !== 'server' && SKIP.has(name)) { report[name] = 'skipped（硬體／架構專屬）'; continue; }
     const key = SUBKEY + '/' + name;
-    const obj = name.replace(/\.c$/, '.o');
+    const obj = (W32U ? 'w32u_' + name.replace('/', '_') : name).replace(/\.c$/, '.o');
     // 旗標與 WSL 內 Wine 的 compile_commands.json 中 dlls/ntdll/unix/*.c 的旗標一致（gcc -m32 → clang wasm32）。
     // 差異：-D__i386__（gcc -m32 會隱含定義；wasm32 不會，Wine 標頭需要它選 i386 佈局）、-isystem 指向 i386 glibc（同原生 /usr/include）。
     // PP=1：只做預處理（-E），把展開後的原始碼寫到 TMPDIR（用於定位內嵌組合語言等來源）
     const mode = process.env.PP ? ['-E', '-o', name + '.i'] : ['-c', '-o', obj];
     const args = ['clang', '--target=wasm32', ...mode, '-fno-strict-aliasing', '-std=gnu11', '-w',
-      '-Iwine/unix', '-Iwine/ntdll', '-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
+      ...(W32U ? ['-Iwine/win32u', '-D_WIN32U_'] : []), '-Iwine/unix', '-Iwine/ntdll', '-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
       '-D__WINESRC__', '-D_NTSYSTEM_', '-D_ACRTIMP=', '-DWINBASEAPI=', '-DWINE_UNIX_LIB', '-fvisibility=hidden', '-D__i386__',
       // 安裝路徑（compile_commands 中是未展開的 ${bindir} 等）：取 WSL 原生安裝 prefix（/home/user/wine-install），只是字串，見 PLAN §14
-      '-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
-      '-DSYSTEMDLLPATH="/home/user/wine-install/lib/wine/i386-windows"',
+      ...(W32U ? [] : ['-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',
+      '-DSYSTEMDLLPATH="/home/user/wine-install/lib/wine/i386-windows"']),
       '-D__GNUC_MINOR__=7',   // clang 自報 GCC 4.2；winnt.h 在 4.7 以下改走 i386 內嵌組合語言（xchgl），wasm32 不能編。clang 支援 __atomic 內建，改報 4.7 讓 Wine 走內建路徑（見 PLAN §14）
       // FFS=1：每個函式／資料各自成段，讓 wasm-ld --gc-sections 能只保留可達者（見 PLAN §18）
       ...(process.env.FFS ? ['-ffunction-sections', '-fdata-sections'] : []),

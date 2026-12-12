@@ -25,6 +25,7 @@ class Wsrv {
     this.heapTop = 0;
     this.blocks = new Map();     // 指標 → 配置大小（供 realloc）
     this.fds = new Map();        // fd → 物件（見檔首）
+    if (process.env.OPENDBG) { const m = this.fds, os = m.set.bind(m); m.set = (k, v) => { if (m.has(k)) console.log('FDS OVERWRITE', k, m.get(k).t, '->', v.t, new Error().stack.split('\n')[2]); return os(k, v); }; }
     this.nextFd = 3;
     this.vcwd = '/';
     this.errnoPtr = 0;
@@ -130,10 +131,41 @@ class Wsrv {
     const repSize = this.exp.wsrv_reply_size();
     const repP = this.malloc(repSize);
     const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
+    sharedSync(this); if (process.env.SHAREDDBG) sharedDump('after');
     const reply = this.bytes(repP, repSize);
     const dp = this.exp.wsrv_reply_data_ptr(), dn = this.exp.wsrv_reply_data_size();
     const replyVar = dn ? this.bytes(dp, dn) : new Uint8Array(0);
     return { status, reply, replyVar };
+  }
+}
+
+// ---- 共用記憶體映射（MAP_SHARED）的同步 ----
+// 伺服端與客戶端各自有線性記憶體，原生靠核心讓兩邊映射同一份檔案；這裡以「伺服端每處理完一個請求，就把伺服端映射中有變動的位元組
+// 抄進客戶端對應的映射」模擬（session 共用記憶體：桌面／視窗／輸入狀態由伺服端寫、客戶端唯讀）。以宿主 fd 與檔案位移對應。
+const SHARED_MAPS = [];
+function sharedRegister(w, at, len, hfd, off) {
+  // 新映射先取得其他一方（伺服端）目前的內容：伺服端在客戶端映射之前就寫入的資料（桌面物件等）不會再觸發「有變動」的同步
+  for (const e of SHARED_MAPS) {
+    if (e.w === w || e.hfd !== hfd) continue;
+    const lo = Math.max(e.off, off), hi = Math.min(e.off + e.len, off + len);
+    if (hi > lo) w.u8().set(e.w.u8().subarray(e.at + (lo - e.off), e.at + (hi - e.off)), at + (lo - off));
+  }
+  SHARED_MAPS.push({ w, at, len, hfd, off, shadow: Buffer.from(w.u8().subarray(at, at + len)) });
+}
+function sharedDump(tag) { for (const c of SHARED_MAPS) console.log('SHAREDMAP', tag, c.w.constructor.name, 'at=0x' + c.at.toString(16), 'len=' + c.len, 'off=' + c.off, 'hfd=' + c.hfd, 'obj@0x10=' + Buffer.from(c.w.u8().subarray(c.at + 0x10, c.at + 0x40)).toString('hex')); }
+function sharedUnmap(w, at) { for (let i = SHARED_MAPS.length - 1; i >= 0; i--) if (SHARED_MAPS[i].w === w && SHARED_MAPS[i].at === at) SHARED_MAPS.splice(i, 1); }
+function sharedSync(server) {
+  for (const e of SHARED_MAPS) {
+    if (e.w !== server) continue;
+    const cur = server.u8().subarray(e.at, e.at + e.len);
+    if (Buffer.compare(Buffer.from(cur.buffer, cur.byteOffset, cur.length), e.shadow) === 0) continue;
+    if (process.env.SHAREDDBG) { let d = 0; for (let i = 0; i < e.len; i++) if (cur[i] !== e.shadow[i]) { d = i; break; } console.log('SHAREDSYNC firstdiff=0x' + d.toString(16), 'at', Buffer.from(cur.subarray(Math.max(0, d - 16), d + 48)).toString('hex'), 'clients', SHARED_MAPS.filter((c) => c.w !== server && c.hfd === e.hfd).length); }
+    e.shadow = Buffer.from(cur);
+    for (const c of SHARED_MAPS) {
+      if (c.w === server || c.hfd !== e.hfd) continue;
+      const lo = Math.max(e.off, c.off), hi = Math.min(e.off + e.len, c.off + c.len);
+      if (hi > lo) c.w.u8().set(cur.subarray(lo - e.off, hi - e.off), c.at + (lo - c.off));
+    }
   }
 }
 
@@ -254,6 +286,7 @@ function LIBC(w) {
   };
   L.open64 = (pathP, flags) => {
     const abs = followAll(absOf(w.cstr(pathP)));
+    if (process.env.OPENDBG) console.log('OPEN64', abs, 'flags=0x' + flags.toString(16), 'vcwd=' + w.vcwd);
     const oh = ovlRel(abs);
     if (oh !== null) return ovlOpen(abs, oh, flags);
     const hp = hostOf(abs);
@@ -271,6 +304,7 @@ function LIBC(w) {
       else mode = 'r+';
       const hfd = fs.openSync(hp, mode);
       const fd = w.nextFd++; w.fds.set(fd, { t: 'host', hfd });
+      if (process.env.OPENDBG) console.log('  -> fd', fd, 'hfd', hfd);
       return fd;
     } catch (e) { setErr(e.code === 'EACCES' || e.code === 'EPERM' ? EACCES : EINVAL); return -1; }
   };
@@ -329,6 +363,7 @@ function LIBC(w) {
 
   // ---- fd 操作（統一表）----
   L.close = (fd) => {
+    if (process.env.OPENDBG && w.fds.get(fd) && w.fds.get(fd).t === 'host') console.log('CLOSE', fd);
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
     if (o.t === 'host') fs.closeSync(o.hfd);
@@ -336,6 +371,7 @@ function LIBC(w) {
   };
   L.write = (fd, bufP, n) => {
     const data = w.bytes(bufP, n);
+    if (process.env.FDBG && (fd === 2 || fd === 1) && !w.fds.get(fd)) { process.stderr.write(Buffer.from(data)); return n; }
     const o = w.fds.get(fd);
     if (o) {
       if (o.t === 'capture') { for (const b of data) o.buf.push(b); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
@@ -720,7 +756,10 @@ function LIBC(w) {
   const openDir = (pathP) => {
     const abs = followAll(absOf(w.cstr(pathP)));
     try {
-      const names = fs.readdirSync(hostOf(abs));
+      const oh = ovlRel(abs);   // 覆蓋層目錄：列出 provider 的內容（大小寫不敏感查檔要靠這個）
+      let names;
+      if (oh) { names = oh.ov.list(oh.rel); if (!names) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }
+      else names = fs.readdirSync(hostOf(abs));
       const dp = w.malloc(16);
       dirs.set(dp, { names: ['.', '..', ...names], i: 0, buf: w.malloc(280) });
       return dp;
@@ -837,6 +876,7 @@ function LIBC(w) {
     w.arena.used.push([at, at + size]); w.arena.used.sort((x, y) => x[0] - y[0]);
     w.u8().fill(0, at, at + size);
     if (data) w.putBytes(at, data);
+    if ((flags & 1) && fd >= 0) { const o = w.fds.get(fd); if (o && o.t === 'host') sharedRegister(w, at, len, o.hfd, Number(BigInt.asIntN(64, BigInt(off)))); }   // MAP_SHARED
     return at;
   };
   L.mmap64 = (addr, len, prot, flags, fd, off) => {
@@ -849,6 +889,7 @@ function LIBC(w) {
     const buf = Buffer.alloc(len);
     const got = fs.readSync(o.hfd, buf, 0, len, Number(BigInt.asIntN(64, BigInt(off))));
     const p = w.malloc(len); w.u8().fill(0, p, p + len); w.putBytes(p, Uint8Array.from(buf.subarray(0, got)));
+    if (flags & 1) sharedRegister(w, p, len, o.hfd, Number(BigInt.asIntN(64, BigInt(off))));   // MAP_SHARED
     return p;
   };
   // sscanf（C locale）：支援空白、字面字元、%d %i %u %x %o %s %c %n，長度修飾 h/l/ll（wasm32 的 long 為 4 位元組）
@@ -907,6 +948,7 @@ function LIBC(w) {
   L.sscanf = L.__isoc99_sscanf;
   // munmap：arena 內的區段真正釋放（可被之後的映射重用）；區外（客體區段）為無動作，記入偏離清單
   L.munmap = (addr, len) => {
+    sharedUnmap(w, addr);
     if (w.arena && addr >= w.arena.base && addr < w.arena.end) arenaCarve(addr, addr + Math.ceil(len / PG) * PG);
     return 0;
   };
