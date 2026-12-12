@@ -28,6 +28,10 @@ CDN（cdnjs.cloudflare.com／jsdelivr.net）現抓。每個子資料夾各自有
 | [`katex/`](katex/README.md) | AI回覆數學公式排版 | 0.16.11 |
 | [`jszip/`](jszip/README.md) | `.skill`檔匯入/匯出 | 3.10.1 |
 | [`three/`](three/README.md) | 3D 場景、簡報 3D 舞台（用到才載入） | r128 |
+| [`xterm/`](xterm/README.md) | 終端機介面（CDN 失敗時的後路） | 5.3.0 |
+| [`mermaid/`](mermaid/README.md) | UML／流程圖（CDN 失敗時的後路） | 10.9.1 |
+| [`mp4-muxer/`](mp4-muxer/README.md) | 3D 場景匯出 MP4（CDN 失敗時的後路） | 5.2.2 |
+| [`js-yaml/`](js-yaml/README.md) | YAML 解析（CDN 失敗時的後路） | 4.1.0 |
 
 ## 更新流程（維持單一commit）
 
