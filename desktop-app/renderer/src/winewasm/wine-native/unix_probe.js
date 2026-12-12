@@ -176,13 +176,16 @@ async function main() {
     wrappers++;
   }
   // unistd_32.h：核心建置時由 syscall_32.tbl 產生（scripts/syscalltbl.sh 的規則：abi 為 i386 或 common 的每行 → #define __NR_<name> <num>）
-  const tbl = fs.readFileSync(KERNEL_TREE + '/arch/x86/entry/syscalls/syscall_32.tbl', 'utf8');
+  // Linux 主機：linux-libc-dev 已提供 asm/unistd_32.h（KERNEL_ASM 內），不需 syscall_32.tbl；有 tbl 時仍走原規則
+  const tblPath = KERNEL_TREE + '/arch/x86/entry/syscalls/syscall_32.tbl';
+  const haveUnistd = files.sysroot && files.sysroot.kernel && files.sysroot.kernel.asm && files.sysroot.kernel.asm['unistd_32.h'];
+  const tbl = fs.existsSync(tblPath) || !haveUnistd ? fs.readFileSync(tblPath, 'utf8') : '';
   const nr = [];
   for (const line of tbl.split('\n')) {
     const m = line.match(/^(\d+)\s+(\S+)\s+(\S+)/);
     if (m && (m[2] === 'i386' || m[2] === 'common')) nr.push('#define __NR_' + m[3] + ' ' + m[1]);
   }
-  setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
+  if (nr.length) setPath(files, 'sysroot/kernel/asm/unistd_32.h', Buffer.from(nr.join('\n') + '\n'));
   patchLog.push({ file: 'sysroot/kernel/asm/unistd_32.h', why: '核心建置產物：由 arch/x86/entry/syscalls/syscall_32.tbl 產生（' + nr.length + ' 個 __NR_ 定義）' });
   patchLog.push({ file: 'sysroot/kernel/asm/*', why:'核心建置時產生的 asm/X.h 包裝（#include <asm-generic/X.h>）：原始碼樹未含產生結果，依 generic-y 規則產生 ' + wrappers + ' 個' });
   // ABI=1：受測側（clang wasm32）輸出 abi_layout_check.c 的 LLVM IR，供 abi_layout_test.js 與 PE 側比對（見 PLAN §17.4）

@@ -26,11 +26,11 @@ const { deriveSyscalls } = require('./nt_table.js');
 const HERE = __dirname;
 const REPO = path.resolve(HERE, '../../../../..');
 const BUNDLE = process.env.YOWASP_BUNDLE || path.join(REPO, 'ai-temp/clang-toolchain/yowasp-clang/x/package/gen/bundle.js');
-const WSL = 'Ubuntu-22.04';
-const WSL_WORK = '/home/user/wine-m0';
-const NTDLL_WSL = '/home/user/wine-mingw-cfg/dlls/ntdll/i386-windows/ntdll.dll';
-const WINE_NATIVE = '/home/user/wine-install/bin/wine';
-const WINE_ENV = 'WINEPREFIX=/home/user/.m0prefix WINEDEBUG=-all';
+const HE = require('./host_env.js');   // Windows 走 WSL、Linux 直接本機；路徑可用環境變數覆寫（見 host_env.js）
+const WSL_WORK = HE.WORK;
+const NTDLL_WSL = HE.BUILD + '/dlls/ntdll/i386-windows/ntdll.dll';
+const WINE_NATIVE = HE.INSTALL + '/bin/wine';
+const WINE_ENV = 'WINEPREFIX=' + HE.PREFIX + ' WINEDEBUG=-all';
 
 // 客體佈局（固定位址）
 const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
@@ -48,8 +48,8 @@ const ALLOC_BASE = 0x01400000;               // ntdll 之後的空閒區（NtAll
 const STDOUT_HANDLE = 0x1234;
 const STATUS_SUCCESS = 0, STATUS_INVALID_HANDLE = 0xC0000008;
 
-const toWsl = (p) => p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => '/mnt/' + d.toLowerCase());
-const wsl = (cmd) => execFileSync('wsl', ['-d', WSL, '--', 'bash', '-c', cmd], { stdio: 'pipe', maxBuffer: 64 << 20 });
+const toWsl = HE.toShellPath;
+const wsl = (cmd) => HE.sh(cmd);
 
 async function buildSkel() {
   const { runClang, runLLVM } = await import(pathToFileURL(BUNDLE).href);
@@ -394,7 +394,7 @@ async function main() {
   if (r.exitCode !== 0) throw new Error('結束碼不是 0');
   console.log('M1 ok: PE ntdll.dll + shared memory + table-driven syscalls; stdout and exit code match');
   if (process.argv.includes('--native')) {
-    const nat = execFileSync('wsl', ['-d', WSL, '--', 'bash', '-c', `${WINE_ENV} ${WINE_NATIVE} ${WSL_WORK}/m0.exe`], { maxBuffer: 1 << 20 }).toString('latin1');
+    const nat = HE.sh(`${WINE_ENV} ${WINE_NATIVE} ${WSL_WORK}/m0.exe`, { maxBuffer: 1 << 20 }).toString('latin1');
     console.log('native wine stdout: ' + JSON.stringify(nat));
     if (nat !== r.stdout) throw new Error('與原生 Wine 的輸出不同');
     console.log('native compare ok');

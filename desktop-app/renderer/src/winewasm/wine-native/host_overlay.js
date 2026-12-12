@@ -8,8 +8,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const WSL_INSTALL_TREE = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\wine-install\\lib\\wine\\i386-windows';
-const WSL_NLS_TREE = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\wine-install\\share\\wine\\nls';
+const HE = require('./host_env.js');
+const WSL_INSTALL_TREE = HE.nativeToHost(HE.INSTALL + '/lib/wine/i386-windows');   // Windows：WSL UNC；Linux：本機路徑
+const WSL_NLS_TREE = HE.nativeToHost(HE.INSTALL + '/share/wine/nls');
 
 class TreeProvider {
   constructor(root) { this.root = root; this.fds = new Map(); }

@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const DISTRO = 'Ubuntu-22.04';
+const HE = require('../host_env.js');
 const STATUS_NAMES = {   // 伺服端錯誤碼名稱 → 數值（wine 的 server 錯誤名）。未列出的名稱會保留字串，比對時視為不一致（要補表，不默默略過）。
   OBJECT_NAME_EXISTS: 0x40000000,
   OBJECT_NAME_NOT_FOUND: 0xc0000034,
@@ -73,10 +73,10 @@ function parseNativeLog(text, { tid = null } = {}) {
 function runNativeWine(wslExe, rawOut) {
   // wineserver 是常駐行程：server 的除錯輸出只在它「啟動時」的 WINEDEBUG 生效。先停掉舊的（-k 後 -w 等它結束），
   // 讓這次執行重新以 +server 啟動，否則 srv 行會消失（2026-12-12 實測）。
-  const W = '/home/user/wine-install/bin';
-  const cmd = `cd /home/user && ${W}/wineserver -k 2>/dev/null; ${W}/wineserver -w 2>/dev/null; ` +
+  const W = HE.INSTALL + '/bin';
+  const cmd = `cd ${HE.HELLO_DIR} && export WINEPREFIX=${HE.PREFIX} && ${W}/wineserver -k 2>/dev/null; ${W}/wineserver -w 2>/dev/null; ` +
     `WINEDEBUG=+relay,+server ${W}/wine ${wslExe} 2>&1; ${W}/wineserver -k 2>/dev/null; ${W}/wineserver -w 2>/dev/null`;
-  const raw = execFileSync('wsl', ['-d', DISTRO, '--', 'bash', '-lc', cmd], { maxBuffer: 1024 * 1024 * 1024 }).toString('utf8');
+  const raw = HE.sh(cmd, { login: true, maxBuffer: 1024 * 1024 * 1024 }).toString('utf8');
   if (rawOut) fs.writeFileSync(rawOut, raw);
   return raw;
 }
