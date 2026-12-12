@@ -17,7 +17,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
   NtQueryValueKey: 6, NtQueryInformationProcess: 5,
   NtQueryVirtualMemory: 6, NtFsControlFile: 10,
-  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtQuerySection: 5, NtOpenKeyEx: 4, NtQueryAttributesFile: 2, NtUnmapViewOfSection: 2, NtQuerySystemTime: 1, NtWriteFile: 9, NtTerminateProcess: 2, NtSetValueKey: 6, NtQuerySystemTime: 1, NtCreateFile: 11, NtAllocateVirtualMemory: 6,
+  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtQuerySection: 5, NtOpenKeyEx: 4, NtQueryAttributesFile: 2, NtUnmapViewOfSection: 2, NtWow64IsProcessorFeaturePresent: 1, NtQueryInformationThread: 5, NtGetNextThread: 6, NtQuerySystemTime: 1, NtWriteFile: 9, NtTerminateProcess: 2, NtSetValueKey: 6, NtQuerySystemTime: 1, NtCreateFile: 11, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { traceFromEnv } = require('./trace.js');
@@ -67,6 +67,7 @@ function buildExe() {
       `i686-w64-mingw32-dlltool -k -d '${toWsl(path.join(HERE, 'ntdll_imports.def'))}' -l libntdll_imp.a && ` +
       `i686-w64-mingw32-gcc -O1 -nostdlib -ffreestanding -Wl,-e,_start -o m0.exe '${toWsl(path.join(HERE, 'm0_console.c'))}' libntdll_imp.a && ` +
       `mkdir -p '${dir}' && cp m0.exe '${dir}/m0.exe' && cp ${NTDLL_WSL} '${dir}/ntdll.dll'`);
+  if (process.env.M1_EXE) fs.copyFileSync(process.env.M1_EXE, path.join(os.tmpdir(), 'm0', path.basename(process.env.M1_EXE)));   // M1_EXE：改跑別的 exe（例：hello.exe）；放進同一覆蓋層目錄
   return { exe: fs.readFileSync(path.join(os.tmpdir(), 'm0', 'm0.exe')), ntdll: fs.readFileSync(path.join(os.tmpdir(), 'm0', 'ntdll.dll')) };
 }
 
@@ -297,7 +298,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
     // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
-    unix.setMainArgv(['wine', '/work/m0.exe']);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
+    unix.setMainArgv(['wine', '/work/' + (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
     const startupInfoSize = unix.u.server_init_process() >>> 0;
     if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
   }
@@ -336,7 +337,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // 前綴已啟動狀態：原生 wineboot 事先建立的 NLS 區段（不記入軌跡；見 unix_probe.js 的 wasm_prepare_nls）。type：9＝sortkeys、10＝casemap、11＝codepage、12＝normalize（NLS_SECTION_*）
     if (REAL && unix.u.wasm_prepare_nls) {
       if (tsink) tsink.muted = true;
-      for (const [t, i] of [[10, 0], [11, 1252], [11, 437], [9, 0], [12, 1]]) { const st = unix.u.wasm_prepare_nls(t, i) >>> 0; if (st) throw new Error('wasm_prepare_nls(' + t + ',' + i + ') 失敗 0x' + st.toString(16)); }
+      for (const [t, i] of [[10, 0], [11, 1252], [11, 437], [11, 20127], [9, 0], [12, 1]]) { const st = unix.u.wasm_prepare_nls(t, i) >>> 0; if (st) throw new Error('wasm_prepare_nls(' + t + ',' + i + ') 失敗 0x' + st.toString(16)); }
       if (tsink) tsink.muted = false;
     }
     if (REAL) {
@@ -460,6 +461,7 @@ async function main() {
   const { exe, ntdll } = buildExe();
   const r = await runEmulator(skelBytes, exe, ntdll);
   console.log('emulator stdout: ' + JSON.stringify(r.stdout) + ' exit ' + r.exitCode + ' (derived ' + Object.keys(r.syscalls).length + ' Nt stubs)');
+  if (process.env.M1_EXE) { console.log('M1_EXE 結束碼 ' + r.exitCode + '（不做 M0 輸出檢查）'); return; }
   const expected = 'M0: hello from PE ntdll via the wasm unix side\n';
   if (r.stdout !== expected) throw new Error('輸出不符，期望 ' + JSON.stringify(expected));
   if (r.exitCode !== 0) throw new Error('結束碼不是 0');
