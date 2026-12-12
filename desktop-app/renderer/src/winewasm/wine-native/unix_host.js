@@ -212,6 +212,10 @@ class UnixHost {
       };
       sort(0, n);
     };
+    L.KeUserModeCallback = (id, args, len, pRet, pRetLen) => { if (!c.keUserCallback) throw new Error('KeUserModeCallback：宿主沒有接線'); return c.keUserCallback(id, args, len, pRet, pRetLen) | 0; };
+    // wasmdrv.c 的宿主介面：視窗表面 flush（BGRA 像素）→ 畫布；螢幕大小
+    L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => { if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) }); };
+    L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };
     c.extraLibc = L;
   }
 

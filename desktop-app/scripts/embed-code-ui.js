@@ -91,7 +91,7 @@ embedPyBridge();
 function embedPyExamples() {
     const dir = resolveSrc(root, 'renderer/src/examples');
     const out = {};
-    (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== 'out' && n !== '__pycache__' && r !== 'cpp/tools') walk(p, r); } else if (/\.mid$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll|c|cpp|h)$/.test(n) || n === 'README.md' || (n === 'Makefile' && r.startsWith('cpp/'))) && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
+    (function walk(d, rel) { for (const n of fs.readdirSync(d).sort()) { const p = path.join(d, n), r = rel ? rel + '/' + n : n; if (fs.statSync(p).isDirectory()) { if (n !== 'out' && n !== '__pycache__' && r !== 'cpp/tools') walk(p, r); } else if (/\.(mid|exe)$/.test(n) && !n.startsWith('_')) out[r + '.b64'] = fs.readFileSync(p).toString('base64'); else if ((/\.(py|js|ll|c|cpp|h)$/.test(n) || n === 'README.md' || (n === 'Makefile' && r.startsWith('cpp/'))) && !n.startsWith('_') && !/\.test\.js$/.test(n)) out[r] = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } })(dir, '');
     // 32 位元 Linux 的小程式：直接用執行器測試的那一份（不另外複製二進位檔）
     const wineDir = resolveSrc(root, 'renderer/src/winewasm/samples');
     for (const n of fs.readdirSync(wineDir).sort()) {

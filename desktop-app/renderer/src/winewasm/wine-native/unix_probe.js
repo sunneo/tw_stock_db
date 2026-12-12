@@ -42,6 +42,8 @@ const PATCHES = [
   // 伺服端自己建桌面視窗需要本行程已登記桌面視窗類別（#32769）。原生由 explorer 行程登記；這裡在 get_desktop_window 前先登記（register_desktop_class 改成只做一次）
   { match: 'win32u/class.c', from: 'void register_desktop_class(void)\n{\n', to: 'void register_desktop_class(void)\n{\n    static BOOL done;\n    if (done) return;\n    done = TRUE;\n', why: 'wasm：get_desktop_window 提早登記桌面類別，init_user 之後不再重複登記' },
   // win32u：第一次用到桌面時原生會另外啟動 explorer.exe /desktop（NtCreateUserProcess）。wasm 沒有行程，改成請伺服端自己建桌面視窗（與「服務視窗站」相同的路徑：force＝1）
+  // win32u：使用者驅動改用 wasmdrv.c（記憶體 DIB 視窗表面＋宿主畫布），不經登錄值 GraphicsDriver／NtUserLoadDriver 回呼
+  { match: 'win32u/driver.c', from: 'static BOOL load_desktop_driver( HWND hwnd )\n{\n', to: 'extern BOOL wasmdrv_init(void);\nstatic BOOL load_desktop_driver( HWND hwnd )\n{\n    if (wasmdrv_init()) return TRUE;\n', why: 'wasm 使用者驅動' },
   { match: 'win32u/winstation.c', from: '    else\n        is_service = FALSE;\n\n    SERVER_START_REQ( get_desktop_window )', to: '    else\n        is_service = TRUE;   /* wasm：不啟動 explorer.exe，由伺服端建桌面視窗 */\n\n    SERVER_START_REQ( get_desktop_window )', why: 'wasm 沒有行程可啟動 explorer.exe；force＝1 讓伺服端自己建立桌面視窗' },
   // 內建 PE dll 的 Unix 側（unixlib）：wasm 沒有 dlopen。靜態連進來的 win32u 直接提供它的 __wine_unix_call_funcs（unix_path 以 win32u.so 結尾者）
   { match: 'wine/unix/virtual.c', from: '        if (builtin->unix_path && !builtin->unix_handle)\n        {\n            builtin->unix_handle = dlopen( builtin->unix_path, RTLD_NOW );',
@@ -242,6 +244,7 @@ async function main() {
   stageAbs(files, WINE + '/dlls/ntdll/unix', 'wine/unix', /\.(h|c)$/);
   stageAbs(files, WINE + '/server', 'wine/server', /\.(h|c)$/);     // in-process wineserver 的來源（B3）
   stageAbs(files, WINE + '/dlls/win32u', 'wine/win32u', /\.(h|c|inc)$/);   // win32u 的 Unix 側（GUI；SRC_SUB=win32u 編成 w32u_*.o，連進 unix_min.wasm）
+  setPath(files, 'wine/win32u/wasmdrv.c', fs.readFileSync(path.join(__dirname, 'wasmdrv.c')));   // wasm 使用者驅動（視窗表面→@gui 畫布）
   stageAbs(files, WINE + '/dlls/ntdll', 'wine/ntdll', /\.h$/);
   stageAbs(files, BUILD_INC, 'wine/build/include', /\.(h|rh)$/);      // WSL 建置目錄的 include（含 config.h）：與原生建置相同的來源
   stageAbs(files, GLIBC_INC, 'sysroot/glibc', /\.h$/);

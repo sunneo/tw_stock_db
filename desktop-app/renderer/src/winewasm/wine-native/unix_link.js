@@ -36,7 +36,7 @@ async function main() {
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',
     '--export=data_dir',
-    '--export=pLdrInitializeThunk', '--export=pRtlUserThreadStart',   // load_ntdll_functions 的結果（PE ntdll 的位址）：宿主據此啟動執行緒（signal_i386.c call_init_thunk）
+    '--export=pLdrInitializeThunk', '--export=pRtlUserThreadStart', '--export=pKiUserCallbackDispatcher',   // load_ntdll_functions 的結果（PE ntdll 的位址）：宿主據此啟動執行緒（signal_i386.c call_init_thunk）
     '--export=peb',   // env.c：PEB 指標（原生由 virtual_alloc_first_teb 設定；宿主以 UnixHost.setPeb 代為設定）
     '--export-table', '--export=KeServiceDescriptorTable', '--export=__wine_unix_call_funcs',   // win32u 的 Unix 側（連進本模組；virtual.c 補丁取用，保證不被 gc）
     '--export=main_argc', '--export=main_argv',   // env.c：__wine_main 設定的命令列（argv[1]＝要執行的 exe）；宿主代為設定（unix_host.js setMainArgv）   // data_dir（loader.c）：NLS 等資料檔的根（DATADIR/wine）；宿主設為 /usr/share/wine（覆蓋層掛載點）

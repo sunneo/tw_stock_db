@@ -118,6 +118,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
+  let cbActive = null;          // 進行中的 KeUserModeCallback（巢狀執行 PE 側的 KiUserCallbackDispatcher）
   let startThread = null;       // signal_start_thread 的參數（entry、peb、suspend、teb）：Unix 側完成行程初始化後要啟動的執行緒
   const HANDLERS = {
     // Unix 側（unix_min.wasm）實作的系統呼叫：客體指標與 Unix 側共用線性記憶體，直接以原參數呼叫同名函式。
@@ -150,6 +151,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // NtFreeVirtualMemory(ProcessHandle, BaseAddress*, RegionSize*, FreeType)：暫不回收（配置器只往上長），只回報成功（見 PLAN §12）
     NtFreeVirtualMemory: () => ({ status: STATUS_SUCCESS }),
     // NtContinue(CONTEXT*, TestAlert)：把 CONTEXT 裝回暫存器並跳到 Eip（i386 CONTEXT 偏移：Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）
+    // NtCallbackReturn(ret_ptr, ret_len, status)：結束巢狀的 KiUserCallbackDispatcher（見 unix.keUserCallback）
+    NtCallbackReturn: (arg) => {
+      if (!cbActive) return { status: 0xC0000258 };   // STATUS_NO_CALLBACK_ACTIVE
+      cbActive.ret = { ptr: arg(0), len: arg(1), status: arg(2) >>> 0 };
+      return { halt: true };
+    },
     NtContinue: (arg) => {
       const C = arg(0), dv = cpu.dv;
       // 原生 NtContinue(ctx, TRUE) 先 NtTestAlert（server.c：select flags=3 timeout=0，檢查待處理的 APC）；之後的暫存器還原是組合語言，由這裡代替
@@ -325,6 +332,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
+    // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
+    // 組 callback_stack_layout（[eip][id][args][len][..][esp][args_data]），以 KiUserCallbackDispatcher 巢狀執行到 NtCallbackReturn 為止，
+    // 之後還原暫存器、回報 ret_ptr／ret_len／status。
+    unix.ctx.keUserCallback = (id, args, len, pRetPtr, pRetLen) => {
+      const dv = cpu.dv, S = cpu.S, saved = Int32Array.from(S.subarray(0, 16));
+      const pDisp = dv.getUint32(unix.u.pKiUserCallbackDispatcher.value, true);
+      if (!pDisp) return 0xC0000002;
+      const esp0 = S[4] >>> 0, esp = ((esp0 - (0x1c + len)) & ~3) >>> 0;
+      dv.setUint32(esp, X.HALT, true); dv.setUint32(esp + 4, id, true); dv.setUint32(esp + 8, esp + 0x1c, true); dv.setUint32(esp + 12, len, true);
+      dv.setUint32(esp + 0x18, esp0, true);
+      new Uint8Array(memory.buffer).copyWithin(esp + 0x1c, args, args + len);
+      const prev = cbActive; cbActive = { ret: null }; const cur = cbActive;
+      S[4] = esp;
+      let r;
+      try { r = cpu.runSlice(pDisp, 0x3fffffff); } finally { cbActive = prev; S.set(saved, 0); }
+      if (r.reason !== 'halt' || !cur.ret) throw new Error('KeUserModeCallback(' + id + ') 沒有以 NtCallbackReturn 結束：' + r.reason + ' eip 0x' + (r.eip >>> 0).toString(16));
+      dv.setUint32(pRetPtr, cur.ret.ptr, true); dv.setUint32(pRetLen, cur.ret.len, true);
+      return cur.ret.status;
+    };
     if (opts.cwd) unix.ctx.vcwd = opts.cwd;   // 行程的目前資料夾（終端機的 cwd）；之後 getcwd／相對路徑以它為準
     unix.onFdData = (fd, bytes) => { if (fd === 1 && opts.onStdout) opts.onStdout(bytes); else if (fd === 2 && opts.onStderr) opts.onStderr(bytes); };
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
