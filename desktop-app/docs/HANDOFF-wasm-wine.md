@@ -96,6 +96,42 @@ NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe`
   4. 結束碼：原生為 **0**（見 §2.2 修正），以原生為準。
 - 回歸（`3fd367f8a` 提交前）：`m0_run.js` plain／`--native`、`M1_INIT=1 m0_run.js --native`、`x86_subset_test.js`、`linux_abi_m4_test.js`、`abi_layout_test.js`（62/62）皆 exit 0。`wsrv_hello.js` 未重跑（§3 既有失敗）。
 
+### 2.4 2026-12-12 worker 進度：差分除錯器 L0 貫通（§8 第 00 項）
+
+**已完成（每項都有執行證據）**
+- **原生參考軌跡**：`renderer/src/winewasm/wine-native/tools/capture_native.js`。在 WSL 執行 `wine <exe>`（`WINEDEBUG=+relay,+server`），先 `wineserver -k`＋`-w`（常駐 wineserver 的 server 除錯輸出只在它啟動時生效，不重啟會讓 srv 行消失），只取主執行緒（第一個 `Call ntdll.Nt*` 所在執行緒），輸出 JSONL。
+  - m0.exe：2453 事件（nt+ 423、srv 1240）。黃金檔 `tools/golden/m0.native.jsonl`（前 400 事件，約 20KB）。
+  - hello.exe：2429 事件。黃金檔 `tools/golden/hello.native.jsonl`（前 400 事件，與 m0 的前 400 相同，因為啟動段相同）。
+- **我們這端軌跡**：`TRACE_OUT=路徑` 時，`m0_run.js` 寫入 `nt+`（進入，12 個參數）與 `nt-`（返回；不返回的 NtTerminateProcess／NtContinue 為 `null`），`unix_host.js` 的 dispatch 寫入 `srv`（wineserver 請求完成）。格式見 `trace.js` 檔頭。
+- **對齊比對器**：`tools/align.js <native.jsonl> <ours.jsonl> [--context N]`。退出碼 0＝全部相符，1＝分歧（報告分歧層、雙方事件、前 N 個共同事件）。規則：層與名稱必須相同；參數只比「原生參數個數內、兩邊皆為純量（< 0x10000 或 0xffffffff）」者，指標不比但會計數；status 兩邊非 null 時必須相同。
+- **修補 API**（`DBG_SCRIPT` 的 `onBreak(dbg, info)` 內）：
+  - 既有：`dbg.regs()`、`dbg.setReg(name, v)`（eip／fsBase 也可）、`dbg.read32(a)`、`dbg.readMem(a, n)`、`dbg.writeMem(a, bytes)`、`dbg.setBreak(a)`、回傳 `'continue'` 續跑。
+  - 新增：`dbg.ctx.patchFile(絕對路徑, bytes)`：覆寫覆蓋層檔案（例 `/usr/share/wine/nls/locale.nls`、`/wineprefix/drive_c/windows/system32/x.dll`），之後開檔讀到修補內容，宿主檔不動。`dbg.ctx.unix`（UnixHost，只有 M1_INIT）、`dbg.ctx.trace`（TraceSink 或 null）。
+  - 驗證：`tools/patch_nls_script.js`，入口斷點改 `locale.nls`。同內容 → 通過；截成 100 位元組 → NLS 映射失敗並回報系統呼叫軌跡（證明修補確實被讀到）。翻轉第 0 位元組 → 仍通過（ntdll 不讀它，不作為證據）。
+  - **未做**：登錄值修補（需送 wineserver `set_key_value` 請求，尚未實作）；記憶體與暫存器修補已可用但未在對齊流程中驗證。
+
+**用法（在 `renderer/src/winewasm/wine-native` 目錄）**
+```powershell
+$env:MSYS_NO_PATHCONV = "1"   # 只在從 Git Bash 呼叫 wsl 時需要
+node tools\capture_native.js /home/user/wine-m0/m0.exe $env:TEMP\native_m0.jsonl --raw $env:TEMP\native_m0.raw.log
+$env:TRACE_OUT = "$env:TEMP\ours_m0.jsonl"; $env:M1_INIT = "1"; node m0_run.js; Remove-Item Env:TRACE_OUT; Remove-Item Env:M1_INIT
+node tools\align.js $env:TEMP\native_m0.jsonl $env:TEMP\ours_m0.jsonl
+```
+黃金檔版（不跑原生）：`node tools\align.js tools\golden\m0.native.jsonl $env:TEMP\ours_m0.jsonl`（黃金檔只有前 400 事件，比到第 400 個即視為「前 400 相符」）。
+
+**第一個分歧（m0.exe，M1_INIT；事件 #1，層＝unix 側進程初始化）**
+- 原生在**第一個 PE 側 Nt 呼叫之前**，unix 側已發出一串 wineserver 請求（約 1240 個中的前段）：`init_first_thread` → `open_mapping`（`__wine_user_shared_data`）→ `get_handle_fd` → `close_handle` → `get_token_sid` → `create_key`（`Software\Wine`）→ `get_key_value` … → `get_startup_info` → `create_file`／`create_mapping`／`get_mapping_info`／`map_image_view`（ntdll 映像經伺服端映射）→ `open_key`（`Session Manager\Environment`）…
+- 我們的 M1_INIT 只做 `server_init_process`（`init_first_thread`），然後直接進 PE 的 `NtAllocateVirtualMemory`。
+- 結論：缺的是 unix 側 `init_process`（`dlls/ntdll/unix/loader.c`）的整段初始化，不是單一系統呼叫的錯。**不要對單一 Nt 寫特例**；要照原始碼順序補齊，每補一段就重跑 `align.js`，前移分歧位置。
+- 比對器的已知侷限：`STATUS_NAMES` 只列 4 個伺服端錯誤名（OBJECT_NAME_EXISTS、OBJECT_NAME_NOT_FOUND、NO_MORE_ENTRIES、SUCCESS）。遇到未列名稱，比對會以 `name:…` 字串分歧報出（要補表，不默默略過）。
+
+**下一步（具體）**
+1. 讀 WSL 原始碼 `/home/user/wine-full/wine-10.0/dlls/ntdll/unix/loader.c` 的 `init_process`（含 `init_environment`、`load_ntdll`、`server_init_process` 之後的順序），列出與原生 golden 前 40 事件的對應表。
+2. 在 `unix_host.js`／`m0_run.js` 的 M1_INIT 路徑依序補上（能用既有 unix 函式就直接呼叫，不自造）；每補一段跑 `align.js`，記錄新的分歧位置。
+3. 分歧前移到 PE 側 Nt 之後後，再比 `NtQueryInformationProcess`、`NtAllocateVirtualMemory` 等的參數與 status。
+
+**回歸（本次 commit 前實測）**：`m0_run.js` plain、`--native`、`M1_INIT=1 m0_run.js --native`：皆 exit 0（`M1 ok`、`native compare ok`）；`x86_subset_test.js` 76 通過；`linux_abi_m4_test.js` 18 通過；`abi_layout_test.js` 62/62。`wsrv_hello.js` 仍沿用 §3 既有失敗，未重跑。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
@@ -193,7 +229,7 @@ NLS 映射已通過（`NtInitializeNlsFiles` → 0），卡點前移到 `m0.exe`
 
 ## 8. 待辦順序（依序）
 
-00. **（最優先，見 §7 2026-12-12 原話）差分除錯器**：L0 先貫通——(1) 原生參考 JSONL 軌跡（`tools/`，gdb/winedbg/WINEDEBUG/strace）→ (2) 我們這端同格式軌跡（Nt 入口、unix_call、伺服端請求、檔案開啟）→ (3) 對齊比對器（第一個分歧，分層報告）→ (4) 斷點處即時修補 API（覆蓋層檔案、登錄值、記憶體、暫存器、eip；`DBG_SCRIPT` 與互動）→ (5) 用它推進 hello.exe 至輸出與原生一致。現有基礎：`guest_debug.js`（`GuestDebugger`：斷點、讀寫暫存器／記憶體、改 eip、watch 逐指令報寫入者）、`m0_run.js` 的 `DBG=1`（見 §2.3）。
+00. **（最優先，見 §7 2026-12-12 原話）差分除錯器**（**L0 已貫通，見 §2.4**：原生軌跡、我們軌跡、對齊比對器、覆蓋層修補 API 皆已驗證；第一個分歧＝unix 側 init_process 缺段，下一步照 §2.4 補齊）：L0 先貫通——(1) 原生參考 JSONL 軌跡（`tools/`，gdb/winedbg/WINEDEBUG/strace）→ (2) 我們這端同格式軌跡（Nt 入口、unix_call、伺服端請求、檔案開啟）→ (3) 對齊比對器（第一個分歧，分層報告）→ (4) 斷點處即時修補 API（覆蓋層檔案、登錄值、記憶體、暫存器、eip；`DBG_SCRIPT` 與互動）→ (5) 用它推進 hello.exe 至輸出與原生一致。現有基礎：`guest_debug.js`（`GuestDebugger`：斷點、讀寫暫存器／記憶體、改 eip、watch 逐指令報寫入者）、`m0_run.js` 的 `DBG=1`（見 §2.3）。
 
 0. 查明 `wsrv_hello.js` 的 `init_registry` 失敗原因（§3），回歸恢復全綠。
 1. M2 阻塞（§2）：`preload_reserve`／完整 `virtual_init` 決策 → `NtMapViewOfSection` 基址正確 → NLS 映射通過。

@@ -33,12 +33,27 @@ class TreeProvider {
 }
 
 class Overlay {
-  constructor(provider, mount) { this.provider = provider; this.mount = mount; this.manifest = {}; }
-  stat(rel) { return this.provider.stat(rel); }
+  constructor(provider, mount) { this.provider = provider; this.mount = mount; this.manifest = {}; this.patches = new Map(); }
+  // 差分除錯器的修補 API：以記憶體內容覆寫某個檔案（rel 為覆蓋層內的相對路徑）。之後開檔讀到的是修補內容；不改宿主檔案。
+  patch(rel, bytes) { this.patches.set(rel, Buffer.from(bytes)); delete this.manifest[rel]; return this; }
+  unpatch(rel) { this.patches.delete(rel); delete this.manifest[rel]; return this; }
+  stat(rel) {
+    if (this.patches.has(rel)) return { size: this.patches.get(rel).length, isDirectory: false };
+    return this.provider.stat(rel);
+  }
   list(rel) { return this.provider.list(rel); }
-  read(rel, off, len) { this._record(rel); return this.provider.read(rel, off, len); }
+  read(rel, off, len) {
+    this._record(rel);
+    if (this.patches.has(rel)) { const b = this.patches.get(rel); return b.subarray(off, Math.min(off + len, b.length)); }
+    return this.provider.read(rel, off, len);
+  }
   _record(rel) {
     if (this.manifest[rel]) return;
+    if (this.patches.has(rel)) {
+      const b = this.patches.get(rel);
+      this.manifest[rel] = { size: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex'), patched: true };
+      return;
+    }
     const st = this.provider.stat(rel);
     if (!st || st.isDirectory) return;
     const h = crypto.createHash('sha256');

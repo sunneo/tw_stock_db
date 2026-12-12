@@ -21,7 +21,8 @@ class UnixHost {
   // arena：Unix 側匿名／檔案映射的配置區，預設 0x01400000..0x01FD0000（與 unix_probe.js 的自由範圍一致）。
   // 上限必須低於 x86_subset 的 cacheBase（頁權限表、狀態區、快取區在記憶體頂端；曾因上限取 MEM_BYTES 而把頁權限表清零）。
   // 客體映像、堆疊、TEB 等皆在區外；堆積上限也設在區前，兩者不得重疊（原先 malloc 堆積長進客體堆疊，NLS 映射被配到 0x260000）。
-  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [], arena = { base: 0x01400000, end: 0x01FD0000 } }) {
+  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [], arena = { base: 0x01400000, end: 0x01FD0000 }, trace = null }) {
+    this.trace = trace;   // 差分除錯器：TraceSink（trace.js），記錄 wineserver 請求完成事件（layer 'srv'）；null 則不記錄
     this.overlays = overlays;   // 宿主檔案覆蓋層（host_overlay.js）：兩個 Wsrv 實例共用
     this.memory = memory;
     this.arena = arena;
@@ -89,6 +90,7 @@ class UnixHost {
         ' start=0x' + hv.getBigUint64(40, true).toString(16) + ' hdr_len=' + header.length);
     }
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
     if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error

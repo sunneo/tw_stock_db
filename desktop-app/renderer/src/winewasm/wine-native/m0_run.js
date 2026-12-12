@@ -20,6 +20,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
+const { traceFromEnv } = require('./trace.js');
 const { deriveSyscalls } = require('./nt_table.js');
 
 const HERE = __dirname;
@@ -100,6 +101,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   });
 
   let cpu = null, sys = null;
+  let dbgOverlays = [];          // 差分除錯器：M1_INIT 的覆蓋層（修補 API 用）
+  const tsink = traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
@@ -191,7 +194,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const h = name && HANDLERS[name];
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
     trace.push(name + ' <- 0x' + caller.toString(16));
+    if (tsink) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });
     const r = h(arg);
+    // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
+    if (tsink) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
     if (r.jump !== undefined) return r.jump;   // NtContinue：暫存器已由處理器裝好，跳到 CONTEXT.Eip
     c.S[0] = r.status | 0;
@@ -260,7 +266,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   let entry = exe.entry;
   if (process.env.M1_INIT) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
-    unix = await new UnixHost({ memory, teb: TEB, overlays: [makeSystem32Overlay(), makeNlsOverlay()] }).init().then((u) => u.loadUnix());
+    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay()];
+    unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     const st = unix.u.server_init_process() >>> 0;
     if (st !== 0) throw new Error('server_init_process 失敗：0x' + st.toString(16));
   }
@@ -314,6 +321,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const { GuestDebugger } = require('./guest_debug.js');
     const hx = (v) => '0x' + (v >>> 0).toString(16);
     const dbg = new GuestDebugger(cpu, { halt: X.HALT });
+    // 修補 API（DBG_SCRIPT 的 onBreak(dbg, info) 內可用；見 renderer/src/winewasm/wine-native/guest_debug.js 檔頭）：
+    //   dbg.ctx.unix          UnixHost（M1_INIT 才有，否則 null）
+    //   dbg.ctx.trace         TraceSink（TRACE_OUT 才有，否則 null）
+    //   dbg.ctx.patchFile(絕對路徑, bytes)  覆寫覆蓋層檔案（例：/wineprefix/drive_c/windows/system32/x.dll）；開檔時讀到修補內容，宿主檔案不變
+    dbg.ctx = {
+      unix,
+      trace: tsink,
+      patchFile(absPath, bytes) {
+        const hit = dbgOverlays.find((o) => absPath.startsWith(o.mount.replace(/\/$/, '') + '/'));
+        if (!hit) throw new Error('patchFile：沒有覆蓋層掛載在 ' + absPath + ' 之下');
+        hit.patch(absPath.slice(hit.mount.replace(/\/$/, '').length + 1), bytes);
+        return hit;
+      },
+    };
     for (const a of (process.env.DBG_BP || '').split(',').filter(Boolean)) dbg.setBreak(parseInt(a, 16));
     for (const spec of (process.env.DBG_WATCH || '').split(',').filter(Boolean)) {
       const [a, l, lab] = spec.split(':');
@@ -325,6 +346,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       console.log(d.dump());
       return script && typeof script.onBreak === 'function' ? script.onBreak(d, info) : undefined;
     };
+    console.log('DBG start entry=' + hx(entryAddr));
     const r = dbg.run(entryAddr, { onBreak });
     for (const ev of dbg.events) {
       console.log('DBG write ' + ev.label + ' @' + hx(ev.addr) + ' 由 eip ' + hx(ev.eip) + ' 寫入（step ' + ev.step + '）old=' +
