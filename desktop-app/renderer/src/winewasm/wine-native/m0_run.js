@@ -17,7 +17,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
   NtQueryValueKey: 6, NtQueryInformationProcess: 5,
   NtQueryVirtualMemory: 6, NtFsControlFile: 10,
-  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtAllocateVirtualMemory: 6,
+  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtQuerySection: 5, NtOpenKeyEx: 4, NtQueryAttributesFile: 2, NtUnmapViewOfSection: 2, NtQuerySystemTime: 1, NtWriteFile: 9, NtTerminateProcess: 2, NtSetValueKey: 6, NtQuerySystemTime: 1, NtCreateFile: 11, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { traceFromEnv } = require('./trace.js');
@@ -111,6 +111,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
+  let startThread = null;       // signal_start_thread 的參數（entry、peb、suspend、teb）：Unix 側完成行程初始化後要啟動的執行緒
   const HANDLERS = {
     // Unix 側（unix_min.wasm）實作的系統呼叫：客體指標與 Unix 側共用線性記憶體，直接以原參數呼叫同名函式。
     // 名稱與參數個數見 UNIX_SYSCALLS（須與 unix_link.js 的入口清單一致）。
@@ -144,6 +145,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // NtContinue(CONTEXT*, TestAlert)：把 CONTEXT 裝回暫存器並跳到 Eip（i386 CONTEXT 偏移：Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）
     NtContinue: (arg) => {
       const C = arg(0), dv = cpu.dv;
+      // 原生 NtContinue(ctx, TRUE) 先 NtTestAlert（server.c：select flags=3 timeout=0，檢查待處理的 APC）；之後的暫存器還原是組合語言，由這裡代替
+      if (unix && arg(1) && unix.u.NtTestAlert) { const st = unix.u.NtTestAlert() >>> 0; if (st !== 0 && st !== 0x102) throw new Error('NtTestAlert 0x' + st.toString(16) + '：待處理 APC 尚未支援'); }
       cpu.S[7] = dv.getUint32(C + 0x9c, true); cpu.S[6] = dv.getUint32(C + 0xa0, true);
       cpu.S[3] = dv.getUint32(C + 0xa4, true); cpu.S[2] = dv.getUint32(C + 0xa8, true);
       cpu.S[1] = dv.getUint32(C + 0xac, true); cpu.S[0] = dv.getUint32(C + 0xb0, true);
@@ -160,7 +163,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
       const args = [];
       for (let i = 0; i < argc; i++) args.push(arg(i));
-      const st = unix.u[name](...args) >>> 0;
+      let st;
+      try { st = unix.u[name](...args) >>> 0; }
+      catch (e) {   // NtTerminateProcess：unix 側在伺服端 terminate_process 之後呼叫 exit(code)（libc 墊片以例外表示）：行程結束
+        const m = /^exit\((\d+)\)$/.exec(String(e && e.message));
+        if (!m) throw e;
+        exitCode = +m[1] >>> 0;
+        return { halt: true };
+      }
       if (process.env.UNIX_TRACE && (name === 'NtOpenFile' || name === 'NtOpenKey')) { const oa = args[2] >>> 0; const np = memory.buffer.byteLength ? new DataView(memory.buffer).getUint32(oa + 8, true) : 0; const nl = new DataView(memory.buffer).getUint16(np, true); const nb = new DataView(memory.buffer).getUint32(np + 4, true); console.log('UNIXNAME', name, Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le')); }
       if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));
       return { status: st };
@@ -197,10 +207,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const h = name && HANDLERS[name];
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
     trace.push(name + ' <- 0x' + caller.toString(16));
-    if (tsink) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });
+    // 原生 relay 只記經匯入表的呼叫；ntdll 內部直接呼叫的 Nt*（呼叫者在 ntdll 映像內）不會出現，我們這端比照
+    const traced = !(REAL && caller >= ntdllRange[0] && caller < ntdllRange[1]);
+    if (tsink && traced) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });
     const r = h(arg);
     // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
-    if (tsink) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
+    if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
     if (r.jump !== undefined) return r.jump;   // NtContinue：暫存器已由處理器裝好，跳到 CONTEXT.Eip
     c.S[0] = r.status | 0;
@@ -208,16 +220,23 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   };
 
   cpu = new X.X86Cpu({ memory, memBytes: MEM_BYTES, onInt });
-  const ntdll = loadImage(cpu, ntdllBuf, NTDLL_BASE, {});
-  const exe = loadImage(cpu, exeBuf, EXE_IMAGE_BASE, { 'ntdll.dll': ntdll });
-
+  // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
+  // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
+  const REAL = !!process.env.M1_INIT && process.env.REAL_EXE !== '0';
+  let ntdll = REAL ? null : loadImage(cpu, ntdllBuf, NTDLL_BASE, {});
+  const exe = REAL ? { entry: 0 } : loadImage(cpu, exeBuf, EXE_IMAGE_BASE, { 'ntdll.dll': ntdll });
+  let ntdllRange = [0, 0];   // PE ntdll 的位址範圍：nt+ 只記錄來自範圍外的呼叫（原生 relay 只記經匯入表的呼叫，ntdll 內部直接呼叫的 Nt* 不會出現）
+  const setupNtdll = (nd) => {
+  ntdll = nd; ntdllRange = [nd.base, nd.base + nd.sizeOfImage];
   sys = deriveSyscalls(cpu, ntdll);
   // 0x88 的存根是 call *%fs:0xc0（WOW32Reserved），不符合 deriveSyscalls 的 mov/call 形式：依 ntsyscalls.h 補上名稱
   if (!sys.byNum.has(0x88)) { sys.byNum.set(0x88, 'NtQueryInformationProcess'); }
   cpu.dv.setUint32(sys.slot, TRAP, true);
   new Uint8Array(cpu.buf, TRAP, 3).set([0xcd, 0x2e, 0xc3]);
   new Uint8Array(cpu.buf, UCALL, 5).set([0xcd, 0x2f, 0xc2, 0x10, 0x00]);   // int 0x2f; ret 16
-  cpu.dv.setUint32(NTDLL_BASE + coffRva(ntdllBuf, '___wine_unix_call_dispatcher'), UCALL, true);   // Unix 側初始化時設定的分派器指標（unix/loader.c）
+  cpu.dv.setUint32(nd.base + coffRva(ntdllBuf, '___wine_unix_call_dispatcher'), UCALL, true);   // Unix 側初始化時設定的分派器指標（unix/loader.c）
+  };   // setupNtdll
+  if (!REAL) setupNtdll(ntdll);
 
   // TEB／PEB／RTL_USER_PROCESS_PARAMETERS（只放已用到的欄位）
   cpu.dv.setUint32(TEB + 0x04, STACK_TOP, true);     // StackBase
@@ -231,6 +250,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   cpu.dv.setUint32(TEB + 0x1a8, TEB + 0x184, true);
   cpu.dv.setUint32(TEB + 0x188, TEB + 0x188, true);   // FrameListCache.Flink
   cpu.dv.setUint32(TEB + 0x18c, TEB + 0x188, true);   // FrameListCache.Blink
+  if (!REAL) {   // REAL：PEB->ProcessParameters 由 Unix 側 build_initial_params 建立（原生相同），不手造
   cpu.dv.setUint32(PEB + 0x10, PARAMS, true);
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
   // RTL_USER_PROCESS_PARAMETERS（i386）：MaximumLength／Length／Flags，以及 UNICODE_STRING 欄位（寬字串放在 PARAMS+0x200 起）
@@ -264,6 +284,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     new Uint8Array(cpu.dv.buffer).set(envBytes, PARAMS + 0x600);
     dv.setUint32(PARAMS + 0x48, PARAMS + 0x600, true);      // Environment
   }
+  }   // !REAL
   cpu.S[20] = TEB;   // FS 基底（SLOT_FSBASE）
 
   let entry = exe.entry;
@@ -271,7 +292,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
     // 主程式檔案（exe）的覆蓋層：宿主目錄（buildExe 放 m0.exe 之處）掛在虛擬路徑 /work，供 load_main_exe 以 argv[1]＝/work/<exe> 載入
     const { Overlay, TreeProvider } = require('./host_overlay.js');
-    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work')];
+    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
+      new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
     // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
@@ -288,7 +310,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const pageUp = (n) => (n + 0xfff) & ~0xfff;
     const peSizeOf = (buf) => buf.readUInt32LE(buf.readUInt32LE(0x3c) + 0x50);   // OptionalHeader.SizeOfImage
     const regions = [
-      [NTDLL_BASE, pageUp(peSizeOf(ntdllBuf))], ...(process.env.REAL_EXE !== '0' ? [] : [[EXE_IMAGE_BASE, pageUp(peSizeOf(exeBuf))]]),   // 預設（REAL_EXE≠0）：exe 由 Unix 側 load_main_exe 真映射，不 adopt；REAL_EXE=0 為舊路徑（exe 預載＋adopt，已不維護）
+      ...(REAL ? [] : [[NTDLL_BASE, pageUp(peSizeOf(ntdllBuf))]]), ...(process.env.REAL_EXE !== '0' ? [] : [[EXE_IMAGE_BASE, pageUp(peSizeOf(exeBuf))]]),   // 預設（REAL_EXE≠0）：exe 由 Unix 側 load_main_exe 真映射，不 adopt；REAL_EXE=0 為舊路徑（exe 預載＋adopt，已不維護）
       [STACK_LOW, STACK_TOP - STACK_LOW], [TEB, 0x1000], [PEB, 0x1000], [PARAMS, 0x1000],
       [TRAP, 0x1000], [CTX, 0x1000], [LDR, 0x1000],
     ];
@@ -305,8 +327,46 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // 目前預設不呼叫（保留既有通過的 M1 路徑）；M1_STEPS=virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info 開啟對齊實驗。
     // 開啟後會卡在 init_startup_info（根行程無父行程的啟動資訊，見 HANDOFF §2.5）。
     // 預設四步全開（已與原生對齊至事件 #140，見 HANDOFF §2.6）；M1_STEPS=（空字串）可關閉，或列出部分步驟。
-    const STEPS = (process.env.M1_STEPS !== undefined ? process.env.M1_STEPS : 'virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info').split(',').filter(Boolean);
-    for (const fn of STEPS) unix.u[fn]();
+    const STEPS = (process.env.M1_STEPS !== undefined ? process.env.M1_STEPS : 'virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info,wasm_tail_a,wasm_load_ntdll,wasm_load_apiset,server_init_process_done').split(',').filter(Boolean);
+    unix.setPeb(PEB);   // 原生：virtual_alloc_first_teb 設定 peb；模擬器的 PEB 固定在 0x310000（adopt 區段）
+    for (const fn of STEPS) {
+      try { unix.u[fn](fn === 'wasm_tail_a' ? TEB : undefined); }   // wasm_tail_a 需要 TEB 指標
+      catch (e) { if (e && e.startThread) { startThread = e.startThread; break; } throw e; }   // server_init_process_done 以 signal_start_thread 結束（不返回）
+    }
+    // 前綴已啟動狀態：原生 wineboot 事先建立的 NLS 區段（不記入軌跡；見 unix_probe.js 的 wasm_prepare_nls）。type：9＝sortkeys、10＝casemap、11＝codepage、12＝normalize（NLS_SECTION_*）
+    if (REAL && unix.u.wasm_prepare_nls) {
+      if (tsink) tsink.muted = true;
+      for (const [t, i] of [[10, 0], [11, 1252], [11, 437], [9, 0], [12, 1]]) { const st = unix.u.wasm_prepare_nls(t, i) >>> 0; if (st) throw new Error('wasm_prepare_nls(' + t + ',' + i + ') 失敗 0x' + st.toString(16)); }
+      if (tsink) tsink.muted = false;
+    }
+    if (REAL) {
+      // 與 signal_i386.c 的 signal_start_thread → call_init_thunk 相同：Unix 側已把 PE ntdll 映射好並綁定 pLdrInitializeThunk／pRtlUserThreadStart。
+      // 這裡建立 ntdll 描述（匯出表、系統呼叫表），再組出 CONTEXT（Eax＝入口、Ebx＝PEB、Eip＝RtlUserThreadStart、Esp＝StackBase−16），
+      // 以 LdrInitializeThunk(CONTEXT*) 啟動；它以 NtContinue(CONTEXT*) 結束。
+      if (!startThread) throw new Error('Unix 側沒有走到 signal_start_thread（M1_STEPS 未含 server_init_process_done？）');
+      const u32 = (a) => cpu.dv.getUint32(a, true);
+      const pLdr = u32(unix.u.pLdrInitializeThunk.value), pRtl = u32(unix.u.pRtlUserThreadStart.value);
+      let nb = pLdr & 0xffff0000;
+      while (cpu.dv.getUint16(nb, true) !== 0x5a4d) { nb -= 0x10000; if (nb < 0x10000) throw new Error('找不到 PE ntdll 的映像基底（pLdrInitializeThunk=0x' + pLdr.toString(16) + '）'); }
+      setupNtdll(loadImage(cpu, ntdllBuf, nb, {}, { mapped: true }));
+      if (ntdll.exports.LdrInitializeThunk !== pLdr) throw new Error('LdrInitializeThunk 位址不符：匯出 0x' + ntdll.exports.LdrInitializeThunk.toString(16) + ' ≠ Unix 側 0x' + pLdr.toString(16));
+      const esp0 = STACK_TOP - 16, ctx = ((esp0 & ~3) - 0x2cc) >>> 0;   // call_init_thunk：ctx＝(Esp&~3)−sizeof(CONTEXT)
+      new Uint8Array(cpu.buf, ctx, 0x2cc).fill(0);
+      const dv = cpu.dv;
+      dv.setUint32(ctx + 0x00, 0x1002f, true);            // CONTEXT_FULL｜FLOATING_POINT｜EXTENDED_REGISTERS
+      dv.setUint32(ctx + 0x90, 0x3b, true);               // SegFs
+      dv.setUint32(ctx + 0xa4, startThread.peb, true);    // Ebx＝arg（PEB）
+      dv.setUint32(ctx + 0xb0, startThread.entry, true);  // Eax＝entry（exe 入口，main_image_info.TransferAddress）
+      dv.setUint32(ctx + 0xb8, pRtl, true);               // Eip＝RtlUserThreadStart
+      dv.setUint32(ctx + 0xbc, 0x23, true);               // SegCs
+      dv.setUint32(ctx + 0xc0, 0x202, true);              // EFlags
+      dv.setUint32(ctx + 0xc4, esp0, true);               // Esp
+      dv.setUint32(ctx + 0xc8, 0x2b, true);               // SegSs
+      cpu.S[4] = ctx - 20;                                // *(--stack)＝0,0,0,ctx,返回哨兵（原生為 0xdeadbabe）
+      dv.setUint32(cpu.S[4], X.HALT, true); dv.setUint32(cpu.S[4] + 4, ctx, true);
+      for (let k = 2; k < 5; k++) dv.setUint32(cpu.S[4] + 4 * k, 0, true);
+      entry = pLdr;
+    } else {
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);
     cpu.dv.setUint32(LDR + 0x00, 0x30, true);   // PEB_LDR_DATA.Length
@@ -326,6 +386,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     cpu.dv.setUint32(cpu.S[4], X.HALT, true);              // 返回哨兵
     cpu.dv.setUint32(cpu.S[4] + 4, CTX, true);             // LdrInitializeThunk 的第一個參數
     entry = ntdll.exports.LdrInitializeThunk;
+    }
   } else {
     cpu.S[4] = STACK_TOP - 4; cpu.dv.setUint32(cpu.S[4], X.HALT, true);
   }
@@ -385,6 +446,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
       ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；'));
   }
+  if (REAL && unix) {   // 客體經 unix 側 NtWriteFile 寫出：內容落在伺服端登記的 capture fd（unix_host.js onSendmsg）
+    const caps = [...unix.srv.fds.entries()].filter(([, o]) => o.t === 'capture');
+    if (process.env.TRACE_TAIL) console.log('capture fds: ' + caps.map(([f, o]) => f + ':' + o.buf.length).join(' '));
+    for (const [, o] of caps) stdout.push(Buffer.from(o.buf));
+  }
+  if (process.env.TRACE_TAIL) console.log('Nt 呼叫軌跡末 12 筆：' + trace.slice(-12).join('；') + ' | eip 0x' + (cpu.lastEip >>> 0).toString(16));
   return { stdout: Buffer.concat(stdout).toString('latin1'), exitCode, syscalls: sys.byName };
 }
 

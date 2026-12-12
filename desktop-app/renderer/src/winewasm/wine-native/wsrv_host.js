@@ -184,9 +184,15 @@ function LIBC(w) {
 
   // stat64 的 wasm32 佈局（OFFS=1 量測：大小 112；st_dev 0 st_ino 8 st_mode 16 st_nlink 20 st_uid 24 st_gid 28
   // st_rdev 32 st_size 40 st_blksize 48 st_blocks 56 st_atim 64 st_mtim 80 st_ctim 96；時間為 __timespec64）
+  // 覆蓋層檔案的 (st_dev, st_ino)：每個虛擬路徑一個穩定且唯一的 inode（dev 固定為虛擬覆蓋層裝置）。
+  // 伺服端依 (dev, ino) 辨識「同一個檔案」（映射快取、fd 物件）；全部為 0 時 ntdll.dll 會被當成 m0.exe（get_mapping_info 回了錯的映像資訊）。
+  const OVL_DEV = 0x0ac1;
+  w.ovlInos = w.ovlInos || new Map();
+  const ovlIno = (abs) => { let n = w.ovlInos.get(abs); if (!n) { n = 0x10000 + w.ovlInos.size; w.ovlInos.set(abs, n); } return n; };
   const fillStat = (st, bufP, modeOverride) => {
     const dv = w.dv();
     w.u8().fill(0, bufP, bufP + 112);
+    if (st.dev) dv.setBigUint64(bufP + 0, BigInt(st.dev), true);
     const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : false;
     const mode = modeOverride !== undefined ? modeOverride : (isDir ? 0o40700 : 0o100600);
     dv.setBigUint64(bufP + 8, BigInt(st.ino || 0), true);
@@ -209,7 +215,7 @@ function LIBC(w) {
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
     if (o.t === 'dir') return fillStat({ isDirectory: () => true, size: 0 }, bufP);
-    if (o.t === 'ovl') return fillStat({ size: o.size, isDirectory: () => false }, bufP);
+    if (o.t === 'ovl') return fillStat({ size: o.size, dev: OVL_DEV, ino: o.ino, isDirectory: () => false }, bufP);
     if (o.t === 'host') return fillStat(fs.fstatSync(o.hfd), bufP);
     return fillStat({ size: 0 }, bufP, 0o10600);     // 管線／捕捉：FIFO 型
   };
@@ -220,7 +226,7 @@ function LIBC(w) {
     if (oh !== null) {
       const st = oh.ov.stat(oh.rel);
       if (!st) { setErr(ENOENT); return -1; }
-      return fillStat({ size: st.size, isDirectory: () => st.isDirectory }, bufP);
+      return fillStat({ size: st.size, dev: OVL_DEV, ino: ovlIno(abs), isDirectory: () => st.isDirectory }, bufP);
     }
     if (w.symlinks && w.symlinks.has(abs)) {
       const target = w.symlinks.get(abs);
@@ -240,9 +246,10 @@ function LIBC(w) {
   const ovlOpen = (abs, oh, flags) => {
     if ((flags & 3) !== 0 || (flags & O.CREAT)) { setErr(EACCES); return -1; }
     const st = oh.ov.stat(oh.rel);
+    if (process.env.OVLDBG) console.log('OVLDBG open ' + abs + ' -> ' + (st ? st.size : 'ENOENT'));
     if (!st) { setErr(ENOENT); return -1; }
     const fd = w.nextFd++;
-    w.fds.set(fd, st.isDirectory ? { t: 'dir', path: abs } : { t: 'ovl', rel: oh.rel, size: st.size, pos: 0, ov: oh.ov });
+    w.fds.set(fd, st.isDirectory ? { t: 'dir', path: abs } : { t: 'ovl', rel: oh.rel, size: st.size, pos: 0, ov: oh.ov, ino: ovlIno(abs) });
     return fd;
   };
   L.open64 = (pathP, flags) => {
@@ -474,9 +481,75 @@ function LIBC(w) {
     if (opt === 15 || opt === 0x59616d61) return 0;
     setErr(22); return -1;
   };
+  // getauxval：wasm 沒有 ELF 輔助向量，一律 0（errno＝ENOENT）；get_image_address（loader.c）因此回 0（只是除錯器用的 ELF 映像位址，不影響軌跡）。
+  L.getauxval = () => { setErr(2); return 0; };
+  // 架構專屬的訊號層（signal_i386.c，不編入）：
+  //  signal_init_process：安裝訊號處理器（SIGSEGV 等）——模擬器沒有真正的訊號，無動作。
+  //  signal_start_thread(entry, peb, suspend, teb)：原生在此把 CONTEXT 組好並跳進 PE 的 LdrInitializeThunk；這裡只記錄參數
+  //  （w.startThread），由宿主（m0_run.js）以同樣的參數啟動 x86 直譯器。
+  L.signal_init_process = () => {};
+  L.signal_start_thread = (entry, peb, suspend, teb) => { w.startThread = { entry: entry >>> 0, peb: peb >>> 0, suspend: suspend | 0, teb: teb >>> 0 };
+    const e = new Error('signal_start_thread'); e.startThread = w.startThread; throw e;   // 原函式不返回：以例外展開 wasm 堆疊，宿主（m0_run.js）接手啟動 x86 直譯器
+  };
   // isatty：宿主的標準輸入輸出不是終端機（與原生軌跡擷取時相同：stdout／stderr 接到管線）→ 0，errno＝ENOTTY(25)。
+  // _setjmp／longjmp：unix 側的 __TRY（virtual_check_buffer_for_read 等）用 setjmp 攔截客體記憶體存取錯誤。wasm 直接讀寫線性記憶體，不會產生這種 SIGSEGV，
+  // 所以 _setjmp 永遠回傳 0（走正常路徑）；真的呼叫 longjmp 表示發生了本不該有的例外，直接報錯，不默默吞掉。
+  L._setjmp = () => 0;
+  L.longjmp = L._longjmp = () => { throw new Error('longjmp：unix 側 __TRY 區塊發生例外（尚未支援）'); };
+  // sysinfo（i386 struct sysinfo，52＋位元組）：記憶體量取自宿主（單位以 mem_unit＝1 表示，數值截在 32 位元內）
+  L.sysinfo = (p) => {
+    const os = require('os'), d = w.dv(), c = (v) => Math.min(v, 0xffffffff) >>> 0;
+    const z = new Uint8Array(64); w.putBytes(p, z);
+    d.setInt32(p, Math.floor(os.uptime()), true);
+    d.setUint32(p + 16, c(os.totalmem()), true); d.setUint32(p + 20, c(os.freemem()), true);
+    d.setUint16(p + 40, 1, true);
+    d.setUint32(p + 52, 1, true);   // mem_unit
+    return 0;
+  };
+  // getxattr／fgetxattr／lgetxattr：檔案沒有 user.DOSATTRIB 等擴充屬性（與原生在無 xattr 的檔案上相同）→ -1／ENODATA(61)
+  L.getxattr = L.fgetxattr = L.lgetxattr = () => { setErr(61); return -1; };
   L.isatty = () => { setErr(25); return 0; };
   // __time64（glibc，time_t 為 64 位元）：回傳 i64（BigInt），非 NULL 的 tP 同時寫入。
+  // __gmtime64／__localtime64（glibc i386，time_t 64 位元；struct tm＝9 個 int＋tm_gmtoff＋tm_zone，共 44 位元組）：回傳指向靜態緩衝區的指標。
+  // localtime 用宿主行程的時區（與原生 wine 相同：以宿主 TZ 判斷）；tm_zone 不提供（0）。
+  let tmBuf = 0;
+  const fillTm = (tP, local) => {
+    const t = Number(w.dv().getBigInt64(tP, true));
+    const d = new Date(t * 1000);
+    const g = (u, l) => local ? d[l]() : d[u]();
+    const year = g('getUTCFullYear', 'getFullYear'), mon = g('getUTCMonth', 'getMonth'), day = g('getUTCDate', 'getDate');
+    const yday = Math.round((Date.UTC(year, mon, day) - Date.UTC(year, 0, 1)) / 86400000);
+    const off = local ? -d.getTimezoneOffset() * 60 : 0;
+    const jan = new Date(year, 0, 1).getTimezoneOffset(), jul = new Date(year, 6, 1).getTimezoneOffset();
+    const isdst = local && jan !== jul && d.getTimezoneOffset() === Math.min(jan, jul) ? 1 : 0;
+    if (!tmBuf) tmBuf = w.malloc(48);
+    const v = [g('getUTCSeconds', 'getSeconds'), g('getUTCMinutes', 'getMinutes'), g('getUTCHours', 'getHours'), day, mon, year - 1900, g('getUTCDay', 'getDay'), yday, isdst, off, 0];
+    v.forEach((x, i) => w.dv().setInt32(tmBuf + 4 * i, x, true));
+    return tmBuf;
+  };
+  L.__gmtime64 = (tP) => fillTm(tP, false);
+  // strftime：目前只有 system.c get_timezone_info 用 "%Z"（時區縮寫）。縮寫取自宿主 date(1)（與原生 glibc 讀同一份 tzdata），其他格式一律報錯
+  L.strftime = (buf, max, fmtP, tmP) => {
+    const f = w.cstr(fmtP);
+    if (f !== '%Z') throw new Error('strftime：未支援的格式 ' + f);
+    const t = Number(BigInt.asIntN(64, BigInt(Date.now() / 1000 | 0)));
+    const abbr = require('child_process').execFileSync('date', ['+%Z', '-d', '@' + t], { env: { ...process.env, LC_ALL: 'C' } }).toString().trim();
+    const b = Buffer.from(abbr, 'latin1');
+    if (b.length + 1 > max) return 0;
+    w.putBytes(buf, Uint8Array.from(b)); w.u8()[buf + b.length] = 0;
+    return b.length;
+  };
+  // __mktime64：把本地時間的 struct tm 轉成 time_t，並依 glibc 行為把正規化後的欄位寫回 tm
+  L.__mktime64 = (tmP) => {
+    const d = w.dv(), r = (i) => d.getInt32(tmP + 4 * i, true);
+    const dt = new Date(r(5) + 1900, r(4), r(3), r(2), r(1), r(0));
+    const t = BigInt(Math.floor(dt.getTime() / 1000));
+    const tmp = w.malloc(8); d.setBigInt64(tmp, t, true);
+    const src = fillTm(tmp, true);
+    for (let i = 0; i < 11; i++) d.setInt32(tmP + 4 * i, d.getInt32(src + 4 * i, true), true);
+    return t;
+  };
+  L.__localtime64 = (tP) => fillTm(tP, true);
   L.__time64 = (tP) => { const t = BigInt(Math.floor(Date.now() / 1000)); if (tP) w.dv().setBigInt64(tP, t, true); return t; };
   L.getpid = () => 1000;   // 宿主固定的行程號
   L.getuid = () => UID;
@@ -510,24 +583,39 @@ function LIBC(w) {
       const c = f[i];
       if (c !== '%') { out += c; continue; }
       let j = i + 1;
-      while (j < f.length && /[-+ #0]/.test(f[j])) j++;
-      while (j < f.length && /[0-9.]/.test(f[j])) j++;
+      let flags = '';
+      while (j < f.length && /[-+ #0]/.test(f[j])) flags += f[j++];
+      let width = '';
+      if (f[j] === '*') { width = String(ar.i32() | 0); j++; } else while (j < f.length && /[0-9]/.test(f[j])) width += f[j++];
+      let prec = null;
+      if (f[j] === '.') { j++; prec = ''; if (f[j] === '*') { prec = String(ar.i32() | 0); j++; } else while (j < f.length && /[0-9]/.test(f[j])) prec += f[j++]; }
       let len = '';
       while (j < f.length && /[hlLqjzt]/.test(f[j])) len += f[j++];
       const conv = f[j]; i = j;
       if (conv === '%') { out += '%'; continue; }
       const wide = /[ljzqtL]/.test(len);
+      let body, numeric = false;
       switch (conv) {
-        case 's': { const p = ar.i32(); out += p ? w.cstr(p) : '(null)'; break; }
-        case 'c': out += String.fromCharCode(ar.i32() & 255); break;
-        case 'd': case 'i': out += (wide ? ar.i64() : BigInt(ar.i32() | 0)).toString(); break;
-        case 'u': out += (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(); break;
-        case 'x': case 'X': { const v = wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0); const s = v.toString(16); out += conv === 'X' ? s.toUpperCase() : s; break; }
-        case 'o': out += (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(8); break;
-        case 'p': out += '0x' + (ar.i32() >>> 0).toString(16); break;
-        case 'f': case 'g': case 'e': out += String(ar.f64()); break;
+        case 's': { const p = ar.i32(); body = p ? w.cstr(p) : '(null)'; if (prec !== null && prec !== '') body = body.slice(0, +prec); break; }
+        case 'c': body = String.fromCharCode(ar.i32() & 255); break;
+        case 'd': case 'i': body = (wide ? ar.i64() : BigInt(ar.i32() | 0)).toString(); numeric = true; break;
+        case 'u': body = (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(); numeric = true; break;
+        case 'x': case 'X': { const v = wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0); body = v.toString(16); if (conv === 'X') body = body.toUpperCase(); if (flags.includes('#') && v) body = (conv === 'X' ? '0X' : '0x') + body; numeric = true; break; }
+        case 'o': body = (wide ? BigInt.asUintN(64, ar.i64()) : BigInt(ar.i32() >>> 0)).toString(8); numeric = true; break;
+        case 'p': body = '0x' + (ar.i32() >>> 0).toString(16); break;
+        case 'f': case 'g': case 'e': body = String(ar.f64()); break;
         default: throw new Error('printf：未支援的轉換 %' + conv);
       }
+      if (numeric && prec !== null && prec !== '') { const neg = body[0] === '-'; let d = neg ? body.slice(1) : body; d = d.padStart(+prec, '0'); body = (neg ? '-' : '') + d; }
+      if (numeric && /[di]/.test(conv) && body[0] !== '-') { if (flags.includes('+')) body = '+' + body; else if (flags.includes(' ')) body = ' ' + body; }
+      const wd = width === '' ? 0 : Math.abs(+width);
+      const left = flags.includes('-') || (width !== '' && +width < 0);
+      if (body.length < wd) {
+        if (left) body = body.padEnd(wd, ' ');
+        else if (numeric && flags.includes('0') && (prec === null || prec === '')) { const sg = /^[-+ ]/.test(body) ? body[0] : ''; const px = /^0[xX]/.test(body.slice(sg.length)) ? body.slice(sg.length, sg.length + 2) : ''; body = sg + px + body.slice(sg.length + px.length).padStart(wd - sg.length - px.length, '0'); }
+        else body = body.padStart(wd, ' ');
+      }
+      out += body;
     }
     return Buffer.from(out, 'latin1');
   };
@@ -553,6 +641,8 @@ function LIBC(w) {
   L.__assert_fail = (a, f, l) => { throw new Error('assert: ' + w.cstr(a) + ' (' + w.cstr(f) + ':' + l + ')'); };
 
   // 時間
+  // __clock_getres64：Linux 的 CLOCK_REALTIME／MONOTONIC 等解析度為 1 ns（struct timespec64：tv_sec i64、tv_nsec i32 並填補）
+  L.__clock_getres64 = (clk, tsP) => { if (tsP) { w.dv().setBigInt64(tsP, 0n, true); w.dv().setInt32(tsP + 8, 1, true); w.dv().setInt32(tsP + 12, 0, true); } return 0; };
   L.__clock_gettime64 = (clk, tsP) => {
     const ns = process.hrtime.bigint();
     w.dv().setBigInt64(tsP, ns / 1000000000n, true);
@@ -745,7 +835,8 @@ function LIBC(w) {
     return at;
   };
   L.mmap64 = (addr, len, prot, flags, fd, off) => {
-    if (w.arena) return arenaMap(addr, len, flags, fd, off);
+    if (process.env.MMAPDBG2 === 'stack' && (addr >>> 0) === 0x7bd00000) console.log(new Error('mmap').stack.split('\n').slice(1, 8).join('\n'));
+    if (w.arena) { const r = arenaMap(addr, len, flags, fd, off); if (process.env.MMAPDBG2) console.log('MMAP2 addr=0x' + (addr >>> 0).toString(16) + ' len=0x' + (len >>> 0).toString(16) + ' flags=0x' + flags.toString(16) + ' used=' + JSON.stringify(w.arena.used.map(([a,b])=>[a.toString(16),b.toString(16)]).filter(([a,b])=>parseInt(b,16)>0x60000000)) + ' -> ' + (r === -1 ? 'FAIL' : '0x' + (r >>> 0).toString(16))); return r; }
     if (fd < 0) { const p = w.malloc(len); w.u8().fill(0, p, p + len); return p; }
     const o = w.fds.get(fd);
     if (o && o.t === 'ovl') { const p = w.malloc(len); w.u8().fill(0, p, p + len); w.putBytes(p, o.ov.read(o.rel, Number(BigInt.asIntN(64, BigInt(off))), len)); return p; }

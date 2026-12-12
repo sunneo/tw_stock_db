@@ -79,7 +79,18 @@ function main() {
     else pos.push(args[i]);
   }
   if (pos.length !== 2) { console.error('用法：node tools/align.js <native.jsonl> <ours.jsonl> [--context N]'); process.exit(2); }
-  const nat = readJsonl(pos[0]), ours = readJsonl(pos[1]);
+  const nat = readJsonl(pos[0]);
+  let ours = readJsonl(pos[1]);
+  // 與「伺服器累積狀態」有關的請求：原生參考軌跡是常駐伺服器（booted 模式），先前的行程已讓 ntdll 等 DLL 的 fd 取得映射位址，
+  // 所以 map_image 前沒有 get_image_map_address；我們的伺服器是新的，第一次載入某個 DLL 才會發這個請求。
+  // 原生軌跡沒有它時，我們這端的這個請求不算分歧（會印出略過的個數）。
+  const STATE_DEPENDENT = new Set(['get_image_map_address']);
+  const natHas = new Set(nat.filter((e) => e.layer === 'srv').map((e) => e.name));
+  // 原生軌跡沒有 nt+／nt-（capture_native --norelay）：只比 srv 層，ours 的 nt 事件不參與
+  if (!nat.some((e) => e.layer === 'nt+')) ours = ours.filter((e) => e.layer === 'srv');
+  const before = ours.length;
+  ours = ours.filter((e) => !(e.layer === 'srv' && STATE_DEPENDENT.has(e.name) && !natHas.has(e.name)));
+  if (ours.length !== before) console.log('（略過我們這端與伺服器累積狀態有關的請求 ' + (before - ours.length) + ' 個：' + [...STATE_DEPENDENT].join('、') + '）');
   const r = align(nat, ours, { context });
   if (r.ok) {
     console.log(`ALIGN OK：${r.matched} 個事件全部相符（原生 ${nat.length}、我們 ${ours.length}；跳過指標參數 ${r.skipped} 個）`);

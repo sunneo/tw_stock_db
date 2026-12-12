@@ -193,6 +193,30 @@ node tools\align.js $env:TEMP\native_m0.jsonl $env:TEMP\ours_m0.jsonl
 3. `hello.exe`：`m0_run.js` 加 `M1_EXE`（現在寫死 `/work/m0.exe`），再追 kernel32 載入。
 4. 已知差異（未修）：`init_cpu_info` 的 `create_logical_proc_info` 仍為 stub（fixme）。
 
+### 2.7 2026-12-13 M2 推進：m0.exe 全程由真 Unix 側＋真伺服器跑完，srv 層 595／595 事件與原生相同
+
+`M1_INIT=1 node m0_run.js`（預設步驟）現在是原生流程：Unix 側 `load_ntdll`／`load_main_exe`／`load_apiset`／`server_init_process_done`，
+`signal_start_thread` 的例外把控制交回宿主，宿主依 `pLdrInitializeThunk`／`pRtlUserThreadStart`（unix_link 匯出）建 CONTEXT，
+以 LdrInitializeThunk 啟動 x86 直譯器；PE ntdll 由 Unix 側映射在伺服端指定的位址（JS 不再預載，`REAL` 模式；`REAL_EXE=0` 才是舊路徑）。
+PE 側會載入真的 kernel32／kernelbase（`C:\windows\system32` → 覆蓋層，再轉 `/usr/lib/wine/i386-windows` 的內建檔）。stdout 內容、結束碼 0 與原生相同。
+
+比對方式（重要）：原生用 `capture_native.js … --norelay`（只開 `+server`）。開 `+relay` 時原生 ntdll 會多讀 `Software\Wine\Debug`（RelayInclude 等，
+約從事件 #185 起），那是 relay 初始化的副作用，我們這端沒有。`align.js` 在原生軌跡沒有 nt+ 時只比 srv 層。
+黃金檔：`tools/golden/m0.native.srv.jsonl`（595 事件，`LC_ALL=C` 固定地區，與我們的 en-US／CP1252／437 一致）；原有含 relay 的黃金檔只能比到 #185。
+
+本次補的東西（皆在 wine-native/）：
+- unix_probe.js：`wasm_tail_a`／`wasm_load_ntdll`／`wasm_load_apiset`／`wasm_set_dll_dir`（同時設 `dll_paths`，否則 find_builtin_dll 找不到內建 dll）／`wasm_prepare_nls`
+  （前綴已啟動狀態：原生 wineboot 事先建立的 `\NLS\NlsSection*`，宿主在 server_init_process_done 後、靜音軌跡下建立）；自由範圍加 0x10000000–0x20000000（內建 dll 偏好基址）；`peb` 匯出由宿主設定。
+- wsrv_host.js：覆蓋層唯一 inode（伺服端以 st_dev／st_ino 辨檔）、`printf` 家族補旗標／寬度／精度（`%08x` 曾被忽略，區段名錯）、
+  `__gmtime64`／`__localtime64`／`__mktime64`／`strftime("%Z")`（時區縮寫取宿主 `date`）、`__clock_getres64`、`sysinfo`、`getxattr`（ENODATA）、`_setjmp`（0；longjmp 報錯）、
+  `prctl`／`isatty`／`getauxval`／`signal_init_process`／`signal_start_thread`。
+- m0_run.js：UNIX_SYSCALLS 加 NtQuerySection／NtOpenKeyEx／NtQueryAttributesFile／NtCreateFile／NtUnmapViewOfSection／NtQuerySystemTime／NtSetValueKey／NtWriteFile／NtTerminateProcess；
+  `NtContinue` 先呼叫 unix 的 `NtTestAlert`（原生有 select flags=3 timeout=0）；unix 側 `exit()` 視為行程結束；nt+ 事件只記錄呼叫者在 ntdll 之外的（原生 relay 同樣）。
+- 前綴註冊檔：原生 booted 擷取之後，要把 `m0prefix/{user,system}.reg` 複製到 `$TMPDIR/wineprefix/`（原生行程會把 LocaleName 等寫進 live 登錄；我們載舊檔會多出幾十個 set_key_value）。
+
+下一步：hello.exe（`M1_EXE`，需 kernel32 的 WriteFile 路徑／ConsoleOutput）；PE 側 NtWriteFile 以外的 Nt* 逐一補；把 JS 版 NtContinue／NtAllocateVirtualMemory 等舊處理器移除；
+M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 nt 層比對。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

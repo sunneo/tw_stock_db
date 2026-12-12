@@ -21,6 +21,8 @@ const STATUS_NAMES = {   // 伺服端錯誤碼名稱 → 數值（wine 的 serve
   OBJECT_NAME_EXISTS: 0x40000000,
   OBJECT_NAME_NOT_FOUND: 0xc0000034,
   NO_MORE_ENTRIES: 0x8000001a,
+  PORT_NOT_SET: 0xc0000353,   // STATUS_PORT_NOT_SET
+  TIMEOUT: 0x102,             // STATUS_TIMEOUT
   SUCCESS: 0,
 };
 
@@ -97,7 +99,10 @@ function parseNativeLog(text, { tid = null, exe = null } = {}) {
   return { tid: main, events: fixed };
 }
 
-function runNativeWine(wslExe, rawOut, { fresh = false } = {}) {
+function runNativeWine(wslExe, rawOut, { fresh = false, norelay = false } = {}) {
+  // norelay：只開 +server（不開 +relay）。+relay 會讓 ntdll 在啟動時額外讀 Software\\Wine\\Debug（RelayInclude 等，relay 初始化），
+  // 那一段伺服器請求只存在於「開了 relay 的原生行程」，我們這端沒有；要比對純 srv 層請求序列時用這個模式（軌跡內沒有 nt+／nt-）。
+  const DBG = norelay ? '+server' : '+relay,+server';
   // wineserver 是常駐行程：server 的除錯輸出只在它「啟動時」的 WINEDEBUG 生效。先停掉舊的（-k 後 -w 等它結束）。
   // fresh（舊行為）：新的 wineserver 啟動後 wine 先跑 wineboot --init（成為根行程的子行程），其軌跡混在 exe 的軌跡之中。
   // 預設（booted）：自己以 +server 啟動常駐伺服器（-p -f，stderr 寫進同一個 log），先熱身跑一次 exe 讓 wineboot 完成，
@@ -106,12 +111,12 @@ function runNativeWine(wslExe, rawOut, { fresh = false } = {}) {
   const head = `cd ${HE.HELLO_DIR} && export WINEPREFIX=${HE.PREFIX} && ${W}/wineserver -k 2>/dev/null; ${W}/wineserver -w 2>/dev/null; `;
   const tail = `; ${W}/wineserver -k 2>/dev/null; ${W}/wineserver -w 2>/dev/null`;
   let cmd;
-  if (fresh) cmd = head + `WINEDEBUG=+relay,+server ${W}/wine ${wslExe} 2>&1` + tail;
+  if (fresh) cmd = head + `LC_ALL=C LANG=C WINEDEBUG=${DBG} ${W}/wine ${wslExe} 2>&1` + tail;
   else {
     const log = '$(mktemp)';
     cmd = head + `L=${log}; : > $L; (WINEDEBUG=+server ${W}/wineserver -p -f 2>>$L &) ; sleep 1; ` +
-      `WINEDEBUG=-all ${W}/wine ${wslExe} >/dev/null 2>&1; N=$(stat -c %s $L); ` +
-      `WINEDEBUG=+relay,+server ${W}/wine ${wslExe} >>$L 2>&1; tail -c +$((N+1)) $L; rm -f $L` + tail;
+      `LC_ALL=C LANG=C WINEDEBUG=-all ${W}/wine ${wslExe} >/dev/null 2>&1; N=$(stat -c %s $L); ` +
+      `LC_ALL=C LANG=C WINEDEBUG=${DBG} ${W}/wine ${wslExe} >>$L 2>&1; tail -c +$((N+1)) $L; rm -f $L` + tail;
   }
   const raw = HE.sh(cmd, { login: true, maxBuffer: 1024 * 1024 * 1024 }).toString('utf8');
   if (rawOut) fs.writeFileSync(rawOut, raw);
@@ -126,12 +131,12 @@ function main() {
     if (args[i] === '--max') max = parseInt(args[++i], 10);
     else if (args[i] === '--raw') raw = args[++i];
     else if (args[i] === '--tid') tid = args[++i];
-    else if (args[i] === '--fresh') continue;
+    else if (args[i] === '--fresh' || args[i] === '--norelay') continue;
     else pos.push(args[i]);
   }
   if (pos.length < 2) { console.error('用法：node tools/capture_native.js <WSL exe> <輸出.jsonl> [--max N] [--raw log] [--tid hex]'); process.exit(2); }
   const [wslExe, outFile] = pos;
-  const text = runNativeWine(wslExe, raw, { fresh: args.includes('--fresh') });
+  const text = runNativeWine(wslExe, raw, { fresh: args.includes('--fresh'), norelay: args.includes('--norelay') });
   const { tid: mainTid, events } = parseNativeLog(text, { tid, exe: path.basename(wslExe) });
   const cut = events.slice(0, max);
   fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });

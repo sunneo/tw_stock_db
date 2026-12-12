@@ -45,7 +45,7 @@ class UnixHost {
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
     // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
-    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x01000000]] };   // KUSER_SHARED_DATA；主程式區（exe 的偏好基址 0x400000）
+    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x01000000], [0x10000000, 0x20000000], [0x60000000, 0x7c000000], [0x7c000000, 0x7ffe0000]] };   // KUSER_SHARED_DATA；主程式區（exe 的偏好基址 0x400000）；DLL 映射區（伺服端 map_addr 範圍）
     this.ctx.heapLimit = this.arena.base;
     this.codes = require('./wsrv_hello.js').requestCodes();
     this.wireHooks();
@@ -91,7 +91,11 @@ class UnixHost {
         ' start=0x' + hv.getBigUint64(40, true).toString(16) + ' hdr_len=' + header.length);
     }
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (process.env.KEYDBG && (code === this.codes.set_key_value || code === this.codes.create_key || code === this.codes.open_key)) { const hv = new DataView(header.buffer, header.byteOffset, header.length); const nl = code === this.codes.set_key_value ? hv.getUint32(20, true) : 0; console.log('KEYDBG ' + Object.keys(this.codes).find((k) => this.codes[k] === code) + ' ' + Buffer.from(varBytes).subarray(0, code === this.codes.set_key_value ? nl : 200).toString('utf16le').replace(/\0.*/s, '')); }
+    if (process.env.OPENMAPDBG && code === this.codes.open_mapping) console.log('OPENMAP ' + Buffer.from(varBytes).toString('utf16le') + ' -> 0x' + (r.status >>> 0).toString(16));
     if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
+    if (process.env.UNIX_TRACE && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
+    if (process.env.UNIX_TRACE && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
     if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
@@ -102,6 +106,7 @@ class UnixHost {
       const dv = new DataView(reply.buffer, reply.byteOffset, reply.length);
       if (nm === 'create_mapping') console.log('MAPDBG create_mapping handle=0x' + dv.getUint32(8, true).toString(16) + ' reply_len=' + reply.length);
       else console.log('MAPDBG get_mapping_info size=' + dv.getBigUint64(8, true) + ' flags=0x' + dv.getUint32(16, true).toString(16) + ' total=' + dv.getUint32(24, true) + ' reply_len=' + reply.length);
+      if (nm === 'get_mapping_info' && r.replyVar.length >= 60) { const v = Buffer.from(r.replyVar); console.log('MAPDBG image base=0x' + v.readUInt32LE(0).toString(16) + ' entry=0x' + v.readUInt32LE(32).toString(16) + ' map_size=0x' + v.readUInt32LE(36).toString(16) + ' machine=0x' + v.readUInt16LE(56).toString(16) + ' bits=0x' + v.readUInt8(58).toString(16) + ' file_size=' + v.readUInt32LE(68)); }
     }
     if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
     for (const b of reply) this.replyQ.buf.push(b);
@@ -215,8 +220,18 @@ class UnixHost {
     const dstr = Buffer.from('/usr/share/wine\0', 'latin1');
     const dp = this.ctx.malloc(dstr.length); this.ctx.putBytes(dp, dstr);
     this.ctx.wr32(dataAddr, dp);
+    // dll_dir（loader.c init_paths）：內建 PE dll 的根目錄；覆蓋層掛載於 /usr/lib/wine（m0_run.js），load_ntdll／load_apiset_dll 由此開檔
+    const ddp = this.ctx.malloc(16); this.ctx.putBytes(ddp, Buffer.from('/usr/lib/wine\0', 'latin1'));
+    this.u.wasm_set_dll_dir(ddp);
     this.setupPrefix();
     return this;
+  }
+
+  // peb（env.c 的全域指標）：原生由 start_main_thread 的 virtual_alloc_first_teb 設定。沒設定時 build_initial_params 等會寫到位址 0 附近。
+  setPeb(addr) {
+    const a = this.u.peb && this.u.peb.value;
+    if (a === undefined) throw new Error('peb 未匯出（見 unix_link.js）');
+    this.ctx.wr32(a, addr);
   }
 
   // 命令列（loader.c __wine_main 設定的 main_argc／main_argv）：與原生 `wine <exe>` 相同，argv = ["wine", exe, ...]，以 NULL 結尾。

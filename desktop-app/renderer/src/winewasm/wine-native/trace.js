@@ -17,6 +17,7 @@ class TraceSink {
     this.n = 0;
   }
   emit(ev) {
+    if (this.muted) return;   // 前綴「已啟動」狀態的準備動作（原生由 wineboot 事先完成）不記錄
     this.n++;
     fs.writeSync(this.fd, JSON.stringify(ev) + '\n');
   }

@@ -18,8 +18,8 @@ const DEFAULT_ENTRIES = ['NtOpenFile', 'NtCreateFile', 'NtWriteFile', 'NtReadFil
   'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtClose', 'NtQueryValueKey',
   'NtQueryInformationProcess', 'NtQueryVirtualMemory',
   'virtual_adopt_guest_view', 'init_environment', 'unixcall_wine_dbg_write', 'unixcall_wine_server_call', 'NtFsControlFile',
-  'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtCreateSection', 'NtMapViewOfSection', 'NtProtectVirtualMemory',
-  'virtual_map_user_shared_data', 'init_cpu_info', 'init_files', 'init_startup_info', 'server_init_process_done'];   // start_main_thread 的非靜態步驟（loader.c 順序，見 HANDOFF §2.5）   // 映像／NLS 區段（PLAN §18.4）   // PE→Unix 呼叫（UNIX_CALL_NAMES）   // M1 過渡：登錄模擬器映像區段（見 unix_probe.js 的 virtual.c 補丁）   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
+  'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtQuerySection', 'NtOpenKeyEx', 'NtQueryAttributesFile', 'NtCreateFile', 'NtUnmapViewOfSection', 'NtQuerySystemTime', 'NtWriteFile', 'NtTerminateProcess', 'NtTestAlert', 'NtSetValueKey', 'NtQuerySystemTime', 'NtCreateSection', 'NtMapViewOfSection', 'NtProtectVirtualMemory',
+  'virtual_map_user_shared_data', 'init_cpu_info', 'init_files', 'init_startup_info', 'server_init_process_done', 'wasm_tail_a', 'wasm_load_ntdll', 'wasm_load_apiset', 'wasm_set_dll_dir', 'wasm_prepare_nls'];   // start_main_thread 的非靜態步驟（loader.c 順序，見 HANDOFF §2.5）   // 映像／NLS 區段（PLAN §18.4）   // PE→Unix 呼叫（UNIX_CALL_NAMES）   // M1 過渡：登錄模擬器映像區段（見 unix_probe.js 的 virtual.c 補丁）   // 與 m0_run.js 的 UNIX_SYSCALLS 一致（登錄：unix/registry.c，經 server open_key）   // RtlSetCurrentDirectory_U 的下一個系統呼叫（M1_INIT）
 
 async function main() {
   const entries = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_ENTRIES;
@@ -35,6 +35,8 @@ async function main() {
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',
     '--export=data_dir',
+    '--export=pLdrInitializeThunk', '--export=pRtlUserThreadStart',   // load_ntdll_functions 的結果（PE ntdll 的位址）：宿主據此啟動執行緒（signal_i386.c call_init_thunk）
+    '--export=peb',   // env.c：PEB 指標（原生由 virtual_alloc_first_teb 設定；宿主以 UnixHost.setPeb 代為設定）
     '--export=main_argc', '--export=main_argv',   // env.c：__wine_main 設定的命令列（argv[1]＝要執行的 exe）；宿主代為設定（unix_host.js setMainArgv）   // data_dir（loader.c）：NLS 等資料檔的根（DATADIR/wine）；宿主設為 /usr/share/wine（覆蓋層掛載點）
     ...entries.map((e) => '--export=' + e), ...Object.keys(files), '-o', 'unix_min.wasm'];
   const res = await runLLVM(args, files, { stderr: sink, stdout: sink });

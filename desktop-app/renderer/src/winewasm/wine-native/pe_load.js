@@ -24,21 +24,24 @@ function parsePE(buf) {
 
 // 把 PE 映射到客體記憶體 base；回傳 { base, entry, exports（名稱 → 客體位址）, imageBase }
 // modules：已載入的模組（小寫 DLL 名稱 → { exports }）；匯入缺項時丟錯（不默默略過）。
-function loadImage(cpu, buf, base, modules) {
+function loadImage(cpu, buf, base, modules, opts = {}) {
+  // opts.mapped：映像已由別處（Unix 側 virtual.c 的真映射）放進記憶體並重定位、綁定好；只解析匯出表，不寫記憶體
   const info = parsePE(buf);
   const mem = new Uint8Array(cpu.buf);
   const dv = cpu.dv;
   const u32 = (a) => dv.getUint32(a, true);
   const cstr = (a) => { let e = a; while (mem[e]) e++; return Buffer.from(mem.subarray(a, e)).toString('latin1'); };
   if (base + info.sizeOfImage > mem.length) throw new Error('PE：客體記憶體不足，無法映射 ' + info.sizeOfImage.toString(16) + ' 位元組');
+  if (!opts.mapped) {
   mem.set(buf.subarray(0, Math.min(info.sizeOfHeaders, buf.length)), base);
   for (const s of info.sections) {
     const n = Math.min(s.rawSize, buf.length - s.raw);
     if (n > 0) mem.set(buf.subarray(s.raw, s.raw + n), base + s.va);
   }
+  }
   // 基底重定位（HIGHLOW，type 3）
   const delta = (base - info.imageBase) >>> 0;
-  if (delta !== 0 && info.relocDir.size) {
+  if (!opts.mapped && delta !== 0 && info.relocDir.size) {
     for (let p = base + info.relocDir.rva, end = p + info.relocDir.size; p < end;) {
       const page = u32(p), blk = u32(p + 4);
       for (let e = p + 8; e < p + blk; e += 2) {
@@ -62,7 +65,7 @@ function loadImage(cpu, buf, base, modules) {
   }
   // 匯入表（只支援名稱匯入；IAT 寫成客體位址）
   const id = info.importDir;
-  if (id.size) {
+  if (id.size && !opts.mapped) {
     for (let d = base + id.rva; u32(d + 12) !== 0; d += 20) {
       const dll = cstr(base + u32(d + 12)).toLowerCase();
       const mod = modules[dll];
