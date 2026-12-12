@@ -8,7 +8,16 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const HE = require('./host_env.js');
 const WINE_SRC = process.env.WINE_SRC || '//wsl.localhost/Ubuntu-22.04/home/user/wine-full/wine-10.0';
+// 原生側（bash）看到的 Wine 原始碼路徑與 mingw 建置標頭（Linux：WINE_SRC／WINE_BUILD；Windows：WSL 預設）
+const NSRC = HE.IS_WIN ? '/home/user/wine-full/wine-10.0' : WINE_SRC;
+const NBUILD_INC = HE.BUILD + '/include';
+// 在原生環境（Windows 走 WSL，Linux 直接 bash）跑一行指令，回傳 spawnSync 形狀的結果
+function nativeRun(cmd) {
+  const a = HE.IS_WIN ? ['wsl', ['-d', 'Ubuntu-22.04', '--', 'bash', '-c', cmd]] : ['bash', ['-c', cmd]];
+  return spawnSync(a[0], a[1], { encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+}
 const HERE = __dirname;
 const TMP = os.tmpdir();
 
@@ -55,6 +64,7 @@ function parseWasm(text) {
 }
 
 function wslPath(winPath) {
+  if (!HE.IS_WIN) return winPath;
   return winPath.replace(/^([A-Za-z]):/, (_, d) => '/mnt/' + d.toLowerCase()).replace(/\\/g, '/');
 }
 
@@ -63,10 +73,10 @@ function main() {
   const guard = path.join(HERE, 'abi_layout_check.c');
 
   // PE 側（參考）
-  const pe = spawnSync('wsl', ['-d', 'Ubuntu-22.04', '--', 'bash', '-c',
-    'cd /tmp && i686-w64-mingw32-gcc -m32 -S -O0 -w -I' + wslPath(shim) +
-    ' -I/home/user/wine-mingw-cfg/include -I/home/user/wine-full/wine-10.0/include -D__i386__ -o abi_pe.s ' +
-    wslPath(guard) + ' && cat abi_pe.s'], { encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const pe = nativeRun(
+    'cd ' + HE.toShellPath(require('os').tmpdir()) + ' && i686-w64-mingw32-gcc -m32 -S -O0 -w -I' + wslPath(shim) +
+    ' -I' + NBUILD_INC + ' -I' + NSRC + '/include -D__i386__ -o abi_pe.s ' +
+    wslPath(guard) + ' && cat abi_pe.s');
   if (pe.status !== 0) { console.error('PE 側編譯失敗：\n' + (pe.stderr || pe.stdout).slice(0, 2000)); process.exit(2); }
   const ref = parsePE(pe.stdout);
 
@@ -92,9 +102,9 @@ function main() {
   const P = 'abi_of_abi_probe_b';
   if (!ref.has(P) || !got.has(P)) bad.push(`${P}: 缺少 probe 常數`);
   else if (ref.get(P) !== got.get(P)) bad.push(`probe ${P}: PE=${ref.get(P)} 與 wasm32=${got.get(P)} 不同（PE 與 Unix 協定結構的對齊不一致）`);
-  const lin = spawnSync('wsl', ['-d', 'Ubuntu-22.04', '--', 'bash', '-c',
-    'cd /tmp && gcc -m32 -S -O0 -w -I' + wslPath(shim) + ' -I/home/user/wine-full/wine-10.0/include -D__i386__ -o abi_lin.s ' +
-    wslPath(guard) + ' && cat abi_lin.s'], { encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const lin = nativeRun(
+    'cd ' + HE.toShellPath(require('os').tmpdir()) + ' && gcc -m32 -S -O0 -w -I' + wslPath(shim) + ' -I' + NSRC + '/include -D__i386__ -o abi_lin.s ' +
+    wslPath(guard) + ' && cat abi_lin.s');
   if (lin.status !== 0) bad.push('Linux i386 側編譯失敗，無法做對齊自我測試：' + (lin.stderr || '').slice(0, 300));
   else {
     const linRef = parsePE(lin.stdout);

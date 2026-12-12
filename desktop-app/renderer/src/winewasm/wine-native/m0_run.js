@@ -269,10 +269,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   let entry = exe.entry;
   if (process.env.M1_INIT) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
-    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay()];
+    // 主程式檔案（exe）的覆蓋層：宿主目錄（buildExe 放 m0.exe 之處）掛在虛擬路徑 /work，供 load_main_exe 以 argv[1]＝/work/<exe> 載入
+    const { Overlay, TreeProvider } = require('./host_overlay.js');
+    dbgOverlays = [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work')];
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
     // 目前根行程沒有父行程建立的啟動資訊（原生為 4070，見 HANDOFF §2.5），因此為 0；非 0 時尚未接線，明確丟錯。
+    unix.setMainArgv(['wine', '/work/m0.exe']);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
     const startupInfoSize = unix.u.server_init_process() >>> 0;
     if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
   }
@@ -285,7 +288,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     const pageUp = (n) => (n + 0xfff) & ~0xfff;
     const peSizeOf = (buf) => buf.readUInt32LE(buf.readUInt32LE(0x3c) + 0x50);   // OptionalHeader.SizeOfImage
     const regions = [
-      [NTDLL_BASE, pageUp(peSizeOf(ntdllBuf))], [EXE_IMAGE_BASE, pageUp(peSizeOf(exeBuf))],
+      [NTDLL_BASE, pageUp(peSizeOf(ntdllBuf))], ...(process.env.REAL_EXE !== '0' ? [] : [[EXE_IMAGE_BASE, pageUp(peSizeOf(exeBuf))]]),   // 預設（REAL_EXE≠0）：exe 由 Unix 側 load_main_exe 真映射，不 adopt；REAL_EXE=0 為舊路徑（exe 預載＋adopt，已不維護）
       [STACK_LOW, STACK_TOP - STACK_LOW], [TEB, 0x1000], [PEB, 0x1000], [PARAMS, 0x1000],
       [TRAP, 0x1000], [CTX, 0x1000], [LDR, 0x1000],
     ];
@@ -301,7 +304,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
     // 每段都是真 Unix 側函式；補上後以 align.js 比對原生軌跡，分歧位置前移。
     // 目前預設不呼叫（保留既有通過的 M1 路徑）；M1_STEPS=virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info 開啟對齊實驗。
     // 開啟後會卡在 init_startup_info（根行程無父行程的啟動資訊，見 HANDOFF §2.5）。
-    const STEPS = (process.env.M1_STEPS || '').split(',').filter(Boolean);
+    // 預設四步全開（已與原生對齊至事件 #140，見 HANDOFF §2.6）；M1_STEPS=（空字串）可關閉，或列出部分步驟。
+    const STEPS = (process.env.M1_STEPS !== undefined ? process.env.M1_STEPS : 'virtual_map_user_shared_data,init_cpu_info,init_files,init_startup_info').split(',').filter(Boolean);
     for (const fn of STEPS) unix.u[fn]();
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);

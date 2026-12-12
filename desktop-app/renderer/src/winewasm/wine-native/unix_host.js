@@ -45,7 +45,7 @@ class UnixHost {
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
     // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
-    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000]] };
+    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x01000000]] };   // KUSER_SHARED_DATA；主程式區（exe 的偏好基址 0x400000）
     this.ctx.heapLimit = this.arena.base;
     this.codes = require('./wsrv_hello.js').requestCodes();
     this.wireHooks();
@@ -219,6 +219,19 @@ class UnixHost {
     return this;
   }
 
+  // 命令列（loader.c __wine_main 設定的 main_argc／main_argv）：與原生 `wine <exe>` 相同，argv = ["wine", exe, ...]，以 NULL 結尾。
+  // exe 為 Unix 路徑（虛擬檔案系統內；由覆蓋層提供檔案）。init_startup_info → build_initial_params → load_main_exe 以 argv[1] 載入主程式。
+  setMainArgv(args) {
+    const c = this.ctx;
+    const argcAddr = this.u.main_argc && this.u.main_argc.value, argvAddr = this.u.main_argv && this.u.main_argv.value;
+    if (argcAddr === undefined || argvAddr === undefined) throw new Error('main_argc／main_argv 未匯出（見 unix_link.js）');
+    const arr = c.malloc((args.length + 1) * 4);
+    args.forEach((a, i) => { const b = Buffer.from(a + '\0', 'utf8'); const p = c.malloc(b.length); c.putBytes(p, b); c.wr32(arr + i * 4, p); });
+    c.wr32(arr + args.length * 4, 0);
+    c.wr32(argcAddr, args.length);
+    c.wr32(argvAddr, arr);
+  }
+
   // 前綴（prefix）：wineboot 建立的 drive_c 與 dosdevices/c:（符號連結 → ../drive_c）。
   // Unix 側的 nt_to_unix 以 lstat／readlink 解析磁碟機字母（見 wsrv_host.js 的 statAbs／readlink）。
   setupPrefix() {
@@ -227,6 +240,7 @@ class UnixHost {
     fs.mkdirSync(path.join(pre, 'dosdevices'), { recursive: true });
     this.ctx.symlinks = this.ctx.symlinks || new Map();
     this.ctx.symlinks.set(this.cfgDir + '/dosdevices/c:', '../drive_c');
+    this.ctx.symlinks.set(this.cfgDir + '/dosdevices/z:', '/');   // wineboot 建立的 z: → /（Unix 路徑的 NT 名稱 \\??\\Z:\\...）
     this.srv.symlinks = this.ctx.symlinks;   // 伺服端開啟 unix 名稱時看到同一份路徑視圖（create_file 的 open）
   }
 }

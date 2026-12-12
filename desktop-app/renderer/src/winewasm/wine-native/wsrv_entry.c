@@ -71,6 +71,22 @@ unsigned int wsrv_init( void )
     return 1;
 }
 
+/* 「前綴已啟動（wineboot 已完成）」的伺服端狀態：原生 wineboot --init 完成後，\KernelObjects\__wineboot_event 是
+ * 已觸發的通知事件，且由常駐行程持有，之後的行程（run_wineboot，env.c）建立同名事件得 STATUS_OBJECT_NAME_EXISTS，
+ * 只等這個事件（不再 new_process 一個 wineboot）。我們的前綴由宿主預先備好（真前綴的 reg 檔），不跑 wineboot，所以由這裡
+ * 提供同樣的伺服端狀態：以 OBJ_PERMANENT 建立已觸發的通知事件（永久物件，由伺服端自身持有，不依賴任何行程的 handle）。
+ * 必須在 wsrv_init（init_directories）之後呼叫。成功回 1。 */
+unsigned int wsrv_prefix_booted( void )
+{
+    static const WCHAR name[] = { '\\','K','e','r','n','e','l','O','b','j','e','c','t','s','\\',
+        '_','_','w','i','n','e','b','o','o','t','_','e','v','e','n','t' };
+    struct unicode_str str = { name, sizeof(name) };
+    struct event *event = create_event( NULL, &str, OBJ_PERMANENT | OBJ_OPENIF, 1, 1, NULL );
+    if (!event) return 0;
+    release_object( event );
+    return 1;
+}
+
 /* 設定設定目錄的 fd（request.c 的 config_dir_fd；對應 create_server_dir 中的 open(".")）。
  * 登錄初始化的 fchdir(config_dir_fd) 需要它；由宿主在 wsrv_init 前開啟設定目錄後呼叫。 */
 void wsrv_set_config_dir_fd( int fd )

@@ -110,6 +110,8 @@ class Wsrv {
       this.exp.wsrv_set_server_dir_fd(srvFd);
     }
     if (!this.exp.wsrv_init()) throw new Error('wsrv_init 失敗');
+    // 前綴已啟動（wineboot 已完成）：預設開啟；PREFIX_BOOTED=0 時不提供（讓 run_wineboot 走 new_process 路徑，目前尚未支援）
+    if (process.env.PREFIX_BOOTED !== '0' && !this.exp.wsrv_prefix_booted()) throw new Error('wsrv_prefix_booted 失敗');
     const procFd = this.newCapture(), thrFd = this.newCapture();
     if (!this.exp.wsrv_boot(procFd, thrFd)) throw new Error('wsrv_boot 失敗');
     return 1;
@@ -466,6 +468,14 @@ function LIBC(w) {
   // umask：與 glibc 相同，回傳前一個遮罩（行程初值 022）；init_files 先設 0777 再還原（file.c:3091）。
   let umaskVal = 0o022;
   L.umask = (m) => { const old = umaskVal; umaskVal = m & 0o777; return old; };
+  // prctl：只實作 Wine 用到的兩個——PR_SET_NAME（15，行程名，env.c set_process_name）與 PR_SET_PTRACER（0x59616d61，server.c）；
+  // 兩者在宿主都沒有可觀察的效果，成功回 0。其他選項無資料，回 -1／EINVAL（不默默成功）。
+  L.prctl = L.__prctl_time64 = (opt) => {
+    if (opt === 15 || opt === 0x59616d61) return 0;
+    setErr(22); return -1;
+  };
+  // isatty：宿主的標準輸入輸出不是終端機（與原生軌跡擷取時相同：stdout／stderr 接到管線）→ 0，errno＝ENOTTY(25)。
+  L.isatty = () => { setErr(25); return 0; };
   // __time64（glibc，time_t 為 64 位元）：回傳 i64（BigInt），非 NULL 的 tP 同時寫入。
   L.__time64 = (tP) => { const t = BigInt(Math.floor(Date.now() / 1000)); if (tP) w.dv().setBigInt64(tP, t, true); return t; };
   L.getpid = () => 1000;   // 宿主固定的行程號

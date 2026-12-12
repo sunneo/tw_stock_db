@@ -34,7 +34,8 @@ async function main() {
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',
-    '--export=data_dir',   // data_dir（loader.c）：NLS 等資料檔的根（DATADIR/wine）；宿主設為 /usr/share/wine（覆蓋層掛載點）
+    '--export=data_dir',
+    '--export=main_argc', '--export=main_argv',   // env.c：__wine_main 設定的命令列（argv[1]＝要執行的 exe）；宿主代為設定（unix_host.js setMainArgv）   // data_dir（loader.c）：NLS 等資料檔的根（DATADIR/wine）；宿主設為 /usr/share/wine（覆蓋層掛載點）
     ...entries.map((e) => '--export=' + e), ...Object.keys(files), '-o', 'unix_min.wasm'];
   const res = await runLLVM(args, files, { stderr: sink, stdout: sink });
   const outPath = path.join(os.tmpdir(), 'unix_min.wasm');

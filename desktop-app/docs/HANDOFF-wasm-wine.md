@@ -1,6 +1,6 @@
 # HANDOFF：wasm 版類 Wine（冷啟動接手用）
 
-更新：2026-12-12（worker：M2 NLS 映射修正，見 §2.1；代碼 commit `47804b136`）
+更新：2026-12-13（Linux 宿主接手：對齊推進到事件 #140，見 §2.6；§2.5 的「模擬父行程」前提已更正）
 
 ## 0. 一句話
 
@@ -159,6 +159,39 @@ node tools\align.js $env:TEMP\native_m0.jsonl $env:TEMP\ours_m0.jsonl
 3. **已知差異（未修）**：`init_cpu_info` 呼叫 `create_logical_proc_info`，目前為 stub（回 `c0000002`，印 fixme）；原生在 WSL 會成功（讀 sysfs）。這會影響 NtQuerySystemInformation 結果，需以等效的來源補齊，不能當成正確。
 
 **回歸（本次提交前實測）**：`m0_run.js`（plain）exit 0、`--native` exit 0（native compare ok）、`M1_INIT=1 m0_run.js --native` exit 0、`M1_INIT=1 m0_run.js` exit 0；`x86_subset_test.js` 76 通過；`linux_abi_m4_test.js` 18 通過；`abi_layout_test.js` 62/62。`wsrv_hello.js` 仍沿用 §3 既有失敗。
+
+### 2.6 2026-12-13 接手（Linux 宿主）：對齊推進到事件 #140；§2.5 的前提更正
+
+**環境**：本輪在 Linux（Ubuntu 22.04，非 Windows＋WSL）接手。`host_env.js` 把 WSL 呼叫抽成 `sh()`／路徑（Windows 走 WSL、Linux 直接本機，皆可用環境變數覆寫）。Linux 一次性建置（目錄 `~/wine-work`，不進 repo）：
+1. Wine 10.0 原始碼 `dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz`；`build32/`：`configure --host=i686-linux-gnu CC="gcc -m32" --without-x …`（mingw 做 PE 側）→ `make -j` → `make install`（prefix `wine-install`）。
+2. `yowasp/`：`npm i @yowasp/clang`（`YOWASP_BUNDLE` 指向 `gen/bundle.js`）。
+3. i386 glibc 標頭：`libc6-dev_2.35-…_i386.deb` 解包，把 `usr/include` 與 `usr/include/i386-linux-gnu` 合併成 `glibc32/inc`（`GLIBC_INC`）；核心標頭用主機 `linux-libc-dev`（`KERNEL_LINUX`／`KERNEL_ASM`／`KERNEL_ASM_GENERIC`）。
+4. `build32-inc/`：複製 `build32/include`，在 `config.h` 取消 `HAVE_VALGRIND_VALGRIND_H`／`HAVE_VALGRIND_MEMCHECK_H`（主機有 valgrind，wasm 沒有）→ `BUILD_INC`。
+5. `TMPDIR=~/wine-work/tmp`（`wine_unix_obj`、`wine_server_obj` 兩個子目錄先建）；`WSRV=1 node unix_probe.js && node unix_link.js` 產 `wsrv.wasm`、`unix_min.wasm`。
+6. 前綴：`WINEARCH=win32 wine wineboot -i` 建 `m0prefix`；`$TMPDIR/wineprefix/` 放 `system.reg／user.reg／userdef.reg`，再跑 `node tools/make_boot_volatile.js <m0prefix> $TMPDIR/wineprefix`（見下）。
+`~/wine-work/env.sh` 把上述環境變數一次設好（`. ~/wine-work/env.sh`）。
+
+**§2.5 的前提不成立（已證實）**：`wine m0.exe` 時，**m0.exe 就是根行程自己**（`init_first_thread` 回 `info_size=0`，之後由它載入 exe），不是由父行程 `new_process` 建立。§2.4／§2.5 抓到的軌跡其實是 wineboot（新 wineserver 啟動時 wine 先跑 `wineboot --init`；根行程在 `build_initial_params → run_wineboot` 裡 `NtCreateUserProcess` 起它）的執行緒，所以才看到 `get_startup_info`。**不需要模擬父行程，也不用改 `wsrv_boot`。**
+- `tools/capture_native.js` 改為：預設 **booted 模式**（自行以 `+server` 啟動常駐 wineserver、先熱身跑一次讓 wineboot 完成、再正式跑一次，只取正式那次）；主執行緒改以「第一個 `create_file` 打開該 exe 的執行緒」判定（`--fresh` 為舊行為、`--tid` 可手動指定）。
+- 我們這端對應「前綴已啟動」的伺服端狀態：`wsrv_entry.c` 的 `wsrv_prefix_booted()` 建立 `\KernelObjects\__wineboot_event`（OBJ_PERMANENT、已觸發的通知事件），使 `run_wineboot` 得 `OBJECT_NAME_EXISTS` 只等事件（原生 booted 軌跡就是 `create_event → select`）。`PREFIX_BOOTED=0` 關閉。
+- `tools/make_boot_volatile.js`：對同一個前綴以原生 `wine reg export HKLM／HKCU`，與 `system.reg／user.reg` 比對，把「只存在於執行期」的鍵（`ActiveComputerName`、`Hardware\…`、`Volatile Environment` 等；機器相關資料，**不進 repo**）寫成 `boot_volatile_machine.reg／boot_volatile_user.reg`；`unix_probe.js` 對 `server/registry.c` 的補丁在 `init_registry` 載入 `system.reg／user.reg` 後以 `load_keys` 讀入（不登記存檔分支）。
+
+**這輪補的（每項由 align.js 的分歧位置驅動）**
+- `main_argc／main_argv`（`unix_link.js` 匯出、`UnixHost.setMainArgv(['wine','/work/m0.exe'])`）；exe 由覆蓋層掛在 `/work`；`dosdevices/z:` → `/`。
+- 主程式區 `0x00400000..0x01000000` 納入 unix 自由範圍／保留區（`unix_probe.js` adopt 初始化；`address_space_start=0x400000`）與 libc mmap 固定範圍（`unix_host.js`）→ exe 以偏好基址 0x400000 由 `load_main_exe` **真映射**（`map_image_view` 回 0，與原生一致，不再回 `STATUS_IMAGE_NOT_AT_BASE`）；`m0_run.js` 不再 adopt exe（`REAL_EXE=0` 才走舊路）。
+- libc：`prctl`（PR_SET_NAME／PR_SET_PTRACER）、`isatty`（0、ENOTTY）。
+- **M1_INIT 預設四步全開**（`virtual_map_user_shared_data, init_cpu_info, init_files, init_startup_info`；`M1_STEPS=` 空字串可關）。
+- `abi_layout_test.js` 也改走 `host_env.js`（Linux 通過 62/62）。
+
+**對齊結果**（`TRACE_OUT=… M1_INIT=1 node m0_run.js` 後 `node tools/align.js tools/golden/m0.native.jsonl <ours>`）：**前 140 個事件相符**（含 init_first_thread → run_wineboot（create_event／select）→ load_main_exe 的 create_file／create_mapping／map_image_view → get_token_sid 之前）；分歧於 #140：原生 `get_token_sid`（srv），我們已進 `NtAllocateVirtualMemory`（nt+）。m0.exe 輸出與原生相同。
+- 黃金檔改為 Linux booted 模式的 m0／hello 軌跡（m0 723 事件、hello 762 事件，主執行緒）；舊黃金檔是 WSL＋wineboot 執行緒，作廢。
+- **hello.exe 原生結束碼在本機實測為 7**（`printf("hello from wine32\n"); return 7;`，`wine hello.exe` → rc=7）；§2.2 的「原生為 0」是 WSL 環境的量測，以各環境原生實測為準。
+
+**下一步（具體）**
+1. 對照 `start_main_thread`（loader.c）接續：`init_thread_stack`（`get_token_sid` 之前？先讀原生 #137–#160 對應哪個函式）、`NtCreateKeyedEvent`、`load_ntdll`（以真映射取代 JS 預載 ntdll 的 adopt）、`load_apiset_dll`、`server_init_process_done`，每補一段重跑 align。
+2. 取代 ntdll 的 adopt（§8 第 2 項），讓 `virtual_adopt_guest_view` 只剩堆疊／TEB／PEB 等非映像區段。
+3. `hello.exe`：`m0_run.js` 加 `M1_EXE`（現在寫死 `/work/m0.exe`），再追 kernel32 載入。
+4. 已知差異（未修）：`init_cpu_info` 的 `create_logical_proc_info` 仍為 stub（fixme）。
 
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 

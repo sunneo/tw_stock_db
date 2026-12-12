@@ -69,9 +69,10 @@ const PATCHES = [
     '        /* 模擬器不呼叫 virtual_init：與 virtual_init 相同地配置 view 區塊（view 區、自由範圍、32 位元 pages_vprot 平坦表），',
     '           全部在配置區（ALLOC_BASE..ARENA_END）內；pages_vprot 未配置時 set_page_vprot 會寫到空指標（原先的缺陷） */',
     '        size_t hsz;',
-    '        address_space_start = (void *)0x01400000;',
+    '        address_space_start = (void *)0x00400000;   /* EXE_IMAGE_BASE：主程式區起點（exe 偏好基址 0x400000） */',
     '        user_space_limit = (void *)0x01FD0000;',
     '        host_addr_space_limit = (void *)0x01FD0000;',
+    '        mmap_add_reserved_area( (void *)0x00400000, 0x00c00000 );   /* 主程式區 0x400000..0x1000000 */',
     '        mmap_add_reserved_area( (void *)0x01400000, 0x00bd0000 );',
     '        hsz = 2 * view_block_size + (1U << (32 - page_shift));',
     '        view_block_start = alloc_virtual_heap( hsz );',
@@ -80,9 +81,11 @@ const PATCHES = [
     '        free_ranges = (void *)((char *)view_block_start + view_block_size);',
     '        pages_vprot = (void *)((char *)view_block_start + 2 * view_block_size);',
     '        wine_rb_init( &views_tree, compare_view );',
-    '        free_ranges[0].base = (void *)0x01400000;',
-    '        free_ranges[0].end = (void *)0x01FD0000;',
-    '        free_ranges_end = free_ranges + 1;',
+    '        free_ranges[0].base = (void *)0x00400000;   /* 主程式區（至 NTDLL_BASE 0x01000000） */',
+    '        free_ranges[0].end = (void *)0x01000000;',
+    '        free_ranges[1].base = (void *)0x01400000;   /* 配置區 */',
+    '        free_ranges[1].end = (void *)0x01FD0000;',
+    '        free_ranges_end = free_ranges + 2;',
     '        tree_ready = TRUE;',
     '    }',
     '    if ((UINT_PTR)base & page_mask || size & page_mask) return STATUS_INVALID_PARAMETER;',
@@ -108,11 +111,26 @@ const PATCHES = [
     why: 'M2 過渡：與配置區重疊的 adopt view 必須佔用自由範圍，否則後續 NtMapViewOfSection 會選到已占用位址。' },
   // 模擬器的配置區：自由範圍限定於 wasm 線性記憶體中的 mmap 區（ALLOC_BASE..ARENA_END，見 m0_run.js），
   // 不得分配到 unix 模組的資料段（0x80000 起）或客體映像區。
-  { match: 'wine/unix/virtual.c', from: '    free_ranges[0].base = (void *)0;\n    free_ranges[0].end = (void *)~0;', to: [
-    '    free_ranges[0].base = (void *)0x01400000;   /* ALLOC_BASE */',
-    '    free_ranges[0].end = (void *)0x01FD0000;    /* ARENA_END（須低於 cacheBase） */',
+  { match: 'wine/unix/virtual.c', from: '    free_ranges[0].base = (void *)0;\n    free_ranges[0].end = (void *)~0;\n    free_ranges_end = free_ranges + 1;', to: [
+    '    /* 兩段：主程式區 0x00400000..0x01000000（exe 的偏好基址 0x400000；ntdll 在其後 0x01000000，由 adopt 登記）與配置區 */',
+    '    free_ranges[0].base = (void *)0x00400000;   /* EXE_IMAGE_BASE */',
+    '    free_ranges[0].end = (void *)0x01000000;    /* NTDLL_BASE */',
+    '    free_ranges[1].base = (void *)0x01400000;   /* ALLOC_BASE */',
+    '    free_ranges[1].end = (void *)0x01FD0000;    /* ARENA_END（須低於 cacheBase） */',
+    '    free_ranges_end = free_ranges + 2;',
+    '    mmap_add_reserved_area( (void *)0x00400000, 0x00c00000 );   /* 保留區：主程式區 */',
     '    mmap_add_reserved_area( (void *)0x01400000, 0x00bd0000 );   /* 保留區：使配置區內的 view 增刪時同步自由範圍 */'].join('\n'),
     why: 'M2 過渡：配置器只使用 wasm 記憶體內的 mmap 區；取代原生以保留區推導的全位址空間。' },
+  // 前綴「已啟動」狀態：原生 wineboot --init 在伺服端留下的易失登錄鍵（不存進 system.reg／user.reg，例如 ActiveComputerName）。
+  // 由 tools/make_boot_volatile.js 以原生 wine 匯出，存成前綴目錄的 boot_volatile_machine.reg／boot_volatile_user.reg（wine 登錄格式）；
+  // 這裡在 init_registry 載入 system.reg／user.reg 之後，用同一個 load_keys 讀入（不登記存檔分支，故不會被寫回）。檔案不存在時什麼都不做。
+  { match: 'wine/server/registry.c', from: '    load_init_registry_from_file( "user.reg", hkcu );\n', to: [
+    '    load_init_registry_from_file( "user.reg", hkcu );',
+    '    { FILE *bv;',
+    '      if ((bv = fopen( "boot_volatile_machine.reg", "r" ))) { load_keys( hklm, "boot_volatile_machine.reg", bv, 0 ); fclose( bv ); }',
+    '      if ((bv = fopen( "boot_volatile_user.reg", "r" ))) { load_keys( hkcu, "boot_volatile_user.reg", bv, 0 ); fclose( bv ); } }',
+    ''].join('\n'),
+    why: '前綴已啟動：載入 wineboot 留下的易失登錄鍵（宿主以原生 wine 匯出的快照；非 Wine 原始行為，原生由 wineboot 行程在執行期建立）' },
 ];
 const patchLog = [];
 function applyPatches(rel, buf) {
@@ -242,7 +260,7 @@ async function main() {
     }
     const lt = [];
     const lk = (c) => { if (c && typeof c === 'object') lt.push(Buffer.from(Object.values(c)).toString('utf8')); };
-    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_set_server_dir_fd', '--export=wsrv_call', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
+    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_set_server_dir_fd', '--export=wsrv_call', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_prefix_booted', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
     const m = new WebAssembly.Module(res['wsrv.wasm']);
     const imps = WebAssembly.Module.imports(m);
     fs.writeFileSync(path.join(os.tmpdir(), 'wsrv.wasm'), Buffer.from(res['wsrv.wasm']));
