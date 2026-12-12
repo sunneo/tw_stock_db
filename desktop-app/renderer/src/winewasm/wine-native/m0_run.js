@@ -202,7 +202,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const fn = fidx && tbl && tbl.get(fidx);
     if (!fn) throw new Error('未實作的 unix 呼叫：handle 0x' + handle.toString(16) + ' code ' + code);
     const name = handle === ntdllUnixHandle ? (UNIX_CALL_NAMES[code] || 'code' + code) : 'h' + handle.toString(16) + ':' + code;
+    const wm = () => process.env.WATCH ? Buffer.from(new Uint8Array(memory.buffer, +process.env.WATCH, 16)).toString('hex') : '';
+    const w0 = wm();
     const st = fn(argsP) >>> 0;
+    if (process.env.WATCH && wm() !== w0) console.log('WATCHUNIXCALL', 'handle 0x' + handle.toString(16), 'code', code, w0, '->', wm());
     if (process.env.UNIX_TRACE) console.log('UNIXCALL', name, 'args 0x' + argsP.toString(16), '->', '0x' + st.toString(16));
     c.S[0] = st | 0;
     return UCALL + 2;   // 陷阱之後的 ret 16（stdcall：handle 8 + code 4 + args 4）
@@ -210,12 +213,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const onInt = (vec, c) => {
     if (vec === 0x2f) return unixCall(c);
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
+    if (process.env.WATCH) { const wa = +process.env.WATCH, cur = Buffer.from(new Uint8Array(memory.buffer, wa, 16)).toString('hex'); if (cur !== globalThis.__watchPrev) { console.log('WATCH', '0x' + (c.S[0] >>> 0).toString(16), sys.byNum.get(c.S[0] >>> 0), 'prev:', globalThis.__lastName, cur); globalThis.__watchPrev = cur; } }
     const esp = c.S[4] >>> 0;
     const arg = (i) => c.dv.getUint32(esp + 8 + 4 * i, true);   // 存根：call *edx 之後，參數在 esp+8
     const num = c.S[0] >>> 0;
     const name = sys.byNum.get(num);
     const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
     lastCaller = caller;
+    globalThis.__lastName = name || ('0x' + num.toString(16));
     let h = name && HANDLERS[name];
     if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
       const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）

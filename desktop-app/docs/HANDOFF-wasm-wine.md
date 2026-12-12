@@ -247,9 +247,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - win32u 的 Unix 側編進 unix_min.wasm：`SRC_SUB=win32u FFS=1 node unix_probe.js` 編 46 個檔成 `w32u_*.o`，`node unix_link.js` 連結。補丁（unix_probe.js PATCHES）：winnt.h YieldProcessor、dibdrv/primitives.c 內嵌組合語言、virtual.c `get_builtin_unix_funcs`（無 dlopen，win32u.so 直接用 `__wine_unix_call_funcs`）、winstation.c（不啟動 explorer：`is_service=TRUE` 讓伺服端建桌面視窗）、class.c（register_desktop_class 只做一次）。m0_run.js：unix call 以 handle＝unixlib_entry_t 表經 `__indirect_function_table` 呼叫；服務表 1（NtUser／NtGdi）經 `KeServiceDescriptorTable` 分派；unix_host 補 sin／cos／pow／strstr／pthread_once／mutex 墊片。
 
 **進行中：g0.exe（`~/wine-work/gui/g0.c`，WinMain＋視窗＋WM_PAINT＋計時器）**
-- 現況：win32u 初始化、桌面視窗建立都通了；卡在 `update_display_cache → get_monitor_update_serial → get_shared_desktop` 無限迴圈（回 STATUS_PENDING 不停）。已確認 session 物件 seq=4、id=1 且客戶端拷貝正確；正在 winstation.c 加暫時除錯補丁（unix_probe.js PATCHES 第一項，`why: 'TMPDEBUG'`，**提交前必須刪掉**）印 lock／object 的 seq／id。`write` 要先宣告（`#include <unistd.h>` 或改用別的輸出）。`w32.sh` 之類的建置腳本要看得到 unix_probe 的錯誤。
-- 除錯環境變數：UNIX_TRACE、OPENDBG、RECVDBG、HDRDBG、SHAREDDBG、SPINDBG（片段 eip）、FDBG（unix 側 fd1／2 直接印）；`node --prof` ＋ `--prof-process` 可找卡住的 wasm 函式。
-- 原生 wine 是 `--without-x` 建的，不能跑 g0.exe 當對照（只有 +server 的請求序列可比；原生也會啟動 explorer）。
+- 無限迴圈的真因已找到並修掉：win32u 編入後 unix 堆積超過 1.4 MB，撞進客體固定區段（堆疊 0x200000／TEB 0x300000…），客體把堆積裡的 session_blocks 節點清零。堆積改放 0x02000000..0x0f000000（unix_host.js loadUnix）。unix 堆疊改 `--stack-first -z stack-size=520192`（位址 >= 0x10000，避免被 IS_INTRESOURCE 誤判，同時有 512 KB 深度）。另補 qsort。
+- 現況：停在 `KeUserModeCallback`（win32u 呼叫 PE 側回呼；unix 匯入未實作）。做法：匯出 unix 的 `pKiUserCallbackDispatcher`（load_ntdll_functions 的結果）；匯入實作＝存下客體暫存器，依 signal_i386.c 的 `callback_stack_layout`（eip／id／args／len／esp／args_data）在客體堆疊組框，從 `KiUserCallbackDispatcher(id,args,len)` 巢狀執行 x86，直到客體呼叫 `NtCallbackReturn(ret_ptr,ret_len,status)`（攔截此系統呼叫、記下三個值並 halt 巢狀執行），還原暫存器，回傳 status 與 ret_ptr／ret_len。
+- 除錯環境變數：UNIX_TRACE、OPENDBG、RECVDBG、HDRDBG、SHAREDDBG、SPINDBG、FDBG（unix 側 fd1／2 直接印）、WATCH=<位址>（找誰把記憶體清零：列出變動發生的系統呼叫／unix 呼叫／匯入）；`node --prof` ＋ `--prof-process` 找卡住的 wasm 函式。建 win32u 物件用 `FFS=1 SRC_SUB=win32u node unix_probe.js [檔名…]`，之後 `node unix_link.js`；補丁 `from` 找不到時 unix_probe 會丟錯（別把輸出吃掉）。
+- 原生 wine 是 `--without-x` 建的，不能跑 g0.exe 當對照（只有 +server 的請求序列可比；原生也會啟動 explorer，我們用 is_service 讓伺服端建桌面）。
 
 **接下來（使用者要求的 GUI 全套接線）**
 1. 過了 update_display_cache 之後：寫自己的 user driver（win32u 內的 C，`wasmdrv`）：視窗表面（記憶體 DIB，`window_surface` flush 把像素送主執行緒）、`@gui` canvas 橋接（`renderer/src/gui/gui_bridge.js` 協定：draw／image／key／frame 事件）、輸入事件（滑鼠／鍵盤→`NtUserSendHardwareInput`／server 輸入）。

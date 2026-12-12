@@ -31,7 +31,7 @@ async function main() {
   // --import-memory：與 x86 客體共用線性記憶體（同 M0 的 unix_skel），指標直接可用；
   // 資料段與堆疊由 wasm-ld 置於低位址，客體的映像區自 0x00200000 起（見 m0_run.js 的版面）
   const args = ['wasm-ld', '--no-entry', '--import-memory', '--global-base=524288', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
-    '--no-stack-first',   // 資料先、堆疊在資料之後：堆疊位址要 >= 0x10000（Wine 以「高 16 位元為 0」判斷 IS_INTRESOURCE；堆疊在 0..64K 內會被當成資源編號／原子）
+    '--stack-first', '-z', 'stack-size=520192',   // 資料先、堆疊在資料之後：堆疊位址要 >= 0x10000（Wine 以「高 16 位元為 0」判斷 IS_INTRESOURCE；堆疊在 0..64K 內會被當成資源編號／原子）
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',

@@ -196,6 +196,22 @@ class UnixHost {
     L.strstr = (hp, np) => { const u = c.u8(); let n = 0; while (u[np + n]) n++; if (!n) return hp; for (let p = hp; u[p]; p++) { let i = 0; while (i < n && u[p + i] === u[np + i]) i++; if (i === n) return p; } return 0; };
     L.pthread_once = (ctl, fnIdx) => { if (c.rd32(ctl) === 0) { c.wr32(ctl, 1); self.u.__indirect_function_table.get(fnIdx)(); } return 0; };
     L.pthread_mutexattr_init = () => 0; L.pthread_mutexattr_settype = () => 0; L.pthread_mutexattr_destroy = () => 0; L.pthread_mutex_init = () => 0; L.pthread_mutex_destroy = () => 0;   // 單執行緒：互斥鎖不需要真的鎖
+    // qsort／bsearch：比較函式是 wasm 的函式指標（間接函式表索引）。元素複製到暫存區排序後寫回（穩定的合併排序）
+    L.qsort = (base, n, size, cmpIdx) => {
+      const cmp = self.u.__indirect_function_table.get(cmpIdx), u = c.u8();
+      if (n < 2) return;
+      const tmp = c.malloc(size * n), scratch = c.malloc(size * 2);
+      const sort = (lo, hi) => {   // [lo, hi)
+        if (hi - lo < 2) return;
+        const mid = (lo + hi) >> 1; sort(lo, mid); sort(mid, hi);
+        let i = lo, j = mid, k = lo;
+        while (i < mid && j < hi) { if (cmp(base + i * size, base + j * size) <= 0) { u.copyWithin(tmp + k * size, base + i * size, base + (i + 1) * size); i++; } else { u.copyWithin(tmp + k * size, base + j * size, base + (j + 1) * size); j++; } k++; }
+        while (i < mid) { u.copyWithin(tmp + k * size, base + i * size, base + (i + 1) * size); i++; k++; }
+        while (j < hi) { u.copyWithin(tmp + k * size, base + j * size, base + (j + 1) * size); j++; k++; }
+        u.copyWithin(base + lo * size, tmp + lo * size, tmp + hi * size);
+      };
+      sort(0, n);
+    };
     c.extraLibc = L;
   }
 
@@ -211,11 +227,15 @@ class UnixHost {
     for (const imp of WebAssembly.Module.imports(mod)) {
       if (imp.kind !== 'function') continue;
       env[imp.name] = L[imp.name] || ((...a) => { throw new Error('unix 未實作的匯入：' + imp.name); });
+      if (process.env.WATCH) { const f = env[imp.name], wa = +process.env.WATCH, self2 = this; env[imp.name] = (...a) => { const m = () => Buffer.from(new Uint8Array(self2.memory.buffer, wa, 16)).toString('hex'); const b0 = m(); const r = f(...a); const b1 = m(); if (b0 !== b1) console.log('WATCHIMP', imp.name, a.map((v) => v >>> 0).join(','), b0, '->', b1); return r; }; }
     }
     const inst = await WebAssembly.instantiate(mod, { env });
     this.u = inst.exports;
     // 堆積自模組的 __heap_base 起算（模組資料之後）；malloc 墊片與之共用同一記憶體
-    this.ctx.heapTop = this.u.__heap_base.value;
+    // win32u 編入後堆積用量超過 1.4 MB，會撞到客體的固定區段（堆疊 0x200000、TEB 0x300000、ntdll 0x1000000…）；改放在 arena 之後的空區
+    // （0x02000000..0x0f000000；客體固定範圍 0x10000000 以上）。需要時記憶體由宿主 grow。
+    this.ctx.heapTop = Math.max(this.u.__heap_base.value, 0x02000000);
+    this.ctx.heapLimit = 0x0f000000;
     this.ctx.errnoPtr = this.ctx.malloc(4);
     // loader.c 的 init_paths 在 Wine 的 main 中執行；此處代為設定 config_dir
     const cfgAddr = this.u.config_dir && this.u.config_dir.value;
