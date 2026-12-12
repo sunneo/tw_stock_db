@@ -152,6 +152,9 @@ node tools\align.js $env:TEMP\native_m0.jsonl $env:TEMP\ours_m0.jsonl
 
 **下一步（具體）**
 1. 宿主模擬啟動器（父行程）：以真伺服端 `new_process` 建立子行程、帶入啟動資訊（cmdline `m0.exe`、imagepath、curdir、env 內容與原生一致），使 `init_first_thread` 回 `info_size` 與原生相同；再由真 `get_startup_info` 取得。不寫特例，參數來源與原生 `wine` 啟動器一致。
+   - **原生形狀（WSL 實測 `WINEDEBUG=+server`）**：根行程 pid 0020 的 `init_first_thread` 回 `info_size=0`（wineboot 啟動路徑）；其後同一執行緒發出 `new_process`（`info_size=346／364／314`）＋`new_thread`，子行程 `init_first_thread` 回 `info_size=4052／4070／4020`，子行程隨即 `get_startup_info`。m0 那組的 `new_process` 為 `info_size=364`。
+   - **我們的現狀**：`wsrv_entry.c` 的 `wsrv_boot` 直接 `create_process(process_fd…)`＋`create_thread(thread_fd…)` 並把 `current` 設為該執行緒（即根行程，無父行程、無啟動資訊）。`UnixHost.onConnect` 把唯一的連線當作這個執行緒。
+   - **要做的改動（需 wsrv 重建，`WSRV=1 node unix_probe.js`）**：根行程（boot）先經 `new_process`＋`new_thread` 建立 m0 行程（帶啟動資訊），連線的 `init_first_thread` 改綁到這個新執行緒（對應原生的 `request_fd`／`reply_fd` 以 fd 傳遞）。改完以 align.js 驗證事件 #8（`get_startup_info`）前移。
 2. 接著 `get_token_sid`、`create_key`、`get_key_value` 等與原生比對，然後 `init_thread_stack`、`NtCreateKeyedEvent`、`load_ntdll`（需 `open_builtin_pe_file`＋`map_image_view` 在 preferred base 0x7bc00000 → 模擬器版面的映射，見 §2 M2 阻塞），`load_apiset_dll`。
 3. **已知差異（未修）**：`init_cpu_info` 呼叫 `create_logical_proc_info`，目前為 stub（回 `c0000002`，印 fixme）；原生在 WSL 會成功（讀 sysfs）。這會影響 NtQuerySystemInformation 結果，需以等效的來源補齊，不能當成正確。
 
