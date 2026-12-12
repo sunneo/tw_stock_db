@@ -59,10 +59,13 @@ unsigned int wsrv_reply_size( void ) { return sizeof(union generic_reply); }
 /* 伺服端啟動時的登錄初始化（對應 main.c 的 init_registry；設定 prefix_type 與 supported_machines）。
  * 必須在 wsrv_boot 前呼叫，否則 init_first_thread 的回覆沒有 supported_machines（見 PLAN §18）。 */
 struct fd *load_intl_file( void );   /* unicode.c */
+void init_memory( void );            /* mapping.c：設定 page_mask（sysconf(_SC_PAGESIZE)-1）與伺服端位址範圍 */
 unsigned int wsrv_init( void )
 {
-    /* 與 main.c 相同順序：先建立根目錄與符號連結（init_directories），再載入登錄。
+    /* 與 main.c 相同順序：init_memory（page_mask 與位址範圍；缺它 map_view 的頁取整檢查會誤判，見 PLAN §18）→
+     * init_directories（根目錄與符號連結）→ init_registry（登錄）。
      * intl 檔由 load_intl_file（unicode.c）載入，與 main.c 相同；宿主於 /usr/share/wine/nls 提供 l_intl.nls。 */
+    init_memory();
     init_directories( load_intl_file() );
     init_registry();
     return 1;

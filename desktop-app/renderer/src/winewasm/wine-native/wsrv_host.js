@@ -16,7 +16,7 @@ const UID = 1000;
 
 const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EEXIST = 17, EINVAL = 22, ENOSYS = 38;
 const O = { WRONLY: 1, RDWR: 2, CREAT: 0o100, EXCL: 0o200, TRUNC: 0o1000, APPEND: 0o2000 };
-const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C' };
+const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };   // 與原生 WSL（Ubuntu-22.04 登入 shell）相同
 
 class Wsrv {
   constructor() {
@@ -561,7 +561,41 @@ function LIBC(w) {
   L.sigaction = () => 0;
   L.sigaltstack = () => 0;
   L.sched_getaffinity = (pid, size, maskP) => { w.u8().fill(0, maskP, maskP + size); w.u8()[maskP] = 1; return 0; };
-  L.sysconf = () => 1;
+  // sysconf：以 glibc 數值回報伺服端與 Unix 側實際查詢的名稱（server/mapping.c init_memory 依 _SC_PAGESIZE 設 page_mask；
+  // 曾全部回 1，使 page_mask = 0，map_view 的頁取整檢查把 locale.nls 的 0xBC616 誤判為超出 0xBD000）。未知名稱依 POSIX 回 -1／EINVAL。
+  const SC_CLK_TCK = 2, SC_PAGESIZE = 30, SC_NPROCESSORS_ONLN = 84, SC_PHYS_PAGES = 85;
+  // setlocale／nl_langinfo：與 glibc 相同。初始為 "C"；名稱 ""＝取 ENV.LANG（與原生 WSL 相同的 C.UTF-8）；
+  // 只支援 C／POSIX／C.UTF-8（WSL 的 locale -a 內的 C.utf8）；其他名稱沒有資料，回 NULL（失敗），不默默接受。
+  // nl_langinfo(CODESET=14)：C → ANSI_X3.4-1968，C.UTF-8 → UTF-8。回傳字串為宿主配置、與程式生命期相同。
+  const LOCALE_CANON = { 'C': 'C', 'POSIX': 'C', 'C.UTF-8': 'C.UTF-8', 'C.utf8': 'C.UTF-8' };
+  const curLocale = new Map(), localeStr = new Map();
+  const localeCstr = (s) => {
+    if (!localeStr.has(s)) { const p = w.malloc(s.length + 1); w.putBytes(p, Buffer.from(s + '\0', 'latin1')); localeStr.set(s, p); }
+    return localeStr.get(s);
+  };
+  L.setlocale = (cat, namep) => {
+    if (!namep) return localeCstr(curLocale.get(cat) || 'C');
+    let name = w.cstr(namep);
+    if (name === '') name = ENV.LANG;
+    const canon = LOCALE_CANON[name];
+    if (canon === undefined) return 0;
+    curLocale.set(cat, canon);
+    return localeCstr(canon);
+  };
+  L.nl_langinfo = (item) => {
+    const CODESET = 14, LC_CTYPE = 0;
+    if (item !== CODESET) { setErr(EINVAL); return 0; }
+    return localeCstr((curLocale.get(LC_CTYPE) || 'C') === 'C.UTF-8' ? 'UTF-8' : 'ANSI_X3.4-1968');
+  };
+  L.sysconf = (name) => {
+    switch (name) {
+      case SC_CLK_TCK: return 100;                                  // USER_HZ
+      case SC_PAGESIZE: return 4096;                                // 與 w.mem 的頁單位一致（頁權限表以 4096 為單位）
+      case SC_NPROCESSORS_ONLN: return 1;
+      case SC_PHYS_PAGES: return Math.floor(w.u8().length / 4096); // 線性記憶體的頁數
+      default: setErr(EINVAL); return -1;
+    }
+  };
   L.get_nprocs = () => 1;
 
   // epoll（伺服端引導時登記 fd；不回報事件，見 PLAN §17）
@@ -686,6 +720,7 @@ function LIBC(w) {
       return Uint8Array.from(buf.subarray(0, got));
     })() : null;
     if (fd >= 0 && data === undefined) { setErr(EBADF); return -1; }
+    if (process.env.UNIX_TRACE) console.log('MMAPDBG at=0x' + at.toString(16) + ' len=' + len + ' fd=' + fd + ' kind=' + (w.fds.get(fd) || {}).t + ' off=' + off + ' copied=' + (data ? data.length : 'none'));
     w.arena.used.push([at, at + size]); w.arena.used.sort((x, y) => x[0] - y[0]);
     w.u8().fill(0, at, at + size);
     if (data) w.putBytes(at, data);

@@ -17,7 +17,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtQueryInformationToken: 5, NtCreateKey: 7, NtClose: 1,
   NtQueryValueKey: 6, NtQueryInformationProcess: 5,
   NtQueryVirtualMemory: 6, NtFsControlFile: 10,
-  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5,
+  NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
 const { deriveSyscalls } = require('./nt_table.js');
@@ -144,7 +144,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
   };
   // Unix 側轉交：UNIX_SYSCALLS 的每個名稱以客體參數呼叫 unix 側同名函式（回傳 NTSTATUS）
   for (const [name, argc] of Object.entries(UNIX_SYSCALLS)) {
+    // 同名的 PE 側桩（M0 的位元組配置器）保留為未啟動 Unix 側時的備援；M1_INIT 起一律走 unix（virtual.c 的配置器，與原生相同）。
+    const legacy = HANDLERS[name];
     HANDLERS[name] = (arg) => {
+      if (!unix && legacy) return legacy(arg);
       if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
       const args = [];
       for (let i = 0; i < argc; i++) args.push(arg(i));
@@ -275,6 +278,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf) {
       const st = unix.u.virtual_adopt_guest_view(base, size, VPROT_RWX_COMMITTED) >>> 0;
       if (st !== 0) throw new Error('virtual_adopt_guest_view 失敗：0x' + base.toString(16) + ' 狀態 0x' + st.toString(16));
     }
+    // 與 loader.c 相同順序：virtual_init 之後呼叫 init_environment（init_unix_codepage、init_locale 設定 system_lcid、l_intl.nls）。
+    // 缺它時 system_lcid 為 0，NtInitializeNlsFiles 回 lcid 0，ntdll locale_init 查無條目（_locale_init.cold 讀 NULL+4）。
+    unix.u.init_environment();
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);
     cpu.dv.setUint32(LDR + 0x00, 0x30, true);   // PEB_LDR_DATA.Length

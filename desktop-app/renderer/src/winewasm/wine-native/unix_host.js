@@ -81,11 +81,25 @@ class UnixHost {
       if (!o || o.t !== 'pipe_w') throw new Error('init_first_thread 的 reply_fd ' + rf + ' 不是管線寫端');
       this.replyQ = o.q;
     }
+    if (process.env.UNIX_TRACE && code === this.codes.map_view) {
+      // map_view_request（server_protocol.h）：mapping @12、access @16、base @24(8)、size @32(8)、start @40(8)
+      const hv = new DataView(header.buffer, header.byteOffset, header.length);
+      console.log('MAPDBG map_view mapping=0x' + hv.getUint32(12, true).toString(16) + ' access=0x' + hv.getUint32(16, true).toString(16) +
+        ' base=0x' + hv.getBigUint64(24, true).toString(16) + ' size=0x' + hv.getBigUint64(32, true).toString(16) +
+        ' start=0x' + hv.getBigUint64(40, true).toString(16) + ' hdr_len=' + header.length);
+    }
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
     if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
+    if (process.env.UNIX_TRACE && (code === this.codes.create_mapping || code === this.codes.get_mapping_info)) {
+      // 回覆解碼（server_protocol.h）：create_mapping.handle @8；get_mapping_info.size @8(8 位元組)、flags @16、shared_file @20、total @24
+      const nm = code === this.codes.create_mapping ? 'create_mapping' : 'get_mapping_info';
+      const dv = new DataView(reply.buffer, reply.byteOffset, reply.length);
+      if (nm === 'create_mapping') console.log('MAPDBG create_mapping handle=0x' + dv.getUint32(8, true).toString(16) + ' reply_len=' + reply.length);
+      else console.log('MAPDBG get_mapping_info size=' + dv.getBigUint64(8, true) + ' flags=0x' + dv.getUint32(16, true).toString(16) + ' total=' + dv.getUint32(24, true) + ' reply_len=' + reply.length);
+    }
     if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
     for (const b of reply) this.replyQ.buf.push(b);
     for (const b of r.replyVar) this.replyQ.buf.push(b);
