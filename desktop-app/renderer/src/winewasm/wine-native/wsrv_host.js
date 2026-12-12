@@ -121,6 +121,8 @@ class Wsrv {
   newCapture() { const fd = this.nextFd++; this.fds.set(fd, { t: 'capture', buf: [] }); return fd; }
 
   // ---- 傳輸墊片：處理一個請求 ----
+  // 推進伺服端時間、執行到期的計時器；之後把共享記憶體（佇列的 wake_bits 等）同步給客體。回傳距下一個計時器的毫秒數（-1＝沒有）。
+  poll() { const ms = this.exp.wsrv_poll(); sharedSync(this); return ms; }
   call(reqCode, reqBytes, varBytes = null) {
     const RS = this.exp.wsrv_request_size();
     const reqP = this.malloc(RS);
@@ -360,6 +362,7 @@ function LIBC(w) {
     w.putBytes(buf, Uint8Array.from(b.subarray(0, n))); return n;
   };
   L.unlink = (pathP) => { try { fs.unlinkSync(hostOf(absOf(w.cstr(pathP)))); return 0; } catch (e) { setErr(ENOENT); return -1; } };
+  L.rename = (aP, bP) => { try { fs.renameSync(hostOf(absOf(w.cstr(aP))), hostOf(absOf(w.cstr(bP)))); return 0; } catch (e) { setErr(ENOENT); return -1; } };
 
   // ---- fd 操作（統一表）----
   L.close = (fd) => {
@@ -372,6 +375,7 @@ function LIBC(w) {
   L.write = (fd, bufP, n) => {
     const data = w.bytes(bufP, n);
     if (process.env.FDBG && (fd === 2 || fd === 1) && !w.fds.get(fd)) { process.stderr.write(Buffer.from(data)); return n; }
+    if (process.env.POLLDBG && w.fds.get(fd) && w.fds.get(fd).t === 'pipe_w') console.log('WAKE', fd, Buffer.from(data).toString('hex'));
     const o = w.fds.get(fd);
     if (o) {
       if (o.t === 'capture') { for (const b of data) o.buf.push(b); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
@@ -398,6 +402,16 @@ function LIBC(w) {
     }
     if (o.t === 'ovl') { const b = o.ov.read(o.rel, o.pos, n); o.pos += b.length; w.putBytes(bufP, b); return b.length; }
     if (o.t === 'pipe_r') {
+      if (o.q.buf.length === 0 && w.srvRef && w.srvRef.exp.wsrv_poll) {
+        // 客體在等伺服端喚醒（select 逾時、視窗計時器…）：代替伺服端的主迴圈推進時間，到期的計時器會把回覆寫進這條管線
+        const sab = new Int32Array(new SharedArrayBuffer(4));
+        for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
+          const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
+          if (o.q.buf.length) break;
+          if (ms < 0) break;
+          if (ms > 0) Atomics.wait(sab, 0, 0, Math.min(ms, 1000));
+        }
+      }
       if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');
       const take = o.q.buf.splice(0, Math.min(n, o.q.buf.length));
       w.putBytes(bufP, Uint8Array.from(take)); return take.length;

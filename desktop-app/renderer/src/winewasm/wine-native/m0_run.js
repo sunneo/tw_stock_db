@@ -31,7 +31,7 @@ const HE = require('./host_env.js');   // Windows 走 WSL、Linux 直接本機�
 const WSL_WORK = HE.WORK;
 const NTDLL_WSL = HE.BUILD + '/dlls/ntdll/i386-windows/ntdll.dll';
 const WINE_NATIVE = HE.INSTALL + '/bin/wine';
-const WINE_ENV = 'WINEPREFIX=' + HE.PREFIX + ' WINEDEBUG=-all';
+const WINE_ENV = 'WINEPREFIX=' + HE.PREFIX + ' WINEDEBUG=' + (process.env.WINEDEBUG || '-all') + '';
 
 // 客體佈局（固定位址）
 const NTDLL_BASE = 0x01000000, EXE_IMAGE_BASE = 0x00400000;
@@ -118,6 +118,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
+  const modOf = (x) => { let b = x & ~0xffff; for (let k = 0; k < 600 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; };
   let cbActive = null;          // 進行中的 KeUserModeCallback（巢狀執行 PE 側的 KiUserCallbackDispatcher）
   let startThread = null;       // signal_start_thread 的參數（entry、peb、suspend、teb）：Unix 側完成行程初始化後要啟動的執行緒
   const HANDLERS = {
@@ -287,6 +288,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   cpu.dv.setUint32(TEB + 0x1a8, TEB + 0x184, true);
   cpu.dv.setUint32(TEB + 0x188, TEB + 0x188, true);   // FrameListCache.Flink
   cpu.dv.setUint32(TEB + 0x18c, TEB + 0x188, true);   // FrameListCache.Blink
+  cpu.dv.setUint16(TEB + 0xbfa, 0x20a, true); cpu.dv.setUint32(TEB + 0xbfc, TEB + 0xc00, true);   // StaticUnicodeString（init_teb）：MaximumLength＝sizeof(StaticUnicodeBuffer)、Buffer＝StaticUnicodeBuffer（LoadLibraryA 等 ANSI→Unicode 轉換用）
   if (!REAL) {   // REAL：PEB->ProcessParameters 由 Unix 側 build_initial_params 建立（原生相同），不手造
   cpu.dv.setUint32(PEB + 0x10, PARAMS, true);
   cpu.dv.setUint32(PARAMS + 0x1c, STDOUT_HANDLE, true);
@@ -336,21 +338,39 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 組 callback_stack_layout（[eip][id][args][len][..][esp][args_data]），以 KiUserCallbackDispatcher 巢狀執行到 NtCallbackReturn 為止，
     // 之後還原暫存器、回報 ret_ptr／ret_len／status。
     unix.ctx.keUserCallback = (id, args, len, pRetPtr, pRetLen) => {
-      const dv = cpu.dv, S = cpu.S, saved = Int32Array.from(S.subarray(0, 16));
+      const dv = cpu.dv, S = cpu.S, saved = Int32Array.from(S);
       const pDisp = dv.getUint32(unix.u.pKiUserCallbackDispatcher.value, true);
       if (!pDisp) return 0xC0000002;
       const esp0 = S[4] >>> 0, esp = ((esp0 - (0x1c + len)) & ~3) >>> 0;
       dv.setUint32(esp, X.HALT, true); dv.setUint32(esp + 4, id, true); dv.setUint32(esp + 8, esp + 0x1c, true); dv.setUint32(esp + 12, len, true);
       dv.setUint32(esp + 0x18, esp0, true);
       new Uint8Array(memory.buffer).copyWithin(esp + 0x1c, args, args + len);
+      if (process.env.CBDBG) console.log('KeUserModeCallback id', id, 'len', len, Array.from({ length: Math.min(11, len >> 2) }, (_, i) => '0x' + dv.getUint32(args + 4 * i, true).toString(16)).join(' '));
       const prev = cbActive; cbActive = { ret: null }; const cur = cbActive;
       S[4] = esp;
       let r;
-      try { r = cpu.runSlice(pDisp, 0x3fffffff); } finally { cbActive = prev; S.set(saved, 0); }
+      try { r = cpu.runSlice(pDisp, 0x3fffffff); }
+      catch (e) { if (e && e.guestEip !== undefined) { const h = (v) => '0x' + (v >>> 0).toString(16); console.error('巢狀回呼(' + id + ')內的客體錯誤：eip ' + h(e.guestEip) + ' esp ' + h(S[4]) + ' regs eax..edi ' + Array.from(S.subarray(0, 8)).map(h).join(' ') + ' ole32ptrs ' + [0x7a668000, 0x7a668020, 0x7a668024, 0x7a668028, 0x7a66802c].map((a) => h(dv.getUint32(a, true))).join(' ') + ' ebx內容 ' + Array.from({ length: 8 }, (_, i) => h(dv.getUint32((S[3] >>> 0) + 4 * i, true))).join(' ') + ' 返回於 ' + modOf(dv.getUint32(S[4] >>> 0, true)) + ' 堆疊 ' + Array.from({ length: 6 }, (_, i) => h(dv.getUint32((S[4] >>> 0) + 4 * i, true))).join(' ')); } throw e; }
+      finally { cbActive = prev; S.set(saved, 0); }
       if (r.reason !== 'halt' || !cur.ret) throw new Error('KeUserModeCallback(' + id + ') 沒有以 NtCallbackReturn 結束：' + r.reason + ' eip 0x' + (r.eip >>> 0).toString(16));
       dv.setUint32(pRetPtr, cur.ret.ptr, true); dv.setUint32(pRetLen, cur.ret.len, true);
       return cur.ret.status;
     };
+    // 視窗表面 flush（wasmdrv.c）：{ hwnd, x, y, w, h, sw, sh, bits(BGRA, sw*sh*4) }；opts.onGuiFlush 接到畫布，GUIDBG 印出摘要
+    unix.ctx.onGuiFlush = (f) => {
+      if (process.env.GUIDBG) { let nz = 0; for (let i = 0; i < f.bits.length; i += 4) if (f.bits[i] | f.bits[i + 1] | f.bits[i + 2]) nz++; console.log('GUIFLUSH hwnd 0x' + f.hwnd.toString(16), 'rect', f.x, f.y, f.w, f.h, 'surface', f.sw + 'x' + f.sh, '非黑像素', nz); }
+      if (process.env.GUIPNG) {   // 除錯：把 flush 的整張表面存成 PNG（BGRA→RGBA）
+        const zlib = require('zlib'), raw = Buffer.alloc((f.sw * 4 + 1) * f.sh);
+        for (let y = 0; y < f.sh; y++) { raw[y * (f.sw * 4 + 1)] = 0; for (let x = 0; x < f.sw; x++) { const si = (y * f.sw + x) * 4, di = y * (f.sw * 4 + 1) + 1 + x * 4; raw[di] = f.bits[si + 2]; raw[di + 1] = f.bits[si + 1]; raw[di + 2] = f.bits[si]; raw[di + 3] = 255; } }
+        const crcT = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+        const crc = (b) => { let c = -1; for (const v of b) c = crcT[(c ^ v) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+        const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+        const ih = Buffer.alloc(13); ih.writeUInt32BE(f.sw, 0); ih.writeUInt32BE(f.sh, 4); ih[8] = 8; ih[9] = 6;
+        require('fs').writeFileSync(process.env.GUIPNG, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+      }
+      if (opts.onGuiFlush) opts.onGuiFlush(f);
+    };
+    if (opts.screen) unix.ctx.guiScreen = opts.screen;
     if (opts.cwd) unix.ctx.vcwd = opts.cwd;   // 行程的目前資料夾（終端機的 cwd）；之後 getcwd／相對路徑以它為準
     unix.onFdData = (fd, bytes) => { if (fd === 1 && opts.onStdout) opts.onStdout(bytes); else if (fd === 2 && opts.onStderr) opts.onStderr(bytes); };
     // server_init_process 的回傳值是 startup info 的大小（server.c:1660 的 info_size），不是錯誤碼；失敗為 fatal。
@@ -496,7 +516,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     else if (process.env.SPINDBG) {   // 卡住時看客體 eip：每 SPINDBG 個指令的片段印一次（最多 12 次）
       let ev = entry, n = 0;
       for (;;) { const r = cpu.runSlice(ev, +process.env.SPINDBG); if (r.reason === 'halt') break; ev = r.eip; if (n++ < 12) console.log('SPIN eip=0x' + (r.eip >>> 0).toString(16), r.reason, 'caller=0x' + (lastCaller >>> 0).toString(16)); }
-    } else cpu.run(entry);
+    } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' ')); cpu.run(entry); }
   } catch (e) {
     // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
     // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。
@@ -505,7 +525,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     let best = null;
     for (const [n, a] of Object.entries(ntdll.exports)) if (a <= eip && (!best || a > best[1])) best = [n, a];
     throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
-      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；'));
+      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；') + (() => { try { const sp = cpu.S[4] >>> 0; const mod = (x) => { let b = x & ~0xffff; for (let k = 0; k < 400 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; }; const st0 = cpu.dv.getUint32(sp, true); return ' | 返回位址在 ' + mod(st0) + ' | esp 0x' + sp.toString(16) + ' 堆疊：' + Array.from({ length: 10 }, (_, i) => '0x' + cpu.dv.getUint32(sp + 4 * i, true).toString(16)).join(' '); } catch (_) { return ''; } })());
   }
   if (REAL && unix) {   // 客體經 unix 側 NtWriteFile 寫出：內容落在伺服端登記的 capture fd（unix_host.js onSendmsg）
     const caps = [...unix.srv.fds.entries()].filter(([, o]) => o.t === 'capture');

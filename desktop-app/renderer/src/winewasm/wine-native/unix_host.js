@@ -42,6 +42,7 @@ class UnixHost {
     this.srv.overlays = this.overlays;
     this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
     this.ctx.mem = this.memory;
+    this.ctx.srvRef = this.srv;             // 客體等不到回覆時推進伺服端計時器用（wsrv_host.js 的 read）
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
     // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
@@ -165,7 +166,9 @@ class UnixHost {
       if (!last) return;
       // client 的 fd 代號（last.fd）與伺服端自己的 fd 代號是兩個號碼空間：伺服端另配一個 fd 給這個物件（原本共用同一個號碼，會蓋掉伺服端的檔案，例如共用記憶體的暫存檔）
       const sfd = self.srv.nextFd++;
-      self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
+      const co = c.fds.get(last.fd);
+      if (co && co.t === 'pipe_w') self.srv.fds.set(sfd, { t: 'pipe_w', q: co.q });   // 執行緒的喚醒管線：伺服端寫入，客體 read 取得（select 等待）
+      else self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
       if (!self.srv.exp.wsrv_add_inflight(last.fd, sfd)) throw new Error('伺服端 inflight 表已滿');
     };
     // wineserver 的啟動與 socket 檔（in-process 模擬）
@@ -194,6 +197,7 @@ class UnixHost {
     // win32u（GUI）新增的 libc 匯入：數學函式用 JS 的 Math；strstr；pthread_once（單執行緒：第一次呼叫時執行 init 函式）
     L.sin = Math.sin; L.cos = Math.cos; L.atan2 = Math.atan2; L.pow = Math.pow; L.hypot = Math.hypot; L.log = Math.log; L.round = (x) => Math.sign(x) * Math.round(Math.abs(x));
     L.strstr = (hp, np) => { const u = c.u8(); let n = 0; while (u[np + n]) n++; if (!n) return hp; for (let p = hp; u[p]; p++) { let i = 0; while (i < n && u[p + i] === u[np + i]) i++; if (i === n) return p; } return 0; };
+    L.getrandom = (buf, n) => { const u = c.u8(); for (let i = 0; i < n; i++) u[buf + i] = (Math.random() * 256) | 0; return n; };
     L.pthread_once = (ctl, fnIdx) => { if (c.rd32(ctl) === 0) { c.wr32(ctl, 1); self.u.__indirect_function_table.get(fnIdx)(); } return 0; };
     L.pthread_mutexattr_init = () => 0; L.pthread_mutexattr_settype = () => 0; L.pthread_mutexattr_destroy = () => 0; L.pthread_mutex_init = () => 0; L.pthread_mutex_destroy = () => 0;   // 單執行緒：互斥鎖不需要真的鎖
     // qsort／bsearch：比較函式是 wasm 的函式指標（間接函式表索引）。元素複製到暫存區排序後寫回（穩定的合併排序）

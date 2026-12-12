@@ -111,3 +111,12 @@ void wsrv_set_server_dir_fd( int fd )
 {
     server_dir_fd = fd;
 }
+
+/* 推進伺服端時間並執行到期的計時器（原 main loop 的 epoll_wait 前後）。回傳距離下一個計時器的毫秒數（-1＝沒有）。 */
+int get_next_timeout( void );
+void set_current_time( void );
+int wsrv_poll( void )
+{
+    set_current_time();
+    return get_next_timeout();
+}

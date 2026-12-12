@@ -1287,6 +1287,7 @@
               if (e2 instanceof GuestSignal) this.stats.rerunPrecise = (this.stats.rerunPrecise || 0) + 1;
             }
           }
+          if (typeof process !== 'undefined' && process.env && process.env.X86_RAWERR) console.log('X86_RAWERR', err && err.stack);
           const mapped = this.mapError(err, eip, jf);
           // 客體同步錯誤（SIGSEGV／SIGFPE／SIGILL）：若主機有處理器，由它決定從哪裡續行（處理器或信號框架）
           if (mapped instanceof GuestSignal && this.onSignal) {

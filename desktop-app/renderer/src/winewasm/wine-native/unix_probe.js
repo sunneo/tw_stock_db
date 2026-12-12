@@ -42,6 +42,12 @@ const PATCHES = [
   // 伺服端自己建桌面視窗需要本行程已登記桌面視窗類別（#32769）。原生由 explorer 行程登記；這裡在 get_desktop_window 前先登記（register_desktop_class 改成只做一次）
   { match: 'win32u/class.c', from: 'void register_desktop_class(void)\n{\n', to: 'void register_desktop_class(void)\n{\n    static BOOL done;\n    if (done) return;\n    done = TRUE;\n', why: 'wasm：get_desktop_window 提早登記桌面類別，init_user 之後不再重複登記' },
   // win32u：第一次用到桌面時原生會另外啟動 explorer.exe /desktop（NtCreateUserProcess）。wasm 沒有行程，改成請伺服端自己建桌面視窗（與「服務視窗站」相同的路徑：force＝1）
+  // 登錄不寫回前綴：wasm 的前綴是唯讀的快照（網頁版是記憶體檔案系統），宿主推進計時器時不能讓定期存檔改掉開發用的前綴檔
+  { match: 'server/registry.c', from: 'static void periodic_save( void *arg )\n{\n    int i;\n', to: 'static void periodic_save( void *arg )\n{\n    save_timeout_user = NULL; set_periodic_save_timer(); return;\n    {\n    int i;\n', why: 'wasm 登錄不定期存檔' },
+  { match: 'server/registry.c', from: '    if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\\n", strerror( errno ));\n    set_periodic_save_timer();\n}', to: '    if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\\n", strerror( errno ));\n    set_periodic_save_timer();\n    }\n}', why: 'wasm 登錄不定期存檔（補括號）' },
+  // 伺服端的計時器：get_next_timeout 原為 fd.c 的 static，主迴圈（epoll_wait）才會呼叫；宿主在客體的 read 等不到回覆時代為「推進時間」（wsrv_entry.c 的 wsrv_poll）
+  { match: 'server/fd.c', from: 'static int get_next_timeout(void);', to: 'int get_next_timeout(void);', why: 'wsrv_poll 要呼叫' },
+  { match: 'server/fd.c', from: 'static int get_next_timeout(void)\n{', to: 'int get_next_timeout(void)\n{', why: 'wsrv_poll 要呼叫' },
   // win32u：使用者驅動改用 wasmdrv.c（記憶體 DIB 視窗表面＋宿主畫布），不經登錄值 GraphicsDriver／NtUserLoadDriver 回呼
   { match: 'win32u/driver.c', from: 'static BOOL load_desktop_driver( HWND hwnd )\n{\n', to: 'extern BOOL wasmdrv_init(void);\nstatic BOOL load_desktop_driver( HWND hwnd )\n{\n    if (wasmdrv_init()) return TRUE;\n', why: 'wasm 使用者驅動' },
   { match: 'win32u/winstation.c', from: '    else\n        is_service = FALSE;\n\n    SERVER_START_REQ( get_desktop_window )', to: '    else\n        is_service = TRUE;   /* wasm：不啟動 explorer.exe，由伺服端建桌面視窗 */\n\n    SERVER_START_REQ( get_desktop_window )', why: 'wasm 沒有行程可啟動 explorer.exe；force＝1 讓伺服端自己建立桌面視窗' },
@@ -327,7 +333,7 @@ async function main() {
     }
     const lt = [];
     const lk = (c) => { if (c && typeof c === 'object') lt.push(Buffer.from(Object.values(c)).toString('utf8')); };
-    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_set_server_dir_fd', '--export=wsrv_call', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_prefix_booted', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
+    const res = await runLLVM(['wasm-ld', '--no-entry', '--export=wsrv_set_server_dir_fd', '--export=wsrv_call', '--export=wsrv_poll', '--export=prefix_type', '--export=supported_machines_count', '--export=wsrv_init', '--export=wsrv_set_config_dir_fd','--export=wsrv_boot', '--export=wsrv_prefix_booted', '--export=wsrv_add_inflight', '--export=wsrv_request_size', '--export=wsrv_reply_size', '--export=wsrv_reply_data_ptr', '--export=wsrv_reply_data_size', '--export=memory', '--allow-undefined', ...Object.keys(objs), '-o', 'wsrv.wasm'], objs, { stderr: lk, stdout: lk });
     const m = new WebAssembly.Module(res['wsrv.wasm']);
     const imps = WebAssembly.Module.imports(m);
     fs.writeFileSync(path.join(os.tmpdir(), 'wsrv.wasm'), Buffer.from(res['wsrv.wasm']));
