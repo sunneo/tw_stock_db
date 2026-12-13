@@ -344,7 +344,7 @@
     return {
       t: 'shape', geom: 'rect', x: line.x, y: line.y, w: line.w, h: line.h, rot: 0, fx: false, fy: false,
       fill: null, stroke: null, sw: 0, dash: null, arrow: null, _z: z,
-      tb: { ins: { l: 0, t: 0, r: 0, b: 0 }, anchor: 't', wrap: false, paras: [{ align: 'l', ind: { l: 0, first: 0 }, runs: runs, sb: 0, sa: 0, ls: { mode: 'pct', v: 100 } }] }
+      tb: { ins: { l: 0, t: 0, r: 0, b: 0 }, anchor: 't', wrap: false, paras: [{ align: 'l', ind: { l: 0, first: 0 }, runs: runs, sb: 0, sa: 0, ls: line.ls || { mode: 'pct', v: 100 } }] }
     };
   }
 
@@ -383,7 +383,7 @@
         anchorTop = top;
       }
       // 空行只佔高度，不產生文字項目
-      if (ln.segs.length) S.items.push(lineItem({ x: ln.x, y: absY, w: ln.w, h: ln.h, segs: ln.segs }, S.zSeq++));
+      if (ln.segs.length) S.items.push(lineItem({ x: ln.x, y: absY, w: ln.w, h: ln.h, segs: ln.segs, ls: ln.ls }, S.zSeq++));
       S.y = absY + ln.h;
     }
     if (lines.length) S.y += sa;

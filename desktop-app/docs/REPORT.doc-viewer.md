@@ -175,3 +175,35 @@ e2e 樣本逐一看過（`E:/Temp/video-material/e2e/` 與 `node-e2e/` 底下所
 - 卡片的「🔍 檢視」按鈕要有一則助理訊息帶 `_downloadFile`，需要模型產生；附件 chip 要透過附件上傳，同樣要選檔。
 - 已做到：頁面與助理類別、`window.FaDocView` 都有載入（JavaScript 檢查）。未做到：實際按下任何一個按鈕或斜線指令。
 - 建議：在桌面版或真的網頁版上手動按一次，或給我一個能選檔的測試入口。
+
+## 16. docx 文字框改為可由規範算出位置（領導決定，取代 §13 的 2.2 倍框高與 −0.37 字級位移）
+
+改動（`renderer/src/docgen/docgen_office.js`，文字框的 `vecShapeXml`）：
+- `bodyPr`：`anchor="ctr"` 改為 `anchor="t"`，內距維持 0；框頂端 = 版面的行框頂端 `y`（與 pdf、pptx 同一個 y）。
+- 行距：`w:line="auto"` 改為固定行距 `w:lineRule="exact"`，值 = 1.0 倍字級（`w:line = 字級 × 20`）。
+- 框高 = max(版面的 h, 1.2 倍字級)，不再是 2.2 倍。
+- 拿掉 0.37 倍字級的中心位移與 2.2 倍框高（不再有實測常數）。
+
+基線的推導，以及規範沒有定義、要靠假設的地方：
+1. **規範可算的部分**：固定行距時，基線位置 = 行頂 + 行距 − 下行高（descent）。行距 = 1.0 倍字級，所以基線 = 行頂 + 1.0 倍字級 − 下行高。
+2. **假設（規範沒有定義）**：下行高 = 0.2 倍字級。多數拉丁與 CJK 字型的 descent 大約在這個值附近，但這不是任何一個字型的實際規格。於是基線 = 行頂 + 0.8 倍字級，與版面約定（docgen_vector.js：基線 = 行框頂端 + 0.8 倍字級）一致。
+3. **檢視器對應的規則**（`docview_core.js` 的 `baseOffset`）：固定行距時基線 = 行頂 + L − 0.2 倍字級；其他行距（單倍、百分比）基線 = 行頂 + 0.8 倍字級。pptx 的文字框仍是百分比行距，所以沒有改變。
+4. **未驗證的風險**：Word 與 PowerPoint 在固定行距下，若字型的上行高大於行距，字頭可能被裁切；`wrap="none"` 的文字框裡置中，規範沒有明確寫是否相對於框寬。這些都沒有在 Word 或 PowerPoint 裡實測（本機沒有這些程式，也不准用）。
+5. **pdf、pptx 的基線也是同一個 0.8 倍字級的約定**，在真正的 PowerPoint 裡是否吻合沒有實測，只能和版面約定比對。
+
+測試（`scripts/docgen-tests/docgen_vector.test.js`）：
+- 舊的兩個檢查（≥2.2 倍框高、anchor=ctr）換成新的：`anchor="t"`、內距 0、`w:line="1440" w:lineRule="exact"`（72pt 字級）、文字框頂端 = `V.layoutPage` 算出的 y（誤差 0.05pt 內）。
+- 結果：docgen_vector 16/16 通過；`docview_core.test.js` 52/52 通過。
+
+嵌入區塊：`scripts/embed-docview.js` 與 `scripts/embed-video-report.js` 都已重跑，`--check` 都一致（VIDEO-REPORT 的 docgen_office.js 也在它的來源清單裡）。
+
+驗收（cvc 8 頁，`E:/Temp/video-material/pdfcheck/spec.json` 重新產生的 docx、pptx、pdf；比對用 `pageTexts` 與 pdf 內的 Tm 座標）：
+- 文字內容、行數、字級：全部相同，132 行。
+- **基線差（docx 對 pdf）最大 0.005pt**；docx 對 pptx 最大 0.000pt；pptx 對 pdf 最大 0.005pt。全部在 1pt 內。
+- 層序：文字的 relativeHeight 在同頁所有形狀之上（測試 `docx：文字的上下層在同頁所有形狀之上`，通過）。
+- `pagePng` 逐頁看過（8 頁，pptx／docx／pdf.js 並排）：文字都在色塊上面，位置與 pdf 一致，沒有被蓋住。
+
+沒做到的：
+- **附錄頁（9–11）沒有驗收。** 這組規格只有 8 個內容頁。完整的 11 頁附錄需要重跑影片教材的完整流程，這次沒有重跑（沒有規格檔，也沒有看圖模型的輸出）。所以「全部頁面（含附錄）」沒有達成，只有 8 個內容頁。
+- pdf、pptx 的 8 頁產物是這次新產生的，但它們的產生器程式碼沒有改；它們與舊的 pdfcheck 產物大小相同，內容的時間戳不同。
+- §13 的結果（docx 垂直位置差 0.32 em）是改動前的數字，已被本節取代。

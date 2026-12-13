@@ -146,6 +146,14 @@
     return size * LINE_FACTOR * (ls.v / 100);
   }
 
+  // 基線位置（行頂到基線的距離）：
+  //  - 固定行距（exact）：基線 = 行頂 + L − 0.2 倍字級（假設下行高 0.2 倍字級；見 docgen_office.js 的說明）。
+  //  - 其他（單倍、百分比）：基線 = 行頂 + 0.8 倍字級（版面約定）。
+  function baseOffset(ls, size, h) {
+    if (ls && ls.mode === 'exact') return h - size * 0.2;
+    return size * BASE_RATIO;
+  }
+
   // 文字方塊排版 → 行清單（絕對座標，pt，原點左上）。
   // box: { x, y, w, h }；tb: { ins:{l,t,r,b}, anchor, wrap, paras:[...] }
   // 回傳 [{ text, x, y (行頂), w, h, base (基線), size, font, color, b, i, segs }]，每個 seg 也帶絕對 x。
@@ -202,7 +210,7 @@
         var text = '';
         for (var t2 = 0; t2 < segs.length; t2++) text += segs[t2].text;
         out.push({
-          text: text, x: lx, y: y, w: lineW, h: row.h, base: y + sizeL * BASE_RATIO, size: sizeL,
+          text: text, x: lx, y: y, w: lineW, h: row.h, base: y + baseOffset(bk.par.ls, sizeL, row.h), size: sizeL, ls: bk.par.ls,
           font: segs.length ? segs[0].font : DEFAULT_FONT, color: segs.length ? segs[0].color : '#000000',
           b: segs.length ? segs[0].b : false, i: segs.length ? segs[0].i : false, segs: segs
         });

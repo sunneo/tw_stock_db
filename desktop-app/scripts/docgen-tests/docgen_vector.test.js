@@ -150,15 +150,22 @@ tests.push(t('docx：文字的上下層在同頁所有形狀之上（relativeHei
     texts.forEach(function (x) { assert.ok(x.z >= 1000000, '文字 z=' + x.z + ' 低於 1000000（LibreOffice 實測會被色塊蓋住）'); });
   });
 }));
-tests.push(t('docx：文字方塊高度容得下正黑體行高（≥2.2 倍字級），並且 anchor=ctr 置中', function () {
+// docx 文字方塊：不靠實測常數。靠上對齊、內距 0，方塊頂端 = 版面的行框頂端；固定行距 = 1.0 倍字級。
+// 基線 = 行頂 + 0.8 倍字級（假設下行高 0.2 倍字級，見 docgen_office.js）。
+tests.push(t('docx：文字方塊靠上對齊、內距 0、頂端 = 版面的 y，固定行距 = 1.0 倍字級', function () {
   var page = { vector: true, title: 'h', pages: [{ elements: [{ type: 'text', x: 100, y: 200, text: 'Words', size: 72, bold: true, align: 'center' }] }] };
   return Office.render('docx', page, {}).then(function (bytes) {
     var s = Buffer.from(bytes).toString('utf8');
-    var m = /<wp:extent cx="\d+" cy="(\d+)"\/>[\s\S]*?<wps:txbx>/.exec(s);
-    assert.ok(m, '找不到文字方塊的高度');
-    var hPt = Number(m[1]) / 12700;
-    assert.ok(hPt >= 72 * 2.2 - 0.5, '文字方塊高 ' + hPt.toFixed(1) + ' pt，小於 2.2 倍字級');
-    assert.ok(/<wps:bodyPr[^>]*anchor="ctr"/.test(s), '文字方塊應用 anchor=ctr');
+    assert.ok(/<wps:bodyPr[^>]*anchor="t"/.test(s), '文字方塊應用 anchor=t（靠上）');
+    assert.ok(/<wps:bodyPr[^>]*lIns="0"[^>]*tIns="0"[^>]*rIns="0"[^>]*bIns="0"/.test(s), '內距應為 0');
+    assert.ok(!/anchor="ctr"/.test(s), '不應再用 anchor=ctr（實測擬合）');
+    assert.ok(/w:line="1440" w:lineRule="exact"/.test(s), '固定行距應為 1.0 倍字級（72pt＝1440 twips）');
+    var m = /<wp:positionV relativeFrom="page"><wp:posOffset>(\d+)<\/wp:posOffset>/.exec(s);
+    assert.ok(m, '找不到文字方塊的垂直位置');
+    var topPt = Number(m[1]) / 12700;
+    // 版面的行框頂端（pt）：與 pdf、pptx 用的是同一個 y
+    var layoutY = V.layoutPage(page.pages[0], V.A4)[0].y;
+    assert.ok(Math.abs(topPt - layoutY) < 0.05, '文字方塊頂端 ' + topPt.toFixed(2) + ' pt，應等於版面的 y=' + layoutY.toFixed(2));
   });
 }));
 
