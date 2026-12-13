@@ -120496,6 +120496,108 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   };
 }));
 
+// docview_target.js — /view 的對象解析與類型分派（純函式，無 DOM、無 I/O，node 與瀏覽器都能跑）。
+// 規則沿用 /edit-file（floating-assistant.js 的 _editFileSlash）：
+//   1. 這次指令帶的附件（📎、拖進來、貼上）→ 全部用上（最多 5 個）。
+//   2. 沒有附件但有檔名（/view 檔名）→ 用快取裡同名或 id 相同的檔案；同名多筆就問使用者。
+//   3. 都沒有 → 最近一次回應裡的檔案卡片（最後一則使用者訊息之後的助理卡片）；卡片有好幾張就問使用者。
+//   4. 都沒有 → 快取裡最近一個「可以檢視」的檔案（按最近使用排序，跳過不能檢視的格式）。
+//   5. 還是沒有 → 沒有對象（回傳 source:'none'，由呼叫端顯示用法）。
+// 類型分派（viewerKind）：docx → /view-docx；pptx → /view-pptx；pdf → 既有 pdf 檢視器；
+// 資料類（xlsx、csv、tsv、json、yaml、toml）→ 既有資料檢視器；其他 → kind:null（不能檢視，呼叫端說明）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FaDocTarget = factory();
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var MAX_ATTACH = 5;
+  var DATA_RE = /\.(xlsx|csv|tsv|json|jsonc|ya?ml|toml)$/i;
+
+  // 檔名 → 檢視器種類
+  function viewerKind(name) {
+    var n = String(name || '');
+    if (/\.docx$/i.test(n)) return 'docx';
+    if (/\.pptx$/i.test(n)) return 'pptx';
+    if (/\.pdf$/i.test(n)) return 'pdf';
+    if (DATA_RE.test(n)) return 'data';
+    return null;
+  }
+
+  function sortRecent(recs) {
+    return recs.slice().sort(function (a, b) {
+      return (b.createdAt || b.lastAccessedAt || 0) - (a.createdAt || a.lastAccessedAt || 0);
+    });
+  }
+
+  function uniqById(list) {
+    var seen = {}, out = [];
+    list.forEach(function (x) { if (x && x.id && !seen[x.id]) { seen[x.id] = true; out.push(x); } });
+    return out;
+  }
+
+  // 回應裡的檔案卡片：從最後一則使用者訊息之後往前收集（卡片順序保留原本的先後）。
+  function responseCards(messages) {
+    var msgs = Array.isArray(messages) ? messages : [], cards = [];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      var m = msgs[i];
+      if (!m) continue;
+      if (m.role === 'user') break;
+      if (m._downloadFile && m._downloadFile.id) cards.unshift({ id: m._downloadFile.id, name: m._downloadFile.filename });
+    }
+    return uniqById(cards.map(function (c) { return { id: c.id, name: c.name }; }));
+  }
+
+  // 主要函式。
+  // input: { attachments: [{id, filename}], nameArg: '檔名' 或 '', messages: [...], cacheRecs: [{id, filename, createdAt?, lastAccessedAt?}] }
+  // 回傳: { source: 'attachment'|'name'|'response'|'recent'|'none', candidates: [{id, name, kind}], ask: boolean, reason: '說明' }
+  function resolveViewTarget(input) {
+    var inp = input || {};
+    var atts = (inp.attachments || []).filter(function (a) { return a && a.id; });
+    var recs = (inp.cacheRecs || []).filter(function (r) { return r && r.filename; });
+    var nameArg = String(inp.nameArg || '').trim().replace(/^["「]|["」]$/g, '');
+    function cand(list) {
+      return list.map(function (x) { return { id: x.id, name: x.name || x.filename, kind: viewerKind(x.name || x.filename) }; });
+    }
+
+    // 1. 這次帶的附件
+    if (atts.length) {
+      return { source: 'attachment', candidates: cand(atts.slice(0, MAX_ATTACH).map(function (a) { return { id: a.id, name: a.filename }; })), ask: false, reason: '使用這次指令帶的附件' };
+    }
+
+    // 2. 檔名
+    if (nameArg) {
+      var low = nameArg.toLowerCase();
+      var hit = recs.filter(function (r) { return r.id === nameArg || String(r.filename).toLowerCase() === low; });
+      if (!hit.length) hit = recs.filter(function (r) { return String(r.filename).toLowerCase().indexOf(low) >= 0; });
+      hit = sortRecent(hit);
+      if (hit.length) {
+        var nc = cand(hit.map(function (r) { return { id: r.id, name: r.filename }; }));
+        return { source: 'name', candidates: nc.slice(0, MAX_ATTACH), ask: hit.length > 1, reason: '依檔名「' + nameArg + '」找到 ' + hit.length + ' 個' };
+      }
+      return { source: 'none', candidates: [], ask: false, reason: '沒有叫「' + nameArg + '」的檔案' };
+    }
+
+    // 3. 最近回應裡的檔案卡片
+    var cards = responseCards(inp.messages);
+    if (cards.length) {
+      var cc = cand(cards);
+      return { source: 'response', candidates: cc, ask: cc.length > 1, reason: '最近一次回應的檔案卡片' + (cc.length > 1 ? '（有 ' + cc.length + ' 張）' : '') };
+    }
+
+    // 4. 快取裡最近一個可以檢視的檔案
+    var recent = sortRecent(recs).filter(function (r) { return viewerKind(r.filename); });
+    if (recent.length) {
+      return { source: 'recent', candidates: cand([{ id: recent[0].id, name: recent[0].filename }]), ask: false, reason: '最近一個可以檢視的檔案' };
+    }
+
+    // 5. 沒有對象
+    return { source: 'none', candidates: [], ask: false, reason: '沒有可以檢視的檔案' };
+  }
+
+  return { viewerKind: viewerKind, responseCards: responseCards, resolveViewTarget: resolveViewTarget, MAX_ATTACH: MAX_ATTACH };
+}));
+
 // docview_pptx.js — pptx 唯讀讀取器：把 .pptx 轉成頁面模型（見 docview_core.js），給 pageSvg／pageTexts 用。
 // 不修改檔案、不呼叫模型。讀的是 ppt/presentation.xml 的投影片順序與大小、每張投影片的 spTree
 // （形狀、圖片、連接線、群組、表格），以及版面與母片的背景與佔位符位置（沒有自己 xfrm 的佔位符從版面、母片找）。
@@ -170498,15 +170600,37 @@ ${existingNodeSummaries}
     // /view：在對話裡開檔案檢視器。附件（或指定的檔名）開完就從附件列拿掉；xlsx 有工作表頁籤，AI 的回答會變成另一張工作表
     async _viewSlash(argsText) {
         const raw = String(argsText || ''); const atts = FaRecipe.parseAttachments(raw); const nameArg = raw.replace(/\[附件：[^\]]*\]/g, '').trim();
-        const VIEWABLE = /\.(xlsx|csv|tsv|json|jsonc|ya?ml|toml)$/i;
-        this.messages.push({ role: 'user', content: '/view' + (nameArg ? ' ' + nameArg : '') + (atts.length ? '　📎 ' + atts.map((a) => a.filename).join('、') : '') });
-        let targets = atts.map((a) => ({ id: a.id, name: a.filename }));
+        const userLine = '/view' + (nameArg ? ' ' + nameArg : '') + (atts.length ? '　📎 ' + atts.map((a) => a.filename).join('、') : '');
         let all = []; try { all = (await this.fileCache.getAll()).filter((r) => r && r.filename); } catch (_) { /* */ }
-        all.sort((a, b) => (b.createdAt || b.lastAccessedAt || 0) - (a.createdAt || a.lastAccessedAt || 0));
-        if (!targets.length && nameArg) { const low = nameArg.toLowerCase().replace(/^["「]|["」]$/g, ''); const hit = all.filter((r) => r.id === low || String(r.filename).toLowerCase() === low); const part = hit.length ? hit : all.filter((r) => String(r.filename).toLowerCase().includes(low)); targets = part.slice(0, 5).map((r) => ({ id: r.id, name: r.filename })); if (!targets.length) { this._pushAssistantMessage('找不到名稱含「' + nameArg + '」的檔案。用 /view 不帶參數會開最近上傳、可以檢視的檔案；也可以先附上檔案再下 /view。', null); this._persistChatHistory(); this._renderMessageHistory(); return; } }
-        if (!targets.length) { const r = all.find((x) => VIEWABLE.test(x.filename)); if (r) targets = [{ id: r.id, name: r.filename }]; }
-        if (!targets.length) { this._pushAssistantMessage('用法：/view [檔名]　　先附上檔案（📎、拖進來、貼上）再下 /view，或直接 /view 檔名。\n可以檢視：xlsx（工作表頁籤）、csv、tsv、json、yaml、toml。', null); this._persistChatHistory(); this._renderMessageHistory(); return; }
-        for (const tg of targets.slice(0, 5)) this._pushAssistantMessage('📄 ' + tg.name + '\n\n```fa-dataview\n' + JSON.stringify({ id: tg.id, name: tg.name }) + '\n```', null);
+        // 對象規則與 /edit-file 同一套：這次附件 → 檔名 → 最近回應的檔案卡片 → 快取裡最近可檢視的檔案（純函式見 docview_target.js）。
+        // 必須在推入這則 /view 訊息之前解析，否則「最近回應的卡片」會被這則指令擋住。
+        const res = FaDocTarget.resolveViewTarget({ attachments: atts, nameArg, messages: this.messages, cacheRecs: all });
+        this.messages.push({ role: 'user', content: userLine });
+        const say = (t) => { this._pushAssistantMessage(t, null); this._persistChatHistory(); this._renderMessageHistory(); };
+        if (res.source === 'none' && nameArg) { say('找不到名稱含「' + nameArg + '」的檔案。用 /view 不帶參數會開最近上傳、可以檢視的檔案；也可以先附上檔案再下 /view。'); return; }
+        let targets = res.candidates;
+        if (res.ask) {
+            // 候選不只一個：跳來源選擇卡片讓使用者挑（同 /edit-file 的做法）
+            if (this._askFileSource) {
+                const pk = await this._askFileSource({ cmd: '/view', accept: '.docx,.pptx,.pdf,.xlsx,.csv,.tsv,.json,.yaml,.toml', items: FaFileSource.collect(this.messages, { attachRe: /./ }), question: '有好幾個可以檢視的檔案，要看哪一個？' });
+                if (pk && pk.kind === 'error') { say(pk.error); return; }
+                targets = pk && pk.kind === 'file' ? [{ id: pk.fileId, name: pk.name }] : [];
+            } else targets = targets.slice(0, 1);
+        }
+        if (!targets.length) { say('用法：/view [檔名]　　先附上檔案（📎、拖進來、貼上）再下 /view，或直接 /view 檔名。\n可以檢視：docx、pptx（文件檢視器）、pdf、xlsx（工作表頁籤）、csv、tsv、json、yaml、toml。'); return; }
+        for (const tg of targets.slice(0, 5)) {
+            const kind = FaDocTarget.viewerKind(tg.name);
+            if (kind === 'docx' || kind === 'pptx' || kind === 'pdf') {
+                let rec = null; try { rec = await this.fileCache.get(tg.id); } catch (_) { rec = null; }
+                if (!rec || !rec.blob) { say('⚠️ 讀不到「' + tg.name + '」'); continue; }
+                if (kind === 'pdf') await this._openPdfViewer(rec.blob, tg.name);
+                else await this._openOfficeViewer(rec.blob, tg.name); // docx → /view-docx、pptx → /view-pptx 的同一個檢視器
+            } else if (kind === 'data') {
+                this._pushAssistantMessage('📄 ' + tg.name + '\n\n```fa-dataview\n' + JSON.stringify({ id: tg.id, name: tg.name }) + '\n```', null);
+            } else {
+                say('「' + tg.name + '」這種格式 /view 還不能檢視（可以檢視：docx、pptx、pdf、xlsx、csv、tsv、json、yaml、toml）。影音請用檔案卡片上的按鈕。');
+            }
+        }
         this._persistChatHistory(); this._renderMessageHistory();
     }
 
