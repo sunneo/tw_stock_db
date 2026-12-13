@@ -389,6 +389,23 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 2. （已做）eip < 4096 取指即 SIGSEGV（x86_subset.js `step`，SEGV_MAPERR，與原生一致）。全套回歸已重跑通過（m0 plain／--native、M1_INIT plain／--native、x86_subset 76、linux_abi_m4 18、abi_layout 62/62、hello exit 7）。字型路徑現在於 eip 0 SIGSEGV，返回位址 gdi32+0x466da，與原生一致的故障點。
 3. 再回頭看 gdi32 的函式表是否應在字型路徑中由 FreeType 對應的 win32u 回呼填入。
 
+### 2.15 2026-12-13 worker：0x27fd44 物件的 +4 slot 被清成 0 的寫入者（交接）
+
+**已確認**
+- 0x27fd44 **不在堆**：`RtlAllocateHeap`（堆 handle 0x7b0000）的回傳都是 0x7b.. 一帶；0x27fd44 位於客體堆疊區（0x27c000 起的執行緒堆疊內）。物件是堆疊上的區域變數，不是堆區塊。
+- 寫入序列（`DBG_WATCH=27fd44:8:obj`）：+4 slot（0x27fd48）在 step 1719593 由 **0x7bd27fc3** 從 `02000000` 改成 `00000000`（之後呼叫 `call [eax+4]` 就得到 0）。
+- 0x7bd27fc3 所在函式（`run32`，step 1719592）：`55 89 e5 53 83 ec 18 8b 5d 08 8b 43 08 83 e8 01 89 43 08 ...`，即 ntdll 風格 `push ebp; mov ebp,esp; push ebx; sub esp,0x18; mov ebx,[ebp+8]; mov eax,[ebx+8]; dec eax; mov [ebx+8],eax; test eax,eax; jz …`。這是 **Release 式的引用計數遞減**（+8 為計數，歸零時走清理路徑），清理時把 +4 清成 0。
+- 因此初步結論（**未證實**）：不是「從未初始化」，而是物件在仍被 gdi32 使用時已被**提早釋放**（計數歸零走清理），之後 gdi32 再用 `[eax+4]` 呼叫。要查的是：**為什麼這次 Release 的計數比原生少一次 AddRef，或多一次 Release**。
+
+**下一步（依序）**
+1. 找出把 +8 計數加／減的所有位址（`DBG_WATCH=<obj>+8:4:cnt`，obj 為 0x27fd44 的 +8 即 0x27fd4c），列出每次寫入的 eip 與 step，分成 AddRef（inc）與 Release（dec）。
+2. 對照原生：同一路徑在原生 gdi32 應有幾次 AddRef；差一次的那個呼叫者就是根因。注意堆疊上的物件生命週期要看呼叫者是否已返回。
+3. 若是 emulator 語意錯（例如某條 gx 指令的回傳值／旗標處理，或 call 的回傳位址堆疊規則）：用 `DBG_CTL` 環形緩衝與 `DBG_TRACE` 比對該呼叫者的返回值。
+4. 之後才回頭檢查 gdi32 函式表是否應由 FreeType 對應的回呼填入。
+
+**已完成的相關修正**
+- `f65916923`：取指於 eip < 4096 即 SIGSEGV（與原生一致）。全套回歸已通過（見 §2.14 第 2 項）。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
