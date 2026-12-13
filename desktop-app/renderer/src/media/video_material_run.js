@@ -244,6 +244,7 @@
       if (!jpeg || !jpeg.length) throw new Error('第 ' + times[i] + ' 秒影格擷取失敗');
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
+      if (o.onProgress && (i % 10 === 9 || i === times.length - 1)) o.onProgress({ kind: 'frames', done: i + 1, total: times.length });
     }
     // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
     var segs;
@@ -259,6 +260,7 @@
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
+      if (o.onProgress) o.onProgress({ kind: 'page', done: k + 1, total: segs.length, phase: '讀頁' });
       // 看圖用的是「同頁多格拉正後的中位數」（手不會留在上面）；沒有就退回挑出的那一格
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
@@ -294,8 +296,9 @@
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       try {
-        var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
+        var prog = function (ev) { if (job && typeof job.onProgress === 'function') job.onProgress(Object.assign({ video: i + 1, videos: list.length, name: base }, ev)); };
+        var res = await analyzeVideo(item.video, deps, { name: base, stepSec: job && job.stepSec, onProgress: prog });
         var model = { title: base, pages: res.pages, failures: res.failures, segMode: res.segMode };
         if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
         if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
@@ -309,6 +312,7 @@
         }
       } catch (e) {
         failed.push({ name: item.name || ('video' + (i + 1)), error: msgOf(e) });
+        if (job && typeof job.onProgress === 'function') job.onProgress({ kind: 'video-failed', video: i + 1, videos: list.length, name: item.name || ('video' + (i + 1)), error: msgOf(e) });
       }
     }
     return { outputs: outs, failed: failed, total: list.length };

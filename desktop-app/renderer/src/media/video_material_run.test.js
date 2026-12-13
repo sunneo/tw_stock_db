@@ -281,6 +281,27 @@ tests.push(t('沒有看圖模型：讀不成的頁仍附去手影像（不改字
   });
 }));
 
+tests.push(t('進度事件：每支影片的讀頁進度（第幾頁／共幾頁）與失敗的影片都會回報', function () {
+  var events = [];
+  var deps = {
+    videos: function () { return Promise.resolve([{ name: 'ok', video: {} }, { name: 'bad', video: { bad: true } }]); },
+    probe: function (v) { if (v.bad) return Promise.resolve({ durationSec: 0 }); return Promise.resolve({ durationSec: 1 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 0 }, { startIdx: 1, endIdx: 1 }]; },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    ask: scripted([GOOD]).ask, toDataUrl: fakeToUrl,
+    render: { pdf: function () { return Promise.resolve(new Uint8Array([1])); } },
+    writeOut: function (base, fmt) { return Promise.resolve({ name: base + '.' + fmt }); }
+  };
+  return R.runBatch({ deliver: ['pdf'], onProgress: function (ev) { events.push(ev); } }, deps).then(function (r) {
+    assert.equal(r.outputs.length, 1);
+    assert.equal(r.failed.length, 1);
+    assert.deepEqual(events.filter(function (e) { return e.kind === 'page' && e.name === 'ok'; }).map(function (e) { return e.done; }), [1, 2]);
+    assert.ok(events.some(function (e) { return e.kind === 'video-failed' && e.name === 'bad'; }));
+  });
+}));
+
 tests.push(t('插圖：描述裡的 image 元素從原影格裁下，嵌進向量頁；沒裁到就寫在附錄', function () {
   var desc = { index: 1, elements: [
     { type: 'text', src: 'seen', text: 'pen', x: 100, y: 800, size: 20 },

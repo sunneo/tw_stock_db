@@ -119833,6 +119833,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       if (!jpeg || !jpeg.length) throw new Error('第 ' + times[i] + ' 秒影格擷取失敗');
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
+      if (o.onProgress && (i % 10 === 9 || i === times.length - 1)) o.onProgress({ kind: 'frames', done: i + 1, total: times.length });
     }
     // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
     var segs;
@@ -119848,6 +119849,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
+      if (o.onProgress) o.onProgress({ kind: 'page', done: k + 1, total: segs.length, phase: '讀頁' });
       // 看圖用的是「同頁多格拉正後的中位數」（手不會留在上面）；沒有就退回挑出的那一格
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
@@ -119883,8 +119885,9 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       try {
-        var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
+        var prog = function (ev) { if (job && typeof job.onProgress === 'function') job.onProgress(Object.assign({ video: i + 1, videos: list.length, name: base }, ev)); };
+        var res = await analyzeVideo(item.video, deps, { name: base, stepSec: job && job.stepSec, onProgress: prog });
         var model = { title: base, pages: res.pages, failures: res.failures, segMode: res.segMode };
         if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
         if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
@@ -119898,6 +119901,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
         }
       } catch (e) {
         failed.push({ name: item.name || ('video' + (i + 1)), error: msgOf(e) });
+        if (job && typeof job.onProgress === 'function') job.onProgress({ kind: 'video-failed', video: i + 1, videos: list.length, name: item.name || ('video' + (i + 1)), error: msgOf(e) });
       }
     }
     return { outputs: outs, failed: failed, total: list.length };
@@ -176126,7 +176130,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!todo.length) return { ok: true, started: false, message: '沒有要處理的影片（' + skipped + ' 支已完成跳過）。' };
         const where = [choice.chat ? '對話' : null, choice.out ? choice.out : null].filter(Boolean).join(' + ');
         const nt = this.notify, vmId = 'vm-' + Date.now();
-        if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name, label: q.name })), message: skipped + ' 支已完成跳過' });
+        if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name.replace(/\.[^.]+$/, ''), label: q.name })), message: skipped + ' 支已完成跳過' });
         const self = this;
         const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: useLabelRoute });
         runDeps.videos = async () => {
@@ -176137,9 +176141,17 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             }
             return out;
         };
-        window.FaVideoMaterialRun.runBatch({ deliver: ['pdf', 'pptx', 'docx'] }, runDeps).then((r) => {
+        // 進度：通知卡片的總進度（第幾支）＋每支的子項（讀第幾頁）。事件來自 FaVideoMaterialRun.runBatch 的 onProgress
+        const onProgress = (ev) => {
+            if (!nt) return;
+            const key = String(ev.name || '');
+            if (ev.kind === 'frames') nt.update(vmId, { message: '第 ' + ev.video + '/' + ev.videos + ' 支：擷取影格 ' + ev.done + '/' + ev.total });
+            else if (ev.kind === 'page') { nt.update(vmId, { progress: { current: ev.video - 1, total: ev.videos }, message: '第 ' + ev.video + '/' + ev.videos + ' 支：讀第 ' + ev.done + '/' + ev.total + ' 頁' }); nt.setItem(vmId, key, { status: 'running', detail: '讀第 ' + ev.done + '/' + ev.total + ' 頁' }); }
+            else if (ev.kind === 'video-failed') nt.setItem(vmId, key, { status: 'failed', detail: String(ev.error || '') });
+        };
+        window.FaVideoMaterialRun.runBatch({ deliver: ['pdf', 'pptx', 'docx'], onProgress: onProgress }, runDeps).then((r) => {
             (r.failed || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'failed', detail: x.error || '' }); });
-            (r.outputs || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'ok' }); });
+            (r.outputs || []).forEach((x) => { if (nt) nt.setItem(vmId, String(x.name).replace(/\.[^.]+$/, ''), { status: 'ok' }); });
             const counts = '成功 ' + (r.outputs || []).length + ' 份檔案、失敗 ' + (r.failed || []).length + ' 支（輸出到 ' + where + '）';
             if (nt) nt.finish(vmId, { message: counts }); else self._log('🎬 影片教材：' + counts);
             self._cmdSay('🎬 影片教材結果：' + counts + (r.failed && r.failed.length ? '\n' + r.failed.map((x) => '・' + x.name + '：' + x.error).join('\n') : ''));
