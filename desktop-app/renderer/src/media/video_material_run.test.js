@@ -258,6 +258,39 @@ tests.push(t('標籤路線不逐格問：40 格、標籤只換一次，問的次
   });
 }));
 
+tests.push(t('標籤路線：結果只看每格的標籤，與回答的先後（回應延遲亂序）無關', function () {
+  // 假模型依「該格的時間」回答（同一張影格就同一個標籤），回應故意以隨機延遲亂序完成
+  var labelAtSec = function (tt) { return tt < 17 * 0.5 ? 'A' : (tt < 30 * 0.5 ? 'B' : 'C'); };
+  function run(delayFn) {
+    var s = scripted([GOOD, GOOD, GOOD]);
+    var deps = {
+      probe: function () { return Promise.resolve({ durationSec: 20 }); },
+      captureFrame: function () { return Promise.resolve(JPEG); },
+      pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+      segmentFrames: function () { throw new Error('標籤路線不應呼叫像素分頁'); },
+      pageLabel: function (jpeg, tt) {
+        return new Promise(function (resolve) { setTimeout(function () { resolve(labelAtSec(tt)); }, delayFn()); });
+      },
+      segmentByLabels: function (labels) { return PAGES_MOD.groupByLabels(labels, { minRun: 2 }); },
+      pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+      ask: s.ask, toDataUrl: fakeToUrl
+    };
+    return R.analyzeVideo({}, deps, {}).then(function (res) {
+      return res.pages.map(function (p) { return [p.start, p.end]; });
+    });
+  }
+  var seeded = 7;
+  var rnd = function () { seeded = (seeded * 16807) % 2147483647; return seeded % 5; };
+  return run(function () { return 0; }).then(function (a) {
+    return run(rnd).then(function (b) {
+      assert.deepEqual(b, a, '延遲亂序後頁面分段不同');
+      assert.equal(a.length, 3, '應為三頁：A、B、C');
+      assert.equal(a[0][1], 16 * 0.5);
+      assert.equal(a[1][0], 17 * 0.5);
+    });
+  });
+}));
+
 tests.push(t('沒有看圖模型：讀不成的頁仍附去手影像（不改字），附錄寫明未讀字與像素分頁', function () {
   var noVision = { ask: function () { return Promise.reject(new Error('沒有可用的看圖模型')); }, toDataUrl: fakeToUrl };
   var got = null;
