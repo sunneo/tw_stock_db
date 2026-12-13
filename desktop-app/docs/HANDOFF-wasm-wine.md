@@ -413,6 +413,41 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 未完成：上述三項都未做；字型路徑仍在 eip 0 SIGSEGV；文字輸出仍不工作。
 - 目前 HEAD 之後的 commit：`859542685`（HANDOFF §2.15）與 `f65916923`（x86 null-fetch 修正）皆已在 desktop-app 分支。
 
+
+### 2.16 2026-12-13 worker：字型路徑「崩潰」根因＝探針的 NULL 回呼（§2.13–2.15 的引用計數假設作廢）
+
+**推翻 §2.15**
+- `DBG_WATCH=27fd4c:4:cnt`（+8）與 `DBG_WATCH=27fd44:10:obj` 實測：+8 的四次寫入是 `0x27fdb8`、`0xcb0468`、`0x27fdb4`、`0`，是指標與 LOGFONT 複本，**不是引用計數**，沒有 inc/dec 配對。§2.15 的「Release 式遞減」結論作廢。
+- 物件 0x27fd44 = `EnumFontFamiliesExA` 的堆疊上下文 `{lparam, efproc}`（反組譯 gdi32 `0x100183a0`：`[ebp-0x64]`＝`[ebp+0x14]`、`[ebp-0x60]`＝`[ebp+0x10]`、`0x100464d0`＝`enum_proc_WtoA`；原始碼 `dlls/gdi32/text.c` 的 `enum_proc_paramsWtoA`，Wine 10.0）。
+- +4 被清 0 是 `mov [ebp-0x60], edx`（step 1776691，eip 0x7b548430），edx＝`[ebp+0x10]`＝呼叫者傳入的 **efproc＝0**。
+- 呼叫者：`probe_ws.exe` 0x40195f `EnumFontFamiliesExA(hdc, &lf, NULL, 0, 0)`。原始碼 `tools/probe_window_size.c` 第 25 行也正是 `EnumFontFamiliesExA(dc3, &lf, NULL, 0, 0)`。
+- 原生 Wine 10.0 在有字型時會在 `enum_proc_WtoA` 呼叫 `params->proc`（NULL）同樣崩潰；我們的 wasm 有字型（WINE_FONTS=1 覆蓋層，49 族）才走到，原生 WSL 沒有字型（見下）所以沒走到。**故障是探針的錯，不是模擬器分歧**；§2.14 的 SIGSEGV 於 eip 0 與原生一致，保留。
+
+**新增工具**
+- `tools/probe_font_enum.c`（mingw `i686-w64-mingw32-gcc -lgdi32 -luser32`，WSL `/home/user/fe/`）：callback 非 NULL；列舉族數＋記憶體 DC＋`CreateFontIndirectA`＋`GetTextMetricsA`。
+
+**實測（同一支 exe）**
+- wasm `WINE_FONTS=1`：`family 1: Liberation Sans charset 0`…，`enum ret 1 families 49`，`textmetrics ok 1 height 17 avg 9 ext 1`，結束碼 0。
+- wasm 預設（字型關）：`families 0`，`textmetrics ok 0 height 0 avg 0 ext 0`。
+- 原生 WSL（`/home/user/.m0prefix`）：`families 0`，`textmetrics ok 0 height 0 avg 0 ext 0`，`memdc ok`。預設路徑與原生**一致**。
+- **未量**：字型開啟時的度量數值是否與原生相同。原生 `win32u.so`（i386-unix）沒有連結 freetype（`ldd` 無 freetype），原生 WSL 建置列不出任何字型族，所以沒有字型路徑的原生對照。要做這個對照需要帶 freetype 的原生 Wine 建置（領導決定）。
+
+**其他待辦的更正**
+- §2.12「textmetrics 垃圾值」：舊探針的 `TEXTMETRICA tm` 未初始化；原生同一探針也印出垃圾（`height 3 ext 4201056`），不是模擬器錯。
+- §2.1／§2.13「hello.exe 原生 exit 0」是量測錯誤：`WINEPREFIX=/home/user/.m0prefix WINEARCH=win32 wine /home/user/hello.exe` 原生結束碼 **7**，`hello.c` 也是 `return 7`；wasm 同為 7。**分歧已解除**。
+- g0.exe：結束碼 7（與 §2.13 一致），原生無法當對照（無 X）。
+
+**回歸（本次提交前實測，全部通過；本輪只改探針與文件，模擬器程式碼未動）**
+- `m0_run.js` plain：`M0: hello from PE ntdll via the wasm unix side`，`M1 ok`；`--native`：`native compare ok`。
+- `M1_INIT=1 m0_run.js` plain／`--native`：`M1 ok`，`native compare ok`。
+- `x86_subset_test.js`：76 assertions passed。`linux_abi_m4_test.js`：18 checks passed。`abi_layout_test.js`：62/62。
+- `hello.exe`（`/home/user/hello.exe`，sha256 `8d82bc4d…`）：wasm 輸出 `hello from wine32\r\n`，結束碼 7；`g0.exe`：結束碼 7。
+- 前綴基準：system.reg 1750829、user.reg 22710、userdef.reg 4026（未變）。
+
+**下一步（修正後的計畫）**
+1. 字型路徑的文字度量正確性：需要「帶 freetype 的原生 Wine」或已知的字型度量表，才能判定 height 17／avg 9 是否正確。在那之前寫「未量」。
+2. `WINE_FONTS=1` 下 g0 的文字輸出（`DrawText`）與視窗矩形，用同樣的差分方式（`TRACE_OUT`＋`tools/align.js`）查。
+3. 輸入、增量畫面、winsock（§2.10）。
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
