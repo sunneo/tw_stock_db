@@ -229,6 +229,36 @@ function makeDeps(over) {
     t('檔名去除非法字元', V.safeName('a/b:c*?"<>|d', 'x') === 'a_b_c______d', V.safeName('a/b:c*?"<>|d', 'x'));
     t('空標題用備用名', V.safeName('   ', 'fb-1') === 'fb-1');
 
+    // 15. httpOnly 前綴與 host-only 格式
+    {
+        const h = V.cookiesToNetscape([{ name: 'sb', value: 'v1', domain: '.facebook.com', path: '/', httpOnly: true, secure: true, expirationDate: now + 9 }], 'facebook.com', now);
+        const cols = h.text.trim().split('\n')[1].split('\t');
+        t('httpOnly 加 #HttpOnly_ 前綴', cols[0] === '#HttpOnly_.facebook.com' && cols[3] === 'TRUE', cols);
+        const s = V.cookiesToNetscape([{ name: 'x', value: 'y', domain: 'facebook.com', path: '/', httpOnly: false }], 'facebook.com', now);
+        t('非 httpOnly 不加前綴', s.text.trim().split('\n')[1].split('\t')[0] === 'facebook.com' && s.kept === 1, s.text);
+    }
+    // 16. 瀏覽器控制取 cookie（假 window.desktopAPI）；失敗時退到 Electron 工作階段；兩者都失敗才丟錯
+    {
+        const seen = [];
+        globalThis.window = { desktopAPI: { browserControl: { call: async (cmd, args) => { seen.push([cmd, args.domain]); return { ok: true, cookies: [{ name: 'c_user', value: '1', domain: '.facebook.com' }] }; } }, cookies: { forDomain: async () => { throw new Error('不應該用到'); } } } };
+        const got = await V.makeHostDeps({}).getCookies('facebook.com');
+        t('主要路徑走瀏覽器控制', seen.length === 1 && seen[0][0] === 'cookies_getall' && seen[0][1] === 'facebook.com' && got.length === 1, seen);
+        window.desktopAPI.browserControl.call = async () => ({ ok: false, error: 'NOT_CONNECTED', note: '擴充功能沒連線' });
+        window.desktopAPI.cookies.forDomain = async () => [{ name: 'xs', value: '2', domain: '.facebook.com' }];
+        const fb = await V.makeHostDeps({}).getCookies('facebook.com');
+        t('瀏覽器控制失敗退到 Electron 工作階段', fb.length === 1 && fb[0].name === 'xs');
+        window.desktopAPI.cookies.forDomain = async () => { throw new Error('沒有工作階段'); };
+        let msg = '';
+        try { await V.makeHostDeps({}).getCookies('facebook.com'); } catch (e) { msg = e.message; }
+        t('兩者都失敗時丟出具體原因', /擴充功能沒連線/.test(msg) && /facebook\.com/.test(msg), msg);
+        delete globalThis.window;
+    }
+    // 17. 結果摘要不含 cookie 值
+    {
+        const txt = V.summarizeResult({ ok: true, results: [{ filename: 'a.mp4', size_bytes: 2048, cookies_used: true }], failed: [{ url: 'https://x', error: 'Login required' }], skipped: [{ url: 'https://youtu.be/x', reason: 'YouTube 請用 youtube_download' }], note: '' });
+        t('摘要有成功、失敗、跳過', /a\.mp4/.test(txt) && /Login required/.test(txt) && /youtube_download/.test(txt) && /已用登入狀態/.test(txt), txt);
+    }
+
     console.log('video_fetch_core: ' + pass + ' passed, ' + fail + ' failed');
     if (fail) process.exitCode = 1;
 })();

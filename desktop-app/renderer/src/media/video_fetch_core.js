@@ -83,7 +83,9 @@
             if (!d || !(dom === d || dom.endsWith('.' + d))) { skipped++; continue; }
             const exp = c.expirationDate ? Math.floor(Number(c.expirationDate)) : 0;
             if (exp && exp < now) { skipped++; continue; }
-            lines.push([includeSub ? '.' + dom : dom, includeSub ? 'TRUE' : 'FALSE', path, c.secure ? 'TRUE' : 'FALSE', String(exp || 0), name, value].join('\t'));
+            // httpOnly 的 cookie 在 Netscape 格式用 "#HttpOnly_" 前綴標示網域欄（yt-dlp 讀得懂）
+            const domCol = (c.httpOnly ? '#HttpOnly_' : '') + (includeSub ? '.' + dom : dom);
+            lines.push([domCol, includeSub ? 'TRUE' : 'FALSE', path, c.secure ? 'TRUE' : 'FALSE', String(exp || 0), name, value].join('\t'));
             kept++;
         }
         return { text: lines.join('\n') + '\n', kept, skipped };
@@ -387,18 +389,39 @@
                 return !!(r && r.confirmed);
             },
             getCookies: async (d) => {
-                const api = typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.cookies;
-                if (!api || typeof api.forDomain !== 'function') throw new Error('桌面版沒有提供 cookie 讀取（需要重新啟動到支援 cookie 的版本）');
-                return await api.forDomain(d);
+                // 主要路徑：瀏覽器控制擴充功能（chrome.cookies.getAll，含 httpOnly，只給桌面版入口）
+                const dapi = typeof window !== 'undefined' ? window.desktopAPI : null;
+                let bcErr = '';
+                if (dapi && dapi.browserControl && typeof dapi.browserControl.call === 'function') {
+                    const r = await dapi.browserControl.call('cookies_getall', { domain: d }, 30000);
+                    if (r && r.ok && Array.isArray(r.cookies)) return r.cookies;
+                    bcErr = (r && (r.note || r.error)) || '擴充功能沒有回應';
+                }
+                // 退路：桌面版自己的 Electron 工作階段（只有在 app 視窗登入過才有）
+                if (dapi && dapi.cookies && typeof dapi.cookies.forDomain === 'function') {
+                    try { return await dapi.cookies.forDomain(d); } catch (e) { bcErr = bcErr || String((e && e.message) || e); }
+                }
+                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + (bcErr || '不可用') + '）');
             },
             runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         };
     }
 
+    // 給對話與斜線指令顯示的摘要（不含 cookie 內容）
+    function summarizeResult(r) {
+        if (!r) return '影片下載沒有回傳結果';
+        const lines = [];
+        for (const x of r.results || []) lines.push('✅ ' + (x.filename || x.url) + '（' + Math.round((x.size_bytes || 0) / 1024) + ' KB' + (x.cookies_used ? '，已用登入狀態' : '') + '）' + (x.note ? ' ' + x.note : ''));
+        for (const x of r.failed || []) lines.push('❌ ' + x.url + '\n   ' + x.error);
+        for (const x of r.skipped || []) lines.push('⏭ ' + x.url + '：' + x.reason);
+        if (r.note) lines.push(r.note);
+        return lines.join('\n') || '沒有可下載的內容';
+    }
+
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, COOKIE_DOMAINS,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps,
+        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult,
     };
 });

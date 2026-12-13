@@ -88,3 +88,15 @@
 
 1. 臉書下載是否要求「只能下載本人內容」？目前沒有 API 可以判斷，只能靠同意提示。
 2. Chrome 真實設定檔的 cookie：要不要請擴充功能端加 cookies 權限（另一個 repo）？
+
+## 6. 2026-12-13 收斂方向（領導轉達使用者原話）
+
+- 下載本體直接用 yt-dlp（不自寫網站解析）。要補的是 cookie：browser control 取出目標網域的 cookie，轉成 Netscape 格式，用 yt-dlp 的 `cookiefile`（等同 `--cookies`）餵入。
+- cookie 取得方式比照「Get cookies.txt LOCALLY」：擴充功能用 `chrome.cookies.getAll({domain})`（含 httpOnly），在本機轉成 Netscape 檔，只交給本機下載程式，不送任何外部伺服器。
+- **擴充功能原始碼不在 repo**：先前只有 `D:\Downloads\Floating-AI-Assitant-Chrome-Extension.zip`（1.0.0，沒有 cookies 權限）。這次把它解開、加上 `cookies` 權限與 `cookies_getall` 指令（版本 1.1.0），放進 `desktop-app/browser-extension/`，作為專案內的來源。**待決：這個資料夾要不要保留在 repo，還是另外維護為獨立擴充功能 repo。**
+- `cookies_getall` 的限制：網域白名單只有 facebook.com；只接受桌面版入口（配對碼），網頁入口一律回 NOT_ALLOWED；擴充功能不把 cookie 送到任何地方。
+- 桌面版：`renderer/src/media/video_fetch_core.js` 的 `makeHostDeps().getCookies` 先走 `desktopAPI.browserControl.call('cookies_getall')`（既有 IPC `fa:bc:call`，不需新增頻道）；失敗才退回 Electron 工作階段（`fa:cookies:forDomain`）。
+- Netscape 格式：定位字元分隔、網域欄帶前導點（網域 cookie）或不帶（host-only，旗標 FALSE）、httpOnly 加 `#HttpOnly_` 前綴、session cookie 到期填 0。純函式，node 測試覆蓋。
+- 命名：工具 `video_download`、斜線指令 `/media-download-video`；`/media-youtube-download` 不動。
+- 未做：Chrome 的 `--cookies-from-browser chrome` 原生路徑（Pyodide 內跑不了，且新版 Windows 的應用程式綁定加密會解密失敗）。
+- **未驗證**：擴充功能實機（載入 1.1.0、桌面版配對後 cookies_getall 真的回傳 facebook.com cookie）；臉書實際下載。這兩項需要使用者本人操作，步驟：(1) chrome://extensions 載入 `desktop-app/browser-extension/` 並更新；(2) 在瀏覽器登入 facebook.com；(3) 桌面版執行 `/media-download-video <臉書影片網址>` 並同意 cookie 提示。

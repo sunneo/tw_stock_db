@@ -1780,7 +1780,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     media_av: {
         enabled: true,
         label: '影音處理（逐字稿／擷取聲音／燒字幕／動畫版影片／語音合成）',
-        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'download_video', 'images_to_pdf', 'extract_clip_range'],
+        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'video_download', 'images_to_pdf', 'extract_clip_range'],
         systemPrompt: '你是一個專門處理影片/音檔的子任務助理。能做的事：\n' +
             '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式；使用者說「滿版」或 layout=fullbleed 時 pptx 為滿版版面，fit=contain 不裁切、caption=bottom 字幕放下方），背景批次執行\n' +
             '- transcribe_media：語音轉逐字稿（中文為預設語言，不做語言自動偵測；會產生一個.srt字幕檔）\n' +
@@ -41843,7 +41843,7 @@ const holder = {};
         R(/^git_(status|log|inspect)$/, 'fs.read', 'desktop'), R(/^git_(commit)$/, 'fs.write', 'desktop'), R(/^git_(clone|pull)$/, 'fs.write', 'net', 'desktop'), R(/^git_push$/, 'net', 'desktop'),
         R(/^(coding_run_tests|coding_run_check|run_command|bash_execute|python_execute)$/, 'proc'), R(/^(run_command|coding_run_tests|coding_run_check)$/, 'desktop'),
         R(/^(terminal_|tmux_)/, 'proc'), R(/^tmux_/, 'desktop'), R(/^terminal_cp_/, 'fs.write'), R(/^sandbox_(html|worker|mock|py_app)$/, 'proc', 'ui'),
-        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|download_video|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'), R(/^download_video$/, 'fs.write'),
+        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|video_download|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'), R(/^video_download$/, 'fs.write'),
         R(/^(gerrit|github_ci|jenkins|ci_connections|ci_triage)$/, 'net'), R(/^(pipeline_inspect|ci_guide)$/, 'state.read'),
         R(/^browser_(status|list_tabs|get_page_text|get_page_structure|get_elements|screenshot|list_downloads)$/, 'browser'), R(/^browser_(create_tab_group|create_tab|navigate|close|activate_tab|scroll|mouse|type_text|press_key|click|wait_download)$/, 'browser', 'ui'),
         R(/^delegate_to_subagent$/, 'delegate'), R(/^call_ai_function$/, 'proc', 'state.read'), R(/^playbook_state$/, 'state.read', 'state.write'), R(/^delegate_to_machine$/, 'delegate', 'net'), R(/^list_remote_machines$/, 'net'), R(/^(summarize_large_text|interpret_image|image_to_text|batch_process_items)$/, 'delegate'),
@@ -80893,7 +80893,9 @@ const holder = {};
             if (!d || !(dom === d || dom.endsWith('.' + d))) { skipped++; continue; }
             const exp = c.expirationDate ? Math.floor(Number(c.expirationDate)) : 0;
             if (exp && exp < now) { skipped++; continue; }
-            lines.push([includeSub ? '.' + dom : dom, includeSub ? 'TRUE' : 'FALSE', path, c.secure ? 'TRUE' : 'FALSE', String(exp || 0), name, value].join('\t'));
+            // httpOnly 的 cookie 在 Netscape 格式用 "#HttpOnly_" 前綴標示網域欄（yt-dlp 讀得懂）
+            const domCol = (c.httpOnly ? '#HttpOnly_' : '') + (includeSub ? '.' + dom : dom);
+            lines.push([domCol, includeSub ? 'TRUE' : 'FALSE', path, c.secure ? 'TRUE' : 'FALSE', String(exp || 0), name, value].join('\t'));
             kept++;
         }
         return { text: lines.join('\n') + '\n', kept, skipped };
@@ -81197,19 +81199,40 @@ const holder = {};
                 return !!(r && r.confirmed);
             },
             getCookies: async (d) => {
-                const api = typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.cookies;
-                if (!api || typeof api.forDomain !== 'function') throw new Error('桌面版沒有提供 cookie 讀取（需要重新啟動到支援 cookie 的版本）');
-                return await api.forDomain(d);
+                // 主要路徑：瀏覽器控制擴充功能（chrome.cookies.getAll，含 httpOnly，只給桌面版入口）
+                const dapi = typeof window !== 'undefined' ? window.desktopAPI : null;
+                let bcErr = '';
+                if (dapi && dapi.browserControl && typeof dapi.browserControl.call === 'function') {
+                    const r = await dapi.browserControl.call('cookies_getall', { domain: d }, 30000);
+                    if (r && r.ok && Array.isArray(r.cookies)) return r.cookies;
+                    bcErr = (r && (r.note || r.error)) || '擴充功能沒有回應';
+                }
+                // 退路：桌面版自己的 Electron 工作階段（只有在 app 視窗登入過才有）
+                if (dapi && dapi.cookies && typeof dapi.cookies.forDomain === 'function') {
+                    try { return await dapi.cookies.forDomain(d); } catch (e) { bcErr = bcErr || String((e && e.message) || e); }
+                }
+                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + (bcErr || '不可用') + '）');
             },
             runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         };
     }
 
+    // 給對話與斜線指令顯示的摘要（不含 cookie 內容）
+    function summarizeResult(r) {
+        if (!r) return '影片下載沒有回傳結果';
+        const lines = [];
+        for (const x of r.results || []) lines.push('✅ ' + (x.filename || x.url) + '（' + Math.round((x.size_bytes || 0) / 1024) + ' KB' + (x.cookies_used ? '，已用登入狀態' : '') + '）' + (x.note ? ' ' + x.note : ''));
+        for (const x of r.failed || []) lines.push('❌ ' + x.url + '\n   ' + x.error);
+        for (const x of r.skipped || []) lines.push('⏭ ' + x.url + '：' + x.reason);
+        if (r.note) lines.push(r.note);
+        return lines.join('\n') || '沒有可下載的內容';
+    }
+
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, COOKIE_DOMAINS,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps,
+        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult,
     };
 });
 
@@ -118908,6 +118931,18 @@ class FloatingAssistant {
             '跟/media-youtube-download完全一樣，差別是不管成功或失敗都會附上yt-dlp的verbose除錯輸出（實際嘗試了哪個player client、各自的錯誤訊息），跟command line `yt-dlp -v`的輸出對得上，用於診斷「為什麼這支影片下載失敗/成功」。',
             (argsText) => this._handleMediaYoutubeDownloadCommand(argsText, true)
         );
+        // 通用影片下載（臉書／reels／直連網址）：本地直接呼叫同一套流程，不經過AI決策；結果與錯誤直接顯示在對話裡
+        this.register_slash_command(
+            '/media-download-video', '<影片網址或一段含網址的文字>',
+            '下載臉書影片、reels 或其他網站的直接影片網址（yt-dlp）。臉書需要登入的內容會用桌面版的瀏覽器控制取出 facebook.com 的 cookie（第一次會先問你同意）。YouTube 網址請用 /media-youtube-download。成功會在對話給下載檔，可再接 transcribe_media 做逐字稿。',
+            (argsText) => {
+                const urls = FaVideoFetch.extractUrls(String(argsText || ''));
+                if (!urls.length) { this._pushAssistantMessage('請在指令後面貼上影片網址（臉書影片、reels 或其他網站的直接影片網址）。', null); return; }
+                return FaVideoFetch.runFetch({ urls, cookiesMode: 'auto', deps: FaVideoFetch.makeHostDeps(this) })
+                    .then((r) => this._pushAssistantMessage('影片下載結果：\n' + FaVideoFetch.summarizeResult(r), null))
+                    .catch((err) => this._pushAssistantMessage('影片下載失敗：' + String((err && err.message) || err), null));
+            }
+        );
         // tw_stock_db客製: 2026-09-30——yt-dlp跟版契約自檢（釘版本＋逐條檢查我們跟上游的耦合點，
         // 升版時用它找出哪條管線要改寫，見DESIGN.youtube-download.md）。純本地，不打YouTube。
         this.register_slash_command(
@@ -124830,8 +124865,8 @@ ${fnData.code}
             skillWrap(function (p) { return this._imageToTextAuto(p); }),
             { type: 'object', properties: { task: { type: 'string', enum: ['caption', 'detailed', 'ocr', 'objects', 'ask'] }, image: { type: 'string', description: '選填：圖片的 file_id 或檔名；省略時用這個對話最新的圖片附件' }, prompt: { type: 'string', description: 'task=ask 時要問的問題（英文效果最好）' }, model: { type: 'string', description: '選填：模型 id（florence-2-base-ft、smolvlm-256m、vit-gpt2、llava-interleave-qwen-0.5b）；省略用預設' }, device: { type: 'string', enum: ['gpu', 'cpu'], description: '選填：這次要偏好的裝置；省略用設定' }, max_tokens: { type: 'number', description: '選填：最多產生多少 token（16～1024）' } }, additionalProperties: false }
         );
-        registerOptional('download_video',
-            '通用影片下載：臉書影片、reels、fb.watch，以及其他網站的直接影片網址（http 直連的媒體檔）。輸入含網址的文字（text）或網址陣列（urls），下載成檔案並在對話顯示下載卡片；回傳每支影片的 file_id，可直接當 transcribe_media 的 file 參數做逐字稿，或接其他影片工具（例如「下載這支 reels，然後做逐字稿」就是 download_video → transcribe_media）。'
+        registerOptional('video_download',
+            '通用影片下載：臉書影片、reels、fb.watch，以及其他網站的直接影片網址（http 直連的媒體檔）。輸入含網址的文字（text）或網址陣列（urls），下載成檔案並在對話顯示下載卡片；回傳每支影片的 file_id，可直接當 transcribe_media 的 file 參數做逐字稿，或接其他影片工具（例如「下載這支 reels，然後做逐字稿」就是 video_download → transcribe_media）。'
             + '臉書需要登入的內容：第一次會跳出同意提示；同意後才使用桌面版 app 裡 facebook.com 的登入狀態（cookie 只在這次下載的記憶體中、用完即刪、不寫日誌、不傳給 AI、不外送）。答否，或參數 cookies 設為 none，就只抓公開內容。'
             + 'YouTube 網址不要用這個工具（它會回報請用 youtube_download，因為 youtube_download 有範圍驗證）。只能下載直連的媒體檔；沒有 ffmpeg，影音分開的檔案會分成兩個檔交付、不合併。'
             + '失敗時回傳具體原因（yt-dlp 錯誤、HTTP 狀態、是否需要登入、已試次數）；批次進度與結果走通知卡片。參數: {"text":"含網址的文字（與 urls 至少給一個）","urls":["直接給網址陣列"],"cookies":"auto（預設：臉書已同意才用）｜none"}',
