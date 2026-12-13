@@ -1,94 +1,85 @@
-# 影片教材擷取：工作報告
+# 影片教材擷取：工作報告（第二輪）
 
 ## 開頭摘要
 
-- 程式提交：`761acd963`（新增三個純 JS 模組與測試）。本文件所在的提交排在它之後。
+- 提交（依順序）：
+  - `761acd963` 第一輪：純 JS 向量 PDF 寫入器、版面與頁面描述檢查（已被第 4 項取代，見下）。
+  - `2e6226840`、`7dc0c169c` 報告。
+  - `71d7e00c6` 第 2 項：`/media-video-material` 指令與 `video_material` 工具接線。
+  - `209fd2ecc` 第 4 項：`FaDocOffice` 新增向量頁面輸出（pptx／pdf／docx）。
+  - `f76b2a3f6` 第 1 項：看圖流程（描述 JSON、欄位檢查重問、自我比對、附錄）。
+  - `a95c50188` 第 3 項（部分）與第 5 項：墨跡分頁與同頁中位數去手。
 - 驗了什麼：
-  - 測試 13 項全過（`node renderer/src/media/video_material_core.test.js`）。
-  - 三個新檔案語法檢查通過。
-  - 重畫出來的 pdf 用 pypdf 解析成功，共 9 頁（8 頁教材加 1 頁附錄）。
-  - 重畫 pdf 用 LibreOffice 轉圖逐頁看過一次。
-  - 真實影格（`CVC.mp4`，2 fps 灰階）跑過分群函式，有數字（見下）。
-- 沒驗什麼（一項一項列在後面的「未完成」）：app 內的看圖模型流程、斜線指令、通知卡片、floating-assistant 接線、網頁版、桌面版真機、`CVC0.mp4`、pptx／docx 輸出、中文字重畫。
-- 重畫 pdf 的描述是工作者（我）自己看影格抄寫的，**不是 app 內模型產生的**。
-- 輸出位置：`E:/Temp/video-material/CVC_Short_e_redraw_worker.pdf`。
+  - 新增與既有的 node 測試全過：`video_material_core`（13）、`video_material_pages`（10）、`video_material_run`（13）、`docgen_vector`（12）、`docgen_office`（29）、`docgen_office_images`（21）、`docgen_office_slides`（17）、`docgen`（47）、`video-report-command`（10）、`video_report_inapp_render`（9）。
+  - 內嵌區塊與來源一致（`embed-video-report.js --check`；DOCVEC、DOCOFFICE 區塊以 `scratch` 腳本更新，見「已知缺口」）。
+  - 前一輪重畫的 pdf 使用者實測第 3 頁正常。
+- 沒驗什麼：看圖模型真的讀圖（需要使用者的金鑰）、真 pdfmake／PptxGenJS 渲染（本機沒有這些套件）、桌面版真機、網頁版、離線看圖模型試跑（未試，見第 1 項）、`CVC0.mp4`、CVC.mp4 的 8 頁驗收（未達成）。
 
-WALLS: app 內看圖模型與接線未做，真模型跑通需要使用者的金鑰與資料夾，待使用者實測；字型只支援 Latin-1，中文重畫被擋；重畫 pdf 有一項未解的母音位置問題（見下）。
+WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格切成 11 段（目標 8 段）；本機沒有 pdfmake／PptxGenJS 與 terser，建置與真實函式庫輸出都沒驗；`renderer/src/gpu/kernel_gen.js` 在這個工作樹不存在，完整的 `embed-code-ui.js` 跑不過。
 
-## 影片事實（與使用者說法不同之處）
+## 各項狀態（領導指定順序 2 → 4 → 1 → 3 → 5）
 
-| 檔案 | 實際長度 | 使用者原話 |
-|---|---|---|
-| `D:/Downloads/videos/CVC.mp4` | 92.7 秒，720×1280 直向 | 約 135 秒 |
-| `D:/Downloads/videos/CVC0.mp4` | 135.0 秒 | 約 93 秒 |
+### 2. 指令與工具接線：完成（未在桌面版實跑）
 
-兩者和使用者說的長度對調了。本報告以 ffprobe 讀到的為準。`CVC0.mp4` 這次沒有分析。
+- 斜線指令 `/media-video-material` 與工具 `video_material`，接在 `/media-transcribe-videos` 旁邊，共用 `FaVideoReportBatch.parseNatural`、`_videoReportResolveInputs`、`_videoReportChooseOutput`、`FaVideoReportFap.prepare`（輸入、輸出位置、續跑）。
+- 背景進度走通知卡片（`nt.start`／`setItem`／`finish`），結果在對話說明。
+- 看圖模型未設定時：不擋，會試離線；每頁失敗原因寫進結果（不貼截圖）。
+- 未實跑：需要桌面版與看圖模型。
 
-## 參考成品頁數
+### 4. FaDocOffice 向量頁面：完成（真函式庫未驗）
 
-- Muse `CVC_Words_Short_e.pdf`：8 頁，A4（595.44×842.04）。
-- Muse `My_First_Blend_Book_Phase1.pdf`：23 頁（這次沒有重畫對照）。
-- Claude 舊版 `[Claude] CVC Words Short e.pdf`：7 頁。
+- `input.vector === true` 才走新路徑，既有的文件與投影片行為不改。
+- 座標與版面由 `renderer/src/docgen/docgen_vector.js` 算（A4 直向、pt、36 pt 留白），三種格式共用。
+- 元素：`text`（中文用 eastAsia 字型）、`rect`（圓角）、`circle`、`line`、`arrow`（三角箭頭）、`image`（JPEG／PNG）。
+- pptx：`defineLayout` 自訂 A4，`addShape`／`addText`／`addImage`。
+- pdf：pdfmake canvas（rect、ellipse、line、polyline 三角）＋ `absolutePosition`；中文字型由 host 註冊的 NotoSansTC 提供。
+- docx：Word 沒有可靠的向量繪圖路徑，所以每頁由 `opts.rasterPage` 轉成 PNG，走既有的 `{t:'img'}`（這是光柵，不是向量，已知限制）。
+- 未驗：真實 pdfmake、PptxGenJS 的輸出（本機沒有這些套件），只驗了假函式庫的呼叫與參數。
 
-## 我們偵測到的頁面（CVC.mp4，人工比對）
+### 1. 看圖流程：完成（真模型未驗）
 
-| 頁 | 約略秒數 | 內容 |
-|---|---|---|
-| 1 | 0–5 | 封面 CVC Words Short e |
-| 2 | 6–20 | Blending（p h m t b 接 en，pen hen men ten ben） |
-| 3 | 21–38 | CVC e blend the three words（pet men ten bed red fed） |
-| 4 | 40–52 | CVC e（bet get jet let met beg） |
-| 5 | 53–72 | CVC e（leg red med keg bed fed） |
-| 6 | 73–80 | blend and slide three words（me n、pe n、be g…） |
-| 7 | 81–89 | Match the pair（pet net get met set + 圖） |
-| 8 | 90–92 | 封面 CVC Words Short i |
+- 看圖入口：`_interpretImageWithVisionModel`（既有：線上視覺模型優先、失敗退離線）。結構化描述的 JSON 取 `answer`，沒有才取 `description`。
+- 提示詞要求只回 JSON，欄位規格與 `video_material_core.validatePageDesc` 一致；不合格把錯誤列給模型重問，最多 3 次。
+- 自我比對：重畫頁轉 PNG，與原影格一起交給看圖模型列出缺漏；有缺漏就補一次描述（最多一輪）。沒有重畫影像就註明未比對。
+- 附錄：每頁的原始影格與秒數。
+- 測試用假看圖模型驗證：解析、重問、三次失敗、自我比對補一次、看圖失敗不重試、中位數影像取代單格。
+- 離線看圖模型試跑：沒有試。原因：離線模型（Florence-2／SmolVLM）需要下載約 200–340 MB、在瀏覽器 Worker 裡跑，本次沒有取得下載權限，也沒有可用的瀏覽器執行環境可以驗證。已在指令說明與聊天訊息中寫明「離線模型要先下載」。
+- 真模型品質：留給使用者實測。
 
-這是 1 fps 縮圖加上幾個全尺寸影格（3、14、24、44、56、66、74、84 秒）人工判斷的，秒數是約略值，不是邊界偵測的精確結果。
+### 3. 分頁：未達成（部分完成）
 
-## 分群函式的真實結果
+- 做法（`renderer/src/media/video_material_pages.js`，純函式）：
+  - 紙張：亮度 ≥160 的最大連通區塊；上緣兩角用極值（x+y 最小、x−y 最大）；下緣往下推（aspect 1.45）。原因：實測下緣常在畫面外或被字幕蓋住，極值會跳動。
+  - 字幕帶：自動偵測下半部大片純黑的連續列（不寫死位置），連同上下各 2 列排除。
+  - 拉正：雙線性內插到 120×170。
+  - 墨跡遮罩：<120 為墨跡，≥160 為紙（可見），中間為手或陰影（不可見）。
+  - 比對：只比兩邊都可見的區域，墨跡膨脹 1 像素，在 ±3 像素內平移找最小值（容忍紙角抖動）。
+  - 分頁：連續 2 格與參考格不同（不一致度 >0.35）才開新頁；可見比例 <55% 的格（翻頁、手擋多）不算數。
+- 合成測試通過：拉正、字幕偵測、找不到紙、手擋、中位數去手、翻頁不切頁、相機抖動不切頁、一秒的頁不漏。
+- CVC.mp4 真實影格（185 格，2 fps）：切成 11 段，起點 0、5.5、6.5、19、20.5、21.5、50.5、52、78.5、81、91.5 秒。
+  - 正確的段：封面 0–5、Blending 6.5–18.5、match 81–91、封面 Short i 91.5–92。
+  - 錯誤的段：`pet` 與 `bet`（21.5–50）合併；`leg` 與 `me` 字組（52–78）合併；有幾個短的過渡段（翻頁時的碎片）。
+  - 原因：同一頁內，手的位置改變了可見的墨跡，不一致度在同頁也有 0.2–0.37；不同頁之間的差距（例如 `pet` 與 `bet`，只差首字母）太小，沒有一個門檻能分開。
+- 備用路線（未驗證）：`groupByLabels`（依看圖模型對每格回傳的頁面標籤分段，短於 2 格的雜訊併入前段，看不清的格不切段）已實作並有合成測試；接上真模型前不啟用。
+- 因此 8 頁驗收沒有達成。下一步需要：用看圖模型對抽樣格標頁（需要使用者的金鑰），或改用比較頁面文字區域的特徵。
 
-`segmentPages` 用「相鄰兩格的像素差取中位數」切頁（手移動時中位數不會被拉高）。拿 `CVC.mp4` 的 2 fps 灰階影格（185 格）實測：
+### 5. 同頁多格去手：完成（純程式，有合成測試）
 
-- 閾值 4、最短段 4 格：9 段，起點 0、8、22.5、38、50、54、66.5、79.5、83 秒。
-- 閾值 6、最短段 4 格：6 段，起點 0、6、21.5、50、79.5、82.5 秒。
-- 閾值 14、最短段 4 格：3 段。
+- `medianOf`：同一頁的各格拉正後，逐像素取中位數，只取兩邊都可見的像素（被手擋住的地方不會進入）。每格都擋住的地方標為未知（known=0）。
+- 看圖用的是中位數影像（`pageImage` → PNG），沒有才退回挑出的單格。附錄仍用原影格。
+- 合成測試：五格各擋不同處，中位數後 knownFrac >0.9，墨跡保留。
+- 未在真實影片上量化去手效果（真實分頁結果不好，同頁的格可能被分錯）。
 
-結論：這個做法能抓到大的換頁（封面→Blending、pet、bet、match），但**沒有穩定對上 8 頁**；小的換頁會漏。這不是已完成的分頁。下一步要換成「每格的頁面身分特徵」（例如只比對字框區域，或用看圖模型標頁序），並用 8 頁當驗收標準。
+## 已知缺口與限制
 
-## 重畫器與 pdf
-
-- 模組：`desktop-app/renderer/src/media/video_material_pdf.js`（PDF 寫入器，只用標準 14 字型，支援矩形、圓角矩形、圓、直線、箭頭、文字、JPEG 附錄影像）。
-- 模組：`desktop-app/renderer/src/media/video_material_core.js`（分群、頁面描述欄位檢查、版面檢查、重畫）。
-- 測試：`desktop-app/renderer/src/media/video_material_core.test.js`（13 項）。
-- 工作者的頁面描述與產生腳本：`E:/Temp/video-material/gen_cvc_worker.js`（只給這份 CVC 用，不是 app 的一部分；app 不寫死這兩支影片的版式）。
-- 驗收結果：9 頁，欄位錯誤 0 頁，版面檢查（超出頁面、文字重疊）已修到 0 項。
-
-### 已知缺陷（未解）
-
-- 在 LibreOffice 轉出的圖上，第二列起「m e」這類組合的粉紅母音 e 會偏到字圈左邊。位置在 PDF 內容串流裡是正確的（每列的 e 都在同一個 x，同樣的運算子），改用 Tm 矩陣也一樣。目前判斷是 LibreOffice 的 PDF 匯入問題，但沒有第二個渲染器能確認。**使用者實測回報：第 3 頁在真正的 PDF 閱讀器裡看起來正常，母音在圈中。因此偏移判斷為 LibreOffice 轉圖的問題。第 4、5 頁尚未由使用者確認。**
-- 第 6 頁的第 5 列左欄幾乎被手遮住，沒有畫（報告這樣寫，不假裝有）。
-- 第 7 頁的右欄圖示是簡化的形狀（紅色方塊、紅色貼紙圓、兩個圓、一個框），都在描述裡標成推斷。
-- 第 3～5 頁的第 6 列是推斷的（字幕遮住），每一項都有 note。
-- 附錄的標題與秒數標示只用英文（Latin-1 字型限制）。
-
-### 頁面描述的標示規則
-
-- 每個元素有 `src`：`seen`（看得到）或 `inferred`（推斷，必須有 `note` 說明依據）。
-- 本次推斷的元素（生成腳本統計）：pet 頁 11 個、bet 頁 11 個、leg 頁 11 個、me 頁 2 個、match 頁 7 個，合計 42 個；封面與 Blending 頁沒有推斷元素。每個都寫在描述裡。
-
-## 未完成（逐項回報）
-
-1. 看圖模型流程：未實作。今天沒有做「把每頁讀成結構化描述」的程式，頁面描述是工作者手抄。
-2. 假看圖模型的 node 測試：未寫。
-3. 斜線指令、批次通知卡片（`notify_batch.js`）、`floating-assistant.js` 接線：未做，所以**桌面版沒有影片教材功能可用**。
-4. 網頁版：未做。
-5. pptx／docx 輸出（`FaDocOffice`）：未做，這次只做了 pdf。
-6. `CVC0.mp4`：未分析。
-7. 中文字重畫：需要內嵌字型，未做；遇到非 Latin-1 字元會丟錯，不會默默變成亂碼。
-8. 真桌面版驗證：未做。沒有取 `E:/Temp/fa-measure.lock`，沒有啟動任何行程，因此沒有需要關掉的程式。
-9. app 內真模型跑通：需要使用者的金鑰或資料夾，本次不碰，待使用者實測。
+- 建置：`node build-assistant.js` 找不到 `terser`（本機沒有安裝），無法產生 `renderer/floating-assistant.js`。未提交建置產物。
+- 嵌入：`scripts/embed-code-ui.js` 在這個工作樹因缺 `renderer/src/gpu/kernel_gen.js` 而中斷。我改用 `scratch` 腳本只更新 DOCVEC 與 DOCOFFICE 兩個區塊（同一包裝格式），並已把 `docgen_vector.js` 加進 `embed-code-ui.js` 的清單。
+- docx 的向量頁是光柵（PNG），不是可編輯的向量。
+- pdf 與 pptx 的中文字型依賴 host 的 NotoSansTC 與 Microsoft JhengHei；本機沒有驗證實際字型。
+- `window.FaDocOffice`：`video_report` 既有的內嵌區塊讀的是 `window.FaDocOffice`，這個全域是由 VIDEO 區塊設定的，我沒有改動它。
+- 桌面版真機、網頁版、`CVC0.mp4`：未驗證。
 
 ## 清理紀錄
 
-- 過程中有一條清理指令（`rm` 草稿影像）被安全檢查擋下，沒有執行，也沒有重試。草稿影像仍在 `E:/Temp/claude/s/162946506035/scratchpad/render/`，之後可以由使用者決定是否刪除。
-- 只有 `renderer/src/media/` 下的三個新檔案與本報告進入版本庫，沒有動 `renderer/floating-assistant.js`，沒有建置產物。
+- 沒有刪除任何已提交的檔案。草稿與中間檔仍在 `E:/Temp/claude/s/162946506035/scratchpad/`（含 `cvc_g180.raw`、`seg_pages_real.js`、`dbg*.js`）。
+- 有一條清理指令被安全檢查擋下，沒有執行，也沒有重試。
