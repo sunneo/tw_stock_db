@@ -51132,6 +51132,47 @@ const holder = {};
         out.push({ k: 'image', x: X(el.x), y: Y(el.y), w: (el.w / 1000) * b.w, h: (el.h / 1000) * b.h, dataUrl: dataUrlOf(el.data) });
       }
     });
+    return centerInShapes(out);
+  }
+
+  // 置中文字進方框／圓：文字中心（水平置中對齊）落在一個小的方框或圓內，就讓這一組文字在垂直方向置中到那個形狀。
+  // 同一形狀內的多行文字（例如「GET」「FREE」）整組平移，保留彼此的間距，不會疊在一起。
+  // 只處理 align:center 的文字；太大的背景面板（高度超過 200pt）不動，避免把整頁的標題一起搬走。
+  function centerInShapes(out) {
+    var shapes = [];
+    out.forEach(function (o, i) {
+      if (o.k === 'rect' && o.h <= 200) shapes.push({ i: i, cx: o.x + o.w / 2, cy: o.y + o.h / 2, o: o, kind: 'rect' });
+      else if (o.k === 'ellipse') shapes.push({ i: i, cx: o.cx, cy: o.cy, o: o, kind: 'ellipse' });
+    });
+    function inside(s, px, py) {
+      if (s.kind === 'rect') return px >= s.o.x && px <= s.o.x + s.o.w && py >= s.o.y && py <= s.o.y + s.o.h;
+      return ((px - s.o.cx) / s.o.rx) * ((px - s.o.cx) / s.o.rx) + ((py - s.o.cy) / s.o.ry) * ((py - s.o.cy) / s.o.ry) <= 1;
+    }
+    function area(s) { return s.kind === 'rect' ? s.o.w * s.o.h : s.o.rx * s.o.ry * 4; }
+    var groups = {};
+    out.forEach(function (o, i) {
+      if (o.k !== 'text' || o.align !== 'center') return;
+      var mid = o.y + 0.47 * o.size, cx = o.x + o.w / 2, best = null;  // 視覺中線（見下方約定）
+      shapes.forEach(function (s) {
+        if (!inside(s, cx, mid)) return;
+        if (!best || area(s) < area(best)) best = s;
+      });
+      if (!best) return;
+      (groups[best.i] = groups[best.i] || { shape: best, items: [] }).items.push(i);
+    });
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k], top = Infinity, bot = -Infinity, s = g.shape;
+      g.items.forEach(function (i) { top = Math.min(top, out[i].y); bot = Math.max(bot, out[i].y + out[i].h); });
+      var span = bot - top;
+      var sTop = s.kind === 'rect' ? s.o.y : s.o.cy - s.o.ry, sH = s.kind === 'rect' ? s.o.h : 2 * s.o.ry;
+      if (span > sH) return;
+      // 版面操作的約定：文字基線 = 行框頂端 + 0.8 倍字級（與畫布轉圖相同）；字身中線約在基線上方 0.33 倍字級，
+      // 所以視覺中線 = 行框頂端 + 0.47 倍字級。以各行的視覺中線平均值對齊形狀中心，整組平移。
+      var vis = 0, n = 0;
+      g.items.forEach(function (i) { vis += out[i].y + 0.47 * out[i].size; n++; });
+      var shift = (sTop + sH / 2) - vis / n;
+      g.items.forEach(function (i) { out[i].y += shift; });
+    });
     return out;
   }
 
@@ -51501,7 +51542,14 @@ const holder = {};
     pages.forEach(function (page, i) {
       V.layoutPage(page, V.A4).forEach(function (o) {
         if (o.k === 'text') {
-          content.push({ text: o.text, absolutePosition: { x: o.x, y: o.y }, width: o.w, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin });
+          // pdfmake 的文字節點不會受 width 限制：置中／靠右是在「到頁面右緣的剩餘寬度」裡對齊，字會跑出元素框。
+          // 改用固定寬度、無框線、不換行的單格表格，對齊才是在 o.w 這個寬度裡算。
+          content.push({
+            // 版面操作的 y 是行框頂端、基線在 +0.8 倍字級；pdfmake 的基線在 +1.16 倍字級（實測），所以這裡往上移 0.36 倍字級
+            absolutePosition: { x: o.x, y: o.y - 0.36 * o.size },
+            table: { widths: [o.w], body: [[{ text: o.text, noWrap: true, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin }]] },
+            layout: { hLineWidth: function () { return 0; }, vLineWidth: function () { return 0; }, paddingLeft: function () { return 0; }, paddingRight: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } }
+          });
         } else if (o.k === 'rect') {
           var rc = { type: 'rect', x: 0, y: 0, w: o.w, h: o.h, r: o.r, lineWidth: o.lw };
           if (o.fill) rc.color = '#' + o.fill; if (o.stroke) rc.lineColor = '#' + o.stroke; else rc.lineColor = o.fill ? '#' + o.fill : '#000000';
@@ -117953,7 +118001,14 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     pages.forEach(function (page, i) {
       V.layoutPage(page, V.A4).forEach(function (o) {
         if (o.k === 'text') {
-          content.push({ text: o.text, absolutePosition: { x: o.x, y: o.y }, width: o.w, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin });
+          // pdfmake 的文字節點不會受 width 限制：置中／靠右是在「到頁面右緣的剩餘寬度」裡對齊，字會跑出元素框。
+          // 改用固定寬度、無框線、不換行的單格表格，對齊才是在 o.w 這個寬度裡算。
+          content.push({
+            // 版面操作的 y 是行框頂端、基線在 +0.8 倍字級；pdfmake 的基線在 +1.16 倍字級（實測），所以這裡往上移 0.36 倍字級
+            absolutePosition: { x: o.x, y: o.y - 0.36 * o.size },
+            table: { widths: [o.w], body: [[{ text: o.text, noWrap: true, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin }]] },
+            layout: { hLineWidth: function () { return 0; }, vLineWidth: function () { return 0; }, paddingLeft: function () { return 0; }, paddingRight: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } }
+          });
         } else if (o.k === 'rect') {
           var rc = { type: 'rect', x: 0, y: 0, w: o.w, h: o.h, r: o.r, lineWidth: o.lw };
           if (o.fill) rc.color = '#' + o.fill; if (o.stroke) rc.lineColor = '#' + o.stroke; else rc.lineColor = o.fill ? '#' + o.fill : '#000000';

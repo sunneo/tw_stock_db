@@ -48,11 +48,38 @@ tests.push(t('pdf：向量頁面產出 pdfmake 定義（有 canvas、有中文�
   return Office.render('pdf', spec, { libs: { pdfmake: fakePdfmake }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } }).then(function (bytes) {
     assert.equal(bytes.length, 4);
     assert.equal(captured.pageSize.width, V.A4.w);
-    var cjk = captured.content.filter(function (c) { return c.text === '注音教材'; })[0];
-    assert.equal(cjk.font, 'NotoSansTC');
+    // 文字現在是固定寬度的單格表格（置中才會在元素框內算），字型與文字都在格子裡
+    var cell = null;
+    captured.content.forEach(function (c) { if (c.table && c.table.body[0][0].text === '注音教材') cell = c.table.body[0][0]; });
+    assert.ok(cell, '找不到「注音教材」的表格格子');
+    assert.equal(cell.font, 'NotoSansTC');
+    assert.equal(cell.noWrap, true);
     assert.ok(captured.content.some(function (c) { return c.canvas && c.canvas[0].type === 'rect'; }));
     assert.ok(captured.content.some(function (c) { return c.canvas && c.canvas.some(function (x) { return x.type === 'polyline'; }); }));
   });
+}));
+tests.push(t('版面：置中文字在小方框內垂直置中；同一框內兩行整組平移、不疊在一起', function () {
+  // 方框 y 100..160（中心 130）；文字的視覺中線 = 行框頂端 + 0.47 倍字級
+  var p = { elements: [
+    { type: 'rect', x: 100, y: 100, w: 300, h: 60, r: 0, fill: [255, 214, 0] },
+    { type: 'text', x: 250, y: 125, text: 'pet', size: 28, align: 'center' }
+  ] };
+  var ops = V.layoutPage(p, V.A4);
+  var txt = ops.filter(function (o) { return o.k === 'text'; })[0];
+  var rect = ops.filter(function (o) { return o.k === 'rect'; })[0];
+  assert.ok(Math.abs((txt.y + 0.47 * txt.size) - (rect.y + rect.h / 2)) < 0.01, '單行未置中');
+  // 兩行（GET、FREE）在同一個圓內：整組移動，兩行的間距保留
+  var q = { elements: [
+    { type: 'circle', cx: 500, cy: 430, r: 45, fill: [200, 40, 50] },
+    { type: 'text', x: 500, y: 415, text: 'GET', size: 16, align: 'center' },
+    { type: 'text', x: 500, y: 440, text: 'FREE', size: 14, align: 'center' }
+  ] };
+  var qo = V.layoutPage(q, V.A4).filter(function (o) { return o.k === 'text'; });
+  var gap = qo[1].y - qo[0].y;
+  assert.ok(gap > 0, '兩行順序錯誤');
+  var circ = V.layoutPage(q, V.A4).filter(function (o) { return o.k === 'ellipse'; })[0];
+  var topV = qo[0].y + 0.47 * qo[0].size, botV = qo[1].y + 0.47 * qo[1].size;
+  assert.ok(Math.abs((topV + botV) / 2 - circ.cy) < 0.5, '兩行整組未置中於圓心');
 }));
 tests.push(t('pptx：自訂 A4 直向版面，中文字用 eastAsia 字型，箭頭帶三角頭', function () {
   var log = { layout: null, texts: [], shapes: [] };

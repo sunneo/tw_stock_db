@@ -353,7 +353,14 @@
     pages.forEach(function (page, i) {
       V.layoutPage(page, V.A4).forEach(function (o) {
         if (o.k === 'text') {
-          content.push({ text: o.text, absolutePosition: { x: o.x, y: o.y }, width: o.w, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin });
+          // pdfmake 的文字節點不會受 width 限制：置中／靠右是在「到頁面右緣的剩餘寬度」裡對齊，字會跑出元素框。
+          // 改用固定寬度、無框線、不換行的單格表格，對齊才是在 o.w 這個寬度裡算。
+          content.push({
+            // 版面操作的 y 是行框頂端、基線在 +0.8 倍字級；pdfmake 的基線在 +1.16 倍字級（實測），所以這裡往上移 0.36 倍字級
+            absolutePosition: { x: o.x, y: o.y - 0.36 * o.size },
+            table: { widths: [o.w], body: [[{ text: o.text, noWrap: true, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin }]] },
+            layout: { hLineWidth: function () { return 0; }, vLineWidth: function () { return 0; }, paddingLeft: function () { return 0; }, paddingRight: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } }
+          });
         } else if (o.k === 'rect') {
           var rc = { type: 'rect', x: 0, y: 0, w: o.w, h: o.h, r: o.r, lineWidth: o.lw };
           if (o.fill) rc.color = '#' + o.fill; if (o.stroke) rc.lineColor = '#' + o.stroke; else rc.lineColor = o.fill ? '#' + o.fill : '#000000';
