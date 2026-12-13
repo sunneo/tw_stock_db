@@ -83,7 +83,8 @@
         }
         markRunning(x);
         try {
-          var result = await o.run(x.raw, { key: x.key, label: x.label, index: idx + 1, total: total });
+          var ctxRun = { key: x.key, label: x.label, index: idx + 1, total: total, setStage: function (t) { n.update(id, { stage: '第 ' + (idx + 1) + '/' + total + ' 項：' + x.label + '｜' + str(t) }); } };
+          var result = await o.run(x.raw, ctxRun);
           var text = typeof o.describe === 'function' ? o.describe(result, x.raw) : '';
           summary.ok.push({ key: x.key, label: x.label, result: result });
           n.setItem(id, x.key, { status: 'ok', detail: str(text) });

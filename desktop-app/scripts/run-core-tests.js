@@ -39,6 +39,7 @@ const suites = [
     ['AppImage 重啟接手（main-ext.js 覆寫 app.relaunch：脫離 shell、清環境變數、失敗退 extract-and-run）', 'tests/native/appimage_relaunch.test.js'],
     ['本機代理：上游回應標頭很肥（40KB）不能變成 502；連不上仍回 502＋x-fa-error', 'scripts/local-proxy-bigheader.test.js'],
     ['YouTube 下載網路層（502 暫時性判斷、重試退避、具體失敗訊息、同意頁／機器人頁／不完整網頁診斷、yt-dlp 錯誤分類）', 'renderer/src/media/yt_net_core.test.js'],
+    ['通用影片下載（臉書網址分類、cookie 篩選與 Netscape 格式、yt-dlp 腳本、結果解析、批次流程與刪檔、串接）', 'renderer/src/media/video_fetch_core.test.js'],
     ['Agent Model Configure：階段圖、特性估計、自動決定、內建預設、開關不動設定、重置、解析與備援順序、AI 回覆檢查', 'renderer/src/tools/agent_model_core.test.js'],
     ['專案索引的定義抽取（C# 方法／屬性／namespace、Kotlin object、Java）', 'scripts/repo-extract.test.js'],
     ['離線圖像轉文字（模型登記、裝置、快取用量）', 'renderer/src/vlm/vlm_core.test.js'],
