@@ -21,9 +21,39 @@ ok('viewerKind：各類型分派', () => {
   assert.strictEqual(T.viewerKind('a.pdf'), 'pdf');
   ['x.xlsx', 'x.csv', 'x.tsv', 'x.json', 'x.jsonc', 'x.yaml', 'x.yml', 'x.toml'].forEach((f) => assert.strictEqual(T.viewerKind(f), 'data', f));
   assert.strictEqual(T.viewerKind('clip.mp4'), null);
-  assert.strictEqual(T.viewerKind('notes.md'), null);
+  assert.strictEqual(T.viewerKind('archive.zip'), null);
+  assert.strictEqual(T.viewerKind('page.html'), null, 'html 不在檢視器裡執行');
   assert.strictEqual(T.viewerKind(''), null);
   assert.strictEqual(T.viewerKind(undefined), null);
+});
+
+ok('viewerKind：svg、點陣圖、md、純文字與程式碼', () => {
+  assert.strictEqual(T.viewerKind('logo.svg'), 'svg');
+  ['a.png', 'a.PNG', 'a.jpg', 'a.jpeg', 'a.gif', 'a.webp', 'a.bmp'].forEach((f) => assert.strictEqual(T.viewerKind(f), 'image', f));
+  ['readme.md', 'NOTES.MARKDOWN'].forEach((f) => assert.strictEqual(T.viewerKind(f), 'md', f));
+  ['a.txt', 'a.log', 'a.ini', 'a.xml', 'main.py', 'app.ts', 'x.cpp', 'run.ps1', 'q.sql', 'style.css'].forEach((f) => assert.strictEqual(T.viewerKind(f), 'txt', f));
+  // 既有類型不受影響
+  assert.strictEqual(T.viewerKind('x.json'), 'data');
+  assert.strictEqual(T.viewerKind('x.yml'), 'data');
+});
+
+ok('各類型經對象解析：svg、圖、md、txt 都分派到對應種類', () => {
+  [['a.svg', 'svg'], ['b.jpg', 'image'], ['c.md', 'md'], ['d.txt', 'txt']].forEach(([f, k]) => {
+    const r = T.resolveViewTarget({ attachments: [{ id: f, filename: f }], messages: [], cacheRecs: [] });
+    assert.strictEqual(r.candidates[0].kind, k, f);
+  });
+});
+
+ok('最近可檢視清單：新類型會被選到，mp4 仍跳過', () => {
+  const recs = [rec('v', 'clip.mp4', 100), rec('m', 'notes.md', 50)];
+  const r = T.resolveViewTarget({ messages: [], cacheRecs: recs });
+  assert.strictEqual(r.source, 'recent');
+  assert.deepStrictEqual(r.candidates.map((c) => c.id), ['m']);
+});
+
+ok('接受副檔名清單涵蓋每個支援的類型', () => {
+  ['.docx', '.pptx', '.pdf', '.xlsx', '.csv', '.svg', '.png', '.jpg', '.jpeg', '.md', '.txt', '.py'].forEach((e) => assert.ok(T.ACCEPT.split(',').includes(e), e));
+  assert.ok(T.KIND_LABEL.indexOf('svg') >= 0 && T.KIND_LABEL.indexOf('md') >= 0);
 });
 
 ok('來源一：這次指令帶的附件，最優先（即使快取與回應卡片也有）', () => {

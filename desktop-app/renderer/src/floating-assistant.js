@@ -120513,16 +120513,26 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
 
   var MAX_ATTACH = 5;
   var DATA_RE = /\.(xlsx|csv|tsv|json|jsonc|ya?ml|toml)$/i;
+  var IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+  // 純文字與程式碼（唯讀顯示成等寬文字）。刻意不含 html／htm：不能在檢視器裡執行網頁。
+  var TEXT_RE = /\.(txt|log|ini|cfg|conf|env|properties|xml|js|mjs|cjs|ts|jsx|tsx|py|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|sh|bash|ps1|bat|cmd|sql|css|scss|vue|svelte|r|swift|lua|pl|gradle|diff|patch)$/i;
 
-  // 檔名 → 檢視器種類
+  // 檔名 → 檢視器種類：docx／pptx／pdf（文件）、data（表格與結構化資料）、svg、image（點陣圖）、md、txt（純文字與程式碼）；其他 null
   function viewerKind(name) {
     var n = String(name || '');
     if (/\.docx$/i.test(n)) return 'docx';
     if (/\.pptx$/i.test(n)) return 'pptx';
     if (/\.pdf$/i.test(n)) return 'pdf';
     if (DATA_RE.test(n)) return 'data';
+    if (/\.svg$/i.test(n)) return 'svg';
+    if (IMAGE_RE.test(n)) return 'image';
+    if (/\.(md|markdown)$/i.test(n)) return 'md';
+    if (TEXT_RE.test(n)) return 'txt';
     return null;
   }
+  // 各類型的檢視器說明（指令說明與「不能檢視」訊息共用）
+  var KIND_LABEL = 'docx、pptx、pdf、xlsx、csv、tsv、json、yaml、toml、svg、png、jpg、gif、webp、bmp、md、txt（含常見程式碼檔）';
+  var ACCEPT = '.docx,.pptx,.pdf,.xlsx,.csv,.tsv,.json,.yaml,.yml,.toml,.svg,.png,.jpg,.jpeg,.gif,.webp,.bmp,.md,.markdown,.txt,.log,.ini,.xml,.js,.ts,.py,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.css';
 
   function sortRecent(recs) {
     return recs.slice().sort(function (a, b) {
@@ -120595,7 +120605,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     return { source: 'none', candidates: [], ask: false, reason: '沒有可以檢視的檔案' };
   }
 
-  return { viewerKind: viewerKind, responseCards: responseCards, resolveViewTarget: resolveViewTarget, MAX_ATTACH: MAX_ATTACH };
+  return { viewerKind: viewerKind, responseCards: responseCards, resolveViewTarget: resolveViewTarget, MAX_ATTACH: MAX_ATTACH, KIND_LABEL: KIND_LABEL, ACCEPT: ACCEPT };
 }));
 
 // docview_pptx.js — pptx 唯讀讀取器：把 .pptx 轉成頁面模型（見 docview_core.js），給 pageSvg／pageTexts 用。
@@ -121978,7 +121988,7 @@ class FloatingAssistant {
                 else if (/^set(\s|$)/.test(a)) { note = this._envSetOverride(a.replace(/^set\s*/, '')); }
                 r._pushAssistantMessage(note + this._envReport(), null); try { r._persistChatHistory(); r._renderMessageHistory(); } catch (_) { /* */ } });
         this.register_slash_command('/view', '[檔名]',
-            '在對話裡開啟檔案檢視器：xlsx（工作表頁籤、AI 的回答變成另一張工作表）、csv、tsv、json、yaml、toml。先附上檔案再下 /view，或 /view 檔名；不帶參數開最近上傳、可以檢視的檔案。可搜尋、匯出（xlsx／csv／sqlite3…）、問 AI。',
+            '依檔案類型自動開啟唯讀檢視器：docx、pptx（文件檢視器）、pdf、svg、png／jpg／gif／webp／bmp（圖片燈箱）、md（渲染後的 Markdown）、txt 與常見程式碼檔（等寬文字）、xlsx（工作表頁籤）、csv、tsv、json、yaml、toml。先附上檔案再下 /view，或 /view 檔名；不帶參數開最近上傳、可以檢視的檔案。資料類可搜尋、匯出、問 AI。',
             (argsText, run) => (run || this)._viewSlash(argsText));
         this.register_slash_command(
             '/benchmark-model', '<model> [<api base url>] [<api key>]',
@@ -170612,24 +170622,26 @@ ${existingNodeSummaries}
         if (res.ask) {
             // 候選不只一個：跳來源選擇卡片讓使用者挑（同 /edit-file 的做法）
             if (this._askFileSource) {
-                const pk = await this._askFileSource({ cmd: '/view', accept: '.docx,.pptx,.pdf,.xlsx,.csv,.tsv,.json,.yaml,.toml', items: FaFileSource.collect(this.messages, { attachRe: /./ }), question: '有好幾個可以檢視的檔案，要看哪一個？' });
+                const pk = await this._askFileSource({ cmd: '/view', accept: FaDocTarget.ACCEPT, items: FaFileSource.collect(this.messages, { attachRe: /./ }), question: '有好幾個可以檢視的檔案，要看哪一個？' });
                 if (pk && pk.kind === 'error') { say(pk.error); return; }
                 targets = pk && pk.kind === 'file' ? [{ id: pk.fileId, name: pk.name }] : [];
             } else targets = targets.slice(0, 1);
         }
-        if (!targets.length) { say('用法：/view [檔名]　　先附上檔案（📎、拖進來、貼上）再下 /view，或直接 /view 檔名。\n可以檢視：docx、pptx（文件檢視器）、pdf、xlsx（工作表頁籤）、csv、tsv、json、yaml、toml。'); return; }
+        if (!targets.length) { say('用法：/view [檔名]　　先附上檔案（📎、拖進來、貼上）再下 /view，或直接 /view 檔名。\n可以檢視：' + FaDocTarget.KIND_LABEL + '。'); return; }
         for (const tg of targets.slice(0, 5)) {
             const kind = FaDocTarget.viewerKind(tg.name);
-            if (kind === 'docx' || kind === 'pptx' || kind === 'pdf') {
-                let rec = null; try { rec = await this.fileCache.get(tg.id); } catch (_) { rec = null; }
-                if (!rec || !rec.blob) { say('⚠️ 讀不到「' + tg.name + '」'); continue; }
-                if (kind === 'pdf') await this._openPdfViewer(rec.blob, tg.name);
-                else await this._openOfficeViewer(rec.blob, tg.name); // docx → /view-docx、pptx → /view-pptx 的同一個檢視器
-            } else if (kind === 'data') {
-                this._pushAssistantMessage('📄 ' + tg.name + '\n\n```fa-dataview\n' + JSON.stringify({ id: tg.id, name: tg.name }) + '\n```', null);
-            } else {
-                say('「' + tg.name + '」這種格式 /view 還不能檢視（可以檢視：docx、pptx、pdf、xlsx、csv、tsv、json、yaml、toml）。影音請用檔案卡片上的按鈕。');
-            }
+            const LIMIT_TEXT = 5000000; // md／txt 超過 5 MB 不整份讀進來，避免卡住頁面
+            if (kind === null) { say('「' + tg.name + '」這種格式 /view 還不能檢視（可以檢視：' + FaDocTarget.KIND_LABEL + '）。影音請用檔案卡片上的按鈕。'); continue; }
+            if (kind === 'data') { this._pushAssistantMessage('📄 ' + tg.name + '\n\n```fa-dataview\n' + JSON.stringify({ id: tg.id, name: tg.name }) + '\n```', null); continue; }
+            let rec = null; try { rec = await this.fileCache.get(tg.id); } catch (_) { rec = null; }
+            if (!rec || !rec.blob) { say('⚠️ 讀不到「' + tg.name + '」'); continue; }
+            if ((kind === 'md' || kind === 'txt') && rec.blob.size > LIMIT_TEXT) { say('「' + tg.name + '」超過 5 MB，/view 不整份開啟。'); continue; }
+            if (kind === 'pdf') await this._openPdfViewer(rec.blob, tg.name);
+            else if (kind === 'docx' || kind === 'pptx') await this._openOfficeViewer(rec.blob, tg.name); // 同 /view-docx、/view-pptx 的檢視器
+            else if (kind === 'svg') await this._openSvgViewerModal(rec.blob, tg.name); // 既有 SVG 檢視器（DOMPurify 清理）
+            else if (kind === 'image') this._openImageLightbox(URL.createObjectURL(rec.blob), tg.name); // 既有圖片燈箱
+            else if (kind === 'md') this._openTextDocViewer(tg.name, await rec.blob.text(), 'md');
+            else if (kind === 'txt') this._openTextDocViewer(tg.name, await rec.blob.text(), 'txt');
         }
         this._persistChatHistory(); this._renderMessageHistory();
     }
@@ -171919,6 +171931,15 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 通用的 HTML 檢視器視窗（跳出的浮動視窗，可拖曳、縮放、最大化、換新分頁、下載）。內容在沙盒 iframe（allow-scripts，沒有 same-origin）。
     // 同一個 key 只開一個（再按會取代舊的）；關掉時釋放資源。
     // HTML 檢視器：一律是對話裡的一則訊息（重新整理後還在對話內），預設彈出成視窗（可拖曳、改大小、最大化、收回對話裡）。HTML 本身存在檔案快取，訊息只記 id。
+    // /view 的 md、txt：唯讀。md 走既有的 markdown 渲染＋DOMPurify 清理；txt 與程式碼轉義後當等寬文字；都交給既有的 HTML 檢視器視窗顯示
+    _openTextDocViewer(filename, text, kind) {
+        const raw = String(text || '');
+        let body = '';
+        if (kind === 'md') { try { body = (typeof DOMPurify !== 'undefined') ? DOMPurify.sanitize(this._renderMarkdownWithMath(raw)) : ''; } catch (_) { body = ''; } }
+        if (!body) body = '<pre style="white-space:pre-wrap; word-break:break-word; font:13px/1.5 Consolas,monospace;">' + this._escapeHtml(raw) + '</pre>';
+        const html = '<!doctype html><meta charset="utf-8"><title>' + this._escapeHtml(filename) + '</title><body style="font-family:system-ui,sans-serif; margin:16px; color:#111;">' + body + '</body>';
+        return this._openHtmlViewer(filename, html, 'doc-' + filename);
+    }
     _openHtmlViewer(title, html, key) {
         if (typeof document === 'undefined') return { ok: false };
         const k = String(key || title || 'html'), text = String(html || ''); let hsh = 5381; for (let i = 0; i < text.length; i++) hsh = ((hsh << 5) + hsh + text.charCodeAt(i)) | 0;

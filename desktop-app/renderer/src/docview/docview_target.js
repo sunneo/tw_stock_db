@@ -15,16 +15,26 @@
 
   var MAX_ATTACH = 5;
   var DATA_RE = /\.(xlsx|csv|tsv|json|jsonc|ya?ml|toml)$/i;
+  var IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+  // 純文字與程式碼（唯讀顯示成等寬文字）。刻意不含 html／htm：不能在檢視器裡執行網頁。
+  var TEXT_RE = /\.(txt|log|ini|cfg|conf|env|properties|xml|js|mjs|cjs|ts|jsx|tsx|py|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|sh|bash|ps1|bat|cmd|sql|css|scss|vue|svelte|r|swift|lua|pl|gradle|diff|patch)$/i;
 
-  // 檔名 → 檢視器種類
+  // 檔名 → 檢視器種類：docx／pptx／pdf（文件）、data（表格與結構化資料）、svg、image（點陣圖）、md、txt（純文字與程式碼）；其他 null
   function viewerKind(name) {
     var n = String(name || '');
     if (/\.docx$/i.test(n)) return 'docx';
     if (/\.pptx$/i.test(n)) return 'pptx';
     if (/\.pdf$/i.test(n)) return 'pdf';
     if (DATA_RE.test(n)) return 'data';
+    if (/\.svg$/i.test(n)) return 'svg';
+    if (IMAGE_RE.test(n)) return 'image';
+    if (/\.(md|markdown)$/i.test(n)) return 'md';
+    if (TEXT_RE.test(n)) return 'txt';
     return null;
   }
+  // 各類型的檢視器說明（指令說明與「不能檢視」訊息共用）
+  var KIND_LABEL = 'docx、pptx、pdf、xlsx、csv、tsv、json、yaml、toml、svg、png、jpg、gif、webp、bmp、md、txt（含常見程式碼檔）';
+  var ACCEPT = '.docx,.pptx,.pdf,.xlsx,.csv,.tsv,.json,.yaml,.yml,.toml,.svg,.png,.jpg,.jpeg,.gif,.webp,.bmp,.md,.markdown,.txt,.log,.ini,.xml,.js,.ts,.py,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.sql,.css';
 
   function sortRecent(recs) {
     return recs.slice().sort(function (a, b) {
@@ -97,5 +107,5 @@
     return { source: 'none', candidates: [], ask: false, reason: '沒有可以檢視的檔案' };
   }
 
-  return { viewerKind: viewerKind, responseCards: responseCards, resolveViewTarget: resolveViewTarget, MAX_ATTACH: MAX_ATTACH };
+  return { viewerKind: viewerKind, responseCards: responseCards, resolveViewTarget: resolveViewTarget, MAX_ATTACH: MAX_ATTACH, KIND_LABEL: KIND_LABEL, ACCEPT: ACCEPT };
 }));
