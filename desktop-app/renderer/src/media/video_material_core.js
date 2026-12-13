@@ -8,7 +8,8 @@
 })(typeof self !== 'undefined' ? self : this, function (PDF) {
   'use strict';
 
-  var ELEM_TYPES = { text: 1, box: 1, circle: 1, line: 1, arrow: 1 };
+  // image：畫面上的插圖（圖片、照片、圖示）的位置框（x,y,w,h，0–1000）。不重畫，從拉正後的頁面影像裁下原圖嵌進輸出。
+  var ELEM_TYPES = { text: 1, box: 1, circle: 1, line: 1, arrow: 1, image: 1 };
   var SRC = { seen: 1, inferred: 1 };
 
   // ── (1) 分頁：frames 是每秒（或每取樣點）一格的灰階陣列，每格 length = w*h。
@@ -68,6 +69,7 @@
         else for (var c = 0; c < el.text.length; c++) if (el.text.charCodeAt(c) > 255) { errors.push(tag + ' 含非 Latin-1 字元，尚不能重畫'); break; }
       }
       if (el.type === 'box' && (!checkNum(el.w, 0, 1000) || !checkNum(el.h, 0, 1000))) errors.push(tag + ' 方框缺 w／h');
+      if (el.type === 'image' && (!checkNum(el.w, 1, 1000) || !checkNum(el.h, 1, 1000))) errors.push(tag + ' 插圖位置框缺 w／h（0–1000，且大於 0）');
     });
     return { ok: errors.length === 0, errors: errors, inferredCount: inferred };
   }

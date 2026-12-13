@@ -51000,6 +51000,21 @@ const holder = {};
         }
       }
       else if (b.t === 'pb') body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+      else if (b.t === 'vraw') {
+        // 向量頁：已組好的 XML（錨定圖形）。影像位元組在這裡登記成媒體，再把 @@RIDn@@ 佔位換成真正的關係 id。
+        var xml = b.xml, rids = [];
+        (b.images || []).forEach(function (im, idx) {
+          var m = /^data:image\/(png|jpeg|jpg);base64,(.*)$/i.exec(String(im.data || ''));
+          if (!m) return;
+          var bin = typeof atob === 'function' ? atob(m[2]) : Buffer.from(m[2], 'base64').toString('binary');
+          var bytes = new Uint8Array(bin.length); for (var q = 0; q < bin.length; q++) bytes[q] = bin.charCodeAt(q);
+          var k2 = media.length + 1, rid2 = 'rIdImg' + k2;
+          media.push({ k: k2, rid: rid2, ext: /png/i.test(m[1]) ? 'png' : 'jpeg', bytes: bytes });
+          rids[idx] = rid2;
+        });
+        xml = xml.replace(/@@RID(\d+)@@/g, function (_, d) { return rids[Number(d)] || 'rIdMissing'; });
+        body.push(xml);
+      }
     });
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     var hstyle = function (id, name, sz, color) { return '<w:style w:type="paragraph" w:styleId="' + id + '"><w:name w:val="' + name + '"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="' + (parseInt(id.slice(-1), 10) - 1) + '"/></w:pPr><w:rPr><w:b/><w:color w:val="' + color + '"/><w:sz w:val="' + sz + '"/></w:rPr></w:style>'; };
@@ -51581,10 +51596,102 @@ const holder = {};
     });
   }
 
-  // docx：Word 裡沒有可靠的向量繪圖路徑，所以每頁由呼叫端的 opts.rasterPage(page, index) 轉成 PNG（或 JPEG）位元組，
-  // 再走既有的 {t:'img'} 區塊。沒有提供 rasterPage 就明說，不假裝完成。
+  // docx（預設）：每頁是一段帶「錨定」圖形的段落，文字是可編輯的文字方塊（wps:txbx），方框、圓、線、箭頭是 DrawingML 形狀，
+  // 影像是錨定圖片。位置用「相對於頁面」的絕對座標（EMU），與 pdf／pptx 用同一份 layoutPage 的座標，所以版面對得上。
+  // opts.docxMode === 'raster' 才走舊的整頁 PNG 路線（每頁是圖片、不能改字），需要 opts.rasterPage。
+  var EMU_PT = 12700;
+  function emu(pt) { return Math.round(pt * EMU_PT); }
+  function xmlEsc(s) { return String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function solidOrNo(hex) { return hex ? '<a:solidFill><a:srgbClr val="' + hex + '"/></a:solidFill>' : '<a:noFill/>'; }
+  // 錨定到頁面的圖形外殼（位置用 pt，轉成 EMU）。graphic 是 a:graphicData 裡的內容；uri 決定它是形狀還是圖片。
+  function anchorXml(id, box, z, uri, inner, name) {
+    return '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' + (z || 1) + '" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+      + '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>' + emu(box.x) + '</wp:posOffset></wp:positionH>'
+      + '<wp:positionV relativeFrom="page"><wp:posOffset>' + emu(box.y) + '</wp:posOffset></wp:positionV>'
+      + '<wp:extent cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
+      + '<wp:docPr id="' + id + '" name="' + xmlEsc(name) + '"/><wp:cNvGraphicFramePr/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="' + uri + '">' + inner + '</a:graphicData></a:graphic>'
+      + '</wp:anchor></w:drawing></w:r>';
+  }
+  var WPS_URI = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+  // 形狀用 mc:AlternateContent 包住（Word 2010 以後的寫法；舊版走空的 Fallback）
+  function shapeRun(id, box, z, name, prst, spInner, txbx, bodyPr, flip) {
+    var xf = '<a:xfrm' + (flip && flip.h ? ' flipH="1"' : '') + (flip && flip.v ? ' flipV="1"' : '') + '><a:off x="0" y="0"/><a:ext cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/></a:xfrm>';
+    var inner = '<wps:wsp>' + (txbx ? '<wps:cNvSpPr txBox="1"/>' : '<wps:cNvSpPr/>') + '<wps:spPr>' + xf + '<a:prstGeom prst="' + prst + '"><a:avLst>' + (spInner.adj || '') + '</a:avLst></a:prstGeom>' + spInner.fill + spInner.ln + '</wps:spPr>'
+      + (txbx || '') + (bodyPr || '<wps:bodyPr/>') + '</wps:wsp>';
+    return '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps" xmlns:wps="' + WPS_URI + '">'
+      + anchorXml(id, box, z, WPS_URI, inner, name) + '</mc:Choice><mc:Fallback/></mc:AlternateContent>';
+  }
+  function lnOf(hex, lw, tail) {
+    if (!hex) return '<a:ln><a:noFill/></a:ln>';
+    return '<a:ln w="' + emu(lw || 1) + '">' + solidOrNo(hex) + (tail ? '<a:tailEnd type="triangle" w="med" len="med"/>' : '') + '</a:ln>';
+  }
+  // 一個操作 → 一段 XML。images 收集影像位元組（靠 @@RIDn@@ 佔位，toDocxParts 換成真正的關係 id）。
+  function vecShapeXml(o, n, images) {
+    var id = 1000 + n;
+    if (o.k === 'text') {
+      var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
+      var sz = Math.max(2, Math.round(o.size * 2));
+      var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
+      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
+      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
+      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
+      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
+      // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
+      return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
+    }
+    if (o.k === 'rect') {
+      var adj = o.r > 0 ? '<a:gd name="adj" fmla="val ' + Math.min(50000, Math.round(o.r / Math.max(1, Math.min(o.w, o.h)) * 100000)) + '"/>' : '';
+      return shapeRun(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, '方框' + n, o.r > 0 ? 'roundRect' : 'rect', { adj: adj, fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'ellipse') {
+      return shapeRun(id, { x: o.cx - o.rx, y: o.cy - o.ry, w: 2 * o.rx, h: 2 * o.ry }, n + 1, '圓' + n, 'ellipse', { fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'line' || o.k === 'arrow') {
+      var x1 = o.x1, y1 = o.y1, x2 = o.x2, y2 = o.y2, isArrow = o.k === 'arrow';
+      var box = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+      var color = isArrow ? o.color : o.stroke;
+      return shapeRun(id, box, n + 1, (isArrow ? '箭頭' : '線') + n, 'line', { fill: '<a:noFill/>', ln: lnOf(color, o.lw, isArrow) }, null, null, { h: x1 > x2, v: y1 > y2 });
+    }
+    if (o.k === 'image') {
+      var idx = images.length;
+      images.push({ data: o.dataUrl });
+      var pic = '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + id + '" name="圖' + n + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+        + '<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="@@RID' + idx + '@@"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + emu(o.w) + '" cy="' + emu(o.h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>';
+      // 圖片放在最上層（z 2000000+）：插圖不會被後面的字或色塊蓋住
+      return anchorXml(id, { x: o.x, y: o.y, w: o.w, h: o.h }, 2000000 + n, 'http://schemas.openxmlformats.org/drawingml/2006/picture', pic, '圖' + n);
+    }
+    return '';
+  }
+
   function vecDocxBytes(spec, opts) {
-    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
+    if (opts && opts.docxMode === 'raster') return vecDocxRaster(spec, opts);
+    var pages = vecCheck(spec), V = FaDocVector, blocks = [], n = 0;
+    pages.forEach(function (page, i) {
+      var images = [];
+      // 每個元素各放一段（錨定圖形）：同一段裡後面的文字會被前面的方框蓋住（LibreOffice 實測），分段就沒有這個問題
+      // 圖形先、文字後：文字永遠疊在圖形上面（LibreOffice 實測：文字在前、方框在後時，後面的文字會被蓋住）
+      var ops0 = V.layoutPage(page, V.A4);
+      var ops = ops0.filter(function (o) { return o.k !== 'text' && o.k !== 'image'; }).concat(ops0.filter(function (o) { return o.k === 'text'; }), ops0.filter(function (o) { return o.k === 'image'; }));
+      ops.forEach(function (o, j) {
+        n++;
+        var xml = vecShapeXml(o, n, images);
+        var brk = (i > 0 && j === 0) ? '<w:pageBreakBefore/>' : '';
+        blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + brk + '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>' + xml + '</w:p>', images: images.splice(0) });
+      });
+      if (!ops.length) blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + (i > 0 ? '<w:pageBreakBefore/>' : '') + '</w:pPr></w:p>', images: [] });
+    });
+    // 文件標題段會留在最前面；向量頁的版面都是錨定到頁面，所以標題留空，避免與第一頁的內容重疊
+    return Promise.resolve(docxBytes({ title: '', meta: {}, blocks: blocks }, opts));
+  }
+
+  function vecDocxRaster(spec, opts) {
+    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁（raster 模式）需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
     var pages = vecCheck(spec);
     return Promise.all(pages.map(function (p, i) { return Promise.resolve(opts.rasterPage(p, i)); })).then(function (imgs) {
       var blocks = [];
@@ -118515,10 +118622,102 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     });
   }
 
-  // docx：Word 裡沒有可靠的向量繪圖路徑，所以每頁由呼叫端的 opts.rasterPage(page, index) 轉成 PNG（或 JPEG）位元組，
-  // 再走既有的 {t:'img'} 區塊。沒有提供 rasterPage 就明說，不假裝完成。
+  // docx（預設）：每頁是一段帶「錨定」圖形的段落，文字是可編輯的文字方塊（wps:txbx），方框、圓、線、箭頭是 DrawingML 形狀，
+  // 影像是錨定圖片。位置用「相對於頁面」的絕對座標（EMU），與 pdf／pptx 用同一份 layoutPage 的座標，所以版面對得上。
+  // opts.docxMode === 'raster' 才走舊的整頁 PNG 路線（每頁是圖片、不能改字），需要 opts.rasterPage。
+  var EMU_PT = 12700;
+  function emu(pt) { return Math.round(pt * EMU_PT); }
+  function xmlEsc(s) { return String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function solidOrNo(hex) { return hex ? '<a:solidFill><a:srgbClr val="' + hex + '"/></a:solidFill>' : '<a:noFill/>'; }
+  // 錨定到頁面的圖形外殼（位置用 pt，轉成 EMU）。graphic 是 a:graphicData 裡的內容；uri 決定它是形狀還是圖片。
+  function anchorXml(id, box, z, uri, inner, name) {
+    return '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' + (z || 1) + '" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+      + '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>' + emu(box.x) + '</wp:posOffset></wp:positionH>'
+      + '<wp:positionV relativeFrom="page"><wp:posOffset>' + emu(box.y) + '</wp:posOffset></wp:positionV>'
+      + '<wp:extent cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
+      + '<wp:docPr id="' + id + '" name="' + xmlEsc(name) + '"/><wp:cNvGraphicFramePr/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="' + uri + '">' + inner + '</a:graphicData></a:graphic>'
+      + '</wp:anchor></w:drawing></w:r>';
+  }
+  var WPS_URI = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+  // 形狀用 mc:AlternateContent 包住（Word 2010 以後的寫法；舊版走空的 Fallback）
+  function shapeRun(id, box, z, name, prst, spInner, txbx, bodyPr, flip) {
+    var xf = '<a:xfrm' + (flip && flip.h ? ' flipH="1"' : '') + (flip && flip.v ? ' flipV="1"' : '') + '><a:off x="0" y="0"/><a:ext cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/></a:xfrm>';
+    var inner = '<wps:wsp>' + (txbx ? '<wps:cNvSpPr txBox="1"/>' : '<wps:cNvSpPr/>') + '<wps:spPr>' + xf + '<a:prstGeom prst="' + prst + '"><a:avLst>' + (spInner.adj || '') + '</a:avLst></a:prstGeom>' + spInner.fill + spInner.ln + '</wps:spPr>'
+      + (txbx || '') + (bodyPr || '<wps:bodyPr/>') + '</wps:wsp>';
+    return '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps" xmlns:wps="' + WPS_URI + '">'
+      + anchorXml(id, box, z, WPS_URI, inner, name) + '</mc:Choice><mc:Fallback/></mc:AlternateContent>';
+  }
+  function lnOf(hex, lw, tail) {
+    if (!hex) return '<a:ln><a:noFill/></a:ln>';
+    return '<a:ln w="' + emu(lw || 1) + '">' + solidOrNo(hex) + (tail ? '<a:tailEnd type="triangle" w="med" len="med"/>' : '') + '</a:ln>';
+  }
+  // 一個操作 → 一段 XML。images 收集影像位元組（靠 @@RIDn@@ 佔位，toDocxParts 換成真正的關係 id）。
+  function vecShapeXml(o, n, images) {
+    var id = 1000 + n;
+    if (o.k === 'text') {
+      var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
+      var sz = Math.max(2, Math.round(o.size * 2));
+      var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
+      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
+      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
+      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
+      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
+      // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
+      return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
+    }
+    if (o.k === 'rect') {
+      var adj = o.r > 0 ? '<a:gd name="adj" fmla="val ' + Math.min(50000, Math.round(o.r / Math.max(1, Math.min(o.w, o.h)) * 100000)) + '"/>' : '';
+      return shapeRun(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, '方框' + n, o.r > 0 ? 'roundRect' : 'rect', { adj: adj, fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'ellipse') {
+      return shapeRun(id, { x: o.cx - o.rx, y: o.cy - o.ry, w: 2 * o.rx, h: 2 * o.ry }, n + 1, '圓' + n, 'ellipse', { fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'line' || o.k === 'arrow') {
+      var x1 = o.x1, y1 = o.y1, x2 = o.x2, y2 = o.y2, isArrow = o.k === 'arrow';
+      var box = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+      var color = isArrow ? o.color : o.stroke;
+      return shapeRun(id, box, n + 1, (isArrow ? '箭頭' : '線') + n, 'line', { fill: '<a:noFill/>', ln: lnOf(color, o.lw, isArrow) }, null, null, { h: x1 > x2, v: y1 > y2 });
+    }
+    if (o.k === 'image') {
+      var idx = images.length;
+      images.push({ data: o.dataUrl });
+      var pic = '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + id + '" name="圖' + n + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+        + '<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="@@RID' + idx + '@@"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + emu(o.w) + '" cy="' + emu(o.h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>';
+      // 圖片放在最上層（z 2000000+）：插圖不會被後面的字或色塊蓋住
+      return anchorXml(id, { x: o.x, y: o.y, w: o.w, h: o.h }, 2000000 + n, 'http://schemas.openxmlformats.org/drawingml/2006/picture', pic, '圖' + n);
+    }
+    return '';
+  }
+
   function vecDocxBytes(spec, opts) {
-    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
+    if (opts && opts.docxMode === 'raster') return vecDocxRaster(spec, opts);
+    var pages = vecCheck(spec), V = FaDocVector, blocks = [], n = 0;
+    pages.forEach(function (page, i) {
+      var images = [];
+      // 每個元素各放一段（錨定圖形）：同一段裡後面的文字會被前面的方框蓋住（LibreOffice 實測），分段就沒有這個問題
+      // 圖形先、文字後：文字永遠疊在圖形上面（LibreOffice 實測：文字在前、方框在後時，後面的文字會被蓋住）
+      var ops0 = V.layoutPage(page, V.A4);
+      var ops = ops0.filter(function (o) { return o.k !== 'text' && o.k !== 'image'; }).concat(ops0.filter(function (o) { return o.k === 'text'; }), ops0.filter(function (o) { return o.k === 'image'; }));
+      ops.forEach(function (o, j) {
+        n++;
+        var xml = vecShapeXml(o, n, images);
+        var brk = (i > 0 && j === 0) ? '<w:pageBreakBefore/>' : '';
+        blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + brk + '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>' + xml + '</w:p>', images: images.splice(0) });
+      });
+      if (!ops.length) blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + (i > 0 ? '<w:pageBreakBefore/>' : '') + '</w:pPr></w:p>', images: [] });
+    });
+    // 文件標題段會留在最前面；向量頁的版面都是錨定到頁面，所以標題留空，避免與第一頁的內容重疊
+    return Promise.resolve(docxBytes({ title: '', meta: {}, blocks: blocks }, opts));
+  }
+
+  function vecDocxRaster(spec, opts) {
+    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁（raster 模式）需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
     var pages = vecCheck(spec);
     return Promise.all(pages.map(function (p, i) { return Promise.resolve(opts.rasterPage(p, i)); })).then(function (imgs) {
       var blocks = [];
@@ -118986,7 +119185,8 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
 })(typeof self !== 'undefined' ? self : this, function (PDF) {
   'use strict';
 
-  var ELEM_TYPES = { text: 1, box: 1, circle: 1, line: 1, arrow: 1 };
+  // image：畫面上的插圖（圖片、照片、圖示）的位置框（x,y,w,h，0–1000）。不重畫，從拉正後的頁面影像裁下原圖嵌進輸出。
+  var ELEM_TYPES = { text: 1, box: 1, circle: 1, line: 1, arrow: 1, image: 1 };
   var SRC = { seen: 1, inferred: 1 };
 
   // ── (1) 分頁：frames 是每秒（或每取樣點）一格的灰階陣列，每格 length = w*h。
@@ -119046,6 +119246,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
         else for (var c = 0; c < el.text.length; c++) if (el.text.charCodeAt(c) > 255) { errors.push(tag + ' 含非 Latin-1 字元，尚不能重畫'); break; }
       }
       if (el.type === 'box' && (!checkNum(el.w, 0, 1000) || !checkNum(el.h, 0, 1000))) errors.push(tag + ' 方框缺 w／h');
+      if (el.type === 'image' && (!checkNum(el.w, 1, 1000) || !checkNum(el.h, 1, 1000))) errors.push(tag + ' 插圖位置框缺 w／h（0–1000，且大於 0）');
     });
     return { ok: errors.length === 0, errors: errors, inferredCount: inferred };
   }
@@ -119357,8 +119558,46 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     return merged.map(function (m) { return { startIdx: m.startIdx, endIdx: m.endIdx, label: m.label }; });
   }
 
+  // 換頁候選（像素，只用來決定「要在哪幾格問看圖模型」，不決定分頁）：相鄰兩格的區塊差（4×4 區塊平均，
+  // 只比兩邊都看得到的區塊）。取分位數門檻（不寫死：依這支影片自己的變化分佈），局部最大值才算候選，候選之間至少相隔 minGap 格。
+  // 寬鬆：寧可多問，也不漏掉換頁點。回傳影格序號（升冪）。
+  function candidateCuts(frames, opts) {
+    var o = opts || {}, B = 4, BW = 30, BH = 42, NB = BW * BH, Q = o.quantile == null ? 0.85 : o.quantile, minGap = o.minGap || 4;
+    var feats = frames.map(function (f) {
+      var a = analyzeFrame(f.gray, f.w, f.h, {});
+      var m = new Float32Array(NB), v = new Uint8Array(NB);
+      if (a.ok) for (var by = 0; by < BH; by++) for (var bx = 0; bx < BW; bx++) {
+        var s = 0, c = 0;
+        for (var y = 0; y < B; y++) for (var x = 0; x < B; x++) { var k = (by * B + y) * 120 + bx * B + x; if (a.visible[k]) { s += a.gray[k]; c++; } }
+        if (c >= B * B * 0.75) { m[by * BW + bx] = s / c; v[by * BW + bx] = 1; }
+      }
+      return { ok: a.ok, m: m, v: v };
+    });
+    var ch = new Array(frames.length).fill(-1);
+    for (var q = 1; q < frames.length; q++) {
+      var A = feats[q - 1], Bf = feats[q];
+      if (!A.ok || !Bf.ok) continue;
+      var both = 0, diff = 0;
+      for (var k2 = 0; k2 < NB; k2++) { if (!A.v[k2] || !Bf.v[k2]) continue; both++; if (Math.abs(A.m[k2] - Bf.m[k2]) > 30) diff++; }
+      if (both >= NB * 0.2) ch[q] = diff / both;
+    }
+    var vals = ch.filter(function (x) { return x >= 0; }).sort(function (a, b) { return a - b; });
+    if (!vals.length) return [];
+    var thr = vals[Math.min(vals.length - 1, Math.floor(Q * (vals.length - 1)))];
+    var floor = o.floor == null ? 0.03 : o.floor; // 幾乎沒變的格（全部相同）不是候選
+    var out = [];
+    for (var q2 = 1; q2 < frames.length; q2++) {
+      var v2 = ch[q2];
+      if (v2 < 0 || v2 < thr || v2 < floor) continue;
+      var isMax = true;
+      for (var d = -2; d <= 2; d++) { var r = ch[q2 + d]; if (d && r !== undefined && r > v2) { isMax = false; break; } }
+      if (isMax && (!out.length || q2 - out[out.length - 1] >= minGap)) out.push(q2);
+    }
+    return out;
+  }
+
   return {
-    medianOf: medianOf, groupByLabels: groupByLabels,
+    medianOf: medianOf, groupByLabels: groupByLabels, candidateCuts: candidateCuts,
     DEF: DEF, brightMask: brightMask, largestComponent: largestComponent, quadOf: quadOf, warpQuad: warpQuad, subtitleBand: subtitleBand,
     analyzeFrame: analyzeFrame, dilate: dilate, mismatch: mismatch, segmentFrames: segmentFrames
   };
@@ -119404,6 +119643,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     '  {"type":"circle","src":"seen","cx","cy","r":半徑(0-1000),"fill","stroke"}',
     '  {"type":"line","src":"seen","x1","y1","x2","y2","stroke"}',
     '  {"type":"arrow","src":"seen","x1","y1","x2","y2","stroke"}',
+    '  {"type":"image","src":"seen","x","y","w","h"}   ← 插圖（圖片、照片、圖示）的位置框：不要自己畫，只給框的位置，程式會從頁面裁下原圖',
     'src 只能是 "seen"（畫面看得到）或 "inferred"（推斷；推斷的元素必須附 "note" 寫出依據，例如「被手擋住，依前後規律推」）。',
     '被手或字幕遮住的內容不要猜：能推斷就標 inferred 並寫依據；推不出來就不要畫。字幕（畫面下方的說明字）不要抄進頁面。'
   ].join('\n');
@@ -119470,10 +119710,12 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
 
   // ── 頁面描述 → 向量頁（docgen_vector 的元素格式）──
   // 描述的 box／r 以 pt 表示，向量頁的 rect／r 以 0–1000 表示，這裡換算。
-  function descToVectorPage(desc) {
+  // crops：{ 元素序號(0 起) → PNG/JPEG 位元組 }（插圖裁下的原圖）；沒有的插圖不畫，改在附錄寫明。
+  function descToVectorPage(desc, crops) {
     var ptToUnit = function (pt) { return (pt * 1000) / CONTENT_W_PT; };
     var els = [];
-    (desc.elements || []).forEach(function (el) {
+    (desc.elements || []).forEach(function (el, ei) {
+      if (el.type === 'image') { if (crops && crops[ei]) els.push({ type: 'image', x: el.x, y: el.y, w: el.w, h: el.h, data: crops[ei] }); return; }
       if (el.type === 'text') els.push({ type: 'text', x: el.x, y: el.y, text: el.text, size: el.size, bold: el.bold, color: el.color, align: el.align });
       else if (el.type === 'box') els.push({ type: 'rect', x: el.x, y: el.y, w: el.w, h: el.h, r: el.r ? ptToUnit(el.r) : 0, fill: el.fill, stroke: el.stroke, lw: el.lw });
       else if (el.type === 'circle') els.push({ type: 'circle', cx: el.cx, cy: el.cy, r: el.r, fill: el.fill, stroke: el.stroke, lw: el.lw });
@@ -119484,24 +119726,125 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   }
 
   // 附錄：原始影格（每頁一張，4 欄；影格 9:16，換算成 0–1000 單位）
-  function appendixPage(model) {
-    var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數', size: 16, bold: true }];
+  // 附錄：原始影格（每頁最多 8 張＝2 列×4 欄；影格 9:16，換算成 0–1000 單位）。超過 8 張就另起一頁，
+  // 否則第三列的說明字會超出 0–1000（實測：11 段時整份被拒絕）。
+  function appendixPages(model) {
     var wUnit = 200, hUnit = Math.round(200 * (960 / 540) * CONTENT_W_PT / CONTENT_H_PT); // 影格寬高比換成版面單位
-    var pages = (model.pages || []).filter(function (p) { return p.frameJpeg; });
-    pages.forEach(function (p, i) {
-      var col = i % 4, row = Math.floor(i / 4);
-      var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
-      els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
-      els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+    var frames = (model.pages || []).filter(function (p) { return p.frameJpeg; });
+    var out = [];
+    for (var s0 = 0; s0 < frames.length; s0 += 8) {
+      var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數' + (s0 ? '（續）' : ''), size: 16, bold: true }];
+      frames.slice(s0, s0 + 8).forEach(function (p, i) {
+        var col = i % 4, row = Math.floor(i / 4);
+        var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
+        els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
+        els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+      });
+      out.push({ elements: els });
+    }
+    return out;
+  }
+
+  // 推斷內容清單：每一列＝頁碼、內容、依據（推斷的元素、自我比對補上的項目、讀不成的段落）。沒有就寫明沒有。
+  function inferredRows(model) {
+    var rows = [];
+    if (model.segMode === 'pixels') {
+      // 沒有看圖模型：分頁邊界是像素推斷，沒有經過看圖確認，要列出來
+      (model.pages || []).forEach(function (p) {
+        rows.push({ page: 'p' + p.index, what: '分頁邊界（約第 ' + p.start + '–' + p.end + ' 秒）', note: '沒有看圖模型，只依像素推斷，未經確認' });
+      });
+    }
+    (model.pages || []).forEach(function (p) {
+      ((p.desc && p.desc.elements) || []).forEach(function (el) {
+        if (el.src !== 'inferred') return;
+        var what = el.type === 'text' ? '文字「' + String(el.text || '') + '」' : '圖形（' + el.type + '）';
+        rows.push({ page: 'p' + p.index, what: what, note: String(el.note || '（未寫依據）') });
+      });
+      var ck = p.check || {};
+      (ck.before || []).forEach(function (m) {
+        rows.push({ page: 'p' + p.index, what: '自我比對補上：' + String(m), note: '重畫與原影格比對後，第二輪描述補上' });
+      });
+      (p.cropErrors || []).forEach(function (ce) {
+        rows.push({ page: 'p' + p.index, what: '插圖未裁下（第 ' + (ce.el + 1) + ' 個元素）', note: String(ce.error || '未知') });
+      });
     });
-    return { elements: els };
+    (model.failures || []).forEach(function (f) {
+      rows.push({ page: '第' + f.page + '段', what: '整段沒讀成（約第 ' + f.at + ' 秒）', note: (f.errors || []).join('；') || '看圖失敗' });
+    });
+    return rows;
+  }
+
+  // 附錄：推斷內容（每頁一列或數列；沒有推斷內容就寫明）
+  function inferredPages(model) {
+    var rows = inferredRows(model), out = [];
+    var head = '附錄：推斷內容（頁碼｜內容｜依據）';
+    if (!rows.length) return [{ elements: [{ type: 'text', x: 40, y: 50, text: head, size: 16, bold: true }, { type: 'text', x: 40, y: 110, text: '本次沒有推斷內容（所有元素都是畫面上看得到的）。', size: 10 }] }];
+    var PER = 34;
+    for (var s = 0; s < rows.length; s += PER) {
+      var els = [{ type: 'text', x: 40, y: 50, text: head + (s ? '（續）' : ''), size: 16, bold: true }];
+      rows.slice(s, s + PER).forEach(function (r, i) {
+        var line = r.page + '｜' + r.what + '｜依據：' + r.note;
+        if (line.length > 80) line = line.slice(0, 79) + '…';
+        els.push({ type: 'text', x: 40, y: 110 + i * 24, text: line, size: 9 });
+      });
+      out.push({ elements: els });
+    }
+    return out;
   }
 
   // 整份模型 → 向量規格（pages 加附錄頁）。pptx、pdf、docx 共用這一份。
+  // 讀不成的頁：去手後的頁面影像（不改字）＋說明；沒有影像就只有說明。
+  function unreadPage(p) {
+    var els = [];
+    if (p.pageImg) els.push({ type: 'image', x: 0, y: 0, w: 1000, h: 962, data: p.pageImg }); // 962：頁寬 1000 時，依 120×170 的拉正比例換成高
+    els.push({ type: 'text', x: 40, y: 985, text: '第 ' + p.index + ' 頁：未讀字（沒有看圖結果）。下圖是去手後的頁面影像，文字沒有改。', size: 9 });
+    return { elements: els };
+  }
+
   function toVectorSpec(model) {
-    var pages = (model.pages || []).map(function (p) { return descToVectorPage(p.desc); });
-    if ((model.pages || []).some(function (p) { return p.frameJpeg; })) pages.push(appendixPage(model));
+    var pages = (model.pages || []).map(function (p) { return p.desc ? descToVectorPage(p.desc, p.crops) : unreadPage(p); });
+    pages = pages.concat(inferredPages(model));
+    pages = pages.concat(appendixPages(model));
     return { vector: true, title: String(model.title || 'material'), pages: pages };
+  }
+
+  // 標籤路線的問點（不逐格問）：每 labelGrid 格一個 ∪ 最後一格 ∪ 像素換頁候選（deps.candidates，與前後各一格）。
+  // 相鄰兩問點標籤不同，就二分找換頁格（每次多問一格，約 log2(間距) 次）；看不清（null）就停止細分。沒問的格標 null（分段時略過）。
+  async function labelFrames(frames, deps, o) {
+    var n = frames.length, G = Math.max(1, Number(o.labelGrid) || 4), known = {}, calls = 0;
+    var labelErrs = [];
+    var ask = async function (q) {
+      if (!(q in known)) {
+        // 單格失敗不中斷整支影片：記成看不清（null），原因寫進結果
+        try { known[q] = await deps.pageLabel(frames[q].jpeg, frames[q].t, q); }
+        catch (e) { known[q] = null; labelErrs.push(msgOf(e)); }
+        calls++;
+        if (typeof o.onProgress === 'function') o.onProgress({ kind: 'labels', done: calls, total: n, phase: '標頁' });
+      }
+      return known[q];
+    };
+    var pts = {};
+    for (var g = 0; g < n; g += G) pts[g] = 1;
+    if (n) pts[n - 1] = 1;
+    if (typeof deps.candidates === 'function') {
+      var cs = (await deps.candidates(frames)) || [];
+      cs.forEach(function (c) { [c - 1, c, c + 1].forEach(function (x) { if (x >= 0 && x < n) pts[x] = 1; }); });
+    }
+    var list = Object.keys(pts).map(Number).sort(function (a, b) { return a - b; });
+    for (var i = 0; i < list.length; i++) await ask(list[i]);
+    for (var j = 0; j + 1 < list.length; j++) {
+      var a = list[j], b = list[j + 1];
+      if (known[a] == null || known[b] == null || known[a] === known[b]) continue;
+      while (b - a > 1) {
+        var m = Math.floor((a + b) / 2), lm = await ask(m);
+        if (lm == null) break;
+        if (lm === known[a]) a = m; else b = m;
+      }
+    }
+    if (typeof o.onAsks === 'function') o.onAsks(calls, n, labelErrs.slice(0, 3));
+    var out = [];
+    for (var q2 = 0; q2 < n; q2++) out.push({ idx: q2, label: known[q2] == null ? null : known[q2] });
+    return out;
   }
 
   // 一支影片的流程。回傳 { pages: [{index, start, end, frameSec, frameJpeg, desc, check}], failures: [...] }
@@ -119519,16 +119862,13 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       if (!jpeg || !jpeg.length) throw new Error('第 ' + times[i] + ' 秒影格擷取失敗');
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
+      if (o.onProgress && (i % 10 === 9 || i === times.length - 1)) o.onProgress({ kind: 'frames', done: i + 1, total: times.length });
     }
     // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
     var segs;
     if (typeof deps.pageLabel === 'function') {
       need(deps.segmentByLabels, 'segmentByLabels');
-      var labels = [];
-      for (var q = 0; q < frames.length; q++) {
-        var lb = await deps.pageLabel(frames[q].jpeg, frames[q].t, q);
-        labels.push({ idx: q, label: lb });
-      }
+      var labels = await labelFrames(frames, deps, o);
       segs = deps.segmentByLabels(labels);
       if (o.onLabels) o.onLabels(labels);
     } else {
@@ -119538,16 +119878,33 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
+      if (o.onProgress) o.onProgress({ kind: 'page', done: k + 1, total: segs.length, phase: '讀頁' });
       // 看圖用的是「同頁多格拉正後的中位數」（手不會留在上面）；沒有就退回挑出的那一格
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
       var res;
-      try { res = await describePage(deps, img || pick.jpeg, k + 1); }
+      // 沒有可用的看圖模型（noVision）：不送任何看圖請求（實測會逐頁跑離線模型、耗 CPU 卻不會成功），直接附去手影像
+      try { res = deps.noVision ? { desc: null, errors: [deps.noVisionReason || '沒有可用的看圖模型'] } : await describePage(deps, img || pick.jpeg, k + 1); }
       catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
-      if (!res.desc) { failures.push({ page: k + 1, at: pick.t, errors: res.errors }); continue; }
-      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, frameJpeg: pick.jpeg, desc: res.desc, check: res.check, readFromMedian: !!img });
+      var start = frames[seg.startIdx].t, end = frames[seg.endIdx].t;
+      if (!res.desc) {
+        // 讀不成的頁不丟掉：附去手後的頁面影像（不改字），附錄寫明「未讀字」與原因
+        failures.push({ page: k + 1, at: pick.t, errors: res.errors });
+        pages.push({ index: k + 1, start: start, end: end, frameSec: pick.t, frameJpeg: pick.jpeg, pageImg: img, desc: null, unread: res.errors, check: null, crops: {}, cropErrors: [] });
+        continue;
+      }
+      // 插圖：從原影格裁下（deps.cropPicture 沒接就不裁，附錄寫明）
+      var crops = {}, cropErrors = [];
+      for (var ei = 0; ei < res.desc.elements.length; ei++) {
+        var el = res.desc.elements[ei];
+        if (el.type !== 'image') continue;
+        if (typeof deps.cropPicture !== 'function') { cropErrors.push({ el: ei, error: '沒有裁圖功能（cropPicture 未接上）' }); continue; }
+        try { crops[ei] = await deps.cropPicture(pick.jpeg, { x: el.x, y: el.y, w: el.w, h: el.h }, k + 1); }
+        catch (e2) { cropErrors.push({ el: ei, error: msgOf(e2) }); }
+      }
+      pages.push({ index: k + 1, start: start, end: end, frameSec: pick.t, frameJpeg: pick.jpeg, pageImg: img, desc: res.desc, check: res.check, readFromMedian: !!img, crops: crops, cropErrors: cropErrors });
     }
-    return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length };
+    return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length, segMode: typeof deps.pageLabel === 'function' ? 'labels' : 'pixels' };
   }
 
   // 批次：依序跑每支影片；每種格式經 deps.render 產出位元組，再交給 deps.writeOut 寫出（或交付對話）
@@ -119558,9 +119915,10 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       try {
-        var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
-        var model = { title: base, pages: res.pages };
+        var prog = function (ev) { if (job && typeof job.onProgress === 'function') job.onProgress(Object.assign({ video: i + 1, videos: list.length, name: base }, ev)); };
+        var res = await analyzeVideo(item.video, deps, { name: base, stepSec: job && job.stepSec, onProgress: prog });
+        var model = { title: base, pages: res.pages, failures: res.failures, segMode: res.segMode };
         if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
         if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
         var vspec = toVectorSpec(model);
@@ -119573,6 +119931,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
         }
       } catch (e) {
         failed.push({ name: item.name || ('video' + (i + 1)), error: msgOf(e) });
+        if (job && typeof job.onProgress === 'function') job.onProgress({ kind: 'video-failed', video: i + 1, videos: list.length, name: item.name || ('video' + (i + 1)), error: msgOf(e) });
       }
     }
     return { outputs: outs, failed: failed, total: list.length };
@@ -119581,6 +119940,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   return {
     sampleTimes: sampleTimes, buildPagePrompt: buildPagePrompt, parseJsonLoose: parseJsonLoose,
     describePage: describePage, selfCheck: selfCheck, descToVectorPage: descToVectorPage, toVectorSpec: toVectorSpec,
+    inferredRows: inferredRows,
     analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC, MAX_TRIES: MAX_TRIES
   };
 });
@@ -175756,15 +176116,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!B || !window.FaVideoReportFap || !window.FaVideoMaterialRun) { this._cmdSay('⚠️ /media-video-material：影片教材的程式模組沒有載入，請重新整理頁面後再試。'); return; }
         const rawText = String(argsText || '').trim();
         // --labels：分頁改走標籤路線（看圖模型逐格標是哪一頁）；預設是墨跡（像素）路線
-        const useLabels = /(^|\s)--labels(\s|$)/.test(rawText);
-        const text = rawText.replace(/(^|\s)--labels(?=\s|$)/g, ' ').trim();
+        // --labels 強制標籤路線、--pixels 強制像素路線；不寫的話：有線上看圖模型就用標籤路線（見 _videoMaterialStart）
+        const forceLabels = /(^|\s)--labels(\s|$)/.test(rawText), forcePixels = /(^|\s)--pixels(\s|$)/.test(rawText);
+        const text = rawText.replace(/(^|\s)--(labels|pixels)(?=\s|$)/g, ' ').trim();
         if (!text) { this._cmdSay('⚠️ /media-video-material：要給影片來源，例如 /media-video-material fap "課程" 的影片。'); return; }
         const labels = await this._videoReportLabels();
         const p = B.parseNatural(text, { labels: labels });
         if (p.errors.length) { this._cmdSay('⚠️ /media-video-material：' + p.errors[0]); return; }
         const got = await this._videoReportResolveInputs(p, labels.map((label) => ({ label: label })), labels);
         if (got.cancelled) { this._cmdSay('已取消 /media-video-material（沒有執行）。'); return; }
-        const r = await this._videoMaterialStart({ inputs: got.inputs, output: p.outputRef || '', chat: !!p.chat, prompt: text, labels: useLabels });
+        const r = await this._videoMaterialStart({ inputs: got.inputs, output: p.outputRef || '', chat: !!p.chat, prompt: text, labels: forceLabels, pixels: forcePixels });
         this._cmdSay(r.message);
     }
 
@@ -175776,7 +176137,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 看圖模型：沒有任何可讀圖的 LLM Model 就直接說明（離線看圖模型尚未接上這條流程）
         // 沒有線上看圖模型時不擋：看圖入口會改試離線看圖模型；離線模型沒下載或不能用，每頁的失敗原因會寫在結果裡（不貼截圖）
         const rows = typeof this._orderedVisionCandidateRows === 'function' ? this._orderedVisionCandidateRows() : [];
-        const noOnlineNote = rows.length ? '' : '（目前沒有線上看圖模型，會改試離線看圖模型；離線模型要先在 Configure →「離線模型管理」下載，沒下載的話每頁都會失敗並寫出原因。）';
+        // 標籤路線：預設有線上看圖模型就用（每格問模型「這格是哪一頁」，只在換頁處二分細問，不逐格問）；沒有線上模型或指定 --pixels 就走像素路線
+        // 只有「確定看得到圖」（abilityTags.vision === true）的線上 row 才算；未測過的內建 row 不算（實測：沒有金鑰也被當成看圖模型，標籤路線卡住）
+        const verifiedVision = rows.some((r) => r.abilityTags && r.abilityTags.vision === true);
+        const useLabelRoute = !opts.pixels && (!!opts.labels || verifiedVision);
+        const noOnlineNote = rows.length ? '' : '（目前沒有線上看圖模型，會改試離線看圖模型；離線模型要先在 Configure →「離線模型管理」下載。都讀不到時，每頁附去手後的頁面影像（不改字），分頁只依像素推斷，附錄會寫明。）';
+        const routeNote = useLabelRoute ? '分頁：標籤路線' : '分頁：像素路線（未經看圖確認）';
+        // 看圖模型是否可用：有已確認的線上 row，或有已下載的離線模型。都沒有就不送看圖請求（否則每頁都會跑離線模型、耗 CPU）
+        let offlineInstalled = false;
+        try { const om = await this._omUsage(); offlineInstalled = !!(om && om.byModel && Object.keys(om.byModel).length); } catch (_) { offlineInstalled = false; }
+        const visionReady = verifiedVision || offlineInstalled;
         let workRoot = 'opfs-work';
         if (this._videoReportDesktop()) {
             try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return { ok: false, message: '⚠️ 無法取得暫存資料夾：' + String((e && e.message) || e) }; }
@@ -175796,9 +176166,11 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (!todo.length) return { ok: true, started: false, message: '沒有要處理的影片（' + skipped + ' 支已完成跳過）。' };
         const where = [choice.chat ? '對話' : null, choice.out ? choice.out : null].filter(Boolean).join(' + ');
         const nt = this.notify, vmId = 'vm-' + Date.now();
-        if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name, label: q.name })), message: skipped + ' 支已完成跳過' });
+        if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name.replace(/\.[^.]+$/, ''), label: q.name })), message: skipped + ' 支已完成跳過' });
         const self = this;
-        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: !!opts.labels });
+        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: useLabelRoute && visionReady });
+        runDeps.noVision = !visionReady;
+        runDeps.noVisionReason = '沒有可用的看圖模型（線上沒有已確認的看圖模型，離線看圖模型也沒有下載）';
         runDeps.videos = async () => {
             const out = [];
             for (const q of todo) {
@@ -175807,9 +176179,18 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             }
             return out;
         };
-        window.FaVideoMaterialRun.runBatch({ deliver: ['pdf', 'pptx', 'docx'] }, runDeps).then((r) => {
+        // 進度：通知卡片的總進度（第幾支）＋每支的子項（讀第幾頁）。事件來自 FaVideoMaterialRun.runBatch 的 onProgress
+        const onProgress = (ev) => {
+            if (!nt) return;
+            const key = String(ev.name || '');
+            if (ev.kind === 'frames') nt.update(vmId, { message: '第 ' + ev.video + '/' + ev.videos + ' 支：擷取影格 ' + ev.done + '/' + ev.total });
+            else if (ev.kind === 'labels') nt.update(vmId, { message: '第 ' + ev.video + '/' + ev.videos + ' 支：標頁（看圖問 ' + ev.done + ' 次）' });
+            else if (ev.kind === 'page') { nt.update(vmId, { progress: { current: ev.video - 1, total: ev.videos }, message: '第 ' + ev.video + '/' + ev.videos + ' 支：讀第 ' + ev.done + '/' + ev.total + ' 頁' }); nt.setItem(vmId, key, { status: 'running', detail: '讀第 ' + ev.done + '/' + ev.total + ' 頁' }); }
+            else if (ev.kind === 'video-failed') nt.setItem(vmId, key, { status: 'failed', detail: String(ev.error || '') });
+        };
+        window.FaVideoMaterialRun.runBatch({ deliver: ['pdf', 'pptx', 'docx'], onProgress: onProgress }, runDeps).then((r) => {
             (r.failed || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'failed', detail: x.error || '' }); });
-            (r.outputs || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'ok' }); });
+            (r.outputs || []).forEach((x) => { if (nt) nt.setItem(vmId, String(x.name).replace(/\.[^.]+$/, ''), { status: 'ok' }); });
             const counts = '成功 ' + (r.outputs || []).length + ' 份檔案、失敗 ' + (r.failed || []).length + ' 支（輸出到 ' + where + '）';
             if (nt) nt.finish(vmId, { message: counts }); else self._log('🎬 影片教材：' + counts);
             self._cmdSay('🎬 影片教材結果：' + counts + (r.failed && r.failed.length ? '\n' + r.failed.map((x) => '・' + x.name + '：' + x.error).join('\n') : ''));
@@ -175817,7 +176198,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const msg = String((e && e.message) || e);
             if (nt) nt.fail(vmId, '影片教材失敗：' + msg); self._cmdSay('🎬 影片教材失敗：' + msg);
         });
-        return { ok: true, started: true, message: '影片教材已在背景開始：' + todo.length + ' 支影片，輸出到 ' + where + '。進度在通知卡片。' + (skipped ? '（' + skipped + ' 支已完成跳過）' : '') + noOnlineNote };
+        return { ok: true, started: true, message: '影片教材已在背景開始：' + todo.length + ' 支影片，輸出到 ' + where + '。' + routeNote + '。進度在通知卡片。' + (skipped ? '（' + skipped + ' 支已完成跳過）' : '') + noOnlineNote };
     }
 
     // 依賴注入：影格、像素、分頁、挑格、看圖、重畫、寫出。每個 key 對應 FaVideoMaterialRun 的一段。
@@ -175864,6 +176245,33 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 g.putImageData(id, 0, 0);
                 const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
                 return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+            },
+            // 標籤路線的問點：像素換頁候選（只決定在哪幾格問，不決定分頁）
+            candidates: (frames) => window.FaVideoMaterialPages.candidateCuts(frames, {}),
+            // 插圖裁圖：從原影格（全解析度）把描述裡 image 元素的位置框裁下來。位置用影格上的紙四角對應（同分頁的拉正）
+            cropPicture: async (jpeg, box) => {
+                const bmp = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
+                const W = 180, H = Math.max(1, Math.round(180 * bmp.height / bmp.width));
+                const cv0 = document.createElement('canvas'); cv0.width = W; cv0.height = H;
+                const g0 = cv0.getContext('2d'); g0.drawImage(bmp, 0, 0, W, H);
+                const d0 = g0.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);
+                for (let i = 0; i < W * H; i++) gray[i] = (d0[i * 4] * 0.299 + d0[i * 4 + 1] * 0.587 + d0[i * 4 + 2] * 0.114) | 0;
+                const a = window.FaVideoMaterialPages.analyzeFrame(gray, W, H, {});
+                if (!a.ok) throw new Error('裁圖失敗：' + (a.reason || '找不到紙'));
+                const [TL, TR, BR, BL] = a.quad, sx = bmp.width / W, sy = bmp.height / H;
+                const at = (u, v) => [
+                    (TL.x * (1 - u) * (1 - v) + TR.x * u * (1 - v) + BR.x * u * v + BL.x * (1 - u) * v) * sx,
+                    (TL.y * (1 - u) * (1 - v) + TR.y * u * (1 - v) + BR.y * u * v + BL.y * (1 - u) * v) * sy
+                ];
+                const c4 = [at(box.x / 1000, box.y / 1000), at((box.x + box.w) / 1000, box.y / 1000), at((box.x + box.w) / 1000, (box.y + box.h) / 1000), at(box.x / 1000, (box.y + box.h) / 1000)];
+                const x0 = Math.max(0, Math.floor(Math.min(...c4.map((p) => p[0])))), y0 = Math.max(0, Math.floor(Math.min(...c4.map((p) => p[1]))));
+                const x1 = Math.min(bmp.width, Math.ceil(Math.max(...c4.map((p) => p[0])))), y1 = Math.min(bmp.height, Math.ceil(Math.max(...c4.map((p) => p[1]))));
+                if (x1 - x0 < 4 || y1 - y0 < 4) throw new Error('裁圖框太小或在畫面外');
+                const cv = document.createElement('canvas'); cv.width = x1 - x0; cv.height = y1 - y0;
+                cv.getContext('2d').drawImage(bmp, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+                const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+                if (!blob) throw new Error('裁圖失敗：無法編碼 PNG');
+                return new Uint8Array(await blob.arrayBuffer());
             },
             // 挑格：目前取段中間一格（item 5 換成多格中位數去手）
             pickFrame: (frames, seg) => frames[Math.floor((seg.startIdx + seg.endIdx) / 2)],
