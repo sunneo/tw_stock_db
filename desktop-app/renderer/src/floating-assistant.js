@@ -116812,14 +116812,34 @@ const OFFLINE_RESTART_HINT = '請完全關閉桌面版再重新開啟（更新�
   // fap:名稱 的名稱邊界（純函式）：引號內的名稱照抓；有已知存取點清單（opts.labels）就取「最長的已知名稱」當前綴；
   // 沒有清單就取到空白、全形標點、或中文助詞（的、把、從、到、是…）為止。回傳 {name, len}（len 含引號）。
   var FAP_BARE_RE = new RegExp('^[^\\s的把將從到是在和與及請幫要用轉並或，。、；：！？,;!?（）()「」“”"\'‘’]+');
+  // 名稱後面緊接「/路徑」時，路徑一起取（到空白或全形標點為止；遇到影片副檔名就在副檔名後截斷，
+  // 讓「fap:cvc/a.mp4轉逐字稿」只取到 a.mp4）。沒有副檔名、路徑後面直接接中文時，中文會一起被當成路徑（無法分辨）。
+  var PATH_TAIL_RE = /^\/[^\s。，；、,;!?！？（）()「」“”"'‘’\n\r]*/;
+  var VIDEO_EXT_RE = /\.(mp4|mkv|mov|webm|avi)(?![A-Za-z0-9])/i;
+  function takePathTail(str) {
+    var m = PATH_TAIL_RE.exec(str);
+    if (!m || m[0] === '/') return '';
+    var t = m[0], e = VIDEO_EXT_RE.exec(t);
+    if (e) t = t.slice(0, e.index + e[0].length);
+    return t;
+  }
   function takeFapToken(str, labels) {
     var q = /^(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|‘([^’]+)’|'([^']+)'|『([^』]+)』)/.exec(str);
-    if (q) return { name: q[1] || q[2] || q[3] || q[4] || q[5] || q[6], len: q[0].length };
+    if (q) {
+      var qn = q[1] || q[2] || q[3] || q[4] || q[5] || q[6], qt = takePathTail(str.slice(q[0].length));
+      return { name: qn + qt, len: q[0].length + qt.length };
+    }
     var known = (labels || []).filter(function (l) { return l && str.indexOf(l) === 0; })
       .sort(function (a, b) { return b.length - a.length; });
-    if (known.length) return { name: known[0], len: known[0].length };
+    if (known.length) {
+      var kt = takePathTail(str.slice(known[0].length));
+      return { name: known[0] + kt, len: known[0].length + kt.length };
+    }
     var b = FAP_BARE_RE.exec(str);
-    return b ? { name: b[0], len: b[0].length } : { name: '', len: 0 };
+    if (!b) return { name: '', len: 0 };
+    var bn = b[0], e2 = VIDEO_EXT_RE.exec(bn);
+    if (e2) bn = bn.slice(0, e2.index + e2[0].length);
+    return { name: bn, len: bn.length };
   }
   // 掃過所有 fap:…，把每個名稱交給 onRef，回傳去掉它們之後的字串
   function scanFapRefs(s, labels, onRef) {
