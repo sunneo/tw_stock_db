@@ -8,9 +8,11 @@
 
 const REG_NAMES = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const hex = (v) => '0x' + (v >>> 0).toString(16);
+// 控制轉移的 op 名（與 x86_subset.js 解碼器一致）：直接／間接呼叫 call、calli；跳躍 jcc（含 jmp）、jmpi；返回 ret；中斷 int。
+const CTL_OPS = new Set(['call', 'calli', 'jcc', 'jmpi', 'ret', 'int']);
 
 class GuestDebugger {
-  constructor(cpu, { halt, traceLimit = 4096 } = {}) {
+  constructor(cpu, { halt, traceLimit = 4096, ctlLimit = 200, ctlStop = false, ctlModules = false } = {}) {
     this.cpu = cpu;
     this.halt = halt >>> 0;
     this.bps = new Map();          // eip → { hits }
@@ -18,9 +20,47 @@ class GuestDebugger {
     this.events = [];              // 寫入事件（watch 觸發）：{ step, eip, addr, label, old, new }
     this.trace = [];               // 最近的指令軌跡（環狀，長度 traceLimit）：{ step, eip, op, eax, esp }
     this.traceLimit = traceLimit;
+    // 控制轉移環形緩衝（只記 call／ret／jmp／jcc，含間接轉移）：{ step, from, to, op, esp, eax }，固定保留最後 ctlLimit 筆
+    this.ctl = [];
+    this.ctlLimit = ctlLimit;
+    this.ctlStop = ctlStop;        // true：轉移目標是全零位元組時停下（reason 'ctl'）；ctlModules 再加上「不在已載入模組內」
+    this.ctlModules = ctlModules;
+    this.ctlHit = null;            // 觸發時 { why: 'zero'|'unloaded', to, step }
+    this.modRanges = null;         // 已載入模組區間快取（每隔一段步數刷新）
+    this.modRangesAt = -1e9;
     this.steps = 0;
     this.eip = 0;
     this.resumeOnce = false;       // 續跑時先跨過目前位址的斷點
+  }
+
+  // 控制轉移的停止檢查：目標全零，或（模組表可讀時）不在任何已載入模組內。回傳原因字串或 null。
+  ctlZoneCheck(to) {
+    const t = to >>> 0;
+    if (t + 4 <= this.cpu.cacheBase && t >= 4096) {
+      const b = this.readMem(t, 4);
+      if (b[0] === 0 && b[1] === 0 && b[2] === 0 && b[3] === 0) return 'zero';
+    }
+    const inside = () => this.modRanges.some(([lo, hi]) => t >= lo && t < hi);
+    const refresh = () => {
+      this.modRangesAt = this.steps;
+      const mods = this.modules();
+      this.modRanges = mods.length ? mods.map((m) => [m.base >>> 0, (m.base + m.size) >>> 0]) : null;
+    };
+    // 快取過期或目標不在快取內時都重讀模組表（模組可能在快取之後才載入，不能直接判定未載入）
+    if (!this.ctlModules) return null;
+    if (!this.modRanges || this.steps - this.modRangesAt > 20000) refresh();
+    // 「未載入」判定需要完整的模組表；此路徑下 PEB_LDR 目前只列出 probe_ws.exe（ntdll 等不在表內），
+    // 因此預設關閉，要用時設 ctlModules = true（DBG_CTL=2）。
+    if (this.ctlModules && this.modRanges && !inside()) { refresh(); if (this.modRanges && !inside()) return 'unloaded'; }
+    return null;
+  }
+
+  // 印出控制轉移環形緩衝（最舊到最新）；ctlHit 有值時附上觸發原因。
+  dumpCtl() {
+    const lines = [];
+    if (this.ctlHit) lines.push('CTL 觸發：' + this.ctlHit.why + '，目標 ' + hex(this.ctlHit.to) + '，step ' + this.ctlHit.step);
+    for (const c of this.ctl) lines.push('  CTL #' + c.step + ' ' + hex(c.from) + ' ' + c.op + ' → ' + hex(c.to) + ' esp=' + hex(c.esp) + ' eax=' + hex(c.eax));
+    return lines.join('\n');
   }
 
   // ---- 斷點與 watch ----
@@ -151,6 +191,19 @@ class GuestDebugger {
     this.steps++;
     this.trace.push({ step: this.steps, eip: at, op: ins ? ins.op : '?', eax: S[0] >>> 0, esp: S[4] >>> 0 });
     if (this.trace.length > this.traceLimit) this.trace.splice(0, this.trace.length - this.traceLimit);
+    // 控制轉移環形緩衝：只記 call／ret／jmp／jcc（間接轉移的 op 同樣是 call／jmp）
+    if (ins && CTL_OPS.has(ins.op)) {
+      this.ctl.push({ step: this.steps, from: at, to: next, op: ins.op, esp: S[4] >>> 0, eax: S[0] >>> 0 });
+      if (this.ctl.length > this.ctlLimit) this.ctl.splice(0, this.ctl.length - this.ctlLimit);
+      if (this.ctlStop && next !== this.halt) {
+        const why = this.ctlZoneCheck(next);
+        if (why) {
+          this.ctlHit = { why, to: next, step: this.steps };
+          this.eip = next;
+          return { eip: next, reason: 'ctl', why };
+        }
+      }
+    }
     // 寫入偵測：比對 watch 範圍在本指令前後的內容
     for (const w of this.watches) {
       const now = this.readMem(w.addr, w.len);
@@ -190,6 +243,7 @@ class GuestDebugger {
       const r = this.stepOne();
       if (r.reason === 'halt') return { reason: 'halt', eip: r.eip };
       if (r.reason === 'fault') return { reason: 'fault', eip: r.eip, error: r.error };
+      if (r.reason === 'ctl') return { reason: 'ctl', eip: r.eip, why: r.why };
     }
   }
 

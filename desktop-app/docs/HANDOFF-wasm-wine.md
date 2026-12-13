@@ -364,6 +364,31 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - `hello.exe`（WSL `/home/user/hello.exe`，sha256 `8d82bc4d…d476`，474759 bytes）：wasm 輸出 `hello from wine32\r\n`，**exit 7**；原生（`WINEPREFIX=/home/user/.m0prefix WINEARCH=win32 /home/user/wine-install/bin/wine`）輸出相同、**exit 0**。結束碼不一致，§2.1 的 7／0 疑問仍在，未處理。
 - `wsrv_hello.js` 仍沿用 §3 既有失敗。
 
+### 2.14 2026-12-13 worker：控制轉移環形緩衝（除錯器擴充）＋找到字型崩潰的第一個壞轉移
+
+**除錯器用法（guest_debug.js，環境變數在 m0_run.js）**
+- `DBG_CTL_N=200`（預設）：控制轉移環形緩衝長度，只記 `call`、`calli`（間接呼叫）、`jcc`（含 jmp）、`jmpi`（間接跳躍）、`ret`、`int`，每筆 `{step, from, to, op, esp, eax}`。故障時（fault）自動印出整個環。
+- `DBG_CTL=1`：停止條件 1：轉移目標的前 4 位元組全零（且 ≥ 4096）→ reason `ctl`，印環。
+- `DBG_CTL=2`：另加停止條件 2：目標不在已載入模組內。**預設關閉**：此路徑 PEB_LDR 只列出 probe_ws.exe（ntdll、gdi32 等不在表內），判定不可靠，已修成需明確開啟。
+- 用法範例：`DBG=1 DBG_CTL=1 M1_INIT=1 M1_EXE=<probe_ws.exe> WINE_FONTS=1 node m0_run.js`。成本低（一次執行、一次印出），取代逐指令長追蹤。
+
+**找到的第一個壞轉移（`run26`，step 1779399）**
+- `CTL #1779399 0x7b5766d7 calli → 0x0 esp=0x27c314 eax=0x27fd44`：**間接呼叫到 0**。
+- 位址 0x7b5766d7 在 **gdi32.dll**（base 0x7b530000，+0x466d7）；位元組 `8b 45 14`（mov eax,[ebp+0x14]）→ `ff 50 04`（call [eax+4]）。呼叫時 eax＝物件 0x27fd44，其 +4 欄位（0x27fd48）＝0。
+- 之後 call 0 的 eip＝0，解碼器對零位元組直線前進，最後在 0x7bc6e 的 jcc 跳到 0x7bc70（全零）才被停止條件抓到；§2.13 所謂「資料區」就是這段零。
+
+**為何物件 0x27fd44 的 +4 是 0（未查明，下一步）**
+- `DBG_WATCH=27fd44:10:obj` 看到的寫入者多為 0x7bd.. 一帶的程式（ntdll 風格的堆積寫入），內容像被**別的堆區塊覆寫**（指標與計數字交錯），不像 gdi32 自己初始化的函式表。
+- 推論（未證實）：0x27fd44 是 gdi32 持有的物件，其函式表應在字型載入時填入，但該區塊被堆管理（或更早的錯誤寫入）重用或覆寫，導致 +4 被清成 0。
+
+**重要的忠實度問題（未修，須另 commit）**
+- 客體在 **eip=0** 執行是被允許的（`decodeAt` 只檢查 `eip + 16 > cacheBase`，沒有檢查 eip < 4096）。原生 Wine 在這裡會 SIGSEGV。因此目前的行為比原生寬鬆，會把錯誤延後成「跑進零區」。應在 `decodeAt`（x86_subset.js）對 eip < 4096 丟 SIGSEGV（SEGV_MAPERR，addr=eip），與原生一致；改完需重跑回歸。
+
+**下一步（依序）**
+1. 查 0x27fd44 這塊物件是誰配置的（對 `RtlAllocateHeap`／`HeapAlloc` 的呼叫、回傳值 0x27fd44 的那次呼叫者；用 `DBG_TRACE=ntdll.dll!RtlAllocateHeap:...` 或 `DBG_WATCH` 從配置時就開始看）。若是堆重用：比對 HeapFree 與二次配置的時序。
+2. 修 eip < 4096 的 SEGV（忠實度），重跑回歸，然後才算這條路徑的錯誤「在原生也會崩」。
+3. 再回頭看 gdi32 的函式表是否應在字型路徑中由 FreeType 對應的 win32u 回呼填入。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

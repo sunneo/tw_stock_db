@@ -467,7 +467,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const runDebug = (entryAddr) => {
     const { GuestDebugger } = require('./guest_debug.js');
     const hx = (v) => '0x' + (v >>> 0).toString(16);
-    const dbg = new GuestDebugger(cpu, { halt: X.HALT, traceLimit: +(process.env.DBG_TRACE_N || 4096) });   // DBG_TRACE_N：環狀軌跡長度（故障時 dump 印出末 40 條；要看更早的流程就加大）
+    const dbg = new GuestDebugger(cpu, { halt: X.HALT, traceLimit: +(process.env.DBG_TRACE_N || 4096), ctlLimit: +(process.env.DBG_CTL_N || 200), ctlStop: !!process.env.DBG_CTL, ctlModules: process.env.DBG_CTL === '2' });   // DBG_TRACE_N：環狀軌跡長度（故障時 dump 印出末 40 條；要看更早的流程就加大）；DBG_CTL=1：控制轉移目標全零或未載入時停下；DBG_CTL_N：控制轉移環長度（預設 200）
     // 修補 API（DBG_SCRIPT 的 onBreak(dbg, info) 內可用；見 renderer/src/winewasm/wine-native/guest_debug.js 檔頭）：
     //   dbg.ctx.unix          UnixHost（M1_INIT 才有，否則 null）
     //   dbg.ctx.trace         TraceSink（TRACE_OUT 才有，否則 null）
@@ -505,6 +505,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         Buffer.from(ev.old).toString('hex') + ' new=' + Buffer.from(ev.new).toString('hex'));
     }
     console.log('DBG end reason=' + r.reason + ' eip=' + hx(r.eip) + ' steps=' + dbg.steps);
+    // 控制轉移環形緩衝：觸發停止條件（DBG_CTL）或故障時印出（最舊到最新，最後一筆即進入壞區的那次轉移）
+    if (r.reason === 'ctl' || r.reason === 'fault') console.log(dbg.dumpCtl());
+    if (r.reason === 'ctl') {
+      console.log(dbg.dump(20));
+      for (const m of dbg.modules()) console.log('CTL 模組 ' + m.name + ' ' + hx(m.base) + '..' + hx(m.base + m.size));   // 觸發時的已載入模組表（判斷目標是否真的在外面）
+      return;
+    }
     if (r.reason === 'fault') { console.log(dbg.dump(40)); throw r.error; }   // 故障時印出最後 40 條指令（差分除錯器的指令軌跡）
     if (r.reason === 'break' || r.reason === 'steps') throw new Error('DBG 停在 ' + hx(r.eip) + '（未續跑）');
   };
