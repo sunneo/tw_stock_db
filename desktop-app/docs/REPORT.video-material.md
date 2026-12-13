@@ -91,6 +91,15 @@ WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格�
 - 待使用者實測：真模型品質（看圖模型的頁面描述與標籤是否正確）。
 - 使用者實測步驟：1）在桌面版設定好看圖模型（線上金鑰或離線模型）。2）把影片放進一個已加入的資料夾。3）在對話框輸入 `/media-video-material --labels fap:<資料夾名>/CVC.mp4 --out fap:<資料夾名>/out`。4）完成後打開 `out` 裡的 pdf、pptx、docx，逐頁對照影片，數頁數與中文字是否正確。5）若頁數不對，回報頁數與影片檔名。
 
+## 第三輪：真桌面版兩次執行結果（都失敗，沒有產出檔案）
+
+- 第一次（run1，17:42）：`fap:roots:addByPath` 失敗，輸出資料夾 `E:/Temp/video-material/e2e` 尚未建立。已建立資料夾。
+- 第二次（run2，17:49，最後一次）：應用程式啟動、功能模組與 `--labels` 旗標都載入（`loaded` 全部 true），但指令的輸入參照被解析成 `fap:cvc`（沒有檔名），錯誤為「這個操作需要指定檔案路徑」。結果：沒有呼叫看圖、沒有產出 pdf／pptx／docx。
+- 可能原因（未用執行確認）：`_videoReportResolveInputs`（`renderer/src/floating-assistant.js` 約第 174279 行）在 `inputRefs` 為空、只有 `accessName` 時，回傳 `'fap:' + p.accessName`，會丟掉路徑。`--labels fap:cvc/CVC.mp4` 可能走了這條路。
+- 評估的 `finished` 為 false，是因為評估檔只在 runBatch 完成時才設為完成，這次從未到達，等了約 25 分鐘後才逾時。
+- 因此：沒有取得頁數、中文字與版面的真機結果；pdf、pptx、docx 的版面檢查未做。
+- 量測鎖已由執行器自己釋放（owner.txt 與鎖目錄都已刪除）。
+
 ## 清理紀錄
 
 - 沒有刪除任何已提交的檔案。草稿與中間檔仍在 `E:/Temp/claude/s/162946506035/scratchpad/`（含 `cvc_g180.raw`、`seg_pages_real.js`、`dbg*.js`）。
