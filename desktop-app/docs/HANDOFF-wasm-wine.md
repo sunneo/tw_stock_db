@@ -487,3 +487,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 本次 commit 只包含：本文件與 PLAN 的更新（若有）。已驗證的代碼已在 `dbab10c92`。
 - 本次未修改 `wsrv_host.js`、`m0_run.js` 等代碼。
 - 停止所有工作；不啟動背景探針。
+
+### leader 補記（2026-12-13）：覆蓋層前綴登錄檔的基準與還原
+
+- `%TEMP%\wineprefix` 的三個 `.reg` 曾被 wineserver 改寫。基準來源＝WSL `/home/user/.m0prefix`（system.reg 1750829、user.reg 22710、userdef.reg 4026 bytes）。
+- 還原（PowerShell）：`wsl -e bash -c "cp /home/user/.m0prefix/{system,user,userdef}.reg /mnt/c/Users/hungfu.lee/AppData/Local/Temp/wineprefix/"`。髒版備份在 `%TEMP%\wineprefix.dirty-20261213`。
+- 還原後已實測：`m0_run.js --native` 與 `M1_INIT=1 m0_run.js --native` 皆 native compare ok，跑完 `.reg` 大小不變。
+- 規則：會啟動 wineserver 寫檔的工具（如 `make_boot_volatile.js`）先把前綴複製到拋棄式目錄再跑，不可指向覆蓋層來源。
+- FreeType 原始碼：`ai-temp\wine-src\freetype-dl\freetype-2.13.3.tar.xz`（使用者 2026-12-13 同意下載；sha256 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289），已解壓到 `ai-temp\wine-src\freetype-src\`。
