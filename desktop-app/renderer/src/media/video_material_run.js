@@ -38,6 +38,7 @@
     '  {"type":"circle","src":"seen","cx","cy","r":半徑(0-1000),"fill","stroke"}',
     '  {"type":"line","src":"seen","x1","y1","x2","y2","stroke"}',
     '  {"type":"arrow","src":"seen","x1","y1","x2","y2","stroke"}',
+    '  {"type":"image","src":"seen","x","y","w","h"}   ← 插圖（圖片、照片、圖示）的位置框：不要自己畫，只給框的位置，程式會從頁面裁下原圖',
     'src 只能是 "seen"（畫面看得到）或 "inferred"（推斷；推斷的元素必須附 "note" 寫出依據，例如「被手擋住，依前後規律推」）。',
     '被手或字幕遮住的內容不要猜：能推斷就標 inferred 並寫依據；推不出來就不要畫。字幕（畫面下方的說明字）不要抄進頁面。'
   ].join('\n');
@@ -104,10 +105,12 @@
 
   // ── 頁面描述 → 向量頁（docgen_vector 的元素格式）──
   // 描述的 box／r 以 pt 表示，向量頁的 rect／r 以 0–1000 表示，這裡換算。
-  function descToVectorPage(desc) {
+  // crops：{ 元素序號(0 起) → PNG/JPEG 位元組 }（插圖裁下的原圖）；沒有的插圖不畫，改在附錄寫明。
+  function descToVectorPage(desc, crops) {
     var ptToUnit = function (pt) { return (pt * 1000) / CONTENT_W_PT; };
     var els = [];
-    (desc.elements || []).forEach(function (el) {
+    (desc.elements || []).forEach(function (el, ei) {
+      if (el.type === 'image') { if (crops && crops[ei]) els.push({ type: 'image', x: el.x, y: el.y, w: el.w, h: el.h, data: crops[ei] }); return; }
       if (el.type === 'text') els.push({ type: 'text', x: el.x, y: el.y, text: el.text, size: el.size, bold: el.bold, color: el.color, align: el.align });
       else if (el.type === 'box') els.push({ type: 'rect', x: el.x, y: el.y, w: el.w, h: el.h, r: el.r ? ptToUnit(el.r) : 0, fill: el.fill, stroke: el.stroke, lw: el.lw });
       else if (el.type === 'circle') els.push({ type: 'circle', cx: el.cx, cy: el.cy, r: el.r, fill: el.fill, stroke: el.stroke, lw: el.lw });
@@ -118,24 +121,125 @@
   }
 
   // 附錄：原始影格（每頁一張，4 欄；影格 9:16，換算成 0–1000 單位）
-  function appendixPage(model) {
-    var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數', size: 16, bold: true }];
+  // 附錄：原始影格（每頁最多 8 張＝2 列×4 欄；影格 9:16，換算成 0–1000 單位）。超過 8 張就另起一頁，
+  // 否則第三列的說明字會超出 0–1000（實測：11 段時整份被拒絕）。
+  function appendixPages(model) {
     var wUnit = 200, hUnit = Math.round(200 * (960 / 540) * CONTENT_W_PT / CONTENT_H_PT); // 影格寬高比換成版面單位
-    var pages = (model.pages || []).filter(function (p) { return p.frameJpeg; });
-    pages.forEach(function (p, i) {
-      var col = i % 4, row = Math.floor(i / 4);
-      var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
-      els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
-      els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+    var frames = (model.pages || []).filter(function (p) { return p.frameJpeg; });
+    var out = [];
+    for (var s0 = 0; s0 < frames.length; s0 += 8) {
+      var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數' + (s0 ? '（續）' : ''), size: 16, bold: true }];
+      frames.slice(s0, s0 + 8).forEach(function (p, i) {
+        var col = i % 4, row = Math.floor(i / 4);
+        var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
+        els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
+        els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+      });
+      out.push({ elements: els });
+    }
+    return out;
+  }
+
+  // 推斷內容清單：每一列＝頁碼、內容、依據（推斷的元素、自我比對補上的項目、讀不成的段落）。沒有就寫明沒有。
+  function inferredRows(model) {
+    var rows = [];
+    if (model.segMode === 'pixels') {
+      // 沒有看圖模型：分頁邊界是像素推斷，沒有經過看圖確認，要列出來
+      (model.pages || []).forEach(function (p) {
+        rows.push({ page: 'p' + p.index, what: '分頁邊界（約第 ' + p.start + '–' + p.end + ' 秒）', note: '沒有看圖模型，只依像素推斷，未經確認' });
+      });
+    }
+    (model.pages || []).forEach(function (p) {
+      ((p.desc && p.desc.elements) || []).forEach(function (el) {
+        if (el.src !== 'inferred') return;
+        var what = el.type === 'text' ? '文字「' + String(el.text || '') + '」' : '圖形（' + el.type + '）';
+        rows.push({ page: 'p' + p.index, what: what, note: String(el.note || '（未寫依據）') });
+      });
+      var ck = p.check || {};
+      (ck.before || []).forEach(function (m) {
+        rows.push({ page: 'p' + p.index, what: '自我比對補上：' + String(m), note: '重畫與原影格比對後，第二輪描述補上' });
+      });
+      (p.cropErrors || []).forEach(function (ce) {
+        rows.push({ page: 'p' + p.index, what: '插圖未裁下（第 ' + (ce.el + 1) + ' 個元素）', note: String(ce.error || '未知') });
+      });
     });
-    return { elements: els };
+    (model.failures || []).forEach(function (f) {
+      rows.push({ page: '第' + f.page + '段', what: '整段沒讀成（約第 ' + f.at + ' 秒）', note: (f.errors || []).join('；') || '看圖失敗' });
+    });
+    return rows;
+  }
+
+  // 附錄：推斷內容（每頁一列或數列；沒有推斷內容就寫明）
+  function inferredPages(model) {
+    var rows = inferredRows(model), out = [];
+    var head = '附錄：推斷內容（頁碼｜內容｜依據）';
+    if (!rows.length) return [{ elements: [{ type: 'text', x: 40, y: 50, text: head, size: 16, bold: true }, { type: 'text', x: 40, y: 110, text: '本次沒有推斷內容（所有元素都是畫面上看得到的）。', size: 10 }] }];
+    var PER = 34;
+    for (var s = 0; s < rows.length; s += PER) {
+      var els = [{ type: 'text', x: 40, y: 50, text: head + (s ? '（續）' : ''), size: 16, bold: true }];
+      rows.slice(s, s + PER).forEach(function (r, i) {
+        var line = r.page + '｜' + r.what + '｜依據：' + r.note;
+        if (line.length > 80) line = line.slice(0, 79) + '…';
+        els.push({ type: 'text', x: 40, y: 110 + i * 24, text: line, size: 9 });
+      });
+      out.push({ elements: els });
+    }
+    return out;
   }
 
   // 整份模型 → 向量規格（pages 加附錄頁）。pptx、pdf、docx 共用這一份。
+  // 讀不成的頁：去手後的頁面影像（不改字）＋說明；沒有影像就只有說明。
+  function unreadPage(p) {
+    var els = [];
+    if (p.pageImg) els.push({ type: 'image', x: 0, y: 0, w: 1000, h: 962, data: p.pageImg }); // 962：頁寬 1000 時，依 120×170 的拉正比例換成高
+    els.push({ type: 'text', x: 40, y: 985, text: '第 ' + p.index + ' 頁：未讀字（沒有看圖結果）。下圖是去手後的頁面影像，文字沒有改。', size: 9 });
+    return { elements: els };
+  }
+
   function toVectorSpec(model) {
-    var pages = (model.pages || []).map(function (p) { return descToVectorPage(p.desc); });
-    if ((model.pages || []).some(function (p) { return p.frameJpeg; })) pages.push(appendixPage(model));
+    var pages = (model.pages || []).map(function (p) { return p.desc ? descToVectorPage(p.desc, p.crops) : unreadPage(p); });
+    pages = pages.concat(inferredPages(model));
+    pages = pages.concat(appendixPages(model));
     return { vector: true, title: String(model.title || 'material'), pages: pages };
+  }
+
+  // 標籤路線的問點（不逐格問）：每 labelGrid 格一個 ∪ 最後一格 ∪ 像素換頁候選（deps.candidates，與前後各一格）。
+  // 相鄰兩問點標籤不同，就二分找換頁格（每次多問一格，約 log2(間距) 次）；看不清（null）就停止細分。沒問的格標 null（分段時略過）。
+  async function labelFrames(frames, deps, o) {
+    var n = frames.length, G = Math.max(1, Number(o.labelGrid) || 4), known = {}, calls = 0;
+    var labelErrs = [];
+    var ask = async function (q) {
+      if (!(q in known)) {
+        // 單格失敗不中斷整支影片：記成看不清（null），原因寫進結果
+        try { known[q] = await deps.pageLabel(frames[q].jpeg, frames[q].t, q); }
+        catch (e) { known[q] = null; labelErrs.push(msgOf(e)); }
+        calls++;
+        if (typeof o.onProgress === 'function') o.onProgress({ kind: 'labels', done: calls, total: n, phase: '標頁' });
+      }
+      return known[q];
+    };
+    var pts = {};
+    for (var g = 0; g < n; g += G) pts[g] = 1;
+    if (n) pts[n - 1] = 1;
+    if (typeof deps.candidates === 'function') {
+      var cs = (await deps.candidates(frames)) || [];
+      cs.forEach(function (c) { [c - 1, c, c + 1].forEach(function (x) { if (x >= 0 && x < n) pts[x] = 1; }); });
+    }
+    var list = Object.keys(pts).map(Number).sort(function (a, b) { return a - b; });
+    for (var i = 0; i < list.length; i++) await ask(list[i]);
+    for (var j = 0; j + 1 < list.length; j++) {
+      var a = list[j], b = list[j + 1];
+      if (known[a] == null || known[b] == null || known[a] === known[b]) continue;
+      while (b - a > 1) {
+        var m = Math.floor((a + b) / 2), lm = await ask(m);
+        if (lm == null) break;
+        if (lm === known[a]) a = m; else b = m;
+      }
+    }
+    if (typeof o.onAsks === 'function') o.onAsks(calls, n, labelErrs.slice(0, 3));
+    var out = [];
+    for (var q2 = 0; q2 < n; q2++) out.push({ idx: q2, label: known[q2] == null ? null : known[q2] });
+    return out;
   }
 
   // 一支影片的流程。回傳 { pages: [{index, start, end, frameSec, frameJpeg, desc, check}], failures: [...] }
@@ -153,16 +257,13 @@
       if (!jpeg || !jpeg.length) throw new Error('第 ' + times[i] + ' 秒影格擷取失敗');
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
+      if (o.onProgress && (i % 10 === 9 || i === times.length - 1)) o.onProgress({ kind: 'frames', done: i + 1, total: times.length });
     }
     // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
     var segs;
     if (typeof deps.pageLabel === 'function') {
       need(deps.segmentByLabels, 'segmentByLabels');
-      var labels = [];
-      for (var q = 0; q < frames.length; q++) {
-        var lb = await deps.pageLabel(frames[q].jpeg, frames[q].t, q);
-        labels.push({ idx: q, label: lb });
-      }
+      var labels = await labelFrames(frames, deps, o);
       segs = deps.segmentByLabels(labels);
       if (o.onLabels) o.onLabels(labels);
     } else {
@@ -172,16 +273,33 @@
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
+      if (o.onProgress) o.onProgress({ kind: 'page', done: k + 1, total: segs.length, phase: '讀頁' });
       // 看圖用的是「同頁多格拉正後的中位數」（手不會留在上面）；沒有就退回挑出的那一格
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
       var res;
-      try { res = await describePage(deps, img || pick.jpeg, k + 1); }
+      // 沒有可用的看圖模型（noVision）：不送任何看圖請求（實測會逐頁跑離線模型、耗 CPU 卻不會成功），直接附去手影像
+      try { res = deps.noVision ? { desc: null, errors: [deps.noVisionReason || '沒有可用的看圖模型'] } : await describePage(deps, img || pick.jpeg, k + 1); }
       catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
-      if (!res.desc) { failures.push({ page: k + 1, at: pick.t, errors: res.errors }); continue; }
-      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, frameJpeg: pick.jpeg, desc: res.desc, check: res.check, readFromMedian: !!img });
+      var start = frames[seg.startIdx].t, end = frames[seg.endIdx].t;
+      if (!res.desc) {
+        // 讀不成的頁不丟掉：附去手後的頁面影像（不改字），附錄寫明「未讀字」與原因
+        failures.push({ page: k + 1, at: pick.t, errors: res.errors });
+        pages.push({ index: k + 1, start: start, end: end, frameSec: pick.t, frameJpeg: pick.jpeg, pageImg: img, desc: null, unread: res.errors, check: null, crops: {}, cropErrors: [] });
+        continue;
+      }
+      // 插圖：從原影格裁下（deps.cropPicture 沒接就不裁，附錄寫明）
+      var crops = {}, cropErrors = [];
+      for (var ei = 0; ei < res.desc.elements.length; ei++) {
+        var el = res.desc.elements[ei];
+        if (el.type !== 'image') continue;
+        if (typeof deps.cropPicture !== 'function') { cropErrors.push({ el: ei, error: '沒有裁圖功能（cropPicture 未接上）' }); continue; }
+        try { crops[ei] = await deps.cropPicture(pick.jpeg, { x: el.x, y: el.y, w: el.w, h: el.h }, k + 1); }
+        catch (e2) { cropErrors.push({ el: ei, error: msgOf(e2) }); }
+      }
+      pages.push({ index: k + 1, start: start, end: end, frameSec: pick.t, frameJpeg: pick.jpeg, pageImg: img, desc: res.desc, check: res.check, readFromMedian: !!img, crops: crops, cropErrors: cropErrors });
     }
-    return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length };
+    return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length, segMode: typeof deps.pageLabel === 'function' ? 'labels' : 'pixels' };
   }
 
   // 批次：依序跑每支影片；每種格式經 deps.render 產出位元組，再交給 deps.writeOut 寫出（或交付對話）
@@ -192,9 +310,10 @@
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       try {
-        var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
-        var model = { title: base, pages: res.pages };
+        var prog = function (ev) { if (job && typeof job.onProgress === 'function') job.onProgress(Object.assign({ video: i + 1, videos: list.length, name: base }, ev)); };
+        var res = await analyzeVideo(item.video, deps, { name: base, stepSec: job && job.stepSec, onProgress: prog });
+        var model = { title: base, pages: res.pages, failures: res.failures, segMode: res.segMode };
         if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
         if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
         var vspec = toVectorSpec(model);
@@ -207,6 +326,7 @@
         }
       } catch (e) {
         failed.push({ name: item.name || ('video' + (i + 1)), error: msgOf(e) });
+        if (job && typeof job.onProgress === 'function') job.onProgress({ kind: 'video-failed', video: i + 1, videos: list.length, name: item.name || ('video' + (i + 1)), error: msgOf(e) });
       }
     }
     return { outputs: outs, failed: failed, total: list.length };
@@ -215,6 +335,7 @@
   return {
     sampleTimes: sampleTimes, buildPagePrompt: buildPagePrompt, parseJsonLoose: parseJsonLoose,
     describePage: describePage, selfCheck: selfCheck, descToVectorPage: descToVectorPage, toVectorSpec: toVectorSpec,
+    inferredRows: inferredRows,
     analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC, MAX_TRIES: MAX_TRIES
   };
 });

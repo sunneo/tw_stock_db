@@ -223,6 +223,21 @@
         }
       }
       else if (b.t === 'pb') body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+      else if (b.t === 'vraw') {
+        // 向量頁：已組好的 XML（錨定圖形）。影像位元組在這裡登記成媒體，再把 @@RIDn@@ 佔位換成真正的關係 id。
+        var xml = b.xml, rids = [];
+        (b.images || []).forEach(function (im, idx) {
+          var m = /^data:image\/(png|jpeg|jpg);base64,(.*)$/i.exec(String(im.data || ''));
+          if (!m) return;
+          var bin = typeof atob === 'function' ? atob(m[2]) : Buffer.from(m[2], 'base64').toString('binary');
+          var bytes = new Uint8Array(bin.length); for (var q = 0; q < bin.length; q++) bytes[q] = bin.charCodeAt(q);
+          var k2 = media.length + 1, rid2 = 'rIdImg' + k2;
+          media.push({ k: k2, rid: rid2, ext: /png/i.test(m[1]) ? 'png' : 'jpeg', bytes: bytes });
+          rids[idx] = rid2;
+        });
+        xml = xml.replace(/@@RID(\d+)@@/g, function (_, d) { return rids[Number(d)] || 'rIdMissing'; });
+        body.push(xml);
+      }
     });
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     var hstyle = function (id, name, sz, color) { return '<w:style w:type="paragraph" w:styleId="' + id + '"><w:name w:val="' + name + '"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="' + (parseInt(id.slice(-1), 10) - 1) + '"/></w:pPr><w:rPr><w:b/><w:color w:val="' + color + '"/><w:sz w:val="' + sz + '"/></w:rPr></w:style>'; };

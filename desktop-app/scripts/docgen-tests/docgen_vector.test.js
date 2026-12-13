@@ -100,20 +100,68 @@ tests.push(t('pptx：自訂 A4 直向版面，中文字用 eastAsia 字型，箭
     assert.equal(log.shapes.filter(function (s) { return s.k === 'rrect'; }).length, 1);
   });
 }));
-tests.push(t('docx：每頁用 rasterPage 的圖片，頁與頁之間分頁', function () {
+tests.push(t('docx（raster 模式）：每頁用 rasterPage 的圖片，頁與頁之間分頁', function () {
   var calls = 0;
-  var opts = { rasterPage: function () { calls++; return PNG1; }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } };
+  var opts = { docxMode: 'raster', rasterPage: function () { calls++; return PNG1; }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } };
   var two = { vector: true, title: 'two', pages: [spec.pages[0], spec.pages[0]] };
   return Office.render('docx', two, opts).then(function (bytes) {
     assert.equal(calls, 2);
     assert.ok(bytes.length > 100);
   });
 }));
-tests.push(t('docx：沒有 rasterPage 時明說，不假裝完成', function () {
-  return Office.render('docx', spec, {}).then(function () { throw new Error('應該要失敗'); }, function (e) {
+tests.push(t('docx（raster 模式）沒有 rasterPage 時明說，不假裝完成', function () {
+  return Office.render('docx', spec, { docxMode: 'raster' }).then(function () { throw new Error('應該要失敗'); }, function (e) {
     assert.ok(/rasterPage/.test(e.message));
   });
 }));
+tests.push(t('docx（預設）：文字是可編輯的文字方塊，圖形是錨定形狀，不是整頁圖片', function () {
+  var page = { vector: true, title: 'ed', pages: [{ elements: [
+    { type: 'text', x: 100, y: 100, text: '可以改的字', size: 20 },
+    { type: 'rect', x: 50, y: 50, w: 300, h: 100, r: 0, fill: [255, 214, 0] }
+  ] }] };
+  return Office.render('docx', page, {}).then(function (bytes) {
+    var s = Buffer.from(bytes).toString('utf8');
+    assert.ok(/<wps:txbx>[\s\S]*可以改的字/.test(s), '文字應在 wps:txbx 內');
+    assert.ok(/prst="rect"/.test(s), '方框應是 DrawingML 形狀');
+    assert.ok(!/word\/media\//.test(s), '沒有整頁影像');
+  });
+}));
+// docx 上下層：文字錨點的 relativeHeight 必須大於同頁所有形狀；否則 LibreOffice 會把文字畫在色塊下面（會被蓋住）
+function anchorsOf(s) {
+  var out = [], re = /<wp:anchor [^>]*relativeHeight="(\d+)"[\s\S]*?<\/wp:anchor>/g, m;
+  while ((m = re.exec(s))) out.push({ z: Number(m[1]), isText: /<wps:txbx>/.test(m[0]), xml: m[0] });
+  return out;
+}
+tests.push(t('docx：文字的上下層在同頁所有形狀之上（relativeHeight），文字沒有被色塊蓋住的風險', function () {
+  var page = { vector: true, title: 'z', pages: [{ elements: [
+    { type: 'rect', x: 50, y: 50, w: 300, h: 100, r: 0, fill: [255, 214, 0] },
+    { type: 'circle', cx: 200, cy: 300, r: 30, fill: [255, 255, 255], stroke: [0, 0, 0] },
+    { type: 'text', x: 200, y: 90, text: '在色塊上的字', size: 28, bold: true, align: 'center' },
+    { type: 'text', x: 200, y: 300, text: '圈內的字', size: 28, bold: true, align: 'center' }
+  ] }] };
+  return Office.render('docx', page, {}).then(function (bytes) {
+    var a = anchorsOf(Buffer.from(bytes).toString('utf8'));
+    var texts = a.filter(function (x) { return x.isText; }), shapes = a.filter(function (x) { return !x.isText; });
+    assert.equal(texts.length, 2, '應有 2 個文字方塊');
+    assert.ok(shapes.length >= 2, '應有形狀');
+    var maxShape = Math.max.apply(null, shapes.map(function (x) { return x.z; }));
+    texts.forEach(function (x) { assert.ok(x.z > maxShape, '文字 z=' + x.z + ' 不大於形狀 z=' + maxShape + '（會被蓋住）'); });
+    // 實測門檻：文字的 relativeHeight 要 ≥ 1000000。舊版文字 z 只是序號（約 3–300），LibreOffice 會把字畫在色塊下面。
+    texts.forEach(function (x) { assert.ok(x.z >= 1000000, '文字 z=' + x.z + ' 低於 1000000（LibreOffice 實測會被色塊蓋住）'); });
+  });
+}));
+tests.push(t('docx：文字方塊高度容得下正黑體行高（≥2.2 倍字級），並且 anchor=ctr 置中', function () {
+  var page = { vector: true, title: 'h', pages: [{ elements: [{ type: 'text', x: 100, y: 200, text: 'Words', size: 72, bold: true, align: 'center' }] }] };
+  return Office.render('docx', page, {}).then(function (bytes) {
+    var s = Buffer.from(bytes).toString('utf8');
+    var m = /<wp:extent cx="\d+" cy="(\d+)"\/>[\s\S]*?<wps:txbx>/.exec(s);
+    assert.ok(m, '找不到文字方塊的高度');
+    var hPt = Number(m[1]) / 12700;
+    assert.ok(hPt >= 72 * 2.2 - 0.5, '文字方塊高 ' + hPt.toFixed(1) + ' pt，小於 2.2 倍字級');
+    assert.ok(/<wps:bodyPr[^>]*anchor="ctr"/.test(s), '文字方塊應用 anchor=ctr');
+  });
+}));
+
 tests.push(t('輸出：不合格的向量頁面整份拒絕，列出錯誤', function () {
   var bad = { vector: true, pages: [{ elements: [{ type: 'text', x: 5, y: 5, text: '' }] }] };
   return Office.render('pdf', bad, { libs: { pdfmake: { createPdf: function () { return {}; } } } }).then(function () { throw new Error('應該要失敗'); }, function (e) {
