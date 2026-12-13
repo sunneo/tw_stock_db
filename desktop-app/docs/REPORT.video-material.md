@@ -242,3 +242,61 @@ WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格�
 ### 未做
 - docx 版面缺陷的修正（需要找出 LibreOffice 把文字放在方框下方的原因，並再次逐頁比對）。
 - 網頁版、PowerPoint 檢查（未安裝）、離線看圖模型（未下載）。
+
+## 第九輪：docx 版面修正（字在框內、置中、不被色塊蓋住）
+
+### 找出的原因（逐項實測，node 同一份 spec，LibreOffice 轉 pdf 後用 `pdf_position_check.py` 量）
+
+| 檢查項 | 結果 |
+|---|---|
+| 文字方塊內距 lIns／tIns／rIns／bIns | 已是 0，不是原因 |
+| 段落段前距／段後距、行距 | 已是 0、行高固定 240（單行），不是原因 |
+| 自動調整大小 | 已是 `noAutofit`，不是原因 |
+| `allowOverlap`、`behindDoc` | 已是 `allowOverlap=1`、`behindDoc=0`，不是原因 |
+| 垂直置中用 `anchor="ctr"` | 單獨改沒有效果（框比行矮，行會溢出，置中無空間）|
+| **文字方塊高度（1.3 倍字級）小於微軟正黑體的行高** | **主因之一**：行溢出框底，基線落在框下方（偏 9–20 pt，隨字級變大）|
+| **文字的 relativeHeight 只是序號（約 3–300）** | **主因之二**：文字被色塊蓋住。把文字改成 1000000+序號後全部在上面（實測有效）|
+
+原因的未解部分：文字的序號 z 本來就比同頁形狀的 z 大，照理應在上面，但 LibreOffice 仍把字畫在下面。我沒有查出它內部的排序規則，只確定「大數值」有效。Word 的行為未驗證（見下）。
+
+### 修正（`renderer/src/docgen/docgen_office.js`，文字與圖片錨點）
+- 文字方塊：框高 = max(原高, 2.2 倍字級)；框中心往上移 0.37 倍字級；`anchor="ctr"`。0.37 是實測擬合值（字級 22–90 pt 都對得上基線約定），不是字型規格。
+- 文字 `relativeHeight = 1000000+序號`；圖片 `relativeHeight = 2000000+序號`；形狀維持 `n+1`。
+
+### 量測結果（同一份 CVC spec，11 頁）
+- 位置檢查：478 個問題 → 12 個（文字執行段 185 個）。
+- 剩下 12 個，都是檢查程式的量寬誤差，不是版面錯誤，已看圖確認：
+  - 「CVC」「Words」（第 1、8 頁）中心偏 7.8 pt：檢查用 NotoSansTC 量拉丁字寬，文件實際用的拉丁字型寬度不同；圖上看是置中的。
+  - 附錄說明列的「·」與「第」（第 11 頁 8 處）：同樣是量寬誤差；圖上沒有重疊。
+
+### 驗收：逐頁看圖（`E:/Temp/video-material/dbgdocx/final1/pages/p1.png` 至 `p11.png`）
+- 第 1–8 頁：文字在框內、圈內置中，沒有被色塊蓋住。第 4 頁與 pptx 一致（b e t 等字在黃框與圈內）。
+- 第 4 頁的插圖（裁圖）蓋住 bet、jet 方框右側：假資料的插圖位置（x640 y220）放在假描述的方框上，是假資料的版面位置問題，不是程式。
+- 第 9–10 頁（附錄推斷清單）：完整可讀。第 11 頁（原始影格與秒數）：8 張影格、秒數與頁碼正確，影像位元組已還原。
+
+### 程式檢查（能抓出這種錯）
+- `scripts/docgen-tests/docgen_vector.test.js` 新增 2 項：
+  - 文字錨點的 relativeHeight 大於同頁所有形狀，且 ≥ 1000000。舊版的 z 序號會失敗（已驗證：暫時改回舊值，測試失敗）。
+  - 文字方塊高 ≥ 2.2 倍字級，且 `anchor="ctr"`。
+- `scripts/docgen-tests/docx_layout_dump.js`（新）：spec → docx 與 layout.json。之後以 `soffice` 轉 pdf，再跑 `pdf_position_check.py`（見下方指令）。
+
+### 其他檢查與結果
+- **Word：這台沒有安裝。** 找不到 `WINWORD.EXE`（兩個 Program Files 路徑都沒有），也沒有 Office 登錄。所以 docx 沒有在 Word 中開過。
+- pptx、pdf 沒有退步：同一份 spec 的 node 輸出，pdf 385067 位元組、pptx 676536 位元組，與修改前完全相同。這兩條路徑的程式碼沒有改。
+- 測試：docgen 47、docgen_office 29、docgen_office_images 21、docgen_office_slides 17、docgen_vector 16（含 2 項新測試）、video_material_run 22、video_material_pages 12、video_material_core 13 全部通過。
+- 嵌入：`renderer/src/floating-assistant.js` 的 DOCOFFICE 區塊已用 `embed_docgen_blocks.js` 同步（`--check` 一致）。**`renderer/floating-assistant.min.js` 等建置產物沒有重新建置**，桌面版要重新建置後才會帶上這次修正。
+
+### 事故（須說明）
+- 在驗證 z 順序測試時，我執行了 `git checkout -- renderer/src/docgen/docgen_office.js`，把這一輪尚未提交的 docgen_office.js 修改（字方塊與圖片錨點）全部丟掉了。已逐項重新套用（內容與上面一致），重新產生的 docx 與修正前的量測結果相同（12 個殘餘問題）。已提交的版本沒有受影響。
+
+### 指令（可重現）
+```
+node scripts/docgen-tests/docx_layout_dump.js <spec.json> <輸出資料夾>
+soffice --headless --convert-to pdf <輸出資料夾>/out.docx
+python -I scripts/docgen-tests/pdf_position_check.py <輸出資料夾>/out.pdf <輸出資料夾>/layout.json <字型.ttf> <粗體字型.ttf>
+```
+
+### 未做 / 未驗證
+- Word 中的版面（沒有安裝）。0.37 倍字級的偏移只對 LibreOffice 加上微軟正黑體量過，Word 可能不同。
+- 網頁版、PowerPoint、離線看圖模型（同前）。
+- 桌面版的 docx（需要重新建置；依指示不開桌面版）。

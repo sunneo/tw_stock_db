@@ -51634,8 +51634,15 @@ const holder = {};
       var sz = Math.max(2, Math.round(o.size * 2));
       var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
       var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
-      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
-      return shapeRun(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
+      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
+      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
+      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
+      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
+      // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
+      return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
     }
     if (o.k === 'rect') {
       var adj = o.r > 0 ? '<a:gd name="adj" fmla="val ' + Math.min(50000, Math.round(o.r / Math.max(1, Math.min(o.w, o.h)) * 100000)) + '"/>' : '';
@@ -51656,7 +51663,8 @@ const holder = {};
       var pic = '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + id + '" name="圖' + n + '"/><pic:cNvPicPr/></pic:nvPicPr>'
         + '<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="@@RID' + idx + '@@"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
         + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + emu(o.w) + '" cy="' + emu(o.h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>';
-      return anchorXml(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, 'http://schemas.openxmlformats.org/drawingml/2006/picture', pic, '圖' + n);
+      // 圖片放在最上層（z 2000000+）：插圖不會被後面的字或色塊蓋住
+      return anchorXml(id, { x: o.x, y: o.y, w: o.w, h: o.h }, 2000000 + n, 'http://schemas.openxmlformats.org/drawingml/2006/picture', pic, '圖' + n);
     }
     return '';
   }
