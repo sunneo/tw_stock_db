@@ -448,6 +448,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 1. 字型路徑的文字度量正確性：需要「帶 freetype 的原生 Wine」或已知的字型度量表，才能判定 height 17／avg 9 是否正確。在那之前寫「未量」。
 2. `WINE_FONTS=1` 下 g0 的文字輸出（`DrawText`）與視窗矩形，用同樣的差分方式（`TRACE_OUT`＋`tools/align.js`）查。
 3. 輸入、增量畫面、winsock（§2.10）。
+### 2.17 2026-12-13 worker：原生字型對照建置（進行中，交接）
+
+- 領導指示（cross-session）：不用 sudo、不下載；用 `ai-temp\wine-src\freetype-src\freetype-2.13.3` 在 WSL 編 i386 libfreetype；另開 build 目錄 configure i386 Wine 10.0；既有 `wine-install`／`build32`／`.m0prefix` 不動。
+- 已完成（WSL，全部在家目錄）：
+  - i386 libfreetype：`/home/user/ft32-src`（原始碼副本）→ `/home/user/ft32-prefix`（`libfreetype.so.6.20.2`）。configure／make／install 皆 0。
+  - Wine 10.0 i386 build 目錄：`/home/user/wine-ft-build/wine-10.0`（原始碼）與 `/home/user/wine-ft-build/obj`（建置）。configure 0，`config.h` 的 `HAVE_FREETYPE 1`，`--without-x`。
+  - `make -j8` 於背景執行，記錄在 WSL `/tmp/wine-ft-make.log`。
+- 未完成：make 結束後，用此原生 wine（`WINEPREFIX` 指向**新的**前綴，不用 `.m0prefix`）跑 `probe_font_enum.exe` 與字型檔同一批，比對 `families`、`textmetrics` 數值（與 wasm `WINE_FONTS=1` 的 49／ok 1／h17 avg9 ext1）。
+- 注意：此原生建置是否真的使用同一批字型檔（Liberation、DejaVu、Noto CJK 子集）尚未確認；對照前必須先確認字型來源相同。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
