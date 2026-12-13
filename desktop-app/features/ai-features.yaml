@@ -219,12 +219,14 @@ categories:
       - id: office-viewer
         name: 文件檢視器（pptx／docx 唯讀）
         summary: 唯讀檢視 pptx 與 docx：依頁面顯示版面（文字方塊位置與對齊、字型、圖片、形狀、表格、分頁），不修改檔案；pdf 沿用既有檢視器。可從檔案卡片或附件的「🔍 檢視」開，也可以用 /view-docx、/view-pptx 選檔開。程式介面 window.FaDocView 可把任一頁轉成 PNG，並回傳每段文字的座標。
-        how: { slash: ["/view-docx", "/view-pptx"] }
+        how: { slash: ["/view", "/view-docx", "/view-pptx"] }
         platforms: [web, desktop]
-        samples: ["/view-pptx", "/view-docx", "把這份 docx 用檢視器打開看版面"]
+        samples: ["/view deck.pptx", "/view-docx", "把這份 docx 用檢視器打開看版面", "/view notes.md"]
         updated: 2026-12-14
         history:
           - { date: 2026-12-14, note: "新增文件檢視器：pptx／docx 唯讀頁面檢視、/view-docx、/view-pptx、卡片與附件的檢視按鈕" }
+          - { date: 2026-12-14, note: "/view 依對象類型自動分派：docx／pptx 進文件檢視器、pdf 進 pdf 檢視器（同 /edit-file 的對象規則）" }
+          - { date: 2026-12-14, note: "/view 補齊類型：svg（既有 SVG 檢視器）、png／jpg／gif／webp／bmp（圖片燈箱）、md（渲染後唯讀）、txt 與常見程式碼檔（等寬唯讀）" }
       - id: file-access-points
         name: 授權資料夾存取（File Access Point）
         summary: 授權一個真實資料夾後，助理可以列出、讀取、搜尋、寫入修補其中的檔案。
