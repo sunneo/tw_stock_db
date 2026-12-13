@@ -118563,20 +118563,26 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
 });
 
 // video_material_run.js — 影片教材擷取的流程（依賴注入，無 DOM、無模型呼叫；測試用假的）。
-// 流程（每支影片）：探長度 → 每秒取一格影格 → 分頁 → 每頁挑最清楚的一格 → 看圖模型讀成頁面描述（欄位檢查、不合格重問）
-//                  → 向量重畫（經 FaDocOffice）→ 輸出 pptx／docx／pdf。
-// 每一段都從 deps 注入；缺哪個依賴就丟錯並寫出名字（不假裝完成）。
+// 流程（每支影片）：探長度 → 每秒取一格影格 → 分頁 → 每頁挑最清楚的一格 → 看圖模型讀成頁面描述（JSON，欄位檢查，不合格重問）
+//                  → 自我比對（重畫頁與原影格一起交給看圖模型，缺漏就補一次）→ 向量重畫（經 FaDocOffice）→ 附錄放原始影格。
+// deps 介面：probe(video)、captureFrame(video,t)、pixels(jpeg)、segmentFrames(frames)、pickFrame(frames,seg)、
+//            ask(imageDataUrls[], prompt)→文字（看圖，由呼叫端接 app 既有的看圖入口）、toDataUrl(bytes)、
+//            rasterPage(vectorPage, index)→PNG 位元組（選用；沒有就略過自我比對並註明）、
+//            render{pdf|pptx|docx}(model)→位元組、writeOut(base, fmt, bytes)。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_material_core.js'));
   else root.FaVideoMaterialRun = factory(root.FaVideoMaterial);
 })(typeof self !== 'undefined' ? self : this, function (C) {
   'use strict';
 
-  var STEP_SEC = 1; // 每秒一格（整支影片找頁用）
+  var STEP_SEC = 1;      // 每秒一格（整支影片找頁用）
+  var MAX_TRIES = 3;     // 同一頁的描述最多問幾次（欄位不合格就重問）
+  var CONTENT_W_PT = 595.28 - 72, CONTENT_H_PT = 841.89 - 72; // 與 docgen_vector 的內容區一致（A4、四邊 36 pt）
 
   function need(fn, name) {
     if (typeof fn !== 'function') throw new Error('影片教材缺少依賴：' + name + '（沒接上就不假裝完成）');
   }
+  function msgOf(e) { return String((e && e.message) || e); }
 
   // 取樣時間點：0, step, 2*step … 直到影片結束前一格
   function sampleTimes(durationSec, stepSec) {
@@ -118585,15 +118591,121 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     return out;
   }
 
-  // 一支影片的流程。回傳 { pages: [{index, start, end, desc, frameSec}], failures: [...] }
-  // deps: probe(video)→{durationSec}; captureFrame(video,t)→jpeg bytes; pixels(jpeg)→{w,h,gray}
-  //       segmentFrames(frames)→[{startIdx,endIdx}] （分頁；item 3 換成墨跡遮罩比對）
-  //       pickFrame(frames, seg)→frame（每頁最清楚的一格；item 5 換成多格中位數去手）
-  //       describePage(jpeg, pageIndex)→{desc, errors}（看圖模型＋欄位檢查＋重問；item 1）
-  //       render: {pdf|pptx|docx: (model)→bytes}（經 FaDocOffice；item 4）
+  // ── 看圖：提示詞與解析 ──
+  // 欄位規格（與 video_material_core.validatePageDesc 一致）。座標 0–1000，原點左上，相對於頁面內容區。
+  var SCHEMA_HELP = [
+    '只回一個 JSON 物件，不要任何說明文字、不要 Markdown 圍欄。格式：',
+    '{"title": "頁面標題或 null", "elements": [ … ]}',
+    '元素種類（每個都必須有 "type" 與 "src"）：',
+    '  {"type":"text","src":"seen","text":"字","x":0-1000,"y":0-1000（基線）,"size":字級pt,"bold":true|false,"color":[r,g,b],"align":"left|center|right"}',
+    '  {"type":"box","src":"seen","x","y","w","h","r":圓角(0-1000),"fill":[r,g,b],"stroke":[r,g,b]}',
+    '  {"type":"circle","src":"seen","cx","cy","r":半徑(0-1000),"fill","stroke"}',
+    '  {"type":"line","src":"seen","x1","y1","x2","y2","stroke"}',
+    '  {"type":"arrow","src":"seen","x1","y1","x2","y2","stroke"}',
+    'src 只能是 "seen"（畫面看得到）或 "inferred"（推斷；推斷的元素必須附 "note" 寫出依據，例如「被手擋住，依前後規律推」）。',
+    '被手或字幕遮住的內容不要猜：能推斷就標 inferred 並寫依據；推不出來就不要畫。字幕（畫面下方的說明字）不要抄進頁面。'
+  ].join('\n');
+
+  function buildPagePrompt(index, extra) {
+    var lines = ['這張圖是影片教材的第 ' + index + ' 頁（已挑出最清楚的一格）。請把頁面內容抄成結構化描述，用來重新畫成乾淨的 A4 教材。', SCHEMA_HELP];
+    if (extra && extra.length) lines.push('上一版漏掉或畫錯的地方（請補上或修正，仍只回 JSON）：\n- ' + extra.join('\n- '));
+    return lines.join('\n');
+  }
+
+  // 寬鬆解析：去掉圍欄，取第一個 { 到最後一個 } 之間的 JSON。解析不了回傳 null。
+  function parseJsonLoose(text) {
+    if (typeof text !== 'string') return null;
+    var s = text.replace(/```(?:json)?/gi, '').trim();
+    var a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a < 0 || b <= a) return null;
+    try { return JSON.parse(s.slice(a, b + 1)); } catch (_) { return null; }
+  }
+
+  // 一頁的描述：欄位不合格就把錯誤告訴模型重問，最多 MAX_TRIES 次。看圖模型本身失敗（沒設定、全部失敗）就直接丟出，不重試。
+  async function describeWithRetry(deps, jpeg, index, extra) {
+    var errs = [], last = null;
+    for (var n = 1; n <= MAX_TRIES; n++) {
+      var prompt = buildPagePrompt(index, errs.length ? errs : extra);
+      var text = await deps.ask([deps.toDataUrl(jpeg)], prompt);
+      var obj = parseJsonLoose(text);
+      if (!obj) { errs = ['回覆不是可解析的 JSON（只要 JSON 物件）']; last = text; continue; }
+      obj.index = index;
+      var v = C.validatePageDesc(obj);
+      if (!v.ok) { errs = v.errors.slice(0, 8); last = text; continue; }
+      return { desc: obj, tries: n, inferredCount: v.inferredCount, errors: [] };
+    }
+    return { desc: null, tries: MAX_TRIES, errors: errs, lastReply: last };
+  }
+
+  // 自我比對：重畫頁（轉成 PNG）與原影格一起交給看圖模型，列出缺漏。沒有 rasterPage 就不比對，並註明。
+  async function selfCheck(deps, jpeg, desc, index) {
+    if (typeof deps.rasterPage !== 'function') return { checked: false, ok: true, missing: [], reason: '沒有重畫影像（rasterPage），未做自我比對' };
+    var png = await deps.rasterPage(desc, index);
+    var prompt = '第一張是原始影格，第二張是我們依描述重畫的頁面。逐項比對：原圖有但重畫沒有的文字、方框、圓圈、連線、箭頭，或位置明顯不同的，列出來。' +
+      '只回一個 JSON 物件：{"ok": true 或 false, "missing": ["缺漏的項目…"]}，不要其他文字。';
+    var text = await deps.ask([deps.toDataUrl(jpeg), deps.toDataUrl(png)], prompt);
+    var obj = parseJsonLoose(text);
+    if (!obj) return { checked: true, ok: false, missing: ['自我比對的回覆無法解析'] };
+    var missing = Array.isArray(obj.missing) ? obj.missing.map(String) : [];
+    return { checked: true, ok: !!obj.ok && missing.length === 0, missing: missing };
+  }
+
+  // 一頁的完整流程：描述 →（有重畫影像時）自我比對 → 有缺漏就補一次描述
+  async function describePage(deps, jpeg, index) {
+    need(deps.ask, 'ask'); need(deps.toDataUrl, 'toDataUrl');
+    var first = await describeWithRetry(deps, jpeg, index, null);
+    if (!first.desc) return { desc: null, errors: first.errors, check: null };
+    var ck = await selfCheck(deps, jpeg, first.desc, index);
+    if (ck.checked && !ck.ok && ck.missing.length) {
+      var second = await describeWithRetry(deps, jpeg, index, ck.missing);
+      if (second.desc) {
+        var ck2 = await selfCheck(deps, jpeg, second.desc, index);
+        return { desc: second.desc, errors: [], check: { round: 2, before: ck.missing, after: ck2.missing, ok: ck2.ok, checked: ck2.checked, reason: ck2.reason || null } };
+      }
+    }
+    return { desc: first.desc, errors: [], check: { round: 1, before: ck.missing || [], after: ck.missing || [], ok: ck.ok, checked: ck.checked, reason: ck.reason || null } };
+  }
+
+  // ── 頁面描述 → 向量頁（docgen_vector 的元素格式）──
+  // 描述的 box／r 以 pt 表示，向量頁的 rect／r 以 0–1000 表示，這裡換算。
+  function descToVectorPage(desc) {
+    var ptToUnit = function (pt) { return (pt * 1000) / CONTENT_W_PT; };
+    var els = [];
+    (desc.elements || []).forEach(function (el) {
+      if (el.type === 'text') els.push({ type: 'text', x: el.x, y: el.y, text: el.text, size: el.size, bold: el.bold, color: el.color, align: el.align });
+      else if (el.type === 'box') els.push({ type: 'rect', x: el.x, y: el.y, w: el.w, h: el.h, r: el.r ? ptToUnit(el.r) : 0, fill: el.fill, stroke: el.stroke, lw: el.lw });
+      else if (el.type === 'circle') els.push({ type: 'circle', cx: el.cx, cy: el.cy, r: el.r, fill: el.fill, stroke: el.stroke, lw: el.lw });
+      else if (el.type === 'line') els.push({ type: 'line', x1: el.x1, y1: el.y1, x2: el.x2, y2: el.y2, stroke: el.stroke, lw: el.lw });
+      else if (el.type === 'arrow') els.push({ type: 'arrow', x1: el.x1, y1: el.y1, x2: el.x2, y2: el.y2, color: el.stroke || [0, 0, 0], lw: el.lw });
+    });
+    return { elements: els };
+  }
+
+  // 附錄：原始影格（每頁一張，4 欄；影格 9:16，換算成 0–1000 單位）
+  function appendixPage(model) {
+    var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數', size: 16, bold: true }];
+    var wUnit = 200, hUnit = Math.round(200 * (960 / 540) * CONTENT_W_PT / CONTENT_H_PT); // 影格寬高比換成版面單位
+    var pages = (model.pages || []).filter(function (p) { return p.frameJpeg; });
+    pages.forEach(function (p, i) {
+      var col = i % 4, row = Math.floor(i / 4);
+      var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
+      els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
+      els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+    });
+    return { elements: els };
+  }
+
+  // 整份模型 → 向量規格（pages 加附錄頁）。pptx、pdf、docx 共用這一份。
+  function toVectorSpec(model) {
+    var pages = (model.pages || []).map(function (p) { return descToVectorPage(p.desc); });
+    if ((model.pages || []).some(function (p) { return p.frameJpeg; })) pages.push(appendixPage(model));
+    return { vector: true, title: String(model.title || 'material'), pages: pages };
+  }
+
+  // 一支影片的流程。回傳 { pages: [{index, start, end, frameSec, frameJpeg, desc, check}], failures: [...] }
   async function analyzeVideo(video, deps, opts) {
     need(deps.probe, 'probe'); need(deps.captureFrame, 'captureFrame'); need(deps.pixels, 'pixels');
-    need(deps.segmentFrames, 'segmentFrames'); need(deps.pickFrame, 'pickFrame'); need(deps.describePage, 'describePage');
+    need(deps.segmentFrames, 'segmentFrames'); need(deps.pickFrame, 'pickFrame'); need(deps.ask, 'ask');
     var o = opts || {};
     var pr = await deps.probe(video);
     var duration = Number(pr && pr.durationSec) || 0;
@@ -118611,14 +118723,16 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
-      var res = await deps.describePage(pick.jpeg, k + 1);
-      if (!res || !res.desc) { failures.push({ page: k + 1, at: pick.t, errors: (res && res.errors) || ['看圖失敗'] }); continue; }
-      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, desc: res.desc });
+      var res;
+      try { res = await describePage(deps, pick.jpeg, k + 1); }
+      catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
+      if (!res.desc) { failures.push({ page: k + 1, at: pick.t, errors: res.errors }); continue; }
+      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, frameJpeg: pick.jpeg, desc: res.desc, check: res.check });
     }
     return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length };
   }
 
-  // 批次：依序跑每支影片；產檔交給 deps.render＋deps.writeOut（寫到本機或交付對話）
+  // 批次：依序跑每支影片；每種格式經 deps.render 產出位元組，再交給 deps.writeOut 寫出（或交付對話）
   async function runBatch(job, deps) {
     need(deps.videos, 'videos（列出要跑的影片）');
     var list = await deps.videos(job);
@@ -118628,22 +118742,29 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       try {
         var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
-        var model = { title: base, pages: res.pages, failures: res.failures };
+        var model = { title: base, pages: res.pages };
+        if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
+        if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
+        var vspec = toVectorSpec(model);
         var deliver = (job && job.deliver) || ['pdf', 'pptx', 'docx'];
         for (var k = 0; k < deliver.length; k++) {
           var fmt = deliver[k];
           need(deps.render && deps.render[fmt], 'render.' + fmt + '（輸出尚未接上）');
-          var bytes = await deps.render[fmt](model);
+          var bytes = await deps.render[fmt](vspec, model);
           outs.push(await deps.writeOut(base, fmt, bytes));
         }
       } catch (e) {
-        failed.push({ name: item.name || ('video' + (i + 1)), error: String((e && e.message) || e) });
+        failed.push({ name: item.name || ('video' + (i + 1)), error: msgOf(e) });
       }
     }
     return { outputs: outs, failed: failed, total: list.length };
   }
 
-  return { sampleTimes: sampleTimes, analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC };
+  return {
+    sampleTimes: sampleTimes, buildPagePrompt: buildPagePrompt, parseJsonLoose: parseJsonLoose,
+    describePage: describePage, selfCheck: selfCheck, descToVectorPage: descToVectorPage, toVectorSpec: toVectorSpec,
+    analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC, MAX_TRIES: MAX_TRIES
+  };
 });
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
@@ -174781,8 +174902,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const inputs = (opts.inputs || []).map(String).filter(Boolean);
         if (!inputs.length) return { ok: false, message: '⚠️ 缺少輸入：給存取點或路徑。' };
         // 看圖模型：沒有任何可讀圖的 LLM Model 就直接說明（離線看圖模型尚未接上這條流程）
+        // 沒有線上看圖模型時不擋：看圖入口會改試離線看圖模型；離線模型沒下載或不能用，每頁的失敗原因會寫在結果裡（不貼截圖）
         const rows = typeof this._orderedVisionCandidateRows === 'function' ? this._orderedVisionCandidateRows() : [];
-        if (!rows.length) return { ok: false, message: '⚠️ 影片教材需要看圖模型，目前沒有設定任何能讀圖的 LLM Model（進階設定 → LLM Models）。設定好後再執行一次；這次沒有貼截圖，也沒有產出檔案。' };
+        const noOnlineNote = rows.length ? '' : '（目前沒有線上看圖模型，會改試離線看圖模型；離線模型要先在 Configure →「離線模型管理」下載，沒下載的話每頁都會失敗並寫出原因。）';
         let workRoot = 'opfs-work';
         if (this._videoReportDesktop()) {
             try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return { ok: false, message: '⚠️ 無法取得暫存資料夾：' + String((e && e.message) || e) }; }
@@ -174823,14 +174945,13 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const msg = String((e && e.message) || e);
             if (nt) nt.fail(vmId, '影片教材失敗：' + msg); self._cmdSay('🎬 影片教材失敗：' + msg);
         });
-        return { ok: true, started: true, message: '影片教材已在背景開始：' + todo.length + ' 支影片，輸出到 ' + where + '。進度在通知卡片。' + (skipped ? '（' + skipped + ' 支已完成跳過）' : '') };
+        return { ok: true, started: true, message: '影片教材已在背景開始：' + todo.length + ' 支影片，輸出到 ' + where + '。進度在通知卡片。' + (skipped ? '（' + skipped + ' 支已完成跳過）' : '') + noOnlineNote };
     }
 
     // 依賴注入：影格、像素、分頁、挑格、看圖、重畫、寫出。每個 key 對應 FaVideoMaterialRun 的一段。
     _videoMaterialDeps(ctx) {
         const me = this;
         const inappFor = (video) => { if (!video.idep) video.idep = me._videoReportInappDeps(video.blob); return video.idep; };
-        const notReady = (what) => async () => { throw new Error(what + '（影片教材尚未接上，見 docs/REPORT.video-material.md）'); };
         return {
             probe: (video) => inappFor(video).probe(),
             captureFrame: (video, t) => inappFor(video).captureFrame(video, t),
@@ -174848,8 +174969,25 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             segmentFrames: (frames) => window.FaVideoMaterial.segmentPages(frames.map((f) => f.gray), { thr: 6, minRun: 4 }),
             // 挑格：目前取段中間一格（item 5 換成多格中位數去手）
             pickFrame: (frames, seg) => frames[Math.floor((seg.startIdx + seg.endIdx) / 2)],
-            describePage: notReady('看圖讀頁'),
-            render: { pdf: notReady('pdf 輸出'), pptx: notReady('pptx 輸出'), docx: notReady('docx 輸出') },
+            // 看圖：走 app 既有的看圖入口（線上視覺模型優先、失敗退離線）。結構化描述的 JSON 放在 answer 裡；沒有 answer 才用 description
+            ask: async (urls, prompt) => {
+                const r = await me._interpretImageWithVisionModel(urls.length === 1 ? urls[0] : urls, prompt, null, {});
+                return String((r && (r.answer || r.description)) || '');
+            },
+            toDataUrl: (bytes) => FaDocVector.dataUrlOf(bytes),
+            // 自我比對用：描述 → 向量頁 → PNG
+            rasterPage: (desc) => me._videoMaterialRaster(window.FaVideoMaterialRun.descToVectorPage(desc)),
+            render: {
+                pdf: async (spec) => {
+                    await _faLoadScriptOnce(FA_ASSET_URLS.pdfmake); await _faLoadScriptOnce(FA_ASSET_URLS.pdfmakeFonts); await _faEnsureCjkFontRegistered();
+                    return window.FaDocOffice.render('pdf', spec, { libs: { pdfmake: window.pdfMake }, fonts: { latin: 'NotoSansTC', eastAsia: 'NotoSansTC', mono: 'NotoSansTC' }, lang: 'zh-TW' });
+                },
+                pptx: async (spec) => {
+                    await _faLoadScriptOnce(FA_ASSET_URLS.pptxgenjs);
+                    return window.FaDocOffice.render('pptx', spec, { libs: { PptxGenJS: window.PptxGenJS }, fonts: { latin: 'Microsoft JhengHei', eastAsia: 'Microsoft JhengHei', mono: 'Microsoft JhengHei' }, lang: 'zh-TW' });
+                },
+                docx: async (spec) => window.FaDocOffice.render('docx', spec, { fonts: { latin: 'Microsoft JhengHei', eastAsia: 'Microsoft JhengHei', mono: 'Microsoft JhengHei' }, lang: 'zh-TW', rasterPage: (vp) => me._videoMaterialRaster(vp) })
+            },
             writeOut: async (base, fmt, bytes) => {
                 if (!ctx.outRef) throw new Error('對話輸出尚未接上（影片教材第 4 項）');
                 let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -174858,6 +174996,46 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 return { name: base + '.' + fmt, ref: ref };
             }
         };
+    }
+
+    // 向量頁（docgen_vector 的元素格式）→ PNG 位元組：自我比對與 docx 的每頁影像共用。瀏覽器 canvas 畫，2 倍解析。
+    async _videoMaterialRaster(vpage) {
+        const V = FaDocVector, ops = V.layoutPage(vpage, V.A4), S = 2;
+        const cv = document.createElement('canvas'); cv.width = Math.round(V.A4.w * S); cv.height = Math.round(V.A4.h * S);
+        const g = cv.getContext('2d'), col = (hex) => '#' + hex;
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, cv.width, cv.height);
+        for (const o of ops) {
+            if (o.k === 'rect') {
+                const x = o.x * S, y = o.y * S, w = o.w * S, h = o.h * S, r = Math.min(o.r * S, w / 2, h / 2);
+                g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+                if (o.fill) { g.fillStyle = col(o.fill); g.fill(); }
+                if (o.stroke) { g.strokeStyle = col(o.stroke); g.lineWidth = o.lw * S; g.stroke(); }
+            } else if (o.k === 'ellipse') {
+                g.beginPath(); g.ellipse(o.cx * S, o.cy * S, o.rx * S, o.ry * S, 0, 0, Math.PI * 2);
+                if (o.fill) { g.fillStyle = col(o.fill); g.fill(); }
+                if (o.stroke) { g.strokeStyle = col(o.stroke); g.lineWidth = o.lw * S; g.stroke(); }
+            } else if (o.k === 'line' || o.k === 'arrow') {
+                g.strokeStyle = col(o.k === 'arrow' ? o.color : o.stroke); g.lineWidth = o.lw * S;
+                g.beginPath(); g.moveTo(o.x1 * S, o.y1 * S); g.lineTo(o.x2 * S, o.y2 * S); g.stroke();
+                if (o.k === 'arrow') {
+                    const dx = o.x2 - o.x1, dy = o.y2 - o.y1, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, hl = 9 * S, hw = 6 * S;
+                    const bx = o.x2 * S - ux * hl, by = o.y2 * S - uy * hl;
+                    g.fillStyle = col(o.color); g.beginPath(); g.moveTo(o.x2 * S, o.y2 * S); g.lineTo(bx - uy * hw / 2, by + ux * hw / 2); g.lineTo(bx + uy * hw / 2, by - ux * hw / 2); g.closePath(); g.fill();
+                }
+            } else if (o.k === 'text') {
+                g.font = (o.bold ? 'bold ' : '') + (o.size * S) + 'px "Microsoft JhengHei", "Noto Sans TC", sans-serif';
+                g.fillStyle = col(o.color); g.textBaseline = 'alphabetic';
+                g.textAlign = o.align === 'center' ? 'center' : (o.align === 'right' ? 'right' : 'left');
+                const ax = o.align === 'center' ? o.x + o.w / 2 : (o.align === 'right' ? o.x + o.w : o.x);
+                g.fillText(o.text, ax * S, (o.y + o.size * 0.8) * S);
+            } else if (o.k === 'image') {
+                const bmp = await createImageBitmap(await (await fetch(o.dataUrl)).blob());
+                g.drawImage(bmp, o.x * S, o.y * S, o.w * S, o.h * S);
+            }
+        }
+        const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+        if (!blob) throw new Error('重畫頁轉圖失敗（canvas 沒有輸出）');
+        return new Uint8Array(await blob.arrayBuffer());
     }
 
     _videoReportDesktop() { return !!(window.desktopAPI && window.desktopAPI.videoReport && window.desktopAPI.rawfs); }

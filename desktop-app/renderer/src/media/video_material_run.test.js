@@ -1,0 +1,177 @@
+// video_material_run.test.js — 影片教材流程測試（假看圖模型、假影格，不呼叫真模型）。
+// 執行：node renderer/src/media/video_material_run.test.js
+'use strict';
+var assert = require('assert');
+var R = require('./video_material_run.js');
+
+var passes = 0, fails = 0;
+function t(name, fn) {
+  return Promise.resolve().then(fn).then(function () { passes++; console.log('ok   ' + name); }, function (e) { fails++; console.log('FAIL ' + name + '\n     ' + (e && e.message)); });
+}
+
+var GOOD = JSON.stringify({ title: '頁', elements: [
+  { type: 'text', src: 'seen', text: 'pet', x: 200, y: 200, size: 28, bold: true, align: 'center' },
+  { type: 'box', src: 'seen', x: 100, y: 300, w: 400, h: 80, r: 12, fill: [255, 214, 0] }
+] });
+var JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+function fakeToUrl(b) { return 'data:image/jpeg;base64,' + Buffer.from(b).toString('base64'); }
+
+// 依序回傳的假看圖：每次呼叫取下一個回覆；全部用完就重複最後一個
+function scripted(replies) {
+  var calls = [], i = 0;
+  var ask = function (urls, prompt) {
+    calls.push({ urls: urls, prompt: prompt });
+    var r = replies[Math.min(i, replies.length - 1)]; i++;
+    if (r instanceof Error) return Promise.reject(r);
+    return Promise.resolve(r);
+  };
+  return { ask: ask, calls: calls };
+}
+
+var tests = [];
+tests.push(t('解析：圍欄與前後文字都能取出 JSON；壞掉回傳 null', function () {
+  assert.deepEqual(R.parseJsonLoose('說明\n```json\n{"a":1}\n```'), { a: 1 });
+  assert.equal(R.parseJsonLoose('沒有大括號'), null);
+  assert.equal(R.parseJsonLoose('{壞掉'), null);
+}));
+tests.push(t('提示詞：含欄位規格與 seen／inferred 規則；帶錯誤時會列出來', function () {
+  var p = R.buildPagePrompt(3, ['缺 src']);
+  assert.ok(/src 只能是/.test(p));
+  assert.ok(/缺 src/.test(p));
+  assert.ok(/第 3 頁/.test(p));
+}));
+tests.push(t('描述：第一次不是 JSON、第二次合格 → 第二次過，且重問時帶上錯誤', function () {
+  var s = scripted(['我看到一頁教材', GOOD]);
+  var deps = { ask: s.ask, toDataUrl: fakeToUrl };
+  return R.describePage(deps, JPEG, 1).then(function (r) {
+    assert.ok(r.desc, '應該拿到描述');
+    assert.equal(r.desc.index, 1);
+    assert.equal(s.calls.length, 2);
+    assert.ok(/不是可解析的 JSON/.test(s.calls[1].prompt));
+  });
+}));
+tests.push(t('描述：欄位不合格（缺 src）會被擋，重問到合格為止', function () {
+  var bad = JSON.stringify({ elements: [{ type: 'text', text: 'x', x: 1, y: 1 }] });
+  var s = scripted([bad, GOOD]);
+  return R.describePage({ ask: s.ask, toDataUrl: fakeToUrl }, JPEG, 2).then(function (r) {
+    assert.ok(r.desc);
+    assert.ok(/缺少 src/.test(s.calls[1].prompt));
+  });
+}));
+tests.push(t('描述：三次都不合格 → 回傳失敗與最後的錯誤，不假裝有描述', function () {
+  var s = scripted(['不行', '還是不行', '又不行']);
+  return R.describePage({ ask: s.ask, toDataUrl: fakeToUrl }, JPEG, 1).then(function (r) {
+    assert.equal(r.desc, null);
+    assert.equal(s.calls.length, R.MAX_TRIES);
+    assert.ok(r.errors.length > 0);
+  });
+}));
+tests.push(t('自我比對：沒有重畫影像時不比對，並註明原因', function () {
+  var s = scripted([GOOD]);
+  return R.selfCheck({ ask: s.ask, toDataUrl: fakeToUrl }, JPEG, JSON.parse(GOOD), 1).then(function (c) {
+    assert.equal(c.checked, false);
+    assert.ok(/rasterPage/.test(c.reason));
+    assert.equal(s.calls.length, 0);
+  });
+}));
+tests.push(t('自我比對：缺漏 → 補一次描述 → 第二次比對通過（round 2）', function () {
+  var missingReply = JSON.stringify({ ok: false, missing: ['右上角的箭頭'] });
+  var okReply = JSON.stringify({ ok: true, missing: [] });
+  // 呼叫順序：描述1、比對1（缺漏）、描述2、比對2（通過）
+  var s = scripted([GOOD, missingReply, GOOD, okReply]);
+  var deps = { ask: s.ask, toDataUrl: fakeToUrl, rasterPage: function () { return Promise.resolve(new Uint8Array([137, 80, 78, 71])); } };
+  return R.describePage(deps, JPEG, 4).then(function (r) {
+    assert.ok(r.desc);
+    assert.equal(r.check.round, 2);
+    assert.deepEqual(r.check.before, ['右上角的箭頭']);
+    assert.equal(r.check.ok, true);
+    assert.ok(/右上角的箭頭/.test(s.calls[2].prompt), '補描述時要帶上漏掉的項目');
+  });
+}));
+tests.push(t('描述→向量：box 的圓角由 pt 換成 0–1000；text 與 arrow 欄位保留', function () {
+  var v = R.descToVectorPage(JSON.parse(GOOD));
+  var rect = v.elements.filter(function (e) { return e.type === 'rect'; })[0];
+  assert.ok(Math.abs(rect.r - (12 * 1000) / (595.28 - 72)) < 1e-9);
+  assert.equal(v.elements.filter(function (e) { return e.type === 'text'; })[0].text, 'pet');
+  var arrow = R.descToVectorPage({ elements: [{ type: 'arrow', src: 'seen', x1: 1, y1: 1, x2: 9, y2: 9, stroke: [1, 2, 3] }] }).elements[0];
+  assert.deepEqual(arrow.color, [1, 2, 3]);
+}));
+tests.push(t('整份規格：有原始影格才加附錄頁；附錄每張影格都有秒數標示', function () {
+  var model = { title: 'T', pages: [
+    { index: 1, frameSec: 3, frameJpeg: JPEG, desc: JSON.parse(GOOD) },
+    { index: 2, frameSec: 9, frameJpeg: JPEG, desc: JSON.parse(GOOD) }
+  ] };
+  var spec = R.toVectorSpec(model);
+  assert.equal(spec.vector, true);
+  assert.equal(spec.pages.length, 3);
+  var app = spec.pages[2].elements;
+  assert.equal(app.filter(function (e) { return e.type === 'image'; }).length, 2);
+  assert.ok(app.some(function (e) { return e.type === 'text' && /3 秒/.test(e.text); }));
+  var noApp = R.toVectorSpec({ title: 'x', pages: [{ index: 1, desc: JSON.parse(GOOD) }] });
+  assert.equal(noApp.pages.length, 1);
+}));
+tests.push(t('端到端（假影格）：分兩頁、每頁讀成描述、輸出三種格式經 writeOut', function () {
+  var s = scripted([GOOD]);
+  var segs = [{ startIdx: 0, endIdx: 2 }, { startIdx: 3, endIdx: 5 }];
+  var written = [];
+  var deps = {
+    videos: function () { return Promise.resolve([{ name: 'clip', video: { fake: true } }]); },
+    probe: function () { return Promise.resolve({ durationSec: 6 }); },
+    captureFrame: function (v, sec) { return Promise.resolve(new Uint8Array([sec])); },
+    pixels: function () { return Promise.resolve({ w: 2, h: 2, gray: new Uint8Array(4) }); },
+    segmentFrames: function () { return segs; },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    ask: s.ask, toDataUrl: fakeToUrl,
+    render: {
+      pdf: function (spec) { return Promise.resolve(new Uint8Array([1])); },
+      pptx: function (spec) { return Promise.resolve(new Uint8Array([2])); },
+      docx: function (spec) { return Promise.resolve(new Uint8Array([3])); }
+    },
+    writeOut: function (base, fmt, bytes) { written.push(base + '.' + fmt); return Promise.resolve({ name: base + '.' + fmt }); }
+  };
+  return R.runBatch({ deliver: ['pdf', 'pptx', 'docx'] }, deps).then(function (r) {
+    assert.deepEqual(r.failed, []);
+    assert.deepEqual(written, ['clip.pdf', 'clip.pptx', 'clip.docx']);
+    assert.equal(s.calls.length, 2, '每頁一次描述');
+  });
+}));
+tests.push(t('端到端：某頁看圖失敗只記在失敗清單，其他頁照常；缺 render 會說是哪個格式', function () {
+  var s = scripted(['爛', '爛', '爛', GOOD, GOOD]);
+  var segs = [{ startIdx: 0, endIdx: 0 }, { startIdx: 1, endIdx: 1 }];
+  var deps = {
+    videos: function () { return Promise.resolve([{ name: 'c', video: {} }]); },
+    probe: function () { return Promise.resolve({ durationSec: 2 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return segs; },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    ask: s.ask, toDataUrl: fakeToUrl,
+    render: {},
+    writeOut: function () { return Promise.resolve(null); }
+  };
+  return R.runBatch({ deliver: ['pdf'] }, deps).then(function (r) {
+    assert.ok(r.failed.some(function (f) { return /第 1 頁沒讀成/.test(f.error); }));
+    assert.ok(r.failed.some(function (f) { return /render\.pdf/.test(f.error); }));
+  });
+}));
+tests.push(t('端到端：看圖模型本身失敗（沒設定）→ 每頁都記錯，不重試、不假成功', function () {
+  var s = scripted([new Error('目前沒有設定任何 LLM Model')]);
+  var deps = {
+    videos: function () { return Promise.resolve([{ name: 'c', video: {} }]); },
+    probe: function () { return Promise.resolve({ durationSec: 1 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 0 }]; },
+    pickFrame: function (frames) { return frames[0]; },
+    ask: s.ask, toDataUrl: fakeToUrl, render: {}, writeOut: function () { return Promise.resolve(null); }
+  };
+  return R.runBatch({ deliver: ['pdf'] }, deps).then(function (r) {
+    assert.ok(/沒有設定任何 LLM Model/.test(r.failed[0].error));
+    assert.equal(s.calls.length, 1, '看圖模型失敗不重試');
+  });
+}));
+
+Promise.all(tests).then(function () {
+  console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
+  if (fails) process.exit(1);
+});
