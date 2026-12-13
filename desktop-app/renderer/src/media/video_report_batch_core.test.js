@@ -539,5 +539,36 @@ check('名稱篩選：萬用字元 ? 與大小寫不分、正則特殊字元要�
     assert.strictEqual(B.parseLayout('滿版，字幕放下方').caption, 'bottom');
   });
 
+  // ---- 2026-12-13：fap:名稱/路徑 在有存取點清單時，路徑不再被丟掉（根因：takeFapToken 只取名稱） ----
+  check('fap:名稱/路徑（有清單）：路徑一起取，不再只剩名稱', function () {
+    const r = B.parseNatural('fap:cvc/CVC.mp4', { labels: ['cvc'] });
+    assert.deepStrictEqual(r.inputRefs, ['fap:cvc/CVC.mp4']);
+    assert.deepStrictEqual(r.errors, []);
+  });
+  check('fap:名稱/路徑（無清單）：路徑完整', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:cvc/CVC.mp4').inputRefs, ['fap:cvc/CVC.mp4']);
+  });
+  check('fap:名稱/路徑後面緊接中文：影片副檔名後截斷（有清單與無清單）', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:cvc/a.mp4轉逐字稿 pdf', { labels: ['cvc'] }).inputRefs, ['fap:cvc/a.mp4']);
+    assert.deepStrictEqual(B.parseNatural('fap:cvc/a.mp4轉逐字稿 pdf').inputRefs, ['fap:cvc/a.mp4']);
+  });
+  check('fap:名稱/中文路徑：有清單與無清單都完整', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:課程/第一單元/4-2.mp4 轉 pdf', { labels: ['課程'] }).inputRefs, ['fap:課程/第一單元/4-2.mp4']);
+    assert.deepStrictEqual(B.parseNatural('fap:課程/第一單元/影片.mp4轉成pdf').inputRefs, ['fap:課程/第一單元/影片.mp4']);
+  });
+  check('fap:名稱/路徑：路徑後面接全形標點就結束', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:cvc/a.mp4，轉成 pdf', { labels: ['cvc'] }).inputRefs, ['fap:cvc/a.mp4']);
+  });
+  check('已知限制（記錄用）：沒有副檔名的路徑，後面直接接中文會一起被當路徑', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:cvc/課程轉逐字稿', { labels: ['cvc'] }).inputRefs, ['fap:cvc/課程轉逐字稿']);
+  });
+  check('輸出資料夾路徑：自然語言「輸出到 fap:名稱/路徑」與 --out 都保留路徑', function () {
+    assert.strictEqual(B.parseNatural('把 mp4 轉成 pdf 輸出到 fap:vmout/cvc_labels', { labels: ['cvc', 'vmout'] }).outputRef, 'fap:vmout/cvc_labels');
+    assert.strictEqual(B.parseNatural('fap:cvc/CVC.mp4 --out fap:vmout/cvc_labels', { labels: ['cvc', 'vmout'] }).outputRef, 'fap:vmout/cvc_labels');
+  });
+  check('引號寫法不變：fap:"名稱/含空白路徑.mp4" 整段保留', function () {
+    assert.deepStrictEqual(B.parseNatural('fap:"vr in/4-2 My Sound.mp4" 轉 pdf', { labels: ['vr in'] }).inputRefs, ['fap:vr in/4-2 My Sound.mp4']);
+  });
+
   console.log('video_report_batch_core: ' + n + ' 項通過');
 })().catch(function (e) { console.error(e); process.exit(1); });
