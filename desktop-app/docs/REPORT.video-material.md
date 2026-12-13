@@ -72,12 +72,20 @@ WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格�
 
 ## 已知缺口與限制
 
-- 建置：`node build-assistant.js` 找不到 `terser`（本機沒有安裝），無法產生 `renderer/floating-assistant.js`。未提交建置產物。
-- 嵌入：`scripts/embed-code-ui.js` 在這個工作樹因缺 `renderer/src/gpu/kernel_gen.js` 而中斷。我改用 `scratch` 腳本只更新 DOCVEC 與 DOCOFFICE 兩個區塊（同一包裝格式），並已把 `docgen_vector.js` 加進 `embed-code-ui.js` 的清單。
+- 建置（第三輪已更新）：`node build-assistant.js` 已用正式指令成功（退出碼 0）。`terser` 從另一個工作樹的 `node_modules` 經 `NODE_PATH` 取用，沒有安裝任何東西。建置產物未提交。
+- 嵌入（第三輪已更新）：子模組 `renderer/src/gpgpu` 與 `renderer/src/studio-lib` 已在本工作樹初始化（只初始化，沒改內容）。正式 `scripts/embed-code-ui.js` 執行成功。它會改寫 `FA_STUDIO_LORA_DATA` 與 `FA_STUDIO_HOST_FILES` 兩行，那是子模組狀態造成的，不屬於這項工作，已還原為 HEAD，沒有提交。
 - docx 的向量頁是光柵（PNG），不是可編輯的向量。
 - pdf 與 pptx 的中文字型依賴 host 的 NotoSansTC 與 Microsoft JhengHei；本機沒有驗證實際字型。
 - `window.FaDocOffice`：`video_report` 既有的內嵌區塊讀的是 `window.FaDocOffice`，這個全域是由 VIDEO 區塊設定的，我沒有改動它。
 - 桌面版真機、網頁版、`CVC0.mp4`：未驗證。
+
+## 第三輪：建置、標籤路線、真桌面版（進度）
+
+- 已完成並驗證：正式建置成功；子模組初始化；正式嵌入腳本成功；標籤路線源碼提交（b1606fcc3）；節點測試全過（core 13、run 14、pages 10、docgen_vector 12）。
+- 未完成：真桌面版端到端（`/media-video-material --labels` 對 `CVC.mp4`，假看圖模型用人工抄寫的描述）。原因：量測鎖 `E:/Temp/fa-measure.lock` 於 17:20:37 由別的工作階段建立、沒有擁有者檔案、仍被持有；依規定不刪除別人的鎖，等領導回覆。
+- 未驗證：pdfmake／PptxGenJS 真實輸出、中文字型、CVC0.mp4、8 頁驗收（標籤路線）。
+- 待使用者實測：真模型品質（看圖模型的頁面描述與標籤是否正確）。
+- 使用者實測步驟：1）在桌面版設定好看圖模型（線上金鑰或離線模型）。2）把影片放進一個已加入的資料夾。3）在對話框輸入 `/media-video-material --labels fap:<資料夾名>/CVC.mp4 --out fap:<資料夾名>/out`。4）完成後打開 `out` 裡的 pdf、pptx、docx，逐頁對照影片，數頁數與中文字是否正確。5）若頁數不對，回報頁數與影片檔名。
 
 ## 清理紀錄
 
