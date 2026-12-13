@@ -330,6 +330,25 @@ tests.push(t('插圖：描述裡的 image 元素從原影格裁下，嵌進向�
   });
 }));
 
+tests.push(t('沒有可用的看圖模型（noVision）：完全不送看圖請求，每頁直接附去手影像並寫明原因', function () {
+  var asked = 0;
+  var deps = {
+    noVision: true, noVisionReason: '沒有可用的看圖模型（測試）',
+    probe: function () { return Promise.resolve({ durationSec: 2 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 1 }, { startIdx: 2, endIdx: 3 }]; },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    pageImage: function () { return Promise.resolve(PNGB); },
+    ask: function () { asked++; return Promise.reject(new Error('不應被呼叫')); }, toDataUrl: fakeToUrl
+  };
+  return R.analyzeVideo({}, deps, {}).then(function (res) {
+    assert.equal(asked, 0, '不應送任何看圖請求');
+    assert.equal(res.pages.length, 2);
+    assert.ok(res.pages.every(function (p) { return p.desc === null && /沒有可用的看圖模型/.test(p.unread[0]); }));
+  });
+}));
+
 Promise.all(tests).then(function () {
   console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
   if (fails) process.exit(1);

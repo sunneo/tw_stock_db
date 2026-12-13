@@ -119861,7 +119861,8 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
       var res;
-      try { res = await describePage(deps, img || pick.jpeg, k + 1); }
+      // 沒有可用的看圖模型（noVision）：不送任何看圖請求（實測會逐頁跑離線模型、耗 CPU 卻不會成功），直接附去手影像
+      try { res = deps.noVision ? { desc: null, errors: [deps.noVisionReason || '沒有可用的看圖模型'] } : await describePage(deps, img || pick.jpeg, k + 1); }
       catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
       var start = frames[seg.startIdx].t, end = frames[seg.endIdx].t;
       if (!res.desc) {
@@ -176120,6 +176121,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const useLabelRoute = !opts.pixels && (!!opts.labels || verifiedVision);
         const noOnlineNote = rows.length ? '' : '（目前沒有線上看圖模型，會改試離線看圖模型；離線模型要先在 Configure →「離線模型管理」下載。都讀不到時，每頁附去手後的頁面影像（不改字），分頁只依像素推斷，附錄會寫明。）';
         const routeNote = useLabelRoute ? '分頁：標籤路線' : '分頁：像素路線（未經看圖確認）';
+        // 看圖模型是否可用：有已確認的線上 row，或有已下載的離線模型。都沒有就不送看圖請求（否則每頁都會跑離線模型、耗 CPU）
+        let offlineInstalled = false;
+        try { const om = await this._omUsage(); offlineInstalled = !!(om && om.byModel && Object.keys(om.byModel).length); } catch (_) { offlineInstalled = false; }
+        const visionReady = verifiedVision || offlineInstalled;
         let workRoot = 'opfs-work';
         if (this._videoReportDesktop()) {
             try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return { ok: false, message: '⚠️ 無法取得暫存資料夾：' + String((e && e.message) || e) }; }
@@ -176141,7 +176146,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const nt = this.notify, vmId = 'vm-' + Date.now();
         if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name.replace(/\.[^.]+$/, ''), label: q.name })), message: skipped + ' 支已完成跳過' });
         const self = this;
-        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: useLabelRoute });
+        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: useLabelRoute && visionReady });
+        runDeps.noVision = !visionReady;
+        runDeps.noVisionReason = '沒有可用的看圖模型（線上沒有已確認的看圖模型，離線看圖模型也沒有下載）';
         runDeps.videos = async () => {
             const out = [];
             for (const q of todo) {

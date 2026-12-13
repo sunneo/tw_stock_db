@@ -272,7 +272,8 @@
       var img = null;
       if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
       var res;
-      try { res = await describePage(deps, img || pick.jpeg, k + 1); }
+      // 沒有可用的看圖模型（noVision）：不送任何看圖請求（實測會逐頁跑離線模型、耗 CPU 卻不會成功），直接附去手影像
+      try { res = deps.noVision ? { desc: null, errors: [deps.noVisionReason || '沒有可用的看圖模型'] } : await describePage(deps, img || pick.jpeg, k + 1); }
       catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
       var start = frames[seg.startIdx].t, end = frames[seg.endIdx].t;
       if (!res.desc) {
