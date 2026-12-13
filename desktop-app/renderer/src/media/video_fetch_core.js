@@ -14,6 +14,7 @@
     'use strict';
 
     const MAX_ATTEMPTS = 3;
+    const YTDLP_TIMEOUT_MS = 240000; // 單次 yt-dlp 解析的上限
     const BACKOFF = [600, 1800, 4000];
     // 沒有 ffmpeg 合併：優先單一 http 影音合一檔，其次 http 影片＋音訊兩檔（交給呼叫端 remux 合併）
     const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]';
@@ -253,7 +254,8 @@
             return info;
         }
 
-        async function downloadOne(url) {
+        async function downloadOne(url, ctx) {
+            const say = (t) => { try { if (ctx && typeof ctx.setStage === 'function') ctx.setStage(t); } catch (_) { /* 只是進度文字 */ } };
             const cls = classifyUrl(url);
             if (!cls.ok) throw new Error(cls.reason);
             const cookieInfo = cls.cookieDomain ? await cookieFor(cls.cookieDomain, cls.cookieUrl) : null;
@@ -264,6 +266,7 @@
             let parsed = null;
             let attempt = 0;
             for (attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                say('yt-dlp 解析中（第 ' + attempt + '/' + MAX_ATTEMPTS + ' 次）…');
                 let out;
                 try { out = await deps.runYtDlp(buildYtDlpScript({ url: cls.url, cookieFile })); }
                 catch (err) { out = JSON.stringify({ ok: false, error: 'yt-dlp 執行失敗：' + String((err && err.message) || err) }); }
@@ -275,7 +278,9 @@
             if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNote));
 
             const media = [];
-            for (const p of parsed.parts) {
+            for (let pi = 0; pi < parsed.parts.length; pi++) {
+                const p = parsed.parts[pi];
+                say('下載媒體檔 ' + (pi + 1) + '/' + parsed.parts.length + '（' + p.kind + '）…');
                 const r = await deps.fetchBytes(p.url, p.headers);
                 if (!r || !r.ok) throw new Error('下載媒體檔失敗（' + p.kind + '）：HTTP ' + (r ? r.status : '?') + (r && r.error ? '；' + r.error : ''));
                 if (!r.bytes || !r.bytes.length) throw new Error('下載到的媒體檔是空的（' + p.kind + '）');
@@ -297,6 +302,7 @@
                     note = '（影片與音訊是分開的兩個檔案，尚未合併）';
                 }
             }
+            say('存檔中…');
             const base = safeName(parsed.title, 'video-' + Date.now());
             const saved = [];
             for (const f of deliver) {
@@ -325,9 +331,9 @@
                 title: '影片下載（' + urls.length + ' 項）',
                 items: urls.map((u, i) => ({ key: 'i' + i, label: u })),
                 skip: (item) => { const c = classifyUrl(item.label); return c.ok ? null : c.reason; },
-                run: async (item) => {
+                run: async (item, ctx) => {
                     try {
-                        const r = await downloadOne(item.label);
+                        const r = await downloadOne(item.label, ctx);
                         itemResults[item.key] = r;
                         return r;
                     } catch (err) {
@@ -372,9 +378,15 @@
         return {
             runYtDlp: async (script) => {
                 await fa._ensureYtDlpLoaded();
-                return String(await fa._pyodideInstance.runPythonAsync(script));
+                const limit = YTDLP_TIMEOUT_MS;
+                let timer = null;
+                const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('yt-dlp 解析逾時（超過 ' + Math.round(limit / 1000) + ' 秒沒有結果；可能是網路卡住或頁面無回應，請稍後再試）')), limit); });
+                try {
+                    return String(await Promise.race([fa._pyodideInstance.runPythonAsync(script), timeout]));
+                } finally { clearTimeout(timer); }
             },
             writeFile: async (name, text) => {
+                await fa._ensureYtDlpLoaded();
                 const p = '/tmp/' + name;
                 fa._pyodideInstance.FS.writeFile(p, text);
                 return p;

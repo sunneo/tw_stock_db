@@ -5983,7 +5983,8 @@ const holder = {};
         }
         markRunning(x);
         try {
-          var result = await o.run(x.raw, { key: x.key, label: x.label, index: idx + 1, total: total });
+          var ctxRun = { key: x.key, label: x.label, index: idx + 1, total: total, setStage: function (t) { n.update(id, { stage: '第 ' + (idx + 1) + '/' + total + ' 項：' + x.label + '｜' + str(t) }); } };
+          var result = await o.run(x.raw, ctxRun);
           var text = typeof o.describe === 'function' ? o.describe(result, x.raw) : '';
           summary.ok.push({ key: x.key, label: x.label, result: result });
           n.setItem(id, x.key, { status: 'ok', detail: str(text) });
@@ -80824,6 +80825,7 @@ const holder = {};
     'use strict';
 
     const MAX_ATTEMPTS = 3;
+    const YTDLP_TIMEOUT_MS = 240000; // 單次 yt-dlp 解析的上限
     const BACKOFF = [600, 1800, 4000];
     // 沒有 ffmpeg 合併：優先單一 http 影音合一檔，其次 http 影片＋音訊兩檔（交給呼叫端 remux 合併）
     const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]';
@@ -81063,7 +81065,8 @@ const holder = {};
             return info;
         }
 
-        async function downloadOne(url) {
+        async function downloadOne(url, ctx) {
+            const say = (t) => { try { if (ctx && typeof ctx.setStage === 'function') ctx.setStage(t); } catch (_) { /* 只是進度文字 */ } };
             const cls = classifyUrl(url);
             if (!cls.ok) throw new Error(cls.reason);
             const cookieInfo = cls.cookieDomain ? await cookieFor(cls.cookieDomain, cls.cookieUrl) : null;
@@ -81074,6 +81077,7 @@ const holder = {};
             let parsed = null;
             let attempt = 0;
             for (attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                say('yt-dlp 解析中（第 ' + attempt + '/' + MAX_ATTEMPTS + ' 次）…');
                 let out;
                 try { out = await deps.runYtDlp(buildYtDlpScript({ url: cls.url, cookieFile })); }
                 catch (err) { out = JSON.stringify({ ok: false, error: 'yt-dlp 執行失敗：' + String((err && err.message) || err) }); }
@@ -81085,7 +81089,9 @@ const holder = {};
             if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNote));
 
             const media = [];
-            for (const p of parsed.parts) {
+            for (let pi = 0; pi < parsed.parts.length; pi++) {
+                const p = parsed.parts[pi];
+                say('下載媒體檔 ' + (pi + 1) + '/' + parsed.parts.length + '（' + p.kind + '）…');
                 const r = await deps.fetchBytes(p.url, p.headers);
                 if (!r || !r.ok) throw new Error('下載媒體檔失敗（' + p.kind + '）：HTTP ' + (r ? r.status : '?') + (r && r.error ? '；' + r.error : ''));
                 if (!r.bytes || !r.bytes.length) throw new Error('下載到的媒體檔是空的（' + p.kind + '）');
@@ -81107,6 +81113,7 @@ const holder = {};
                     note = '（影片與音訊是分開的兩個檔案，尚未合併）';
                 }
             }
+            say('存檔中…');
             const base = safeName(parsed.title, 'video-' + Date.now());
             const saved = [];
             for (const f of deliver) {
@@ -81135,9 +81142,9 @@ const holder = {};
                 title: '影片下載（' + urls.length + ' 項）',
                 items: urls.map((u, i) => ({ key: 'i' + i, label: u })),
                 skip: (item) => { const c = classifyUrl(item.label); return c.ok ? null : c.reason; },
-                run: async (item) => {
+                run: async (item, ctx) => {
                     try {
-                        const r = await downloadOne(item.label);
+                        const r = await downloadOne(item.label, ctx);
                         itemResults[item.key] = r;
                         return r;
                     } catch (err) {
@@ -81182,9 +81189,15 @@ const holder = {};
         return {
             runYtDlp: async (script) => {
                 await fa._ensureYtDlpLoaded();
-                return String(await fa._pyodideInstance.runPythonAsync(script));
+                const limit = YTDLP_TIMEOUT_MS;
+                let timer = null;
+                const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('yt-dlp 解析逾時（超過 ' + Math.round(limit / 1000) + ' 秒沒有結果；可能是網路卡住或頁面無回應，請稍後再試）')), limit); });
+                try {
+                    return String(await Promise.race([fa._pyodideInstance.runPythonAsync(script), timeout]));
+                } finally { clearTimeout(timer); }
             },
             writeFile: async (name, text) => {
+                await fa._ensureYtDlpLoaded();
                 const p = '/tmp/' + name;
                 fa._pyodideInstance.FS.writeFile(p, text);
                 return p;
@@ -81215,7 +81228,10 @@ const holder = {};
                 if (!dapi || !dapi.browserControl || typeof dapi.browserControl.call !== 'function') throw new Error('桌面版沒有瀏覽器控制介面，取不到 ' + d + ' 的 cookie');
                 const r = await dapi.browserControl.call('cookies_getall', { url: cookieUrl }, 30000);
                 if (r && r.ok && Array.isArray(r.cookies)) return r.cookies;
-                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + String((r && (r.note || r.error)) || '擴充功能沒有回應') + '）');
+                const why = String((r && (r.note || r.error)) || '擴充功能沒有回應');
+                // 1.3.0 以前的擴充功能不認得 cookies_getall，給具體的升級提示
+                if (/未知的指令/.test(why)) throw new Error('瀏覽器控制擴充功能版本太舊（沒有 cookies_getall），請到 chrome://extensions 重新載入 web/browser-control-extension 1.4.0 以上版本');
+                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + why + '）');
             },
             runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -156078,6 +156094,12 @@ ${sourceTool.handlerScript}
         if (o.insecure) h['x-fa-insecure'] = '1';
         if (o.proxyTimeoutMs > 0) h['x-fa-timeout'] = String(Math.round(o.proxyTimeoutMs));
         if (o.referer) h['x-fa-referer'] = String(o.referer);
+        // 瀏覽器 fetch 會靜默丟掉 Cookie／Referer 標頭（禁用標頭），yt-dlp 的 cookiejar 帶的 Cookie 會全部消失；改由 x-fa-cookie／x-fa-referer 帶給 proxy
+        for (const k of Object.keys(h)) {
+            const lk = k.toLowerCase();
+            if (lk === 'cookie') { if (!o.cookie) h['x-fa-cookie'] = String(h[k]); delete h[k]; }
+            else if (lk === 'referer') { if (!o.referer) h['x-fa-referer'] = String(h[k]); delete h[k]; }
+        }
         if (o.cookie) h['x-fa-cookie'] = String(o.cookie);
         // 瀏覽器的fetch/XHR不一定讓頁面自訂User-Agent，改由proxy還原
         for (const k of Object.keys(h)) { if (k.toLowerCase() === 'user-agent') { h['x-fa-user-agent'] = h[k]; delete h[k]; } }
@@ -157036,7 +157058,9 @@ ${sourceTool.handlerScript}
                     const tail = new TextDecoder().decode(buf.slice(Math.max(0, buf.length - 200)));
                     console.log(`[yt-dlp http bridge] 收到${buf.length}bytes，結尾200字元＝${JSON.stringify(tail)}，url=${url}`);
                 }
-                return { status: resp.status, url: resp.url, headersJson: JSON.stringify(respHeaders), body: buf };
+                // 回傳原本請求的網址，不回傳 proxy 包過的 resp.url（否則 yt-dlp 會當成轉址，一直重打 /proxy/http://…/proxy/… 巢狀網址）
+                const finalUrl = resp.url && resp.url.indexOf('/proxy/') < 0 ? resp.url : url;
+                return { status: resp.status, url: finalUrl, headersJson: JSON.stringify(respHeaders), body: buf };
             },
             // 同步版本（給終端機裡的python用：那條路徑是pyodide.runPython同步執行，沒有JSPI可以await，
             // 見_runPyodideScriptSync）。用同步XHR，位元組用x-user-defined搬運；跟async版本回傳同樣的形狀。
