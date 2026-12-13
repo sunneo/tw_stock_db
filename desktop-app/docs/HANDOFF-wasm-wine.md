@@ -406,6 +406,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 **已完成的相關修正**
 - `f65916923`：取指於 eip < 4096 即 SIGSEGV（與原生一致）。全套回歸已通過（見 §2.14 第 2 項）。
 
+**交接（leader 指示：context 近 50% 即寫 HANDOFF）**
+- 接手第一步：`DBG_WATCH=27fd4c:4:cnt`（+8 計數）列出每次增減的 eip、step、ret（控制轉移環 `DBG_CTL=1`，`DBG_CTL_N` 加大到 2000 以便回溯呼叫者）。
+- 另一個可能（假的「提早釋放」）：這是堆疊區域，可能是另一段程式重用同一堆疊位址。快速檢查：在每次 `call`／`ret` 前後比對 esp，看 `__wine_unix_call`、新墊片的 stdcall 參數清理是否少／多清了 esp；esp 偏移一旦錯，後續讀到的「計數」就是別人的資料。
+- 原生對照：WSL 上 `WINEDEBUG=+relay` 或 winedbg 走記憶體 DC（不需 X）的 GetTextMetrics／SelectObject，比對同一物件的計數序列。
+- 未完成：上述三項都未做；字型路徑仍在 eip 0 SIGSEGV；文字輸出仍不工作。
+- 目前 HEAD 之後的 commit：`859542685`（HANDOFF §2.15）與 `f65916923`（x86 null-fetch 修正）皆已在 desktop-app 分支。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
