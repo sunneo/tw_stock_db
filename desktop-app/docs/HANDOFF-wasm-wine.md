@@ -335,6 +335,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - Wine 用 `FT_New_Face(路徑)` 讀系統字型檔（約 1015 行），也有 `FT_New_Memory_Face`（約 1020、2430 行）。路徑版需要 FreeType 的 stdio 系統層（`builds/ansi`），wasm 的 libc 墊片目前沒有 fopen；記憶體版可用但 Wine 的字型來源要改。決定：先用記憶體版，或由宿主把字型檔讀進記憶體後以 `FT_New_Memory_Face` 供給。
 - FreeType 原始碼要用 `include/freetype/config/ftconfig.h`（通用設定，不需要 autoconf）、自訂 `ftmodule.h`（只列 base、sfnt、truetype、cff、psnames、psaux、pshinter、smooth、raster、autofit 之類的最小集合），以 yowasp-clang（`--target=wasm32`，`-DFT2_BUILD_LIBRARY`）編成物件，再與 unix_min 一起連結。編譯腳本尚未寫（建議 `tools/build_freetype.js`，比照 unix_probe.js 的 runClang 與虛擬檔案表）。
 - **已知風險（未修）**：`$TEMP\wineprefix` 的前綴副本在試跑 `make_boot_volatile.js` 時被 wineserver 改寫（system.reg 1750829 → 1750825 bytes），m0／hello 的覆蓋層來源可能已不乾淨，regression 會分歧（HANDOFF §2.7 的陷阱）。還原來源須由領導提供乾淨的 system.reg／user.reg／userdef.reg（WSL `~/.m0prefix` 也可能被 `wineserver -k` 存檔，要先量大小）。**在還原前，不要把 boot_volatile 產物當成有效資產。**
+- **已還原（領導 2026-12-13 處理）**：`%TEMP%\wineprefix` 的基準＝WSL `/home/user/.m0prefix` 的 `system.reg`（1750829 bytes）、`user.reg`（22710）、`userdef.reg`（4026）。髒版備份在 `%TEMP%\wineprefix.dirty-20261213`（只留參考，不要用）。還原指令（Windows PowerShell，來源為 WSL 路徑經 `\\wsl.localhost`）：`Copy-Item "\\wsl.localhost\Ubuntu-22.04\home\user\.m0prefix\{system,user,userdef}.reg" "$env:TEMP\wineprefix\"`；還原後 `m0_run --native` 與 `M1_INIT=1 --native` 皆 native compare ok，且跑完 .reg 大小不變。
+- **規矩（領導 2026-12-13）**：`make_boot_volatile.js` 之類會啟動 wineserver、可能寫回 .reg 的工具，**一律先把前綴複製到拋棄式目錄再跑**（例如 `$env:TEMP\bv-<時間>`），不准指向 `%TEMP%\wineprefix` 這個覆蓋層來源。跑完後量一次 .reg 大小，與基準不同就丟掉那份副本。
 - 字型資產建置目前缺 `boot_volatile_machine.reg`／`boot_volatile_user.reg`（`$TEMP\wineprefix` 沒有，`make_boot_volatile.js` 產生失敗），所以 `build_wine_assets.js` 還跑不完。
 
 **下一步（具體，依序）**
