@@ -51000,6 +51000,21 @@ const holder = {};
         }
       }
       else if (b.t === 'pb') body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+      else if (b.t === 'vraw') {
+        // 向量頁：已組好的 XML（錨定圖形）。影像位元組在這裡登記成媒體，再把 @@RIDn@@ 佔位換成真正的關係 id。
+        var xml = b.xml, rids = [];
+        (b.images || []).forEach(function (im, idx) {
+          var m = /^data:image\/(png|jpeg|jpg);base64,(.*)$/i.exec(String(im.data || ''));
+          if (!m) return;
+          var bin = typeof atob === 'function' ? atob(m[2]) : Buffer.from(m[2], 'base64').toString('binary');
+          var bytes = new Uint8Array(bin.length); for (var q = 0; q < bin.length; q++) bytes[q] = bin.charCodeAt(q);
+          var k2 = media.length + 1, rid2 = 'rIdImg' + k2;
+          media.push({ k: k2, rid: rid2, ext: /png/i.test(m[1]) ? 'png' : 'jpeg', bytes: bytes });
+          rids[idx] = rid2;
+        });
+        xml = xml.replace(/@@RID(\d+)@@/g, function (_, d) { return rids[Number(d)] || 'rIdMissing'; });
+        body.push(xml);
+      }
     });
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     var hstyle = function (id, name, sz, color) { return '<w:style w:type="paragraph" w:styleId="' + id + '"><w:name w:val="' + name + '"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="' + (parseInt(id.slice(-1), 10) - 1) + '"/></w:pPr><w:rPr><w:b/><w:color w:val="' + color + '"/><w:sz w:val="' + sz + '"/></w:rPr></w:style>'; };
@@ -51581,10 +51596,94 @@ const holder = {};
     });
   }
 
-  // docx：Word 裡沒有可靠的向量繪圖路徑，所以每頁由呼叫端的 opts.rasterPage(page, index) 轉成 PNG（或 JPEG）位元組，
-  // 再走既有的 {t:'img'} 區塊。沒有提供 rasterPage 就明說，不假裝完成。
+  // docx（預設）：每頁是一段帶「錨定」圖形的段落，文字是可編輯的文字方塊（wps:txbx），方框、圓、線、箭頭是 DrawingML 形狀，
+  // 影像是錨定圖片。位置用「相對於頁面」的絕對座標（EMU），與 pdf／pptx 用同一份 layoutPage 的座標，所以版面對得上。
+  // opts.docxMode === 'raster' 才走舊的整頁 PNG 路線（每頁是圖片、不能改字），需要 opts.rasterPage。
+  var EMU_PT = 12700;
+  function emu(pt) { return Math.round(pt * EMU_PT); }
+  function xmlEsc(s) { return String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function solidOrNo(hex) { return hex ? '<a:solidFill><a:srgbClr val="' + hex + '"/></a:solidFill>' : '<a:noFill/>'; }
+  // 錨定到頁面的圖形外殼（位置用 pt，轉成 EMU）。graphic 是 a:graphicData 裡的內容；uri 決定它是形狀還是圖片。
+  function anchorXml(id, box, z, uri, inner, name) {
+    return '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' + (251658240 + (z || 1)) + '" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+      + '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>' + emu(box.x) + '</wp:posOffset></wp:positionH>'
+      + '<wp:positionV relativeFrom="page"><wp:posOffset>' + emu(box.y) + '</wp:posOffset></wp:positionV>'
+      + '<wp:extent cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
+      + '<wp:docPr id="' + id + '" name="' + xmlEsc(name) + '"/><wp:cNvGraphicFramePr/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="' + uri + '">' + inner + '</a:graphicData></a:graphic>'
+      + '</wp:anchor></w:drawing></w:r>';
+  }
+  var WPS_URI = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+  // 形狀用 mc:AlternateContent 包住（Word 2010 以後的寫法；舊版走空的 Fallback）
+  function shapeRun(id, box, z, name, prst, spInner, txbx, bodyPr, flip) {
+    var xf = '<a:xfrm' + (flip && flip.h ? ' flipH="1"' : '') + (flip && flip.v ? ' flipV="1"' : '') + '><a:off x="0" y="0"/><a:ext cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/></a:xfrm>';
+    var inner = '<wps:wsp>' + (txbx ? '<wps:cNvSpPr txBox="1"/>' : '<wps:cNvSpPr/>') + '<wps:spPr>' + xf + '<a:prstGeom prst="' + prst + '"><a:avLst>' + (spInner.adj || '') + '</a:avLst></a:prstGeom>' + spInner.fill + spInner.ln + '</wps:spPr>'
+      + (txbx || '') + (bodyPr || '<wps:bodyPr/>') + '</wps:wsp>';
+    return '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps" xmlns:wps="' + WPS_URI + '">'
+      + anchorXml(id, box, z, WPS_URI, inner, name) + '</mc:Choice><mc:Fallback/></mc:AlternateContent>';
+  }
+  function lnOf(hex, lw, tail) {
+    if (!hex) return '<a:ln><a:noFill/></a:ln>';
+    return '<a:ln w="' + emu(lw || 1) + '">' + solidOrNo(hex) + (tail ? '<a:tailEnd type="triangle" w="med" len="med"/>' : '') + '</a:ln>';
+  }
+  // 一個操作 → 一段 XML。images 收集影像位元組（靠 @@RIDn@@ 佔位，toDocxParts 換成真正的關係 id）。
+  function vecShapeXml(o, n, images) {
+    var id = 1000 + n;
+    if (o.k === 'text') {
+      var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
+      var sz = Math.max(2, Math.round(o.size * 2));
+      var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      return shapeRun(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
+    }
+    if (o.k === 'rect') {
+      var adj = o.r > 0 ? '<a:gd name="adj" fmla="val ' + Math.min(50000, Math.round(o.r / Math.max(1, Math.min(o.w, o.h)) * 100000)) + '"/>' : '';
+      return shapeRun(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, '方框' + n, o.r > 0 ? 'roundRect' : 'rect', { adj: adj, fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'ellipse') {
+      return shapeRun(id, { x: o.cx - o.rx, y: o.cy - o.ry, w: 2 * o.rx, h: 2 * o.ry }, n + 1, '圓' + n, 'ellipse', { fill: solidOrNo(o.fill), ln: lnOf(o.stroke, o.lw) });
+    }
+    if (o.k === 'line' || o.k === 'arrow') {
+      var x1 = o.x1, y1 = o.y1, x2 = o.x2, y2 = o.y2, isArrow = o.k === 'arrow';
+      var box = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+      var color = isArrow ? o.color : o.stroke;
+      return shapeRun(id, box, n + 1, (isArrow ? '箭頭' : '線') + n, 'line', { fill: '<a:noFill/>', ln: lnOf(color, o.lw, isArrow) }, null, null, { h: x1 > x2, v: y1 > y2 });
+    }
+    if (o.k === 'image') {
+      var idx = images.length;
+      images.push({ data: o.dataUrl });
+      var pic = '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + id + '" name="圖' + n + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+        + '<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="@@RID' + idx + '@@"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + emu(o.w) + '" cy="' + emu(o.h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>';
+      return anchorXml(id, { x: o.x, y: o.y, w: o.w, h: o.h }, n + 1, 'http://schemas.openxmlformats.org/drawingml/2006/picture', pic, '圖' + n);
+    }
+    return '';
+  }
+
   function vecDocxBytes(spec, opts) {
-    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
+    if (opts && opts.docxMode === 'raster') return vecDocxRaster(spec, opts);
+    var pages = vecCheck(spec), V = FaDocVector, blocks = [], n = 0;
+    pages.forEach(function (page, i) {
+      var images = [];
+      // 每個元素各放一段（錨定圖形）：同一段裡後面的文字會被前面的方框蓋住（LibreOffice 實測），分段就沒有這個問題
+      // 圖形先、文字後：文字永遠疊在圖形上面（LibreOffice 實測：文字在前、方框在後時，後面的文字會被蓋住）
+      var ops0 = V.layoutPage(page, V.A4);
+      var ops = ops0.filter(function (o) { return o.k !== 'text'; }).concat(ops0.filter(function (o) { return o.k === 'text'; }));
+      ops.forEach(function (o, j) {
+        n++;
+        var xml = vecShapeXml(o, n, images);
+        var brk = (i > 0 && j === 0) ? '<w:pageBreakBefore/>' : '';
+        blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + brk + '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>' + xml + '</w:p>', images: images.splice(0) });
+      });
+      if (!ops.length) blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + (i > 0 ? '<w:pageBreakBefore/>' : '') + '</w:pPr></w:p>', images: [] });
+    });
+    // 文件標題段會留在最前面；向量頁的版面都是錨定到頁面，所以標題留空，避免與第一頁的內容重疊
+    return Promise.resolve(docxBytes({ title: '', meta: {}, blocks: blocks }, opts));
+  }
+
+  function vecDocxRaster(spec, opts) {
+    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁（raster 模式）需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
     var pages = vecCheck(spec);
     return Promise.all(pages.map(function (p, i) { return Promise.resolve(opts.rasterPage(p, i)); })).then(function (imgs) {
       var blocks = [];

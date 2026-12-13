@@ -100,18 +100,30 @@ tests.push(t('pptx：自訂 A4 直向版面，中文字用 eastAsia 字型，箭
     assert.equal(log.shapes.filter(function (s) { return s.k === 'rrect'; }).length, 1);
   });
 }));
-tests.push(t('docx：每頁用 rasterPage 的圖片，頁與頁之間分頁', function () {
+tests.push(t('docx（raster 模式）：每頁用 rasterPage 的圖片，頁與頁之間分頁', function () {
   var calls = 0;
-  var opts = { rasterPage: function () { calls++; return PNG1; }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } };
+  var opts = { docxMode: 'raster', rasterPage: function () { calls++; return PNG1; }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } };
   var two = { vector: true, title: 'two', pages: [spec.pages[0], spec.pages[0]] };
   return Office.render('docx', two, opts).then(function (bytes) {
     assert.equal(calls, 2);
     assert.ok(bytes.length > 100);
   });
 }));
-tests.push(t('docx：沒有 rasterPage 時明說，不假裝完成', function () {
-  return Office.render('docx', spec, {}).then(function () { throw new Error('應該要失敗'); }, function (e) {
+tests.push(t('docx（raster 模式）沒有 rasterPage 時明說，不假裝完成', function () {
+  return Office.render('docx', spec, { docxMode: 'raster' }).then(function () { throw new Error('應該要失敗'); }, function (e) {
     assert.ok(/rasterPage/.test(e.message));
+  });
+}));
+tests.push(t('docx（預設）：文字是可編輯的文字方塊，圖形是錨定形狀，不是整頁圖片', function () {
+  var page = { vector: true, title: 'ed', pages: [{ elements: [
+    { type: 'text', x: 100, y: 100, text: '可以改的字', size: 20 },
+    { type: 'rect', x: 50, y: 50, w: 300, h: 100, r: 0, fill: [255, 214, 0] }
+  ] }] };
+  return Office.render('docx', page, {}).then(function (bytes) {
+    var s = Buffer.from(bytes).toString('utf8');
+    assert.ok(/<wps:txbx>[\s\S]*可以改的字/.test(s), '文字應在 wps:txbx 內');
+    assert.ok(/prst="rect"/.test(s), '方框應是 DrawingML 形狀');
+    assert.ok(!/word\/media\//.test(s), '沒有整頁影像');
   });
 }));
 tests.push(t('輸出：不合格的向量頁面整份拒絕，列出錯誤', function () {
