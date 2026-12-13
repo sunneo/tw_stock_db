@@ -273,6 +273,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 **上傳資產的做法（這台機器 stevenyc 帳號沒有 GitHub 憑證）**
 `git clone https://github.com/sunneo/wspi-wasm-assets` 到 scratchpad、複製 `~/wine-work/tmp/wine-assets/wine/*`、commit（作者 Sunneo IceCold＜hungfu.lee 信箱＞，與前一個 commit 同）；push 要走 `ssh automation@127.0.0.1 "ssh hungfu.lee@127.0.0.1 …"`：先 `git bundle` 到 /tmp，再在 hungfu.lee 端 clone＋`git fetch <bundle> HEAD`＋`merge --ff-only`＋`push origin HEAD:main`。
 
+**交還 sunneo 時的狀態（2026-12-13，最後發版 v723）**
+- 已發：v721（wine 視窗程式接進終端機）、v722（HANDOFF）、v723（終端機全螢幕右鍵選單掛進全螢幕元素，真 Electron 實測選單出現；「複製選取的文字」本身沒實際點過）。資產已上傳 wspi-wasm-assets 034b701。
+- 資產剛上傳後 raw 網址有幾分鐘快取：使用者端 `wine g0.exe` 曾因讀到舊 manifest（20 檔、無 user32／win32u）而 `0xc0000135`；快取過後正常。若再遇到，先 `curl` 比對 manifest 檔數（應為 32）。
+- 範例 `renderer/src/examples/wine/`：hello.exe 在使用者端實測通過；fio.exe 需要目前目錄有 `in.txt`（沒有就印 `no in.txt`，是預期）；g0.exe 在真 Electron 通過（結束碼 7、畫布像素驗證），使用者端的 g0 待資產快取過後再確認。
+- 工作樹留有 `video-report-py.js` 的修改（別的流程產生，不是我的）；發版前要 `git restore` 才能 publish。
+- 網頁版（videos-嗨投資）這台機器沒有該 repo，v721–v723 皆 `--no-web`，網頁 pin 未做。
+- 本次沒有留任何背景行程（測試用 http 伺服器已停）。接手者下一步依上面「還沒做」清單 1→4。
+
 **還沒做（依優先序）**
 1. 視窗大小：g0 要求 200x120，畫布卻是整個螢幕 1024x768（wasmdrv 的 CreateWindowSurface／視窗 rect 回報，未查）；目前 present 時整個螢幕一塊畫布，應只畫視窗矩形或建立每個頂層視窗一個畫布。
 2. 文字：TextOut 沒出字（沒有字型引擎／字型檔；LICENSES 未列字型）。要選字型（授權清單要附）與 freetype 或自繪點陣字。
