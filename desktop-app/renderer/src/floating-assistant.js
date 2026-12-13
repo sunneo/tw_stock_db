@@ -118969,7 +118969,20 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
     }
-    var segs = deps.segmentFrames(frames);
+    // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
+    var segs;
+    if (typeof deps.pageLabel === 'function') {
+      need(deps.segmentByLabels, 'segmentByLabels');
+      var labels = [];
+      for (var q = 0; q < frames.length; q++) {
+        var lb = await deps.pageLabel(frames[q].jpeg, frames[q].t, q);
+        labels.push({ idx: q, label: lb });
+      }
+      segs = deps.segmentByLabels(labels);
+      if (o.onLabels) o.onLabels(labels);
+    } else {
+      segs = deps.segmentFrames(frames);
+    }
     var pages = [], failures = [];
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
@@ -124373,7 +124386,7 @@ ${fnData.code}
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const inputs = (Array.isArray(parsed.inputs) ? parsed.inputs : (parsed.input ? [parsed.input] : [])).map(String).filter(Boolean);
                 if (!inputs.length) return JSON.stringify({ ok: false, error: '缺少輸入：給 inputs（fap:名稱/路徑 的陣列）' });
-                const r = await this._videoMaterialStart({ inputs: inputs, output: parsed.output ? String(parsed.output) : '', chat: !!parsed.chat, prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force });
+                const r = await this._videoMaterialStart({ inputs: inputs, output: parsed.output ? String(parsed.output) : '', chat: !!parsed.chat, prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force, labels: !!parsed.labels });
                 return JSON.stringify({ ok: !!r.ok, started: !!r.started, message: r.message });
             },
             { type: 'object', properties: {
@@ -124382,7 +124395,8 @@ ${fnData.code}
                 chat: { type: 'boolean', description: '（選填）true＝產出的檔案交付到目前對話' },
                 prompt: { type: 'string', description: '（選填）使用者原話' },
                 recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
-                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
+                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' },
+                labels: { type: 'boolean', description: '（選填）分頁改走標籤路線（看圖模型逐格標是哪一頁）；預設是墨跡（像素）路線' }
             }, required: ['inputs'] }
         );
         registerOptional('video_report',
@@ -175139,14 +175153,17 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     async _handleMediaVideoMaterialCommand(argsText) {
         const B = window.FaVideoReportBatch;
         if (!B || !window.FaVideoReportFap || !window.FaVideoMaterialRun) { this._cmdSay('⚠️ /media-video-material：影片教材的程式模組沒有載入，請重新整理頁面後再試。'); return; }
-        const text = String(argsText || '').trim();
+        const rawText = String(argsText || '').trim();
+        // --labels：分頁改走標籤路線（看圖模型逐格標是哪一頁）；預設是墨跡（像素）路線
+        const useLabels = /(^|\s)--labels(\s|$)/.test(rawText);
+        const text = rawText.replace(/(^|\s)--labels(?=\s|$)/g, ' ').trim();
         if (!text) { this._cmdSay('⚠️ /media-video-material：要給影片來源，例如 /media-video-material fap "課程" 的影片。'); return; }
         const labels = await this._videoReportLabels();
         const p = B.parseNatural(text, { labels: labels });
         if (p.errors.length) { this._cmdSay('⚠️ /media-video-material：' + p.errors[0]); return; }
         const got = await this._videoReportResolveInputs(p, labels.map((label) => ({ label: label })), labels);
         if (got.cancelled) { this._cmdSay('已取消 /media-video-material（沒有執行）。'); return; }
-        const r = await this._videoMaterialStart({ inputs: got.inputs, output: p.outputRef || '', chat: !!p.chat, prompt: text });
+        const r = await this._videoMaterialStart({ inputs: got.inputs, output: p.outputRef || '', chat: !!p.chat, prompt: text, labels: useLabels });
         this._cmdSay(r.message);
     }
 
@@ -175180,7 +175197,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         const nt = this.notify, vmId = 'vm-' + Date.now();
         if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name, label: q.name })), message: skipped + ' 支已完成跳過' });
         const self = this;
-        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir });
+        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir, labels: !!opts.labels });
         runDeps.videos = async () => {
             const out = [];
             for (const q of todo) {
@@ -175221,6 +175238,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             },
             // 分頁：紙張四角拉正＋墨跡遮罩比對（手與字幕不算），見 video_material_pages.js
             segmentFrames: (frames) => window.FaVideoMaterialPages.segmentFrames(frames.map((f) => ({ gray: f.gray, w: f.w, h: f.h })), {}),
+            // 標籤路線（ctx.labels）：看圖模型逐格回答「標題｜第一列文字」，相同的連續格合成一頁（見 groupByLabels）
+            ...(ctx.labels ? {
+                pageLabel: async (jpeg) => {
+                    const url = FaDocVector.dataUrlOf(jpeg);
+                    const r = await me._interpretImageWithVisionModel([url], '這張圖是影片教材的一頁。只回覆「頁面標題｜第一列文字」，例如「CVC e｜pet」、「Match the pair｜pet」、「Blending｜pen」、「blend and slide three words｜me n」。被手或字幕遮住看不清就只回覆 null。不要其他文字。', null, {});
+                    const s = String((r && (r.answer || r.description)) || '').trim().replace(/^["'`「]|["'`」]$/g, '');
+                    return (!s || /^null$/i.test(s) || /看不清/.test(s)) ? null : s;
+                },
+                segmentByLabels: (labels) => window.FaVideoMaterialPages.groupByLabels(labels, { minRun: 2 })
+            } : {}),
             // 同頁多格：拉正後逐像素取中位數（去手），編成 PNG 給看圖模型
             pageImage: async (frames, seg) => {
                 const list = [];

@@ -192,6 +192,29 @@ tests.push(t('看圖用同頁中位數影像（有 pageImage 時）；沒有就�
   });
 }));
 
+tests.push(t('分頁走標籤路線（有 pageLabel）：標籤序列 A,A,B,B → 兩頁，依序描述', function () {
+  var s = scripted([GOOD, GOOD]);
+  var labelsSeen = [];
+  var deps = {
+    probe: function () { return Promise.resolve({ durationSec: 2 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { throw new Error('標籤路線不應呼叫像素分頁'); },
+    pageLabel: function (jpeg, t, q) { var l = ['A', 'A', 'B', 'B'][q]; return Promise.resolve(l); },
+    segmentByLabels: function (labels) {
+      labelsSeen = labels.map(function (x) { return x.label; });
+      return [{ startIdx: 0, endIdx: 1 }, { startIdx: 2, endIdx: 3 }];
+    },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    ask: s.ask, toDataUrl: fakeToUrl
+  };
+  return R.analyzeVideo({}, deps, {}).then(function (res) {
+    assert.deepEqual(labelsSeen, ['A', 'A', 'B', 'B']);
+    assert.equal(res.pages.length, 2);
+    assert.ok(/第 1 頁/.test(s.calls[0].prompt) && /第 2 頁/.test(s.calls[1].prompt));
+  });
+}));
+
 Promise.all(tests).then(function () {
   console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
   if (fails) process.exit(1);

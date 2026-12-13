@@ -154,7 +154,20 @@
       var px = await deps.pixels(jpeg);
       frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
     }
-    var segs = deps.segmentFrames(frames);
+    // 分頁：有 pageLabel（看圖模型標每格是哪一頁）就走標籤路線；沒有就走墨跡（像素）路線
+    var segs;
+    if (typeof deps.pageLabel === 'function') {
+      need(deps.segmentByLabels, 'segmentByLabels');
+      var labels = [];
+      for (var q = 0; q < frames.length; q++) {
+        var lb = await deps.pageLabel(frames[q].jpeg, frames[q].t, q);
+        labels.push({ idx: q, label: lb });
+      }
+      segs = deps.segmentByLabels(labels);
+      if (o.onLabels) o.onLabels(labels);
+    } else {
+      segs = deps.segmentFrames(frames);
+    }
     var pages = [], failures = [];
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
