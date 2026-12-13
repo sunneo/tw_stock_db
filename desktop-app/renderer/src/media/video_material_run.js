@@ -11,7 +11,7 @@
 })(typeof self !== 'undefined' ? self : this, function (C) {
   'use strict';
 
-  var STEP_SEC = 1;      // 每秒一格（整支影片找頁用）
+  var STEP_SEC = 0.5;    // 每半秒一格：只出現約一秒的頁至少有兩格可判
   var MAX_TRIES = 3;     // 同一頁的描述最多問幾次（欄位不合格就重問）
   var CONTENT_W_PT = 595.28 - 72, CONTENT_H_PT = 841.89 - 72; // 與 docgen_vector 的內容區一致（A4、四邊 36 pt）
 
@@ -159,11 +159,14 @@
     for (var k = 0; k < segs.length; k++) {
       var seg = segs[k];
       var pick = deps.pickFrame(frames, seg);
+      // 看圖用的是「同頁多格拉正後的中位數」（手不會留在上面）；沒有就退回挑出的那一格
+      var img = null;
+      if (typeof deps.pageImage === 'function') { try { img = await deps.pageImage(frames, seg); } catch (e) { img = null; } }
       var res;
-      try { res = await describePage(deps, pick.jpeg, k + 1); }
+      try { res = await describePage(deps, img || pick.jpeg, k + 1); }
       catch (e) { res = { desc: null, errors: ['看圖失敗：' + msgOf(e)] }; }
       if (!res.desc) { failures.push({ page: k + 1, at: pick.t, errors: res.errors }); continue; }
-      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, frameJpeg: pick.jpeg, desc: res.desc, check: res.check });
+      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, frameJpeg: pick.jpeg, desc: res.desc, check: res.check, readFromMedian: !!img });
     }
     return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length };
   }

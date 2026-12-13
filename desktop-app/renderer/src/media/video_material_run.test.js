@@ -171,6 +171,27 @@ tests.push(t('端到端：看圖模型本身失敗（沒設定）→ 每頁都�
   });
 }));
 
+tests.push(t('看圖用同頁中位數影像（有 pageImage 時）；沒有就用挑出的那一格', function () {
+  var MED = new Uint8Array([7, 7, 7]);
+  var s = scripted([GOOD, GOOD]);
+  var deps = {
+    videos: function () { return Promise.resolve([]); },
+    probe: function () { return Promise.resolve({ durationSec: 1 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 0 }]; },
+    pickFrame: function (frames) { return frames[0]; },
+    pageImage: function () { return Promise.resolve(MED); },
+    ask: s.ask, toDataUrl: fakeToUrl, render: {}, writeOut: function () { return Promise.resolve(null); }
+  };
+  return R.analyzeVideo({}, deps, {}).then(function (res) {
+    assert.equal(res.pages.length, 1);
+    assert.equal(res.pages[0].readFromMedian, true);
+    assert.equal(s.calls[0].urls[0], fakeToUrl(MED), '看圖的影像應該是中位數影像');
+    assert.equal(res.pages[0].frameJpeg, JPEG, '附錄仍用原影格');
+  });
+}));
+
 Promise.all(tests).then(function () {
   console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
   if (fails) process.exit(1);

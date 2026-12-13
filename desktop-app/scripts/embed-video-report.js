@@ -23,6 +23,7 @@ const SRC_FILES = [
   // 影片教材（/media-video-material）：PDF 量字寬模組、頁面純邏輯、流程（依賴注入）
   'renderer/src/media/video_material_pdf.js',
   'renderer/src/media/video_material_core.js',
+  'renderer/src/media/video_material_pages.js',
   'renderer/src/media/video_material_run.js',
 ];
 const TARGET = path.join(ROOT, 'renderer', 'src', 'floating-assistant.js');
