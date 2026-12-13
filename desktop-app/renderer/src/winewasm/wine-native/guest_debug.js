@@ -32,6 +32,78 @@ class GuestDebugger {
     return this;
   }
 
+  // ---- 模組與符號（讀客體自己的 PEB_LDR_DATA，與原生載入器同一份資料；不讀宿主檔案）----
+  // 回傳 [{ name（BaseDllName，小寫）, base, size }]。FS 基底 → PEB（+0x30）→ Ldr（+0xc）→ InLoadOrderModuleList（+0xc）。
+  modules() {
+    const out = [];
+    const peb = this.read32((this.cpu.S[20] >>> 0) + 0x30);
+    if (!peb) return out;
+    const ldr = this.read32(peb + 0x0c);
+    const head = ldr + 0x0c;
+    let e = this.read32(head);
+    for (let guard = 0; e !== head && guard < 512; guard++) {
+      const base = this.read32(e + 0x18), size = this.read32(e + 0x20);
+      const nlen = this.cpu.dv.getUint16(e + 0x2c, true), nbuf = this.read32(e + 0x30);
+      let name = '';
+      for (let i = 0; i < nlen; i += 2) name += String.fromCharCode(this.cpu.dv.getUint16(nbuf + i, true));
+      if (base) out.push({ name: name.toLowerCase(), base, size });
+      e = this.read32(e);
+    }
+    return out;
+  }
+  // 解析 "dll!符號" 為客體位址（匯出名稱或 #序號 皆不支援，只認名稱）；找不到回 null。
+  symbol(spec) {
+    const [dll, fn] = spec.split('!');
+    const mod = this.modules().find((m) => m.name === dll.toLowerCase());
+    if (!mod) return null;
+    const dv = this.cpu.dv, b = mod.base;
+    const e_lfanew = dv.getUint32(b + 0x3c, true);
+    const optOff = b + e_lfanew + 24;
+    const expRva = dv.getUint32(optOff + 96, true);   // DataDirectory[0]（PE32）
+    if (!expRva) return null;
+    const ex = b + expRva;
+    const nNames = dv.getUint32(ex + 24, true), aFuncs = b + dv.getUint32(ex + 28, true);
+    const aNames = b + dv.getUint32(ex + 32, true), aOrd = b + dv.getUint32(ex + 36, true);
+    for (let i = 0; i < nNames; i++) {
+      const np = b + dv.getUint32(aNames + 4 * i, true);
+      let s = ''; for (let c = np; this.cpu.dv.getUint8(c); c++) s += String.fromCharCode(this.cpu.dv.getUint8(c));
+      if (s === fn) return (b + dv.getUint32(aFuncs + 4 * dv.getUint16(aOrd + 2 * i, true), true)) >>> 0;
+    }
+    return null;
+  }
+  // 函式呼叫追蹤（stdcall／cdecl 皆可）：進入時記下參數與返回位址，在返回位址設一次性斷點，記下 eax（回傳值）。
+  // 符號可能還沒載入：先登記，每 4096 步重試解析（見 run）。log(字串) 收到每一筆。
+  // opts.onReturn(d, args)：返回時呼叫（可讀客體記憶體，例如指向的結構），args 為進入時的參數（數字陣列）。
+  traceCall(spec, nargs, log = (s) => console.log(s), opts = {}) {
+    this.pendingTraces = this.pendingTraces || [];
+    this.pendingTraces.push({ spec, nargs, log, opts });
+    this.resolveTraces();
+    return this;
+  }
+  resolveTraces() {
+    if (!this.pendingTraces || !this.pendingTraces.length) return;
+    this.pendingTraces = this.pendingTraces.filter((t) => {
+      const a = this.symbol(t.spec);
+      if (a === null) return true;
+      this.setBreak(a);
+      this.hooks = this.hooks || new Map();
+      this.hooks.set(a, (d) => {
+        const esp = d.cpu.S[4] >>> 0, ret = d.read32(esp), args = [];
+        for (let i = 0; i < t.nargs; i++) args.push(d.read32(esp + 4 + 4 * i) >>> 0);
+        t.log('CALL ' + t.spec + '(' + args.map(hex).join(', ') + ') ret=' + hex(ret) + ' step ' + d.steps, d);
+        d.setBreak(ret);
+        d.hooks.set(ret, (d2) => {
+          t.log('RET  ' + t.spec + ' eax=' + hex(d2.cpu.S[0] >>> 0) + ' step ' + d2.steps, d2);
+          if (t.opts.onReturn) t.opts.onReturn(d2, args);
+          d2.hooks.delete(ret); d2.clearBreak(ret);
+          return 'continue';
+        });
+        return 'continue';
+      });
+      return false;
+    });
+  }
+
   // ---- 暫存器 ----
   regs() {
     const S = this.cpu.S;
@@ -104,13 +176,17 @@ class GuestDebugger {
         const b = this.bps.get(this.eip);
         b.hits++;
         const info = { reason: 'break', eip: this.eip, hits: b.hits, step: this.steps };
-        const action = onBreak ? onBreak(this, info) : undefined;
+        // 內建掛鉤（traceCall）先處理；回傳 'continue' 就不再交給使用者回呼
+        const hk = this.hooks && this.hooks.get(this.eip);
+        let action = hk ? hk(this, info) : undefined;
+        if (action !== 'continue') action = onBreak ? onBreak(this, info) : action;
         if (action !== 'continue') return info;
         this.resumeOnce = true;   // 跨過目前斷點，執行這條指令
         continue;
       }
       this.resumeOnce = false;
       if (budget-- <= 0) return { reason: 'steps', eip: this.eip, step: this.steps };
+      if (this.pendingTraces && this.pendingTraces.length && this.steps % 4096 === 0) this.resolveTraces();
       const r = this.stepOne();
       if (r.reason === 'halt') return { reason: 'halt', eip: r.eip };
       if (r.reason === 'fault') return { reason: 'fault', eip: r.eip, error: r.error };

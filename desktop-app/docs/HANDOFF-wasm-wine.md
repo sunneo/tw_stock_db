@@ -307,7 +307,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 線上追蹤（`WINDBG=1`，unix_host.js 的新除錯開關，只印 window／monitor／display／desktop 類請求）：`create_window`／`set_window_pos` 的請求 **本身**已帶 `518532`、`517603`，所以錯在客戶端（win32u）算出矩形之前，不在伺服端回覆。`NtUserCreateWindowEx` 收到的參數（cx=0xc8、cy=0x78、style=0xcf0000）正確。
 - 已排除：DPI（`GetDeviceCaps(LOGPIXELS)`＝96）、框線（客戶區與視窗的差是 8、34，與一般 4px 框＋標題列相符）。
 - **根因（原始碼對照）**：`win32u/window.c` 的 `NtUserCreateWindowEx` 會呼叫 `WM_GETMINMAXINFO`，由 `DefWindowProc` 的 min／max track 尺寸夾住 `cx`、`cy`（`cx = max(min(cx, ptMaxTrackSize.x), ptMinTrackSize.x)`）。`ptMinTrackSize` 來自 `GetSystemMetrics(SM_CXMINTRACK／SM_CYMINTRACK)`，`SM_CYCAPTION` 來自 `iCaptionHeight = max(…, 2 + tm.tmHeight)`（`sysparams.c:4916`）。探針量到 `SM_CXMINTRACK=519172`、`SM_CYMINTRACK=518243`、`SM_CYCAPTION=519899`（應為約 112／27／19～26），與 `tm` 垃圾值吻合。
-- `tm` 之所以是垃圾：`GetTextMetricsA` 回 FALSE，`tm` 未寫入（`get_char_dimensions` 在 `NtGdiGetTextMetricsW` 失敗時直接 return，`sysparams.c:4850`）。`NtGdiGetTextMetricsW` 失敗是因為**沒有字型後端**：我們的 build 用的 `build32/include/config.h` 是 `/* #undef HAVE_FREETYPE */`，`w32u_freetype.o` 幾乎是空的；原生 `wine-install` 的 `win32u.so` 內含 `freetype.c`／`init_freetype_lib` 字串，系統有 `libfreetype.so.6`、`libfontconfig.so.1`，原生是用 dlopen 載入 FreeType。
+- **【更正】上一段「tm 是垃圾→字型後端缺席」是推論，除錯器不支持它**：`NtGdiGetTextMetricsW` 在初始化期間從未被呼叫（`DBG_TRACE=win32u.dll!NtGdiGetTextMetricsW:3` 只攔到探針自己那一次，回傳 0），所以「sysparams 讀未初始化 tm」這條路徑沒有被走到。字型後端的事實（`build32/include/config.h` 的 `HAVE_FREETYPE` 未定義；原生 `win32u.so` 含 freetype.c 並 dlopen libfreetype）仍然成立，但**不是已證實的根因**。
+- **除錯器實測（使用者原話：回傳疑問一律走除錯器）**：
+  - `NtUserCallOneParam(arg, 0xe)` 是 `GetSystemMetrics`（sysparams.c:7038 → `get_system_metrics(arg)`）。量到：SM 0（SM_CXSCREEN）=0x400 正確；SM 0x20（SM_CXSIZEFRAME）=4 正確；SM 4（SM_CYCAPTION）=0x7eedb（519899）垃圾；SM 0x22／0x23（MINTRACK）=0x7ec04／0x7e863 垃圾。
+  - `SM_CYCAPTION` 的程式碼是 `NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS)` 後回 `iCaptionHeight + 1`。但 `NtUserSystemParametersInfo`、`…ForDpi`、`NtUserScaleSystemMetricForDPIWithoutCache`、`NtUserGetSysColor` 在整個執行中**都沒有被攔到**（符號解析正常：SPI=0x7a86ea4c），`WindowMetrics` 相關登錄值也沒被讀（`tools/dbg_regval.js`：只有 LocaleName 等少數幾筆）。所以 caption 的來源**尚未查明**。
+  - 掃描 win32u 映像與 0x00100000–0x01FD0000 找不到 519899 或 519898，不是存在記憶體中的快取，可能是暫存器運算的結果。
+  - **目前確定的只有**：SM_CYCAPTION／MINTRACK 的回傳值是垃圾，來源在 win32u 的 get_system_metrics 內部，不經 SPI 也不經登錄值讀取。下一步見 §8 第 0 項之後的除錯器待辦。
 - **所以不是 struct 版面或 64 位欄位問題**：TEXTMETRIC、NONCLIENTMETRICS、MINMAXINFO、WINDOWPOS 全是 32 位欄位（未以 abi_layout_test 量測，這點是依定義判斷）。
 - 原生對照的限制：WSL 原生是 `--without-x`，`CreateWindowA` 回 hwnd 0、err 1400，無法直接比視窗矩形；Xvfb 也沒有幫助（win32u.so 沒有 X11 驅動，不是裝 Xvfb 就能建視窗）。本輪未裝任何東西、未用 sudo。
 
@@ -411,6 +416,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 「Boxedwine 只是效能／功能對照」（via leader）
 - 「獨立 repo：wine on web、python-bridge、webgl 要設計得夠獨立、接出來的變成可活動的接線」（via leader）
 - 後續用例：notepad++、Quake 共享版、Diablo 共享版、LINE；counter strike 不用。（via leader）
+- 「有什麼回傳疑問，統一走我們的debugger」（leader 轉達，2026-12-13，原話）：任何可疑的回傳值（例如 GetWindowRect 的垃圾值）一律用我們的差分除錯器查：guest_debug.js（斷點、watch 找出是哪個 eip 寫入、改暫存器／記憶體／eip）、TRACE_OUT＋tools/align.js 對原生軌跡比對，不要靠猜或加臨時 printf 推論。除錯器缺什麼能力（例如 watch 一段 RECT 結構、在 unix 側／wineserver 的回覆邊界下斷點、wasm 側函式的回傳值追蹤、登錄值修補）就先補到除錯器裡並寫進本文件用法，再用它查。
+- 「不論執行發生問題，回傳問題，統一都用我們做出來的debugger, 那個工具就是用來解惑對齊用的」（leader 轉達，2026-12-13，原話）：範圍包含執行失敗／當掉／卡住、回傳值可疑、輸出與原生不同；一律用差分除錯器（guest_debug.js、TRACE_OUT、tools/align.js、覆蓋層／登錄修補）定位對齊點，不靠猜測，不以一次性臨時探針當主要手段。每個修正的回報要附除錯器證據（第一個分歧或斷點／watch 輸出）。除錯器不夠用就先擴充它（擴充本身算進度，可 commit）。
 - 「大概最多用到周用量 90%」（via leader）。目前周用量已接近 90%，**之後只做 §8 第 0 項以內的必要工作，其餘留給使用者排程**。
 
 ## 8. 待辦順序（依序）
@@ -431,6 +438,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 連續做；小段可驗證就 commit。不做假驗收：沒跑過的測試不寫成通過。
 - 以原生為準，不寬鬆：PE 載入與 Unix 側必須與原生 Wine 一致；不一致就報錯，不加 lenient 捷徑。
 - 比對原生時用 `WINEDEBUG=+loaddll,+module,+file`，先看原生行為再寫。
+- **除錯一律走差分除錯器（使用者 2026-12-13 原話，見 §7）**：可疑回傳、執行失敗、卡住、輸出不同，先用 `TRACE_OUT` 產生我們的軌跡，`tools/align.js` 對黃金檔或原生軌跡找第一個分歧；再用 `DBG=1`／`DBG_BP`／`DBG_WATCH`／`DBG_SCRIPT` 在分歧點下斷點或 watch。不以臨時 printf 或猜測當主要手段。除錯器能力不足就先擴充（擴充可 commit），並寫進本節用法。每個修正的回報附第一個分歧或斷點／watch 的輸出。
+  - **除錯器用法（2026-12-13 擴充，guest_debug.js）**：
+    - `dbg.modules()`：讀客體自己的 PEB_LDR_DATA（FS→PEB→Ldr→InLoadOrderModuleList），回傳 `{name, base, size}`。
+    - `dbg.symbol('win32u.dll!NtUserCallOneParam')`：從客體記憶體的匯出表解析位址（不讀宿主檔案）。模組還沒載入回 null。
+    - `dbg.traceCall(spec, nargs, log, {onReturn(d, args)})`：進入時記參數與返回位址、在返回位址設一次性斷點、記 eax；符號晚於啟動時每 4096 步重試解析。
+    - `DBG_TRACE=dll!函式:參數個數,...`（m0_run.js）：命令列版的 traceCall。注意只能攔到**匯出**函式；static 內部函式沒有符號，攔不到。
+    - 腳本範例：`tools/dbg_sysmetrics.js`（SPI 追蹤）、`tools/dbg_find_value.js`（回傳值 NtUserCallOneParam 的記憶體掃描）、`tools/dbg_regval.js`（NtQueryValueKey 的值名稱與資料）。
+    - 常用：`DBG=1 M1_INIT=1 M1_EXE=<exe> DBG_TRACE="win32u.dll!NtUserCreateWindowEx:17" node m0_run.js`；入口位址見 `DBG start entry=`，腳本用 `DBG_BP=<入口>` 才會進 onBreak。
+    - 慢：DBG 模式是單步直譯，約 1–2 分鐘一次。
 - 回報格式：繁體中文；結果在前；最後一行 `WALLS:`（卡住時寫卡點與已排除項目）。卡住超過 3 次嘗試或需要 leader 決策才回報，否則持續做。
 - 長輸出用 `| tail`／`grep`，不要整份讀進 context。
 - 每批 commit 訊息列出「編入檔案／墊片清單」，並以 `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>` 結尾。

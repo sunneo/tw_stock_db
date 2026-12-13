@@ -487,6 +487,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       const [a, l, lab] = spec.split(':');
       dbg.watch(parseInt(a, 16), parseInt(l, 16), lab || '');
     }
+    // DBG_TRACE=dll!函式:參數個數,...　函式呼叫追蹤（進入記參數、返回記 eax）；符號在模組載入後才解析
+    for (const spec of (process.env.DBG_TRACE || '').split(',').filter(Boolean)) {
+      const i = spec.lastIndexOf(':');
+      dbg.traceCall(spec.slice(0, i), parseInt(spec.slice(i + 1), 10));
+    }
     const script = process.env.DBG_SCRIPT ? require(path.resolve(process.env.DBG_SCRIPT)) : null;
     const onBreak = (d, info) => {
       console.log('DBG break ' + hx(info.eip) + ' 第' + info.hits + '次 step ' + info.step);
