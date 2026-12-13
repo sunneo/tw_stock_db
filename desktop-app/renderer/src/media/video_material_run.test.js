@@ -349,6 +349,15 @@ tests.push(t('沒有可用的看圖模型（noVision）：完全不送看圖請�
   });
 }));
 
+tests.push(t('附錄原始影格：11 張時分兩頁，每頁都通過向量頁檢查（第三列說明字不超出 0–1000）', function () {
+  var VEC = require('../docgen/docgen_vector.js');
+  var pages = []; for (var i = 1; i <= 11; i++) pages.push({ index: i, frameSec: i, frameJpeg: JPEG, desc: JSON.parse(GOOD) });
+  var spec = R.toVectorSpec({ title: 'x', pages: pages });
+  var appendix = spec.pages.slice(spec.pages.length - 2);
+  assert.equal(appendix.length, 2, '11 張應分成兩頁附錄');
+  spec.pages.forEach(function (pg, k) { assert.deepEqual(VEC.validatePage(pg), [], '第 ' + (k + 1) + ' 頁應合格'); });
+}));
+
 Promise.all(tests).then(function () {
   console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
   if (fails) process.exit(1);

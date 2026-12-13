@@ -400,7 +400,7 @@
   function solidOrNo(hex) { return hex ? '<a:solidFill><a:srgbClr val="' + hex + '"/></a:solidFill>' : '<a:noFill/>'; }
   // 錨定到頁面的圖形外殼（位置用 pt，轉成 EMU）。graphic 是 a:graphicData 裡的內容；uri 決定它是形狀還是圖片。
   function anchorXml(id, box, z, uri, inner, name) {
-    return '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' + (251658240 + (z || 1)) + '" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+    return '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' + (z || 1) + '" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
       + '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>' + emu(box.x) + '</wp:posOffset></wp:positionH>'
       + '<wp:positionV relativeFrom="page"><wp:posOffset>' + emu(box.y) + '</wp:posOffset></wp:positionV>'
       + '<wp:extent cx="' + emu(box.w) + '" cy="' + emu(box.h) + '"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
@@ -464,12 +464,12 @@
       // 每個元素各放一段（錨定圖形）：同一段裡後面的文字會被前面的方框蓋住（LibreOffice 實測），分段就沒有這個問題
       // 圖形先、文字後：文字永遠疊在圖形上面（LibreOffice 實測：文字在前、方框在後時，後面的文字會被蓋住）
       var ops0 = V.layoutPage(page, V.A4);
-      var ops = ops0.filter(function (o) { return o.k !== 'text'; }).concat(ops0.filter(function (o) { return o.k === 'text'; }));
+      var ops = ops0.filter(function (o) { return o.k !== 'text' && o.k !== 'image'; }).concat(ops0.filter(function (o) { return o.k === 'text'; }), ops0.filter(function (o) { return o.k === 'image'; }));
       ops.forEach(function (o, j) {
         n++;
         var xml = vecShapeXml(o, n, images);
         var brk = (i > 0 && j === 0) ? '<w:pageBreakBefore/>' : '';
-        blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + brk + '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>' + xml + '</w:p>', images: images.splice(0) });
+        blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + brk + '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>' + xml + '</w:p>', images: images.splice(0) });
       });
       if (!ops.length) blocks.push({ t: 'vraw', xml: '<w:p><w:pPr>' + (i > 0 ? '<w:pageBreakBefore/>' : '') + '</w:pPr></w:p>', images: [] });
     });

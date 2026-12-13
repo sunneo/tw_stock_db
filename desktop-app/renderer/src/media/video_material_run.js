@@ -121,17 +121,23 @@
   }
 
   // 附錄：原始影格（每頁一張，4 欄；影格 9:16，換算成 0–1000 單位）
-  function appendixPage(model) {
-    var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數', size: 16, bold: true }];
+  // 附錄：原始影格（每頁最多 8 張＝2 列×4 欄；影格 9:16，換算成 0–1000 單位）。超過 8 張就另起一頁，
+  // 否則第三列的說明字會超出 0–1000（實測：11 段時整份被拒絕）。
+  function appendixPages(model) {
     var wUnit = 200, hUnit = Math.round(200 * (960 / 540) * CONTENT_W_PT / CONTENT_H_PT); // 影格寬高比換成版面單位
-    var pages = (model.pages || []).filter(function (p) { return p.frameJpeg; });
-    pages.forEach(function (p, i) {
-      var col = i % 4, row = Math.floor(i / 4);
-      var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
-      els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
-      els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
-    });
-    return { elements: els };
+    var frames = (model.pages || []).filter(function (p) { return p.frameJpeg; });
+    var out = [];
+    for (var s0 = 0; s0 < frames.length; s0 += 8) {
+      var els = [{ type: 'text', x: 40, y: 50, text: '附錄：原始影格與秒數' + (s0 ? '（續）' : ''), size: 16, bold: true }];
+      frames.slice(s0, s0 + 8).forEach(function (p, i) {
+        var col = i % 4, row = Math.floor(i / 4);
+        var x = 30 + col * 235, y = 110 + row * (hUnit + 90);
+        els.push({ type: 'image', x: x, y: y, w: wUnit, h: hUnit, data: p.frameJpeg });
+        els.push({ type: 'text', x: x, y: y + hUnit + 40, text: p.frameSec + ' 秒 · 第 ' + p.index + ' 頁', size: 9, bold: false });
+      });
+      out.push({ elements: els });
+    }
+    return out;
   }
 
   // 推斷內容清單：每一列＝頁碼、內容、依據（推斷的元素、自我比對補上的項目、讀不成的段落）。沒有就寫明沒有。
@@ -193,7 +199,7 @@
   function toVectorSpec(model) {
     var pages = (model.pages || []).map(function (p) { return p.desc ? descToVectorPage(p.desc, p.crops) : unreadPage(p); });
     pages = pages.concat(inferredPages(model));
-    if ((model.pages || []).some(function (p) { return p.frameJpeg; })) pages.push(appendixPage(model));
+    pages = pages.concat(appendixPages(model));
     return { vector: true, title: String(model.title || 'material'), pages: pages };
   }
 
