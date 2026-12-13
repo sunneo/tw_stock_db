@@ -427,6 +427,14 @@
         };
     }
 
+    // yt-dlp 橋接回傳給 Python 的網址：代理包過的網址（含 /proxy/）不能回傳，否則 yt-dlp 會當成轉址一直重打。
+    // 真的轉址（瀏覽器已經跟到別的網址）則用真正的最終網址。
+    function bridgeResponseUrl(requested, respUrl) {
+        const r = String(respUrl || '');
+        if (!r || r.indexOf('/proxy/') >= 0) return String(requested || '');
+        try { new URL(r); return r; } catch (_) { return String(requested || ''); }
+    }
+
     // 給對話與斜線指令顯示的摘要（不含 cookie 內容）
     function summarizeResult(r) {
         if (!r) return '影片下載沒有回傳結果';
@@ -441,6 +449,6 @@
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult,
+        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
     };
 });

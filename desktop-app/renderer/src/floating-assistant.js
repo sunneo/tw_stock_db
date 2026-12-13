@@ -81238,6 +81238,14 @@ const holder = {};
         };
     }
 
+    // yt-dlp 橋接回傳給 Python 的網址：代理包過的網址（含 /proxy/）不能回傳，否則 yt-dlp 會當成轉址一直重打。
+    // 真的轉址（瀏覽器已經跟到別的網址）則用真正的最終網址。
+    function bridgeResponseUrl(requested, respUrl) {
+        const r = String(respUrl || '');
+        if (!r || r.indexOf('/proxy/') >= 0) return String(requested || '');
+        try { new URL(r); return r; } catch (_) { return String(requested || ''); }
+    }
+
     // 給對話與斜線指令顯示的摘要（不含 cookie 內容）
     function summarizeResult(r) {
         if (!r) return '影片下載沒有回傳結果';
@@ -81252,7 +81260,7 @@ const holder = {};
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult,
+        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
     };
 });
 
@@ -157059,7 +157067,7 @@ ${sourceTool.handlerScript}
                     console.log(`[yt-dlp http bridge] 收到${buf.length}bytes，結尾200字元＝${JSON.stringify(tail)}，url=${url}`);
                 }
                 // 回傳原本請求的網址，不回傳 proxy 包過的 resp.url（否則 yt-dlp 會當成轉址，一直重打 /proxy/http://…/proxy/… 巢狀網址）
-                const finalUrl = resp.url && resp.url.indexOf('/proxy/') < 0 ? resp.url : url;
+                const finalUrl = FaVideoFetch.bridgeResponseUrl(url, resp.url);
                 return { status: resp.status, url: finalUrl, headersJson: JSON.stringify(respHeaders), body: buf };
             },
             // 同步版本（給終端機裡的python用：那條路徑是pyodide.runPython同步執行，沒有JSPI可以await，

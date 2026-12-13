@@ -266,6 +266,55 @@ function makeDeps(over) {
         t('摘要有成功、失敗、跳過', /a\.mp4/.test(txt) && /Login required/.test(txt) && /youtube_download/.test(txt) && /已用登入狀態/.test(txt), txt);
     }
 
+    // 18. 橋接回傳網址：代理包過的網址不回傳（防止 yt-dlp 無限重打），真轉址才用最終網址
+    {
+        const REQ = 'https://cdn.example.com/v.mp4';
+        t('無轉址（resp.url 是代理網址）回原網址', V.bridgeResponseUrl(REQ, 'http://127.0.0.1:4956/proxy/' + REQ) === REQ);
+        t('多層代理網址也回原網址', V.bridgeResponseUrl(REQ, 'http://127.0.0.1:4956/proxy/http://127.0.0.1:4956/proxy/' + REQ) === REQ);
+        t('真轉址到別站：用最終網址', V.bridgeResponseUrl(REQ, 'https://other.example.net/real.mp4') === 'https://other.example.net/real.mp4');
+        t('resp.url 空白回原網址', V.bridgeResponseUrl(REQ, '') === REQ);
+        t('resp.url 不合法回原網址', V.bridgeResponseUrl(REQ, 'not a url') === REQ);
+    }
+    // 19. 寫 cookie 檔前一定先載入 Pyodide（寫入順序）
+    {
+        const order = [];
+        const fa = {
+            _pyodideInstance: null,
+            async _ensureYtDlpLoaded() {
+                order.push('ensure-start');
+                await new Promise((r) => setTimeout(r, 5));
+                this._pyodideInstance = { FS: { writeFile(p, text) { order.push('write:' + p + ':' + text.length); }, unlink() {} } };
+                order.push('ensure-done');
+            },
+        };
+        const deps = V.makeHostDeps(fa);
+        const p = await deps.writeFile('c.txt', 'abc');
+        t('寫入前先載入 Pyodide（順序正確）', order.join(' > ') === 'ensure-start > ensure-done > write:/tmp/c.txt:3', order);
+        t('寫入路徑在 /tmp', p === '/tmp/c.txt');
+        // 載入失敗：寫入不能假裝成功
+        const bad = { _pyodideInstance: null, async _ensureYtDlpLoaded() { throw new Error('載入失敗'); } };
+        let msg = '';
+        try { await V.makeHostDeps(bad).writeFile('c.txt', 'x'); } catch (e) { msg = e.message; }
+        t('Pyodide 載入失敗時寫入丟出原因', msg === '載入失敗', msg);
+    }
+    // 20. 橋接的 x-fa 標頭轉換（取自 floating-assistant 原始碼的 _httpProxyControlHeaders，原樣執行）
+    {
+        const fs = require('fs'); const path = require('path');
+        const src = fs.readFileSync(path.join(__dirname, '..', 'floating-assistant.js'), 'utf8');
+        const a = src.indexOf('    _httpProxyControlHeaders(headers, o) {');
+        let depth = 0, end = -1;
+        for (let i = a; i < src.length; i++) { const c = src[i]; if (c === '{') depth++; else if (c === '}') { depth--; if (depth === 0) { end = i + 1; break; } } }
+        const vm = require('vm');
+        const obj = vm.runInNewContext('({' + src.slice(a, end) + '})');
+        const out1 = obj._httpProxyControlHeaders({ Cookie: 'a=b', Referer: 'https://r.example/', 'User-Agent': 'UA-X', Accept: '*/*' }, {});
+        t('Cookie 轉成 x-fa-cookie（不留 Cookie）', out1['x-fa-cookie'] === 'a=b' && !('Cookie' in out1) && !('cookie' in out1), out1);
+        t('Referer 轉成 x-fa-referer', out1['x-fa-referer'] === 'https://r.example/' && !('Referer' in out1), out1);
+        t('User-Agent 轉成 x-fa-user-agent', out1['x-fa-user-agent'] === 'UA-X' && !('User-Agent' in out1), out1);
+        t('其他標頭保留', out1.Accept === '*/*', out1);
+        const out2 = obj._httpProxyControlHeaders({ cookie: 'lower=1' }, { cookie: 'opt=2' });
+        t('明確傳入的 cookie 選項優先', out2['x-fa-cookie'] === 'opt=2', out2);
+    }
+
     console.log('video_fetch_core: ' + pass + ' passed, ' + fail + ' failed');
     if (fail) process.exitCode = 1;
 })();
