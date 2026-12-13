@@ -15,8 +15,10 @@ async function fetchWithCache(base, rel, fresh) {
   const url = base + rel;
   let cache = null;
   try { cache = typeof caches !== 'undefined' ? await caches.open('fa-wine-assets-v1') : null; } catch (_) { cache = null; }
-  if (cache && !fresh) { const hit = await cache.match(url); if (hit) return new Uint8Array(await hit.arrayBuffer()); }
-  const r = await fetch(url);
+  // manifest.json 一律不走快取（資產更新後，舊 manifest 會讓舊檔案組永遠自洽，新 dll 永遠不會下載）；其他檔案內容由 manifest 的 SHA-256 把關
+  const isManifest = rel === 'manifest.json';
+  if (cache && !fresh && !isManifest) { const hit = await cache.match(url); if (hit) return new Uint8Array(await hit.arrayBuffer()); }
+  const r = await fetch(url + (isManifest ? '?_cb=' + Date.now() : ''), (isManifest || fresh) ? { cache: 'no-store' } : undefined);
   if (!r.ok) throw new Error('下載失敗 ' + url + '（HTTP ' + r.status + '）');
   const bytes = new Uint8Array(await r.arrayBuffer());
   if (cache) { try { await cache.put(url, new Response(bytes.slice())); } catch (_) { /* 配額不足就不快取 */ } }
