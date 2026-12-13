@@ -175,8 +175,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1906617,
-   "md5": "52e7e616def85921b8114e42105af876"
+   "size": 1905569,
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2312,7 +2312,7 @@
   }
  },
  "core": {
-  "size": 7289481,
-  "md5": "76b48b6bbaa268a665703d861ab2de23"
+  "size": 7289874,
+  "md5": "6fdb2e43432c03582a5db32da625c811"
  }
 }
