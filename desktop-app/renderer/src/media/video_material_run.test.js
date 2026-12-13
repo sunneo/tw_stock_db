@@ -233,6 +233,82 @@ tests.push(t('附錄列出推斷內容（頁碼、內容、依據）與讀不成
   assert.ok(/沒有推斷內容/.test(JSON.stringify(none.pages)));
 }));
 
+var PAGES_MOD = require('./video_material_pages.js');
+var PNGB = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]);
+
+tests.push(t('標籤路線不逐格問：40 格、標籤只換一次，問的次數遠少於 40', function () {
+  var s = scripted([GOOD]);
+  var calls = 0;
+  var deps = {
+    probe: function () { return Promise.resolve({ durationSec: 20 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { throw new Error('標籤路線不應呼叫像素分頁'); },
+    pageLabel: function (jpeg, tt, q) { calls++; return Promise.resolve(q < 17 ? 'A' : 'B'); },
+    segmentByLabels: function (labels) { return PAGES_MOD.groupByLabels(labels, { minRun: 2 }); },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    ask: s.ask, toDataUrl: fakeToUrl
+  };
+  return R.analyzeVideo({}, deps, {}).then(function (res) {
+    assert.equal(res.pages.length, 2);
+    assert.equal(res.segMode, 'labels');
+    assert.ok(calls < 20, '問了 ' + calls + ' 次（應遠少於 40）');
+    assert.equal(res.pages[0].end, 16 * 0.5);
+    assert.equal(res.pages[1].start, 17 * 0.5);
+  });
+}));
+
+tests.push(t('沒有看圖模型：讀不成的頁仍附去手影像（不改字），附錄寫明未讀字與像素分頁', function () {
+  var noVision = { ask: function () { return Promise.reject(new Error('沒有可用的看圖模型')); }, toDataUrl: fakeToUrl };
+  var got = null;
+  var deps = Object.assign({
+    probe: function () { return Promise.resolve({ durationSec: 2 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 1 }, { startIdx: 2, endIdx: 3 }]; },
+    pickFrame: function (frames, seg) { return frames[seg.startIdx]; },
+    pageImage: function () { return Promise.resolve(PNGB); },
+    render: { pdf: function (spec) { got = spec; return Promise.resolve(new Uint8Array([1])); }, pptx: function () { return Promise.resolve(new Uint8Array([1])); }, docx: function () { return Promise.resolve(new Uint8Array([1])); } },
+    writeOut: function (base, fmt) { return Promise.resolve({ name: base + '.' + fmt }); },
+    videos: function () { return Promise.resolve([{ name: 'v', video: {} }]); }
+  }, noVision);
+  return R.runBatch({ deliver: ['pdf'] }, deps).then(function (r) {
+    assert.equal(r.outputs.length, 1, '讀不成也要產出檔案');
+    assert.ok(r.failed.some(function (f) { return /沒有可用的看圖模型/.test(f.error); }), '失敗原因要寫在結果裡');
+    var txt = JSON.stringify(got);
+    assert.ok(/未讀字/.test(txt) && /"type":"image"/.test(txt), '頁面應是去手影像＋未讀字說明');
+    assert.ok(/沒有看圖模型，只依像素推斷/.test(txt), '像素分頁要列在附錄');
+  });
+}));
+
+tests.push(t('插圖：描述裡的 image 元素從原影格裁下，嵌進向量頁；沒裁到就寫在附錄', function () {
+  var desc = { index: 1, elements: [
+    { type: 'text', src: 'seen', text: 'pen', x: 100, y: 800, size: 20 },
+    { type: 'image', src: 'seen', x: 100, y: 200, w: 300, h: 300 }
+  ] };
+  var withCrop = R.descToVectorPage(desc, { 1: PNGB });
+  assert.equal(withCrop.elements.filter(function (e) { return e.type === 'image'; }).length, 1);
+  var noCrop = R.descToVectorPage(desc, {});
+  assert.equal(noCrop.elements.filter(function (e) { return e.type === 'image'; }).length, 0);
+  var s = scripted([JSON.stringify({ title: 'x', elements: desc.elements })]);
+  var cropCalls = [];
+  var deps = {
+    probe: function () { return Promise.resolve({ durationSec: 1 }); },
+    captureFrame: function () { return Promise.resolve(JPEG); },
+    pixels: function () { return Promise.resolve({ w: 1, h: 1, gray: new Uint8Array(1) }); },
+    segmentFrames: function () { return [{ startIdx: 0, endIdx: 1 }]; },
+    pickFrame: function (frames) { return frames[0]; },
+    cropPicture: function (jpeg, box, page) { cropCalls.push({ box: box, page: page }); return Promise.resolve(PNGB); },
+    ask: s.ask, toDataUrl: fakeToUrl
+  };
+  return R.analyzeVideo({}, deps, {}).then(function (res) {
+    assert.equal(cropCalls.length, 1);
+    assert.deepEqual(cropCalls[0].box, { x: 100, y: 200, w: 300, h: 300 });
+    assert.equal(res.pages[0].crops[1], PNGB);
+    assert.equal(R.inferredRows({ pages: res.pages }).length, 0, '插圖有裁到就不列為推斷');
+  });
+}));
+
 Promise.all(tests).then(function () {
   console.log('\nvideo_material_run: ' + passes + ' passed, ' + fails + ' failed');
   if (fails) process.exit(1);

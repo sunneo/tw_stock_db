@@ -120,5 +120,29 @@ t('標籤分段：單格的雜訊標籤併入前一頁，不會變成一頁', fu
   assert.equal(segs[0].endIdx, 4);
 });
 
+// 合成影格：灰階木頭底、亮白紙、紙上的墨跡方塊（pattern 不同＝不同頁）。
+function synthFrame(pattern) {
+  var W = 180, H = 320, g = new Uint8Array(W * H);
+  for (var i = 0; i < W * H; i++) g[i] = 70;
+  for (var y = 40; y < 280; y++) for (var x = 20; x < 160; x++) g[y * W + x] = 225;
+  var blocks = pattern === 'A' ? [[40, 70, 50, 30], [100, 150, 40, 40]] : [[40, 70, 50, 30], [100, 200, 60, 20]];
+  blocks.forEach(function (b) { for (var yy = b[1]; yy < b[1] + b[3]; yy++) for (var xx = b[0]; xx < b[0] + b[2]; xx++) g[yy * W + xx] = 20; });
+  return { gray: g, w: W, h: H };
+}
+
+t('換頁候選：同一頁的格不算候選，換頁的那一格要被找到', function () {
+  var frames = [];
+  for (var i = 0; i < 20; i++) frames.push(synthFrame(i < 10 ? 'A' : 'B'));
+  var cs = P.candidateCuts(frames, {});
+  assert.ok(cs.some(function (c) { return c >= 9 && c <= 11; }), '候選應含第 10 格附近：' + JSON.stringify(cs));
+  assert.ok(cs.every(function (c) { return c >= 9 && c <= 11; }), '不應有同頁的候選：' + JSON.stringify(cs));
+});
+
+t('換頁候選：全部相同的影格沒有候選', function () {
+  var frames = [];
+  for (var i = 0; i < 12; i++) frames.push(synthFrame('A'));
+  assert.deepEqual(P.candidateCuts(frames, {}), []);
+});
+
 console.log('\nvideo_material_pages: ' + passes + ' passed, ' + fails + ' failed');
 if (fails) process.exit(1);

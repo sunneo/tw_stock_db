@@ -242,8 +242,46 @@
     return merged.map(function (m) { return { startIdx: m.startIdx, endIdx: m.endIdx, label: m.label }; });
   }
 
+  // 換頁候選（像素，只用來決定「要在哪幾格問看圖模型」，不決定分頁）：相鄰兩格的區塊差（4×4 區塊平均，
+  // 只比兩邊都看得到的區塊）。取分位數門檻（不寫死：依這支影片自己的變化分佈），局部最大值才算候選，候選之間至少相隔 minGap 格。
+  // 寬鬆：寧可多問，也不漏掉換頁點。回傳影格序號（升冪）。
+  function candidateCuts(frames, opts) {
+    var o = opts || {}, B = 4, BW = 30, BH = 42, NB = BW * BH, Q = o.quantile == null ? 0.85 : o.quantile, minGap = o.minGap || 4;
+    var feats = frames.map(function (f) {
+      var a = analyzeFrame(f.gray, f.w, f.h, {});
+      var m = new Float32Array(NB), v = new Uint8Array(NB);
+      if (a.ok) for (var by = 0; by < BH; by++) for (var bx = 0; bx < BW; bx++) {
+        var s = 0, c = 0;
+        for (var y = 0; y < B; y++) for (var x = 0; x < B; x++) { var k = (by * B + y) * 120 + bx * B + x; if (a.visible[k]) { s += a.gray[k]; c++; } }
+        if (c >= B * B * 0.75) { m[by * BW + bx] = s / c; v[by * BW + bx] = 1; }
+      }
+      return { ok: a.ok, m: m, v: v };
+    });
+    var ch = new Array(frames.length).fill(-1);
+    for (var q = 1; q < frames.length; q++) {
+      var A = feats[q - 1], Bf = feats[q];
+      if (!A.ok || !Bf.ok) continue;
+      var both = 0, diff = 0;
+      for (var k2 = 0; k2 < NB; k2++) { if (!A.v[k2] || !Bf.v[k2]) continue; both++; if (Math.abs(A.m[k2] - Bf.m[k2]) > 30) diff++; }
+      if (both >= NB * 0.2) ch[q] = diff / both;
+    }
+    var vals = ch.filter(function (x) { return x >= 0; }).sort(function (a, b) { return a - b; });
+    if (!vals.length) return [];
+    var thr = vals[Math.min(vals.length - 1, Math.floor(Q * (vals.length - 1)))];
+    var floor = o.floor == null ? 0.03 : o.floor; // 幾乎沒變的格（全部相同）不是候選
+    var out = [];
+    for (var q2 = 1; q2 < frames.length; q2++) {
+      var v2 = ch[q2];
+      if (v2 < 0 || v2 < thr || v2 < floor) continue;
+      var isMax = true;
+      for (var d = -2; d <= 2; d++) { var r = ch[q2 + d]; if (d && r !== undefined && r > v2) { isMax = false; break; } }
+      if (isMax && (!out.length || q2 - out[out.length - 1] >= minGap)) out.push(q2);
+    }
+    return out;
+  }
+
   return {
-    medianOf: medianOf, groupByLabels: groupByLabels,
+    medianOf: medianOf, groupByLabels: groupByLabels, candidateCuts: candidateCuts,
     DEF: DEF, brightMask: brightMask, largestComponent: largestComponent, quadOf: quadOf, warpQuad: warpQuad, subtitleBand: subtitleBand,
     analyzeFrame: analyzeFrame, dilate: dilate, mismatch: mismatch, segmentFrames: segmentFrames
   };
