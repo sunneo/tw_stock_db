@@ -39,6 +39,18 @@ const dllDir = HE.nativeToHost(HE.INSTALL + '/lib/wine/i386-windows');
 for (const f of DLLS) put('i386-windows/' + f, need(path.join(dllDir, f)));
 const nlsDir = HE.nativeToHost(HE.INSTALL + '/share/wine/nls');
 for (const f of NLS) put('nls/' + f, need(path.join(nlsDir, f)));
+// 字型（自己散布；授權見 LICENSES.md）：來源目錄預設 ai-temp/wine-fonts-src（不進 git），缺檔即失敗。
+//   Liberation Sans／Serif／Mono（SIL OFL 1.1）：Arial／Times New Roman／Courier New 的替代（與 Wine 的 FontSubstitutes 對應）
+//   DejaVu Sans（Bitstream Vera 衍生，可自由散布）：Liberation 沒有的字形的後備
+//   NotoSansCJKtc-Regular.otf（SIL OFL 1.1）：Noto Sans CJK TC 的子集（Latin＋常用標點＋Big5 第一級字），繁中顯示用
+const FONT_SRC = process.env.WINE_FONTS_SRC || path.resolve(__dirname, '../../../../../../ai-temp/wine-fonts-src');
+const FONTS = ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf', 'LiberationSans-Italic.ttf', 'LiberationSans-BoldItalic.ttf',
+  'LiberationSerif-Regular.ttf', 'LiberationSerif-Bold.ttf', 'LiberationSerif-Italic.ttf', 'LiberationSerif-BoldItalic.ttf',
+  'LiberationMono-Regular.ttf', 'LiberationMono-Bold.ttf', 'LiberationMono-Italic.ttf', 'LiberationMono-BoldItalic.ttf',
+  'DejaVuSans.ttf', 'DejaVuSans-Bold.ttf', 'NotoSansCJKtc-Regular.otf'];
+const FONT_LICENSES = ['LICENSE-liberation.txt', 'LICENSE-dejavu.txt', 'LICENSE-noto-cjk.txt'];
+for (const f of FONTS) put('fonts/' + f, need(path.join(FONT_SRC, f)));
+for (const f of FONT_LICENSES) put('fonts/licenses/' + f, need(path.join(FONT_SRC, f)));
 // 前綴登錄檔含建置機的使用者名稱、電腦名稱（wineboot 寫入）：公開資產不得帶個人／公司資訊，一律換成通用名稱。
 // 換完後再掃一次，仍殘留就失敗（不默默放行）。
 const secrets = [os.userInfo().username, os.hostname()];
@@ -69,8 +81,12 @@ Wine 以 GNU LGPL 2.1 或更新版授權。對應原始碼為上述 tarball 加�
 | i386-windows/*.dll | Wine 內建 PE：${DLLS.join('、')} | LGPL-2.1+ |
 | nls/*.nls | Wine 的 NLS 資料（nls/ 由 Unicode Consortium 資料產生） | LGPL-2.1+（資料來源：Unicode License） |
 | prefix/*.reg | 以原生 wineboot 初始化的前綴登錄檔（內容由 Wine 的 wine.inf 產生） | LGPL-2.1+ |
+| fonts/LiberationSans／Serif／Mono-*.ttf | Liberation Fonts 2.1.5（Red Hat／Google；Debian fonts-liberation2）；Arial／Times New Roman／Courier New 的替代 | SIL OFL 1.1（全文：fonts/licenses/LICENSE-liberation.txt） |
+| fonts/DejaVuSans*.ttf | DejaVu Sans（Bitstream Vera 衍生）；後備字形 | DejaVu 授權（Bitstream Vera 條款＋公有領域增補，全文：fonts/licenses/LICENSE-dejavu.txt） |
+| fonts/NotoSansCJKtc-Regular.otf | Noto Sans CJK TC（Google／Adobe）的子集：Latin、常用標點與全形、Big5 第一級字（6008 字元）；由 fonttools pyftsubset 產生 | SIL OFL 1.1（全文：fonts/licenses/LICENSE-noto-cjk.txt） |
 
+字型來源：Debian 套件 fonts-liberation、fonts-dejavu-core、fonts-noto-cjk（本機安裝檔，未修改，僅 Noto 做子集化）。
 完整性：manifest.json 記錄每個檔案的大小與 SHA-256，載入端必須驗證。
-未列入：任何 Microsoft 程式碼；字型（文字繪製尚未接入）。
+未列入：任何 Microsoft 程式碼或 Microsoft 字型（Tahoma、MS Sans Serif、Courier New 等皆以上列替代字型取代）。
 `);
 console.log('已寫出 ' + W + '（' + files.length + ' 個檔案，' + files.reduce((n, f) => n + f.size, 0) + ' 位元組）');

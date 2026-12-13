@@ -323,6 +323,26 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 **WINDBG 開關**：`WINDBG=1` 印 window／monitor／display／desktop 請求的 header 與 reply（十六進位）。與 `UNIX_TRACE` 獨立。
 
+### 2.12 2026-12-13 worker：字型資產與 FreeType（進行中，交接）
+
+**已完成（未 commit 的部分見下）**
+- 字型來源（不進 git，`ai-temp\wine-fonts-src`）：Liberation Fonts 2.1.5（SIL OFL 1.1；來自 Debian `fonts-liberation2`，**不要用 `fonts-liberation` 1.07**，那是 Liberation 授權）、DejaVu Sans 2.37＋Bold（Bitstream Vera 衍生）、`NotoSansCJKtc-Regular.otf`（Noto Sans CJK TC 子集：Latin＋標點＋Big5 第一級 6008 字元，fonttools pyftsubset，2,986,948 bytes，SIL OFL 1.1）、三份授權全文。
+- `tools/build_wine_assets.js`：`wine/fonts/*` 與 `wine/fonts/licenses/*` 進 manifest，LICENSES.md 有清單（`WINE_FONTS_SRC` 可覆寫來源目錄，缺檔即失敗）。
+- FreeType 2.13.3 原始碼：`ai-temp\wine-src\freetype-dl\freetype-2.13.3.tar.xz`（sha256 `0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289`，2,617,564 bytes，使用者同意下載），解壓到新空目錄 `ai-temp\wine-src\freetype-src\freetype-2.13.3`。授權 FTL。
+
+**阻礙與事實（已查證）**
+- `win32u/freetype.c` 用 `dlopen`＋`LOAD_FUNCPTR`（`MAKE_FUNCPTR(FT_New_Face)` 等，約 1830 行起）。wasm 沒有 dlopen，必須改成靜態指標指派（同 virtual.c 補丁的做法：`pFT_X = FT_X`），並且 `build32/include/config.h` 的 `HAVE_FREETYPE` 要定義（目前是 `/* #undef HAVE_FREETYPE */`，所以 `w32u_freetype.o` 是空的）。
+- Wine 用 `FT_New_Face(路徑)` 讀系統字型檔（約 1015 行），也有 `FT_New_Memory_Face`（約 1020、2430 行）。路徑版需要 FreeType 的 stdio 系統層（`builds/ansi`），wasm 的 libc 墊片目前沒有 fopen；記憶體版可用但 Wine 的字型來源要改。決定：先用記憶體版，或由宿主把字型檔讀進記憶體後以 `FT_New_Memory_Face` 供給。
+- FreeType 原始碼要用 `include/freetype/config/ftconfig.h`（通用設定，不需要 autoconf）、自訂 `ftmodule.h`（只列 base、sfnt、truetype、cff、psnames、psaux、pshinter、smooth、raster、autofit 之類的最小集合），以 yowasp-clang（`--target=wasm32`，`-DFT2_BUILD_LIBRARY`）編成物件，再與 unix_min 一起連結。編譯腳本尚未寫（建議 `tools/build_freetype.js`，比照 unix_probe.js 的 runClang 與虛擬檔案表）。
+- **已知風險（未修）**：`$TEMP\wineprefix` 的前綴副本在試跑 `make_boot_volatile.js` 時被 wineserver 改寫（system.reg 1750829 → 1750825 bytes），m0／hello 的覆蓋層來源可能已不乾淨，regression 會分歧（HANDOFF §2.7 的陷阱）。還原來源須由領導提供乾淨的 system.reg／user.reg／userdef.reg（WSL `~/.m0prefix` 也可能被 `wineserver -k` 存檔，要先量大小）。**在還原前，不要把 boot_volatile 產物當成有效資產。**
+- 字型資產建置目前缺 `boot_volatile_machine.reg`／`boot_volatile_user.reg`（`$TEMP\wineprefix` 沒有，`make_boot_volatile.js` 產生失敗），所以 `build_wine_assets.js` 還跑不完。
+
+**下一步（具體，依序）**
+1. 量 `~/.m0prefix` 與 `$TEMP\wineprefix` 的 system.reg 大小與 sha；取得乾淨基準後重建 `$TEMP\wineprefix`，確認 m0 plain／--native、M1_INIT --native、hello 通過。
+2. 寫 `tools/build_freetype.js`（編譯 FreeType 2.13.3 的最小模組）；config.h 補丁（HAVE_FREETYPE 1）；freetype.c 的靜態指標補丁（PATCHES 表，附 why）。
+3. 字型記憶體供給：宿主讀 `wine/fonts/*` 放入覆蓋層（例如 `/usr/share/fonts/…`），登錄 FontSubstitutes／Fonts（Arial→Liberation Sans，Times New Roman→Liberation Serif，Courier New→Liberation Mono，MS Sans Serif／Tahoma／System→DejaVu Sans 或 Liberation Sans）。
+4. 驗證：`tools/dbg_sysmetrics.js`、`DBG_TRACE=win32u.dll!NtGdiGetTextMetricsW:3` 應看到回傳非 0；`probe_window_size.c` 期望客戶區 200x120。第一個分歧與回傳值都用除錯器量，不靠猜。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
