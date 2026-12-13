@@ -1315,8 +1315,8 @@
    "names": [
     "FaDocRender"
    ],
-   "size": 19592,
-   "md5": "0c2cf4549da967ca1628f8b631746f01"
+   "size": 20102,
+   "md5": "194563176aa421f7f48863df96b6a130"
   },
   "docvec": {
    "file": "chunks/docvec.js",
@@ -1331,8 +1331,8 @@
    "names": [
     "FaDocOffice"
    ],
-   "size": 13255,
-   "md5": "7d6c6cfdc4c6cd06ce7766e4610c8c8f"
+   "size": 18136,
+   "md5": "3793c09116ae41a679a15c6621101e63"
   },
   "artout": {
    "file": "chunks/artout.js",
@@ -2320,7 +2320,7 @@
   }
  },
  "core": {
-  "size": 7328528,
-  "md5": "9682baeb250cb75083f1b7e3a965b1b5"
+  "size": 7341245,
+  "md5": "b1b885a0799a6982ec0bc95fd563f438"
  }
 }
