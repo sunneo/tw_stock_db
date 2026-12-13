@@ -133,6 +133,18 @@ WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格�
   - 封面大字的粗體字寬已在檢查中採用粗體字型；殘留誤差在 0.3% 以內。
 - 未驗證：真模型的座標與文字；真桌面版尚未重跑（等待領導批准）。
 
+## 第五輪：真桌面版第四次（run4，使用者批准的一次）
+
+- 前置：已把 `desktop-app` 分支（含領導挑進主線的解析修正）合進本分支，衝突以主線為準（合併提交 `26b64a4f8`）；嵌入區塊一致；官方建置成功。
+- 執行：量測鎖由執行器建立（擁有者 `worker-videomaterial pid=5724`），只跑一次，跑完已刪鎖。結果 `finished: true`，成功 1 支、失敗 0，輸出 `CVC.pdf`、`CVC.pptx`、`CVC.docx`（`E:/Temp/video-material/e2e/cvc_labels/`）。
+- 注意：評估檔的描述是修正貼紙座標前產生的（`cvc_descs.before_sticker_fix.json` 的內容），第 7 頁「GET」「FREE」仍在圓的邊緣附近，檢查以同一份描述計算版面。
+- pdf 座標檢查（`scripts/docgen-tests/pdf_position_check.py`）：132 個文字段，問題數 0。
+- 逐頁看圖：
+  - pdf 九頁（八頁內容加附錄）全部正確；附錄的八張原始影格與秒數正確。
+  - pptx 九張投影片（八頁加附錄）全部正確，字在圈內、框內置中；LibreOffice 對第 3 到 5 頁 row 2 的粉紅色 `e` 有已知位移，檔案中的文字方框與 pdf 座標一致（置中），不是版面錯誤。
+  - docx 九頁全部正確；每頁開頭的「CVC」是 docx 的標題段落，不是頁面影像的一部分。
+- 注意：這一輪中間我曾把 pptx 與 docx 的轉換輸出寫到同一個 pdf 檔，導致一度把 docx 頁當成 pptx 頁檢查；已改為分開轉換後重看，以上結果是分開後的結果。
+
 ## 清理紀錄
 
 - 沒有刪除任何已提交的檔案。草稿與中間檔仍在 `E:/Temp/claude/s/162946506035/scratchpad/`（含 `cvc_g180.raw`、`seg_pages_real.js`、`dbg*.js`）。
