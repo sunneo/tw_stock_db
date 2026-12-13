@@ -55,6 +55,7 @@ const sYes = V.buildYtDlpScript({ url: 'https://www.facebook.com/reel/1', cookie
 t('有 cookie 時設 cookiefile', sYes.indexOf('opts["cookiefile"] = "/tmp/a.txt"') >= 0);
 const sQ = V.buildYtDlpScript({ url: 'https://x.example/a"b\'c' });
 t('網址的引號被 JSON 跳脫', sQ.indexOf('ydl.extract_info("https://x.example/a\\"b\'c", download=False)') >= 0, sQ.split('\n').filter((l) => /extract_info/.test(l)));
+t('腳本把 cookiejar 交給橋接（_fa_yt_jar）', sYes.indexOf('_fa_yt_jar = ydl.cookiejar') >= 0 && sNo.indexOf('_fa_yt_jar') >= 0);
 t('腳本不含 youtube 專屬設定', sYes.indexOf('youtube') < 0 && sYes.indexOf('deno') < 0 && sYes.indexOf('po_token') < 0);
 
 // ---------- 結果解析與錯誤分類 ----------

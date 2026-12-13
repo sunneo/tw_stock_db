@@ -123,6 +123,7 @@
             '_fa_out = None',
             'try:',
             '    with yt_dlp.YoutubeDL(opts) as ydl:',
+            '        import builtins as _fa_bi2; _fa_bi2._fa_yt_jar = ydl.cookiejar',
             '        info = ydl.extract_info(' + pyStr(o && o.url) + ', download=False)',
             '        reqs = info.get("requested_formats")',
             '        fmts = reqs if reqs else [info]',

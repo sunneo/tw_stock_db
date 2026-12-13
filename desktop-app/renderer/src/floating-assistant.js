@@ -80934,6 +80934,7 @@ const holder = {};
             '_fa_out = None',
             'try:',
             '    with yt_dlp.YoutubeDL(opts) as ydl:',
+            '        import builtins as _fa_bi2; _fa_bi2._fa_yt_jar = ydl.cookiejar',
             '        info = ydl.extract_info(' + pyStr(o && o.url) + ', download=False)',
             '        reqs = info.get("requested_formats")',
             '        fmts = reqs if reqs else [info]',
@@ -84368,6 +84369,16 @@ class FaYtFetchRH(RequestHandler):
         # 字串"b'{...}'"（Python repr），YouTube回400「Invalid JSON payload
         # received」——所有POST的body都是壞的。必須明確to_js轉成Uint8Array。
         data_js = _fa_to_js(bytes(data)) if data is not None else None
+        # 2026-12-13 實測：yt-dlp 在 _check_extensions 拿掉了 cookiejar，自訂的 RequestHandler 不會再加 Cookie 標頭（橋接請求的標頭是空的，cookie 檔等於沒用）。
+        # 這裡自己用 yt-dlp 的 cookiejar（video_fetch_core 的腳本把它放在 builtins._fa_yt_jar）產生 Cookie 標頭。
+        import builtins as _fa_bi
+        _fa_jar = getattr(_fa_bi, '_fa_yt_jar', None)
+        if _fa_jar is not None and not any(str(k).lower() == 'cookie' for k in headers):
+            import urllib.request as _fa_ur
+            _fa_req = _fa_ur.Request(request.url)
+            _fa_jar.add_cookie_header(_fa_req)
+            _fa_ck = _fa_req.get_header('Cookie')
+            if _fa_ck: headers['Cookie'] = _fa_ck
         r = asyncio.run(_fa_yt_http_bridge.request(request.url, request.method, _fa_json3.dumps(headers), data_js))
         body_bytes = bytes(r.body.to_py()) if hasattr(r.body, 'to_py') else bytes(r.body)
         return Response(
@@ -125376,7 +125387,7 @@ ${fnData.code}
                 let parsed = {};
                 try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
                 const fileArg = String(parsed.file || parsed.file_id || '').trim();
-                const record = await this._resolveUploadedFileRecord(fileArg);
+                const record = await this._resolveUploadedFileRecord(fileArg, { preferAv: true });
                 if (!record) return JSON.stringify({ ok: false, error: fileArg ? `找不到符合「${fileArg}」的已上傳檔案` : '沒有可用的影片/音檔（請先上傳，或用file參數指定id/檔名）' });
                 // 預設中文、不做語言自動偵測（Whisper-base 自動偵測不可靠）；
                 // task 是 transcribe 不是 translate，講者夾英文時會照原樣保留。
