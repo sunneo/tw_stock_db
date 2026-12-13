@@ -83,7 +83,11 @@ WALLS: 看圖模型真跑需要使用者的金鑰；CVC.mp4 分頁真實影格�
 
 - 已完成並驗證：正式建置成功；子模組初始化；正式嵌入腳本成功；標籤路線源碼提交（b1606fcc3）；節點測試全過（core 13、run 14、pages 10、docgen_vector 12）。
 - 未完成：真桌面版端到端（`/media-video-material --labels` 對 `CVC.mp4`，假看圖模型用人工抄寫的描述）。原因：量測鎖 `E:/Temp/fa-measure.lock` 於 17:20:37 由別的工作階段建立、沒有擁有者檔案、仍被持有；依規定不刪除別人的鎖，等領導回覆。
-- 未驗證：pdfmake／PptxGenJS 真實輸出、中文字型、CVC0.mp4、8 頁驗收（標籤路線）。
+- C（不需要鎖，在 node 內完成）：
+  - 標籤路線：用 `vm-e2e.eval.js` 裡的假標籤（每 0.5 秒一格，共 185 格）跑 `groupByLabels`，得到 8 頁：CVC Words｜Short e、Blending｜pen、CVC e｜pet、CVC e｜bet、CVC e｜leg、blend and slide three words｜me n、Match the pair｜pet、CVC Words｜Short i。這只證明分段邏輯，標籤本身是我抄的假資料，不是真模型。
+  - 像素路線（退路）：CVC.mp4 仍是 11 段（第 11 節）。CVC0.mp4（135 格，1 秒一格，180×320 灰階，ffmpeg 抽出）跑像素路線得到 60 段，其中很多段只有 2 格，翻頁與手的遮擋仍然讓像素分段不穩定。CVC0 沒有標籤真值，所以沒有頁數驗收。
+- 未驗證：pdfmake／PptxGenJS 真實輸出、中文字型、真模型標籤、真桌面版端到端。
+- 真桌面版：等待量測鎖釋放的背景程序已啟動（每 60 秒檢查一次，最多 8 小時）。拿到鎖後只跑一次 `run_e2e.js`（執行器自己建鎖與擁有者檔案，結束時只刪自己的鎖），結果寫在 `scratchpad/e2e-run1.log`。
 - 待使用者實測：真模型品質（看圖模型的頁面描述與標籤是否正確）。
 - 使用者實測步驟：1）在桌面版設定好看圖模型（線上金鑰或離線模型）。2）把影片放進一個已加入的資料夾。3）在對話框輸入 `/media-video-material --labels fap:<資料夾名>/CVC.mp4 --out fap:<資料夾名>/out`。4）完成後打開 `out` 裡的 pdf、pptx、docx，逐頁對照影片，數頁數與中文字是否正確。5）若頁數不對，回報頁數與影片檔名。
 
