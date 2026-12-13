@@ -1,0 +1,156 @@
+// docgen_vector.test.js — 向量頁面（input.vector === true）的 pptx／pdf／docx 輸出。假函式庫，不需要真的 pdfmake／PptxGenJS。
+// 執行：node scripts/docgen-tests/docgen_vector.test.js
+'use strict';
+var assert = require('assert');
+var path = require('path');
+var V = require(path.join(__dirname, '../../renderer/src/docgen/docgen_vector.js'));
+var Office = require(path.join(__dirname, '../../renderer/src/docgen/docgen_office.js'));
+
+var passes = 0, fails = 0;
+function t(name, fn) {
+  return Promise.resolve().then(fn).then(function () { passes++; console.log('ok   ' + name); }, function (e) { fails++; console.log('FAIL ' + name + '\n     ' + (e && e.message)); });
+}
+
+// 1×1 PNG（合法，有 IHDR，docgen 讀得到尺寸）
+var PNG1 = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+
+var spec = { vector: true, title: 'CVC', pages: [{ elements: [
+  { type: 'rect', x: 100, y: 100, w: 300, h: 60, r: 40, fill: [255, 214, 0], stroke: [0, 0, 0], lw: 1 },
+  { type: 'text', x: 250, y: 140, text: 'pet', size: 28, bold: true, align: 'center' },
+  { type: 'text', x: 100, y: 300, text: '注音教材', size: 20, color: [214, 40, 120] },
+  { type: 'circle', cx: 200, cy: 400, r: 30, stroke: [0, 0, 0] },
+  { type: 'arrow', x1: 100, y1: 500, x2: 400, y2: 500, color: [0, 0, 0] },
+  { type: 'line', x1: 100, y1: 520, x2: 400, y2: 520, stroke: [0, 0, 0] }
+] }] };
+
+var tests = [];
+tests.push(t('驗證：合格頁面沒有錯誤', function () { assert.deepEqual(V.validatePage(spec.pages[0]), []); }));
+tests.push(t('驗證：座標越界、未知 type、空文字都會被指出', function () {
+  var errs = V.validatePage({ elements: [{ type: 'rect', x: 2000, y: 1, w: 10, h: 10 }, { type: 'blob' }, { type: 'text', x: 1, y: 1, text: '' }] });
+  assert.ok(errs.some(function (e) { return /座標 x/.test(e); }));
+  assert.ok(errs.some(function (e) { return /type 不合法/.test(e); }));
+  assert.ok(errs.some(function (e) { return /文字為空/.test(e); }));
+}));
+tests.push(t('版面：居中文字的框以 x 為中心對稱', function () {
+  var ops = V.layoutPage({ elements: [{ type: 'text', x: 500, y: 500, text: 'A', size: 20, align: 'center' }] }, V.A4);
+  var b = V.boxOf(V.A4), cx = b.x0 + 0.5 * b.w;
+  assert.ok(Math.abs((ops[0].x + ops[0].w / 2) - cx) < 1e-6);
+}));
+tests.push(t('版面：箭頭與圓形輸出正確型別，顏色為 6 位十六進位', function () {
+  var ops = V.layoutPage(spec.pages[0], V.A4);
+  var kinds = ops.map(function (o) { return o.k; });
+  assert.deepEqual(kinds, ['rect', 'text', 'text', 'ellipse', 'arrow', 'line']);
+  assert.equal(ops[0].fill, 'FFD600');
+}));
+tests.push(t('pdf：向量頁面產出 pdfmake 定義（有 canvas、有中文字用 eastAsia 字型）', function () {
+  var captured = null;
+  var fakePdfmake = { createPdf: function (def) { captured = def; return { getBuffer: function (cb) { cb(new Uint8Array([37, 80, 68, 70])); } }; } };
+  return Office.render('pdf', spec, { libs: { pdfmake: fakePdfmake }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } }).then(function (bytes) {
+    assert.equal(bytes.length, 4);
+    assert.equal(captured.pageSize.width, V.A4.w);
+    // 文字現在是固定寬度的單格表格（置中才會在元素框內算），字型與文字都在格子裡
+    var cell = null;
+    captured.content.forEach(function (c) { if (c.table && c.table.body[0][0].text === '注音教材') cell = c.table.body[0][0]; });
+    assert.ok(cell, '找不到「注音教材」的表格格子');
+    assert.equal(cell.font, 'NotoSansTC');
+    assert.equal(cell.noWrap, true);
+    assert.ok(captured.content.some(function (c) { return c.canvas && c.canvas[0].type === 'rect'; }));
+    assert.ok(captured.content.some(function (c) { return c.canvas && c.canvas.some(function (x) { return x.type === 'polyline'; }); }));
+  });
+}));
+tests.push(t('版面：置中文字在小方框內垂直置中；同一框內兩行整組平移、不疊在一起', function () {
+  // 方框 y 100..160（中心 130）；文字的視覺中線 = 行框頂端 + 0.47 倍字級
+  var p = { elements: [
+    { type: 'rect', x: 100, y: 100, w: 300, h: 60, r: 0, fill: [255, 214, 0] },
+    { type: 'text', x: 250, y: 125, text: 'pet', size: 28, align: 'center' }
+  ] };
+  var ops = V.layoutPage(p, V.A4);
+  var txt = ops.filter(function (o) { return o.k === 'text'; })[0];
+  var rect = ops.filter(function (o) { return o.k === 'rect'; })[0];
+  assert.ok(Math.abs((txt.y + 0.47 * txt.size) - (rect.y + rect.h / 2)) < 0.01, '單行未置中');
+  // 兩行（GET、FREE）在同一個圓內：整組移動，兩行的間距保留
+  var q = { elements: [
+    { type: 'circle', cx: 500, cy: 430, r: 45, fill: [200, 40, 50] },
+    { type: 'text', x: 500, y: 415, text: 'GET', size: 16, align: 'center' },
+    { type: 'text', x: 500, y: 440, text: 'FREE', size: 14, align: 'center' }
+  ] };
+  var qo = V.layoutPage(q, V.A4).filter(function (o) { return o.k === 'text'; });
+  var gap = qo[1].y - qo[0].y;
+  assert.ok(gap > 0, '兩行順序錯誤');
+  var circ = V.layoutPage(q, V.A4).filter(function (o) { return o.k === 'ellipse'; })[0];
+  var topV = qo[0].y + 0.47 * qo[0].size, botV = qo[1].y + 0.47 * qo[1].size;
+  assert.ok(Math.abs((topV + botV) / 2 - circ.cy) < 0.5, '兩行整組未置中於圓心');
+}));
+tests.push(t('pptx：自訂 A4 直向版面，中文字用 eastAsia 字型，箭頭帶三角頭', function () {
+  var log = { layout: null, texts: [], shapes: [] };
+  function FakePptx() {
+    this.shapes = { RECTANGLE: 'rect', ROUNDED_RECTANGLE: 'rrect', OVAL: 'oval', LINE: 'line' };
+    this.defineLayout = function (o) { log.layout = o; };
+    this.addSlide = function () { return { addText: function (txt, o) { log.texts.push({ txt: txt, o: o }); }, addShape: function (k, o) { log.shapes.push({ k: k, o: o }); } }; };
+    this.write = function () { return Promise.resolve(new Uint8Array([80, 75])); };
+  }
+  return Office.render('pptx', spec, { libs: { PptxGenJS: FakePptx }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } }).then(function (bytes) {
+    assert.equal(bytes.length, 2);
+    assert.equal(log.layout.name, 'A4P');
+    assert.ok(Math.abs(log.layout.width - V.A4.w / 72) < 1e-9);
+    var cjk = log.texts.filter(function (x) { return x.txt === '注音教材'; })[0];
+    assert.equal(cjk.o.fontFace, 'NotoSansTC');
+    var arrow = log.shapes.filter(function (s) { return s.k === 'line' && s.o.line.endArrowType === 'triangle'; });
+    assert.equal(arrow.length, 1);
+    assert.equal(log.shapes.filter(function (s) { return s.k === 'rrect'; }).length, 1);
+  });
+}));
+tests.push(t('docx：每頁用 rasterPage 的圖片，頁與頁之間分頁', function () {
+  var calls = 0;
+  var opts = { rasterPage: function () { calls++; return PNG1; }, fonts: { latin: 'Arial', eastAsia: 'NotoSansTC', mono: 'Arial' } };
+  var two = { vector: true, title: 'two', pages: [spec.pages[0], spec.pages[0]] };
+  return Office.render('docx', two, opts).then(function (bytes) {
+    assert.equal(calls, 2);
+    assert.ok(bytes.length > 100);
+  });
+}));
+tests.push(t('docx：沒有 rasterPage 時明說，不假裝完成', function () {
+  return Office.render('docx', spec, {}).then(function () { throw new Error('應該要失敗'); }, function (e) {
+    assert.ok(/rasterPage/.test(e.message));
+  });
+}));
+tests.push(t('輸出：不合格的向量頁面整份拒絕，列出錯誤', function () {
+  var bad = { vector: true, pages: [{ elements: [{ type: 'text', x: 5, y: 5, text: '' }] }] };
+  return Office.render('pdf', bad, { libs: { pdfmake: { createPdf: function () { return {}; } } } }).then(function () { throw new Error('應該要失敗'); }, function (e) {
+    assert.ok(/向量頁面不合格/.test(e.message) && /文字為空/.test(e.message));
+  });
+}));
+tests.push(t('既有行為不變：非向量輸入仍走原本的 docx（不要求 rasterPage）', function () {
+  var doc = { title: 'x', blocks: [{ t: 'p', x: 'hello' }] };
+  return Office.render('docx', doc, {}).then(function (bytes) { assert.ok(bytes.length > 100); });
+}));
+
+tests.push(t('影像：缺 data 或尺寸為零會被擋；JPEG 位元組轉成 data: 網址', function () {
+  var errs = V.validatePage({ elements: [{ type: 'image', x: 1, y: 1, w: 0, h: 10 }] });
+  assert.ok(errs.some(function (e) { return /影像缺 w／h/.test(e); }));
+  assert.ok(errs.some(function (e) { return /影像缺 data/.test(e); }));
+  var jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  assert.ok(V.dataUrlOf(jpeg).indexOf('data:image/jpeg;base64,') === 0);
+  assert.ok(V.dataUrlOf(PNG1).indexOf('data:image/png;base64,') === 0);
+}));
+tests.push(t('影像：pdf 與 pptx 都放進頁面（pdf 用 data 網址，pptx 用 addImage）', function () {
+  var imgSpec = { vector: true, pages: [{ elements: [{ type: 'image', x: 0, y: 0, w: 500, h: 500, data: PNG1 }] }] };
+  var captured = null, addImg = null;
+  var fakePdf = { createPdf: function (def) { captured = def; return { getBuffer: function (cb) { cb(new Uint8Array([1])); } }; } };
+  function FakePptx() {
+    this.shapes = {}; this.defineLayout = function () {};
+    this.addSlide = function () { return { addText: function () {}, addShape: function () {}, addImage: function (o) { addImg = o; } }; };
+    this.write = function () { return Promise.resolve(new Uint8Array([1])); };
+  }
+  return Office.render('pdf', imgSpec, { libs: { pdfmake: fakePdf }, fonts: {} }).then(function () {
+    assert.ok(captured.content[0].image.indexOf('data:image/png;base64,') === 0);
+    return Office.render('pptx', imgSpec, { libs: { PptxGenJS: FakePptx }, fonts: {} });
+  }).then(function () {
+    assert.ok(addImg && addImg.data.indexOf('data:image/png;base64,') === 0);
+  });
+}));
+
+Promise.all(tests).then(function () {
+  console.log('\ndocgen_vector: ' + passes + ' passed, ' + fails + ' failed');
+  if (fails) process.exit(1);
+});

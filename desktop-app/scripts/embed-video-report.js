@@ -20,6 +20,11 @@ const SRC_FILES = [
   'renderer/src/media/video_report_docgen_host.js',
   'renderer/src/docgen/docgen_office.js',
   'renderer/src/media/video_report_inapp_render.js',
+  // 影片教材（/media-video-material）：PDF 量字寬模組、頁面純邏輯、流程（依賴注入）
+  'renderer/src/media/video_material_pdf.js',
+  'renderer/src/media/video_material_core.js',
+  'renderer/src/media/video_material_pages.js',
+  'renderer/src/media/video_material_run.js',
 ];
 const TARGET = path.join(ROOT, 'renderer', 'src', 'floating-assistant.js');
 const BEGIN = '// ==== VIDEO-REPORT-BEGIN（由 scripts/embed-video-report.js 從 renderer/src/media 原樣嵌入，改來源後重跑）====';
