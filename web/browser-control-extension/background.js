@@ -9,7 +9,7 @@
 // 安全邊界：除了 ping，所有指令都只作用在「助理自己建立的分頁」（managedTabs），
 // 不能讀取或操作使用者原本開著的其他分頁。
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const AI_GROUP_TITLE = "AI Controlled";
 const AI_GROUP_COLOR = "purple";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -247,7 +247,7 @@ function b64ToBytes(b64) {
 
 const commands = {
   async ping() {
-    return { version: VERSION, browser: navigator.userAgent, capabilities: ["http_fetch", "turn_end", "focus_emulation", "eval_js"] };
+    return { version: VERSION, browser: navigator.userAgent, capabilities: ["http_fetch", "turn_end", "focus_emulation", "eval_js", "cookies_getall"] };
   },
 
   async http_fetch(a) {
@@ -271,6 +271,21 @@ const commands = {
       resp.headers.forEach((v, k) => { outHeaders[k] = v; });
       return { status: resp.status, statusText: resp.statusText, url: resp.url, headers: outHeaders, bodyBase64: bytesToB64(buf) };
     } finally { clearTimeout(timer); }
+  },
+
+  // 1.4.0：下載影片用的 cookie。只回傳「請求的這一個網址」會送出去的 cookie（chrome.cookies.getAll({url})，含 httpOnly），
+  // 原始欄位回傳；Netscape 格式、每個網域的同意都在桌面版本機處理，不送到任何外部伺服器。
+  // 只從桌面版入口（配對碼）可用，網頁入口在 onMessage 裡直接擋掉。
+  async cookies_getall(a) {
+    let u;
+    try { u = new URL(String(a.url || "")); } catch (_) { throw new Error("不合法的網址"); }
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("只接受 http 或 https 網址");
+    const host = u.hostname.toLowerCase();
+    const list = await chrome.cookies.getAll({ url: u.origin + "/" });
+    const cookies = list
+      .filter((c) => { const d = String(c.domain || "").toLowerCase().replace(/^\./, ""); return d === host || host.endsWith("." + d); })
+      .map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, secure: !!c.secure, httpOnly: !!c.httpOnly, session: !!c.session, expirationDate: c.expirationDate || 0 }));
+    return { cookies, host };
   },
 
   async tab_group_create(a) {
@@ -740,6 +755,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const r = await exec("ping", {});
       return Object.assign(r, { allowed, origin, note: allowed ? undefined : "擴充功能已安裝，但這個網站還沒被允許。請點瀏覽器工具列上的擴充功能圖示，按「允許目前網站」。" });
     }
+    if (msg.cmd === "cookies_getall") return { ok: false, error: "NOT_ALLOWED", origin, note: "cookie 只能由桌面版取用。" };
     if (!allowed) return { ok: false, error: "NOT_ALLOWED", origin, note: "這個網站還沒被允許控制瀏覽器。請點擴充功能圖示，按「允許目前網站」。" };
     return exec(msg.cmd, msg.args);
   })().then(sendResponse, (err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));

@@ -19,8 +19,17 @@
     const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]';
     const FACEBOOK_HOSTS = ['facebook.com', 'fb.com', 'fb.watch'];
     const YOUTUBE_HOSTS = ['youtube.com', 'youtu.be', 'youtube-nocookie.com'];
-    // 只有這些網域的 cookie 可以被取出（主行程端也有同一份白名單）
-    const COOKIE_DOMAINS = ['facebook.com'];
+    // 多段的公共後綴（取「可註冊網域」用）；其餘一律取最後兩段
+    const MULTI_PART_SUFFIXES = ['com.tw', 'net.tw', 'org.tw', 'edu.tw', 'co.uk', 'co.jp', 'com.au', 'com.hk', 'com.cn', 'co.kr'];
+    // 網址的主機 → 可註冊網域（www.example.com → example.com；a.b.co.uk → b.co.uk）
+    function registrableDomain(host) {
+        const h = String(host || '').toLowerCase().replace(/\.$/, '');
+        const parts = h.split('.');
+        if (parts.length <= 2) return h;
+        const last2 = parts.slice(-2).join('.');
+        if (MULTI_PART_SUFFIXES.indexOf(last2) >= 0 && parts.length >= 3) return parts.slice(-3).join('.');
+        return last2;
+    }
 
     function hostIn(host, list) { return list.some((d) => host === d || host.endsWith('.' + d)); }
 
@@ -38,7 +47,9 @@
         return false;
     }
 
-    // { ok, site: 'facebook'|'generic'|'youtube', url, cookieDomain, reason }
+    // { ok, site: 'facebook'|'generic'|'youtube', url, cookieDomain, cookieUrl, reason }
+    // cookieDomain：同意與篩選用的可註冊網域；cookieUrl：向擴充功能請求 cookie 用的網址（只限這一個網站）
+    // 臉書的 fb.watch 等短網址會跳到 facebook.com，所以臉書一律用 www.facebook.com 的 cookie。
     function classifyUrl(raw) {
         let u;
         try { u = new URL(String(raw || '').trim()); } catch (_) { return { ok: false, reason: '不是合法的網址' }; }
@@ -46,8 +57,8 @@
         const host = u.hostname.toLowerCase();
         if (isPrivateHost(host)) return { ok: false, reason: '不下載本機或內網位址' };
         if (hostIn(host, YOUTUBE_HOSTS)) return { ok: false, site: 'youtube', reason: 'YouTube 請用 youtube_download（它有範圍驗證）' };
-        if (hostIn(host, FACEBOOK_HOSTS)) return { ok: true, site: 'facebook', url: u.href, cookieDomain: 'facebook.com' };
-        return { ok: true, site: 'generic', url: u.href, cookieDomain: null };
+        if (hostIn(host, FACEBOOK_HOSTS)) return { ok: true, site: 'facebook', url: u.href, cookieDomain: 'facebook.com', cookieUrl: 'https://www.facebook.com/' };
+        return { ok: true, site: 'generic', url: u.href, cookieDomain: registrableDomain(host), cookieUrl: u.origin + '/' };
     }
 
     // 從一段文字抓出所有 http(s) 網址（去掉句尾標點）
@@ -198,7 +209,7 @@
     //   getConsent(domain) → 'yes'|'no'|null                 同意記錄
     //   setConsent(domain, value)
     //   askConsent(domain) → Promise<boolean>               第一次詢問
-    //   getCookies(domain) → Promise<Array>                 只給白名單網域
+    //   getCookies(domain, cookieUrl) → Promise<Array>      只取這一個網站（擴充功能端以網址查詢）
     //   runBatch(opts) → Promise<{ok:[{key,label,result}], failed:[{key,label,error}], skipped:[{key,label,reason}]}>
     //   sleep(ms) → Promise
     async function runFetch(o) {
@@ -210,10 +221,10 @@
         const itemErrors = {};         // key → 錯誤文字
         if (!urls.length) return { ok: false, error: '沒有可下載的網址', results: [], failed: [], skipped: [] };
 
-        async function cookieFor(domain) {
+        async function cookieFor(domain, cookieUrl) {
             if (cookieCache.has(domain)) return cookieCache.get(domain);
             let info = null;
-            if (cookiesMode !== 'none' && COOKIE_DOMAINS.indexOf(domain) >= 0) {
+            if (cookiesMode !== 'none') {
                 let v = deps.getConsent ? deps.getConsent(domain) : null;
                 if (v !== 'yes' && v !== 'no') {
                     const yes = await deps.askConsent(domain);
@@ -222,7 +233,7 @@
                 }
                 if (v === 'yes') {
                     try {
-                        const cookies = await deps.getCookies(domain);
+                        const cookies = await deps.getCookies(domain, cookieUrl);
                         const nb = cookiesToNetscape(cookies, domain);
                         if (nb.kept > 0) {
                             const name = 'fa-vf-cookies-' + Math.random().toString(36).slice(2) + '.txt';
@@ -245,7 +256,7 @@
         async function downloadOne(url) {
             const cls = classifyUrl(url);
             if (!cls.ok) throw new Error(cls.reason);
-            const cookieInfo = cls.cookieDomain ? await cookieFor(cls.cookieDomain) : null;
+            const cookieInfo = cls.cookieDomain ? await cookieFor(cls.cookieDomain, cls.cookieUrl) : null;
             const cookieFile = cookieInfo && cookieInfo.path ? cookieInfo.path : null;
             const cookieNote = cookieInfo
                 ? (cookieInfo.path ? '，已帶 ' + cookieInfo.kept + ' 筆 cookie' : '，' + cookieInfo.reason)
@@ -369,9 +380,9 @@
                 return p;
             },
             removeFile: async (p) => { try { fa._pyodideInstance.FS.unlink(p); } catch (_) { /* 已經不在就算了 */ } },
-            // 目前沒有把 yt-dlp 給的 headers 傳進去（_downloadBinaryWithProgress 不收 headers）；公開媒體 CDN 通常不需要，見 REPORT 待驗證項
-            fetchBytes: async (url) => {
-                const { resp, bytes } = await fa._downloadBinaryWithProgress(url, { timeoutMs: 300000 });
+            // yt-dlp 給的 headers（例如 User-Agent、Referer）原樣帶上
+            fetchBytes: async (url, headers) => {
+                const { resp, bytes } = await fa._downloadBinaryWithProgress(url, { timeoutMs: 300000, headers: headers && Object.keys(headers).length ? headers : undefined });
                 return { ok: !!resp.ok, status: resp.status, bytes };
             },
             saveFile: async (bytes, filename, mime) => {
@@ -388,20 +399,16 @@
                 });
                 return !!(r && r.confirmed);
             },
-            getCookies: async (d) => {
-                // 主要路徑：瀏覽器控制擴充功能（chrome.cookies.getAll，含 httpOnly，只給桌面版入口）
+            // 只經由瀏覽器控制擴充功能取（chrome.cookies.getAll({url})，含 httpOnly）；擴充功能只回傳這一個網站的 cookie
+            getCookies: async (d, cookieUrl) => {
                 const dapi = typeof window !== 'undefined' ? window.desktopAPI : null;
-                let bcErr = '';
-                if (dapi && dapi.browserControl && typeof dapi.browserControl.call === 'function') {
-                    const r = await dapi.browserControl.call('cookies_getall', { domain: d }, 30000);
-                    if (r && r.ok && Array.isArray(r.cookies)) return r.cookies;
-                    bcErr = (r && (r.note || r.error)) || '擴充功能沒有回應';
-                }
-                // 退路：桌面版自己的 Electron 工作階段（只有在 app 視窗登入過才有）
-                if (dapi && dapi.cookies && typeof dapi.cookies.forDomain === 'function') {
-                    try { return await dapi.cookies.forDomain(d); } catch (e) { bcErr = bcErr || String((e && e.message) || e); }
-                }
-                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + (bcErr || '不可用') + '）');
+                if (!dapi || !dapi.browserControl || typeof dapi.browserControl.call !== 'function') throw new Error('桌面版沒有瀏覽器控制介面，取不到 ' + d + ' 的 cookie');
+                const r = await dapi.browserControl.call('cookies_getall', { url: cookieUrl }, 30000);
+                if (r && r.ok && Array.isArray(r.cookies)) return r.cookies;
+                const why = String((r && (r.note || r.error)) || '擴充功能沒有回應');
+                // 1.3.0 以前的擴充功能不認得 cookies_getall，給具體的升級提示
+                if (/未知的指令/.test(why)) throw new Error('瀏覽器控制擴充功能版本太舊（沒有 cookies_getall），請到 chrome://extensions 重新載入 web/browser-control-extension 1.4.0 以上版本');
+                throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + why + '）');
             },
             runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -420,7 +427,7 @@
     }
 
     return {
-        MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, COOKIE_DOMAINS,
+        MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
         classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult,
     };

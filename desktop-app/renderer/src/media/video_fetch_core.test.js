@@ -9,7 +9,8 @@ t('臉書影片網址是臉書', V.classifyUrl('https://www.facebook.com/someone
 t('reels 網址是臉書', V.classifyUrl('https://www.facebook.com/reel/987654321').site === 'facebook');
 t('fb.watch 是臉書', V.classifyUrl('https://fb.watch/abc123/').site === 'facebook');
 t('臉書帶 cookie 網域', V.classifyUrl('https://m.facebook.com/x').cookieDomain === 'facebook.com');
-t('一般網址不帶 cookie', V.classifyUrl('https://example.com/v.mp4').cookieDomain === null && V.classifyUrl('https://example.com/v.mp4').site === 'generic');
+t('一般網址的 cookie 網域是該網站（依目標網址）', V.classifyUrl('https://cdn.example.com/v.mp4').cookieDomain === 'example.com' && V.classifyUrl('https://cdn.example.com/v.mp4').cookieUrl === 'https://cdn.example.com/' && V.classifyUrl('https://cdn.example.com/v.mp4').site === 'generic');
+t('可註冊網域：一般與多段後綴', V.registrableDomain('www.example.com') === 'example.com' && V.registrableDomain('a.b.co.uk') === 'b.co.uk' && V.registrableDomain('news.ntu.edu.tw') === 'ntu.edu.tw' && V.registrableDomain('localhost') === 'localhost');
 t('YouTube 導回 youtube_download', V.classifyUrl('https://youtu.be/abcdefghijk').ok === false && V.classifyUrl('https://youtu.be/abcdefghijk').site === 'youtube');
 t('ftp 拒絕', V.classifyUrl('ftp://example.com/a').ok === false);
 t('非網址拒絕', V.classifyUrl('not a url').ok === false);
@@ -237,21 +238,27 @@ function makeDeps(over) {
         const s = V.cookiesToNetscape([{ name: 'x', value: 'y', domain: 'facebook.com', path: '/', httpOnly: false }], 'facebook.com', now);
         t('非 httpOnly 不加前綴', s.text.trim().split('\n')[1].split('\t')[0] === 'facebook.com' && s.kept === 1, s.text);
     }
-    // 16. 瀏覽器控制取 cookie（假 window.desktopAPI）；失敗時退到 Electron 工作階段；兩者都失敗才丟錯
+    // 16. 只經由瀏覽器控制取 cookie，且只查請求的那個網址；沒有瀏覽器控制時丟出具體原因
     {
         const seen = [];
-        globalThis.window = { desktopAPI: { browserControl: { call: async (cmd, args) => { seen.push([cmd, args.domain]); return { ok: true, cookies: [{ name: 'c_user', value: '1', domain: '.facebook.com' }] }; } }, cookies: { forDomain: async () => { throw new Error('不應該用到'); } } } };
-        const got = await V.makeHostDeps({}).getCookies('facebook.com');
-        t('主要路徑走瀏覽器控制', seen.length === 1 && seen[0][0] === 'cookies_getall' && seen[0][1] === 'facebook.com' && got.length === 1, seen);
+        globalThis.window = { desktopAPI: { browserControl: { call: async (cmd, args) => { seen.push([cmd, args.url]); return { ok: true, cookies: [{ name: 'c_user', value: '1', domain: '.facebook.com' }] }; } } } };
+        const got = await V.makeHostDeps({}).getCookies('facebook.com', 'https://www.facebook.com/');
+        t('取 cookie 走瀏覽器控制，參數是網址', seen.length === 1 && seen[0][0] === 'cookies_getall' && seen[0][1] === 'https://www.facebook.com/' && got.length === 1, seen);
         window.desktopAPI.browserControl.call = async () => ({ ok: false, error: 'NOT_CONNECTED', note: '擴充功能沒連線' });
-        window.desktopAPI.cookies.forDomain = async () => [{ name: 'xs', value: '2', domain: '.facebook.com' }];
-        const fb = await V.makeHostDeps({}).getCookies('facebook.com');
-        t('瀏覽器控制失敗退到 Electron 工作階段', fb.length === 1 && fb[0].name === 'xs');
-        window.desktopAPI.cookies.forDomain = async () => { throw new Error('沒有工作階段'); };
         let msg = '';
-        try { await V.makeHostDeps({}).getCookies('facebook.com'); } catch (e) { msg = e.message; }
-        t('兩者都失敗時丟出具體原因', /擴充功能沒連線/.test(msg) && /facebook\.com/.test(msg), msg);
+        try { await V.makeHostDeps({}).getCookies('example.com', 'https://example.com/'); } catch (e) { msg = e.message; }
+        t('擴充功能沒連線時丟出具體原因', /擴充功能沒連線/.test(msg) && /example\.com/.test(msg), msg);
         delete globalThis.window;
+        let msg2 = '';
+        try { await V.makeHostDeps({}).getCookies('example.com', 'https://example.com/'); } catch (e) { msg2 = e.message; }
+        t('沒有瀏覽器控制介面也丟錯', /沒有瀏覽器控制介面/.test(msg2), msg2);
+    }
+    // 16b. 一般網站也要先同意，同意後才取（網域是該網站）
+    {
+        const { deps, state } = makeDeps({ consent: { 'example.com': null } });
+        await V.runFetch({ urls: ['https://cdn.example.com/a.mp4'], deps });
+        t('一般網站第一次也詢問同意（網域 example.com）', state.asked.length === 1 && state.asked[0] === 'example.com', state.asked);
+        t('一般網站取 cookie 時傳入網址', state.cookieCalls[0] === 'example.com');
     }
     // 17. 結果摘要不含 cookie 值
     {

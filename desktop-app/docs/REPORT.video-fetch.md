@@ -93,10 +93,21 @@
 
 - 下載本體直接用 yt-dlp（不自寫網站解析）。要補的是 cookie：browser control 取出目標網域的 cookie，轉成 Netscape 格式，用 yt-dlp 的 `cookiefile`（等同 `--cookies`）餵入。
 - cookie 取得方式比照「Get cookies.txt LOCALLY」：擴充功能用 `chrome.cookies.getAll({domain})`（含 httpOnly），在本機轉成 Netscape 檔，只交給本機下載程式，不送任何外部伺服器。
-- **擴充功能原始碼不在 repo**：先前只有 `D:\Downloads\Floating-AI-Assitant-Chrome-Extension.zip`（1.0.0，沒有 cookies 權限）。這次把它解開、加上 `cookies` 權限與 `cookies_getall` 指令（版本 1.1.0），放進 `desktop-app/browser-extension/`，作為專案內的來源。**待決：這個資料夾要不要保留在 repo，還是另外維護為獨立擴充功能 repo。**
+- ~~擴充功能原始碼不在 repo~~（已更正，見第 7 節：原始碼在 repo 的 `web/browser-control-extension/`）。
 - `cookies_getall` 的限制：網域白名單只有 facebook.com；只接受桌面版入口（配對碼），網頁入口一律回 NOT_ALLOWED；擴充功能不把 cookie 送到任何地方。
 - 桌面版：`renderer/src/media/video_fetch_core.js` 的 `makeHostDeps().getCookies` 先走 `desktopAPI.browserControl.call('cookies_getall')`（既有 IPC `fa:bc:call`，不需新增頻道）；失敗才退回 Electron 工作階段（`fa:cookies:forDomain`）。
 - Netscape 格式：定位字元分隔、網域欄帶前導點（網域 cookie）或不帶（host-only，旗標 FALSE）、httpOnly 加 `#HttpOnly_` 前綴、session cookie 到期填 0。純函式，node 測試覆蓋。
 - 命名：工具 `video_download`、斜線指令 `/media-download-video`；`/media-youtube-download` 不動。
 - 未做：Chrome 的 `--cookies-from-browser chrome` 原生路徑（Pyodide 內跑不了，且新版 Windows 的應用程式綁定加密會解密失敗）。
 - **未驗證**：擴充功能實機（載入 1.1.0、桌面版配對後 cookies_getall 真的回傳 facebook.com cookie）；臉書實際下載。這兩項需要使用者本人操作，步驟：(1) chrome://extensions 載入 `desktop-app/browser-extension/` 並更新；(2) 在瀏覽器登入 facebook.com；(3) 桌面版執行 `/media-download-video <臉書影片網址>` 並同意 cookie 提示。
+
+## 7. 更正與第二輪（2026-12-13，領導轉達）
+
+- **更正**：擴充功能原始碼在 repo 的 `web/browser-control-extension/`（使用者指出的路徑 `D:\Downloads\videos-嗨投資-desktop-app\web\browser-control-extension` 對應到的就是它）。先前以為不在 repo，是沒有查清楚；`D:\Downloads\Floating-AI-Assitant-Chrome-Extension.zip` 是 1.0.0 的舊版，不再使用，沒有改動。
+- 先前誤放的 `desktop-app/browser-extension/` 已在這次提交中刪除。
+- **擴充功能 1.4.0**（`web/browser-control-extension/`）：`manifest.json` 加 `cookies` 權限、版本 1.4.0；`background.js` 新增 `cookies_getall`（沿用既有的 `exec` 指令分派），參數 `{url}`，回傳 `chrome.cookies.getAll({url: 那個網站的 origin + "/"})` 的結果（含 httpOnly），再以網域欄位濾一次，只留請求的那個網域。網頁入口（`content-bridge`）直接回 NOT_ALLOWED，只有桌面版（配對碼）可用。`ping` 的 capabilities 多列 `cookies_getall`（只新增，不改既有行為）。
+- **打包**：`files.json` 列出的檔案沒有增減（沒有新檔），所以不用改；桌面版是依 `files.json` 從 `browser-control-extension/` 把檔案下載到使用者的擴充功能資料夾，升級後要在 `chrome://extensions` 重新載入。`README.md` 已加 1.4.0 說明與升級步驟。
+- **同意**：每個網域第一次的同意由桌面版 app 詢問（使用者在 app 裡按是），擴充功能只回答桌面版的請求，不自己決定。
+- **能不能重用 http_fetch（1.3.0 既有的網路請求）？不能直接用**：它的主機只允許 YouTube 相關網域（`HTTP_FETCH_HOSTS`），而且用 `credentials: "omit"`、不帶 cookie，又把整個檔案包成 base64 一次回傳，不適合下載影片本體。要改成可用就要改它的安全邊界，這會改到既有行為，所以沒有改。cookie 的取得則是沿用同一套指令分派（`exec`），不另寫一套。
+- **舊版擴充功能**：1.3.0 以前不認得 `cookies_getall`，桌面版會回報「瀏覽器控制擴充功能版本太舊」並說明要重新載入。
+- **待決（更新）**：(1) 臉書是否只允許本人內容（目前只有同意提示，沒有 API 可以判斷）；(2) 一般網站也會詢問同意，要不要改成只有臉書需要。
