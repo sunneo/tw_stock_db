@@ -296,6 +296,28 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 啟動前綴登錄檔會被伺服端 `periodic_save` 改寫；已用 registry.c 補丁關掉。若 align 在 `open_key` 分歧，先檢查 `$TMPDIR/wineprefix/*.reg` 是否被改（還原來源：`~/wine-work/tmp/wine-assets/wine/prefix/`）。
 - 發版前 `git restore` 衍生檔（floating-assistant.js、.min.js、update-manifest.json、video-report-py.js、web-lazy）並刪 `web-lazy/chunks/winecon.js`。
 
+### 2.11 2026-12-13 worker：視窗矩形垃圾值的根因（字型後端缺席），未修
+
+**本輪環境**：Windows＋WSL（Ubuntu-22.04），`node` 在 Windows 端。`$TEMP\unix_min.wasm`、`wsrv.wasm` 是舊的（缺 `wasm_set_dll_dir`、沒有 win32u）：必須重建，順序 `node unix_probe.js` → `FFS=1 SRC_SUB=win32u node unix_probe.js` → `WSRV=1 node unix_probe.js` → `node unix_link.js`。**wasmdrv.c 不在上述清單內**：要另外 `FFS=1 SRC_SUB=win32u node unix_probe.js wasmdrv.c` 再 `unix_link.js`，否則 unix_min 缺 `wasmdrv_init`（g0 報「unix 未實作的匯入」）。
+
+**現況（有證據）**
+- 重建後 m0 plain／`--native`、`M1_INIT=1 --native`、x86_subset、linux_abi_m4、abi_layout（62/62）皆通過；hello.exe（M1_INIT）輸出 `hello from wine32`、exit 7。
+- g0.exe 跑完（exit 7），flush 畫面是 1024x768 的 surface，標題列貫穿整個螢幕（視窗寬度錯）。
+- 探針 `tools/probe_window_size.c`（主控台程式，建立 200x120 視窗後印矩形）：`CreateWindowA` 得到有效 hwnd，但 `GetWindowRect` 回 `0,0,518532,517603`、`GetClientRect` 回 `0,0,518524,517569`。
+- 線上追蹤（`WINDBG=1`，unix_host.js 的新除錯開關，只印 window／monitor／display／desktop 類請求）：`create_window`／`set_window_pos` 的請求 **本身**已帶 `518532`、`517603`，所以錯在客戶端（win32u）算出矩形之前，不在伺服端回覆。`NtUserCreateWindowEx` 收到的參數（cx=0xc8、cy=0x78、style=0xcf0000）正確。
+- 已排除：DPI（`GetDeviceCaps(LOGPIXELS)`＝96）、框線（客戶區與視窗的差是 8、34，與一般 4px 框＋標題列相符）。
+- **根因（原始碼對照）**：`win32u/window.c` 的 `NtUserCreateWindowEx` 會呼叫 `WM_GETMINMAXINFO`，由 `DefWindowProc` 的 min／max track 尺寸夾住 `cx`、`cy`（`cx = max(min(cx, ptMaxTrackSize.x), ptMinTrackSize.x)`）。`ptMinTrackSize` 來自 `GetSystemMetrics(SM_CXMINTRACK／SM_CYMINTRACK)`，`SM_CYCAPTION` 來自 `iCaptionHeight = max(…, 2 + tm.tmHeight)`（`sysparams.c:4916`）。探針量到 `SM_CXMINTRACK=519172`、`SM_CYMINTRACK=518243`、`SM_CYCAPTION=519899`（應為約 112／27／19～26），與 `tm` 垃圾值吻合。
+- `tm` 之所以是垃圾：`GetTextMetricsA` 回 FALSE，`tm` 未寫入（`get_char_dimensions` 在 `NtGdiGetTextMetricsW` 失敗時直接 return，`sysparams.c:4850`）。`NtGdiGetTextMetricsW` 失敗是因為**沒有字型後端**：我們的 build 用的 `build32/include/config.h` 是 `/* #undef HAVE_FREETYPE */`，`w32u_freetype.o` 幾乎是空的；原生 `wine-install` 的 `win32u.so` 內含 `freetype.c`／`init_freetype_lib` 字串，系統有 `libfreetype.so.6`、`libfontconfig.so.1`，原生是用 dlopen 載入 FreeType。
+- **所以不是 struct 版面或 64 位欄位問題**：TEXTMETRIC、NONCLIENTMETRICS、MINMAXINFO、WINDOWPOS 全是 32 位欄位（未以 abi_layout_test 量測，這點是依定義判斷）。
+- 原生對照的限制：WSL 原生是 `--without-x`，`CreateWindowA` 回 hwnd 0、err 1400，無法直接比視窗矩形；Xvfb 也沒有幫助（win32u.so 沒有 X11 驅動，不是裝 Xvfb 就能建視窗）。本輪未裝任何東西、未用 sudo。
+
+**下一步（具體）**
+1. 接字型後端（§8 第 2 項）：把 FreeType 編成 wasm（與 Wine 的 `freetype.c` 一起），`config.h` 開 `HAVE_FREETYPE` 並重建 win32u；FreeType 的 dlopen 改成靜態連結。字型檔（Liberation／DejaVu，附授權）進資產。
+2. 字型接上後重跑 `tools/probe_window_size.c`：期望客戶區 200x120、`SM_CYCAPTION` 約 19～26、`SM_CXMINTRACK` 約 112。達到期望才算修好 §2.10 第 1 項，並補一個 align／probe 回歸測試。
+3. 在這之前不改 sysparams 或 win32u 的邏輯（那是原生一致的程式碼，改它只會掩蓋問題）。
+
+**WINDBG 開關**：`WINDBG=1` 印 window／monitor／display／desktop 請求的 header 與 reply（十六進位）。與 `UNIX_TRACE` 獨立。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

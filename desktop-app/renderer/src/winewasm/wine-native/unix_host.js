@@ -99,7 +99,8 @@ class UnixHost {
     if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
     if (process.env.UNIX_TRACE && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
     if (process.env.UNIX_TRACE && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
-    if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
+    if (process.env.WINDBG && /window|monitor|display|desktop/.test(Object.keys(this.codes).find(k => this.codes[k] === code) || '')) console.log('WINDBG', Object.keys(this.codes).find(k => this.codes[k] === code), 'hdr', Buffer.from(header).toString('hex').slice(0, 200), 'reply', Buffer.from(r.reply).toString('hex').slice(0, 240));
+    if (process.env.UNIX_TRACE) console.log('REQ',Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
