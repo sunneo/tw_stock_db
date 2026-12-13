@@ -51633,13 +51633,16 @@ const holder = {};
       var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
       var sz = Math.max(2, Math.round(o.size * 2));
       var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
-      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
-      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
-      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
-      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
-      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
-      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
-      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 行距用固定值（exact）＝ 1.0 倍字級（w:line 單位是 1/20 pt），不再用 auto。
+      var lineTw = Math.round(o.size * 20);
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="' + lineTw + '" w:lineRule="exact"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      // 靠上對齊、內距 0：文字框頂端就是版面的行框頂端（layout 的 y），不靠中心位置換算。
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 基線位置的推導（OOXML 規範可算的部分）：固定行距 L = 1.0 倍字級；固定行距時基線 = 行頂 + L − 下行高（descent）。
+      // 假設下行高 = 0.2 倍字級（多數拉丁與 CJK 字型的 descent 在 0.2 附近；規範沒有定義這個值，屬於假設），
+      // 所以基線 = 行頂 + 0.8 倍字級，與版面約定（docgen_vector.js：基線 = 行框頂端 + 0.8 倍字級）一致。
+      // 框高至少 1.2 倍字級，框內不會出現溢出。
+      var bh = Math.max(o.h, o.size * 1.2), by = o.y;
       // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
       // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
       return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
@@ -92018,6 +92021,13 @@ const FaDeckTools = (function () {
             this.register_slash_command('/media-open-presentation', '',
                 '開啟之前匯出的簡報封包（.deckpack，或舊的 .deck.zip）：跳出選檔視窗，也可以直接把封包拖進對話或當附件選。作答紀錄與終端機畫面都會還原，不需要原本的素材來源。',
                 (argsText, run) => (run || this)._deckPickPack());
+            // 文件檢視（唯讀）：跟 /media-open-presentation 一樣跳出選檔視窗；檢視器不修改檔案
+            this.register_slash_command('/view-docx', '',
+                '唯讀檢視 Word 文件（.docx）：依頁面顯示版面（文字方塊、圖片、表格、分頁），不會修改檔案。也可以直接在對話裡的檔案卡片按「🔍 檢視」。',
+                (argsText, run) => (run || this)._officePickAndView('docx'));
+            this.register_slash_command('/view-pptx', '',
+                '唯讀檢視 PowerPoint 簡報（.pptx）：依頁面顯示投影片（形狀、圖片、表格、版面位置），不會修改檔案。也可以直接在對話裡的檔案卡片按「🔍 檢視」。',
+                (argsText, run) => (run || this)._officePickAndView('pptx'));
         },
         // /media-presentation：直接把整個工作交給簡報領域（跳過主助理自己判斷要不要委派）
         async _deckSlashPresentation(argsText) {
@@ -118659,13 +118669,16 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
       var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
       var sz = Math.max(2, Math.round(o.size * 2));
       var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
-      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
-      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
-      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
-      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
-      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
-      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
-      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 行距用固定值（exact）＝ 1.0 倍字級（w:line 單位是 1/20 pt），不再用 auto。
+      var lineTw = Math.round(o.size * 20);
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="' + lineTw + '" w:lineRule="exact"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      // 靠上對齊、內距 0：文字框頂端就是版面的行框頂端（layout 的 y），不靠中心位置換算。
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 基線位置的推導（OOXML 規範可算的部分）：固定行距 L = 1.0 倍字級；固定行距時基線 = 行頂 + L − 下行高（descent）。
+      // 假設下行高 = 0.2 倍字級（多數拉丁與 CJK 字型的 descent 在 0.2 附近；規範沒有定義這個值，屬於假設），
+      // 所以基線 = 行頂 + 0.8 倍字級，與版面約定（docgen_vector.js：基線 = 行框頂端 + 0.8 倍字級）一致。
+      // 框高至少 1.2 倍字級，框內不會出現溢出。
+      var bh = Math.max(o.h, o.size * 1.2), by = o.y;
       // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
       // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
       return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
@@ -119945,6 +119958,1600 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   };
 });
 // ==== VIDEO-REPORT-END ====
+// ==== DOCVIEW-BEGIN（由 scripts/embed-docview.js 從 renderer/src/docview 原樣嵌入，改來源後重跑）====
+// docview_xml.js — 文件檢視器用的最小 XML 解析器（純函式，無 DOM，瀏覽器與 node 都能跑）。
+// 為什麼不用 DOMParser：node 測試沒有 DOM；而且我們只需要 OOXML 的元素樹與屬性，這樣行為在兩邊一致。
+// 結構：元素 = { n: 完整名稱（例如 "a:off"）, a: { 屬性 }, c: [子元素或字串] }。
+// 只處理 OOXML 會用到的部分：標籤、屬性、註解、CDATA、處理指令、常用實體與數字實體。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FaDocXml = factory();
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+  function unescapeXml(s) {
+    if (s.indexOf('&') < 0) return s;
+    return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, function (m, e) {
+      if (e.charAt(0) === '#') {
+        var code = e.charAt(1) === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return isFinite(code) ? String.fromCodePoint(code) : m;
+      }
+      return Object.prototype.hasOwnProperty.call(ENT, e) ? ENT[e] : m;
+    });
+  }
+
+  function parseAttrs(src) {
+    var a = {}, re = /([^\s=\/>]+)\s*=\s*("([^"]*)"|'([^']*)')/g, m;
+    while ((m = re.exec(src)) !== null) a[m[1]] = unescapeXml(m[3] !== undefined ? m[3] : m[4]);
+    return a;
+  }
+
+  // 解析成元素樹；回傳根元素（找不到根時回傳 null）。
+  function parse(xml) {
+    var s = String(xml || '');
+    if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+    var root = { n: '#root', a: {}, c: [] }, stack = [root], i = 0, len = s.length;
+    while (i < len) {
+      var lt = s.indexOf('<', i);
+      if (lt < 0) { appendText(stack, s.slice(i)); break; }
+      if (lt > i) appendText(stack, s.slice(i, lt));
+      if (s.startsWith('<!--', lt)) { var ce = s.indexOf('-->', lt + 4); i = ce < 0 ? len : ce + 3; continue; }
+      if (s.startsWith('<![CDATA[', lt)) { var cd = s.indexOf(']]>', lt + 9); appendText(stack, s.slice(lt + 9, cd < 0 ? len : cd)); i = cd < 0 ? len : cd + 3; continue; }
+      if (s.startsWith('<?', lt) || s.startsWith('<!', lt)) { var pe = s.indexOf('>', lt); i = pe < 0 ? len : pe + 1; continue; }
+      if (s.charAt(lt + 1) === '/') {
+        var ge = s.indexOf('>', lt);
+        if (stack.length > 1) stack.pop();
+        i = ge < 0 ? len : ge + 1;
+        continue;
+      }
+      var gt = findTagEnd(s, lt);
+      if (gt < 0) { appendText(stack, s.slice(lt)); break; }
+      var inner = s.slice(lt + 1, gt), selfClose = inner.charAt(inner.length - 1) === '/';
+      if (selfClose) inner = inner.slice(0, -1);
+      var sp = inner.search(/\s/);
+      var name = sp < 0 ? inner : inner.slice(0, sp);
+      var el = { n: name, a: sp < 0 ? {} : parseAttrs(inner.slice(sp)), c: [] };
+      stack[stack.length - 1].c.push(el);
+      if (!selfClose) stack.push(el);
+      i = gt + 1;
+    }
+    var first = null;
+    for (var k = 0; k < root.c.length; k++) if (typeof root.c[k] !== 'string') { first = root.c[k]; break; }
+    return first;
+  }
+
+  // 標籤結尾的 >，略過屬性值裡的 >（屬性用引號包住）。
+  function findTagEnd(s, from) {
+    var q = null;
+    for (var j = from + 1; j < s.length; j++) {
+      var ch = s.charAt(j);
+      if (q) { if (ch === q) q = null; }
+      else if (ch === '"' || ch === "'") q = ch;
+      else if (ch === '>') return j;
+    }
+    return -1;
+  }
+
+  function appendText(stack, raw) {
+    var t = unescapeXml(raw);
+    if (!t) return;
+    stack[stack.length - 1].c.push(t);
+  }
+
+  function local(n) { var i = String(n || '').indexOf(':'); return i < 0 ? String(n || '') : String(n).slice(i + 1); }
+
+  // 子元素（依本地名稱比對，忽略命名空間前綴）。
+  function kids(el, name) {
+    var out = [];
+    if (!el || !el.c) return out;
+    for (var i = 0; i < el.c.length; i++) {
+      var k = el.c[i];
+      if (typeof k !== 'string' && (!name || local(k.n) === name)) out.push(k);
+    }
+    return out;
+  }
+  function kid(el, name) { return kids(el, name)[0] || null; }
+
+  // 取屬性（先試完整名稱，再試本地名稱）。
+  function attr(el, name, def) {
+    if (!el || !el.a) return def;
+    if (Object.prototype.hasOwnProperty.call(el.a, name)) return el.a[name];
+    for (var k in el.a) if (local(k) === name) return el.a[k];
+    return def;
+  }
+  function num(el, name, def) {
+    var v = attr(el, name, undefined);
+    if (v === undefined || v === '') return def;
+    var f = parseFloat(v);
+    return isFinite(f) ? f : def;
+  }
+
+  // 元素底下所有文字（依文件順序，不加空白）。
+  function textOf(el) {
+    if (!el) return '';
+    if (typeof el === 'string') return el;
+    var out = '';
+    for (var i = 0; i < el.c.length; i++) out += textOf(el.c[i]);
+    return out;
+  }
+
+  // 沿路徑找第一個元素，例如 path(el, ['p:spPr','a:xfrm'])。
+  function path(el, names) {
+    var cur = el;
+    for (var i = 0; i < names.length && cur; i++) cur = kid(cur, names[i]);
+    return cur || null;
+  }
+
+  return { parse: parse, local: local, kids: kids, kid: kid, attr: attr, num: num, textOf: textOf, path: path, unescapeXml: unescapeXml };
+}));
+
+// docview_core.js — 文件檢視器的共用核心（純函式，無 DOM、無 I/O，node 與瀏覽器都能跑）。
+// 負責三件事：
+//   1. 版面模型（頁 → 項目：形狀、圖片、文字方塊）與單位換算（EMU、twip → pt）。
+//   2. 文字排版：依寬度斷行、對齊、段落間距、垂直錨點。寬度用字元估算（CJK 全形、拉丁字母依大小寫），
+//      所以座標是「我們排出來的座標」，不是瀏覽器量出來的；probe（pageTexts）回傳的就是這份座標。
+//   3. 把一頁轉成 SVG 字串（沒有 foreignObject，方便之後光柵化成 PNG）。
+// pptx 與 docx 的讀取器（docview_pptx.js、docview_docx.js）只負責把 OOXML 轉成這個模型。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docview_xml.js'));
+  else root.FaDocCore = factory(root.FaDocXml);
+}(typeof self !== 'undefined' ? self : this, function (X) {
+  'use strict';
+
+  var EMU_PER_PT = 12700;
+  var TWIP_PER_PT = 20;
+  var DEFAULT_SIZE = 18;      // pt：沒寫字級時的預設（pptx 內文預設 18pt）
+  var DEFAULT_FONT = 'Microsoft JhengHei';
+  var LINE_FACTOR = 1.2;      // 單行高度 = 字級 × 1.2（與 Word／PowerPoint 的單行距大致相同）
+  // 基線 = 行框頂端 + 0.8 倍字級。與專案的版面約定相同（docgen_vector.js：「文字基線 = 行框頂端 + 0.8 倍字級」）
+  var BASE_RATIO = 0.8;
+  var FONT_STACK = ['Microsoft JhengHei', 'Noto Sans CJK TC', 'PingFang TC', 'sans-serif'];
+
+  function emuToPt(v) { return (Number(v) || 0) / EMU_PER_PT; }
+  function twipToPt(v) { return (Number(v) || 0) / TWIP_PER_PT; }
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // CJK、假名、韓文、全形字：都當作一個字寬（0x2e80 以後的字元）
+  function isCjk(c) { return c >= 0x2e80; }
+
+  // 拉丁字寬：與 PDF 產生器（media/video_material_pdf.js）相同，取 Helvetica 的 AFM 字寬（1/1000 em），
+  // 所以 ASCII 字元在三種檔案裡的寬度一致。粗體用粗體表。數字一律 556。
+  var W_REG = { ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191, '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278, ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556, '@': 1015, '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556, '`': 333, '{': 334, '|': 260, '}': 334, '~': 584,
+    A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500, K: 667, L: 556, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+    a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222, k: 500, l: 222, m: 833, n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500 };
+  var W_BOLD = { ' ': 278, '!': 333, '.': 278, ',': 278, '-': 333, '?': 611, "'": 238, '(': 333, ')': 333, ':': 333, '/': 278,
+    A: 722, B: 722, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 556, K: 722, L: 611, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+    a: 556, b: 611, c: 556, d: 611, e: 556, f: 333, g: 611, h: 611, i: 278, j: 278, k: 556, l: 278, m: 889, n: 611, o: 611, p: 611, q: 611, r: 389, s: 556, t: 333, u: 611, v: 556, w: 778, x: 556, y: 556, z: 500 };
+
+  // 單一字元的寬度（pt）。CJK 與全形標點 = 1 個字級；ASCII 與 Latin-1 用 AFM 表（表外的以 556 估）。
+  function charWidth(ch, size, bold) {
+    var c = ch.codePointAt(0);
+    if (c >= 0x2000) return size * (bold ? 1.05 : 1);   // CJK、假名、韓文、全形與標點（如 — “ ”）
+    var tbl = bold ? W_BOLD : W_REG;
+    var w = /[0-9]/.test(ch) ? 556 : (tbl[ch] !== undefined ? tbl[ch] : 556);
+    return w * size / 1000;
+  }
+
+  function textWidth(s, size, bold) {
+    var w = 0;
+    for (var i = 0; i < s.length; i++) w += charWidth(s.charAt(i), size, bold);
+    return w;
+  }
+
+  // 把段落的 runs 切成「不可斷開的單位」：單位之間才可以換行。
+  // 可以斷行的位置：前一字是空白之後，或前後任一字是 CJK。
+  function splitUnits(runs) {
+    var chars = [];   // { ch, run }
+    for (var r = 0; r < runs.length; r++) {
+      var txt = String(runs[r].text || '');
+      for (var i = 0; i < txt.length; i++) chars.push({ ch: txt.charAt(i), run: runs[r] });
+    }
+    var units = [], cur = null;
+    for (var k = 0; k < chars.length; k++) {
+      var cc = chars[k], code = cc.ch.codePointAt(0);
+      if (cc.ch === '\n') { if (cur) units.push(cur); units.push({ brk: true }); cur = null; continue; }
+      var prev = k > 0 ? chars[k - 1].ch : '';
+      var breakBefore = !cur || prev === ' ' || isCjk(code) || (prev && isCjk(prev.codePointAt(0)));
+      if (breakBefore) { if (cur) units.push(cur); cur = { segs: [] }; }
+      var last = cur.segs[cur.segs.length - 1];
+      if (last && last.run === cc.run) last.text += cc.ch;
+      else cur.segs.push({ text: cc.ch, run: cc.run });
+    }
+    if (cur) units.push(cur);
+    return units;
+  }
+
+  function unitWidth(u) {
+    var w = 0;
+    for (var i = 0; i < u.segs.length; i++) {
+      var r = u.segs[i].run;
+      w += textWidth(u.segs[i].text, r.size, r.b);
+    }
+    return w;
+  }
+
+  function maxSize(runs, def) {
+    var m = 0;
+    for (var i = 0; i < runs.length; i++) if (runs[i].size > m) m = runs[i].size;
+    return m || def;
+  }
+
+  // 段落 → 行清單。avail：可用寬度（pt），Infinity 表示不斷行。
+  // 回傳 [{ segs:[{text, run, x}], w, size, h, base }]，座標相對於段落起點（x 從 0 起）。
+  function layoutRuns(par, avail, firstIndent) {
+    var runs = par.runs || [];
+    var units = splitUnits(runs);
+    var lines = [], line = null;
+    function newLine(indent) { line = { segs: [], w: 0, size: 0, indent: indent }; lines.push(line); }
+    newLine(firstIndent || 0);
+    // 同一個 run 的相鄰文字併成一段（一段 = 一個 <text>），不是每個字一段
+    function addSeg(seg) {
+      var r = seg.run, sw = textWidth(seg.text, r.size, r.b);
+      var last = line.segs[line.segs.length - 1];
+      if (last && last.run === r) { last.text += seg.text; last.w += sw; }
+      else line.segs.push({ text: seg.text, run: r, x: line.indent + line.w, w: sw });
+      line.w += sw;
+      if (r.size > line.size) line.size = r.size;
+    }
+    for (var i = 0; i < units.length; i++) {
+      var u = units[i];
+      if (u.brk) { newLine(0); continue; }
+      var uw = unitWidth(u);
+      var room = avail - line.indent;
+      if (line.segs.length && line.w + uw > room) {
+        // 行尾的空白不算寬度；這裡直接換行
+        newLine(0);
+        room = avail;
+      }
+      if (uw > room && !line.segs.length) {
+        // 單一單位比一行還寬：逐字切
+        for (var s = 0; s < u.segs.length; s++) {
+          var seg = u.segs[s];
+          for (var c = 0; c < seg.text.length; c++) {
+            var one = { text: seg.text.charAt(c), run: seg.run };
+            var ow = textWidth(one.text, one.run.size, one.run.b);
+            if (line.segs.length && line.w + ow > avail - line.indent) newLine(0);
+            addSeg(one);
+          }
+        }
+        continue;
+      }
+      for (var t = 0; t < u.segs.length; t++) addSeg(u.segs[t]);
+    }
+    // 沒有任何字的段落：用空行的高度（取段落的預設字級）
+    for (var q = 0; q < lines.length; q++) if (!lines[q].size) lines[q].size = par.emptySize || DEFAULT_SIZE;
+    return lines;
+  }
+
+  function lineHeight(par, size) {
+    var ls = par.ls || { mode: 'pct', v: 100 };
+    if (ls.mode === 'exact') return ls.v;
+    if (ls.mode === 'atLeast') return Math.max(ls.v, size * LINE_FACTOR);
+    return size * LINE_FACTOR * (ls.v / 100);
+  }
+
+  // 基線位置（行頂到基線的距離）：
+  //  - 固定行距（exact）：基線 = 行頂 + L − 0.2 倍字級（假設下行高 0.2 倍字級；見 docgen_office.js 的說明）。
+  //  - 其他（單倍、百分比）：基線 = 行頂 + 0.8 倍字級（版面約定）。
+  function baseOffset(ls, size, h) {
+    if (ls && ls.mode === 'exact') return h - size * 0.2;
+    return size * BASE_RATIO;
+  }
+
+  // 文字方塊排版 → 行清單（絕對座標，pt，原點左上）。
+  // box: { x, y, w, h }；tb: { ins:{l,t,r,b}, anchor, wrap, paras:[...] }
+  // 回傳 [{ text, x, y (行頂), w, h, base (基線), size, font, color, b, i, segs }]，每個 seg 也帶絕對 x。
+  function layoutTextBlock(box, tb) {
+    var ins = tb.ins || { l: 7.2, t: 3.6, r: 7.2, b: 3.6 };
+    var innerW = Math.max(0, box.w - ins.l - ins.r);
+    var avail = tb.wrap === false ? Infinity : innerW;
+    var blocks = [], total = 0;
+    var paras = tb.paras || [];
+    for (var p = 0; p < paras.length; p++) {
+      var par = paras[p];
+      var ind = par.ind || {};
+      var lines = layoutRuns(par, avail - (ind.l || 0), ind.first || 0);
+      var rows = [];
+      for (var li = 0; li < lines.length; li++) {
+        var ln = lines[li];
+        var h = lineHeight(par, ln.size);
+        rows.push({ ln: ln, h: h });
+      }
+      var ph = 0;
+      for (var ri = 0; ri < rows.length; ri++) ph += rows[ri].h;
+      if (!rows.length) ph = lineHeight(par, par.emptySize || DEFAULT_SIZE);
+      var sb = par.sb || 0, sa = par.sa || 0;
+      blocks.push({ par: par, rows: rows, sb: sb, sa: sa, ph: ph, ind: ind });
+      total += sb + ph + sa;
+    }
+    var top;
+    var anchor = tb.anchor || 't';
+    if (anchor === 'ctr') top = box.y + ins.t + Math.max(0, (box.h - ins.t - ins.b - total) / 2);
+    else if (anchor === 'b') top = box.y + box.h - ins.b - total;
+    else top = box.y + ins.t;
+    var out = [], y = top;
+    for (var bi = 0; bi < blocks.length; bi++) {
+      var bk = blocks[bi];
+      y += bk.sb;
+      var align = bk.par.align || 'l';
+      var first = true;
+      for (var r2 = 0; r2 < bk.rows.length; r2++) {
+        var row = bk.rows[r2], ln2 = row.ln;
+        var lineW = ln2.w;
+        var base0 = box.x + ins.l + (bk.ind.l || 0);
+        var room = innerW - (bk.ind.l || 0);
+        // 對齊以方塊的內寬計算，不論是否斷行（wrap="none" 的文字方塊也是置中於方塊內）
+        var offset = 0;
+        if (align === 'ctr') offset = Math.max(0, (room - lineW) / 2);
+        else if (align === 'r') offset = Math.max(0, room - lineW);
+        var lx = base0 + offset;
+        var segs = [];
+        for (var sI = 0; sI < ln2.segs.length; sI++) {
+          var sg = ln2.segs[sI];
+          segs.push({ text: sg.text, x: lx + sg.x, w: sg.w, size: sg.run.size, font: sg.run.font || DEFAULT_FONT, color: sg.run.color || '#000000', b: !!sg.run.b, i: !!sg.run.i });
+        }
+        var sizeL = ln2.size || DEFAULT_SIZE;
+        var text = '';
+        for (var t2 = 0; t2 < segs.length; t2++) text += segs[t2].text;
+        out.push({
+          text: text, x: lx, y: y, w: lineW, h: row.h, base: y + baseOffset(bk.par.ls, sizeL, row.h), size: sizeL, ls: bk.par.ls,
+          font: segs.length ? segs[0].font : DEFAULT_FONT, color: segs.length ? segs[0].color : '#000000',
+          b: segs.length ? segs[0].b : false, i: segs.length ? segs[0].i : false, segs: segs
+        });
+        y += row.h;
+        first = false;
+      }
+      if (!bk.rows.length) y += bk.ph;
+      y += bk.sa;
+    }
+    return out;
+  }
+
+  // ───── 形狀與文字的 SVG ─────
+  function fontFamily(f) {
+    var first = String(f || DEFAULT_FONT).replace(/['"<>&]/g, '');
+    return "'" + first + "', " + FONT_STACK.map(function (x) { return "'" + x + "'"; }).join(', ');
+  }
+
+  function fillAttr(v) { return v ? esc(v) : 'none'; }
+
+  // 線段的翻轉由外層 <g> 的 transform 處理（transformOf），這裡只畫左上到右下
+  function lineSvg(it) {
+    var x1 = it.x, x2 = it.x + it.w, y1 = it.y, y2 = it.y + it.h;
+    var mark = it.arrow && it.arrow.tail ? ' marker-end="url(#fa-arrow)"' : '';
+    return '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + esc(it.stroke || '#000000') + '" stroke-width="' + (it.sw || 0.75) + '"' + (it.dash ? ' stroke-dasharray="' + it.dash + '"' : '') + mark + '/>';
+  }
+
+  function geomSvg(it) {
+    var g = it.geom || 'rect';
+    if (g === 'line') return lineSvg(it);
+    var fill = fillAttr(it.fill), stroke = it.stroke ? esc(it.stroke) : 'none';
+    var sw = it.stroke ? ' stroke-width="' + (it.sw || 0.75) + '"' : '';
+    var dash = it.stroke && it.dash ? ' stroke-dasharray="' + it.dash + '"' : '';
+    var attrs = ' fill="' + fill + '" stroke="' + stroke + '"' + sw + dash;
+    if (g === 'ellipse') return '<ellipse cx="' + (it.x + it.w / 2) + '" cy="' + (it.y + it.h / 2) + '" rx="' + (it.w / 2) + '" ry="' + (it.h / 2) + '"' + attrs + '/>';
+    if (g === 'roundRect') {
+      var r = Math.min(it.w, it.h) * (it.adj === undefined ? 1 / 6 : it.adj);
+      return '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="' + r + '" ry="' + r + '"' + attrs + '/>';
+    }
+    return '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '"' + attrs + '/>';
+  }
+
+  function textSvg(lines) {
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      for (var s = 0; s < ln.segs.length; s++) {
+        var sg = ln.segs[s];
+        if (!sg.text) continue;
+        out.push('<text x="' + sg.x + '" y="' + ln.base + '" font-family="' + esc(fontFamily(sg.font)) + '" font-size="' + sg.size + '" fill="' + esc(sg.color) + '"' + (sg.b ? ' font-weight="bold"' : '') + (sg.i ? ' font-style="italic"' : '') + ' xml:space="preserve">' + esc(sg.text) + '</text>');
+      }
+    }
+    return out.join('');
+  }
+
+  function transformOf(it) {
+    var parts = [];
+    var cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+    if (it.fx || it.fy) parts.push('translate(' + cx + ' ' + cy + ') scale(' + (it.fx ? -1 : 1) + ' ' + (it.fy ? -1 : 1) + ') translate(' + (-cx) + ' ' + (-cy) + ')');
+    if (it.rot) parts.push('rotate(' + it.rot + ' ' + cx + ' ' + cy + ')');
+    return parts.length ? ' transform="' + parts.join(' ') + '"' : '';
+  }
+
+  function imageSvg(it) {
+    var c = it.crop;
+    if (c && (c.l || c.t || c.r || c.b)) {
+      var fullW = it.w / Math.max(0.001, 1 - c.l - c.r), fullH = it.h / Math.max(0.001, 1 - c.t - c.b);
+      var ox = it.x - c.l * fullW, oy = it.y - c.t * fullH;
+      return '<svg x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" viewBox="' + it.x + ' ' + it.y + ' ' + it.w + ' ' + it.h + '" overflow="hidden"><image x="' + ox + '" y="' + oy + '" width="' + fullW + '" height="' + fullH + '" preserveAspectRatio="none" href="' + esc(it.href) + '"/></svg>';
+    }
+    return '<image x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" preserveAspectRatio="none" href="' + esc(it.href) + '"/>';
+  }
+
+  // 一頁 → SVG 字串。page: { w, h (pt), bg, items }
+  function pageSvg(page) {
+    var out = [];
+    out.push('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ' + page.w + ' ' + page.h + '" width="' + page.w + 'pt" height="' + page.h + 'pt">');
+    out.push('<defs><marker id="fa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#000000"/></marker></defs>');
+    out.push('<rect x="0" y="0" width="' + page.w + '" height="' + page.h + '" fill="' + esc(page.bg || '#ffffff') + '"/>');
+    var items = page.items || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.t === 'img') { out.push(imageSvg(it)); continue; }
+      if (it.t === 'shape') {
+        var tr = transformOf(it);
+        var body = geomSvg(it);
+        var txt = it.tb ? textSvg(layoutTextBlock({ x: it.x, y: it.y, w: it.w, h: it.h }, it.tb)) : '';
+        out.push('<g' + tr + '>' + body + txt + '</g>');
+      }
+    }
+    out.push('</svg>');
+    return out.join('');
+  }
+
+  // probe：一頁所有文字的實際座標（pt，原點左上）。
+  // 回傳 [{ text, x, y (行頂), w, h, base, size, font, color, b, i, item }]；item 是所在項目的序號（同一方塊的文字共用）。
+  function pageTexts(page) {
+    var out = [];
+    var items = page.items || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.t !== 'shape' || !it.tb) continue;
+      var lines = layoutTextBlock({ x: it.x, y: it.y, w: it.w, h: it.h }, it.tb);
+      for (var k = 0; k < lines.length; k++) {
+        var ln = lines[k];
+        if (!ln.text) continue;   // 空行沒有文字
+        out.push({ text: ln.text, x: round2(ln.x), y: round2(ln.y), w: round2(ln.w), h: round2(ln.h), base: round2(ln.base), size: ln.size, font: ln.font, color: ln.color, b: ln.b, i: ln.i, item: i });
+      }
+    }
+    return out;
+  }
+  function round2(v) { return Math.round(v * 100) / 100; }
+
+  // 表格 → 項目（底色、框線、文字）。tbl: { x, y, cols:[pt], rows:[pt], cells:[{r,c,rs,cs,fill,tb,noText}], border:{color,w}|null }
+  function tableItems(tbl) {
+    var xs = [tbl.x], ys = [tbl.y], i;
+    for (i = 0; i < tbl.cols.length; i++) xs.push(xs[i] + tbl.cols[i]);
+    for (i = 0; i < tbl.rows.length; i++) ys.push(ys[i] + tbl.rows[i]);
+    var items = [];
+    for (var k = 0; k < tbl.cells.length; k++) {
+      var c = tbl.cells[k];
+      var x = xs[c.c], y = ys[c.r];
+      var rs = c.rs || 1, cs = c.cs || 1;
+      var x2 = xs[Math.min(xs.length - 1, c.c + cs)], y2 = ys[Math.min(ys.length - 1, c.r + rs)];
+      var w = x2 - x, h = y2 - y;
+      if (c.fill) items.push({ t: 'shape', geom: 'rect', x: x, y: y, w: w, h: h, fill: c.fill, stroke: null });
+      if (tbl.border) {
+        var bd = tbl.border, bw = bd.w || 0.5;
+        items.push({ t: 'shape', geom: 'line', x: x, y: y, w: w, h: 0, stroke: bd.color, sw: bw, fill: null });
+        items.push({ t: 'shape', geom: 'line', x: x, y: y + h, w: w, h: 0, stroke: bd.color, sw: bw, fill: null });
+        items.push({ t: 'shape', geom: 'line', x: x, y: y, w: 0, h: h, stroke: bd.color, sw: bw, fill: null });
+        items.push({ t: 'shape', geom: 'line', x: x + w, y: y, w: 0, h: h, stroke: bd.color, sw: bw, fill: null });
+      }
+      if (c.tb && !c.noText) items.push({ t: 'shape', geom: 'rect', x: x, y: y, w: w, h: h, fill: null, stroke: null, tb: c.tb });
+    }
+    return items;
+  }
+
+  // ───── OOXML 共用：套件內路徑、關係檔、顏色、圖片 MIME ─────
+  // 相對路徑解析：base 是來源檔所在的目錄（例如 "ppt/slides/"），target 是關係檔裡的 Target。
+  function resolvePart(base, target) {
+    var t = String(target || '');
+    if (t.charAt(0) === '/') return t.slice(1);
+    var parts = (base + t).split('/'), out = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === '' || parts[i] === '.') continue;
+      if (parts[i] === '..') out.pop(); else out.push(parts[i]);
+    }
+    return out.join('/');
+  }
+
+  // 關係檔：partPath 例如 "ppt/slides/slide1.xml" → { rId: { type, target（已解析成套件內路徑）} }
+  async function readRels(zip, partPath) {
+    var slash = partPath.lastIndexOf('/');
+    var dir = slash < 0 ? '' : partPath.slice(0, slash + 1);
+    var file = partPath.slice(slash + 1);
+    var xml = await zip.text(dir + '_rels/' + file + '.rels');
+    var map = {};
+    if (!xml) return map;
+    var root = X.parse(xml);
+    var list = X.kids(root, 'Relationship');
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i], mode = X.attr(r, 'TargetMode');
+      map[X.attr(r, 'Id')] = { type: String(X.attr(r, 'Type', '')).split('/').pop(), target: mode === 'External' ? X.attr(r, 'Target') : resolvePart(dir, X.attr(r, 'Target')), external: mode === 'External' };
+    }
+    return map;
+  }
+
+  var MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml' };
+  function mimeOf(path) {
+    var m = /\.([a-zA-Z0-9]+)$/.exec(String(path || ''));
+    return m ? (MIME[m[1].toLowerCase()] || null) : null;
+  }
+
+  // 顏色：fillEl 可以是 solidFill（子元素 srgbClr／schemeClr／sysClr），themeMap 是 { dk1:'#..', tx1:'#..', … }。
+  // 回傳 "#RRGGBB" 或 null（沒有顏色時）。schemeClr 的亮度修飾（lumMod 等）不套用。
+  function colorOf(fillEl, themeMap) {
+    if (!fillEl) return null;
+    var s = X.kid(fillEl, 'srgbClr');
+    if (s && /^[0-9a-fA-F]{6}$/.test(X.attr(s, 'val', ''))) return '#' + X.attr(s, 'val').toUpperCase();
+    var sc = X.kid(fillEl, 'schemeClr');
+    if (sc && themeMap) { var v = themeMap[X.attr(sc, 'val')]; if (v) return v; }
+    var sy = X.kid(fillEl, 'sysClr');
+    if (sy && /^[0-9a-fA-F]{6}$/.test(X.attr(sy, 'lastClr', ''))) return '#' + X.attr(sy, 'lastClr').toUpperCase();
+    return null;
+  }
+
+  return {
+    resolvePart: resolvePart, readRels: readRels, mimeOf: mimeOf, colorOf: colorOf,
+    EMU_PER_PT: EMU_PER_PT, TWIP_PER_PT: TWIP_PER_PT, DEFAULT_SIZE: DEFAULT_SIZE, DEFAULT_FONT: DEFAULT_FONT,
+    emuToPt: emuToPt, twipToPt: twipToPt, esc: esc, charWidth: charWidth, textWidth: textWidth,
+    layoutTextBlock: layoutTextBlock, pageSvg: pageSvg, pageTexts: pageTexts, tableItems: tableItems,
+    fontFamily: fontFamily,
+  };
+}));
+
+// docview_pptx.js — pptx 唯讀讀取器：把 .pptx 轉成頁面模型（見 docview_core.js），給 pageSvg／pageTexts 用。
+// 不修改檔案、不呼叫模型。讀的是 ppt/presentation.xml 的投影片順序與大小、每張投影片的 spTree
+// （形狀、圖片、連接線、群組、表格），以及版面與母片的背景與佔位符位置（沒有自己 xfrm 的佔位符從版面、母片找）。
+// 還沒支援的（會記在 warnings 裡，不會默默漏掉）：自訂幾何（custGeom）、漸層填滿、圖案填滿、
+// EMF／WMF 圖片、母片文字樣式（字級與字型只看 run 本身與主題字型）、投影片編號欄位的實際數字。
+// zip 介面：{ text(path) → Promise<string|null>, b64(path) → Promise<string|null> }（瀏覽器用 JSZip，node 測試用 zlib）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docview_xml.js'), require('./docview_core.js'));
+  else root.FaDocPptx = factory(root.FaDocXml, root.FaDocCore);
+}(typeof self !== 'undefined' ? self : this, function (X, C) {
+  'use strict';
+
+  var ALIGN = { l: 'l', ctr: 'ctr', r: 'r', just: 'just', dist: 'just' };
+  var DASH = { dash: '6 3', sysDash: '3 3', dot: '1 2', sysDot: '1 2', lgDash: '8 3', dashDot: '6 3 1 3', sysDashDot: '3 1 1 1' };
+
+  // 主題：顏色（dk1、lt1…與 tx1、bg1…的對應）與字型（主要、次要）。
+  function themeOf(xml) {
+    var t = { colors: {}, major: null, minor: null };
+    if (!xml) return t;
+    var th = X.parse(xml);
+    var cs = X.kid(X.kid(th, 'themeElements'), 'clrScheme');
+    var kids = X.kids(cs);
+    for (var i = 0; i < kids.length; i++) {
+      var c = C.colorOf(kids[i], null);
+      if (c) t.colors[X.local(kids[i].n)] = c;
+    }
+    var map = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
+    for (var k in map) if (t.colors[map[k]] && !t.colors[k]) t.colors[k] = t.colors[map[k]];
+    var fs = X.kid(X.kid(th, 'themeElements'), 'fontScheme');
+    t.major = X.attr(X.kid(X.kid(fs, 'majorFont'), 'latin'), 'typeface', null);
+    t.minor = X.attr(X.kid(X.kid(fs, 'minorFont'), 'latin'), 'typeface', null);
+    return t;
+  }
+
+  function fontOf(typeface, theme) {
+    if (!typeface) return null;
+    if (typeface === '+mn-lt' || typeface === '+mn-ea') return theme.minor || null;
+    if (typeface === '+mj-lt' || typeface === '+mj-ea') return theme.major || null;
+    return typeface;
+  }
+
+  function runStyle(rPr, theme) {
+    var sz = X.num(rPr, 'sz', null);
+    var fillEl = X.kid(rPr, 'solidFill');
+    return {
+      size: sz ? sz / 100 : C.DEFAULT_SIZE,
+      b: X.attr(rPr, 'b') === '1' || X.attr(rPr, 'b') === 'true',
+      i: X.attr(rPr, 'i') === '1' || X.attr(rPr, 'i') === 'true',
+      color: C.colorOf(fillEl, theme.colors) || '#000000',
+      font: fontOf(X.attr(X.kid(rPr, 'latin'), 'typeface', null), theme) || C.DEFAULT_FONT
+    };
+  }
+
+  // a:p → 段落模型
+  function paraOf(p, theme, warn) {
+    var pPr = X.kid(p, 'pPr');
+    var par = { align: ALIGN[X.attr(pPr, 'algn', 'l')] || 'l', ind: {}, runs: [], sb: 0, sa: 0, ls: null };
+    if (pPr) {
+      par.ind = { l: C.emuToPt(X.num(pPr, 'marL', 0)), first: C.emuToPt(X.num(pPr, 'indent', 0)) };
+      var ln = X.kid(pPr, 'lnSpc');
+      if (ln) {
+        var pct = X.kid(ln, 'spcPct'), pts = X.kid(ln, 'spcPts');
+        if (pct) par.ls = { mode: 'pct', v: X.num(pct, 'val', 100000) / 1000 };
+        else if (pts) par.ls = { mode: 'exact', v: X.num(pts, 'val', 1200) / 100 };
+      }
+      var sb = X.kid(pPr, 'spcBef'), sa = X.kid(pPr, 'spcAft');
+      if (sb && X.kid(sb, 'spcPts')) par.sb = X.num(X.kid(sb, 'spcPts'), 'val', 0) / 100;
+      if (sa && X.kid(sa, 'spcPts')) par.sa = X.num(X.kid(sa, 'spcPts'), 'val', 0) / 100;
+    }
+    var last = null;
+    var kids = X.kids(p);
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i], name = X.local(k.n);
+      if (name === 'r' || name === 'fld') {
+        var rPr = X.kid(k, 'rPr');
+        var st = runStyle(rPr, theme);
+        var t = X.textOf(X.kid(k, 't'));
+        if (t) { par.runs.push({ text: t, size: st.size, b: st.b, i: st.i, color: st.color, font: st.font }); last = st; }
+      } else if (name === 'br') {
+        var brPr = X.kid(k, 'rPr');
+        var bst = brPr ? runStyle(brPr, theme) : (last || runStyle(null, theme));
+        par.runs.push({ text: '\n', size: bst.size, b: bst.b, i: bst.i, color: bst.color, font: bst.font });
+      }
+    }
+    var end = X.kid(p, 'endParaRPr');
+    if (end) par.emptySize = (X.num(end, 'sz', 0) || 0) / 100 || undefined;
+    return par;
+  }
+
+  // txBody → 文字方塊模型
+  function textBlockOf(txBody, theme, warn, defIns) {
+    var bp = X.kid(txBody, 'bodyPr');
+    var d = defIns || { l: 91440, t: 45720, r: 91440, b: 45720 };
+    var ins = {
+      l: C.emuToPt(X.num(bp, 'lIns', d.l)), t: C.emuToPt(X.num(bp, 'tIns', d.t)),
+      r: C.emuToPt(X.num(bp, 'rIns', d.r)), b: C.emuToPt(X.num(bp, 'bIns', d.b))
+    };
+    var a = X.attr(bp, 'anchor', 't');
+    var paras = X.kids(txBody, 'p').map(function (p) { return paraOf(p, theme, warn); });
+    return { ins: ins, anchor: a === 'ctr' ? 'ctr' : a === 'b' ? 'b' : 't', wrap: X.attr(bp, 'wrap', 'square') !== 'none', paras: paras };
+  }
+
+  // xfrm → { x, y, cx, cy }（EMU）
+  function rectOf(xf) {
+    var off = X.kid(xf, 'off'), ext = X.kid(xf, 'ext');
+    return { x: X.num(off, 'x', 0), y: X.num(off, 'y', 0), cx: X.num(ext, 'cx', 0), cy: X.num(ext, 'cy', 0) };
+  }
+
+  // 佔位符（沒有自己 xfrm 的 sp）：先找版面，再找母片，依 type／idx 比對
+  function phRect(el, ctx) {
+    var nv = X.kid(X.kid(el, 'nvSpPr'), 'nvPr');
+    var ph = X.kid(nv, 'ph');
+    if (!ph) return null;
+    var type = X.attr(ph, 'type', 'obj'), idx = X.attr(ph, 'idx', null);
+    var roots = [ctx.layoutRoot, ctx.masterRoot];
+    for (var r = 0; r < roots.length; r++) {
+      var tree = X.kid(X.kid(roots[r], 'cSld'), 'spTree');
+      var sps = X.kids(tree, 'sp');
+      for (var i = 0; i < sps.length; i++) {
+        var p2 = X.kid(X.kid(X.kid(sps[i], 'nvSpPr'), 'nvPr'), 'ph');
+        if (!p2) continue;
+        var t2 = X.attr(p2, 'type', 'obj'), i2 = X.attr(p2, 'idx', null);
+        if ((idx !== null && i2 === idx) || (idx === null && t2 === type)) {
+          var xf = X.kid(X.kid(sps[i], 'spPr'), 'xfrm');
+          if (xf) return rectOf(xf);
+        }
+      }
+    }
+    return null;
+  }
+
+  // 幾何：prstGeom → 項目的 geom；adj 轉成比例（OOXML 是 1/100000）
+  function geomOf(spPr, warn) {
+    var pg = X.kid(spPr, 'prstGeom');
+    if (!pg && X.kid(spPr, 'custGeom')) { warn.push('自訂幾何（custGeom）先以矩形代替'); return { geom: 'rect' }; }
+    var prst = X.attr(pg, 'prst', 'rect');
+    var g = { geom: 'rect' };
+    if (prst === 'ellipse') g.geom = 'ellipse';
+    else if (prst === 'roundRect') {
+      g.geom = 'roundRect';
+      var kids = X.kids(X.kid(pg, 'avLst'), 'gd');
+      for (var i = 0; i < kids.length; i++) {
+        if (X.attr(kids[i], 'name') === 'adj') { var m = /val\s+(-?\d+)/.exec(X.attr(kids[i], 'fmla', '')); if (m) g.adj = Number(m[1]) / 100000; }
+      }
+    } else if (prst === 'line' || prst === 'straightConnector1') g.geom = 'line';
+    else if (prst !== 'rect') { g.geom = 'rect'; warn.push('形狀 ' + prst + ' 先以矩形代替'); }
+    return g;
+  }
+
+  // 形狀的填滿與框線（沒有 solidFill 就是沒有填滿；框線沒有 ln 就沒有框線——pptx 沒有樣式表時就是這樣）
+  function styleOf(spPr, theme, warn) {
+    var st = { fill: null, stroke: null, sw: 0.75, dash: null, arrow: null };
+    var fl = X.kid(spPr, 'solidFill');
+    if (fl) st.fill = C.colorOf(fl, theme.colors);
+    if (X.kid(spPr, 'gradFill')) { st.fill = C.colorOf(X.kid(X.kid(X.kid(spPr, 'gradFill'), 'gsLst'), 'gs'), theme.colors); warn.push('漸層填滿先以第一個色代替'); }
+    var ln = X.kid(spPr, 'ln');
+    if (ln) {
+      // 沒有顏色的框線（例如空的 <a:ln/>）就是沒有框線：pptx 沒有樣式表時不會有預設黑線
+      if (!X.kid(ln, 'noFill')) st.stroke = C.colorOf(X.kid(ln, 'solidFill'), theme.colors);
+      st.sw = C.emuToPt(X.num(ln, 'w', 9525));
+      var pd = X.kid(ln, 'prstDash');
+      if (pd && DASH[X.attr(pd, 'val')]) st.dash = DASH[X.attr(pd, 'val')];
+      var te = X.kid(ln, 'tailEnd');
+      if (te && X.attr(te, 'type', 'none') !== 'none') st.arrow = { tail: true };
+    }
+    return st;
+  }
+
+  function rotOf(xf) { return X.num(xf, 'rot', 0) / 60000; }
+
+  // 圖片 → data URL（有快取）。失敗或不支援的格式回傳 null 並記下警告。
+  async function imageUrl(ctx, path) {
+    if (!path) return null;
+    if (ctx.imgCache[path] !== undefined) return ctx.imgCache[path];
+    var mime = C.mimeOf(path);
+    var v = null;
+    if (!mime) ctx.warn.push('圖片格式先不支援（' + path + '）');
+    else {
+      var b64 = await ctx.zip.b64(path);
+      if (b64) v = 'data:' + mime + ';base64,' + b64;
+      else ctx.warn.push('找不到圖片檔：' + path);
+    }
+    ctx.imgCache[path] = v;
+    return v;
+  }
+
+  async function shapeItem(el, T, ctx, isCxn) {
+    var spPr = X.kid(el, 'spPr');
+    var xf = X.kid(spPr, 'xfrm');
+    var rect = xf ? rectOf(xf) : (phRect(el, ctx) || { x: 0, y: 0, cx: 0, cy: 0 });
+    var r = T(rect);
+    var g = geomOf(spPr, ctx.warn);
+    if (isCxn && g.geom === 'rect') g.geom = 'line';
+    var st = styleOf(spPr, ctx.theme, ctx.warn);
+    var item = {
+      t: 'shape', geom: g.geom, x: r.x, y: r.y, w: r.w, h: r.h,
+      rot: xf ? rotOf(xf) : 0, fx: !!(xf && X.attr(xf, 'flipH') === '1'), fy: !!(xf && X.attr(xf, 'flipV') === '1'),
+      fill: st.fill, stroke: st.stroke, sw: st.sw, dash: st.dash, arrow: st.arrow
+    };
+    if (g.adj !== undefined) item.adj = g.adj;
+    var tx = X.kid(el, 'txBody');
+    if (tx) item.tb = textBlockOf(tx, ctx.theme, ctx.warn);
+    return item;
+  }
+
+  async function picItem(el, T, ctx) {
+    var blip = X.kid(X.kid(el, 'blipFill'), 'blip');
+    var rel = ctx.rels[X.attr(blip, 'r:embed', '')];
+    var spPr = X.kid(el, 'spPr');
+    var xf = X.kid(spPr, 'xfrm');
+    var r = T(xf ? rectOf(xf) : { x: 0, y: 0, cx: 0, cy: 0 });
+    var href = rel ? await imageUrl(ctx, rel.target) : null;
+    if (!href) return null;
+    var sr = X.kid(X.kid(el, 'blipFill'), 'srcRect');
+    var crop = null;
+    if (sr) crop = { l: X.num(sr, 'l', 0) / 100000, t: X.num(sr, 't', 0) / 100000, r: X.num(sr, 'r', 0) / 100000, b: X.num(sr, 'b', 0) / 100000 };
+    return { t: 'img', x: r.x, y: r.y, w: r.w, h: r.h, href: href, crop: crop };
+  }
+
+  // 表格（graphicFrame）→ 項目列表
+  async function tableItems(frame, T, ctx) {
+    var gd = X.path(frame, ['graphic', 'graphicData']);
+    var tbl = X.kid(gd, 'tbl');
+    if (!tbl) return [];
+    var off = rectOf(X.kid(frame, 'xfrm') || { c: [] });
+    var r = T({ x: off.x, y: off.y, cx: 0, cy: 0 });
+    var cols = X.kids(X.kid(tbl, 'tblGrid'), 'gridCol').map(function (g) { return C.emuToPt(X.num(g, 'w', 0)); });
+    var rows = X.kids(tbl, 'tr').map(function (tr) { return C.emuToPt(X.num(tr, 'h', 0)); });
+    var cells = [], occupied = {};
+    var trs = X.kids(tbl, 'tr');
+    for (var ri = 0; ri < trs.length; ri++) {
+      var tcs = X.kids(trs[ri], 'tc'), ci = 0;
+      for (var k = 0; k < tcs.length; k++) {
+        while (occupied[ri + ':' + ci]) ci++;
+        var tc = tcs[k];
+        var cs = X.num(tc, 'gridSpan', 1), rs = X.num(tc, 'rowSpan', 1);
+        var tcPr = X.kid(tc, 'tcPr');
+        var hm = X.attr(tc, 'hMerge') === '1' || X.attr(tc, 'vMerge') === '1';
+        var fill = tcPr ? C.colorOf(X.kid(tcPr, 'solidFill'), ctx.theme.colors) : null;
+        var ins = tcPr ? { l: X.num(tcPr, 'marL', 91440), t: X.num(tcPr, 'marT', 45720), r: X.num(tcPr, 'marR', 91440), b: X.num(tcPr, 'marB', 45720) } : undefined;
+        var tb = null;
+        var txBody = X.kid(tc, 'txBody');
+        if (txBody) {
+          tb = textBlockOf(txBody, ctx.theme, ctx.warn, ins && { l: ins.l, t: ins.t, r: ins.r, b: ins.b });
+        }
+        cells.push({ r: ri, c: ci, rs: rs, cs: cs, fill: fill, tb: tb, noText: hm });
+        for (var a = 0; a < rs; a++) for (var b2 = 0; b2 < cs; b2++) if (a || b2) occupied[(ri + a) + ':' + (ci + b2)] = true;
+        ci += cs;
+      }
+    }
+    return C.tableItems({ x: r.x, y: r.y, cols: cols, rows: rows, cells: cells, border: { color: '#7F7F7F', w: 0.5 } });
+  }
+
+  // 群組：子座標依 grpSpPr 的 chOff／chExt 對應到 off／ext
+  function groupMap(grp, T) {
+    var gp = X.kid(grp, 'grpSpPr');
+    var xf = X.kid(gp, 'xfrm');
+    if (!xf) return T;
+    var off = X.kid(xf, 'off'), ext = X.kid(xf, 'ext'), co = X.kid(xf, 'chOff'), ce = X.kid(xf, 'chExt');
+    var ox = X.num(off, 'x', 0), oy = X.num(off, 'y', 0), ew = X.num(ext, 'cx', 0), eh = X.num(ext, 'cy', 0);
+    var cx0 = X.num(co, 'x', 0), cy0 = X.num(co, 'y', 0), cw = X.num(ce, 'cx', 0) || ew, ch = X.num(ce, 'cy', 0) || eh;
+    var sx = cw ? ew / cw : 1, sy = ch ? eh / ch : 1;
+    return function (rect) {
+      return T({ x: ox + (rect.x - cx0) * sx, y: oy + (rect.y - cy0) * sy, cx: rect.cx * sx, cy: rect.cy * sy });
+    };
+  }
+
+  // 把 EMU 矩形換成 pt 矩形（T 是最外層的轉換；最後一步才換單位）
+  function toPt(T) {
+    return function (rect) {
+      var r = T(rect);
+      return { x: C.emuToPt(r.x), y: C.emuToPt(r.y), w: C.emuToPt(r.cx), h: C.emuToPt(r.cy) };
+    };
+  }
+
+  async function walk(tree, T, ctx, out) {
+    var kids = X.kids(tree);
+    for (var i = 0; i < kids.length; i++) {
+      var el = kids[i], name = X.local(el.n);
+      var item = null;
+      if (name === 'sp') item = await shapeItem(el, T, ctx, false);
+      else if (name === 'cxnSp') item = await shapeItem(el, T, ctx, true);
+      else if (name === 'pic') item = await picItem(el, T, ctx);
+      else if (name === 'grpSp') { await walk(el, groupMap(el, T), ctx, out); continue; }
+      else if (name === 'graphicFrame') { var ts = await tableItems(el, T, ctx); for (var q = 0; q < ts.length; q++) out.push(ts[q]); continue; }
+      if (item) out.push(item);
+    }
+  }
+
+  // 背景：投影片 → 版面 → 母片（第一個有純色的）
+  function bgOf(root, theme) {
+    var bg = X.kid(X.kid(root, 'cSld'), 'bg');
+    var pr = X.kid(bg, 'bgPr');
+    if (!pr) return null;
+    return C.colorOf(X.kid(pr, 'solidFill'), theme.colors);
+  }
+
+  // 找關係：依類型（slideLayout、slideMaster…）
+  function relOfType(rels, type) {
+    for (var k in rels) if (rels[k].type === type) return rels[k].target;
+    return null;
+  }
+
+  // 讀整份 pptx。回傳 { w, h（pt）, pages: [{ bg, items }], warnings: [] }
+  async function readPptx(zip) {
+    var warn = [];
+    var presXml = await zip.text('ppt/presentation.xml');
+    if (!presXml) throw new Error('這不是有效的 pptx（找不到 ppt/presentation.xml）');
+    var pres = X.parse(presXml);
+    var sz = X.kid(pres, 'sldSz');
+    var W = C.emuToPt(X.num(sz, 'cx', 9144000)), H = C.emuToPt(X.num(sz, 'cy', 6858000));
+    var presRels = await C.readRels(zip, 'ppt/presentation.xml');
+    var ids = X.kids(X.kid(pres, 'sldIdLst'), 'sldId');
+    var slidePaths = [];
+    for (var s = 0; s < ids.length; s++) {
+      var rel = presRels[X.attr(ids[s], 'r:id', '')];
+      if (rel) slidePaths.push(rel.target);
+    }
+    var theme = themeOf(await zip.text('ppt/theme/theme1.xml'));
+    var imgCache = {};
+    var pages = [];
+    for (var n = 0; n < slidePaths.length; n++) {
+      var sp = slidePaths[n];
+      var slideXml = await zip.text(sp);
+      if (!slideXml) { warn.push('找不到投影片：' + sp); continue; }
+      var sroot = X.parse(slideXml);
+      var srels = await C.readRels(zip, sp);
+      var layoutPath = relOfType(srels, 'slideLayout');
+      var layoutXml = layoutPath ? await zip.text(layoutPath) : null;
+      var layoutRoot = layoutXml ? X.parse(layoutXml) : null;
+      var masterPath = layoutPath ? relOfType(await C.readRels(zip, layoutPath), 'slideMaster') : null;
+      var masterXml = masterPath ? await zip.text(masterPath) : null;
+      var masterRoot = masterXml ? X.parse(masterXml) : null;
+      var bg = bgOf(sroot, theme) || (layoutRoot && bgOf(layoutRoot, theme)) || (masterRoot && bgOf(masterRoot, theme)) || null;
+      var ctx = { zip: zip, rels: srels, layoutRoot: layoutRoot, masterRoot: masterRoot, theme: theme, imgCache: imgCache, warn: warn };
+      var items = [];
+      var tree = X.kid(X.kid(sroot, 'cSld'), 'spTree');
+      await walk(tree, toPt(function (r) { return r; }), ctx, items);
+      pages.push({ w: W, h: H, bg: bg || '#ffffff', items: items, name: sp });
+    }
+    return { w: W, h: H, pages: pages, warnings: warn };
+  }
+
+  return { readPptx: readPptx, themeOf: themeOf };
+}));
+
+// docview_docx.js — docx 唯讀讀取器：把 .docx 排成「頁」（見 docview_core.js 的頁面模型）。
+// 不修改檔案。做法：
+//   - 段落與表格依文件順序排在頁面的內容區裡（上下邊界、頁面大小取自 sectPr）；內容放不下就自動換頁；
+//     段落前的「分頁前」與 w:br 分頁會換頁；分節（sectPr 在段落裡）會換成新的頁面大小。
+//   - 錨定的圖形與文字方塊（wp:anchor）依 relativeFrom（page、margin、paragraph…）放在錨點所在的那一頁；
+//     z 順序依 relativeHeight，behindDoc 的排在文字後面。
+//   - mc:AlternateContent 只取 mc:Choice（Word 會優先用 Choice；Fallback 是給舊版的，不畫）。
+//   - 行內圖（wp:inline）依段落順序佔高度。
+// 還沒支援的（記在 warnings）：頁首頁尾、清單編號（numbering.xml，多數產生器用文字符號代替）、
+// 圖形群組（wpg:wgp）、VML（w:pict）、欄（多欄版面）、段落內的分頁位置（只在段落結束後換頁）、
+// 表格跨頁切列（一列整列移到下一頁）。
+// zip 介面同 docview_pptx.js。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docview_xml.js'), require('./docview_core.js'));
+  else root.FaDocDocx = factory(root.FaDocXml, root.FaDocCore);
+}(typeof self !== 'undefined' ? self : this, function (X, C) {
+  'use strict';
+
+  var DEF_SIZE = 11;                       // pt：樣式與文件預設都沒寫字級時（Word 預設 11pt）
+  var JC = { left: 'l', start: 'l', center: 'ctr', right: 'r', end: 'r', both: 'just', distribute: 'just' };
+  var TBL_INS_LR = 5.4;                    // pt：表格儲存格左右內距（108 twips，Word 預設）
+  var DASH = null;
+
+  // ───── 樣式 ─────
+  function onOff(el) {
+    if (!el) return null;
+    var v = X.attr(el, 'val', null);
+    return v === null || v === '1' || v === 'true' || v === 'on';
+  }
+
+  function rprOf(el, base) {
+    var o = {};
+    for (var k in base) o[k] = base[k];
+    if (!el) return o;
+    var sz = X.kid(el, 'sz');
+    if (sz) o.size = X.num(sz, 'val', 0) / 2 || o.size;
+    var b = onOff(X.kid(el, 'b')); if (b !== null) o.b = b;
+    var it = onOff(X.kid(el, 'i')); if (it !== null) o.i = it;
+    var col = X.kid(el, 'color');
+    if (col && /^[0-9a-fA-F]{6}$/.test(X.attr(col, 'val', ''))) o.color = '#' + X.attr(col, 'val').toUpperCase();
+    var rf = X.kid(el, 'rFonts');
+    if (rf) {
+      var f = X.attr(rf, 'eastAsia', null) || X.attr(rf, 'ascii', null) || X.attr(rf, 'hAnsi', null);
+      if (f) o.font = f;
+    }
+    return o;
+  }
+
+  function pprOf(el, base) {
+    var o = {};
+    for (var k in base) o[k] = base[k];
+    if (!el) return o;
+    var jc = X.kid(el, 'jc');
+    if (jc && JC[X.attr(jc, 'val', '')]) o.align = JC[X.attr(jc, 'val')];
+    var ind = X.kid(el, 'ind');
+    if (ind) {
+      var left = X.num(ind, 'left', X.num(ind, 'start', null));
+      var first = X.num(ind, 'firstLine', null), hang = X.num(ind, 'hanging', null);
+      var right = X.num(ind, 'right', X.num(ind, 'end', null));
+      o.ind = { l: left === null ? (o.ind ? o.ind.l : 0) : C.twipToPt(left), r: right === null ? (o.ind ? o.ind.r : 0) : C.twipToPt(right), first: first !== null ? C.twipToPt(first) : hang !== null ? -C.twipToPt(hang) : (o.ind ? o.ind.first : 0) };
+    }
+    var sp = X.kid(el, 'spacing');
+    if (sp) {
+      if (X.attr(sp, 'before') !== null) o.sb = C.twipToPt(X.num(sp, 'before', 0));
+      if (X.attr(sp, 'after') !== null) o.sa = C.twipToPt(X.num(sp, 'after', 0));
+      if (X.attr(sp, 'line') !== null) {
+        var line = X.num(sp, 'line', 240), rule = X.attr(sp, 'lineRule', 'auto');
+        if (rule === 'exact') o.ls = { mode: 'exact', v: C.twipToPt(line) };
+        else if (rule === 'atLeast') o.ls = { mode: 'atLeast', v: C.twipToPt(line) };
+        else o.ls = { mode: 'pct', v: line / 240 * 100 };
+      }
+    }
+    return o;
+  }
+
+  // styles.xml → { defaults: {rpr, ppr}, byId: { id: { basedOn, rpr el, ppr el } } }
+  function stylesOf(xml) {
+    var st = { defaults: { rpr: {}, ppr: {} }, byId: {} };
+    if (!xml) return st;
+    var root = X.parse(xml);
+    var dd = X.kid(root, 'docDefaults');
+    if (dd) {
+      st.defaults.rpr = rprOf(X.kid(X.kid(dd, 'rPrDefault'), 'rPr'), { size: DEF_SIZE, b: false, i: false, color: '#000000', font: C.DEFAULT_FONT });
+      st.defaults.ppr = pprOf(X.kid(X.kid(dd, 'pPrDefault'), 'pPr'), { align: 'l', ind: { l: 0, r: 0, first: 0 }, sb: 0, sa: 0, ls: { mode: 'pct', v: 100 } });
+    } else {
+      st.defaults.rpr = { size: DEF_SIZE, b: false, i: false, color: '#000000', font: C.DEFAULT_FONT };
+      st.defaults.ppr = { align: 'l', ind: { l: 0, r: 0, first: 0 }, sb: 0, sa: 0, ls: { mode: 'pct', v: 100 } };
+    }
+    var styles = X.kids(root, 'style');
+    for (var i = 0; i < styles.length; i++) {
+      var s = styles[i], id = X.attr(s, 'styleId', null);
+      if (!id) continue;
+      st.byId[id] = { basedOn: X.attr(X.kid(s, 'basedOn'), 'val', null), rpr: X.kid(s, 'rPr'), ppr: X.kid(s, 'pPr') };
+    }
+    return st;
+  }
+
+  // 段落樣式鏈：先套 basedOn 的，再套自己的（最多 8 層，防循環）
+  function styleChain(st, id) {
+    var chain = [], cur = id, guard = 0;
+    while (cur && st.byId[cur] && guard++ < 8) { chain.unshift(st.byId[cur]); cur = st.byId[cur].basedOn; }
+    return chain;
+  }
+
+  function resolveRpr(st, pStyleId, runRpr) {
+    var base = st.defaults.rpr;
+    var chain = styleChain(st, pStyleId);
+    for (var i = 0; i < chain.length; i++) base = rprOf(chain[i].rpr, base);
+    return rprOf(runRpr, base);
+  }
+
+  function resolvePpr(st, pStyleId, pPr) {
+    var base = st.defaults.ppr;
+    var chain = styleChain(st, pStyleId);
+    for (var i = 0; i < chain.length; i++) base = pprOf(chain[i].ppr, base);
+    return pprOf(pPr, base);
+  }
+
+  // ───── 圖片與形狀 ─────
+  async function imageUrl(ctx, path) {
+    if (!path) return null;
+    if (ctx.imgCache[path] !== undefined) return ctx.imgCache[path];
+    var mime = C.mimeOf(path), v = null;
+    if (!mime) ctx.warn.push('圖片格式先不支援（' + path + '）');
+    else {
+      var b64 = await ctx.zip.b64(path);
+      if (b64) v = 'data:' + mime + ';base64,' + b64;
+      else ctx.warn.push('找不到圖片檔：' + path);
+    }
+    ctx.imgCache[path] = v;
+    return v;
+  }
+
+  function prstOf(spPr, warn) {
+    var pg = X.kid(spPr, 'prstGeom');
+    var prst = X.attr(pg, 'prst', 'rect');
+    if (prst === 'ellipse') return { geom: 'ellipse' };
+    if (prst === 'roundRect') {
+      var g = { geom: 'roundRect' };
+      var gds = X.kids(X.kid(pg, 'avLst'), 'gd');
+      for (var i = 0; i < gds.length; i++) if (X.attr(gds[i], 'name') === 'adj') { var m = /val\s+(-?\d+)/.exec(X.attr(gds[i], 'fmla', '')); if (m) g.adj = Number(m[1]) / 100000; }
+      return g;
+    }
+    if (prst === 'line' || prst === 'straightConnector1') return { geom: 'line' };
+    if (prst !== 'rect') warn.push('形狀 ' + prst + ' 先以矩形代替');
+    return { geom: 'rect' };
+  }
+
+  function fillOf(spPr, ctx) {
+    var out = { fill: null, stroke: null, sw: 0.75 };
+    var sf = X.kid(spPr, 'solidFill');
+    if (sf) out.fill = C.colorOf(sf, null);
+    if (X.kid(spPr, 'gradFill')) ctx.warn.push('漸層填滿先以純色代替');
+    var ln = X.kid(spPr, 'ln');
+    if (ln && !X.kid(ln, 'noFill')) {
+      out.stroke = C.colorOf(X.kid(ln, 'solidFill'), null);
+      out.sw = C.emuToPt(X.num(ln, 'w', 9525));
+    }
+    return out;
+  }
+
+  // 錨定位置：回傳頁面上的 x 或 y（pt）。kind：'h' 或 'v'；ref：paragraph 的頂端（只有 v 用得到）
+  function anchorPos(posEl, kind, sizePt, ctx, paraTop) {
+    var rel = X.attr(posEl, 'relativeFrom', 'page');
+    var off = posEl ? X.kid(posEl, 'posOffset') : null;
+    var alignEl = posEl ? X.kid(posEl, 'align') : null;
+    var offPt = off ? C.emuToPt(Number(X.textOf(off)) || 0) : 0;
+    var base, span;
+    var m = ctx.margins;
+    if (kind === 'h') {
+      span = rel === 'margin' || rel === 'column' ? m.contentW : ctx.pageW;
+      base = rel === 'page' ? 0 : m.left;
+      if (alignEl) {
+        var al = X.textOf(alignEl);
+        if (al === 'center') return base + (span - sizePt) / 2;
+        if (al === 'right' || al === 'outside') return base + span - sizePt;
+        return base;
+      }
+      return base + offPt;
+    }
+    span = rel === 'margin' || rel === 'paragraph' ? ctx.pageH - m.top - m.bottom : ctx.pageH;
+    base = rel === 'page' ? 0 : rel === 'paragraph' ? paraTop : m.top;
+    if (alignEl) {
+      var av = X.textOf(alignEl);
+      if (av === 'center') return base + (span - sizePt) / 2;
+      if (av === 'bottom') return base + span - sizePt;
+      return base;
+    }
+    return base + offPt;
+  }
+
+  // 文字方塊內容（txbxContent）→ 段落模型；樣式鏈用段落自己的 pStyle
+  function paragraphsOf(container, st) {
+    var out = [];
+    var ps = X.kids(container, 'p');
+    for (var i = 0; i < ps.length; i++) {
+      var pPr = X.kid(ps[i], 'pPr');
+      var sid = X.attr(X.kid(pPr, 'pStyle'), 'val', null);
+      var par = pprOf(pPr, resolvePpr(st, sid, null));
+      par.runs = [];
+      collectRuns(ps[i], st, sid, par.runs, [], par);
+      out.push(par);
+    }
+    return out;
+  }
+
+  function sameStyle(a, b) { return a.size === b.size && a.b === b.b && a.i === b.i && a.color === b.color && a.font === b.font; }
+
+  // 收集段落內的文字（w:r）與圖形（w:drawing）。runs 會被填上 { text, size, b, i, color, font }。
+  // drawings 收集 { el, inline }。段落內遇到 w:br type="page" 時在 par 上記 breakAfter。
+  function collectRuns(node, st, sid, runs, drawings, par) {
+    var kids = X.kids(node);
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i], name = X.local(k.n);
+      if (name === 'pPr' || name === 'bookmarkStart' || name === 'bookmarkEnd' || name === 'proofErr' || name === 'del' || name === 'Fallback') continue;
+      if (name === 'AlternateContent') { var ch = X.kid(k, 'Choice'); if (ch) collectRuns(ch, st, sid, runs, drawings, par); continue; }
+      if (name === 'r') {
+        var style = resolveRpr(st, sid, X.kid(k, 'rPr'));
+        var rk = X.kids(k);
+        for (var j = 0; j < rk.length; j++) {
+          var e = rk[j], en = X.local(e.n);
+          if (en === 't') pushRun(runs, X.textOf(e), style);
+          else if (en === 'tab') pushRun(runs, '    ', style);
+          else if (en === 'br' || en === 'cr') {
+            if (en === 'br' && X.attr(e, 'type', 'textWrapping') === 'page') { if (par) par.breakAfter = true; }
+            else pushRun(runs, '\n', style);
+          } else if (en === 'drawing') {
+            var anch = X.kid(e, 'anchor'), inl = X.kid(e, 'inline');
+            if (anch) drawings.push({ el: anch, inline: false });
+            else if (inl) drawings.push({ el: inl, inline: true });
+          } else if (en === 'pict') {
+            if (st.warn) st.warn.push('VML 圖形（w:pict）先不畫');
+          }
+        }
+        continue;
+      }
+      if (name === 'hyperlink' || name === 'fldSimple' || name === 'smartTag' || name === 'ins' || name === 'sdtContent' || name === 'sdt' || name === 'customXml') {
+        collectRuns(k, st, sid, runs, drawings, par);
+        continue;
+      }
+    }
+  }
+
+  function pushRun(runs, text, style) {
+    if (!text) return;
+    var last = runs[runs.length - 1];
+    if (last && sameStyle(last, style)) { last.text += text; return; }
+    runs.push({ text: text, size: style.size, b: style.b, i: style.i, color: style.color, font: style.font || C.DEFAULT_FONT });
+  }
+
+  // 錨定或行內的圖形 → 頁面項目（不含位置，位置由呼叫端依 anchor 或流程算）
+  async function drawingItem(el, ctx, box, paraTop) {
+    var graphic = X.kid(el, 'graphic');
+    var gd = X.kid(graphic, 'graphicData');
+    if (!gd) return null;
+    var ext = X.kid(el, 'extent');
+    var w = C.emuToPt(X.num(ext, 'cx', 0)), h = C.emuToPt(X.num(ext, 'cy', 0));
+    var x = box.x, y = box.y;
+    var uri = X.attr(gd, 'uri', '');
+    var wsp = X.kid(gd, 'wsp');
+    if (wsp) {
+      var spPr = X.kid(wsp, 'spPr');
+      var g = prstOf(spPr, ctx.warn);
+      var fo = fillOf(spPr, ctx);
+      var item = { t: 'shape', geom: g.geom, x: x, y: y, w: w, h: h, rot: 0, fx: false, fy: false, fill: fo.fill, stroke: fo.stroke, sw: fo.sw, dash: null, arrow: null };
+      if (g.adj !== undefined) item.adj = g.adj;
+      var tx = X.kid(wsp, 'txbx');
+      if (tx) {
+        var tc = X.kid(tx, 'txbxContent');
+        var bp = X.kid(wsp, 'bodyPr');
+        var ins = {
+          l: C.emuToPt(X.num(bp, 'lIns', 91440)), t: C.emuToPt(X.num(bp, 'tIns', 45720)),
+          r: C.emuToPt(X.num(bp, 'rIns', 91440)), b: C.emuToPt(X.num(bp, 'bIns', 45720))
+        };
+        var a = X.attr(bp, 'anchor', 't');
+        item.tb = { ins: ins, anchor: a === 'ctr' ? 'ctr' : a === 'b' ? 'b' : 't', wrap: X.attr(bp, 'wrap', 'square') !== 'none', paras: paragraphsOf(tc || { c: [] }, ctx.styles) };
+      }
+      return item;
+    }
+    var pic = X.kid(gd, 'pic');
+    if (pic) {
+      var blip = X.kid(X.kid(pic, 'blipFill'), 'blip');
+      var rel = ctx.rels[X.attr(blip, 'r:embed', '')];
+      var href = rel ? await imageUrl(ctx, rel.target) : null;
+      if (!href) return null;
+      var sr = X.kid(X.kid(pic, 'blipFill'), 'srcRect');
+      var crop = sr ? { l: X.num(sr, 'l', 0) / 100000, t: X.num(sr, 't', 0) / 100000, r: X.num(sr, 'r', 0) / 100000, b: X.num(sr, 'b', 0) / 100000 } : null;
+      return { t: 'img', x: x, y: y, w: w, h: h, href: href, crop: crop };
+    }
+    if (uri.indexOf('wordprocessingGroup') >= 0 || X.kid(gd, 'wgp')) ctx.warn.push('圖形群組（wpg）先不畫');
+    else if (uri.indexOf('chart') >= 0) ctx.warn.push('圖表（chart）先不畫');
+    return null;
+  }
+
+  // ───── 版面（頁面狀態與換頁） ─────
+  function newState(pageW, pageH, margins, bg, st, zip, rels, warn) {
+    return {
+      pageW: pageW, pageH: pageH, margins: margins, pages: [], items: [], y: margins.top, zSeq: 0, bg: bg,
+      st: st, zip: zip, rels: rels, warn: warn, imgCache: {}, anchorsOnPage: 0
+    };
+  }
+
+  function marginsOf(m) {
+    return {
+      top: C.twipToPt(X.num(m, 'top', 1440)), bottom: C.twipToPt(X.num(m, 'bottom', 1440)),
+      left: C.twipToPt(X.num(m, 'left', 1440)), right: C.twipToPt(X.num(m, 'right', 1440))
+    };
+  }
+
+  function sectionOf(sectPr) {
+    var pg = X.kid(sectPr, 'pgSz'), pm = X.kid(sectPr, 'pgMar');
+    var w = pg ? C.twipToPt(X.num(pg, 'w', 11906)) : 595.28;
+    var h = pg ? C.twipToPt(X.num(pg, 'h', 16838)) : 841.89;
+    var m = marginsOf(pm);
+    m.contentW = w - m.left - m.right;
+    return { w: w, h: h, m: m };
+  }
+
+  function finishPage(S) {
+    S.items.sort(function (a, b) { return a._z - b._z; });
+    S.pages.push({ w: S.pageW, h: S.pageH, bg: S.bg || '#ffffff', items: S.items });
+    S.items = [];
+    S.y = S.margins.top;
+    S.anchorsOnPage = 0;
+  }
+
+  function limitY(S) { return S.pageH - S.margins.bottom; }
+
+  // 段落 → 行（不含換頁）：回傳 { lines（頁內絕對座標，從 y0 起算）, height }
+  function layoutPara(par, S, y0, indL, cw) {
+    var copy = { align: par.align, runs: par.runs, ls: par.ls, emptySize: par.emptySize, ind: { l: 0, first: (par.ind && par.ind.first) || 0 }, sb: 0, sa: 0 };
+    var box = { x: S.margins.left + indL, y: y0, w: cw, h: 0 };
+    var lines = C.layoutTextBlock(box, { ins: { l: 0, t: 0, r: 0, b: 0 }, anchor: 't', wrap: true, paras: [copy] });
+    return lines;
+  }
+
+  // 一段文字的每一行：換成「文字方塊」項目（位置固定、不再重排）
+  function lineItem(line, z) {
+    var runs = [];
+    for (var i = 0; i < line.segs.length; i++) {
+      var sg = line.segs[i];
+      runs.push({ text: sg.text, size: sg.size, b: sg.b, i: sg.i, color: sg.color, font: sg.font });
+    }
+    return {
+      t: 'shape', geom: 'rect', x: line.x, y: line.y, w: line.w, h: line.h, rot: 0, fx: false, fy: false,
+      fill: null, stroke: null, sw: 0, dash: null, arrow: null, _z: z,
+      tb: { ins: { l: 0, t: 0, r: 0, b: 0 }, anchor: 't', wrap: false, paras: [{ align: 'l', ind: { l: 0, first: 0 }, runs: runs, sb: 0, sa: 0, ls: line.ls || { mode: 'pct', v: 100 } }] }
+    };
+  }
+
+  // 段落（正文）：逐行排版；行放不下就換頁（第一行也一樣，段落前距保留在新頁頂端之前）。
+  async function placeParagraph(p, S, zipCtx) {
+    var pPr = X.kid(p, 'pPr');
+    var sid = X.attr(X.kid(pPr, 'pStyle'), 'val', null);
+    var par = resolvePpr(S.st, sid, pPr);
+    var defR = resolveRpr(S.st, sid, null);
+    var top = S.margins.top;
+    var pbb = X.kid(pPr, 'pageBreakBefore');
+    if (pbb && onOff(pbb) !== false && (S.items.length || S.y > top)) finishPage(S);
+    var runs = [], drawings = [];
+    par.breakAfter = false;
+    collectRuns(p, S.st, sid, runs, drawings, par);
+    // 段落記號的字級（沒有文字時的行高）
+    var markRpr = X.kid(pPr, 'rPr');
+    var emptySize = markRpr ? resolveRpr(S.st, sid, markRpr).size : defR.size;
+    var sb = par.sb || 0, sa = par.sa || 0;
+    var indL = par.ind ? par.ind.l : 0, indR = par.ind ? par.ind.r : 0;
+    var cw = S.margins.contentW - indL - indR;
+    var anchorTop = S.y;
+    var lines = layoutPara({ align: par.align, runs: runs, ls: par.ls, ind: par.ind, emptySize: emptySize }, S, S.y + sb, indL, cw);
+    if (lines.length === 0) {
+      // 沒有任何行（理論上不會發生，保險起見）：只佔段落間距
+      S.y += sb + sa;
+    }
+    var shift = 0;
+    for (var li = 0; li < lines.length; li++) {
+      var ln = lines[li];
+      var absY = ln.y + shift;
+      if (absY + ln.h > limitY(S) && S.y > top) {
+        finishPage(S);
+        shift = top - ln.y;
+        absY = top;
+        anchorTop = top;
+      }
+      // 空行只佔高度，不產生文字項目
+      if (ln.segs.length) S.items.push(lineItem({ x: ln.x, y: absY, w: ln.w, h: ln.h, segs: ln.segs, ls: ln.ls }, S.zSeq++));
+      S.y = absY + ln.h;
+    }
+    if (lines.length) S.y += sa;
+    // 錨定圖形：錨點在段落開頭的那一頁
+    for (var d = 0; d < drawings.length; d++) {
+      var dr = drawings[d];
+      if (dr.inline) {
+        var it0 = await drawingItem(dr.el, zipCtx, { x: S.margins.left + indL, y: S.y }, S.y);
+        if (it0) {
+          if (S.y + it0.h > limitY(S) && S.y > top) finishPage(S);
+          it0.y = S.y; it0.x = S.margins.left + indL;
+          it0._z = S.zSeq++;
+          S.items.push(it0);
+          S.y += it0.h;
+        }
+        continue;
+      }
+      var ext = X.kid(dr.el, 'extent');
+      var ww = C.emuToPt(X.num(ext, 'cx', 0)), hh = C.emuToPt(X.num(ext, 'cy', 0));
+      var ctx2 = { warn: S.warn, zip: S.zip, rels: S.rels, imgCache: S.imgCache, margins: { left: S.margins.left, top: S.margins.top, bottom: S.margins.bottom, contentW: S.margins.contentW }, pageW: S.pageW, pageH: S.pageH, styles: S.st };
+      var ax = anchorPos(X.kid(dr.el, 'positionH'), 'h', ww, ctx2, anchorTop);
+      var ay = anchorPos(X.kid(dr.el, 'positionV'), 'v', hh, ctx2, anchorTop);
+      var it = await drawingItem(dr.el, zipCtx, { x: ax, y: ay }, anchorTop);
+      if (!it) continue;
+      it.x = ax; it.y = ay; it.w = ww; it.h = hh;
+      // z 順序：behindDoc 在文字底下；其餘錨定圖形在文字上面；同層依 relativeHeight
+      var rh = X.num(dr.el, 'relativeHeight', 0);
+      var behind = X.attr(dr.el, 'behindDoc', '0') === '1' || X.attr(dr.el, 'behindDoc', '0') === 'true';
+      it._z = behind ? -1e9 + rh : 1e6 + rh;
+      S.items.push(it);
+    }
+    // w:br type="page"：段落後換頁
+    if (par.breakAfter) finishPage(S);
+    // 分節（段落內的 sectPr）：換頁並換成新的頁面大小
+    var sp = X.kid(pPr, 'sectPr');
+    if (sp) {
+      var sec = sectionOf(sp);
+      finishPage(S);
+      S.pageW = sec.w; S.pageH = sec.h; S.margins = sec.m; S.y = S.margins.top;
+    }
+  }
+
+  // 表格：每一列是一組「列」，列放不下就換頁（列不切開）
+  async function placeTable(tbl, S, zipCtx) {
+    var grid = X.kids(X.kid(tbl, 'tblGrid'), 'gridCol').map(function (g) { return C.twipToPt(X.num(g, 'w', 0)); });
+    var tblPr = X.kid(tbl, 'tblPr');
+    var bordersEl = X.kid(tblPr, 'tblBorders');
+    var border = { color: '#000000', w: 0.5 };
+    if (bordersEl) {
+      var anyOn = X.kids(bordersEl).some(function (b) { var v = X.attr(b, 'val', 'nil'); return v !== 'nil' && v !== 'none'; });
+      if (!anyOn) border = null;
+      else {
+        var first = X.kids(bordersEl).filter(function (b) { var v = X.attr(b, 'val', 'nil'); return v !== 'nil' && v !== 'none'; })[0];
+        var col = X.attr(first, 'color', '000000');
+        // w:sz 單位是八分之一點
+        border = { color: /^[0-9a-fA-F]{6}$/.test(col) ? '#' + col.toUpperCase() : '#000000', w: Math.max(0.25, (X.num(first, 'sz', 4) || 4) / 8) };
+      }
+    }
+    var indEl = X.kid(tblPr, 'tblInd');
+    var tblX = S.margins.left + (indEl ? C.twipToPt(X.num(indEl, 'w', 0)) : 0);
+    var rows = X.kids(tbl, 'tr');
+    for (var ri = 0; ri < rows.length; ri++) {
+      var tr = rows[ri];
+      var trPr = X.kid(tr, 'trPr');
+      var minH = trPr && X.kid(trPr, 'trHeight') ? C.twipToPt(X.num(X.kid(trPr, 'trHeight'), 'val', 0)) : 0;
+      var tcs = X.kids(tr, 'tc');
+      var cells = [], colIdx = 0, rowH = minH, prepared = [];
+      for (var k = 0; k < tcs.length; k++) {
+        var tc = tcs[k], tcPr = X.kid(tc, 'tcPr');
+        var span = X.num(X.kid(tcPr, 'gridSpan'), 'val', 1) || 1;
+        var cx = 0; for (var q = 0; q < colIdx; q++) cx += grid[q] || 0;
+        var cwid = 0; for (var q2 = colIdx; q2 < colIdx + span && q2 < grid.length; q2++) cwid += grid[q2];
+        var shd = X.kid(tcPr, 'shd');
+        var fillHex = shd ? X.attr(shd, 'fill', 'auto') : 'auto';
+        var fill = /^[0-9a-fA-F]{6}$/.test(fillHex) ? '#' + fillHex.toUpperCase() : null;
+        var cellParas = [];
+        var ps = X.kids(tc, 'p');
+        var innerW = Math.max(1, cwid - 2 * TBL_INS_LR);
+        var cellTb = { ins: { l: TBL_INS_LR, t: 0, r: TBL_INS_LR, b: 0 }, anchor: 't', wrap: true, paras: [] };
+        for (var pi = 0; pi < ps.length; pi++) {
+          var pPr2 = X.kid(ps[pi], 'pPr');
+          var sid2 = X.attr(X.kid(pPr2, 'pStyle'), 'val', null);
+          var par2 = pprOf(pPr2, resolvePpr(S.st, sid2, null));
+          par2.runs = [];
+          collectRuns(ps[pi], S.st, sid2, par2.runs, [], null);
+          cellParas.push(par2);
+        }
+        cellTb.paras = cellParas;
+        var measured = C.layoutTextBlock({ x: 0, y: 0, w: cwid, h: 0 }, cellTb);
+        var textH = 0;
+        for (var mi = 0; mi < measured.length; mi++) textH = Math.max(textH, measured[mi].y + measured[mi].h);
+        if (textH + 2 > rowH) rowH = textH + 2;
+        prepared.push({ c: colIdx, rs: 1, cs: span, fill: fill, tb: cellTb, cx: cx, cw: cwid });
+        colIdx += span;
+      }
+      if (S.y + rowH > limitY(S) && S.y > S.margins.top) finishPage(S);
+      // 列內每個儲存格：放進這一頁的一列（rows 只有一列，r 固定 0）
+      var cellsForRow = [];
+      for (var pp = 0; pp < prepared.length; pp++) cellsForRow.push({ r: 0, c: prepared[pp].c, rs: 1, cs: prepared[pp].cs, fill: prepared[pp].fill, tb: prepared[pp].tb });
+      var colsPt = grid.slice();
+      var items = C.tableItems({ x: tblX, y: S.y, cols: colsPt, rows: [rowH], cells: cellsForRow, border: border });
+      for (var ii = 0; ii < items.length; ii++) { items[ii]._z = S.zSeq++; S.items.push(items[ii]); }
+      S.y += rowH;
+    }
+    return true;
+  }
+
+  // 讀整份 docx。回傳 { pages: [{ w, h, bg, items }], warnings: [] }
+  async function readDocx(zip) {
+    var warn = [];
+    var docXml = await zip.text('word/document.xml');
+    if (!docXml) throw new Error('這不是有效的 docx（找不到 word/document.xml）');
+    var doc = X.parse(docXml);
+    var body = X.kid(doc, 'body');
+    var stylesXml = await zip.text('word/styles.xml');
+    var st = stylesOf(stylesXml);
+    st.warn = warn;
+    var rels = await C.readRels(zip, 'word/document.xml');
+    var bodySect = X.kid(body, 'sectPr');
+    var sec0 = bodySect ? sectionOf(bodySect) : sectionOf(null);
+    var S = newState(sec0.w, sec0.h, sec0.m, '#ffffff', st, zip, rels, warn);
+    S.margins = sec0.m;
+    var zipCtx = { zip: zip, rels: rels, imgCache: S.imgCache, warn: warn, styles: st, margins: S.margins, pageW: S.pageW, pageH: S.pageH };
+    var kids = X.kids(body);
+    for (var i = 0; i < kids.length; i++) {
+      var el = kids[i], name = X.local(el.n);
+      if (name === 'p') await placeParagraph(el, S, zipCtx);
+      else if (name === 'tbl') await placeTable(el, S, zipCtx);
+      else if (name === 'sdt') {
+        var sc = X.kid(el, 'sdtContent');
+        var ps = X.kids(sc, 'p');
+        for (var s = 0; s < ps.length; s++) await placeParagraph(ps[s], S, zipCtx);
+      }
+    }
+    if (S.items.length || !S.pages.length) finishPage(S);
+    var hasHeaderRefs = bodySect && X.kids(bodySect, 'headerReference').length;
+    if (hasHeaderRefs) warn.push('頁首與頁尾先不畫');
+    return { pages: S.pages, warnings: warn };
+  }
+
+  return { readDocx: readDocx, stylesOf: stylesOf };
+}));
+
+// docview_host.js — 文件檢視器的瀏覽器端轉接（只在瀏覽器執行；node 測試不載入這支）。
+// 提供 window.FaDocView：
+//   readPages(blob, filename, JSZip, mime) → Promise<{ kind:'pptx'|'docx', pages, warnings }>   頁面模型（唯讀）
+//   pageSvg(page) → SVG 字串
+//   pageTexts(page) → [{ text, x, y, w, h, base, size, font, color, b, i, item }]   每段文字的實際座標（pt，原點左上）
+//   pagePng(page, scale) → Promise<Blob>   把一頁轉成 PNG（scale 1 = 1pt 一像素；預設 2）
+//   openViewer(blob, filename, { loadJSZip }) → 跳出唯讀檢視視窗（上一頁／下一頁、縮放、存成 PNG）。不修改檔案。
+// 讀檔用 JSZip（助理本身已有 _ensureJSZipLoaded），由呼叫端用 loadJSZip 傳進來。
+(function (root, factory) {
+  root.FaDocView = factory(root.FaDocCore, root.FaDocPptx, root.FaDocDocx);
+}(typeof self !== 'undefined' ? self : this, function (C, P, D) {
+  'use strict';
+
+  function kindOf(name, mime) {
+    var n = String(name || ''), m = String(mime || '');
+    if (/\.pptx$/i.test(n) || /presentationml/.test(m)) return 'pptx';
+    if (/\.docx$/i.test(n) || /wordprocessingml/.test(m)) return 'docx';
+    return null;
+  }
+
+  // JSZip → 讀取器介面 { text(path), b64(path) }
+  async function zipAdapter(blob, JSZipCtor) {
+    var z = await JSZipCtor.loadAsync(blob);
+    return {
+      text: async function (p) { var f = z.file(p); return f ? await f.async('string') : null; },
+      b64: async function (p) { var f = z.file(p); return f ? await f.async('base64') : null; }
+    };
+  }
+
+  async function readPages(blob, filename, JSZipCtor, mime) {
+    var kind = kindOf(filename, mime || (blob && blob.type));
+    if (!kind) throw new Error('這不是 pptx 或 docx（' + (filename || '未命名') + '）');
+    var zip = await zipAdapter(blob, JSZipCtor);
+    var r = kind === 'pptx' ? await P.readPptx(zip) : await D.readDocx(zip);
+    return { kind: kind, pages: r.pages, warnings: r.warnings || [] };
+  }
+
+  function pageSvg(page) { return C.pageSvg(page); }
+  function pageTexts(page) { return C.pageTexts(page); }
+
+  function loadImage(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('頁面無法光柵化（SVG 載入失敗）')); };
+      img.src = url;
+    });
+  }
+
+  async function pagePng(page, scale) {
+    var s = scale || 2;
+    var svg = C.pageSvg(page);
+    var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    try {
+      var img = await loadImage(url);
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(page.w * s);
+      canvas.height = Math.round(page.h * s);
+      var ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return await new Promise(function (resolve, reject) {
+        canvas.toBlob(function (b) { if (b) resolve(b); else reject(new Error('PNG 編碼失敗')); }, 'image/png');
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  // ───── 檢視視窗（唯讀，不寫回檔案） ─────
+  function el(tag, css, text) {
+    var e = document.createElement(tag);
+    if (css) e.style.cssText = css;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function btn(label, css) {
+    var b = el('button', 'border:none; padding:4px 12px; border-radius:6px; background:#555; color:#fff; cursor:pointer; font-size:13px;' + (css || ''), label);
+    b.type = 'button';
+    return b;
+  }
+
+  async function openViewer(blob, filename, opts) {
+    opts = opts || {};
+    var overlay = el('div', 'position:fixed; inset:0; z-index:2147483000; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box;');
+    var box = el('div', 'background:#3a3a3a; border-radius:10px; width:min(960px,96vw); height:min(92vh,1200px); display:flex; flex-direction:column; overflow:hidden; box-shadow:0 8px 40px rgba(0,0,0,0.5);');
+    var head = el('div', 'display:flex; align-items:center; justify-content:space-between; padding:8px 14px; background:#222; flex:none;');
+    var title = el('div', 'color:#fff; font-size:13px; font-weight:bold; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;', '🔍 ' + (filename || '文件'));
+    var close = el('button', 'border:none; background:transparent; color:#fff; font-size:18px; cursor:pointer; line-height:1;', '✕');
+    close.type = 'button';
+    head.appendChild(title); head.appendChild(close);
+    var note = el('div', 'color:#ffd27a; font-size:12px; padding:4px 14px; display:none; background:#2b2b2b;');
+    var body = el('div', 'flex:1; overflow:auto; display:flex; flex-direction:column; align-items:center; padding:16px; gap:12px;');
+    body.appendChild(el('div', 'color:#ccc; font-size:13px;', '載入中…'));
+    var foot = el('div', 'display:flex; align-items:center; justify-content:center; gap:10px; padding:8px; background:#222; flex:none; flex-wrap:wrap;');
+    var prev = btn('◀ 上一頁'), next = btn('下一頁 ▶');
+    var info = el('span', 'color:#fff; font-size:13px; min-width:90px; text-align:center;', '-');
+    var zout = btn('－'), zin = btn('＋');
+    var zinfo = el('span', 'color:#fff; font-size:13px; min-width:44px; text-align:center;', '100%');
+    var png = btn('存成 PNG');
+    foot.appendChild(prev); foot.appendChild(info); foot.appendChild(next);
+    foot.appendChild(el('span', 'width:1px; height:20px; background:#555; margin:0 4px;'));
+    foot.appendChild(zout); foot.appendChild(zinfo); foot.appendChild(zin);
+    foot.appendChild(el('span', 'width:1px; height:20px; background:#555; margin:0 4px;'));
+    foot.appendChild(png);
+    box.appendChild(head); box.appendChild(note); box.appendChild(body); box.appendChild(foot);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    var state = { doc: null, index: 0, zoom: 1 };
+    function onKey(ev) {
+      if (ev.key === 'Escape') close_();
+      else if (ev.key === 'ArrowRight' || ev.key === 'PageDown') go(1);
+      else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') go(-1);
+    }
+    function close_() { overlay.remove(); document.removeEventListener('keydown', onKey); }
+    close.addEventListener('click', close_);
+    overlay.addEventListener('click', function (ev) { if (ev.target === overlay) close_(); });
+    document.addEventListener('keydown', onKey);
+
+    function render() {
+      var pages = state.doc.pages;
+      info.textContent = pages.length ? (state.index + 1) + ' / ' + pages.length : '0 頁';
+      zinfo.textContent = Math.round(state.zoom * 100) + '%';
+      prev.disabled = state.index <= 0; next.disabled = state.index >= pages.length - 1;
+      body.innerHTML = '';
+      if (!pages.length) { body.appendChild(el('div', 'color:#ccc; font-size:13px;', '這個檔案沒有頁面')); return; }
+      var wrap = el('div', 'background:#fff; width:' + Math.round(pages[state.index].w * 1.333 * state.zoom) + 'px; max-width:none; box-shadow:0 2px 12px rgba(0,0,0,0.4);');
+      wrap.innerHTML = C.pageSvg(pages[state.index]);
+      var svg = wrap.querySelector('svg');
+      if (svg) { svg.style.width = '100%'; svg.style.height = 'auto'; svg.style.display = 'block'; }
+      body.appendChild(wrap);
+    }
+    function go(d) {
+      if (!state.doc) return;
+      var n = Math.min(state.doc.pages.length - 1, Math.max(0, state.index + d));
+      if (n !== state.index) { state.index = n; render(); body.scrollTop = 0; }
+    }
+    prev.addEventListener('click', function () { go(-1); });
+    next.addEventListener('click', function () { go(1); });
+    zin.addEventListener('click', function () { state.zoom = Math.min(3, state.zoom + 0.25); render(); });
+    zout.addEventListener('click', function () { state.zoom = Math.max(0.5, state.zoom - 0.25); render(); });
+    png.addEventListener('click', async function () {
+      try {
+        var b = await pagePng(state.doc.pages[state.index], 2);
+        var a = el('a'); a.href = URL.createObjectURL(b);
+        a.download = String(filename || 'page').replace(/\.[^.]+$/, '') + '-p' + (state.index + 1) + '.png';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      } catch (e) { note.style.display = 'block'; note.textContent = '存成 PNG 失敗：' + String((e && e.message) || e); }
+    });
+
+    try {
+      var JSZipCtor = opts.loadJSZip ? await opts.loadJSZip() : root_JSZip();
+      if (!JSZipCtor) throw new Error('JSZip 沒有載入，無法讀取 pptx／docx（它是 zip 檔）');
+      state.doc = await readPages(blob, filename, JSZipCtor, blob && blob.type);
+      if (state.doc.warnings.length) {
+        var uniq = state.doc.warnings.filter(function (x, i, a) { return a.indexOf(x) === i; });
+        note.style.display = 'block';
+        note.textContent = '未完整呈現：' + uniq.join('；');
+      }
+      render();
+    } catch (e) {
+      body.innerHTML = '';
+      body.appendChild(el('div', 'color:#ffb3b3; font-size:13px; white-space:pre-wrap;', '讀取失敗：' + String((e && e.message) || e)));
+    }
+    return { close: close_ };
+  }
+
+  function root_JSZip() { return (typeof window !== 'undefined' && window.JSZip) || null; }
+
+  return {
+    readPages: readPages,
+    pageSvg: pageSvg,
+    pageTexts: pageTexts,
+    pagePng: pagePng,
+    openViewer: openViewer,
+    kindOf: kindOf,
+  };
+}));
+// ==== DOCVIEW-END ====
 class FloatingAssistant {
     // tw_stock_db客製: 2026-08-28使用者要求——讓host頁面能在`new FloatingAssistant()`
     // 之前，把PPT/PDF/markdown渲染用到的外部函式庫網址（pptxgenjs/pdfmake/
@@ -150757,6 +152364,30 @@ ${sourceTool.handlerScript}
     // 用pdf.js的page.render()把當前頁畫到<canvas>，上一頁/下一頁/頁碼/
     // 縮放，遇到密碼保護的PDF由_loadPdfDocument內部自動跳密碼輸入框——
     // 呼叫這個方法之前不需要先判斷是否有密碼，流程一致。
+    // 文件檢視器（pptx／docx 唯讀）：檢視視窗與讀檔邏輯在 docview 模組（window.FaDocView），這裡只做接線。不修改檔案。
+    async _openOfficeViewer(blob, filename) {
+        try {
+            if (!window.FaDocView) throw new Error('文件檢視器沒有載入');
+            await window.FaDocView.openViewer(blob, filename, { loadJSZip: async () => { await this._ensureJSZipLoaded(); return window.JSZip; } });
+        } catch (e) {
+            this._pushAssistantMessage('⚠️ 開啟檢視器失敗：' + String((e && e.message) || e), null);
+            this._renderMessageHistory();
+        }
+    }
+    // 斜線指令 /view-docx、/view-pptx：跳出選檔視窗，選到的檔案直接進檢視器
+    _officePickAndView(kind) {
+        const input = document.createElement('input');
+        input.type = 'file'; input.accept = kind === 'pptx' ? '.pptx' : '.docx'; input.style.display = 'none';
+        input.addEventListener('change', async () => {
+            const f = input.files && input.files[0]; input.remove();
+            if (!f) return;
+            if (!window.FaDocView || window.FaDocView.kindOf(f.name, f.type) !== kind) { this._pushAssistantMessage('⚠️ 「' + f.name + '」不是 ' + kind + ' 檔。', null); this._renderMessageHistory(); return; }
+            await this._openOfficeViewer(f, f.name);
+        });
+        document.body.appendChild(input);
+        input.click(); // 斜線指令是使用者按 Enter 送出的，這裡仍在使用者手勢內
+    }
+
     async _openPdfViewer(blob, filename) {
         const overlay = document.createElement('div');
         overlay.style.cssText = 'position:fixed; inset:0; z-index:2147483000; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box;';
@@ -182766,6 +184397,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const isVideo = mediaKind === 'video';
                 const isImage = mediaKind === 'image';
                 const isPdf = mediaKind === 'pdf';
+                const isOffice = /\.(pptx|docx)$/i.test(String(filename || '')); // 文件檢視器（唯讀）
                 const isSvg = /\.svg$/i.test(String(filename || ''));
                 const fileWrap = document.createElement('div');
                 fileWrap.style.cssText = `margin-bottom: 12px; padding: 10px 14px; border-radius: 6px; max-width: 85%; background: ${palette.assistantBg}; color: ${palette.assistantText}; border-left: 4px solid #76b900;`;
@@ -182777,6 +184409,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     ${isImage ? '<div class="ai-image-thumb-slot" style="margin-bottom:8px;"></div>' : ''}
                     <a class="ai-file-download-link" href="javascript:void(0)" style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;background:#76b900;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;font-size:13px;">📥 下載 ${filename}${sizeLabel ? `（${sizeLabel}）` : ''}</a>
                     ${isPdf ? '<button type="button" class="ai-pdf-view-btn" style="margin-left:6px; display:inline-flex;align-items:center;gap:4px;padding:6px 12px;background:transparent;color:inherit;border:1px solid rgba(0,0,0,0.2);border-radius:6px;cursor:pointer;font-size:13px;">🔍 檢視PDF</button>' : ''}
+                    ${isOffice ? '<button type="button" class="ai-office-view-btn" style="margin-left:6px; display:inline-flex; align-items:center; gap:4px; padding:6px 12px; background:transparent; color:inherit; border:1px solid rgba(0,0,0,0.2); border-radius:6px; cursor:pointer; font-size:13px;">🔍 檢視</button>' : ''}
                     ${(isAudio || isVideo) ? '<div class="ai-media-player-slot"></div>' : ''}
                 `;
                 targetContainer.appendChild(fileWrap);
@@ -182784,6 +184417,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 const mediaSlot = (isAudio || isVideo) ? fileWrap.querySelector('.ai-media-player-slot') : null;
                 const imageSlot = isImage ? fileWrap.querySelector('.ai-image-thumb-slot') : null;
                 const pdfViewBtn = isPdf ? fileWrap.querySelector('.ai-pdf-view-btn') : null;
+                const officeViewBtn = isOffice ? fileWrap.querySelector('.ai-office-view-btn') : null;
                 this.fileCache.get(id).then(record => {
                     if (!record) throw new Error('not found');
                     // tw_stock_db客製: 使用者實測回報PPTX下載被瀏覽器/系統誤判成zip
@@ -182834,6 +184468,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                     // _openPdfViewer），密碼保護的PDF由該方法內部自動跳密碼框。
                     if (pdfViewBtn) {
                         pdfViewBtn.addEventListener('click', () => this._openPdfViewer(blobWithType, record.filename));
+                    }
+                    // 文件檢視器（pptx／docx）：唯讀，按了才讀檔
+                    if (officeViewBtn) {
+                        officeViewBtn.addEventListener('click', () => this._openOfficeViewer(blobWithType, record.filename));
                     }
                     // 2026-10-05使用者要求：SVG 要有檢視器。縮圖點一下是一般圖片放大（點陣），這個按鈕開向量檢視器（縮放不會糊）。
                     if (isSvg) {
@@ -183471,6 +185109,16 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                         // 可以看，不是只有純文字檔名。跟圖片縮圖同一段掃描邏輯，
                         // 只是PDF用「可點的檔案chip」而不是縮圖（每次重繪都要重新
                         // render頁面當縮圖成本較高，點開才真的載入pdf.js划算）。
+                        // 文件檢視器（pptx／docx）的附件 chip：點了進唯讀檢視器
+                        if (/\.(pptx|docx)$/i.test(String(rec.filename || ''))) {
+                            const officeChip = document.createElement('button');
+                            officeChip.type = 'button';
+                            officeChip.textContent = `🔍 ${rec.filename}`;
+                            officeChip.style.cssText = 'display:inline-flex; align-items:center; gap:4px; padding:5px 10px; border-radius:6px; border:1px solid rgba(0,0,0,0.15); background:rgba(255,255,255,0.5); cursor:pointer; font-size:12px; color:inherit;';
+                            officeChip.addEventListener('click', () => this._openOfficeViewer(rec.blob, rec.filename));
+                            thumbRow.appendChild(officeChip);
+                            return;
+                        }
                         if (rec.mimeType === 'application/pdf' || _faClassifyMediaFile(rec.filename) === 'pdf') {
                             const chip = document.createElement('button');
                             chip.type = 'button';

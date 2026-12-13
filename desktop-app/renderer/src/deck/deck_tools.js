@@ -1206,6 +1206,13 @@ const FaDeckTools = (function () {
             this.register_slash_command('/media-open-presentation', '',
                 '開啟之前匯出的簡報封包（.deckpack，或舊的 .deck.zip）：跳出選檔視窗，也可以直接把封包拖進對話或當附件選。作答紀錄與終端機畫面都會還原，不需要原本的素材來源。',
                 (argsText, run) => (run || this)._deckPickPack());
+            // 文件檢視（唯讀）：跟 /media-open-presentation 一樣跳出選檔視窗；檢視器不修改檔案
+            this.register_slash_command('/view-docx', '',
+                '唯讀檢視 Word 文件（.docx）：依頁面顯示版面（文字方塊、圖片、表格、分頁），不會修改檔案。也可以直接在對話裡的檔案卡片按「🔍 檢視」。',
+                (argsText, run) => (run || this)._officePickAndView('docx'));
+            this.register_slash_command('/view-pptx', '',
+                '唯讀檢視 PowerPoint 簡報（.pptx）：依頁面顯示投影片（形狀、圖片、表格、版面位置），不會修改檔案。也可以直接在對話裡的檔案卡片按「🔍 檢視」。',
+                (argsText, run) => (run || this)._officePickAndView('pptx'));
         },
         // /media-presentation：直接把整個工作交給簡報領域（跳過主助理自己判斷要不要委派）
         async _deckSlashPresentation(argsText) {

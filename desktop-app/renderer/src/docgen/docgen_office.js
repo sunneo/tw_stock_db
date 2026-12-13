@@ -428,13 +428,16 @@
       var jc = o.align === 'center' ? 'center' : o.align === 'right' ? 'right' : 'left';
       var sz = Math.max(2, Math.round(o.size * 2));
       var run = '<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' + (o.bold ? '<w:b/>' : '') + '<w:color w:val="' + o.color + '"/><w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr><w:t xml:space="preserve">' + xmlEsc(o.text) + '</w:t></w:r>';
-      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
-      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
-      // 幾何（LibreOffice 以微軟正黑體實測，22–90 pt 字級都對得上版面的基線約定）：
-      // (1) 框高取 2.2 倍字級，容得下正黑體的行高（版面的 1.3 倍框高會讓行溢出框底）；
-      // (2) 框中心往上移 0.37 倍字級，配合 anchor=ctr，讓基線落在版面約定的位置。
-      // 0.37 是實測擬合值，不是字型規格；換字型要重測（scripts/docgen-tests/pdf_position_check.py）。
-      var bh = Math.max(o.h, o.size * 2.2), by = o.y + o.h / 2 - bh / 2 - o.size * 0.37;
+      // 行距用固定值（exact）＝ 1.0 倍字級（w:line 單位是 1/20 pt），不再用 auto。
+      var lineTw = Math.round(o.size * 20);
+      var txbx = '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="' + lineTw + '" w:lineRule="exact"/><w:jc w:val="' + jc + '"/></w:pPr>' + run + '</w:p></w:txbxContent></wps:txbx>';
+      // 靠上對齊、內距 0：文字框頂端就是版面的行框頂端（layout 的 y），不靠中心位置換算。
+      var body = '<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>';
+      // 基線位置的推導（OOXML 規範可算的部分）：固定行距 L = 1.0 倍字級；固定行距時基線 = 行頂 + L − 下行高（descent）。
+      // 假設下行高 = 0.2 倍字級（多數拉丁與 CJK 字型的 descent 在 0.2 附近；規範沒有定義這個值，屬於假設），
+      // 所以基線 = 行頂 + 0.8 倍字級，與版面約定（docgen_vector.js：基線 = 行框頂端 + 0.8 倍字級）一致。
+      // 框高至少 1.2 倍字級，框內不會出現溢出。
+      var bh = Math.max(o.h, o.size * 1.2), by = o.y;
       // 上下層：文字的 relativeHeight 必須大於同頁所有形狀（見 docgen-tests 的 z 順序測試）。
       // 實測：文字 z 只是序號時 LibreOffice 會把字畫在色塊下面；這裡用 1000000+序號，形狀維持 n+1。
       return shapeRun(id, { x: o.x, y: by, w: o.w, h: bh }, 1000000 + n, '文字' + n, 'rect', { fill: '<a:noFill/>', ln: '<a:ln><a:noFill/></a:ln>' }, txbx, body);
