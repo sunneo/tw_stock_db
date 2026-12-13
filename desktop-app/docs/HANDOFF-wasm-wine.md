@@ -353,7 +353,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 共用 LIBC 補 `strncpy`、`memchr`、`htons`、`strtol`、`lseek`、`lseek64`；`x86_subset.js` 補 `pushad`(0x60)／`popad`(0x61)。
 - `textmetrics ok 0 height 2620960`：文字度量在預設路徑仍是垃圾值（沒有字型後端的字型資料），此項未解。
 
-**字型路徑（`WINE_FONTS=1`，覆蓋層掛在 `/usr/share/fonts`）**：仍崩潰。`ReadFontDir` 通過、`FT_Stream_Open` 通過，之後 `call eax` 在 `0x7bcf8`，`eax=0x27ff00`（堆疊區位址）。`eip 0xe807bd00` 不在客體 RAM。已排除「軌跡位址是頁號」假設（`DBG_BP=7bcb0000` 從未命中）。根因未查明。下一步：用除錯器追 `eax=0x27ff00` 的來源（watch 函式指標寫入、traceCall 到最後一個正確呼叫、與原生 freetype 載入路徑比對），優先查新墊片的呼叫約定與回傳寬度，以及 FreeType 物件函式指標表在 wasm 與 i386 兩側的版面。
+**字型路徑（`WINE_FONTS=1`，覆蓋層掛在 `/usr/share/fonts`）**：仍崩潰。`ReadFontDir` 通過、`FT_Stream_Open` 通過，之後 `call eax` 在 `0x7bcf8`，`eax=0x27ff00`（堆疊區位址）。`eip 0xe807bd00` 不在客體 RAM。已排除「軌跡位址是頁號」假設（`DBG_BP=7bcb0000` 從未命中）。根因未查明。新事實（`DBG_BP` 實測，`run18`–`run20`）：0x7bc08 起到 0x7bcf8 的執行，記憶體內容是**資料表**（0x7bc60–0x7bcff 為 `00 00`、指標／計數字 `0x7bd60`、`0x27ff00`、`e8 03 00 00`），不是程式碼；軌跡以 2 位元組步進、全部被解成 `gx`，等於直線穿越資料區。進入點在 step 2032843（0x7bc08）之前，但 ring 的 30000 筆內看不到合理的 call／ret，`trace.op` 的標記對 call／ret 不可靠。**下一步必須先找進入資料區的那一次控制轉移**：改用 `DBG_WATCH` 監看 `esp` 指向的返回位址槽，或直接在 `ret`／`jmp reg` 的實作點加斷點，印出目標位址與 esp。 
+下一步（原）：用除錯器追 `eax=0x27ff00` 的來源（watch 函式指標寫入、traceCall 到最後一個正確呼叫、與原生 freetype 載入路徑比對），優先查新墊片的呼叫約定與回傳寬度，以及 FreeType 物件函式指標表在 wasm 與 i386 兩側的版面。
 
 **回歸（本次提交前實測，exit 0）**
 - `m0_run.js` plain：`M0: hello from PE ntdll via the wasm unix side`，`M1 ok`。
