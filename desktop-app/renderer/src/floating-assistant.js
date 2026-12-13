@@ -149733,7 +149733,8 @@ ${sourceTool.handlerScript}
             }
             menu.appendChild(row);
         }
-        document.body.appendChild(menu);
+        // 終端機全螢幕（requestFullscreen）時只有全螢幕元素的子孫看得到：選單掛在 body 會被蓋住，所以掛進全螢幕元素
+        (document.fullscreenElement || document.body).appendChild(menu);
         const w = menu.offsetWidth, h = menu.offsetHeight;
         menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - w - 4))}px`;
         menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - h - 4))}px`;
