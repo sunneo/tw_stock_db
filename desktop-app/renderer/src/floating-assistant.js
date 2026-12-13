@@ -1780,7 +1780,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     media_av: {
         enabled: true,
         label: '影音處理（逐字稿／擷取聲音／燒字幕／動畫版影片／語音合成）',
-        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
+        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'download_video', 'images_to_pdf', 'extract_clip_range'],
         systemPrompt: '你是一個專門處理影片/音檔的子任務助理。能做的事：\n' +
             '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式；使用者說「滿版」或 layout=fullbleed 時 pptx 為滿版版面，fit=contain 不裁切、caption=bottom 字幕放下方），背景批次執行\n' +
             '- transcribe_media：語音轉逐字稿（中文為預設語言，不做語言自動偵測；會產生一個.srt字幕檔）\n' +
@@ -41843,7 +41843,7 @@ const holder = {};
         R(/^git_(status|log|inspect)$/, 'fs.read', 'desktop'), R(/^git_(commit)$/, 'fs.write', 'desktop'), R(/^git_(clone|pull)$/, 'fs.write', 'net', 'desktop'), R(/^git_push$/, 'net', 'desktop'),
         R(/^(coding_run_tests|coding_run_check|run_command|bash_execute|python_execute)$/, 'proc'), R(/^(run_command|coding_run_tests|coding_run_check)$/, 'desktop'),
         R(/^(terminal_|tmux_)/, 'proc'), R(/^tmux_/, 'desktop'), R(/^terminal_cp_/, 'fs.write'), R(/^sandbox_(html|worker|mock|py_app)$/, 'proc', 'ui'),
-        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'),
+        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|download_video|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'), R(/^download_video$/, 'fs.write'),
         R(/^(gerrit|github_ci|jenkins|ci_connections|ci_triage)$/, 'net'), R(/^(pipeline_inspect|ci_guide)$/, 'state.read'),
         R(/^browser_(status|list_tabs|get_page_text|get_page_structure|get_elements|screenshot|list_downloads)$/, 'browser'), R(/^browser_(create_tab_group|create_tab|navigate|close|activate_tab|scroll|mouse|type_text|press_key|click|wait_download)$/, 'browser', 'ui'),
         R(/^delegate_to_subagent$/, 'delegate'), R(/^call_ai_function$/, 'proc', 'state.read'), R(/^playbook_state$/, 'state.read', 'state.write'), R(/^delegate_to_machine$/, 'delegate', 'net'), R(/^list_remote_machines$/, 'net'), R(/^(summarize_large_text|interpret_image|image_to_text|batch_process_items)$/, 'delegate'),
@@ -80803,6 +80803,420 @@ const holder = {};
 return holder.FaYtNet;
 })();
 /* YTNET-END */
+/* VFETCH-BEGIN */
+// 通用影片下載（設計：desktop-app/docs/REPORT.video-fetch.md；來源在 renderer/src/media/video_fetch_core.js，由 scripts/embed-video-fetch.js 嵌入，改來源後重跑）
+const FaVideoFetch = (function () {
+const holder = {};
+(function (module, self) {
+/* 通用影片下載核心（UMD，純函式；不碰 DOM、不直接碰網路）。
+ * 設計見 desktop-app/docs/REPORT.video-fetch.md。
+ * 重點：
+ *   - 網址分類：臉書（facebook.com／fb.com／fb.watch，含 reel）、一般網址；YouTube 一律導回 youtube_download（它有範圍驗證，這裡不放寬）；
+ *     擋 localhost 與內網位址。
+ *   - cookie：只給臉書網域；使用者同意後才取；寫成 Netscape 檔放在 Pyodide 記憶體檔案系統，用完刪除；值永遠不寫進日誌或錯誤訊息。
+ *   - yt-dlp：腳本由這裡產生（網址用 JSON 字串嵌入），結果解析與錯誤分類也在這裡。
+ *   - runFetch：批次流程；所有外部能力（執行 yt-dlp、存檔、取 cookie、詢問同意、通知卡片）都由呼叫端注入，node 測試用假的。
+ * 只用到的依賴：無（不依賴 yt_net_core，避免嵌入順序問題）。 */
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory();
+    else root.FaVideoFetch = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+    'use strict';
+
+    const MAX_ATTEMPTS = 3;
+    const BACKOFF = [600, 1800, 4000];
+    // 沒有 ffmpeg 合併：優先單一 http 影音合一檔，其次 http 影片＋音訊兩檔（交給呼叫端 remux 合併）
+    const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]';
+    const FACEBOOK_HOSTS = ['facebook.com', 'fb.com', 'fb.watch'];
+    const YOUTUBE_HOSTS = ['youtube.com', 'youtu.be', 'youtube-nocookie.com'];
+    // 只有這些網域的 cookie 可以被取出（主行程端也有同一份白名單）
+    const COOKIE_DOMAINS = ['facebook.com'];
+
+    function hostIn(host, list) { return list.some((d) => host === d || host.endsWith('.' + d)); }
+
+    // 本機與內網位址一律拒絕（避免拿桌面版當跳板去打內網）
+    function isPrivateHost(h) {
+        h = String(h || '').toLowerCase();
+        if (!h) return true;
+        if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+        if (h.indexOf(':') >= 0 || h.startsWith('[')) return true; // IPv6 字面位址一律拒絕
+        const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+        if (m) {
+            const a = +m[1], b = +m[2];
+            return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+        }
+        return false;
+    }
+
+    // { ok, site: 'facebook'|'generic'|'youtube', url, cookieDomain, reason }
+    function classifyUrl(raw) {
+        let u;
+        try { u = new URL(String(raw || '').trim()); } catch (_) { return { ok: false, reason: '不是合法的網址' }; }
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, reason: '只接受 http 或 https 網址' };
+        const host = u.hostname.toLowerCase();
+        if (isPrivateHost(host)) return { ok: false, reason: '不下載本機或內網位址' };
+        if (hostIn(host, YOUTUBE_HOSTS)) return { ok: false, site: 'youtube', reason: 'YouTube 請用 youtube_download（它有範圍驗證）' };
+        if (hostIn(host, FACEBOOK_HOSTS)) return { ok: true, site: 'facebook', url: u.href, cookieDomain: 'facebook.com' };
+        return { ok: true, site: 'generic', url: u.href, cookieDomain: null };
+    }
+
+    // 從一段文字抓出所有 http(s) 網址（去掉句尾標點）
+    function extractUrls(text) {
+        const s = String(text || '');
+        const out = [];
+        const seen = new Set();
+        const re = /https?:\/\/[^\s<>"'`，。、；：！？（）【】「」『』]+/gi;
+        let m;
+        while ((m = re.exec(s))) {
+            const t = m[0].replace(/[)\]}>。，、；;,.!?！？）】」』]+$/u, '');
+            if (t && !seen.has(t)) { seen.add(t); out.push(t); }
+        }
+        return out;
+    }
+
+    // cookies：主行程回傳的陣列 {name,value,domain,path,secure,expirationDate}
+    // 只留目標網域（含子網域）、略過過期與欄位不合法的；輸出 Netscape cookie 檔文字。不回傳或記錄值以外的內容。
+    function cookiesToNetscape(cookies, domain, nowSec) {
+        const now = nowSec != null ? nowSec : Math.floor(Date.now() / 1000);
+        const d = String(domain || '').toLowerCase().replace(/^\./, '');
+        const lines = ['# Netscape HTTP Cookie File'];
+        let kept = 0, skipped = 0;
+        for (const c of Array.isArray(cookies) ? cookies : []) {
+            if (!c || typeof c !== 'object') { skipped++; continue; }
+            const name = String(c.name || '');
+            const value = c.value == null ? '' : String(c.value);
+            const rawDom = String(c.domain || '').toLowerCase();
+            const dom = rawDom.replace(/^\./, '');
+            const includeSub = rawDom.charAt(0) === '.'; // 有前導點＝網域 cookie（含子網域）；沒有＝只給該主機（host-only）
+            const path = String(c.path || '/');
+            if (!name || /[\s]/.test(name) || /[\t\r\n]/.test(value) || /[\t\r\n\s]/.test(path)) { skipped++; continue; }
+            if (!d || !(dom === d || dom.endsWith('.' + d))) { skipped++; continue; }
+            const exp = c.expirationDate ? Math.floor(Number(c.expirationDate)) : 0;
+            if (exp && exp < now) { skipped++; continue; }
+            lines.push([includeSub ? '.' + dom : dom, includeSub ? 'TRUE' : 'FALSE', path, c.secure ? 'TRUE' : 'FALSE', String(exp || 0), name, value].join('\t'));
+            kept++;
+        }
+        return { text: lines.join('\n') + '\n', kept, skipped };
+    }
+
+    function pyStr(s) { return JSON.stringify(String(s)); }
+
+    // 產生給 Pyodide 執行的 yt-dlp 腳本（最後一行是結果，runPythonAsync 會回傳它）
+    function buildYtDlpScript(o) {
+        const cookieLine = o && o.cookieFile ? 'opts["cookiefile"] = ' + pyStr(o.cookieFile) : '';
+        return [
+            'import yt_dlp, json as _fa_j',
+            '_fa_lines = []',
+            'class _FaLog:',
+            '    def debug(self, m):',
+            '        pass',
+            '    def warning(self, m):',
+            '        _fa_lines.append("WARNING: " + str(m)[:300])',
+            '    def error(self, m):',
+            '        _fa_lines.append("ERROR: " + str(m)[:300])',
+            'opts = {"quiet": True, "no_warnings": False, "skip_download": True, "noplaylist": True, "format": ' + pyStr(FORMAT) + ', "logger": _FaLog()}',
+            cookieLine,
+            '_fa_out = None',
+            'try:',
+            '    with yt_dlp.YoutubeDL(opts) as ydl:',
+            '        info = ydl.extract_info(' + pyStr(o && o.url) + ', download=False)',
+            '        reqs = info.get("requested_formats")',
+            '        fmts = reqs if reqs else [info]',
+            '        parts = []',
+            '        for f in fmts:',
+            '            if reqs:',
+            '                kind = "video" if (f.get("vcodec") or "none") != "none" else "audio"',
+            '            else:',
+            '                kind = "video+audio"',
+            '            parts.append({"url": f.get("url"), "ext": f.get("ext") or "mp4", "kind": kind, "headers": f.get("http_headers") or {}})',
+            '        _fa_out = _fa_j.dumps({"ok": True, "title": info.get("title"), "parts": parts, "debug_log": _fa_lines[-40:]})',
+            'except Exception as e:',
+            '    _fa_out = _fa_j.dumps({"ok": False, "error": str(e)[:2000], "debug_log": _fa_lines[-40:]})',
+            '_fa_out',
+            '',
+        ].join('\n');
+    }
+
+    // yt-dlp 錯誤字串 → { kind, retryable, hint }
+    function classifyFailure(err) {
+        const e = String(err || '');
+        if (/login required|requires? (?:authentication|login|an account)|sign in to|cookies?\b.{0,40}(?:needed|required)|need to log ?in/i.test(e)) {
+            return { kind: 'login', retryable: false, hint: '這支內容需要登入才看得到。請先在桌面版的 app 視窗登入 facebook.com，然後在同意提示按「是」再試；沒有登入無法下載，重試不會改變。' };
+        }
+        if (/Unsupported URL/i.test(e)) {
+            return { kind: 'unsupported', retryable: false, hint: 'yt-dlp 不認得這種網址格式，請改給影片本身的網址（例如 facebook.com/…/videos/… 或 …/reel/…）。' };
+        }
+        if (/video (?:has been )?removed|video unavailable|this video is (?:not available|unavailable|private)|content isn'?t available|no longer available|private video/i.test(e)) {
+            return { kind: 'unavailable', retryable: false, hint: '影片本身不可用（已刪除、私人或地區限制），重試不會改變。' };
+        }
+        if (/HTTP Error 5\d\d|HTTP Error 429|timed out|timeout|Connection (?:reset|aborted|refused)|Incomplete data|needs? to be reloaded|Unable to download webpage|連線失敗|too many requests|rate.?limit/i.test(e)) {
+            return { kind: 'transient', retryable: true, hint: '' };
+        }
+        return { kind: 'other', retryable: false, hint: '' };
+    }
+
+    // 執行結果字串（buildYtDlpScript 的輸出）→ { ok, title, parts, error, kind, retryable, hint, debugLog }
+    function parseYtDlpOutput(text) {
+        let o = null;
+        try { o = JSON.parse(String(text || '')); } catch (_) { o = null; }
+        if (!o || typeof o !== 'object') {
+            return { ok: false, error: '解析結果不是 JSON：' + String(text || '').replace(/\s+/g, ' ').slice(0, 160), kind: 'other', retryable: false, hint: '', debugLog: [] };
+        }
+        if (o.ok) {
+            const parts = (Array.isArray(o.parts) ? o.parts : []).filter((p) => p && p.url);
+            if (!parts.length) return { ok: false, error: 'yt-dlp 沒有解析出可下載的媒體網址', kind: 'other', retryable: false, hint: '', debugLog: [] };
+            return {
+                ok: true,
+                title: o.title ? String(o.title) : '',
+                parts: parts.map((p) => ({ url: String(p.url), ext: String(p.ext || 'mp4'), kind: String(p.kind || 'video+audio'), headers: p.headers && typeof p.headers === 'object' ? p.headers : {} })),
+                debugLog: Array.isArray(o.debug_log) ? o.debug_log : [],
+            };
+        }
+        const msg = String(o.error || '未知錯誤');
+        const cls = classifyFailure(msg);
+        return { ok: false, error: msg.slice(0, 400), kind: cls.kind, retryable: cls.retryable, hint: cls.hint, debugLog: Array.isArray(o.debug_log) ? o.debug_log : [] };
+    }
+
+    function safeName(title, fallback) {
+        const t = String(title || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
+        return t || fallback;
+    }
+
+    function mimeFor(kind, ext) {
+        if (ext === 'mp4') return 'video/mp4';
+        if (ext === 'webm') return kind === 'audio' ? 'audio/webm' : 'video/webm';
+        if (ext === 'm4a') return 'audio/mp4';
+        return 'application/octet-stream';
+    }
+
+    function failureText(parsed, attempt, cookieNote) {
+        const hint = parsed.hint ? '\n' + parsed.hint : '';
+        return 'yt-dlp 解析失敗：' + parsed.error + hint + '（已試' + attempt + '/' + MAX_ATTEMPTS + '次' + cookieNote + '）';
+    }
+
+    // 批次下載。
+    // o = { urls: [網址], cookiesMode: 'auto'|'none', deps: {...} }
+    // deps（全部注入）：
+    //   runYtDlp(script) → Promise<string>                 執行腳本回傳結果字串
+    //   writeFile(name, text) → Promise<path>               寫進 Pyodide 記憶體檔案系統，回傳路徑
+    //   removeFile(path) → Promise                          用完刪除
+    //   fetchBytes(url, headers) → Promise<{ok,status,bytes,error?}>
+    //   saveFile(bytes, filename, mime) → Promise<{id, filename}>
+    //   remux(videoBytes, audioBytes) → Promise<{ext, bytes}>   可省（省了就分開交付）
+    //   getConsent(domain) → 'yes'|'no'|null                 同意記錄
+    //   setConsent(domain, value)
+    //   askConsent(domain) → Promise<boolean>               第一次詢問
+    //   getCookies(domain) → Promise<Array>                 只給白名單網域
+    //   runBatch(opts) → Promise<{ok:[{key,label,result}], failed:[{key,label,error}], skipped:[{key,label,reason}]}>
+    //   sleep(ms) → Promise
+    async function runFetch(o) {
+        const deps = (o && o.deps) || {};
+        const urls = Array.from(new Set((o && o.urls) || []));
+        const cookiesMode = o && o.cookiesMode === 'none' ? 'none' : 'auto';
+        const cookieCache = new Map(); // domain → { path, kept, reason } | null
+        const itemResults = {};        // key → 成功結果
+        const itemErrors = {};         // key → 錯誤文字
+        if (!urls.length) return { ok: false, error: '沒有可下載的網址', results: [], failed: [], skipped: [] };
+
+        async function cookieFor(domain) {
+            if (cookieCache.has(domain)) return cookieCache.get(domain);
+            let info = null;
+            if (cookiesMode !== 'none' && COOKIE_DOMAINS.indexOf(domain) >= 0) {
+                let v = deps.getConsent ? deps.getConsent(domain) : null;
+                if (v !== 'yes' && v !== 'no') {
+                    const yes = await deps.askConsent(domain);
+                    v = yes ? 'yes' : 'no';
+                    if (deps.setConsent) deps.setConsent(domain, v);
+                }
+                if (v === 'yes') {
+                    try {
+                        const cookies = await deps.getCookies(domain);
+                        const nb = cookiesToNetscape(cookies, domain);
+                        if (nb.kept > 0) {
+                            const name = 'fa-vf-cookies-' + Math.random().toString(36).slice(2) + '.txt';
+                            const path = await deps.writeFile(name, nb.text);
+                            info = { path, kept: nb.kept, reason: '' };
+                        } else {
+                            info = { path: null, kept: 0, reason: '沒有可用的 ' + domain + ' 登入 cookie（可能還沒在桌面版登入）' };
+                        }
+                    } catch (err) {
+                        info = { path: null, kept: 0, reason: '取得 cookie 失敗：' + String((err && err.message) || err) };
+                    }
+                } else {
+                    info = { path: null, kept: 0, reason: '使用者未同意使用登入狀態' };
+                }
+            }
+            cookieCache.set(domain, info);
+            return info;
+        }
+
+        async function downloadOne(url) {
+            const cls = classifyUrl(url);
+            if (!cls.ok) throw new Error(cls.reason);
+            const cookieInfo = cls.cookieDomain ? await cookieFor(cls.cookieDomain) : null;
+            const cookieFile = cookieInfo && cookieInfo.path ? cookieInfo.path : null;
+            const cookieNote = cookieInfo
+                ? (cookieInfo.path ? '，已帶 ' + cookieInfo.kept + ' 筆 cookie' : '，' + cookieInfo.reason)
+                : '';
+            let parsed = null;
+            let attempt = 0;
+            for (attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                let out;
+                try { out = await deps.runYtDlp(buildYtDlpScript({ url: cls.url, cookieFile })); }
+                catch (err) { out = JSON.stringify({ ok: false, error: 'yt-dlp 執行失敗：' + String((err && err.message) || err) }); }
+                parsed = parseYtDlpOutput(out);
+                if (parsed.ok) break;
+                if (!parsed.retryable || attempt >= MAX_ATTEMPTS) break;
+                await deps.sleep(BACKOFF[Math.min(attempt - 1, BACKOFF.length - 1)]);
+            }
+            if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNote));
+
+            const media = [];
+            for (const p of parsed.parts) {
+                const r = await deps.fetchBytes(p.url, p.headers);
+                if (!r || !r.ok) throw new Error('下載媒體檔失敗（' + p.kind + '）：HTTP ' + (r ? r.status : '?') + (r && r.error ? '；' + r.error : ''));
+                if (!r.bytes || !r.bytes.length) throw new Error('下載到的媒體檔是空的（' + p.kind + '）');
+                media.push({ kind: p.kind, ext: p.ext, bytes: r.bytes });
+            }
+            let deliver = media;
+            let note = '';
+            if (media.length === 2) {
+                const v = media.find((f) => f.kind === 'video');
+                const a = media.find((f) => f.kind === 'audio');
+                if (v && a && deps.remux) {
+                    try {
+                        const m = await deps.remux(v.bytes, a.bytes);
+                        deliver = [{ kind: 'video+audio', ext: m.ext, bytes: m.bytes }];
+                    } catch (err) {
+                        note = '（合併失敗，改為分開交付：' + String((err && err.message) || err) + '）';
+                    }
+                } else {
+                    note = '（影片與音訊是分開的兩個檔案，尚未合併）';
+                }
+            }
+            const base = safeName(parsed.title, 'video-' + Date.now());
+            const saved = [];
+            for (const f of deliver) {
+                const filename = deliver.length > 1 ? base + '.' + f.kind + '.' + f.ext : base + '.' + f.ext;
+                const s = await deps.saveFile(f.bytes, filename, mimeFor(f.kind, f.ext));
+                saved.push({ kind: f.kind, id: s && s.id, filename: (s && s.filename) || filename, size: f.bytes.length });
+            }
+            const primary = saved.find((s) => s.kind === 'video+audio' || s.kind === 'video') || saved[0];
+            return {
+                url: cls.url,
+                site: cls.site,
+                title: parsed.title,
+                file_id: primary.id,
+                filename: saved.map((s) => s.filename).join('、'),
+                size_bytes: saved.reduce((n, s) => n + s.size, 0),
+                cookies_used: !!cookieFile,
+                note,
+                scope_check: 'none', // 臉書與一般網址沒有 YouTube 那種範圍驗證，見 REPORT.video-fetch.md 第 3 節
+            };
+        }
+
+        try {
+            const batch = await deps.runBatch({
+                id: 'video-fetch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+                source: '影片下載',
+                title: '影片下載（' + urls.length + ' 項）',
+                items: urls.map((u, i) => ({ key: 'i' + i, label: u })),
+                skip: (item) => { const c = classifyUrl(item.label); return c.ok ? null : c.reason; },
+                run: async (item) => {
+                    try {
+                        const r = await downloadOne(item.label);
+                        itemResults[item.key] = r;
+                        return r;
+                    } catch (err) {
+                        itemErrors[item.key] = String((err && err.message) || err);
+                        throw err;
+                    }
+                },
+                describe: (r) => (r && r.filename ? r.filename : ''),
+            });
+            const results = (batch.ok || []).map((x) => itemResults[x.key]).filter(Boolean);
+            const failed = (batch.failed || []).map((x) => ({ url: x.label, error: itemErrors[x.key] || x.error || '未知錯誤' }));
+            const skipped = (batch.skipped || []).map((x) => ({ url: x.label, reason: x.reason }));
+            const cookieUsed = results.some((r) => r.cookies_used);
+            const verificationSkipped = results.length > 0;
+            return {
+                ok: results.length > 0,
+                results,
+                failed,
+                skipped,
+                cookies_used: cookieUsed,
+                verification_skipped: verificationSkipped,
+                note: verificationSkipped
+                    ? '臉書與一般網址沒有 YouTube 那種範圍驗證（只能靠使用者同意與自行負責）；只能下載 http 直連的媒體檔，沒有 ffmpeg 時兩檔會分開交付。'
+                    : '',
+            };
+        } finally {
+            // 用完刪除 cookie 檔，清空記錄；刪除失敗不影響結果，但不記錄 cookie 內容
+            for (const info of cookieCache.values()) {
+                if (info && info.path && deps.removeFile) {
+                    try { await deps.removeFile(info.path); } catch (_) { /* 已經不存在就算了 */ }
+                }
+            }
+            cookieCache.clear();
+        }
+    }
+
+    // 桌面版的實際依賴（只在瀏覽器端呼叫；node 測試不會進到這裡）。fa 是 FloatingAssistant 的實例。
+    // 同意記錄放 localStorage（只記 yes／no，不記 cookie）；cookie 經 desktopAPI.cookies.forDomain 取得（主行程白名單）。
+    function makeHostDeps(fa) {
+        const CONSENT_KEY = 'fa_video_fetch_consent_v1';
+        const readConsent = () => { try { return JSON.parse(localStorage.getItem(CONSENT_KEY) || '{}') || {}; } catch (_) { return {}; } };
+        return {
+            runYtDlp: async (script) => {
+                await fa._ensureYtDlpLoaded();
+                return String(await fa._pyodideInstance.runPythonAsync(script));
+            },
+            writeFile: async (name, text) => {
+                const p = '/tmp/' + name;
+                fa._pyodideInstance.FS.writeFile(p, text);
+                return p;
+            },
+            removeFile: async (p) => { try { fa._pyodideInstance.FS.unlink(p); } catch (_) { /* 已經不在就算了 */ } },
+            // 目前沒有把 yt-dlp 給的 headers 傳進去（_downloadBinaryWithProgress 不收 headers）；公開媒體 CDN 通常不需要，見 REPORT 待驗證項
+            fetchBytes: async (url) => {
+                const { resp, bytes } = await fa._downloadBinaryWithProgress(url, { timeoutMs: 300000 });
+                return { ok: !!resp.ok, status: resp.status, bytes };
+            },
+            saveFile: async (bytes, filename, mime) => {
+                const d = await fa.generateAndDeliverFile(new Blob([bytes], { type: mime }), filename, mime);
+                return { id: d.id, filename: d.filename };
+            },
+            remux: (v, a) => fa._remuxVideoAudio(v, a, () => {}),
+            getConsent: (d) => { const v = readConsent()[d]; return v === 'yes' || v === 'no' ? v : null; },
+            setConsent: (d, v) => { const c = readConsent(); c[d] = v; localStorage.setItem(CONSENT_KEY, JSON.stringify(c)); },
+            askConsent: async (d) => {
+                const r = await fa.requestUserForm({
+                    title: '允許使用桌面版的 ' + d + ' 登入狀態下載嗎？',
+                    description: '只在這次下載時把 ' + d + ' 的 cookie 放進 yt-dlp 的記憶體，只給 ' + d + ' 網域，用完即刪；不寫日誌、不傳給 AI、不外送。之後下載時可以指定 cookies 為 none 關閉。',
+                });
+                return !!(r && r.confirmed);
+            },
+            getCookies: async (d) => {
+                const api = typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.cookies;
+                if (!api || typeof api.forDomain !== 'function') throw new Error('桌面版沒有提供 cookie 讀取（需要重新啟動到支援 cookie 的版本）');
+                return await api.forDomain(d);
+            },
+            runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        };
+    }
+
+    return {
+        MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, COOKIE_DOMAINS,
+        isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
+        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps,
+    };
+});
+
+}).call(null, undefined, holder);
+return holder.FaVideoFetch;
+})();
+/* VFETCH-END */
 /* UMLVIEW-BEGIN */
 const FA_UMLVIEW_HTML = "<!doctype html>\n<html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>設計檢視器</title>\n<style>\n:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--ac:#0969da;--sf:#f6f8fa;--hl:#fff8c5;--ok:#1a7f37;--er:#cf222e;--ai:#8250df;--box:#fff;--boxh:#ddf4ff}\n@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--ac:#58a6ff;--sf:#161b22;--hl:#3b2e00;--ok:#3fb950;--er:#f85149;--ai:#d2a8ff;--box:#161b22;--boxh:#0c2d6b}}\n*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--fg);font:13.5px/1.5 -apple-system,\"Segoe UI\",\"Noto Sans TC\",sans-serif;display:flex;flex-direction:column}\nheader{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--bd);background:var(--sf);flex-wrap:wrap}\nheader b{font-size:14px}.badge{padding:0 8px;border-radius:10px;border:1px solid var(--bd);font-size:12px;color:var(--mut)}.sp{flex:1}\nbutton{font:inherit;padding:3px 10px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);border-radius:6px;cursor:pointer}button:hover{border-color:var(--ac)}button.ai{border-color:var(--ai);color:var(--ai)}\n#app{flex:1;display:flex;min-height:0}\n#nav{width:250px;border-right:1px solid var(--bd);display:flex;flex-direction:column;background:var(--sf);min-height:0}\n#q{margin:6px;padding:5px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}\n#tree{flex:1;overflow:auto;padding:0 4px 10px}\n.tn{display:block;padding:2px 6px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tn:hover{background:var(--bd)}.tn.on{background:var(--ac);color:#fff}.tn .k{opacity:.6;font-size:11px;margin-right:4px}\n#mid{flex:1;display:flex;flex-direction:column;min-width:0}\n#crumb{padding:5px 12px;border-bottom:1px solid var(--bd);font-size:12.5px;color:var(--mut);display:flex;gap:4px;flex-wrap:wrap}#crumb a{color:var(--ac);cursor:pointer}\n#diag{flex:1.2;min-height:160px;overflow:hidden;position:relative;border-bottom:1px solid var(--bd);background:var(--bg)}#diag svg{width:100%;height:100%;cursor:grab}\n#tabs{display:flex;gap:4px;padding:5px 10px;border-bottom:1px solid var(--bd);background:var(--sf)}#tabs button.on{border-color:var(--ac);color:var(--ac);font-weight:600}\n#info{flex:1;overflow:auto;padding:10px 14px;min-height:100px}\n#src{width:44%;min-width:300px;border-left:1px solid var(--bd);display:flex;flex-direction:column;min-height:0}\n#srchead{padding:5px 8px;border-bottom:1px solid var(--bd);background:var(--sf);display:flex;gap:6px;align-items:center;flex-wrap:wrap}\n#flist{padding:4px 8px;border-bottom:1px solid var(--bd);max-height:130px;overflow:auto;font-size:12.5px}#flist a{display:block;color:var(--ac);cursor:pointer;word-break:break-all}#flist .r{color:var(--mut);margin-right:6px}\n#code{flex:1;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;padding:4px 0}\n.ln{display:flex}.ln i{flex:none;width:44px;text-align:right;padding-right:8px;color:var(--mut);user-select:none;font-style:normal}.ln span{white-space:pre;flex:1;padding-right:12px}.ln.h{background:var(--hl)}.ln.s{cursor:pointer;border-left:3px solid var(--ac)}.ln.s:hover{background:var(--boxh)}\nh3{font-size:14px;margin:10px 0 4px}.mut{color:var(--mut)}pre.t{white-space:pre-wrap;margin:0;font:inherit}\n.dec{border:1px solid var(--bd);border-radius:6px;padding:4px 8px;margin:4px 0}.who{font-size:11px;padding:0 6px;border-radius:8px;border:1px solid var(--bd);margin-right:6px}.who.model{color:var(--ai);border-color:var(--ai)}.who.program{color:var(--ok);border-color:var(--ok)}\n.act{display:inline-block;margin:3px 6px 3px 0}\n#modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center}#modal div{background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:14px;width:min(560px,92vw)}#modal textarea{width:100%;height:150px;background:var(--sf);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px;font:12px ui-monospace,Consolas,monospace}\nsvg text{font:12px -apple-system,\"Segoe UI\",\"Noto Sans TC\",sans-serif;fill:var(--fg)}svg .box{fill:var(--box);stroke:var(--fg);stroke-width:1}svg .foc .box{fill:var(--boxh);stroke:var(--ac);stroke-width:2}svg .cls{cursor:pointer}svg .cls:hover .box{stroke:var(--ac)}svg .ed{stroke:var(--fg);fill:none;stroke-width:1.2}svg .dash{stroke-dasharray:5 4}svg .mut{fill:var(--mut)}svg .hlop{fill:var(--hl)}\n</style></head><body>\n<header><b id=\"title\"></b><span class=\"badge\" id=\"b-lang\"></span><span class=\"badge\" id=\"b-arch\"></span><span class=\"badge\" id=\"b-glue\"></span><span class=\"sp\"></span><button id=\"b-dsl\" title=\"複製 UML 文字（可以貼給任何 AI）\">複製 UML</button><button id=\"b-zip\" title=\"下載目前的專案 zip（在 App 裡開啟時可用）\">下載專案</button><button id=\"b-fit\">適合視窗</button></header>\n<div id=\"app\"><div id=\"nav\"><input id=\"q\" placeholder=\"搜尋類別、使用案例、檔案…\"><div id=\"tree\"></div></div>\n<div id=\"mid\"><div id=\"crumb\"></div><div id=\"diag\"></div><div id=\"tabs\"><button data-t=\"design\" class=\"on\">設計</button><button data-t=\"ref\">參考</button><button data-t=\"act\">動作</button></div><div id=\"info\"></div></div>\n<div id=\"src\"><div id=\"srchead\"><b id=\"fname\">原始碼</b><span class=\"mut\" id=\"fmeta\"></span></div><div id=\"flist\"></div><div id=\"code\"></div></div></div>\n<div id=\"modal\"><div><b id=\"mt\"></b><p class=\"mut\" id=\"mp\"></p><textarea id=\"mta\" readonly></textarea><p><button id=\"mcopy\">複製</button> <button id=\"mclose\">關閉</button></p></div></div>\n<script>\nlet B = __BUNDLE__;\nconst $ = (s) => document.querySelector(s); const esc = (s) => String(s == null ? '' : s).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst LV = { system: '◆', package: '▣', class: 'C', usecase: '◯', op: 'ƒ' };\nlet cur = 'system', tab = 'design', curFile = null, curLines = null, vb = null;\nconst N = () => B.nodes;\nconst ACTIONS = {\n  'rework-region': { label: '重新設計這一區', help: '只重做這個節點的設計（程式找出問題，模型一次只回答一個封閉的小問題），其他地方不動。' },\n  'add-members': { label: '補充屬性與操作', help: '針對這個類別再補幾個屬性與操作（封閉的小問題，型別必須是基本型別或已知類別）。' },\n  'rework-system': { label: '重新檢查整個設計', help: '由上而下檢查整個系統的問題（孤兒類別、空類別、呼叫順序…），只重做有問題的區域。' },\n  'add-usecase': { label: '新增使用案例', help: '用一句話描述新的使用案例，程式依詞彙表與動作表展開呼叫順序。' },\n  'show-code': { label: '看對應的程式碼', help: '' },\n};\nfunction crumbOf(id) { const out = []; let n = N()[id]; while (n) { out.unshift(n); n = n.parent ? N()[n.parent] : null; } return out; }\nfunction renderTree(filter) {\n  const f = (filter || '').toLowerCase(); const out = [];\n  const walk = (id, depth) => { const n = N()[id]; if (!n) return; const hit = !f || (n.title + ' ' + id).toLowerCase().includes(f) || (n.reference.files || []).some((x) => x.path.toLowerCase().includes(f)); const kids = n.children.map((c) => walk(c, depth + 1)).join(''); if (!hit && !kids) return ''; return '<a class=\"tn' + (id === cur ? ' on' : '') + '\" data-id=\"' + esc(id) + '\" style=\"padding-left:' + (6 + depth * 14) + 'px\"><span class=\"k\">' + (LV[n.level] || '') + '</span>' + esc(n.title) + '</a>' + kids; };\n  $('#tree').innerHTML = walk(B.root, 0);\n}\n// ---------- 圖 ----------\nconst BW = 150, LH = 16, HH = 26;\nfunction boxOf(c) { const lines = c.kind === 'enum' ? (c.values || []).map((v) => v) : c.attrs.map((a) => (a.visibility || '+') + a.name + ':' + tstr(a.type)).concat(['—']).concat(c.ops.map((o) => (o.visibility || '+') + o.name + '(' + o.params.map((p) => p.name).join(',') + '):' + tstr(o.returns))); const attrs = c.kind === 'enum' ? c.values : c.attrs; const ops = c.kind === 'enum' ? [] : c.ops; const w = Math.max(BW, 7.2 * Math.max(c.name.length + 4, ...lines.map((l) => l.length)) + 16); const h = HH + (c.kind === 'class' ? 0 : 14) + Math.max(1, attrs.length) * LH + 6 + (ops.length ? ops.length * LH + 6 : 0); return { w, h, attrs, ops }; }\nfunction tstr(t) { return !t ? 'any' : (t.args && t.args.length ? t.base + '<' + t.args.map(tstr).join(',') + '>' : t.base); }\nfunction layout(classes, rels) {\n  const names = classes.map((c) => c.name); const rank = {}; names.forEach((n) => { rank[n] = 0; });\n  const edges = rels.filter((r) => names.includes(r.from) && names.includes(r.to)).map((r) => (r.kind === 'inherit' || r.kind === 'implement' ? [r.to, r.from] : [r.from, r.to]));\n  for (let it = 0; it < names.length + 2; it++) for (const [a, b] of edges) if (rank[b] <= rank[a] && rank[a] + 1 < names.length) rank[b] = rank[a] + 1;\n  const rows = {}; names.forEach((n) => { (rows[rank[n]] = rows[rank[n]] || []).push(n); });\n  const pos = {}; let y = 20; const maxW = 760;\n  Object.keys(rows).map(Number).sort((a, b) => a - b).forEach((r) => { let list = rows[r]; if (r > 0) list = list.slice().sort((a, b) => { const bc = (n) => { const ns = edges.filter((e) => e[1] === n).map((e) => pos[e[0]] && pos[e[0]].x).filter((v) => v != null); return ns.length ? ns.reduce((s, v) => s + v, 0) / ns.length : 0; }; return bc(a) - bc(b); });\n    let x = 20, rowH = 0, cy = y; for (const n of list) { const c = classes.find((k) => k.name === n); const bx = boxOf(c); if (x + bx.w > maxW && x > 20) { x = 20; cy += rowH + 40; rowH = 0; } pos[n] = { x, y: cy, w: bx.w, h: bx.h, b: bx }; x += bx.w + 36; rowH = Math.max(rowH, bx.h); } y = cy + rowH + 50; });\n  return { pos, edges };\n}\nconst DEFS = '<defs><marker id=\"tri\" markerWidth=\"12\" markerHeight=\"12\" refX=\"11\" refY=\"6\" orient=\"auto\"><path d=\"M1 1 L11 6 L1 11 Z\" fill=\"var(--bg)\" stroke=\"var(--fg)\"/></marker><marker id=\"dia\" markerWidth=\"14\" markerHeight=\"12\" refX=\"1\" refY=\"6\" orient=\"auto-start-reverse\"><path d=\"M1 6 L7 1 L13 6 L7 11 Z\" fill=\"var(--fg)\" stroke=\"var(--fg)\"/></marker><marker id=\"dio\" markerWidth=\"14\" markerHeight=\"12\" refX=\"1\" refY=\"6\" orient=\"auto-start-reverse\"><path d=\"M1 6 L7 1 L13 6 L7 11 Z\" fill=\"var(--bg)\" stroke=\"var(--fg)\"/></marker><marker id=\"arr\" markerWidth=\"10\" markerHeight=\"10\" refX=\"9\" refY=\"5\" orient=\"auto\"><path d=\"M1 1 L9 5 L1 9\" fill=\"none\" stroke=\"var(--fg)\"/></marker></defs>';\nfunction edgePt(p, q) { const cx = p.x + p.w / 2, cy = p.y + p.h / 2, dx = q.x + q.w / 2 - cx, dy = q.y + q.h / 2 - cy; const s = Math.min(Math.abs(dx) > 0 ? (p.w / 2) / Math.abs(dx) : 1e9, Math.abs(dy) > 0 ? (p.h / 2) / Math.abs(dy) : 1e9); return [cx + dx * s, cy + dy * s]; }\nfunction classSvg(names, focus, opNode) {\n  const cls = names.map((n) => B.model.classes.find((c) => c.name === n)).filter(Boolean); const L = layout(cls, B.model.relations); let g = '', ed = '';\n  for (const r of B.model.relations) { const p = L.pos[r.from], q = L.pos[r.to]; if (!p || !q) continue; const a = edgePt(p, q), b2 = edgePt(q, p); const mk = r.kind === 'inherit' || r.kind === 'implement' ? ' marker-end=\"url(#tri)\"' : (r.kind === 'compose' ? ' marker-start=\"url(#dia)\"' : (r.kind === 'aggregate' ? ' marker-start=\"url(#dio)\"' : ' marker-end=\"url(#arr)\"')); const dash = r.kind === 'implement' || r.kind === 'depend' ? ' dash' : ''; ed += '<line class=\"ed' + dash + '\" x1=\"' + a[0] + '\" y1=\"' + a[1] + '\" x2=\"' + b2[0] + '\" y2=\"' + b2[1] + '\"' + mk + '/>' + (r.label || r.mult ? '<text class=\"mut\" x=\"' + (a[0] + b2[0]) / 2 + '\" y=\"' + ((a[1] + b2[1]) / 2 - 4) + '\" text-anchor=\"middle\">' + esc([r.label, r.mult].filter(Boolean).join(' ')) + '</text>' : ''); }\n  for (const c of cls) { const p = L.pos[c.name], bx = p.b; let y = p.y + 18; g += '<g class=\"cls' + (c.name === focus ? ' foc' : '') + '\" data-id=\"class:' + esc(c.name) + '\"><rect class=\"box\" x=\"' + p.x + '\" y=\"' + p.y + '\" width=\"' + p.w + '\" height=\"' + p.h + '\" rx=\"3\"/>' + (c.kind !== 'class' ? '<text class=\"mut\" x=\"' + (p.x + p.w / 2) + '\" y=\"' + (p.y + 13) + '\" text-anchor=\"middle\">«' + esc(c.kind) + '»</text>' : '') + '<text x=\"' + (p.x + p.w / 2) + '\" y=\"' + (p.y + (c.kind !== 'class' ? 27 : 17)) + '\" text-anchor=\"middle\" font-weight=\"700\">' + esc(c.name) + '</text>'; y = p.y + HH + (c.kind !== 'class' ? 14 : 0) - 2; g += '<line x1=\"' + p.x + '\" y1=\"' + (y - 11) + '\" x2=\"' + (p.x + p.w) + '\" y2=\"' + (y - 11) + '\" stroke=\"var(--fg)\"/>';\n    if (c.kind === 'enum') (c.values || []).forEach((v) => { g += '<text x=\"' + (p.x + 8) + '\" y=\"' + y + '\">' + esc(v) + '</text>'; y += LH; }); else { c.attrs.forEach((a) => { g += '<text x=\"' + (p.x + 8) + '\" y=\"' + y + '\">' + esc((a.visibility || '+') + a.name + ': ' + tstr(a.type)) + '</text>'; y += LH; }); if (!c.attrs.length) y += LH; if (c.ops.length) { g += '<line x1=\"' + p.x + '\" y1=\"' + (y - 11) + '\" x2=\"' + (p.x + p.w) + '\" y2=\"' + (y - 11) + '\" stroke=\"var(--fg)\"/>'; c.ops.forEach((o) => { const hot = opNode && opNode === o.name; if (hot) g += '<rect class=\"hlop\" x=\"' + (p.x + 2) + '\" y=\"' + (y - 12) + '\" width=\"' + (p.w - 4) + '\" height=\"' + LH + '\"/>'; g += '<text x=\"' + (p.x + 8) + '\" y=\"' + y + '\" data-op=\"' + esc(c.name + '.' + o.name) + '\">' + esc((o.visibility || '+') + o.name + '(' + o.params.map((q) => q.name + ': ' + tstr(q.type)).join(', ') + '): ' + tstr(o.returns)) + '</text>'; y += LH; }); } }\n    g += '</g>'; }\n  const W = Math.max(...Object.values(L.pos).map((p) => p.x + p.w), 200) + 30, H = Math.max(...Object.values(L.pos).map((p) => p.y + p.h), 100) + 30; return { svg: ed + g, w: W, h: H };\n}\nfunction seqSvg(uc) {\n  const parts = [uc.actor].concat(uc.steps.map((s) => s.to)).filter((x, i, a) => a.indexOf(x) === i); const gap = 150; let g = ''; const X = {}; parts.forEach((p, i) => { X[p] = 70 + i * gap; });\n  const H = 80 + uc.steps.length * 40 + 30;\n  parts.forEach((p) => { const isA = B.model.actors.includes(p); g += '<g class=\"cls\" data-id=\"' + (isA ? '' : 'class:' + esc(p)) + '\"><rect class=\"box\" x=\"' + (X[p] - 52) + '\" y=\"10\" width=\"104\" height=\"26\" rx=\"3\"/><text x=\"' + X[p] + '\" y=\"28\" text-anchor=\"middle\" font-weight=\"700\">' + (isA ? '👤 ' : '') + esc(p) + '</text></g><line class=\"ed dash\" x1=\"' + X[p] + '\" y1=\"36\" x2=\"' + X[p] + '\" y2=\"' + (H - 10) + '\"/>'; });\n  uc.steps.forEach((s, i) => { const y = 66 + i * 40; const a = X[s.from], b = X[s.to]; const self = a === b; g += self ? '<path class=\"ed\" d=\"M' + a + ' ' + (y - 8) + ' h30 v16 h-30\" marker-end=\"url(#arr)\"/><text x=\"' + (a + 36) + '\" y=\"' + (y + 3) + '\" data-op=\"' + esc(s.to + '.' + s.msg) + '\" class=\"cls\">' + (i + 1) + '. ' + esc(s.msg) + '()</text>' : '<line class=\"ed\" x1=\"' + a + '\" y1=\"' + y + '\" x2=\"' + b + '\" y2=\"' + y + '\" marker-end=\"url(#arr)\"/><text class=\"cls\" data-op=\"' + esc(s.to + '.' + s.msg) + '\" x=\"' + (a + b) / 2 + '\" y=\"' + (y - 5) + '\" text-anchor=\"middle\">' + (i + 1) + '. ' + esc(s.msg) + '(' + esc((s.args || []).join(', ')) + ')</text>'; });\n  return { svg: g, w: 70 + parts.length * gap, h: H };\n}\nfunction overviewSvg() {\n  const ucs = B.model.usecases; const actors = B.model.actors.length ? B.model.actors : Array.from(new Set(ucs.map((u) => u.actor))); let g = ''; const ay = {}; actors.forEach((a, i) => { ay[a] = 50 + i * 90; g += '<circle cx=\"50\" cy=\"' + (ay[a] - 14) + '\" r=\"9\" fill=\"none\" stroke=\"var(--fg)\"/><line class=\"ed\" x1=\"50\" y1=\"' + (ay[a] - 5) + '\" x2=\"50\" y2=\"' + (ay[a] + 18) + '\"/><line class=\"ed\" x1=\"34\" y1=\"' + (ay[a] + 4) + '\" x2=\"66\" y2=\"' + (ay[a] + 4) + '\"/><text x=\"50\" y=\"' + (ay[a] + 38) + '\" text-anchor=\"middle\">' + esc(a) + '</text>'; });\n  ucs.forEach((u, i) => { const x = 250 + (i % 3) * 200, y = 40 + Math.floor(i / 3) * 70; if (ay[u.actor] != null) g += '<line class=\"ed\" x1=\"66\" y1=\"' + (ay[u.actor] + 4) + '\" x2=\"' + (x - 70) + '\" y2=\"' + y + '\"/>'; g += '<g class=\"cls\" data-id=\"usecase:' + esc(u.name) + '\"><ellipse class=\"box\" cx=\"' + x + '\" cy=\"' + y + '\" rx=\"72\" ry=\"24\"/><text x=\"' + x + '\" y=\"' + (y + 4) + '\" text-anchor=\"middle\">' + esc(u.name) + '</text></g>'; });\n  const rows = Math.max(Math.ceil(ucs.length / 3) * 70, actors.length * 90) + 30; const cs = classSvg(B.model.classes.map((c) => c.name), null); return { svg: g + '<g transform=\"translate(0,' + rows + ')\">' + cs.svg + '</g>', w: Math.max(700, cs.w), h: rows + cs.h };\n}\nfunction drawDiagram(n) {\n  const d = n.diagram; let r; if (d.kind === 'overview') r = overviewSvg(); else if (d.kind === 'sequence') r = seqSvg(B.model.usecases.find((u) => u.name === d.usecase)); else r = classSvg(d.classes, d.focus, d.kind === 'ops' ? d.focus : null);\n  vb = { x: 0, y: 0, w: r.w, h: r.h, fw: r.w, fh: r.h }; $('#diag').innerHTML = '<svg id=\"sv\" viewBox=\"0 0 ' + r.w + ' ' + r.h + '\" preserveAspectRatio=\"xMidYMin meet\">' + DEFS + r.svg + '</svg>'; bindSvg();\n}\nfunction bindSvg() {\n  const sv = $('#sv'); if (!sv) return; sv.addEventListener('click', (e) => { const el = e.target.closest('[data-op],[data-id]'); if (!el) return; const op = e.target.closest('[data-op]'); if (op && op.dataset.op) { const id = 'op:' + op.dataset.op; if (N()[id]) return go(id); } const c = e.target.closest('[data-id]'); if (c && c.dataset.id && N()[c.dataset.id]) go(c.dataset.id); });\n  sv.addEventListener('wheel', (e) => { e.preventDefault(); const k = e.deltaY > 0 ? 1.12 : 0.89; vb.w *= k; vb.h *= k; setVb(); }, { passive: false });\n  let drag = null; sv.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y }; sv.style.cursor = 'grabbing'; }); window.addEventListener('mouseup', () => { drag = null; if (sv) sv.style.cursor = 'grab'; }); window.addEventListener('mousemove', (e) => { if (!drag) return; const r = sv.getBoundingClientRect(); vb.x = drag.vx - (e.clientX - drag.x) * (vb.w / r.width); vb.y = drag.vy - (e.clientY - drag.y) * (vb.h / r.height); setVb(); });\n}\nfunction setVb() { const sv = $('#sv'); if (sv) sv.setAttribute('viewBox', vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h); }\n// ---------- 資訊 ----------\nfunction renderInfo() {\n  const n = N()[cur]; let h = '';\n  if (tab === 'design') { h += '<h3>設計</h3><pre class=\"t\">' + esc(n.design.summary) + '</pre>'; if (n.design.decisions.length) { h += '<h3>設計決策</h3>'; for (const d of n.design.decisions) h += '<div class=\"dec\"><span class=\"who ' + esc(d.who) + '\">' + esc(d.who) + '</span><b>' + esc(d.what) + '</b><div class=\"mut\">' + esc(d.why || '') + '</div></div>'; } if (n.level === 'system' && B.scenario) h += '<h3>原始情境</h3><pre class=\"t mut\">' + esc(B.scenario) + '</pre>'; }\n  else if (tab === 'ref') { h += '<h3>對應的程式碼</h3>' + (n.reference.files.length ? n.reference.files.map((f) => '<div><a href=\"#\" data-file=\"' + esc(f.path) + '\" data-line=\"' + f.line + '\">' + esc(f.roleLabel) + '</a> <span class=\"mut\">' + esc(f.path) + ':' + f.line + (f.symbol ? ' · ' + esc(f.symbol) : '') + '</span></div>').join('') : '<div class=\"mut\">（沒有直接對應的檔案）</div>'); if (n.reference.libs.length) h += '<h3>用到的 library</h3>' + n.reference.libs.map((l) => '<div><b>' + esc(l.name) + '</b> <span class=\"mut\">' + esc(l.concern) + '</span> ' + (l.doc ? '<a href=\"' + esc(l.doc) + '\" target=\"_blank\" rel=\"noopener\">文件</a>' : '') + '</div>').join(''); if (n.level === 'system' && B.glue.length) h += '<h3>膠水</h3>' + B.glue.map((g) => '<div>' + esc(g.id) + ' <span class=\"mut\">' + esc(g.label || '') + (g.verified && Object.keys(g.verified).length ? '　驗證過：' + esc(Object.entries(g.verified).map(([k, v]) => k + ' ' + v).join('、')) : '　未驗證') + '</span></div>').join(''); if (n.reference.related.length) h += '<h3>相關節點</h3>' + n.reference.related.filter((x) => N()[x]).map((x) => '<a class=\"act\" href=\"#\" data-go=\"' + esc(x) + '\">' + esc(N()[x].title) + '</a>').join(''); }\n  else { h += '<h3>動作（切細、重新設計這一區）</h3><div class=\"mut\">每個動作都是封閉的小操作：程式找出問題、模型（或離線訓練器）一次只回答一個小問題、結果會被驗證。可以由任何強弱的 AI 或你自己逐步進行。</div>'; for (const a of n.actions) { const A = ACTIONS[a]; if (!A) continue; h += '<div><button class=\"act ai\" data-act=\"' + esc(a) + '\">' + esc(A.label) + '</button> <span class=\"mut\">' + esc(A.help) + '</span></div>'; } h += '<div class=\"mut\" id=\"actmsg\" style=\"margin-top:8px\"></div>'; }\n  $('#info').innerHTML = h;\n}\n// ---------- 原始碼 ----------\nfunction fileOf(p) { return B.files.find((f) => f.path === p); }\nfunction showFile(path, line, nodeId) {\n  const f = fileOf(path); if (!f) return; curFile = path; $('#fname').textContent = path; const syms = B.symbols.filter((s) => s.file === path); const hl = new Set(); const nid = nodeId || cur; syms.filter((s) => s.node === nid).forEach((s) => hl.add(s.line)); const bySym = {}; syms.forEach((s) => { (bySym[s.line] = bySym[s.line] || []).push(s); });\n  $('#fmeta').textContent = syms.length ? '標記的行可以點，跳到對應的 UML 節點' : '';\n  const lines = f.content.split('\\n'); $('#code').innerHTML = lines.map((l, i) => { const k = i + 1; const sy = bySym[k]; return '<div class=\"ln' + (hl.has(k) ? ' h' : '') + (sy ? ' s' : '') + '\" data-l=\"' + k + '\"' + (sy ? ' data-node=\"' + esc(sy[0].node) + '\" title=\"' + esc(sy.map((x) => x.node).join('、')) + '\"' : '') + '><i>' + k + '</i><span>' + esc(l) + '</span></div>'; }).join('');\n  if (line) { const el = $('#code').querySelector('[data-l=\"' + line + '\"]'); if (el) el.scrollIntoView({ block: 'center' }); }\n}\nfunction renderFiles() { const n = N()[cur]; const fl = n.reference.files; $('#flist').innerHTML = (fl.length ? fl.map((f) => '<a data-file=\"' + esc(f.path) + '\" data-line=\"' + f.line + '\"><span class=\"r\">' + esc(f.roleLabel) + '</span>' + esc(f.path) + ':' + f.line + '</a>').join('') : '<span class=\"mut\">這個節點沒有直接對應的檔案</span>') + '<details><summary class=\"mut\">全部檔案（' + B.files.length + '）</summary>' + B.files.map((f) => '<a data-file=\"' + esc(f.path) + '\">' + esc(f.path) + '</a>').join('') + '</details>'; if (fl.length) showFile(fl[0].path, fl[0].line); else if (curFile) showFile(curFile); }\nfunction go(id) { if (!N()[id]) return; cur = id; const n = N()[id]; $('#crumb').innerHTML = crumbOf(id).map((x, i, a) => (i < a.length - 1 ? '<a data-go=\"' + esc(x.id) + '\">' + esc(x.title) + '</a> ›' : '<b>' + esc(x.title) + '</b>')).join(' '); renderTree($('#q').value); drawDiagram(n); renderInfo(); renderFiles(); }\n// ---------- 動作：嵌在 App 裡由 App 執行；單獨開啟時給一段可以貼給 AI 的指令 ----------\nlet hostWait = null;\nfunction doAction(a) {\n  const n = N()[cur]; const msg = { __fa_uml: 1, type: 'action', node: cur, action: a, level: n.level };\n  if (a === 'show-code') { tab = 'ref'; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === 'ref')); renderInfo(); return; }\n  let extra = ''; if (a === 'add-usecase') { extra = prompt('用一句話描述新的使用案例（例如：顧客可以取消訂單）'); if (!extra) return; msg.args = { text: extra }; }\n  const out = $('#actmsg'); const embedded = window.parent && window.parent !== window; const instr = '請對這份 UML 設計的節點「' + n.id + '」執行動作「' + ACTIONS[a].label + '」。' + (extra ? '內容：' + extra + '。' : '') + '做法：用 design_choices／uml_to_code 工具的 UML 文字格式，只修改這一區（' + n.id + '）與受它影響的關係與呼叫順序，其他保持不變；改完重新呼叫 uml_to_code。目前的 UML：\\n\\n' + B.dsl;\n  if (embedded) { if (out) out.textContent = '已送給 App 處理…'; window.parent.postMessage(msg, '*'); clearTimeout(hostWait); hostWait = setTimeout(() => { if (out) out.textContent = ''; showModal(ACTIONS[a].label, 'App 沒有回應（可能是單獨開啟）。把下面這段貼給 AI（任何強弱的 AI 或離線訓練器都可以）：', instr); }, 4000); } else showModal(ACTIONS[a].label, '單獨開啟的檢視器不能自己執行這個動作。把下面這段貼給 AI（任何強弱的 AI 或離線訓練器都可以）：', instr);\n}\nfunction showModal(t, p, text) { $('#mt').textContent = t; $('#mp').textContent = p; $('#mta').value = text; $('#modal').style.display = 'flex'; }\nwindow.addEventListener('message', (e) => { const d = e.data; if (!d || d.__fa_uml_r !== 1) return; clearTimeout(hostWait); if (d.type === 'bundle' && d.bundle) { const keep = cur; B = d.bundle; init(N()[keep] ? keep : B.root); const out = $('#actmsg'); if (out && d.note) out.textContent = d.note; } else if (d.type === 'note') { const out = $('#actmsg'); if (out) out.textContent = d.note || ''; } });\ndocument.addEventListener('click', (e) => { const t = e.target; const a = t.closest('[data-go]'); if (a) { e.preventDefault(); return go(a.dataset.go); } const f = t.closest('[data-file]'); if (f) { e.preventDefault(); return showFile(f.dataset.file, f.dataset.line ? Number(f.dataset.line) : null); } const tn = t.closest('.tn'); if (tn) return go(tn.dataset.id); const ln = t.closest('.ln.s'); if (ln) return go(ln.dataset.node); const tb = t.closest('#tabs button'); if (tb) { tab = tb.dataset.t; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b === tb)); return renderInfo(); } const ab = t.closest('[data-act]'); if (ab) return doAction(ab.dataset.act); });\n$('#q').addEventListener('input', () => renderTree($('#q').value)); $('#mclose').onclick = () => { $('#modal').style.display = 'none'; }; $('#mcopy').onclick = () => { $('#mta').select(); try { document.execCommand('copy'); } catch (_) {} };\n$('#b-dsl').onclick = () => showModal('UML 文字', '一行一件事的 UML；任何 AI 都能讀、能改，改完用 uml_to_code 重新產生。', B.dsl); $('#b-zip').onclick = () => { if (window.parent && window.parent !== window) window.parent.postMessage({ __fa_uml: 1, type: 'action', node: cur, action: 'download-zip', level: 'system' }, '*'); else showModal('下載專案', '這個檢視器已經在專案 zip 裡了（viewer.html），不需要再下載。', 'zip 裡的 viewer.html 就是這個頁面；用瀏覽器直接打開即可。'); };\n$('#b-fit').onclick = () => { if (vb) { vb.x = 0; vb.y = 0; vb.w = vb.fw; vb.h = vb.fh; setVb(); } };\nfunction init(start) { document.title = B.title + '　設計檢視器'; $('#title').textContent = B.title; $('#b-lang').textContent = B.language; $('#b-arch').textContent = B.design.architecture ? B.design.architecture.label : ''; $('#b-glue').textContent = '膠水 ' + B.glue.length; go(start || B.root); }\ninit(B.root);\n</script></body></html>\n";
 /* UMLVIEW-END */
@@ -124415,6 +124829,36 @@ ${fnData.code}
             '圖像轉文字（自動選後端：你目前設定的線上視覺模型優先，全部失敗才退到離線小模型；只有指定 model 或 device 參數才直接走離線）。離線時用跑在這台電腦上的小型視覺模型（Florence-2、SmolVLM…；瀏覽器內的 WebGPU 或多核心 CPU，推論在背景執行緒，不卡畫面）描述圖片、辨識圖上的文字（OCR）、列出物件，或回答關於圖片的問題。**不需要線上視覺模型、圖片不會上傳**；第一次使用要下載模型（約 200MB～數 GB，會先問使用者）。要離線處理時加 model 或 device 參數。task：caption（簡短描述）、detailed（詳細描述）、ocr（辨識文字）、objects（列出物件）、ask（用 prompt 問問題；Florence-2 與 ViT-GPT2 不支援）。圖用最近一則附件（多張會問使用者），或給 image（file_id）。回傳的 text 主要是英文（模型限制）；需要中文再自己翻譯。模型、裝置（GPU／CPU）、CPU 核心上限在 Configure 的「離線模型管理」分頁。參數: {"task":"detailed","image":"file_id（選填）","prompt":"問題（task=ask 時）","model":"florence-2-base-ft（選填）","max_tokens":256}。',
             skillWrap(function (p) { return this._imageToTextAuto(p); }),
             { type: 'object', properties: { task: { type: 'string', enum: ['caption', 'detailed', 'ocr', 'objects', 'ask'] }, image: { type: 'string', description: '選填：圖片的 file_id 或檔名；省略時用這個對話最新的圖片附件' }, prompt: { type: 'string', description: 'task=ask 時要問的問題（英文效果最好）' }, model: { type: 'string', description: '選填：模型 id（florence-2-base-ft、smolvlm-256m、vit-gpt2、llava-interleave-qwen-0.5b）；省略用預設' }, device: { type: 'string', enum: ['gpu', 'cpu'], description: '選填：這次要偏好的裝置；省略用設定' }, max_tokens: { type: 'number', description: '選填：最多產生多少 token（16～1024）' } }, additionalProperties: false }
+        );
+        registerOptional('download_video',
+            '通用影片下載：臉書影片、reels、fb.watch，以及其他網站的直接影片網址（http 直連的媒體檔）。輸入含網址的文字（text）或網址陣列（urls），下載成檔案並在對話顯示下載卡片；回傳每支影片的 file_id，可直接當 transcribe_media 的 file 參數做逐字稿，或接其他影片工具（例如「下載這支 reels，然後做逐字稿」就是 download_video → transcribe_media）。'
+            + '臉書需要登入的內容：第一次會跳出同意提示；同意後才使用桌面版 app 裡 facebook.com 的登入狀態（cookie 只在這次下載的記憶體中、用完即刪、不寫日誌、不傳給 AI、不外送）。答否，或參數 cookies 設為 none，就只抓公開內容。'
+            + 'YouTube 網址不要用這個工具（它會回報請用 youtube_download，因為 youtube_download 有範圍驗證）。只能下載直連的媒體檔；沒有 ffmpeg，影音分開的檔案會分成兩個檔交付、不合併。'
+            + '失敗時回傳具體原因（yt-dlp 錯誤、HTTP 狀態、是否需要登入、已試次數）；批次進度與結果走通知卡片。參數: {"text":"含網址的文字（與 urls 至少給一個）","urls":["直接給網址陣列"],"cookies":"auto（預設：臉書已同意才用）｜none"}',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                const urls = Array.from(new Set([
+                    ...FaVideoFetch.extractUrls(String(parsed.text || '')),
+                    ...(Array.isArray(parsed.urls) ? parsed.urls.map((u) => String(u).trim()).filter(Boolean) : []),
+                ]));
+                if (!urls.length) return JSON.stringify({ ok: false, error: '沒有從 text／urls 裡找到 http 或 https 網址' });
+                try {
+                    const res = await FaVideoFetch.runFetch({ urls, cookiesMode: parsed.cookies === 'none' ? 'none' : 'auto', deps: FaVideoFetch.makeHostDeps(this) });
+                    return JSON.stringify(res);
+                } catch (err) {
+                    return JSON.stringify({ ok: false, error: String((err && err.message) || err) });
+                }
+            },
+            {
+                type: 'object',
+                properties: {
+                    text: { type: 'string', description: '含網址的一段文字，會自動抓出所有 http／https 網址' },
+                    urls: { type: 'array', items: { type: 'string' }, description: '直接給網址陣列' },
+                    cookies: { type: 'string', enum: ['auto', 'none'], description: 'auto（預設）：臉書已同意才帶登入狀態；none：不帶' },
+                },
+                additionalProperties: false,
+            }
         );
         registerOptional('youtube_download',
             '從一段文字裡解析出YouTube連結（或直接給連結陣列）下載。有在Advance Settings設定「YouTube Data API金鑰」（youtubeDataApiKey，Google Cloud Console免費申請）與「我的YouTube頻道ID」（youtubeChannelId）時，會先驗證每個影片是否符合下載範圍：**只允許(a)使用者自己頻道的影片，或(b)YouTube授權欄位標示為Creative Commons的影片**，其餘一律跳過並在結果裡說明原因。**沒設定這兩個欄位時會跳過驗證、直接放行下載**（不算錯誤，回傳的verification_skipped會是true，要在回覆裡提醒使用者這次沒有做範圍限制）。下載成功的影片會存進persistentStorage並在對話裡顯示下載卡片。**只能下載progressive格式**（畫質通常上限720p左右，視YouTube當時提供哪些格式而定，這個沙盒沒有ffmpeg沒辦法合併分離的高畫質音視訊串流）。不支援需要登入才能看的影片（會員限定、私人影片、需要cookie驗證的內容）。⚠️**已知限制**：YouTube目前對多數影片會要求PO Token（獨立於JS簽章解密之外的另一套反機器人驗證，這個app還沒實作），實測很多影片會下載失敗、回報只剩storyboard縮圖格式——收到這個錯誤要如實轉告使用者，不要重試或嘗試繞過。參數: {"text":"（跟urls至少給一個）含有YouTube連結的一段文字，會自動抓出裡面所有連結","urls":["（跟text至少給一個）直接給YouTube連結陣列"]}',

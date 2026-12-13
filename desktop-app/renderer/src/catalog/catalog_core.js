@@ -79,7 +79,7 @@
         R(/^git_(status|log|inspect)$/, 'fs.read', 'desktop'), R(/^git_(commit)$/, 'fs.write', 'desktop'), R(/^git_(clone|pull)$/, 'fs.write', 'net', 'desktop'), R(/^git_push$/, 'net', 'desktop'),
         R(/^(coding_run_tests|coding_run_check|run_command|bash_execute|python_execute)$/, 'proc'), R(/^(run_command|coding_run_tests|coding_run_check)$/, 'desktop'),
         R(/^(terminal_|tmux_)/, 'proc'), R(/^tmux_/, 'desktop'), R(/^terminal_cp_/, 'fs.write'), R(/^sandbox_(html|worker|mock|py_app)$/, 'proc', 'ui'),
-        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'),
+        R(/^(browser_search|fetch_web_page|import_image_url|youtube_download|download_video|language_explore)$/, 'net'), R(/^(text_to_speech|transcribe_media)$/, 'net'), // 中文語音走 API 轉接；轉逐字稿第一次要下載模型（只列出我確定會連網的，其餘靠抽樣核對補） R(/^youtube_download$/, 'fs.write'), R(/^download_video$/, 'fs.write'),
         R(/^(gerrit|github_ci|jenkins|ci_connections|ci_triage)$/, 'net'), R(/^(pipeline_inspect|ci_guide)$/, 'state.read'),
         R(/^browser_(status|list_tabs|get_page_text|get_page_structure|get_elements|screenshot|list_downloads)$/, 'browser'), R(/^browser_(create_tab_group|create_tab|navigate|close|activate_tab|scroll|mouse|type_text|press_key|click|wait_download)$/, 'browser', 'ui'),
         R(/^delegate_to_subagent$/, 'delegate'), R(/^call_ai_function$/, 'proc', 'state.read'), R(/^playbook_state$/, 'state.read', 'state.write'), R(/^delegate_to_machine$/, 'delegate', 'net'), R(/^list_remote_machines$/, 'net'), R(/^(summarize_large_text|interpret_image|image_to_text|batch_process_items)$/, 'delegate'),

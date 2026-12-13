@@ -115,6 +115,21 @@ ipcMain.handle("fa:notify:show", async (evt, { title, body, tag } = {}) => {
     return { ok: true };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
+// ---------- IPC: 影片下載用的 cookie（renderer/src/media/video_fetch_core.js）----------
+// 只回傳桌面版自己的工作階段（session.defaultSession）裡、白名單網域的 cookie；不寫日誌、不回傳其他網域。
+const VIDEO_FETCH_COOKIE_DOMAINS = ["facebook.com"];
+ipcMain.handle("fa:cookies:forDomain", async (_evt, { domain } = {}) => {
+  const d = String(domain || "").toLowerCase().replace(/^\./, "");
+  if (!VIDEO_FETCH_COOKIE_DOMAINS.includes(d)) return { ok: false, error: "這個網域不在允許取用 cookie 的清單內", cookies: [] };
+  try {
+    let electron = ctx.electron; if (!electron) { try { electron = require("electron"); } catch (_) { electron = null; } }
+    const ses = electron && electron.session && electron.session.defaultSession;
+    if (!ses) return { ok: false, error: "沒有桌面版的工作階段（不在 Electron 裡）", cookies: [] };
+    const list = await ses.cookies.get({ domain: d });
+    const cookies = (Array.isArray(list) ? list : []).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, secure: !!c.secure, expirationDate: c.expirationDate || 0 }));
+    return { ok: true, cookies };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e), cookies: [] }; }
+});
 ipcMain.handle("fa:judge:available", async (_evt, { lang } = {}) => {
   try { const bad = judgeCheckLang(lang); if (bad) return judgeFail(bad); const r = await judgeRunner().available(lang); return { ok: !!r.ok, version: r.version, reason: r.reason, sandbox: JUDGE_SANDBOX_NOTE }; }
   catch (err) { return judgeFail(String((err && err.message) || err)); }

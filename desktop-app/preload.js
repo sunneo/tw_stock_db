@@ -10,6 +10,14 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   systemInfo: () => ipcRenderer.invoke("fa:system:info"),
   // 通知中心的系統通知（見 main-ext.js 的 fa:notify:show）：notify({title, body, tag})；onNotifyClick(cb) 收點擊事件
   notify: (opts) => ipcRenderer.invoke("fa:notify:show", { title: opts && opts.title, body: opts && opts.body, tag: opts && opts.tag }),
+  // 影片下載用的 cookie（見 main-ext.js 的 fa:cookies:forDomain，只允許白名單網域）：forDomain(domain) → [cookie]；失敗會丟錯
+  cookies: {
+    forDomain: async (domain) => {
+      const r = await ipcRenderer.invoke("fa:cookies:forDomain", { domain: String(domain || "") });
+      if (!r || !r.ok) throw new Error((r && r.error) || "cookie 讀取失敗");
+      return r.cookies;
+    },
+  },
   onNotifyClick: (cb) => { const h = (_e, d) => { try { cb(d); } catch (_) { /* 渲染端自己的錯誤 */ } }; ipcRenderer.on("fa:notify:click", h); return () => ipcRenderer.removeListener("fa:notify:click", h); },
   // 重新啟動（main-ext.js installAppRestart）：relaunch({landing}) 會關閉並重新開啟桌面版；takeLanding() 取出重啟前記下的分頁（取出即刪）
   app: {
