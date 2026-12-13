@@ -103,12 +103,13 @@ tests.push(t('整份規格：有原始影格才加附錄頁；附錄每張影格
   ] };
   var spec = R.toVectorSpec(model);
   assert.equal(spec.vector, true);
-  assert.equal(spec.pages.length, 3);
-  var app = spec.pages[2].elements;
+  // 頁 1、2 是內容，第 3 頁是推斷內容附錄（沒有推斷就寫明），第 4 頁是原始影格附錄
+  assert.equal(spec.pages.length, 4);
+  var app = spec.pages[3].elements;
   assert.equal(app.filter(function (e) { return e.type === 'image'; }).length, 2);
   assert.ok(app.some(function (e) { return e.type === 'text' && /3 秒/.test(e.text); }));
   var noApp = R.toVectorSpec({ title: 'x', pages: [{ index: 1, desc: JSON.parse(GOOD) }] });
-  assert.equal(noApp.pages.length, 1);
+  assert.equal(noApp.pages.length, 2);
 }));
 tests.push(t('端到端（假影格）：分兩頁、每頁讀成描述、輸出三種格式經 writeOut', function () {
   var s = scripted([GOOD]);
@@ -213,6 +214,23 @@ tests.push(t('分頁走標籤路線（有 pageLabel）：標籤序列 A,A,B,B �
     assert.equal(res.pages.length, 2);
     assert.ok(/第 1 頁/.test(s.calls[0].prompt) && /第 2 頁/.test(s.calls[1].prompt));
   });
+}));
+
+tests.push(t('附錄列出推斷內容（頁碼、內容、依據）與讀不成的段落', function () {
+  var model = { title: 'x', pages: [{ index: 3, desc: { elements: [
+    { type: 'text', src: 'inferred', text: 'me', x: 1, y: 1, size: 20, note: '被手擋住，依前後規律推' },
+    { type: 'box', src: 'seen', x: 1, y: 1, w: 9, h: 9 }
+  ] }, check: { round: 2, before: ['漏掉的箭頭'] } }], failures: [{ page: 4, at: 60.5, errors: ['看圖失敗：逾時'] }] };
+  var rows = R.inferredRows(model);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].page, 'p3'); assert.ok(/me/.test(rows[0].what)); assert.equal(rows[0].note, '被手擋住，依前後規律推');
+  assert.ok(/漏掉的箭頭/.test(rows[1].what));
+  assert.ok(/第4段/.test(rows[2].page) && /60.5/.test(rows[2].what));
+  var spec = R.toVectorSpec(model);
+  var txt = JSON.stringify(spec.pages[spec.pages.length - 1]);
+  assert.ok(/推斷內容/.test(txt) || /推斷內容/.test(JSON.stringify(spec.pages[1])));
+  var none = R.toVectorSpec({ title: 'y', pages: [] });
+  assert.ok(/沒有推斷內容/.test(JSON.stringify(none.pages)));
 }));
 
 Promise.all(tests).then(function () {

@@ -131,9 +131,48 @@
     return { elements: els };
   }
 
+  // 推斷內容清單：每一列＝頁碼、內容、依據（推斷的元素、自我比對補上的項目、讀不成的段落）。沒有就寫明沒有。
+  function inferredRows(model) {
+    var rows = [];
+    (model.pages || []).forEach(function (p) {
+      ((p.desc && p.desc.elements) || []).forEach(function (el) {
+        if (el.src !== 'inferred') return;
+        var what = el.type === 'text' ? '文字「' + String(el.text || '') + '」' : '圖形（' + el.type + '）';
+        rows.push({ page: 'p' + p.index, what: what, note: String(el.note || '（未寫依據）') });
+      });
+      var ck = p.check || {};
+      (ck.before || []).forEach(function (m) {
+        rows.push({ page: 'p' + p.index, what: '自我比對補上：' + String(m), note: '重畫與原影格比對後，第二輪描述補上' });
+      });
+    });
+    (model.failures || []).forEach(function (f) {
+      rows.push({ page: '第' + f.page + '段', what: '整段沒讀成（約第 ' + f.at + ' 秒）', note: (f.errors || []).join('；') || '看圖失敗' });
+    });
+    return rows;
+  }
+
+  // 附錄：推斷內容（每頁一列或數列；沒有推斷內容就寫明）
+  function inferredPages(model) {
+    var rows = inferredRows(model), out = [];
+    var head = '附錄：推斷內容（頁碼｜內容｜依據）';
+    if (!rows.length) return [{ elements: [{ type: 'text', x: 40, y: 50, text: head, size: 16, bold: true }, { type: 'text', x: 40, y: 110, text: '本次沒有推斷內容（所有元素都是畫面上看得到的）。', size: 10 }] }];
+    var PER = 34;
+    for (var s = 0; s < rows.length; s += PER) {
+      var els = [{ type: 'text', x: 40, y: 50, text: head + (s ? '（續）' : ''), size: 16, bold: true }];
+      rows.slice(s, s + PER).forEach(function (r, i) {
+        var line = r.page + '｜' + r.what + '｜依據：' + r.note;
+        if (line.length > 80) line = line.slice(0, 79) + '…';
+        els.push({ type: 'text', x: 40, y: 110 + i * 24, text: line, size: 9 });
+      });
+      out.push({ elements: els });
+    }
+    return out;
+  }
+
   // 整份模型 → 向量規格（pages 加附錄頁）。pptx、pdf、docx 共用這一份。
   function toVectorSpec(model) {
     var pages = (model.pages || []).map(function (p) { return descToVectorPage(p.desc); });
+    pages = pages.concat(inferredPages(model));
     if ((model.pages || []).some(function (p) { return p.frameJpeg; })) pages.push(appendixPage(model));
     return { vector: true, title: String(model.title || 'material'), pages: pages };
   }
@@ -194,7 +233,7 @@
       try {
         var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
         var base = item.name || ('video' + (i + 1));
-        var model = { title: base, pages: res.pages };
+        var model = { title: base, pages: res.pages, failures: res.failures };
         if (res.failures.length) failed.push({ name: base, error: '第 ' + res.failures.map(function (f) { return f.page; }).join('、') + ' 頁沒讀成（' + res.failures[0].errors.join('；').slice(0, 120) + '）' });
         if (!res.pages.length) throw new Error('沒有任何一頁讀成功');
         var vspec = toVectorSpec(model);
@@ -215,6 +254,7 @@
   return {
     sampleTimes: sampleTimes, buildPagePrompt: buildPagePrompt, parseJsonLoose: parseJsonLoose,
     describePage: describePage, selfCheck: selfCheck, descToVectorPage: descToVectorPage, toVectorSpec: toVectorSpec,
+    inferredRows: inferredRows,
     analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC, MAX_TRIES: MAX_TRIES
   };
 });
