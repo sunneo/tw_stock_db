@@ -19,10 +19,10 @@
  *   zipStore(files) → Uint8Array；crc32(bytes)：內建 zip（STORE）寫入器，對外匯出。
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'));
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./docgen_render.js'), require('./docgen_vector.js'));
   // 嵌入 floating-assistant.js 時 self 是 holder，FaDocRender 是外層 const（見 embed-code-ui.js 的 DOCOFFICE 區塊）；獨立載入時走全域
-  else root.FaDocOffice = factory(typeof FaDocRender !== 'undefined' ? FaDocRender : root.FaDocRender);
-})(typeof self !== 'undefined' ? self : this, function (FaDocRender) {
+  else root.FaDocOffice = factory(typeof FaDocRender !== 'undefined' ? FaDocRender : root.FaDocRender, typeof FaDocVector !== 'undefined' ? FaDocVector : root.FaDocVector);
+})(typeof self !== 'undefined' ? self : this, function (FaDocRender, FaDocVector) {
   'use strict';
 
   var DEFAULT_FONT = 'Microsoft JhengHei';
@@ -302,8 +302,112 @@
     });
   }
 
+  // ───────── 向量頁面（input.vector === true）：新增的輸出路徑，既有的文件／投影片行為不改 ─────────
+  // 座標與版面由 docgen_vector.js 算好（A4 直向、pt），三種格式共用。
+  function vecCheck(spec) {
+    var pages = spec.pages || [], errs = [];
+    if (!pages.length) errs.push('沒有頁面（pages 是空的）');
+    pages.forEach(function (p, i) {
+      FaDocVector.validatePage(p).forEach(function (e) { errs.push('第 ' + (i + 1) + ' 頁：' + e); });
+    });
+    if (errs.length) throw new Error('向量頁面不合格：' + errs.slice(0, 6).join('；'));
+    return pages;
+  }
+
+  function vecPptxBytes(spec, opts) {
+    var Pptx = opts && opts.libs && opts.libs.PptxGenJS;
+    if (typeof Pptx !== 'function') return Promise.reject(new Error('pptx 需要 PptxGenJS（opts.libs.PptxGenJS）'));
+    var pages = vecCheck(spec), fonts = fontsOf(opts), V = FaDocVector;
+    var pres = new Pptx();
+    pres.defineLayout({ name: 'A4P', width: V.A4.w / PT, height: V.A4.h / PT });
+    pres.layout = 'A4P';
+    pres.lang = langOf(opts);
+    var sh = pres.shapes || {}, inch = function (v) { return v / PT; };
+    pages.forEach(function (page) {
+      var s = pres.addSlide();
+      V.layoutPage(page, V.A4).forEach(function (o) {
+        if (o.k === 'text') {
+          s.addText(o.text, { x: inch(o.x), y: inch(o.y), w: inch(o.w), h: inch(o.h), fontFace: o.cjk ? fonts.eastAsia : fonts.latin, fontSize: o.size, bold: o.bold, color: o.color, align: o.align, valign: 'top', margin: 0 });
+        } else if (o.k === 'rect') {
+          s.addShape(o.r > 0 ? sh.ROUNDED_RECTANGLE : sh.RECTANGLE, { x: inch(o.x), y: inch(o.y), w: inch(o.w), h: inch(o.h), rectRadius: o.r > 0 ? inch(o.r) : undefined,
+            fill: o.fill ? { color: o.fill } : { type: 'none' }, line: o.stroke ? { color: o.stroke, width: o.lw } : { type: 'none' } });
+        } else if (o.k === 'ellipse') {
+          s.addShape(sh.OVAL, { x: inch(o.cx - o.rx), y: inch(o.cy - o.ry), w: inch(2 * o.rx), h: inch(2 * o.ry),
+            fill: o.fill ? { color: o.fill } : { type: 'none' }, line: o.stroke ? { color: o.stroke, width: o.lw } : { type: 'none' } });
+        } else if (o.k === 'image') {
+          s.addImage({ data: o.dataUrl, x: inch(o.x), y: inch(o.y), w: inch(o.w), h: inch(o.h) });
+        } else if (o.k === 'line' || o.k === 'arrow') {
+          var x = Math.min(o.x1, o.x2), y = Math.min(o.y1, o.y2);
+          s.addShape(sh.LINE, { x: inch(x), y: inch(y), w: inch(Math.abs(o.x2 - o.x1)), h: inch(Math.abs(o.y2 - o.y1)), flipH: o.x2 < o.x1, flipV: o.y2 < o.y1,
+            line: { color: o.k === 'arrow' ? o.color : o.stroke, width: o.lw, endArrowType: o.k === 'arrow' ? 'triangle' : undefined } });
+        }
+      });
+    });
+    return Promise.resolve(pres.write({ outputType: 'uint8array' })).then(function (out) { return out instanceof Uint8Array ? out : new Uint8Array(out); });
+  }
+
+  function vecPdfBytes(spec, opts) {
+    var pdfmake = opts && opts.libs && opts.libs.pdfmake;
+    if (!pdfmake || typeof pdfmake.createPdf !== 'function') return Promise.reject(new Error('pdf 需要 pdfmake（opts.libs.pdfmake）'));
+    var pages = vecCheck(spec), fonts = fontsOf(opts), V = FaDocVector, content = [];
+    pages.forEach(function (page, i) {
+      V.layoutPage(page, V.A4).forEach(function (o) {
+        if (o.k === 'text') {
+          content.push({ text: o.text, absolutePosition: { x: o.x, y: o.y }, width: o.w, fontSize: o.size, bold: o.bold, color: '#' + o.color, alignment: o.align, font: o.cjk ? fonts.eastAsia : fonts.latin });
+        } else if (o.k === 'rect') {
+          var rc = { type: 'rect', x: 0, y: 0, w: o.w, h: o.h, r: o.r, lineWidth: o.lw };
+          if (o.fill) rc.color = '#' + o.fill; if (o.stroke) rc.lineColor = '#' + o.stroke; else rc.lineColor = o.fill ? '#' + o.fill : '#000000';
+          content.push({ canvas: [rc], absolutePosition: { x: o.x, y: o.y } });
+        } else if (o.k === 'ellipse') {
+          var ec = { type: 'ellipse', x: o.cx, y: o.cy, r1: o.rx, r2: o.ry, lineWidth: o.lw };
+          if (o.fill) ec.color = '#' + o.fill; if (o.stroke) ec.lineColor = '#' + o.stroke; else ec.lineColor = o.fill ? '#' + o.fill : '#000000';
+          content.push({ canvas: [ec], absolutePosition: { x: 0, y: 0 } });
+        } else if (o.k === 'line') {
+          content.push({ canvas: [{ type: 'line', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, lineWidth: o.lw, lineColor: '#' + o.stroke }], absolutePosition: { x: 0, y: 0 } });
+        } else if (o.k === 'image') {
+          content.push({ image: o.dataUrl, absolutePosition: { x: o.x, y: o.y }, width: o.w, height: o.h });
+        } else if (o.k === 'arrow') {
+          var dx = o.x2 - o.x1, dy = o.y2 - o.y1, L = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / L, uy = dy / L;
+          var hl = 9, hw = 6, bx = o.x2 - ux * hl, by = o.y2 - uy * hl, px = -uy * hw / 2, py = ux * hw / 2;
+          content.push({ canvas: [
+            { type: 'line', x1: o.x1, y1: o.y1, x2: bx, y2: by, lineWidth: o.lw, lineColor: '#' + o.color },
+            { type: 'polyline', points: [{ x: o.x2, y: o.y2 }, { x: bx + px, y: by + py }, { x: bx - px, y: by - py }], closePath: true, color: '#' + o.color, lineWidth: 0 }
+          ], absolutePosition: { x: 0, y: 0 } });
+        }
+      });
+      if (i < pages.length - 1) content.push({ text: '', pageBreak: 'after' });
+    });
+    var def = { pageSize: { width: V.A4.w, height: V.A4.h }, pageMargins: [0, 0, 0, 0], content: content, defaultStyle: { font: fonts.latin }, language: langOf(opts) };
+    return new Promise(function (resolve, reject) {
+      try { pdfmake.createPdf(def).getBuffer(function (buf) { resolve(new Uint8Array(buf)); }); }
+      catch (e) { reject(e); }
+    });
+  }
+
+  // docx：Word 裡沒有可靠的向量繪圖路徑，所以每頁由呼叫端的 opts.rasterPage(page, index) 轉成 PNG（或 JPEG）位元組，
+  // 再走既有的 {t:'img'} 區塊。沒有提供 rasterPage 就明說，不假裝完成。
+  function vecDocxBytes(spec, opts) {
+    if (typeof (opts && opts.rasterPage) !== 'function') return Promise.reject(new Error('docx 的向量頁需要 opts.rasterPage（每頁轉成 PNG 的函式）'));
+    var pages = vecCheck(spec);
+    return Promise.all(pages.map(function (p, i) { return Promise.resolve(opts.rasterPage(p, i)); })).then(function (imgs) {
+      var blocks = [];
+      imgs.forEach(function (bytes, i) {
+        if (!bytes || !bytes.length) throw new Error('第 ' + (i + 1) + ' 頁轉圖失敗（rasterPage 回傳空內容）');
+        if (i > 0) blocks.push({ t: 'pb' });
+        blocks.push({ t: 'img', data: bytes });
+      });
+      return docxBytes({ title: String(spec.title || 'document'), meta: {}, blocks: blocks }, opts);
+    });
+  }
+
   function render(kind, input, opts) {
     try {
+      if (input && input.vector === true) {
+        if (kind === 'pptx') return vecPptxBytes(input, opts || {});
+        if (kind === 'pdf') return vecPdfBytes(input, opts || {});
+        if (kind === 'docx') return vecDocxBytes(input, opts || {});
+        return Promise.reject(new Error('未知的輸出格式：' + kind + '（可用：docx、pdf、pptx）'));
+      }
       if (kind === 'docx') return Promise.resolve(docxBytes(input, opts || {}));
       if (kind === 'pdf') return pdfBytes(input, opts || {});
       if (kind === 'pptx') return pptxBytes(input, opts || {});
