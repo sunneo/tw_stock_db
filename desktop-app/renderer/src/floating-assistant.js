@@ -119790,8 +119790,15 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   // 相鄰兩問點標籤不同，就二分找換頁格（每次多問一格，約 log2(間距) 次）；看不清（null）就停止細分。沒問的格標 null（分段時略過）。
   async function labelFrames(frames, deps, o) {
     var n = frames.length, G = Math.max(1, Number(o.labelGrid) || 4), known = {}, calls = 0;
+    var labelErrs = [];
     var ask = async function (q) {
-      if (!(q in known)) { known[q] = await deps.pageLabel(frames[q].jpeg, frames[q].t, q); calls++; }
+      if (!(q in known)) {
+        // 單格失敗不中斷整支影片：記成看不清（null），原因寫進結果
+        try { known[q] = await deps.pageLabel(frames[q].jpeg, frames[q].t, q); }
+        catch (e) { known[q] = null; labelErrs.push(msgOf(e)); }
+        calls++;
+        if (typeof o.onProgress === 'function') o.onProgress({ kind: 'labels', done: calls, total: n, phase: '標頁' });
+      }
       return known[q];
     };
     var pts = {};
@@ -119812,7 +119819,7 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
         if (lm === known[a]) a = m; else b = m;
       }
     }
-    if (typeof o.onAsks === 'function') o.onAsks(calls, n);
+    if (typeof o.onAsks === 'function') o.onAsks(calls, n, labelErrs.slice(0, 3));
     var out = [];
     for (var q2 = 0; q2 < n; q2++) out.push({ idx: q2, label: known[q2] == null ? null : known[q2] });
     return out;
@@ -176108,7 +176115,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 沒有線上看圖模型時不擋：看圖入口會改試離線看圖模型；離線模型沒下載或不能用，每頁的失敗原因會寫在結果裡（不貼截圖）
         const rows = typeof this._orderedVisionCandidateRows === 'function' ? this._orderedVisionCandidateRows() : [];
         // 標籤路線：預設有線上看圖模型就用（每格問模型「這格是哪一頁」，只在換頁處二分細問，不逐格問）；沒有線上模型或指定 --pixels 就走像素路線
-        const useLabelRoute = !opts.pixels && (!!opts.labels || rows.length > 0);
+        // 只有「確定看得到圖」（abilityTags.vision === true）的線上 row 才算；未測過的內建 row 不算（實測：沒有金鑰也被當成看圖模型，標籤路線卡住）
+        const verifiedVision = rows.some((r) => r.abilityTags && r.abilityTags.vision === true);
+        const useLabelRoute = !opts.pixels && (!!opts.labels || verifiedVision);
         const noOnlineNote = rows.length ? '' : '（目前沒有線上看圖模型，會改試離線看圖模型；離線模型要先在 Configure →「離線模型管理」下載。都讀不到時，每頁附去手後的頁面影像（不改字），分頁只依像素推斷，附錄會寫明。）';
         const routeNote = useLabelRoute ? '分頁：標籤路線' : '分頁：像素路線（未經看圖確認）';
         let workRoot = 'opfs-work';
@@ -176146,6 +176155,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             if (!nt) return;
             const key = String(ev.name || '');
             if (ev.kind === 'frames') nt.update(vmId, { message: '第 ' + ev.video + '/' + ev.videos + ' 支：擷取影格 ' + ev.done + '/' + ev.total });
+            else if (ev.kind === 'labels') nt.update(vmId, { message: '第 ' + ev.video + '/' + ev.videos + ' 支：標頁（看圖問 ' + ev.done + ' 次）' });
             else if (ev.kind === 'page') { nt.update(vmId, { progress: { current: ev.video - 1, total: ev.videos }, message: '第 ' + ev.video + '/' + ev.videos + ' 支：讀第 ' + ev.done + '/' + ev.total + ' 頁' }); nt.setItem(vmId, key, { status: 'running', detail: '讀第 ' + ev.done + '/' + ev.total + ' 頁' }); }
             else if (ev.kind === 'video-failed') nt.setItem(vmId, key, { status: 'failed', detail: String(ev.error || '') });
         };
