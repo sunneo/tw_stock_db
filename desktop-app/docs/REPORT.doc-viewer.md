@@ -126,3 +126,52 @@
 
 - `renderer/src/media/video_material_pdf.js` 只支援 Latin-1（`checkText` 遇到 > 255 的字元就丟錯，「中文需內嵌字型，尚未實作」）。但 e2e 的 pdf 是另一條路徑（pdfmake／docgen_office，嵌入 Noto Sans TC），所以中文教材在這個 pdf 寫入器下會失敗。需要確認 `/media-video-material` 的 pdf 輸出走的是哪一條。
 - 產生器的 pdf 排拉丁字用嵌入字型的實際寬度，而 pptx／docx 交給 Office 排。同一段拉丁字置中時，pdf 與 pptx 的 x 會差幾 pt。若要三者完全一致，pptx／docx 要改成固定座標（不靠 Office 的置中）或 pdf 要改用同一套估計寬度。
+
+## 13. 用目前產生器重新產生的 cvc 樣本（2026-12-14，領導要求）
+
+來源：`E:/Temp/video-material/pdfcheck/spec.json`（cvc 的向量版面規格，8 頁，只含內容頁，沒有附錄頁）。
+- pptx、pdf：`FaDocOffice.render` 在瀏覽器（pdfmake 0.2.9＋NotoSansTC、PptxGenJS 3.12.0，與 app 的 video-material render 相同參數）產生，輸出在 `E:/Temp/claude/s/111063567127/scratchpad/regen/cvc-new.{pptx,pdf}`。與 Dec 13 的 pdfcheck 檔案大小相同（內容有差，應是時間戳）。
+- docx：`scripts/docgen-tests/docx_layout_dump.js` 產生，輸出在 `regen/docx/out.docx`。
+- 因為 spec 只含 8 頁，這組與 node-e2e 的 11 頁（含附錄）不一樣。附錄頁要重跑完整的影片教材流程才有，這次沒有重跑。
+
+比對結果（132 行）：
+| 比對 | 結果 |
+| --- | --- |
+| 頁數、每頁行數（pptx、docx、pdf） | 全部相同（8 頁，132 行） |
+| pptx 與 docx 的文字內容 | 全部相同 |
+| pdf 基線與 pptx 檢視器基線 | 全部相同（0.00pt） |
+| pdf 字級 | 全部相同 |
+| 含中文的行，pdf 與檢視器的 x | 全部相同 |
+| 拉丁字的 x，pdf 與檢視器 | 76 行超過 0.5pt（已知，見第 11 節第 1 點） |
+| **docx 與 pptx 的垂直位置** | **132 行全部不同，基線差恆為 −0.32 倍字級** |
+
+docx 垂直位置的差（第 13 節的主要發現）：
+- 新產生器的文字框是 2.2 倍字級高、`anchor=ctr`、中心上移 0.37 倍字級（`docgen_office.js:434–437`）。
+- 檔內註解寫明「0.37 是實測擬合值，不是字型規格；換字型要重測（pdf_position_check.py）」。這個擬合是對 LibreOffice 的排版結果做的，不是 Word 或 PowerPoint 的規格。
+- 檢視器照 OOXML 的 ctr 規則排：行框 = 字級 × 1.2，置中於文字框，基線 = 行框頂端 + 0.8 倍字級。結果 docx 的基線比 pdf 與 pptx 高 0.32 倍字級（22pt 字差 7.0pt，90pt 字差 28.8pt）。
+- 這個差是常數比例，所以是產生器的擬合值與檢視器的行框模型合起來的結果。檢視器的行框模型不是 JhengHei 的實際字型度量，即使換成 1.33 倍的行框，也只能補回約 1.4pt（22pt 字）與 5.9pt（90pt 字），補不完。要解決要由產生器改方案，例如改用頂端對齊（anchor=t）、或重新擬合。
+- 同一個現象也出現在 `node-e2e/final-node/cvc.docx`（同樣的 ctr 版面，185 行全部不同），所以不是這次新產生才有的。
+
+e2e 樣本逐一看過（`E:/Temp/video-material/e2e/` 與 `node-e2e/` 底下所有有 pptx／docx／pdf 的資料夾）：
+- `node-e2e/cvc`、`node-e2e/dbg-docx/cvc`：11 頁，docx 與 pptx 的文字與座標 185 行全部一致（0 差異）。這兩組的 docx 版面是舊版（ctr 擬合之前）。
+- `e2e/cvc6/CVC`：6 頁，99 行全部一致。
+- `node-e2e/multi/cvc0`：pptx 124 頁、pdf 125 頁，docx 與 pptx 436 行一致；pdf 頁數差 1 頁，未追查。
+- `e2e/cvc_labels/CVC`、`cvc_labels_run3/CVC`：9 頁。舊版的流程式 docx，每頁只有一張內嵌圖（沒有文字框），所以 docx 的文字項目比 pptx 少。這是檔案內容本身，不是檢視器的錯；檢視器有把圖畫出來（每頁 1 張）。
+- `node-e2e/final-node/cvc`：ctr 擬合版，見上。
+- `e2e/check*`、`check4/*`、`cvc6-render/*`：單頁或中途的除錯檔，只做了能不能開啟的檢查（pdf 單頁檔可以開；`check4/dx` 的部分 docx 檔沒有 pptx 可比）。
+
+## 14. Latin-1 PDF 寫入器（`video_material_pdf.js`）的呼叫點
+
+- `buildPdf`、`drawPage`、`layoutIssues`：只在模組本身與測試檔（`video_material_core.test.js`）裡出現，**線上流程沒有呼叫者**。
+- `measure`（Helvetica 字寬）：只被 `layoutIssues`（版面檢查）用，所以也沒有線上呼叫。
+- 影片教材的 pdf 輸出實際走 `FaDocOffice.render('pdf', …)`（pdfmake＋NotoSansTC，`floating-assistant.js` 的 video-material 依賴注入 `render.pdf`，約 177905 行）。所以中文教材的 pdf 不會丟「只支援 Latin-1」的錯。
+- 結論：Latin-1 限制不影響線上功能。沒有人用，只留著當測試用的參考實作；本次不刪，要刪的話由領導決定。
+
+## 15. 網頁版內建瀏覽器實測（領導要求第 3 點）：未完成，阻礙如下
+
+- 網頁版 `web/index.html` 載入後，頁面先跑「初始化資料庫」，要抓 manifest，本機沒有這個伺服器（404），整頁被模態框擋住。
+- AI 分頁預設關閉（設定裡「啟用AI助理分頁」未勾，且在隱藏的設定面板裡）。只能用腳本把勾選打開，這不是使用者的操作路徑。
+- `/view-docx`、`/view-pptx` 要跳出系統選檔視窗，內建瀏覽器無法替我選檔案。
+- 卡片的「🔍 檢視」按鈕要有一則助理訊息帶 `_downloadFile`，需要模型產生；附件 chip 要透過附件上傳，同樣要選檔。
+- 已做到：頁面與助理類別、`window.FaDocView` 都有載入（JavaScript 檢查）。未做到：實際按下任何一個按鈕或斜線指令。
+- 建議：在桌面版或真的網頁版上手動按一次，或給我一個能選檔的測試入口。
