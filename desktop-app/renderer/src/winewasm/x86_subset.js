@@ -1133,6 +1133,7 @@
     // 直譯執行一條指令，回傳下一個 eip。
     step(eip) {
       const S = this.S;
+      if (eip >>> 0 < 4096) this.segvFault(eip >>> 0, NEED_X, 0);   // 空指標頁：取指即 SIGSEGV（與原生一致；原先只在 pageProt 模式檢查，eip=0 會直線跑進零區）
       if (this.pageProt) { const p = this.prot[eip >>> 12] | 0; if (!(p & NEED_X)) this.segvFault(eip >>> 0, NEED_X, p); }   // 執行權限（未映射頁的 p＝0）
       const ins = this.decodeAt(eip);
       this.stats.interp++;

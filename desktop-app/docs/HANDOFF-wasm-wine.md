@@ -386,7 +386,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 **下一步（依序）**
 1. 查 0x27fd44 這塊物件是誰配置的（對 `RtlAllocateHeap`／`HeapAlloc` 的呼叫、回傳值 0x27fd44 的那次呼叫者；用 `DBG_TRACE=ntdll.dll!RtlAllocateHeap:...` 或 `DBG_WATCH` 從配置時就開始看）。若是堆重用：比對 HeapFree 與二次配置的時序。
-2. 修 eip < 4096 的 SEGV（忠實度），重跑回歸，然後才算這條路徑的錯誤「在原生也會崩」。
+2. （已做）eip < 4096 取指即 SIGSEGV（x86_subset.js `step`，SEGV_MAPERR，與原生一致）。全套回歸已重跑通過（m0 plain／--native、M1_INIT plain／--native、x86_subset 76、linux_abi_m4 18、abi_layout 62/62、hello exit 7）。字型路徑現在於 eip 0 SIGSEGV，返回位址 gdi32+0x466da，與原生一致的故障點。
 3. 再回頭看 gdi32 的函式表是否應在字型路徑中由 FreeType 對應的 win32u 回呼填入。
 
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
