@@ -144,6 +144,8 @@
         const kind = { 0xa4: 'movs', 0xa5: 'movs', 0xa6: 'cmps', 0xa7: 'cmps', 0xaa: 'stos', 0xab: 'stos', 0xac: 'lods', 0xad: 'lods', 0xae: 'scas', 0xaf: 'scas' }[b];
         return { op: 'str', kind, size, rep };
       }
+      if (b === 0x60) return { op: 'gx', k: 'pushad' };   // PUSHAD：eax ecx edx ebx 原 esp ebp esi edi（Intel SDM）
+      if (b === 0x61) return { op: 'gx', k: 'popad' };    // POPAD：edi esi ebp（略過 esp）ebx edx ecx eax
       if (b === 0x9c) return { op: 'gx', k: 'pushf' };
       if (b === 0x9d) return { op: 'gx', k: 'popf' };
       if (b === 0xc9) return { op: 'gx', k: 'leave' };
@@ -909,6 +911,19 @@
           S[4] = (S[4] - ins.sz) | 0;
           return next;
         }
+        case 'pushad': {   // 推入的 esp 是指令執行前的值（Intel SDM）
+          const esp0 = S[4] | 0;
+          this.push32(S[0]); this.push32(S[1]); this.push32(S[2]); this.push32(S[3]);
+          this.push32(esp0); this.push32(S[5]); this.push32(S[6]); this.push32(S[7]);
+          return next;
+        }
+        case 'popad': {   // esp 的那一格被讀取但不寫回（Intel SDM）；最後 esp 是 +32
+          let sp = S[4] >>> 0;
+          const rd = () => { const v = this.dv.getInt32(this.checkSpan(sp, 4), true); sp = (sp + 4) >>> 0; return v; };
+          S[7] = rd(); S[6] = rd(); S[5] = rd(); rd(); S[3] = rd(); S[2] = rd(); S[1] = rd(); S[0] = rd();
+          S[4] = sp | 0;
+          return next;
+        }
         case 'pushf': {
           const v = (S[10] & 1) | ((S[18] & 1) << 2) | ((S[8] & 1) << 6) | ((S[9] & 1) << 7) | ((S[11] & 1) << 11) | 0x202;
           this.push32(v);
@@ -1118,6 +1133,7 @@
     // 直譯執行一條指令，回傳下一個 eip。
     step(eip) {
       const S = this.S;
+      if (eip >>> 0 < 4096) this.segvFault(eip >>> 0, NEED_X, 0);   // 空指標頁：取指即 SIGSEGV（與原生一致；原先只在 pageProt 模式檢查，eip=0 會直線跑進零區）
       if (this.pageProt) { const p = this.prot[eip >>> 12] | 0; if (!(p & NEED_X)) this.segvFault(eip >>> 0, NEED_X, p); }   // 執行權限（未映射頁的 p＝0）
       const ins = this.decodeAt(eip);
       this.stats.interp++;

@@ -296,6 +296,123 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 啟動前綴登錄檔會被伺服端 `periodic_save` 改寫；已用 registry.c 補丁關掉。若 align 在 `open_key` 分歧，先檢查 `$TMPDIR/wineprefix/*.reg` 是否被改（還原來源：`~/wine-work/tmp/wine-assets/wine/prefix/`）。
 - 發版前 `git restore` 衍生檔（floating-assistant.js、.min.js、update-manifest.json、video-report-py.js、web-lazy）並刪 `web-lazy/chunks/winecon.js`。
 
+### 2.11 2026-12-13 worker：視窗矩形垃圾值的根因（字型後端缺席），未修
+
+**本輪環境**：Windows＋WSL（Ubuntu-22.04），`node` 在 Windows 端。`$TEMP\unix_min.wasm`、`wsrv.wasm` 是舊的（缺 `wasm_set_dll_dir`、沒有 win32u）：必須重建，順序 `node unix_probe.js` → `FFS=1 SRC_SUB=win32u node unix_probe.js` → `WSRV=1 node unix_probe.js` → `node unix_link.js`。**wasmdrv.c 不在上述清單內**：要另外 `FFS=1 SRC_SUB=win32u node unix_probe.js wasmdrv.c` 再 `unix_link.js`，否則 unix_min 缺 `wasmdrv_init`（g0 報「unix 未實作的匯入」）。
+
+**現況（有證據）**
+- 重建後 m0 plain／`--native`、`M1_INIT=1 --native`、x86_subset、linux_abi_m4、abi_layout（62/62）皆通過；hello.exe（M1_INIT）輸出 `hello from wine32`、exit 7。
+- g0.exe 跑完（exit 7），flush 畫面是 1024x768 的 surface，標題列貫穿整個螢幕（視窗寬度錯）。
+- 探針 `tools/probe_window_size.c`（主控台程式，建立 200x120 視窗後印矩形）：`CreateWindowA` 得到有效 hwnd，但 `GetWindowRect` 回 `0,0,518532,517603`、`GetClientRect` 回 `0,0,518524,517569`。
+- 線上追蹤（`WINDBG=1`，unix_host.js 的新除錯開關，只印 window／monitor／display／desktop 類請求）：`create_window`／`set_window_pos` 的請求 **本身**已帶 `518532`、`517603`，所以錯在客戶端（win32u）算出矩形之前，不在伺服端回覆。`NtUserCreateWindowEx` 收到的參數（cx=0xc8、cy=0x78、style=0xcf0000）正確。
+- 已排除：DPI（`GetDeviceCaps(LOGPIXELS)`＝96）、框線（客戶區與視窗的差是 8、34，與一般 4px 框＋標題列相符）。
+- **根因（原始碼對照）**：`win32u/window.c` 的 `NtUserCreateWindowEx` 會呼叫 `WM_GETMINMAXINFO`，由 `DefWindowProc` 的 min／max track 尺寸夾住 `cx`、`cy`（`cx = max(min(cx, ptMaxTrackSize.x), ptMinTrackSize.x)`）。`ptMinTrackSize` 來自 `GetSystemMetrics(SM_CXMINTRACK／SM_CYMINTRACK)`，`SM_CYCAPTION` 來自 `iCaptionHeight = max(…, 2 + tm.tmHeight)`（`sysparams.c:4916`）。探針量到 `SM_CXMINTRACK=519172`、`SM_CYMINTRACK=518243`、`SM_CYCAPTION=519899`（應為約 112／27／19～26），與 `tm` 垃圾值吻合。
+- **【更正】上一段「tm 是垃圾→字型後端缺席」是推論，除錯器不支持它**：`NtGdiGetTextMetricsW` 在初始化期間從未被呼叫（`DBG_TRACE=win32u.dll!NtGdiGetTextMetricsW:3` 只攔到探針自己那一次，回傳 0），所以「sysparams 讀未初始化 tm」這條路徑沒有被走到。字型後端的事實（`build32/include/config.h` 的 `HAVE_FREETYPE` 未定義；原生 `win32u.so` 含 freetype.c 並 dlopen libfreetype）仍然成立，但**不是已證實的根因**。
+- **除錯器實測（使用者原話：回傳疑問一律走除錯器）**：
+  - `NtUserCallOneParam(arg, 0xe)` 是 `GetSystemMetrics`（sysparams.c:7038 → `get_system_metrics(arg)`）。量到：SM 0（SM_CXSCREEN）=0x400 正確；SM 0x20（SM_CXSIZEFRAME）=4 正確；SM 4（SM_CYCAPTION）=0x7eedb（519899）垃圾；SM 0x22／0x23（MINTRACK）=0x7ec04／0x7e863 垃圾。
+  - `SM_CYCAPTION` 的程式碼是 `NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS)` 後回 `iCaptionHeight + 1`。但 `NtUserSystemParametersInfo`、`…ForDpi`、`NtUserScaleSystemMetricForDPIWithoutCache`、`NtUserGetSysColor` 在整個執行中**都沒有被攔到**（符號解析正常：SPI=0x7a86ea4c），`WindowMetrics` 相關登錄值也沒被讀（`tools/dbg_regval.js`：只有 LocaleName 等少數幾筆）。所以 caption 的來源**尚未查明**。
+  - 掃描 win32u 映像與 0x00100000–0x01FD0000 找不到 519899 或 519898，不是存在記憶體中的快取，可能是暫存器運算的結果。
+  - **目前確定的只有**：SM_CYCAPTION／MINTRACK 的回傳值是垃圾，來源在 win32u 的 get_system_metrics 內部，不經 SPI 也不經登錄值讀取。下一步見 §8 第 0 項之後的除錯器待辦。
+- **所以不是 struct 版面或 64 位欄位問題**：TEXTMETRIC、NONCLIENTMETRICS、MINMAXINFO、WINDOWPOS 全是 32 位欄位（未以 abi_layout_test 量測，這點是依定義判斷）。
+- 原生對照的限制：WSL 原生是 `--without-x`，`CreateWindowA` 回 hwnd 0、err 1400，無法直接比視窗矩形；Xvfb 也沒有幫助（win32u.so 沒有 X11 驅動，不是裝 Xvfb 就能建視窗）。本輪未裝任何東西、未用 sudo。
+
+**下一步（具體）**
+1. 接字型後端（§8 第 2 項）：把 FreeType 編成 wasm（與 Wine 的 `freetype.c` 一起），`config.h` 開 `HAVE_FREETYPE` 並重建 win32u；FreeType 的 dlopen 改成靜態連結。字型檔（Liberation／DejaVu，附授權）進資產。
+2. 字型接上後重跑 `tools/probe_window_size.c`：期望客戶區 200x120、`SM_CYCAPTION` 約 19～26、`SM_CXMINTRACK` 約 112。達到期望才算修好 §2.10 第 1 項，並補一個 align／probe 回歸測試。
+3. 在這之前不改 sysparams 或 win32u 的邏輯（那是原生一致的程式碼，改它只會掩蓋問題）。
+
+**WINDBG 開關**：`WINDBG=1` 印 window／monitor／display／desktop 請求的 header 與 reply（十六進位）。與 `UNIX_TRACE` 獨立。
+
+### 2.12 2026-12-13 worker：字型資產與 FreeType（進行中，交接）
+
+**已完成（未 commit 的部分見下）**
+- 字型來源（不進 git，`ai-temp\wine-fonts-src`）：Liberation Fonts 2.1.5（SIL OFL 1.1；來自 Debian `fonts-liberation2`，**不要用 `fonts-liberation` 1.07**，那是 Liberation 授權）、DejaVu Sans 2.37＋Bold（Bitstream Vera 衍生）、`NotoSansCJKtc-Regular.otf`（Noto Sans CJK TC 子集：Latin＋標點＋Big5 第一級 6008 字元，fonttools pyftsubset，2,986,948 bytes，SIL OFL 1.1）、三份授權全文。
+- `tools/build_wine_assets.js`：`wine/fonts/*` 與 `wine/fonts/licenses/*` 進 manifest，LICENSES.md 有清單（`WINE_FONTS_SRC` 可覆寫來源目錄，缺檔即失敗）。
+- FreeType 2.13.3 原始碼：`ai-temp\wine-src\freetype-dl\freetype-2.13.3.tar.xz`（sha256 `0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289`，2,617,564 bytes，使用者同意下載），解壓到新空目錄 `ai-temp\wine-src\freetype-src\freetype-2.13.3`。授權 FTL。
+
+**阻礙與事實（已查證）**
+- `win32u/freetype.c` 用 `dlopen`＋`LOAD_FUNCPTR`（`MAKE_FUNCPTR(FT_New_Face)` 等，約 1830 行起）。wasm 沒有 dlopen，必須改成靜態指標指派（同 virtual.c 補丁的做法：`pFT_X = FT_X`），並且 `build32/include/config.h` 的 `HAVE_FREETYPE` 要定義（目前是 `/* #undef HAVE_FREETYPE */`，所以 `w32u_freetype.o` 是空的）。
+- Wine 用 `FT_New_Face(路徑)` 讀系統字型檔（約 1015 行），也有 `FT_New_Memory_Face`（約 1020、2430 行）。路徑版需要 FreeType 的 stdio 系統層（`builds/ansi`），wasm 的 libc 墊片目前沒有 fopen；記憶體版可用但 Wine 的字型來源要改。決定：先用記憶體版，或由宿主把字型檔讀進記憶體後以 `FT_New_Memory_Face` 供給。
+- FreeType 原始碼要用 `include/freetype/config/ftconfig.h`（通用設定，不需要 autoconf）、自訂 `ftmodule.h`（只列 base、sfnt、truetype、cff、psnames、psaux、pshinter、smooth、raster、autofit 之類的最小集合），以 yowasp-clang（`--target=wasm32`，`-DFT2_BUILD_LIBRARY`）編成物件，再與 unix_min 一起連結。編譯腳本尚未寫（建議 `tools/build_freetype.js`，比照 unix_probe.js 的 runClang 與虛擬檔案表）。
+- **已知風險（未修）**：`$TEMP\wineprefix` 的前綴副本在試跑 `make_boot_volatile.js` 時被 wineserver 改寫（system.reg 1750829 → 1750825 bytes），m0／hello 的覆蓋層來源可能已不乾淨，regression 會分歧（HANDOFF §2.7 的陷阱）。還原來源須由領導提供乾淨的 system.reg／user.reg／userdef.reg（WSL `~/.m0prefix` 也可能被 `wineserver -k` 存檔，要先量大小）。**在還原前，不要把 boot_volatile 產物當成有效資產。**
+- **已還原（領導 2026-12-13 處理）**：`%TEMP%\wineprefix` 的基準＝WSL `/home/user/.m0prefix` 的 `system.reg`（1750829 bytes）、`user.reg`（22710）、`userdef.reg`（4026）。髒版備份在 `%TEMP%\wineprefix.dirty-20261213`（只留參考，不要用）。還原指令（Windows PowerShell，來源為 WSL 路徑經 `\\wsl.localhost`）：`Copy-Item "\\wsl.localhost\Ubuntu-22.04\home\user\.m0prefix\{system,user,userdef}.reg" "$env:TEMP\wineprefix\"`；還原後 `m0_run --native` 與 `M1_INIT=1 --native` 皆 native compare ok，且跑完 .reg 大小不變。
+- **規矩（領導 2026-12-13）**：`make_boot_volatile.js` 之類會啟動 wineserver、可能寫回 .reg 的工具，**一律先把前綴複製到拋棄式目錄再跑**（例如 `$env:TEMP\bv-<時間>`），不准指向 `%TEMP%\wineprefix` 這個覆蓋層來源。跑完後量一次 .reg 大小，與基準不同就丟掉那份副本。
+- 字型資產建置目前缺 `boot_volatile_machine.reg`／`boot_volatile_user.reg`（`$TEMP\wineprefix` 沒有，`make_boot_volatile.js` 產生失敗），所以 `build_wine_assets.js` 還跑不完。
+
+**下一步（具體，依序）**
+1. 量 `~/.m0prefix` 與 `$TEMP\wineprefix` 的 system.reg 大小與 sha；取得乾淨基準後重建 `$TEMP\wineprefix`，確認 m0 plain／--native、M1_INIT --native、hello 通過。
+2. 寫 `tools/build_freetype.js`（編譯 FreeType 2.13.3 的最小模組）；config.h 補丁（HAVE_FREETYPE 1）；freetype.c 的靜態指標補丁（PATCHES 表，附 why）。
+3. 字型記憶體供給：宿主讀 `wine/fonts/*` 放入覆蓋層（例如 `/usr/share/fonts/…`），登錄 FontSubstitutes／Fonts（Arial→Liberation Sans，Times New Roman→Liberation Serif，Courier New→Liberation Mono，MS Sans Serif／Tahoma／System→DejaVu Sans 或 Liberation Sans）。
+4. 驗證：`tools/dbg_sysmetrics.js`、`DBG_TRACE=win32u.dll!NtGdiGetTextMetricsW:3` 應看到回傳非 0；`probe_window_size.c` 期望客戶區 200x120。第一個分歧與回傳值都用除錯器量，不靠猜。
+
+### 2.13 2026-12-13 worker：FreeType 編入、視窗矩形修好（預設關閉字型）；字型路徑仍崩潰
+
+**已固化（預設路徑，未設 `WINE_FONTS`）**
+- FreeType 2.13.3：`freetype/stage.js`、`freetype/ftsystem_wasm.c`、`freetype/ftmodule.h`、`tools/build_freetype.js`（24 單元，0 錯誤）；`unix_probe.js` 的 `FT_PATCHES`（config.h HAVE_FREETYPE、freetype.c 靜態指標、dlclose 移除、ReadFontDir 改 `#if 1`）；`unix_min.wasm` 不再有 FT_ 未解析符號。
+- 視窗矩形：`probe_window_size` 實測 `getwindowrect 0,0,200,120`、`getclientrect 0,0,192,86`（前一輪是 518532×517603 垃圾值）。
+- 共用 LIBC 補 `strncpy`、`memchr`、`htons`、`strtol`、`lseek`、`lseek64`；`x86_subset.js` 補 `pushad`(0x60)／`popad`(0x61)。
+- `textmetrics ok 0 height 2620960`：文字度量在預設路徑仍是垃圾值（沒有字型後端的字型資料），此項未解。
+
+**字型路徑（`WINE_FONTS=1`，覆蓋層掛在 `/usr/share/fonts`）**：仍崩潰。`ReadFontDir` 通過、`FT_Stream_Open` 通過，之後 `call eax` 在 `0x7bcf8`，`eax=0x27ff00`（堆疊區位址）。`eip 0xe807bd00` 不在客體 RAM。已排除「軌跡位址是頁號」假設（`DBG_BP=7bcb0000` 從未命中）。根因未查明。新事實（`DBG_BP` 實測，`run18`–`run20`）：0x7bc08 起到 0x7bcf8 的執行，記憶體內容是**資料表**（0x7bc60–0x7bcff 為 `00 00`、指標／計數字 `0x7bd60`、`0x27ff00`、`e8 03 00 00`），不是程式碼；軌跡以 2 位元組步進、全部被解成 `gx`，等於直線穿越資料區。進入點在 step 2032843（0x7bc08）之前，但 ring 的 30000 筆內看不到合理的 call／ret，`trace.op` 的標記對 call／ret 不可靠。補充（`run21`）：整段 30000 筆軌跡全是 `gx` 直線前進（0x7bbe8 起即是），沒有可見的跳躍；`00 00` 會被解成 2 位元組的 `gx`，所以資料區是「直線穿越」而非解碼錯位。0x7bc78 之後的 `a9 f6 0c 73 5e`（test eax）與 0x7bc7d `bf 07 00`（mov edi）剛好與軌跡長度吻合，表示 0x7bc78 起的位元組確實是程式碼，但前面一大段是零（未載入的頁或 .data 段）。因此最可能的情況：某條 ret／jmp 把 eip 導到一段**未載入（零填）的位址**，之後才順著零直線走。**下一步必須先找進入零區的那一次控制轉移**：軌跡環要加大（`DBG_TRACE_N` 約 200000，注意單次執行時間上限），或改用 `DBG_WATCH` 監看 `esp` 指向的返回位址槽，或直接在 `ret`／`jmp reg` 的實作點加斷點，印出目標位址與 esp。 
+下一步（原）：用除錯器追 `eax=0x27ff00` 的來源（watch 函式指標寫入、traceCall 到最後一個正確呼叫、與原生 freetype 載入路徑比對），優先查新墊片的呼叫約定與回傳寬度，以及 FreeType 物件函式指標表在 wasm 與 i386 兩側的版面。
+
+**回歸（本次提交前實測，exit 0）**
+- `m0_run.js` plain：`M0: hello from PE ntdll via the wasm unix side`，`M1 ok`。
+- `m0_run.js --native`：`native compare ok`。
+- `M1_INIT=1 m0_run.js`、`M1_INIT=1 m0_run.js --native`：`M1 ok`，`native compare ok`。
+- `x86_subset_test.js`：76 assertions passed。`linux_abi_m4_test.js`：18 checks passed。`abi_layout_test.js`：62/62。
+- `hello.exe`（WSL `/home/user/hello.exe`，sha256 `8d82bc4d…d476`，474759 bytes）：wasm 輸出 `hello from wine32\r\n`，**exit 7**；原生（`WINEPREFIX=/home/user/.m0prefix WINEARCH=win32 /home/user/wine-install/bin/wine`）輸出相同、**exit 0**。結束碼不一致，§2.1 的 7／0 疑問仍在，未處理。
+- `wsrv_hello.js` 仍沿用 §3 既有失敗。
+
+### 2.14 2026-12-13 worker：控制轉移環形緩衝（除錯器擴充）＋找到字型崩潰的第一個壞轉移
+
+**除錯器用法（guest_debug.js，環境變數在 m0_run.js）**
+- `DBG_CTL_N=200`（預設）：控制轉移環形緩衝長度，只記 `call`、`calli`（間接呼叫）、`jcc`（含 jmp）、`jmpi`（間接跳躍）、`ret`、`int`，每筆 `{step, from, to, op, esp, eax}`。故障時（fault）自動印出整個環。
+- `DBG_CTL=1`：停止條件 1：轉移目標的前 4 位元組全零（且 ≥ 4096）→ reason `ctl`，印環。
+- `DBG_CTL=2`：另加停止條件 2：目標不在已載入模組內。**預設關閉**：此路徑 PEB_LDR 只列出 probe_ws.exe（ntdll、gdi32 等不在表內），判定不可靠，已修成需明確開啟。
+- 用法範例：`DBG=1 DBG_CTL=1 M1_INIT=1 M1_EXE=<probe_ws.exe> WINE_FONTS=1 node m0_run.js`。成本低（一次執行、一次印出），取代逐指令長追蹤。
+
+**找到的第一個壞轉移（`run26`，step 1779399）**
+- `CTL #1779399 0x7b5766d7 calli → 0x0 esp=0x27c314 eax=0x27fd44`：**間接呼叫到 0**。
+- 位址 0x7b5766d7 在 **gdi32.dll**（base 0x7b530000，+0x466d7）；位元組 `8b 45 14`（mov eax,[ebp+0x14]）→ `ff 50 04`（call [eax+4]）。呼叫時 eax＝物件 0x27fd44，其 +4 欄位（0x27fd48）＝0。
+- 之後 call 0 的 eip＝0，解碼器對零位元組直線前進，最後在 0x7bc6e 的 jcc 跳到 0x7bc70（全零）才被停止條件抓到；§2.13 所謂「資料區」就是這段零。
+
+**為何物件 0x27fd44 的 +4 是 0（未查明，下一步）**
+- `DBG_WATCH=27fd44:10:obj` 看到的寫入者多為 0x7bd.. 一帶的程式（ntdll 風格的堆積寫入），內容像被**別的堆區塊覆寫**（指標與計數字交錯），不像 gdi32 自己初始化的函式表。
+- 推論（未證實）：0x27fd44 是 gdi32 持有的物件，其函式表應在字型載入時填入，但該區塊被堆管理（或更早的錯誤寫入）重用或覆寫，導致 +4 被清成 0。
+
+**重要的忠實度問題（未修，須另 commit）**
+- 客體在 **eip=0** 執行是被允許的（`decodeAt` 只檢查 `eip + 16 > cacheBase`，沒有檢查 eip < 4096）。原生 Wine 在這裡會 SIGSEGV。因此目前的行為比原生寬鬆，會把錯誤延後成「跑進零區」。應在 `decodeAt`（x86_subset.js）對 eip < 4096 丟 SIGSEGV（SEGV_MAPERR，addr=eip），與原生一致；改完需重跑回歸。
+
+**下一步（依序）**
+1. 查 0x27fd44 這塊物件是誰配置的（對 `RtlAllocateHeap`／`HeapAlloc` 的呼叫、回傳值 0x27fd44 的那次呼叫者；用 `DBG_TRACE=ntdll.dll!RtlAllocateHeap:...` 或 `DBG_WATCH` 從配置時就開始看）。若是堆重用：比對 HeapFree 與二次配置的時序。
+2. （已做）eip < 4096 取指即 SIGSEGV（x86_subset.js `step`，SEGV_MAPERR，與原生一致）。全套回歸已重跑通過（m0 plain／--native、M1_INIT plain／--native、x86_subset 76、linux_abi_m4 18、abi_layout 62/62、hello exit 7）。字型路徑現在於 eip 0 SIGSEGV，返回位址 gdi32+0x466da，與原生一致的故障點。
+3. 再回頭看 gdi32 的函式表是否應在字型路徑中由 FreeType 對應的 win32u 回呼填入。
+
+### 2.15 2026-12-13 worker：0x27fd44 物件的 +4 slot 被清成 0 的寫入者（交接）
+
+**已確認**
+- 0x27fd44 **不在堆**：`RtlAllocateHeap`（堆 handle 0x7b0000）的回傳都是 0x7b.. 一帶；0x27fd44 位於客體堆疊區（0x27c000 起的執行緒堆疊內）。物件是堆疊上的區域變數，不是堆區塊。
+- 寫入序列（`DBG_WATCH=27fd44:8:obj`）：+4 slot（0x27fd48）在 step 1719593 由 **0x7bd27fc3** 從 `02000000` 改成 `00000000`（之後呼叫 `call [eax+4]` 就得到 0）。
+- 0x7bd27fc3 所在函式（`run32`，step 1719592）：`55 89 e5 53 83 ec 18 8b 5d 08 8b 43 08 83 e8 01 89 43 08 ...`，即 ntdll 風格 `push ebp; mov ebp,esp; push ebx; sub esp,0x18; mov ebx,[ebp+8]; mov eax,[ebx+8]; dec eax; mov [ebx+8],eax; test eax,eax; jz …`。這是 **Release 式的引用計數遞減**（+8 為計數，歸零時走清理路徑），清理時把 +4 清成 0。
+- 因此初步結論（**未證實**）：不是「從未初始化」，而是物件在仍被 gdi32 使用時已被**提早釋放**（計數歸零走清理），之後 gdi32 再用 `[eax+4]` 呼叫。要查的是：**為什麼這次 Release 的計數比原生少一次 AddRef，或多一次 Release**。
+
+**下一步（依序）**
+1. 找出把 +8 計數加／減的所有位址（`DBG_WATCH=<obj>+8:4:cnt`，obj 為 0x27fd44 的 +8 即 0x27fd4c），列出每次寫入的 eip 與 step，分成 AddRef（inc）與 Release（dec）。
+2. 對照原生：同一路徑在原生 gdi32 應有幾次 AddRef；差一次的那個呼叫者就是根因。注意堆疊上的物件生命週期要看呼叫者是否已返回。
+3. 若是 emulator 語意錯（例如某條 gx 指令的回傳值／旗標處理，或 call 的回傳位址堆疊規則）：用 `DBG_CTL` 環形緩衝與 `DBG_TRACE` 比對該呼叫者的返回值。
+4. 之後才回頭檢查 gdi32 函式表是否應由 FreeType 對應的回呼填入。
+
+**已完成的相關修正**
+- `f65916923`：取指於 eip < 4096 即 SIGSEGV（與原生一致）。全套回歸已通過（見 §2.14 第 2 項）。
+
+**交接（leader 指示：context 近 50% 即寫 HANDOFF）**
+- 接手第一步：`DBG_WATCH=27fd4c:4:cnt`（+8 計數）列出每次增減的 eip、step、ret（控制轉移環 `DBG_CTL=1`，`DBG_CTL_N` 加大到 2000 以便回溯呼叫者）。
+- 另一個可能（假的「提早釋放」）：這是堆疊區域，可能是另一段程式重用同一堆疊位址。快速檢查：在每次 `call`／`ret` 前後比對 esp，看 `__wine_unix_call`、新墊片的 stdcall 參數清理是否少／多清了 esp；esp 偏移一旦錯，後續讀到的「計數」就是別人的資料。
+- 原生對照：WSL 上 `WINEDEBUG=+relay` 或 winedbg 走記憶體 DC（不需 X）的 GetTextMetrics／SelectObject，比對同一物件的計數序列。
+- 未完成：上述三項都未做；字型路徑仍在 eip 0 SIGSEGV；文字輸出仍不工作。
+- 目前 HEAD 之後的 commit：`859542685`（HANDOFF §2.15）與 `f65916923`（x86 null-fetch 修正）皆已在 desktop-app 分支。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
@@ -389,6 +506,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 「Boxedwine 只是效能／功能對照」（via leader）
 - 「獨立 repo：wine on web、python-bridge、webgl 要設計得夠獨立、接出來的變成可活動的接線」（via leader）
 - 後續用例：notepad++、Quake 共享版、Diablo 共享版、LINE；counter strike 不用。（via leader）
+- 「有什麼回傳疑問，統一走我們的debugger」（leader 轉達，2026-12-13，原話）：任何可疑的回傳值（例如 GetWindowRect 的垃圾值）一律用我們的差分除錯器查：guest_debug.js（斷點、watch 找出是哪個 eip 寫入、改暫存器／記憶體／eip）、TRACE_OUT＋tools/align.js 對原生軌跡比對，不要靠猜或加臨時 printf 推論。除錯器缺什麼能力（例如 watch 一段 RECT 結構、在 unix 側／wineserver 的回覆邊界下斷點、wasm 側函式的回傳值追蹤、登錄值修補）就先補到除錯器裡並寫進本文件用法，再用它查。
+- 「不論執行發生問題，回傳問題，統一都用我們做出來的debugger, 那個工具就是用來解惑對齊用的」（leader 轉達，2026-12-13，原話）：範圍包含執行失敗／當掉／卡住、回傳值可疑、輸出與原生不同；一律用差分除錯器（guest_debug.js、TRACE_OUT、tools/align.js、覆蓋層／登錄修補）定位對齊點，不靠猜測，不以一次性臨時探針當主要手段。每個修正的回報要附除錯器證據（第一個分歧或斷點／watch 輸出）。除錯器不夠用就先擴充它（擴充本身算進度，可 commit）。
 - 「大概最多用到周用量 90%」（via leader）。目前周用量已接近 90%，**之後只做 §8 第 0 項以內的必要工作，其餘留給使用者排程**。
 
 ## 8. 待辦順序（依序）
@@ -409,6 +528,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 連續做；小段可驗證就 commit。不做假驗收：沒跑過的測試不寫成通過。
 - 以原生為準，不寬鬆：PE 載入與 Unix 側必須與原生 Wine 一致；不一致就報錯，不加 lenient 捷徑。
 - 比對原生時用 `WINEDEBUG=+loaddll,+module,+file`，先看原生行為再寫。
+- **除錯一律走差分除錯器（使用者 2026-12-13 原話，見 §7）**：可疑回傳、執行失敗、卡住、輸出不同，先用 `TRACE_OUT` 產生我們的軌跡，`tools/align.js` 對黃金檔或原生軌跡找第一個分歧；再用 `DBG=1`／`DBG_BP`／`DBG_WATCH`／`DBG_SCRIPT` 在分歧點下斷點或 watch。不以臨時 printf 或猜測當主要手段。除錯器能力不足就先擴充（擴充可 commit），並寫進本節用法。每個修正的回報附第一個分歧或斷點／watch 的輸出。
+  - **除錯器用法（2026-12-13 擴充，guest_debug.js）**：
+    - `dbg.modules()`：讀客體自己的 PEB_LDR_DATA（FS→PEB→Ldr→InLoadOrderModuleList），回傳 `{name, base, size}`。
+    - `dbg.symbol('win32u.dll!NtUserCallOneParam')`：從客體記憶體的匯出表解析位址（不讀宿主檔案）。模組還沒載入回 null。
+    - `dbg.traceCall(spec, nargs, log, {onReturn(d, args)})`：進入時記參數與返回位址、在返回位址設一次性斷點、記 eax；符號晚於啟動時每 4096 步重試解析。
+    - `DBG_TRACE=dll!函式:參數個數,...`（m0_run.js）：命令列版的 traceCall。注意只能攔到**匯出**函式；static 內部函式沒有符號，攔不到。
+    - 腳本範例：`tools/dbg_sysmetrics.js`（SPI 追蹤）、`tools/dbg_find_value.js`（回傳值 NtUserCallOneParam 的記憶體掃描）、`tools/dbg_regval.js`（NtQueryValueKey 的值名稱與資料）。
+    - 常用：`DBG=1 M1_INIT=1 M1_EXE=<exe> DBG_TRACE="win32u.dll!NtUserCreateWindowEx:17" node m0_run.js`；入口位址見 `DBG start entry=`，腳本用 `DBG_BP=<入口>` 才會進 onBreak。
+    - 慢：DBG 模式是單步直譯，約 1–2 分鐘一次。
 - 回報格式：繁體中文；結果在前；最後一行 `WALLS:`（卡住時寫卡點與已排除項目）。卡住超過 3 次嘗試或需要 leader 決策才回報，否則持續做。
 - 長輸出用 `| tail`／`grep`，不要整份讀進 context。
 - 每批 commit 訊息列出「編入檔案／墊片清單」，並以 `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>` 結尾。
@@ -427,3 +555,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 本次 commit 只包含：本文件與 PLAN 的更新（若有）。已驗證的代碼已在 `dbab10c92`。
 - 本次未修改 `wsrv_host.js`、`m0_run.js` 等代碼。
 - 停止所有工作；不啟動背景探針。
+
+### leader 補記（2026-12-13）：覆蓋層前綴登錄檔的基準與還原
+
+- `%TEMP%\wineprefix` 的三個 `.reg` 曾被 wineserver 改寫。基準來源＝WSL `/home/user/.m0prefix`（system.reg 1750829、user.reg 22710、userdef.reg 4026 bytes）。
+- 還原（PowerShell）：`wsl -e bash -c "cp /home/user/.m0prefix/{system,user,userdef}.reg /mnt/c/Users/hungfu.lee/AppData/Local/Temp/wineprefix/"`。髒版備份在 `%TEMP%\wineprefix.dirty-20261213`。
+- 還原後已實測：`m0_run.js --native` 與 `M1_INIT=1 m0_run.js --native` 皆 native compare ok，跑完 `.reg` 大小不變。
+- 規則：會啟動 wineserver 寫檔的工具（如 `make_boot_volatile.js`）先把前綴複製到拋棄式目錄再跑，不可指向覆蓋層來源。
+- FreeType 原始碼：`ai-temp\wine-src\freetype-dl\freetype-2.13.3.tar.xz`（使用者 2026-12-13 同意下載；sha256 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289），已解壓到 `ai-temp\wine-src\freetype-src\`。

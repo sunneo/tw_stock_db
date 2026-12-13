@@ -16,6 +16,7 @@ const { Wsrv, LIBC, HOST_ROOT } = require('./wsrv_host.js');
 const SERVER_PROTOCOL_VERSION = 855;   // server_protocol.h:6778
 const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
 const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
+const LIBC_TRACE = new Set((process.env.LIBC_TRACE || '').split(',').filter(Boolean));   // 差分除錯器：匯入呼叫追蹤（見 loadUnix）
 
 class UnixHost {
   // arena：Unix 側匿名／檔案映射的配置區，預設 0x01400000..0x01FD0000（與 unix_probe.js 的自由範圍一致）。
@@ -99,7 +100,8 @@ class UnixHost {
     if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
     if (process.env.UNIX_TRACE && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
     if (process.env.UNIX_TRACE && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
-    if (process.env.UNIX_TRACE) console.log('REQ', Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
+    if (process.env.WINDBG && /window|monitor|display|desktop/.test(Object.keys(this.codes).find(k => this.codes[k] === code) || '')) console.log('WINDBG', Object.keys(this.codes).find(k => this.codes[k] === code), 'hdr', Buffer.from(header).toString('hex').slice(0, 200), 'reply', Buffer.from(r.reply).toString('hex').slice(0, 240));
+    if (process.env.UNIX_TRACE) console.log('REQ',Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
@@ -235,6 +237,18 @@ class UnixHost {
     for (const imp of WebAssembly.Module.imports(mod)) {
       if (imp.kind !== 'function') continue;
       env[imp.name] = L[imp.name] || ((...a) => { throw new Error('unix 未實作的匯入：' + imp.name); });
+      // LIBC_TRACE=name1,@name2：差分除錯器的匯入呼叫追蹤（HANDOFF §9）。記參數與回傳值；名稱前加 @ 者把第一個參數當 C 字串（路徑）印出。
+      if (LIBC_TRACE.has('@' + imp.name) || LIBC_TRACE.has(imp.name)) {
+        const f = env[imp.name], strArg = LIBC_TRACE.has('@' + imp.name), self3 = this;
+        const hex = (x) => (typeof x === 'number' ? '0x' + (x >>> 0).toString(16) : String(x));
+        env[imp.name] = (...a) => {
+          let s = '';
+          if (strArg && typeof a[0] === 'number') { const u = new Uint8Array(self3.memory.buffer); let e = a[0]; while (e < u.length && u[e]) e++; s = ' "' + Buffer.from(u.subarray(a[0], e)).toString('latin1') + '"'; }
+          const r = f(...a);
+          console.log('LIBC ' + imp.name + '(' + a.map(hex).join(', ') + ')' + s + ' = ' + hex(r));
+          return r;
+        };
+      }
       if (process.env.WATCH) { const f = env[imp.name], wa = +process.env.WATCH, self2 = this; env[imp.name] = (...a) => { const m = () => Buffer.from(new Uint8Array(self2.memory.buffer, wa, 16)).toString('hex'); const b0 = m(); const r = f(...a); const b1 = m(); if (b0 !== b1) console.log('WATCHIMP', imp.name, a.map((v) => v >>> 0).join(','), b0, '->', b1); return r; }; }
     }
     const inst = await WebAssembly.instantiate(mod, { env });

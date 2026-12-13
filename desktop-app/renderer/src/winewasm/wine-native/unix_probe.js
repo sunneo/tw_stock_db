@@ -202,6 +202,23 @@ const PATCHES = [
     '{'].join('\n'),
     why: 'start_main_thread 是 static，模擬器不能直接呼叫；把它的後半拆成非 static 的步驟函式，內容與順序和原函式相同，供宿主逐步對齊原生軌跡' },
 ];
+// FreeType（HANDOFF §2.12）：win32u/freetype.c 原本用 dlopen／dlsym 載入 libfreetype，wasm 沒有 dlopen，改成靜態連結（同一批物件，見 tools/build_freetype.js）。
+// 行為與原生相同：FreeType 初始化失敗仍回 FALSE；fontconfig 在原生未安裝時也是「TRACE 後 return」，這裡直接走那條路徑。
+const FT_PATCHES = [
+  { match: 'build/include/config.h', from: '/* #undef HAVE_FREETYPE */', to: '#define HAVE_FREETYPE 1\n#define HAVE_FT2BUILD_H 1\n#define HAVE_FT_TRUETYPEENGINETYPE 1', why: 'wasm：開啟 Wine 的 FreeType 字型後端（原生 configure 在 FreeType 2.13.3 上會定義這三個：freetype、ft2build.h、FT_TrueTypeEngineType 已存在）' },
+  { match: 'win32u/freetype.c', from: '    ft_handle = dlopen(SONAME_LIBFREETYPE, RTLD_NOW);', to: '    ft_handle = (void *)1;   /* wasm：FreeType 靜態連結（ftext/ftsystem_wasm.c），無 dlopen */', why: 'wasm：無 dlopen；FreeType 靜態連結' },
+  { match: 'win32u/freetype.c', from: String.raw`#define LOAD_FUNCPTR(f) if((p##f = dlsym(ft_handle, #f)) == NULL){WARN("Can't find symbol %s\n", #f); goto sym_not_found;}`, to: String.raw`#define LOAD_FUNCPTR(f) if((p##f = f) == NULL){WARN("Can't find symbol %s\n", #f); goto sym_not_found;}`, why: 'wasm：函式指標改為直接取靜態連結的位址（缺符號仍會在連結時報錯，不默默略過）' },
+  { match: 'win32u/freetype.c', from: 'dlclose(ft_handle);', to: '/* wasm：靜態連結，無 dlclose */', all: true, why: 'wasm：無 dlclose（原檔有兩處：sym_not_found 與初始化失敗）' },
+  { match: 'win32u/freetype.c', from: 'dlsym(ft_handle, "FT_Outline_Embolden")', to: 'FT_Outline_Embolden', why: 'wasm：可選符號改為直接取位址' },
+  { match: 'win32u/freetype.c', from: 'dlsym(ft_handle, "FT_Get_TrueType_Engine_Type")', to: 'FT_Get_TrueType_Engine_Type', why: 'wasm：可選符號改為直接取位址' },
+  { match: 'win32u/freetype.c', from: 'dlsym(ft_handle, "FT_Library_SetLcdFilter")', to: 'FT_Library_SetLcdFilter', why: 'wasm：可選符號改為直接取位址' },
+  { match: 'win32u/freetype.c', from: 'dlsym(ft_handle, "FT_Property_Set")', to: 'FT_Property_Set', why: 'wasm：可選符號改為直接取位址' },
+  { match: 'win32u/freetype.c', from: '    ReadFontDir("/system/fonts", TRUE);\n#endif', to: '    ReadFontDir("/system/fonts", TRUE);\n#else\n    /* wasm32 移植：沒有 fontconfig 時字型由宿主覆蓋層提供於 /usr/share/fonts（與 Android 的 /system/fonts 相同機制）。\n       目錄不存在時 ReadFontDir 只 WARN 並回 FALSE，與原生「沒有字型」時相同 */\n    ReadFontDir("/usr/share/fonts", TRUE);\n#endif', why: 'wasm：沒有 fontconfig 時掃宿主字型目錄 /usr/share/fonts（原生此建置在這個分支什麼都不掃，等同無字型）' },
+  { match: 'win32u/freetype.c', from: '#ifdef __ANDROID__\nstatic BOOL ReadFontDir(', to: '#if 1   /* wasm：ReadFontDir 原本只在 Android 編入；無 fontconfig 的字型目錄掃描（見 freetype_load_fonts）也用它 */\nstatic BOOL ReadFontDir(', why: 'wasm：ReadFontDir 在這個建置中原本不被編入（只有 Android 分支會用），改為編入' },
+  { match: 'win32u/freetype.c', from: 'void *fc_handle = dlopen(SONAME_LIBFONTCONFIG, RTLD_NOW);', to: 'void *fc_handle = NULL;   /* wasm：無 dlopen；視同未安裝 fontconfig（與原生無 fontconfig 時相同：TRACE 後 return） */', why: 'wasm：無 dlopen；fontconfig 不存在' },
+  { match: 'win32u/freetype.c', from: String.raw`#define LOAD_FUNCPTR(f) if((p##f = dlsym(fc_handle, #f)) == NULL){WARN("Can't find symbol %s\n", #f); return;}`, to: '#define LOAD_FUNCPTR(f) do{}while(0)   /* fc_handle 為 NULL 時上面已 return，這裡不會執行 */', why: 'wasm：fontconfig 不會載入，取消其符號解析（不會執行）' },
+];
+PATCHES.push(...FT_PATCHES);
 const patchLog = [];
 function applyPatches(rel, buf) {
   let s = buf.toString('utf8'), changed = false;
@@ -250,6 +267,7 @@ async function main() {
   stageAbs(files, WINE + '/dlls/ntdll/unix', 'wine/unix', /\.(h|c)$/);
   stageAbs(files, WINE + '/server', 'wine/server', /\.(h|c)$/);     // in-process wineserver 的來源（B3）
   stageAbs(files, WINE + '/dlls/win32u', 'wine/win32u', /\.(h|c|inc)$/);   // win32u 的 Unix 側（GUI；SRC_SUB=win32u 編成 w32u_*.o，連進 unix_min.wasm）
+  require('./freetype/stage.js').stageFreetypeHeaders(files);             // FreeType 的 include（ftinc）與覆寫的模組清單（ftcfg）：freetype.c 需要（HANDOFF §2.12）
   setPath(files, 'wine/win32u/wasmdrv.c', fs.readFileSync(path.join(__dirname, 'wasmdrv.c')));   // wasm 使用者驅動（視窗表面→@gui 畫布）
   stageAbs(files, WINE + '/dlls/ntdll', 'wine/ntdll', /\.h$/);
   stageAbs(files, BUILD_INC, 'wine/build/include', /\.(h|rh)$/);      // WSL 建置目錄的 include（含 config.h）：與原生建置相同的來源
@@ -359,7 +377,7 @@ async function main() {
     // PP=1：只做預處理（-E），把展開後的原始碼寫到 TMPDIR（用於定位內嵌組合語言等來源）
     const mode = process.env.PP ? ['-E', '-o', name + '.i'] : ['-c', '-o', obj];
     const args = ['clang', '--target=wasm32', ...mode, '-fno-strict-aliasing', '-std=gnu11', '-w',
-      ...(W32U ? ['-Iwine/win32u', '-D_WIN32U_'] : []), '-Iwine/unix', '-Iwine/ntdll', '-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
+      ...(W32U ? ['-Iwine/win32u', '-D_WIN32U_', '-Iftcfg', '-Iftinc'] : []),'-Iwine/unix', '-Iwine/ntdll', '-Iwine/server', '-Iwine/build/include', '-Iwine/include', '-isystem', 'sysroot/glibc', '-isystem', 'sysroot/kernel',
       '-D__WINESRC__', '-D_NTSYSTEM_', '-D_ACRTIMP=', '-DWINBASEAPI=', '-DWINE_UNIX_LIB', '-fvisibility=hidden', '-D__i386__',
       // 安裝路徑（compile_commands 中是未展開的 ${bindir} 等）：取 WSL 原生安裝 prefix（/home/user/wine-install），只是字串，見 PLAN §14
       ...(W32U ? [] : ['-DBINDIR="/home/user/wine-install/bin"', '-DLIBDIR="/home/user/wine-install/lib"', '-DDATADIR="/home/user/wine-install/share"',

@@ -38,16 +38,16 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 321615,
-   "md5": "6a0a2389bdce28e820e21def25d155ca"
+   "size": 322797,
+   "md5": "65ce5d684d9f3387781d8838ae965cb7"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 311407,
-   "md5": "059399739c538e38134175bde863e7a0"
+   "size": 326603,
+   "md5": "7a59cd82474f39c4b6c6ae2f5723e496"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -176,7 +176,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1905569,
-   "md5": "07aaa20f60a023e27bf0e44c4d0508ad"
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2062,6 +2062,14 @@
    "size": 4307,
    "md5": "fc93e30fe29065762030867e01b9991c"
   },
+  "vfetch": {
+   "file": "chunks/vfetch.js",
+   "names": [
+    "FaVideoFetch"
+   ],
+   "size": 13870,
+   "md5": "07e9833dd4b07bca6964e6826e791ffe"
+  },
   "umlview": {
    "file": "chunks/umlview.js",
    "names": [
@@ -2304,7 +2312,7 @@
   }
  },
  "core": {
-  "size": 7285108,
-  "md5": "d5fb3975c408517fdad7600a99b79797"
+  "size": 7289874,
+  "md5": "6fdb2e43432c03582a5db32da625c811"
  }
 }
