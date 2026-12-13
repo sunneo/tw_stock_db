@@ -13,6 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const SRC_FILES = [
   'renderer/src/docview/docview_xml.js',
   'renderer/src/docview/docview_core.js',
+  'renderer/src/docview/docview_target.js',
   'renderer/src/docview/docview_pptx.js',
   'renderer/src/docview/docview_docx.js',
   'renderer/src/docview/docview_host.js',
