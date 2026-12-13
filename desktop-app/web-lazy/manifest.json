@@ -1331,8 +1331,8 @@
    "names": [
     "FaDocOffice"
    ],
-   "size": 18136,
-   "md5": "3793c09116ae41a679a15c6621101e63"
+   "size": 18146,
+   "md5": "a98754281a04e4fa82aacc22e4414418"
   },
   "artout": {
    "file": "chunks/artout.js",
@@ -2320,7 +2320,7 @@
   }
  },
  "core": {
-  "size": 7341245,
-  "md5": "b1b885a0799a6982ec0bc95fd563f438"
+  "size": 7384061,
+  "md5": "f7853ccab67535546af081bfd45f4a3c"
  }
 }
