@@ -14,7 +14,7 @@ const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
 const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
 const UID = 1000;
 
-const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EEXIST = 17, EINVAL = 22, ENOSYS = 38;
+const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38;
 const O = { WRONLY: 1, RDWR: 2, CREAT: 0o100, EXCL: 0o200, TRUNC: 0o1000, APPEND: 0o2000 };
 const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };   // 與原生 WSL（Ubuntu-22.04 登入 shell）相同
 
@@ -392,12 +392,56 @@ function LIBC(w) {
     for (let i = 0; i < cnt; i++) t += L.write(fd, w.rd32(iovP + 8 * i), w.rd32(iovP + 8 * i + 4));
     return t;
   };
+  // 字串／記憶體（與 glibc、ISO C 同語意）：字型路徑（FreeType、win32u 的字型登錄）會用到；之前這些匯入沒有實作。
+  L.strncpy = (dst, src, n) => {
+    const u = w.u8(); let i = 0;
+    for (; i < n && u[src + i]; i++) u[dst + i] = u[src + i];
+    for (; i < n; i++) u[dst + i] = 0;
+    return dst;
+  };
+  L.memchr = (s, c, n) => { const u = w.u8(); for (let i = 0; i < n; i++) if (u[s + i] === (c & 0xff)) return s + i; return 0; };
+  L.htons = (x) => ((x & 0xff) << 8) | ((x >> 8) & 0xff);
+  // strtol(nptr, endptr, base)：空白、正負號、base 0＝自動（0x 為 16 進、0 開頭為 8 進）；無數字時 endptr＝nptr
+  L.strtol = (sp, endP, base) => {
+    const u = w.u8(); let p = sp;
+    while (u[p] === 0x20 || (u[p] >= 0x09 && u[p] <= 0x0d)) p++;
+    let neg = false;
+    if (u[p] === 0x2b || u[p] === 0x2d) { neg = u[p] === 0x2d; p++; }
+    if ((base === 0 || base === 16) && u[p] === 0x30 && (u[p + 1] | 0x20) === 0x78) { base = 16; p += 2; }
+    else if (base === 0) base = u[p] === 0x30 ? 8 : 10;
+    const digit = (ch) => (ch >= 0x30 && ch <= 0x39) ? ch - 0x30 : ((ch | 0x20) >= 0x61 && (ch | 0x20) <= 0x7a) ? (ch | 0x20) - 0x61 + 10 : 99;
+    let v = 0, any = false;
+    for (let d; (d = digit(u[p])) < base; p++) { v = v * base + d; any = true; }
+    if (endP) w.dv().setUint32(endP, any ? p : sp, true);
+    return neg ? -v : v;
+  };
+  // lseek／lseek64（SEEK_SET=0、SEEK_CUR=1、SEEK_END=2）：覆蓋層檔（ovl）與宿主檔（host）。
+  // 之前這兩個匯入完全沒有實作（unix_min 的匯入清單有 lseek64；FreeType 的 FT_Stream_Open 會呼叫 lseek 才暴露）。
+  // lseek64 的 off64_t 與回傳值在 wasm 是 i64（JS 端為 BigInt）；lseek 是 32 位元 off_t（ILP32）。
+  const lseekImpl = (fd, off, whence) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t !== 'ovl' && o.t !== 'host') { setErr(ESPIPE); return -1; }
+    const cur = o.t === 'ovl' ? o.pos : (o.pos === undefined ? 0 : o.pos);
+    const size = o.t === 'ovl' ? o.size : fs.fstatSync(o.hfd).size;
+    const base = whence === 0 ? 0 : whence === 1 ? cur : whence === 2 ? size : -1;
+    if (base < 0) { setErr(EINVAL); return -1; }
+    const np = base + Number(off);
+    if (np < 0) { setErr(EINVAL); return -1; }
+    o.pos = np;
+    return np;
+  };
+  L.lseek = (fd, off, whence) => lseekImpl(fd, off, whence);
+  L.lseek64 = (fd, off, whence) => BigInt(lseekImpl(fd, off, whence));
+
   L.read = (fd, bufP, n) => {
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
     if (o.t === 'host') {
       const tmp = Buffer.alloc(n);
-      const got = fs.readSync(o.hfd, tmp, 0, n, null);
+      // o.pos：lseek 設定的位置（未設定時用宿主 fd 的目前位置，與原本相同）
+      const got = fs.readSync(o.hfd, tmp, 0, n, o.pos === undefined ? null : o.pos);
+      if (o.pos !== undefined) o.pos += got;
       w.putBytes(bufP, tmp.subarray(0, got)); return got;
     }
     if (o.t === 'ovl') { const b = o.ov.read(o.rel, o.pos, n); o.pos += b.length; w.putBytes(bufP, b); return b.length; }

@@ -82,4 +82,14 @@ function makeNlsOverlay(root = WSL_NLS_TREE) {
   return new Overlay(new TreeProvider(root), '/usr/share/wine/nls');
 }
 
-module.exports = { Overlay, TreeProvider, makeSystem32Overlay, makeNlsOverlay, WSL_INSTALL_TREE, WSL_NLS_TREE };
+// 字型覆蓋層（HANDOFF §2.12）：freetype.c 在沒有 fontconfig 時掃 /usr/share/fonts（見 unix_probe.js 的 FT_PATCHES）。
+// 來源目錄與 build_wine_assets.js 相同（WINE_FONTS_SRC 可覆寫；不進 git）。目錄不存在時 root 的 TreeProvider 讀不到東西，
+// 呼叫端應只在需要文字時掛載（m0_run.js 以 WINE_FONTS=1 開啟），預設不掛，與原生回歸的字型狀態一致。
+const FONT_TREE = process.env.WINE_FONTS_SRC || path.resolve(__dirname, '../../../../../ai-temp/wine-fonts-src');   // wine-native 往上 5 層 = tw_stock_db
+function makeFontOverlay(root = FONT_TREE) {
+  // 掛在 /usr/share/fonts 本身（覆蓋層根＝掃描目錄）：opendir 只查「掛載點本身」，掛在子目錄時父目錄會落到宿主磁碟、回 ENOENT
+  // （除錯器 LIBC_TRACE=@opendir 證據：opendir("/usr/share/fonts") = 0 之前是掛在 /usr/share/fonts/wine 造成的）
+  return new Overlay(new TreeProvider(root), '/usr/share/fonts');
+}
+
+module.exports = { Overlay, TreeProvider, makeSystem32Overlay, makeNlsOverlay, makeFontOverlay, WSL_INSTALL_TREE, WSL_NLS_TREE, FONT_TREE };

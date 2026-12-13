@@ -345,6 +345,24 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 3. 字型記憶體供給：宿主讀 `wine/fonts/*` 放入覆蓋層（例如 `/usr/share/fonts/…`），登錄 FontSubstitutes／Fonts（Arial→Liberation Sans，Times New Roman→Liberation Serif，Courier New→Liberation Mono，MS Sans Serif／Tahoma／System→DejaVu Sans 或 Liberation Sans）。
 4. 驗證：`tools/dbg_sysmetrics.js`、`DBG_TRACE=win32u.dll!NtGdiGetTextMetricsW:3` 應看到回傳非 0；`probe_window_size.c` 期望客戶區 200x120。第一個分歧與回傳值都用除錯器量，不靠猜。
 
+### 2.13 2026-12-13 worker：FreeType 編入、視窗矩形修好（預設關閉字型）；字型路徑仍崩潰
+
+**已固化（預設路徑，未設 `WINE_FONTS`）**
+- FreeType 2.13.3：`freetype/stage.js`、`freetype/ftsystem_wasm.c`、`freetype/ftmodule.h`、`tools/build_freetype.js`（24 單元，0 錯誤）；`unix_probe.js` 的 `FT_PATCHES`（config.h HAVE_FREETYPE、freetype.c 靜態指標、dlclose 移除、ReadFontDir 改 `#if 1`）；`unix_min.wasm` 不再有 FT_ 未解析符號。
+- 視窗矩形：`probe_window_size` 實測 `getwindowrect 0,0,200,120`、`getclientrect 0,0,192,86`（前一輪是 518532×517603 垃圾值）。
+- 共用 LIBC 補 `strncpy`、`memchr`、`htons`、`strtol`、`lseek`、`lseek64`；`x86_subset.js` 補 `pushad`(0x60)／`popad`(0x61)。
+- `textmetrics ok 0 height 2620960`：文字度量在預設路徑仍是垃圾值（沒有字型後端的字型資料），此項未解。
+
+**字型路徑（`WINE_FONTS=1`，覆蓋層掛在 `/usr/share/fonts`）**：仍崩潰。`ReadFontDir` 通過、`FT_Stream_Open` 通過，之後 `call eax` 在 `0x7bcf8`，`eax=0x27ff00`（堆疊區位址）。`eip 0xe807bd00` 不在客體 RAM。已排除「軌跡位址是頁號」假設（`DBG_BP=7bcb0000` 從未命中）。根因未查明。下一步：用除錯器追 `eax=0x27ff00` 的來源（watch 函式指標寫入、traceCall 到最後一個正確呼叫、與原生 freetype 載入路徑比對），優先查新墊片的呼叫約定與回傳寬度，以及 FreeType 物件函式指標表在 wasm 與 i386 兩側的版面。
+
+**回歸（本次提交前實測，exit 0）**
+- `m0_run.js` plain：`M0: hello from PE ntdll via the wasm unix side`，`M1 ok`。
+- `m0_run.js --native`：`native compare ok`。
+- `M1_INIT=1 m0_run.js`、`M1_INIT=1 m0_run.js --native`：`M1 ok`，`native compare ok`。
+- `x86_subset_test.js`：76 assertions passed。`linux_abi_m4_test.js`：18 checks passed。`abi_layout_test.js`：62/62。
+- `hello.exe`（WSL `/home/user/hello.exe`，sha256 `8d82bc4d…d476`，474759 bytes）：wasm 輸出 `hello from wine32\r\n`，**exit 7**；原生（`WINEPREFIX=/home/user/.m0prefix WINEARCH=win32 /home/user/wine-install/bin/wine`）輸出相同、**exit 0**。結束碼不一致，§2.1 的 7／0 疑問仍在，未處理。
+- `wsrv_hello.js` 仍沿用 §3 既有失敗。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

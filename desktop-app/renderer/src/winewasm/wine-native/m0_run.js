@@ -11,7 +11,7 @@ const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { UnixHost } = require('./unix_host.js');
-const { makeSystem32Overlay, makeNlsOverlay } = require('./host_overlay.js');
+const { makeSystem32Overlay, makeNlsOverlay, makeFontOverlay } = require('./host_overlay.js');
 const NT_ARGC = require('./nt_syscalls.json');   // 系統呼叫名 → 參數個數（ntsyscalls.h）
 const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作）
   NtOpenFile: 6, NtQueryVolumeInformationFile: 5, NtOpenKey: 3, NtQuerySystemInformation: 4,
@@ -331,7 +331,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // Unix 側：與真 wineserver 模組（wsrv.wasm）連線，執行 server_init_process（應回 0）
     // 主程式檔案（exe）的覆蓋層：宿主目錄（buildExe 放 m0.exe 之處）掛在虛擬路徑 /work，供 load_main_exe 以 argv[1]＝/work/<exe> 載入
     const { Overlay, TreeProvider } = require('./host_overlay.js');
-    dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
+    dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), ...(process.env.WINE_FONTS ? [makeFontOverlay()] : []), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
@@ -467,7 +467,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const runDebug = (entryAddr) => {
     const { GuestDebugger } = require('./guest_debug.js');
     const hx = (v) => '0x' + (v >>> 0).toString(16);
-    const dbg = new GuestDebugger(cpu, { halt: X.HALT });
+    const dbg = new GuestDebugger(cpu, { halt: X.HALT, traceLimit: +(process.env.DBG_TRACE_N || 4096) });   // DBG_TRACE_N：環狀軌跡長度（故障時 dump 印出末 40 條；要看更早的流程就加大）
     // 修補 API（DBG_SCRIPT 的 onBreak(dbg, info) 內可用；見 renderer/src/winewasm/wine-native/guest_debug.js 檔頭）：
     //   dbg.ctx.unix          UnixHost（M1_INIT 才有，否則 null）
     //   dbg.ctx.trace         TraceSink（TRACE_OUT 才有，否則 null）
@@ -505,7 +505,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         Buffer.from(ev.old).toString('hex') + ' new=' + Buffer.from(ev.new).toString('hex'));
     }
     console.log('DBG end reason=' + r.reason + ' eip=' + hx(r.eip) + ' steps=' + dbg.steps);
-    if (r.reason === 'fault') throw r.error;
+    if (r.reason === 'fault') { console.log(dbg.dump(40)); throw r.error; }   // 故障時印出最後 40 條指令（差分除錯器的指令軌跡）
     if (r.reason === 'break' || r.reason === 'steps') throw new Error('DBG 停在 ' + hx(r.eip) + '（未續跑）');
   };
   try {
