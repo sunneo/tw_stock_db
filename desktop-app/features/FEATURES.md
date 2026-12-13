@@ -239,6 +239,17 @@ AI 自製函式、儲存常用腳本
   - `檢查這份 pptx 有沒有壞掉、為什麼檔案很難打開`
   - `把這幾份上傳的PDF合併成一份`
 
+### 文件檢視器（pptx／docx 唯讀）（`office-viewer`）
+
+唯讀檢視 pptx 與 docx：依頁面顯示版面（文字方塊位置與對齊、字型、圖片、形狀、表格、分頁），不修改檔案；pdf 沿用既有檢視器。可從檔案卡片或附件的「🔍 檢視」開，也可以用 /view-docx、/view-pptx 選檔開。程式介面 window.FaDocView 可把任一頁轉成 PNG，並回傳每段文字的座標。
+
+- 可用平台：網頁版、桌面版
+- 斜線指令：`/view-docx`、`/view-pptx`
+- 範例：
+  - `/view-pptx`
+  - `/view-docx`
+  - `把這份 docx 用檢視器打開看版面`
+
 ### 授權資料夾存取（File Access Point）（`file-access-points`）
 
 授權一個真實資料夾後，助理可以列出、讀取、搜尋、寫入修補其中的檔案。

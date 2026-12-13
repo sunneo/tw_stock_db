@@ -153,7 +153,7 @@
     if (X.kid(spPr, 'gradFill')) ctx.warn.push('漸層填滿先以純色代替');
     var ln = X.kid(spPr, 'ln');
     if (ln && !X.kid(ln, 'noFill')) {
-      out.stroke = C.colorOf(X.kid(ln, 'solidFill'), null) || '#000000';
+      out.stroke = C.colorOf(X.kid(ln, 'solidFill'), null);
       out.sw = C.emuToPt(X.num(ln, 'w', 9525));
     }
     return out;

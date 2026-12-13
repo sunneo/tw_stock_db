@@ -155,7 +155,8 @@
     if (X.kid(spPr, 'gradFill')) { st.fill = C.colorOf(X.kid(X.kid(X.kid(spPr, 'gradFill'), 'gsLst'), 'gs'), theme.colors); warn.push('漸層填滿先以第一個色代替'); }
     var ln = X.kid(spPr, 'ln');
     if (ln) {
-      if (!X.kid(ln, 'noFill')) st.stroke = C.colorOf(X.kid(ln, 'solidFill'), theme.colors) || '#000000';
+      // 沒有顏色的框線（例如空的 <a:ln/>）就是沒有框線：pptx 沒有樣式表時不會有預設黑線
+      if (!X.kid(ln, 'noFill')) st.stroke = C.colorOf(X.kid(ln, 'solidFill'), theme.colors);
       st.sw = C.emuToPt(X.num(ln, 'w', 9525));
       var pd = X.kid(ln, 'prstDash');
       if (pd && DASH[X.attr(pd, 'val')]) st.dash = DASH[X.attr(pd, 'val')];

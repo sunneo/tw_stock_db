@@ -61,3 +61,68 @@
 
 - 沒有執行桌面版，行號與結論來自讀原始碼。
 - pdf.js 需要網路（CDN）。離線時 pdf 檢視會失敗，這是既有行為，未改。
+
+## 9. 做了什麼（2026-12-14）
+
+模組都在 `renderer/src/docview/`，原始碼嵌入 `floating-assistant.js` 的 DOCVIEW 標記區塊（`node scripts/embed-docview.js` 產生，`--check` 驗證同步）。
+
+| 檔案 | 作用 |
+| --- | --- |
+| `docview_xml.js` | 最小 XML 解析器（瀏覽器與 node 都能跑，不用 DOMParser） |
+| `docview_core.js` | 單位換算、文字排版（斷行、對齊、段距、垂直錨點）、一頁 → SVG、文字座標 probe、表格 → 項目 |
+| `docview_pptx.js` | pptx 讀取：投影片順序與大小、形狀、圖片（含裁切）、連接線、群組、表格；佔位符與背景從版面、母片繼承 |
+| `docview_docx.js` | docx 讀取：樣式鏈、段落流排版與自動換頁、`pageBreakBefore`、`w:br` 分頁、分節、錨定圖形（依 relativeFrom）、文字方塊、行內圖、表格（列不切開） |
+| `docview_host.js` | 瀏覽器轉接：`window.FaDocView`，檢視視窗（唯讀，上下頁、縮放、存成 PNG） |
+| `docview_zip_node.js` | node 測試用的 zip 讀取（zlib），不嵌入 |
+| `docview_core.test.js` | node 測試：52 項（單元 + 樣本三格式比對） |
+
+使用者入口（都是唯讀，不改檔案）：
+- 檔案卡片：`.pptx`、`.docx` 多一顆「🔍 檢視」按鈕（`buildDownloadFileCard`）。
+- 附件 chip：`.pptx`、`.docx` 點了進檢視器（上傳附件列）。
+- 斜線指令：`/view-docx`、`/view-pptx`（跳出選檔視窗，沿用 `/media-open-presentation` 的做法）。
+- 功能清冊：`features/ai-features.yaml` 新增 `office-viewer`（`node scripts/ai-features.js check` 通過，85 項）。
+
+程式介面（驗證入口，取代本機 LibreOffice）：
+- `FaDocView.readPages(blob, name, JSZip)` → `{ kind, pages, warnings }`
+- `FaDocView.pageTexts(page)` → 每段文字的實際座標（pt，原點左上）：`text, x, y（行頂）, w, h, base（基線）, size, font, color, b, i`
+- `FaDocView.pagePng(page, scale)` → Promise<Blob>（PNG，預設 2 倍）
+- `FaDocView.pageSvg(page)` → SVG 字串
+
+## 10. 驗證結果
+
+用教材重建的 `E:/Temp/video-material/node-e2e/cvc.{pptx,docx,pdf}`（11 頁，只讀）：
+
+| 比對 | 結果 |
+| --- | --- |
+| 三種檔案每頁文字行數 | 全部相同（4、13、27、27、27、21、9、4、35、9、9，共 185 行） |
+| pptx 與 docx 的文字內容 | 185 行全部相同 |
+| pptx 與 docx 的 x、基線、字級（0.5pt 內） | 185 行全部一致 |
+| pdf 的字級 | 185 行全部一致 |
+| pdf 的基線 | 185 行全部一致（0.00pt） |
+| 含中文的行，pdf 與檢視器的 x | 53 行全部一致（0.00pt） |
+| 拉丁字的 x，pdf 與檢視器 | 132 行中 58 行相差超過 0.5pt，最大 12.6pt（見第 11 節） |
+
+單元測試：`node renderer/src/docview/docview_core.test.js` → 全部通過 52 項。
+建置：`node build-assistant.js`（NODE_PATH 指向另一個 checkout 的 node_modules，未安裝、未做目錄連結）。
+
+## 11. 已知限制與差異
+
+1. **拉丁字寬不完全忠實。** pdf 產生器用嵌入的 Noto Sans TC（字身實際寬度）排拉丁字；pptx／docx 是交給 Office 在看的時候排，檢視器沒有字型檔，只能用估計寬度（採 Helvetica AFM 表，與 PDF 產生器的 ASCII 寬度一致）。結果：置中的拉丁字 x 可能差幾 pt（最大 12.6pt，在 90pt 粗體 "CVC" 上）。中文字寬是 1 em，與 pdf 完全一致。
+2. **基線採專案約定：行框頂端 + 0.8 倍字級。** 這與 `docgen_vector.js` 的版面約定相同；一開始檢視器用 0.92，與 pdf 相差 3.6pt，已修正為 0.8（檢視器的錯）。
+3. **沒有的功能（會進 warnings，不會默默漏掉）：** 頁首頁尾、清單編號（numbering.xml）、圖形群組（wpg）、圖表（chart）、VML（w:pict）、漸層與圖案填滿（漸層取第一色）、自訂幾何（custGeom 以矩形代替）、EMF／WMF 圖片、多欄、段落內的分頁位置（只在段落結束後換頁）、表格跨頁切列（整列移到下一頁）、母片的文字樣式（字級與字型只看 run 本身與主題字型）。
+4. **docx 排版是近似的。** Word 的真實換頁與行距由 Word 決定；檢視器依同樣的規則估算（行高 = 字級 × 1.2，單行距）。對 docgen 產生的版面（每頁用錨定圖形與文字方塊、`pageBreakBefore` 換頁）結果與 pptx 一致；一般文件的換頁位置可能與 Word 不同。
+5. **pdf 沿用既有檢視器**（pdf.js，`_openPdfViewer`），需要網路載入 pdf.js；本次沒有改它。
+6. **未在桌面版實機確認。** 卡片按鈕、附件 chip、斜線指令與 `openViewer` 視窗只做了語法檢查與讀碼，沒有在桌面版裡按過。瀏覽器實測見下一段（只用 `FaDocView` 的 `readPages`、`pageSvg`、`pagePng` 與 `pageTexts`，不含桌面版的視窗接線）。
+
+### 瀏覽器實測（本機 harness，不在 repo 內）
+
+用 `renderer/src/docview/` 的原始碼（經本機靜態伺服器載入）＋ JSZip 3.10.1 ＋ pdf.js 3.11.174，把 cvc 的 pptx、docx、pdf 第 1 頁與第 4 頁並排：
+- 第 1 頁：pptx 與 docx 的檢視器畫面一致（膠囊、置中大字、黃色圓角方塊）；pdf.js 的版面位置與兩者一致。
+- 第 4 頁（有圖片裁切與箭頭）：pptx 與 docx 一致；docx 檢視器與 pdf.js 一致（圖片疊在黃色方塊上的位置相同）。
+- `pagePng` 兩頁都產生了 PNG（約 100KB 與 250KB，2 倍）。
+- 實測中發現並修正兩個檢視器的錯：(a) 空的 `<a:ln/>`（沒有顏色）被畫成黑色框線，pptx 與 docx 都改為沒有框線；(b) 每個中文字被切成一段文字，改為同一 run 的相鄰字併成一段。
+
+## 12. 給領導：產生器的問題（不是檢視器的）
+
+- `renderer/src/media/video_material_pdf.js` 只支援 Latin-1（`checkText` 遇到 > 255 的字元就丟錯，「中文需內嵌字型，尚未實作」）。但 e2e 的 pdf 是另一條路徑（pdfmake／docgen_office，嵌入 Noto Sans TC），所以中文教材在這個 pdf 寫入器下會失敗。需要確認 `/media-video-material` 的 pdf 輸出走的是哪一條。
+- 產生器的 pdf 排拉丁字用嵌入字型的實際寬度，而 pptx／docx 交給 Office 排。同一段拉丁字置中時，pdf 與 pptx 的 x 會差幾 pt。若要三者完全一致，pptx／docx 要改成固定座標（不靠 Office 的置中）或 pdf 要改用同一套估計寬度。
