@@ -1780,7 +1780,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     media_av: {
         enabled: true,
         label: '影音處理（逐字稿／擷取聲音／燒字幕／動畫版影片／語音合成）',
-        toolNames: ['video_report', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
+        toolNames: ['video_report', 'video_material', 'transcribe_media', 'extract_audio', 'burn_subtitles', 'compose_video', 'render_2d_animation', 'render_3d_scene', 'get_2d_animation_yaml', 'get_3d_scene_yaml', 'get_3d_scene_topic', 'text_to_speech', 'concat_audio', 'convert_to_animated_gif', 'convert_video_to_animation', 'extract_video_frames', 'compare_images', 'interpret_image', 'list_uploaded_files', 'youtube_download', 'images_to_pdf', 'extract_clip_range'],
         systemPrompt: '你是一個專門處理影片/音檔的子任務助理。能做的事：\n' +
             '- video_report：影片（單檔、多檔或資料夾，可用存取點）→ 逐字稿＋關鍵影格報告（pptx／docx／pdf，依使用者說的格式；使用者說「滿版」或 layout=fullbleed 時 pptx 為滿版版面，fit=contain 不裁切、caption=bottom 字幕放下方），背景批次執行\n' +
             '- transcribe_media：語音轉逐字稿（中文為預設語言，不做語言自動偵測；會產生一個.srt字幕檔）\n' +
@@ -117888,6 +117888,443 @@ if (typeof self !== 'undefined' && !self.FaDocRender) self.FaDocRender = FaDocRe
   return { renderPptx: renderPptx, renderPdf: renderPdf, renderDocx: renderDocx, slideTitle: slideTitle, toSlideSpec: toSlideSpec, stamp: stamp, FONT: FONT,
     fbPages: fbPages, renderPptxFullbleed: renderPptxFullbleed, renderPdfFullbleed: renderPdfFullbleed, bakeFullbleedDataUrl: bakeFullbleedDataUrl };
 });
+
+// video_material_pdf.js — 影片教材的最小 PDF 寫入器（純 JS、無相依、無 DOM）。
+// 只用 PDF 標準 14 字型（Helvetica／Helvetica-Bold，WinAnsi，僅 Latin-1 字元），
+// 支援：向量矩形、圓角矩形、圓、直線、箭頭、文字，以及 JPEG 影像（DCTDecode，附錄用原始影格）。
+// 中文文字需要內嵌字型，這個模組目前不做（遇到非 Latin-1 字元直接丟錯，不默默變成亂碼）。
+// 座標系統：呼叫端用「左上角為原點、單位為 pt」；寫入 PDF 時自動轉成左下角原點。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FaVideoMaterialPdf = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // Helvetica 字寬（1/1000 em），取自 PDF 標準 AFM；只列用得到的 ASCII 範圍，其他字元以 556 估。
+  var W_REG = { ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191, '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278, ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556, '@': 1015, '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556, '`': 333, '{': 334, '|': 260, '}': 334, '~': 584,
+    A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500, K: 667, L: 556, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+    a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222, k: 500, l: 222, m: 833, n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500 };
+  var W_BOLD = { ' ': 278, '!': 333, '.': 278, ',': 278, '-': 333, '?': 611, "'": 238, '(': 333, ')': 333, ':': 333, '/': 278,
+    A: 722, B: 722, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 556, K: 722, L: 611, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+    a: 556, b: 611, c: 556, d: 611, e: 556, f: 333, g: 611, h: 611, i: 278, j: 278, k: 556, l: 278, m: 889, n: 611, o: 611, p: 611, q: 611, r: 389, s: 556, t: 333, u: 611, v: 556, w: 778, x: 556, y: 556, z: 500 };
+
+  function isDigit(ch) { return ch >= '0' && ch <= '9'; }
+
+  // 量文字寬度（pt）。bold 用粗體表，數字一律 556。
+  function measure(str, size, bold) {
+    var tbl = bold ? W_BOLD : W_REG, w = 0;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charAt(i);
+      w += isDigit(ch) ? 556 : (tbl[ch] || 556);
+    }
+    return w * size / 1000;
+  }
+
+  function checkText(s) {
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c > 255) throw new Error('PDF 標準字型只支援 Latin-1 字元，遇到：' + s.charAt(i) + '（中文需內嵌字型，尚未實作）');
+    }
+  }
+
+  function escPdf(s) {
+    return '(' + s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)') + ')';
+  }
+
+  function num(n) { return (Math.round(n * 100) / 100).toString(); }
+
+  // 單頁內容畫布。所有座標皆為左上角原點的 pt。
+  function Page(w, h) {
+    this.w = w; this.h = h; this.ops = []; this.images = []; // images: [{name, idx}]
+  }
+  Page.prototype._y = function (y) { return this.h - y; };
+  Page.prototype._rgb = function (c) { return [c[0] / 255, c[1] / 255, c[2] / 255].map(function (v) { return num(v); }).join(' '); };
+
+  // 形狀：fill／stroke 皆可為 null；r 為圓角半徑
+  Page.prototype.rect = function (x, y, w, h, o) {
+    o = o || {};
+    this.ops.push(this._paint(o, 'x:' + [num(x), num(this._y(y + h)), num(w), num(h)].join(' ') + ' re'));
+    return this;
+  };
+  Page.prototype.roundRect = function (x, y, w, h, r, o) {
+    o = o || {};
+    var k = 0.5523 * r, X = x, Y = y, R = x + w, B = y + h, self = this;
+    var p = function (px, py) { return num(px) + ' ' + num(self._y(py)); };
+    var path = [
+      p(X + r, Y) + ' m',
+      p(R - r, Y) + ' l', p(R - r + k, Y) + ' ' + p(R, Y + r - k) + ' ' + p(R, Y + r) + ' c',
+      p(R, B - r) + ' l', p(R, B - r + k) + ' ' + p(R - r + k, B) + ' ' + p(R - r, B) + ' c',
+      p(X + r, B) + ' l', p(X + r - k, B) + ' ' + p(X, B - r + k) + ' ' + p(X, B - r) + ' c',
+      p(X, Y + r) + ' l', p(X, Y + r - k) + ' ' + p(X + r - k, Y) + ' ' + p(X + r, Y) + ' c'
+    ].join(' ');
+    this.ops.push(this._paint(o, path));
+    return this;
+  };
+  Page.prototype.circle = function (cx, cy, r, o) {
+    o = o || {};
+    var k = 0.5523 * r, self = this;
+    var p = function (px, py) { return num(px) + ' ' + num(self._y(py)); };
+    var path = [
+      p(cx, cy - r) + ' m',
+      p(cx + k, cy - r) + ' ' + p(cx + r, cy - k) + ' ' + p(cx + r, cy) + ' c',
+      p(cx + r, cy + k) + ' ' + p(cx + k, cy + r) + ' ' + p(cx, cy + r) + ' c',
+      p(cx - k, cy + r) + ' ' + p(cx - r, cy + k) + ' ' + p(cx - r, cy) + ' c',
+      p(cx - r, cy - k) + ' ' + p(cx - k, cy - r) + ' ' + p(cx, cy - r) + ' c'
+    ].join(' ');
+    this.ops.push(this._paint(o, path));
+    return this;
+  };
+  Page.prototype.line = function (x1, y1, x2, y2, o) {
+    o = o || {};
+    var lw = o.lw || 1, c = o.stroke || [0, 0, 0];
+    this.ops.push('q ' + this._rgb(c) + ' RG ' + num(lw) + ' w ' + num(x1) + ' ' + num(this._y(y1)) + ' m ' + num(x2) + ' ' + num(this._y(y2)) + ' l S Q');
+    return this;
+  };
+  // 箭頭：線段加實心三角箭頭頭部（頭長 hd、頭寬 hw）
+  Page.prototype.arrow = function (x1, y1, x2, y2, o) {
+    o = o || {};
+    var hd = o.head || 9, hw = o.headW || 6, c = o.color || [0, 0, 0], lw = o.lw || 1.5;
+    var dx = x2 - x1, dy = y2 - y1, L = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / L, uy = dy / L;
+    var bx = x2 - ux * hd, by = y2 - uy * hd, px = -uy * hw / 2, py = ux * hw / 2;
+    this.line(x1, y1, bx, by, { stroke: c, lw: lw });
+    var self = this;
+    var p = function (a, b) { return num(a) + ' ' + num(self._y(b)); };
+    this.ops.push('q ' + this._rgb(c) + ' rg ' + p(x2, y2) + ' m ' + p(bx + px, by + py) + ' l ' + p(bx - px, by - py) + ' l h f Q');
+    return this;
+  };
+  Page.prototype._paint = function (o, pathOps) {
+    var s = 'q ';
+    if (o.fill) s += this._rgb(o.fill) + ' rg ';
+    if (o.stroke) s += this._rgb(o.stroke) + ' RG ' + num(o.lw || 1) + ' w ';
+    s += pathOps + ' ';
+    if (o.fill && o.stroke) s += 'b';
+    else if (o.fill) s += 'f';
+    else if (o.stroke) s += 'S';
+    else s += 'n';
+    return s + ' Q';
+  };
+
+  // 文字：x 為左端（或 align:'center' 時為中心）；y 為基線（左上原點）
+  Page.prototype.text = function (str, x, y, o) {
+    o = o || {};
+    checkText(str);
+    var size = o.size || 12, bold = !!o.bold, col = o.color || [0, 0, 0];
+    var w = measure(str, size, bold);
+    var tx = o.align === 'center' ? x - w / 2 : (o.align === 'right' ? x - w : x);
+    this.ops.push('q BT ' + this._rgb(col) + ' rg /' + (bold ? 'F2' : 'F1') + ' ' + num(size) + ' Tf ' +
+      '1 0 0 1 ' + num(tx) + ' ' + num(this._y(y)) + ' Tm ' + escPdf(str) + ' Tj ET Q');
+    return { width: w };
+  };
+  // 影像：jpeg 為 Uint8Array（DCTDecode），w／h 為像素；在頁面上畫進 (x,y,w,h)
+  Page.prototype.image = function (imgIdx, x, y, w, h) {
+    this.ops.push('q ' + num(w) + ' 0 0 ' + num(h) + ' ' + num(x) + ' ' + num(this._y(y + h)) + ' cm /Im' + imgIdx + ' Do Q');
+    return this;
+  };
+
+  // 讀 JPEG 的寬高（SOF 標記）。回傳 {w, h, comps}；讀不到就丟錯（不假裝有影像）。
+  function jpegInfo(bytes) {
+    if (!(bytes[0] === 0xff && bytes[1] === 0xd8)) throw new Error('不是 JPEG（缺 SOI）');
+    var i = 2;
+    while (i < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      var m = bytes[i + 1];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        return { h: (bytes[i + 5] << 8) | bytes[i + 6], w: (bytes[i + 7] << 8) | bytes[i + 8], comps: bytes[i + 9] };
+      }
+      var len = (bytes[i + 2] << 8) | bytes[i + 3];
+      i += 2 + len;
+    }
+    throw new Error('JPEG 讀不到尺寸（SOF）');
+  }
+
+  function concat(parts) {
+    var n = 0, i;
+    for (i = 0; i < parts.length; i++) n += parts[i].length;
+    var out = new Uint8Array(n), p = 0;
+    for (i = 0; i < parts.length; i++) { out.set(parts[i], p); p += parts[i].length; }
+    return out;
+  }
+  function asc(s) { var a = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff; return a; }
+
+  // pages: [Page]；每頁的 images（[{jpeg:Uint8Array, idx}]）已由 Page.image 引用。
+  // 回傳 Uint8Array（完整 PDF）。
+  // 物件配置：1 Catalog，2 Pages，3 F1，4 F2，之後每頁 2 物件（Page、Content）＋每張影像 1 物件。
+  function buildPdf(pages, meta) {
+    var objs = [];      // 每個元素是 Uint8Array（不含 obj/endobj 外框的 body 也可）
+    var kids = [];
+    var nextId = 5;
+    var pageRefs = [];
+    var imageRefs = {}; // 每頁影像：先登記所有 image 物件
+    var pageDefs = pages.map(function (pg) {
+      var imgs = pg.imageList || [];
+      var ids = imgs.map(function () { return nextId++; });
+      return { pg: pg, pageId: nextId++, contentId: nextId++, imgs: imgs, imgIds: ids };
+    });
+    var maxId = nextId - 1;
+    var body = {}; // id → Uint8Array body (without wrapper)
+    body[1] = asc('<< /Type /Catalog /Pages 2 0 R >>');
+    body[2] = null; // 之後填
+    body[3] = asc('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    body[4] = asc('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    pageDefs.forEach(function (d) {
+      var pg = d.pg;
+      var xo = d.imgs.map(function (im, k) { return '/Im' + im.idx + ' ' + d.imgIds[k] + ' 0 R'; }).join(' ');
+      var resources = '<< /Font << /F1 3 0 R /F2 4 0 R >>' + (xo ? ' /XObject << ' + xo + ' >>' : '') + ' >>';
+      var content = pg.ops.join('\n');
+      var cbytes = asc(content);
+      body[d.pageId] = asc('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + num(pg.w) + ' ' + num(pg.h) + '] /Resources ' + resources + ' /Contents ' + d.contentId + ' 0 R >>');
+      body[d.contentId] = concat([asc('<< /Length ' + cbytes.length + ' >>\nstream\n'), cbytes, asc('\nendstream')]);
+      kids.push(d.pageId + ' 0 R');
+      d.imgs.forEach(function (im, k) {
+        var info = jpegInfo(im.jpeg);
+        var head = asc('<< /Type /XObject /Subtype /Image /Width ' + info.w + ' /Height ' + info.h + ' /ColorSpace /' +
+          (info.comps === 1 ? 'DeviceGray' : 'DeviceRGB') + ' /BitsPerComponent 8 /Filter /DCTDecode /Length ' + im.jpeg.length + ' >>\nstream\n');
+        body[d.imgIds[k]] = concat([head, im.jpeg, asc('\nendstream')]);
+      });
+    });
+    body[2] = asc('<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + pageDefs.length + ' >>');
+    // 組檔
+    var out = [asc('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')];
+    var offs = {}, pos = out[0].length, id;
+    for (id = 1; id <= maxId; id++) {
+      if (!body[id]) continue;
+      offs[id] = pos;
+      var part = concat([asc(id + ' 0 obj\n'), body[id], asc('\nendobj\n')]);
+      out.push(part); pos += part.length;
+    }
+    var xref = pos, count = maxId + 1;
+    var xs = 'xref\n0 ' + count + '\n0000000000 65535 f \n';
+    for (id = 1; id < count; id++) {
+      var o = offs[id];
+      xs += (o === undefined ? '0000000000 65535 f ' : (('0000000000' + o).slice(-10) + ' 00000 n ')) + '\n';
+    }
+    out.push(asc(xs + 'trailer\n<< /Size ' + count + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n'));
+    return concat(out);
+  }
+
+  return { Page: Page, buildPdf: buildPdf, measure: measure, jpegInfo: jpegInfo };
+});
+
+// video_material_core.js — 影片教材擷取的純邏輯（無 DOM、無 I/O、無模型呼叫）。
+// 包含：(1) 依畫面中位數差異分頁（手移動時中位數不會被拉高）；(2) 頁面描述的欄位檢查（不合格就退回重問）；
+//      (3) 版面檢查（超出版面、文字重疊）；(4) 依頁面描述向量重畫到 A4。
+// 頁面描述座標一律用 0–1000 的正規化座標（相對於頁面內容區），重畫時才換算成 pt。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_material_pdf.js'));
+  else root.FaVideoMaterial = factory(root.FaVideoMaterialPdf);
+})(typeof self !== 'undefined' ? self : this, function (PDF) {
+  'use strict';
+
+  var ELEM_TYPES = { text: 1, box: 1, circle: 1, line: 1, arrow: 1 };
+  var SRC = { seen: 1, inferred: 1 };
+
+  // ── (1) 分頁：frames 是每秒（或每取樣點）一格的灰階陣列，每格 length = w*h。
+  // 相鄰兩格的「像素差」取中位數；中位數小於 thr 視為同一頁。
+  // 回傳區段 [{startIdx, endIdx}]（含端點）。短於 minRun 格的區段併入前一段（避免手掃過的瞬間被當成新頁）。
+  function medianAbsDiff(a, b) {
+    var n = a.length, d = new Array(n);
+    for (var i = 0; i < n; i++) d[i] = Math.abs(a[i] - b[i]);
+    d.sort(function (x, y) { return x - y; });
+    return d[(n - 1) >> 1];
+  }
+  function segmentPages(frames, opts) {
+    var o = opts || {}, thr = o.thr == null ? 6 : o.thr, minRun = o.minRun || 1;
+    if (!frames || !frames.length) return [];
+    var breaks = [0];
+    for (var i = 1; i < frames.length; i++) {
+      if (medianAbsDiff(frames[i - 1], frames[i]) >= thr) breaks.push(i);
+    }
+    var segs = [];
+    for (var k = 0; k < breaks.length; k++) {
+      var s = breaks[k], e = (k + 1 < breaks.length ? breaks[k + 1] : frames.length) - 1;
+      segs.push({ startIdx: s, endIdx: e });
+    }
+    // 併入過短的段（minRun）：短段併到前一段；第一段過短則併到後一段
+    var merged = [];
+    segs.forEach(function (sg) {
+      var len = sg.endIdx - sg.startIdx + 1;
+      if (len < minRun && merged.length) merged[merged.length - 1].endIdx = sg.endIdx;
+      else merged.push({ startIdx: sg.startIdx, endIdx: sg.endIdx });
+    });
+    if (merged.length > 1 && (merged[0].endIdx - merged[0].startIdx + 1) < minRun) {
+      merged[1].startIdx = merged[0].startIdx; merged.shift();
+    }
+    return merged;
+  }
+
+  // ── (2) 頁面描述欄位檢查。回傳 { ok, errors[], inferredCount }。
+  // 規則：每個元素都要有 type 與 src（seen＝畫面看得到；inferred＝推斷，必須在 note 說明理由）。
+  function checkNum(v, lo, hi) { return typeof v === 'number' && isFinite(v) && v >= lo && v <= hi; }
+  function validatePageDesc(desc) {
+    var errors = [], inferred = 0;
+    if (!desc || typeof desc !== 'object') return { ok: false, errors: ['頁面描述不是物件'], inferredCount: 0 };
+    if (!checkNum(desc.index, 1, 9999)) errors.push('缺少頁序 index（1 起算）');
+    if (!Array.isArray(desc.elements) || !desc.elements.length) errors.push('elements 為空');
+    (desc.elements || []).forEach(function (el, i) {
+      var tag = '第 ' + (i + 1) + ' 個元素';
+      if (!el || !ELEM_TYPES[el.type]) { errors.push(tag + ' type 不合法：' + (el && el.type)); return; }
+      if (!SRC[el.src]) errors.push(tag + ' 缺少 src（seen 或 inferred）');
+      if (el.src === 'inferred') {
+        inferred++;
+        if (!el.note || !String(el.note).trim()) errors.push(tag + ' 是推斷內容，必須附 note 說明依據');
+      }
+      var coords = el.type === 'circle' ? ['cx', 'cy', 'r'] : (el.type === 'line' || el.type === 'arrow') ? ['x1', 'y1', 'x2', 'y2'] : ['x', 'y'];
+      coords.forEach(function (k) { if (!checkNum(el[k], 0, 1000)) errors.push(tag + ' 座標 ' + k + ' 超出 0–1000 或不是數字'); });
+      if (el.type === 'text') {
+        if (typeof el.text !== 'string' || !el.text.length) errors.push(tag + ' 文字為空');
+        else for (var c = 0; c < el.text.length; c++) if (el.text.charCodeAt(c) > 255) { errors.push(tag + ' 含非 Latin-1 字元，尚不能重畫'); break; }
+      }
+      if (el.type === 'box' && (!checkNum(el.w, 0, 1000) || !checkNum(el.h, 0, 1000))) errors.push(tag + ' 方框缺 w／h');
+    });
+    return { ok: errors.length === 0, errors: errors, inferredCount: inferred };
+  }
+
+  // ── 版面換算：0–1000 → A4 內容區（pt，左上原點）。
+  function toPt(v, origin, span) { return origin + (v / 1000) * span; }
+  function pageBox(pageW, pageH, margin) {
+    var m = margin == null ? 36 : margin;
+    return { x0: m, y0: m, w: pageW - 2 * m, h: pageH - 2 * m };
+  }
+
+  // ── (3) 版面檢查：文字是否超出內容區、彼此是否重疊（用 PDF 模組量字寬）。
+  function layoutIssues(desc, pageW, pageH, margin) {
+    var box = pageBox(pageW, pageH, margin), issues = [], texts = [];
+    (desc.elements || []).forEach(function (el, i) {
+      var tag = '第 ' + (i + 1) + ' 個元素';
+      if (el.type === 'text') {
+        var size = el.size || 14, bold = !!el.bold;
+        var w = PDF.measure(el.text, size, bold);
+        var x = toPt(el.x, box.x0, box.w);
+        if (el.align === 'center') x -= w / 2; else if (el.align === 'right') x -= w;
+        var y = toPt(el.y, box.y0, box.h);
+        var r = { id: tag, x0: x, x1: x + w, y0: y - size, y1: y + size * 0.25 };
+        if (r.x0 < 0 || r.x1 > pageW || r.y0 < 0 || r.y1 > pageH) issues.push(tag + '「' + el.text + '」超出頁面');
+        texts.push(r);
+      }
+    });
+    for (var a = 0; a < texts.length; a++) for (var b = a + 1; b < texts.length; b++) {
+      var p = texts[a], q = texts[b];
+      if (p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1) issues.push(p.id + ' 與 ' + q.id + ' 文字重疊');
+    }
+    return issues;
+  }
+
+  // ── (4) 重畫：依頁面描述畫到 PDF.Page。pageW/H 預設 A4（pt）。
+  // 元素的 src=inferred 會畫成虛線以外的同樣外觀，但在 notes 收集，附錄列出。
+  function drawPage(desc, pageW, pageH, margin) {
+    var pg = new PDF.Page(pageW, pageH), box = pageBox(pageW, pageH, margin);
+    var X = function (v) { return toPt(v, box.x0, box.w); }, Y = function (v) { return toPt(v, box.y0, box.h); };
+    (desc.elements || []).forEach(function (el) {
+      var fill = el.fill || null, stroke = el.stroke || null, lw = el.lw || 1;
+      if (el.type === 'text') {
+        pg.text(el.text, X(el.x), Y(el.y), { size: el.size || 14, bold: !!el.bold, color: el.color || [0, 0, 0], align: el.align || 'left' });
+      } else if (el.type === 'box') {
+        pg.roundRect(X(el.x), Y(el.y), (el.w / 1000) * box.w, (el.h / 1000) * box.h, el.r || 6, { fill: fill, stroke: stroke, lw: lw });
+      } else if (el.type === 'circle') {
+        pg.circle(X(el.cx), Y(el.cy), (el.r / 1000) * box.w, { fill: fill, stroke: stroke, lw: lw });
+      } else if (el.type === 'line') {
+        pg.line(X(el.x1), Y(el.y1), X(el.x2), Y(el.y2), { stroke: stroke || [0, 0, 0], lw: lw });
+      } else if (el.type === 'arrow') {
+        pg.arrow(X(el.x1), Y(el.y1), X(el.x2), Y(el.y2), { color: stroke || [0, 0, 0], lw: lw });
+      }
+    });
+    return pg;
+  }
+
+  function inferredNotes(desc) {
+    return (desc.elements || []).filter(function (e) { return e.src === 'inferred'; }).map(function (e) { return e.note; });
+  }
+
+  return {
+    segmentPages: segmentPages, medianAbsDiff: medianAbsDiff,
+    validatePageDesc: validatePageDesc, layoutIssues: layoutIssues,
+    drawPage: drawPage, inferredNotes: inferredNotes, pageBox: pageBox
+  };
+});
+
+// video_material_run.js — 影片教材擷取的流程（依賴注入，無 DOM、無模型呼叫；測試用假的）。
+// 流程（每支影片）：探長度 → 每秒取一格影格 → 分頁 → 每頁挑最清楚的一格 → 看圖模型讀成頁面描述（欄位檢查、不合格重問）
+//                  → 向量重畫（經 FaDocOffice）→ 輸出 pptx／docx／pdf。
+// 每一段都從 deps 注入；缺哪個依賴就丟錯並寫出名字（不假裝完成）。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./video_material_core.js'));
+  else root.FaVideoMaterialRun = factory(root.FaVideoMaterial);
+})(typeof self !== 'undefined' ? self : this, function (C) {
+  'use strict';
+
+  var STEP_SEC = 1; // 每秒一格（整支影片找頁用）
+
+  function need(fn, name) {
+    if (typeof fn !== 'function') throw new Error('影片教材缺少依賴：' + name + '（沒接上就不假裝完成）');
+  }
+
+  // 取樣時間點：0, step, 2*step … 直到影片結束前一格
+  function sampleTimes(durationSec, stepSec) {
+    var out = [], d = Number(durationSec) || 0, s = Number(stepSec) > 0 ? Number(stepSec) : STEP_SEC;
+    for (var t = 0; t < d; t += s) out.push(Math.round(t * 1000) / 1000);
+    return out;
+  }
+
+  // 一支影片的流程。回傳 { pages: [{index, start, end, desc, frameSec}], failures: [...] }
+  // deps: probe(video)→{durationSec}; captureFrame(video,t)→jpeg bytes; pixels(jpeg)→{w,h,gray}
+  //       segmentFrames(frames)→[{startIdx,endIdx}] （分頁；item 3 換成墨跡遮罩比對）
+  //       pickFrame(frames, seg)→frame（每頁最清楚的一格；item 5 換成多格中位數去手）
+  //       describePage(jpeg, pageIndex)→{desc, errors}（看圖模型＋欄位檢查＋重問；item 1）
+  //       render: {pdf|pptx|docx: (model)→bytes}（經 FaDocOffice；item 4）
+  async function analyzeVideo(video, deps, opts) {
+    need(deps.probe, 'probe'); need(deps.captureFrame, 'captureFrame'); need(deps.pixels, 'pixels');
+    need(deps.segmentFrames, 'segmentFrames'); need(deps.pickFrame, 'pickFrame'); need(deps.describePage, 'describePage');
+    var o = opts || {};
+    var pr = await deps.probe(video);
+    var duration = Number(pr && pr.durationSec) || 0;
+    if (!(duration > 0)) throw new Error('讀不到影片長度：' + (o.name || ''));
+    var times = sampleTimes(duration, o.stepSec);
+    var frames = [];
+    for (var i = 0; i < times.length; i++) {
+      var jpeg = await deps.captureFrame(video, times[i]);
+      if (!jpeg || !jpeg.length) throw new Error('第 ' + times[i] + ' 秒影格擷取失敗');
+      var px = await deps.pixels(jpeg);
+      frames.push({ t: times[i], jpeg: jpeg, w: px.w, h: px.h, gray: px.gray });
+    }
+    var segs = deps.segmentFrames(frames);
+    var pages = [], failures = [];
+    for (var k = 0; k < segs.length; k++) {
+      var seg = segs[k];
+      var pick = deps.pickFrame(frames, seg);
+      var res = await deps.describePage(pick.jpeg, k + 1);
+      if (!res || !res.desc) { failures.push({ page: k + 1, at: pick.t, errors: (res && res.errors) || ['看圖失敗'] }); continue; }
+      pages.push({ index: k + 1, start: frames[seg.startIdx].t, end: frames[seg.endIdx].t, frameSec: pick.t, desc: res.desc });
+    }
+    return { duration: duration, pages: pages, failures: failures, segmentCount: segs.length };
+  }
+
+  // 批次：依序跑每支影片；產檔交給 deps.render＋deps.writeOut（寫到本機或交付對話）
+  async function runBatch(job, deps) {
+    need(deps.videos, 'videos（列出要跑的影片）');
+    var list = await deps.videos(job);
+    var outs = [], failed = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      try {
+        var res = await analyzeVideo(item.video, deps, { name: item.name, stepSec: job && job.stepSec });
+        var base = item.name || ('video' + (i + 1));
+        var model = { title: base, pages: res.pages, failures: res.failures };
+        var deliver = (job && job.deliver) || ['pdf', 'pptx', 'docx'];
+        for (var k = 0; k < deliver.length; k++) {
+          var fmt = deliver[k];
+          need(deps.render && deps.render[fmt], 'render.' + fmt + '（輸出尚未接上）');
+          var bytes = await deps.render[fmt](model);
+          outs.push(await deps.writeOut(base, fmt, bytes));
+        }
+      } catch (e) {
+        failed.push({ name: item.name || ('video' + (i + 1)), error: String((e && e.message) || e) });
+      }
+    }
+    return { outputs: outs, failed: failed, total: list.length };
+  }
+
+  return { sampleTimes: sampleTimes, analyzeVideo: analyzeVideo, runBatch: runBatch, STEP_SEC: STEP_SEC };
+});
 // ==== VIDEO-REPORT-END ====
 class FloatingAssistant {
     // tw_stock_db客製: 2026-08-28使用者要求——讓host頁面能在`new FloatingAssistant()`
@@ -118396,6 +118833,12 @@ class FloatingAssistant {
             '/media-transcribe-videos', '[fap:存取點/路徑 …] [--out fap:存取點] [--chat] [要的格式，例如「pptx 和 pdf」]',
             '把影片做成「逐字稿＋關鍵影格」報告：每支影片各產 pptx、docx、pdf（格式從話裡判讀，沒說就三個都產；pdf 一定由 pptx 轉出）。直接用自然語言就好，例如：/media-transcribe-videos 幫我把 fap "課程_2-4" (C:/影片/課程_2-4/) 的影片轉成逐字稿投影片，輸出到 C:/影片/課程_2-4/逐字稿投影片報告。認得的：存取點名稱（fap "名稱" 或 fap:名稱/路徑）、完整路徑（有引號或括號最穩）、輸出位置（「輸出到／放到／存到 X」，或「放到對話」）。路徑不在存取點底下會跳卡片問要不要加成存取點；輸出位置都沒說會跳卡片問（放到對話／放到資料夾／兩者都要／取消）。沒有輸入才會擋。資料夾預設只掃第一層，說「資料夾內所有」才遞迴。續跑：資料夾輸出的已完成檔案會跳過。背景執行，進度在對話日誌。',
             (argsText) => this._handleMediaTranscribeVideosCommand(argsText)
+        );
+        // /media-video-material：影片→乾淨的教材（每頁依看圖模型讀出的描述向量重畫，附錄放原始影格）；跟 video_material 工具走同一流程
+        this.register_slash_command(
+            '/media-video-material', '[fap:存取點/路徑 …] [--out fap:存取點] [--chat] [要的格式，例如「pdf 和 pptx」]',
+            '把影片做成乾淨的教材：每頁由看圖模型讀成描述、照描述重畫（不是貼截圖），附錄放原始影格；每支影片各產 pdf、pptx、docx。需要已設定的看圖模型（進階設定 → LLM Models 裡有支援讀圖的模型）；沒有就會在對話直接說明。背景執行，進度在通知卡片。',
+            (argsText) => this._handleMediaVideoMaterialCommand(argsText)
         );
         // tw_stock_db客製: 2026-09-22使用者要求新增的4個media指令。時間範圍
         // 格式跟/media-dub-video一致：<開始>-<結束>，可以是秒數或"分:秒"，
@@ -123227,6 +123670,26 @@ ${fnData.code}
             { type: 'object', properties: { session: { type: 'string', description: '工作階段 id（不給就用最近一個）' }, ops: { type: 'array', items: { type: 'object' }, description: '編修指令' }, model_jsonl_read: { type: 'boolean', description: '把模型攤平成 JSONL 讀（levels 只攤前幾層、path 往下鑽某個節點）' }, levels: { type: 'number' }, path: { type: 'string', description: 'model_jsonl_read：要往下鑽的節點（JSON Pointer，例如 /classes）' }, model_jsonl: { type: 'array', items: { type: 'string' }, description: '整份模型的 JSONL 行（必須全部展開）；還原後取代目前的模型' }, next: { type: 'boolean', description: '小窗口分段寫：只回程式算出的下一格（焦點標頭、兄弟的命名、答法範例）；一次只做這一格' }, queue: { type: 'boolean', description: '套完 ops 後自動附上下一格（next_unit）；每次只回這一格的 ops，直到 done' }, auto_fix: { type: 'boolean', description: '讓程式找問題、小模型挑修法' }, use_model: { type: 'boolean', description: 'false＝不問模型，全用程式的預設修法' } } }
         );
         // domain-gated 工具（registerOptional）：不出現在根層級的工具清單（不佔每一輪的 context），一般 AI 要用時透過 delegate_to_subagent 進 file_analysis／media_av domain 才看得到；離線訓練器規則與 /media-image-to-pdf 則直接呼叫。
+        // video_material：影片→乾淨教材（向量重畫）。跟 /media-video-material 共用 _videoMaterialStart；沒有看圖模型就直接回報，不貼截圖假裝完成
+        registerOptional('video_material',
+            '把影片（單檔、多檔或資料夾）做成乾淨的教材：每頁由看圖模型讀成描述，照描述向量重畫（不是貼截圖），附錄放原始影格；每支影片各產 .pdf、.pptx、.docx。使用者說「影片教材」「乾淨的教材」「重畫」「像 Muse」指這個工具（與 video_report 不同：video_report 是逐字稿＋影格）。inputs：fap:名稱/路徑 的陣列；output：fap:名稱/路徑（放到資料夾）；chat:true＝放到對話。沒有設定看圖模型時會直接回報原因，不要改用貼截圖。背景執行，進度在通知卡片。',
+            async function (rawArgs) {
+                let parsed = {};
+                try { parsed = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                const inputs = (Array.isArray(parsed.inputs) ? parsed.inputs : (parsed.input ? [parsed.input] : [])).map(String).filter(Boolean);
+                if (!inputs.length) return JSON.stringify({ ok: false, error: '缺少輸入：給 inputs（fap:名稱/路徑 的陣列）' });
+                const r = await this._videoMaterialStart({ inputs: inputs, output: parsed.output ? String(parsed.output) : '', chat: !!parsed.chat, prompt: String(parsed.prompt || ''), recursive: !!parsed.recursive, force: !!parsed.force });
+                return JSON.stringify({ ok: !!r.ok, started: !!r.started, message: r.message });
+            },
+            { type: 'object', properties: {
+                inputs: { type: 'array', items: { type: 'string' }, description: 'fap:名稱/路徑 的陣列（單檔、多檔或資料夾）' },
+                output: { type: 'string', description: '（選填）輸出到存取點資料夾：fap:名稱/路徑' },
+                chat: { type: 'boolean', description: '（選填）true＝產出的檔案交付到目前對話' },
+                prompt: { type: 'string', description: '（選填）使用者原話' },
+                recursive: { type: 'boolean', description: '（選填）資料夾是否遞迴，預設否' },
+                force: { type: 'boolean', description: '（選填）是否重做已完成的檔案，預設否（續跑）' }
+            }, required: ['inputs'] }
+        );
         registerOptional('video_report',
             '把影片（單檔、多檔或資料夾）做成「逐字稿＋關鍵影格」報告：每支影片各產 .pptx（每張投影片＝一個關鍵影格＋該段逐字稿）、.docx（逐字稿全文＋影格穿插、含時間戳）、.pdf（由 pptx 轉出，頁數＝投影片數）。使用者說「影片轉逐字稿」「關鍵影格」「簡報」「文件」「pdf」「批次」「資料夾」「存取點」都指這個工具。來源可以是存取點（fap:名稱/路徑）。逐字稿用離線 Whisper。背景執行、逐檔回報進度，完成後列出成功／失敗／跳過清單。' +
             '【輸入】inputs：fap:名稱/路徑 的陣列（單檔、多檔或資料夾都可以）。資料夾預設只掃第一層；recursive:true 才遞迴。只收 mp4／mkv／mov／webm／avi。\n' +
@@ -173975,6 +174438,108 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
 
     // 桌面版才有主行程的影片報告通道與本機檔案（python 後端用）；網頁版只能用內建後端
+    // ── 影片教材（/media-video-material、video_material 工具）──
+    // 接線在這裡；流程在 window.FaVideoMaterialRun（renderer/src/media/video_material_run.js，依賴注入）。
+    // 還沒接上的段落（看圖讀頁、輸出）丟出「尚未接上」的錯誤，不會假裝完成。
+    async _handleMediaVideoMaterialCommand(argsText) {
+        const B = window.FaVideoReportBatch;
+        if (!B || !window.FaVideoReportFap || !window.FaVideoMaterialRun) { this._cmdSay('⚠️ /media-video-material：影片教材的程式模組沒有載入，請重新整理頁面後再試。'); return; }
+        const text = String(argsText || '').trim();
+        if (!text) { this._cmdSay('⚠️ /media-video-material：要給影片來源，例如 /media-video-material fap "課程" 的影片。'); return; }
+        const labels = await this._videoReportLabels();
+        const p = B.parseNatural(text, { labels: labels });
+        if (p.errors.length) { this._cmdSay('⚠️ /media-video-material：' + p.errors[0]); return; }
+        const got = await this._videoReportResolveInputs(p, labels.map((label) => ({ label: label })), labels);
+        if (got.cancelled) { this._cmdSay('已取消 /media-video-material（沒有執行）。'); return; }
+        const r = await this._videoMaterialStart({ inputs: got.inputs, output: p.outputRef || '', chat: !!p.chat, prompt: text });
+        this._cmdSay(r.message);
+    }
+
+    // 指令與工具共用：檢查看圖模型 → 輸出位置 → 輸入檢查（同 video_report）→ 背景逐支跑
+    async _videoMaterialStart(opts) {
+        const B = window.FaVideoReportBatch, F = window.FaVideoReportFap;
+        const inputs = (opts.inputs || []).map(String).filter(Boolean);
+        if (!inputs.length) return { ok: false, message: '⚠️ 缺少輸入：給存取點或路徑。' };
+        // 看圖模型：沒有任何可讀圖的 LLM Model 就直接說明（離線看圖模型尚未接上這條流程）
+        const rows = typeof this._orderedVisionCandidateRows === 'function' ? this._orderedVisionCandidateRows() : [];
+        if (!rows.length) return { ok: false, message: '⚠️ 影片教材需要看圖模型，目前沒有設定任何能讀圖的 LLM Model（進階設定 → LLM Models）。設定好後再執行一次；這次沒有貼截圖，也沒有產出檔案。' };
+        let workRoot = 'opfs-work';
+        if (this._videoReportDesktop()) {
+            try { workRoot = await window.desktopAPI.videoReport.tempRoot(); } catch (e) { return { ok: false, message: '⚠️ 無法取得暫存資料夾：' + String((e && e.message) || e) }; }
+        }
+        const labels = await this._videoReportLabels();
+        const decision = B.decideOutput({ prompt: String(opts.prompt || ''), chat: !!opts.chat, out: opts.output || null });
+        const choice = await this._videoReportChooseOutput(inputs, decision, labels);
+        if (choice.cancelled) return { ok: false, message: '已取消：沒有選輸出位置，什麼都沒執行。' };
+        const chatDir = choice.chat ? String(workRoot).replace(/[\\\/]+$/, '') + '/chat-material-' + Date.now() : null;
+        const deps = this._videoReportFapDeps();
+        let prep;
+        try {
+            prep = await F.prepare(deps, { inputs: inputs, output: choice.out || '', prompt: String(opts.prompt || ''), recursive: !!opts.recursive, force: !!opts.force, workRoot: workRoot, chatDir: chatDir, chatOnly: !!choice.chat && !choice.out, backend: 'inapp', plan: null });
+        } catch (e) { return { ok: false, message: '⚠️ ' + String((e && e.message) || e) }; }
+        const todo = prep.queue.filter((q) => !q.skipReason && q.item);
+        const skipped = prep.queue.length - todo.length;
+        if (!todo.length) return { ok: true, started: false, message: '沒有要處理的影片（' + skipped + ' 支已完成跳過）。' };
+        const where = [choice.chat ? '對話' : null, choice.out ? choice.out : null].filter(Boolean).join(' + ');
+        const nt = this.notify, vmId = 'vm-' + Date.now();
+        if (nt) nt.start({ id: vmId, source: '影片教材', title: '影片教材（輸出到 ' + where + '）', stage: '準備中', progress: { current: 0, total: todo.length }, items: todo.map((q) => ({ key: q.name, label: q.name })), message: skipped + ' 支已完成跳過' });
+        const self = this;
+        const runDeps = this._videoMaterialDeps({ fapDeps: deps, outRef: prep.outRef, chatDir: chatDir });
+        runDeps.videos = async () => {
+            const out = [];
+            for (const q of todo) {
+                const file = await deps.readFile(q.item.ref);
+                out.push({ name: q.item.name.replace(/\.[^.]+$/, ''), video: { blob: file, name: q.item.name } });
+            }
+            return out;
+        };
+        window.FaVideoMaterialRun.runBatch({ deliver: ['pdf', 'pptx', 'docx'] }, runDeps).then((r) => {
+            (r.failed || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'failed', detail: x.error || '' }); });
+            (r.outputs || []).forEach((x) => { if (nt) nt.setItem(vmId, x.name, { status: 'ok' }); });
+            const counts = '成功 ' + (r.outputs || []).length + ' 份檔案、失敗 ' + (r.failed || []).length + ' 支（輸出到 ' + where + '）';
+            if (nt) nt.finish(vmId, { message: counts }); else self._log('🎬 影片教材：' + counts);
+            self._cmdSay('🎬 影片教材結果：' + counts + (r.failed && r.failed.length ? '\n' + r.failed.map((x) => '・' + x.name + '：' + x.error).join('\n') : ''));
+        }).catch((e) => {
+            const msg = String((e && e.message) || e);
+            if (nt) nt.fail(vmId, '影片教材失敗：' + msg); self._cmdSay('🎬 影片教材失敗：' + msg);
+        });
+        return { ok: true, started: true, message: '影片教材已在背景開始：' + todo.length + ' 支影片，輸出到 ' + where + '。進度在通知卡片。' + (skipped ? '（' + skipped + ' 支已完成跳過）' : '') };
+    }
+
+    // 依賴注入：影格、像素、分頁、挑格、看圖、重畫、寫出。每個 key 對應 FaVideoMaterialRun 的一段。
+    _videoMaterialDeps(ctx) {
+        const me = this;
+        const inappFor = (video) => { if (!video.idep) video.idep = me._videoReportInappDeps(video.blob); return video.idep; };
+        const notReady = (what) => async () => { throw new Error(what + '（影片教材尚未接上，見 docs/REPORT.video-material.md）'); };
+        return {
+            probe: (video) => inappFor(video).probe(),
+            captureFrame: (video, t) => inappFor(video).captureFrame(video, t),
+            // 縮成 64 寬的灰階矩陣：分頁與挑格用（影格本身仍是 JPEG）
+            pixels: async (jpeg) => {
+                const bmp = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
+                const W = 64, H = Math.max(1, Math.round(64 * bmp.height / bmp.width));
+                const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+                const g = cv.getContext('2d'); g.drawImage(bmp, 0, 0, W, H);
+                const d = g.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);
+                for (let i = 0; i < W * H; i++) gray[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) | 0;
+                return { w: W, h: H, gray: gray };
+            },
+            // 分頁：目前用中位數差分（item 3 換成紙張拉正＋墨跡遮罩）
+            segmentFrames: (frames) => window.FaVideoMaterial.segmentPages(frames.map((f) => f.gray), { thr: 6, minRun: 4 }),
+            // 挑格：目前取段中間一格（item 5 換成多格中位數去手）
+            pickFrame: (frames, seg) => frames[Math.floor((seg.startIdx + seg.endIdx) / 2)],
+            describePage: notReady('看圖讀頁'),
+            render: { pdf: notReady('pdf 輸出'), pptx: notReady('pptx 輸出'), docx: notReady('docx 輸出') },
+            writeOut: async (base, fmt, bytes) => {
+                if (!ctx.outRef) throw new Error('對話輸出尚未接上（影片教材第 4 項）');
+                let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                const ref = String(ctx.outRef).replace(/[\/]+$/, '') + '/' + base + '.' + fmt;
+                await ctx.fapDeps.writeFile(ref, btoa(bin));
+                return { name: base + '.' + fmt, ref: ref };
+            }
+        };
+    }
+
     _videoReportDesktop() { return !!(window.desktopAPI && window.desktopAPI.videoReport && window.desktopAPI.rawfs); }
 
     // 存取點名稱：桌面版用 roots；網頁版用 fileAccessPoints（OPFS 或選過的資料夾）
