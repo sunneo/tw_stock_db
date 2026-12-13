@@ -154556,9 +154556,9 @@ ${sourceTool.handlerScript}
             const bmp = await createImageBitmap(g.canvas);
             try { this._terminalGuiHost(session).present(g.id, g.node, bmp); } catch (_) { try { bmp.close(); } catch (_2) { /* */ } }
         };
-        let guiChain = Promise.resolve();
+        let guiChain = Promise.resolve(), sawOut = false;
         try {
-            const r = await new Promise((resolve) => {
+            const runOnce = () => new Promise((resolve) => {
                 worker = new Worker(url);
                 unreg = this._terminalRegisterAbort(session, () => resolve({ exitCode: 130, error: null }));
                 const cap = Number(guiTimeoutSec) || 0;
@@ -154566,15 +154566,23 @@ ${sourceTool.handlerScript}
                 worker.onerror = (e) => resolve({ exitCode: null, error: String(e.message || '執行器載入失敗') });
                 worker.onmessage = (e) => {
                     const m = e.data;
-                    if (m.type === 'stdout') w(outDec.decode(m.bytes, { stream: true }));
+                    if (m.type === 'stdout') { sawOut = true; w(outDec.decode(m.bytes, { stream: true })); }
                     else if (m.type === 'stderr') w(errDec.decode(m.bytes, { stream: true }), true);
                     else if (m.type === 'progress') { const pct = Math.floor(100 * m.done / m.total); if (pct !== lastPct && pct % 20 === 0) { lastPct = pct; session.term.write('\x1b[2m[wine 資產 ' + pct + '%]\x1b[0m\r\n'); } }
                     else if (m.type === 'file') { try { this._writeBytesToTerminalFs(fsStore, m.path, m.bytes); wrote = true; } catch (err) { w(filename + ': 寫不進 ' + m.path + '：' + String((err && err.message) || err) + '\n', true); } }
-                    else if (m.type === 'gui_frame') guiChain = guiChain.then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 worker.postMessage({ type: 'run', base, exe: bytes, exeName, args: p.args, files, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined });
             });
+            let r = await runOnce();
+            // 失敗又沒有任何輸出，而且是 Windows 的「找不到 dll／模組」（0xc0000135）：多半是本機快取的資產過期，清掉快取重新下載後再試一次
+            if (r.error && !sawOut && /-1073741515|0xc0000135/i.test(r.error)) {
+                w('[wine] 啟動失敗（找不到系統 dll），本機資產可能過期；清除快取、重新下載後再試一次…\n', true);
+                try { if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); } catch (_) { /* 舊 Worker 已結束 */ }
+                try { if (typeof caches !== 'undefined') await caches.delete('fa-wine-assets-v1'); } catch (_) { /* 沒有 Cache Storage */ }
+                lastPct = -1; r = await runOnce();
+            }
             if (wrote) { try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } }
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
             else done(r.exitCode);
