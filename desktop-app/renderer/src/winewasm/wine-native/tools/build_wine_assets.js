@@ -64,13 +64,13 @@ Wine 以 GNU LGPL 2.1 或更新版授權。對應原始碼為上述 tarball 加�
 
 | 檔案 | 說明 | 授權 |
 |---|---|---|
-| unix_min.wasm | Wine ntdll Unix 側（dlls/ntdll/unix）編成 wasm32 | LGPL-2.1+ |
+| unix_min.wasm | Wine ntdll 與 win32u 的 Unix 側（dlls/ntdll/unix、dlls/win32u）加上本專案的 wasmdrv 使用者驅動，編成 wasm32 | LGPL-2.1+ |
 | wsrv.wasm | wineserver（server/）編成 wasm32 | LGPL-2.1+ |
 | i386-windows/*.dll | Wine 內建 PE：${DLLS.join('、')} | LGPL-2.1+ |
 | nls/*.nls | Wine 的 NLS 資料（nls/ 由 Unicode Consortium 資料產生） | LGPL-2.1+（資料來源：Unicode License） |
 | prefix/*.reg | 以原生 wineboot 初始化的前綴登錄檔（內容由 Wine 的 wine.inf 產生） | LGPL-2.1+ |
 
 完整性：manifest.json 記錄每個檔案的大小與 SHA-256，載入端必須驗證。
-未列入：任何 Microsoft 程式碼；字型；GUI 相關 dll（user32／win32u 等尚未接入）。
+未列入：任何 Microsoft 程式碼；字型（文字繪製尚未接入）。
 `);
 console.log('已寫出 ' + W + '（' + files.length + ' 個檔案，' + files.reduce((n, f) => n + f.size, 0) + ' 位元組）');

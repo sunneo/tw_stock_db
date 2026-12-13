@@ -261,6 +261,33 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 4. 與終端機一致的其他接線：socket 接主程式（假 socket server／client，winsock→FAP）、與 python／cpp／gtk／sdl 同一套 job 層；`wine x.exe` 命令。
 5. 提交前：跑 m0／hello 的 align（595／623）、x86_subset／linux_abi_m4／abi_layout 回歸（unix_host 的 sendmsg fd 改動與 SHARED_MAPS 都動到核心路徑，尚未重跑）；`git restore` 建置副產物；刪 TMPDEBUG。
 
+### 2.10 2026-12-13 收尾：wine 視窗程式已接進終端機（v721）；GUI 資產已上傳（wspi-wasm-assets 034b701）
+
+**已完成並實測（commit 2c7e29d85／816a65903，patch v721）**
+- 真 Electron：`wine g0.exe` 結束碼 7，開出 `@gui` 視窗（畫布 1024x768），取樣像素：標題列藍 (50,150,250)、方框邊黑、底色白。`wine nope.exe` 結束碼 127；`wine` 指令現在回傳結束碼（`_terminalWine` 在腳本路徑與互動路徑都回數字）。
+- 路徑：Worker（`web/worker_entry.js`）的 `onGuiFlush` 把 wasmdrv 的髒矩形（BGRA→RGBA）以 `gui_frame` 送回；`_terminalRunPe` 的 `guiFrame` 用 OffscreenCanvas 累積，`createImageBitmap` 後 `_terminalGuiHost(session).present(id,'c1',bmp)`；PE 子系統 2（GUI）與 3（console）都允許。
+- 資產：`build_wine_assets.js` 的 DLLS 加了 win32u／user32／gdi32／imm32／advapi32／sechost／rpcrt4／ucrtbase／ole32／combase／coml2／uxtheme（共 18 個 dll、32 個檔、約 47 MB）。**已上傳** wspi-wasm-assets `034b701`（含更新後的 unix_min.wasm、manifest、LICENSES、對應原始碼 tar 含 wasmdrv.c）；用固定 commit 網址逐檔驗證 SHA-256 全部相符。注意 raw 的 `main` 有幾分鐘快取，剛推完可能還讀到舊 manifest（20 檔）。
+- vm 沙箱（無 Node 全域）：hello.exe 輸出正確、結束碼 7；g0.exe 結束碼 7。對原生 align：m0 595/595、hello 623/623。
+- 為了讓 m0_run.js 能進網頁執行包：PNG 除錯輸出搬到 `tools/gui_png.js`（動態 require，GUIPNG=<檔>）。build_wine_assets 去識別化檢查不再把已去識別化的電腦名稱 WASM-WINE 當洩漏。
+
+**上傳資產的做法（這台機器 stevenyc 帳號沒有 GitHub 憑證）**
+`git clone https://github.com/sunneo/wspi-wasm-assets` 到 scratchpad、複製 `~/wine-work/tmp/wine-assets/wine/*`、commit（作者 Sunneo IceCold＜hungfu.lee 信箱＞，與前一個 commit 同）；push 要走 `ssh automation@127.0.0.1 "ssh hungfu.lee@127.0.0.1 …"`：先 `git bundle` 到 /tmp，再在 hungfu.lee 端 clone＋`git fetch <bundle> HEAD`＋`merge --ff-only`＋`push origin HEAD:main`。
+
+**還沒做（依優先序）**
+1. 視窗大小：g0 要求 200x120，畫布卻是整個螢幕 1024x768（wasmdrv 的 CreateWindowSurface／視窗 rect 回報，未查）；目前 present 時整個螢幕一塊畫布，應只畫視窗矩形或建立每個頂層視窗一個畫布。
+2. 文字：TextOut 沒出字（沒有字型引擎／字型檔；LICENSES 未列字型）。要選字型（授權清單要附）與 freetype 或自繪點陣字。
+3. 輸入：`@gui` 的滑鼠／鍵盤→Wine 訊息佇列（wasmdrv 要實作 ProcessEvents／往伺服端送 hardware input），視窗關閉（WM_CLOSE）回傳；沒有輸入前只能跑「自己會結束」的程式。常駐視窗程式的 GUI 逾時與 Ctrl+C 要測。
+4. 增量畫面／節流（現在每次 flush 都 createImageBitmap＋present）。
+5. 其他接線（使用者原話，console 版已做 FS／FAP）：winsock→主程式假 socket server/client、與 python／cpp／gtk／sdl 同層的 job 接線。
+6. 內建 clang 輸出 PE（使用者要求）：需要 mingw-w64 標頭／import lib 進 sysroot＋ lld 的 mingw 模式，尚未調查；目前只在 `examples/wine/README.md` 註明不支援，範例 .exe 由本機 i686-w64-mingw32-gcc 建。
+7. 網頁版（videos-嗨投資）這台機器沒有該 repo：publish 一律 `--no-web`，網頁 pin 要在有 repo 的機器補；網頁 Worker 執行包要重跑 `build_web_runtime.js`。
+8. wine 子指令（cmd／start／winepath）與 WINEDEBUG 環境變數傳遞目前沒做。
+
+**已知陷阱**
+- 真 Electron eval 必須 `XDG_CONFIG_HOME=<全新空目錄>`（舊目錄刪不掉就換名），否則載入使用者 live-patch；資產用自己的 http 伺服器＋`advancedSettings.terminal.wineAssetsBase`。
+- 啟動前綴登錄檔會被伺服端 `periodic_save` 改寫；已用 registry.c 補丁關掉。若 align 在 `open_key` 分歧，先檢查 `$TMPDIR/wineprefix/*.reg` 是否被改（還原來源：`~/wine-work/tmp/wine-assets/wine/prefix/`）。
+- 發版前 `git restore` 衍生檔（floating-assistant.js、.min.js、update-manifest.json、video-report-py.js、web-lazy）並刪 `web-lazy/chunks/winecon.js`。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
