@@ -1135,3 +1135,34 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 盤面的點擊後顯示與重開後的空白盤面**有**更新，代表這些重繪路徑有效。
 - 計時器數字未前進的現象與第二次 WM_PAINT 的 bug 相符，但尚未證實。
 - 沒有修好第二次 WM_PAINT；§2.41–§2.44 的結論不變。
+
+## §2.46 winemine 視窗外觀：rootless 設計（未實作，留給下一個 session）
+
+**狀態**：周用量到 43%，依收尾規則本輪不實作；只寫設計。尚未改任何程式、沒有重建資產。
+
+**問題**：@gui 視窗把整張 Wine 表面原樣貼上，右側與下方是黑色桌面，裡面又畫一個 Wine 標題列視窗，外層再加一層標題列（雙層框）。
+
+**目標（分三步，各自驗證）**：
+1. 單一頂層視窗：@gui 視窗大小＝Wine 頂層視窗的 client＋選單矩形；Wine 不畫標題列與外框（由外層負責）；無黑邊、無雙框；滑鼠座標正確（外框偏移加回）。
+2. 外層 X 送 `WM_SYSCOMMAND SC_CLOSE` 給該 HWND，程式可結束；標題由 `SetWindowText` 同步到外層標題。
+3. 選單與下拉（owned popup）用無框視窗依相對位置疊上，超出主視窗也要看得到。
+
+**做法（rootless，類似 winex11 managed window）**：
+- `wasmdrv.c` 目前只實作 `pCreateWindowSurface`；補上 Wine 10 的 `user_driver_funcs` 掛點（名稱以 `include/wine/gdi_driver.h` 為準）：`pCreateWindow`、`pDestroyWindow`、`pWindowPosChanged`、`pShowWindow`、`pSetWindowText`、`pGetWindowStyleMasks`。
+- 每個頂層 HWND 對應一個 @gui 視窗：建立、顯示、隱藏、大小、標題、銷毀都通知主機。
+- `pGetWindowStyleMasks` 去掉 caption／frame，讓 Wine 不畫非用戶端區域。
+- 不需要桌面表面，黑色背景自然消失。
+
+**相容**：舊 wasm 不送這些事件時，主機維持原本顯示（不改舊路徑）。
+
+**待確認（下一步第一件事）**：
+- 讀 `include/wine/gdi_driver.h` 的 `user_driver_funcs` 實際欄位與 Wine 10 winex11 的 `CreateWindow`／`WindowPosChanged` 寫法作為參考（需要 WSL 的 `/home/user/wine-full/wine-10.0`）。
+- 主機端（floating-assistant.js 的 `_terminalWine`／guiFrame）接收新事件的協定，需先確認現有 `@gui` 訊息格式。
+
+**其他 TODO（同一次實測回報，未查）**：
+- (1) 無 SharedArrayBuffer 的網頁點擊到畫面更新落後數秒到數十秒，懷疑 guiChain 影格積壓；若是，只呈現最新一張。
+- (2) 開 Game 選單後盤面整個變黑、只剩選單。
+- (3) 外層 X 按了視窗不消失（與步驟 2 相關）。
+- (4) 點 New 後程式偶爾自行結束，原因未知。
+
+**驗證計畫**：每步各跑一次 `node web/node_vm_test.js`（LIVE 點擊與關閉），確認 exit 0 與截圖；舊資產照常跑 `m0 plain` 等回歸。
