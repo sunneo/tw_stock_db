@@ -942,3 +942,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - 測試外殼 `scratchpad/probe/probe.c`：用 calc 自己的 resource.rc 模板（IDD_DIALOG_STANDARD、選單、子視窗）建立對話框，只印子視窗 style／ex／visible／rect，**子視窗會畫出來**（GUIFLUSH 有 30 個子視窗矩形）。所以模板本身沒問題，問題在 calc 的程式碼路徑，還沒找到。
 - **下一步**：`winmain.c` 的 `DlgMainProc` 有 `case WM_DRAWITEM: return SubclassButtonProc(hWnd, wp, lp);`（把父視窗收到的 WM_DRAWITEM 交給按鈕的子類化過程，但 `GWLP_USERDATA` 取到的可能是對話框自己的值），按鈕是 BS_OWNERDRAW。要測這個就需要把 WM_DRAWITEM 路由改掉再試；另一條是在 wasm 端的 user32 追蹤加上子視窗的 WM_PAINT 派送紀錄（需要重新編譯 wasm 的 win32u／user32）。
 - 各變體的 .exe 在 `scratchpad/probe/calc_*.exe`（WSL 來源在 `/home/user/reac/bis/`）。
+
+## §2.31 calc 第三輪、winemine 視窗操作驗收、記事本（TODO）
+
+- **calc WM_DRAWITEM 路由實驗（變體 R，`return FALSE` 取代 `SubclassButtonProc`）**：仍只有頂層 (0,0)-(264,243) 一個 GUIFLUSH，子視窗空白 → 排除。
+- **原生 WSL 差分不可行**：原生 calc 在這個環境沒有顯示器，`WINEDEBUG=+msg,+win` 跑 25 秒只有 509 行（calc_winpos／calc_ncsize），沒有任何 WM_PAINT；沒辦法拿到第一個分歧點。
+- **calc 下一步（TODO）**：在 wasm 端 user32／win32u 追蹤加上子視窗 WM_PAINT 派送與 update region 紀錄（需要重新編譯 wasm 的 user32／win32u）；或先找原生能顯示的環境（Xvfb）再做差分。超過兩批仍無結果，先擱置這一項。
+- **winemine 視窗操作（已驗）**：
+  - 關閉：點標題列右側關閉鈕（移到 150,10、ldown、lup）→ 結束碼 0；對照組：點棋盤（60,100）→ 不結束（逾時）。
+  - 拖曳：標題列（60,8）按下後移動到 (140,90)、放開，`+win` 追蹤有 `sys_command_size_move hwnd … hittest 2`（SC_MOVE）與 `NtUserSetWindowPos … 80,82`，視窗確實移動。（頁面上的視窗位置是 GUI 主機的事，這裡只驗到 wasm 端。）
+- **多次執行的資產快取**：無法在 node 測試（快取在桌面版的 Cache Storage `fa-wine-assets-v1`），TODO 在桌面實機驗。
+- **記事本（notepad.exe，Wine 內建）**：
+  - 原本的資產缺 `comdlg32.dll`（notepad 匯入）。已把 `comdlg32.dll`、`winspool.drv`、`compstui.dll` 加進 `tools/build_wine_assets.js` 的 DLLS（本機重建 57 個檔、79,684,914 位元組）。**資產清單變大，發布前要確認**。
+  - `unix_host.js` 加了 `dlopen`／`dlsym`／`dlerror`／`dlclose` 存根（都回 0）。
+  - 目前卡在：`未實作的 unix 呼叫：handle 0x0 code 1`（winspool 的 Unix 側模組沒有載入，handle 為 0）。下一步：讓 winspool 的 unixlib 載入失敗時走正常的「沒有後端」路徑，或排除 winspool 的載入（notepad 的列印路徑）。
+  - 鍵盤驗收的程式（打字 H、I 後看畫面）還沒有跑到。

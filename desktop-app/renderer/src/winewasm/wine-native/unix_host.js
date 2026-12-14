@@ -199,6 +199,8 @@ class UnixHost {
     const L = {};
     L.posix_spawn = (pidP) => { self.serverStarted = true; if (pidP) c.wr32(pidP, 4242); return 0; };
     L.waitpid = (pid, statP) => { if (statP) c.wr32(statP, 0); return pid; };
+    // 動態載入（wasm 沒有 dlopen）：記事本經 winspool 的印表機後端會試著載入 libcups，載入失敗就走「沒有印表機後端」的正常路徑
+    L.dlopen = () => 0; L.dlsym = () => 0; L.dlerror = () => 0; L.dlclose = () => 0;
     L.pthread_getspecific = (k) => (c.tls.has(k) ? c.tls.get(k) : self.teb);
     L.getenv = (nameP) => LIBC(c).getenv(nameP);
     // win32u（GUI）新增的 libc 匯入：數學函式用 JS 的 Math；strstr；pthread_once（單執行緒：第一次呼叫時執行 init 函式）
