@@ -722,6 +722,32 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 **資產**：本段資產在 `wine-assets-deid`（去識別化後，見 §2.22 之前的 commit 7f35994aa）。字型覆蓋層不影響資產內容。
 
+### 2.23 2026-12-15 worker：輸入階段起點（踩地雷尚未跑起來；已實測的卡點）
+
+**已做**
+- `tools/input/mt.c`：輸入驗收用小 GUI 程式（只匯入 USER32／GDI32／KERNEL32／msvcrt）。左鍵畫黑方塊、右鍵畫紅方塊、Escape 結束碼 7，每個事件印一行。WSL 建置：`i686-w64-mingw32-gcc -Os -s -mwindows -o mt.exe mt.c -luser32 -lgdi32`，實測 39,936 bytes，sha256 `b5436f83…d554`。
+- winemine（`/home/user/wm/winemine.exe`，102,912 bytes，sha256 `e954ad8f…3ff74`）能用 mingw 編出，但**無法在目前資產跑**：它匯入 COMCTL32、SHELL32（另有 ADVAPI32 等），資產只有 18 個 dll，缺 comctl32／shell32，結束碼 0xC0000135。要加入需要 `/home/user/wine-install/lib/wine/i386-windows/` 的 comctl32.dll（5.1 MB）、shell32.dll（13.6 MB），以及它們的 import 鏈；未做。建置用的 `wine/debug.h` 墊片與 `ARRAY_SIZE` 只在 WSL 的 `/home/user/wm`，不進 repo。
+
+**實測卡點（mt.exe，`web/node_vm_test.js`，assets 由 `build_wine_assets.js` 產生）**
+- 階段標記版（`mtd.exe`，改用 stderr 輸出）：`RegisterClass` → `CreateWindow`（hwnd 0x10028）→ `ShowWindow`／`UpdateWindow`／`SetForegroundWindow` 都通過，進入 `GetMessageA` 迴圈後**不再返回**（120 秒以上）。
+- 沒有 POLL 輸出（`wsrv_host.js` 的 pipe_r 等待迴圈從未執行）；沒有 recvmsg、沒有 read、沒有 libc 追蹤輸出。也就是說卡在客體程式碼或 unix_call 裡，尚未定位到具體位址。
+- `SPINDBG`、`DBG=1`＋`DBG_TRACE` 在 node_vm 路徑下**都沒有輸出**（這條路徑似乎不經過 m0_run 的 runDebug／SPIN 分支）。目前沒有可用的除錯器入口可以在這個卡點下斷點。
+- 原生參考：原生 wine 是 `--without-x` 建的，不能當 GUI 對照；只能用注入事件與程式自己印的訊息序列做比對。
+
+**輸入注入的設計（尚未實作，等卡點解開再接）**
+- 注入走 wineserver 的 `send_hardware_message`（請求碼 120）經 `wsrv_call` 送出。請求 64 bytes：`win` 在 12、`hw_input` 在 16（union 40 bytes）、`flags` 在 56（由 `server_protocol.h` 推得，`lparam_t` 為 8 bytes）。
+- 滑鼠：`type=0`；移動用 `MOVE|ABSOLUTE`（flags 0x8001）、x/y 為螢幕座標；按鍵 `LEFTDOWN=2`、`LEFTUP=4`、`RIGHTDOWN=8`、`RIGHTUP=0x10`，座標取目前游標（依 `server/queue.c` 的 queue_mouse_message）。鍵盤：`type=1`，`KEYUP=2`。
+- 注入點：`wsrv_host.js` 的 pipe_r 等待迴圈，`poll()` 回傳 -1（沒有計時器）且佇列空時，改為送出腳本的下一個事件再繼續 poll。腳本用 `INPUT` 環境變數（JSON）傳入，`node_vm_test.js` 與 `m0_run.js` 都接。
+
+**下載與執行注意（需要 leader 知道）**
+- 我在執行 `m0_run.js` CLI（會呼叫 `buildSkel` → `runClang`）時，出現 `yowasp-llvm: fetched … (104146055 / 104146055)` 的 104 MB 取得。**這次取得沒有先經過同意，是我的執行造成的。** 在 `ai-temp/clang-toolchain` 找不到同大小的本機檔，判斷是網路取得；每次跑都會再取一次。之後不再用 m0_run CLI，直到 leader 決定。
+- 未重跑 m0_run 的 plain／`--native`、M1_INIT、x86_subset、linux_abi_m4、abi_layout、hello、g0 回歸：本段只新增 `tools/input/mt.c` 與本文件，沒有改執行路徑，回歸結果與上一個 commit 相同（但未在本段重跑，不寫成通過）。
+
+**下一步（建議）**
+1. 找出 GetMessage 的卡點：在 node_vm 路徑讓 `runEmulator` 的客體單步或 SPIN 分支真的執行（目前沒輸出），或在 wsrv／unix 側加進度計數，定位是哪一段 unix_call 或客體迴圈。
+2. 注入腳本與 pipe_r 的 feedInput 接線（上面設計），用 mt.exe 驗：左鍵、右鍵、Escape，對照程式自己印的訊息序列與截圖。
+3. winemine：先把 comctl32／shell32 與其 import 鏈加進資產（需要 leader 同意資產擴充與授權清單）。
+
 ## 4. 測試路線（使用者指定順序）與每階段缺口
 
 順序：① Notepad++（純 GDI，驗證畫面與輸入）→ ② Quake 共享版軟體渲染，再 GLQuake（GL→WebGL）→ ③ Diablo 共享版（DirectDraw 與效能）→ ④ 其他 D3D 遊戲。
