@@ -124657,19 +124657,19 @@ class FloatingAssistant {
             cudaMatmulKernel: ['off', 'mm_vec4_f32', 'mm_tiled_f32'].indexOf(raw.cudaMatmulKernel) >= 0 ? raw.cudaMatmulKernel : 'auto',
             cudaCompatFloat64: (raw.cudaCompatFloat64 === 'exact' || raw.cudaCompatFloat64 === 'f32') ? raw.cudaCompatFloat64 : 'auto',
             nrGpuHead: raw.nrGpuHead === 'on' ? 'on' : 'off',   // 桌面版離線模型 lm_head 走 WebGPU（實驗，預設關）
-            llmGpuHead: raw.llmGpuHead === 'on' ? 'on' : 'off', // 網頁版離線模型 lm_head 走 GPU（實驗，預設關）
+            llmGpuHead: raw.llmGpuHead === 'on' || raw.llmGpuHead === 'cpu' ? raw.llmGpuHead : 'off', // 網頁版離線模型 lm_head 走 GPU（實驗，預設關）
             gpuAccel: raw.gpuAccel === 'off' ? 'off' : 'on', // （2026-11-17 改名自 gpuAuto：舊設定檔存過預設的 'off'，改名才能讓所有人預設開）
              // GPU 加速總開關（預設開；device_pick.js：有真 GPU 就開各條路徑，軟體模擬或沒有 WebGPU 就不開；每條路徑失敗都退回原路徑）
-            midiGpu: raw.midiGpu === 'on' ? 'on' : 'off', // midigenai 作曲模型改用 cudaweb 的 WebGPU 解碼（實驗，預設關；失敗退回 ORT）
-            whisperGpu: raw.whisperGpu === 'on' ? 'on' : 'off', // Whisper 編碼器改用 WebGPU（transcribe_media 的 CPU wasm 路徑；實驗，預設關；失敗退回原編碼器）
+            midiGpu: raw.midiGpu === 'on' || raw.midiGpu === 'cpu' ? raw.midiGpu : 'off', // midigenai 作曲模型改用 cudaweb 的 WebGPU 解碼（實驗，預設關；失敗退回 ORT）
+            whisperGpu: raw.whisperGpu === 'on' || raw.whisperGpu === 'cpu' ? raw.whisperGpu : 'off', // Whisper 編碼器改用 WebGPU（transcribe_media 的 CPU wasm 路徑；實驗，預設關；失敗退回原編碼器）
             samGpuLib2: raw.samGpuLib2 === 'off' ? 'off' : 'on', // SlimSAM 的 WebGPU 改用 transformers 3.7.5 建置（4.2.0 的遮罩解碼器 MatMul shader 會失敗；預設開，真 Chrome 端到端通過；失敗永久退回 CPU；可在 gpu-compat 窗格關閉）
             f32Gpu: raw.f32Gpu === 'on' ? 'on' : 'off', // 有 fp32 權重的 gpuNeedsF16 模型（目前：深度估計 Depth Anything）在沒有 shader-f16 的顯示卡上改走 fp32 WebGPU（實驗，預設關，這台未量測；失敗永久退回 CPU）
             poseGpu: raw.poseGpu === 'on' ? 'on' : 'off', // 姿態模型（MoveNet，/image-to-3d 找手臂）改用 WebGPU（實驗，預設關；未在這台量測；失敗永久退回 CPU）
-            audioGpu: raw.audioGpu === 'on' ? 'on' : 'off', // 音訊轉 MIDI 的 YAMNet／Demucs 改用 cudaweb 圖形 session（重運算 WebGPU；實驗，預設關；失敗退回 wasm）
-            sdxsGpu: raw.sdxsGpu === 'on' ? 'on' : 'off', // 本機生圖（SDXS CPU int8 版）改用 cudaweb 圖形 session（實驗，預設關；失敗退回 wasm）
-            kokoroGpu: raw.kokoroGpu === 'on' ? 'on' : 'off', // Kokoro 語音合成改用 cudaweb 圖形 session（實驗，預設關；失敗退回原 session）
-            mossGpu: raw.mossGpu === 'on' ? 'on' : 'off', // MOSS 語音（零樣本聲音複製）選用 WebGPU 管線（實驗，預設關；失敗退回 wasm）
-            qwenGpuQ4: raw.qwenGpuQ4 === 'on' ? 'on' : 'off',   // Qwen3 q4f16 整段 GPU 解碼（接 transformers.js 路徑的權重快取；有真 GPU 時 gpuAccel 會自動開，這裡是手動強制）
+            audioGpu: raw.audioGpu === 'on' || raw.audioGpu === 'cpu' ? raw.audioGpu : 'off', // 音訊轉 MIDI 的 YAMNet／Demucs 改用 cudaweb 圖形 session（重運算 WebGPU；實驗，預設關；失敗退回 wasm）
+            sdxsGpu: raw.sdxsGpu === 'on' || raw.sdxsGpu === 'cpu' ? raw.sdxsGpu : 'off', // 本機生圖（SDXS CPU int8 版）改用 cudaweb 圖形 session（實驗，預設關；失敗退回 wasm）
+            kokoroGpu: raw.kokoroGpu === 'on' || raw.kokoroGpu === 'cpu' ? raw.kokoroGpu : 'off', // Kokoro 語音合成改用 cudaweb 圖形 session（實驗，預設關；失敗退回原 session）
+            mossGpu: raw.mossGpu === 'on' || raw.mossGpu === 'cpu' ? raw.mossGpu : 'off', // MOSS 語音（零樣本聲音複製）選用 WebGPU 管線（實驗，預設關；失敗退回 wasm）
+            qwenGpuQ4: raw.qwenGpuQ4 === 'on' || raw.qwenGpuQ4 === 'cpu' ? raw.qwenGpuQ4 : 'off',   // Qwen3 q4f16 整段 GPU 解碼（接 transformers.js 路徑的權重快取；有真 GPU 時 gpuAccel 會自動開，這裡是手動強制）
             qwenGpuDecode: raw.qwenGpuDecode === 'on' ? 'on' : 'off', // Qwen3 q8 整段 GPU 解碼（網頁版離線模型；實驗，預設關）
             offlineAutoTrain: ['auto', 'manual', 'off'].indexOf(raw.offlineAutoTrain) >= 0 ? raw.offlineAutoTrain : (raw.offlineAutoTrain === true ? 'auto' : 'off'),
             repoIndexMaxFiles: (() => { const n = Math.floor(Number(raw.repoIndexMaxFiles)); return Number.isFinite(n) && n >= 1 && n !== 50000 ? n : 0; })(),
@@ -130207,6 +130207,58 @@ ${fnData.code}
         this._ttsResetEngines();
         return { ok: true };
     }
+    // 各功能用顯示卡或 CPU（存在 advancedSettings[key]：'off'＝自動、'on'＝一律顯示卡、'cpu'＝一律 CPU）
+    _gpuFeatureList() {
+        return [
+            ['mossGpu', '語音：零樣本聲音複製（MOSS）', () => { if (this._mossDispose) this._mossDispose(); }],
+            ['kokoroGpu', '語音合成（Kokoro）', () => { this._ttsEngine = null; }],
+            ['whisperGpu', '語音轉文字（Whisper）', () => { this._whisperTranscriber = null; }],
+            ['qwenGpuQ4', '離線聊天模型（Qwen3）', null],
+            ['llmGpuHead', '網頁版離線模型的最後一層', null],
+            ['midiGpu', 'MIDI 作曲', () => { this._midiGpuBad = false; this._midigenOk = null; }],
+            ['audioGpu', '音訊轉 MIDI 與分軌', null],
+            ['sdxsGpu', '本機生圖（SDXS）', () => { if (this._localSdUnload) this._localSdUnload().catch(() => {}); }],
+        ];
+    }
+    _gpuFeatureControls() {
+        const box = document.createElement('div'); box.style.cssText = 'display:flex; flex-direction:column; gap:4px; margin-top:6px;';
+        const head = document.createElement('div'); head.style.fontWeight = '600'; head.textContent = '各功能用什麼算（自動＝有真顯示卡就用顯示卡）'; box.appendChild(head);
+        const master = document.createElement('div'); master.className = 'ai-advanced-hint'; master.style.margin = '0';
+        master.textContent = '上面的「GPU 加速」關掉時，「自動」一律用 CPU。'; box.appendChild(master);
+        for (const [key, label, after] of this._gpuFeatureList()) {
+            const row = document.createElement('div'); row.dataset.gpuFeature = key; row.style.cssText = 'display:flex; gap:8px; align-items:center; flex-wrap:wrap; border-radius:6px; padding:2px 4px;';
+            const name = document.createElement('span'); name.textContent = label; name.style.minWidth = '15em';
+            const sel = document.createElement('select'); sel.style.cssText = 'padding:3px 8px; border-radius:6px;';
+            [['off', '自動'], ['on', '顯示卡'], ['cpu', 'CPU']].forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); });
+            const cur = this.advancedSettings[key]; sel.value = cur === 'on' || cur === 'cpu' ? cur : 'off';
+            sel.addEventListener('change', () => { this.advancedSettings[key] = sel.value; this._gpuBrokenClear(); this._saveAdvancedSettings(); if (after) after(); });
+            row.appendChild(name); row.appendChild(sel); box.appendChild(row);
+        }
+        return box;
+    }
+    // 打開 GPU 相容層、捲到那個功能的選項並標示出來
+    _openGpuSettings(feature) {
+        this._openAdvancedModal(); this._advancedSettingsActiveCat = 'gpu-compat'; this._renderAdvancedSettings();
+        const row = document.querySelector(`[data-gpu-feature="${feature}"]`); if (!row) return;
+        row.scrollIntoView({ block: 'center' });
+        row.style.outline = '2px solid #3b82f6'; setTimeout(() => { row.style.outline = ''; }, 2500);
+    }
+    _gpuSettingsLink(feature) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'ai-advanced-btn'; b.dataset.gpuLink = feature;
+        b.textContent = '⚙ 顯示卡／CPU'; b.title = '跳到 GPU 相容層，選這個功能用顯示卡還是 CPU'; b.style.cssText = 'padding:1px 8px; font-size:12px; margin:4px 0; align-self:flex-start;';
+        b.addEventListener('click', (e) => { e.preventDefault(); this._openGpuSettings(feature); });
+        return b;
+    }
+    // 在各功能自己的設定區塊旁放捷徑（重複呼叫只放一次）
+    _gpuPlaceShortcuts() {
+        for (const [anchor, feature] of [['ai-moss-status', 'mossGpu'], ['ai-tts-model-cache-size', 'kokoroGpu'], ['ai-whisper-device-status', 'whisperGpu'], ['ai-imgcfg-device-status', 'sdxsGpu']]) {
+            const el = document.getElementById(anchor); if (!el) continue;
+            const row = anchor === 'ai-moss-status' || anchor === 'ai-tts-model-cache-size' ? el.closest('div') : el;
+            if (!row || !row.parentNode || row.parentNode.querySelector(`[data-gpu-link="${feature}"]`)) continue;
+            row.parentNode.insertBefore(this._gpuSettingsLink(feature), row.nextSibling);
+        }
+    }
+
     // 試聽的進度條。回 { update(訊息, 資訊), done() }：
     // 資訊 phase='read'（顯示卡讀提示，有 done／total）、phase='frames'（已生成幾秒聲音，總長依文字長度預估）；其他階段沒有步數，只顯示已經過的時間。
     // 剩餘時間只用這一階段實際量到的速度算。
@@ -135916,9 +135968,10 @@ ${fnData.code}
                 this._saveAdvancedSettings();
                 if (this._localSdRefreshStatusUI) { try { this._localSdRefreshStatusUI(); } catch (_) { /* 狀態列失敗不影響設定 */ } }
             }));
+        wrap.appendChild(this._gpuFeatureControls());
         tag('switches', devFrom);
         const adv = document.createElement('details'); adv.style.cssText = 'margin-top:4px;';
-        const advSum = document.createElement('summary'); advSum.style.cssText = 'cursor:pointer; font-size:12px; opacity:.8;'; advSum.textContent = '進階：個別路徑強制開啟（一般不需要；沒有 GPU 時也會嘗試，失敗退回原路徑）'; adv.appendChild(advSum);
+        const advSum = document.createElement('summary'); advSum.style.cssText = 'cursor:pointer; font-size:12px; opacity:.8;'; advSum.textContent = '進階：記憶體上限、實驗路徑、基準與調校'; adv.appendChild(advSum);
         // GPU 記憶體上限（MB，0＝自動）＋偵測／基準：Qwen3 GPU 解碼配置前用它判斷放不放得下（見 gpu_mem.js、DESIGN §7.30）
         {
             const row = document.createElement('div'); row.style.cssText = 'display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0;';
@@ -135996,15 +136049,6 @@ ${fnData.code}
         const chkHeadTxt = document.createElement('span');
         chkHeadTxt.textContent = '離線模型（Qwen3-0.6B）的 lm_head 改用 WebGPU（實驗，預設關）：只把最後一層矩陣乘搬到 GPU，其餘照舊；任何失敗自動退回原本的 CPU 路徑，結果相同。需要原生執行包 1.22.0-4 以上（gpuhead 功能）。';
         lblHead.appendChild(chkHead); lblHead.appendChild(chkHeadTxt); adv.appendChild(lblHead);
-        // 網頁版離線模型（頁內 onnxruntime-web 推論）的 lm_head 走 GPU：預設關；任何失敗退回原路徑，回覆的診斷會寫明走了哪一層與耗時
-        const lblLlm = document.createElement('label');
-        lblLlm.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkLlm = document.createElement('input');
-        chkLlm.type = 'checkbox'; chkLlm.checked = (this.advancedSettings.llmGpuHead === 'on'); chkLlm.style.marginTop = '3px';
-        chkLlm.addEventListener('change', () => { this.advancedSettings.llmGpuHead = chkLlm.checked ? 'on' : 'off'; this._saveAdvancedSettings(); });
-        const chkLlmTxt = document.createElement('span');
-        chkLlmTxt.textContent = '網頁版離線模型（ONNX q8）的 lm_head 改用 WebGPU，沒有時用 WebGL2（實驗，預設關）：只把最後一層矩陣乘搬到 GPU，其餘照舊；任何失敗（沒有 GPU、逾時、結果不合）自動退回原本的 ONNX 路徑，回覆下方會寫明走了哪一層與耗時。';
-        lblLlm.appendChild(chkLlm); lblLlm.appendChild(chkLlmTxt); adv.appendChild(lblLlm);
         // Qwen3 q8 整段 GPU 解碼（網頁版離線模型）：預設關；開頭用原圖對拍第一個詞元，任何失敗（沒有 WebGPU、逾時、第一個詞元不同）退回原路徑，診斷寫明
         const lblQ = document.createElement('label');
         lblQ.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
@@ -136014,42 +136058,6 @@ ${fnData.code}
         const chkQTxt = document.createElement('span');
         chkQTxt.textContent = '網頁版離線模型（Qwen3-0.6B，ONNX q8）整段用 WebGPU 解碼（實驗，預設關）：嵌入、28 層、lm_head 全在 GPU 上算，每個詞元只讀回一個編號。需要 WebGPU；開頭用原路徑對拍第一個詞元，不同或任何一步失敗就整段退回原路徑。動態量化讓數值有微小雜訊，後面的詞元不保證與原路徑逐字相同。　桌面版的一般聊天（離線文字模型）找得到本機 q8 檔時也走這條（選「CPU／原生」時維持原生；有套用 LoRA 時不走），診斷寫在回覆的 log。';
         lblQ.appendChild(chkQ); lblQ.appendChild(chkQTxt); adv.appendChild(lblQ);
-        // Qwen3 q4f16 整段 GPU 解碼（接 transformers.js 路徑的權重快取）：有真 GPU 時「GPU 加速」會自動開；這裡是手動強制（含沒有真 GPU 的機器）
-        const lblQ4 = document.createElement('label');
-        lblQ4.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkQ4 = document.createElement('input');
-        chkQ4.type = 'checkbox'; chkQ4.checked = (this.advancedSettings.qwenGpuQ4 === 'on'); chkQ4.style.marginTop = '3px';
-        chkQ4.addEventListener('change', () => { this.advancedSettings.qwenGpuQ4 = chkQ4.checked ? 'on' : 'off'; this._saveAdvancedSettings(); });
-        const chkQ4Txt = document.createElement('span');
-        chkQ4Txt.textContent = '離線模型（Qwen3，q4f16）改用我們自己的 WebGPU 核心整段解碼（有真 GPU 時「GPU 加速」會自動開；這裡可手動強制）：用 transformers.js 已下載到瀏覽器快取的 q4f16 檔（第一次回答仍由 transformers.js 下載，之後才用這條），MatMulNBits 投影＋fp16 lm_head 全在 GPU 上；受「GPU 記憶體上限」約束，放不下全部權重時保留一部分層常駐、其餘層每步串流（分層）。沒有檔、失敗或放不下一律退回 transformers.js 原路徑（那條由 ORT-web 自己配置記憶體，不受上限與分層影響）。';
-        lblQ4.appendChild(chkQ4); lblQ4.appendChild(chkQ4Txt); adv.appendChild(lblQ4);
-        // MOSS 語音（零樣本聲音複製）WebGPU 管線：預設關；全域解碼與取樣走 WebGPU（codec 仍走 wasm），任何失敗（沒有 GPU、運算退層、中途錯誤）自動退回 wasm 路徑，診斷隨結果回傳
-        const lblM = document.createElement('label');
-        lblM.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkM = document.createElement('input');
-        chkM.type = 'checkbox'; chkM.checked = (this.advancedSettings.mossGpu === 'on'); chkM.style.marginTop = '3px';
-        chkM.addEventListener('change', () => { this.advancedSettings.mossGpu = chkM.checked ? 'on' : 'off'; this._saveAdvancedSettings(); if (this._mossDispose) this._mossDispose(); });
-        const chkMTxt = document.createElement('span');
-        chkMTxt.textContent = '語音合成（MOSS 零樣本聲音複製）改用 WebGPU（實驗，預設關）：語言模型的逐幀解碼與取樣在 GPU 上算，聲碼轉波形仍用 wasm。需要 WebGPU；任何失敗（沒有 GPU、運算退到 CPU、中途出錯）自動退回原本的 wasm 路徑，診斷會寫明原因與耗時。';
-        lblM.appendChild(chkM); lblM.appendChild(chkMTxt); adv.appendChild(lblM);
-        // midigenai 作曲模型（MIDI 生成）cudaweb WebGPU 解碼：預設關；只用在 WebGPU 版模型檔，載入或生成失敗自動退回原本的 onnxruntime-web，診斷寫在 console 與 _midiGpuNote
-        const lblD = document.createElement('label');
-        lblD.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkD = document.createElement('input');
-        chkD.type = 'checkbox'; chkD.checked = (this.advancedSettings.midiGpu === 'on'); chkD.style.marginTop = '3px';
-        chkD.addEventListener('change', () => { this.advancedSettings.midiGpu = chkD.checked ? 'on' : 'off'; this._midiGpuBad = false; this._midigenOk = null; this._saveAdvancedSettings(); });
-        const chkDTxt = document.createElement('span');
-        chkDTxt.textContent = 'MIDI 作曲模型（midigenai v5）改用 cudaweb 的 WebGPU 解碼（實驗，預設關）：12 層投影用 MatMulNBits 在 GPU 上算，注意力與 RoPE 仍在 CPU。只用在 WebGPU 版模型檔；任何失敗（沒有 GPU、運算退到 CPU、中途出錯）自動退回原本的 onnxruntime-web 路徑。';
-        lblD.appendChild(chkD); lblD.appendChild(chkDTxt); adv.appendChild(lblD);
-        // Whisper 編碼器 WebGPU（transcribe_media）：預設關；只在 CPU（wasm）管線時把編碼器的 run 換成 GPU 版，解碼器維持原樣；任何失敗退回原編碼器
-        const lblW = document.createElement('label');
-        lblW.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkW = document.createElement('input');
-        chkW.type = 'checkbox'; chkW.checked = (this.advancedSettings.whisperGpu === 'on'); chkW.style.marginTop = '3px';
-        chkW.addEventListener('change', () => { this.advancedSettings.whisperGpu = chkW.checked ? 'on' : 'off'; this._whisperTranscriber = null; this._saveAdvancedSettings(); });
-        const chkWTxt = document.createElement('span');
-        chkWTxt.textContent = '語音轉文字（Whisper base，transcribe_media）的編碼器改用 WebGPU（實驗，預設關）：卷積、注意力、前饋都在 GPU 上算，解碼器維持原樣。只在 CPU（wasm）管線時生效；沒有 WebGPU、選原生執行器、載入或執行失敗都退回原編碼器，原因寫在轉錄進度裡。動態量化讓編碼器輸出有微小雜訊，文字結果可能與原路徑略有不同。';
-        lblW.appendChild(chkW); lblW.appendChild(chkWTxt); adv.appendChild(lblW);
         // 姿態（MoveNet Thunder，/image-to-3d 找手臂）WebGPU：預設關；這台沒有真 GPU 量測，不預設開（O15b 第一小步）
         const lblP = document.createElement('label');
         lblP.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
@@ -136077,33 +136085,6 @@ ${fnData.code}
         const chkSTxt = document.createElement('span');
         chkSTxt.textContent = '分割模型（SlimSAM，/image-to-3d --segment）的 WebGPU 改用 transformers 3.7.5 建置（預設開；真 Chrome 端到端通過，失敗永久退回 CPU）：app 的 4.2.0 在遮罩解碼器的 MatMul 建 shader 會失敗。沒有 WebGPU、載入或推論失敗都會永久退回 CPU。';
         lblS.appendChild(chkS); lblS.appendChild(chkSTxt); adv.appendChild(lblS);
-        // 音訊轉 MIDI 的 Basic Pitch（轉譜）、YAMNet（樂器分類）、Demucs（分軌）WebGPU：預設關；圖形逐節點執行，卷積與大矩陣乘走 WGSL，其餘在 CPU；任何失敗（沒有 WebGPU、算子不支援、運算退到 CPU、中途錯誤）退回 wasm
-        const lblU = document.createElement('label');
-        lblU.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkU = document.createElement('input');
-        chkU.type = 'checkbox'; chkU.checked = (this.advancedSettings.audioGpu === 'on'); chkU.style.marginTop = '3px';
-        chkU.addEventListener('change', () => { this.advancedSettings.audioGpu = chkU.checked ? 'on' : 'off'; this._saveAdvancedSettings(); });
-        const chkUTxt = document.createElement('span');
-        chkUTxt.textContent = '音訊轉 MIDI 的 Basic Pitch（轉譜）、YAMNet（樂器分類）與 Demucs（分軌）改用 WebGPU（實驗，預設關）：整張模型圖逐節點執行，卷積與大矩陣乘在 GPU 上算，其餘在 CPU；模型檔用原本已下載的那份。沒有 WebGPU、有算子不支援、運算退到 CPU 或中途出錯都退回 wasm，原因寫在轉換結果的「沒做到的部分」。選「CPU／原生」時維持原生。';
-        lblU.appendChild(chkU); lblU.appendChild(chkUTxt); adv.appendChild(lblU);
-        // 本機生圖（SDXS-512 CPU int8 版）WebGPU：預設關；三段模型（文字編碼器、unet、VAE）逐節點執行，卷積走 WGSL，整數矩陣乘用精確的 CPU 整數參考；失敗只把該段退回 wasm
-        const lblX = document.createElement('label');
-        lblX.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkX = document.createElement('input');
-        chkX.type = 'checkbox'; chkX.checked = (this.advancedSettings.sdxsGpu === 'on'); chkX.style.marginTop = '3px';
-        chkX.addEventListener('change', () => { this.advancedSettings.sdxsGpu = chkX.checked ? 'on' : 'off'; this._saveAdvancedSettings(); if (this._localSdUnload) this._localSdUnload().catch(() => {}); });
-        const chkXTxt = document.createElement('span');
-        chkXTxt.textContent = '本機生圖（SDXS-512 CPU int8 版）的三段模型改用 WebGPU（實驗，預設關）：卷積在 GPU 上算，大的整數矩陣乘與其餘算子在 CPU。不用 f16；選「CPU／原生」時維持原生。任何一段失敗（沒有 WebGPU、算子不支援、GPU 退層太多、執行出錯）只把那一段退回 wasm，原因寫在生圖進度。int8 對浮點細節敏感，圖會與原路徑略有不同。';
-        lblX.appendChild(chkX); lblX.appendChild(chkXTxt); adv.appendChild(lblX);
-        // Kokoro 語音合成（text_to_speech 的本地引擎）WebGPU：預設關；整張圖逐節點執行，卷積類與大矩陣乘走 WGSL，LSTM、STFT 等在 CPU；失敗退回原 session
-        const lblK = document.createElement('label');
-        lblK.style.cssText = 'display:flex; gap:6px; align-items:flex-start; cursor:pointer;';
-        const chkK = document.createElement('input');
-        chkK.type = 'checkbox'; chkK.checked = (this.advancedSettings.kokoroGpu === 'on'); chkK.style.marginTop = '3px';
-        chkK.addEventListener('change', () => { this.advancedSettings.kokoroGpu = chkK.checked ? 'on' : 'off'; this._ttsEngine = null; this._saveAdvancedSettings(); });
-        const chkKTxt = document.createElement('span');
-        chkKTxt.textContent = '語音合成（Kokoro）改用 WebGPU（實驗，預設關）：模型圖逐節點執行，卷積與大矩陣乘在 GPU 上算，LSTM、頻譜等在 CPU；模型檔用瀏覽器快取裡已下載的那份。沒有 WebGPU、有算子不支援、GPU 退層太多或輸出異常都退回原路徑。雙向 LSTM 權重解成浮點計算，聲音與原路徑會有細微差異。';
-        lblK.appendChild(chkK); lblK.appendChild(chkKTxt); adv.appendChild(lblK);
         // 裝置自動選擇：預設關；開了以後，上面沒勾的 GPU 路徑由「能力探測＋小基準」決定要不要自動開（軟體 WebGPU、沒有 WebGPU、基準不夠快就不開）；手動勾的照舊一定開
         adv.appendChild(this._gpuBenchPanel());   // GPU 運算後端基準（矩陣乘）：表格、重跑、取消、釘選、恢復預設
         adv.appendChild(this._gpuVariantPanel()); // G5：變體競賽表（同一組基準資料的變體層級）：套用最佳、重跑競賽、匯出／匯入剖析、恢復預設
@@ -145643,6 +145624,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             + '<div id="ai-imgcfg-msg" style="margin-top:8px; font-size:12px; color:#e5a44b;"></div>';
         const $ = (id) => body.querySelector('#' + id);
         $('ai-imgcfg-key').value = g0.apiKey || '';
+        try { if (!body.querySelector('[data-gpu-link="sdxsGpu"]')) $('ai-imgcfg-device-status').after(this._gpuSettingsLink('sdxsGpu')); } catch (_) { /* */ }
         $('ai-imgcfg-model').innerHTML = FaNvidiaImage.MODELS.filter((m) => !m.edit).map((m) => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join(''); $('ai-imgcfg-model').value = FaNvidiaImage.info(g0.model) ? g0.model : FaNvidiaImage.DEFAULT_MODEL;
         $('ai-imgcfg-custom').value = g0.customModel || ''; $('ai-imgcfg-provider').value = ['online', 'local'].indexOf(g0.provider) >= 0 ? g0.provider : 'auto'; $('ai-imgcfg-device-status').textContent = '本機小模型用什麼算：' + ({ webgpu: 'GPU（WebGPU）', cpu: 'CPU' }[g0.localDevice] || '自動') + '（在 AI 助理設定 → GPU 相容層（numba／cupy／torch）窗格修改）';
         const msg = (t) => { $('ai-imgcfg-msg').textContent = t || ''; };
@@ -151472,6 +151454,7 @@ ${sourceTool.handlerScript}
     }
 
     _renderAdvancedSettings() {
+        try { this._gpuPlaceShortcuts(); } catch (_) { /* 捷徑放不上不影響設定頁 */ }
         // tw_stock_db客製: 2026-09-17——每次重繪都重建側欄，讓
         // setAdvancedSettingsGroupVisible()隨時呼叫都能反映到畫面（見該方法
         // 說明），不用等下一次整個視窗重新初始化。
@@ -173315,6 +173298,9 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     _gpuAutoOn(feature) {
         if (!this.advancedSettings || this.advancedSettings.gpuAccel !== 'on') return false;
+        if (this.advancedSettings[feature] === 'cpu') return false;   // 使用者指定這個功能用 CPU
+        // 「離線模型與 Whisper 用什麼算」選了 CPU：這幾條路徑也不自動開
+        if (this.advancedSettings.offlineDevicePreference === 'cpu' && (feature === 'whisperGpu' || feature === 'qwenGpuQ4' || feature === 'llmGpuHead')) return false;
         if (this._gpuBrokenGet(feature)) return false;
         if (!this._gpuAutoDec && !this._gpuAutoBusy) this._gpuAutoProbe();
         const d = this._gpuAutoDec; return !!(d && d.decision && d.decision.features[feature] && d.decision.features[feature].on);
@@ -175228,6 +175214,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 音訊模型沒走 GPU 的真實原因（寫進結果的說明，不讓使用者猜）
     _audioGpuWhyNot() {
         const s = this.advancedSettings || {};
+        if (s.audioGpu === 'cpu') return '「音訊轉 MIDI 與分軌」設成用 CPU（設定 → GPU 相容層）';
         if (s.gpuAccel !== 'on' && s.audioGpu !== 'on') return '「GPU 加速」沒開，也沒手動開「音訊轉 MIDI 用 GPU」（設定 → GPU 相容層）';
         this._gpuLostRecord();   // 先把全域紀錄存成旗標（沒有就是 no-op）
         const lostB = this._gpuBrokenGet('audioGpuLost'); if (lostB) return 'GPU 裝置先前遺失（' + lostB.why + '）；到 GPU 設定重置後可再試';
