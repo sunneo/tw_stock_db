@@ -20,6 +20,19 @@ const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17,
 // hw_input union@16（40 bytes；mouse：type@16 x@20 y@24 data@28 flags@32 time@36 info@40；kbd：type@16 vkey@20(u16) scan@22(u16) flags@24）、flags@56。
 // 滑鼠 type＝0、鍵盤 type＝1（winuser.h）；MOUSEEVENTF：MOVE 0x1、LEFTDOWN 0x2、LEFTUP 0x4、RIGHTDOWN 0x8、RIGHTUP 0x10、ABSOLUTE 0x8000。
 const SEND_HARDWARE_MESSAGE_REQ = 120;
+// 投遞訊息（rootless 的外層 X → WM_SYSCOMMAND SC_CLOSE）：send_message 請求（REQ_send_message＝118），type＝MSG_POSTED（6）。
+// 布局（56 bytes）：request_header 0..12、id(thread)@12、type@16、flags@20、win@24、msg@28、wparam(8)@32、lparam(8)@40、timeout(8)@48。
+const SEND_MESSAGE_REQ = 118, MSG_POSTED = 6;
+function postMessageRequest(ev, tid) {
+  const b = new Uint8Array(64); const dv = new DataView(b.buffer);
+  dv.setUint32(12, tid >>> 0, true);
+  dv.setInt32(16, MSG_POSTED, true);
+  dv.setUint32(24, ev.win >>> 0, true);
+  dv.setUint32(28, ev.msg >>> 0, true);
+  dv.setBigUint64(32, BigInt(ev.wparam || 0), true);
+  dv.setBigUint64(40, BigInt(ev.lparam || 0), true);
+  return b;
+}
 function hwInputRequest(ev) {
   const b = new Uint8Array(64); const dv = new DataView(b.buffer);
   if (ev.win) dv.setUint32(12, ev.win >>> 0, true);   // 目標視窗（user handle）；沒指定＝伺服端依游標或前景視窗決定
@@ -149,7 +162,7 @@ class Wsrv {
   feedInput() {
     if (!this.inputPending()) return false;
     const ev = this.inputEvents.shift();
-    const r = this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
+    const r = ev.t === 'post' ? this.call(SEND_MESSAGE_REQ, postMessageRequest(ev, this.guiTid || 0)) : this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
     this.inputLog.push({ ev, status: r.status });
     if (this.inputDebug) console.log('INPUT', JSON.stringify(ev), 'status=' + r.status, 'reply.wait=' + new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getInt32(8, true));
     return true;

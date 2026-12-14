@@ -12,6 +12,7 @@ const { loadWineAssets } = require('./assets_loader.js');
   let surf = null, sw = 0, sh = 0; const guiRects = [];
   const gui = (m) => {
     guiRects.push([m.x, m.y, m.w, m.h]); sw = m.sw; sh = m.sh;
+    if (process.env.HWNDDBG && !gui.seen) { gui.seen = 1; console.log('HWND ' + m.hwnd); }
     if (!surf) surf = Buffer.alloc(m.sw * m.sh * 4);
     for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) {
       const si = (yy * m.w + xx) * 4, di = ((m.y + yy) * m.sw + (m.x + xx)) * 4;

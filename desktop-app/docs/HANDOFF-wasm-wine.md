@@ -1232,3 +1232,24 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 4. 驗證：`node web/node_vm_test.js` 無法模擬 GUI 的 × 事件；需要在 harness 加一個 `LIVE` 事件 `{t:'post',...}`（即步驟 2 的 wsrv 支援）直接驗證 SC_CLOSE 能結束 winemine（exit 0），再到桌面上實測 ×。
 
 **本輪結果**：步驟 (1) 已完成並 commit（f9664f94a，§2.49）；步驟 (2) 只完成原因分析，未改程式。步驟 (3) 選單彈出未開始。
+
+## §2.51 rootless 步驟 (2)：外層 × 送 SC_CLOSE（完成，待桌面實測）
+
+**改動**：
+- `wsrv_host.js`：新增 `send_message` 投遞（REQ_send_message＝118，`type＝MSG_POSTED`（6）），`feedInput` 認得 `{t:'post', win, msg, wparam, lparam}` 事件；布局依 `struct send_message_request`（id@12、type@16、flags@20、win@24、msg@28、wparam@32、lparam@40、timeout@48）。
+- `unix_host.js`：init_first_thread 的回覆 tid（reply 偏移 12）記入 `srv.guiTid`；投遞用它當 `id`。
+- `renderer/src/floating-assistant.js`：`drainWineInput` 收到 `close` 事件（gui_host 的 `closeByUser`）→ 設 `g.closed`，送 `{t:'post', win: hwnd, msg: 0x0112(WM_SYSCOMMAND), wparam: 0xF060(SC_CLOSE)}`；`guiFrame`／`guiWindow` 對已關閉的視窗直接忽略（不重開）。
+- `web/node_vm_test.js`：`HWNDDBG=1` 印出 gui_frame 的 hwnd（測試工具）。
+- 產生檔：embed 與 build-assistant（同步 renderer／web-lazy）。
+
+**驗證（node harness，winemine，新 bundle＋新資產）**：
+- `post` SC_CLOSE 到 hwnd 65598（0x1003E，gui_frame 實際的視窗）→ exit 0；INPUT 狀態 0。
+- 注意：hwnd 65576（0x10028）無效，WM_CLOSE 也無效；hwnd 必須是程式的實際視窗（由 HWNDDBG 取得）。
+- 之後仍用 Alt+F4 結束（相容性檢查）：exit 0。
+
+**未驗證（需桌面實測）**：
+- 在 app 中按外層 ×，確認程式結束、視窗不再出現。
+- 程式忽略 WM_SYSCOMMAND 時（沒有結束）視窗已移除、後續畫面被忽略；程式會在背景執行直到逾時（目前沒有額外處理）。
+- 外層標題列是否與 Wine 的 WM_SETTEXT 同步：**步驟 (2) 的標題同步未做**（`pSetWindowText` 掛點未加；標題固定為「檔名（Wine）」）。
+
+**步驟 (3)** 選單彈出：未開始。
