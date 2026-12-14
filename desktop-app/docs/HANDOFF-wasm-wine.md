@@ -792,12 +792,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - 不再 0xC0000135，視窗 160×233 畫出（選單、9×9 格）。
   - 注入 Alt+F4（vk 18 / 115）→ 正常結束碼 0。
   - 注入左鍵點 (15,89)（格 (0,0)）→ 開出一片空白區域，有數字 1～4。截圖確認遊戲邏輯有反應。
-  - **未確認**：右鍵插旗（(31,89)）的畫面效果。GUIFLUSH 有重繪，但截圖上旗子看不清楚，不寫成通過。
+  - 插旗（已驗，像素雜湊，不靠肉眼）：`GUIREGION` 比對。格 (0,0)（左鍵開格）兩種輸入下雜湊相同 `1790e585`；格 (1,0)（右鍵）只有加入右鍵時改變（`b7a9d945`→`3a887a05`）。右鍵只會插旗不會開格，所以這是旗子。
 
 **座標（截圖判讀，不是原生量測）**：棋盤左上格中心約 (15,89)，格寬 16 px；螢幕座標＝客戶區座標（視窗在 (0,0)，標題列計入）。
 
 **TODO（下一步）**
-1. 插旗驗證：放大截圖或讀 winemine 的地雷計數（起始 10，插旗後 9）；或用 WM_RBUTTONDOWN 的訊息序列佐證。
+1. （插旗已驗，見上）地雷計數的變化可以再加一道佐證；目前不必做。
 2. 網頁／桌面 canvas 事件接到同一條注入路（事件格式與 wsrv_host.js setInput 相同）。
 3. 資產：`wine/` 已多出 comctl32／shell32 等 4 個 dll，上傳由 leader 做（manifest 與 LICENSES 已由 build 產生）。
 4. calc／sol／mspaint：calc.exe（`/home/user/reac/calc/calc.exe`，scratchpad 副本）現在能載入（comctl32／shell32 已在資產），但**跑完結束碼 0，沒有畫出視窗**。`WINEDEBUG=+win,+msg,+module` 的軌跡在 user32 配置 winproc 之後就停止（沒有 WM 訊息、沒有 CreateWindow 的 trace），下一步：在 calc 的 WinMain 找早退點（RegisterClass／CreateWindow 回傳值、LoadString、InitCommonControlsEx），用 `DBG_TRACE` 或 `+seh` 定位。

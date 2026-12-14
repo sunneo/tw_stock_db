@@ -34,6 +34,10 @@ const { loadWineAssets } = require('./assets_loader.js');
   if (guiRects.length) {
     console.log('GUIFLUSH n=' + guiRects.length + ' rects=' + JSON.stringify(guiRects) + ' surface=' + sw + 'x' + sh);
     if (process.env.GUIPNG) require('../tools/gui_png.js').save(process.env.GUIPNG, { sw, sh, bits: surf });
+    // GUIPIX='x,y;x,y'：印出表面上這些點的 RGB（驗收用，不靠肉眼看圖）
+    // GUIREGION='x,y,w,h'：印出表面這個矩形的 FNV-1a 雜湊（比較兩次執行的畫面是否不同，不靠肉眼）
+    if (process.env.GUIREGION) { const [rx, ry, rw, rh] = process.env.GUIREGION.split(',').map(Number); let hh = 0x811c9dc5; for (let y = ry; y < ry + rh; y++) for (let x = rx; x < rx + rw; x++) { const i = (y * sw + x) * 4; hh = Math.imul(hh ^ surf[i] ^ (surf[i + 1] << 8) ^ (surf[i + 2] << 16), 16777619); } console.log('REGION hash=' + (hh >>> 0).toString(16)); }
+    if (process.env.GUIPIX) for (const pt of process.env.GUIPIX.split(';')) { const [x, y] = pt.split(',').map(Number); const i = (y * sw + x) * 4; console.log('PIX ' + x + ',' + y + ' rgb=' + surf[i + 2] + ',' + surf[i + 1] + ',' + surf[i]); }
   }
   console.log('stdout=' + JSON.stringify(text) + ' exit=' + end.exitCode + (end.error ? '\n' + end.error : ''));
   if (end.error) process.exit(1);
