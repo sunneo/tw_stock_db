@@ -991,3 +991,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 已知：SetMenu 之後 `ShowWindow(child, HIDE/SHOW)` 能修好；`MoveWindow`（同位置）、`InvalidateRect+UpdateWindow` 不能。
 - 因此剩下的嫌疑：子視窗在伺服端的 visible_rect／clip 或 win32u 的 child surface（surface_rect、「using parent window surface」）在父視窗 client 原點改變後沒有重算，而 hide/show 會重算。下一步：在 wsrv（或 server 的 set_window_pos）紀錄 SetMenu 前後子視窗的 window_rect／visible_rect／client_rect，與 hide/show 之後的值做差分，找第一個不同的欄位。
 - 另外：`scratchpad/edit/edit.c` 的 mode 0–9 是這次的重現組（不在 repo 內）。
+
+## §2.35 子視窗差分（既有追蹤，未重建 wasm）：第一個分歧點
+
+- 比較 `edit2`（有選單、子視窗不畫）與 `edit6`（同一程式，選單後 ShowWindow HIDE／SHOW 子視窗，畫得出來），`WINEDEBUG=+win`：
+  - 失敗：SetMenu 之後，父視窗的 SetWindowPos（SWP_FRAMECHANGED）→ calc_winpos → apply_window_pos（surface 2484350 → 0xc07b0）；**子視窗 0x10032 完全沒有 NtUserGetDCEx、沒有 RedrawWindow、沒有 BeginPaint、沒有 flush**。父視窗的 flush 只有 dirty (0,0)-(304,250)。
+  - 成功：隱藏再顯示之後，父視窗換到新 surface 24846a8，子視窗 0x10032 有 NtUserGetDCEx（clip 6040063、1d040052）與 flush，bounds (14,59)-(214,159)，也就是子視窗正確的位置（選單高度加上 10,10）。
+  - **第一個分歧點**：SetMenu 的 SetWindowPos 之後，子視窗沒有被納入重繪（沒有 invalidate，所以 update region 不存在）。
+- 伺服端對應（wine-10.0/server/window.c）：redraw_window 只有在 `rect_in_region(child_rgn, &child->window_rect)` 為真時才遞迴子視窗；子視窗 WS_VISIBLE 才會被看。`expose_window`／`set_window_pos` 的 exposed_rgn 在 FRAMECHANGED 時只由 window_rect − valid_rect 產生。SWP_NOCOPYBITS 的對照（§2.34）仍不畫，所以這個條件或 exposed_rgn 的座標換算（client-relative 與 window-relative 混用）是下一個要查的地方。
+- 還沒做（需要重建 wasm）：在 server 的 redraw_window 印出子視窗的 window_rect、child_rgn，確認 rect_in_region 是否為假。
+- 「using parent window surface」與 WindowPosChanging／create_window_surface 的回傳值：還沒有查。這次只做了既有 trace 的差分。
