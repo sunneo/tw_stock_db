@@ -1026,3 +1026,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   2. 確認 EDIT 的 WM_PAINT 內 BeginPaint 之後的 GetClipBox 與 hdc 的 clip 區域是否為空（BeginPaint 回報的 box 很大，但 DC 的 clip 可能被父視窗的 clip_children 裁掉）。
   3. calc 按鈕的 WM_DRAWITEM 是否送到 owner（calc 的 DlgMainProc）。
 - **對照組（HARNESS.md 規則）**：原生 WSL 沒有顯示器，無法跑同一支 exe 的畫面對照；這一點要在 HARNESS 的註記中保留，等有 Xvfb 或其他顯示環境再補。
+
+## §2.38 WM_PAINT 分派與 DC clip：便宜的檢查（不重建）
+
+- **(a) comctl32 v6 manifest（單變數對照）**：`edit.c` mode 0（可見子視窗、無選單）與 mode 10（可見＋選單），加上 `app.manifest`（comctl32 6.0.0.0）與 `windres` 資源後，region hash 與沒有 manifest 時完全相同（mode 0：5de3e3a2；mode 10：a9b83abe）。所以 manifest 本身不是差異；不過這裡沒有確認 manifest 真的被載入（沒查 SxS 的 activation context），要標註。
+- **(a) wndproc 身分**：還沒查 EDIT 的 class 是 user32 builtin 的 `Edit`（EDIT_WindowProcW）還是 comctl32 的版本，也還沒查 notepad 建立 EDIT 時用的 class 名稱。
+- **(b) BeginPaint 與 clip（已查，notepad）**：
+  - EDIT（hdc 0x2010056）的 `NtUserBeginPaint box = (0,0)-(721,493)`，fErase=0；`NtGdiGetAppClipBox` 回 2（SIMPLEREGION）(0,0)-(721,493)。
+  - BeginPaint 之前最後一次 `set_visible_region` 是**真實 surface**（0x24e98f0），device rect (0,0)-(768,640)，vis rect (4,49)-(725,542)。
+  - 可工作的 `edit0`（最小重現）的 EDIT DC：同樣是真實 surface（0x2481c88），device (0,0)-(384,256)，clip 的形式相同。
+  - 結論：**DC 的 clip 與 rcPaint 在 notepad 的 EDIT 看起來正常**，不是 DC clip 空白的原因（至少不是「整個 clip 為空」）。
+  - 注意：有些 set_visible_region 的 device rect 是 (0,0)-(1,1)、surface 0xc07b0（dummy）。那些是 DC 在 dce 之間切換的中間狀態，不是 BeginPaint 之後的狀態；要查 BeginPaint 之後是否有 dummy 狀態被 ExtTextOut 使用，還沒做。
+- **還沒查（下一步）**：
+  1. 鍵盤 WM_CHAR 是否真的送到 EDIT（在 win32u 的 dispatch 或 wsrv 的 send_hardware_message 之後記錄目標 hwnd）。
+  2. EDIT 的文字模型：typed 字元是否進了 EDIT 的 buffer（EM_GETLINE 或 GetWindowText 的回傳，用一個小的 notepad 外的探針或 WM_GETTEXT 測試）。
+  3. 在 notepad 的 EDIT WM_PAINT 呼叫 EDIT_PaintText 的路徑（ExtTextOut 之前）加一個 fprintf（需要 DBGRED 同類的建置）。
