@@ -492,6 +492,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 **回歸**：本批沒有改執行期程式（`m0_run`、`unix_probe`、`freetype` 等皆未動），只新增 `tools/probe_font_metrics.c` 與本節；未重跑回歸。
 
+### 2.19 2026-12-15 leader 指示：原生對照改用既有 build32 補 FreeType（未開始，交接）
+
+**不要再建整套 Wine、不碰 winebuild／multilib。** 既有能跑原生 probe 的 `wine-install`／`build32` 只缺 FreeType。做法（原目錄一律不動）：
+1. `cp -a` 把 `/home/user/wine-build/build32` 複製到拋棄式目錄（例 `/home/user/wine-ft-build/b32ft`）。
+2. 在副本的 `include/config.h` 開 `HAVE_FREETYPE`、`HAVE_FT2BUILD_H`、`SONAME_LIBFREETYPE`（值為 `libfreetype.so.6`）；`CFLAGS` 指向 `/home/user/ft32-prefix/include/freetype2`（與 `-L/home/user/ft32-prefix/lib -lfreetype`）。
+3. 只重編 `dlls/win32u/freetype.o`，再重新連結 `dlls/win32u/win32u.so`（純 ELF，不需 PE 連結）。若 make 想重建工具鏈，用 `make -n` 取出那兩條 gcc 指令手動執行。
+4. 把 `/home/user/wine-install` 也 `cp -a` 一份，把新的 `win32u.so` 換進副本的 `lib/wine/i386-unix/`。
+5. 用新的 `WINEPREFIX`（不用 `.m0prefix`，不用 `wine-ft-prefix` 舊檔）與 `LD_LIBRARY_PATH=/home/user/ft32-prefix/lib` 跑 `probe_font_metrics.exe --add`（`Z:/home/user/fe/`）。
+6. 這個方法兩次不成就停下回報（leader 指示）。
+
+**本次狀態**：尚未開始任何一步（context 達 50% 即交接）。前一輪的 obj／obj2／wine-ft-install 留在 WSL 家目錄，未清理。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
