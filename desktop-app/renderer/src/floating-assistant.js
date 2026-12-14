@@ -158532,7 +158532,7 @@ ${sourceTool.handlerScript}
         if (words[0] === '--assets') {
             const out = (t) => session.term.write(t + '\r\n');
             const t0 = (this.advancedSettings && this.advancedSettings.terminal) || {};
-            let base = String(t0.wineAssetsBase || 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine-v2/'); if (!base.endsWith('/')) base += '/';
+            let base = String(t0.wineAssetsBase || 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine-v3/'); if (!base.endsWith('/')) base += '/';
             out('資產來源：' + base);
             try {
                 if (words.includes('--clear') && typeof caches !== 'undefined') out('清除本機快取：' + ((await caches.delete('fa-wine-assets-v1')) ? '已清除' : '原本就沒有快取'));
@@ -158575,7 +158575,7 @@ ${sourceTool.handlerScript}
         const isGui = info.subsystem === 2;
         if (!FA_WINE_CONSOLE_SRC) { w(filename + ': 這個版本沒有內建 Windows 執行器\n', true); done(127); return; }
         const term = (this.advancedSettings && this.advancedSettings.terminal) || {};
-        let base = String(term.wineAssetsBase || 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine-v2/');
+        let base = String(term.wineAssetsBase || 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/wine-v3/');
         if (!base.endsWith('/')) base += '/';
         const p = this._elfParseArgs(argsText);
         if (p.error) { w(filename + ': ' + p.error + '\n', true); done(2); return; }
