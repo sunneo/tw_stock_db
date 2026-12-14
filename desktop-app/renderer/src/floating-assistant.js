@@ -130245,7 +130245,8 @@ ${fnData.code}
     }
     _gpuSettingsLink(feature) {
         const b = document.createElement('button'); b.type = 'button'; b.className = 'ai-advanced-btn'; b.dataset.gpuLink = feature;
-        b.textContent = '⚙ 顯示卡／CPU'; b.title = '跳到 GPU 相容層，選這個功能用顯示卡還是 CPU'; b.style.cssText = 'padding:1px 8px; font-size:12px; margin:4px 0; align-self:flex-start;';
+        const who = { mossGpu: '聲音複製', kokoroGpu: 'Kokoro', whisperGpu: '語音轉文字', sdxsGpu: '本機生圖' }[feature];
+        b.textContent = '⚙ ' + (who ? who + '：' : '') + '顯示卡／CPU'; b.title = '跳到 GPU 相容層，選這個功能用顯示卡還是 CPU'; b.style.cssText = 'padding:1px 8px; font-size:12px; margin:4px 0; align-self:flex-start;';
         b.addEventListener('click', (e) => { e.preventDefault(); this._openGpuSettings(feature); });
         return b;
     }
@@ -130262,12 +130263,19 @@ ${fnData.code}
     // 試聽的進度條。回 { update(訊息, 資訊), done() }：
     // 資訊 phase='read'（顯示卡讀提示，有 done／total）、phase='frames'（已生成幾秒聲音，總長依文字長度預估）；其他階段沒有步數，只顯示已經過的時間。
     // 剩餘時間只用這一階段實際量到的速度算。
-    _ttsProgressBar(slot, text) {
+    _ttsProgressBar(slot, text, voice) {
         const root = document.createElement('div'), label = document.createElement('div'), track = document.createElement('div'), fill = document.createElement('div');
         label.className = 'ai-advanced-hint';
         track.style.cssText = 'height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:4px;';
         fill.style.cssText = 'height:100%;width:0;background:#3b82f6;transition:width .3s;';
         track.appendChild(fill); root.appendChild(label); root.appendChild(track);
+        // 標明這個聲音用哪個引擎（預設語音清單裡兩種引擎的聲音混在一起），並附上那個引擎的顯示卡／CPU 設定
+        const engine = voice && voice.engine === 'clone' ? ['mossGpu', '零樣本聲音複製（MOSS）'] : voice && voice.engine === 'local' ? ['kokoroGpu', 'Kokoro'] : null;
+        if (engine) {
+            const who = document.createElement('div'); who.style.cssText = 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;';
+            const t = document.createElement('span'); t.className = 'ai-advanced-hint'; t.style.margin = '0'; t.textContent = '引擎：' + engine[1];
+            who.appendChild(t); who.appendChild(this._gpuSettingsLink(engine[0])); root.insertBefore(who, label);
+        }
         if (slot) { slot.innerHTML = ''; slot.appendChild(root); }
         const cjk = (String(text || '').match(/[㐀-鿿]/g) || []).length, expected = Math.max(1, cjk * 0.25 + (String(text || '').length - cjk) * 0.07);
         const started = Date.now();
@@ -142231,7 +142239,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         if (act === 'export') { btn.disabled = true; const r = await this._ttsExportVoiceSample(id); btn.disabled = false; if (!r.ok) window.alert(r.error); return; }
         if (act === 'play') {
             const slot = document.getElementById('ai-tts-custom-player-slot'); const label = btn.textContent; btn.disabled = true; btn.textContent = '合成中…';
-            const own = TTS_VOICES.concat(TTS_ZH_VOICES).find((x) => x.id === id), bar = this._ttsProgressBar(slot, own ? FaVoiceSample.sampleText(own.engine === 'local-zh' ? 'zh' : 'en') : '');
+            const own = TTS_VOICES.concat(TTS_ZH_VOICES).find((x) => x.id === id), bar = this._ttsProgressBar(slot, own ? FaVoiceSample.sampleText(own.engine === 'local-zh' ? 'zh' : 'en') : '', own);
             try { const s = await this._ttsSampleBlob(id, bar.update); bar.done(); if (!s.ok) throw new Error(s.error); if (slot) { slot.innerHTML = ''; this._mountAudioPlayer(slot, s.blob); } }
             catch (err) { bar.done(); if (slot) slot.innerHTML = `<span class="ai-advanced-hint" style="color:#c0392b;">試聽失敗：${this._escapeHtml(String(err.message || err))}</span>`; }
             finally { btn.disabled = false; btn.textContent = label; }
@@ -142453,7 +142461,7 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
         const originalLabel = btn.textContent;
         btn.disabled = true;
         btn.textContent = '合成中…';
-        const bar = this._ttsProgressBar(slot, text);
+        const bar = this._ttsProgressBar(slot, text, voice);
         try {
             const result = await this._synthesizeSpeech(text, voiceId, bar.update, speed);
             bar.done();
