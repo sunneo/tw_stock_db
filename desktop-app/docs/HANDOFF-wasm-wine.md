@@ -1058,3 +1058,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **與記事本的對應**：記事本啟動時 EDIT 是空的，之後全部的文字都是「建立後改」，所以它看起來空白。這很可能就是記事本文件區無文字的原因，與子視窗可見性、選單、manifest 都無關（§2.31–§2.38 那幾條都已排除或更正）。
 - **下一步**：查 WM_SETTEXT／WM_CHAR 之後 EDIT 的重繪路徑：EDIT_UpdateText 之後呼叫的 InvalidateRect 範圍、EDIT 的 WM_PAINT 是否在 BeginPaint 之後跳過 EDIT_PaintLine（可在 EDIT 的 wndproc 加 fprintf，用 `fprintf((FILE*)2,…)` 的建置方式見 §2.36）。也要查 win32u 的 DCE／BeginPaint 回傳的 hdc（0x4010057）與建立時使用的 hdc（0x21010057）是否不同，以及 EDIT 在 WM_PAINT 裡用哪個 hdc。
 - 注意：mode 13 與 mode 15 的 BeginPaint box 都是 (0,0)-(177,77)，所以 rcPaint 不是差異（§2.38 的 rcPaint 結論相容）。
+
+## §2.40 「建立後改文字」：文字有進 buffer；自寫 wndproc 的第二次 WM_PAINT 也不來（不是 EDIT 專屬）
+
+- **(1) EDIT 的 buffer 與版面（mode 13：建立後 WM_SETTEXT "Hi"，有焦點；把結果寫進視窗標題來讀）**：`GetWindowTextW` 回 n=2、第一字元 'H'（72）；`EM_GETLINECOUNT` = 1；`EM_GETRECT` 右緣 = 176。所以**文字有進 buffer，版面也算出來了**，問題是「進了但沒畫」，不是 LocalReAlloc／heap 的寫入失敗。
+- **(2) 自寫 wndproc（`scratchpad\edit\custom.c`，無 EDIT）**：第一次 WM_PAINT（UpdateWindow，RDW_UPDATENOW）畫 "A"，正常。左鍵點擊（WM_LBUTTONDOWN 有送到）→ 改成 "B" 並 `InvalidateRect(h,0,1)`：trace 有 `NtUserRedrawWindow 0x10028 RDW_INVALIDATE|RDW_ERASE`，但之後**沒有 WM_PAINT 分派、沒有 NtUserBeginPaint、沒有第二次 TextOutW**。點擊後靜止約 600 ms 也一樣；中間按一個無害的鍵（X）也一樣（之後直接是 Alt+F4 的 WM_SYSKEYDOWN／WM_SYSCOMMAND）。
+- **判讀**：不是 EDIT 專屬。任何「第一次之後」且不是 RDW_UPDATENOW 的失效，都沒有交給應用程式的 get_message 變成 WM_PAINT。這和 calc 的症狀一致（子視窗第一次之後沒有再被繪製）。記事本的 EDIT 之所以能畫第一次，是因為建立時的繪製是 UPDATENOW 同步完成的。
+- **可疑點（還沒驗證）**：伺服端 redraw_window 會 `inc_window_paint_count`（DBGRED 下可見），但客戶端 peek_message 依賴的 queue 共享狀態（paint_count／wake_bits 的 QS_PAINT）可能沒有在 get_message 的回覆後同步到 win32u。與 §2.27 的 `sharedSync` 有關（sharedSync 只在 poll 與部分請求後呼叫）。
+- **下一步**：（a）在 wsrv 的 get_message 回覆處印出 paint_count／wake_bits 與 queue shm 的 QS_PAINT 位元（DBGRED 式建置，`fprintf((FILE*)2,…)`）；（b）在 win32u 的 peek_message 找 paint 的判斷（`find_paint`／queue shm 的 paint_count）並印出讀到的值。若 (a) 有 QS_PAINT 而 (b) 讀到 0，就是同步問題；若 (a) 沒有，問題在 server 的 queue wake 設定（inc_window_paint_count → set_queue_bits）。
+- 注意：Alt+F4 會在 WM_PAINT 之前結束程式，測試時要在失效之後留足時間（至少 1 秒）再送結束鍵，否則會誤判。
