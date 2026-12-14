@@ -374,6 +374,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       if (process.env.GUIPNG) require('./tools/' + 'gui_png.js').save(process.env.GUIPNG, f);   // 除錯：存成 PNG（動態路徑：不進網頁執行包）
       if (opts.onGuiFlush) opts.onGuiFlush(f);
     };
+    // 頂層視窗的可見矩形（wasmdrv 的 pWindowPosChanged）：宿主用它把外層視窗裁成實際大小
+    if (opts.onGuiWindow) unix.ctx.onGuiWindow = opts.onGuiWindow;
     if (opts.screen) unix.ctx.guiScreen = opts.screen;
     if (opts.cwd) unix.ctx.vcwd = opts.cwd;   // 行程的目前資料夾（終端機的 cwd）；之後 getcwd／相對路徑以它為準
     unix.onFdData = (fd, bytes) => { if (fd === 1 && opts.onStdout) opts.onStdout(bytes); else if (fd === 2 && opts.onStderr) opts.onStderr(bytes); };
