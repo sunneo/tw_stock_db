@@ -964,3 +964,22 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **記事本現況**：可以啟動、建立 729×546 主視窗、進入 GetMessage 迴圈；腳本化的按鍵（`INPUT`）全部送達（status 0）；打字後畫面雜湊會改變（9b7e37c6 vs 空白 845dc936），Alt+F4 後以 N 回答存檔提示，結束碼 0。**但文件區（EDIT 子視窗）沒有畫出來**，截圖只看到標題列與空白用戶區，症狀與 calc 相同（子視窗不畫）。所以**還不能說記事本跑起來了，資產不上傳**。
 - **即時輸入（LIVE）在記事本停住**：LIVE 計時器的事件只送達第一個（status 0），之後的事件沒有送進佇列（`REQ get_message pending=false`）；腳本化的 INPUT 不受影響。尚未查到原因（可能是客體在某個同步等待裡不回事件迴圈）。TODO：查 pump 是否被同步等待卡住，與 §2.27 的協作式等待問題相關。
 - **下一步**：先解子視窗不畫的問題（calc 與記事本共同的症狀，見 §2.29、§2.31）；之後再回報新資產目錄。
+
+## §2.33 LIVE 輸入「只送達第一個」：未重現；子視窗不畫：最小重現（父視窗＋EDIT 子視窗）
+
+- **LIVE 輸入（優先序 1）**：用打包後的 worker（`build_web_runtime.js` 產生的 bundle）在 node vm 重跑：
+  - winemine，三次左鍵點擊（棋盤三格，間隔 1 秒，各 ldown／lup），再點關閉鈕：**12 個事件全部送達**（status 0），結束碼 0。NOSAB 模式（忙等）同樣 12 個、結束碼 0。
+  - notepad，LIVE 按 H、I、Alt+F4 等：8 個事件全部送達。兩次重跑結果一致。
+  - 較早一次（只看到第一個 INPUT）無法重現，當時輸出是否被截斷未確認。
+  - 結論：node 環境下沒有重現「只送達第一個」。桌面版是否相同，要在桌面實機確認（需要桌面端的 postMessage 紀錄）。
+  - 已知的機制：pipe_r 的閒置等待（wsrv_host.js 約 486 行）在有計時器時是同步迴圈，worker 的 onmessage 在這段時間不會執行，所以即時事件會延後到等待結束，但沒有看到會被丟掉的路徑（liveQueue 用 splice(0) 全部取出）。這是延遲，不是遺失。
+- **子視窗不畫（優先序 2）**：`scratchpad/edit/edit.c`（mingw，父視窗＋EDIT 子視窗，EDIT 在 10,10，200×100）：
+  - 無選單：子視窗正常畫出（hash 5de3e3a2）。
+  - 有選單（SetMenu，不論在 WM_CREATE 子視窗建立前後、或首次顯示之後設定）：**子視窗完全不畫**，連邊框都沒有（hash 3fe48e99）。
+  - 選單後呼叫 InvalidateRect＋UpdateWindow、或 MoveWindow 到同一位置：仍不畫。
+  - 選單後 ShowWindow(SW_HIDE)＋ShowWindow(SW_SHOW)：**子視窗正確畫出，位置下移選單高度**（hash a9b83abe）。
+  - 追蹤（`WINEDEBUG=+win,+msg` 經 WENV）：SetMenu → SetWindowPos(SWP_FRAMECHANGED) → calc_ncsize 把父視窗 client 從 (4,30) 改成 (4,49)；子視窗沒有 calc_winpos，也沒有重算 update region；之後 RedrawWindow（RDW_ALLCHILDREN）只產生父視窗的 BeginPaint（box 0,0-292,197，fErase=0），沒有子視窗的 BeginPaint。
+  - 所以根因指向：**有選單時，子視窗的可見區域或 update region 沒有在 client 原點改變後重算**；隱藏再顯示會強制重算，所以會好。
+  - calc 與記事本都有選單（IDR_MENU_STANDARD／Wine 內建選單），和這個症狀一致。
+- **下一步**：比較 win32u／wsrv（server 端）在 SWP_FRAMECHANGED 且 client 原點改變時，對子視窗做的事（對照 Wine 10 原始碼 window.c 的 set_window_pos 與 server/window.c 的 update region 計算）；可以先在 NtUserSetWindowPos 之後對子視窗加一次 `NtUserRedrawWindow(child, RDW_INVALIDATE|RDW_FRAME|RDW_UPDATENOW)`（或 SWP_FRAMECHANGED 時對子視窗做 hide/show 等效的重算）當作對照實驗，確認後再找正確的修法。
+- 記事本：文件區不畫的原因很可能就是這個選單問題，所以 §2.32 的記事本資產仍不上傳。
