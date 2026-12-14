@@ -957,3 +957,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - `unix_host.js` 加了 `dlopen`／`dlsym`／`dlerror`／`dlclose` 存根（都回 0）。
   - 目前卡在：`未實作的 unix 呼叫：handle 0x0 code 1`（winspool 的 Unix 側模組沒有載入，handle 為 0）。下一步：讓 winspool 的 unixlib 載入失敗時走正常的「沒有後端」路徑，或排除 winspool 的載入（notepad 的列印路徑）。
   - 鍵盤驗收的程式（打字 H、I 後看畫面）還沒有跑到。
+
+## §2.32 winspool 無 CUPS 的狀態碼；記事本現況（不上傳資產）
+
+- **winspool（已改，不是萬用 0）**：`m0_run.js` 的 `unixCall`：handle 0（unixlib 載入失敗＝`unix_host.js` 的 `dlopen`／`dlsym`／`dlerror`／`dlclose` 存根回 0，與原生在缺少 libcups 時 dlopen 回 NULL 相同）時回原生無 CUPS 的狀態碼：`process_attach(0)`、`enum_printers(1)`、`get_ppd(3)` → `STATUS_NOT_SUPPORTED`（0xC00000BB）；`get_default_page_size(2)` → `STATUS_NOT_IMPLEMENTED`（0xC0000002）。依據 `dlls/winspool.drv/cups.c` 的 `#else` 分支。`DllMain` 忽略 `process_attach` 的結果，與原生相同。原本的 `未實作的 unix 呼叫` 錯誤不再出現。
+- **記事本現況**：可以啟動、建立 729×546 主視窗、進入 GetMessage 迴圈；腳本化的按鍵（`INPUT`）全部送達（status 0）；打字後畫面雜湊會改變（9b7e37c6 vs 空白 845dc936），Alt+F4 後以 N 回答存檔提示，結束碼 0。**但文件區（EDIT 子視窗）沒有畫出來**，截圖只看到標題列與空白用戶區，症狀與 calc 相同（子視窗不畫）。所以**還不能說記事本跑起來了，資產不上傳**。
+- **即時輸入（LIVE）在記事本停住**：LIVE 計時器的事件只送達第一個（status 0），之後的事件沒有送進佇列（`REQ get_message pending=false`）；腳本化的 INPUT 不受影響。尚未查到原因（可能是客體在某個同步等待裡不回事件迴圈）。TODO：查 pump 是否被同步等待卡住，與 §2.27 的協作式等待問題相關。
+- **下一步**：先解子視窗不畫的問題（calc 與記事本共同的症狀，見 §2.29、§2.31）；之後再回報新資產目錄。

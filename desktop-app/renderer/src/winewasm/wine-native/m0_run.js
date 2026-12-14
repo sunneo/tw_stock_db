@@ -206,6 +206,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 依 code 取表項（wasm32 的函式指標＝間接函式表索引），經匯出的 __indirect_function_table 呼叫
     const handle = c.dv.getUint32(esp + 4, true) >>> 0;
     const fidx = handle ? c.dv.getUint32(handle + 4 * code, true) >>> 0 : 0;
+    // handle 0＝這個 Unix 函式庫載入失敗（unix_host.js 的 dlopen 存根回 0，與原生在缺少該 .so 時 dlopen 回 NULL 相同）。
+    // 原生沒有該函式庫時（winspool 無 CUPS：dlls/winspool.drv/cups.c 的 #else 分支）的狀態碼：
+    //   process_attach(0)、enum_printers(1)、get_ppd(3) → STATUS_NOT_SUPPORTED；get_default_page_size(2) → STATUS_NOT_IMPLEMENTED。
+    // 直接回同一個狀態碼（不做萬用的 0 回傳）；DllMain 忽略 process_attach 的結果，與原生一樣。
+    if (!handle) {
+      const st0 = code === 2 ? 0xC0000002 : 0xC00000BB;
+      if (process.env.UNIX_TRACE) console.log('UNIXCALL handle0 code', code, '->', '0x' + st0.toString(16));
+      c.S[0] = st0 | 0;
+      return UCALL + 2;
+    }
     const tbl = unix.u.__indirect_function_table;
     const fn = fidx && tbl && tbl.get(fidx);
     if (!fn) throw new Error('未實作的 unix 呼叫：handle 0x' + handle.toString(16) + ' code ' + code);
