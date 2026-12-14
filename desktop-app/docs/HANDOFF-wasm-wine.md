@@ -1173,3 +1173,23 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 結果：**修正前版本也 rc 0、0 次 detached ArrayBuffer**。也就是說，目前這組輸入無法重現先前的錯誤；先前錯誤出現時的建置狀態不明（當時的 bundle 是在會話開始時建置的）。
 - 結論：`__mktime64` 修正是防禦性修正（malloc 可能 mem.grow，之後不能用舊 DataView），**但未被證實為該錯誤的原因**。修正保留於 HEAD（cab0b45ea）。
 - 工作樹已還原為 HEAD 版本（`git diff --quiet HEAD` 通過）。
+
+## §2.48 rootless 視窗：第一步的現況與施工清單（未開始改程式；HANDOFF READY）
+
+**現況（已讀程式，未改）**：
+- `renderer/src/winewasm/wine-native/wasmdrv.c`（89 行）：`wasm_funcs` 只登記 `pUpdateDisplayDevices`、`pCreateWindow`（回 TRUE，空實作）、`pCreateWindowSurface`。表面 `surf_funcs` 的 `surf_flush` 會呼叫 `wasm_gui_flush(hwnd, x, y, w, h, bits, sw, sh)`。
+- 主機：`unix_host.js:230` 的 `L.wasm_gui_flush` → `c.onGuiFlush`；`web/worker_entry.js:100` 把 BGRA 轉 RGBA，以 `post({type:'gui_frame', hwnd, x, y, w, h, sw, sh, rgba})` 送出；`hwnd` 已帶入，但主機目前沒有「視窗建立／大小／標題／銷毀」的事件。
+- `wasmdrv.c` 由 `unix_probe.js:285` 寫入 `wine/win32u/wasmdrv.c`，所以改驅動要走 unix_probe 的建置（PE 側 win32u 需重新建置，**本 session 未跑過**）。
+- 驅動掛點（`include/wine/gdi_driver.h`，Wine 10）：`pCreateWindow(HWND)`、`pDestroyWindow(HWND)`、`pSetWindowText(HWND,LPCWSTR)`、`pShowWindow(HWND,INT,RECT*,UINT)`、`pGetWindowStyleMasks(HWND,UINT,UINT,UINT*,UINT*)`、`pWindowPosChanged(HWND,HWND,HWND,UINT,BOOL,const struct window_rects*,struct window_surface*)`。
+
+**施工清單（依序，每步各自 commit）**：
+1. 驅動：`wasmdrv.c` 補上上列掛點，各自以 `wasm_gui_event(kind, hwnd, …)`（新的 unix 匯入，類似 `wasm_gui_flush`）通知主機；`pGetWindowStyleMasks` 去掉 caption／frame（只對頂層且旗標設定時，才可選擇性啟用，避免影響舊路徑）。
+2. 主機：`unix_host.js` 新增 `L.wasm_gui_event`；`worker_entry.js` 轉為 `post({type:'gui_window', …})`；`floating-assistant.js` 的 `_terminalWine`／guiFrame 依 hwnd 建立／銷毀 @gui 視窗，大小＝client 矩形。
+3. 關閉鈕：外層 X → 送 `WM_SYSCOMMAND SC_CLOSE` 給該 hwnd（`live` 輸入的新事件型別，需在 `wsrv_host.js` 的 `hwInputRequest` 或另一請求碼處理）。
+4. 選單：owned popup 另開無框視窗，依相對位置疊上（步驟 3 之後）。
+
+**風險與注意**：
+- `renderer/floating-assistant.js` 是已發版的渲染檔，改動需依 `publish-live-update-patch` 流程；`wasmdrv.c`、`wsrv_host.js` 等資產變動需重建資產（`build_wine_assets.js`）並更新 manifest。
+- 舊 wasm（不送新事件）時主機必須維持現行顯示。
+
+**本輪未做**：步驟 1–4 皆未開始；沒有 commit 程式變更；沒有重建資產。
