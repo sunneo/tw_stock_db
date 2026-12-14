@@ -158597,11 +158597,13 @@ ${sourceTool.handlerScript}
         const guiWins = new Map();
         // rootless：外層 @gui 視窗的大小＝Wine 頂層視窗的可見矩形（不含 Wine 的標題列與外框，由 wasmdrv 的 pGetWindowStyleMasks 去掉）；
         // ox／oy 是該視窗的螢幕位置，滑鼠座標要加回（見 drainWineInput）。舊資產不送 gui_window，就照舊依表面大小建立。
+        // 外框預設高度是 520（彈出前的版面），要自己給：畫布隨外框寬度縮放（彈出視窗最窄 240、左右邊距共 26），外加標題列與邊距 59
+        const guiFitHeight = (w, h) => Math.max(120, Math.min(1600, Math.round((Math.max(240, Math.min(w, 1100)) - 26) * h / w) + 59));
         const guiOpen = async (hwnd, w, h, fixed) => {
             const id = 'wine' + hwnd.toString(16), node = 'c1';
             const g = { id, node, hwnd, ox: 0, oy: 0, w, h, fixed, canvas: new OffscreenCanvas(w, h) };
             g.ctx = g.canvas.getContext('2d'); guiWins.set(hwnd, g);
-            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: Math.max(160, Math.min(w, 1100)) }, session);
+            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: Math.max(160, Math.min(w, 1100)), height: guiFitHeight(w, h) }, session);
             await this._pyBridgeGui('add', { id, parent: 'root', node: { id: node, kind: 'canvas', width: w, height: h } }, session);
             return g;
         };
@@ -158619,7 +158621,7 @@ ${sourceTool.handlerScript}
                 try { await this._pyBridgeGui('close', { id: g.id }, session); } catch (_) { /* 已不存在 */ }
                 g.canvas = new OffscreenCanvas(m.w, m.h); g.ctx = g.canvas.getContext('2d');
                 g.ctx.drawImage(old, 0, 0);
-                await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: Math.max(160, Math.min(m.w, 1100)) }, session);
+                await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: Math.max(160, Math.min(m.w, 1100)), height: guiFitHeight(m.w, m.h) }, session);
                 await this._pyBridgeGui('add', { id: g.id, parent: 'root', node: { id: g.node, kind: 'canvas', width: m.w, height: m.h } }, session);
             }
         };
