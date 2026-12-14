@@ -259,21 +259,38 @@
     let size = requestSize(out, o);
     const shrunk = [];
     if (size <= limit) return { messages: out, size, shrunk, fits: true };
-    const cand = out
-      .map((m, i) => ({ i, len: typeof m.content === 'string' ? m.content.length : 0, role: m.role }))
-      .filter((x) => x.role !== 'system' && x.len > 0)
-      .sort((a, b) => b.len - a.len);
     const pointer = (o && typeof o.pointer === 'function') ? o.pointer : defaultPointer;
-    for (const c of cand) {
-      if (size <= limit) break;
-      const m = out[c.i];
+    const done = new Set();
+    const swap = (i, hc) => {
+      const m = out[i];
       const text = m.content;
-      const id = o.stash(text, 'msg' + c.i + ':' + m.role);
-      const head = text.slice(0, headChars);
+      const id = o.stash(text, 'msg' + i + ':' + m.role);
+      const head = text.slice(0, hc);
       const p = pointer({ id, role: m.role, chars: text.length, head });
       m.content = p;
       size = size - text.length + p.length;
-      shrunk.push({ index: c.i, id, chars: text.length });
+      shrunk.push({ index: i, id, chars: text.length });
+      done.add(i);
+    };
+    // 歷史累積：舊的工具結果（role 'tool'）最先變成指標，最近 keepRecentTools 則（預設 4）保留原樣，模型還需要最近的結果。
+    // 每則工具結果本身已在 _formatToolResult 被單則上限截過；這裡處理的是「很多則加起來」。
+    const keepTools = (o && o.keepRecentTools >= 0) ? o.keepRecentTools : 4;
+    const tools = out
+      .map((m, i) => ({ i, len: typeof m.content === 'string' ? m.content.length : 0, role: m.role }))
+      .filter((x) => x.role === 'tool' && x.len > 0);
+    // 指標本身也會累積：很多則舊結果時每則只留 200 字的開頭，否則指標加總就超過上限
+    for (const t of tools.slice(0, Math.max(0, tools.length - keepTools))) {
+      if (size <= limit) break;
+      swap(t.i, Math.min(headChars, 200));
+    }
+    // 其餘（user／assistant／工具之外的內容）依大小由大到小；system 訊息不動（它是指令）
+    const cand = out
+      .map((m, i) => ({ i, len: typeof m.content === 'string' ? m.content.length : 0, role: m.role }))
+      .filter((x) => x.role !== 'system' && x.len > 0 && !done.has(x.i))
+      .sort((a, b) => b.len - a.len);
+    for (const c of cand) {
+      if (size <= limit) break;
+      swap(c.i, headChars);
     }
     return { messages: out, size, shrunk, fits: size <= limit };
   }

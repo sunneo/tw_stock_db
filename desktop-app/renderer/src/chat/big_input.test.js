@@ -246,5 +246,40 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.strictEqual(plan.shrunk.length, 0);
   });
 
+  await itA('planShrink 歷史累積：舊的工具結果先變指標，最近 4 則保留原樣，user 與 system 不動', () => {
+    // 20 則工具結果各 9000 字（合計 180000，遠超 60000）；最前面的 user、system 各一則
+    const msgs = [{ role: 'system', content: 'S'.repeat(500) }, { role: 'user', content: '問題' }];
+    for (let i = 0; i < 20; i++) msgs.push({ role: 'tool', tool_call_id: 'c' + i, content: String(i).padStart(2, '0') + '|' + 'x'.repeat(8990) });
+    const before = JSON.stringify(msgs);
+    let k = 0; const stashed = {};
+    const plan = B.planShrink(msgs, {
+      requestMaxChars: 60000, headChars: 50,
+      stash: (text, label) => { const id = 'bc_' + (++k); stashed[id] = text; return id; },
+    });
+    assert.strictEqual(JSON.stringify(msgs), before, 'input must not be mutated');
+    assert.strictEqual(plan.fits, true);
+    assert.ok(plan.size <= 60000);
+    assert.strictEqual(plan.messages[0].content, msgs[0].content, 'system whole');
+    assert.strictEqual(plan.messages[1].content, '問題', 'user whole');
+    // 最舊的先處理：第一則工具結果一定是指標，最後四則（index 17–20 的工具）完整
+    const toolIdx = plan.messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
+    assert.ok(plan.messages[toolIdx[0]].content.includes('big_content'), 'oldest tool result is a pointer');
+    for (const i of toolIdx.slice(-4)) assert.strictEqual(plan.messages[i].content, msgs[i].content, 'recent tool kept whole');
+    // 指標對應的完整內容都在暫存裡
+    assert.strictEqual(stashed[plan.shrunk[0].id], msgs[toolIdx[0]].content);
+    // 工具結果的 tool_call_id 不能丟（否則 API 回 400）
+    assert.strictEqual(plan.messages[toolIdx[0]].tool_call_id, 'c0');
+  });
+
+  await itA('planShrink 歷史累積：未超限時什麼都不動；沒有暫存函式仍超限時 keepRecentTools 可調', () => {
+    const small = [{ role: 'tool', content: 'a' }, { role: 'tool', content: 'b' }];
+    const p0 = B.planShrink(small, { requestMaxChars: 60000, stash: () => 'bc_z' });
+    assert.strictEqual(p0.shrunk.length, 0);
+    const big = [{ role: 'tool', content: 'a'.repeat(40000) }, { role: 'tool', content: 'b'.repeat(40000) }];
+    const p1 = B.planShrink(big, { requestMaxChars: 60000, keepRecentTools: 0, stash: () => 'bc_q' });
+    assert.strictEqual(p1.fits, true);
+    assert.strictEqual(p1.shrunk.length, 1, 'only the oldest needed');
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
