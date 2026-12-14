@@ -3,12 +3,13 @@
 // 把 moss_worker.js 的 runners（prefill／decode／sample）換成 cudaweb 的 WebGPU 版：全域解碼一步（moss_decoder＋moss_gpu）與整幀取樣（moss_sampling＋moss_local）。
 // codec 解碼仍走 ORT（卷積 GPU 版已驗證，但整圖還在 CPU 解釋器，比 wasm 慢，不接）。
 // 預填以逐列 decodeStep 代替 prefill 圖（與驗證頁相同，已對 ORT 通過）。
-// 任何一步的運算掉到 cpu-js 層（沒有 WebGPU、裝置遺失、T1 失敗）就丟錯，呼叫端退回 ORT wasm 路徑；診斷（層別、耗時、退回原因）寫在 info。
+// 用批次版（moss_gpu_batch.js）：沒有 WebGPU、裝置遺失、顯示卡回報錯誤就丟錯，呼叫端退回 ORT wasm 路徑；診斷（耗時、退回原因）寫在 info。
 // 注意：這個檔案由 scripts/embed-code-ui.js 連同 gpu/ 底下的模組一起嵌進 MOSS worker，所以只能 require 那份清單裡的檔案。
 const MD = require('../gpu/moss_decoder.js');
 const MS = require('../gpu/moss_sampling.js');
 const ML = require('../gpu/moss_local.js');
-const MGPU = require('../gpu/moss_gpu.js');
+const MB = require('../gpu/moss_gpu_batch.js');
+const nn = require('../gpu/nn_ops.js');
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -29,35 +30,55 @@ async function load(deps) {
   const f = deps.tts, gOnnx = await deps.fetchBytes(f.global), gData = await deps.fetchBytes(f.globalData), lOnnx = await deps.fetchBytes(f.local), lData = await deps.fetchBytes(f.localData);
   const gModel = MD.loadMossDecodeStep(gOnnx, { [f.globalData]: gData });
   const lModel = ML.loadMossLocal(lOnnx, { [f.localData]: lData });
-  const ops = MGPU.makeGpuOps({ navigator: nav });
-  return { gModel, lModel, ops, loadMs: Math.round(now() - t0) };
+  const g = await nn.getDevice(nav);
+  if (!g.dev) throw new Error(g.reason);
+  return { gModel, lModel, dev: g.dev, decoder: null, decoderLen: 0, sampler: null, loadMs: Math.round(now() - t0) };
 }
 
-// 任何運算掉到 T1 以外的層就算失敗（cpu-js 比 wasm 慢很多，不值得繼續）
-function assertT1(ops, where) {
-  for (const k of Object.keys(ops.tiers)) for (const layer of Object.keys(ops.tiers[k])) if (layer !== 'T1') throw new Error('GPU 運算退到 ' + layer + '（' + k + '，' + where + '）');
+// 顯示卡回報的錯誤（記憶體不足、指令不合法）不會讓呼叫丟例外，結果只會是零：包起來查一次，有錯就丟，呼叫端退回 wasm
+async function guarded(dev, where, fn) {
+  if (!dev.pushErrorScope) return fn();
+  dev.pushErrorScope('out-of-memory'); dev.pushErrorScope('validation');
+  let out, failure = null;
+  try { out = await fn(); } catch (e) { failure = e; }
+  const invalid = await dev.popErrorScope(), oom = await dev.popErrorScope();
+  if (failure) throw failure;
+  const bad = oom || invalid;
+  if (bad) throw new Error('GPU 錯誤（' + where + '）：' + bad.message);
+  return out;
 }
+// 前文快取多留的列數（生成上限 375 幀）
+const EXTRA_ROWS = 400;
 
-// 回 { runners, info }：runners 介面同 moss_core.generate 要的 { prefill, decode, sample }
-function makeRunners(state, M) {
-  const { gModel, lModel, ops } = state, info = { tiers: ops.tiers, ms: { prefill: 0, decode: 0, sample: 0 } };
+// 回 { runners, info }：runners 介面同 moss_core.generate 要的 { prefill, decode, sample }。
+// onPrefill(已讀列數, 總列數)：預填時回報進度。
+function makeRunners(state, M, onPrefill) {
+  const { gModel, lModel, dev } = state, info = { tiers: {}, ms: { prefill: 0, decode: 0, sample: 0 } };
   const runners = {
     prefill: async (ids, rows) => {
-      const t0 = now(); let caches = null, hidden = null;
-      for (let r = 0; r < rows; r++) { const o = await MD.decodeStep(gModel, ids.subarray(r * M.ROW, (r + 1) * M.ROW), caches, ops); caches = o.caches; hidden = o.hidden; }
-      assertT1(ops, 'prefill'); info.ms.prefill += now() - t0;
-      return { hidden, past: caches };
+      const t0 = now();
+      const hidden = await guarded(dev, 'prefill', async () => {
+        if (!state.decoder || state.decoderLen < rows + EXTRA_ROWS) {
+          if (state.decoder) state.decoder.destroy();
+          state.decoderLen = rows + EXTRA_ROWS;
+          state.decoder = MB.createDecoder(dev, gModel, state.decoderLen);
+        }
+        if (!state.sampler) state.sampler = MB.createSampler(dev, lModel);
+        return state.decoder.prefill(ids, rows, onPrefill);
+      });
+      info.ms.prefill += now() - t0;
+      return { hidden, past: null };
     },
-    decode: async (row, len, past) => {
-      const t0 = now(); const o = await MD.decodeStep(gModel, row, past, ops); assertT1(ops, 'decode'); info.ms.decode += now() - t0;
-      return { hidden: o.hidden, past: o.caches };
+    decode: async (row, len) => {
+      const t0 = now(); const hidden = await state.decoder.step(row, len, true); info.ms.decode += now() - t0;
+      return { hidden, past: null };
     },
     sample: async (hidden, seen, u1, u2) => {
-      const t0 = now(); const s = await MS.sampleFrame(lModel, hidden, seen, u1[0], u2, ops); assertT1(ops, 'sample'); info.ms.sample += now() - t0;
+      const t0 = now(); const s = await state.sampler.sampleFrame(hidden, seen, u1[0], u2); info.ms.sample += now() - t0;
       return { cont: s.shouldContinue === 1, frame: s.frameTokenIds };
     },
   };
   return { runners, info };
 }
 
-module.exports = { probe, load, makeRunners, assertT1 };
+module.exports = { probe, load, makeRunners };

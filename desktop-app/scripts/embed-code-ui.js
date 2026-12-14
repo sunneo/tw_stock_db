@@ -370,7 +370,7 @@ embedTtsPron();
 (function embedMossGpu() {
     const rd = (p) => fs.readFileSync(resolveSrc(root, p), 'utf8').replace(/\r\n/g, '\n');
     let s = 'const MODS = {};\n';
-    for (const n of closureOf('gpu', ['nn_ops', 'onnx_lite', 'moss_decoder', 'moss_gpu', 'moss_local', 'moss_sampling'])) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + readMod(moduleFile('gpu', n)).replace(/\r\n/g, '\n') + '\n};\n';
+    for (const n of closureOf('gpu', ['nn_ops', 'onnx_lite', 'moss_decoder', 'moss_gpu', 'moss_gpu_batch', 'moss_local', 'moss_sampling'])) s += 'MODS[' + JSON.stringify(n) + '] = function (module, exports, require) {\n' + readMod(moduleFile('gpu', n)).replace(/\r\n/g, '\n') + '\n};\n';
     s += 'MODS["moss_gpu_runners"] = function (module, exports, require) {\n' + rd('renderer/src/tts/moss_gpu_runners.js') + '\n};\n';
     s += "const CACHE = {}; function req(p) { const n = String(p).replace(/^(\\.\\.?\\/)+([\\w-]+\\/)*/, '').replace(/\\.js$/, ''); if (n === 'gpu_core') { if (!self.FaGpuCore) throw new Error('FaGpuCore 還沒載入'); return self.FaGpuCore; } if (CACHE[n]) return CACHE[n].exports; if (!MODS[n]) throw new Error('沒有模組 ' + p); const m = { exports: {} }; CACHE[n] = m; MODS[n].call(m.exports, m, m.exports, req); return m.exports; }\n";
     s += "return req('moss_gpu_runners');";

@@ -198,4 +198,4 @@ function makeGpuOps(opts) {
   };
 }
 
-module.exports = { WGSL_LINEAR, WGSL_ATTN, WGSL_LN, WGSL_ROPE, WGSL_GELU, makeGpuOps, linearWgsl, attnWgsl, lnWgsl, ropeWgsl, geluWgsl };
+module.exports = { u32Bytes, WGSL_LINEAR, WGSL_ATTN, WGSL_LN, WGSL_ROPE, WGSL_GELU, makeGpuOps, linearWgsl, attnWgsl, lnWgsl, ropeWgsl, geluWgsl };

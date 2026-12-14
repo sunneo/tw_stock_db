@@ -8,7 +8,10 @@ const R = require('./moss_gpu_runners.js');
   p = await R.probe({ gpu: { requestAdapter: async () => { throw new Error('boom'); } } }); assert.strictEqual(p.ok, false); assert.ok(/boom/.test(p.reason));
   p = await R.probe({ gpu: { requestAdapter: async () => ({}) } }); assert.strictEqual(p.ok, true);
   await assert.rejects(() => R.load({ navigator: {}, fetchBytes: async () => { throw new Error('不該被呼叫'); }, tts: {} }), /沒有 WebGPU/);
-  R.assertT1({ tiers: { linear: { T1: 5 }, rope: {} } }, 'x');
-  assert.throws(() => R.assertT1({ tiers: { linear: { T1: 5, 'cpu-js': 1 } } }, 'decode'), /cpu-js/);
+  // 顯示卡回報錯誤時要丟出來（呼叫端退回 wasm）
+  const scopes = [null, { message: 'bad buffer' }];
+  const dev = { pushErrorScope() {}, popErrorScope: async () => scopes.pop() };
+  const st = { gModel: {}, lModel: {}, dev, decoder: { prefill: async () => new Float32Array(1), destroy() {} }, decoderLen: 1e6, sampler: {} };
+  await assert.rejects(() => R.makeRunners(st, {}).runners.prefill(new Int32Array(17), 1), /bad buffer/);
   console.log('moss_gpu_runners_test: 全部通過');
 })().catch((e) => { console.error(e); process.exit(1); });

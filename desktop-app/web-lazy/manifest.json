@@ -54,16 +54,16 @@
    "names": [
     "FA_HEAD_SRC"
    ],
-   "size": 167226,
-   "md5": "9435c0831c00274e8097b5a6fa3c607d"
+   "size": 167777,
+   "md5": "fe2df686536d070780f56fcc97d19075"
   },
   "llmfullgpu": {
    "file": "chunks/llmfullgpu.js",
    "names": [
     "FA_LLMFULL_GPU_SRC"
    ],
-   "size": 196721,
-   "md5": "3e42bbe34c7596cf4817e42a0ed9bfbd"
+   "size": 197272,
+   "md5": "6d2d6d7b1cb1893096d1bef454c0233b"
   },
   "ktune": {
    "file": "chunks/ktune.js",
@@ -102,8 +102,8 @@
    "names": [
     "FA_QWEN_SRC"
    ],
-   "size": 613276,
-   "md5": "24103e3be08e1b24a963b1110fd9caef"
+   "size": 613827,
+   "md5": "ea967929e44eae1fce9715eac0b708e6"
   },
   "guiaudio": {
    "file": "chunks/guiaudio.js",
@@ -304,24 +304,24 @@
    "names": [
     "FA_MOSS_WORKER_SRC"
    ],
-   "size": 26018,
-   "md5": "d24983f5a904c89a21073d182057aa30"
+   "size": 26205,
+   "md5": "5cc89448c04296d91ef8d0699396b44c"
   },
   "mossgpu": {
    "file": "chunks/mossgpu.js",
    "names": [
     "FA_MOSS_GPU_SRC"
    ],
-   "size": 134754,
-   "md5": "5f0e922f9a3ec28c1e6138beff0015fa"
+   "size": 147732,
+   "md5": "be2d073fa50d367d62304b9df49a7a12"
   },
   "midigpu": {
    "file": "chunks/midigpu.js",
    "names": [
     "FA_MIDI_GPU_SRC"
    ],
-   "size": 132327,
-   "md5": "3372f14412db3320786844eb152b2ecc"
+   "size": 132878,
+   "md5": "c82c51fdf225773845abfa4fddcb5160"
   },
   "guitpl": {
    "file": "chunks/guitpl.js",
@@ -2320,7 +2320,7 @@
   }
  },
  "core": {
-  "size": 7388366,
-  "md5": "cbac71f54c13f27dba5793fe33fb4997"
+  "size": 7389956,
+  "md5": "c4d07eddf8cc5fa907b6b0352b7b3021"
  }
 }

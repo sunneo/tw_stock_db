@@ -96,4 +96,4 @@ async function sampleFrame(model, globalHidden, seenMask, uAssistant, uAudio, op
   return { shouldContinue, frameTokenIds: frame };
 }
 
-module.exports = { sampleFrame, sampleChannel, softmaxF64, REP_PENALTY, TEMP, TOP_K, TOP_P, TEXT_CONT, TEXT_STOP };
+module.exports = { sampleChannelCount: NAUDIO, sampleFrame, sampleChannel, softmaxF64, REP_PENALTY, TEMP, TOP_K, TOP_P, TEXT_CONT, TEXT_STOP };

@@ -93,13 +93,14 @@ self.onmessage = async (e) => {
       if (!ids.length) { post(jobId, 'result', { ok: false, error: '這段文字切不出可以念的內容' }); return; }
       const codes = d.codes && d.codes.length ? M.trimPromptCodes(d.codes, d.maxPromptFrames || 250) : null, prompt = M.buildPrompt(cfg, tpl, codes, ids);
       post(jobId, 'progress', { message: '載入語言模型（第一次較慢）…' });
-      const onFrame = (n) => { if (n % 4 === 0) post(jobId, 'progress', { frames: n, message: '合成中… 已生成 ' + (n / M.FRAME_RATE).toFixed(1) + ' 秒' }); };
+      const onFrame = (n) => { if (n % 2 === 0) post(jobId, 'progress', { phase: 'frames', frames: n, seconds: n / M.FRAME_RATE, message: '合成中… 已生成 ' + (n / M.FRAME_RATE).toFixed(1) + ' 秒' }); };
       let g = null, gpuDiag = null; timing.prefill = timing.decode = timing.sample = timing.codec = 0;
       if (gpuCfg) { // 選用 WebGPU：任何失敗（沒有 GPU、載入、運算退層、中途丟錯）都記下原因，改用 ORT 從頭生成
         const tg = now(); gpuDiag = { requested: true, used: false };
         try {
           post(jobId, 'progress', { message: '載入 WebGPU 語言模型（第一次較慢）…' });
-          const st = await gpuPrepare(), gr = gpuMod.makeRunners(st, M); gpuDiag.loadMs = st.loadMs;
+          const st = await gpuPrepare(), gr = gpuMod.makeRunners(st, M, (done, total) => post(jobId, 'progress', { phase: 'read', done, total, message: '顯示卡讀入提示 ' + done + '／' + total }));
+          gpuDiag.loadMs = st.loadMs;
           const gg = await M.generate(gr.runners, cfg, prompt, { maxFrames: d.maxFrames || 375, seed: d.seed, isCancelled: () => cancelled.has(jobId), onFrame });
           gpuDiag.used = true; gpuDiag.ms = Object.fromEntries(Object.entries(gr.info.ms).map(([k, v]) => [k, Math.round(v)])); timing.prefill = gr.info.ms.prefill; timing.decode = gr.info.ms.decode; timing.sample = gr.info.ms.sample; gpuDiag.tiers = gr.info.tiers; gpuDiag.totalMs = Math.round(now() - tg); g = gg;
         } catch (err) { gpuDiag.reason = String((err && err.message) || err); gpuDiag.totalMs = Math.round(now() - tg); g = null; }
