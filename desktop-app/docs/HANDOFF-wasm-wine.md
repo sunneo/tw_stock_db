@@ -800,7 +800,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 1. 插旗驗證：放大截圖或讀 winemine 的地雷計數（起始 10，插旗後 9）；或用 WM_RBUTTONDOWN 的訊息序列佐證。
 2. 網頁／桌面 canvas 事件接到同一條注入路（事件格式與 wsrv_host.js setInput 相同）。
 3. 資產：`wine/` 已多出 comctl32／shell32 等 4 個 dll，上傳由 leader 做（manifest 與 LICENSES 已由 build 產生）。
-4. calc／sol／mspaint：calc 現在的阻塞（comctl32／shell32）已解除，可以重試 calc.exe（`/home/user/reac/calc/calc.exe`）並加入注入驗證。
+4. calc／sol／mspaint：calc.exe（`/home/user/reac/calc/calc.exe`，scratchpad 副本）現在能載入（comctl32／shell32 已在資產），但**跑完結束碼 0，沒有畫出視窗**。`WINEDEBUG=+win,+msg,+module` 的軌跡在 user32 配置 winproc 之後就停止（沒有 WM 訊息、沒有 CreateWindow 的 trace），下一步：在 calc 的 WinMain 找早退點（RegisterClass／CreateWindow 回傳值、LoadString、InitCommonControlsEx），用 `DBG_TRACE` 或 `+seh` 定位。
 5. notepad、桌面版本機字型 IPC（§7 第 3 項）。
 
 ## 4. 測試路線（使用者指定順序）與每階段缺口
