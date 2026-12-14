@@ -1041,3 +1041,20 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   1. 鍵盤 WM_CHAR 是否真的送到 EDIT（在 win32u 的 dispatch 或 wsrv 的 send_hardware_message 之後記錄目標 hwnd）。
   2. EDIT 的文字模型：typed 字元是否進了 EDIT 的 buffer（EM_GETLINE 或 GetWindowText 的回傳，用一個小的 notepad 外的探針或 WM_GETTEXT 測試）。
   3. 在 notepad 的 EDIT WM_PAINT 呼叫 EDIT_PaintText 的路徑（ExtTextOut 之前）加一個 fprintf（需要 DBGRED 同類的建置）。
+
+## §2.39 記事本 EDIT 無文字：單變數對照（樣式旗標不是變數；建立後改文字不畫）
+
+測試程式：`scratchpad\edit\edit.c`（mode 11–15；每次只改一項）。結果以 region hash 與截圖判定。
+
+| mode | EDIT 樣式 | 文字來源 | 焦點 | 結果 |
+|---|---|---|---|---|
+| 0 | 舊樣式（ES_MULTILINE\|WS_BORDER\|WS_VSCROLL\|WS_VISIBLE） | 建立時 "hello" | 否 | 畫出 hello |
+| 15 | 記事本樣式（＋ES_AUTOVSCROLL\|WS_HSCROLL） | 建立時 "Hi" | 否 | **畫出 Hi**（EDIT 的 ExtTextOut (1,1)-(176,65) L"Hi"） |
+| 13 | 記事本樣式 | 建立後 WM_SETTEXT "Hi" | 是 | **不畫**（EDIT 有 BeginPaint hdc 0x4010057，沒有任何 ExtTextOut） |
+| 12 | 記事本樣式 | 建立後鍵盤輸入 H、I | 是 | **不畫**（WM_CHAR 有送到 EDIT 0x10032，WM_PAINT 也有送到，沒有文字輸出，插入符號停在最前面） |
+| 14 | 舊樣式 | 建立 "hello"，之後 WM_SETTEXT "Hi" | 否 | hash 與 mode 0 相同，即仍顯示 hello（WM_SETTEXT 的變更沒有畫出來） |
+
+- **結論**：樣式旗標不是差異（mode 15 畫得出來）；**差異是建立後才改的文字**（WM_SETTEXT 與鍵盤插入都一樣不畫）。建立時的文字會畫。
+- **與記事本的對應**：記事本啟動時 EDIT 是空的，之後全部的文字都是「建立後改」，所以它看起來空白。這很可能就是記事本文件區無文字的原因，與子視窗可見性、選單、manifest 都無關（§2.31–§2.38 那幾條都已排除或更正）。
+- **下一步**：查 WM_SETTEXT／WM_CHAR 之後 EDIT 的重繪路徑：EDIT_UpdateText 之後呼叫的 InvalidateRect 範圍、EDIT 的 WM_PAINT 是否在 BeginPaint 之後跳過 EDIT_PaintLine（可在 EDIT 的 wndproc 加 fprintf，用 `fprintf((FILE*)2,…)` 的建置方式見 §2.36）。也要查 win32u 的 DCE／BeginPaint 回傳的 hdc（0x4010057）與建立時使用的 hdc（0x21010057）是否不同，以及 EDIT 在 WM_PAINT 裡用哪個 hdc。
+- 注意：mode 13 與 mode 15 的 BeginPaint box 都是 (0,0)-(177,77)，所以 rcPaint 不是差異（§2.38 的 rcPaint 結論相容）。
