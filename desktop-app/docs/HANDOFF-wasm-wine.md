@@ -918,3 +918,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **忙等 CPU（無輸入時）**：node 路徑（有 SharedArrayBuffer）用 `Atomics.wait` 睡眠；量測 mt.exe 無輸入、等待中：PowerShell 取得的行程 CPU 在 15 秒到 25 秒之間只增加 0.09 秒（約 1%）。桌面版（無 SAB）沒有 Atomics，`sleepMs` 退回忙等，CPU 會滿載，**桌面版這點未量測**，是已知風險。
 - **calc 對話框空白**：`calc.exe`（-DLANGUAGE_EN_US）跑起來後，視窗標題、選單可見；標題列右側出現三個小框（0、1、r），位置在非用戶區，其餘用戶區（應是顯示器與按鈕）為白色。推測：子視窗的座標或父視窗（用戶區原點）算錯，子視窗被畫到非用戶區；未查到根因。
 - **小畫家、接龍未做**：mspaint 是 C++＋ATL（`atlimagedx.h`，mingw 沒有 ATL，且需要 GDI+）；solitaire 需要 `cardlib.h`（ReactOS 內部程式庫，不在已下載的來源裡）。兩者都需要先批准下載 ReactOS SDK／cardlib 原始碼，之後才能動。
+
+## §2.29 calc 空白用戶區（根因未定）與無 SAB 忙等 CPU
+
+- **無 SAB 忙等 CPU（已量）**：`web/node_vm_test.js` 新增 `NOSAB=1`（vm 沙箱不給 SharedArrayBuffer；注意：連 Atomics 一起拿掉會讓執行器崩潰，所以只拿 SAB）。mt.exe 無輸入、等待中，PowerShell 量行程 CPU：有 SAB 時 10 秒增加 0.09 秒（約 1%，Atomics.wait 睡眠）；**無 SAB 時 10 秒增加 9.77 秒（約 98%，整核滿載）**。桌面版屬於無 SAB 路徑，所以桌面閒置的 GUI 程式會吃滿一顆核。待修：在無 SAB 時把忙等換成別的等待方式（目前沒有同步睡眠可用，需要 Asyncify 或改由事件迴圈驅動，見 §2.26、§2.27）。
+- **calc 現況（已驗證的事實）**：`calc.exe` 的頂層視窗（0x10040，260×243）、標題、選單、標題列按鈕都會畫出來；用戶區是白的。trace（WINEDEBUG=+win,+msg）顯示：
+  - 建立了約 30 個子視窗（按鈕、顯示區、靜態文字）；子視窗的 `get_default_window_surface` 用的是父視窗表面（正常）。
+  - 子視窗**沒有任何 NtUserGetDCEx**（只有 0x10020 與 0x10040 有），GUIFLUSH 也只有頂層的 (0,0)-(264,243) 一個矩形。也就是說子視窗從來沒有收到 WM_PAINT（或沒有畫）。
+  - 只有兩次 `show_window`（0x10050、0x1007a，was_visible=0）；其餘子視窗是建立時就帶 WS_VISIBLE。
+  - calc 的 WM_INITDIALOG 會 `EnumChildWindows`（對每個 BUTTON 子類化：GWLP_WNDPROC 換成 HotButtonProc，轉給原本的過程）、`LoadLibrary("UXTHEME")`、`MoveWindow`、`SetFocus`，按鈕是 BS_OWNERDRAW。
+- **已排除（同樣寫法的測試程式都能畫出子視窗）**：`scratchpad/paint_t*.c`（建立時就 WS_VISIBLE 的子視窗、後來才 ShowWindow 的子視窗、BUTTON、STATIC）、`dlg_t.c`／`dlg_m.c`（CreateDialog＋資源模板、選單）、`dlg_mv.c`（WM_INITDIALOG 內 MoveWindow＋SetFocus）、`sub_t.c`（EnumChildWindows＋按鈕子類化＋CallWindowProc）、`od_t.c`（BS_OWNERDRAW＋WM_DRAWITEM＋LoadLibrary UXTHEME）、`od_noshow.c`（模板 WS_VISIBLE、不呼叫 ShowWindow）。以上全部子視窗都會畫出來（GUIFLUSH 有子視窗矩形，GetDCEx 有子視窗）。
+- **未排除**：calc 的 `SetMenu`（在別的函式裡、視窗顯示後才呼叫）、radio 按鈕的 `ShowWindow(SW_SHOW/SW_HIDE)`（winmain.c 約 841 行）、`DS_SHELLFONT`、WS_EX_CLIENTEDGE 靜態、Theme／HtmlHelp 的啟動順序。根因尚未查到；下一步：在 calc 的 WM_INITDIALOG 之後印出各子視窗的 GWL_STYLE、IsWindowVisible 與 GetWindowRect（需要一個能載入 calc 的測試外殼，或在 wasm 端的 user32 追蹤加上子視窗樣式輸出）。
+- **calc 的 wine-apps 包與捷徑**：根因修好之前不做（依 leader 指示）。目前 `FA_WINE_APPS` 已登記 calc，但 `wine-apps/calc/` 尚未上傳，所以 `calc` 捷徑還不能下載。
