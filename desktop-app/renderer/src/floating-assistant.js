@@ -150803,7 +150803,120 @@ ${sourceTool.handlerScript}
         if (!modal) return;
         modal.style.display = 'flex';
         this._applyAdvancedLayout();
+        try { this._advNavInit(); } catch (e) { console.warn('設定頁導覽功能啟用失敗', e); }
         this._renderAdvancedSettings();
+    }
+    // 設定視窗的「上一頁／下一頁」與左欄搜尋。不改各處切頁的程式：看哪個窗格沒被藏起來就是目前頁面，
+    // 側欄被重畫時把同一個搜尋框放回去。
+    _advNavInit() {
+        const modal = document.getElementById('ai-advanced-modal'), side = document.getElementById('ai-advanced-sidebar');
+        const content = modal && modal.querySelector('.ai-advanced-content'), closeBtn = document.getElementById('ai-advanced-close');
+        if (!modal || !side || !content || !closeBtn || this._advNav) return;
+        const nav = this._advNav = { stack: [], at: -1, going: false };
+
+        const bar = document.createElement('span'); bar.style.cssText = 'display:inline-flex; gap:4px; margin-left:auto; margin-right:8px;';
+        const mk = (text, title) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ai-advanced-btn'; b.textContent = text; b.title = title; b.disabled = true; bar.appendChild(b); return b; };
+        const back = mk('← 上一頁', '回到剛剛看的設定頁'), fwd = mk('下一頁 →', '前往下一個看過的設定頁');
+        back.id = 'ai-advanced-back'; fwd.id = 'ai-advanced-forward';
+        closeBtn.parentNode.insertBefore(bar, closeBtn);
+        const paint = () => { back.disabled = nav.at <= 0; fwd.disabled = nav.at >= nav.stack.length - 1; };
+        const current = () => { const p = content.querySelector('.ai-advanced-pane:not(.hidden)'); return p ? p.dataset.pane : ''; };
+        const show = (cat) => {
+            const item = side.querySelector(`.ai-advanced-cat[data-cat="${cat}"]`);
+            if (item) item.click();   // 走跟使用者點側欄一樣的路（有些頁面要靠這個才畫內容）
+            else { this._advancedSettingsActiveCat = cat; this._renderAdvancedSettings(); }
+        };
+        const record = () => {
+            const cat = current(); if (!cat) return;
+            if (!nav.going && (nav.at < 0 || nav.stack[nav.at].cat !== cat)) {
+                nav.stack.length = nav.at + 1; nav.stack.push({ cat, top: 0 });
+                if (nav.stack.length > 50) nav.stack.shift();
+                nav.at = nav.stack.length - 1;
+            }
+            paint();
+        };
+        const go = (delta) => {
+            const to = nav.stack[nav.at + delta]; if (!to) return;
+            nav.at += delta; nav.going = true; const top = to.top; show(to.cat);
+            setTimeout(() => { content.scrollTop = top; to.top = top; nav.going = false; paint(); }, 30);
+        };
+        back.addEventListener('click', () => go(-1)); fwd.addEventListener('click', () => go(1));
+        content.addEventListener('scroll', () => { const e = nav.stack[nav.at]; if (e && !nav.going && e.cat === current()) e.top = content.scrollTop; }, { passive: true });
+        new MutationObserver(record).observe(content, { subtree: true, attributes: true, attributeFilter: ['class'] });
+
+        const box = document.createElement('input');
+        box.type = 'search'; box.id = 'ai-advanced-search'; box.placeholder = '搜尋設定'; box.autocomplete = 'off';
+        box.style.cssText = 'display:block; position:sticky; top:0; z-index:1; width:calc(100% - 12px); margin:6px; padding:5px 8px; font-size:12px; border-radius:6px; border:1px solid #475569; background:inherit; color:inherit; box-sizing:border-box;';
+        // 窗格裡看得到的文字，一段一段；被藏起來的區塊（例如專業檢視才有的）不算
+        const texts = (pane) => {
+            const out = [];
+            const walk = (el) => {
+                if (el !== pane && (el.style.display === 'none' || el.classList.contains('hidden') || el.tagName === 'SCRIPT' || el.tagName === 'STYLE')) return;
+                for (const n of el.childNodes) {
+                    if (n.nodeType === 3) { const t = n.nodeValue.replace(/\s+/g, ' ').trim(); if (t) out.push({ t, el }); }
+                    else if (n.nodeType === 1) walk(n);
+                }
+            };
+            walk(pane); return out;
+        };
+        const find = (cat, q) => {
+            const pane = content.querySelector(`.ai-advanced-pane[data-pane="${cat}"]`);
+            return pane ? texts(pane).find((x) => x.t.toLowerCase().includes(q)) || null : null;
+        };
+        let watcher = null;
+        const filter = () => {
+            const q = box.value.trim().toLowerCase();
+            if (watcher) watcher.disconnect();
+            side.querySelectorAll('[data-adv-hit], [data-adv-none]').forEach((e) => e.remove());
+            let shown = 0;
+            side.querySelectorAll('.ai-advanced-cat').forEach((item) => {
+                const inTitle = !!q && item.textContent.toLowerCase().includes(q);
+                const hit = q ? find(item.dataset.cat, q) : null;
+                const ok = !q || inTitle || !!hit;
+                item.style.display = ok ? '' : 'none';
+                if (ok) shown++;
+                if (q && ok && hit) {
+                    const i = hit.t.toLowerCase().indexOf(q), from = Math.max(0, i - 8), snip = document.createElement('div');
+                    snip.dataset.advHit = '1'; snip.style.cssText = 'font-size:11px; opacity:.65; font-weight:normal; margin-top:2px; word-break:break-all;';
+                    snip.textContent = (from ? '…' : '') + hit.t.slice(from, i + q.length + 14) + (hit.t.length > i + q.length + 14 ? '…' : '');
+                    item.appendChild(snip);
+                }
+            });
+            side.querySelectorAll('.ai-advanced-group-cats').forEach((g) => {
+                if (q) { g.style.display = ''; const any = Array.from(g.querySelectorAll('.ai-advanced-cat')).some((c) => c.style.display !== 'none'); if (g.parentElement !== side) g.parentElement.style.display = any ? '' : 'none'; }
+            });
+            if (q && !shown) { const n = document.createElement('div'); n.dataset.advNone = '1'; n.className = 'ai-advanced-group-empty'; n.textContent = '沒有符合的設定'; side.appendChild(n); }
+            if (watcher) watcher.observe(side, { childList: true });
+        };
+        const place = () => { if (box.parentNode !== side || side.firstChild !== box) side.insertBefore(box, side.firstChild); if (box.value.trim()) filter(); };
+        watcher = new MutationObserver(place); watcher.observe(side, { childList: true });
+        // 要點開才畫內容的頁面，第一次搜尋時先畫好，內文才搜得到
+        let prepared = false;
+        const prepare = () => {
+            if (prepared) return; prepared = true;
+            for (const name of ['_ciRenderPane', '_otRenderPane', '_designedRenderPane', '_omRenderPane', '_mcpRenderPane']) {
+                try { if (typeof this[name] === 'function') { const r = this[name](); if (r && r.then) r.then(() => { if (box.value.trim()) filter(); }, () => {}); } } catch (_) { /* 畫不出來就只搜得到標題 */ }
+            }
+        };
+        const reset = () => { side.innerHTML = this._buildAdvancedSettingsSidebarHtml(); place(); };   // 把收合狀態與順序畫回原樣
+        box.addEventListener('input', () => { if (!box.value.trim()) { reset(); box.focus(); return; } prepare(); filter(); });
+        box.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && box.value) { e.preventDefault(); e.stopPropagation(); box.value = ''; reset(); box.focus(); }
+            if (e.key === 'Enter') { const first = Array.from(side.querySelectorAll('.ai-advanced-cat')).find((c) => c.style.display !== 'none'); if (first) first.click(); }
+        });
+        // 點搜尋結果：頁面切過去之後，捲到內文第一個符合的地方並框起來
+        side.addEventListener('click', (ev) => {
+            const item = ev.target.closest('.ai-advanced-cat'), q = box.value.trim().toLowerCase(); if (!item || !q) return;
+            const cat = item.dataset.cat;
+            setTimeout(() => {
+                const hit = find(cat, q); if (!hit) return;
+                for (let d = hit.el.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+                const el = hit.el.closest('option') ? hit.el.closest('select') : hit.el;
+                el.scrollIntoView({ block: 'center' });
+                const old = el.style.outline; el.style.outline = '2px solid #3b82f6'; setTimeout(() => { el.style.outline = old; }, 2500);
+            }, 30);
+        });
+        place(); record();
     }
     // 套用存起來的 Configure 視窗大小與左邊欄寬度（超出目前畫面就縮到畫面內）
     _applyAdvancedLayout() {
