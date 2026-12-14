@@ -53,18 +53,70 @@ for (const f of FONTS) put('fonts/' + f, need(path.join(FONT_SRC, f)));
 for (const f of FONT_LICENSES) put('fonts/licenses/' + f, need(path.join(FONT_SRC, f)));
 // 前綴登錄檔含建置機的使用者名稱、電腦名稱（wineboot 寫入）：公開資產不得帶個人／公司資訊，一律換成通用名稱。
 // 換完後再掃一次，仍殘留就失敗（不默默放行）。
-const secrets = [os.userInfo().username, os.hostname()];
+// 網路／主機識別值（登錄檔）：Domain、DhcpDomain、NV Domain、SearchList 清空；主機名稱換成通用名稱；MachineGuid 換固定值。
+// 只比對整個值名稱，其他值不動。
+const CLEAR_VALUES = ['Domain', 'DhcpDomain', 'NV Domain', 'SearchList'];
+const GENERIC_VALUES = { ComputerName: 'WASM-WINE', Hostname: 'WASM-WINE', 'NV Hostname': 'WASM-WINE', DhcpHostname: 'WASM-WINE', MachineGuid: '00000000-0000-4000-8000-000000000001' };
+function deidentifyReg(text) {
+  return text.split('\n').map((line) => {
+    const m = /^"([^"]+)"="([^"]*)"(\r?)$/.exec(line);
+    if (!m) return line;
+    if (CLEAR_VALUES.includes(m[1])) return '"' + m[1] + '"=""' + m[3];
+    if (Object.prototype.hasOwnProperty.call(GENERIC_VALUES, m[1])) return '"' + m[1] + '"="' + GENERIC_VALUES[m[1]] + '"' + m[3];
+    return line;
+  }).join('\n');
+}
+const secrets = [os.userInfo().username, os.hostname(), process.env.USERDNSDOMAIN, process.env.COMPUTERNAME].filter(Boolean);
 const cn = /"ComputerName"="([^"]+)"/.exec(need(path.join(TMP, 'wineprefix', 'system.reg')).toString('utf8'));
 if (cn && cn[1] !== 'WASM-WINE') secrets.push(cn[1]);   // 已去識別化的前綴（電腦名稱就是 WASM-WINE）：不當成洩漏
-const leaks = [];
 for (const f of REGS) {
   let t = need(path.join(TMP, 'wineprefix', f)).toString('utf8');
-  for (const x of new Set(secrets.filter(Boolean))) t = t.split(x).join(x === (cn && cn[1]) ? 'WASM-WINE' : 'wine');
-  t = t.replace(/insyde/gi, 'wine');
-  for (const x of new Set(secrets.filter(Boolean))) if (t.toLowerCase().includes(x.toLowerCase())) leaks.push(f + ' 仍含 ' + x);
+  for (const x of new Set(secrets)) t = t.split(x).join(x === (cn && cn[1]) ? 'WASM-WINE' : 'wine');
+  t = deidentifyReg(t);
   put('prefix/' + f, Buffer.from(t, 'utf8'));
 }
-if (leaks.length) throw new Error('前綴登錄檔去識別化失敗：' + leaks.join('；'));
+
+// 建置後掃描：本機的網域、電腦名、使用者名（完整值與各段）不得出現在任何資產檔（UTF-8／ASCII、UTF-16LE、UTF-16BE，不分大小寫）。
+// 命中即移除輸出目錄並失敗；錯誤訊息只列檔案與片段編號，不列片段內容。
+function identityFragments() {
+  const out = new Set();
+  for (const v of [process.env.USERDNSDOMAIN, process.env.COMPUTERNAME, process.env.USERNAME, os.hostname(), os.userInfo().username]) {
+    const full = (v || '').trim().toLowerCase();
+    if (full.length >= 3) out.add(full);
+    for (const p of full.split(/[.\-_\s]+/)) if (p.length >= 5) out.add(p);
+  }
+  return [...out];
+}
+function scanAssetsForIdentity(dir, frags) {
+  const hits = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { walk(p); continue; }
+      const buf = fs.readFileSync(p);
+      const even = buf.subarray(0, buf.length - (buf.length % 2));
+      const views = {
+        'ascii': buf.toString('latin1'),
+        'utf-16le': buf.toString('utf16le'),
+        'utf-16le(奇數位移)': buf.subarray(1).toString('utf16le'),
+        'utf-16be': Buffer.from(even).swap16().toString('utf16le'),
+      };
+      for (const [enc, s] of Object.entries(views)) {
+        const low = s.toLowerCase();
+        frags.forEach((f, i) => { if (low.includes(f)) hits.push(path.relative(dir, p) + ' 含第 ' + (i + 1) + ' 個本機識別片段（' + enc + '）'); });
+      }
+    }
+  };
+  walk(dir);
+  return hits;
+}
+function scanOrFail() {
+  const hits = scanAssetsForIdentity(W, identityFragments());
+  if (hits.length) {
+    fs.rmSync(W, { recursive: true, force: true });
+    throw new Error('資產含本機識別資訊，建置中止（' + hits.length + ' 處）：\n  ' + hits.join('\n  '));
+  }
+}
 
 const manifest = { schema: 1, name: 'wine-console', wine: '10.0', files };
 fs.writeFileSync(path.join(W, 'manifest.json'), JSON.stringify(manifest, null, 1) + '\n');
@@ -89,4 +141,5 @@ Wine 以 GNU LGPL 2.1 或更新版授權。對應原始碼為上述 tarball 加�
 完整性：manifest.json 記錄每個檔案的大小與 SHA-256，載入端必須驗證。
 未列入：任何 Microsoft 程式碼或 Microsoft 字型（Tahoma、MS Sans Serif、Courier New 等皆以上列替代字型取代）。
 `);
+scanOrFail();
 console.log('已寫出 ' + W + '（' + files.length + ' 個檔案，' + files.reduce((n, f) => n + f.size, 0) + ' 位元組）');
