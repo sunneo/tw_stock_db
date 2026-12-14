@@ -19,6 +19,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(wasmdrv);
 
 extern void wasm_gui_flush( unsigned int hwnd, int x, int y, int w, int h, const void *bits, int surf_w, int surf_h );
 extern void wasm_gui_screen( int *w, int *h );
+/* 視窗外框（rootless）：頂層視窗的可見矩形（不含標題列與外框）回報給宿主；宿主以外層 @gui 視窗呈現，故 Wine 不畫外框。 */
+extern void wasm_gui_window( unsigned int hwnd, int x, int y, int w, int h );
 
 static void surf_set_clip( struct window_surface *s, const RECT *r, UINT n ) {}
 static BOOL surf_flush( struct window_surface *s, const RECT *rect, const RECT *dirty, const BITMAPINFO *ci, const void *bits,
@@ -33,6 +35,22 @@ static void surf_destroy( struct window_surface *s ) {}
 static const struct window_surface_funcs surf_funcs = { surf_set_clip, surf_flush, surf_destroy };
 
 static BOOL wasm_CreateWindow( HWND hwnd ) { return TRUE; }
+
+/* 去掉標題列與外框的可見矩形：Wine 的 visible_rect 只扣掉這些遮罩對應的非用戶端邊框（選單保留在可見區內）。
+ * 與 winex11 的 X11DRV_GetWindowStyleMasks（managed 視窗）相同的遮罩集合。 */
+static BOOL wasm_GetWindowStyleMasks( HWND hwnd, UINT style, UINT ex_style, UINT *style_mask, UINT *ex_style_mask )
+{
+    *style_mask = WS_CAPTION | WS_DLGFRAME | WS_THICKFRAME;
+    *ex_style_mask = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+    return TRUE;
+}
+
+static void wasm_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags, BOOL fullscreen,
+                                   const struct window_rects *new_rects, struct window_surface *surface )
+{
+    const RECT *v = &new_rects->visible;
+    wasm_gui_window( HandleToUlong( hwnd ), v->left, v->top, v->right - v->left, v->bottom - v->top );
+}
 
 static BOOL wasm_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *rect, struct window_surface **surface )
 {
@@ -80,6 +98,8 @@ static const struct user_driver_funcs wasm_funcs =
     .pUpdateDisplayDevices = wasm_UpdateDisplayDevices,
     .pCreateWindow = wasm_CreateWindow,
     .pCreateWindowSurface = wasm_CreateWindowSurface,
+    .pGetWindowStyleMasks = wasm_GetWindowStyleMasks,
+    .pWindowPosChanged = wasm_WindowPosChanged,
 };
 
 BOOL wasmdrv_init(void)

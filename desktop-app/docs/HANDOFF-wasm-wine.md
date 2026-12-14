@@ -1193,3 +1193,26 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 舊 wasm（不送新事件）時主機必須維持現行顯示。
 
 **本輪未做**：步驟 1–4 皆未開始；沒有 commit 程式變更；沒有重建資產。
+
+## §2.49 rootless 步驟 (1)：外框交給 @gui、Wine 不畫標題列（完成，未發版）
+
+**改動**：
+- `wasmdrv.c`：補 `pGetWindowStyleMasks`（遮罩 WS_CAPTION／WS_DLGFRAME／WS_THICKFRAME 與對應 WS_EX 邊框，與 winex11 的 managed 視窗相同）與 `pWindowPosChanged`（把 `new_rects->visible` 經新匯入 `wasm_gui_window(hwnd,x,y,w,h)` 送出）。win32u 以 visible 矩形建立表面，所以 Wine 的標題列與外框落在表面外、不再顯示；選單仍在可見區內。
+- `unix_host.js`：新增 `L.wasm_gui_window` → `c.onGuiWindow`。`web/worker_entry.js`：`onGuiWindow` 轉成 `gui_window` 訊息。
+- `renderer/src/floating-assistant.js`：`guiOpen`（依可見矩形開 @gui 視窗）、`guiWindow`（記錄螢幕位置 ox／oy；視窗大小改變時只改畫布，**外層視窗的重新配置未接線**）、`guiFrame`（舊資產沒送 gui_window 時照舊依表面大小建立）、`drainWineInput`（畫布座標＋ox／oy＝Wine 螢幕座標）、訊息分派新增 `gui_window`。
+- 重新嵌入與建置：`node scripts/embed-code-ui.js` 會把 `renderer/src` 的檔案寫成 CRLF（與 HEAD 不同），需正規化為 LF 才不會產生全檔 diff；之後 `node build-assistant.js` 更新 `renderer/floating-assistant.js`、`.min.js`、`update-manifest.json` 與 `web-lazy/`。
+
+**建置**：`node unix_probe.js` → `FFS=1 SRC_SUB=win32u node unix_probe.js wasmdrv.c` → `node unix_link.js`，exit 0；`unix_min.wasm` 3053622 bytes，含 `env.wasm_gui_window` 匯入。
+
+**驗證（node_vm_test，winemine）**：
+- 新資產：GUIFLUSH rects `[0,0,160,201]`（原本 `[0,0,160,233]`，少了 32 px 的標題列＋外框）；Alt+F4 結束 exit 0；擷取的視窗內容只有選單（Game、Help）與盤面，沒有 Wine 標題列。
+- 舊資產（assets_np，沒有 wasm_gui_window）＋新 bundle：exit 0，rects 仍為 233 高（相容）。
+- 注意：harness 的 GUIPNG 是 256×256 的表面，右邊與下方的黑色是擷取區的背景，不是 @gui 視窗（視窗大小是 160×201）。
+
+**未驗證（需要桌面實測）**：
+- 滑鼠座標加上 ox／oy 的實際效果（harness 直接送螢幕座標，沒有經過 renderer 的畫布）。
+- 真實桌面上的 @gui 外框是否只剩一層（需在 app 裡開 winemine 看）。
+- 外層 X 關閉：**步驟 (2) 未做**；目前沒有標題列時使用者只能用 Alt+F4 或程式內的選單結束。
+- 選單彈出（步驟 3）未做。
+
+**提交範圍（需要時）**：本步驟的檔案：`wasmdrv.c`、`unix_host.js`、`web/worker_entry.js`、`renderer/src/floating-assistant.js`、`renderer/floating-assistant.js`、`renderer/floating-assistant.min.js`、`renderer/update-manifest.json`、`web-lazy/boot.json`、`web-lazy/core.js`、`web-lazy/chunks/winecon.js`、`web-lazy/manifest.json`。`build-assistant.js` 的其他輸出沒有實質內容變更。

@@ -228,6 +228,8 @@ class UnixHost {
     L.KeUserModeCallback = (id, args, len, pRet, pRetLen) => { if (!c.keUserCallback) throw new Error('KeUserModeCallback：宿主沒有接線'); return c.keUserCallback(id, args, len, pRet, pRetLen) | 0; };
     // wasmdrv.c 的宿主介面：視窗表面 flush（BGRA 像素）→ 畫布；螢幕大小
     L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => { if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) }); };
+    // rootless：頂層視窗的可見矩形（螢幕座標）；舊資產不會呼叫，宿主不需要它也能照舊運作
+    L.wasm_gui_window = (hwnd, x, y, w, h) => { if (c.onGuiWindow) c.onGuiWindow({ hwnd: hwnd >>> 0, x, y, w, h }); };
     L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };
     c.extraLibc = L;
   }
