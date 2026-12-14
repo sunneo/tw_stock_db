@@ -132,7 +132,7 @@
         var ctl = null;
         try {
           ctl = opts.decorate(view, {
-            id: 'gui-' + snap.title, title: snap.title, bar: bar, minW: 240, minH: 160, floating: hadShell ? wasPopped : true,
+            id: 'gui-' + snap.title, title: snap.title, bar: bar, minW: 240, minH: 160, popH: snap.height || 0, floating: hadShell ? wasPopped : true,
             // a popped window has the shell's own edge handles: the CSS corner would double them
             onChange: function (st) { if (view.style) { view.style.resize = st.popped ? 'none' : (snap.resizable ? 'both' : ''); } }
           });
