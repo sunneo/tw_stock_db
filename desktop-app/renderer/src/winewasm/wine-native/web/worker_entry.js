@@ -58,6 +58,9 @@ async function runConsole(msg, post) {
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
     mk('/.wine-exe', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
   ];
+  // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
+  const fontTree = A.fonts || {};
+  if (Object.keys(fontTree).length && !(msg.env && msg.env.WINE_FONTS === '0')) overlays.push(mk('/usr/share/fonts', fontTree));
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);

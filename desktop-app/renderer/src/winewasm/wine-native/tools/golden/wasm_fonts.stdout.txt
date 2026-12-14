@@ -1,4 +1,4 @@
-﻿enum ret 1 families 49
+enum ret 1 families 49
   @Noto Sans CJK TC|0
   @Noto Sans CJK TC|128
   @Noto Sans CJK TC|129
@@ -69,4 +69,3 @@ face [DejaVu Sans] ok 1
   avg 8 max 45 weight 400 overhang 0 dpiX 96 dpiY 96
   first 30 last 255 default 31 break 32 italic 0 underl 0 strike 0 pitch 39 charset 0
   extent ok 1 cx 130 cy 19
-

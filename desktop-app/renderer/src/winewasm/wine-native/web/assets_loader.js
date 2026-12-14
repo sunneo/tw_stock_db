@@ -23,7 +23,10 @@
       if (opts.onProgress) opts.onProgress(++done, manifest.files.length, f.path);
     }
     const pick = (dir) => { const o = {}; for (const [k, v] of Object.entries(got)) if (k.startsWith(dir + '/')) o[k.slice(dir.length + 1)] = v; return o; };
-    return { unixWasm: got['unix_min.wasm'], wsrv: got['wsrv.wasm'], dlls: pick('i386-windows'), nls: pick('nls'), prefix: pick('prefix'), manifest };
+    // fonts：只取頂層字型檔（fonts/licenses/ 是授權文字，不進覆蓋層）。舊資產沒有 fonts/ 時為空物件，執行期照舊（不掛字型）。
+    const fonts = {};
+    for (const [k, v] of Object.entries(pick('fonts'))) if (!k.includes('/')) fonts[k] = v;
+    return { unixWasm: got['unix_min.wasm'], wsrv: got['wsrv.wasm'], dlls: pick('i386-windows'), nls: pick('nls'), prefix: pick('prefix'), fonts, manifest };
   }
   return { loadWineAssets, sha256 };
 });

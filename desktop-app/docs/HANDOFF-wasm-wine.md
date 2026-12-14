@@ -529,6 +529,20 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 執行 `node m0_run.js` 時 `yowasp-llvm` 再次重新下載工具鏈（約 104 MB）。
 - `%TEMP%\wineprefix` 的 system.reg 1750829／user.reg 22710／userdef.reg 4026 跑完仍為基準（未被改寫）。
 
+### 2.21 2026-12-15 worker：資產含字型時執行期預設開字型（文字可見）
+
+- 重建（§2.11 順序＋`FFS=1 SRC_SUB=win32u … wasmdrv.c`＋`tools/build_freetype.js`＋`unix_link.js`）：LINK_DONE、exit 0。`%TEMP%\unix_min.wasm` 3053286 bytes、`wsrv.wasm` 773607 bytes。
+- 資產：`node tools/build_wine_assets.js <scratchpad>\wine-assets-ft`（50 檔 56423539 bytes；`%TEMP%\wineprefix` 只讀，基準未動）。上傳清單：`side-session-notes\…\upload_manifest_wine_assets_ft.tsv`（每檔本機路徑、目標 `wine/…`、大小、SHA-256；重新雜湊與 manifest 0 不符）。**未上傳**。
+- 執行期：`web/assets_loader.js` 回傳 `fonts`（僅頂層字型檔）；`web/worker_entry.js` 在 `fonts` 非空時掛 `/usr/share/fonts`，`msg.env.WINE_FONTS='0'` 關閉。舊資產（無 fonts/）不掛，行為不變。
+- 驗證（經 `web/node_vm_test.js` 的 vm 沙箱，assets 目錄＝上面的新資產）：
+  - hello：stdout `hello from wine32\r\n`，exit 7。
+  - g0 預設（字型開）：GUIFLUSH 矩形 0,0,200,120，PNG 看得到 "hello gui"。對照 `WINE_FONTS=0`：同矩形，文字消失。
+  - 字型探針（無參數）：去 BOM／結尾空行後與 `tools/golden/wasm_fonts.stdout.txt` 逐行相同（71 行）。golden 檔已改為無 BOM。
+  - 舊式資產（移除 fonts/ 與 manifest 對應項）：hello exit 7，g0 無文字，皆正常。
+- 全套回歸（m0_run 經 %TEMP%\wineprefix）：plain／--native、M1_INIT plain／--native、x86_subset 76、linux_abi_m4 18、abi_layout 62/62 全部通過；`%TEMP%\wineprefix` 的 system.reg 1750829／user.reg 22710／userdef.reg 4026 未變。
+- 注意：資產內的 `prefix/system.reg` 為去識別化後的版本（1750820 bytes，與基準 1750829 相差 9 bytes，是 build_wine_assets 的置換所致，非執行期差異）。
+- 未做：m0_run.js 預設仍不掛字型（回歸基準與原生無字型一致，維持 `WINE_FONTS=1` 才開）。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
