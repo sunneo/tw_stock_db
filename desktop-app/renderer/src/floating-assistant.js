@@ -158613,8 +158613,14 @@ ${sourceTool.handlerScript}
             if (!g || g.closed) return;
             g.ox = m.x; g.oy = m.y; g.fixed = true;
             if (g.w !== m.w || g.h !== m.h) {
-                // 視窗大小改變：目前只更新畫布尺寸（外層視窗的重新配置尚未接線，見 HANDOFF §2.48 步驟 2）
-                g.w = m.w; g.h = m.h; g.canvas.width = m.w; g.canvas.height = m.h;
+                // 已開的視窗大小改變：@gui 的高度在 open 時決定，所以重開一次（保留既有像素；程式之後只送髒矩形）
+                const old = g.canvas;
+                g.w = m.w; g.h = m.h;
+                try { await this._pyBridgeGui('close', { id: g.id }, session); } catch (_) { /* 已不存在 */ }
+                g.canvas = new OffscreenCanvas(m.w, m.h); g.ctx = g.canvas.getContext('2d');
+                g.ctx.drawImage(old, 0, 0);
+                await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: Math.max(160, Math.min(m.w, 1100)) }, session);
+                await this._pyBridgeGui('add', { id: g.id, parent: 'root', node: { id: g.node, kind: 'canvas', width: m.w, height: m.h } }, session);
             }
         };
         const guiFrame = async (m) => {

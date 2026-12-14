@@ -97,3 +97,10 @@
 - 任何「根因」結論之前，先跑對照組：同一個 exe 在原生 WSL（`/home/user/wine-install/bin/wine`）是否也不畫；若原生也不畫，就是測試程式的問題，不是我們的 wasm。
 - 最小重現的每個變數**只改一項**，且必須包含 `WS_VISIBLE`（子視窗是否可見）。§2.31–§2.35 因為沒做這兩件事，錯把「子視窗不可見」當成「有選單就不畫」。
 - 伺服端診斷用 `WSRV=1 DBGRED=1 node unix_probe.js` 重建（見 HANDOFF §2.36），記錄 redraw_window 的子視窗 `vis`、`in` 與 `child_rgn`。
+
+## 宿主端生效的判定（教訓，rootless 步驟 1 之後）
+
+- **「宿主端生效」必須有宿主實際收到事件的 log**（例如 `node_vm_test` 的 `HOSTWIN` 行，列出 gui_window 的 hwnd 與矩形），不能從 flush 矩形或畫面推論。
+- 事實：步驟 (1) 的 `wasm_gui_window` 寫在 `unix_host.js` 的 `c.onGuiWindow`，但 `m0_run.js` 沒有指定 `ctx.onGuiWindow`，事件從來沒送到宿主；當時的 flush 矩形看起來正確，所以誤判為已生效（leader 於 eca3fdc71／7ee4133af 修正）。
+- 做法：新增外部事件（宿主回呼）時，harness 要能印出宿主收到的每一筆；驗證結論只寫「宿主收到 N 筆，內容 …」。
+- commit 前看 `git diff --stat`：整檔行數變動（例如 187k 行）＝換行壞了（CRLF 被重轉），要還原再改；改檔前先確認工作樹是最新 HEAD（`git log -1`），不要用舊內容覆寫別人的修正。
