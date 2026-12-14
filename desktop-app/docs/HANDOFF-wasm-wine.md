@@ -1216,3 +1216,19 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 選單彈出（步驟 3）未做。
 
 **提交範圍（需要時）**：本步驟的檔案：`wasmdrv.c`、`unix_host.js`、`web/worker_entry.js`、`renderer/src/floating-assistant.js`、`renderer/floating-assistant.js`、`renderer/floating-assistant.min.js`、`renderer/update-manifest.json`、`web-lazy/boot.json`、`web-lazy/core.js`、`web-lazy/chunks/winecon.js`、`web-lazy/manifest.json`。`build-assistant.js` 的其他輸出沒有實質內容變更。
+
+## §2.50 rootless 步驟 (2)：外層 X 關閉（未完成；原因與做法已查清）
+
+**已查清**：
+- `renderer/src/gui/gui_host.js` 的 `closeByUser(winId)`：使用者按 × 時，把 `close` 事件（`{v:1,event:'close',id}`）排進該視窗的佇列，移除視窗，並呼叫 `onClosed`。
+- `floating-assistant.js` 的 `drainWineInput`（poll 迴圈）只處理 `mouse`、`wheel`、`key`，**忽略 `close`**。所以程式從來沒有收到關閉通知；視窗被移除後，程式還在畫，下一張 `gui_frame` 又會 `guiOpen` 重新開一個視窗。這就是「外層 X 按了視窗沒消失」（問題 3）的原因，目前已能解釋。
+- 送 SC_CLOSE 的做法：Wine 的 `NtUserPostMessage` 走 `send_message` 請求，`type = MSG_POSTED`（= 6，server_protocol.h 列舉的第 7 個），`win = hwnd`、`msg = WM_SYSCOMMAND`、`wparam = SC_CLOSE`（0xF060）、`timeout = 0`、`flags = 0`，`id` 為視窗所屬執行緒的 tid（`get_window_thread`）。
+- `wsrv_host.js` 目前只有 `send_hardware_message`（請求碼 120）的輸入注入，還沒有 `send_message`；且宿主沒有記錄第一個執行緒的 tid（`unix_host.js:83` 的 init_first_thread 處理可以取得）。
+
+**步驟 (2) 待做**：
+1. `unix_host.js`：在 init_first_thread 的 reply 記下 tid（`c.guiTid`）。
+2. `wsrv_host.js`：`feedInput` 支援新事件 `{t:'post', win, msg, wparam, lparam}`，組成 `send_message` 請求（布局依 `struct send_message_request`，`include/wine/server_protocol.h:2981`，先確認欄位位移再寫）。
+3. `worker_entry.js`／`floating-assistant.js`：`drainWineInput` 收到 `msg.event === 'close'` 時送 `{t:'post', win: hwnd, msg: 0x0112, wparam: 0xF060, lparam: 0}`；並且視窗已由 `closeByUser` 移除，之後的 `gui_frame` 應忽略該 hwnd（不要重開）。
+4. 驗證：`node web/node_vm_test.js` 無法模擬 GUI 的 × 事件；需要在 harness 加一個 `LIVE` 事件 `{t:'post',...}`（即步驟 2 的 wsrv 支援）直接驗證 SC_CLOSE 能結束 winemine（exit 0），再到桌面上實測 ×。
+
+**本輪結果**：步驟 (1) 已完成並 commit（f9664f94a，§2.49）；步驟 (2) 只完成原因分析，未改程式。步驟 (3) 選單彈出未開始。
