@@ -983,3 +983,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - calc 與記事本都有選單（IDR_MENU_STANDARD／Wine 內建選單），和這個症狀一致。
 - **下一步**：比較 win32u／wsrv（server 端）在 SWP_FRAMECHANGED 且 client 原點改變時，對子視窗做的事（對照 Wine 10 原始碼 window.c 的 set_window_pos 與 server/window.c 的 update region 計算）；可以先在 NtUserSetWindowPos 之後對子視窗加一次 `NtUserRedrawWindow(child, RDW_INVALIDATE|RDW_FRAME|RDW_UPDATENOW)`（或 SWP_FRAMECHANGED 時對子視窗做 hide/show 等效的重算）當作對照實驗，確認後再找正確的修法。
 - 記事本：文件區不畫的原因很可能就是這個選單問題，所以 §2.32 的記事本資產仍不上傳。
+
+## §2.34 子視窗重繪根因：排除 valid rect；待查 child 的 visible／surface 狀態
+
+- 原生 server（wine-10.0/server/window.c，set_window_pos）：在 client 改變或 FRAMECHANGED 時，`win_rgn = window_rect − valid_rect`（再減掉 update region），`exposed_rgn` 再交給 `redraw_window(…, RDW_ALLCHILDREN)`，子視窗的暴露區由 redraw_window 遞迴計算（window.c 1690 行）。
+- 假設「valid rect 把子視窗排除」已排除：`edit9`（SetMenu 之後呼叫 SetWindowPos(SWP_FRAMECHANGED|SWP_NOCOPYBITS)，valid rect 必為空，子視窗應被暴露）**仍然不畫**（hash 3fe48e99，同有選單的失敗狀態）。
+- 已知：SetMenu 之後 `ShowWindow(child, HIDE/SHOW)` 能修好；`MoveWindow`（同位置）、`InvalidateRect+UpdateWindow` 不能。
+- 因此剩下的嫌疑：子視窗在伺服端的 visible_rect／clip 或 win32u 的 child surface（surface_rect、「using parent window surface」）在父視窗 client 原點改變後沒有重算，而 hide/show 會重算。下一步：在 wsrv（或 server 的 set_window_pos）紀錄 SetMenu 前後子視窗的 window_rect／visible_rect／client_rect，與 hide/show 之後的值做差分，找第一個不同的欄位。
+- 另外：`scratchpad/edit/edit.c` 的 mode 0–9 是這次的重現組（不在 repo 內）。
