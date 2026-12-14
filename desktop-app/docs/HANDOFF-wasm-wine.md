@@ -1257,7 +1257,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 ## §2.52 資產改放 wine-v3/（leader 指定；wine-v2 不動）
 
 - `renderer/src/floating-assistant.js`：預設 `wineAssetsBase` 的兩處（`…/wspi-wasm-assets/main/wine-v2/`）改為 `…/main/wine-v3/`。`renderer/floating-assistant.js`、`.min.js`、`web-lazy/core.js`、`web-lazy/manifest.json`、`renderer/update-manifest.json` 由 `node build-assistant.js` 重新產生。
-- 資產建置（不上傳）：`node tools/build_wine_assets.js <輸出目錄>` → `C:\Users\hungfu.lee\AppData\Local\Temp\claude\s\964020751629\scratchpad\wine-v3-assets\wine`，**57 個檔案，79685250 位元組**（manifest 合計相同）。主要檔案：`unix_min.wasm`（3053622）、`wsrv.wasm`（773607）、`manifest.json`、`LICENSES.md`，以及 `fonts/`、`i386-windows/`、`nls/`、`prefix/` 子目錄。`unix_min.wasm` 與 `%TEMP%\unix_min.wasm` 位元組相同。
+- 資產建置（不上傳）：`node tools/build_wine_assets.js <輸出目錄>` → `<scratchpad>\wine-v3-assets\wine`，**57 個檔案，79685250 位元組**（manifest 合計相同）。主要檔案：`unix_min.wasm`（3053622）、`wsrv.wasm`（773607）、`manifest.json`、`LICENSES.md`，以及 `fonts/`、`i386-windows/`、`nls/`、`prefix/` 子目錄。`unix_min.wasm` 與 `%TEMP%\unix_min.wasm` 位元組相同。
 
 **驗證（打包 worker＝`tools/build_web_runtime.js` 產生的 bundle，node harness，winemine）**：
 - wine-v3 資產＋新 bundle：投遞 SC_CLOSE 到 hwnd 65598 → exit 0。
