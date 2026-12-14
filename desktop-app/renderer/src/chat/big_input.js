@@ -246,8 +246,45 @@
     }
   }
 
+  // 請求太大時的縮減計畫：把最大的非 system 文字訊息逐一移出，換成「指標」（暫存代號＋前段預覽），
+  // 直到合計不超過上限。system 訊息不動（它是指令）；移出的完整內容以 stash(text,label) 暫存，
+  // 之後用分頁工具讀取。沒有可移出的內容或仍超限時 fits=false，呼叫端必須推回，不可送出。
+  //   o.stash(text,label) → id（同步）；o.pointer({id,role,chars,head}) → 字串（可省，有預設）
+  //   o.headChars：指標裡保留的前段字數（預設 1500）
+  // 回傳 { messages（新陣列，不改傳入的物件）, size, shrunk:[{index,id,chars}], fits }
+  function planShrink(messages, o) {
+    const limit = opt(o, 'requestMaxChars');
+    const headChars = (o && o.headChars) > 0 ? o.headChars : 1500;
+    const out = (messages || []).map((m) => Object.assign({}, m));
+    let size = requestSize(out, o);
+    const shrunk = [];
+    if (size <= limit) return { messages: out, size, shrunk, fits: true };
+    const cand = out
+      .map((m, i) => ({ i, len: typeof m.content === 'string' ? m.content.length : 0, role: m.role }))
+      .filter((x) => x.role !== 'system' && x.len > 0)
+      .sort((a, b) => b.len - a.len);
+    const pointer = (o && typeof o.pointer === 'function') ? o.pointer : defaultPointer;
+    for (const c of cand) {
+      if (size <= limit) break;
+      const m = out[c.i];
+      const text = m.content;
+      const id = o.stash(text, 'msg' + c.i + ':' + m.role);
+      const head = text.slice(0, headChars);
+      const p = pointer({ id, role: m.role, chars: text.length, head });
+      m.content = p;
+      size = size - text.length + p.length;
+      shrunk.push({ index: c.i, id, chars: text.length });
+    }
+    return { messages: out, size, shrunk, fits: size <= limit };
+  }
+
+  function defaultPointer(o) {
+    return '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
+      '前段預覽：\n' + o.head + '\n…（用 big_content 工具分頁讀取 ' + o.id + ' 的剩餘內容）';
+  }
+
   return {
     DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
-    groupByChars, treeReduce, unreadRanges, mapReduce,
+    groupByChars, treeReduce, unreadRanges, mapReduce, planShrink,
   };
 });

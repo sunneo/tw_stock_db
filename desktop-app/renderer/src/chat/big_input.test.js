@@ -214,5 +214,37 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.strictEqual(called, 0);
   });
 
+  await itA('planShrink：最大的非 system 訊息先移出成指標，system 不動，輸入不被修改，移出內容有暫存', () => {
+    const msgs = [
+      { role: 'system', content: 'S'.repeat(5000) },
+      { role: 'user', content: 'u'.repeat(30000) },
+      { role: 'tool', content: 't'.repeat(20000) },
+      { role: 'user', content: 'small' },
+    ];
+    const before = JSON.stringify(msgs);
+    const stashed = {};
+    let k = 0;
+    const plan = B.planShrink(msgs, {
+      requestMaxChars: 30000, headChars: 100,
+      stash: (text, label) => { const id = 'bc_' + (++k); stashed[id] = { text, label }; return id; },
+    });
+    assert.strictEqual(JSON.stringify(msgs), before, 'input must not be mutated');
+    assert.strictEqual(plan.fits, true);
+    assert.ok(plan.size <= 30000);
+    assert.strictEqual(plan.messages[0].content, msgs[0].content, 'system must stay whole');
+    assert.strictEqual(plan.shrunk[0].index, 1, 'largest first');
+    assert.strictEqual(stashed[plan.shrunk[0].id].text.length, 30000);
+    assert.ok(plan.messages[1].content.includes(plan.shrunk[0].id));
+    assert.ok(plan.messages[1].content.includes('big_content'));
+    assert.ok(plan.messages[1].content.length < 2000);
+  });
+
+  await itA('planShrink：只剩 system 仍超限 → fits=false（呼叫端必須推回）', () => {
+    const msgs = [{ role: 'system', content: 'S'.repeat(70000) }];
+    const plan = B.planShrink(msgs, { requestMaxChars: 60000, stash: () => 'bc_x' });
+    assert.strictEqual(plan.fits, false);
+    assert.strictEqual(plan.shrunk.length, 0);
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
