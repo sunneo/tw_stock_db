@@ -158601,7 +158601,7 @@ ${sourceTool.handlerScript}
             const id = 'wine' + hwnd.toString(16), node = 'c1';
             const g = { id, node, hwnd, ox: 0, oy: 0, w, h, fixed, canvas: new OffscreenCanvas(w, h) };
             g.ctx = g.canvas.getContext('2d'); guiWins.set(hwnd, g);
-            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: Math.min(w, 1100) }, session);
+            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: Math.max(160, Math.min(w, 1100)) }, session);
             await this._pyBridgeGui('add', { id, parent: 'root', node: { id: node, kind: 'canvas', width: w, height: h } }, session);
             return g;
         };
