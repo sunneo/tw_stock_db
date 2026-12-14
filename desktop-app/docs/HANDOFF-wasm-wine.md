@@ -800,7 +800,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 1. （插旗已驗，見上）地雷計數的變化可以再加一道佐證；目前不必做。
 2. 網頁／桌面 canvas 事件接到同一條注入路（事件格式與 wsrv_host.js setInput 相同）。
 3. 資產：`wine/` 已多出 comctl32／shell32 等 4 個 dll，上傳由 leader 做（manifest 與 LICENSES 已由 build 產生）。
-4. calc／sol／mspaint：calc.exe（`/home/user/reac/calc/calc.exe`，scratchpad 副本）現在能載入（comctl32／shell32 已在資產），但**跑完結束碼 0，沒有畫出視窗**。`WINEDEBUG=+win,+msg,+module` 的軌跡在 user32 配置 winproc 之後就停止（沒有 WM 訊息、沒有 CreateWindow 的 trace），下一步：在 calc 的 WinMain 找早退點（RegisterClass／CreateWindow 回傳值、LoadString、InitCommonControlsEx），用 `DBG_TRACE` 或 `+seh` 定位。
+4. calc／sol／mspaint：
+   - **calc 提早退出的原因已找到**：calc 的 WinMain 用 `CreateDialog(IDD_DIALOG_STANDARD)`，對話框模板在 `lang/<locale>.rc`，要 `-DLANGUAGE_EN_US` 才會被 resource.rc 引入；沒有就 CreateDialog 失敗，程式 `break` 後結束碼 0。用 `windres -DLANGUAGE_EN_US` 重編後解除（WSL `/home/user/reac/calc/calc.exe`，150,528 bytes）。
+   - 現況：Alt+F4 關閉結束碼 0；視窗外框、標題列「Calculator」、選單 Edit／View／Help 有畫出（截圖確認，不寫成完整通過）。**對話框內容（按鈕、顯示幕）是空白**：子視窗沒有被畫出來。下一步：查 CreateDialog 的子控制項（STATIC／BUTTON）是否建立、WM_PAINT 是否送到子視窗、子視窗表面是否進入 wasm user driver 的 CreateWindowSurface（wasmdrv.c 只處理有表面的視窗，可能漏掉子視窗）。
+   - 需要 calc 的 lang 目錄（ai-temp 原始碼內）與 `-DLANGUAGE_EN_US`；這個建置步驟要寫進 wine-apps/calc 的 BUILD 說明。
+   - sol、mspaint：尚未編譯；sdk 標頭未下載。
 5. notepad、桌面版本機字型 IPC（§7 第 3 項）。
 
 ### 2.26 2026-12-15 worker：即時輸入（主執行緒 postMessage 進執行中的模擬器）
