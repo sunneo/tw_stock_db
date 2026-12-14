@@ -751,3 +751,27 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 2. 找出建立 Worker 並送出 `run` 的來源，接線 hostFonts（主行程 IPC＋preload），再決定是否走 publish-live-update-patch。
 3. 網頁版 queryLocalFonts 調查（需使用者授權 local-fonts 權限）。
 4. Notepad++ 下載前先回報檔名、來源、大小，等同意。
+
+## 6. 輸入階段（leader 新順序；取代 §4 的 Notepad++ 優先）
+
+目標順序：① 踩地雷（winemine，滑鼠）→ ② 小畫家、接龍、計算機（需下載，見下）→ ③ notepad（鍵盤）→ 之後才是 Notepad++ 與 Quake／Diablo／D3D。字型（§2.22）已完成到可用；若 context 不夠，字型的收尾排到輸入之後。
+
+**來源與下載的限制**
+- 踩地雷：Wine 10.0 原始碼 `programs/winemine`，用我們的工具鏈編，不需下載。WSL 建置樹 `/home/user/wine-build`（2.6 GB）內**沒有** `programs/`，所以要先確認原始碼來源（上游 tarball 或既有 clone），取得前先回報。
+- 小畫家（mspaint）、接龍（sol）、計算機（calc）：Wine 沒附。候選來源是 ReactOS 官方（github.com/reactos/reactos 或 reactos.org）。**下載需要使用者本人確認**：leader 轉述的「同意下載」來自同行訊息，不等於使用者在本對話的同意。下載前要回報每個檔名、網址、大小、SHA-256、授權（ReactOS 多為 GPL／LGPL，需逐檔查證）。
+- 不執行來路不明的二進位；只抓需要的子目錄與其 sdk 標頭，放在 ai-temp 下的新目錄。
+
+**資產與上傳**
+- 三個程式（與選配的 winemine）做成按需下載的資產：應用內放 stub 與捷徑，使用者點了才下載對應 exe（驗 SHA-256、快取）再用 wine 執行，不內嵌主程式。
+- 目標 repo：`sunneo/wspi-wasm-assets`，建議目錄 `wine-apps/<程式名>/`，內含 exe、manifest.json（大小與 SHA-256）、授權全文、對應原始碼或精確上游 commit 連結加建置補丁。
+- 參考 clone：`ai-temp/wspi-assets-wine`（main）。本機只準備上傳目錄與清單；提交與推送由 leader 做，我不上傳。
+- 含字型的執行資產已由 leader 上傳到 `wine-v2/`；`floating-assistant.js` 的預設網址由 leader 改，我不改該檔。
+
+**輸入驗收（每項要有可重現的事件注入腳本；原生可比的部分做訊息序列差分）**
+- 滑鼠：移動、左右鍵按下放開、滾輪。
+- 鍵盤：按下、放開、字元（WM_CHAR）。
+- 視窗訊息迴圈與畫面持續更新（髒矩形、多幀）。
+- 完成檢查（踩地雷）：注入一次左鍵開格與一次右鍵標旗，截圖與原生比對；訊息序列差分一致。
+- 實作位置：node_vm_test 或 m0_run 加事件注入（目前兩者都還沒有注入機制，未實測）。
+
+**狀態（本段結束時）**：未開始下載；未開始踩地雷建置；未實作事件注入。這些都是下一位 worker 的第一步。
