@@ -104,3 +104,4 @@
 - 事實：步驟 (1) 的 `wasm_gui_window` 寫在 `unix_host.js` 的 `c.onGuiWindow`，但 `m0_run.js` 沒有指定 `ctx.onGuiWindow`，事件從來沒送到宿主；當時的 flush 矩形看起來正確，所以誤判為已生效（leader 於 eca3fdc71／7ee4133af 修正）。
 - 做法：新增外部事件（宿主回呼）時，harness 要能印出宿主收到的每一筆；驗證結論只寫「宿主收到 N 筆，內容 …」。
 - commit 前看 `git diff --stat`：整檔行數變動（例如 187k 行）＝換行壞了（CRLF 被重轉），要還原再改；改檔前先確認工作樹是最新 HEAD（`git log -1`），不要用舊內容覆寫別人的修正。
+- 改 floating-assistant.js 前先確認那段是不是嵌入的模組（scripts/embed-code-ui.js）：gui_host.js、ui/win_shell.js 等要改原始檔，改嵌入結果會被建置覆蓋。
