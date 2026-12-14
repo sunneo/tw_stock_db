@@ -1113,3 +1113,25 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   2. 在 PE 側 `NtMapViewOfSection` 的回傳處（ntdll 的 syscall 追蹤）記錄 base 位址與 section handle，與 1 的請求對照。
   3. 證實後，若是複本，把該視圖加入 sharedRegister（wsrv_host.js 的 SHARED_MAPS），用 sharedSync 比對 wake_bits。
 - 這一輪沒有程式修正，沒有發版項目。
+
+## §2.45 踩地雷（winemine）實際行為檢查（leader 指定：拖曳、關閉、重開、資產快取、計時器、盤面）
+
+測試方法：`node web/node_vm_test.js <打包 worker> assets_np winemine.exe`，LIVE 事件；**程式需要關閉（標題列 X＝(150,10) 點擊）才會結束，否則 rc=124**。stdout 在結束時才輸出，所以未結束的執行看起來是 0 bytes。
+
+結果（打包 worker，`%TEMP%` 之外的 scratchpad 資產）：
+- **關閉**：標題列 X 點擊後 exit 0（rc 0，REGION hash 3edaaa18＝空盤面基準）。通過。
+- **點格子**：左上兩格 (60,100)、(90,100) 點擊後 exit 0；擷取的盤面顯示被點開的格子出現數字（3、2），盤面有更新。通過（僅限這兩格的可見結果）。
+- **重開**：點笑臉 (80,64) 後再關閉，擷取的盤面 hash＝3edaaa18（與空盤面相同），即盤面已重設為空白。通過（以 hash 判定，未目視確認每一格）。
+- **計時器**：擷取時左側計時器顯示 00，沒有隨時間增加。**未確定**：一局中途計時是否前進沒有單獨測（只拍了點擊後一張圖）。這一點可能受第二次 WM_PAINT 問題影響（計時器是靠 WM_TIMER 重繪），尚待證實。
+- **拖曳**：未測（沒有做拖曳的 LIVE 序列）。
+- **資產快取**：未測（沒有跑多次執行比對資產重抓）。
+- 標題列的 X 按鈕、最小化、說明位置的文字顯示為 `0 1 r`，看起來是標題列字形的繪製問題，**未確認**原因。
+
+錯誤與修正：
+- 單獨 `ldown`（沒有先 `move`，游標在 0,0）曾出現 `Cannot perform DataView.prototype.setBigInt64 on a detached ArrayBuffer`（eip 0x403434，win32u 之後）。修正：wsrv_host.js 的 `__mktime64`，`w.malloc(8)` 可能 `mem.grow`，之後不能再使用先前取得的 `d`，改為重新取得 DataView。修正後同樣輸入 0 次重現。**未做對照組**（未還原來比對），所以只能說「修正後未重現」，尚未證實 `__mktime64` 是唯一原因。
+- 修改檔：`renderer/src/winewasm/wine-native/wsrv_host.js`（__mktime64）。
+
+第二次 WM_PAINT 的影響（列清楚）：
+- 盤面的點擊後顯示與重開後的空白盤面**有**更新，代表這些重繪路徑有效。
+- 計時器數字未前進的現象與第二次 WM_PAINT 的 bug 相符，但尚未證實。
+- 沒有修好第二次 WM_PAINT；§2.41–§2.44 的結論不變。

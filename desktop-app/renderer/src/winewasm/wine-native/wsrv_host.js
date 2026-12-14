@@ -677,9 +677,11 @@ function LIBC(w) {
     const d = w.dv(), r = (i) => d.getInt32(tmP + 4 * i, true);
     const dt = new Date(r(5) + 1900, r(4), r(3), r(2), r(1), r(0));
     const t = BigInt(Math.floor(dt.getTime() / 1000));
-    const tmp = w.malloc(8); d.setBigInt64(tmp, t, true);
+    const tmp = w.malloc(8);   // malloc 可能 mem.grow：之後須重新取得 DataView（舊的 d 會分離）
+    w.dv().setBigInt64(tmp, t, true);
     const src = fillTm(tmp, true);
-    for (let i = 0; i < 11; i++) d.setInt32(tmP + 4 * i, d.getInt32(src + 4 * i, true), true);
+    const d2 = w.dv();
+    for (let i = 0; i < 11; i++) d2.setInt32(tmP + 4 * i, d2.getInt32(src + 4 * i, true), true);
     return t;
   };
   L.__localtime64 = (tP) => fillTm(tP, true);
