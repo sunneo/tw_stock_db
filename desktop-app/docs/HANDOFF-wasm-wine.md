@@ -1265,3 +1265,24 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 「視窗不重開」：屬於 renderer 的邏輯（`g.closed` 之後 `guiFrame`／`guiWindow` 直接返回），harness 沒有 renderer，**未在執行中驗證**；需在桌面上按 × 觀察。
 
 **未做**：步驟 (3) 選單彈出；`pSetWindowText` 標題同步。
+
+## §2.53 接續點（HANDOFF READY）
+
+**提交狀態**：ab318c2d0（步驟 2：SC_CLOSE）；be052752d（wine-v3 網址與發版檔，§2.52）。**be052752d 已包含 wine-v3 網址改動**，leader 若自行改，請以此 commit 為準、避免重複。
+
+**發版前需確認**：
+1. 新 unix_min.wasm（3053622 bytes）含 `env.wasm_gui_window` 匯入 → 資產必須放 **wine-v3/**，wine-v2 不動（已安裝舊版會 LinkError）。
+2. 資產建置目錄：`scratchpad\wine-v3-assets\wine`（57 檔，79685250 bytes，manifest 一致）。**未上傳**。
+3. 步驟 (1) f9664f94a 與 (2) ab318c2d0 皆依賴這個 unix_min，須一起發。
+
+**未完成（下一個 session 接續）**：
+- **步驟 (3) 選單彈出**：owned popup 用無框視窗依相對位置疊上（超出主視窗也要可見）。需要：wasmdrv 的 pShowWindow／pWindowPosChanged 對 popup 的回報、renderer 端新的 @gui 視窗（無框）與定位。**等發版完成再做**。
+- **pSetWindowText 標題同步**：目前外層標題固定「檔名（Wine）」。
+- **桌面實測**（node harness 之外）：外層 × 結束程式、關閉後視窗不重開（`g.closed` 邏輯）、滑鼠加 ox／oy 的實際座標、外框只剩一層。
+- **舊 TODO（§2.48）**：(1) 無 SharedArrayBuffer 時點擊延遲（guiChain 影格積壓，若是則只呈現最新一張）；(2) 開 Game 選單後盤面變黑；(4) New 後自行結束原因未知。
+- **第二次 WM_PAINT**（§2.41–§2.44）仍未修；session 視圖映射路徑未定；DBGMAP 已還原。
+- **__mktime64 修正**（cab0b45ea）：對照未重現，因果未證實（§2.47）。
+
+**驗證工具**：`node web/node_vm_test.js <打包 worker> <資產目錄> <exe>`；LIVE 事件 `{t:'post', win:<hwnd>, msg, wparam}` 可投遞訊息；hwnd 用 `HWNDDBG=1` 取得。winemine 關閉用 Alt+F4 或 SC_CLOSE（hwnd 需正確）。
+
+**本輪未做**：無檔案改動（只寫本文件）；未重建、未下載、未上傳。
