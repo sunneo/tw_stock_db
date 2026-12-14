@@ -1,0 +1,218 @@
+// node renderer/src/chat/big_input.test.js
+'use strict';
+const assert = require('assert');
+const B = require('./big_input.js');
+
+let n = 0;
+const itA = async (name, fn) => { await fn(); n++; console.log('ok - ' + name); };
+
+// 假的模型：依 messages 內容計算。map 的內容第一行是 "start=<原文起點>"，之後是塊文字。
+// 回傳本塊內找到的 NEEDLE-dddd，以「id@絕對位置」表示（重疊區會重複，reduce 會去重）。
+function fakeCall(seen) {
+  return async (messages) => {
+    const text = messages.map((m) => m.content).join('\n');
+    seen.push(text.length);
+    if (text.startsWith('MAP\n')) {
+      const body = text.slice(4);
+      const start = Number(/^start=(\d+)\n/.exec(body)[1]);
+      const chunkText = body.slice(body.indexOf('\n') + 1);
+      const out = [];
+      const re = /NEEDLE-\d{4}/g;
+      let m;
+      while ((m = re.exec(chunkText))) out.push(m[0] + '@' + (start + m.index));
+      return out.join('\n');
+    }
+    // REDUCE：去重後排序
+    const lines = new Set(text.slice('REDUCE\n'.length).split('\n').filter(Boolean));
+    return [...lines].sort().join('\n');
+  };
+}
+
+const buildMap = (c) => [{ role: 'user', content: 'MAP\nstart=' + c.start + '\n' + c.text }];
+const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join('\n') }];
+
+(async () => {
+  await itA('chunkLines 覆蓋全文、依行邊界切、每塊不超過 chunkChars、相鄰重疊不超過 overlapChars', () => {
+    const lines = [];
+    for (let i = 0; i < 3000; i++) lines.push('line ' + i + ' ' + 'x'.repeat(i % 37));
+    const s = lines.join('\n') + '\n';
+    const chunks = B.chunkLines(s, { chunkChars: 1000, overlapChars: 100 });
+    assert.ok(chunks.length > 10);
+    assert.strictEqual(chunks[0].start, 0);
+    assert.strictEqual(chunks[chunks.length - 1].end, s.length);
+    for (const c of chunks) {
+      assert.ok(c.end - c.start <= 1000, 'chunk too big');
+      assert.strictEqual(c.text, s.slice(c.start, c.end));
+      // 行邊界：塊起點前一字是換行（或塊從 0 開始）
+      if (c.start > 0) assert.strictEqual(s[c.start - 1], '\n');
+    }
+    for (let i = 1; i < chunks.length; i++) {
+      assert.ok(chunks[i].start > chunks[i - 1].start, 'no progress');
+      assert.ok(chunks[i].start <= chunks[i - 1].end, 'gap between chunks');
+      assert.ok(chunks[i - 1].end - chunks[i].start <= 100, 'overlap too large');
+    }
+  });
+
+  await itA('chunkLines 硬切超長單行，仍然覆蓋全文', () => {
+    const s = 'a'.repeat(5000);
+    const chunks = B.chunkLines(s, { chunkChars: 1000, overlapChars: 0 });
+    assert.strictEqual(chunks.length, 5);
+    assert.strictEqual(chunks.map((c) => c.text).join(''), s);
+  });
+
+  await itA('推回訊息寫出大小、上限、截斷會丟什麼、請改用的工具', () => {
+    const t = B.notice({ name: 'big.log', size: 50000000, limit: 60000, losesIfCut: '後半段的錯誤紀錄', tool: 'result_page' });
+    assert.ok(t.includes('50000000'));
+    assert.ok(t.includes('60000'));
+    assert.ok(t.includes('後半段的錯誤紀錄'));
+    assert.ok(t.includes('result_page'));
+    assert.ok(!/截斷了|已截斷/.test(t.split('\n')[0]), 'notice must not claim it was cut');
+  });
+
+  await itA('sendGuarded：超過上限不呼叫 call，拋 OVER_LIMIT', async () => {
+    let called = false;
+    const call = async () => { called = true; return 'x'; };
+    const big = [{ role: 'user', content: 'y'.repeat(70000) }];
+    await assert.rejects(() => Promise.resolve().then(() => B.sendGuarded(call, big, { requestMaxChars: 60000 })), (e) => e.code === 'OVER_LIMIT' && e.size === 70000 && e.limit === 60000);
+    assert.strictEqual(called, false);
+    const ok = await B.sendGuarded(call, [{ role: 'user', content: 'z' }], { requestMaxChars: 60000 });
+    assert.strictEqual(ok, 'x');
+    assert.strictEqual(called, true);
+  });
+
+  await itA('mapReduce 200k 字輸入：每個送出的請求都 ≤ requestMaxChars', async () => {
+    const lines = [];
+    for (let i = 0; i < 4000; i++) lines.push('row ' + i + ' ' + 'p'.repeat(40) + (i === 3333 ? ' NEEDLE-3333' : ''));
+    const s = lines.join('\n');
+    const seen = [];
+    const r = await B.mapReduce(s, { buildMap, buildReduce, call: fakeCall(seen), requestMaxChars: 60000, chunkChars: 12000 });
+    assert.strictEqual(r.complete, true);
+    assert.ok(r.value.includes('NEEDLE-3333@'));
+    assert.ok(seen.length > 0 && Math.max(...seen) <= 60000, 'a request was over the limit: ' + Math.max(...seen));
+  });
+
+  await itA('50 MB 輸入：所有 NEEDLE 都找到（含跨塊邊界）、complete=true', async () => {
+    // 產生約 50 MB：每行約 100 字
+    const line = 'x'.repeat(92);
+    const N = 540000; // 540k 行 × 93 字（含換行）≈ 50.2 MB
+    const rows = new Array(N);
+    for (let i = 0; i < N; i++) rows[i] = line;
+    // 先切塊，決定需要的 needle 位置（放在塊的邊界附近，會跨塊）與一般位置
+    const probe = B.chunkLines(rows.join('\n'), { chunkChars: 12000, overlapChars: 400 });
+    const expected = [];
+    const pick = [];
+    for (let k = 1; k < probe.length; k += Math.floor(probe.length / 15)) pick.push(k);
+    // 每個被選到的邊界，放一個 needle 落在 「上一塊尾」與「本塊頭」的重疊區
+    const text = rows.join('\n');
+    const pieces = [];
+    let last = 0;
+    const ids = [];
+    let id = 0;
+    for (const k of pick) {
+      const boundary = probe[k].start; // 下一塊起點
+      const at = boundary - 20; // 位於重疊區內，會同時出現在兩塊
+      ids.push({ at, name: 'NEEDLE-' + String(id++).padStart(4, '0') });
+    }
+    // 額外放幾個普通位置
+    for (const q of [0, 1234567, 49000000, text.length - 40]) ids.push({ at: q, name: 'NEEDLE-' + String(id++).padStart(4, '0') });
+    ids.sort((a, b) => a.at - b.at);
+    // 組出含 needle 的全文（needle 覆蓋原本的字元，長度不變）
+    const arr = [];
+    let cur = 0;
+    for (const nd of ids) {
+      if (nd.at < cur) continue;
+      arr.push(text.slice(cur, nd.at), nd.name);
+      cur = nd.at + nd.name.length;
+      expected.push(nd.name);
+    }
+    arr.push(text.slice(cur));
+    const big = arr.join('');
+    assert.ok(big.length >= 49000000 && big.length <= 52000000, 'size ' + big.length);
+
+    const seen = [];
+    const t0 = Date.now();
+    const r = await B.mapReduce(big, { buildMap, buildReduce, call: fakeCall(seen), requestMaxChars: 60000, chunkChars: 12000, overlapChars: 400, concurrency: 4 });
+    const found = new Set(r.value.split('\n').filter(Boolean).map((x) => x.split('@')[0]));
+    assert.strictEqual(r.complete, true, 'complete=' + r.complete + ' errors=' + JSON.stringify(r.errors));
+    assert.deepStrictEqual(r.unread_ranges, []);
+    for (const e of expected) assert.ok(found.has(e), 'missing ' + e);
+    assert.strictEqual(found.size, expected.length, 'unexpected extras');
+    assert.ok(Math.max(...seen) <= 60000, 'a request was over the limit');
+    console.log('   (50 MB: ' + (Date.now() - t0) + ' ms, ' + r.calls + ' map calls, ' + expected.length + ' needles)');
+  });
+
+  await itA('預算停止 → complete=false、列出未讀範圍；用 resume 續跑只做剩下的塊', async () => {
+    const lines = [];
+    for (let i = 0; i < 2000; i++) lines.push('row ' + i + (i % 500 === 7 ? ' NEEDLE-' + String(i % 10000).padStart(4, '0') : '') + ' ' + 'q'.repeat(30));
+    const s = lines.join('\n');
+    const opts = { buildMap, buildReduce, requestMaxChars: 60000, chunkChars: 2000, overlapChars: 50, concurrency: 1 };
+    const total = B.chunkLines(s, opts).length;
+    assert.ok(total > 6);
+
+    const seen1 = [];
+    const r1 = await B.mapReduce(s, Object.assign({ call: fakeCall(seen1), budget: { maxCalls: 2 } }, opts));
+    assert.strictEqual(r1.complete, false);
+    assert.strictEqual(r1.value, null);
+    assert.strictEqual(r1.stopped, true);
+    assert.strictEqual(r1.calls, 2);
+    assert.ok(r1.unread_ranges.length >= 1);
+    assert.strictEqual(seen1.length, 2);
+
+    let maps2 = 0;
+    const countMap = (c) => { maps2++; return buildMap(c); };
+    const seen2 = [];
+    const r2 = await B.mapReduce(s, Object.assign({ call: fakeCall(seen2), resume: r1.resume }, opts, { buildMap: countMap }));
+    assert.strictEqual(r2.complete, true, JSON.stringify(r2.errors));
+    assert.strictEqual(maps2, total - 2, 'resume must not redo finished chunks');
+
+    // 續跑的結果與一次讀完相同
+    const seenAll = [];
+    const rAll = await B.mapReduce(s, Object.assign({ call: fakeCall(seenAll) }, opts));
+    assert.strictEqual(r2.value, rAll.value);
+  });
+
+  await itA('單次請求超限的塊記入 errors，不送出，complete=false', async () => {
+    const s = 'a'.repeat(3000) + '\n' + 'b'.repeat(3000);
+    const seen = [];
+    const r = await B.mapReduce(s, {
+      buildMap: (c) => [{ role: 'user', content: 'MAP\n' + c.text + 'x'.repeat(100) }],
+      buildReduce, call: fakeCall(seen), requestMaxChars: 3050, chunkChars: 3000, overlapChars: 0,
+    });
+    assert.strictEqual(r.complete, false);
+    assert.ok(Object.values(r.errors).some((e) => e === 'OVER_LIMIT'));
+    assert.ok(seen.every((x) => x <= 3050));
+  });
+
+  await itA('treeReduce 多輪合併後得到一份，且各次請求都在上限內', async () => {
+    const parts = [];
+    for (let i = 0; i < 200; i++) parts.push('item' + i + ' ' + 'k'.repeat(300));
+    const seen = [];
+    const v = await B.treeReduce(parts, {
+      buildReduce: (g) => [{ role: 'user', content: 'REDUCE\n' + g.join('\n') }],
+      // 假的 reduce：每次只回短摘要（真實的 reduce 也應該縮小內容）
+      call: async (m) => {
+        seen.push(m[0].content.length);
+        const lines = m[0].content.split('\n').slice(1);
+        return 'n=' + lines.length + ' ' + lines[0].slice(0, 12);
+      },
+      groupChars: 3000, requestMaxChars: 60000,
+    });
+    assert.ok(v.startsWith('n='), v);
+    assert.ok(seen.length > 1);
+    assert.ok(seen.every((x) => x <= 60000));
+  });
+
+  await itA('treeReduce：無法縮小時直接拋錯（不無限迴圈）', async () => {
+    const parts = [];
+    for (let i = 0; i < 3; i++) parts.push('p' + i + 'z'.repeat(5000));
+    let called = 0;
+    await assert.rejects(() => B.treeReduce(parts, {
+      buildReduce: (g) => [{ role: 'user', content: g.join('\n') }],
+      call: async () => { called++; return 'x'; },
+      groupChars: 3000, requestMaxChars: 60000,
+    }), /無法縮小/);
+    assert.strictEqual(called, 0);
+  });
+
+  console.log('\n' + n + ' tests passed');
+})().catch((e) => { console.error(e); process.exit(1); });

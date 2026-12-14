@@ -1,0 +1,253 @@
+// 大輸入分輪讀取（純函式，不碰 DOM、不做 I/O；node 與瀏覽器都能跑）。
+// 設計依據：redmine_ai_chat 的 docs/AUDIT-large-input.md、app/models/redmine_ai_chat/big_input_reader.rb。
+//
+// 規則（使用者 2026-12-14 原話的重點）：大檔案與超長訊息要和 Redmine AI Chat 同一套做法——
+//   內容必須整份讀完，但分好幾輪讀，絕不整份一次塞進一個請求；太大時要推回去說明，不可默默截斷。
+//
+// 這個模組提供：
+//   notice(o)              推回訊息：大小、上限、截斷會丟什麼、請改用哪個工具
+//   chunkLines(text, o)    依行邊界切塊，相鄰塊有重疊（不會把跨界的內容切斷）
+//   requestSize(messages)  一個請求的字元數（圖片部分以 2000 字計）
+//   sendGuarded(call, messages, o)  超過上限就拋 OVER_LIMIT，絕不送出
+//   mapReduce(text, o)     有界平行 map＋樹狀 reduce；有預算（呼叫數／時限）與續跑權杖（resume）
+//   treeReduce(parts, o)   把多份結果分組合併，直到剩一份
+//   result 物件            { complete, value, unread_ranges, resume, calls, errors }
+//
+// 所有數字都是上限，超過就推回或分輪，不會默默截斷。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FaBigInput = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const DEFAULTS = Object.freeze({
+    requestMaxChars: 60000, // 單次請求（所有訊息合計）的字元上限
+    chunkChars: 12000,      // 一塊的字元上限（map 請求的內容）
+    overlapChars: 400,      // 相鄰兩塊重疊的字元數，讓跨界的字串不會漏
+    groupChars: 12000,      // reduce 時一組結果合計的字元上限
+    concurrency: 3,         // map 同時在跑的請求數上限
+    imagePartChars: 2000,   // 圖片部分在計算大小時的估計字數
+    maxReduceRounds: 20,    // reduce 最多幾輪，超過就視為無法收斂
+  });
+
+  function opt(o, k) {
+    return o && o[k] != null ? o[k] : DEFAULTS[k];
+  }
+
+  // 推回訊息：說清楚大小、上限、截斷會丟什麼、請改用什麼。
+  function notice(o) {
+    const name = (o && o.name) || '這份內容';
+    const size = Number(o && o.size) || 0;
+    const limit = Number(o && o.limit) || DEFAULTS.requestMaxChars;
+    const lines = [
+      `【${name}】太大，不適合整份放進一次請求：約 ${size} 字，單次上限 ${limit} 字。`,
+      `若直接截斷，會遺失${(o && o.losesIfCut) || '其餘內容'}，結果不完整，所以不會這樣做。`,
+      (o && o.tool) ? `請改用：${o.tool}` : '請改用分段讀取，分幾輪把整份讀完。',
+    ];
+    return lines.join('\n');
+  }
+
+  // 依行切塊。每塊不超過 chunkChars；超過 chunkChars 的單行會硬切成多段（不會卡住）。
+  // 相鄰塊重疊約 overlapChars，讓跨界的字串完整出現在至少一塊裡。
+  // 回傳 [{ index, start, end, text }]，start/end 是原文的字元位置（end 不含）。
+  function chunkLines(text, o) {
+    const s = text == null ? '' : String(text);
+    const chunkChars = Math.max(1, opt(o, 'chunkChars'));
+    const overlapChars = Math.max(0, Math.min(opt(o, 'overlapChars'), chunkChars >> 1));
+    const chunks = [];
+    if (!s.length) return chunks;
+
+    // 1) 行片段；超過 chunkChars 的行硬切，所以每個片段都 ≤ chunkChars
+    const pieces = [];
+    let p = 0;
+    while (p < s.length) {
+      const nl = s.indexOf('\n', p);
+      const lineEnd = nl < 0 ? s.length : nl + 1;
+      for (let q = p; q < lineEnd; q += chunkChars) pieces.push([q, Math.min(lineEnd, q + chunkChars)]);
+      p = lineEnd;
+    }
+
+    // 2) 貪心合併成塊，並往回退出重疊部分
+    let i = 0;
+    while (i < pieces.length) {
+      let j = i;
+      let size = 0;
+      while (j < pieces.length) {
+        const len = pieces[j][1] - pieces[j][0];
+        if (j > i && size + len > chunkChars) break;
+        size += len;
+        j++;
+      }
+      const start = pieces[i][0];
+      const end = pieces[j - 1][1];
+      chunks.push({ index: chunks.length, start, end, text: s.slice(start, end) });
+      if (j >= pieces.length) break;
+      // 重疊：從 j 往回取片段，合計不超過 overlapChars，且必須保留至少一個片段的進度
+      let k = j;
+      let ov = 0;
+      while (k > i + 1 && ov + (pieces[k - 1][1] - pieces[k - 1][0]) <= overlapChars) {
+        k--;
+        ov += pieces[k][1] - pieces[k][0];
+      }
+      i = k;
+    }
+    return chunks;
+  }
+
+  // 一個請求的字元數（字串內容計字數；多段內容計文字段；圖片段以估計值計）。
+  function requestSize(messages, o) {
+    const imgChars = opt(o, 'imagePartChars');
+    let n = 0;
+    for (const m of messages || []) {
+      const c = m && m.content;
+      if (typeof c === 'string') n += c.length;
+      else if (Array.isArray(c)) {
+        for (const part of c) {
+          if (!part) continue;
+          if (typeof part.text === 'string') n += part.text.length;
+          else if (part.type === 'image_url' || part.type === 'image') n += imgChars;
+          else n += JSON.stringify(part).length;
+        }
+      } else if (c != null) n += JSON.stringify(c).length;
+    }
+    return n;
+  }
+
+  class OverLimitError extends Error {
+    constructor(size, limit, text) {
+      super(text);
+      this.name = 'OverLimitError';
+      this.code = 'OVER_LIMIT';
+      this.size = size;
+      this.limit = limit;
+    }
+  }
+
+  // 超過上限就拋 OVER_LIMIT，call 不會被呼叫。這是「不送出超限請求」的唯一關卡。
+  function sendGuarded(call, messages, o) {
+    const limit = opt(o, 'requestMaxChars');
+    const size = requestSize(messages, o);
+    if (size > limit) {
+      throw new OverLimitError(size, limit, notice({
+        name: o && o.name, size, limit, losesIfCut: o && o.losesIfCut, tool: o && o.tool,
+      }));
+    }
+    return call(messages);
+  }
+
+  // 把字串陣列分組，每組合計不超過 maxChars；單一項目超過時自成一組。
+  function groupByChars(parts, maxChars) {
+    const groups = [];
+    let cur = [];
+    let size = 0;
+    for (const t of parts) {
+      const len = String(t).length;
+      if (cur.length && size + len > maxChars) {
+        groups.push(cur);
+        cur = [];
+        size = 0;
+      }
+      cur.push(t);
+      size += len;
+    }
+    if (cur.length) groups.push(cur);
+    return groups;
+  }
+
+  // 樹狀合併：每輪把結果分組，每組（≥2 項）呼叫一次 reduce，單項直接沿用。直到剩一份。
+  // opts.buildReduce(parts) → messages；opts.call(messages) → Promise<string>
+  async function treeReduce(parts, o) {
+    let cur = parts.slice();
+    const groupChars = opt(o, 'groupChars');
+    let rounds = 0;
+    while (cur.length > 1) {
+      if (++rounds > opt(o, 'maxReduceRounds')) throw new Error('reduce 無法收斂（超過 ' + opt(o, 'maxReduceRounds') + ' 輪）');
+      const groups = groupByChars(cur, groupChars);
+      if (groups.length === cur.length) throw new Error('reduce 無法縮小：每組只有一項且各自超過 groupChars，請調大 groupChars');
+      const next = [];
+      for (const g of groups) {
+        if (g.length === 1) next.push(g[0]);
+        else next.push(await sendGuarded(o.call, o.buildReduce(g), o));
+      }
+      cur = next;
+    }
+    return cur.length ? cur[0] : '';
+  }
+
+  // 把未完成的塊編號整理成連續區段（給使用者看「還沒讀的範圍」）。
+  function unreadRanges(chunks, done) {
+    const out = [];
+    for (const c of chunks) {
+      if (done[c.index] !== undefined) continue;
+      const last = out[out.length - 1];
+      if (last && last.to_chunk === c.index - 1) {
+        last.to_chunk = c.index;
+        last.end = c.end;
+      } else {
+        out.push({ from_chunk: c.index, to_chunk: c.index, start: c.start, end: c.end });
+      }
+    }
+    return out;
+  }
+
+  // 主流程。
+  //   text：整份輸入
+  //   o.buildMap(chunk) → messages；o.buildReduce(parts) → messages；o.call(messages) → Promise<string>
+  //   o.budget：{ maxCalls, deadlineMs }（可省略＝不限）
+  //   o.resume：上次回傳的 resume（{ done: { 塊編號: 結果 } }），已完成的塊不再呼叫
+  // 回傳 { complete, value, unread_ranges, resume, calls, errors, stopped }
+  //   complete=true 才代表整份都讀過、且 reduce 完成；否則 value=null，用 resume 續跑。
+  async function mapReduce(text, o) {
+    const chunks = chunkLines(text, o);
+    const done = Object.assign({}, o && o.resume && o.resume.done);
+    const budget = (o && o.budget) || {};
+    const started = Date.now();
+    const errors = {};
+    let calls = 0;
+    let stopped = false;
+    const outOfBudget = () =>
+      (budget.maxCalls != null && calls >= budget.maxCalls) ||
+      (budget.deadlineMs != null && Date.now() - started >= budget.deadlineMs);
+
+    const todo = chunks.filter((c) => done[c.index] === undefined).map((c) => c.index);
+    let next = 0;
+    const workers = [];
+    const conc = Math.max(1, opt(o, 'concurrency'));
+    const worker = async () => {
+      for (;;) {
+        if (outOfBudget()) { stopped = true; return; }
+        if (next >= todo.length) return;
+        const idx = todo[next++];
+        calls++; // 先佔名額，避免平行時超出 maxCalls
+        try {
+          done[idx] = await sendGuarded(o.call, o.buildMap(chunks[idx]), o);
+        } catch (e) {
+          errors[idx] = (e && e.code) || (e && e.message) || String(e);
+        }
+      }
+    };
+    for (let w = 0; w < conc; w++) workers.push(worker());
+    await Promise.all(workers);
+
+    const unread = unreadRanges(chunks, done);
+    if (unread.length) {
+      return { complete: false, value: null, unread_ranges: unread, resume: { done }, calls, errors, stopped: true };
+    }
+    if (Object.keys(errors).length) {
+      return { complete: false, value: null, unread_ranges: [], resume: { done }, calls, errors, stopped: false };
+    }
+    const parts = chunks.map((c) => done[c.index]);
+    try {
+      const value = await treeReduce(parts, o);
+      return { complete: true, value, unread_ranges: [], resume: { done }, calls, errors, stopped: false };
+    } catch (e) {
+      // reduce 失敗：map 結果已保存在 resume，下次不必重跑 map
+      return { complete: false, value: null, unread_ranges: [], resume: { done }, calls, errors: { reduce: e.message || String(e) }, stopped: false };
+    }
+  }
+
+  return {
+    DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
+    groupByChars, treeReduce, unreadRanges, mapReduce,
+  };
+});
