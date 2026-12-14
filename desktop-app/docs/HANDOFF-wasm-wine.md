@@ -909,3 +909,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 驗收（vm 沙箱，`web/node_vm_test.js` + LIVE 事件）：winemine 無點擊時盤面 region 只有初始畫面（GUIFLUSH rects=[[0,0,160,233]]）；`move 84,111` + `ldown/lup` 後盤面區域重繪（rects 含 [8,53,144,172]），region hash 由 7facd2d0 變為 4dbda421；Alt+F4 結束碼 0。
 - **未達成的部分（leader 要求的「模擬器在系統呼叫邊界掛起、worker 回事件迴圈」）**：同步 wasm 呼叫 host import 時無法在中途交回事件迴圈；要做到真正掛起需要 Asyncify（wasm-opt，需下載，要先批准），或 SAB＋Atomics.wait（leader 已否決）。目前行為：GetMessage 的阻塞在 pipe_r 的計時等待裡忙等（每段 ≤1 秒），切片邊界會 drain 即時輸入，所以輸入延遲約為客體計時器的長度，已驗證 800–2500ms 的延遲輸入都送達。客體若完全沒有計時器（infinite wait）仍會在 pipe_r 結束時丟錯，這點未改。
 - 桌面版實機尚未驗證（需發版後在桌面 App 點擊 winemine）。
+
+## §2.28 winemine 捷徑與隨需下載；忙等 CPU；calc 對話框空白（現況）
+
+- **捷徑與隨需下載**（`renderer/src/floating-assistant.js`）：`FA_WINE_APPS`（winemine／calc／mspaint／sol → `wine-apps/<名>/`）。終端機直接打 `winemine`（或 `winemine 參數`）等同 `wine winemine`；工作區沒有 `winemine.exe` 時 `_terminalFetchWineApp` 讀 `<repo>/wine-apps/<名>/manifest.json`，下載 `<名>.exe` 與 `COPYING*`／`LICENSE*`，每個檔驗大小與 SHA-256 才寫入（失敗不寫入、丟錯）；exe 另快取在 Cache Storage `fa-wine-apps-v1`，取用時仍重驗。
+  - 驗證：`scratchpad/test_wineapp.js` 以本機檔案模擬 fetch（不連網）：正常寫入（exe 位元組相同）、快取命中只抓 manifest、被竄改的 exe 不寫入且不污染快取。
+  - **未驗證**：實際連 `raw.githubusercontent.com` 下載（沒有在我這端連網）；終端機 UI 直接打 `winemine` 的分派（只在 `_terminalCommand` 的直接路徑加了捷徑；`;` 複合指令裡的 `winemine` 未接，`TERMINAL_COMPOUND_INTERCEPT_NAMES` 沒加）。
+- **忙等 CPU（無輸入時）**：node 路徑（有 SharedArrayBuffer）用 `Atomics.wait` 睡眠；量測 mt.exe 無輸入、等待中：PowerShell 取得的行程 CPU 在 15 秒到 25 秒之間只增加 0.09 秒（約 1%）。桌面版（無 SAB）沒有 Atomics，`sleepMs` 退回忙等，CPU 會滿載，**桌面版這點未量測**，是已知風險。
+- **calc 對話框空白**：`calc.exe`（-DLANGUAGE_EN_US）跑起來後，視窗標題、選單可見；標題列右側出現三個小框（0、1、r），位置在非用戶區，其餘用戶區（應是顯示器與按鈕）為白色。推測：子視窗的座標或父視窗（用戶區原點）算錯，子視窗被畫到非用戶區；未查到根因。
+- **小畫家、接龍未做**：mspaint 是 C++＋ATL（`atlimagedx.h`，mingw 沒有 ATL，且需要 GDI+）；solitaire 需要 `cardlib.h`（ReactOS 內部程式庫，不在已下載的來源裡）。兩者都需要先批准下載 ReactOS SDK／cardlib 原始碼，之後才能動。

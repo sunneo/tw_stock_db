@@ -87571,6 +87571,9 @@ const TERMINAL_BUSYBOX_APPLETS = [
 // _runTerminalCommand()自己處理、不會丟進run()的那幾個，含這次新加的
 // which/chmod/time/sh/bash）。同樣只用於`which`回報+說明文字+/bin佔位
 // 檔案，不是額外的一份指令白名單管制。
+// 視窗程式的捷徑（stub＋捷徑）：終端機打 winemine 等同 wine winemine.exe；工作區沒有 exe 就從下面的 repo 目錄隨需下載（wine-apps/<名>/manifest.json）。
+const FA_WINE_APP_REPO = 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/';
+const FA_WINE_APPS = { winemine: 'wine-apps/winemine/', calc: 'wine-apps/calc/', mspaint: 'wine-apps/mspaint/', sol: 'wine-apps/sol/' };
 const TERMINAL_SHELL_BUILTINS = [
     'cd', 'pwd', 'clear', 'exit', 'help', 'which', 'chmod', 'time', 'sh', 'bash',
     'ask-floating-ai-assistant', 'ask-ai-chat', 'gui', 'node', 'wine', 'sync', 'sqlite3', 'sqlite', 'sqlitebrowser',
@@ -155851,6 +155854,7 @@ ${sourceTool.handlerScript}
         if ((cmdName === 'clang' || cmdName === 'clang++' || cmdName === 'cc' || cmdName === 'c++') && !this._terminalHasShellOps(restArgs)) { await this._terminalTryClang(session, cmdName, restArgs); return; }
         if (cmdName === 'zenity' && this._terminalHasShellOps(restArgs)) { await this._terminalRunShellText(session, trimmed, {}); return; }
         if (cmdName === 'zenity') { this._terminalSetExit(session, await this._terminalZenity(session, restArgs)); return; }
+        if (Object.prototype.hasOwnProperty.call(FA_WINE_APPS, String(cmdName).toLowerCase())) { await this._terminalWine(session, String(cmdName).toLowerCase() + (restArgs ? ' ' + restArgs : '')); return; }   // 捷徑：winemine ＝ wine winemine
         if (cmdName === 'wine') { await this._terminalWine(session, restArgs); return; }
         if (cmdName === 'node') { this._terminalSetExit(session, await this._terminalNode(session, restArgs)); return; }
         if (cmdName === 'gui') { this._terminalSetExit(session, await this._terminalGui(session, this._terminalTokenizeArgs(restArgs), null)); return; }
@@ -158491,6 +158495,34 @@ ${sourceTool.handlerScript}
     // Windows 主控台程式（i386 PE）：用 Wine 10（wasm）在 Worker 裡跑；資產（wasm、內建 dll、登錄檔）第一次執行時依 manifest 下載並驗證 SHA-256，之後走瀏覽器快取。
     // 桌面版與網頁版共用同一條路。目前只支援 i386、console 子系統；GUI（user32／win32u）尚未接入，64 位元不支援。
     // wine <程式.exe> [參數…]：等同直接輸入 ./程式.exe；wine 本身只是啟動器（沒有 wineserver 以外的前置設定）。
+    // 視窗程式的隨需下載（stub＋捷徑）：讀 <repo>/wine-apps/<名>/manifest.json，下載 <名>.exe 與授權檔（COPYING*／LICENSE*），
+    // 每個檔都驗大小與 SHA-256 才寫進工作區（exe 寫到 exeAbs，授權檔寫在同一目錄）。下載到的 exe 也快取在 Cache Storage（fa-wine-apps-v1），
+    // 之後取用仍重驗 SHA-256；校驗失敗就不寫入、丟錯。
+    async _terminalFetchWineApp(session, fsStore, app, exeAbs) {
+        const base = FA_WINE_APP_REPO + FA_WINE_APPS[app];
+        const mr = await fetch(base + 'manifest.json', { cache: 'no-cache' });
+        if (!mr.ok) throw new Error('manifest 下載失敗（HTTP ' + mr.status + '）');
+        const mf = await mr.json();
+        const list = (mf.files || []).filter((f) => f.path === app + '.exe' || /^(COPYING|LICENSE)/i.test(f.path));
+        if (!list.some((f) => f.path === app + '.exe')) throw new Error('manifest 沒有 ' + app + '.exe');
+        const hex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const sha = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
+        const cache = typeof caches !== 'undefined' ? await caches.open('fa-wine-apps-v1') : null;
+        const dirAbs = exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/';
+        for (const f of list) {
+            const url = base + f.path;
+            let bytes = null;
+            if (cache) { const hit = await cache.match(url); if (hit) bytes = new Uint8Array(await hit.arrayBuffer()); }
+            if (!bytes || bytes.length !== f.size || (await sha(bytes)) !== f.sha256) {
+                const r = await fetch(url, { cache: 'no-cache' });
+                if (!r.ok) throw new Error(f.path + ' 下載失敗（HTTP ' + r.status + '）');
+                bytes = new Uint8Array(await r.arrayBuffer());
+                if (bytes.length !== f.size || (await sha(bytes)) !== f.sha256) throw new Error(f.path + ' 校驗失敗（大小或 SHA-256 不符，未寫入）');
+                if (cache) await cache.put(url, new Response(bytes.slice(0)));
+            }
+            this._writeBytesToTerminalFs(fsStore, f.path === app + '.exe' ? exeAbs : (dirAbs === '/' ? '' : dirAbs) + '/' + f.path, bytes);
+        }
+    }
     async _terminalWine(session, argsText, guiTimeoutSec) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
@@ -158517,9 +158549,17 @@ ${sourceTool.handlerScript}
         const file = words[0];
         const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const abs = this._terminalResolvePath(session.cwd, file);
-        let buf;
-        try { const st = fsStore.statSync(abs); buf = new Uint8Array(st.size); fsStore.readSync(abs, buf, 0, st.size); }
-        catch (_) { w('wine: ' + file + ': 找不到這個檔案（目前目錄 ' + session.cwd + '）'); this._terminalSetExit(session, 127); return 127; }
+        // 名稱（不含 .exe）可以是 FA_WINE_APPS 的程式：工作區沒有就隨需下載（見 _terminalFetchWineApp）
+        const exeAbs = /\.exe$/i.test(abs) ? abs : abs + '.exe';
+        const appName = String(file).split('/').pop().replace(/\.exe$/i, '').toLowerCase();
+        let buf = null;
+        const readExe = (p) => { const st = fsStore.statSync(p); const b = new Uint8Array(st.size); fsStore.readSync(p, b, 0, st.size); return b; };
+        try { buf = readExe(abs); } catch (_) { try { buf = readExe(exeAbs); } catch (_2) { buf = null; } }
+        if (!buf && Object.prototype.hasOwnProperty.call(FA_WINE_APPS, appName)) {
+            try { await this._terminalFetchWineApp(session, fsStore, appName, exeAbs); buf = readExe(exeAbs); }
+            catch (e) { w('wine: ' + appName + '：下載失敗（' + String((e && e.message) || e) + '）\r\n', true); this._terminalSetExit(session, 1); return 1; }
+        }
+        if (!buf) { w('wine: ' + file + ': 找不到這個檔案（目前目錄 ' + session.cwd + '）'); this._terminalSetExit(session, 127); return 127; }
         if (!this._isPe(buf)) { w('wine: ' + file + ': 不是 Windows 可執行檔（PE）'); this._terminalSetExit(session, 126); return 126; }
         const rest = words.slice(1).map((a) => this._shQuote(a)).join(' ');
         await this._terminalRunPe(session, fsStore, file, buf, rest, guiTimeoutSec);
