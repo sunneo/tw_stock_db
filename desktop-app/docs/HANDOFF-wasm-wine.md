@@ -712,7 +712,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - g0 的 DC 預設字型是 `System`（weight 700）。修正前 `font_SelectFont` 選到 Liberation Sans Bold；加入 `System`→Microsoft JhengHei 後 `select_font Chosen: L"Microsoft JhengHei"`。
 - 截圖（scratchpad，不入 repo）：`g0_open2.png`（開源字型）與 `g0_host3.png`（本機字型）逐位元組不同，且 "hello gui" 字形明顯改變。
 - 載入與記憶體（同一台，node_vm_test，g0）：開源字型 wall 4156 ms／峰值工作集 230.6 MB；本機字型 wall 4135 ms／峰值 401.8 MB（+171 MB，主要是 49 MB 字型位元組＋映射）。另一次量測為 5978／7239 ms，牆鐘有波動，不下定論。
-- 回歸（上面 arena 改動後）：x86_subset 76 通過；linux_abi_m4 18 通過；abi_layout 62/62；m0 plain／--native 通過；M1_INIT plain 通過；**M1_INIT --native 本段結束時仍在跑，未確認。**
+- 回歸（上面 arena 改動後）：x86_subset 76 通過；linux_abi_m4 18 通過；abi_layout 62/62；m0 plain／--native 通過；M1_INIT plain、M1_INIT --native 皆通過（rc 0，native compare ok）。
 - 標題列 "g0" 仍是開源字型（非用戶區的另一條字型路徑），未處理。
 
 **未完成（誠實標示）**
@@ -747,7 +747,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 **未知項（要實測，不要猜）**：執行緒、效能、記憶體上限（arena 擴充後的實際峰值）、音效。
 
 ## 5. 下一步（給接手的 worker）
-1. 完成 M1_INIT --native 回歸，記錄結果到 §2.22。
+1. （已完成）M1_INIT --native 回歸通過。
 2. 找出建立 Worker 並送出 `run` 的來源，接線 hostFonts（主行程 IPC＋preload），再決定是否走 publish-live-update-patch。
 3. 網頁版 queryLocalFonts 調查（需使用者授權 local-fonts 權限）。
 4. Notepad++ 下載前先回報檔名、來源、大小，等同意。
