@@ -1001,3 +1001,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 伺服端對應（wine-10.0/server/window.c）：redraw_window 只有在 `rect_in_region(child_rgn, &child->window_rect)` 為真時才遞迴子視窗；子視窗 WS_VISIBLE 才會被看。`expose_window`／`set_window_pos` 的 exposed_rgn 在 FRAMECHANGED 時只由 window_rect − valid_rect 產生。SWP_NOCOPYBITS 的對照（§2.34）仍不畫，所以這個條件或 exposed_rgn 的座標換算（client-relative 與 window-relative 混用）是下一個要查的地方。
 - 還沒做（需要重建 wasm）：在 server 的 redraw_window 印出子視窗的 window_rect、child_rgn，確認 rect_in_region 是否為假。
 - 「using parent window surface」與 WindowPosChanging／create_window_surface 的回傳值：還沒有查。這次只做了既有 trace 的差分。
+
+## §2.36 更正 §2.31–§2.35：「有選單就不畫」是測試程式的錯；DBGRED 重建與結果
+
+- **更正**：`edit.c` 的 mode 2／4／5／7／8／9 建立子視窗時沒有 `WS_VISIBLE`，也沒有 ShowWindow，所以子視窗**從來不可見**。伺服端的 redraw_window 對不可見子視窗直接 `continue`（window.c 的 `if (!(child->style & WS_VISIBLE)) continue;`），所以不會產生重繪，也就不會畫。SWP_NOCOPYBITS、InvalidateRect、MoveWindow 都不會讓它變成可見，只有 ShowWindow 才會。§2.33–§2.35 的「有選單時子視窗沒被納入重繪」結論是錯的。
+- **重現**：`edit.c` mode 10 = 子視窗建立時就 WS_VISIBLE＋SetMenu：畫得正常（hash a9b83abe，截圖看得到 "hello" 與捲軸）。mode 0 無選單：正常（5de3e3a2）。
+- **DBGRED 建置（診斷用，預設關閉）**：`unix_probe.js` 的 PATCHES 加了 `...(process.env.DBGRED ? [...] : [])`，兩個補丁：server/window.c 的 set_window_pos（印 exposed 區、window／client／visible rect、frame／client changed）與 redraw_window 的子視窗迴圈（印子視窗 handle、visible、child_rgn 範圍、child window_rect、rect_in_region 結果）。輸出用 `fprintf((FILE *)2, …)`（wsrv 的 libc shim 只把 fp==2 導到 node 的 stderr；`stderr` 符號的值不是 2）。
+  - 指令：`cd renderer\src\winewasm\wine-native`，`WSRV=1 DBGRED=1 node unix_probe.js`（約 1–2 分鐘，產物 `%TEMP%\wsrv.wasm` 774774 bytes，會覆蓋正式的 wsrv.wasm；已還原為 773607 bytes 的基準版）。
+  - 除錯資產：把 `wsrv.wasm` 放進資產目錄的 `wine/`，並更新 `wine/manifest.json` 裡 wsrv.wasm 的 size 與 sha256（否則 assets_loader 報「資產大小不符」）。
+  - 結果：mode 10（可見＋選單）與 mode 0（可見，無選單）都印出 `redraw … child=10032 vis=1 … in=1`；mode 2（不可見）只有 setpos 那一行。
+- **記事本**（DBGRED 下）：`setpos win=10044` 之後，子視窗 1004e（EDIT）與 20052 都是 `vis=1 in=1` 被重繪；hdc 0x2010056（屬於 1004e）有 NtUserBeginPaint，box (0,0)-(721,493)。所以 EDIT 有收到 WM_PAINT，**記事本的空白文件區不是「子視窗沒被重繪」造成的**。
+- **還沒解**：記事本 EDIT 雖然 BeginPaint，截圖上文件區仍是灰色、沒有文字。下一步：確認 EDIT 在 WM_PAINT 裡畫了什麼（WM_ERASEBKGND 的回傳、GetDC 在 edit 內的文字輸出、GUIFLUSH 的 surface 與子視窗 surface 的對應）。calc 的子視窗是否可見，也還沒查（它的 template 控制項樣式需要確認）。
+- 同時更正：§2.34 的 valid rect 實驗（SWP_NOCOPYBITS 仍不畫）在上述更正之後不再構成反證，但仍無法解釋，不必再當作主線。

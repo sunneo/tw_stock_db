@@ -39,6 +39,15 @@ function setPath(tree, rel, buf) {
 // 內嵌組合語言與 x86 專屬屬性的「替代」：只在放進虛擬 FS 時改寫，磁碟上的原始檔不動；每一筆都記入報告（見 PLAN §14）
 // 格式：{ match: 檔名結尾, from: 原文（字串，必須出現且只出現一次）, to: 替代, why: 理由 }
 const PATCHES = [
+  // DBGRED=1（診斷用，不進正式建置）：伺服端 set_window_pos／redraw_window 印出子視窗的矩形與暴露區
+  ...(process.env.DBGRED ? [
+    { match: 'server/window.c', from: '    if (exposed_rgn)\n        redraw_window( win, exposed_rgn, 1, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );',
+      to: '    { struct rectangle ee = {0,0,0,0}; if (exposed_rgn) get_region_extents( exposed_rgn, &ee );\n      fprintf( (FILE *)2, "DBGRED setpos win=%x exposed=%d ext=(%d,%d,%d,%d) wr=(%d,%d,%d,%d) cr=(%d,%d,%d,%d) vr=(%d,%d,%d,%d) fc=%d cc=%d\\n", (unsigned)win->handle, exposed_rgn != NULL, ee.left, ee.top, ee.right, ee.bottom, win->window_rect.left, win->window_rect.top, win->window_rect.right, win->window_rect.bottom, win->client_rect.left, win->client_rect.top, win->client_rect.right, win->client_rect.bottom, win->visible_rect.left, win->visible_rect.top, win->visible_rect.right, win->visible_rect.bottom, frame_changed, client_changed ); }\n    if (exposed_rgn)\n        redraw_window( win, exposed_rgn, 1, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );',
+      why: 'DBGRED 診斷' },
+    { match: 'server/window.c', from: '            if (rect_in_region( child_rgn, &child->window_rect ))\n            {',
+      to: '            { struct rectangle ce = {0,0,0,0}; get_region_extents( child_rgn, &ce );\n              fprintf( (FILE *)2, "DBGRED redraw win=%x flags=%x child=%x vis=%d crgn=(%d,%d,%d,%d) cwr=(%d,%d,%d,%d) in=%d\\n", (unsigned)win->handle, flags, (unsigned)child->handle, (child->style & WS_VISIBLE) != 0, ce.left, ce.top, ce.right, ce.bottom, child->window_rect.left, child->window_rect.top, child->window_rect.right, child->window_rect.bottom, rect_in_region( child_rgn, &child->window_rect ) ); }\n            if (rect_in_region( child_rgn, &child->window_rect ))\n            {',
+      why: 'DBGRED 診斷' },
+  ] : []),
   // 伺服端自己建桌面視窗需要本行程已登記桌面視窗類別（#32769）。原生由 explorer 行程登記；這裡在 get_desktop_window 前先登記（register_desktop_class 改成只做一次）
   { match: 'win32u/class.c', from: 'void register_desktop_class(void)\n{\n', to: 'void register_desktop_class(void)\n{\n    static BOOL done;\n    if (done) return;\n    done = TRUE;\n', why: 'wasm：get_desktop_window 提早登記桌面類別，init_user 之後不再重複登記' },
   // win32u：第一次用到桌面時原生會另外啟動 explorer.exe /desktop（NtCreateUserProcess）。wasm 沒有行程，改成請伺服端自己建桌面視窗（與「服務視窗站」相同的路徑：force＝1）
