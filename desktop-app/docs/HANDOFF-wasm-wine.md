@@ -1166,3 +1166,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - (4) 點 New 後程式偶爾自行結束，原因未知。
 
 **驗證計畫**：每步各跑一次 `node web/node_vm_test.js`（LIVE 點擊與關閉），確認 exit 0 與截圖；舊資產照常跑 `m0 plain` 等回歸。
+
+## §2.47 __mktime64 對照組（結果：無法重現，修正的因果未證實）
+
+- 對照：把 wsrv_host.js 換回修正前版本（cab0b45ea~1，`git show` 取得；`1125` 行），建置 `wine_web_worker_nofix.js`，執行同一組輸入（`ldown`、`lup` 無先行 move；之後 move 到關閉鈕 (150,10) 並點擊）。
+- 結果：**修正前版本也 rc 0、0 次 detached ArrayBuffer**。也就是說，目前這組輸入無法重現先前的錯誤；先前錯誤出現時的建置狀態不明（當時的 bundle 是在會話開始時建置的）。
+- 結論：`__mktime64` 修正是防禦性修正（malloc 可能 mem.grow，之後不能用舊 DataView），**但未被證實為該錯誤的原因**。修正保留於 HEAD（cab0b45ea）。
+- 工作樹已還原為 HEAD 版本（`git diff --quiet HEAD` 通過）。
