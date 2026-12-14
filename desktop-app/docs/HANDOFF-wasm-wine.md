@@ -1102,3 +1102,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   2. 確認 unix 側 fprintf 是否可用（若不可用，改用 write(2,…) 或把資訊存進 wasm 記憶體的固定位址讓宿主讀）。
   3. 只有確認是複本時，才改成共享映射＋sharedRegister／sharedSync。
 - 這一輪沒有修正程式，沒有發版項目。
+
+## §2.44 %TEMP%\unix_min.wasm 還原、JS 端直接證實（兩批，未成）
+
+- **還原**：`node unix_probe.js` 與 `node unix_link.js`（不帶 DBGMAP）重建，exit 0；`%TEMP%\unix_min.wasm` 3053286 bytes，已確認不含字串 `DBGMAP`。除錯資產已換成這個版本。
+- **JS 端證實（第一批）**：`UNIX_TRACE=1` 跑 `custom.exe`，`MAPDBG` 的 map_view／get_mapping_info 行數 **0**（DBGRED 與 REQ 行正常）。也就是說，session 區段的映射**沒有**經過 unix_host 的 map_view 請求（unix_host.js:90 的條件）。PE 側的 `NtMapViewOfSection` 追蹤（`trace:virtual`）有呼叫，但它們在 unix 側本機完成，沒有送出 map_view 給 server。
+- **判讀**：session 視圖可能是在行程初始化時一次映射（之後沒有再請求），或是經過其他請求碼。在 JS 端要比對「伺服端寫入後客體位址讀回」，前提是先找到視圖位址；目前找不到，所以這一批不能做比對。
+- **已用兩批**，依 leader 的規則：擱置。TODO：
+  1. 在 unix_host.js 的 dispatch 入口印出所有請求碼的名稱與次數（不只 map_view），找出 session 映射所在的請求。
+  2. 在 PE 側 `NtMapViewOfSection` 的回傳處（ntdll 的 syscall 追蹤）記錄 base 位址與 section handle，與 1 的請求對照。
+  3. 證實後，若是複本，把該視圖加入 sharedRegister（wsrv_host.js 的 SHARED_MAPS），用 sharedSync 比對 wake_bits。
+- 這一輪沒有程式修正，沒有發版項目。
