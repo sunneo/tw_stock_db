@@ -91,3 +91,9 @@
 - 守則：載入器對不到就丟錯（`pe_load.js` 匯入名必須完全相同）；與原生比對（`m0_run.js --native`）通過才算過；發現我們比原生寬鬆的地方，要改成與原生一致，不是加容忍。
 
 - 2026-12-15（wine worker）：`yowasp-llvm: fetched … 104146055` 是讀本機 ai-temp/clang-toolchain 的 llvm.core*.wasm＋llvm-resources.tar，不是下載（leader 斷網實測）；m0_run CLI 的 plain／--native／M1_INIT 照常跑，不需同意，別再當成下載回報。
+
+## 對照組規則（宣告根因前必做）
+
+- 任何「根因」結論之前，先跑對照組：同一個 exe 在原生 WSL（`/home/user/wine-install/bin/wine`）是否也不畫；若原生也不畫，就是測試程式的問題，不是我們的 wasm。
+- 最小重現的每個變數**只改一項**，且必須包含 `WS_VISIBLE`（子視窗是否可見）。§2.31–§2.35 因為沒做這兩件事，錯把「子視窗不可見」當成「有選單就不畫」。
+- 伺服端診斷用 `WSRV=1 DBGRED=1 node unix_probe.js` 重建（見 HANDOFF §2.36），記錄 redraw_window 的子視窗 `vis`、`in` 與 `child_rgn`。
