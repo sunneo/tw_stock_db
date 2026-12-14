@@ -23,7 +23,8 @@ const SEND_HARDWARE_MESSAGE_REQ = 120;
 function hwInputRequest(ev) {
   const b = new Uint8Array(64); const dv = new DataView(b.buffer);
   if (ev.win) dv.setUint32(12, ev.win >>> 0, true);   // 目標視窗（user handle）；沒指定＝伺服端依游標或前景視窗決定
-  if (ev.t === 'move') { dv.setInt32(16, 0, true); dv.setInt32(20, ev.x | 0, true); dv.setInt32(24, ev.y | 0, true); dv.setUint32(32, 0x1 | 0x8000, true); }
+  if (ev.t === 'wheel') { dv.setInt32(16, 0, true); dv.setInt32(28, ev.delta | 0, true); dv.setUint32(32, 0x800, true); }   // MOUSEEVENTF_WHEEL；data＝delta（WHEEL_DELTA＝120），伺服端 wparam＝data<<16（queue.c queue_mouse_message）
+  else if (ev.t === 'move') { dv.setInt32(16, 0, true); dv.setInt32(20, ev.x | 0, true); dv.setInt32(24, ev.y | 0, true); dv.setUint32(32, 0x1 | 0x8000, true); }
   else if (ev.t === 'ldown' || ev.t === 'lup' || ev.t === 'rdown' || ev.t === 'rup') {
     const f = { ldown: 0x2, lup: 0x4, rdown: 0x8, rup: 0x10 }[ev.t];
     dv.setInt32(16, 0, true); dv.setUint32(32, f, true);   // x／y 不設：伺服端以目前游標位置為準（queue_mouse_message）

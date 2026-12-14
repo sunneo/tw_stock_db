@@ -19,7 +19,9 @@ const W = path.join(OUT, 'wine');
 const TMP = os.tmpdir();
 const DLLS = ['ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll', 'tzres.dll', 'apisetschema.dll',
   // GUI 程式（user32 系列）：win32u 的 Unix 側已編進 unix_min.wasm；以下是 PE 側與它們的相依
-  'win32u.dll', 'user32.dll', 'gdi32.dll', 'imm32.dll', 'advapi32.dll', 'sechost.dll', 'rpcrt4.dll', 'ucrtbase.dll', 'ole32.dll', 'combase.dll', 'coml2.dll', 'uxtheme.dll'];
+  'win32u.dll', 'user32.dll', 'gdi32.dll', 'imm32.dll', 'advapi32.dll', 'sechost.dll', 'rpcrt4.dll', 'ucrtbase.dll', 'ole32.dll', 'combase.dll', 'coml2.dll', 'uxtheme.dll',
+  // winemine／ReactOS 小程式需要：comctl32／shell32 及其 import 鏈（shcore、shlwapi；以 objdump 遞迴檢查，其餘已在上面）
+  'comctl32.dll', 'shell32.dll', 'shcore.dll', 'shlwapi.dll'];
 const NLS = ['locale.nls', 'l_intl.nls', 'sortdefault.nls', 'normnfc.nls', 'c_1252.nls', 'c_437.nls', 'c_20127.nls'];
 const REGS = ['system.reg', 'user.reg', 'userdef.reg', 'boot_volatile_machine.reg', 'boot_volatile_user.reg'];
 

@@ -36,6 +36,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         add_cell((short)LOWORD(l), (short)HIWORD(l), 1);
         InvalidateRect(h, NULL, TRUE);
         return 0;
+    case WM_CHAR:
+        printf("CHAR %u\n", (unsigned)w);
+        return 0;
+    case WM_MOUSEWHEEL:
+        printf("WHEEL %d\n", (int)(short)HIWORD(w));
+        return 0;
     case WM_KEYDOWN:
         printf("KEYDOWN %u\n", (unsigned)w);
         if (w == VK_ESCAPE) { UpdateWindow(h); PostQuitMessage(7); }   /* 先同步重繪（畫出所有方塊），再結束 */

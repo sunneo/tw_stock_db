@@ -782,6 +782,27 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
    - stub＋捷徑的 manifest 與授權清單要等 exe 能跑之後再做。
 5. notepad 與桌面版本機字型 IPC（§7 第 3 項）。
 
+### 2.25 2026-12-15 worker：WM_CHAR、滾輪，winemine 可跑（踩地雷點開與 Alt+F4 關閉）
+
+**已實測（node_vm_test，INPUT 注入）**
+- WM_CHAR：`key vk=65`（A）→ `KEYDOWN 65`、`CHAR 97`（小寫 a，與原生預設一致）。代表 user32 的鍵盤佈局表在資產內可用，TranslateMessage 有作用。
+- 滾輪：`{"t":"wheel","delta":120}`、`-120` → `WHEEL 120`、`WHEEL -120`。伺服端 wparam＝data<<16（queue.c），注入的 data＝delta（第一版誤把 delta 左移兩次，已修）。
+- 回歸（本段前重跑）：m0_run plain、`--native`、`M1_INIT --native` 皆 rc 0（plain／native compare ok）。`M1_INIT` plain 未單獨跑。
+- winemine（資產加入 comctl32／shell32 與其 import 鏈 shcore、shlwapi；`tools/build_wine_assets.js` DLLS 已更新，共 54 檔、76,888,942 bytes）：
+  - 不再 0xC0000135，視窗 160×233 畫出（選單、9×9 格）。
+  - 注入 Alt+F4（vk 18 / 115）→ 正常結束碼 0。
+  - 注入左鍵點 (15,89)（格 (0,0)）→ 開出一片空白區域，有數字 1～4。截圖確認遊戲邏輯有反應。
+  - **未確認**：右鍵插旗（(31,89)）的畫面效果。GUIFLUSH 有重繪，但截圖上旗子看不清楚，不寫成通過。
+
+**座標（截圖判讀，不是原生量測）**：棋盤左上格中心約 (15,89)，格寬 16 px；螢幕座標＝客戶區座標（視窗在 (0,0)，標題列計入）。
+
+**TODO（下一步）**
+1. 插旗驗證：放大截圖或讀 winemine 的地雷計數（起始 10，插旗後 9）；或用 WM_RBUTTONDOWN 的訊息序列佐證。
+2. 網頁／桌面 canvas 事件接到同一條注入路（事件格式與 wsrv_host.js setInput 相同）。
+3. 資產：`wine/` 已多出 comctl32／shell32 等 4 個 dll，上傳由 leader 做（manifest 與 LICENSES 已由 build 產生）。
+4. calc／sol／mspaint：calc 現在的阻塞（comctl32／shell32）已解除，可以重試 calc.exe（`/home/user/reac/calc/calc.exe`）並加入注入驗證。
+5. notepad、桌面版本機字型 IPC（§7 第 3 項）。
+
 ## 4. 測試路線（使用者指定順序）與每階段缺口
 
 順序：① Notepad++（純 GDI，驗證畫面與輸入）→ ② Quake 共享版軟體渲染，再 GLQuake（GL→WebGL）→ ③ Diablo 共享版（DirectDraw 與效能）→ ④ 其他 D3D 遊戲。

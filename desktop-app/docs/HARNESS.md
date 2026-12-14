@@ -89,3 +89,5 @@
 - 我們的 PE 載入器與 Unix 側的行為，一律以 WSL 原生 Wine 為準。寬鬆處理（例如剝 stdcall 的 `@N` 修飾、找不到匯出時默默略過、猜測位址）會把錯誤掩蓋掉。
 - 實例：`dlltool` 產生的匯入名帶 `@N`，我們的載入器剝掉而綁定成功，原生 Wine 卻綁到錯的位址並在 0x4569B0 缺頁；寬鬆讓我們「看起來正常」，錯誤只在原生才出現。
 - 守則：載入器對不到就丟錯（`pe_load.js` 匯入名必須完全相同）；與原生比對（`m0_run.js --native`）通過才算過；發現我們比原生寬鬆的地方，要改成與原生一致，不是加容忍。
+
+- 2026-12-15（wine worker）：`yowasp-llvm: fetched … 104146055` 是讀本機 ai-temp/clang-toolchain 的 llvm.core*.wasm＋llvm-resources.tar，不是下載（leader 斷網實測）；m0_run CLI 的 plain／--native／M1_INIT 照常跑，不需同意，別再當成下載回報。
