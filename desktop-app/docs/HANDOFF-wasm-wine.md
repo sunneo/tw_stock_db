@@ -1090,3 +1090,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   1. 在 `unix_min` 的 `map_file_into_view`（或 wsrv 的 L.mmap64 入口）印出 fd、flags、size，以及 `w.fds.get(fd).t`。方式：`unix_probe.js` 加一個 DBGMAP 補丁（與 DBGRED 同樣寫法，`fprintf((FILE*)2,…)`），`FFS=1 SRC_SUB=win32u node unix_probe.js` 或 `node unix_probe.js` 後 `node unix_link.js`（需要確認 unix 側要重建的範圍）。
   2. 若確認是複本：把 session 區段改成 host 檔案的 MAP_SHARED 映射（`sharedRegister` 的 shadow 同步），並以「伺服端寫 wake_bits → 客戶端映射位址讀同一欄位」驗證（leader 指定的便宜驗證）。
 - 這一輪沒有 commit 程式修正。
+
+## §2.43 DBGMAP 建置與結果（session 視圖的映射路徑仍未確認）
+
+- **建置**：`cd renderer\src\winewasm\wine-native`；`DBGMAP=1 node unix_probe.js`（完成，exit 0，約數分鐘）；`node unix_link.js`（exit 0）。產物 `%TEMP%\unix_min.wasm` 3053286 bytes（與正式版同大小，但內容不同：內含 `fprintf((FILE*)2,"DBGMAP mfv …")`）。
+- **注意**：`%TEMP%\unix_min.wasm` **目前是 DBGMAP 版**。發版前必須不帶 DBGMAP 重建（`node unix_probe.js`，再 `node unix_link.js`），否則會把診斷輸出帶進資產。
+- **除錯資產**：`scratchpad\assets_dbg` 的 unix_min.wasm 已換成 DBGMAP 版；更新 manifest 用 `scratchpad\refresh_manifest.js <資產目錄> <檔名>`。
+- **結果**：`custom.exe` 的測試中 **DBGMAP 一行都沒有**（`map_file_into_view` 沒有被呼叫，或 unix 側的 fprintf 沒有輸出到 node；unix 側的 libc 沒有 fprintf 的實作紀錄，所以還不能分辨）。DBGRED（伺服端）正常輸出。
+- **結論（未定）**：session 視圖不是經由 `map_file_into_view`（即沒有 fd 的共享檔案視圖）映射；可能是匿名映射加 read 複製，或別的路徑。下一步：
+  1. 在 virtual.c 的 `NtMapViewOfSection`（不是 map_file_into_view）入口印出 handle、access、get_mapping_info 的 flags／shared_file／unix fd，確認 session 區段是哪一類（anonymous 或 file）。
+  2. 確認 unix 側 fprintf 是否可用（若不可用，改用 write(2,…) 或把資訊存進 wasm 記憶體的固定位址讓宿主讀）。
+  3. 只有確認是複本時，才改成共享映射＋sharedRegister／sharedSync。
+- 這一輪沒有修正程式，沒有發版項目。

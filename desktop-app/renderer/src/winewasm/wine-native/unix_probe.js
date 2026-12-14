@@ -39,6 +39,11 @@ function setPath(tree, rel, buf) {
 // 內嵌組合語言與 x86 專屬屬性的「替代」：只在放進虛擬 FS 時改寫，磁碟上的原始檔不動；每一筆都記入報告（見 PLAN §14）
 // 格式：{ match: 檔名結尾, from: 原文（字串，必須出現且只出現一次）, to: 替代, why: 理由 }
 const PATCHES = [
+  ...(process.env.DBGMAP ? [
+    { match: 'ntdll/unix/virtual.c', from: '    unsigned int flags = MAP_FIXED | ((vprot & VPROT_WRITECOPY) ? MAP_PRIVATE : MAP_SHARED);',
+      to: '    unsigned int flags = MAP_FIXED | ((vprot & VPROT_WRITECOPY) ? MAP_PRIVATE : MAP_SHARED);\n    fprintf( (FILE *)2, "DBGMAP mfv fd=%d flags=%x size=%lx off=%llx\\n", fd, flags, (unsigned long)size, (unsigned long long)offset );',
+      why: 'DBGMAP 診斷' },
+  ] : []),
   // DBGRED=1（診斷用，不進正式建置）：伺服端 set_window_pos／redraw_window 印出子視窗的矩形與暴露區
   ...(process.env.DBGRED ? [
     { match: 'server/window.c', from: '    if (exposed_rgn)\n        redraw_window( win, exposed_rgn, 1, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );',
