@@ -1,6 +1,6 @@
 // 網頁／桌面 Worker 的 Wine 主控台執行器入口（由 tools/build_web_runtime.js 打包成單一檔）。
 // 訊息協定：
-//   主執行緒 → Worker：{ type:'run', assets, exe:Uint8Array, exeName, args:[…], env?:{…} }
+//   主執行緒 → Worker：{ type:'run', assets, exe:Uint8Array, exeName, args:[…], env?:{…}, hostFonts?:{ 'consola.ttf':Uint8Array… } }
 //     assets：{ unixWasm, wsrv:Uint8Array, dlls:{ 'kernel32.dll':Uint8Array… }, nls:{ 'locale.nls':… }, prefix:{ 'system.reg':… } }（由 assets_loader 下載並驗證）
 //   Worker → 主執行緒：{ type:'stdout'|'stderr', bytes } 串流；{ type:'end', exitCode, error? }
 'use strict';
@@ -8,6 +8,7 @@ const { runEmulator } = require('../m0_run.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
+const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -59,13 +60,20 @@ async function runConsole(msg, post) {
     mk('/.wine-exe', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
   ];
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
-  const fontTree = A.fonts || {};
-  if (Object.keys(fontTree).length && !(msg.env && msg.env.WINE_FONTS === '0')) overlays.push(mk('/usr/share/fonts', fontTree));
+  // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
+  const fontOff = msg.env && msg.env.WINE_FONTS === '0';
+  const hostTree = fontOff ? {} : hostFontTree(msg.hostFonts || {});
+  const hostOn = Object.keys(hostTree).length > 0;
+  const fontTree = Object.assign({}, A.fonts || {}, hostTree);
+  if (Object.keys(fontTree).length && !fontOff) overlays.push(mk('/usr/share/fonts', fontTree));
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
-  for (const [k, v] of Object.entries(A.prefix)) fs.writeFileSync('/tmp/wineprefix/' + k, v);
+  for (const [k, v] of Object.entries(A.prefix)) {
+    const bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
+    fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
+  }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
   require('../wsrv_host.js').ENV.WINEDEBUG = (msg.env && msg.env.WINEDEBUG) || '-all';
   // 檔案橋接：終端機的虛擬檔案系統（含 FAP 掛載）以「預載快照」交給 Worker，放進宿主記憶體檔案系統的 /tmp/<終端機路徑>，

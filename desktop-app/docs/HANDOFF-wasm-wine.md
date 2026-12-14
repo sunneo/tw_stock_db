@@ -693,3 +693,61 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 還原後已實測：`m0_run.js --native` 與 `M1_INIT=1 m0_run.js --native` 皆 native compare ok，跑完 `.reg` 大小不變。
 - 規則：會啟動 wineserver 寫檔的工具（如 `make_boot_volatile.js`）先把前綴複製到拋棄式目錄再跑，不可指向覆蓋層來源。
 - FreeType 原始碼：`ai-temp\wine-src\freetype-dl\freetype-2.13.3.tar.xz`（使用者 2026-12-13 同意下載；sha256 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289），已解壓到 `ai-temp\wine-src\freetype-src\`。
+
+### 2.22 2026-12-15 worker：本機字型覆蓋層（Consolas／微軟正黑體／新細明體）與 arena 擴充
+
+**根因（已實測）**
+- 字型可以載入，但 Unix 側的映射配置區 arena 預設只有 0x01400000..0x01FD0000（約 11.8 MiB）。微軟正黑體 `msjh.ttc`（21 MB）、新細明體 `mingliu.ttc`（27 MB）、12.9 MB 的 TTC、21.9 MB 的 TTF 都靜默失敗（FreeType 放棄該 face，沒有 WARN）。5 MB 的 TTF 能過，已用改名對照排除「TTC 格式」問題。
+- 修正：`unix_host.js` 的預設 arena 改為 0x20000000..0x40000000（512 MiB）。與 0x02000000..0x0f000000 的 heap、0x10000000 以上的 fixed 範圍、0x60000000 以上的 DLL 映射區不重疊；頁權限表與快取在 0x80200000 以上。
+
+**做法**
+- `web/host_fonts.js`（純函式，會被打包）：`HOST_FONT_FILES=['consola.ttf','msjh.ttc','mingliu.ttc']`；`patchFontSubstitutes(system.reg 文字, files)` 只改已讀到的家族，值名已存在就改值，否則插在該鍵最後一個值之後（不產生重複鍵）。替換表：System／MS Shell Dlg（±2）／Tahoma／Microsoft Sans Serif → Microsoft JhengHei；Courier New／Lucida Console／Fixedsys／Terminal → Consolas；Times New Roman／Times → PMingLiU。
+- `web/host_fonts_node.js`（僅 Node／主行程）：`readHostFonts(dir)` 只讀上面三個檔名，預設 `%WINDIR%\Fonts`。
+- `web/worker_entry.js`：訊息可帶 `hostFonts`；讀到才掛到 `/usr/share/fonts` 並修補 system.reg；`WINE_FONTS='0'` 仍全部關閉。
+- `web/node_vm_test.js`：`HOSTFONTS=1`（%WINDIR%\Fonts）或 `HOSTFONTS=<目錄>`。
+- 字型檔不進資產、不進 repo、不上傳；測試時只在 scratchpad 做改名對照（不在 repo）。
+
+**證據**
+- `WINEDEBUG=+font` 實測：三套都註冊為 Consolas、Microsoft JhengHei（＋UI）、PMingLiU（＋MingLiU、MingLiU_HKSCS）；FontSubstitutes 的 load_gdi_font_subst 全部讀到。
+- g0 的 DC 預設字型是 `System`（weight 700）。修正前 `font_SelectFont` 選到 Liberation Sans Bold；加入 `System`→Microsoft JhengHei 後 `select_font Chosen: L"Microsoft JhengHei"`。
+- 截圖（scratchpad，不入 repo）：`g0_open2.png`（開源字型）與 `g0_host3.png`（本機字型）逐位元組不同，且 "hello gui" 字形明顯改變。
+- 載入與記憶體（同一台，node_vm_test，g0）：開源字型 wall 4156 ms／峰值工作集 230.6 MB；本機字型 wall 4135 ms／峰值 401.8 MB（+171 MB，主要是 49 MB 字型位元組＋映射）。另一次量測為 5978／7239 ms，牆鐘有波動，不下定論。
+- 回歸（上面 arena 改動後）：x86_subset 76 通過；linux_abi_m4 18 通過；abi_layout 62/62；m0 plain／--native 通過；M1_INIT plain 通過；**M1_INIT --native 本段結束時仍在跑，未確認。**
+- 標題列 "g0" 仍是開源字型（非用戶區的另一條字型路徑），未處理。
+
+**未完成（誠實標示）**
+- 桌面版呼叫端未接線：送出 `run` 訊息的程式碼在本 repo 原始碼找不到，只存在於生成的 bundle（`renderer/src/floating-assistant.js`、`web-lazy/chunks/winecon.js`）。需要先找到建立 Worker 的來源，再加主行程 IPC（讀 %WINDIR%\Fonts 三個檔）與 preload 橋接；這會改到會被 live-update 發布的檔案，需走 publish-live-update-patch。
+- 網頁版 Local Font Access API（queryLocalFonts）未調查，網頁版目前退回開源字型。
+- 粗體 Microsoft 字型（msjhbd.ttc 等）未載入，Wine 會合成粗體。
+
+**資產**：本段資產在 `wine-assets-deid`（去識別化後，見 §2.22 之前的 commit 7f35994aa）。字型覆蓋層不影響資產內容。
+
+## 4. 測試路線（使用者指定順序）與每階段缺口
+
+順序：① Notepad++（純 GDI，驗證畫面與輸入）→ ② Quake 共享版軟體渲染，再 GLQuake（GL→WebGL）→ ③ Diablo 共享版（DirectDraw 與效能）→ ④ 其他 D3D 遊戲。
+
+**① Notepad++**（僅 GDI）
+- 需要：訊息迴圈與增量畫面（已有髒矩形 gui_frame）、滑鼠與鍵盤輸入（未驗證）、更多 PE dll（comctl32、shell32、comdlg32 等，尚未進資產）、完整前綴（目前只有 hello/g0 所需的登錄檔）、剪貼簿與檔案對話框。
+- 完成檢查：啟動到主視窗、輸入一段文字並截圖比對、開啟與存檔一個 UTF-8 檔、結束碼為 0。
+- 狀態：**未開始下載**。需先回報檔名、來源與大小，等使用者同意。
+
+**② Quake 共享版（軟體渲染）→ GLQuake**
+- 需要：DirectSound 或音效略過、計時器與多執行緒（未實測）、OpenGL→WebGL 轉譯（未有）。
+- 完成檢查：軟體模式進入第一關的畫面截圖；GLQuake 以 WebGL 輸出同一畫面。
+- 狀態：未開始，缺口未實測。
+
+**③ Diablo 共享版**
+- 需要：DirectDraw（未有）、效能（未量測）、行程與執行緒（未實測）。
+- 完成檢查：標題畫面與主選單截圖，載入一個存檔不崩潰，幀率有實測數字。
+
+**④ 其他 D3D 遊戲**
+- 需要：Direct3D→WebGL 轉譯（未有）、DLL override 與每程式設定（未有）。
+- 完成檢查：單一 D3D9 範例的 clear color 截圖，逐像素比對原生。
+
+**未知項（要實測，不要猜）**：執行緒、效能、記憶體上限（arena 擴充後的實際峰值）、音效。
+
+## 5. 下一步（給接手的 worker）
+1. 完成 M1_INIT --native 回歸，記錄結果到 §2.22。
+2. 找出建立 Worker 並送出 `run` 的來源，接線 hostFonts（主行程 IPC＋preload），再決定是否走 publish-live-update-patch。
+3. 網頁版 queryLocalFonts 調查（需使用者授權 local-fonts 權限）。
+4. Notepad++ 下載前先回報檔名、來源、大小，等同意。

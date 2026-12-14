@@ -19,10 +19,12 @@ const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
 const LIBC_TRACE = new Set((process.env.LIBC_TRACE || '').split(',').filter(Boolean));   // 差分除錯器：匯入呼叫追蹤（見 loadUnix）
 
 class UnixHost {
-  // arena：Unix 側匿名／檔案映射的配置區，預設 0x01400000..0x01FD0000（與 unix_probe.js 的自由範圍一致）。
+  // arena：Unix 側匿名／檔案映射的配置區，預設 0x20000000..0x40000000（512 MiB）。
+  // 舊預設 0x01400000..0x01FD0000 只有約 11.8 MiB，字型檔（微軟正黑體 21 MB、新細明體 27 MB）以映射讀入會配置失敗（FreeType 靜默放棄該 face）。
+  // 0x10000000 以上的 fixed 範圍、堆積（0x02000000..0x0f000000）與客體映像都在區外；頁權限表與快取在記憶體頂端（0x80200000 以上）。
   // 上限必須低於 x86_subset 的 cacheBase（頁權限表、狀態區、快取區在記憶體頂端；曾因上限取 MEM_BYTES 而把頁權限表清零）。
   // 客體映像、堆疊、TEB 等皆在區外；堆積上限也設在區前，兩者不得重疊（原先 malloc 堆積長進客體堆疊，NLS 映射被配到 0x260000）。
-  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [], arena = { base: 0x01400000, end: 0x01FD0000 }, trace = null }) {
+  constructor({ memory, teb, cfgDir = '/wineprefix', overlays = [], arena = { base: 0x20000000, end: 0x40000000 }, trace = null }) {
     this.trace = trace;   // 差分除錯器：TraceSink（trace.js），記錄 wineserver 請求完成事件（layer 'srv'）；null 則不記錄
     this.overlays = overlays;   // 宿主檔案覆蓋層（host_overlay.js）：兩個 Wsrv 實例共用
     this.memory = memory;
