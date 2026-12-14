@@ -748,6 +748,36 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 2. 注入腳本與 pipe_r 的 feedInput 接線（上面設計），用 mt.exe 驗：左鍵、右鍵、Escape，對照程式自己印的訊息序列與截圖。
 3. winemine：先把 comctl32／shell32 與其 import 鏈加進資產（需要 leader 同意資產擴充與授權清單）。
 
+### 2.24 2026-12-15 worker：輸入注入已通（mt.exe 滑鼠＋鍵盤，結束碼 7）
+
+**§2.23 卡點的真正原因（已實測）**
+- `peek_message`（win32u/message.c）只有在「距上次 get_message 不到 3 秒（`NtGetTickCount`）」且共用佇列 shm 沒有變化時才跳過伺服端；超過 3 秒就一定送 get_message。
+- `KUSER_SHARED_DATA.TickCount` 只在 `wsrv_poll()`（server/fd.c `set_current_time`）更新，而客體空轉時沒有任何 pipe 讀取會呼叫它，所以 tick 凍結，客體永遠不送 get_message。`GetMessage` 也同樣依賴這條路（pipe 等待才會 poll）。
+- 修正：切片執行時每切片之後呼叫 `srv.poll()`（m0_run.js 的 INPUT 分支）。另外補上 `__getrusage64`／`sched_yield` 計數（NtYieldExecution 用；其餘欄位為 0，與原生不同，已註明），以及 `EFAULT` 常數（wsrv_host.js）。
+
+**注入機制（已實作，`INPUT` 環境變數或 `opts.input`，JSON 事件陣列）**
+- `wsrv_host.js`：`setInput`／`inputPending`／`feedInput`；`hwInputRequest` 組 64 bytes 的 `send_hardware_message`（請求碼 120）。事件：`{t:'move',x,y}`（MOVE|ABSOLUTE）、`{t:'ldown'|'lup'|'rdown'|'rup'}`（游標位置）、`{t:'key',vk,up}`；可選 `win`（視窗 user handle，寫到 request@12）。
+- 送出時機：客體送 `get_message`（unix_host.js，送出前注入一個）；或客體在 pipe 上閒置、沒有計時器（pipe_r）。**不在切片裡直接注入**：第一版在視窗建立前就注入，事件被丟掉。
+- 切片大小 `INPUT_SLICE`（預設 20000 條指令）是固定值，結果可重現。
+
+**實測（node_vm_test，assets 由 build_wine_assets.js 產生，worker 由 build_web_runtime.js 打包）**
+- `INPUT='[{"t":"move","x":50,"y":50},{"t":"ldown"},{"t":"lup"},{"t":"move","x":150,"y":100},{"t":"rdown"},{"t":"rup"},{"t":"key","vk":27},{"t":"key","vk":27,"up":true}]'`
+  - `mt.exe`（阻塞 GetMessage）：stdout `READY / LBUTTONDOWN 50 50 / RBUTTONDOWN 150 100 / KEYDOWN 27 / QUIT 7`，結束碼 7，GUIFLUSH n=2。
+  - `mtk.exe`（PeekMessage 輪詢）：同樣輸出，結束碼 7。
+  - 截圖（`GUIPNG`，scratchpad，不入 repo）：黑方塊在 (50,50)、紅方塊在 (150,100)，與注入座標一致。**第一版截圖只有白底，原因是 KEYDOWN 時沒有先重繪；已改為 `UpdateWindow` 後再結束。**
+- 這證明：滑鼠（移動、左右鍵）與鍵盤（keydown、Escape）經 wineserver 佇列送到客體視窗訊息迴圈，客體處理後正確重繪。**未驗證**：WM_CHAR（需要 kbd 佈局表，資產沒有）、滾輪、WM_MOUSEMOVE 的收到。
+
+**回歸（本段）**
+- 通過：x86_subset（rc 0）、linux_abi_m4（18 checks）、abi_layout（62／62）、hello（node_vm，輸出與結束碼 7）、g0（node_vm，結束碼 7）。
+- **未跑（需要 leader 同意）**：m0_run CLI 的 plain／`--native`／M1_INIT。CLI 每次都會呼叫 `buildSkel`，觸發 104 MB yowasp-llvm 取得（§2.23 已揭露，之後未再執行）。在拿到同意之前，這三項視為未驗證，不寫成通過。
+
+**TODO（下一步指令）**
+1. 等 leader 決定 yowasp 取得是否可接受；可接受後跑：`cd renderer/src/winewasm/wine-native && node m0_run.js`（plain）、`--native`、`M1_INIT=1 node m0_run.js --native`，再與 §2.22 比對。
+2. winemine：仍缺 comctl32／shell32 與其 import 鏈（資產擴充要 leader 同意）。
+3. WM_CHAR：需要 kbd 佈局資產（kbdus.dll 等）或在程式內用 WM_CHAR 以外的管道驗證；先確認 `TranslateMessage` 在資產中的表現。
+4. 小畫家、接龍、計算機（ReactOS 原始碼已在 `ai-temp\reactos-apps-dl`）：先做 stub＋捷徑的 manifest 與授權清單，再上傳目錄（由 leader 推送）。
+5. notepad 與桌面版本機字型 IPC（§7 第 3 項）。
+
 ## 4. 測試路線（使用者指定順序）與每階段缺口
 
 順序：① Notepad++（純 GDI，驗證畫面與輸入）→ ② Quake 共享版軟體渲染，再 GLQuake（GL→WebGL）→ ③ Diablo 共享版（DirectDraw 與效能）→ ④ 其他 D3D 遊戲。

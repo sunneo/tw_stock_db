@@ -87,6 +87,7 @@ async function runConsole(msg, post) {
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: msg.cwd || undefined, args: msg.args || [], trace: null,
+    input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768],

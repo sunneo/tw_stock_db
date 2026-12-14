@@ -14,7 +14,23 @@ const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
 const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
 const UID = 1000;
 
-const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38;
+const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38;
+
+// 輸入注入：send_hardware_message 請求（server_protocol.h，請求碼 120）。佈局（64 bytes）：request_header 0..12、win@12、
+// hw_input union@16（40 bytes；mouse：type@16 x@20 y@24 data@28 flags@32 time@36 info@40；kbd：type@16 vkey@20(u16) scan@22(u16) flags@24）、flags@56。
+// 滑鼠 type＝0、鍵盤 type＝1（winuser.h）；MOUSEEVENTF：MOVE 0x1、LEFTDOWN 0x2、LEFTUP 0x4、RIGHTDOWN 0x8、RIGHTUP 0x10、ABSOLUTE 0x8000。
+const SEND_HARDWARE_MESSAGE_REQ = 120;
+function hwInputRequest(ev) {
+  const b = new Uint8Array(64); const dv = new DataView(b.buffer);
+  if (ev.win) dv.setUint32(12, ev.win >>> 0, true);   // 目標視窗（user handle）；沒指定＝伺服端依游標或前景視窗決定
+  if (ev.t === 'move') { dv.setInt32(16, 0, true); dv.setInt32(20, ev.x | 0, true); dv.setInt32(24, ev.y | 0, true); dv.setUint32(32, 0x1 | 0x8000, true); }
+  else if (ev.t === 'ldown' || ev.t === 'lup' || ev.t === 'rdown' || ev.t === 'rup') {
+    const f = { ldown: 0x2, lup: 0x4, rdown: 0x8, rup: 0x10 }[ev.t];
+    dv.setInt32(16, 0, true); dv.setUint32(32, f, true);   // x／y 不設：伺服端以目前游標位置為準（queue_mouse_message）
+  } else if (ev.t === 'key') { dv.setInt32(16, 1, true); dv.setUint16(20, ev.vk & 0xffff, true); dv.setUint32(24, ev.up ? 0x2 : 0, true); }
+  else throw new Error('未知的輸入事件：' + JSON.stringify(ev));
+  return b;
+}
 const O = { WRONLY: 1, RDWR: 2, CREAT: 0o100, EXCL: 0o200, TRUNC: 0o1000, APPEND: 0o2000 };
 const ENV = { HOME: '/home/user', USER: 'user', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };   // 與原生 WSL（Ubuntu-22.04 登入 shell）相同
 
@@ -123,6 +139,20 @@ class Wsrv {
   // ---- 傳輸墊片：處理一個請求 ----
   // 推進伺服端時間、執行到期的計時器；之後把共享記憶體（佇列的 wake_bits 等）同步給客體。回傳距下一個計時器的毫秒數（-1＝沒有）。
   poll() { const ms = this.exp.wsrv_poll(); sharedSync(this); return ms; }
+
+  // ---- 輸入注入（腳本事件；§2.23）----
+  // setInput(events)：事件 {t:'move',x,y} | {t:'ldown'|'lup'|'rdown'|'rup'} | {t:'key',vk,up}；依序送入 send_hardware_message（請求碼 120）。
+  // 送入時機：客體送 get_message（unix_host 在 srv.call 前呼叫 inputPending/feedInput），或客體在 pipe 上等待且沒有計時器（pipe_r）。
+  setInput(events) { this.inputEvents = (events || []).slice(); this.inputLog = []; }
+  inputPending() { return !!(this.inputEvents && this.inputEvents.length); }
+  feedInput() {
+    if (!this.inputPending()) return false;
+    const ev = this.inputEvents.shift();
+    const r = this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
+    this.inputLog.push({ ev, status: r.status });
+    if (this.inputDebug) console.log('INPUT', JSON.stringify(ev), 'status=' + r.status, 'reply.wait=' + new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getInt32(8, true));
+    return true;
+  }
   call(reqCode, reqBytes, varBytes = null) {
     const RS = this.exp.wsrv_request_size();
     const reqP = this.malloc(RS);
@@ -454,7 +484,8 @@ function LIBC(w) {
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
           if (o.q.buf.length) break;
-          if (ms < 0) break;
+          // 沒有計時器＝伺服端沒有後續事件：若腳本還有輸入事件，送出下一個（客體閒置等待輸入）；否則照舊結束等待
+          if (ms < 0) { if (w.srvRef.inputPending && w.srvRef.inputPending() && w.srvRef.feedInput()) continue; break; }
           if (ms > 0) sleepMs(Math.min(ms, 1000));
         }
       }
@@ -757,7 +788,17 @@ function LIBC(w) {
     return 0;
   };
   L.usleep = () => 0;
-  L.sched_yield = () => 0;
+  // sched_yield：單執行緒宿主沒有其他執行緒可讓，但仍記一次「自願讓出」（ru_nvcsw），供 getrusage 判斷（NtYieldExecution 用）。
+  L.sched_yield = () => { w.yieldCount = (w.yieldCount || 0) + 1; return 0; };
+  // getrusage（wasm32，64 位元 time_t）：struct rusage＝ru_utime(16)、ru_stime(16)、14 個 long(4 bytes)，共 88 bytes；
+  // 只有 ru_nvcsw（偏移 80）填入 sched_yield 次數，其餘欄位為 0（與原生不同：時間與頁錯誤等計數未實作，不宣稱相同）。
+  L.__getrusage64 = (who, p) => {
+    if (!p) { setErr(EFAULT); return -1; }
+    for (let i = 0; i < 88; i += 4) w.dv().setUint32(p + i, 0, true);
+    w.dv().setUint32(p + 80, (w.yieldCount || 0) >>> 0, true);
+    return 0;
+  };
+  L.getrusage = L.__getrusage64;
 
   // 訊號與處理器（in-process：不投遞非同步訊號，已知限制見 PLAN §18）
   L.sigemptyset = (p) => { w.u8().fill(0, p, p + 8); return 0; };

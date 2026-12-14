@@ -38,7 +38,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_KEYDOWN:
         printf("KEYDOWN %u\n", (unsigned)w);
-        if (w == VK_ESCAPE) PostQuitMessage(7);
+        if (w == VK_ESCAPE) { UpdateWindow(h); PostQuitMessage(7); }   /* 先同步重繪（畫出所有方塊），再結束 */
         return 0;
     case WM_PAINT:
     {

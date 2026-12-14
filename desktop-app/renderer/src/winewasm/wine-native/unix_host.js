@@ -94,6 +94,9 @@ class UnixHost {
         ' base=0x' + hv.getBigUint64(24, true).toString(16) + ' size=0x' + hv.getBigUint64(32, true).toString(16) +
         ' start=0x' + hv.getBigUint64(40, true).toString(16) + ' hdr_len=' + header.length);
     }
+    // 輸入注入（§2.23）：客體要取訊息（get_message）時，先把腳本的下一個輸入事件送進佇列，之後的回覆才看得到它
+    if (this.srv.inputDebug && (code === this.codes.get_message || code === this.codes.get_queue_status)) console.log('REQ', code === this.codes.get_message ? 'get_message' : 'get_queue_status', 'pending=' + this.srv.inputPending());
+    if (code === this.codes.get_message && this.srv.inputPending()) this.srv.feedInput();
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
     if (process.env.UNIX_TRACE && varBytes.length) console.log('REQVAR', Object.keys(this.codes).find((k) => this.codes[k] === code), varBytes.length, JSON.stringify(Buffer.from(varBytes.subarray(0, 64)).toString('utf16le')));
