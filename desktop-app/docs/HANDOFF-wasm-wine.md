@@ -775,7 +775,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 1. 等 leader 決定 yowasp 取得是否可接受；可接受後跑：`cd renderer/src/winewasm/wine-native && node m0_run.js`（plain）、`--native`、`M1_INIT=1 node m0_run.js --native`，再與 §2.22 比對。
 2. winemine：仍缺 comctl32／shell32 與其 import 鏈（資產擴充要 leader 同意）。
 3. WM_CHAR：需要 kbd 佈局資產（kbdus.dll 等）或在程式內用 WM_CHAR 以外的管道驗證；先確認 `TranslateMessage` 在資產中的表現。
-4. 小畫家、接龍、計算機（ReactOS 原始碼已在 `ai-temp\reactos-apps-dl`）：先做 stub＋捷徑的 manifest 與授權清單，再上傳目錄（由 leader 推送）。
+4. 小畫家、接龍、計算機（ReactOS 原始碼已在 `ai-temp\reactos-apps-dl`）：
+   - **calc 已能在 WSL 編出**（`/home/user/reac/calc/calc.exe`，135,680 bytes，i686-w64-mingw32-gcc；用 IEEE 版 fun_ieee／rpn_ieee／utl_ieee，不用 MPFR；resource.rc 拿掉 `reactos/manifest_exe.rc` 一行，只在 WSL 副本，ai-temp 未改）。
+   - 阻塞：calc.exe 匯入 COMCTL32、SHELL32、ADVAPI32，目前 runtime 資產只有 18 個 dll，缺 comctl32／shell32（與 winemine 相同）。要擴充資產（comctl32.dll 5.1 MB、shell32.dll 13.6 MB，來源 `/home/user/wine-install/lib/wine/i386-windows/`）與其 import 鏈，需要 leader 同意。
+   - 未做：sol、mspaint 尚未編譯；sdk 標頭未下載（需同意才能下載）。
+   - stub＋捷徑的 manifest 與授權清單要等 exe 能跑之後再做。
 5. notepad 與桌面版本機字型 IPC（§7 第 3 項）。
 
 ## 4. 測試路線（使用者指定順序）與每階段缺口
