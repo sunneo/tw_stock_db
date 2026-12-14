@@ -458,6 +458,40 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 未完成：make 結束後，用此原生 wine（`WINEPREFIX` 指向**新的**前綴，不用 `.m0prefix`）跑 `probe_font_enum.exe` 與字型檔同一批，比對 `families`、`textmetrics` 數值（與 wasm `WINE_FONTS=1` 的 49／ok 1／h17 avg9 ext1）。
 - 注意：此原生建置是否真的使用同一批字型檔（Liberation、DejaVu、Noto CJK 子集）尚未確認；對照前必須先確認字型來源相同。
 
+### 2.18 2026-12-15 worker：原生字型對照（未完成，卡在 winebuild 連結 32 位元 PE stub）
+
+**Error 127 已查明（非 sudo、非下載）**
+- `fonts/coue1255.fon` 失敗的是建置期主機工具 `tools/sfnt2fon`（32 位元），它找不到 `libfreetype.so.6`。libfreetype 已在 `/home/user/ft32-prefix/lib`（§2.17）。
+- 以 `LD_LIBRARY_PATH=/home/user/ft32-prefix/lib make -k -j8`（`/home/user/wine-ft-make2.log`）重跑：字型建置通過；但 make 仍結束於大量 `*.dll.so` 目標的 `Error 2`（781 處）。
+
+**字型檔一致性（已確認）**
+- `ai-temp\wine-fonts-src` 的 18 個字型（14 Liberation、2 DejaVu、1 Noto CJK TC）在 Windows 與 WSL 端 SHA-256 全部相同。例：`LiberationSans-Regular.ttf` 8d91388f…a4076d、`NotoSansCJKtc-Regular.otf` 9f72d181…caeeb、`DejaVuSans.ttf` 690243ad…80648。
+- wasm 端（`WINE_FONTS=1`）讀取的就是這批檔（覆蓋層 `/usr/share/fonts`＋`ReadFontDir`）。
+
+**wasm 基準（新探針 `tools/probe_font_metrics.c`；輸出 `…\scratchpad\wasm_fonts.stdout.txt`）**
+- families 49（EnumFontFamiliesExA 項目數）。
+- Liberation Sans：height 17、ascent 14、descent 3、intlead 2、extlead 1、avg 9、max 30、extent「Hello Wine 0123」119×17。
+- Liberation Serif：h 17、avg 9、max 29、extent 109×17。Liberation Mono：h 18、asc 13、desc 5、avg 10、max 20、extent 150×18。DejaVu Sans：h 19、asc 15、desc 4、intlead 3、avg 8、max 45、extent 130×19。
+
+**原生側（未能執行，原生度量「未量」）**
+- 新 obj 樹（`/home/user/wine-ft-build/obj`，`--enable-win32 --without-x`，無 `CC=gcc -m32`）：`dlls/*/*.dll.so` 連結失敗。`winebuild` 執行 `/usr/bin/ld -r`，spec 的第二個 `.o` 是 elf64，前一個是 elf32：`relocatable linking with relocations from format elf32-i386 … to format elf64-x86-64 is not supported`。
+- 嘗試並失敗：
+  1. `make -k install prefix=/home/user/wine-ft-install`：只裝到 `.a`，`ntdll.so`／`win32u.so` 未裝。
+  2. 個別 `install-lib`（ntdll、win32u、gdi32、user32、kernel32）：`ntdll.dll.so` 等 Error 2。
+  3. 新樹 `/home/user/wine-ft-build/obj2`，以舊 build32 相同的 `CC='gcc -m32' CXX='g++ -m32'`＋freetype（pkg-config 找到 ft32-prefix）重新 configure：`dlls/ntdll/ntdll.dll.so` 仍失敗（同一 ld 錯誤）。
+  4. `LD='ld -m elf_i386'`：無效，winebuild 直接呼叫 `/usr/bin/ld`。
+- 因此 `loader/wine wineboot` 在 build 樹直接跑失敗（c0000135，找不到 wineboot.exe）；用 `wine-ft-install/bin/wine wineboot -i` 建新前綴 `/home/user/wine-ft-prefix` 會回 0，但缺 `i386-unix` 的 `ntdll.so`，probe 不能執行。
+- 原生探針 `tools/probe_font_metrics.c` 的設計：`--add` 時以 `AddFontResourceExA(FR_PRIVATE)` 加入同一批 18 檔（`Z:/mnt/c/…/ai-temp/wine-fonts-src/`），不掃目錄（原生建置無 fontconfig，`freetype_load_fonts` 不掃任何目錄）；族名只用實際族名，不用 `Arial`（避免兩邊 FontSubstitutes 不同造成假分歧）。尚未執行。
+- 未安裝、未改任何原生 Wine 原始碼；`wine-install`、`build32`、`.m0prefix` 未動。
+
+**下一步（具體）**
+1. 查 winebuild 第二次編譯的 spec 物件為何是 elf64：`winebuild --help`、`obj2` 的 `make -n dlls/ntdll/ntdll.dll.so` 看完整命令，確認 `-m32` 有無傳到 `as`／`ld -r`。若需要 multilib binutils，需要 sudo，**停下回報檔名與指令**（不自行安裝）。
+2. 原生 ntdll.so／win32u.so 可用後，`make install-lib` 的 `.dll.so` 不再是必要：只裝 probe 需要的 PE dll 與 unix so，再跑 `Z:/home/user/fe/probe_font_metrics.exe --add`（WSL `/home/user/fe/`）。
+3. 原生與 wasm 的 families、各字型 TEXTMETRICA 欄位逐一比對；不一致就用除錯器定位。
+4. 注意：wasm 這次執行時 `yowasp-llvm` 重新下載了工具鏈（進度列出現於 `wasm_fonts.log`）。這不是本批人為下載，但 `ai-temp` 之外的快取被重建，要記下。
+
+**回歸**：本批沒有改執行期程式（`m0_run`、`unix_probe`、`freetype` 等皆未動），只新增 `tools/probe_font_metrics.c` 與本節；未重跑回歸。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |
