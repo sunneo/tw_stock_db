@@ -1078,3 +1078,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   2. 在 win32u `get_shared_queue` 印出 queue_shm 的位址與讀到的 wake_bits，比對 server 端同一位址的值。
   3. 若 (1) 的 get_message 有回 paint 但客戶端沒收到，問題在 reply 的解析；若沒有回，問題在 server 的 find_window_to_repaint 條件。
 - 這一輪沒有 commit 任何程式修正（沒有找到根因，不能修）。
+
+## §2.42 session 共用區段的映射路徑（查到一半，未修）
+
+- Wine 10 的 `win32u/winstation.c` 以 `NtOpenSection(\KernelObjects\__wine_session…)`＋`NtMapViewOfSection(PAGE_READONLY)` 映射 session 區段；queue_shm 是其中的一段（`find_shared_session_block`）。原生 `ntdll/unix/virtual.c` 的 `map_file_into_view` 對共享檔案視圖呼叫 `mmap(MAP_FIXED|MAP_SHARED, fd, …)`（virtual.c 約 2117 行），失敗（EINVAL／ENODEV／EPERM）才退回 `read()` 複製。
+- **在我們這裡（已查的事實）**：
+  - `unix_min.wasm` 的匯入含 `env.mmap64`、`env.pread64`、`env.munmap`（`%TEMP%\unix_min_imports.txt`）。實作在 `wsrv_host.js` 的 L.mmap64（約 984 行）：它是**複製**（`fs.readSync` 進新配置的緩衝區），只有 `flags & 1`（MAP_SHARED）時才 `sharedRegister`。
+  - 自寫 wndproc 的測試（`custom.exe`）整段執行中，`MMAPDBG2=1` 下 **mmap64 的呼叫數為 0**；`SHARED_MAPS` 也是 0。也就是說 session 視圖沒有經過 mmap64 的 MAP_SHARED 路徑。
+  - 所以目前的可能：(a) session 視圖走了別的路徑（例如 unix 側 `map_file_into_view` 的 `removable`／`read()` 分支，或 arena 的匿名映射）；(b) `w.fds.get(fd)` 不是 host 類型而直接 EBADF。兩者都會得到**複本**，寫入不會被客戶端看到。
+- **下一步（具體）**：
+  1. 在 `unix_min` 的 `map_file_into_view`（或 wsrv 的 L.mmap64 入口）印出 fd、flags、size，以及 `w.fds.get(fd).t`。方式：`unix_probe.js` 加一個 DBGMAP 補丁（與 DBGRED 同樣寫法，`fprintf((FILE*)2,…)`），`FFS=1 SRC_SUB=win32u node unix_probe.js` 或 `node unix_probe.js` 後 `node unix_link.js`（需要確認 unix 側要重建的範圍）。
+  2. 若確認是複本：把 session 區段改成 host 檔案的 MAP_SHARED 映射（`sharedRegister` 的 shadow 同步），並以「伺服端寫 wake_bits → 客戶端映射位址讀同一欄位」驗證（leader 指定的便宜驗證）。
+- 這一輪沒有 commit 程式修正。
