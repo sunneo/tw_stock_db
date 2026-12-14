@@ -921,7 +921,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 ## §2.29 calc 空白用戶區（根因未定）與無 SAB 忙等 CPU
 
-- **無 SAB 忙等 CPU（已量）**：`web/node_vm_test.js` 新增 `NOSAB=1`（vm 沙箱不給 SharedArrayBuffer；注意：連 Atomics 一起拿掉會讓執行器崩潰，所以只拿 SAB）。mt.exe 無輸入、等待中，PowerShell 量行程 CPU：有 SAB 時 10 秒增加 0.09 秒（約 1%，Atomics.wait 睡眠）；**無 SAB 時 10 秒增加 9.77 秒（約 98%，整核滿載）**。桌面版屬於無 SAB 路徑，所以桌面閒置的 GUI 程式會吃滿一顆核。待修：在無 SAB 時把忙等換成別的等待方式（目前沒有同步睡眠可用，需要 Asyncify 或改由事件迴圈驅動，見 §2.26、§2.27）。
+- **無 SAB 忙等 CPU（已量）**：`web/node_vm_test.js` 新增 `NOSAB=1`（vm 沙箱不給 SharedArrayBuffer；注意：連 Atomics 一起拿掉會讓執行器崩潰，所以只拿 SAB）。mt.exe 無輸入、等待中，PowerShell 量行程 CPU：有 SAB 時 10 秒增加 0.09 秒（約 1%，Atomics.wait 睡眠）；**無 SAB 時 10 秒增加 9.77 秒（約 98%，整核滿載）**。【更正，見 §2.30】桌面版有 SharedArrayBuffer 建構子（main.js 的 enable-features 旗標；只是 crossOriginIsolated 為 false），所以桌面走的是有建構子的路徑（Atomics.wait 短睡，約 1%）。98% 只出現在沒有建構子的環境（NOSAB）。
 - **calc 現況（已驗證的事實）**：`calc.exe` 的頂層視窗（0x10040，260×243）、標題、選單、標題列按鈕都會畫出來；用戶區是白的。trace（WINEDEBUG=+win,+msg）顯示：
   - 建立了約 30 個子視窗（按鈕、顯示區、靜態文字）；子視窗的 `get_default_window_surface` 用的是父視窗表面（正常）。
   - 子視窗**沒有任何 NtUserGetDCEx**（只有 0x10020 與 0x10040 有），GUIFLUSH 也只有頂層的 (0,0)-(264,243) 一個矩形。也就是說子視窗從來沒有收到 WM_PAINT（或沒有畫）。
@@ -930,3 +930,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **已排除（同樣寫法的測試程式都能畫出子視窗）**：`scratchpad/paint_t*.c`（建立時就 WS_VISIBLE 的子視窗、後來才 ShowWindow 的子視窗、BUTTON、STATIC）、`dlg_t.c`／`dlg_m.c`（CreateDialog＋資源模板、選單）、`dlg_mv.c`（WM_INITDIALOG 內 MoveWindow＋SetFocus）、`sub_t.c`（EnumChildWindows＋按鈕子類化＋CallWindowProc）、`od_t.c`（BS_OWNERDRAW＋WM_DRAWITEM＋LoadLibrary UXTHEME）、`od_noshow.c`（模板 WS_VISIBLE、不呼叫 ShowWindow）。以上全部子視窗都會畫出來（GUIFLUSH 有子視窗矩形，GetDCEx 有子視窗）。
 - **未排除**：calc 的 `SetMenu`（在別的函式裡、視窗顯示後才呼叫）、radio 按鈕的 `ShowWindow(SW_SHOW/SW_HIDE)`（winmain.c 約 841 行）、`DS_SHELLFONT`、WS_EX_CLIENTEDGE 靜態、Theme／HtmlHelp 的啟動順序。根因尚未查到；下一步：在 calc 的 WM_INITDIALOG 之後印出各子視窗的 GWL_STYLE、IsWindowVisible 與 GetWindowRect（需要一個能載入 calc 的測試外殼，或在 wasm 端的 user32 追蹤加上子視窗樣式輸出）。
 - **calc 的 wine-apps 包與捷徑**：根因修好之前不做（依 leader 指示）。目前 `FA_WINE_APPS` 已登記 calc，但 `wine-apps/calc/` 尚未上傳，所以 `calc` 捷徑還不能下載。
+
+## §2.30 無 SAB 與有建構子的 CPU 兩種模式；calc 空白的排除清單（第二輪）
+
+- **判斷條件**：`wsrv_host.js` 的 pipe_r 睡眠以 `new SharedArrayBuffer(4)` 是否成功決定（不是 `crossOriginIsolated`）。有建構子 → `Atomics.wait` 短睡；沒有建構子 → 忙等（保留現行路徑）。`web/worker_entry.js` 與 SH 墊片沒有用 `crossOriginIsolated` 判斷，所以不需要改。
+- **CPU 量測（mt.exe 無輸入、等待中，PowerShell 量行程 CPU，10 秒差）**：有建構子（桌面）：0.09 秒（約 1%）；無建構子（NOSAB=1）：9.77 秒（約 98%）。沒有改程式碼（兩種模式都已經是對的行為）。
+- **calc 空白，單一移除實驗（都還是只有頂層 (0,0)-(264,243) 一個 GUIFLUSH，子視窗仍空白）**：
+  - 原始 calc（-mwindows）→ 空白。
+  - 子系統改成主控台（L）→ 空白。
+  - 移除 EnumChildWindows（A）、radio ShowWindow（B）、SetFocus（C）、start_rpn_engine（D）、HtmlHelp／Theme 啟動（E）、load_config（F，視窗尺寸改變但仍空白）、IsDialogMessage 迴圈（G）、InitCommonControls（H）、EnableWindow／radio 更新（J）、選單與顯示更新（K）、WM_SETICON（M）、SetDlgItemText＋SetFocus（N）。
+  - 測試外殼 `scratchpad/probe/probe.c`：用 calc 自己的 resource.rc 模板（IDD_DIALOG_STANDARD、選單、子視窗）建立對話框，只印子視窗 style／ex／visible／rect，**子視窗會畫出來**（GUIFLUSH 有 30 個子視窗矩形）。所以模板本身沒問題，問題在 calc 的程式碼路徑，還沒找到。
+- **下一步**：`winmain.c` 的 `DlgMainProc` 有 `case WM_DRAWITEM: return SubclassButtonProc(hWnd, wp, lp);`（把父視窗收到的 WM_DRAWITEM 交給按鈕的子類化過程，但 `GWLP_USERDATA` 取到的可能是對話框自己的值），按鈕是 BS_OWNERDRAW。要測這個就需要把 WM_DRAWITEM 路由改掉再試；另一條是在 wasm 端的 user32 追蹤加上子視窗的 WM_PAINT 派送紀錄（需要重新編譯 wasm 的 win32u／user32）。
+- 各變體的 .exe 在 `scratchpad/probe/calc_*.exe`（WSL 來源在 `/home/user/reac/bis/`）。
