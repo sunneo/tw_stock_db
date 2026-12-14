@@ -1067,3 +1067,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **可疑點（還沒驗證）**：伺服端 redraw_window 會 `inc_window_paint_count`（DBGRED 下可見），但客戶端 peek_message 依賴的 queue 共享狀態（paint_count／wake_bits 的 QS_PAINT）可能沒有在 get_message 的回覆後同步到 win32u。與 §2.27 的 `sharedSync` 有關（sharedSync 只在 poll 與部分請求後呼叫）。
 - **下一步**：（a）在 wsrv 的 get_message 回覆處印出 paint_count／wake_bits 與 queue shm 的 QS_PAINT 位元（DBGRED 式建置，`fprintf((FILE*)2,…)`）；（b）在 win32u 的 peek_message 找 paint 的判斷（`find_paint`／queue shm 的 paint_count）並印出讀到的值。若 (a) 有 QS_PAINT 而 (b) 讀到 0，就是同步問題；若 (a) 沒有，問題在 server 的 queue wake 設定（inc_window_paint_count → set_queue_bits）。
 - 注意：Alt+F4 會在 WM_PAINT 之前結束程式，測試時要在失效之後留足時間（至少 1 秒）再送結束鍵，否則會誤判。
+
+## §2.41 第二次 WM_PAINT：查到的事實（未修）
+
+- win32u `peek_message`（message.c 約 2760 行）：`check_queue_bits` 讀共享的 queue_shm（wake_bits／changed_bits）；若 `queue_shm->wake_bits & signal_bits` 為零且 changed 條件也不符，會直接回 STATUS_PENDING，**不呼叫 get_message 請求**。另外有 `NtGetTickCount() - last_getmsg_time < 3000` 的閘門。
+- 自寫 wndproc 的測試（`custom.exe`，§2.40）：失效之後，trace 裡看得到多次 `REQ get_message`（unix_host 的除錯輸出），但 peek 沒有回 WM_PAINT；所以 server 的 get_message 回覆沒有 paint（或客戶端沒有收到回覆中的 paint）。兩種可能：(1) 客戶端的 queue_shm 沒有被 server 更新，且 skip 條件讓它不請求；(2) 請求有到達 server，但 server 的 get_message 找不到要重繪的視窗（find_window_to_repaint 的條件，例如 update_region、is_window_visible、thread 匹配）。
+- **關鍵觀察**：`SHAREDDBG=1` 下，整個 custom 測試期間 **沒有任何 SHAREDMAP 登錄**（`sharedDump` 輸出 0 行），`SHAREDSYNC` 也是 0 行。也就是說 `sharedRegister`（wsrv_host.js 979 行起，mmap MAP_SHARED 時登錄）在這個測試裡一次都沒有被呼叫。若 queue_shm 本來應該是透過 MAP_SHARED 映射（伺服端建立、客戶端映射），那 `sharedSync` 就不會把伺服端的 wake_bits 變化抄到客戶端，正好符合 (1)。需要確認 queue_shm 在 win32u 的映射方式（`get_shared_queue` 的實作）與 wsrv 的對應路徑。
+- 尚未做、下一步：
+  1. 在 wsrv 的 `get_message` 處理（server/queue.c 的 get_message）印出：請求是否到達、回覆的 paint 結果、`queue->wake_bits`／`paint_count`／`find_window_to_repaint` 的回傳值（DBGRED 式 `fprintf((FILE*)2,…)` 建置）。
+  2. 在 win32u `get_shared_queue` 印出 queue_shm 的位址與讀到的 wake_bits，比對 server 端同一位址的值。
+  3. 若 (1) 的 get_message 有回 paint 但客戶端沒收到，問題在 reply 的解析；若沒有回，問題在 server 的 find_window_to_repaint 條件。
+- 這一輪沒有 commit 任何程式修正（沒有找到根因，不能修）。
