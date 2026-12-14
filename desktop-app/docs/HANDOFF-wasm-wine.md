@@ -1013,3 +1013,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **記事本**（DBGRED 下）：`setpos win=10044` 之後，子視窗 1004e（EDIT）與 20052 都是 `vis=1 in=1` 被重繪；hdc 0x2010056（屬於 1004e）有 NtUserBeginPaint，box (0,0)-(721,493)。所以 EDIT 有收到 WM_PAINT，**記事本的空白文件區不是「子視窗沒被重繪」造成的**。
 - **還沒解**：記事本 EDIT 雖然 BeginPaint，截圖上文件區仍是灰色、沒有文字。下一步：確認 EDIT 在 WM_PAINT 裡畫了什麼（WM_ERASEBKGND 的回傳、GetDC 在 edit 內的文字輸出、GUIFLUSH 的 surface 與子視窗 surface 的對應）。calc 的子視窗是否可見，也還沒查（它的 template 控制項樣式需要確認）。
 - 同時更正：§2.34 的 valid rect 實驗（SWP_NOCOPYBITS 仍不畫）在上述更正之後不再構成反證，但仍無法解釋，不必再當作主線。
+
+## §2.37 記事本 EDIT 無文字、calc 子視窗可見性（DBGRED＋WINEDEBUG，未重建）
+
+- **calc 子視窗可見性（已查）**：DBGRED 下，calc 的 11 個子視窗（按鈕與顯示）全部 `vis=1`、`in=1`，都被 redraw_window 納入重繪。所以「子視窗不可見」不是 calc 空白的原因。calc 空白的現象是：沒有任何子視窗呼叫 NtUserBeginPaint，只有頂層的 "Edit／View／Help" 選單文字與標題，數字按鈕沒有 ExtTextOut。
+- **記事本 EDIT（已查）**：
+  - 打字（H、I）之後，記事本確實進入「已修改」狀態（Alt+F4 跳出存檔提示），表示 WM_CHAR 有送到 EDIT。
+  - 但整個執行過程中，EDIT 沒有對任何字元呼叫 ExtTextOut（只有選單列、標題、狀態列 "Ln 1, Col 1" 與存檔對話框的 "No"）。所以 EDIT 的文字繪製路徑沒有執行，或繪到不可見的 DC。
+  - 記事本的 EDIT 有 NtUserBeginPaint（hdc 0x2010056，box (0,0)-(721,493)），但 DC 的歸屬在 trace 裡不清楚（同一個 DC 也用來畫選單文字）。
+- **還沒查（需要的下一步）**：
+  1. 在 `+msg` 下 WM_PAINT 不會出現（它不是 post 的訊息，trace 只記 post）。要查分派，應在 get_message／dispatch 路徑（win32u 的 peek_message）記錄 WM_PAINT 的 hwnd，確認子視窗是否真的收到。
+  2. 確認 EDIT 的 WM_PAINT 內 BeginPaint 之後的 GetClipBox 與 hdc 的 clip 區域是否為空（BeginPaint 回報的 box 很大，但 DC 的 clip 可能被父視窗的 clip_children 裁掉）。
+  3. calc 按鈕的 WM_DRAWITEM 是否送到 owner（calc 的 DlgMainProc）。
+- **對照組（HARNESS.md 規則）**：原生 WSL 沒有顯示器，無法跑同一支 exe 的畫面對照；這一點要在 HARNESS 的註記中保留，等有 Xvfb 或其他顯示環境再補。
