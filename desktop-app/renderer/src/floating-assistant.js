@@ -158552,7 +158552,7 @@ ${sourceTool.handlerScript}
         try { const dir = session.cwd === '/' ? '' : session.cwd; for (const n of fsStore.readdirSync(session.cwd).slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數指到的檔案 */ }
         const url = URL.createObjectURL(new Blob([FA_WINE_CONSOLE_SRC], { type: 'text/javascript' }));
         const outDec = new TextDecoder('utf-8'), errDec = new TextDecoder('utf-8');
-        let worker = null, timer = null, unreg = null, lastPct = -1;
+        let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null;
         // GUI 程式：視窗表面的更新（髒矩形）畫進 @gui 畫布（每個 Windows 視窗一個 @gui 視窗；離屏畫布累積內容，每次更新送一張 ImageBitmap 去顯示）
         const guiWins = new Map();
         const guiFrame = async (m) => {
@@ -158568,8 +158568,44 @@ ${sourceTool.handlerScript}
             const bmp = await createImageBitmap(g.canvas);
             try { this._terminalGuiHost(session).present(g.id, g.node, bmp); } catch (_) { try { bmp.close(); } catch (_2) { /* */ } }
         };
+        // GUI 輸入：@gui 畫布上的滑鼠／滾輪／鍵盤事件，由 GUI 主機排進每個視窗的佇列（host.poll）；這裡轉成 Wine 輸入事件，
+        // 用 input 訊息送進執行中的模擬器（worker 端 pushLiveInput，見 tools/build_web_runtime.js）。座標是畫布像素＝Wine 視窗的用戶端座標。
+        const WINE_VK = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Home: 36, End: 35, PageUp: 33, PageDown: 34, Shift: 16, Control: 17, Alt: 18, CapsLock: 20 };
+        const wineVkOf = (k) => {
+            if (WINE_VK[k] !== undefined) return WINE_VK[k];
+            if (/^[a-z]$/i.test(k)) return k.toUpperCase().charCodeAt(0);
+            if (/^[0-9]$/.test(k)) return k.charCodeAt(0);
+            if (/^F([1-9]|1[0-2])$/.test(k)) return 111 + Number(k.slice(1));
+            return 0;   // 沒有對應的虛擬鍵：忽略
+        };
+        const sendWineInput = (ev) => { if (worker) { try { worker.postMessage({ type: 'input', ev: ev }); } catch (_) { /* 執行器已結束 */ } } };
+        const drainWineInput = () => {
+            const host = this._terminalGuiHost(session);
+            for (const g of guiWins.values()) {
+                for (let line = host.poll(g.id); line; line = host.poll(g.id)) {
+                    let msg = null; try { msg = JSON.parse(line); } catch (_) { continue; }
+                    const v = msg.value || {};
+                    if (msg.event === 'mouse') {
+                        // 先移到位置（伺服端的按鍵以目前游標為準），再送按鍵
+                        if (v.kind === 'move') sendWineInput({ t: 'move', x: Math.round(v.x), y: Math.round(v.y) });
+                        else if (v.kind === 'down' || v.kind === 'up') {
+                            sendWineInput({ t: 'move', x: Math.round(v.x), y: Math.round(v.y) });
+                            const b = v.button === 2 ? 'r' : (v.button === 0 ? 'l' : '');
+                            if (b) sendWineInput({ t: b + (v.kind === 'down' ? 'down' : 'up') });
+                        }
+                    } else if (msg.event === 'wheel') {
+                        sendWineInput({ t: 'move', x: Math.round(v.x), y: Math.round(v.y) });
+                        sendWineInput({ t: 'wheel', delta: v.dy < 0 ? 120 : -120 });   // 瀏覽器 deltaY 往下為正；Windows 往上為正
+                    } else if (msg.event === 'key') {
+                        const vk = wineVkOf(String(v.key || ''));
+                        if (vk) sendWineInput({ t: 'key', vk: vk, up: !v.down });
+                    }
+                }
+            }
+        };
         let guiChain = Promise.resolve(), sawOut = false;
         try {
+            guiInputTimer = setInterval(drainWineInput, 8);
             const runOnce = () => new Promise((resolve) => {
                 worker = new Worker(url);
                 unreg = this._terminalRegisterAbort(session, () => resolve({ exitCode: 130, error: null }));
@@ -158585,7 +158621,7 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
-                worker.postMessage({ type: 'run', base, exe: bytes, exeName, args: p.args, files, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined });
+                worker.postMessage({ type: 'run', base, exe: bytes, exeName, args: p.args, files, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live: isGui });
             });
             let r = await runOnce();
             // 失敗又沒有任何輸出，而且是 Windows 的「找不到 dll／模組」（0xc0000135）：多半是本機快取的資產過期，清掉快取重新下載後再試一次
@@ -158598,7 +158634,7 @@ ${sourceTool.handlerScript}
             if (wrote) { try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } }
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
             else done(r.exitCode);
-        } finally { try { await guiChain; } catch (_) { /* 已回報 */ } if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); URL.revokeObjectURL(url); }
+        } finally { try { await guiChain; } catch (_) { /* 已回報 */ } if (guiInputTimer) clearInterval(guiInputTimer); if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); URL.revokeObjectURL(url); }
     }
     _isElf(b) { return b.length > 52 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46; }
     // 引數字串拆成 argv 與重導向（< > >>）。引號裡的 < > 是一般字元。管線等其他運算子回傳 error。

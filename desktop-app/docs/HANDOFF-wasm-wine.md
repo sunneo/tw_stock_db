@@ -901,3 +901,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
    - 改到會被 live-update 發布的檔案，發布走 publish-live-update-patch。
 
 **已知缺口（未修）**：`wsrv_hello` 既有失敗（§3）；標題列仍用開源字型；粗體 Microsoft 字型未載入。
+
+## §2.27 canvas 滑鼠／鍵盤接到 Wine（桌面與網頁同一條路）
+
+- `renderer/src/floating-assistant.js`：GUI 執行時 `runOnce` 送 `live: true`；每 8ms 從 GUI 主機的視窗佇列（`host.poll(winId)`）取 mouse／wheel／key 事件，轉成 `{t:'move'|'ldown'|'lup'|'rdown'|'rup'|'wheel'|'key'}` 用 `{type:'input', ev}` 訊息送進 Worker。滑鼠按下／放開前先送 move（伺服端以游標位置為準）。鍵盤對應表：字母／數字／F1–F12／常用控制鍵；其餘忽略。
+- 執行結束（finally）清掉計時器。Worker 內嵌字串 `FA_WINE_CONSOLE_SRC` 以 `build_web_runtime.js` 重新產生（只改 WINECON 區段）。
+- 驗收（vm 沙箱，`web/node_vm_test.js` + LIVE 事件）：winemine 無點擊時盤面 region 只有初始畫面（GUIFLUSH rects=[[0,0,160,233]]）；`move 84,111` + `ldown/lup` 後盤面區域重繪（rects 含 [8,53,144,172]），region hash 由 7facd2d0 變為 4dbda421；Alt+F4 結束碼 0。
+- **未達成的部分（leader 要求的「模擬器在系統呼叫邊界掛起、worker 回事件迴圈」）**：同步 wasm 呼叫 host import 時無法在中途交回事件迴圈；要做到真正掛起需要 Asyncify（wasm-opt，需下載，要先批准），或 SAB＋Atomics.wait（leader 已否決）。目前行為：GetMessage 的阻塞在 pipe_r 的計時等待裡忙等（每段 ≤1 秒），切片邊界會 drain 即時輸入，所以輸入延遲約為客體計時器的長度，已驗證 800–2500ms 的延遲輸入都送達。客體若完全沒有計時器（infinite wait）仍會在 pipe_r 結束時丟錯，這點未改。
+- 桌面版實機尚未驗證（需發版後在桌面 App 點擊 winemine）。
