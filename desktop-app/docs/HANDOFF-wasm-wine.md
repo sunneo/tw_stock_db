@@ -775,3 +775,27 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 實作位置：node_vm_test 或 m0_run 加事件注入（目前兩者都還沒有注入機制，未實測）。
 
 **狀態（本段結束時）**：未開始下載；未開始踩地雷建置；未實作事件注入。這些都是下一位 worker 的第一步。
+
+## 7. 下一步（交接順序，leader 指定）
+
+**已下載（未編譯、未上傳）**
+- Wine 10.0 tarball：`ai-temp\wine-10.0-dl\wine-10.0.tar.xz`，32,011,244 bytes，SHA-256 `c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601`（未做 GPG 驗證）。`programs/winemine` 已解到 `ai-temp\wine-10.0-dl\winemine-extract\wine-10.0\programs\winemine\`，另有 `COPYING.LIB`。
+- ReactOS master `0336b34609529c0a55f6494b04375d143eec10b7`：`ai-temp\reactos-apps-dl\`，215 檔（mspaint、games/solitaire、calc、根目錄 COPYING）。授權標頭多為 LGPL-2，部分 GPL，solitaire 有些檔沒有標頭，公開前要逐檔核對；sdk 標頭未下載。
+- 全部檔案 SHA-256 清單：`side-session-notes\local_337eeb55-…\download_manifest_winemine_reactos.tsv`（231 筆）。
+
+**順序**
+1. **滑鼠／鍵盤輸入與訊息迴圈、畫面更新**（驗收用 winemine，不需再下載）→ notepad → ReactOS 小畫家、接龍、計算機。
+   - 注入機制：node_vm_test 或 m0_run 增加事件注入（滑鼠移動、左右鍵按下放開、滾輪；鍵盤按下放開與 WM_CHAR）。
+   - 驗收：注入一次左鍵開格與右鍵標旗，截圖與原生比對；原生可比的部分做訊息序列差分。
+   - 目前未實作；winemine 尚未在 WSL 建置。
+2. **stub＋捷徑按需下載**：三個程式（winemine 選配）做成 stub。使用者點捷徑或打指令名時，才下載對應 exe，驗 SHA-256、快取，再用 wine 執行，不內嵌主程式。
+   - 資產目標：`sunneo/wspi-wasm-assets` 的 `wine-apps/<程式名>/`，含 exe、manifest.json（大小與 SHA-256）、授權全文、對應原始碼或上游 commit 連結加建置補丁。
+   - 參考 clone：`ai-temp\wspi-assets-wine`（main）。只準備上傳目錄與清單；提交推送由 leader 做，worker 不上傳。
+   - 含字型的執行資產已在 `wine-v2/`；`floating-assistant.js` 的預設網址由 leader 改，worker 不要同時改該檔。
+3. **桌面版本機字型 IPC 接線**與**網頁版 queryLocalFonts**。
+   - 呼叫端位於 `renderer/src/floating-assistant.js` 約 158503、158538 行（含 wineAssetsBase）。該檔含二進位樣字元，grep 要加 `-a`。
+   - 主行程讀 `%WINDIR%\Fonts` 三個檔（`host_fonts_node.js` 已有 `readHostFonts`），經 preload 傳給 Worker 的 `hostFonts`。
+   - 網頁版：queryLocalFonts 需使用者授權 local-fonts 權限，未調查。
+   - 改到會被 live-update 發布的檔案，發布走 publish-live-update-patch。
+
+**已知缺口（未修）**：`wsrv_hello` 既有失敗（§3）；標題列仍用開源字型；粗體 Microsoft 字型未載入。
