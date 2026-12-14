@@ -65,6 +65,8 @@ const entry = load(${JSON.stringify(key(ENTRY))});
 self.WineConsole = entry;
 self.onmessage = async (e) => {
   const m = e.data;
+  // 即時輸入（§2.25）：主執行緒在執行中送 {type:'input', ev}；模擬器在切片之間讓出事件迴圈才收得到（見 m0_run.js 的 live 分支）
+  if (m && m.type === 'input') { entry.pushLiveInput(m.ev); return; }
   if (!m || m.type !== 'run') return;
   Object.assign(process.env, m.env || {});
   process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });

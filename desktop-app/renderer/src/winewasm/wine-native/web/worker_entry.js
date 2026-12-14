@@ -43,6 +43,11 @@ class MemProvider {
   }
 }
 
+// 即時輸入佇列（主執行緒 postMessage 的 {type:'input'}，由 build_web_runtime.js 的 onmessage 轉進來）；
+// 模擬器每個切片之後 drain 進伺服端事件佇列。沒有 SharedArrayBuffer 時，這是唯一不阻塞的輸入路（PeekMessage 輪詢的程式可用）。
+const liveQueue = [];
+function pushLiveInput(ev) { liveQueue.push(ev); }
+
 async function runConsole(msg, post) {
   let A = msg.assets;
   if (!A) {
@@ -88,6 +93,7 @@ async function runConsole(msg, post) {
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: msg.cwd || undefined, args: msg.args || [], trace: null,
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
+    live: msg.live ? { drain: () => liveQueue.splice(0) } : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768],
@@ -111,4 +117,4 @@ async function runConsole(msg, post) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider };
+module.exports = { runConsole, MemProvider, pushLiveInput };

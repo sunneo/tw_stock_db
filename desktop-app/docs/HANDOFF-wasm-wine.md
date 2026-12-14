@@ -803,6 +803,23 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 4. calc／sol／mspaint：calc.exe（`/home/user/reac/calc/calc.exe`，scratchpad 副本）現在能載入（comctl32／shell32 已在資產），但**跑完結束碼 0，沒有畫出視窗**。`WINEDEBUG=+win,+msg,+module` 的軌跡在 user32 配置 winproc 之後就停止（沒有 WM 訊息、沒有 CreateWindow 的 trace），下一步：在 calc 的 WinMain 找早退點（RegisterClass／CreateWindow 回傳值、LoadString、InitCommonControlsEx），用 `DBG_TRACE` 或 `+seh` 定位。
 5. notepad、桌面版本機字型 IPC（§7 第 3 項）。
 
+### 2.26 2026-12-15 worker：即時輸入（主執行緒 postMessage 進執行中的模擬器）
+
+**做法（不需要 SharedArrayBuffer）**
+- `build_web_runtime.js` 的 onmessage：`{type:'input', ev}` → `entry.pushLiveInput(ev)`（worker_entry.js 的 liveQueue）。
+- run 訊息帶 `live:true` 才啟用（`msg.live`）；m0_run.js 的 INPUT 分支改為可 `await`：每個切片之後讓出事件迴圈（`setTimeout 0`），drain liveQueue 進伺服端事件佇列，再 `srv.poll()`。
+- 事件格式與 §2.24 相同（`move`／`ldown`／`lup`／`rdown`／`rup`／`wheel`／`key`）。
+- node_vm_test：`LIVE='[{"at":ms,"ev":{...}}]'` 在執行中依時間送入（harness 先排程再 await run）。
+
+**實測**：mtkd.exe（PeekMessage）＋LIVE 8 個事件：`READY／LBUTTONDOWN 50 50／RBUTTONDOWN 150 100／KEYDOWN 27／QUIT 7`，exit 7。非 live 路徑不變：hello（輸出與 7）、g0（7）、m0_run --native compare ok。
+
+**重要限制（給 leader 決策）**
+- 桌面版（Electron file://）`crossOriginIsolated` 為 false（main.js 註解），**沒有 SharedArrayBuffer**。PeekMessage 輪詢的程式可用上面的路；**GetMessage 的阻塞等待**（pipe_r 閒置、沒有計時器）在沒有 SAB 時無法等待即時輸入，目前會丟「伺服端未回覆」。winemine 用 GetMessage，所以**桌面版的 winemine 即時遊玩目前做不到**。
+- 網頁版（coi-serviceworker，有 SAB）：可加 SAB 環形緩衝，pipe_r 閒置時 `Atomics.wait` 等待主執行緒的 notify。尚未實作。
+- 要讓桌面版也能 GetMessage：需要 cross-origin isolation（main.js 的架構決定：改用自訂 protocol 或本機 HTTP 載入），或把模擬器改成可續跑的形式。
+
+**主執行緒端（未做）**：`renderer/src/floating-assistant.js` 的 `guiFrame`（約 158558）只有顯示，沒有 canvas 事件；要在 `_terminalGuiHost` 的 canvas 加 mouse／key 監聽，轉成 `{type:'input'}` 送進 worker，座標要換算成客戶區座標（視窗在 (0,0) 時等於畫布座標）。這個檔案屬於 live-update，要走 publish-live-update-patch。
+
 ## 4. 測試路線（使用者指定順序）與每階段缺口
 
 順序：① Notepad++（純 GDI，驗證畫面與輸入）→ ② Quake 共享版軟體渲染，再 GLQuake（GL→WebGL）→ ③ Diablo 共享版（DirectDraw 與效能）→ ④ 其他 D3D 遊戲。

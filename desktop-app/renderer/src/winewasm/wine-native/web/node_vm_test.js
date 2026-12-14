@@ -24,7 +24,9 @@ const { loadWineAssets } = require('./assets_loader.js');
   // 刻意不給 require／process／Buffer／module／fs：任何殘留的 Node 相依都會在這裡 ReferenceError
   const ctx = vm.createContext({ self: self_, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap });
   vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
-  await self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: [], files: process.env.VMFILES ? Object.fromEntries(Object.entries(JSON.parse(process.env.VMFILES)).map(([k, v]) => [k, new Uint8Array(Buffer.from(v))])) : undefined, cwd: process.env.VMCWD, env: process.env.WENV ? JSON.parse(process.env.WENV) : {}, input: process.env.INPUT ? JSON.parse(process.env.INPUT) : undefined, inputDebug: !!process.env.INPUTDBG,
+  // LIVE='[{"at":ms,"ev":{...}}]'：執行中（非同步）送入輸入事件，模擬主執行緒 postMessage({type:'input'})
+  if (process.env.LIVE) for (const { at, ev } of JSON.parse(process.env.LIVE)) setTimeout(() => self_.onmessage({ data: { type: 'input', ev } }), at);
+  await self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: [], files: process.env.VMFILES ? Object.fromEntries(Object.entries(JSON.parse(process.env.VMFILES)).map(([k, v]) => [k, new Uint8Array(Buffer.from(v))])) : undefined, cwd: process.env.VMCWD, env: process.env.WENV ? JSON.parse(process.env.WENV) : {}, input: process.env.INPUT ? JSON.parse(process.env.INPUT) : undefined, inputDebug: !!process.env.INPUTDBG, live: !!process.env.LIVE,
     // HOSTFONTS=1：讀 %WINDIR%\Fonts 的本機字型；HOSTFONTS=<目錄>：讀指定目錄（測試用）。未設定＝不給本機字型
     hostFonts: process.env.HOSTFONTS ? require('./host_fonts_node.js').readHostFonts(process.env.HOSTFONTS === '1' ? undefined : process.env.HOSTFONTS).files : undefined } });
   await ended;

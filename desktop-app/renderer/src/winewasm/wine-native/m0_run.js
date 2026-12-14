@@ -335,7 +335,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // 輸入注入（§2.23）：opts.input 或環境變數 INPUT（JSON 事件陣列）→ 伺服端的事件佇列
-    if (opts.input || process.env.INPUT) { unix.srv.setInput(opts.input || JSON.parse(process.env.INPUT)); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); }
+    if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); }
     // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
     // 組 callback_stack_layout（[eip][id][args][len][..][esp][args_data]），以 KiUserCallbackDispatcher 巢狀執行到 NtCallbackReturn 為止，
     // 之後還原暫存器、回報 ret_ptr／ret_len／status。
@@ -522,7 +522,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     else if (process.env.SPINDBG) {   // 卡住時看客體 eip：每 SPINDBG 個指令的片段印一次（最多 12 次）
       let ev = entry, n = 0;
       for (;;) { const r = cpu.runSlice(ev, +process.env.SPINDBG); if (r.reason === 'halt') break; ev = r.eip; if (n++ < 12) console.log('SPIN eip=0x' + (r.eip >>> 0).toString(16), r.reason, 'caller=0x' + (lastCaller >>> 0).toString(16)); }
-    } else if (opts.input || process.env.INPUT) {
+    } else if (opts.input || process.env.INPUT || opts.live) {
       // 輸入注入（§2.23）：客體可能在沒有系統呼叫的程式碼裡空轉（例如 PeekMessage 輪詢），cpu.run 不會回到宿主。
       // 因此切片執行（每切片 INPUT_SLICE 個指令，固定大小，結果可重現）；每個切片之後送出腳本的下一個事件。
       const slice = +(opts.inputSlice || process.env.INPUT_SLICE || 20000);
@@ -531,6 +531,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         const r = cpu.runSlice(ev, slice); if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
         if (r.reason === 'halt') break;
         ev = r.eip;
+        // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
+        if (opts.live) { await new Promise((res) => setTimeout(res, 0)); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息
         // 注入不在這裡做：事件在客體送 get_message（unix_host.js）或 pipe 上閒置等待（wsrv_host.js pipe_r）時才送，確保視窗已存在
       }
