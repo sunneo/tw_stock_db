@@ -504,6 +504,31 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 **本次狀態**：尚未開始任何一步（context 達 50% 即交接）。前一輪的 obj／obj2／wine-ft-install 留在 WSL 家目錄，未清理。
 
+### 2.20 2026-12-15 worker：原生字型對照完成（§2.19 做法成功，原生與 wasm 逐行相同）
+
+**結果**：原生 Wine（既有 build32 只補 FreeType 的 win32u.so，新前綴）與 wasm `WINE_FONTS=1` 跑同一支 `probe_font_metrics.exe`，去掉 `added` 行後 **71 行逐行相同**（families 49、各 face 的 TEXTMETRICA 與 extent 全同）。golden：`renderer/src/winewasm/wine-native/tools/golden/native_fonts_ft.stdout.txt`（原生）、`wasm_fonts.stdout.txt`（wasm）。
+
+**做法（全在 WSL 家目錄；原 `build32`、`wine-install`、`.m0prefix` 未動，已確認原 win32u.so 仍為 7141740 bytes）**
+1. `cp -a /home/user/wine-build/build32 /home/user/wine-ft-build/b32ft`。
+2. `b32ft/include/config.h`：`HAVE_FREETYPE 1`、`HAVE_FT2BUILD_H 1`、`SONAME_LIBFREETYPE "libfreetype.so.6"`，**另加 `HAVE_FT_TRUETYPEENGINETYPE 1`**（FreeType 2.13.3 已自帶 `FT_TrueTypeEngineType`，缺此宏時 `freetype.c:138` 會重定義失敗）。
+3. **不要在 b32ft 跑 make**：config.h 被改後 make 會觸發 `config.status` 重新產生 config.h，蓋掉手改。改用 `make -n -W include/config.h -W dlls/win32u/freetype.o dlls/win32u/win32u.so` 取得指令，手動執行：
+   - `gcc -m32 -c -o dlls/win32u/freetype.o …/dlls/win32u/freetype.c …` 加 `-I/home/user/ft32-prefix/include/freetype2 -I/home/user/ft32-prefix/include`（其餘 CFLAGS 同 make），0 error、0 warning。
+   - 連結指令（make -n 輸出的 `gcc -m32 -o dlls/win32u/win32u.so -shared …`）以 bash 執行，rc 0；新 win32u.so 7317304 bytes，含字串 `libfreetype.so.6`。
+4. `cp -a /home/user/wine-install /home/user/wine-ft-install2`；`rm` 後換入新 `lib/wine/i386-unix/win32u.so`（先 rm，避免與原檔共用 inode）。
+5. 新前綴 `/home/user/wine-ft-prefix2`：`WINEPREFIX=… LD_LIBRARY_PATH=/home/user/ft32-prefix/lib ./bin/wine wineboot -i`，rc 0；`wineserver -w` 後產生 system.reg 1750829、user.reg 22784（跑過 cmd 後；基準 22710 是 .m0prefix 的值，屬不同前綴）、userdef.reg 4026。
+6. `wine /home/user/fe/probe_font_metrics.exe --add`：`added 15`、`enum ret 1 families 49`，rc 0。
+
+**修正 §2.19／§2.18 的錯誤計數**：`ai-temp\wine-fonts-src` 共 18 個**檔案**，其中 3 個是授權文字（LICENSE-*.txt），字型只有 **15 個**（Liberation 12、DejaVu 2、Noto CJK TC 1）。
+
+**g0 文字繪出驗證（wasm 側；原生無法跑 g0，原生 `nodrv`，無顯示驅動）**
+- `M1_EXE=…\renderer\src\examples\wine\g0.exe M1_INIT=1 WINE_FONTS=1 GUIDBG=1 GUIPNG=<png> node m0_run.js`：結束碼 7，`GUIFLUSH hwnd 0x10028 rect 0 0 200 120`（視窗尺寸正確）；PNG 可見 `hello gui` 文字與 Rectangle（10,10–100,60）。
+- 對照：同指令去掉 `WINE_FONTS`：PNG 中**文字消失**，矩形與標題列仍在，結束碼同為 7。→ 文字是字型覆蓋層的功能，不是繪製路徑的假象。
+- 未做：原生 DrawText 像素對照（沒有 X／顯示驅動，原生 g0 無法產生對照圖）。
+
+**注意**
+- 執行 `node m0_run.js` 時 `yowasp-llvm` 再次重新下載工具鏈（約 104 MB）。
+- `%TEMP%\wineprefix` 的 system.reg 1750829／user.reg 22710／userdef.reg 4026 跑完仍為基準（未被改寫）。
+
 ## 3. 回歸狀態（2026-12-10 收尾時實測）
 
 | 測試 | 指令（工作目錄見註） | 結果 |

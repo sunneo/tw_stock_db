@@ -1,0 +1,72 @@
+﻿enum ret 1 families 49
+  @Noto Sans CJK TC|0
+  @Noto Sans CJK TC|128
+  @Noto Sans CJK TC|129
+  @Noto Sans CJK TC|130
+  @Noto Sans CJK TC|136
+  @Noto Sans CJK TC|163
+  @Noto Sans CJK TC|204
+  @Noto Sans CJK TC|238
+  DejaVu Sans|0
+  DejaVu Sans|161
+  DejaVu Sans|162
+  DejaVu Sans|163
+  DejaVu Sans|177
+  DejaVu Sans|178
+  DejaVu Sans|186
+  DejaVu Sans|204
+  DejaVu Sans|238
+  Liberation Mono|0
+  Liberation Mono|161
+  Liberation Mono|162
+  Liberation Mono|163
+  Liberation Mono|177
+  Liberation Mono|186
+  Liberation Mono|204
+  Liberation Mono|238
+  Liberation Sans|0
+  Liberation Sans|161
+  Liberation Sans|162
+  Liberation Sans|163
+  Liberation Sans|177
+  Liberation Sans|186
+  Liberation Sans|204
+  Liberation Sans|238
+  Liberation Serif|0
+  Liberation Serif|161
+  Liberation Serif|162
+  Liberation Serif|163
+  Liberation Serif|177
+  Liberation Serif|186
+  Liberation Serif|204
+  Liberation Serif|238
+  Noto Sans CJK TC|0
+  Noto Sans CJK TC|128
+  Noto Sans CJK TC|129
+  Noto Sans CJK TC|130
+  Noto Sans CJK TC|136
+  Noto Sans CJK TC|163
+  Noto Sans CJK TC|204
+  Noto Sans CJK TC|238
+memdc ok
+face [Liberation Sans] ok 1
+  height 17 ascent 14 descent 3 intlead 2 extlead 1
+  avg 9 max 30 weight 400 overhang 0 dpiX 96 dpiY 96
+  first 30 last 255 default 31 break 32 italic 0 underl 0 strike 0 pitch 39 charset 0
+  extent ok 1 cx 119 cy 17
+face [Liberation Serif] ok 1
+  height 17 ascent 14 descent 3 intlead 2 extlead 1
+  avg 9 max 29 weight 400 overhang 0 dpiX 96 dpiY 96
+  first 30 last 255 default 31 break 32 italic 0 underl 0 strike 0 pitch 23 charset 0
+  extent ok 1 cx 109 cy 17
+face [Liberation Mono] ok 1
+  height 18 ascent 13 descent 5 intlead 2 extlead 0
+  avg 10 max 20 weight 400 overhang 0 dpiX 96 dpiY 96
+  first 30 last 255 default 31 break 32 italic 0 underl 0 strike 0 pitch 54 charset 0
+  extent ok 1 cx 150 cy 18
+face [DejaVu Sans] ok 1
+  height 19 ascent 15 descent 4 intlead 3 extlead 0
+  avg 8 max 45 weight 400 overhang 0 dpiX 96 dpiY 96
+  first 30 last 255 default 31 break 32 italic 0 underl 0 strike 0 pitch 39 charset 0
+  extent ok 1 cx 130 cy 19
+
