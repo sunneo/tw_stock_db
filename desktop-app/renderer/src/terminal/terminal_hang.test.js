@@ -13,7 +13,7 @@ function methodSource(name) {
 }
 
 const NAMES = ['_handleTerminalInput', '_terminalCapFor', '_termTimed', '_terminalInterrupt', '_terminalRunWasmLine'];
-const ctx = { console, Promise, JSON, Date, Math, Number, Array, Object, String, Error, Set, Map, Uint8Array, TextDecoder, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval, performance: { now: () => Date.now() } };
+const ctx = { FA_WINE_PATH_PREFIX: '', console, Promise, JSON, Date, Math, Number, Array, Object, String, Error, Set, Map, Uint8Array, TextDecoder, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval, performance: { now: () => Date.now() } };
 vm.createContext(ctx);
 const M = vm.runInContext('({' + NAMES.map(methodSource).join(',\n') + '})', ctx);
 const never = () => new Promise(() => {});

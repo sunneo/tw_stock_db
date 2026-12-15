@@ -1354,3 +1354,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 原因：超出主視窗 2px 的選單不算疊層；所有 wine 視窗共用同一個記憶位置大小（id 同名）；視窗銷毀只清疊層、沒關外框。
 - 做法：重疊且不大於主視窗的選單平移疊入（滑鼠座標反向補回）；wine 視窗不記憶位置大小、寬度＝內容＋26；`gone` 時關掉該 @gui 視窗。有框的對話框（回報過去框前後兩種矩形）不當選單。
 - 驗證：無頭重放訊息（開主視窗 → Help 疊層 → About 476x344 → OK 後 close）。實際畫面未由 agent 目視。
+
+## 2.61 虛擬連結、PATH、視窗自動彈出（v763，leader）
+- `/usr/wine/game/bin/` 放 `winemine`、`winemine.exe`（第一次執行才下載內容）；`/usr/wine/bin/` 留給附屬應用（目前沒有已發佈的資產）；PATH 尾端加 `/usr/game/bin`、`/usr/wine/bin`、`/usr/wine/game/bin`。
+- 只打名稱執行時，exe 不再寫進目前資料夾；先前下載到工作區的 `winemine.exe` 不會自動刪除。
+- 使用者桌面版回報視窗停在終端機內（外框按鈕是 ⤢）；原因未找到（網頁版會自動彈出），改為第一個畫面出來時呼叫一次 `popOut`。桌面版待使用者確認。
+- `gui_host.test.js`、`terminal_fastpath.test.js`、`terminal_progress.test.js` 在改動前就失敗。

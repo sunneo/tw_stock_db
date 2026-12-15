@@ -333,7 +333,8 @@
     // setExtern(winId, nodeId, name, source): the picture a gl canvas draws for its ["extern", name] command (an OffscreenCanvas, canvas or ImageBitmap);
     // null removes it. The page's code, not the program, supplies it (the program only names it), so no program data reaches it.
     function setExtern(winId, nodeId, name, source) { var k = winId + '/' + nodeId + '/' + name; if (source) { externs[k] = source; } else { delete externs[k]; } }
-    return { setExtern: setExtern, apply: apply, present: present, presented: function () { return presentedCount; }, wait: wait, poll: poll, close: close, closeAll: closeAll, paint: paint, isOpen: isOpen, snapshot: snapshot, session: session, inject: inject, windows: windows, canvasPng: canvasPng, queueLength: function (winId) { return (queues[winId] || []).length; } };
+    function popOut(winId) { var s = shells[winId]; if (s && !s.isPopped()) { s.pop(); } return !!(s && s.isPopped()); }
+    return { popOut: popOut, setExtern: setExtern, apply: apply, present: present, presented: function () { return presentedCount; }, wait: wait, poll: poll, close: close, closeAll: closeAll, paint: paint, isOpen: isOpen, snapshot: snapshot, session: session, inject: inject, windows: windows, canvasPng: canvasPng, queueLength: function (winId) { return (queues[winId] || []).length; } };
   }
 
   return { createHost: createHost, QUEUE_MAX: QUEUE_MAX };
