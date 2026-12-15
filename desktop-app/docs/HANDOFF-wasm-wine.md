@@ -1660,3 +1660,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **限制**：CallTracker 只在「函式進入點本身是派送點」時才會命中。mouse_event 匯出位址解析得到（0x7a489930），但 60 秒內 0 次命中，代表它不是派送點（直接呼叫不經 blocks.get）。要抓這類呼叫，需要在 runSlice 內設斷點，尚未做。ebp 鏈在這段迴圈裡斷掉（ebp 不是框指標）。`scanStack` 的結果雜訊很多，只能當提示。
 - **Save As 選項後熱點（修正 §2.76 的判讀）**：最熱的 eip 是 user32+0x5cc9d～0x5ccd8，約 916,000 次派送（每個進入點），是純算術迴圈（mul 0x80808081＋shr，與 §2.74 的 alpha 迴圈同一段）。另有 user32+0x94ed8 約 1.44M 次派送。**這不是 mouse_event 的回饋迴圈**：mouse_event 沒有被命中，熱點全在 alpha 混合迴圈。WindowFromPoint 與 _TrackMouseEvent 的名稱是最近匯出名，實際熱點可能是內部函式。
 - **下一步**：找出呼叫 alpha 迴圈的上層函式（需要可靠的堆疊回溯：在 runSlice 內設斷點，或在進入點追蹤 call 目標），確認它的觸發來源與迭代數是否合理（像素數 × 項目數）。
+
+### 2.78 Save As 選項後的大量呼叫：來源是 alpha 圖示轉換，不是滑鼠迴圈（Haiku worker）
+- **工具**：`tools/x86_sampler.js` 的 `SAMPLER_CALLS` 新增 `mod`＋`rva`（以模組 RVA 指定進入點，不必是匯出函式）與 `loopRva`（每次呼叫的迴圈派送計數，算出每次的迭代數＝像素數，輸出 `callLoop`）。`guest_debug.js` 的 CallTracker 紀錄加上 eax／ecx／edx。
+- **基線（Alt→F→A，選項後 Enter，90 秒）**：客體忙碌 73.6 s，直譯約 7,300 萬條；系統呼叫 5.6 s。最熱的 user32+0x5cc9d 屬於 `_create_alpha_bitmap`（進入點 user32+0x5cae0，rva 0x5cae0），逐像素 premultiply alpha 迴圈（`mul 0x80808081`＋`shr 7`）。
+- **呼叫追蹤**（rva 0x5cae0）：90 秒內 67 次，來自兩個返回位址：rva 0x5d5fb（`_create_icon_frame` 內，35 次）與 rva 0x13679（`CreateIconIndirect@4+0x1b0`，32 次）。
+- **每次迭代數（總 767,089 px）**：每個項目（檔案）依序產生四種尺寸的圖示：32px（1,024 px）、16px（256 px）、48px（2,304 px）、256px（65,536 px）。256px 佔 95% 的像素，是主因。第二段重覆的規律與 Save As 清單的項目數一致。
+- **判讀**：呼叫不是滑鼠迴圈，也不是 WindowFromPoint（先前的匯出名歸類只是最近匯出名，不可信）。成本在於「每個項目都重建整組圖示，而且包含 256px jumbo」。為什麼不命中快取仍未確認（候選：shell32 的圖示快取以檔案類型索引失效；或清單在每次重畫都重新要圖示）。
+- **未做**：
+  1. 確認 256px 的請求方（comdlg32／shell32 哪一層、SHIL 旗標）與快取是否失效。
+  2. 修法：優先在請求端裁剪（Save As 清單的 Large icon 不需要 256px）或補上快取；其次才是 `_create_alpha_bitmap` 的宿主加速（需指紋驗證與差分測試）。本輪未實作，因為正確性與請求端根因尚未確認。
+- **驗證（本 commit）**：`x86_subset_test.js` 76 項通過；`m0_run.js --native` 比對通過。

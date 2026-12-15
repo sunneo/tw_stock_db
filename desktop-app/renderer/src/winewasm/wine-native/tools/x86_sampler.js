@@ -49,6 +49,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
   const CALLS = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
   const callLines = []; let callAddr = null;
+  // SAMPLER_CALLS.loopRva：每次進入點命中時快照「迴圈區塊派送次數」，用來算每次呼叫的迭代數（＝像素數）
+  const LOOP_OFF = CALLS && CALLS.loopRva !== undefined ? parseInt(CALLS.loopRva, 16) : null; let loopTotal = 0; const loopSnap = [];
   // SAMPLER_BTAT=<hex>：每 2048 次派送到該位址時取 ebp 鏈回溯，統計呼叫鏈（取樣式，成本低）
   const BTAT = process.env.SAMPLER_BTAT ? parseInt(process.env.SAMPLER_BTAT, 16) : null; const btCount = new Map(); let btHits = 0;
   const callTr = CALLS ? new GD.CallTracker(CALLS.spec, CALLS.nargs || 0, (s) => callLines.push(s), CALLS) : null;
@@ -159,8 +161,14 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         btCount.set(key, (btCount.get(key) || 0) + 1);
       }
       if (callTr && !callTr.stopped) {
-        if (callAddr === null && (nDispatch & 1023) === 0) { const ad = GD.exportAddr(cpu, ldrModules(cpu), CALLS.spec); if (ad !== null) callAddr = ad; }
-        if (callAddr === eip) callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp);
+        // CALLS.mod＋CALLS.rva：以模組 RVA 指定進入點（非匯出函式，例如 user32 內部的 alpha 迴圈函式）
+        if (callAddr === null && (nDispatch & 1023) === 0) {
+          const ad = CALLS.rva ? ((() => { const mm = ldrModules(cpu).find((m) => m.name === String(CALLS.mod || '').toLowerCase()); return mm ? (mm.base + parseInt(CALLS.rva, 16)) >>> 0 : null; })())
+                               : GD.exportAddr(cpu, ldrModules(cpu), CALLS.spec);
+          if (ad !== null) callAddr = ad;
+        }
+        if (LOOP_OFF !== null && callAddr !== null && eip === ((callAddr + LOOP_OFF) >>> 0)) loopTotal++;
+        if (callAddr === eip) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal); }
       }
       const M = phases[phase];
       let e = M.get(eip);
@@ -278,6 +286,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null,
+      callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };
