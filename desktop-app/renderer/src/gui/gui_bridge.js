@@ -92,7 +92,7 @@
     // and "resize" ({width, height}: the canvas's new size in pixels when its window is resized or maximized)
     // fit: the canvas keeps its width x height as the drawing space and is scaled (centered, whole picture visible) to fill the area it is given (grow)
     // grab: a click locks the pointer to the canvas (Right Ctrl releases it); while locked the movement comes as "look" ({dx, dy, buttons})
-    canvas: { props: ['width', 'height', 'fps', 'fit', 'gl', 'transparent', 'grab'], events: ['key', 'frame', 'mouse', 'look', 'wheel', 'resize', 'glerror'] }
+    canvas: { props: ['width', 'height', 'fps', 'fit', 'gl', 'transparent', 'grab', 'ime'], events: ['key', 'frame', 'mouse', 'look', 'wheel', 'resize', 'glerror'] }
   };
   // layout and look hints every node may carry: grow = share of the free space in its parent (0 none, 1-10 weight; a row grows sideways,
   // a column downwards), gap = space between its children and pad = inner space (pixels), role = a named look from the design system
@@ -121,7 +121,7 @@
     switch (name) {
       case 'text': case 'value': case 'placeholder': case 'lang': case 'keys': return text(v, name);
       case 'icon': if (typeof v !== 'string' || v.length > 8) { throw new Error('icon must be a short text (a symbol or emoji, at most 8 characters)'); } return v;
-      case 'enabled': case 'checked': case 'visible': case 'secret': case 'expanded': case 'numbers': case 'fit': case 'gl': case 'transparent': case 'grab': case 'prose': case 'wrap': return bool(v, name);
+      case 'enabled': case 'checked': case 'visible': case 'secret': case 'expanded': case 'numbers': case 'fit': case 'gl': case 'transparent': case 'grab': case 'ime': case 'prose': case 'wrap': return bool(v, name);
       case 'rows': return num(v, name, 1, 1000);
       case 'grow': return num(v, name, 0, 10);
       case 'gap': case 'pad': return num(v, name, 0, 32);
@@ -647,6 +647,7 @@
         var key = value && value.key;
         if (typeof key !== 'string' || !key.length) { return null; }
         ev.value = { key: key.slice(0, 20), down: !!value.down };
+        if (typeof value.text === 'string' && value.text) { ev.value.text = value.text.slice(0, 20000); }   // ime 畫布：貼上或輸入法組好的文字
       } else if (eventName === 'frame') {
         // {t}: milliseconds from the page clock, a whole number
         var t = value && value.t;

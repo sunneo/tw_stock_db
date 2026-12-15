@@ -1392,3 +1392,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 2. **組合鍵收不到**（Shift+Insert、Ctrl+C/V/G）：`WINE_VK` 缺 Insert(45)；Control/Shift 有送但實測無效，需查畫布 keydown 是否被宿主快捷鍵攔走、伺服端修飾鍵狀態。另外宿主剪貼簿沒有接到 Wine 剪貼簿，貼上外部文字需要做橋接。
 3. **中文輸入法**：畫布收不到組字。做法：視窗內放隱藏 textarea 收 compositionend，新增事件 `char`，`hwInputRequest` 用 KEYEVENTF_UNICODE（scan=字碼，offset 22，flags 0x4）。字型已有 NotoSansCJKtc。
 4. 小畫家、接龍：先列出需下載的相依原始碼給使用者同意。
+
+## 2.67 貼上、中文輸入、中文字型（v769）
+- 引擎端 Shift+Home、Ctrl+C、Ctrl+V 正常（無頭實測）。問題在畫面端：沒接宿主剪貼簿、畫布收不到組字。
+- wine 畫布加 `ime: true`（gui_render 隱藏 textarea）：組字與外部貼上以 `char` 事件送 KEYEVENTF_UNICODE；剪貼簿內容與在 Wine 內按 Ctrl+C 當下相同時，改送原按鍵走 Wine 自己的剪貼簿。補 Insert 鍵與標點。
+- `linkCjkFont`：system.reg 的 SystemLink 把常用西文字型連到 NotoSansCJKtc；無頭打「中文，a」顯示正確。
+- **未在實際瀏覽器／桌面版驗證** textarea 行為（焦點、輸入法候選窗、貼上）。
+- 貼上當機（guest address 0x68）未重現：`+loaddll` 無輸出（trace 被編掉），下次要在當機訊息加模組位址表。grow.exe（EDIT 每次插 4KB）約 90KB 後沒有進展，另一個待查線索；HeapReAlloc 測試程式被防毒軟體擋下。

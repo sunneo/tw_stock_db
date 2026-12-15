@@ -41,7 +41,8 @@ function hwInputRequest(ev) {
   else if (ev.t === 'ldown' || ev.t === 'lup' || ev.t === 'rdown' || ev.t === 'rup') {
     const f = { ldown: 0x2, lup: 0x4, rdown: 0x8, rup: 0x10 }[ev.t];
     dv.setInt32(16, 0, true); dv.setUint32(32, f, true);   // x／y 不設：伺服端以目前游標位置為準（queue_mouse_message）
-  } else if (ev.t === 'key') { dv.setInt32(16, 1, true); dv.setUint16(20, ev.vk & 0xffff, true); dv.setUint32(24, ev.up ? 0x2 : 0, true); }
+  } else if (ev.t === 'char') { dv.setInt32(16, 1, true); dv.setUint16(22, ev.ch & 0xffff, true); dv.setUint32(24, ev.up ? 0x6 : 0x4, true); }   // KEYEVENTF_UNICODE：scan＝UTF-16 碼
+  else if (ev.t === 'key') { dv.setInt32(16, 1, true); dv.setUint16(20, ev.vk & 0xffff, true); dv.setUint32(24, ev.up ? 0x2 : 0, true); }
   else throw new Error('未知的輸入事件：' + JSON.stringify(ev));
   return b;
 }

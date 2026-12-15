@@ -50,7 +50,18 @@ function pushLiveInput(ev) { liveQueue.push(ev); }
 
 // 共享記憶體輸入環（有 SharedArrayBuffer 時用）：客體阻塞等待時 Worker 收不到 postMessage，主執行緒改寫進這塊記憶體並 Atomics.notify，
 // 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
-const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post'];
+const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char'];
+// 中文字形：西文字型缺字時連到內附的 Noto Sans CJK（預設的 SystemLink 只指向 Windows 字型，這裡沒有那些檔案）
+function linkCjkFont(reg) {
+  const head = '[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontLink\\\\SystemLink]';
+  const at = reg.indexOf(head); if (at < 0) return reg;
+  const bodyAt = reg.indexOf('\n', reg.indexOf('\n', at) + 1) + 1;   // 段落標頭與 #time 之後
+  const end = reg.indexOf('\n[', bodyAt); const cjk = 'NotoSansCJKtc-Regular.otf,Noto Sans CJK TC\\0';
+  const names = ['Lucida Console', 'Liberation Mono', 'Courier New', 'Liberation Sans', 'Arial', 'Liberation Serif', 'Times New Roman', 'DejaVu Sans', 'Tahoma', 'Microsoft Sans Serif', 'MS Shell Dlg', 'MS Shell Dlg 2', 'System', 'Fixedsys'];
+  let body = reg.slice(bodyAt, end < 0 ? reg.length : end).split('\n').filter((l) => !names.some((n) => l.startsWith('"' + n + '"='))).join('\n');
+  body = names.map((n) => '"' + n + '"=str(7):"' + cjk + '"').join('\n') + '\n' + body;
+  return reg.slice(0, bodyAt) + body + (end < 0 ? '' : reg.slice(end));
+}
 function makeLive(sab) {
   const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
   const drain = () => {
@@ -63,9 +74,11 @@ function makeLive(sab) {
       if (t === 'move') out.push({ t, x: ctl[b + 1], y: ctl[b + 2] });
       else if (t === 'wheel') out.push({ t, delta: ctl[b + 3] });
       else if (t === 'key') out.push({ t, vk: ctl[b + 3], up: !!ctl[b + 4] });
+      else if (t === 'char') out.push({ t, ch: ctl[b + 3], up: !!ctl[b + 4] });
       else if (t === 'post') out.push({ t, win: ctl[b + 6] >>> 0, msg: ctl[b + 3], wparam: ctl[b + 4], lparam: ctl[b + 5] });
       else if (t) out.push({ t });
     }
+    Atomics.store(ctl, 1, tail);   // 主執行緒依此控制送入速度
     return out;
   };
   return { drain, wait: ctl ? (ms) => { Atomics.wait(ctl, 0, tail, ms); } : undefined };
@@ -99,7 +112,8 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
-    const bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
+    let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
+    if (k === 'system.reg') bytes = Buffer.from(linkCjkFont(Buffer.from(bytes).toString('utf8')), 'utf8');
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）

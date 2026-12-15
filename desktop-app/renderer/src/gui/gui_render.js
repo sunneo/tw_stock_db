@@ -1015,6 +1015,38 @@
           Object.keys(heldKeys).forEach(function (k) { onEvent('key', n.id, { key: k, down: false }); });
           heldKeys = {};
         });
+        // ime：鍵盤焦點放在看不見的文字框，才收得到輸入法組字與貼上；一般按鍵照舊以 key 事件送出
+        if (n.ime) {
+          el.addEventListener('mousedown', function (e) {
+            if (e.preventDefault) { e.preventDefault(); }
+            var ta = doc.createElement('textarea'), held = {}, copied = '', pasteKey = '';
+            ta.setAttribute('aria-label', '鍵盤輸入');
+            ta.style.cssText = 'position:fixed;width:1px;height:1em;opacity:0;pointer-events:none;border:0;padding:0;resize:none;z-index:2147483647;left:' + e.clientX + 'px;top:' + e.clientY + 'px;';
+            if (el._ta) { copied = el._ta.copied(); el._ta.remove(); }
+            var key = function (k, down) { if (down) { held[k] = true; } else { delete held[k]; } onEvent('key', n.id, { key: k, down: down }); };
+            var text = function (t) { Object.keys(held).forEach(function (k) { if (k === 'Control' || k === 'Shift') { key(k, false); } }); onEvent('key', n.id, { key: 'Text', text: t, down: true }); };
+            ta.copied = function () { return copied; };
+            ta.addEventListener('keydown', function (k) {
+              if (k.isComposing || k.keyCode === 229) { return; }
+              var low = k.key.length === 1 ? k.key.toLowerCase() : k.key;
+              if ((k.ctrlKey && low === 'v') || (k.shiftKey && low === 'Insert')) { pasteKey = k.key; return; }   // 讓瀏覽器觸發 paste
+              k.preventDefault();
+              if (k.ctrlKey && (low === 'c' || low === 'x' || low === 'Insert') && window.navigator.clipboard) { window.navigator.clipboard.readText().then(function (s) { copied = s; }, function () { /* 讀不到就當沒有 */ }); }
+              if (k.key.length === 1 && !k.ctrlKey && !k.altKey && !k.metaKey && !/^[a-zA-Z0-9 ]$/.test(k.key)) { text(k.key); return; }
+              key(k.key, true);
+            });
+            ta.addEventListener('keyup', function (k) { if (held[k.key]) { key(k.key, false); } });
+            ta.addEventListener('compositionend', function (c) { if (c.data) { text(c.data); } ta.value = ''; });
+            ta.addEventListener('paste', function (p) {
+              p.preventDefault();
+              var s = (p.clipboardData && p.clipboardData.getData('text/plain')) || '';
+              if (s && s !== copied) { text(s); return; }
+              if (pasteKey) { key(pasteKey, true); key(pasteKey, false); }   // 剪貼簿沒有外面的新內容：交給程式自己的貼上
+            });
+            ta.addEventListener('blur', function () { Object.keys(held).forEach(function (k) { key(k, false); }); ta.style.display = 'none'; });
+            doc.body.appendChild(ta); el._ta = ta; ta.focus();
+          });
+        }
         if (n.grab) {
           el.title = '點一下鎖定滑鼠；按右 Ctrl 釋放';
           var look = function (e, dx, dy) { onEvent('look', n.id, { dx: dx, dy: dy, buttons: e.buttons || 0 }); };
