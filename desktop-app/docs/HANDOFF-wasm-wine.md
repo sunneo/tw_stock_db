@@ -1747,3 +1747,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - 注意：直方圖的函式名是「最近的匯出符號」，user32 內部程式碼會被歸到前一個匯出名，**不可直接當函式名**。例如 user32 +0x5cae0（alpha 迴圈入口，已原生化）落在 WindowFromPoint+0x2d20 這個區段；+0x80939 落在 mouse_event+0x17009；+0x94ed8 落在 wvsprintfW+0xd8。
 - **未做／待辦**：(1) 反組譯 user32 +0x80910～+0x80980 與 +0x94ec0～+0x94ee0，確認迴圈用途（在 Save As 的 50 個檔案清單重畫路徑上）；(2) 用 `SAMPLER_BTAT=<hex>`（例如 +0x80939 的 RVA 加上 user32 基址 0x7a420000）取呼叫者排行；(3) 之後才決定要不要原生化。
 - **資源**：Node 一次只跑一個；本輪用 `--max-old-space-size=2048`（前四輪在 4096 下跑）。
+
+### 2.83 user32 熱點反組譯；BTAT 取呼叫者失敗；工作量不穩定的警告（Haiku worker，未改原始碼）
+- **反組譯（objdump，映像基址 0x10000000；VA＝基址＋RVA；最近匯出名不可信）**：
+  - user32 +0x80939～+0x80961：`_png_read_filter_row_paeth_multibyte_pixel`，PNG Paeth 濾波的逐位元組迴圈（sub／abs／cmov，每位元組約 20 條指令）。
+  - user32 +0x94ed8：`_zmemcpy` 的 `movs BYTE` 逐位元組複製迴圈。
+  - 兩者合起來指向 Save As 清單中 256 像素 PNG 壓縮圖示的解碼（與 §2.78、§2.80 的 JUMBO 根因方向一致）。
+- **呼叫者排行（失敗，未取得有效結果）**：`SAMPLER_BTAT=7a4a0939` 與 `SAMPLER_BTAT=7a4b4ed8`（完整模式、M1_ACCEL=1、2048 MB）兩次都沒有走到事件結束，靠 300 秒後備計時器收尾，Enter 後只跑約 280～390 萬條指令，surfHash 18869ac5（與 1bbc32f1 不同）。唯一的呼叫鏈樣本只有 13 次：`mouse_event+0x248a3 ← WindowFromPoint+0xb3e8 ← mouse_event+0x164d7 ← …`，不足以下結論。
+- **對照（同設定、不帶 BTAT）**：正常收尾（stop=idle，select 靜默 5023 ms，surfHash 1bbc32f1），Enter 後直譯 47,535,828、忙碌 36.13 s。判斷：取樣鉤子（blocks.get 內的 BTAT 分支）很可能干擾執行，但尚未重現驗證。
+- **重要警告：工作量不穩定**：同一設定（完整模式、M1_ACCEL=1）兩次，Enter 後直譯分別是 92,276,853（§2.82）與 47,535,828（本次），surfHash 都是 1bbc32f1。所以「固定工作量」並不完全固定：可能是計時器或輸入時序造成的競爭。§2.82 的 lite 四輪（約 90M 與 119M）也可能有同樣問題。在宣稱加速比之前，需要先確認同一設定下工作量的變異。
+- **未做（需決定）**：(1) 重現 BTAT 干擾（以 CallTracker 或 SAMPLER_CALLS 取代 blocks.get 取樣）；(2) 確認工作量變異來源（比較每次的按鍵注入時刻與 Enter 後的 WM_* 數量）；(3) Paeth／zmemcpy 原生化是否值得做，要等 (2) 之後再決定。
+- **資源**：Node 一次一個，2048 MB。
