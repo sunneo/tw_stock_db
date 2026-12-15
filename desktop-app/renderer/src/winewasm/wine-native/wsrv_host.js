@@ -13,6 +13,8 @@ const os = require('os');
 const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
 const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
 const UID = 1000;
+// 宿主 fd → 目前檔案位置（write／read／lseek 共用）。放在模組層：同一宿主程序的 fd 號碼全域唯一，dup 出來的 fd 共用同一個位置（與 POSIX 相同）。沒有記錄的 fd 維持舊行為（用宿主 fd 的目前位置）。
+const hpos = new Map();
 
 const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38;
 
@@ -368,6 +370,7 @@ function LIBC(w) {
       else if (trunc || !fs.existsSync(hp)) mode = 'w+';
       else mode = 'r+';
       const hfd = fs.openSync(hp, mode);
+      hpos.set(hfd, app ? fs.fstatSync(hfd).size : 0);   // 檔案位置以宿主 fd 為單位（dup 出來的 fd 共用，與 POSIX 相同）
       const fd = w.nextFd++; w.fds.set(fd, { t: 'host', hfd });
       if (process.env.OPENDBG) console.log('  -> fd', fd, 'hfd', hfd);
       return fd;
@@ -443,7 +446,7 @@ function LIBC(w) {
     if (o) {
       if (o.t === 'capture') { for (const b of data) o.buf.push(b); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
       if (o.t === 'pipe_w') { for (const b of data) o.q.buf.push(b); return n; }
-      if (o.t === 'host') return fs.writeSync(o.hfd, data);
+      if (o.t === 'host') { const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null; const k = fs.writeSync(o.hfd, data, 0, data.length, p); if (p !== null) hpos.set(o.hfd, p + k); return k; }
       if (o.t === 'req') { if (!w.onRequest) throw new Error('寫入請求 fd 但未設定傳輸'); w.onRequest(data); return n; }
       setErr(EBADF); return -1;
     }
@@ -485,13 +488,13 @@ function LIBC(w) {
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
     if (o.t !== 'ovl' && o.t !== 'host') { setErr(ESPIPE); return -1; }
-    const cur = o.t === 'ovl' ? o.pos : (o.pos === undefined ? 0 : o.pos);
+    const cur = o.t === 'ovl' ? o.pos : (hpos.has(o.hfd) ? hpos.get(o.hfd) : 0);
     const size = o.t === 'ovl' ? o.size : fs.fstatSync(o.hfd).size;
     const base = whence === 0 ? 0 : whence === 1 ? cur : whence === 2 ? size : -1;
     if (base < 0) { setErr(EINVAL); return -1; }
     const np = base + Number(off);
     if (np < 0) { setErr(EINVAL); return -1; }
-    o.pos = np;
+    if (o.t === 'ovl') o.pos = np; else hpos.set(o.hfd, np);
     return np;
   };
   L.lseek = (fd, off, whence) => lseekImpl(fd, off, whence);
@@ -503,8 +506,9 @@ function LIBC(w) {
     if (o.t === 'host') {
       const tmp = Buffer.alloc(n);
       // o.pos：lseek 設定的位置（未設定時用宿主 fd 的目前位置，與原本相同）
-      const got = fs.readSync(o.hfd, tmp, 0, n, o.pos === undefined ? null : o.pos);
-      if (o.pos !== undefined) o.pos += got;
+      const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null;
+      const got = fs.readSync(o.hfd, tmp, 0, n, p);
+      if (p !== null) hpos.set(o.hfd, p + got);
       w.putBytes(bufP, tmp.subarray(0, got)); return got;
     }
     if (o.t === 'ovl') { const b = o.ov.read(o.rel, o.pos, n); o.pos += b.length; w.putBytes(bufP, b); return b.length; }
