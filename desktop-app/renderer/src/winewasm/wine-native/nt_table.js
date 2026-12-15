@@ -8,7 +8,7 @@ function deriveSyscalls(cpu, ntdll) {
   const byNum = new Map(), byName = {};
   let dispatcher = null;
   for (const [name, addr] of Object.entries(ntdll.exports)) {
-    if (!/^(Nt|Zw)[A-Z]/.test(name)) continue;
+    // 所有存根（Nt／Zw 以及 wine_nt_* 等 Wine 的 NT 服務，例：wine_nt_to_unix_file_name＝0xf5、0xf6…）都登記；同一號碼取第一個名稱
     if (dv.getUint8(addr) !== 0xb8 || dv.getUint8(addr + 5) !== 0xba || dv.getUint8(addr + 10) !== 0xff || dv.getUint8(addr + 11) !== 0xd2) continue;
     const num = dv.getUint32(addr + 1, true), disp = dv.getUint32(addr + 6, true);
     if (dispatcher === null) dispatcher = disp;
