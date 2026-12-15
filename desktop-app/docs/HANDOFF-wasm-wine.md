@@ -1612,7 +1612,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 未做：(1) 下拉後卡住的二分（只開部分區塊、降低 MAX_CINSTR）；(2) 宿主加速 strcmp／wcslen／memcpy／memset（需要攔截點、函式指紋驗證、差分測試，工作量大，未開始）。
 - 建議下一步：先補滑鼠腳本（Save in 下拉），重現 exit=124，再做二分；strcmp 攔截等 JIT 的卡住原因確定後再做。
 
-### TODO 補充：伺服端未回覆的協定缺口（combo-w3 2026-12-15 發現，優先查）
+### TODO 補充（已更正：2026-12-16 查明為 select 閒置等待，不是協定缺口）：原「伺服端未回覆」
+- **更正（§2.81）**：在 Save As 情境中，此錯誤是 `NtUserGetMessage` 送出 `select`（請求索引 29）後的閒置等待：無計時器、無輸入，客體合理地等待。wsrv 沒有缺口。原本的「協定不一致」判讀作廢。
+- **仍待確認**：combo-w3 記錄的 user32+0x17676（wall 6264 秒）是否同一現象，需要用牆鐘截止（`__wineWallDeadline`，§2.81）重現後才能確認。
+
 - 長跑取樣（sa1）結束訊息：「read 於空的管線：伺服端未回覆（協定不一致）」，出錯點 user32.dll+0x17676，返回位址 win32u.dll+0xe338；wall 6264 秒、客體忙碌只有 56 秒、系統呼叫佔 6214 秒。即客體送出某個 wineserver 請求後，我們的 wsrv（wsrv_host.js／wsrv.wasm）沒有回覆，客體一直等。
 - 很可能是 Save As 檢視元件建不起來（檔案清單空白）、切換檢視崩潰、下拉選項後長時間不重畫的共同根因之一（其他 exit=124 的取樣可能同因，看 sysSec 是否很大）。
 - 下一步：從 user32+0x17676 往回找呼叫的 wineserver 請求碼（server_call 的 req 號：在 win32u／user32 對應函式前讀 req code），對照 Wine 10 server/protocol.def 找名稱，查 wsrv 是否未實作／回覆格式不符；補實作或回覆 STATUS 錯誤碼讓客體繼續。
