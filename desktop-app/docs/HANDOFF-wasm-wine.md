@@ -1680,3 +1680,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 256px 是 JUMBO 清單：與上面的 4 尺寸規律一致（每項 32/16/48/256 各一次，256 佔像素 95%）。我沒有讀 shell32 iconcache.c 的原始碼，所以「4 張清單各載一次」仍是依 leader 的敘述與觀察到的規律，尚未逐行確認。comdlg32 本身沒有要求 256。
 - 結論：根因在 shell32 SHGetFileInfoW 的圖示快取（未命中就對 4 張清單各建一次），不是 Save As 的清單程式。
 - 未做：(2) 原生加速 `_create_alpha_bitmap`（需指紋驗證與差分測試）、(3) JUMBO 延遲建立的可行性草案。兩者尚未開始，本次因接近 context 門檻而停止。
+
+### TODO（週用量上限停手點，2026-12-16）：Save As 重畫慢的下一步
+1. 速效：宿主原生加速 `_create_alpha_bitmap` 的逐像素 premultiply 迴圈（user32 進入點 +0x5cae0、迴圈 +0x5cc9d；`mul 0x80808081`＋`shr 7`）：在 x86_accel 框架上以模組基址＋RVA 判定、前 16~32 位元組指紋驗證；與客體迴圈逐位元一致（捨入、alpha=0／255 邊界、暫存器與堆疊平衡）；差分測試仿 `x86_accel_diff_test.js`；量「選項後忙碌時間／指令數」前後。
+2. 根本：shell32 `add_icon_to_cache` 對 4 張清單（16/32/48/256）每個新圖示都建，256px 佔 95% 像素；JUMBO 清單改延遲建立（需改 shell32 原始碼並重建 dll 資產，換資產前先問使用者）。呼叫鏈：shell32 SHGetFileInfoW → comctl32 ImageList_GetIcon → CreateIconIndirect → _create_alpha_bitmap。
+3. 其他未解：切換檢視崩潰（IShellView NULL，comdlg32+0x12f46）、檔案清單空白是否只是尚未算完、伺服端未回覆（user32+0x17676，個別長跑出現）、假印表機 L0～L3（wineps.drv 已入資產倉）、winecfg、音訊、JIT 預設仍關。
