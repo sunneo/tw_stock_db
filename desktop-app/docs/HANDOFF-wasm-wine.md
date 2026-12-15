@@ -1485,3 +1485,6 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - v778 起 ⛶ 全螢幕＝整頁全螢幕（FaWin `setFsPage`），對話框可疊上；但使用者回報全螢幕時記事本打不出字、焦點停在 ⛶ 按鈕，退出全螢幕就正常。尚未定位根因。
 - 查法：在全螢幕狀態讀 `document.activeElement`、點畫布後是否變成 canvas；看 maximize/全螢幕觸發的 `resize` 事件是否讓畫布節點被重建（重建會丟焦點）；canvas keydown 在 gui_render.js 約 1002 行、mousedown 後 `el.focus()` 約 1056 行。
 - 記事本 Save in 空白：根因已修在原始碼（commit de8d770f6、b1c4be065：宿主沒設 user_name → GetUserNameW 失敗），需重建 unix_min.wasm 才進正式環境；ComboBox 下拉空白 popup 未開始。
+
+### TODO：winecfg（使用者 2026-12-15 提出）
+目標：`wine winecfg` 可設定解析度（虛擬桌面大小）、預設字體、磁碟機／裝置對映（dosdevices）。路線：照 notepad/calc 的做法從 Wine 原始碼編 winecfg.exe 上 wine-apps；相依：ComboBox 下拉 popup 修好、Tab 控制項／ListView 可用、登錄檔寫入要能持久化（基準 prefix 唯讀，使用者設定放疊加層並存進 IndexedDB／工作區）、虛擬桌面解析度要接到 gui_host 視窗大小、磁碟機頁要接到 dosdevices（已有 C:／Z:）。音訊頁暫不做。
