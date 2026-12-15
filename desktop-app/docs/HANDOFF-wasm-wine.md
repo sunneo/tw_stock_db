@@ -1493,3 +1493,4 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 宿主端已有 gui/audio_host.js（stream_open／stream_queue／stream_queued，AudioWorklet）；設計見 PLAN.wasm-wine.md 約 419 行、DESIGN.standalone-runtime.md 約 218 行。
 - 缺的是 Wine 端音訊驅動（登錄 Drivers\Audio、讓 winmm waveOut／DirectSound／mmdevapi 有裝置），把客體 PCM 轉到宿主；等頁面回覆的呼叫用堆疊掛起（PLAN 約 426 行）。
 - 順序：音訊最小版（接龍／踩地雷音效驗證）→ winecfg（解析度、字體、磁碟機、音訊頁）。
+- 使用者補充：「甚至走sdl audio那條也可以」。實作時先確認 Wine 10 原始碼有無 SDL 音訊驅動（據 leader 所知上游只有 winebus 用 SDL 做輸入、音訊驅動是 alsa／pulse／oss／coreaudio／android）；沒有的話，自寫驅動時採 SDL audio 的模型（開裝置＋回呼／佇列）對映到 audio_host.js 的 stream_*，兩條路宿主端相同。
