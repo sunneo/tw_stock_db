@@ -149,6 +149,8 @@ const TOP_N = 25;
     const seenW = new Set();
     for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300 && !seenW.has(e.hwnd)) { seenW.add(e.hwnd); winAppear.push({ t: +e.t.toFixed(2), hwnd: e.hwnd, w: e.w, h: e.h }); }
     if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength));
+    // SAMPLER_PNG=<前綴>：每個 GUI 表面另存 PNG（<前綴>_<hwnd>.png），便於肉眼檢查（量測工具，預設關閉）
+    if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
