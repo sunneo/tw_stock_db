@@ -1462,3 +1462,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   3. **仍失敗（未定）**：修正後 SHGetFolderPath 的 A 版回 0x80070002；W 版在 CSIDL_FLAG_CREATE 時回預設值 `C:\users\Documents`，表示 `_SHGetUserShellFolderPath` 失敗而退回預設。已排除：註冊表讀寫（RegCreateKeyW、RegQueryValueExW、RegSetValueExW 皆正常，User Shell Folders 的 Personal 為 REG_EXPAND_SZ `%USERPROFILE%\Documents`）、PathFileExists（目錄存在時回 1）、USERPROFILE 展開（回傳正確）。**下一步**：在 shell32 的 `_SHGetUserShellFolderPath`（shellpath.c 約 2104 行）每個分支下斷點，或在 probe 內逐步比對 RegQueryValueExW 的 dwPathLen／dwType 與 ERROR_MORE_DATA。
 - 驗證：`m0_run.js --native` 仍印 native compare ok。記事本、接龍畫面未退步（接龍發牌與拖牌見 §2.71）。
 - 尚未做（第二段）：下拉 popup（ComboLBox）空白。依 §3 的 combobox 繪製路徑，待 Save in 有項目後再看。
+
+## TODO（leader，周用量 48% 停手時留下）
+1. 記事本 Save in 仍空：`SHGetDesktopFolder` 回 E_UNEXPECTED，`_SHGetUserShellFolderPath` 失敗點未定（shellpath.c 約 2104 行下斷點或加 trace）。見 §2.72。
+2. ComboBox 下拉 popup 顯示為空白小視窗（ComboLBox 未畫內容），尚未開始查。
+3. 其他程式（winemine、calc）若用 msgctxt 加速鍵，需用同一修正重建檢查（記事本已修，資產 wspi-assets-wine 723e0d7）。
+4. 使用者需在桌面版驗證：× 行為（v774 已確認正確）、最大化時對話框置頂（v775）、記事本 Ctrl+A/F/G（資產已換，需重新下載 notepad）、磁碟機 C:/Z:（v776）。
+5. 其餘：貼上當機（未重現）、IME 候選窗位置、mspaint gdiplus/mapi32/hhctrl（需使用者同意）、cardlib 授權疑慮、sol 繁中介面。
