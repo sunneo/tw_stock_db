@@ -112,6 +112,18 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   })).instance : null;   // 舊路徑（REAL 以外）才需要；網頁版不帶
 
   let cpu = null, sys = null;
+  // 宿主加速：user32 _create_alpha_bitmap 內層迴圈（x86_subset.js installAlphaLoop；opts.accel 或 M1_ACCEL=1 才開）。
+  // user32 的基址只在執行期才知道（由 PEB 模組表 ldrModules 取得），所以在每次 PE→Unix 呼叫時檢查一次：找到 user32 就試登記，之後不再檢查。
+  // 指紋不符就不登記（不報錯，照常直譯）。狀態：0＝待找，1＝已試，2＝關閉。
+  let alphaState = (opts.accel !== undefined ? !!opts.accel : !!process.env.M1_ACCEL) ? 0 : 2;
+  function tryAlphaLoop() {
+    if (alphaState !== 0 || cpu === null) return;
+    const u = ldrModules(cpu).find((m) => m.name === 'user32.dll');
+    if (!u) return;
+    alphaState = 1;
+    const acc = X.installAlphaLoop(cpu, u.base);
+    console.log(acc ? 'ACCEL alpha_loop 登記（user32 基址 0x' + (u.base >>> 0).toString(16) + '）' : 'ACCEL alpha_loop 指紋不符，未登記');
+  }
   let dbgOverlays = [];          // 差分除錯器：M1_INIT 的覆蓋層（修補 API 用）
   const tsink = opts.trace !== undefined ? opts.trace : traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
@@ -198,6 +210,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const UNIX_CALL_NAMES = ['load_so_dll', 'unwind_builtin_dll', 'wine_dbg_write', 'wine_server_call',
     'wine_server_fd_to_handle', 'wine_server_handle_to_fd', 'wine_spawnvp', 'system_time_precise'];
   const unixCall = (c) => {
+    if (alphaState === 0) tryAlphaLoop();
     const esp = c.S[4] >>> 0;
     // stdcall：[esp]＝返回位址；第 1 個參數 handle 是 UINT64（unixlib_handle_t，占 esp+4..esp+12）；code 在 esp+12，args 在 esp+16
     const code = c.dv.getUint32(esp + 12, true) >>> 0;

@@ -1447,6 +1447,12 @@
       map.set(a >>> 0, { name, argc: im.argc, fn: im.fn });
       stats.hits[name] = 0; stats.declines[name] = 0;
     }
+    // 若 cpu 已有登記表（例如 installAlphaLoop 先於此登記），保留舊項目與計數，不被覆蓋
+    const prevAccel = cpu.accel || null;
+    if (prevAccel) {
+      for (const [k, v] of prevAccel.map) map.set(k, v);
+      for (const k of Object.keys(prevAccel.stats.hits)) { stats.hits[k] = prevAccel.stats.hits[k]; stats.declines[k] = prevAccel.stats.declines[k]; }
+    }
     const accel = {
       map, stats,
       // 攔截 eip：成功回傳返回位址（已依 cdecl 清理堆疊、eax 已設定）；拒絕回傳 -1
@@ -1495,6 +1501,8 @@
     const name = "alpha_loop";
     acc.map.set((base + ALPHA_LOOP.loopRva) >>> 0, { name, kind: "loop", exitEip: (base + ALPHA_LOOP.exitRva) >>> 0 });
     acc.stats.hits[name] = 0; acc.stats.declines[name] = 0;
+    // 執行中才登記時，已翻譯的區塊可能跨過迴圈入口；丟掉翻譯結果，讓之後的派送點都經過攔截檢查
+    if (cpu.blocks && cpu.blocks.size && typeof cpu.flushCache === "function") cpu.flushCache();
     return acc;
   }
 
