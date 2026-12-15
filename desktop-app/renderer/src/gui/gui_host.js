@@ -132,7 +132,8 @@
         var ctl = null;
         try {
           ctl = opts.decorate(view, {
-            id: /^wine/.test(winId) ? null : 'gui-' + snap.title, title: snap.title,   // wine 的多個視窗同名、大小各異：不記憶位置大小 bar: bar, minW: 240, minH: 160, popH: snap.height || 0, floating: hadShell ? wasPopped : true,
+            id: /^wine/.test(winId) ? null : 'gui-' + snap.title, title: snap.title,   // wine 的多個視窗同名、大小各異：不記憶位置大小
+            bar: bar, minW: 240, minH: 160, popH: snap.height || 0, floating: hadShell ? wasPopped : true,
             // a popped window has the shell's own edge handles: the CSS corner would double them
             onChange: function (st) { if (view.style) { view.style.resize = st.popped ? 'none' : (snap.resizable ? 'both' : ''); } }
           });
@@ -333,8 +334,7 @@
     // setExtern(winId, nodeId, name, source): the picture a gl canvas draws for its ["extern", name] command (an OffscreenCanvas, canvas or ImageBitmap);
     // null removes it. The page's code, not the program, supplies it (the program only names it), so no program data reaches it.
     function setExtern(winId, nodeId, name, source) { var k = winId + '/' + nodeId + '/' + name; if (source) { externs[k] = source; } else { delete externs[k]; } }
-    function popOut(winId) { var s = shells[winId]; if (s && !s.isPopped()) { s.pop(); } return !!(s && s.isPopped()); }
-    return { popOut: popOut, setExtern: setExtern, apply: apply, present: present, presented: function () { return presentedCount; }, wait: wait, poll: poll, close: close, closeAll: closeAll, paint: paint, isOpen: isOpen, snapshot: snapshot, session: session, inject: inject, windows: windows, canvasPng: canvasPng, queueLength: function (winId) { return (queues[winId] || []).length; } };
+    return { setExtern: setExtern, apply: apply, present: present, presented: function () { return presentedCount; }, wait: wait, poll: poll, close: close, closeAll: closeAll, paint: paint, isOpen: isOpen, snapshot: snapshot, session: session, inject: inject, windows: windows, canvasPng: canvasPng, queueLength: function (winId) { return (queues[winId] || []).length; } };
   }
 
   return { createHost: createHost, QUEUE_MAX: QUEUE_MAX };

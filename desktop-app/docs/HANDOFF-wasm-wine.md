@@ -1372,3 +1372,6 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 5. pSetWindowText 標題同步（需改 wasm、新資產目錄）。
 6. 小畫家／接龍相依資產（下載需使用者同意）；calc／mspaint 發佈後加到 `FA_WINE_LINK_DIRS`。
 7. 無 SharedArrayBuffer 的網頁環境，程式閒置時仍收不到輸入。
+
+## 2.63 視窗過大與沒自動彈出的根因（v765）
+- v762 在 `gui_host.js` 把註解寫在行中，`bar`、`minW`、`minH`、`popH`、`floating` 全被註解掉：視窗撐到 480 寬（畫面放大）、雙標題列、不自動彈出。已修，拿掉 `popOut` 補丁；`gui_host.test.js` 55 項通過（§2.61 說它改動前就失敗，原因即此）。TODO 第 3 項結案。
