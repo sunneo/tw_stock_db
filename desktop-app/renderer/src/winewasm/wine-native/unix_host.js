@@ -100,6 +100,8 @@ class UnixHost {
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
     // init_first_thread 的回覆：reply_header（8 bytes）後是 pid@8、tid@12；rootless 的 SC_CLOSE 投遞需要這個執行緒 id
     if (code === this.codes.init_first_thread && r.reply && r.reply.length >= 16) this.srv.guiTid = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getUint32(12, true);
+    // 視窗銷毀（彈出式選單關閉等）告知宿主：宿主把它疊在主視窗上的畫面拿掉（destroy_window_request.handle @12）
+    if (code === this.codes.destroy_window && !r.status && this.ctx.onGuiWindow) this.ctx.onGuiWindow({ hwnd: new DataView(header.buffer, header.byteOffset, header.length).getUint32(12, true), x: 0, y: 0, w: 0, h: 0, gone: true });
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
     if (process.env.UNIX_TRACE && varBytes.length) console.log('REQVAR', Object.keys(this.codes).find((k) => this.codes[k] === code), varBytes.length, JSON.stringify(Buffer.from(varBytes.subarray(0, 64)).toString('utf16le')));
     if (process.env.KEYDBG && (code === this.codes.set_key_value || code === this.codes.create_key || code === this.codes.open_key)) { const hv = new DataView(header.buffer, header.byteOffset, header.length); const nl = code === this.codes.set_key_value ? hv.getUint32(20, true) : 0; console.log('KEYDBG ' + Object.keys(this.codes).find((k) => this.codes[k] === code) + ' ' + Buffer.from(varBytes).subarray(0, code === this.codes.set_key_value ? nl : 200).toString('utf16le').replace(/\0.*/s, '')); }

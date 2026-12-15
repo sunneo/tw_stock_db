@@ -20,7 +20,7 @@ const { loadWineAssets } = require('./assets_loader.js');
     }
   };
   const self_ = {
-    postMessage: (m) => { if (m.type === 'gui_window') console.log('HOSTWIN hwnd=' + m.hwnd + ' x=' + m.x + ' y=' + m.y + ' w=' + m.w + ' h=' + m.h); if (m.type === 'stdout') out.push(Buffer.from(m.bytes)); else if (m.type === 'end') { end = m; resolveEnd(); } else if (m.type === 'file') console.log('FILE ' + m.path + ' = ' + JSON.stringify(Buffer.from(m.bytes).toString())); else if (m.type === 'stderr') process.stderr.write(Buffer.from(m.bytes)); else if (m.type === 'gui_frame') gui(m); },
+    postMessage: (m) => { if (m.type === 'gui_window') console.log('HOSTWIN hwnd=' + m.hwnd + ' x=' + m.x + ' y=' + m.y + ' w=' + m.w + ' h=' + m.h + (m.gone ? ' gone' : '')); if (m.type === 'stdout') out.push(Buffer.from(m.bytes)); else if (m.type === 'end') { end = m; resolveEnd(); } else if (m.type === 'file') console.log('FILE ' + m.path + ' = ' + JSON.stringify(Buffer.from(m.bytes).toString())); else if (m.type === 'stderr') process.stderr.write(Buffer.from(m.bytes)); else if (m.type === 'gui_frame') gui(m); },
   };
   // 刻意不給 require／process／Buffer／module／fs：任何殘留的 Node 相依都會在這裡 ReferenceError
   const ctx = vm.createContext({ self: self_, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap, SharedArrayBuffer: process.env.NOSAB ? undefined : SharedArrayBuffer });
