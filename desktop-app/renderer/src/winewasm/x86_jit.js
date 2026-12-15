@@ -97,7 +97,9 @@
         if (ins.which === 'clc' || ins.which === 'stc') return { reads: 0, writes: FC };
         return { reads: 0, writes: 0 };
       // 不讀旗標的通用指令（翻譯後不碰旗標）；其餘未知種類保守地讀全部旗標（可能逃脫給直譯器）
-      case 'bitscan': case 'bswap': case 'cdq': case 'cwde': case 'cpuid':
+      // bsf／bsr（來源為 0 時只寫 ZF；否則寫 ZF、SF、CF、OF、PF）；tzcnt／lzcnt 寫全部旗標
+      case 'bitscan': return ins.cnt ? { reads: 0, writes: FALL } : { reads: 0, writes: FZ };
+      case 'bswap': case 'cdq': case 'cwde': case 'cpuid':
       case 'enter': case 'lea': case 'leave': case 'movseg': case 'movx': case 'movx16': case 'mov':
       case 'pop': case 'push': case 'rdtsc': case 'xchg':
         return { reads: 0, writes: 0 };
@@ -710,6 +712,21 @@
       if (ins.cnt.cl) throw new Error('translate: 16-bit shift by CL not translated');
       const c = ins.cnt.imm & 31;
       if (c === 0) return;   // 次數為 0：什麼都不做（不寫目的地、不改旗標）
+      if (ins.kind === 'rol') {   // 16 位元左旋（與 shiftJS16 相同）：k＝c&15（k＝0 時不旋轉）；只寫 CF、OF，ZF／SF／PF 不動
+        const k = c & 15;
+        loadOp16(ins.dst); emit(op.local_set(A));
+        if (k === 0) { emit(op.local_get(A)); emit(op.local_set(R)); }
+        else {
+          emit(op.local_get(A)); emit(op.i32_const(k)); emit(op.i32_shl);
+          emit(op.local_get(A)); emit(op.i32_const(16 - k)); emit(op.i32_shr_u); emit(op.i32_or);
+          emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+        }
+        emit(op.local_get(R)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
+        emit(op.local_get(CF)); emit(op.i32_xor); emit(op.local_set(OF));
+        storeOp16(ins.dst, () => emit(op.local_get(R)));
+        return;
+      }
       if (c > 15) throw new Error('translate: 16-bit shift count ' + c + ' not translated');
       if (ins.kind !== 'shl' && ins.kind !== 'shr' && ins.kind !== 'sar') throw new Error('translate: 16-bit shift ' + ins.kind + ' not translated');
       loadOp16(ins.dst); emit(op.local_set(A));
@@ -760,6 +777,33 @@
       emit(op.local_get(T2)); emit(op.local_set(0));
       emit(op.local_get(R)); emit(op.local_set(2));
       emit(op.end);
+      emit(op.end);
+    };
+
+    // bsf／bsr（ins.cnt＝false）與 tzcnt／lzcnt（ins.cnt＝true）。語意與直譯器相同（見 x86_subset.js 的 bitscan）：
+    //   bsf/bsr：來源為 0 → 只寫 ZF＝1，目的不變，其他旗標不動；否則 ZF＝0、目的＝位元索引、SF＝CF＝OF＝PF＝0。
+    //   tzcnt/lzcnt：目的＝計數（來源為 0 時 32）；CF＝來源為 0；ZF＝結果為 0；SF＝OF＝PF＝0。
+    // wasm 的 ctz／clz 在 0 時都是 32，所以計數可以直接用。
+    const bitscanGx = (ins) => {
+      loadOp(ins.src, 32); emit(op.local_set(T1));
+      if (ins.cnt) {
+        emit(op.local_get(T1)); emit(op.i32_eqz); emit(op.local_set(CF));   // CF＝來源為 0
+        if (ins.rev) { emit(op.local_get(T1)); emit(op.i32_clz); }
+        else { emit(op.local_get(T1)); emit(op.i32_ctz); }
+        emit(op.local_set(ins.d));
+        emit(op.local_get(ins.d)); emit(op.i32_eqz); emit(op.local_set(ZF));
+        emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL));
+        return;
+      }
+      emit(op.local_get(T1)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.i32_const(1)); emit(op.local_set(ZF));   // 來源為 0：只寫 ZF，目的不變
+      emit(op.else);
+      emit(op.i32_const(0)); emit(op.local_set(ZF));
+      if (ins.rev) { emit(op.i32_const(31)); emit(op.local_get(T1)); emit(op.i32_clz); emit(op.i32_sub); }
+      else { emit(op.local_get(T1)); emit(op.i32_ctz); }
+      emit(op.local_set(ins.d));
+      emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(CF));
+      emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL));
       emit(op.end);
     };
 
@@ -1027,6 +1071,7 @@
           if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins); else mulGx(ins);
           return;
         case 'flag': flagGx(ins); return;
+        case 'bitscan': bitscanGx(ins); return;
         case 'xadd': xaddGx(ins); return;
         case 'cmpxchg': cmpxchgGx(ins); return;
         case 'bt': btGx(ins); return;

@@ -142,7 +142,13 @@ const TOP_N = 25;
       flushes: cpu.stats.flushes || 0, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length,
     } : null;
-    const escapes = cpu && cpu.escInfo ? Array.from(cpu.escInfo.values()).sort((a, b) => b.hits - a.hits).slice(0, 10).map((r) => ({ eip: '0x' + (r.eip >>> 0).toString(16), where: modOf(r.eip), desc: r.desc, hits: r.hits })) : [];
+    // 逃脫前 N 名（SAMPLER_ESC_N，預設 10）；全部逃脫的命中數合計與各 reason 的彙總一併輸出
+    const ESC_N = +(process.env.SAMPLER_ESC_N || 10);
+    const escAll = cpu && cpu.escInfo ? Array.from(cpu.escInfo.values()).sort((a, b) => b.hits - a.hits) : [];
+    const escapes = escAll.slice(0, ESC_N).map((r) => ({ eip: '0x' + (r.eip >>> 0).toString(16), where: modOf(r.eip), desc: r.desc, reason: r.reason, hits: r.hits }));
+    const escTotal = escAll.reduce((s, r) => s + r.hits, 0);
+    const escByReason = {};
+    for (const r of escAll) { const k = String(r.reason || '').slice(0, 80); escByReason[k] = (escByReason[k] || 0) + r.hits; }
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
     const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（主視窗：寬高都 ≥ 300；另存對話框：按 A 之後才出現的寬高 ≥ 300 視窗）
@@ -162,7 +168,7 @@ const TOP_N = 25;
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
-      top: rows.slice(0, TOP_N), escapes, gui: timeline.filter((e) => e.k === 'win').length,
+      top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     console.log('mode', res.mode, 'jit', jitOn, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
