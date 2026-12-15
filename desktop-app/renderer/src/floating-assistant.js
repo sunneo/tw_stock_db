@@ -158710,29 +158710,44 @@ ${sourceTool.handlerScript}
         // 矩形只記下來，有畫面（flush）的視窗才開 @gui：隱藏的內部視窗（IME 等，常是 1x1）也會回報矩形
         const guiRects = new Map();
         // 彈出式選單各自留一張畫布，只在送出畫面時疊到主視窗上：主畫布不被改寫，選單關閉後不會留下殘影
-        const guiPopups = new Map();   // hwnd -> { canvas, dx, dy }（dx／dy＝為了放進主視窗而平移的量）
+        const guiPopups = new Map();   // hwnd -> { canvas, dx, dy, target }（target＝承載它的視窗 hwnd；dx／dy＝為了放進該視窗而平移的量）
         const guiFramed = new Set();   // 有標題列／外框的視窗（對話框）：回報過兩種矩形（含框→去框）；選單只有一種，不算
+        // 彈出式選單的承載視窗：矩形能放進去、且與它重疊的視窗裡最上層的（最後開的）。
+        // 以前一律放進主視窗；另存新檔的下拉清單落在對話框上，就被蓋在對話框底下看不到。
+        const guiPopupTarget = (pr) => {
+            let best = null;
+            for (const g of guiWins.values()) {
+                if (g.closed) continue;
+                if (pr.w <= g.w && pr.h <= g.h && pr.x < g.ox + g.w && pr.x + pr.w > g.ox && pr.y < g.oy + g.h && pr.y + pr.h > g.oy) best = g;
+            }
+            return best;
+        };
         const guiRectsSeen = (m) => {
             const p = guiRects.get(m.hwnd);
-            if (p && p.w > 1 && p.h > 1 && m.w > 1 && m.h > 1 && m.x > p.x && m.y > p.y && m.w < p.w && m.h < p.h) guiFramed.add(m.hwnd);
+            // 有標題列的外框：去掉標題列後，頂端至少往下縮一個標題列高度；彈出式選單只會小幅移動（1～2 px），不算外框
+            if (p && p.w > 1 && p.h > 1 && m.w > 1 && m.h > 1 && m.x > p.x && m.y - p.y >= 10 && m.w < p.w && m.h < p.h) guiFramed.add(m.hwnd);
         };
         const guiPresent = async (g) => {
             let src = g.canvas;
-            if (g.hwnd === guiMainHwnd && guiPopups.size) {
+            const pops = [...guiPopups].filter(([, p]) => p.target === g.hwnd);
+            if (pops.length) {
                 src = new OffscreenCanvas(g.canvas.width, g.canvas.height);
                 const x = src.getContext('2d');
                 x.drawImage(g.canvas, 0, 0);
-                for (const [hwnd, p] of guiPopups) { const r = guiRects.get(hwnd); if (r) x.drawImage(p.canvas, r.x - g.ox + p.dx, r.y - g.oy + p.dy); }
+                for (const [hwnd, p] of pops) { const r = guiRects.get(hwnd); if (r) x.drawImage(p.canvas, r.x - g.ox + p.dx, r.y - g.oy + p.dy); }
             }
             const bmp = await createImageBitmap(src);
             const host = this._terminalGuiHost(session);
             try { host.present(g.id, g.node, bmp); } catch (_) { try { bmp.close(); } catch (_2) { /* */ } }
         };
         const guiWindow = async (m) => {
+            if (globalThis.WINE_GUI_DEBUG) console.log('[wine-gui] window', m.hwnd.toString(16), m.gone ? 'gone' : [m.x, m.y, m.w, m.h].join(','), 'framed', guiFramed.has(m.hwnd));
             if (m.gone) {   // 視窗已銷毀
                 guiRects.delete(m.hwnd); guiFramed.delete(m.hwnd);
-                const main = guiWins.get(guiMainHwnd), own = guiWins.get(m.hwnd);
-                if (guiPopups.delete(m.hwnd) && main && !main.closed) await guiPresent(main);
+                const own = guiWins.get(m.hwnd), pop = guiPopups.get(m.hwnd), tgt = pop ? guiWins.get(pop.target) : null;
+                guiPopups.delete(m.hwnd);
+                for (const [h, p] of guiPopups) { if (p.target === m.hwnd) guiPopups.delete(h); }   // 承載視窗銷毀：它的選單一起拿掉
+                if (tgt && !tgt.closed && tgt.hwnd !== m.hwnd) await guiPresent(tgt);
                 if (own) {   // 對話框按 OK、Game→Exit 等：程式銷毀了視窗，外框一起關掉
                     guiWins.delete(m.hwnd);
                     if (m.hwnd === guiMainHwnd) { guiMainHwnd = null; guiPopups.clear(); }
@@ -158757,20 +158772,21 @@ ${sourceTool.handlerScript}
             }
         };
         const guiFrame = async (m) => {
+            if (globalThis.WINE_GUI_DEBUG) { let nz = 0; const d = m.rgba; for (let i = 0; i < d.length; i += 4) if (d[i] | d[i + 1] | d[i + 2]) nz++; console.log('[wine-gui] flush', m.hwnd.toString(16), 'dirty', m.x, m.y, m.w, m.h, 'surface', m.sw + 'x' + m.sh, 'nonblack', nz); }
             let g = guiWins.get(m.hwnd);
             if (g && g.closed) return;   // 已關閉的視窗：程式若仍在畫，忽略（不重開）
-            // 彈出式選單（Wine 的 owned popup）：矩形整個落在主視窗裡的，畫進主視窗的畫布（位置與主視窗一致，不另開一個有外框的視窗）
-            const mainG = guiMainHwnd !== null ? guiWins.get(guiMainHwnd) : null, pr = guiRects.get(m.hwnd);
-            if (mainG && !mainG.closed && m.hwnd !== guiMainHwnd && !guiWins.has(m.hwnd) && !guiFramed.has(m.hwnd) && pr && pr.w > 1 && pr.h > 1
-                && pr.w <= mainG.w && pr.h <= mainG.h && pr.x < mainG.ox + mainG.w && pr.x + pr.w > mainG.ox && pr.y < mainG.oy + mainG.h && pr.y + pr.h > mainG.oy) {
-                // 超出主視窗一點的選單平移進來（滑鼠座標在 drainWineInput 反向補回）
-                const dx = Math.min(0, mainG.ox + mainG.w - (pr.x + pr.w)) + Math.max(0, mainG.ox - pr.x);
-                const dy = Math.min(0, mainG.oy + mainG.h - (pr.y + pr.h)) + Math.max(0, mainG.oy - pr.y);
+            // 彈出式選單（Wine 的 owned popup）：矩形整個落在某個視窗裡的，畫進那個視窗的畫布（位置與它一致，不另開一個有外框的視窗）
+            const pr = guiRects.get(m.hwnd), tg = pr && pr.w > 1 && pr.h > 1 && !guiWins.has(m.hwnd) && !guiFramed.has(m.hwnd) ? guiPopupTarget(pr) : null;
+            if (tg) {
+                // 超出承載視窗一點的選單平移進來（滑鼠座標在 drainWineInput 反向補回）
+                const dx = Math.min(0, tg.ox + tg.w - (pr.x + pr.w)) + Math.max(0, tg.ox - pr.x);
+                const dy = Math.min(0, tg.oy + tg.h - (pr.y + pr.h)) + Math.max(0, tg.oy - pr.y);
                 let p = guiPopups.get(m.hwnd);
-                if (!p || p.canvas.width !== pr.w || p.canvas.height !== pr.h) { p = { canvas: new OffscreenCanvas(pr.w, pr.h), dx, dy }; guiPopups.set(m.hwnd, p); }
-                p.dx = dx; p.dy = dy;
+                if (!p || p.canvas.width !== pr.w || p.canvas.height !== pr.h) { p = { canvas: new OffscreenCanvas(pr.w, pr.h) }; guiPopups.set(m.hwnd, p); }
+                p.dx = dx; p.dy = dy; p.target = tg.hwnd;
+                if (globalThis.WINE_GUI_DEBUG) console.log('[wine-gui] popup', m.hwnd.toString(16), 'rect', pr.x, pr.y, pr.w, pr.h, '→ 承載', tg.hwnd.toString(16), 'shift', dx, dy);
                 p.canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer, m.rgba.byteOffset, m.rgba.length), m.w, m.h), m.x, m.y);
-                await guiPresent(mainG);
+                await guiPresent(tg);
                 return;
             }
             if (!g) {
