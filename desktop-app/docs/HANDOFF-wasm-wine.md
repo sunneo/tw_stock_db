@@ -1642,3 +1642,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - 判讀：選了之後，客體在 `WindowFromPoint`／`_TrackMouseEvent`／`mouse_event` 的迴圈裡忙了約 77 秒，沒有進系統呼叫。這很可能就是「選了很久才重畫」的主因。
 - **未重現**：§2.74 TODO 的「read 於空的管線：伺服端未回覆」（user32+0x17676）。三次 90–100 秒的執行都沒有出現，sysSec 小，沒有長時間的 NtUserGetMessage 等待，所以目前沒有可對照的請求碼。
 - **下一步**：找出呼叫 `WindowFromPoint` 與 `_TrackMouseEvent` 的迴圈位址（回傳位址與呼叫者），判斷是 comctl32 下拉的滑鼠追蹤迴圈，還是我們送出的 mouse_event 造成的重複觸發。
+
+### TODO：假印表機「列印成 PDF」（使用者要求 2026-12-15）
+- 目前沒有印表機：Wine 的印表機清單來自 CUPS（我們沒有），所以記事本 File>Print／Page Setup、mspaint 列印都沒有可選裝置。
+- 路線 A（建議先做）：在登錄檔註冊一台 PostScript 印表機（HKCU\Software\Wine\Printers\<名稱>，驅動用 Wine 內建 wineps.drv，埠設 FILE: 或固定檔 /work/.print/out.ps），客體正常列印就得到 PostScript；宿主在工作完成後把 .ps 轉成 PDF（wineps 輸出是受限方言，寫一個最小 PS 直譯器→PDF 轉換即可：路徑、文字、點陣影像、ISO-Latin 編碼；字型嵌入或用 PDF 內建 14 字型）。優點：客體端幾乎不用改；缺點：需要 PS→PDF 轉換器與字型對應。
+- 路線 B：在 winspool 層攔截（EMF／GDI 記錄）直接生成 PDF；需要自訂 printer driver，工作量較大。
+- 驗證：notepad 列印一段中英文 → 產出 PDF → 在工作區可開啟；先用 headless sampler 驗 EnumPrinters 回傳該印表機、Print 對話框能列出。
+- 前置：確認 winspool.drv／wineps.drv／comdlg32 PrintDlg 在我們的資產內（缺的話要新增資產，需先問使用者）。
