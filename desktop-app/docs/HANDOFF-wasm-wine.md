@@ -1671,3 +1671,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   1. 確認 256px 的請求方（comdlg32／shell32 哪一層、SHIL 旗標）與快取是否失效。
   2. 修法：優先在請求端裁剪（Save As 清單的 Large icon 不需要 256px）或補上快取；其次才是 `_create_alpha_bitmap` 的宿主加速（需指紋驗證與差分測試）。本輪未實作，因為正確性與請求端根因尚未確認。
 - **驗證（本 commit）**：`x86_subset_test.js` 76 項通過；`m0_run.js --native` 比對通過。
+
+#### 2.78 續（leader 指示 (1)：上層確認）
+- `SAMPLER_CALLS={"spec":"user32.dll!CreateIconIndirect","nargs":1,"dedupe":true,"bt":3}`（90 秒，Alt→F→A，選項後 Enter）：CreateIconIndirect 共 27 次，依返回位址去重後兩個呼叫者：
+  - `comctl32.dll!ImageList_GetIcon+0x1c8`：24 次（返回位址 0x7a43241a）。
+  - 另一個（3 次）是 user32 內的 CopyImage 路徑（與 §2.78 前段相同）。
+- 上層（ebp 鏈，僅供參考，可能不完整）：`comctl32!ImageList_GetIcon+0x1c8 <- comctl32!HIMAGELIST_QueryInterface+0x3e97 <- shell32!SHGetFileInfoW+0xf22`。也就是說，SHGetFileInfoW 向 comctl32 的圖示清單要圖示，清單在缺圖時才建立 CreateIconIndirect。
+- 256px 是 JUMBO 清單：與上面的 4 尺寸規律一致（每項 32/16/48/256 各一次，256 佔像素 95%）。我沒有讀 shell32 iconcache.c 的原始碼，所以「4 張清單各載一次」仍是依 leader 的敘述與觀察到的規律，尚未逐行確認。comdlg32 本身沒有要求 256。
+- 結論：根因在 shell32 SHGetFileInfoW 的圖示快取（未命中就對 4 張清單各建一次），不是 Save As 的清單程式。
+- 未做：(2) 原生加速 `_create_alpha_bitmap`（需指紋驗證與差分測試）、(3) JUMBO 延遲建立的可行性草案。兩者尚未開始，本次因接近 context 門檻而停止。
