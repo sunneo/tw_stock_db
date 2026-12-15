@@ -1616,3 +1616,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 長跑取樣（sa1）結束訊息：「read 於空的管線：伺服端未回覆（協定不一致）」，出錯點 user32.dll+0x17676，返回位址 win32u.dll+0xe338；wall 6264 秒、客體忙碌只有 56 秒、系統呼叫佔 6214 秒。即客體送出某個 wineserver 請求後，我們的 wsrv（wsrv_host.js／wsrv.wasm）沒有回覆，客體一直等。
 - 很可能是 Save As 檢視元件建不起來（檔案清單空白）、切換檢視崩潰、下拉選項後長時間不重畫的共同根因之一（其他 exit=124 的取樣可能同因，看 sysSec 是否很大）。
 - 下一步：從 user32+0x17676 往回找呼叫的 wineserver 請求碼（server_call 的 req 號：在 win32u／user32 對應函式前讀 req code），對照 Wine 10 server/protocol.def 找名稱，查 wsrv 是否未實作／回覆格式不符；補實作或回覆 STATUS 錯誤碼讓客體繼續。
+
+### 2.75 Save As 熱點直方圖（選項前／後）、取樣器長跑修正（Haiku worker；單次量測，有雜訊）
+- **取樣器改動**（`tools/x86_sampler.js`）：(a) 長跑結束改為每個 runSlice 返回後以牆鐘判斷（客體同步迴圈裡 setTimeout 不觸發）；(b) 每 20 秒寫 `<輸出>.partial.json`，正常結束後刪除；(c) 完整模式分段：第一個 Enter（vk 13）被客體收到的時刻為分段點，輸出 `hot.before`／`hot.after`，各取前 20 名（模組，最近匯出函式名）與佔比。函式名取自 PE 匯出表；無匯出的區域會被歸到前面的匯出名，數字只作方向參考。
+- **執行**：`NODE_OPTIONS=--max-old-space-size=4096 timeout 200 node tools/x86_sampler.js <worker> <assets> notepad.exe 45 <out>`，無 JIT，完整模式，按鍵 Alt+I、F4、Down、Enter。注意：`&` 背景啟動會在 bash 工具結束時被收掉，請前景執行或用 run_in_background。
+- **結果**：停止原因 wall，wall 46 s；分段點 3.93 s；直譯 4,085,784 條；客體忙碌 4.77 s；系統呼叫 40.21 s。
+  - 系統呼叫：0x1126（NtUserGetMessage）87 次、36.9 s。其中 74 次的起點都是 eip 0x330000，每次約 0.5 s，像宿主輪詢間隔，不像計算。
+  - 選項前（忙碌 0.93 s）：ntdll `strcmp` 31.6%、`floor` 14.3%、`fabs` 8.4%、未知區段 7.5%、`wcslen` 4.4%、`towupper` 3.2%、`memcpy` 2.7%。
+  - 選項後（忙碌 4.67 s）：未知區段 15.9%（4 個進入點）、`strcmp` 13.5%、`floor` 9.0%、`fabs` 7.0%、user32 `WindowFromPoint` 4.7%、`RtlCompareUnicodeStrings` 2.9%、`memcpy` 2.7%、`wcslen` 2.4%、`RtlAllocateHeap` 2.3%、kernelbase `ZombifyActCtx` 2.0%、ucrtbase `free` 1.7%。
+- **判讀**：
+  1. 這次**沒有重現** §2.74 所說「選項後忙碌約 48 秒」。整段忙碌只有 4.77 秒，且幾乎都在分段後。
+  2. 時間大宗是等待（0x1126），不是計算。是否與 §2.74 TODO 的「伺服端未回覆」是同一件事，尚未區分。
+  3. 前幾名（strcmp、wcslen、memcpy、memset）屬於 accel-w1 的範圍，本段不動。
+  4. 熱點數字只是單次樣本。要比較「選項前後」的差，需要多次量測。
+- **未做**：(3) GuestDebugger 讀 comdlg32 `dlg+0x38`。取樣器與 GuestDebugger 目前只認匯出名，comdlg32 內部的 FILEDLG95 函式位址要先從反組譯找，尚未完成。
+- **下一步（建議）**：在同一情境下記錄 wsrv 收到與回覆的請求碼，確認 0x1126 那 74 次等待是「沒有輸入的閒置」還是「等伺服端回覆」。這比計算優化更可能是「選完沒重畫」的原因。

@@ -4,42 +4,58 @@
 //   3. 逐進入點（eip）的派送次數與時間，區分 JIT（編譯區塊）與直譯；附模組＋偏移，依時間排序。
 //   4. 宿主長間隔（超過 GAP_MS 沒有派送）依起點 eip＋eax 歸類（eax＝系統呼叫號，int 0x2e 時）。
 //   5. JIT 逃脫（escape）統計與編譯次數（cpu.stats、cpu.escInfo）。
+//   6. 熱點直方圖（完整模式）：分兩段「選項前／選項後」，依（模組，最近匯出函式名）彙總前 20 名與佔比。
+//      分段點＝第一個 SAMPLER_SPLIT_VK（預設 13＝Enter）按下注入的時刻（在客體實際收到時記錄）。
 //
 // 掛鉤：x86_subset.js 建構子會呼叫全域 __wineX86Probe（有才呼叫），把新 CPU 交給我們。
 //   輕量模式（SAMPLER_LITE=1）：只包 cpu.runSlice（每切片一次，額外成本很小），做 1、2、5。
-//   完整模式（預設）：另包 cpu.blocks.get（每次派送一次），做 3、4；成本較高，時間會被放大。
+//   完整模式（預設）：另包 cpu.blocks.get（每次派送一次），做 3、4、6；成本較高，時間會被放大。
 // 時間歸屬（完整模式）：兩次派送之間的時間算在前一個進入點上；超過 GAP_MS 的間隔算成宿主長間隔。
+//
+// 長跑（SAMPLER_SECS 以上）：客體同步迴圈裡 setTimeout 不會觸發，所以結束判斷改在每個 runSlice 返回後
+//   用 Date.now() 檢查牆鐘；每 20 秒把部分統計寫到 <輸出 json>.partial.json。setTimeout 仍保留為後備。
+//   若客體整段都卡在單一 runSlice 內，兩者都不會觸發（這是已知限制）。
 //
 // 用法：node tools/x86_sampler.js <worker.js 打包檔> <assets 目錄（含 wine/）> <exe> <秒數> <輸出 json>
 //   worker.js 須由目前的原始碼建出：node tools/build_web_runtime.js <輸出檔>
+//   建議：NODE_OPTIONS=--max-old-space-size=4096，並以 timeout 包住，於背景執行。
 //   固定情境：/work50 下 50 個檔案，notepad 的 Alt、F、A 開另存新檔（與 Save As 慢速重現相同）。
 //   環境變數：SAMPLER_LITE=1 輕量模式；SAMPLER_JIT=1 假設開啟翻譯器（與 linux_abi.js 的設定相同；
-//   Wine 執行期目前沒有開 JIT，這個開關只用來量「開了會怎樣」）；SAMPLER_FULL=<檔> 另存完整進入點表。
+//   Wine 執行期目前沒有開 JIT，這個開關只用來量「開了會怎樣」）；SAMPLER_FULL=<檔> 另存完整進入點表；
+//   SAMPLER_SCRIPT 完全取代預設按鍵；SAMPLER_SPLIT_VK=<vk> 分段用按鍵（預設 13）。
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const { loadWineAssets } = require('../web/assets_loader.js');
 const { ldrModules } = require('../guest_debug.js');
 
-const GAP_MS = 200;     // 超過這個間隔沒有派送，視為宿主時間（完整模式）
+const GAP_MS = 200;          // 超過這個間隔沒有派送，視為宿主時間（完整模式）
 const TOP_N = 25;
+const HOT_N = 20;            // 熱點直方圖每段取前 N 名
+const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
 
 (async () => {
   const [, , workerJs, assetDir, exePath, secs, outJson] = process.argv;
   if (!workerJs || !outJson) { console.error('用法：node tools/x86_sampler.js <worker.js> <assets> <exe> <秒數> <輸出 json>'); process.exit(2); }
   const t0 = Date.now(); const at = () => (Date.now() - t0) / 1000;
+  const deadlineMs = +secs * 1000;
   const assets = await loadWineAssets((rel) => Promise.resolve(new Uint8Array(fs.readFileSync(path.join(assetDir, 'wine', rel)))));
   const exe = new Uint8Array(fs.readFileSync(exePath));
 
   const lite = !!process.env.SAMPLER_LITE;
   const jitOn = !!process.env.SAMPLER_JIT;
   const J = jitOn ? require('../../x86_jit.js') : null;
+  const SPLIT_VK = +(process.env.SAMPLER_SPLIT_VK || 13);
 
-  const eips = new Map();          // eip → { jit, interp, ns }（完整模式）
+  // 分段：phases[0]＝分段前（選項前），phases[1]＝分段後（選項後）；完整模式才會有資料
+  const phases = [new Map(), new Map()];   // eip → { jit, interp, ns }
+  let phase = 0, splitAt = null;
   const gaps = new Map();          // 起點 "eip eax=…" → { n, ms }（完整模式）
-  const sysByEax = new Map();   // 系統呼叫號（eax）→ {n, ms}
+  const sysByEax = new Map();      // 系統呼叫號（eax）→ {n, ms}
   let sysMs = 0;
   let cpuRef = null, inSliceMs = 0, sliceCalls = 0, nDispatch = 0, gapNs = 0;
-  let cur = null, curKey = '', tCur = 0;
+  let cur = null, curKey = '', tCur = 0;   // cur＝上一個派送的 entry 物件
+  let done = false, end = null;
+  let nextDump = Date.now() + DUMP_EVERY_MS;
 
   // 第一次切片時才設定翻譯器（建構子之後才設：建構子會覆寫 jitFactory／table）
   const arm = (cpu) => {
@@ -50,12 +66,53 @@ const TOP_N = 25;
   };
 
   // 系統呼叫（int 0x2e 等陷阱）的宿主時間：包住 onInt（每次陷阱一次，成本很小）。含宿主等待（例如 GetMessage 等輸入）。
-  // 建構子之後 onInt 才設好，所以在第一次切片時包。
   const wrapSys = (cpu) => {
     if (cpu.sysWrapped || !cpu.onInt) return;
     cpu.sysWrapped = true;
     const oi = cpu.onInt;
     cpu.onInt = (vec, c) => { const t = performance.now(); const k = (cpu.S[0] >>> 0).toString(16); try { return oi(vec, c); } finally { const d = performance.now() - t; sysMs += d; const s = sysByEax.get(k) || { n: 0, ms: 0 }; s.n++; s.ms += d; sysByEax.set(k, s); } };
+  };
+
+  // 部分統計（長跑中途寫檔，供判讀；不影響結果）
+  const snapshot = () => ({
+    partial: true, wallSec: +at().toFixed(1), sliceCalls, dispatches: nDispatch,
+    interp: cpuRef ? cpuRef.stats.interp : null, busySec: +(((inSliceMs - sysMs) / 1000)).toFixed(2),
+    sysSec: +(sysMs / 1000).toFixed(2), phase, splitAt, ended: !!end,
+  });
+  const dumpPartial = () => { try { fs.writeFileSync(outJson + '.partial.json', JSON.stringify(snapshot(), null, 1)); } catch (_) { /* 寫檔失敗不影響量測 */ } };
+
+  // PE 匯出表（客體記憶體，PE32）：回傳依 RVA 排序的 [{ rva, name }]；讀不到時回傳空陣列
+  const expCache = new Map();
+  const exportsOf = (cpu, base) => {
+    if (expCache.has(base)) return expCache.get(base);
+    const list = [];
+    try {
+      const dv = cpu.dv, r32 = (a) => dv.getUint32(a >>> 0, true), r16 = (a) => dv.getUint16(a >>> 0, true);
+      const pe = base + r32(base + 0x3c);
+      const expRva = r32(pe + 0x18 + 0x60);   // DataDirectory[0]（PE32：可選標頭 0x60）
+      if (expRva) {
+        const ed = base + expRva;
+        const nNames = r32(ed + 0x18), aF = base + r32(ed + 0x1c), aN = base + r32(ed + 0x20), aO = base + r32(ed + 0x24);
+        for (let i = 0; i < nNames; i++) {
+          const nm = base + r32(aN + 4 * i);
+          let s = ''; for (let j = 0; j < 256; j++) { const c = dv.getUint8(nm + j); if (!c) break; s += String.fromCharCode(c); }
+          list.push({ rva: r32(aF + 4 * r16(aO + 2 * i)), name: s });
+        }
+      }
+    } catch (_) { /* 客體狀態不完整：只保留已讀到的 */ }
+    list.sort((a, b) => a.rva - b.rva);
+    expCache.set(base, list);
+    return list;
+  };
+  // eip → "模組!最近匯出函式名"（無匯出則「模組!偏移」）
+  const fnKeyOf = (cpu, mods, eip) => {
+    const v = eip >>> 0;
+    const m = mods.find((x) => v >= x.base && v < x.base + x.size);
+    if (!m) return '?';
+    const off = (v - m.base) >>> 0;
+    let best = null;
+    for (const x of exportsOf(cpu, m.base)) { if (x.rva <= off) best = x; else break; }
+    return m.name + '!' + (best ? best.name : 'off:0x' + off.toString(16));
   };
 
   const probe = (cpu) => {
@@ -67,8 +124,14 @@ const TOP_N = 25;
       arm(cpu);
       wrapSys(cpu);
       sliceCalls++;
+      const tn = Date.now();
+      if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
       const t = performance.now();
-      try { return rs(eip, budget); } finally { inSliceMs += performance.now() - t; }
+      let r;
+      try { r = rs(eip, budget); } finally { inSliceMs += performance.now() - t; }
+      // 長跑結束判斷：客體同步迴圈裡 setTimeout 不會觸發，所以在切片返回後檢查牆鐘
+      if (Date.now() - t0 >= deadlineMs) finish('wall');
+      return r;
     };
     if (lite) return;
     const blocks = cpu.blocks, g = blocks.get.bind(blocks);
@@ -76,25 +139,26 @@ const TOP_N = 25;
       const now = performance.now();
       if (cur !== null) {
         const gap = now - tCur;
-        if (gap <= GAP_MS) eips.get(cur).ns += gap;
+        if (gap <= GAP_MS) cur.ns += gap;
         else {
           gapNs += gap;
           const s = gaps.get(curKey) || { n: 0, ms: 0 }; s.n++; s.ms += gap; gaps.set(curKey, s);
         }
       }
       const f = g(eip);
-      let e = eips.get(eip);
-      if (!e) { e = { jit: 0, interp: 0, ns: 0 }; eips.set(eip, e); }
+      const M = phases[phase];
+      let e = M.get(eip);
+      if (!e) { e = { jit: 0, interp: 0, ns: 0 }; M.set(eip, e); }
       if (f) e.jit++; else e.interp++;
       nDispatch++;
-      cur = eip; tCur = performance.now();
+      cur = e; tCur = performance.now();
       curKey = eip.toString(16) + ' eax=0x' + (cpu.S[0] >>> 0).toString(16);
       return f;
     };
   };
 
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
-  const out = []; let end = null; const timeline = []; const surfaces = new Map(); const fileOut = [];
+  const out = []; const timeline = []; const surfaces = new Map(); const fileOut = [];
   const self_ = {
     postMessage: (m) => {
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, w: m.w, h: m.h, gone: !!m.gone });
@@ -120,11 +184,18 @@ const TOP_N = 25;
   const extra = process.env.SAMPLER_KEYS ? JSON.parse(process.env.SAMPLER_KEYS).flatMap(([ms, vk]) => [[ms, K(vk)], [ms + 100, K(vk, 1)]]) : [];
   // SAMPLER_SCRIPT=[[ms,vk,up?],…]：完全取代預設按鍵（可按住、可打字），例如 H、I、Alt+F、A、Enter、Alt+F4
   const script = process.env.SAMPLER_SCRIPT ? JSON.parse(process.env.SAMPLER_SCRIPT).map(([ms, vk, up]) => [ms, K(vk, up)]) : [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra];
+  const splitNow = () => { if (phase === 0) { phase = 1; splitAt = +at().toFixed(2); } };
   for (const [ms, ev] of script)
-    setTimeout(() => self_.onmessage({ data: { type: 'input', ev } }), ms);
+    setTimeout(() => {
+      // 分段點在客體實際收到按鍵時記錄（時間點取定在注入的那一刻）
+      if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK) splitNow();
+      self_.onmessage({ data: { type: 'input', ev } });
+    }, ms);
   self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
-  setTimeout(() => {
+  // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
+  function finish(why) {
+    if (done) return; done = true;
     const wall = at();
     const cpu = cpuRef;
     const mods = cpu ? ldrModules(cpu) : [];
@@ -132,12 +203,33 @@ const TOP_N = 25;
       for (const m of mods) if (eip >= m.base && eip < m.base + m.size) return m.name + '+0x' + (eip - m.base).toString(16);
       return '0x' + (eip >>> 0).toString(16);
     };
-    const full = Array.from(eips.entries()).map(([eip, e]) => ({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), jit: e.jit, interp: e.interp, ms: +e.ns.toFixed(1) }));
+    // 合併兩段（逐 eip）供 top／byModule；分段各自的直方圖另列
+    const comb = new Map();
+    for (const M of phases) for (const [eip, e] of M) { const c = comb.get(eip) || { jit: 0, interp: 0, ns: 0 }; c.jit += e.jit; c.interp += e.interp; c.ns += e.ns; comb.set(eip, c); }
+    const full = Array.from(comb.entries()).map(([eip, e]) => ({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), jit: e.jit, interp: e.interp, ms: +e.ns.toFixed(1) }));
     if (process.env.SAMPLER_FULL) fs.writeFileSync(process.env.SAMPLER_FULL, JSON.stringify(full));
     const rows = full.slice().sort((a, b) => b.ms - a.ms);
     const byMod = {};
     for (const r of full) { const k = r.where.split('+')[0]; const b = byMod[k] || (byMod[k] = { ms: 0, jit: 0, interp: 0 }); b.ms += r.ms; b.jit += r.jit; b.interp += r.interp; }
     for (const k of Object.keys(byMod)) byMod[k].ms = +byMod[k].ms.toFixed(1);
+    // 熱點直方圖：每段一份，依（模組，最近匯出函式名）彙總前 HOT_N 名與佔比（佔比以該段總時間為分母）
+    const hotOf = (M) => {
+      if (!cpu) return null;
+      let total = 0; const agg = new Map();
+      for (const [eip, e] of M) {
+        total += e.ns;
+        const k = fnKeyOf(cpu, mods, eip);
+        const a = agg.get(k) || { ms: 0, jit: 0, interp: 0, eips: 0 };
+        a.ms += e.ns; a.jit += e.jit; a.interp += e.interp; a.eips++; agg.set(k, a);
+      }
+      return {
+        totalMs: +total.toFixed(1),
+        top: Array.from(agg.entries()).sort((a, b) => b[1].ms - a[1].ms).slice(0, HOT_N).map(([k, a]) => ({
+          fn: k, ms: +a.ms.toFixed(1), pct: total ? +(100 * a.ms / total).toFixed(2) : 0, jit: a.jit, interp: a.interp, eips: a.eips,
+        })),
+      };
+    };
+    const hot = lite ? null : { before: hotOf(phases[0]), after: hotOf(phases[1]), splitAt, splitVk: SPLIT_VK };
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
@@ -152,7 +244,7 @@ const TOP_N = 25;
     for (const r of escAll) { const k = String(r.reason || '').slice(0, 80); escByReason[k] = (escByReason[k] || 0) + r.hits; }
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
-    const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（主視窗：寬高都 ≥ 300；另存對話框：按 A 之後才出現的寬高 ≥ 300 視窗）
+    const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（寬高都 ≥ 300）
     const seenW = new Set();
     for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300 && !seenW.has(e.hwnd)) { seenW.add(e.hwnd); winAppear.push({ t: +e.t.toFixed(2), hwnd: e.hwnd, w: e.w, h: e.h }); }
     if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength));
@@ -163,20 +255,24 @@ const TOP_N = 25;
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
     const busySec = (inSliceMs - sysMs) / 1000;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
-      dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod,
+      dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
-    console.log('mode', res.mode, 'jit', jitOn, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
+    try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
+    console.log('mode', res.mode, 'jit', jitOn, 'stop', why, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
     console.log('系統呼叫（含宿主等待）', res.sysSec, 's；客體忙碌（不含系統呼叫）', res.busySec, 's；前幾名', JSON.stringify(sysTop.slice(0, 3)));
     if (stats && stats.jitInstr != null) console.log('JIT 內指令', stats.jitInstr);
     if (stats) console.log('直譯指令', stats.interp, '；每秒（忙碌時間內）', res.interpInstrPerBusySec, '；JIT 呼叫', stats.jitCalls, '；編譯', stats.compiled, '（' + stats.compileMs + ' ms）；逃脫', stats.escapeHits);
     for (const r of gapTop.slice(0, 3)) console.log('  長間隔', r.at, 'n', r.n, 'ms', r.ms);
     process.exit(0);
-  }, +secs * 1000);
+  }
+
+  // 後備：若客體讓出控制，計時器也會到期
+  setTimeout(() => finish('timer'), deadlineMs);
 })().catch((e) => { console.error(e); process.exit(1); });
