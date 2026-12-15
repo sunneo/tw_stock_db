@@ -197,6 +197,7 @@ class Wsrv {
     if (varBytes && varBytes.length) { varP = this.malloc(varBytes.length); this.putBytes(varP, varBytes); }
     const repSize = this.exp.wsrv_reply_size();
     const repP = this.malloc(repSize);
+    this.lastReqCode = reqCode;   // 最近一次請求的索引（診斷用：卡住時記錄等待中的請求，見 DeadlineError）
     const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
     sharedSync(this); if (process.env.SHAREDDBG) sharedDump('after');
     const reply = this.bytes(repP, repSize);
@@ -519,6 +520,13 @@ function LIBC(w) {
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
+          // 牆鐘截止（取樣器設定 __wineWallDeadline，毫秒）：客體等伺服端回覆（沒有計時器、沒有輸入）時，這個迴圈會一直等。
+          // 超過截止就丟出可辨識的 DeadlineError，讓取樣器收尾並記錄卡住的現場（沒有設定就不檢查）。
+          if (typeof __wineWallDeadline !== 'undefined' && Date.now() > __wineWallDeadline) {
+            const lastReq = w.srvRef ? w.srvRef.lastReqCode : undefined;
+            const e = new Error('DeadlineError：牆鐘截止時客體仍在等待伺服端回覆（read 空管線，最近請求索引 ' + lastReq + '）');
+            e.name = 'DeadlineError'; e.lastReqCode = lastReq; e.pipeFd = fd; throw e;
+          }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);

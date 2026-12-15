@@ -61,6 +61,17 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const gaps = new Map();          // 起點 "eip eax=…" → { n, ms }（完整模式）
   const sysByEax = new Map();      // 系統呼叫號（eax）→ {n, ms}
   let sysMs = 0;
+  let stuck = null;   // DeadlineError 時的現場（stuckInfo）
+  // 卡住現場：eip 與所在模組、堆疊上的返回位址鏈，以及等待中的伺服端請求（索引→名稱，名稱表 tools/wine10_req_names.json，由 wine-10.0 server/protocol.def 產生）
+  const REQ_NAMES = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'wine10_req_names.json'), 'utf8')).names; } catch (_) { return []; } })();
+  function stuckInfo(cpu, e) {
+    const mods = ldrModules(cpu), eip = (cpu.lastEip >>> 0);
+    const chain = GD.scanStack(cpu, { esp: cpu.S[4] >>> 0, words: 512, max: 8 }).map((f) => GD.describeFrame(cpu, mods, f));
+    const rq = e.lastReqCode;
+    return { message: e.message, eip: '0x' + eip.toString(16), at: GD.describeAddr ? GD.describeAddr(mods, eip) : null,
+      esp: '0x' + (cpu.S[4] >>> 0).toString(16), chain, lastReqCode: rq === undefined ? null : rq, lastReqName: rq === undefined ? null : (REQ_NAMES[rq] || '?'),
+      pipeFd: e.pipeFd === undefined ? null : e.pipeFd, interp: cpu.stats ? cpu.stats.interp : null };
+  }
   let cpuRef = null, inSliceMs = 0, sliceCalls = 0, nDispatch = 0, gapNs = 0;
   let cur = null, curKey = '', tCur = 0;   // cur＝上一個派送的 entry 物件
   let done = false, end = null;
@@ -137,7 +148,12 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
       const t = performance.now();
       let r;
-      try { r = rs(eip, budget); } finally { inSliceMs += performance.now() - t; }
+      try { r = rs(eip, budget); }
+      catch (e) {
+        // 牆鐘截止：客體卡在等待伺服端回覆。記錄卡住的現場（eip、返回位址鏈、等待中的請求名稱）後收尾
+        if (e && e.name === 'DeadlineError') { stuck = stuckInfo(cpu, e); finish('deadline'); }
+        throw e;
+      } finally { inSliceMs += performance.now() - t; }
       // 長跑結束判斷：客體同步迴圈裡 setTimeout 不會觸發，所以在切片返回後檢查牆鐘
       if (Date.now() - t0 >= deadlineMs) finish('wall');
       return r;
@@ -197,7 +213,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 120) });
     },
   };
-  const sandbox = { self: self_, __wineX86Probe: probe, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
+  // 牆鐘截止（毫秒）：wsrv_host 的管線等待迴圈每次檢查，客體卡在等待伺服端時也能收尾（見 DeadlineError）
+  const sandbox = { self: self_, __wineX86Probe: probe, __wineWallDeadline: t0 + deadlineMs, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
 
@@ -279,7 +296,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
     const busySec = (inSliceMs - sysMs) / 1000;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,

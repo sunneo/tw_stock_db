@@ -1711,3 +1711,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   4. **草案（未套用）**：`SIC_LoadIcon` 對 `SHIL_JUMBO` 不擷取，改加入 256×256 空白占位圖，保持索引同步；`SIC_ENTRY` 已有 `sSourceFile`、`dwSourceIndex`，可在需要時以 `ImageList_Replace(shell_imagelists[SHIL_JUMBO], idx, icon)` 補上；補圖的觸發點要在 `SHGetImageList(SHIL_JUMBO)` 與 `SHGetFileInfoW` 的 JUMBO 路徑。GIL_FORSHORTCUT 會同時組五張清單，捷徑路徑需維持積極建立或另行處理。
   5. **未確認（阻擋實作）**：Save As 實際向哪一張清單要圖示（`ImageList_GetIcon` 的 HIMAGELIST 參數）。若完全不用 JUMBO 清單，延遲建立就幾乎不需要補圖；必須先用除錯器（GuestDebugger）記錄該參數再決定。
   6. 尚未修改資產倉、尚未重建 dll。
+
+### 2.81 牆鐘截止（DeadlineError）＋卡住現場；「伺服端未回覆」的判讀；基線 vs M1_ACCEL（Haiku worker）
+- **截止機制（已完成）**：`wsrv_host.js` 的管線等待迴圈（pipe_r 空時）每次迭代檢查 `__wineWallDeadline`（毫秒，取樣器設定；未設定就不檢查）。超過就丟 `DeadlineError`，帶 `lastReqCode`、`pipeFd`。`x86_sampler.js` 在 runSlice 捕捉此錯誤，記錄 `stuck`（eip、所在模組、返回位址鏈、等待中請求索引與名稱）後以 `finish('deadline')` 收尾並寫出 JSON。名稱表 `tools/wine10_req_names.json`（wine-10.0 `server/protocol.def` 的 `@REQ` 順序，292 項，索引＝enum request）。
+- **卡住現場（Save As 情境，兩輪一致）**：eip＝0x330000（TRAP）；返回鏈 `win32u!NtUserGetMessage+0xc ← user32!CreateWindowStationW+0x3946 ← user32!DialogBoxIndirectParamW ← comdlg32!FindTextW ← comdlg32!GetSaveFileNameW ← notepad`。最近請求 **29＝select**（名稱表確認）。
+- **判讀（修正 §2.78／TODO 的「伺服端未回覆」）**：這不是 wsrv 未實作或回覆格式錯誤。Save As 對話框閉迴圈 `NtUserGetMessage`，向伺服端送 `select`，要等輸入或計時器。腳本按鍵在約 10.6 s 結束後沒有後續事件，也沒有計時器，所以合理地一直等。`wsrv_host.js` 原本的 `live` 等待分支在「無計時器、無輸入」時會以 `i--` 永遠迴圈，所以量測必須由截止中斷。**尚未確認**：combo-w3 記錄的 user32+0x17676 那次是否同一現象（需要同一截止機制重現）。
+- **基線 vs M1_ACCEL（同一牆鐘 90 s、同一截止、lite 模式、各一次）**：
+  | 指標 | 基線 | M1_ACCEL=1 |
+  |---|---|---|
+  | 客體忙碌（不含系統呼叫） | 53.8 s（另一輪 60.2 s） | 28.5 s |
+  | 直譯指令 | 1.210 億（另一輪 1.210 億） | 9,296 萬 |
+  | alpha_loop 命中 | — | 82（拒絕 0） |
+  | surfHash | 1bbc32f1 | 1bbc32f1（一致） |
+  - 注意：兩輪基線忙碌時間相差約 10%，屬量測雜訊；M1 只跑一輪。兩邊都跑完 90 s，但 M1 完成的工作量較多（視窗出現時間較早），所以「直譯指令少 23%」與「忙碌少約 47%」不是同一工作量的加速比。要宣稱加速，需要固定工作量（例如以 DBG 停在同一事件）後再比。
+  - 攔截的其他函式（strcmp、memcpy…）命中數也在 M1 的 accelStats 中。
+- **下一步（待辦）**：(a) 用 DBG 停在同一事件（Save As 選項後的第一個 Enter）做固定工作量比較；(b) 找 select 的等待：確認 combo-w3 的 user32+0x17676 是否同為 NtUserGetMessage→select 的閒置等待，若是就把 TODO 改為「非缺口」；(c) 仍未做 (D) 下一個熱點（現在有可用的截止，可以重跑取直方圖）。
