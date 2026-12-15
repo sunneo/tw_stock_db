@@ -86,6 +86,9 @@ function makeLive(sab) {
 
 async function runConsole(msg, post) {
   let A = msg.assets;
+  // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
+  //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
+  if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
   if (!A) {
     if (!msg.base) throw new Error('缺少 assets 或 base');
     const prog = (d, t, f) => post({ type: 'progress', done: d, total: t, file: f });
