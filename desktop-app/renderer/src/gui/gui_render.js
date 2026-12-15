@@ -1045,7 +1045,7 @@
               if (pasteKey) { key(pasteKey, true); key(pasteKey, false); }   // 剪貼簿沒有外面的新內容：交給程式自己的貼上
             });
             ta.addEventListener('blur', function () { Object.keys(held).forEach(function (k) { key(k, false); }); ta.style.display = 'none'; });
-            doc.body.appendChild(ta); el._ta = ta; ta.focus();
+            (doc.fullscreenElement || doc.body).appendChild(ta); el._ta = ta; ta.focus();   // 全螢幕時只有 fullscreenElement 能取得焦點，鍵盤捕捉框要放進去
           });
         }
         if (n.grab) {

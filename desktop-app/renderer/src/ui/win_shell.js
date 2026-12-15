@@ -89,7 +89,7 @@
       el.classList.add('fwin-pop'); if (!bar) el.classList.add('fwin-notitle'); el.style.height = ''; popped = true; maxed = false; apply(start); front();
       // position:fixed 被祖先（transform／filter…）改成相對於祖先時，位置會不對：改搬到 document.body
       // 一律搬到 document.body：留在對話裡的話，後面的訊息（下載卡片、圖片）各自的疊放環境會蓋住視窗，z-index 比不過；搬到最外層才能跟其他視窗互相比高低
-      reparent = true; document.body.appendChild(el); apply(start);
+      reparent = true; (document.fullscreenElement || document.body).appendChild(el); apply(start);   // 全螢幕中彈出的視窗也要放進全螢幕元素裡，否則畫在全螢幕之外、看不到
       // 點到哪個視窗（或裡面的輸入框取得焦點）就把它拉到最上層
       if (!el._faFront) { el._faFront = true; el.addEventListener('mousedown', function () { if (popped) front(); }, true); el.addEventListener('focusin', function () { if (popped) front(); }); }
       if (!bar) { titleEl = h('div', 'fwin-title'); titleEl.appendChild(h('b', null, titleText || '')); titleEl.appendChild(bMax); titleEl.appendChild(bPop); titleEl.appendChild(bFs); el.insertBefore(titleEl, el.firstChild); if (tools) tools.style.display = 'none'; }
@@ -123,10 +123,21 @@
       bMax.textContent = '☐'; bMax.title = '最大化（也可以雙擊標題列）'; bPop.textContent = '⤢'; bPop.title = '彈出成可以拖曳、改大小的視窗'; notify(); return ctl;
     }
     function isFs() { return document.fullscreenElement === el; }
+    // 全螢幕只畫出 fullscreenElement 與其子孫：進入時把其他彈出的視窗（對話框）搬進來，才會疊在全螢幕畫面上；離開時搬回原位
+    var fsMoved = [];
+    function fsSync() {
+      if (document.fullscreenElement === el) {
+        registry.forEach(function (c) { var x = c._el; if (x && x !== el && x.classList && x.classList.contains(fwin-pop) && !el.contains(x)) { fsMoved.push({ x: x, home: x.parentNode, next: x.nextSibling }); el.appendChild(x); } });
+        return;
+      }
+      var mv = fsMoved; fsMoved = [];
+      mv.forEach(function (m) { if (m.x.parentNode !== el) return; var home = m.home && m.home.isConnected ? m.home : document.body; home.insertBefore(m.x, m.next && m.next.parentNode === home ? m.next : null); });
+    }
     function setFs(on) { try { if (on === undefined) on = !isFs(); if (on && !isFs() && el.requestFullscreen) { var p = el.requestFullscreen(); if (p && p.catch) p.catch(function () { /* 沒有手勢或被擋就算了 */ }); } else if (!on && isFs()) { document.exitFullscreen(); } } catch (e) { /* 不支援全螢幕 */ } return ctl; }
     bFs.onclick = function () { setFs(); };
     bPop.onclick = function () { if (popped) dock(); else pop(); }; bMax.onclick = function () { setMax(!maxed); };
     var ctl = { pop: pop, dock: dock, maximize: function (on) { setMax(on === undefined ? !maxed : !!on); return ctl; }, toggleMax: function () { setMax(!maxed); return ctl; }, fullscreen: setFs, isFullscreen: isFs, isPopped: function () { return popped; }, isMaximized: function () { return maxed; }, setTitle: function (t) { titleText = t; if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = t; }, destroy: function () { if (popped) dock(); if (tools) tools.remove(); try { bMax.remove(); bPop.remove(); bFs.remove(); } catch (e) { /* */ } el.classList.remove('fwin-host'); delete el._fwin; var i = registry.indexOf(ctl); if (i >= 0) registry.splice(i, 1); }, el: el };
+    if (!el._fsHook) { el._fsHook = true; document.addEventListener(fullscreenchange, fsSync); }
     ctl._el = el; el._fwin = ctl; registry.push(ctl); if (opts.floating) pop(); return ctl;
   }
   return { decorate: decorate, registry: registry, nextTermZ: nextTermZ };
