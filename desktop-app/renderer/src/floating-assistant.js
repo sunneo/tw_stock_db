@@ -87573,9 +87573,9 @@ const TERMINAL_BUSYBOX_APPLETS = [
 // 檔案，不是額外的一份指令白名單管制。
 // 視窗程式的捷徑（stub＋捷徑）：終端機打 winemine 等同 wine winemine.exe；工作區沒有 exe 就從下面的 repo 目錄隨需下載（wine-apps/<名>/manifest.json）。
 const FA_WINE_APP_REPO = 'https://raw.githubusercontent.com/sunneo/wspi-wasm-assets/main/';
-const FA_WINE_APPS = { winemine: 'wine-apps/winemine/', calc: 'wine-apps/calc/', mspaint: 'wine-apps/mspaint/', sol: 'wine-apps/sol/' };
+const FA_WINE_APPS = { winemine: 'wine-apps/winemine/', calc: 'wine-apps/calc/', notepad: 'wine-apps/notepad/', mspaint: 'wine-apps/mspaint/', sol: 'wine-apps/sol/' };
 // Windows 程式的虛擬連結檔（佔位檔，執行時由 JS 層轉給 wine）：遊戲放 /usr/wine/game/bin，附屬應用程式放 /usr/wine/bin（有發佈資產的才列）
-const FA_WINE_LINK_DIRS = { '/usr/wine/game/bin': ['winemine'], '/usr/wine/bin': ['calc'] };
+const FA_WINE_LINK_DIRS = { '/usr/wine/game/bin': ['winemine'], '/usr/wine/bin': ['calc', 'notepad'] };
 const FA_WINE_PATH_DIRS = ['/usr/game/bin', ...Object.keys(FA_WINE_LINK_DIRS)];
 // 每段 shell 腳本前補 PATH（已經有就不重複；使用者自己 export 的 PATH 在後面套用，以使用者的為準）
 const FA_WINE_PATH_PREFIX = 'case ":$PATH:" in *:/usr/wine/game/bin:*) ;; *) export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}:/usr/game/bin:/usr/wine/bin:/usr/wine/game/bin" ;; esac\n';

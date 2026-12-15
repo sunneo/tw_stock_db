@@ -1381,3 +1381,6 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - `calc.exe` 無頭點 7、+、2、= 顯示 9。發佈在 `wspi-wasm-assets/wine-apps/calc/`（含原始碼、LGPL），連結在 `/usr/wine/bin/calc`。重建腳本邏輯見 manifest 的 build.cmd。
 - 點擊座標要加視窗邊框位移 (3,29)（無頭測試用）。
 - 下一步：記事本（Wine `programs/notepad`，用本機 Wine 原始碼編，不需下載）實測打字；小畫家、接龍要先下載相依原始碼（需使用者同意）。
+
+## 2.65 記事本上線（v767）
+- Wine 10.0 notepad 由本機原始碼建置，無頭打字 h、i、Enter、a 顯示正確；發佈在 `wine-apps/notepad/`，連結 `/usr/wine/bin/notepad`。開檔／存檔（comdlg32 對話框、工作區檔案對應）未測。
