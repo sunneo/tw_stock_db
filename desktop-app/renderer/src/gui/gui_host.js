@@ -141,11 +141,11 @@
         if (ctl) {
           shells[winId] = ctl;
           // a new window (a dialog) must end up above a maximized or full-screen window: raise it again once the focus events of the click that opened it are done,
-          // and when an element is full screen (only its own children are visible) move the window into it
+          // and when an element is full screen (nothing else on the page can be seen above it) leave full screen so the window is visible and takes the keys
           var raise = function () {
             if (views[winId] !== view || prev) { return; }
             var fs = doc.fullscreenElement;
-            if (fs && fs !== view && !(fs.contains && fs.contains(view)) && fs.appendChild) { fs.appendChild(view); }
+            if (fs && fs !== view && !(fs.contains && fs.contains(view)) && doc.exitFullscreen) { try { var pr = doc.exitFullscreen(); if (pr && pr.catch) { pr.catch(function () {}); } } catch (e) { /* ignore */ } }
             if (ctl.front) { ctl.front(); }
           };
           raise();
