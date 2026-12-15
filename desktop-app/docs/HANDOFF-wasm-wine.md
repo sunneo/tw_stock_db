@@ -1417,3 +1417,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - Ctrl+G：pkgnote/src/notepad.rc 的 ID_ACCEL 表沒有 Ctrl+G，所以沒反應是預期的（不是模擬器的錯）。
 - 與使用者的回報比對：使用者說 shift+insert、ctrl+c、ctrl+v 收不到，但無頭實測這三者都正常。所以問題很可能在網頁／桌面版的輸入路徑（畫布 keydown、宿主快捷鍵攔截、修飾鍵狀態沒送到伺服端），不在 drain 的時序上。這點還沒在瀏覽器實測。
 - 下一步：（1）查 Ctrl+A／Ctrl+F 的加速鍵比對（TranslateAccelerator 的 GetKeyState(VK_CONTROL) 與 VK 比對）；（2）在網頁版實測 Shift+Insert／Ctrl+C，看 hwInputRequest 是否送出修飾鍵事件。
+
+## 2.71 接龍（ReactOS Solitaire）上線：無頭實測通過；cards.dll 載入方式待 leader 決定（Haiku worker）
+- 結論：`sol.exe` 視窗畫出、牌面正確、點牌堆發牌、拖牌（7♥ 疊到 8♣）都已無頭實測通過；沒有缺 DLL（只匯入系統 DLL，libgcc／libstdc++ 靜態連結）。
+- 原始碼：ReactOS `master` 的 `base/applications/games/solitaire`、`sdk/lib/3rdparty/cardlib`、`dll/win32/cards`（含 `res/default` 68 張），共 140 個檔案，已逐一核對 git blob sha1。建置包：`build.sh`（WSL、mingw i686），連續兩次建置的 sha256 相同。
+- 與 ReactOS 建置的差異（都在暫存副本上做）：拿掉 `manifest_exe.rc` 那一行；`reactos/version.rc` 用空墊片；`cards.spec` 改用 `.def` 墊片；cardlib 定義 `__REACTOS__`；`-include` 墊片補 `min`／`max`、`STATUS_WAIT_0`；`-municode`。細節寫在包內 README。
+- **cards.dll 的限制（重要）**：`files` 橋接放進 `/work/cards.dll` 時，`LoadLibrary("cards.dll")` 找得到檔案，但 `NtCreateSection`／`NtMapViewOfSection` 回 EBADF，沒有顯示牌面。執行時期的 DLL 只能從覆蓋層（資產的 `i386-windows/`，掛在 system32）映射。測試時把 `cards.dll` 注入 `assets.dlls`，效果等同內建 DLL。正式交付要二選一：(a) 把 `cards.dll` 放進 wine 資產的 `i386-windows/`（由資產建置加入）；(b) 改 `worker_entry.js`，讓應用程式資料夾的檔案可以映射（renderer 程式的改動，需先回報）。
+- 授權：cards 為 LGPL-2.1；solitaire 寫「見頂層 COPYING」，即 GPL-2.0；cardlib 原作者為 Freeware 宣告，授權**未完全確定**，待確認。
+- 下一步（未做）：決定 cards.dll 的交付方式；把 `sol.exe` 接到 `/usr/wine/bin/sol` 與 manifest 的流程（同 calc）；繁中介面（`LANGUAGE_ZH_TW`）未測。
