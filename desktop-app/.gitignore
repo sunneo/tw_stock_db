@@ -34,3 +34,5 @@ build.bat
 # Python 位元碼（跑測試時產生）
 __pycache__/
 *.swp
+
+.muse-bridge/
