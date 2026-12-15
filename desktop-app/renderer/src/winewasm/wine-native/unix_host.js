@@ -287,9 +287,11 @@ class UnixHost {
     // user_name（loader.c 的 init_paths 以 getenv("USER") 設定）：WINEUSERNAME 環境變數由它組成，advapi32 的 GetUserNameW 讀的是它；
     // 沒有它時 GetUserNameW 失敗（ERROR_ENVVAR_NOT_FOUND），shell32 的 %USERPROFILE% 展開因此得到空的使用者名稱。
     const unAddr = this.u.user_name && this.u.user_name.value;
-    if (unAddr === undefined) throw new Error('user_name 未匯出（見 unix_link.js）');
-    const ustr = Buffer.from('user\0', 'latin1'); const up = this.ctx.malloc(ustr.length); this.ctx.putBytes(up, ustr);
-    this.ctx.wr32(unAddr, up);
+    // 舊資產的 unix_min.wasm 沒有此匯出時略過（不拋錯）：GetUserNameW 仍會失敗，但不影響既有路徑。
+    if (unAddr !== undefined) {
+      const ustr = Buffer.from('user\0', 'latin1'); const up = this.ctx.malloc(ustr.length); this.ctx.putBytes(up, ustr);
+      this.ctx.wr32(unAddr, up);
+    }
     // dll_dir（loader.c init_paths）：內建 PE dll 的根目錄；覆蓋層掛載於 /usr/lib/wine（m0_run.js），load_ntdll／load_apiset_dll 由此開檔
     const ddp = this.ctx.malloc(16); this.ctx.putBytes(ddp, Buffer.from('/usr/lib/wine\0', 'latin1'));
     this.u.wasm_set_dll_dir(ddp);
