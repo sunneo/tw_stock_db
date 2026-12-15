@@ -48,6 +48,29 @@ class MemProvider {
 const liveQueue = [];
 function pushLiveInput(ev) { liveQueue.push(ev); }
 
+// 共享記憶體輸入環（有 SharedArrayBuffer 時用）：客體阻塞等待時 Worker 收不到 postMessage，主執行緒改寫進這塊記憶體並 Atomics.notify，
+// 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
+const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post'];
+function makeLive(sab) {
+  const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
+  const drain = () => {
+    const out = liveQueue.splice(0);
+    if (!ctl) return out;
+    const head = Atomics.load(ctl, 0);
+    if (head - tail > 256) tail = head - 256;
+    for (; tail < head; tail++) {
+      const b = 4 + (tail % 256) * 8, t = RING_T[ctl[b]];
+      if (t === 'move') out.push({ t, x: ctl[b + 1], y: ctl[b + 2] });
+      else if (t === 'wheel') out.push({ t, delta: ctl[b + 3] });
+      else if (t === 'key') out.push({ t, vk: ctl[b + 3], up: !!ctl[b + 4] });
+      else if (t === 'post') out.push({ t, win: ctl[b + 6] >>> 0, msg: ctl[b + 3], wparam: ctl[b + 4], lparam: ctl[b + 5] });
+      else if (t) out.push({ t });
+    }
+    return out;
+  };
+  return { drain, wait: ctl ? (ms) => { Atomics.wait(ctl, 0, tail, ms); } : undefined };
+}
+
 async function runConsole(msg, post) {
   let A = msg.assets;
   if (!A) {
@@ -93,7 +116,7 @@ async function runConsole(msg, post) {
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: msg.cwd || undefined, args: msg.args || [], trace: null,
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
-    live: msg.live ? { drain: () => liveQueue.splice(0) } : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
+    live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768],

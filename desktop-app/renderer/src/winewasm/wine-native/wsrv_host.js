@@ -496,9 +496,16 @@ function LIBC(w) {
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
+          const live = w.srvRef.live;
+          if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
+            for (const e of live.drain()) w.srvRef.inputEvents.push(e);
+            while (w.srvRef.inputPending()) w.srvRef.feedInput();
+            if (o.q.buf.length) break;
+          }
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
           if (o.q.buf.length) break;
           // 沒有計時器＝伺服端沒有後續事件：若腳本還有輸入事件，送出下一個（客體閒置等待輸入）；否則照舊結束等待
+          if (live && live.wait) { if (ms !== 0) { live.wait(ms < 0 ? 1000 : Math.min(ms, 1000)); if (ms < 0) i--; } continue; }
           if (ms < 0) { if (w.srvRef.inputPending && w.srvRef.inputPending() && w.srvRef.feedInput()) continue; break; }
           if (ms > 0) sleepMs(Math.min(ms, 1000));
         }

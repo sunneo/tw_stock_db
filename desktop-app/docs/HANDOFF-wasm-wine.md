@@ -1342,3 +1342,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 原因：選單像素直接寫進主視窗畫布，Wine 端主表面沒變，不會重畫那一塊。
 - 做法：選單各自一張畫布，送出畫面時才疊上；`unix_host.js` 在 `destroy_window` 請求成功時回報 `gone`，宿主拿掉疊層。不需改 wasm。
 - 無頭驗證：winemine 開 Game 選單再按 Esc，`HOSTWIN ... gone` 出現。
+
+## 2.59 點擊延遲 10–40 秒（v759，leader）
+- 原因：客體阻塞在等待管線時，Worker 收不到 postMessage；固定 20000 指令切片才讓出一次事件迴圈，閒置程式要累積很多次喚醒。
+- 做法：有 SharedArrayBuffer（桌面版、跨來源隔離的網頁）時，輸入寫進共享環並 `Atomics.notify`，等待中的伺服端直接取走；即時模式改小切片、按時間讓出。
+- 實測（兩條 worker_threads，winemine）：有 SAB 5–73ms；無 SAB 開選單約 0.9 秒，但程式閒置且沒有計時器時仍收不到後續輸入（瀏覽器限制，舊版相同）。
+- Electron（`enable-features SharedArrayBuffer`）實測可以把 SAB 傳給 blob Worker。桌面版整體操作尚未由人實測。
