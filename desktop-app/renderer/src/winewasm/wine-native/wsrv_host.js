@@ -146,7 +146,25 @@ class Wsrv {
     if (process.env.PREFIX_BOOTED !== '0' && !this.exp.wsrv_prefix_booted()) throw new Error('wsrv_prefix_booted 失敗');
     const procFd = this.newCapture(), thrFd = this.newCapture();
     if (!this.exp.wsrv_boot(procFd, thrFd)) throw new Error('wsrv_boot 失敗');
+    this.createDriveLinks();
     return 1;
+  }
+
+  // wineboot 在前綴初始化時建立 \DosDevices\<磁碟>: 符號連結（NtCreateSymbolicLinkObject，請求碼 create_symlink＝239）。
+  // 本執行環境不跑 wineboot（PREFIX_BOOTED），所以這裡直接建立；缺少它們時 GetLogicalDrives（列舉 \DosDevices）回 0，
+  // 檔案對話框的「Save in」就是空的。路徑解析仍走 unix 側的 dosdevices 符號連結（unix_host.js setupPrefix），這裡只補物件管理員的名稱。
+  createDriveLinks() {
+    const DRIVES = [['C:', '\\??\\unix\\wineprefix\\drive_c'], ['Z:', '\\??\\unix']];   // 目標只供查詢，路徑解析不經過它
+    for (const [letter, target] of DRIVES) {
+      const name = Buffer.from('\\DosDevices\\' + letter, 'utf16le'), tgt = Buffer.from(target, 'utf16le');
+      const oa = Buffer.alloc(16);   // object_attributes：rootdir、attributes（OBJ_CASE_INSENSITIVE|OBJ_PERMANENT）、sd_len、name_len
+      oa.writeUInt32LE(0x50, 4); oa.writeUInt32LE(name.length, 12);
+      const vars = Buffer.concat([oa, name, tgt]);
+      const hdr = Buffer.alloc(20);   // request_header（req、request_size、reply_size）＋ access
+      hdr.writeInt32LE(239, 0); hdr.writeUInt32LE(vars.length, 4); hdr.writeUInt32LE(0, 8);
+      const r = this.call(239, hdr, vars);
+      if (process.env.DRVDBG) console.log('CREATE_DRIVE', letter, 'st=0x' + r.status.toString(16));
+    }
   }
 
   newCapture() { const fd = this.nextFd++; this.fds.set(fd, { t: 'capture', buf: [] }); return fd; }

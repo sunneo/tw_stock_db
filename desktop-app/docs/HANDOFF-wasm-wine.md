@@ -1453,3 +1453,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 同類風險：winemine、calc 等其他 Wine 程式若也用 msgctxt 加速鍵，會有同樣的問題，要一併檢查。
 
 - 補充（§2.70 的修正後驗證）：修正後的 notepad.exe 無頭測試，Ctrl+A 全選、Ctrl+F 開查找對話框、Ctrl+G 開「Go To」（行號）對話框。三者同一根因（表內鍵碼 0x23），一次修好。
+
+## 2.72 記事本「另存新檔」的 Save in 為空：第一段（磁碟機與使用者設定檔；對話框仍空，未完成）
+- 無頭重現：記事本 File→Save As（comdlg32 舊式對話框）的「Save in」下拉為空，清單也空。
+- 根因鏈（除錯器實測，探測程式以 mingw 編成小 exe，訊息框回報）：
+  1. **GetLogicalDrives 回 0**：`\DosDevices` 物件目錄沒有 C:／Z:（NtQueryDirectoryObject 只看到 PIPE、CONOUT$ 等）。wineboot 本來建立這些符號連結；前綴以 PREFIX_BOOTED 直接視為已完成，所以沒建。**修正**：`wsrv_host.js` 的 `createDriveLinks()`，開機後以 create_symlink（239）建立 `\DosDevices\C:`、`\DosDevices\Z:`。實測：`GetLogicalDrives`＝0x02000004，`GetDriveType(C:\)`、`Z:\` 皆為 3。路徑解析仍走 unix 側的 dosdevices 連結，`Z:\*` 列目錄本來就通。
+  2. **SHGetDesktopFolder 回 E_UNEXPECTED**：`ISF_Desktop_Constructor` 需要 `SHGetSpecialFolderPathW(CSIDL_DESKTOPDIRECTORY)` 成功，而 SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在。前綴沒有 `drive_c/users/user/*`。**修正**：`web/worker_entry.js` 建立 Desktop、Documents 等目錄（對應 user.reg 的 Shell Folders）。
+  3. **仍失敗（未定）**：修正後 SHGetFolderPath 的 A 版回 0x80070002；W 版在 CSIDL_FLAG_CREATE 時回預設值 `C:\users\Documents`，表示 `_SHGetUserShellFolderPath` 失敗而退回預設。已排除：註冊表讀寫（RegCreateKeyW、RegQueryValueExW、RegSetValueExW 皆正常，User Shell Folders 的 Personal 為 REG_EXPAND_SZ `%USERPROFILE%\Documents`）、PathFileExists（目錄存在時回 1）、USERPROFILE 展開（回傳正確）。**下一步**：在 shell32 的 `_SHGetUserShellFolderPath`（shellpath.c 約 2104 行）每個分支下斷點，或在 probe 內逐步比對 RegQueryValueExW 的 dwPathLen／dwType 與 ERROR_MORE_DATA。
+- 驗證：`m0_run.js --native` 仍印 native compare ok。記事本、接龍畫面未退步（接龍發牌與拖牌見 §2.71）。
+- 尚未做（第二段）：下拉 popup（ComboLBox）空白。依 §3 的 combobox 繪製路徑，待 Save in 有項目後再看。

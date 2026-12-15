@@ -110,6 +110,10 @@ async function runConsole(msg, post) {
   if (Object.keys(fontTree).length && !fontOff) overlays.push(mk('/usr/share/fonts', fontTree));
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
+  // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，
+  // 否則 SHGetDesktopFolder 回 E_UNEXPECTED，檔案對話框的「Save in」就是空的。
+  for (const d of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Favorites', 'Templates', 'AppData/Roaming', 'AppData/Local'])
+    fs.mkdirSync('/tmp/wineprefix/drive_c/users/user/' + d, { recursive: true });
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
