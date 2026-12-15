@@ -61,6 +61,7 @@ const TOP_N = 25;
   const probe = (cpu) => {
     if (cpuRef) return;            // 只追第一個 CPU（主行程）
     cpuRef = cpu;
+    if (process.env.SAMPLER_JITCOUNT) cpu.countJitInstr = true;   // 量測：JIT 內執行的指令數（狀態區 slot 31）；建構後、編譯前設定
     const rs = cpu.runSlice.bind(cpu);
     cpu.runSlice = (eip, budget) => {
       arm(cpu);
@@ -140,7 +141,7 @@ const TOP_N = 25;
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
-      liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length,
+      liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
     } : null;
     // 逃脫前 N 名（SAMPLER_ESC_N，預設 10）；全部逃脫的命中數合計與各 reason 的彙總一併輸出
     const ESC_N = +(process.env.SAMPLER_ESC_N || 10);
@@ -173,6 +174,7 @@ const TOP_N = 25;
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     console.log('mode', res.mode, 'jit', jitOn, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
     console.log('系統呼叫（含宿主等待）', res.sysSec, 's；客體忙碌（不含系統呼叫）', res.busySec, 's；前幾名', JSON.stringify(sysTop.slice(0, 3)));
+    if (stats && stats.jitInstr != null) console.log('JIT 內指令', stats.jitInstr);
     if (stats) console.log('直譯指令', stats.interp, '；每秒（忙碌時間內）', res.interpInstrPerBusySec, '；JIT 呼叫', stats.jitCalls, '；編譯', stats.compiled, '（' + stats.compileMs + ' ms）；逃脫', stats.escapeHits);
     for (const r of gapTop.slice(0, 3)) console.log('  長間隔', r.at, 'n', r.n, 'ms', r.ms);
     process.exit(0);

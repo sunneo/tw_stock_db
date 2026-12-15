@@ -192,6 +192,7 @@
     let memWrite = false;
     const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
     let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
+    const countInstr = !!o.countInstr;   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
     // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
@@ -1189,6 +1190,8 @@
       }
       sc.instrs.forEach((ins, p) => {
         const i = s0 + p;
+        // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
+        if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
         const need = liveOut[i] & writes[i];
         if (p < last || sc.end === 'limit') { emitSafe(ins, need); return; }
         // 末端
@@ -1303,7 +1306,7 @@
         stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
         shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
-        escRecs,
+        escRecs, countInstr: !!cpu.countJitInstr,
       });
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
       if (!cpu.escInfo) cpu.escInfo = new Map();
