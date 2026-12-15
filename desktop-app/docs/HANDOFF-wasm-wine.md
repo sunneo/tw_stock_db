@@ -1375,3 +1375,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 ## 2.63 視窗過大與沒自動彈出的根因（v765）
 - v762 在 `gui_host.js` 把註解寫在行中，`bar`、`minW`、`minH`、`popH`、`floating` 全被註解掉：視窗撐到 480 寬（畫面放大）、雙標題列、不自動彈出。已修，拿掉 `popOut` 補丁；`gui_host.test.js` 55 項通過（§2.61 說它改動前就失敗，原因即此）。TODO 第 3 項結案。
+
+## 2.64 第二次 WM_PAINT 已不重現；計算機上線（v766）
+- 用 §2.40 的 `custom.exe` 無頭重跑：點擊後 A 正確重畫成 B。§2.41–§2.44 的問題在目前版本不重現（沒有追是哪次修改解掉的）。
+- `calc.exe` 無頭點 7、+、2、= 顯示 9。發佈在 `wspi-wasm-assets/wine-apps/calc/`（含原始碼、LGPL），連結在 `/usr/wine/bin/calc`。重建腳本邏輯見 manifest 的 build.cmd。
+- 點擊座標要加視窗邊框位移 (3,29)（無頭測試用）。
+- 下一步：記事本（Wine `programs/notepad`，用本機 Wine 原始碼編，不需下載）實測打字；小畫家、接龍要先下載相依原始碼（需使用者同意）。
