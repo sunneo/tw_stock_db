@@ -1433,3 +1433,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **cards.dll 的限制（重要）**：`files` 橋接放進 `/work/cards.dll` 時，`LoadLibrary("cards.dll")` 找得到檔案，但 `NtCreateSection`／`NtMapViewOfSection` 回 EBADF，沒有顯示牌面。執行時期的 DLL 只能從覆蓋層（資產的 `i386-windows/`，掛在 system32）映射。測試時把 `cards.dll` 注入 `assets.dlls`，效果等同內建 DLL。正式交付要二選一：(a) 把 `cards.dll` 放進 wine 資產的 `i386-windows/`（由資產建置加入）；(b) 改 `worker_entry.js`，讓應用程式資料夾的檔案可以映射（renderer 程式的改動，需先回報）。
 - 授權：cards 為 LGPL-2.1；solitaire 寫「見頂層 COPYING」，即 GPL-2.0；cardlib 原作者為 Freeware 宣告，授權**未完全確定**，待確認。
 - 下一步（未做）：決定 cards.dll 的交付方式；把 `sol.exe` 接到 `/usr/wine/bin/sol` 與 manifest 的流程（同 calc）；繁中介面（`LANGUAGE_ZH_TW`）未測。
+
+## 2.72 小畫家、接龍上線（v772，leader）
+- 資產：`wspi-wasm-assets/wine-apps/mspaint/`（LGPL）、`wine-apps/sol/`（sol.exe GPL-2.0、cards.dll LGPL-2.1；cardlib 原作者標示 Freeware 無檔頭，隨 ReactOS 散布，原樣放 src/）。連結：`/usr/wine/bin/mspaint`、`/usr/wine/game/bin/sol`。
+- `cards.dll` 交付：程式資料夾的 `.dll` 由 `_terminalRunPe` 讀出、以 run 訊息的 `extraDlls` 交給 worker，放進 DLL 覆蓋層（`worker_entry.js`；不覆蓋內建名稱）；下載時 manifest 的頂層 `.dll` 一併抓。無頭實測牌面正確。
+- 未驗：小畫家的 PNG／JPG 開存（缺 gdiplus.dll）、說明與郵寄（缺 hhctrl.ocx、mapi32.dll）；兩者都沒在實際桌面版跑過。
+- 待辦：Ctrl+A／Ctrl+F 加速鍵（選單全選可用）；貼上當機仍未重現（下次當機把訊息貼給我，現在會標出模組）。

@@ -94,6 +94,7 @@ async function runConsole(msg, post) {
   }
   const mk = (mount, tree) => { const o = new Overlay(new MemProvider(tree), mount); o.noManifest = true; return o; };
   const dllTree = {}, dllTree2 = {}, nlsTree = {};
+  for (const [k, v] of Object.entries(msg.extraDlls || {})) if (!(k in A.dlls)) A.dlls[k] = v;   // 程式資料夾的 DLL（不覆蓋內建的）
   for (const [k, v] of Object.entries(A.dlls)) { dllTree[k] = v; dllTree2['i386-windows/' + k] = v; }
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
   const overlays = [
