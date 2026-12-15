@@ -541,10 +541,19 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 即時輸入用小切片、按時間讓出：閒置程式每次醒來只跑少量指令，固定大切片要累積很多次才讓得出事件迴圈（輸入因此延遲數十秒）
       const slice = +(opts.inputSlice || process.env.INPUT_SLICE || (opts.live ? 500 : 20000));
       let lastYield = 0;
+      // SPINLOG=<ms>：卡住時的取樣器（除錯用，預設關閉）。每 <ms> 印一次最後切片的客體 eip、所在模組，以及堆疊上落在模組內的返回位址（呼叫鏈）。
+      let lastR = null, nSlice = 0, spinTimer = null;
+      if (process.env.SPINLOG) spinTimer = setInterval(() => {
+        if (!lastR) return;
+        const mods = ldrModules(cpu), eipv = lastR.eip >>> 0, sp = cpu.S[4] >>> 0;
+        const rets = [];
+        for (let k = 0; k < 96 && rets.length < 8; k++) { const w = cpu.dv.getUint32(sp + 4 * k, true) >>> 0; const d = describeAddr(mods, w); if (d !== "?") rets.push(d); }
+        console.log("SPINLOG slices=" + nSlice + " reason=" + lastR.reason + " eip=0x" + eipv.toString(16) + " " + describeAddr(mods, eipv) + " esp=0x" + sp.toString(16) + " ret: " + rets.join(" <- "));
+      }, +process.env.SPINLOG);
       let ev = entry, nPump = 0; if (unix.srv.inputDebug) console.log('PUMP start slice=' + slice + ' pending=' + unix.srv.inputPending());
       for (;;) {
-        const r = cpu.runSlice(ev, slice); if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
-        if (r.reason === 'halt') break;
+        const r = cpu.runSlice(ev, slice); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
+        if (r.reason === 'halt') { if (spinTimer) clearInterval(spinTimer); break; }
         ev = r.eip;
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
         if (opts.live) { if (Date.now() - lastYield < 30) continue; await new Promise((res) => setTimeout(res, 0)); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
