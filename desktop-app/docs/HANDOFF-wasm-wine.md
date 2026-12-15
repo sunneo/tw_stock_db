@@ -1414,7 +1414,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 有問題的只有 **Ctrl+A** 與 **Ctrl+F**（以及 notepad 原始碼沒有的 Ctrl+G）：
   - Ctrl+A：按住 Ctrl 後送 A（100 ms、200 ms）沒有全選；但用 Alt→E→A（選單的 Select All，走 WM_COMMAND→EM_SETSEL(0,-1)）可以全選。因此 EDIT 的全選本身沒問題，問題在加速鍵對 Ctrl+A 的比對，或 Ctrl+A 的 WM_KEYDOWN 沒進到 TranslateAccelerator。
   - Ctrl+F：沒有看到查找對話框（只有一個視窗的表面），還沒確認是對話框沒畫還是命令沒送出。
-  - Ctrl+G：pkgnote/src/notepad.rc 的 ID_ACCEL 表沒有 Ctrl+G，所以沒反應是預期的（不是模擬器的錯）。
+  - Ctrl+G：原以為 notepad.rc 沒有這個加速鍵，經查 ID_ACCEL 表有 GoTo#G（CMD_GO_TO），此判斷有誤；Ctrl+G 無效與 §2.70 的根因相同。
 - 與使用者的回報比對：使用者說 shift+insert、ctrl+c、ctrl+v 收不到，但無頭實測這三者都正常。所以問題很可能在網頁／桌面版的輸入路徑（畫布 keydown、宿主快捷鍵攔截、修飾鍵狀態沒送到伺服端），不在 drain 的時序上。這點還沒在瀏覽器實測。
 - 下一步：（1）查 Ctrl+A／Ctrl+F 的加速鍵比對（TranslateAccelerator 的 GetKeyState(VK_CONTROL) 與 VK 比對）；（2）在網頁版實測 Shift+Insert／Ctrl+C，看 hwInputRequest 是否送出修飾鍵事件。
 
@@ -1451,3 +1451,5 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 驗證（無頭，修正後的 exe：crash-w1\pkgnote-fix\notepad.exe）：Ctrl+A（hold 100 ms）→ 全選 abc；Ctrl+F → 開出第二個視窗（查找對話框）。
 - 未做：沒有把修正後的 notepad.exe 上傳到 wspi-wasm-assets／wine-apps/notepad（依使用者規定由 leader 負責上傳與發版）。leader 需要用 pkgnote-fix.sh 重建並替換 wine-apps/notepad 的 notepad.exe。
 - 同類風險：winemine、calc 等其他 Wine 程式若也用 msgctxt 加速鍵，會有同樣的問題，要一併檢查。
+
+- 補充（§2.70 的修正後驗證）：修正後的 notepad.exe 無頭測試，Ctrl+A 全選、Ctrl+F 開查找對話框、Ctrl+G 開「Go To」（行號）對話框。三者同一根因（表內鍵碼 0x23），一次修好。
