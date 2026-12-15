@@ -154489,6 +154489,12 @@ ${sourceTool.handlerScript}
                 });
                 if (cx.dirsOnly) names = names.filter((n) => n.isDir);
             }
+            // wine 的第一個參數：除了目前／相對資料夾的檔案，也補系統目錄裡的 Windows 程式
+            if (!typedDir && /(^|[;&|])\s*wine\s+["']?$/.test(line.slice(0, cx.start))) {
+                const have = new Set(names.map((n) => n.name));
+                for (const app of Object.values(FA_WINE_LINK_DIRS).flat()) if (app.startsWith(namePrefix) && !have.has(app)) names.push({ name: app, isDir: false, isExec: true });
+                names.sort((a, b) => (a.name < b.name ? -1 : 1));
+            }
         }
         if (!names.length) return;
         const common = this._terminalLongestCommonPrefix(names.map((n) => n.name));
@@ -155917,7 +155923,8 @@ ${sourceTool.handlerScript}
         if ((cmdName === 'clang' || cmdName === 'clang++' || cmdName === 'cc' || cmdName === 'c++') && !this._terminalHasShellOps(restArgs)) { await this._terminalTryClang(session, cmdName, restArgs); return; }
         if (cmdName === 'zenity' && this._terminalHasShellOps(restArgs)) { await this._terminalRunShellText(session, trimmed, {}); return; }
         if (cmdName === 'zenity') { this._terminalSetExit(session, await this._terminalZenity(session, restArgs)); return; }
-        if (Object.prototype.hasOwnProperty.call(FA_WINE_APPS, String(cmdName).toLowerCase())) { await this._terminalWine(session, String(cmdName).toLowerCase() + (restArgs ? ' ' + restArgs : '')); return; }   // 捷徑：winemine ＝ wine winemine
+        // 使用者自己定義的同名 shell 函式優先於 wine 捷徑
+        if (Object.prototype.hasOwnProperty.call(FA_WINE_APPS, String(cmdName).toLowerCase()) && !(session.userFunctionDefs && session.userFunctionDefs.has(cmdName))) { await this._terminalWine(session, String(cmdName).toLowerCase() + (restArgs ? ' ' + restArgs : '')); return; }   // 捷徑：winemine ＝ wine winemine
         if (cmdName === 'wine') { await this._terminalWine(session, restArgs); return; }
         if (cmdName === 'node') { this._terminalSetExit(session, await this._terminalNode(session, restArgs)); return; }
         if (cmdName === 'gui') { this._terminalSetExit(session, await this._terminalGui(session, this._terminalTokenizeArgs(restArgs), null)); return; }
