@@ -1348,3 +1348,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 做法：有 SharedArrayBuffer（桌面版、跨來源隔離的網頁）時，輸入寫進共享環並 `Atomics.notify`，等待中的伺服端直接取走；即時模式改小切片、按時間讓出。
 - 實測（兩條 worker_threads，winemine）：有 SAB 5–73ms；無 SAB 開選單約 0.9 秒，但程式閒置且沒有計時器時仍收不到後續輸入（瀏覽器限制，舊版相同）。
 - Electron（`enable-features SharedArrayBuffer`）實測可以把 SAB 傳給 blob Worker。桌面版整體操作尚未由人實測。
+
+## 2.60 Help／About 對話框（v760，leader）
+- 使用者回報：Help 選單另開一個視窗、About 版面尺寸錯、按 OK 不關。
+- 原因：超出主視窗 2px 的選單不算疊層；所有 wine 視窗共用同一個記憶位置大小（id 同名）；視窗銷毀只清疊層、沒關外框。
+- 做法：重疊且不大於主視窗的選單平移疊入（滑鼠座標反向補回）；wine 視窗不記憶位置大小、寬度＝內容＋26；`gone` 時關掉該 @gui 視窗。有框的對話框（回報過去框前後兩種矩形）不當選單。
+- 驗證：無頭重放訊息（開主視窗 → Help 疊層 → About 476x344 → OK 後 close）。實際畫面未由 agent 目視。
