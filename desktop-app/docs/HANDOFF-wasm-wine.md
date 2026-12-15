@@ -1480,3 +1480,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 修正：`unix_link.js` 加 `--export=user_name`；`unix_host.js` 的 `boot` 路徑寫入 `user_name`＝`"user"`（與 `ENV.USER` 相同）。
 - 驗證：以重新連結的 unix_min.wasm（覆蓋 `UNIXWASM`）跑探測程式：`GetUserNameA` 成功，`SHGetDesktopFolder` 成功，桌面命名空間列出 `C:\users\user\Desktop\C:\` 與 `...\Z:\`。
 - 未完成：unix_min.wasm 資產需以新連結結果重建才會進入正式執行環境（資產建置未在本段執行）；記事本 Save as 對話框的實際截圖尚未取得（選單的 Save as 項目點擊未觸發，待修正輸入）。
+
+### TODO 補充（全螢幕無法打字）
+- v778 起 ⛶ 全螢幕＝整頁全螢幕（FaWin `setFsPage`），對話框可疊上；但使用者回報全螢幕時記事本打不出字、焦點停在 ⛶ 按鈕，退出全螢幕就正常。尚未定位根因。
+- 查法：在全螢幕狀態讀 `document.activeElement`、點畫布後是否變成 canvas；看 maximize/全螢幕觸發的 `resize` 事件是否讓畫布節點被重建（重建會丟焦點）；canvas keydown 在 gui_render.js 約 1002 行、mousedown 後 `el.focus()` 約 1056 行。
+- 記事本 Save in 空白：根因已修在原始碼（commit de8d770f6、b1c4be065：宿主沒設 user_name → GetUserNameW 失敗），需重建 unix_min.wasm 才進正式環境；ComboBox 下拉空白 popup 未開始。
