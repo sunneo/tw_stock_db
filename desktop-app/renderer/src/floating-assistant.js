@@ -157732,7 +157732,8 @@ ${sourceTool.handlerScript}
             return;
         }
         if (elf) { await this._terminalRunElf(session, fsStore, filename, elf, argsText, guiTimeoutSec); return; }
-        if (pe) { await this._terminalRunPe(session, fsStore, filename, pe, argsText, guiTimeoutSec); return; }
+        // 與 _terminalWine 一致：傳入 exe 的絕對路徑，程式資料夾的 .dll 才會交給執行器（./x.exe 與 wine x.exe 走同一條 _terminalRunPe 路徑）
+        if (pe) { await this._terminalRunPe(session, fsStore, filename, pe, argsText, guiTimeoutSec, abs); return; }
         if (text === null) {
             try { await this._terminalRunShellText(session, `lli ${this._shQuote(filename)} ${String(argsText || '')}`, { streamToWidget: true, guiTimeoutSec }); }
             catch (err) { session.term.write(`[31m執行失敗：${String(err.message || err)}[0m
