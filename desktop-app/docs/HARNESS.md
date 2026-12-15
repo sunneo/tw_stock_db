@@ -105,3 +105,11 @@
 - 做法：新增外部事件（宿主回呼）時，harness 要能印出宿主收到的每一筆；驗證結論只寫「宿主收到 N 筆，內容 …」。
 - commit 前看 `git diff --stat`：整檔行數變動（例如 187k 行）＝換行壞了（CRLF 被重轉），要還原再改；改檔前先確認工作樹是最新 HEAD（`git log -1`），不要用舊內容覆寫別人的修正。
 - 改 floating-assistant.js 前先確認那段是不是嵌入的模組（scripts/embed-code-ui.js）：gui_host.js、ui/win_shell.js 等要改原始檔，改嵌入結果會被建置覆蓋。
+
+## wine 工作的捷徑與護欄（2026-12-15，leader）
+- 無頭測試腳本放在 leader 的暫存區（路徑由交辦給出，不寫進文件）：`shot.js`（點擊）、`keys.js`／`combo.js`（按鍵；`[vk]` 點一下、`[1000+vk]` 按住、`[2000+vk]` 放開）、`ime.js`（`[>=10000]` 送 Unicode 字元）。用法：`node combo.js <runtime 單檔> <資產目錄> <exe> <wine-native 路徑> '<步驟 JSON>' <輸出目錄>`，每步存一張 PNG，用 Read 看圖。runtime 單檔由 `FA_WINE_CONSOLE_SRC` 取出。
+- 記事本測試檔由交辦給出；點擊座標要加視窗邊框 (3,29)。
+- 驗證：`(cd renderer/src/winewasm/wine-native && timeout 150 node m0_run.js --native)` 要印 `native compare ok`；`(cd renderer/src/winewasm && node x86_subset_test.js)` 要 76 項通過。
+- 護欄：不要執行 `build-assistant.js`、`embed-code-ui.js`（leader 統一建置）；不要 push、不要發版；不要寫基準 wineprefix；新編的測試 exe 若被防毒擋成 0 位元組，不要試著繞過，回報即可。
+- 註解不可寫在同一行程式碼中間（v762 曾因此把後面的設定吃掉）；改完 `node --check`。
+- 文件與提交裡不要出現使用者名稱、公司名或本機絕對路徑。
