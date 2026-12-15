@@ -42,6 +42,102 @@ function describeAddr(mods, x) {
   return '?';
 }
 
+// PE 匯出表（客體記憶體，PE32）：依 RVA 排序的 [{ rva, name }]；讀不到回空陣列。
+function exportsOf(cpu, base) {
+  const list = [];
+  try {
+    const dv = cpu.dv, r32 = (a) => dv.getUint32(a >>> 0, true), r16 = (a) => dv.getUint16(a >>> 0, true);
+    const pe = base + r32(base + 0x3c);
+    const expRva = r32(pe + 0x18 + 0x60);   // DataDirectory[0]
+    if (expRva) {
+      const ed = base + expRva;
+      const nNames = r32(ed + 0x18), aF = base + r32(ed + 0x1c), aN = base + r32(ed + 0x20), aO = base + r32(ed + 0x24);
+      for (let i = 0; i < nNames; i++) {
+        const nm = base + r32(aN + 4 * i);
+        let s = ''; for (let j = 0; j < 256; j++) { const c = dv.getUint8(nm + j); if (!c) break; s += String.fromCharCode(c); }
+        list.push({ rva: r32(aF + 4 * r16(aO + 2 * i)), name: s });
+      }
+    }
+  } catch (_) { /* 客體狀態不完整：只保留已讀到的 */ }
+  return list.sort((a, b) => a.rva - b.rva);
+}
+const expCacheByBase = new Map();   // 模組基址 → 匯出表（同一次執行中模組不會搬移）
+function exportsCached(cpu, base) {
+  const k = base >>> 0;
+  if (!expCacheByBase.has(k)) expCacheByBase.set(k, exportsOf(cpu, k));
+  return expCacheByBase.get(k);
+}
+// 位址 → "模組!最近匯出名+0x偏移"（無匯出則 "模組+0x偏移"；不在模組內 "?"）。mods 為 ldrModules 快照。
+// nameOnly：只回「模組!最近匯出名」（彙總用，不含偏移）。
+function describeFrame(cpu, mods, addr, nameOnly = false) {
+  const v = addr >>> 0;
+  const m = mods.find((x) => v >= x.base && v < x.base + x.size);
+  if (!m) return '?';
+  const off = (v - m.base) >>> 0;
+  let best = null;
+  for (const x of exportsCached(cpu, m.base)) { if (x.rva <= off) best = x; else break; }
+  if (!best) return nameOnly ? m.name + '!?' : m.name + '+0x' + off.toString(16);
+  return nameOnly ? m.name + '!' + best.name : m.name + '!' + best.name + '+0x' + (off - best.rva).toString(16);
+}
+// 返回位址驗證：前一條指令是 call 才接受（E8 rel32；FF /2 的各種編碼）。啟發式，與 chainCheck 同樣只當作「合理」的證據。
+function isCallRet(dv, ret) {
+  if (ret < 8) return false;
+  const b = (o) => dv.getUint8(ret - o);
+  if (b(5) === 0xE8) return true;
+  for (let len = 2; len <= 7; len++) {
+    if (b(len) === 0xFF && ((b(len - 1) >> 3) & 7) === 2) return true;   // 近似：FF 後接 modrm（reg=2）
+  }
+  return false;
+}
+// 沿 ebp 鏈回溯（最內層在前）：frames 為返回位址陣列；鏈斷掉或返回位址不是 call 後就停。
+// topRet：若已知最內層的返回位址（例如函式進入時 [esp]），放在最前面；ebp 為呼叫者的 ebp。
+function backtrace(cpu, { ebp, topRet = null, max = 8 } = {}) {
+  const dv = cpu.dv, out = [];
+  if (topRet !== null && isCallRet(dv, topRet)) out.push(topRet >>> 0);
+  let fp = (ebp || 0) >>> 0;
+  while (out.length < max && fp >= 4096 && fp + 8 <= dv.byteLength) {
+    const ret = dv.getUint32(fp + 4, true) >>> 0, next = dv.getUint32(fp, true) >>> 0;
+    if (!isCallRet(dv, ret)) break;
+    out.push(ret);
+    if (next <= fp) break;
+    fp = next;
+  }
+  return out;
+}
+
+// API 呼叫追蹤的命中記錄器（GuestDebugger.traceCall 與取樣器共用）。
+// opts：limit（命中 N 次後停止記錄，記錄 'limit' 一次）、dedupe（同一呼叫者只記第一次，之後只計數）、bt（回溯框數，0＝不回溯）。
+// 每次命中記：序號、與上次命中的間隔（ticks＝呼叫者提供的計數，例如指令數或派送數）、呼叫者與（可選）回溯。
+class CallTracker {
+  constructor(spec, nargs, log, opts = {}) {
+    this.spec = spec; this.nargs = nargs; this.log = log;
+    this.limit = opts.limit ?? Infinity; this.dedupe = !!opts.dedupe; this.bt = opts.bt || 0;
+    this.seq = 0; this.lastTicks = null; this.callers = new Map(); this.stopped = false;
+  }
+  // cpu 位於函式進入點；mods 為 ldrModules 快照；ticks 為單調遞增的計數。回傳 false 代表已達上限。
+  hit(cpu, mods, ticks = 0) {
+    if (this.stopped) return false;
+    if (this.seq >= this.limit) { this.stopped = true; this.log('LIMIT ' + this.spec + ' 已命中 ' + this.limit + ' 次，停止記錄'); return false; }
+    const S = cpu.S, dv = cpu.dv;
+    const esp = S[4] >>> 0, ret = dv.getUint32(esp, true) >>> 0;
+    const args = []; for (let i = 0; i < this.nargs; i++) args.push(dv.getUint32(esp + 4 + 4 * i, true) >>> 0);
+    this.seq++;
+    const key = ret.toString(16);
+    const c = this.callers.get(key) || { n: 0 };
+    c.n++; this.callers.set(key, c);
+    if (this.dedupe && c.n > 1) return true;   // 同一呼叫者：只計數，不記錄
+    const gap = this.lastTicks === null ? '-' : String(ticks - this.lastTicks);
+    this.lastTicks = ticks;
+    const frames = backtrace(cpu, { ebp: S[5], topRet: ret, max: this.bt || 0 });
+    const top = describeFrame(cpu, mods, ret);
+    let line = '#' + this.seq + ' CALL ' + this.spec + '(' + args.map(hex).join(', ') + ') 呼叫者 ' + top + ' 間隔=' + gap + ' ticks';
+    if (this.bt) line += '\n    bt: ' + (frames.length ? frames.map((f) => describeFrame(cpu, mods, f)).join(' <- ') : '（無有效框）');
+    this.log(line);
+    return true;
+  }
+  summary() { return Array.from(this.callers.entries()).map(([k, c]) => ({ ret: '0x' + k, n: c.n })).sort((a, b) => b.n - a.n); }
+}
+
 class GuestDebugger {
   constructor(cpu, { halt, traceLimit = 4096, ctlLimit = 200, ctlStop = false, ctlModules = false } = {}) {
     this.cpu = cpu;
@@ -142,10 +238,13 @@ class GuestDebugger {
       if (a === null) return true;
       this.setBreak(a);
       this.hooks = this.hooks || new Map();
+      const tr = new CallTracker(t.spec, t.nargs, t.log, t.opts);
       this.hooks.set(a, (d) => {
         const esp = d.cpu.S[4] >>> 0, ret = d.read32(esp), args = [];
         for (let i = 0; i < t.nargs; i++) args.push(d.read32(esp + 4 + 4 * i) >>> 0);
-        t.log('CALL ' + t.spec + '(' + args.map(hex).join(', ') + ') ret=' + hex(ret) + ' step ' + d.steps, d);
+        if (t.opts.limit !== undefined || t.opts.dedupe || t.opts.bt) { tr.hit(d.cpu, d.modules(), d.steps); }
+        else t.log('CALL ' + t.spec + '(' + args.map(hex).join(', ') + ') ret=' + hex(ret) + ' step ' + d.steps, d);
+        if (tr.stopped) return 'continue';   // 達上限：不再在返回位址設斷點，直接續跑
         d.setBreak(ret);
         d.hooks.set(ret, (d2) => {
           t.log('RET  ' + t.spec + ' eax=' + hex(d2.cpu.S[0] >>> 0) + ' step ' + d2.steps, d2);
@@ -274,4 +373,25 @@ class GuestDebugger {
   }
 }
 
-module.exports = { GuestDebugger, REG_NAMES, ldrModules, describeAddr };
+// 匯出位址：spec "dll!fn" → 客體位址；模組未載入或無此匯出回 null
+function exportAddr(cpu, mods, spec) {
+  const [dll, fn] = spec.split("!");
+  const m = mods.find((x) => x.name === dll.toLowerCase());
+  if (!m) return null;
+  const e = exportsCached(cpu, m.base).find((x) => x.name === fn);
+  return e ? ((m.base + e.rva) >>> 0) : null;
+}
+
+// 掃描堆疊（不靠 ebp）：自 esp 起 words 個字，收集通過 isCallRet 的返回位址（最多 max 個）。雜訊較多，只作為取樣的提示。
+function scanStack(cpu, { esp, words = 256, max = 6 } = {}) {
+  const dv = cpu.dv, out = [];
+  for (let i = 0; i < words && out.length < max; i++) {
+    const a = (esp + 4 * i) >>> 0;
+    if (a + 4 > dv.byteLength) break;
+    const v = dv.getUint32(a, true) >>> 0;
+    if (v >= 0x10000 && isCallRet(dv, v)) out.push(v);
+  }
+  return out;
+}
+
+module.exports = { GuestDebugger, REG_NAMES, ldrModules, describeAddr, exportsOf, exportsCached, exportAddr, describeFrame, isCallRet, backtrace, scanStack, CallTracker };

@@ -26,7 +26,8 @@
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const { loadWineAssets } = require('../web/assets_loader.js');
-const { ldrModules } = require('../guest_debug.js');
+const GD = require('../guest_debug.js');
+const { ldrModules } = GD;
 
 const GAP_MS = 200;          // 超過這個間隔沒有派送，視為宿主時間（完整模式）
 const TOP_N = 25;
@@ -45,6 +46,12 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const jitOn = !!process.env.SAMPLER_JIT;
   const J = jitOn ? require('../../x86_jit.js') : null;
   const SPLIT_VK = +(process.env.SAMPLER_SPLIT_VK || 13);
+  // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
+  const CALLS = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
+  const callLines = []; let callAddr = null;
+  // SAMPLER_BTAT=<hex>：每 2048 次派送到該位址時取 ebp 鏈回溯，統計呼叫鏈（取樣式，成本低）
+  const BTAT = process.env.SAMPLER_BTAT ? parseInt(process.env.SAMPLER_BTAT, 16) : null; const btCount = new Map(); let btHits = 0;
+  const callTr = CALLS ? new GD.CallTracker(CALLS.spec, CALLS.nargs || 0, (s) => callLines.push(s), CALLS) : null;
 
   // 分段：phases[0]＝分段前（選項前），phases[1]＝分段後（選項後）；完整模式才會有資料
   const phases = [new Map(), new Map()];   // eip → { jit, interp, ns }
@@ -146,6 +153,15 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         }
       }
       const f = g(eip);
+      if (BTAT !== null && eip === BTAT && (++btHits % 2048) === 0) {
+        const mods2 = ldrModules(cpu);
+        const key = GD.scanStack(cpu, { esp: cpu.S[4] >>> 0, words: 512, max: 6 }).map((f) => GD.describeFrame(cpu, mods2, f)).join(" <- ") || "（無有效框）";
+        btCount.set(key, (btCount.get(key) || 0) + 1);
+      }
+      if (callTr && !callTr.stopped) {
+        if (callAddr === null && (nDispatch & 1023) === 0) { const ad = GD.exportAddr(cpu, ldrModules(cpu), CALLS.spec); if (ad !== null) callAddr = ad; }
+        if (callAddr === eip) callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp);
+      }
       const M = phases[phase];
       let e = M.get(eip);
       if (!e) { e = { jit: 0, interp: 0, ns: 0 }; M.set(eip, e); }
@@ -260,6 +276,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
+      btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
+      callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };

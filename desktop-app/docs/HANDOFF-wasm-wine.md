@@ -1653,3 +1653,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **補齊（使用者同意）**：`wineps.drv` 已加入 wine-v3（資產倉本機 clone commit `fb971a7`，未 push）。來源是本機已有的 Wine 10.0 原生建置（`ai-temp/wine-install/lib/wine/i386-windows/wineps.drv`，tarball `ai-temp/wine-10.0-dl/wine-10.0.tar.xz` SHA-256 已核對 c5e0b3f5…），與 winspool.drv 同一批建置；manifest 已加一筆（size 1682067，sha256 e85d6726…），strings 檢查無個人路徑。注意：`wine/source` 與 `wine-v3/source` 的 corresponding-source 包**不含** wineps 原始碼，只有建置腳本。
 - **仍未做**：L0 EnumPrinters 探測、L1、L2、L3（本輪周用量接近上限，已收尾）。在補齊前，L1（PS 輸出）無法完成；L0 的 EnumPrinters 探測（只讀登錄檔，不載入驅動）理論上可先做，但需要在 `wsrv_host.js` 加登錄檔覆蓋層與 i686 探針，尚未做。
 - **工具備註**：探針編譯用 `/c/mingw32/bin/i686-w64-mingw32-gcc`（見 `tools/probe_font_enum.c` 的用法）；執行用 `m0_run.js`（M1_EXE=…）。
+
+### 2.77 GuestDebugger 回溯／呼叫追蹤；取樣器 SAMPLER_CALLS／SAMPLER_BTAT（Haiku worker）
+- **guest_debug.js 新增**：`exportsOf`／`exportsCached`（PE 匯出表）、`describeFrame`（模組!最近匯出名+0x偏移，比照 aidoc/trace.js 的框，最內層在前）、`isCallRet`（前一指令是 call 才算框，E8 與 FF /2）、`backtrace`（沿 ebp 鏈）、`scanStack`（不靠 ebp，掃堆疊找 call 返回位址）、`exportAddr`、`CallTracker`（命中序號、與上次的間隔 ticks、回溯、命中上限 limit、同呼叫者去重 dedupe）。`traceCall(spec, nargs, log, {limit, dedupe, bt})` 接上 CallTracker。
+- **取樣器**：`SAMPLER_CALLS='{"spec":"user32.dll!mouse_event","nargs":4,"limit":300,"dedupe":true,"bt":6}'` 在完整模式的派送點記錄呼叫；`SAMPLER_BTAT=<hex>` 每 2048 次派送到該位址取堆疊樣本（掃描式）。結果寫在 res.calls、res.callSummary、res.btSamples。
+- **限制**：CallTracker 只在「函式進入點本身是派送點」時才會命中。mouse_event 匯出位址解析得到（0x7a489930），但 60 秒內 0 次命中，代表它不是派送點（直接呼叫不經 blocks.get）。要抓這類呼叫，需要在 runSlice 內設斷點，尚未做。ebp 鏈在這段迴圈裡斷掉（ebp 不是框指標）。`scanStack` 的結果雜訊很多，只能當提示。
+- **Save As 選項後熱點（修正 §2.76 的判讀）**：最熱的 eip 是 user32+0x5cc9d～0x5ccd8，約 916,000 次派送（每個進入點），是純算術迴圈（mul 0x80808081＋shr，與 §2.74 的 alpha 迴圈同一段）。另有 user32+0x94ed8 約 1.44M 次派送。**這不是 mouse_event 的回饋迴圈**：mouse_event 沒有被命中，熱點全在 alpha 混合迴圈。WindowFromPoint 與 _TrackMouseEvent 的名稱是最近匯出名，實際熱點可能是內部函式。
+- **下一步**：找出呼叫 alpha 迴圈的上層函式（需要可靠的堆疊回溯：在 runSlice 內設斷點，或在進入點追蹤 call 目標），確認它的觸發來源與迭代數是否合理（像素數 × 項目數）。
