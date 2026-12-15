@@ -1408,3 +1408,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - 「abc」＋Shift+Home＋Ctrl+C，之後 Ctrl+V 連按 300 次（30 ms 間隔）與 1500 次（20 ms），貼上後約 4.5 KB，無錯誤。
   - Ctrl 組合鍵時序敏感：30 ms 間隔下 Ctrl+A、Ctrl+Shift+End 沒有效果（Ctrl+A 在此版 notepad 未必是加速鍵，待查）；combo.js 的 200 ms 時序下 Ctrl+Home 正常。因此「倍增貼上」測試（讓文字長到 64 KB 以上）沒有跑成。
 - 下一步（未做）：先修 Ctrl 組合鍵的時序（確認每個按鍵送到 GetKeyState），再做倍增貼上到 64 KB 以上，觀察 NtAllocateVirtualMemory 是否回 NULL（對照 grow.exe 在約 90 KB 停住的線索）；當機時直接讀訊息的模組欄位。
+
+## 2.69 組合鍵時序（Ctrl／Shift 按住後的第二鍵，Haiku worker；未修）
+- 結論：**時序不是原因**。無頭記事本中，Ctrl 按住後 N ms 再送 C（N＝0、5、10、30、60、100、200），Ctrl+C 與 Ctrl+V 都正常（「abc」→複製貼上得「abcabc」）。Shift+Insert、Shift+Left、Ctrl+Home 也正常。Shift+Home 選字正常。
+- 有問題的只有 **Ctrl+A** 與 **Ctrl+F**（以及 notepad 原始碼沒有的 Ctrl+G）：
+  - Ctrl+A：按住 Ctrl 後送 A（100 ms、200 ms）沒有全選；但用 Alt→E→A（選單的 Select All，走 WM_COMMAND→EM_SETSEL(0,-1)）可以全選。因此 EDIT 的全選本身沒問題，問題在加速鍵對 Ctrl+A 的比對，或 Ctrl+A 的 WM_KEYDOWN 沒進到 TranslateAccelerator。
+  - Ctrl+F：沒有看到查找對話框（只有一個視窗的表面），還沒確認是對話框沒畫還是命令沒送出。
+  - Ctrl+G：pkgnote/src/notepad.rc 的 ID_ACCEL 表沒有 Ctrl+G，所以沒反應是預期的（不是模擬器的錯）。
+- 與使用者的回報比對：使用者說 shift+insert、ctrl+c、ctrl+v 收不到，但無頭實測這三者都正常。所以問題很可能在網頁／桌面版的輸入路徑（畫布 keydown、宿主快捷鍵攔截、修飾鍵狀態沒送到伺服端），不在 drain 的時序上。這點還沒在瀏覽器實測。
+- 下一步：（1）查 Ctrl+A／Ctrl+F 的加速鍵比對（TranslateAccelerator 的 GetKeyState(VK_CONTROL) 與 VK 比對）；（2）在網頁版實測 Shift+Insert／Ctrl+C，看 hwInputRequest 是否送出修飾鍵事件。
