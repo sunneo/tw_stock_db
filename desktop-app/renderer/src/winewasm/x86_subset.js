@@ -574,6 +574,8 @@
       this.hits = new Map();
       this.blocks = new Map();   // eip → 編好的 wasm 函式（null＝翻不了）
       this.stats = { interp: 0, jitCalls: 0, compiled: 0, compileMs: 0, failed: [] };
+      // 取樣器掛鉤（tools/x86_sampler.js）：只有全域 __wineX86Probe 存在時才呼叫，把新 CPU 交給它；正常執行不受影響
+      if (typeof globalThis !== 'undefined' && typeof globalThis.__wineX86Probe === 'function') globalThis.__wineX86Probe(this);
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
       this.onSignal = opts.onSignal || null;   // 客體同步錯誤的處理器（linux_abi 提供；沒有就照舊丟出）
