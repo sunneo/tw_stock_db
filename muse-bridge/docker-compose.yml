@@ -1,0 +1,16 @@
+services:
+  muse:
+    build: .
+    container_name: muse-bridge
+    shm_size: 1gb
+    restart: unless-stopped
+    environment:
+      MUSE_LOGIN_URL: ${MUSE_LOGIN_URL:-https://muse.ai/}
+    volumes:
+      - muse-state:/state                    # muse-cli cookies, firefox login profile
+      - ${MUSE_WORKSPACE:-./workspace}:/workspace   # = the folder Claude works in (bridge + file exchange)
+    ports:
+      - "127.0.0.1:6080:6080"                # noVNC for the login desktop, loopback only
+
+volumes:
+  muse-state:
