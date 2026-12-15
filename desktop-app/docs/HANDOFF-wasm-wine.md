@@ -1494,3 +1494,21 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 缺的是 Wine 端音訊驅動（登錄 Drivers\Audio、讓 winmm waveOut／DirectSound／mmdevapi 有裝置），把客體 PCM 轉到宿主；等頁面回覆的呼叫用堆疊掛起（PLAN 約 426 行）。
 - 順序：音訊最小版（接龍／踩地雷音效驗證）→ winecfg（解析度、字體、磁碟機、音訊頁）。
 - 使用者補充：「甚至走sdl audio那條也可以」。實作時先確認 Wine 10 原始碼有無 SDL 音訊驅動（據 leader 所知上游只有 winebus 用 SDL 做輸入、音訊驅動是 alsa／pulse／oss／coreaudio／android）；沒有的話，自寫驅動時採 SDL audio 的模型（開裝置＋回呼／佇列）對映到 audio_host.js 的 stream_*，兩條路宿主端相同。
+
+## 2.74 記事本「另存新檔」慢速量測：不是 alpha 迴圈，是 JIT 沒有接上（取樣器，只量測；Haiku worker）
+- 工具：`renderer/src/winewasm/wine-native/tools/x86_sampler.js`（commit f5aa38c36）。x86_subset.js 建構子有一行掛鉤（全域 `__wineX86Probe` 存在才呼叫），正常執行沒有差別。worker 由 `tools/build_web_runtime.js` 從目前原始碼建出。情境：/work50 下 50 個檔案，notepad 按 Alt、F、A 開另存新檔，無頭跑 60 秒。`x86_subset_test.js` 76 項通過。
+- 客體指令：直譯 5,946,541 條；JIT 呼叫 0；編譯 0（**運行時沒有開 JIT**：m0_run.js 與 worker_entry 建 CPU 時都沒傳 `jit`）。
+- 時間分配（輕量模式）：系統呼叫（含等待）56.0 s，其中 eax=0x1126（NtUserGetMessage）111 次、51.9 s，是等輸入的閒置，不是計算。客體忙碌（扣掉系統呼叫）3.67 s，直譯約 1.6 M 條／秒。其他系統呼叫：NtUserCreateWindowEx（0x10e4）31 次 0.99 s；NtUserMessageCall（0x114e）1123 次 0.78 s；其餘各 <0.5 s。GDI 呼叫不在前十名。
+- alpha 迴圈（user32 +0x5cc90～+0x5ccde，20 條指令）：每條執行 4,864 次，約 97k 條指令，忙碌時間約 0.06 s。4,864 = 19 × 256，推測是 19 列可見項目、每列 256 像素（未逐一驗證）。**本情境沒有重現「數分鐘」**：對話框顯示後就閒置等輸入，沒有反覆重繪。
+- 推估（未實測）：若 50 項全部以 256×256 像素重繪，迴圈約 66M 條指令，依 1.6 M 條／秒約 40 秒，兩三輪就是數分鐘。
+- 熱點（依派送次數）：ntdll `_strcmp`（+0x60360～+0x603af）9,015 次呼叫、逐字元迴圈約 100k 次迭代；`_wcslen`（+0x66200）約 56k 次迭代。兩者合計約佔直譯指令的三分之一。
+- JIT 假設（SAMPLER_JIT=1，**不代表現況**）：編譯 867 個區塊，耗時 1.04 s（約 1.2 ms／區塊）；區塊呼叫 97,693 次；逃脫 31,388 次。逃脫前十名**全部是 `gx.leave`**：x86_jit.js 的 emitGx 沒有 `leave`，落到 default 丟出 `translate: unsupported general op leave`，每次函式返回都逃脫。忙碌時間 3.67 s → 2.45 s，差額幾乎等於編譯時間，短程式的淨效益很小。
+- 對比基準（docs/BENCH.wasm-wine-l2.json）：sum 迴圈直譯 43 ns／條、JIT 0.14 ns／條；fib 直譯 52 ns、JIT 0.77 ns。Wine 直譯實測約 0.6 µs／條，比 BENCH 的直譯慢約 14 倍（原因未分析：指令組合不同，解碼與旗標計算的開銷也不同）。
+- 判定：
+  1. 主要問題是**實作缺口**：JIT 沒有接進 Wine 執行期，客體全部直譯。不是 JIT 失效。
+  2. 接上前必修 `leave` 的翻譯（逃脫前十名都是它）。修完後用 `SAMPLER_JIT=1` 前後對比逃脫數與忙碌時間。
+  3. 編譯成本 1.2 ms／區塊，短程式划不來。可考慮提高編譯閾值（目前 50），或跨執行快取編譯結果。
+  4. 圖示快取：本次沒有證據支持。GDI 呼叫不在前十名，重繪沒有發生。先量 50 項全部 256 px 的情境再決定。若需要，快取鍵建議為 icon handle＋尺寸＋背景色＋旗標；失效點為 icon 變更、DPI 變更、背景變更。
+  5. alpha 混合（user32 的逐像素迴圈，`mul 0x80808081`＋`shr`）：JIT 支援 mul 與 shr，接上後會受益；改寫成宿主內建（JS／wasm）更快，但要先確認 50 項情境真的會跑很久。
+- 下一步（待 leader 決定）：(a) 補上 `leave` 的翻譯，並讓 Wine 執行期可選擇開 JIT，用取樣器前後對比；(b) 補一個 50 項 256 px 重繪的情境（切換為大圖示檢視，或 SAMPLER_KEYS 驅動），量迴圈總迭代。
+- 限制：完整模式每次派送都呼叫 performance.now，成本高，時間數字以輕量模式為準。「客體忙碌」是 runSlice 時間扣掉系統呼叫時間，含少量 JS 端 overhead。NtUserCreateWindowEx 每次約 32 ms，是另一條獨立的待查項目。
