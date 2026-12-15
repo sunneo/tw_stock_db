@@ -127,7 +127,7 @@
     var fsMoved = [];
     function fsSync() {
       if (document.fullscreenElement === el) {
-        registry.forEach(function (c) { var x = c._el; if (x && x !== el && x.classList && x.classList.contains(fwin-pop) && !el.contains(x)) { fsMoved.push({ x: x, home: x.parentNode, next: x.nextSibling }); el.appendChild(x); } });
+        registry.forEach(function (c) { var x = c._el; if (x && x !== el && x.classList && x.classList.contains('fwin-pop') && !el.contains(x)) { fsMoved.push({ x: x, home: x.parentNode, next: x.nextSibling }); el.appendChild(x); } });
         return;
       }
       var mv = fsMoved; fsMoved = [];
@@ -136,8 +136,8 @@
     function setFs(on) { try { if (on === undefined) on = !isFs(); if (on && !isFs() && el.requestFullscreen) { var p = el.requestFullscreen(); if (p && p.catch) p.catch(function () { /* 沒有手勢或被擋就算了 */ }); } else if (!on && isFs()) { document.exitFullscreen(); } } catch (e) { /* 不支援全螢幕 */ } return ctl; }
     bFs.onclick = function () { setFs(); };
     bPop.onclick = function () { if (popped) dock(); else pop(); }; bMax.onclick = function () { setMax(!maxed); };
-    var ctl = { pop: pop, dock: dock, maximize: function (on) { setMax(on === undefined ? !maxed : !!on); return ctl; }, toggleMax: function () { setMax(!maxed); return ctl; }, fullscreen: setFs, isFullscreen: isFs, isPopped: function () { return popped; }, isMaximized: function () { return maxed; }, setTitle: function (t) { titleText = t; if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = t; }, destroy: function () { if (popped) dock(); if (tools) tools.remove(); try { bMax.remove(); bPop.remove(); bFs.remove(); } catch (e) { /* */ } el.classList.remove('fwin-host'); delete el._fwin; var i = registry.indexOf(ctl); if (i >= 0) registry.splice(i, 1); }, el: el };
-    if (!el._fsHook) { el._fsHook = true; document.addEventListener(fullscreenchange, fsSync); }
+    var ctl = { front: front, pop: pop, dock: dock, maximize: function (on) { setMax(on === undefined ? !maxed : !!on); return ctl; }, toggleMax: function () { setMax(!maxed); return ctl; }, fullscreen: setFs, isFullscreen: isFs, isPopped: function () { return popped; }, isMaximized: function () { return maxed; }, setTitle: function (t) { titleText = t; if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = t; }, destroy: function () { if (popped) dock(); if (tools) tools.remove(); try { bMax.remove(); bPop.remove(); bFs.remove(); } catch (e) { /* */ } el.classList.remove('fwin-host'); delete el._fwin; var i = registry.indexOf(ctl); if (i >= 0) registry.splice(i, 1); }, el: el };
+    if (!el._fsHook) { el._fsHook = true; document.addEventListener('fullscreenchange', fsSync); }
     ctl._el = el; el._fwin = ctl; registry.push(ctl); if (opts.floating) pop(); return ctl;
   }
   return { decorate: decorate, registry: registry, nextTermZ: nextTermZ };
