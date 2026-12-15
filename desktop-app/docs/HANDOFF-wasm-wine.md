@@ -1469,3 +1469,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 3. 其他程式（winemine、calc）若用 msgctxt 加速鍵，需用同一修正重建檢查（記事本已修，資產 wspi-assets-wine 723e0d7）。
 4. 使用者需在桌面版驗證：× 行為（v774 已確認正確）、最大化時對話框置頂（v775）、記事本 Ctrl+A/F/G（資產已換，需重新下載 notepad）、磁碟機 C:/Z:（v776）。
 5. 其餘：貼上當機（未重現）、IME 候選窗位置、mspaint gdiplus/mapi32/hhctrl（需使用者同意）、cardlib 授權疑慮、sol 繁中介面。
+
+### 2.73 記事本「另存新檔」Save in 為空：根因是 WINEUSERNAME 缺失（shell32 Desktop 解析失敗）
+
+- 現象：記事本 File→Save as 的 Save in 下拉選單與檔案清單皆空；`SHGetDesktopFolder` 回 E_UNEXPECTED（0x8000FFFF）。
+- 根因鏈：`SHGetDesktopFolder` → `ISF_Desktop_Constructor` 需要 `CSIDL_DESKTOPDIRECTORY`，其 `_SHGetUserShellFolderPath` 讀 `User Shell Folders` 的 `%USERPROFILE%\Desktop`，由 `_SHExpandEnvironmentStrings`（shellpath.c ~2600）展開 `%USERPROFILE%`；
+  此分支以 `GetUserNameW`（advapi32）取得使用者名稱，而 advapi32 只讀環境變數 `WINEUSERNAME`。
+  `WINEUSERNAME` 原生由 ntdll `env.c` 組環境區塊時寫入，來源是 `loader.c` 的 `init_paths` 設定的 `user_name`（`getenv("USER")`）。
+  本前綴的宿主沒設定 `user_name`，因此 `GetUserNameW` 回 ERROR_ENVVAR_NOT_FOUND（203），`%USERPROFILE%` 展開為空，Desktop 路徑失敗，最後 `SHGetDesktopFolder` 失敗。
+- 修正：`unix_link.js` 加 `--export=user_name`；`unix_host.js` 的 `boot` 路徑寫入 `user_name`＝`"user"`（與 `ENV.USER` 相同）。
+- 驗證：以重新連結的 unix_min.wasm（覆蓋 `UNIXWASM`）跑探測程式：`GetUserNameA` 成功，`SHGetDesktopFolder` 成功，桌面命名空間列出 `C:\users\user\Desktop\C:\` 與 `...\Z:\`。
+- 未完成：unix_min.wasm 資產需以新連結結果重建才會進入正式執行環境（資產建置未在本段執行）；記事本 Save as 對話框的實際截圖尚未取得（選單的 Save as 項目點擊未觸發，待修正輸入）。

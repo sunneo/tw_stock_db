@@ -35,6 +35,7 @@ async function main() {
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
     '--export=config_dir',
+    '--export=user_name',   // loader.c：WINEUSERNAME 的來源（原生由 init_paths 以 getenv("USER") 設定）；宿主以 unix_host.js 代為設定
     '--export=data_dir',
     '--export=pLdrInitializeThunk', '--export=pRtlUserThreadStart', '--export=pKiUserCallbackDispatcher',   // load_ntdll_functions 的結果（PE ntdll 的位址）：宿主據此啟動執行緒（signal_i386.c call_init_thunk）
     '--export=peb',   // env.c：PEB 指標（原生由 virtual_alloc_first_teb 設定；宿主以 UnixHost.setPeb 代為設定）
