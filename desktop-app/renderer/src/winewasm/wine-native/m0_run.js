@@ -533,6 +533,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     if (r.reason === 'fault') { console.log(dbg.dump(40)); throw r.error; }   // 故障時印出最後 40 條指令（差分除錯器的指令軌跡）
     if (r.reason === 'break' || r.reason === 'steps') throw new Error('DBG 停在 ' + hx(r.eip) + '（未續跑）');
   };
+  // 宿主加速（opts.accel 或 M1_ACCEL=1；預設關閉）：ntdll 的 strcmp／strlen／wcslen／wcscmp／memcpy／memmove／memset／memcmp 改以 JS 原生實作（x86_subset.js installAccel；位元組指紋不符就不攔截）。
+  const ACCEL_ON = opts.accel !== undefined ? !!opts.accel : !!process.env.M1_ACCEL;
+  if (ACCEL_ON && ntdll && ntdll.exports && ntdll.base !== undefined) {
+    const acc = X.installAccel(cpu, ntdll, null);
+    console.log("ACCEL 登記 " + acc.map.size + " 個函式；略過 " + JSON.stringify(acc.stats.skipped));
+  }
   try {
     if (process.env.DBG) runDebug(entry);
     else if (process.env.SPINDBG) {   // 卡住時看客體 eip：每 SPINDBG 個指令的片段印一次（最多 12 次）

@@ -579,6 +579,7 @@
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
       this.onSignal = opts.onSignal || null;   // 客體同步錯誤的處理器（linux_abi 提供；沒有就照舊丟出）
+      this.accel = null;   // 宿主加速（installAccel 設定；null＝關閉，正常執行不受影響）
       // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
       this.table = (this.jit && opts.chain !== false) ? new WebAssembly.Table({ element: 'anyfunc', initial: 64 }) : null;
       this.slotIdx = new Map();
@@ -1199,6 +1200,7 @@
 
     tryCompile(eip) {
       const t0 = Date.now();
+      if (this.accel !== null && this.accel.map.has(eip)) { this.blocks.set(eip, null); return; }   // 被攔截的進入點不翻譯（否則 JIT 會繞過攔截）
       if (this.pageProt && !(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
@@ -1274,6 +1276,10 @@
         const fuel = Atomics.load(S, FUEL_SLOT);
         if (fuel <= 0) return { eip, reason: fuel < STOP_THRESH ? 'stopped' : 'budget' };
         this.lastEip = eip;
+        if (this.accel !== null && this.accel.map.has(eip)) {
+          const ne = this.accel.run(eip);   // 攔截成功：ne 為返回位址；-1＝拒絕，照常執行原函式
+          if (ne >= 0) { Atomics.sub(S, FUEL_SLOT, 1); eip = ne; continue; }
+        }
         const f = this.blocks.get(eip);
         const d0 = S[13];   // 進入區塊時的串接深度（被串接呼叫時不是 0）
         try {
@@ -1326,6 +1332,7 @@
       for (let i = 0; i < 4096; i++) {
         if (e === HALT) return e;
         this.lastEip = e;
+        if (this.accel !== null && this.accel.map.has(e)) { const ne = this.accel.run(e); if (ne >= 0) { e = ne; continue; } }
         e = this.step(e) >>> 0;
       }
       return e;
@@ -1368,8 +1375,82 @@
     }
   }
 
+  // ---- 宿主加速（M1_ACCEL／msg.accel，預設關閉）：ntdll 純函式改以 JS 原生實作 ----
+  // 攔截條件：客體 eip 等於模組匯出表中的位址，且該位址前 16 位元組與登記的指紋相符（指紋不符就整個不攔截）。
+  // 語意：回傳值（eax）、返回位址、esp（cdecl）與 callee-saved 暫存器（ebx esi edi ebp）與原函式一致；記憶體寫入只限原函式會寫的範圍。
+  // 不保證：ecx／edx（呼叫者保存，原函式結束時的殘值不重現）與旗標（未定義）。
+  // 拒絕（回傳 -1，交給直譯器執行原函式，錯誤由原函式產生）：指標落在未映射／無權限頁、越界、範圍過大；拒絕時不做任何寫入。
+  const ACCEL_FP = {
+    strcmp: [2, "5589e5538b4d088b550c0fb60184c075"], strlen: [1, "5589e58b5508803a00741589d08d7600"],
+    wcslen: [1, "5589e58b550866833a00741489d06690"], wcscmp: [2, "5589e5538b4d088b550c0fb7010fb71a"],
+    memcpy: [3, "5589e5578b450c8b4d1056538b5d0889"], memmove: [3, "e9fbfeffff90909090909090909090 90"],
+    memset: [3, "55ba0101010189e5570fb6450c8b4d10"], memcmp: [3, "5589e5538b4d108b45088b550c85c974"],
+  };
+  const ACCEL_NAMES = Object.keys(ACCEL_FP);
+  // installAccel(cpu, mod, names?)：mod＝{ base, sizeOfImage, exports（名稱→客體位址）}；回傳登記表（掛到 cpu.accel）。
+  function installAccel(cpu, mod, names) {
+    const u8 = new Uint8Array(cpu.buf), dv = cpu.dv, S = cpu.S, prot = cpu.prot, pp = cpu.pageProt;
+    const lo = 4096, hi = cpu.cacheBase - 3, DECL = { declined: true };
+    const R = 1, W = 2;
+    const rb = (x) => { if (x < lo || x >= hi || (pp && !(prot[x >>> 12] & R))) throw DECL; return u8[x]; };
+    const rangeOK = (a, n, need) => {
+      if (n === 0) return;
+      if (a < lo || a + n > hi) throw DECL;
+      if (pp) for (let p = a >>> 12, e = (a + n - 1) >>> 12; p <= e; p++) if ((prot[p] & need) !== need) throw DECL;
+    };
+    const impl = {
+      strcmp: { argc: 2, fn: (a, b) => { for (let i = 0; ; i++) { const x = rb(a + i), y = rb(b + i); if (x !== y) return x > y ? 1 : -1; if (x === 0) return 0; } } },
+      strlen: { argc: 1, fn: (a) => { for (let n = 0; ; n++) if (rb(a + n) === 0) return n; } },
+      wcslen: { argc: 1, fn: (a) => { for (let n = 0; ; n++) if (rb(a + 2 * n) === 0 && rb(a + 2 * n + 1) === 0) return n; } },
+      wcscmp: { argc: 2, fn: (a, b) => { for (let i = 0; ; i++) { const x = rb(a + 2 * i) | (rb(a + 2 * i + 1) << 8), y = rb(b + 2 * i) | (rb(b + 2 * i + 1) << 8); if (x !== y) return x - y; if (x === 0) return 0; } } },
+      memcpy: { argc: 3, fn: (d, s, n) => { if (n) { rangeOK(s, n, R); rangeOK(d, n, W); u8.copyWithin(d, s, s + n); } return d; } },
+      memmove: { argc: 3, fn: (d, s, n) => { if (n) { rangeOK(s, n, R); rangeOK(d, n, W); u8.copyWithin(d, s, s + n); } return d; } },
+      memset: { argc: 3, fn: (d, c, n) => { if (n) { rangeOK(d, n, W); u8.fill(c & 0xff, d, d + n); } return d; } },
+      memcmp: { argc: 3, fn: (a, b, n) => { if (!n) return 0; rangeOK(a, n, R); rangeOK(b, n, R); for (let i = 0; i < n; i++) { const x = u8[a + i], y = u8[b + i]; if (x !== y) return x > y ? 1 : -1; } return 0; } },
+    };
+    const map = new Map(), stats = { hits: {}, declines: {}, skipped: [] };
+    for (const name of (names || ACCEL_NAMES)) {
+      const fp = ACCEL_FP[name], im = impl[name];
+      if (!fp || !im) { stats.skipped.push(name + ":unknown"); continue; }
+      const a = mod.exports[name];
+      if (a === undefined || a < mod.base || a >= mod.base + mod.sizeOfImage) { stats.skipped.push(name + ":no-export"); continue; }
+      const hex = fp[1].replace(/ /g, ""), n = hex.length / 2;
+      let ok = true;
+      for (let i = 0; i < n && ok; i++) if (dv.getUint8(a + i) !== parseInt(hex.substr(2 * i, 2), 16)) ok = false;
+      if (!ok) { stats.skipped.push(name + ":fingerprint"); continue; }
+      map.set(a >>> 0, { name, argc: im.argc, fn: im.fn });
+      stats.hits[name] = 0; stats.declines[name] = 0;
+    }
+    const accel = {
+      map, stats,
+      // 攔截 eip：成功回傳返回位址（已依 cdecl 清理堆疊、eax 已設定）；拒絕回傳 -1
+      run(eip) {
+        const h = map.get(eip);
+        const esp = S[4] >>> 0;
+        try {
+          rangeOK(esp, 4 * (h.argc + 1), R);
+          const args = [];
+          for (let i = 0; i < h.argc; i++) args.push(dv.getUint32(esp + 4 + 4 * i, true));
+          const ret = dv.getUint32(esp, true);
+          const r = impl[h.name].fn(...args);
+          S[0] = r | 0; S[4] = (esp + 4) | 0;
+          stats.hits[h.name]++;
+          return ret;
+        } catch (e) {
+          if (e !== DECL) throw e;
+          stats.declines[h.name]++;
+          return -1;
+        }
+      },
+    };
+    cpu.accel = accel;
+    return accel;
+  }
+
   return {
-    HALT, STATE_BYTES, MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,
+    installAccel, ACCEL_NAMES,
+    HALT, STATE_BYTES
+, MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,
     GuestFault, GuestSignal, SIG_ILL, SIG_FPE, SIG_SEGV, decode, scanBlock, condJS, setFlagsJS, aluJS, shiftJS, regByte, X86Cpu, hex,
   };
 }));

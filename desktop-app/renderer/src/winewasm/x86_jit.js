@@ -153,7 +153,7 @@
       if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) continue;   // 位元組／指令上限：超過就視為區域外
       ninstr += sc.instrs.length;
       blocks.set(e, sc);
-      for (const s of successorsOf(sc)) if (!blocks.has(s)) queue.push(s);
+      for (const s of successorsOf(sc)) if (!blocks.has(s) && !(cpu.accel && cpu.accel.map.has(s))) queue.push(s);   // 被攔截的進入點不併入複合區塊
     }
     return blocks;
   }
