@@ -158667,6 +158667,7 @@ ${sourceTool.handlerScript}
         const url = URL.createObjectURL(new Blob([FA_WINE_CONSOLE_SRC], { type: 'text/javascript' }));
         const outDec = new TextDecoder('utf-8'), errDec = new TextDecoder('utf-8');
         let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, inputRing = null;
+        const guiRun = this._wineRunSeq = (this._wineRunSeq || 0) + 1;   // 每次執行的視窗代號不重複（hwnd 每次都一樣）
         // GUI 程式：視窗表面的更新（髒矩形）畫進 @gui 畫布（每個 Windows 視窗一個 @gui 視窗；離屏畫布累積內容，每次更新送一張 ImageBitmap 去顯示）
         const guiWins = new Map();
         let guiMainHwnd = null;   // 第一個開的 @gui 視窗（主視窗）：彈出式選單畫進它的畫布
@@ -158676,7 +158677,7 @@ ${sourceTool.handlerScript}
         const guiFitWidth = (w) => Math.max(240, Math.min(w + 26, 1100));   // +26＝外框左右邊距：畫布盡量 1:1
         const guiFitHeight = (w, h) => Math.max(120, Math.min(1600, Math.round((guiFitWidth(w) - 26) * h / w) + 59));
         const guiOpen = async (hwnd, w, h, fixed) => {
-            const id = 'wine' + hwnd.toString(16), node = 'c1';
+            const id = 'wine' + guiRun + 'h' + hwnd.toString(16), node = 'c1';
             const g = { id, node, hwnd, ox: 0, oy: 0, w, h, fixed, canvas: new OffscreenCanvas(w, h) };
             g.ctx = g.canvas.getContext('2d'); guiWins.set(hwnd, g);
             if (guiMainHwnd === null) guiMainHwnd = hwnd;
@@ -158711,8 +158712,9 @@ ${sourceTool.handlerScript}
                 guiRects.delete(m.hwnd); guiFramed.delete(m.hwnd);
                 const main = guiWins.get(guiMainHwnd), own = guiWins.get(m.hwnd);
                 if (guiPopups.delete(m.hwnd) && main && !main.closed) await guiPresent(main);
-                if (own && m.hwnd !== guiMainHwnd) {   // 對話框按 OK 等：程式銷毀了視窗，外框一起關掉
+                if (own) {   // 對話框按 OK、Game→Exit 等：程式銷毀了視窗，外框一起關掉
                     guiWins.delete(m.hwnd);
+                    if (m.hwnd === guiMainHwnd) { guiMainHwnd = null; guiPopups.clear(); }
                     if (!own.closed) { try { await this._pyBridgeGui('close', { id: own.id }, session); } catch (_) { /* 已不存在 */ } }
                 }
                 return;
@@ -158857,7 +158859,11 @@ ${sourceTool.handlerScript}
             if (wrote) { try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } }
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
             else done(r.exitCode);
-        } finally { try { await guiChain; } catch (_) { /* 已回報 */ } if (guiInputTimer) clearInterval(guiInputTimer); if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); URL.revokeObjectURL(url); }
+        } finally { try { await guiChain; } catch (_) { /* 已回報 */ }
+            // 程式結束（含中斷）：它開的視窗一起關掉
+            for (const g of guiWins.values()) if (!g.closed) { try { await this._pyBridgeGui('close', { id: g.id }, session); } catch (_) { /* 已不存在 */ } }
+            guiWins.clear();
+            if (guiInputTimer) clearInterval(guiInputTimer); if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); URL.revokeObjectURL(url); }
     }
     _isElf(b) { return b.length > 52 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46; }
     // 引數字串拆成 argv 與重導向（< > >>）。引號裡的 < > 是一般字元。管線等其他運算子回傳 error。
