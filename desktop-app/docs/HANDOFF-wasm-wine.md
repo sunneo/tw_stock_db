@@ -1443,3 +1443,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 ## 2.73 關閉按鈕改為先問程式（v774）
 - 使用者回報：按視窗 × 視窗先消失、程式的確認對話框（接龍「要結束嗎」）才跳出。`gui_host` 新增 `keepOnUserClose(winId)`：wine 視窗按 × 只送 close 事件（轉成 SC_CLOSE），視窗等程式自己銷毀（gone）才關；程式取消（按「否」）視窗就留著。
 - 只用單元測試與語法檢查確認，沒有實際跑接龍的結束對話框；請在桌面版試 sol 與 mspaint（有未存檔時）的 ×。
+
+## 2.70 Ctrl+A／Ctrl+F 無效：根因是 notepad.rc 加速鍵被 mingw windres 讀錯（已驗證修正，未上傳）
+- 根因（資料，不是模擬器）：notepad.exe 的 RT_ACCELERATOR 表（id 0x203）每筆的鍵碼都是 0x0023（#）。原因是 Wine 10.0 notepad.rc 用 `"#msgctxt#accelerator Select All#A"` 寫法，Wine 自家的 wrc 會取出 A，mingw windres 則取成第一個字元 #。結果 Ctrl+A、Ctrl+F、Ctrl+C（只有 Ctrl+C／Ctrl+V 靠 WM_CHAR 0x03／0x16 由 EDIT 自己處理）等加速鍵比對不到。
+- 證據：(1) 讀 win32u 原始碼 NtUserTranslateAccelerator／translate_accelerator：wparam 必須等於表內 key，Ctrl 狀態由 NtUserGetKeyState 取得；Ctrl+A 的 wparam 是 0x41，表內卻是 0x23，所以不符。(2) pkgnote/notepad.exe 資源直接解析：所有 msgctxt 筆的 key 欄位是 0x23。(3) 選單的 Edit→Select All（Alt→E→A，WM_COMMAND）可以全選，證明 EM_SETSEL 路徑正常。
+- 修正（只在建置）：建置前把 notepad.rc 的 msgctxt 字串改成單一字元，例如 `"A", CMD_SELECT_ALL, VIRTKEY, CONTROL`。腳本：scratchpad\crash-w1\pkgnote-fix.sh（pkgnote.sh 加一行 sed，WSL 內 mingw 建置）。
+- 驗證（無頭，修正後的 exe：crash-w1\pkgnote-fix\notepad.exe）：Ctrl+A（hold 100 ms）→ 全選 abc；Ctrl+F → 開出第二個視窗（查找對話框）。
+- 未做：沒有把修正後的 notepad.exe 上傳到 wspi-wasm-assets／wine-apps/notepad（依使用者規定由 leader 負責上傳與發版）。leader 需要用 pkgnote-fix.sh 重建並替換 wine-apps/notepad 的 notepad.exe。
+- 同類風險：winemine、calc 等其他 Wine 程式若也用 msgctxt 加速鍵，會有同樣的問題，要一併檢查。
