@@ -1,0 +1,126 @@
+--- a/dlls/shell32/iconcache.c
++++ b/dlls/shell32/iconcache.c
+@@ -50,6 +50,7 @@
+ 	DWORD dwListIndex;	/* index within the iconlist */
+ 	DWORD dwFlags;		/* GIL_* flags */
+ 	DWORD dwAccessTime;
++	DWORD dwJumboPending;	/* JUMBO icon is a placeholder until SHGetImageList(SHIL_JUMBO) */
+ } SIC_ENTRY, * LPSIC_ENTRY;
+ 
+ static HDPA sic_hdpa;
+@@ -288,7 +289,57 @@
+ /*****************************************************************************
+  * SIC_IconAppend			[internal]
+  */
+-static INT SIC_IconAppend (const WCHAR *sourcefile, INT src_index, HICON *hicons, DWORD flags)
++/* JUMBO (256px) lazy loading.  The 256px icon is PNG-compressed and costly to decode, and the
++ * file list never uses the JUMBO list.  Until SHGetImageList(SHIL_JUMBO) is called, SIC_LoadIcon
++ * puts a shared transparent placeholder into the JUMBO list instead of extracting the icon; the
++ * real icons are loaded by jumbo_fill_pending() when that list is handed out. */
++static BOOL jumbo_wanted;
++static HICON jumbo_placeholder;
++
++static HICON get_jumbo_placeholder(void)
++{
++    BYTE *and_bits, *xor_bits;
++
++    if (jumbo_placeholder) return jumbo_placeholder;
++
++    and_bits = malloc(256 * 256 / 8);
++    xor_bits = calloc(256 * 256, 4);
++    if (and_bits && xor_bits)
++    {
++        memset(and_bits, 0xff, 256 * 256 / 8);  /* AND mask 1 = transparent */
++        jumbo_placeholder = CreateIcon(shell32_hInstance, 256, 256, 1, 32, and_bits, xor_bits);
++    }
++    free(and_bits);
++    free(xor_bits);
++    return jumbo_placeholder;
++}
++
++/* Replaces every pending JUMBO placeholder with the real 256px icon, and keeps loading the real
++ * icon for entries added from now on. */
++static void jumbo_fill_pending(void)
++{
++    int i, count;
++
++    EnterCriticalSection(&SHELL32_SicCS);
++    jumbo_wanted = TRUE;
++    count = DPA_GetPtrCount(sic_hdpa);
++    for (i = 0; i < count; i++)
++    {
++        LPSIC_ENTRY entry = DPA_GetPtr(sic_hdpa, i);
++        HICON icon = NULL;
++
++        if (!entry || !entry->dwJumboPending) continue;
++        entry->dwJumboPending = FALSE;
++        if (PrivateExtractIconsW(entry->sSourceFile, (INT)entry->dwSourceIndex, 256, 256, &icon, 0, 1, 0) && icon)
++        {
++            ImageList_ReplaceIcon(shell_imagelists[SHIL_JUMBO], entry->dwListIndex, icon);
++            DestroyIcon(icon);
++        }
++    }
++    LeaveCriticalSection(&SHELL32_SicCS);
++}
++
++static INT SIC_IconAppend (const WCHAR *sourcefile, INT src_index, HICON *hicons, DWORD flags, BOOL jumbo_pending)
+ {
+     INT ret, index, index1;
+     WCHAR path[MAX_PATH];
+@@ -304,6 +355,7 @@
+ 
+     entry->dwSourceIndex = src_index;
+     entry->dwFlags = flags;
++    entry->dwJumboPending = jumbo_pending;
+ 
+     EnterCriticalSection(&SHELL32_SicCS);
+ 
+@@ -357,9 +409,16 @@
+     unsigned int i;
+     SIZE size;
+     INT ret = -1;
++    BOOL jumbo_pending = FALSE;
+ 
+     for (i = 0; i < ARRAY_SIZE(hicons); i++)
+     {
++        if (i == SHIL_JUMBO && !jumbo_wanted && !(flags & GIL_FORSHORTCUT) &&
++            (hicons[i] = get_jumbo_placeholder()))
++        {
++            jumbo_pending = TRUE;
++            continue;
++        }
+         if (!get_imagelist_icon_size( i, &size ) ||
+             !PrivateExtractIconsW( sourcefile, index, size.cx, size.cy, &hicons[i], 0, 1, 0 ))
+             WARN("Failed to load icon %d from %s.\n", index, debugstr_w(sourcefile));
+@@ -395,11 +454,11 @@
+         }
+     }
+ 
+-    ret = SIC_IconAppend( sourcefile, index, hicons, flags );
++    ret = SIC_IconAppend( sourcefile, index, hicons, flags, jumbo_pending );
+ 
+ fail:
+     for (i = 0; i < ARRAY_SIZE(hicons); i++)
+-        DestroyIcon(hicons[i]);
++        if (hicons[i] != jumbo_placeholder) DestroyIcon(hicons[i]);
+     return ret;
+ }
+ 
+@@ -476,8 +535,8 @@
+         return FALSE;
+     }
+ 
+-    SIC_IconAppend(swShell32Name, IDI_SHELL_FILE - 1, hicons, 0);
+-    SIC_IconAppend(swShell32Name, -IDI_SHELL_FILE, hicons, 0);
++    SIC_IconAppend(swShell32Name, IDI_SHELL_FILE - 1, hicons, 0, FALSE);
++    SIC_IconAppend(swShell32Name, -IDI_SHELL_FILE, hicons, 0, FALSE);
+ 
+     TRACE("small list=%p, large list=%p\n", shell_imagelists[SHIL_SMALL], shell_imagelists[SHIL_LARGE]);
+ 
+@@ -1035,5 +1094,6 @@
+         return E_FAIL;
+ 
+     InitOnceExecuteOnce( &sic_init_once, SIC_Initialize, NULL, NULL );
++    if (iImageList == SHIL_JUMBO) jumbo_fill_pending();
+     return HIMAGELIST_QueryInterface(shell_imagelists[iImageList], riid, ppv);
+ }

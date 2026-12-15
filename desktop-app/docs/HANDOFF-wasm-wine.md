@@ -1758,3 +1758,33 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **重要警告：工作量不穩定**：同一設定（完整模式、M1_ACCEL=1）兩次，Enter 後直譯分別是 92,276,853（§2.82）與 47,535,828（本次），surfHash 都是 1bbc32f1。所以「固定工作量」並不完全固定：可能是計時器或輸入時序造成的競爭。§2.82 的 lite 四輪（約 90M 與 119M）也可能有同樣問題。在宣稱加速比之前，需要先確認同一設定下工作量的變異。
 - **未做（需決定）**：(1) 重現 BTAT 干擾（以 CallTracker 或 SAMPLER_CALLS 取代 blocks.get 取樣）；(2) 確認工作量變異來源（比較每次的按鍵注入時刻與 Enter 後的 WM_* 數量）；(3) Paeth／zmemcpy 原生化是否值得做，要等 (2) 之後再決定。
 - **資源**：Node 一次一個，2048 MB。
+
+### 2.83 shell32 JUMBO 延遲建立：重建 dll、換資產、Save As 量測（Haiku worker，HANDOFF READY）
+- **根因（依 Wine 10.0 原始碼）**：`iconcache.c` 的 `SIC_LoadIcon` 對 5 張清單（LARGE、SMALL、EXTRALARGE、SYSSMALL、JUMBO 256）每個新圖示各擷取一次。256px 是 PNG 壓縮，user32 逐像素解碼。`SHGetFileInfoW`（shell32_main.c:393）只用 SMALL／LARGE，JUMBO 只經 `SHGetImageList(SHIL_JUMBO)` 暴露。
+- **補丁（已套用，commit 見下）**：`renderer/src/winewasm/wine-build/patches/shell32-jumbo-lazy.patch`（126 行 diff）。JUMBO 在 `jumbo_wanted` 為假時放共用透明占位（`CreateIcon` 256×256 32bpp，只建一次，不 DestroyIcon）；`SHGetImageList(SHIL_JUMBO)` 先呼叫 `jumbo_fill_pending()`，把待補項目以 `PrivateExtractIconsW(256)` 補上 `ImageList_ReplaceIcon`。GIL_FORSHORTCUT 路徑維持原本的完整擷取。索引同步不變（占位與真圖都占同一索引）。
+- **重建**：WSL `~/wine-build`（wine-10.0 原始碼、build32 已 configure）增量 make；腳本 `rebuild-shell32.sh`（包一層 i686-w64-mingw32-gcc，把建置路徑映成 `/build`）與 `rebuild-shell32-static-libs.sh`（同樣處理靜態庫 libuuid、libwinecrt0）。`BUILD-shell32.txt` 已放入資產倉的對應原始碼 tar。
+- **去識別化**：舊 dll 含 299 筆 `/home/user/wine-build/...` 建置路徑（`__FILE__`／DWARF）。新 dll 的 `/home/user` 為 0，只剩 `/build/...` 映射前綴（51 筆）。
+- **資產**（資產倉 `ai-temp/wspi-assets-wine` 本機，未 push）：`wine-v3/i386-windows/shell32.dll`＝新版（13570806 bytes，sha256 f407f1da23f033694d53f8fe846089dec95afd5fce51a069de33c1d6ff1d0745）；舊版備份為 `i386-windows/shell32.dll.orig`（不 commit）。manifest 只改 shell32 那一筆（舊 13574491／8dc4fdb4…）。對應原始碼 tar 追加 `shell32/`（補丁＋兩支腳本＋BUILD-shell32.txt）。`~/wine-install`（WSL）與 `ai-temp/wine-install` 未更新。
+- **x86_subset_test**：76 項通過。
+- **Save As 量測（取樣器完整模式，M1_ACCEL 未開）**：每組 3 輪、交錯執行、單一 Node、2048 MB、牆鐘 300 s（沒有觸發事件結束，收尾皆為 deadline）。數值為 Enter 後；alpha 欄＝`_create_alpha_bitmap` 迴圈（user32 +0x5c000–+0x5d000，取 top-25 進入點加總，為下限）；0x94 欄＝user32 +0x94000–+0x95000（top-25 加總）。
+
+  | 輪 | 版本 | 直譯（Enter 後） | 客體忙碌 | alpha 派送 | 0x94 派送 | surfHash |
+  |---|---|---|---|---|---|---|
+  | 1 | 舊 | 118,436,637 | 64.01 s | 19,240,704 | 4,313,835 | 8f0c054a |
+  | 2 | 舊 | 119,360,918 | 83.96 s | 19,240,704 | 4,313,835 | 8f0c054a |
+  | 3 | 舊 | 119,717,493 | 82.98 s | 19,240,704 | 4,313,835 | 8f0c054a |
+  | 1 | 新 | 59,690,806 | 39.98 s | 9,406,464 | 0 | c7f0957d |
+  | 2 | 新 | 60,177,356 | 43.16 s | 9,406,464 | 0 | c7f0957d |
+  | 3 | 新 | 60,183,250 | 40.05 s | 9,014,528 | 392,445 | 8f0c054a |
+
+  - 舊版三輪一致；新版直譯約為舊版的 50%，忙碌時間約為 52%（舊平均 77 s、新平均 41 s）。
+  - 截圖：`full-png-base1_131164.png`、`full-png-new1_131164.png`、`full-png-new3_131164.png`（scratchpad）三張一致，Save In＝work50，f01–f50 全部有檔案圖示，**圖示正常**。surfHash 在新版兩種（c7f0957d、8f0c054a）對應的截圖內容相同，所以 surfHash 差異不是圖示遺失。
+  - **判讀（未達決定性）**：alpha 迴圈派送只降約 53%，不是趨近 0。依前段分析 256px 占像素約 95%，所以這個下降幅度與「JUMBO 完全不解碼」的預期不一致。可能原因（未查證）：(a) JUMBO 補圖仍被觸發（例如其他路徑呼叫 SHGetImageList(JUMBO)）；(b) 占位本身或其他尺寸仍走 alpha 迴圈；(c) 上面的 top-25 加總漏算其他進入點。0x94 區段在新版兩輪為 0、一輪為 392K，不穩定。
+  - 不可用的資料：兩次 SAMPLER_LITE=1 量測（240 s deadline，stop=deadline，fixed.idle 為 null），Enter 後直譯 120.0M（舊）與 60.1M（新），只當作與完整模式一致的參考，不作主要結論。
+- **未做（留給下一位）**：
+  1. `m0_run.js --native` 比對（未跑）。
+  2. mspaint／notepad 開啟檔案對話框的崩潰測試（未跑）。
+  3. 用 `SAMPLER_FULL=<檔>` 取完整進入點表，確認 user32 +0x80939／+0x94ed8 的確切派送數（目前 top-25 看不到 0x80xxx 區段）。
+  4. 用 `SAMPLER_CALLS` 追 shell32 `PrivateExtractIconsW`（或 CreateIconIndirect）的尺寸參數，確認 256px 是否仍被要求；這一步能解釋 alpha 派送只降一半的原因。
+  5. 事件結束（SAMPLER_END=event）在完整模式下沒有觸發（收尾皆為 deadline），需要查 idle hook 在這條路徑上的條件。
+- **資源**：每次 Node 2048 MB、一次只跑一個；6 輪完整量測約 30 分鐘；WSL 兩次 make 合計數十秒。
