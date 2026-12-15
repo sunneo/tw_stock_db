@@ -268,7 +268,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     return TRAP + 2;                // 陷阱之後的 ret
   };
 
-  cpu = new X.X86Cpu({ memory, memBytes: MEM_BYTES, onInt });
+  // 翻譯器（JIT）：預設關閉。opts.jit 或環境變數 M1_JIT=1 開啟；門檻（同一進入點派送幾次才編譯）：opts.jitThreshold 或 M1_JIT_THRESHOLD（預設 50）。
+  const JIT_ON = opts.jit !== undefined ? !!opts.jit : !!process.env.M1_JIT;
+  const JIT_THRESHOLD = +(opts.jitThreshold || process.env.M1_JIT_THRESHOLD || 50);
+  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
   const REAL = opts.real !== undefined ? opts.real : (INIT && process.env.REAL_EXE !== '0');

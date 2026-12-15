@@ -93,11 +93,16 @@ const TOP_N = 25;
   };
 
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
-  const out = []; let end = null; const timeline = [];
+  const out = []; let end = null; const timeline = []; const surfaces = new Map();
   const self_ = {
     postMessage: (m) => {
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, w: m.w, h: m.h, gone: !!m.gone });
-      else if (m.type === 'gui_frame') timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, w: m.w, h: m.h });
+      else if (m.type === 'gui_frame') {
+        timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, w: m.w, h: m.h });
+        let f = surfaces.get(m.hwnd);
+        if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4) }; surfaces.set(m.hwnd, f); }
+        for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) { const si = (y * m.w + x) * 4, di = ((m.y + y) * m.sw + m.x + x) * 4; f.bits[di] = m.rgba[si + 2]; f.bits[di + 1] = m.rgba[si + 1]; f.bits[di + 2] = m.rgba[si]; f.bits[di + 3] = 255; }
+      }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'end') end = m;
     },
@@ -113,7 +118,7 @@ const TOP_N = 25;
   const extra = process.env.SAMPLER_KEYS ? JSON.parse(process.env.SAMPLER_KEYS).flatMap(([ms, vk]) => [[ms, K(vk)], [ms + 100, K(vk, 1)]]) : [];
   for (const [ms, ev] of [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra])
     setTimeout(() => self_.onmessage({ data: { type: 'input', ev } }), ms);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: [], files, cwd: '/work50', env: {}, live: true } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   setTimeout(() => {
     const wall = at();
@@ -137,10 +142,16 @@ const TOP_N = 25;
     const escapes = cpu && cpu.escInfo ? Array.from(cpu.escInfo.values()).sort((a, b) => b.hits - a.hits).slice(0, 10).map((r) => ({ eip: '0x' + (r.eip >>> 0).toString(16), where: modOf(r.eip), desc: r.desc, hits: r.hits })) : [];
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
+    const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（主視窗：寬高都 ≥ 300；另存對話框：按 A 之後才出現的寬高 ≥ 300 視窗）
+    const seenW = new Set();
+    for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300 && !seenW.has(e.hwnd)) { seenW.add(e.hwnd); winAppear.push({ t: +e.t.toFixed(2), hwnd: e.hwnd, w: e.w, h: e.h }); }
+    if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength));
+    const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
+    const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
     const busySec = (inSliceMs - sysMs) / 1000;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, winAppear, surfHash, hashes, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
