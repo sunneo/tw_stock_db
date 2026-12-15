@@ -1649,3 +1649,6 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 路線 B：在 winspool 層攔截（EMF／GDI 記錄）直接生成 PDF；需要自訂 printer driver，工作量較大。
 - 驗證：notepad 列印一段中英文 → 產出 PDF → 在工作區可開啟；先用 headless sampler 驗 EnumPrinters 回傳該印表機、Print 對話框能列出。
 - 前置：確認 winspool.drv／wineps.drv／comdlg32 PrintDlg 在我們的資產內（缺的話要新增資產，需先問使用者）。
+- **L0 資產稽核（2026-12-15，只讀，未改資產倉）**：`ai-temp/wspi-assets-wine/wine-v3/manifest.json` 與 `i386-windows/` 內**有** `comdlg32.dll`、`compstui.dll`、`winspool.drv`，**沒有** `wineps.drv`（wine-v2、wine-apps 也沒有）。`wine-v3/prefix/system.reg` 已有 `Control\Print\Environments\…\Print Processors\wineps`（Driver=wineps.drv），但 `Control\Print\Printers` 下沒有任何印表機，`HKCU\Software\Wine\Printers` 也沒有。
+- **結論**：列印路線 A 缺 `wineps.drv` 資產，需使用者同意後補（來源：Wine 10.0 原始碼 `dlls/wineps.drv`，見 `wine/source/wine-wasm-corresponding-source.tar`；要重建資產並更新 manifest）。在補齊前，L1（PS 輸出）無法完成；L0 的 EnumPrinters 探測（只讀登錄檔，不載入驅動）理論上可先做，但需要在 `wsrv_host.js` 加登錄檔覆蓋層與 i686 探針，尚未做。
+- **工具備註**：探針編譯用 `/c/mingw32/bin/i686-w64-mingw32-gcc`（見 `tools/probe_font_enum.c` 的用法）；執行用 `m0_run.js`（M1_EXE=…）。
