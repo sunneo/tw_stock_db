@@ -980,6 +980,11 @@
           loadOp(ins.src, 32); emit(op.local_set(ins.d));
           emit(op.end);
           return;
+        case 'leave':   // leave：esp ← ebp；ebp ← [esp]；esp += 4（與直譯器相同；EBP 是區域變數 5）
+          emit(op.local_get(5)); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); nullGuard(4, 1); emit(op.i32_load(0)); emit(op.local_set(5));
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+          return;
         case 'cdq': emit(op.local_get(0)); emit(op.i32_const(31)); emit(op.i32_shr_s); emit(op.local_set(2)); return;
         case 'cwde':
           emit(op.local_get(0)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); emit(op.local_set(0));
