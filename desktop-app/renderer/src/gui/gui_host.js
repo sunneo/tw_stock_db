@@ -140,6 +140,16 @@
         } catch (e) { ctl = null; }
         if (ctl) {
           shells[winId] = ctl;
+          // a new window (a dialog) must end up above a maximized or full-screen window: raise it again once the focus events of the click that opened it are done,
+          // and when an element is full screen (only its own children are visible) move the window into it
+          var raise = function () {
+            if (views[winId] !== view || prev) { return; }
+            var fs = doc.fullscreenElement;
+            if (fs && fs !== view && !(fs.contains && fs.contains(view)) && fs.appendChild) { fs.appendChild(view); }
+            if (ctl.front) { ctl.front(); }
+          };
+          raise();
+          if (typeof setTimeout === 'function') { setTimeout(raise, 0); setTimeout(raise, 200); }
           // the shell appended its buttons after the close button: style them like the others and put the close button last (right edge)
           if (bar && bar.querySelectorAll) {
             Array.prototype.forEach.call(bar.querySelectorAll('button'), function (b) { if (!b.style.cssText) { b.style.cssText = render.CONTROL_BUTTON_CSS || ''; } });
