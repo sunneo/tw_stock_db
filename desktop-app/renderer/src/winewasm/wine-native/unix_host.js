@@ -235,6 +235,14 @@ class UnixHost {
     // rootless：頂層視窗的可見矩形（螢幕座標）；舊資產不會呼叫，宿主不需要它也能照舊運作
     L.wasm_gui_window = (hwnd, x, y, w, h) => { if (c.onGuiWindow) c.onGuiWindow({ hwnd: hwnd >>> 0, x, y, w, h }); };
     L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };
+    // signal_alloc_thread(teb)（signal_i386.c）：為新執行緒配置 TEB 的訊號／LDT 區段。我們的模型沒有 LDT／GDT：FS 基底由宿主以 TEB 位址直接設定（見 setPeb／wasm 行程初始化），
+    // 因此不需另外配置，回 STATUS_SUCCESS（0）。virtual.c 的 virtual_alloc_thread 在失敗時會把 TEB 還回空閒清單，成功即沿用。
+    L.signal_alloc_thread = () => 0;
+    L.signal_free_thread = () => {};   // signal_i386.c：釋放執行緒的訊號／LDT 配置；配置為空，不需動作（與 signal_alloc_thread 配對）
+    // 執行緒：本執行環境是單一 wasm 執行緒，無法建立核心執行緒。pthread_create 回 EAGAIN，thread.c 的 NtCreateThreadEx 於是回失敗（STATUS_NO_MEMORY）並歸還 TEB，
+    // 呼叫端（shell32 的 SHCreateThread 等）就應走失敗路徑而不是當機。屬性函式回 0（僅為讓建立程式碼能走到 pthread_create）。
+    L.pthread_attr_init = () => 0; L.pthread_attr_destroy = () => 0; L.pthread_attr_setstack = () => 0; L.pthread_attr_setguardsize = () => 0; L.pthread_attr_setscope = () => 0;
+    L.pthread_create = () => 11;
     c.extraLibc = L;
   }
 
