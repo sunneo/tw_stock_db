@@ -158577,7 +158577,7 @@ ${sourceTool.handlerScript}
         const mr = await fetch(base + 'manifest.json', { cache: 'no-cache' });
         if (!mr.ok) throw new Error('manifest 下載失敗（HTTP ' + mr.status + '）');
         const mf = await mr.json();
-        const list = (mf.files || []).filter((f) => f.path === app + '.exe' || /^(COPYING|LICENSE)/i.test(f.path) || /^[^/]+\.dll$/i.test(f.path));   // 執行需要的同資料夾 DLL 也一起下載
+        const list = (mf.files || []).filter((f) => f.path === app + '.exe' || /^(COPYING|LICENSE)[^/]*$/i.test(f.path) || /^[^/]+\.dll$/i.test(f.path));   // 執行需要的同資料夾 DLL 也一起下載
         if (!list.some((f) => f.path === app + '.exe')) throw new Error('manifest 沒有 ' + app + '.exe');
         const hex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
         const sha = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
