@@ -130,10 +130,12 @@ async function runConsole(msg, post) {
     fs.mkdirSync('/tmp' + p.slice(0, p.lastIndexOf('/')) || '/tmp', { recursive: true });
     fs.writeFileSync('/tmp' + p, b); before[p] = b.length + ':' + hashOf(b);
   }
-  if (msg.cwd) fs.mkdirSync('/tmp' + msg.cwd, { recursive: true });
+  // 行程的目前資料夾：沒指定時用 WSL 登入的家目錄（/home/user），不用 '/'（那會讓 Z:\\ 根目錄成為預設資料夾，對話框會逐一取圖示而極慢）
+  const cwd0 = msg.cwd || '/home/user';
+  fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
-    init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: msg.cwd || undefined, args: msg.args || [], trace: null,
+    init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
