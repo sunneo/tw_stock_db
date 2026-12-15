@@ -158595,6 +158595,7 @@ ${sourceTool.handlerScript}
         let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null;
         // GUI 程式：視窗表面的更新（髒矩形）畫進 @gui 畫布（每個 Windows 視窗一個 @gui 視窗；離屏畫布累積內容，每次更新送一張 ImageBitmap 去顯示）
         const guiWins = new Map();
+        let guiMainHwnd = null;   // 第一個開的 @gui 視窗（主視窗）：彈出式選單畫進它的畫布
         // rootless：外層 @gui 視窗的大小＝Wine 頂層視窗的可見矩形（不含 Wine 的標題列與外框，由 wasmdrv 的 pGetWindowStyleMasks 去掉）；
         // ox／oy 是該視窗的螢幕位置，滑鼠座標要加回（見 drainWineInput）。舊資產不送 gui_window，就照舊依表面大小建立。
         // 外框預設高度是 520（彈出前的版面），要自己給：畫布隨外框寬度縮放（彈出視窗最窄 240、左右邊距共 26），外加標題列與邊距 59
@@ -158603,6 +158604,7 @@ ${sourceTool.handlerScript}
             const id = 'wine' + hwnd.toString(16), node = 'c1';
             const g = { id, node, hwnd, ox: 0, oy: 0, w, h, fixed, canvas: new OffscreenCanvas(w, h) };
             g.ctx = g.canvas.getContext('2d'); guiWins.set(hwnd, g);
+            if (guiMainHwnd === null) guiMainHwnd = hwnd;
             await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: Math.max(160, Math.min(w, 1100)), height: guiFitHeight(w, h) }, session);
             await this._pyBridgeGui('add', { id, parent: 'root', node: { id: node, kind: 'canvas', width: w, height: h } }, session);
             return g;
@@ -158628,6 +158630,15 @@ ${sourceTool.handlerScript}
         const guiFrame = async (m) => {
             let g = guiWins.get(m.hwnd);
             if (g && g.closed) return;   // 已關閉的視窗：程式若仍在畫，忽略（不重開）
+            // 彈出式選單（Wine 的 owned popup）：矩形整個落在主視窗裡的，畫進主視窗的畫布（位置與主視窗一致，不另開一個有外框的視窗）
+            const mainG = guiMainHwnd !== null ? guiWins.get(guiMainHwnd) : null, pr = guiRects.get(m.hwnd);
+            if (mainG && !mainG.closed && m.hwnd !== guiMainHwnd && !guiWins.has(m.hwnd) && pr && pr.w > 1 && pr.h > 1
+                && pr.x >= mainG.ox && pr.y >= mainG.oy && pr.x + pr.w <= mainG.ox + mainG.w && pr.y + pr.h <= mainG.oy + mainG.h) {
+                mainG.ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer, m.rgba.byteOffset, m.rgba.length), m.w, m.h), pr.x - mainG.ox + m.x, pr.y - mainG.oy + m.y);
+                const mbmp = await createImageBitmap(mainG.canvas);
+                try { this._terminalGuiHost(session).present(mainG.id, mainG.node, mbmp); } catch (_) { try { mbmp.close(); } catch (_2) { /* */ } }
+                return;
+            }
             if (!g) {
                 const r = guiRects.get(m.hwnd), known = !!(r && r.w > 1 && r.h > 1);
                 g = await guiOpen(m.hwnd, known ? r.w : m.sw, known ? r.h : m.sh, known);

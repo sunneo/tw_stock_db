@@ -1313,3 +1313,22 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 ## 2.55 外觀（v752–v756，leader）
 - 已上線並在網頁版實測：無黑邊／雙框、高度貼合、點格子、計時器、外層 X 結束程式。
 - 待做：Game 選單 popup 的位置與呈現（§2.54）、pSetWindowText、桌面版實測。
+
+## §2.56 Game 選單 popup：畫進主視窗畫布（步驟 3，已改，待桌面實測）
+
+**改動**（`renderer/src/floating-assistant.js` 的 `guiFrame`，其餘為建置產物）：
+- `guiMainHwnd`＝第一個開的 @gui 視窗（主視窗）。
+- owned popup 的矩形（gui_window）整個落在主視窗的可見矩形內、而且沒有自己的 @gui 視窗時，把它的像素畫進主視窗畫布，位置＝popup 螢幕座標 − 主視窗 ox／oy，然後重送主視窗。不另開有外框的視窗。
+- 依據（§2.54 HOSTWIN）：popup 65618 x=3 y=48 w=133 h=170；主 x=3 y=29 w=154 h=201 → 相對位置 (0,19)，完全在內。
+- 超出主視窗的 popup 維持舊行為（獨立 @gui 視窗）。
+
+**建置與驗證**：`node scripts/embed-code-ui.js && node build-assistant.js` exit 0；`node --check renderer/src/floating-assistant.js` OK；`m0_run.js --native` → `native compare ok`；`x86_subset_test.js` → 76 assertions passed。`git diff --stat` 只有 7 個檔、22 行新增、11 行刪除（建置產物與原始檔）。
+
+**未驗證**：
+- 桌面實測（未啟動 GUI，依 HARNESS 防護 13）：選單是否貼在選單列下方、是否無外框、點選單項目的座標是否正確。
+- `node_vm_test` 不跑 renderer，合成邏輯沒有自動測試。
+- 選單列上的小視窗 65608（123x34）若也落在主視窗內，會被畫進主視窗；可能覆蓋選單列，需桌面確認。
+- 「開 Game 選單後盤面變黑」：未查（需桌面）。
+- `pSetWindowText` 標題同步：未做。要改 `wasmdrv.c` 會換 unix_min.wasm，需要新的資產目錄，等領導決定。
+
+**待辦**：(a) 桌面實測選單位置與點擊；(b) 65608 是否要排除；(c) 盤面變黑；(d) pSetWindowText（需新資產，找領導）。
