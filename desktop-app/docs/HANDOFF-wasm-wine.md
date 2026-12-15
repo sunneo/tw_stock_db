@@ -1384,3 +1384,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 ## 2.65 記事本上線（v767）
 - Wine 10.0 notepad 由本機原始碼建置，無頭打字 h、i、Enter、a 顯示正確；發佈在 `wine-apps/notepad/`，連結 `/usr/wine/bin/notepad`。開檔／存檔（comdlg32 對話框、工作區檔案對應）未測。
+
+## 2.66 收尾（v768，週用量 44%，上限 45%）
+- v768：`wine ` 後 Tab 補完含 `/usr/wine/bin`、`/usr/wine/game/bin`；使用者同名 shell 函式優先於 wine 捷徑。
+### 使用者回報、尚未處理（依序）
+1. **連續貼文字給 notepad 當掉**：`guest address 0x68 outside guest RAM | eip 0x7a93a28b`，前面有 NtAllocateVirtualMemory；堆疊 `runEmulator ← runConsole`。先用 debugger 對齊 eip 所在模組。
+2. **組合鍵收不到**（Shift+Insert、Ctrl+C/V/G）：`WINE_VK` 缺 Insert(45)；Control/Shift 有送但實測無效，需查畫布 keydown 是否被宿主快捷鍵攔走、伺服端修飾鍵狀態。另外宿主剪貼簿沒有接到 Wine 剪貼簿，貼上外部文字需要做橋接。
+3. **中文輸入法**：畫布收不到組字。做法：視窗內放隱藏 textarea 收 compositionend，新增事件 `char`，`hwInputRequest` 用 KEYEVENTF_UNICODE（scan=字碼，offset 22，flags 0x4）。字型已有 NotoSansCJKtc。
+4. 小畫家、接龍：先列出需下載的相依原始碼給使用者同意。
