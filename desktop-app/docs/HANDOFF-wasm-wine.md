@@ -1418,6 +1418,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 與使用者的回報比對：使用者說 shift+insert、ctrl+c、ctrl+v 收不到，但無頭實測這三者都正常。所以問題很可能在網頁／桌面版的輸入路徑（畫布 keydown、宿主快捷鍵攔截、修飾鍵狀態沒送到伺服端），不在 drain 的時序上。這點還沒在瀏覽器實測。
 - 下一步：（1）查 Ctrl+A／Ctrl+F 的加速鍵比對（TranslateAccelerator 的 GetKeyState(VK_CONTROL) 與 VK 比對）；（2）在網頁版實測 Shift+Insert／Ctrl+C，看 hwInputRequest 是否送出修飾鍵事件。
 
+## 2.70 小畫家（ReactOS mspaint）無頭實測通過（Haiku worker）
+- 來源：ReactOS `base/applications/mspaint`（LGPL-2.0-or-later）與 `sdk/lib/atl`（reactos/reactos master，23 個標頭＋CMakeLists.txt，共 397,868 位元組）。建置用的 src/ 與 build.sh 放在資產包 `paint-w1/pkg`（不在 repo）。
+- 墊片（非 ReactOS 原檔，位於 `src/shim/`）：`pseh/pseh2.h`（_SEH2_TRY／FINALLY／END 以 C++ try 重現）、`ui/CWaitCursor.h`、`debug.h`（ASSERT、DPRINT、UNREACHABLE）、`reactos/version.rc`、`compat.h`（SAL 註解巨集展開為空，min／max 改為函式樣板：libstdc++ 的 tr1 標頭與 min／max 巨集衝突）、`mapi.h`（補 MapiFileDescW、MapiRecipDescW、MapiMessageW）。
+- 建置：WSL 的 `i686-w64-mingw32-g++ -std=gnu++17`，連結加 `-municode -static-libgcc -static-libstdc++ -mwindows -Wl,--no-insert-timestamp`。連結 comctl32、comdlg32、shell32、shlwapi、gdi32、advapi32、ole32、gdiplus、msimg32、mapi32 的 import lib。exe 的靜態匯入表只有 ADVAPI32、COMCTL32、COMDLG32、GDI32、KERNEL32、msvcrt、SHELL32、SHLWAPI、USER32。gdiplus.dll 與 mapi32.dll 是執行期用 LoadLibrary 載入。兩次建置 sha256 相同。
+- 無頭實測（`wk5.js`＋`va/v3-*`）：視窗正確畫出（選單、工具箱、調色盤、畫布、捲軸、狀態列）；鉛筆工具拖曳畫出連續線條，狀態列顯示游標座標。座標以 (3,29) 位移送入。
+- 尚未驗證：執行期缺 gdiplus.dll、mapi32.dll、hhctrl.ocx。PNG／JPG／GIF 的開啟與儲存（經 GDI+ 動態載入）、說明、郵寄功能都沒測。
+- 下一步：補上 gdiplus.dll 後測 File 開啟與儲存。待查：atlimagedx.h 約 296 行呼叫 GetProcAddress 時若 gdiplus.dll 載入失敗（hGdiPlus 為 NULL）會怎樣，未測。
+
 ## 2.71 接龍（ReactOS Solitaire）上線：無頭實測通過；cards.dll 載入方式待 leader 決定（Haiku worker）
 - 結論：`sol.exe` 視窗畫出、牌面正確、點牌堆發牌、拖牌（7♥ 疊到 8♣）都已無頭實測通過；沒有缺 DLL（只匯入系統 DLL，libgcc／libstdc++ 靜態連結）。
 - 原始碼：ReactOS `master` 的 `base/applications/games/solitaire`、`sdk/lib/3rdparty/cardlib`、`dll/win32/cards`（含 `res/default` 68 張），共 140 個檔案，已逐一核對 git blob sha1。建置包：`build.sh`（WSL、mingw i686），連續兩次建置的 sha256 相同。
