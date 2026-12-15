@@ -1036,6 +1036,7 @@
               key(k.key, true);
             });
             ta.addEventListener('keyup', function (k) { if (held[k.key]) { key(k.key, false); } });
+            ta.addEventListener('input', function (i) { if (!i.isComposing && ta.value) { text(ta.value); ta.value = ''; } });   // 沒有按鍵事件的輸入（螢幕鍵盤、語音等）
             ta.addEventListener('compositionend', function (c) { if (c.data) { text(c.data); } ta.value = ''; });
             ta.addEventListener('paste', function (p) {
               p.preventDefault();
