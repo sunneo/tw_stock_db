@@ -1488,3 +1488,8 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 
 ### TODO：winecfg（使用者 2026-12-15 提出）
 目標：`wine winecfg` 可設定解析度（虛擬桌面大小）、預設字體、磁碟機／裝置對映（dosdevices）。路線：照 notepad/calc 的做法從 Wine 原始碼編 winecfg.exe 上 wine-apps；相依：ComboBox 下拉 popup 修好、Tab 控制項／ListView 可用、登錄檔寫入要能持久化（基準 prefix 唯讀，使用者設定放疊加層並存進 IndexedDB／工作區）、虛擬桌面解析度要接到 gui_host 視窗大小、磁碟機頁要接到 dosdevices（已有 C:／Z:）。音訊頁暫不做。
+
+### TODO 更正：音訊要做（使用者 2026-12-15：「音訊為什麼不做，我們應該接得上去」）
+- 宿主端已有 gui/audio_host.js（stream_open／stream_queue／stream_queued，AudioWorklet）；設計見 PLAN.wasm-wine.md 約 419 行、DESIGN.standalone-runtime.md 約 218 行。
+- 缺的是 Wine 端音訊驅動（登錄 Drivers\Audio、讓 winmm waveOut／DirectSound／mmdevapi 有裝置），把客體 PCM 轉到宿主；等頁面回覆的呼叫用堆疊掛起（PLAN 約 426 行）。
+- 順序：音訊最小版（接龍／踩地雷音效驗證）→ winecfg（解析度、字體、磁碟機、音訊頁）。
