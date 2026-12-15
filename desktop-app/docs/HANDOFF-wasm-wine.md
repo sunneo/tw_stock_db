@@ -1631,3 +1631,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   4. 熱點數字只是單次樣本。要比較「選項前後」的差，需要多次量測。
 - **未做**：(3) GuestDebugger 讀 comdlg32 `dlg+0x38`。取樣器與 GuestDebugger 目前只認匯出名，comdlg32 內部的 FILEDLG95 函式位址要先從反組譯找，尚未完成。
 - **下一步（建議）**：在同一情境下記錄 wsrv 收到與回覆的請求碼，確認 0x1126 那 74 次等待是「沒有輸入的閒置」還是「等伺服端回覆」。這比計算優化更可能是「選完沒重畫」的原因。
+
+### 2.76 更正 §2.75 ＋ Save As 真實情境（Haiku worker）
+- **更正**：§2.75 的 45 秒量測按鍵是 Alt+I、F4、Down、Enter，**沒有按 Alt、F、A**，所以 Save As 對話框沒有打開，那些數字是記事本主視窗的，不是另存新檔。
+- **真實情境**（無 JIT，完整模式，100 秒，按 Alt、F、A；約 8 秒後 Alt+I、F4、Down、Enter；分段點 12.76 秒＝Enter）：
+  - 停止原因 wall，wall 100.7 s，直譯 117,161,820 條，客體忙碌 85.35 s，系統呼叫只有 6.78 s。**這次是計算慢，不是等待。**
+  - 對話框 131164（561×506）約 7.2 秒出現；下拉彈出與子視窗約 84 秒才出現（458902、1048730、65692）。
+  - 選項前（8,417 ms）：user32 `mouse_event` 31.5%、`WindowFromPoint` 14.4%、未知 8.4%、strcmp 6.6%、floor 4.4%、memmove 4.0%。
+  - 選項後（76,839 ms）：user32 `WindowFromPoint` **46.6%**、`mouse_event` **29.8%**、comctl32 `_TrackMouseEvent` **9.7%**、memmove 4.0%、wvsprintfW 3.3%。
+  - 判讀：選了之後，客體在 `WindowFromPoint`／`_TrackMouseEvent`／`mouse_event` 的迴圈裡忙了約 77 秒，沒有進系統呼叫。這很可能就是「選了很久才重畫」的主因。
+- **未重現**：§2.74 TODO 的「read 於空的管線：伺服端未回覆」（user32+0x17676）。三次 90–100 秒的執行都沒有出現，sysSec 小，沒有長時間的 NtUserGetMessage 等待，所以目前沒有可對照的請求碼。
+- **下一步**：找出呼叫 `WindowFromPoint` 與 `_TrackMouseEvent` 的迴圈位址（回傳位址與呼叫者），判斷是 comctl32 下拉的滑鼠追蹤迴圈，還是我們送出的 mouse_event 造成的重複觸發。
