@@ -1650,5 +1650,6 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 驗證：notepad 列印一段中英文 → 產出 PDF → 在工作區可開啟；先用 headless sampler 驗 EnumPrinters 回傳該印表機、Print 對話框能列出。
 - 前置：確認 winspool.drv／wineps.drv／comdlg32 PrintDlg 在我們的資產內（缺的話要新增資產，需先問使用者）。
 - **L0 資產稽核（2026-12-15，只讀，未改資產倉）**：`ai-temp/wspi-assets-wine/wine-v3/manifest.json` 與 `i386-windows/` 內**有** `comdlg32.dll`、`compstui.dll`、`winspool.drv`，**沒有** `wineps.drv`（wine-v2、wine-apps 也沒有）。`wine-v3/prefix/system.reg` 已有 `Control\Print\Environments\…\Print Processors\wineps`（Driver=wineps.drv），但 `Control\Print\Printers` 下沒有任何印表機，`HKCU\Software\Wine\Printers` 也沒有。
-- **結論**：列印路線 A 缺 `wineps.drv` 資產，需使用者同意後補（來源：Wine 10.0 原始碼 `dlls/wineps.drv`，見 `wine/source/wine-wasm-corresponding-source.tar`；要重建資產並更新 manifest）。在補齊前，L1（PS 輸出）無法完成；L0 的 EnumPrinters 探測（只讀登錄檔，不載入驅動）理論上可先做，但需要在 `wsrv_host.js` 加登錄檔覆蓋層與 i686 探針，尚未做。
+- **補齊（使用者同意）**：`wineps.drv` 已加入 wine-v3（資產倉本機 clone commit `fb971a7`，未 push）。來源是本機已有的 Wine 10.0 原生建置（`ai-temp/wine-install/lib/wine/i386-windows/wineps.drv`，tarball `ai-temp/wine-10.0-dl/wine-10.0.tar.xz` SHA-256 已核對 c5e0b3f5…），與 winspool.drv 同一批建置；manifest 已加一筆（size 1682067，sha256 e85d6726…），strings 檢查無個人路徑。注意：`wine/source` 與 `wine-v3/source` 的 corresponding-source 包**不含** wineps 原始碼，只有建置腳本。
+- **仍未做**：L0 EnumPrinters 探測、L1、L2、L3（本輪周用量接近上限，已收尾）。在補齊前，L1（PS 輸出）無法完成；L0 的 EnumPrinters 探測（只讀登錄檔，不載入驅動）理論上可先做，但需要在 `wsrv_host.js` 加登錄檔覆蓋層與 i686 探針，尚未做。
 - **工具備註**：探針編譯用 `/c/mingw32/bin/i686-w64-mingw32-gcc`（見 `tools/probe_font_enum.c` 的用法）；執行用 `m0_run.js`（M1_EXE=…）。
