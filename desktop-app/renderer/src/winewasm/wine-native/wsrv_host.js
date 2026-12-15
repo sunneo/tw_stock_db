@@ -535,6 +535,8 @@ function LIBC(w) {
           }
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
           if (o.q.buf.length) break;
+          // 量測用閒置鉤子（取樣器設定 __wineIdleHook，沒設定就不呼叫）：客體閒置等待（管線空、無計時器前後）時通知，取樣器可丟出例外以事件結束
+          if (typeof __wineIdleHook === 'function') __wineIdleHook(w.srvRef.lastReqCode, ms);
           // 沒有計時器＝伺服端沒有後續事件：若腳本還有輸入事件，送出下一個（客體閒置等待輸入）；否則照舊結束等待
           if (live && live.wait) { if (ms !== 0) { live.wait(ms < 0 ? 1000 : Math.min(ms, 1000)); if (ms < 0) i--; } continue; }
           if (ms < 0) { if (w.srvRef.inputPending && w.srvRef.inputPending() && w.srvRef.feedInput()) continue; break; }

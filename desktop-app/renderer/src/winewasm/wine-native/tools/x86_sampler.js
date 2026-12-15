@@ -147,13 +147,19 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       const tn = Date.now();
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
       const t = performance.now();
-      let r;
+      let r, ended = null;
       try { r = rs(eip, budget); }
       catch (e) {
         // 牆鐘截止：客體卡在等待伺服端回覆。記錄卡住的現場（eip、返回位址鏈、等待中的請求名稱）後收尾
-        if (e && e.name === 'DeadlineError') { stuck = stuckInfo(cpu, e); finish('deadline'); }
-        throw e;
-      } finally { inSliceMs += performance.now() - t; }
+        // 事件結束（SAMPLER_END=event）：閒置鉤子丟出 IdleEnd；這時還要把這個切片的時間算進去，所以先不收尾
+        if (e && (e.name === 'DeadlineError' || e.name === 'IdleEnd')) ended = e;
+        else { inSliceMs += performance.now() - t; throw e; }
+      }
+      inSliceMs += performance.now() - t;
+      if (ended) {
+        if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
+        else finish('idle');
+      }
       // 長跑結束判斷：客體同步迴圈裡 setTimeout 不會觸發，所以在切片返回後檢查牆鐘
       if (Date.now() - t0 >= deadlineMs) finish('wall');
       return r;
@@ -225,7 +231,30 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const extra = process.env.SAMPLER_KEYS ? JSON.parse(process.env.SAMPLER_KEYS).flatMap(([ms, vk]) => [[ms, K(vk)], [ms + 100, K(vk, 1)]]) : [];
   // SAMPLER_SCRIPT=[[ms,vk,up?],…]：完全取代預設按鍵（可按住、可打字），例如 H、I、Alt+F、A、Enter、Alt+F4
   const script = process.env.SAMPLER_SCRIPT ? JSON.parse(process.env.SAMPLER_SCRIPT).map(([ms, vk, up]) => [ms, K(vk, up)]) : [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra];
-  const splitNow = () => { if (phase === 0) { phase = 1; splitAt = +at().toFixed(2); } };
+  const splitNow = () => {
+    if (phase === 0) {
+      phase = 1; splitAt = +at().toFixed(2);
+      // 固定工作量起點（Enter 注入時）：直譯指令數、客體忙碌時間（不含系統呼叫）、牆鐘
+      if (cpuRef) splitStat = { interp: cpuRef.stats.interp, busyMs: inSliceMs - sysMs, wall: at() };
+      lastWorkMs = Date.now(); lastIdleInterp = -1;
+    }
+  };
+  // 事件結束（SAMPLER_END=event）：Enter 之後，客體回到閒置等待（管線空、無計時器）且連續 IDLE_MS 毫秒沒有新指令工作，就收尾。
+  // 閒置鉤子在 wsrv_host 的管線等待迴圈裡呼叫；丟出 IdleEnd 讓 runSlice 的 catch 收尾（與 DeadlineError 同一路徑）。
+  let splitStat = null, lastWorkMs = 0, lastIdleInterp = -1, idleInfo = null;
+  const EVENT_END = process.env.SAMPLER_END === 'event';
+  const IDLE_MS = +(process.env.SAMPLER_IDLE_MS || 5000);
+  const onIdle = (reqCode, pendMs) => {
+    if (!EVENT_END || phase !== 1 || done || !cpuRef) return;
+    const now = Date.now(), n = cpuRef.stats.interp;
+    if (n !== lastIdleInterp) { lastIdleInterp = n; lastWorkMs = now; }   // 兩次閒置觀察之間有新指令工作：重新計時
+    if (now - lastWorkMs >= IDLE_MS) {
+      idleInfo = { lastReqCode: reqCode === undefined ? null : reqCode, lastReqName: reqCode === undefined ? null : (REQ_NAMES[reqCode] || '?'), timerPendingMs: pendMs, quietMs: now - lastWorkMs };
+      const e = new Error('IdleEnd：事件結束（Enter 之後客體閒置且無新指令工作）'); e.name = 'IdleEnd'; throw e;
+    }
+  };
+  // 閒置鉤子只在事件結束模式下設定（沒設定時 wsrv_host 的 typeof 檢查為假，不呼叫）；run 訊息之前設定即可
+  if (EVENT_END) sandbox.__wineIdleHook = onIdle;
   for (const [ms, ev] of script)
     setTimeout(() => {
       // 分段點在客體實際收到按鍵時記錄（時間點取定在注入的那一刻）
@@ -295,8 +324,15 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
     const busySec = (inSliceMs - sysMs) / 1000;
+    // 固定工作量（事件結束模式）：Enter 注入到閒置收尾之間的直譯指令數與客體忙碌時間
+    const fixed = EVENT_END && splitStat && cpu ? {
+      splitAtWallSec: +splitStat.wall.toFixed(2), endWallSec: +wall.toFixed(2),
+      interpFromEnter: cpu.stats.interp - splitStat.interp,
+      busySecFromEnter: +(((inSliceMs - sysMs) - splitStat.busyMs) / 1000).toFixed(2),
+      idleQuietMs: IDLE_MS, idle: idleInfo, interpTotal: cpu.stats.interp,
+    } : null;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
