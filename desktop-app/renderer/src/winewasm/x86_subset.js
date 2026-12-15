@@ -1409,6 +1409,32 @@
       memcmp: { argc: 3, fn: (a, b, n) => { if (!n) return 0; rangeOK(a, n, R); rangeOK(b, n, R); for (let i = 0; i < n; i++) { const x = u8[a + i], y = u8[b + i]; if (x !== y) return x > y ? 1 : -1; } return 0; } },
     };
     const map = new Map(), stats = { hits: {}, declines: {}, skipped: [] };
+    // user32 _create_alpha_bitmap 的內層 premultiply 迴圈（見 ALPHA_LOOP）。以 kind:"loop" 登記，由 run() 處理。
+    // 迴圈語意（客體）：i＝edi 自 0 起，total＝[ebp-0x1c]*[ebp-0x20]（有號 32 位元），每個像素 p＝ecx：
+    //   a＝p[3]；對 c∈{0,1,2}：p[c]＝floor((p[c]*a+127)*0x80808081／2^39)（客體 mul＋shr 7，無號 64 位元乘積的高 32 位元再右移 7）。
+    // 迴圈結束時：edi＝eax＝total、ecx＝p0+4k、ebx＝末像素 a、edx＝末像素 R 通道的結果、esi 不變、ZF＝1 SF＝CF＝OF＝0（cmp eax,edi 結果為 0）。
+    // 不保證的項目：PF／AF（不在 x86_subset 的旗標模型中）。
+    const alphaLoopRun = (h) => {
+      const ebp = S[5] >>> 0, i0 = S[7] | 0;
+      rangeOK(ebp - 0x20, 8, R);
+      const total = Math.imul(dv.getInt32(ebp - 0x1c, true), dv.getInt32(ebp - 0x20, true)) | 0;
+      const k = total - i0;   // 迴圈在第一次進入時 total>i；這裡 k≤0 就拒絕，交給直譯器
+      if (k <= 0) throw DECL;
+      const p0 = S[1] >>> 0;
+      rangeOK(p0, 4 * k, R | W);
+      const M = 0x80808081, D = 549755813888;   // 2^39
+      let last = p0;
+      for (let p = p0, n = 0; n < k; n++, p += 4) {
+        const a = u8[p + 3];
+        for (let c = 0; c < 3; c++) u8[p + c] = Math.floor((u8[p + c] * a + 127) * M / D) & 0xff;
+        last = p;
+      }
+      S[7] = total; S[0] = total; S[1] = (p0 + 4 * k) | 0;
+      S[3] = u8[last + 3]; S[2] = u8[last + 2];
+      S[8] = 1; S[9] = 0; S[10] = 0; S[11] = 0;
+      stats.hits[h.name]++;
+      return h.exitEip;
+    };
     for (const name of (names || ACCEL_NAMES)) {
       const fp = ACCEL_FP[name], im = impl[name];
       if (!fp || !im) { stats.skipped.push(name + ":unknown"); continue; }
@@ -1426,6 +1452,9 @@
       // 攔截 eip：成功回傳返回位址（已依 cdecl 清理堆疊、eax 已設定）；拒絕回傳 -1
       run(eip) {
         const h = map.get(eip);
+        if (h.kind === 'loop') {   // 迴圈攔截（installAlphaLoop）：回傳迴圈出口位址；狀態與客體逐位元一致
+          try { return alphaLoopRun(h); } catch (e) { if (e !== DECL) throw e; stats.declines[h.name]++; return -1; }
+        }
         const esp = S[4] >>> 0;
         try {
           rangeOK(esp, 4 * (h.argc + 1), R);
@@ -1447,7 +1476,30 @@
     return accel;
   }
 
+  // ---- user32 _create_alpha_bitmap 內層迴圈（M1_ACCEL，預設關閉；installAlphaLoop 才會登記）----
+  // RVA（user32.dll，wspi-assets-wine 版本）：進入點 0x5cae0、迴圈頭 0x5cc90、迴圈出口 0x5cce0。
+  // 指紋：進入點前 16 位元組、迴圈頭前 32 位元組、迴圈末段（cmp/jg）11 位元組；任一不符就整個不登記。
+  const ALPHA_LOOP = {
+    entryRva: 0x5cae0, loopRva: 0x5cc90, exitRva: 0x5cce0,
+    entryFp: "55 89 e5 57 56 89 d6 53 89 c3 8d 45 dc 83 ec 60",
+    loopFp: "0f b6 59 03 0f b6 11 83 c7 01 83 c1 04 0f af d3 83 c2 7f 89 d0 f7 e6 c1 ea 07 88 51 fc 0f b6 51",
+    tailFp: "8b 45 e0 0f af 45 e4 39 f8 7f b0",
+  };
+  // installAlphaLoop(cpu, base)：base＝user32 的客體載入位址。指紋相符才登記並回傳登記表；不符回傳 null（不攔截）。
+  function installAlphaLoop(cpu, base) {
+    const dv = cpu.dv;
+    const hexOf = (s) => s.replace(/ /g, "").match(/../g).map((x) => parseInt(x, 16));
+    const fpOK = (rva, s) => { const b = hexOf(s); for (let i = 0; i < b.length; i++) if (dv.getUint8(base + rva + i) !== b[i]) return false; return true; };
+    if (!fpOK(ALPHA_LOOP.entryRva, ALPHA_LOOP.entryFp) || !fpOK(ALPHA_LOOP.loopRva, ALPHA_LOOP.loopFp) || !fpOK(ALPHA_LOOP.exitRva - 11, ALPHA_LOOP.tailFp)) return null;
+    const acc = cpu.accel || installAccel(cpu, { base, sizeOfImage: 0, exports: {} }, []);
+    const name = "alpha_loop";
+    acc.map.set((base + ALPHA_LOOP.loopRva) >>> 0, { name, kind: "loop", exitEip: (base + ALPHA_LOOP.exitRva) >>> 0 });
+    acc.stats.hits[name] = 0; acc.stats.declines[name] = 0;
+    return acc;
+  }
+
   return {
+    installAlphaLoop, ALPHA_LOOP,
     installAccel, ACCEL_NAMES,
     HALT, STATE_BYTES
 , MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,
