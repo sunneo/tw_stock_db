@@ -1360,3 +1360,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 只打名稱執行時，exe 不再寫進目前資料夾；先前下載到工作區的 `winemine.exe` 不會自動刪除。
 - 使用者桌面版回報視窗停在終端機內（外框按鈕是 ⤢）；原因未找到（網頁版會自動彈出），改為第一個畫面出來時呼叫一次 `popOut`。桌面版待使用者確認。
 - `gui_host.test.js`、`terminal_fastpath.test.js`、`terminal_progress.test.js` 在改動前就失敗。
+
+## 2.62 收尾（v764，2026-12-15，週用量 43%）
+- v764：程式結束時關掉它開的 wine 視窗，視窗代號每次執行不重複（修 Game→Exit 後視窗殘留、重開後點不到）。無頭重放確認 Exit 後會 close。
+
+### TODO（依序）
+1. 桌面版請使用者確認：視窗是否自動彈出、Exit 後是否消失、重開是否可點、About／Help。
+2. 網頁或桌面確認 `ls /usr/wine/game/bin`、`echo $PATH`、`which winemine`、執行後目前資料夾不再多出 `winemine.exe`（v763，尚未實跑）。
+3. 視窗沒有自動彈出的根因（目前靠第一個畫面時呼叫 `popOut`）。
+4. 「第二次以後的 WM_PAINT 不送」核心問題（計算機空白、記事本打字無畫面，§2.44）。
+5. pSetWindowText 標題同步（需改 wasm、新資產目錄）。
+6. 小畫家／接龍相依資產（下載需使用者同意）；calc／mspaint 發佈後加到 `FA_WINE_LINK_DIRS`。
+7. 無 SharedArrayBuffer 的網頁環境，程式閒置時仍收不到輸入。
