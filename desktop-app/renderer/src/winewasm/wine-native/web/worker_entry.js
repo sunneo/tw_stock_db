@@ -92,7 +92,7 @@ async function runConsole(msg, post) {
   if (!A) {
     if (!msg.base) throw new Error('缺少 assets 或 base');
     const prog = (d, t, f) => post({ type: 'progress', done: d, total: t, file: f });
-    try { A = await loadWineAssets((rel) => fetchWithCache(msg.base, rel, false), { onProgress: prog }); }
+    try { A = await loadWineAssets((rel, fresh) => fetchWithCache(msg.base, rel, !!fresh), { onProgress: prog }); }
     catch (e) { post({ type: 'stderr', bytes: new TextEncoder().encode('資產驗證失敗，清除快取重試：' + e.message + '\n') }); A = await loadWineAssets((rel) => fetchWithCache(msg.base, rel, true), { onProgress: prog }); }
   }
   const mk = (mount, tree) => { const o = new Overlay(new MemProvider(tree), mount); o.noManifest = true; return o; };

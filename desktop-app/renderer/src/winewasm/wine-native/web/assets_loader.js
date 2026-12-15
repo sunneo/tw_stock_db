@@ -15,7 +15,9 @@
     const got = {};
     let done = 0;
     for (const f of manifest.files) {
-      const b = await fetchBytes(f.path);
+      // 像熱更新：本機快取的檔案與 manifest 不符（資產被更新過）時，只重新下載這一個檔案，不必使用者清快取、也不重下載整組
+      let b = await fetchBytes(f.path, false);
+      if (b.length !== f.size || (await sha256(b)) !== f.sha256) b = await fetchBytes(f.path, true);
       if (b.length !== f.size) throw new Error('資產大小不符：' + f.path + '（' + b.length + ' ≠ ' + f.size + '）');
       const h = await sha256(b);
       if (h !== f.sha256) throw new Error('資產 SHA-256 不符：' + f.path);
