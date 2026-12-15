@@ -93,7 +93,7 @@ const TOP_N = 25;
   };
 
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
-  const out = []; let end = null; const timeline = []; const surfaces = new Map();
+  const out = []; let end = null; const timeline = []; const surfaces = new Map(); const fileOut = [];
   const self_ = {
     postMessage: (m) => {
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, w: m.w, h: m.h, gone: !!m.gone });
@@ -105,6 +105,7 @@ const TOP_N = 25;
       }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'end') end = m;
+      else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 120) });
     },
   };
   const sandbox = { self: self_, __wineX86Probe: probe, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
@@ -116,9 +117,11 @@ const TOP_N = 25;
   const K = (vk, up) => ({ t: 'key', vk, up: !!up });
   // SAMPLER_KEYS=[[ms,vk],…]：追加的按鍵（按下後立刻放開）；例如 PageDown 反覆捲動、強迫重繪
   const extra = process.env.SAMPLER_KEYS ? JSON.parse(process.env.SAMPLER_KEYS).flatMap(([ms, vk]) => [[ms, K(vk)], [ms + 100, K(vk, 1)]]) : [];
-  for (const [ms, ev] of [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra])
+  // SAMPLER_SCRIPT=[[ms,vk,up?],…]：完全取代預設按鍵（可按住、可打字），例如 H、I、Alt+F、A、Enter、Alt+F4
+  const script = process.env.SAMPLER_SCRIPT ? JSON.parse(process.env.SAMPLER_SCRIPT).map(([ms, vk, up]) => [ms, K(vk, up)]) : [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra];
+  for (const [ms, ev] of script)
     setTimeout(() => self_.onmessage({ data: { type: 'input', ev } }), ms);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   setTimeout(() => {
     const wall = at();
@@ -151,7 +154,7 @@ const TOP_N = 25;
     const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
     const busySec = (inSliceMs - sysMs) / 1000;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, winAppear, surfHash, hashes, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
