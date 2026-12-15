@@ -1696,3 +1696,18 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   1. 接到 `m0_run.js`／M1_ACCEL：user32 基址要在執行期取得（REAL 模式由 Unix 側載入），需要在模組載入後呼叫 `installAlphaLoop`。這是下一步。
   2. Save As 前後量測（SAMPLER_LITE=1，Alt→F→A→下拉→Enter，90 秒）與 surfHash 檢查。
   3. §2.78 (3)：讀 shell32 iconcache.c、寫 JUMBO 延遲建立草案，未開始。
+
+### 2.80 installAlphaLoop 接到 M1_ACCEL；Save As 量測未完成；JUMBO 延遲建立草案（Haiku worker，commit 6bae6f24c）
+- **接線（已完成）**：`wine-native/m0_run.js` 在 `opts.accel` 或 `M1_ACCEL=1` 時，每次 PE→Unix 呼叫檢查一次 PEB 模組表（`ldrModules`），找到 `user32.dll` 就呼叫 `installAlphaLoop(cpu, base)`，之後不再檢查。指紋不符只印訊息、不登記、照常直譯。`x86_subset.js`：`installAccel` 保留先登記的項目；`installAlphaLoop` 登記後清空區塊快取。`x86_sampler.js` 的 run 訊息帶 `accel`，結果輸出 `accel`、`accelStats`。
+- **實測登記**：M1 執行印出 `ACCEL alpha_loop 登記（user32 基址 0x7a420000）`，指紋相符（wine-v3 資產）。
+- **驗證**：`x86_subset_test` 76 項通過；`x86_alpha_loop_diff_test` 800 組一致（hits 772、declines 28）；`m0_run --native` 預設與 `M1_ACCEL=1` 都印 `native compare ok`。
+- **Save As 量測（未完成）**：基線與 M1 各跑兩次，都在 `timeout` 時被殺（exit 124），取不到最終 JSON。原因：取樣器的 90 秒截止只在 runSlice 返回後檢查，客體卡在單一切片時不會觸發（已知限制，見 x86_sampler.js 註解）。只有部分統計（每 20 秒寫一次）：基線 wall 82 s、忙碌 69.2 s、直譯 1.206 億條、選項前 10.8 s；M1 wall 62.3 s、忙碌 51.1 s、直譯 8,926 萬條。兩者截止時間點不同，**不能據此下加速比結論**。surfHash、攔截命中次數未取得。
+- **下一步（待辦）**：(a) 取樣器的截止改為在 runSlice 內設定計時中斷（或改用 SAMPLER_SECS 搭配強制 stop）；(b) 之後用同一截止時刻比較選項後忙碌時間與 surfHash。
+- **(D) 下一個熱點**：未做（量測未完成）。
+- **(E) shell32 iconcache 草案**（來源：`wine-10.0.tar.xz` 的 `dlls/shell32/iconcache.c`，未改任何資產）：
+  1. `shell_imagelists[SHIL_LAST+1]` 共 5 張：LARGE（Shell Icon Size，預設 32）、SMALL（16）、EXTRALARGE（48）、SYSSMALL（16）、JUMBO（256）。原先記的「4 尺寸」應更正為 5 張清單，其中 16px 出現兩次。
+  2. `SIC_LoadIcon` 對 5 張清單各呼叫一次 `PrivateExtractIconsW`，`SIC_IconAppend` 各呼叫一次 `ImageList_AddIcon`；索引必須在 5 張清單之間同步（`index1 != index` 會警告）。
+  3. JUMBO 的 256px 圖示是像素主因（65,536 px）。
+  4. **草案（未套用）**：`SIC_LoadIcon` 對 `SHIL_JUMBO` 不擷取，改加入 256×256 空白占位圖，保持索引同步；`SIC_ENTRY` 已有 `sSourceFile`、`dwSourceIndex`，可在需要時以 `ImageList_Replace(shell_imagelists[SHIL_JUMBO], idx, icon)` 補上；補圖的觸發點要在 `SHGetImageList(SHIL_JUMBO)` 與 `SHGetFileInfoW` 的 JUMBO 路徑。GIL_FORSHORTCUT 會同時組五張清單，捷徑路徑需維持積極建立或另行處理。
+  5. **未確認（阻擋實作）**：Save As 實際向哪一張清單要圖示（`ImageList_GetIcon` 的 HIMAGELIST 參數）。若完全不用 JUMBO 清單，延遲建立就幾乎不需要補圖；必須先用除錯器（GuestDebugger）記錄該參數再決定。
+  6. 尚未修改資產倉、尚未重建 dll。
