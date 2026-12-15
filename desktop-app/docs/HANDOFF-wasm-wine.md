@@ -1685,3 +1685,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 1. 速效：宿主原生加速 `_create_alpha_bitmap` 的逐像素 premultiply 迴圈（user32 進入點 +0x5cae0、迴圈 +0x5cc9d；`mul 0x80808081`＋`shr 7`）：在 x86_accel 框架上以模組基址＋RVA 判定、前 16~32 位元組指紋驗證；與客體迴圈逐位元一致（捨入、alpha=0／255 邊界、暫存器與堆疊平衡）；差分測試仿 `x86_accel_diff_test.js`；量「選項後忙碌時間／指令數」前後。
 2. 根本：shell32 `add_icon_to_cache` 對 4 張清單（16/32/48/256）每個新圖示都建，256px 佔 95% 像素；JUMBO 清單改延遲建立（需改 shell32 原始碼並重建 dll 資產，換資產前先問使用者）。呼叫鏈：shell32 SHGetFileInfoW → comctl32 ImageList_GetIcon → CreateIconIndirect → _create_alpha_bitmap。
 3. 其他未解：切換檢視崩潰（IShellView NULL，comdlg32+0x12f46）、檔案清單空白是否只是尚未算完、伺服端未回覆（user32+0x17676，個別長跑出現）、假印表機 L0～L3（wineps.drv 已入資產倉）、winecfg、音訊、JIT 預設仍關。
+
+### 2.79 _create_alpha_bitmap 內層迴圈原生化（Haiku worker，commit 9abe25ca1）
+- **反組譯結果**（user32 = wspi-assets-wine 版本）：進入點 0x5cae0；迴圈頭 0x5cc90；迴圈末段 cmp/jg 在 0x5ccd5，出口 0x5cce0。total＝[ebp-0x1c]*[ebp-0x20]（有號 32 位元）。每像素：a＝p[3]；p[c]＝floor((p[c]*a+127)*0x80808081／2^39)，c=0..2（B、G、R）。
+- **出口狀態**：edi＝eax＝total、ecx＝p0+4k、ebx＝末像素 a、edx＝末像素 R 結果、esi 不變、ZF=1 SF=CF=OF=0。
+- **實作**：`x86_subset.js` 的 `installAlphaLoop(cpu, base)`（指紋：進入點 16 位元組、迴圈頭 32 位元組、末段 11 位元組）；登記為 `kind:"loop"`，由 `installAccel` 的 `run` 處理；範圍或數值異常就拒絕。
+- **差分測試**：`x86_alpha_loop_diff_test.js`，800 組，全部一致（eax..edi、ZF SF CF OF、像素記憶體）；`x86_subset_test` 76 項通過。
+- **注意**：測試中 esi 必須是 0x80808081（迴圈頭前的 `mov esi`）；一度隨機擾動導致假陽性，已修正。
+- **未做**：
+  1. 接到 `m0_run.js`／M1_ACCEL：user32 基址要在執行期取得（REAL 模式由 Unix 側載入），需要在模組載入後呼叫 `installAlphaLoop`。這是下一步。
+  2. Save As 前後量測（SAMPLER_LITE=1，Alt→F→A→下拉→Enter，90 秒）與 surfHash 檢查。
+  3. §2.78 (3)：讀 shell32 iconcache.c、寫 JUMBO 延遲建立草案，未開始。
