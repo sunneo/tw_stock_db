@@ -21,6 +21,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtQuerySection: 5, NtOpenKeyEx: 4, NtQueryAttributesFile: 2, NtUnmapViewOfSection: 2, NtWow64IsProcessorFeaturePresent: 1, NtQueryInformationThread: 5, NtGetNextThread: 6, NtQuerySystemTime: 1, NtWriteFile: 9, NtTerminateProcess: 2, NtSetValueKey: 6, NtQuerySystemTime: 1, NtCreateFile: 11, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
+const { ldrModules, describeAddr } = require('./guest_debug.js');
 const { traceFromEnv } = require('./trace.js');
 const { deriveSyscalls } = require('./nt_table.js');
 
@@ -552,14 +553,24 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       }
     } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' ')); cpu.run(entry); }
   } catch (e) {
-    // 錯誤回報：出錯的客體位址。系統呼叫失敗時 lastEip 是陷阱位址（0x330000），真正的客體指令是呼叫者（lastCaller）；
-    // 其他同步錯誤（缺頁等）沒有精確的 eip：lastEip 是最後一個區塊的進入點（精確位址待做 §13）。
-    // 同步錯誤（缺頁等）：x86 直譯器回報的精確客體 eip（guestEip）；syscall 失敗才用呼叫者
+    // 錯誤回報：統一用除錯器的模組表（ldrModules，讀客體 PEB_LDR）把位址對回「模組名+0x偏移」。
+    // eip：x86 直譯器回報的精確客體 eip（guestEip）；系統呼叫失敗時 eip 取呼叫者（lastCaller）。
+    // 返回位址：堆疊頂；堆疊上落在模組內的字也標出模組名。讀不到模組表（非 REAL 路徑）時退回 PE 標頭往回掃。
     const eip = (e.guestEip !== undefined ? e.guestEip : (lastCaller !== null ? lastCaller : cpu.lastEip)) >>> 0;
+    const mods = ldrModules(cpu);
+    const scanPeOf = (x) => { let b = x & ~0xffff; for (let k = 0; k < 400 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; };
+    const where = (x) => { const d = describeAddr(mods, x); return d !== '?' || mods.length ? d : scanPeOf(x); };
     let best = null;
     for (const [n, a] of Object.entries(ntdll.exports)) if (a <= eip && (!best || a > best[1])) best = [n, a];
-    throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
-      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；') + (() => { try { const sp = cpu.S[4] >>> 0; const mod = (x) => { let b = x & ~0xffff; for (let k = 0; k < 400 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; }; const st0 = cpu.dv.getUint32(sp, true); return ' | 返回位址在 ' + mod(st0) + ' | esp 0x' + sp.toString(16) + ' 堆疊：' + Array.from({ length: 10 }, (_, i) => '0x' + cpu.dv.getUint32(sp + 4 * i, true).toString(16)).join(' '); } catch (_) { return ''; } })());
+    let tail = '';
+    try {
+      const sp = cpu.S[4] >>> 0;
+      const words = Array.from({ length: 10 }, (_, i) => cpu.dv.getUint32(sp + 4 * i, true) >>> 0);
+      const fmt = (w) => { const d = where(w); return '0x' + w.toString(16) + (d !== '?' ? '(' + d + ')' : ''); };
+      tail = ' | 返回位址在 ' + where(words[0]) + ' | esp 0x' + sp.toString(16) + ' 堆疊：' + words.map(fmt).join(' ');
+    } catch (_) { tail = ''; }
+    throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + ' (' + where(eip) + ')' + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
+      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；') + tail);
   }
   if (REAL && unix) {   // 客體經 unix 側 NtWriteFile 寫出：內容落在伺服端登記的 capture fd（unix_host.js onSendmsg）
     const caps = [...unix.srv.fds.entries()].filter(([, o]) => o.t === 'capture');

@@ -11,6 +11,37 @@ const hex = (v) => '0x' + (v >>> 0).toString(16);
 // 控制轉移的 op 名（與 x86_subset.js 解碼器一致）：直接／間接呼叫 call、calli；跳躍 jcc（含 jmp）、jmpi；返回 ret；中斷 int。
 const CTL_OPS = new Set(['call', 'calli', 'jcc', 'jmpi', 'ret', 'int']);
 
+// 客體模組表：讀客體自己的 PEB_LDR_DATA（與 Wine 自己的載入器同一份；不讀宿主檔案）。
+// 回傳 [{ name（BaseDllName，小寫）, base, size }]；PEB 尚未建立或讀越界時回傳已讀到的部分（不丟錯）。
+// 除錯器（GuestDebugger.modules）與錯誤回報（m0_run.js）共用。
+function ldrModules(cpu) {
+  const out = [];
+  const dv = cpu.dv;
+  const r32 = (a) => dv.getUint32(a >>> 0, true);
+  try {
+    const peb = r32((cpu.S[20] >>> 0) + 0x30);   // FS 基底 → PEB
+    if (!peb) return out;
+    const head = r32(peb + 0x0c) + 0x0c;          // PEB.Ldr → InLoadOrderModuleList
+    let e = r32(head);
+    for (let guard = 0; e !== head && guard < 512; guard++) {
+      const base = r32(e + 0x18), size = r32(e + 0x20);
+      const nlen = dv.getUint16(e + 0x2c, true), nbuf = r32(e + 0x30);
+      let name = '';
+      for (let i = 0; i < nlen; i += 2) name += String.fromCharCode(dv.getUint16(nbuf + i, true));
+      if (base) out.push({ name: name.toLowerCase(), base, size });
+      e = r32(e);
+    }
+  } catch (_) { /* 客體狀態不完整：只保留已讀到的模組 */ }
+  return out;
+}
+
+// 客體位址 → 「模組名+0x偏移」；不在任何模組內回 '?'。mods 為 ldrModules 的快照。
+function describeAddr(mods, x) {
+  const v = x >>> 0;
+  for (const m of mods) if (v >= m.base && v < m.base + m.size) return m.name + '+0x' + (v - m.base).toString(16);
+  return '?';
+}
+
 class GuestDebugger {
   constructor(cpu, { halt, traceLimit = 4096, ctlLimit = 200, ctlStop = false, ctlModules = false } = {}) {
     this.cpu = cpu;
@@ -74,23 +105,7 @@ class GuestDebugger {
 
   // ---- 模組與符號（讀客體自己的 PEB_LDR_DATA，與原生載入器同一份資料；不讀宿主檔案）----
   // 回傳 [{ name（BaseDllName，小寫）, base, size }]。FS 基底 → PEB（+0x30）→ Ldr（+0xc）→ InLoadOrderModuleList（+0xc）。
-  modules() {
-    const out = [];
-    const peb = this.read32((this.cpu.S[20] >>> 0) + 0x30);
-    if (!peb) return out;
-    const ldr = this.read32(peb + 0x0c);
-    const head = ldr + 0x0c;
-    let e = this.read32(head);
-    for (let guard = 0; e !== head && guard < 512; guard++) {
-      const base = this.read32(e + 0x18), size = this.read32(e + 0x20);
-      const nlen = this.cpu.dv.getUint16(e + 0x2c, true), nbuf = this.read32(e + 0x30);
-      let name = '';
-      for (let i = 0; i < nlen; i += 2) name += String.fromCharCode(this.cpu.dv.getUint16(nbuf + i, true));
-      if (base) out.push({ name: name.toLowerCase(), base, size });
-      e = this.read32(e);
-    }
-    return out;
-  }
+  modules() { return ldrModules(this.cpu); }
   // 解析 "dll!符號" 為客體位址（匯出名稱或 #序號 皆不支援，只認名稱）；找不到回 null。
   symbol(spec) {
     const [dll, fn] = spec.split('!');
@@ -259,4 +274,4 @@ class GuestDebugger {
   }
 }
 
-module.exports = { GuestDebugger, REG_NAMES };
+module.exports = { GuestDebugger, REG_NAMES, ldrModules, describeAddr };

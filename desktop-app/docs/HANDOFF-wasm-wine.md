@@ -1399,3 +1399,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - `linkCjkFont`：system.reg 的 SystemLink 把常用西文字型連到 NotoSansCJKtc；無頭打「中文，a」顯示正確。
 - **未在實際瀏覽器／桌面版驗證** textarea 行為（焦點、輸入法候選窗、貼上）。
 - 貼上當機（guest address 0x68）未重現：`+loaddll` 無輸出（trace 被編掉），下次要在當機訊息加模組位址表。grow.exe（EDIT 每次插 4KB）約 90KB 後沒有進展，另一個待查線索；HeapReAlloc 測試程式被防毒軟體擋下。
+
+## 2.68 當機訊息對回模組（crash-w1，Haiku worker；未找到當機根因）
+- 結論：錯誤訊息已能把 eip、返回位址、堆疊上的程式碼位址對回「模組名+0x偏移」（統一走 guest_debug.js 的 `ldrModules`／`describeAddr`，讀客體 PEB_LDR；讀不到時退回 PE 標頭往回掃）。**貼上當機未重現**，根因未定。
+- 舊格式的問題：返回位址只看 [esp]，堆疊頂為 0x0 時必然顯示「?」；eip 沒有模組對應。
+- 驗證：假的客體 PEB（兩個模組）單元檢查：ntdll.dll+0x4e48a、NOTEPAD.EXE+0x1000 正確，0x68 仍為 ?。`m0_run.js --native` 印 native compare ok；x86_subset_test 76 項通過。
+- 重現嘗試（無頭，notepad，皆未當機）：
+  - 「abc」＋Shift+Home＋Ctrl+C，之後 Ctrl+V 連按 300 次（30 ms 間隔）與 1500 次（20 ms），貼上後約 4.5 KB，無錯誤。
+  - Ctrl 組合鍵時序敏感：30 ms 間隔下 Ctrl+A、Ctrl+Shift+End 沒有效果（Ctrl+A 在此版 notepad 未必是加速鍵，待查）；combo.js 的 200 ms 時序下 Ctrl+Home 正常。因此「倍增貼上」測試（讓文字長到 64 KB 以上）沒有跑成。
+- 下一步（未做）：先修 Ctrl 組合鍵的時序（確認每個按鍵送到 GetKeyState），再做倍增貼上到 64 KB 以上，觀察 NtAllocateVirtualMemory 是否回 NULL（對照 grow.exe 在約 90 KB 停住的線索）；當機時直接讀訊息的模組欄位。
