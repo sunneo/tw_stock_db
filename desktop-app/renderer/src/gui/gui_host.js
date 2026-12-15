@@ -236,6 +236,8 @@
     function closeByUser(winId) {
       if (!session.windows[winId]) { return; }
       enqueue(winId, 'close', JSON.stringify({ v: 1, event: 'close', id: winId }));
+      // 外部程式（Wine）的視窗：只通知程式，由程式決定關不關（例如先問「要結束嗎？」）；它銷毀視窗時才會經 close() 關掉
+      if (opts.keepOnUserClose && opts.keepOnUserClose(winId)) { return; }
       bridge.apply(session, { v: 1, op: 'close', id: winId });
       removeView(winId);
       Object.keys(bitmaps).forEach(function (k) { if (k.indexOf(winId + '/') === 0) { closeBitmap(k); } });

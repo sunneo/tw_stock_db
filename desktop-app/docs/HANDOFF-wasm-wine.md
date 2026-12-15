@@ -1439,3 +1439,7 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - `cards.dll` 交付：程式資料夾的 `.dll` 由 `_terminalRunPe` 讀出、以 run 訊息的 `extraDlls` 交給 worker，放進 DLL 覆蓋層（`worker_entry.js`；不覆蓋內建名稱）；下載時 manifest 的頂層 `.dll` 一併抓。無頭實測牌面正確。
 - 未驗：小畫家的 PNG／JPG 開存（缺 gdiplus.dll）、說明與郵寄（缺 hhctrl.ocx、mapi32.dll）；兩者都沒在實際桌面版跑過。
 - 待辦：Ctrl+A／Ctrl+F 加速鍵（選單全選可用）；貼上當機仍未重現（下次當機把訊息貼給我，現在會標出模組）。
+
+## 2.73 關閉按鈕改為先問程式（v774）
+- 使用者回報：按視窗 × 視窗先消失、程式的確認對話框（接龍「要結束嗎」）才跳出。`gui_host` 新增 `keepOnUserClose(winId)`：wine 視窗按 × 只送 close 事件（轉成 SC_CLOSE），視窗等程式自己銷毀（gone）才關；程式取消（按「否」）視窗就留著。
+- 只用單元測試與語法檢查確認，沒有實際跑接龍的結束對話框；請在桌面版試 sol 與 mspaint（有未存檔時）的 ×。
