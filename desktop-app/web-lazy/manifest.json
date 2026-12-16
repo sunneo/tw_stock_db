@@ -38,16 +38,16 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 332760,
-   "md5": "71ae5cb0f91df2f176adabd92941d87e"
+   "size": 337000,
+   "md5": "609a5ddd8e91b322a8af9242a50aace1"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 456618,
-   "md5": "982877029838a1bdee33ef6b96fc870b"
+   "size": 463107,
+   "md5": "7de12d74dde6007ed53998f925812fd7"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -175,8 +175,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1906617,
-   "md5": "52e7e616def85921b8114e42105af876"
+   "size": 1905569,
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -947,8 +947,18 @@
    "names": [
     "FaCodePatch"
    ],
-   "size": 31421,
-   "md5": "7709ad2f7dd2086f96553f618319aacc"
+   "size": 31569,
+   "md5": "9a021cf21de8ea402b83c15dde887930"
+  },
+  "merge3": {
+   "file": "chunks/merge3.js",
+   "names": [
+    "FaMergeBundle",
+    "FaMergeWire",
+    "FaCodeTpl"
+   ],
+   "size": 24342,
+   "md5": "349b79f15a9c9e56f82eeab29fedc15e"
   },
   "tsassets": {
    "file": "chunks/tsassets.js",
@@ -2328,7 +2338,7 @@
   }
  },
  "core": {
-  "size": 7408092,
-  "md5": "6ed257cae8ab9948603e875181cb3bd1"
+  "size": 7439188,
+  "md5": "ad837dca03abb719a4571f4b9d774ce5"
  }
 }
