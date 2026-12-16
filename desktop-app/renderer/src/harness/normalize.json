@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "domain": "video",
+  "note": "影片編輯領域的語言正規化表。to 必須是 renderer/src/video/video_semantics.js 的 frames 或 UNIT_INTENTS 認得的詞；source 寫出這個標準詞對應的依據。",
+  "fillers": ["麻煩你", "麻煩", "請", "幫我", "謝謝你", "謝謝", "吧", "呢", "啊", "喔", "哦", "好嗎", "可以嗎", "一下"],
+  "synonyms": [
+    { "from": ["移除"], "to": "刪掉", "source": "video_semantics DEL 清單含 移除" },
+    { "from": ["拿掉"], "to": "刪掉", "source": "video_semantics DEL 清單含 拿掉" },
+    { "from": ["砍掉"], "to": "刪掉", "source": "video_semantics DEL 清單含 砍掉" },
+    { "from": ["去除"], "to": "刪掉", "source": "與 DEL 清單的 去掉 同義；刪掉 為 DEL 首選詞" },
+    { "from": ["丟掉"], "to": "刪掉", "source": "口語同義；刪掉 在 DEL 清單" },
+    { "from": ["剪去", "切掉"], "to": "刪掉", "source": "video_semantics DEL 清單含 剪去、切掉" },
+    { "from": ["剪掉"], "to": "刪掉", "source": "video_semantics DEL 清單含 剪掉；統一用 刪掉" },
+    { "from": ["切開", "剪開"], "to": "分割", "source": "video_semantics split 規則含 切開、剪開" },
+    { "from": ["切一刀"], "to": "分割", "source": "video_semantics split 規則含 切一刀" },
+    { "from": ["一分為二"], "to": "分割", "source": "video_semantics split 規則含 一分為二" },
+    { "from": ["切成兩段", "切成二段"], "to": "分割", "source": "video_semantics split 規則含 切成(兩|二|2)段" },
+    { "from": ["轉成文字"], "to": "產生逐字稿", "source": "video_semantics transcribe 規則：(產生|生成|插入|加入|轉成?)…逐字稿" },
+    { "from": ["生成逐字稿"], "to": "產生逐字稿", "source": "同上；生成 與 產生 同列於 transcribe 規則" },
+    { "from": ["語音辨識"], "to": "辨識", "source": "UNIT_INTENTS video_transcribe 列 語音辨識；transcribe 規則認 辨識" },
+    { "from": ["朗讀"], "to": "配音", "source": "video_semantics dub 規則含 朗讀" },
+    { "from": ["唸出來", "念出來"], "to": "配音", "source": "video_semantics dub 規則含 唸出來、念出來" },
+    { "from": ["語音合成", "文字轉語音"], "to": "配音", "source": "UNIT_INTENTS video_tts_dub 列 合成語音；TTS 配音為該領域用語" },
+    { "from": ["過場效果", "過場", "轉場效果"], "to": "轉場", "source": "video_semantics transition 規則認 轉場 與 transition" },
+    { "from": ["漸入漸出"], "to": "淡入淡出", "source": "video_semantics TRANS 的 淡入淡出 型別" },
+    { "from": ["提前"], "to": "提早", "source": "video_semantics shift 規則同列 提早|提前" },
+    { "from": ["延遲"], "to": "延後", "source": "video_semantics shift 規則同列 延後|延遲" },
+    { "from": ["字幕"], "to": "逐字稿", "source": "video_semantics 的 remove 與 transcribe 規則同時認 逐字稿、字幕" }
+  ]
+}
