@@ -97,5 +97,34 @@
         return { issue: { kind: 'missing_capability', need: '範本「' + (rec.template || '未知') + '」處理不了：' + String(rec.task).slice(0, 80), cls: 'Harness', op: (defaulted[0] || (rec.missing || [])[0] || 'route') + '(task:str):str', usecase: rec.template || 'route', why }, sig: rec.sig };
     }
 
-    return { RECORD_VERSION, STORE_VERSION, LIM, SOURCE, PREFIX, redact, leaks, makeRecord, signature, gate, emptyStore, migrate, merge, toTrainer, isHarnessPattern, toUmlEdit };
+    // ---------- 錯誤骨架（M8／R3）：一行錯誤訊息 → 同類錯誤的共同形狀，讓不同行號、路徑、名稱的同一錯誤能對到同一案例 ----------
+    // 保留：錯誤碼（TS2345、E0308、C2065、ORA-00942、CS0103）、HTTP／errno／exit code 等帶「code／status」的數字、Windows 錯誤碼（0xC0000005）、錯誤類型字樣。
+    // 抽象成佔位符：引號內的名稱 → <name>；路徑 → <path>；十六進位位址 → <addr>；其餘數字（行號、欄號）→ <N>。
+    const CODE_KEEP = [
+        /\b[A-Z]{1,6}\d{2,6}\b/g,                                   // TS2345 E0308 C2065 CS0103
+        /\b[A-Z]{2,6}-\d{3,6}\b/g,                                  // ORA-00942
+        /\b0x[0-9A-F]{8}\b/g,                                       // 0xC0000005（Windows 錯誤碼，全大寫八位）
+        /\b(?:exit code|errno|status|code|HTTP)\s*[:=]?\s*\d+\b/gi  // code: 404、HTTP 429、exit code 3
+    ];
+    const PATH_RES = [
+        /[A-Za-z]:\\[^\s"'()<>:|*?]*/g,                               // Windows：D:\a\b.js
+        /(^|[\s"'(=])(?:\/[\w.\-@+~]+){2,}/g,                          // Unix：/home/u/app/main.py（至少兩段）
+        /\b[\w\-]+(?:[\/\\][\w.\-]+)*\.(?:c|cc|cpp|h|hpp|py|js|mjs|ts|tsx|jsx|java|rs|go|rb|cs)\b/g // 相對檔名：main.c、app/x.ts
+    ];
+    function errorSkeleton(line) {
+        let t = String(line == null ? '' : line).replace(/\r?\n/g, ' ');
+        const keep = [];
+        const park = (s) => { keep.push(s); return '\uE000' + String.fromCharCode(0xE100 + keep.length - 1) + '\uE001'; };
+        for (const re of CODE_KEEP) t = t.replace(re, (m) => park(m));
+        t = t.replace(/(["'`「『‘“])[^"'`」』’”\n]*(["'`」』’”])/g, (m, a, b) => a + '<name>' + b);
+        for (let i = 0; i < PATH_RES.length; i++) {
+            t = t.replace(PATH_RES[i], (m, pre) => (typeof pre === 'string' && i === 1 ? pre : '') + '<path>');
+        }
+        t = t.replace(/\b0x[0-9a-fA-F]+\b/g, '<addr>');
+        t = t.replace(/\d+/g, '<N>');
+        t = t.replace(/\uE000(.)\uE001/g, (m, c) => keep[c.charCodeAt(0) - 0xE100]);
+        return t.replace(/\s+/g, ' ').trim();
+    }
+
+    return { RECORD_VERSION, STORE_VERSION, LIM, SOURCE, PREFIX, redact, leaks, makeRecord, signature, gate, emptyStore, migrate, merge, toTrainer, isHarnessPattern, toUmlEdit, errorSkeleton };
 });
