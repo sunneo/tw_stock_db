@@ -120,3 +120,24 @@
 
 - 新測試：`scripts/harness-merge3-wire.test.js`（純 node，不開桌面程式）：共用判斷 5 項、路徑二 3 項、路徑一 4 項、路徑三 4 項，共 16 項（以 `node scripts/harness-merge3-wire.test.js` 執行）。
 - 既有測試：`scripts/harness-merge3.test.js`、`scripts/harness-integration.test.js`、`renderer/src/recipe/code_patch.test.js`（64）、`code_patch_repair.test.js`（97）、`code_patch_wire.test.js`（7）全部通過。
+
+## 八、參考資料夾逐段移植（2026-12-17，領導轉使用者原話：可以照抄原始碼）
+
+參考（唯讀）：`D:\Downloads\ar-app\.llama-qwen` 的 `merge3.py`、`port.py`、`codetpl.py`。
+
+| 參考檔 | 移植位置 | 狀態 |
+|---|---|---|
+| `merge3.py` | `renderer/src/harness/merge3_core.js`（FaMerge3） | 既有（83／83 practice）；函式對應：align、classify_conflict、merge3、verify_stable、is_generated、merge_file |
+| `port.py` | `renderer/src/harness/port_core.js`（FaPort） | 既有（另一位 worker 移植）；函式對應：translate_patch、apply_patch、port、port_sequence、版本工具 |
+| `codetpl.py` | `renderer/src/harness/codetpl_core.js`（FaCodeTpl） | **本次新增**，逐段對應：behavior、parse_nodes、token_nodes、parse_nodes_degraded（L0／L1／L2）、to_template、diff_nodes（patch AST 化）、match_patch、apply_template_patch、practice |
+| 既有 Git 版本控制（jsgit） | `floating-assistant` 的 `_gitPull`、`_codingApplyPatch` | 不是參考資料夾的程式，是本專案既有的；本次只在它的失敗點接上三方合併（見第六節） |
+
+**codetpl 與參考版的差異（誠實標註）：**
+- 參考版用 Python `ast` 取節點；瀏覽器沒有 `ast`。預設剖析器 `parseNodesPy` 是「頂層縮排切分」加文字規則的行為描述（calls、return、for／while、if／elif）。可以用 `opts.parse` 注入真正的剖析器；注入的剖析器丟 `SyntaxError` 時，會自動退到 L1／L2。
+- 節點 id 與 template_id 用 FNV-1a，不是 sha1。signature 字串與參考版逐字相同。
+- 行為描述的 calls 會排除 def／class 標頭（參考版的 ast.walk 也不把標頭算成 Call）。
+- 產品接線：工具 `code_template_port`（開關開著才動作），登記進程式領域的工具清單。
+
+**practice 結果：** `FaCodeTpl.practice()` 與參考版相同案例通過（load 以名稱對到，API 翻回舊名，import sys 與 helper 保留）。
+
+`scripts/harness-codetpl.test.js`：14 項（practice 2、節點與行為 3、退化階梯 3、patch AST 與 matching 4、嵌入與接線 2）。
