@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "domain": "video-edit",
+  "note": "影片編輯領域的練習單元。每個單元的 tool 都對應 renderer/src/video/video_semantics.js 的 OPS 表（工具名稱），source 指向該處。查不到的操作不放。",
+  "units": [
+    {
+      "id": "video.add_media",
+      "pattern": "加入媒體（影片／圖片／聲音）到時間軸",
+      "keywords": ["加入", "插入", "新增", "合併", "接上", "串接"],
+      "category": ["影片", "圖片", "聲音", "音樂", "音效"],
+      "intent": "add",
+      "inputs": [],
+      "outputs": ["timeline"],
+      "skeleton": ["開啟檔案選擇讓使用者挑檔", "呼叫 video_add_media(kind, at)"],
+      "variations": [
+        { "keyword": "圖片", "args": { "kind": "picture" } },
+        { "keyword": "聲音", "args": { "kind": "sound" } }
+      ],
+      "tool": "video_add_media",
+      "source": "renderer/src/video/video_semantics.js OPS.addMedia"
+    },
+    {
+      "id": "video.cut_range",
+      "pattern": "刪除某一段時間區間",
+      "keywords": ["刪除", "剪掉", "去掉", "移除", "拿掉"],
+      "category": ["區間", "一段"],
+      "intent": "remove",
+      "inputs": ["timeline"],
+      "outputs": ["timeline"],
+      "skeleton": ["取得區間 start、end（時間字串）", "呼叫 video_cut_range(start, end)"],
+      "variations": [
+        { "keyword": "前", "args": { "start": "0" } },
+        { "keyword": "後", "args": { "end": "duration" } }
+      ],
+      "tool": "video_cut_range",
+      "source": "renderer/src/video/video_semantics.js OPS.removeSegment"
+    },
+    {
+      "id": "video.cut_clip",
+      "pattern": "刪除第 n 個片段",
+      "keywords": ["刪除片段", "拿掉片段", "刪掉片段", "移除片段"],
+      "category": ["片段"],
+      "intent": "remove",
+      "inputs": ["timeline"],
+      "outputs": ["timeline"],
+      "skeleton": ["取得片段序號 n", "呼叫 video_cut_clip(n)"],
+      "variations": [],
+      "tool": "video_cut_clip",
+      "source": "renderer/src/video/video_semantics.js OPS.removeClip"
+    },
+    {
+      "id": "video.split_clip",
+      "pattern": "在某時間點把片段切成兩段",
+      "keywords": ["分割", "切開", "切一刀", "剪開"],
+      "category": ["切"],
+      "intent": "split",
+      "inputs": ["timeline"],
+      "outputs": ["timeline"],
+      "skeleton": ["取得切點時間 at（沒說就用播放位置）", "呼叫 video_split(at)"],
+      "variations": [],
+      "tool": "video_split",
+      "source": "renderer/src/video/video_semantics.js OPS.splitClip"
+    },
+    {
+      "id": "video.set_transition",
+      "pattern": "設定片段之間的轉場效果",
+      "keywords": ["轉場", "淡入淡出", "滑入", "掃描線", "溶解"],
+      "category": ["fade", "wipe", "slide"],
+      "intent": "transition",
+      "inputs": ["timeline"],
+      "outputs": ["timeline"],
+      "skeleton": ["取得轉場種類 type（沒說就追問）", "取得秒數 dur（可省）", "呼叫 video_set_transition(n, type, dur)"],
+      "variations": [
+        { "keyword": "淡入淡出", "args": { "type": "fade" } },
+        { "keyword": "滑入", "args": { "type": "slide-left" } }
+      ],
+      "tool": "video_set_transition",
+      "source": "renderer/src/video/video_semantics.js OPS.setTransition"
+    },
+    {
+      "id": "video.transcribe",
+      "pattern": "辨識聲音產生逐字稿",
+      "keywords": ["逐字稿", "辨識", "語音辨識", "轉成文字", "字幕"],
+      "category": ["transcribe", "subtitle"],
+      "intent": "transcribe",
+      "inputs": ["timeline"],
+      "outputs": ["transcript"],
+      "skeleton": ["取得範圍 start、end（可省＝全片）與語言 lang（可省）", "呼叫 video_transcribe(start, end, every, lang)"],
+      "variations": [
+        { "keyword": "英文", "args": { "lang": "en" } }
+      ],
+      "tool": "video_transcribe",
+      "source": "renderer/src/video/video_semantics.js OPS.transcribeAudio"
+    },
+    {
+      "id": "video.edit_line",
+      "pattern": "改某一句逐字稿的文字",
+      "keywords": ["改成", "改為", "換成", "修改字幕", "改字幕"],
+      "category": ["逐字稿", "字幕"],
+      "intent": "edit",
+      "inputs": ["transcript"],
+      "outputs": ["transcript"],
+      "skeleton": ["取得句號 n 與新文字 text（沒有就追問）", "呼叫 video_set_line(n, text)"],
+      "variations": [],
+      "tool": "video_set_line",
+      "source": "renderer/src/video/video_semantics.js OPS.editLine"
+    },
+    {
+      "id": "video.tts_dub",
+      "pattern": "用語音合成為某一句或一段文字配音",
+      "keywords": ["配音", "唸出來", "朗讀", "念出來", "合成語音"],
+      "category": ["TTS", "text to speech"],
+      "intent": "dub",
+      "inputs": ["transcript"],
+      "outputs": ["dubbed_audio"],
+      "skeleton": ["取得配音句號 n，或要唸的文字（放在「」內）", "呼叫 video_tts_dub(n 或 text, lang)"],
+      "variations": [
+        { "keyword": "全部", "args": { "n": "all" } }
+      ],
+      "tool": "video_tts_dub",
+      "source": "renderer/src/video/video_semantics.js OPS.dubLine / OPS.speakText"
+    }
+  ]
+}
