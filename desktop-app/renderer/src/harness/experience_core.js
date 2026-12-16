@@ -37,7 +37,12 @@
         const task = redact(session.task || '').replace(/\s+/g, ' ').trim().slice(0, LIM.task);
         const slotKeys = Object.keys(session.slots || {}).sort();
         const rec = { v: RECORD_VERSION, template: session.template || '', task, verdict: session.verdict || 'failed', steps, slotKeys, missing: (session.missing || []).slice(0, 10), reason: String(session.reason || '').slice(0, 120), count: 1, firstAt: opts.now || Date.now(), lastAt: opts.now || Date.now() };
-        rec.sig = signature(rec); return rec;
+        rec.sig = signature(rec);
+        // 錯誤骨架（只新增欄位）：有 session.error 才記；先去識別再骨架化
+        if (session.error) rec.skeleton = errorSkeleton(redact(String(session.error))).slice(0, 200);
+        // 卡關分類（只新增欄位）：由 FaTeacherStuck.classifyStuck 給的 class
+        if (session.stuck && typeof session.stuck.class === 'string') rec.stuck = String(session.stuck.class).slice(0, 20);
+        return rec;
     }
     // 簽名：範本＋每步由誰決定＋任務的「形狀」（數字、引號內容換成符號）
     function signature(rec) {

@@ -43,7 +43,14 @@ const FaEditHost = (function () {
                 have() { try { const c = self._getApiConfig(); return !!(c && c.apiKey) || !!(self.advancedSettings && self.advancedSettings.offlineMode); } catch (_) { return false; } },
                 async chat(system, user, o) { o = o || {}; const refB = self._edQuiet && self._edQuiet.ref; if (refB) user = String(user) + String.fromCharCode(10, 10) + refB; return String(await self._kiLlm(user, { systemPrompt: system || '', maxTokens: o.maxTokens || 8000, temperature: o.temperature == null ? 0.2 : o.temperature }, { timeoutMs: o.timeoutMs || 180000, label: o.label || 'AI', onStep: stepOf() })); },
                 // 離線小模型用的封閉題：只回答一個字母（題目與解析見 edit_offline.js）；答不出來回傳 null，由程式用預設
-                async pick(question, options) { const r = await self._kiLlm(FaEditOffline.letterPrompt(question, options), { systemPrompt: '你是選擇題的回答者。只回答一個大寫字母，不要解釋。', maxTokens: 16, temperature: 0 }, { timeoutMs: 60000, label: '選擇題', onStep: stepOf() }); return FaEditOffline.parseLetter(r, options.length); },
+                async pick(question, options) {
+                    const askOnce = () => self._kiLlm(FaEditOffline.letterPrompt(question, options), { systemPrompt: '你是選擇題的回答者。只回答一個大寫字母，不要解釋。', maxTokens: 16, temperature: 0 }, { timeoutMs: 60000, label: '選擇題', onStep: stepOf() });
+                    // 封閉題走 FaChoiceCore.choose（去重、截斷、不合格重試一次）；兩次都不合格（degraded）或對不上原選項，回 null＝由程式用預設（與舊行為一樣）
+                    if (typeof FaChoiceCore === 'undefined') { const r0 = await askOnce(); return FaEditOffline.parseLetter(r0, options.length); }
+                    const c = await FaChoiceCore.choose({ options: options.slice(), max: 26, ask: async () => String(await askOnce()) });
+                    if (!c || !c.ok || c.degraded || !c.choice) return null;
+                    const nz = (x) => String(x).replace(/\s+/g, ' ').trim(); const idx = options.findIndex((o) => nz(o) === nz(c.choice.text)); return idx >= 0 ? idx : null;
+                },
                 // 只有「把一段字改寫得更短／更長」這種真的要寫字的事才請模型自由寫
                 async rewrite(text, how) { return String(await self._kiLlm('原文：\n' + text + '\n\n請' + how + '。只輸出改寫後的文字，不要加說明、不要加引號。', { systemPrompt: '你是文字編輯，只輸出改寫後的文字。', maxTokens: 1200, temperature: 0.3 }, { timeoutMs: 90000, label: '改寫', onStep: stepOf() })).trim(); },
                 async vision(dataUrl, question) { const r = await self._interpretImageWithVisionModel(dataUrl, question); return String(typeof r === 'string' ? r : (r && (r.description || r.answer || r.transcription)) || ''); },
