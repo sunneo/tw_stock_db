@@ -36353,7 +36353,9 @@ const holder = {};
                 const theirs = plan.nw.map((s) => reindentLine(s, refO, refC) + cr); const ours = cur.slice(plan.lo, plan.hi); const baseL = plan.base.map((s) => s + cr);
                 const m = merge3(baseL, ours, theirs, { key: norm, labels: { ours: '目前的程式', base: '修補的舊側', theirs: '修補的新側' }, style: 'diff3' });
                 let picked = null;
-                if (!m.clean) { // 4.2 衝突階梯：縮小衝突 → 候選解法（兩邊都保留）；每個候選都要過檢查器／判題器才算數
+                // 三方合併接線（預設關閉）：opts.merge3Fn 由呼叫端注入（見 merge3_wire_core.makeLineMerger）；只有它判定安全才自動採用，否則照舊走衝突階梯
+                const a3 = !m.clean && o.merge3Fn ? o.merge3Fn(baseL, ours, theirs) : null; if (a3 && a3.clean) { picked = { id: 'merge3', label: '三方合併（安全規則自動解）', lines: a3.lines }; }
+                if (!m.clean && !picked) { // 4.2 衝突階梯：縮小衝突 → 候選解法（兩邊都保留）；每個候選都要過檢查器／判題器才算數
                     const cands = resolveOn ? conflictCandidates(baseL, ours, theirs, { cr, canJudge: !!(o && o.canJudge) }) : [];
                     if (cands.length) {
                         const pick = CONF[hi];

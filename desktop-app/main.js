@@ -191,6 +191,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 const cliFormat = require("./cli-format.js");
 const codingWs = require("./coding-workspace.js");
+const gitMerge3 = require("./git_merge3.js");
 const { createBrowserControlServer, DEFAULT_PORT: BC_DEFAULT_PORT } = require("./browser-control-server.js");
 
 // tw_stock_db客製: 2026-09-16使用者要求——桌面版CLI模式：`-p 'prompt'`
@@ -1174,7 +1175,7 @@ async function resolveExistingDir(cwdAbs) {
   return { cwd };
 }
 
-ipcMain.handle("fa:git:applyPatch", async (_evt, { cwdAbs, patch, checkOnly, strip } = {}) => {
+ipcMain.handle("fa:git:applyPatch", async (_evt, { cwdAbs, patch, checkOnly, strip, merge3 } = {}) => {
   const dir = await resolveExistingDir(cwdAbs);
   if (dir.error) return { ok: false, stage: "validate", applied: false, errorMessage: dir.error };
   const patchText = String(patch || "");
@@ -1189,7 +1190,14 @@ ipcMain.handle("fa:git:applyPatch", async (_evt, { cwdAbs, patch, checkOnly, str
   const tmpArg = tmpFile.split("\\").join("/");
   try {
     const checkResult = await runShellCommand(buildFullCommandLine("git", ["apply", "--check", `-p${p}`, tmpArg]), dir.cwd);
-    if (!checkResult.ok) return { ...checkResult, ok: false, stage: "check", applied: false };
+    if (!checkResult.ok) {
+      // 三方合併退路（預設關閉，merge3=true 才走）：只支援 -p1 的一般修改；失敗時不寫入任何檔案
+      if (merge3 && p === 1) {
+        const m = await gitMerge3.mergePatchWithMerge3({ cwd: dir.cwd, patchText, write: !checkOnly }).catch((err) => ({ ok: false, stage: "merge3", applied: false, errorMessage: String((err && err.message) || err) }));
+        return { ...m, errorMessage: m.ok ? undefined : m.errorMessage || m.note, gitApplyCheck: checkResult.stderr };
+      }
+      return { ...checkResult, ok: false, stage: "check", applied: false };
+    }
     if (checkOnly) return { ...checkResult, ok: true, stage: "check", applied: false, note: "dry-run驗證成功，尚未真的套用（check_only=true）" };
     const applyResult = await runShellCommand(buildFullCommandLine("git", ["apply", `-p${p}`, tmpArg]), dir.cwd);
     return { ...applyResult, stage: "apply", applied: applyResult.ok };
@@ -1201,7 +1209,7 @@ ipcMain.handle("fa:git:applyPatch", async (_evt, { cwdAbs, patch, checkOnly, str
 // tw_stock_db客製: 2026-09-21——coding domain暫存工作區，見coding-workspace.js。
 ipcMain.handle("fa:codingws:open", async (_e, a = {}) => codingWs.openWorkspace({ sourceAbs: a.sourceAbs, subpath: a.subpath }).catch((err) => ({ ok: false, error: String((err && err.message) || err) })));
 ipcMain.handle("fa:codingws:status", async (_e, a = {}) => codingWs.workspaceStatus({ workspaceAbs: a.workspaceAbs }).catch((err) => ({ ok: false, error: String((err && err.message) || err) })));
-ipcMain.handle("fa:codingws:deploy", async (_e, a = {}) => codingWs.deployWorkspace({ workspaceAbs: a.workspaceAbs, dryRun: !!a.dryRun, force: !!a.force }).catch((err) => ({ ok: false, error: String((err && err.message) || err) })));
+ipcMain.handle("fa:codingws:deploy", async (_e, a = {}) => codingWs.deployWorkspace({ workspaceAbs: a.workspaceAbs, dryRun: !!a.dryRun, force: !!a.force, merge3: !!a.merge3 }).catch((err) => ({ ok: false, error: String((err && err.message) || err) })));
 ipcMain.handle("fa:codingws:discard", async (_e, a = {}) => codingWs.discardWorkspace({ workspaceAbs: a.workspaceAbs }).catch((err) => ({ ok: false, error: String((err && err.message) || err) })));
 
 // tw_stock_db客製: 2026-09-20——瀏覽器控制（Chrome擴充功能）本機服務，見browser-control-server.js。

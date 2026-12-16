@@ -9,11 +9,15 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
+const { safeMerge } = require("./renderer/src/harness/merge3_wire_core.js");
 
 const IGNORE_DIRS = new Set([".git", "node_modules", ".floating-assistant", "__pycache__", ".venv", "venv", "dist", "build", "target", ".next", ".cache", "coverage", ".pytest_cache", ".mypy_cache"]);
 const MAX_FILES = 20000;
 const MAX_BYTES = 300 * 1024 * 1024;
 const META_DIR = ".floating-assistant";
+// 三方合併用的基準快照（開工作區當時的檔案內容）；只存小的文字檔，超過或含二進位就不存，deploy 時該檔維持原本的衝突行為
+const BASE_DIR = "base";
+const BASE_MAX = 2 * 1024 * 1024;
 
 const sha1 = (buf) => crypto.createHash("sha1").update(buf).digest("hex");
 const rel2 = (p) => p.split(path.sep).join("/");
@@ -95,6 +99,11 @@ async function openWorkspace({ sourceAbs, subpath }) {
     await fs.mkdir(path.dirname(dest), { recursive: true });
     await fs.writeFile(dest, buf);
     manifest[relFromSource] = sha1(buf);
+    if (buf.length <= BASE_MAX && buf.indexOf(0) === -1) {
+      const bp = path.join(ws, META_DIR, BASE_DIR, relFromSource);
+      await fs.mkdir(path.dirname(bp), { recursive: true });
+      await fs.writeFile(bp, buf);
+    }
   });
   if (tooBig) {
     await fs.rm(ws, { recursive: true, force: true });
@@ -145,7 +154,22 @@ async function workspaceStatus({ workspaceAbs }) {
   };
 }
 
-async function deployWorkspace({ workspaceAbs, dryRun, force }) {
+// 三方合併（merge3=true 才啟用）：base＝開工作區時的快照、ours＝原資料夾現在的內容、theirs＝暫存區（AI 修改後）的內容
+async function tryMerge3(ws, rel, oursBuf) {
+  const baseBuf = await fs.readFile(path.join(ws, META_DIR, BASE_DIR, rel)).catch(() => null);
+  if (!baseBuf) return { status: "no-base", conflicts: [] };
+  const theirsBuf = await fs.readFile(path.join(ws, rel)).catch(() => null);
+  if (!theirsBuf) return { status: "no-base", conflicts: [] };
+  const r = safeMerge(rel, baseBuf.toString("utf8"), oursBuf.toString("utf8"), theirsBuf.toString("utf8"));
+  return { status: r.status, conflicts: r.conflicts, mergedBuf: r.text == null ? null : Buffer.from(r.text, "utf8") };
+}
+const MERGE3_WHY = {
+  "no-base": "沒有基準快照（舊版暫存區），無法三方合併",
+  "generated-regenerate": "生成檔不合併，請用產生器重新產生",
+  conflict: "三方合併有無法自動解的衝突（未覆蓋，請人工確認）",
+};
+
+async function deployWorkspace({ workspaceAbs, dryRun, force, merge3 }) {
   const ws = path.resolve(String(workspaceAbs || ""));
   const meta = await readMeta(ws);
   if (!meta) return { ok: false, error: `${ws} 不是暫存工作區` };
@@ -161,10 +185,16 @@ async function deployWorkspace({ workspaceAbs, dryRun, force }) {
     const baseHash = d.manifest[p] || null;
     const newHash = d.now[p] || null;
     if (curHash === newHash) continue;
-    if (curHash !== baseHash && !force) { conflicts.push({ path: p, kind, reason: kind === "add" ? "原資料夾已經有不同內容的同名檔案" : "原資料夾的這個檔案在你開始修改後又被別人改過" }); continue; }
+    if (curHash !== baseHash && !force) {
+      const m = merge3 && kind === "modify" && cur ? await tryMerge3(ws, p, cur) : null;
+      if (m && m.status === "merged") { plan.push({ path: p, kind, mergedBuf: m.mergedBuf }); continue; }
+      const why = m ? MERGE3_WHY[m.status] || m.status : "";
+      conflicts.push({ path: p, kind, reason: (kind === "add" ? "原資料夾已經有不同內容的同名檔案" : "原資料夾的這個檔案在你開始修改後又被別人改過") + (why ? "；" + why : ""), merge3: m ? m.status : undefined, merge3_conflicts: m ? m.conflicts.length : undefined });
+      continue;
+    }
     plan.push({ path: p, kind });
   }
-  if (dryRun) return { ok: true, dry_run: true, workspace_path: ws, source_path: source, would_apply: plan, conflicts };
+  if (dryRun) return { ok: true, dry_run: true, workspace_path: ws, source_path: source, would_apply: plan.map((x) => ({ path: x.path, kind: x.kind, merged: !!x.mergedBuf })), conflicts };
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const backupDir = path.join(source, META_DIR, "backups", "deploy-" + ts);
   const applied = [], failed = [];
@@ -175,13 +205,17 @@ async function deployWorkspace({ workspaceAbs, dryRun, force }) {
       if (old) { const b = path.join(backupDir, it.path); await fs.mkdir(path.dirname(b), { recursive: true }); await fs.writeFile(b, old); }
       if (it.kind === "delete") { await fs.rm(dest, { force: true }); if (fss.existsSync(dest)) throw new Error("刪除後檔案仍存在"); }
       else {
-        const buf = await fs.readFile(path.join(ws, it.path));
+        const buf = it.mergedBuf || await fs.readFile(path.join(ws, it.path));
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, buf);
         const back = await fs.readFile(dest);
         if (sha1(back) !== sha1(buf)) throw new Error("寫入後讀回內容不一致");
+        if (it.mergedBuf) { // 合併結果也寫回暫存區，並更新基準雜湊，之後的 status 才會和原資料夾一致
+          await fs.writeFile(path.join(ws, it.path), buf);
+          d.now[it.path] = sha1(buf);
+        }
       }
-      applied.push(it);
+      applied.push({ path: it.path, kind: it.kind, merged: !!it.mergedBuf });
     } catch (err) { failed.push({ path: it.path, error: String((err && err.message) || err) }); }
   }
   if (!conflicts.length && !failed.length) await writeManifest(ws, d.now);
