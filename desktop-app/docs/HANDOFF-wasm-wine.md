@@ -1788,3 +1788,30 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   4. 用 `SAMPLER_CALLS` 追 shell32 `PrivateExtractIconsW`（或 CreateIconIndirect）的尺寸參數，確認 256px 是否仍被要求；這一步能解釋 alpha 派送只降一半的原因。
   5. 事件結束（SAMPLER_END=event）在完整模式下沒有觸發（收尾皆為 deadline），需要查 idle hook 在這條路徑上的條件。
 - **資源**：每次 Node 2048 MB、一次只跑一個；6 輪完整量測約 30 分鐘；WSL 兩次 make 合計數十秒。
+
+## TODO／狀態（leader，2026-12-16，週用量約 60%，上限 65%；使用者要求先寫 HANDOFF）
+
+**目前狀態**
+- 已發版：v784（回溯工具、宿主加速預設關、wineps 資產）。v785 尚未發。
+- 已推送：資產倉 `wspi-wasm-assets` main 的 5ff2b8d（shell32 換成 JUMBO 延遲建立版：13570806 bytes，sha256 f407f1da…）；desktop-app 的 1ce8d6bbd（補丁、重建腳本、§2.83）。兩邊與遠端同步，識別字串檢查為 0。
+- 資產一推上去，已安裝的使用者下次開 Wine 會逐檔更新到新 shell32（不需 `--assets --clear`）。desktop-app 本身沒有為此發新版（只有文件、補丁、腳本）。
+- 已驗證：`x86_subset_test` 76 項通過；`m0_run.js --native` 輸出 native compare ok（leader 在本機重跑）；新 dll 無 `/home/user`、姓名字串。
+- Save As 三輪對照（完整模式）：Enter 後直譯約 1.19 億 → 6,000 萬；忙碌 64～84 s → 40～43 s；48 個檔案圖示正常。**但仍要約 40 秒，未達順暢。**
+
+**下一步（依序）**
+1. 解釋剩下的 alpha 迴圈派送（只降 53%）：用 `SAMPLER_CALLS` 追 `PrivateExtractIconsW`／`CreateIconIndirect` 的尺寸參數，確認 256px 是否仍被要求（誰呼叫 `SHGetImageList(SHIL_JUMBO)`，或其他尺寸圖示）。用 CallTracker／SAMPLER_CALLS，不要用 BTAT（會干擾執行，§2.83）。
+2. 取 `SAMPLER_FULL=<檔>` 完整進入點表，確認 user32 +0x80939（PNG Paeth）、+0x94ed8（_zmemcpy）的確切派送數。
+3. 補驗證：mspaint／notepad 開檔對話框不崩潰（新 shell32 尚未做這項）；若有問題，資產倉可換回 `shell32.dll.orig`（本機備份，未 commit；舊檔 sha 8dc4fdb4…、13574491 bytes）。
+4. 工作量變異（同設定 92M vs 47M 直譯）的來源要先查清再宣稱任何加速比。
+5. 若剩餘時間主要在 PNG Paeth／_zmemcpy／alpha：考慮把 Paeth 與 zmemcpy 也原生化（x86_accel 框架，M1_ACCEL，指紋驗證、差分測試）；alpha 迴圈已完成（installAlphaLoop，800 組差分一致）。M1_ACCEL 目前預設全關，有決定性證據後才討論預設開。
+6. 發 v785（內容：目前未發佈的原始碼變更；若無變更則只需請使用者在「🔄 檢查更新」後重測）。流程見 publish-live-update-patch 技能與本文件先前的發佈步驟。
+7. 請使用者重測：Save As／Save in 下拉的重畫時間、Save 按鈕、全螢幕打字與對話框堆疊（v779 未確認）、Ctrl+A/F/G。
+
+**其他仍待辦（沿用前文）**
+- 假印表機 L0～L3（wineps.drv 已入資產；EnumPrinters 探測、記事本列印成 PS 檔、宿主端 PS→PDF、終端整合；需新 worker）。
+- Spy++ 類工具項目：訊息層鉤子（NtUserDispatchMessage 等）、wineserver 請求記錄、SAMPLER_SPY 命令列。
+- Save As 其他問題：IShellView NULL（comdlg32+0x12f46）、Save 按鈕無反應、檔案清單空白、user32+0x17676 是否同為 select 閒置等待。
+- winecfg、音訊驅動、貼上崩潰、IME 選字窗位置、mspaint 缺 gdiplus／mapi32／hhctrl（加資產需使用者先同意）、cardlib 授權、sol 繁中介面。
+- **系統面**：Windows 分頁檔已改固定（初始 32768 MB、最大 65536 MB），**需重開機才生效**；重開機會關掉所有 session，建議在 worker 都 commit 後由使用者決定時機。夜間 process 消失的原因是 Claude 桌面版自動更新（約 12/16 05:21）而非系統當機。
+
+**停手規則**：週用量到 65% 就寫 HANDOFF、commit、push 後停。Worker 收尾線 63%。Haiku worker 只 commit，不 push、不發版、不下載。
