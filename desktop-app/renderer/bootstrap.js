@@ -1312,6 +1312,8 @@ function patchCloudflareWording(root) {
         const r = await window.desktopAPI.git.applyPatch(String(parsed.cwd_abs), String(parsed.patch), {
           checkOnly: !!parsed.check_only,
           strip: parsed.strip,
+          // 三方合併開關（離線模型開關面板）：開著才讓 git apply 失敗時退路走三方合併
+          merge3: !!(window.fa && window.fa.advancedSettings && window.fa.advancedSettings.offlineMerge3 === true),
         });
         return JSON.stringify(capGitOutput(r));
       } catch (err) { return JSON.stringify({ ok: false, error: String(err.message || err) }); }
@@ -1375,7 +1377,7 @@ function patchCloudflareWording(root) {
           if (!src) return JSON.stringify({ ok: false, error: "缺少source（使用者專案資料夾的絕對路徑）" });
           r = await api.open(src, { subpath: parsed.subpath });
         } else if (parsed.action === "status") r = await api.status(ws);
-        else if (parsed.action === "deploy") r = await api.deploy(ws, { dryRun: !!parsed.dry_run, force: !!parsed.force });
+        else if (parsed.action === "deploy") r = await api.deploy(ws, { dryRun: !!parsed.dry_run, force: !!parsed.force, merge3: !!(window.fa && window.fa.advancedSettings && window.fa.advancedSettings.offlineMerge3 === true) });
         else if (parsed.action === "discard") r = await api.discard(ws);
         else return JSON.stringify({ ok: false, error: "action必須是open/status/deploy/discard" });
         return JSON.stringify(r);

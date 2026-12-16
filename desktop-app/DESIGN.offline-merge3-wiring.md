@@ -64,8 +64,8 @@
 
 ## 四、未完成（誠實列出）
 
-- **沒有設定開關的 UI**：三個入口目前都只看 IPC／函式參數，預設關閉。要讓使用者從設定打開，需要改 `renderer/src/floating-assistant.js`（來源），再跑 `scripts/embed-code-ui.js`、`build-assistant.js`；這次沒有動 floating-assistant 的來源，所以產品端仍關閉。
-- **`merge_patch` 工具沒有傳 `merge3Fn`**（同上，需要改 floating-assistant 來源）。
+- **產品開關（2026-12-17 已接上）**：「離線模型開關」面板新增「三方合併」勾選框（`data-om-switch="merge3"`，預設關，設定鍵 `offlineMerge3`）。開著時：`merge_patch`（`_codePatch`）傳 `merge3Fn`（由嵌入的 `FaMergeWire.makeLineMerger()` 提供）；`coding_workspace` deploy 帶 `merge3`；`apply_git_patch` 帶 `merge3`（`renderer/bootstrap.js` 兩處讀同一個設定）。`merge3_core` 與 `merge3_wire_core` 以 `MERGE3-BEGIN／END` 標記嵌入 `floating-assistant.js`（`scripts/embed-code-ui.js` 的 `embedMerge3`）。
+- **待辦：分支合併（`git merge`）**：桌面版目前沒有 `git merge`、`rebase`、`pull` 工具，所以三方合併沒有分岔點可接。要做需要先新增工具入口（非這次範圍），列為待辦。
 - **真機未驗證**：`main.js` 的 IPC 只在 Electron 主行程內執行，測試沒有開桌面程式；路徑三的 `main.js` 分支只以 `git_merge3.js` 的單元測試覆蓋。
 - **分支合併（`git merge`）沒有分岔點**：桌面版沒有對應工具，未接。
 - 路徑二的 `merge3Fn` 在測試中以 stub 驗證接線；真實的 `makeLineMerger` 在同行衝突時回傳 `clean:false`（已測）。能走到 `merge` 分支並被真實 `merge3_core` 自動解的 hunk 情境，這次還沒有找到範例。

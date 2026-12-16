@@ -466,6 +466,14 @@ embedUml();
     src = src.slice(0, a) + '/* CODEPATCH-BEGIN */\nconst FaCodePatch = (function () {\nconst holder = {};\n(function (module, self) {\n' + core + '\n}).call(null, undefined, holder);\nreturn holder.FaCodePatch;\n})();\n' + src.slice(b);
     console.log('已更新 FaCodePatch（' + core.length + ' 字元）');
 })();
+(function embedMerge3() { // 三方合併（merge3_core 的 FaMerge3 ＋ 接線 merge3_wire_core 的 FaMergeWire；同一個 holder，wire 讀得到 FaMerge3）
+    const core3 = fs.readFileSync(resolveSrc(root, 'renderer/src/harness/merge3_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const wire = fs.readFileSync(resolveSrc(root, 'renderer/src/harness/merge3_wire_core.js'), 'utf8').replace(/\r\n/g, '\n');
+    const a = src.indexOf('/* MERGE3-BEGIN */'), b = src.indexOf('/* MERGE3-END */');
+    if (a < 0 || b < 0) { console.log('略過 FaMergeWire：floating-assistant.js 還沒有 MERGE3 標記'); return; }
+    src = src.slice(0, a) + '/* MERGE3-BEGIN */\nconst FaMergeWire = (function () {\nconst holder = {};\n(function (module, self) {\n' + core3 + '\n}).call(null, undefined, holder);\n(function (module, self) {\n' + wire + '\n}).call(null, undefined, holder);\nreturn holder.FaMergeWire;\n})();\n' + src.slice(b);
+    console.log('已更新 FaMergeWire（' + (core3.length + wire.length) + ' 字元）');
+})();
 embed('renderer/src/uml/uml-viewer.template.html', 'UMLVIEW-BEGIN', 'UMLVIEW-END', 'FA_UMLVIEW_HTML');
 function embedCard() {
     const core = fs.readFileSync(resolveSrc(root, 'renderer/src/card/card_core.js'), 'utf8').replace(/\r\n/g, '\n');
