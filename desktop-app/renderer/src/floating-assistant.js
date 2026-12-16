@@ -1451,7 +1451,7 @@ const FA_DOMAIN_PRODUCES = {
 const FA_TASK_EXPECT = [
     { domain: 'image', ask: /(畫|繪製|生成|產生|做一張|做個|製作).{0,12}(圖|插畫|海報|圖片|流程圖|示意圖|logo)|generate|draw/i, not: /(解讀|描述|看看|看一下|分析|比較|辨識|讀圖|說明這張)/, tools: ['generate_image', 'render_drawing', 'render_uml_diagram'] },
     { domain: 'music', ask: /(作曲|編曲|寫.{0,6}(歌|曲|旋律)|做.{0,6}(音樂|配樂|歌)|拆軌|轉.{0,4}midi|compose|soundtrack)/i, not: /(播放|聽聽|只要播)/, tools: ['midi_compose', 'midi_compose_tree', 'midi_song_jsonl', 'audio_to_midi', 'soundtrack_make', 'music_topic', 'midi_to_mp3'] },
-    { domain: 'coding', ask: /(寫|新增|實作|修(正|改|掉)?|優化|轉換|重構).{0,14}(程式|函式|function|bug|code|類別|class|腳本)/i, not: /(解釋|說明|讀懂|分析|review|評論)/i, tools: ['write_code', 'fix_code', 'optimize_code', 'convert_code', 'merge_patch', 'uml_to_code', 'fap_apply_patch', 'fap_write_file', 'attachment_apply_patch'] },
+    { domain: 'coding', ask: /(寫|新增|實作|修(正|改|掉)?|優化|轉換|重構).{0,14}(程式|函式|function|bug|code|類別|class|腳本)/i, not: /(解釋|說明|讀懂|分析|review|評論)/i, tools: ['write_code', 'fix_code', 'optimize_code', 'convert_code', 'merge_patch', 'read_patch', 'resolve_merge_conflict', 'uml_to_code', 'fap_apply_patch', 'fap_write_file', 'attachment_apply_patch'] },
     { domain: 'editors', ask: /(剪|切|裁|合併|加字幕|燒字幕|配音|轉場|轉成.{0,6}(3d|3D))/, not: /(教我|怎麼|如何|說明)/, tools: ['video_cut_range', 'video_cut_clip', 'video_cut_line', 'video_split', 'video_add_media', 'video_tts_dub', 'video_set_transition', 'video_transcribe', 'video_set_line', 'video_shift_lines', 'image_to_3d', 'edit_svg_open', 'edit_picture_open', 'edit_3d_open', 'edit_video_open', 'burn_subtitles'] },
 ];
 // 簡報的輸出狀態機：最終產物＝播放器（有 visual）。目前狀態依這次的呼叫紀錄推斷，下一步寫成「要呼叫哪個工具、帶什麼」
@@ -1595,7 +1595,7 @@ const SUBAGENT_DOMAIN_REGISTRY = {
     coding: {
         enabled: true,
         label: '程式設計（評估／需求分析／設計計畫／git patch實作／語法檢查／測試／發佈，可中斷恢復）',
-        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
+        toolNames: ['uml_to_code', 'design_choices', 'uml_design', 'uml_guide', 'uml_edit', 'write_code', 'fix_code', 'optimize_code', 'merge_patch', 'read_patch', 'resolve_merge_conflict', 'convert_code', 'matrix_blocks', 'behavior_card', 'intent_parse', 'uml_to_wasm', 'plan_route', 'ask_user_card', 'log_learn', 'log_ask', 'mix_understand', 'mix_highlight', 'glue_list', 'glue_define', 'glue_report', 'list_file_access_points', 'fap_list_files', 'fap_find_file', 'repo_map', 'project_review', 'repo_ask', 'repo_sql', 'repo_read_doc', 'repo_wiki', 'explain_code', 'behavior_define', 'coding_workspace', 'coding_read_file', 'apply_git_patch', 'git_inspect', 'git_commit', 'git_push', 'coding_task_state', 'coding_run_check', 'coding_run_tests', 'terminal_create', 'terminal_list', 'terminal_run', 'terminal_get_text', 'terminal_cp_to', 'terminal_cp_from', 'browser_search', 'fetch_web_page', 'article_outline', 'article_section'],
         systemPrompt: _faBuildCodingSystemPrompt({ kind: 'web' }),
     },
     // tw_stock_db客製: 2026-09-20使用者要求——skills domain：建立Claude格式的skill（SKILL.md＋scripts/references）。
@@ -36938,28 +36938,384 @@ const holder = {};
 
 }).call(null, undefined, holder);
 (function (module, self) {
+/* 升版／回移植（patch porting，純函式 UMD，不依賴 DOM、不碰檔案）。
+ *
+ * 移植自 ar-app/.llama-qwen/port.py（參考實作，唯讀）。行為與參考版逐題對應：
+ *   1. 套用順序：精確 -> 模糊（忽略行首尾與行內空白差）-> 唯一被刪除行 -> 錨點（只認空白差異）。
+ *   2. 已套用偵測：added 與 context 相鄰即視為已套用（idempotent）；純刪除看 context 相鄰。
+ *   3. 歧義一律拒絕（ambiguous），不猜位置；失敗回傳 failed，不改動目標。
+ *   4. 版本閘門：requires 的 API 最低版本不滿足（或不知道目標版本）標 gated，不硬套。
+ *   5. 改名翻譯：字邊界（前後不可是字母、數字、底線，含中文）；只改程式碼，不改字串、註解、raw 字串、
+ *      三引號字串、f-string 的字面文字與 format spec；f-string 的 {…} 表達式內才改名。
+ *   6. 驗證：added 行必須存在，純刪除時 removed 行數必須確實減少；序列套用全有或全無（rollback）。
+ *
+ * 公開 API：
+ *   translatePatch(lines, direction)                     -> string[]
+ *   applyPatch(target, before, removed, added, after)    -> { lines, method }
+ *   port(target, patch, direction, targetVersion)        -> { lines, method, verified }
+ *   portSequence(target, patches, direction, targetVersion) -> { lines, methods, verified }
+ *   verTuple(v) / verKey(v, n) / cmpKey(a, b)            -> 版本比較工具（與 _ver_tuple／_ver_key 對應）
+ *   RENAMES                                              -> 改名表（upgrade 方向）
+ *
+ * 已知限制（與參考版的微小差異）：
+ *   - Python 的 \w 與 str.strip 對少數控制字元判定可能不同；JS 以 \p{L}\p{N}_ 與 \s 近似。
+ *     一般文字（含中文、空白、tab、CJK 字元）結果相同。
+ *   - 版本號數字段以 JS number 解析（超大整數精度與 Python 任意精度不同，實務上不會碰到）。
+ */
+(function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaPort = factory(); })(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // API 改名表（upgrade 方向；backport 用反向）
+  var RENAMES = { old_api_open: 'api_open_v2', legacy_init: 'init_runtime', getConfig: 'get_config' };
+
+  // 字串字面值（單引號或雙引號，支援跳脫）；與 port.py 的 re.split 規則相同
+  var STR_RE = /('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/;
+  var WORD_CLASS = '\\p{L}\\p{N}_';
+
+  // ---------- 小工具 ----------
+  function pyStrip(s) { return s.replace(/^\s+|\s+$/g, ''); }
+  function normWs(s) { return pyStrip(s).replace(/\s+/g, ' '); }
+  function identity(x) { return x; }
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function eqList(a, b) {
+    if (a.length !== b.length) { return false; }
+    for (var k = 0; k < a.length; k++) { if (a[k] !== b[k]) { return false; } }
+    return true;
+  }
+  function indentOf(x) { return x.length - x.replace(/^ +/, '').length; }
+
+  // 碼點順序比較（與 Python 字串比較一致）
+  function cmpStr(a, b) {
+    if (a === b) { return 0; }
+    var A = Array.from(a), B = Array.from(b), n = Math.min(A.length, B.length);
+    for (var k = 0; k < n; k++) {
+      var x = A[k].codePointAt(0), y = B[k].codePointAt(0);
+      if (x !== y) { return x < y ? -1 : 1; }
+    }
+    return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1);
+  }
+
+  // ---------- 改名翻譯 ----------
+  // f-string 的 {…}：只改表達式內的呼叫；字面文字（含 {{ }}）與 format spec（:之後）不動
+  function subFstring(token, subOut) {
+    var quote = token.charAt(0), body = token.slice(1, -1), out = '', i = 0;
+    while (i < body.length) {
+      if (body.startsWith('{{', i) || body.startsWith('}}', i)) { out += body.substr(i, 2); i += 2; continue; }
+      if (body.charAt(i) !== '{') { out += body.charAt(i); i += 1; continue; }
+      var depth = 1, j = i + 1, q = null;
+      while (j < body.length && depth) {
+        var c = body.charAt(j);
+        if (q) {
+          if (c === '\\') { j += 1; }
+          else if (c === q) { q = null; }
+        } else if (c === '\'' || c === '"') { q = c; }
+        else if (c === '{') { depth += 1; }
+        else if (c === '}') { depth -= 1; }
+        j += 1;
+      }
+      var expr = body.slice(i + 1, j - 1);
+      var depth2 = 0, q2 = null, cut = expr.length;
+      for (var k = 0; k < expr.length; k++) {
+        var c2 = expr.charAt(k);
+        if (q2) { if (c2 === q2) { q2 = null; } }
+        else if (c2 === '\'' || c2 === '"') { q2 = c2; }
+        else if ('([{'.indexOf(c2) >= 0) { depth2 += 1; }
+        else if (')]}'.indexOf(c2) >= 0) { depth2 -= 1; }
+        else if (c2 === ':' && !depth2 && expr.charAt(k + 1) !== '=') { cut = k; break; }
+      }
+      out += '{' + subOut(expr.slice(0, cut)) + expr.slice(cut) + '}';
+      i = j;
+    }
+    return quote + out + quote;
+  }
+
+  function invert(map) {
+    var out = {};
+    Object.keys(map).forEach(function (k) { out[map[k]] = k; });
+    return out;
+  }
+
+  // 單行改名：跳過 # 之後的註解；字串外才改名；f-string 只改 {…}
+  function translateLine(line, rename, fRename) {
+    var hashAt = -1, q = null;
+    for (var i = 0; i < line.length; i++) {
+      var c = line.charAt(i);
+      if (q) {
+        if (c === q && line.charAt(i - 1) !== '\\') { q = null; }
+      } else if (c === '\'' || c === '"') { q = c; }
+      else if (c === '#') { hashAt = i; break; }
+    }
+    if (hashAt >= 0) { return translateLine(line.slice(0, hashAt), rename, fRename) + line.slice(hashAt); }
+    var parts = line.split(STR_RE), out = [];
+    for (var p = 0; p < parts.length; p++) {
+      if (p % 2 === 0) { out.push(rename(parts[p])); }
+      else if (/(?<![A-Za-z0-9_])[fFrRbB]*[fF][fFrRbB]*$/.test(parts[p - 1])) {
+        out.push(subFstring(parts[p], function (s) { return translateLine(s, rename, fRename); }));
+      } else { out.push(parts[p]); }
+    }
+    return out.join('');
+  }
+
+  function translatePatch(lines, direction) {
+    var mapping = direction === 'upgrade' ? RENAMES : invert(RENAMES);
+    var names = Object.keys(mapping);
+    if (!names.length) { return lines.slice(); }
+    // 字邊界：前後不可是字母、數字、底線（與 Python \b 對 Unicode 字元的判定一致，中文視為字母）
+    var pattern = new RegExp('(?<![' + WORD_CLASS + '])(' + names.map(escapeRe).join('|') + ')(?![' + WORD_CLASS + '])', 'gu');
+    var rename = function (s) { return s.replace(pattern, function (m, g1) { return mapping[g1]; }); };
+    return lines.map(function (line) { return translateLine(line, rename, rename); });
+  }
+
+  // ---------- 縮排對齊（fuzzy 命中時） ----------
+  function reindent(added, removed, targetRemoved) {
+    if (!removed.length || !targetRemoved.length) { return added; }
+    var delta = indentOf(targetRemoved[0]) - indentOf(removed[0]);
+    if (delta === 0) { return added; }
+    var out = [];
+    for (var k = 0; k < added.length; k++) {
+      var line = added[k];
+      if (!pyStrip(line)) { out.push(line); }
+      else if (delta > 0) { out.push(' '.repeat(delta) + line); }
+      else { out.push(line.slice(Math.min(-delta, indentOf(line)))); }
+    }
+    return out;
+  }
+
+  // ---------- 定位 ----------
+  // 回傳所有命中起點（seq 為空回傳空陣列；fuzzy 忽略行首尾與行內空白差）
+  function findAll(target, seq, fuzzy) {
+    var hits = [];
+    if (!seq.length) { return hits; }
+    var norm = fuzzy ? normWs : identity;
+    var seqN = seq.map(norm);
+    for (var i = 0; i <= target.length - seq.length; i++) {
+      var ok = true;
+      for (var k = 0; k < seq.length; k++) {
+        if (norm(target[i + k]) !== seqN[k]) { ok = false; break; }
+      }
+      if (ok) { hits.push(i); }
+    }
+    return hits;
+  }
+
+  // 套用單一 patch 的文字區塊。回傳 { lines, method }
+  // method: exact / fuzzy / anchor / unique-removed / already-applied / ambiguous / failed
+  function applyPatch(target, before, removed, added, after) {
+    var none = !before.length && !removed.length && !after.length;
+    if (none && !added.length) { return { lines: target, method: 'already-applied' }; } // 空 patch 是 no-op
+    if (none) { // 無錨點純插入：空檔位置唯一，非空檔不猜位置
+      if (!target.length) { return { lines: added.slice(), method: 'exact' }; }
+      if (eqList(target, added)) { return { lines: target, method: 'already-applied' }; }
+      return { lines: target, method: 'ambiguous' };
+    }
+    var full = before.concat(removed, after);
+    var passes = [[false, 'exact'], [true, 'fuzzy']];
+    for (var p = 0; p < passes.length; p++) {
+      var fuzzy = passes[p][0], method = passes[p][1];
+      var hits = findAll(target, full, fuzzy);
+      if (hits.length > 1) { return { lines: target, method: 'ambiguous' }; }
+      if (hits.length === 1) {
+        var start = hits[0] + before.length;
+        var newAdded = fuzzy ? reindent(added, removed, target.slice(start, start + removed.length)) : added;
+        return { lines: target.slice(0, start).concat(newAdded, target.slice(start + removed.length)), method: method };
+      }
+    }
+    // 已套用過：added 與任一邊 context 相鄰（exact 或 fuzzy）即認定已套用，不重套。
+    // added 單獨出現在檔內別處不算（可能是無關的相同行）。
+    var has = function (seq, fz) { return findAll(target, seq, fz).length > 0; };
+    var adjacent = has(before.concat(added, after), false) || has(before.concat(added, after), true) ||
+      (before.length > 0 && has(before.slice(-1).concat(added), true)) ||
+      (after.length > 0 && has(added.concat(after.slice(0, 1)), true)) ||
+      (!before.length && !after.length && has(added, true));
+    if (added.length && adjacent) { return { lines: target, method: 'already-applied' }; }
+    // 純刪除已套用：context 已相鄰；別處同名行不可重套去刪
+    if (!added.length && removed.length && (before.length || after.length) &&
+        (has(before.concat(after), false) || has(before.concat(after), true))) {
+      return { lines: target, method: 'already-applied' };
+    }
+    // context 漂移但 removed 區塊在檔內唯一 -> 安全定位
+    if (removed.length) {
+      var uh = findAll(target, removed, false);
+      if (uh.length > 1) { return { lines: target, method: 'ambiguous' }; }
+      if (uh.length === 1) {
+        var j0 = uh[0];
+        return { lines: target.slice(0, j0).concat(added, target.slice(j0 + removed.length)), method: 'unique-removed' };
+      }
+    }
+    // 錨點：context 最後一行模糊命中後，向下 5 行內找到只差空白的 removed 區塊
+    if (before.length && removed.length) {
+      var ah = findAll(target, before.slice(-1), true);
+      if (ah.length === 1) {
+        var pos = ah[0];
+        for (var jj = pos + 1; jj < Math.min(target.length, pos + 6); jj++) {
+          if (jj + removed.length <= target.length) {
+            var same = true;
+            for (var kk = 0; kk < removed.length; kk++) {
+              if (normWs(target[jj + kk]) !== normWs(removed[kk])) { same = false; break; }
+            }
+            if (same) {
+              return { lines: target.slice(0, jj).concat(added, target.slice(jj + removed.length)), method: 'anchor' };
+            }
+          }
+        }
+      }
+    }
+    return { lines: target, method: 'failed' };
+  }
+
+  // ---------- 版本 ----------
+  // "v2.0" / "2.0rc1" / "1:2.0" (epoch) / "2.0+build" (metadata 忽略)：每段取開頭數字；
+  // prerelease < release，label 先比再比數字
+  function verTuple(v) {
+    var text = String(v).trim().replace(/^[vV]+/, '').split('+')[0];
+    var epoch = 0;
+    var ci = text.indexOf(':');
+    if (ci >= 0) {
+      var head = text.slice(0, ci);
+      text = text.slice(ci + 1);
+      epoch = /^\d+$/.test(head) ? parseInt(head, 10) : 0;
+    }
+    var parts = [], pre = null;
+    var segs = text.replace(/-/g, '.').split('.');
+    for (var s = 0; s < segs.length; s++) {
+      var seg = segs[s];
+      var m = /^(\d+)(.*)$/.exec(seg);
+      parts.push(m ? parseInt(m[1], 10) : 0);
+      var rest = m ? m[2] : seg;
+      if (rest) {
+        var num = /\d+/.exec(rest);
+        var label = rest.replace(/\d+/g, '').replace(/^\.+|\.+$/g, '');
+        pre = [label, num ? parseInt(num[0], 10) : 0];
+      }
+    }
+    return { parts: parts, pre: pre, epoch: epoch };
+  }
+
+  // 比較鍵：(epoch, 補零到 n 位的數字段, prerelease 鍵)；無 prerelease 的 release 最大
+  function verKey(v, n) {
+    var t = verTuple(v);
+    var padded = t.parts.slice();
+    while (padded.length < n) { padded.push(0); }
+    return { epoch: t.epoch, parts: padded, pre: t.pre === null ? [1, '', 0] : [0, t.pre[0], t.pre[1]] };
+  }
+
+  function cmpKey(a, b) {
+    if (a.epoch !== b.epoch) { return a.epoch < b.epoch ? -1 : 1; }
+    var n = Math.min(a.parts.length, b.parts.length);
+    for (var k = 0; k < n; k++) {
+      if (a.parts[k] !== b.parts[k]) { return a.parts[k] < b.parts[k] ? -1 : 1; }
+    }
+    if (a.parts.length !== b.parts.length) { return a.parts.length < b.parts.length ? -1 : 1; }
+    if (a.pre[0] !== b.pre[0]) { return a.pre[0] < b.pre[0] ? -1 : 1; }
+    var c = cmpStr(String(a.pre[1]), String(b.pre[1]));
+    if (c !== 0) { return c; }
+    if (a.pre[2] !== b.pre[2]) { return a.pre[2] < b.pre[2] ? -1 : 1; }
+    return 0;
+  }
+
+  // ---------- 單一 patch ----------
+  // patch: { context_before, removed, added, context_after, requires?: { api: minVersion } }
+  // 回傳 { lines, method, verified }。verified 為 false 時 lines 不應被採用。
+  function port(target, patch, direction, targetVersion) {
+    direction = direction || 'upgrade';
+    var requires = patch.requires || {};
+    var reqKeys = Object.keys(requires);
+    if (reqKeys.length && (targetVersion === undefined || targetVersion === null)) {
+      return { lines: target, method: 'gated', verified: false }; // 不知道目標版本就不硬套
+    }
+    for (var r = 0; r < reqKeys.length; r++) {
+      var minVer = requires[reqKeys[r]];
+      var n = Math.max(verTuple(targetVersion).parts.length, verTuple(minVer).parts.length); // "2" == "2.0"，補零再比
+      if (cmpKey(verKey(targetVersion, n), verKey(minVer, n)) < 0) {
+        return { lines: target, method: 'gated', verified: false };
+      }
+    }
+    var tr = {};
+    ['context_before', 'removed', 'added', 'context_after'].forEach(function (k) {
+      tr[k] = translatePatch(patch[k] || [], direction);
+    });
+    var res = applyPatch(target, tr.context_before, tr.removed, tr.added, tr.context_after);
+    var lines = res.lines, method = res.method, verified;
+    if (method === 'failed' || method === 'ambiguous' || method === 'gated') {
+      return { lines: lines, method: method, verified: false };
+    }
+    if (tr.added.length) {
+      verified = tr.added.every(function (a) {
+        return !pyStrip(a) || lines.some(function (x) { return pyStrip(a) === pyStrip(x); });
+      });
+    } else if (method === 'already-applied') {
+      verified = true; // context 相鄰已證明，別處同名行不否定
+    } else { // 純刪除：removed 行數必須確實減少（別處同名行可留）
+      var count = function (arr) {
+        var m = new Map();
+        arr.forEach(function (x) { var k = pyStrip(x); m.set(k, (m.get(k) || 0) + 1); });
+        return m;
+      };
+      var before = count(target), after = count(lines), want = new Map();
+      tr.removed.forEach(function (x) { if (pyStrip(x)) { var k = pyStrip(x); want.set(k, (want.get(k) || 0) + 1); } });
+      verified = true;
+      want.forEach(function (c, k) {
+        if (!((after.get(k) || 0) <= (before.get(k) || 0) - c)) { verified = false; }
+      });
+    }
+    return { lines: lines, method: method, verified: verified };
+  }
+
+  // ---------- 相依序列 ----------
+  // 任一失敗即停並 rollback 到原始 target（全有或全無）
+  function portSequence(target, patches, direction, targetVersion) {
+    var lines = target.slice(), methods = [];
+    for (var p = 0; p < patches.length; p++) {
+      var r = port(lines, patches[p], direction, targetVersion);
+      lines = r.lines;
+      methods.push(r.method);
+      if (!r.verified) { return { lines: target.slice(), methods: methods, verified: false }; }
+    }
+    return { lines: lines, methods: methods, verified: true };
+  }
+
+  return {
+    RENAMES: RENAMES,
+    translatePatch: translatePatch,
+    applyPatch: applyPatch,
+    port: port,
+    portSequence: portSequence,
+    verTuple: verTuple,
+    verKey: verKey,
+    cmpKey: cmpKey
+  };
+});
+
+}).call(null, undefined, holder);
+(function (module, self) {
 /* 三方合併接線（純函式 UMD，不碰檔案、不碰 DOM）。
  *
- * 把 merge3_core.js 的 verifyStable／isGenerated 包成三個分岔點共用的判斷：
+ * 把 merge3_core.js 的 verifyStable／isGenerated 包成各分岔點共用的判斷：
  *   - 對現有程式套用 AI 生成的修改（coding-workspace.js 的 deploy）
  *   - 合併外部 patch（code_patch_core.js 的 hunk 衝突點，經 opts.merge3Fn 注入）
- *   - 套用 git patch 失敗時的退路（git_merge3.js，由 main.js 的 fa:git:applyPatch 呼叫）
+ *   - 套用 git patch 失敗時的退路（git_merge3.js；網頁版 _codingApplyPatch）
+ *   - 解合併衝突（含 <<<<<<< 標記的檔案：安全的自動解，語意衝突回報位置與雙方內容，等選擇）
+ *   - 套用 hunk 失敗時的 port 退路（port_core.js 的 applyPatch，只接受唯一且已驗證的結果）
  *
  * 只自動採用 merge3 判定安全、且 idempotent＋symmetric 都成立的結果；
- * 語意衝突保留標記（merged 文字放在 marked 欄位，只回報、不寫入）；生成檔走「重新產生」，不合併。
+ * 語意衝突不猜：保留標記、回報位置與雙方內容，由使用者或模型選。生成檔走「重新產生」，不合併。
  *
  * 公開 API：
  *   safeMerge(path, base, ours, theirs) -> { status, text, conflicts, marked, note }
  *       status: 'merged' | 'conflict' | 'generated-regenerate'
- *       text:   merged 時為完整檔案內容（沿用 ours 的換行格式與結尾換行），否則 null
  *   makeLineMerger() -> (baseLines, ours, theirs) => { clean, lines, conflicts }
- *       給 code_patch_core 的 opts.merge3Fn 用（行陣列進、行陣列出）
- *   split(text) -> string[]   依 \n 切行並去掉每行尾端的 \r
+ *   split(text) -> string[]
+ *   resolveConflicts(text, picks?) -> { status, text, autoCount, choices, note }
+ *       status: 'resolved'（全部解開）| 'needs-choice'（還有語意衝突，choices 列出位置與雙方內容）
+ *       picks：可選，{ "衝突序號": "ours" | "theirs" | "both" }，給了就照選擇填入（序號從 0 起）
+ *   portHunks(lines, hunks) -> { ok, lines, methods, failedAt }
+ *       依序套用 hunk（hunks 格式同 code_patch_core.parseDiff）；只接受 exact／fuzzy／anchor／unique-removed／already-applied，
+ *       ambiguous 與 failed 一律拒絕（ok:false），不改動輸入。
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./merge3_core.js'));
-  else root.FaMergeWire = factory(root.FaMerge3);
-})(typeof self !== 'undefined' ? self : this, function (M3) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./merge3_core.js'), require('./port_core.js'));
+  else root.FaMergeWire = factory(root.FaMerge3, root.FaPort);
+})(typeof self !== 'undefined' ? self : this, function (M3, Port) {
   'use strict';
 
   function split(text) {
@@ -36997,7 +37353,109 @@ const holder = {};
     };
   }
 
-  return { safeMerge: safeMerge, makeLineMerger: makeLineMerger, split: split };
+  // 單一檔案的三方合併（git 合併路徑用）：merged＝可直接寫入；conflict＝marked 是含標記的文字、choices 是要人選的位置
+  function mergeFileTexts(path, base, ours, theirs) {
+    var r = safeMerge(path, base, ours, theirs);
+    if (r.status === 'merged') { return { status: 'merged', text: r.text, marked: null, choices: [] }; }
+    if (r.status === 'generated-regenerate') { return { status: 'generated-regenerate', text: null, marked: null, choices: [] }; }
+    var marked = r.marked == null ? '' : r.marked;
+    return { status: 'conflict', text: null, marked: marked, choices: resolveConflicts(marked).choices };
+  }
+
+  // ---------- 解合併衝突 ----------
+  var OPEN = /^<{7}(?:\s|$)/, BASE = /^\|{7}(?:\s|$)/, MID = /^={7}\s*$/, CLOSE = /^>{7}(?:\s|$)/;
+
+  function allBlank(arr) { return arr.every(function (x) { return /^\s*$/.test(x); }); }
+  function eqArr(a, b) { if (a.length !== b.length) { return false; } for (var i = 0; i < a.length; i++) { if (a[i] !== b[i]) { return false; } } return true; }
+
+  // 單一衝突區塊的安全自動解：回傳 { lines } 表示可自動解；回傳 null 表示語意衝突，要人選
+  function autoBlock(ours, theirs, base) {
+    if (eqArr(ours, theirs)) { return { lines: ours.slice(), how: 'same' }; }
+    if (base) {
+      var m = M3.verifyStable(base, ours, theirs);
+      if (!m.conflicts.length && m.idempotent && m.symmetric) { return { lines: m.merged, how: 'three-way' }; }
+      return null;
+    }
+    if (allBlank(ours) && !allBlank(theirs)) { return { lines: theirs.slice(), how: 'blank-side' }; }
+    if (allBlank(theirs) && !allBlank(ours)) { return { lines: ours.slice(), how: 'blank-side' }; }
+    return null;
+  }
+
+  function resolveConflicts(text, picks) {
+    var s = String(text == null ? '' : text);
+    var eol = s.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
+    var endNl = /\n$/.test(s);
+    var lines = split(s);
+    var out = [], choices = [], autoCount = 0, i = 0;
+    var P = picks || {};
+    while (i < lines.length) {
+      if (!OPEN.test(lines[i])) { out.push(lines[i]); i++; continue; }
+      var start = i, j = i + 1, ours = [], base = null, theirs = [], part = 'ours', ok = false;
+      var baseBuf = [];
+      for (; j < lines.length; j++) {
+        var l = lines[j];
+        if (part === 'ours' && BASE.test(l)) { part = 'base'; base = []; continue; }
+        if ((part === 'ours' || part === 'base') && MID.test(l)) { part = 'theirs'; continue; }
+        if (part === 'theirs' && CLOSE.test(l)) { ok = true; break; }
+        if (part === 'ours') ours.push(l); else if (part === 'base') base.push(l); else theirs.push(l);
+      }
+      if (!ok) { // 標記不完整：整段當普通文字保留，並回報
+        choices.push({ index: choices.length, line: start + 1, kind: 'incomplete-markers', ours: ours, theirs: theirs, base: base, note: '衝突標記不完整（找不到 >>>>>>>），不自動處理' });
+        for (var k = start; k < lines.length; k++) out.push(lines[k]);
+        break;
+      }
+      var a = autoBlock(ours, theirs, base);
+      if (a) { out.push.apply(out, a.lines); autoCount++; i = j + 1; continue; }
+      var idx = choices.length;
+      var pick = P[String(idx)];
+      if (pick === 'ours') { out.push.apply(out, ours); autoCount++; }
+      else if (pick === 'theirs') { out.push.apply(out, theirs); autoCount++; }
+      else if (pick === 'both') { out.push.apply(out, ours); out.push.apply(out, theirs); autoCount++; }
+      else { // 等選擇：保留原本的標記
+        choices.push({ index: idx, line: start + 1, kind: base ? 'both-modified-diff3' : 'both-modified', ours: ours, theirs: theirs, base: base });
+        for (var q = start; q <= j; q++) out.push(lines[q]);
+      }
+      i = j + 1;
+    }
+    var unresolved = choices.length;
+    var outText = out.join(eol) + (out.length && endNl ? eol : '');
+    return {
+      status: unresolved ? 'needs-choice' : 'resolved',
+      text: outText,
+      autoCount: autoCount,
+      choices: choices,
+      note: unresolved ? unresolved + ' 處語意衝突，請選 ours（目前的）、theirs（修補的）或 both（兩者都保留）' : (autoCount ? '自動解開 ' + autoCount + ' 處衝突' : '沒有衝突標記')
+    };
+  }
+
+  // ---------- port 退路（套用 hunk）----------
+  var PORT_OK = { exact: 1, fuzzy: 1, anchor: 1, 'unique-removed': 1, 'already-applied': 1 };
+  function portHunks(lines, hunks) {
+    var cur = (lines || []).slice(), methods = [];
+    for (var h = 0; h < (hunks || []).length; h++) {
+      var ops = hunks[h].ops || [];
+      var before = [], removed = [], added = [], after = [], seenChange = false, lastChange = -1;
+      ops.forEach(function (o, idx) { if (o.t !== ' ') { lastChange = idx; } });
+      ops.forEach(function (o, idx) {
+        if (o.t === ' ') { if (!seenChange) before.push(o.s); else if (idx > lastChange) after.push(o.s); else { /* 夾在中間的脈絡：併入 removed 與 added 的對照 */ removed.push(o.s); added.push(o.s); } }
+        else { seenChange = true; if (o.t === '-') removed.push(o.s); else added.push(o.s); }
+      });
+      if (!Port) { return { ok: false, lines: null, methods: methods, failedAt: h, note: 'port_core 未載入' }; }
+      var r = Port.applyPatch(cur, before, removed, added, after);
+      if (!PORT_OK[r.method]) { return { ok: false, lines: null, methods: methods.concat([r.method]), failedAt: h, note: '第 ' + (h + 1) + ' 個 hunk：' + r.method }; }
+      cur = r.lines; methods.push(r.method);
+    }
+    return { ok: true, lines: cur, methods: methods, failedAt: null, note: '' };
+  }
+
+  return {
+    safeMerge: safeMerge,
+    makeLineMerger: makeLineMerger,
+    split: split,
+    resolveConflicts: resolveConflicts,
+    mergeFileTexts: mergeFileTexts,
+    portHunks: portHunks
+  };
 });
 
 }).call(null, undefined, holder);
@@ -128188,6 +128646,24 @@ ${fnData.code}
             },
             { type: 'object', properties: { source: { type: 'string', description: '使用者目前的程式碼（整份）' }, diff: { type: 'string', description: '要合併的 unified diff' }, language: { type: 'string', enum: ['python', 'nodejs', 'c', 'cpp', 'java', 'ruby', 'perl', 'bash', 'csharp'], description: '（選填）不給就從程式碼判斷' }, file_name: { type: 'string', description: '（選填）diff 含多個檔案時指定合併哪一個' }, tests: { type: 'array', description: '[{in,out}]：可見測資；有給就在合併後跑判題，沒過回滾', items: { type: 'object', properties: { in: { type: 'string' }, out: { type: 'string' } } } }, hidden: { type: 'array', description: '[{in,out}]：隱藏測資（選填）', items: { type: 'object', properties: { in: { type: 'string' }, out: { type: 'string' } } } }, require_verify: { type: 'boolean', description: '（選填）true＝沒有檢查器可用就不合併' } }, required: ['source', 'diff'] }
         );
+        registerOptional('read_patch',
+            '讀一份 unified diff（patch）：列出每個檔案的 hunk 數、新增與刪除行數；有給 source（目前的程式碼）就乾跑套用，回報每個 hunk 能不能乾淨套用（clean），不寫入任何檔案。用來先看修補能不能直接用，再決定要不要用 merge_patch 合併。',
+            async function (rawArgs) {
+                let a = {}; try { a = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                if (typeof a.diff !== 'string' || !a.diff.trim()) return JSON.stringify({ ok: false, error: '缺少 diff（要讀的 unified diff）' });
+                try { return JSON.stringify(await this._readPatchTool(a)); } catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+            },
+            { type: 'object', properties: { diff: { type: 'string', description: '要讀的 unified diff' }, source: { type: 'string', description: '（選填）目前的程式碼，有給就乾跑套用看能不能乾淨套上' }, file_name: { type: 'string', description: '（選填）diff 含多個檔案時指定哪一個' } }, required: ['diff'] }
+        );
+        registerOptional('resolve_merge_conflict',
+            '解合併衝突：對含 <<<<<<< / ======= / >>>>>>> 標記的文字，兩邊改的是不同地方或內容相同就自動解開；兩邊都改了同一段（語意衝突）不猜，回報位置與雙方內容，請使用者或模型選 ours／theirs／both，再用 picks 呼叫一次。需要離線模型開關面板的「三方合併」開著。',
+            async function (rawArgs) {
+                let a = {}; try { a = await this.repairJsonPayload(String(rawArgs || '{}')); } catch (_) {}
+                if (typeof a.source !== 'string') return JSON.stringify({ ok: false, error: '缺少 source（含衝突標記的整份檔案）' });
+                try { return JSON.stringify(await this._resolveConflictTool(a)); } catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+            },
+            { type: 'object', properties: { source: { type: 'string', description: '含衝突標記的整份檔案' }, picks: { type: 'object', description: '（選填）{"序號":"ours"|"theirs"|"both"}，回應 choices 之後再呼叫時帶上' } }, required: ['source'] }
+        );
         registerOptional('convert_code',
             '把一份 Python／nodejs／java／c／cpp／csharp／ruby／perl 程式（或「區塊」受控自然語言）轉成 nodejs／java／c／cpp／csharp／perl／ruby／python：來源 → 中間語言 → 目標語言，註解保留、標準函式庫操作對照轉換（來源語言自動判斷，也可用 from 指定）；也能 action:"to_blocks" 把 Python 拆成區塊（受控自然語言）；action:"struct" 把 JSON 型別轉成各語言的資料結構（sample 範例 JSON｜desc 型別描述｜schema 結構描述 → target：cpp／c 產生 struct 加 load／save 函式〔自帶 JSON 剖析器，與 Python json 逐字一致〕、python／nodejs 產生含 loads／load／dumps／save 的類別、java／csharp 只有型別宣告、schema 回結構描述文字；檔案讀寫請用 renderer/src/ir/fa_struct.js 或 fa_struct.py）；action:"to_uml" 從程式抽回 UML 設計（只讀：函式簽名、呼叫關係、標準操作、副作用 → 類別圖／序列圖的 DSL、Mermaid、PlantUML，不產生程式）。轉成靜態語言（java／c／cpp／csharp）時來源沒標型別又推不出來，結果會有 needTypes（要補哪些），用 types 補完再呼叫一次，不會亂猜。這是「轉換」工具，不是寫程式的入口（要寫新程式用 write_code）。不支援的寫法（例如 c 的字典）會如實拒絕並列在 diags，不亂翻。給 tests（stdin→stdout）會在本機實際編譯執行轉出的程式並對輸出；沒給就標示未驗證。參數：{"source":"程式碼"|"blocks":[{"name","params","cnl"}],"from":"（選填）python|nodejs|java|c|cpp|csharp|ruby|perl","target":"nodejs|java|c|cpp|csharp|perl|ruby|python（to_uml 不需要）","action":"convert|to_blocks|to_uml","types":{"函式.參數":"list<int>"},"tests":[{"in","out"}]}',
             async function (rawArgs) {
@@ -133164,9 +133640,47 @@ ${fnData.code}
                 author, onAuth: this._gitAuthCallback(),
             });
         } catch (err) {
+            // 三方合併開關開著：遇到合併衝突（isomorphic-git 會中止並丟 MergeConflictError）就接手，不直接失敗
+            if (this._mergeSwitchOn() && err && err.code === 'MergeConflictError') return await this._gitMergeConflictFallback(rec, fs, err, { branch, author });
             throw new Error(`git pull失敗：${String(err.message || err)}`);
         }
         return { ok: true, access_point: rec.label };
+    }
+
+    // git 合併衝突的三方合併退路（jsgit＝isomorphic-git）：base＝merge base、ours＝HEAD、theirs＝遠端分支。
+    // 安全的檔直接寫入並加入暫存；全部安全才用兩個 parent 完成合併 commit。
+    // 有語意衝突的檔寫成含標記的文字，回報位置與雙方內容，不 commit，由使用者或模型用 resolve_merge_conflict 選完再 commit。
+    async _gitMergeConflictFallback(rec, fs, err, { branch, author }) {
+        const dir = '/';
+        const ourOid = await window.git.resolveRef({ fs, dir, ref: 'HEAD' });
+        const cur = branch || (await window.git.currentBranch({ fs, dir })) || 'main';
+        const theirOid = await window.git.resolveRef({ fs, dir, ref: 'refs/remotes/origin/' + cur });
+        const bases = await window.git.findMergeBase({ fs, dir, oids: [ourOid, theirOid] });
+        const baseOid = bases && bases[0] ? bases[0] : null;
+        const readText = async (oid, filepath) => {
+            if (!oid) return '';
+            try { const b = await window.git.readBlob({ fs, dir, oid, filepath }); return new TextDecoder().decode(b.blob); } catch (_) { return ''; }
+        };
+        const paths = (err && err.data && Array.isArray(err.data.filepaths)) ? err.data.filepaths : [];
+        if (!paths.length) throw new Error(`git pull失敗（合併衝突但沒有列出檔案）：${String(err.message || err)}`);
+        const files = [];
+        let allMerged = true;
+        for (const p of paths) {
+            const m = FaMergeWire.mergeFileTexts(p, await readText(baseOid, p), await readText(ourOid, p), await readText(theirOid, p));
+            if (m.status === 'merged') {
+                await fs.promises.writeFile('/' + p, m.text, 'utf8');
+                await window.git.add({ fs, dir, filepath: p });
+            } else {
+                allMerged = false;
+                if (m.status === 'conflict') await fs.promises.writeFile('/' + p, m.marked, 'utf8');
+            }
+            files.push({ path: p, status: m.status, choices: m.choices.map((c) => ({ index: c.index, line: c.line, ours: c.ours.join('\n'), theirs: c.theirs.join('\n') })) });
+        }
+        if (allMerged) {
+            const oid = await window.git.commit({ fs, dir, message: '合併遠端 ' + cur + '（三方合併自動解）', author, parent: [ourOid, theirOid] });
+            return { ok: true, access_point: rec.label, status: 'merged', files: files.map((f) => f.path), commit: oid };
+        }
+        return { ok: false, access_point: rec.label, status: 'needs-choice', files, note: '有檔案需要人工選擇（語意衝突）或是生成檔（請用產生器重新產生）；已安全合併的檔案已加入暫存，尚未 commit。' };
     }
 
     async _gitStatus(ref) {
@@ -142637,7 +143151,16 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
             }
             if (cur === null) { errs.push(`error: ${f.path}: No such file or directory（檔案不存在；要新增檔案請用 --- /dev/null 檔頭）`); continue; }
             const sp = _faCodingSplitLines(cur);
-            const r = _faApplyHunksToLines(sp.lines, f.hunks, f.path);
+            let r = _faApplyHunksToLines(sp.lines, f.hunks, f.path);
+            // 三方合併開關開著才退路：先 port（唯一且已驗證的結果），再整檔三方合併（merge3 判定安全才採用）；都不行才照舊拒絕
+            if (!r.ok && this._mergeSwitchOn()) {
+                const pt = FaMergeWire.portHunks(sp.lines, f.hunks);
+                if (pt.ok) r = { ok: true, lines: pt.lines, fallback: 'port:' + pt.methods.join('+') };
+                else {
+                    const m = await FaCodePatch.applyPatch({ source: cur, diff: patchText, fileName: f.path, opts: { requireVerify: false, merge3Fn: FaMergeWire.makeLineMerger() } });
+                    if (m && m.ok && typeof m.source === 'string') r = { ok: true, lines: _faCodingSplitLines(m.source).lines, fallback: 'merge3' };
+                }
+            }
             if (!r.ok) { errs.push(r.error); continue; }
             if (f.isDelete) {
                 if (r.lines.length) { errs.push(`error: ${f.path}: 刪除檔案的hunk沒有涵蓋整個檔案內容（套用後還剩${r.lines.length}行）`); continue; }
@@ -174295,6 +174818,33 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 語法樹剖析器（目前內建只有 Python 文法）：載入失敗就回 undefined，merge diff patcher 退回詞法切分
     async _codePatchParser() { try { return await this._pyParserSync(); } catch (_) { return undefined; } }
+    // 三方合併開關（離線模型開關面板，預設關）：合併、退路、解衝突都只在開著時才動作
+    _mergeSwitchOn() { return !!(this.advancedSettings && this.advancedSettings.offlineMerge3 === true); }
+    // patch 讀取（patch reader）：解析 unified diff 成檔案與 hunk 清單；有給 source 就乾跑套用，回報能不能乾淨套用（不寫入）
+    async _readPatchTool(a) {
+        const pd = FaCodePatch.parseDiff(String(a.diff || ''));
+        if (!pd.ok) return { ok: false, error: pd.error || '無法解析 diff' };
+        const files = pd.files.map((f) => ({ file: f.newName || f.oldName, hunks: f.hunks.length, added: f.hunks.reduce((n, h) => n + h.ops.filter((o) => o.t === '+').length, 0), removed: f.hunks.reduce((n, h) => n + h.ops.filter((o) => o.t === '-').length, 0) }));
+        const out = { ok: true, files, warnings: pd.warnings || [] };
+        if (typeof a.source === 'string') {
+            const r = await FaCodePatch.applyPatch({ source: a.source, diff: String(a.diff || ''), fileName: a.file_name, opts: { requireVerify: false } });
+            const hunks = (r.hunks || []).map((h) => ({ index: h.index, status: h.status, line: h.line || null, reason: h.reason || null }));
+            out.dry_run = { ok: !!r.ok, status: r.status, clean: !!r.ok && hunks.every((h) => ['applied', 'relocated', 'fuzzy', 'already'].indexOf(h.status) !== -1), hunks: hunks };
+        }
+        return out;
+    }
+    // 解合併衝突：含 <<<<<<< 標記的文字。安全的自動解；兩邊都改同一段的語意衝突不猜，回報位置與雙方內容，等 picks（ours／theirs／both）
+    async _resolveConflictTool(a) {
+        if (!this._mergeSwitchOn()) return { ok: false, error: '三方合併開關未開（離線模型開關面板→三方合併）' };
+        if (typeof a.source !== 'string') return { ok: false, error: '缺少 source（含衝突標記的整份檔案）' };
+        const r = FaMergeWire.resolveConflicts(a.source, a.picks && typeof a.picks === 'object' ? a.picks : null);
+        if (r.status === 'resolved') return { ok: true, status: 'resolved', source: r.text, auto: r.autoCount, note: r.note };
+        return {
+            ok: false, status: 'needs-choice', partial_source: r.text, auto: r.autoCount, note: r.note,
+            choices: r.choices.map((c) => ({ index: c.index, line: c.line, kind: c.kind, ours: c.ours.join('\n'), theirs: c.theirs.join('\n'), base: c.base ? c.base.join('\n') : null })),
+            question: '有 ' + r.choices.length + ' 處兩邊都改了同一段，請選：ours（目前的）、theirs（修補的）、both（兩者都保留）。用 picks:{"序號":"ours|theirs|both"} 再呼叫一次。',
+        };
+    }
     async _codePatch(a) {
         const bridge = this._codeJudgeBridge(); const lang = a.language || (typeof FaCodeAgent !== 'undefined' && FaCodeAgent.detectLangFromCode ? FaCodeAgent.detectLangFromCode(a.source) : null) || 'python';
         const tests = [].concat(a.tests || [], a.hidden || []).filter((t) => t && typeof t.in === 'string' && typeof t.out === 'string').slice(0, 24);
