@@ -13,9 +13,20 @@
   var domains = {}, reasoners = {};
   function registerDomain(d) {
     if (!d || !/^[a-z][\w-]{1,30}$/.test(String(d.id || ''))) { throw new Error('domain id'); } if (!d.ops || typeof d.ops !== 'object') { throw new Error('domain ops'); }
+    if (d.veto !== undefined && !vetoList(d.veto).every(function (v) { return typeof v === 'string' ? v.length > 0 : v instanceof RegExp; })) { throw new Error('domain veto'); }
     domains[d.id] = d; return d;
   }
   function getDomain(id) { return domains[id] || null; }
+  // veto（可選）：字串或正規表示式（或它們的陣列）。句子含任一個，該領域不接這句。沒設 veto 的領域完全不走這段。
+  function vetoList(v) { return v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]); }
+  function vetoHit(domain, sentence) {
+    var list = vetoList(domain.veto); for (var i = 0; i < list.length; i++) {
+      var v = list[i];
+      if (typeof v === 'string') { if (v && sentence.indexOf(v) >= 0) { return v; } }
+      else if (v instanceof RegExp) { v.lastIndex = 0; var m = v.exec(sentence); if (m) { return m[0]; } }
+    }
+    return null;
+  }
   function registerReasoner(domainId, r) {
     if (!r || typeof r.decompose !== 'function' || !r.id) { throw new Error('reasoner'); } var key = domainId || '*', list = reasoners[key] = (reasoners[key] || []).filter(function (x) { return x.id !== r.id; });
     list.push({ id: r.id, priority: typeof r.priority === 'number' ? r.priority : 10, decompose: r.decompose }); list.sort(function (a, b) { return b.priority - a.priority; }); return r.id;
@@ -36,6 +47,11 @@
   } };
   function decompose(domainId, text, state, opts) {
     var d = domains[domainId]; if (!d) { return { ok: false, error: 'no such domain: ' + domainId, intents: [], gaps: [], derived: [], via: [] }; }
+    // 否決詞先行：句子（可先經 opts.normalize 正規化，例如 normalize_core 的 normalizeProblem；沒傳就用原句）含該領域的否決詞，該領域不接
+    var sentence = String(text || ''); if (opts && typeof opts.normalize === 'function') { sentence = String(opts.normalize(sentence) || ''); }
+    var hit = vetoHit(d, sentence); if (hit !== null) {
+      return { ok: false, domain: domainId, intents: [], gaps: ['被領域「' + domainId + '」的否決詞「' + hit + '」擋下'], derived: [], via: [], vetoed: { domain: domainId, word: hit } };
+    }
     var list = (reasoners[domainId] || []).concat(reasoners['*'] || []).concat([framesReasoner]).sort(function (a, b) { return b.priority - a.priority; }), out = { ok: true, domain: domainId, intents: [], gaps: [], derived: [], via: [] };
     for (var i = 0; i < list.length; i++) {
       var r = null; try { r = list[i].decompose(text, state || {}, d); } catch (e) { out.gaps.push(list[i].id + ': ' + String((e && e.message) || e).slice(0, 80)); r = null; }
@@ -66,6 +82,6 @@
     });
     return { calls: calls, gaps: gaps, wired: calls.filter(function (c) { return c.wired; }).length, total: list.length };
   }
-  function explain(res) { var L = []; (res.derived || []).forEach(function (d) { L.push('推導:' + d); }); (res.gaps || []).forEach(function (g) { L.push('缺:' + g); }); return L; }
+  function explain(res) { var L = []; if (res && res.vetoed) { L.push('擋下:' + res.vetoed.domain + '/' + res.vetoed.word); } (res.derived || []).forEach(function (d) { L.push('推導:' + d); }); (res.gaps || []).forEach(function (g) { L.push('缺:' + g); }); return L; }
   return { registerDomain: registerDomain, getDomain: getDomain, registerReasoner: registerReasoner, removeReasoner: removeReasoner, decompose: decompose, toUml: toUml, callsOf: callsOf, explain: explain, framesReasoner: framesReasoner, _domains: domains };
 }));
