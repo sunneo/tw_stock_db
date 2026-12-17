@@ -1864,3 +1864,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：sampler 的 `SAMPLER_PNG` 把每個 GUI 表面存 PNG；實測取回 notepad 主視窗（選單 File/Edit/Search/View/Help、Ln 1, Col 1）與 Save As 對話框（work50、f01–f50 圖示清單、Save/Cancel、Encoding）兩張，內容完整、圖示正常。之後每個階段以截圖為完成檢查。
 - **路線文件**：新增 `docs/DESIGN.TODO.wine-3d-game.md`（未完成議題）：Notepad（已通）→ Notepad++（純 GDI，下載前回報等同意）→ Quake 軟體渲染 → GLQuake（GL→WebGL）→ Diablo（DirectDraw）→ D3D 遊戲；含檔案區塊對照與資產缺口（wine-v3 manifest 無 opengl32／d3d9／ddraw／dsound／winmm）。
 - **下一步（不等使用者）**：(1) Notepad++ 下載資訊整理後回報使用者同意；(2) alpha 迴圈定量（SAMPLER_FULL 分析 Paeth／zmemcpy 佔比）；(3) 資產擴充清單（遊戲 DLL）與 build_wine_assets 流程確認。
+
+### 2.89 Notepad++ 首跑：缺 10 個 DLL；alpha 分布定量（2026-12-17，Muse）
+
+- 使用者同意下載 Notepad++ 32-bit portable，並指示同時優化 alpha 迴圈。
+- **下載**：`npp.8.9.9.1.portable.zip`（官方 GitHub release v8.9.9.1，7,937,849 bytes，SHA-256 `7b48fceec762e80c2bc781a59739403f7af8b6136ed0ffc369a2680c535ab78a` 與公布值一致），解壓到 `muse-wine-assets/apps/npp/`，notepad++.exe 7,794,672 bytes。
+- **首跑結果**：exit `0xc0000135`（DLL not found），無視窗。解析 notepad++.exe import table，缺 10 個資產 DLL：dbghelp、version、crypt32、wintrust、sensapi、wininet、msimg32、dwmapi、oleaut32、bcrypt。資產倉全樹（737 entries）也沒有這些，也沒有 opengl32／d3d9／ddraw／dsound／winmm——資產擴充是 Notepad++ 與 3D game 的共同前置。
+- **資產擴充路徑**：`wine-build/build-wine32.sh` 重建 Wine 並擴充 `tools/build_wine_assets.js` 的 DLL 清單，或從既有 Wine build 產物補齊。需要確認 build 環境（WSL／Linux 工具鏈）在本機是否可用；這是下一步的關鍵路徑，優先於個別 DLL 的 stub。
+- **alpha 分布（SAMPLER_FULL 全表，前段 45 秒無 JIT，13.45M 直譯指令）**：user32 63.3%（8.51M）、ntdll 25.7%、ucrtbase 6.6%。user32 內部以 0x80000 區段最重（3.86M，PNG／圖示解碼區）、0x60000 次之（2.39M）、0x50000（1.60M）；`_zmemcpy`（+0x94ed8）130,815 次、Paeth（+0x80939）91,290 次。優化方向：M1_ACCEL 對 user32 0x80000 區段的熱迴圈做宿主加速，或 JIT 覆蓋率提升；定量基準已建立，改動後以同條件重跑比對。
