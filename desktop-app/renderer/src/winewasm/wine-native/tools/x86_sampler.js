@@ -192,6 +192,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         }
         if (LOOP_OFF !== null && callAddr !== null && eip === ((callAddr + LOOP_OFF) >>> 0)) loopTotal++;
         if (callAddr === eip) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal);
+          if (CALLS.argMem) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * CALLS.argMem.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (CALLS.argMem.len || 64); j += 4) w0.push('0x' + (cpu.dv.getUint32(ptr0 + j, true) >>> 0).toString(16)); callLines.push('ARGMEM @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); }
           if (CALLS.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * CALLS.retMem.arg, true) >>> 0, len: CALLS.retMem.len || 64, seq: callTr.seq }); } }
         for (let i = pendingRets.length - 1; i >= 0; i--) if (pendingRets[i].ret === eip) {
           const pr = pendingRets.splice(i, 1)[0];
@@ -289,7 +290,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     walk(process.env.SAMPLER_APP_DIR, '');
     console.log('appFiles', Object.keys(appFiles).length, '檔', total, '位元組');
   }
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {

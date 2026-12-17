@@ -1194,9 +1194,10 @@
         case 0xe3: return wordOp((a, b) => (a + b + 1) >> 1);
         case 0xe4: return wordOp((a, b) => (a * b) >>> 16);
         case 0xe5: return wordOp((a, b) => (s16(a) * s16(b)) >> 16);
-        case 0xe6: {   // cvttpd2dq（66）／cvtpd2dq（F3）
+        case 0xe6: {   // cvtdq2pd（F3：低兩個 i32→f64）／cvtpd2dq（F2：捨入）／cvttpd2dq（66：截斷）
+          if (pfx === 'f3') { const a = i64f(s[0]), b = i64f(s[1]); return put([a[0], a[1], b[0], b[1]]); }
           const a = f64(s[0], s[1]), b = f64(s[2], s[3]);
-          return put([(pfx === 'f3' ? Math.round(a) : Math.trunc(a)) | 0, (pfx === 'f3' ? Math.round(b) : Math.trunc(b)) | 0, 0, 0]);
+          return put([(pfx === 'f2' ? Math.round(a) : Math.trunc(a)) | 0, (pfx === 'f2' ? Math.round(b) : Math.trunc(b)) | 0, 0, 0]);
         }
         case 0xe8: return byteOp((a, b) => sat8(s8(a) - s8(b)));
         case 0xe9: return wordOp((a, b) => sat16(s16(a) - s16(b)));

@@ -130,7 +130,7 @@ class CallTracker {
     this.lastTicks = ticks;
     const frames = backtrace(cpu, { ebp: S[5], topRet: ret, max: this.bt || 0 });
     const top = describeFrame(cpu, mods, ret);
-    let line = '#' + this.seq + ' CALL ' + this.spec + '(' + args.map(hex).join(', ') + ') 暫存器 eax=' + hex(S[0] >>> 0) + ' ecx=' + hex(S[1] >>> 0) + ' edx=' + hex(S[2] >>> 0) + ' 呼叫者 ' + top + ' 間隔=' + gap + ' ticks';
+    let line = '#' + this.seq + ' CALL ' + this.spec + '(' + args.map(hex).join(', ') + ') 暫存器 eax=' + hex(S[0] >>> 0) + ' ecx=' + hex(S[1] >>> 0) + ' edx=' + hex(S[2] >>> 0) + ' ebx=' + hex(S[3] >>> 0) + ' esi=' + hex(S[6] >>> 0) + ' edi=' + hex(S[7] >>> 0) + ' esp=' + hex(S[4] >>> 0) + ' xmm0=' + hex(S[33] >>> 0) + ':' + hex(S[32] >>> 0) + ' xmm1=' + hex(S[37] >>> 0) + ':' + hex(S[36] >>> 0) + ' 呼叫者 ' + top + ' 間隔=' + gap + ' ticks';
     if (this.bt) line += '\n    bt: ' + (frames.length ? frames.map((f) => describeFrame(cpu, mods, f)).join(' <- ') : '（無有效框）');
     this.log(line);
     return true;

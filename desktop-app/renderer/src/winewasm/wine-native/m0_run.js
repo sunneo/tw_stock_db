@@ -209,7 +209,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       let st;
       try { st = unix.u[name](...args) >>> 0; }
       catch (e) {   // NtTerminateProcess：unix 側在伺服端 terminate_process 之後呼叫 exit(code)（libc 墊片以例外表示）：行程結束
-        const m = /^exit\((\d+)\)$/.exec(String(e && e.message));
+        const m = /^exit\((-?\d+)\)$/.exec(String(e && e.message));
         if (!m) throw e;
         exitCode = +m[1] >>> 0;
         return { halt: true };
@@ -319,6 +319,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   if (!REAL) setupNtdll(ntdll);
 
   // TEB／PEB／RTL_USER_PROCESS_PARAMETERS（只放已用到的欄位）
+  cpu.dv.setUint32(TEB + 0x00, 0xffffffff, true);    // ExceptionList：SEH 鏈尾（native init_teb 設 ~0；缺了 handler 的 prev=0，RtlDispatchException 判 STACK_INVALID）
   cpu.dv.setUint32(TEB + 0x04, STACK_TOP, true);     // StackBase
   cpu.dv.setUint32(TEB + 0x08, STACK_LOW, true);     // StackLimit
   cpu.dv.setUint32(TEB + 0x18, TEB, true);           // Self
@@ -400,6 +401,32 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       dv.setUint32(pRetPtr, cur.ret.ptr, true); dv.setUint32(pRetLen, cur.ret.len, true);
       return cur.ret.status;
     };
+    // call_user_exception_dispatcher(rec, context)（signal_i386.c）：Unix 側 NtRaiseException／訊號要把例外交給 PE 側
+    // KiUserExceptionDispatcher。在 context->Esp 之下組 stack_layout（[rec*][context*][EXCEPTION_RECORD][CONTEXT]，
+    // rec／context 可能就在該堆疊下方，copyWithin 的 memmove 語意處理重疊），巢狀執行 dispatcher。
+    // dispatcher 不返回：例外被處理時 RtlDispatchException 以 NtContinue 跳進 handler，客體執行就在巢狀 slice 繼續
+    // 到行程結束（halt）為止；未處理時 KiUserExceptionDispatcher 的 int3 會以客體錯誤丟出。halt 後以 exit(code)
+    // 例外穿過 Unix 側，讓外層 Nt* 處理器比照 NtTerminateProcess 收尾（見 HANDLERS 的 exit 攔截）。
+    unix.ctx.callUserExceptionDispatcher = (rec, context) => {
+      const dv = cpu.dv, S = cpu.S;
+      const pDisp = ntdll && ntdll.exports.KiUserExceptionDispatcher;
+      if (!pDisp) throw new Error('call_user_exception_dispatcher：PE ntdll 尚未建立，找不到 KiUserExceptionDispatcher');
+      const REC = 0x50, CTXSZ = 0x2cc;   // sizeof(EXCEPTION_RECORD)／sizeof(CONTEXT)（i386）
+      const espCtx = dv.getUint32(context + 0xc4, true) >>> 0;
+      const stack = ((espCtx - (8 + REC + CTXSZ)) & ~3) >>> 0;
+      const recData = stack + 8, ctxData = recData + REC;
+      const u8 = new Uint8Array(memory.buffer);
+      u8.copyWithin(ctxData, context, context + CTXSZ);
+      u8.copyWithin(recData, rec, rec + REC);
+      dv.setUint32(stack, recData, true); dv.setUint32(stack + 4, ctxData, true);
+      if (process.env.EXCDBG) console.log('EXC dispatch code=0x' + (dv.getUint32(recData, true) >>> 0).toString(16) + ' addr=0x' + (dv.getUint32(recData + 12, true) >>> 0).toString(16) + ' espCtx=0x' + espCtx.toString(16) + ' stack=0x' + stack.toString(16));
+      if (process.env.EXCDBG) { const hx = (v) => '0x' + (v >>> 0).toString(16); console.log('EXC teb excList=' + hx(dv.getUint32(TEB, true)) + ' stackBase=' + hx(dv.getUint32(TEB + 4, true)) + ' stackLimit=' + hx(dv.getUint32(TEB + 8, true)) + ' ctx ebp=' + hx(dv.getUint32(ctxData + 0xb4, true)) + ' eip=' + hx(dv.getUint32(ctxData + 0xb8, true)) + ' eflags=' + hx(dv.getUint32(ctxData + 0xc0, true)) + ' esp=' + hx(dv.getUint32(ctxData + 0xc4, true)) + ' fsBase=' + hx(S[20])); let fr = dv.getUint32(TEB, true) >>> 0; for (let i = 0; i < 32 && fr !== 0xffffffff && fr !== 0; i++) { console.log('EXC frame[' + i + '] @' + hx(fr) + ' prev=' + hx(dv.getUint32(fr, true)) + ' handler=' + hx(dv.getUint32(fr + 4, true)) + ' w2=' + hx(dv.getUint32(fr + 8, true)) + ' w3=' + hx(dv.getUint32(fr + 12, true))); fr = dv.getUint32(fr, true) >>> 0; } console.log('EXC chain end=' + hx(fr)); console.log('EXC regs ' + Array.from({ length: 8 }, (_, i) => hx(S[i])).join(' ')); const sw = []; for (let o = 0; o < 0x200; o += 4) sw.push(hx(dv.getUint32(espCtx + o, true))); console.log('EXC stack@espCtx ' + sw.join(' ')); }
+      S[4] = stack;
+      const r = cpu.runSlice(pDisp, 0x3fffffff);
+      if (process.env.EXCDBG) { const hx = (v) => '0x' + (v >>> 0).toString(16); console.log('EXC after reason=' + r.reason + ' recFlags=' + hx(dv.getUint32(recData + 4, true)) + ' ctx ebp=' + hx(dv.getUint32(ctxData + 0xb4, true)) + ' eip=' + hx(dv.getUint32(ctxData + 0xb8, true)) + ' esp=' + hx(dv.getUint32(ctxData + 0xc4, true)) + ' tebExcList=' + hx(dv.getUint32(TEB, true))); }
+      if (r.reason === 'halt') throw new Error('exit(' + ((exitCode === null ? 0 : exitCode) >>> 0) + ')');
+      throw new Error('KiUserExceptionDispatcher 未以 halt 結束：' + r.reason + ' eip 0x' + (r.eip >>> 0).toString(16));
+    };
     // 視窗表面 flush（wasmdrv.c）：{ hwnd, x, y, w, h, sw, sh, bits(BGRA, sw*sh*4) }；opts.onGuiFlush 接到畫布，GUIDBG 印出摘要
     unix.ctx.onGuiFlush = (f) => {
       if (process.env.GUIDBG) { let nz = 0; for (let i = 0; i < f.bits.length; i += 4) if (f.bits[i] | f.bits[i + 1] | f.bits[i + 2]) nz++; console.log('GUIFLUSH hwnd 0x' + f.hwnd.toString(16), 'rect', f.x, f.y, f.w, f.h, 'surface', f.sw + 'x' + f.sh, '非黑像素', nz); }
@@ -449,6 +476,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       try { unix.u[fn](fn === 'wasm_tail_a' ? TEB : undefined); }   // wasm_tail_a 需要 TEB 指標
       catch (e) { if (e && e.startThread) { startThread = e.startThread; break; } throw e; }   // server_init_process_done 以 signal_start_thread 結束（不返回）
     }
+    // wasm_tail_a 的 init_thread_stack(teb,0,0,0) 會把 TEB StackBase／StackLimit 改成 Unix 側另配的堆疊
+    // （實測 0xd90000／0xc92000），但客體實際執行堆疊是宿主的 STACK_LOW..STACK_TOP；不還原的話
+    // RtlDispatchException 檢查 SEH frame 是否在 [StackLimit,StackBase] 內必判 STACK_INVALID，
+    // C++ 例外（0xe06d7363）全變未處理。正式修法是讓 init_thread_stack 與客體堆疊配置一致，屆時移除還原。
+    cpu.dv.setUint32(TEB + 0x04, STACK_TOP, true);     // StackBase（還原，見上）
+    cpu.dv.setUint32(TEB + 0x08, STACK_LOW, true);     // StackLimit（還原，見上）
     // 前綴已啟動狀態：原生 wineboot 事先建立的 NLS 區段（不記入軌跡；見 unix_probe.js 的 wasm_prepare_nls）。type：9＝sortkeys、10＝casemap、11＝codepage、12＝normalize（NLS_SECTION_*）
     if (REAL && unix.u.wasm_prepare_nls) {
       if (tsink) tsink.muted = true;
