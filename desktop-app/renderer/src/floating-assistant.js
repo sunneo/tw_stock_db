@@ -124276,8 +124276,8 @@ class FloatingAssistant {
         // 直接貼YouTube連結測試，親眼看到真正的下載結果或錯誤訊息（包含
         // PO Token這個已知限制造成的失敗），不用透過AI轉述。
         this.register_slash_command(
-            '/media-youtube-download', '<YouTube連結或一段含連結的文字>｜update（更新 yt-dlp）',
-            '下載YouTube影片（瀏覽器端跑真正的yt-dlp）。留空未設定Advance Settings的YouTube Data API金鑰/頻道ID時，直接跳過範圍驗證下載；有設定的話才會**只允許(a)你自己頻道的影片，或(b)Creative Commons授權的影片**，其餘會跳過並說明原因。⚠️已知限制：YouTube目前對多數影片會要求PO Token（這個app還沒實作的另一套反機器人驗證），很多影片會下載失敗、只剩storyboard縮圖格式可用，這是目前技術上的落差，不是操作錯誤。',
+            '/media-youtube-download', '<影片連結或一段含連結的文字>｜update（更新 yt-dlp）',
+            '下載影片（瀏覽器端跑真正的yt-dlp）。Instagram、臉書等非 YouTube 網址走通用下載，需要登入時會先問你同意。留空未設定Advance Settings的YouTube Data API金鑰/頻道ID時，直接跳過範圍驗證下載；有設定的話才會**只允許(a)你自己頻道的影片，或(b)Creative Commons授權的影片**，其餘會跳過並說明原因。⚠️已知限制：YouTube目前對多數影片會要求PO Token（這個app還沒實作的另一套反機器人驗證），很多影片會下載失敗、只剩storyboard縮圖格式可用，這是目前技術上的落差，不是操作錯誤。',
             (argsText) => this._handleMediaYoutubeDownloadCommand(argsText, false)
         );
         // tw_stock_db客製: 2026-09-30使用者要求——除了一般版之外，另外要有
@@ -180171,6 +180171,20 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (/^update$/i.test(text)) return this._handleMediaYoutubeUpdateCommand();
         const videoIds = this._youtubeExtractVideoIds(text);
         const cmdName = verbose ? '/media-youtube-download-verbose' : '/media-youtube-download';
+        // 不是 YouTube 的網址（Instagram、臉書…）yt-dlp 一樣抓得到：改走通用影片下載
+        const otherUrls = videoIds.length ? [] : FaVideoFetch.extractUrls(text).filter((u) => FaVideoFetch.classifyUrl(u).ok);
+        if (otherUrls.length) {
+            this.messages.push({ role: 'user', content: `${cmdName} ${text}` });
+            try {
+                const r = await FaVideoFetch.runFetch({ urls: otherUrls, cookiesMode: 'auto', deps: FaVideoFetch.makeHostDeps(this) });
+                this._pushAssistantMessage('影片下載結果：\n' + FaVideoFetch.summarizeResult(r), null);
+            } catch (err) {
+                this._pushAssistantMessage('影片下載失敗：' + String((err && err.message) || err), null);
+            }
+            this._persistChatHistory();
+            this._renderMessageHistory();
+            return;
+        }
         if (!videoIds.length) {
             this._failSlashCommandValidation(`${cmdName} ${text}`.trim(), `${cmdName}：沒有從輸入裡解析出任何YouTube連結（支援youtube.com/watch?v=、youtu.be/、/embed/、/shorts/這幾種格式），例如 ${cmdName} https://www.youtube.com/watch?v=xxxxxxxxxxx`);
             return;

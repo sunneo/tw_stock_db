@@ -146,7 +146,7 @@
     function classifyFailure(err) {
         const e = String(err || '');
         if (/login required|requires? (?:authentication|login|an account)|sign in to|cookies?\b.{0,40}(?:needed|required)|need to log ?in/i.test(e)) {
-            return { kind: 'login', retryable: false, hint: '這支內容需要登入才看得到。請先在桌面版的 app 視窗登入 facebook.com，然後在同意提示按「是」再試；沒有登入無法下載，重試不會改變。' };
+            return { kind: 'login', retryable: false, hint: '這支內容需要登入才看得到。請先在桌面版的 app 視窗登入該網站，然後在同意提示按「是」再試；沒有登入無法下載，重試不會改變。' };
         }
         if (/Unsupported URL/i.test(e)) {
             return { kind: 'unsupported', retryable: false, hint: 'yt-dlp 不認得這種網址格式，請改給影片本身的網址（例如 facebook.com/…/videos/… 或 …/reel/…）。' };
