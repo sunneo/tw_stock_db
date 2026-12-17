@@ -16,7 +16,7 @@ const UID = 1000;
 // 宿主 fd → 目前檔案位置（write／read／lseek 共用）。放在模組層：同一宿主程序的 fd 號碼全域唯一，dup 出來的 fd 共用同一個位置（與 POSIX 相同）。沒有記錄的 fd 維持舊行為（用宿主 fd 的目前位置）。
 const hpos = new Map();
 
-const ENOENT = 2, EBADF = 9, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38;
+const ENOENT = 2, EBADF = 9, EAGAIN = 11, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38, ENOTCONN = 107;
 
 // 輸入注入：send_hardware_message 請求（server_protocol.h，請求碼 120）。佈局（64 bytes）：request_header 0..12、win@12、
 // hw_input union@16（40 bytes；mouse：type@16 x@20 y@24 data@28 flags@32 time@36 info@40；kbd：type@16 vkey@20(u16) scan@22(u16) flags@24）、flags@56。
@@ -630,6 +630,33 @@ function LIBC(w) {
   L.socket = () => { const fd = w.nextFd++; w.fds.set(fd, { t: 'sock' }); return fd; };
   L.setsockopt = () => 0; L.__setsockopt64 = L.setsockopt;
   L.getsockopt = () => 0; L.__getsockopt64 = L.getsockopt;
+  // bind／listen／getsockname：沒有真實網路（PLAN §18），只記下綁定的位址讓初始化流程走完
+  // （WinQuake 的 UDP 初始化 socket→bind→getsockname；§2.107）。sendto 丟棄、recvfrom 回 EAGAIN，
+  // 多人連線不會通，這是已知限制，不是假裝有網路。
+  L.bind = (fd, addrP, len) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'sock') { setErr(EBADF); return -1; }
+    o.bound = Array.from(w.u8().subarray(addrP, addrP + Math.max(0, Math.min(len, 128))));
+    return 0;
+  };
+  L.listen = (fd) => { const o = w.fds.get(fd); if (!o || o.t !== 'sock') { setErr(EBADF); return -1; } return 0; };
+  L.getsockname = (fd, addrP, lenP) => {
+    const o = w.fds.get(fd);
+    if (!o || o.t !== 'sock') { setErr(EBADF); return -1; }
+    const cap = lenP ? w.rd32(lenP) : 0;
+    const bound = o.bound || [];
+    const n = Math.min(cap, bound.length);
+    for (let i = 0; i < n; i++) w.u8()[addrP + i] = bound[i];
+    if (lenP) w.wr32(lenP, bound.length);
+    return 0;
+  };
+  L.getpeername = () => { setErr(ENOTCONN); return -1; };
+  L.sendto = (fd, buf, len) => { const o = w.fds.get(fd); if (!o || o.t !== 'sock') { setErr(EBADF); return -1; } return len; };
+  L.send = L.sendto;
+  L.recvfrom = () => { setErr(EAGAIN); return -1; };
+  L.recv = L.recvfrom;
+  L.accept = () => { setErr(EAGAIN); return -1; };
+  L.shutdown = () => 0;
   L.connect = (fd) => {
     const o = w.fds.get(fd);
     if (!o || o.t !== 'sock') { setErr(EBADF); return -1; }
@@ -889,6 +916,31 @@ function LIBC(w) {
     return 0;
   };
   L.usleep = () => 0;
+  // __select64／select：NtDelayExecution（Sleep）以 select(0,NULL,NULL,NULL,timeout) 睡眠，
+  // 之前未實作使 WinQuake 開窗後即死（§2.107）。就緒判定只看本表 pipe_r 佇列與 pipe_w／sock 可寫；
+  // 無就緒時以 Atomics.wait 睡滿 timeout（宿主同步阻塞，與客體睡眠等長；瀏覽器主執行緒不允許時退回忙等上限 50ms）。
+  // timeout=NULL（無限等）且無就緒：睡 10ms 回 0，呼叫端自行重試（已知限制）。
+  const hostSleepMs = (ms) => {
+    if (!(ms > 0)) return;
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+    catch (_) { const end = performance.now() + Math.min(ms, 50); while (performance.now() < end) { /* 忙等 */ } }
+  };
+  const selectImpl = (nfds, rP, wP, eP, tvP) => {
+    const readSet = (p) => { const s = []; if (p) for (let fd = 0; fd < Math.min(nfds, 1024); fd++) if (w.u8()[p + (fd >> 3)] & (1 << (fd & 7))) s.push(fd); return s; };
+    const writeSet = (p, fds) => { if (!p) return; w.u8().fill(0, p, p + 128); for (const fd of fds) w.u8()[p + (fd >> 3)] |= (1 << (fd & 7)); };
+    const rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
+    const wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
+    if (rReady.length || wReady.length) { writeSet(rP, rReady); writeSet(wP, wReady); writeSet(eP, []); return rReady.length + wReady.length; }
+    if (tvP) {
+      const sec = Number(w.dv().getBigInt64(tvP, true)), usec = Number(w.dv().getBigInt64(tvP + 8, true));
+      if (sec < 0 || usec < 0) { setErr(EINVAL); return -1; }
+      hostSleepMs(Math.min(sec * 1000 + usec / 1000, 5000));
+    } else hostSleepMs(10);
+    writeSet(rP, []); writeSet(wP, []); writeSet(eP, []);
+    return 0;
+  };
+  L.__select64 = selectImpl;
+  L.select = selectImpl;
   // sched_yield：單執行緒宿主沒有其他執行緒可讓，但仍記一次「自願讓出」（ru_nvcsw），供 getrusage 判斷（NtYieldExecution 用）。
   L.sched_yield = () => { w.yieldCount = (w.yieldCount || 0) + 1; return 0; };
   // getrusage（wasm32，64 位元 time_t）：struct rusage＝ru_utime(16)、ru_stime(16)、14 個 long(4 bytes)，共 88 bytes；

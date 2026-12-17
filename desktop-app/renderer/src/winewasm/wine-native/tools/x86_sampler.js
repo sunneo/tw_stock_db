@@ -319,6 +319,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     }, ms);
   // SAMPLER_APP_DIR=<目錄>：把程式資料夾的附帶檔案（遞迴，單檔 ≤4MB、總量 ≤16MB，略過 exe 本身）
   // 以 appFiles 交給 Worker，掛在 exe 旁邊（/.wine-exe）。SAMPLER_APP_SKIP=逗號分隔的相對目錄名可略過子目錄。
+  // SAMPLER_APP_MAXFILE_MB／SAMPLER_APP_MAXTOTAL_MB 可調上限（Quake pak0.pak 18.7MB 需要）；超限略過的檔案會印出來。
   let appFiles;
   if (process.env.SAMPLER_APP_DIR) {
     appFiles = {};
@@ -330,7 +331,9 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         if (e.isDirectory()) { if (!skip.has(r)) walk(path.join(dir, e.name), r); continue; }
         if (r === path.basename(exePath)) continue;
         const st = fs.statSync(path.join(dir, e.name));
-        if (st.size > 4 * 1024 * 1024 || total + st.size > 16 * 1024 * 1024) continue;
+        const maxFile = (+process.env.SAMPLER_APP_MAXFILE_MB || 4) * 1024 * 1024;
+        const maxTotal = (+process.env.SAMPLER_APP_MAXTOTAL_MB || 16) * 1024 * 1024;
+        if (st.size > maxFile || total + st.size > maxTotal) { console.log('appFiles 略過（超限）', r, st.size); continue; }
         appFiles[r] = new Uint8Array(fs.readFileSync(path.join(dir, e.name)));
         total += st.size;
       }
@@ -420,7 +423,22 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       idleQuietMs: IDLE_MS, idle: idleInfo, interpTotal: cpu.stats.interp,
     } : null;
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
+      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end,
+      // SAMPLER_CRASHDUMP=1：結束時 dump CPU 現場（暫存器／lastEip 附近 bytes／stack／decode），診斷客體 crash 用（§2.107）
+      crashDump: process.env.SAMPLER_CRASHDUMP && cpu ? (() => { try {
+        const eip = cpu.lastEip >>> 0, u8 = new Uint8Array(cpu.dv.buffer);
+        const hex = (a, n) => Array.from(u8.subarray(a, a + n)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+        let dec = null; try { dec = JSON.stringify(cpu.decodeAt(eip)).slice(0, 500); } catch (e) { dec = 'decode err ' + e.message; }
+        const esp = cpu.S[4] >>> 0, stack = [];
+        for (let i = 0; i < 64; i++) stack.push('0x' + (cpu.dv.getUint32(esp + i * 4, true) >>> 0).toString(16));
+        const words = (a, n) => { const o = []; for (let i = 0; i < n; i++) o.push('0x' + (cpu.dv.getUint32(a + i * 4, true) >>> 0).toString(16)); return o; };
+        const ecx = cpu.S[1] >>> 0;
+        return { excRecord: words(cpu.dv.getUint32(esp + 4, true) >>> 0, 20), context: words(cpu.dv.getUint32(esp + 8, true) >>> 0, 60),
+          bytesEcx: hex(Math.max(0, ecx - 32), 96), globals4f6c80: words(0x4f6c80, 96),
+          eip: '0x' + eip.toString(16), regs: Array.from(cpu.S.slice(0, 8)).map((v) => '0x' + (v >>> 0).toString(16)),
+          bytesBefore: hex(Math.max(0, eip - 64), 64), bytesAt: hex(eip, 128), decode: dec, esp: '0x' + esp.toString(16), stack };
+      } catch (e) { return { err: e.message }; } })() : null,
+      stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
       sliceInclSec: +(sliceInclMs / 1000).toFixed(2), sliceMaxDepth, probeCount, firstSliceAt, loadPhases,
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
