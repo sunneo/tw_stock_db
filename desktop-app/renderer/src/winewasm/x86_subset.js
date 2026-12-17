@@ -128,7 +128,7 @@
         break;
       }
       // CS 覆寫：扁平模型下 CS 基底為 0，讀取記憶體照常；寫入 CS 段在使用者模式會 #GP（原生已驗證），所以只接受讀取形式，其餘丟錯
-      if (csP && !(b === 0x8a || b === 0x8b || b === 0x8d || b === 0x84 || b === 0x85 || (b < 0x40 && ((b & 7) === 2 || (b & 7) === 3)))) unsupported(b);
+      if (csP && !(b === 0x8a || b === 0x8b || b === 0x8d || b === 0x84 || b === 0x85 || b === 0xff || (b < 0x40 && ((b & 7) === 2 || (b & 7) === 3)))) unsupported(b);   // FF /2 /4 /6 讀取形式（smackw32 跳躍表 CS: jmp [eax*4+disp32]，HANDOFF 2.128）；/0 /1 寫入在 FF 處理處擋
       if (b === 0x90 && !gsSeg) return { op: 'nop' };
       // x87 浮點（D8..DF）：記憶體或 ST(i) 形式，語意在 x87.js
       if (b >= 0xd8 && b <= 0xdf && !pfx && rep === null) { const mo = modrm(32); return { op: 'x87', b, reg: mo.reg, mem: mo.mod === 3 ? null : mo.rm, sti: mo.rmRaw }; }
@@ -138,17 +138,18 @@
         || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99 || b === 0x8c || b === 0x8e   // 8C／8E：mov r16 ↔ 段暫存器（66 前綴）
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf)
         || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
-        || (b >= 0x40 && b <= 0x4f);   // 66 40+r／48+r：inc／dec r16（Notepad++ 打字路徑用到 inc ax）
+        || (b >= 0x40 && b <= 0x4f)   // 66 40+r／48+r：inc／dec r16（Notepad++ 打字路徑用到 inc ax）
+        || (b >= 0x50 && b <= 0x5f) || (b >= 0x91 && b <= 0x97) || b === 0x68 || b === 0x6a || b === 0x60 || b === 0x61 || b === 0x9c || b === 0x9d;   // 66 push／pop r16、imm、pushaw／popaw、pushfw／popfw（smackw32 push ax，HANDOFF 2.128）
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
       if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
         const size = (b & 1) ? (o16 ? 16 : 32) : 8;
         const kind = { 0xa4: 'movs', 0xa5: 'movs', 0xa6: 'cmps', 0xa7: 'cmps', 0xaa: 'stos', 0xab: 'stos', 0xac: 'lods', 0xad: 'lods', 0xae: 'scas', 0xaf: 'scas' }[b];
         return { op: 'str', kind, size, rep };
       }
-      if (b === 0x60) return { op: 'gx', k: 'pushad' };   // PUSHAD：eax ecx edx ebx 原 esp ebp esi edi（Intel SDM）
-      if (b === 0x61) return { op: 'gx', k: 'popad' };    // POPAD：edi esi ebp（略過 esp）ebx edx ecx eax
-      if (b === 0x9c) return { op: 'gx', k: 'pushf' };
-      if (b === 0x9d) return { op: 'gx', k: 'popf' };
+      if (b === 0x60) return { op: 'gx', k: 'pushad', o16 };   // PUSHAD：eax ecx edx ebx 原 esp ebp esi edi（Intel SDM）
+      if (b === 0x61) return { op: 'gx', k: 'popad', o16 };    // POPAD：edi esi ebp（略過 esp）ebx edx ecx eax
+      if (b === 0x9c) return { op: 'gx', k: 'pushf', o16 };
+      if (b === 0x9d) return { op: 'gx', k: 'popf', o16 };
       if (b === 0xc9) return { op: 'gx', k: 'leave' };
       if (b === 0xc8) { const sz = i16() & 0xffff; const lvl = u8() & 31; return { op: 'gx', k: 'enter', sz, lvl }; }   // enter imm16, imm8
       if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfc: 'cld', 0xfd: 'std' }[b] };
@@ -162,9 +163,9 @@
       }
       if (b >= 0x40 && b <= 0x47) return o16 ? { op: 'gx', k: 'incdec', size: 16, dst: { k: 'r', r: b - 0x40 }, delta: 1 } : { op: 'incdec', d: b - 0x40, delta: 1 };
       if (b >= 0x48 && b <= 0x4f) return o16 ? { op: 'gx', k: 'incdec', size: 16, dst: { k: 'r', r: b - 0x48 }, delta: -1 } : { op: 'incdec', d: b - 0x48, delta: -1 };
-      if (b >= 0x50 && b <= 0x57) return { op: 'push', s: b - 0x50 };
+      if (b >= 0x50 && b <= 0x57) return o16 ? { op: 'gx', k: 'push16', src: { k: 'r', r: b - 0x50 } } : { op: 'push', s: b - 0x50 };
       if (b >= 0x58 && b <= 0x5f) {
-        return { op: 'pop', d: b - 0x58 };
+        return o16 ? { op: 'gx', k: 'pop16', dst: { k: 'r', r: b - 0x58 } } : { op: 'pop', d: b - 0x58 };
       }
       if (b >= 0x70 && b <= 0x7f) {
         const cc = b - 0x70;
@@ -183,9 +184,9 @@
       if (b === 0x98) return { op: 'gx', k: 'cwde', o16 };   // 66 98：cbw（AX＝符號延伸的 AL）
       if (b === 0x99) return { op: 'gx', k: 'cdq', o16 };    // 66 99：cwd（DX＝AX 的符號）
       if (b === 0x9e || b === 0x9f) return { op: 'gx', k: b === 0x9f ? 'lahf' : 'sahf' };   // lahf／sahf（AH ↔ SF ZF AF PF CF；AF 未追蹤，讀 0、寫忽略）
-      if (b >= 0x91 && b <= 0x97) return { op: 'gx', k: 'xchg', size: 32, a: { k: 'r', r: 0 }, b: { k: 'r', r: b - 0x90 } };
-      if (b === 0x68) return { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
-      if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
+      if (b >= 0x91 && b <= 0x97) return { op: 'gx', k: 'xchg', size: o16 ? 16 : 32, a: { k: 'r', r: 0 }, b: { k: 'r', r: b - 0x90 } };   // 66 93：xchg ax,bx（smackw32，HANDOFF 2.128）
+      if (b === 0x68) return o16 ? { op: 'gx', k: 'push16', src: { k: 'i', v: i16() } } : { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
+      if (b === 0x6a) return o16 ? { op: 'gx', k: 'push16', src: { k: 'i', v: i8() } } : { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
       if (b >= 0xa0 && b <= 0xa3) {   // mov al／eax ↔ [disp32]（絕對位址）
         const size = (b & 1) ? (o16 ? 16 : 32) : 8;
         const m = { k: 'm', base: -1, index: -1, scale: 1, disp: i32(), gs: gsSeg, fs: fsSeg };
@@ -294,6 +295,7 @@
       }
       if (b === 0xff) {
         const mo = modrm(32);
+        if (csP && mo.reg <= 1 && mo.mod !== 3) unsupported(b);   // CS: inc/dec [mem] 寫入 CS 段，原生 #GP
         if (o16 && mo.reg > 1) unsupported(b);
         switch (mo.reg) {
           case 0: return { op: 'gx', k: 'incdec', size: o16 ? 16 : 32, dst: mo.rm, delta: 1 };
@@ -335,6 +337,8 @@
           return { op: 'gx', k: 'movx', signed: b2 === 0xbe, d: mo.reg, src: mo.rm };
         }
         if (b2 === 0x1e || (b2 >= 0x18 && b2 <= 0x1f)) { modrm(32); return { op: 'nop' }; }   // endbr32（F3 0F 1E FB）、prefetch、多位元組 nop
+        if (b2 === 0xa0 || b2 === 0xa8) return { op: 'gx', k: 'pushseg', seg: b2 === 0xa0 ? 4 : 5, o16 };   // push fs／gs（smackw32 儲存段，HANDOFF 2.128）
+        if (b2 === 0xa1 || b2 === 0xa9) return { op: 'gx', k: 'popseg2', seg: b2 === 0xa1 ? 4 : 5, o16 };    // pop fs／gs
         if (b2 === 0xa2) return { op: 'gx', k: 'cpuid' };
         if (b2 === 0x31) return { op: 'gx', k: 'rdtsc' };   // rdtsc：確定性的計數器（見 stepExt）
         if (b2 === 0xa3 || b2 === 0xab || b2 === 0xb3 || b2 === 0xbb) {   // bt／bts／btr／btc r/m32, r32
@@ -681,6 +685,13 @@
       S[4] = sp;
     }
 
+    push16(v) {
+      const S = this.S;
+      const sp = (S[4] - 2) | 0;
+      this.dv.setUint16(this.checkSpan(sp >>> 0, 2, NEED_W), v & 0xffff, true);
+      S[4] = sp;
+    }
+
     // 通用運算元的有效位址（base + index*scale + disp，32 位元回繞）
     eaOf(o) {
       const S = this.S;
@@ -814,6 +825,30 @@
           const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           this.writeOp(ins.dst, 32, v);   // 目的地是 [esp+...] 時，位址在 esp 增加之後才算（x86 的規定）
+          return next;
+        }
+        case 'pushseg': {   // push fs／gs：推目前選擇子（低 16 位元；32 位元形式高半保留，與 push es 等一致）
+          const v = (ins.seg === 5 ? S[SLOT_GSSEL] : S[SLOT_FSSEL]) & 0xffff;
+          const sz = ins.o16 ? 2 : 4, sp = ((S[4] - sz) | 0) >>> 0;
+          this.dv.setUint16(this.checkSpan(sp, sz, NEED_W), v, true);
+          S[4] = sp | 0;
+          return next;
+        }
+        case 'popseg2': {   // pop fs／gs：載入選擇子；表項目命中才換基底，未知選擇子保留原基底（push/pop 配對不 clobber TEB 的 FS base）
+          const sz = ins.o16 ? 2 : 4, sp = S[4] >>> 0;
+          const v = this.dv.getUint16(this.checkSpan(sp, sz), true);
+          S[4] = (sp + sz) | 0;
+          const e = (v >> 3) - 6;
+          if (ins.seg === 5) { S[SLOT_GSSEL] = v; if (e >= 0 && e <= 2) S[SLOT_GSBASE] = S[SLOT_TLS0 + e]; }
+          else { S[SLOT_FSSEL] = v; if (e >= 0 && e <= 2) S[SLOT_FSBASE] = S[SLOT_TLS0 + e]; }
+          return next;
+        }
+        case 'push16': this.push16(this.readOp(ins.src, 16)); return next;
+        case 'pop16': {
+          const sp = S[4] >>> 0;
+          const v = this.dv.getUint16(this.checkSpan(sp, 2), true);
+          S[4] = (sp + 2) | 0;
+          this.writeOp(ins.dst, 16, v);
           return next;
         }
         case 'popseg': {   // pop es／ss／ds：只調整 esp（扁平段，不寫入）
@@ -1257,28 +1292,30 @@
           S[4] = (S[4] - ins.sz) | 0;
           return next;
         }
-        case 'pushad': {   // 推入的 esp 是指令執行前的值（Intel SDM）
-          const esp0 = S[4] | 0;
-          this.push32(S[0]); this.push32(S[1]); this.push32(S[2]); this.push32(S[3]);
-          this.push32(esp0); this.push32(S[5]); this.push32(S[6]); this.push32(S[7]);
+        case 'pushad': {   // 推入的 esp 是指令執行前的值（Intel SDM）；o16＝pushaw（只推低 16 位元）
+          const esp0 = S[4] | 0, push = ins.o16 ? (v) => this.push16(v) : (v) => this.push32(v);
+          push(S[0]); push(S[1]); push(S[2]); push(S[3]);
+          push(esp0); push(S[5]); push(S[6]); push(S[7]);
           return next;
         }
-        case 'popad': {   // esp 的那一格被讀取但不寫回（Intel SDM）；最後 esp 是 +32
+        case 'popad': {   // esp 的那一格被讀取但不寫回（Intel SDM）；o16＝popaw（合併低 16 位元，esp +16）
           let sp = S[4] >>> 0;
-          const rd = () => { const v = this.dv.getInt32(this.checkSpan(sp, 4), true); sp = (sp + 4) >>> 0; return v; };
-          S[7] = rd(); S[6] = rd(); S[5] = rd(); rd(); S[3] = rd(); S[2] = rd(); S[1] = rd(); S[0] = rd();
+          const sz = ins.o16 ? 2 : 4;
+          const rd = () => { const v = sz === 2 ? this.dv.getUint16(this.checkSpan(sp, 2), true) : this.dv.getInt32(this.checkSpan(sp, 4), true); sp = (sp + sz) >>> 0; return v; };
+          const wr = (r, v) => { S[r] = sz === 2 ? ((S[r] & ~0xffff) | v) : v; };
+          wr(7, rd()); wr(6, rd()); wr(5, rd()); rd(); wr(3, rd()); wr(2, rd()); wr(1, rd()); wr(0, rd());
           S[4] = sp | 0;
           return next;
         }
         case 'pushf': {
           const v = (S[10] & 1) | ((S[18] & 1) << 2) | ((S[8] & 1) << 6) | ((S[9] & 1) << 7) | ((S[11] & 1) << 11) | 0x202;
-          this.push32(v);
+          if (ins.o16) this.push16(v); else this.push32(v);
           return next;
         }
         case 'popf': {
-          const sp = S[4] >>> 0;
-          const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
-          S[4] = (sp + 4) | 0;
+          const sp = S[4] >>> 0, sz = ins.o16 ? 2 : 4;
+          const v = sz === 2 ? this.dv.getUint16(this.checkSpan(sp, 2), true) : this.dv.getInt32(this.checkSpan(sp, 4), true);
+          S[4] = (sp + sz) | 0;
           S[10] = v & 1; S[18] = (v >> 2) & 1; S[8] = (v >> 6) & 1; S[9] = (v >> 7) & 1; S[11] = (v >> 11) & 1;
           return next;
         }

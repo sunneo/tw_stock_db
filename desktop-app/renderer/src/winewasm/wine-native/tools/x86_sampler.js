@@ -399,7 +399,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {

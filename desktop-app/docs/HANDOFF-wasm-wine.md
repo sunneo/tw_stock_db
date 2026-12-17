@@ -2217,3 +2217,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **頁面端未接**：`cd_audio` post 的頁面 handler 不在 worker sparse checkout 內（gui_frame handler 只見於產生的 floating-assistant.js/web-lazy chunk，原始碼位置待 leader 指認）；頁面端對映應為 audio_host `stream_open{id:'wine-cdaudio',rate:44100,channels:2}`→`stream_queue{data}`、`pause`→`stream_pause{on:true}`、`resume`→`stream_pause{on:false}`、`stop`→`stream_clear`。在頁面接上前不宣稱 app 內已出聲。
 - **測試**：pcm_bridge 8、virtual_media 7（Electron node）全過；bundle 重建 rc=0。未 deploy（他人 5 檔未 commit 未動），patch v790。
 - **下一步**：(1) 頁面端 cd_audio handler（需原始碼位置）；(2) waveOut host 橋（waveOutGetNumDevs 仍 0，dsound/mmdevapi 同線）；(3) Diablo：unix_min 重建三路徑證據見 §2.125，續查 runtime free_ranges 簽名或 VM 建 Wine build32 生成標頭鏈；(4) D3D8/9、Glide、D2D 最小里程碑 DESIGN。資產缺口不變：音訊/hid/setupapi/cabinet/msacm32 DLL 僅本地，未上 wspi-wasm-assets；--no-web。
+
+### 2.128 Diablo assert 消失＋present 245 幀：runtime free_ranges 修補＋x86 指令補齊＋wsrv free list（2026-12-18 04:4x-05:1x，Muse 夜間推進）
+
+- **free_ranges runtime 修補生效（免重編 unix_min.wasm）**：m0_run.js `FREERANGE_PATCH` 簽名/全域指標對已對上，log `applied at 0x7fde0000 globals 0xdb8b4/0xdb8c4`，插入 [0x20000000,0x60000000) 後 Diablo 不再 virtual.c:1416 assert（§2.123/2.125 的重建待辦因此降級：C patch 仍應在下次 unix_min 重建時正式入碼，runtime 修補保留為相容層）。使用者 03:27 三路徑中 (1) 的變體（JS runtime 修補）成立，不必推給使用者重建。
+- **x86_subset 補指令（smackw32 逐格推進，每格同條件 Diablo 40s wall 重跑）**：CS: FF /2 /4 /6 讀取形式（`2e ff 24 85` 跳躍表，CS 寫入 /0 /1 仍擋）；push/pop fs/gs（0f a0/a1/a8/a9，pop 未知選擇子保留原基底不 clobber TEB FS base）；o16 push/pop r16、imm16/8、pushaw/popaw、pushfw/popfw（`66 50` push ax）；o16 xchg r16（`66 93`）。x86_subset_test 202 assertions 全過。
+- **wsrv_host**：`posix_fadvise64`（＋posix_fadvise/readahead）no-op 回 0（純快取提示，缺了整個 unix 側丟錯）；malloc 改 exact-size free list（free 原為 no-op，Diablo 每幀配 bitmap 46 幀漏到 heapLimit 0xf000000；realloc 後釋放舊塊，bucket 上限 64）。
+- **證據（diablo53，WINEDLLOVERRIDES=ddraw=native、appFiles 64/96MB、40s wall）**：跑滿 timer 無錯誤結束（end=None），guiFrames **245**（firstT 6.48s、lastT 30.72s，約 0.099s/幀），JIT 呼叫 4438978、編譯 1648、逃脫 14234；對照 diablo52（free list 前）46 幀後 heap 超限、截圖藍色條紋部分畫面（~/workspace/wine-takeover/diablo52-shot.png，疑 palette/pitch 未對齊），diablo53 結尾截圖黑（影片段落/淡出，未宣稱畫面正確）。
+- **未 deploy**（他人 5 檔未 commit 未動），patch v790，06:00 統一 build+push+deploy 後移除排程。資產缺口不變：音訊/hid/setupapi/cabinet/msacm32 DLL 僅本地，未上 wspi-wasm-assets；--no-web。
+- **下一步**：(1) Diablo 畫面正確性：ddraw shim palette（SetEntries/Flip/Blt 計數）與 pitch 對齊，截圖驗證非條紋；(2) waveOut/dsound host 橋接 pcm_bridge（裝置數仍 0）；(3) 頁面端 cd_audio handler；(4) D3D8/9、Glide、D2D 最小里程碑 DESIGN；(5) WinQuake 幀時間續優化（0.585s/幀）。

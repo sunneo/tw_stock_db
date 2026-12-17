@@ -562,28 +562,60 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 後 virtual.c:1416 assert（Diablo diabloui/smackw32）。正式修法已寫入 unix_probe.js 的 C patch，
     // 待 unix_min 重建；重建前宿主在客體啟動前掃描簽名並插入該段（與 C patch 相同結果）。
     // 簽名：[0x400000,0x1000000,0x1400000,0x1fd0000,0x10000000,0x20000000,0x60000000,0x7c000000]
-    // 且低位址有 free_ranges/free_ranges_end 全域指標對 (addr, addr+32) 驗證；下一格須為 0（容量）。
-    // 已含新段（重建後）或找不到簽名時不動並 log，不靜默。
+    // 實測（HANDOFF 2.128）：陣列在 0x7fde0000（unix arena 頂，高於客體位址空間，
+    // 舊掃描上限 0x7c000000 把它排除）；free_ranges/free_ranges_end 全域不相鄰
+    // （0xdb8b4/0xdb8c4，相距 16B）。故以簽名＋容量零格定位陣列，再在全域附近
+    // ±64B 找值為 a+32 的 free_ranges_end 一併更新。找不到不動並 log，不靜默。
     {
       const sig = [0x400000, 0x1000000, 0x1400000, 0x1fd0000, 0x10000000, 0x20000000, 0x60000000, 0x7c000000];
       const dv = cpu.dv; let done = false;
-      // free_ranges 陣列在 unix arena 高位址；從低位址資料段的指標對 (free_ranges, free_ranges_end) 反查
       for (let g = 0x10000; g < 0x200000 && !done; g += 4) {
         const a = dv.getUint32(g, true);
-        if (a < 0x1000000 || a > 0x7c000000 || (a & 3)) continue;
-        if (dv.getUint32(g + 4, true) !== a + 32) continue;
+        if (a < 0x1000000 || (a & 3) || a + 64 >= dv.byteLength) continue;
         let ok = true;
         for (let i = 0; i < sig.length; i++) if (dv.getUint32(a + i * 4, true) !== sig[i]) { ok = false; break; }
         if (!ok) continue;
         if (dv.getUint32(a + 32, true) !== 0 || dv.getUint32(a + 36, true) !== 0) continue;
+        let gEnd = -1;
+        for (let g2 = Math.max(0x10000, g - 64); g2 <= g + 64; g2 += 4)
+          if (g2 !== g && dv.getUint32(g2, true) === a + 32) { gEnd = g2; break; }
+        if (gEnd < 0) continue;
         dv.setUint32(a + 24, 0x20000000, true); dv.setUint32(a + 28, 0x60000000, true);
         dv.setUint32(a + 32, 0x60000000, true); dv.setUint32(a + 36, 0x7c000000, true);
-        dv.setUint32(g + 4, a + 40, true);
-        console.log('FREERANGE_PATCH applied at 0x' + a.toString(16) + ' globals 0x' + g.toString(16));
+        dv.setUint32(gEnd, a + 40, true);
+        console.log('FREERANGE_PATCH applied at 0x' + a.toString(16) + ' globals 0x' + g.toString(16) + '/0x' + gEnd.toString(16));
         done = true;
       }
       if (!done) {
         console.log('FREERANGE_PATCH not applied (signature/globals not found; rebuilt unix_min may already include it)');
+        if (process.env.FREERANGE_DEBUG) {
+          // 診斷（HANDOFF 2.128）：全記憶體掃簽名前四值，找 free_ranges 陣列實際位置/內容，
+          // 再反查指向它的全域指標（不限低位址），釐清簽名或指標對哪個假設不成立。
+          const limit = dv.byteLength - 64;
+          const hits = [];
+          const u32 = new Uint32Array(dv.buffer, 0, Math.floor(limit / 4));
+          for (let i = 0; i < u32.length && hits.length < 8; i++) {
+            // 稀有邊界值 0x1fd0000（ARENA_END）或 0x7c000000（DLL 區尾）出現處印上下文
+            if (u32[i] !== 0x1fd0000 && u32[i] !== 0x7c000000) continue;
+            const a = i * 4;
+            const vals = [];
+            for (let k = -4; k < 12; k++) vals.push('0x' + (u32[i + k] >>> 0).toString(16));
+            hits.push(a - 16);
+            console.log('FREERANGE_DEBUG boundary at 0x' + a.toString(16) + ' ctx[-4..] ' + vals.join(','));
+          }
+          console.log('FREERANGE_DEBUG memBytes=0x' + dv.byteLength.toString(16) + ' hits=' + hits.length);
+          for (const a of hits) {
+            let found = 0;
+            for (let g = 0; g < Math.min(limit, 0x4000000) && found < 8; g += 4) {
+              if (dv.getUint32(g, true) === a || dv.getUint32(g, true) === a + 16) {
+                console.log('FREERANGE_DEBUG ptr g=0x' + g.toString(16) + ' -> a=0x' + a.toString(16) +
+                  ' next=0x' + dv.getUint32(g + 4, true).toString(16) + ' prev=0x' + (g >= 4 ? dv.getUint32(g - 4, true).toString(16) : '-'));
+                found++;
+              }
+            }
+            if (!found) console.log('FREERANGE_DEBUG no ptr to a=0x' + a.toString(16));
+          }
+        }
         for (let g = 0x10000; g < 0x200000; g += 4) {
           const a = dv.getUint32(g, true);
           if (a < 0x10000 || a > 0x7c000000 || (a & 3)) continue;

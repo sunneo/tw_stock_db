@@ -57,6 +57,7 @@ class Wsrv {
     this.mem = null;
     this.heapTop = 0;
     this.blocks = new Map();     // 指標 → 配置大小（供 realloc）
+    this.freeList = new Map();   // need 大小 → 已釋放區塊 hdr 陣列（exact-size 重用；Diablo 每幀配 bitmap，free 若 no-op 會漏到 heapLimit，HANDOFF 2.128）
     this.fds = new Map();        // fd → 物件（見檔首）
     if (process.env.OPENDBG) { const m = this.fds, os = m.set.bind(m); m.set = (k, v) => { if (m.has(k)) console.log('FDS OVERWRITE', k, m.get(k).t, '->', v.t, new Error().stack.split('\n')[2]); return os(k, v); }; }
     this.nextFd = 3;
@@ -99,6 +100,13 @@ class Wsrv {
   malloc(n) {
     n = Math.max(1, n >>> 0);
     const need = 8 + ((n + 15) & ~15);
+    const bucket = this.freeList.get(need);
+    if (bucket && bucket.length) {
+      const hdr = bucket.pop();
+      this.wr32(hdr, n);
+      this.blocks.set(hdr + 8, n);
+      return hdr + 8;
+    }
     if (this.heapLimit && this.heapTop + need > this.heapLimit) throw new Error('堆積超出上限 0x' + this.heapLimit.toString(16) + '（與客體區段重疊）');
     if (this.heapTop + need > this.mem.buffer.byteLength) {
       this.mem.grow(Math.ceil((this.heapTop + need - this.mem.buffer.byteLength) / 65536));
@@ -108,6 +116,16 @@ class Wsrv {
     this.heapTop += need;
     this.blocks.set(hdr + 8, n);
     return hdr + 8;
+  }
+
+  free(p) {
+    if (!p || !this.blocks.has(p)) return;
+    const n = this.blocks.get(p);
+    this.blocks.delete(p);
+    const need = 8 + ((n + 15) & ~15);
+    let bucket = this.freeList.get(need);
+    if (!bucket) { bucket = []; this.freeList.set(need, bucket); }
+    if (bucket.length < 64) bucket.push(p - 8);   // 上限防無界保留；超出的就放棄重用
   }
 
   // ---- 載入（伺服端）----
@@ -386,6 +404,8 @@ function LIBC(w) {
   };
   L.statvfs64 = (pathP, bufP) => fillStatvfs(bufP, hostOf(absOf(w.cstr(pathP))));
   L.fstatvfs = L.fstatvfs64; L.statvfs = L.statvfs64;
+  // posix_fadvise64：純快取提示（Diablo 開檔後呼叫，HANDOFF 2.128）；宿主無對應概念，no-op 回 0（POSIX：成功回 0）
+  L.posix_fadvise64 = () => 0; L.posix_fadvise = () => 0; L.readahead = () => 0;
 
   // statfs64（wasm32 佈局：f_type 0 f_bsize 4 f_blocks 8 f_bfree 16 f_bavail 24 f_files 32
   // f_ffree 40 f_fsid 48 f_namelen 56 f_frsize 60 f_flags 64 f_spare 68..84）
@@ -989,10 +1009,10 @@ function LIBC(w) {
   // ---- 記憶體與字串 ----
   L.malloc = (n) => w.malloc(n);
   L.calloc = (n, m) => { const p = w.malloc(n * m); w.u8().fill(0, p, p + n * m); return p; };
-  L.free = (p) => { if (p) w.blocks.delete(p); };
+  L.free = (p) => w.free(p);
   L.realloc = (p, n) => {
     const q = w.malloc(n);
-    if (p) { const old = w.blocks.get(p) || 0; w.u8().copyWithin(q, p, p + Math.min(old, n)); }
+    if (p) { const old = w.blocks.get(p) || 0; w.u8().copyWithin(q, p, p + Math.min(old, n)); w.free(p); }
     return q;
   };
   L.strlen = (p) => { const u = w.u8(); let e = p; while (u[e]) e++; return e - p; };
