@@ -2112,3 +2112,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **測試**（Electron node 遠端）：big_input.test.js 新增 3 項——超 8k 主動換指標（最近 4 則/user 不動、tool_call_id 保留、原文逐字進 stash、再跑冪等零 stash）、未超門檻/太短/stash 失敗不換、writeback 配對（重複內容依序配 bc_1/bc_2、`_faRef` 不序列化、回寫後再掃零 stash、host 對不上跳過），共 **17 項全過**；回歸 floating_big_paste.test.js 9 passed、big_stash.test.js 39 項全過。
 - **邊界（誠實記錄）**：`isRefPointer` 是文字啟發式——原文剛好同時含 `bc_數字` 與 `big_content` 字樣會被跳過不瘦（少瘦一則、不丟資料）；回寫靠內容完全相同配對，請求副本若被上游改寫過（例如加前綴）就配不上、該則下一輪會再 stash 一次（舊指標仍可讀，只是多一筆）。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 的 build-assistant.js 等 5 檔，未動）；patch 仍 v790，06:00 前統一 build+deploy。
 - **下一步**：第 3 步 ref 偵測→工具注入（domain/subagent 工具集掃 bc_ 指標強制帶 big_content）；Wine 線 MCI element 驗證、Diablo 解包首跑照 §2.113；CDROM virtual media DESIGN.TODO。
+
+### 2.116 對話引擎 ref 化第 3 步：ref 偵測→工具注入（2026-12-18 01:2x，Muse 夜間推進）
+
+- **缺口**：`_promoteMentionedTools` 只在本輪工具結果提到工具名時補清單；歷史訊息帶 bc_N 指標（重啟還原、§2.115 瘦身回寫、使用者貼指標）或子agent prompt 帶指標時，領域閘門／意圖過濾／allowedToolNames 不看歷史，big_content 可能沒送進清單，模型看到指標叫不到讀取工具。
+- **big_input.js 新增純函式**：`scanRefIds(input)`——掃字串或訊息陣列（content 字串/parts、`_faRef`）裡獨立的 `bc_數字`（前後非英數底線，`xbc_1`/`bc_1x` 不誤判），system 訊息不掃（系統提示本身有 bc_N 範例），去重保序、上限 64。`ensureRefTools(toolNames,input,o)`——有指標且清單缺 big_content 就補（不改輸入、已在清單不重複、`available:false` 不補）。
+- **接線**（`floating-assistant.js`）：`_bigRefIds()` lazy 載 FA_BIG_INPUT_SRC（embed 已重跑，16735 字）＋memo（訊息數＋內容總長為 key，瘦身回寫改總長不吃舊結果）；根層級 `_getRootToolNamesBase` 兩條路（off 壓縮隱藏、領域閘門）有指標就強制帶 big_content；`_intentFilter` keep 加 big_content 且 cache key 帶 ref 有無；子agent `_runSubAgentTask` 組 allowedToolNames 時掃 userPrompt，有指標補 big_content 並 log（唯讀，同 SAFE_READ 原則不擴權；pipeline 階段亦補，讀不到指標做不了該階段）。任何失敗回空陣列不擋組裝。
+- **測試**（Electron node 遠端）：big_input.test 新增 2 項（scanRefIds 去重保序/system 不掃/識別字不誤判/parts/_faRef；ensureRefTools 補入/不改輸入/不重複/available:false/prompt 字串），共 **19 項全過**；回歸 floating_big_paste 9 passed、big_stash 39 項全過；floating-assistant.js syntax check 過。
+- **邊界（誠實記錄）**：scanRefIds 是文字啟發式——使用者原文剛好寫獨立的 bc_數字（例如討論這套機制本身）會多帶一個唯讀工具，成本只有一份工具說明，不丟資料、不擴權。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 5 檔，未動）；patch 仍 v790，06:00 前統一 build+push+deploy。
+- **下一步**：第 4 步跨對話提及（chat index 比對＋big_stash.list() 依 chatId 注入 ref 清單）、第 5 步結構化指標；Wine 線 MCI element 驗證、Diablo 解包首跑（§2.113）；CDROM virtual media DESIGN.TODO。

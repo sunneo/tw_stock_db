@@ -351,5 +351,38 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.strictEqual(host2[0].content, 'different');
   });
 
+  await itA('scanRefIds：掃 bc_N 指標，去重保序；system 不掃、識別字不誤判', () => {
+    assert.deepStrictEqual(B.scanRefIds('用 big_content 讀 bc_3，再讀 bc_10，bc_3 重複'), ['bc_3', 'bc_10']);
+    assert.deepStrictEqual(B.scanRefIds('xbc_1 bc_1x abc_2 bc_'), []);
+    assert.deepStrictEqual(B.scanRefIds([
+      { role: 'system', content: '範例 bc_99 不要掃' },
+      { role: 'user', content: '請讀 bc_7' },
+      { role: 'tool', content: [{ type: 'text', text: '指標 bc_8' }] },
+      { role: 'tool', content: '原文', _faRef: 'bc_9' },
+      { role: 'assistant', content: null },
+    ]), ['bc_7', 'bc_8', 'bc_9']);
+    assert.deepStrictEqual(B.scanRefIds(null), []);
+    assert.deepStrictEqual(B.scanRefIds('沒有指標'), []);
+  });
+
+  await itA('ensureRefTools：有指標才補 big_content，不改輸入、已在清單不重複、工具不存在不補', () => {
+    const msgs = [{ role: 'tool', content: '【暫存為 bc_5】用 big_content 分頁讀取 bc_5' }];
+    const base = ['fs_read_file'];
+    const r = B.ensureRefTools(base, msgs);
+    assert.deepStrictEqual(r.toolNames, ['fs_read_file', 'big_content']);
+    assert.deepStrictEqual(r.added, ['big_content']);
+    assert.deepStrictEqual(r.refs, ['bc_5']);
+    assert.deepStrictEqual(base, ['fs_read_file'], 'input not mutated');
+    const r2 = B.ensureRefTools(r.toolNames, msgs);
+    assert.deepStrictEqual(r2.added, []); assert.strictEqual(r2.toolNames.length, 2);
+    const r3 = B.ensureRefTools(base, [{ role: 'user', content: '你好' }]);
+    assert.deepStrictEqual(r3.added, []); assert.deepStrictEqual(r3.toolNames, base);
+    const r4 = B.ensureRefTools(base, msgs, { available: false });
+    assert.deepStrictEqual(r4.added, []);
+    // 子agent prompt 是純字串也要能掃
+    const r5 = B.ensureRefTools([], '任務：分析 bc_12 的內容');
+    assert.deepStrictEqual(r5.toolNames, ['big_content']);
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

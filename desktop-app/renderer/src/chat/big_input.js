@@ -362,6 +362,51 @@
     return n;
   }
 
+  // ref 偵測（DESIGN.TODO.tool-result-refs 第 3 步）：掃訊息／文字裡的 bc_N 指標。
+  // 歷史訊息（重啟後還原、主動瘦身回寫、使用者貼上指標）帶著 bc_N，但工具組裝
+  // （領域閘門／意圖過濾／子agent allowedToolNames）不看歷史，big_content 可能
+  // 沒被送進清單，模型看到指標卻叫不到讀取工具。_promoteMentionedTools 只在
+  // 「本輪工具結果提到工具名」時補，覆蓋不到歷史指標——這裡補組裝時的主動偵測。
+  // 只認獨立的 bc_數字（前後不是英數/底線，避免 xbc_1、bc_1x 這種識別字誤判）；
+  // system 訊息不掃（系統提示本身就寫著 bc_N 範例，會永遠誤觸發）。
+  // 輸入：字串、訊息陣列（content 字串或 parts 陣列）、或 null。去重保序，上限 64。
+  function scanRefIds(input) {
+    const out = []; const seen = new Set();
+    const scanText = (s) => {
+      if (typeof s !== 'string' || out.length >= 64) return;
+      const re = /(^|[^A-Za-z0-9_])(bc_\d+)(?![A-Za-z0-9_])/g;
+      let m;
+      while ((m = re.exec(s)) && out.length < 64) {
+        if (!seen.has(m[2])) { seen.add(m[2]); out.push(m[2]); }
+      }
+    };
+    if (typeof input === 'string') scanText(input);
+    else if (Array.isArray(input)) {
+      for (const msg of input) {
+        if (!msg || msg.role === 'system') continue;
+        if (typeof msg.content === 'string') scanText(msg.content);
+        else if (Array.isArray(msg.content)) for (const part of msg.content) scanText(part && part.text);
+        if (msg._faRef) scanText(String(msg._faRef));
+      }
+    }
+    return out;
+  }
+
+  // 工具注入：input 裡有 bc_N 指標、而 toolNames 沒有 big_content 時把它補進去。
+  // 不改輸入陣列；已在清單／沒有指標／工具不存在（o.available===false）就不動。
+  // big_content 是唯讀讀取工具，補進子agent清單不擴權（同 _promoteMentionedTools
+  // 的 SAFE_READ 原則）。回傳 { toolNames, added:[], refs:[] }。
+  function ensureRefTools(toolNames, input, o) {
+    const names = Array.isArray(toolNames) ? toolNames.slice() : [];
+    const tool = (o && o.tool) || 'big_content';
+    const refs = scanRefIds(input);
+    const added = [];
+    if (refs.length && names.indexOf(tool) < 0 && !(o && o.available === false)) {
+      names.push(tool); added.push(tool);
+    }
+    return { toolNames: names, added, refs };
+  }
+
   function defaultPointer(o) {
     return '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
       '前段預覽：\n' + o.head + '\n…（用 big_content 工具分頁讀取 ' + o.id + ' 的剩餘內容）';
@@ -370,5 +415,6 @@
   return {
     DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
     groupByChars, treeReduce, unreadRanges, mapReduce, planShrink, planProactiveShrink, writebackShrink, isRefPointer,
+    scanRefIds, ensureRefTools,
   };
 });

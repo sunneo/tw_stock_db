@@ -1,6 +1,6 @@
 # DESIGN.TODO.tool-result-refs — 對話引擎工具結果 ref 化強化（未完成）
 
-狀態：第 1 步（stash 索引持久化，HANDOFF §2.114）與第 2 步（瘦身主動門檻＋回寫，§2.115）已實作＋測試；第 3–5 步未做。
+狀態：第 1 步（stash 索引持久化，HANDOFF §2.114）、第 2 步（瘦身主動門檻＋回寫，§2.115）、第 3 步（ref 偵測→工具注入，§2.116）已實作＋測試；第 4–5 步未做。
 
 ## 現況（2026-12-18 檢視）
 
@@ -20,7 +20,7 @@
 | 磁碟層 | `renderer/src/agent/chunk_store.js` | stage JSONL 分塊寫讀；（第 1 步）describe()/restore() 落盤描述 |
 | 接線 | `renderer/src/floating-assistant.js` `_bigStoreObj/_bigStash`、`FaLlm.guardRequest` | 注入 stage backend、（第 1 步）localStorage 索引＋chatId＋啟動 restore；（第 2 步）guardRequest 送出前主動瘦身＋回寫 h.messages |
 | 瘦身 | `renderer/src/chat/big_input.js` `planShrink`／`planProactiveShrink`／`writebackShrink`／`isRefPointer` | （第 2 步）主動門檻＋回寫；嵌入走 `scripts/embed-big-input.js` → FA_BIG_INPUT_SRC |
-| 工具組裝 | `renderer/src/floating-assistant.js` domain/subagent 工具集、`big_content` 工具定義 | 第 3 步：ref 偵測→強制注入 big_content |
+| 工具組裝 | `renderer/src/floating-assistant.js` `_bigRefIds/_getRootToolNamesBase/_intentFilter/_runSubAgentTask`、`big_content` 工具定義 | （第 3 步）歷史/prompt 有 bc_ 指標就強制注入 big_content |
 | 對話索引 | `renderer/src/floating-assistant.js` `_chatIndex`（currentId/chats） | 第 4 步：跨對話提及比對＋ref 清單注入（big_stash.list() 已備 chatId） |
 | UI | `renderer/src/floating-assistant.js` 訊息渲染 | 第 5 步：`[[fa-ref:bc_N chars=…]]` 結構化記號＋卡片渲染 |
 | 嵌入 | `scripts/embed-code-ui.js`（BIGSTASH/CHUNKSTORE 區段）→ `build-assistant.js` | 改 big_stash/chunk_store 後重跑，更新 FA_BIG_STASH_SRC/FA_CHUNK_STORE_SRC 與打包檔 |
@@ -42,7 +42,7 @@
 ## 後續步驟（依序）
 
 2. （已實作，§2.115）瘦身主動門檻＋回寫：`planProactiveShrink` 舊工具結果（最近 4 則以外）合計超 8000 字、最舊先換 bc_N 指標（單則 >1000 字才換、已是指標跳過＝冪等、stash 失敗留原文）；`writebackShrink` 依 role+content 配對回寫 host messages（相同內容依序配、掛不可枚舉 `_faRef`、對不上跳過）；guardRequest 在 60k planShrink 之前先跑，planShrink 的結果也回寫。UI 指標展開留第 5 步。
-3. ref 偵測→工具注入：組裝 domain/subagent 工具集時掃描 bc_ 指標，有就強制加入 big_content（read+grep）。
+3. （已實作，§2.116）ref 偵測→工具注入：big_input.js `scanRefIds`（掃非 system 訊息/prompt 的獨立 bc_數字、去重保序、識別字不誤判）＋`ensureRefTools`；根層級 `_getRootToolNamesBase`（off 壓縮隱藏與領域閘門兩條路）與 `_intentFilter`（keep＋cache key 帶 ref 有無）強制保留 big_content；子agent `_runSubAgentTask` 組 allowedToolNames 時掃 userPrompt，有指標就補 big_content（唯讀，不擴權；pipeline 階段亦補，讀不到指標就做不了該階段）。`_promoteMentionedTools`（本輪工具結果提到工具名才補）覆蓋不到歷史指標，這步補的是組裝時主動偵測。
 4. 跨對話提及：新對話首則比對 chat index 標題/關鍵字，命中注入該對話 ref 清單（big_stash.list() 依 chatId 過濾）與摘要，big_content 跨 chatId 讀 stash。
 5. 指標結構化記號 `[[fa-ref:bc_12 chars=…]]`＋預覽，UI 卡片渲染（相容舊純文字 bc_N 指標的解析）。
 
