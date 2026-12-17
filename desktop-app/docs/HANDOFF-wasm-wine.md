@@ -1847,3 +1847,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - 使用者同意背景跑完整量測後，試了三種方式讓 sampler 超過 exec 60 秒上限，全部失敗且無輸出：(1) python `Popen` detached（pid 9376，log 空、無結果檔）；(2) PowerShell `Start-Process -WindowStyle Hidden`（pid 4012，同樣無 log／結果）；(3) `schtasks /Create` 直接「系統找不到指定的路徑」。判讀：MuseLink sandbox 以 job object 收掉 exec 結束後的子程序，背景程序活不過 exec。
 - 量測腳本已備好：`D:\Downloads\muse-wine-assets\run_sampler2.py`（Electron-as-node、full 模式、240 秒牆鐘、`SAMPLER_END=event`、Enter 於 90 秒注入、`SAMPLER_CALLS=shell32.dll!SHGetImageList` nargs 2 dedupe bt 8、`SAMPLER_FULL`）。在一般終端機 `python D:\Downloads\muse-wine-assets\run_sampler2.py` 即可，結果寫 `sampler-calls2.json`／`sampler-full2.json`／`sampler2.log`，完成標記 `sampler2.done`。
 - **停手點**：等使用者或 leader 在本機終端機跑上述腳本（約 4 分鐘），或 MuseLink 提供長時 exec。結果出來後 Muse 接著分析 SHGetImageList 的 iImageList 參數（是否仍請求 SHIL_JUMBO=4）與呼叫者 backtrace。
+
+### 2.87 SHGetImageList 追蹤：只見 SHIL_SMALL，未見 JUMBO（2026-12-17，Muse）
+
+- 使用者重試背景啟動（核准後 Start-Process pid 24136）仍無結果檔，背景程序確定活不過 exec。改以前景 50 秒分段量測（exec 上限內）：
+  - 無 JIT：Save As 對話框 22.11 秒出現，50 秒共 14.35M 直譯指令。`SHGetImageList` 命中 1 次：`SHGetImageList(0x1, ...)`，即 SHIL_SMALL，呼叫者 `shell32.dll!SHGetFileInfoW+0x918`，上層 `comdlg32.dll+0x393c <- comdlg32.dll+0xbe03 <- user32 DialogBoxParamW`。輸出 `muse-wine-assets/sampler-calls3.json`。
+  - JIT 開（`SAMPLER_JIT=1`）：進度明顯較深（對話框 14.32 秒，之後另有 557×472 與兩個 450×310 視窗），`SHGetImageList` 命中 5 次，dedupe 後仍只有同一組參數 `(0x1, ...)` 與同一呼叫者。輸出 `sampler-calls4.json`。
+- **判讀**：在已走到的範圍內，沒有任何 `SHGetImageList(SHIL_JUMBO=4)` 請求，§2.83 的 lazy 修正看起來有擋住 JUMBO 建立；剩餘 alpha 迴圈的來源不在 SHGetImageList 這條路，較可能是 SHGetFileInfo 對 50 個檔案逐一取小圖示時的 PNG 解碼／縮放，或 comdlg32 檔案清單的圖示填充。注意兩次都只截到前段（50 秒），完整 Enter 後工作量仍需本機長跑確認（`run_sampler2.py`，§2.86）。
+- **下一步**：追 `SHGetFileInfoW` 的 uFlags（是否含 SHGFI_ICON／SHGFI_LARGEICON）與 `PrivateExtractIconsW` 尺寸參數；JIT 模式可把進度推進到更深，適合先做呼叫追蹤、再用無 JIT 做指令數定量。
