@@ -38,16 +38,16 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 383705,
-   "md5": "02c04e4faa88130b820d73d15d9c3877"
+   "size": 386733,
+   "md5": "4a66b581837e9bdbe84f7c3e80fd3074"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 540360,
-   "md5": "bc46a5ce5cce1e213344334ab6f200dd"
+   "size": 603160,
+   "md5": "a74622d47dd8bbd1d5b0e6dc8acb9311"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -118,16 +118,16 @@
    "names": [
     "FA_CHUNK_STORE_SRC"
    ],
-   "size": 7986,
-   "md5": "178160b9746fbe433d50761cd6ddbf30"
+   "size": 9917,
+   "md5": "3a9b45b0dc6c07be0fc624937707d0d5"
   },
   "bigstash": {
    "file": "chunks/bigstash.js",
    "names": [
     "FA_BIG_STASH_SRC"
    ],
-   "size": 6185,
-   "md5": "11b788b34700a64a6ce5d02484aa90a1"
+   "size": 10485,
+   "md5": "6a408e8a1a23ef8a010b30d1dd8caa16"
   },
   "toolrun": {
    "file": "chunks/toolrun.js",
@@ -2333,12 +2333,12 @@
    "names": [
     "FA_BIG_INPUT_SRC"
    ],
-   "size": 14280,
-   "md5": "401664d1fa699fdadaafb054e7b22024"
+   "size": 32535,
+   "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
   }
  },
  "core": {
-  "size": 7592027,
-  "md5": "7b6c2d161bcc8bb791f9a50134e62d70"
+  "size": 7595805,
+  "md5": "7c213ac11f20d4a855ac1f64272aab35"
  }
 }
