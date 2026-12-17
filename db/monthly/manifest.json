@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-16T22:13:10.206216+00:00",
+  "generated_at": "2026-12-17T03:43:44.389018+00:00",
   "core": {
     "path": "db/core.db",
-    "sha256": "dfb506d777a95e6ca0c09e2cd499799bfd8903a11769dbcb5c06d777cc7ae6f0",
+    "sha256": "2f32cfaed6421b55e00bf9b44194a9c87513be15c1749b1b023612a38909e0f6",
     "size_bytes": 147456
   },
   "months": [
@@ -183,8 +183,8 @@
     {
       "label": "2026-12",
       "path": "db/monthly/2026/12.db",
-      "sha256": "c73cb92c187654f7bf11c4640626b3fb0b1387d44ead8d46f4a0397f447a5d70",
-      "size_bytes": 7028736
+      "sha256": "7497ed5cbd405b558c9f8040a4a540d0dc30f34379ffa05157f6d3ae6211257c",
+      "size_bytes": 7606272
     }
   ],
   "rebuilt_this_run": [
