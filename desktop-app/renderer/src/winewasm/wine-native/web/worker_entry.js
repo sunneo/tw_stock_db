@@ -122,6 +122,7 @@ async function runConsole(msg, post) {
   // plan 放 globalThis 供 unix_host.setupPrefix／wsrv_host.createDriveLinks 建 dosdevice 與
   // \DosDevices\<LETTER>:。沒有 cdrom 訊息時完全不掛，行為與舊版相同。
   delete globalThis.__faVirtualCdrom;
+  delete globalThis.__faCdAudioSink;
   if (msg.cdromIso || msg.cdromFiles) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -141,6 +142,36 @@ async function runConsole(msg, post) {
     globalThis.__faVirtualCdrom = plan;
     fs.mkdirSync('/tmp' + plan.dosdevice.unixTarget, { recursive: true });
     post({ type: 'stderr', text: 'VIRTUAL_CDROM ' + plan.drive + ' label=' + (plan.volumeId || '') + ' files=' + Object.keys(files).length + '\n' });
+    // CD audio 出口（HANDOFF 2.127）：wsrv_host 的 PLAY/PAUSE/RESUME/STOP 經此 sink
+    // 分塊 post 給頁面；頁面端以 audio_host stream_open/stream_queue/stream_pause/
+    // stream_clear 對映（id 固定 'wine-cdaudio'，44100Hz s16le stereo）。
+    // 統計行走 stderr post，sampler 可驗證 PCM 真的到達出口邊界（RMS/peak 非零）。
+    globalThis.__faCdAudioSink = (ev) => {
+      if (ev.action === 'play' && ev.pcm) {
+        const pcm = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
+        post({ type: 'cd_audio', action: 'open', id: 'wine-cdaudio', rate: 44100, channels: 2 });
+        const CHUNK = 196608;   // frame 對齊（4 的倍數）
+        let chunks = 0, sumSq = 0, peak = 0, nonzero = 0;
+        const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+        for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
+          const v = dv.getInt16(i, true); sumSq += v * v;
+          const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
+        }
+        for (let off = 0; off < pcm.byteLength; off += CHUNK) {
+          post({ type: 'cd_audio', action: 'queue', id: 'wine-cdaudio',
+            data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
+          chunks++;
+        }
+        const samples = Math.floor(pcm.byteLength / 2);
+        post({ type: 'stderr', text: 'CD_AUDIO play sectors=' + ev.fromSector + '->' + ev.toSector +
+          ' bytes=' + pcm.byteLength + ' chunks=' + chunks + ' peak=' + peak +
+          ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
+          ' nonzero=' + nonzero + '\n' });
+      } else {
+        post({ type: 'cd_audio', action: ev.action, id: 'wine-cdaudio' });
+        post({ type: 'stderr', text: 'CD_AUDIO ' + ev.action + '\n' });
+      }
+    };
   }
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）

@@ -462,8 +462,33 @@ function LIBC(w) {
     };
     // 播放狀態（HANDOFF 2.126）：PLAY_AUDIO_MSF 記錄起訖 sector 與宿主時間，
     // Q channel 依經過時間回目前位置／AudioStatus；PCM 本身由 RAW_READ 交給
-    // mcicda 的 DirectSound 路徑，或在 PLAY 時統計 RMS/peak 存 plan.playStats
-    // 供驗證（Web Audio 出口接 pcm_bridge sink 是下一步，不在此假裝已出聲）。
+    // mcicda 的 DirectSound 路徑，或在 PLAY 時統計 RMS/peak 存 plan.playStats。
+    // 出口（HANDOFF 2.127）：PLAY/PAUSE/RESUME/STOP/SEEK 經 globalThis.__faCdAudioSink
+    // 把 sector 區間 PCM（44100Hz s16le stereo）交給 worker_entry，由它分塊 post
+    // {type:'cd_audio'} 給頁面 audio_host stream_queue；沒有 sink 時只統計不假裝出聲。
+    const cdAudioSink = (action, extra) => {
+      const sink = globalThis.__faCdAudioSink;
+      if (typeof sink !== 'function') return;
+      try { sink(Object.assign({ action }, extra || {})); }
+      catch (e) { if (process.env.CDDBG) console.log('CDDBG sink error', action, String(e && e.message || e)); }
+    };
+    const rangePcm = (fromSector, toSector) => {
+      // sector 區間 PCM（缺口補零），不經 guest memory；整段一次取出，
+      // 分塊傳輸由 worker_entry 負責（長軌串流 pump 是後續優化）。
+      const out = new Uint8Array(Math.max(0, toSector - fromSector) * 2352);
+      const entries = tocEntries();
+      for (let s = fromSector; s < toSector; s++) {
+        for (let i = 0; i < tracks.length; i++) {
+          if (s >= entries[i + 1].sector && s < entries[i + 2].sector && tracks[i].pcm) {
+            const src = new Uint8Array(tracks[i].pcm.buffer || tracks[i].pcm, tracks[i].pcm.byteOffset || 0, tracks[i].pcm.byteLength);
+            const off = (s - entries[i + 1].sector) * 2352;
+            if (off < src.byteLength)
+              out.set(src.subarray(off, Math.min(src.byteLength, off + 2352)), (s - fromSector) * 2352);
+          }
+        }
+      }
+      return out;
+    };
     const msfToSector = (m, s, f) => ((m * 60) + s) * 75 + f;
     const sectorPcm = (sector, dst, maxBytes) => {
       // 回傳寫入 dst 的 PCM 位元組數（該 sector 在 audio 軌內的部分，其餘補零由呼叫端處理）
@@ -561,6 +586,7 @@ function LIBC(w) {
         if (to <= from) return done(STATUS_INVALID_PARAMETER, 0);
         plan.__play = { state: 'playing', startSector: from, endSector: to, startedAt: Date.now() };
         plan.playStats = playStats(from, to);
+        cdAudioSink('play', { fromSector: from, toSector: to, pcm: rangePcm(from, to) });
         if (process.env.CDDBG) console.log('CDDBG play msf', from, '->', to, JSON.stringify(plan.playStats));
         return done(STATUS_SUCCESS, 0);
       }
@@ -574,11 +600,13 @@ function LIBC(w) {
       }
       case 0x24008:   // IOCTL_CDROM_STOP_AUDIO
         if (plan.__play) plan.__play.state = 'stopped';
+        cdAudioSink('stop');
         return done(STATUS_SUCCESS, 0);
       case 0x2400c: { // IOCTL_CDROM_PAUSE_AUDIO
         const sec = curPlaySector();
         if (plan.__play && plan.__play.state === 'playing') {
           plan.__play.state = 'paused'; plan.__play.pausedSector = sec;
+          cdAudioSink('pause');
         }
         return done(STATUS_SUCCESS, 0);
       }
@@ -586,6 +614,7 @@ function LIBC(w) {
         const pl = plan.__play;
         if (pl && pl.state === 'paused') {
           pl.state = 'playing'; pl.startSector = pl.pausedSector; pl.startedAt = Date.now();
+          cdAudioSink('resume');
         }
         return done(STATUS_SUCCESS, 0);
       }
