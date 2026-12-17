@@ -98,22 +98,30 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   // 系統呼叫（int 0x2e 等陷阱）的宿主時間：包住 onInt（每次陷阱一次，成本很小）。含宿主等待（例如 GetMessage 等輸入）。
   // exclMs＝本層時間扣掉子系統呼叫，仍含 callback 客體執行（WndProc 等未陷阱的部分）與宿主工作；
   // ms（含巢狀）只適合看「這個呼叫底下總共花多久」，排名要用 exclMs，否則外層呼叫永遠霸榜。
+  // excl 再拆（§2.105）：cbMs＝callback 客體執行（巢狀 runSlice 扣子呼叫）、hostMs＝excl-cbMs（宿主工作＋等待）；
+  // compileMs／interp 為 excl 口徑的差值（扣子呼叫），看編譯與直譯各佔多少。
   const wrapSys = (cpu) => {
     if (cpu.sysWrapped || !cpu.onInt) return;
     cpu.sysWrapped = true;
     const oi = cpu.onInt;
     cpu.onInt = (vec, c) => {
-      const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16), frame = { childMs: 0 };
+      const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16);
+      const frame = { childMs: 0, cbMs: 0, childCompileMs: 0, childInterp: 0, compile0: cpu.stats.compileMs, interp0: cpu.stats.interp };
       sysStack.push(frame);
       if (sysStack.length > sysMaxDepth) sysMaxDepth = sysStack.length;
       try { return oi(vec, c); } finally {
         const d = performance.now() - t;
         sysStack.pop();
         const parent = sysStack[sysStack.length - 1];
-        if (parent) parent.childMs += d; else sysMs += d;
+        const compileD = cpu.stats.compileMs - frame.compile0, interpD = cpu.stats.interp - frame.interp0;
+        if (parent) { parent.childMs += d; parent.childCompileMs += compileD; parent.childInterp += interpD; } else sysMs += d;
         sysInclMs += d;
-        const s = sysByEax.get(k) || { n: 0, ms: 0, exclMs: 0 };
-        s.n++; s.ms += d; s.exclMs += Math.max(0, d - frame.childMs);
+        const excl = Math.max(0, d - frame.childMs);
+        const cbExcl = Math.min(excl, Math.max(0, frame.cbMs - frame.childMs));
+        const s = sysByEax.get(k) || { n: 0, ms: 0, exclMs: 0, cbMs: 0, hostMs: 0, compileMs: 0, interp: 0 };
+        s.n++; s.ms += d; s.exclMs += excl; s.cbMs += cbExcl; s.hostMs += excl - cbExcl;
+        s.compileMs += Math.max(0, compileD - frame.childCompileMs);
+        s.interp += Math.max(0, interpD - frame.childInterp);
         sysByEax.set(k, s);
       }
     };
@@ -174,11 +182,13 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       const tn = Date.now();
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
       const t = performance.now(), outer = sliceDepth === 0;
+      const sysFrameAtEntry = sysStack[sysStack.length - 1] || null;   // callback 切片歸屬（§2.105）
       if (outer) { outerSliceStart = t; if (firstSliceAt === null) firstSliceAt = +at().toFixed(2); }
       sliceDepth++;
       if (sliceDepth > sliceMaxDepth) sliceMaxDepth = sliceDepth;
       const leaveSlice = () => {
         const d = performance.now() - t;
+        if (sysFrameAtEntry) sysFrameAtEntry.cbMs += d;
         sliceInclMs += d;
         if (outer) { inSliceMs += d; outerSliceStart = null; }
         sliceDepth--;
@@ -395,7 +405,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
-    const sysAll = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0), exclMs: +s.exclMs.toFixed(0) }));
+    const sysAll = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0), exclMs: +s.exclMs.toFixed(0), cbMs: +s.cbMs.toFixed(0), hostMs: +s.hostMs.toFixed(0), compileMs: +s.compileMs.toFixed(0), interp: s.interp }));
     const sysTop = sysAll.slice().sort((a, b) => b.ms - a.ms).slice(0, 10);
     const sysTopExcl = sysAll.slice().sort((a, b) => b.exclMs - a.exclMs).slice(0, 10);
     const sysExclSumMs = sysAll.reduce((a, s) => a + s.exclMs, 0);   // 應≈sysMs（望遠鏡加總＝最外層總和）
