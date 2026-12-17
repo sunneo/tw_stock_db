@@ -222,6 +222,29 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           cdromOpenName = Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le');
         } catch (e) { cdromOpenName = null; }
       }
+      // 裝置路徑 \\.\D:（NT 名 \??\D:，無尾斜線，mcicda MCICDA_Open 用）：
+      // unix 側 dosdevice symlink 本身開不起來（ENOENT），D:\ 則可。宿主暫時把
+      // UNICODE_STRING 補上尾斜線再呼叫、事後還原（HANDOFF 2.126）；正途是
+      // unix_min 重建時 file.c 處理 volume device open，屆時移除。
+      let cdDevFix = null;
+      if (cdPlan && cdromOpenName !== null &&
+          cdromOpenName.toUpperCase() === '\\??\\' + cdPlan.drive[0].toUpperCase() + ':') {
+        try {
+          const oa = arg(2) >>> 0, np = cpu.dv.getUint32(oa + 8, true);
+          const nl = cpu.dv.getUint16(np, true), maxl = cpu.dv.getUint16(np + 2, true);
+          const nb = cpu.dv.getUint32(np + 4, true);
+          if (maxl >= nl + 2) {
+            cpu.dv.setUint16(nb + nl, 0x5c, true);          // '\'
+            cpu.dv.setUint16(np, nl + 2, true);
+            cdDevFix = { np, nl };
+            // mcicda 以 flags=0 開裝置；改成目錄路徑後需 backup intent 才開得了目錄
+            // （NtCreateFile arg8=CreateOptions，FILE_OPEN_FOR_BACKUP_INTENT=0x4000；
+            // 只改本地 args 陣列，不動客體 stack）
+            if (name === 'NtCreateFile' && args.length > 8) args[8] = ((args[8] | 0x4001) & ~0x40) >>> 0; // +FILE_DIRECTORY_FILE, -FILE_NON_DIRECTORY_FILE
+            if (process.env.CDDBG) console.log('CDDBG devpath fix', JSON.stringify(cdromOpenName), '-> root');
+          }
+        } catch (e) { cdDevFix = null; }
+      }
       let st;
       try { st = unix.u[name](...args) >>> 0; }
       catch (e) {   // NtTerminateProcess：unix 側在伺服端 terminate_process 之後呼叫 exit(code)（libc 墊片以例外表示）：行程結束
@@ -230,6 +253,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         exitCode = +m[1] >>> 0;
         return { halt: true };
       }
+      if (cdDevFix) { try { cpu.dv.setUint16(cdDevFix.np, cdDevFix.nl, true); } catch (e) {}
+        if (process.env.CDDBG) console.log('CDDBG devpath st 0x' + st.toString(16), name, args.map(v=>'0x'+(v>>>0).toString(16)).join(' ')); }
       if (cdPlan && cdromOpenName !== null && st === STATUS_SUCCESS) {
         const drv = cdPlan.drive[0];
         const up = cdromOpenName.toUpperCase();

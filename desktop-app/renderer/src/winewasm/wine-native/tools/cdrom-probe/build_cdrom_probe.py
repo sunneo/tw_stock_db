@@ -4,7 +4,7 @@ import os, subprocess, sys
 HERE=os.path.dirname(os.path.abspath(__file__))
 FUNCS=["GetLogicalDrives@0","GetDriveTypeA@4","GetVolumeInformationA@32","CreateFileA@28",
 "ReadFile@20","CloseHandle@4","GetStdHandle@4","WriteFile@20","GetLastError@0","ExitProcess@4",
-"LoadLibraryA@4","GetProcAddress@8","DeviceIoControl@32","FindFirstFileA@8","FindNextFileA@8","FindClose@4","OutputDebugStringA@4"]
+"LoadLibraryA@4","GetProcAddress@8","DeviceIoControl@32","FindFirstFileA@8","FindNextFileA@8","FindClose@4","OutputDebugStringA@4","Sleep@4"]
 AFUNCS=["RegOpenKeyExA@20","RegQueryValueExA@24"]
 WFUNCS=["mciSendCommandA@16","mciGetErrorStringA@12","waveOutGetNumDevs@0","auxGetNumDevs@0","midiOutGetNumDevs@0","OpenDriverA@12","SendDriverMessage@16","CloseDriver@12"]
 def run(a):

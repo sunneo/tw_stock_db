@@ -11,6 +11,7 @@ __declspec(dllimport) int __stdcall CloseHandle(HANDLE);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD);
 __declspec(dllimport) int __stdcall WriteFile(HANDLE, const void *, DWORD, DWORD *, void *);
 __declspec(dllimport) DWORD __stdcall GetLastError(void);
+__declspec(dllimport) void __stdcall Sleep(DWORD);
 __declspec(dllimport) void __stdcall ExitProcess(UINT);
 __declspec(dllimport) void __stdcall OutputDebugStringA(const char *);
 __declspec(dllimport) DWORD __stdcall mciSendCommandA(DWORD,DWORD,DWORD,void*);
@@ -71,6 +72,7 @@ void _start(void){
   }
   regq("Software\\Microsoft\\Windows NT\\CurrentVersion\\MCI32","CDAudio");
   regq("Software\\Microsoft\\Windows NT\\CurrentVersion\\MCI32","cdaudio");
+  regq("Software\\Microsoft\\Windows NT\\CurrentVersion\\MCI","CDAudio");
   regq("Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32","wave");
   regq("Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32","cdaudio");
   put("CDROM_PROBE loadlib mcicda=");hex((DWORD)LoadLibraryA("mcicda.dll"));put(" err=");dec(GetLastError());put("\n");
@@ -94,7 +96,35 @@ void _start(void){
   DWORD rc=mciSendCommandA(0,0x803,0x2000,&op); mci_err("mci_open_cdaudio",rc); put("CDROM_PROBE mci dev=");dec(op.dev);put("\n");
   if(!rc){ struct mci_status st; st.cb=0;st.ret=0;st.item=3;st.track=0;
     rc=mciSendCommandA(op.dev,0x814,0x100,&st); mci_err("mci_status_tracks",rc); put("CDROM_PROBE tracks=");dec(st.ret);put("\n");
+    /* track 2 start position (MSF) then play it: MCI_STATUS_POSITION=2, MCI_TRACK=0x10 */
+    st.ret=0;st.item=2;st.track=2;
+    rc=mciSendCommandA(op.dev,0x814,0x110,&st); mci_err("mci_status_pos_track2",rc);
+    put("CDROM_PROBE track2_msf=");dec(st.ret&0xff);put(":");dec((st.ret>>8)&0xff);put(":");dec((st.ret>>16)&0xff);put("\n");
+    struct { DWORD cb; DWORD from; DWORD to; } play; play.cb=0; play.from=st.ret; play.to=play.from+(2u<<8); /* lead-out is from+3s; end must be < lead-out */
+    rc=mciSendCommandA(op.dev,0x806,0x0c,&play); mci_err("mci_play_track2",rc); /* MCI_PLAY, FROM|TO */
+    Sleep(400);
+    st.ret=0;st.item=4;st.track=0; /* MCI_STATUS_MODE */
+    rc=mciSendCommandA(op.dev,0x814,0x100,&st); mci_err("mci_status_mode_playing",rc); put("CDROM_PROBE mode=");dec(st.ret);put("\n");
+    st.ret=0;st.item=2;st.track=0;
+    rc=mciSendCommandA(op.dev,0x814,0x100,&st); mci_err("mci_status_position",rc);
+    put("CDROM_PROBE pos_msf=");dec(st.ret&0xff);put(":");dec((st.ret>>8)&0xff);put(":");dec((st.ret>>16)&0xff);put("\n");
+    rc=mciSendCommandA(op.dev,0x809,0,0); mci_err("mci_pause",rc); /* MCI_PAUSE */
+    st.ret=0;st.item=4;st.track=0;
+    rc=mciSendCommandA(op.dev,0x814,0x100,&st); put("CDROM_PROBE mode_paused=");dec(st.ret);put("\n");
+    rc=mciSendCommandA(op.dev,0x808,0,0); mci_err("mci_stop",rc); /* MCI_STOP */
     mciSendCommandA(op.dev,0x804,0,0); }
+  { /* direct RAW_READ of audio track 2 (sector 900 abs = 750 rel): RMS/peak in guest */
+    HANDLE h=CreateFileA("D:\\",0x80000000UL,3,0,3,0x02000000UL,0);
+    if(h!=(HANDLE)-1){ static char buf[75*2352]; DWORD in[4]; DWORD got=0;
+      in[0]=750u<<11; in[1]=0; in[2]=75; in[3]=2; /* DiskOffset, SectorCount, CDDA */
+      int ok=DeviceIoControl(h,0x2403d,in,16,buf,sizeof(buf),&got,0);
+      long peak=0,nonzero=0; double sumsq=0;
+      if(ok){ for(DWORD i=0;i+1<got;i+=2){ short v=(short)((unsigned char)buf[i]|((unsigned char)buf[i+1]<<8)); long a=v<0?-v:v;
+        if(a>peak)peak=a; if(v)nonzero++; sumsq+=(double)v*v; } }
+      put("CDROM_PROBE raw_read ok=");dec(ok);put(" err=");dec(GetLastError());put(" got=");dec(got);
+      put(" peak=");dec(peak);put(" nonzero=");dec(nonzero);put(" rms_x10=");
+      { double r=got>=2?sumsq/(got/2):0; long ri=0; while((double)(ri+1)*(ri+1)<=r)ri++; dec(ri*10); }
+      put("\n"); CloseHandle(h); } }
   struct mci_open op2; op2.cb=0;op2.dev=0;op2.type=0;op2.elem="D:";op2.alias=0;
   rc=mciSendCommandA(0,0x803,0x200,&op2); mci_err("mci_open_elem_D",rc); put("CDROM_PROBE mci2 dev=");dec(op2.dev);put("\n");
   if(!rc) mciSendCommandA(op2.dev,0x804,0,0);

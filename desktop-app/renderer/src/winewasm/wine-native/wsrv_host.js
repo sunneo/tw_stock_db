@@ -460,6 +460,57 @@ function LIBC(w) {
       u8[off] = 0; u8[off + 1] = (1 << 4) | e.control;   // Adr=1, Control
       u8[off + 2] = e.number; u8[off + 3] = 0; putMsf(off + 4, e.sector);
     };
+    // 播放狀態（HANDOFF 2.126）：PLAY_AUDIO_MSF 記錄起訖 sector 與宿主時間，
+    // Q channel 依經過時間回目前位置／AudioStatus；PCM 本身由 RAW_READ 交給
+    // mcicda 的 DirectSound 路徑，或在 PLAY 時統計 RMS/peak 存 plan.playStats
+    // 供驗證（Web Audio 出口接 pcm_bridge sink 是下一步，不在此假裝已出聲）。
+    const msfToSector = (m, s, f) => ((m * 60) + s) * 75 + f;
+    const sectorPcm = (sector, dst, maxBytes) => {
+      // 回傳寫入 dst 的 PCM 位元組數（該 sector 在 audio 軌內的部分，其餘補零由呼叫端處理）
+      const entries = tocEntries();
+      for (let i = 0; i < tracks.length; i++) {
+        const start = entries[i + 1].sector, end = entries[i + 2].sector;
+        if (sector >= start && sector < end && tracks[i].pcm) {
+          const src = new Uint8Array(tracks[i].pcm.buffer || tracks[i].pcm, tracks[i].pcm.byteOffset || 0, tracks[i].pcm.byteLength);
+          const off = (sector - start) * 2352;
+          const n = Math.min(maxBytes, Math.max(0, src.byteLength - off));
+          if (n > 0) u8.set(src.subarray(off, off + n), dst);
+          return n;
+        }
+      }
+      return 0;
+    };
+    const playStats = (fromSector, toSector) => {
+      let sumSq = 0, peak = 0, nonzero = 0, samples = 0;
+      const tmp = new Uint8Array(2352); const dvTmp = new DataView(tmp.buffer);
+      for (let s = fromSector; s < toSector; s++) {
+        tmp.fill(0);
+        // sectorPcm 寫 guest memory；這裡改直接讀 track PCM 統計，避免動 guest buffer
+        const entries = tocEntries();
+        for (let i = 0; i < tracks.length; i++) {
+          if (s >= entries[i + 1].sector && s < entries[i + 2].sector && tracks[i].pcm) {
+            const src = new Uint8Array(tracks[i].pcm.buffer || tracks[i].pcm, tracks[i].pcm.byteOffset || 0, tracks[i].pcm.byteLength);
+            const off = (s - entries[i + 1].sector) * 2352;
+            tmp.set(src.subarray(off, Math.min(src.byteLength, off + 2352)));
+          }
+        }
+        for (let i = 0; i < 2352; i += 2) {
+          const v = dvTmp.getInt16(i, true); sumSq += v * v; samples++;
+          const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
+        }
+      }
+      return { fromSector, toSector, samples, nonzero, peak,
+        rms: samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0 };
+    };
+    const curPlaySector = () => {
+      const pl = plan.__play; if (!pl) return null;
+      if (pl.state === 'paused') return pl.pausedSector;
+      if (pl.state !== 'playing') return pl.endSector;
+      const elapsed = (Date.now() - pl.startedAt) / 1000;
+      const sec = pl.startSector + Math.floor(elapsed * 75);
+      if (sec >= pl.endSector) { pl.state = 'stopped'; return pl.endSector; }
+      return sec;
+    };
     switch (code >>> 0) {
       case 0x24000: {   // IOCTL_CDROM_READ_TOC
         const entries = tocEntries();
@@ -483,19 +534,79 @@ function LIBC(w) {
         return done(STATUS_SUCCESS, 12);
       }
       case 0x26000:   // IOCTL_CDROM_CHECK_VERIFY
-      case 0x2402c: { // IOCTL_CDROM_READ_Q_CHANNEL（最小：回目前位置 track 1/2 起點）
-        if ((code >>> 0) === 0x26000) return done(STATUS_SUCCESS, 0);
+        return done(STATUS_SUCCESS, 0);
+      case 0x2402c: { // IOCTL_CDROM_READ_Q_CHANNEL：依播放狀態回位置（2.126）
         if (!outBuf || outSize < 16) return done(STATUS_BUFFER_TOO_SMALL, 0);
         u8.fill(0, outBuf, outBuf + 16);
         const entries = tocEntries();
-        const cur = entries.length > 2 ? entries[1] : entries[0];
-        u8[outBuf + 1] = 0x11;   // AudioStatus: playing? 0x11=play in progress（保守用 paused 0x12 見下）
-        u8[outBuf + 1] = 0x12;   // paused：尚未接播放引擎，不宣稱播放中
+        const pl = plan.__play;
+        const curSector = curPlaySector();
+        let cur = entries[0];
+        if (curSector !== null) {
+          for (const e of entries) if (curSector >= e.sector) cur = e;
+          if (cur.number === 0xaa) cur = entries[entries.length - 2];
+        } else if (entries.length > 2) cur = entries[1];
+        const pos = curSector !== null ? curSector : cur.sector;
+        // AudioStatus: 0x11 playing, 0x12 paused, 0x13 completed, 0x15 no status
+        u8[outBuf + 1] = !pl ? 0x15 : pl.state === 'playing' ? 0x11 : pl.state === 'paused' ? 0x12 : 0x13;
         u8[outBuf + 5] = (1 << 4) | cur.control;
         u8[outBuf + 6] = cur.number; u8[outBuf + 7] = 1;   // TrackNumber, IndexNumber
-        putMsf(outBuf + 8, cur.sector); putMsf(outBuf + 12, 0);
+        putMsf(outBuf + 8, pos); putMsf(outBuf + 12, Math.max(0, pos - cur.sector));
         return done(STATUS_SUCCESS, 16);
       }
+      case 0x24018: { // IOCTL_CDROM_PLAY_AUDIO_MSF：in = StartingM/S/F, EndingM/S/F
+        if (!inBuf || inSize < 6) return done(STATUS_INVALID_PARAMETER, 0);
+        const from = msfToSector(u8[inBuf], u8[inBuf + 1], u8[inBuf + 2]);
+        const to = msfToSector(u8[inBuf + 3], u8[inBuf + 4], u8[inBuf + 5]);
+        if (to <= from) return done(STATUS_INVALID_PARAMETER, 0);
+        plan.__play = { state: 'playing', startSector: from, endSector: to, startedAt: Date.now() };
+        plan.playStats = playStats(from, to);
+        if (process.env.CDDBG) console.log('CDDBG play msf', from, '->', to, JSON.stringify(plan.playStats));
+        return done(STATUS_SUCCESS, 0);
+      }
+      case 0x24004: { // IOCTL_CDROM_SEEK_AUDIO_MSF：in = M/S/F，定位為 paused
+        if (!inBuf || inSize < 3) return done(STATUS_INVALID_PARAMETER, 0);
+        const sec = msfToSector(u8[inBuf], u8[inBuf + 1], u8[inBuf + 2]);
+        const entries = tocEntries();
+        plan.__play = { state: 'paused', startSector: sec, pausedSector: sec,
+          endSector: entries[entries.length - 1].sector, startedAt: Date.now() };
+        return done(STATUS_SUCCESS, 0);
+      }
+      case 0x24008:   // IOCTL_CDROM_STOP_AUDIO
+        if (plan.__play) plan.__play.state = 'stopped';
+        return done(STATUS_SUCCESS, 0);
+      case 0x2400c: { // IOCTL_CDROM_PAUSE_AUDIO
+        const sec = curPlaySector();
+        if (plan.__play && plan.__play.state === 'playing') {
+          plan.__play.state = 'paused'; plan.__play.pausedSector = sec;
+        }
+        return done(STATUS_SUCCESS, 0);
+      }
+      case 0x24010: { // IOCTL_CDROM_RESUME_AUDIO
+        const pl = plan.__play;
+        if (pl && pl.state === 'paused') {
+          pl.state = 'playing'; pl.startSector = pl.pausedSector; pl.startedAt = Date.now();
+        }
+        return done(STATUS_SUCCESS, 0);
+      }
+      case 0x2403d: { // IOCTL_CDROM_RAW_READ：in = RAW_READ_INFO{DiskOffset i64, SectorCount u32, TrackMode u32}
+        if (!inBuf || inSize < 16 || !outBuf) return done(STATUS_INVALID_PARAMETER, 0);
+        const diskOffset = dv.getUint32(inBuf, true) + dv.getUint32(inBuf + 4, true) * 4294967296;
+        const sectorCount = dv.getUint32(inBuf + 8, true);
+        // mcicda 以 (frame - firstTrackFrame) << 11 為 DiskOffset；firstTrack 在 sector 150
+        const firstSector = Math.floor(diskOffset / 2048) + 150;
+        const want = sectorCount * 2352;
+        if (outSize < want) return done(STATUS_BUFFER_TOO_SMALL, 0);
+        u8.fill(0, outBuf, outBuf + want);
+        let filled = 0;
+        for (let i = 0; i < sectorCount; i++)
+          filled += sectorPcm(firstSector + i, outBuf + i * 2352, 2352);
+        if (process.env.CDDBG) console.log('CDDBG raw_read sector', firstSector, 'count', sectorCount, 'pcmBytes', filled);
+        return done(STATUS_SUCCESS, want);
+      }
+      case 0x2d4808:  // IOCTL_STORAGE_EJECT_MEDIA
+      case 0x2d480c:  // IOCTL_STORAGE_LOAD_MEDIA（虛擬光碟：接受但不卸載 plan，檔案 overlay 不變）
+        return done(STATUS_SUCCESS, 0);
       default:
         return done(STATUS_NOT_SUPPORTED, 0);
     }
