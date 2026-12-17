@@ -5,6 +5,8 @@
 //     store.put(url, text, { chunkChars?, maxTotalChars? }) → Promise<{ ok, id, chunks, total_chars, kept_chars, truncated, dropped_chars, storage, fallback? }>
 //     store.get(id, i) → Promise<{ ok, text, url, i, chunks, total_chars, storage }> 或 { ok:false, error }
 //     store.remove(id) → Promise<{ ok }>；store.has(id) → boolean；store.stats() → { entries, memChunks, diskEntries, notes }
+//     store.describe(id) → 可序列化描述 { id, url, file, total, chunks:[{start,bytes,chars,off}] }|null（只有落盤的才有；給索引持久化）
+//     store.restore(desc) → boolean（重啟後把描述登錄回來，之後 get 照常逐塊讀盤；描述不完整回 false，不登錄）
 // 每行一筆 JSON：{"url":網址,"i":區塊序號,"off":文字起點字元偏移,"len":字數,"text":文字}
 // 切分：沿換行切（不盲切）；單行超過預算才硬切並避開代理字元。依序接起來一定等於原文（逐字相等）。
 (function (root, factory) {
@@ -137,12 +139,36 @@
     }
 
     function has(id) { return !!entries[id]; }
+    // 落盤位置的可序列化描述（索引持久化用）：記憶體裡的沒有盤上位置，回 null
+    function describe(id) {
+      var ent = entries[id];
+      if (!ent || ent.storage !== 'disk' || !ent.file || !ent.chunks) return null;
+      return { id: String(id), url: ent.url, file: ent.file, total: ent.total,
+        chunks: ent.chunks.map(function (c) { return { start: c.start, bytes: c.bytes, chars: c.chars, off: c.off }; }) };
+    }
+    // 重啟後把 describe() 的描述登錄回來；欄位不完整或沒有 backend 就不登錄（回 false），不假裝讀得到
+    function restore(desc) {
+      if (!backend || !desc || typeof desc !== 'object') return false;
+      var id = String(desc.id || ''), file = String(desc.file || '');
+      if (!id || !file || !Array.isArray(desc.chunks) || !desc.chunks.length) return false;
+      var chunks = [];
+      for (var i = 0; i < desc.chunks.length; i++) {
+        var c = desc.chunks[i] || {};
+        var start = Number(c.start), bytes = Number(c.bytes), chars = Number(c.chars), off = Number(c.off);
+        if (!isFinite(start) || start < 0 || !isFinite(bytes) || bytes <= 0 || !isFinite(chars) || chars < 0 || !isFinite(off) || off < 0) return false;
+        chunks.push({ start: start, bytes: bytes, chars: chars, off: off });
+      }
+      var total = Number(desc.total);
+      if (!isFinite(total) || total < 0) return false;
+      entries[id] = { url: String(desc.url || ''), storage: 'disk', file: file, mem: null, total: total, chunks: chunks };
+      return true;
+    }
     function stats() {
       var ids = Object.keys(entries), mem = 0, disk = 0;
       ids.forEach(function (k) { if (entries[k].mem) mem += entries[k].mem.length; else disk++; });
       return { entries: ids.length, memChunks: mem, diskEntries: disk, notes: notes.slice(-5) };
     }
-    return { put: put, get: get, remove: remove, has: has, stats: stats };
+    return { put: put, get: get, remove: remove, has: has, stats: stats, describe: describe, restore: restore };
   }
 
   return { createStore: createStore, splitText: splitText, utf8Len: utf8Len };

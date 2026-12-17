@@ -1,0 +1,52 @@
+# DESIGN.TODO.tool-result-refs — 對話引擎工具結果 ref 化強化（未完成）
+
+狀態：第 1 步（stash 索引持久化）已實作＋重啟模擬測試（2026-12-18 夜間，HANDOFF §2.114）；第 2–5 步未做。
+
+## 現況（2026-12-18 檢視）
+
+- 已有：`_truncateToolResultForContext` 把超大工具結果換成 bc_N 指標（原文進 big_stash）；
+  `planShrink`（big_input.js）僅在請求超約 60k 字元時把舊訊息瘦身進 stash；
+  `big_content` 工具 paged reader＋grep 讀 bc_N；UI 訊息持久化（指標跟著訊息存）。
+- 缺口：stash 是純記憶體 Map＋seq，落盤的 chunk_store 位置也只在記憶體 → 重啟後指標懸空、
+  seq 從 1 重數會撞號（新筆蓋掉舊指標語意）；瘦身門檻太晚且不回寫 this.messages，每輪重 stash；
+  domain/subagent 工具集組裝不看 bc_ 指標，可能沒帶 big_content；跨對話提及舊內容找不到；
+  指標是純文字，UI 無卡片。
+
+## 檔案區塊對照
+
+| 區塊 | 檔案 | 角色 |
+|---|---|---|
+| 暫存策略 | `renderer/src/agent/big_stash.js` | bc_N 編號、落盤/淘汰、（第 1 步）索引持久化與 restore() |
+| 磁碟層 | `renderer/src/agent/chunk_store.js` | stage JSONL 分塊寫讀；（第 1 步）describe()/restore() 落盤描述 |
+| 接線 | `renderer/src/floating-assistant.js` `_bigStoreObj/_bigStash` | 注入 stage backend、（第 1 步）localStorage 索引＋chatId＋啟動 restore |
+| 瘦身 | `renderer/src/chat/big_input.js` `planShrink` | 第 2 步：主動門檻＋回寫 |
+| 工具組裝 | `renderer/src/floating-assistant.js` domain/subagent 工具集、`big_content` 工具定義 | 第 3 步：ref 偵測→強制注入 big_content |
+| 對話索引 | `renderer/src/floating-assistant.js` `_chatIndex`（currentId/chats） | 第 4 步：跨對話提及比對＋ref 清單注入（big_stash.list() 已備 chatId） |
+| UI | `renderer/src/floating-assistant.js` 訊息渲染 | 第 5 步：`[[fa-ref:bc_N chars=…]]` 結構化記號＋卡片渲染 |
+| 嵌入 | `scripts/embed-code-ui.js`（BIGSTASH/CHUNKSTORE 區段）→ `build-assistant.js` | 改 big_stash/chunk_store 後重跑，更新 FA_BIG_STASH_SRC/FA_CHUNK_STORE_SRC 與打包檔 |
+| 測試 | `renderer/src/agent/big_stash.test.js`、`chunk_store.test.js`（run-core-tests 已登錄） | 每步附測試 |
+
+## 第 1 步設計（已實作）
+
+- `createBigStash({ index, chatId })`：index＝`{ load(), save(idx) }` 由呼叫端注入
+  （桌面/網頁都用 localStorage key `fa.bigStashIndex.v1`；文字本體仍在 stage 檔，索引只存位置）。
+- 索引格式 `{ v:1, seq, entries:[{ id, label, chars, createdAt, chatId, disk:{ id, chunks, total, desc }|null, recsMeta }] }`；
+  `desc` 是 chunk_store.describe() 的可序列化落盤描述（file＋每塊 start/bytes/chars/off）。
+- add／落盤完成／remove／淘汰刪筆都 persist；有 index 時 add 一律背景落盤（小筆也不懸空）。
+- `restore()`：啟動呼叫一次，chunk_store.restore(desc) 登錄回來、Map 只放中繼資料（text=null，讀取時取回）、
+  seq＝max(索引 seq, 最大 bc_N) 續編；沒落盤描述的筆回報 lost 並從索引移除，不假裝還在。
+- `list()` 回索引 entries（跨對話查詢第 4 步用，含 chatId）。
+- 邊界：add 後、落盤完成前就關閉 → 該筆索引 disk=null，重啟列 lost（明確回報）；flush() 等落盤＋索引存檔完成。
+  網頁版無 stage backend → 全部 lost，但 seq 續編不撞號。
+
+## 後續步驟（依序）
+
+2. 瘦身主動門檻＋回寫：舊 tool 結果合計超約 8k 就換指標並回寫 this.messages（原文在 stash），避免每輪重 stash；UI 指標可展開。
+3. ref 偵測→工具注入：組裝 domain/subagent 工具集時掃描 bc_ 指標，有就強制加入 big_content（read+grep）。
+4. 跨對話提及：新對話首則比對 chat index 標題/關鍵字，命中注入該對話 ref 清單（big_stash.list() 依 chatId 過濾）與摘要，big_content 跨 chatId 讀 stash。
+5. 指標結構化記號 `[[fa-ref:bc_12 chars=…]]`＋預覽，UI 卡片渲染（相容舊純文字 bc_N 指標的解析）。
+
+## 驗證原則
+
+每步附測試：既有 test 檔新增對拍（第 1 步＝重啟模擬：新 store＋新 stash 共用 backend 與索引，
+restore 後逐字讀回、seq 不撞號、lost 明確回報），數字寫 HANDOFF。

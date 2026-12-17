@@ -126,6 +126,65 @@ function bigText(seed, n) { let s = ''; let i = 0; while (s.length < n) { s += s
     check('file removed with entry', d.fb.files.size === 0 && !st.has(id));
   }
 
+  // 9. 索引持久化＋重啟模擬：新 chunk_store＋新 stash（共用同一 backend 檔案與索引儲存）→ restore 後讀回原文、seq 續編不撞號
+  {
+    const fb = fakeBackend();
+    let saved = null;
+    const index = { load: async () => (saved ? JSON.parse(saved) : null), save: async (idx) => { saved = JSON.stringify(idx); } };
+    const disk1 = C.createStore({ backend: fb.backend, chunkChars: 4000 });
+    const st1 = S.createBigStash({ disk: disk1, capBytes: 1e9, spillChars: 100000, chunkChars: 4000, index, chatId: () => 'chat-A' });
+    const big = bigText('P', 30000), small = '小筆也要落盤 ' + 'x'.repeat(50);
+    const idBig = st1.add(big, 'tool-result'), idSmall = st1.add(small, 'note', { chatId: 'chat-B' });
+    await st1.flush();
+    const idx = JSON.parse(saved);
+    check('index written with seq', idx.v === 1 && idx.seq === 2 && idx.entries.length === 2, idx && idx.seq);
+    check('index entry fields', idx.entries[0].id === idBig && idx.entries[0].label === 'tool-result' && idx.entries[0].chars === big.length
+      && idx.entries[0].chatId === 'chat-A' && idx.entries[1].chatId === 'chat-B' && idx.entries[0].createdAt > 0
+      && idx.entries[0].disk && idx.entries[0].disk.desc && idx.entries[0].disk.desc.file, idx.entries[0]);
+    check('small entry spilled when index on', idx.entries[1].disk && idx.entries[1].disk.desc, idx.entries[1]);
+    // 重啟：全新物件，只剩 backend 檔案與索引
+    const disk2 = C.createStore({ backend: fb.backend, chunkChars: 4000 });
+    const st2 = S.createBigStash({ disk: disk2, capBytes: 1e9, spillChars: 100000, chunkChars: 4000, index, chatId: () => 'chat-C' });
+    check('before restore unknown', !st2.has(idBig) && (await st2.text(idBig)) === null);
+    const r = await st2.restore();
+    check('restore count', r.restored === 2 && r.lost.length === 0, r);
+    check('restored meta', st2.get(idBig).label === 'tool-result' && st2.get(idBig).chatId === 'chat-A' && st2.get(idBig).text === null && st2.get(idBig).chars === big.length, st2.get(idBig));
+    check('restored big text equals original', (await st2.text(idBig)) === big);
+    check('restored small text equals original', (await st2.text(idSmall)) === small);
+    const idNext = st2.add('重啟後的新筆', 'after');
+    check('seq continues without collision', idNext === 'bc_3', idNext);
+    await st2.flush();
+    check('list exposes entries for cross-chat lookup', st2.list().filter((e) => e.chatId === 'chat-A').map((e) => e.id).join() === idBig, st2.list());
+    // remove 後索引同步移除
+    st2.remove(idSmall); await st2.flush();
+    check('remove persisted to index', !JSON.parse(saved).entries.some((e) => e.id === idSmall), saved);
+  }
+
+  // 10. 索引裡有沒落盤的筆（舊版／落盤失敗）：restore 明確列 lost、seq 仍續編，存活筆照常讀
+  {
+    const fb = fakeBackend();
+    const disk1 = C.createStore({ backend: fb.backend, chunkChars: 4000 });
+    const orig = bigText('Q', 9000);
+    let saved = null;
+    const index = { load: async () => (saved ? JSON.parse(saved) : null), save: async (idx) => { saved = JSON.stringify(idx); } };
+    const st1 = S.createBigStash({ disk: disk1, capBytes: 1e9, spillChars: 100, chunkChars: 4000, index });
+    const idOk = st1.add(orig, 'ok'); await st1.flush();
+    const idx = JSON.parse(saved);
+    idx.seq = 7; idx.entries.push({ id: 'bc_7', label: 'ghost', chars: 10, createdAt: 1, chatId: null, disk: null, recsMeta: null });
+    saved = JSON.stringify(idx);
+    const st2 = S.createBigStash({ disk: C.createStore({ backend: fb.backend, chunkChars: 4000 }), capBytes: 1e9, index });
+    const r = await st2.restore();
+    check('lost reported explicitly', r.restored === 1 && r.lost.join() === 'bc_7' && !st2.has('bc_7'), r);
+    check('survivor readable', (await st2.text(idOk)) === orig);
+    check('seq continues past lost', st2.add('next', 'n') === 'bc_8');
+    await st2.flush();
+    check('lost dropped from index', !JSON.parse(saved).entries.some((e) => e.id === 'bc_7'), saved);
+    // 沒給 index：restore 是 no-op
+    const st3 = S.createBigStash({ capBytes: 1e9 });
+    const r3 = await st3.restore();
+    check('restore without index noop', r3.restored === 0 && r3.lost.length === 0, r3);
+  }
+
   if (bad.length) { console.error('FAIL ' + bad.length + ' 項：\n  ' + bad.join('\n  ')); process.exit(1); }
   console.log('big_stash.test.js：全部通過（' + ok + ' 項）');
 })().catch((e) => { console.error('測試例外：', e); process.exit(1); });

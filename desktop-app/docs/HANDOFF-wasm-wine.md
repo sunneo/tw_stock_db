@@ -2094,3 +2094,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **資產缺口（不假裝完成）**：7 支音訊 DLL 只進本地 manifest，未上傳 wspi-wasm-assets；hid/setupapi/cabinet/msacm32 同樣僅本地。正式版要通音訊，須連同 manifest 一起上傳並 deploy。
 - **下一步**：(1) MCI element 驗證＋虛擬 CD/音軌 stub，讓 CDAUDIO 不再 306；(2) Drivers32 wave 登錄＋host PCM 橋最小版，sampler 存 WAV/RMS 證明有聲；(3) Diablo 解包首跑（DirectDraw 優先）；(4) 圖形 API host 翻譯分節；(5) x87 JIT 批次 escape。03:00 必須 commit+push+deploy+HANDOFF 後移除排程。
 - 本節 commit 含本節與 DESIGN.TODO.wine-audio.md；無程式碼變更，不 deploy（patch 仍 v790）。
+
+### 2.114 對話引擎 ref 化第 1 步：stash 索引持久化＋重啟還原（2026-12-18 00:5x，Muse 夜間推進）
+
+- **設計先行**：`docs/DESIGN.TODO.tool-result-refs.md` 新增——現況（_truncateToolResultForContext/bc_N、planShrink 僅超 60k、big_content paged+grep、UI 持久化）、檔案區塊對照表、第 1–5 步路線；TODO 表示 2–5 步未完成。
+- **chunk_store**（`renderer/src/agent/chunk_store.js`）：新增 `describe(id)`（落盤描述可序列化：file＋每塊 start/bytes/chars/off；記憶體筆回 null）與 `restore(desc)`（重啟登錄回來，描述不完整或無 backend 回 false 不登錄）。
+- **big_stash**（`renderer/src/agent/big_stash.js`）：`createBigStash({ index, chatId })`。index＝注入的 `{load,save}`；add／落盤完成／remove／淘汰刪筆都 persist 索引 `{v:1, seq, entries:[{id,label,chars,createdAt,chatId,disk:{id,chunks,total,desc}|null,recsMeta}]}`（只存位置不存文字）；有 index 時 add 一律背景落盤，小筆重啟也不懸空。`restore()` 重建 Map（text=null、讀取時取回）、seq＝max(索引 seq, 最大 bc_N) 續編不撞號；沒落盤描述的筆回報 `lost` 並自索引移除，不假裝還在。新增 `list()`（含 chatId，第 4 步跨對話查詢用）；`add(text,label,meta)` meta.chatId 可覆寫。
+- **接線**（`renderer/src/floating-assistant.js` `_bigStoreObj`）：index 用 localStorage `fa.bigStashIndex.v1`，chatId 取 `this._chatIndex.currentId`，建 store 後 `restore()` 並 log 還原/lost 筆數；`_bigStash(text,label,meta)` 透傳。已重跑 `scripts/embed-code-ui.js` 更新 FA_CHUNK_STORE_SRC/FA_BIG_STASH_SRC（diff 僅該兩行＋接線）。
+- **測試**：big_stash.test.js 新增重啟模擬（新 chunk_store＋新 stash 共用 backend 檔案與索引：restore 後大/小筆逐字讀回、seq 續編 bc_3、remove 同步索引、list 依 chatId 過濾）與 lost 明確回報（ghost bc_7 列 lost、seq 續到 bc_8、lost 自索引移除、無 index restore no-op），共 **39 項全過**；chunk_store.test.js 新增 describe/restore 對拍（序列化往返、壞描述拒絕、無 backend 不登錄），共 **24 項全過**（Electron node 遠端執行）。
+- **邊界（誠實記錄）**：add 後落盤完成前關閉 → 該筆 disk=null，重啟列 lost；網頁版無 stage backend → 全部 lost 但 seq 續編不撞號。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 的 build-assistant.js 等 5 檔，未動）；patch 仍 v790，03:00 前統一 build+deploy。
+- **下一步**：第 2 步瘦身主動門檻（舊 tool 結果合計超約 8k）＋回寫 this.messages；Wine 線 MCI element 驗證、Diablo 解包首跑照 §2.113。

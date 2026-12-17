@@ -91,6 +91,26 @@ function fakeDisk(opts) {
   check('splitText prefers newline', S.splitText('aaaa\nbbbb\ncccc', 9)[0] === 'aaaa\n' && S.splitText('aaaa\nbbbb\ncccc', 9).join('') === 'aaaa\nbbbb\ncccc');
   check('utf8Len', S.utf8Len('中a😀') === 3 + 1 + 4);
 
+  // 8. describe／restore：落盤描述可序列化，重啟（新 store、同一 backend）登錄後逐塊讀回＝原文；壞描述不登錄
+  {
+    const d = fakeDisk();
+    const s1 = S.createStore({ backend: d.backend, chunkChars: 1000 });
+    const orig = '段落內容 abc\n'.repeat(400);
+    const p = await s1.put('bc_1', orig);
+    const desc = JSON.parse(JSON.stringify(s1.describe(p.id)));
+    check('describe serializable', desc && desc.id === p.id && desc.file === 'stage-' + p.id + '.jsonl' && desc.total === orig.length && desc.chunks.length === p.chunks, desc);
+    check('describe memory entry null', (await (async () => { const sm = S.createStore({ chunkChars: 10 }); const pm = await sm.put('u', 'x'.repeat(50)); return sm.describe(pm.id); })()) === null);
+    const s2 = S.createStore({ backend: d.backend, chunkChars: 1000 });
+    check('unknown before restore', !(await s2.get(p.id, 0)).ok);
+    check('restore ok', s2.restore(desc) === true && s2.has(p.id));
+    let joined = ''; for (let i = 0; i < p.chunks; i++) joined += (await s2.get(p.id, i)).text;
+    check('restored chunks equal original', joined === orig, joined.length);
+    check('restore rejects bad desc', s2.restore(null) === false && s2.restore({ id: 'x' }) === false
+      && s2.restore({ id: 'y', file: 'f', total: 1, chunks: [{ start: -1, bytes: 1, chars: 1, off: 0 }] }) === false && !s2.has('y'));
+    const s3 = S.createStore({ chunkChars: 1000 }); // 無 backend（網頁版）不登錄
+    check('restore without backend false', s3.restore(desc) === false && !s3.has(p.id));
+  }
+
   if (bad.length) { console.error('FAIL ' + bad.length + ' 項：\n  ' + bad.join('\n  ')); process.exit(1); }
   console.log('chunk_store.test.js：全部通過（' + ok + ' 項）');
 })().catch((e) => { console.error('測試例外：', e); process.exit(1); });
