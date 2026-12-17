@@ -423,4 +423,39 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+{
+  // x87 PC=24 fast path（§2.111）：CW=0x0c3f（WinQuake：PC24、RC 向零、全遮罩）下
+  // fld/fmul/fxch/fistp 與 fsubr 符號；結果須與 BigInt 精確路徑逐位元相同（差分測試另行驗證）
+  for (const jit of [false, true]) {
+    const c = mkCpu(jit, 1);
+    const code = [
+      0xc7, 0x05, 0x00, 0x40, 0, 0, 0x3f, 0x0c, 0, 0,   // mov [0x4000], 0x0c3f
+      0xd9, 0x2d, 0x00, 0x40, 0, 0,                     // fldcw [0x4000]
+      0xd9, 0x05, 0x10, 0x40, 0, 0,                     // fld dword [0x4010]  (1.5)
+      0xd9, 0x05, 0x14, 0x40, 0, 0,                     // fld dword [0x4014]  (2.25)
+      0xd8, 0xc9,                                       // fmul st1            -> 3.375
+      0xd9, 0xc0,                                       // fld st0
+      0xd8, 0x35, 0x10, 0x40, 0, 0,                     // fdiv dword [0x4010] -> 2.25
+      0xdb, 0x1d, 0x20, 0x40, 0, 0,                     // fistp [0x4020]      -> 2（向零）
+      0xdb, 0x1d, 0x24, 0x40, 0, 0,                     // fistp [0x4024]      -> 3
+      0xd9, 0x05, 0x10, 0x40, 0, 0,                     // fld 1.5
+      0xd9, 0x05, 0x14, 0x40, 0, 0,                     // fld 2.25
+      0xd8, 0xe9,                                       // fsubr st1 = 1.5-2.25 = -0.75
+      0xd9, 0x1d, 0x28, 0x40, 0, 0,                     // fstp dword [0x4028]
+      0xdd, 0xd8,                                       // fstp st0（丟棄 1.5）
+      0xdd, 0xd8,                                       // fstp st0（丟棄最初的 1.5）
+      0xc3,
+    ];
+    load(c, PROG, code);
+    prep(c);
+    c.dv.setFloat32(0x4010, 1.5, true);
+    c.dv.setFloat32(0x4014, 2.25, true);
+    c.run(PROG);
+    check(c.dv.getInt32(0x4020, true) === 2, 'x87 PC24 fdiv/fistp 向零（jit=' + jit + '）');
+    check(c.dv.getInt32(0x4024, true) === 3, 'x87 PC24 fmul/fistp（jit=' + jit + '）');
+    check(c.dv.getFloat32(0x4028, true) === -0.75, 'x87 PC24 fsubr 符號（jit=' + jit + '）');
+    check(c.fpu.cw === 0x0c3f && ((c.fpu.sw >> 11) & 7) === 0, 'x87 PC24 堆疊平衡（jit=' + jit + '）');
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');

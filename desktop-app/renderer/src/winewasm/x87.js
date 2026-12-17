@@ -270,12 +270,16 @@
   function phys(f, i) { return (top(f) + i) & 7; }
   function setTag(f, p, se, m) { f.tw = (f.tw & ~(3 << (2 * p))) | (tagOf(se, m) << (2 * p)); }
   function setRaw(f, p, r) { f.regs[p] = { se: r.se, m: r.m }; setTag(f, p, r.se, r.m); }
-  function getRaw(f, i) { const r = f.regs[phys(f, i)]; return { se: r.se, m: r.m }; }
+  // §2.111：暫存器可帶 mant24 快取（24 位元精確有效數；0＝零、-1＝非精確、undefined＝未知）
+  // 與 mStale（m 待由 mant24 物化）。慢路徑讀 m 前先 matReg，熱路徑完全不碰 BigInt。
+  function matReg(r) { if (r.mStale) { r.m = BigInt(r.mant24) << 40n; r.mStale = false; } }
+  function getRaw(f, i) { const r = f.regs[phys(f, i)]; matReg(r); return { se: r.se, m: r.m }; }
   // 讀 ST(i) 為內部數值；空的暫存器（堆疊下溢）回傳不定數並設 IE＋SF
   function getST(f, i) {
     const p = phys(f, i);
     if (((f.tw >> (2 * p)) & 3) === TAG_EMPTY) { f.sw |= SW_IE | SW_SF; return dec80(DEF_NAN.se, DEF_NAN.m); }
     const r = f.regs[p];
+    matReg(r);
     return dec80(r.se, r.m);
   }
   function putST(f, i, r) { setRaw(f, phys(f, i), r); }
@@ -609,6 +613,173 @@
   }
   const BCD_INDEFINITE = [0, 0, 0, 0, 0, 0, 0, 0xc0, 0xff, 0xff];   // fbstp 的不定值
 
+  // ---------- PC=24（單精度精度控制）fast path（§2.111） ----------
+  // WinQuake 以 CW=0x0c3f 執行（PC=24、RC=向零、例外全遮罩），熱迴圈每幀數十萬條 x87 指令
+  // 全走 BigInt 精確路徑（每條約 300–900ns）＋JIT escape。運算元若為 24 位元有效數精確值
+  // （fld m32 與 PC24 運算結果皆然），加減乘除可用 Number 整數（<2^53）精確算完再捨入到
+  // 24 位元，與 BigInt 路徑逐位元相同（指數範圍仍是 80 位元，PC 只限有效數）。
+  // 條件：PC=24、例外全遮罩、運算元有限且 24 位元精確、指數在安全範圍；其餘一律回退原路徑。
+  // 值表示：[neg, mant, exp]，值 = mant × 2^(exp-23)，mant 為 24 位元（或 0）。
+  const F24_LOW40 = (1n << 40n) - 1n;
+  const F24A = [0, 0, 0], F24B = [0, 0, 0];   // 暫存（單執行緒、運算中不重入）
+  function f24Gate(f) { return ((f.cw >> 8) & 3) === 0 && (f.cw & 0x3f) === 0x3f; }
+  function f24FromReg(f, p, out) {
+    if (((f.tw >> (2 * p)) & 3) === TAG_EMPTY) return false;
+    const r = f.regs[p], ex = r.se & 0x7fff;
+    if (r.mant24 === undefined) {   // 首次遇到：由 se/m 算一次並快取（之後熱路徑零 BigInt）
+      if (ex === 0) r.mant24 = r.m === 0n ? 0 : -1;
+      else if (ex === 0x7fff || (r.m & F24_LOW40) !== 0n) r.mant24 = -1;
+      else { const mant = Number(r.m >> 40n); r.mant24 = mant < 0x800000 ? -1 : mant; }
+    }
+    if (r.mant24 < 0) return false;
+    out[0] = (r.se & 0x8000) !== 0;
+    if (r.mant24 === 0) { out[1] = 0; out[2] = 0; return true; }
+    const exp = ex - 16383;
+    if (exp > 1000 || exp < -1000) return false;
+    out[1] = r.mant24; out[2] = exp;
+    return true;
+  }
+  // m32 位元 → out；回傳 1 正常、2 次常態（DE）、0 回退（inf/NaN）
+  function f24FromF32(bits, out) {
+    const ex = (bits >>> 23) & 0xff, fr = bits & 0x7fffff;
+    out[0] = (bits >>> 31) !== 0;
+    if (ex === 0xff) return 0;
+    if (ex === 0) {
+      if (fr === 0) { out[1] = 0; out[2] = 0; return 1; }
+      let mant = fr, exp = -126;
+      while (mant < 0x800000) { mant <<= 1; exp--; }
+      out[1] = mant; out[2] = exp;
+      return 2;
+    }
+    out[1] = fr | 0x800000; out[2] = ex - 127;
+    return 1;
+  }
+  function bitlenNum(n) {   // n 為正整數 <2^53
+    let bl = 0;
+    if (n >= 4294967296) { bl += 32; n = Math.floor(n / 4294967296); }
+    return bl + 32 - Math.clz32(n);
+  }
+  // 把 mant × 2^e2（mant 正整數，另加 sticky 表示其下還有非零位元）依 RC 捨入到 24 位元，
+  // 寫入實體暫存器 dstP；de＝運算元次常態（設 DE）。PE/C1 與 BigInt 路徑相同。
+  function f24Store(f, dstP, neg, mant, e2, sticky, de) {
+    const rc = (f.cw >> 10) & 3;
+    const bl = bitlenNum(mant), shift = bl - 24;
+    let keep, inexact;
+    if (shift > 0) {
+      const div = 2 ** shift;
+      keep = Math.floor(mant / div);
+      const rem = mant - keep * div, half = div / 2;
+      inexact = rem > 0 || sticky;
+      let up = false;
+      if (inexact) {
+        if (rc === 0) up = rem > half || (rem === half && (sticky || (keep & 1) === 1));
+        else if (rc === 1) up = neg;
+        else if (rc === 2) up = !neg;
+      }
+      if (up) keep++;
+      f.sw = (f.sw & ~SW_C1) | (up ? SW_C1 : 0);
+    } else {
+      keep = mant * (2 ** -shift);
+      inexact = sticky;
+      const up = inexact && ((rc === 1 && neg) || (rc === 2 && !neg));
+      if (up) keep++;
+      f.sw = (f.sw & ~SW_C1) | (up ? SW_C1 : 0);
+    }
+    let E = e2 + bl - 1;
+    if (keep >= 0x1000000) { keep >>= 1; E++; }
+    if (inexact) f.sw |= SW_PE;
+    if (de) f.sw |= SW_DE;
+    const r = f.regs[dstP];
+    r.se = (neg ? 0x8000 : 0) | (E + 16383);
+    r.mant24 = keep; r.mStale = true;
+    f.tw = (f.tw & ~(3 << (2 * dstP))) | (TAG_VALID << (2 * dstP));
+  }
+  function f24StoreZero(f, dstP, neg, de) {
+    f.sw &= ~SW_C1;
+    if (de) f.sw |= SW_DE;
+    const r = f.regs[dstP];
+    r.se = neg ? 0x8000 : 0; r.mant24 = 0; r.mStale = true;
+    f.tw = (f.tw & ~(3 << (2 * dstP))) | (TAG_ZERO << (2 * dstP));
+  }
+  // ARITH 鍵：0 add、1 mul、4 sub（a-b）、5 subr（b-a）、6 div（a/b）、7 divr（b/a）
+  function f24Arith(f, dstP, op, a, b, de) {
+    let an = a[0], am = a[1], ae = a[2], bn = b[0], bm = b[1], be = b[2];
+    if (op === 4) bn = !bn;
+    else if (op === 5) { const tn = an, tm = am, te = ae; an = bn; am = bm; ae = be; bn = !tn; bm = tm; be = te; }   // subr = b-a
+    else if (op === 7) { const tn = an, tm = am, te = ae; an = bn; am = bm; ae = be; bn = tn; bm = tm; be = te; op = 6; }
+    if (op === 1) {   // mul
+      const neg = an !== bn;
+      if (am === 0 || bm === 0) { f24StoreZero(f, dstP, neg, de); return true; }
+      f24Store(f, dstP, neg, am * bm, ae + be - 46, false, de);
+      return true;
+    }
+    if (op === 6) {   // div
+      if (bm === 0) return false;   // 除以零（ZE/無窮）交給原路徑
+      const neg = an !== bn;
+      if (am === 0) { f24StoreZero(f, dstP, neg, de); return true; }
+      const num = am * 134217728;   // am × 2^27 < 2^51，精確
+      let q = Math.floor(num / bm);
+      let rem = num - q * bm;
+      while (rem < 0) { q--; rem += bm; }
+      while (rem >= bm) { q++; rem -= bm; }
+      f24Store(f, dstP, neg, q, ae - be - 27, rem !== 0, de);
+      return true;
+    }
+    // add（sub/subr 已轉成帶號加法）
+    if (am === 0 && bm === 0) { f24StoreZero(f, dstP, an === bn ? an : ((f.cw >> 10) & 3) === 1, de); return true; }
+    if (am === 0) { f24Store(f, dstP, bn, bm, be - 23, false, de); return true; }
+    if (bm === 0) { f24Store(f, dstP, an, am, ae - 23, false, de); return true; }
+    if (an === bn) {
+      if (ae < be) { const tm = am, te = ae; am = bm; ae = be; bm = tm; be = te; }
+      const diff = ae - be;
+      if (diff > 27) f24Store(f, dstP, an, am, ae - 23, true, de);
+      else f24Store(f, dstP, an, am * (2 ** diff) + bm, be - 23, false, de);
+      return true;
+    }
+    // 異號：|a|-|b|，結果符號取量值大者
+    let neg = an;
+    if (ae < be || (ae === be && am < bm)) {
+      const tm = am, te = ae; am = bm; ae = be; bm = tm; be = te; neg = bn;
+    }
+    if (ae === be && am === bm) { f24StoreZero(f, dstP, ((f.cw >> 10) & 3) === 1, de); return true; }
+    const diff = ae - be;
+    if (diff > 27) f24Store(f, dstP, neg, am * 8 - 1, ae - 26, true, de);
+    else f24Store(f, dstP, neg, am * (2 ** diff) - bm, be - 23, false, de);
+    return true;
+  }
+  // fist/fistp m32（PC24、24 位元精確值）：回傳整數或 null（回退：超範圍/非精確）。
+  // 旗標行為與 toIntStore 相同（不設 PE/C1）。
+  function f24ToInt32(f, p, truncate) {
+    if (!f24FromReg(f, p, F24A)) return null;
+    const neg = F24A[0], mant = F24A[1], exp = F24A[2];
+    if (mant === 0) return 0;
+    if (exp >= 31) return null;   // 可能超範圍，交給原路徑判 IE
+    const rc = truncate ? 3 : (f.cw >> 10) & 3;
+    let v;
+    if (exp >= 23) {
+      v = mant * (2 ** (exp - 23));   // exp<31 → v<2^31，精確
+    } else {
+      const sh = 23 - exp;
+      if (sh >= 25) {
+        // |x| < 0.5：只有 RC 向下（負）/向上（正）會進到 1
+        v = (rc === 1 && neg) || (rc === 2 && !neg) ? 1 : 0;
+        return neg ? -v : v;
+      }
+      const div = 2 ** sh;
+      v = Math.floor(mant / div);
+      const rem = mant - v * div, half = div / 2;
+      let up = false;
+      if (rem > 0) {
+        if (rc === 0) up = rem > half || (rem === half && (v & 1) === 1);
+        else if (rc === 1) up = neg;
+        else if (rc === 2) up = !neg;
+      }
+      if (up) v++;
+    }
+    if (v > 2147483648 || (v === 2147483648 && !neg)) return null;
+    return neg ? -v : v;
+  }
+
   function execX87(cpu, ins, next, mkSig, mkIll) {
     const f = cpu.fpu || (cpu.fpu = newState());
     const S = cpu.S, dv = cpu.dv;
@@ -648,7 +819,12 @@
       };
       switch (b) {
         case 0xd8: case 0xdc: {   // 單精度／倍精度浮點：ST0 op= m32／m64，或比較
-          const o = reg; const x = b === 0xd8 ? dec32(dv.getUint32(rdRd(4), true)) : rdF64();
+          const o = reg;
+          if (b === 0xd8 && ARITH[o] && f24Gate(f)) {   // §2.111 PC24 fast path
+            const k = f24FromF32(dv.getUint32(rdRd(4), true), F24B);
+            if (k && f24FromReg(f, top(f), F24A) && f24Arith(f, top(f), o, F24A, F24B, false)) break;   // m32 denormal 不設 DE（與 dec32 原路徑一致）
+          }
+          const x = b === 0xd8 ? dec32(dv.getUint32(rdRd(4), true)) : rdF64();
           if (o === 2 || o === 3) { setCC(f, compare(f, getST(f, 0), x, false)); if (o === 3) pop(f); break; }
           const fn = ARITH[o]; if (!fn) return unsup();
           const res = arith(fn, getST(f, 0), x);
@@ -666,8 +842,28 @@
         }
         case 0xd9: {
           switch (reg) {
-            case 0: { const o = rdRd(4); push(f, toE80(dec32(dv.getUint32(o, true)))); break; }
-            case 2: case 3: { const v = toF32(getST(f, 0), rcOf(f.cw), {}); dv.setUint32(wrRd(4), v, true); if (reg === 3) pop(f); break; }
+            case 0: {   // fld m32（§2.111：精確轉換，不經 BigInt 捨入核心）
+              const bits = dv.getUint32(rdRd(4), true);
+              if (f24FromF32(bits, F24A)) {
+                f.sw = (f.sw & ~0x3800) | (((top(f) + 7) & 7) << 11);
+                const p = top(f), r = f.regs[p];
+                r.mant24 = F24A[1]; r.mStale = true;
+                if (F24A[1] === 0) { r.se = F24A[0] ? 0x8000 : 0; f.tw = (f.tw & ~(3 << (2 * p))) | (TAG_ZERO << (2 * p)); }
+                else { r.se = (F24A[0] ? 0x8000 : 0) | (F24A[2] + 16383); f.tw = (f.tw & ~(3 << (2 * p))) | (TAG_VALID << (2 * p)); }
+                break;
+              }
+              push(f, toE80(dec32(bits))); break;
+            }
+            case 2: case 3: {   // fst/fstp m32：24 位元精確且指數在 m32 範圍內直接寫位元
+              if (f24FromReg(f, top(f), F24A) && (F24A[1] === 0 || (F24A[2] >= -126 && F24A[2] <= 127))) {
+                const bits = F24A[1] === 0 ? (F24A[0] ? 0x80000000 : 0)
+                  : ((F24A[0] ? 0x80000000 : 0) | ((F24A[2] + 127) << 23) | (F24A[1] & 0x7fffff)) >>> 0;
+                dv.setUint32(wrRd(4), bits, true);
+                if (reg === 3) pop(f);
+                break;
+              }
+              const v = toF32(getST(f, 0), rcOf(f.cw), {}); dv.setUint32(wrRd(4), v, true); if (reg === 3) pop(f); break;
+            }
             case 4: fldenv(cpu, f, a); break;
             case 5: f.cw = dv.getUint16(rdRd(2), true); break;
             case 6: fnstenv(cpu, f, a); break;
@@ -679,9 +875,9 @@
         case 0xdb: {
           switch (reg) {
             case 0: push(f, fromBigInt(rdInt(4))); break;
-            case 1: { wrInt(toIntStore(32, true), 4); pop(f); break; }
-            case 2: { wrInt(toIntStore(32, false), 4); break; }
-            case 3: { wrInt(toIntStore(32, false), 4); pop(f); break; }
+            case 1: { const v = f24ToInt32(f, top(f), true); if (v !== null) { dv.setInt32(wrRd(4), v, true); pop(f); break; } wrInt(toIntStore(32, true), 4); pop(f); break; }
+            case 2: { const v = f24ToInt32(f, top(f), false); if (v !== null) { dv.setInt32(wrRd(4), v, true); break; } wrInt(toIntStore(32, false), 4); break; }
+            case 3: { const v = f24ToInt32(f, top(f), false); if (v !== null) { dv.setInt32(wrRd(4), v, true); pop(f); break; } wrInt(toIntStore(32, false), 4); pop(f); break; }
             case 5: push(f, rdF80()); break;
             case 7: { const o = wrRd(10); const r = getRaw(f, 0); dv.setUint32(o, Number(r.m & 0xffffffffn), true); dv.setUint32(o + 4, Number(r.m >> 32n), true); dv.setUint16(o + 8, r.se, true); pop(f); break; }
             default: return unsup();
@@ -745,19 +941,43 @@
     switch (b) {
       case 0xd8: {   // ST0 op= ST(i)
         if (reg === 2 || reg === 3) { setCC(f, compare(f, getST(f, 0), getST(f, i), false)); if (reg === 3) pop(f); break; }
+        if (ARITH[reg] && f24Gate(f) && f24FromReg(f, top(f), F24A) && f24FromReg(f, phys(f, i), F24B)
+            && f24Arith(f, top(f), reg, F24A, F24B, false)) break;   // §2.111
         const fn = ARITH[reg]; if (!fn) return unsup();
         const res = arith(fn, getST(f, 0), getST(f, i)); putST(f, 0, res.r);
         if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
         break;
       }
       case 0xd9: {
-        if (reg === 0) { push(f, getRaw(f, i)); break; }                          // fld ST(i)
-        if (reg === 1) { const x = getRaw(f, 0), y = getRaw(f, i); setRaw(f, phys(f, 0), y); setRaw(f, phys(f, i), x); break; }   // fxch
+        if (reg === 0) {   // fld ST(i)：原地複製 se/m（§2.111，免物件配置）
+          const sp = phys(f, i), src = f.regs[sp];
+          f.sw = (f.sw & ~0x3800) | (((top(f) + 7) & 7) << 11);
+          const p = top(f), r = f.regs[p];
+          r.se = src.se; r.m = src.m; r.mant24 = src.mant24; r.mStale = src.mStale;
+          const tg = ((f.tw >> (2 * sp)) & 3) === TAG_EMPTY
+            ? (src.mStale ? (src.mant24 === 0 ? TAG_ZERO : TAG_VALID) : tagOf(src.se, src.m))
+            : (f.tw >> (2 * sp)) & 3;
+          f.tw = (f.tw & ~(3 << (2 * p))) | (tg << (2 * p));
+          break;
+        }
+        if (reg === 1) {   // fxch：原地交換（任一為空時回退原路徑，保持 tag 重算行為）
+          const p0 = phys(f, 0), pi = phys(f, i);
+          if (((f.tw >> (2 * p0)) & 3) !== TAG_EMPTY && ((f.tw >> (2 * pi)) & 3) !== TAG_EMPTY) {
+            const r0 = f.regs[p0], ri = f.regs[pi];
+            const tse = r0.se, tm = r0.m, t24 = r0.mant24, tst = r0.mStale;
+            r0.se = ri.se; r0.m = ri.m; r0.mant24 = ri.mant24; r0.mStale = ri.mStale;
+            ri.se = tse; ri.m = tm; ri.mant24 = t24; ri.mStale = tst;
+            const t0 = (f.tw >> (2 * p0)) & 3, ti = (f.tw >> (2 * pi)) & 3;
+            f.tw = (f.tw & ~(3 << (2 * p0)) & ~(3 << (2 * pi))) | (ti << (2 * p0)) | (t0 << (2 * pi));
+            break;
+          }
+          const x = getRaw(f, 0), y = getRaw(f, i); setRaw(f, phys(f, 0), y); setRaw(f, phys(f, i), x); break;
+        }
         if (reg === 2) { if (i === 0) break; return unsup(); }                    // fnop
         if (reg === 4) {
           switch (i) {
-            case 0: { const r = getRaw(f, 0); putST(f, 0, { se: r.se ^ 0x8000, m: r.m }); break; }   // fchs
-            case 1: { const r = getRaw(f, 0); putST(f, 0, { se: r.se & 0x7fff, m: r.m }); break; }   // fabs
+            case 0: { f.regs[top(f)].se ^= 0x8000; break; }   // fchs（tag 不受符號影響）
+            case 1: { f.regs[top(f)].se &= 0x7fff; break; }   // fabs
             case 4: { setCC(f, compare(f, getST(f, 0), dec80(0, 0n), false)); break; }               // ftst（有序比較）
             case 5: fxam(f, getRaw(f, 0)); break;                                                     // fxam
             default: return unsup();
@@ -819,6 +1039,8 @@
         return unsup();
       }
       case 0xdc: {   // ST(i) op= ST0（反向對應見 ARITH_DC）
+        if (ARITH[ARITH_DC[reg]] && f24Gate(f) && f24FromReg(f, phys(f, i), F24A) && f24FromReg(f, top(f), F24B)
+            && f24Arith(f, phys(f, i), ARITH_DC[reg], F24A, F24B, false)) break;   // §2.111
         const fn = ARITH[ARITH_DC[reg]]; if (fn === undefined) return unsup();
         const res = arith(fn, getST(f, i), getST(f, 0)); putST(f, i, res.r);
         if (raise(f, res.flags)) return mkSig('x87 unmasked exception');
@@ -826,13 +1048,24 @@
       }
       case 0xdd: {
         if (reg === 0) { const p = phys(f, i); f.tw |= (TAG_EMPTY << (2 * p)); break; }   // ffree
-        if (reg === 2) { setRaw(f, phys(f, i), getRaw(f, 0)); break; }                     // fst ST(i)
-        if (reg === 3) { setRaw(f, phys(f, i), getRaw(f, 0)); pop(f); break; }           // fstp ST(i)
+        if (reg === 2 || reg === 3) {   // fst/fstp ST(i)：原地複製（來源空時回退）
+          const p0 = top(f), pi = phys(f, i);
+          if (((f.tw >> (2 * p0)) & 3) !== TAG_EMPTY) {
+            const src = f.regs[p0], r = f.regs[pi];
+            r.se = src.se; r.m = src.m; r.mant24 = src.mant24; r.mStale = src.mStale;
+            f.tw = (f.tw & ~(3 << (2 * pi))) | (((f.tw >> (2 * p0)) & 3) << (2 * pi));
+            if (reg === 3) pop(f);
+            break;
+          }
+          setRaw(f, pi, getRaw(f, 0)); if (reg === 3) pop(f); break;
+        }
         if (reg === 4 || reg === 5) { setCC(f, compare(f, getST(f, 0), getST(f, i), true)); if (reg === 5) pop(f); break; }   // fucom／fucomp
         return unsup();
       }
       case 0xde: {   // ST(i) op= ST0，然後彈出
         if (reg === 3 && i === 1) { setCC(f, compare(f, getST(f, 0), getST(f, 1), false)); pop(f); pop(f); break; }   // fcompp
+        if (ARITH[ARITH_DC[reg]] && f24Gate(f) && f24FromReg(f, phys(f, i), F24A) && f24FromReg(f, top(f), F24B)
+            && f24Arith(f, phys(f, i), ARITH_DC[reg], F24A, F24B, false)) { pop(f); break; }   // §2.111
         const fn = ARITH[ARITH_DC[reg]]; if (fn === undefined) return unsup();
         const res = arith(fn, getST(f, i), getST(f, 0)); putST(f, i, res.r); pop(f);
         if (raise(f, res.flags)) return mkSig('x87 unmasked exception');

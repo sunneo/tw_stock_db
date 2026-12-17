@@ -473,6 +473,10 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
+      // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
+      guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
+      // x87 狀態（§2.111：確認客體 CW 的 PC/RC，決定 f64 fast path 條件）
+      fpu: cpuRef && cpuRef.fpu ? { cw: '0x' + cpuRef.fpu.cw.toString(16), sw: '0x' + cpuRef.fpu.sw.toString(16), tw: '0x' + cpuRef.fpu.tw.toString(16), top: (cpuRef.fpu.sw >> 11) & 7 } : null,
     };
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
