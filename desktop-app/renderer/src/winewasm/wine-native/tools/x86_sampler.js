@@ -39,7 +39,9 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   if (!workerJs || !outJson) { console.error('用法：node tools/x86_sampler.js <worker.js> <assets> <exe> <秒數> <輸出 json>'); process.exit(2); }
   const t0 = Date.now(); const at = () => (Date.now() - t0) / 1000;
   const deadlineMs = +secs * 1000;
+  const loadPhases = {};   // 前置時間分段（§2.103）：assets 載入／worker eval／appFiles／run 訊息時刻；firstSliceAt 減 runMsgAt＝runConsole 設定＋wasm instantiate＋prefix 初始化到第一個客體切片
   const assets = await loadWineAssets((rel) => Promise.resolve(new Uint8Array(fs.readFileSync(path.join(assetDir, 'wine', rel)))));
+  loadPhases.assetsMs = Math.round(at() * 1000);
   const exe = new Uint8Array(fs.readFileSync(exePath));
 
   const lite = !!process.env.SAMPLER_LITE;
@@ -265,6 +267,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const sandbox = { self: self_, __wineX86Probe: probe, __wineWallDeadline: t0 + deadlineMs, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
+  loadPhases.workerEvalAt = +at().toFixed(2);
 
   // 50 個檔案的資料夾（另存對話框列出它們）；按鍵：Alt(18)、F(70)、A(65)
   const files = {}; for (let i = 1; i <= 50; i++) files['/work50/f' + String(i).padStart(2, '0') + '.txt'] = new Uint8Array(Buffer.from('x' + i));
@@ -324,6 +327,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     walk(process.env.SAMPLER_APP_DIR, '');
     console.log('appFiles', Object.keys(appFiles).length, '檔', total, '位元組');
   }
+  loadPhases.runMsgAt = +at().toFixed(2);
   self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
@@ -406,7 +410,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     const res = {
       mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
-      sliceInclSec: +(sliceInclMs / 1000).toFixed(2), sliceMaxDepth, probeCount, firstSliceAt,
+      sliceInclSec: +(sliceInclMs / 1000).toFixed(2), sliceMaxDepth, probeCount, firstSliceAt, loadPhases,
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl,

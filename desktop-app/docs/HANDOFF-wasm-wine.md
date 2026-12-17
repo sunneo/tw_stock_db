@@ -1990,3 +1990,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **載入段**：`firstSliceAt`＝8.07s（npp64），`probeCount`＝1（只有一個 CPU，不存在未追蹤 CPU 吃時間）。牆鐘 50s＝載入／Worker 初始化約 8.1s＋最外層切片 38.5s＋切片外宿主約 3.5s。主視窗 36.6–37.4s 含這 8.1s 前置；assets_loader 逐檔循序 await 且每檔 SHA-256 算兩次，是候選但尚未分段量測，不宣稱占比。
 - **下一步**：(1) 前置 8.1s 分段（assets 載入／worker vm eval／wasm instantiate／prefix 初始化）；(2) CreateWindowEx excl 9.7–10.1s 再分客體 callback 與宿主（每 syscall frame 快照 interp／compileMs 差）；(3) scalar float binop＋cvt inline（剩餘 escape）；(4) notepad Save As smoke；(5) Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）。
 - 本節 commit 含 wine-native/tools/x86_sampler.js 與本節；不 push、不 release。
+
+### 2.103 前置 8.1s 分段＋assets_loader 平行化：載入 1.6–1.8s→0.41–0.43s，firstSlice 8.07→6.4s（2026-12-17，Muse）
+
+- **分段量測**（x86_sampler.js 加 `loadPhases`：assetsMs／workerEvalAt／runMsgAt，配合既有 firstSliceAt）：npp65/66 assets 429/405ms、worker eval 完成 0.47/0.45s、run 訊息 0.50/0.47s、firstSlice 6.44/6.39s。也就是前置時間的主體不是資產載入，而是 runMsg→firstSlice 的約 5.9s（runConsole 設定＋unix/wsrv wasm instantiate＋prefix 初始化，尚未再分段）。
+- **assets_loader 平行化**（web/assets_loader.js）：87 檔共 146.7MB 原本循序 await 且每檔 SHA-256 算兩次（驗證一次、通過後再算一次）；改為有限並行（預設 8 路，`opts.concurrency` 可調）＋單次 SHA，快取不符時只 fresh 重抓該檔再驗（熱更新語意不變，onProgress 仍逐檔回報）。fetchWithCache（Cache Storage＋fetch）並行安全。
+- **microbench**（Electron node、本機 fs、同條件交錯）：舊 1636/1828ms → 新 8 路 450/582ms（4 路 591、16 路 553，8 路已足夠）；單元驗證：正常載入 progress 到 87、dlls 55；模擬 kernel32 快取損壞只 fresh 重抓 1 次成功；fresh 仍損壞正確丟 SHA-256 錯誤。
+- **同條件 sampler**（npp65/66，SAMPLER_JIT=1、50s）：主視窗 32.92/32.01s（1016×666、gui 265、截圖 19,829 bytes 目視正常、failed 29 全 end hlt、endMsg=null），對照 npp62–64 的 36.56–37.42s；firstSlice 6.44/6.39 對照 npp64 的 8.07。誠實註記：主視窗提前約 4s 超出 loader 本身可解釋的約 1.2s（compileMs 也由約 4.1s 降到 3.6–3.8s），含機器快取／run-to-run 變異，不全歸功於本節；可直接歸因的是 assetsMs 405–429ms 與 firstSlice −1.65s。CreateWindowEx excl 9.19/8.87s、MessageCall excl 2.68/2.84s，與 §2.102 同量級。
+- **下一步**：(1) runMsg→firstSlice 約 5.9s 再分段（worker_entry runConsole／m0_run 內 wasm compile+instantiate／prefix 與 registry 載入，考慮 WebAssembly.compileStreaming 或快取 compiled module）；(2) CreateWindowEx excl 約 9s 分客體 callback 與宿主；(3) scalar float binop＋cvt inline（剩餘 escape）；(4) notepad Save As smoke；(5) Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）。
+- 本節 commit 含 wine-native/web/assets_loader.js、wine-native/tools/x86_sampler.js 與本節；不 push、不 release。

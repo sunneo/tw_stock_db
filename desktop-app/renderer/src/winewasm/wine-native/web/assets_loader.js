@@ -13,17 +13,24 @@
     const manifest = JSON.parse(new TextDecoder().decode(await fetchBytes('manifest.json')));
     if (manifest.schema !== 1 || manifest.name !== 'wine-console') throw new Error('不認得的資產 manifest');
     const got = {};
-    let done = 0;
-    for (const f of manifest.files) {
-      // 像熱更新：本機快取的檔案與 manifest 不符（資產被更新過）時，只重新下載這一個檔案，不必使用者清快取、也不重下載整組
+    let done = 0, next = 0;
+    // 有限並行下載＋驗證（預設 8 路，opts.concurrency 可調）：87 檔 146.7MB 循序 await 時，
+    // 每檔 SHA-256 又算兩次，本機 fs 也要 1.6-1.8s；並行＋單次 SHA 降到 0.45-0.58s（§2.103 microbench）。
+    // 像熱更新：快取與 manifest 不符時只 fresh 重抓該檔並再驗一次，不必清快取、不重下載整組。
+    const one = async (f) => {
       let b = await fetchBytes(f.path, false);
-      if (b.length !== f.size || (await sha256(b)) !== f.sha256) b = await fetchBytes(f.path, true);
-      if (b.length !== f.size) throw new Error('資產大小不符：' + f.path + '（' + b.length + ' ≠ ' + f.size + '）');
-      const h = await sha256(b);
-      if (h !== f.sha256) throw new Error('資產 SHA-256 不符：' + f.path);
+      if (b.length !== f.size || (await sha256(b)) !== f.sha256) {
+        b = await fetchBytes(f.path, true);
+        if (b.length !== f.size) throw new Error('資產大小不符：' + f.path + '（' + b.length + ' ≠ ' + f.size + '）');
+        if ((await sha256(b)) !== f.sha256) throw new Error('資產 SHA-256 不符：' + f.path);
+      }
       got[f.path] = b;
       if (opts.onProgress) opts.onProgress(++done, manifest.files.length, f.path);
-    }
+    };
+    const conc = Math.max(1, opts.concurrency || 8);
+    await Promise.all(Array.from({ length: Math.min(conc, manifest.files.length) }, async () => {
+      while (next < manifest.files.length) await one(manifest.files[next++]);
+    }));
     const pick = (dir) => { const o = {}; for (const [k, v] of Object.entries(got)) if (k.startsWith(dir + '/')) o[k.slice(dir.length + 1)] = v; return o; };
     // fonts：只取頂層字型檔（fonts/licenses/ 是授權文字，不進覆蓋層）。舊資產沒有 fonts/ 時為空物件，執行期照舊（不掛字型）。
     const fonts = {};
