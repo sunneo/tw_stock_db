@@ -1855,3 +1855,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
   - JIT 開（`SAMPLER_JIT=1`）：進度明顯較深（對話框 14.32 秒，之後另有 557×472 與兩個 450×310 視窗），`SHGetImageList` 命中 5 次，dedupe 後仍只有同一組參數 `(0x1, ...)` 與同一呼叫者。輸出 `sampler-calls4.json`。
 - **判讀**：在已走到的範圍內，沒有任何 `SHGetImageList(SHIL_JUMBO=4)` 請求，§2.83 的 lazy 修正看起來有擋住 JUMBO 建立；剩餘 alpha 迴圈的來源不在 SHGetImageList 這條路，較可能是 SHGetFileInfo 對 50 個檔案逐一取小圖示時的 PNG 解碼／縮放，或 comdlg32 檔案清單的圖示填充。注意兩次都只截到前段（50 秒），完整 Enter 後工作量仍需本機長跑確認（`run_sampler2.py`，§2.86）。
 - **下一步**：追 `SHGetFileInfoW` 的 uFlags（是否含 SHGFI_ICON／SHGFI_LARGEICON）與 `PrivateExtractIconsW` 尺寸參數；JIT 模式可把進度推進到更深，適合先做呼叫追蹤、再用無 JIT 做指令數定量。
+
+### 2.88 截圖驗證打通＋SHGetFileInfo 旗標＋3D game 路線文件（2026-12-17，Muse）
+
+- 使用者定調目標：優化 Wine、確保走到 Notepad++、最終 3D game on Wine over wasm；並要求看到內容時截圖。且指示：只有需要使用者 take action 才停下來，否則深入處理好。
+- **SHGetFileInfoW 追蹤（JIT，50 秒）**：命中 12 次，uFlags 只有四種：`0x109`（ICON|PIDL|SMALLICON，7 次）、`0x308`（DISPLAYNAME|ICON|PIDL，3 次）、`0x20a08`（ATTR_SPECIFIED|ATTRIBUTES|DISPLAYNAME|PIDL，無圖示）、`0x420b`（SYSICONINDEX|DISPLAYNAME|PIDL|OPENICON|SMALLICON）。沒有 LARGEICON／JUMBO 相關旗標。輸出 `sampler-shgfi.json`。
+- **PrivateExtractIconsW 追蹤（JIT，50 秒）**：0 命中。圖示不走這條路。
+- **截圖**：sampler 的 `SAMPLER_PNG` 把每個 GUI 表面存 PNG；實測取回 notepad 主視窗（選單 File/Edit/Search/View/Help、Ln 1, Col 1）與 Save As 對話框（work50、f01–f50 圖示清單、Save/Cancel、Encoding）兩張，內容完整、圖示正常。之後每個階段以截圖為完成檢查。
+- **路線文件**：新增 `docs/DESIGN.TODO.wine-3d-game.md`（未完成議題）：Notepad（已通）→ Notepad++（純 GDI，下載前回報等同意）→ Quake 軟體渲染 → GLQuake（GL→WebGL）→ Diablo（DirectDraw）→ D3D 遊戲；含檔案區塊對照與資產缺口（wine-v3 manifest 無 opengl32／d3d9／ddraw／dsound／winmm）。
+- **下一步（不等使用者）**：(1) Notepad++ 下載資訊整理後回報使用者同意；(2) alpha 迴圈定量（SAMPLER_FULL 分析 Paeth／zmemcpy 佔比）；(3) 資產擴充清單（遊戲 DLL）與 build_wine_assets 流程確認。
