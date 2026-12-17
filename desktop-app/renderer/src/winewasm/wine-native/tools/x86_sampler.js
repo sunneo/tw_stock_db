@@ -60,8 +60,11 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const phases = [new Map(), new Map()];   // eip → { jit, interp, ns }
   let phase = 0, splitAt = null;
   const gaps = new Map();          // 起點 "eip eax=…" → { n, ms }（完整模式）
-  const sysByEax = new Map();      // 系統呼叫號（eax）→ {n, ms}
-  let sysMs = 0;
+  const sysByEax = new Map();      // 系統呼叫號（eax）→ {n, ms（含巢狀子呼叫）, exclMs（扣子呼叫）}
+  // onInt 會巢狀重入：宿主 callback（WndProc 等）回到客體執行、再陷阱進來。
+  // sysMs 只計最外層（真正的牆鐘占比）；sysInclMs 是舊的逐層加總（會重複計算，僅供對照）。
+  let sysMs = 0, sysInclMs = 0, sysMaxDepth = 0;
+  const sysStack = [];             // 每層 {childMs}：子系統呼叫的含巢狀時間總和
   let stuck = null;   // DeadlineError 時的現場（stuckInfo）
   // 卡住現場：eip 與所在模組、堆疊上的返回位址鏈，以及等待中的伺服端請求（索引→名稱，名稱表 tools/wine10_req_names.json，由 wine-10.0 server/protocol.def 產生）
   const REQ_NAMES = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'wine10_req_names.json'), 'utf8')).names; } catch (_) { return []; } })();
@@ -74,6 +77,10 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       pipeFd: e.pipeFd === undefined ? null : e.pipeFd, interp: cpu.stats ? cpu.stats.interp : null };
   }
   let cpuRef = null, inSliceMs = 0, sliceCalls = 0, nDispatch = 0, gapNs = 0;
+  // runSlice 同樣巢狀重入（callback 客體執行走新的切片）：inSliceMs 只計最外層，
+  // 否則 inRunSliceSec 會大於牆鐘、outRunSliceSec 為負（npp59-61：66s vs 牆鐘 50s）。
+  let sliceDepth = 0, sliceMaxDepth = 0, sliceInclMs = 0, outerSliceStart = null;
+  let probeCount = 0, firstSliceAt = null;   // probeCount＝建過幾個 CPU（只追第一個）；firstSliceAt 分開資產載入與客體執行
   let cur = null, curKey = '', tCur = 0;   // cur＝上一個派送的 entry 物件
   let done = false, end = null;
   let nextDump = Date.now() + DUMP_EVERY_MS;
@@ -87,11 +94,27 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   };
 
   // 系統呼叫（int 0x2e 等陷阱）的宿主時間：包住 onInt（每次陷阱一次，成本很小）。含宿主等待（例如 GetMessage 等輸入）。
+  // exclMs＝本層時間扣掉子系統呼叫，仍含 callback 客體執行（WndProc 等未陷阱的部分）與宿主工作；
+  // ms（含巢狀）只適合看「這個呼叫底下總共花多久」，排名要用 exclMs，否則外層呼叫永遠霸榜。
   const wrapSys = (cpu) => {
     if (cpu.sysWrapped || !cpu.onInt) return;
     cpu.sysWrapped = true;
     const oi = cpu.onInt;
-    cpu.onInt = (vec, c) => { const t = performance.now(); const k = (cpu.S[0] >>> 0).toString(16); try { return oi(vec, c); } finally { const d = performance.now() - t; sysMs += d; const s = sysByEax.get(k) || { n: 0, ms: 0 }; s.n++; s.ms += d; sysByEax.set(k, s); } };
+    cpu.onInt = (vec, c) => {
+      const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16), frame = { childMs: 0 };
+      sysStack.push(frame);
+      if (sysStack.length > sysMaxDepth) sysMaxDepth = sysStack.length;
+      try { return oi(vec, c); } finally {
+        const d = performance.now() - t;
+        sysStack.pop();
+        const parent = sysStack[sysStack.length - 1];
+        if (parent) parent.childMs += d; else sysMs += d;
+        sysInclMs += d;
+        const s = sysByEax.get(k) || { n: 0, ms: 0, exclMs: 0 };
+        s.n++; s.ms += d; s.exclMs += Math.max(0, d - frame.childMs);
+        sysByEax.set(k, s);
+      }
+    };
   };
 
   // 部分統計（長跑中途寫檔，供判讀；不影響結果）
@@ -137,7 +160,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   };
 
   const probe = (cpu) => {
-    if (cpuRef) return;            // 只追第一個 CPU（主行程）
+    probeCount++;
+    if (cpuRef) return;            // 只追第一個 CPU（主行程）；其餘 CPU 的時間落在 outRunSliceSec
     cpuRef = cpu;
     if (process.env.SAMPLER_JITCOUNT) cpu.countJitInstr = true;   // 量測：JIT 內執行的指令數（狀態區 slot 31）；建構後、編譯前設定
     const rs = cpu.runSlice.bind(cpu);
@@ -147,16 +171,25 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       sliceCalls++;
       const tn = Date.now();
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
-      const t = performance.now();
+      const t = performance.now(), outer = sliceDepth === 0;
+      if (outer) { outerSliceStart = t; if (firstSliceAt === null) firstSliceAt = +at().toFixed(2); }
+      sliceDepth++;
+      if (sliceDepth > sliceMaxDepth) sliceMaxDepth = sliceDepth;
+      const leaveSlice = () => {
+        const d = performance.now() - t;
+        sliceInclMs += d;
+        if (outer) { inSliceMs += d; outerSliceStart = null; }
+        sliceDepth--;
+      };
       let r, ended = null;
       try { r = rs(eip, budget); }
       catch (e) {
         // 牆鐘截止：客體卡在等待伺服端回覆。記錄卡住的現場（eip、返回位址鏈、等待中的請求名稱）後收尾
         // 事件結束（SAMPLER_END=event）：閒置鉤子丟出 IdleEnd；這時還要把這個切片的時間算進去，所以先不收尾
         if (e && (e.name === 'DeadlineError' || e.name === 'IdleEnd')) ended = e;
-        else { inSliceMs += performance.now() - t; throw e; }
+        else { leaveSlice(); throw e; }
       }
-      inSliceMs += performance.now() - t;
+      leaveSlice();
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
@@ -296,6 +329,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
     if (done) return; done = true;
+    if (outerSliceStart !== null) { inSliceMs += performance.now() - outerSliceStart; outerSliceStart = null; }
     const wall = at();
     const cpu = cpuRef;
     const mods = cpu ? ldrModules(cpu) : [];
@@ -357,7 +391,10 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
-    const sysTop = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 10);
+    const sysAll = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0), exclMs: +s.exclMs.toFixed(0) }));
+    const sysTop = sysAll.slice().sort((a, b) => b.ms - a.ms).slice(0, 10);
+    const sysTopExcl = sysAll.slice().sort((a, b) => b.exclMs - a.exclMs).slice(0, 10);
+    const sysExclSumMs = sysAll.reduce((a, s) => a + s.exclMs, 0);   // 應≈sysMs（望遠鏡加總＝最外層總和）
     const busySec = (inSliceMs - sysMs) / 1000;
     // 固定工作量（事件結束模式）：Enter 注入到閒置收尾之間的直譯指令數與客體忙碌時間
     const fixed = EVENT_END && splitStat && cpu ? {
@@ -369,7 +406,10 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     const res = {
       mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end, stdout: Buffer.concat(out).toString('latin1').slice(0, 200), wallSec: +wall.toFixed(1),
       inRunSliceSec: +inSec.toFixed(2), outRunSliceSec: +(wall - inSec).toFixed(2), sliceCalls,
-      sysSec: +(sysMs / 1000).toFixed(2), busySec: +busySec.toFixed(2), sysTop,
+      sliceInclSec: +(sliceInclMs / 1000).toFixed(2), sliceMaxDepth, probeCount, firstSliceAt,
+      sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
+      sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
+      busySec: +busySec.toFixed(2), sysTop, sysTopExcl,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
@@ -381,7 +421,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
     console.log('mode', res.mode, 'jit', jitOn, 'stop', why, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
-    console.log('系統呼叫（含宿主等待）', res.sysSec, 's；客體忙碌（不含系統呼叫）', res.busySec, 's；前幾名', JSON.stringify(sysTop.slice(0, 3)));
+    console.log('系統呼叫最外層（含宿主等待）', res.sysSec, 's（逐層加總', res.sysInclSec, 's、最大巢狀', sysMaxDepth, '層）；客體忙碌（不含系統呼叫）', res.busySec, 's');
+    console.log('系統呼叫 excl 前幾名', JSON.stringify(sysTopExcl.slice(0, 5)));
     if (stats && stats.jitInstr != null) console.log('JIT 內指令', stats.jitInstr);
     if (stats) console.log('直譯指令', stats.interp, '；每秒（忙碌時間內）', res.interpInstrPerBusySec, '；JIT 呼叫', stats.jitCalls, '；編譯', stats.compiled, '（' + stats.compileMs + ' ms）；逃脫', stats.escapeHits);
     for (const r of gapTop.slice(0, 3)) console.log('  長間隔', r.at, 'n', r.n, 'ms', r.ms);
