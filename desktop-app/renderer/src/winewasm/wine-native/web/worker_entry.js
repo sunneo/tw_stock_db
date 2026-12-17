@@ -102,7 +102,9 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
-    mk('/.wine-exe', { [msg.exeName]: msg.exe }), mk('/usr/lib/wine', dllTree2),
+    // appFiles：程式資料夾的附帶檔案（相對路徑 → Uint8Array），與 exe 同掛在 /.wine-exe
+    // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
+    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, msg.appFiles || {})), mk('/usr/lib/wine', dllTree2),
   ];
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。

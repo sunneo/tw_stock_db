@@ -35,7 +35,7 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 128;
+  const STATE_BYTES = 256;   // slot 0..31 同前；32..63 = XMM0..7（每暫存器 4 個 slot）；26 = MXCSR
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
@@ -181,6 +181,7 @@
       if (b === 0xf4) return { op: 'hlt' };
       if (b === 0x98) return { op: 'gx', k: 'cwde', o16 };   // 66 98：cbw（AX＝符號延伸的 AL）
       if (b === 0x99) return { op: 'gx', k: 'cdq', o16 };    // 66 99：cwd（DX＝AX 的符號）
+      if (b === 0x9e || b === 0x9f) return { op: 'gx', k: b === 0x9f ? 'lahf' : 'sahf' };   // lahf／sahf（AH ↔ SF ZF AF PF CF；AF 未追蹤，讀 0、寫忽略）
       if (b >= 0x91 && b <= 0x97) return { op: 'gx', k: 'xchg', size: 32, a: { k: 'r', r: 0 }, b: { k: 'r', r: b - 0x90 } };
       if (b === 0x68) return { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
       if (b === 0x6a) return { op: 'gx', k: 'push', src: { k: 'i', v: i8() } };
@@ -379,10 +380,20 @@
           const mo = modrm(32);
           return { op: 'gx', k: 'movx16', signed: b2 === 0xbf, d: mo.reg, src: mo.rm };
         }
-        if (b2 === 0xae) {   // 群組 15：fxsave／fxrstor（記憶體）；mod=3 的 lfence／mfence／sfence 在單一執行緒模型下為 nop
+        if (b2 === 0xae) {   // 群組 15：fxsave／fxrstor／ldmxcsr／stmxcsr（記憶體）；mod=3 的 lfence／mfence／sfence 在單一執行緒模型下為 nop
           const mo = modrm(32);
           if (mo.mod !== 3 && (mo.reg === 0 || mo.reg === 1)) return { op: 'x87state', save: mo.reg === 0, mem: mo.rm };
+          if (mo.mod !== 3 && (mo.reg === 2 || mo.reg === 3)) return { op: 'gx', k: 'mxcsr', load: mo.reg === 2, mem: mo.rm };
           return { op: 'nop' };
+        }
+        // SSE／SSE2（現代編譯器產生的 Windows 程式預設就用，如 Notepad++ 的 xorps）：前綴 66／F2／F3 決定形式。
+        // 語意在 execSse；JIT 對未知 gx 形式走 escape，由直譯器執行（同一份語意）。
+        if ((b2 >= 0x10 && b2 <= 0x17) || (b2 >= 0x28 && b2 <= 0x2f) || (b2 >= 0x50 && b2 <= 0x5f) ||
+            (b2 >= 0x60 && b2 <= 0x76) || (b2 >= 0x7c && b2 <= 0x7f) || b2 === 0xc2 || b2 === 0xc4 || b2 === 0xc5 || b2 === 0xc6 ||
+            (b2 >= 0xd0 && b2 <= 0xfe)) {
+          const mo = modrm(32);
+          const imm = (b2 === 0x70 || b2 === 0x71 || b2 === 0x72 || b2 === 0x73 || b2 === 0xc2 || b2 === 0xc4 || b2 === 0xc5 || b2 === 0xc6) ? u8() : null;
+          return { op: 'gx', k: 'sse', pfx: pfx ? '66' : rep === 'rep' ? 'f3' : rep === 'repne' ? 'f2' : '', b2, reg: mo.reg, rm: mo.rm, imm };
         }
         fail('unsupported opcode 0x0f ' + hex(b2));
       }
@@ -566,6 +577,7 @@
       this.prot.fill(15, 0, Math.ceil(this.cacheBase / PROT_PAGE));
       this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
       this.S[19] = this.stackFloor;   // 狀態區 slot 19：堆疊下限（每個執行緒可以不同；JIT 也從這裡讀）
+      this.S[26] = 0x1f80;   // MXCSR 預設值（SSE；fxsave／ldmxcsr 用）
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
       this.dcache = new Map();
@@ -885,7 +897,17 @@
           }
           // idiv
           const dv = BigInt(d | 0);
-          if (dv === 0n) throw new GuestSignal(SIG_FPE, 1, -1, 'divide by zero at eip ' + hex(eip));
+          if (dv === 0n) {
+            // 診斷：除數為零時附暫存器與 ESI/EDI 周邊記憶體，定位是哪個物件欄位未初始化
+            let dbg = ' regs=' + Array.from({length:8},(_,i)=>hex(S[i]>>>0)).join(',');
+            for (const [nm,base] of [['esi',S[6]>>>0],['edi',S[7]>>>0]]) {
+              if (base > 0x10000 && base < 0x7f000000) {
+                const words=[]; for (let o=0;o<0x180;o+=4) words.push(hex(this.dv.getUint32(base+o,true)));
+                dbg += ' ' + nm + '@' + hex(base) + '=[' + words.join(',') + ']';
+              }
+            }
+            throw new GuestSignal(SIG_FPE, 1, -1, 'divide by zero at eip ' + hex(eip) + dbg);
+          }
           const n = (BigInt(S[2] | 0) << 32n) + BigInt(S[0] >>> 0);
           const q = n / dv, rem = n % dv;
           if (q > 2147483647n || q < -2147483648n) throw new GuestSignal(SIG_FPE, 2, -1, 'divide overflow at eip ' + hex(eip));
@@ -896,9 +918,323 @@
       }
     }
 
+
+    // SSE／SSE2 語意：XMM0..7 在狀態區 slot 32..63（每暫存器 4 個 int32 lane，小端序）。
+    // 浮點以 JS number（f64）運算後依形式捨入到 f32／f64；MXCSR 的捨入模式與例外遮罩不模擬（預設最近捨入）。
+    // MMX 形式（無 66 前綴的整數運算）以 XMM 低 64 位元代替 MM 暫存器（高 64 位元清零）：
+    // 編譯器產生的 SSE2 程式不用 MMX，混用時結果與原生不同，屬已知限制。
+    execSse(ins, eip, next) {
+      const S = this.S, dv = this.dv, b2 = ins.b2, pfx = ins.pfx;
+      const xo = 32 + 4 * ins.reg;
+      const dst = [S[xo], S[xo + 1], S[xo + 2], S[xo + 3]];
+      const scratch = this._sseScratch || (this._sseScratch = new DataView(new ArrayBuffer(16)));
+      const f32 = (i) => { scratch.setInt32(0, i, true); return scratch.getFloat32(0, true); };
+      const i32f = (f) => { scratch.setFloat32(0, f, true); return scratch.getInt32(0, true); };
+      const f64 = (lo, hi) => { scratch.setInt32(0, lo, true); scratch.setInt32(4, hi, true); return scratch.getFloat64(0, true); };
+      const i64f = (f) => { scratch.setFloat64(0, f, true); return [scratch.getInt32(0, true), scratch.getInt32(4, true)]; };
+      const memEa = () => this.eaOf(ins.rm) >>> 0;
+      const src128 = () => {
+        if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; return [S[o], S[o + 1], S[o + 2], S[o + 3]]; }
+        const a = this.checkSpan(memEa(), 16, NEED_R);
+        return [dv.getInt32(a, true), dv.getInt32(a + 4, true), dv.getInt32(a + 8, true), dv.getInt32(a + 12, true)];
+      };
+      const src64 = () => {
+        if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; return [S[o], S[o + 1]]; }
+        const a = this.checkSpan(memEa(), 8, NEED_R);
+        return [dv.getInt32(a, true), dv.getInt32(a + 4, true)];
+      };
+      const src32 = () => ins.rm.k === 'r' ? S[ins.rm.r] : dv.getInt32(this.checkSpan(memEa(), 4, NEED_R), true);
+      const put = (lanes) => { for (let i = 0; i < 4; i++) S[xo + i] = lanes[i] | 0; return next; };
+      const store128 = (lanes) => {
+        if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; for (let i = 0; i < 4; i++) S[o + i] = lanes[i] | 0; return next; }
+        const a = this.checkSpan(memEa(), 16, NEED_W);
+        for (let i = 0; i < 4; i++) dv.setInt32(a + 4 * i, lanes[i], true);
+        return next;
+      };
+      const bytes = (lanes) => { const o = []; for (const v of lanes) for (let i = 0; i < 4; i++) o.push((v >>> (8 * i)) & 0xff); return o; };
+      const fromBytes = (o) => { const r = [0, 0, 0, 0]; for (let i = 0; i < 16; i++) r[i >> 2] |= (o[i] & 0xff) << (8 * (i & 3)); return r; };
+      const words = (lanes) => { const o = []; for (const v of lanes) { o.push(v & 0xffff, (v >>> 16) & 0xffff); } return o; };
+      const fromWords = (o) => { const r = [0, 0, 0, 0]; for (let i = 0; i < 8; i++) r[i >> 1] |= (o[i] & 0xffff) << (16 * (i & 1)); return r; };
+      const s8 = (v) => (v << 24) >> 24, s16 = (v) => (v << 16) >> 16;
+      const sat8 = (v) => v > 127 ? 127 : v < -128 ? -128 : v, sat16 = (v) => v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+      const usat8 = (v) => v > 255 ? 255 : v < 0 ? 0 : v, usat16 = (v) => v > 65535 ? 65535 : v < 0 ? 0 : v;
+      // 浮點形式：ps（4×f32）／pd（2×f64）／ss（低 f32）／sd（低 f64）
+      const form = pfx === '66' ? 'pd' : pfx === 'f3' ? 'ss' : pfx === 'f2' ? 'sd' : 'ps';
+      const floatBin = (fn) => {
+        const src = src128(), r = dst.slice();
+        if (form === 'ps') for (let i = 0; i < 4; i++) r[i] = i32f(fn(f32(dst[i]), f32(src[i])));
+        else if (form === 'pd') for (let i = 0; i < 2; i++) { const v = i64f(fn(f64(dst[2 * i], dst[2 * i + 1]), f64(src[2 * i], src[2 * i + 1]))); r[2 * i] = v[0]; r[2 * i + 1] = v[1]; }
+        else if (form === 'ss') r[0] = i32f(fn(f32(dst[0]), f32(src[0])));
+        else { const v = i64f(fn(f64(dst[0], dst[1]), f64(src[0], src[1]))); r[0] = v[0]; r[1] = v[1]; }
+        return put(r);
+      };
+      const floatUn = (fn) => {
+        const src = src128(), r = dst.slice();
+        if (form === 'ps') for (let i = 0; i < 4; i++) r[i] = i32f(fn(f32(src[i])));
+        else if (form === 'pd') for (let i = 0; i < 2; i++) { const v = i64f(fn(f64(src[2 * i], src[2 * i + 1]))); r[2 * i] = v[0]; r[2 * i + 1] = v[1]; }
+        else if (form === 'ss') r[0] = i32f(fn(f32(src[0])));
+        else { const v = i64f(fn(f64(src[0], src[1]))); r[0] = v[0]; r[1] = v[1]; }
+        return put(r);
+      };
+      switch (b2) {
+        case 0x10: case 0x28: {   // movups／movupd／movss／movsd、movaps／movapd（對齊不檢查）
+          if (pfx === 'f3') { const r = ins.rm.k === 'r' ? src128() : [src32(), 0, 0, 0]; if (ins.rm.k === 'r') r[0] = src128()[0]; return put(ins.rm.k === 'r' ? [r[0], dst[1], dst[2], dst[3]] : r); }
+          if (pfx === 'f2') { const s = src64(); return put(ins.rm.k === 'r' ? [s[0], s[1], dst[2], dst[3]] : [s[0], s[1], 0, 0]); }
+          return put(src128());
+        }
+        case 0x11: case 0x29: case 0x2b: {   // movups／movaps／movntps 等存出（movss／movsd 只存低位）
+          if (pfx === 'f3') { if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; S[o] = dst[0]; return next; } dv.setInt32(this.checkSpan(memEa(), 4, NEED_W), dst[0], true); return next; }
+          if (pfx === 'f2') { if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; S[o] = dst[0]; S[o + 1] = dst[1]; return next; } const a = this.checkSpan(memEa(), 8, NEED_W); dv.setInt32(a, dst[0], true); dv.setInt32(a + 4, dst[1], true); return next; }
+          return store128(dst);
+        }
+        case 0x12: {   // movlps／movhlps（無前綴）、movddup（66／F2）、movsldup（F3）
+          if (pfx === 'f3') { const s = src128(); return put([s[0], s[0], s[2], s[2]]); }
+          if (pfx === '66' || pfx === 'f2') { if (ins.rm.k === 'r') { const s = src128(); return put([s[0], s[1], s[0], s[1]]); } const s = src64(); return put([s[0], s[1], s[0], s[1]]); }
+          if (ins.rm.k === 'r') { const s = src128(); return put([s[2], s[3], dst[2], dst[3]]); }
+          const s = src64(); return put([s[0], s[1], dst[2], dst[3]]);
+        }
+        case 0x13: { const a = this.checkSpan(memEa(), 8, NEED_W); dv.setInt32(a, dst[0], true); dv.setInt32(a + 4, dst[1], true); return next; }   // movlps 存出
+        case 0x16: {   // movhps／movlhps、movshdup（F3）
+          if (pfx === 'f3') { const s = src128(); return put([s[1], s[1], s[3], s[3]]); }
+          if (ins.rm.k === 'r') { const s = src128(); return put([dst[0], dst[1], s[0], s[1]]); }
+          const s = src64(); return put([dst[0], dst[1], s[0], s[1]]);
+        }
+        case 0x17: { const a = this.checkSpan(memEa(), 8, NEED_W); dv.setInt32(a, dst[2], true); dv.setInt32(a + 4, dst[3], true); return next; }   // movhps 存出
+        case 0x14: case 0x15: {   // unpcklps／pd、unpckhps／pd
+          const s = src128(), hi = b2 === 0x15;
+          if (pfx === '66') return put(hi ? [dst[2], dst[3], s[2], s[3]] : [dst[0], dst[1], s[0], s[1]]);
+          return put(hi ? [dst[2], s[2], dst[3], s[3]] : [dst[0], s[0], dst[1], s[1]]);
+        }
+        case 0x2a: {   // cvtsi2ss／sd（F3／F2）；無前綴 cvtpi2ps 以低 64 位元代替
+          if (pfx === 'f3') return put([i32f(src32()), dst[1], dst[2], dst[3]]);
+          if (pfx === 'f2') { const v = i64f(src32()); return put([v[0], v[1], dst[2], dst[3]]); }
+          const s = src64(); return put([i32f(s[0]), i32f(s[1]), 0, 0]);
+        }
+        case 0x2c: case 0x2d: {   // cvttss2si／cvtss2si、cvttsd2si／cvtsd2si（reg 是 GPR 目的地）
+          const trunc = b2 === 0x2c;
+          let v;
+          if (pfx === 'f2') { const s = src64(); v = f64(s[0], s[1]); }
+          else v = f32(ins.rm.k === 'r' ? src128()[0] : src32());
+          S[ins.reg] = (Number.isNaN(v) ? -2147483648 : trunc ? Math.trunc(v) : Math.round(v)) | 0;
+          return next;
+        }
+        case 0x2e: case 0x2f: {   // ucomiss／sd、comiss／sd：ZF／PF／CF（SF、OF 清零）
+          let a, b;
+          if (pfx === '66') { const s = src64(); a = f64(dst[0], dst[1]); b = f64(s[0], s[1]); }
+          else { a = f32(dst[0]); b = f32(ins.rm.k === 'r' ? src128()[0] : src32()); }
+          const un = Number.isNaN(a) || Number.isNaN(b);
+          S[8] = un || a === b ? 1 : 0; S[18] = un ? 1 : 0; S[10] = un || a < b ? 1 : 0; S[9] = 0; S[11] = 0;
+          return next;
+        }
+        case 0x50: {   // movmskps／pd
+          const s = src128();
+          S[ins.reg] = pfx === '66' ? (((s[1] >>> 31) & 1) | (((s[3] >>> 31) & 1) << 1)) : (s.reduce((m, v, i) => m | (((v >>> 31) & 1) << i), 0));
+          return next;
+        }
+        case 0x51: return floatUn((a) => Math.sqrt(a));
+        case 0x52: return floatUn((a) => 1 / Math.sqrt(a));   // rsqrt（近似值以精確值代替）
+        case 0x53: return floatUn((a) => 1 / a);              // rcp（同上）
+        case 0x54: { const s = src128(); return put(dst.map((v, i) => v & s[i])); }
+        case 0x55: { const s = src128(); return put(dst.map((v, i) => ~v & s[i])); }
+        case 0x56: { const s = src128(); return put(dst.map((v, i) => v | s[i])); }
+        case 0x57: { const s = src128(); return put(dst.map((v, i) => v ^ s[i])); }
+        case 0x58: return floatBin((a, b) => a + b);
+        case 0x59: return floatBin((a, b) => a * b);
+        case 0x5c: return floatBin((a, b) => a - b);
+        case 0x5d: return floatBin((a, b) => Math.min(a, b));
+        case 0x5e: return floatBin((a, b) => a / b);
+        case 0x5f: return floatBin((a, b) => Math.max(a, b));
+        case 0x5a: {   // cvtps2pd／cvtpd2ps／cvtss2sd／cvtsd2ss
+          const s = src128();
+          if (pfx === 'f3') { const v = i64f(f32(s[0])); return put([v[0], v[1], dst[2], dst[3]]); }
+          if (pfx === 'f2') { const v = f64(s[0], s[1]); return put([i32f(v), dst[1], dst[2], dst[3]]); }
+          if (pfx === '66') return put([i32f(f64(s[0], s[1])), i32f(f64(s[2], s[3])), 0, 0]);
+          const a = i64f(f32(s[0])), b = i64f(f32(s[1])); return put([a[0], a[1], b[0], b[1]]);
+        }
+        case 0x5b: {   // cvtdq2ps（無前綴）／cvttps2dq（F3）／cvtps2dq（66）
+          const s = src128();
+          if (pfx === '66') return put(s.map((v) => Math.round(f32(v)) | 0));
+          if (pfx === 'f3') return put(s.map((v) => Math.trunc(f32(v)) | 0));
+          return put(s.map((v) => i32f(v)));
+        }
+        case 0xc2: {   // cmpps／pd／ss／sd imm8（0..7 述詞，結果全 0／全 1）
+          const s = src128(), imm = ins.imm & 7;
+          const pred = (a, b) => [a === b, a < b, a <= b, Number.isNaN(a) || Number.isNaN(b), a !== b, !(a < b), !(a <= b), !(Number.isNaN(a) || Number.isNaN(b))][imm];
+          const r = dst.slice();
+          if (form === 'ps') for (let i = 0; i < 4; i++) r[i] = pred(f32(dst[i]), f32(s[i])) ? -1 : 0;
+          else if (form === 'pd') for (let i = 0; i < 2; i++) { const v = pred(f64(dst[2 * i], dst[2 * i + 1]), f64(s[2 * i], s[2 * i + 1])) ? -1 : 0; r[2 * i] = v; r[2 * i + 1] = v; }
+          else if (form === 'ss') r[0] = pred(f32(dst[0]), f32(s[0])) ? -1 : 0;
+          else { const v = pred(f64(dst[0], dst[1]), f64(s[0], s[1])) ? -1 : 0; r[0] = v; r[1] = v; }
+          return put(r);
+        }
+        case 0xc6: {   // shufps／shufpd imm8
+          const s = src128(), imm = ins.imm;
+          if (pfx === '66') return put([dst[2 * (imm & 1)], dst[2 * (imm & 1) + 1], s[2 * ((imm >> 1) & 1)], s[2 * ((imm >> 1) & 1) + 1]]);
+          return put([dst[imm & 3], dst[(imm >> 2) & 3], s[(imm >> 4) & 3], s[(imm >> 6) & 3]]);
+        }
+        case 0xc4: {   // pinsrw xmm, r/m16, imm8
+          const v = ins.rm.k === 'r' ? S[ins.rm.r] & 0xffff : dv.getUint16(this.checkSpan(memEa(), 2, NEED_R), true);
+          const w = words(dst); w[ins.imm & 7] = v; return put(fromWords(w));
+        }
+        case 0xc5: {   // pextrw r32, xmm, imm8
+          S[ins.reg] = words(src128())[ins.imm & 7]; return next;
+        }
+        case 0x6e: {   // movd／movq xmm, r/m32／64
+          if (pfx === '66') { const s = src64(); return put([s[0], s[1], 0, 0]); }
+          return put([src32(), 0, 0, 0]);
+        }
+        case 0x7e: {   // movd r/m32, xmm（無前綴）；movq xmm, r/m64（66／F3）
+          if (pfx === '66' || pfx === 'f3') { const s = src64(); return put([s[0], s[1], 0, 0]); }
+          if (ins.rm.k === 'r') { S[ins.rm.r] = dst[0]; return next; }
+          dv.setInt32(this.checkSpan(memEa(), 4, NEED_W), dst[0], true); return next;
+        }
+        case 0x6f: case 0x7f: {   // movdqa／movdqu（66／F3）；無前綴 movq 以低 64 位元代替
+          if (pfx === '66' || pfx === 'f3') return b2 === 0x6f ? put(src128()) : store128(dst);
+          if (b2 === 0x6f) { const s = src64(); return put([s[0], s[1], 0, 0]); }
+          if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; S[o] = dst[0]; S[o + 1] = dst[1]; return next; }
+          const a = this.checkSpan(memEa(), 8, NEED_W); dv.setInt32(a, dst[0], true); dv.setInt32(a + 4, dst[1], true); return next;
+        }
+        case 0xd6: {   // movq r/m64, xmm（66）；movdq2q／movq2dq 以低 64 位元代替
+          if (pfx === 'f2') { const s = src64(); return put([s[0], s[1], 0, 0]); }
+          if (ins.rm.k === 'r') { const o = 32 + 4 * ins.rm.r; S[o] = dst[0]; S[o + 1] = dst[1]; S[o + 2] = 0; S[o + 3] = 0; return next; }
+          const a = this.checkSpan(memEa(), 8, NEED_W); dv.setInt32(a, dst[0], true); dv.setInt32(a + 4, dst[1], true); return next;
+        }
+        case 0xe7: return store128(dst);   // movntdq
+        case 0xf0: return put(src128());   // lddqu
+        case 0xd7: {   // pmovmskb r32, xmm
+          const bs = bytes(src128()); let m = 0; for (let i = 0; i < 16; i++) if (bs[i] & 0x80) m |= 1 << i;
+          S[ins.reg] = m; return next;
+        }
+        case 0xf7: {   // maskmovdqu：xmm1 遮罩、xmm2 資料 → DS:EDI
+          const mask = bytes(dst), data = bytes(src128()), a = this.checkSpan(S[7] >>> 0, 16, NEED_W);
+          for (let i = 0; i < 16; i++) if (mask[i] & 0x80) dv.setUint8(a + i, data[i]);
+          return next;
+        }
+        case 0x70: {   // pshufd／pshufhw／pshuflw／pshufw imm8
+          const s = src128(), imm = ins.imm;
+          if (pfx === '66') return put([s[imm & 3], s[(imm >> 2) & 3], s[(imm >> 4) & 3], s[(imm >> 6) & 3]]);
+          const w = words(s), sel = [w[imm & 3], w[(imm >> 2) & 3], w[(imm >> 4) & 3], w[(imm >> 6) & 3]];
+          if (pfx === 'f3') return put(fromWords([w[0], w[1], w[2], w[3], ...sel]));
+          if (pfx === 'f2') return put(fromWords([...sel, w[4], w[5], w[6], w[7]]));
+          return put(fromWords([...sel, 0, 0, 0, 0]));
+        }
+        case 0x71: case 0x72: case 0x73: {   // 移位立即數群組（reg 為子運算碼，rm 是 xmm）
+          const o = 32 + 4 * ins.rm.r, v = [S[o], S[o + 1], S[o + 2], S[o + 3]], n = ins.imm;
+          let r;
+          if (b2 === 0x73 && ins.reg === 3) { const bs = bytes(v); r = fromBytes(bs.map((_, i) => i + n < 16 ? bs[i + n] : 0)); }        // psrldq
+          else if (b2 === 0x73 && ins.reg === 7) { const bs = bytes(v); r = fromBytes(bs.map((_, i) => i - n >= 0 ? bs[i - n] : 0)); }   // pslldq
+          else if (b2 === 0x71) { const w = words(v); r = fromWords(w.map((x) => ins.reg === 2 ? (s16(x) >> Math.min(n, 15)) & 0xffff : ins.reg === 4 ? (n > 15 ? 0 : x >>> n) : (n > 15 ? 0 : (x << n) & 0xffff))); }
+          else if (b2 === 0x72) r = v.map((x) => ins.reg === 2 ? x >> Math.min(n, 31) : ins.reg === 4 ? (n > 31 ? 0 : x >>> n) : (n > 31 ? 0 : x << n));
+          else r = [0, 1].flatMap((i) => { const lo = v[2 * i] >>> 0, hi = v[2 * i + 1] >>> 0;   // psrlq／psllq
+            if (n > 63) return [0, 0];
+            if (ins.reg === 2) return n >= 32 ? [hi >>> (n - 32), 0] : [((lo >>> n) | (hi << (32 - n))) | 0, (hi >>> n) | 0];
+            return n >= 32 ? [0, lo << (n - 32)] : [lo << n, ((hi << n) | (lo >>> (32 - n))) | 0]; });
+          for (let i = 0; i < 4; i++) S[o + i] = r[i] | 0;
+          return next;
+        }
+        default: break;
+      }
+      // 整數打包運算（66 前綴為 XMM 形式；無前綴以低 64 位元代替 MMX，見上註）
+      const s = src128(), db = bytes(dst), sb = bytes(s), dw = words(dst), sw = words(s);
+      const lane32 = (fn) => put(dst.map((v, i) => fn(v, s[i]) | 0));
+      const byteOp = (fn) => put(fromBytes(db.map((v, i) => fn(v, sb[i]) & 0xff)));
+      const wordOp = (fn) => put(fromWords(dw.map((v, i) => fn(v, sw[i]) & 0xffff)));
+      const shiftCount = () => { const c = src64(); return c[1] !== 0 ? 999 : c[0] >>> 0; };
+      switch (b2) {
+        case 0x60: return put(fromBytes([db[0], sb[0], db[1], sb[1], db[2], sb[2], db[3], sb[3], db[4], sb[4], db[5], sb[5], db[6], sb[6], db[7], sb[7]]));
+        case 0x61: return put(fromWords([dw[0], sw[0], dw[1], sw[1], dw[2], sw[2], dw[3], sw[3]]));
+        case 0x62: return put([dst[0], s[0], dst[1], s[1]]);
+        case 0x68: return put(fromBytes([db[8], sb[8], db[9], sb[9], db[10], sb[10], db[11], sb[11], db[12], sb[12], db[13], sb[13], db[14], sb[14], db[15], sb[15]]));
+        case 0x69: return put(fromWords([dw[4], sw[4], dw[5], sw[5], dw[6], sw[6], dw[7], sw[7]]));
+        case 0x6a: return put([dst[2], s[2], dst[3], s[3]]);
+        case 0x6c: return put([dst[0], dst[1], s[0], s[1]]);
+        case 0x6d: return put([dst[2], dst[3], s[2], s[3]]);
+        case 0x63: return put(fromBytes([...dw.map((v) => sat8(s16(v)) & 0xff), ...sw.map((v) => sat8(s16(v)) & 0xff)]));
+        case 0x67: return put(fromBytes([...dw.map((v) => usat8(s16(v))), ...sw.map((v) => usat8(s16(v)))]));
+        case 0x6b: return put(fromWords([...dst.map((v) => sat16(v) & 0xffff), ...s.map((v) => sat16(v) & 0xffff)]));
+        case 0x64: return byteOp((a, b) => s8(a) > s8(b) ? 0xff : 0);
+        case 0x65: return wordOp((a, b) => s16(a) > s16(b) ? 0xffff : 0);
+        case 0x66: return lane32((a, b) => a > b ? -1 : 0);
+        case 0x74: return byteOp((a, b) => a === b ? 0xff : 0);
+        case 0x75: return wordOp((a, b) => a === b ? 0xffff : 0);
+        case 0x76: return lane32((a, b) => a === b ? -1 : 0);
+        case 0x7c: case 0x7d: {   // hadd／hsub ps／pd
+          const sub = b2 === 0x7d;
+          if (pfx === '66') { const a = i64f(f64(dst[0], dst[1]) + (sub ? -1 : 1) * f64(dst[2], dst[3])), b = i64f(f64(s[0], s[1]) + (sub ? -1 : 1) * f64(s[2], s[3])); return put([a[0], a[1], b[0], b[1]]); }
+          const h = (x, y) => i32f(f32(x) + (sub ? -1 : 1) * f32(y));
+          return put([h(dst[0], dst[1]), h(dst[2], dst[3]), h(s[0], s[1]), h(s[2], s[3])]);
+        }
+        case 0xd0: {   // addsubps／pd
+          if (pfx === '66') { const a = i64f(f64(dst[0], dst[1]) - f64(s[0], s[1])), b = i64f(f64(dst[2], dst[3]) + f64(s[2], s[3])); return put([a[0], a[1], b[0], b[1]]); }
+          return put(dst.map((v, i) => i32f(f32(v) + (i % 2 ? 1 : -1) * f32(s[i]))));
+        }
+        case 0xd1: { const n = shiftCount(); return put(fromWords(dw.map((v) => n > 15 ? 0 : v >>> n))); }
+        case 0xd2: { const n = shiftCount(); return lane32((v) => n > 31 ? 0 : v >>> n); }
+        case 0xd3: { const n = shiftCount(); return put([0, 1].flatMap((i) => { const lo = dst[2 * i] >>> 0, hi = dst[2 * i + 1] >>> 0; return n > 63 ? [0, 0] : n >= 32 ? [hi >>> (n - 32), 0] : [((lo >>> n) | (hi << (32 - n))) | 0, (hi >>> n) | 0]; })); }
+        case 0xe1: { const n = shiftCount(); return put(fromWords(dw.map((v) => (s16(v) >> Math.min(n, 15)) & 0xffff))); }
+        case 0xe2: { const n = shiftCount(); return lane32((v) => v >> Math.min(n, 31)); }
+        case 0xf1: { const n = shiftCount(); return put(fromWords(dw.map((v) => n > 15 ? 0 : (v << n) & 0xffff))); }
+        case 0xf2: { const n = shiftCount(); return lane32((v) => n > 31 ? 0 : v << n); }
+        case 0xf3: { const n = shiftCount(); return put([0, 1].flatMap((i) => { const lo = dst[2 * i] >>> 0, hi = dst[2 * i + 1] >>> 0; return n > 63 ? [0, 0] : n >= 32 ? [0, lo << (n - 32)] : [lo << n, ((hi << n) | (lo >>> (32 - n))) | 0]; })); }
+        case 0xd4: case 0xfb: {   // paddq／psubq
+          const sub = b2 === 0xfb, r = [];
+          for (let i = 0; i < 2; i++) { const a = (BigInt(dst[2 * i + 1]) << 32n) | BigInt(dst[2 * i] >>> 0), b = (BigInt(s[2 * i + 1]) << 32n) | BigInt(s[2 * i] >>> 0), v = sub ? a - b : a + b; r.push(Number(v & 0xffffffffn) | 0, Number((v >> 32n) & 0xffffffffn) | 0); }
+          return put(r);
+        }
+        case 0xd5: return wordOp((a, b) => s16(a) * s16(b));
+        case 0xd8: return byteOp((a, b) => usat8(a - b));
+        case 0xd9: return wordOp((a, b) => usat16(a - b));
+        case 0xda: return byteOp((a, b) => Math.min(a, b));
+        case 0xdb: return lane32((a, b) => a & b);
+        case 0xdc: return byteOp((a, b) => usat8(a + b));
+        case 0xdd: return wordOp((a, b) => usat16(a + b));
+        case 0xde: return byteOp((a, b) => Math.max(a, b));
+        case 0xdf: return lane32((a, b) => ~a & b);
+        case 0xe0: return byteOp((a, b) => (a + b + 1) >> 1);
+        case 0xe3: return wordOp((a, b) => (a + b + 1) >> 1);
+        case 0xe4: return wordOp((a, b) => (a * b) >>> 16);
+        case 0xe5: return wordOp((a, b) => (s16(a) * s16(b)) >> 16);
+        case 0xe6: {   // cvttpd2dq（66）／cvtpd2dq（F3）
+          const a = f64(s[0], s[1]), b = f64(s[2], s[3]);
+          return put([(pfx === 'f3' ? Math.round(a) : Math.trunc(a)) | 0, (pfx === 'f3' ? Math.round(b) : Math.trunc(b)) | 0, 0, 0]);
+        }
+        case 0xe8: return byteOp((a, b) => sat8(s8(a) - s8(b)));
+        case 0xe9: return wordOp((a, b) => sat16(s16(a) - s16(b)));
+        case 0xea: return wordOp((a, b) => Math.min(s16(a), s16(b)));
+        case 0xeb: return lane32((a, b) => a | b);
+        case 0xec: return byteOp((a, b) => sat8(s8(a) + s8(b)));
+        case 0xed: return wordOp((a, b) => sat16(s16(a) + s16(b)));
+        case 0xee: return wordOp((a, b) => Math.max(s16(a), s16(b)));
+        case 0xef: return lane32((a, b) => a ^ b);
+        case 0xf4: {   // pmuludq
+          const r = [];
+          for (let i = 0; i < 2; i++) { const v = BigInt(dst[2 * i] >>> 0) * BigInt(s[2 * i] >>> 0); r.push(Number(v & 0xffffffffn) | 0, Number(v >> 32n) | 0); }
+          return put(r);
+        }
+        case 0xf5: return put([0, 1, 2, 3].map((i) => s16(dw[2 * i]) * s16(sw[2 * i]) + s16(dw[2 * i + 1]) * s16(sw[2 * i + 1])));
+        case 0xf6: {   // psadbw
+          const sad = (o) => { let t = 0; for (let i = 0; i < 8; i++) t += Math.abs(db[o + i] - sb[o + i]); return t; };
+          return put(fromWords([sad(0), 0, 0, 0, sad(8), 0, 0, 0]));
+        }
+        case 0xf8: return byteOp((a, b) => a - b);
+        case 0xf9: return wordOp((a, b) => a - b);
+        case 0xfa: return lane32((a, b) => a - b);
+        case 0xfc: return byteOp((a, b) => a + b);
+        case 0xfd: return wordOp((a, b) => a + b);
+        case 0xfe: return lane32((a, b) => a + b);
+        default: throw new GuestSignal(SIG_ILL, 1, eip, 'unsupported SSE opcode 0x0f ' + hex(b2) + ' pfx=' + (pfx || 'none') + ' at eip ' + hex(eip));
+      }
+    }
+
     // 第二批通用指令（字串以外）：旗標、堆疊旗標、段暫存器、位元運算、交換與比較交換、雙精度移位、16 位元擴充。
     stepExt(ins, eip, next) {
       const S = this.S;
+      if (ins.k === 'sse') return this.execSse(ins, eip, next);
+      if (ins.k === 'mxcsr') {
+        const a = this.checkSpan(this.eaOf(ins.mem), 4, ins.load ? NEED_R : NEED_W);
+        if (ins.load) S[26] = this.dv.getInt32(a, true); else this.dv.setInt32(a, S[26], true);
+        return next;
+      }
       switch (ins.k) {
         case 'leave': {
           S[4] = S[5];
@@ -937,6 +1273,16 @@
           const v = this.dv.getInt32(this.checkSpan(sp, 4), true);
           S[4] = (sp + 4) | 0;
           S[10] = v & 1; S[18] = (v >> 2) & 1; S[8] = (v >> 6) & 1; S[9] = (v >> 7) & 1; S[11] = (v >> 11) & 1;
+          return next;
+        }
+        case 'lahf': {
+          const ah = ((S[9] & 1) << 7) | ((S[8] & 1) << 6) | ((S[18] & 1) << 2) | 2 | (S[10] & 1);
+          S[0] = (S[0] & ~0xff00) | (ah << 8);
+          return next;
+        }
+        case 'sahf': {
+          const ah = (S[0] >> 8) & 0xff;
+          S[9] = (ah >> 7) & 1; S[8] = (ah >> 6) & 1; S[18] = (ah >> 2) & 1; S[10] = ah & 1;
           return next;
         }
         case 'flag': {

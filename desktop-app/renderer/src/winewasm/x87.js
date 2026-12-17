@@ -914,7 +914,7 @@
     }
   }
 
-  // fxsave／fxrstor（512 位元組）：CW SW 摘要標籤、FOP、FIP／FDP（未模擬，寫 0）、MXCSR（0x1f80）、ST(i) 於 32+16i、XMM 區（無 SSE，寫 0）
+  // fxsave／fxrstor（512 位元組）：CW SW 摘要標籤、FOP、FIP／FDP（未模擬，寫 0）、MXCSR（狀態區 slot 26）、ST(i) 於 32+16i、XMM 於 160+16i（狀態區 slot 32..63）
   function fxState(cpu, ins, next) {
     const f = cpu.fpu || (cpu.fpu = newState());
     const a = cpu.eaOf(ins.mem) >>> 0, dv = cpu.dv;
@@ -926,7 +926,8 @@
       for (let p = 0; p < 8; p++) if (((f.tw >> (2 * p)) & 3) !== TAG_EMPTY) abr |= 1 << p;
       dv.setUint8(o + 4, abr);
       dv.setUint32(o + 8, f.fip >>> 0, true); dv.setUint32(o + 16, f.fdp >>> 0, true);
-      dv.setUint32(o + 24, 0x1f80, true); dv.setUint32(o + 28, 0xffff, true);
+      dv.setUint32(o + 24, cpu.S[26] >>> 0, true); dv.setUint32(o + 28, 0xffff, true);
+      for (let i = 0; i < 8; i++) for (let j = 0; j < 4; j++) dv.setInt32(o + 160 + 16 * i + 4 * j, cpu.S[32 + 4 * i + j], true);
       for (let i = 0; i < 8; i++) {
         const r = getRaw(f, i), p = o + 32 + 16 * i;
         dv.setUint32(p, Number(r.m & 0xffffffffn), true); dv.setUint32(p + 4, Number(r.m >> 32n), true); dv.setUint16(p + 8, r.se, true);
@@ -934,6 +935,8 @@
     } else {
       const o = cpu.checkSpan(a, 512, NEED_R);
       f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 2, true);
+      cpu.S[26] = dv.getInt32(o + 24, true);
+      for (let i = 0; i < 8; i++) for (let j = 0; j < 4; j++) cpu.S[32 + 4 * i + j] = dv.getInt32(o + 160 + 16 * i + 4 * j, true);
       f.fip = dv.getUint32(o + 8, true); f.fdp = dv.getUint32(o + 16, true);
       const abr = dv.getUint8(o + 4);
       const vals = [];

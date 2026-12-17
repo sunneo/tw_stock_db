@@ -49,6 +49,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
   const CALLS = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
   const callLines = []; let callAddr = null;
+  const pendingRets = [];   // CALLS.retMem={arg,len}：呼叫返回時記錄 eax 與該參數指向的記憶體（看輸出結構用）
   // SAMPLER_CALLS.loopRva：每次進入點命中時快照「迴圈區塊派送次數」，用來算每次呼叫的迭代數（＝像素數）
   const LOOP_OFF = CALLS && CALLS.loopRva !== undefined ? parseInt(CALLS.loopRva, 16) : null; let loopTotal = 0; const loopSnap = [];
   // SAMPLER_BTAT=<hex>：每 2048 次派送到該位址時取 ebp 鏈回溯，統計呼叫鏈（取樣式，成本低）
@@ -190,7 +191,13 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
           if (ad !== null) callAddr = ad;
         }
         if (LOOP_OFF !== null && callAddr !== null && eip === ((callAddr + LOOP_OFF) >>> 0)) loopTotal++;
-        if (callAddr === eip) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal); }
+        if (callAddr === eip) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal);
+          if (CALLS.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * CALLS.retMem.arg, true) >>> 0, len: CALLS.retMem.len || 64, seq: callTr.seq }); } }
+        for (let i = pendingRets.length - 1; i >= 0; i--) if (pendingRets[i].ret === eip) {
+          const pr = pendingRets.splice(i, 1)[0];
+          const words = []; for (let j = 0; j < pr.len; j += 4) words.push('0x' + (cpu.dv.getUint32(pr.ptr + j, true) >>> 0).toString(16));
+          callLines.push('#' + pr.seq + ' RET eax=0x' + (cpu.S[0] >>> 0).toString(16) + ' mem@0x' + pr.ptr.toString(16) + ': ' + words.join(' '));
+        }
       }
       const M = phases[phase];
       let e = M.get(eip);
@@ -261,7 +268,28 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK) splitNow();
       self_.onmessage({ data: { type: 'input', ev } });
     }, ms);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  // SAMPLER_APP_DIR=<目錄>：把程式資料夾的附帶檔案（遞迴，單檔 ≤4MB、總量 ≤16MB，略過 exe 本身）
+  // 以 appFiles 交給 Worker，掛在 exe 旁邊（/.wine-exe）。SAMPLER_APP_SKIP=逗號分隔的相對目錄名可略過子目錄。
+  let appFiles;
+  if (process.env.SAMPLER_APP_DIR) {
+    appFiles = {};
+    const skip = new Set((process.env.SAMPLER_APP_SKIP || '').split(',').filter(Boolean));
+    let total = 0;
+    const walk = (dir, rel) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const r = rel ? rel + '/' + e.name : e.name;
+        if (e.isDirectory()) { if (!skip.has(r)) walk(path.join(dir, e.name), r); continue; }
+        if (r === path.basename(exePath)) continue;
+        const st = fs.statSync(path.join(dir, e.name));
+        if (st.size > 4 * 1024 * 1024 || total + st.size > 16 * 1024 * 1024) continue;
+        appFiles[r] = new Uint8Array(fs.readFileSync(path.join(dir, e.name)));
+        total += st.size;
+      }
+    };
+    walk(process.env.SAMPLER_APP_DIR, '');
+    console.log('appFiles', Object.keys(appFiles).length, '檔', total, '位元組');
+  }
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: {}, live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {

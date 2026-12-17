@@ -189,6 +189,21 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     HANDLERS[name] = (arg) => {
       if (!unix && legacy) return legacy(arg);
       if (!unix) return { status: 0xC0000002 };   // STATUS_NOT_IMPLEMENTED：未啟動 Unix 側
+      // 部分 DLL 的 Unix 側尚未連進 unix_min.wasm，其 DllMain 在 MemoryWineUnixFuncs(1000) 查詢失敗時
+      // 直接回 FALSE（bcrypt 則容忍），使匯入它們的程式（如 Notepad++）以 0xc0000142 結束：
+      //   crypt32（gnutls 根憑證列舉）、ws2_32（Unix socket）。
+      // 過渡做法：只對名單內的模組回 SUCCESS＋handle 0；之後的 unix call 走 unixCall 的 handle 0 路徑回
+      // STATUS_NOT_SUPPORTED（兩者 DllMain 都忽略 process_attach 結果；crypt32 enum_root_certs 失敗＝
+      // 無系統根憑證、ws2_32 socket 失敗＝無網路，皆與缺對應 Unix 支援的原生 Wine 行為相同）。
+      // 正途是把這些 unixlib 連進 unix_min（比照 unix_probe.js 的 win32u.so 特例），屆時移除此攔截。
+      if (name === 'NtQueryVirtualMemory' && arg(2) === 1000) {
+        const mod = ldrModules(cpu).find((m) => m.base === (arg(1) >>> 0));
+        if (mod && (mod.name === 'crypt32.dll' || mod.name === 'ws2_32.dll')) {
+          cpu.dv.setUint32(arg(3), 0, true); cpu.dv.setUint32(arg(3) + 4, 0, true);
+          if (process.env.UNIX_TRACE) console.log('UNIXSTUB ' + mod.name + ' MemoryWineUnixFuncs -> handle 0');
+          return { status: STATUS_SUCCESS };
+        }
+      }
       const args = [];
       for (let i = 0; i < argc; i++) args.push(arg(i));
       let st;

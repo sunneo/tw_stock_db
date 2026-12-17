@@ -570,6 +570,36 @@ function LIBC(w) {
     try { fs.ftruncateSync(o.hfd, Number(BigInt.asIntN(64, BigInt(len)))); return 0; }
     catch (e) { setErr(EINVAL); return -1; }
   };
+  // __futimens64(fd, times[2])：設定存取／修改時間（NtSetInformationFile 的 FileBasicInformation 經此）。
+  // times 為 wasm32 time64 timespec（sec i64、nsec i32、補齊 4）；NULL＝現在，UTIME_OMIT＝不改。
+  // host fd 就真的套用；覆蓋層／記憶體檔沒有時間戳可設，回成功（與唯讀覆蓋層的語意相同）。
+  L.__futimens64 = (fd, timesP) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    if (o.t === 'host' && fs.futimesSync) {
+      try {
+        const one = (i) => {
+          if (!timesP) return new Date();
+          const sec = w.rd32(timesP + 16 * i) + w.rd32(timesP + 16 * i + 4) * 4294967296;
+          const nsec = w.rd32(timesP + 16 * i + 8);
+          if (nsec === 1073741822) return null;              // UTIME_OMIT
+          if (nsec === 1073741823) return new Date();        // UTIME_NOW
+          return new Date(sec * 1000 + nsec / 1e6);
+        };
+        const at = one(0), mt = one(1);
+        if (at && mt) fs.futimesSync(o.hfd, at, mt);
+      } catch (e) { /* 時間戳套用失敗不擋檔案操作 */ }
+    }
+    return 0;
+  };
+  L.futimens = L.__futimens64;
+  // 權限／同步類：虛擬 FS 沒有 Unix 權限模型（覆蓋層唯讀、記憶體檔全權限），設定類回成功、同步類為 no-op。
+  // NtSetInformationFile 設定唯讀屬性時 unix 側會呼叫 fchmod（Notepad++ 寫 config.xml 時觸發）。
+  L.fchmod = (fd) => { if (!w.fds.has(fd)) { setErr(EBADF); return -1; } return 0; };
+  L.chmod = () => 0; L.fchown = L.fchmod; L.chown = () => 0; L.lchown = () => 0;
+  L.fsync = (fd) => { if (!w.fds.has(fd)) { setErr(EBADF); return -1; } return 0; };
+  L.fdatasync = L.fsync; L.sync = () => 0; L.syncfs = L.fsync;
+  L.flock = L.fsync; L.lockf = L.fsync;
   // fcntl（time64 版名稱）：F_GETFL=3 回 O_RDWR；其餘旗標設定視為成功
   L.fcntl = (fd, cmd) => {
     if (!w.fds.has(fd)) { setErr(EBADF); return -1; }
@@ -689,6 +719,11 @@ function LIBC(w) {
   };
   // getxattr／fgetxattr／lgetxattr：檔案沒有 user.DOSATTRIB 等擴充屬性（與原生在無 xattr 的檔案上相同）→ -1／ENODATA(61)
   L.getxattr = L.fgetxattr = L.lgetxattr = () => { setErr(61); return -1; };
+  // setxattr／removexattr／listxattr 家族：同上，虛擬 FS 不保存 DOS 屬性 xattr；設定與移除視為成功
+  // （NtSetInformationFile 清除唯讀屬性時 unix 側呼叫 fremovexattr），列舉回空清單。
+  L.setxattr = L.fsetxattr = L.lsetxattr = () => 0;
+  L.removexattr = L.fremovexattr = L.lremovexattr = () => 0;
+  L.listxattr = L.flistxattr = L.llistxattr = () => 0;
   L.isatty = () => { setErr(25); return 0; };
   // __time64（glibc，time_t 為 64 位元）：回傳 i64（BigInt），非 NULL 的 tP 同時寫入。
   // __gmtime64／__localtime64（glibc i386，time_t 64 位元；struct tm＝9 個 int＋tm_gmtoff＋tm_zone，共 44 位元組）：回傳指向靜態緩衝區的指標。
