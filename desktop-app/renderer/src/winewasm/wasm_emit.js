@@ -121,9 +121,12 @@
     const nLocals = opts.nLocals >>> 0;
     const body = opts.body;
 
-    // 型別 0：() -> i32（blk）；型別 1：(i32, i32) -> i32（escape：直譯器執行一條指令，回傳下一個 eip）
-    // 型別：0 ＝ () -> i32（blk）；1 ＝ (i32, i32) -> i32（env.esc 與 env.fault 共用）
-    const typeSec = section(0x01, [0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f]);
+    // 型別 0：() -> i32（blk）；型別 1：(i32, i32) -> i32（env.esc 與 env.fault 共用）；
+    // 型別 2：(i32, i32, i32) -> i32（guard：addr, need, sz -> addr，見下）
+    const guard = opts.guard || null;
+    const typeSec = section(0x01, guard
+      ? [0x03, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f]
+      : [0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f]);
     // 匯入：env.mem（記憶體）；若 opts.tableMin 有值，再匯入 env.tbl（funcref 表，串接用）；
     // 若 opts.escape，再匯入 env.esc（函式，索引 0；此時 blk 的函式索引是 1）
     // 共享記憶體（opts.shared）：限制旗標 0x03（有上限，且是 shared），上限 = 下限
@@ -135,16 +138,18 @@
       imports.push(...str('env'), ...str('tbl'), 0x01, 0x70, 0x00, ...uleb(opts.tableMin >>> 0));
       nImports++;
     }
-    // 函式匯入（順序即函式索引）：0 ＝ env.fault（每個區塊都有；記憶體檢查失敗時回報位址與需求）；1 ＝ env.esc（opts.escape）。
+    // 函式匯入（順序即函式索引）：0 ＝ env.fault（每個區塊都有；記憶體檢查失敗時回報位址與需求）；1 ＝ env.esc。
+    // 有 guard 時 esc 一律匯入（即使本區塊沒有逃脫），讓 guard 的函式索引固定為 3，
+    // x86_jit 在 emit 當下（還不知道本區塊有沒有逃脫）就能寫 call 3。
     imports.push(...str('env'), ...str('fault'), 0x00, ...uleb(1));
     nImports++;
-    if (opts.escape) {
+    if (opts.escape || guard) {
       imports.push(...str('env'), ...str('esc'), 0x00, ...uleb(1));
       nImports++;
     }
     const importSec = section(0x02, uleb(nImports).concat(imports));
-    const funcSec = section(0x03, [0x01, 0x00]);
-    const blkIdx = opts.escape ? 2 : 1;   // 函式匯入之後才是 blk
+    const funcSec = section(0x03, guard ? [0x02, 0x00, 0x02] : [0x01, 0x00]);   // blk（型別 0）＋guard（型別 2）
+    const blkIdx = (opts.escape || guard) ? 2 : 1;   // 函式匯入之後才是 blk；guard 緊接其後（索引 3）
     const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(blkIdx)));
 
     const nLocalsF64 = opts.nLocalsF64 >>> 0;
@@ -152,20 +157,58 @@
     if (nLocals > 0) localGroups.push(...uleb(nLocals), 0x7f);
     if (nLocalsF64 > 0) localGroups.push(...uleb(nLocalsF64), 0x7c);
     const locals = [localGroups.length ? (nLocals > 0 && nLocalsF64 > 0 ? 2 : 1) : 0].concat(localGroups);
+    // guard 函式本體（§2.101）：原本每個記憶體存取都 inline 一份約 55–75 bytes 的
+    // 範圍＋頁權限檢查（nullGuard），占產出 wasm 的大宗、也是 emitMs 的大宗。抽成模組內
+    // 函式後每處只剩 i32.const need／sz＋call（約 7 bytes）；檢查邏輯只寫一份。
+    // 語意與舊 inline 版相同：addr < 4096 或 addr >= cacheAddr-2-sz（末位元組界線），
+    // 或頁權限表（protAddr 起、每頁一 byte）對 need（1 讀／2 寫／3 讀寫）不符（含跨頁的
+    // 末位元組頁），就 call env.fault(addr, need) 後 unreachable。範圍檢查合併成
+    // (addr-4096) >=u (cacheAddr-2-sz-4096)：addr < 4096 時左邊回繞成大值，一次比完。
+    let guardChunk = [];
+    if (guard) {
+      const PB = guard.protAddr | 0;
+      const g = [0x01, 0x01, 0x7f];   // locals：1 個 i32（local 3＝bad 旗標；參數 0=addr、1=need、2=sz）
+      const ge = (a) => { for (const b of a) g.push(b); };
+      ge(op.local_get(0)); ge(op.i32_const(4096)); ge(op.i32_sub);
+      ge(op.i32_const(((guard.cacheAddr | 0) - 2 - 4096) | 0)); ge(op.local_get(2)); ge(op.i32_sub);
+      ge(op.i32_ge_u); ge(op.local_set(3));
+      if (guard.pageProt) {
+        ge(op.local_get(0)); ge(op.i32_const(12)); ge(op.i32_shr_u); ge(op.i32_const(PB)); ge(op.i32_add);
+        ge(op.i32_load8_u(0)); ge(op.local_get(1)); ge(op.i32_and); ge(op.local_get(1)); ge(op.i32_ne);
+        ge(op.local_get(3)); ge(op.i32_or); ge(op.local_set(3));
+        // 跨頁（sz > 1）再查末位元組所在頁
+        ge(op.local_get(2)); ge(op.i32_const(1)); ge(op.i32_gt_u); ge(op.if_void);
+        ge(op.local_get(0)); ge(op.local_get(2)); ge(op.i32_add); ge(op.i32_const(1)); ge(op.i32_sub);
+        ge(op.i32_const(12)); ge(op.i32_shr_u); ge(op.i32_const(PB)); ge(op.i32_add);
+        ge(op.i32_load8_u(0)); ge(op.local_get(1)); ge(op.i32_and); ge(op.local_get(1)); ge(op.i32_ne);
+        ge(op.local_get(3)); ge(op.i32_or); ge(op.local_set(3));
+        ge(op.end);
+      }
+      ge(op.local_get(3));
+      ge(op.if_void);
+      ge(op.local_get(0)); ge(op.local_get(1)); ge(op.call(0)); ge(op.drop);   // env.fault(addr, need)
+      ge(op.unreachable);
+      ge(op.end);
+      ge(op.local_get(0));
+      g.push(0x0b);
+      guardChunk = uleb(g.length).concat(g);
+    }
     // body 可為 Uint8Array（x86_jit 的游標緩衝，§2.100）或一般陣列。只組小的前綴
     // （magic＋各 section＋code section 標頭＋locals），body 以 TypedArray.set 一次複製進
     // 最終緩衝；舊寫法 locals.concat／section／整體 concat／Uint8Array.from 把 body 在
     // JS number[] 裡複製四次。
     const codeLen = locals.length + body.length + 1;   // +1：結尾 end
     const codeLenEnc = uleb(codeLen);
-    const codeSecBodyLen = 1 + codeLenEnc.length + codeLen;   // 函式數 1＋長度編碼＋code
+    const nFuncs = guard ? 2 : 1;
+    const codeSecBodyLen = 1 + codeLenEnc.length + codeLen + guardChunk.length;   // 函式數＋長度編碼＋code（＋guard）
     const prefix = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
       .concat(typeSec, importSec, funcSec, exportSec,
-        [0x0a], uleb(codeSecBodyLen), [0x01], codeLenEnc, locals);
-    const bytes = new Uint8Array(prefix.length + body.length + 1);
+        [0x0a], uleb(codeSecBodyLen), [nFuncs], codeLenEnc, locals);
+    const bytes = new Uint8Array(prefix.length + body.length + 1 + guardChunk.length);
     bytes.set(prefix, 0);
     bytes.set(body, prefix.length);
-    bytes[bytes.length - 1] = 0x0b;
+    bytes[prefix.length + body.length] = 0x0b;
+    if (guardChunk.length) bytes.set(guardChunk, prefix.length + body.length + 1);
     return bytes;
   }
 

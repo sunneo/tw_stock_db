@@ -52,6 +52,7 @@
   const MAX_CBLOCKS = 32;
   const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
   const CHAIN_LIMIT = 200;
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
   // 條件讀取哪些旗標（jcc 的 cc）
   function condFlags(cc) {
@@ -194,6 +195,8 @@
   // 最近一次 translate 是否「沒有非堆疊的記憶體寫入」：這種區塊越界時可以在直譯器從頭重跑，取得精確的 eip 與 si_addr
   let lastReexec = false;
   function translate(blocks, entry, o) {
+    const tm = o.timing || null;   // genMs 分段（§2.101）：setup＝閉包定義，live＝節點圖＋活性，emit＝其餘 codegen
+    const tTr0 = tm ? nowMs() : 0;
     // body 用預配置 Uint8Array＋寫入游標（§2.100）：原本 number[] 逐位元組 push，
     // 之後 buildBlockModule 又 concat 複製數次；一輪啟動產出約 41MB wasm，JS 陣列複製是 genMs 大項。
     // emit 逐元素寫入游標（微基準：buf.set(一般陣列) 反而比迴圈慢，V8 對 plain array
@@ -214,36 +217,13 @@
     let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
     const countInstr = !!o.countInstr;   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
-    // 空指標保護：位址 < 4096 時換成必定越界的 0x7fffffff，讓 wasm 報越界（客體 SIGSEGV，與直譯器的 checkAddr 相同）。
-    // 進來時位址在堆疊頂；出去時仍是位址（或越界位址）。T2 只在這裡臨時使用。
-    // 界線與直譯器的 checkAddr 相同：位址 < 4096，或最後一個位元組 ≥ cacheAddr−3 都越界（sz＝存取寬度，位元組）。
-    // 記憶體守衛：位址範圍（null 頁、狀態區／快取區之下）＋頁權限表（每頁一個位元組：bit0 讀、bit1 寫、bit2 執行；0＝未映射）。
-    // need：1 讀、2 寫、3 讀寫。跨頁存取另檢查末位元組所在頁。失敗：呼叫 env.fault(addr, need) 記下精確位址與需求，再 unreachable。
-    // pageProt 在翻譯時決定：開＝範圍檢查＋頁權限位元組（每種存取碼各一版）；關＝只有範圍檢查（執行期不判斷）。
     const PP = o.pageProt !== false;
+    // 記憶體守衛（§2.101）：檢查本體抽到模組內的 guard 函式（wasm_emit buildBlockModule
+    // 的 opts.guard，函式索引固定 3），這裡只推 need／sz 再 call。進來時位址在堆疊頂，
+    // 出去時仍是位址；失敗時 guard 呼叫 env.fault(addr, need) 後 unreachable，
+    // 與舊 inline 版（每處約 55–75 bytes）語意相同。
     const nullGuard = (sz = 4, need = 1) => {
-      const LIMG = (o.cacheAddr | 0) - 2 - sz;   // 範圍上限已涵蓋末位元組
-      const PB = o.protAddr | 0;
-      emit(op.local_set(T2));
-      emit(op.local_get(T2)); emit(op.i32_const(4096)); emit(op.i32_lt_u);
-      emit(op.local_get(T2)); emit(op.i32_const(LIMG)); emit(op.i32_ge_u);
-      emit(op.i32_or);
-      if (PP) {
-        emit(op.local_get(T2)); emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
-        emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_const(need)); emit(op.i32_ne);
-        emit(op.i32_or);
-        if (sz > 1) {
-          emit(op.local_get(T2)); emit(op.i32_const(sz - 1)); emit(op.i32_add); emit(op.i32_const(12)); emit(op.i32_shr_u);
-          emit(op.i32_const(PB)); emit(op.i32_add); emit(op.i32_load8_u(0)); emit(op.i32_const(need)); emit(op.i32_and);
-          emit(op.i32_const(need)); emit(op.i32_ne);
-          emit(op.i32_or);
-        }
-      }
-      emit(op.if_void);
-      emit(op.local_get(T2)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop);
-      emit(op.unreachable);
-      emit(op.end);
-      emit(op.local_get(T2));
+      emit(op.i32_const(need)); emit(op.i32_const(sz)); emit(op.call(3));
     };
     const S = o.stateAddr;
     const chain = !!o.chain;
@@ -271,6 +251,8 @@
     // 讀燃料（給 epilogue 判斷是否要停）
     const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
 
+    const tLive0 = tm ? nowMs() : 0;
+    if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
     const nodes = [];
     const startOf = new Map();
@@ -318,6 +300,8 @@
         if (out !== liveOut[i] || inn !== liveIn[i]) { changed = true; liveOut[i] = out; liveIn[i] = inn; }
       }
     }
+    const tEmit0 = tm ? nowMs() : 0;
+    if (tm) tm.liveMs += tEmit0 - tLive0;
 
     // ---- 指令（舊的固定形式：與 B1 之前的語意相同；旗標只算 need 指定的）----
     const alu = (isSub, write, d, src, keepCF, need) => {
@@ -1512,27 +1496,30 @@
     }
     emit(op.ret);
     lastReexec = !memWrite;
-
-    return E.buildBlockModule({
+    const bytes = E.buildBlockModule({
       minPages: o.minPages, nLocals: NLOCALS, nLocalsF64: 2, body: buf.subarray(0, blen), shared,
       tableMin: chain ? o.tableLength() : undefined,
       escape: hasEsc,
+      guard: { cacheAddr: o.cacheAddr, protAddr: o.protAddr, pageProt: PP },
     });
+    if (tm) tm.emitMs += nowMs() - tEmit0;
+    return bytes;
   }
 
   // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式（一個進入點 = 一個複合區塊）。
   function makeFactory() {
-    const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     return function (cpu, eip) {
       const t0 = nowMs();
       const blocks = collect(cpu, eip);
+      const tCollect = nowMs();
+      const tm = { setupMs: 0, liveMs: 0, emitMs: 0 };
       const chain = !!cpu.table;
       const escRecs = [];
       const bytes = translate(blocks, eip, {
         stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
         shared: cpu.shared, stackFloor: cpu.stackFloor,
         chain, tableLength: () => (chain ? cpu.table.length : 0),
-        escRecs, countInstr: !!cpu.countJitInstr,
+        escRecs, countInstr: !!cpu.countJitInstr, timing: tm,
       });
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
       if (!cpu.escInfo) cpu.escInfo = new Map();
@@ -1558,8 +1545,9 @@
       const inst = new WebAssembly.Instance(mod, { env });
       // 編譯成本分段（stats.compileParts）：JS 產生 bytes／V8 編譯 Module／Instance，附 bytes 與複合區塊數，
       // 用來判斷 compileMs 該優化 codegen、wasm 大小還是區塊數量。只計成功路徑。
-      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0 });
+      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
       cp.genMs += t1 - t0; cp.modMs += t2 - t1; cp.instMs += nowMs() - t2; cp.bytes += bytes.length; cp.cblocks += blocks.size;
+      cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
       const fn = inst.exports.blk;
       fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
       fn.wasmBytes = bytes.length;
