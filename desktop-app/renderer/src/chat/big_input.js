@@ -515,8 +515,97 @@
     return out;
   }
 
+
+  // 結構化指標記號（DESIGN.TODO.tool-result-refs 第 5 步）：指標不再只是散文裡的 bc_N，
+  // 產生端嵌入 [[fa-ref:bc_12 chars=34567]]，UI 解析成卡片（代號＋字數＋預覽），
+  // 模型端仍讀得到 bc_N 與 big_content 讀法（記號後保留人類可讀說明）。
+  // 相容：舊純文字指標（defaultPointer 舊格式【…暫存為 bc_N】、_truncate 的
+  // 「完整內容已暫存，代號 bc_N。」）由 splitRefSegments 一併解析成 ref 段，
+  // 舊歷史訊息不用改寫就能渲染卡片。chars 不明時為 null，不假裝知道。
+  const REF_TOKEN_RE = /\[\[fa-ref:(bc_\d+)(?:\s+chars=(\d+))?\]\]/g;
+  function formatRefToken(o) {
+    const id = o && String(o.id || '');
+    if (!/^bc_\d+$/.test(id)) return '';
+    const chars = Math.floor(Number(o && o.chars));
+    return '[[fa-ref:' + id + (chars > 0 ? ' chars=' + chars : '') + ']]';
+  }
+  function parseRefTokens(text) {
+    const out = [];
+    if (typeof text !== 'string') return out;
+    REF_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = REF_TOKEN_RE.exec(text))) {
+      out.push({ id: m[1], chars: m[2] != null ? Number(m[2]) : null, index: m.index, raw: m[0] });
+    }
+    return out;
+  }
+  // 切段：[{type:'text',text} | {type:'ref',id,chars,legacy,raw}]，依序拼回 raw/text 即原文。
+  // 結構化記號優先；舊格式只認我們自己產生的兩種句式，不掃任意 bc_N（散文提到 bc_3 不是卡片）。
+  function splitRefSegments(text) {
+    const s = typeof text === 'string' ? text : '';
+    if (!s) return [];
+    const hits = [];
+    for (const t of parseRefTokens(s)) hits.push({ start: t.index, end: t.index + t.raw.length, id: t.id, chars: t.chars, legacy: false, raw: t.raw });
+    const legacyRes = [
+      /【[^】\n]*?約\s*(\d+)\s*字[^】\n]*?暫存為\s*(bc_\d+)】/g,
+      /【[^】\n]*?暫存為\s*(bc_\d+)】/g,
+      /完整內容已暫存，代號\s*(bc_\d+)。/g,
+    ];
+    for (const re of legacyRes) {
+      let m;
+      while ((m = re.exec(s))) {
+        const id = m[m.length - 1];
+        const chars = m.length > 2 ? Number(m[1]) : null;
+        hits.push({ start: m.index, end: m.index + m[0].length, id, chars, legacy: true, raw: m[0] });
+      }
+    }
+    hits.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+    const segs = [];
+    let pos = 0;
+    for (const h of hits) {
+      if (h.start < pos) continue; // 與已取段重疊（舊格式被結構化記號涵蓋等）跳過
+      if (h.start > pos) segs.push({ type: 'text', text: s.slice(pos, h.start) });
+      segs.push({ type: 'ref', id: h.id, chars: h.chars, legacy: h.legacy, raw: h.raw });
+      pos = h.end;
+    }
+    if (pos < s.length) segs.push({ type: 'text', text: s.slice(pos) });
+    // 新指標是「記號＋舊標題」並存（模型可讀＋UI 卡片）：相鄰同 id 只留一張卡，
+    // 優先結構化記號的 chars；中間只有空白的 text 段一併吃掉。
+    const merged = [];
+    for (const seg of segs) {
+      const prev = merged[merged.length - 1];
+      const prevPrev = merged[merged.length - 2];
+      if (seg.type === 'ref' && prev && prev.type === 'text' && /^\s*$/.test(prev.text) &&
+          prevPrev && prevPrev.type === 'ref' && prevPrev.id === seg.id) {
+        if (prevPrev.chars == null) prevPrev.chars = seg.chars;
+        prevPrev.raw += prev.text + seg.raw;
+        merged.pop();
+        continue;
+      }
+      merged.push(seg);
+    }
+    return merged.length ? merged : [{ type: 'text', text: s }];
+  }
+  function escapeRefHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  // UI 卡片 HTML（純字串，呼叫端仍要過 DOMPurify）：代號、字數、預覽（o.preview 截 240 字）。
+  // id 不合法回空字串，寧可不渲染也不把任意文字塞進屬性。
+  function refCardHtml(ref, o) {
+    const id = ref && String(ref.id || '');
+    if (!/^bc_\d+$/.test(id)) return '';
+    const chars = ref && Number(ref.chars) > 0 ? Math.floor(Number(ref.chars)) : null;
+    const preview = o && typeof o.preview === 'string' ? o.preview.slice(0, 240) : '';
+    return '<span class="fa-ref-card" data-fa-ref="' + id + '" title="完整內容已暫存，用 big_content 工具分頁讀取 ' + id + '"' +
+      ' style="display:inline-block;padding:2px 8px;margin:2px 0;border:1px solid rgba(128,128,128,.55);border-radius:8px;font-size:12px;line-height:1.5;vertical-align:middle;">' +
+      '🗂 ' + id + (chars != null ? ' · 約 ' + chars.toLocaleString('en-US') + ' 字' : '') +
+      (preview ? '<span style="display:block;opacity:.75;white-space:pre-wrap;word-break:break-word;">' + escapeRefHtml(preview) + (o.preview.length > 240 ? '…' : '') + '</span>' : '') +
+      '</span>';
+  }
+
   function defaultPointer(o) {
-    return '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
+    const tok = formatRefToken(o);
+    return (tok ? tok + ' ' : '') + '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
       '前段預覽：\n' + o.head + '\n…（用 big_content 工具分頁讀取 ' + o.id + ' 的剩餘內容）';
   }
 
@@ -524,5 +613,6 @@
     DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
     groupByChars, treeReduce, unreadRanges, mapReduce, planShrink, planProactiveShrink, writebackShrink, isRefPointer,
     scanRefIds, ensureRefTools, matchCrossChatRefs, formatCrossChatNote, injectedCrossChatIds,
+    formatRefToken, parseRefTokens, splitRefSegments, refCardHtml,
   };
 });

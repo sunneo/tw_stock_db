@@ -447,5 +447,62 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.deepStrictEqual(B.scanRefIds(note), ['bc_1', 'bc_2']);
   });
 
+
+  await itA('formatRefToken/parseRefTokens：結構化記號往返、壞 id 不產生', () => {
+    assert.strictEqual(B.formatRefToken({ id: 'bc_12', chars: 34567 }), '[[fa-ref:bc_12 chars=34567]]');
+    assert.strictEqual(B.formatRefToken({ id: 'bc_12' }), '[[fa-ref:bc_12]]');
+    assert.strictEqual(B.formatRefToken({ id: 'evil', chars: 1 }), '');
+    assert.strictEqual(B.formatRefToken(null), '');
+    const toks = B.parseRefTokens('前 [[fa-ref:bc_3 chars=10]] 中 [[fa-ref:bc_4]] 後 [[fa-ref:xx_1]]');
+    assert.deepStrictEqual(toks.map((t) => [t.id, t.chars]), [['bc_3', 10], ['bc_4', null]]);
+    assert.deepStrictEqual(B.parseRefTokens(null), []);
+    // 記號裡的 bc_N 仍被 scanRefIds 掃到（工具注入不因新格式失效）
+    assert.deepStrictEqual(B.scanRefIds('[[fa-ref:bc_12 chars=34567]] 說明'), ['bc_12']);
+  });
+
+  await itA('splitRefSegments：結構化＋舊純文字指標都切成 ref 段、散文 bc_N 不是卡片', () => {
+    const segs = B.splitRefSegments('前 [[fa-ref:bc_3 chars=10]] 中【tool 約 5000 字，太大，未整份放進請求；完整內容暫存為 bc_9】\n前段預覽：\nabc');
+    assert.deepStrictEqual(segs.map((x) => x.type), ['text', 'ref', 'text', 'ref', 'text']);
+    assert.strictEqual(segs[1].legacy, false);
+    assert.deepStrictEqual([segs[3].id, segs[3].chars, segs[3].legacy], ['bc_9', 5000, true]);
+    // _truncate 舊句式
+    const t = B.splitRefSegments('開頭…[內容很大（9000字元）。完整內容已暫存，代號 bc_7。big_content 工具…]');
+    assert.deepStrictEqual(t.filter((x) => x.type === 'ref').map((x) => x.id), ['bc_7']);
+    // 散文提到 bc_N 不切卡；無指標整段 text；拼回 raw/text 等於原文
+    assert.deepStrictEqual(B.splitRefSegments('散文提到 bc_3 不是卡片'), [{ type: 'text', text: '散文提到 bc_3 不是卡片' }]);
+    const orig = 'a [[fa-ref:bc_1 chars=2]] b【x 約 3 字；完整內容暫存為 bc_2】c';
+    assert.strictEqual(B.splitRefSegments(orig).map((x) => x.type === 'ref' ? x.raw : x.text).join(''), orig);
+    assert.deepStrictEqual(B.splitRefSegments(''), []);
+    assert.deepStrictEqual(B.splitRefSegments(null), []);
+  });
+
+  await itA('defaultPointer 新格式：記號＋舊標題只切一張卡、isRefPointer/scan 相容', async () => {
+    const msgs = [];
+    for (let i = 0; i < 10; i++) msgs.push({ role: 'tool', content: '結果' + i + ' ' + 'x'.repeat(3000) });
+    let seq = 0;
+    const plan = B.planProactiveShrink(msgs, { stash: () => 'bc_' + (++seq) });
+    assert.ok(plan.shrunk.length >= 1);
+    const ptr = plan.messages[plan.shrunk[0].index].content;
+    assert.ok(ptr.startsWith('[[fa-ref:bc_1 chars='));
+    assert.ok(B.isRefPointer(ptr));
+    assert.deepStrictEqual(B.scanRefIds([{ role: 'tool', content: ptr }]), ['bc_1']);
+    const refs = B.splitRefSegments(ptr).filter((x) => x.type === 'ref');
+    assert.strictEqual(refs.length, 1);
+    assert.strictEqual(refs[0].id, 'bc_1');
+    assert.ok(refs[0].chars > 3000);
+  });
+
+  await itA('refCardHtml：卡片含代號/字數/預覽且跳脫、壞 id 不渲染', () => {
+    const html = B.refCardHtml({ id: 'bc_3', chars: 12345 }, { preview: '<script>alert(1)</script>' });
+    assert.ok(html.includes('data-fa-ref="bc_3"'));
+    assert.ok(html.includes('12,345'));
+    assert.ok(!html.includes('<script>'));
+    assert.ok(html.includes('&lt;script&gt;'));
+    assert.strictEqual(B.refCardHtml({ id: 'x" onmouseover="evil' }), '');
+    assert.ok(!B.refCardHtml({ id: 'bc_3', chars: null }).includes('約'));
+    const long = B.refCardHtml({ id: 'bc_3' }, { preview: 'y'.repeat(500) });
+    assert.ok(long.length < 900);
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

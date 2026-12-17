@@ -1,6 +1,6 @@
-# DESIGN.TODO.tool-result-refs — 對話引擎工具結果 ref 化強化（未完成）
+# DESIGN.TODO.tool-result-refs — 對話引擎工具結果 ref 化強化（五步已完成）
 
-狀態：第 1 步（stash 索引持久化，HANDOFF §2.114）、第 2 步（瘦身主動門檻＋回寫，§2.115）、第 3 步（ref 偵測→工具注入，§2.116）、第 4 步（跨對話提及，§2.117）已實作＋測試；第 5 步未做。
+狀態：第 1 步（stash 索引持久化，HANDOFF §2.114）、第 2 步（瘦身主動門檻＋回寫，§2.115）、第 3 步（ref 偵測→工具注入，§2.116）、第 4 步（跨對話提及，§2.117）、第 5 步（結構化指標記號＋UI 卡片，§2.120）已實作＋測試。檔名保留 TODO 是因 HANDOFF 歷史章節與 big_input.js 註解引用此名，改名會斷歷史參照。
 
 ## 現況（2026-12-18 檢視）
 
@@ -22,7 +22,7 @@
 | 瘦身 | `renderer/src/chat/big_input.js` `planShrink`／`planProactiveShrink`／`writebackShrink`／`isRefPointer` | （第 2 步）主動門檻＋回寫；嵌入走 `scripts/embed-big-input.js` → FA_BIG_INPUT_SRC |
 | 工具組裝 | `renderer/src/floating-assistant.js` `_bigRefIds/_getRootToolNamesBase/_intentFilter/_runSubAgentTask`、`big_content` 工具定義 | （第 3 步）歷史/prompt 有 bc_ 指標就強制注入 big_content |
 | 對話索引 | `renderer/src/floating-assistant.js` `_chatIndex`／`_crossChatRefNote`、`renderer/src/chat/big_input.js` `matchCrossChatRefs`／`formatCrossChatNote`／`injectedCrossChatIds` | （第 4 步）標題/關鍵詞比對＋`[跨對話參照 chat=…]` system 注入＋去重 |
-| UI | `renderer/src/floating-assistant.js` 訊息渲染 | 第 5 步：`[[fa-ref:bc_N chars=…]]` 結構化記號＋卡片渲染 |
+| UI | `renderer/src/floating-assistant.js` `_renderMarkdownWithMath`、`renderer/src/chat/big_input.js` `formatRefToken/parseRefTokens/splitRefSegments/refCardHtml` | （第 5 步）`[[fa-ref:bc_N chars=…]]` 結構化記號＋卡片渲染，舊純文字指標相容解析 |
 | 嵌入 | `scripts/embed-code-ui.js`（BIGSTASH/CHUNKSTORE 區段）→ `build-assistant.js` | 改 big_stash/chunk_store 後重跑，更新 FA_BIG_STASH_SRC/FA_CHUNK_STORE_SRC 與打包檔 |
 | 測試 | `renderer/src/agent/big_stash.test.js`、`chunk_store.test.js`（run-core-tests 已登錄） | 每步附測試 |
 
@@ -44,7 +44,7 @@
 2. （已實作，§2.115）瘦身主動門檻＋回寫：`planProactiveShrink` 舊工具結果（最近 4 則以外）合計超 8000 字、最舊先換 bc_N 指標（單則 >1000 字才換、已是指標跳過＝冪等、stash 失敗留原文）；`writebackShrink` 依 role+content 配對回寫 host messages（相同內容依序配、掛不可枚舉 `_faRef`、對不上跳過）；guardRequest 在 60k planShrink 之前先跑，planShrink 的結果也回寫。UI 指標展開留第 5 步。
 3. （已實作，§2.116）ref 偵測→工具注入：big_input.js `scanRefIds`（掃非 system 訊息/prompt 的獨立 bc_數字、去重保序、識別字不誤判）＋`ensureRefTools`；根層級 `_getRootToolNamesBase`（off 壓縮隱藏與領域閘門兩條路）與 `_intentFilter`（keep＋cache key 帶 ref 有無）強制保留 big_content；子agent `_runSubAgentTask` 組 allowedToolNames 時掃 userPrompt，有指標就補 big_content（唯讀，不擴權；pipeline 階段亦補，讀不到指標就做不了該階段）。`_promoteMentionedTools`（本輪工具結果提到工具名才補）覆蓋不到歷史指標，這步補的是組裝時主動偵測。
 4. （已實作，§2.117）跨對話提及：`matchCrossChatRefs` 比對 chat index 標題/摘要＋stash label（標題整串命中，或關鍵詞重疊 ≥3 且比例 ≥0.34，或 ≥2＋label 命中；通用標題不比對、無 stash 指標的對話不注入、排除目前對話與已注入）；`executeChat` 送出前（原文、截斷前）算 `_crossChatRefNote`，命中在 user 訊息前注入`[跨對話參照 chat=<id>]` system 訊息（標題＋摘要≤240 字＋最新 5 筆 bc_N 指標/ label/字數）；`injectedCrossChatIds` 掃標記去重（重載後有效）；`_bigRefIds` 額外掃帶標記的 system 訊息，big_content 工具注入照常觸發；big_content 本來就跨 chatId 讀全域 stash。邊界：標題是首則訊息前 28 字、摘要多數對話沒有，比對是文字啟發式，寧缺勿濫——提法跟標題差太遠就抓不到，不假裝有跨對話記憶。
-5. 指標結構化記號 `[[fa-ref:bc_12 chars=…]]`＋預覽，UI 卡片渲染（相容舊純文字 bc_N 指標的解析）。
+5. （已實作，§2.120）指標結構化記號 `[[fa-ref:bc_12 chars=…]]`＋UI 卡片渲染：big_input.js `formatRefToken/parseRefTokens/splitRefSegments/refCardHtml`（純函式）；`defaultPointer` 與 `_truncateToolResultForContext` fallback 產生端嵌入記號（舊標題/句式保留，模型可讀）；`splitRefSegments` 相容解析舊純文字指標（【…暫存為 bc_N】、「完整內容已暫存，代號 bc_N。」），散文提到 bc_N 不切卡，新格式記號＋舊標題相鄰同 id 只切一張卡；`_renderMarkdownWithMath` placeholder 還原卡片（同 KaTeX 模式，呼叫端過 DOMPurify），預覽仍是記號後的前段預覽文字。邊界：code block 內的記號也會被換卡（同 KaTeX stash 的既有取捨）；`_bigPage` 記錄索引文字未嵌入記號。
 
 ## 驗證原則
 
