@@ -1815,3 +1815,21 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **系統面**：Windows 分頁檔已改固定（初始 32768 MB、最大 65536 MB），**需重開機才生效**；重開機會關掉所有 session，建議在 worker 都 commit 後由使用者決定時機。夜間 process 消失的原因是 Claude 桌面版自動更新（約 12/16 05:21）而非系統當機。
 
 **停手規則**：週用量到 65% 就寫 HANDOFF、commit、push 後停。Worker 收尾線 63%。Haiku worker 只 commit，不 push、不發版、不下載。
+
+### 2.84 Muse 接手（2026-12-17，worker；只 commit，不 push、不發版）
+
+- **接手確認**：使用者 2026-12-17 指定 Muse 接手 Wine 線，運作方式照舊：每次推進與停手都在本檔留一節；`DESIGN.*.md` 是設計文件（要有對應檔案區塊的大略描述），`DESIGN.TODO.*.md` 代表議題還沒做完。
+- **本次推進**：新增 `docs/DESIGN.wine-wasm.md`——路線定調、檔案區塊地圖（x86 核心／wine-native 宿主層／web 執行期／tools／wine-build／Linux ABI 對照基準）、目前狀態、運作規則。`docs/DESIGN.TODO.clang-and-wine.md` 保留為未完成議題（clang TODO 1 尚未做；其中 Wine 部分的 2026-12-09 判斷已被 wine-native-host 主線取代，已在新 DESIGN 檔註明）。
+- **接手時 git 狀態**：branch `desktop-app` 與 `origin/desktop-app` 同步、無已追蹤檔案修改；未追蹤檔只有其他 session 的文件（`DESIGN.TODO.studio-nvidia-data.md`、`REPORT.browser-domain-slow*.md`）、`wiki/`、`.floating-assistant/`、兩個 `bash.exe.stackdump`，本次不碰。
+- **下一步量測的環境缺口（未做，原因在此）**：HANDOFF 下一步第 1、2 項（`SAMPLER_CALLS` 追 `PrivateExtractIconsW` 尺寸、`SAMPLER_FULL` 完整進入點表）需要 Wine 資產目錄（含 `wine/`）與 notepad.exe；資產不在本 repo（依設計在 wspi-wasm-assets／本機 `ai-temp/wspi-assets-wine`），Muse 目前的 MuseLink 授權 root 只有三個專案資料夾，讀不到資產倉；且 MuseLink exec 有 60 秒上限，完整模式量測一輪約 40 秒忙碌＋啟動，貼近上限，300 秒 deadline 的跑法在 sandbox 內做不了。
+- **基線驗證嘗試**：在 sandbox 跑 `node --version && node x86_subset_test.js`（winewasm 目錄），sandbox 內 node 為 v16.15.0，測試在 60 秒上限被終止（timed_out，無測試輸出），未取得 76 項通過的本機重驗；不要據此宣稱測試壞掉，先在一般終端（或較新 node）重跑確認。
+- **下一步（依序）**：
+  1. 使用者把資產倉目錄加進 MuseLink 授權 root（或指定資產在本機的路徑並授權），Muse 即可跑 `SAMPLER_CALLS={"spec":"shell32.dll!PrivateExtractIconsW",...}` 與 `SAMPLER_FULL` 量測；若 60 秒上限擋住完整模式，改用較短 deadline＋`SAMPLER_END=event`，或由 Muse 產出量測腳本、使用者在本機終端跑一次回貼結果。
+  2. 量測結果出來後接原 TODO 第 3–7 項（開檔對話框崩潰驗證、工作量變異、Paeth／zmemcpy 原生化評估、v785、使用者重測），順序不變。
+- **停手點**：本節與 DESIGN 檔 commit 後停，等資產授權或使用者指示；未 push、未發版、未下載任何資產。
+
+- **§2.84 補（commit 失敗，2026-12-17）**：`git add` 在 sandbox 內失敗——`Unable to create 'D:/Downloads/videos-嗨投資/.git/worktrees/videos-嗨投資-desktop-app/index.lock': Permission denied`。原因是本目錄是 worktree，gitdir 在授權 root 之外，sandbox 寫不到 index。所以 Muse 目前只能改檔案、不能 commit；本次兩個檔案（DESIGN.wine-wasm.md、本檔 §2.84）留在 working tree 未 commit，等使用者或 leader commit，或把主 repo 目錄也加進授權／調整 sandbox 後再試。
+
+- **§2.84 補2（加授權主 repo 後重試，2026-12-17）**：使用者已把主 repo `videos-嗨投資` 加進 MuseLink 授權 root，但 commit 仍失敗，兩種跑法都試了：(1) exec root＝worktree，`git add` 仍 `index.lock: Permission denied`；(2) exec root＝主 repo、`git -C ..\videos-嗨投資-desktop-app add ...`，讀得到檔案（有 CRLF warning）但 `fatal: Unable to write new index file`。判讀：sandbox 以 exec 的 root 子樹為界，worktree 與主 repo 是兄弟目錄，任一邊當 root 都跨不過另一邊。解法是把共同父目錄（`D:\Downloads`）加為 root，exec 從父目錄跑；或由使用者／leader 代 commit。資產倉（ai-temp／wspi-assets-wine）尚未出現在 roots 清單，量測仍等資產授權；同理資產與 desktop-app 也是兄弟目錄，父目錄 root 一併解決。
+
+- **§2.84 補3（加父目錄 root 後重試，2026-12-17）**：使用者已加 `D:\Downloads` 為 root，commit 仍失敗（`index.lock: Permission denied`）。寫入探測（建檔後刪除）：Downloads 根、worktree 根、主 repo 根、`js-gpgpu/.git`、`ar-app/.git`、`js-offline-training-studio/.git` 都可寫，唯獨主 repo `videos-嗨投資/.git` 及其 `objects/`、`worktrees/...` 不可寫；ACL 與 js-gpgpu 的 .git 相似（Authenticated Users 皆 Modify），三者 .git 屬性相同（hidden+directory，非 reparse point）。判讀：不是 root 範圍問題，是 sandbox 對這個 .git 的寫入保護或該目錄的 ACL 細節，需在 MuseLink 設定確認。另：`D:\Downloads` 底下沒有 `ai-temp`，資產倉不在 Downloads 內，量測仍缺資產路徑。
