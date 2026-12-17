@@ -1,6 +1,6 @@
 # DESIGN.TODO.virtual-media — CD-ROM／loopback 虛擬媒體（未完成）
 
-狀態：最小核心已落地並有合成 ISO 測試（HANDOFF §2.119）；尚未接進 prefix、wineserver 或 mcicda，不能宣稱 Quake CDAUDIO 已修好。
+狀態：最小核心（§2.119）＋資料 CD 掛 D: 全鏈已落地並以 guest probe 驗證（§2.124：ISO 與資料夾、DRIVE_CDROM、label/CDFS、列舉與讀檔）；mcicda/cdaudio PCM 尚未接，不能宣稱 Quake CDAUDIO 已修好。
 
 ## 目標
 
@@ -70,7 +70,7 @@ device.writeBlock(index, bytes)
 
 ## 接線順序
 
-1. **只掛資料 CD**：sampler/host 接受 ISO 或資料夾，`unix_host.setupPrefix()` 依 plan 建 dosdevice，`wsrv_host.createDriveLinks()` 加 D:；驗證 `GetLogicalDrives`、`GetDriveType(D:)=DRIVE_CDROM`、volume label、目錄與檔案讀取。
+1. **只掛資料 CD（已完成 §2.124）**：sampler/host 接受 ISO 或資料夾，`unix_host.setupPrefix()` 依 plan 建 dosdevice，`wsrv_host.createDriveLinks()` 加 D:；驗證 `GetLogicalDrives`、`GetDriveType(D:)=DRIVE_CDROM`、volume label、目錄與檔案讀取。
 2. **registry seed**：把 MCI32/Drivers32 plan 寫入 prefix 產生流程；Drivers32 value 等音訊 unix 側定案後才填，不先寫假驅動。
 3. **mcicda**：補齊 manifest 資產並追 MCI_OPEN element；目標是 CDAUDIO 不再回 306，且能列 track、play/pause/stop/seek。
 4. **cdaudio PCM**：track PCM 進 `audio_host.stream_queue`；sampler 同步攔截 WAV，HANDOFF 記錄 RMS、非零樣本、peak、duration。靜音 track 必須明確顯示 RMS=0，不算驗證通過。

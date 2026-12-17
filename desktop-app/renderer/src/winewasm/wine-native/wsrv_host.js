@@ -167,6 +167,9 @@ class Wsrv {
   // 檔案對話框的「Save in」就是空的。路徑解析仍走 unix 側的 dosdevices 符號連結（unix_host.js setupPrefix），這裡只補物件管理員的名稱。
   createDriveLinks() {
     const DRIVES = [['C:', '\\??\\unix\\wineprefix\\drive_c'], ['Z:', '\\??\\unix']];   // 目標只供查詢，路徑解析不經過它
+    // 虛擬光碟（HANDOFF 2.124）：有 plan 才加 DosDevices D:，GetLogicalDrives 才列得出 D:。
+    const cd = globalThis.__faVirtualCdrom;
+    if (cd && cd.dosdevice) DRIVES.push([cd.drive, cd.dosdevice.ntTarget]);
     for (const [letter, target] of DRIVES) {
       const name = Buffer.from('\\DosDevices\\' + letter, 'utf16le'), tgt = Buffer.from(target, 'utf16le');
       const oa = Buffer.alloc(16);   // object_attributes：rootdir、attributes（OBJ_CASE_INSENSITIVE|OBJ_PERMANENT）、sd_len、name_len

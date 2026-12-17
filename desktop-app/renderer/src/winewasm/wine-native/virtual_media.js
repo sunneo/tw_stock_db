@@ -439,6 +439,30 @@ function cdromMountPlan({ letter = 'D', volumeId = '', audioTrackCount = 0 } = {
   };
 }
 
+/*
+ * 把 volume 遞迴展開成 overlay 用的 {相對路徑: bytes} 樹（HANDOFF 2.124）。
+ * 這是目前同步 LIBC 下的最小接線：ISO／資料夾先 materialize 再掛 overlay；
+ * 大映像的 block/range lazy read 仍是後續工作，超過上限明確丟錯不截斷。
+ */
+function materializeVolume(volume, { maxFiles = 4096, maxBytes = 256 * 1024 * 1024 } = {}) {
+  const files = {}; let total = 0;
+  const walk = (rel) => {
+    const entries = volume.list(rel);
+    if (!entries) throw new Error(`virtual media: cannot list ${rel || '/'}`);
+    for (const e of entries) {
+      const child = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory) { walk(child); continue; }
+      if (Object.keys(files).length >= maxFiles) throw new RangeError(`virtual media: more than ${maxFiles} files`);
+      const bytes = volume.read(child);
+      total += bytes.byteLength;
+      if (total > maxBytes) throw new RangeError(`virtual media: more than ${maxBytes} bytes materialized`);
+      files[child] = bytes;
+    }
+  };
+  walk('');
+  return files;
+}
+
 function createVirtualCdrom({ device = null, folderProvider = null, letter = 'D', audioTracks = [] } = {}) {
   if (!!device === !!folderProvider) throw new TypeError('provide exactly one of device or folderProvider');
   const volume = device ? new Iso9660Volume(device) : new FolderVolume(folderProvider);
@@ -476,5 +500,6 @@ module.exports = {
   FolderVolume,
   analyzePcm16,
   cdromMountPlan,
+  materializeVolume,
   createVirtualCdrom,
 };

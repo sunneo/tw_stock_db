@@ -293,7 +293,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'stderr') out.push(Buffer.from(m.text || '', 'latin1')); // FDBG 的 Wine debug 輸出（§2.121）
       else if (m.type === 'end') end = m;
-      else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 120) });
+      else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 4000) });
     },
   };
   // 牆鐘截止（毫秒）：wsrv_host 的管線等待迴圈每次檢查，客體卡在等待伺服端時也能收尾（見 DeadlineError）
@@ -363,8 +363,29 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     walk(process.env.SAMPLER_APP_DIR, '');
     console.log('appFiles', Object.keys(appFiles).length, '檔', total, '位元組');
   }
+  // SAMPLER_CDROM_DIR / SAMPLER_CDROM_ISO (HANDOFF 2.124): mount virtual CD-ROM D:
+  // (SAMPLER_CDROM_LETTER overrides). DIR sends a file snapshot, ISO sends raw
+  // bytes parsed by virtual_media ISO9660 in the worker; same dosdevice wiring.
+  let cdromFiles, cdromIso;
+  if (process.env.SAMPLER_CDROM_ISO) {
+    cdromIso = new Uint8Array(fs.readFileSync(process.env.SAMPLER_CDROM_ISO));
+    console.log('cdromIso', process.env.SAMPLER_CDROM_ISO, cdromIso.length, 'bytes');
+  } else if (process.env.SAMPLER_CDROM_DIR) {
+    cdromFiles = {}; let cdTotal = 0;
+    const walkCd = (dir, rel) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const r = rel ? rel + '/' + e.name : e.name;
+        if (e.isDirectory()) { walkCd(path.join(dir, e.name), r); continue; }
+        const st = fs.statSync(path.join(dir, e.name));
+        if (cdTotal + st.size > 256 * 1024 * 1024) { console.log('cdromFiles skip (over limit)', r, st.size); continue; }
+        cdromFiles[r] = new Uint8Array(fs.readFileSync(path.join(dir, e.name))); cdTotal += st.size;
+      }
+    };
+    walkCd(process.env.SAMPLER_CDROM_DIR, '');
+    console.log('cdromFiles', Object.keys(cdromFiles).length, 'files', cdTotal, 'bytes');
+  }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -421,7 +442,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     for (const r of escAll) { const k = String(r.reason || '').slice(0, 80); escByReason[k] = (escByReason[k] || 0) + r.hits; }
     // 編譯失敗（stats.failed）的原因彙總：與 escByReason 對稱，否則只有總數看不出是驗證失敗還是次數上限
     const failedByReason = {};
-    if (cpu) for (const f of cpu.stats.failed) { const k = String(f.why || '').slice(0, 120); failedByReason[k] = (failedByReason[k] || 0) + 1; }
+    if (cpu) for (const f of cpu.stats.failed) { const k = String(f.why || '').slice(0, 4000); failedByReason[k] = (failedByReason[k] || 0) + 1; }
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
     const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（寬高都 ≥ 300）

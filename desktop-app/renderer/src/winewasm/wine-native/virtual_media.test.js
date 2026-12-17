@@ -9,6 +9,7 @@ const {
   FolderVolume,
   analyzePcm16,
   cdromMountPlan,
+  materializeVolume,
   createVirtualCdrom,
 } = require('./virtual_media.js');
 
@@ -167,6 +168,18 @@ test('virtual CD-ROM descriptor includes dosdevice and honest registry plan', ()
   assert.ok(cd.plan.registry.slice(1).every((entry) => entry.value === null && entry.status === 'requires-audio-driver'));
   assert.deepStrictEqual([...cd.readAudioTrack(1)], [...pcm]);
   assert.throws(() => cdromMountPlan({ letter: 'C' }), /already used/);
+});
+
+test('materializeVolume expands ISO tree for overlay mount (2.124)', () => {
+  const { iso } = makeIso();
+  const cd = createVirtualCdrom({ device: new MemoryBlockDevice(iso, { readOnly: true }) });
+  const files = materializeVolume(cd.volume);
+  const keys = Object.keys(files).sort();
+  assert.ok(keys.includes('README.TXT'), keys.join(','));
+  assert.strictEqual(Buffer.from(files['README.TXT']).toString(), 'hello virtual cdrom\n');
+  assert.ok(keys.some((k) => k.endsWith('BIG.BIN')), keys.join(','));
+  assert.throws(() => materializeVolume(cd.volume, { maxBytes: 10 }), /more than/);
+  assert.throws(() => materializeVolume(cd.volume, { maxFiles: 1 }), /more than/);
 });
 
 console.log(`virtual_media.test: ${passed} passed`);

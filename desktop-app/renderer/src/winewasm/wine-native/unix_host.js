@@ -356,6 +356,13 @@ class UnixHost {
     this.ctx.symlinks = this.ctx.symlinks || new Map();
     this.ctx.symlinks.set(this.cfgDir + '/dosdevices/c:', '../drive_c');
     this.ctx.symlinks.set(this.cfgDir + '/dosdevices/z:', '/');   // wineboot 建立的 z: → /（Unix 路徑的 NT 名稱 \\??\\Z:\\...）
+    // 虛擬光碟（HANDOFF 2.124）：worker_entry 依 virtual_media plan 掛 overlay 後在此建 dosdevice，
+    // 讓 nt_to_unix 把 D:\\... 解析到 /wineprefix/virtual-media/d/...。無 plan 時不建（舊行為）。
+    const cd = globalThis.__faVirtualCdrom;
+    if (cd && cd.dosdevice) {
+      fs.mkdirSync(path.join(pre, 'virtual-media', cd.drive[0].toLowerCase()), { recursive: true });
+      this.ctx.symlinks.set(this.cfgDir + '/dosdevices/' + cd.drive[0].toLowerCase() + ':', '../virtual-media/' + cd.drive[0].toLowerCase());
+    }
     this.srv.symlinks = this.ctx.symlinks;   // 伺服端開啟 unix 名稱時看到同一份路徑視圖（create_file 的 open）
   }
 }

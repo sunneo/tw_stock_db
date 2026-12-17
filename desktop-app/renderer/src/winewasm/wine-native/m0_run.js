@@ -183,6 +183,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       return { jump: dv.getUint32(C + 0xb8, true) };
     },
   };
+  const cdromHandles = new Set();   // 虛擬光碟 handle 追蹤（HANDOFF 2.124，見下方攔截）
   // Unix 側轉交：UNIX_SYSCALLS 的每個名稱以客體參數呼叫 unix 側同名函式（回傳 NTSTATUS）
   for (const [name, argc] of Object.entries(UNIX_SYSCALLS)) {
     // 同名的 PE 側桩（M0 的位元組配置器）保留為未啟動 Unix 側時的備援；M1_INIT 起一律走 unix（virtual.c 的配置器，與原生相同）。
@@ -207,6 +208,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       }
       const args = [];
       for (let i = 0; i < argc; i++) args.push(arg(i));
+      // 虛擬光碟身分（HANDOFF 2.124）：unix 側 get_device_info 是 stub（fixme:file:
+      // get_device_info not properly supported），GetDriveType 對所有磁碟都回 FIXED、
+      // GetVolumeInformation 失敗。宿主攔截：追蹤開到虛擬光碟的 handle，
+      // NtQueryVolumeInformationFile 對該 handle 回 CD-ROM device type／label／CDFS。
+      // 正途是 unix_min 重建時在 file.c 依 dosdevice 判斷，屆時移除此攔截。
+      const cdPlan = globalThis.__faVirtualCdrom;
+      let cdromOpenName = null;
+      if (cdPlan && (name === 'NtCreateFile' || name === 'NtOpenFile')) {
+        try {
+          const oa = arg(2) >>> 0, np = cpu.dv.getUint32(oa + 8, true);
+          const nl = cpu.dv.getUint16(np, true), nb = cpu.dv.getUint32(np + 4, true);
+          cdromOpenName = Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le');
+        } catch (e) { cdromOpenName = null; }
+      }
       let st;
       try { st = unix.u[name](...args) >>> 0; }
       catch (e) {   // NtTerminateProcess：unix 側在伺服端 terminate_process 之後呼叫 exit(code)（libc 墊片以例外表示）：行程結束
@@ -214,6 +229,41 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (!m) throw e;
         exitCode = +m[1] >>> 0;
         return { halt: true };
+      }
+      if (cdPlan && cdromOpenName !== null && st === STATUS_SUCCESS) {
+        const drv = cdPlan.drive[0];
+        const up = cdromOpenName.toUpperCase();
+        const isCd = up.startsWith('\\??\\' + drv + ':') || up.startsWith('\\DOSDEVICES\\' + drv + ':');
+        if (process.env.CDDBG) console.log('CDDBG open', JSON.stringify(cdromOpenName), 'st', st.toString(16));
+        if (isCd) { try { cdromHandles.add(cpu.dv.getUint32(arg(0), true) >>> 0); } catch (e) {} }
+      }
+      if (cdPlan && name === 'NtClose' && cdromHandles.has(arg(0) >>> 0)) cdromHandles.delete(arg(0) >>> 0);
+      if (cdPlan && name === 'NtQueryVolumeInformationFile' && process.env.CDDBG) console.log('CDDBG query handle', (arg(0)>>>0).toString(16), 'cls', arg(4), 'tracked', [...cdromHandles].map(h=>h.toString(16)).join(','));
+      if (cdPlan && name === 'NtQueryVolumeInformationFile' && cdromHandles.has(arg(0) >>> 0)) {
+        const iosb = arg(1) >>> 0, buf = arg(2) >>> 0, len = arg(3) >>> 0, cls = arg(4) >>> 0;
+        const dv = cpu.dv;
+        const putIosb = (info) => { if (iosb) { dv.setUint32(iosb, 0, true); dv.setUint32(iosb + 4, info, true); } };
+        if (cls === 4 && len >= 8) {           // FileFsDeviceInformation
+          dv.setUint32(buf, 3, true);          // FILE_DEVICE_CD_ROM_FILE_SYSTEM
+          dv.setUint32(buf + 4, 0x22, true);  // FILE_READ_ONLY_DEVICE(2) | FILE_DEVICE_IS_MOUNTED(0x20)
+          putIosb(8); st = STATUS_SUCCESS;
+          if (process.env.CDDBG) console.log('CDDBG deviceinfo buf', buf.toString(16), 'len', len, 'type', dv.getUint32(buf, true), 'chars', dv.getUint32(buf + 4, true).toString(16));
+        } else if (cls === 1 && len >= 24) {   // FileFsVolumeInformation
+          const label = Buffer.from(cdPlan.volumeId || '', 'utf16le');
+          dv.setUint32(buf, 0, true); dv.setUint32(buf + 4, 0, true);       // CreationTime
+          dv.setUint32(buf + 8, 0x1234abcd, true);                          // VolumeSerialNumber
+          dv.setUint32(buf + 12, label.length, true);                       // VolumeLabelLength
+          dv.setUint8(buf + 16, 0);                                         // SupportsObjects
+          new Uint8Array(memory.buffer).set(label.subarray(0, Math.max(0, len - 18)), buf + 18);  // VolumeLabel offset 18 (WCHAR alignment after BOOLEAN)
+          putIosb(18 + label.length); st = STATUS_SUCCESS;
+        } else if (cls === 5 && len >= 12) {   // FileFsAttributeInformation
+          const fsn = Buffer.from('CDFS', 'utf16le');
+          dv.setUint32(buf, 0x00000001, true);  // FILE_CASE_SENSITIVE_SEARCH（唯讀光碟不宣稱寫入屬性）
+          dv.setUint32(buf + 4, 255, true);      // MaximumComponentNameLength
+          dv.setUint32(buf + 8, fsn.length, true);
+          new Uint8Array(memory.buffer).set(fsn.subarray(0, Math.max(0, len - 12)), buf + 12);
+          putIosb(12 + fsn.length); st = STATUS_SUCCESS;
+        }
       }
       if (process.env.UNIX_TRACE && (name === 'NtOpenFile' || name === 'NtOpenKey')) { const oa = args[2] >>> 0; const np = memory.buffer.byteLength ? new DataView(memory.buffer).getUint32(oa + 8, true) : 0; const nl = new DataView(memory.buffer).getUint16(np, true); const nb = new DataView(memory.buffer).getUint32(np + 4, true); console.log('UNIXNAME', name, Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le')); }
       if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));

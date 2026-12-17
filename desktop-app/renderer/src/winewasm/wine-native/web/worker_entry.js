@@ -9,6 +9,7 @@ const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
+const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -88,7 +89,8 @@ async function runConsole(msg, post) {
   let A = msg.assets;
   // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
-  if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1'; // §2.123 NtMapViewOfSection 參數 log
+  if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
+  if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1'; // §2.124 虛擬光碟 handle 追蹤 log // §2.123 NtMapViewOfSection 參數 log
   if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
   if (!A) {
     if (!msg.base) throw new Error('缺少 assets 或 base');
@@ -114,6 +116,28 @@ async function runConsole(msg, post) {
   const hostOn = Object.keys(hostTree).length > 0;
   const fontTree = Object.assign({}, A.fonts || {}, hostTree);
   if (Object.keys(fontTree).length && !fontOff) overlays.push(mk('/usr/share/fonts', fontTree));
+  // 虛擬光碟（HANDOFF 2.124）：msg.cdromIso（ISO9660 bytes，host ISO／terminal 內建映像／
+  // persistentStorage 預取映像）或 msg.cdromFiles（{相對路徑:bytes}，host 資料夾快照）掛成
+  // D:（msg.cdromLetter 可改）。materialize 後以唯讀 overlay 掛 /wineprefix/virtual-media/<letter>，
+  // plan 放 globalThis 供 unix_host.setupPrefix／wsrv_host.createDriveLinks 建 dosdevice 與
+  // \DosDevices\<LETTER>:。沒有 cdrom 訊息時完全不掛，行為與舊版相同。
+  delete globalThis.__faVirtualCdrom;
+  if (msg.cdromIso || msg.cdromFiles) {
+    const cd = msg.cdromIso
+      ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
+      : null;
+    const files = cd ? materializeVolume(cd.volume) : msg.cdromFiles;
+    const plan = cd ? cd.plan : require('../virtual_media.js').cdromMountPlan({ letter: msg.cdromLetter || 'D', volumeId: msg.cdromLabel || 'FOLDER', audioTrackCount: (msg.cdromAudioTracks || []).length });
+    // Wine 以磁碟根目錄的 .windows-label／.windows-serial 檔回報 volume label/serial，
+    // 以 HKLM\\Software\\Wine\\Drives 的 "d:"="cdrom" 決定 GetDriveType=DRIVE_CDROM(5)。
+    const tree = Object.assign({}, files);
+    if (plan.volumeId) tree['.windows-label'] = new TextEncoder().encode(plan.volumeId + '\n');
+    tree['.windows-serial'] = new TextEncoder().encode('1234abcd\n');
+    overlays.push(mk(plan.dosdevice.unixTarget, tree));
+    globalThis.__faVirtualCdrom = plan;
+    fs.mkdirSync('/tmp' + plan.dosdevice.unixTarget, { recursive: true });
+    post({ type: 'stderr', text: 'VIRTUAL_CDROM ' + plan.drive + ' label=' + (plan.volumeId || '') + ' files=' + Object.keys(files).length + '\n' });
+  }
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，
@@ -125,6 +149,12 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
     if (k === 'system.reg') bytes = Buffer.from(linkCjkFont(Buffer.from(bytes).toString('utf8')), 'utf8');
+    if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
+      const cd = globalThis.__faVirtualCdrom;
+      bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
+        '\n[Software\\\\Wine\\\\Drives] 1796898812\n#time=1dd8891e7a17f1c\n"' +
+        cd.drive[0].toLowerCase() + ':"="cdrom"\n', 'utf8');
+    }
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
@@ -143,7 +173,11 @@ async function runConsole(msg, post) {
   fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   if (globalThis.__winePhase) globalThis.__winePhase('setupDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
-  const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
+  // guest ExitProcess 以 exit(code) 例外拋出（HANDOFF 2.124 probe 發現）：先接住，
+  // 仍做下方檔案寫回，再把 exit code 當正常結束回傳，否則客體寫的檔案全丟失。
+  let r;
+  try {
+  r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, accel: msg.accel,   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
@@ -158,6 +192,11 @@ async function runConsole(msg, post) {
       post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba });
     },
   });
+  } catch (e) {
+    const m = /^exit\((-?\d+)\)/.exec(String(e && e.message || e));
+    if (!m) throw e;
+    r = { exitCode: +m[1] };
+  }
   // 寫回：只看使用者檔案區（終端機路徑底下），排除 Wine 自己的暫存（/tmp 內的 .wine-*、wineprefix、wasm 與 wineserver 檔）
   const roots = new Set([...Object.keys(msg.files || {}).map((p) => '/' + p.split('/')[1]), ...(msg.cwd ? ['/' + msg.cwd.split('/')[1]] : [])]);
   for (const [k, data] of Object.entries(fs.__files('/tmp/'))) {
