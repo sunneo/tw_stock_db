@@ -284,7 +284,22 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       h = HANDLERS[name] = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = unix.u[name](...args) >>> 0; if (process.env.UNIX_TRACE) console.log('UNIX*', name, '->', '0x' + st.toString(16)); return { status: st }; };
     }
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
-    trace.push((name || ('sys0x' + num.toString(16))) + ' <- 0x' + caller.toString(16));   // win32u 服務表（NtUser/NtGdi）不在 byNum：以號碼標記，不要 undefined
+    trace.push((name || ('sys0x' + num.toString(16))) + ' <- 0x' + caller.toString(16));
+    if (process.env.MAPDBG && (name === 'NtMapViewOfSection' || name === 'NtCreateSection')) {
+      const a = Array.from({ length: 10 }, (_, i) => arg(i) >>> 0);
+      const deref = (ptr) => { try { return ptr ? '0x' + (c.dv.getUint32(ptr, true) >>> 0).toString(16) : 'null'; } catch (e) { return '?'; } };
+      console.log('MAPDBG', name, a.map((v) => '0x' + v.toString(16)).join(' '),
+        name === 'NtMapViewOfSection' ? ('*base=' + deref(a[2]) + ' *size=' + deref(a[6])) : ('*size=' + deref(a[2])),
+        'caller 0x' + caller.toString(16));
+    }
+    if (process.env.MAPDBG && (name === 'NtCreateFile' || name === 'NtOpenFile')) {
+      try {
+        const attr = arg(2) >>> 0, nameP = c.dv.getUint32(attr + 8, true) >>> 0;
+        const len = c.dv.getUint16(nameP, true), buf = c.dv.getUint32(nameP + 4, true) >>> 0;
+        let nm = ''; for (let i = 0; i < len / 2 && i < 200; i++) nm += String.fromCharCode(c.dv.getUint16(buf + 2 * i, true));
+        console.log('MAPDBG', name, nm);
+      } catch (e) { console.log('MAPDBG', name, '?', e.message); }
+    }   // win32u 服務表（NtUser/NtGdi）不在 byNum：以號碼標記，不要 undefined
     // 原生 relay 只記經匯入表的呼叫；ntdll 內部直接呼叫的 Nt*（呼叫者在 ntdll 映像內）不會出現，我們這端比照
     const traced = !(REAL && caller >= ntdllRange[0] && caller < ntdllRange[1]);
     if (tsink && traced) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });

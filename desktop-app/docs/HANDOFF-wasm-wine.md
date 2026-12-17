@@ -2158,6 +2158,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **邊界（誠實記錄）**：code block 內的記號也會被換成卡片（同 KaTeX stash 既有取捨）；`_bigPage` 記錄索引文字未嵌入記號；卡片點擊展開未做（卡片 title 提示 big_content 讀法）。DESIGN.TODO.tool-result-refs 五步全完成，檔名保留因歷史參照。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 5 檔含 build-assistant.js，未動）；patch 仍 v790，06:00 統一 build+push+deploy 後移除排程。
 - **下一步**：Wine 線 DirectDraw host 路線 DESIGN.TODO（§2.118 二選一）；virtual media 接 prefix 掛 D: 驗證（§2.119）；MCI element 追蹤與 cdaudio PCM 驗證。
 
+### 2.121 DirectDraw PE shim：Diablo 過 ddraw（2026-12-18 02:1x，Muse 夜間推進；02:4x 補 commit）
+
+- **路線**：Wine builtin ddraw→wined3d→opengl32 unix dlopen 失敗（§2.118）。先做 PE32 ddraw shim（GDI present），長期 opengl32 WebGL 橋保留。設計與檔案區塊見 `docs/DESIGN.TODO.ddraw-host.md`。
+- **shim**：`renderer/src/winewasm/wine-native/tools/ddraw-shim/ddraw_shim.c`（freestanding、import 僅 kernel32/user32/gdi32；IDirectDraw/Surface/Palette 子集、Lock/Blt/Flip/GetDC、present 走 StretchDIBits）＋`build_ddraw_shim.py`（MinGW -m32＋dlltool -k 去 stdcall 裝飾＋ld -mi386pe；產物 out/ 不進 git）。啟用：遊戲目錄放 ddraw.dll＋`WINEDLLOVERRIDES=ddraw=native`。
+- **plumbing**：sampler env 白名單加 WINEDLLOVERRIDES/WINEDEBUG/FDBG、stderr 進 json stdout（SAMPLER_STDOUT_MAX）；worker_entry 把 WINEDLLOVERRIDES 傳入 guest ENV；unix_host 補 `L.bsearch`（override 表查詢）；wsrv_host 補 fstatfs64/statfs64。
+- **驗證**：Diablo 過 ddraw＋dsound 載入、進 SVid（smackw32）後 assert virtual.c:1416（diablo19/20，黑畫面 guiFrame 1）——根因與修法見 §2.123。present 實際畫面未驗證。
+
 ### 2.122 音訊 PCM 橋接核心：格式轉換／capture sink／WAV／MCI cdaudio 播放狀態機（2026-12-18 02:2x，Muse 夜間推進）
 
 - **背景**：§2.113 診斷 winmm/MCI（CDAUDIO 306、Drivers32 空、無 unix 音訊側），§2.119 virtual media 已有 cdaudio track 描述與 `analyzePcm16`；宿主 `audio_host.js` stream_queue 收 base64 s16le。本輪先把三條線（waveOut／DirectSound／cdaudio）共用的 PCM 出口做成可獨立驗證的純 JS 核心，不假裝客體已接上。註：同工作樹另有 §2.121 DirectDraw shim 未 commit（ddraw-shim＋unix_host/wsrv_host/sampler 等），本輪未碰那些檔案。
@@ -2167,3 +2174,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **測試**：新增 `pcm_bridge.test.js` 共 **8 項全過**（本機 node＋Electron node 遠端各一輪）：格式驗證、canonical passthrough byte-identical＋partial frame、8-bit unsigned mono 22050→stereo 44100（frame 數加倍、左右聲道相等、RMS≈0.5/√2）、正弦 RMS/peak＋全靜音 silent、WAV header 逐欄位＋data exact、base64 drain 對齊往返、播放狀態機（play/pump/pause 不出聲/seek/from-to/ended）、player→sink 全程 RMS≈0.25/√2 且 WAV data 長度 exact。回歸：`virtual_media.test.js` 6 項、`x86_subset_test.js` 202 assertions passed。
 - **邊界（誠實記錄）**：重取樣是線性內插（驗證與 2D 音效夠用，sinc 之後換、介面不變）；waveOut/DirectSound/mcicda 客體出口、Drivers32 登錄、unix 音訊側都還沒接，Quake CDAUDIO 306 未宣稱修好；音訊 DLL 資產缺口同 §2.113。`docs/DESIGN.TODO.wine-audio.md` 已同步狀態與檔案區塊。未 deploy（他人未 commit 檔案未動），patch v790，06:00 統一 build+push+deploy 後移除排程。
 - **下一步**：(1) §2.121 ddraw shim commit 後 Diablo 過 smackw32/dsound assert、present 畫面驗證；(2) virtual media 掛 D:（dosdevice＋GetDriveType 驗證）後 MCI element 追蹤，cdaudio pump→sink→stream_queue 全鏈 WAV/RMS；(3) waveOut 最小 host 橋；(4) D3D8/9、Glide、D2D 最小里程碑 DESIGN。
+
+### 2.123 Diablo virtual.c:1416 assert 根因：free_ranges 空隙區（2026-12-18 02:3x，Muse 夜間推進）
+
+- **診斷工具**：新增 MAPDBG（env 開關，sampler 白名單＋worker_entry 傳入）：m0_run onInt log NtMapViewOfSection/NtCreateSection 參數與 *base/*size、NtCreateFile/NtOpenFile 物件名；unix_host 既有 get_image_map_address/map_image_view log 改由 MAPDBG 亦可觸發。重建 wine_web_worker.js 後 diablo22-25/27 同條件重現 assert。
+- **證據鏈**：最後開啟檔 WINMM.dll、winmm get_image_map_address=0x78510000 size 0x170000 map_image_view 成功；隨後 smackw32 第二次映射 base=0x21500000 size 0x15000 時 assert（第一次 0x214e0000）。即崩潰不是 winmm 本身，而是 native DLL 映射到 0x20000000-0x60000000 空隙區（diabloui 0x20000000、smackw32 0x21500000）。
+- **根因**：unix_probe 的 virtual_adopt_guest_view 初始化 free_ranges 只有 [0x400000,0x1000000)、[0x1400000,0x1fd0000)、[0x10000000,0x20000000)、[0x60000000,0x7c000000)，未涵蓋 native DLL 偏好基址區；register_view/free_ranges_insert_view 對空隙區 view 處理後自由範圍損壞，後續 find_reserved_free_area 觸發 virtual.c:1416 assert。
+- **修法（已寫入、待重建）**：unix_probe.js 新增 reserved area＋free_ranges[3]=[0x20000000,0x60000000)，DLL 區改 [4]、free_ranges_end+5。**unix_min.wasm 需在有 WSL 的環境重建**（sandbox 存取 \\\\wsl.localhost 被拒 WinError 5，本輪無法重建驗證）；重建後以 diablo 同條件（WINEDLLOVERRIDES=ddraw=native、appFiles 上限 64/96MB 含 spawn.mpq）驗證不再 assert。
+- **對照實驗**：`WINEDLLOVERRIDES=ddraw=native;winmm=`（diablo26，30s）不再 assert、客體跑 24.7s、SVidPlayEnd/PeekMessage 熱點、guiFrames 5（last 10.79s）、截圖仍黑（present 未見畫面，~/workspace/wine-takeover/diablo26-shot.png）。注意 sampler 預設 appFiles 上限 32MB 會略過 spawn.mpq（50MB）而跳 CDROM 對話框（diablo21），Diablo 量測須 SAMPLER_APP_MAXFILE_MB=64/SAMPLER_APP_MAXTOTAL_MB=96。
+- **測試**：改動 JS 檔 syntax check 全過；x86_subset_test 202 assertions passed。未 deploy（他人 5 檔未 commit 未動），patch v790，06:00 統一 build+push+deploy 後移除排程。
+- **下一步**：(1) WSL 重建 unix_min.wasm 後 Diablo 驗 assert 消失＋present 畫面（palette/Flip/Blt 計數）；(2) virtual media 掛 D:＋MCI cdaudio 全鏈；(3) waveOut host 橋接 pcm_bridge；(4) D3D8/9、Glide、D2D 最小里程碑 DESIGN。

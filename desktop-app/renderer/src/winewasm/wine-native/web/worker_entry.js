@@ -88,6 +88,7 @@ async function runConsole(msg, post) {
   let A = msg.assets;
   // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
+  if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1'; // §2.123 NtMapViewOfSection 參數 log
   if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
   if (!A) {
     if (!msg.base) throw new Error('缺少 assets 或 base');
@@ -128,6 +129,8 @@ async function runConsole(msg, post) {
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
   require('../wsrv_host.js').ENV.WINEDEBUG = (msg.env && msg.env.WINEDEBUG) || '-all';
+  // DLL override（例：'ddraw=native' 讓遊戲目錄的 ddraw shim 蓋過 builtin，HANDOFF 2.121）
+  if (msg.env && msg.env.WINEDLLOVERRIDES) require('../wsrv_host.js').ENV.WINEDLLOVERRIDES = msg.env.WINEDLLOVERRIDES;
   // 檔案橋接：終端機的虛擬檔案系統（含 FAP 掛載）以「預載快照」交給 Worker，放進宿主記憶體檔案系統的 /tmp/<終端機路徑>，
   // Wine 的 Unix 路徑 /work/x 與 Windows 路徑 Z:\work\x 就直接對到同一份；執行結束後把新增或被改過的檔案送回主執行緒寫回終端機。
   const before = {};

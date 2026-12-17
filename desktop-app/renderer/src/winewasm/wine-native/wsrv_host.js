@@ -384,6 +384,38 @@ function LIBC(w) {
   L.statvfs64 = (pathP, bufP) => fillStatvfs(bufP, hostOf(absOf(w.cstr(pathP))));
   L.fstatvfs = L.fstatvfs64; L.statvfs = L.statvfs64;
 
+  // statfs64（wasm32 佈局：f_type 0 f_bsize 4 f_blocks 8 f_bfree 16 f_bavail 24 f_files 32
+  // f_ffree 40 f_fsid 48 f_namelen 56 f_frsize 60 f_flags 64 f_spare 68..84）
+  // Diablo 過了 ddraw shim 後查磁碟空間改走 fstatfs64（§2.121），缺了同樣整個 unix 側丟錯。
+  const fillStatfs = (bufP, hostPath) => {
+    const dv = w.dv();
+    w.u8().fill(0, bufP, bufP + 96);
+    let bsize = 4096, blocks = 0x400000, bfree = 0x200000;   // fallback 同 fillStatvfs
+    try {
+      if (hostPath && fs.statfsSync) {
+        const s = fs.statfsSync(hostPath);
+        if (s && s.bsize) { bsize = s.bsize; blocks = Number(s.blocks); bfree = Number(s.bavail); }
+      }
+    } catch (e) { /* 用 fallback */ }
+    dv.setUint32(bufP + 0, 0x01021994, true);   // f_type = TMPFS_MAGIC（可寫的一般檔案系統）
+    dv.setUint32(bufP + 4, bsize, true);        // f_bsize
+    dv.setBigUint64(bufP + 8, BigInt(blocks), true);
+    dv.setBigUint64(bufP + 16, BigInt(bfree), true);
+    dv.setBigUint64(bufP + 24, BigInt(bfree), true);
+    dv.setBigUint64(bufP + 32, BigInt(0x100000), true);   // f_files
+    dv.setBigUint64(bufP + 40, BigInt(0x80000), true);    // f_ffree
+    dv.setUint32(bufP + 56, 255, true);         // f_namelen
+    dv.setUint32(bufP + 60, bsize, true);       // f_frsize（f_flags 64 維持 0＝可寫）
+    return 0;
+  };
+  L.fstatfs64 = (fd, bufP) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    return fillStatfs(bufP, o.t === 'dir' ? hostOf(o.path) : null);
+  };
+  L.statfs64 = (pathP, bufP) => fillStatfs(bufP, hostOf(absOf(w.cstr(pathP))));
+  L.fstatfs = L.fstatfs64; L.statfs = L.statfs64;
+
   // ---- 開啟／目錄 ----
   // 覆蓋層的開啟：唯讀；目錄回 dir fd；檔案回 ovl fd（含位置，read 依 provider 按需讀取）
   const ovlOpen = (abs, oh, flags) => {

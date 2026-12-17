@@ -108,8 +108,8 @@ class UnixHost {
     if (process.env.KEYDBG && (code === this.codes.set_key_value || code === this.codes.create_key || code === this.codes.open_key)) { const hv = new DataView(header.buffer, header.byteOffset, header.length); const nl = code === this.codes.set_key_value ? hv.getUint32(20, true) : 0; console.log('KEYDBG ' + Object.keys(this.codes).find((k) => this.codes[k] === code) + ' ' + Buffer.from(varBytes).subarray(0, code === this.codes.set_key_value ? nl : 200).toString('utf16le').replace(/\0.*/s, '')); }
     if (process.env.OPENMAPDBG && code === this.codes.open_mapping) console.log('OPENMAP ' + Buffer.from(varBytes).toString('utf16le') + ' -> 0x' + (r.status >>> 0).toString(16));
     if (this.trace) this.trace.emit({ layer: 'srv', name: Object.keys(this.codes).find((k) => this.codes[k] === code) || String(code), status: r.status >>> 0 });
-    if (process.env.UNIX_TRACE && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
-    if (process.env.UNIX_TRACE && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
+    if ((process.env.UNIX_TRACE || process.env.MAPDBG) && code === this.codes.map_image_view) { const hv = new DataView(header.buffer, header.byteOffset, header.length); console.log('MAPDBG map_image_view base=0x' + hv.getBigUint64(16, true).toString(16) + ' size=0x' + hv.getBigUint64(24, true).toString(16)); }
+    if ((process.env.UNIX_TRACE || process.env.MAPDBG) && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
     if (process.env.WINDBG && /window|monitor|display|desktop/.test(Object.keys(this.codes).find(k => this.codes[k] === code) || '')) console.log('WINDBG', Object.keys(this.codes).find(k => this.codes[k] === code), 'hdr', Buffer.from(header).toString('hex').slice(0, 200), 'reply', Buffer.from(r.reply).toString('hex').slice(0, 240));
     if (process.env.UNIX_TRACE) console.log('REQ',Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
     const reply = Buffer.from(r.reply);
@@ -229,6 +229,14 @@ class UnixHost {
         u.copyWithin(base + lo * size, tmp + lo * size, tmp + hi * size);
       };
       sort(0, n);
+    };
+    // bsearch：WINEDLLOVERRIDES 的 get_env_load_order 用它查 override 表（§2.121；此前註解寫了 qsort／bsearch 但只實作 qsort，設 override 即丟「unix 未實作的匯入：bsearch」）
+    L.bsearch = (key, base, n, size, cmpIdx) => {
+      const cmp = self.u.__indirect_function_table.get(cmpIdx);
+      let lo = 0, hi = n;
+      while (lo < hi) { const mid = (lo + hi) >> 1; const r = cmp(key, base + mid * size);
+        if (r === 0) return base + mid * size; if (r < 0) hi = mid; else lo = mid + 1; }
+      return 0;
     };
     L.KeUserModeCallback = (id, args, len, pRet, pRetLen) => { if (!c.keUserCallback) throw new Error('KeUserModeCallback：宿主沒有接線'); return c.keUserCallback(id, args, len, pRet, pRetLen) | 0; };
     L.call_user_exception_dispatcher = (rec, context) => { if (!c.callUserExceptionDispatcher) throw new Error('call_user_exception_dispatcher：宿主沒有接線'); c.callUserExceptionDispatcher(rec, context); };
