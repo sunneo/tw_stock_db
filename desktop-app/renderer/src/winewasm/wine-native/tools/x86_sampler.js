@@ -56,6 +56,11 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const LOOP_OFF = CALLS && CALLS.loopRva !== undefined ? parseInt(CALLS.loopRva, 16) : null; let loopTotal = 0; const loopSnap = [];
   // SAMPLER_BTAT=<hex>：每 2048 次派送到該位址時取 ebp 鏈回溯，統計呼叫鏈（取樣式，成本低）
   const BTAT = process.env.SAMPLER_BTAT ? parseInt(process.env.SAMPLER_BTAT, 16) : null; const btCount = new Map(); let btHits = 0;
+  // SAMPLER_EIPTRACE=N：ring buffer 記錄最後 N 次派送（eip/esp/eax/ebp），crash 前呼叫鏈用（§2.108）
+  const EIPTRACE_N = +(process.env.SAMPLER_EIPTRACE || 0); const eipTrace = new Array(Math.max(0, EIPTRACE_N)); let eipTraceHead = 0, eipTraceCount = 0;
+  const traceSlice = (n) => { const k = Math.min(n, eipTraceCount), o = []; for (let i = k; i > 0; i--) o.push(eipTrace[(eipTraceHead - i + EIPTRACE_N * 2) % EIPTRACE_N]); return o; };
+  // SAMPLER_WATCH=lo-hi（hex）：派送 eip 首次落入區間時快照 regs/stack/先前 trace（例如跳進 .data 執行）
+  const WATCH = process.env.SAMPLER_WATCH ? process.env.SAMPLER_WATCH.split('-').map((x) => parseInt(x, 16)) : null; let watchHit = null;
   const callTr = CALLS ? new GD.CallTracker(CALLS.spec, CALLS.nargs || 0, (s) => callLines.push(s), CALLS) : null;
 
   // 分段：phases[0]＝分段前（選項前），phases[1]＝分段後（選項後）；完整模式才會有資料
@@ -224,6 +229,14 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         }
       }
       const f = g(eip);
+      if (EIPTRACE_N || WATCH) {
+        const esp0 = cpu.S[4] >>> 0;
+        if (WATCH && !watchHit && eip >= WATCH[0] && eip < WATCH[1]) {
+          const stack = []; for (let i = 0; i < 32; i++) { try { stack.push('0x' + (cpu.dv.getUint32(esp0 + i * 4, true) >>> 0).toString(16)); } catch (_) { stack.push('?'); } }
+          watchHit = { eip: '0x' + eip.toString(16), regs: Array.from(cpu.S.slice(0, 8)).map((v) => '0x' + (v >>> 0).toString(16)), stack, prevTrace: traceSlice(3000), interp: cpu.stats ? cpu.stats.interp : null, t: +at().toFixed(2) };
+        }
+        if (EIPTRACE_N) { eipTrace[eipTraceHead] = ['0x' + eip.toString(16), '0x' + esp0.toString(16), '0x' + (cpu.S[0] >>> 0).toString(16), '0x' + (cpu.S[5] >>> 0).toString(16)]; eipTraceHead = (eipTraceHead + 1) % EIPTRACE_N; if (eipTraceCount < EIPTRACE_N) eipTraceCount++; }
+      }
       if (BTAT !== null && eip === BTAT && (++btHits % 2048) === 0) {
         const mods2 = ldrModules(cpu);
         const key = GD.scanStack(cpu, { esp: cpu.S[4] >>> 0, words: 512, max: 6 }).map((f) => GD.describeFrame(cpu, mods2, f)).join(" <- ") || "（無有效框）";
@@ -449,6 +462,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null,
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
+      eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };
