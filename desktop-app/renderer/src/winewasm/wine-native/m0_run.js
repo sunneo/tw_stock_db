@@ -283,7 +283,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       h = HANDLERS[name] = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = unix.u[name](...args) >>> 0; if (process.env.UNIX_TRACE) console.log('UNIX*', name, '->', '0x' + st.toString(16)); return { status: st }; };
     }
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
-    trace.push(name + ' <- 0x' + caller.toString(16));
+    trace.push((name || ('sys0x' + num.toString(16))) + ' <- 0x' + caller.toString(16));   // win32u 服務表（NtUser/NtGdi）不在 byNum：以號碼標記，不要 undefined
     // 原生 relay 只記經匯入表的呼叫；ntdll 內部直接呼叫的 Nt*（呼叫者在 ntdll 映像內）不會出現，我們這端比照
     const traced = !(REAL && caller >= ntdllRange[0] && caller < ntdllRange[1]);
     if (tsink && traced) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });
@@ -648,8 +648,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       const fmt = (w) => { const d = where(w); return '0x' + w.toString(16) + (d !== '?' ? '(' + d + ')' : ''); };
       tail = ' | 返回位址在 ' + where(words[0]) + ' | esp 0x' + sp.toString(16) + ' 堆疊：' + words.map(fmt).join(' ');
     } catch (_) { tail = ''; }
+    // 原始 stack 一併帶上：只留 message 會把 JS 宿主側錯誤（如 DataView 越界，§2.98）的發生點吃掉
+    const origStack = e && e.stack ? '\n原始 stack:\n' + String(e.stack).split('\n').slice(0, 14).join('\n') : '';
     throw new Error(String(e.message || e) + ' | eip 0x' + eip.toString(16) + ' (' + where(eip) + ')' + (best ? ' (ntdll!' + best[0] + '+0x' + (eip - best[1]).toString(16) + ')' : '') +
-      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；') + tail);
+      ' | 系統呼叫軌跡末 5 筆：' + trace.slice(-5).join('；') + tail + origStack);
   }
   if (REAL && unix) {   // 客體經 unix 側 NtWriteFile 寫出：內容落在伺服端登記的 capture fd（unix_host.js onSendmsg）
     const caps = [...unix.srv.fds.entries()].filter(([, o]) => o.t === 'capture');

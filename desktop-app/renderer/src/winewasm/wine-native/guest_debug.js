@@ -81,7 +81,9 @@ function describeFrame(cpu, mods, addr, nameOnly = false) {
 }
 // 返回位址驗證：前一條指令是 call 才接受（E8 rel32；FF /2 的各種編碼）。啟發式，與 chainCheck 同樣只當作「合理」的證據。
 function isCallRet(dv, ret) {
-  if (ret < 8) return false;
+  // 堆疊上的值只是「像」返回位址：超出客體記憶體（如 0x4788da11 這種資料值）直接否決，
+  // 否則 getUint8 越界會把取樣器的 stuckInfo 診斷本身變成崩潰（§2.99，npp52/53/54）。
+  if (ret < 8 || ret > dv.byteLength) return false;
   const b = (o) => dv.getUint8(ret - o);
   if (b(5) === 0xE8) return true;
   for (let len = 2; len <= 7; len++) {

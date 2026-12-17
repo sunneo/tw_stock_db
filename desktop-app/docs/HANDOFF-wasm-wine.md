@@ -1949,3 +1949,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **新暴露的問題（非本節引入）**：npp52／53 兩次都在主視窗後約 9s、wall 51.8s 以 `Offset is outside the bounds of the DataView` 結束，eip 固定 notepad++.exe+0x1d0e8a，軌跡經 NtCallbackReturn。研判啟動變快後，50s 窗口內多跑到一段閒置／計時器 callback 路徑才踩到（基準版 45.33s 才開窗、deadline 先到）；memoize 輸出位元組與舊版相同，不改變客體語意。下一輪優先查這條 callback 路徑（先以較短窗確認乾淨結束點，再追 DataView 越界的位址來源）。
 - **下一步**：genMs 仍有 7.4s——再分 collect／translate／liveness 三段，或把 body 改預配置 Uint8Array＋寫入游標（避免 number[] push 與 buildBlockModule 的 concat／Uint8Array.from 雙重複製）。其後 scalar float binop＋cvt inline（§2.97 剩餘 escape）、notepad Save As smoke、Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）。
 - 本節 commit 含 wasm_emit.js、x86_jit.js、wine-native/tools/x86_sampler.js 與本節；不 push、不 release。
+
+### 2.99 §2.98 的 DataView 越界結案：是 sampler 診斷自己崩，不是客體（2026-12-17，Muse）
+
+- **先修診斷工具**：m0_run.js 錯誤包裝原本只留 message、丟掉原始 stack，JS 宿主側錯誤的發生點被吃掉；改為附原始 stack 前 14 行。系統呼叫軌跡中 win32u 服務表（NtUser／NtGdi，不在 byNum）原本印 `undefined`，改印 `sys0x<num>`。重跑 npp54（同條件 SAMPLER_JIT=1、50s）即定位：`RangeError: Offset is outside the bounds of the DataView` 來自 guest_debug.js `isCallRet`（getUint8）← `scanStack` ← x86_sampler.js `stuckInfo`；軌跡末筆 `sys0x1126 <- notepad++.exe+0x1d0e8a` 即 NtUserGetMessage 閒置等待。
+- **根因**：`isCallRet(dv, ret)` 只擋 `ret < 8`，沒擋超出客體記憶體的值。主視窗後閒置堆疊上有資料值 0x4788da11（esp 0x27d560 起第 7 個字），scanStack 把它當候選返回位址，`dv.getUint8(ret-5)` 越界。客體本身沒事——它只是停在 GetMessage 等輸入；崩的是牆鐘截止時印 stuck 現場的診斷。npp52/53/54 三次同點。
+- **修復**：`isCallRet` 加 `ret > dv.byteLength` 否決（註解寫明理由）。本地單元驗證：E8 返回位址接受、0x4788da11 與記憶體末端否決、scanStack 跳過資料值只收真返回位址。
+- **同條件量測**（npp55）：stop=deadline、endMsg=null（乾淨結束）、stuck chain＝`win32u.dll!NtUserGetMessage+0xc <- notepad++.exe+0x1d0e8a`、lastReq=select；主視窗 43.0s（1016×666、截圖 19,829 bytes、gui 265）、busy 29.0s、interp 3,871,794、escape 6,938、compiled 4,594／compileMs 8,982（gen 7,346／mod 1,341／inst 222）、failed 29（全 end hlt）。與 npp52/53 同量級，主視窗時間差在 run-to-run 變異內，不宣稱效能變化——本節是診斷正確性修復。
+- **下一步**：genMs 7.3s 再分 collect／translate／liveness 或 body 改預配置 Uint8Array＋游標；scalar float binop＋cvt inline（剩餘 escape：16-bit 1,462、pcmpeqw 1,439、x87 677、idiv 610、cvtdq2pd 595、subsd 532…）；notepad Save As smoke；Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）。
+- 本節 commit 含 wine-native/m0_run.js、wine-native/guest_debug.js 與本節；不 push、不 release。
