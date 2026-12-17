@@ -87,10 +87,16 @@
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
     i64_add: [0x7c], i64_or: [0x84], i64_shl: [0x86], i64_div_u: [0x80], i64_rem_u: [0x82], i64_le_u: [0x58],
     i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],
+    // comis／ucomis 用：浮點載入（align 提示 0，客體位址可未對齊）、比較、位元重釋、f32→f64 提升
+    f32_load: (offset) => [0x2a].concat(uleb(0), uleb(offset >>> 0)),
+    f64_load: (offset) => [0x2b].concat(uleb(0), uleb(offset >>> 0)),
+    f64_eq: [0x61], f64_ne: [0x62], f64_lt: [0x63],
+    f64_promote_f32: [0xbb], f32_reinterpret_i32: [0xbe], f64_reinterpret_i64: [0xbf],
   };
 
   // 組出完整模組：
-  //   import env.mem（memory，min 頁數）；func 0: () -> i32，匯出名 "blk"；locals 為 i32 的個數。
+  //   import env.mem（memory，min 頁數）；func 0: () -> i32，匯出名 "blk"；
+  //   locals 先 nLocals 個 i32，之後 nLocalsF64 個 f64（comis 的運算元暫存）。
   // body 是函式本體（不含 locals 宣告與結尾的 end）。
   function buildBlockModule(opts) {
     const minPages = opts.minPages >>> 0;
@@ -123,7 +129,11 @@
     const blkIdx = opts.escape ? 2 : 1;   // 函式匯入之後才是 blk
     const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(blkIdx)));
 
-    const locals = nLocals > 0 ? [0x01].concat(uleb(nLocals), [0x7f]) : [0x00];
+    const nLocalsF64 = opts.nLocalsF64 >>> 0;
+    const localGroups = [];
+    if (nLocals > 0) localGroups.push(...uleb(nLocals), 0x7f);
+    if (nLocalsF64 > 0) localGroups.push(...uleb(nLocalsF64), 0x7c);
+    const locals = [localGroups.length ? (nLocals > 0 && nLocalsF64 > 0 ? 2 : 1) : 0].concat(localGroups);
     const code = locals.concat(body, [0x0b]);
     const codeSec = section(0x0a, [0x01].concat(uleb(code.length), code));
 

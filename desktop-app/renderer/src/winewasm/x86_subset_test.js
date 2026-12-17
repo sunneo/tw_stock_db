@@ -263,7 +263,8 @@ function sseFuzz(name, bytes, iters) {
     for (let k = 0; k < 64 && !bad; k++) bad = a.dv.getInt32(DATA + 4 * k, true) !== b.dv.getInt32(DATA + 4 * k, true);
     if (bad) assert.fail(name + ' 第 ' + i + ' 次不一致 interp=' + JSON.stringify(sa) + ' jit=' + JSON.stringify(sb));
   }
-  check(b.stats.compiled > 0 && !(b.stats.escape > 0), name + ': JIT inline（compiled>0、escape=0）');
+  check(b.stats.compiled > 0 && !(b.stats.escape > 0) && b.stats.failed.length === 0,
+        name + ': JIT inline（compiled>0、escape=0、failed=0）');
 }
 const SSE_OPS = {
   'xorps xmm0,xmm0': [0x0f, 0x57, 0xc0],
@@ -319,5 +320,96 @@ const SSE_OPS = {
   'xorps+movups seq': [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x03, 0x0f, 0x10, 0x43, 0x10, 0x0f, 0x11, 0x43, 0x20],
 };
 for (const k of Object.keys(SSE_OPS)) sseFuzz(k, SSE_OPS[k]);
+
+// ---------- 9. bt 記憶體位元字串＋comis／ucomis JIT inline ----------
+// bt 記憶體形式：暫存器偏移可為負、可跨字（位址跟著移動）；comis 隨機位元多半是 NaN，
+// 另加定向值（相等、±0、NaN、±inf、次正規）驗 ZF／PF／CF。兩者都要求 escape＝0。
+function btFuzz(name, bytes, iters) {
+  const a = mkCpu(false), b = mkCpu(true, 1);
+  load(a, PROG, bytes.concat([0xc3])); load(b, PROG, bytes.concat([0xc3]));
+  const r = rng(0xb17 ^ name.length * 31337);
+  for (let i = 0; i < (iters || 200); i++) {
+    const off = (r() % 257) - 64;                    // -64..192：跨字、負偏移都涵蓋
+    const regs = [off, off, r() | 0, DATA + 0x40, 0, r() | 0, r() | 0, r() | 0];
+    const data = Array.from({ length: 64 }, () => r() | 0);
+    const fl = [r() & 1, r() & 1, r() & 1, r() & 1, r() & 1];   // ZF SF CF OF PF 預置，驗「只寫 CF」
+    for (const c of [a, b]) {
+      prep(c, regs);
+      c.S[8] = fl[0]; c.S[9] = fl[1]; c.S[10] = fl[2]; c.S[11] = fl[3]; c.S[18] = fl[4];
+      for (let k = 0; k < 64; k++) c.dv.setInt32(DATA + 4 * k, data[k], true);
+    }
+    a.run(PROG); b.run(PROG);
+    const sa = stateOf(a), sb = stateOf(b);
+    let bad = sa.some((v, k) => v !== sb[k]);
+    for (let k = 0; k < 64 && !bad; k++) bad = a.dv.getInt32(DATA + 4 * k, true) !== b.dv.getInt32(DATA + 4 * k, true);
+    if (bad) assert.fail(name + ' 第 ' + i + ' 次不一致 off=' + off +
+      ' interp=' + JSON.stringify(sa) + ' jit=' + JSON.stringify(sb));
+  }
+  check(b.stats.compiled > 0 && !(b.stats.escape > 0) && b.stats.failed.length === 0,
+        name + ': JIT inline（compiled>0、escape=0、failed=0）');
+}
+btFuzz('bt [ebx],eax', [0x0f, 0xa3, 0x03]);
+btFuzz('bts [ebx],eax', [0x0f, 0xab, 0x03]);
+btFuzz('btr [ebx],ecx', [0x0f, 0xb3, 0x0b]);       // ecx＝off（regs[1]）
+btFuzz('btc [ebx],eax', [0x0f, 0xbb, 0x03]);
+btFuzz('bt [ebx],7', [0x0f, 0xba, 0x23, 7]);
+btFuzz('bts [ebx],31', [0x0f, 0xba, 0x2b, 31]);
+btFuzz('btr [ebx+16],0', [0x0f, 0xba, 0x73, 16, 0]);   // mod=01 disp8、/6
+btFuzz('btc [ebx],13', [0x0f, 0xba, 0x3b, 13]);
+{
+  // 定向：bt [ebx],eax，eax＝-1 → 位址 DATA+0x40-4、bit31
+  for (const jit of [false, true]) {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0x0f, 0xa3, 0x03, 0xc3]);
+    prep(c, [-1, 0, 0, DATA + 0x40, 0, 0, 0, 0]);
+    c.dv.setInt32(DATA + 0x3c, -0x80000000, true);
+    c.run(PROG);
+    check(c.S[10] === 1, 'bt [ebx],-1：跨字負偏移讀到 bit31（jit=' + jit + '）');
+  }
+}
+for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
+                 'comiss xmm1,xmm2', 'comiss xmm0,[ebx]', 'ucomiss xmm0,xmm0']) {
+  sseFuzz(k, {
+    'comisd xmm0,xmm1': [0x66, 0x0f, 0x2f, 0xc1],
+    'comisd xmm0,[ebx]': [0x66, 0x0f, 0x2f, 0x03],
+    'ucomisd xmm2,[ebx]': [0x66, 0x0f, 0x2e, 0x13],
+    'comiss xmm1,xmm2': [0x0f, 0x2f, 0xca],
+    'comiss xmm0,[ebx]': [0x0f, 0x2f, 0x03],
+    'ucomiss xmm0,xmm0': [0x0f, 0x2e, 0xc0],
+  }[k]);
+}
+{
+  // 定向 comisd／comiss：[a, b, ZF, PF, CF]（SF、OF 恆 0）；直譯與 JIT 都要中
+  const dv = new DataView(new ArrayBuffer(8));
+  const bits64 = (v) => { dv.setFloat64(0, v, true); return [dv.getInt32(0, true), dv.getInt32(4, true)]; };
+  const bits32 = (v) => { dv.setFloat32(0, v, true); return dv.getInt32(0, true); };
+  const cases = [
+    [1.5, 2.5, 0, 0, 1], [2.5, 1.5, 0, 0, 0], [1.5, 1.5, 1, 0, 0],
+    [0, -0, 1, 0, 0], [-0, 0, 1, 0, 0], [NaN, 1, 1, 1, 1], [1, NaN, 1, 1, 1],
+    [Infinity, Infinity, 1, 0, 0], [-Infinity, Infinity, 0, 0, 1],
+    [5e-324, 0, 0, 0, 0], [0, 5e-324, 0, 0, 1], [-1.5, -2.5, 0, 0, 0],
+  ];
+  for (const [va, vb, zf, pf, cf] of cases) {
+    for (const jit of [false, true]) {
+      const c = mkCpu(jit, 1);
+      load(c, PROG, [0x66, 0x0f, 0x2f, 0xc1, 0xc3]);   // comisd xmm0,xmm1
+      prep(c); c.S[9] = 1; c.S[11] = 1;                  // SF、OF 預置 1，驗被清零
+      const [a0, a1] = bits64(va), [b0, b1] = bits64(vb);
+      c.S[32] = a0; c.S[33] = a1; c.S[36] = b0; c.S[37] = b1;
+      c.run(PROG);
+      check(c.S[8] === zf && c.S[18] === pf && c.S[10] === cf && c.S[9] === 0 && c.S[11] === 0,
+        'comisd ' + va + ' vs ' + vb + ' 旗標（jit=' + jit + '）');
+      const c2 = mkCpu(jit, 1);
+      load(c2, PROG, [0x0f, 0x2f, 0xc1, 0xc3]);          // comiss xmm0,xmm1
+      prep(c2); c2.S[9] = 1; c2.S[11] = 1;
+      // 5e-324 是 f64 最小次正規，轉 f32 會 underflow 成 0；comiss 改用 f32 最小次正規
+      const fa = va === 5e-324 ? 1.4e-45 : va, fb = vb === 5e-324 ? 1.4e-45 : vb;
+      c2.S[32] = bits32(fa); c2.S[36] = bits32(fb);
+      c2.run(PROG);
+      check(c2.S[8] === zf && c2.S[18] === pf && c2.S[10] === cf && c2.S[9] === 0 && c2.S[11] === 0,
+        'comiss ' + va + ' vs ' + vb + ' 旗標（jit=' + jit + '）');
+    }
+  }
+}
 
 console.log('x86_subset: ' + ok + ' assertions passed');

@@ -46,7 +46,8 @@
   const PFL = 23;           // 奇偶旗標 PF（狀態區 slot 18）
   const PFT = 24;           // PF 計算專用的暫存（不與 T1 共用：T1 可能正裝著要寫回的結果）
   const X0 = 25;   // SSE 來源 lane 快照（X0..X3）；dst 快照借用 A、B、R、T1
-  const NLOCALS = 29;
+  const NLOCALS = 29;   // i32 locals 個數
+  const F0 = 29, F1 = 30;   // f64 locals（在 i32 locals 之後；comis 的兩個運算元）
   const ESP = 4;
   const MAX_CBLOCKS = 32;
   const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
@@ -90,6 +91,9 @@
       case 'imul': return { reads: 0, writes: FALL };
       case 'setcc': case 'cmov': return { reads: condFlags(ins.cc), writes: 0 };
       case 'bt': return { reads: 0, writes: FC };                   // 只寫 CF（bts／btr／btc 也只寫 CF）
+      case 'sse':   // comis／ucomis 寫 ZF、PF、CF 並清 SF、OF；其餘 SSE 保守讀全部旗標（可能逃脫）
+        if (ins.b2 === 0x2e || ins.b2 === 0x2f) return { reads: 0, writes: FALL };
+        return { reads: FALL, writes: 0 };
       case 'xadd': case 'cmpxchg': case 'cmpxchg8b': return { reads: 0, writes: FALL };   // 等同 add／cmp 的全部旗標
       case 'pushf': return { reads: FALL, writes: 0 };   // 讀全部旗標（PF 也要是最新的）
       case 'popf': return { reads: 0, writes: FALL };    // 寫 CF、PF、ZF、SF、OF（DF 不是旗標位元）
@@ -897,9 +901,42 @@
       emit(op.local_get(B)); emit(op.local_set(0));
       emit(op.end);
     };
-    // bt／bts／btr／btc，目的是暫存器：位元號＝立即數或暫存器的低 5 位元；CF＝該位元；修改形式再寫回。記憶體位元字串形式逃脫。
+    // bt／bts／btr／btc：CF＝被測位元，修改形式再寫回（只寫 CF，其餘旗標不動，與直譯器相同）。
+    // 暫存器目的：位元號＝立即數或來源暫存器的低 5 位元。
+    // 記憶體目的（位元字串）：立即數形式位址不移動；暫存器形式位元偏移可超出運算元，
+    // 位址 += (off >> 5) << 2（算術右移，負偏移往低位址），bit＝off & 31。
+    // 守衛與直譯器相同：先查基底位址，再查移動後的位址（含末位元組）。
     const btGx = (ins) => {
-      if (ins.dst.k !== 'r') throw new Error('translate: bt memory form not translated');
+      if (ins.kind !== 'bt' && ins.kind !== 'bts' && ins.kind !== 'btr' && ins.kind !== 'btc') {
+        throw new Error('translate: bt kind ' + ins.kind + ' not translated');
+      }
+      if (ins.dst.k === 'm') {
+        const need = ins.kind === 'bt' ? 1 : 3;   // 修改形式讀寫都要有權限
+        if (ins.imm !== null) {
+          emit(op.i32_const(ins.imm & 31)); emit(op.local_set(B));
+          addrEmit(ins.dst); nullGuard(4, need); emit(op.local_set(EA));
+        } else {
+          loadOp(ins.src, 32); emit(op.local_set(A));   // off（有號）；先存起來，位址計算可能用到同一個暫存器
+          addrEmit(ins.dst); nullGuard(4, need);
+          emit(op.local_get(A)); emit(op.i32_const(5)); emit(op.i32_shr_s);
+          emit(op.i32_const(2)); emit(op.i32_shl); emit(op.i32_add);
+          nullGuard(4, need); emit(op.local_set(EA));
+          emit(op.local_get(A)); emit(op.i32_const(31)); emit(op.i32_and); emit(op.local_set(B));
+        }
+        emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_set(R));   // 被測的 32 位元字
+        emit(op.local_get(R)); emit(op.local_get(B)); emit(op.i32_shr_u);
+        emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        if (ins.kind === 'bt') return;
+        memWrite = true;
+        emit(op.i32_const(1)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.local_set(T1));   // 位元遮罩
+        emit(op.local_get(EA)); emit(op.local_get(R));
+        if (ins.kind === 'bts') { emit(op.local_get(T1)); emit(op.i32_or); }
+        else if (ins.kind === 'btr') { emit(op.local_get(T1)); emit(op.i32_const(-1)); emit(op.i32_xor); emit(op.i32_and); }
+        else { emit(op.local_get(T1)); emit(op.i32_xor); }   // btc
+        emit(op.i32_store(0));
+        return;
+      }
+      if (ins.dst.k !== 'r') throw new Error('translate: bt dst ' + ins.dst.k + ' not translated');
       if (ins.imm !== null) emit(op.i32_const(ins.imm & 31));
       else { loadOp(ins.src, 32); emit(op.i32_const(31)); emit(op.i32_and); }
       emit(op.local_set(B));
@@ -1076,6 +1113,38 @@
           if (i) { emit(op.i32_const(i)); emit(op.i32_shl); emit(op.i32_or); }
         }
         emit(op.local_set(reg)); return;
+      }
+      if (b2 === 0x2e || b2 === 0x2f) {
+        // ucomiss／comiss（無前綴）、ucomisd／comisd（66）：ZF／PF／CF，SF、OF 清零（與直譯器相同）。
+        // f32 先提升到 f64 再比（提升保序、保相等、保 NaN）；NaN 參與時 unordered：ZF＝PF＝CF＝1。
+        const sd = pfx === '66';
+        const loadF = (r) => {   // xmm r 的低 32／64 位元 → f64 推到堆疊
+          if (sd) {
+            loadX(r, 0); emit(op.i64_extend_i32_u);
+            loadX(r, 1); emit(op.i64_extend_i32_u); emit(op.i64_const(32)); emit(op.i64_shl); emit(op.i64_or);
+            emit(op.f64_reinterpret_i64);
+          } else { loadX(r, 0); emit(op.f32_reinterpret_i32); emit(op.f64_promote_f32); }
+        };
+        loadF(reg); emit(op.local_set(F0));
+        if (rm.k === 'r') loadF(rm.r);
+        else {
+          addrEmit(rm); nullGuard(sd ? 8 : 4, 1);
+          emit(sd ? op.f64_load(0) : op.f32_load(0));
+          if (!sd) emit(op.f64_promote_f32);
+        }
+        emit(op.local_set(F1));
+        emit(op.local_get(F0)); emit(op.local_get(F0)); emit(op.f64_ne);   // a 是 NaN
+        emit(op.local_get(F1)); emit(op.local_get(F1)); emit(op.f64_ne);   // b 是 NaN
+        emit(op.i32_or); emit(op.local_set(PFL));                          // PF＝unordered
+        emit(op.local_get(PFL));
+        emit(op.local_get(F0)); emit(op.local_get(F1)); emit(op.f64_eq); emit(op.i32_or);
+        emit(op.local_set(ZF));
+        emit(op.local_get(PFL));
+        emit(op.local_get(F0)); emit(op.local_get(F1)); emit(op.f64_lt); emit(op.i32_or);
+        emit(op.local_set(CF));
+        emit(op.i32_const(0)); emit(op.local_set(SF));
+        emit(op.i32_const(0)); emit(op.local_set(OF));
+        return;
       }
       throw new Error('translate: unsupported general op sse ' + (pfx ? pfx + ' ' : '') + '0f' + b2.toString(16));
     };
@@ -1431,7 +1500,7 @@
     lastReexec = !memWrite;
 
     return E.buildBlockModule({
-      minPages: o.minPages, nLocals: NLOCALS, body, shared,
+      minPages: o.minPages, nLocals: NLOCALS, nLocalsF64: 2, body, shared,
       tableMin: chain ? o.tableLength() : undefined,
       escape: hasEsc,
     });

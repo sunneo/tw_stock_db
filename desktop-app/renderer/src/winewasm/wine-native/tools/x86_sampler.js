@@ -342,6 +342,9 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     const escTotal = escAll.reduce((s, r) => s + r.hits, 0);
     const escByReason = {};
     for (const r of escAll) { const k = String(r.reason || '').slice(0, 80); escByReason[k] = (escByReason[k] || 0) + r.hits; }
+    // 編譯失敗（stats.failed）的原因彙總：與 escByReason 對稱，否則只有總數看不出是驗證失敗還是次數上限
+    const failedByReason = {};
+    if (cpu) for (const f of cpu.stats.failed) { const k = String(f.why || '').slice(0, 120); failedByReason[k] = (failedByReason[k] || 0) + 1; }
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
     const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（寬高都 ≥ 300）
@@ -371,7 +374,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null,
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
-      top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, gui: timeline.filter((e) => e.k === 'win').length,
+      top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
     };
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
