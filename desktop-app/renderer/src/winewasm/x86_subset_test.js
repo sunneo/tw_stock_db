@@ -240,4 +240,84 @@ fuzzOp('ret 4', [0xc2, 0x04, 0x00], 200);
   check(c.S[33] === 0 && c.S[34] === 0 && c.S[35] === 0, 'cvtpd2ps 高 lane 清零');
 }
 
+
+// ---------- 8. SSE 整數 lane／搬移類 JIT inline：直譯 vs JIT 隨機對拍 ----------
+// XMM lane 與資料區都亂數（兩邊相同）；ebx 指向資料區。JIT 必須真的編譯且 escape 為 0，
+// 否則只是逃脫回直譯器、對拍必然一致，證明不了 inline 語意。
+function sseFuzz(name, bytes, iters) {
+  const a = mkCpu(false), b = mkCpu(true, 1);
+  load(a, PROG, bytes.concat([0xc3])); load(b, PROG, bytes.concat([0xc3]));
+  const r = rng(0x51ab3 ^ name.length * 104729);
+  for (let i = 0; i < (iters || 100); i++) {
+    const regs = [r() | 0, r() | 0, r() | 0, DATA + 16 * (r() % 8), 0, r() | 0, r() | 0, r() | 0];
+    const xmm = Array.from({ length: 32 }, () => r() | 0);
+    const data = Array.from({ length: 64 }, () => r() | 0);
+    for (const c of [a, b]) {
+      prep(c, regs);
+      for (let k = 0; k < 32; k++) c.S[32 + k] = xmm[k];
+      for (let k = 0; k < 64; k++) c.dv.setInt32(DATA + 4 * k, data[k], true);
+    }
+    a.run(PROG); b.run(PROG);
+    const sa = stateOf(a), sb = stateOf(b);
+    let bad = sa.some((v, k) => v !== sb[k]);
+    for (let k = 0; k < 64 && !bad; k++) bad = a.dv.getInt32(DATA + 4 * k, true) !== b.dv.getInt32(DATA + 4 * k, true);
+    if (bad) assert.fail(name + ' 第 ' + i + ' 次不一致 interp=' + JSON.stringify(sa) + ' jit=' + JSON.stringify(sb));
+  }
+  check(b.stats.compiled > 0 && !(b.stats.escape > 0), name + ': JIT inline（compiled>0、escape=0）');
+}
+const SSE_OPS = {
+  'xorps xmm0,xmm0': [0x0f, 0x57, 0xc0],
+  'xorps xmm1,xmm2': [0x0f, 0x57, 0xca],
+  'xorpd xmm3,[ebx]': [0x66, 0x0f, 0x57, 0x1b],
+  'andps xmm0,xmm1': [0x0f, 0x54, 0xc1],
+  'andnps xmm0,[ebx]': [0x0f, 0x55, 0x03],
+  'orps xmm2,xmm2': [0x0f, 0x56, 0xd2],
+  'movups xmm0,[ebx]': [0x0f, 0x10, 0x03],
+  'movups [ebx],xmm1': [0x0f, 0x11, 0x0b],
+  'movaps xmm4,xmm5': [0x0f, 0x28, 0xe5],
+  'movdqa xmm0,[ebx]': [0x66, 0x0f, 0x6f, 0x03],
+  'movdqu [ebx],xmm0': [0xf3, 0x0f, 0x7f, 0x03],
+  'movss xmm0,[ebx]': [0xf3, 0x0f, 0x10, 0x03],
+  'movss xmm0,xmm1': [0xf3, 0x0f, 0x10, 0xc1],
+  'movss [ebx],xmm2': [0xf3, 0x0f, 0x11, 0x13],
+  'movsd xmm0,[ebx]': [0xf2, 0x0f, 0x10, 0x03],
+  'movsd xmm1,xmm0': [0xf2, 0x0f, 0x10, 0xc8],
+  'movsd [ebx],xmm0': [0xf2, 0x0f, 0x11, 0x03],
+  'movq xmm0,[ebx]': [0x0f, 0x6f, 0x03],
+  'movq [ebx],xmm0': [0x66, 0x0f, 0xd6, 0x03],
+  'movq xmm1,xmm2': [0xf3, 0x0f, 0x7e, 0xca],
+  'movd xmm0,eax': [0x66, 0x0f, 0x6e, 0xc0],
+  'movd xmm0,[ebx]': [0x66, 0x0f, 0x6e, 0x03],
+  'movd ecx,xmm0': [0x66, 0x0f, 0x7e, 0xc1],
+  'movd [ebx],xmm1': [0x66, 0x0f, 0x7e, 0x0b],
+  'paddd xmm0,xmm1': [0x66, 0x0f, 0xfe, 0xc1],
+  'psubd xmm2,[ebx]': [0x66, 0x0f, 0xfa, 0x13],
+  'pcmpgtd xmm0,xmm0': [0x66, 0x0f, 0x66, 0xc0],
+  'pcmpeqd xmm1,[ebx]': [0x66, 0x0f, 0x76, 0x0b],
+  'pxor xmm0,xmm0': [0x66, 0x0f, 0xef, 0xc0],
+  'pandn xmm3,xmm4': [0x66, 0x0f, 0xdf, 0xdc],
+  'unpcklps xmm0,xmm0': [0x0f, 0x14, 0xc0],
+  'unpckhpd xmm1,[ebx]': [0x66, 0x0f, 0x15, 0x0b],
+  'punpckldq xmm0,xmm1': [0x66, 0x0f, 0x62, 0xc1],
+  'punpckhqdq xmm2,xmm2': [0x66, 0x0f, 0x6d, 0xd2],
+  'shufps xmm0,xmm1,0x1b': [0x0f, 0xc6, 0xc1, 0x1b],
+  'shufpd xmm0,[ebx],1': [0x66, 0x0f, 0xc6, 0x03, 0x01],
+  'pshufd xmm0,xmm0,0xe4': [0x66, 0x0f, 0x70, 0xc0, 0xe4],
+  'movsldup xmm1,[ebx]': [0xf3, 0x0f, 0x12, 0x0b],
+  'movshdup xmm1,xmm2': [0xf3, 0x0f, 0x16, 0xca],
+  'movddup xmm0,[ebx]': [0x66, 0x0f, 0x12, 0x03],
+  'movlps xmm0,[ebx]': [0x0f, 0x12, 0x03],
+  'movhlps xmm1,xmm2': [0x0f, 0x12, 0xca],
+  'movhps xmm0,[ebx]': [0x0f, 0x16, 0x03],
+  'movlhps xmm1,xmm1': [0x0f, 0x16, 0xc9],
+  'movlps [ebx],xmm1': [0x0f, 0x13, 0x0b],
+  'movhps [ebx],xmm1': [0x0f, 0x17, 0x0b],
+  'movmskps eax,xmm1': [0x0f, 0x50, 0xc1],
+  'movmskpd ecx,xmm2': [0x66, 0x0f, 0x50, 0xca],
+  'pmovmskb eax,xmm0': [0x66, 0x0f, 0xd7, 0xc0],
+  // 典型 std::string／vector 清零序列（Notepad++ top escape 形狀）
+  'xorps+movups seq': [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x03, 0x0f, 0x10, 0x43, 0x10, 0x0f, 0x11, 0x43, 0x20],
+};
+for (const k of Object.keys(SSE_OPS)) sseFuzz(k, SSE_OPS[k]);
+
 console.log('x86_subset: ' + ok + ' assertions passed');

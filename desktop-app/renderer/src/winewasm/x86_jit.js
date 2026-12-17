@@ -45,7 +45,8 @@
   const T1 = 21, T2 = 22;   // 通用指令的暫存（值、高位元）
   const PFL = 23;           // 奇偶旗標 PF（狀態區 slot 18）
   const PFT = 24;           // PF 計算專用的暫存（不與 T1 共用：T1 可能正裝著要寫回的結果）
-  const NLOCALS = 25;
+  const X0 = 25;   // SSE 來源 lane 快照（X0..X3）；dst 快照借用 A、B、R、T1
+  const NLOCALS = 29;
   const ESP = 4;
   const MAX_CBLOCKS = 32;
   const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
@@ -131,6 +132,7 @@
     if (ins.o16) parts.push('o16');
     if (ins.alu) parts.push(ins.alu);
     if (ins.kind) parts.push(ins.kind);
+    if (ins.k === 'sse') parts.push((ins.pfx ? ins.pfx + ' ' : '') + '0f' + ins.b2.toString(16));
     if (ins.dst) parts.push('dst=' + opd(ins.dst));
     if (ins.src) parts.push('src=' + opd(ins.src));
     if (ins.mem) parts.push('mem' + (ins.mem.gs ? '(gs)' : ins.mem.fs ? '(fs)' : ''));
@@ -939,6 +941,144 @@
       emit(op.i32_const(RS)); emit(op.i32_load(0)); emit(op.local_set(0));
       emit(op.i32_const(0)); emit(op.local_set(2));
     };
+
+    // SSE／SSE2 整數 lane 與搬移類 inline（語意與 x86_subset.js execSse 相同；浮點運算、打包 byte/word
+    // 運算與移位仍逃脫）。XMM0..7 在狀態區 slot 32..63，直接讀寫狀態區；來源先快照到 X0..X3、
+    // dst 快照到 A/B/R/T1，所以 dst＝src（xorps xmm0,xmm0、unpck 自我交錯）也正確。
+    // 寫 XMM 是寫狀態區記憶體：memWrite=true，避免越界重跑時 paddd／pxor 這類非冪等指令被執行兩次。
+    const sseGx = (ins) => {
+      const b2 = ins.b2, pfx = ins.pfx, reg = ins.reg, rm = ins.rm;
+      const xA = (r, i) => S + 4 * (32 + 4 * r + i);
+      const loadX = (r, i) => { emit(op.i32_const(xA(r, i))); emit(op.i32_load(0)); };
+      const storeX = (r, i, valFn) => { emit(op.i32_const(xA(r, i))); valFn(); emit(op.i32_store(0)); };
+      const zero = () => emit(op.i32_const(0));
+      const ea = (sz, need) => { addrEmit(rm); nullGuard(sz, need); emit(op.local_set(EA)); };
+      // 來源快照到 X0..X3：rm 是 xmm 時讀狀態區；記憶體時只讀 sz 位元組，其餘 lane 清零
+      const snapSrc = (sz) => {
+        if (rm.k === 'r') { for (let i = 0; i < 4; i++) { loadX(rm.r, i); emit(op.local_set(X0 + i)); } return; }
+        ea(sz, 1);
+        for (let i = 0; i < 4; i++) {
+          if (4 * i < sz) { emit(op.local_get(EA)); emit(op.i32_load(4 * i)); } else zero();
+          emit(op.local_set(X0 + i));
+        }
+      };
+      const DSTL = [A, B, R, T1];
+      const snapDst = () => { for (let i = 0; i < 4; i++) { loadX(reg, i); emit(op.local_set(DSTL[i])); } };
+      // lanes：每 lane 一個 valFn（null＝不動該 lane）
+      const putLanes = (lanes) => { lanes.forEach((fn, i) => { if (fn) storeX(reg, i, fn); }); };
+      const srcLane = (i) => () => emit(op.local_get(X0 + i));
+      const storeMem = (sz, lane0) => {   // dst 的 lane0.. 存到記憶體（sz 位元組）
+        ea(sz, 2); memWrite = true;
+        for (let i = 0; i < sz / 4; i++) { emit(op.local_get(EA)); loadX(reg, lane0 + i); emit(op.i32_store(4 * i)); }
+      };
+      memWrite = true;
+      const is = (list, pfxs) => list.includes(b2) && pfxs.includes(pfx);
+      if (is([0x10, 0x28], ['', '66']) || is([0x6f], ['66', 'f3']) || is([0xf0], ['f2'])) {
+        snapSrc(16); putLanes([0, 1, 2, 3].map(srcLane)); return;   // movups/movaps/movdqa/movdqu/lddqu
+      }
+      if (is([0x11, 0x29, 0x2b], ['', '66']) || is([0x7f], ['66', 'f3']) || is([0xe7], ['66'])) {
+        if (rm.k === 'r') { for (let i = 0; i < 4; i++) storeX(rm.r, i, () => loadX(reg, i)); }
+        else storeMem(16, 0);
+        return;   // movups/movaps/movntps/movdqa/movdqu/movntdq 存出
+      }
+      if (b2 === 0x10 && pfx === 'f3') {   // movss 載入：rm=xmm 只換 lane0；記憶體形式高 lane 清零
+        if (rm.k === 'r') storeX(reg, 0, () => loadX(rm.r, 0));
+        else { snapSrc(4); putLanes([srcLane(0), zero, zero, zero]); }
+        return;
+      }
+      if (b2 === 0x10 && pfx === 'f2') {   // movsd 載入：同上，64 位元
+        if (rm.k === 'r') { storeX(reg, 0, () => loadX(rm.r, 0)); storeX(reg, 1, () => loadX(rm.r, 1)); }
+        else { snapSrc(8); putLanes([srcLane(0), srcLane(1), zero, zero]); }
+        return;
+      }
+      if (b2 === 0x11 && (pfx === 'f3' || pfx === 'f2')) {   // movss／movsd 存出（低 32／64 位元）
+        const sz = pfx === 'f3' ? 4 : 8;
+        if (rm.k === 'r') { for (let i = 0; i < sz / 4; i++) storeX(rm.r, i, () => loadX(reg, i)); }
+        else storeMem(sz, 0);
+        return;
+      }
+      if ((b2 === 0x6f && pfx === '') || (b2 === 0x7e && pfx === 'f3') || (b2 === 0xd6 && pfx === 'f2')) {
+        snapSrc(8); putLanes([srcLane(0), srcLane(1), zero, zero]); return;   // movq 載入（高 64 位元清零）
+      }
+      if ((b2 === 0x7f && pfx === '') || (b2 === 0xd6 && pfx === '66')) {   // movq 存出
+        if (rm.k === 'r') { storeX(rm.r, 0, () => loadX(reg, 0)); storeX(rm.r, 1, () => loadX(reg, 1)); storeX(rm.r, 2, zero); storeX(rm.r, 3, zero); }
+        else storeMem(8, 0);
+        return;
+      }
+      if (b2 === 0x6e && (pfx === '' || pfx === '66')) {   // movd xmm, r/m32（rm 是 GPR／記憶體）
+        if (rm.k === 'r') putLanes([() => emit(op.local_get(rm.r)), zero, zero, zero]);
+        else { snapSrc(4); putLanes([srcLane(0), zero, zero, zero]); }
+        return;
+      }
+      if (b2 === 0x7e && (pfx === '' || pfx === '66')) {   // movd r/m32, xmm
+        if (rm.k === 'r') { loadX(reg, 0); emit(op.local_set(rm.r)); }
+        else storeMem(4, 0);
+        return;
+      }
+      // lane32 二元運算：and/andn/or/xor（ps/pd 與 pand 系）、paddd/psubd/pcmpgtd/pcmpeqd
+      const laneOp = { 0x54: 'and', 0xdb: 'and', 0x55: 'andn', 0xdf: 'andn', 0x56: 'or', 0xeb: 'or',
+        0x57: 'xor', 0xef: 'xor', 0xfe: 'add', 0xfa: 'sub', 0x66: 'cmpgt', 0x76: 'cmpeq' }[b2];
+      if (laneOp && (b2 < 0x60 ? (pfx === '' || pfx === '66') : pfx === '66')) {
+        snapSrc(16); snapDst();
+        putLanes([0, 1, 2, 3].map((i) => () => {
+          if (laneOp === 'cmpgt' || laneOp === 'cmpeq') {
+            emit(op.i32_const(-1)); emit(op.i32_const(0));
+            if (laneOp === 'cmpgt') { emit(op.local_get(X0 + i)); emit(op.local_get(DSTL[i])); emit(op.i32_lt_s); }
+            else { emit(op.local_get(DSTL[i])); emit(op.local_get(X0 + i)); emit(op.i32_eq); }
+            emit(op.select); return;
+          }
+          emit(op.local_get(DSTL[i]));
+          if (laneOp === 'andn') { emit(op.i32_const(-1)); emit(op.i32_xor); }
+          emit(op.local_get(X0 + i));
+          emit({ and: op.i32_and, andn: op.i32_and, or: op.i32_or, xor: op.i32_xor, add: op.i32_add, sub: op.i32_sub }[laneOp]);
+        }));
+        return;
+      }
+      // lane 重排（unpck／punpckdq／shuf／dup）：lanes 描述每 lane 取 dst 或 src 的哪一 lane
+      let lanes = null, srcSz = 16;
+      const imm = ins.imm | 0;
+      if (b2 === 0x14 && pfx === '') lanes = [['d', 0], ['s', 0], ['d', 1], ['s', 1]];
+      else if (b2 === 0x15 && pfx === '') lanes = [['d', 2], ['s', 2], ['d', 3], ['s', 3]];
+      else if ((b2 === 0x14 || b2 === 0x6c) && pfx === '66') lanes = [['d', 0], ['d', 1], ['s', 0], ['s', 1]];
+      else if ((b2 === 0x15 || b2 === 0x6d) && pfx === '66') lanes = [['d', 2], ['d', 3], ['s', 2], ['s', 3]];
+      else if (b2 === 0x62 && pfx === '66') lanes = [['d', 0], ['s', 0], ['d', 1], ['s', 1]];
+      else if (b2 === 0x6a && pfx === '66') lanes = [['d', 2], ['s', 2], ['d', 3], ['s', 3]];
+      else if (b2 === 0xc6 && pfx === '') lanes = [['d', imm & 3], ['d', (imm >> 2) & 3], ['s', (imm >> 4) & 3], ['s', (imm >> 6) & 3]];
+      else if (b2 === 0xc6 && pfx === '66') lanes = [['d', 2 * (imm & 1)], ['d', 2 * (imm & 1) + 1], ['s', 2 * ((imm >> 1) & 1)], ['s', 2 * ((imm >> 1) & 1) + 1]];
+      else if (b2 === 0x70 && pfx === '66') lanes = [['s', imm & 3], ['s', (imm >> 2) & 3], ['s', (imm >> 4) & 3], ['s', (imm >> 6) & 3]];
+      else if (b2 === 0x12 && pfx === 'f3') lanes = [['s', 0], ['s', 0], ['s', 2], ['s', 2]];
+      else if (b2 === 0x16 && pfx === 'f3') lanes = [['s', 1], ['s', 1], ['s', 3], ['s', 3]];
+      else if (b2 === 0x12 && (pfx === '66' || pfx === 'f2')) { lanes = [['s', 0], ['s', 1], ['s', 0], ['s', 1]]; srcSz = 8; }
+      else if (b2 === 0x12 && pfx === '') { lanes = rm.k === 'r' ? [['s', 2], ['s', 3], ['d', 2], ['d', 3]] : [['s', 0], ['s', 1], ['d', 2], ['d', 3]]; srcSz = 8; }
+      else if (b2 === 0x16 && pfx === '') { lanes = [['d', 0], ['d', 1], ['s', 0], ['s', 1]]; srcSz = 8; }
+      if (lanes) {
+        snapSrc(srcSz); snapDst();
+        putLanes(lanes.map(([w, i]) => () => emit(op.local_get(w === 'd' ? DSTL[i] : X0 + i))));
+        return;
+      }
+      if ((b2 === 0x13 || b2 === 0x17) && pfx === '' && rm.k === 'm') {   // movlps／movhps 存出
+        storeMem(8, b2 === 0x13 ? 0 : 2); return;
+      }
+      if (b2 === 0x50 && (pfx === '' || pfx === '66')) {   // movmskps／movmskpd → GPR
+        snapSrc(16);
+        const terms = pfx === '66' ? [[1, 0], [3, 1]] : [[0, 0], [1, 1], [2, 2], [3, 3]];
+        terms.forEach(([lane, bit], n) => {
+          emit(op.local_get(X0 + lane)); emit(op.i32_const(31)); emit(op.i32_shr_u);
+          if (bit) { emit(op.i32_const(bit)); emit(op.i32_shl); }
+          if (n) emit(op.i32_or);
+        });
+        emit(op.local_set(reg)); return;
+      }
+      if (b2 === 0xd7 && pfx === '66') {   // pmovmskb → GPR（16 個 byte 的符號位元）
+        snapSrc(16);
+        for (let i = 0; i < 16; i++) {
+          emit(op.local_get(X0 + (i >> 2))); emit(op.i32_const(8 * (i & 3) + 7)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
+          if (i) { emit(op.i32_const(i)); emit(op.i32_shl); emit(op.i32_or); }
+        }
+        emit(op.local_set(reg)); return;
+      }
+      throw new Error('translate: unsupported general op sse ' + (pfx ? pfx + ' ' : '') + '0f' + b2.toString(16));
+    };
     const emitGx = (ins) => {
       // 16 位元的 ALU、mov、立即數移位已翻譯；其餘 16 位元形式丟出翻譯錯誤，單一指令改走逃脫。
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
@@ -1078,6 +1218,7 @@
         case 'bt': btGx(ins); return;
         case 'cmpxchg8b': cmpxchg8bGx(ins); return;
         case 'rdtsc': rdtscGx(ins); return;
+        case 'sse': sseGx(ins); return;
         case 'bswap': {   // bswap r32：位元組反轉（與直譯器相同的運算式）
           const d = ins.d;
           emit(op.local_get(d)); emit(op.i32_const(24)); emit(op.i32_shl);
