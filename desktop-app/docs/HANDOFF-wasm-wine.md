@@ -1913,3 +1913,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **inc ax**：打字注入（h、i、Enter）後撞 `unsupported opcode 0x40`（bytes 66 40…，notepad++.exe+0x282a4c）：66 40+r／48+r 是 inc/dec r16，解碼器 ok16 未涵蓋。修法：解成 gx incdec size16（JIT 對 size16 incdec 走 escape 交直譯器，語意同一份）。重跑（npp41，54s）無崩潰，截圖確認打字 echo：編輯區 "hi"＋換行、狀態列 length:4 lines:2 Ln:2 Col:1 Pos:5、分頁圖示轉紅（已修改）。interp 4,636,598、gui 266、busy 33.75s。
 - **下一步**：(1) 效率：查 eax 0x10e4／0x114e 是哪個 syscall、為何等這麼久（管線往返？）；escape 420k 次多為 SSE，JIT inline SSE 純量形式（movd/cvt/divss/comiss）可大幅降 escape。(2) notepad Save As 同條件 smoke（SSE 後）仍未重跑。(3) 之後 Quake 軟體渲染。
 - 本節 commit 含 x86_subset.js、x86_subset_test.js、x86_sampler.js（thisMem）與本節；不 push、不 release。
+
+### 2.95 Deploy v788（2026-12-17，Muse worker，使用者授權 merge + publish）
+
+- desktop-app 已 push：`9b567ba95..51add3dec`（§2.84-2.94 fast-forward），建置產物 commit `7e5cf8706`（PATCH_VERSION claim 788）、update-manifest md5 修正 `d98dfee69`，皆已 push 到 origin/desktop-app。
+- patch v788 已發：desktop-app-patch `18e5f100b -> a88d4654a`（force-with-lease），遠端 manifest.json／manifest.v2.json version=788、123 檔 md5 全驗證通過。
+- sandbox 限制與繞法（重要，後續發版照此）：bash/sh signal pipe Win32 error 5，publish.sh 不能直接跑，步驟以 python 複刻；HTTPS push 憑證 helper 走 sh 失敗，改 SSH（GIT_SSH 指向 OpenSSH ssh.exe 直接執行）；node spawn git EPERM，release-version.js 的 fetch/show 失效，claim 以人工驗證遠端 787 後寫 PATCH_VERSION 複刻；terser compress 全量 >55s 超過 exec 60s 上限，建置改 mangle-only（compress:false，24.7s），bundle 與 web-lazy chunk 較 compress 版大，功能等價、語法檢查與 web-lazy-check 通過；worker 缺 submodule 內容，gpgpu/studio-lib 工作樹自 main worktree 複製（未 commit）。
+- 未完成：`--no-web` 發版，網頁版 SHA 釘選未更新（web/index.html 仍釘舊 SHA）；新 DLL／manifest（87 檔）在 `D:\Downloads\muse-wine-assets\` 本地，wspi-wasm-assets 上傳不在 publish 流程內，未上傳，Notepad++ 資產尚未正式進資產庫。
