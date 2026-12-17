@@ -281,5 +281,75 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.strictEqual(p1.shrunk.length, 1, 'only the oldest needed');
   });
 
+
+  await itA('planProactiveShrink：舊工具結果合計超 8k 就主動換指標，不等 60k；最近 4 則與 user 不動', () => {
+    const msgs = [{ role: 'system', content: 'S'.repeat(500) }, { role: 'user', content: '問題' }];
+    for (let i = 0; i < 8; i++) msgs.push({ role: 'tool', tool_call_id: 'c' + i, content: 'T' + i + '|' + 'x'.repeat(3000) });
+    const before = JSON.stringify(msgs);
+    let k = 0; const stashed = {};
+    const plan = B.planProactiveShrink(msgs, { stash: (text) => { const id = 'bc_' + (++k); stashed[id] = text; return id; } });
+    assert.strictEqual(JSON.stringify(msgs), before, 'input must not be mutated');
+    assert.ok(plan.shrunk.length >= 1, 'shrunk some old tool results');
+    assert.ok(plan.oldToolChars <= 8000, 'old tool total back within budget: ' + plan.oldToolChars);
+    assert.strictEqual(plan.messages[1].content, '問題', 'user whole');
+    const toolIdx = plan.messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
+    for (const i of toolIdx.slice(-4)) assert.strictEqual(plan.messages[i].content, msgs[i].content, 'recent tool kept whole');
+    assert.ok(plan.messages[toolIdx[0]].content.includes('big_content'), 'oldest is pointer');
+    assert.strictEqual(plan.messages[toolIdx[0]].tool_call_id, 'c0', 'tool_call_id kept');
+    assert.strictEqual(stashed[plan.shrunk[0].id], msgs[toolIdx[0]].content, 'original stashed verbatim');
+    // 冪等：對瘦身後的訊息再跑一次，不再 stash（指標不重複暫存）
+    let k2 = 0;
+    const plan2 = B.planProactiveShrink(plan.messages, { stash: () => 'bc_' + (100 + (++k2)) });
+    assert.strictEqual(plan2.shrunk.length, 0, 'idempotent');
+    assert.strictEqual(k2, 0, 'no re-stash');
+  });
+
+  await itA('planProactiveShrink：未超門檻／太短／stash 失敗都不換（不留懸空指標）', () => {
+    const small = [{ role: 'tool', content: 'a'.repeat(2000) }, { role: 'tool', content: 'b'.repeat(2000) },
+      { role: 'tool', content: 'c' }, { role: 'tool', content: 'd' }, { role: 'tool', content: 'e' }, { role: 'tool', content: 'f' }];
+    let called = 0;
+    const p0 = B.planProactiveShrink(small, { stash: () => { called++; return 'bc_1'; } });
+    assert.strictEqual(p0.shrunk.length, 0); assert.strictEqual(called, 0);
+    const big = [];
+    for (let i = 0; i < 6; i++) big.push({ role: 'tool', content: 'y'.repeat(5000) });
+    const p1 = B.planProactiveShrink(big, { keepRecentTools: 0, stash: () => null });
+    assert.strictEqual(p1.shrunk.length, 0, 'stash failure keeps original');
+    assert.strictEqual(p1.messages[0].content.length, 5000);
+    const p2 = B.planProactiveShrink(big, { keepRecentTools: 0 }); // 無 stash
+    assert.strictEqual(p2.shrunk.length, 0);
+  });
+
+  await itA('writebackShrink：依 role+content 配對回寫 host.messages，相同內容依序配、_faRef 不可枚舉、找不到跳過', () => {
+    const dup = 'D'.repeat(4000);
+    const host = [
+      { role: 'user', content: 'hi' },
+      { role: 'tool', tool_call_id: 'a', content: dup },
+      { role: 'tool', tool_call_id: 'b', content: dup },
+      { role: 'tool', tool_call_id: 'c', content: 'z'.repeat(4000) },
+      { role: 'tool', tool_call_id: 'd', content: 'r1' },
+      { role: 'tool', tool_call_id: 'e', content: 'r2' },
+      { role: 'tool', tool_call_id: 'f', content: 'r3' },
+      { role: 'tool', tool_call_id: 'g', content: 'r4' },
+    ];
+    const req = host.map((m) => Object.assign({}, m));
+    let k = 0;
+    const plan = B.planProactiveShrink(req, { oldToolBudgetChars: 1000, stash: () => 'bc_' + (++k) });
+    assert.strictEqual(plan.shrunk.length, 3);
+    const n = B.writebackShrink(host, req, plan);
+    assert.strictEqual(n, 3);
+    assert.ok(host[1].content.includes('bc_1') && host[2].content.includes('bc_2'), 'duplicates matched in order');
+    assert.strictEqual(host[1]._faRef, 'bc_1');
+    assert.ok(!JSON.stringify(host).includes('_faRef'), '_faRef not serialized');
+    assert.strictEqual(host[0].content, 'hi');
+    // 再跑一輪：host 已是指標，不再 stash
+    let k2 = 0;
+    const plan2 = B.planProactiveShrink(host.map((m) => Object.assign({}, m)), { oldToolBudgetChars: 1000, stash: () => 'bc_' + (50 + (++k2)) });
+    assert.strictEqual(plan2.shrunk.length, 0); assert.strictEqual(k2, 0);
+    // host 對不上（內容已被改）→ 跳過不亂改
+    const host2 = [{ role: 'tool', content: 'different' }];
+    assert.strictEqual(B.writebackShrink(host2, req, plan), 0);
+    assert.strictEqual(host2[0].content, 'different');
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

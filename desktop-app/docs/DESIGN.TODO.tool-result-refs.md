@@ -1,6 +1,6 @@
 # DESIGN.TODO.tool-result-refs — 對話引擎工具結果 ref 化強化（未完成）
 
-狀態：第 1 步（stash 索引持久化）已實作＋重啟模擬測試（2026-12-18 夜間，HANDOFF §2.114）；第 2–5 步未做。
+狀態：第 1 步（stash 索引持久化，HANDOFF §2.114）與第 2 步（瘦身主動門檻＋回寫，§2.115）已實作＋測試；第 3–5 步未做。
 
 ## 現況（2026-12-18 檢視）
 
@@ -18,8 +18,8 @@
 |---|---|---|
 | 暫存策略 | `renderer/src/agent/big_stash.js` | bc_N 編號、落盤/淘汰、（第 1 步）索引持久化與 restore() |
 | 磁碟層 | `renderer/src/agent/chunk_store.js` | stage JSONL 分塊寫讀；（第 1 步）describe()/restore() 落盤描述 |
-| 接線 | `renderer/src/floating-assistant.js` `_bigStoreObj/_bigStash` | 注入 stage backend、（第 1 步）localStorage 索引＋chatId＋啟動 restore |
-| 瘦身 | `renderer/src/chat/big_input.js` `planShrink` | 第 2 步：主動門檻＋回寫 |
+| 接線 | `renderer/src/floating-assistant.js` `_bigStoreObj/_bigStash`、`FaLlm.guardRequest` | 注入 stage backend、（第 1 步）localStorage 索引＋chatId＋啟動 restore；（第 2 步）guardRequest 送出前主動瘦身＋回寫 h.messages |
+| 瘦身 | `renderer/src/chat/big_input.js` `planShrink`／`planProactiveShrink`／`writebackShrink`／`isRefPointer` | （第 2 步）主動門檻＋回寫；嵌入走 `scripts/embed-big-input.js` → FA_BIG_INPUT_SRC |
 | 工具組裝 | `renderer/src/floating-assistant.js` domain/subagent 工具集、`big_content` 工具定義 | 第 3 步：ref 偵測→強制注入 big_content |
 | 對話索引 | `renderer/src/floating-assistant.js` `_chatIndex`（currentId/chats） | 第 4 步：跨對話提及比對＋ref 清單注入（big_stash.list() 已備 chatId） |
 | UI | `renderer/src/floating-assistant.js` 訊息渲染 | 第 5 步：`[[fa-ref:bc_N chars=…]]` 結構化記號＋卡片渲染 |
@@ -41,7 +41,7 @@
 
 ## 後續步驟（依序）
 
-2. 瘦身主動門檻＋回寫：舊 tool 結果合計超約 8k 就換指標並回寫 this.messages（原文在 stash），避免每輪重 stash；UI 指標可展開。
+2. （已實作，§2.115）瘦身主動門檻＋回寫：`planProactiveShrink` 舊工具結果（最近 4 則以外）合計超 8000 字、最舊先換 bc_N 指標（單則 >1000 字才換、已是指標跳過＝冪等、stash 失敗留原文）；`writebackShrink` 依 role+content 配對回寫 host messages（相同內容依序配、掛不可枚舉 `_faRef`、對不上跳過）；guardRequest 在 60k planShrink 之前先跑，planShrink 的結果也回寫。UI 指標展開留第 5 步。
 3. ref 偵測→工具注入：組裝 domain/subagent 工具集時掃描 bc_ 指標，有就強制加入 big_content（read+grep）。
 4. 跨對話提及：新對話首則比對 chat index 標題/關鍵字，命中注入該對話 ref 清單（big_stash.list() 依 chatId 過濾）與摘要，big_content 跨 chatId 讀 stash。
 5. 指標結構化記號 `[[fa-ref:bc_12 chars=…]]`＋預覽，UI 卡片渲染（相容舊純文字 bc_N 指標的解析）。

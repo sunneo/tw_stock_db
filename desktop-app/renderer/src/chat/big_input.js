@@ -295,6 +295,73 @@
     return { messages: out, size, shrunk, fits: size <= limit };
   }
 
+
+  // 已經是指標的內容（bc_N＋big_content 讀法）不再重複暫存：主動瘦身與回寫後每輪都會再掃到，
+  // 冪等靠這個判斷。原文剛好同時含 bc_數字與 big_content 字樣會被誤判跳過——那種內容本來就
+  // 帶著讀法，跳過只是少瘦一則，不丟資料。
+  function isRefPointer(text) {
+    return typeof text === 'string' && /\bbc_\d+\b/.test(text) && text.includes('big_content');
+  }
+
+  // 主動瘦身（DESIGN.TODO.tool-result-refs 第 2 步）：不等請求爆掉（planShrink 的 60k），
+  // 舊工具結果（最近 keepRecentTools 則以外）合計超過 oldToolBudgetChars（預設 8000）就把
+  // 最舊的逐一換成指標，直到合計回到預算內。只動 role 'tool'、長度 > minChars（預設 1000，
+  // 太短換指標反而變大）、還不是指標的訊息；system/user/assistant 不動。
+  // 回傳 { messages（新陣列，不改輸入）, shrunk:[{index,id,chars}], oldToolChars（瘦身後合計）, size }
+  function planProactiveShrink(messages, o) {
+    const budget = (o && o.oldToolBudgetChars > 0) ? o.oldToolBudgetChars : 8000;
+    const keepTools = (o && o.keepRecentTools >= 0) ? o.keepRecentTools : 4;
+    const minChars = (o && o.minChars > 0) ? o.minChars : 1000;
+    const headChars = (o && o.headChars > 0) ? Math.min(o.headChars, 200) : 200;
+    const pointer = (o && typeof o.pointer === 'function') ? o.pointer : defaultPointer;
+    const out = (messages || []).map((m) => Object.assign({}, m));
+    const tools = out
+      .map((m, i) => ({ i, len: typeof m.content === 'string' ? m.content.length : 0, role: m.role, ref: isRefPointer(m.content) }))
+      .filter((x) => x.role === 'tool' && x.len > 0);
+    const old = tools.slice(0, Math.max(0, tools.length - keepTools));
+    let oldToolChars = old.reduce((s, x) => s + x.len, 0);
+    const shrunk = [];
+    if (oldToolChars <= budget || !o || typeof o.stash !== 'function') {
+      return { messages: out, shrunk, oldToolChars, size: requestSize(out, o) };
+    }
+    for (const x of old) {
+      if (oldToolChars <= budget) break;
+      if (x.ref || x.len <= minChars) continue;
+      const text = out[x.i].content;
+      const id = o.stash(text, 'msg' + x.i + ':tool');
+      if (!id) continue; // 暫存失敗就留原文，不換懸空指標
+      const p = pointer({ id, role: 'tool', chars: text.length, head: text.slice(0, headChars) });
+      out[x.i].content = p;
+      oldToolChars = oldToolChars - text.length + p.length;
+      shrunk.push({ index: x.i, id, chars: text.length });
+    }
+    return { messages: out, shrunk, oldToolChars, size: requestSize(out, o) };
+  }
+
+  // 回寫：plan 是對「請求副本」做的，host 的 this.messages 還是原文，下一輪會重 stash。
+  // 依 role＋content 完全相同在 host 陣列裡找對應訊息（每則 host 只配一次，相同內容的
+  // 多則依序配），把 content 換成指標並掛不可枚舉的 _faRef（不進 JSON／持久化）。
+  // 找不到就跳過（請求副本與 host 不一致時不亂改）。回傳實際回寫則數。
+  function writebackShrink(hostMessages, originalMessages, plan) {
+    if (!Array.isArray(hostMessages) || !plan || !Array.isArray(plan.shrunk)) return 0;
+    const used = new Set();
+    let n = 0;
+    for (const s of plan.shrunk) {
+      const orig = (originalMessages || [])[s.index];
+      const ptr = plan.messages && plan.messages[s.index] && plan.messages[s.index].content;
+      if (!orig || typeof ptr !== 'string') continue;
+      for (let i = 0; i < hostMessages.length; i++) {
+        const m = hostMessages[i];
+        if (used.has(i) || !m || m.role !== orig.role || m.content !== orig.content) continue;
+        m.content = ptr;
+        try { Object.defineProperty(m, '_faRef', { value: s.id, enumerable: false, configurable: true, writable: true }); } catch (_) { /* 掛不上就算了 */ }
+        used.add(i); n++;
+        break;
+      }
+    }
+    return n;
+  }
+
   function defaultPointer(o) {
     return '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
       '前段預覽：\n' + o.head + '\n…（用 big_content 工具分頁讀取 ' + o.id + ' 的剩餘內容）';
@@ -302,6 +369,6 @@
 
   return {
     DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
-    groupByChars, treeReduce, unreadRanges, mapReduce, planShrink,
+    groupByChars, treeReduce, unreadRanges, mapReduce, planShrink, planProactiveShrink, writebackShrink, isRefPointer,
   };
 });

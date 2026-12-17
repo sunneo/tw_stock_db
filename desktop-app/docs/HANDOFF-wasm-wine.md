@@ -2104,3 +2104,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **測試**：big_stash.test.js 新增重啟模擬（新 chunk_store＋新 stash 共用 backend 檔案與索引：restore 後大/小筆逐字讀回、seq 續編 bc_3、remove 同步索引、list 依 chatId 過濾）與 lost 明確回報（ghost bc_7 列 lost、seq 續到 bc_8、lost 自索引移除、無 index restore no-op），共 **39 項全過**；chunk_store.test.js 新增 describe/restore 對拍（序列化往返、壞描述拒絕、無 backend 不登錄），共 **24 項全過**（Electron node 遠端執行）。
 - **邊界（誠實記錄）**：add 後落盤完成前關閉 → 該筆 disk=null，重啟列 lost；網頁版無 stage backend → 全部 lost 但 seq 續編不撞號。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 的 build-assistant.js 等 5 檔，未動）；patch 仍 v790，03:00 前統一 build+deploy。
 - **下一步**：第 2 步瘦身主動門檻（舊 tool 結果合計超約 8k）＋回寫 this.messages；Wine 線 MCI element 驗證、Diablo 解包首跑照 §2.113。
+
+### 2.115 對話引擎 ref 化第 2 步：瘦身主動門檻＋回寫 this.messages（2026-12-18 01:1x，Muse 夜間推進）
+
+- **big_input.js 新增純函式**：`planProactiveShrink(messages,o)`——舊工具結果（最近 `keepRecentTools` 預設 4 則以外）合計超 `oldToolBudgetChars` 預設 8000 字就把最舊的逐一換成 bc_N 指標（head 200 字），不等請求爆 60k 才 planShrink；只動 role `tool`、單則 > `minChars` 預設 1000 字（太短換指標反而變大）、還不是指標者；stash 回 null/無 stash 就留原文，不留懸空指標。`isRefPointer`（含 `bc_數字`＋`big_content`）讓已換過的指標冪等跳過，不重複 stash。`writebackShrink(host,original,plan)`——plan 是對請求副本做的，依 role+content 完全相同配對回寫 host 的 this.messages（相同內容多則依序配、每則只配一次、對不上跳過不亂改），並掛不可枚舉 `_faRef`（不進 JSON/持久化，比照 `_displayDataUrl` 先例）。
+- **接線**（`floating-assistant.js` `FaLlm.guardRequest`）：60k 把關之前先跑主動瘦身，有換就用瘦身後訊息送出並回寫 `h.messages`；後段 planShrink（爆 60k 時）的結果也回寫。主動瘦身/回寫任何失敗都吞掉照原樣送，不擋請求。已重跑 `scripts/embed-big-input.js` 更新 FA_BIG_INPUT_SRC（14826 字），floating-assistant.js syntax check 過。
+- **測試**（Electron node 遠端）：big_input.test.js 新增 3 項——超 8k 主動換指標（最近 4 則/user 不動、tool_call_id 保留、原文逐字進 stash、再跑冪等零 stash）、未超門檻/太短/stash 失敗不換、writeback 配對（重複內容依序配 bc_1/bc_2、`_faRef` 不序列化、回寫後再掃零 stash、host 對不上跳過），共 **17 項全過**；回歸 floating_big_paste.test.js 9 passed、big_stash.test.js 39 項全過。
+- **邊界（誠實記錄）**：`isRefPointer` 是文字啟發式——原文剛好同時含 `bc_數字` 與 `big_content` 字樣會被跳過不瘦（少瘦一則、不丟資料）；回寫靠內容完全相同配對，請求副本若被上游改寫過（例如加前綴）就配不上、該則下一輪會再 stash 一次（舊指標仍可讀，只是多一筆）。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 的 build-assistant.js 等 5 檔，未動）；patch 仍 v790，06:00 前統一 build+deploy。
+- **下一步**：第 3 步 ref 偵測→工具注入（domain/subagent 工具集掃 bc_ 指標強制帶 big_content）；Wine 線 MCI element 驗證、Diablo 解包首跑照 §2.113；CDROM virtual media DESIGN.TODO。
