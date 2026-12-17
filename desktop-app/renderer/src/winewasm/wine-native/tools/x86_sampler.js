@@ -193,6 +193,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
         if (LOOP_OFF !== null && callAddr !== null && eip === ((callAddr + LOOP_OFF) >>> 0)) loopTotal++;
         if (callAddr === eip) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal);
           if (CALLS.argMem) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * CALLS.argMem.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (CALLS.argMem.len || 64); j += 4) w0.push('0x' + (cpu.dv.getUint32(ptr0 + j, true) >>> 0).toString(16)); callLines.push('ARGMEM @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); }
+          if (CALLS.thisMem) { const tp = cpu.S[1] >>> 0; const tw = []; for (let j = 0; j < (CALLS.thisMem.len || 64); j += 4) tw.push('0x' + (cpu.dv.getUint32(tp + j, true) >>> 0).toString(16)); callLines.push('THISMEM @0x' + tp.toString(16) + ': ' + tw.join(' ')); }
           if (CALLS.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * CALLS.retMem.arg, true) >>> 0, len: CALLS.retMem.len || 64, seq: callTr.seq }); } }
         for (let i = pendingRets.length - 1; i >= 0; i--) if (pendingRets[i].ret === eip) {
           const pr = pendingRets.splice(i, 1)[0];

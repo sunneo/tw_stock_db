@@ -137,7 +137,8 @@
       const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
         || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99 || b === 0x8c || b === 0x8e   // 8C／8E：mov r16 ↔ 段暫存器（66 前綴）
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf)
-        || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b;   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
+        || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
+        || (b >= 0x40 && b <= 0x4f);   // 66 40+r／48+r：inc／dec r16（Notepad++ 打字路徑用到 inc ax）
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);
       if (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) {   // 字串指令：movs cmps stos lods scas（DF 由狀態區決定）
         const size = (b & 1) ? (o16 ? 16 : 32) : 8;
@@ -159,8 +160,8 @@
         if (o16) return { op: 'gx', k: 'mov', size: 16, dst: { k: 'r', r: b - 0xb8 }, src: { k: 'i', v: i16() } };   // 66 B8+r：mov r16, imm16
         return { op: 'movi', d: b - 0xb8, imm: i32() };
       }
-      if (b >= 0x40 && b <= 0x47) return { op: 'incdec', d: b - 0x40, delta: 1 };
-      if (b >= 0x48 && b <= 0x4f) return { op: 'incdec', d: b - 0x48, delta: -1 };
+      if (b >= 0x40 && b <= 0x47) return o16 ? { op: 'gx', k: 'incdec', size: 16, dst: { k: 'r', r: b - 0x40 }, delta: 1 } : { op: 'incdec', d: b - 0x40, delta: 1 };
+      if (b >= 0x48 && b <= 0x4f) return o16 ? { op: 'gx', k: 'incdec', size: 16, dst: { k: 'r', r: b - 0x48 }, delta: -1 } : { op: 'incdec', d: b - 0x48, delta: -1 };
       if (b >= 0x50 && b <= 0x57) return { op: 'push', s: b - 0x50 };
       if (b >= 0x58 && b <= 0x5f) {
         return { op: 'pop', d: b - 0x58 };
@@ -1079,12 +1080,14 @@
         case 0xc5: {   // pextrw r32, xmm, imm8
           S[ins.reg] = words(src128())[ins.imm & 7]; return next;
         }
-        case 0x6e: {   // movd／movq xmm, r/m32／64
-          if (pfx === '66') { const s = src64(); return put([s[0], s[1], 0, 0]); }
+        case 0x6e: {   // movd xmm/mm, r/m32（66 與無前綴皆是；32 位元模式沒有 movq xmm, r/m64 的 66 形式）
+          // rm 是 GPR／記憶體，不是 xmm：先前 66 形式走 src64() 把 rm 當 xmm 讀，
+          // movd xmm0, eax 因此把 xmm0 自己的舊值複製回來（Notepad++ unordered_map grow 的
+          // (size+1) 轉 float 全錯，舊 xmm 垃圾值大時 reserve 拋 std::length_error）。
           return put([src32(), 0, 0, 0]);
         }
-        case 0x7e: {   // movd r/m32, xmm（無前綴）；movq xmm, r/m64（66／F3）
-          if (pfx === '66' || pfx === 'f3') { const s = src64(); return put([s[0], s[1], 0, 0]); }
+        case 0x7e: {   // movd r/m32, xmm/mm（66／無前綴，rm 是 GPR／記憶體）；movq xmm, xmm/m64（F3）
+          if (pfx === 'f3') { const s = src64(); return put([s[0], s[1], 0, 0]); }
           if (ins.rm.k === 'r') { S[ins.rm.r] = dst[0]; return next; }
           dv.setInt32(this.checkSpan(memEa(), 4, NEED_W), dst[0], true); return next;
         }

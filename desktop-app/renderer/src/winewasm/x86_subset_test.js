@@ -220,4 +220,24 @@ fuzzOp('ret 4', [0xc2, 0x04, 0x00], 200);
   ok++;
 }
 
+// ---------- 7. SSE movd（66 0F6E／66 0F7E）：rm 是 GPR，不是 xmm ----------
+// Notepad++ unordered_map grow 用 movd xmm0,eax; cvtdq2pd; cvtpd2ps 把 (size+1) 轉 float；
+// 先前 66 0F6E 把 rm 當 xmm 讀，xmm0 保留舊垃圾值，reserve 因此拋 std::length_error。
+{
+  const c = mkCpu(false);
+  load(c, PROG, [
+    0xb8, 2, 0, 0, 0,          // mov eax,2
+    0x66, 0x0f, 0x6e, 0xc0,    // movd xmm0,eax
+    0xf3, 0x0f, 0xe6, 0xc0,    // cvtdq2pd xmm0,xmm0
+    0x66, 0x0f, 0x5a, 0xc0,    // cvtpd2ps xmm0,xmm0
+    0x66, 0x0f, 0x7e, 0xc1,    // movd ecx,xmm0
+    0xc3,
+  ]);
+  prep(c);
+  c.S[32] = 0x4d9e0000 | 0; c.S[33] = 0x4e83b933 | 0; c.S[34] = -1; c.S[35] = -1;   // xmm0 舊垃圾值
+  c.run(PROG);
+  check(c.S[1] === (0x40000000 | 0), 'movd xmm0,eax 後轉 float(2.0)，movd ecx,xmm0 讀回位元');
+  check(c.S[33] === 0 && c.S[34] === 0 && c.S[35] === 0, 'cvtpd2ps 高 lane 清零');
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
