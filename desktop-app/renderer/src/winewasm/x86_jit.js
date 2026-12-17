@@ -1307,8 +1307,10 @@
         case 'load': emit(op.local_get(ins.base)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(ins.d)); return;
         case 'store': emit(op.local_get(ins.base)); nullGuard(4, 2); memWrite = true; emit(op.local_get(ins.s)); emit(op.i32_store(0)); return;
         case 'push':
+          // 先存來源值再遞減 esp：push esp 要存遞減前的值（WinQuake 以 push esp 傳遞迴中點指標，§2.110）
+          emit(op.local_get(ins.s)); emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
-          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(ins.s)); emit(op.i32_store(0));
+          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           return;
         case 'pop':
           emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(ins.d));

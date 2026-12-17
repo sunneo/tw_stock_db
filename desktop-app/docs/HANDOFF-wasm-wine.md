@@ -2055,3 +2055,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - update-manifest md5：tree-sitter 兩支 wasm 以工作樹／blob 一致值（186,526／476,105 bytes）寫入，patch 內檔案與 manifest 一致；commit 前確認 builtin-secrets.json 不在 staged（未讀取）。
 - 未完成（資產缺口，不假裝完成）：`--no-web` 發版，網頁版 SHA 釘選未更新；hid.dll／setupapi.dll／cabinet.dll／msacm32.dll 仍只在本地 `muse-wine-assets/apps/quake/game/`，未上傳 wspi-wasm-assets、未進 assets manifest，正式版 winmm joystick／dinput8 路徑仍缺這四檔。Quake demo 第一幀後遞迴 span stack overflow（§2.108）未解，x87 escape（1.6M）為下一效率熱點。
 - 本節 commit 後 push desktop-app（fast-forward）；本排程依使用者指示於 deploy 後移除。
+
+### 2.110 WinQuake demo stack overflow 根因：JIT `push esp` 存到 esp-4；修復後 demo 持續多幀不崩（2026-12-17 深夜，Muse）
+
+- **定位**：sampler 新增 `CALLS.argsMem`（一次 dump 多個指標參數）與 `CALLS.onlyIf`（coordArgs/coordFields/coordMin/coordMax 座標範圍、espBelow 深度門檻，只記錄符合的呼叫）。以此追 `D_PolysetRecursiveTriangle`（winquake+0x4118e）：早期三角形座標正常（260,91 一帶）且收斂；之後中點頂點出現 x≈1,217,769、y≈608,944（s/t/zi 仍正常），esp 單調下降至 guard（0xffc）爆堆疊，深度約 42k 層——遠超二分細分應有的約 22 層，執行語意與反組譯不符。
+- **最小重現**（本地 node，函式位元組碼＋合成頂點）：直譯正常三角形 182 指令完成；JIT（threshold 1/50）同三角形 stack overflow。縮到三指令 `push esp; pop eax; ret`：直譯 eax=0x8000（正確），JIT eax=0x7ffc。
+- **根因**：`x86_jit.js` 簡單 `push r32`（op:'push'）先遞減 ESP 再存來源暫存器，`push esp` 因此存入 esp-4（gx 版 push 原本就先存 T1，正確）。WinQuake 以 `push esp` 傳遞迴中點指標，指標偏移 4 使頂點欄位全錯位（x 讀到鄰近堆疊值、y 讀到 x…），細分不收斂。
+- **修復**：`x86_jit.js` 簡單 push 改為先把來源值存入 T1 再遞減 ESP（與 gx 版一致）；`x86_subset_test.js` 新增 push esp 回歸測試（直譯/JIT 各一），194 assertions passed。重建 bundle（build_web_runtime.js → muse-wine-assets/wine_web_worker.js）後重跑。
+- **驗證（quake25，SAMPLER_JIT=1、40s）**：不再 crash（stopReason=wall，endMsg=null）；主視窗 6.77s 出現，截圖為 demo 3D 畫面（散彈槍視角、HUD 100/45，`~/workspace/wine-takeover/quake25-shot.png`，55,225 bytes）；interp 11,857,911（修復前約 2.75M 即崩）、JIT calls 559,428、compiled 1,953、escapes 10,477,490（x87 unknown op 10,410,724 為大宗，下一步效率熱點）、busy 28.46s。
+- 本節 commit 含 x86_jit.js、x86_subset_test.js、tools/x86_sampler.js 與本節；工作樹另有非 Wine 變更（build-assistant.js 等）未觸碰、未 commit。明顯改善里程碑（demo 持續多幀不崩）已達，deploy 依授權於本輪後續執行並另節記錄。

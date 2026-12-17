@@ -412,4 +412,15 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+{
+  // push esp 存遞減前的值（§2.110：JIT 先遞減再存來源會得到 esp-4，WinQuake 遞迴中點指標偏移 4 而爆堆疊）
+  for (const jit of [false, true]) {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0x54, 0x58, 0xc3]);   // push esp; pop eax; ret
+    prep(c);
+    c.run(PROG);
+    check(c.S[0] === ESP0 && c.S[4] === ESP0 + 4, 'push esp 存遞減前的值（jit=' + jit + '）');
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
