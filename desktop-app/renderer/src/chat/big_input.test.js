@@ -384,5 +384,68 @@ const buildReduce = (parts) => [{ role: 'user', content: 'REDUCE\n' + parts.join
     assert.deepStrictEqual(r5.toolNames, ['big_content']);
   });
 
+
+  await itA('matchCrossChatRefs：標題/關鍵詞命中舊對話才注入其 bc_N 清單，不誤判', () => {
+    const chats = [
+      { id: 'c_cur', title: 'WinQuake 幀時間量測', updatedAt: 300 },
+      { id: 'c_old', title: 'WinQuake 幀時間量測與 x87 優化', summary: '幀間隔 0.585 秒', updatedAt: 200 },
+      { id: 'c_new', title: '新對話', updatedAt: 250 },
+      { id: 'c_cook', title: '晚餐食譜討論', updatedAt: 100 },
+      { id: 'c_noref', title: 'Diablo 解包首跑紀錄', updatedAt: 150 },
+    ];
+    const stashList = [
+      { id: 'bc_1', label: 'quake sampler 輸出', chars: 50000, createdAt: 10, chatId: 'c_old' },
+      { id: 'bc_2', label: 'x87 差分測試', chars: 3000, createdAt: 20, chatId: 'c_old' },
+      { id: 'bc_3', label: '目前對話的', chars: 100, createdAt: 30, chatId: 'c_cur' },
+      { id: 'bc_4', label: '食譜全文', chars: 2000, createdAt: 40, chatId: 'c_cook' },
+      { id: 'bc_5', label: '無主', chars: 10, createdAt: 50, chatId: null },
+    ];
+    // 關鍵詞命中（winquake＋幀時/時間）：只回舊對話，排除目前對話
+    const hits = B.matchCrossChatRefs({ text: '上次 WinQuake 幀時間量測的結果還在嗎？', chats, stashList, currentChatId: 'c_cur' });
+    assert.strictEqual(hits.length, 1);
+    assert.strictEqual(hits[0].chatId, 'c_old');
+    assert.deepStrictEqual(hits[0].refs.map((r) => r.id), ['bc_1', 'bc_2']);
+    assert.strictEqual(hits[0].totalRefs, 2);
+    // 標題整串命中
+    const exact = B.matchCrossChatRefs({ text: '繼續「晚餐食譜討論」那個', chats, stashList, currentChatId: 'c_cur' });
+    assert.deepStrictEqual(exact.map((h) => h.chatId), ['c_cook']);
+    // 不相關話題不注入；沒有 stash 指標的對話（Diablo）不注入
+    assert.deepStrictEqual(B.matchCrossChatRefs({ text: '今天天氣如何', chats, stashList, currentChatId: 'c_cur' }), []);
+    assert.deepStrictEqual(B.matchCrossChatRefs({ text: 'Diablo 解包首跑紀錄給我看', chats, stashList, currentChatId: 'c_cur' }), []);
+    // 已注入過的排除（去重）
+    assert.deepStrictEqual(B.matchCrossChatRefs({ text: 'WinQuake 幀時間量測', chats, stashList, currentChatId: 'c_cur', excludeChatIds: ['c_old'] }), []);
+    // 弱重疊（只中一個 bigram）不注入
+    assert.deepStrictEqual(B.matchCrossChatRefs({ text: '時間過得真快', chats, stashList, currentChatId: 'c_cur' }), []);
+    // refs 上限：取最新 N 筆、呈現時依時間序，totalRefs 記總數
+    const many = Array.from({ length: 8 }, (_, i) => ({ id: 'bc_' + (10 + i), label: 'L' + i, chars: i, createdAt: i, chatId: 'c_old' }));
+    const capped = B.matchCrossChatRefs({ text: 'WinQuake 幀時間量測與 x87 優化', chats, stashList: many, currentChatId: 'c_cur', maxRefsPerChat: 3 });
+    assert.deepStrictEqual(capped[0].refs.map((r) => r.id), ['bc_15', 'bc_16', 'bc_17']);
+    assert.strictEqual(capped[0].totalRefs, 8);
+    // 壞輸入不炸
+    assert.deepStrictEqual(B.matchCrossChatRefs(null), []);
+    assert.deepStrictEqual(B.matchCrossChatRefs({ text: '', chats, stashList }), []);
+  });
+
+  await itA('formatCrossChatNote/injectedCrossChatIds：標記可去重掃描、含指標與摘要', () => {
+    const note = B.formatCrossChatNote([{
+      chatId: 'c_old', title: 'WinQuake 幀時間量測', summary: '幀間隔 0.585 秒', totalRefs: 7,
+      refs: [{ id: 'bc_1', label: 'sampler 輸出', chars: 50000 }, { id: 'bc_2', label: '', chars: 0 }],
+    }]);
+    assert.ok(note.startsWith('[跨對話參照 chat=c_old]'));
+    assert.ok(note.includes('bc_1') && note.includes('sampler 輸出') && note.includes('50000'));
+    assert.ok(note.includes('幀間隔 0.585 秒'));
+    assert.ok(note.includes('另有 5 筆'));
+    assert.ok(note.includes('big_content'));
+    assert.strictEqual(B.formatCrossChatNote([]), '');
+    const ids = B.injectedCrossChatIds([
+      { role: 'system', content: note },
+      { role: 'user', content: '[跨對話參照 chat=fake] 使用者貼的不算' },
+      { role: 'system', content: '一般 system' },
+    ]);
+    assert.deepStrictEqual(ids, ['c_old']);
+    // 注入的 system 訊息裡的 bc_N 能被 scanRefIds 以字串形式掃到（工具注入靠這個）
+    assert.deepStrictEqual(B.scanRefIds(note), ['bc_1', 'bc_2']);
+  });
+
   console.log('\n' + n + ' tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

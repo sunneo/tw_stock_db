@@ -2121,3 +2121,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **測試**（Electron node 遠端）：big_input.test 新增 2 項（scanRefIds 去重保序/system 不掃/識別字不誤判/parts/_faRef；ensureRefTools 補入/不改輸入/不重複/available:false/prompt 字串），共 **19 項全過**；回歸 floating_big_paste 9 passed、big_stash 39 項全過；floating-assistant.js syntax check 過。
 - **邊界（誠實記錄）**：scanRefIds 是文字啟發式——使用者原文剛好寫獨立的 bc_數字（例如討論這套機制本身）會多帶一個唯讀工具，成本只有一份工具說明，不丟資料、不擴權。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 5 檔，未動）；patch 仍 v790，06:00 前統一 build+push+deploy。
 - **下一步**：第 4 步跨對話提及（chat index 比對＋big_stash.list() 依 chatId 注入 ref 清單）、第 5 步結構化指標；Wine 線 MCI element 驗證、Diablo 解包首跑（§2.113）；CDROM virtual media DESIGN.TODO。
+
+### 2.117 對話引擎 ref 化第 4 步：跨對話提及（2026-12-18 01:3x，Muse 夜間推進）
+
+- **缺口**：stash 是全域的、big_content 本來就能跨 chatId 讀 bc_N，但新對話提到舊對話時模型不知道那邊留有指標（標題/摘要在 chat index、指標清單在 big_stash.list()，兩邊沒接起來），只能憑空回答或叫使用者重貼。
+- **big_input.js 新增純函式**：`matchCrossChatRefs({text,chats,stashList,currentChatId,excludeChatIds})`——標題整串命中（≥4 字），或關鍵詞重疊（拉丁詞＋CJK bigram）≥3 且佔標題/摘要 token 比例 ≥0.34，或 ≥2＋stash label 命中；通用標題（新對話/先前的對話等）不比對、沒有 stash 指標的對話不注入（摘要 alone 不佔上下文）、排除目前對話與已注入、最多 2 個對話×最新 5 筆指標（totalRefs 記總數）。`formatCrossChatNote` 組 `[跨對話參照 chat=<id>]` system 文字（標題＋摘要≤240 字＋指標/label/字數＋「用 big_content 讀、不要假裝已讀」，總長≤1600）；`injectedCrossChatIds` 掃訊息標記去重。
+- **接線**（`floating-assistant.js`）：`_crossChatRefNote(userText)`（chat 數<2、斜線指令、stash 空都直接回空；失敗不擋對話）；`executeChat` 在截斷前用原文算、user 訊息前注入 system 訊息（trainFeedback 不注入）；`_bigRefIds` 額外掃帶 `[跨對話參照` 標記的 system 訊息（一般 system 仍不掃，避免範例 bc_N 誤判），第 3 步的 big_content 工具注入因此照常觸發。embed-big-input 重跑（FA_BIG_INPUT_SRC 22385 字）。
+- **測試**（Electron node 遠端＋本機 node 各一輪）：big_input.test 新增 2 項（關鍵詞/標題命中、排除目前對話、無指標對話不注入、不相關/弱重疊不誤判、已注入排除、refs 上限取最新、壞輸入；note 標記/摘要/另有 N 筆、injectedCrossChatIds 只認 system、note 內 bc_N 可掃），共 **21 項全過**；回歸 big_stash 39 項、floating_big_paste 9 passed；floating-assistant.js syntax check 過。
+- **邊界（誠實記錄）**：標題多半是首則訊息前 28 字、summary 多數對話沒有，比對是文字啟發式且寧缺勿濫——換個說法提到舊對話可能抓不到；抓到也只是給指標清單，內容要模型自己用 big_content 讀。未跑 build-assistant/打包、未 deploy（工作樹另有他人未 commit 5 檔，未動）；patch 仍 v790，06:00 前統一 build+push+deploy。
+- **下一步**：第 5 步結構化指標（`[[fa-ref:bc_N]]`＋UI 卡片）；Wine 線 MCI element 驗證、Diablo 解包首跑（§2.113）；CDROM virtual media DESIGN.TODO。

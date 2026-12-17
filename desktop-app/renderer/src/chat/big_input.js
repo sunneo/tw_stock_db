@@ -407,6 +407,114 @@
     return { toolNames: names, added, refs };
   }
 
+
+  // 跨對話提及（DESIGN.TODO.tool-result-refs 第 4 步）：新對話（或任何一輪）提到舊對話時，
+  // 依 chat index 標題/摘要與 stash label 比對，命中就把該對話的 bc_N 指標清單注入，
+  // 模型才能用 big_content 跨 chatId 讀回（stash 本來就是全域的，缺的是「知道有這筆」）。
+  // 純函式：不碰 DOM/I/O。比對原則寧缺勿濫——注入錯對話的指標只是噪音＋誤導，
+  // 所以要嘛標題整串命中，要嘛關鍵詞重疊夠多；通用標題（新對話等）不比對；
+  // 沒有 stash 指標的對話不注入（沒有可讀的東西，摘要 alone 不值得佔上下文）。
+  var CROSS_GENERIC_TITLES = { '新對話': 1, '先前的對話': 1, '未命名': 1, 'untitled': 1, 'new chat': 1 };
+  function crossNorm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s\u3000]+/g, ' ').trim(); }
+  function crossTokens(s) {
+    var out = new Set(); var text = crossNorm(s);
+    var words = text.match(/[a-z0-9][a-z0-9_\-\.]{2,}/g) || [];
+    for (var i = 0; i < words.length; i++) out.add(words[i]);
+    var runs = text.match(/[\u3400-\u9fff\uf900-\ufaff]+/g) || [];
+    for (var j = 0; j < runs.length; j++) {
+      var r = runs[j];
+      if (r.length === 1) out.add(r);
+      for (var k = 0; k + 1 < r.length; k++) out.add(r.slice(k, k + 2));
+    }
+    return out;
+  }
+  // matchCrossChatRefs({ text, chats, stashList, currentChatId, excludeChatIds,
+  //                      maxChats=2, maxRefsPerChat=5 })
+  // chats: chat index entries [{id,title,summary,updatedAt}]；stashList: big_stash.list()
+  // 回傳 [{ chatId, title, summary, score, refs:[{id,label,chars,createdAt}] }]，分數高在前。
+  function matchCrossChatRefs(o) {
+    o = o || {};
+    var text = crossNorm(o.text);
+    if (!text || !Array.isArray(o.chats) || !Array.isArray(o.stashList)) return [];
+    var maxChats = o.maxChats > 0 ? o.maxChats : 2;
+    var maxRefs = o.maxRefsPerChat > 0 ? o.maxRefsPerChat : 5;
+    var exclude = new Set((o.excludeChatIds || []).map(String));
+    if (o.currentChatId != null) exclude.add(String(o.currentChatId));
+    var refsByChat = new Map();
+    for (var i = 0; i < o.stashList.length; i++) {
+      var e = o.stashList[i];
+      if (!e || e.chatId == null || !/^bc_\d+$/.test(String(e.id || ''))) continue;
+      var cid = String(e.chatId);
+      if (!refsByChat.has(cid)) refsByChat.set(cid, []);
+      refsByChat.get(cid).push({ id: String(e.id), label: String(e.label || ''), chars: Number(e.chars) || 0, createdAt: Number(e.createdAt) || 0 });
+    }
+    var textTokens = crossTokens(text);
+    var hits = [];
+    for (var c = 0; c < o.chats.length; c++) {
+      var chat = o.chats[c];
+      if (!chat || chat.id == null) continue;
+      var chatId = String(chat.id);
+      if (exclude.has(chatId)) continue;
+      var refs = refsByChat.get(chatId);
+      if (!refs || !refs.length) continue;
+      var title = crossNorm(chat.title);
+      if (!title || CROSS_GENERIC_TITLES[title]) continue;
+      var summary = typeof chat.summary === 'string' ? chat.summary : '';
+      var labelText = refs.map(function (r) { return r.label; }).join(' ');
+      var exact = title.length >= 4 && text.indexOf(title) >= 0;
+      var titleTokens = crossTokens(title + ' ' + summary);
+      var labelTokens = crossTokens(labelText);
+      var matched = 0;
+      titleTokens.forEach(function (tok) { if (textTokens.has(tok)) matched++; });
+      var labelMatched = 0;
+      labelTokens.forEach(function (tok) { if (textTokens.has(tok) && !titleTokens.has(tok)) labelMatched++; });
+      var ratio = titleTokens.size ? matched / titleTokens.size : 0;
+      var ok = exact || (matched >= 3 && ratio >= 0.34) || (matched >= 2 && labelMatched >= 1 && ratio >= 0.25);
+      if (!ok) continue;
+      var score = (exact ? 100 : 0) + matched * 3 + labelMatched + ratio * 10;
+      var sortedRefs = refs.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, maxRefs)
+        .sort(function (a, b) { return a.createdAt - b.createdAt; });
+      hits.push({ chatId: chatId, title: String(chat.title || ''), summary: summary, score: score,
+        updatedAt: Number(chat.updatedAt) || 0, refs: sortedRefs, totalRefs: refs.length });
+    }
+    hits.sort(function (a, b) { return (b.score - a.score) || (b.updatedAt - a.updatedAt); });
+    return hits.slice(0, maxChats);
+  }
+  // 注入用的 system 訊息文字。開頭標記 [跨對話參照 chat=<id>] 供去重掃描，
+  // 也讓 _bigRefIds 認得這則 system 訊息裡的 bc_N（一般 system 不掃，見 scanRefIds）。
+  function formatCrossChatNote(matches) {
+    if (!Array.isArray(matches) || !matches.length) return '';
+    var parts = [];
+    for (var i = 0; i < matches.length; i++) {
+      var m = matches[i];
+      var lines = ['[跨對話參照 chat=' + m.chatId + '] 使用者提到的內容可能來自另一個對話「' +
+        String(m.title || '').slice(0, 60) + '」。'];
+      if (m.summary) lines.push('該對話摘要：' + String(m.summary).replace(/\s+/g, ' ').slice(0, 240));
+      lines.push('該對話留下的大段內容暫存指標（需要時用 big_content 工具讀取，不要假裝已經讀過）：');
+      for (var j = 0; j < m.refs.length; j++) {
+        var r = m.refs[j];
+        lines.push('- ' + r.id + (r.label ? '（' + r.label.replace(/\s+/g, ' ').slice(0, 60) + '）' : '') +
+          (r.chars ? '，約 ' + r.chars + ' 字' : ''));
+      }
+      if (m.totalRefs > m.refs.length) lines.push('（另有 ' + (m.totalRefs - m.refs.length) + ' 筆較舊的指標未列出）');
+      parts.push(lines.join('\n'));
+    }
+    var note = parts.join('\n\n');
+    return note.length > 1600 ? note.slice(0, 1600) + '…' : note;
+  }
+  // 從既有訊息掃出已注入過的跨對話參照 chatId（去重用，重啟/重載後也有效）。
+  function injectedCrossChatIds(messages) {
+    var out = [];
+    if (!Array.isArray(messages)) return out;
+    for (var i = 0; i < messages.length; i++) {
+      var m = messages[i];
+      if (!m || m.role !== 'system' || typeof m.content !== 'string') continue;
+      var re = /\[跨對話參照 chat=([^\]]+)\]/g; var hit;
+      while ((hit = re.exec(m.content))) if (out.indexOf(hit[1]) < 0) out.push(hit[1]);
+    }
+    return out;
+  }
+
   function defaultPointer(o) {
     return '【' + (o.role || '訊息') + ' 約 ' + o.chars + ' 字，太大，未整份放進請求；完整內容暫存為 ' + o.id + '】\n' +
       '前段預覽：\n' + o.head + '\n…（用 big_content 工具分頁讀取 ' + o.id + ' 的剩餘內容）';
@@ -415,6 +523,6 @@
   return {
     DEFAULTS, notice, chunkLines, requestSize, sendGuarded, OverLimitError,
     groupByChars, treeReduce, unreadRanges, mapReduce, planShrink, planProactiveShrink, writebackShrink, isRefPointer,
-    scanRefIds, ensureRefTools,
+    scanRefIds, ensureRefTools, matchCrossChatRefs, formatCrossChatNote, injectedCrossChatIds,
   };
 });
