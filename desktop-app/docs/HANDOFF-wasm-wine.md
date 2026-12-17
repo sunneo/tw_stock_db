@@ -2046,3 +2046,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **新 crash（確定性待查）**：demo 第一幀渲染中 stack overflow，eip winquake+0x412be（push esp，esp=0x2494 撞 guard 0xffc）。trace 尾段是遞迴中點細分函式 winquake+0x4118e（比較兩點 dx/dy、cmp 2 ja 終止、算中點後兩次遞迴呼叫自身 0x4412c3/0x4412cd，span 細分類）反覆進入，esp 每輪約 -0x15a8、ebp 單調遞減（0xd8a41→0x9ae），不收斂。純直譯對照（quake19，SAMPLER_THRESHOLD=1000000、45s）41.67s 開窗、45s 內未 crash 但截圖仍是 console（46,391 bytes）未到 demo 幀，尚不能區分 JIT 誤編譯（cmp/ja、sar）或座標值本身異常（x87 逃脫路徑）。下一步：直譯跑更久到 demo 幀，或對 0x44118e 設 CALLS 追蹤參數座標、比對 JIT/直譯的 dx/dy 序列。
 - **資產缺口（deploy 注意）**：hid.dll／setupapi.dll／cabinet.dll 目前只在本地 apps/quake/game/，不在 wspi-wasm-assets 的 manifest（55 檔）內；正式版要讓 winmm joystick/dinput8 路徑通，須把三檔上傳 assets repo 並更新 manifest（size/sha256），本節未做，不假裝完成。msacm32.dll 同樣不在 assets（winmm import，現靠 game 目錄副本），一併處理。
 - 本節 commit 含 wine-native/tools/x86_sampler.js 與本節；不 push、不 release（20:00 deploy 另行）。
+
+### 2.109 Deploy v789（2026-12-17 20:00，Muse worker，使用者 19:22 授權 commit+push+deploy）
+
+- desktop-app 已 push（SSH，fast-forward）：`88f66269d..b9820aa36`，含 §2.96–§2.108（SSE/bt/comis JIT inline、編譯與載入優化、Notepad++ 主視窗約 28.5s、WinQuake console＋demo 第一幀）與建置產物 commit（PATCH_VERSION claim 789、renderer bundle、web-lazy）。
+- patch v789 已發：desktop-app-patch `a88d4654a -> f2fcc35a4`（force-with-lease，lease 為 v788 commit）；manifest.json／manifest.v2.json version=789、123 檔，md5 全驗證通過（v2 含 parts 共 136 項檢查）。
+- 建置比照 §2.95：publish.sh 以 python 複刻、terser mangle-only（compress:false，bundle 26.96MB→20.12MB）；exec 60s 上限下拆三段：embed-code-ui 17.7s、build-assistant 主 bundle 20.3s（暫時跳過 web-lazy）、web-lazy 單獨 46.6s；語法檢查（src／bootstrap／bundle）與 web-lazy-check 通過。detached 背景建置在 sandbox 內未存活（log 空、無完成標記），改拆段前景完成。
+- update-manifest md5：tree-sitter 兩支 wasm 以工作樹／blob 一致值（186,526／476,105 bytes）寫入，patch 內檔案與 manifest 一致；commit 前確認 builtin-secrets.json 不在 staged（未讀取）。
+- 未完成（資產缺口，不假裝完成）：`--no-web` 發版，網頁版 SHA 釘選未更新；hid.dll／setupapi.dll／cabinet.dll／msacm32.dll 仍只在本地 `muse-wine-assets/apps/quake/game/`，未上傳 wspi-wasm-assets、未進 assets manifest，正式版 winmm joystick／dinput8 路徑仍缺這四檔。Quake demo 第一幀後遞迴 span stack overflow（§2.108）未解，x87 escape（1.6M）為下一效率熱點。
+- 本節 commit 後 push desktop-app（fast-forward）；本排程依使用者指示於 deploy 後移除。
