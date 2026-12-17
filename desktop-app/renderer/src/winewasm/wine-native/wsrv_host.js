@@ -351,6 +351,39 @@ function LIBC(w) {
   L.__lstat64_time64 = statPath(false);
   L.stat = L.__stat64_time64; L.lstat = L.__lstat64_time64;
 
+  // statvfs64（wasm32 佈局：f_bsize 0 f_frsize 4 f_blocks 8 f_bfree 16 f_bavail 24 f_files 32
+  // f_ffree 40 f_favail 48 f_fsid 56 f_flag 60 f_namemax 64；64 位元欄位 8 對齊）
+  // Diablo 查磁碟空間（GetDiskFreeSpace→NtQueryVolumeInformationFile→get_full_size_info）會呼叫
+  // fstatvfs64；缺了整個 unix 側丟錯（HANDOFF §2.118）。宿主 statfsSync 取真值，拿不到給固定大容量。
+  const fillStatvfs = (bufP, hostPath) => {
+    const dv = w.dv();
+    w.u8().fill(0, bufP, bufP + 96);
+    let bsize = 4096, blocks = 0x400000, bfree = 0x200000;   // fallback：16 GiB 總量／8 GiB 可用
+    try {
+      if (hostPath && fs.statfsSync) {
+        const s = fs.statfsSync(hostPath);
+        if (s && s.bsize) { bsize = s.bsize; blocks = Number(s.blocks); bfree = Number(s.bavail); }
+      }
+    } catch (e) { /* 用 fallback */ }
+    dv.setUint32(bufP + 0, bsize, true);     // f_bsize
+    dv.setUint32(bufP + 4, bsize, true);     // f_frsize
+    dv.setBigUint64(bufP + 8, BigInt(blocks), true);
+    dv.setBigUint64(bufP + 16, BigInt(bfree), true);
+    dv.setBigUint64(bufP + 24, BigInt(bfree), true);
+    dv.setBigUint64(bufP + 32, BigInt(0x100000), true);   // f_files
+    dv.setBigUint64(bufP + 40, BigInt(0x80000), true);    // f_ffree
+    dv.setBigUint64(bufP + 48, BigInt(0x80000), true);    // f_favail
+    dv.setUint32(bufP + 64, 255, true);      // f_namemax（f_flag 60 維持 0＝可寫）
+    return 0;
+  };
+  L.fstatvfs64 = (fd, bufP) => {
+    const o = w.fds.get(fd);
+    if (!o) { setErr(EBADF); return -1; }
+    return fillStatvfs(bufP, o.t === 'dir' ? hostOf(o.path) : null);
+  };
+  L.statvfs64 = (pathP, bufP) => fillStatvfs(bufP, hostOf(absOf(w.cstr(pathP))));
+  L.fstatvfs = L.fstatvfs64; L.statvfs = L.statvfs64;
+
   // ---- 開啟／目錄 ----
   // 覆蓋層的開啟：唯讀；目錄回 dir fd；檔案回 ovl fd（含位置，read 依 provider 按需讀取）
   const ovlOpen = (abs, oh, flags) => {
