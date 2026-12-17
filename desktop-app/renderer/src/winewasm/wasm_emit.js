@@ -94,6 +94,24 @@
     f64_promote_f32: [0xbb], f32_reinterpret_i32: [0xbe], f64_reinterpret_i64: [0xbf],
   };
 
+  // 參數化構造器 memoize：local 編號、offset、小常數高度重複，每次重新配置陣列＋concat
+  // 是 JIT codegen（genMs）的主要成本之一（§2.98 量測）。回傳的陣列是共用的唯讀值：
+  // 消費者（x86_jit 的 emit）只能讀、不可修改。快取上限 8192，滿了整批清空（i32_const
+  // 的位址常數種類多，避免無界成長）。
+  for (const k of Object.keys(op)) {
+    if (typeof op[k] !== 'function') continue;
+    const f = op[k], cache = new Map();
+    op[k] = (a) => {
+      let r = cache.get(a);
+      if (r === undefined) {
+        r = f(a);
+        if (cache.size >= 8192) cache.clear();
+        cache.set(a, r);
+      }
+      return r;
+    };
+  }
+
   // 組出完整模組：
   //   import env.mem（memory，min 頁數）；func 0: () -> i32，匯出名 "blk"；
   //   locals 先 nLocals 個 i32，之後 nLocalsF64 個 f64（comis 的運算元暫存）。

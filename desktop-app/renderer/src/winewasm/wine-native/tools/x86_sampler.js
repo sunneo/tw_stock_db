@@ -334,6 +334,8 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
+      threshold: cpu.threshold,
+      compileParts: cpu.stats.compileParts ? { genMs: +cpu.stats.compileParts.genMs.toFixed(1), modMs: +cpu.stats.compileParts.modMs.toFixed(1), instMs: +cpu.stats.compileParts.instMs.toFixed(1), bytes: cpu.stats.compileParts.bytes, cblocks: cpu.stats.compileParts.cblocks } : null,
     } : null;
     // 逃脫前 N 名（SAMPLER_ESC_N，預設 10）；全部逃脫的命中數合計與各 reason 的彙總一併輸出
     const ESC_N = +(process.env.SAMPLER_ESC_N || 10);

@@ -1508,7 +1508,9 @@
 
   // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式（一個進入點 = 一個複合區塊）。
   function makeFactory() {
+    const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     return function (cpu, eip) {
+      const t0 = nowMs();
       const blocks = collect(cpu, eip);
       const chain = !!cpu.table;
       const escRecs = [];
@@ -1521,7 +1523,9 @@
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
       if (!cpu.escInfo) cpu.escInfo = new Map();
       for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
+      const t1 = nowMs();
       const mod = new WebAssembly.Module(bytes);
+      const t2 = nowMs();
       const env = { mem: cpu.memory };
       if (chain) env.tbl = cpu.table;
       // 直譯器逃脫：執行 eip 那一條指令（與直譯器完全相同的語意），回傳下一個 eip；必須等於順序的下一條（fall）。
@@ -1538,6 +1542,10 @@
         return nx;
       };
       const inst = new WebAssembly.Instance(mod, { env });
+      // 編譯成本分段（stats.compileParts）：JS 產生 bytes／V8 編譯 Module／Instance，附 bytes 與複合區塊數，
+      // 用來判斷 compileMs 該優化 codegen、wasm 大小還是區塊數量。只計成功路徑。
+      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0 });
+      cp.genMs += t1 - t0; cp.modMs += t2 - t1; cp.instMs += nowMs() - t2; cp.bytes += bytes.length; cp.cblocks += blocks.size;
       const fn = inst.exports.blk;
       fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
       fn.wasmBytes = bytes.length;
