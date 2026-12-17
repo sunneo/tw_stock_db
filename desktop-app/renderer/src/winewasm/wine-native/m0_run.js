@@ -532,6 +532,46 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 與 loader.c 相同順序：virtual_init 之後呼叫 init_environment（init_unix_codepage、init_locale 設定 system_lcid、l_intl.nls）。
     // 缺它時 system_lcid 為 0，NtInitializeNlsFiles 回 lcid 0，ntdll locale_init 查無條目（_locale_init.cold 讀 NULL+4）。
     unix.u.init_environment();
+    // free_ranges 空隙區 runtime 修補（HANDOFF 2.123/2.125）：unix_min.wasm 內的 virtual_init
+    // free_ranges 未涵蓋 [0x20000000,0x60000000) native DLL 偏好基址區，register_view 損壞自由範圍
+    // 後 virtual.c:1416 assert（Diablo diabloui/smackw32）。正式修法已寫入 unix_probe.js 的 C patch，
+    // 待 unix_min 重建；重建前宿主在客體啟動前掃描簽名並插入該段（與 C patch 相同結果）。
+    // 簽名：[0x400000,0x1000000,0x1400000,0x1fd0000,0x10000000,0x20000000,0x60000000,0x7c000000]
+    // 且低位址有 free_ranges/free_ranges_end 全域指標對 (addr, addr+32) 驗證；下一格須為 0（容量）。
+    // 已含新段（重建後）或找不到簽名時不動並 log，不靜默。
+    {
+      const sig = [0x400000, 0x1000000, 0x1400000, 0x1fd0000, 0x10000000, 0x20000000, 0x60000000, 0x7c000000];
+      const dv = cpu.dv; let done = false;
+      // free_ranges 陣列在 unix arena 高位址；從低位址資料段的指標對 (free_ranges, free_ranges_end) 反查
+      for (let g = 0x10000; g < 0x200000 && !done; g += 4) {
+        const a = dv.getUint32(g, true);
+        if (a < 0x1000000 || a > 0x7c000000 || (a & 3)) continue;
+        if (dv.getUint32(g + 4, true) !== a + 32) continue;
+        let ok = true;
+        for (let i = 0; i < sig.length; i++) if (dv.getUint32(a + i * 4, true) !== sig[i]) { ok = false; break; }
+        if (!ok) continue;
+        if (dv.getUint32(a + 32, true) !== 0 || dv.getUint32(a + 36, true) !== 0) continue;
+        dv.setUint32(a + 24, 0x20000000, true); dv.setUint32(a + 28, 0x60000000, true);
+        dv.setUint32(a + 32, 0x60000000, true); dv.setUint32(a + 36, 0x7c000000, true);
+        dv.setUint32(g + 4, a + 40, true);
+        console.log('FREERANGE_PATCH applied at 0x' + a.toString(16) + ' globals 0x' + g.toString(16));
+        done = true;
+      }
+      if (!done) {
+        console.log('FREERANGE_PATCH not applied (signature/globals not found; rebuilt unix_min may already include it)');
+        for (let g = 0x10000; g < 0x200000; g += 4) {
+          const a = dv.getUint32(g, true);
+          if (a < 0x10000 || a > 0x7c000000 || (a & 3)) continue;
+          try {
+            if (dv.getUint32(a, true) === 0x400000 && dv.getUint32(a + 4, true) === 0x1000000) {
+              const vals = [];
+              for (let i = 0; i < 12; i++) vals.push('0x' + dv.getUint32(a + i * 4, true).toString(16));
+              console.log('FREERANGE_PATCH ptr g=0x' + g.toString(16) + ' a=0x' + a.toString(16) + ' next=0x' + dv.getUint32(g + 4, true).toString(16) + ' vals ' + vals.join(','));
+            }
+          } catch (e) {}
+        }
+      }
+    }
     // start_main_thread（loader.c）的非靜態步驟，依原順序（server_init_process 之後）：
     // virtual_map_user_shared_data → init_cpu_info → init_files → init_startup_info。
     // 每段都是真 Unix 側函式；補上後以 align.js 比對原生軌跡，分歧位置前移。

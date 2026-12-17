@@ -384,8 +384,22 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     walkCd(process.env.SAMPLER_CDROM_DIR, '');
     console.log('cdromFiles', Object.keys(cdromFiles).length, 'files', cdTotal, 'bytes');
   }
+  // SAMPLER_CDROM_SINE=<秒>（HANDOFF 2.125）：合成一條 440Hz audio track PCM 掛上虛擬光碟，
+  // 供 mcicda TOC/MCI 驗證（RMS 非零可驗）；不設就沒有 audio track。
+  let cdromAudioTracks;
+  if (process.env.SAMPLER_CDROM_SINE) {
+    const secs = Math.max(1, +process.env.SAMPLER_CDROM_SINE || 3);
+    const pcm = new Uint8Array(Math.floor(secs * 44100) * 4);
+    const dv = new DataView(pcm.buffer);
+    for (let i = 0; i < secs * 44100; i++) {
+      const v = Math.round(Math.sin(2 * Math.PI * 440 * i / 44100) * 12000);
+      dv.setInt16(i * 4, v, true); dv.setInt16(i * 4 + 2, v, true);
+    }
+    cdromAudioTracks = [{ title: 'sine440', pcm }];
+    console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
+  }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {

@@ -134,6 +134,10 @@ async function runConsole(msg, post) {
     if (plan.volumeId) tree['.windows-label'] = new TextEncoder().encode(plan.volumeId + '\n');
     tree['.windows-serial'] = new TextEncoder().encode('1234abcd\n');
     overlays.push(mk(plan.dosdevice.unixTarget, tree));
+    // audioTracks PCM 供 host cdrom_DeviceIoControl 組 TOC（HANDOFF 2.125）；
+    // 資料夾掛載時 msg.cdromAudioTracks 是 [{title,pcm}] 原始形狀，一併正規化。
+    plan.audioTracks = cd ? cd.audioTracks
+      : (msg.cdromAudioTracks || []).map((tr, i) => ({ number: i + 2, title: tr.title || '', pcm: tr.pcm || tr.bytes || tr }));
     globalThis.__faVirtualCdrom = plan;
     fs.mkdirSync('/tmp' + plan.dosdevice.unixTarget, { recursive: true });
     post({ type: 'stderr', text: 'VIRTUAL_CDROM ' + plan.drive + ' label=' + (plan.volumeId || '') + ' files=' + Object.keys(files).length + '\n' });
@@ -153,7 +157,11 @@ async function runConsole(msg, post) {
       const cd = globalThis.__faVirtualCdrom;
       bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
         '\n[Software\\\\Wine\\\\Drives] 1796898812\n#time=1dd8891e7a17f1c\n"' +
-        cd.drive[0].toLowerCase() + ':"="cdrom"\n', 'utf8');
+        cd.drive[0].toLowerCase() + ':"="cdrom"\n' +
+        // MCI32 已在 prefix（CDAudio=mcicda.dll），但 winmm driver 列舉看 Drivers32（2.125 實驗）：
+        // 補 cdaudio 對映讓 MCI driver 能被找到；wave/midi/aux 等音訊驅動仍待 unix 音訊側定案，不捏造。
+        '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Drivers32] 1796898812\n#time=1dd8891e7a17f1c\n' +
+        '"cdaudio"="mcicda.dll"\n"CDAudio"="mcicda.dll"\n', 'utf8');
     }
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }

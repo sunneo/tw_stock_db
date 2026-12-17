@@ -419,6 +419,88 @@ function LIBC(w) {
   L.statfs64 = (pathP, bufP) => fillStatfs(bufP, hostOf(absOf(w.cstr(pathP))));
   L.fstatfs = L.fstatfs64; L.statfs = L.statfs64;
 
+  // cdrom_DeviceIoControl（HANDOFF 2.125）：unix_min 的 NtDeviceIoControlFile 對 CD-ROM
+  // 裝置呼叫此 host import（Wine ntdll/unix/cdrom.c 未編入 wasm）；此前未實作，客體
+  // DeviceIoControl 直接丟錯、mcicda 開裝置失敗回 MCI 306。簽名比照 Wine unix_private.h：
+  // (handle, event, apc, apc_user, iosb, code, in_buf, in_size, out_buf, out_size) -> NTSTATUS。
+  // 資料來源是 worker_entry 掛載的虛擬光碟 plan（globalThis.__faVirtualCdrom，含 audioTracks
+  // PCM）；沒有掛載時回 STATUS_NO_MEDIA_IN_DEVICE，不捏造光碟。未支援的 code 明確回
+  // STATUS_NOT_SUPPORTED 並在 CDDBG 時 log，方便逐個補齊（play/seek/read raw 後續）。
+  L.cdrom_DeviceIoControl = (handle, event, apc, apcUser, iosb, code, inBuf, inSize, outBuf, outSize) => {
+    const dv = w.dv(); const u8 = w.u8();
+    const STATUS_SUCCESS = 0, STATUS_NOT_SUPPORTED = 0xc00000bb, STATUS_NO_MEDIA = 0xc0000013,
+      STATUS_BUFFER_TOO_SMALL = 0xc0000023, STATUS_INVALID_PARAMETER = 0xc000000d;
+    const done = (st, info) => {
+      if (iosb) { dv.setUint32(iosb, st >>> 0, true); dv.setUint32(iosb + 4, info >>> 0, true); }
+      if (process.env.CDDBG) console.log('CDDBG ioctl code=0x' + (code >>> 0).toString(16) +
+        ' in=' + inSize + ' out=' + outSize + ' -> 0x' + (st >>> 0).toString(16) + ' info=' + info);
+      return st | 0;
+    };
+    const plan = globalThis.__faVirtualCdrom;
+    if (!plan) return done(STATUS_NO_MEDIA, 0);
+    const tracks = plan.audioTracks || [];
+    // TOC 軌道表：track 1 = 資料軌（control 0x04），其後 audio 軌（control 0x00），
+    // 最後 lead-out 0xAA。MSF 從 00:02:00（sector 150）起，audio 軌長依 PCM 位元組數
+    // （44100 stereo s16le = 176400 B/s = 2352 B/sector）換算 sector。
+    const tocEntries = () => {
+      const entries = [{ number: 1, control: 0x04, sector: 150 }];
+      let sector = 150 + 75 * 10;   // 資料軌占位 10 秒（實際檔案走 overlay，不經 raw read）
+      for (let i = 0; i < tracks.length; i++) {
+        entries.push({ number: i + 2, control: 0x00, sector });
+        sector += Math.max(75, Math.ceil((tracks[i].pcm ? tracks[i].pcm.byteLength : 0) / 2352));
+      }
+      entries.push({ number: 0xaa, control: 0x00, sector });
+      return entries;
+    };
+    const putMsf = (off, sector) => {
+      const f = sector % 75, s = Math.floor(sector / 75) % 60, m = Math.floor(sector / 4500);
+      u8[off] = 0; u8[off + 1] = m; u8[off + 2] = s; u8[off + 3] = f;
+    };
+    const putTrack = (off, e) => {
+      u8[off] = 0; u8[off + 1] = (1 << 4) | e.control;   // Adr=1, Control
+      u8[off + 2] = e.number; u8[off + 3] = 0; putMsf(off + 4, e.sector);
+    };
+    switch (code >>> 0) {
+      case 0x24000: {   // IOCTL_CDROM_READ_TOC
+        const entries = tocEntries();
+        const need = 4 + entries.length * 8;
+        if (!outBuf || outSize < 4) return done(STATUS_BUFFER_TOO_SMALL, 0);
+        const n = Math.min(entries.length, Math.floor((outSize - 4) / 8));
+        u8.fill(0, outBuf, outBuf + Math.min(outSize, need));
+        const len = 2 + n * 8;
+        u8[outBuf] = (len >> 8) & 0xff; u8[outBuf + 1] = len & 0xff;   // Length 大端序
+        u8[outBuf + 2] = 1; u8[outBuf + 3] = entries[entries.length - 2].number;
+        for (let i = 0; i < n; i++) putTrack(outBuf + 4 + i * 8, entries[i]);
+        return done(STATUS_SUCCESS, 4 + n * 8);
+      }
+      case 0x24038: {   // IOCTL_CDROM_GET_LAST_SESSION
+        const entries = tocEntries();
+        if (!outBuf || outSize < 12) return done(STATUS_BUFFER_TOO_SMALL, 0);
+        u8.fill(0, outBuf, outBuf + 12);
+        u8[outBuf] = 0; u8[outBuf + 1] = 10;   // Length = 2 + 8
+        u8[outBuf + 2] = 1; u8[outBuf + 3] = 1; // First/LastCompleteSession
+        putTrack(outBuf + 4, entries[entries.length - 1]);
+        return done(STATUS_SUCCESS, 12);
+      }
+      case 0x26000:   // IOCTL_CDROM_CHECK_VERIFY
+      case 0x2402c: { // IOCTL_CDROM_READ_Q_CHANNEL（最小：回目前位置 track 1/2 起點）
+        if ((code >>> 0) === 0x26000) return done(STATUS_SUCCESS, 0);
+        if (!outBuf || outSize < 16) return done(STATUS_BUFFER_TOO_SMALL, 0);
+        u8.fill(0, outBuf, outBuf + 16);
+        const entries = tocEntries();
+        const cur = entries.length > 2 ? entries[1] : entries[0];
+        u8[outBuf + 1] = 0x11;   // AudioStatus: playing? 0x11=play in progress（保守用 paused 0x12 見下）
+        u8[outBuf + 1] = 0x12;   // paused：尚未接播放引擎，不宣稱播放中
+        u8[outBuf + 5] = (1 << 4) | cur.control;
+        u8[outBuf + 6] = cur.number; u8[outBuf + 7] = 1;   // TrackNumber, IndexNumber
+        putMsf(outBuf + 8, cur.sector); putMsf(outBuf + 12, 0);
+        return done(STATUS_SUCCESS, 16);
+      }
+      default:
+        return done(STATUS_NOT_SUPPORTED, 0);
+    }
+  };
+
   // ---- 開啟／目錄 ----
   // 覆蓋層的開啟：唯讀；目錄回 dir fd；檔案回 ovl fd（含位置，read 依 provider 按需讀取）
   const ovlOpen = (abs, oh, flags) => {
