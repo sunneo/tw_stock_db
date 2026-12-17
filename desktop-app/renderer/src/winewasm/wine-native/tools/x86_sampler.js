@@ -264,7 +264,7 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
     },
   };
   // 牆鐘截止（毫秒）：wsrv_host 的管線等待迴圈每次檢查，客體卡在等待伺服端時也能收尾（見 DeadlineError）
-  const sandbox = { self: self_, __wineX86Probe: probe, __wineWallDeadline: t0 + deadlineMs, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
+  const sandbox = { self: self_, __wineX86Probe: probe, __winePhase: (name, data) => { loadPhases[name] = +at().toFixed(2); if (data) loadPhases[name + 'Data'] = data; }, __wineWallDeadline: t0 + deadlineMs, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
   loadPhases.workerEvalAt = +at().toFixed(2);

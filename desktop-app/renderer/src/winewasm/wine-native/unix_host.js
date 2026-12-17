@@ -41,6 +41,7 @@ class UnixHost {
 
   async init() {
     this.srv = await new Wsrv().load();     // 真 wineserver 模組（自己的記憶體）
+    if (globalThis.__winePhase) globalThis.__winePhase('wsrvLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     this.srv.tebValue = this.teb;
     this.srv.overlays = this.overlays;
     this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
@@ -254,6 +255,7 @@ class UnixHost {
 
   async loadUnix() {
     const mod = new WebAssembly.Module(fs.readFileSync(UNIX_WASM));
+    if (globalThis.__winePhase) globalThis.__winePhase('unixModuleCompiled');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     const L = this.importTable();
     const env = { memory: this.memory };
     for (const imp of WebAssembly.Module.imports(mod)) {
@@ -273,7 +275,16 @@ class UnixHost {
       }
       if (process.env.WATCH) { const f = env[imp.name], wa = +process.env.WATCH, self2 = this; env[imp.name] = (...a) => { const m = () => Buffer.from(new Uint8Array(self2.memory.buffer, wa, 16)).toString('hex'); const b0 = m(); const r = f(...a); const b1 = m(); if (b0 !== b1) console.log('WATCHIMP', imp.name, a.map((v) => v >>> 0).join(','), b0, '->', b1); return r; }; }
     }
+    if (globalThis.__winePhase) {   // 啟動分段：server_init_process 內 host import 的次數與耗時（§2.104；未設定 hook 時不包裝）
+      this.importStats = new Map();
+      for (const name of Object.keys(env)) {
+        if (typeof env[name] !== 'function') continue;
+        const f = env[name], stats = this.importStats;
+        env[name] = (...a) => { const t = performance.now(); try { return f(...a); } finally { const s = stats.get(name) || { n: 0, ms: 0 }; s.n++; s.ms += performance.now() - t; stats.set(name, s); } };
+      }
+    }
     const inst = await WebAssembly.instantiate(mod, { env });
+    if (globalThis.__winePhase) globalThis.__winePhase('unixInstantiated');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     this.u = inst.exports;
     // 堆積自模組的 __heap_base 起算（模組資料之後）；malloc 墊片與之共用同一記憶體
     // win32u 編入後堆積用量超過 1.4 MB，會撞到客體的固定區段（堆疊 0x200000、TEB 0x300000、ntdll 0x1000000…）；改放在 arena 之後的空區

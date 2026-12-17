@@ -119,6 +119,13 @@ class Wsrv {
       if (imp.kind !== 'function') continue;
       env[imp.name] = L[imp.name] || (() => { throw new Error('wsrv 未實作的匯入：' + imp.name); });
     }
+    if (globalThis.__winePhase) {   // 啟動分段：wsrv_init 期間 host import 計時（§2.104；未設定 hook 時不包裝）
+      this.importStats = new Map();
+      for (const name of Object.keys(env)) {
+        const f = env[name], stats = this.importStats;
+        env[name] = (...a) => { const t = performance.now(); try { return f(...a); } finally { const s = stats.get(name) || { n: 0, ms: 0 }; s.n++; s.ms += performance.now() - t; stats.set(name, s); } };
+      }
+    }
     const inst = await WebAssembly.instantiate(mod, { env });
     this.exp = inst.exports;
     this.mem = inst.exports.memory;
@@ -144,10 +151,13 @@ class Wsrv {
       this.exp.wsrv_set_server_dir_fd(srvFd);
     }
     if (!this.exp.wsrv_init()) throw new Error('wsrv_init 失敗');
+    if (globalThis.__winePhase) globalThis.__winePhase('wsrvInitDone', this.importStats ? [...this.importStats].map(([name, s]) => ({ name, n: s.n, ms: Math.round(s.ms) })).sort((a, b) => b.ms - a.ms).slice(0, 15) : null);
     // 前綴已啟動（wineboot 已完成）：預設開啟；PREFIX_BOOTED=0 時不提供（讓 run_wineboot 走 new_process 路徑，目前尚未支援）
     if (process.env.PREFIX_BOOTED !== '0' && !this.exp.wsrv_prefix_booted()) throw new Error('wsrv_prefix_booted 失敗');
+    if (globalThis.__winePhase) globalThis.__winePhase('prefixBooted');   // 啟動分段量測 hook（§2.104）
     const procFd = this.newCapture(), thrFd = this.newCapture();
     if (!this.exp.wsrv_boot(procFd, thrFd)) throw new Error('wsrv_boot 失敗');
+    if (globalThis.__winePhase) globalThis.__winePhase('wsrvBootDone');   // 啟動分段量測 hook（§2.104）
     this.createDriveLinks();
     return 1;
   }
@@ -992,25 +1002,51 @@ function LIBC(w) {
   L.fopen = L.fopen64;
   L.fdopen = (fd) => (w.fds.has(fd) ? newFile(fd) : (setErr(EBADF), 0));
   L.fclose = (fp) => { const f = files.get(fp); if (!f) { setErr(EBADF); return -1; } files.delete(fp); return L.close(f.fd); };
+  // fgets 緩衝化（§2.104）：舊版逐位元組 L.read（host 檔每位元組一次 readSync），wsrv_init 載入登錄檔
+  // 53,467 行共 4,670ms（佔啟動前置約 5.6s 的大半）。改為每 FILE 64KB chunk 緩衝、JS 側掃描換行；
+  // 語意與 glibc stdio 相同（緩衝內的資料在 fclose 時捨棄；直接對 fd read/lseek 與 stdio 混用本就不保證一致）。
   L.fgets = (buf, n, fp) => {
-    const f = files.get(fp); if (!f) return 0;
-    const one = w.malloc(1); let i = 0;
+    const f = files.get(fp); if (!f || n <= 1) return 0;
+    if (!f.chunk) { f.chunk = new Uint8Array(65536); f.cpos = 0; f.clen = 0; f.tmp = w.malloc(65536); }
+    const u = w.u8(); let i = 0;
     while (i < n - 1) {
-      if (L.read(f.fd, one, 1) <= 0) { f.eof = true; break; }
-      const c = w.u8()[one]; w.u8()[buf + i++] = c;
-      if (c === 10) break;
+      if (f.cpos >= f.clen) {
+        const got = L.read(f.fd, f.tmp, 65536);
+        if (got <= 0) { f.eof = true; break; }
+        f.chunk.set(u.subarray(f.tmp, f.tmp + got)); f.cpos = 0; f.clen = got;
+      }
+      const avail = Math.min(f.clen - f.cpos, n - 1 - i);
+      let j = 0;
+      while (j < avail && f.chunk[f.cpos + j] !== 10) j++;
+      if (j < avail) j++;   // 含換行
+      u.set(f.chunk.subarray(f.cpos, f.cpos + j), buf + i);
+      f.cpos += j; i += j;
+      if (f.chunk[f.cpos - 1] === 10) break;
     }
     if (i === 0) return 0;
-    w.u8()[buf + i] = 0; return buf;
+    u[buf + i] = 0; return buf;
   };
   L.fputs = (sP, fp) => { const f = files.get(fp); if (!f) return -1; const n = L.strlen(sP); return L.write(f.fd, sP, n) === n ? 0 : -1; };
   L.fputc = (c, fp) => { const f = files.get(fp); if (!f) return -1; const one = w.malloc(1); w.u8()[one] = c; return L.write(f.fd, one, 1) === 1 ? (c & 255) : -1; };
   L.fwrite = (ptr, size, nmemb, fp) => { const f = files.get(fp); if (!f) return 0; const n = size * nmemb; return L.write(f.fd, ptr, n) === n ? nmemb : 0; };
+  // strtoul：比照 strtol 手寫逐位元組解析（舊版 cstr 全字串＋regex，登錄載入 150,211 次共 741ms，§2.104）。
+  // base 0 自動（0x→16、0 開頭→8）；溢位以 2^32 取模（與舊版 >>>0 相同）；無數字時 endptr＝sP。
   L.strtoul = (sP, endP, base) => {
-    const s = w.cstr(sP); const m = /^\s*([+-]?(0[xX])?[0-9a-fA-F]+)/.exec(s);
-    const v = m ? parseInt(m[1], base || 10) >>> 0 : 0;
-    if (endP) w.wr32(endP, sP + (m ? m[0].length : 0));
-    return v;
+    const u = w.u8(); let p = sP;
+    while (u[p] === 0x20 || (u[p] >= 0x09 && u[p] <= 0x0d)) p++;
+    let neg = false;
+    if (u[p] === 0x2b || u[p] === 0x2d) { neg = u[p] === 0x2d; p++; }
+    if ((base === 0 || base === 16) && u[p] === 0x30 && (u[p + 1] | 0x20) === 0x78) { base = 16; p += 2; }
+    else if (base === 0) base = u[p] === 0x30 ? 8 : 10;
+    let v = 0, any = false;
+    for (;; p++) {
+      const ch = u[p];
+      const d = (ch >= 0x30 && ch <= 0x39) ? ch - 0x30 : ((ch | 0x20) >= 0x61 && (ch | 0x20) <= 0x7a) ? (ch | 0x20) - 0x61 + 10 : 99;
+      if (d >= base) break;
+      v = (v * base + d) >>> 0; any = true;
+    }
+    if (endP) w.wr32(endP, any ? p : sP);
+    return (neg ? -v : v) >>> 0;
   };
 
   // mmap64：唯讀檔案映射以複製實作（伺服端載入 l_intl.nls 等）；匿名映射為零填充。MAP_FAILED＝-1

@@ -139,6 +139,7 @@ async function runConsole(msg, post) {
   const cwd0 = msg.cwd || '/home/user';
   fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
+  if (globalThis.__winePhase) globalThis.__winePhase('setupDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   const r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, accel: msg.accel,   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）

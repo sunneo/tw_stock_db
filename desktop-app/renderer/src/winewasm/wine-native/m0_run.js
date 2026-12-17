@@ -95,6 +95,7 @@ function coffRva(buf, name) {
 //   overlays 覆蓋層陣列（預設：開發機的 Wine 安裝樹）；exeName 主程式在 /work 下的檔名；args 命令列（不含 argv[0]）
 //   onStdout／onStderr(Uint8Array) 客體寫 fd 1／2 時即時回呼（串流輸出）
 async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
+  if (globalThis.__winePhase) globalThis.__winePhase('emuStart');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   const INIT = opts.init !== undefined ? opts.init : !!process.env.M1_INIT;
   const memory = new WebAssembly.Memory({ initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
   const stdout = [];
@@ -377,6 +378,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), ...(process.env.WINE_FONTS ? [makeFontOverlay()] : []), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
+    if (globalThis.__winePhase) globalThis.__winePhase('unixLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     // 輸入注入（§2.23）：opts.input 或環境變數 INPUT（JSON 事件陣列）→ 伺服端的事件佇列
     if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); unix.srv.live = opts.live; }
     // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
@@ -443,6 +445,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     unix.setMainArgv(['wine', (opts.exeDir || '/work') + '/' + (opts.exeName || (process.env.M1_EXE ? path.basename(process.env.M1_EXE) : 'm0.exe')), ...(opts.args || [])]);   // 原生 `wine m0.exe`：main_argv[1]＝exe（init_startup_info 的 load_main_exe 用）
     const startupInfoSize = unix.u.server_init_process() >>> 0;
     if (startupInfoSize !== 0) throw new Error('啟動資訊（startup_info_size=' + startupInfoSize + '）尚未接線：見 HANDOFF §2.5');
+    if (globalThis.__winePhase) globalThis.__winePhase('serverInitDone', unix.importStats ? [...unix.importStats].map(([name, s]) => ({ name, n: s.n, ms: Math.round(s.ms) })).sort((a, b) => b.ms - a.ms).slice(0, 15) : null);   // 附帶 server_init_process 期間 host import 排名（§2.104）
   }
   if (INIT) {
     // 執行緒啟動路徑（M1）：PEB->Ldr（空的清單）＋ImageBaseAddress，然後以 LdrInitializeThunk(CONTEXT*, …)（stdcall）啟動；
@@ -475,6 +478,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     for (const fn of STEPS) {
       try { unix.u[fn](fn === 'wasm_tail_a' ? TEB : undefined); }   // wasm_tail_a 需要 TEB 指標
       catch (e) { if (e && e.startThread) { startThread = e.startThread; break; } throw e; }   // server_init_process_done 以 signal_start_thread 結束（不返回）
+      if (globalThis.__winePhase) globalThis.__winePhase('step:' + fn);
     }
     // wasm_tail_a 的 init_thread_stack(teb,0,0,0) 會把 TEB StackBase／StackLimit 改成 Unix 側另配的堆疊
     // （實測 0xd90000／0xc92000），但客體實際執行堆疊是宿主的 STACK_LOW..STACK_TOP；不還原的話
@@ -487,6 +491,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       if (tsink) tsink.muted = true;
       for (const [t, i] of [[10, 0], [11, 1252], [11, 437], [11, 20127], [9, 0], [12, 1]]) { const st = unix.u.wasm_prepare_nls(t, i) >>> 0; if (st) throw new Error('wasm_prepare_nls(' + t + ',' + i + ') 失敗 0x' + st.toString(16)); }
       if (tsink) tsink.muted = false;
+      if (globalThis.__winePhase) globalThis.__winePhase('nlsDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     }
     if (REAL) {
       // 與 signal_i386.c 的 signal_start_thread → call_init_thunk 相同：Unix 側已把 PE ntdll 映射好並綁定 pLdrInitializeThunk／pRtlUserThreadStart。
