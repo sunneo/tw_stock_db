@@ -1841,3 +1841,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **執行器**：sandbox 的 node 是 ia32 v16.15.0，配不出 2 GB wasm 客體記憶體（`WebAssembly.Memory(): could not allocate memory`，512 MB 可、1 GB 不可）。改用 FloatingAssistant 內建 Electron 44 以 `ELECTRON_RUN_AS_NODE=1` 當 node（x64 v24.21.0），2 GB 記憶體配置成功。
 - **首次量測（45 秒牆鐘，exec 上限 60 秒）**：full 模式、無 JIT、`SAMPLER_CALLS=shell32.dll!PrivateExtractIconsW`（nargs 8、dedupe、bt 6）＋`SAMPLER_FULL`。客體忙碌 28.01 秒、直譯 13.4M 指令；視窗 18.83 秒出現、21.5 秒出現 561×506 對話框（Save As），但 45 秒內只走到圖示工作前段（user32 Paeth 91,290 次 dispatch），`PrivateExtractIconsW` 未命中（callAddr null、calls 0）——可能是還沒走到，或圖示走 SHGetFileInfo／SHGetImageList 路徑。輸出在 `muse-wine-assets/sampler-calls.json`、`sampler-full.json`（5.2 MB）。
 - **停手點／下一步**：exec 60 秒上限使單次量測只能截前段；需要 leader／使用者同意以背景程序跑完整量測（前景 200 秒級），或接受分段截取。下一輪追蹤改掛 `SHGetImageList`／`CreateIconIndirect` 並拉長牆鐘，確認 256px 是否仍被請求。
+
+### 2.86 背景量測三種啟動方式皆被 sandbox 收掉（2026-12-17，Muse）
+
+- 使用者同意背景跑完整量測後，試了三種方式讓 sampler 超過 exec 60 秒上限，全部失敗且無輸出：(1) python `Popen` detached（pid 9376，log 空、無結果檔）；(2) PowerShell `Start-Process -WindowStyle Hidden`（pid 4012，同樣無 log／結果）；(3) `schtasks /Create` 直接「系統找不到指定的路徑」。判讀：MuseLink sandbox 以 job object 收掉 exec 結束後的子程序，背景程序活不過 exec。
+- 量測腳本已備好：`D:\Downloads\muse-wine-assets\run_sampler2.py`（Electron-as-node、full 模式、240 秒牆鐘、`SAMPLER_END=event`、Enter 於 90 秒注入、`SAMPLER_CALLS=shell32.dll!SHGetImageList` nargs 2 dedupe bt 8、`SAMPLER_FULL`）。在一般終端機 `python D:\Downloads\muse-wine-assets\run_sampler2.py` 即可，結果寫 `sampler-calls2.json`／`sampler-full2.json`／`sampler2.log`，完成標記 `sampler2.done`。
+- **停手點**：等使用者或 leader 在本機終端機跑上述腳本（約 4 分鐘），或 MuseLink 提供長時 exec。結果出來後 Muse 接著分析 SHGetImageList 的 iImageList 參數（是否仍請求 SHIL_JUMBO=4）與呼叫者 backtrace。
