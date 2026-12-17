@@ -194,9 +194,23 @@
   // 最近一次 translate 是否「沒有非堆疊的記憶體寫入」：這種區塊越界時可以在直譯器從頭重跑，取得精確的 eip 與 si_addr
   let lastReexec = false;
   function translate(blocks, entry, o) {
-    const body = [];
+    // body 用預配置 Uint8Array＋寫入游標（§2.100）：原本 number[] 逐位元組 push，
+    // 之後 buildBlockModule 又 concat 複製數次；一輪啟動產出約 41MB wasm，JS 陣列複製是 genMs 大項。
+    // emit 逐元素寫入游標（微基準：buf.set(一般陣列) 反而比迴圈慢，V8 對 plain array
+    // 的 set 走慢路徑）；容量不足時倍增（攤提 O(1)）。
+    let buf = new Uint8Array(8192), blen = 0;
     let memWrite = false;
-    const emit = (arr) => { for (let i = 0; i < arr.length; i++) body.push(arr[i]); };
+    const emit = (arr) => {
+      const n = arr.length;
+      if (blen + n > buf.length) {
+        let cap = buf.length * 2;
+        while (cap < blen + n) cap *= 2;
+        const nb = new Uint8Array(cap);
+        nb.set(buf.subarray(0, blen));
+        buf = nb;
+      }
+      for (let i = 0; i < n; i++) buf[blen++] = arr[i];
+    };
     let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
     const countInstr = !!o.countInstr;   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
@@ -1368,11 +1382,11 @@
     };
     // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
     const emitSafe = (ins, need) => {
-      const mark = body.length;
+      const mark = blen;
       try { emitInstr(ins, need); }
       catch (e) {
         if (!/^translate:/.test(String(e && e.message))) throw e;
-        body.length = mark;
+        blen = mark;   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
         escapeEmit(ins, e.message);
       }
     };
@@ -1500,7 +1514,7 @@
     lastReexec = !memWrite;
 
     return E.buildBlockModule({
-      minPages: o.minPages, nLocals: NLOCALS, nLocalsF64: 2, body, shared,
+      minPages: o.minPages, nLocals: NLOCALS, nLocalsF64: 2, body: buf.subarray(0, blen), shared,
       tableMin: chain ? o.tableLength() : undefined,
       escape: hasEsc,
     });

@@ -152,12 +152,21 @@
     if (nLocals > 0) localGroups.push(...uleb(nLocals), 0x7f);
     if (nLocalsF64 > 0) localGroups.push(...uleb(nLocalsF64), 0x7c);
     const locals = [localGroups.length ? (nLocals > 0 && nLocalsF64 > 0 ? 2 : 1) : 0].concat(localGroups);
-    const code = locals.concat(body, [0x0b]);
-    const codeSec = section(0x0a, [0x01].concat(uleb(code.length), code));
-
-    const bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
-      .concat(typeSec, importSec, funcSec, exportSec, codeSec);
-    return Uint8Array.from(bytes);
+    // body 可為 Uint8Array（x86_jit 的游標緩衝，§2.100）或一般陣列。只組小的前綴
+    // （magic＋各 section＋code section 標頭＋locals），body 以 TypedArray.set 一次複製進
+    // 最終緩衝；舊寫法 locals.concat／section／整體 concat／Uint8Array.from 把 body 在
+    // JS number[] 裡複製四次。
+    const codeLen = locals.length + body.length + 1;   // +1：結尾 end
+    const codeLenEnc = uleb(codeLen);
+    const codeSecBodyLen = 1 + codeLenEnc.length + codeLen;   // 函式數 1＋長度編碼＋code
+    const prefix = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+      .concat(typeSec, importSec, funcSec, exportSec,
+        [0x0a], uleb(codeSecBodyLen), [0x01], codeLenEnc, locals);
+    const bytes = new Uint8Array(prefix.length + body.length + 1);
+    bytes.set(prefix, 0);
+    bytes.set(body, prefix.length);
+    bytes[bytes.length - 1] = 0x0b;
+    return bytes;
   }
 
   return { uleb, sleb, op, buildBlockModule };
