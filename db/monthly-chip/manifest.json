@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17T05:50:59.541202+00:00",
+  "generated_at": "2026-12-17T10:15:03.072526+00:00",
   "months": [
     {
       "label": "2024-07",
@@ -178,8 +178,8 @@
     {
       "label": "2026-12",
       "path": "db/monthly-chip/2026/12.db",
-      "sha256": "58d4155d31b82220f8c86723e869547e424af8d48e1ff49c814a78beacbba1c4",
-      "size_bytes": 11116544
+      "sha256": "9bc5ba497a6708232902b18cd570b53105128217b0382442378c787ab778762e",
+      "size_bytes": 11251712
     }
   ],
   "rebuilt_this_run": [
