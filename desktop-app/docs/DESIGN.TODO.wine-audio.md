@@ -1,6 +1,6 @@
 # DESIGN.TODO.wine-audio — Wine 客體音訊到 Web Audio（未完成）
 
-狀態：診斷完成（HANDOFF §2.113），橋接未實作。宿主端已就緒，缺客體 PCM 出口。
+狀態：診斷完成（HANDOFF §2.113）；PCM 橋接核心已落地（§2.122，`pcm_bridge.js`：格式轉換／capture sink／WAV／MCI cdaudio 播放狀態機），但 waveOut/DirectSound/mcicda 尚未接上，缺客體 PCM 出口。
 
 ## 現況（2026-12-18 實測）
 
@@ -13,7 +13,8 @@
 
 | 區塊 | 檔案 | 角色 |
 |---|---|---|
-| 宿主串流 | `renderer/src/gui/audio_host.js` | Web Audio 排程，PCM 入口 |
+| 宿主串流 | `renderer/src/gui/audio_host.js` | Web Audio 排程，PCM 入口（stream_queue 收 base64 s16le） |
+| PCM 橋接核心 | `renderer/src/winewasm/wine-native/pcm_bridge.js` | 客體格式（8-bit unsigned／16-bit、mono/stereo、任意取樣率）轉 canonical 44100 stereo s16le；`PcmCaptureSink` 統計 RMS/peak/nonzero、匯出 WAV、base64 drain 餵 stream_queue；`CdAudioPlayer` 是 MCI cdaudio 語意核心（play from/to、pause/resume/stop/seek、pump 拉 PCM），tracks 直接吃 virtual_media 的 audioTracks |
 | 客體執行 | `renderer/src/winewasm/wine-native/m0_run.js`、`unix_host.js`、`wsrv_host.js` | 客體/Unix 側宿主，橋接掛點候選 |
 | GUI 驅動先例 | `renderer/src/winewasm/wine-native/wasmdrv.c` | unix 側驅動以 host import 送畫面；音訊驅動比照（wasm_audio_* import） |
 | 量測 | `renderer/src/winewasm/wine-native/tools/x86_sampler.js` | sampler 攔 PCM 存 WAV、算 RMS/非零樣本 |
@@ -21,9 +22,9 @@
 
 ## 路線（依序）
 
-1. MCI：攔 mciSendCommand 確認 Quake CDAUDIO element；加虛擬 CD dosdevice 或 MCI 虛擬音軌 stub，目標不再回 306。
-2. waveOut：Drivers32 登錄 wave 驅動；最小 host 橋把 waveOutWrite 緩衝轉 stream_queue，sampler 存 WAV/RMS 驗證有聲資料。
-3. DirectSound：dsound buffer lock/play 轉同一串流（先 2D 混音，3D 後補）。
+1. MCI：攔 mciSendCommand 確認 Quake CDAUDIO element；加虛擬 CD dosdevice（virtual_media plan 已備，§2.119），MCI 命令對映 `CdAudioPlayer`、pump PCM 進 `PcmCaptureSink`，目標不再回 306。
+2. waveOut：Drivers32 登錄 wave 驅動；最小 host 橋把 waveOutWrite 緩衝經 `PcmCaptureSink` 轉 stream_queue，sampler 存 WAV/RMS 驗證有聲資料。
+3. DirectSound：dsound buffer lock/play 轉同一 sink/串流（先 2D 混音，3D 後補）。
 4. mmdevapi/WASAPI：unix 側 stub 到同一橋，取樣率轉換與延遲量測。
 5. midiOut/MCI sequencer：先 stub 成功回傳，後接 Web Audio 合成。
 
