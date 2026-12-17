@@ -83157,8 +83157,10 @@ const holder = {};
     const MAX_ATTEMPTS = 3;
     const YTDLP_TIMEOUT_MS = 240000; // 單次 yt-dlp 解析的上限
     const BACKOFF = [600, 1800, 4000];
-    // 沒有 ffmpeg 合併：優先單一 http 影音合一檔，其次 http 影片＋音訊兩檔（交給呼叫端 remux 合併）
-    const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]';
+    // 不用 ffmpeg：優先單一 http 影音合一檔，其次 http 影片＋音訊兩檔；都沒有才用分段串流（HLS／DASH，自己抓分段接起來）
+    const FORMAT = 'best[protocol^=http][ext=mp4]/best[protocol^=http]/bestvideo[protocol^=http]+bestaudio[protocol^=http]/best[protocol^=m3u8]/bestvideo+bestaudio/best';
+    const SEGMENT_PARALLEL = 4;
+    const SEGMENT_ATTEMPTS = 3;
     const FACEBOOK_HOSTS = ['facebook.com', 'fb.com', 'fb.watch'];
     const YOUTUBE_HOSTS = ['youtube.com', 'youtu.be', 'youtube-nocookie.com'];
     // 多段的公共後綴（取「可註冊網域」用）；其餘一律取最後兩段
@@ -83274,7 +83276,9 @@ const holder = {};
             '                kind = "video" if (f.get("vcodec") or "none") != "none" else "audio"',
             '            else:',
             '                kind = "video+audio"',
-            '            parts.append({"url": f.get("url"), "ext": f.get("ext") or "mp4", "kind": kind, "headers": f.get("http_headers") or {}})',
+            '            base = f.get("fragment_base_url") or ""',
+            '            frags = [x.get("url") or (base + (x.get("path") or "")) for x in (f.get("fragments") or [])]',
+            '            parts.append({"url": f.get("url") or (frags[0] if frags else None), "ext": f.get("ext") or "mp4", "kind": kind, "headers": f.get("http_headers") or {}, "protocol": f.get("protocol") or "", "fragments": frags})',
             '        _fa_out = _fa_j.dumps({"ok": True, "title": info.get("title"), "parts": parts, "debug_log": _fa_lines[-40:]})',
             'except Exception as e:',
             '    _fa_out = _fa_j.dumps({"ok": False, "error": str(e)[:2000], "debug_log": _fa_lines[-40:]})',
@@ -83287,7 +83291,7 @@ const holder = {};
     function classifyFailure(err) {
         const e = String(err || '');
         if (/login required|requires? (?:authentication|login|an account)|sign in to|cookies?\b.{0,40}(?:needed|required)|need to log ?in/i.test(e)) {
-            return { kind: 'login', retryable: false, hint: '這支內容需要登入才看得到。請先在桌面版的 app 視窗登入 facebook.com，然後在同意提示按「是」再試；沒有登入無法下載，重試不會改變。' };
+            return { kind: 'login', retryable: false, hint: '這支內容需要登入才看得到。請先在桌面版的 app 視窗登入該網站，然後在同意提示按「是」再試；沒有登入無法下載，重試不會改變。' };
         }
         if (/Unsupported URL/i.test(e)) {
             return { kind: 'unsupported', retryable: false, hint: 'yt-dlp 不認得這種網址格式，請改給影片本身的網址（例如 facebook.com/…/videos/… 或 …/reel/…）。' };
@@ -83314,7 +83318,7 @@ const holder = {};
             return {
                 ok: true,
                 title: o.title ? String(o.title) : '',
-                parts: parts.map((p) => ({ url: String(p.url), ext: String(p.ext || 'mp4'), kind: String(p.kind || 'video+audio'), headers: p.headers && typeof p.headers === 'object' ? p.headers : {} })),
+                parts: parts.map((p) => ({ url: String(p.url), ext: String(p.ext || 'mp4'), kind: String(p.kind || 'video+audio'), headers: p.headers && typeof p.headers === 'object' ? p.headers : {}, protocol: String(p.protocol || ''), fragments: Array.isArray(p.fragments) ? p.fragments.filter(Boolean).map(String) : [] })),
                 debugLog: Array.isArray(o.debug_log) ? o.debug_log : [],
             };
         }
@@ -83328,7 +83332,168 @@ const holder = {};
         return t || fallback;
     }
 
+    // ---------- 分段串流（HLS／DASH） ----------
+    // m3u8 屬性列："A=1,B=\"x,y\"" → { A: '1', B: 'x,y' }
+    function parseAttrs(s) {
+        const out = {};
+        const re = /([A-Z0-9-]+)=("[^"]*"|[^,]*)/g;
+        let m;
+        while ((m = re.exec(String(s || '')))) out[m[1]] = m[2].replace(/^"|"$/g, '');
+        return out;
+    }
+
+    function parseByteRange(spec, nextOffset) {
+        const m = String(spec || '').match(/^(\d+)(?:@(\d+))?$/);
+        if (!m) return null;
+        const len = +m[1], start = m[2] != null ? +m[2] : nextOffset;
+        return { start, end: start + len - 1 };
+    }
+
+    // → { variants: [{url, bandwidth}] }（主清單）或 { segments: [{url, range, key}] }（媒體清單，含初始化分段）
+    // 不支援的情況直接丟錯：直播（沒有結束標記）、SAMPLE-AES 或 DRM 金鑰。
+    function parseM3u8(text, baseUrl) {
+        const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        if (lines[0] !== '#EXTM3U') throw new Error('不是 m3u8 播放清單');
+        const abs = (u) => new URL(u, baseUrl).href;
+        const variants = [];
+        const segments = [];
+        let key = null, seq = 0, streamInf = null, inSegment = false, range = null, ended = false;
+        const nextOffset = new Map();
+        const takeRange = (spec, url) => {
+            const r = parseByteRange(spec, nextOffset.get(url) || 0);
+            if (r) nextOffset.set(url, r.end + 1);
+            return r;
+        };
+        for (const line of lines) {
+            const tag = line.slice(0, line.indexOf(':') + 1);
+            const val = line.slice(tag.length);
+            if (tag === '#EXT-X-STREAM-INF:') streamInf = parseAttrs(val);
+            else if (tag === '#EXT-X-MEDIA-SEQUENCE:') seq = parseInt(val, 10) || 0;
+            else if (tag === '#EXT-X-KEY:') {
+                const a = parseAttrs(val);
+                if (a.METHOD === 'NONE') key = null;
+                else if (a.METHOD === 'AES-128' && (!a.KEYFORMAT || a.KEYFORMAT === 'identity') && a.URI) key = { url: abs(a.URI), iv: a.IV || '' };
+                else throw new Error('這支影片有 DRM 保護（' + (a.METHOD || '未知方式') + '），無法下載');
+            } else if (tag === '#EXT-X-MAP:') {
+                const a = parseAttrs(val);
+                if (!a.URI) continue;
+                const url = abs(a.URI);
+                segments.push({ url, range: a.BYTERANGE ? takeRange(a.BYTERANGE, url) : null, key: null, seq: 0 });
+            } else if (tag === '#EXT-X-BYTERANGE:') range = val;
+            else if (tag === '#EXTINF:') inSegment = true;
+            else if (line === '#EXT-X-ENDLIST') ended = true;
+            else if (line[0] !== '#') {
+                const url = abs(line);
+                if (streamInf) { variants.push({ url, bandwidth: +streamInf.BANDWIDTH || 0 }); streamInf = null; }
+                else if (inSegment) {
+                    segments.push({ url, range: range ? takeRange(range, url) : null, key, seq });
+                    seq++; inSegment = false; range = null;
+                }
+            }
+        }
+        if (variants.length) return { variants };
+        if (!segments.length) throw new Error('播放清單裡沒有任何分段');
+        if (!ended) throw new Error('這是直播串流（清單還沒結束），只能下載已經結束的影片');
+        return { segments };
+    }
+
+    // HLS AES-128：CBC；沒給 IV 時用分段序號
+    async function decryptAes128(bytes, keyBytes, ivHex, seq) {
+        const subtle = globalThis.crypto && globalThis.crypto.subtle;
+        if (!subtle) throw new Error('這個環境沒有 WebCrypto，無法解開加密分段');
+        const iv = new Uint8Array(16);
+        const hex = String(ivHex || '').replace(/^0x/i, '');
+        if (hex) { const h = hex.padStart(32, '0'); for (let i = 0; i < 16; i++) iv[i] = parseInt(h.substr(i * 2, 2), 16); }
+        else { let n = seq; for (let i = 15; i >= 0 && n > 0; i--) { iv[i] = n % 256; n = Math.floor(n / 256); } }
+        const key = await subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['decrypt']);
+        return new Uint8Array(await subtle.decrypt({ name: 'AES-CBC', iv }, key, bytes));
+    }
+
+    // 看檔頭決定實際容器（yt-dlp 對 HLS 常回 mp4，內容其實是 MPEG-TS）
+    function sniffExt(bytes, ext) {
+        if (!bytes || bytes.length < 12) return ext;
+        if (bytes[0] === 0x47 && (bytes.length <= 188 || bytes[188] === 0x47)) return 'ts';
+        if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'webm';
+        const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+        if (box === 'ftyp' || box === 'styp') return ext === 'm4a' ? 'm4a' : 'mp4';
+        if (bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return 'aac';
+        return ext;
+    }
+
+    function concatBytes(list) {
+        const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0));
+        let at = 0;
+        for (const b of list) { out.set(b, at); at += b.length; }
+        return out;
+    }
+
+    const isSegmented = (p) => !!(p && ((p.fragments && p.fragments.length) || /m3u8/i.test(p.protocol || '') || /\.m3u8(\?|$)/i.test(p.url || '')));
+
+    // 清單裡的網址也要擋內網；失敗的分段自己重試
+    async function fetchChecked(url, headers, deps, label) {
+        let why = '';
+        for (let attempt = 1; attempt <= SEGMENT_ATTEMPTS; attempt++) {
+            let u;
+            try { u = new URL(url); } catch (_) { throw new Error(label + '網址不合法'); }
+            if (!/^https?:$/.test(u.protocol) || isPrivateHost(u.hostname)) throw new Error(label + '指向本機、內網或非 http 位址，拒絕下載');
+            try {
+                const r = await deps.fetchBytes(url, headers);
+                if (r && r.ok && r.bytes && r.bytes.length) return r;
+                why = 'HTTP ' + (r ? r.status : '?') + (r && r.error ? '；' + r.error : '') + (r && r.ok ? '；內容是空的' : '');
+            } catch (err) { why = String((err && err.message) || err); }
+            if (attempt < SEGMENT_ATTEMPTS && deps.sleep) await deps.sleep(BACKOFF[attempt - 1]);
+        }
+        throw new Error('下載' + label + '失敗（已試' + SEGMENT_ATTEMPTS + '次）：' + why);
+    }
+
+    // 一個串流（影片、音訊或影音合一）→ 接好的位元組
+    async function fetchSegmented(part, deps, say) {
+        let segments;
+        if (part.fragments && part.fragments.length) {
+            segments = part.fragments.map((url) => ({ url, range: null, key: null, seq: 0 }));
+        } else {
+            let url = part.url;
+            let list = null;
+            for (let depth = 0; depth < 3; depth++) {
+                const r = await fetchChecked(url, part.headers, deps, '播放清單');
+                list = parseM3u8(new TextDecoder().decode(r.bytes), url);
+                if (!list.variants) break;
+                url = list.variants.slice().sort((a, b) => b.bandwidth - a.bandwidth)[0].url;
+            }
+            if (!list || !list.segments) throw new Error('播放清單層數太多');
+            segments = list.segments;
+        }
+        const out = new Array(segments.length);
+        const keys = new Map();
+        let next = 0, done = 0, total = 0, failed = false;
+        async function worker() {
+            while (!failed && next < segments.length) {
+                const i = next++;
+                const seg = segments[i];
+                try {
+                    const headers = seg.range ? Object.assign({}, part.headers, { Range: 'bytes=' + seg.range.start + '-' + seg.range.end }) : part.headers;
+                    const r = await fetchChecked(seg.url, headers, deps, '第 ' + (i + 1) + '/' + segments.length + ' 段');
+                    let bytes = r.bytes;
+                    // 伺服器忽略 Range、回整個檔案時自己切
+                    if (seg.range && r.status === 200 && bytes.length > seg.range.end - seg.range.start + 1) bytes = bytes.slice(seg.range.start, seg.range.end + 1);
+                    if (seg.key) {
+                        if (!keys.has(seg.key.url)) keys.set(seg.key.url, fetchChecked(seg.key.url, part.headers, deps, '解密金鑰'));
+                        bytes = await decryptAes128(bytes, (await keys.get(seg.key.url)).bytes, seg.key.iv, seg.seq);
+                    }
+                    out[i] = bytes;
+                    done++; total += bytes.length;
+                    if (say) say('分段 ' + done + '/' + segments.length + '（' + (total / 1048576).toFixed(1) + ' MB）');
+                } catch (err) { failed = true; throw err; }
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(SEGMENT_PARALLEL, segments.length) }, worker));
+        const bytes = concatBytes(out);
+        return { bytes, ext: sniffExt(bytes, part.ext) };
+    }
+
     function mimeFor(kind, ext) {
+        if (ext === 'ts') return 'video/mp2t';
+        if (ext === 'aac') return 'audio/aac';
         if (ext === 'mp4') return 'video/mp4';
         if (ext === 'webm') return kind === 'audio' ? 'audio/webm' : 'video/webm';
         if (ext === 'm4a') return 'audio/mp4';
@@ -83423,6 +83588,11 @@ const holder = {};
             for (let pi = 0; pi < parsed.parts.length; pi++) {
                 const p = parsed.parts[pi];
                 say('下載媒體檔 ' + (pi + 1) + '/' + parsed.parts.length + '（' + p.kind + '）…');
+                if (isSegmented(p)) {
+                    const seg = await fetchSegmented(p, deps, (t) => say('下載' + p.kind + '：' + t));
+                    media.push({ kind: p.kind, ext: seg.ext, bytes: seg.bytes });
+                    continue;
+                }
                 const r = await deps.fetchBytes(p.url, p.headers);
                 if (!r || !r.ok) throw new Error('下載媒體檔失敗（' + p.kind + '）：HTTP ' + (r ? r.status : '?') + (r && r.error ? '；' + r.error : ''));
                 if (!r.bytes || !r.bytes.length) throw new Error('下載到的媒體檔是空的（' + p.kind + '）');
@@ -83430,6 +83600,16 @@ const holder = {};
             }
             let deliver = media;
             let note = '';
+            // 單一 MPEG-TS（影音合一）：試著換封裝成 mp4，換不了就照原樣交付
+            if (media.length === 1 && media[0].ext === 'ts' && media[0].kind === 'video+audio' && deps.remux) {
+                say('轉成 mp4 中（不重新編碼）…');
+                try {
+                    const m = await deps.remux(media[0].bytes, media[0].bytes);
+                    deliver = [{ kind: 'video+audio', ext: m.ext, bytes: m.bytes }];
+                } catch (err) {
+                    note = '（保留 .ts 原始格式：' + String((err && err.message) || err) + '）';
+                }
+            }
             if (media.length === 2) {
                 const v = media.find((f) => f.kind === 'video');
                 const a = media.find((f) => f.kind === 'audio');
@@ -83498,7 +83678,7 @@ const holder = {};
                 cookies_used: cookieUsed,
                 verification_skipped: verificationSkipped,
                 note: verificationSkipped
-                    ? '臉書與一般網址沒有 YouTube 那種範圍驗證（只能靠使用者同意與自行負責）；只能下載 http 直連的媒體檔，沒有 ffmpeg 時兩檔會分開交付。'
+                    ? '臉書與一般網址沒有 YouTube 那種範圍驗證（只能靠使用者同意與自行負責）；HLS／DASH 分段影片會抓完分段接起來（不支援直播與 DRM）；影音分軌合併不了時會分開交付。'
                     : '',
             };
         } finally {
@@ -83591,7 +83771,7 @@ const holder = {};
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
+        classifyFailure, parseYtDlpOutput, parseM3u8, sniffExt, isSegmented, fetchSegmented, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
     };
 });
 
@@ -130276,7 +130456,7 @@ ${fnData.code}
             { type: 'object', properties: { task: { type: 'string', enum: ['caption', 'detailed', 'ocr', 'objects', 'ask'] }, image: { type: 'string', description: '選填：圖片的 file_id 或檔名；省略時用這個對話最新的圖片附件' }, prompt: { type: 'string', description: 'task=ask 時要問的問題（英文效果最好）' }, model: { type: 'string', description: '選填：模型 id（florence-2-base-ft、smolvlm-256m、vit-gpt2、llava-interleave-qwen-0.5b）；省略用預設' }, device: { type: 'string', enum: ['gpu', 'cpu'], description: '選填：這次要偏好的裝置；省略用設定' }, max_tokens: { type: 'number', description: '選填：最多產生多少 token（16～1024）' } }, additionalProperties: false }
         );
         registerOptional('video_download',
-            '通用影片下載：臉書影片、reels、fb.watch，以及其他網站的直接影片網址（http 直連的媒體檔）。輸入含網址的文字（text）或網址陣列（urls），下載成檔案並在對話顯示下載卡片；回傳每支影片的 file_id，可直接當 transcribe_media 的 file 參數做逐字稿，或接其他影片工具（例如「下載這支 reels，然後做逐字稿」就是 video_download → transcribe_media）。'
+            '通用影片下載：臉書影片、reels、fb.watch，以及其他網站的影片網址（http 直連或 HLS／DASH 分段；不支援直播與 DRM）。輸入含網址的文字（text）或網址陣列（urls），下載成檔案並在對話顯示下載卡片；回傳每支影片的 file_id，可直接當 transcribe_media 的 file 參數做逐字稿，或接其他影片工具（例如「下載這支 reels，然後做逐字稿」就是 video_download → transcribe_media）。'
             + '臉書需要登入的內容：第一次會跳出同意提示；同意後才使用桌面版 app 裡 facebook.com 的登入狀態（cookie 只在這次下載的記憶體中、用完即刪、不寫日誌、不傳給 AI、不外送）。答否，或參數 cookies 設為 none，就只抓公開內容。'
             + 'YouTube 網址不要用這個工具（它會回報請用 youtube_download，因為 youtube_download 有範圍驗證）。只能下載直連的媒體檔；沒有 ffmpeg，影音分開的檔案會分成兩個檔交付、不合併。'
             + '失敗時回傳具體原因（yt-dlp 錯誤、HTTP 狀態、是否需要登入、已試次數）；批次進度與結果走通知卡片。參數: {"text":"含網址的文字（與 urls 至少給一個）","urls":["直接給網址陣列"],"cookies":"auto（預設：臉書已同意才用）｜none"}',
