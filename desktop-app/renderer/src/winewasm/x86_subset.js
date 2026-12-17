@@ -561,7 +561,10 @@
       this.memory = opts.memory || new WebAssembly.Memory(this.shared
         ? { initial: memBytes / 65536, maximum: memBytes / 65536, shared: true }
         : { initial: memBytes / 65536 });
-      this.maxCompiled = opts.maxCompiled || 2048;          // 翻譯快取（複合區塊）上限；超過就清空重來
+      // 翻譯快取（複合區塊）上限；超過就清空重來（全清會讓熱區塊重編＋重新累積 threshold，成本很高）。
+      // §2.106 量測：Notepad++ 啟動 uniqueEips 約 3,816，2048 上限 flush 2 次、重編 866 次；
+      // 8192 則 flush 0、主視窗 31.45→30.27s、compileMs 3,855→3,284。8192 區塊約 41MB wasm bytes，仍有界。
+      this.maxCompiled = opts.maxCompiled || 8192;
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);

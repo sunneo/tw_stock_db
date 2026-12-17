@@ -2018,3 +2018,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **threshold 掃描**（SAMPLER_THRESHOLD，40s、其餘同條件；50 為 npp72 的 50s 條件，winAppear 可比）：10→主視窗 30.04s、compileMs 7,445、interp 1.63M；25→29.41s、5,323ms、2.88M；50→28.46s、3,619ms、4.04M；200→40s 內主視窗未出現、interp 9.56M（編譯太晚，直譯成本遠超省下的編譯）。現行預設 50 為四者最佳，不改；50–100 區間未掃，留待編譯成本下降後再測。
 - **下一步**：(1) compileParts 內 emit（1,571ms）與 mod（1,071ms）拆細——每 compiled entry 平均 cblocks 約 22、bytes 約 4.8KB，查是否有重複編譯／flush 後重編（flushes 2、liveBlocks 708 vs compiled 4,766）；(2) notepad Save As smoke；(3) Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）；(4) lite 模式量一次真實主視窗時間（full 模式 blocks.get 包裝放大客體時間，28.5s 非產品數字）。
 - 本節 commit 含 wine-native/tools/x86_sampler.js 與本節；不 push、不 release。
+
+### 2.106 翻譯快取上限 2048→8192：flush 全清造成 866 次重編，消除後主視窗約 -1.1s（2026-12-17，Muse）
+
+- **診斷**（§2.105 下一步 (1)）：compiled 4,766、liveBlocks 708、flushes 2 的落差來自 `x86_subset.js` 的 `maxCompiled` 預設 2048——`blocks.size` 達上限就 `flushCache()` 全清（blocks／hits／串接表／返回快取），熱區塊必須重新累積 threshold 50 次命中再重編。sampler 新增 `SAMPLER_MAXCOMPILED` 覆寫與 `stats.compileHist`（uniqueEips／recompiles／直方圖）量化：Notepad++ 啟動 uniqueEips 約 3,765，遠超 2048 上限。
+- **同條件量測**（SAMPLER_JIT=1、full、40s、SAMPLER_SCRIPT=[]，各兩次）：2048（npp74/76）主視窗 31.45/31.70s、compiled 4,604/4,600、compileMs 3,855/3,851、interp 3.899M/3.890M、flushes 2、recompiles 866/865（hist：編 2 次 576、3 次 145）、bytes 22.47MB、cblocks 104,323、dispatches 6.15M。8192（npp75 env 覆寫／npp77 改預設＋重建 bundle 後）主視窗 30.27/30.69s、compiled 3,787/3,784、compileMs 3,284/3,325、interp 3.279M/3.279M、flushes 0、recompiles 0、bytes 18.94MB、cblocks 87,540、dispatches 5.61M。兩組計數幾乎逐項重現（確定性工作量），差異不是量測噪音：主視窗約 -1.1s、compileMs 約 -550ms、interp 約 -620k（flush 後重新累積 threshold 的直譯）。
+- **修復**：`x86_subset.js` 預設 `maxCompiled` 2048→8192（產品路徑無其他覆寫；safety_child 測試自帶 maxCompiled:4 不受影響）。8192 區塊以平均約 5KB 計約 41MB wasm bytes，仍有界；全清式淘汰本身未改，長跑程式（遊戲）超過 8192 時仍會全清——屆時應改分代／LRU 淘汰而非再調上限。注意 sampler 吃 assets 的預建 bundle，改 x86_subset 後須先跑 `tools/build_web_runtime.js` 重建 `wine_web_worker.js`（npp76 未重建，量到舊預設 2048，已作廢重跑）。
+- **正確性**：x86_subset_test 192 assertions passed；npp75/77 主視窗 1016×666、gui 265、截圖 19,832 bytes（與 2048 組同尺寸）、failed 29、endMsg=null，與改前一致。
+- **下一步**：(1) compileMs 剩約 3.3s（gen 2.09s 含 emit 1.42s、mod 1.01s）——emit 逐 op 陣列配置或跨啟動快取已編譯模組；(2) lite 模式量真實主視窗時間（full 28–31s 非產品數字）；(3) notepad Save As smoke；(4) Quake 軟體渲染（下載前先報檔名／來源／大小等使用者同意）。
+- 本節 commit 含 winewasm/x86_subset.js、wine-native/tools/x86_sampler.js 與本節；不 push、不 release。
