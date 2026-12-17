@@ -1872,3 +1872,9 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **首跑結果**：exit `0xc0000135`（DLL not found），無視窗。解析 notepad++.exe import table，缺 10 個資產 DLL：dbghelp、version、crypt32、wintrust、sensapi、wininet、msimg32、dwmapi、oleaut32、bcrypt。資產倉全樹（737 entries）也沒有這些，也沒有 opengl32／d3d9／ddraw／dsound／winmm——資產擴充是 Notepad++ 與 3D game 的共同前置。
 - **資產擴充路徑**：`wine-build/build-wine32.sh` 重建 Wine 並擴充 `tools/build_wine_assets.js` 的 DLL 清單，或從既有 Wine build 產物補齊。需要確認 build 環境（WSL／Linux 工具鏈）在本機是否可用；這是下一步的關鍵路徑，優先於個別 DLL 的 stub。
 - **alpha 分布（SAMPLER_FULL 全表，前段 45 秒無 JIT，13.45M 直譯指令）**：user32 63.3%（8.51M）、ntdll 25.7%、ucrtbase 6.6%。user32 內部以 0x80000 區段最重（3.86M，PNG／圖示解碼區）、0x60000 次之（2.39M）、0x50000（1.60M）；`_zmemcpy`（+0x94ed8）130,815 次、Paeth（+0x80939）91,290 次。優化方向：M1_ACCEL 對 user32 0x80000 區段的熱迴圈做宿主加速，或 JIT 覆蓋率提升；定量基準已建立，改動後以同條件重跑比對。
+
+### 2.90 WSL 被 sandbox 擋；改用 WineHQ 官方 deb 補 DLL，Notepad++ 進到 DLL init 失敗（2026-12-17，Muse）
+
+- 使用者說 WSL 應該可以跑；實測 sandbox 內 `wsl --status`／`wsl -e echo` 皆 `E_ACCESSDENIED`（Wsl/Service/CreateInstance），sandbox token 無法存取 WSL 服務。
+- **繞法**：下載 WineHQ 官方 Debian 套件 `wine-stable-i386_10.0.0.0~bookworm-1_i386.deb`（103,661,784 bytes，與資產同為 Wine 10.0），解出 595 個 i386-windows PE DLL 到 `muse-wine-assets/deb-dlls/`。以 import 遞迴閉包把 Notepad++ 需要的 DLL 補進本地資產（manifest 由 58 檔增至 80 檔，含 opengl32／d3d8／d3d9／d3d11／dxgi／wined3d／ddraw／dsound／winmm／dinput8 等遊戲 DLL 備用）。注意：這些 PE DLL 來自官方 build，其 Unix 側函數未必在 unix_min.wasm 內，載入／呼叫時可能失敗，需逐一驗證；正式資產仍應由 leader build 流程產出並上傳。
+- **Notepad++ 進展**：補齊閉包（再加 ws2_32、mpr）後，錯誤由 `0xc0000135`（DLL not found）前進到 `0xc0000142`（DLL init failed）。35 個模組已載入（含 dbghelp／crypt32／wininet／oleaut32 等新 DLL），失敗點附近系統呼叫在 crypt32 區段（NtQueryVirtualMemory 呼叫者 0x7901149b）與 kernelbase NtOpenKeyEx。下一步：追 crypt32 的 DllMain／unix 側需求（可能需要 crypt32 unix 函數或登錄檔機碼），或以 DLL override 排除非必要 DLL（dbghelp／wintrust／sensapi 等）縮小範圍。
