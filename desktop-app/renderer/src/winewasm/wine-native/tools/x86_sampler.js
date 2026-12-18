@@ -552,7 +552,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
-    const sysAll = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, n: s.n, ms: +s.ms.toFixed(0), exclMs: +s.exclMs.toFixed(0), cbMs: +s.cbMs.toFixed(0), hostMs: +s.hostMs.toFixed(0), compileMs: +s.compileMs.toFixed(0), interp: s.interp }));
+    // §2.156 系統呼叫號→名稱：掃各模組匯出存根（b8 <num> ba <disp> ff d2，同 nt_table.js），
+    // win32u 的 NtUser* 與 ntdll 的 Nt* 都在此形；同號取第一個（Zw 正規化為 Nt）。
+    const sysNameByNum = new Map();
+    if (cpuRef) for (const m of mods) for (const x of exportsOf(cpuRef, m.base)) {
+      const a = (m.base + x.rva) >>> 0;
+      try {
+        if (cpuRef.dv.getUint8(a) !== 0xb8 || cpuRef.dv.getUint8(a + 5) !== 0xba || cpuRef.dv.getUint8(a + 10) !== 0xff || cpuRef.dv.getUint8(a + 11) !== 0xd2) continue;
+        const num = cpuRef.dv.getUint32(a + 1, true);
+        if (!sysNameByNum.has(num)) sysNameByNum.set(num, m.name + '!' + x.name.replace(/^Zw/, 'Nt'));
+      } catch (_) { /* 客體狀態不完整 */ }
+    }
+    const sysAll = Array.from(sysByEax.entries()).map(([k, s]) => ({ eax: "0x" + k, name: sysNameByNum.get(parseInt(k, 16)) || null, n: s.n, ms: +s.ms.toFixed(0), exclMs: +s.exclMs.toFixed(0), cbMs: +s.cbMs.toFixed(0), hostMs: +s.hostMs.toFixed(0), compileMs: +s.compileMs.toFixed(0), interp: s.interp }));
     const sysTop = sysAll.slice().sort((a, b) => b.ms - a.ms).slice(0, 10);
     const sysTopExcl = sysAll.slice().sort((a, b) => b.exclMs - a.exclMs).slice(0, 10);
     const sysExclSumMs = sysAll.reduce((a, s) => a + s.exclMs, 0);   // 應≈sysMs（望遠鏡加總＝最外層總和）
