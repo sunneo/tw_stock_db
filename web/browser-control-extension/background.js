@@ -9,7 +9,7 @@
 // 安全邊界：除了 ping，所有指令都只作用在「助理自己建立的分頁」（managedTabs），
 // 不能讀取或操作使用者原本開著的其他分頁。
 
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 const AI_GROUP_TITLE = "AI Controlled";
 const AI_GROUP_COLOR = "purple";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -244,6 +244,25 @@ function b64ToBytes(b64) {
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 }
+
+
+// 1.4.1：擴充功能背景頁發出的 POST 會帶 chrome-extension://… 來源，YouTube 播放器 API 因此回 403。
+// 用 declarativeNetRequest 的工作階段規則，只針對「擴充功能自己發出」的 YouTube 請求把 Origin 改成 https://www.youtube.com。
+async function installYoutubeOriginRule() {
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [9001],
+      addRules: [{
+        id: 9001, priority: 1,
+        action: { type: "modifyHeaders", requestHeaders: [{ header: "origin", operation: "set", value: "https://www.youtube.com" }] },
+        condition: { regexFilter: "^https://([a-z0-9-]+\\.)*youtube\\.com/", resourceTypes: ["xmlhttprequest"], initiatorDomains: [chrome.runtime.id] },
+      }],
+    });
+  } catch (e) { console.warn("YouTube Origin 規則安裝失敗：", e && e.message); }
+}
+installYoutubeOriginRule();
+chrome.runtime.onStartup.addListener(installYoutubeOriginRule);
+chrome.runtime.onInstalled.addListener(installYoutubeOriginRule);
 
 const commands = {
   async ping() {
