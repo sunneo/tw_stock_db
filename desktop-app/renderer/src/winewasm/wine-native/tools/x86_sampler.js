@@ -208,6 +208,38 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_X87_INLINE === '0') cpu.x87Inline = false;   // §2.148 inline on/off A/B
     if (process.env.SAMPLER_X87_PC53 === '0') cpu.x87Pc53 = false;   // §2.149 PC53 arith A/B
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
+    if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
+    if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;   // §2.154 指令序列 n-gram 量測
+    if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
+      const dir = process.env.SAMPLER_TCACHE;
+      try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* 目錄已存在 */ }
+      // §2.154 預載：逐檔 sync 讀在執行中太貴（Quake 暖啟 tcacheMs 2.3s）；啟動時整批讀進 Map，
+      // get 只查 Map（瀏覽器 IndexedDB 後端同型：非同步預載後同步查詢）。put 寫檔＋進 Map。
+      const tcMap = new Map(); const tcPre0 = performance.now();
+      try {
+        const tcPrefix = 'tc' + (J.TCACHE_VERSION || 0) + '-';
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith('.wasm') || !f.startsWith(tcPrefix)) continue;   // 舊版 key 永遠不會命中，跳過預載
+          const key = f.slice(0, -5);
+          try {
+            const meta = JSON.parse(fs.readFileSync(path.join(dir, key + '.json'), 'utf8'));
+            tcMap.set(key, { bytes: new Uint8Array(fs.readFileSync(path.join(dir, f))), escRecs: meta.escRecs, reexec: meta.reexec });
+          } catch (_) { /* 損壞條目略過，當 miss */ }
+        }
+      } catch (_) { /* 目錄不存在＝冷啟 */ }
+      cpu.stats.tcachePreloadMs = +(performance.now() - tcPre0).toFixed(1);
+      cpu.stats.tcachePreloaded = tcMap.size;
+      cpu.translationCache = {
+        get(key) { return tcMap.get(key) || null; },
+        put(key, ent) {
+          tcMap.set(key, ent);
+          try {
+            fs.writeFileSync(path.join(dir, key + '.wasm'), Buffer.from(ent.bytes));
+            fs.writeFileSync(path.join(dir, key + '.json'), JSON.stringify({ escRecs: ent.escRecs, reexec: ent.reexec }));
+          } catch (_) { /* 快取寫入失敗不影響量測 */ }
+        },
+      };
+    }
     if (process.env.SAMPLER_GATE_DIAG) cpu.gateDiag = true;   // §2.148 gate fallback 分桶   // 量測：翻譯快取上限（§2.106，預設 2048 滿了全清）
     const rs = cpu.runSlice.bind(cpu);
     cpu.runSlice = (eip, budget) => {
@@ -472,6 +504,11 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
       gateWhy: cpu.stats.gateWhy || null,
+      tcacheHits: cpu.stats.tcacheHits || 0, tcacheMisses: cpu.stats.tcacheMisses || 0,
+      tcacheHitBytes: cpu.stats.tcacheHitBytes || 0, tcacheMs: +(cpu.stats.tcacheMs || 0).toFixed(1),
+      tcachePreloadMs: cpu.stats.tcachePreloadMs || 0, tcachePreloaded: cpu.stats.tcachePreloaded || 0,
+      tcacheKeyMs: +(cpu.stats.tcacheKeyMs || 0).toFixed(1),
+      tcacheKeyBytes: cpu.stats.tcacheKeyBytes || 0,
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
       threshold: cpu.threshold, maxCompiled: cpu.maxCompiled,
       compileHist: (() => { const h = {}; let recompiles = 0; for (const n of cpu.compileCount.values()) { h[n] = (h[n] || 0) + 1; recompiles += Math.max(0, n - 1); } return { uniqueEips: cpu.compileCount.size, recompiles, hist: h }; })(),
@@ -515,6 +552,33 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       busySecFromEnter: +(((inSliceMs - sysMs) - splitStat.busyMs) / 1000).toFixed(2),
       idleQuietMs: IDLE_MS, idle: idleInfo, interpTotal: cpu.stats.interp,
     } : null;
+    // §2.154 pattern 彙總：n-gram 靜態次數＋以進入點 jit 次數加權的動態次數（複合區塊內迴圈會低估，屬排名訊號）
+    const pattern = (() => {
+      if (!cpu || !cpu.blockPatterns) return null;
+      const grams = { 2: new Map(), 3: new Map(), 4: new Map() };
+      let totInstr = 0, maxInstr = 0, totWasm = 0;
+      const hotEntries = [];
+      for (const [eip, bp] of cpu.blockPatterns) {
+        totInstr += bp.ninstr; maxInstr = Math.max(maxInstr, bp.ninstr); totWasm += bp.wasmBytes;
+        const dyn = (comb.get(eip) || {}).jit || 0;
+        hotEntries.push({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), jit: dyn, ninstr: bp.ninstr, nblocks: bp.nblocks, wasmKB: +(bp.wasmBytes / 1024).toFixed(1) });
+        for (const n of [2, 3, 4]) {
+          const M = grams[n];
+          for (let i = 0; i + n <= bp.seq.length; i++) {
+            const k = bp.seq.slice(i, i + n).join(' ');
+            const g = M.get(k) || { s: 0, d: 0 }; g.s++; g.d += dyn; M.set(k, g);
+          }
+        }
+      }
+      const topG = (n) => Array.from(grams[n].entries()).map(([seq, g]) => ({ seq, static: g.s, dyn: g.d }))
+        .sort((a, b) => b.dyn - a.dyn).slice(0, 15);
+      return {
+        entries: cpu.blockPatterns.size, totInstr, avgInstr: +(totInstr / Math.max(1, cpu.blockPatterns.size)).toFixed(1),
+        maxInstr, totWasmMB: +(totWasm / 1048576).toFixed(1),
+        hotEntries: hotEntries.sort((a, b) => b.jit - a.jit).slice(0, 12),
+        ngram2: topG(2), ngram3: topG(3), ngram4: topG(4),
+      };
+    })();
     const res = {
       mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end,
       // SAMPLER_CRASHDUMP=1：結束時 dump CPU 現場（暫存器／lastEip 附近 bytes／stack／decode），診斷客體 crash 用（§2.107）
@@ -543,7 +607,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null, callHits: callTrs.map((ct) => ({ spec: ct.cfg.spec, addr: ct.addr === null ? null : '0x' + (ct.addr >>> 0).toString(16), seq: ct.tr.seq, summary: ct.tr.summary() })),
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
-      stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
+      stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),

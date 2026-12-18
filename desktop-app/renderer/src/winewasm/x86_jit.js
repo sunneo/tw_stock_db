@@ -2700,12 +2700,44 @@
     lastReexec = !memWrite;
     const bytes = E.buildBlockModule({
       minPages: o.minPages, nLocals: NLOCALS, nLocalsI64: 3, nLocalsF64: 6, body: buf.subarray(0, blen), shared,
-      tableMin: chain ? o.tableLength() : undefined,
+      tableMin: chain ? 0 : undefined,   // §2.154 正規化：表最小值不隨編譯時機變，bytes 才可進翻譯快取（實際表長 ≥0 恆成立）
       escape: hasEsc,
       guard: { cacheAddr: o.cacheAddr, protAddr: o.protAddr, pageProt: PP },
     });
     if (tm) tm.emitMs += nowMs() - tEmit0;
     return bytes;
+  }
+
+  // §2.154 翻譯快取（AOT 方向第一步）：cpu.translationCache＝同步 {get(key),put(key,ent)}，
+  // ent＝{bytes,escRecs,reexec}。key＝雙 32 位元 hash（FNV-1a＋Jenkins）over 版本、進入點、
+  // 影響 codegen 的全部選項、複合區塊每條指令的 eip＋原始位元組（binary hash 的區塊級版本：
+  // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
+  // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
+  // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
+  const TCACHE_VERSION = 2;   // v2：整段 range hash（v1 逐指令 mix，keyMs 0.67s/Diablo）
+  function tcacheKey(cpu, entry, blocks, chain) {
+    let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+    const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
+    const mixStr = (s) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); mix(0x2f); };
+    mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
+    mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
+    mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0);
+    mixStr(cpu.x87Disable || '');
+    // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
+    // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
+    const mem = cpu.mem8;
+    for (const [be, sc] of blocks) {
+      const first = sc.instrs[0], last = sc.instrs[sc.instrs.length - 1];
+      const a = first.eip >>> 0, b = (last.eip >>> 0) + last.len;
+      mix(be >>> 0); mix(a); mix(b); mix(sc.instrs.length);
+      cpu.stats.tcacheKeyBytes = (cpu.stats.tcacheKeyBytes || 0) + (b - a);
+      for (let i = a; i < b; i++) {
+        const v = mem[i];
+        h1 = Math.imul(h1 ^ v, 0x01000193);
+        h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      }
+    }
+    return 'tc' + TCACHE_VERSION + '-' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
   }
 
   // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式（一個進入點 = 一個複合區塊）。
@@ -2716,13 +2748,36 @@
       const tCollect = nowMs();
       const tm = { setupMs: 0, liveMs: 0, emitMs: 0 };
       const chain = !!cpu.table;
-      const escRecs = [];
-      const bytes = translate(blocks, eip, {
-        stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
-        shared: cpu.shared, stackFloor: cpu.stackFloor,
-        chain, tableLength: () => (chain ? cpu.table.length : 0),
-        escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Disable: cpu.x87Disable || '',
-      });
+      let escRecs = [];
+      // §2.154 翻譯快取查詢：命中跳過 translate（emit 是 compileMs 大項）；collect 仍要跑（key 需要區塊集合）。
+      // 快取任何錯誤都當 miss，正確性不依賴快取。modMs（V8 編 wasm bytes）命中後仍在。
+      let bytes = null, cachedReexec = null;
+      const tc = cpu.translationCache || null;
+      let tcKey = null; const tcT0 = tc ? nowMs() : 0; let tcMs = 0;
+      if (tc) {
+        try {
+          tcKey = tcacheKey(cpu, eip, blocks, chain);
+          cpu.stats.tcacheKeyMs = (cpu.stats.tcacheKeyMs || 0) + (nowMs() - tcT0);
+          const hit = tc.get(tcKey);
+          if (hit && hit.bytes && hit.bytes.length) {
+            bytes = hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);
+            escRecs = hit.escRecs || []; cachedReexec = !!hit.reexec;
+            cpu.stats.tcacheHits = (cpu.stats.tcacheHits || 0) + 1;
+            cpu.stats.tcacheHitBytes = (cpu.stats.tcacheHitBytes || 0) + bytes.length;
+          } else cpu.stats.tcacheMisses = (cpu.stats.tcacheMisses || 0) + 1;
+        } catch (_) { bytes = null; }
+        tcMs += nowMs() - tcT0;
+      }
+      if (!bytes) {
+        bytes = translate(blocks, eip, {
+          stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
+          shared: cpu.shared, stackFloor: cpu.stackFloor,
+          chain, tableLength: () => (chain ? cpu.table.length : 0),
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Disable: cpu.x87Disable || '',
+        });
+        if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
+      }
+      if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
       if (!cpu.escInfo) cpu.escInfo = new Map();
       for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
@@ -2800,7 +2855,7 @@
       cp.genMs += t1 - t0; cp.modMs += t2 - t1; cp.instMs += nowMs() - t2; cp.bytes += bytes.length; cp.cblocks += blocks.size;
       cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
       const fn = inst.exports.blk;
-      fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
+      fn.reexec = cachedReexec !== null ? cachedReexec : lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
       // SMC 驗證資料：複合區塊涵蓋的指令位元組區間（合併相鄰）＋ FNV-1a，
       // 分派器入口重算比對（x86_subset validateBlock，HANDOFF 2.133）。
       { const ranges = [];
@@ -2818,6 +2873,16 @@
         fn.smcRanges = ranges; fn.smcHash = h >>> 0; }
       fn.wasmBytes = bytes.length;
       fn.nblocks = blocks.size;
+      { let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length; fn.ninstr = ni; }
+      // §2.154 pattern 量測（cpu.patternDiag 才開）：記錄複合區塊指令序列（op/kind/alu 正規化），
+      // sampler 以進入點 jit 次數加權算 n-gram 頻率（macro/inline 與 idiom 抽取的依據）。
+      if (cpu.patternDiag) {
+        if (!cpu.blockPatterns) cpu.blockPatterns = new Map();
+        const seq = [];
+        for (const sc of blocks.values()) for (const ins of sc.instrs)
+          seq.push(ins.op + (ins.k ? '.' + ins.k : '') + (ins.alu ? ':' + ins.alu : ''));
+        cpu.blockPatterns.set(eip >>> 0, { seq, ninstr: fn.ninstr, nblocks: blocks.size, wasmBytes: bytes.length });
+      }
       if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
       return fn;
     };
@@ -2835,5 +2900,5 @@
     return { escapes: esc, failed, totalEscHits: esc.reduce((s, r) => s + r.hits, 0) };
   }
 
-  return { translate, collect, makeFactory, report, NLOCALS };
+  return { translate, collect, makeFactory, report, NLOCALS, TCACHE_VERSION };   // §2.154 宿主預載只讀現行版 key，舊版條目不浪費預載秒數
 }));

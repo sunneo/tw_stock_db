@@ -686,4 +686,25 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     }
 }
 
+// ---------- §2.154 翻譯快取：同碼命中、改碼 miss、結果一致 ----------
+{
+  const store = new Map();
+  const cache = { get: (k) => store.get(k) || null, put: (k, v) => store.set(k, v) };
+  const base = sumBytes(100);
+  const runCached = (mut) => {
+    const c = mkCpu(true, 1);
+    c.translationCache = cache; c.patternDiag = true;
+    const b = base.slice(); if (mut) b[1] = 50;   // mov eax,50（改碼）
+    load(c, PROG, b); prep(c); c.run(PROG); return c;
+  };
+  const c1 = runCached(false);
+  check(c1.S[0] === refSum(100) && store.size >= 1 && (c1.stats.tcacheMisses || 0) >= 1, 'tcache 冷啟 miss+put 且結果正確');
+  const c2 = runCached(false);
+  check(c2.S[0] === refSum(100) && (c2.stats.tcacheHits || 0) >= 1, 'tcache 同碼命中且結果正確');
+  check(c2.blockPatterns && c2.blockPatterns.get(PROG) && c2.blockPatterns.get(PROG).seq.length > 0, 'patternDiag 記錄指令序列');
+  const missesBefore = c2.stats.tcacheMisses || 0;
+  const c3 = runCached(true);
+  check(c3.S[0] === 50 + refSum(100) && (c3.stats.tcacheMisses || 0) >= 1, 'tcache 改碼 miss（binary hash 區分）且結果正確');
+  check(missesBefore === 0, 'tcache 暖啟全命中無 miss');
+}
 console.log('x86_subset: ' + ok + ' assertions passed');

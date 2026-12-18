@@ -1758,7 +1758,7 @@
           if (ne >= 0) { Atomics.sub(S, FUEL_SLOT, 1); eip = ne; continue; }
         }
         let f = this.blocks.get(eip);
-        if (f && f.smcRanges && !this.validateBlock(f)) {
+        if (f && f.smcRanges && !this.validateOff && !this.validateBlock(f)) {   // validateOff＝§2.154 量測 A/B 專用（關 SMC 驗證量成本；正式執行永遠不開）
           // 已編譯區塊的原始位元組被 patch（SMC）：整批丟棄翻譯、該頁列入 SMC，
           // 本次改走直譯。Storm 生成 blitter 的 jmp rel32 patch 是實例（HANDOFF 2.133）。
           if (!this.smcPages) this.smcPages = new Set();
