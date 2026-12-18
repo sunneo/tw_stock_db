@@ -86,6 +86,7 @@
     i64_const: (v) => [0x42].concat(sleb(v)),   // 只給 32 位元有號範圍內的常數
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
     i64_add: [0x7c], i64_or: [0x84], i64_shl: [0x86], i64_div_u: [0x80], i64_rem_u: [0x82], i64_le_u: [0x58],
+    i64_div_s: [0x7f], i64_rem_s: [0x81], i64_eq: [0x51], i64_lt_s: [0x53], i64_gt_s: [0x55],   // idiv（HANDOFF 2.135）
     i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],
     // comis／ucomis 用：浮點載入（align 提示 0，客體位址可未對齊）、比較、位元重釋、f32→f64 提升
     f32_load: (offset) => [0x2a].concat(uleb(0), uleb(offset >>> 0)),

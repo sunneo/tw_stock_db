@@ -785,6 +785,52 @@
       emit(op.end);
     };
 
+    // 有號除法（F7 /7，32 位元）：被除數 EDX:EAX（有號 64 位元）、除數有號 32 位元，商 → EAX、餘數 → EDX（餘數與被除數同號）。
+    // 除數為 0、商超出有號 32 位元、或 INT64_MIN/-1（wasm i64_div_s 會 trap）時交給直譯器（它丟 SIGFPE；此時還沒改任何暫存器）。
+    // Diablo 標題透明表（diabloui idiv 三處，diablo138 escape 7533 次）靠這條路徑（HANDOFF 2.135）。
+    const idivGx = (ins) => {
+      loadOp(ins.src, 32); emit(op.local_set(T1));
+      const n64 = () => {   // ((i64)(i32)EDX<<32) | (u32)EAX
+        emit(op.local_get(2)); emit(op.i64_extend_i32_s); emit(op.i64_const(32)); emit(op.i64_shl);
+        emit(op.local_get(0)); emit(op.i64_extend_i32_u); emit(op.i64_or);
+      };
+      const d64 = () => { emit(op.local_get(T1)); emit(op.i64_extend_i32_s); };
+      emit(op.local_get(T1)); emit(op.i32_eqz); emit(op.if_void);
+      escapeEmit(ins, 'idiv: divide by zero（直譯器丟 SIGFPE）');
+      emit(op.else);
+      // INT64_MIN / -1：EDX=0x80000000、EAX=0、除數=-1
+      emit(op.local_get(2)); emit(op.i32_const(-2147483648)); emit(op.i32_eq);
+      emit(op.local_get(0)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(T1)); emit(op.i32_const(-1)); emit(op.i32_eq); emit(op.i32_and);
+      emit(op.if_void);
+      escapeEmit(ins, 'idiv: quotient overflow（直譯器丟 SIGFPE）');
+      emit(op.else);
+      // 商是否超出有號 32 位元（先算商檢查，暫存器未改）
+      n64(); d64(); emit(op.i64_div_s); emit(op.i64_const(2147483647)); emit(op.i64_gt_s);
+      n64(); d64(); emit(op.i64_div_s); emit(op.i64_const(-2147483648)); emit(op.i64_lt_s);
+      emit(op.i32_or); emit(op.if_void);
+      escapeEmit(ins, 'idiv: quotient overflow（直譯器丟 SIGFPE）');
+      emit(op.else);
+      n64(); d64(); emit(op.i64_div_s); emit(op.i32_wrap_i64); emit(op.local_set(T2));
+      n64(); d64(); emit(op.i64_rem_s); emit(op.i32_wrap_i64); emit(op.local_set(R));
+      emit(op.local_get(T2)); emit(op.local_set(0));
+      emit(op.local_get(R)); emit(op.local_set(2));
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+    };
+
+    // 16 位元 inc／dec：只改低 16 位元、高 16 位元保留；旗標依 16 位元、CF 不動（與直譯器相同）。
+    // Smacker 音訊迴圈 inc r16（diablo138 escape 7384 次）靠這條路徑（HANDOFF 2.135）。
+    const incdec16Gx = (ins) => {
+      loadOp16(ins.dst); emit(op.local_set(A));
+      emit(op.i32_const(1)); emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.delta < 0 ? op.i32_sub : op.i32_add);
+      emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+      setFlags(ins.delta < 0 ? 'sub' : 'add', 16, false, true);   // skipCF
+      storeOp16(ins.dst, () => emit(op.local_get(R)));
+    };
+
     // bsf／bsr（ins.cnt＝false）與 tzcnt／lzcnt（ins.cnt＝true）。語意與直譯器相同（見 x86_subset.js 的 bitscan）：
     //   bsf/bsr：來源為 0 → 只寫 ZF＝1，目的不變，其他旗標不動；否則 ZF＝0、目的＝位元索引、SF＝CF＝OF＝PF＝0。
     //   tzcnt/lzcnt：目的＝計數（來源為 0 時 32）；CF＝來源為 0；ZF＝結果為 0；SF＝OF＝PF＝0。
@@ -820,6 +866,7 @@
         case 'cmc': emit(op.local_get(CF)); emit(op.i32_eqz); emit(op.local_set(CF)); return;
         case 'cld': emit(op.i32_const(S + 4 * 17)); emit(op.i32_const(0)); emit(op.i32_store(0)); return;
         case 'std': emit(op.i32_const(S + 4 * 17)); emit(op.i32_const(1)); emit(op.i32_store(0)); return;
+        case 'cli': case 'sti': return;   // IF 未建模，no-op（HANDOFF 2.135）
         default: throw new Error('translate: flag op ' + ins.which + ' not translated');
       }
     };
@@ -1151,6 +1198,19 @@
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'mov') { storeOp16(ins.dst, () => loadOp16(ins.src)); return; }
+      if (ins.size === 16 && ins.k === 'incdec') { incdec16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'xchg') {
+        loadOp16(ins.a); emit(op.local_set(A));
+        loadOp16(ins.b); emit(op.local_set(B));
+        if (ins.a.k === 'm') {
+          storeOp16(ins.a, () => emit(op.local_get(B)));
+          storeOp16(ins.b, () => emit(op.local_get(A)));
+        } else {
+          storeOp16(ins.b, () => emit(op.local_get(A)));
+          storeOp16(ins.a, () => emit(op.local_get(B)));
+        }
+        return;
+      }
       if ((ins.size === 16 || ins.o16) && ins.k !== 'movseg') throw new Error('translate: 16-bit operand not translated');   // movseg 自行處理 66 前綴
       switch (ins.k) {
         case 'alu': aluGx(ins); return;
@@ -1247,6 +1307,23 @@
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.local_get(T1)); emit(op.i32_store(0));
           return;
+        case 'pushad': {   // pushad：esp-=32 後依序存 edi..eax（推入的 esp 是原值）；o16 形式被 16 位元閘門擋下走逃脫（HANDOFF 2.135）
+          emit(op.local_get(ESP)); emit(op.local_set(T1));   // esp0
+          emit(op.local_get(ESP)); emit(op.i32_const(32)); emit(op.i32_sub); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); nullGuard(32, 2); memWrite = true;
+          const st = (off, reg) => { emit(op.local_get(ESP)); emit(op.local_get(reg)); emit(op.i32_store(off)); };
+          st(0, 7); st(4, 6); st(8, 5);
+          emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(12));
+          st(16, 3); st(20, 2); st(24, 1); st(28, 0);
+          return;
+        }
+        case 'popad': {   // popad：edi..eax 依序讀回，esp 那格略過，esp+=32
+          emit(op.local_get(ESP)); nullGuard(32, 1);
+          const ld = (off, reg) => { emit(op.local_get(ESP)); emit(op.i32_load(off)); emit(op.local_set(reg)); };
+          ld(0, 7); ld(4, 6); ld(8, 5); ld(16, 3); ld(20, 2); ld(24, 1); ld(28, 0);
+          emit(op.local_get(ESP)); emit(op.i32_const(32)); emit(op.i32_add); emit(op.local_set(ESP));
+          return;
+        }
         case 'pushf': {
           // EFLAGS＝0x202 | CF | PF<<2 | ZF<<6 | SF<<7 | OF<<11（與直譯器相同）
           emit(op.i32_const(0x202));
@@ -1276,7 +1353,9 @@
         case 'imul': if (ins.size === 16) throw new Error('translate: 16-bit imul（交給直譯器）'); imulGx(ins); return;
         case 'muldiv':
           if (ins.size === 8 || ins.size === 16) throw new Error('translate: 8/16-bit mul/div（交給直譯器）');
-          if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins); else mulGx(ins);
+          if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins);
+          else if (ins.kind === 'idiv' && (!ins.size || ins.size === 32)) idivGx(ins);
+          else mulGx(ins);
           return;
         case 'flag': flagGx(ins); return;
         case 'bitscan': bitscanGx(ins); return;

@@ -153,7 +153,7 @@
       if (b === 0x9d) return { op: 'gx', k: 'popf', o16 };
       if (b === 0xc9) return { op: 'gx', k: 'leave' };
       if (b === 0xc8) { const sz = i16() & 0xffff; const lvl = u8() & 31; return { op: 'gx', k: 'enter', sz, lvl }; }   // enter imm16, imm8
-      if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfc: 'cld', 0xfd: 'std' }[b] };
+      if (b === 0xf5 || b === 0xf8 || b === 0xf9 || b === 0xfa || b === 0xfb || b === 0xfc || b === 0xfd) return { op: 'gx', k: 'flag', which: { 0xf5: 'cmc', 0xf8: 'clc', 0xf9: 'stc', 0xfa: 'cli', 0xfb: 'sti', 0xfc: 'cld', 0xfd: 'std' }[b] };   // cli／sti：IF 未建模，no-op（Diablo 標題路徑，HANDOFF 2.135）
       if (b === 0x8c || b === 0x8e) {   // mov r/m16 ↔ 段暫存器（只有 GS 有意義；其他段是扁平的）
         const mo = modrm(32);
         return { op: 'gx', k: 'movseg', to: b === 0x8e, seg: mo.reg, rm: mo.rm, o16 };
@@ -1355,6 +1355,7 @@
             case 'cmc': S[10] = S[10] ? 0 : 1; break;
             case 'cld': S[SLOT_DF] = 0; break;
             case 'std': S[SLOT_DF] = 1; break;
+            case 'cli': case 'sti': break;   // IF 未建模（pushf 固定 IF=1）
             default: throw new Error('bad flag op ' + ins.which);
           }
           return next;
