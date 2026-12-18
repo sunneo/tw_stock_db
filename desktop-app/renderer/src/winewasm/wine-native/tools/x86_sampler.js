@@ -471,7 +471,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -624,6 +624,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl,
+      reqStats: globalThis.__wineReqStats ? (() => { const s = globalThis.__wineReqStats; const by = Object.entries(s.byCode || {}).map(([name, e]) => ({ name, n: e.n, ms: +e.ms.toFixed(1), varBytes: e.varBytes, replyVarBytes: e.replyVarBytes })).sort((a, b) => b.ms - a.ms); return { ...s, byCode: undefined, codeNames: undefined, reqTop: by.slice(0, 15), reqTopByN: by.slice().sort((a, b) => b.n - a.n).slice(0, 15) }; })() : null,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,

@@ -5,7 +5,7 @@
 
 // ---- Buffer：Uint8Array 的子類，補上用到的方法 ----
 class Buffer extends Uint8Array {
-  static from(v, enc) {
+  static from(v, enc, len) {
     if (typeof v === 'string') {
       let b;
       if (enc === 'utf16le' || enc === 'ucs2') { b = new Uint8Array(v.length * 2); for (let i = 0; i < v.length; i++) { const c = v.charCodeAt(i); b[2 * i] = c & 255; b[2 * i + 1] = c >> 8; } }
@@ -14,7 +14,9 @@ class Buffer extends Uint8Array {
       else b = new TextEncoder().encode(v);
       return new Buffer(b.buffer, b.byteOffset, b.length);
     }
-    if (v instanceof ArrayBuffer) return new Buffer(v);
+    // §2.157：Buffer.from(arrayBuffer, byteOffset, length) 須尊重 offset/length
+    // （舊版忽略，回傳整塊 buffer，sharedSync 因此每次都誤判變動、全量複製 172KB）。
+    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer)) return new Buffer(v, enc || 0, len);
     const a = Uint8Array.from(v);
     return new Buffer(a.buffer, a.byteOffset, a.length);
   }

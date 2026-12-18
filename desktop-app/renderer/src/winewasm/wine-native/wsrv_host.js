@@ -220,20 +220,32 @@ class Wsrv {
     return true;
   }
   call(reqCode, reqBytes, varBytes = null) {
+    // §2.157：req/reply scratch 重用——舊版每請求 malloc 三塊且不 free（heap 一路長、
+    // 還多一次零填 buf 配置複製）。單執行緒且 call 不重入時重用固定 scratch；
+    // 重入（wasm 回呼 JS 再 call）走舊 malloc 路徑。var 大小不一，malloc 後 free 回 exact-size 池。
     const RS = this.exp.wsrv_request_size();
-    const reqP = this.malloc(RS);
-    const buf = new Uint8Array(RS); buf.set(reqBytes.subarray(0, RS));
-    this.putBytes(reqP, buf);
+    const repSize = this.exp.wsrv_reply_size();
+    const scratch = !this.callBusy;
+    let reqP, repP;
+    if (scratch) {
+      this.callBusy = true;
+      if (!this.callScratch) this.callScratch = { reqP: this.malloc(RS), repP: this.malloc(repSize) };
+      reqP = this.callScratch.reqP; repP = this.callScratch.repP;
+    } else { reqP = this.malloc(RS); repP = this.malloc(repSize); }
+    const u = this.u8();
+    u.fill(0, reqP, reqP + RS); u.set(reqBytes.subarray(0, RS), reqP);
     let varP = 0;
     if (varBytes && varBytes.length) { varP = this.malloc(varBytes.length); this.putBytes(varP, varBytes); }
-    const repSize = this.exp.wsrv_reply_size();
-    const repP = this.malloc(repSize);
     this.lastReqCode = reqCode;   // 最近一次請求的索引（診斷用：卡住時記錄等待中的請求，見 DeadlineError）
+    const rs = globalThis.__wineReqStats, rsT0 = rs ? performance.now() : 0;   // §2.157 REQSTATS
     const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
-    sharedSync(this); if (process.env.SHAREDDBG) sharedDump('after');
+    if (rs) { rs.wsrvCallMs = (rs.wsrvCallMs || 0) + (performance.now() - rsT0); rs.wsrvCalls = (rs.wsrvCalls || 0) + 1; }
+    sharedSync(this, reqCode); if (process.env.SHAREDDBG) sharedDump('after');
     const reply = this.bytes(repP, repSize);
     const dp = this.exp.wsrv_reply_data_ptr(), dn = this.exp.wsrv_reply_data_size();
     const replyVar = dn ? this.bytes(dp, dn) : new Uint8Array(0);
+    if (varP) this.free(varP);
+    if (scratch) this.callBusy = false;
     return { status, reply, replyVar };
   }
 }
@@ -262,20 +274,88 @@ function sharedRegister(w, at, len, hfd, off) {
 }
 function sharedDump(tag) { for (const c of SHARED_MAPS) console.log('SHAREDMAP', tag, c.w.constructor.name, 'at=0x' + c.at.toString(16), 'len=' + c.len, 'off=' + c.off, 'hfd=' + c.hfd, 'obj@0x10=' + Buffer.from(c.w.u8().subarray(c.at + 0x10, c.at + 0x40)).toString('hex')); }
 function sharedUnmap(w, at) { for (let i = SHARED_MAPS.length - 1; i >= 0; i--) if (SHARED_MAPS[i].w === w && SHARED_MAPS[i].at === at) SHARED_MAPS.splice(i, 1); }
-function sharedSync(server) {
+// §2.157：sharedSync 比對改 wasm cmp_range（i64 逐字、回傳首/末差異索引）。
+// 舊路徑三重浪費：shim Buffer.from(buffer,off,len) 忽略 offset/length 回傳整塊
+// wasm memory，Buffer.compare 恆不等（cmp=1、實際 diff=0），於是每請求都把
+// 172KB desktop heap 全量複製到 shadow 與 client（Diablo 35s：sharedSync
+// 0.71-0.84s、比對 2.1-2.9GB、changed=2×calls）。shadow 改放 server wasm
+// memory 內（malloc），cmp_range 直接比兩段 memory；有差異也只複製變動範圍。
+// cmp_range C 原始碼（clang --target=wasm32 -O3 -nostdlib --import-memory）：
+//   int cmp_range(const unsigned char*a,const unsigned char*b,int n,int*last){
+//     int first=-1,l=-1; const unsigned long long*a8=a,*b8=b; int n8=n>>3;
+//     for(k<n8) if(a8[k]!=b8[k]) for(j<8){idx=k*8+j; if(a[idx]!=b[idx]){first<0&&(first=idx); l=idx;}}
+//     for(i=n8<<3;i<n;i++) if(a[i]!=b[i]){first<0&&(first=i); l=i;}
+//     *last=l; return first; }
+const CMP_WASM_B64 = 'AGFzbQEAAAABCQFgBH9/f38BfwIPAQNlbnYGbWVtb3J5AgABAwIBAAcNAQljbXBfcmFuZ2UAAAr5AwH2AwEUfwJAAkAgAkEDdSIEQQFODQBBfyEFQX8hBgwBC0EAIQdBfyEGQX8hBQNAAkAgACAHaiIIKQMAIAEgB2oiCSkDAFENACAGIAYgByAGQX9KGyAILQAAIAktAABGIgobIgYgBiAHQQFqIgsgBkF/ShsgCEEBai0AACAJQQFqLQAARiIMGyIGIAYgB0ECaiINIAZBf0obIAhBAmotAAAgCUECai0AAEYiDhsiBiAGIAdBA2oiDyAGQX9KGyAIQQNqLQAAIAlBA2otAABGIhAbIgYgBiAHQQRqIhEgBkF/ShsgCEEEai0AACAJQQRqLQAARiISGyIGIAYgB0EFaiITIAZBf0obIAhBBWotAAAgCUEFai0AAEYiFBsiBiAGIAdBBmoiFSAGQX9KGyAIQQZqLQAAIAlBBmotAABGIhYbIgYgBiAHQQdqIhcgBkF/ShsgCEEHai0AACAJQQdqLQAARiIIGyEGIAUgByAKGyALIAwbIA0gDhsgDyAQGyARIBIbIBMgFBsgFSAWGyAXIAgbIQULIAdBCGohByAEQX9qIgQNAAsLAkAgAkF4cSIHIAJGDQADQCAGIAYgByAGQX9KGyAAIAdqLQAAIAEgB2otAABGIggbIQYgBSAHIAgbIQUgB0EBaiIHIAJIDQALCyADIAU2AgAgBgsAHgRuYW1lAAkIY21wLndhc20BDAEACWNtcF9yYW5nZQBnCXByb2R1Y2VycwEMcHJvY2Vzc2VkLWJ5AQxVYnVudHUgY2xhbmdAMjMuMS44ICgrKzIwMjYxMjAxMDc0MDI1KzA3ZDFlZWQ3ODNmMy0xfmV4cDF+MjAyNjEyMDExOTQwMzYuMTA0KQCUAQ90YXJnZXRfZmVhdHVyZXMIKwtidWxrLW1lbW9yeSsPYnVsay1tZW1vcnktb3B0KxZjYWxsLWluZGlyZWN0LW92ZXJsb25nKwptdWx0aXZhbHVlKw9tdXRhYmxlLWdsb2JhbHMrE25vbnRyYXBwaW5nLWZwdG9pbnQrD3JlZmVyZW5jZS10eXBlcysIc2lnbi1leHQ=';
+let cmpModule = null;
+function cmpFnFor(server) {
+  if (server.__cmpFn !== undefined) return server.__cmpFn;
+  try {
+    if (!cmpModule) {
+      const bin = typeof atob === 'function'
+        ? Uint8Array.from(atob(CMP_WASM_B64), (c) => c.charCodeAt(0))
+        : Buffer.from(CMP_WASM_B64, 'base64');
+      cmpModule = new WebAssembly.Module(bin);
+    }
+    const inst = new WebAssembly.Instance(cmpModule, { env: { memory: server.mem } });
+    server.__cmpLastPtr = server.malloc(4);
+    server.__cmpFn = inst.exports.cmp_range;
+  } catch (_) { server.__cmpFn = null; }
+  return server.__cmpFn;
+}
+// §2.157：唯讀 request 後跳過 sharedSync 全掃（172KB×每請求，Diablo 35s 共
+// 2.56GB/0.89s）。getter 不應改 desktop heap；即使改了，下一個 mutating
+// request／poll／256 次跳過／100ms 任一先到就補同步，staleness 有界。
+// code 號碼見 request_codes.json：get_window_property=166、get_window_tree=152、
+// get_update_region=161、get_visible_region=158、get_window_list=149、
+// get_window_region=159、get_window_info=145、get_key_value=92、
+// enum_key_value=93、enum_key=90、open_key=87、get_mapping_info=65、
+// get_handle_fd=48、get_queue_status=116、get_atom_information=111、
+// find_atom=110、get_process_info=9、get_thread_info=14、query_event=32、
+// get_file_info=51、get_volume_info=52、get_timer_info=104、is_window_hung=127。
+const SHARED_SYNC_READONLY = new Set([166, 152, 161, 158, 149, 159, 145, 92, 93, 90, 87, 65, 48, 116, 111, 110, 9, 14, 32, 51, 52, 104, 127]);
+function sharedSync(server, reqCode) {
+  const rs = globalThis.__wineReqStats;   // §2.157 REQSTATS 量測專用（未開為 undefined）
+  const rsT0 = rs ? performance.now() : 0;
+  if (reqCode !== undefined && SHARED_SYNC_READONLY.has(reqCode)) {
+    const now = performance.now();
+    if ((server.__syncSkipped = (server.__syncSkipped || 0) + 1) < 256 && now - (server.__syncLast || 0) < 100) {
+      if (rs) { rs.sharedSkipped = (rs.sharedSkipped || 0) + 1; rs.sharedSyncCalls = (rs.sharedSyncCalls || 0) + 1; }
+      return;
+    }
+  }
+  server.__syncSkipped = 0; server.__syncLast = performance.now();
+  if (rs) { rs.sharedSyncCalls = (rs.sharedSyncCalls || 0) + 1; if (!rs.sharedMaps) rs.sharedMaps = SHARED_MAPS.filter((e) => e.w === server).map((e) => ({ at: '0x' + e.at.toString(16), len: e.len })); }
+  const cmp = cmpFnFor(server);
   for (const e of SHARED_MAPS) {
     if (e.w !== server) continue;
     const cur = server.u8().subarray(e.at, e.at + e.len);
-    if (Buffer.compare(Buffer.from(cur.buffer, cur.byteOffset, cur.length), e.shadow) === 0) continue;
-    if (process.env.SHAREDDBG) { let d = 0; for (let i = 0; i < e.len; i++) if (cur[i] !== e.shadow[i]) { d = i; break; } console.log('SHAREDSYNC firstdiff=0x' + d.toString(16), 'at', Buffer.from(cur.subarray(Math.max(0, d - 16), d + 48)).toString('hex'), 'clients', SHARED_MAPS.filter((c) => c.w !== server && c.hfd === e.hfd).length); }
-    e.shadow = Buffer.from(cur);
+    if (rs) rs.sharedCompareBytes = (rs.sharedCompareBytes || 0) + e.len;
+    let first = -1, last = -1;
+    if (cmp) {
+      if (!e.shadowPtr) { e.shadowPtr = server.malloc(e.len); server.u8().set(server.u8().subarray(e.at, e.at + e.len), e.shadowPtr); first = 0; last = e.len - 1; }
+      else { first = cmp(e.at, e.shadowPtr, e.len, server.__cmpLastPtr); if (first < 0) continue; last = server.dv().getInt32(server.__cmpLastPtr, true); }
+    } else {
+      if (Buffer.compare(Buffer.from(cur.buffer, cur.byteOffset, cur.length), e.shadow) === 0) continue;
+      first = 0; last = e.len - 1;
+    }
+    if (rs) {
+      rs.sharedChanged = (rs.sharedChanged || 0) + 1;
+      rs.sharedChangedBytes = (rs.sharedChangedBytes || 0) + (last - first + 1);
+      if (e.len > 4096 && rs.sharedChanged % 500 < 2) (rs.sharedDiffSamples = rs.sharedDiffSamples || []).push({ len: e.len, first, last });
+    }
+    if (process.env.SHAREDDBG) console.log('SHAREDSYNC diff', first, last, 'clients', SHARED_MAPS.filter((c) => c.w !== server && c.hfd === e.hfd).length);
+    const range = server.u8().subarray(e.at + first, e.at + last + 1);
+    if (e.shadowPtr) server.u8().set(range, e.shadowPtr + first); else e.shadow.set(range, first);
     for (const c of SHARED_MAPS) {
       if (c.w === server || c.hfd !== e.hfd) continue;
       const lo = Math.max(e.off, c.off), hi = Math.min(e.off + e.len, c.off + c.len);
-      if (hi > lo) c.w.u8().set(cur.subarray(lo - e.off, hi - e.off), c.at + (lo - c.off));
+      const dLo = Math.max(lo, e.off + first), dHi = Math.min(hi, e.off + last + 1);
+      if (dHi > dLo) c.w.u8().set(server.u8().subarray(e.at + (dLo - e.off), e.at + (dHi - e.off)), c.at + (dLo - c.off));
       if (c.at === 0x7ffe0000) mirrorKuser(c.w);
     }
   }
+  if (rs) rs.sharedSyncMs = (rs.sharedSyncMs || 0) + (performance.now() - rsT0);
 }
 
 // ---- 共用 libc ----
@@ -775,8 +855,8 @@ function LIBC(w) {
     if (process.env.POLLDBG && w.fds.get(fd) && w.fds.get(fd).t === 'pipe_w') console.log('WAKE', fd, Buffer.from(data).toString('hex'));
     const o = w.fds.get(fd);
     if (o) {
-      if (o.t === 'capture') { for (const b of data) o.buf.push(b); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
-      if (o.t === 'pipe_w') { for (const b of data) o.q.buf.push(b); return n; }
+      if (o.t === 'capture') { for (let i = 0; i < data.length; i++) o.buf.push(data[i]); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
+      if (o.t === 'pipe_w') { for (let i = 0; i < data.length; i++) o.q.buf.push(data[i]); return n; }
       if (o.t === 'host') { const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null; const k = fs.writeSync(o.hfd, data, 0, data.length, p); if (p !== null) hpos.set(o.hfd, p + k); return k; }
       if (o.t === 'req') { if (!w.onRequest) throw new Error('寫入請求 fd 但未設定傳輸'); w.onRequest(data); return n; }
       setErr(EBADF); return -1;

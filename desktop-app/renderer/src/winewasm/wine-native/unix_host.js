@@ -38,6 +38,10 @@ class UnixHost {
     this.serverStarted = false;
     this.codes = null;
     this.winClass = new Map();
+    // §2.157 REQSTATS=1 量測專用：wineserver request 分段（dispatch/srv.call/reqAppend/reply
+    // 位元組＋逐 code 次數/毫秒），發布到 globalThis 供 sampler 讀；未開時只多一個 boolean 檢查。
+    this.reqStats = process.env.REQSTATS ? { n: 0, dispatchMs: 0, srvCallMs: 0, reqAppendMs: 0, reqAppendCalls: 0, reqBytes: 0, replyBytes: 0, byCode: {} } : null;
+    if (this.reqStats) globalThis.__wineReqStats = this.reqStats;
     this.lastDialog = 0; this.dialogCount = 0;   // 最新 SDlgDialog hwnd，fErase 修正只套其子 SDlgStatic（隱藏的舊 dialog static 直寫 surface 會蓋畫面，diablo261）   // hwnd -> class name（create_window var），SDlgStatic erase 修正用（見 dispatch）
   }
 
@@ -61,8 +65,14 @@ class UnixHost {
 
   // ---- 請求傳輸 ----
   reqAppend(bytes) {
+    const rsT0 = this.reqStats ? performance.now() : 0;
+    if (this.reqStats) { this.reqStats.reqAppendCalls++; this.reqStats.reqBytes += bytes.length; }
+    try { return this.reqAppendInner(bytes); }
+    finally { if (this.reqStats) this.reqStats.reqAppendMs += performance.now() - rsT0; }
+  }
+  reqAppendInner(bytes) {
     const RS = this.srv.exp.wsrv_request_size();
-    for (const b of bytes) this.reqBuf.push(b);
+    for (let i = 0; i < bytes.length; i++) this.reqBuf.push(bytes[i]);   // §2.157 index push（for-of iterator 約慢 2.6 倍，微基準）
     for (;;) {
       if (!this.pending) {
         if (this.reqBuf.length < RS) return;
@@ -73,7 +83,7 @@ class UnixHost {
       if (need > 0) {
         if (this.reqBuf.length === 0) return;
         const take = this.reqBuf.splice(0, Math.min(need, this.reqBuf.length));
-        for (const b of take) this.pending.var.push(b);
+        for (let i = 0; i < take.length; i++) this.pending.var.push(take[i]);
       }
       if (this.pending.var.length < this.pending.reqSize) return;
       const p = this.pending;
@@ -83,6 +93,7 @@ class UnixHost {
   }
 
   dispatch(code, header, varBytes) {
+    const rsT0 = this.reqStats ? performance.now() : 0;
     if (code === this.codes.init_first_thread) {
       // reply_fd（@24）對應的管線寫端 → 此執行緒的回覆佇列（管線讀端由 unix 側的 read(reply_fd) 取得）
       const rf = header.readInt32LE(24);
@@ -100,7 +111,9 @@ class UnixHost {
     // 輸入注入（§2.23）：客體要取訊息（get_message）時，先把腳本的下一個輸入事件送進佇列，之後的回覆才看得到它
     if (this.srv.inputDebug && (code === this.codes.get_message || code === this.codes.get_queue_status)) console.log('REQ', code === this.codes.get_message ? 'get_message' : 'get_queue_status', 'pending=' + this.srv.inputPending());
     if (code === this.codes.get_message && this.srv.inputPending()) this.srv.feedInput();
+    const rsSrvT0 = this.reqStats ? performance.now() : 0;
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (this.reqStats) this.reqStats.srvCallMs += performance.now() - rsSrvT0;
     if (code === this.codes.create_window && !r.status && r.reply.length >= 12) {
       const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
       const hwnd = Buffer.from(r.reply).readUInt32LE(8);
@@ -141,8 +154,16 @@ class UnixHost {
       if (nm === 'get_mapping_info' && r.replyVar.length >= 60) { const v = Buffer.from(r.replyVar); console.log('MAPDBG image base=0x' + v.readUInt32LE(0).toString(16) + ' entry=0x' + v.readUInt32LE(32).toString(16) + ' map_size=0x' + v.readUInt32LE(36).toString(16) + ' machine=0x' + v.readUInt16LE(56).toString(16) + ' bits=0x' + v.readUInt8(58).toString(16) + ' file_size=' + v.readUInt32LE(68)); }
     }
     if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
-    for (const b of reply) this.replyQ.buf.push(b);
-    for (const b of r.replyVar) this.replyQ.buf.push(b);
+    for (let i = 0; i < reply.length; i++) this.replyQ.buf.push(reply[i]);
+    for (let i = 0; i < r.replyVar.length; i++) this.replyQ.buf.push(r.replyVar[i]);
+    if (this.reqStats) {
+      const ms = performance.now() - rsT0, st = this.reqStats;
+      st.n++; st.dispatchMs += ms; st.replyBytes += reply.length + r.replyVar.length;
+      if (!st.codeNames) { st.codeNames = {}; for (const k of Object.keys(this.codes)) st.codeNames[this.codes[k]] = k; }
+      const name = st.codeNames[code] || String(code);
+      const e = st.byCode[name] || (st.byCode[name] = { n: 0, ms: 0, varBytes: 0, replyVarBytes: 0 });
+      e.n++; e.ms += ms; e.varBytes += varBytes.length; e.replyVarBytes += r.replyVar.length;
+    }
   }
 
   // ---- 掛鉤（連結 Unix 側上下文與傳輸）----
