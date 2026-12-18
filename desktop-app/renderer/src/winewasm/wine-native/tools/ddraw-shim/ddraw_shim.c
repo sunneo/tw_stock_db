@@ -80,6 +80,17 @@ typedef struct { LONG left,top,right,bottom; } RECT_;
 typedef struct Palette {
   void **vt; LONG ref; DWORD entries[256]; /* PALETTEENTRY packed */
 } Palette;
+/* Diablo passes palette entries in BGR byte order (byte0=blue), opposite
+ * of PALETTEENTRY (peRed,peGreen,peBlue,peFlags): verified 2026-12-18 by
+ * drawing the raw entry bytes (entry 196 raw (84,104,252) is the title
+ * flame (252,104,84); entry 103 raw (0,0,180) is (180,0,0)) and by a
+ * known-palette 8bpp StretchDIBits probe showing Wine GDI is correct.
+ * Translate at the shim boundary so internal entries stay PALETTEENTRY;
+ * GetEntries swaps back, preserving the caller's round-trip bytes. */
+static void pal_copy_swap(DWORD *dst,const DWORD *src,DWORD n){
+  DWORD i; for(i=0;i<n;i++){ DWORD e=src[i];
+    dst[i]=(e&0xFF00FF00L)|((e&0xFF)<<16)|((e>>16)&0xFF); }
+}
 typedef struct Surface {
   void **vt; LONG ref; DWORD w,h,pitch,bpp,caps;
   BYTE *pixels; Palette *pal; struct Surface *attached; /* back buffer */
@@ -90,6 +101,14 @@ typedef struct DD {
   DWORD pal_entries[256];
 } DD;
 static DD *g_dd;
+/* DIAG2 temporary counters */
+static DWORD dg_present,dg_blt,dg_flip,dg_lock,dg_unlock,dg_setent,dg_getdc,dg_reldc;
+static LONG dg_blt_dst[4],dg_blt_src[4],dg_lock_rc[4]; static DWORD dg_blt_flags;
+static DWORD dg_hist[16]; /* DIAG7 */
+static DWORD dg_creates,dg_create_info[12]; /* DIAG6 */
+static BYTE *dg_prev; static DWORD dg_prev_cap,dg_chrows,dg_chbytes,dg_lockcaps; /* DIAG5 */
+static DWORD dg_lockdesc; /* DIAG13 */
+static DWORD dg_qi[4],dg_qin,dg_enum,dg_getcaps,dg_coop,dg_mode[3],dg_createflags,dg_stub; /* DIAG16 */
 
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
@@ -113,7 +132,52 @@ static void present(Surface *s){
   SetWindowTextA(g_dd->hwnd,g_lastlog);
   HDC dc=GetDC(g_dd->hwnd);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
-    StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi,0,0x00CC0020L);
+    /* Expand 8bpp to 32bpp ourselves so palette byte order is under
+     * shim control (title flame red, diablo78). NOTE: the stripe /
+     * missing-band artifact is in the surface content itself, not
+     * this present path: a synthetic full-surface pattern presents
+     * solid (diablo77) and the DIAG12 histogram shows exactly-zero
+     * 128-col bands inside s->pixels. Root cause still open. */
+    static DWORD *rgb; static DWORD rgb_cap;
+    if(rgb_cap<s->w*s->h){ if(rgb)free_(rgb); rgb_cap=s->w*s->h; rgb=alloc(rgb_cap*4); }
+    { DWORD *pal=s->pal?s->pal->entries:g_dd->pal_entries; DWORD x,y;
+
+      for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){
+        if(s->bpp==8){ DWORD e=pal[s->pixels[y*s->pitch+x]];
+          rgb[y*s->w+x]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF);
+        } else if(s->bpp==32){ rgb[y*s->w+x]=*(DWORD*)(s->pixels+y*s->pitch+x*4);
+        } else rgb[y*s->w+x]=0;
+      } }
+    { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+      memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
+      w32[6]=1; w32[7]=32;
+      StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
+    }
+    /* DIAG5 strip */
+    dg_present++;
+    {
+      DWORD vals[28]; int nv=0; DWORD nzrows=0,x,y;
+      for(y=0;y<s->h;y++){ int any=0;
+        for(x=0;x<s->w;x++) if(s->pixels[y*s->pitch+x]){any=1;break;}
+        if(any)nzrows++; }
+      if(dg_present<=8){dg_hist[(dg_present-1)*2]=dg_chbytes;dg_hist[(dg_present-1)*2+1]=nzrows;}
+      /* DIAG16: QI IIDs + device query counters */
+      vals[nv++]=0xD1A60018L; vals[nv++]=dg_present; vals[nv++]=nzrows;
+      vals[nv++]=dg_qi[0]; vals[nv++]=dg_qi[1]; vals[nv++]=dg_qi[2]; vals[nv++]=dg_qi[3];
+      vals[nv++]=dg_qin; vals[nv++]=dg_enum; vals[nv++]=dg_getcaps;
+      vals[nv++]=dg_coop; vals[nv++]=dg_mode[0]; vals[nv++]=dg_mode[1]; vals[nv++]=dg_mode[2];
+      vals[nv++]=dg_createflags; vals[nv++]=dg_stub; vals[nv++]=dg_creates;
+      vals[nv++]=dg_create_info[0]; vals[nv++]=dg_create_info[1]; vals[nv++]=dg_create_info[2];
+      vals[nv++]=dg_lockdesc; vals[nv++]=dg_setent; vals[nv++]=dg_blt; vals[nv++]=dg_flip;
+      while(nv<28)vals[nv++]=0;
+      static DWORD strip[128*28]; static BYTE bmi32[40];
+      DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+      memset_(bmi32,0,40); d32[0]=40; d32[1]=128; d32[2]=(DWORD)(-28L); w32[6]=1; w32[7]=32;
+      int i2,b; for(i2=0;i2<28;i2++)for(b=0;b<32;b++)
+        strip[i2*128+b*4]=strip[i2*128+b*4+1]=strip[i2*128+b*4+2]=strip[i2*128+b*4+3]=
+          ((vals[i2]>>(31-b))&1)?0x00FFFFFFL:0x00000000L;
+      StretchDIBits(dc,0,0,512,224,0,0,128,28,strip,bmi32,0,0x00CC0020L);
+    }
     ReleaseDC(g_dd->hwnd,dc);
   }
 }
@@ -125,14 +189,14 @@ static DWORD WINAPI Pal_Release(void*self){Palette*p=self;if(--p->ref<=0){free_(
 static HRESULT WINAPI Pal_GetCaps(void*self,DWORD*c){(void)self;if(c)*c=0x44;return DD_OK;} /* DDPCAPS_8BIT|ALLOW256 */
 static HRESULT WINAPI Pal_GetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
-  if(base+n>256)n=256-base; memcpy_(entries,p->entries+base,n*4); return DD_OK;
+  if(base+n>256)n=256-base; pal_copy_swap((DWORD*)entries,p->entries+base,n); return DD_OK;
 }
 static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DD_OK;}
 static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
-  if(base+n>256)n=256-base; memcpy_(p->entries+base,entries,n*4);
-  if(g_dd)memcpy_(g_dd->pal_entries+base,entries,n*4);
-  lognum("Pal_SetEntries n=",n); return DD_OK;
+  if(base+n>256)n=256-base; pal_copy_swap(p->entries+base,(DWORD*)entries,n);
+  if(g_dd)pal_copy_swap(g_dd->pal_entries+base,(DWORD*)entries,n);
+  dg_setent++; lognum("Pal_SetEntries n=",n); return DD_OK;
 }
 static void *pal_vt[]={(void*)Pal_QI,(void*)Pal_AddRef,(void*)Pal_Release,
   (void*)Pal_GetCaps,(void*)Pal_GetEntries,(void*)Pal_Initialize,(void*)Pal_SetEntries};
@@ -158,7 +222,7 @@ static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->att
 static HRESULT WINAPI Surf_Stub(void*self){(void)self;logmsg("Surf stub called\n");return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx){
   Surface*s=self; Surface*ss=src;
-  lognum("Surf_Blt flags=",(LONG)flags);
+  dg_blt++; dg_blt_flags=flags; if(dst){dg_blt_dst[0]=dst->left;dg_blt_dst[1]=dst->top;dg_blt_dst[2]=dst->right;dg_blt_dst[3]=dst->bottom;} if(srcrect){dg_blt_src[0]=srcrect->left;dg_blt_src[1]=srcrect->top;dg_blt_src[2]=srcrect->right;dg_blt_src[3]=srcrect->bottom;} lognum("Surf_Blt flags=",(LONG)flags);
   if(flags&DDBLT_COLORFILL){
     DWORD color=fx?((DWORD*)fx)[20]:0; /* DDBLTFX.dwFillColor offset 80 */
     DWORD x,y; DWORD bytes=s->bpp/8;
@@ -197,7 +261,7 @@ static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*sr
 static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   Surface*s=self;(void)target;(void)flags;
   Surface *back=s->attached;
-  logmsg("Surf_Flip\n");
+  dg_flip++; logmsg("Surf_Flip\n");
   if(back&&back->pixels&&s->pixels){
     DWORD n=s->pitch*s->h; if(back->pitch*back->h<n)n=back->pitch*back->h;
     memcpy_(s->pixels,back->pixels,n);
@@ -212,7 +276,7 @@ static HRESULT WINAPI Surf_GetAttached(void*self,void*caps,void**out){
 }
 static HRESULT WINAPI Surf_GetCaps(void*self,void*caps){Surface*s=self;if(caps)*(DWORD*)caps=s->caps;return DD_OK;}
 static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
-  Surface*s=self; logmsg("Surf_GetDC\n");
+  Surface*s=self; dg_getdc++; logmsg("Surf_GetDC\n");
   if(!out)return DDERR_INVALIDPARAMS;
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
   DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi;
@@ -233,7 +297,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
   *out=s->dc; return DD_OK;
 }
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
-  Surface*s=self;(void)dc; logmsg("Surf_ReleaseDC\n");
+  Surface*s=self;(void)dc; dg_reldc++; logmsg("Surf_ReleaseDC\n");
   if(s->dibbits&&s->bpp==8){
     /* map back: nearest palette entry (exact match fast path) */
     DWORD *pal=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:NULL);
@@ -271,13 +335,20 @@ static HRESULT WINAPI Surf_IsLost(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE ev){
   Surface*s=self;(void)rc;(void)flags;(void)ev;
   if(!desc)return DDERR_INVALIDPARAMS;
+  dg_lock++; dg_lockcaps=s->caps; dg_lockdesc=((DWORD*)desc)[0]; if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
+  if(dg_prev_cap<s->pitch*s->h){ if(dg_prev)free_(dg_prev); dg_prev_cap=s->pitch*s->h; dg_prev=alloc(dg_prev_cap); }
+  memcpy_(dg_prev,s->pixels,s->pitch*s->h);
   fill_desc(s,desc); return DD_OK;
 }
 static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=pal;
   logmsg("Surf_SetPalette\n"); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
-  Surface*s=self;(void)rc;
+  Surface*s=self;(void)rc; dg_unlock++;
+  if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
+    for(y=0;y<s->h;y++){ int any=0;
+      for(x=0;x<s->pitch;x++) if(s->pixels[y*s->pitch+x]!=dg_prev[y*s->pitch+x]){any=1;dg_chbytes++;}
+      if(any)dg_chrows++; } }
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
@@ -301,34 +372,41 @@ static void *surf_vt[]={
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   Surface*s=alloc(sizeof(Surface)); memset_(s,0,sizeof(*s));
   s->vt=surf_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
-  s->pitch=((w*(bpp/8))+3)&~3; s->pixels=alloc(s->pitch*h);
-  memset_(s->pixels,0,s->pitch*h);
+  /* pitch = row bytes (640 for 640x480x8). A/B 2026-12-18: pitch 768
+   * (padded) and 640 both striped under 8bpp present; stripes were
+   * the GDI 8bpp StretchDIBits path, not pitch (see present()). */
+  s->pitch=((w*(bpp/8))+3)&~3;
+  /* DIAG13: 256KB zeroed guard after pixels; present() histograms it
+   * to detect writes past pitch*h (assumed-pitch overflow). */
+  s->pixels=alloc(s->pitch*h+262144);
+  memset_(s->pixels,0,s->pitch*h+262144);
   return s;
 }
 static HRESULT WINAPI DD_QI(void*self,const void*iid,void**out){
   /* accept any IID: games QI for IDirectDraw2/4/7 and use the same
    * leading vtable slots; extra slots beyond IDirectDraw are not
    * provided, so log it. */
-  (void)iid; logmsg("DD_QueryInterface (returning same object)\n");
+  if(iid&&dg_qin<4)dg_qi[dg_qin++]=((DWORD*)iid)[0];
+  logmsg("DD_QueryInterface (returning same object)\n");
   if(!out)return DDERR_INVALIDPARAMS; ((DD*)self)->ref++; *out=self; return DD_OK;
 }
 static DWORD WINAPI DD_AddRef(void*self){DD*d=self;return ++d->ref;}
 static DWORD WINAPI DD_Release(void*self){DD*d=self;lognum("DD_Release ref=",d->ref-1);
   if(--d->ref<=0){if(g_dd==d)g_dd=NULL;free_(d);return 0;}return d->ref;}
-static HRESULT WINAPI DD_Stub(void*self){(void)self;logmsg("DD stub called\n");return DD_OK;}
+static HRESULT WINAPI DD_Stub(void*self){(void)self;dg_stub++;logmsg("DD stub called\n");return DD_OK;}
 static HRESULT WINAPI DD_CreatePalette(void*self,DWORD flags,void*entries,void**out,void*unk){
   (void)self;(void)flags;(void)unk; logmsg("DD_CreatePalette\n");
   if(!out)return DDERR_INVALIDPARAMS;
   Palette*p=alloc(sizeof(Palette)); memset_(p,0,sizeof(*p));
   p->vt=pal_vt; p->ref=1;
-  if(entries)memcpy_(p->entries,entries,256*4);
-  if(g_dd&&entries)memcpy_(g_dd->pal_entries,entries,256*4);
+  if(entries)pal_copy_swap(p->entries,(DWORD*)entries,256);
+  if(g_dd&&entries)pal_copy_swap(g_dd->pal_entries,(DWORD*)entries,256);
   *out=p; return DD_OK;
 }
 static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   DD*d=self;(void)unk;
   if(!desc||!out)return DDERR_INVALIDPARAMS;
-  DWORD *dd=desc; DWORD flags=dd[1], caps=dd[26];
+  DWORD *dd=desc; DWORD flags=dd[1], caps=dd[26]; dg_createflags=flags;
   DWORD w=(flags&DDSD_WIDTH)?dd[3]:d->w;
   DWORD h=(flags&DDSD_HEIGHT)?dd[2]:d->h;
   DWORD bpp=d->bpp?d->bpp:8;
@@ -336,6 +414,8 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   lognum("DD_CreateSurface caps=",(LONG)caps);
   lognum("  w=",w); lognum("  h=",h); lognum("  bpp=",bpp);
   Surface*s=new_surface(w,h,bpp,caps);
+  if(dg_creates<4){dg_create_info[dg_creates*3]=w;dg_create_info[dg_creates*3+1]=h;dg_create_info[dg_creates*3+2]=caps;}
+  dg_creates++;
   if(caps&DDSCAPS_PRIMARYSURFACE){
     d->primary=s;
     DWORD back=(flags&DDSD_BACKBUFFERCOUNT)?dd[5]:0;
@@ -348,11 +428,11 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   *out=s; return DD_OK;
 }
 static HRESULT WINAPI DD_EnumDisplayModes(void*self,DWORD flags,void*desc,void*ctx,void*cb){
-  (void)self;(void)flags;(void)desc;(void)ctx;(void)cb;
+  (void)self;(void)flags;(void)desc;(void)ctx;(void)cb; dg_enum++;
   logmsg("DD_EnumDisplayModes (none reported)\n"); return DD_OK;
 }
 static HRESULT WINAPI DD_GetCaps(void*self,void*drv,void*hel){
-  (void)self; logmsg("DD_GetCaps\n");
+  (void)self; dg_getcaps++; logmsg("DD_GetCaps\n");
   if(drv){DWORD*d=drv;DWORD sz=d[0];memset_(d,0,sz>380?380:sz);d[0]=sz;
     d[1]=0x00000001|0x00000040|0x00000200; /* DDSCAPS? caps: BLT|... */ }
   if(hel){DWORD*d=hel;DWORD sz=d[0];memset_(d,0,sz>380?380:sz);d[0]=sz;}
@@ -374,10 +454,10 @@ static HRESULT WINAPI DD_GetVerticalBlankStatus(void*self,BOOL*inblank){
 }
 static HRESULT WINAPI DD_RestoreDisplayMode(void*self){(void)self;logmsg("DD_RestoreDisplayMode\n");return DD_OK;}
 static HRESULT WINAPI DD_SetCooperativeLevel(void*self,HWND hwnd,DWORD flags){
-  DD*d=self; d->hwnd=hwnd; lognum("DD_SetCooperativeLevel flags=",(LONG)flags); return DD_OK;
+  DD*d=self; d->hwnd=hwnd; dg_coop=flags; lognum("DD_SetCooperativeLevel flags=",(LONG)flags); return DD_OK;
 }
 static HRESULT WINAPI DD_SetDisplayMode(void*self,DWORD w,DWORD h,DWORD bpp){
-  DD*d=self; d->w=w;d->h=h;d->bpp=bpp;
+  DD*d=self; d->w=w;d->h=h;d->bpp=bpp; dg_mode[0]=w;dg_mode[1]=h;dg_mode[2]=bpp;
   lognum("DD_SetDisplayMode w=",w);lognum("  h=",h);lognum("  bpp=",bpp);
   return DD_OK;
 }

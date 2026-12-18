@@ -2236,3 +2236,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **資產缺口（明確回報）**：hid/setupapi/cabinet/msacm32 與音訊 DLL（mcicda/mciwave/mciseq/midimap/mmdevapi/mciavi32/mciqtz32）僅本地 muse-wine-assets manifest，未上 wspi-wasm-assets；頁面端 cd_audio handler 原始碼位置待 leader 指認（對映見 §2.127），接上前不宣稱 app 內出聲；waveOut/dsound 裝置數仍 0。
 - **下一步**：(1) Diablo present 條紋（上）；(2) waveOut/dsound host 橋接 pcm_bridge；(3) 頁面端 cd_audio handler；(4) D3D8/9、Glide、D2D 最小里程碑 DESIGN；(5) WinQuake 幀時間續優化（0.585s/幀）；(6) unix_min 下次重建時 free_ranges C patch 正式入碼。
 - 夜間排程 wine-quake-diablo-night 於本節後移除（06:00 截止任務完成）。
+
+### 2.130 Diablo 畫面判讀＋條紋根因收窄（2026-12-18 09:2x-10:1x，Muse 推進）
+
+- **畫面階段判讀（使用者 09:02 糾正後）**：diablo52/78/82/83/85 同一畫面是 DIABLO 標題 logo（可見 I/A/O 字形帶），不是 Blizzard 商標；標題本應火焰紅。palette 經 pal_copy_swap（邊界換 R/B，GetEntries 換回）＋present 自行 8bpp->32bpp 展開後，標題紅色正確（diablo78/82/83/85，截圖 ~/workspace/wine-takeover/diablo82-shot.png 等）。藍色不是商標本色，是舊路徑 R/B 對調；此判讀以主畫面（標題）顏色驗證，非預設。
+- **條紋在 surface 內容本身，不在 present**：synthetic 全幅圖案 present solid（diablo77，左上黑塊是 DIAG strip 覆蓋 512x224）；shim 在 present 內把 pixels 填棋盤格再展開亦 solid（diablo84），故 shim 讀/寫 surface 記憶體與 32bpp StretchDIBits 皆正常。DIAG12/13/14 histogram：surface 內 128 欄寬交替缺失（col64 blocks [32,27,4,3,25,24,0,0,22,22]/256，384-511 全零）、**只有偶數列有內容（even 154 / odd 0，nzrows 154，y84-394）**、256KB guard 區全零（無 pitch 溢寫）。
+- **game 路徑單純**：creates=1（僅 primary 640x480 caps 0x200，createflags=1）、coop=0x13、mode 640x480x8、Lock desc 108、Blt/Flip/GetDC/QI/EnumDisplayModes/GetCaps 皆 0、SetEntries=2。pitch A/B：640/768/1280 皆條紋且 stride 隨 reported pitch 縮放（1280 更稀，diablo86），非硬編 stride、非 pitch 本身。有效寫入 pattern = 列 stride 2*pitch、128-byte chunk stride 256，src/dst 同步雙倍推進的形狀；根因未定（Storm blitter 迴圈指令被 JIT 誤譯 vs game 依某回報值選 interlaced 路徑）。
+- **SAMPLER_JIT=0 是假關閉**：x86_sampler.js `jitOn = !!process.env.SAMPLER_JIT`，字串 "0" 為 truthy，diablo81 其實仍 JIT。真正 unset 後純直譯 45s 僅 guiFrames=1（diablo88，39.9s 首幀），exec 60s cap 內到不了標題，JIT vs 直譯 A/B 尚未完成。下一步：JIT 加位址範圍排除（只直譯 storm.dll blitter）或反組譯 Storm 複製迴圈找雙倍推進指令，再以 x86_subset_test 補該指令回歸。
+- **量測（同條件）**：diablo82 JIT 24s present150 nzrows154；diablo83 present164 nzrows154 even154/odd0；diablo85 present103 nzrows152。截圖取回 ~/workspace/wine-takeover/diablo82/83/84/85/86/88-shot.png（84=棋盤格探針，88=純直譯未到標題）。
+- **測試**：x86_subset 202 assertions（37.8s）、virtual_media 7/7、pcm_bridge 8/8（Electron node，本輪重跑）。未 deploy：DIAG strip 仍覆蓋畫面左上、條紋未修，不符明顯改善 deploy 條件。他人 5 檔未動；永遠不讀 builtin-secrets.json。
+- **資產缺口（不變）**：hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地 muse-wine-assets，未上 wspi-wasm-assets；web SHA pin 未更新（--no-web）；renderer 頁面側 cd_audio handler、waveOut/dsound 裝置數仍待辦（畫面之後）。
