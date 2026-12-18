@@ -109,6 +109,7 @@ static DWORD dg_creates,dg_create_info[12]; /* DIAG6 */
 static BYTE *dg_prev; static DWORD dg_prev_cap,dg_chrows,dg_chbytes,dg_lockcaps; /* DIAG5 */
 static DWORD dg_lockdesc; /* DIAG13 */
 static DWORD dg_qi[4],dg_qin,dg_enum,dg_getcaps,dg_coop,dg_mode[3],dg_createflags,dg_stub; /* DIAG16 */
+static DWORD dg_lock_caller[3],dg_unlock_caller,dg_setent_caller,dg_lock_flags; /* DIAG19 */
 
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
@@ -161,14 +162,23 @@ static void present(Surface *s){
         for(x=0;x<s->w;x++) if(s->pixels[y*s->pitch+x]){any=1;break;}
         if(any)nzrows++; }
       if(dg_present<=8){dg_hist[(dg_present-1)*2]=dg_chbytes;dg_hist[(dg_present-1)*2+1]=nzrows;}
-      /* DIAG16: QI IIDs + device query counters */
-      vals[nv++]=0xD1A60018L; vals[nv++]=dg_present; vals[nv++]=nzrows;
-      vals[nv++]=dg_qi[0]; vals[nv++]=dg_qi[1]; vals[nv++]=dg_qi[2]; vals[nv++]=dg_qi[3];
-      vals[nv++]=dg_qin; vals[nv++]=dg_enum; vals[nv++]=dg_getcaps;
-      vals[nv++]=dg_coop; vals[nv++]=dg_mode[0]; vals[nv++]=dg_mode[1]; vals[nv++]=dg_mode[2];
-      vals[nv++]=dg_createflags; vals[nv++]=dg_stub; vals[nv++]=dg_creates;
-      vals[nv++]=dg_create_info[0]; vals[nv++]=dg_create_info[1]; vals[nv++]=dg_create_info[2];
-      vals[nv++]=dg_lockdesc; vals[nv++]=dg_setent; vals[nv++]=dg_blt; vals[nv++]=dg_flip;
+      /* DIAG19: caller addrs + lock rect/flags + parity/col blocks */
+      vals[nv++]=0xD1A60019L; vals[nv++]=dg_present; vals[nv++]=nzrows;
+      vals[nv++]=dg_lock_caller[0]; vals[nv++]=dg_lock_caller[1]; vals[nv++]=dg_lock_caller[2];
+      vals[nv++]=dg_unlock_caller; vals[nv++]=dg_setent_caller;
+      vals[nv++]=dg_lock_flags; vals[nv++]=dg_lock; vals[nv++]=dg_unlock;
+      vals[nv++]=(DWORD)dg_lock_rc[0]; vals[nv++]=(DWORD)dg_lock_rc[1];
+      vals[nv++]=(DWORD)dg_lock_rc[2]; vals[nv++]=(DWORD)dg_lock_rc[3];
+      vals[nv++]=dg_chrows; vals[nv++]=dg_chbytes;
+      { DWORD ev=0,od=0,xx,yy;
+        for(yy=0;yy<s->h;yy++){ int any=0;
+          for(xx=0;xx<s->w;xx++) if(s->pixels[yy*s->pitch+xx]){any=1;break;}
+          if(any){ if(yy&1)od++; else ev++; } }
+        vals[nv++]=ev; vals[nv++]=od; }
+      { DWORD blk[8]={0,0,0,0,0,0,0,0}; DWORD xx,yy;
+        for(yy=0;yy<s->h;yy++)for(xx=0;xx<s->w&&xx<640;xx++)
+          if(s->pixels[yy*s->pitch+xx]) blk[xx/80]++;
+        { int bi; for(bi=0;bi<8;bi++) vals[nv++]=blk[bi]/256; } }
       while(nv<28)vals[nv++]=0;
       static DWORD strip[128*28]; static BYTE bmi32[40];
       DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
@@ -196,7 +206,7 @@ static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
   if(base+n>256)n=256-base; pal_copy_swap(p->entries+base,(DWORD*)entries,n);
   if(g_dd)pal_copy_swap(g_dd->pal_entries+base,(DWORD*)entries,n);
-  dg_setent++; lognum("Pal_SetEntries n=",n); return DD_OK;
+  dg_setent++; dg_setent_caller=(DWORD)__builtin_return_address(0); lognum("Pal_SetEntries n=",n); return DD_OK;
 }
 static void *pal_vt[]={(void*)Pal_QI,(void*)Pal_AddRef,(void*)Pal_Release,
   (void*)Pal_GetCaps,(void*)Pal_GetEntries,(void*)Pal_Initialize,(void*)Pal_SetEntries};
@@ -335,7 +345,10 @@ static HRESULT WINAPI Surf_IsLost(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE ev){
   Surface*s=self;(void)rc;(void)flags;(void)ev;
   if(!desc)return DDERR_INVALIDPARAMS;
-  dg_lock++; dg_lockcaps=s->caps; dg_lockdesc=((DWORD*)desc)[0]; if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
+  dg_lock++; dg_lockcaps=s->caps; dg_lockdesc=((DWORD*)desc)[0]; dg_lock_flags=flags;
+  { DWORD ca=(DWORD)__builtin_return_address(0); int ci,seen=0;
+    for(ci=0;ci<3;ci++) if(dg_lock_caller[ci]==ca)seen=1;
+    if(!seen) for(ci=0;ci<3;ci++) if(!dg_lock_caller[ci]){dg_lock_caller[ci]=ca;break;} } if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
   if(dg_prev_cap<s->pitch*s->h){ if(dg_prev)free_(dg_prev); dg_prev_cap=s->pitch*s->h; dg_prev=alloc(dg_prev_cap); }
   memcpy_(dg_prev,s->pixels,s->pitch*s->h);
   fill_desc(s,desc); return DD_OK;
@@ -344,7 +357,7 @@ static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=pal;
   logmsg("Surf_SetPalette\n"); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
-  Surface*s=self;(void)rc; dg_unlock++;
+  Surface*s=self;(void)rc; dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
   if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
     for(y=0;y<s->h;y++){ int any=0;
       for(x=0;x<s->pitch;x++) if(s->pixels[y*s->pitch+x]!=dg_prev[y*s->pitch+x]){any=1;dg_chbytes++;}

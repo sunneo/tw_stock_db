@@ -45,7 +45,14 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
   const exe = new Uint8Array(fs.readFileSync(exePath));
 
   const lite = !!process.env.SAMPLER_LITE;
-  const jitOn = !!process.env.SAMPLER_JIT;
+  const jitOn = !!process.env.SAMPLER_JIT && process.env.SAMPLER_JIT !== '0';
+// SAMPLER_JIT_EXCLUDE="400000-6a1000,15000000-1503d000" hex ranges: entries
+// inside are never JIT-compiled (factory throws -> tryCompile blacklists
+// the eip -> interpreter). Diagnostic A/B for suspected JIT mistranslation
+// in a specific module (Diablo stripes, HANDOFF 2.130/2.131).
+const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boolean).map((r) => {
+  const [a, b] = r.split('-'); return [parseInt(a, 16) >>> 0, parseInt(b, 16) >>> 0];
+});
   const J = jitOn ? require('../../x86_jit.js') : null;
   const SPLIT_VK = +(process.env.SAMPLER_SPLIT_VK || 13);
   // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
@@ -94,10 +101,24 @@ const DUMP_EVERY_MS = 20000; // 部分統計的寫檔間隔（牆鐘）
 
   // 第一次切片時才設定翻譯器（建構子之後才設：建構子會覆寫 jitFactory／table）
   const arm = (cpu) => {
-    if (!jitOn || cpu.jit) return;
-    cpu.jit = true; cpu.threshold = 50;
-    if (!cpu.table) cpu.table = new WebAssembly.Table({ element: 'anyfunc', initial: 64 });
-    cpu.jitFactory = J.makeFactory();
+    if (!jitOn) return;
+    if (!cpu.jit) {
+      cpu.jit = true; cpu.threshold = 50;
+      if (!cpu.table) cpu.table = new WebAssembly.Table({ element: 'anyfunc', initial: 64 });
+      cpu.jitFactory = J.makeFactory();
+    }
+    // The worker (m0_run) may already have armed JIT with its own factory
+    // (opts.jit from the run message); wrap whatever factory is present so
+    // SAMPLER_JIT_EXCLUDE actually applies. Wrap once, at first slice.
+    if (jitExclude.length && !cpu.jitExcludeWrapped) {
+      cpu.jitExcludeWrapped = true;
+      const realFactory = cpu.jitFactory || J.makeFactory();
+      cpu.jitFactory = (cpu2, eip) => {
+        const e = eip >>> 0;
+        for (const [a, b] of jitExclude) if (e >= a && e < b) throw new Error('jit excluded range');
+        return realFactory(cpu2, eip);
+      };
+    }
   };
 
   // 系統呼叫（int 0x2e 等陷阱）的宿主時間：包住 onInt（每次陷阱一次，成本很小）。含宿主等待（例如 GetMessage 等輸入）。
