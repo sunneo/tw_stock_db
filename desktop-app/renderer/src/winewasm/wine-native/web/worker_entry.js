@@ -99,7 +99,7 @@ async function runConsole(msg, post) {
     try { A = await loadWineAssets((rel, fresh) => fetchWithCache(msg.base, rel, !!fresh), { onProgress: prog }); }
     catch (e) { post({ type: 'stderr', bytes: new TextEncoder().encode('資產驗證失敗，清除快取重試：' + e.message + '\n') }); A = await loadWineAssets((rel) => fetchWithCache(msg.base, rel, true), { onProgress: prog }); }
   }
-  const mk = (mount, tree) => { const o = new Overlay(new MemProvider(tree), mount); o.noManifest = true; return o; };
+  const mk = (mount, tree, writable) => { const o = new Overlay(new MemProvider(tree), mount); o.noManifest = true; o.writable = !!writable; return o; };
   const dllTree = {}, dllTree2 = {}, nlsTree = {};
   for (const [k, v] of Object.entries(msg.extraDlls || {})) if (!(k in A.dlls)) A.dlls[k] = v;   // 程式資料夾的 DLL（不覆蓋內建的）
   for (const [k, v] of Object.entries(A.dlls)) { dllTree[k] = v; dllTree2['i386-windows/' + k] = v; }
@@ -108,7 +108,7 @@ async function runConsole(msg, post) {
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
     // appFiles：程式資料夾的附帶檔案（相對路徑 → Uint8Array），與 exe 同掛在 /.wine-exe
     // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
-    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, msg.appFiles || {})), mk('/usr/lib/wine', dllTree2),
+    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, msg.appFiles || {}), true), mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
   ];
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。

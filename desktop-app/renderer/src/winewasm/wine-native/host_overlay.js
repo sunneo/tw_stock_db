@@ -34,7 +34,7 @@ class TreeProvider {
 }
 
 class Overlay {
-  constructor(provider, mount) { this.provider = provider; this.mount = mount; this.manifest = {}; this.patches = new Map(); }
+  constructor(provider, mount) { this.provider = provider; this.mount = mount; this.manifest = {}; this.patches = new Map(); this.writable = false; this.whiteouts = new Set(); }  // writable（§2.160）：app 目錄 overlay 可寫，寫入走宿主 COW 副本（wsrv_host ovlOpen）；其餘 overlay 維持唯讀
   // 差分除錯器的修補 API：以記憶體內容覆寫某個檔案（rel 為覆蓋層內的相對路徑）。之後開檔讀到的是修補內容；不改宿主檔案。
   patch(rel, bytes) { this.patches.set(rel, Buffer.from(bytes)); delete this.manifest[rel]; return this; }
   unpatch(rel) { this.patches.delete(rel); delete this.manifest[rel]; return this; }

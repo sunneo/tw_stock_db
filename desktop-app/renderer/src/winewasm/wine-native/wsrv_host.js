@@ -445,6 +445,8 @@ function LIBC(w) {
     if (w.statOverride) { const r = w.statOverride(abs, bufP); if (r !== undefined) return r; }
     const oh = ovlRel(abs);
     if (oh !== null) {
+      if (oh.ov.writable && oh.ov.whiteouts.has(oh.rel)) { setErr(ENOENT); return -1; }
+      if (oh.ov.writable) { try { return fillStat(fs.statSync(hostOf(abs)), bufP); } catch (e) { /* 無 COW 副本，落回 overlay */ } }
       const st = oh.ov.stat(oh.rel);
       if (!st) { setErr(ENOENT); return -1; }
       return fillStat({ size: st.size, dev: OVL_DEV, ino: ovlIno(abs), isDirectory: () => st.isDirectory }, bufP);
@@ -754,6 +756,33 @@ function LIBC(w) {
   // ---- 開啟／目錄 ----
   // 覆蓋層的開啟：唯讀；目錄回 dir fd；檔案回 ovl fd（含位置，read 依 provider 按需讀取）
   const ovlOpen = (abs, oh, flags) => {
+    // 可寫 overlay（§2.160，app 目錄 /.wine-exe）：寫入／建立改落宿主 COW 副本（HOST_ROOT 之下同路徑），
+    // 之後讀取優先看副本；overlay 原檔不動。唯讀 overlay（system32／光碟／字型）維持 EACCES。
+    if (oh.ov.writable) {
+      const hp = hostOf(abs);
+      const wantWrite = (flags & 3) !== 0 || (flags & O.CREAT);
+      const hostExists = fs.existsSync(hp);
+      if (wantWrite || hostExists) {
+        if ((flags & O.EXCL) && (flags & O.CREAT) && (hostExists || (!oh.ov.whiteouts.has(oh.rel) && oh.ov.stat(oh.rel)))) { setErr(EEXIST); return -1; }
+        try {
+          fs.mkdirSync(path.dirname(hp), { recursive: true });
+          if (!hostExists && !(flags & O.TRUNC) && !oh.ov.whiteouts.has(oh.rel)) {
+            const st0 = oh.ov.stat(oh.rel);
+            if (st0 && !st0.isDirectory) fs.writeFileSync(hp, Buffer.from(oh.ov.read(oh.rel, 0, st0.size)));  // COW 種子：原內容複製一份再改
+          }
+          if (!wantWrite && !fs.existsSync(hp)) { setErr(ENOENT); return -1; }
+          if (fs.existsSync(hp) && fs.statSync(hp).isDirectory()) { const fd = w.nextFd++; w.fds.set(fd, { t: 'dir', path: abs }); return fd; }
+          const acc = flags & 3, app = (flags & O.APPEND) !== 0, trunc = (flags & O.TRUNC) !== 0;
+          const mode = acc === 0 ? 'r' : app ? 'a+' : (trunc || !fs.existsSync(hp)) ? 'w+' : 'r+';
+          const hfd = fs.openSync(hp, mode);
+          hpos.set(hfd, app ? fs.fstatSync(hfd).size : 0);
+          oh.ov.whiteouts.delete(oh.rel);
+          const fd = w.nextFd++; w.fds.set(fd, { t: 'host', hfd });
+          return fd;
+        } catch (e) { setErr(e.code === 'EACCES' || e.code === 'EPERM' ? EACCES : EINVAL); return -1; }
+      }
+      if (oh.ov.whiteouts.has(oh.rel)) { setErr(ENOENT); return -1; }
+    }
     if ((flags & 3) !== 0 || (flags & O.CREAT)) { setErr(EACCES); return -1; }
     const st = oh.ov.stat(oh.rel);
     if (process.env.OVLDBG) console.log('OVLDBG open ' + abs + ' -> ' + (st ? st.size : 'ENOENT'));
@@ -806,14 +835,18 @@ function LIBC(w) {
     w.putBytes(bufP, s); return bufP;
   };
   L.mkdir = (pathP) => {
-    try { fs.mkdirSync(hostOf(absOf(w.cstr(pathP)))); return 0; }
+    try { const hp = hostOf(absOf(w.cstr(pathP))); fs.mkdirSync(path.dirname(hp), { recursive: true }); fs.mkdirSync(hp); return 0; }
     catch (e) { setErr(e.code === 'EEXIST' ? EEXIST : ENOENT); return -1; }
   };
   L.access = (pathP) => {
     const abs = absOf(w.cstr(pathP));
     if (w.accessOverride) { const r = w.accessOverride(abs); if (r !== undefined) return r; }
     const ah = ovlRel(abs);
-    if (ah !== null) { if (ah.ov.stat(ah.rel)) return 0; setErr(ENOENT); return -1; }
+    if (ah !== null) {
+      if (ah.ov.writable && fs.existsSync(hostOf(abs))) return 0;
+      if (ah.ov.writable && ah.ov.whiteouts.has(ah.rel)) { setErr(ENOENT); return -1; }
+      if (ah.ov.stat(ah.rel)) return 0; setErr(ENOENT); return -1;
+    }
     if (fs.existsSync(hostOf(abs))) return 0;
     setErr(ENOENT); return -1;
   };
@@ -838,8 +871,29 @@ function LIBC(w) {
     const b = Buffer.from(t, 'latin1'); const n = Math.min(b.length, size);
     w.putBytes(buf, Uint8Array.from(b.subarray(0, n))); return n;
   };
-  L.unlink = (pathP) => { try { fs.unlinkSync(hostOf(absOf(w.cstr(pathP)))); return 0; } catch (e) { setErr(ENOENT); return -1; } };
-  L.rename = (aP, bP) => { try { fs.renameSync(hostOf(absOf(w.cstr(aP))), hostOf(absOf(w.cstr(bP)))); return 0; } catch (e) { setErr(ENOENT); return -1; } };
+  L.unlink = (pathP) => {
+    const abs = absOf(w.cstr(pathP)); const oh = ovlRel(abs);
+    try { fs.unlinkSync(hostOf(abs)); if (oh && oh.ov.writable && oh.ov.stat(oh.rel)) oh.ov.whiteouts.add(oh.rel); return 0; }
+    catch (e) {
+      if (oh && oh.ov.writable && !oh.ov.whiteouts.has(oh.rel) && oh.ov.stat(oh.rel)) { oh.ov.whiteouts.add(oh.rel); return 0; }
+      setErr(ENOENT); return -1;
+    }
+  };
+  L.rename = (aP, bP) => {
+    const a = absOf(w.cstr(aP)), b = absOf(w.cstr(bP));
+    try {
+      const oh = ovlRel(a);
+      if (oh && oh.ov.writable && !fs.existsSync(hostOf(a)) && !oh.ov.whiteouts.has(oh.rel)) {
+        const st0 = oh.ov.stat(oh.rel);
+        if (st0 && !st0.isDirectory) { fs.mkdirSync(path.dirname(hostOf(a)), { recursive: true }); fs.writeFileSync(hostOf(a), Buffer.from(oh.ov.read(oh.rel, 0, st0.size))); }
+      }
+      fs.mkdirSync(path.dirname(hostOf(b)), { recursive: true });
+      fs.renameSync(hostOf(a), hostOf(b));
+      const bh = ovlRel(b); if (bh && bh.ov.writable) bh.ov.whiteouts.delete(bh.rel);
+      if (oh && oh.ov.writable && oh.ov.stat(oh.rel)) oh.ov.whiteouts.add(oh.rel);
+      return 0;
+    } catch (e) { setErr(ENOENT); return -1; }
+  };
 
   // ---- fd 操作（統一表）----
   L.close = (fd) => {
@@ -937,6 +991,9 @@ function LIBC(w) {
             const e = new Error('DeadlineError：牆鐘截止時客體仍在等待伺服端回覆（read 空管線，最近請求索引 ' + lastReq + '）');
             e.name = 'DeadlineError'; e.lastReqCode = lastReq; e.pipeFd = fd; throw e;
           }
+          // 腳本輸入鉤子（§2.160，sampler 設定）：客體阻塞在 GetMessage 等待時 JS 執行緒被 host 等待迴圈佔住，
+          // sampler 的 setTimeout 不會觸發，預定截圖／按鍵全被吞掉；等待迴圈每圈呼叫鉤子補送到期事件（截圖也在此拍）。
+          if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef.inputPending()) w.srvRef.feedInput(); if (o.q.buf.length) break; }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);
@@ -1412,7 +1469,16 @@ function LIBC(w) {
     try {
       const oh = ovlRel(abs);   // 覆蓋層目錄：列出 provider 的內容（大小寫不敏感查檔要靠這個）
       let names;
-      if (oh) { names = oh.ov.list(oh.rel); if (!names) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }
+      if (oh) {
+        names = oh.ov.list(oh.rel);
+        if (oh.ov.writable) {
+          let hostNames = []; try { hostNames = fs.readdirSync(hostOf(abs)); } catch (e) { /* 尚無 COW 目錄 */ }
+          const merged = new Set([...(names || []), ...hostNames]);
+          for (const n of [...merged]) { const rel = oh.rel ? oh.rel + '/' + n : n; if (oh.ov.whiteouts.has(rel) && !hostNames.includes(n)) merged.delete(n); }
+          names = [...merged];
+          if (!names.length && !oh.ov.stat(oh.rel)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        } else if (!names) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
       else names = fs.readdirSync(hostOf(abs));
       const dp = w.malloc(16);
       dirs.set(dp, { names: ['.', '..', ...names], i: 0, buf: w.malloc(280) });

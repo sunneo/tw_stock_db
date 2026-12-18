@@ -441,13 +441,33 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 閒置鉤子只在事件結束模式下設定（沒設定時 wsrv_host 的 typeof 檢查為假，不呼叫）；run 訊息之前設定即可
   if (EVENT_END) { sandbox.__wineIdleHook = onIdle; globalThis.__wineIdleHook = onIdle; }
   if (inputScript) {
-    for (const item of inputScript) setTimeout(() => {
+    // 事件到期送出；setTimeout 為主路徑，客體阻塞等待（GetMessage）時由 wsrv_host 等待迴圈的
+    // __wineScriptHook 補送（§2.160）——卡住也要能截圖／按鍵，fired 旗標防重複。
+    const fireItem = (item) => {
+      if (item.__fired) return; item.__fired = true;
       const ev = item.ev || {};
       inputEvents.push({ scheduledMs: item.at, t: +at().toFixed(2), label: item.label || ev.label || null, ev });
       if (ev.t === 'shot') { takeShot(ev.label || item.label || 'shot', item.at); return; }
       if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK && (!SPLIT_LABEL || item.label === SPLIT_LABEL)) splitNow();
       self_.onmessage({ data: { type: 'input', ev } });
-    }, item.at);
+    };
+    // 順序佇列（§2.160）：只送佇列頭，到期且等待條件滿足才送下一個——固定時序在機器負載變異下會錯位
+    // （名字打進還沒出現的畫面）。item.waitWins=N：等第 N 個大視窗出現；item.waitFrames=N：等 GUI 幀數達 N；
+    // item.at 仍為最早送出時刻。setInterval 輪詢＋等待迴圈鉤子雙路徑，fireItem 的 fired 旗標防重複。
+    let scriptIdx = 0;
+    const scriptHook = () => {
+      const now = Date.now() - t0;
+      while (scriptIdx < inputScript.length) {
+        const item = inputScript[scriptIdx];
+        if (item.at > now) break;
+        if (item.waitWins) { const seen = new Set(); for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300) seen.add(e.hwnd); if (seen.size < item.waitWins) break; }
+        if (item.waitFrames) { let n = 0; for (const e of timeline) if (e.k === 'frame') n++; if (n < item.waitFrames) break; }
+        if (item.delayMs) { if (!item.__readyAt) item.__readyAt = now; if (now - item.__readyAt < item.delayMs) break; }
+        scriptIdx++; fireItem(item);
+      }
+    };
+    const scriptTimer = setInterval(scriptHook, 100); if (scriptTimer.unref) scriptTimer.unref();
+    sandbox.__wineScriptHook = scriptHook; globalThis.__wineScriptHook = scriptHook;
   } else for (const [ms, ev] of script)
     setTimeout(() => {
       inputEvents.push({ scheduledMs: ms, t: +at().toFixed(2), label: null, ev });
