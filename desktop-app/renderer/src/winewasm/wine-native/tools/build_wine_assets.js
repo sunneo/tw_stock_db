@@ -23,7 +23,10 @@ const DLLS = ['ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll', 'tzre
   // winemine／ReactOS 小程式需要：comctl32／shell32 及其 import 鏈（shcore、shlwapi；以 objdump 遞迴檢查，其餘已在上面）
   // 記事本（Wine 內建 notepad.exe）需要：comdlg32 及其 import 鏈（winspool.drv；以 objdump 遞迴檢查）
   'comdlg32.dll', 'winspool.drv', 'compstui.dll',
-  'comctl32.dll', 'shell32.dll', 'shcore.dll', 'shlwapi.dll'];
+  'comctl32.dll', 'shell32.dll', 'shcore.dll', 'shlwapi.dll',
+  // Diablo SNet provider（battle/standard.snp）import 鏈：wsock32→iphlpapi→dnsapi/nsi/ws2_32（ws2_32 已在資產）、tapi32；
+  // hid/setupapi/cabinet 為已知資產缺口（HANDOFF 2.165：只複製進目錄不進 manifest 等於沒載入）
+  'wsock32.dll', 'iphlpapi.dll', 'dnsapi.dll', 'nsi.dll', 'tapi32.dll', 'hid.dll', 'setupapi.dll', 'cabinet.dll'];
 const NLS = ['locale.nls', 'l_intl.nls', 'sortdefault.nls', 'normnfc.nls', 'c_1252.nls', 'c_437.nls', 'c_20127.nls'];
 const REGS = ['system.reg', 'user.reg', 'userdef.reg', 'boot_volatile_machine.reg', 'boot_volatile_user.reg'];
 

@@ -128,7 +128,7 @@
         break;
       }
       // CS 覆寫：扁平模型下 CS 基底為 0，讀取記憶體照常；寫入 CS 段在使用者模式會 #GP（原生已驗證），所以只接受讀取形式，其餘丟錯
-      if (csP && !(b === 0x8a || b === 0x8b || b === 0x8d || b === 0x84 || b === 0x85 || b === 0xff || (b < 0x40 && ((b & 7) === 2 || (b & 7) === 3)))) unsupported(b);   // FF /2 /4 /6 讀取形式（smackw32 跳躍表 CS: jmp [eax*4+disp32]，HANDOFF 2.128）；/0 /1 寫入在 FF 處理處擋
+      if (csP && !(b === 0xd7 || b === 0x8a || b === 0x8b || b === 0x8d || b === 0x84 || b === 0x85 || b === 0xff || (b < 0x40 && ((b & 7) === 2 || (b & 7) === 3)))) unsupported(b);   // FF /2 /4 /6 讀取形式（smackw32 跳躍表 CS: jmp [eax*4+disp32]，HANDOFF 2.128）；/0 /1 寫入在 FF 處理處擋
       if (b === 0x90 && !gsSeg) return { op: 'nop' };
       // x87 浮點（D8..DF）：記憶體或 ST(i) 形式，語意在 x87.js
       if (b >= 0xd8 && b <= 0xdf && !pfx && rep === null) { const mo = modrm(32); return { op: 'x87', b, reg: mo.reg, mem: mo.mod === 3 ? null : mo.rm, sti: mo.rmRaw }; }
@@ -175,7 +175,8 @@
         return { op: 'jcc', cc, target: (p + r) >>> 0 };
       }
       if (b === 0xeb) { const r = i8(); return { op: 'jcc', cc: -1, target: (p + r) >>> 0 }; }
-      if (b === 0xe3) { const r = i8(); return { op: 'jcc', cc: -2, target: (p + r) >>> 0 }; }   // jecxz：cc＝-2 表示 ECX＝0
+      if (b === 0xe3) { const r = i8(); return { op: 'jcc', cc: -2, target: (p + r) >>> 0 }; }
+      if (b >= 0xe0 && b <= 0xe2) { const r = i8(); return { op: 'jcc', cc: -3 - (b - 0xe0), target: (p + r) >>> 0 }; }   // loopne/loope/loop: cc=-3/-4/-5, ECX-- first (Diablo load, HANDOFF 2.165)   // jecxz：cc＝-2 表示 ECX＝0
       if (b === 0xe9) { const r = i32(); return { op: 'jcc', cc: -1, target: (p + r) >>> 0 }; }
       if (b === 0xe8) { const r = i32(); return { op: 'call', target: (p + r) >>> 0 }; }
       if (b === 0xc3) return { op: 'ret', pop: 0 };
@@ -184,6 +185,7 @@
       if (b === 0xf4) return { op: 'hlt' };
       if (b === 0x98) return { op: 'gx', k: 'cwde', o16 };   // 66 98：cbw（AX＝符號延伸的 AL）
       if (b === 0x99) return { op: 'gx', k: 'cdq', o16 };    // 66 99：cwd（DX＝AX 的符號）
+      if (b === 0xd7) return { op: 'gx', k: 'xlat', gs: gsSeg, fs: fsSeg };   // XLAT：AL = [EBX + AL]（Diablo 載入後 palette 查表，HANDOFF 2.165）
       if (b === 0x9e || b === 0x9f) return { op: 'gx', k: b === 0x9f ? 'lahf' : 'sahf' };   // lahf／sahf（AH ↔ SF ZF AF PF CF；AF 未追蹤，讀 0、寫忽略）
       if (b >= 0x91 && b <= 0x97) return { op: 'gx', k: 'xchg', size: o16 ? 16 : 32, a: { k: 'r', r: 0 }, b: { k: 'r', r: b - 0x90 } };   // 66 93：xchg ax,bx（smackw32，HANDOFF 2.128）
       if (b === 0x68) return o16 ? { op: 'gx', k: 'push16', src: { k: 'i', v: i16() } } : { op: 'gx', k: 'push', src: { k: 'i', v: i32() } };
@@ -1338,6 +1340,11 @@
           S[10] = v & 1; S[18] = (v >> 2) & 1; S[8] = (v >> 6) & 1; S[9] = (v >> 7) & 1; S[11] = (v >> 11) & 1;
           return next;
         }
+        case 'xlat': {
+          const a = (S[3] + (S[0] & 0xff) + (ins.gs ? S[SLOT_GSBASE] : 0) + (ins.fs ? S[SLOT_FSBASE] : 0)) >>> 0;
+          S[0] = (S[0] & ~0xff) | this.dv.getUint8(this.checkSpan(a, 1));
+          return next;
+        }
         case 'lahf': {
           const ah = ((S[9] & 1) << 7) | ((S[8] & 1) << 6) | ((S[18] & 1) << 2) | 2 | (S[10] & 1);
           S[0] = (S[0] & ~0xff00) | (ah << 8);
@@ -1591,7 +1598,10 @@
           S[ins.d] = r;
           return next;
         }
-        case 'jcc': return condJS(S, ins.cc) ? ins.target : next;
+        case 'jcc': {
+          if (ins.cc <= -3) { S[1] = (S[1] - 1) | 0; const nz = S[1] !== 0, zf = S[8] !== 0; return (nz && (ins.cc === -5 || (ins.cc === -4) === zf)) ? ins.target : next; }
+          return condJS(S, ins.cc) ? ins.target : next;
+        }
         case 'call': this.push32(next | 0); return ins.target;
         case 'calli': {
           const t = ins.mem ? (this.readOp(ins.mem, 32) >>> 0) : (S[ins.s] >>> 0);   // 先讀目標再壓返回位址

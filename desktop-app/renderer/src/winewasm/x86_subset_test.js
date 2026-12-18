@@ -729,4 +729,35 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   prep(c); c.run(PROG);
   check(c.S[0] === 25 && c.blocks.get(PROG) && c.blocks.get(PROG).smcFull === true, 'SMC 變體重編後結果正確');
 }
+// ---------- §2.165 XLAT（Diablo 載入後 palette 查表） ----------
+{
+  for (const jit of [false, true]) {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0xd7, 0xc3]);                    // xlat; ret
+    new Uint8Array(c.buf)[DATA + 0x42] = 0x9a;      // 表[0x42] = 0x9a
+    prep(c, [0x12345642, 0, 0, DATA]);              // eax 低位元組 0x42、ebx=表基底
+    c.run(PROG);
+    check(c.S[0] === 0x1234569a, 'XLAT AL=[EBX+AL] 且保留 EAX 高位元組 jit=' + jit);
+  }
+}
+// ---------- 2.165 LOOP family (Diablo load: unsupported opcode 0xe2) ----------
+{
+  for (const jit of [false, true]) {
+    let c = mkCpu(jit, 1);
+    load(c, PROG, [0x40, 0xe2, 0xfd, 0xc3]);       // inc eax; loop -3; ret
+    prep(c, [0, 3, 0, DATA]);
+    c.run(PROG);
+    check(c.S[0] === 3 && c.S[1] === 0, 'LOOP counts ECX down to 0 jit=' + jit);
+    c = mkCpu(jit, 1);
+    load(c, PROG, [0x40, 0xe0, 0xfd, 0xc3]);       // inc eax; loopne -3; ret (ZF=0 after inc)
+    prep(c, [0, 4, 0, DATA]);
+    c.run(PROG);
+    check(c.S[0] === 4 && c.S[1] === 0, 'LOOPNE continues while ZF=0 jit=' + jit);
+    c = mkCpu(jit, 1);
+    load(c, PROG, [0x40, 0xe1, 0xfd, 0xc3]);       // inc eax; loope -3; ret (ZF=0 exits)
+    prep(c, [0, 4, 0, DATA]);
+    c.run(PROG);
+    check(c.S[0] === 1 && c.S[1] === 3, 'LOOPE exits when ZF=0 jit=' + jit);
+  }
+}
 console.log('x86_subset: ' + ok + ' assertions passed');

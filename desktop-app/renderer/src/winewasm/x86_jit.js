@@ -57,7 +57,8 @@
   // 條件讀取哪些旗標（jcc 的 cc）
   function condFlags(cc) {
     switch (cc) {
-      case -1: case -2: return 0;   // jecxz 讀 ECX，不讀旗標
+      case -1: case -2: case -5: return 0;
+      case -3: case -4: return FZ;   // loopne/loope read ZF; loop reads no flags   // jecxz 讀 ECX，不讀旗標
       case 0: case 1: return FO;
       case 2: case 3: return FC;
       case 4: case 5: return FZ;
@@ -168,7 +169,13 @@
 
   // 條件（x86 編號 0..15）→ 0/1 放在堆疊上。與 X.condJS 一致。
   function condEmit(emit, cc) {
-    if (cc === -2) { emit(op.local_get(1)); emit(op.i32_eqz); return; }   // jecxz：ECX（區域變數 1）＝0
+    if (cc === -2) { emit(op.local_get(1)); emit(op.i32_eqz); return; }
+    if (cc <= -3) {   // loopne/loope/loop: ECX-- first, then ECX!=0 (and ZF for -3/-4)
+      emit(op.local_get(1)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(1));
+      emit(op.local_get(1)); emit(op.i32_eqz); emit(op.i32_eqz);
+      if (cc !== -5) { emit(op.local_get(ZF)); if (cc === -3) emit(op.i32_eqz); emit(op.i32_and); }
+      return;
+    }   // jecxz：ECX（區域變數 1）＝0
     const Zg = () => emit(op.local_get(ZF)), Sg = () => emit(op.local_get(SF));
     const Cg = () => emit(op.local_get(CF)), Og = () => emit(op.local_get(OF));
     const SxO = () => { Sg(); Og(); emit(op.i32_xor); };
