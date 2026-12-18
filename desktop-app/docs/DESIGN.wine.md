@@ -1,0 +1,140 @@
+# DESIGN：Wine-on-wasm 優化全程記錄（FloatingAssistant）
+
+狀態：進行中，隨進展持續更新（使用者 2026-12-19 07:18 指示）。本檔記錄整個優化過程與
+最終結果：架構層、檔案區塊粗略說明（DESIGN 慣例）、每階段秒數對照、關鍵 root cause
+與修法、deploy 版號歷程、未竟事項。即時推進/停手細節以 `docs/HANDOFF-wasm-wine.md`
+逐節（§2.x）為準；早期設計推導見 `docs/DESIGN.wine-wasm.md`、`docs/PLAN.wine-native-host.md`；
+未完成議題見 `docs/DESIGN.TODO.wine-*.md`。效能一律以秒報告（秒/幀、秒到選單），不用固定窗幀數。
+
+## 目標
+
+- 3D 遊戲在 Wine-over-wasm 上可玩，效率朝全 web 棧（JS/wasm/WebGPU/WebGL/Web Audio）
+  近原生；圖形/音訊面 D3D、DirectDraw、Glide、D2D、GDI、DirectSound、winmm 並行補齊，
+  驗證以 PCM/RMS 與截圖為準，不只看 API 成功。
+- 基準（使用者）：Raspberry Pi 3B box86+x86 Wine（自編 2G+2G kernel）Diablo2 啟動
+  10–20 秒、首頁後 1–2 秒到選單、順玩；理想形是 OpenDiablo2 式直接編 wasm（無 x86 翻譯層）。
+- 順序：Diablo1 2D 先通（2D 繪圖計算量大於 3D），GLQuake/OpenArena/D3D/Glide/Diablo2 後排
+  （Diablo2 無 shareware，需使用者合法檔案）。
+
+## 架構層
+
+1. **x86 執行核心**：自研 32 位元 x86 解碼＋直譯器＋基本區塊 JIT（dynarec → WebAssembly
+   函式），x87 浮點、VMA 簿記。SMC（self-modifying code）以 commit 式版本化複本處理；
+   時代 idiom 認出（fast inverse sqrt magic、Storm 產生的 blitter 等）把整段解碼換成
+   host 實作，不精確者以 LSQ/數值擬合量測等價；AOT 方向：persistent tcache → offline
+   AOT → idiom/macro 萃取，MPQ 資產層 AOT、clone detection。
+2. **Wine 宿主層（wine-native-host）**：自編 Wine 10.0，PE 側（ntdll/kernel32/user32/
+   shell32 等）、Unix 側與 wineserver 全部編 wasm32；客體與 Unix 側共用線性記憶體，
+   Nt syscall 經 int 0x2e trap 查表派送；wineserver 有自己的線性記憶體與 fd 表。
+   協作式多執行緒（coop）：單一 JS 執行緒上保存/還原 cpu.S+TLS+replyQ、FS base 切 TEB、
+   runSlice 限步 round-robin，wsrv current/reply 路由隨執行緒切換（env `WINE_COOP_PTHREAD`，
+   目前預設關，見未竟事項）。
+3. **檔案層 overlay**：app 路徑唯讀；模擬的 `/work` 與 Wine 執行路徑放可讀寫 COW overlay，
+   存檔/registry 落可寫層（跨 session 持久化未接，見未竟事項）。CD-ROM 虛擬媒體（D:）與
+   MCI CDAUDIO 端到端通。
+4. **2D 加速層（模擬 D2D 加速卡）**：guest 送 blit/fill/span/palette 指令，host/GPU 做像素
+   （shader palette lookup、wasm SIMD span、dirty rect）。現行攔截點是 ddraw native shim
+   （span/word 化）；present expand 本身僅 0.00057 秒/幀，瓶頸在 guest Storm blitter 與
+   host syscall 路徑（PeekMessage/GetProp）。
+5. **音訊**：dsound native shim（比照 ddraw）→ WAP1 framed PCM 經 wsrv_host 攔截
+   `C:\wasm-audio.pcm` → worker_entry pcm_bridge 正規化 → cd_audio 出口 → Web Audio；
+   佇列超即時 +3 秒丟棄並計數。winmm waveOut shim 尚未做（Diablo 音訊卡點）。
+6. **網頁/桌面執行期**：Worker 入口＋訊息協定，資產依 manifest 下載驗大小/SHA-256
+   （Cache Storage）；sampler（x86_sampler.js）在 vm 沙箱跑同一份打包 Worker 量測，
+   支援連續幀錄影（SAMPLER_FRAME_DIR/FROM）與 PCM wav 出口（SAMPLER_PCM_WAV）。
+
+## 檔案區塊地圖（粗略）
+
+實作根目錄 `desktop-app/renderer/src/winewasm/`：
+
+- `x86_subset.js`：x86 解碼＋直譯＋基本區塊掃描、宿主加速派送點、量測掛鉤；
+  改它要重建 bundle。`x86_jit.js`：複合區塊 JIT、旗標活性、返回快取串接、tcache。
+  `x87.js`：x87（含 PC24/PC53 inline）。`vma.js`：客體 VMA。`guest_fs.js`：客體 FS（對照路線）。
+- `wine-native/m0_run.js`：執行器主體（PE 載入、Nt 派送、coop 排程器）。
+  `unix_host.js`：真 Wine Unix 側（unix_min.wasm）宿主、request fd、TLS/TEB 墊片。
+  `wsrv_host.js`：wineserver 宿主＋libc 墊片＋PCM 攔截。`host_overlay.js`：system32/nls/字型
+  唯讀按需覆蓋層。`guest_debug.js`：客體除錯器、CallTracker。`nt_table.js` 等：syscall 對照表。
+  `wasmdrv.c`/`wsrv_entry.c`/`unix_skel.c`：編進 wasm/客體的 C 入口。
+- `wine-native/tools/ddraw-shim/ddraw_shim.c`：DirectDraw native shim（2D 加速攔截點）。
+  `tools/dsound-shim/`：DirectSound native shim。`tools/x86_sampler.js`：量測/錄影取樣器。
+  `tools/build_web_runtime.js`：打包 Worker。`tools/build_wine_assets.js`：資產目錄＋manifest
+  （DLL 複製進目錄不進 manifest 等於沒載入，見 root cause）。
+- `wine-native/web/worker_entry.js`：Worker 入口、pcm_bridge、資產下載。
+  `assets_loader.js`：manifest 下載驗證。`shims.js`：Node 內建模組墊片。
+- `wine-build/`：Wine 10.0/glibc32 wasm32 建置腳本與 patches。
+- 文件：`docs/HANDOFF-wasm-wine.md`（每推進/停手一節）、`docs/DESIGN.wine.md`（本檔）、
+  `docs/DESIGN.TODO.wine-2d-accel.md` / `wine-audio.md` / `wine-3d-game.md`（未完成議題）、
+  `docs/BRIDGE.leader-muse.md`（leader/worker 發布協調，寫已發布版號）。
+
+## 每階段秒數對照（sampler 量測，宿主負載影響大，同條件 A/B 才可比）
+
+| 階段 | Diablo | WinQuake | 備註 |
+|---|---|---|---|
+| 主選單可達（截圖驗證完整） | 選單約 12.5–20 秒（負載高時 37–39 秒）；主視窗約 3.4 秒 | 主視窗約 5 秒 | diablo267 選單 logo/火焰/文字正確 |
+| §2.165 進 Tristram 可移動 | 遊戲內 median 0.114 秒/幀（約 8.8 fps） | — | coop＋.snp 依賴鏈＋XLAT/LOOP 後 |
+| §2.166 錄影管線 | 影片 17.28 秒、幀間隔 median 0.191 秒/幀（含錄影開銷） | 影片 33.36 秒、median 0.465 秒/幀 | 兩者當時無聲 |
+| §2.167–168 dsound shim | 可玩無聲（掛 shim intro 卡住，見下） | median 0.399 秒/幀、PCM 約 22.4 秒、RMS 6542.7、dropped=0 | CD_AUDIO 另驗 RMS 8485.2 |
+| §2.169 coop round-robin | 開 dsound 到主選單有聲（RMS 約 10k、peak 32767），未進 Tristram | — | Storm thread 卡 event 164 |
+| §2.170 2D 量測 | present expand 0.00057 秒/幀（word4 0.00033、dirty10% 0.00007） | — | 瓶頸 guest blitter，非 present |
+| §2.171 2D 第一刀 | 遊戲內 0.112→0.094 秒/幀（207 幀/50 秒） | — | ddraw shim span/word 化 |
+| §2.172 2D 第二刀 | 遊戲內 0.094→**0.071 秒/幀**（255 幀/50 秒，全程 0.075） | — | present diag early-exit＋expand8 word 化 |
+| §2.173 新版錄影 | 影片 24.12 秒（run 28–52 秒、119 幀）；錄影中遊戲內 gap median 0.113 秒/幀，無錄影 0.071 | 影片 24.89 秒含音訊、median 0.398 秒/幀、mean −12.6 dB、peak 0 dB | 錄影寫 PNG 本身拉慢，數字分開標 |
+
+目標：Diablo 遊戲內 0.05 秒/幀。宿主大頭（§2.172，50 秒）：PeekMessage 32694 次/4.22 秒、
+GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取是下一刀最大項。
+
+## 關鍵 root cause 與修法
+
+- **SMC**：生成碼 JIT 驗證與 local eviction（§2.159 載入熱點 10.29→0.28 秒；v793 SMC local
+  eviction＋x87 PC24/PC53 inline，x87 inline escapes 百萬級→約 7–21k，tcache warm hits 1011/1017）。
+- **palette**：ddraw present palette 展開與 GDI palette handle 快取（§2.161）；GetDC seed
+  預建 256 LUT、ReleaseDC exact-match hash（§2.171）。主選單雜訊/logo 角顏色仍待查。
+- **COW overlay**：app 目錄可寫 COW overlay 修角色建立（§2.160）；跨 session 持久化未接。
+- **coop 執行緒**：假 pthread_create 只會讓主執行緒等假事件（§2.162）；真協作排程＋wsrv
+  current 切換＋wake 合成＋CoopExit 喚醒後 SNet dialog 消失（§2.163–164），round-robin 後
+  Diablo 開 dsound 可到選單有聲（§2.169）。
+- **.snp 依賴**：SNet「Invalid network provider name」真因是 battle/standard.snp 依賴鏈
+  （WSOCK32→iphlpapi 等）不在資產 manifest；build_wine_assets 補 wsock32/iphlpapi/dnsapi/
+  nsi/tapi32/hid/setupapi/cabinet 後 standard.snp 載入、dialog 消失（§2.165）。
+- **XLAT/LOOP**：載入碼崩在未實作 opcode 0xD7（XLAT）與 0xE2（LOOP 家族）；x86_subset 補
+  decode＋直譯＋JIT cond 後進 Tristram 且角色可移動（§2.165）。
+- **dsound shim**：looping Unlock 整塊重送（dropped 57–65MB）改只送播放游標 delta 後
+  dropped=0、RMS 6542.7（§2.168）；QI GUID 嚴格化。Diablo 掛 shim 仍卡 Smacker/winmm
+  intro alertable wait（NtWaitForAlertByThreadId 44.6 秒），dsound.dll 停放、維持可玩無聲。
+- **2D 加速**：shim 逐像素 memcpy_/palette 換算/全掃 diag 是熱點；span/word 化＋diag
+  early-exit 兩刀 0.112→0.071 秒/幀（§2.171–172）。Storm blitter idiom 換 host span 未做。
+- **sharedSync 全複製 bug**（§2.157）與資產 manifest 缺口（複製 DLL 不進 manifest 等於
+  沒載入）是同類「看似做了、實際沒生效」教訓：驗證要看 mods/載入清單與截圖，不看檔案存在。
+
+## deploy 版號歷程
+
+- v784–v793：GUI 真程式上線（計算機/記事本/小畫家/接龍）、Diablo 主選單完整（v792）、
+  SMC＋x87 inline（v793）。leader Claude 接手發布（BRIDGE.leader-muse.md，v794 起）。
+- **v801 已發布**（§2.170，2026-12-19 06:26 輪）：§2.157–2.169 累積，desktop-app
+  960e3b136、desktop-app-patch 37430ca18、manifest 801、123 檔 md5 全對、ls-remote 驗證。
+  BRIDGE 已補寫已發布 v801/下一版 v802（§2.172）。規則：deploy 每次 +1、BRIDGE 寫版本號、
+  不搶發，發布前 fetch＋BRIDGE 實查；下一版 **802**。
+- 缺口：--no-web（網頁版 SHA 未釘 960e3b136，待 leader 補）；coop env gate 預設關，
+  瀏覽器端 Diablo 進 Tristram 需開啟才成立；shim 改動（§2.171–172）不在 patch bundle，
+  累積待 v802。
+
+## 未竟事項（依序）
+
+1. PeekMessage/GetProp host 快取（合計約 6.7 秒/50 秒）；dg_cmd 指令分布讀出；
+   Storm blitter idiom 認出換 host span；dirty rect present；shader palette LUT；GDI 攔截。
+   目標 Diablo 0.071→0.05 秒/幀。
+2. Diablo 音訊：winmm waveOut shim（Smack/Storm 走 waveOut）或查 coop alert-wait；
+   有聲後重錄影片驗 fps＋聲音。WinQuake peak 觸頂 32767 段落待查。
+3. overlay 跨 session 持久化（/work＋Wine 路徑可寫層保留存檔/registry）。
+4. 待查 bug：dialog 無文字（瀏覽器 gui_frame 合成側，sampler 未重現）、主選單 fade 雜訊、
+   DIABLO logo 角顏色。
+5. coop 預設開的決策與 --no-web SHA 釘版（leader）；資產缺口 hid/setupapi/cabinet/
+   msacm32＋audio DLL 正式打包。
+6. 之後：GLQuake/OpenArena、D3D/Glide wrapper、Diablo2（需使用者合法檔案）。
+
+## 運作規則
+
+- 每推進/停手寫 HANDOFF 一節；DESIGN.* 含檔案區塊粗略說明；DESIGN.TODO.* 標未完成。
+- 只有需要使用者 take action 才停；回報附秒數與截圖；錄影標時間戳/fps。
+- 不讀 `desktop-app/builtin-secrets.json`；他人未提交檔案不動；生成檔（manifest/bundle）
+  永遠重跑產生器、不手動 merge。

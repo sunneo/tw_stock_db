@@ -2653,3 +2653,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **正確性**：shim 建置 OK（40047 bytes，舊 39535 備份 ddraw.dll.pre183）；回歸 x86_subset 510（38.3 秒）/virtual_media 7/pcm_bridge 8 全綠。本輪不 deploy（shim 不在 patch bundle；累積待 v802，發布前 fetch＋BRIDGE 宣告）。
 - 現況：Diablo Tristram 可移動無聲、遊戲內 0.071 秒/幀；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀（§2.168）。
 - 他人檔案未動（FEATURES/judge-core/video-report 共 5 檔＋dsound-shim/out 未追蹤）；永遠不讀 builtin-secrets.json。下一步：PeekMessage/GetProp host 快取、dg_cmd 分布讀出、Storm blitter idiom 換 host span、Diablo 音訊（winmm waveOut shim 或 coop alert-wait）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、主選單雜訊、logo 角顏色。
+
+## 2.173 DESIGN.wine.md 全程記錄＋新版錄影（Diablo 0.071 版＋WinQuake 有聲）（2026-12-19 07:2x 輪，Muse 推進）
+
+- **DESIGN.wine.md 建立**（使用者 07:18 指示，11477 bytes）：架構層（x86 核心/JIT/SMC/idiom/AOT、wine-native-host、coop、COW overlay、2D 加速層、dsound/PCM、sampler）、檔案區塊地圖（DESIGN 慣例）、每階段秒數對照表（選單/Tristram 0.114→0.094→0.071 秒/幀、WinQuake 0.399 秒/幀 RMS 6542.7、present expand 0.00057）、root cause 與修法（SMC、palette、COW、coop、.snp 依賴、XLAT/LOOP、dsound shim、2D 兩刀）、deploy 歷程（v801 已發布 960e3b136/37430ca18/manifest 801、BRIDGE 已補、下一版 802 不搶發）、未竟事項依序。隨進展持續更新，最終結果寫入此檔。
+- **Diablo 新版錄影**（§2.172 shim、worker179、playdi54 input、52 秒、FRAME_FROM 28）：119 幀（run 28.03–52.03 秒）組 24.12 秒影片標時間戳；主視窗 3.34 秒、menu 12.60 秒、game1 41.70 秒、game3 49.24 秒 Tristram 截圖正確。錄影寫 PNG 本身拉慢：錄影中遊戲內 gap median 0.113 秒/幀（55 幀），無錄影同條件 0.071 秒/幀（§2.172）——兩數字分開標，不混稱。cdAudio 0、wav 空（Diablo 仍無聲）。
+- **WinQuake 錄影**（36 秒、dsound=native＋-basedir Z:\\.wine-exe＋coop；首跑漏 -basedir 卡 GetMessage，修正重跑）：57 幀（5.18–35.89 秒）median gap 0.398 秒/幀、frameStats median 0.417 秒/幀；cdAudio 158 chunks/4,155,712 bytes、peak 32767、wav 23.56 秒 mean −12.6 dB/max 0.0 dB；影片 24.89 秒含音訊（adelay 對齊、audio-shortest 截尾）標時間戳；q20 截圖 demo 畫面正確（THE NECROPOLIS）。
+- 本輪無程式改動（文件＋錄影），不 deploy（下一版 802，發布前 fetch＋BRIDGE 宣告）。他人檔案未動（FEATURES/judge-core/video-report 共 5 檔＋dsound-shim/out）；永遠不讀 builtin-secrets.json。下一步：PeekMessage/GetProp host 快取、Storm blitter idiom、Diablo 音訊（winmm waveOut shim 或 coop alert-wait）、overlay 跨 session 持久化、dialog 無文字/選單雜訊/logo 角顏色。
