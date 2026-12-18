@@ -333,6 +333,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     c.S[0] = st | 0;
     return UCALL + 2;   // 陷阱之後的 ret 16（stdcall：handle 8 + code 4 + args 4）
   };
+  // §2.174 host 快取：NtUserGetProp(0x112e) 結果快取（hwnd+prop 名/atom 為鍵，含
+  // LastError 重放）；set/remove_window_property、destroy/create_window request 時
+  // 由 unix_host dispatch 經 __winePropCacheClear 全清（138 次/50 秒級，重填便宜），
+  // 語意與逐次問 wineserver 相同。WINE_NO_PROP_CACHE=1 關閉（A/B）。
+  const propCache = new Map();
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {} };
+  globalThis.__wineHostStats = hostStats;
+  globalThis.__winePropCacheClear = () => { propCache.clear(); hostStats.propClear++; };
+  const w32uHandlers = new Map();   // num -> {funcs, h}（服務表 funcs 指標變了才重建）
   const onInt = (vec, c) => {
     // §2.163 協作式執行緒 yield 快照：阻塞等待逾時讓出時，排程器以此狀態重播同一個 syscall trap
     if (globalThis.__wineCoopRunning) globalThis.__coopTrap = { S: Int32Array.from(c.S), eip: vec === 0x2f ? UCALL : TRAP };
@@ -351,12 +360,17 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     let h = name && HANDLERS[name];
     if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
       const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）
-      const dvu = new DataView(memory.buffer);
-      const funcs = dvu.getUint32(ent, true), limit = dvu.getUint32(ent + 8, true), argt = dvu.getUint32(ent + 12, true), id = num & 0xfff;
-      if (!funcs || id >= limit) throw new Error('未登記的系統呼叫表／號碼 0x' + num.toString(16));
-      const fn = unix.u.__indirect_function_table.get(dvu.getUint32(funcs + 4 * id, true));
-      const argc = new Uint8Array(memory.buffer)[argt + id] / 4;
-      h = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = fn(...args) >>> 0; if (process.env.UNIX_TRACE) console.log('W32U 0x' + num.toString(16), args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16)); return { status: st }; };
+      const funcs = c.dv.getUint32(ent, true);
+      const cached = w32uHandlers.get(num);
+      if (cached && cached.funcs === funcs) h = cached.h;
+      else {
+        const limit = c.dv.getUint32(ent + 8, true), argt = c.dv.getUint32(ent + 12, true), id = num & 0xfff;
+        if (!funcs || id >= limit) throw new Error('未登記的系統呼叫表／號碼 0x' + num.toString(16));
+        const fn = unix.u.__indirect_function_table.get(c.dv.getUint32(funcs + 4 * id, true));
+        const argc = new Uint8Array(memory.buffer)[argt + id] / 4;
+        h = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = fn(...args) >>> 0; if (process.env.UNIX_TRACE) console.log('W32U 0x' + num.toString(16), args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16)); return { status: st }; };
+        w32uHandlers.set(num, { funcs, h });
+      }
     }
     if (!h && name && unix && NT_ARGC[name] !== undefined && unix.u[name]) {   // 通用轉交：unix 側有同名函式就直接呼叫（參數個數取自 ntsyscalls.h）
       const argc = NT_ARGC[name];
@@ -382,7 +396,27 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 原生 relay 只記經匯入表的呼叫；ntdll 內部直接呼叫的 Nt*（呼叫者在 ntdll 映像內）不會出現，我們這端比照
     const traced = !(REAL && caller >= ntdllRange[0] && caller < ntdllRange[1]);
     if (tsink && traced) tsink.emit({ layer: 'nt+', name, args: Array.from({ length: 12 }, (_, i) => arg(i)) });
-    const r = h(arg);
+    let r = null, propKey = null;
+    if (num === 0x112e && !process.env.WINE_NO_PROP_CACHE) {   // NtUserGetProp(hwnd, str/atom)
+      const hwnd = arg(0) >>> 0, strP = arg(1) >>> 0;
+      let key = null;
+      if (strP < 0x10000) key = hwnd + '|#' + strP;
+      else { let str = ''; for (let i = 0; i < 256; i++) { const ch = c.dv.getUint16(strP + 2 * i, true); if (!ch) { key = hwnd + '|' + str; break; } str += String.fromCharCode(ch); } }
+      if (key !== null) {
+        const hit = propCache.get(key);
+        if (hit) { hostStats.propHit++; const teb = c.S[20] >>> 0; if (teb) { try { c.dv.setUint32(teb + 0x34, hit.le, true); } catch (_) {} } r = { status: hit.val }; }
+        else { hostStats.propMiss++; propKey = key; }
+      }
+    }
+    if (!r) {
+      r = h(arg);
+      if (propKey !== null && !r.halt && r.jump === undefined) {
+        const teb = c.S[20] >>> 0; let le = 0; try { le = teb ? c.dv.getUint32(teb + 0x34, true) : 0; } catch (_) {}
+        propCache.set(propKey, { val: r.status >>> 0, le });
+        if (propCache.size > 4096) propCache.clear();
+      }
+    }
+    if (num === 0x1157) { hostStats.peekN++; if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1; }   // NtUserPeekMessage 分布（§2.174 量測，下一刀依據）
     // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
     if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵

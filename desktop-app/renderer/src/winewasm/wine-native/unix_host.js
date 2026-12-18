@@ -31,7 +31,7 @@ class UnixHost {
     this.arena = arena;
     this.teb = teb;
     this.cfgDir = cfgDir;
-    this.reqBuf = [];
+    this.reqChunks = []; this.reqLen = 0;   // §2.174 request 位元組佇列（chunk＋長度，取代逐 byte 數字陣列）
     this.pending = null;
     this.replyQ = null;
     this.handshook = false;
@@ -72,24 +72,51 @@ class UnixHost {
   }
   reqAppendInner(bytes) {
     const RS = this.srv.exp.wsrv_request_size();
-    for (let i = 0; i < bytes.length; i++) this.reqBuf.push(bytes[i]);   // §2.157 index push（for-of iterator 約慢 2.6 倍，微基準）
+    // §2.174 fast path：常見形狀是 header 一寫、var 一寫（或合併一寫），直接 dispatch，
+    // 不經逐 byte push/splice 的數字陣列（§2.157 量測 reqAppend 2.57 秒/50 秒含 dispatch）。
+    if (!this.pending && this.reqLen === 0 && bytes.length >= RS) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+      const reqSize = dv.getUint32(4, true);
+      if (bytes.length === RS + reqSize) { this.dispatch(dv.getInt32(0, true), Buffer.from(bytes.subarray(0, RS)), reqSize ? Uint8Array.from(bytes.subarray(RS)) : new Uint8Array(0)); return; }
+      if (bytes.length === RS && reqSize > 0) { this.pending = { code: dv.getInt32(0, true), reqSize, header: Buffer.from(bytes), varChunks: [], varLen: 0 }; return; }
+    }
+    if (this.pending && this.reqLen === 0 && this.pending.varChunks) {
+      const need = this.pending.reqSize - this.pending.varLen;
+      if (bytes.length === need) {
+        const p = this.pending; this.pending = null;
+        this.dispatch(p.code, p.header, p.varChunks.length ? Buffer.concat([...p.varChunks, Buffer.from(bytes)], p.reqSize) : Uint8Array.from(bytes));
+        return;
+      }
+      if (bytes.length < need) { this.pending.varChunks.push(Buffer.from(bytes)); this.pending.varLen += bytes.length; return; }
+    }
+    // 一般形狀（header/var 被切碎或多 request 合併）：chunk 佇列，take 以 memcpy 組裝
+    this.reqChunks.push(Buffer.from(bytes)); this.reqLen += bytes.length;
     for (;;) {
       if (!this.pending) {
-        if (this.reqBuf.length < RS) return;
-        const hdr = Buffer.from(this.reqBuf.splice(0, RS));
-        this.pending = { code: hdr.readInt32LE(0), reqSize: hdr.readUInt32LE(4), header: hdr, var: [] };
+        if (this.reqLen < RS) return;
+        const hdr = this.reqTake(RS);
+        this.pending = { code: hdr.readInt32LE(0), reqSize: hdr.readUInt32LE(4), header: hdr, varChunks: [], varLen: 0 };
       }
-      const need = this.pending.reqSize - this.pending.var.length;
+      const need = this.pending.reqSize - this.pending.varLen;
       if (need > 0) {
-        if (this.reqBuf.length === 0) return;
-        const take = this.reqBuf.splice(0, Math.min(need, this.reqBuf.length));
-        for (let i = 0; i < take.length; i++) this.pending.var.push(take[i]);
+        if (this.reqLen === 0) return;
+        const take = this.reqTake(Math.min(need, this.reqLen));
+        this.pending.varChunks.push(take); this.pending.varLen += take.length;
       }
-      if (this.pending.var.length < this.pending.reqSize) return;
-      const p = this.pending;
-      this.pending = null;
-      this.dispatch(p.code, p.header, Uint8Array.from(p.var));
+      if (this.pending.varLen < this.pending.reqSize) return;
+      const p = this.pending; this.pending = null;
+      this.dispatch(p.code, p.header, p.varChunks.length === 1 ? p.varChunks[0] : Buffer.concat(p.varChunks, p.reqSize));
     }
+  }
+  reqTake(n) {
+    const parts = []; let left = n;
+    while (left > 0) {
+      const head = this.reqChunks[0];
+      if (head.length <= left) { parts.push(head); this.reqChunks.shift(); left -= head.length; }
+      else { parts.push(head.subarray(0, left)); this.reqChunks[0] = head.subarray(left); left = 0; }
+    }
+    this.reqLen -= n;
+    return parts.length === 1 ? Buffer.from(parts[0]) : Buffer.concat(parts, n);
   }
 
   dispatch(code, header, varBytes) {
@@ -136,6 +163,8 @@ class UnixHost {
     const rsSrvT0 = this.reqStats ? performance.now() : 0;
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
     if (this.reqStats) this.reqStats.srvCallMs += performance.now() - rsSrvT0;
+    // §2.174：prop 變更／視窗生滅使 m0_run 的 GetProp 快取全清（不猜 header 偏移）
+    if ((code === this.codes.set_window_property || code === this.codes.remove_window_property || code === this.codes.destroy_window || code === this.codes.create_window) && globalThis.__winePropCacheClear) globalThis.__winePropCacheClear();
     if (code === this.codes.create_window && !r.status && r.reply.length >= 12) {
       const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
       const hwnd = Buffer.from(r.reply).readUInt32LE(8);

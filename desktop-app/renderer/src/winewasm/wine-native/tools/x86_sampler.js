@@ -706,6 +706,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl,
+      hostStats: globalThis.__wineHostStats || null,   // §2.174 GetProp 快取/Peek 分布
       reqStats: globalThis.__wineReqStats ? (() => { const s = globalThis.__wineReqStats; const by = Object.entries(s.byCode || {}).map(([name, e]) => ({ name, n: e.n, ms: +e.ms.toFixed(1), varBytes: e.varBytes, replyVarBytes: e.replyVarBytes })).sort((a, b) => b.ms - a.ms); return { ...s, byCode: undefined, codeNames: undefined, reqTop: by.slice(0, 15), reqTopByN: by.slice().sort((a, b) => b.n - a.n).slice(0, 15) }; })() : null,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,

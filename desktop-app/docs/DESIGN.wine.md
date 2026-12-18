@@ -80,6 +80,8 @@
 | §2.172 2D 第二刀 | 遊戲內 0.094→**0.071 秒/幀**（255 幀/50 秒，全程 0.075） | — | present diag early-exit＋expand8 word 化 |
 | §2.173 新版錄影 | 影片 24.12 秒（run 28–52 秒、119 幀）；錄影中遊戲內 gap median 0.113 秒/幀，無錄影 0.071 | 影片 24.89 秒含音訊、median 0.398 秒/幀、mean −12.6 dB、peak 0 dB | 錄影寫 PNG 本身拉慢，數字分開標 |
 
+| §2.174 host 快取第一刀 | 遊戲內 median 0.072 秒/幀（≈0.071 基線） | — | GetProp 快取命中 72198/72546、request 37889→9666 次、dispatch 2.24→0.63 秒；省下時間被 poll 迴圈多轉吃掉（Peek 32694→72189 次、99% 回 FALSE），幀率瓶頸轉到 Peek/CallOneParam 每輪成本＋guest busy |
+
 目標：Diablo 遊戲內 0.05 秒/幀。宿主大頭（§2.172，50 秒）：PeekMessage 32694 次/4.22 秒、
 GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取是下一刀最大項。
 
@@ -120,7 +122,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 ## 未竟事項（依序）
 
-1. PeekMessage/GetProp host 快取（合計約 6.7 秒/50 秒）；dg_cmd 指令分布讀出；
+1. PeekMessage host 快取（GetProp 已快取 §2.174；Peek 72189 次/4.45 秒、99% 回 FALSE、flags=PM_REMOVE，需正確失效設計：input/send/timer/paint 任一可能產生訊息）；NtUserCallOneParam 70805 次/0.74 秒同屬 poll 每輪成本；dg_cmd 指令分布讀出；
    Storm blitter idiom 認出換 host span；dirty rect present；shader palette LUT；GDI 攔截。
    目標 Diablo 0.071→0.05 秒/幀。
 2. Diablo 音訊：winmm waveOut shim（Smack/Storm 走 waveOut）或查 coop alert-wait；
