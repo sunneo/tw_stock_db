@@ -12,3 +12,5 @@
 2. Storm 生成 blitter idiom 認出（clone/pattern）換 host span op——guest 逐像素迴圈整段消失，這是 Diablo 0.114→0.05 秒/幀主路徑；present expand 僅 0.00057 秒/幀不是瓶頸（§2.170 量測）。
 3. dirty rect present：只送變動列（10% rows expand 0.00007 秒/幀），gui_frame 帶 rect 清單。
 未完成：全部。第一刀 = shim 計數統計跑 Diablo/WinQuake 各一輪拿指令分布。
+
+進度（§2.171）：第一刀已落地——shim memcpy_/memset_ DWORD 化、COLORFILL pattern span、keyed 8bpp span、GetDC LUT、ReleaseDC exact hash、present diag word 掃描、dg_cmd_n/dg_cmd_px 指令統計。Diablo 遊戲內 0.112→0.094 秒/幀（A/B 同條件）。未完成：Storm blitter idiom 換 host span、dirty rect present、shader palette LUT、GDI BitBlt/PatBlt 攔截。

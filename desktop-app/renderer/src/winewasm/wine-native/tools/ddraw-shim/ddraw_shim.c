@@ -61,8 +61,26 @@ __declspec(dllimport) BOOL WINAPI DeleteDC(HDC);
 __declspec(dllimport) BOOL WINAPI DeleteObject(HANDLE);
 __declspec(dllimport) int WINAPI SetStretchBltMode(HDC,int);
 
-static void *memset_(void *d,int c,DWORD n){BYTE*p=d;while(n--)*p++=(BYTE)c;return d;}
-static void *memcpy_(void *d,const void *s,DWORD n){BYTE*p=d;const BYTE*q=s;while(n--)*p++=*q++;return d;}
+/* D2D accel (HANDOFF 2.171): these were byte loops in guest x86 code;
+ * Flip/Blt copy 640x480=307200 bytes through them per frame. Word-wise
+ * main loop (alignment head/tail bytes) cuts guest instr ~4x. */
+static void *memset_(void *d,int c,DWORD n){BYTE*p=d;DWORD v=(BYTE)c;v|=v<<8;v|=v<<16;
+  while(n&&((DWORD)p&3)){*p++=(BYTE)c;n--;}
+  {DWORD*q=(DWORD*)p;while(n>=4){*q++=v;n-=4;}p=(BYTE*)q;}
+  while(n--)*p++=(BYTE)c;return d;}
+static void *memcpy_(void *d,const void *s,DWORD n){BYTE*p=d;const BYTE*q=s;
+  if(((DWORD)p&3)==((DWORD)q&3)){
+    while(n&&((DWORD)p&3)){*p++=*q++;n--;}
+    {DWORD*dp=(DWORD*)p;const DWORD*sq=(const DWORD*)q;
+     while(n>=16){dp[0]=sq[0];dp[1]=sq[1];dp[2]=sq[2];dp[3]=sq[3];dp+=4;sq+=4;n-=16;}
+     while(n>=4){*dp++=*sq++;n-=4;}p=(BYTE*)dp;q=(const BYTE*)sq;}
+  }
+  while(n--)*p++=*q++;return d;}
+/* pattern fill (COLORFILL): pat is the pixel repeated to 4 bytes */
+static void fill_pat(BYTE*p,DWORD pat,DWORD nbytes){
+  while(nbytes&&((DWORD)p&3)){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);nbytes--;}
+  {DWORD*q=(DWORD*)p;while(nbytes>=4){*q++=pat;nbytes-=4;}p=(BYTE*)q;}
+  while(nbytes--){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);} }
 static DWORD strlen_(const char*s){DWORD n=0;while(s[n])n++;return n;}
 static void *alloc(DWORD n){void*p=HeapAlloc(GetProcessHeap(),8,n?n:1);return p;}
 static void free_(void*p){if(p)HeapFree(GetProcessHeap(),0,p);}
@@ -127,6 +145,9 @@ typedef struct DD {
 static DD *g_dd;
 /* DIAG2 temporary counters */
 static DWORD dg_present,dg_blt,dg_flip,dg_lock,dg_unlock,dg_setent,dg_getdc,dg_reldc;
+/* D2D command stats (HANDOFF 2.171): index 0=colorfill 1=copy 2=keyed
+ * 3=flip 4=present 5=getdc-seed 6=reldc-mapback; n=calls, px=pixels */
+static volatile DWORD dg_cmd_n[8],dg_cmd_px[8];
 static LONG dg_blt_dst[4],dg_blt_src[4],dg_lock_rc[4]; static DWORD dg_blt_flags;
 static DWORD dg_hist[16]; /* DIAG7 */
 static DWORD dg_creates,dg_create_info[12]; /* DIAG6 */
@@ -278,8 +299,13 @@ static void present(Surface *s){
           for(x=0;x<s->w;x++)dst[x]=src[x];
         } else for(x=0;x<s->w;x++)dst[x]=0;
         } }
+    dg_cmd_n[4]++; dg_cmd_px[4]+=s->w*s->h;
     { DWORD i,n1=0,n2=0,n3=0,n4=0; DWORD *pal=pal_select(s);
-      for(i=0;i<s->w*s->h;i++){ if(s->pixels[i])n1++; if(s->pixels[i]==239)n4++; if(rgb[i])n3++; }
+      /* word-wise diag scan (was per-pixel guest loop over w*h) */
+      { DWORD nw=(s->w*s->h)/4; const DWORD*pxw=(const DWORD*)s->pixels;
+        for(i=0;i<nw;i++){ DWORD v=pxw[i]; if(v)n1+=4;
+          if((v&0xFF)==239||((v>>8)&0xFF)==239||((v>>16)&0xFF)==239||(v>>24)==239)n4++;
+          if(rgb[i*4]||rgb[i*4+1]||rgb[i*4+2]||rgb[i*4+3])n3+=4; } }
       for(i=0;i<256;i++) if(pal[i])n2++;
       dg_pal_ptr=(DWORD)(s->pal?s->pal->entries:g_dd->pal_entries); dg_surf_ptr=(DWORD)s; dg_px_nz=n1; if(n1>1000){ DWORD i,mx=0; dg_last_surf=s;
         for(i=0;i<256;i++){ DWORD e=pal[i];
@@ -525,10 +551,15 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
     flags,ss?ss->w:0,ss?ss->h:0,(fx?((DWORD*)fx)[20]:0)); if(dst){dg_blt_dst[0]=dst->left;dg_blt_dst[1]=dst->top;dg_blt_dst[2]=dst->right;dg_blt_dst[3]=dst->bottom;} if(srcrect){dg_blt_src[0]=srcrect->left;dg_blt_src[1]=srcrect->top;dg_blt_src[2]=srcrect->right;dg_blt_src[3]=srcrect->bottom;} lognum("Surf_Blt flags=",(LONG)flags);
   if(flags&DDBLT_COLORFILL){
     DWORD color=fx?((DWORD*)fx)[20]:0; /* DDBLTFX.dwFillColor offset 80 */
-    DWORD x,y; DWORD bytes=s->bpp/8;
+    DWORD y; DWORD bytes=s->bpp/8;
     DWORD x0=dst?dst->left:0,y0=dst?dst->top:0,x1=dst?dst->right:s->w,y1=dst?dst->bottom:s->h;
-    for(y=y0;y<y1&&y<s->h;y++)for(x=x0;x<x1&&x<s->w;x++)
-      memcpy_(s->pixels+y*s->pitch+x*bytes,&color,bytes);
+    DWORD pat=color;
+    if(bytes==1)pat=(color&0xFF)*0x01010101L;
+    else if(bytes==2)pat=(color&0xFFFF)*0x00010001L;
+    if(x1>s->w)x1=s->w; if(y1>s->h)y1=s->h;
+    dg_cmd_n[0]++; if(x1>x0&&y1>y0)dg_cmd_px[0]+=(x1-x0)*(y1-y0);
+    for(y=y0;y<y1;y++)
+      fill_pat(s->pixels+y*s->pitch+x0*bytes,pat,(x1>x0?(x1-x0)*bytes:0));
     return DD_OK;
   }
   if(!ss)return DDERR_INVALIDPARAMS;
@@ -544,10 +575,18 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
    * (diablo219 top) because the key was ignored. */
   int keysrc=(flags&0x8000)&&ss->has_key_src;
   int keydst=(flags&0x4000)&&s->has_key_dst;
+  dg_cmd_n[(keysrc||keydst)?2:1]++; dg_cmd_px[(keysrc||keydst)?2:1]+=dw*dh;
   for(y=0;y<dh;y++){ DWORD yy=dy+y; if(yy>=s->h)break;
     DWORD srcy=sy+(sh?y*sh/dh:0); if(srcy>=ss->h)break;
     if(dw==sw&&!keysrc&&!keydst){ DWORD n=sw; if(dx+n>s->w)n=s->w-dx;
       memcpy_(s->pixels+yy*s->pitch+dx*bytes,ss->pixels+srcy*ss->pitch+sx*bytes,n*bytes);
+    } else if(dw==sw&&dh==sh&&bytes==1){ /* keyed 8bpp span: direct bytes, no per-px memcpy_ */
+      BYTE*dp=s->pixels+yy*s->pitch+dx; const BYTE*sp=ss->pixels+srcy*ss->pitch+sx;
+      DWORD n=dw; if(dx+n>s->w)n=s->w-dx;
+      for(x=0;x<n;x++){ BYTE px=sp[x];
+        if(keysrc&&px==(BYTE)ss->key_src)continue;
+        if(keydst&&dp[x]!=(BYTE)s->key_dst)continue;
+        dp[x]=px; }
     } else for(x=0;x<dw;x++){ DWORD xx=dx+x; if(xx>=s->w)break;
       DWORD srcx=sx+(sw?x*sw/dw:0); if(srcx>=ss->w)break;
       DWORD px=0; memcpy_(&px,ss->pixels+srcy*ss->pitch+srcx*bytes,bytes);
@@ -573,6 +612,7 @@ static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   Surface*s=self;(void)target;(void)flags;
   Surface *back=s->attached;
   dg_flip++; ring(6,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,back?back->w:0,0,0,0,0); logmsg("Surf_Flip\n");
+  dg_cmd_n[3]++; dg_cmd_px[3]+=s->w*s->h;
   if(back&&back->pixels&&s->pixels){
     DWORD n=s->pitch*s->h; if(back->pitch*back->h<n)n=back->pitch*back->h;
     memcpy_(s->pixels,back->pixels,n);
@@ -596,31 +636,46 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
   s->dib=CreateDIBSection(s->dc,bmi,0,&s->dibbits,NULL,0);
   s->oldobj=SelectObject(s->dc,s->dib);
   /* seed DIB from surface (8bpp via palette, 32bpp copy) */
+  dg_cmd_n[5]++; dg_cmd_px[5]+=s->w*s->h;
   if(s->dibbits){
     DWORD x,y; DWORD *pal=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:NULL);
-    for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){
-      DWORD *px=(DWORD*)((BYTE*)s->dibbits+y*s->w*4+x*4);
-      if(s->bpp==8&&pal){DWORD e=pal[s->pixels[y*s->pitch+x]];
-        *px=((e&0xFF)<<16)|((e>>8&0xFF)<<8)|((e>>16)&0xFF);}
-      else if(s->bpp==32)*px=*(DWORD*)(s->pixels+y*s->pitch+x*4);
+    DWORD lut[256]; int li;
+    if(s->bpp==8&&pal)for(li=0;li<256;li++){DWORD e=pal[li];
+      lut[li]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF);}
+    for(y=0;y<s->h;y++){ DWORD *row=(DWORD*)((BYTE*)s->dibbits+y*s->w*4);
+      if(s->bpp==8&&pal){ const BYTE*sp=s->pixels+y*s->pitch;
+        for(x=0;x<s->w;x++)row[x]=lut[sp[x]]; }
+      else if(s->bpp==32)memcpy_(row,s->pixels+y*s->pitch,s->w*4);
     }
   }
   *out=s->dc; return DD_OK;
 }
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
   Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
+  dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
   if(s->dibbits&&s->bpp==8){
-    /* map back: nearest palette entry (exact match fast path) */
+    /* map back: exact-match hash (1024 slots) built per call, nearest
+     * fallback only on miss; was 256-entry scan per pixel */
     DWORD *pal=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:NULL);
-    DWORD x,y;
-    for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){
-      DWORD px=*(DWORD*)((BYTE*)s->dibbits+y*s->w*4+x*4);
-      int r=(px>>16)&0xFF,g=(px>>8)&0xFF,b=px&0xFF,best=0,bd=1<<30,i;
-      if(pal)for(i=0;i<256;i++){DWORD e=pal[i];
-        int dr=r-(int)(e&0xFF),dg=g-(int)((e>>8)&0xFF),db=b-(int)((e>>16)&0xFF);
-        int dd=dr*dr+dg*dg+db*db; if(dd<bd){bd=dd;best=i;if(!dd)break;}}
-      s->pixels[y*s->pitch+x]=(BYTE)best;
-    }
+    DWORD x,y; static DWORD hkey[1024]; static WORD hval[1024];
+    if(pal){ int i; for(i=0;i<1024;i++)hval[i]=0xFFFF;
+      for(i=0;i<256;i++){ DWORD e=pal[i];
+        DWORD rgb=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF);
+        DWORD h=(rgb*2654435761L)>>22;
+        while(hval[h]!=0xFFFF&&hkey[h]!=rgb)h=(h+1)&1023;
+        if(hval[h]==0xFFFF){hkey[h]=rgb;hval[h]=(WORD)i;} } }
+    for(y=0;y<s->h;y++){ const DWORD*row=(const DWORD*)((BYTE*)s->dibbits+y*s->w*4);
+      BYTE*dp=s->pixels+y*s->pitch;
+      for(x=0;x<s->w;x++){
+        DWORD px=row[x]&0xFFFFFF; int best=-1;
+        if(pal){ DWORD h=(px*2654435761L)>>22;
+          while(hval[h]!=0xFFFF){ if(hkey[h]==px){best=hval[h];break;} h=(h+1)&1023; } }
+        if(best<0){ int r=(px>>16)&0xFF,g=(px>>8)&0xFF,b=px&0xFF,bd=1<<30,i; best=0;
+          if(pal)for(i=0;i<256;i++){DWORD e=pal[i];
+            int dr=r-(int)(e&0xFF),dg=g-(int)((e>>8)&0xFF),db=b-(int)((e>>16)&0xFF);
+            int dd=dr*dr+dg*dg+db*db; if(dd<bd){bd=dd;best=i;if(!dd)break;}} }
+        dp[x]=(BYTE)best;
+      } }
   } else if(s->dibbits&&s->bpp==32){
     DWORD y; for(y=0;y<s->h;y++)memcpy_(s->pixels+y*s->pitch,(BYTE*)s->dibbits+y*s->w*4,s->w*4);
   }

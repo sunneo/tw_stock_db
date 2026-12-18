@@ -2633,3 +2633,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **量測（Electron node，640x480）**：8bpp palette expand per-pixel LUT 0.00057 秒/幀、word4 LUT 0.00033 秒/幀、dirty 10% rows 0.00007 秒/幀、blit32 copy 0.00009 秒/幀、fill32 0.00019 秒/幀。present expand 不是瓶頸（Diablo 遊戲內 0.114 秒/幀的 0.5%）；瓶頸是 guest Storm blitter 逐像素 x86 碼 + host request roundtrip。D2D 層設計見 DESIGN.TODO.wine-2d-accel.md：shim 指令攔截（blit/fill/span/palette）+ Storm blitter idiom 認出換 host span op + dirty rect present。
 - 現況秒數沿用：Diablo Tristram 可移動無聲、遊戲內 median 0.114 秒/幀（目標 0.05）；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀。截圖 shots180/quake-q20.png（DIRECTSOUND INITIALIZED 複核）。
 - 下一步：D2D shim 指令攔截第一刀（PatBlt/BitBlt SRCCOPY 計數+host 執行量測前後秒數）、Diablo 音訊（§2.169 coop 修正後重測 dsound）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、主選單雜訊、logo 角顏色。
+
+## 2.171 D2D 加速第一刀：ddraw shim span/word 化，Diablo 遊戲內 0.112→0.094 秒/幀（2026-12-19 07:01 輪，Muse 推進）
+
+- **deploy 狀態**：v801 已於 §2.170 發布（遠端 desktop-app d581c76ca 與本機 HEAD 一致、desktop-app-patch 37430ca18、manifest 801/123 檔 md5 全對）；本輪不重發。缺口沿用 §2.170：--no-web 網頁版 SHA 未釘、coop 仍 env gate 預設關、BRIDGE 在主 repo sandbox 寫不進（領導請同步已發布 v801、下一版 v802）。本輪 shim 原始碼改動累積待下次 deploy（ddraw.dll 本身是放遊戲目錄的 shim，不在 patch bundle 內）。
+- **真因**：shim 的 `memcpy_`/`memset_` 是逐 byte guest x86 迴圈，Flip（307200 bytes/幀）、Blt copy、present bmi 清除全走它；COLORFILL 逐像素 `memcpy_`、keyed Blt 逐像素 `memcpy_`、GetDC seed 逐像素 palette 換算、ReleaseDC map-back 逐像素掃 256 palette、present diag 逐像素掃 w*h。這正是「guest 送指令、pixel 卸給加速層」的第一刀攔截點（DESIGN.TODO.wine-2d-accel.md）。
+- **改動（ddraw_shim.c）**：memcpy_/memset_ DWORD 主迴圈（對齊 head/tail byte、16-byte 展開）；COLORFILL pattern span（fill_pat，8/16/32bpp pattern）；keyed 8bpp 同尺寸 span 直寫 byte（免逐像素 memcpy_）；GetDC seed 預建 256 LUT；ReleaseDC exact-match hash（1024 slots，miss 才 nearest）；present diag word 掃描；新增 dg_cmd_n/dg_cmd_px 指令統計（0=colorfill 1=copy 2=keyed 3=flip 4=present 5=getdc 6=reldc，calls+pixels）。
+- **正確性**：memcpy/memset/fill_pat 邏輯本機 gcc 單元測試全過（off 0-3 × n 0-69、16/32bpp pattern、misaligned memcpy）；shim 建置 OK（39535 bytes，舊 36832，備份 ddraw.dll.pre182）；回歸 x86_subset 510（38.4 秒）/virtual_media 7/pcm_bridge 8 全綠。
+- **A/B 量測（同 worker179、同 playdi54 input script、50 秒、每步截圖）**：舊 shim 187 幀、全程 median 0.113 秒/幀、遊戲內（42 秒後）median **0.112 秒/幀**；新 shim 207 幀、全程 median 0.098 秒/幀、遊戲內 median **0.094 秒/幀**（-16%，約 10.6 fps；目標 0.05）。主視窗 3.36 秒、menu 截圖 12.54 秒、進 Tristram game1 41.67 秒、game3 49.29 秒角色在鎮上（截圖 shots182/diablo-new182-game3_65592.png 目視正確；class 截圖新舊 hash 相同；menu 截圖新舊皆 fade 初期雜訊、舊的 fade 較進，非新 regression，主選單雜訊仍待查）。
+- **host 大頭不變**：PeekMessage 28656 次/host 3.06 秒、GetProp 29549 次/2.38 秒、NtWait 2.33 秒、Delay 1.86 秒——下一刀 host 快取（PeekMessage/GetProp）與 Storm blitter idiom 並行。
+- 現況：Diablo Tristram 可移動無聲、遊戲內 0.094 秒/幀；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀（§2.168）。
+- 他人檔案未動（FEATURES/judge-core/video-report 共 5 檔）；永遠不讀 builtin-secrets.json。下一步：PeekMessage/GetProp host 快取、Storm blitter idiom 認出換 host span、Diablo 音訊（winmm waveOut shim 或 coop alert-wait）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、logo 角顏色。
