@@ -56,7 +56,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const J = jitOn ? require('../../x86_jit.js') : null;
   const SPLIT_VK = +(process.env.SAMPLER_SPLIT_VK || 13);
   // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
-  const CALLS = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
+  // SAMPLER_CALLS 也可為陣列 [{spec,nargs,limit,bt},...]：一輪同時追多個 API（§2.138）
+  const CALLS_RAW = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
+  const CALL_LIST = CALLS_RAW ? (Array.isArray(CALLS_RAW) ? CALLS_RAW : [CALLS_RAW]) : [];
+  const CALLS = CALL_LIST[0] || null;
   const callLines = []; let callAddr = null;
   const pendingRets = [];   // CALLS.retMem={arg,len}：呼叫返回時記錄 eax 與該參數指向的記憶體（看輸出結構用）
   // SAMPLER_CALLS.loopRva：每次進入點命中時快照「迴圈區塊派送次數」，用來算每次呼叫的迭代數（＝像素數）
@@ -68,7 +71,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const traceSlice = (n) => { const k = Math.min(n, eipTraceCount), o = []; for (let i = k; i > 0; i--) o.push(eipTrace[(eipTraceHead - i + EIPTRACE_N * 2) % EIPTRACE_N]); return o; };
   // SAMPLER_WATCH=lo-hi（hex）：派送 eip 首次落入區間時快照 regs/stack/先前 trace（例如跳進 .data 執行）
   const WATCH = process.env.SAMPLER_WATCH ? process.env.SAMPLER_WATCH.split('-').map((x) => parseInt(x, 16)) : null; let watchHit = null;
-  const callTr = CALLS ? new GD.CallTracker(CALLS.spec, CALLS.nargs || 0, (s) => callLines.push(s), CALLS) : null;
+  const callTrs = CALL_LIST.map((cfg) => ({ cfg, addr: null, tr: new GD.CallTracker(cfg.spec, cfg.nargs || 0, (s) => callLines.push(s), cfg) }));
+  const callTr = callTrs.length ? callTrs[0].tr : null;
 
   // 分段：phases[0]＝分段前（選項前），phases[1]＝分段後（選項後）；完整模式才會有資料
   const phases = [new Map(), new Map()];   // eip → { jit, interp, ns }
@@ -263,31 +267,31 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         const key = GD.scanStack(cpu, { esp: cpu.S[4] >>> 0, words: 512, max: 6 }).map((f) => GD.describeFrame(cpu, mods2, f)).join(" <- ") || "（無有效框）";
         btCount.set(key, (btCount.get(key) || 0) + 1);
       }
-      if (callTr && !callTr.stopped) {
-        // CALLS.mod＋CALLS.rva：以模組 RVA 指定進入點（非匯出函式，例如 user32 內部的 alpha 迴圈函式）
-        if (callAddr === null && (nDispatch & 1023) === 0) {
-          const ad = CALLS.rva ? ((() => { const mm = ldrModules(cpu).find((m) => m.name === String(CALLS.mod || '').toLowerCase()); return mm ? (mm.base + parseInt(CALLS.rva, 16)) >>> 0 : null; })())
-                               : GD.exportAddr(cpu, ldrModules(cpu), CALLS.spec);
-          if (ad !== null) callAddr = ad;
+      for (const ct of callTrs) {
+        const cfg = ct.cfg, tr = ct.tr;
+        if (tr.stopped) continue;
+        if (ct.addr === null && (nDispatch & 1023) === 0) {
+          const ad = cfg.rva ? ((() => { const mm = ldrModules(cpu).find((m) => m.name === String(cfg.mod || '').toLowerCase()); return mm ? (mm.base + parseInt(cfg.rva, 16)) >>> 0 : null; })())
+                               : GD.exportAddr(cpu, ldrModules(cpu), cfg.spec);
+          if (ad !== null) { ct.addr = ad; if (ct === callTrs[0]) callAddr = ad; }
         }
-        if (LOOP_OFF !== null && callAddr !== null && eip === ((callAddr + LOOP_OFF) >>> 0)) loopTotal++;
-        // CALLS.onlyIf={coordArgs:[0,1,2],coordFields:[0,1],coordMin,coordMax}：只記錄任一指標參數的指定欄位超出範圍的呼叫（找第一個壞頂點，§2.110）
+        if (ct === callTrs[0] && LOOP_OFF !== null && ct.addr !== null && eip === ((ct.addr + LOOP_OFF) >>> 0)) loopTotal++;
         let onlyIfOk = true;
-        if (CALLS.onlyIf && callAddr === eip) { const oi = CALLS.onlyIf, esp0 = cpu.S[4] >>> 0; onlyIfOk = false;
+        if (cfg.onlyIf && ct.addr === eip) { const oi = cfg.onlyIf, esp0 = cpu.S[4] >>> 0; onlyIfOk = false;
           if (oi.espBelow !== undefined && esp0 < parseInt(oi.espBelow, 16)) onlyIfOk = true;
           for (const ai of oi.coordArgs || []) { const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * ai, true) >>> 0;
             for (const fi of oi.coordFields || [0, 1]) { const v = cpu.dv.getInt32(ptr0 + 4 * fi, true); if (v < (oi.coordMin ?? -64) || v > (oi.coordMax ?? 1024)) onlyIfOk = true; } } }
-        if (callAddr === eip && onlyIfOk) { const n0 = callTr.seq; callTr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (callTr.seq > n0) loopSnap.push(loopTotal);
-          if (CALLS.argMem) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * CALLS.argMem.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (CALLS.argMem.len || 64); j += 4) w0.push('0x' + (cpu.dv.getUint32(ptr0 + j, true) >>> 0).toString(16)); callLines.push('ARGMEM @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); }
-          // CALLS.argsMem=[{arg,len},…]：一次 dump 多個指標參數（例如遞迴三角形的三個頂點，§2.110）
-          if (CALLS.argsMem) { const esp0 = cpu.S[4] >>> 0; for (const am of CALLS.argsMem) { const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * am.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (am.len || 64); j += 4) w0.push(String(cpu.dv.getInt32(ptr0 + j, true))); callLines.push('ARGMEM' + am.arg + ' @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); } }
-          if (CALLS.thisMem) { const tp = cpu.S[1] >>> 0; const tw = []; for (let j = 0; j < (CALLS.thisMem.len || 64); j += 4) tw.push('0x' + (cpu.dv.getUint32(tp + j, true) >>> 0).toString(16)); callLines.push('THISMEM @0x' + tp.toString(16) + ': ' + tw.join(' ')); }
-          if (CALLS.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * CALLS.retMem.arg, true) >>> 0, len: CALLS.retMem.len || 64, seq: callTr.seq }); } }
-        for (let i = pendingRets.length - 1; i >= 0; i--) if (pendingRets[i].ret === eip) {
-          const pr = pendingRets.splice(i, 1)[0];
-          const words = []; for (let j = 0; j < pr.len; j += 4) words.push('0x' + (cpu.dv.getUint32(pr.ptr + j, true) >>> 0).toString(16));
-          callLines.push('#' + pr.seq + ' RET eax=0x' + (cpu.S[0] >>> 0).toString(16) + ' mem@0x' + pr.ptr.toString(16) + ': ' + words.join(' '));
-        }
+        if (ct.addr === eip && onlyIfOk) { const n0 = tr.seq; tr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (tr.seq > n0 && ct === callTrs[0]) loopSnap.push(loopTotal);
+          if (cfg.argMem) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * cfg.argMem.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (cfg.argMem.len || 64); j += 4) w0.push('0x' + (cpu.dv.getUint32(ptr0 + j, true) >>> 0).toString(16)); callLines.push('ARGMEM @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); }
+          if (cfg.argsMem) { const esp0 = cpu.S[4] >>> 0; for (const am of cfg.argsMem) { const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * am.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (am.len || 64); j += 4) w0.push(String(cpu.dv.getInt32(ptr0 + j, true))); callLines.push('ARGMEM' + am.arg + ' @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); } }
+          if (cfg.thisMem) { const tp = cpu.S[1] >>> 0; const tw = []; for (let j = 0; j < (cfg.thisMem.len || 64); j += 4) tw.push('0x' + (cpu.dv.getUint32(tp + j, true) >>> 0).toString(16)); callLines.push('THISMEM @0x' + tp.toString(16) + ': ' + tw.join(' ')); }
+          if (cfg.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * cfg.retMem.arg, true) >>> 0, len: cfg.retMem.len || 64, seq: tr.seq, spec: cfg.spec }); }
+          if (cfg.retVal) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: 0, len: 0, seq: tr.seq, spec: cfg.spec }); } }
+      }
+      for (let i = pendingRets.length - 1; i >= 0; i--) if (pendingRets[i].ret === eip) {
+        const pr = pendingRets.splice(i, 1)[0];
+        const words = []; for (let j = 0; j < pr.len; j += 4) words.push('0x' + (cpu.dv.getUint32(pr.ptr + j, true) >>> 0).toString(16));
+        callLines.push('#' + pr.seq + ' RET ' + (pr.spec || '') + ' eax=0x' + (cpu.S[0] >>> 0).toString(16) + (pr.len ? ' mem@0x' + pr.ptr.toString(16) + ': ' + words.join(' ') : ''));
       }
       const M = phases[phase];
       let e = M.get(eip);
@@ -531,7 +535,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
-      callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null,
+      callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null, callHits: callTrs.map((ct) => ({ spec: ct.cfg.spec, addr: ct.addr === null ? null : '0x' + (ct.addr >>> 0).toString(16), seq: ct.tr.seq, summary: ct.tr.summary() })),
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       stats, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),

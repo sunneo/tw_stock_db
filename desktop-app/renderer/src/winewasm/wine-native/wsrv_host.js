@@ -242,6 +242,14 @@ class Wsrv {
 // 伺服端與客戶端各自有線性記憶體，原生靠核心讓兩邊映射同一份檔案；這裡以「伺服端每處理完一個請求，就把伺服端映射中有變動的位元組
 // 抄進客戶端對應的映射」模擬（session 共用記憶體：桌面／視窗／輸入狀態由伺服端寫、客戶端唯讀）。以宿主 fd 與檔案位移對應。
 const SHARED_MAPS = [];
+// KUSER_SHARED_DATA 位址不一致（§2.138）：PE DLL 以 USER_SHARED_DATA=0x00f00000 編譯
+// （PLAN.wasm-wine.md 的 Wine 源碼補丁，kernel32!GetTickCount 讀 0xf00320），
+// 但 unix 側 virtual_map_user_shared_data 映射在原生 0x7ffe0000，server 的
+// set_current_time 也只同步到該處，於是 PE 讀到的 TickCount 永遠 0、
+// Storm SDlgSetTimer 永不觸發（Diablo 標題對話框黑畫面）。同步後把該頁鏡像到 0xf00000。
+function mirrorKuser(w) {
+  try { const u = w.u8(); u.set(u.subarray(0x7ffe0000, 0x7ffe1000), 0x00f00000); } catch (_) {}
+}
 function sharedRegister(w, at, len, hfd, off) {
   // 新映射先取得其他一方（伺服端）目前的內容：伺服端在客戶端映射之前就寫入的資料（桌面物件等）不會再觸發「有變動」的同步
   for (const e of SHARED_MAPS) {
@@ -250,6 +258,7 @@ function sharedRegister(w, at, len, hfd, off) {
     if (hi > lo) w.u8().set(e.w.u8().subarray(e.at + (lo - e.off), e.at + (hi - e.off)), at + (lo - off));
   }
   SHARED_MAPS.push({ w, at, len, hfd, off, shadow: Buffer.from(w.u8().subarray(at, at + len)) });
+  if (at === 0x7ffe0000) mirrorKuser(w);
 }
 function sharedDump(tag) { for (const c of SHARED_MAPS) console.log('SHAREDMAP', tag, c.w.constructor.name, 'at=0x' + c.at.toString(16), 'len=' + c.len, 'off=' + c.off, 'hfd=' + c.hfd, 'obj@0x10=' + Buffer.from(c.w.u8().subarray(c.at + 0x10, c.at + 0x40)).toString('hex')); }
 function sharedUnmap(w, at) { for (let i = SHARED_MAPS.length - 1; i >= 0; i--) if (SHARED_MAPS[i].w === w && SHARED_MAPS[i].at === at) SHARED_MAPS.splice(i, 1); }
@@ -264,6 +273,7 @@ function sharedSync(server) {
       if (c.w === server || c.hfd !== e.hfd) continue;
       const lo = Math.max(e.off, c.off), hi = Math.min(e.off + e.len, c.off + c.len);
       if (hi > lo) c.w.u8().set(cur.subarray(lo - e.off, hi - e.off), c.at + (lo - c.off));
+      if (c.at === 0x7ffe0000) mirrorKuser(c.w);
     }
   }
 }
