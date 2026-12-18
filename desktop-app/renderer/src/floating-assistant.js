@@ -189427,7 +189427,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (bcTestBtn) {
             bcTestBtn.addEventListener('click', async () => {
                 bcTestBtn.disabled = true;
-                bcShow('測試中…');
+                bcShow('測試中…（第一次安裝或重裝擴充功能的話，桌面版連線的配對碼已經顯示，可以先複製貼到擴充功能；單機版連不上時最多會等約 25 秒）');
+                bcRefreshDesktop(); // 配對碼不必等測試跑完才顯示
                 try {
                     const r = await this._bcTest();
                     if (r.ok) bcShow(`✅ 連線成功（${r.ms} ms，擴充功能版本 ${this._escapeHtml(r.version || '?')}，${r.kind === 'page' ? '網頁版' : '桌面版'}）。AI 現在可以控制瀏覽器了。`, '#15803d');
