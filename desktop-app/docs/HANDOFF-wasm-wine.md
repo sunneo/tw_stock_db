@@ -2357,3 +2357,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **根因假設**：真 Windows 上此 class 無背景 brush 時 BeginPaint fErase 應為 nonzero（app 負責擦背景），Storm 靠它每幀重畫；Wine/wsrv 回 fErase=0（只看 bErase）。user32/win32u/wineserver 皆真 Wine（wsrv wasm），host 攔截點在 wine-native/unix_host.js dispatch（request_codes.json 有 redraw_window/get_update_region），worker 是 assets 的 wine_web_worker.js bundle（tools/build_web_runtime.js 重建）；WINDBG env 不傳入 worker（diablo245 無 redraw log）。
 - **下一步**：(1) 確認 Storm dialog class hbrBackground（RegisterClassA 參數或 GetClassLong）佐證假設；(2) 在 unix_host dispatch 對 redraw_window request 補 RDW_ERASE（先量 header flags offset），或修 wsrv/win32u fErase 語意（class brush NULL → fErase=1）；重建 bundle 後 sampler 驗證 logo 每幀重畫、截圖取回。勿改 Storm/diabloui 本身。
 - **測試**：x86_subset/virtual_media/pcm_bridge 本輪重跑（見 commit 前輸出；virtual_media/pcm 正確路徑為 wine-native/*.test.js，先前 §2.142 script 路徑錯誤顯示 missing）。未 deploy（logo 未正確；完整後 deploy v792 並移除排程）。資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web、cd_audio/waveOut 待畫面之後）；他人 5 檔未動；永遠不讀 builtin-secrets.json。
+
+### 2.144 Diablo 主選單完整正確：get_update_region reply flags 設 0x3 讓 SDlgBeginPaint fErase=1 每幀 DrawBitmap（2026-12-18 18:xx 輪，Muse 推進）
+
+- **量測（diablo246-250，CLASSDBG）**：redraw_window header window@12/flags@16，InvalidateRect 只帶 RDW_INVALIDATE(1)；BeginPaint 的 get_update_region（input flags 0x2f）reply flags 首次 0x7、後續 0x4，fErase 隨之 1→0。SDlgStatic class brush 本來就是 0（classmem word11），清 cp+52 誤清 class 相關欄位使 diablo256-258 全黑，已撤銷。
+- **排除的修法**：全域/限 SDlgStatic 補 RDW_ERASE（diablo248/251）選單被 WM_ERASEBKGND 擦黑且 fErase 仍 0；reply 補 bit 0x3→0x7（252）同樣擦黑、補 0x1→0x5（255）logo 雜訊不變；只清 ERASE bit 0x4→0x0（259/260）截圖與 255 相同、fErase 仍 0。
+- **修法（wine-native/unix_host.js dispatch）**：create_window 追蹤 hwnd→{class,parent} 與最新 SDlgDialog/dialogCount；對最新 SDlgDialog 的 SDlgStatic 子視窗、且至少第二個 dialog（主選單）時，BeginPaint 那次 get_update_region reply flags 設為 0x3（首次 paint 清 ERASE bit 後的值）。fErase 實證變 1（diablo261 BeginPaint retMem），且不經 erase 訊息。範圍限制理由：title dialog 的 static 也每幀重畫會拖慢並干擾 palette fade（261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫 surface 也會蓋畫面。
+- **驗證**：重建 wine_web_worker bundle 後 diablo267（Esc 8s、54s、無 SAMPLER_CALLS）截圖主選單完整正確：火焰 DIABLO logo、SHAREWARE、紅色五芒星、SINGLE/MULTI PLAYER、REPLAY INTRO、SHOW CREDITS、EXIT DIABLO、Diablo v1.00，顏色正確。guiFrames 29、lastT 55.31。
+- **測試**：x86_subset 202、virtual_media 7、pcm_bridge 8 全過。CLASSDBG 診斷碼已移除，sampler 已還原。
+- **下一步**：deploy v792（manifest md5 驗證）後總結並移除排程 wine-diablo-palette-stripes。資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web、cd_audio/waveOut/dsound 待畫面之後）；他人 5 檔未動；永遠不讀 builtin-secrets.json。

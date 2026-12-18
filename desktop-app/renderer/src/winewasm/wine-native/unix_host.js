@@ -37,6 +37,8 @@ class UnixHost {
     this.handshook = false;
     this.serverStarted = false;
     this.codes = null;
+    this.winClass = new Map();
+    this.lastDialog = 0; this.dialogCount = 0;   // 最新 SDlgDialog hwnd，fErase 修正只套其子 SDlgStatic（隱藏的舊 dialog static 直寫 surface 會蓋畫面，diablo261）   // hwnd -> class name（create_window var），SDlgStatic erase 修正用（見 dispatch）
   }
 
   async init() {
@@ -99,10 +101,25 @@ class UnixHost {
     if (this.srv.inputDebug && (code === this.codes.get_message || code === this.codes.get_queue_status)) console.log('REQ', code === this.codes.get_message ? 'get_message' : 'get_queue_status', 'pending=' + this.srv.inputPending());
     if (code === this.codes.get_message && this.srv.inputPending()) this.srv.feedInput();
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
-    // init_first_thread 的回覆：reply_header（8 bytes）後是 pid@8、tid@12；rootless 的 SC_CLOSE 投遞需要這個執行緒 id
-    if (code === this.codes.init_first_thread && r.reply && r.reply.length >= 16) this.srv.guiTid = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getUint32(12, true);
-    // 視窗銷毀（彈出式選單關閉等）告知宿主：宿主把它疊在主視窗上的畫面拿掉（destroy_window_request.handle @12）
-    if (code === this.codes.destroy_window && !r.status && this.ctx.onGuiWindow) this.ctx.onGuiWindow({ hwnd: new DataView(header.buffer, header.byteOffset, header.length).getUint32(12, true), x: 0, y: 0, w: 0, h: 0, gone: true });
+    if (code === this.codes.create_window && !r.status && r.reply.length >= 12) {
+      const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
+      const hwnd = Buffer.from(r.reply).readUInt32LE(8);
+      this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
+      if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; }
+    }
+    if (code === this.codes.destroy_window && header.length >= 16) this.winClass.delete(header.readUInt32LE(12));
+    // Storm SDlgStatic fErase 修正（Diablo 主選單 logo，HANDOFF 2.143/2.144）：SDlgBeginPaint
+    // 以 PAINTSTRUCT.fErase 決定是否 SDlgDrawBitmap；每幀 InvalidateRect(hwnd,NULL,FALSE) 後
+    // BeginPaint 的 get_update_region（input flags 0x2f）reply flags 後續只剩 0x4，fErase=0，
+    // logo 永不重畫、停在首次未初始化複製的雜訊。首次 paint reply flags=0x7（清 ERASE bit
+    // 後為 0x3）時 fErase=1；實證補 bit（0x7/0x5）會送 WM_ERASEBKGND 擦黑、只清 0x4（0x0）
+    // fErase 仍 0，設為 0x3 才 fErase=1 且不經 erase。範圍限最新 SDlgDialog 的 SDlgStatic
+    // 子視窗且至少第二個 dialog（主選單）：title dialog 的 static 也重畫會拖慢並干擾
+    // palette fade（diablo261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫
+    // surface 也會蓋畫面。diablo267 截圖主選單 logo/文字/顏色完整正確。
+    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 && r.reply.length >= 16) {
+      const rb = Buffer.from(r.reply); rb.writeUInt32LE(0x3, 12); r.reply = rb;
+    }
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
     if (process.env.UNIX_TRACE && varBytes.length) console.log('REQVAR', Object.keys(this.codes).find((k) => this.codes[k] === code), varBytes.length, JSON.stringify(Buffer.from(varBytes.subarray(0, 64)).toString('utf16le')));
     if (process.env.KEYDBG && (code === this.codes.set_key_value || code === this.codes.create_key || code === this.codes.open_key)) { const hv = new DataView(header.buffer, header.byteOffset, header.length); const nl = code === this.codes.set_key_value ? hv.getUint32(20, true) : 0; console.log('KEYDBG ' + Object.keys(this.codes).find((k) => this.codes[k] === code) + ' ' + Buffer.from(varBytes).subarray(0, code === this.codes.set_key_value ? nl : 200).toString('utf16le').replace(/\0.*/s, '')); }
