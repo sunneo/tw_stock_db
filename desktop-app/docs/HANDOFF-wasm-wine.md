@@ -2263,3 +2263,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **DIAG21（present 結束後填 sentinel，下一幀 present 量殘留，diablo99）**：present=109，非 sentinel nonzero 列 even=94/odd=0（條紋照舊），touched 列 even=94/odd=62，sentinel 殘留 even 553x256、odd 569x256 bytes，即每幀只碰約 20KB（全表面 307200 的 6.5%），且 80px 欄塊 sentinel 殘留全等（140x256/塊），footprint 水平均勻。**writer 是 delta 更新（Smacker 類），不是全幀寫入**；odd 列有被碰（62 列）但寫入值為零/背景。欄塊內容缺失不是 footprint 偏斜。
 - **下一步**：sentinel 只在標題到達後填一次（如 present==60）再累積 30 幀量殘留，判定 odd 列/缺失欄塊是永遠不被 delta 覆蓋（stride/double-height 寫入位置錯）還是只是累積未滿；並靜態反組譯 Storm blit 0x15001470 / SmackBlit 對照。截圖 ~/workspace/wine-takeover/diablo98/99-shot.png（99 的紅底是 palette[0xAB] sentinel 本色，非畫面內容）。
 - **未 deploy**（條紋未修、DIAG strip+sentinel 探針中）。他人 5 檔未動；永遠不讀 builtin-secrets.json。資產缺口同 §2.131。
+
+### 2.133 Diablo 欄塊根因＝SMC 舊解碼/JIT（Storm 生成 blitter patch jmp rel32），BLIZZARD 完整（2026-12-18 11:3x-12:5x，Muse 推進）
+
+- **使用者 12:23 問 Blizzard 圖為什麼不完整，答案**：不是素材、不是 Smack 解碼、不是 present。Storm SVid blitter 是執行期生成的程式碼（320 個 18-byte row unit，src 320x156 雙倍到 dst 640，列 stride 2*pitch 故只寫偶數列），寬度/段改變時它 in-place patch stub 的 jmp rel32 跳入 row code 的不同 unit；我們的 dcache 只以 eip 為鍵、JIT 已編譯區塊也不驗證原始位元組，於是跳到舊 unit，寫出 128 欄寬的缺失/稀疏 band（dst117 量測：x128-255 只剩每 14 列一列、x384-511 全零、邊界精確在 128/256/384/512；src117 內容完整）。interpreter-only 同樣缺（diablo120）是因為 dcache 在直譯路徑也 stale；JIT-exclude 生成區（diablo121）同理救不了 dcache。
+- **修復（x86_subset.js / x86_jit.js）**：decodeAt 逐位元組驗證 dcache 命中（ins.raw），不符即重解碼、該頁列入 smcPages 永遠直譯並 flush JIT；JIT 複合區塊記錄分支指令（jmp/jcc/call）＋首指令位元組區間的 FNV-1a（fn.smcRanges/smcHash），分派入口 validateBlock 不符即整批丟棄、列 SMC 頁、改直譯；collectBlocks 不併入 SMC 頁後繼。全區間 hash 太貴（guiFrames 61->19 實測），只驗分支＋首指令。
+- **隔離驗證**：smc_jmp_test（stub jmp rel32 在執行間改向 unit 0/64/128/192）舊碼 interp/JIT 皆 stale（nz 恆 320），新碼全對（320/256/192/128，smc 計數 4/5）；rowtest4 生成 row code 隔離執行各 slice budget bands 全滿，證明 row code 本身無誤。
+- **present deinterlace（ddraw_shim.c）**：DIAG strip/sentinel 探針移除；奇數列全零時複製上一偶數列（垂直 2x），有真實奇數列內容的 full-frame blit 不動。sampler 新增 SAMPLER_MEMDUMP（guest 記憶體 dump，預設關）。
+- **實跑**：diablo131 BLIZZARD 已完整可讀（尚隔行，deinterlace 前），diablo133/134 實心完整；diablo134（35s）guiFrames=58、flushes=4，截圖零欄 run 只剩左緣 (26-60) 對照 diablo117 的 (642-818,177px)＋(936-985)；並排圖 ~/workspace/wine-takeover/diablo117-vs-134.png，截圖 diablo134-shot.png。速度仍慢（58 frames/35s，SMC 驗證＋生成碼直譯成本），標題/menu 階段尚未到達驗證。
+- **測試**：x86_subset 202 assertions、virtual_media 7/7、pcm_bridge 8/8（Electron node，本輪重跑全綠）。
+- **資產缺口（不變）**：hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地；--no-web；cd_audio handler、waveOut/dsound 裝置數待畫面之後。他人 5 檔未動；永遠不讀 builtin-secrets.json。

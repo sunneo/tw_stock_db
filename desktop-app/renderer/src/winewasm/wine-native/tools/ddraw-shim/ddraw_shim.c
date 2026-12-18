@@ -134,62 +134,37 @@ static void present(Surface *s){
   HDC dc=GetDC(g_dd->hwnd);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
     /* Expand 8bpp to 32bpp ourselves so palette byte order is under
-     * shim control (title flame red, diablo78). NOTE: the stripe /
-     * missing-band artifact is in the surface content itself, not
-     * this present path: a synthetic full-surface pattern presents
-     * solid (diablo77) and the DIAG12 histogram shows exactly-zero
-     * 128-col bands inside s->pixels. Root cause still open. */
+     * shim control (title flame red, diablo78).
+     * Storm SVid video blitter is interlaced by design (HANDOFF
+     * 2.133): generated row code writes 2 dst bytes per src byte
+     * (320->640) and the row continuation advances edi by an extra
+     * 2*(dstWidth-srcWidth)=640, i.e. total stride 1280 = 2*pitch,
+     * so only even surface rows are written and odd rows stay zero.
+     * Present therefore duplicates an even row into the following
+     * all-zero odd row (vertical 2x, 640x312 for logo.smk). Rows
+     * with real odd-row content (full-frame blits) are untouched. */
     static DWORD *rgb; static DWORD rgb_cap;
     if(rgb_cap<s->w*s->h){ if(rgb)free_(rgb); rgb_cap=s->w*s->h; rgb=alloc(rgb_cap*4); }
     { DWORD *pal=s->pal?s->pal->entries:g_dd->pal_entries; DWORD x,y;
 
-      for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){
-        if(s->bpp==8){ DWORD e=pal[s->pixels[y*s->pitch+x]];
+      for(y=0;y<s->h;y++){ DWORD sy=y;
+        if(s->bpp==8&&(y&1)&&y>0){ DWORD xx; int any=0;
+          for(xx=0;xx<s->w;xx++) if(s->pixels[y*s->pitch+xx]){any=1;break;}
+          if(!any)sy=y-1; }
+        for(x=0;x<s->w;x++){
+        if(s->bpp==8){ DWORD e=pal[s->pixels[sy*s->pitch+x]];
           rgb[y*s->w+x]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF);
         } else if(s->bpp==32){ rgb[y*s->w+x]=*(DWORD*)(s->pixels+y*s->pitch+x*4);
         } else rgb[y*s->w+x]=0;
-      } }
+        } } }
     { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
       memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
       w32[6]=1; w32[7]=32;
       StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
     }
-    /* DIAG5 strip */
     dg_present++;
-    {
-      DWORD vals[28]; int nv=0; DWORD nzrows=0,x,y;
-      for(y=0;y<s->h;y++){ int any=0;
-        for(x=0;x<s->w;x++) if(s->pixels[y*s->pitch+x]){any=1;break;}
-        if(any)nzrows++; }
-      if(dg_present<=8){dg_hist[(dg_present-1)*2]=dg_chbytes;dg_hist[(dg_present-1)*2+1]=nzrows;}
-      /* DIAG20: sentinel residue by parity + col blocks */
-      vals[nv++]=0xD1A60021L; vals[nv++]=dg_present; vals[nv++]=nzrows;
-      { DWORD ev=0,od=0,sev=0,sod=0,tev=0,tod=0,xx,yy;
-        for(yy=0;yy<s->h;yy++){ int any=0,touched=0;
-          for(xx=0;xx<s->w;xx++){ BYTE v=s->pixels[yy*s->pitch+xx];
-            if(v&&v!=0xAB)any=1; if(v!=0xAB)touched=1;
-            if(v==0xAB){ if(yy&1)sod++; else sev++; } }
-          if(any){ if(yy&1)od++; else ev++; }
-          if(touched){ if(yy&1)tod++; else tev++; } }
-        vals[nv++]=ev; vals[nv++]=od; vals[nv++]=tev; vals[nv++]=tod;
-        vals[nv++]=sev/256; vals[nv++]=sod/256; }
-      { DWORD blk[8]={0,0,0,0,0,0,0,0}; DWORD xx,yy;
-        for(yy=0;yy<s->h;yy++)for(xx=0;xx<s->w&&xx<640;xx++)
-          if(s->pixels[yy*s->pitch+xx]==0xAB) blk[xx/80]++;
-        { int bi; for(bi=0;bi<8;bi++) vals[nv++]=blk[bi]/256; } }
-      vals[nv++]=dg_lock; vals[nv++]=dg_unlock;
-      while(nv<28)vals[nv++]=0;
-      static DWORD strip[128*28]; static BYTE bmi32[40];
-      DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
-      memset_(bmi32,0,40); d32[0]=40; d32[1]=128; d32[2]=(DWORD)(-28L); w32[6]=1; w32[7]=32;
-      int i2,b; for(i2=0;i2<28;i2++)for(b=0;b<32;b++)
-        strip[i2*128+b*4]=strip[i2*128+b*4+1]=strip[i2*128+b*4+2]=strip[i2*128+b*4+3]=
-          ((vals[i2]>>(31-b))&1)?0x00FFFFFFL:0x00000000L;
-      StretchDIBits(dc,0,0,512,224,0,0,128,28,strip,bmi32,0,0x00CC0020L);
-    }
     ReleaseDC(g_dd->hwnd,dc);
   }
-  memset_(s->pixels,0xAB,s->pitch*s->h); /* DIAG21: residue at next present = untouched since this frame */
 }
 
 /* ---- Palette ---- */

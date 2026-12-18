@@ -484,6 +484,12 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const seenW = new Set();
     for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300 && !seenW.has(e.hwnd)) { seenW.add(e.hwnd); winAppear.push({ t: +e.t.toFixed(2), hwnd: e.hwnd, w: e.w, h: e.h }); }
     if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength));
+    // SAMPLER_MEMDUMP="330000:16384:C:\\path\\gen.bin,..." hex addr:len:file, dump guest memory at end (Diablo generated blitter, HANDOFF 2.133)
+    if (process.env.SAMPLER_MEMDUMP && (cpuRef||cpu)) for (const spec of process.env.SAMPLER_MEMDUMP.split(',')) {
+      const [a, n, ...rest] = spec.split(':'); const addr = parseInt(a, 16) >>> 0, len = parseInt(n, 10);
+      fs.writeFileSync(rest.join(':'), Buffer.from(new Uint8Array((cpuRef||cpu).dv.buffer, addr, len)));
+      console.log('memdump', a, len, rest.join(':'));
+    }
     // SAMPLER_PNG=<前綴>：每個 GUI 表面另存 PNG（<前綴>_<hwnd>.png），便於肉眼檢查（量測工具，預設關閉）
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });

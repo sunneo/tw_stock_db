@@ -572,6 +572,7 @@
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
       this.dv = new DataView(this.buf);
+      this.mem8 = new Uint8Array(this.buf);   // SMC 驗證用（decodeAt）
       // 頁權限表：每 4 KiB 一個位元組（bit0 讀、bit1 寫、bit2 執行；0＝未映射）。放在記憶體最頂端（長度 memBytes/4096）。
       // 客體位址不得進入 [cacheBase, memBytes)。
       this.protBase = memBytes - memBytes / PROT_PAGE;
@@ -629,10 +630,27 @@
 
     decodeAt(eip) {
       let ins = this.dcache.get(eip);
+      if (ins !== undefined) {
+        // SMC（自我修改碼）驗證：Storm SVid 生成 blitter 會 in-place patch jmp rel32
+        // （寬度改變時 stub 跳轉目標跟著變），dcache 只以 eip 為鍵會拿到舊解碼，
+        // 造成 Diablo 影片缺 128 欄寬的 band（HANDOFF 2.133）。逐位元組比對，
+        // 不符就重解碼並清掉 JIT 翻譯（已編譯區塊可能含舊指令）。
+        const raw = ins.raw, mem = this.mem8;
+        let same = true;
+        for (let i = 0; i < raw.length; i++) if (mem[eip + i] !== raw[i]) { same = false; break; }
+        if (same) return ins;
+        this.dcache.delete(eip);
+        if (!this.smcPages) this.smcPages = new Set();
+        this.smcPages.add((eip >>> 0) >>> 12);
+        this.stats.smc = (this.stats.smc || 0) + 1;
+        if (this.blocks && this.blocks.size) this.flushCache();
+        ins = undefined;
+      }
       if (ins === undefined) {
         // 位址必須在客體 RAM 之內（最長一條指令 15 位元組，且不能進到狀態區／快取區）
         if (eip < 0 || eip + 16 > this.cacheBase) throw new GuestSignal(SIG_SEGV, 1, eip >>> 0, 'eip ' + hex(eip) + ' is outside guest RAM');
         ins = decode(this.dv, eip);
+        ins.raw = this.mem8.slice(eip, eip + ins.len);
         if (this.dcache.size >= MAX_CACHE_ENTRIES) this.dcache.clear();
         this.dcache.set(eip, ins);
       }
@@ -1592,6 +1610,7 @@
       const t0 = Date.now();
       if (this.accel !== null && this.accel.map.has(eip)) { this.blocks.set(eip, null); return; }   // 被攔截的進入點不翻譯（否則 JIT 會繞過攔截）
       if (this.pageProt && !(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
+      if (this.smcPages && this.smcPages.has((eip >>> 0) >>> 12)) { this.blocks.set(eip, null); return; }   // SMC 頁：生成碼會被 patch，永遠直譯（decodeAt 逐位元組驗證）
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
       if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }
@@ -1670,7 +1689,16 @@
           const ne = this.accel.run(eip);   // 攔截成功：ne 為返回位址；-1＝拒絕，照常執行原函式
           if (ne >= 0) { Atomics.sub(S, FUEL_SLOT, 1); eip = ne; continue; }
         }
-        const f = this.blocks.get(eip);
+        let f = this.blocks.get(eip);
+        if (f && f.smcRanges && !this.validateBlock(f)) {
+          // 已編譯區塊的原始位元組被 patch（SMC）：整批丟棄翻譯、該頁列入 SMC，
+          // 本次改走直譯。Storm 生成 blitter 的 jmp rel32 patch 是實例（HANDOFF 2.133）。
+          if (!this.smcPages) this.smcPages = new Set();
+          for (const [a] of f.smcRanges) this.smcPages.add((a >>> 0) >>> 12);
+          this.stats.smc = (this.stats.smc || 0) + 1;
+          this.flushCache();
+          f = undefined;
+        }
         const d0 = S[13];   // 進入區塊時的串接深度（被串接呼叫時不是 0）
         try {
           if (f) {
@@ -1741,6 +1769,16 @@
         if (r.reason === 'stopped') throw new GuestFault('guest stopped by request at eip ' + hex(r.eip));
         eip = r.eip;
       }
+    }
+
+    // 已編譯區塊的 SMC 驗證：fn.smcRanges 是 [start,end) 區間、fn.smcHash 是編譯時
+    // 那些位元組的 FNV-1a。入口每次重算（區間通常數百位元組；生成 blitter 約 5.7KB
+    // 但每幀只進一次），不符表示碼被 patch 過。
+    validateBlock(f) {
+      let h = 0x811c9dc5;
+      const mem = this.mem8;
+      for (const [a, b] of f.smcRanges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
+      return (h >>> 0) === f.smcHash;
     }
 
     // 丟掉所有翻譯結果（表、快取區、命中計數）。下次遇到熱區塊會重新翻。

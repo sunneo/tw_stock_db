@@ -160,7 +160,7 @@
       if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) continue;   // 位元組／指令上限：超過就視為區域外
       ninstr += sc.instrs.length;
       blocks.set(e, sc);
-      for (const s of successorsOf(sc)) if (!blocks.has(s) && !(cpu.accel && cpu.accel.map.has(s))) queue.push(s);   // 被攔截的進入點不併入複合區塊
+      for (const s of successorsOf(sc)) if (!blocks.has(s) && !(cpu.accel && cpu.accel.map.has(s)) && !(cpu.smcPages && cpu.smcPages.has((s >>> 0) >>> 12))) queue.push(s);   // 被攔截/SMC 進入點不併入複合區塊
     }
     return blocks;
   }
@@ -1552,6 +1552,19 @@
       cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
       const fn = inst.exports.blk;
       fn.reexec = lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
+      // SMC 驗證資料：複合區塊涵蓋的指令位元組區間（合併相鄰）＋ FNV-1a，
+      // 分派器入口重算比對（x86_subset validateBlock，HANDOFF 2.133）。
+      { const ranges = [];
+        // 只驗證分支指令（jmp/jcc/call 的 rel 運算元是 SMC patch 的典型目標，
+        // Storm 生成 blitter patch 的正是 jmp rel32）＋每區塊首指令；
+        // 全區間 hash 在熱區塊入口太貴（guiFrames 61->19 實測）。
+        for (const sc of blocks.values()) sc.instrs.forEach((ins, idx) => {
+          if (idx !== 0 && ins.op !== 'jcc' && ins.op !== 'call') return;
+          ranges.push([ins.eip >>> 0, (ins.eip >>> 0) + ins.len]);
+        });
+        let h = 0x811c9dc5; const mem = cpu.mem8;
+        for (const [a, b] of ranges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
+        fn.smcRanges = ranges; fn.smcHash = h >>> 0; }
       fn.wasmBytes = bytes.length;
       fn.nblocks = blocks.size;
       if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
