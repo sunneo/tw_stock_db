@@ -40,6 +40,16 @@ __declspec(dllimport) void* WINAPI HeapAlloc(HANDLE,DWORD,DWORD);
 __declspec(dllimport) BOOL WINAPI HeapFree(HANDLE,DWORD,void*);
 __declspec(dllimport) DWORD WINAPI GetTickCount(void);
 __declspec(dllimport) HDC WINAPI GetDC(HWND);
+__declspec(dllimport) HWND WINAPI GetForegroundWindow(void);
+__declspec(dllimport) HWND WINAPI GetActiveWindow(void);
+__declspec(dllimport) int WINAPI IsWindowVisible(HWND);
+__declspec(dllimport) void* WINAPI GetModuleHandleA(const char*);
+__declspec(dllimport) void* WINAPI GetProcAddress(void*,const char*);
+/* GetCurrentObject/GetPaletteEntries resolved dynamically: adding
+ * them as static gdi32 imports made Diablo report ddraw.dll
+ * initialization failed (diablo187/188, HANDOFF 2.140). */
+typedef void* (WINAPI *PFN_GetCurrentObject)(HDC,UINT);
+typedef UINT (WINAPI *PFN_GetPaletteEntries)(void*,UINT,UINT,void*);
 __declspec(dllimport) int WINAPI ReleaseDC(HWND,HDC);
 __declspec(dllimport) BOOL WINAPI SetWindowTextA(HWND,const char*);
 __declspec(dllimport) BOOL WINAPI GetClientRect(HWND,void*);
@@ -110,28 +120,89 @@ static BYTE *dg_prev; static DWORD dg_prev_cap,dg_chrows,dg_chbytes,dg_lockcaps;
 static DWORD dg_lockdesc; /* DIAG13 */
 static DWORD dg_qi[4],dg_qin,dg_enum,dg_getcaps,dg_coop,dg_mode[3],dg_createflags,dg_stub; /* DIAG16 */
 static DWORD dg_lock_caller[3],dg_unlock_caller,dg_setent_caller,dg_lock_flags; /* DIAG19 */
+static volatile DWORD dg_fg,dg_active,dg_vis,dg_cw,dg_ch; /* DIAG20 menu present target */
+static volatile DWORD dg_px_nz,dg_pal_nz,dg_rgb_nz,dg_px239; /* DIAG21 */
+static volatile DWORD dg_pal_ptr,dg_surf_ptr,dg_setent_ptr,dg_setpal_ptr,dg_createpal_ptr; /* DIAG22 */
+static volatile DWORD dg_pal_nz_max,dg_setent_nz,dg_setent_nz_max; /* DIAG23 */
+static volatile DWORD dg_logpal_nz,dg_logpal0,dg_logpal239; /* DIAG24 */
+static volatile DWORD dg_logpal_got,dg_logpal_hp,dg_logpal_mdc,dg_logpal_pfn; /* DIAG26 */
+static volatile DWORD dg_logpal_ret,dg_logpal_cnt,dg_logpal_hp2,dg_logpal_ret2; /* DIAG27 */
+static volatile DWORD dg_scan_handle,dg_scan_found; /* DIAG28 */
+static volatile DWORD dg_expand,dg_expand_ret; /* DIAG29 */
+static volatile DWORD dg_scan_score,dg_scan_cands; /* DIAG30 */
+static volatile DWORD dg_scan_list[64]; static volatile DWORD dg_scan_direct[4]; /* DIAG31 */
+static volatile DWORD dg_cand_stats[48]; /* DIAG32 idx,nz,bright,colorful,e0,e255 x8 */
+static volatile DWORD dg_cache_max,dg_cache_samp[16]; /* DIAG33 */
+static volatile DWORD dg_pal_hist[96]; static volatile DWORD dg_pal_hist_n; /* DIAG34 rgbnz,bright,max x32 */
+static volatile DWORD dg_represent,dg_last_pal_max; static void *dg_last_surf; static int dg_in_present; /* palette-only fade re-present */
+static DWORD dg_pal_cache[256]; static volatile DWORD dg_cache_nz,dg_cache_used; /* DIAG25 */
+/* Storm fills a DirectDraw palette (SetEntries nz=254, diablo194) but
+ * the primary surface presented at the main menu carries a different,
+ * all-zero palette (pal_nz=0), so present expanded through zeros /
+ * the default GDI palette. Cache the last substantially-filled
+ * palette at the shim boundary and present through it when the
+ * surface palette is all zero. */
+static void pal_cache_update(const DWORD *entries){
+  DWORD i,c=0; for(i=0;i<256;i++) if(entries[i])c++;
+  { DWORD rgbnz=0,bright=0,mx=0;
+    for(i=0;i<256;i++){ DWORD e=entries[i]&0xFFFFFF;
+      if(e)rgbnz++;
+      if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)bright++;
+      if((e&0xFF)>mx)mx=e&0xFF;
+      if(((e>>8)&0xFF)>mx)mx=(e>>8)&0xFF;
+      if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
+    if(dg_pal_hist_n<32){ DWORD *h=(DWORD*)dg_pal_hist+dg_pal_hist_n*3;
+      h[0]=rgbnz;h[1]=bright;h[2]=mx;dg_pal_hist_n++; } }
+  if(c>=200){ DWORD mx=0; for(i=0;i<256;i++){ DWORD e=entries[i];
+      if((e&0xFF)>mx)mx=e&0xFF;
+      if(((e>>8)&0xFF)>mx)mx=(e>>8)&0xFF;
+      if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
+    if(mx>=dg_cache_max){ for(i=0;i<256;i++)dg_pal_cache[i]=entries[i];
+      dg_cache_nz=c; dg_cache_max=mx;
+      for(i=0;i<16;i++)dg_cache_samp[i]=entries[i*16]; } }
+}
 
+/* Surface palette selection: at the Diablo main menu the primary
+ * surface carries an all-zero palette object while the filled
+ * palette lives in g_dd->pal_entries (CreatePalette/SetEntries
+ * mirror there; diablo186-dd dump nz=254, present pal_nz=0).
+ * Prefer a non-zero surface palette, else the DD-level entries. */
+static DWORD *pal_select(Surface *s){
+  if(s->pal){ DWORD i; for(i=0;i<256;i++) if(s->pal->entries[i]) return s->pal->entries; }
+  return g_dd->pal_entries;
+}
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
-  if(!g_dd||!g_dd->hwnd||!s||!s->pixels)return;
+  if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
+  dg_in_present=1;
   /* BITMAPINFOHEADER(40) + 256 RGBQUAD */
   static BYTE bmi[40+256*4];
   memset_(bmi,0,sizeof(bmi));
   DWORD *d=(DWORD*)bmi; WORD *w=(WORD*)bmi;
   d[0]=40; d[1]=s->w; d[2]=(DWORD)(-(LONG)s->h); w[6]=1; w[7]=(WORD)s->bpp;
   if(s->bpp==8){
-    DWORD *pal=s->pal?s->pal->entries:g_dd->pal_entries;
+    DWORD *pal=pal_select(s);
     int i; for(i=0;i<256;i++){
       BYTE *q=bmi+40+i*4; DWORD e=pal[i];
       q[0]=(BYTE)(e>>16); q[1]=(BYTE)(e>>8); q[2]=(BYTE)e; q[3]=0;
     }
   }
+  /* Diablo title/main-menu dialogs hide the cooperative-level main
+   * window (IsWindowVisible=0, HANDOFF 2.139) while the modal dialog
+   * (640x482) is foreground; presenting to the hidden main window is
+   * clipped to black. Fullscreen DirectDraw would flip regardless of
+   * which HWND is visible, so present to the visible foreground
+   * window when the main window is hidden. */
+  HWND target=g_dd->hwnd;
+  if(!IsWindowVisible(target)){ HWND fg=GetForegroundWindow();
+    if(fg&&fg!=target&&IsWindowVisible(fg))target=fg; }
   RECT_ rc; rc.left=rc.top=rc.right=rc.bottom=0;
-  GetClientRect(g_dd->hwnd,&rc);
+  GetClientRect(target,&rc);
   int cw=(int)(rc.right-rc.left), ch=(int)(rc.bottom-rc.top);
   if(cw<=0)cw=(int)s->w; if(ch<=0)ch=(int)s->h;
+  dg_fg=(DWORD)GetForegroundWindow(); dg_active=(DWORD)GetActiveWindow(); dg_vis=(DWORD)IsWindowVisible(g_dd->hwnd); dg_cw=(DWORD)cw; dg_ch=(DWORD)ch;
   SetWindowTextA(g_dd->hwnd,g_lastlog);
-  HDC dc=GetDC(g_dd->hwnd);
+  HDC dc=GetDC(target);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
     /* Expand 8bpp to 32bpp ourselves so palette byte order is under
      * shim control (title flame red, diablo78).
@@ -145,7 +216,7 @@ static void present(Surface *s){
      * with real odd-row content (full-frame blits) are untouched. */
     static DWORD *rgb; static DWORD rgb_cap;
     if(rgb_cap<s->w*s->h){ if(rgb)free_(rgb); rgb_cap=s->w*s->h; rgb=alloc(rgb_cap*4); }
-    { DWORD *pal=s->pal?s->pal->entries:g_dd->pal_entries; DWORD x,y;
+    { DWORD *pal=pal_select(s); DWORD x,y;
 
       for(y=0;y<s->h;y++){ DWORD sy=y;
         if(s->bpp==8&&(y&1)&&y>0){ DWORD xx; int any=0;
@@ -157,14 +228,171 @@ static void present(Surface *s){
         } else if(s->bpp==32){ rgb[y*s->w+x]=*(DWORD*)(s->pixels+y*s->pitch+x*4);
         } else rgb[y*s->w+x]=0;
         } } }
-    { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
-      memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
-      w32[6]=1; w32[7]=32;
-      StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
+    { DWORD i,n1=0,n2=0,n3=0,n4=0; DWORD *pal=pal_select(s);
+      for(i=0;i<s->w*s->h;i++){ if(s->pixels[i])n1++; if(s->pixels[i]==239)n4++; if(rgb[i])n3++; }
+      for(i=0;i<256;i++) if(pal[i])n2++;
+      dg_pal_ptr=(DWORD)(s->pal?s->pal->entries:g_dd->pal_entries); dg_surf_ptr=(DWORD)s; dg_px_nz=n1; if(n1>1000){ DWORD i,mx=0; dg_last_surf=s;
+        for(i=0;i<256;i++){ DWORD e=pal[i];
+          if((e&0xFF)>mx)mx=e&0xFF;
+          if(((e>>8)&0xFF)>mx)mx=(e>>8)&0xFF;
+          if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
+        dg_last_pal_max=mx; } dg_pal_nz=n2; if(n2>dg_pal_nz_max)dg_pal_nz_max=n2; dg_rgb_nz=n3; dg_px239=n4; }
+    { /* Main-menu stage: Storm drives the palette through GDI
+       * (SDrawUpdatePalette -> SetPaletteEntries/SelectPalette/
+       * RealizePalette on this same DC) and the DirectDraw palette
+       * entries are all zero (HANDOFF 2.139: px_nz=305943,
+       * pal_nz=0, rgb_nz=0). Expanding through the zero palette
+       * presents black. When the ddraw palette is all zero, present
+       * the 8bpp indices with DIB_PAL_COLORS so GDI maps them
+       * through the realized logical palette, as a palettized
+       * display would. */
+      DWORD *pal=pal_select(s); DWORD i; int pal_nz=0;
+      /* ddraw-side entries at the menu are a faded-to-black palette
+       * (nz but max component tiny, diablo195/196 black); the real
+       * menu palette is Storm's GDI logical palette. Treat a palette
+       * with no bright entry the same as all-zero. */
+      { DWORD rgbnz=0;
+        for(i=0;i<256;i++){ DWORD e=pal[i]&0xFFFFFF;
+          if(e)rgbnz++;
+          if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)pal_nz=1; }
+        /* Diablo fades the menu in by palette only (diablo209
+         * hist25: rgbnz=253,max=51 at sampler end); a complete
+         * but dim palette is the correct current frame, not a
+         * reason to scan GDI handles (red ramp 0x3c). */
+        if(rgbnz>=200)pal_nz=1; }
+      if(s->bpp==8&&!pal_nz){
+        /* Storm selected its logical palette into the cooperative
+         * main window DC (SDrawUpdatePalette), not into this
+         * foreground dialog DC, so DIB_PAL_COLORS here maps through
+         * the default palette (white background, HANDOFF 2.140).
+         * Read the logical palette entries from the main DC and
+         * expand indices ourselves. PALETTEENTRY = R,G,B,flags. */
+        static BYTE pe[256*4]; DWORD nz=0,x,y; int got=0;
+        { void *gdi=GetModuleHandleA("gdi32.dll");
+          PFN_GetCurrentObject pGCO=gdi?(PFN_GetCurrentObject)GetProcAddress(gdi,"GetCurrentObject"):0;
+          PFN_GetPaletteEntries pGPE=gdi?(PFN_GetPaletteEntries)GetProcAddress(gdi,"GetPaletteEntries"):0;
+          /* diablo197: main-DC palette handle exists but
+           * GetPaletteEntries(hp,0,256) did not return 256, so the
+           * DIB_PAL_COLORS fallback presented the menu on white.
+           * Query the entry count first, accept a partial palette,
+           * and try the foreground dialog DC as well as the main
+           * cooperative window DC. Record raw returns (DIAG27). */
+          HDC dcs[2]; HWND wins[2]; int k;
+          dcs[0]=dc; wins[0]=target;
+          dcs[1]=GetDC(g_dd->hwnd); wins[1]=g_dd->hwnd;
+          dg_logpal_pfn=(DWORD)pGCO; dg_logpal_got=pGPE?(DWORD)pGPE:0;
+          dg_logpal_mdc=(DWORD)dcs[1];
+          for(k=0;k<2&&!got;k++){
+            void *hp=(pGCO&&dcs[k])?pGCO(dcs[k],5):0; /* OBJ_PAL */
+            UINT cnt=0,ret=0;
+            if(k==0)dg_logpal_hp2=(DWORD)hp; else dg_logpal_hp=(DWORD)hp;
+            if(hp&&pGPE){
+              cnt=pGPE(hp,0,0,0);
+              memset_(pe,0,sizeof(pe));
+              ret=pGPE(hp,0,256,pe);
+              if(!ret&&cnt&&cnt<256)ret=pGPE(hp,0,cnt,pe);
+              if(k==0){dg_logpal_cnt=cnt;dg_logpal_ret=ret;}
+              else dg_logpal_ret2=ret;
+              if(ret){ DWORD j,n2=0;
+                for(j=0;j<256;j++) if(pe[j*4]||pe[j*4+1]||pe[j*4+2])n2++;
+                if(n2>=16){got=1;dg_logpal_got=0x600d+k;} }
+            }
+          }
+          if(dcs[1])ReleaseDC(wins[1],dcs[1]);
+          /* Storm selects its 256-entry logical palette into a
+           * GetDC window DC and releases it; Wine resets the DC on
+           * release, so at present time both DCs report the default
+           * 20-entry palette (diablo201: cnt=20, hp=0x188002f) while
+           * Storm's palette object (0x4080061, diablo175 calls)
+           * still exists in the GDI handle table. Scan handle
+           * indices for a 256-entry palette with a black entry 0
+           * and bright entries, and expand through it. Invalid
+           * handles simply return 0 from GetPaletteEntries. */
+          if(!got&&pGPE){ DWORD idx; static BYTE best[256*4];
+            DWORD bestscore=0,cands=0;
+            /* Several 256-entry palettes exist (diablo203 first hit
+             * idx 0x3c was a red-only fade palette, menu presented
+             * red-on-red). Score every candidate: Storm's menu
+             * palette is full-color (nz 255, entry0 black, entry255
+             * white, diablo175 source buffer), so prefer colorful
+             * + bright + filled. */
+            { DWORD li=0;
+              dg_scan_direct[0]=pGPE((void*)0x4080061,0,0,0);
+              dg_scan_direct[1]=pGPE((void*)0x61,0,0,0);
+              dg_scan_direct[2]=pGPE((void*)0x188002f,0,0,0);
+              dg_scan_direct[3]=pGPE((void*)0x2f,0,0,0);
+              for(idx=1;idx<4096&&li<32;idx++){
+                UINT c=pGPE((void*)idx,0,0,0);
+                if(c){ dg_scan_list[li*2]=idx; dg_scan_list[li*2+1]=c; li++; } }
+            }
+            for(idx=1;idx<4096;idx++){
+              UINT c=pGPE((void*)idx,0,0,0);
+              static BYTE cand[256*4];
+              if(c!=256)continue;
+              memset_(cand,0,sizeof(cand));
+              if(pGPE((void*)idx,0,256,cand)!=256)continue;
+              { DWORD j,n2=0,bright=0,colorful=0,score;
+                for(j=0;j<256;j++){ BYTE r=cand[j*4],g=cand[j*4+1],b=cand[j*4+2];
+                  BYTE mx=r>g?(r>b?r:b):(g>b?g:b), mn=r<g?(r<b?r:b):(g<b?g:b);
+                  if(r||g||b)n2++;
+                  if(mx>=64)bright++;
+                  if(mx-mn>16)colorful++; }
+                { static DWORD cs_n; if(cs_n<8){ DWORD *cs=(DWORD*)dg_cand_stats+cs_n*6;
+                    cs[0]=idx;cs[1]=n2;cs[2]=bright;cs[3]=colorful;
+                    cs[4]=*(DWORD*)cand;cs[5]=*(DWORD*)(cand+255*4);cs_n++; } }
+                if(cand[0]||cand[1]||cand[2])continue; /* entry0 black */
+                if(n2<200||bright<16)continue;
+                { DWORD j,multi=0;
+                  for(j=0;j<256;j++){ int ch=(cand[j*4]>=32)+(cand[j*4+1]>=32)+(cand[j*4+2]>=32);
+                    if(ch>=2)multi++; }
+                  if(multi<32)continue; /* single-channel fade ramp */ }
+                cands++;
+                score=colorful*4+bright*2+n2;
+                if(score>bestscore){ bestscore=score;
+                  memcpy_(best,cand,sizeof(best));
+                  dg_scan_handle=idx; dg_scan_score=score;
+                  dg_logpal_nz=n2; } }
+            }
+            dg_scan_cands=cands; dg_scan_found=cands;
+            if(bestscore){ memcpy_(pe,best,sizeof(pe)); got=1;
+              dg_logpal_got=0x5ca0; }
+          } }
+        if(got){ for(i=0;i<256;i++) if(pe[i*4]||pe[i*4+1]||pe[i*4+2])nz++;
+          dg_logpal_nz=nz; dg_logpal0=*(DWORD*)pe; dg_logpal239=*(DWORD*)(pe+239*4); }
+        if(!got&&dg_cache_nz>=200&&dg_cache_max>=200){
+          dg_cache_used++;
+          for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){ DWORD e=dg_pal_cache[s->pixels[y*s->pitch+x]];
+            rgb[y*s->w+x]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); }
+          { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+            memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
+            w32[6]=1; w32[7]=32;
+            StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L); }
+        } else if(got&&nz){
+          dg_expand++;
+          for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){ BYTE idx=s->pixels[y*s->pitch+x];
+            rgb[y*s->w+x]=((DWORD)pe[idx*4]<<16)|((DWORD)pe[idx*4+1]<<8)|pe[idx*4+2]; }
+          { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+            memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
+            w32[6]=1; w32[7]=32;
+            dg_expand_ret=(DWORD)StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L); }
+        } else {
+          static BYTE bmi8[40+256*2]; DWORD *d8=(DWORD*)bmi8; WORD *w8=(WORD*)bmi8;
+          memset_(bmi8,0,sizeof(bmi8)); d8[0]=40; d8[1]=s->w; d8[2]=(DWORD)(-(LONG)s->h);
+          w8[6]=1; w8[7]=8;
+          for(i=0;i<256;i++) w8[20+i]=(WORD)i;
+          StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi8,1,0x00CC0020L);
+        }
+      } else {
+        static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+        memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
+        w32[6]=1; w32[7]=32;
+        StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
+      }
     }
     dg_present++;
-    ReleaseDC(g_dd->hwnd,dc);
+    ReleaseDC(target,dc);
   }
+  dg_in_present=0;
 }
 
 /* ---- Palette ---- */
@@ -177,11 +405,18 @@ static HRESULT WINAPI Pal_GetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
   if(base+n>256)n=256-base; pal_copy_swap((DWORD*)entries,p->entries+base,n); return DD_OK;
 }
 static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DD_OK;}
-static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){
+static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){ dg_setent_ptr=(DWORD)self;
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
   if(base+n>256)n=256-base; pal_copy_swap(p->entries+base,(DWORD*)entries,n);
   if(g_dd)pal_copy_swap(g_dd->pal_entries+base,(DWORD*)entries,n);
-  dg_setent++; dg_setent_caller=(DWORD)__builtin_return_address(0); lognum("Pal_SetEntries n=",n); return DD_OK;
+  { DWORD i,c=0; for(i=0;i<256;i++) if(p->entries[i])c++; dg_setent_nz=c; if(c>dg_setent_nz_max)dg_setent_nz_max=c; } pal_cache_update(p->entries); dg_setent++; dg_setent_caller=(DWORD)__builtin_return_address(0); lognum("Pal_SetEntries n=",n);
+  /* Palettized display: palette change alone updates the screen.
+   * Diablo menu fade-in is SetEntries-only after one present
+   * (diablo209 present=17, hist fade to max=51), so re-present
+   * the last surface through the new palette. */
+  { DWORD i,rgbnz=0; for(i=0;i<256;i++) if(p->entries[i]&0xFFFFFF)rgbnz++;
+    if(rgbnz>=200&&dg_last_pal_max<200&&dg_last_surf&&!dg_in_present){ dg_represent++; present((Surface*)dg_last_surf); } }
+  return DD_OK;
 }
 static void *pal_vt[]={(void*)Pal_QI,(void*)Pal_AddRef,(void*)Pal_Release,
   (void*)Pal_GetCaps,(void*)Pal_GetEntries,(void*)Pal_Initialize,(void*)Pal_SetEntries};
@@ -389,6 +624,7 @@ static HRESULT WINAPI DD_CreatePalette(void*self,DWORD flags,void*entries,void**
   p->vt=pal_vt; p->ref=1;
   if(entries)pal_copy_swap(p->entries,(DWORD*)entries,256);
   if(g_dd&&entries)pal_copy_swap(g_dd->pal_entries,(DWORD*)entries,256);
+  if(entries)pal_cache_update(p->entries);
   *out=p; return DD_OK;
 }
 static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
