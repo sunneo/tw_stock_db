@@ -2256,3 +2256,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **下一步（一次一變因）**：(1) DIAG20：Lock 時 surface 填 sentinel，present 統計 sentinel 殘留的列 parity/欄塊，判定 writer 是沒寫 odd 列還是寫了又清掉；(2) 靜態反組譯 Storm blit 0x15001470 與 smackw32 SmackBlit 的 stride/double-height 邏輯，對照 even-only＋128 欄塊 pattern；(3) writer pattern 確定後才考慮 shim 全幀補行（欄塊缺失無法靠 present 補）。截圖 ~/workspace/wine-takeover/diablo90-95-shot.png（96/97 僅 strip，未取回）。
 - **未 deploy**：條紋未修、DIAG strip 仍覆蓋左上，不符明顯改善條件。本輪 sampler/shim 由 diablo91-97 實跑驗證；x86_subset/virtual_media/pcm_bridge 未改碼，未重跑（§2.130 為 202/7/8）。他人 5 檔未動（僅換行 diff）；永遠不讀 builtin-secrets.json。
 - **資產缺口（不變）**：hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地；--no-web；cd_audio handler、waveOut/dsound 裝置數待畫面之後。
+
+### 2.132 Diablo sentinel 探針：writer 在 Lock 窗口外、每幀 delta footprint（2026-12-18 10:5x，Muse 推進）
+
+- **DIAG20（Lock 時填 0xAB sentinel，diablo98）**：present=118，sentinel 全表面殘留（even/odd 各 600x256 bytes、touched rows 0/0）。**writer 不在 Lock/Unlock 窗口內寫 primary**，是拿著先前 lpSurface 指標在窗口外寫；Lock 填 sentinel 會把已寫內容擦掉，此設計作廢但結論成立。
+- **DIAG21（present 結束後填 sentinel，下一幀 present 量殘留，diablo99）**：present=109，非 sentinel nonzero 列 even=94/odd=0（條紋照舊），touched 列 even=94/odd=62，sentinel 殘留 even 553x256、odd 569x256 bytes，即每幀只碰約 20KB（全表面 307200 的 6.5%），且 80px 欄塊 sentinel 殘留全等（140x256/塊），footprint 水平均勻。**writer 是 delta 更新（Smacker 類），不是全幀寫入**；odd 列有被碰（62 列）但寫入值為零/背景。欄塊內容缺失不是 footprint 偏斜。
+- **下一步**：sentinel 只在標題到達後填一次（如 present==60）再累積 30 幀量殘留，判定 odd 列/缺失欄塊是永遠不被 delta 覆蓋（stride/double-height 寫入位置錯）還是只是累積未滿；並靜態反組譯 Storm blit 0x15001470 / SmackBlit 對照。截圖 ~/workspace/wine-takeover/diablo98/99-shot.png（99 的紅底是 palette[0xAB] sentinel 本色，非畫面內容）。
+- **未 deploy**（條紋未修、DIAG strip+sentinel 探針中）。他人 5 檔未動；永遠不讀 builtin-secrets.json。資產缺口同 §2.131。

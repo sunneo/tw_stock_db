@@ -162,23 +162,22 @@ static void present(Surface *s){
         for(x=0;x<s->w;x++) if(s->pixels[y*s->pitch+x]){any=1;break;}
         if(any)nzrows++; }
       if(dg_present<=8){dg_hist[(dg_present-1)*2]=dg_chbytes;dg_hist[(dg_present-1)*2+1]=nzrows;}
-      /* DIAG19: caller addrs + lock rect/flags + parity/col blocks */
-      vals[nv++]=0xD1A60019L; vals[nv++]=dg_present; vals[nv++]=nzrows;
-      vals[nv++]=dg_lock_caller[0]; vals[nv++]=dg_lock_caller[1]; vals[nv++]=dg_lock_caller[2];
-      vals[nv++]=dg_unlock_caller; vals[nv++]=dg_setent_caller;
-      vals[nv++]=dg_lock_flags; vals[nv++]=dg_lock; vals[nv++]=dg_unlock;
-      vals[nv++]=(DWORD)dg_lock_rc[0]; vals[nv++]=(DWORD)dg_lock_rc[1];
-      vals[nv++]=(DWORD)dg_lock_rc[2]; vals[nv++]=(DWORD)dg_lock_rc[3];
-      vals[nv++]=dg_chrows; vals[nv++]=dg_chbytes;
-      { DWORD ev=0,od=0,xx,yy;
-        for(yy=0;yy<s->h;yy++){ int any=0;
-          for(xx=0;xx<s->w;xx++) if(s->pixels[yy*s->pitch+xx]){any=1;break;}
-          if(any){ if(yy&1)od++; else ev++; } }
-        vals[nv++]=ev; vals[nv++]=od; }
+      /* DIAG20: sentinel residue by parity + col blocks */
+      vals[nv++]=0xD1A60021L; vals[nv++]=dg_present; vals[nv++]=nzrows;
+      { DWORD ev=0,od=0,sev=0,sod=0,tev=0,tod=0,xx,yy;
+        for(yy=0;yy<s->h;yy++){ int any=0,touched=0;
+          for(xx=0;xx<s->w;xx++){ BYTE v=s->pixels[yy*s->pitch+xx];
+            if(v&&v!=0xAB)any=1; if(v!=0xAB)touched=1;
+            if(v==0xAB){ if(yy&1)sod++; else sev++; } }
+          if(any){ if(yy&1)od++; else ev++; }
+          if(touched){ if(yy&1)tod++; else tev++; } }
+        vals[nv++]=ev; vals[nv++]=od; vals[nv++]=tev; vals[nv++]=tod;
+        vals[nv++]=sev/256; vals[nv++]=sod/256; }
       { DWORD blk[8]={0,0,0,0,0,0,0,0}; DWORD xx,yy;
         for(yy=0;yy<s->h;yy++)for(xx=0;xx<s->w&&xx<640;xx++)
-          if(s->pixels[yy*s->pitch+xx]) blk[xx/80]++;
+          if(s->pixels[yy*s->pitch+xx]==0xAB) blk[xx/80]++;
         { int bi; for(bi=0;bi<8;bi++) vals[nv++]=blk[bi]/256; } }
+      vals[nv++]=dg_lock; vals[nv++]=dg_unlock;
       while(nv<28)vals[nv++]=0;
       static DWORD strip[128*28]; static BYTE bmi32[40];
       DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
@@ -190,6 +189,7 @@ static void present(Surface *s){
     }
     ReleaseDC(g_dd->hwnd,dc);
   }
+  memset_(s->pixels,0xAB,s->pitch*s->h); /* DIAG21: residue at next present = untouched since this frame */
 }
 
 /* ---- Palette ---- */
