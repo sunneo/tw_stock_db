@@ -150,6 +150,27 @@ static volatile DWORD dg_cache_max,dg_cache_samp[16]; /* DIAG33 */
 static volatile DWORD dg_pal_hist[96]; static volatile DWORD dg_pal_hist_n; /* DIAG34 rgbnz,bright,max x32 */
 static volatile DWORD dg_represent,dg_last_pal_max; static void *dg_last_surf; static int dg_in_present; /* palette-only fade re-present */
 static DWORD dg_pal_cache[256]; static volatile DWORD dg_cache_nz,dg_cache_used; /* DIAG25 */
+/* DIAG35 ring: who writes the Diablo menu top logo rect (x125-515,y0-160)?
+ * type,caller,a,b,c,d,e,f,g,h x256. 1=CreateSurf(w,h,caps,bpp) 2=Blt(dst
+ * l,t,r,b,flags,srcw,srch) 3=BltFast(dx,dy,srcw,srch,trans,srcl,srct)
+ * 4=Lock(w,h,caps,flags) 5=Unlock(bbox l,t,r,b,chbytes,topch) 6=Flip
+ * 7=GetDC 8=ReleaseDC 9=SetColorKey(flags,val,w,h) 10=present(topnz,topchk)
+ * 11=ColorFill(l,t,r,b,color) 12=SetPalette 13=CreatePalette(flags) */
+static volatile DWORD dg_ring[256*10]; static volatile DWORD dg_ring_n;
+static volatile BYTE dg_top[390*160]; static volatile DWORD dg_top_chk,dg_pixels_ptr;
+static volatile DWORD dg_stack[32*10]; static volatile DWORD dg_stack_n;
+static void stack_snap(DWORD ty){
+  DWORD *slot=(DWORD*)dg_stack+(dg_stack_n&31)*10; dg_stack_n++;
+  DWORD *ebp=(DWORD*)__builtin_frame_address(0); int i;
+  slot[0]=ty; for(i=1;i<10;i++)slot[i]=0;
+  for(i=1;i<10&&ebp;i++){
+    DWORD *next=(DWORD*)ebp[0]; DWORD ret=ebp[1];
+    slot[i]=ret;
+    if((DWORD)next<=(DWORD)ebp||(DWORD)next>0x7f000000||((DWORD)next&3))break;
+    ebp=next; } }
+static void ring(DWORD ty,DWORD ca,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD f,DWORD g,DWORD h){
+  DWORD i=(dg_ring_n++&255)*10; dg_ring[i]=ty;dg_ring[i+1]=ca;dg_ring[i+2]=a;dg_ring[i+3]=b;
+  dg_ring[i+4]=c;dg_ring[i+5]=d;dg_ring[i+6]=e;dg_ring[i+7]=f;dg_ring[i+8]=g;dg_ring[i+9]=h; }
 /* Storm fills a DirectDraw palette (SetEntries nz=254, diablo194) but
  * the primary surface presented at the main menu carries a different,
  * all-zero palette (pal_nz=0), so present expanded through zeros /
@@ -404,6 +425,14 @@ static void present(Surface *s){
         StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
       }
     }
+    { DWORD x,y,nz=0,chk=0; if(s->bpp==8&&s->w>=515&&s->h>=160){
+        for(y=0;y<160;y++)for(x=125;x<515;x++){ BYTE v=s->pixels[y*s->pitch+x];
+          if(v)nz++; chk=chk*33+v; }
+        ring(10,0,dg_present,nz,chk,s->w,s->h,s->caps,0,0);
+        dg_pixels_ptr=(DWORD)s->pixels;
+        if(chk!=dg_top_chk){ dg_top_chk=chk;
+          for(y=0;y<160;y++)for(x=0;x<390;x++)
+            dg_top[y*390+x]=s->pixels[y*s->pitch+125+x]; } } }
     dg_present++;
     ReleaseDC(target,dc);
   }
@@ -457,7 +486,10 @@ static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->att
 static HRESULT WINAPI Surf_Stub(void*self){(void)self;logmsg("Surf stub called\n");return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx){
   Surface*s=self; Surface*ss=src;
-  dg_blt++; dg_blt_flags=flags; if(dst){dg_blt_dst[0]=dst->left;dg_blt_dst[1]=dst->top;dg_blt_dst[2]=dst->right;dg_blt_dst[3]=dst->bottom;} if(srcrect){dg_blt_src[0]=srcrect->left;dg_blt_src[1]=srcrect->top;dg_blt_src[2]=srcrect->right;dg_blt_src[3]=srcrect->bottom;} lognum("Surf_Blt flags=",(LONG)flags);
+  dg_blt++; dg_blt_flags=flags;
+  ring((flags&DDBLT_COLORFILL)?11:2,(DWORD)__builtin_return_address(0),
+    dst?dst->left:0,dst?dst->top:0,dst?dst->right:s->w,dst?dst->bottom:s->h,
+    flags,ss?ss->w:0,ss?ss->h:0,(fx?((DWORD*)fx)[20]:0)); if(dst){dg_blt_dst[0]=dst->left;dg_blt_dst[1]=dst->top;dg_blt_dst[2]=dst->right;dg_blt_dst[3]=dst->bottom;} if(srcrect){dg_blt_src[0]=srcrect->left;dg_blt_src[1]=srcrect->top;dg_blt_src[2]=srcrect->right;dg_blt_src[3]=srcrect->bottom;} lognum("Surf_Blt flags=",(LONG)flags);
   if(flags&DDBLT_COLORFILL){
     DWORD color=fx?((DWORD*)fx)[20]:0; /* DDBLTFX.dwFillColor offset 80 */
     DWORD x,y; DWORD bytes=s->bpp/8;
@@ -497,6 +529,8 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
 }
 static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*srcrect,DWORD trans){
   RECT_ dst; Surface*ss=src;
+  ring(3,(DWORD)__builtin_return_address(0),dx,dy,ss?ss->w:0,ss?ss->h:0,trans,
+    srcrect?srcrect->left:0,srcrect?srcrect->top:0,srcrect?srcrect->right:0);
   dst.left=dx;dst.top=dy;
   dst.right=dx+(srcrect?srcrect->right-srcrect->left:ss->w);
   dst.bottom=dy+(srcrect?srcrect->bottom-srcrect->top:ss->h);
@@ -505,7 +539,7 @@ static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*sr
 static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   Surface*s=self;(void)target;(void)flags;
   Surface *back=s->attached;
-  dg_flip++; logmsg("Surf_Flip\n");
+  dg_flip++; ring(6,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,back?back->w:0,0,0,0,0); logmsg("Surf_Flip\n");
   if(back&&back->pixels&&s->pixels){
     DWORD n=s->pitch*s->h; if(back->pitch*back->h<n)n=back->pitch*back->h;
     memcpy_(s->pixels,back->pixels,n);
@@ -520,7 +554,7 @@ static HRESULT WINAPI Surf_GetAttached(void*self,void*caps,void**out){
 }
 static HRESULT WINAPI Surf_GetCaps(void*self,void*caps){Surface*s=self;if(caps)*(DWORD*)caps=s->caps;return DD_OK;}
 static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
-  Surface*s=self; dg_getdc++; logmsg("Surf_GetDC\n");
+  Surface*s=self; dg_getdc++; ring(7,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_GetDC\n");
   if(!out)return DDERR_INVALIDPARAMS;
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
   DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi;
@@ -541,7 +575,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
   *out=s->dc; return DD_OK;
 }
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
-  Surface*s=self;(void)dc; dg_reldc++; logmsg("Surf_ReleaseDC\n");
+  Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   if(s->dibbits&&s->bpp==8){
     /* map back: nearest palette entry (exact match fast path) */
     DWORD *pal=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:NULL);
@@ -579,7 +613,8 @@ static HRESULT WINAPI Surf_IsLost(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE ev){
   Surface*s=self;(void)rc;(void)flags;(void)ev;
   if(!desc)return DDERR_INVALIDPARAMS;
-  dg_lock++; dg_lockcaps=s->caps; dg_lockdesc=((DWORD*)desc)[0]; dg_lock_flags=flags;
+  stack_snap(4); dg_lock++; ring(4,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,flags,
+    rc?rc->left:0,rc?rc->top:0,rc?rc->right:0,rc?rc->bottom:0); dg_lockcaps=s->caps; dg_lockdesc=((DWORD*)desc)[0]; dg_lock_flags=flags;
   { DWORD ca=(DWORD)__builtin_return_address(0); int ci,seen=0;
     for(ci=0;ci<3;ci++) if(dg_lock_caller[ci]==ca)seen=1;
     if(!seen) for(ci=0;ci<3;ci++) if(!dg_lock_caller[ci]){dg_lock_caller[ci]=ca;break;} } if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
@@ -589,18 +624,23 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
 }
 static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=pal;
-  logmsg("Surf_SetPalette\n"); return DD_OK;}
+  ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n"); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
-  Surface*s=self;(void)rc; dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
+  Surface*s=self;(void)rc; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
   if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
+    DWORD bl=9999,bt=9999,br=0,bb=0,topch=0;
     for(y=0;y<s->h;y++){ int any=0;
-      for(x=0;x<s->pitch;x++) if(s->pixels[y*s->pitch+x]!=dg_prev[y*s->pitch+x]){any=1;dg_chbytes++;}
-      if(any)dg_chrows++; } }
+      for(x=0;x<s->pitch;x++) if(s->pixels[y*s->pitch+x]!=dg_prev[y*s->pitch+x]){any=1;dg_chbytes++;
+        if(x<bl)bl=x; if(x>br)br=x; if(y<bt)bt=y; if(y>bb)bb=y;
+        if(x>=125&&x<515&&y<160)topch++; }
+      if(any)dg_chrows++; }
+    ring(5,(DWORD)__builtin_return_address(0),bl,bt,br,bb,dg_chbytes,topch,s->w,s->h); }
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
 static HRESULT WINAPI Surf_SetColorKey(void*self,DWORD flags,void*key){
   Surface*s=self; DWORD v=key?*(DWORD*)key:0; /* DDCOLORKEY dwColorSpaceLowValue */
+  ring(9,(DWORD)__builtin_return_address(0),flags,v,s->w,s->h,s->caps,0,0,0);
   if(flags&8){s->key_src=v;s->has_key_src=1;} /* DDCKEY_SRCBLT */
   if(flags&2){s->key_dst=v;s->has_key_dst=1;} /* DDCKEY_DESTBLT */
   if(flags&1){s->key_src=v;s->has_key_src=1;} /* DDCKEY_COLORSPACE */
@@ -668,6 +708,7 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   if(flags&DDSD_PIXELFORMAT){DWORD pf_bpp=dd[18+3]; if(pf_bpp)bpp=pf_bpp;}
   lognum("DD_CreateSurface caps=",(LONG)caps);
   lognum("  w=",w); lognum("  h=",h); lognum("  bpp=",bpp);
+  ring(1,(DWORD)__builtin_return_address(0),w,h,caps,bpp,flags,0,0,0);
   Surface*s=new_surface(w,h,bpp,caps);
   if(dg_creates<4){dg_create_info[dg_creates*3]=w;dg_create_info[dg_creates*3+1]=h;dg_create_info[dg_creates*3+2]=caps;}
   dg_creates++;
