@@ -551,6 +551,19 @@
         }
     }
 
+    // 沒有通知卡片時的批次：逐項執行，回傳跟 FaNotifyBatch.run 同形狀的結果
+    async function plainBatch(opts, isStopped) {
+        const summary = { ok: [], failed: [], skipped: [], cancelled: false, id: opts.id };
+        for (const it of opts.items || []) {
+            if (isStopped && isStopped()) { summary.cancelled = true; break; }
+            const reason = typeof opts.skip === 'function' ? opts.skip(it) : null;
+            if (reason) { summary.skipped.push({ key: it.key, label: it.label, reason }); continue; }
+            try { summary.ok.push({ key: it.key, label: it.label, result: await opts.run(it, { setStage: () => {} }) }); }
+            catch (err) { summary.failed.push({ key: it.key, label: it.label, error: String((err && err.message) || err) }); }
+        }
+        return summary;
+    }
+
     // 桌面版的實際依賴（只在瀏覽器端呼叫；node 測試不會進到這裡）。fa 是 FloatingAssistant 的實例。
     // 同意記錄放 localStorage（只記 yes／no，不記 cookie）；cookie 經 desktopAPI.cookies.forDomain 取得（主行程白名單）。
     function makeHostDeps(fa) {
@@ -603,7 +616,13 @@
                 if (/未知的指令/.test(why)) throw new Error('瀏覽器控制擴充功能版本太舊（沒有 cookies_getall），請到 chrome://extensions 重新載入 web/browser-control-extension 1.4.0 以上版本');
                 throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + why + '）');
             },
-            runBatch: (opts) => window.FaNotifyBatch.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts)),
+            // 通知中心沒掛上（網頁版或掛載失敗）時不能整個失敗：先試著掛一次，還是沒有就逐項下載、不畫進度卡片
+            runBatch: async (opts) => {
+                try { if (!fa.notify && typeof window.FaNotifyMount === 'function') window.FaNotifyMount(fa); } catch (_) { /* 掛不上就走沒有卡片的路徑 */ }
+                const NB = (typeof window !== 'undefined' && window.FaNotifyBatch) || (typeof FaNotifyBatch !== 'undefined' ? FaNotifyBatch : null);
+                if (NB && fa.notify) return NB.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts));
+                return plainBatch(opts, () => !!fa.stopRequested);
+            },
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         };
     }
@@ -630,6 +649,6 @@
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, parseM3u8, sniffExt, isSegmented, fetchSegmented, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
+        classifyFailure, parseYtDlpOutput, parseM3u8, sniffExt, isSegmented, fetchSegmented, plainBatch, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
     };
 });

@@ -76,6 +76,10 @@ const text = (b) => Buffer.from(b).toString();
     });
     t('批次：分段下載後交付 mp4', res.ok && saved.length === 1 && saved[0].filename === '片.mp4' && saved[0].mime === 'video/mp4', { res, saved });
 
+    // 沒有通知中心時的退路批次
+    const pb = await V.plainBatch({ id: 'x', items: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }, { key: 'c', label: 'C' }], skip: (it) => (it.key === 'c' ? '略過' : null), run: async (it) => { if (it.key === 'b') throw new Error('壞了'); return { n: it.key }; } });
+    t('退路批次：成功、失敗、略過各歸各的', pb.ok.length === 1 && pb.ok[0].result.n === 'a' && pb.failed[0].error === '壞了' && pb.skipped[0].reason === '略過', pb);
+
     console.log(pass + ' passed, ' + fail + ' failed');
     process.exit(fail ? 1 : 0);
 })();
