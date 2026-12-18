@@ -155282,6 +155282,27 @@ ${sourceTool.handlerScript}
         return proxyBase ? proxyBase + url : url;
     }
 
+    // tw_stock_db客製: 2026-12-19——終端機網路請求（curl／wget／影片下載）專用。assetBackupProxyUrl在設定畫面沒有輸入欄位，
+    // 網頁版使用者填了「全域預設API網址」（Cloudflare Worker）卻因此沒有任何代理可用，臉書等網站直接被CORS擋下。
+    // 跟browserSearchProxyUrl／ttsApiProxyUrl同一個慣例：留空時網頁版沿用全域預設API網址的來源（須是https）。
+    // 桌面版不動（桌面版由啟動程式填本機代理）；只影響這條請求路徑，其他載入資源的行為不變。
+    _resolveHttpProxyUrl() {
+        const explicit = this._resolveAssetProxyUrl();
+        if (explicit) return explicit;
+        try {
+            if (faInDesktopEnv()) return '';
+            const apiUrl = String((this._getApiConfig() || {}).apiUrl || '').trim();
+            if (!apiUrl) return '';
+            const u = new URL(apiUrl);
+            return u.protocol === 'https:' ? u.origin + '/proxy/' : '';
+        } catch (_) { return ''; }
+    }
+    _viaHttpProxy(url) {
+        if (this._sandboxDirectOnly > 0) return url;
+        const proxyBase = this._resolveHttpProxyUrl();
+        return proxyBase ? proxyBase + url : url;
+    }
+
     // tw_stock_db客製: 2026-11-15——proxy失敗要真的退回直連。原本的問題：備份分支與主要來源都先包成proxy網址，
     // _faLoadScriptOnce的備援表又只認原始CDN網址，所以proxy掛掉時永遠碰不到直連。這裡統一：依序試
     // [經proxy, 直連]（同一網址只試一次），回傳第一個ok的回應；全部失敗才throw，訊息列出每個來源的
@@ -162116,7 +162137,7 @@ ${sourceTool.handlerScript}
         return /(^|\.)youtube\.com$|(^|\.)googlevideo\.com$|(^|\.)googleapis\.com$|^youtu\.be$|(^|\.)ytimg\.com$/i.test(hostname);
     }
     _isLocalAssetProxy() {
-        const p = this._resolveAssetProxyUrl();
+        const p = this._resolveHttpProxyUrl();
         return /^(https?:\/\/(127\.0\.0\.1|localhost|\[::1\])|fa-local:)/i.test(p);
     }
     async _extensionFetchAvailable() {
@@ -162324,17 +162345,17 @@ ${sourceTool.handlerScript}
                 console.warn('[http] 擴充功能請求失敗，改走proxy：', err.message);
             }
         }
-        const proxied = this._viaAssetProxy(target.href);
+        const proxied = this._viaHttpProxy(target.href);
         const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         const timer = (controller && timeoutMs) ? setTimeout(() => controller.abort(), timeoutMs) : null;
         const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
         try {
-            const fetchHeaders = this._resolveAssetProxyUrl() ? this._httpProxyControlHeaders(headers, { follow, insecure, referer, cookie, proxyTimeoutMs }) : headers;
+            const fetchHeaders = this._resolveHttpProxyUrl() ? this._httpProxyControlHeaders(headers, { follow, insecure, referer, cookie, proxyTimeoutMs }) : headers;
             const resp = await fetch(proxied, { method, headers: fetchHeaders, body, signal: controller ? controller.signal : undefined });
             const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
             return { resp, elapsedMs };
         } catch (err) {
-            const hint = this._resolveAssetProxyUrl()
+            const hint = this._resolveHttpProxyUrl()
                 ? ''
                 : '（提示：跨網域請求常被瀏覽器CORS擋下，可在Advance Settings填assetBackupProxyUrl讓請求改走本機proxy/Cloudflare Worker繞過——git功能/資源備援下載也是走同一個設定）';
             throw new Error(`連線失敗：${String(err.message || err)}${hint}`);
@@ -162358,16 +162379,16 @@ ${sourceTool.handlerScript}
     _terminalHttpFetchSync(method, urlStr, { headers, body, binary, follow, insecure, referer, cookie, timeoutMs } = {}) {
         let target;
         try { target = new URL(urlStr); } catch (_) { throw new Error(`不合法的網址：${urlStr}`); }
-        const proxied = this._viaAssetProxy(target.href);
+        const proxied = this._viaHttpProxy(target.href);
         const xhr = new XMLHttpRequest();
         const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-        const hint = this._resolveAssetProxyUrl()
+        const hint = this._resolveHttpProxyUrl()
             ? ''
             : '（提示：跨網域請求常被瀏覽器CORS擋下，可在Advance Settings填assetBackupProxyUrl讓請求改走本機proxy/Cloudflare Worker繞過）';
         try {
             xhr.open(method, proxied, false);
             if (binary) xhr.overrideMimeType('text/plain; charset=x-user-defined'); // 同步XHR不能設arraybuffer，用這招才能拿到原始位元組
-            const sendHeaders = this._resolveAssetProxyUrl() ? this._httpProxyControlHeaders(headers, { follow, insecure, referer, cookie, proxyTimeoutMs: timeoutMs }) : headers;
+            const sendHeaders = this._resolveHttpProxyUrl() ? this._httpProxyControlHeaders(headers, { follow, insecure, referer, cookie, proxyTimeoutMs: timeoutMs }) : headers;
             if (sendHeaders) {
                 for (const k of Object.keys(sendHeaders)) {
                     try { xhr.setRequestHeader(k, sendHeaders[k]); } catch (_) { /* 部分header瀏覽器不給自訂（如Host），忽略 */ }
@@ -162424,7 +162445,7 @@ ${sourceTool.handlerScript}
     // resp.headers（[[name,value]]）轉成顯示用文字；x-fa-location還原成Location，其餘x-fa-*不顯示
     _httpHeaderLines(resp) {
         const lines = [];
-        const viaProxy = !!this._resolveAssetProxyUrl();
+        const viaProxy = !!this._resolveHttpProxyUrl();
         for (const [k, v] of resp.headers) {
             const lk = String(k).toLowerCase();
             if (viaProxy && lk.startsWith('access-control-')) continue; // proxy為了CORS自己加的，不是上游的回應標頭
