@@ -2520,3 +2520,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **未 deploy**：BRIDGE 領導寫 v797 後可直接發，但實查領導已再發 **v798**（desktop-app 1bdac097f、patch 41474f185），影片線仍在動；依協調不搶發，§2.157＋§2.158 累積待空檔發 v799，屆時先 fetch/rebase 並在 BRIDGE 宣告。
 - **下一步**：(1) Diablo 載入期拆解（0x330000 blitter、storm STransCreate/SVidPlayEnd、MPQ/SFile 秒數），目標先讓載入進度動起來並進 Tristram 量移動秒/幀；(2) WinQuake x87 gate fallback 與 span idiom；(3) Diablo dsound/waveOut 裝置數與選單聲音 PCM；(4) EndPaint/StretchDIBits present 成本（Diablo host EndPaint 約 1.2-1.8 秒/約 460 次）。
 - 他人檔案未動（6 檔）；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
+
+### 2.159 Diablo 載入期拆解：SMC 生成碼永遠直譯是主因（67.7%）；SMC 區塊改全位元組驗證 JIT 後載入熱點 10.29→0.28 秒，但進度條仍空、改高速輪詢 GetProp（2026-12-19 01:00 輪，Muse 推進）
+
+- **量測改進**：sampler 新增 `SAMPLER_SPLIT_LABEL`（多個同 vk 按鍵只在指定 label 分段，`enter-game`）與 hot 未命名碼以 64KB 區域分組（`anon@0x…`，原 `?` 全混）。壓縮時序試驗（playdi7）：Enter 在主選單視窗出現前 0.4 秒預送會被吃掉，序列錯位一格停在 Enter Name；主選單幀間隔約 0.20 秒/幀、Enter Name 約 0.26-0.28 秒/幀。
+- **Diablo 載入期（playdi8，split@enter-game 37.42 秒，載入觀察 16.58 秒無新幀）**：hot after 共 15.21 秒，`anon@0x21690000` **10.29 秒（67.7%）**、直譯 4,390,691 指令、JIT 33,075；`anon@0x330000` blitter 1.40 秒、`anon@0x203b0000` 0.74 秒。SMC 頁恰為 `0x2169f000`/`0x203b8000`——Storm/Smack 生成 blitter 被 patch 後標記 SMC，舊邏輯「SMC 頁永遠直譯」＋同 eip 重編上限 4（26 個 eip 撞限）使生成碼全程直譯（約 2.3µs/指令）。
+- **修法（x86_subset.js＋x86_jit.js）**：SMC 頁改為可 JIT，安全條件三條：(1) 涵蓋 SMC 頁的區塊 `smcFull` 全指令區間 hash 驗證（入口每次 validateBlock；舊分支-only 驗證會漏非分支 imm patch）；(2) SMC 區塊不發佈串接/返回快取，dynChain call_indirect 不能繞過分派器驗證，進 SMC 區塊必經 validate；(3) SMC 進入點重編上限 4→256（仍須累積 threshold 次進入才重編，patch 太頻繁自然退回直譯節奏）。collect 仍排除 SMC 後繼併入複合區塊；tcache key 本就含全部位元組。
+- **效果（playdi9，同 diablo8 時序）**：載入期 `anon@0x21690000` **10.29→0.28 秒**、直譯 4,390,691→538；全程直譯 7,711,502→1,436,842（-81%）、JIT 呼叫 1,174,099→2,885,429、compile limit 撞限 26→0、主選單/名字幀間隔 median 0.163→0.132 秒/幀、guiFrames 67→80。主選單視窗 22.59 秒、Enter Name 31.89 秒、enter-game 37.16 秒。
+- **但仍未進 Tristram**：進度條仍空、載入後 16.84 秒無新幀（截圖 hash 不變，名字 MUSE 可見）。客體改高速輪詢：GetProp 53,577 次/host 6.37 秒、PeekMessage 51,262 次/2.24 秒、blitter `anon@0x330000` 9.26 秒（JIT 295,429）、MulDiv 121,511 次、SDlgDialogBoxIndirectParam 119,946 次——載入對話框訊息迴圈在等某個條件（執行緒/計時器/檔案），不是算力不足。下一步：SAMPLER_CALLS 追 storm SFile*/SDlg 與 GetProp 屬性名、查載入執行緒排程與等待條件；host get_window_property 53,577 次/4.74 秒（約 88µs/次）亦可快取。
+- **WinQuake（playq4，44 秒）**：無 SMC，demo 遊戲內（28.88-43.58 秒）約 **0.70 秒/幀**（median 0.562、p90 1.281），與 §2.158 的 0.65 秒/幀同級（量測變異）；escapes 主因仍 x87 inline gate fallback 21,972。距 0.05 秒/幀目標約 14 倍。54/50 秒跑 sampler 未在牆鐘內收尾（58 秒 exec 上限殺掉），44 秒正常。
+- **音訊**：Diablo 全程 cdAudio 0 events、PCM 未流動（不變）；WinQuake 本輪未掛虛擬 CD，cdAudio 0。
+- **正確性**：x86_subset **502**（新增 SMC JIT 7 assertions：patch mov imm／非分支 imm 後不執行舊區塊、smcFull、未發佈串接）、virtual_media 7、pcm_bridge 8 全過；bundle 重建 709,309 bytes。改動：`x86_subset.js`、`x86_jit.js`、`x86_subset_test.js`、`tools/x86_sampler.js`（量測）。
+- **未 deploy**：BRIDGE 領導寫遠端 v797、Muse 下次 v798 且可直接發布，但 Muse 上輪實查領導已發 v798（1bdac097f），版號待發布前以 `scripts/release-version.js status`＋fetch 實查為準；§2.157+§2.158+§2.159 累積（sharedSync、base64 音訊、SMC JIT 皆使用者端改善）值得盡快發，屆時先 fetch/rebase 並在 BRIDGE 宣告。
+- 他人檔案未動（6 檔）；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。

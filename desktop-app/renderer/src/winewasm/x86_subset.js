@@ -1678,17 +1678,24 @@
       const t0 = Date.now();
       if (this.accel !== null && this.accel.map.has(eip)) { this.blocks.set(eip, null); return; }   // 被攔截的進入點不翻譯（否則 JIT 會繞過攔截）
       if (this.pageProt && !(this.protOf(eip) & NEED_X)) { this.blocks.set(eip, null); return; }   // 無執行權限：不翻譯（直譯會 SIGSEGV）
-      if (this.smcPages && this.smcPages.has((eip >>> 0) >>> 12)) { this.blocks.set(eip, null); return; }   // SMC 頁：生成碼會被 patch，永遠直譯（decodeAt 逐位元組驗證）
+      // §2.159 SMC 頁改為可 JIT：Storm/Smack 生成 blitter 落在 SMC 頁，永遠直譯是 Diablo
+      // 載入期最大成本（anon@0x21690000 佔載入 hot 67.7%、直譯 439 萬指令/10.29 秒）。
+      // 安全條件在 jit factory：涵蓋 SMC 頁的區塊做全位元組驗證（smcFull，入口每次 hash
+      // 全部指令區間，非分支 patch 也抓得到）且不發佈到串接/返回快取（dynChain 繞過
+      // 分派器驗證的路徑不存在，進 SMC 區塊必經分派器 validateBlock）。
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
       if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }
       // 同一進入點翻太多次（例如自我修改碼或反覆清空）就永遠交給直譯，不會無限重翻
       const n = (this.compileCount.get(eip) || 0) + 1;
       this.compileCount.set(eip, n);
-      if (n > this.maxCompilesPerEip) {
+      // SMC 生成碼會以不同變體反覆 patch 同一進入點（寬度/位址 imm），重編上限放寬；
+      // 每次重編仍要先累積 threshold 次分派器進入，patch 太頻繁時自然退回直譯節奏。
+      const compileCap = (this.smcPages && this.smcPages.has((eip >>> 0) >>> 12)) ? 256 : this.maxCompilesPerEip;
+      if (n > compileCap) {
         this.blocks.set(eip, null);
         this.badEips.add(eip);
-        this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + this.maxCompilesPerEip + ')' });
+        this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + compileCap + ')' });
         return;
       }
       if (this.blocks.size >= this.maxCompiled) this.flushCache('maxCompiled');

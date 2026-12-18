@@ -2859,6 +2859,17 @@
       // SMC 驗證資料：複合區塊涵蓋的指令位元組區間（合併相鄰）＋ FNV-1a，
       // 分派器入口重算比對（x86_subset validateBlock，HANDOFF 2.133）。
       { const ranges = [];
+        // §2.159：涵蓋 SMC 頁的區塊（生成 blitter）驗證全部指令區間——patch 可能改
+        // 非分支指令的 imm（寬度/位址），分支-only 驗證會漏；且不發佈串接（見下）。
+        const smcCover = !!(cpu.smcPages && cpu.smcPages.size && Array.from(blocks.values()).some((sc) => sc.instrs.some((ins) => cpu.smcPages.has((ins.eip >>> 0) >>> 12))));
+        if (smcCover) {
+          for (const sc of blocks.values()) {
+            const first = sc.instrs[0], last = sc.instrs[sc.instrs.length - 1];
+            ranges.push([first.eip >>> 0, (last.eip >>> 0) + last.len]);
+          }
+          fn.smcFull = true;
+          cpu.stats.smcJitCompiles = (cpu.stats.smcJitCompiles || 0) + 1;
+        } else
         // 只驗證分支指令（jmp/jcc/call 的 rel 運算元是 SMC patch 的典型目標，
         // Storm 生成 blitter patch 的正是 jmp rel32）＋每區塊首指令；
         // 全區間 hash 在熱區塊入口太貴（guiFrames 61->19 實測）。
@@ -2887,7 +2898,9 @@
           seq.push(ins.op + (ins.k ? '.' + ins.k : '') + (ins.alu ? ':' + ins.alu : ''));
         cpu.blockPatterns.set(eip >>> 0, { seq, ninstr: fn.ninstr, nblocks: blocks.size, wasmBytes: bytes.length });
       }
-      if (chain) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
+      // §2.159：SMC 區塊不發佈串接/返回快取——dynChain call_indirect 不經分派器，
+      // 會繞過入口全位元組驗證；未發佈時進 SMC 區塊必回分派器 validateBlock。
+      if (chain && !fn.smcFull) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
       return fn;
     };
   }

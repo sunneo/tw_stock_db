@@ -707,4 +707,26 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   check(c3.S[0] === 50 + refSum(100) && (c3.stats.tcacheMisses || 0) >= 1, 'tcache 改碼 miss（binary hash 區分）且結果正確');
   check(missesBefore === 0, 'tcache 暖啟全命中無 miss');
 }
+// ---------- §2.159 SMC 生成碼 JIT：patch imm 後全位元組驗證失效重編、不發佈串接 ----------
+{
+  const c = mkCpu(true, 1);
+  // mov eax,10; add eax,1; ret
+  load(c, PROG, [0xb8, 10, 0, 0, 0, 0x83, 0xc0, 1, 0xc3]);
+  prep(c); c.run(PROG);
+  check(c.S[0] === 11 && c.blocks.get(PROG), 'SMC 測試冷啟 JIT 結果正確');
+  new Uint8Array(c.buf)[PROG + 1] = 20;   // patch mov imm（生成碼變體）
+  prep(c); c.run(PROG);
+  check(c.S[0] === 21, 'SMC patch mov imm 後不執行舊區塊');
+  check(c.smcPages && c.smcPages.has(PROG >>> 12), 'SMC 頁已標記');
+  prep(c); c.run(PROG);   // threshold 已累積：SMC 頁應能 JIT（全驗證），不再永遠直譯
+  const blk = c.blocks.get(PROG);
+  check(c.S[0] === 21 && blk && blk.smcFull === true && (c.stats.smcJitCompiles || 0) >= 1, 'SMC 頁區塊以 smcFull 全驗證 JIT');
+  const slot = c.slotIdx.get(PROG);
+  check(slot === undefined || c.table.get(slot) === null, 'SMC 區塊未發佈串接/返回快取（dynChain 不繞過驗證）');
+  new Uint8Array(c.buf)[PROG + 7] = 5;    // patch 非首、非分支指令 imm（add eax,5）
+  prep(c); c.run(PROG);
+  check(c.S[0] === 25, 'SMC patch 非分支 imm 被全位元組驗證抓到');
+  prep(c); c.run(PROG);
+  check(c.S[0] === 25 && c.blocks.get(PROG) && c.blocks.get(PROG).smcFull === true, 'SMC 變體重編後結果正確');
+}
 console.log('x86_subset: ' + ok + ' assertions passed');

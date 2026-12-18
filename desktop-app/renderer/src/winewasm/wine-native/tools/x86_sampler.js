@@ -59,6 +59,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
 });
   const J = jitOn ? require('../../x86_jit.js') : null;
   const SPLIT_VK = +(process.env.SAMPLER_SPLIT_VK || 13);
+  // SAMPLER_SPLIT_LABEL=<label>（§2.159）：INPUT_SCRIPT 有多個同 vk 按鍵時，只在該 label 注入時分段
+  const SPLIT_LABEL = process.env.SAMPLER_SPLIT_LABEL || null;
   // SAMPLER_CALLS=JSON（例：{"spec":"user32.dll!mouse_event","nargs":4,"limit":200,"dedupe":true,"bt":6}）：API 呼叫追蹤（完整模式；記錄在 res.calls）
   // SAMPLER_CALLS 也可為陣列 [{spec,nargs,limit,bt},...]：一輪同時追多個 API（§2.138）
   const CALLS_RAW = process.env.SAMPLER_CALLS ? JSON.parse(process.env.SAMPLER_CALLS) : null;
@@ -196,7 +198,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const fnKeyOf = (cpu, mods, eip) => {
     const v = eip >>> 0;
     const m = mods.find((x) => v >= x.base && v < x.base + x.size);
-    if (!m) return '?';
+    if (!m) return 'anon@0x' + ((v >>> 16) << 16).toString(16); // §2.159 生成碼/堆積碼以 64KB 區域分組（原 '?' 全混）
     const off = (v - m.base) >>> 0;
     let best = null;
     for (const x of exportsOf(cpu, m.base)) { if (x.rva <= off) best = x; else break; }
@@ -443,7 +445,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       const ev = item.ev || {};
       inputEvents.push({ scheduledMs: item.at, t: +at().toFixed(2), label: item.label || ev.label || null, ev });
       if (ev.t === 'shot') { takeShot(ev.label || item.label || 'shot', item.at); return; }
-      if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK) splitNow();
+      if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK && (!SPLIT_LABEL || item.label === SPLIT_LABEL)) splitNow();
       self_.onmessage({ data: { type: 'input', ev } });
     }, item.at);
   } else for (const [ms, ev] of script)
@@ -552,7 +554,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         })),
       };
     };
-    const hot = lite ? null : { before: hotOf(phases[0]), after: hotOf(phases[1]), splitAt, splitVk: SPLIT_VK };
+    const hot = lite ? null : { before: hotOf(phases[0]), after: hotOf(phases[1]), splitAt, splitVk: SPLIT_VK, splitLabel: SPLIT_LABEL };
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
