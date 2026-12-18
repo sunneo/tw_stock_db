@@ -334,6 +334,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     return UCALL + 2;   // 陷阱之後的 ret 16（stdcall：handle 8 + code 4 + args 4）
   };
   const onInt = (vec, c) => {
+    // §2.163 協作式執行緒 yield 快照：阻塞等待逾時讓出時，排程器以此狀態重播同一個 syscall trap
+    if (globalThis.__wineCoopRunning) globalThis.__coopTrap = { S: Int32Array.from(c.S), eip: vec === 0x2f ? UCALL : TRAP };
     if (vec === 0x2f) return unixCall(c);
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
     if (process.env.WATCH) { const wa = +process.env.WATCH, cur = Buffer.from(new Uint8Array(memory.buffer, wa, 16)).toString('hex'); if (cur !== globalThis.__watchPrev) { console.log('WATCH', '0x' + (c.S[0] >>> 0).toString(16), sys.byNum.get(c.S[0] >>> 0), 'prev:', globalThis.__lastName, cur); globalThis.__watchPrev = cur; } }
@@ -344,6 +346,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
     lastCaller = caller;
     globalThis.__lastName = name || ('0x' + num.toString(16));
+    if (globalThis.__wineCoopRunning && globalThis.__coopTrap) { globalThis.__coopTrap.name = globalThis.__lastName; globalThis.__coopTrap.caller = caller; }
     let h = name && HANDLERS[name];
     if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
       const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）
@@ -682,6 +685,69 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       dv.setUint32(cpu.S[4], X.HALT, true); dv.setUint32(cpu.S[4] + 4, ctx, true);
       for (let k = 2; k < 5; k++) dv.setUint32(cpu.S[4] + 4 * k, 0, true);
       entry = pLdr;
+      // §2.163 協作式多執行緒排程器（env WINE_COOP_PTHREAD=1 才啟用，預設關）：
+      // pthread_create 只登記（unix_host.js coopPending）；主執行緒阻塞在 pipe/select 等待（wsrv_host.js 鉤子）
+      // 或輸入主迴圈切片間隙時，保存 cpu.S＋unix TLS＋replyQ，巢狀跑新執行緒的 guest slice（每片 300k 指令），
+      // 之後還原。限制：執行緒自己阻塞等待時無法切回主執行緒（主執行緒的等待迴圈在 JS 堆疊下方），
+      // 靠其等待逾時/事件自行醒來；errno/pthread_self/mutex 仍為單執行緒墊片（共享）。
+      if (process.env.WINE_COOP_PTHREAD) {
+        const coopThreads = []; let coopRunning = false, coopLast = 0;
+        const hx = (v) => '0x' + (v >>> 0).toString(16);
+        globalThis.__wineCoopHook = (force) => {
+          if (coopRunning) return;
+          const pend = unix.ctx.coopPending || [];
+          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
+          const th = coopThreads.find((x) => x.state === 'new' || x.state === 'runnable');
+          if (!th) return;
+          const now = Date.now(); if (!force && now - coopLast < 40) return; coopLast = now;
+          coopRunning = true; globalThis.__wineCoopRunning = true;
+          const savedS = Int32Array.from(cpu.S), savedTls = new Map(unix.ctx.tls), savedReplyQ = unix.replyQ, savedTeb = unix.ctx.tebValue;
+          try {
+            if (th.state === 'new') {
+              // unix start_thread(arg)：init_thread 後以 signal_start_thread(entry, arg, suspend, teb) 例外結束（與主執行緒相同路徑）
+              let st = null;
+              console.log('COOP calling start_thread start=' + th.start + ' arg=' + hx(th.arg));
+              try { unix.u.__indirect_function_table.get(th.start)(th.arg); }
+              catch (e) { if (e && e.startThread) st = e.startThread; else throw e; }
+              if (!st) throw new Error('COOP start_thread 未走到 signal_start_thread');
+              th.teb = st.teb; th.entry = st.entry;
+              const dv = cpu.dv, stackBase = dv.getUint32(st.teb + 4, true) >>> 0, stackLimit = dv.getUint32(st.teb + 8, true) >>> 0;
+              console.log('COOP start_thread entry=' + hx(st.entry) + ' arg=' + hx(st.peb) + ' suspend=' + st.suspend + ' teb=' + hx(st.teb) + ' stack=' + hx(stackLimit) + '..' + hx(stackBase));
+              const esp0 = stackBase - 16, ctx = ((esp0 & ~3) - 0x2cc) >>> 0;
+              new Uint8Array(cpu.buf, ctx, 0x2cc).fill(0);
+              dv.setUint32(ctx + 0x00, 0x1002f, true); dv.setUint32(ctx + 0x90, 0x3b, true);
+              dv.setUint32(ctx + 0xa4, st.peb, true); dv.setUint32(ctx + 0xb0, st.entry, true);
+              dv.setUint32(ctx + 0xb8, pRtl, true); dv.setUint32(ctx + 0xbc, 0x23, true);
+              dv.setUint32(ctx + 0xc0, 0x202, true); dv.setUint32(ctx + 0xc4, esp0, true); dv.setUint32(ctx + 0xc8, 0x2b, true);
+              th.S = Int32Array.from(savedS); th.S[4] = ctx - 20; th.S[20] = st.teb;   // esp／FS 基底（SLOT_FSBASE）
+              dv.setUint32(ctx - 20, X.HALT, true); dv.setUint32(ctx - 16, ctx, true);
+              for (let k = 2; k < 5; k++) dv.setUint32(ctx - 20 + 4 * k, 0, true);
+              th.eip = pLdr; th.state = 'runnable'; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
+            }
+            cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
+            console.log('COOP slice start eip=' + hx(th.eip));
+            const r = cpu.runSlice(th.eip, 300000); th.slices++;
+            th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
+            if (th.slices <= 5 || r.reason !== 'budget') console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
+            if (r.reason === 'halt') { th.state = 'done'; console.log('COOP thread done slices=' + th.slices); }
+          } catch (e) {
+            if (e && e.name === 'DeadlineError') throw e;
+            if (e && e.name === 'CoopYield' && th.state === 'runnable') {
+              // 阻塞等待讓出：以 trap 快照重播該 syscall（reply 尚未到達才 yield，見 wsrv_host.js）；TLS/replyQ 保留執行緒現值
+              const trap = globalThis.__coopTrap;
+              if (trap) { th.S = trap.S; th.eip = trap.eip; }
+              th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1;
+              if (th.yields <= 5 || th.yields % 50 === 0) console.log('COOP yield#' + th.yields + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
+            } else {
+            th.state = 'error';
+            console.log('COOP thread error: ' + (e && e.message) + ' guestEip=' + (e && e.guestEip !== undefined ? hx(e.guestEip) : '-'));
+            }
+          } finally {
+            cpu.S.set(savedS); unix.ctx.tls = savedTls; unix.replyQ = savedReplyQ; unix.ctx.tebValue = savedTeb; coopRunning = false; globalThis.__wineCoopRunning = false;
+          }
+        };
+        console.log('COOP scheduler installed');
+      }
     } else {
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);
     cpu.dv.setUint32(PEB + 0x0c, LDR, true);
@@ -792,6 +858,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         const r = cpu.runSlice(ev, slice); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
         if (r.reason === 'halt') { if (spinTimer) clearInterval(spinTimer); break; }
         ev = r.eip;
+        if (typeof __wineCoopHook === 'function') __wineCoopHook(false);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
         if (opts.live) { if (Date.now() - lastYield < 30) continue; await new Promise((res) => setTimeout(res, 0)); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息

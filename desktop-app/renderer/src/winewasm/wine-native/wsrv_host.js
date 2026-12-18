@@ -910,7 +910,15 @@ function LIBC(w) {
     const o = w.fds.get(fd);
     if (o) {
       if (o.t === 'capture') { for (let i = 0; i < data.length; i++) o.buf.push(data[i]); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
-      if (o.t === 'pipe_w') { for (let i = 0; i < data.length; i++) o.q.buf.push(data[i]); return n; }
+      if (o.t === 'pipe_w') {
+        // §2.163 新執行緒的 request pipe 是一般 pipe（主執行緒在 pthread_create 前建立、寫端交給新執行緒），
+        // 不像主執行緒的 request fd（握手時登記為 'req'）。以首寫入的 request header（64B、code 合法）辨識後
+        // 整條串流改走 onRequest dispatch；回覆由 dispatch 依 init_thread 的 reply_fd 寫回該執行緒的 reply pipe。
+        if (process.env.WINE_COOP_PTHREAD && w.onRequest && (o.reqStream || (n === 64 && data.length === 64 && (data[0] | (data[1] << 8)) < 400 && data[2] === 0 && data[3] === 0))) {
+          o.reqStream = true; w.onRequest(data); return n;
+        }
+        for (let i = 0; i < data.length; i++) o.q.buf.push(data[i]); return n;
+      }
       if (o.t === 'host') { const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null; const k = fs.writeSync(o.hfd, data, 0, data.length, p); if (p !== null) hpos.set(o.hfd, p + k); return k; }
       if (o.t === 'req') { if (!w.onRequest) throw new Error('寫入請求 fd 但未設定傳輸'); w.onRequest(data); return n; }
       setErr(EBADF); return -1;
@@ -982,6 +990,7 @@ function LIBC(w) {
         // 客體在等伺服端喚醒（select 逾時、視窗計時器…）：代替伺服端的主迴圈推進時間，到期的計時器會把回覆寫進這條管線
         // 睡到下一個計時器：有 SharedArrayBuffer（跨來源隔離）用 Atomics.wait；沒有就忙等（Worker 裡 Atomics.wait 也要求 SAB）
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
+        const coopWaitStart = Date.now();   // §2.163 協作式執行緒阻塞讓出計時
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
           // 牆鐘截止（取樣器設定 __wineWallDeadline，毫秒）：客體等伺服端回覆（沒有計時器、沒有輸入）時，這個迴圈會一直等。
@@ -994,6 +1003,8 @@ function LIBC(w) {
           // 腳本輸入鉤子（§2.160，sampler 設定）：客體阻塞在 GetMessage 等待時 JS 執行緒被 host 等待迴圈佔住，
           // sampler 的 setTimeout 不會觸發，預定截圖／按鍵全被吞掉；等待迴圈每圈呼叫鉤子補送到期事件（截圖也在此拍）。
           if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef.inputPending()) w.srvRef.feedInput(); if (o.q.buf.length) break; }
+          // §2.163 協作式執行緒鉤子：客體阻塞等伺服端回覆時跑其他 guest 執行緒的切片（m0_run.js 設定；未設定 no-op）
+          if (typeof __wineCoopHook === 'function') { __wineCoopHook(true); if (o.q.buf.length) break; }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);
@@ -1001,6 +1012,11 @@ function LIBC(w) {
             if (o.q.buf.length) break;
           }
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
+          // §2.163 協作式執行緒自己阻塞等 reply 超過 250ms 且 reply 未到：丟 CoopYield 讓排程器切回主執行緒，
+          // 之後以 trap 快照重播 syscall。主執行緒的等待不走此路（__wineCoopRunning 只在執行緒切片內為真）。
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - coopWaitStart > 250) {
+            const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
+          }
           if (o.q.buf.length) break;
           // 量測用閒置鉤子（取樣器設定 __wineIdleHook，沒設定就不呼叫）：客體閒置等待（管線空、無計時器前後）時通知，取樣器可丟出例外以事件結束
           if (typeof __wineIdleHook === 'function') __wineIdleHook(w.srvRef.lastReqCode, ms);
@@ -1385,13 +1401,20 @@ function LIBC(w) {
   const selectImpl = (nfds, rP, wP, eP, tvP) => {
     const readSet = (p) => { const s = []; if (p) for (let fd = 0; fd < Math.min(nfds, 1024); fd++) if (w.u8()[p + (fd >> 3)] & (1 << (fd & 7))) s.push(fd); return s; };
     const writeSet = (p, fds) => { if (!p) return; w.u8().fill(0, p, p + 128); for (const fd of fds) w.u8()[p + (fd >> 3)] |= (1 << (fd & 7)); };
-    const rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
-    const wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
+    let rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
+    let wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
+    if (!rReady.length && !wReady.length && typeof __wineCoopHook === 'function') {   // §2.163 睡前先跑協作式執行緒切片
+      __wineCoopHook(true);
+      rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
+      wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
+    }
     if (rReady.length || wReady.length) { writeSet(rP, rReady); writeSet(wP, wReady); writeSet(eP, []); return rReady.length + wReady.length; }
     if (tvP) {
       const sec = Number(w.dv().getBigInt64(tvP, true)), usec = Number(w.dv().getBigInt64(tvP + 8, true));
+      if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) console.log('COOPWAIT select nfds=' + nfds + ' timeoutMs=' + (sec * 1000 + usec / 1000));
       if (sec < 0 || usec < 0) { setErr(EINVAL); return -1; }
-      hostSleepMs(Math.min(sec * 1000 + usec / 1000, 5000));
+      // §2.163 協作式執行緒的 Sleep/select 封頂 20ms，提早回 timeout 讓 guest 迴圈以切片預算讓出（睡眠變短，已知限制）
+      hostSleepMs(Math.min(sec * 1000 + usec / 1000, (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) ? 20 : 5000));
     } else hostSleepMs(10);
     writeSet(rP, []); writeSet(wP, []); writeSet(eP, []);
     return 0;

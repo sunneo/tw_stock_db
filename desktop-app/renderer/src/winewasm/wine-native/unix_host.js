@@ -101,6 +101,13 @@ class UnixHost {
       if (!o || o.t !== 'pipe_w') throw new Error('init_first_thread 的 reply_fd ' + rf + ' 不是管線寫端');
       this.replyQ = o.q;
     }
+    if (code === this.codes.init_thread) {
+      // §2.163 協作式執行緒：新執行緒的回覆佇列（init_thread_request.reply_fd 偏移 16、wait_fd 20；實測 hdr=6,0,0,-1,165,167,…）
+      const rf = header.readInt32LE(16);
+      const o = this.ctx.fds.get(rf);
+      if (process.env.WINE_COOP_PTHREAD) console.log('COOP init_thread reply_fd=' + rf + ' fd=' + (o ? o.t : 'none') + ' hdr=' + Array.from({length: Math.min(12, header.length >> 2)}, (_, i) => header.readInt32LE(i * 4)).join(','));
+      if (o && o.t === 'pipe_w') this.replyQ = o.q;
+    }
     if (process.env.UNIX_TRACE && code === this.codes.map_view) {
       // map_view_request（server_protocol.h）：mapping @12、access @16、base @24(8)、size @32(8)、start @40(8)
       const hv = new DataView(header.buffer, header.byteOffset, header.length);
@@ -142,6 +149,16 @@ class UnixHost {
     if ((process.env.UNIX_TRACE || process.env.MAPDBG) && code === this.codes.get_image_map_address && r.reply.length >= 16) { const rv = new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length); console.log('MAPDBG get_image_map_address addr=0x' + rv.getBigUint64(8, true).toString(16)); }
     if (process.env.WINDBG && /window|monitor|display|desktop/.test(Object.keys(this.codes).find(k => this.codes[k] === code) || '')) console.log('WINDBG', Object.keys(this.codes).find(k => this.codes[k] === code), 'hdr', Buffer.from(header).toString('hex').slice(0, 200), 'reply', Buffer.from(r.reply).toString('hex').slice(0, 240));
     if (process.env.UNIX_TRACE) console.log('REQ',Object.keys(this.codes).find(k => this.codes[k] === code) || code, 'status=0x' + (r.status >>> 0).toString(16), 'err=0x' + (r.reply.length >= 4 ? Buffer.from(r.reply).readUInt32LE(0).toString(16) : '?'), 'reply=' + r.reply.length + ' var=' + r.replyVar.length);
+    if (process.env.WINE_COOP_PTHREAD && (code === this.codes.new_thread || code === this.codes.init_thread)) {
+      // §2.163 探測：wsrv current 全域位址由 wsrv_call/wsrv_boot 反組譯得 127648（i32.load/store offset）
+      const dv = this.srv.dv(), cur = dv.getUint32(127648, true);
+      const words = Array.from({ length: 40 }, (_, i) => '0x' + dv.getUint32(cur + 4 * i, true).toString(16)).join(',');
+      console.log('COOPCUR code=' + code + ' current=0x' + cur.toString(16) + ' heapTop=0x' + this.srv.heapTop.toString(16) + ' mem=0x' + this.srv.mem.buffer.byteLength.toString(16) + ' words=' + words + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
+    }
+    if (process.env.WINE_COOP_PTHREAD && (code === this.codes.select || code === this.codes.set_event || code === this.codes.reset_event || code === this.codes.create_event)) {
+      const nm = Object.keys(this.codes).find((k) => this.codes[k] === code);
+      console.log('COOPREQ ' + nm + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' hdr=' + Array.from({ length: Math.min(10, header.length >> 2) }, (_, i) => header.readInt32LE(i * 4)).join(',') + ' var=' + Array.from({ length: Math.min(8, varBytes.length >> 2) }, (_, i) => Buffer.from(varBytes).readInt32LE(i * 4)).join(','));
+    }
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
     reply.writeUInt32LE(r.replyVar.length, 4);      // reply_header.reply_size
@@ -295,6 +312,15 @@ class UnixHost {
     // 若 SNet 背景執行緒不跑也能進 Tristram，證明卡點只在建立成功與否，之後再做協作式多執行緒讓它真跑。
     // 風險：依賴背景執行緒做事的呼叫端會等不到結果，故僅供量測、未驗證前不設為預設。
     L.pthread_create = (tidPtr, attr, start, arg) => {
+      if (process.env.WINE_COOP_PTHREAD) {
+        // §2.163 協作式執行緒（env gate，預設關）：登記待啟動執行緒，宿主排程器（m0_run.js）在主執行緒阻塞等待／切片間隙
+        // 以保存/還原 cpu.S＋TLS＋replyQ 的方式巢狀跑新執行緒的 guest slice。start＝unix start_thread 的間接表索引，arg＝thread info。
+        const id = (c.__coopPthreadSeq = ((c.__coopPthreadSeq || 0x72000000) + 0x1000) >>> 0);
+        if (tidPtr) c.wr32(tidPtr, id);
+        (c.coopPending = c.coopPending || []).push({ id, start, arg: arg >>> 0 });
+        console.log('COOP_PTHREAD queue id=0x' + id.toString(16) + ' start=' + start + ' arg=0x' + (arg >>> 0).toString(16));
+        return 0;
+      }
       if (!process.env.WINE_FAKE_PTHREAD) return 11;
       const id = (c.__fakePthreadSeq = ((c.__fakePthreadSeq || 0x71000000) + 0x1000) >>> 0);
       if (tidPtr) c.wr32(tidPtr, id);
