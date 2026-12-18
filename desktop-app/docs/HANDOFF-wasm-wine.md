@@ -2624,3 +2624,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **正確性**：x86_subset 510、virtual_media 7、pcm_bridge 8 全過；wsrv_host/worker_entry/x86_sampler syntax check 過；bundle 重建 worker177.js 758,554 bytes（含 wasm-audio.pcm/PCM_AUDIO/pcmDropped）。改動：`tools/dsound-shim/`（新）、`wsrv_host.js`、`web/worker_entry.js`、`tools/x86_sampler.js`、本 HANDOFF。
 - **未 deploy**：同 §2.166——coop 預設關、版號三方不一致待 fetch 實查；§2.157-§2.168 累積待發。BRIDGE 檔不在 worker 樹（領導段在主 repo），發布前 fetch＋release-version 實查、不搶發。
 - 他人檔案未動（build-assistant/features/judge-core/floating-assistant/video-report 共 6 檔）；永遠不讀 builtin-secrets.json。下一步：Diablo 音訊二選一（winmm waveOut shim 給 Smack＋Storm，或查 coop alert-wait）、overlay 跨 session 持久化、PeekMessage/GetProp host 快取、logo 底緣雜訊列（y242-245）、WinQuake peak 觸頂段落。
+
+## 2.170 deploy v801 + 2D 加速層量測（2026-12-19 06:26 輪）
+
+- **deploy v801 完成**：worker rebase 到 github/desktop-app a054c4e09（遠端 v800 實查）後 fast-forward，§2.157-§2.169 累積。desktop-app 960e3b136、desktop-app-patch 37430ca18、manifest version 801、123 檔 md5 全對、ls-remote 驗證。回歸 x86_subset 510（38.4 秒）/virtual_media 7/pcm_bridge 8 全綠。缺口明示：--no-web（網頁版 SHA 未釘 960e3b136，待領導補）；coop 仍 env gate（WINE_COOP_PTHREAD）預設關，瀏覽器端 Diablo 進 Tristram 仍需開啟才成立；BRIDGE 檔在主 repo、sandbox 寫不進（PermissionError），本節即發布紀錄，領導請同步 BRIDGE 已發布 v801、下一版 v802。
+- §2.169 未提交改動已 commit（coop round-robin、tid 精確匹配 wsrv thread struct、slice 牆鐘 yield、cd_audio 頁面接收端）。
+- **2D 方向（使用者 06:15）**：examples/python/game/missile_command.py 是指令式繪圖——每幀繪圖指令預算 200、最壞約 66 道（rect/line/circle/text）、display.flip 一次；examples/cpp/game/sdl2_pong.cpp 是 SDL_RenderClear/FillRect/Present 同型。對應 Wine：guest 只送指令、pixel 卸 host/GPU 的攔截點在 ddraw shim Blt/StretchBlt 與 GDI BitBlt/PatBlt/StretchDIBits（tools/ddraw-shim/ddraw_shim.c expand8/palette），不是 present 後段。
+- **量測（Electron node，640x480）**：8bpp palette expand per-pixel LUT 0.00057 秒/幀、word4 LUT 0.00033 秒/幀、dirty 10% rows 0.00007 秒/幀、blit32 copy 0.00009 秒/幀、fill32 0.00019 秒/幀。present expand 不是瓶頸（Diablo 遊戲內 0.114 秒/幀的 0.5%）；瓶頸是 guest Storm blitter 逐像素 x86 碼 + host request roundtrip。D2D 層設計見 DESIGN.TODO.wine-2d-accel.md：shim 指令攔截（blit/fill/span/palette）+ Storm blitter idiom 認出換 host span op + dirty rect present。
+- 現況秒數沿用：Diablo Tristram 可移動無聲、遊戲內 median 0.114 秒/幀（目標 0.05）；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀。截圖 shots180/quake-q20.png（DIRECTSOUND INITIALIZED 複核）。
+- 下一步：D2D shim 指令攔截第一刀（PatBlt/BitBlt SRCCOPY 計數+host 執行量測前後秒數）、Diablo 音訊（§2.169 coop 修正後重測 dsound）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、主選單雜訊、logo 角顏色。
