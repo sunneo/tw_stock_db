@@ -86875,14 +86875,33 @@ from pyodide.ffi import to_js as _fa_to_js
 from yt_dlp.networking.common import RequestHandler, Response, register_rh, register_preference, Features
 import _fa_yt_http_bridge
 
+# 2026-12-18：Facebook 等站台的解析器會要求「瀏覽器偽裝」（impersonate chrome-99），
+# 沒有任何支援偽裝的請求處理器就直接失敗。這裡的請求是由瀏覽器自己發出的，本來就是真的瀏覽器，
+# 所以宣告支援常見的瀏覽器目標，實際上照常走橋接。
+try:
+    from yt_dlp.networking.impersonate import ImpersonateRequestHandler as _FaImpBase, ImpersonateTarget as _FaImpTarget
+    _FA_IMP_MAP = {}
+    for _c, _vs in (('chrome', ['99','100','101','104','107','110','116','119','120','123','124','131','133','136','142']), ('edge', ['99','101']), ('safari', ['15.3','15.5','17.0','18.0']), ('firefox', ['133'])):
+        for _v in _vs:
+            _FA_IMP_MAP[_FaImpTarget(_c, _v)] = _c + '-' + _v
+        _FA_IMP_MAP[_FaImpTarget(_c)] = _c
+except Exception:
+    _FaImpBase = None
+    _FA_IMP_MAP = {}
+
 @register_rh
-class FaYtFetchRH(RequestHandler):
+class FaYtFetchRH(*((_FaImpBase,) if _FaImpBase else (RequestHandler,))):
     RH_NAME = 'fafetch'
+    if _FaImpBase:
+        _SUPPORTED_IMPERSONATE_TARGET_MAP = _FA_IMP_MAP
     _SUPPORTED_URL_SCHEMES = ('http', 'https')
     _SUPPORTED_PROXY_SCHEMES = ('http', 'https', 'socks4', 'socks4a', 'socks5', 'socks5h')
     _SUPPORTED_FEATURES = tuple(Features)
 
     def _check_extensions(self, extensions):
+        if _FaImpBase:
+            self._check_impersonate_target(extensions.get('impersonate'))
+            extensions.pop('impersonate', None)
         extensions.pop('cookiejar', None)
         extensions.pop('timeout', None)
         extensions.pop('legacy_ssl', None)
