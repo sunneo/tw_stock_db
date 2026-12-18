@@ -162339,7 +162339,11 @@ ${sourceTool.handlerScript}
             && !this._isLocalAssetProxy()
             && await this._extensionFetchAvailable()) {
             try {
-                return await this._extensionHttpFetch(method, target.href, { headers, body, timeoutMs, onProgress });
+                const extResult = await this._extensionHttpFetch(method, target.href, { headers, body, timeoutMs, onProgress });
+                // 2026-12-19：擴充功能背景頁發的POST會帶chrome-extension://來源，YouTube播放器API回403 HTML；
+                // POST被403時改走proxy（有proxy才退；沒有就照原樣回傳讓上層看到403）
+                if (!(method === 'POST' && extResult.resp.status === 403 && this._resolveHttpProxyUrl())) return extResult;
+                console.warn('[http] 擴充功能的POST被403，改走proxy：', target.pathname);
             } catch (err) {
                 if (!(err && err.code === 'EXT_UNAVAILABLE')) throw err;
                 this._extFetchAvail = { at: Date.now(), ok: false };
