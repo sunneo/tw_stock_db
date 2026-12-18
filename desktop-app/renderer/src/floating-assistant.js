@@ -163964,7 +163964,8 @@ _result
                 ? `\n\n--- yt-dlp verbose輸出（最後${info.debug_log.length}行，跟command line的-v輸出同一份資訊）---\n${info.debug_log.join('\n')}`
                 : '';
             if (info.only_storyboards) {
-                throw new Error(`這支影片目前無法下載——YouTube只回傳了縮圖用的storyboard格式，沒有任何真實的音視訊格式${poTokenNote}${this._ytContractHint()}${debugTail}`);
+                const netTraceNote = this._ytNetTraceArr && this._ytNetTraceArr.length ? `\n[網路紀錄] ${this._ytNetTraceArr.slice(-6).join('；')}` : '';
+                throw new Error(`這支影片目前無法下載——YouTube只回傳了縮圖用的storyboard格式，沒有任何真實的音視訊格式${poTokenNote}${netTraceNote}${this._ytContractHint()}${debugTail}`);
             }
             throw new Error(`yt-dlp解析影片資訊失敗：${info.error}${poTokenNote}${this._ytContractHint()}${debugTail}`);
         }
