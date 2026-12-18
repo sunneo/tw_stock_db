@@ -1,0 +1,399 @@
+/* Minimal DirectSound shim (PE32, freestanding) for Wine-on-wasm.
+ * Diablo and WinQuake both LoadLibrary("dsound.dll") and call
+ * DirectSoundCreate; Wine's dsound needs a unix audio driver
+ * (winepulse/winealsa) that unix_min.wasm does not have, so device
+ * open fails and no PCM ever flows (HANDOFF 2.166). This shim is
+ * placed in the game directory (dsound=native override, like the
+ * ddraw shim) and implements the IDirectSound / IDirectSoundBuffer
+ * subset 2D-era games use.
+ *
+ * PCM exit: buffer contents are written as framed records
+ * ("WAP1" + rate/channels/bits/length + PCM) to C:\wasm-audio.pcm
+ * via NtCreateFile/NtWriteFile. The host (wsrv_host.js) intercepts
+ * opens of that basename and routes records to worker_entry's
+ * __faPcmSink, which normalizes via pcm_bridge.js to 44100Hz stereo
+ * s16le and posts the same cd_audio stream the page audio_host
+ * already consumes. No file ever lands on disk.
+ *
+ * Send policy (capture-verified by RMS, HANDOFF 2.167/2.168):
+ *  - Play() of a non-looping buffer sends from the current position
+ *    once (one-shot sounds).
+ *  - Looping streaming buffers (WinQuake/Diablo paint the whole ring
+ *    and Unlock it entire every frame, so the unlock region carries
+ *    no delta information): Unlock() emits only the segment the play
+ *    cursor has passed since the previous Unlock. That is exactly
+ *    the samples real DirectSound would have played in between, in
+ *    order, at realtime rate -- no whole-buffer resends.
+ * Position advances with GetTickCount so games polling
+ * GetCurrentPosition to pace writes see a moving cursor.
+ * No CRT: imports are kernel32 + ntdll only (see build script).
+ */
+typedef unsigned long DWORD; typedef unsigned short WORD;
+typedef unsigned char BYTE; typedef long LONG; typedef int BOOL;
+typedef void *HANDLE; typedef LONG HRESULT; typedef unsigned int UINT;
+#define WINAPI __stdcall
+#define NULL ((void*)0)
+#define DS_OK 0
+#define DSERR_INVALIDPARAM ((HRESULT)0x80070057L)
+#define DSERR_OUTOFMEMORY ((HRESULT)0x8007000EL)
+#define DSBCAPS_PRIMARYBUFFER 0x1
+#define DSBLOCK_FROMWRITECURSOR 0x1
+#define DSBLOCK_ENTIREBUFFER 0x2
+#define DSBPLAY_LOOPING 0x1
+#define DSBSTATUS_PLAYING 0x1
+#define DSBSTATUS_LOOPING 0x4
+
+__declspec(dllimport) HANDLE WINAPI GetProcessHeap(void);
+__declspec(dllimport) void* WINAPI HeapAlloc(HANDLE,DWORD,DWORD);
+__declspec(dllimport) BOOL WINAPI HeapFree(HANDLE,DWORD,void*);
+__declspec(dllimport) DWORD WINAPI GetTickCount(void);
+__declspec(dllimport) LONG WINAPI NtCreateFile(HANDLE*,DWORD,void*,void*,void*,DWORD,DWORD,DWORD,DWORD,void*,DWORD);
+__declspec(dllimport) LONG WINAPI NtWriteFile(HANDLE,void*,void*,void*,void*,const void*,DWORD,void*,void*);
+__declspec(dllimport) LONG WINAPI NtClose(HANDLE);
+
+static void *memset_(void *d,int c,DWORD n){BYTE*p=d;while(n--)*p++=(BYTE)c;return d;}
+static void *memcpy_(void *d,const void *s,DWORD n){BYTE*p=d;const BYTE*q=s;while(n--)*p++=*q++;return d;}
+static void *alloc(DWORD n){return HeapAlloc(GetProcessHeap(),8,n?n:1);} /* HEAP_ZERO_MEMORY */
+static void free_(void*p){if(p)HeapFree(GetProcessHeap(),0,p);}
+
+/* ---- PCM record exit ---- */
+static HANDLE g_pcmFile = NULL;
+static int g_pcmTried = 0;
+static HANDLE pcm_open(void){
+  if(g_pcmFile) return g_pcmFile;
+  if(g_pcmTried > 8) return NULL;
+  g_pcmTried++;
+  static const char path[] = "\\??\\C:\\wasm-audio.pcm";
+  static WORD wpath[32];
+  DWORD i; for(i=0; path[i]; i++) wpath[i]=(WORD)(BYTE)path[i];
+  struct { WORD Length, MaximumLength; WORD *Buffer; } us;
+  us.Length=(WORD)(i*2); us.MaximumLength=(WORD)((i+1)*2); us.Buffer=wpath;
+  struct { DWORD Length; HANDLE Root; void *Name; DWORD Attr; void *Sd; void *Qos; } oa;
+  oa.Length=sizeof(oa); oa.Root=NULL; oa.Name=&us; oa.Attr=0x40; /* OBJ_CASE_INSENSITIVE */
+  oa.Sd=NULL; oa.Qos=NULL;
+  struct { LONG Status; DWORD Information; } iosb;
+  HANDLE h=NULL;
+  LONG st=NtCreateFile(&h,0x40100000 /*GENERIC_WRITE|SYNCHRONIZE*/,&oa,&iosb,
+    NULL,0x80 /*FILE_ATTRIBUTE_NORMAL*/,3 /*SHARE_READ|WRITE*/,
+    3 /*FILE_OPEN_IF*/,0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/,NULL,0);
+  if(st>=0 && h) g_pcmFile=h;
+  return g_pcmFile;
+}
+static void pcm_send(DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){
+  if(!bytes || !pcm) return;
+  HANDLE h=pcm_open(); if(!h) return;
+  while(bytes){
+    DWORD chunk=bytes>65536?65536:bytes;
+    struct { char magic[4]; DWORD rate; WORD channels; WORD bits; DWORD bytes; DWORD reserved; } hdr;
+    hdr.magic[0]='W'; hdr.magic[1]='A'; hdr.magic[2]='P'; hdr.magic[3]='1';
+    hdr.rate=rate; hdr.channels=channels; hdr.bits=bits; hdr.bytes=chunk; hdr.reserved=0;
+    struct { LONG Status; DWORD Information; } iosb;
+    if(NtWriteFile(h,NULL,NULL,NULL,&iosb,&hdr,sizeof(hdr),NULL,NULL)<0) break;
+    if(NtWriteFile(h,NULL,NULL,NULL,&iosb,pcm,chunk,NULL,NULL)<0) break;
+    pcm+=chunk; bytes-=chunk;
+  }
+}
+
+/* ---- objects ---- */
+typedef struct Buffer {
+  void **vt; LONG ref;
+  BYTE *data; DWORD size; int primary;
+  DWORD rate; WORD channels; WORD bits;
+  LONG volume; LONG pan; DWORD freq;
+  int playing; int looping; DWORD startTick; DWORD startPos; DWORD pos;
+  DWORD lastEmit; int hasEmit;
+} Buffer;
+typedef struct DS { void **vt; LONG ref; } DS;
+
+static DWORD byte_rate(Buffer*b){
+  DWORD r=b->rate?b->rate:44100; DWORD ch=b->channels?b->channels:2;
+  DWORD bits=b->bits?b->bits:16;
+  return r*ch*(bits/8);
+}
+static DWORD cur_pos(Buffer*b){
+  if(!b->playing) return b->pos;
+  DWORD elapsed=GetTickCount()-b->startTick;
+  /* 32-bit only (freestanding, no __udivdi3): split sec/ms */
+  DWORD br=byte_rate(b);
+  DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
+  DWORD p=b->startPos+advanced;
+  if(b->looping) return b->size?p%b->size:0;
+  if(p>=b->size){ b->playing=0; b->pos=b->size; return b->size; }
+  return p;
+}
+static void send_range(Buffer*b,DWORD off,DWORD bytes){
+  if(off>=b->size) return;
+  if(bytes>b->size-off) bytes=b->size-off;
+  pcm_send(b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
+           b->data+off,bytes);
+}
+
+/* ---- IDirectSoundBuffer ---- */
+/* GUIDs are stored little-endian in the first three fields. Only
+ * claim interfaces we really implement: returning this object for
+ * e.g. IID_IDirectSoundNotify makes the game call
+ * SetNotificationPositions through the buffer vtable (wrong slot,
+ * wrong args) and then wait forever for notifications that never
+ * come -- Diablo intro hang, HANDOFF 2.168. E_NOINTERFACE makes
+ * games fall back to polling GetCurrentPosition. */
+static int guid_eq(const void*iid,const BYTE*g){
+  const BYTE*p=iid; DWORD i; if(!p) return 0;
+  for(i=0;i<16;i++) if(p[i]!=g[i]) return 0;
+  return 1;
+}
+static const BYTE IID_IUnknown_[16]=
+  {0,0,0,0,0,0,0,0,0xC0,0,0,0,0,0,0,0x46};
+static const BYTE IID_IDirectSound_[16]=
+  {0x84,0xFA,0x9A,0x27,0x81,0x49,0xCE,0x11,0xA5,0x21,0x00,0x20,0xAF,0x0B,0xE5,0x60};
+static const BYTE IID_IDirectSound8_[16]=
+  {0x93,0x7E,0x0A,0xC5,0x95,0xF3,0x34,0x48,0x9E,0xF6,0x7F,0xAA,0x9E,0x0D,0x9C,0x66};
+static const BYTE IID_IDirectSoundBuffer_[16]=
+  {0x85,0xFA,0x9A,0x27,0x81,0x49,0xCE,0x11,0xA5,0x21,0x00,0x20,0xAF,0x0B,0xE5,0x60};
+static const BYTE IID_IDirectSoundBuffer8_[16]=
+  {0x49,0xA4,0x25,0x68,0x24,0x75,0x82,0x4D,0x92,0xF8,0x50,0xE3,0xB3,0xAB,0x4B,0x1E};
+static HRESULT WINAPI buf_QI(Buffer*b,const void*iid,void**out){
+  if(!out) return DSERR_INVALIDPARAM;
+  *out=NULL;
+  if(!guid_eq(iid,IID_IUnknown_) && !guid_eq(iid,IID_IDirectSoundBuffer_)
+     && !guid_eq(iid,IID_IDirectSoundBuffer8_))
+    return (HRESULT)0x80004002L; /* E_NOINTERFACE */
+  b->ref++; *out=b; return DS_OK;
+}
+static DWORD WINAPI buf_AddRef(Buffer*b){ return ++b->ref; }
+static DWORD WINAPI buf_Release(Buffer*b){
+  if(--b->ref>0) return b->ref;
+  free_(b->data); free_(b); return 0;
+}
+static HRESULT WINAPI buf_GetCaps(Buffer*b,DWORD*caps){
+  if(!caps) return DSERR_INVALIDPARAM;
+  DWORD sz=caps[0]; DWORD i;
+  for(i=1;i<sz/4;i++) caps[i]=0;
+  if(sz>=8) caps[1]=b->primary?DSBCAPS_PRIMARYBUFFER:0;
+  if(sz>=12) caps[2]=b->size;
+  return DS_OK;
+}
+static HRESULT WINAPI buf_GetCurrentPosition(Buffer*b,DWORD*play,DWORD*write){
+  DWORD p=cur_pos(b);
+  if(play) *play=p;
+  if(write){
+    DWORD w=p+byte_rate(b)/10; /* write cursor ~100ms ahead */
+    if(b->looping && b->size) w%=b->size;
+    else if(w>b->size) w=b->size;
+    *write=w;
+  }
+  return DS_OK;
+}
+static HRESULT WINAPI buf_GetFormat(Buffer*b,BYTE*fmt,DWORD size,DWORD*written){
+  if(fmt && size>=18){
+    WORD* w=(WORD*)fmt; DWORD* d=(DWORD*)fmt;
+    w[0]=1; w[1]=b->channels?b->channels:2;
+    d[1]=b->rate?b->rate:44100;
+    d[2]=byte_rate(b);
+    w[6]=(WORD)((b->channels?b->channels:2)*((b->bits?b->bits:16)/8));
+    w[7]=b->bits?b->bits:16; w[8]=0;
+  }
+  if(written) *written=18;
+  return DS_OK;
+}
+static HRESULT WINAPI buf_GetVolume(Buffer*b,LONG*v){ if(v)*v=b->volume; return DS_OK; }
+static HRESULT WINAPI buf_GetPan(Buffer*b,LONG*v){ if(v)*v=b->pan; return DS_OK; }
+static HRESULT WINAPI buf_GetFrequency(Buffer*b,DWORD*v){ if(v)*v=b->freq?b->freq:b->rate; return DS_OK; }
+static HRESULT WINAPI buf_GetStatus(Buffer*b,DWORD*v){
+  cur_pos(b);
+  if(v) *v=(b->playing?DSBSTATUS_PLAYING:0)|((b->playing&&b->looping)?DSBSTATUS_LOOPING:0);
+  return DS_OK;
+}
+static HRESULT WINAPI buf_Initialize(Buffer*b,void*ds,const void*desc){
+  (void)b;(void)ds;(void)desc; return DS_OK;
+}
+static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,void**p2,DWORD*b2,DWORD flags){
+  if(!p1||!b1) return DSERR_INVALIDPARAM;
+  if(flags&DSBLOCK_ENTIREBUFFER){ off=0; bytes=b->size; }
+  else if(flags&DSBLOCK_FROMWRITECURSOR){
+    DWORD play=0,write=0; buf_GetCurrentPosition(b,&play,&write); off=write;
+  }
+  if(b->size) off%=b->size;
+  if(bytes>b->size) bytes=b->size;
+  DWORD first=b->size-off; if(first>bytes) first=bytes;
+  *p1=b->data+off; *b1=first;
+  if(p2&&b2){
+    if(bytes>first){ *p2=b->data; *b2=bytes-first; }
+    else { *p2=NULL; *b2=0; }
+  }
+  return DS_OK;
+}
+static HRESULT WINAPI buf_Play(Buffer*b,DWORD r1,DWORD r2,DWORD flags){
+  (void)r1;(void)r2;
+  int wasPlaying=b->playing;
+  DWORD p=cur_pos(b);
+  if(p>=b->size) p=0;
+  b->playing=1; b->looping=(flags&DSBPLAY_LOOPING)!=0;
+  b->startTick=GetTickCount(); b->startPos=p; b->pos=p;
+  if(!wasPlaying && !b->primary && !b->looping)
+    send_range(b,p,b->size-p);
+  if(b->looping) b->hasEmit=0; /* streaming: Unlock emits by cursor */
+  return DS_OK;
+}
+static HRESULT WINAPI buf_SetCurrentPosition(Buffer*b,DWORD p){
+  if(b->size) p%=b->size;
+  b->pos=p; b->startPos=p; b->startTick=GetTickCount();
+  return DS_OK;
+}
+static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
+  if(!fmt) return DSERR_INVALIDPARAM;
+  const WORD*w=(const WORD*)fmt; const DWORD*d=(const DWORD*)fmt;
+  b->channels=w[1]; b->rate=d[1]; b->bits=w[7];
+  return DS_OK;
+}
+static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ b->volume=v; return DS_OK; }
+static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ b->pan=v; return DS_OK; }
+static HRESULT WINAPI buf_SetFrequency(Buffer*b,DWORD v){ b->freq=v; return DS_OK; }
+static HRESULT WINAPI buf_Stop(Buffer*b){
+  b->pos=cur_pos(b); b->playing=0; return DS_OK;
+}
+static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
+  (void)p1;(void)b1;(void)p2;(void)b2;
+  if(b->playing && b->looping && !b->primary && b->size){
+    DWORD p=cur_pos(b)%b->size;
+    if(!b->hasEmit){ b->lastEmit=p; b->hasEmit=1; return DS_OK; }
+    DWORD delta=(p + b->size - b->lastEmit) % b->size;
+    DWORD off=b->lastEmit, remain=delta;
+    while(remain){
+      DWORD chunk=b->size-off; if(chunk>remain) chunk=remain;
+      send_range(b,off,chunk);
+      off=(off+chunk)%b->size; remain-=chunk;
+    }
+    b->lastEmit=p;
+  }
+  return DS_OK;
+}
+static HRESULT WINAPI buf_Restore(Buffer*b){ (void)b; return DS_OK; }
+static HRESULT WINAPI buf_SetFX(Buffer*b,DWORD n,void*desc,DWORD*res){
+  (void)b;(void)desc; if(res){DWORD i;for(i=0;i<n;i++)res[i]=0;} return DS_OK;
+}
+static HRESULT WINAPI buf_AcquireResources(Buffer*b,DWORD flags,DWORD n,DWORD*res){
+  (void)b;(void)flags; if(res){DWORD i;for(i=0;i<n;i++)res[i]=0;} return DS_OK;
+}
+static HRESULT WINAPI buf_GetObjectInPath(Buffer*b,const void*a,DWORD c,const void*d,void**out){
+  (void)b;(void)a;(void)c;(void)d; if(out)*out=NULL;
+  return (HRESULT)0x80004002L; /* E_NOINTERFACE */
+}
+static void *g_bufVt[] = {
+  (void*)buf_QI,(void*)buf_AddRef,(void*)buf_Release,
+  (void*)buf_GetCaps,(void*)buf_GetCurrentPosition,(void*)buf_GetFormat,
+  (void*)buf_GetVolume,(void*)buf_GetPan,(void*)buf_GetFrequency,
+  (void*)buf_GetStatus,(void*)buf_Initialize,(void*)buf_Lock,
+  (void*)buf_Play,(void*)buf_SetCurrentPosition,(void*)buf_SetFormat,
+  (void*)buf_SetVolume,(void*)buf_SetPan,(void*)buf_SetFrequency,
+  (void*)buf_Stop,(void*)buf_Unlock,(void*)buf_Restore,
+  (void*)buf_SetFX,(void*)buf_AcquireResources,(void*)buf_GetObjectInPath,
+};
+static Buffer *new_buffer(DWORD size,int primary,const BYTE*fmt){
+  Buffer*b=alloc(sizeof(Buffer)); if(!b) return NULL;
+  b->vt=g_bufVt; b->ref=1; b->primary=primary;
+  b->size=size?size:176400*2;
+  b->data=alloc(b->size);
+  if(!b->data){ free_(b); return NULL; }
+  b->rate=44100; b->channels=2; b->bits=16;
+  if(fmt) buf_SetFormat(b,fmt);
+  return b;
+}
+
+/* ---- IDirectSound ---- */
+static HRESULT WINAPI ds_QI(DS*ds,const void*iid,void**out){
+  if(!out) return DSERR_INVALIDPARAM;
+  *out=NULL;
+  if(!guid_eq(iid,IID_IUnknown_) && !guid_eq(iid,IID_IDirectSound_)
+     && !guid_eq(iid,IID_IDirectSound8_))
+    return (HRESULT)0x80004002L; /* E_NOINTERFACE */
+  ds->ref++; *out=ds; return DS_OK;
+}
+static DWORD WINAPI ds_AddRef(DS*ds){ return ++ds->ref; }
+static DWORD WINAPI ds_Release(DS*ds){
+  if(--ds->ref>0) return ds->ref;
+  free_(ds); return 0;
+}
+static HRESULT WINAPI ds_CreateSoundBuffer(DS*ds,const DWORD*desc,Buffer**out,void*outer){
+  (void)ds;(void)outer;
+  if(!desc||!out) return DSERR_INVALIDPARAM;
+  DWORD flags=desc[1], bytes=desc[2];
+  const BYTE*fmt=(const BYTE*)desc[4];
+  Buffer*b=new_buffer(bytes,(flags&DSBCAPS_PRIMARYBUFFER)!=0,fmt);
+  if(!b) return DSERR_OUTOFMEMORY;
+  *out=b; return DS_OK;
+}
+static HRESULT WINAPI ds_GetCaps(DS*ds,DWORD*caps){
+  (void)ds; if(!caps) return DSERR_INVALIDPARAM;
+  DWORD sz=caps[0]; DWORD i;
+  for(i=1;i<sz/4;i++) caps[i]=0;
+  if(sz>=12) caps[2]=100;          /* dwMinSecondarySampleRate */
+  if(sz>=16) caps[3]=200000;       /* dwMaxSecondarySampleRate */
+  if(sz>=20) caps[4]=1;            /* dwPrimaryBuffers */
+  if(sz>=24) caps[5]=64;           /* dwMaxHwMixingAllBuffers */
+  return DS_OK;
+}
+static HRESULT WINAPI ds_DuplicateSoundBuffer(DS*ds,Buffer*src,Buffer**out){
+  (void)ds; if(!src||!out) return DSERR_INVALIDPARAM;
+  Buffer*b=new_buffer(src->size,src->primary,NULL);
+  if(!b) return DSERR_OUTOFMEMORY;
+  memcpy_(b->data,src->data,src->size);
+  b->rate=src->rate; b->channels=src->channels; b->bits=src->bits;
+  *out=b; return DS_OK;
+}
+static HRESULT WINAPI ds_SetCooperativeLevel(DS*ds,void*hwnd,DWORD level){
+  (void)ds;(void)hwnd;(void)level; return DS_OK;
+}
+static HRESULT WINAPI ds_Compact(DS*ds){ (void)ds; return DS_OK; }
+static HRESULT WINAPI ds_GetSpeakerConfig(DS*ds,DWORD*cfg){
+  (void)ds; if(cfg)*cfg=4; /* DSSPEAKER_STEREO */ return DS_OK;
+}
+static HRESULT WINAPI ds_SetSpeakerConfig(DS*ds,DWORD cfg){
+  (void)ds;(void)cfg; return DS_OK;
+}
+static HRESULT WINAPI ds_Initialize(DS*ds,const void*guid){
+  (void)ds;(void)guid; return DS_OK;
+}
+static HRESULT WINAPI ds_VerifyCertification(DS*ds,DWORD*cert){
+  (void)ds; if(cert)*cert=1; return DS_OK;
+}
+static void *g_dsVt[] = {
+  (void*)ds_QI,(void*)ds_AddRef,(void*)ds_Release,
+  (void*)ds_CreateSoundBuffer,(void*)ds_GetCaps,(void*)ds_DuplicateSoundBuffer,
+  (void*)ds_SetCooperativeLevel,(void*)ds_Compact,(void*)ds_GetSpeakerConfig,
+  (void*)ds_SetSpeakerConfig,(void*)ds_Initialize,(void*)ds_VerifyCertification,
+};
+
+/* ---- exports ---- */
+HRESULT WINAPI DirectSoundCreate(const void*guid,DS**out,void*outer){
+  (void)guid;(void)outer;
+  if(!out) return DSERR_INVALIDPARAM;
+  DS*ds=alloc(sizeof(DS)); if(!ds) return DSERR_OUTOFMEMORY;
+  ds->vt=g_dsVt; ds->ref=1; *out=ds; return DS_OK;
+}
+HRESULT WINAPI DirectSoundCreate8(const void*guid,DS**out,void*outer){
+  return DirectSoundCreate(guid,out,outer);
+}
+typedef BOOL (WINAPI *DSEnumCbA)(void*,const char*,const char*,void*);
+typedef BOOL (WINAPI *DSEnumCbW)(void*,const WORD*,const WORD*,void*);
+HRESULT WINAPI DirectSoundEnumerateA(DSEnumCbA cb,void*ctx){
+  if(cb) cb(NULL,"Wasm Audio","wasm-audio",ctx);
+  return DS_OK;
+}
+HRESULT WINAPI DirectSoundEnumerateW(DSEnumCbW cb,void*ctx){
+  static const WORD desc[]={'W','a','s','m',' ','A','u','d','i','o',0};
+  static const WORD mod[]={'w','a','s','m','-','a','u','d','i','o',0};
+  if(cb) cb(NULL,desc,mod,ctx);
+  return DS_OK;
+}
+HRESULT WINAPI DllCanUnloadNow(void){ return 1; /* S_FALSE */ }
+HRESULT WINAPI DllGetClassObject(const void*a,const void*b,void**out){
+  (void)a;(void)b; if(out)*out=NULL;
+  return (HRESULT)0x80040111L; /* CLASS_E_CLASSNOTAVAILABLE */
+}
+HRESULT WINAPI GetDeviceID(const void*guidIn,void*guidOut){
+  (void)guidIn; if(guidOut) memset_(guidOut,0,16);
+  return DS_OK;
+}
+BOOL WINAPI DllMain(HANDLE inst,DWORD reason,void*reserved){
+  (void)inst;(void)reason;(void)reserved; return 1;
+}

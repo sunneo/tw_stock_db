@@ -2606,3 +2606,21 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **正確性**：x86_subset 510、virtual_media 7、pcm_bridge 8 全過；sampler 語法檢查過。改動：`tools/x86_sampler.js`、`tools/gui_png.js`、本 HANDOFF（皆工具層，不進 web bundle，無需重建 worker）。
 - **未 deploy**：同 §2.165——coop 預設關、版號三方不一致（worker PATCH_VERSION 793／BRIDGE 遠端 v797 下次 v798／主 repo 曾記 800）待 fetch 實查；本輪改動為 sampler 工具，不影響使用者端。§2.157-§2.166 累積待發。
 - 他人檔案未動（build-assistant/features/judge-core/floating-assistant/video-report 共 6 檔）；永遠不讀 builtin-secrets.json。下一步：winmm shim 音訊、overlay 跨 session 持久化、PeekMessage/GetProp host 快取、logo 底緣雜訊列（y242-245）。
+
+### 2.167 dsound shim＋PCM 出口：WinQuake 有聲（整塊重送待修）、Diablo intro 卡住（2026-12-19 05:2x-05:4x 輪，Muse 推進）
+
+- **dsound shim**（`wine-native/tools/dsound-shim/`，比照 ddraw-shim 的 freestanding PE32＋MinGW 建置）：IDirectSound/IDirectSoundBuffer 子集（CreateSoundBuffer＋primary、Duplicate、Lock/Unlock wrap、Play/Stop、GetTickCount 推進播放位置、format/volume/pan/frequency/caps/cooperative level/enumerate）。放遊戲目錄＋`WINEDLLOVERRIDES=dsound=native`（Diablo 併 `ddraw=native;dsound=native`）。
+- **PCM 出口**：shim 以 NtCreateFile 開 `C:\\wasm-audio.pcm` 寫 framed record（`WAP1`＋rate/channels/bits/length＋PCM，20-byte header）；`wsrv_host.js` open64 攔截該 basename 成 audio fd（不落盤）、write 解析跨切割 record 送 `__faPcmSink`；`worker_entry.js` 以 pcm_bridge 正規化 44100Hz stereo s16le，走既有 cd_audio post 出口（id `wine-pcm`），並印 `PCM_AUDIO rate/ch/bits/bytes/peak/rms/nonzero/dropped` 統計行，sampler audioLog 一併收。節流：佇列超過即時+3 秒的 record 在轉換前丟棄計數（dropped），頁面 audio_host 不排到遙遠未來。
+- **WinQuake 實測（playq176，34 秒）**：PCM 真的流動——cdAudio 45 events、5,767,168 bytes、RMS 565、peak 22822、nonzero 847,960；但每 Unlock 重送整塊 buffer（262,144 bytes 轉換後＝1.49 秒音訊），dropped 累計 57,147,392 bytes。幀 median 0.419 秒/幀（640x512、47 幀）。截圖 shots176/。
+- **Diablo 實測（playdi56，52 秒）**：掛 dsound shim 後 intro 卡住——主視窗 3.74 秒、僅 1 幀（5.1 秒）、其後畫面凍結（各步截圖 hash 相同）；PCM 全靜音（22050Hz mono、5,412,800 bytes、RMS 0）。先把 Diablo 目錄 dsound.dll 停放（.shim176），Diablo 維持無聲但可玩（§2.165）。
+- **未 commit**（本節與 §2.168 一併 commit）；未 deploy（同 §2.166 版號/coop gate 理由）。他人檔案未動；永遠不讀 builtin-secrets.json。
+
+### 2.168 串流改播放游標 delta＋QI GUID 嚴格化：WinQuake dropped=0、Diablo 仍卡 alert-wait（2026-12-19 05:4x-06:1x 輪，Muse 推進）
+
+- **重送根因**：WinQuake/Diablo 串流是每幀 Lock 整塊 ring、paint、Unlock 整塊，unlock 區間本身不帶 delta 資訊，先前「送 unlock 區間」與「扣掉上次 unlock 尾」都必然整塊重送（playq177 複測 dropped 64,749,568 bytes、median 0.370 秒/幀）。
+- **改法**：looping buffer 的 Unlock 只送「播放游標自上次 Unlock 以來經過的區段」（wrap 處理），即真 DirectSound 這段時間實際播出的 samples，順序與即時速率都正確；Play(looping) 不再整塊送，non-looping one-shot 維持 Play 時整段送。QI 改 GUID 嚴格化：只認 IUnknown/IDirectSound(8)/IDirectSoundBuffer(8)，其餘（如 IDirectSoundNotify）回 E_NOINTERFACE，避免遊戲透過錯誤 vtable 呼叫後等不到通知。
+- **WinQuake 驗證（playq178，34 秒）**：dropped=0 全程；cdAudio 135 events、3,960,208 bytes（約 22.4 秒音訊）、RMS 6542.7、peak 32767、nonzero 1,005,070；每 Unlock delta 約 11KB 轉換後（約 0.064 秒）即時速率。幀 median 0.399 秒/幀（52 幀、640x512）。截圖 shots178/quake-q20（demo 畫面正常）。peak 觸頂 32767 段落待查（轉換 overshoot 或 stale 區段），先記不擋。
+- **Diablo 複測（playdi58，52 秒）**：仍卡——主視窗 3.67 秒、僅 1 幀（4.91 秒）、PCM 全靜音 8,300,816 bytes；客體忙碌僅 3.55 秒，`NtWaitForAlertByThreadId` 1,469 次/44.6 秒。hot 顯示 smackw32 `_SmackSoundUseWin`（Smack 走 winmm waveOut）與 storm `SVidPlayEnd`；QI 假說未成立或非主因，疑 dsound 成功後 Storm 音訊 thread 的 alertable wait 與 coop scheduler 互卡。Diablo dsound.dll 再次停放（.shim168），維持可玩無聲。
+- **正確性**：x86_subset 510、virtual_media 7、pcm_bridge 8 全過；wsrv_host/worker_entry/x86_sampler syntax check 過；bundle 重建 worker177.js 758,554 bytes（含 wasm-audio.pcm/PCM_AUDIO/pcmDropped）。改動：`tools/dsound-shim/`（新）、`wsrv_host.js`、`web/worker_entry.js`、`tools/x86_sampler.js`、本 HANDOFF。
+- **未 deploy**：同 §2.166——coop 預設關、版號三方不一致待 fetch 實查；§2.157-§2.168 累積待發。BRIDGE 檔不在 worker 樹（領導段在主 repo），發布前 fetch＋release-version 實查、不搶發。
+- 他人檔案未動（build-assistant/features/judge-core/floating-assistant/video-report 共 6 檔）；永遠不讀 builtin-secrets.json。下一步：Diablo 音訊二選一（winmm waveOut shim 給 Smack＋Storm，或查 coop alert-wait）、overlay 跨 session 持久化、PeekMessage/GetProp host 快取、logo 底緣雜訊列（y242-245）、WinQuake peak 觸頂段落。

@@ -793,6 +793,12 @@ function LIBC(w) {
   };
   L.open64 = (pathP, flags) => {
     const abs = followAll(absOf(w.cstr(pathP)));
+    // PCM 出口（HANDOFF 2.167）：dsound shim 以 NtCreateFile 開
+    // C:\\wasm-audio.pcm 寫 framed PCM record（WAP1 header+PCM）；
+    // 在此攔截成 audio fd，不落盤，write 時解析 record 送 __faPcmSink。
+    if (abs.endsWith('/wasm-audio.pcm') && (flags & 3) !== 0) {
+      const fd = w.nextFd++; w.fds.set(fd, { t: 'audio', buf: new Uint8Array(0) }); return fd;
+    }
     if (process.env.OPENDBG) console.log('OPEN64', abs, 'flags=0x' + flags.toString(16), 'vcwd=' + w.vcwd);
     const oh = ovlRel(abs);
     if (oh !== null) return ovlOpen(abs, oh, flags);
@@ -909,6 +915,28 @@ function LIBC(w) {
     if (process.env.POLLDBG && w.fds.get(fd) && w.fds.get(fd).t === 'pipe_w') console.log('WAKE', fd, Buffer.from(data).toString('hex'));
     const o = w.fds.get(fd);
     if (o) {
+      if (o.t === 'audio') {
+        // framed record 解析（HANDOFF 2.167）：20-byte header
+        // 'WAP1' + rate u32 + channels u16 + bits u16 + bytes u32 + reserved，
+        // 後接 PCM；record 可跨 write 切割，殘段留在 o.buf。
+        const merged = new Uint8Array(o.buf.length + data.length);
+        merged.set(o.buf); merged.set(data, o.buf.length);
+        let off = 0;
+        while (merged.length - off >= 20) {
+          if (!(merged[off] === 0x57 && merged[off + 1] === 0x41 && merged[off + 2] === 0x50 && merged[off + 3] === 0x31)) { off++; continue; }
+          const dvA = new DataView(merged.buffer, merged.byteOffset + off, 20);
+          const rate = dvA.getUint32(4, true), channels = dvA.getUint16(8, true),
+            bits = dvA.getUint16(10, true), len = dvA.getUint32(12, true);
+          if (merged.length - off - 20 < len) break;
+          const sink = globalThis.__faPcmSink;
+          if (typeof sink === 'function') {
+            try { sink({ rate, channels, bits, pcm: merged.slice(off + 20, off + 20 + len) }); } catch (e) { /* sink 錯誤不擋客體 */ }
+          }
+          off += 20 + len;
+        }
+        o.buf = merged.slice(off);
+        return n;
+      }
       if (o.t === 'capture') { for (let i = 0; i < data.length; i++) o.buf.push(data[i]); if (o.onData) o.onData(Uint8Array.from(data)); return n; }
       if (o.t === 'pipe_w') {
         // §2.163 新執行緒的 request pipe 是一般 pipe（主執行緒在 pthread_create 前建立、寫端交給新執行緒），

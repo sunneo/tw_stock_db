@@ -10,6 +10,7 @@ const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
+const { convertPcm } = require('../pcm_bridge.js');
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -134,6 +135,7 @@ async function runConsole(msg, post) {
   // \DosDevices\<LETTER>:。沒有 cdrom 訊息時完全不掛，行為與舊版相同。
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
+  delete globalThis.__faPcmSink;
   if (msg.cdromIso || msg.cdromFiles) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -184,6 +186,45 @@ async function runConsole(msg, post) {
       }
     };
   }
+  // PCM 出口（HANDOFF 2.167）：dsound shim 的 framed PCM record 經
+  // wsrv_host 攔截後送到這裡；以 pcm_bridge 正規化為 44100Hz stereo
+  // s16le，走與 cd_audio 相同的 post 出口（id 'wine-pcm'，頁面
+  // audio_host stream_queue）。統計行 PCM_AUDIO 供 sampler 驗證
+  // PCM 真的到達出口（RMS/peak/nonzero），不只看 API 成功。
+  let pcmOpened = false, pcmQueuedSec = 0, pcmStartAt = 0, pcmDropped = 0;
+  globalThis.__faPcmSink = (ev) => {
+    try {
+      // 節流（HANDOFF 2.167）：客體串流若重送整塊 buffer，佇列會無限
+      // 超前即時播放；佇列超過即時+3 秒的 record 在轉換前直接丟棄
+      // 並計數，頁面 audio_host 不會排到遙遠未來。sampler 仍看得到 RMS。
+      const now = Date.now();
+      if (!pcmStartAt) pcmStartAt = now;
+      const rawDurSec = ev.pcm.byteLength / (ev.rate * ev.channels * (ev.bits / 8));
+      if (pcmQueuedSec > (now - pcmStartAt) / 1000 + 3) { pcmDropped += Math.round(rawDurSec * 176400); return; }
+      pcmQueuedSec += rawDurSec;
+      const pcm = convertPcm(ev.pcm, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
+      if (!pcm.byteLength) return;
+      if (!pcmOpened) { post({ type: 'cd_audio', action: 'open', id: 'wine-pcm', rate: 44100, channels: 2 }); pcmOpened = true; }
+      let sumSq = 0, peak = 0, nonzero = 0;
+      const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+      for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
+        const v = dv.getInt16(i, true); sumSq += v * v;
+        const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
+      }
+      const CHUNK = 196608;
+      for (let off = 0; off < pcm.byteLength; off += CHUNK) {
+        post({ type: 'cd_audio', action: 'queue', id: 'wine-pcm',
+          data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
+      }
+      const samples = Math.floor(pcm.byteLength / 2);
+      post({ type: 'stderr', text: 'PCM_AUDIO rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
+        ' bytes=' + pcm.byteLength + ' peak=' + peak +
+        ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
+        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + '\n' });
+    } catch (e) {
+      post({ type: 'stderr', text: 'PCM_AUDIO error ' + String(e && e.message || e) + '\n' });
+    }
+  };
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，
