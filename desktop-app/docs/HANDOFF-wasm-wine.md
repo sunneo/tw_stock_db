@@ -2644,3 +2644,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **host 大頭不變**：PeekMessage 28656 次/host 3.06 秒、GetProp 29549 次/2.38 秒、NtWait 2.33 秒、Delay 1.86 秒——下一刀 host 快取（PeekMessage/GetProp）與 Storm blitter idiom 並行。
 - 現況：Diablo Tristram 可移動無聲、遊戲內 0.094 秒/幀；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀（§2.168）。
 - 他人檔案未動（FEATURES/judge-core/video-report 共 5 檔）；永遠不讀 builtin-secrets.json。下一步：PeekMessage/GetProp host 快取、Storm blitter idiom 認出換 host span、Diablo 音訊（winmm waveOut shim 或 coop alert-wait）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、logo 角顏色。
+
+## 2.172 D2D 第二刀：present diag 全掃移除＋expand8 word 化，Diablo 遊戲內 0.094→0.071 秒/幀（2026-12-19 07:1x 輪，Muse 推進）
+
+- **BRIDGE 補寫完成**：主 repo `desktop-app/docs/BRIDGE.leader-muse.md`「Muse 寫在這裡」最上方已加 2026-12-19 07:1x 一行——已發布 v801（§2.170，desktop-app 960e3b136、patch 37430ca18、manifest 801/123 檔 md5 全對）、下一版 v802 不搶發、缺口 --no-web SHA 未釘待領導補＋coop env gate 預設關。connector 寫入 HTTP 200（5934 bytes）。
+- **改動（ddraw_shim.c）**：(1) present diag 掃描 early-exit——舊版每 present 全掃 w*h/4=76800 words 加 rgb/239 兩趟檢查，唯一消費者是 dg_last_surf 選擇（n1>1000）；改掃到 >1000 nonzero bytes 即停，dg_px_nz 改 capped、dg_rgb_nz/dg_px239 不再更新（diag-only、shim 內無讀者）。(2) expand8 奇數列 any 掃描 byte→DWORD、列清除 byte 迴圈→memset_ word 版。(3) dg_cmd 指令統計每 120 次 present 寫進視窗標題（cmd cf/cp/ky/fl/pr/gd/rd=次數）；sampler gui 截圖不含標題、JSON 未收，本輪未讀到分布，下輪 sampler 收 title 或改走 ring 讀出。
+- **量測（同 worker179、同 playdi54 input script、50 秒、每步截圖，WINEDLLOVERRIDES=ddraw=native＋WINE_COOP_PTHREAD=1）**：255 幀（§2.171 新 shim 207 幀）、全程 median **0.075 秒/幀**、遊戲內（42 秒後 70 幀）median **0.071 秒/幀**（§2.171 0.094，-24%；目標 0.05）。主視窗 3.40 秒、menu 12.65 秒、game1 41.73 秒、game3 49.20 秒 Tristram 角色在鎮上（shots183/diablo-game3_65592.png 目視正確）；menu 截圖仍 fade 雜訊（已知待查，非新 regression）。宿主大頭：PeekMessage 32694 次/host 4.22 秒、GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取仍是下一刀最大項（兩者合計約 6.7 秒/50 秒）。
+- **正確性**：shim 建置 OK（40047 bytes，舊 39535 備份 ddraw.dll.pre183）；回歸 x86_subset 510（38.3 秒）/virtual_media 7/pcm_bridge 8 全綠。本輪不 deploy（shim 不在 patch bundle；累積待 v802，發布前 fetch＋BRIDGE 宣告）。
+- 現況：Diablo Tristram 可移動無聲、遊戲內 0.071 秒/幀；WinQuake 有聲 RMS 6542.7、median 0.399 秒/幀（§2.168）。
+- 他人檔案未動（FEATURES/judge-core/video-report 共 5 檔＋dsound-shim/out 未追蹤）；永遠不讀 builtin-secrets.json。下一步：PeekMessage/GetProp host 快取、dg_cmd 分布讀出、Storm blitter idiom 換 host span、Diablo 音訊（winmm waveOut shim 或 coop alert-wait）、overlay 跨 session 持久化、dialog 無文字瀏覽器側、主選單雜訊、logo 角顏色。

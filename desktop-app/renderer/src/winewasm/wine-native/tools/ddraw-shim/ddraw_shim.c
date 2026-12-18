@@ -234,11 +234,11 @@ static DWORD *pal_select(Surface *s){
 static void expand8(DWORD *rgb,Surface *s,const DWORD *lut){
   DWORD x,y;
   for(y=0;y<s->h;y++){ DWORD sy=y; DWORD *dst=rgb+y*s->w;
-    if((y&1)&&y>0){ DWORD xx; int any=0;
-      for(xx=0;xx<s->w;xx++) if(s->pixels[y*s->pitch+xx]){any=1;break;}
+    if((y&1)&&y>0){ DWORD xx; int any=0; const DWORD*rw=(const DWORD*)(s->pixels+y*s->pitch);
+      for(xx=0;xx<s->w/4;xx++) if(rw[xx]){any=1;break;}
       if(!any)sy=y-1; }
     { BYTE *src=s->pixels+sy*s->pitch; DWORD w4=s->w&~3u;
-      for(x=0;x<s->w;x++)dst[x]=0;
+      memset_(dst,0,s->w*4);
       for(x=0;x<w4;x+=4){ DWORD v=*(DWORD*)(src+x);
         if(!v)continue;
         dst[x]=lut[v&0xFF]; dst[x+1]=lut[(v>>8)&0xFF];
@@ -275,6 +275,15 @@ static void present(Surface *s){
   int cw=(int)(rc.right-rc.left), ch=(int)(rc.bottom-rc.top);
   if(cw<=0)cw=(int)s->w; if(ch<=0)ch=(int)s->h;
   dg_fg=(DWORD)GetForegroundWindow(); dg_active=(DWORD)GetActiveWindow(); dg_vis=(DWORD)IsWindowVisible(g_dd->hwnd); dg_cw=(DWORD)cw; dg_ch=(DWORD)ch;
+  if(dg_cmd_n[4]%120==119){ /* D2D cmd stats export (2.172) */
+    char buf[96]; int bi=0; DWORD ci;
+    const char *tags="cf cp ky fl pr gd rd";
+    buf[bi++]='c';buf[bi++]='m';buf[bi++]='d';
+    for(ci=0;ci<7;ci++){ DWORD v=dg_cmd_n[ci]; char tmp[12]; int tn=0;
+      buf[bi++]=' '; buf[bi++]=tags[ci*3]; buf[bi++]=tags[ci*3+1]; buf[bi++]='=';
+      if(!v)tmp[tn++]='0'; while(v){tmp[tn++]=(char)('0'+v%10);v/=10;}
+      while(tn&&bi<90)buf[bi++]=tmp[--tn]; }
+    buf[bi]=0; logmsg(buf); }
   SetWindowTextA(g_dd->hwnd,g_lastlog);
   HDC dc=GetDC(target);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
@@ -300,19 +309,20 @@ static void present(Surface *s){
         } else for(x=0;x<s->w;x++)dst[x]=0;
         } }
     dg_cmd_n[4]++; dg_cmd_px[4]+=s->w*s->h;
-    { DWORD i,n1=0,n2=0,n3=0,n4=0; DWORD *pal=pal_select(s);
-      /* word-wise diag scan (was per-pixel guest loop over w*h) */
+    { DWORD i,n1=0,n2=0; DWORD *pal=pal_select(s);
+      /* D2D 2.172: diag scan early-exits once >1000 nonzero bytes
+       * (only consumer is dg_last_surf selection below); the old
+       * full w*h word scan + rgb/239 scans were guest loops every
+       * present. dg_px_nz is now capped, dg_rgb_nz/dg_px239 stale. */
       { DWORD nw=(s->w*s->h)/4; const DWORD*pxw=(const DWORD*)s->pixels;
-        for(i=0;i<nw;i++){ DWORD v=pxw[i]; if(v)n1+=4;
-          if((v&0xFF)==239||((v>>8)&0xFF)==239||((v>>16)&0xFF)==239||(v>>24)==239)n4++;
-          if(rgb[i*4]||rgb[i*4+1]||rgb[i*4+2]||rgb[i*4+3])n3+=4; } }
+        for(i=0;i<nw&&n1<=1000;i++){ if(pxw[i])n1+=4; } }
       for(i=0;i<256;i++) if(pal[i])n2++;
       dg_pal_ptr=(DWORD)(s->pal?s->pal->entries:g_dd->pal_entries); dg_surf_ptr=(DWORD)s; dg_px_nz=n1; if(n1>1000){ DWORD i,mx=0; dg_last_surf=s;
         for(i=0;i<256;i++){ DWORD e=pal[i];
           if((e&0xFF)>mx)mx=e&0xFF;
           if(((e>>8)&0xFF)>mx)mx=(e>>8)&0xFF;
           if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
-        dg_last_pal_max=mx; } dg_pal_nz=n2; if(n2>dg_pal_nz_max)dg_pal_nz_max=n2; dg_rgb_nz=n3; dg_px239=n4; }
+        dg_last_pal_max=mx; } dg_pal_nz=n2; if(n2>dg_pal_nz_max)dg_pal_nz_max=n2; }
     { /* Main-menu stage: Storm drives the palette through GDI
        * (SDrawUpdatePalette -> SetPaletteEntries/SelectPalette/
        * RealizePalette on this same DC) and the DirectDraw palette

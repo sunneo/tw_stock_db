@@ -14,3 +14,5 @@
 未完成：全部。第一刀 = shim 計數統計跑 Diablo/WinQuake 各一輪拿指令分布。
 
 進度（§2.171）：第一刀已落地——shim memcpy_/memset_ DWORD 化、COLORFILL pattern span、keyed 8bpp span、GetDC LUT、ReleaseDC exact hash、present diag word 掃描、dg_cmd_n/dg_cmd_px 指令統計。Diablo 遊戲內 0.112→0.094 秒/幀（A/B 同條件）。未完成：Storm blitter idiom 換 host span、dirty rect present、shader palette LUT、GDI BitBlt/PatBlt 攔截。
+
+進度（§2.172）：第二刀——present diag 全掃 early-exit、expand8 word 化、dg_cmd 統計寫視窗標題。Diablo 遊戲內 0.094→0.071 秒/幀（255 幀/50 秒）。BRIDGE 已補 v801 發布紀錄。未完成：PeekMessage/GetProp host 快取（合計約 6.7 秒/50 秒）、dg_cmd 分布讀出、Storm blitter idiom、dirty rect present、shader palette LUT、GDI 攔截。
