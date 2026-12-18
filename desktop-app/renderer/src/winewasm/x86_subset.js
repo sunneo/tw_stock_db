@@ -137,7 +137,8 @@
       const ok16 = ((b < 0x40) && ((b & 7) < 4 || (b & 7) === 5)) || b === 0x81 || b === 0x83 || b === 0x85 || b === 0x87 || (b >= 0x88 && b <= 0x8b) || b === 0xc7 || b === 0xf7 || b === 0xff
         || b === 0xc1 || b === 0xd1 || b === 0xd3 || b === 0x98 || b === 0x99 || b === 0x8c || b === 0x8e   // 8C／8E：mov r16 ↔ 段暫存器（66 前綴）
         || (b >= 0xa4 && b <= 0xaf && b !== 0xa8 && b !== 0xa9) || (b >= 0xb8 && b <= 0xbf)
-        || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
+        || b === 0xa1 || b === 0xa3 || b === 0xa9 || b === 0x69 || b === 0x6b
+        || (b >= 0xb0 && b <= 0xb7) || b === 0xc6 || b === 0xf6 || b === 0xfe || b === 0xc0 || b === 0xd0 || b === 0xd2 || b === 0x80 || b === 0x84 || b === 0x86 || b === 0xa0 || b === 0xa2 || b === 0xa8   // 66 對 8-bit 形式無效、原生忽略（Diablo Esc 跳過路徑 66 b5 57＝mov ch,imm8，HANDOFF 2.134）   // 66 a1／a3（moffs16）、66 a9（test ax, imm16）、66 69／6b（imul r16）
         || (b >= 0x40 && b <= 0x4f)   // 66 40+r／48+r：inc／dec r16（Notepad++ 打字路徑用到 inc ax）
         || (b >= 0x50 && b <= 0x5f) || (b >= 0x91 && b <= 0x97) || b === 0x68 || b === 0x6a || b === 0x60 || b === 0x61 || b === 0x9c || b === 0x9d;   // 66 push／pop r16、imm、pushaw／popaw、pushfw／popfw（smackw32 push ax，HANDOFF 2.128）
       if (pfx && b !== 0x0f && !(o16 && ok16)) unsupported(b);

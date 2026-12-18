@@ -2273,3 +2273,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **實跑**：diablo131 BLIZZARD 已完整可讀（尚隔行，deinterlace 前），diablo133/134 實心完整；diablo134（35s）guiFrames=58、flushes=4，截圖零欄 run 只剩左緣 (26-60) 對照 diablo117 的 (642-818,177px)＋(936-985)；並排圖 ~/workspace/wine-takeover/diablo117-vs-134.png，截圖 diablo134-shot.png。速度仍慢（58 frames/35s，SMC 驗證＋生成碼直譯成本），標題/menu 階段尚未到達驗證。
 - **測試**：x86_subset 202 assertions、virtual_media 7/7、pcm_bridge 8/8（Electron node，本輪重跑全綠）。
 - **資產缺口（不變）**：hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地；--no-web；cd_audio handler、waveOut/dsound 裝置數待畫面之後。他人 5 檔未動；永遠不讀 builtin-secrets.json。
+
+### 2.134 Diablo Esc 跳過路徑：66 前綴 8-bit 形式解鎖，intro 動畫可達（2026-12-18 12:41 輪，Muse 推進）
+
+- **複核 §2.133**：commit 714b65dd3 在 muse/wine-takeover、工作樹僅他人 5 檔；diablo136（50s 無按鍵）guiFrames=112、BLIZZARD ENTERTAINMENT 完整實心（截圖 diablo136-shot.png），欄塊修復穩定。
+- **新缺口**：Esc 跳過 logo（diablo135，15/25/35s Esc）撞 unsupported opcode 0xb5 at eip 0x2020efff（bytes 66 b5 57 9e 68…）。66 b5 57＝mov ch,0x57，66 對 8-bit 形式原生忽略，但 decodeAt 的 ok16 白名單漏了 8-bit 形式。修復：ok16 補 B0-B7/C6/F6/FE/C0/D0/D2/80/84/86/A0/A2/A8（handler 皆 size 8 固定、正確忽略 o16）。
+- **實跑**：diablo137（同 Esc 排程）不再崩、進 intro 動畫（紅色斜紋幀，guiFrames=21、lastT 31.4s）；diablo138（Esc 每 8s）guiFrames=14、lastT 29.2s 後無 present 但非卡死——熱點 SVidPlayEnd 57.4%（storm+0x2c551 等）、STransCreate 13.4%（標題透明表建立中）、SBmpLoadImage 2.1%，即往標題載入但極慢。JIT escape 主因：idiv not supported 7533、16-bit operand not translated 7384——下一步 JIT 補 idiv/16-bit 或更長分段跑到標題/menu 截圖。
+- **測試**：x86_subset 202 assertions、virtual_media 7/7、pcm_bridge 8/8（Electron node 全綠）。未 deploy（標題未驗證；SMC＋本修復待標題完整後 deploy v792 並移除排程）。資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web、cd_audio/waveOut 待畫面之後）；他人 5 檔未動；永遠不讀 builtin-secrets.json。
