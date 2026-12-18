@@ -576,6 +576,38 @@
         return summary;
     }
 
+    // 用對話裡的進度卡片跑批次：逐項執行，回傳跟 FaNotifyBatch.run 同形狀的結果。prog 可以傳進來（測試用），預設向 fa 要一張。
+    async function cardBatch(fa, opts, progIn) {
+        const items = opts.items || [];
+        const prog = progIn || fa._createProgressWidget('⬇️ ' + (opts.title || '影片下載'));
+        const summary = { ok: [], failed: [], skipped: [], cancelled: false, id: opts.id };
+        const total = items.length;
+        const pctOf = (done, frac) => total ? Math.min(99, Math.round(((done + (frac || 0)) / total) * 100)) : 0;
+        prog.update({ pct: 0, status: '準備下載 ' + total + ' 項…', force: true });
+        let done = 0;
+        for (const it of items) {
+            if (fa.stopRequested) { summary.cancelled = true; prog.log('已停止'); break; }
+            const tag = '（' + (done + 1) + '/' + total + '）';
+            const reason = typeof opts.skip === 'function' ? opts.skip(it) : null;
+            if (reason) { summary.skipped.push({ key: it.key, label: it.label, reason }); prog.log('⏭ ' + it.label + '：' + reason); done++; continue; }
+            prog.log('開始 ' + it.label);
+            try {
+                const r = await opts.run(it, { setStage: (t) => { prog.update({ pct: pctOf(done, 0.1), status: tag + ' ' + t }); prog.log(t); } });
+                summary.ok.push({ key: it.key, label: it.label, result: r });
+                prog.log('✅ ' + ((typeof opts.describe === 'function' && opts.describe(r)) || it.label));
+            } catch (err) {
+                const msg = String((err && err.message) || err);
+                summary.failed.push({ key: it.key, label: it.label, error: msg });
+                prog.log('❌ ' + it.label + '：' + msg);
+            }
+            done++;
+            prog.update({ pct: pctOf(done, 0), status: '已處理 ' + done + '/' + total });
+        }
+        const line = '成功 ' + summary.ok.length + '、失敗 ' + summary.failed.length + '、略過 ' + summary.skipped.length + (summary.cancelled ? '（已停止）' : '');
+        if (!summary.ok.length && (summary.failed.length || summary.cancelled)) prog.fail(line); else prog.finish(line);
+        return summary;
+    }
+
     // 桌面版的實際依賴（只在瀏覽器端呼叫；node 測試不會進到這裡）。fa 是 FloatingAssistant 的實例。
     // 同意記錄放 localStorage（只記 yes／no，不記 cookie）；cookie 經 desktopAPI.cookies.forDomain 取得（主行程白名單）。
     function makeHostDeps(fa) {
@@ -629,7 +661,10 @@
                 throw new Error('取不到 ' + d + ' 的 cookie（瀏覽器控制：' + why + '）');
             },
             // 通知中心沒掛上（網頁版或掛載失敗）時不能整個失敗：先試著掛一次，還是沒有就逐項下載、不畫進度卡片
+            // 2026-12-18：下載要像逐字稿一樣，在對話裡畫一張進度卡片（解析、第幾個檔、分段、轉檔、存檔都看得到，附逐步紀錄），不是只躲在通知中心。
+            // 有進度卡片的功能就用卡片；沒有才退回通知中心，再沒有就逐項下載。
             runBatch: async (opts) => {
+                if (typeof fa._createProgressWidget === 'function') return cardBatch(fa, opts);
                 try { if (!fa.notify && typeof window.FaNotifyMount === 'function') window.FaNotifyMount(fa); } catch (_) { /* 掛不上就走沒有卡片的路徑 */ }
                 const NB = (typeof window !== 'undefined' && window.FaNotifyBatch) || (typeof FaNotifyBatch !== 'undefined' ? FaNotifyBatch : null);
                 if (NB && fa.notify) return NB.run(Object.assign({ notify: fa.notify, concurrency: 1, isStopped: () => !!fa.stopRequested }, opts));
@@ -661,6 +696,6 @@
     return {
         MAX_ATTEMPTS, BACKOFF, FORMAT, FACEBOOK_HOSTS, registrableDomain,
         isPrivateHost, classifyUrl, extractUrls, cookiesToNetscape, buildYtDlpScript,
-        classifyFailure, parseYtDlpOutput, parseM3u8, sniffExt, isSegmented, fetchSegmented, plainBatch, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
+        classifyFailure, parseYtDlpOutput, parseM3u8, sniffExt, isSegmented, fetchSegmented, plainBatch, cardBatch, safeName, mimeFor, runFetch, makeHostDeps, summarizeResult, bridgeResponseUrl,
     };
 });

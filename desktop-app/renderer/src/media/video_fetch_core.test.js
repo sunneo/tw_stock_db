@@ -316,6 +316,23 @@ function makeDeps(over) {
         t('明確傳入的 cookie 選項優先', out2['x-fa-cookie'] === 'opt=2', out2);
     }
 
+    // 21. 對話裡的進度卡片批次
+    {
+        const calls = [];
+        const prog = { update: (p) => calls.push(['u', p]), log: (l) => calls.push(['l', l]), finish: (s) => calls.push(['f', s]), fail: (s) => calls.push(['x', s]) };
+        const fa = { stopRequested: false };
+        const r = await V.cardBatch(fa, { id: 'b', title: '影片下載（3 項）', items: [{ key: 'a', label: 'u1' }, { key: 'b', label: 'u2' }, { key: 'c', label: 'u3' }],
+            skip: (it) => it.key === 'c' ? '不支援' : null,
+            run: async (it, ctx) => { ctx.setStage('解析中'); if (it.key === 'b') throw new Error('壞了'); return { filename: it.label + '.mp4' }; },
+            describe: (x) => x.filename }, prog);
+        t('卡片批次：成功/失敗/略過各一', r.ok.length === 1 && r.failed.length === 1 && r.skipped.length === 1, r);
+        t('卡片批次：階段文字進卡片', calls.some((c) => c[0] === 'u' && /1\/3.*解析中/.test(c[1].status || '')), calls);
+        t('卡片批次：有失敗紀錄、整體為完成', calls.some((c) => c[0] === 'l' && /壞了/.test(c[1])) && calls.some((c) => c[0] === 'f'), calls);
+        const c2 = []; const p2 = { update() {}, log() {}, finish: (s) => c2.push('f'), fail: (s) => c2.push('x') };
+        await V.cardBatch(fa, { items: [{ key: 'a', label: 'u' }], run: async () => { throw new Error('e'); } }, p2);
+        t('卡片批次：全失敗時卡片標失敗', c2[0] === 'x', c2);
+    }
+
     console.log('video_fetch_core: ' + pass + ' passed, ' + fail + ' failed');
     if (fail) process.exitCode = 1;
 })();
