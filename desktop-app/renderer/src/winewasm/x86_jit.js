@@ -49,8 +49,8 @@
   const NLOCALS = 29;   // i32 locals 個數
   const F0 = 29, F1 = 30;   // f64 locals（在 i32 locals 之後；comis 的兩個運算元）
   const ESP = 4;
-  const MAX_CBLOCKS = 32;
-  const MAX_CINSTR = 1024;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
+  const MAX_CBLOCKS = 96;   // §2.136：32 時 Storm PKWARE 解壓迴圈頭（2c54a）被 BFS 擠出複合區塊，每圈回分派（2c551 入口 39 萬次/14.4s）
+  const MAX_CINSTR = 4096;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
   const CHAIN_LIMIT = 200;
   const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
