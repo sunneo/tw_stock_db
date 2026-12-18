@@ -23,6 +23,10 @@
 //   環境變數：SAMPLER_LITE=1 輕量模式；SAMPLER_JIT=1 假設開啟翻譯器（與 linux_abi.js 的設定相同；
 //   Wine 執行期目前沒有開 JIT，這個開關只用來量「開了會怎樣」）；SAMPLER_FULL=<檔> 另存完整進入點表；
 //   SAMPLER_SCRIPT 完全取代預設按鍵；SAMPLER_SPLIT_VK=<vk> 分段用按鍵（預設 13）。
+//   SAMPLER_INPUT_SCRIPT=[{at,label,ev},…]（§2.158 實玩驗證）：通用輸入，ev 同 worker
+//   input（key/move/ldown/lup/rdown/rup/wheel/char）；ev={t:'shot',label} 只截圖不送客體，
+//   需 SAMPLER_PNG=<前綴>，存 <前綴>-<label>_<hwnd>.png。結果含 inputEvents/shots/
+//   frameStats（含逐幀秒數）/cdAudio（queue PCM bytes/RMS/peak/nonzero）。
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const { loadWineAssets } = require('../web/assets_loader.js');
@@ -343,17 +347,33 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
 
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
   const out = []; const timeline = []; const surfaces = new Map(); const fileOut = [];
+  const inputEvents = []; const shots = []; const audioLog = [];
+  // §2.158：cd_audio 出口統計（queue 的 base64 PCM 解回 s16le 算 RMS/peak/nonzero）
+  const cdAudio = { events: [], chunks: 0, bytes: 0, samples: 0, sumSq: 0, peak: 0, nonzero: 0, firstT: null, lastT: null };
+  const noteAudioLog = (text) => { for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
   const self_ = {
     postMessage: (m) => {
-      if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, w: m.w, h: m.h, gone: !!m.gone });
+      if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone });
       else if (m.type === 'gui_frame') {
-        timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, w: m.w, h: m.h });
+        timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });
         let f = surfaces.get(m.hwnd);
         if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4) }; surfaces.set(m.hwnd, f); }
         for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) { const si = (y * m.w + x) * 4, di = ((m.y + y) * m.sw + m.x + x) * 4; f.bits[di] = m.rgba[si + 2]; f.bits[di + 1] = m.rgba[si + 1]; f.bits[di + 2] = m.rgba[si]; f.bits[di + 3] = 255; }
       }
+      else if (m.type === 'cd_audio') {
+        const t = at();
+        if (cdAudio.firstT === null) cdAudio.firstT = +t.toFixed(2);
+        cdAudio.lastT = +t.toFixed(2);
+        let bytes = 0;
+        if (m.action === 'queue' && m.data) {
+          const pcm = Buffer.from(m.data, 'base64'); bytes = pcm.length;
+          cdAudio.chunks++; cdAudio.bytes += bytes;
+          for (let i = 0; i + 1 < pcm.length; i += 2) { const v = pcm.readInt16LE(i); cdAudio.samples++; cdAudio.sumSq += v * v; const a = Math.abs(v); if (a > cdAudio.peak) cdAudio.peak = a; if (v) cdAudio.nonzero++; }
+        }
+        cdAudio.events.push({ t: +t.toFixed(2), action: m.action, bytes });
+      }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
-      else if (m.type === 'stderr') out.push(Buffer.from(m.text || '', 'latin1')); // FDBG 的 Wine debug 輸出（§2.121）
+      else if (m.type === 'stderr') { const b = m.bytes ? Buffer.from(m.bytes) : Buffer.from(m.text || '', 'latin1'); out.push(b); noteAudioLog(b.toString('latin1')); } // FDBG 的 Wine debug 輸出（§2.121）
       else if (m.type === 'end') end = m;
       else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 4000) });
     },
@@ -381,6 +401,19 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const extra = process.env.SAMPLER_KEYS ? JSON.parse(process.env.SAMPLER_KEYS).flatMap(([ms, vk]) => [[ms, K(vk)], [ms + 100, K(vk, 1)]]) : [];
   // SAMPLER_SCRIPT=[[ms,vk,up?],…]：完全取代預設按鍵（可按住、可打字），例如 H、I、Alt+F、A、Enter、Alt+F4
   const script = process.env.SAMPLER_SCRIPT ? JSON.parse(process.env.SAMPLER_SCRIPT).map(([ms, vk, up]) => [ms, K(vk, up)]) : [[2000, K(18)], [2300, K(70)], [2400, K(70, 1)], [2600, K(18, 1)], [2900, K(65)], [3000, K(65, 1)], ...extra];
+  // §2.158 通用輸入 script（滑鼠＋鍵盤＋截圖）；有設就完全取代上面的按鍵 script
+  const inputScript = process.env.SAMPLER_INPUT_SCRIPT ? JSON.parse(process.env.SAMPLER_INPUT_SCRIPT).map((e) => Array.isArray(e) ? { at: e[0], ev: e[1], label: e[2] } : e) : null;
+  const takeShot = (label, scheduledMs) => {
+    const files = [];
+    for (const [h, f] of surfaces.entries()) {
+      let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619);
+      const rec = { hwnd: h, w: f.sw, h: f.sh, hash: (x >>> 0).toString(16) };
+      if (process.env.SAMPLER_PNG) { rec.file = process.env.SAMPLER_PNG + '-' + label + '_' + h + '.png'; try { require('./gui_png.js').save(rec.file, f); } catch (e) { rec.err = e.message; } }
+      files.push(rec);
+    }
+    shots.push({ label, scheduledMs, t: +at().toFixed(2), files });
+    console.log('shot', label, 'at', at().toFixed(2), 's', JSON.stringify(files));
+  };
   const splitNow = () => {
     if (phase === 0) {
       phase = 1; splitAt = +at().toFixed(2);
@@ -405,8 +438,17 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   };
   // 閒置鉤子只在事件結束模式下設定（沒設定時 wsrv_host 的 typeof 檢查為假，不呼叫）；run 訊息之前設定即可
   if (EVENT_END) { sandbox.__wineIdleHook = onIdle; globalThis.__wineIdleHook = onIdle; }
-  for (const [ms, ev] of script)
+  if (inputScript) {
+    for (const item of inputScript) setTimeout(() => {
+      const ev = item.ev || {};
+      inputEvents.push({ scheduledMs: item.at, t: +at().toFixed(2), label: item.label || ev.label || null, ev });
+      if (ev.t === 'shot') { takeShot(ev.label || item.label || 'shot', item.at); return; }
+      if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK) splitNow();
+      self_.onmessage({ data: { type: 'input', ev } });
+    }, item.at);
+  } else for (const [ms, ev] of script)
     setTimeout(() => {
+      inputEvents.push({ scheduledMs: ms, t: +at().toFixed(2), label: null, ev });
       // 分段點在客體實際收到按鍵時記錄（時間點取定在注入的那一刻）
       if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK) splitNow();
       self_.onmessage({ data: { type: 'input', ev } });
@@ -635,6 +677,26 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
+      // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM
+      inputEvents, shots, audioLog: audioLog.slice(0, 100),
+      frameStats: (() => {
+        const fr = timeline.filter((e) => e.k === 'frame');
+        const byHwnd = {};
+        for (const e of fr) { const k = e.hwnd + ':' + e.sw + 'x' + e.sh; (byHwnd[k] = byHwnd[k] || []).push(+e.t.toFixed(3)); }
+        const summarize = (ts) => {
+          const iv = []; for (let i = 1; i < ts.length; i++) iv.push(ts[i] - ts[i - 1]);
+          const sorted = iv.slice().sort((a, b) => a - b);
+          const q = (p) => sorted.length ? +sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(3) : null;
+          return { n: ts.length, firstT: ts.length ? ts[0] : null, lastT: ts.length ? ts[ts.length - 1] : null,
+            meanSecPerFrame: iv.length ? +((ts[ts.length - 1] - ts[0]) / iv.length).toFixed(3) : null,
+            medianSec: q(0.5), p90Sec: q(0.9), maxSec: sorted.length ? +sorted[sorted.length - 1].toFixed(3) : null, times: ts };
+        };
+        const out = {}; for (const k of Object.keys(byHwnd)) out[k] = summarize(byHwnd[k]);
+        return out;
+      })(),
+      cdAudio: { events: cdAudio.events, chunks: cdAudio.chunks, bytes: cdAudio.bytes, samples: cdAudio.samples,
+        rms: cdAudio.samples ? +(Math.sqrt(cdAudio.sumSq / cdAudio.samples)).toFixed(1) : 0,
+        peak: cdAudio.peak, nonzero: cdAudio.nonzero, firstT: cdAudio.firstT, lastT: cdAudio.lastT }, 
       // x87 狀態（§2.111：確認客體 CW 的 PC/RC，決定 f64 fast path 條件）
       fpu: cpuRef && cpuRef.fpu ? { cw: '0x' + cpuRef.fpu.cw.toString(16), sw: '0x' + cpuRef.fpu.sw.toString(16), tw: '0x' + cpuRef.fpu.tw.toString(16), top: (cpuRef.fpu.sw >> 11) & 7 } : null,
     };

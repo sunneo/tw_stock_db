@@ -11,6 +11,8 @@ class Buffer extends Uint8Array {
       if (enc === 'utf16le' || enc === 'ucs2') { b = new Uint8Array(v.length * 2); for (let i = 0; i < v.length; i++) { const c = v.charCodeAt(i); b[2 * i] = c & 255; b[2 * i + 1] = c >> 8; } }
       else if (enc === 'latin1' || enc === 'binary' || enc === 'ascii') { b = new Uint8Array(v.length); for (let i = 0; i < v.length; i++) b[i] = v.charCodeAt(i) & 255; }
       else if (enc === 'hex') { b = new Uint8Array(v.length >> 1); for (let i = 0; i < b.length; i++) b[i] = parseInt(v.substr(2 * i, 2), 16); }
+      // §2.158：base64 必須真的解碼（舊版落到 UTF-8，cd_audio PCM 被弄成垃圾）
+      else if (enc === 'base64') { const bin = atob(v.replace(/\s/g, '')); b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); }
       else b = new TextEncoder().encode(v);
       return new Buffer(b.buffer, b.byteOffset, b.length);
     }
@@ -30,6 +32,8 @@ class Buffer extends Uint8Array {
     const u = Uint8Array.prototype.subarray.call(this, a, b);
     if (enc === 'latin1' || enc === 'binary' || enc === 'ascii') { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return s; }
     if (enc === 'hex') return Array.from(u, (x) => x.toString(16).padStart(2, '0')).join('');
+    // §2.158：base64 必須真的編碼（舊版落到 UTF-8 decode，cd_audio queue 只剩殘片）
+    if (enc === 'base64') { let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(bin); }
     if (enc === 'utf16le' || enc === 'ucs2') { let s = ''; for (let i = 0; i + 1 < u.length; i += 2) s += String.fromCharCode(u[i] | (u[i + 1] << 8)); return s; }
     return new TextDecoder('utf-8').decode(u);
   }
