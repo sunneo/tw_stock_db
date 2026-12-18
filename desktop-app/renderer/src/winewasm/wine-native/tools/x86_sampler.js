@@ -206,6 +206,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_JITCOUNT) cpu.countJitInstr = true;   // 量測：JIT 內執行的指令數（狀態區 slot 31）；建構後、編譯前設定
     if (process.env.SAMPLER_MAXCOMPILED) cpu.maxCompiled = +process.env.SAMPLER_MAXCOMPILED;
     if (process.env.SAMPLER_X87_INLINE === '0') cpu.x87Inline = false;   // §2.148 inline on/off A/B
+    if (process.env.SAMPLER_X87_PC53 === '0') cpu.x87Pc53 = false;   // §2.149 PC53 arith A/B
+    if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
     if (process.env.SAMPLER_GATE_DIAG) cpu.gateDiag = true;   // §2.148 gate fallback 分桶   // 量測：翻譯快取上限（§2.106，預設 2048 滿了全清）
     const rs = cpu.runSlice.bind(cpu);
     cpu.runSlice = (eip, budget) => {

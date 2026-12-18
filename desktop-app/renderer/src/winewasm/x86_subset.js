@@ -35,7 +35,7 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）
+  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）；84+2p/85+2p = f64 bits lo/hi、slot 100 = f64 有效 mask（§2.149）
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
@@ -1621,14 +1621,26 @@
       for (let p = 0; p < 8; p++) {
         const mant = S[68 + 2 * p], se = S[69 + 2 * p] & 0xffff, r = f.regs[p];
         r.se = se;
-        if (mant >= 0) { r.mant24 = mant; r.m = BigInt(mant) << 40n; r.mStale = false; }
-        // mant<0：該暫存器非 24 精確，inline 從未碰它，物件裡的 se/m 仍是權威值（se 已同步）
+        if ((S[100] >> p) & 1) {
+          // §2.149 f64 mirror 有效：值 53 位元精確（正規或零），由 bits 物化 80 位元 m
+          const bits = (BigInt(S[85 + 2 * p] >>> 0) << 32n) | BigInt(S[84 + 2 * p] >>> 0);
+          const exp11 = Number((bits >> 52n) & 0x7ffn);
+          if (exp11 === 0) { r.m = 0n; r.mant24 = 0; }
+          else {
+            const mant53 = (bits & ((1n << 52n) - 1n)) | (1n << 52n);
+            r.m = mant53 << 11n;
+            r.mant24 = (mant53 & 0x1fffffffn) === 0n ? Number(mant53 >> 29n) : -1;
+          }
+          r.mStale = false;
+        } else if (mant >= 0) { r.mant24 = mant; r.m = BigInt(mant) << 40n; r.mStale = false; }
+        // mant<0 且 f64 無效：inline 從未碰它，物件裡的 se/m 仍是權威值（se 已同步）
       }
     }
     fpuMirrorOut() {
       const S = this.S;
       const f = this.fpu || (this.fpu = X87.newState());
       S[64] = f.cw & 0xffff; S[65] = f.sw & 0xffff; S[66] = f.tw & 0xffff;
+      let mask = 0;
       for (let p = 0; p < 8; p++) {
         const r = f.regs[p];
         S[69 + 2 * p] = r.se & 0xffff;
@@ -1641,7 +1653,24 @@
           else { const m24 = Number(r.m >> 40n); mant = m24 < 0x800000 ? -1 : m24; }
         }
         S[68 + 2 * p] = mant;
+        // §2.149 f64 mirror：53 位元精確且指數在 f64 正規範圍（或零）才有效
+        const ex = r.se & 0x7fff, sign = (r.se & 0x8000) ? 1n : 0n;
+        let bits = null;
+        if (mant === 0) bits = sign << 63n;
+        else if (r.mStale) {
+          const e = ex - 16383;
+          if (mant > 0 && e >= -1022 && e <= 1023)
+            bits = (sign << 63n) | (BigInt(e + 1023) << 52n) | (BigInt(mant & 0x7fffff) << 29n);
+        } else if (ex >= 15361 && ex <= 17406 && (r.m >> 63n) === 1n && (r.m & 0x7ffn) === 0n) {
+          bits = (sign << 63n) | (BigInt(ex - 15360) << 52n) | ((r.m >> 11n) & ((1n << 52n) - 1n));
+        }
+        if (bits !== null) {
+          mask |= 1 << p;
+          S[84 + 2 * p] = Number(bits & 0xffffffffn) | 0;
+          S[85 + 2 * p] = Number(bits >> 32n) | 0;
+        }
       }
+      S[100] = mask;
       S[67] = 1;
     }
 

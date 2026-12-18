@@ -2408,3 +2408,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **量測（perfq13 同條件）**：guiFrames 38（firstT 5.54、lastT 34.51，幀間隔約 0.78s）、escapes 738k、interp 2.01M、jitCalls 295k、compiled 1,597、compileMs 4,108、validateBytes 32.7MB、busy 24.6s。對照本輪起點 perfq9/10 gui 33/32、escapes 1.37M/2.56M。未 deploy（累積 PC53 arith 後一起 v793）。
 - **下一步**：(1) PC53 arith inline：mant53 mirror（狀態區 slot 84.. 擴充）＋i64 add/sub/mul/div 53 位元捨入，攻剩餘 gate 337k（d8/1 fmul m32 177k、de/0 faddp 104k、d8/0 51k）；先確認 x87.js PC53 語意與 f24 路徑的旗標差。(2) FILD m32/FISTP m64/FRNDINT（d9 fc 22k）inline，需 mant53 或範圍 gate。(3) 16-bit gx.unary 43k（0x5d410）。(4) NPP 無視窗、Diablo 複測、SMC validate generation A/B。
 - 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
+
+### 2.149 PC53 f64 arith inline 完成＋m64 hi-word clobber 修復；WinQuake 0.91→0.74 秒/幀（2026-12-18 20:56 輪，Muse 推進）
+
+- **PC53 inline（前幾輪 perf149/150 未 commit 工作，本輪接續驗證）**：f64 mirror（狀態區 slot 84+2p/85+2p bits、slot 100 mask，x86_subset fpuMirrorIn/Out 同步）＋arith53（TwoSum/Dekker 誤差項判 PE/C1，與 x87.js BigInt pack53 逐位元）＋fcom53＋fild32/fist64/frndint/fsqrt＋fst/fist mask path＋fld64 非 24 精確。量測開關 SAMPLER_X87_PC53=0（arith gate off）、SAMPLER_X87_DISABLE=conv,fcom53,maskpath,fld64,dcfcom（bisect 群組）。
+- **FPU 失衡定位（開關二分，WinQuake 35s/場）**：全停五群組正常（perfq24 gui34、escapes 481k）；停 conv+fcom53 正常（q25 gui33）；只停 conv 壞（q26 25.29s 對話框）；只停 dcfcom 仍壞（q27 24.39s）→ 非 DC fcom。對話框截圖＝Quake「FloorDivMod: bad denominator 0」。
+- **根因**：mem64 運算元 hi word 存在 FTMP，但其後 loadRegOp 用 FTMP 當 se 暫存，把 hi 覆寫成 ST0 的 se；ST0=0 時 se=0，fcom m64 2.5 被看成 0 誤判 eq（arith m64 同病）。差分 fuzz（6 templates × RC0..3 × 3 seeds × sw0，含 fcom 各形狀/fnstsw/fxch/fchs/fst st(i)/fild）先抓到 eq-vs-lt 真差，修 loadRegOp 改用 FUP 後只剩 C1 差：fld 零路徑 zeroStore 清 C1、直譯器保留，改 zeroStore(keepC1) 讓 fldMem/fld64 零路徑保留 C1（arith 零仍清）。fuzz 144/144 全同。
+- **回歸**：x86_subset 224（新增 m64 fcom lt＋fmul 3.75 鎖定案例）、virtual_media 7、pcm_bridge 8 全過（Electron node）；bundle 重建。
+- **同場 A/B（WinQuake 35s、Electron node、SAMPLER_JIT=1、MAXFILE64/MAXTOTAL96）**：PC53 on perfq28 gui38（5.81→34.99，約 0.79 秒/幀）escapes 93,933、interp 1.33M；off perfq29 gui32（5.95→34.23，約 0.91 秒/幀）escapes 419,759、interp 1.59M；on perfq30 gui40（5.87→34.85，約 0.74 秒/幀）escapes 91,798、interp 1.32M。幀間隔約 -18%、escapes 約 -78%（off 仍含 fcom53/conv/maskpath inline，非 §2.148 全 baseline；§2.148 為 gui38、escapes 738k、約 0.78 秒/幀，跨時段負載漂移不可直接比）。
+- **三場景 baseline（本輪）**：WinQuake 約 0.74–0.79 秒/幀（35s gui38–40）；Diablo perfdi4 35s gui9、640x482 主視窗 20.81s 出現、escapes 53、validateBytes 87.8MB；NPP perfnpp3 45s 仍無視窗（winAppear 空、gui0、escapes 1,083、interp 1.37M、validateBytes 141.9MB，SMC validate 成本候選）。
+- **下一步**：(1) idiom recognition 精確類先（memcpy/memset/blit/palette expand 熱迴圈 profile-guided，見 smc-audit 20:55 使用者想法）；(2) 剩餘 escapes：16-bit gx.unary 43k（0x5d410）、fld64 gate fallback 約 16k（0x5d4a3/0x5d4ad）、DC fsub m64 gate 約 9k（0x4c1b/0x4c6e，exp 範圍外？）；(3) NPP 無視窗＋validate generation A/B；(4) Diablo 主選單後速度。
+- 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。

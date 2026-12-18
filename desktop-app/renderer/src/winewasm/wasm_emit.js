@@ -71,6 +71,8 @@
     call: (idx) => [0x10].concat(uleb(idx >>> 0)),   // 直接呼叫函式索引 idx
     drop: [0x1a],
     if_i32: [0x04, 0x7f],                // if（結果 i32）
+    if_f64: [0x04, 0x7c],                // if（結果 f64，§2.149）
+    if_i64: [0x04, 0x7e],                // if（結果 i64，§2.149）
     else: [0x05],
     i32_ge_u: [0x4f], i32_gt_s: [0x4a],
     // 通用指令（L-M2 以後）用到的運算
@@ -94,6 +96,16 @@
     f64_load: (offset) => [0x2b].concat(uleb(0), uleb(offset >>> 0)),
     f64_eq: [0x61], f64_ne: [0x62], f64_lt: [0x63],
     f64_promote_f32: [0xbb], f32_reinterpret_i32: [0xbe], f64_reinterpret_i64: [0xbf],
+    // x87 PC53 f64 inline（§2.149）：f64 算術／捨入／轉換、i64 載入儲存、f64 常數
+    i64_load: (offset) => [0x29].concat(uleb(0), uleb(offset >>> 0)),
+    i64_store: (offset) => [0x37].concat(uleb(0), uleb(offset >>> 0)),
+    f64_const: (v) => { const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, v, true); return [0x44].concat(Array.from(new Uint8Array(b.buffer))); },
+    f64_abs: [0x99], f64_neg: [0x9a], f64_ceil: [0x9b], f64_floor: [0x9c],
+    f64_trunc: [0x9d], f64_nearest: [0x9e], f64_sqrt: [0x9f],
+    f64_add: [0xa0], f64_sub: [0xa1], f64_mul: [0xa2], f64_div: [0xa3],
+    f64_gt: [0x64], f64_le: [0x65], f64_ge: [0x66],
+    f32_demote_f64: [0xb6], i32_trunc_f64_s: [0xaa], i64_trunc_f64_s: [0xb0],
+    f64_convert_i32_s: [0xb7], i64_reinterpret_f64: [0xbd], i32_reinterpret_f32: [0xbc],
   };
 
   // 參數化構造器 memoize：local 編號、offset、小常數高度重複，每次重新配置陣列＋concat

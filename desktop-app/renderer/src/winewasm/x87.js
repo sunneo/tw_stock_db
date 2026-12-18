@@ -1038,7 +1038,8 @@
         }
         return unsup();
       }
-      case 0xdc: {   // ST(i) op= ST0（反向對應見 ARITH_DC）
+      case 0xdc: {   // ST(i) op= ST0（反向對應見 ARITH_DC）；reg 2/3 = fcom/fcomp ST(i)（§2.149 補齊，原本誤丟 unsupported）
+        if (reg === 2 || reg === 3) { setCC(f, compare(f, getST(f, 0), getST(f, i), false)); if (reg === 3) pop(f); break; }
         if (ARITH[ARITH_DC[reg]] && f24Gate(f) && f24FromReg(f, phys(f, i), F24A) && f24FromReg(f, top(f), F24B)
             && f24Arith(f, phys(f, i), ARITH_DC[reg], F24A, F24B, false)) break;   // §2.111
         const fn = ARITH[ARITH_DC[reg]]; if (fn === undefined) return unsup();

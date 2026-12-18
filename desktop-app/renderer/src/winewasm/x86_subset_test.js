@@ -491,4 +491,89 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     check(runX(false, rc, seed) === runX(true, rc, seed), 'x87 PC24 inline 差分 rc=' + rc + ' seed=' + seed);
 }
 
+
+// ---------- x87 PC53 f64 JIT inline 差分（§2.149）：arith/fcom/fild/fist64/frndint/fsqrt/轉換 ----------
+// ebx->in(128B: a f32@0,b f32@4,x f64@8,y f64@16,i32@24,cw53@28,cw24@30,big f64@32,tiny f64@40)
+{
+  const N = 200, DATA53 = 0x10000, OUT53 = 0x20000;
+  const seq = [
+    0xd9,0x6b,28, 0xd9,0x03, 0xd8,0x4b,4, 0xdd,0x43,8, 0xde,0xc1, 0xdd,0x43,16,
+    0xd9,0xc9, 0xd8,0xf1, 0xdc,0xd1, 0xdf,0xe0, 0x89,0x02, 0xdd,0x5a,8,
+    0xd9,0xfa, 0xd9,0xfc, 0xdf,0x7a,16, 0xdb,0x43,24, 0xd9,0x43,4, 0xd8,0xe9,
+    0xd9,0x52,24, 0xdb,0x5a,28, 0xdd,0x43,32, 0xd8,0x0b, 0xdd,0x5a,32,
+    0xd9,0xe0, 0xd9,0xe1, 0xdd,0xd8, 0xdd,0x43,40, 0xd9,0x03, 0xd8,0x7b,4,
+    0xd8,0xd9, 0xdf,0xe0, 0x89,0x42,40, 0xdd,0x5a,48, 0xd9,0xc0, 0xde,0xc1,
+    0xd9,0x5a,56, 0xd9,0x6b,30, 0xd9,0x03, 0xd8,0x43,4, 0xd9,0x5a,60,
+    0xdd,0x43,8, 0xdc,0x63,16, 0xdd,0x5a,64, 0xdb,0xe3,
+  ];
+  const code = [0xbb,0,0,1,0, 0xba,0,0,2,0, 0xb9,N&255,(N>>8)&255,0,0];
+  const loopAt = PROG + code.length;
+  code.push(...seq, 0x81,0xc3,0x80,0,0,0, 0x81,0xc2,0x80,0,0,0, 0x49, 0x74,0x05);
+  const jmpAt = PROG + code.length;
+  const rel = loopAt - (jmpAt + 5);
+  code.push(0xe9, rel&255,(rel>>8)&255,(rel>>16)&255,(rel>>24)&255, 0xc3);
+  const special53 = [0,-0,1,-1,1.5,-2.25,123456.789,0.1,-0.1,65536,1/3,2.5,-2.5,0.5,-0.5,1e9,-1e9,3.4028235e38,1e-30];
+  const run53 = (jit, rc, seed) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, code);
+    const r = rng(seed), dv = c.dv;
+    for (let i = 0; i < N; i++) {
+      const base = DATA53 + 128 * i;
+      const a = (r() % 3 === 0) ? special53[r() % special53.length] : (r() / 4294967296 - 0.5) * Math.pow(2, (r() % 41) - 20);
+      const b = (r() % 4 === 0) ? special53[r() % special53.length] : (r() / 4294967296 - 0.5) * Math.pow(2, (r() % 21) - 10);
+      dv.setFloat32(base, a, true); dv.setFloat32(base + 4, b, true);
+      dv.setFloat64(base + 8, (r() / 4294967296 - 0.5) * Math.pow(2, (r() % 81) - 40), true);
+      dv.setFloat64(base + 16, Math.abs((r() / 4294967296 - 0.5) * Math.pow(2, (r() % 81) - 40)) + 0.001, true);
+      dv.setInt32(base + 24, r() | 0, true);
+      dv.setUint16(base + 28, 0x023f | (rc << 10), true);
+      dv.setUint16(base + 30, 0x003f | (rc << 10), true);
+      dv.setFloat64(base + 32, (r() % 2 ? 1 : -1) * 1e300, true);
+      dv.setFloat64(base + 40, (r() % 2 ? 1 : -1) * 1e-300, true);
+    }
+    prep(c);
+    c.fpu = { cw: 0x003f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    const S = stateOf(c); for (let i = 84; i <= 100; i++) S[i] = 0;
+    return JSON.stringify([S, Array.from(new Uint8Array(c.buf, OUT53, N * 128)),
+      c.fpu.cw, c.fpu.sw, c.fpu.tw, c.fpu.regs.map(x => [x.se, String(x.m), x.mant24])]);
+  };
+  for (const rc of [0, 1]) for (const seed of [1, 20261218])
+    check(run53(false, rc, seed) === run53(true, rc, seed), 'x87 PC53 inline 差分 rc=' + rc + ' seed=' + seed);
+}
+
+
+// ---------- x87 m64 運算元 hi word 不被 loadRegOp 覆寫（§2.149 回歸） ----------
+// fld m64 0; fcom m64 2.5 -> C0（lt）；fld m64 1.5; fmul m64 2.5; fstp m64 -> 3.75
+{
+  const runM64 = (jit) => {
+    const c = mkCpu(jit, 1);
+    const code = [
+      0xbb, 0x00, 0x40, 0x00, 0x00,          // mov ebx, DATA(0x4000)
+      0xd9, 0x6b, 40,                        // fldcw [ebx+40] (PC53)
+      0xdd, 0x43, 8,                         // fld m64 [ebx+8] = 0
+      0xdc, 0x53, 16,                        // fcom m64 [ebx+16] = 2.5
+      0xdf, 0xe0,                            // fnstsw ax
+      0xdd, 0xd8,                            // fstp st0
+      0xdd, 0x43, 24,                        // fld m64 [ebx+24] = 1.5
+      0xdc, 0x4b, 16,                        // fmul m64 [ebx+16] = 2.5
+      0xdd, 0x5b, 32,                        // fstp m64 [ebx+32]
+      0xc3,
+    ];
+    load(c, PROG, code);
+    c.dv.setFloat64(DATA + 8, 0, true);
+    c.dv.setFloat64(DATA + 16, 2.5, true);
+    c.dv.setFloat64(DATA + 24, 1.5, true);
+    c.dv.setUint16(DATA + 40, 0x023f, true);
+    prep(c);
+    c.fpu = { cw: 0x003f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return [c.S[0] & 0xffff, c.dv.getFloat64(DATA + 32, true)];
+  };
+  const ri = runM64(false), rj = runM64(true);
+  check((ri[0] & 0x4500) === 0x0100 && ri[1] === 3.75, 'x87 m64 fcom/arith 直譯基準 C0/3.75');
+  check(JSON.stringify(ri) === JSON.stringify(rj), 'x87 m64 hi word JIT=直譯（fcom lt、fmul 3.75）');
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
