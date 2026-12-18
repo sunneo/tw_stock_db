@@ -184,6 +184,13 @@ function handleProxyRequest(req, res, targetUrlRaw, overrideHeaders) {
   if (req.headers["x-fa-referer"]) outHeaders.referer = req.headers["x-fa-referer"];
   if (req.headers["x-fa-cookie"]) outHeaders.cookie = req.headers["x-fa-cookie"];
   if (req.headers["x-fa-user-agent"]) outHeaders["user-agent"] = req.headers["x-fa-user-agent"];
+  // 2026-12-18：瀏覽器的fetch禁止呼叫端設Sec-Fetch-*／Sec-CH-*，會自己加上「cors／cross-site／empty」。臉書對這種請求回400或縮水頁面（沒有影片資料），
+  // 而yt-dlp送的是「Sec-Fetch-Mode: navigate」。呼叫端用x-fa-h-<標頭名>帶真正要送的值；有帶時，瀏覽器自動加的sec-*全部丟掉，改用呼叫端給的。
+  const faH = Object.keys(req.headers).filter((k) => k.toLowerCase().startsWith("x-fa-h-"));
+  if (faH.length) {
+    for (const k of Object.keys(outHeaders)) { if (k.toLowerCase().startsWith("sec-")) delete outHeaders[k]; }
+    for (const k of faH) outHeaders[k.slice(7)] = req.headers[k];
+  }
   outHeaders.host = targetUrl.host;
   // /nvidia、/openrouter用這個蓋掉client端送來的Authorization（renderer端
   // floating-assistant.js的apiKey欄位填什麼都無所謂，真正的金鑰只在這裡

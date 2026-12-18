@@ -441,7 +441,19 @@
                 if (!parsed.retryable || attempt >= MAX_ATTEMPTS) break;
                 await deps.sleep(BACKOFF[Math.min(attempt - 1, BACKOFF.length - 1)]);
             }
-            if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNote));
+            // 2026-12-18：臉書帶登入 cookie 時，頁面改成登入後的版面，yt-dlp 回「No video found」；
+            // 不帶 cookie 的公開頁面（命令列實測可抓）反而解得出來。所以帶了 cookie 卻找不到影片時，自動改用不帶 cookie 再解析一次。
+            let cookieNoteFinal = cookieNote;
+            if (!parsed.ok && cookieFile && /no video found|unable to extract|no video formats/i.test(String(parsed.error || ''))) {
+                say('帶 cookie 找不到影片，改用不帶 cookie 再解析一次…');
+                let out2;
+                try { out2 = await deps.runYtDlp(buildYtDlpScript({ url: cls.url, cookieFile: null })); }
+                catch (err) { out2 = JSON.stringify({ ok: false, error: 'yt-dlp 執行失敗：' + String((err && err.message) || err) }); }
+                const parsed2 = parseYtDlpOutput(out2);
+                if (parsed2.ok) { parsed = parsed2; }
+                else { cookieNoteFinal = cookieNote + '；不帶 cookie 再試一次也失敗：' + String(parsed2.error || '').slice(0, 200); }
+            }
+            if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNoteFinal));
 
             const media = [];
             for (let pi = 0; pi < parsed.parts.length; pi++) {

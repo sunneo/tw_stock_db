@@ -2085,8 +2085,8 @@
    "names": [
     "FaVideoFetch"
    ],
-   "size": 19908,
-   "md5": "4923e8c6142db43bf49299ed1725f607"
+   "size": 20336,
+   "md5": "57d475b2ffba35a73061d2fe7458edba"
   },
   "umlview": {
    "file": "chunks/umlview.js",
@@ -2338,7 +2338,7 @@
   }
  },
  "core": {
-  "size": 7444858,
-  "md5": "ecf665d06f442fff4967ec93f7acec7b"
+  "size": 7445456,
+  "md5": "d2bcc9d5b36510ee7c1d312ff885816b"
  }
 }

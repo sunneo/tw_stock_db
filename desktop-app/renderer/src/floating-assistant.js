@@ -83582,7 +83582,19 @@ const holder = {};
                 if (!parsed.retryable || attempt >= MAX_ATTEMPTS) break;
                 await deps.sleep(BACKOFF[Math.min(attempt - 1, BACKOFF.length - 1)]);
             }
-            if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNote));
+            // 2026-12-18：臉書帶登入 cookie 時，頁面改成登入後的版面，yt-dlp 回「No video found」；
+            // 不帶 cookie 的公開頁面（命令列實測可抓）反而解得出來。所以帶了 cookie 卻找不到影片時，自動改用不帶 cookie 再解析一次。
+            let cookieNoteFinal = cookieNote;
+            if (!parsed.ok && cookieFile && /no video found|unable to extract|no video formats/i.test(String(parsed.error || ''))) {
+                say('帶 cookie 找不到影片，改用不帶 cookie 再解析一次…');
+                let out2;
+                try { out2 = await deps.runYtDlp(buildYtDlpScript({ url: cls.url, cookieFile: null })); }
+                catch (err) { out2 = JSON.stringify({ ok: false, error: 'yt-dlp 執行失敗：' + String((err && err.message) || err) }); }
+                const parsed2 = parseYtDlpOutput(out2);
+                if (parsed2.ok) { parsed = parsed2; }
+                else { cookieNoteFinal = cookieNote + '；不帶 cookie 再試一次也失敗：' + String(parsed2.error || '').slice(0, 200); }
+            }
+            if (!parsed.ok) throw new Error(failureText(parsed, attempt, cookieNoteFinal));
 
             const media = [];
             for (let pi = 0; pi < parsed.parts.length; pi++) {
@@ -86908,7 +86920,12 @@ class FaYtFetchRH(*((_FaImpBase,) if _FaImpBase else (RequestHandler,))):
         extensions.pop('keep_header_casing', None)
 
     def _send(self, request):
-        headers = dict(request.headers)
+        # 2026-12-18 根因：只取 request.headers 會漏掉 yt-dlp 的預設標頭（User-Agent、Accept: text/html…、Accept-Language、Sec-Fetch-Mode），
+        # 臉書拿到沒有 Accept: text/html 的請求就回縮水頁面（485KB、沒有影片資料），解析成「No video found」。要用 _merge_headers 把預設標頭合進來。
+        try:
+            headers = dict(self._merge_headers(request.headers))
+        except Exception:
+            headers = dict(request.headers)
         data = request.data
         if data is not None and not isinstance(data, (bytes, bytearray)):
             data = data.read() if hasattr(data, 'read') else b''.join(data)
@@ -162252,6 +162269,8 @@ ${sourceTool.handlerScript}
         if (o.cookie) h['x-fa-cookie'] = String(o.cookie);
         // 瀏覽器的fetch/XHR不一定讓頁面自訂User-Agent，改由proxy還原
         for (const k of Object.keys(h)) { if (k.toLowerCase() === 'user-agent') { h['x-fa-user-agent'] = h[k]; delete h[k]; } }
+        // 瀏覽器fetch不准自訂Sec-Fetch-*／Sec-CH-*（會被換成cors／cross-site），臉書因此回400或縮水頁面；改由x-fa-h-<名稱>帶給本機proxy還原
+        for (const k of Object.keys(h)) { if (/^sec-/i.test(k)) { h['x-fa-h-' + k.toLowerCase()] = h[k]; delete h[k]; } }
         return h;
     }
 
@@ -163185,6 +163204,7 @@ ${sourceTool.handlerScript}
                     headers,
                     body: body && body.length ? body : undefined,
                     timeoutMs: 60000,
+                    follow: true, // 2026-12-18 轉址由本機proxy代跟隨（臉書reel要轉三次，瀏覽器自己跟會因跨網域被擋）；不是本機proxy時此標頭無作用
                 }, 'yt-dlp請求');
                 if (!got.resp) throw new Error(got.failure);
                 const resp = got.resp;
@@ -163209,7 +163229,8 @@ ${sourceTool.handlerScript}
                 }
                 // 回傳原本請求的網址，不回傳 proxy 包過的 resp.url（否則 yt-dlp 會當成轉址，一直重打 /proxy/http://…/proxy/… 巢狀網址）
                 const finalUrl = FaVideoFetch.bridgeResponseUrl(url, resp.url);
-                return { status: resp.status, url: finalUrl, headersJson: JSON.stringify(respHeaders), body: buf };
+                const finalFromProxy = respHeaders['x-fa-final-url'];
+                return { status: resp.status, url: finalFromProxy || finalUrl, headersJson: JSON.stringify(respHeaders), body: buf };
             },
             // 同步版本（給終端機裡的python用：那條路徑是pyodide.runPython同步執行，沒有JSPI可以await，
             // 見_runPyodideScriptSync）。用同步XHR，位元組用x-user-defined搬運；跟async版本回傳同樣的形狀。
