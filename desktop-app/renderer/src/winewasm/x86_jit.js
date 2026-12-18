@@ -1641,6 +1641,8 @@
           if (idx !== 0 && ins.op !== 'jcc' && ins.op !== 'call') return;
           ranges.push([ins.eip >>> 0, (ins.eip >>> 0) + ins.len]);
         });
+        // §2.146：複合區塊涵蓋的所有指令頁（SMC 局部 evict 用；smcRanges 只含分支/首指令，不足以判斷相交）
+        { const cp = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cp.add((ins.eip >>> 0) >>> 12); fn.coverPages = cp; }
         let h = 0x811c9dc5; const mem = cpu.mem8;
         for (const [a, b] of ranges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
         fn.smcRanges = ranges; fn.smcHash = h >>> 0; }

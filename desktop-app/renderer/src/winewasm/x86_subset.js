@@ -644,7 +644,7 @@
         if (!this.smcPages) this.smcPages = new Set();
         this.smcPages.add((eip >>> 0) >>> 12);
         this.stats.smc = (this.stats.smc || 0) + 1;
-        if (this.blocks && this.blocks.size) this.flushCache();
+        if (this.blocks && this.blocks.size) this.evictSmcPages(new Set([(eip >>> 0) >>> 12]));   // §2.146：只 evict 相交區塊，不再全清
         ins = undefined;
       }
       if (ins === undefined) {
@@ -692,7 +692,7 @@
       const a = Math.floor((lo >>> 0) / PROT_PAGE), b = Math.min(Math.ceil((hi >>> 0) / PROT_PAGE), this.prot.length);
       let dropX = false;
       for (let i = a; i < b; i++) { if ((this.prot[i] & NEED_X) && !(v & NEED_X)) dropX = true; this.prot[i] = v; }
-      if (dropX && this.blocks) this.flushCache();
+      if (dropX && this.blocks) this.flushCache('dropX');
     }
     // 頁權限的值（未映射＝0；超出表範圍也是 0）。
     protOf(addr) { const i = (addr >>> 0) >>> 12; return i < this.prot.length ? this.prot[i] : 0; }
@@ -1625,7 +1625,7 @@
         this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + this.maxCompilesPerEip + ')' });
         return;
       }
-      if (this.blocks.size >= this.maxCompiled) this.flushCache();
+      if (this.blocks.size >= this.maxCompiled) this.flushCache('maxCompiled');
       try {
         const factory = this.jitFactory;
         if (!factory) throw new Error('no jit factory');
@@ -1696,9 +1696,10 @@
           // 已編譯區塊的原始位元組被 patch（SMC）：整批丟棄翻譯、該頁列入 SMC，
           // 本次改走直譯。Storm 生成 blitter 的 jmp rel32 patch 是實例（HANDOFF 2.133）。
           if (!this.smcPages) this.smcPages = new Set();
-          for (const [a] of f.smcRanges) this.smcPages.add((a >>> 0) >>> 12);
+          const vp = new Set();
+          for (const [a] of f.smcRanges) { this.smcPages.add((a >>> 0) >>> 12); vp.add((a >>> 0) >>> 12); }
           this.stats.smc = (this.stats.smc || 0) + 1;
-          this.flushCache();
+          this.evictSmcPages(vp);   // §2.146：局部 evict 取代全清
           f = undefined;
         }
         const d0 = S[13];   // 進入區塊時的串接深度（被串接呼叫時不是 0）
@@ -1783,11 +1784,34 @@
       return (h >>> 0) === f.smcHash;
     }
 
+    // §2.146 SMC 局部失效：只丟掉涵蓋 SMC 頁的已編譯區塊（blocks／串接表／返回快取），
+    // 其餘翻譯保留。舊版每次 SMC 偵測都 flushCache 全清，Diablo 54s 內 smcDecode flush 36 次、
+    // 重編 634 次、compileMs 2.6s（僅 2 個 SMC 頁）。coverPages 缺失的區塊（舊格式）保守全清。
+    evictSmcPages(pages) {
+      let evicted = 0;
+      for (const [eip, fn] of this.blocks) {
+        if (!fn) continue;
+        if (!fn.coverPages) { this.flushCache('evictFallback'); return; }
+        let hit = false;
+        for (const pg of fn.coverPages) if (pages.has(pg)) { hit = true; break; }
+        if (!hit) continue;
+        this.blocks.delete(eip);
+        this.hits.delete(eip);
+        if (this.table) { const idx = this.slotIdx.get(eip); if (idx !== undefined) this.table.set(idx, null); }
+        const e = this.cacheBase + ((eip >>> 0) & (CACHE_ENTRIES - 1)) * 8;
+        if (this.dv.getUint32(e, true) === (eip >>> 0)) this.dv.setUint32(e, 0xffffffff, true);
+        evicted++;
+      }
+      this.stats.evicted = (this.stats.evicted || 0) + evicted;
+    }
+
     // 丟掉所有翻譯結果（表、快取區、命中計數）。下次遇到熱區塊會重新翻。
-    flushCache() {
+    flushCache(why) {
       this.blocks.clear();
       this.hits.clear();
       this.stats.flushes = (this.stats.flushes || 0) + 1;
+      const fw = this.stats.flushWhy || (this.stats.flushWhy = {});
+      fw[why || '?'] = (fw[why || '?'] || 0) + 1;   // §2.146 量測：flush 來源（smcDecode/dropX/maxCompiled/validate/alpha）
       if (this.table) {
         for (let i = 0; i < this.slotIdx.size; i++) this.table.set(i, null);
         this.slotIdx.clear();
@@ -1932,7 +1956,7 @@
     acc.map.set((base + ALPHA_LOOP.loopRva) >>> 0, { name, kind: "loop", exitEip: (base + ALPHA_LOOP.exitRva) >>> 0 });
     acc.stats.hits[name] = 0; acc.stats.declines[name] = 0;
     // 執行中才登記時，已翻譯的區塊可能跨過迴圈入口；丟掉翻譯結果，讓之後的派送點都經過攔截檢查
-    if (cpu.blocks && cpu.blocks.size && typeof cpu.flushCache === "function") cpu.flushCache();
+    if (cpu.blocks && cpu.blocks.size && typeof cpu.flushCache === "function") cpu.flushCache("alpha");
     return acc;
   }
 
