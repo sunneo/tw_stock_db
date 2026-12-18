@@ -105,6 +105,14 @@ async function runConsole(msg, post) {
   const dllTree = {}, dllTree2 = {}, nlsTree = {};
   for (const [k, v] of Object.entries(msg.extraDlls || {})) if (!(k in A.dlls)) A.dlls[k] = v;   // 程式資料夾的 DLL（不覆蓋內建的）
   for (const [k, v] of Object.entries(A.dlls)) { dllTree[k] = v; dllTree2['i386-windows/' + k] = v; }
+  // §2.164：app 目錄的 .snp（Storm SNet provider，如 Diablo battle.snp／standard.snp）併入
+  // /usr/lib/wine/i386-windows 樹：ntdll 載入 provider 時先探測 builtin 路徑
+  // （usr/lib/wine/i386-windows/<name>），找不到就回 STATUS_NO_SUCH_FILE、不再回退 app 目錄，
+  // Storm 因此報「Invalid network provider name」。不覆蓋內建 DLL。
+  for (const [k, v] of Object.entries(msg.appFiles || {})) {
+    const base = k.split('/').pop();
+    if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
+  }
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),

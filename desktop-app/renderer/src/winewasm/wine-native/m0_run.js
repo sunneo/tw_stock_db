@@ -347,6 +347,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     lastCaller = caller;
     globalThis.__lastName = name || ('0x' + num.toString(16));
     if (globalThis.__wineCoopRunning && globalThis.__coopTrap) { globalThis.__coopTrap.name = globalThis.__lastName; globalThis.__coopTrap.caller = caller; }
+    if (!globalThis.__wineCoopRunning) globalThis.__mainLastSys = (name || num) + ' caller=' + caller.toString(16) + ' esp=' + esp.toString(16);
     let h = name && HANDLERS[name];
     if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
       const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）
@@ -699,9 +700,28 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           const th = coopThreads.find((x) => x.state === 'new' || x.state === 'runnable');
           if (!th) return;
+          // §2.164：協作執行緒無限等待事件（waitQ 無 wake）時不要每片重播 select＋等 250ms，
+          // 那會餓死主執行緒（Diablo SNet：主執行緒載入 provider 期間 coop 等 event 164，
+          // 33 次 yield 吃掉約 8 秒牆鐘）。wake 落入 waitQ 後下一個 hook 立即合成返回；
+          // 每 500ms 仍重播一次防 wake 遺漏／有限 timeout 過期。
+          if (th.pendingYield && th.waitQ && th.waitQ.buf.length < 16 && Date.now() - (th.lastReplay || 0) < 500) return;
+          th.lastReplay = Date.now();
           const now = Date.now(); if (!force && now - coopLast < 40) return; coopLast = now;
           coopRunning = true; globalThis.__wineCoopRunning = true;
           const savedS = Int32Array.from(cpu.S), savedTls = new Map(unix.ctx.tls), savedReplyQ = unix.replyQ, savedTeb = unix.ctx.tebValue;
+          // §2.164 診斷：主執行緒卡點取樣（esp 上看起來像 code 位址的字＋最後 syscall），每 10 片印一次
+          th.hookN = (th.hookN || 0) + 1;
+          if (th.hookN % 10 === 1) {
+            const esp0 = savedS[4] >>> 0, words = [];
+            for (let i = 0; i < 64 && words.length < 14; i++) { const v = cpu.dv.getUint32(esp0 + 4 * i, true); if (v > 0x10000 && v < 0x80000000) words.push('+' + (4 * i) + ':0x' + v.toString(16)); }
+            console.log('COOPMAIN hook#' + th.hookN + ' esp=0x' + esp0.toString(16) + ' lastSys=' + globalThis.__mainLastSys + ' stack=' + words.join(' '));
+          }
+          // §2.164：wsrv current 全域（127648）切到新 thread struct（new_thread 已建、unix_host 掃描存下），
+          // 否則 init_thread 因 current 已初始化回 STATUS_INVALID_PARAMETER，select 等待全記在主執行緒名下、
+          // event_op 喚醒不到協作執行緒。start_thread 內的 sendmsg inflight 登記也要在 coop current 下。
+          if (!th.srvThread && unix.coopSrvThreads && unix.coopSrvThreads.length) th.srvThread = unix.coopSrvThreads.shift();
+          const srvDv = unix.srv.dv(), savedSrvCurrent = srvDv.getUint32(127648, true);
+          if (th.srvThread) { srvDv.setUint32(127648, th.srvThread, true); console.log('COOP srv current -> 0x' + th.srvThread.toString(16)); }
           try {
             if (th.state === 'new') {
               // unix start_thread(arg)：init_thread 後以 signal_start_thread(entry, arg, suspend, teb) 例外結束（與主執行緒相同路徑）
@@ -724,6 +744,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               for (let k = 2; k < 5; k++) dv.setUint32(ctx - 20 + 4 * k, 0, true);
               th.eip = pLdr; th.state = 'runnable'; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
             }
+            if (!th.waitQ && unix.coopWaitQs && unix.coopWaitQs.length) th.waitQ = unix.coopWaitQs.shift();
+            // §2.164：yield 後若 server 已寫 wake_up_reply（cookie+signaled+pad=16B）到 wait pipe，
+            // 事件已被 wake 消耗（auto-reset），replay 重送 select 永遠 pending；改合成 syscall 返回：
+            // eax=signaled、eip=TRAP+2（ret 回存根），與 onInt 正常返回路徑相同。
+            if (th.pendingYield && th.waitQ && th.waitQ.buf.length >= 16) {
+              const wb = th.waitQ.buf.splice(0, 16);
+              const signaled = Buffer.from(wb).readInt32LE(8);
+              th.S[0] = signaled | 0; th.eip = TRAP + 2; th.pendingYield = false;
+              console.log('COOP wake signaled=' + signaled + ' synthesize return');
+            }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
             console.log('COOP slice start eip=' + hx(th.eip));
             const r = cpu.runSlice(th.eip, 300000); th.slices++;
@@ -732,11 +762,38 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (r.reason === 'halt') { th.state = 'done'; console.log('COOP thread done slices=' + th.slices); }
           } catch (e) {
             if (e && e.name === 'DeadlineError') throw e;
+            if (e && e.name === 'CoopExit') {
+              th.state = 'done'; console.log('COOP thread exit slices=' + th.slices + ' yields=' + (th.yields || 0));
+              // terminate_thread 後 server 應喚醒等 thread handle 的主執行緒；切回 main current 後 poll 推進
+              unix.srv.dv().setUint32(127648, savedSrvCurrent, true);
+              for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); console.log('COOP exit poll#' + i + ' ms=' + ms); }
+              if (unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
+                const wb = Buffer.alloc(16); wb.writeInt32LE(unix.mainSelectCookie, 0); wb.writeInt32LE(0, 8);
+                for (const b of wb) unix.mainWaitQ.buf.push(b);
+                console.log('COOP exit synthesize main wake cookie=' + unix.mainSelectCookie);
+              }
+            } else
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
               // 阻塞等待讓出：以 trap 快照重播該 syscall（reply 尚未到達才 yield，見 wsrv_host.js）；TLS/replyQ 保留執行緒現值
               const trap = globalThis.__coopTrap;
               if (trap) { th.S = trap.S; th.eip = trap.eip; }
-              th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1;
+              th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1; th.pendingYield = true;
+              // §2.164 診斷：NtWaitForMultipleObjects 的 timeout 參數（esp+8 起：count,handles,type,alertable,timeoutPtr）；
+              // yield+replay 會讓有限 timeout 永不過期（每次重播重算），連續 yield 達門檻改合成 STATUS_TIMEOUT 返回。
+              if (trap && trap.name === 'NtWaitForMultipleObjects') {
+                const esp = trap.S[4] >>> 0, dv2 = cpu.dv;
+                const cnt = dv2.getUint32(esp + 8, true), hp = dv2.getUint32(esp + 12, true), tp = dv2.getUint32(esp + 24, true);
+                const handles = Array.from({ length: Math.min(cnt, 4) }, (_, i) => dv2.getUint32(hp + 4 * i, true));
+                const tmo = tp ? dv2.getBigInt64(tp, true).toString() : 'null';
+                console.log('COOPWAIT yield#' + th.yields + ' cnt=' + cnt + ' handles=' + handles.join(',') + ' timeoutPtr=' + hx(tp) + ' timeout=' + tmo);
+                const synthN = +(process.env.WINE_COOP_TIMEOUT_SYNTH || 0);
+                th.sameWait = (th.lastWaitKey === handles.join(',') + ':' + tmo) ? (th.sameWait || 0) + 1 : 1;
+                th.lastWaitKey = handles.join(',') + ':' + tmo;
+                if (synthN && tp && th.sameWait >= synthN) {
+                  th.S = Int32Array.from(trap.S); th.S[0] = 0x102; th.eip = TRAP + 2; th.pendingYield = false; th.sameWait = 0;
+                  console.log('COOP synthesize STATUS_TIMEOUT after ' + synthN + ' yields handles=' + handles.join(','));
+                }
+              }
               if (th.yields <= 5 || th.yields % 50 === 0) console.log('COOP yield#' + th.yields + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
             } else {
             th.state = 'error';
@@ -744,6 +801,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             }
           } finally {
             cpu.S.set(savedS); unix.ctx.tls = savedTls; unix.replyQ = savedReplyQ; unix.ctx.tebValue = savedTeb; coopRunning = false; globalThis.__wineCoopRunning = false;
+            unix.srv.dv().setUint32(127648, savedSrvCurrent, true);   // §2.164 還原主執行緒 current
           }
         };
         console.log('COOP scheduler installed');

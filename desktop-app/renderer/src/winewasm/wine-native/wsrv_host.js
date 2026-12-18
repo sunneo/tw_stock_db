@@ -917,6 +917,7 @@ function LIBC(w) {
         if (process.env.WINE_COOP_PTHREAD && w.onRequest && (o.reqStream || (n === 64 && data.length === 64 && (data[0] | (data[1] << 8)) < 400 && data[2] === 0 && data[3] === 0))) {
           o.reqStream = true; w.onRequest(data); return n;
         }
+        if (process.env.WINE_COOP_PTHREAD && n === 16) console.log('COOPWAKEWRITE fd=' + fd + ' qlen=' + o.q.buf.length + ' data=' + Buffer.from(data).toString('hex'));
         for (let i = 0; i < data.length; i++) o.q.buf.push(data[i]); return n;
       }
       if (o.t === 'host') { const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null; const k = fs.writeSync(o.hfd, data, 0, data.length, p); if (p !== null) hpos.set(o.hfd, p + k); return k; }
@@ -1004,7 +1005,7 @@ function LIBC(w) {
           // sampler 的 setTimeout 不會觸發，預定截圖／按鍵全被吞掉；等待迴圈每圈呼叫鉤子補送到期事件（截圖也在此拍）。
           if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef.inputPending()) w.srvRef.feedInput(); if (o.q.buf.length) break; }
           // §2.163 協作式執行緒鉤子：客體阻塞等伺服端回覆時跑其他 guest 執行緒的切片（m0_run.js 設定；未設定 no-op）
-          if (typeof __wineCoopHook === 'function') { __wineCoopHook(true); if (o.q.buf.length) break; }
+          if (typeof __wineCoopHook === 'function') { __wineCoopHook(true); if (process.env.WINE_COOP_PTHREAD && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) console.log('COOPMAINWAIT fd=' + fd + ' qlen=' + o.q.buf.length); if (o.q.buf.length) break; }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);
@@ -1014,7 +1015,7 @@ function LIBC(w) {
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
           // §2.163 協作式執行緒自己阻塞等 reply 超過 250ms 且 reply 未到：丟 CoopYield 讓排程器切回主執行緒，
           // 之後以 trap 快照重播 syscall。主執行緒的等待不走此路（__wineCoopRunning 只在執行緒切片內為真）。
-          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - coopWaitStart > 250) {
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - coopWaitStart > 50) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;
