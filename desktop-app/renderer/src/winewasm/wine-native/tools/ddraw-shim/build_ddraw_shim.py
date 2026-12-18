@@ -51,6 +51,7 @@ def main():
         libs.append("-l" + dll)
     obj = os.path.join(out, "ddraw_shim.o")
     run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2",
+         "-march=i586", "-mno-mmx", "-mno-sse", "-mno-sse2",
          "-Wall", "-c", "-o", obj, os.path.join(HERE, "ddraw_shim.c")])
     edef = os.path.join(out, "ddraw.def")
     with open(edef, "w") as f:

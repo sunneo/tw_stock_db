@@ -101,9 +101,23 @@ static void pal_copy_swap(DWORD *dst,const DWORD *src,DWORD n){
   DWORD i; for(i=0;i<n;i++){ DWORD e=src[i];
     dst[i]=(e&0xFF00FF00L)|((e&0xFF)<<16)|((e>>16)&0xFF); }
 }
+/* Smacker (logo/intro video) passes BGR entries, but Storm's menu
+ * fade SetEntries passes PALETTEENTRY order: diablo216/218 menu
+ * pentagram blue / text teal with unconditional swap, while the
+ * logo flame is correct only with swap. Swap only for smackw32
+ * callers; internal entries stay PALETTEENTRY either way. */
+static int pal_caller_is_smack(void *ret){
+  void *m=GetModuleHandleA("smackw32.dll");
+  return m&&(DWORD)ret>=(DWORD)m&&(DWORD)ret<(DWORD)m+0x100000;
+}
+static void pal_copy_maybe_swap(DWORD *dst,const DWORD *src,DWORD n,void *ret){
+  if(pal_caller_is_smack(ret))pal_copy_swap(dst,src,n);
+  else { DWORD i; for(i=0;i<n;i++)dst[i]=src[i]; }
+}
 typedef struct Surface {
   void **vt; LONG ref; DWORD w,h,pitch,bpp,caps;
   BYTE *pixels; Palette *pal; struct Surface *attached; /* back buffer */
+  DWORD key_src,key_dst; int has_key_src,has_key_dst;
   HDC dc; HANDLE dib; void *dibbits; HANDLE oldobj;
 } Surface;
 typedef struct DD {
@@ -216,18 +230,19 @@ static void present(Surface *s){
      * with real odd-row content (full-frame blits) are untouched. */
     static DWORD *rgb; static DWORD rgb_cap;
     if(rgb_cap<s->w*s->h){ if(rgb)free_(rgb); rgb_cap=s->w*s->h; rgb=alloc(rgb_cap*4); }
-    { DWORD *pal=pal_select(s); DWORD x,y;
-
-      for(y=0;y<s->h;y++){ DWORD sy=y;
+    { DWORD *pal=pal_select(s); DWORD x,y; static DWORD lut[256];
+      if(s->bpp==8){ int i; for(i=0;i<256;i++){ DWORD e=pal[i];
+        lut[i]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); } }
+      for(y=0;y<s->h;y++){ DWORD sy=y; DWORD *dst=rgb+y*s->w;
         if(s->bpp==8&&(y&1)&&y>0){ DWORD xx; int any=0;
           for(xx=0;xx<s->w;xx++) if(s->pixels[y*s->pitch+xx]){any=1;break;}
           if(!any)sy=y-1; }
-        for(x=0;x<s->w;x++){
-        if(s->bpp==8){ DWORD e=pal[s->pixels[sy*s->pitch+x]];
-          rgb[y*s->w+x]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF);
-        } else if(s->bpp==32){ rgb[y*s->w+x]=*(DWORD*)(s->pixels+y*s->pitch+x*4);
-        } else rgb[y*s->w+x]=0;
-        } } }
+        if(s->bpp==8){ BYTE *src=s->pixels+sy*s->pitch;
+          for(x=0;x<s->w;x++)dst[x]=lut[src[x]];
+        } else if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
+          for(x=0;x<s->w;x++)dst[x]=src[x];
+        } else for(x=0;x<s->w;x++)dst[x]=0;
+        } }
     { DWORD i,n1=0,n2=0,n3=0,n4=0; DWORD *pal=pal_select(s);
       for(i=0;i<s->w*s->h;i++){ if(s->pixels[i])n1++; if(s->pixels[i]==239)n4++; if(rgb[i])n3++; }
       for(i=0;i<256;i++) if(pal[i])n2++;
@@ -370,7 +385,7 @@ static void present(Surface *s){
         } else if(got&&nz){
           dg_expand++;
           for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){ BYTE idx=s->pixels[y*s->pitch+x];
-            rgb[y*s->w+x]=((DWORD)pe[idx*4]<<16)|((DWORD)pe[idx*4+1]<<8)|pe[idx*4+2]; }
+            rgb[y*s->w+x]=((DWORD)pe[idx*4+2]<<16)|((DWORD)pe[idx*4+1]<<8)|pe[idx*4]; /* Storm logical palette bytes are B,G,R (Diablo BGR, diablo216 blue pentagram) */ }
           { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
             memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
             w32[6]=1; w32[7]=32;
@@ -407,8 +422,8 @@ static HRESULT WINAPI Pal_GetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
 static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DD_OK;}
 static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){ dg_setent_ptr=(DWORD)self;
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
-  if(base+n>256)n=256-base; pal_copy_swap(p->entries+base,(DWORD*)entries,n);
-  if(g_dd)pal_copy_swap(g_dd->pal_entries+base,(DWORD*)entries,n);
+  if(base+n>256)n=256-base; pal_copy_maybe_swap(p->entries+base,(DWORD*)entries,n,__builtin_return_address(0));
+  if(g_dd)pal_copy_maybe_swap(g_dd->pal_entries+base,(DWORD*)entries,n,__builtin_return_address(0));
   { DWORD i,c=0; for(i=0;i<256;i++) if(p->entries[i])c++; dg_setent_nz=c; if(c>dg_setent_nz_max)dg_setent_nz_max=c; } pal_cache_update(p->entries); dg_setent++; dg_setent_caller=(DWORD)__builtin_return_address(0); lognum("Pal_SetEntries n=",n);
   /* Palettized display: palette change alone updates the screen.
    * Diablo menu fade-in is SetEntries-only after one present
@@ -459,24 +474,33 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
   DWORD dw=dst?(dst->right-dst->left):sw, dh=dst?(dst->bottom-dst->top):sh;
   DWORD bytes=s->bpp/8; if(bytes!=ss->bpp/8)return DDERR_UNSUPPORTED;
   DWORD x,y;
+  /* DDBLT_KEYSRC=0x8000 / KEYDEST=0x4000: skip keyed pixels.
+   * Diablo menu logo Blt showed the raw flame texture rectangle
+   * (diablo219 top) because the key was ignored. */
+  int keysrc=(flags&0x8000)&&ss->has_key_src;
+  int keydst=(flags&0x4000)&&s->has_key_dst;
   for(y=0;y<dh;y++){ DWORD yy=dy+y; if(yy>=s->h)break;
     DWORD srcy=sy+(sh?y*sh/dh:0); if(srcy>=ss->h)break;
-    if(dw==sw){ DWORD n=sw; if(dx+n>s->w)n=s->w-dx;
+    if(dw==sw&&!keysrc&&!keydst){ DWORD n=sw; if(dx+n>s->w)n=s->w-dx;
       memcpy_(s->pixels+yy*s->pitch+dx*bytes,ss->pixels+srcy*ss->pitch+sx*bytes,n*bytes);
     } else for(x=0;x<dw;x++){ DWORD xx=dx+x; if(xx>=s->w)break;
       DWORD srcx=sx+(sw?x*sw/dw:0); if(srcx>=ss->w)break;
-      memcpy_(s->pixels+yy*s->pitch+xx*bytes,ss->pixels+srcy*ss->pitch+srcx*bytes,bytes);
+      DWORD px=0; memcpy_(&px,ss->pixels+srcy*ss->pitch+srcx*bytes,bytes);
+      if(keysrc&&px==ss->key_src)continue;
+      if(keydst){ DWORD dp=0; memcpy_(&dp,s->pixels+yy*s->pitch+xx*bytes,bytes);
+        if(dp!=s->key_dst)continue; }
+      memcpy_(s->pixels+yy*s->pitch+xx*bytes,&px,bytes);
     }
   }
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
 static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*srcrect,DWORD trans){
-  RECT_ dst; Surface*ss=src; (void)trans;
+  RECT_ dst; Surface*ss=src;
   dst.left=dx;dst.top=dy;
   dst.right=dx+(srcrect?srcrect->right-srcrect->left:ss->w);
   dst.bottom=dy+(srcrect?srcrect->bottom-srcrect->top:ss->h);
-  return Surf_Blt(self,&dst,src,srcrect,0,NULL);
+  return Surf_Blt(self,&dst,src,srcrect,(trans&1)?0x8000:0,NULL); /* DDBLTFAST_SRCCOLORKEY */
 }
 static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   Surface*s=self;(void)target;(void)flags;
@@ -575,6 +599,13 @@ static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
+static HRESULT WINAPI Surf_SetColorKey(void*self,DWORD flags,void*key){
+  Surface*s=self; DWORD v=key?*(DWORD*)key:0; /* DDCOLORKEY dwColorSpaceLowValue */
+  if(flags&8){s->key_src=v;s->has_key_src=1;} /* DDCKEY_SRCBLT */
+  if(flags&2){s->key_dst=v;s->has_key_dst=1;} /* DDCKEY_DESTBLT */
+  if(flags&1){s->key_src=v;s->has_key_src=1;} /* DDCKEY_COLORSPACE */
+  return DD_OK;
+}
 static void *surf_vt[]={
  (void*)Surf_QI,(void*)Surf_AddRef,(void*)Surf_Release,
  (void*)Surf_AddAttached,(void*)Surf_Stub/*AddOverlayDirtyRect*/,
@@ -587,7 +618,7 @@ static void *surf_vt[]={
  (void*)Surf_GetPalette,(void*)Surf_GetPixelFormat,(void*)Surf_GetSurfaceDesc,
  (void*)Surf_Stub/*Initialize*/,(void*)Surf_IsLost,(void*)Surf_Lock,
  (void*)Surf_ReleaseDC,(void*)Surf_Restore,(void*)Surf_Stub/*SetClipper*/,
- (void*)Surf_Stub/*SetColorKey*/,(void*)Surf_Stub/*SetOverlayPosition*/,
+ (void*)Surf_SetColorKey,(void*)Surf_Stub/*SetOverlayPosition*/,
  (void*)Surf_SetPalette,(void*)Surf_Unlock,(void*)Surf_Stub/*UpdateOverlay*/,
  (void*)Surf_Stub/*UpdateOverlayDisplay*/,(void*)Surf_Stub/*UpdateOverlayZOrder*/};
 
@@ -622,8 +653,8 @@ static HRESULT WINAPI DD_CreatePalette(void*self,DWORD flags,void*entries,void**
   if(!out)return DDERR_INVALIDPARAMS;
   Palette*p=alloc(sizeof(Palette)); memset_(p,0,sizeof(*p));
   p->vt=pal_vt; p->ref=1;
-  if(entries)pal_copy_swap(p->entries,(DWORD*)entries,256);
-  if(g_dd&&entries)pal_copy_swap(g_dd->pal_entries,(DWORD*)entries,256);
+  if(entries)pal_copy_maybe_swap(p->entries,(DWORD*)entries,256,__builtin_return_address(0));
+  if(g_dd&&entries)pal_copy_maybe_swap(g_dd->pal_entries,(DWORD*)entries,256,__builtin_return_address(0));
   if(entries)pal_cache_update(p->entries);
   *out=p; return DD_OK;
 }
