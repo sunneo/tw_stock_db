@@ -2447,3 +2447,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **未 deploy v794**：秒/幀尚無可量測改善（escapes 大降但幀時間被 top 區塊與 validate 主導）；等 idiom/validate 累積或同場 A/B 證明秒數改善再 deploy。
 - **下一步**：(1) idiom 精確類先反組譯熱區塊（0x330000、winquake+0x2aced/+0x11680、storm+0x2c551）確認 memcpy/memset/blit/palette expand 形狀；(2) fldz/fld1＋fiadd m32 inline（unknown x87 5.6k）；(3) validate generation A/B（Diablo 95MB）；(4) NPP 視窗 baseline 重測。
 - 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
+
+### 2.153 fld1/fldz＋DA/DE 整數 arith/com inline、PC24 FPATH2 擴 m32/reg；WinQuake escapes 16k→7.4k（2026-12-18 22:07 輪，Muse 推進）
+
+- **fldConst**（d9/5 i=0 fld1、i=6 fldz）：24/53 精確常數直接寫 mirror（fld1 storeF64Result、fldz zeroStore keepC1）；fldl2t/fldpi 等非精確常數 mirror 存不下 64 位元 m，維持 escape（結果同直譯，測試鎖定）。
+- **fiArith/fiCom**（DA m32／DE m16 整數 fiadd/fimul/fisub/fisubr/fidiv/fidivr/ficom/ficomp）：整數運算元 f64 精確，共用 arith53Emit/fcom53Emit 新增 intMem 分支；PC53（RC0）走 FPATH1、PC24（RC≠1）走 FPATH2 round24，PC64/PC53+RC≠0/PC24+RC1 escape。gateAnd(FPATH) 須正規化 0/1（FPATH=2 時 TK&2 後續 gateAnd 歸零，同 §2.152 exp11 類 bug，隔離測試抓到）。
+- **PC24 FPATH2 擴充**：arithMem m32 與 arithReg/Rev 在 PC24+RC≠1 時也走 f64 round24（原僅 mem64），救 mantNeg 運算元；mem64 FPATH0（PC24 RC1）仍擋 escape。A/B 開關 SAMPLER_X87_DISABLE=fi153 涵蓋本節全部。
+- **差分測試**：x86_subset 317→490 assertions（fldConst、fiArith 6 op×PC53/PC24 rc0/2/3/PC64×大整數、DE m16、ficom/ficomp、PC24 m32/reg mantNeg 6 op×rc0/2/3，JIT=直譯且 inline 不 escape）；virtual_media 7、pcm_bridge 8 全過；bundle 重建 627,564 bytes。
+- **量測（WinQuake 35s，同場 A/B）**：off（fi153）gui34、約 0.77 秒/幀、escapes 7,716；on gui35、約 0.74 秒/幀、escapes 7,371（fldz 320 歸零；fiadd 本場未觸發）。與 perfq34（gui39、約 0.78 秒/幀、escapes 15,984）比 escapes 大降主因是進度/負載差異（busy 22–25s 漂移、top 區塊 ms 波動數倍），秒/幀改善僅方向性、未證明。剩餘 escape：fsin 1,359（+0x3f191）連帶其後 fmul ST1/fxch/fmul m64 mantNeg 4,074（fsin 結果 64 位元非 53 精確、mask 無效）、scas 1,523、PC64 cwPC 391（d8/de @cw=33f）。
+- **Diablo 35s perfdi5**：主視窗 27.53s（perfdi4 19.73s，負載漂移）、gui2、escapes 53、validateBytes 69.4MB；x87 escape 0。hot：STransCreate 約 6.2s/35s、SVidPlayEnd 約 5.0s、SBmpLoadImage 約 3.0s——idiom 精確類（blit/palette expand）主戰場；ntdll floor/fabs interp eips 各約 3.4–4.2 萬（兩場景皆然），host accel 候選。
+- **未 deploy v794**：秒數改善未證明（負載漂移大於效應）；等 validate generation 或 idiom 累積後同場 A/B 再 deploy。
+- **下一步**：(1) fsin 近似分級 idiom（f64 sin + 開關 A/B 截圖，順帶解 mantNeg 4k；精確等價不可得，屬使用者 20:55 近似分級）；(2) validate generation A/B（Diablo 69–95MB）；(3) storm STrans/SVid 熱區塊反組譯確認 blit idiom；(4) ntdll floor/fabs 為何 interp；(5) NPP 視窗 baseline。
+- 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。

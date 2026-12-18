@@ -618,4 +618,72 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     }
 }
 
+
+// ---------- fld1/fldz＋DA/DE 整數 arith/com＋PC24 m32/reg FPATH2（§2.153）----------
+{
+  const runC = (jit, cw, code, setup) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0xbb, 0x00, 0x40, 0x00, 0x00, 0xd9, 0x6b, 32, ...code,
+      0xdf, 0xe0, 0x66, 0x89, 0x43, 36, 0xdd, 0x5b, 40, 0xc3]);
+    c.dv.setUint16(DATA + 32, cw, true);
+    if (setup) setup(c);
+    prep(c);
+    c.fpu = { cw: 0x003f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return { sw: c.dv.getUint16(DATA + 36, true), out: c.dv.getFloat64(DATA + 40, true), esc: c.stats.escape || 0 };
+  };
+  const eq = (a, b) => (a.out === b.out || (Number.isNaN(a.out) && Number.isNaN(b.out))) && (a.sw & 0x2120) === (b.sw & 0x2120);
+  // fld1/fldz inline 不 escape；fldpi 走 escape 但結果同直譯
+  for (const [name, code, want] of [['fld1', [0xd9, 0xe8], 1], ['fldz', [0xd9, 0xee], 0]]) {
+    const rj = runC(true, 0x023f, code, null), ri = runC(false, 0x023f, code, null);
+    check(rj.out === want && rj.esc === 0 && eq(ri, rj), name + ' inline=' + want + ' 不 escape');
+  }
+  { const rj = runC(true, 0x023f, [0xd9, 0xeb], null), ri = runC(false, 0x023f, [0xd9, 0xeb], null);
+    check(eq(ri, rj), 'fldpi escape 結果同直譯'); }
+  // fld1 後 fiadd m32 大整數（>2^24）PC53/PC24
+  const fiOps = [[0xda, 0x43, 24], [0xda, 0x4b, 24], [0xda, 0x63, 24], [0xda, 0x6b, 24], [0xda, 0x73, 24], [0xda, 0x7b, 24]];
+  for (const cw of [0x023f, 0x003f, 0x083f, 0x0c3f, 0x033f])   // PC53rc0 / PC24 rc0,2,3 / PC64（escape）
+    for (const op of fiOps)
+      for (const [x, y] of [[1.1, 16777217], [-2.5, -3], [0.3, 1000000007], [123.456, 7]]) {
+        const setup = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setInt32(DATA + 24, y, true); };
+        const code = [0xdd, 0x43, 8, ...op];
+        const ri = runC(false, cw, code, setup), rj = runC(true, cw, code, setup);
+        check(eq(ri, rj) && (cw === 0x033f || rj.esc === 0),
+          'fiArith cw' + cw.toString(16) + ' op' + op[1].toString(16) + ' ' + x + '/' + y + ' JIT=直譯');
+      }
+  // DE m16 fiadd/fisubr/ficom/ficomp
+  for (const op of [[0xde, 0x43, 28], [0xde, 0x6b, 28], [0xde, 0x53, 28], [0xde, 0x5b, 28]])
+    for (const [x, y] of [[1.5, -2], [0.3, 30000]]) {
+      const setup = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setInt16(DATA + 28, y, true); };
+      const code = [0xdd, 0x43, 8, ...op];
+      const ri = runC(false, 0x023f, code, setup), rj = runC(true, 0x023f, code, setup);
+      check(eq(ri, rj) && rj.esc <= 1, 'DE m16 op' + op[1].toString(16) + ' ' + x + '/' + y + ' JIT=直譯（ficomp 後 fstp 空堆疊可 escape 1）');
+    }
+  // DA ficom/ficomp
+  for (const op of [[0xda, 0x53, 24], [0xda, 0x5b, 24]])
+    for (const [x, y] of [[1.5, 2], [2.5, 2], [2, 2]]) {
+      const setup = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setInt32(DATA + 24, y, true); };
+      const code = [0xdd, 0x43, 8, ...op];
+      const ri = runC(false, 0x023f, code, setup), rj = runC(true, 0x023f, code, setup);
+      check((ri.sw & 0x4500) === (rj.sw & 0x4500) && rj.esc <= 1, 'ficom op' + op[1].toString(16) + ' ' + x + '/' + y + '（ficomp 後 fstp 空堆疊可 escape 1）');
+    }
+  // PC24 arithMem m32 mantNeg（fld m64 1.1 後 fadd/fmul/fsub/fdiv m32）rc0/2/3 不 escape
+  for (const cw of [0x003f, 0x083f, 0x0c3f])
+    for (const op of [[0xd8, 0x43, 16], [0xd8, 0x4b, 16], [0xd8, 0x63, 16], [0xd8, 0x73, 16], [0xd8, 0x6b, 16], [0xd8, 0x7b, 16]]) {
+      const setup = (c) => { c.dv.setFloat64(DATA + 8, 1.1, true); c.dv.setFloat32(DATA + 16, 0.3, true); };
+      const code = [0xdd, 0x43, 8, ...op];
+      const ri = runC(false, cw, code, setup), rj = runC(true, cw, code, setup);
+      check(eq(ri, rj) && rj.esc === 0, 'PC24 m32 mantNeg cw' + cw.toString(16) + ' op' + op[1].toString(16));
+    }
+  // PC24 arithReg mantNeg（fld 0.3; fld 1.1; fop st1）rc0/2/3 不 escape
+  for (const cw of [0x003f, 0x083f, 0x0c3f])
+    for (const op of [0xc1, 0xc9, 0xe1, 0xe9, 0xf1, 0xf9]) {
+      const setup = (c) => { c.dv.setFloat64(DATA + 8, 1.1, true); c.dv.setFloat64(DATA + 16, 0.3, true); };
+      const code = [0xdd, 0x43, 16, 0xdd, 0x43, 8, 0xd8, op];
+      const ri = runC(false, cw, code, setup), rj = runC(true, cw, code, setup);
+      check(eq(ri, rj) && rj.esc === 0, 'PC24 reg mantNeg cw' + cw.toString(16) + ' op' + op.toString(16));
+    }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
