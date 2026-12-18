@@ -209,6 +209,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_X87_PC53 === '0') cpu.x87Pc53 = false;   // §2.149 PC53 arith A/B
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
+    if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;   // §2.154 指令序列 n-gram 量測
     if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
       const dir = process.env.SAMPLER_TCACHE;
@@ -359,8 +360,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   };
   // 牆鐘截止（毫秒）：wsrv_host 的管線等待迴圈每次檢查，客體卡在等待伺服端時也能收尾（見 DeadlineError）
   const sandbox = { self: self_, __wineX86Probe: probe, __winePhase: (name, data) => { loadPhases[name] = +at().toFixed(2); if (data) loadPhases[name + 'Data'] = data; }, __wineWallDeadline: t0 + deadlineMs, WebAssembly, TextEncoder, TextDecoder, console, performance, Intl, Date, Math, Uint8Array, Uint16Array, Uint32Array, Int32Array, Int16Array, Int8Array, Float64Array, Float32Array, BigInt, BigInt64Array, BigUint64Array, DataView, ArrayBuffer, SharedArrayBuffer, Map, Set, Object, Array, String, Number, JSON, Error, Promise, Symbol, setTimeout, clearTimeout, parseInt, parseFloat, isNaN, RegExp, Reflect, Proxy, WeakMap };
-  const ctx = vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
+  // §2.155：vm.createContext 的 contextified sandbox 內 JS 不進最佳化層（微基準 validate
+  // loop 23.5 秒 vs 本 context 1.2 秒、約 20 倍；Diablo validateMs in-situ 14.6 秒/35 秒場）。
+  // 瀏覽器 Worker 無此問題，舊 sampler 秒數系統性高估 JS 成本（validate/直譯/host/codegen）。
+  // 預設改在本 context 執行（sandbox 全域掛上 globalThis，單次行程無污染問題）；
+  // SAMPLER_SLOW_VM=1 保留舊路徑供歷史對照。
+  if (process.env.SAMPLER_SLOW_VM) {
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
+  } else {
+    Object.assign(globalThis, sandbox);
+    vm.runInThisContext(fs.readFileSync(workerJs, 'utf8'));
+  }
   loadPhases.workerEvalAt = +at().toFixed(2);
 
   // 50 個檔案的資料夾（另存對話框列出它們）；按鍵：Alt(18)、F(70)、A(65)
@@ -393,7 +404,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     }
   };
   // 閒置鉤子只在事件結束模式下設定（沒設定時 wsrv_host 的 typeof 檢查為假，不呼叫）；run 訊息之前設定即可
-  if (EVENT_END) sandbox.__wineIdleHook = onIdle;
+  if (EVENT_END) { sandbox.__wineIdleHook = onIdle; globalThis.__wineIdleHook = onIdle; }
   for (const [ms, ev] of script)
     setTimeout(() => {
       // 分段點在客體實際收到按鍵時記錄（時間點取定在注入的那一刻）
@@ -503,6 +514,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
+      validateMs: +(cpu.stats.validateMs || 0).toFixed(1), validateRanges: cpu.stats.validateRanges || 0, validateMaxMs: +(cpu.stats.validateMaxMs || 0).toFixed(2), validateMaxEip: cpu.stats.validateMaxEip ? '0x' + cpu.stats.validateMaxEip.toString(16) : null, validateMaxBytes: cpu.stats.validateMaxBytes || 0, validateMaxRanges: cpu.stats.validateMaxRanges || 0, validateSlowCalls: cpu.stats.validateSlowCalls || 0, validateSlowMs: +(cpu.stats.validateSlowMs || 0).toFixed(1), memBytes: cpu.memBytes, smcPageList: cpu.smcPages ? Array.from(cpu.smcPages).map((x) => '0x' + (x << 12).toString(16)) : [],
       gateWhy: cpu.stats.gateWhy || null,
       tcacheHits: cpu.stats.tcacheHits || 0, tcacheMisses: cpu.stats.tcacheMisses || 0,
       tcacheHitBytes: cpu.stats.tcacheHitBytes || 0, tcacheMs: +(cpu.stats.tcacheMs || 0).toFixed(1),

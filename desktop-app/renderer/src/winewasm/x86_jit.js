@@ -2870,7 +2870,11 @@
         { const cp = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cp.add((ins.eip >>> 0) >>> 12); fn.coverPages = cp; }
         let h = 0x811c9dc5; const mem = cpu.mem8;
         for (const [a, b] of ranges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
-        fn.smcRanges = ranges; fn.smcHash = h >>> 0; }
+        // §2.155：ranges 攤平成 Int32Array（validate 熱路徑免 iterator/解構，微基準 0.226->0.183 秒/284k 次）；
+        // smcBytes 預算讓 validate 的 stats 只加一次。hash 語意不變（同一 FNV-1a 逐位元組）。
+        const flat = new Int32Array(ranges.length * 2); let sb = 0;
+        ranges.forEach(([a, b], i) => { flat[i * 2] = a; flat[i * 2 + 1] = b; sb += b - a; });
+        fn.smcRanges = flat; fn.smcHash = h >>> 0; fn.smcBytes = sb; fn.entryEip = eip >>> 0; }
       fn.wasmBytes = bytes.length;
       fn.nblocks = blocks.size;
       { let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length; fn.ninstr = ni; }

@@ -1763,7 +1763,7 @@
           // 本次改走直譯。Storm 生成 blitter 的 jmp rel32 patch 是實例（HANDOFF 2.133）。
           if (!this.smcPages) this.smcPages = new Set();
           const vp = new Set();
-          for (const [a] of f.smcRanges) { this.smcPages.add((a >>> 0) >>> 12); vp.add((a >>> 0) >>> 12); }
+          for (let ri = 0; ri < f.smcRanges.length; ri += 2) { const pg = (f.smcRanges[ri] >>> 0) >>> 12; this.smcPages.add(pg); vp.add(pg); }
           this.stats.smc = (this.stats.smc || 0) + 1;
           this.evictSmcPages(vp);   // §2.146：局部 evict 取代全清
           f = undefined;
@@ -1846,10 +1846,18 @@
     // 但每幀只進一次），不符表示碼被 patch 過。
     validateBlock(f) {
       // §2.147 量測：SMC verify 成本 counters（呼叫次數／hash 位元組數）
+      // §2.155：smcRanges 已攤平（Int32Array 成對 start/end）；validateTiming 開時累計
+      // validateMs（sampler SAMPLER_VALIDATE_TIMING，量測專用：performance.now 本身有成本）。
       const st = this.stats; st.validateCalls = (st.validateCalls || 0) + 1;
+      st.validateBytes = (st.validateBytes || 0) + (f.smcBytes || 0);
+      const t0 = this.validateTiming ? performance.now() : 0;
       let h = 0x811c9dc5;
-      const mem = this.mem8;
-      for (const [a, b] of f.smcRanges) { st.validateBytes = (st.validateBytes || 0) + (b - a); for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+      const mem = this.mem8, rg = f.smcRanges;
+      for (let ri = 0; ri < rg.length; ri += 2) { const b = rg[ri + 1]; for (let i = rg[ri]; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+      if (this.validateTiming) { const dt = performance.now() - t0; st.validateMs = (st.validateMs || 0) + dt;
+        st.validateRanges = (st.validateRanges || 0) + (rg.length >> 1);
+        if (dt > 0.1) { st.validateSlowCalls = (st.validateSlowCalls || 0) + 1; st.validateSlowMs = (st.validateSlowMs || 0) + dt; }
+        if (dt > (st.validateMaxMs || 0)) { st.validateMaxMs = dt; st.validateMaxEip = f.entryEip; st.validateMaxBytes = f.smcBytes; st.validateMaxRanges = rg.length >> 1; } }
       return (h >>> 0) === f.smcHash;
     }
 
