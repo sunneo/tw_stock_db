@@ -1839,7 +1839,74 @@
       emit(op.i32_or); emit(op.local_set(FTW));
     };
     // PC53 arith 本體：A=FPD、B=mem m32/m64 或 FQS；opKey 同 f24Arith。呼叫端已 gate。
-    const arith53Emit = (opKey, isMem, mem64) => {
+    // PC24 mem64 arith（§2.152，FPATH=2）：f64 算出 F2＋精確誤差項 err（exact=F2+err，
+    // div 為 resid/Y 的符號），再依 RC 把 exact 捨入 24 位元。rem=F2 的低 29 位元，
+    // 粒度 ulp53、|err|<=ulp53/2，故 rem 與 midpoint 的比較只需 err 符號破 tie；
+    // rem=0 且 err 與 F2 異號時 exact 量值略小於 trunc24（chop/ceil 需退一格）。
+    // RC1（floor）零號規則不同（雙零/消去零為 -0），gate 不放行、走 escape。
+    const round24Flags = (errL, errFlipL) => {
+      emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));
+      emit(op.local_get(F2)); emit(op.i64_reinterpret_f64); emit(op.local_set(FM));
+      emit(op.local_get(FM)); emit(op.i64_const(0x1fffffff)); emit(op.i64_and); emit(op.local_set(FK64));   // low29
+      emit(op.local_get(FM)); emit(op.i64_const(-0x20000000)); emit(op.i64_and); emit(op.local_set(FH64));   // trunc24 bits
+      emit(op.local_get(errL)); emit(op.f64_const(0)); emit(op.f64_eq); emit(op.local_set(FBN));   // errZero
+      emit(op.local_get(errL)); emit(op.f64_const(0)); emit(op.f64_lt);
+      if (errFlipL !== null) { emit(op.local_get(errFlipL)); emit(op.i32_xor); }
+      emit(op.local_set(FBM));   // errNeg
+      emit(op.local_get(FM)); emit(op.i64_const(63)); emit(op.i64_shr_u); emit(op.i32_wrap_i64); emit(op.local_set(FBE));   // sign
+      emit(op.local_get(FK64)); emit(op.i64_eqz); emit(op.local_set(FTMP));   // remZero
+      // inexact = rem!=0 || err!=0 -> FSTK
+      emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.local_get(FBN)); emit(op.i32_eqz); emit(op.i32_or); emit(op.local_set(FSTK));
+      // sPos = exact>trunc24；sNeg = exact<trunc24
+      emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.local_get(FBE)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(FTMP)); emit(op.local_get(FBN)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FAN));
+      emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.local_get(FBE)); emit(op.i32_and);
+      emit(op.local_get(FTMP)); emit(op.local_get(FBN)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(FBM)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FAM));
+      emit(op.i32_const(0)); emit(op.local_set(FBL));   // incMag
+      emit(op.i32_const(0)); emit(op.local_set(FSH));   // decMag
+      emit(op.i32_const(0)); emit(op.local_set(FRN));   // up(C1)
+      emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.if_void);   // RC0 nearest even
+      emit(op.local_get(FK64)); emit(op.i64_const(0x10000000)); emit(op.i64_gt_u);
+      emit(op.local_get(FK64)); emit(op.i64_const(0x10000000)); emit(op.i64_eq);
+      emit(op.local_get(FBN)); emit(op.i32_eqz);
+      emit(op.local_get(FBM)); emit(op.local_get(FBE)); emit(op.i32_eq); emit(op.i32_and);
+      emit(op.local_get(FBN));
+      emit(op.local_get(FM)); emit(op.i64_const(29)); emit(op.i64_shr_u); emit(op.i64_const(1)); emit(op.i64_and); emit(op.i32_wrap_i64);
+      emit(op.i32_and); emit(op.i32_or); emit(op.i32_and); emit(op.i32_or);
+      emit(op.local_set(FBL));
+      // C1：exact 量值略小於 trunc24（rem=0、err 異號）時直譯器以低一格為 base、
+      // rem≈u>half，up=1（結果仍是 trunc24，incMag=0）
+      emit(op.local_get(FBL));
+      emit(op.local_get(FTMP)); emit(op.local_get(FBN)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(FBM)); emit(op.local_get(FBE)); emit(op.i32_ne); emit(op.i32_and);
+      emit(op.i32_or); emit(op.local_set(FRN));
+      emit(op.else);
+      emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.if_void);   // RC2 ceil
+      emit(op.local_get(FAN)); emit(op.if_void);
+      emit(op.local_get(FBE)); emit(op.if_void);
+      emit(op.i32_const(1)); emit(op.local_set(FSH));
+      emit(op.else);
+      emit(op.i32_const(1)); emit(op.local_set(FBL));
+      emit(op.end); emit(op.end);
+      // RC2 正數：inexact 就 up=1（含 exact 略小於 trunc24、ceil 回 trunc24 的情形）
+      emit(op.local_get(FBE)); emit(op.i32_eqz); emit(op.local_get(FSTK)); emit(op.i32_and); emit(op.local_set(FRN));
+      emit(op.else);   // RC3 chop（RC1 gate 不放行）
+      emit(op.local_get(FTMP)); emit(op.local_get(FBN)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.local_get(FBM)); emit(op.local_get(FBE)); emit(op.i32_ne); emit(op.i32_and);
+      emit(op.local_set(FSH));
+      emit(op.end); emit(op.end);
+      emit(op.local_get(FBL)); emit(op.if_void);
+      emit(op.local_get(FH64)); emit(op.i64_const(0x20000000)); emit(op.i64_add); emit(op.local_set(FH64));
+      emit(op.end);
+      emit(op.local_get(FSH)); emit(op.if_void);
+      emit(op.local_get(FH64)); emit(op.i64_const(0x20000000)); emit(op.i64_sub); emit(op.local_set(FH64));
+      emit(op.end);
+      emit(op.local_get(FH64)); emit(op.f64_reinterpret_i64); emit(op.local_set(F2));
+      flags53(() => emit(op.local_get(FSTK)), () => emit(op.local_get(FRN)));
+    };
+    const arith53Emit = (opKey, isMem, mem64, round24) => {
       loadRegF64(FPD, FAN, FAM, FAE, F0);
       if (isMem) {
         if (mem64) {
@@ -1871,14 +1938,15 @@
         emit(op.local_get(F2)); emit(op.local_get(F3)); emit(op.f64_sub); emit(op.local_set(F0));   // bb
         emit(op.local_get(F3)); emit(op.local_get(F2)); emit(op.local_get(F0)); emit(op.f64_sub); emit(op.f64_sub);
         emit(op.local_get(F4)); emit(op.local_get(F0)); emit(op.f64_sub); emit(op.f64_add); emit(op.local_set(F1));   // err
-        flags53(inexactOf(F1), upOf(F1, F2));
+        if (round24) round24Flags(F1, null); else flags53(inexactOf(F1), upOf(F1, F2));
       } else if (opKey === 1) {   // mul（Dekker）
         emit(op.local_get(F3)); emit(op.local_get(F4)); emit(op.f64_mul); emit(op.local_set(F2));
         split53(F3, F0); emit(op.local_get(F3)); emit(op.local_get(F0)); emit(op.f64_sub); emit(op.local_set(F1));
         split53(F4, F5); emit(op.local_get(F4)); emit(op.local_get(F5)); emit(op.f64_sub); emit(op.local_set(F3));
         prodErr53(F2, F0, F1, F5, F3, F4);
-        flags53(inexactOf(F4), upOf(F4, F2));
+        if (round24) round24Flags(F4, null); else flags53(inexactOf(F4), upOf(F4, F2));
       } else {   // div：resid = X - q*Y（Dekker 精確乘積），up = resid 與 X 異號
+        if (round24) { emit(op.local_get(F4)); emit(op.f64_const(0)); emit(op.f64_lt); emit(op.local_set(FTMP)); }
         emit(op.local_get(F3)); emit(op.local_get(F4)); emit(op.f64_div); emit(op.local_set(F2));
         split53(F2, F0); emit(op.local_get(F2)); emit(op.local_get(F0)); emit(op.f64_sub); emit(op.local_set(F1));
         split53(F4, F5); emit(op.local_get(F4)); emit(op.local_get(F5)); emit(op.f64_sub); emit(op.local_set(F4));
@@ -1890,7 +1958,8 @@
         emit(op.local_set(F0));   // errP
         emit(op.local_get(F3)); p2(); emit(op.f64_sub); emit(op.local_get(F0)); emit(op.f64_sub);
         emit(op.local_set(F5));   // resid
-        flags53(inexactOf(F5), () => {
+        if (round24) round24Flags(F5, FTMP);
+        else flags53(inexactOf(F5), () => {
           emit(op.local_get(F5)); emit(op.f64_const(0)); emit(op.f64_ne);
           emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_ne); emit(op.i32_and);
           emit(op.local_get(F5)); emit(op.f64_const(0)); emit(op.f64_lt);
@@ -1985,7 +2054,16 @@
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
         if (!mem64) loadF32Op();
         gateCommon(false);
-        if (kind === 'arithMem') pc53Gate();
+        if (kind === 'arithMem') {
+          pc53Gate();
+          if (mem64 && x87Pc53) {   // §2.152 PC24 mem64 -> FPATH=2（RC1 除外，見 round24Flags）
+            emit(op.local_get(FPATH)); emit(op.i32_eqz);
+            emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz); emit(op.i32_and);
+            emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
+            emit(op.i32_const(1)); emit(op.i32_ne); emit(op.i32_and);
+            emit(op.if_void); emit(op.i32_const(2)); emit(op.local_set(FPATH)); emit(op.end);
+          }
+        }
         else {
           emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_lt_s);
           if (mem64) { emit(op.i32_const(1)); emit(op.i32_or); }
@@ -2104,8 +2182,10 @@
         gateCommon(false);
         gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(20)); emit(op.i32_shr_u);
           emit(op.i32_const(0x7ff)); emit(op.i32_and); emit(op.i32_const(0x7ff)); emit(op.i32_ne); });
-        gateAnd(() => {   // exp11=0 只准真零（denormal 交直譯器）
+        gateAnd(() => {   // exp11=0 只准真零（denormal 交直譯器）；cond 必須正規化成 0/1，
+          // 否則 gateAnd 的 TK & exp11 在 exp11 偶數時歸零（§2.152：fld m64 一半指數全 escape）
           emit(op.local_get(FTMP)); emit(op.i32_const(20)); emit(op.i32_shr_u); emit(op.i32_const(0x7ff)); emit(op.i32_and);
+          emit(op.i32_eqz); emit(op.i32_eqz);
           emit(op.local_get(FTMP)); emit(op.i32_const(0xfffff)); emit(op.i32_and); emit(op.local_get(FBITS)); emit(op.i32_or);
           emit(op.i32_eqz); emit(op.i32_or);
         });
@@ -2161,9 +2241,13 @@
       emit(op.local_get(TK)); emit(op.if_void);
       // ---- inline 本體 ----
       if (kind === 'arithMem' || kind === 'arithReg' || kind === 'arithRegRev') {
-        emit(op.local_get(FPATH)); emit(op.if_void);
-        arith53Emit(opKey, kind === 'arithMem', mem64);
+        emit(op.local_get(FPATH)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.if_void);
+        arith53Emit(opKey, kind === 'arithMem', mem64, false);
+        emit(op.else);
+        emit(op.local_get(FPATH)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.if_void);
+        arith53Emit(opKey, kind === 'arithMem', mem64, true);
         emit(op.else); arithEmit(opKey); emit(op.end);
+        emit(op.end);
       }
       else if (kind === 'fcomMem' || kind === 'fcomReg') {
         emit(op.local_get(FPATH)); emit(op.if_void);
@@ -2602,20 +2686,53 @@
         cpu.escFault = eip >>> 0;
         const rec = cpu.escInfo && cpu.escInfo.get(eip >>> 0);
         if (rec) rec.hits++;
-        // §2.148 gate fallback 原因分桶（cpu.gateDiag 才開，預設零成本）：cw／tag 空／mant24=-1／其他（指數、除零、m32 inf）
+        // §2.148 gate fallback 原因分桶（cpu.gateDiag 才開，預設零成本）。
+        // §2.152 加實值：mirror valid（S[67]）、例外遮罩、mem 運算元 exp（m64 exp11／m32 exp8，
+        // 含 denormal 判定）——fld64 gate 不查 PC/RC，舊 cw 分桶會誤標 floor/ceil helper 的 fld。
         if (cpu.gateDiag && rec && rec.reason === 'x87 inline gate fallback') {
           const gw = cpu.stats.gateWhy || (cpu.stats.gateWhy = {});
           cpu.fpuMirrorIn();
           const f = cpu.fpu, top = (f.sw >> 11) & 7;
-          const b0 = cpu.mem8[eip >>> 0], modrm = cpu.mem8[(eip >>> 0) + 1];
-          const sti = (modrm & 0xc0) === 0xc0 ? modrm & 7 : 0;
+          const ea0 = eip >>> 0, b0 = cpu.mem8[ea0], modrm = cpu.mem8[ea0 + 1];
+          const reg = (modrm >> 3) & 7, mod = modrm >> 6, rm = modrm & 7;
+          const sti = mod === 3 ? rm : 0;
           const phys = [top, (top + sti) & 7];
+          // mem 運算元 EA 解碼（常見 modrm/SIB 形狀；解不出就 exp=null）
+          let exp = null, denorm = false;
+          if (mod !== 3) {
+            let addr = null, p = ea0 + 2;
+            const disp = (n) => { let v = 0; for (let k = n - 1; k >= 0; k--) v = (v << 8) | cpu.mem8[p + k]; p += n; return n === 1 ? (v << 24) >> 24 : v | 0; };
+            if (rm === 4) {
+              const sib = cpu.mem8[p++], scale = sib >> 6, index = (sib >> 3) & 7, base = sib & 7;
+              addr = 0;
+              if (!(base === 5 && mod === 0)) addr += cpu.S[base] | 0;
+              if (index !== 4) addr += (cpu.S[index] | 0) << scale;
+              if (mod === 1) addr += disp(1); else if (mod === 2 || base === 5) addr += disp(4);
+            } else if (rm === 5 && mod === 0) addr = disp(4);
+            else { addr = cpu.S[rm] | 0; if (mod === 1) addr += disp(1); else if (mod === 2) addr += disp(4); }
+            addr = addr >>> 0;
+            const dv = cpu.dv;
+            if (b0 === 0xdc || (b0 === 0xdd && reg <= 3)) {   // m64 load 形狀
+              const hi = dv.getUint32(addr + 4, true), lo = dv.getUint32(addr, true);
+              exp = (hi >> 20) & 0x7ff;
+              denorm = exp === 0 && ((hi & 0xfffff) !== 0 || lo !== 0);
+            } else if (b0 === 0xd8 || (b0 === 0xd9 && reg === 0)) {   // m32 load 形狀
+              const bits = dv.getUint32(addr, true);
+              exp = (bits >> 23) & 0xff;
+              denorm = exp === 0 && (bits & 0x7fffff) !== 0;
+            }
+          }
           let why = 'other';
-          if ((f.cw & 0x3f) !== 0x3f || ((f.cw >> 8) & 3) === 1 || ((f.cw >> 8) & 3) === 3) why = 'cw';
-          else if (phys.some((p) => ((f.tw >> (2 * p)) & 3) === 3)) why = 'tagEmpty';
-          else if (phys.some((p) => cpu.S[68 + 2 * p] < 0)) why = 'mantNeg';
+          if (cpu.S[67] !== 1) why = 'mirrorInvalid';
+          else if ((f.cw & 0x3f) !== 0x3f) why = 'excMask';
+          else if (exp === 0x7ff || exp === 0xff) why = 'expInfNan';
+          else if (denorm) why = 'denormal';
+          else if (((f.cw >> 8) & 3) === 1 || ((f.cw >> 8) & 3) === 3) why = 'cwPC';
+          else if (phys.some((pp) => ((f.tw >> (2 * pp)) & 3) === 3)) why = 'tagEmpty';
+          else if (phys.some((pp) => cpu.S[68 + 2 * pp] < 0)) why = 'mantNeg';
           gw[why] = (gw[why] || 0) + 1;
-          const kk = why + '@cw=' + f.cw.toString(16) + ' ' + b0.toString(16) + '/' + ((modrm >> 3) & 7);
+          const kk = why + '@cw=' + f.cw.toString(16) + ' ' + b0.toString(16) + '/' + reg +
+            ' mir=' + cpu.S[67] + (exp !== null ? ' exp=' + exp : '');
           gw[kk] = (gw[kk] || 0) + 1;
         }
         const nx = cpu.step(eip >>> 0) >>> 0;

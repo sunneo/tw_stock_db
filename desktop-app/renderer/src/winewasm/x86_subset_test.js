@@ -578,4 +578,44 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   check(JSON.stringify(ri) === JSON.stringify(rj), 'x87 m64 hi word JIT=直譯（fcom lt、fmul 3.75）');
 }
 
+
+// ---------- fld64 gate exp11 偶數不 escape（§2.152 回歸）＋PC24 mem64 arith ----------
+// fld64 gate 的 exp11 條件未正規化時，TK & exp11 在 exp11 偶數（2.5 的 1024）歸零全 escape。
+{
+  const runCase = (jit, cw, x, opBytes, y) => {
+    const c = mkCpu(jit, 1);
+    const code = [
+      0xbb, 0x00, 0x40, 0x00, 0x00,          // mov ebx, DATA
+      0xd9, 0x6b, 28,                        // fldcw [ebx+28]
+      0xdd, 0x43, 8,                         // fld m64 [ebx+8] = x
+      ...opBytes,
+      0xdf, 0xe0,                            // fnstsw ax
+      0x66, 0x89, 0x43, 36,                  // mov [ebx+36], ax
+      0xdd, 0x5b, 40,                        // fstp m64 [ebx+40]
+      0xc3,
+    ];
+    load(c, PROG, code);
+    c.dv.setFloat64(DATA + 8, x, true);
+    c.dv.setFloat64(DATA + 16, y, true);
+    c.dv.setUint16(DATA + 28, cw, true);
+    prep(c);
+    c.fpu = { cw: 0x003f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return { sw: c.dv.getUint16(DATA + 36, true), out: c.dv.getFloat64(DATA + 40, true), esc: c.stats.escape || 0 };
+  };
+  // floor helper 形狀：cw=0x173f（PC64 RC1）、fld 2.5（exp11=1024 偶數）；frndint；fstp
+  const fl = runCase(true, 0x173f, 2.5, [0xd9, 0xfc], 0);
+  check(fl.out === 2 && fl.esc === 0, 'fld64 exp11 偶數 inline 不 escape（floor 2.5=2）');
+  // PC24 mem64 arith：fsub/fadd/fmul/fdiv/fsubr/fdivr × RC0/2/3，JIT=直譯且不 escape
+  const ops = [[0xdc, 0x63, 16], [0xdc, 0x43, 16], [0xdc, 0x4b, 16], [0xdc, 0x73, 16], [0xdc, 0x6b, 16], [0xdc, 0x7b, 16]];
+  for (const rc of [0, 2, 3]) for (const op of ops)
+    for (const [x, y] of [[1.1, 0.3], [-1.1, 0.3], [1, Math.pow(2, -24) + Math.pow(2, -53)], [123456.789, 0.001], [0.3, 1.1]]) {
+      const cw = 0x003f | (rc << 10);
+      const ri = runCase(false, cw, x, op, y), rj = runCase(true, cw, x, op, y);
+      check(ri.out === rj.out && (ri.sw & 0x2120) === (rj.sw & 0x2120) && rj.esc === 0,
+        'PC24 mem64 arith rc' + rc + ' op' + op[1].toString(16) + ' ' + x + '/' + y + ' JIT=直譯不 escape');
+    }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
