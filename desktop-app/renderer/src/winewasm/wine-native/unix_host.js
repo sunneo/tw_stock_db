@@ -290,7 +290,18 @@ class UnixHost {
     // 執行緒：本執行環境是單一 wasm 執行緒，無法建立核心執行緒。pthread_create 回 EAGAIN，thread.c 的 NtCreateThreadEx 於是回失敗（STATUS_NO_MEMORY）並歸還 TEB，
     // 呼叫端（shell32 的 SHCreateThread 等）就應走失敗路徑而不是當機。屬性函式回 0（僅為讓建立程式碼能走到 pthread_create）。
     L.pthread_attr_init = () => 0; L.pthread_attr_destroy = () => 0; L.pthread_attr_setstack = () => 0; L.pthread_attr_setguardsize = () => 0; L.pthread_attr_setscope = () => 0;
-    L.pthread_create = () => 11;
+    // §2.162 實驗（env WINE_FAKE_PTHREAD=1 才啟用，預設仍 EAGAIN）：假成功——寫入假 pthread id 並回 0，
+    // 執行緒本體不跑。Diablo SNetInitializeProvider 只因 CreateThread 失敗就跳 MessageBox 擋住單人遊戲；
+    // 若 SNet 背景執行緒不跑也能進 Tristram，證明卡點只在建立成功與否，之後再做協作式多執行緒讓它真跑。
+    // 風險：依賴背景執行緒做事的呼叫端會等不到結果，故僅供量測、未驗證前不設為預設。
+    L.pthread_create = (tidPtr, attr, start, arg) => {
+      if (!process.env.WINE_FAKE_PTHREAD) return 11;
+      const id = (c.__fakePthreadSeq = ((c.__fakePthreadSeq || 0x71000000) + 0x1000) >>> 0);
+      if (tidPtr) c.wr32(tidPtr, id);
+      console.log('FAKE_PTHREAD create id=0x' + id.toString(16) + ' start=' + start + ' arg=0x' + (arg >>> 0).toString(16));
+      return 0;
+    };
+    L.pthread_join = () => 0; L.pthread_detach = () => 0;   // 假執行緒無本體可等，直接成功
     c.extraLibc = L;
   }
 

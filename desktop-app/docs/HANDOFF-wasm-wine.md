@@ -2555,3 +2555,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **正確性**：x86_subset 502、virtual_media 7、pcm_bridge 8 全過。改動僅 `wine-native/tools/ddraw-shim/ddraw_shim.c`（shim DLL 已重建並複製到 muse-wine-assets/apps/diablo/installed/ddraw.dll 供 sampler；正式資產打包待 deploy 時確認 shim 來源）。
 - **未 deploy**：BRIDGE 領導寫遠端 v797、Muse 下次 v798 且可直接發布，但上輪實查領導已發 v798，版號仍不一致；§2.157-§2.161 累積待發，發布前 fetch＋release-version status 實查並在 BRIDGE 宣告，不搶發。
 - 他人檔案未動（6 檔）；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
+
+### 2.162 假成功 pthread_create 實驗：SNet dialog 消失，但主執行緒改卡 WaitForMultipleObjects 等假執行緒（2026-12-19 02:06 輪，Muse 推進）
+
+- **實驗（env gate，預設關）**：`unix_host.js` pthread_create 在 `WINE_FAKE_PTHREAD=1` 時寫入假 id（0x71001000 起）回 0、執行緒本體不跑，pthread_join/detach 直接成功；未設 env 維持 EAGAIN。管線補齊：sampler env 白名單加 `WINE_FAKE_PTHREAD`、`web/worker_entry.js` msg.env→process.env（bundle 的 process shim env 為空物件，宿主 env 不會自動傳入——首跑 playdi21 因此假 pthread 未生效、SNet dialog 照常出現，白底黑字「SNetInitializeProvider: Max system-wide thread count reached.」截圖確認文字完整，再次證明 dialog 無文字是瀏覽器合成問題）。
+- **結果（playdi22，56 秒）**：`FAKE_PTHREAD create id=0x71001000 start=682 arg=0x23162000` 觸發，**SNet dialog 視窗不再出現**（winAppear 止於 Enter Name 42.31 秒）；但主執行緒隨即卡在 `storm.dll!SVidPlayEnd+0x11e8 → WaitForMultipleObjects`（NtWaitForMultipleObjects 48 次共 10.47 秒 host 等待，deadline 時仍在 select req 29），guiFrames 止於 44.73 秒，load1/load2 截圖同 hash（Enter Name 畫面，MUSE 已輸入；另見 Warrior/Sorcerer 殘影疊在名字框後，疑前一畫面未清）。結論：假成功只把卡點從「建立失敗 dialog」移到「等執行緒事件」，**協作式多執行緒是必經之路**，不是可選優化。
+- **下一步（協作式執行緒設計要點）**：pthread_create 時登記 (start 表索引, arg=thread info, TEB) 到佇列；主客體進入 host 等待（wsrv select／NtWait）或時間片到期時，保存 cpu.S（keUserCallback 已有 saved/restore 模式，m0_run.js:478），切 FS base 到新 TEB、以其堆疊跑 thread start 的 guest slice（runSlice 限步數），阻塞 syscall 時 yield 回主執行緒。需先查 unix start_thread（表索引 682）期望的呼叫約定與 TEB 初始化由誰做（NtCreateThreadEx 已配置 TEB，start_thread 做 signal/init 後進 RtlUserThreadStart）。
+- **時序（宿主負載高，絕對值僅供同輪對照）**：Diablo 主選單視窗 35.85 秒、Enter Name 42.31 秒、enter-game 44.74 秒（§2.160 較輕載時主選單 20.82 秒、SNet 46.25 秒）。**WinQuake（playq7，40 秒）**：demo 61 幀，median **0.356 秒/幀**、24 秒後 median 0.406（§2.161 median 0.487，同級偏好，量測變異）；t30 截圖 demo 正常（grenade launcher、HUD 完整）。音訊：兩者 cdAudio 皆 0 events（未掛虛擬 CD），RMS 無新量測（前值 8485.2）；waveOut/dsound 未動。Diablo 未進 Tristram，實玩錄影錄音待協作式執行緒完成後執行。
+- **正確性**：x86_subset 502、virtual_media 7、pcm_bridge 8 全過；bundle 重建 714,928 bytes。改動：`wine-native/unix_host.js`、`wine-native/web/worker_entry.js`、`wine-native/tools/x86_sampler.js`（量測管線）。
+- **未 deploy**：假 pthread 預設關、無使用者可見改善；§2.157-§2.162 累積待發，BRIDGE 版號仍不一致（領導寫遠端 v797／下次 v798，上輪實查已發 v798），發布前 fetch＋release-version status 實查並宣告，不搶發。
+- 他人檔案未動（6 檔）；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。

@@ -91,6 +91,7 @@ async function runConsole(msg, post) {
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
+  if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
   if (msg.env && msg.env.FREERANGE_DEBUG) process.env.FREERANGE_DEBUG = '1'; // §2.128 free_ranges 診斷 // §2.124 虛擬光碟 handle 追蹤 log // §2.123 NtMapViewOfSection 參數 log
   if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
   if (!A) {
