@@ -142,6 +142,7 @@ static volatile DWORD dg_logpal_nz,dg_logpal0,dg_logpal239; /* DIAG24 */
 static volatile DWORD dg_logpal_got,dg_logpal_hp,dg_logpal_mdc,dg_logpal_pfn; /* DIAG26 */
 static volatile DWORD dg_logpal_ret,dg_logpal_cnt,dg_logpal_hp2,dg_logpal_ret2; /* DIAG27 */
 static volatile DWORD dg_scan_handle,dg_scan_found; /* DIAG28 */
+static DWORD dg_scan_cached; /* last winning GDI palette handle: re-read it instead of rescanning 4096 handles every present (perf165: ddraw present ~11s of 45s guest) */
 static volatile DWORD dg_expand,dg_expand_ret; /* DIAG29 */
 static volatile DWORD dg_scan_score,dg_scan_cands; /* DIAG30 */
 static volatile DWORD dg_scan_list[64]; static volatile DWORD dg_scan_direct[4]; /* DIAG31 */
@@ -206,6 +207,23 @@ static DWORD *pal_select(Surface *s){
   if(s->pal){ DWORD i; for(i=0;i<256;i++) if(s->pal->entries[i]) return s->pal->entries; }
   return g_dd->pal_entries;
 }
+/* 8bpp->32bpp expand through lut[256] (lut[0] must be 0). Menu frames
+ * are ~80% index 0, so skip all-zero DWORDs (4 px) after clearing the
+ * row: perf165 ddraw present loops were ~19s of a 56s Diablo run. */
+static void expand8(DWORD *rgb,Surface *s,const DWORD *lut){
+  DWORD x,y;
+  for(y=0;y<s->h;y++){ DWORD sy=y; DWORD *dst=rgb+y*s->w;
+    if((y&1)&&y>0){ DWORD xx; int any=0;
+      for(xx=0;xx<s->w;xx++) if(s->pixels[y*s->pitch+xx]){any=1;break;}
+      if(!any)sy=y-1; }
+    { BYTE *src=s->pixels+sy*s->pitch; DWORD w4=s->w&~3u;
+      for(x=0;x<s->w;x++)dst[x]=0;
+      for(x=0;x<w4;x+=4){ DWORD v=*(DWORD*)(src+x);
+        if(!v)continue;
+        dst[x]=lut[v&0xFF]; dst[x+1]=lut[(v>>8)&0xFF];
+        dst[x+2]=lut[(v>>16)&0xFF]; dst[x+3]=lut[v>>24]; }
+      for(;x<s->w;x++)dst[x]=lut[src[x]]; } }
+}
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
@@ -254,13 +272,9 @@ static void present(Surface *s){
     { DWORD *pal=pal_select(s); DWORD x,y; static DWORD lut[256];
       if(s->bpp==8){ int i; for(i=0;i<256;i++){ DWORD e=pal[i];
         lut[i]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); } }
-      for(y=0;y<s->h;y++){ DWORD sy=y; DWORD *dst=rgb+y*s->w;
-        if(s->bpp==8&&(y&1)&&y>0){ DWORD xx; int any=0;
-          for(xx=0;xx<s->w;xx++) if(s->pixels[y*s->pitch+xx]){any=1;break;}
-          if(!any)sy=y-1; }
-        if(s->bpp==8){ BYTE *src=s->pixels+sy*s->pitch;
-          for(x=0;x<s->w;x++)dst[x]=lut[src[x]];
-        } else if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
+      if(s->bpp==8){ lut[0]=0; expand8(rgb,s,lut); }
+      else for(y=0;y<s->h;y++){ DWORD *dst=rgb+y*s->w;
+        if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
           for(x=0;x<s->w;x++)dst[x]=src[x];
         } else for(x=0;x<s->w;x++)dst[x]=0;
         } }
@@ -344,6 +358,21 @@ static void present(Surface *s){
            * indices for a 256-entry palette with a black entry 0
            * and bright entries, and expand through it. Invalid
            * handles simply return 0 from GetPaletteEntries. */
+          if(!got&&pGPE&&dg_scan_cached&&pGPE((void*)dg_scan_cached,0,0,0)==256){
+            static BYTE cand[256*4];
+            if(pGPE((void*)dg_scan_cached,0,256,cand)==256){
+              DWORD j,n2=0,bright=0,multi=0;
+              for(j=0;j<256;j++){ BYTE r=cand[j*4],g=cand[j*4+1],b=cand[j*4+2];
+                BYTE mx=r>g?(r>b?r:b):(g>b?g:b);
+                if(r||g||b)n2++;
+                if(mx>=64)bright++;
+                if((r>=32)+(g>=32)+(b>=32)>=2)multi++; }
+              if(!cand[0]&&!cand[1]&&!cand[2]&&n2>=200&&bright>=16&&multi>=32){
+                memcpy_(pe,cand,sizeof(cand)); got=1; dg_logpal_got=0x5ca1;
+                dg_scan_handle=dg_scan_cached; dg_logpal_nz=n2; }
+              else dg_scan_cached=0;
+            } else dg_scan_cached=0;
+          }
           if(!got&&pGPE){ DWORD idx; static BYTE best[256*4];
             DWORD bestscore=0,cands=0;
             /* Several 256-entry palettes exist (diablo203 first hit
@@ -391,22 +420,26 @@ static void present(Surface *s){
             }
             dg_scan_cands=cands; dg_scan_found=cands;
             if(bestscore){ memcpy_(pe,best,sizeof(pe)); got=1;
-              dg_logpal_got=0x5ca0; }
+              dg_logpal_got=0x5ca0; dg_scan_cached=dg_scan_handle; }
           } }
         if(got){ for(i=0;i<256;i++) if(pe[i*4]||pe[i*4+1]||pe[i*4+2])nz++;
           dg_logpal_nz=nz; dg_logpal0=*(DWORD*)pe; dg_logpal239=*(DWORD*)(pe+239*4); }
         if(!got&&dg_cache_nz>=200&&dg_cache_max>=200){
           dg_cache_used++;
-          for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){ DWORD e=dg_pal_cache[s->pixels[y*s->pitch+x]];
-            rgb[y*s->w+x]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); }
+          { static DWORD lut2[256]; DWORD i2;
+            for(i2=0;i2<256;i2++){ DWORD e=dg_pal_cache[i2];
+              lut2[i2]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); }
+            lut2[0]=0; expand8(rgb,s,lut2); }
           { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
             memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
             w32[6]=1; w32[7]=32;
             StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L); }
         } else if(got&&nz){
           dg_expand++;
-          for(y=0;y<s->h;y++)for(x=0;x<s->w;x++){ BYTE idx=s->pixels[y*s->pitch+x];
-            rgb[y*s->w+x]=((DWORD)pe[idx*4+2]<<16)|((DWORD)pe[idx*4+1]<<8)|pe[idx*4]; /* Storm logical palette bytes are B,G,R (Diablo BGR, diablo216 blue pentagram) */ }
+          { static DWORD lut2[256]; DWORD i2;
+            for(i2=0;i2<256;i2++)
+              lut2[i2]=((DWORD)pe[i2*4+2]<<16)|((DWORD)pe[i2*4+1]<<8)|pe[i2*4]; /* Storm logical palette bytes are B,G,R (Diablo BGR, diablo216 blue pentagram) */
+            lut2[0]=0; expand8(rgb,s,lut2); }
           { static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
             memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
             w32[6]=1; w32[7]=32;
