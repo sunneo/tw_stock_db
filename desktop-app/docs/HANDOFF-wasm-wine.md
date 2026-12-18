@@ -2397,3 +2397,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **NPP**：perfnpp2 54s 仍無視窗（winAppear 空、gui 0、escapes 1,376、interp 1.83M、jitCalls 493k），與 ~28.5s baseline 差距待查（非 escape 主因）。
 - **測試**：x86_subset 218、virtual_media 7、pcm_bridge 8 全過（Electron node）。他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
 - **下一步**：(1) inline on/off 同條件 A/B（加 env 開關）＋gate fallback 原因分桶（cw PC/RC、mant=-1、tag、指數），先攻 +0x17b22 與 +0x11680；(2) unknown x87 542k 形狀排行（fld/fst m64、fild/fist 等）；(3) NPP 無視窗定位；(4) Diablo 同條件複測＋SMC validate generation A/B；證明改善後 deploy v793。
+
+### 2.148 gate 分桶找到 PC53；非 arith 放寬 PC gate＋轉換形狀 inline，WinQuake gui 32→38（2026-12-18 20:11 輪，Muse 推進）
+
+- **inline on/off A/B（同場交替，WinQuake 35s、Electron node、SAMPLER_JIT=1、MAXFILE64/MAXTOTAL96）**：新增開關 SAMPLER_X87_INLINE=0（cpu.x87Inline→translate opts）與 SAMPLER_GATE_DIAG（env.esc 分桶，預設零成本）。perfq9 inline guiFrames 33、escapes 1.37M、interp 2.56M；perfq10 off gui 32、escapes 2.56M、interp 3.76M、compileMs 2,646 vs 3,600。inline 未退步；perfq3 的 gui 51 是機器負載漂移（同區塊 0x11680 同呼叫數 ms 2,324→6,757），跨時段不可比，之後一律同場 A/B。
+- **gate fallback 分桶（perfq9/q11）**：807k 中 cw 807,173（99.99%）、mantNeg 70。cw=0x23f 即 PC53（倍精度），WinQuake 熱迴圈根本不在 PC24，§2.147 arith inline 在熱迴圈從未生效；生效的是其他階段。escapes desc 補 b/reg/sti/mem。
+- **放寬 PC gate**：fld/fst/fcom/fxch/fchs/fabs/fnstsw 與精度控制無關，gateCommon(pcMatters) 只對 arith 查 PC。perfq12 gui 36、escapes 1.02M、gate fallback 807k→342k。
+- **unknown 形狀排行（perfq12，ESC_N=300 彙總）**：FISTP m32 db/3 94k、FSTP m64 dd/3 71k、FLD m64 dd/0 67k、FLDCW d9/5 105k、FNSTCW d9/7 72k、FILD m32 db/0 103k、DC m64 arith/fcom、FISTP m64 df/7。新增 inline（24 精確 gate、其餘 escape）：fldcw/fnstcw m16、fist/fistp/fisttp m32（f24ToInt32 語意、exp<31 gate）、fld m64（低 29 位元為零才精確）、fst/fstp m64。
+- **正確性**：本機 diff（JIT vs 直譯逐位元，PC53 fldcw/fxch/fcom/fst64/fld64 精確與非精確/fist 三形狀/溢位/fnstcw/PC24 arith/fninit，RC 0..3 × 4 seeds）全同，escapes ~460/輪證明 gate 路徑有走；中途抓到 op.i32_le_s 不存在（compile 全失敗、diff 假全同，靠 failed 計數發現）。x86_subset 218、virtual_media 7、pcm_bridge 8 全過。
+- **量測（perfq13 同條件）**：guiFrames 38（firstT 5.54、lastT 34.51，幀間隔約 0.78s）、escapes 738k、interp 2.01M、jitCalls 295k、compiled 1,597、compileMs 4,108、validateBytes 32.7MB、busy 24.6s。對照本輪起點 perfq9/10 gui 33/32、escapes 1.37M/2.56M。未 deploy（累積 PC53 arith 後一起 v793）。
+- **下一步**：(1) PC53 arith inline：mant53 mirror（狀態區 slot 84.. 擴充）＋i64 add/sub/mul/div 53 位元捨入，攻剩餘 gate 337k（d8/1 fmul m32 177k、de/0 faddp 104k、d8/0 51k）；先確認 x87.js PC53 語意與 f24 路徑的旗標差。(2) FILD m32/FISTP m64/FRNDINT（d9 fc 22k）inline，需 mant53 或範圍 gate。(3) 16-bit gx.unary 43k（0x5d410）。(4) NPP 無視窗、Diablo 複測、SMC validate generation A/B。
+- 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
