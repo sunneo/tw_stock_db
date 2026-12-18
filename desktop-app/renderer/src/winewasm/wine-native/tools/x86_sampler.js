@@ -466,7 +466,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const hot = lite ? null : { before: hotOf(phases[0]), after: hotOf(phases[1]), splitAt, splitVk: SPLIT_VK };
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
-      flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
+      flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
       threshold: cpu.threshold, maxCompiled: cpu.maxCompiled,
       compileHist: (() => { const h = {}; let recompiles = 0; for (const n of cpu.compileCount.values()) { h[n] = (h[n] || 0) + 1; recompiles += Math.max(0, n - 1); } return { uniqueEips: cpu.compileCount.size, recompiles, hist: h }; })(),

@@ -35,7 +35,7 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 256;   // slot 0..31 同前；32..63 = XMM0..7（每暫存器 4 個 slot）；26 = MXCSR
+  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
@@ -1556,11 +1556,11 @@
         case 'nop': return next;
         case 'hlt': throw new GuestFault('hlt executed at eip ' + hex(eip));
         case 'gx': return this.stepGx(ins, eip, next);
-        case 'x87state': return X87.fxState(this, ins, next);
-        case 'x87': return X87.execX87(this, ins, next, (msg) => new GuestSignal(SIG_FPE, 1, eip >>> 0, msg + ' at eip ' + hex(eip)), (msg) => {
+        case 'x87state': this.fpuMirrorIn(); try { return X87.fxState(this, ins, next); } finally { this.fpuMirrorOut(); }
+        case 'x87': this.fpuMirrorIn(); try { return X87.execX87(this, ins, next, (msg) => new GuestSignal(SIG_FPE, 1, eip >>> 0, msg + ' at eip ' + hex(eip)), (msg) => {
           const dvv = this.dv, bytes = []; for (let i = 0; i < 8 && eip + i < dvv.byteLength; i++) bytes.push(hex2(dvv.getUint8(eip + i)));
           throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
-        });
+        }); } finally { this.fpuMirrorOut(); }
         case 'str': return this.stepStr(ins, next);
         case 'jmpi': return (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0;
         case 'movi': S[ins.d] = ins.imm; return next;
@@ -1606,6 +1606,43 @@
         }
         default: throw new Error('bad decoded op ' + ins.op);
       }
+    }
+
+    // §2.147 x87 mirror：JIT inline 的 PC24 x87 直接讀寫狀態區 slot 64..83（cw/sw/tw/valid＋
+    // 每實體暫存器 mant24/se，mant24=-1 表示非 24 位元精確）。mirror valid 時它是權威狀態，
+    // cpu.fpu 物件只是副本：JS x87 執行前 MirrorIn、執行後 MirrorOut；runSlice 出口與 trap 前
+    // MirrorIn，讓宿主／sampler 讀到的 cpu.fpu 是最新的。valid 只在 MirrorOut 後成立，
+    // 所以宿主直接改 cpu.fpu 的舊路徑在第一次 JS x87 前不受影響。
+    fpuMirrorIn() {
+      const S = this.S;
+      if (S[67] !== 1) return;
+      const f = this.fpu || (this.fpu = X87.newState());
+      f.cw = S[64] & 0xffff; f.sw = S[65] & 0xffff; f.tw = S[66] & 0xffff;
+      for (let p = 0; p < 8; p++) {
+        const mant = S[68 + 2 * p], se = S[69 + 2 * p] & 0xffff, r = f.regs[p];
+        r.se = se;
+        if (mant >= 0) { r.mant24 = mant; r.m = BigInt(mant) << 40n; r.mStale = false; }
+        // mant<0：該暫存器非 24 精確，inline 從未碰它，物件裡的 se/m 仍是權威值（se 已同步）
+      }
+    }
+    fpuMirrorOut() {
+      const S = this.S;
+      const f = this.fpu || (this.fpu = X87.newState());
+      S[64] = f.cw & 0xffff; S[65] = f.sw & 0xffff; S[66] = f.tw & 0xffff;
+      for (let p = 0; p < 8; p++) {
+        const r = f.regs[p];
+        S[69 + 2 * p] = r.se & 0xffff;
+        let mant;
+        if (r.mStale) mant = r.mant24;
+        else {
+          const ex = r.se & 0x7fff;
+          if (ex === 0) mant = r.m === 0n ? 0 : -1;
+          else if (ex === 0x7fff || (r.m & ((1n << 40n) - 1n)) !== 0n) mant = -1;
+          else { const m24 = Number(r.m >> 40n); mant = m24 < 0x800000 ? -1 : m24; }
+        }
+        S[68 + 2 * p] = mant;
+      }
+      S[67] = 1;
     }
 
     tryCompile(eip) {
@@ -1683,9 +1720,9 @@
       }
       S[13] = 0;   // 串接深度（slot 13）：每次切片從 0 開始（分派器層級沒有 wasm 框架）
       for (;;) {
-        if (eip === HALT) return { eip, reason: 'halt' };
+        if (eip === HALT) { this.fpuMirrorIn(); return { eip, reason: 'halt' }; }
         const fuel = Atomics.load(S, FUEL_SLOT);
-        if (fuel <= 0) return { eip, reason: fuel < STOP_THRESH ? 'stopped' : 'budget' };
+        if (fuel <= 0) { this.fpuMirrorIn(); return { eip, reason: fuel < STOP_THRESH ? 'stopped' : 'budget' }; }
         this.lastEip = eip;
         if (this.accel !== null && this.accel.map.has(eip)) {
           const ne = this.accel.run(eip);   // 攔截成功：ne 為返回位址；-1＝拒絕，照常執行原函式
@@ -1740,9 +1777,10 @@
             if (typeof next === 'number') { eip = next >>> 0; if (eip === HALT) return { eip, reason: 'halt' }; continue; }
           }
           mapped.guestEip = eip >>> 0;   // 出錯的客體指令（重跑後的精確位址；syscall 陷阱以外的同步錯誤用它回報）
+          this.fpuMirrorIn();
           throw mapped;
         }
-        if (S[12] !== 0) eip = this.trap(eip);
+        if (S[12] !== 0) { this.fpuMirrorIn(); eip = this.trap(eip); this.fpuMirrorIn(); }   // §2.147：trap 前後 mirror→物件（宿主 callback 可能 inline 改 mirror，物件不可反寫覆寫）
       }
     }
 
@@ -1778,9 +1816,11 @@
     // 那些位元組的 FNV-1a。入口每次重算（區間通常數百位元組；生成 blitter 約 5.7KB
     // 但每幀只進一次），不符表示碼被 patch 過。
     validateBlock(f) {
+      // §2.147 量測：SMC verify 成本 counters（呼叫次數／hash 位元組數）
+      const st = this.stats; st.validateCalls = (st.validateCalls || 0) + 1;
       let h = 0x811c9dc5;
       const mem = this.mem8;
-      for (const [a, b] of f.smcRanges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
+      for (const [a, b] of f.smcRanges) { st.validateBytes = (st.validateBytes || 0) + (b - a); for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
       return (h >>> 0) === f.smcHash;
     }
 

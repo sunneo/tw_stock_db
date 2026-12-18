@@ -458,4 +458,37 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- x87 PC24 JIT inline 差分（§2.147）：隨機資料 × RC 0..3，直譯 vs JIT 全狀態 ----------
+{
+  const N = 300, OUT = 0x6000;
+  const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x60, 0, 0, 0xb9, N & 255, (N >> 8) & 255, 0, 0];
+  const loopAt = PROG + code.length;
+  code.push(0xd9, 0x03, 0xd9, 0x43, 0x04, 0xd8, 0xc9, 0xd9, 0x43, 0x08, 0xd8, 0xc1, 0xd9, 0xc9,
+    0xd8, 0x23, 0xd8, 0x73, 0x04, 0xd8, 0x53, 0x08, 0xdf, 0xe0, 0x89, 0x42, 0x04, 0xd9, 0x1a,
+    0xdd, 0xd8, 0xdd, 0xd8, 0xd9, 0x03, 0xd9, 0x43, 0x04, 0xde, 0xc9, 0xd9, 0x43, 0x08, 0xde, 0xc1,
+    0xd9, 0x5a, 0x08, 0xd9, 0x03, 0xd8, 0x3b, 0xd9, 0x5a, 0x0c, 0x83, 0xc3, 0x10, 0x83, 0xc2, 0x10, 0x49);
+  const jneAt = PROG + code.length;
+  code.push(0x75, (loopAt - (jneAt + 2)) & 255, 0xc3);
+  const special = [0, -0, 1, -1, 1.5, -2.25, 1e-30, 1e30, 3.4028235e38, 1.17549435e-38, 1e-45, -1e-45, 123456.789, 0.1, -0.1, 65536, 1 / 3];
+  const runX = (jit, rc, seed) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, code);
+    const r = rng(seed);
+    for (let i = 0; i < N * 4; i++) {
+      const v = (r() % 3 === 0) ? special[r() % special.length]
+        : (r() / 4294967296 - 0.5) * Math.pow(2, (r() % 61) - 30);
+      c.dv.setFloat32(DATA + 4 * i, v, true);
+    }
+    prep(c);
+    c.fpu = { cw: 0x003f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return JSON.stringify([stateOf(c), Array.from(new Uint8Array(c.buf, OUT, N * 16)),
+      c.fpu.cw, c.fpu.sw, c.fpu.tw, c.fpu.regs.map(x => [x.se, String(x.m)])]);
+  };
+  for (let rc = 0; rc < 4; rc++) for (const seed of [1, 42, 777, 20261218])
+    check(runX(false, rc, seed) === runX(true, rc, seed), 'x87 PC24 inline 差分 rc=' + rc + ' seed=' + seed);
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');

@@ -72,7 +72,7 @@
     drop: [0x1a],
     if_i32: [0x04, 0x7f],                // if（結果 i32）
     else: [0x05],
-    i32_ge_u: [0x4f],
+    i32_ge_u: [0x4f], i32_gt_s: [0x4a],
     // 通用指令（L-M2 以後）用到的運算
     i32_gt_u: [0x4b], i32_le_u: [0x4d], i32_ge_s: [0x4e],
     i32_clz: [0x67], i32_ctz: [0x68],   // bsf／bsr／tzcnt／lzcnt（0 的 clz／ctz 都是 32，與直譯器相同）
@@ -87,6 +87,7 @@
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
     i64_add: [0x7c], i64_or: [0x84], i64_shl: [0x86], i64_div_u: [0x80], i64_rem_u: [0x82], i64_le_u: [0x58],
     i64_div_s: [0x7f], i64_rem_s: [0x81], i64_eq: [0x51], i64_lt_s: [0x53], i64_gt_s: [0x55],   // idiv（HANDOFF 2.135）
+    i64_sub: [0x7d], i64_and: [0x83], i64_clz: [0x79], i64_eqz: [0x50], i64_lt_u: [0x54], i64_gt_u: [0x56],   // x87 PC24 inline（§2.147）
     i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],
     // comis／ucomis 用：浮點載入（align 提示 0，客體位址可未對齊）、比較、位元重釋、f32→f64 提升
     f32_load: (offset) => [0x2a].concat(uleb(0), uleb(offset >>> 0)),
@@ -154,10 +155,13 @@
     const exportSec = section(0x07, [0x01].concat(str('blk'), [0x00], uleb(blkIdx)));
 
     const nLocalsF64 = opts.nLocalsF64 >>> 0;
+    const nLocalsI64 = opts.nLocalsI64 >>> 0;   // §2.147：x87 inline 的 i64 暫存（排在 i32 之後、f64 之前）
     const localGroups = [];
     if (nLocals > 0) localGroups.push(...uleb(nLocals), 0x7f);
+    if (nLocalsI64 > 0) localGroups.push(...uleb(nLocalsI64), 0x7e);
     if (nLocalsF64 > 0) localGroups.push(...uleb(nLocalsF64), 0x7c);
-    const locals = [localGroups.length ? (nLocals > 0 && nLocalsF64 > 0 ? 2 : 1) : 0].concat(localGroups);
+    const nGroups = (nLocals > 0) + (nLocalsI64 > 0) + (nLocalsF64 > 0);
+    const locals = [nGroups].concat(localGroups);
     // guard 函式本體（§2.101）：原本每個記憶體存取都 inline 一份約 55–75 bytes 的
     // 範圍＋頁權限檢查（nullGuard），占產出 wasm 的大宗、也是 emitMs 的大宗。抽成模組內
     // 函式後每處只剩 i32.const need／sz＋call（約 7 bytes）；檢查邏輯只寫一份。

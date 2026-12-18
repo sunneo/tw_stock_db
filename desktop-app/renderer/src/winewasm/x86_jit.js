@@ -46,8 +46,8 @@
   const PFL = 23;           // 奇偶旗標 PF（狀態區 slot 18）
   const PFT = 24;           // PF 計算專用的暫存（不與 T1 共用：T1 可能正裝著要寫回的結果）
   const X0 = 25;   // SSE 來源 lane 快照（X0..X3）；dst 快照借用 A、B、R、T1
-  const NLOCALS = 29;   // i32 locals 個數
-  const F0 = 29, F1 = 30;   // f64 locals（在 i32 locals 之後；comis 的兩個運算元）
+  const NLOCALS = 49;   // i32 locals 個數（29..48 為 x87 inline 暫存，§2.147）
+  const F0 = 52, F1 = 53;   // f64 locals（i32 49 個＋i64 3 個之後；comis 的兩個運算元）
   const ESP = 4;
   const MAX_CBLOCKS = 96;   // §2.136：32 時 Storm PKWARE 解壓迴圈頭（2c54a）被 BFS 擠出複合區塊，每圈回分派（2c551 入口 39 萬次/14.4s）
   const MAX_CINSTR = 4096;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
@@ -1378,6 +1378,443 @@
       }
     };
 
+    // ---- x87 PC24 inline（§2.147）----
+    // WinQuake 熱迴圈每幀約 12 萬條 x87 全走 env.esc（寫回/重載 13 個暫存器＋JS 直譯一條）。
+    // 這裡把 PC=24、例外全遮罩、運算元 24 位元精確的常用子集直接翻成 wasm 整數運算，
+    // 逐位元複製 x87.js f24Arith/f24Store 語意（mant24＋se mirror 在狀態區 slot 64..83，
+    // 同步見 x86_subset fpuMirrorIn/Out）。gate 不過（非 PC24、未遮罩、空暫存器、mant24=-1、
+    // 指數超出 ±1000、除以零、m32 inf/NaN 等）就走原 escape，直譯器是權威語意。
+    // gate 全部在任何狀態變更之前檢查；記憶體運算元先載入（guard fault 與直譯器相同）。
+    const FPD = 29, FQS = 30, FSW = 31, FCW = 32, FTW = 33;          // phys dst/src、sw、cw、tw
+    const FAN = 34, FAM = 35, FAE = 36, FBN = 37, FBM = 38, FBE = 39;   // 運算元 a/b：neg/mant/exp
+    const FRN = 40, FE2 = 41, FSTK = 42, FTMP = 43, FBITS = 44;    // 結果 neg、e2、sticky、暫存、m32 bits
+    const FBL = 45, FSH = 46, FUP = 47, FRC = 48;                  // roundStore：bitlen、shift、up、rc
+    const FM = 49, FK64 = 50, FH64 = 51;                           // i64：結果 mantissa、keep、half/rem
+    const slotLoad = (n, dst) => { emit(op.i32_const(S + 4 * n)); emit(op.i32_load(0)); emit(op.local_set(dst)); };
+    const slotStore = (n, src) => { emit(op.i32_const(S + 4 * n)); emit(op.local_get(src)); emit(op.i32_store(0)); };
+    // 實體暫存器 p（local）的 mant/se 位址推到堆疊：mant 在 S+272+8p、se 在 S+276+8p
+    const regAddr = (p, isSe) => { emit(op.i32_const(S + (isSe ? 276 : 272))); emit(op.local_get(p)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add); };
+    const regLoad = (p, isSe, dst) => { regAddr(p, isSe); emit(op.i32_load(0)); emit(op.local_set(dst)); };
+    const regStore = (p, isSe, src) => { regAddr(p, isSe); emit(op.local_get(src)); emit(op.i32_store(0)); };
+    const topTo = (dst, delta) => {   // dst = (top + delta) & 7
+      emit(op.local_get(FSW)); emit(op.i32_const(11)); emit(op.i32_shr_u); emit(op.i32_const(delta)); emit(op.i32_add);
+      emit(op.i32_const(7)); emit(op.i32_and); emit(op.local_set(dst));
+    };
+    const tagOf = (p) => { emit(op.local_get(FTW)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); };
+    const setTag = (p, tag) => {
+      emit(op.local_get(FTW)); emit(op.i32_const(3)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
+      emit(op.i32_const(-1)); emit(op.i32_xor); emit(op.i32_and);
+      emit(op.i32_const(tag)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
+      emit(op.i32_or); emit(op.local_set(FTW));
+    };
+    const popEmit = () => {   // pop ST0：tag=empty、top+1（x87.js pop）
+      topTo(FTMP, 0);
+      emit(op.local_get(FTW)); emit(op.i32_const(3)); emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
+      emit(op.i32_or); emit(op.local_set(FTW));
+      emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
+      emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_const(7)); emit(op.i32_and);
+      emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+    };
+    const loadRegOp = (p, nL, mL, eL) => {
+      regLoad(p, false, mL); regLoad(p, true, FTMP);
+      emit(op.local_get(FTMP)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(nL));
+      emit(op.local_get(FTMP)); emit(op.i32_const(0x7fff)); emit(op.i32_and); emit(op.i32_const(16383)); emit(op.i32_sub); emit(op.local_set(eL));
+    };
+    // m32 bits（FBITS）解為運算元 b（f24FromF32）；呼叫端已 gate exp8 != 0xff
+    const loadF32Op = () => {
+      emit(op.local_get(FBITS)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(FBN));
+      emit(op.local_get(FBITS)); emit(op.i32_const(23)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.local_set(FTMP));
+      emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FBITS)); emit(op.i32_const(0x7fffff)); emit(op.i32_and); emit(op.local_set(FBM));
+      emit(op.i32_const(-126)); emit(op.local_set(FBE));
+      emit(op.local_get(FBM)); emit(op.if_void);
+      emit(op.loop);
+      emit(op.local_get(FBM)); emit(op.i32_const(0x800000)); emit(op.i32_lt_u); emit(op.if_void);
+      emit(op.local_get(FBM)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.local_set(FBM));
+      emit(op.local_get(FBE)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(FBE));
+      emit(op.br(1));
+      emit(op.end); emit(op.end);
+      emit(op.else);
+      emit(op.i32_const(0)); emit(op.local_set(FBE));
+      emit(op.end);
+      emit(op.else);
+      emit(op.local_get(FBITS)); emit(op.i32_const(0x7fffff)); emit(op.i32_and); emit(op.i32_const(0x800000)); emit(op.i32_or); emit(op.local_set(FBM));
+      emit(op.local_get(FTMP)); emit(op.i32_const(127)); emit(op.i32_sub); emit(op.local_set(FBE));
+      emit(op.end);
+    };
+    const gateInit = () => { emit(op.i32_const(1)); emit(op.local_set(TK)); };
+    const gateAnd = (condFn) => { emit(op.local_get(TK)); condFn(); emit(op.i32_and); emit(op.local_set(TK)); };
+    const gateCommon = () => {   // mirror valid＋PC24＋例外全遮罩（f24Gate）
+      gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+      gateAnd(() => { emit(op.local_get(FCW)); emit(op.i32_const(0x3f)); emit(op.i32_and); emit(op.i32_const(0x3f)); emit(op.i32_eq); });
+      gateAnd(() => { emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz); });
+    };
+    const gateRegOp = (p, mL, eL) => {   // tag 非空、mant>=0、指數 ±1000 內（f24FromReg）
+      gateAnd(() => { tagOf(p); emit(op.i32_const(3)); emit(op.i32_ne); });
+      gateAnd(() => { emit(op.local_get(mL)); emit(op.i32_const(0)); emit(op.i32_ge_s); });
+      gateAnd(() => {
+        emit(op.local_get(mL)); emit(op.i32_eqz);
+        emit(op.local_get(eL)); emit(op.i32_const(1000)); emit(op.i32_add); emit(op.i32_const(2000)); emit(op.i32_le_u);
+        emit(op.i32_or);
+      });
+    };
+    const zeroStore = () => {   // f24StoreZero（de=false）：FRN=neg，寫入 FPD
+      emit(op.local_get(FSW)); emit(op.i32_const(~0x200)); emit(op.i32_and); emit(op.local_set(FSW));
+      emit(op.local_get(FRN)); emit(op.i32_const(15)); emit(op.i32_shl); emit(op.local_set(FTMP));
+      regStore(FPD, true, FTMP);
+      emit(op.i32_const(0)); emit(op.local_set(FTMP)); regStore(FPD, false, FTMP);
+      setTag(FPD, 1);
+    };
+    // FM（i64 正整數）× 2^FE2、sticky FSTK、neg FRN，依 RC 捨入 24 位元寫入 FPD（f24Store）
+    const roundStore = () => {
+      emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));
+      emit(op.i64_const(64)); emit(op.local_get(FM)); emit(op.i64_clz); emit(op.i64_sub); emit(op.i32_wrap_i64); emit(op.local_set(FBL));
+      emit(op.local_get(FBL)); emit(op.i32_const(24)); emit(op.i32_sub); emit(op.local_set(FSH));
+      emit(op.i32_const(0)); emit(op.local_set(FUP));
+      emit(op.local_get(FSH)); emit(op.i32_const(0)); emit(op.i32_gt_s); emit(op.if_void);
+      // keep = FM >> shift；rem = FM - (keep << shift) -> FH64；half = 1 << (shift-1) 比較用
+      emit(op.local_get(FM)); emit(op.local_get(FSH)); emit(op.i64_extend_i32_u); emit(op.i64_shr_u); emit(op.local_set(FK64));
+      emit(op.local_get(FM)); emit(op.local_get(FK64)); emit(op.local_get(FSH)); emit(op.i64_extend_i32_u); emit(op.i64_shl); emit(op.i64_sub); emit(op.local_set(FH64));
+      // RC=0 的 up（此時 FSTK 仍是 stickyOrig）：rem>half || (rem==half && (stickyOrig || keep&1))
+      emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.i64_const(1)); emit(op.local_get(FSH)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i64_extend_i32_u); emit(op.i64_shl); emit(op.local_set(FM));
+      emit(op.local_get(FH64)); emit(op.local_get(FM)); emit(op.i64_gt_u);
+      emit(op.local_get(FH64)); emit(op.local_get(FM)); emit(op.i64_eq);
+      emit(op.local_get(FSTK)); emit(op.local_get(FK64)); emit(op.i64_const(1)); emit(op.i64_and); emit(op.i32_wrap_i64); emit(op.i32_or);
+      emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FUP));
+      emit(op.end);
+      // inexact -> FSTK（rem!=0 || stickyOrig）
+      emit(op.local_get(FH64)); emit(op.i64_eqz); emit(op.i32_eqz); emit(op.local_get(FSTK)); emit(op.i32_or); emit(op.local_set(FSTK));
+      emit(op.else);
+      // shift<=0：keep = FM << -shift；inexact = sticky
+      emit(op.local_get(FM)); emit(op.i32_const(0)); emit(op.local_get(FSH)); emit(op.i32_sub); emit(op.i64_extend_i32_u); emit(op.i64_shl); emit(op.local_set(FK64));
+      emit(op.end);
+      // directed RC 的 up（RC=0 已在上面分支處理時另行設定，見 roundStoreUp）
+      emit(op.local_get(FSTK)); emit(op.if_void);
+      emit(op.local_get(FRC)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.local_get(FRN)); emit(op.i32_and);
+      emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.local_get(FRN)); emit(op.i32_eqz); emit(op.i32_and);
+      emit(op.i32_or); emit(op.local_get(FUP)); emit(op.i32_or); emit(op.local_set(FUP));
+      emit(op.end);
+      // keep += up；C1=up；PE|=inexact
+      emit(op.local_get(FK64)); emit(op.local_get(FUP)); emit(op.i64_extend_i32_u); emit(op.i64_add); emit(op.local_set(FK64));
+      emit(op.local_get(FSW)); emit(op.i32_const(~0x200)); emit(op.i32_and);
+      emit(op.local_get(FUP)); emit(op.i32_const(9)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+      emit(op.local_get(FSTK)); emit(op.if_void);
+      emit(op.local_get(FSW)); emit(op.i32_const(0x20)); emit(op.i32_or); emit(op.local_set(FSW));
+      emit(op.end);
+      // E = FE2 + FBL - 1 -> FTMP；keep>=2^24 則 keep>>=1、E++
+      emit(op.local_get(FE2)); emit(op.local_get(FBL)); emit(op.i32_add); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(FTMP));
+      emit(op.local_get(FK64)); emit(op.i64_const(0x1000000)); emit(op.i64_lt_u); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FK64)); emit(op.i64_const(1)); emit(op.i64_shr_u); emit(op.local_set(FK64));
+      emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.local_set(FTMP));
+      emit(op.end);
+      // se = (neg<<15) | (E+16383)；mant = keep
+      emit(op.local_get(FRN)); emit(op.i32_const(15)); emit(op.i32_shl);
+      emit(op.local_get(FTMP)); emit(op.i32_const(16383)); emit(op.i32_add); emit(op.i32_or); emit(op.local_set(FTMP));
+      regStore(FPD, true, FTMP);
+      emit(op.local_get(FK64)); emit(op.i32_wrap_i64); emit(op.local_set(FTMP));
+      regStore(FPD, false, FTMP);
+      setTag(FPD, 0);
+    };
+    const swapAB = () => {
+      for (const [x, y] of [[FAN, FBN], [FAM, FBM], [FAE, FBE]]) {
+        emit(op.local_get(x)); emit(op.local_set(FTMP));
+        emit(op.local_get(y)); emit(op.local_set(x));
+        emit(op.local_get(FTMP)); emit(op.local_set(y));
+      }
+    };
+    // f24Arith：opKey 0 add、1 mul、4 sub、5 subr、6 div、7 divr；結果寫 FPD（呼叫端已 gate，div 已 gate bm!=0）
+    const arithEmit = (opKey) => {
+      let op2 = opKey;
+      if (opKey === 4) { emit(op.local_get(FBN)); emit(op.i32_const(1)); emit(op.i32_xor); emit(op.local_set(FBN)); op2 = 0; }
+      else if (opKey === 5) { swapAB(); emit(op.local_get(FBN)); emit(op.i32_const(1)); emit(op.i32_xor); emit(op.local_set(FBN)); op2 = 0; }
+      else if (opKey === 7) { swapAB(); op2 = 6; }
+      if (op2 === 1) {   // mul
+        emit(op.local_get(FAN)); emit(op.local_get(FBN)); emit(op.i32_xor); emit(op.local_set(FRN));
+        emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.i32_or); emit(op.if_void);
+        zeroStore();
+        emit(op.else);
+        emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.i64_mul); emit(op.local_set(FM));
+        emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_add); emit(op.i32_const(46)); emit(op.i32_sub); emit(op.local_set(FE2));
+        emit(op.i32_const(0)); emit(op.local_set(FSTK));
+        roundStore();
+        emit(op.end);
+        return;
+      }
+      if (op2 === 6) {   // div（bm!=0 已 gate）
+        emit(op.local_get(FAN)); emit(op.local_get(FBN)); emit(op.i32_xor); emit(op.local_set(FRN));
+        emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.if_void);
+        zeroStore();
+        emit(op.else);
+        emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.i64_const(27)); emit(op.i64_shl);
+        emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.i64_div_u); emit(op.local_set(FM));
+        emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.i64_const(27)); emit(op.i64_shl);
+        emit(op.local_get(FM)); emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.i64_mul); emit(op.i64_sub);
+        emit(op.i64_eqz); emit(op.i32_eqz); emit(op.local_set(FSTK));
+        emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_sub); emit(op.i32_const(27)); emit(op.i32_sub); emit(op.local_set(FE2));
+        roundStore();
+        emit(op.end);
+        return;
+      }
+      // add（sub/subr 已轉帶號）
+      emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.i32_and); emit(op.if_void);
+      // 雙零：neg = an==bn ? an : rc==1
+      emit(op.local_get(FAN)); emit(op.local_get(FBN)); emit(op.i32_eq); emit(op.if_i32);
+      emit(op.local_get(FAN));
+      emit(op.else);
+      emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(1)); emit(op.i32_eq);
+      emit(op.end); emit(op.local_set(FRN));
+      zeroStore();
+      emit(op.else);
+      emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FBN)); emit(op.local_set(FRN));
+      emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.local_set(FM));
+      emit(op.local_get(FBE)); emit(op.i32_const(23)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(0)); emit(op.local_set(FSTK));
+      roundStore();
+      emit(op.else);
+      emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FAN)); emit(op.local_set(FRN));
+      emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.local_set(FM));
+      emit(op.local_get(FAE)); emit(op.i32_const(23)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(0)); emit(op.local_set(FSTK));
+      roundStore();
+      emit(op.else);
+      emit(op.local_get(FAN)); emit(op.local_get(FBN)); emit(op.i32_eq); emit(op.if_void);
+      // 同號：確保 ae>=be
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_lt_s); emit(op.if_void); swapAB(); emit(op.end);
+      emit(op.local_get(FAN)); emit(op.local_set(FRN));
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_sub); emit(op.local_set(FTMP));   // diff
+      emit(op.local_get(FTMP)); emit(op.i32_const(27)); emit(op.i32_gt_s); emit(op.if_void);
+      emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.local_set(FM));
+      emit(op.local_get(FAE)); emit(op.i32_const(23)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(1)); emit(op.local_set(FSTK));
+      emit(op.else);
+      emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.local_get(FTMP)); emit(op.i64_extend_i32_u); emit(op.i64_shl);
+      emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.i64_add); emit(op.local_set(FM));
+      emit(op.local_get(FBE)); emit(op.i32_const(23)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(0)); emit(op.local_set(FSTK));
+      emit(op.end);
+      roundStore();
+      emit(op.else);
+      // 異號：確保 |a|>=|b|（ae<be 或 ae==be&&am<bm 則交換），neg=an
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_lt_s);
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_eq);
+      emit(op.local_get(FAM)); emit(op.local_get(FBM)); emit(op.i32_lt_u); emit(op.i32_and);
+      emit(op.i32_or); emit(op.if_void); swapAB(); emit(op.end);
+      emit(op.local_get(FAN)); emit(op.local_set(FRN));
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_eq);
+      emit(op.local_get(FAM)); emit(op.local_get(FBM)); emit(op.i32_eq); emit(op.i32_and); emit(op.if_void);
+      emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
+      emit(op.i32_const(1)); emit(op.i32_eq); emit(op.local_set(FRN));
+      zeroStore();
+      emit(op.else);
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_sub); emit(op.local_set(FTMP));
+      emit(op.local_get(FTMP)); emit(op.i32_const(27)); emit(op.i32_gt_s); emit(op.if_void);
+      emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.i64_const(8)); emit(op.i64_mul); emit(op.i64_const(1)); emit(op.i64_sub); emit(op.local_set(FM));
+      emit(op.local_get(FAE)); emit(op.i32_const(26)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(1)); emit(op.local_set(FSTK));
+      emit(op.else);
+      emit(op.local_get(FAM)); emit(op.i64_extend_i32_u); emit(op.local_get(FTMP)); emit(op.i64_extend_i32_u); emit(op.i64_shl);
+      emit(op.local_get(FBM)); emit(op.i64_extend_i32_u); emit(op.i64_sub); emit(op.local_set(FM));
+      emit(op.local_get(FBE)); emit(op.i32_const(23)); emit(op.i32_sub); emit(op.local_set(FE2));
+      emit(op.i32_const(0)); emit(op.local_set(FSTK));
+      emit(op.end);
+      roundStore();
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+    };
+    // fcom：a/b 已載入，設 sw C3/C2/C0（有限值，無 IE）
+    const fcomEmit = () => {
+      emit(op.i32_const(0)); emit(op.local_set(FTMP));   // rel: 0 eq、1 lt、2 gt
+      // 零運算元先處理（零的 exp 欄位無意義，不能進量值比較）
+      emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.local_get(FBM)); emit(op.i32_const(0)); emit(op.i32_ne); emit(op.i32_and); emit(op.if_void);
+      emit(op.local_get(FBN)); emit(op.if_i32); emit(op.i32_const(2)); emit(op.else); emit(op.i32_const(1)); emit(op.end); emit(op.local_set(FTMP));
+      emit(op.end);
+      emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne); emit(op.i32_and); emit(op.if_void);
+      emit(op.local_get(FAN)); emit(op.if_i32); emit(op.i32_const(1)); emit(op.else); emit(op.i32_const(2)); emit(op.end); emit(op.local_set(FTMP));
+      emit(op.end);
+      emit(op.local_get(FAM)); emit(op.local_get(FBM)); emit(op.i32_and); emit(op.if_void);
+      emit(op.local_get(FAN)); emit(op.local_get(FBN)); emit(op.i32_ne); emit(op.if_void);
+      emit(op.local_get(FAN)); emit(op.if_i32); emit(op.i32_const(1)); emit(op.else); emit(op.i32_const(2)); emit(op.end); emit(op.local_set(FTMP));
+      emit(op.else);
+      // 同號比量值：ae/be、am/bm
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_ne); emit(op.if_void);
+      emit(op.local_get(FAE)); emit(op.local_get(FBE)); emit(op.i32_lt_s); emit(op.if_i32); emit(op.i32_const(1)); emit(op.else); emit(op.i32_const(2)); emit(op.end); emit(op.local_set(FTMP));
+      emit(op.else);
+      emit(op.local_get(FAM)); emit(op.local_get(FBM)); emit(op.i32_ne); emit(op.if_void);
+      emit(op.local_get(FAM)); emit(op.local_get(FBM)); emit(op.i32_lt_u); emit(op.if_i32); emit(op.i32_const(1)); emit(op.else); emit(op.i32_const(2)); emit(op.end); emit(op.local_set(FTMP));
+      emit(op.end);
+      emit(op.end);
+      emit(op.local_get(FAN)); emit(op.if_void);   // 負數反轉 lt/gt
+      emit(op.local_get(FTMP)); emit(op.if_void);
+      emit(op.i32_const(3)); emit(op.local_get(FTMP)); emit(op.i32_sub); emit(op.local_set(FTMP));
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+      emit(op.end);
+      emit(op.local_get(FSW)); emit(op.i32_const(~0x4500)); emit(op.i32_and); emit(op.local_set(FSW));
+      emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.if_void);
+      emit(op.local_get(FSW)); emit(op.i32_const(0x100)); emit(op.i32_or); emit(op.local_set(FSW));
+      emit(op.end);
+      emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FSW)); emit(op.i32_const(0x4000)); emit(op.i32_or); emit(op.local_set(FSW));
+      emit(op.end);
+    };
+    const copyReg = (dst, src) => {   // mant/se/tag 複製（mant=-1 也精確）
+      regLoad(src, false, FTMP); regStore(dst, false, FTMP);
+      regLoad(src, true, FTMP); regStore(dst, true, FTMP);
+      tagOf(src); emit(op.local_set(FBITS)); setTagDyn(dst, FBITS);
+    };
+    const setTagDyn = (p, tagLocal) => {
+      emit(op.local_get(FTW)); emit(op.i32_const(3)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
+      emit(op.i32_const(-1)); emit(op.i32_xor); emit(op.i32_and);
+      emit(op.local_get(tagLocal)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
+      emit(op.i32_or); emit(op.local_set(FTW));
+    };
+    // 主入口：ins.op==='x87'。不支援的形狀丟 translate 錯誤走 escape（emitSafe）。
+    const x87Emit = (ins) => {
+      const b = ins.b, reg = ins.reg, i = ins.sti;
+      const ARITH_DC = { 0: 0, 1: 1, 4: 5, 5: 4, 6: 7, 7: 6 };
+      // 決定形狀；不支援直接丟出（在任何 emit 之前）
+      let kind = null, opKey = -1, popAfter = false;
+      if (ins.mem) {
+        if (b === 0xd8 && (reg === 0 || reg === 1 || reg === 4 || reg === 5 || reg === 6 || reg === 7)) { kind = 'arithMem'; opKey = reg; }
+        else if (b === 0xd8 && (reg === 2 || reg === 3)) { kind = 'fcomMem'; popAfter = reg === 3; }
+        else if (b === 0xd9 && reg === 0) kind = 'fldMem';
+        else if (b === 0xd9 && (reg === 2 || reg === 3)) { kind = 'fstMem'; popAfter = reg === 3; }
+      } else {
+        if (b === 0xd8 && (reg === 0 || reg === 1 || reg === 4 || reg === 5 || reg === 6 || reg === 7)) { kind = 'arithReg'; opKey = reg; }
+        else if (b === 0xd8 && (reg === 2 || reg === 3)) { kind = 'fcomReg'; popAfter = reg === 3; }
+        else if (b === 0xd9 && reg === 0) kind = 'fldReg';
+        else if (b === 0xd9 && reg === 1) kind = 'fxch';
+        else if (b === 0xd9 && reg === 2 && i === 0) kind = 'fnop';
+        else if (b === 0xd9 && reg === 4 && (i === 0 || i === 1)) kind = i === 0 ? 'fchs' : 'fabs';
+        else if (b === 0xdc && ARITH_DC[reg] !== undefined) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; }
+        else if (b === 0xde && ARITH_DC[reg] !== undefined && !(reg === 3 && i === 1)) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; popAfter = true; }
+        else if (b === 0xdd && (reg === 2 || reg === 3)) { kind = 'fstReg'; popAfter = reg === 3; }
+        else if (b === 0xdd && (reg === 4 || reg === 5)) { kind = 'fcomReg'; popAfter = reg === 5; }
+        else if (b === 0xdf && reg === 4 && i === 0) kind = 'fnstsw';
+      }
+      if (!kind) throw new Error('translate: unknown op x87');
+      if (kind === 'fnop') return;
+      memWrite = true;   // x87 可能寫記憶體/狀態：越界不重跑（與 escape 相同保守）
+      slotLoad(64, FCW); slotLoad(65, FSW); slotLoad(66, FTW);
+      gateInit();
+      // 記憶體運算元先載入 FBITS（fstMem 只算 EA，存入在 gate 後）
+      if (ins.mem) {
+        addrEmit(ins.mem); nullGuard(4, kind === 'fstMem' ? 2 : 1); emit(op.local_set(EA));
+        if (kind !== 'fstMem') { emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_set(FBITS)); }
+      }
+      // 依形狀載入運算元＋gate
+      if (kind === 'arithMem' || kind === 'fcomMem') {
+        topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE); loadF32Op();
+        gateCommon(); gateRegOp(FPD, FAM, FAE);
+        gateAnd(() => { emit(op.local_get(FBITS)); emit(op.i32_const(23)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_const(0xff)); emit(op.i32_ne); });
+        if (opKey === 6) gateAnd(() => { emit(op.local_get(FBM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+        if (opKey === 7) gateAnd(() => { emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+      } else if (kind === 'fldMem') {
+        gateCommon();
+        gateAnd(() => { emit(op.local_get(FBITS)); emit(op.i32_const(23)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_const(0xff)); emit(op.i32_ne); });
+        loadF32Op();
+      } else if (kind === 'fstMem') {
+        topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
+        gateCommon(); gateRegOp(FPD, FAM, FAE);
+        gateAnd(() => {
+          emit(op.local_get(FAM)); emit(op.i32_eqz);
+          emit(op.local_get(FAE)); emit(op.i32_const(126)); emit(op.i32_add); emit(op.i32_const(253)); emit(op.i32_le_u);
+          emit(op.i32_or);
+        });
+      } else if (kind === 'arithReg' || kind === 'fcomReg') {
+        topTo(FPD, 0); topTo(FQS, i);
+        loadRegOp(FPD, FAN, FAM, FAE); loadRegOp(FQS, FBN, FBM, FBE);
+        gateCommon(); gateRegOp(FPD, FAM, FAE); gateRegOp(FQS, FBM, FBE);
+        if (opKey === 6) gateAnd(() => { emit(op.local_get(FBM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+        if (opKey === 7) gateAnd(() => { emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+      } else if (kind === 'arithRegRev') {
+        topTo(FQS, 0); topTo(FPD, i);
+        loadRegOp(FPD, FAN, FAM, FAE); loadRegOp(FQS, FBN, FBM, FBE);
+        gateCommon(); gateRegOp(FPD, FAM, FAE); gateRegOp(FQS, FBM, FBE);
+        if (opKey === 6) gateAnd(() => { emit(op.local_get(FBM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+        if (opKey === 7) gateAnd(() => { emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne); });
+      } else if (kind === 'fldReg') {
+        topTo(FQS, i); topTo(FPD, 7);
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+        gateAnd(() => { tagOf(FQS); emit(op.i32_const(3)); emit(op.i32_ne); });
+        // 非 24 精確值（mant=-1）的 64 位元 m 只在 JS 物件裡，mirror 搬移會遺失且讓物件 mant24 stale：
+        // copy/swap 只准精確值，其餘走 escape（§2.147 Bad surface extents 根因）
+        regLoad(FQS, false, FTMP); gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); });
+      } else if (kind === 'fxch' || kind === 'fstReg') {
+        topTo(FPD, 0); topTo(FQS, i);
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+        gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
+        regLoad(FPD, false, FTMP); gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); });
+        if (kind === 'fxch') { gateAnd(() => { tagOf(FQS); emit(op.i32_const(3)); emit(op.i32_ne); });
+          regLoad(FQS, false, FTMP); gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); }); }
+      } else if (kind === 'fchs' || kind === 'fabs') {
+        topTo(FPD, 0);
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+        gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
+      } else if (kind === 'fnstsw') {
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+      }
+      emit(op.local_get(TK)); emit(op.if_void);
+      // ---- inline 本體 ----
+      if (kind === 'arithMem' || kind === 'arithReg' || kind === 'arithRegRev') arithEmit(opKey);
+      else if (kind === 'fcomMem' || kind === 'fcomReg') fcomEmit();
+      else if (kind === 'fldMem') {
+        topTo(FPD, 7);
+        emit(op.local_get(FBN)); emit(op.local_set(FRN));
+        emit(op.local_get(FBM)); emit(op.i32_eqz); emit(op.if_void);
+        zeroStore();
+        emit(op.else);
+        emit(op.local_get(FBN)); emit(op.i32_const(15)); emit(op.i32_shl);
+        emit(op.local_get(FBE)); emit(op.i32_const(16383)); emit(op.i32_add); emit(op.i32_or); emit(op.local_set(FTMP));
+        regStore(FPD, true, FTMP); regStore(FPD, false, FBM); setTag(FPD, 0);
+        emit(op.end);
+        emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
+        emit(op.local_get(FPD)); emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+      } else if (kind === 'fstMem') {
+        emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.if_i32);
+        emit(op.local_get(FAN)); emit(op.i32_const(31)); emit(op.i32_shl);
+        emit(op.else);
+        emit(op.local_get(FAN)); emit(op.i32_const(31)); emit(op.i32_shl);
+        emit(op.local_get(FAE)); emit(op.i32_const(127)); emit(op.i32_add); emit(op.i32_const(23)); emit(op.i32_shl); emit(op.i32_or);
+        emit(op.local_get(FAM)); emit(op.i32_const(0x7fffff)); emit(op.i32_and); emit(op.i32_or);
+        emit(op.end); emit(op.local_set(FBITS));
+        emit(op.local_get(EA)); emit(op.local_get(FBITS)); emit(op.i32_store(0));
+      } else if (kind === 'fldReg') {
+        copyReg(FPD, FQS);
+        emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
+        emit(op.local_get(FPD)); emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+      } else if (kind === 'fxch') {
+        regLoad(FPD, false, FTMP); regLoad(FQS, false, FBITS); regStore(FPD, false, FBITS); regStore(FQS, false, FTMP);
+        regLoad(FPD, true, FTMP); regLoad(FQS, true, FBITS); regStore(FPD, true, FBITS); regStore(FQS, true, FTMP);
+        tagOf(FPD); emit(op.local_set(FTMP)); tagOf(FQS); emit(op.local_set(FBITS));
+        setTagDyn(FPD, FBITS); setTagDyn(FQS, FTMP);
+      } else if (kind === 'fstReg') {
+        copyReg(FQS, FPD);
+      } else if (kind === 'fchs') {
+        regLoad(FPD, true, FTMP);
+        emit(op.local_get(FTMP)); emit(op.i32_const(0x8000)); emit(op.i32_xor); emit(op.local_set(FTMP));
+        regStore(FPD, true, FTMP);
+      } else if (kind === 'fabs') {
+        regLoad(FPD, true, FTMP);
+        emit(op.local_get(FTMP)); emit(op.i32_const(0x7fff)); emit(op.i32_and); emit(op.local_set(FTMP));
+        regStore(FPD, true, FTMP);
+      } else if (kind === 'fnstsw') {
+        emit(op.local_get(0)); emit(op.i32_const(~0xffff)); emit(op.i32_and);
+        emit(op.local_get(FSW)); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(0));
+      }
+      if (popAfter) popEmit();
+      slotStore(65, FSW); slotStore(66, FTW);
+      emit(op.else);
+      escapeEmit(ins, 'x87 inline gate fallback');
+      emit(op.end);
+    };
     const emitInstr = (ins, need) => {
       switch (ins.op) {
         case 'nop': return;
@@ -1403,6 +1840,7 @@
           alu(ins.delta < 0, true, ins.d, { imm: 1 }, true, need);
           return;
         case 'gx': emitGx(ins); return;
+        case 'x87': x87Emit(ins); return;
         case 'str': strOp(ins); return;
         default: throw new Error('translate: unknown op ' + ins.op);
       }
@@ -1578,7 +2016,7 @@
     emit(op.ret);
     lastReexec = !memWrite;
     const bytes = E.buildBlockModule({
-      minPages: o.minPages, nLocals: NLOCALS, nLocalsF64: 2, body: buf.subarray(0, blen), shared,
+      minPages: o.minPages, nLocals: NLOCALS, nLocalsI64: 3, nLocalsF64: 2, body: buf.subarray(0, blen), shared,
       tableMin: chain ? o.tableLength() : undefined,
       escape: hasEsc,
       guard: { cacheAddr: o.cacheAddr, protAddr: o.protAddr, pageProt: PP },
