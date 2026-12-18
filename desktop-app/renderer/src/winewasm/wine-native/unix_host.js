@@ -185,14 +185,18 @@ class UnixHost {
         const cands = [];
         const mainOps = dv2.getUint32(cur + 8, true);
         for (let a = 0x400000; a + 160 < this.srv.heapTop; a += 4) {
-          if (a !== cur && dv2.getUint32(a + 8, true) === mainOps && dv2.getUint32(a, true) > 0 && dv2.getUint32(a, true) < 100) {
+          // §2.169：thread struct word17（+68）是 tid（主執行緒 36、winmm 40、Storm 44 實測）。
+          // 舊掃描只比 ops 指標，第二個 coop 執行緒會誤取第一個的 struct（cands[0]），
+          // 兩個執行緒共用同一 wsrv current，select/wake 路由全混在一起（Diablo+dsound
+          // Storm 執行緒等 event 164 永不醒）。以 tid 精確匹配新執行緒 struct。
+          if (a !== cur && dv2.getUint32(a + 68, true) === tid && dv2.getUint32(a + 8, true) === mainOps && dv2.getUint32(a, true) > 0 && dv2.getUint32(a, true) < 100) {
             cands.push('0x' + a.toString(16) + ':' + Array.from({ length: 20 }, (_, i) => '0x' + dv2.getUint32(a + 4 * i, true).toString(16)).join(','));
             if (cands.length >= 8) break;
           }
         }
         console.log('COOPSCAN tid=' + tid + ' mainTidWord=' + mainTid + ' mainOps=0x' + mainOps.toString(16) + ' mainW8=0x' + mainW8.toString(16) + ' cands=' + cands.join(' | '));
         // §2.164：存下新 thread struct 指標供排程器切換 wsrv current（m0_run.js）；主執行緒指標一併記。
-        if (cands.length) { this.coopSeen = true; this.mainSrvThread = cur; (this.coopSrvThreads = this.coopSrvThreads || []).push(parseInt(cands[0].split(':')[0], 16)); }
+        if (cands.length) { this.coopSeen = true; this.mainSrvThread = cur; const ptr = parseInt(cands[0].split(':')[0], 16); this.coopSrvThreads = this.coopSrvThreads || []; if (!this.coopSrvThreads.includes(ptr)) this.coopSrvThreads.push(ptr); }
       }
       console.log('COOPREQ ' + nm + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' cur=0x' + cur.toString(16) + ' hdr=' + Array.from({ length: Math.min(10, header.length >> 2) }, (_, i) => header.readInt32LE(i * 4)).join(',') + ' var=' + Array.from({ length: Math.min(16, varBytes.length >> 2) }, (_, i) => Buffer.from(varBytes).readInt32LE(i * 4)).join(',') + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
     }

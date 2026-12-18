@@ -161265,6 +161265,17 @@ ${sourceTool.handlerScript}
             }
         };
         let guiChain = Promise.resolve(), sawOut = false;
+        // CD audio 頁面端（HANDOFF 2.157）：worker 的 {type:'cd_audio'} 原本沒有接收端、PCM 被丟棄。
+        // 對映 audio_host stream_*（id 固定 wine-cdaudio）；audioChain 保證 open→queue→pause 順序。
+        let audioChain = Promise.resolve(), cdAudioOpen = false;
+        const cdAudio = async (m) => {
+            const id = m.id || 'wine-cdaudio';
+            if (m.action === 'open') { await this._pyBridgeGui('audio', { cmd: 'stream_open', id, rate: m.rate || 44100, channels: m.channels || 2 }, session); cdAudioOpen = true; }
+            else if (m.action === 'queue') { if (!cdAudioOpen) { await this._pyBridgeGui('audio', { cmd: 'stream_open', id, rate: 44100, channels: 2 }, session); cdAudioOpen = true; } await this._pyBridgeGui('audio', { cmd: 'stream_queue', id, data: m.data }, session); }
+            else if (m.action === 'pause') await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session);
+            else if (m.action === 'resume') await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: false }, session);
+            else if (m.action === 'stop') { await this._pyBridgeGui('audio', { cmd: 'stream_clear', id }, session); await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session); }
+        };
         try {
             guiInputTimer = setInterval(drainWineInput, 8);
             const runOnce = () => new Promise((resolve) => {
@@ -161276,11 +161287,12 @@ ${sourceTool.handlerScript}
                 worker.onmessage = (e) => {
                     const m = e.data;
                     if (m.type === 'stdout') { sawOut = true; w(outDec.decode(m.bytes, { stream: true })); }
-                    else if (m.type === 'stderr') w(errDec.decode(m.bytes, { stream: true }), true);
+                    else if (m.type === 'stderr') w(m.text !== undefined ? m.text : errDec.decode(m.bytes, { stream: true }), true);   // worker_entry 的 FDBG/CD_AUDIO 統計走 {text}，資產錯誤走 {bytes}
                     else if (m.type === 'progress') { const pct = Math.floor(100 * m.done / m.total); if (pct !== lastPct && pct % 20 === 0) { lastPct = pct; session.term.write('\x1b[2m[wine 資產 ' + pct + '%]\x1b[0m\r\n'); } }
                     else if (m.type === 'file') { try { this._writeBytesToTerminalFs(fsStore, m.path, m.bytes); wrote = true; } catch (err) { w(filename + ': 寫不進 ' + m.path + '：' + String((err && err.message) || err) + '\n', true); } }
                     else if (m.type === 'gui_window') guiChain = (sawOut = true, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live: isGui };
@@ -161304,6 +161316,7 @@ ${sourceTool.handlerScript}
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
             else done(r.exitCode);
         } finally { try { await guiChain; } catch (_) { /* 已回報 */ }
+            try { await audioChain; if (cdAudioOpen) await this._pyBridgeGui('audio', { cmd: 'stream_close', id: 'wine-cdaudio' }, session); } catch (_) { /* 已回報／已不存在 */ }
             // 程式結束（含中斷）：它開的視窗一起關掉
             for (const g of guiWins.values()) if (!g.closed) { try { await this._pyBridgeGui('close', { id: g.id }, session); } catch (_) { /* 已不存在 */ } }
             guiWins.clear();

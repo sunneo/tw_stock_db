@@ -1041,9 +1041,13 @@ function LIBC(w) {
             if (o.q.buf.length) break;
           }
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
-          // §2.163 協作式執行緒自己阻塞等 reply 超過 250ms 且 reply 未到：丟 CoopYield 讓排程器切回主執行緒，
+          // §2.163 協作式執行緒自己阻塞等 reply 超過 50ms 且 reply 未到：丟 CoopYield 讓排程器切回主執行緒，
           // 之後以 trap 快照重播 syscall。主執行緒的等待不走此路（__wineCoopRunning 只在執行緒切片內為真）。
-          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - coopWaitStart > 50) {
+          // §2.169：計時起點取 min(本次等待開始, coop slice 開始)。Diablo+dsound 的 winmm driver
+          // 在 SleepConditionVariableCS/RtlWaitOnAddress 以約 30ms timeout 反覆 NtWaitForAlertByThreadId，
+          // 每次等待都未滿 50ms 就逾時返回、guest 迴圈重等，300k 指令 slice 因此佔住 JS 執行緒 31.56 秒
+          // （1024 次等待）餓死主執行緒。以 slice 牆鐘計時，累積等待一過門檻就在下一次等待入口 yield。
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > 50) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;

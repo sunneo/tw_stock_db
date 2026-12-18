@@ -692,22 +692,27 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 之後還原。限制：執行緒自己阻塞等待時無法切回主執行緒（主執行緒的等待迴圈在 JS 堆疊下方），
       // 靠其等待逾時/事件自行醒來；errno/pthread_self/mutex 仍為單執行緒墊片（共享）。
       if (process.env.WINE_COOP_PTHREAD) {
-        const coopThreads = []; let coopRunning = false, coopLast = 0;
+        const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0;
         const hx = (v) => '0x' + (v >>> 0).toString(16);
         globalThis.__wineCoopHook = (force) => {
           if (coopRunning) return;
           const pend = unix.ctx.coopPending || [];
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
-          const th = coopThreads.find((x) => x.state === 'new' || x.state === 'runnable');
+          // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
+          // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
+          // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
+          // 但只跳過該執行緒、改跑下一個；wake 落入 waitQ 後立即合成返回。
+          let th = null;
+          for (let k = 0; k < coopThreads.length; k++) {
+            const cand = coopThreads[(coopCursor + k) % coopThreads.length];
+            if (cand.state !== 'new' && cand.state !== 'runnable') continue;
+            if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < 500) continue;
+            th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
+          }
           if (!th) return;
-          // §2.164：協作執行緒無限等待事件（waitQ 無 wake）時不要每片重播 select＋等 250ms，
-          // 那會餓死主執行緒（Diablo SNet：主執行緒載入 provider 期間 coop 等 event 164，
-          // 33 次 yield 吃掉約 8 秒牆鐘）。wake 落入 waitQ 後下一個 hook 立即合成返回；
-          // 每 500ms 仍重播一次防 wake 遺漏／有限 timeout 過期。
-          if (th.pendingYield && th.waitQ && th.waitQ.buf.length < 16 && Date.now() - (th.lastReplay || 0) < 500) return;
           th.lastReplay = Date.now();
           const now = Date.now(); if (!force && now - coopLast < 40) return; coopLast = now;
-          coopRunning = true; globalThis.__wineCoopRunning = true;
+          coopRunning = true; globalThis.__wineCoopRunning = true; globalThis.__wineCoopSliceStart = Date.now();
           const savedS = Int32Array.from(cpu.S), savedTls = new Map(unix.ctx.tls), savedReplyQ = unix.replyQ, savedTeb = unix.ctx.tebValue;
           // §2.164 診斷：主執行緒卡點取樣（esp 上看起來像 code 位址的字＋最後 syscall），每 10 片印一次
           th.hookN = (th.hookN || 0) + 1;
@@ -794,13 +799,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
                   console.log('COOP synthesize STATUS_TIMEOUT after ' + synthN + ' yields handles=' + handles.join(','));
                 }
               }
-              if (th.yields <= 5 || th.yields % 50 === 0) console.log('COOP yield#' + th.yields + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
+              if (th.yields <= 5 || th.yields % 50 === 0) console.log('COOP yield#' + th.yields + ' sliceMs=' + (Date.now() - (globalThis.__wineCoopSliceStart || Date.now())) + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
             } else {
             th.state = 'error';
             console.log('COOP thread error: ' + (e && e.message) + ' guestEip=' + (e && e.guestEip !== undefined ? hx(e.guestEip) : '-'));
             }
           } finally {
-            cpu.S.set(savedS); unix.ctx.tls = savedTls; unix.replyQ = savedReplyQ; unix.ctx.tebValue = savedTeb; coopRunning = false; globalThis.__wineCoopRunning = false;
+            cpu.S.set(savedS); unix.ctx.tls = savedTls; unix.replyQ = savedReplyQ; unix.ctx.tebValue = savedTeb; coopRunning = false; globalThis.__wineCoopRunning = false; globalThis.__wineCoopSliceStart = 0;
             unix.srv.dv().setUint32(127648, savedSrvCurrent, true);   // §2.164 還原主執行緒 current
           }
         };
