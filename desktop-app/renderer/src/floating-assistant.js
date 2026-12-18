@@ -162220,6 +162220,7 @@ ${sourceTool.handlerScript}
         Object.defineProperty(resp, 'url', { value: respUrl || urlStr });
         // 已在_extensionHttpFetch裡分段回報過進度，_downloadBinaryWithProgress不用再串流讀一次
         Object.defineProperty(resp, '_faStreamed', { value: true });
+        Object.defineProperty(resp, '_faViaExt', { value: true });
         return { resp, elapsedMs: performance.now() - t0 };
     }
 
@@ -163279,6 +163280,13 @@ ${sourceTool.handlerScript}
                 // 不會是合法的收尾字元如}/]，一眼就看得出來），下次重現
                 // 「Incomplete data received」時查console就有確切證據，不用
                 // 再猜。
+                // 2026-12-19：POST（播放器API）回的不是JSON時，把走哪條路、狀態、內容類型、開頭文字記進網路紀錄（網頁版曾回200但本文是HTML，yt-dlp只說解析JSON失敗）
+                if (method === 'POST' && !(respHeaders['content-type'] || '').includes('json')) {
+                    let head = '';
+                    try { head = new TextDecoder().decode(buf.slice(0, 160)).replace(/\s+/g, ' '); } catch (_) { /* 解不出來 */ }
+                    let hostPath = url; try { const u2 = new URL(url); hostPath = u2.hostname + u2.pathname.slice(0, 40); } catch (_) { /* 保持原樣 */ }
+                    this._ytNetTraceAdd(`${hostPath}：POST回應不是JSON（${resp._faViaExt ? '經擴充功能' : '經代理或直連'}，HTTP ${resp.status}，${respHeaders['content-type'] || '無內容類型'}，${buf.length}位元組，開頭：${head}）`);
+                }
                 if (buf.length > 0 && (respHeaders['content-type'] || '').includes('json')) {
                     const tail = new TextDecoder().decode(buf.slice(Math.max(0, buf.length - 200)));
                     console.log(`[yt-dlp http bridge] 收到${buf.length}bytes，結尾200字元＝${JSON.stringify(tail)}，url=${url}`);
