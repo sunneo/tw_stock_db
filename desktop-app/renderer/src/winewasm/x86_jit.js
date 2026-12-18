@@ -826,6 +826,21 @@
 
     // 16 位元 inc／dec：只改低 16 位元、高 16 位元保留；旗標依 16 位元、CF 不動（與直譯器相同）。
     // Smacker 音訊迴圈 inc r16（diablo138 escape 7384 次）靠這條路徑（HANDOFF 2.135）。
+    // 16 位元 not／neg（WinQuake +0x5d410 每場約 43k escapes）：not 不動旗標；
+    // neg＝0-x，旗標同 16 位元 sub（A=0、B=x、R 遮 16 位元後 setFlags）。
+    const unary16Gx = (ins) => {
+      if (ins.kind === 'not') {
+        storeOp16(ins.dst, () => { loadOp16(ins.dst); emit(op.i32_const(0xffff)); emit(op.i32_xor); });
+        return;
+      }
+      emit(op.i32_const(0)); emit(op.local_set(A));
+      loadOp16(ins.dst); emit(op.local_set(B));
+      emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub);
+      emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+      setFlags('sub', 16, false, false);
+      storeOp16(ins.dst, () => emit(op.local_get(R)));
+    };
+
     const incdec16Gx = (ins) => {
       loadOp16(ins.dst); emit(op.local_set(A));
       emit(op.i32_const(1)); emit(op.local_set(B));
@@ -1203,6 +1218,7 @@
       if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'mov') { storeOp16(ins.dst, () => loadOp16(ins.src)); return; }
       if (ins.size === 16 && ins.k === 'incdec') { incdec16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'unary') { unary16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'xchg') {
         loadOp16(ins.a); emit(op.local_set(A));
         loadOp16(ins.b); emit(op.local_set(B));

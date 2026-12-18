@@ -2427,3 +2427,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **資產缺口（照實列，不變）**：--no-web，web SHA pin 未更新；hid/setupapi/cabinet/msacm32 與音訊 DLL（mcicda/mciwave/mciseq/midimap/mmdevapi/mciavi32/mciqtz32）僅本地 muse-wine-assets manifest，未上 wspi-wasm-assets；頁面端 cd_audio handler、waveOut/dsound 裝置數仍待接。
 - 他人 5 檔（build-assistant.js、features/FEATURES.md、judge-core.js、video-report-core.js、video-report-pipeline.js）未 commit 未動；永遠不讀 builtin-secrets.json。
 - 下一步：idiom recognition 精確類先（memcpy/memset/blit/palette expand 熱迴圈 profile-guided，使用者 20:55 方向）；剩餘 escapes 分桶（16-bit gx.unary 約43k、fld64 gate fallback 約16k、DC fsub m64 gate 約9k）；NPP 無視窗＋SMC validate generation A/B；Diablo 主選單後速度。
+
+### 2.151 16-bit unary JIT inline＋x87 gate fallback 分桶定位（2026-12-18 21:16 輪，Muse 推進）
+
+- **Deploy v793 已完成**（§2.150，desktop-app `b29c6ce64`、patch `da81a75c0`、manifest 793/123 檔 md5 bad 0）。
+- **熱點 profile（WinQuake 35s perfq31）**：gui37、約 0.78 秒/幀、escapes 93,169；最大單點 escape＝16-bit gx.unary（winquake+0x5d410，43,127 次，translate 16-bit operand not translated），其次 x87 gate fallback 43,867。
+- **unary16Gx inline**（x86_jit.js）：not（不動旗標、xor 0xffff）／neg（0-x、setFlags sub 16 位元）走 loadOp16/storeOp16，emitGx 在 16-bit throw 前分派。回歸 x86_subset 224→226（新增 not/neg ax 差分案例；mem 案例因 fuzz 暫存器隨機未映射不適用，mem 路徑與 alu16 共用 load/storeOp16）、virtual_media 7、pcm_bridge 8、alu16_diff 1500 全過；bundle 重建。
+- **同場量測（WinQuake 35s）**：perfq32 gui38、約 0.79 秒/幀、escapes 57,366（-38%，16-bit unary escape 歸零）；秒/幀與 perfq31 約 0.78 無可量測差（負載漂移，busy 25.07→26.88s），故不 deploy v794，等累積或同場 A/B 開關證明。
+- **x87 gate fallback 分桶（perfq33，SAMPLER_GATE_DIAG=1，gui35、escapes 50,169）**：(1) dd/0 fld m64 @+0x5d4a3/+0x5d4ad 共約 16.1k，cw=0x173f/0x1b3f（PC64、RC1/2，floor/ceil helper：fld qword [esp+0xc]；frndint；fstp；fld）——但 fld64 gate 本身不查 PC/RC（只查 mirror valid＋例外遮罩＋exp11 非 7ff/denormal），gateDiag 的 cw 分桶是啟發式誤標，真因待加診斷（mirror valid／exp11 實值）定位；(2) dc/4 fsub m64 @+0x4c1b/+0x4c6e 約 9.7k，cw=0xc3f（PC24、RC3 chop）——arithMem mem64 在非 PC53 路徑 gateAnd(0) 永遠 escape（x86_jit.js mem64 else 分支），PC24+RC3 的 m64 arith inline 是明確缺口；(3) mantNeg dc/1、d9/1 約 4.1k；unknown x87 d9/5、d9/7 約 2.9k；scas 1.6k；16-bit shift CL 324。
+- **下一步**：(1) gateDiag 加 mirror/exp11 實值定位 fld64 真因；(2) PC24+RC3（及一般 RC）m64 arith inline 或 PC53 路徑放寬 RC（roundMode53 已有，PE/C1 判定需依 RC 重推）；(3) idiom recognition 精確類（memcpy/memset/blit/palette expand）熱迴圈 profile：top 區塊 0x330000（約 1.5s/35s）、winquake+0x11680（84k calls、約 1.1s）、+0x2aced（33.5k calls、約 1.1s）先反組譯確認形狀；(4) NPP 無視窗＋validate generation A/B。
+- 他人 5 檔未動；資產缺口不變（hid/setupapi/cabinet/msacm32＋音訊 DLL 僅本地、--no-web）；永遠不讀 builtin-secrets.json。
