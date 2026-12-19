@@ -207,7 +207,14 @@ class UnixHost {
       const wc = this.winClass.get(header.readUInt32LE(12)) || {};
       console.log('FERASEDBG hwnd=' + header.readUInt32LE(12).toString(16) + ' cls=' + wc.cls + ' parent=' + (wc.parent || 0).toString(16) + ' lastDialog=' + this.lastDialog.toString(16) + ' dialogCount=' + this.dialogCount + ' replyFlags=' + (r.reply.length >= 16 ? Buffer.from(r.reply).readUInt32LE(12).toString(16) : 'short'));
     }
-    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (process.env.WINE_FERASE_PARENT === 'last' ? (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 : (this.dialogOrder.get((this.winClass.get(header.readUInt32LE(12)) || {}).parent) || 0) >= (+process.env.WINE_FERASE_MIN_ORDER || 1)) && r.reply.length >= 16) {
+    // §2.264 試驗（預設關）：WINE_FERASE_ALL=1 把 fErase 修正擴到 SDlgDialog/Button/DIABLOEDIT
+    // （storm SDlgBeginPaint 反組譯：所有 SDlg 視窗皆以 ps.fErase 決定 DrawBitmap；name dialog
+    // 本身 get_update_region reply flags=0x84 無 ERASE bit、children 首 paint 0x7 後續 0x4）。
+    // dialog 本身的序號查自己、children 查 parent。
+    const _fwc = this.winClass.get(header.length >= 16 ? header.readUInt32LE(12) : 0) || {};
+    const _fclsOk = _fwc.cls === 'SDlgStatic' || (process.env.WINE_FERASE_ALL && (_fwc.cls === 'SDlgDialog' || _fwc.cls === 'Button' || _fwc.cls === 'DIABLOEDIT'));
+    const _forder = this.dialogOrder.get(header.length >= 16 ? header.readUInt32LE(12) : 0) || this.dialogOrder.get(_fwc.parent) || 0;
+    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && _fclsOk && (process.env.WINE_FERASE_PARENT === 'last' ? _fwc.parent === this.lastDialog && this.dialogCount >= 2 : _forder >= (+process.env.WINE_FERASE_MIN_ORDER || 1)) && r.reply.length >= 16) {
       const rb = Buffer.from(r.reply); rb.writeUInt32LE(0x3, 12); r.reply = rb;
     }
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
