@@ -147,3 +147,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.177（2026-12-19）：ftst/fscale/fld tbyte/fstp tbyte 精確 inline＋fxam 52 位元 mask 被 i64_const 32 位元截斷的 latent bug 修復（零誤判 denormal）；Diablo 50 秒逃脫 19293→15387、unknown x87 8264→2786（剩 fyl2x/f2xm1）、遊戲內 0.071 秒/幀、menu 12.61 秒；回歸 558/8/7 全綠，未 deploy（下一版 802）。
 
 - §2.178（2026-12-19）：PeekMessage FALSE 快取量測負結果——poll 迴圈形狀 Peek→CallOneParam(routine7)→GetProp，66085 次/50 秒、4.28 秒；快取命中 80536 但 guest pacing spin 更多次（86733）、真 Peek 65→510µs 集中化，遊戲內 0.070–0.089 秒/幀無改善，已 revert。幀成本大頭改看 DispatchMessage callback／StretchDIBits／EndPaint。
+
+- §2.179（2026-12-19）：選單雜訊定位——menu14/16/18 hash 全同 68a1630e、12.635→19.284 秒零幀、dialog 640x482 從未 flush、滑鼠/Down 不重畫；排除 GetProp cache/coop/ddraw shim D2D/Esc 時機（A/B 同 hash），root cause 方向為 modal dialog paint 不 present/flush 到宿主（與 dialog 無文字同源）；遊戲內 0.074 秒/幀、逃脫 15391，未 deploy（下一版 802）。
