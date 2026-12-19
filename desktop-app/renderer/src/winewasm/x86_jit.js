@@ -2355,9 +2355,14 @@
         gateAnd(() => { emit(op.local_get(FPATH)); });
         gateRegF64(FPD, FAM, FAE, -450, 450);
         gateAnd(() => { emit(op.local_get(FAN)); emit(op.i32_eqz); emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.i32_or); });
-      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205：PC53/PC64-as53＋RC0＋f64 可載入＋|x|<=4096（Cody-Waite hi 32 位元尾數，k*hi 精確；WinQuake sin table 角度至 276 rad）
+      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205/2.207：PC24（任意 RC，結果依 RC 捨入 24 位元；WinQuake gameplay cw=0x0c3f）或 PC53/PC64-as53＋RC0，＋f64 可載入＋|x|<=4096
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
-        gateCommon(false); pc53Gate();
+        gateCommon(false);
+        emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));   // PC
+        emit(op.local_get(FRC)); emit(op.i32_eqz);
+        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_ge_u);
+        emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz);
+        emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FPATH));
         gateAnd(() => { emit(op.local_get(FPATH)); });
         gateRegF64(FPD, FAM, FAE, -450, 450);
         loadRegF64(FPD, FAN, FAM, FAE, F0);
@@ -2705,7 +2710,30 @@
         emit(op.if_void);
         emit(op.local_get(F2)); emit(op.f64_neg); emit(op.local_set(F2));
         emit(op.end);
-        emit(op.local_get(FSW)); emit(op.i32_const(~0x600)); emit(op.i32_and); emit(op.local_set(FSW));   // C1=C2=0（|x|<=4096 不超範圍）
+        // §2.207 PC24：f64 多項式結果依 RC 捨入 24 位元 mantissa（FBN=up/C1）；PC53/64-as53 維持 f64
+        emit(op.i32_const(0)); emit(op.local_set(FBN));
+        emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz); emit(op.if_void);
+        emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));   // RC
+        emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.if_void);   // RC0 nearest even
+        emit(op.local_get(F2)); emit(op.f32_demote_f64); emit(op.f64_promote_f32); emit(op.local_set(F3));
+        emit(op.local_get(F3)); emit(op.f64_abs); emit(op.local_get(F2)); emit(op.f64_abs); emit(op.f64_gt); emit(op.local_set(FBN));
+        emit(op.local_get(F3)); emit(op.local_set(F2));
+        emit(op.else);   // RC1 floor / RC2 ceil / RC3 trunc：截低 29 位元，方向需要時量值進一格
+        emit(op.local_get(F2)); emit(op.i64_reinterpret_f64); emit(op.local_set(FM));
+        emit(op.local_get(FM)); emit(op.i64_const(0x1fffffff)); emit(op.i64_and); emit(op.i64_eqz); emit(op.i32_eqz); emit(op.local_set(FTMP));   // rem!=0
+        emit(op.local_get(FRC)); emit(op.i32_const(1)); emit(op.i32_eq);
+        emit(op.local_get(F2)); emit(op.f64_const(0)); emit(op.f64_lt); emit(op.i32_and);
+        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq);
+        emit(op.local_get(F2)); emit(op.f64_const(0)); emit(op.f64_gt); emit(op.i32_and);
+        emit(op.i32_or); emit(op.local_get(FTMP)); emit(op.i32_and); emit(op.local_set(FBN));
+        emit(op.local_get(FBN)); emit(op.if_void);
+        emit(op.local_get(FM)); emit(op.i64_const(0x20000000)); emit(op.i64_add); emit(op.local_set(FM));
+        emit(op.end);
+        emit(op.local_get(FM)); emit(op.i64_const(-0x20000000)); emit(op.i64_and); emit(op.f64_reinterpret_i64); emit(op.local_set(F2));
+        emit(op.end);
+        emit(op.end);
+        emit(op.local_get(FSW)); emit(op.i32_const(~0x600)); emit(op.i32_and);
+        emit(op.local_get(FBN)); emit(op.i32_const(9)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));   // C1=up、C2=0（|x|<=4096 不超範圍）
         emit(op.local_get(F0)); emit(op.f64_const(0)); emit(op.f64_ne); emit(op.if_void);
         emit(op.local_get(FSW)); emit(op.i32_const(0x20)); emit(op.i32_or); emit(op.local_set(FSW));   // PE（x!=0 近似必 inexact；sticky 只置不清）
         emit(op.end);
@@ -2989,7 +3017,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 4;   // v4：§2.206 16 位元 shift CL/>=16/ror codegen 變更（v3 fsin/fcos；舊條目不誤用）
+  const TCACHE_VERSION = 5;   // v5：§2.207 fsin/fcos PC24 gate/捨入 codegen 變更（v4 16 位元 shift CL；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -3109,12 +3137,14 @@
           else if ((f.cw & 0x3f) !== 0x3f) why = 'excMask';
           else if (exp === 0x7ff || exp === 0xff) why = 'expInfNan';
           else if (denorm) why = 'denormal';
-          else if (((f.cw >> 8) & 3) === 1 || ((f.cw >> 8) & 3) === 3) why = 'cwPC';
-          else if (phys.some((pp) => ((f.tw >> (2 * pp)) & 3) === 3)) why = 'tagEmpty';
-          else if (phys.some((pp) => cpu.S[68 + 2 * pp] < 0)) why = 'mantNeg';
+          else if (((f.tw >> (2 * top)) & 3) === 3) why = 'tagEmptyTop';
+          else if (cpu.S[68 + 2 * top] < 0 && !((cpu.S[100] >> top) & 1)) why = 'mantNegNoMask';
+          else if (((f.cw >> 8) & 3) === 1) why = 'cwPC1';
+          else if ((f.cw & 0xc00) !== 0) why = 'cwRC';
           gw[why] = (gw[why] || 0) + 1;
           const kk = why + '@cw=' + f.cw.toString(16) + ' ' + b0.toString(16) + '/' + reg +
-            ' mir=' + cpu.S[67] + (exp !== null ? ' exp=' + exp : '');
+            ' mir=' + cpu.S[67] + ' topMant=' + cpu.S[68 + 2 * top] + ' mask=' + cpu.S[100].toString(16) +
+            (exp !== null ? ' exp=' + exp : '');
           gw[kk] = (gw[kk] || 0) + 1;
         }
         const nx = cpu.step(eip >>> 0) >>> 0;

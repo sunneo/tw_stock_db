@@ -201,3 +201,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.205 fsin/fcos inline（僅 x87Pc64As53 近似層）：quadrant reduction（Cody-Waite pi/2 hi/lo/lo2）＋|r|<=pi/4 多項式（sin r^15／cos r^14），gate |x|<=4096（WinQuake sin table 角度至 276 rad）；WinQuake esc 11634→2783、q20 hash 不變；TCACHE_VERSION 3。旗標關走 escape 保 80 位元 exact。
 
 - §2.206 16 位元 shift/rotate inline 全面化：CL 計數、計數>=16、ror 比照 8 位元公式（寬度 16、與 shiftJS16 逐位元），TCACHE_VERSION 4；WinQuake esc 2783→1377（剩全 x87 gate fallback）、q20 hash 不變。
+
+- §2.207 fsin/fcos PC24：WinQuake gameplay cw=0x0c3f（PC24+RC trunc）使 §2.205 fsin/fcos 全 escape 並連鎖 mantNeg；gate 放行 PC24 任意 RC、結果依 RC 捨入 24 位元（近似層內），esc 1377→54（剩 fistpll exact-80 運算元）、q20 hash 不變；TCACHE_VERSION 5。gateWhy 分桶須查 top+mask，查 st(1)/誤標 PC 會誤導歸因。
