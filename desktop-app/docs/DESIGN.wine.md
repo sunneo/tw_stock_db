@@ -193,3 +193,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 儀器化有效性（§2.201）：env-gated trace 必須驗證真的啟用——sampler/worker_entry env 白名單未含 WINE_STALL_TRACE 時 §2.200 的「0 筆」是假陰性，且 STALLEND 作用域 bug 一啟用即 crash。設計原則：新 trace 先以已知長等待窗口（如 load 段 909ms STALLEND）證明儀器活著，再用 0 筆下結論；白名單與透傳與儀器化同輪交付。實測修正：Diablo 遊戲段主執行緒是 NtDelayExecution Sleep pacing（約 24 次/秒）＋win32u callback，tick 正常前進，非 PeekMessage 自旋。
 
 - Sleep 分段與 coop 排程（§2.202）：主執行緒 Sleep/select 不可整段 hostSleepMs 睡滿——睡期間其他 guest 執行緒不跑、但 dsound 位置以牆鐘前進，refill 落後形成 pacing 稅。改 5ms 分段、段間跑 coop slice 與輸入鉤子、fd 就緒提前返回，總睡眠長度不變。Diablo 帶聲 median 0.138→0.094 秒/幀（44-52 秒 0.115→0.087）。設計原則：host 同步阻塞（sleep/wait）期間必須持續排程 coop 執行緒，阻塞長度照 guest 語意、排程不可停。
+
+- deploy v805（§2.203）：§2.199-§2.202 上線（desktop-app a7fc92f6f、patch 7f74f5d21、manifest 805/123 md5 全核對）；Diablo 帶聲 0.094 秒/幀。下一版 806。
