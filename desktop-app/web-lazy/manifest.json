@@ -38,16 +38,16 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 471973,
-   "md5": "404ccb708ca2417b8422c10a693fd190"
+   "size": 513116,
+   "md5": "c0f2b87b3f83668ba03fbed72c167f75"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 690788,
-   "md5": "027ab5e353bab79c09f1de8f6896abf8"
+   "size": 798255,
+   "md5": "16310579d994e22baa14afbb4ac86395"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -175,8 +175,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1905569,
-   "md5": "bdba66151a88549e4d2f19d0566d5263"
+   "size": 1906248,
+   "md5": "deaade1837ccba264592ddbd81cd237c"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2338,7 +2338,7 @@
   }
  },
  "core": {
-  "size": 7446584,
-  "md5": "2c169974b56b1dcd1e717c9360cdf6b1"
+  "size": 7599880,
+  "md5": "5055266b1603f7a9e1522ea0f72717ae"
  }
 }
