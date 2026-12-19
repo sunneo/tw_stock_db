@@ -3217,3 +3217,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：pcm_bridge 9／virtual_media 7／tcache_store 7 全綠；x86_subset_test 在宿主負載下 node/Electron 皆 >45-50 秒未完成（本輪改動僅 gated 計數＋sampler，node --check 過；全測待負載降後補跑，不宣稱全綠）。x86_accel_diff_test 缺 m0 產物 ntdll.dll 無法跑（既有前置，非本輪退化）。
 - **deploy/push**：未 deploy、未 push（v806 領導發佈中）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) 宿主負載降後 entryDiag 量 town 段熱入口（Storm blitter/span 占比定 idiom 順序）；(2) x87 gate fallback/unknown op 分型；(3) 領導 v806 同步後實查 BRIDGE/PATCH/manifest、短睡翻預設決策；(4) tail OOB present 計數。
+
+## 2.239 entryDiag v2 實際執行歸屬：loading 段 storm 三迴圈佔 60.4% exec、x87 分型完成降優先（2026-12-19 23:2x 輪，Muse 推進）
+
+- **接手狀態**：§2.238 已 commit（d79c396c0）；PATCH_VERSION 本地 805、worker 無 BRIDGE 檔，v806 領導發佈未同步 worker，Muse 不搶發、不 push。使用者用電腦中，宿主負載逐跑記錄（48.0→46.9%、66.4→45.4%、36.1→67.4%），漂移不判讀。
+- **x87 分型（既有 escapes＋SAMPLER_GATE_DIAG）**：unknown 1334＝diablo_s+0x65fae f2xm1（d9/6 sti0）667＋+0x65e1d fyl2x（d9/6 sti1）667。gate fallback 1506/1507 全 mantNegNoMask：cw=133f（PC64）frndint 495＋ftst 495＋fscale 275、cw=127f（PC53）fmul m64（dc/1）241，topMant=-1（exact-80 值、mask 未設）。相對 loading 段 210.9M exec，x87 逃脫量級可忽略——§2.238「x87 是 loading 槓桿」修正為降優先，不做 f2xm1/fyl2x inline。
+- **entryDiag v2**：x86_subset 分派點把自上次分派以來實際執行指令（JIT slot31 無號差＋interp delta）歸屬前一入口（含串接內迴圈）；TRAP 頁（0x330）後 delta 含宿主 callback/coop 他執行緒工作不歸屬，>20M 為執行緒切換計數器重置假 delta 跳過（d255a/b 兩跑分別暴露 TRAP 歸屬 85.75% 與約 2^32 假 delta，修正後 d255c 乾淨）。sampler SAMPLER_ENTRYDIAG 自動開 countJitInstr（tcache key 不同，用 tcache255；逐指令計數使 busy/幀時序不可與未開時比，只作覆蓋率），輸出 exec/avgExec/topByExec/totalExec/top10ExecSharePct。預設關、行為不變。bundle worker255.js 979208 bytes。
+- **d255c loading 段**（52.2 秒、負載 36.1→67.4%、busy 20.07 秒含 JITCOUNT 成本、esc 2883、compile 4.01 秒、tcache hits 2716/misses 260；enter-game 39.02 秒，段長約 13.2 秒，game1/nowalk 截圖仍 loading 教堂畫面）：entries 29481、totalDispatch 550970、totalExec 210876275、top10 分派占比 24.62%、top10 exec 占比 78.67%。name 段 640x512 median 0.116、p90 0.201 秒/幀（JITCOUNT＋負載下，不作效能宣稱）；town 未進、town median 本輪無效。
+- **exec 前三（idiom 第一優先）**：storm+0x2c580 70.53M（33.45%、441 次、avgExec 159927；入口 bytes 為 byte copy 迴圈、0x2000 chunk 計數）、storm+0xc4c5 36.76M（17.43%、423 次、avg 86910；SFile 內部讀取/解壓迴圈）、storm+0x2c551 20.11M（9.53%、575 次、avg 34968）——合計 60.4%。次群 ddraw shim present（+0x1e28 4.34%、+0x56c8 3.75%、+0x5721 2.87%、+0x3cf8 2.58% 等）。fsqrt helper 本段 16384 次（前三指令直譯各 1 exec、fsqrt 入口 avgExec 130.1 含串接後續碼）。
+- **est 高估修正**：ntdll+0x1ebe0/+0x27fc0 經 PE export 查證為 RtlEnterCriticalSection/RtlLeaveCriticalSection，avgExec 23.6/21.4、exec 各約 0.15%——ninstr×n 對分支函數高估約 27 倍，後續 idiom 排序以 topByExec 為準。
+- **視覺**：goal files diablo-loading-2026-12-19-255.png（255569 bytes、md5 5c971cdf，與 §2.238 final 同圖，loading 乾淨無雜訊/色偏）、diablo-name-2026-12-19-255.png（35482 bytes，Enter Name 頂部 banner 雜訊仍在，未退化未修）。
+- **回歸**：pcm_bridge 9／virtual_media 7／tcache_store 7 全綠；node --check x86_subset/x86_sampler 過。x86_subset 全測本輪未跑（改動僅 gated 量測路徑，預設 null 不計；待負載降後補）。
+- **deploy/push**：未 deploy、未 push（v806 領導發佈中）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) storm+0x2c580 byte-copy 迴圈 idiom 識別（形狀確認→memory.copy/SIMD recompile＋guard/fallback），再 +0xc4c5/+0x2c551 分型；(2) 宿主負載降後 entryDiag 量 town 段；(3) 領導 v806 同步後實查 BRIDGE/PATCH/manifest；(4) tail OOB present 計數。
