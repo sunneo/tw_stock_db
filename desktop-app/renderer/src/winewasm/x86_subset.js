@@ -1739,7 +1739,7 @@
       } catch (e) {
         this.blocks.set(eip, null);
         this.badEips.add(eip);
-        this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e) });
+        this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e), stack: String(e && e.stack || '').slice(0, 900) });   // §2.270 stack 供定位翻譯器拋錯（451 個 undefined length）
       }
       this.stats.compileMs += Date.now() - t0;
     }

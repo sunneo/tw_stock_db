@@ -16,6 +16,16 @@ const check = (cond, msg) => { assert.ok(cond, msg); ok++; };
 function mkCpu(jit, threshold) {
   return new X.X86Cpu({ memBytes: MEM, jit, threshold, jitFactory: jit ? J.makeFactory() : null });
 }
+// §2.270 op 覆蓋靜態檢查：x86_jit 用到的 op.* 必須都在 wasm_emit op 表內
+// （i64_ge_u 漏加曾讓含 fsqrt 的 340+ 區塊全編譯失敗、靜默 fallback 直譯）。
+{
+  const fs = require('fs'), path = require('path');
+  const jitSrc = fs.readFileSync(path.join(__dirname, 'x86_jit.js'), 'utf8');
+  const emitOp = require('./wasm_emit.js').op;
+  const used = [...new Set([...jitSrc.matchAll(/\bop\.(\w+)/g)].map((m) => m[1]))];
+  const missing = used.filter((n) => !(n in emitOp));
+  check(missing.length === 0, 'op coverage: x86_jit op.* 全在 wasm_emit 表內，缺 ' + missing.join(','));
+}
 function load(cpu, addr, bytes) { new Uint8Array(cpu.buf).set(bytes, addr); }
 function prep(cpu, regs) {
   for (let i = 0; i < 8; i++) cpu.S[i] = (regs && regs[i] !== undefined ? regs[i] : 0) | 0;
@@ -1611,6 +1621,7 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
         'exactPC64 fsqrt rc' + rc + ' val' + i + ' JIT=直譯');
     });
     check((cj.stats.escape || 0) === 0, 'exactPC64 fsqrt rc' + rc + ' esc=0 got ' + (cj.stats.escape || 0));
+    check(cj.stats.failed.length === 0, 'exactPC64 fsqrt rc' + rc + ' failed=0 got ' + JSON.stringify(cj.stats.failed));   // §2.270 i64_ge_u 漏加時 esc 仍 0（fallback 直譯值正確），須斷言 failed
   }
   // mask/mant24 來源：fld m64/m32 後 fsqrt；負數走 escape 但值正確
   const src226 = (jit, rc, bytes, val, is64) => {
@@ -1642,6 +1653,7 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
             cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
         'exactPC64 fsqrt src rc' + rc + ' ' + label + ' JIT=直譯');
       if (esc0) check((cj.stats.escape || 0) === 0, 'exactPC64 fsqrt src rc' + rc + ' ' + label + ' esc=0 got ' + (cj.stats.escape || 0));
+      if (esc0) check(cj.stats.failed.length === 0, 'exactPC64 fsqrt src rc' + rc + ' ' + label + ' failed=0 got ' + JSON.stringify(cj.stats.failed));   // §2.270
     }
   }
 }

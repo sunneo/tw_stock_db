@@ -684,7 +684,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const escByReason = {};
     for (const r of escAll) { const k = String(r.reason || '').slice(0, 80); escByReason[k] = (escByReason[k] || 0) + r.hits; }
     // 編譯失敗（stats.failed）的原因彙總：與 escByReason 對稱，否則只有總數看不出是驗證失敗還是次數上限
-    const failedByReason = {};
+    const failedByReason = {}; const failedSamples = cpu ? cpu.stats.failed.slice(0, 24).map((f) => ({ eip: f.eip, why: f.why, stack: f.stack })) : [];   // §2.270
     if (cpu) for (const f of cpu.stats.failed) { const k = String(f.why || '').slice(0, 4000); failedByReason[k] = (failedByReason[k] || 0) + 1; }
     const gapTop = Array.from(gaps.entries()).map(([k, g]) => ({ at: k, n: g.n, ms: +g.ms.toFixed(0) })).sort((a, b) => b.ms - a.ms).slice(0, 15);
     const inSec = inSliceMs / 1000;
@@ -855,7 +855,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
-      top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, gui: timeline.filter((e) => e.k === 'win').length,
+      top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, failedSamples, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
       // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM

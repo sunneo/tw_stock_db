@@ -3529,3 +3529,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **畫面/聲音**：q312 shot q26/q36 乾淨 3D demo+HUD 100/25、無 console 殘留（goal files winquake-demo26/demo36-2026-12-20-312.png，已目視）。wav sec6 起 RMS 約 90-237、peak 約 1152-2080 仍小聲；audioLog aheadSec 約 -4.85 秒（underrun 落後）；sec35 RMS 4694/peak 32447 突發未驗證（疑轉場音效或爆音，下輪逐段核對），不宣稱聲音修復。
 - **回歸**：prot_test、pcm_bridge.test 本輪重跑（結果見 commit 輸出）。
 - **下一步**：(1) WinQuake 13.8 秒轉場 gap guest 側定位＋compile 預熱/threshold A/B，目標密集段破 0.05 秒/幀。(2) Diablo 黑屏/fade 黑段與 title/loading 靜音。(3) town 隔離量測破 0.05、Huffman idiom、tail OOB。
+
+## 2.270 WinQuake 340 個區塊編譯失敗根因修復：wasm_emit op 表漏 i64_ge_u，exact fsqrt 從未編譯成功（2026-12-20 06:51 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD 6c3a1dce8（§2.269）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。host load 約 2%。
+- **定位**：q312 stats.failed=451（44 秒）、q313（worker313，僅加 stack 捕捉）failed=340/30 秒，原因全為 `Cannot read properties of undefined (reading 'length')`。新增診斷：x86_subset tryCompile failed 條目加 stack（截 900 字元）、sampler 輸出 failedSamples 前 24。stack 定案：emit <- sqrt64Emit <- x87Emit，即 §2.214 exact PC64 fsqrt 用到 `op.i64_ge_u`，但 wasm_emit.js op 表漏加此 opcode，emit(undefined) 拋錯，含 fsqrt 的區塊全列黑名單 fallback 直譯（值正確、esc=0，所以既有測試只斷言 esc=0 時全綠、從未發現）。
+- **修復**：wasm_emit.js 補 `i64_ge_u: [0x5a]`。防再犯：x86_subset_test 新增 (1) op 覆蓋靜態檢查（x86_jit 用到的 op.* 共 112 個必須全在 wasm_emit 表內，修復前缺 i64_ge_u 一個）、(2) exactPC64 fsqrt 兩處加 failed===0 斷言。bundle worker314.js 1008908 bytes。
+- **驗證（WinQuake 30 秒、tilde@8 秒、+volume 1、scr_conspeed 10000、tcache228 暖）**：修復前 q313 failed 340、interp 1345544、compile 1671 塊 4324ms、busy 20.63 秒、frame median 0.099/p90 1.825 秒/幀；修復後 q314 failed 0、interp 1256013、compile 1639 塊 3023ms、busy 20.33 秒、median 0.097/p90 2.050 秒/幀；q315 failed 0、interp 1286359、busy 20.75 秒、median 0.097/p90 1.807 秒/幀。failed 340->0 兩跑成立、interp 約 -6-9 萬；median 差在漂移內，不宣稱 fps 提升。截圖 goal files winquake-demo16-2026-12-20-314.png、winquake-demo26-2026-12-20-315.png（3D demo+HUD 100/25 已目視，無雜訊）。wav sec6 起 RMS 約 75-237、peak 1152-1856，小聲未修（gain 仍未關），sec0-5 靜音。
+- **回歸**：x86_subset_test 2705 assertions 全過（含新 op 覆蓋與 fsqrt failed=0）；prot24、prot_off8、pcm_bridge 9、ops_diff 4000 全綠（Electron node）。
+- **未關**：WinQuake median 約 0.097 秒/幀距 0.05 仍遠、13.8 秒轉場大 gap、dsound gain/aheadSec 落後；Diablo 黑屏/fade 黑段、title/loading 靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。含 fsqrt 區塊現可編譯，tcache 暖命中後 compile 成本應再降，下輪量測確認。
+- **下一步**：(1) WinQuake 轉場 gap guest 定位＋threshold/預熱 A/B（failed=0 後重測 compile 組成）。(2) Diablo 黑屏/fade 與靜音。(3) town 隔離量測破 0.05、Huffman、tail OOB。

@@ -90,7 +90,7 @@
     i64_mul: [0x7e], i64_shr_u: [0x88], i64_ne: [0x52],
     i64_add: [0x7c], i64_or: [0x84], i64_shl: [0x86], i64_div_u: [0x80], i64_rem_u: [0x82], i64_le_u: [0x58],
     i64_div_s: [0x7f], i64_rem_s: [0x81], i64_eq: [0x51], i64_lt_s: [0x53], i64_gt_s: [0x55],   // idiv（HANDOFF 2.135）
-    i64_sub: [0x7d], i64_and: [0x83], i64_clz: [0x79], i64_eqz: [0x50], i64_lt_u: [0x54], i64_gt_u: [0x56],   // x87 PC24 inline（§2.147）
+    i64_sub: [0x7d], i64_and: [0x83], i64_clz: [0x79], i64_eqz: [0x50], i64_lt_u: [0x54], i64_gt_u: [0x56], i64_ge_u: [0x5a],   // x87 PC24 inline（§2.147）；i64_ge_u §2.270 補（sqrt64Emit §2.214 用到但漏加，含 fsqrt 區塊全編譯失敗 fallback 直譯）
     i64_extend_i32_s: [0xac], i64_extend_i32_u: [0xad], i32_wrap_i64: [0xa7],
     // comis／ucomis 用：浮點載入（align 提示 0，客體位址可未對齊）、比較、位元重釋、f32→f64 提升
     f32_load: (offset) => [0x2a].concat(uleb(0), uleb(offset >>> 0)),
