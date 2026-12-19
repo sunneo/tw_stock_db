@@ -3194,3 +3194,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：goal files diablo-tristram-2026-12-19-252.png（320511 bytes，md5 3a0499d1 與 §2.235 相同，目視 Tristram 乾淨、紅藍球/horn 正常）、diablo-menu-2026-12-19-252.png（175957 bytes，md5 1f4d7369 baseline 相同，banner 雜訊已知 §2.233、非退化）。三組 menu16 同 md5。
 - **deploy/push**：未 deploy、未 push（v806 領導發佈中不干擾）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(2) Storm blitter idiom 熱迴圈覆蓋率（主線 A）；(3) tail OOB present 計數；(4) fade 窗 NtWait 本體拆分（coop 切片實際佔比儀器化）。領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步。
+
+## 2.237 WinQuake 短睡 knob A/B：音訊不餓死、幀率無改善（2026-12-19 22:52-23:0x 輪，Muse 推進）
+
+- **接手狀態**：§2.236 已 commit（36641e637）；PATCH_VERSION 本地 805，v806 由領導 Claude 主 repo 發佈中，worker 未見 BRIDGE 同步，Muse 不搶發、不 push 干擾。使用者用電腦中，宿主負載 typeperf 各跑記錄。
+- **方法**：WinQuake demo 30 秒、worker252 bundle（含 §2.236 節流修正）、tcache228 warm、dsound=native，交錯 A（預設）-B（WINE_SELECT_COOP_MIN_MS=5、WINE_HOST_SLEEP_BUSY_MS=5）-A-A。首跑 q253a 作廢：wsrvLoaded 15.39 秒（其餘 1.5-1.85 秒）、winAppear 20.93 秒、busy 9.58 秒——宿主負載（21.5→27.3%）卡在載入段，非 knob 效應，依同條件原則重跑補 A。
+- **有效三跑**：B q253b（負載 20.3→25.9%）busy 20.9 秒、640x512 median 0.098、p90 3.007 秒/幀（n=28）、PCM 16.64 秒/span 22.65 秒 cover 73.5%、dropped=0、wav 24.19 秒 RMS 83.3。A q253c（負載 53.9→29.9%）busy 20.45 秒、median 0.090、p90 3.065 秒/幀（n=29）、cover 75.9%（15.27/20.12 秒）、dropped=0、wav 21.62 秒。A q253d（負載 23.9→17.5%）busy 20.95 秒、median 0.092、p90 3.015 秒/幀（n=28）、cover 70.2%（14.85/21.16 秒）、dropped=0、wav 22.68 秒。esc 全跑 0。p90 約 3 秒為 demo 換景長幀，非穩態。
+- **判讀**：B 的 cover/median/busy 全落在 A 兩跑漂移內——短睡不餓死 WinQuake coop 音訊（dropped=0、aheadSec -6.05 vs A -4.88/-6.34 同量級），也無幀率改善。短睡的已證價值是 Diablo fade Delay 中位 14.2→3.0ms（§2.234）。§2.250 翻預設前置的 WinQuake A/B＋dropped 已補齊；翻預設決策待 v806 發佈同步後，連同 Diablo 重複跑一次確認再改，避免領導發佈中動預設造成版號/內容不一致。
+- **視覺**：goal files winquake-2026-12-19-253.png（B q20，48710 bytes，md5 f8f01dbb）與 winquake-a-2026-12-19-253.png（A q20，同 md5）——A/B 逐像素相同，console 畫面乾淨（DirectSound initialized、demo1 播放中），無雜訊/色偏退化。
+- **deploy/push**：未 deploy、未 push（v806 領導發佈中）。本輪僅 docs。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) 領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步，Diablo 重複跑後決策短睡翻預設；(2) Storm blitter idiom 熱迴圈覆蓋率（主線 A）；(3) tail OOB present 計數；(4) fade 窗 NtWait 本體拆分。
