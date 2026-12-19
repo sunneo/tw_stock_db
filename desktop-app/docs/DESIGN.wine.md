@@ -270,3 +270,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **腳本形狀**：Diablo 階段轉換以大視窗出現序為準（主窗→menu→menu 後段→class 前置→class→Enter Name），waitWins 對準階段、delayMs 自條件滿足起算、at 只作最早下限。固定時刻腳本在宿主負載漂移下會階段錯位一格（enter 被前一 dialog 消費），且錯位後的 dialog paint loop 製造 compile/eviction 風暴，整組數據不可比。條件腳本兩跑 winAppear 漂移約 0.7 秒仍正確進 Tristram，A/B 前先驗 input 時刻與 winAppear 的相對序。
 - **tcache 收益邊界**：warm 命中使 compileMs 7.83→2.79 秒，省下的是 codegen（genMs 6.25→1.28 秒、emitMs 1.70→0.16 秒）；wasm module compile（modMs 約 1.07 秒）與 preload（1.08 秒）不隨命中下降，成為 warm 路徑的新地板。持久化下一步是 module 序列化快取或 preload 與 guest 啟動並行，而不是再提高命中率（warm misses 已只剩 171）。
 - **幀速歸因順序**：cold/warm town median 0.103/0.085 秒/幀的差主要來自 compile 稅，blitter 本體未變；報 fps 改善前先扣 compile/validate/preload 三筆宿主稅。walk 段 2 秒級 stall（兩跑皆現）是 mean/p90 的主因，優先於 median 微調。
+
+### §2.231 長幀歸因先做無操作對照（x86_sampler input script A/B）
+
+- **對照原則**：長幀與輸入事件時間接近不等于輸入造成。walk/no-walk 同腳本對照顯示 2.06+1.19 秒與 2.17+1.33 秒 stall 形狀相同且 stall 起點早於點擊約 1.6 秒，歸因改為 town-entry 固定事件。任何 idiom/加速宣稱修掉長幀前，先跑無操作對照確認長幀的觸發條件，否則會把載入/等待事件誤記為 blitter 成本。
+- **OOB 定位邊界**：tail OOB 崩潰在 unix_min win32u（GetForegroundWindow/GetThreadInfo→get_desktop_window），呼叫者是 ddraw shim present() 的每幀 fg 查詢。shim 快取 fg 只能降頻、不能證明修復；先確認崩潰是否與呼叫計數/present 計數定值相關，再分 win32u 結構損壞與 shim 呼叫模式兩線處理。

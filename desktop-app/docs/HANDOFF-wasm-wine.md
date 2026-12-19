@@ -3128,3 +3128,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：截圖 goal files diablo-tristram/menu/class/name-2026-12-19-245.png（320506/175957/10276/35421 bytes，PNG 驗證存在並目視）：Tristram 乾淨無雜訊/色偏；menu banner 矩形雜訊仍在且 hash e69e4af 與 242 baseline 相同（非本輪退化，本輪無繪圖 code 變更）；class/name 階段正確。
 - **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點同 §2.228 待 22:00 後彙總；他人 9 個 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) walk stall 剖析（2 秒級長幀歸因）；(2) tail OOB 重現率＋ddraw shim 定位；(3) tcache modMs/preload 槓桿（module 序列化或並行 preload）；之後 Storm blitter idiom、DLL AOT、overlay、WinQuake underrun。
+
+## 2.231 walk stall 非 walk 觸發（no-walk 對照同樣 2.17+1.33 秒）＋tail OOB warm 3/3 重現（2026-12-19 21:2x-21:3x 輪，Muse 推進）
+
+- **對照設計**：§2.230 下一步 1/2 合併一輪。同 worker244 bundle、同條件腳本（run246_diablo.py，WALK 參數）、同 tcache245 warm：warm246a walk（ldown 44.74/up 45.45）vs warm246b no-walk（同時刻改 shot，其餘逐字相同）。兩跑皆 menu→class→Enter Name→loading→Tristram，game1/game2 shot hash 兩跑相同（7d2fdadf/f987fd21），game2 PNG md5 相同（320500 bytes）。
+- **stall 歸因修正**：walk 幀間隔 43.15→45.21（2.062 秒）＋45.21→46.40（1.188 秒）；no-walk 43.52→45.69（2.166 秒）＋45.69→47.02（1.334 秒）。stall 在點擊前約 1.6 秒已開始、無點擊照樣發生——不是 pathfinding/walk blitter，是進 Tristram 後約 2.5 秒正常幀（40.7 秒起）之後的固定事件（疑似 NPC/音樂/存檔/新區域載入或 coop 音訊事件），總長約 3.25-3.50 秒、只出一幀。先前稱 walk stall 應改稱 town-entry stall；下輪在 stall 窗內取樣（EIPTRACE/BTAT 或 sys 計數快照）定位 guest 在等什麼（NtWait/Peek 忙等 vs 真計算）。
+- **秒/幀**：town >=40 秒 walk median 0.090、p90 0.212、mean 0.171（n=55）；no-walk median 0.084、p90 0.199、mean 0.175（n=53）。busy 16.00/15.76 秒，compileMs 2669/2566（genMs 1097/1001、modMs 1100/1089、collectMs 681/675），tcache hits 4279/4334、misses 86/49、preloadMs 1140/1173，evicted 1524/1557，esc 5981/5980。median 與 §2.230 warm 0.085 同級，無 code 變更、無退化宣稱。
+- **tail OOB 重現率**：warm 3/3（245b、246a、246b），末幀 49.27/49.91/50.04 秒後主窗停幀；cold245a 跑滿 deadline 未現（末幀 51.93）。崩潰點在 unix_min.wasm 內：246a NtUserGetForegroundWindow（eip ddraw.dll+0x2e54）、246b NtUserGetThreadInfo→get_desktop_window（ddraw.dll+0x2fdf），esp 同為 0x27f88c、堆疊同含 0x400/0x300。ddraw shim present() 每幀呼叫 GetForegroundWindow 兩次（ddraw_shim.c:350/356）＋GetActiveWindow/IsWindowVisible；OOB 在 win32u desktop/thread 結構而非 shim 本體。下輪先量崩潰前 present/syscall 計數是否定值，再決定 shim 快取 fg（降呼叫頻率）是修復還是掩蓋——不得以快取掩蓋 win32u 結構損壞。
+- **聲音**：walk wav 45.42 秒 RMS 2053、peak 25834；no-walk 45.18 秒 RMS 2112、peak 27515；逐秒尾段 Tristram RMS 1287-3466，靜音窗同 §2.230（Enter Name→loading 7-9 秒全零）位置一致。
+- **視覺**：goal files diablo-tristram-walk/nowalk-2026-12-19-246.png（各 320500 bytes，md5 9cb4b5ae，PNG 驗證並目視 Tristram 乾淨無雜訊/色偏、horn/球體顏色正常）。本輪無繪圖 code 變更，menu banner 雜訊狀態同 §2.230 未重測。
+- **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待 22:00 後彙總；他人 9 個 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) town-entry stall 窗內取樣歸因（等什麼/算什麼）；(2) tail OOB 計數定值＋win32u desktop 結構定位；(3) tcache modMs 約 1.1 秒＋preload 約 1.15 秒地板（module 序列化/並行）；之後 Storm blitter idiom、DLL AOT、overlay、WinQuake underrun。
