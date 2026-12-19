@@ -327,22 +327,33 @@ function sharedSync(server, reqCode) {
   server.__syncSkipped = 0; server.__syncLast = performance.now();
   if (rs) { rs.sharedSyncCalls = (rs.sharedSyncCalls || 0) + 1; if (!rs.sharedMaps) rs.sharedMaps = SHARED_MAPS.filter((e) => e.w === server).map((e) => ({ at: '0x' + e.at.toString(16), len: e.len })); }
   const cmp = cmpFnFor(server);
+  // §2.252：大映射（desktop heap 168KB）每次全掃比對 1.4GB/跑、sharedSync ~480ms，
+  // 但變動幾乎都在前 ~1KB（samples first 360-704/last <=801、changedBytes 均 ~614）。
+  // 熱區前 WINE_SHARED_HOT_BYTES（預設 8192，0=舊全掃）每次比對即時同步；
+  // 冷區全掃有界延遲（100ms 或 256 次任一先到，同 §2.157 唯讀跳過的 staleness 界限）。
+  const hotBytes = process.env.WINE_SHARED_HOT_BYTES === undefined ? 8192 : (parseInt(process.env.WINE_SHARED_HOT_BYTES, 10) || 0);
+  const fullDue = !hotBytes || (server.__syncLastFull === undefined) ||
+    (performance.now() - server.__syncLastFull >= 100) || ((server.__syncSinceFull = (server.__syncSinceFull || 0) + 1) >= 256);
+  if (fullDue) { server.__syncLastFull = performance.now(); server.__syncSinceFull = 0; }
+  if (rs) { if (fullDue) rs.sharedFullCalls = (rs.sharedFullCalls || 0) + 1; else rs.sharedHotCalls = (rs.sharedHotCalls || 0) + 1; }
   for (const e of SHARED_MAPS) {
     if (e.w !== server) continue;
-    const cur = server.u8().subarray(e.at, e.at + e.len);
-    if (rs) rs.sharedCompareBytes = (rs.sharedCompareBytes || 0) + e.len;
+    const scanLen = (!fullDue && e.len > hotBytes) ? hotBytes : e.len;
+    const cur = server.u8().subarray(e.at, e.at + scanLen);
+    if (rs) rs.sharedCompareBytes = (rs.sharedCompareBytes || 0) + scanLen;
     let first = -1, last = -1;
     if (cmp) {
       if (!e.shadowPtr) { e.shadowPtr = server.malloc(e.len); server.u8().set(server.u8().subarray(e.at, e.at + e.len), e.shadowPtr); first = 0; last = e.len - 1; }
-      else { first = cmp(e.at, e.shadowPtr, e.len, server.__cmpLastPtr); if (first < 0) continue; last = server.dv().getInt32(server.__cmpLastPtr, true); }
+      else { first = cmp(e.at, e.shadowPtr, scanLen, server.__cmpLastPtr); if (first < 0) continue; last = server.dv().getInt32(server.__cmpLastPtr, true); }
     } else {
-      if (Buffer.compare(Buffer.from(cur.buffer, cur.byteOffset, cur.length), e.shadow) === 0) continue;
-      first = 0; last = e.len - 1;
+      if (Buffer.compare(Buffer.from(cur.buffer, cur.byteOffset, cur.length), e.shadow.subarray(0, scanLen)) === 0) continue;
+      first = 0; last = scanLen - 1;
     }
     if (rs) {
       rs.sharedChanged = (rs.sharedChanged || 0) + 1;
       rs.sharedChangedBytes = (rs.sharedChangedBytes || 0) + (last - first + 1);
       if (e.len > 4096 && rs.sharedChanged % 500 < 2) (rs.sharedDiffSamples = rs.sharedDiffSamples || []).push({ len: e.len, first, last });
+      if (last > (rs.sharedMaxLast || 0)) rs.sharedMaxLast = last;
     }
     if (process.env.SHAREDDBG) console.log('SHAREDSYNC diff', first, last, 'clients', SHARED_MAPS.filter((c) => c.w !== server && c.hfd === e.hfd).length);
     const range = server.u8().subarray(e.at + first, e.at + last + 1);

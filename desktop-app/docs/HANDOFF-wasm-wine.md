@@ -3357,3 +3357,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-267.png`（175957 bytes）、`diablo-loading-2026-12-20-267.png`（255569 bytes、乾淨）、`diablo-tristram-2026-12-20-267.png`（254893 bytes）、`diablo-name-2026-12-20-267.png`（34901 bytes、Enter Name banner 雜訊已知未解）；大小與前輪完全相同、sampler hash menu bdfc9dc5/game2 13ad2984 不變，無新增雜訊或上色錯誤。
 - **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，5 檔 syntax check rc0。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) sharedSync 480ms/1.40GB compare：event_op/select/close_handle/create_event 等不改 desktop heap 的 code 加入 skip 集（有界 staleness 同 §2.157）或 dirty-range；(2) reply 逐 byte push、trap hit 組成、Huffman idiom；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.252 sharedSync 熱區比對：484->101ms、比對 1.40GB->159MB（2026-12-20 02:4x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；worker PATCH 805、branch desktop-app，本輪不搶發、未 push。宿主負載乾淨（跑前 1.5-6.6%）。
+- **含聲音錄影（本輪 ffprobe 複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac）audio stream 存在；早上彙總附此兩支，舊 198 雜訊版未冒充。WinQuake 小聲（RMS 80.9）待 gain 語意。
+- **分析**：sharedSync 映射兩塊（4KB queue＋167936 bytes desktop heap），每 mutating request/poll 全掃 cmp_range：46 秒 calls 11802-11934、skipped（唯讀）約 3700、全掃約 8120、changed 2763-2816、sharedSync 484-487ms、compare 1.40GB。diff samples first 360-704/last <=801，變動集中前約 1KB，全掃 168KB 是浪費。
+- **實作**（`wine-native/wsrv_host.js`、`web/worker_entry.js`、`tools/x86_sampler.js`）：大映射每次只比對前 `WINE_SHARED_HOT_BYTES`（預設 8192，0=舊全掃 A/B）即時同步，冷區全掃有界延遲（100ms 或 256 次任一先到，同 §2.157 唯讀跳過的 staleness 界限）；4KB queue 映射恆全掃（wake_bits 不延遲）。REQSTATS 加 sharedHotCalls/sharedFullCalls/sharedMaxLast。bundle worker268.js 1001528 bytes、HOT 6 處。
+- **量測（同腳本 46 秒、tcache258 warm、REQSTATS=1）**：B（HOT=0）d268b/d268d sharedSync 484/487ms、compare 1.398/1.397GB、dispatch 869/856ms、peek 109809/108642、town median 0.086/0.113 秒/幀；A（預設熱區）d268c sharedSync 101ms（-79%）、compare 159MB、dispatch 521ms、hot 7825/full 365、peek 104937、town median 0.117 秒/幀。無 REQSTATS 的 d268a peek 112085。peek/town 有漂移趨勢，不單宣稱 fps；省 host sharedSync 約 0.38 秒/跑、dispatch 約 0.34 秒/跑。輸入 27 事件全送達、進 Tristram。
+- **截圖**：goal files `diablo-menu-2026-12-20-268.png`（175957 bytes、banner 雜訊已知未解）、`diablo-loading-2026-12-20-268.png`（255569 bytes、乾淨）、`diablo-tristram-2026-12-20-268.png`（254681 bytes）、`diablo-name-2026-12-20-268.png`（35421 bytes）；sampler hash menu bdfc9dc5/game2 13ad2984 與 B 相同，無新增雜訊或上色錯誤。
+- **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，5 檔 syntax check rc0。shared_map_test 本輪跑出 WebAssembly.Memory allocate 失敗（addrspace 測試，與本輪 wsrv_host 改動無關，未追）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) 熱區再縮 2048 或冷區界限放寬量測；(2) reply 逐 byte push、trap hit 組成（peek hit 約 10-13us）、Huffman idiom；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。

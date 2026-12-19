@@ -338,3 +338,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：REQSTATS 量測 dispatch 1516ms/46 秒、srv.call 639ms，差額約 877ms 為 dispatch 本體；其中 COOPALL 每 request（coopSeen 後約 10k 次）做 Object.keys(codes).find 線性查名＋console.log，COOPREQ 對 select/event_op/create_event 再 log 一次，m0 scheduler 每 slice/yield log。coop 功能啟用（WINE_COOP_PTHREAD）不應等於 debug log 全開。
 - **實作**：上述 log 改由 WINE_COOP_DEBUG=1 才輸出（worker_entry/sampler 透傳）；new_thread heap scan 與 coopSeen/coopSrvThreads 功能設定保留，thread error log 保留。sharedSync 480ms/11903 calls、compare 1.40GB 為下一層。
 - **量測**：A/B/A（debug 開/關/開）dispatch 1516/881/1491ms、select 267/130/267ms、event_op 239/106/227ms、peek 104.0k/111.5k/107.3k、town median 0.066/0.064/0.069 秒/幀；截圖 hash 不變。
+### §2.252 sharedSync 熱區比對（wsrv_host.js sharedSync）
+- **動機**：desktop heap 映射 167936 bytes 每 mutating request/poll 全掃 cmp，Diablo 46 秒 sharedSync 484-487ms、比對 1.40GB、changed 2763-2816（約 1/3 全掃有變）；diff samples first 360-704/last <=801、changedBytes 均約 614，變動集中前 1KB。
+- **實作**：大映射只比對前 WINE_SHARED_HOT_BYTES（預設 8192，0=舊全掃）即時同步，冷區全掃有界延遲（100ms 或 256 次任一先到，同 §2.157 staleness 界限）；小映射（4KB queue）恆全掃，wake_bits 不延遲。REQSTATS 加 sharedHotCalls/sharedFullCalls/sharedMaxLast。
+- **量測**：B（HOT=0）sharedSync 484/487ms、compare 1.398/1.397GB、dispatch 869/856ms；A（預設熱區）sharedSync 101ms、compare 159MB、dispatch 521ms、hot 7825/full 365。peek/town median 有漂移不單宣稱 fps。
