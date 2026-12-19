@@ -397,7 +397,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // （SAMPLER_FRAME_FROM 秒之後），frames 清單含 t/file 供 record_playtest 組影片。
   const frameDir = process.env.SAMPLER_FRAME_DIR || null;
   const frameFrom = +(process.env.SAMPLER_FRAME_FROM || 0);
-  const recFrames = []; let recSeq = 0;
+  const frameEveryMs = +(process.env.SAMPLER_FRAME_EVERY_MS || 0); // §2.243 錄影節流，降 PNG 開銷對 loading/音訊的干擾
+  const recFrames = []; let recSeq = 0; let lastRecT = -1e9;
   if (frameDir) { try { require('fs').mkdirSync(frameDir, { recursive: true }); } catch (e) {} }
   // §2.166：SAMPLER_PCM_WAV 設定時把 cd_audio queue PCM（44100 stereo s16le）存 wav
   const pcmChunks = []; // {t,id,pcm}，寫 wav 時依時間戳分路混音補零（2.191）
@@ -412,7 +413,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         let f = surfaces.get(m.hwnd);
         if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4) }; surfaces.set(m.hwnd, f); }
         for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) { const si = (y * m.w + x) * 4, di = ((m.y + y) * m.sw + m.x + x) * 4; f.bits[di] = m.rgba[si + 2]; f.bits[di + 1] = m.rgba[si + 1]; f.bits[di + 2] = m.rgba[si]; f.bits[di + 3] = 255; }
-        if (frameDir && at() >= frameFrom) {
+        if (frameDir && at() >= frameFrom && (at() - lastRecT) * 1000 >= frameEveryMs) {
+          lastRecT = at();
           const file = frameDir + '/f' + String(recSeq++).padStart(4, '0') + '.png';
           try { require('./gui_png.js').save(file, f, 1); recFrames.push({ t: +at().toFixed(3), file, hwnd: m.hwnd }); } catch (e) {}
         }
