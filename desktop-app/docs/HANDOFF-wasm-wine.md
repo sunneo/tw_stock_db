@@ -2696,3 +2696,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **量測**（同 playdi54 input、50 秒、每步截圖 shots188）：總逃脫 19293→**15387** 次，unknown x87 8264→**2786**（剩 fyl2x＋f2xm1），gate fallback 10472→12045（fld80 非精確常數改計 gate 而非 unknown，淨逃脫仍降）。主視窗 3.48 秒、menu 12.61 秒、game3 49.14 秒 Tristram 截圖正確；遊戲內 median **0.071 秒/幀**（42 秒後 70 幀；poll 迴圈仍大頭 PeekMessage 70375 次/4.57 秒，不宣稱幀率突破，目標 0.05 靠 Peek FALSE 快取＋Storm blitter idiom）。
 - **menu 雜訊**：menu PNG 232636 bytes，雜訊仍在（title→menu 未完成 paint）；logo 角紅色正常。dialog 無文字（瀏覽器 guiPresent 合成順序假設，floating-assistant.js 為 bundle 形需與 leader 對齊）、Diablo dsound 卡 intro/coop event164 本輪未動。
 - 不 deploy（下一版 802，發布前 fetch＋BRIDGE 宣告）。他人檔案未動（FEATURES/judge-core/video-report 共 5 檔＋dsound-shim/out）；永遠不讀 builtin-secrets.json。下一步：PeekMessage FALSE 快取失效設計、fyl2x/f2xm1 精確 inline 設計、選單雜訊 blit 來源、dialog 合成順序、Storm blitter idiom（目標 0.05 秒/幀）、tcache 持久化。
+
+## 2.178 PeekMessage FALSE 快取量測：負結果，poll 是 pacing spin（2026-12-19 08:5x 輪，Muse 推進）
+
+- **量測先行**（m0_run 暫時 instrumentation，量完已 revert）：Diablo 50 秒同 input，Peek 66085 次、TRUE 623、peekMs 4.28 秒（~65µs/次）；參數幾乎全 (hwnd=0,min=0,max=0,PM_REMOVE)；連續 Peek streak 幾乎全 1——兩次 Peek 之間固定隔 2 個 syscall：`NtUserCallOneParam(ptr,routine7)`→`NtUserGetProp`（propCache hit），64329/66085 次。win32u syscall 號碼對照由 win32u.dll export stub 解析（0x10d4=CallOneParam、0x112e=GetProp、0x1159=PostMessage 等）。
+- **快取實作**（實驗，未保留）：真 Peek FALSE 後 1ms 內、同參數、連續命中 <64、中間 syscall 只允許唯讀 allowlist（CallOneParam routine7／GetProp／QPC）、其他 syscall／unixCall／coop slice／host 輸入 pending 一律失效、LastError 重放。結果 peekHit 80536、真 Peek 降到 6197 次，輸入流程無餓死（shots timeline 與基線相同：menu 12.69 秒、game3 49.17 秒，截圖 shots189 menu 雜訊仍在、game3 Tristram 正確）。
+- **負結果 root cause**：guest poll 是 pacing spin（等 tick），Peek 變便宜只是 spin 更多次（66085→86733 次，CallOneParam 64937→85306），且真 Peek 成本集中化（65µs→~510µs/次，peekMs 只降 4.28→3.16 秒）；遊戲內 median 0.089 秒/幀（基線三跑 0.070／0.081／0.070，噪音內無改善），總幀數 245 vs 247–255。結論：Peek FALSE 快取不保留（語意風險換不到秒數），instrumentation 與快取已 revert，m0_run 回 HEAD。
+- **下一刀依據**：幀成本大頭是真工作而非 poll——NtUserDispatchMessage callback 3.78 秒、NtGdiStretchDIBitsInternal 1.03 秒、NtUserEndPaint 0.93 秒（50 秒窗）；或 spin-wait 時間虛擬化設計（guest 等 tick 時 host 推進虛擬時間，需評估遊戲速度語意）。fyl2x/f2xm1 精確 inline、選單雜訊 blit 來源、dialog 合成順序、Storm blitter idiom、tcache 持久化仍待。
+- 回歸 x86_subset／pcm_bridge 8／virtual_media 7 全綠。不 deploy（下一版 802，發布前 fetch＋BRIDGE 宣告）。他人檔案未動；永遠不讀 builtin-secrets.json。
