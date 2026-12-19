@@ -193,6 +193,16 @@ class UnixHost {
     if (process.env.GUIDBG && (code === this.codes.set_win_timer || code === this.codes.kill_win_timer)) {
       console.log('TIMERDBG code=' + code + ' status=' + r.status + ' hdr=' + Buffer.from(header.subarray(0, 48)).toString('hex') + ' reply=' + Buffer.from(r.reply.subarray(0, 32)).toString('hex'));
     }
+    if (process.env.WINE_GHOSTDBG && (code === this.codes.create_window || code === this.codes.destroy_window || code === this.codes.redraw_window || code === this.codes.set_window_pos || code === this.codes.get_update_region)) {
+      const hw = header.length >= 16 ? header.readUInt32LE(12) : 0;
+      const wc = this.winClass.get(hw) || {};
+      const hi = []; for (let i = 0; i + 4 <= Math.min(header.length, 64); i += 4) hi.push(header.readInt32LE(i));
+      const ri = []; const rb2 = Buffer.from(r.reply || []); for (let i = 0; i + 4 <= Math.min(rb2.length, 64); i += 4) ri.push(rb2.readInt32LE(i));
+      const key = code + '|' + hw.toString(16) + '|' + (wc.cls || '') + '|' + hi.slice(3, 10).join(',') + '|' + (ri[3] || 0);
+      this._ghostSeen = this._ghostSeen || new Map();
+      const n = (this._ghostSeen.get(key) || 0) + 1; this._ghostSeen.set(key, n);
+      if (n === 1 || n % 100 === 0) console.log('GHOSTDBG n=' + n + ' code=' + code + ' hwnd=' + hw.toString(16) + ' cls=' + (wc.cls || '?') + ' parent=' + (wc.parent || 0).toString(16) + ' dc=' + this.dialogCount + ' hdr=' + hi.join(',') + ' replyLen=' + rb2.length + ' reply=' + ri.join(','));
+    }
     if (process.env.GUIDBG && code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f) {
       const wc = this.winClass.get(header.readUInt32LE(12)) || {};
       console.log('FERASEDBG hwnd=' + header.readUInt32LE(12).toString(16) + ' cls=' + wc.cls + ' parent=' + (wc.parent || 0).toString(16) + ' lastDialog=' + this.lastDialog.toString(16) + ' dialogCount=' + this.dialogCount + ' replyFlags=' + (r.reply.length >= 16 ? Buffer.from(r.reply).readUInt32LE(12).toString(16) : 'short'));
