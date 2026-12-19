@@ -1050,7 +1050,26 @@ function LIBC(w) {
           // 在 SleepConditionVariableCS/RtlWaitOnAddress 以約 30ms timeout 反覆 NtWaitForAlertByThreadId，
           // 每次等待都未滿 50ms 就逾時返回、guest 迴圈重等，300k 指令 slice 因此佔住 JS 執行緒 31.56 秒
           // （1024 次等待）餓死主執行緒。以 slice 牆鐘計時，累積等待一過門檻就在下一次等待入口 yield。
-          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > 50) {
+          // §2.195：無限等待（timeoutPtr=NULL）立即 yield，不等 50ms。Diablo Storm 音效執行緒
+          // 每處理完一個命令就 set done event 再無限等 event164；舊版在 host read 迴圈坐滿
+          // 50ms CoopYield 門檻才切回主執行緒，每 cycle 白耗約 45ms（cycle 中位 86ms、
+          // coop slice 約 62ms），load 階段主執行緒逐命令同步送音效、present 停在黑畫面。
+          // 無限等待只有事件能喚醒、主執行緒必須先跑才能 set 事件，坐等只剩 poll 計時器；
+          // 立即 yield 後 cycle 中位 6ms、slice 2-7ms，Diablo 帶聲進 Tristram（§2.195）。
+          // 有限 timeout 保持 50ms 規則（winmm 30ms 週期等待靠逾時返回，立即 yield＋
+          // pendingYield 500ms 節流會讓它永遠等不到逾時）；wake 落入 waitQ 仍繞過節流。
+          const coopInfWait = (() => {
+            try {
+              const tr = globalThis.__coopTrap;
+              if (!tr || !tr.name) return false;
+              const esp = tr.S[4] >>> 0;
+              const off = tr.name === 'NtWaitForMultipleObjects' ? 24
+                : tr.name === 'NtWaitForSingleObject' ? 16
+                : tr.name === 'NtWaitForAlertByThreadId' ? 12 : 0;
+              return !!off && w.dv().getUint32(esp + off, true) === 0;
+            } catch (_) { return false; }
+          })();
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && (coopInfWait || Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > 50)) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;

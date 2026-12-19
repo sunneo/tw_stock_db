@@ -177,3 +177,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - Diablo event164（§2.193）：Storm 音效 coop 執行緒與主執行緒以 event164/done-event ping-pong 同步（52 秒 207 次），不是死等；load 黑畫面是主執行緒逐命令同步耗盡時間、present 停。pendingYield 節流與 coop slice 預算不可拿掉/加大（餓死主執行緒/輸入遺失，A/B 已證）；壓縮輸入腳本會遺失 name 打字。
 
 - deploy v803（§2.194）：§2.191-§2.193 音訊修復上線（desktop-app da60216dd、patch 86b79ecda、manifest 803/123 md5 全核對）；下一版 804。
+
+- Diablo event164 解開（§2.195）：coop 執行緒無限等待（timeoutPtr=NULL）立即 yield 回主執行緒，不坐滿 50ms CoopYield 門檻；有限 timeout 保持 50ms（winmm 週期等待靠逾時）。Storm 音效 ping-pong cycle 中位 86→6ms，Diablo 帶聲進 Tristram（PCM 到 51 秒、wav corr 1.0、單聲道 0%、跳變 0%）。原則：協作排程的等待讓出要看 timeout 語意——無限等待只有對方能喚醒，坐等是純稅；有限等待的逾時本身是進度，不可被節流吞掉。
