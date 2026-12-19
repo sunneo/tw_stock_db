@@ -1012,4 +1012,51 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- x87 exact-80 fld/fld st0/fxch/fstp tbyte inline（§2.209，m64 mirror 搬移） ----------
+// fld tbyte; fld st0; fxch st1; fstp tbyte [edx]; fstp tbyte [edx+16]：兩份皆須與輸入逐位元相同且 esc=0
+// （含 f64 範圍外指數 e=2000/-2000、低位元非零的 exact-80；舊 gate fld/fxch/fstp 全 escape）
+{
+  const vals221 = [   // [neg, e, m64]
+    [0, 0, 0x8000000000000001n], [1, 2000, 0xc123456789abcdefn], [0, -2000, 0xffffffffffffffffn],
+    [1, 10, 0xa000000000000001n], [0, 2000, 0xc000000000000000n],   // 最後一筆 mant24 精確、指數超 f64
+  ];
+  const c = mkCpu(true, 1);
+  const code = [0xbb,0,0x40,0,0, 0xba,0,0x41,0,0, 0xb9,vals221.length,0,0,0, 0xd9,0x6b,0xf0];   // fldcw [ebx-16]
+  const loopAt = PROG + 0x900 + code.length;
+  code.push(0xdb,0x2b,        // fld tbyte [ebx]
+            0xd9,0xc0,        // fld st0
+            0xd9,0xc9,        // fxch st1
+            0xdb,0x3a,        // fstp tbyte [edx]
+            0xdb,0x7a,16,     // fstp tbyte [edx+16]
+            0xdb,0x2b,        // fld tbyte [ebx]
+            0xd9,0xe0,        // fchs
+            0xdb,0x7a,32,     // fstp tbyte [edx+32]
+            0x83,0xc3,16, 0x83,0xc2,48, 0x49);
+  const rel = loopAt - (PROG + 0x900 + code.length + 2);
+  code.push(0x75, rel & 255, 0xc3);
+  load(c, PROG + 0x900, code);
+  vals221.forEach((v, i) => {
+    c.dv.setBigUint64(DATA + 16 * i, v[2], true);
+    c.dv.setUint16(DATA + 16 * i + 8, (v[0] ? 0x8000 : 0) | (v[1] + 16383), true);
+  });
+  c.dv.setUint16(DATA - 16, 0x033f, true);   // PC64 + 例外全遮罩
+  prep(c);
+  c.fpu = { cw: 0x033f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+  c.fpuMirrorOut();
+  c.run(PROG + 0x900);
+  vals221.forEach((v, i) => {
+    const se = (v[0] ? 0x8000 : 0) | (v[1] + 16383);
+    for (const off of [0, 16]) {
+      check(c.dv.getBigUint64(DATA + 0x100 + 48 * i + off, true) === v[2] &&
+            c.dv.getUint16(DATA + 0x100 + 48 * i + off + 8, true) === se,
+        'exact80 move e=' + v[1] + ' off=' + off);
+    }
+    check(c.dv.getBigUint64(DATA + 0x100 + 48 * i + 32, true) === v[2] &&
+          c.dv.getUint16(DATA + 0x100 + 48 * i + 40, true) === (se ^ 0x8000),
+      'exact80 fchs e=' + v[1]);
+  });
+  check((c.stats.escape || 0) === 0, 'exact80 move esc=0 got ' + (c.stats.escape || 0));
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');

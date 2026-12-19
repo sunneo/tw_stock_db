@@ -1573,6 +1573,8 @@
       emit(op.i32_store(0));
     };
     const f64Addr = (pp) => { emit(op.i32_const(S + 336)); emit(op.local_get(pp)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add); };
+    const m64Addr = (pp) => { emit(op.i32_const(S + 404)); emit(op.local_get(pp)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add); };   // §2.208 m64 mirror slot 101+2p
+    const m64Known = (pp) => { m64Addr(pp); emit(op.i64_load(0)); emit(op.i64_const(0)); emit(op.i64_lt_s); };   // 整數位元=1：exact-80 mantissa 已知（未知 mirrorOut 寫 0）
     const pc53Gate = () => {   // FPATH = (PC==2 && RC==0)；§2.204 x87Pc64As53 時 PC==3 亦可（f64 捨入）
       if (!x87Pc53) { emit(op.i32_const(0)); emit(op.local_set(FPATH)); return; }
       emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
@@ -1900,6 +1902,7 @@
       regLoad(src, true, FTMP); regStore(dst, true, FTMP);
       tagOf(src); emit(op.local_set(FBITS)); setTagDyn(dst, FBITS);
       f64Addr(dst); f64Addr(src); emit(op.i64_load(0)); emit(op.i64_store(0));
+      m64Addr(dst); m64Addr(src); emit(op.i64_load(0)); emit(op.i64_store(0));   // §2.209 exact-80 搬移不遺失 m64
       emit(op.i32_const(S + 400)); emit(op.i32_const(S + 400)); emit(op.i32_load(0));
       emit(op.i32_const(1)); emit(op.local_get(dst)); emit(op.i32_shl);
       emit(op.i32_const(-1)); emit(op.i32_xor); emit(op.i32_and);
@@ -2252,16 +2255,16 @@
         // 非 24 精確值須有 f64 mirror（mask）才可搬移，否則 64 位元 m 只在 JS 物件裡、
         // mirror 搬移會遺失且讓物件 mant24 stale（§2.147 Bad surface extents 根因）
         regLoad(FQS, false, FTMP);
-        gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); });
+        gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); m64Known(FQS); emit(op.i32_or); });   // §2.209 m64 已知亦可搬
       } else if (kind === 'fxch' || kind === 'fstReg') {
         topTo(FPD, 0); topTo(FQS, i);
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
         gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
         regLoad(FPD, false, FTMP);
-        gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FPD); emit(op.i32_or); });
+        gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FPD); emit(op.i32_or); m64Known(FPD); emit(op.i32_or); });   // §2.209
         if (kind === 'fxch') { gateAnd(() => { tagOf(FQS); emit(op.i32_const(3)); emit(op.i32_ne); });
           regLoad(FQS, false, FTMP);
-          gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); }); }
+          gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); m64Known(FQS); emit(op.i32_or); }); }
       } else if (kind === 'fchs' || kind === 'fabs') {
         topTo(FPD, 0);
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
@@ -2423,22 +2426,21 @@
           emit(op.local_get(FTMP)); emit(op.local_get(FRC)); emit(op.i32_add);
           emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_const(2045)); emit(op.i32_le_u); emit(op.i32_and);
         });
-      } else if (kind === 'fld80') {   // §2.177：f64 精確（m 低 11 位元零、整數位元 1、指數在 f64 正規範圍）或真零；inf/nan/denormal/unnormal escape
+      } else if (kind === 'fld80') {   // §2.209：正規 exact-80（exp15 1..0x7ffe、整數位元 1）或真零皆 inline；inf/nan/denormal/unnormal escape
         gateCommon(false);
         gateAnd(() => {
           emit(op.local_get(FBN)); emit(op.i32_const(0x7fff)); emit(op.i32_and); emit(op.local_set(FBE));   // exp15
           emit(op.local_get(FBE)); emit(op.i32_eqz);
           emit(op.local_get(FBITS)); emit(op.local_get(FTMP)); emit(op.i32_or); emit(op.i32_eqz); emit(op.i32_and);
-          emit(op.local_get(FBE)); emit(op.i32_const(15361)); emit(op.i32_sub); emit(op.i32_const(2045)); emit(op.i32_le_u);
+          emit(op.local_get(FBE)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_const(0x7ffd)); emit(op.i32_le_u);
           emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.i32_and);
-          emit(op.local_get(FBITS)); emit(op.i32_const(0x7ff)); emit(op.i32_and); emit(op.i32_eqz); emit(op.i32_and);
           emit(op.i32_or);
         });
-      } else if (kind === 'fst80') {   // §2.177：mask（53 精確）或 mant24（含零）才 inline，se 原樣寫出
+      } else if (kind === 'fst80') {   // §2.209：mask（53 精確）、mant24（含零）或 m64 已知 exact-80 皆 inline，se 原樣寫出
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
         gateCommon(false);
         gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
-        gateAnd(() => { maskBit(FPD); emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ge_s); emit(op.i32_or); });
+        gateAnd(() => { maskBit(FPD); emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ge_s); emit(op.i32_or); m64Known(FPD); emit(op.i32_or); });
       } else if (kind === 'fldConst') {
         gateCommon(false);
       }
@@ -2529,6 +2531,9 @@
         f64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));
         f64Addr(FPD); f64Addr(FQS); emit(op.i64_load(0)); emit(op.i64_store(0));
         f64Addr(FQS); emit(op.local_get(FM)); emit(op.i64_store(0));
+        m64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));   // §2.209 m64 一併交換
+        m64Addr(FPD); m64Addr(FQS); emit(op.i64_load(0)); emit(op.i64_store(0));
+        m64Addr(FQS); emit(op.local_get(FM)); emit(op.i64_store(0));
         maskBit(FPD); maskBit(FQS); emit(op.i32_xor); emit(op.local_set(FTMP));
         emit(op.i32_const(S + 400)); emit(op.i32_const(S + 400)); emit(op.i32_load(0));
         emit(op.local_get(FTMP)); emit(op.local_get(FPD)); emit(op.i32_shl);
@@ -2807,8 +2812,12 @@
         emit(op.i64_const(52)); emit(op.i64_shl); emit(op.f64_reinterpret_i64); emit(op.local_set(F2));
         emit(op.local_get(F0)); emit(op.local_get(F2)); emit(op.f64_mul); emit(op.local_set(F0));
         storeF64Result(FPD, F0);
-      } else if (kind === 'fld80') {   // §2.177：組 f64 bits（exp15-15360、m>>11）走 storeF64Result 維護 mirror
+      } else if (kind === 'fld80') {   // §2.209：f64 精確走 storeF64Result 維護 f64 mirror；其餘正規 exact-80 直接寫 mant=-1/mask=0/m64/se
         topTo(FPD, 7);
+        emit(op.local_get(FBE)); emit(op.i32_const(15361)); emit(op.i32_sub); emit(op.i32_const(2045)); emit(op.i32_le_u);
+        emit(op.local_get(FBITS)); emit(op.i32_const(0x7ff)); emit(op.i32_and); emit(op.i32_eqz); emit(op.i32_and);
+        emit(op.local_get(FBE)); emit(op.i32_eqz); emit(op.i32_or); emit(op.local_set(FRC));   // FRC=f64 路徑（含真零）
+        emit(op.local_get(FRC)); emit(op.if_void);
         emit(op.local_get(FBN)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i64_extend_i32_u);
         emit(op.i64_const(63)); emit(op.i64_shl); emit(op.local_set(FM));
         emit(op.local_get(FBE)); emit(op.if_void);
@@ -2822,6 +2831,16 @@
         emit(op.end);
         emit(op.local_get(FM)); emit(op.f64_reinterpret_i64); emit(op.local_set(F0));
         storeF64Result(FPD, F0);
+        emit(op.else);
+        emit(op.local_get(FTMP)); emit(op.i64_extend_i32_u); emit(op.i64_const(32)); emit(op.i64_shl);
+        emit(op.local_get(FBITS)); emit(op.i64_extend_i32_u); emit(op.i64_or); emit(op.local_set(FH64));   // m64
+        m64Addr(FPD); emit(op.local_get(FH64)); emit(op.i64_store(0));
+        regStore(FPD, true, FBN);   // se 原樣
+        emit(op.local_get(FH64)); emit(op.i64_const(0xffffffffff)); emit(op.i64_and); emit(op.i64_eqz); emit(op.if_i32);   // 低 40 位元零 -> mant24 精確值
+        emit(op.local_get(FH64)); emit(op.i64_const(40)); emit(op.i64_shr_u); emit(op.i32_wrap_i64);
+        emit(op.else); emit(op.i32_const(-1)); emit(op.end); emit(op.local_set(FTMP)); regStore(FPD, false, FTMP);
+        setTag(FPD, 0); setMask(FPD, 0);
+        emit(op.end);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
         emit(op.local_get(FPD)); emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
       } else if (kind === 'fst80') {   // §2.177：m64=(mant53<<11) 或 mant24<<40；se 原樣
@@ -2837,8 +2856,12 @@
         emit(op.i64_const(11)); emit(op.i64_shl);
         emit(op.end); emit(op.local_set(FM));
         emit(op.else);
+        emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ge_s); emit(op.if_void);
         emit(op.local_get(FAM)); emit(op.i64_extend_i32_u);
         emit(op.i64_const(40)); emit(op.i64_shl); emit(op.local_set(FM));
+        emit(op.else);   // §2.209 exact-80：m64 原樣寫出
+        m64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));
+        emit(op.end);
         emit(op.end);
         emit(op.local_get(EA)); emit(op.local_get(FM)); emit(op.i32_wrap_i64); emit(op.i32_store(0));
         emit(op.local_get(EA)); emit(op.i32_const(4)); emit(op.i32_add);
@@ -3072,7 +3095,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 6;   // v6：§2.208 fist64 m64 exact gate/body codegen 變更（v5 fsin/fcos PC24；舊條目不誤用）
+  const TCACHE_VERSION = 7;   // v7：§2.209 exact-80 fld/fxch/fst/fstp tbyte m64 gate/body codegen 變更（v6 fist64；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

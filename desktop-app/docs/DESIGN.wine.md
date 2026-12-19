@@ -205,3 +205,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.207 fsin/fcos PC24：WinQuake gameplay cw=0x0c3f（PC24+RC trunc）使 §2.205 fsin/fcos 全 escape 並連鎖 mantNeg；gate 放行 PC24 任意 RC、結果依 RC 捨入 24 位元（近似層內），esc 1377→54（剩 fistpll exact-80 運算元）、q20 hash 不變；TCACHE_VERSION 5。gateWhy 分桶須查 top+mask，查 st(1)/誤標 PC 會誤導歸因。
 
 - §2.208 m64 mirror：狀態區 slot 101+2p/102+2p 存 80 位元 mantissa，mirrorOut 全寫、mirrorIn 於 mant<0 無 mask 時物化；fist64 以 i64 keep/guard/sticky exact 捨入（e in [-63,62]、正值 e<=61），WinQuake esc 54→0。inline 寫入必留 mant>=0 或 f64 mask 是 stale m64 不被讀的前提，新增 inline 寫暫存器路徑須維持此不變量（或同步更新 m64）。wasm_emit 缺 opcode 會讓 JIT 編譯靜默失敗全直譯，esc/hits 斷言是必要防線。TCACHE_VERSION 6。
+
+- §2.209 exact-80 搬移：m64Known（整數位元=1）為 exact 已知判準；copyReg/fxch 同步 m64，fld tbyte 正規 exact-80 全 inline（f64 精確值仍走 f64 mirror 路徑保 arith inline、其餘 mant24/mask=0/m64/se），fstp tbyte m64 原樣寫出。TCACHE_VERSION 7。deploy 前置：publish.sh dirty guard 擋他人未提交來源（含 build-assistant.js）時不可 --skip-build 硬發（bundle 會缺新碼或嵌入半成品），累積待發並在 HANDOFF 記錄。
