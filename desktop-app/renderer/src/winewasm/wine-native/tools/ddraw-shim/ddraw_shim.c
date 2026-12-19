@@ -363,7 +363,10 @@ static void present(Surface *s){
       if(!v)tmp[tn++]='0'; while(v){tmp[tn++]=(char)('0'+v%10);v/=10;}
       while(tn&&bi<90)buf[bi++]=tmp[--tn]; }
     buf[bi]=0; logmsg(buf); }
-  SetWindowTextA(g_dd->hwnd,g_lastlog);
+  { static char last_title[96]; DWORD ti=0; int same=1; /* 2.250 */
+    while(g_lastlog[ti]||last_title[ti]){ if(g_lastlog[ti]!=last_title[ti]){same=0;break;} ti++; }
+    if(!same){ SetWindowTextA(g_dd->hwnd,g_lastlog);
+      for(ti=0;ti<sizeof(last_title);ti++)last_title[ti]=g_lastlog[ti]; } }
   /* §2.183 A/B: dialog surface bits stay all-zero while present runs
    * (SAMPLER_SURFSCAN 640x512 hdr-4 bits nz=0 at 17s) -- StretchDIBits
    * is clipped away, i.e. the dialog visible region is empty (covered
@@ -390,9 +393,18 @@ static void present(Surface *s){
     static DWORD *rgb; static DWORD rgb_cap;
     if(rgb_cap<s->w*s->h){ if(rgb)free_(rgb); rgb_cap=s->w*s->h; rgb=alloc(rgb_cap*4); }
     { DWORD *pal=pal_select(s); DWORD x,y; static DWORD lut[256];
-      if(s->bpp==8){ int i; for(i=0;i<256;i++){ DWORD e=pal[i];
+      /* 2.250: mirror the pal_nz test below; when the 8bpp direct
+       * StretchDIBits path will run, rgb is never read, so skip the
+       * 640x480 guest expand8 entirely. */
+      int skip_expand=0;
+      if(s->bpp==8&&s->pitch==s->w){ DWORD i,rgbnz=0,bright=0;
+        for(i=0;i<256;i++){ DWORD e=pal[i]&0xFFFFFF;
+          if(e)rgbnz++;
+          if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)bright=1; }
+        if(rgbnz>=200||bright)skip_expand=1; }
+      if(s->bpp==8&&!skip_expand){ int i; for(i=0;i<256;i++){ DWORD e=pal[i];
         lut[i]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); } }
-      if(s->bpp==8){ lut[0]=0; expand8(rgb,s,lut); }
+      if(s->bpp==8&&!skip_expand){ lut[0]=0; expand8(rgb,s,lut); }
       else for(y=0;y<s->h;y++){ DWORD *dst=rgb+y*s->w;
         if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
           for(x=0;x<s->w;x++)dst[x]=src[x];
@@ -585,6 +597,13 @@ static void present(Surface *s){
           for(i=0;i<256;i++) w8[20+i]=(WORD)i;
           StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi8,1,0x00CC0020L);
         }
+      } else if(s->bpp==8&&s->pitch==s->w){
+        /* 2.250: 8bpp DIB_RGB_COLORS direct: bmi palette (RGBQUAD) was
+         * already built at present() top; host expands+scales, guest
+         * expand8 output unused on this path. Odd-row SVid interlace
+         * duplication is lost here (full-frame surfaces unaffected);
+         * logo path has pal_nz=0 and keeps the expand branch above. */
+        StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi,0,0x00CC0020L);
       } else {
         static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
         memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
@@ -592,7 +611,7 @@ static void present(Surface *s){
         StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
       }
     }
-    { DWORD x,y,nz=0,chk=0; if(s->bpp==8&&s->w>=515&&s->h>=160){
+    { DWORD x,y,nz=0,chk=0; if(s->bpp==8&&s->w>=515&&s->h>=160&&(dg_present&15)==0){ /* 2.250 diag throttle: banner chk+full-surface dump every 16th present, was every present (62KB scan+307KB copy) */
         for(y=0;y<160;y++)for(x=125;x<515;x++){ BYTE v=s->pixels[y*s->pitch+x];
           if(v)nz++; chk=chk*33+v; }
         if(chk!=dg_top_chk){ /* 2.187: only on banner change */

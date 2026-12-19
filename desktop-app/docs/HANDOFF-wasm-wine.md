@@ -3335,3 +3335,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-265.png`（175957 bytes、banner 矩形雜訊已知未解）、`diablo-loading-2026-12-20-265.png`（254893 bytes、乾淨）、`diablo-name-2026-12-20-265.png`（34213 bytes、Enter Name banner 雜訊已知），目視未退化。
 - **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，node --check rc0。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) StretchDIBits present 3.6ms/次組成（ddraw shim 8->32 展開＋win32u 轉換雙重成本、host present）；(2) trap hit 11-13us 組成（JIT int inline trap 可行性）；(3) Huffman idiom、NtSetEvent coalesce；(4) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(5) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.250 ddraw present guest 減負：8bpp 直送+跳 expand+diag 節流（2026-12-20 02:1x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；worker PATCH 805、branch desktop-app，本輪不搶發。宿主負載低（各跑前 1.6-11.4%）。
+- **含聲音錄影（本輪 ffprobe 複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac、1508377 bytes）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac、537456 bytes）audio stream 存在；早上彙總附此兩支，舊 198 雜訊版未冒充。WinQuake 小聲（RMS 80.9）待 gain 語意。
+- **分析**：StretchDIBits 119 次 428ms（3.6ms/次）為 640x480->1024x768 host 放大寫入；改 8bpp 來源後 121 次 433ms 同價，來源格式非瓶頸。guest 每 present 另有 expand8（307200px lut）、banner 區 checksum（160x390）與整面 dg_dump 複製（307200B，樹內無消費者）、SetWindowTextA。
+- **實作**（`wine-native/tools/ddraw-shim/ddraw_shim.c`，build_ddraw_shim.py 重建、installed ddraw.dll 43980 bytes md5 097018b7、舊版備份 assets ddraw.dll.pre266）：(1) pal_nz 且 pitch==w 走 8bpp DIB_RGB_COLORS 直送（bmi 調色盤已建）並跳過 expand8，SVid 奇列複製保留在 pal_nz=0 expand 分支；(2) diag chk/dump 每 16 次 present；(3) 標題未變不 SetWindowTextA。
+- **A/B/A（同腳本 46 秒、tcache258 warm、worker265）**：舊 d266a peek 106775、present 119、Stretch 3.60ms/次、busy 18.39 秒、town median 0.065 秒/幀；新 d266c peek 108374（+1.5%）、present 128、Stretch 3.40ms/次、busy 18.60 秒、town median 0.099 秒/幀；舊 d266d peek 106786、present 122、Stretch 3.56ms/次、busy 18.42 秒、town median 0.072 秒/幀。輸入 27 事件全送達。不宣稱 fps（town median 噪聲內），省 guest present 工作。
+- **截圖**：goal files `diablo-menu-2026-12-20-266.png`（175957 bytes、banner 矩形雜訊已知未解）、`diablo-tristram-2026-12-20-266.png`（255569 bytes、loading 乾淨）、`diablo-loading-2026-12-20-266.png`（34146 bytes）；sampler hash menu bdfc9dc5、game2 13ad2984 與舊 dll 完全相同，8bpp 調色盤上色正確、無新增雜訊。
+- **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，shim build rc0（PE32 machine 0x14c）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) host Stretch 3.4-3.6ms/次為 dst 放大寫入，dirty-rect/原生尺寸 present 語意評估；(2) trap hit 11-13us 組成、Huffman idiom、NtSetEvent coalesce；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。

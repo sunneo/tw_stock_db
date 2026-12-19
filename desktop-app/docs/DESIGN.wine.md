@@ -330,3 +330,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：poll 圈約 0.46ms（peek/prop/cursor 各約 100k/46 秒），1ms 窗仍真查 peek 4.0k、cursor 3.7k 次/46 秒；真查進 unix win32u 約 70-90us/次（由 A/B 差分估），hit trap 本身約 11-13us/次（sampler excl 口徑，含包裝）。
 - **實作**：`WINE_PEEK_CACHE_MS`/`WINE_CURSOR_CACHE_MS` 預設 1 改 4（env 仍可調、0 關閉）；輸入/游標延遲上限 4ms，遠小於 town 幀 57-80ms。bundle worker265.js 999440 bytes。
 - **量測**：A/B/A 46 秒 peek 101.7k/108.1k/100.2k（4ms +7-8%）、真查 4048->1416、cursor 真查 3717->1097；預設驗證 d265d peek 104.0k、真查 1405、輸入 27 事件全送達。不宣稱 fps（幀 median 0.057-0.080 秒/幀噪聲內）。
+### §2.250 ddraw present guest 減負（ddraw-shim/ddraw_shim.c）
+- **動機**：StretchDIBits host 3.6ms/次（640x480->1024x768 放大寫入為主，8bpp/32bpp 來源同價實測）；guest 側每 present 另做 expand8 307200px + banner checksum 62400B + 整面 dump 複製 307200B + SetWindowTextA，皆可省。
+- **實作**：pal_nz 且 pitch==w 時 8bpp DIB_RGB_COLORS 直送（bmi RGBQUAD 調色盤 present 頂部已建）並跳過 expand8；SVid 奇列複製僅 pal_nz=0 的 expand 分支保留。diag chk/dump 節流每 16 次 present；標題未變不 SetWindowTextA。
+- **量測**：A/B/A 46 秒 peek 106775/108374/106786（+1.5%）、present 119/128/122、Stretch 3.60/3.40/3.56ms/次、busy 18.39/18.60/18.42 秒，不宣稱 fps。截圖 hash 與舊 dll 完全相同（menu bdfc9dc5、game2 13ad2984），無視覺回歸。
