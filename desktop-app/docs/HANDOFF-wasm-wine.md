@@ -3509,3 +3509,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：prot24、pcm9、ops_diff 全綠（Electron node）。
 - **未關**：開頭黑屏約 7 秒、title/loading 靜音段、WinQuake stall/gain（median 0.137 秒/幀）、Diablo town 破 0.05 秒/幀、Huffman idiom、tail OOB。新含聲錄影逐 frame 審計待下輪（title 藍底已修，需重錄確認）。
 - **下一步**：(1) 重錄 Diablo 含聲影片逐 frame 審計三階段+Tristram。(2) WinQuake stall 組成與 dsound gain。(3) town 隔離量測破 0.05、Huffman、tail OOB。
+
+## 2.268 Diablo 含聲錄影 299 逐幀審計：三階段乾淨進 Tristram；黑屏 fade 段與靜音段未關（2026-12-20 06:1x-07:0x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD 5f4e0788e（§2.267）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **錄影 299**（worker298、54 秒腳本、FRAME_EVERY 250ms、host load 34%->16%）：busy 16.39 秒、esc 5979、enter-game 33.38 秒、town42 仍 loading、town48/51 Tristram+HUD。frame median（轉場含）：title 0.083、menu 0.106、class 0.061、name 0.077、main 0.138 秒/幀，不宣稱 fps。影片 41.88 秒 h264 1024x768 + aac（ffprobe 複驗），goal files diablo-playtest-2026-12-20-299.mp4 與 diablo-rec-*-2026-12-20-299.png、diablo-title/name/town42/town48-2026-12-20-299.png。
+- **逐幀審計（80 recFrames + 抽幀 mean RGB）**：title 紅惡魔+火焰 DIABLO logo 無雜訊無藍底（§2.267 修復在錄影中成立）、name banner 火焰正確無條紋、無 WARRIOR/SORCERER 殘字、typed MUSE、loading 乾淨、Tristram HUD 乾淨。未關：開頭黑屏約 6.3 秒（rf0-3 main 全黑）、menu 黑 20.53-21.82 秒、class 黑 26.32-28.26 秒（fade 段全黑非漸亮）、loading 前後黑幀。
+- **聲音逐秒**：wav 42.03 秒 peak 29160 RMS 2551.5 corr 1.000；sec2-3 logo 聲、sec4-9 靜音（title）、sec10-26 音樂 RMS 1765-7213、sec27-33 靜音（loading）、sec34-41 town RMS 1239-2785。非重複、音量正常；title/loading 靜音段未關。
+- **黑 fade 段調查（未修、實驗全撤）**：34 秒腳本 d300/d301/d303-d306 menu/class 黑段確定性重現；ring type23 顯示 class present rgbnz=0/cache_nz=254、menu fade present rgbnz=254/bright 87->151 仍黑。試 dialog-to-dialog cache fallback + cache_target 刷新（worker301/303/304、installed dll 同步、fresh tcache306）皆無變化，ring cache_target 恆 0；A/B 舊設定 worker287+pre267 dll（d307）同樣黑，291 錄影漸亮屬時序差異、非 §2.267 確定性回歸。實驗 patch 已 git checkout 撤回、installed ddraw.dll 還原 pre268（44816 f4414692，§2.267 版）。下一步：先證 shim 新碼確實載入（ring marker）再談 palette 路徑，或查 dialog GDI paint 時機 vs present StretchDIBits 落點。
+- **回歸**：prot24、pcm_bridge、ops_diff 4000 全綠（Electron node）。
+- **下一步**：(1) 黑屏/fade 黑段與 title/loading 靜音。(2) WinQuake stall/gain 錄影審計。(3) town 隔離量測破 0.05 秒/幀、Huffman idiom、tail OOB。
