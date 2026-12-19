@@ -358,3 +358,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **根因**：與 §2.258 同一 fErase 機制——title dialog(#1) 的 SDlgStatic 被序號>=2 門檻排除，SDlgDrawBitmap 永不重畫、logo 矩形停在首次未初始化複製的雜訊。§2.143 當年排除 title 是因 palette fade 干擾（選單洋紅殘字），但那是 §2.186 palette cache 與 §2.224 timer 修復之前。
 - **檔案區塊**：`wine-native/unix_host.js` get_update_region fErase 修正門檻改 `WINE_FERASE_MIN_ORDER`（預設 1、=2 回舊、=last 回 §2.258 前條件）；`web/worker_entry.js` 與 `tools/x86_sampler.js` env 白名單透傳 MIN_ORDER/PARENT。
 - **驗證**：d276 A（門檻2）title 175957 bytes 雜訊矩形、9 幀 median 0.130 秒/幀；B（=1）title 火焰 DIABLO 正確 88493/89488 bytes、88 幀 median 0.067 秒/幀、menu26 截圖 hash 與 A 完全相同（無洋紅回歸）；預設 d276c title 89 幀 median 0.067、menu median 0.069、class 0.057 秒/幀，busy 13.63->11.06 秒、PeekMessage 121697->13009 次（客體不再 spin-poll）。三階段 title/menu/class 截圖乾淨（name §2.258 已修）；含聲錄影逐 frame 審計仍待重錄交付。
+
+## §2.267 title 藍底轉場幀（2026-12-20）
+
+- 區塊：`tools/ddraw-shim/ddraw_shim.c` present() palette 選擇（pal_select/pal_cache_update/present fallback 鏈）+ `host_shims.js`（embed_host_shims.py 生成，勿手改）。
+- 根因：title dialog 頭 4 次 present（present 5-8）ddraw palette 全零（Storm fade palette 未設），GDI palette 掃描候選被 multi-channel gate 拒，fallback 用到 logo/Smacker 期在 main window target 下 cache 的藍 palette，title indices 被呈現成藍底黑矩形（mean RGB 約 23,24,77 起，約 0.38 秒）。
+- 修復：pal cache 記錄填入時的 present target，fallback 只限同 target；跨 target stale cache 改直送全零 ddraw palette（黑＝fade-from-black 起點），不用 DIB_PAL_COLORS（預設 palette 黃綠垃圾，實測 mean 203,208,60）。ring type23 記錄每 present 的 rgbnz/bright/got/scan/cache_nz/target 供 memscan 診斷。
+- 驗證：worker298 title 逐幀 f0004-6 全黑、f0007 起紅 fade（mean 4,2,0→23,9,2），t18/t21 hash 與修復前相同；全程到 name banner/殘字乾淨。

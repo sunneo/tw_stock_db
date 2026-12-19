@@ -211,7 +211,7 @@ static void ring(DWORD ty,DWORD ca,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD
  * the default GDI palette. Cache the last substantially-filled
  * palette at the shim boundary and present through it when the
  * surface palette is all zero. */
-static DWORD dg_cache_rgbnz;
+static DWORD dg_cache_rgbnz; static DWORD dg_cache_target,dg_cur_target; /* 2.267 cache fill target */
 static void pal_cache_update(const DWORD *entries){
   DWORD i,c=0; for(i=0;i<256;i++) if(entries[i]&0xFFFFFF)c++; /* 2.186 rgb only */
   { DWORD rgbnz=0,bright=0,mx=0;
@@ -236,7 +236,7 @@ static void pal_cache_update(const DWORD *entries){
     if(rgbnz>=200&&bright>=16&&(rgbnz>dg_cache_rgbnz||
         (rgbnz==dg_cache_rgbnz&&mx>=dg_cache_max))){
       for(i=0;i<256;i++)dg_pal_cache[i]=entries[i];
-      dg_cache_nz=rgbnz; dg_cache_rgbnz=rgbnz; dg_cache_max=mx;
+      dg_cache_nz=rgbnz; dg_cache_rgbnz=rgbnz; dg_cache_max=mx; dg_cache_target=dg_cur_target;
       for(i=0;i<16;i++)dg_cache_samp[i]=entries[i*16]; } }
 }
 
@@ -353,7 +353,7 @@ static void present(Surface *s){
   GetClientRect(target,&rc);
   int cw=(int)(rc.right-rc.left), ch=(int)(rc.bottom-rc.top);
   if(cw<=0)cw=(int)s->w; if(ch<=0)ch=(int)s->h;
-  dg_fg=(DWORD)GetForegroundWindow(); dg_active=(DWORD)GetActiveWindow(); dg_vis=(DWORD)IsWindowVisible(g_dd->hwnd); dg_cw=(DWORD)cw; dg_ch=(DWORD)ch;
+  dg_cur_target=(DWORD)target; dg_fg=(DWORD)GetForegroundWindow(); dg_active=(DWORD)GetActiveWindow(); dg_vis=(DWORD)IsWindowVisible(g_dd->hwnd); dg_cw=(DWORD)cw; dg_ch=(DWORD)ch;
   if(dg_cmd_n[4]%120==119){ /* D2D cmd stats export (2.172) */
     char buf[96]; int bi=0; DWORD ci;
     const char *tags="cf cp ky fl pr gd rd";
@@ -570,7 +570,7 @@ static void present(Surface *s){
           pal_cache_update(tmp); } /* 2.186 */
         if(got){ for(i=0;i<256;i++) if(pe[i*4]||pe[i*4+1]||pe[i*4+2])nz++;
           dg_logpal_nz=nz; dg_logpal0=*(DWORD*)pe; dg_logpal239=*(DWORD*)(pe+239*4); }
-        if(!got&&dg_cache_nz>=200){ /* 2.186: cache_max gate dropped, nz is the fill test */
+        if(!got&&dg_cache_nz>=200&&dg_cache_target==(DWORD)target){ /* 2.186 nz fill test; 2.267 same-target only: title dialog start (ddraw pal all zero, fade not yet set) fell back to the logo/Smacker blue palette cached under the main window, presenting title indices blue for ~4 presents. A palette cached under another target is stale for this surface; present the zero palette (fade-from-black) instead. */
           dg_cache_used++;
           { static DWORD lut2[256]; DWORD i2;
             for(i2=0;i2<256;i2++){ DWORD e=dg_pal_cache[i2];
@@ -590,6 +590,12 @@ static void present(Surface *s){
             memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
             w32[6]=1; w32[7]=32;
             dg_expand_ret=(DWORD)StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L); }
+                } else if(dg_cache_nz>=200){
+          /* 2.267: stale cross-target cache (see above): DIB_PAL_COLORS
+           * through the default palette is yellow/green garbage, so
+           * present through the all-zero ddraw palette directly
+           * (black = fade-from-black start, next fade present fixes). */
+          StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi,0,0x00CC0020L);
         } else {
           static BYTE bmi8[40+256*2]; DWORD *d8=(DWORD*)bmi8; WORD *w8=(WORD*)bmi8;
           memset_(bmi8,0,sizeof(bmi8)); d8[0]=40; d8[1]=s->w; d8[2]=(DWORD)(-(LONG)s->h);
@@ -632,6 +638,7 @@ static void present(Surface *s){
         if(chk!=dg_top_chk){ dg_top_chk=chk;
           for(y=0;y<160;y++)for(x=0;x<390;x++)
             dg_top[y*390+x]=s->pixels[y*s->pitch+125+x]; } } }
+    ring(23,0,dg_present,dg_diag_rgbnz,dg_diag_bright,dg_logpal_got,dg_scan_handle,dg_scan_cached,dg_cache_nz,(DWORD)target); /* 2.267 title blue diag */
     dg_present++;
     /* §2.183 diag export via ring hdr[4..15]: target,cw,ch,dc,expand_ret,
      * clipbox_type,clip_w,clip_h,winrect_w,winrect_h,style,exstyle */

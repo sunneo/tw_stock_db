@@ -3499,3 +3499,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files diablo-*-2026-12-20-291.png、winquake-*-2026-12-20-292.png（含 rec 抽幀表）。
 - **回歸**：prot24/prot_off8/pcm9/ops4000 全綠（Electron node）。
 - **下一步**：(1) title 藍底轉場幀 palette 世代 + 開頭黑屏/title 靜音（Smacker/MCI）。(2) WinQuake stall 組成（compile miss 7.1 秒、present gap）與 dsound gain，median 0.137->0.05。(3) Diablo town 隔離量測破 0.05 秒/幀、Huffman idiom、tail OOB。
+
+## 2.267 Diablo title 藍底轉場幀修復：palette cache 跨 target stale（2026-12-20 05:5x-06:2x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD a45b11d0f（§2.266）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **定位**：24 秒 title 腳本逐幀（SAMPLER_FRAME_EVERY_MS=100）藍幀 f0004-7（t 約 15.7-16.9 秒，mean RGB 23,24,77→37,39,129），其後紅 fade。SAMPLER_CALLS palette 追蹤 + shim ring type23 diag（每 present rgbnz/bright/got/scan/cache_nz/target，memscan 讀回）：present 5-8 ddraw palette rgbnz=0（Storm fade palette 未設）、GDI 掃描候選 idx0x3c 被拒、fallback 用 cache_nz=234 的 logo/Smacker 藍 palette（present 3-4 在 main target 0x10038 下填入，title dialog target 0x10046 不同）；present 9 rgbnz=236/bright=0 fade 起始即正確暗紅。
+- **修復（ddraw_shim.c，embed 重生 host_shims.js，bundle worker298.js）**：pal cache 記錄填入 target，fallback 只限同 target；跨 target stale cache 直送全零 ddraw palette（黑＝fade 起點）。中途版只擋 cache 會落 DIB_PAL_COLORS 黃綠（mean 203,208,60）已一併修。installed ddraw.dll 同步更新（備份 ddraw.dll.pre267）。
+- **驗證**：d298t title 逐幀 f0004-6 全黑（mean 0,0,0）、f0007 起紅 fade（4,2,0→23,9,2），t16 shot 黑、t18/t21 hash 66e19525 與修復前 d296 相同，title median 0.078 秒/幀（轉場含、漂移不宣稱 fps）；d298f 全程 34 秒 busy 9.95 秒，title16 紅正確、name30 banner 火焰正確無條紋無 WARRIOR/SORCERER 殘字（goal files diablo-*-2026-12-20-298.png）。截圖 diablo-title-early/title/name-2026-12-20-298.png。
+- **回歸**：prot24、pcm9、ops_diff 全綠（Electron node）。
+- **未關**：開頭黑屏約 7 秒、title/loading 靜音段、WinQuake stall/gain（median 0.137 秒/幀）、Diablo town 破 0.05 秒/幀、Huffman idiom、tail OOB。新含聲錄影逐 frame 審計待下輪（title 藍底已修，需重錄確認）。
+- **下一步**：(1) 重錄 Diablo 含聲影片逐 frame 審計三階段+Tristram。(2) WinQuake stall 組成與 dsound gain。(3) town 隔離量測破 0.05、Huffman、tail OOB。
