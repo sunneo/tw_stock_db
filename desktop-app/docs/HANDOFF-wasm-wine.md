@@ -3204,3 +3204,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：goal files winquake-2026-12-19-253.png（B q20，48710 bytes，md5 f8f01dbb）與 winquake-a-2026-12-19-253.png（A q20，同 md5）——A/B 逐像素相同，console 畫面乾淨（DirectSound initialized、demo1 播放中），無雜訊/色偏退化。
 - **deploy/push**：未 deploy、未 push（v806 領導發佈中）。本輪僅 docs。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) 領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步，Diablo 重複跑後決策短睡翻預設；(2) Storm blitter idiom 熱迴圈覆蓋率（主線 A）；(3) tail OOB present 計數；(4) fade 窗 NtWait 本體拆分。
+
+## 2.238 idiom 熱入口量測 entryDiag：loading 段 top10 分派 21.1%、x87 fsqrt 直譯熱點（2026-12-19 23:0x 輪，Muse 推進）
+
+- **接手狀態**：§2.237 已 commit（e20a23ca2）；PATCH_VERSION 本地 805、worker 無 BRIDGE 檔，v806 領導發佈未同步 worker，Muse 不搶發、不 push。使用者用電腦中，宿主負載 typeperf 28-60% 逐跑記錄，漂移不判讀為退化/改善。
+- **完整模式試跑 d254a**（50 秒、負載 60.1→45.3%、worker252）：busy 19.15 秒、esc 39、compile 7.93 秒，enter-game 分段點遲至 48.11 秒、未進 town。hot 直方圖 before/after 第一名皆 anon@0x330000（29.08%/42.41%）——0x330000 是 m0_run TRAP 頁，派送間隔歸屬含宿主 syscall/等待/編譯，占比不可作 idiom 覆蓋率。before 次名 storm STransCreate 11.51%（4682ms、jit 200599）。
+- **新工具 entryDiag**：x86_subset.js runSlice 分派點 gated 計數（this.entryDiag 為 null 時只多一次判空，預設行為不變）；sampler SAMPLER_ENTRYDIAG=1 設定、SAMPLER_ENTRYDIAG_CLEAR=split 在分段點清空，結果 entryDiag 含 entries/totalDispatch/totalJit/top10SharePct/topByN/topByEst（est=次數×blockPatterns ninstr；串接區塊內迴圈不經分派器，低估，屬排名訊號）。node --check 兩檔過；重建 worker254.js bundle 978444 bytes（含 entryDiag）。
+- **lite 兩跑**（52 秒、worker254、tcache245、SPLIT_LABEL=enter-game）：d254b 負載 50.0→28.1%、busy 18.30 秒、esc 2883、compile 4.54 秒；d254c（另關 FADE_TRACE/SYSBUCKET）負載 39.1→40.9%、busy 17.83 秒、esc 2882、compile 3.40 秒。兩跑 enter-game 43.18/43.44 秒、52 秒仍在 loading（最終 1024x768 截圖為教堂 loading 畫面進度約一成），town median 本輪無效、不宣稱。name 段 640x512 median 0.122/0.143、p90 0.206/0.326 秒/幀（負載漂移內）。
+- **loading 段熱入口（enter-game 後）**：entries 29218/29899、totalDispatch 472238/525410、top10 占比 21.18%/21.09% 兩跑可重現。est 前二 ntdll+0x1ebe0（13655/13638 次、ninstr 633）與 ntdll+0x27fc0（13671/13659 次、ninstr 597）；ddraw shim 區塊群 +0x43a1（4130 次、ninstr 737）、+0x4412（4095、729）、+0x56c8（4904/4877、594）、+0x5721（3955/3952、594）；storm+0x106a5（3469/3468、414）、storm+0x21013（4446/4441、200）。TRAP 0x330000/0x330002 各約 12.2-12.4k 次為 syscall 往返計數，非計算熱點。
+- **x87 發現**：d254c diablo_s+0x65450/+0x65452/+0x65454 各 10212 次直譯（jit 0）、+0x65456 fsqrt 本體 jit 10161 次；反組譯 or cl,cl／jne +0x12／fsqrt／ret，是 sqrt helper。esc 分布 x87 unknown 1334＋x87 inline gate fallback 1506/1507 兩跑一致——loading 段 x87 inline 覆蓋缺口是明確槓桿（bug/覆蓋先於 idiom）。下一步查 gate fallback 原因（PC/控制字/指令型）與 unknown op 型別。
+- **視覺**：goal files diablo-final-2026-12-19-254.png（255569 bytes，loading 教堂畫面乾淨無雜訊/色偏）、diablo-load-2026-12-19-254.png（34901 bytes，Enter Name 畫面頂部 banner 雜訊仍在，與 §2.233 menu16 同型，未退化也未修）。
+- **回歸**：pcm_bridge 9／virtual_media 7／tcache_store 7 全綠；x86_subset_test 在宿主負載下 node/Electron 皆 >45-50 秒未完成（本輪改動僅 gated 計數＋sampler，node --check 過；全測待負載降後補跑，不宣稱全綠）。x86_accel_diff_test 缺 m0 產物 ntdll.dll 無法跑（既有前置，非本輪退化）。
+- **deploy/push**：未 deploy、未 push（v806 領導發佈中）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) 宿主負載降後 entryDiag 量 town 段熱入口（Storm blitter/span 占比定 idiom 順序）；(2) x87 gate fallback/unknown op 分型；(3) 領導 v806 同步後實查 BRIDGE/PATCH/manifest、短睡翻預設決策；(4) tail OOB present 計數。

@@ -253,7 +253,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;   // §2.192 bisect str175/misc175/x87new/strall
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
-    if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;   // §2.154 指令序列 n-gram 量測
+    if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;
+    if (process.env.SAMPLER_ENTRYDIAG) cpu.entryDiag = new Map();   // §2.238 低成本熱入口計數（分派器層級，串接內迴圈低估）   // §2.154 指令序列 n-gram 量測
     if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
       const dir = process.env.SAMPLER_TCACHE;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* 目錄已存在 */ }
@@ -472,7 +473,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   };
   const splitNow = () => {
     if (phase === 0) {
-      phase = 1; splitAt = +at().toFixed(2);
+      phase = 1; splitAt = +at().toFixed(2); if (process.env.SAMPLER_ENTRYDIAG_CLEAR === 'split' && cpuRef && cpuRef.entryDiag) cpuRef.entryDiag.clear(); // §2.238 只量分段後（town）
       // 固定工作量起點（Enter 注入時）：直譯指令數、客體忙碌時間（不含系統呼叫）、牆鐘
       if (cpuRef) splitStat = { interp: cpuRef.stats.interp, busyMs: inSliceMs - sysMs, wall: at() };
       lastWorkMs = Date.now(); lastIdleInterp = -1;
@@ -840,6 +841,12 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       reqStats: globalThis.__wineReqStats ? (() => { const s = globalThis.__wineReqStats; const by = Object.entries(s.byCode || {}).map(([name, e]) => ({ name, n: e.n, ms: +e.ms.toFixed(1), varBytes: e.varBytes, replyVarBytes: e.replyVarBytes })).sort((a, b) => b.ms - a.ms); return { ...s, byCode: undefined, codeNames: undefined, reqTop: by.slice(0, 15), reqTopByN: by.slice().sort((a, b) => b.n - a.n).slice(0, 15) }; })() : null,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
+      entryDiag: (() => { if (!cpu || !cpu.entryDiag) return null; let tot = 0, totJit = 0; const rows = [];
+        for (const [eip, e] of cpu.entryDiag) { tot += e.n; totJit += e.jit; const bp = cpu.blockPatterns && cpu.blockPatterns.get(eip);
+          rows.push({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), n: e.n, jit: e.jit, ninstr: bp ? bp.ninstr : null, est: bp ? e.n * bp.ninstr : null }); }
+        rows.sort((a, b) => b.n - a.n); const byEst = rows.slice().sort((a, b) => (b.est || 0) - (a.est || 0));
+        return { entries: cpu.entryDiag.size, totalDispatch: tot, totalJit: totJit, topByN: rows.slice(0, 40), topByEst: byEst.slice(0, 40),
+          top10SharePct: tot ? +(100 * rows.slice(0, 10).reduce((a, r) => a + r.n, 0) / tot).toFixed(2) : 0 }; })(),
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null, callHits: callTrs.map((ct) => ({ spec: ct.cfg.spec, addr: ct.addr === null ? null : '0x' + (ct.addr >>> 0).toString(16), seq: ct.tr.seq, summary: ct.tr.summary() })),
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
