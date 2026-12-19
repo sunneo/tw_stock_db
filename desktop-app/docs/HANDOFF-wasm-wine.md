@@ -3018,3 +3018,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **來源檔案**：SBmpLoadImage 追蹤＋diabloui 字串 dump 確認 ui_art\smlogo.pcx（0x2001e18c）載入 buffer 0x229f0020、size 0xdbf24=900132 bytes；ui_art\logo.pcx 載入 0x22660020、0x1b30f0 bytes。STrans 物件（0x203b89xx）應由 smlogo buffer 切 frame 產生。
 - **下一步**：追 STransCreate 系列（export 名待確認，本輪 STransCreateI/SBmpAllocLoadImage/SFileLoadFile 皆 addr=None）記錄 trans 物件建立參數（src buffer/frame 尺寸/數量），或 dump smlogo buffer 與 PCX 原檔解碼對照，判定 PCX RLE 解碼（SBmpLoadImage）或 STrans 切分哪一步 scrambled；修復後 deploy v806。之後 Diablo load 長幀、Storm blitter 0.065→0.05 秒/幀、DLL AOT、overlay。
 - **狀態**：無程式碼變更（純儀器化量測）；v805 已發布、下一版 806，他人 10 個 modified 檔（含 x86_sampler.js）＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change；§2.217 pcm/virtual/tcache 綠）。不讀 builtin-secrets。
+
+## 2.219 Diablo banner：smlogo/logo 解碼完整，scramble 在 STransCreate/STransBlt 鏈；heap-JIT 排除逐位元相同（2026-12-19 19:0x 輪，Muse 推進）
+
+- **smlogo buffer dump 判定**：SAMPLER_MEMDUMP 0x229f0000:901120（smlogo233.bin），body 900132 bytes、distinct 113、背景 index 250 佔 66%；排除背景 pitch 掃描峰值 390（vsame 0.442，次高 780=2x），以 390 寬渲染 DIABLO 火焰 logo 幀完整清晰（goal files diablo-smlogo-2026-12-19-233.png，390x432 三幀）。SBmpLoadImage/PCX 解碼無誤，雜訊不在載入階段。
+- **STransCreate 參數實測**（limit 4000，總 682 次：633 字型/icon＋31 banner＋10＋8）：logo.pcx buffer 0x22660020 以 w=0x226=550、h=0xd8=216 建立 15 幀（diabloui+0x16be，out 陣列 0x20022478）；smlogo.pcx buffer 0x229f0020 以 w=0x186=390、h=0x9a=154 建立 15 幀、共用同一 out 陣列覆寫。SBmpLoadImage smlogo 參數 (path,0,0x229f0020,0xdbf24,...,0x20046,0x186)。out 陣列終值為 trans 結構 0x203b93e0 起 +0x30 步進 15 個。STransLoad/SBmpDecodeImage 皆 0 次。
+- **JIT A/B**：SAMPLER_JIT_EXCLUDE=20000000-24000000（heap/generated code 全 interp，40 秒、esc 0）menu 截圖與 JIT 版 md5 完全相同（1ba663a5...，goal files diablo-menu-2026-12-19-233.png，banner 金色雜訊仍在、選單完整）——generated blitter 執行方式不影響結果，scramble 在 trans 資料產生（STransCreate，storm.dll）或 STransBlt 本體。storm 全排除與 STransCreate 區段（1501cd00-1501d400）排除皆太慢、40 秒未達 menu（interp 約 32M），A/B 未完成。
+- **秒數**：Diablo menu 131142 surface median 0.050-0.051 秒/幀（127 幀，含 CALLS 追蹤）、65606 surface 0.196-0.226 秒/幀、esc 51；WinQuake 沿用 §2.217 median 0.114 秒/幀、PCM cover 86.7%。音訊本輪未量（audioLog 空，menu 段）。
+- **下一步**：dump logo buffer（0x22660020，550 寬渲染對照）確認大 logo 解碼；追 STransBlt 實際使用的 trans 陣列（0x203b8960 起與 out 陣列 0x203b93e0 關係）與 generated code 位置，精準排除單一 generated blitter 或比對 trans 資料與來源幀的 RLE 展開；修復後 deploy v806。之後 Diablo load 長幀、Storm blitter 0.065→0.05 秒/幀、DLL AOT、overlay。
+- **狀態**：無程式碼變更（純儀器化量測）；v805 已發布、下一版 806，他人 10 個 modified 檔＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change）。不讀 builtin-secrets。
