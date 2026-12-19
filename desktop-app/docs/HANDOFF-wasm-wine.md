@@ -3139,3 +3139,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：goal files diablo-tristram-walk/nowalk-2026-12-19-246.png（各 320500 bytes，md5 9cb4b5ae，PNG 驗證並目視 Tristram 乾淨無雜訊/色偏、horn/球體顏色正常）。本輪無繪圖 code 變更，menu banner 雜訊狀態同 §2.230 未重測。
 - **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待 22:00 後彙總；他人 9 個 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) town-entry stall 窗內取樣歸因（等什麼/算什麼）；(2) tail OOB 計數定值＋win32u desktop 結構定位；(3) tcache modMs 約 1.1 秒＋preload 約 1.15 秒地板（module 序列化/並行）；之後 Storm blitter idiom、DLL AOT、overlay、WinQuake underrun。
+
+## 2.232 town-entry stall 窗內取樣：非單一長等待，是 coop NtWait 切片串（1.05/2.35 秒）＋sub-50ms 呼叫/guest（2026-12-19 21:29-21:4x 輪，Muse 推進）
+
+- **工具**：x86_sampler 新增 SAMPLER_LONGSYS_MS（預設 0=關；node --check 通過）：單次 >=N ms 系統呼叫記錄 t0/t1/eax/ms/exclMs/hostMs/cbMs/depth/堆疊前 8 字，輸出 longSys（上限 300 筆）。本輪 N=50，同 worker244 bundle、同 no-walk 條件腳本、同 tcache245 warm 跑 warm247（52 秒 deadline，elapsed 53.09 秒）。
+- **stall 形狀重現**：主窗長幀 43.70→46.05（2.347 秒）＋46.05→47.33（1.276 秒），與 §2.231 同型。town >=40 秒 median 0.086、p90 0.265、mean 0.194 秒/幀（n=45）；busy 15.18 秒、esc 5979、compileMs 2467。median 與 §2.230/231 同級（0.084-0.090），量測工具開啟未見退化宣稱。
+- **窗內歸因**：2.347 秒窗內 longSys excl 合計僅 1.102 秒，其中 NtWaitForMultipleObjects（0xe9）15 次共 1.054 秒、NtDelayExecution 3 次 0.048 秒；其餘約 1.25 秒是 sub-50ms 系統呼叫（PeekMessage 全程 52063 次 excl 2.592 秒、CallOneParam 51875 次 0.660 秒）與 guest 計算。NtWait 參數固定 count=1、handlesPtr 0x22fffda0、waitAll=1、timeoutPtr 0x22fffd98（COOPWAIT 記錄 timeout=-2500000 即 250ms、handle 164），單次 host 多為 54-63ms、偶發 197/213/226ms——stall 不是等一個事件等 2 秒，而是 coop 切片以約 60ms 節奏串聯、主窗在此期間不出幀。下一槓桿是 coop yield 節奏/喚醒條件（wait 回傳後主執行緒為何不 present），不是 blitter idiom；先量 stall 窗內 Peek 次數與 present 嘗試次數再動排程。
+- **tail OOB**：warm 4/4（245b/246a/246b/247），末幀 49.67 秒後停幀；崩潰 eip user32.dll+0x3530a、返回 win32u.dll+0xddc8、呼叫鏈含 ddraw.dll+0x2f32、esp 0x27f87c、堆疊含 0x10038/0x400。與 §2.231 同族（ddraw present fg 查詢→win32u desktop 結構），計數定值仍待量（present 次數 vs 崩潰時點）。
+- **聲音**：wav 44.51 秒 RMS 2101、peak 32768；逐秒尾段 Tristram RMS 1289-2427，靜音窗（Enter Name→loading）位置同前。
+- **視覺**：goal files diablo-tristram-2026-12-19-247.png（320511 bytes，md5 3a0499d1，PNG 驗證並目視 Tristram 乾淨無雜訊/色偏、紅藍球與 horn 顏色正常）。本輪無繪圖 code 變更。
+- **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待 22:00 後彙總；他人 9 個 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) stall 窗 Peek/present 計數＋coop yield 節奏（喚醒後不 present 的原因）；(2) tail OOB present 計數定值；(3) tcache modMs 約 1.1 秒＋preload 約 1.15 秒地板；之後 Storm blitter idiom、DLL AOT、overlay、WinQuake underrun。

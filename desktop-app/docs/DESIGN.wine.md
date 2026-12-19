@@ -275,3 +275,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 - **對照原則**：長幀與輸入事件時間接近不等于輸入造成。walk/no-walk 同腳本對照顯示 2.06+1.19 秒與 2.17+1.33 秒 stall 形狀相同且 stall 起點早於點擊約 1.6 秒，歸因改為 town-entry 固定事件。任何 idiom/加速宣稱修掉長幀前，先跑無操作對照確認長幀的觸發條件，否則會把載入/等待事件誤記為 blitter 成本。
 - **OOB 定位邊界**：tail OOB 崩潰在 unix_min win32u（GetForegroundWindow/GetThreadInfo→get_desktop_window），呼叫者是 ddraw shim present() 的每幀 fg 查詢。shim 快取 fg 只能降頻、不能證明修復；先確認崩潰是否與呼叫計數/present 計數定值相關，再分 win32u 結構損壞與 shim 呼叫模式兩線處理。
+
+### §2.232 長幀歸因用長系統呼叫時間軸（SAMPLER_LONGSYS_MS）
+
+- **工具**：tools/x86_sampler.js 的 wrapSys 在 SAMPLER_LONGSYS_MS>0 時記錄單次長呼叫的起訖秒、eax、excl/host/cb 拆分、巢狀深度與堆疊參數，輸出 longSys。excl 口徑已扣子呼叫，窗內加總可直接與幀間隔對照，差額即 sub-threshold 呼叫＋guest 計算。
+- **判讀**：town-entry stall 2.347 秒窗內長呼叫 excl 僅 1.102 秒（NtWait 15 次 1.054 秒），證明不是單一長等待；coop wait 以約 60ms 切片串聯時主窗不出幀，排程/喚醒節奏是槓桿，繪圖 idiom 修不了這種長幀。量長幀先分「等」「忙等輪詢」「真計算」三類再選優化線。
