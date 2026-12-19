@@ -171,7 +171,24 @@ class UnixHost {
       this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
       if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; this.dialogOrder.set(hwnd, this.dialogCount); }
     }
-    if (code === this.codes.destroy_window && header.length >= 16) { this.winClass.delete(header.readUInt32LE(12)); this.dialogOrder.delete(header.readUInt32LE(12)); }
+    if (code === this.codes.destroy_window && header.length >= 16) {
+      const _dhw = header.readUInt32LE(12), _dord = this.dialogOrder.get(_dhw) || 0;
+      this.winClass.delete(_dhw); this.dialogOrder.delete(_dhw);
+      // §2.265：SDlgDialog destroy 後對仍存活的（WINE_SHELL_INVALIDATE=0 關閉）
+      // 前一序號 dialog 送 redraw_window(RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN)。
+      // 假說：wineserver destroy 未 invalidate 被遮住的 shell dialog，shell paint 時機
+      // 錯過下一個 dialog 顯示前窗口，composite 殘留前一 dialog 的按鈕字（name 殘字）。
+      if (process.env.WINE_SHELL_INVALIDATE !== '0' && _dord >= 2) {
+        let _prev = 0, _po = 0;
+        for (const [h2, o2] of this.dialogOrder) if (o2 < _dord && o2 > _po) { _po = o2; _prev = h2; }
+        if (_prev) {
+          const _rb = Buffer.alloc(64);
+          _rb.writeUInt32LE(_prev >>> 0, 12); _rb.writeUInt32LE(0x85, 16);
+          const _rr = this.srv.call(this.codes.redraw_window, _rb, null);
+          console.log('SHELLINV destroyed=0x' + _dhw.toString(16) + ' order=' + _dord + ' prev=0x' + _prev.toString(16) + ' prevOrder=' + _po + ' status=' + _rr.status);
+        }
+      }
+    }
     // Storm SDlgStatic fErase 修正（Diablo 主選單 logo，HANDOFF 2.143/2.144）：SDlgBeginPaint
     // 以 PAINTSTRUCT.fErase 決定是否 SDlgDrawBitmap；每幀 InvalidateRect(hwnd,NULL,FALSE) 後
     // BeginPaint 的 get_update_region（input flags 0x2f）reply flags 後續只剩 0x4，fErase=0，
