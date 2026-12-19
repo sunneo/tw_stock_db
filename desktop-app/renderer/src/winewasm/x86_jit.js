@@ -2115,6 +2115,78 @@
       setMask(FPD, 1);
       emit(op.else); setMask(FPD, 0); emit(op.end);
     };
+    const sqrt64Emit = () => {   // §2.214 exact PC64 fsqrt：128 位元 restoring 整數平方根（64 步）
+      // radicand FA64:FB64 = M<<63（E 偶）/ M<<64（E 奇），root FM in [2^63,2^64)，
+      // FE2=floor(E/2)；rem FC64:FD64 = radicand-root^2。RC0 捨入 up iff rem>root
+      // （(root+0.5)^2=root^2+root+0.25、rem 整數無 tie）；RC2 inexact 即 up；RC1/3 不 up。
+      loadRegExact(FPD, FAM, FA64);
+      emit(op.local_get(FA64)); emit(op.i64_eqz); emit(op.if_void);
+      emit(op.local_get(FAN)); emit(op.local_set(FRN));
+      zeroStore(false);   // sqrt(+-0)=+-0、C1=0、PE 不變（同直譯器 sqrtOp flags {}）
+      emit(op.else);
+      emit(op.local_get(FAE)); emit(op.i32_const(1)); emit(op.i32_shr_s); emit(op.local_set(FE2));
+      emit(op.local_get(FAE)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.if_void);
+      emit(op.i64_const(0)); emit(op.local_set(FB64));   // E 奇：hi=M（FA64 不變）、lo=0
+      emit(op.else);
+      emit(op.local_get(FA64)); emit(op.i64_const(63)); emit(op.i64_shl); emit(op.local_set(FB64));
+      emit(op.local_get(FA64)); emit(op.i64_const(1)); emit(op.i64_shr_u); emit(op.local_set(FA64));
+      emit(op.end);
+      emit(op.i64_const(0)); emit(op.local_set(FC64));
+      emit(op.i64_const(0)); emit(op.local_set(FD64));
+      emit(op.i64_const(0)); emit(op.local_set(FM));
+      emit(op.i32_const(64)); emit(op.local_set(FBL));
+      emit(op.block); emit(op.loop);
+      emit(op.local_get(FBL)); emit(op.i32_eqz); emit(op.br_if(1));
+      emit(op.local_get(FD64)); emit(op.i64_const(62)); emit(op.i64_shr_u); emit(op.local_set(FK64));
+      emit(op.local_get(FA64)); emit(op.i64_const(62)); emit(op.i64_shr_u); emit(op.local_set(FH64));
+      emit(op.local_get(FC64)); emit(op.i64_const(2)); emit(op.i64_shl); emit(op.local_get(FK64)); emit(op.i64_or); emit(op.local_set(FC64));
+      emit(op.local_get(FD64)); emit(op.i64_const(2)); emit(op.i64_shl); emit(op.local_get(FH64)); emit(op.i64_or); emit(op.local_set(FD64));
+      emit(op.local_get(FB64)); emit(op.i64_const(62)); emit(op.i64_shr_u); emit(op.local_set(FK64));
+      emit(op.local_get(FA64)); emit(op.i64_const(2)); emit(op.i64_shl); emit(op.local_get(FK64)); emit(op.i64_or); emit(op.local_set(FA64));
+      emit(op.local_get(FB64)); emit(op.i64_const(2)); emit(op.i64_shl); emit(op.local_set(FB64));
+      emit(op.local_get(FM)); emit(op.i64_const(62)); emit(op.i64_shr_u); emit(op.local_set(FK64));   // trial hi
+      emit(op.local_get(FM)); emit(op.i64_const(2)); emit(op.i64_shl); emit(op.i64_const(1)); emit(op.i64_or); emit(op.local_set(FH64));   // trial lo
+      emit(op.local_get(FC64)); emit(op.local_get(FK64)); emit(op.i64_gt_u);
+      emit(op.local_get(FC64)); emit(op.local_get(FK64)); emit(op.i64_eq);
+      emit(op.local_get(FD64)); emit(op.local_get(FH64)); emit(op.i64_ge_u); emit(op.i32_and);
+      emit(op.i32_or); emit(op.if_void);   // rem >= trial
+      emit(op.local_get(FD64)); emit(op.local_get(FH64)); emit(op.i64_lt_u); emit(op.if_void);
+      emit(op.local_get(FC64)); emit(op.i64_const(1)); emit(op.i64_sub); emit(op.local_set(FC64));
+      emit(op.end);
+      emit(op.local_get(FD64)); emit(op.local_get(FH64)); emit(op.i64_sub); emit(op.local_set(FD64));
+      emit(op.local_get(FC64)); emit(op.local_get(FK64)); emit(op.i64_sub); emit(op.local_set(FC64));
+      emit(op.local_get(FM)); emit(op.i64_const(1)); emit(op.i64_shl); emit(op.i64_const(1)); emit(op.i64_or); emit(op.local_set(FM));
+      emit(op.else);
+      emit(op.local_get(FM)); emit(op.i64_const(1)); emit(op.i64_shl); emit(op.local_set(FM));
+      emit(op.end);
+      emit(op.local_get(FBL)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(FBL));
+      emit(op.br(0));
+      emit(op.end); emit(op.end);
+      emit(op.local_get(FC64)); emit(op.local_get(FD64)); emit(op.i64_or); emit(op.i64_eqz); emit(op.i32_eqz);
+      emit(op.local_set(FBITS));   // inexact = rem != 0
+      emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
+      emit(op.local_set(FRC));
+      emit(op.i32_const(0)); emit(op.local_set(FUP));
+      emit(op.local_get(FBITS)); emit(op.if_void);
+      emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.if_void);
+      emit(op.local_get(FC64)); emit(op.i64_eqz); emit(op.i32_eqz);
+      emit(op.local_get(FD64)); emit(op.local_get(FM)); emit(op.i64_gt_u);
+      emit(op.i32_or); emit(op.local_set(FUP));
+      emit(op.else); emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.if_void);
+      emit(op.i32_const(1)); emit(op.local_set(FUP));
+      emit(op.end); emit(op.end);
+      emit(op.end);
+      flags53(() => emit(op.local_get(FBITS)), () => emit(op.local_get(FUP)));
+      emit(op.local_get(FM)); emit(op.local_get(FUP)); emit(op.i64_extend_i32_u); emit(op.i64_add);
+      emit(op.local_set(FM));
+      emit(op.local_get(FM)); emit(op.i64_eqz); emit(op.if_void);   // 捨入進位溢出 root
+      emit(op.i64_const(1)); emit(op.i64_const(63)); emit(op.i64_shl); emit(op.local_set(FM));
+      emit(op.local_get(FE2)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.local_set(FE2));
+      emit(op.end);
+      emit(op.i32_const(0)); emit(op.local_set(FRN));
+      storeExact64(FRN, FE2, FM);
+      emit(op.end);
+    };
     // ---- §2.211 exact 結果下游：fst m32/m64、fcom exact 比較 ----
     // §2.210 exact add/sub 結果 mant<0 無 mask，後續 fstp m32/fcom m64/fstp m64
     // 原 gate 只認 mask/mant24 而 escape（WinQuake esc 86）。這裡以 m64 mirror
@@ -2570,7 +2642,7 @@
         else if (b === 0xdd && (reg === 4 || reg === 5)) { kind = 'fcomReg'; popAfter = reg === 5; }
         else if (b === 0xdc && (reg === 2 || reg === 3)) { kind = 'fcomReg'; popAfter = reg === 3; }
         else if (b === 0xd9 && reg === 7 && i === 2) kind = 'fsqrt';
-        else if (b === 0xd9 && reg === 7 && (i === 6 || i === 7) && x87Pc64As53) kind = i === 6 ? 'fsin' : 'fcos';   // §2.205 fsin/fcos f64 多項式（僅 §2.204 近似層；旗標關走 escape 保 80 位元 exact）
+        else if (b === 0xd9 && reg === 7 && (i === 6 || i === 7)) kind = i === 6 ? 'fsin' : 'fcos';   // §2.205 fsin/fcos f64 多項式；§2.214 解碼常開，gate 只收 PC24/PC53（PC64 走 escape 保 exact，as53 旗標才收 PC64 近似）
         else if (b === 0xd9 && reg === 7 && i === 4) kind = 'frndint';
         else if (b === 0xdf && reg === 4 && i === 0) kind = 'fnstsw';
         else if (b === 0xd9 && reg === 5 && (i === 0 || i === 6)) kind = 'fldConst';   // fld1/fldz（其餘常數非 24/53 精確，mirror 存不下 64 位元 m，走 escape）
@@ -2903,16 +2975,33 @@
         gateCommon(false); gateRegF64(FPD, FAM, FAE, -450, 450);
       } else if (kind === 'fsqrt') {
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
-        gateCommon(false); pc53Gate();
+        gateCommon(false);
+        if (!x87Pc53) { emit(op.i32_const(0)); emit(op.local_set(FPATH)); }
+        else {   // §2.214 PC1/3 走 FPATH=3 exact、PC2+RC0 走 FPATH=1 f64（as53 不再影響 fsqrt）
+          emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));
+          emit(op.local_get(FRC)); emit(op.i32_const(1)); emit(op.i32_eq);
+          emit(op.local_get(FRC)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.i32_or);
+          emit(op.if_i32); emit(op.i32_const(3));
+          emit(op.else);
+          emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq);
+          emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz);
+          emit(op.i32_and);
+          emit(op.end); emit(op.local_set(FPATH));
+        }
         gateAnd(() => { emit(op.local_get(FPATH)); });
+        emit(op.local_get(FPATH)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.if_void);
         gateRegF64(FPD, FAM, FAE, -450, 450);
+        emit(op.else);
+        gateRegExact(FPD, FAM, FAE);
+        emit(op.end);
         gateAnd(() => { emit(op.local_get(FAN)); emit(op.i32_eqz); emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.i32_or); });
       } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205/2.207：PC24（任意 RC，結果依 RC 捨入 24 位元；WinQuake gameplay cw=0x0c3f）或 PC53/PC64-as53＋RC0，＋f64 可載入＋|x|<=4096
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
         gateCommon(false);
         emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));   // PC
         emit(op.local_get(FRC)); emit(op.i32_eqz);
-        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_ge_u);
+        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq);
+        if (x87Pc64As53) { emit(op.local_get(FRC)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.i32_or); }
         emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz);
         emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FPATH));
         gateAnd(() => { emit(op.local_get(FPATH)); });
@@ -3268,6 +3357,9 @@
           () => { emit(op.local_get(F1)); emit(op.f64_abs); emit(op.local_get(F2)); emit(op.f64_abs); emit(op.f64_gt); });
         storeF64Result(FPD, F1);
       } else if (kind === 'fsqrt') {
+        emit(op.local_get(FPATH)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.if_void);
+        sqrt64Emit();
+        emit(op.else);
         loadRegF64(FPD, FAN, FAM, FAE, F0);
         emit(op.local_get(F0)); emit(op.f64_sqrt); emit(op.local_set(F2));
         split53(F2, F3);
@@ -3280,6 +3372,7 @@
           () => { emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_ne); },
           () => { emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_gt); });
         storeF64Result(FPD, F2);
+        emit(op.end);
       } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205：k=round(x*2/pi)，r=x-k*pi/2（Cody-Waite hi/lo/lo2），|r|<=pi/4 多項式（sin 至 r^15、cos 至 r^14，絕對誤差 ~1e-15，非正確捨入）
         emit(op.local_get(F0)); emit(op.f64_const(0.6366197723675814)); emit(op.f64_mul); emit(op.f64_nearest); emit(op.local_set(F1));   // k
         emit(op.local_get(F1)); emit(op.i32_trunc_sat_f64_s); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FTMP));   // q=k&3
@@ -3634,7 +3727,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 11;   // v11：§2.213 exact PC64 fdiv/fdivr（FPATH=3）gate/body codegen 變更（v10 exact fmul；舊條目不誤用）
+  const TCACHE_VERSION = 12;   // v12：§2.214 exact PC64 fsqrt（FPATH=3）＋fsin/fcos 解碼常開 gate/body codegen 變更（v11 exact fdiv；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

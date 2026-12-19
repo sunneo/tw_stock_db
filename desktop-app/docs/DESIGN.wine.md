@@ -215,3 +215,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.212 exact PC64 fmul：opKey=1 於 PC1/3 走 FPATH=3；128 位元乘積以 32 位元 limb 組（lo32=<<32>>32，避 i64_const 只編 32 位元常數的截斷），中段係數 t=(p0>>32)+(p1 低32)+(p2 低32)，lo=p0低32|(t低32<<32)、hi=p3+(p1>>32)+(p2>>32)+(t>>32)。正規化二分：P>=2^127 keep=hi/rem=lo/E=EA+EB+1，否則 keep=(hi<<1)|(lo>>63)/rem=lo<<1/E=EA+EB，rem exact 無 sticky，捨入尾段同 §2.210。gate 指數和 [-16380,16381]（零免）保證結果常態且捨入進位不溢位；溢位/denormal/unnormal escape 直譯器。TCACHE_VERSION 10。exact 四則只剩 fdiv/fdivr（長除法）未 inline，之後 PC64-as53 近似層可退場。
 
 - §2.213 exact PC64 fdiv/fdivr：opKey=6/7 於 PC1/3 走 FPATH=3；divr 先 swapAB64 統一被除數 A/除數 B。MA<MB 時 E=EA-EB-1、rem65=MA<<1，否則 E=EA-EB、rem=MA；64 步二進位長除法逐位產商（rem65 以 FSTK 高位＋FH64 表示，減除數後 rem<除數），末 rem<除數，捨入以 rem vs 除數-rem 判 2*rem vs 除數免溢位、tie 看商 LSB，尾段同 §2.210。gate 補除數非零（FPATH=3 原缺）＋指數差 [-16381,16382]（零被除數免）保證結果常態；溢位/denormal/unnormal escape 直譯器。TCACHE_VERSION 11。exact 四則（add/sub/mul/div）至此完成，PC64-as53 近似層可評估退場。
+
+### §2.214 exact PC64 fsqrt＋as53 退場（2026-12-19）
+- 檔案區塊：`x86_jit.js` sqrt64Emit（storeExact64 後）、fsqrt gate/emit 分流（FPATH=3 exact／1 f64）、fsin/fcos 解碼與 gate、TCACHE_VERSION 12；`x86_subset_test.js` exact fsqrt 測試區塊。
+- 設計：PC64 運算全面 exact（四則 §2.210/212/213＋fsqrt 本節），f64 近似只剩 fiArith PC64 與 as53 旗標下的 fsin/fcos；預設路徑不開旗標即 exact 且 esc 18/30 秒 demo，量測腳本不再需要 SAMPLER_X87_PC64_AS53。fsqrt 用 restoring 整數平方根而非 Newton：64 步 i64 運算、rem exact 判捨入、無收斂/修正證明負擔。

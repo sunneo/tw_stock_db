@@ -1562,4 +1562,87 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     }
   }
 }
+// ---------- x87 exact PC64 fsqrt inline（§2.214，FPATH=3，128 位元 restoring） ----------
+// fld tbyte A; fsqrt; fnstsw; fstp tbyte：JIT 與直譯器逐位元比對 m64/se/sw，
+// RC0..3 全跑；含完全平方、近平方、E 奇偶、指數極端、+-0。esc 須為 0。
+{
+  const vals226 = [
+    [0, 0, 0x8000000000000000n], [0, 1, 0x8000000000000000n],
+    [0, 0, 0xffffffffffffffffn], [0, 1, 0xffffffffffffffffn],
+    [0, 2, 0x9000000000000000n], [0, 3, 0xc123456789abcdefn],
+    [0, -3, 0xdeadbeefcafef00dn], [0, 100, 0x8000000000000001n],
+    [0, -100, 0x8000000000000001n], [0, 16380, 0x8000000000000000n],
+    [0, 16381, 0xffffffffffffffffn], [0, -16318, 0x8000000000000000n],
+    [0, 0, 0xaaaaaaaaaaaaaaaan], [0, 7, 0x8123456789abcdefn],
+    [0, 0, 0n], [1, 0, 0n],
+  ];
+  const run226 = (jit, rc) => {
+    const c = mkCpu(jit, 1);
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x44, 0, 0, 0xb9, vals226.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b,        // fld tbyte [ebx]
+              0xd9, 0xfa,        // fsqrt
+              0xdd, 0x7a, 12,    // fnstsw [edx+12]
+              0xdb, 0x3a);       // fstp tbyte [edx]
+    code.push(0x83, 0xc3, 16, 0x83, 0xc2, 16, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    load(c, PROG + 0x900, code);
+    vals226.forEach((v, i) => {
+      c.dv.setBigUint64(DATA + 16 * i, v[2], true);
+      c.dv.setUint16(DATA + 16 * i + 8, (v[0] ? 0x8000 : 0) | (v[2] === 0n ? 0 : v[1] + 16383), true);
+    });
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    const ci = run226(false, rc);
+    const cj = run226(true, rc);
+    vals226.forEach((v, i) => {
+      const o = DATA + 0x400 + 16 * i;
+      check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true) &&
+            cj.dv.getUint16(o + 8, true) === ci.dv.getUint16(o + 8, true) &&
+            cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
+        'exactPC64 fsqrt rc' + rc + ' val' + i + ' JIT=直譯');
+    });
+    check((cj.stats.escape || 0) === 0, 'exactPC64 fsqrt rc' + rc + ' esc=0 got ' + (cj.stats.escape || 0));
+  }
+  // mask/mant24 來源：fld m64/m32 後 fsqrt；負數走 escape 但值正確
+  const src226 = (jit, rc, bytes, val, is64) => {
+    const c = mkCpu(jit, 1);
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x44, 0, 0, 0xd9, 0x6b, 0xf0]
+      .concat(bytes, [0xd9, 0xfa, 0xdd, 0x7a, 12, 0xdb, 0x3a, 0xc3]);
+    load(c, PROG + 0x900, code);
+    if (is64) c.dv.setFloat64(DATA, val, true); else c.dv.setFloat32(DATA, val, true);
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    for (const [bytes, val, is64, label, esc0] of [
+      [[0xdd, 0x03], 2.0, true, 'fld m64 2', true],
+      [[0xdd, 0x03], 1e300, true, 'fld m64 1e300', true],
+      [[0xd9, 0x03], 2.0, false, 'fld m32 2', true],
+      [[0xd9, 0x03], 0.5, false, 'fld m32 0.5', true],
+      [[0xdd, 0x03], -4.0, true, 'fld m64 -4 escape', false],
+    ]) {
+      const ci = src226(false, rc, bytes, val, is64);
+      const cj = src226(true, rc, bytes, val, is64);
+      const o = DATA + 0x400;
+      check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true) &&
+            cj.dv.getUint16(o + 8, true) === ci.dv.getUint16(o + 8, true) &&
+            cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
+        'exactPC64 fsqrt src rc' + rc + ' ' + label + ' JIT=直譯');
+      if (esc0) check((cj.stats.escape || 0) === 0, 'exactPC64 fsqrt src rc' + rc + ' ' + label + ' esc=0 got ' + (cj.stats.escape || 0));
+    }
+  }
+}
 console.log('x86_subset: ' + ok + ' assertions passed');
