@@ -1018,11 +1018,12 @@ function LIBC(w) {
     }
     if (o.t === 'ovl') { const b = o.ov.read(o.rel, o.pos, n); o.pos += b.length; w.putBytes(bufP, b); return b.length; }
     if (o.t === 'pipe_r') {
+      let pipeWaitStart = 0;   // §2.201 STALLEND 計時起點（原 coopWaitStart 在下方 if 區塊內，區塊外引用即 ReferenceError）
       if (o.q.buf.length === 0 && w.srvRef && w.srvRef.exp.wsrv_poll) {
         // 客體在等伺服端喚醒（select 逾時、視窗計時器…）：代替伺服端的主迴圈推進時間，到期的計時器會把回覆寫進這條管線
         // 睡到下一個計時器：有 SharedArrayBuffer（跨來源隔離）用 Atomics.wait；沒有就忙等（Worker 裡 Atomics.wait 也要求 SAB）
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
-        const coopWaitStart = Date.now();   // §2.163 協作式執行緒阻塞讓出計時
+        const coopWaitStart = Date.now(); pipeWaitStart = coopWaitStart;   // §2.163 協作式執行緒阻塞讓出計時
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         let coopSpin = 0;   // §2.199 連續「coop 有進展不睡 timer」圈數（有界防餓死）
         let stallLastTrace = 0;   // §2.200 WINE_STALL_TRACE 長等待窗口取樣節流
@@ -1111,10 +1112,10 @@ function LIBC(w) {
           if (ms > 0) sleepMs(Math.min(ms, 1000));
         }
       }
-      if (process.env.WINE_STALL_TRACE && Date.now() - coopWaitStart >= 250 &&
+      if (process.env.WINE_STALL_TRACE && pipeWaitStart && Date.now() - pipeWaitStart >= 250 &&
           !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning))
         console.log('STALLEND t=' + ((Date.now() - globalThis.__wineT0) / 1000).toFixed(2) +
-          ' dur=' + (Date.now() - coopWaitStart) + ' fd=' + fd + ' qlen=' + o.q.buf.length +
+          ' dur=' + (Date.now() - pipeWaitStart) + ' fd=' + fd + ' qlen=' + o.q.buf.length +
           ' lastSys=' + globalThis.__mainLastSys);
       if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');
       const take = o.q.buf.splice(0, Math.min(n, o.q.buf.length));

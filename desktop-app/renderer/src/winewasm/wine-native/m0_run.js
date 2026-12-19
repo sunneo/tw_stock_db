@@ -340,6 +340,18 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const propCache = new Map();
   const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {} };
   globalThis.__wineHostStats = hostStats;
+  // §2.201 pacing 儀器化（env WINE_PACE_TRACE，預設關）：主執行緒 syscall 逐秒直方圖
+  // （name/號碼＋caller），每秒結束印 top 8 與 KUSER TickCount（0xf00320），
+  // 回答 §2.200 guest pacing 自旋期間主執行緒每秒在呼叫什麼、tick 是否前進。
+  const pace = { sec: -1, counts: new Map(), t0: Date.now() };
+  const paceFlush = () => {
+    if (pace.sec < 0 || !pace.counts.size) return;
+    const top = [...pace.counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
+      .map(([k, n]) => k + 'x' + n).join(' ');
+    let tick = -1; try { tick = cpu.dv.getUint32(0xf00320, true); } catch (_) {}
+    console.log('PACETRACE sec=' + pace.sec + ' tick=' + tick + ' ' + top);
+    pace.counts.clear();
+  };
   globalThis.__winePropCacheClear = () => { propCache.clear(); hostStats.propClear++; };
   const w32uHandlers = new Map();   // num -> {funcs, h}（服務表 funcs 指標變了才重建）
   const onInt = (vec, c) => {
@@ -357,6 +369,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     globalThis.__lastName = name || ('0x' + num.toString(16));
     if (globalThis.__wineCoopRunning && globalThis.__coopTrap) { globalThis.__coopTrap.name = globalThis.__lastName; globalThis.__coopTrap.caller = caller; }
     if (!globalThis.__wineCoopRunning) globalThis.__mainLastSys = (name || num) + ' caller=' + caller.toString(16) + ' esp=' + esp.toString(16);
+    if (process.env.WINE_PACE_TRACE && !globalThis.__wineCoopRunning) {
+      const sec = Math.floor((Date.now() - pace.t0) / 1000);
+      if (sec !== pace.sec) { paceFlush(); pace.sec = sec; }
+      const k = (name || ('0x' + num.toString(16))) + '@' + caller.toString(16);
+      pace.counts.set(k, (pace.counts.get(k) || 0) + 1);
+    }
     let h = name && HANDLERS[name];
     if (!h && (num >>> 12) >= 1 && unix) {   // 其他服務表（1＝win32u 的 NtUser／NtGdi）：由 Unix 側 KeAddSystemServiceTable 登記（ntdll/unix/loader.c 的 KeServiceDescriptorTable）
       const ent = unix.u.KeServiceDescriptorTable.value + 16 * ((num >>> 12) & 3);   // SYSTEM_SERVICE_TABLE { funcs*, counters*, limit, args* }（wasm32：各 4 位元組）
