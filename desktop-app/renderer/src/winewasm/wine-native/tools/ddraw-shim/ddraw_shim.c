@@ -245,6 +245,51 @@ static void expand8(DWORD *rgb,Surface *s,const DWORD *lut){
         dst[x+2]=lut[(v>>16)&0xFF]; dst[x+3]=lut[v>>24]; }
       for(;x<s->w;x++)dst[x]=lut[src[x]]; } }
 }
+/* §2.180 modal re-present timer: a modal dialog loop (Storm SDlg) paints
+ * the primary surface after the last Blt/Flip/palette-fade present, then
+ * only PeekMessage-polls -- nothing presents the finished paint, so the
+ * screen stays at the mid-paint frame (Diablo menu noise, HANDOFF 2.179;
+ * host surface re-flush proved the win32u surface itself holds the noise).
+ * Real fullscreen DirectDraw scans out the primary continuously, so a
+ * late paint would simply appear. Emulate that: a 250ms WM_TIMER on the
+ * present target re-presents iff the primary pixels changed since the
+ * last present (sampled FNV hash). SetTimer resolved dynamically, like
+ * the gdi palette helpers, to keep the static import surface unchanged. */
+static volatile DWORD dg_present_hash,dg_timer_n,dg_timer_represent;
+static HWND dg_timer_hwnd;
+static void present(Surface *s);
+static DWORD surf_hash(Surface *s){
+  DWORD h=0x811c9dc5u,y; DWORD rowbytes=s->w*(s->bpp==8?1:4);
+  for(y=0;y<s->h;y++){ const DWORD *row=(const DWORD*)(s->pixels+y*s->pitch); DWORD x,n=rowbytes/4;
+    for(x=0;x<n;x+=4){ h^=row[x]; h*=0x01000193u; } }
+  return h;
+}
+typedef UINT (WINAPI *PFN_SetTimer)(HWND,UINT,UINT,void*);
+typedef BOOL (WINAPI *PFN_InvalidateRect)(HWND,const void*,BOOL);
+static void WINAPI present_timer(HWND hwnd,UINT msg,UINT id,DWORD tick){
+  (void)msg;(void)id;(void)tick; dg_timer_n++;
+  if(dg_last_surf&&!dg_in_present&&surf_hash((Surface*)dg_last_surf)!=dg_present_hash){
+    dg_timer_represent++; present((Surface*)dg_last_surf); }
+  /* The palette-fade re-present StretchDIBits the primary over the modal
+   * dialog's own GDI paint (menu text/background), and WM_PAINT was
+   * already validated, so nothing repaints it (HANDOFF 2.179/2.180).
+   * Invalidate the present target on the timer tick so dialog paint
+   * runs after present and stays; hash-gated present above will not
+   * overwrite it again unless the primary really changes. Only when
+   * the target is not the cooperative window (in-game present target
+   * is the game window itself; invalidating it would fight the game). */
+  if(g_dd&&hwnd&&hwnd!=g_dd->hwnd){
+    void *u32=GetModuleHandleA("user32.dll");
+    PFN_InvalidateRect pIR=u32?(PFN_InvalidateRect)GetProcAddress(u32,"InvalidateRect"):0;
+    if(pIR)pIR(hwnd,NULL,0);
+  }
+}
+static void ensure_present_timer(HWND target){
+  if(!target||dg_timer_hwnd==target)return;
+  { void *u32=GetModuleHandleA("user32.dll");
+    PFN_SetTimer pST=u32?(PFN_SetTimer)GetProcAddress(u32,"SetTimer"):0;
+    if(pST&&pST(target,0xDDA0,250,(void*)present_timer))dg_timer_hwnd=target; }
+}
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
@@ -504,6 +549,9 @@ static void present(Surface *s){
             dg_top[y*390+x]=s->pixels[y*s->pitch+125+x]; } } }
     dg_present++;
     ReleaseDC(target,dc);
+    /* hash/timer only for modal-dialog targets: in-game present target
+     * is the cooperative window and per-frame hash is pure cost */
+    if(target!=g_dd->hwnd){ dg_present_hash=surf_hash(s); ensure_present_timer(target); }
   }
   dg_in_present=0;
 }

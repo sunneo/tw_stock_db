@@ -368,7 +368,40 @@ class UnixHost {
     L.KeUserModeCallback = (id, args, len, pRet, pRetLen) => { if (!c.keUserCallback) throw new Error('KeUserModeCallback：宿主沒有接線'); return c.keUserCallback(id, args, len, pRet, pRetLen) | 0; };
     L.call_user_exception_dispatcher = (rec, context) => { if (!c.callUserExceptionDispatcher) throw new Error('call_user_exception_dispatcher：宿主沒有接線'); c.callUserExceptionDispatcher(rec, context); };
     // wasmdrv.c 的宿主介面：視窗表面 flush（BGRA 像素）→ 畫布；螢幕大小
-    L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => { if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) }); };
+    // §2.180 modal/dialog paint 不 flush：win32u surface 在最後一次 flush 後仍可能被
+    // dialog/子控件 paint 更新（Diablo 主選單 12.635 秒後零幀、選單區雜訊靜止 §2.179），
+    // 但 surf_flush 不再被呼叫，宿主畫布停在未完成 paint。保留每個 hwnd 的 surface
+    // bits 指標與已送出內容 hash；m0_run 在 NtUserPeekMessage poll 時呼叫
+    // c.reflushGuiIfChanged()，距上次 flush/check >300ms 才重讀 surface，
+    // 內容真的變了才全幅 re-flush（沒變不送、不擾動 present 迴圈的遊戲）。
+    // WINE_NO_GUI_REFLUSH=1 關閉（A/B）。bits 指標指向 win32u surface 記憶體，
+    // 視窗存活期間有效；重讀前檢查範圍，失效就丟棄該筆不猜。
+    const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0;
+    const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
+    L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => {
+      guiLastFlushAt = Date.now();
+      if (sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192) {
+        guiSurfaces.set(hwnd >>> 0, { hwnd: hwnd >>> 0, bits, sw, sh, hash: null });   // hash=null：下個靜止期 settle re-flush 一次
+      }
+      if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) });
+    };
+    c.reflushGuiIfChanged = () => {
+      if (process.env.WINE_NO_GUI_REFLUSH || !c.onGuiFlush || !guiSurfaces.size) return 0;
+      const now = Date.now();
+      if (now - guiLastFlushAt < 300 || now - guiLastCheckAt < 300) return 0;
+      guiLastCheckAt = now;
+      let sent = 0; const u = c.u8();
+      for (const [hwnd, s] of guiSurfaces) {
+        const len = s.sw * s.sh * 4;
+        if (s.bits < 0 || s.bits + len > u.length) { guiSurfaces.delete(hwnd); continue; }
+        const hash = guiHash(u, s.bits, len);
+        if (s.hash !== null && hash === s.hash) continue;   // hash=null（剛 flush 過）＝靜止後 settle re-flush 一次，之後只在真的變了才送
+        s.hash = hash; guiLastFlushAt = now; sent++;
+        if (process.env.GUIDBG) console.log('GUIREFLUSH hwnd 0x' + hwnd.toString(16), 'surface', s.sw + 'x' + s.sh, 'hash', hash.toString(16));
+        c.onGuiFlush({ hwnd, x: 0, y: 0, w: s.sw, h: s.sh, sw: s.sw, sh: s.sh, bits: u.slice(s.bits, s.bits + len) });
+      }
+      return sent;
+    };
     // rootless：頂層視窗的可見矩形（螢幕座標）；舊資產不會呼叫，宿主不需要它也能照舊運作
     L.wasm_gui_window = (hwnd, x, y, w, h) => { if (c.onGuiWindow) c.onGuiWindow({ hwnd: hwnd >>> 0, x, y, w, h }); };
     L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };

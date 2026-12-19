@@ -416,7 +416,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (propCache.size > 4096) propCache.clear();
       }
     }
-    if (num === 0x1157) { hostStats.peekN++; if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1; }   // NtUserPeekMessage 分布（§2.174 量測，下一刀依據）
+    if (num === 0x1157) { hostStats.peekN++; if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1;
+      // §2.180 modal poll 是 dialog paint 後唯一還在跑的宿主節點：surface 變了才 re-flush（unix_host 內節流 300ms）
+      if (unix && unix.ctx.reflushGuiIfChanged) hostStats.guiReflush = (hostStats.guiReflush || 0) + unix.ctx.reflushGuiIfChanged();
+    }   // NtUserPeekMessage 分布（§2.174 量測）＋ §2.180 GUI re-flush
     // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
     if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
