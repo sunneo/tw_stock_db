@@ -3379,3 +3379,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-269.png`（175957 bytes、md5 與 268 相同、banner 雜訊已知未解）、`diablo-name-2026-12-20-269.png`（34146 bytes、Enter Name banner 雜訊已知）、`diablo-loading-2026-12-20-269.png`（255330 bytes、loading 乾淨無雜訊/上色錯誤）。
 - **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，7 檔 syntax check rc0，bundle worker269.js 1003369 bytes。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) validate 仍約 4.9M 次/跑——只驗 SMC 頁相交 block＋有界全驗、或 page write-version；(2) 熱區縮 2048、reply 逐 byte push、Huffman idiom；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.254 sharedSync 熱區 8192->2048：compare -40%、sharedSync -12%（2026-12-20 03:3x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；worker branch desktop-app，本輪不搶發、未 push。接手前一輪已套用未 commit 的熱區 patch 完成量測與 checkpoint。
+- **含聲音錄影（本輪 ffprobe 複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac、1508377 bytes）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac、537456 bytes）audio stream 存在；早上彙總附此兩支，舊 198 雜訊版未冒充。WinQuake 小聲（RMS 80.9）待 gain 語意。
+- **實作**（`wine-native/wsrv_host.js`）：`WINE_SHARED_HOT_BYTES` 預設 8192->2048（diff 樣本 first/last 704-800；=8192 回舊、0=舊全掃）；冷區有界全掃不變。
+- **量測（A/B/A 同腳本 46 秒、tcache258 warm）**：8192 d271a compare 155.6MB、sharedSync 113.5ms、busy 18.86 秒、peek 226223；2048 d271b compare 92.9MB（-40%）、sharedSync 99.7ms（-12%）、busy 18.57 秒、town median 0.079 秒/幀、peek 219811；8192 d271c compare 154.1MB、sharedSync 113.8ms、busy 18.75 秒、town median 0.078 秒/幀、peek 214524。changedBytes 三跑約 1.50-1.52MB 一致、輸入 28 事件全送達、esc 39。不宣稱 fps（town median 不變），省 host 比對約 62MB/跑。
+- **截圖**：goal files `diablo-menu-2026-12-20-271.png`（175957 bytes、md5 與 269 相同、banner 雜訊已知未解）、`diablo-name-2026-12-20-271.png`（34572 bytes、Enter Name banner 雜訊已知）；sampler hash menu bdfc9dc5 不變，無新增雜訊或上色錯誤。
+- **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，wsrv_host syntax check rc0，bundle worker271.js 1003509 bytes。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) validate 只驗 SMC 頁相交＋有界全驗；(2) Huffman bit-reader idiom、reply 逐 byte push、trap hit 組成；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。

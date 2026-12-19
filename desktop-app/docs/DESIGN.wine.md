@@ -346,3 +346,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：Diablo 46 秒 validateCalls 4.6-4.7M（每 JIT block 入口一次）、validateBytes 約 738-754MB；peek poll 每圈約 43 block 入口、hash 約 6.6KB。SAMPLER_VALIDATE_OFF 對照 peek excl 13.2->1.4us/次但卡 menu（SMC stale，validate 不可關）。
 - **實作**：compile 時 smcRanges 排序合併相鄰/重疊區間（覆蓋 byte 集合不變）；hash 改 word-wise（DataView 未對齊 getUint32 每 4 byte 一次 imul＋尾 byte，compile/validate 同步，cpu.validateWord 旗標，WINE_VALIDATE_BYTE=1 回舊逐 byte A/B）。smcHash 不入 tcache，免 TCACHE bump。微基準 dvword 比 byte 快 1.3-2.1x（28x6B 425->325ns、8x20B 269->157ns、1x161B 221->105ns）。
 - **量測**：舊版 d269a peek 111172、busy 19.45 秒、town median 0.116 秒/幀；新版 word d269c/d269e peek 118150/116102、busy 18.83/18.76 秒；byte+合併 d269d peek 117125、busy 18.83 秒。合併是主要收益、word 額外收益在漂移內；poll 約 +5%、busy 約 -0.65 秒/跑，不單宣稱 fps。
+### §2.254 sharedSync 熱區 8192->2048（wsrv_host.js）
+- **動機**：§2.252 熱區比對把 sharedSync 484->101ms、compare 1.40GB->159MB；diff 樣本 first/last 約 704-800，熱區 8192 仍多比約 6KB/次。
+- **實作**：WINE_SHARED_HOT_BYTES 預設 8192->2048（=8192 回舊、0=舊全掃）；冷區有界全掃（100ms/256 次）不變，正確性不靠熱區大小、只影響冷變更發現延遲上限內的比對量。
+- **量測（A/B/A 同腳本 46 秒、tcache258 warm、worker269 bundle+env）**：8192 d271a/d271c compare 155.6/154.1MB、sharedSync 113.5/113.8ms、town median -/0.078 秒/幀、peek 226223/214524；2048 d271b compare 92.9MB（-40%）、sharedSync 99.7ms（-12%）、town median 0.079 秒/幀、peek 219811。changedBytes 三跑皆約 1.50-1.52MB、輸入 28 全送達、截圖 hash 不變。不宣稱 fps，省 host 比對。

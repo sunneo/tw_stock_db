@@ -329,9 +329,9 @@ function sharedSync(server, reqCode) {
   const cmp = cmpFnFor(server);
   // §2.252：大映射（desktop heap 168KB）每次全掃比對 1.4GB/跑、sharedSync ~480ms，
   // 但變動幾乎都在前 ~1KB（samples first 360-704/last <=801、changedBytes 均 ~614）。
-  // 熱區前 WINE_SHARED_HOT_BYTES（預設 8192，0=舊全掃）每次比對即時同步；
+  // 熱區前 WINE_SHARED_HOT_BYTES（預設 2048，§2.254；0=舊全掃）每次比對即時同步；
   // 冷區全掃有界延遲（100ms 或 256 次任一先到，同 §2.157 唯讀跳過的 staleness 界限）。
-  const hotBytes = process.env.WINE_SHARED_HOT_BYTES === undefined ? 8192 : (parseInt(process.env.WINE_SHARED_HOT_BYTES, 10) || 0);
+  const hotBytes = process.env.WINE_SHARED_HOT_BYTES === undefined ? 2048 : (parseInt(process.env.WINE_SHARED_HOT_BYTES, 10) || 0);   // §2.254 熱區 8192->2048（diff 樣本 first/last 704-800；冷區有界全掃不變，WINE_SHARED_HOT_BYTES=8192 回舊）
   const fullDue = !hotBytes || (server.__syncLastFull === undefined) ||
     (performance.now() - server.__syncLastFull >= 100) || ((server.__syncSinceFull = (server.__syncSinceFull || 0) + 1) >= 256);
   if (fullDue) { server.__syncLastFull = performance.now(); server.__syncSinceFull = 0; }
