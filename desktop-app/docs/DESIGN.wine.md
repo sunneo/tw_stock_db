@@ -82,6 +82,7 @@
 
 | §2.174 host 快取第一刀 | 遊戲內 median 0.072 秒/幀（≈0.071 基線） | — | GetProp 快取命中 72198/72546、request 37889→9666 次、dispatch 2.24→0.63 秒；省下時間被 poll 迴圈多轉吃掉（Peek 32694→72189 次、99% 回 FALSE），幀率瓶頸轉到 Peek/CallOneParam 每輪成本＋guest busy |
 | §2.175 JIT 逃脫消解 | 遊戲內 median 0.077 秒/幀（251 幀） | lods/scas/cmps/xlat/lahf/sahf inline，翻譯 throw 逃脫全消、總逃脫約 358k→80116 次（剩 x87 70223＋gate 9339）；幀率仍被 poll 迴圈＋宿主負載吃掉，不宣稱改善；menu 雜訊確定性重現（PNG 232635 bytes 與 §2.174 相同） |
+| §2.176 x87 逃脫消解 | 遊戲內 median 0.073 秒/幀（256 幀） | fild m64/fnstsw m16/fxam/fcompp inline，總逃脫 80116→19293、unknown x87 70223→8264；剩數學庫 fyl2x/f2xm1/ftst/fscale/fld tbyte 各約 1393 次 |
 
 目標：Diablo 遊戲內 0.05 秒/幀。宿主大頭（§2.172，50 秒）：PeekMessage 32694 次/4.22 秒、
 GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取是下一刀最大項。

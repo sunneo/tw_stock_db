@@ -760,4 +760,41 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     check(c.S[0] === 1 && c.S[1] === 3, 'LOOPE exits when ZF=0 jit=' + jit);
   }
 }
+
+// ---------- §2.176 fild m64／fnstsw m16／fxam／fcompp JIT inline（Diablo x87 逃脫大頭）----------
+{
+  const runD = (jit, code, setup) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0xbb, 0x00, 0x40, 0x00, 0x00, ...code, 0xc3]);
+    if (setup) setup(c);
+    prep(c);
+    c.fpu = { cw: 0x023f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return { swMem: c.dv.getUint16(DATA + 36, true), out: c.dv.getFloat64(DATA + 40, true),
+             sw: c.fpu.sw, tw: c.fpu.tw, esc: c.stats.escape || 0 };
+  };
+  // fild m64 [ebx]；fxam；fnstsw [ebx+36]；fstp m64 [ebx+40]
+  const fildCode = [0xdf, 0x6b, 0, 0xd9, 0xe5, 0xdd, 0x7b, 36, 0xdd, 0x5b, 40];
+  for (const v of [0n, 1n, -1n, 1234567890123n, -987654321098n, 9007199254740992n, -9007199254740992n]) {
+    const s = (c) => c.dv.setBigInt64(DATA, v, true);
+    const ri = runD(false, fildCode, s), rj = runD(true, fildCode, s);
+    check(rj.out === Number(v) && rj.swMem === ri.swMem && rj.sw === ri.sw && rj.tw === ri.tw && rj.esc === 0,
+      'fild64+fxam+fnstswMem ' + v + ' JIT=直譯不 escape sw=' + rj.swMem.toString(16));
+  }
+  for (const v of [9007199254740993n, (1n << 60n) + 123n, -(1n << 63n)]) {   // >2^53：gate escape、結果同直譯
+    const s = (c) => c.dv.setBigInt64(DATA, v, true);
+    const ri = runD(false, fildCode, s), rj = runD(true, fildCode, s);
+    check(rj.out === ri.out && rj.swMem === ri.swMem && rj.esc >= 1, 'fild64 大值 ' + v + ' escape 同直譯');
+  }
+  // fcompp：fld x；fld y；fcompp；fnstsw [ebx+36]（雙彈後 top 回 0、tw 全空）
+  const fcomppCode = [0xdd, 0x43, 8, 0xdd, 0x43, 16, 0xde, 0xd9, 0xdd, 0x7b, 36];
+  for (const [x, y] of [[1.5, 2.5], [2.5, 1.5], [2.5, 2.5], [-1, 1], [0, -0]]) {
+    const s = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setFloat64(DATA + 16, y, true); };
+    const ri = runD(false, fcomppCode, s), rj = runD(true, fcomppCode, s);
+    check(rj.swMem === ri.swMem && rj.sw === ri.sw && rj.tw === 0xffff && rj.esc === 0,
+      'fcompp ' + x + ' vs ' + y + ' JIT=直譯雙彈不 escape');
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');

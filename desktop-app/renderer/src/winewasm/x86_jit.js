@@ -2058,11 +2058,13 @@
       const b = ins.b, reg = ins.reg, i = ins.sti;
       const ARITH_DC = { 0: 0, 1: 1, 4: 5, 5: 4, 6: 7, 7: 6 };
       // 決定形狀；不支援直接丟出（在任何 emit 之前）
-      let kind = null, opKey = -1, popAfter = false, mem64 = false, trunc64 = false;
+      let kind = null, opKey = -1, popAfter = false, pop2 = false, mem64 = false, trunc64 = false;   // pop2：fcompp 連彈兩次（§2.176）
       if (ins.mem) {
         if ((b === 0xd8 || b === 0xdc) && (reg === 0 || reg === 1 || reg === 4 || reg === 5 || reg === 6 || reg === 7)) { kind = 'arithMem'; opKey = reg; mem64 = b === 0xdc; }
         else if ((b === 0xd8 || b === 0xdc) && (reg === 2 || reg === 3)) { kind = 'fcomMem'; popAfter = reg === 3; mem64 = b === 0xdc; }
         else if (b === 0xdb && reg === 0) kind = 'fild32';
+        else if (b === 0xdf && reg === 5) kind = 'fild64';   // §2.176 fild m64（Diablo 50 秒逃脫 16335 次）
+        else if (b === 0xdd && reg === 7) kind = 'fnstswMem';   // §2.176 fnstsw m16（19309 次）
         else if ((b === 0xdf && reg === 7) || (b === 0xdd && reg === 1)) { kind = 'fist64'; popAfter = true; trunc64 = b === 0xdd; }
         else if (b === 0xd9 && reg === 0) kind = 'fldMem';
         else if (b === 0xd9 && (reg === 2 || reg === 3)) { kind = 'fstMem'; popAfter = reg === 3; }
@@ -2080,6 +2082,8 @@
         else if (b === 0xd9 && reg === 1) kind = 'fxch';
         else if (b === 0xd9 && reg === 2 && i === 0) kind = 'fnop';
         else if (b === 0xd9 && reg === 4 && (i === 0 || i === 1)) kind = i === 0 ? 'fchs' : 'fabs';
+        else if (b === 0xd9 && reg === 4 && i === 5) kind = 'fxam';   // §2.176 fxam（19309 次）
+        else if (b === 0xde && reg === 3 && i === 1) { kind = 'fcomReg'; popAfter = true; pop2 = true; }   // §2.176 fcompp（1393 次）
         else if (b === 0xdc && ARITH_DC[reg] !== undefined) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; }
         else if (b === 0xde && ARITH_DC[reg] !== undefined && !(reg === 3 && i === 1)) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; popAfter = true; }
         else if (b === 0xdd && (reg === 2 || reg === 3)) { kind = 'fstReg'; popAfter = reg === 3; }
@@ -2107,15 +2111,15 @@
       // 記憶體運算元先載入 FBITS（fstMem 只算 EA，存入在 gate 後）
       if (ins.mem) {
         addrEmit(ins.mem);
-        const msz = (kind === 'fldcw' || kind === 'fnstcw' || ((kind === 'fiArith' || kind === 'fiCom') && b === 0xde)) ? 2 : (kind === 'fld64' || kind === 'fst64' || kind === 'fist64' || mem64) ? 8 : 4;
-        const mwr = kind === 'fstMem' || kind === 'fnstcw' || kind === 'fist32' || kind === 'fst64' || kind === 'fist64';
+        const msz = (kind === 'fldcw' || kind === 'fnstcw' || kind === 'fnstswMem' || ((kind === 'fiArith' || kind === 'fiCom') && b === 0xde)) ? 2 : (kind === 'fld64' || kind === 'fst64' || kind === 'fist64' || kind === 'fild64' || mem64) ? 8 : 4;
+        const mwr = kind === 'fstMem' || kind === 'fnstcw' || kind === 'fnstswMem' || kind === 'fist32' || kind === 'fst64' || kind === 'fist64';
         nullGuard(msz, mwr ? 2 : 1); emit(op.local_set(EA));
         if (kind === 'fldcw') { emit(op.local_get(EA)); emit(op.i32_load16_u(0)); emit(op.local_set(FBITS)); }
         else if ((kind === 'fiArith' || kind === 'fiCom') && b === 0xde) { emit(op.local_get(EA)); emit(op.i32_load16_s(0)); emit(op.local_set(FBITS)); }
-        else if (kind === 'fld64' || mem64) {
+        else if (kind === 'fld64' || kind === 'fild64' || mem64) {
           emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_set(FBITS));       // lo
           emit(op.local_get(EA)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.i32_load(0)); emit(op.local_set(FTMP));   // hi
-        } else if (kind !== 'fstMem' && kind !== 'fnstcw' && kind !== 'fist32' && kind !== 'fst64' && kind !== 'fist64') {
+        } else if (kind !== 'fstMem' && kind !== 'fnstcw' && kind !== 'fnstswMem' && kind !== 'fist32' && kind !== 'fst64' && kind !== 'fist64') {
           emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_set(FBITS));
         }
       }
@@ -2283,6 +2287,30 @@
         emit(op.end);
       } else if (kind === 'fild32') {
         gateCommon(false);
+      } else if (kind === 'fild64') {   // §2.176：|v|<=2^53 才 f64 精確（直譯器 pack64 全精確）；超出 escape
+        gateCommon(false);
+        gateAnd(() => {
+          emit(op.local_get(FTMP)); emit(op.i32_const(-2097152)); emit(op.i32_and); emit(op.i32_eqz);
+          emit(op.local_get(FTMP)); emit(op.i32_const(-2097152)); emit(op.i32_and);
+          emit(op.i32_const(-2097152)); emit(op.i32_eq); emit(op.i32_or);
+          emit(op.local_get(FTMP)); emit(op.i32_const(2097152)); emit(op.i32_eq);
+          emit(op.local_get(FBITS)); emit(op.i32_eqz); emit(op.i32_and); emit(op.i32_or);   // +2^53 本身精確
+        });
+      } else if (kind === 'fnstswMem') {
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+      } else if (kind === 'fxam') {   // §2.176：f64 mirror（mask）或 24 精確真零/正常指數才 inline（unnormal/無 mirror 的 inf/nan escape）
+        topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
+        gateCommon(false);
+        gateAnd(() => {
+          emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ge_s);
+          emit(op.local_get(FAM)); emit(op.i32_eqz);
+          emit(op.local_get(FAE)); emit(op.i32_const(-16383)); emit(op.i32_eq); emit(op.i32_and);
+          emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne);
+          emit(op.local_get(FAE)); emit(op.i32_const(16382)); emit(op.i32_add);
+          emit(op.i32_const(32765)); emit(op.i32_le_u); emit(op.i32_and); emit(op.i32_or);
+          emit(op.i32_and);
+          maskBit(FPD); emit(op.i32_or);
+        });
       } else if (kind === 'fist64') {
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
         gateCommon(false); gateRegF64(FPD, FAM, FAE, -1022, 62);
@@ -2519,12 +2547,46 @@
         emit(op.i32_store(0));
         emit(op.end);
         emit(op.end);
-      } else if (kind === 'fild32') {
+      } else if (kind === 'fild32' || kind === 'fild64') {
         topTo(FPD, 7);
-        emit(op.local_get(FBITS)); emit(op.f64_convert_i32_s); emit(op.local_set(F0));
+        if (kind === 'fild64') {
+          emit(op.local_get(FTMP)); emit(op.i64_extend_i32_s); emit(op.i64_const(32)); emit(op.i64_shl);
+          emit(op.local_get(FBITS)); emit(op.i64_extend_i32_u); emit(op.i64_or);
+          emit(op.f64_convert_i64_s); emit(op.local_set(F0));
+        } else { emit(op.local_get(FBITS)); emit(op.f64_convert_i32_s); emit(op.local_set(F0)); }
         storeF64Result(FPD, F0);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
         emit(op.local_get(FPD)); emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+      } else if (kind === 'fnstswMem') {
+        emit(op.local_get(EA)); emit(op.local_get(FSW)); emit(op.i32_store16(0));
+      } else if (kind === 'fxam') {   // C3C2C0 分類＋C1=符號（x87.js fxam；mask 走 f64 bits，否則 mant24 真零/正常）
+        emit(op.local_get(FSW)); emit(op.i32_const(~0x4700)); emit(op.i32_and); emit(op.local_set(FSW));
+        maskBit(FPD); emit(op.if_void);
+        f64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));
+        emit(op.local_get(FM)); emit(op.i64_const(52)); emit(op.i64_shr_u);
+        emit(op.i64_const(0x7ff)); emit(op.i64_and); emit(op.i32_wrap_i64); emit(op.local_set(FTMP));   // exp11
+        emit(op.local_get(FM)); emit(op.i64_const(0xfffffffffffff)); emit(op.i64_and);
+        emit(op.i64_eqz); emit(op.local_set(FBITS));   // mantissa==0
+        emit(op.local_get(FTMP)); emit(op.i32_const(0x7ff)); emit(op.i32_eq); emit(op.if_void);
+        emit(op.local_get(FSW)); emit(op.i32_const(0x100)); emit(op.i32_or);
+        emit(op.local_get(FBITS)); emit(op.i32_const(10)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));   // inf=011、nan=001
+        emit(op.else);
+        emit(op.local_get(FTMP)); emit(op.i32_eqz); emit(op.if_void);
+        emit(op.local_get(FSW)); emit(op.i32_const(0x4000)); emit(op.i32_or);
+        emit(op.local_get(FBITS)); emit(op.i32_eqz); emit(op.i32_const(10)); emit(op.i32_shl); emit(op.i32_or);
+        emit(op.local_set(FSW));   // 零=100、denormal=110
+        emit(op.else);
+        emit(op.local_get(FSW)); emit(op.i32_const(0x400)); emit(op.i32_or); emit(op.local_set(FSW));   // 正常=010
+        emit(op.end); emit(op.end);
+        emit(op.else);
+        emit(op.local_get(FSW));
+        emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.if_i32);
+        emit(op.i32_const(0x4000)); emit(op.else); emit(op.i32_const(0x400)); emit(op.end);
+        emit(op.i32_or); emit(op.local_set(FSW));
+        emit(op.end);
+        emit(op.local_get(FSW));
+        emit(op.local_get(FAN)); emit(op.i32_const(9)); emit(op.i32_shl); emit(op.i32_or);
+        emit(op.local_set(FSW));
       } else if (kind === 'fist64') {
         emit(op.local_get(EA)); emit(op.local_get(F1)); emit(op.i64_trunc_f64_s); emit(op.i64_store(0));
       } else if (kind === 'frndint') {
@@ -2552,7 +2614,7 @@
         emit(op.local_get(0)); emit(op.i32_const(~0xffff)); emit(op.i32_and);
         emit(op.local_get(FSW)); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(0));
       }
-      if (popAfter) popEmit();
+      if (popAfter) { popEmit(); if (pop2) popEmit(); }   // fcompp 連彈兩次（§2.176）
       slotStore(65, FSW); slotStore(66, FTW);
       emit(op.else);
       escapeEmit(ins, 'x87 inline gate fallback');
