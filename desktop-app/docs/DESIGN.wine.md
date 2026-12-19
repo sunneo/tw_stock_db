@@ -249,3 +249,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **原則**：guest 側 shim DLL 是宿主程式的一部分，必須隨宿主版本出貨，不能靠使用者目錄裡的手複製檔案——否則 C 修復 commit 了、deploy 了，使用者跑的還是舊 shim（§2.217/§2.224 皆中）。shim 原始碼在 tools/*-shim/*.c，建置產物經 embed 腳本轉成產生檔 host_shims.js 進 bundle；改 shim C 後必須重建 DLL＋重跑 embed，測試以 md5/size 鎖定內嵌內容。
 - **注入形狀**：只覆蓋「已經在用 shim」的 app（目錄已有同名 DLL 或 override 明示 native），不替沒用 shim 的 app 擅自啟用 native override——啟用與否是 app 相容性決策，更新已啟用者是版本一致性。注入點在 worker_entry 掛載 appFiles 之前，override 同步補齊，stderr 留 `SHIM injected` 行供驗收判讀。
 - **量測**：驗收要故意把目錄換回舊 shim 再跑（本輪 pre202），證明修復來自注入而非目錄檔案；截圖時機須等 guest timer 合成（menu 首幀後數秒），早期截圖雜訊不代表注入失敗。
+
+### §2.226 Diablo 帶聲 Tristram 與 PCM pacing 設計註記
+
+- **event164 定性更新**：Storm 音效 ping-pong 本身不是死等（§2.193），是主執行緒時間預算問題；累積效能修復後同腳本帶聲進城，證明不需改 coop 節流/預算（§2.193 A/B 排除項維持有效）。驗收帶聲進城必須同時給截圖（城鎮畫面）＋stream 分路量化（logo/menu/Tristram 各 stream 的時間窗、peak、dropped/trimmed）＋wav 逐秒 RMS 連續性，不能只報總 RMS。
+- **pacing 原則**：PCM 生產速率必須以 guest 游標的即時推進為準；chunk 音訊秒數（bytes/byte_rate）與到達間隔的比值是 pacing 健康指標，持續 >1 表示 shim 游標超前或整圈重送，host queue cap 只是吸收層、不是修復。量測先行：記錄 queue depth 與 delta/buffer_len 分布，再決定修 shim 游標或 host 節流。
