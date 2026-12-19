@@ -181,3 +181,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - Diablo event164 解開（§2.195）：coop 執行緒無限等待（timeoutPtr=NULL）立即 yield 回主執行緒，不坐滿 50ms CoopYield 門檻；有限 timeout 保持 50ms（winmm 週期等待靠逾時）。Storm 音效 ping-pong cycle 中位 86→6ms，Diablo 帶聲進 Tristram（PCM 到 51 秒、wav corr 1.0、單聲道 0%、跳變 0%）。原則：協作排程的等待讓出要看 timeout 語意——無限等待只有對方能喚醒，坐等是純稅；有限等待的逾時本身是進度，不可被節流吞掉。
 
 - deploy v804（§2.196）：§2.195 event164 修復上線（desktop-app dc0d62219、patch ed3e5d310、manifest 804/123 md5 全核對）；下一版 805。
+
+- 帶聲幀速基準（§2.197）：Diablo Tristram 帶聲 median 0.111-0.139 秒/幀（無聲舊基準 0.074），幀間隔 0.05/0.14 秒雙峰；效能目標須以帶聲分段量測為準，先 A/B 分辨 coop 音效稅／present／遊戲 pacing，再動 blitter idiom。
