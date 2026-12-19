@@ -259,3 +259,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 - **單位原則**：PCM 出口 log 的 bytes 是正規化後 44100 stereo s16（176400 B/s），guest 格式只決定 guestBytes 與 byteRate；任何 pacing 判讀必須用 audioSec（正規化秒數）對牆鐘間隔，或直接讀 aheadSec（queuedSec 減牆鐘＝佇列超前量，穩定小正值＝即時、持續增長＝生產者超前、負值＝underrun/靜音段）。§2.226 的 4 倍超前是單位誤讀（22050 mono16 guest rate 恰為正規化 rate 的 1/4），不是 shim 游標 bug——查 pacing 前先確認量測單位，再查 cur_pos/Unlock。
 - **驗收形狀**：aheadSec 範圍＋dropped/trimmed＋wav 量化（active/corr/單聲道/跳變）＋截圖，四者一起給；只報 RMS 或只報 chunk bytes 都會誤導。
+
+### §2.229 validate/compile 稅與量測腳本條件等待（x86_subset validateBlock／x86_jit codegen／x86_sampler input script）
+
+- **稅的形狀**：Diablo 52 秒 busy 17.35 秒中，SMC validate 約 2.4 秒（3.17M calls、602.8MB 逐 byte FNV、0.78 us/call 微基準）、JIT compile 4.24 秒（genMs 2.79 秒為主、emit 1.67 秒）。hash 改 aligned32 xor-fold 只省約 5%（0.74 us/call），不值得動正確性面；compile 槓桿是 codegen 產生速度、複合區塊大小（cblocks/compile 約 37、wasm 約 9.8KB/compile）與 tcache 命中率。報 fps 前先扣這兩筆宿主稅，否則 blitter 優化會被 compile/validate 噪音蓋掉。
+- **量測腳本原則**：固定時刻 input script 在宿主負載漂移下會把按鍵送進還沒出現的 dialog（本輪 winAppear 晚 1.1-1.5 秒、5 跑全卡 Choose Class），且卡住後的 dialog paint loop 會製造 eviction/compile 風暴（evicted 6.1k-6.6k vs 正常 1033），數據形狀完全不同。A/B 腳本必須以視窗/幀條件等待（waitWins/waitFrames）對準階段轉換，固定時刻只作最早送出下限；每輪先驗 shots/winAppear 階段正確，才比 median/p90/busy。
