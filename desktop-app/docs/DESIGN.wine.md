@@ -314,3 +314,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 ### §2.245 Peek 快取 hit 快速路徑（m0_run.js onInt 頂部）
 - **量測**：§2.244 後 peek sys 計時仍約 24us/次；hit 在 onInt 頂部提前返回（跳 coop 快照配置、trace 字串、handler 查找、guiReflush；真查每窗至少一次、reflush 節流 300ms 不受影響）後降至 19.0us/次（A/B/A：1200ms/63250、1388ms/59412、1245ms/65420），每 hit 省約 4.4us、46 秒跑約 0.26 秒；town median 0.080/0.079/0.086 秒/幀不宣稱 fps 提升。剩餘約 19us 為 trap 進出（JIT 離開/直譯分派/重入）本身，下一層是 wasm 內檢查或 spin yield。
 - **檔案區塊**：`wine-native/m0_run.js` onInt 頂部 fast path（vec 0x2e、eax 0x1157、窗內、五參數逐項相同才回 TRAP+2 且 eax=0；hostStats.peekFastHit 計數）；env `WINE_PEEK_FAST` 預設開、設 0 回舊路徑；`web/worker_entry.js` 與 sampler env 白名單透傳。
+### §2.246 GetCursorPos 快取（m0_run.js onInt 頂部）
+- **識別**：NtUserCallOneParam 主導形狀 param=0x27fe54/code=7/caller user32+0x2e8ac 共 58585/58947 次；user32 export 表確認 caller 屬 GetCursorPos(POINT*)（函數體 mov [esp+4],7 後 call NtUserCallOneParam）。Diablo poll 每圈 Peek+GetProp+GetCursorPos 三 trap。
+- **實作**：真查結果 (x,y,status) 快取 1ms（env `WINE_CURSOR_CACHE_MS` 預設 1、0 關閉），窗內 onInt 頂部直接寫回 POINT* 並回 status，不進 unix win32u；code!=7 或 param=0 不命中。`WINE_CALLONE_TRACE` 儀器化保留（預設關）。worker_entry/sampler env 透傳。
+- **量測**：A/B/A 46 秒 town median 0.062/0.088/0.071 秒/幀，poll 次數 82.8k/64.9k/86.3k，CallOneParam 由關閉時 64873 次 697ms 掉出 sysTopExcl 前十；cursorHit 78.7k/82.2k、真查約 3.7k。

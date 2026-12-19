@@ -338,14 +338,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 由 unix_host dispatch 經 __winePropCacheClear 全清（138 次/50 秒級，重填便宜），
   // 語意與逐次問 wineserver 相同。WINE_NO_PROP_CACHE=1 關閉（A/B）。
   const propCache = new Map();
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0 };
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0 };
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
   // 輸入/timer/paint 最多延遲一個窗（量測窗 1ms）。true 結果不快取、參數不同不命中。
   const peekCacheMs = process.env.WINE_PEEK_CACHE_MS === undefined ? 1 : +process.env.WINE_PEEK_CACHE_MS;
   let peekCacheArgs = null, peekCacheUntil = 0;
-  const peekFast = process.env.WINE_PEEK_FAST !== '0';   // §2.245 hit 提前返回（跳 coop 快照/trace/handler 查找），WINE_PEEK_FAST=0 回舊路徑 A/B
+  const peekFast = process.env.WINE_PEEK_FAST !== '0';
+  // §2.246 GetCursorPos 快取：NtUserCallOneParam(param=POINT*, code=7) 是 Diablo poll
+  // 每圈第三個 trap（58.6k/46 秒、約 10.6us/次進 unix win32u）。同 peek 模式：真查結果
+  // (x,y,status) 在窗內（env WINE_CURSOR_CACHE_MS，預設 1、設 0 關閉）直接寫回 POINT*
+  // 不進 unix；游標移動最多延遲一個窗。參數不同（code!=7 或 param=0）不命中。
+  const cursorCacheMs = process.env.WINE_CURSOR_CACHE_MS === undefined ? 1 : +process.env.WINE_CURSOR_CACHE_MS;
+  let cursorCache = null, cursorCacheUntil = 0;   // §2.245 hit 提前返回（跳 coop 快照/trace/handler 查找），WINE_PEEK_FAST=0 回舊路徑 A/B
   globalThis.__wineHostStats = hostStats;
   // §2.201 pacing 儀器化（env WINE_PACE_TRACE，預設關）：主執行緒 syscall 逐秒直方圖
   // （name/號碼＋caller），每秒結束印 top 8 與 KUSER TickCount（0xf00320），
@@ -364,6 +370,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const onInt = (vec, c) => {
     // §2.245 peek 快取 hit 快速路徑：窗內同參數直接回 0，跳過 coop 快照配置、trace 字串、
     // handler 查找與 guiReflush（真查每窗至少一次，reflush 節流 300ms 不受影響）。
+    if (vec === 0x2e && cursorCacheMs > 0 && cursorCache && (c.S[0] >>> 0) === 0x10d4 && performance.now() < cursorCacheUntil) {
+      const esp1 = c.S[4] >>> 0;
+      const param = c.dv.getUint32(esp1 + 8, true) >>> 0;
+      if (param && (c.dv.getUint32(esp1 + 12, true) >>> 0) === 7) {
+        c.dv.setInt32(param, cursorCache.x, true); c.dv.setInt32(param + 4, cursorCache.y, true);
+        hostStats.cursorHit++;
+        c.S[0] = cursorCache.status | 0;
+        return TRAP + 2;
+      }
+    }
     if (peekFast && vec === 0x2e && peekCacheMs > 0 && peekCacheArgs && (c.S[0] >>> 0) === 0x1157 && performance.now() < peekCacheUntil) {
       const esp0 = c.S[4] >>> 0;
       if ((c.dv.getUint32(esp0 + 8, true) >>> 0) === peekCacheArgs[0] && (c.dv.getUint32(esp0 + 12, true) >>> 0) === peekCacheArgs[1] &&
@@ -382,6 +398,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const esp = c.S[4] >>> 0;
     const arg = (i) => c.dv.getUint32(esp + 8 + 4 * i, true);   // 存根：call *edx 之後，參數在 esp+8
     const num = c.S[0] >>> 0;
+    if (num === 0x10d4 && process.env.WINE_CALLONE_TRACE) { const k = 'p' + (arg(0) >>> 0).toString(16) + '/c' + (arg(1) >>> 0) + '@' + (c.dv.getUint32(esp + 4, true) >>> 0).toString(16); hostStats.callOne[k] = (hostStats.callOne[k] || 0) + 1; }
     const name = sys.byNum.get(num);
     const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
     lastCaller = caller;
@@ -458,6 +475,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         propCache.set(propKey, { val: r.status >>> 0, le });
         if (propCache.size > 4096) propCache.clear();
       }
+    }
+    if (num === 0x10d4 && cursorCacheMs > 0 && (arg(1) >>> 0) === 7 && (arg(0) >>> 0) && !r.halt && r.jump === undefined) {
+      const param = arg(0) >>> 0;
+      try { cursorCache = { x: c.dv.getInt32(param, true), y: c.dv.getInt32(param + 4, true), status: r.status >>> 0 }; cursorCacheUntil = performance.now() + cursorCacheMs; hostStats.cursorReal++; } catch (_) { cursorCache = null; }
     }
     if (num === 0x1157) { hostStats.peekN++; if (!peekCached) { hostStats.peekRealN++; if (!r.status && peekCacheMs > 0) peekCacheUntil = performance.now() + peekCacheMs; else peekCacheUntil = 0; } if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1;
       // §2.180 modal poll 是 dialog paint 後唯一還在跑的宿主節點：surface 變了才 re-flush（unix_host 內節流 300ms）

@@ -3292,3 +3292,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-261.png`（175957 bytes、banner 矩形雜訊已知未解、horn/眼睛正常）與 `diablo-loading-2026-12-20-261.png`（254893 bytes、loading 乾淨、進度條約 12%），目視未退化。
 - **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 syntax check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) CallOneParam/GetProp 同形 fast path 或 wasm 內 peek 窗檢查（消 19us trap）；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲（客體 volume 語意）；(4) banner 雜訊、tail OOB；(5) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.246 GetCursorPos 1ms 快取：town median 0.088→0.062-0.071 秒/幀、poll +27-33%（2026-12-20 01:3x 輪，Muse 推進）
+
+- **發佈狀態**：worker PATCH_VERSION 本地 805、無 BRIDGE 檔（領導 v806 已發、下次 v807）；本輪不搶發、未 push。宿主負載乾淨（各跑前 3.2-4.9%）。
+- **含聲音錄影（本輪複驗）**：§2.243 交付的 goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac 44100 stereo）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac）本輪以 ffprobe 複驗 audio stream 存在；WinQuake 小聲（RMS 80.9）仍待 gain 語意查，舊 198 雜訊版未冒充。
+- **識別**：`WINE_CALLONE_TRACE` 儀器化一跑（d262a）顯示 NtUserCallOneParam 主導形狀 param=0x27fe54、code=7、caller=user32+0x2e8ac 共 58585/58947 次；對照 wine/i386-windows/user32.dll export 表，caller 屬 GetCursorPos（0x2e890，函數體 `mov [esp+4],7; call NtUserCallOneParam`）。即 Diablo poll 每圈是 PeekMessage+GetProp+GetCursorPos 三個 trap。
+- **實作**：`m0_run.js` GetCursorPos 結果快取：真查後存 (x,y,status)，窗內（env `WINE_CURSOR_CACHE_MS` 預設 1、設 0 關閉 A/B）在 onInt 頂部直接寫回 POINT* 並回 status，不進 unix win32u；code!=7 或 param=0 不命中，游標移動最多延遲一個窗（同 peek 快取取捨）。hostStats 新增 cursorReal/cursorHit/callOne；worker_entry 與 sampler env 白名單透傳 `WINE_CURSOR_CACHE_MS`/`WINE_CALLONE_TRACE`。bundle worker262.js 995501 bytes。
+- **A/B/A（同腳本 46 秒、tcache258 warm、負載前 3.2/4.8/4.9%）**：開 d262b town median 0.062 秒/幀、peek 82782 次、cursorHit 78707/真查 3718、CallOneParam 掉出 sysTopExcl 前十；關 d262c town 0.088、peek 64934、CallOneParam 64873 次 697ms（10.7us/次）；開 d262d town 0.071、peek 86321、cursorHit 82201/真查 3766。輸入事件三跑全送達。結論：poll 迭代 +27-33%、town median 改善約 0.017-0.026 秒/幀（單輪 A/B/A、enter-game 時點有漂移，保守宣稱方向一致）。
+- **截圖**：goal files `diablo-menu-2026-12-20-262.png`（179804 bytes、banner 矩形雜訊已知未解、horn 正常）與 `diablo-loading-2026-12-20-262.png`（254893 bytes、loading 乾淨），目視未退化。
+- **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 node --check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) GetProp fast path（83-87k 次、419-438ms、約 5.2us/次，onInt 頂部 last-entry memo）；(2) peek/cursor 共用窗檢查消 performance.now；(3) Huffman bit-reader idiom；(4) WinQuake paint 小聲；(5) banner 雜訊、tail OOB；(6) 發 v807 前 fetch/rebase 接 v806。
