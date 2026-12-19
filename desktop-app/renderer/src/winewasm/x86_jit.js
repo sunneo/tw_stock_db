@@ -518,6 +518,112 @@
       k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
       emit(op.end);
     };
+
+    // §2.272 z-span fill idiom recompile：自我跳躍區塊恰為 WinQuake
+    // D_DrawZSpans 內圈（0x440194，demo 本體 entryDiag exec 第一名）：
+    //   mov T1,CUR; add CUR,STEP; shr T1,16; mov TMP,CUR; add CUR,STEP;
+    //   and TMP,0xffff0000; or T1,TMP; mov T2,CUR; mov [DST],T1; add CUR,STEP;
+    //   shr T2,16; mov TMP,CUR; add CUR,STEP; and TMP,0xffff0000; or T2,TMP;
+    //   mov [DST+4],T2; add DST,8; dec CNT; jne head
+    // 每圈寫 4 個 16-bit z 值（16.16 定點 CUR 逐步進 STEP 打包兩 dword）。
+    // 入口驗 CNT>=2、dst 範圍/逐頁寫權限，成立以精簡 wasm 迴圈重算
+    // （每圈約 12 ops 取代 19 指令＋旗標），結尾暫存器/旗標精確還原；
+    // 不成立落回原迴圈。jitDisable=zspanidiom 可關（A/B）。
+    const matchZSpanLoop = (sc, eip) => {
+      const I = sc.instrs;
+      if (I.length !== 19 || sc.end !== 'jcc') return null;
+      const movrr = (x) => x.op === 'movrr';
+      const addRR = (x, d, s) => x.op === 'gx' && x.k === 'alu' && x.alu === 'add' && x.size === 32 && x.write && x.dst.k === 'r' && x.dst.r === d && x.src.k === 'r' && x.src.r === s;
+      const shr16 = (x, d) => x.op === 'gx' && x.k === 'shift' && x.kind === 'shr' && x.size === 32 && x.dst.k === 'r' && x.dst.r === d && x.cnt && x.cnt.imm === 16;
+      const andMask = (x, d) => x.op === 'gx' && x.k === 'alu' && x.alu === 'and' && x.size === 32 && x.write && x.dst.k === 'r' && x.dst.r === d && x.src.k === 'i' && (x.src.v >>> 0) === 0xffff0000;
+      const orRR = (x, d, s) => x.op === 'gx' && x.k === 'alu' && x.alu === 'or' && x.size === 32 && x.write && x.dst.k === 'r' && x.dst.r === d && x.src.k === 'r' && x.src.r === s;
+      if (!movrr(I[0]) || !movrr(I[3]) || !movrr(I[7]) || !movrr(I[11])) return null;
+      const T1 = I[0].d, CUR = I[0].s, TMP = I[3].d, T2 = I[7].d;
+      if (I[3].s !== CUR || I[7].s !== CUR || I[11].d !== TMP || I[11].s !== CUR) return null;
+      if (!(I[1].op === 'gx' && I[1].k === 'alu' && I[1].alu === 'add' && I[1].size === 32 && I[1].write && I[1].dst.k === 'r' && I[1].dst.r === CUR && I[1].src.k === 'r')) return null;
+      const STEP = I[1].src.r;
+      if (!addRR(I[4], CUR, STEP) || !addRR(I[9], CUR, STEP) || !addRR(I[12], CUR, STEP)) return null;
+      if (!shr16(I[2], T1) || !shr16(I[10], T2)) return null;
+      if (!andMask(I[5], TMP) || !andMask(I[13], TMP)) return null;
+      if (!orRR(I[6], T1, TMP) || !orRR(I[14], T2, TMP)) return null;
+      if (!(I[8].op === 'store' && I[8].s === T1)) return null;
+      const DST = I[8].base;
+      if (!(I[15].op === 'gx' && I[15].k === 'mov' && I[15].size === 32 && I[15].dst.k === 'm' && I[15].dst.base === DST && I[15].dst.index === -1 && I[15].dst.disp === 4 && !I[15].dst.gs && !I[15].dst.fs && I[15].src.k === 'r' && I[15].src.r === T2)) return null;
+      if (!(I[16].op === 'alu' && I[16].alu === 'add' && I[16].d === DST && I[16].s === -1 && I[16].imm === 8)) return null;
+      if (!(I[17].op === 'incdec' && I[17].delta === -1)) return null;
+      const CNT = I[17].d;
+      const regs = [T1, CUR, TMP, T2, STEP, DST, CNT];
+      if (new Set(regs).size !== regs.length) return null;
+      if (!(I[18].op === 'jcc' && I[18].cc === 5 && I[18].target === eip)) return null;
+      return { T1, CUR, TMP, T2, STEP, DST, CNT, fall: sc.fall };
+    };
+    const emitZSpanIdiom = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      // A = cnt，NEXT = dst0，EA = dstEnd，T2 = ok（注意 T2 亦為客體暫存器 local，僅檢查期借用，結尾重算）
+      lg(m.CNT); ls(A); lg(m.DST); ls(NEXT);
+      k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      cmpOk(A, 2, op.i32_ge_u); cmpOk(A, 0x40000, op.i32_le_u);   // cnt 門檻：小 cnt 走原迴圈（cnt=0 原語意為大迴圈，不碰）
+      cmpOk(NEXT, 4096, op.i32_ge_u);
+      lg(NEXT); lg(A); k32(3); emit(op.i32_shl); emit(op.i32_add); ls(EA);
+      lg(EA); lg(NEXT); emit(op.i32_ge_u); andOk();
+      cmpOk(EA, LIM, op.i32_le_u);
+      if (PP) {   // 逐頁寫權限（不 fault，失敗走原迴圈）
+        lg(NEXT); k32(-4096); emit(op.i32_and); ls(T1);
+        emit(op.block); emit(op.loop);
+        lg(T1); lg(EA); emit(op.i32_ge_u); emit(op.br_if(1));
+        lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+        k32(2); emit(op.i32_and); k32(2); emit(op.i32_eq); andOk();
+        lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+        emit(op.br(0)); emit(op.end); emit(op.end);
+      }
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);   // 計數共用 slot 27 hits、28 bytes、29 declines、30 declinesBig
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_u); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(A); k32(3); emit(op.i32_shl); emit(op.i32_add); emit(op.i32_store(0));
+      if (shared) { k32(FUEL); lg(A); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(19); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      // pack(cur,cur+step) = (cur>>>16) | ((cur+step)&0xffff0000)；B = step*2 快取
+      lg(m.STEP); lg(m.STEP); emit(op.i32_add); ls(B);
+      k32(0); ls(R);
+      emit(op.block); emit(op.loop);
+      lg(R); lg(A); emit(op.i32_ge_u); emit(op.br_if(1));
+      lg(NEXT); lg(R); k32(3); emit(op.i32_shl); emit(op.i32_add);   // addr
+      lg(m.CUR); k32(16); emit(op.i32_shr_u);
+      lg(m.CUR); lg(m.STEP); emit(op.i32_add); k32(-65536); emit(op.i32_and);
+      emit(op.i32_or); emit(op.i32_store(0));
+      lg(NEXT); lg(R); k32(3); emit(op.i32_shl); emit(op.i32_add); k32(4); emit(op.i32_add);
+      lg(m.CUR); lg(B); emit(op.i32_add); k32(16); emit(op.i32_shr_u);
+      lg(m.CUR); lg(B); emit(op.i32_add); lg(m.STEP); emit(op.i32_add); k32(-65536); emit(op.i32_and);
+      emit(op.i32_or); emit(op.i32_store(0));
+      lg(m.CUR); lg(B); emit(op.i32_add); lg(B); emit(op.i32_add); ls(m.CUR);
+      lg(R); k32(1); emit(op.i32_add); ls(R);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      // 結尾狀態：T1/T2/TMP 為最後一圈值（以 final CUR 回推）、DST=EA、CNT=0、
+      // 旗標＝dec CNT 至 0（ZF/PF=1、SF/OF=0；CF 為 add DST,8 之進位，範圍檢查保證無回繞故 0）
+      lg(m.CUR); lg(B); emit(op.i32_sub); lg(B); emit(op.i32_sub); ls(TK);   // TK = 最後一圈起點 cur0
+      lg(TK); k32(16); emit(op.i32_shr_u);
+      lg(TK); lg(m.STEP); emit(op.i32_add); k32(-65536); emit(op.i32_and);
+      emit(op.i32_or); ls(m.T1);
+      lg(TK); lg(B); emit(op.i32_add); k32(16); emit(op.i32_shr_u);
+      lg(TK); lg(B); emit(op.i32_add); lg(m.STEP); emit(op.i32_add); k32(-65536); emit(op.i32_and);
+      emit(op.i32_or); ls(m.T2);
+      lg(m.CUR); lg(m.STEP); emit(op.i32_sub); k32(-65536); emit(op.i32_and); ls(m.TMP);
+      lg(EA); ls(m.DST); k32(0); ls(m.CNT);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
+      emit(op.end);
+    };
+
     const tLive0 = tm ? nowMs() : 0;
     if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
@@ -3893,7 +3999,8 @@
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
-      if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
+      if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }
+      if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }   // §2.272 z-span fill bulk, fallback original loop   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
@@ -4031,7 +4138,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 19;   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 20;   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

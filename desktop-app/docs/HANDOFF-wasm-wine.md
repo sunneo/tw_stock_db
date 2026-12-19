@@ -3550,3 +3550,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：xor 213、copy 363、prot24、prot_off8、pcm_bridge 9、ops_diff 4000、x86_subset 2705 assertions 全綠（Electron node）。
 - **未關**：demo 本體 median 約 0.72-1.0 秒/幀（目標 0.05）、loading gap 約 6.6-7.1 秒、LittleShort/Long 派送成本、dsound gain/aheadSec/爆音段；Diablo 黑屏/fade 黑段、title/loading 靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。
 - **下一步**：(1) demo 本體熱入口（排除 loading 段的 entryDiag 清空點）＋LittleShort/Long inline/idiom。(2) loading gap 客體組成（precache/surface cache）。(3) Diablo 黑屏/fade 與靜音、town 破 0.05、Huffman、tail OOB。
+
+## 2.272 WinQuake demo 本體熱入口＋z-span fill idiom（2026-12-20 07:2x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD 764850bcc（§2.271）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **demo 本體熱入口（q319，worker318、46 秒、ENTRYDIAG 於 22 秒 demo-split 清空、JITCOUNT 使 tcache 全 miss compile 11.87 秒，時序不可比、僅排名）**：清空後 totalExec 28.83M、top10 佔 37.5%，熱區集中軟體渲染 0x440xxx-0x443xxx。第一名 winquake+0x40194 exec 1.89M（6.6%）＝D_DrawZSpans 內圈 19 指令（16.16 定點 z 值打包寫入，每圈 4 個 16-bit）；次名 +0x42fe1（R_DrawSpan/edge 類）1.51M、+0x2cccf 1.44M、+0x4098c 起多個 span 展開入口（sbb/adc 紋理步進）各 0.54-1.09M。LittleShort/Long 不在 demo 本體 top（屬 loading 期）。
+- **修復（x86_jit.js，TCACHE_VERSION 19->20，bundle worker319.js 1024116 bytes）**：新增 z-span fill idiom recompile（matchZSpanLoop/emitZSpanIdiom，jitDisable=zspanidiom 可關）：19 指令形狀角色泛化（T1/CUR/TMP/T2/STEP/DST/CNT 全相異），入口驗 CNT 2..256K、dst 範圍、逐頁寫權限，成立以精簡 wasm 迴圈重算 pack(cur,cur+step) 兩 dword/圈，結尾 T1/T2/TMP/DST/CNT 與旗標（dec 至 0，CF 範圍檢查保證 0）精確還原；不成立落回原迴圈，CNT=0 原大迴圈語意不碰。
+- **驗證**：差分測試 x86_zspan_idiom_diff_test 81 cases 0 fails（bulk 命中 75，含 step 負值/回繞、未對齊/跨頁 dst、cnt 1 與 100000）；WinQuake 40 秒暖跑 A/B：開 q321/q324 busy 29.62/28.10 秒、demo(>=20 秒)幀距 median 0.988/0.778 秒/幀、idiom hits 約 2.2-2.45 萬（共用計數含 copy/xor 121）、bytes 約 3.47-3.71MB；關 q323（zspanidiom，暖）busy 27.87 秒、demo median 0.857 秒/幀。compileMs 3.49-4.72 秒與 host 漂移同量級，**不宣稱 fps 提升**；demo 距 0.05 秒/幀目標仍遠，主因 compile/dispatch/host 與其餘 span 入口。截圖 goal files winquake-demo28/demo36-2026-12-20-324.png（3D demo+HUD 100/25 目視乾淨無雜訊；q36 hash 72c3cf0e6475 與 q321 相同）。wav q324 sec0-5 靜音、sec6 起 RMS 63-257、peak <=3192，小聲/aheadSec 未修。
+- **回歸**：zspan 81、xor 213、copy 363、x86_subset 2705 assertions、prot24、prot_off8、ops_diff 4000 全綠（Electron node）。
+- **未關**：demo 本體 median 約 0.78-0.99 秒/幀（目標 0.05）、loading gap 約 4.1-5.6 秒、compile 3.5-4.7 秒/跑、span 展開入口群（+0x409xx sbb/adc 紋理步進）、dsound gain/aheadSec；Diablo 黑 fade/靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。
+- **下一步**：(1) span 展開入口 idiom/量測（+0x4098c 群形狀）或 compile miss 預熱（tcache preload 命中率）。(2) Diablo 黑屏/fade 與靜音、town 破 0.05、Huffman、tail OOB。

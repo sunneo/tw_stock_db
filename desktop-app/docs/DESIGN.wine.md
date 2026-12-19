@@ -372,3 +372,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 區塊：`x86_jit.js` matchXorLoop/emitXorIdiom（§2.240 copy idiom 旁，selfLoop hook，TCACHE_VERSION 19）；`x86_xor_idiom_diff_test.js` 差分測試。
 - 形狀：`mov r8,[IDX+SRC+d0]; inc IDX; sub/xor/add r8,0x80; cmp LIM,IDX; mov [IDX+DST+d1],r8; jg head`（SNDDMA paint，entryDiag exec 20%）。入口驗有號 n、範圍、逐頁權限、重疊（dst<=src 或不重疊），word 迴圈 load32^0x80808080＋tail，結尾狀態精確還原，不成立落回原迴圈；jitDisable=xoridiom A/B。
 - 驗證：213 cases 差分 0 fails；WinQuake idiom hits 121/bytes 1615948 確定性，busy 27.60 vs 28.79 秒（單跑、host 漂移不宣稱 fps），demo 截圖乾淨、聲音小聲/aheadSec 未關。
+
+## §2.272 WinQuake demo 熱入口與 z-span fill idiom（2026-12-20）
+
+- 量測口徑：ENTRYDIAG 以 SAMPLER_SPLIT_VK=145/SPLIT_LABEL 在 demo 本體開始後（22 秒）清空，排除 loading 段；JITCOUNT 使 tcache 全 miss，僅排名不可比時序。demo top10 exec 佔 37.5%，熱區為軟體渲染 span/z 填充。
+- 區塊：`x86_jit.js` matchZSpanLoop/emitZSpanIdiom（§2.271 xor idiom 旁，selfLoop hook，TCACHE_VERSION 20）；`x86_zspan_idiom_diff_test.js` 差分測試。
+- 形狀：19 指令 z-span 內圈（mov/add/shr/and/or 打包 16.16 定點 z、兩 dword store、DST+=8、dec CNT jne），角色泛化且全相異才匹配；入口驗 CNT/範圍/逐頁寫權限，精簡 wasm 迴圈重算，結尾狀態精確還原，不成立落回原迴圈；jitDisable=zspanidiom A/B。
+- 驗證：81 cases 差分 0 fails；WinQuake idiom hits 約 2.2 萬/跑、截圖 hash 與開 idiom 前同幀一致，busy/demo median 在 compile/host 漂移內不宣稱 fps。
