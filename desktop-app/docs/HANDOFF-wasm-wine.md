@@ -3519,3 +3519,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **黑 fade 段調查（未修、實驗全撤）**：34 秒腳本 d300/d301/d303-d306 menu/class 黑段確定性重現；ring type23 顯示 class present rgbnz=0/cache_nz=254、menu fade present rgbnz=254/bright 87->151 仍黑。試 dialog-to-dialog cache fallback + cache_target 刷新（worker301/303/304、installed dll 同步、fresh tcache306）皆無變化，ring cache_target 恆 0；A/B 舊設定 worker287+pre267 dll（d307）同樣黑，291 錄影漸亮屬時序差異、非 §2.267 確定性回歸。實驗 patch 已 git checkout 撤回、installed ddraw.dll 還原 pre268（44816 f4414692，§2.267 版）。下一步：先證 shim 新碼確實載入（ring marker）再談 palette 路徑，或查 dialog GDI paint 時機 vs present StretchDIBits 落點。
 - **回歸**：prot24、pcm_bridge、ops_diff 4000 全綠（Electron node）。
 - **下一步**：(1) 黑屏/fade 黑段與 title/loading 靜音。(2) WinQuake stall/gain 錄影審計。(3) town 隔離量測破 0.05 秒/幀、Huffman idiom、tail OOB。
+
+## 2.269 WinQuake stall 組成定案：tcache 暖命中正常，密集段 0.090 秒/幀，demo 13.8 秒轉場確定性大 gap（2026-12-20 06:3x-07:0x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD 5a854cf8c（§2.268）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。本輪無產品碼變更（量測更正＋定位）。
+- **假警報更正**：q308a/b、q309a/b、q310a/b 顯示 tcacheHits=0/preloaded=0/compile 約 11.7-12.0 秒，追查為本輪量測腳本 bug（字串 replace 把 SAMPLER_TCACHE 一併換掉，env 未傳，tcache309 目錄未建）；非產品回歸，worker287/298 bundle 與 FRAME_DIR A/B 皆排除。教訓：placeholder replace 只換帶引號的完整 token。
+- **暖 tcache 正確量測**（worker298、tilde@8 秒、+volume 1、scr_conspeed 10000、host load 約 4%）：q311a 冷（tcache309 全新）compile 1554 塊 9835ms（genMs 7160/emitMs 4112/modMs 1221）、busy 22.95/30 秒、median 0.095、p90 0.487 秒/幀；q311b 暖 preloaded 1554、hits 1478/misses 511、compile 5450ms、busy 21.65 秒、median 0.097、p90 2.333。q312 暖 44 秒 preloaded 1725、hits 1632/misses 719、compile 1900 塊 8586ms（genMs 2783/modMs 1747/emitMs 1544）、busy 33.07/44 秒、n=54、median 0.160、p90 1.653 秒/幀。不宣稱 fps 提升；距破 0.05 秒/幀仍遠。
+- **stall 形狀（q292/q311b/q312 一致）**：demo 幀先密集（q312 11.4-13.8 秒、gap<0.5 的 32 幀 median 0.090 秒/幀），約 13.8 秒（第 35 幀）後確定性轉稀疏：gap 6.55、3.82、1.62、1.65、2.17 秒，之後約 0.6-2.2 秒/幀。sysTopExcl 皆小（NtWriteFile 665ms/254 次、PeekMessage 225ms、StretchBlt 169ms），非單一 syscall；compile 暖跑仍 5.4-8.6 秒散布全程。下一步：SAMPLER_CALLS/ENTRYDIAG 鎖 13.8 秒轉場 guest 呼叫（demo 換圖/載入/聲音等待）、compile 預熱或 threshold A/B、modMs（V8 編 cached bytes 1.4-1.7 秒）預實例化。
+- **畫面/聲音**：q312 shot q26/q36 乾淨 3D demo+HUD 100/25、無 console 殘留（goal files winquake-demo26/demo36-2026-12-20-312.png，已目視）。wav sec6 起 RMS 約 90-237、peak 約 1152-2080 仍小聲；audioLog aheadSec 約 -4.85 秒（underrun 落後）；sec35 RMS 4694/peak 32447 突發未驗證（疑轉場音效或爆音，下輪逐段核對），不宣稱聲音修復。
+- **回歸**：prot_test、pcm_bridge.test 本輪重跑（結果見 commit 輸出）。
+- **下一步**：(1) WinQuake 13.8 秒轉場 gap guest 側定位＋compile 預熱/threshold A/B，目標密集段破 0.05 秒/幀。(2) Diablo 黑屏/fade 黑段與 title/loading 靜音。(3) town 隔離量測破 0.05、Huffman idiom、tail OOB。
