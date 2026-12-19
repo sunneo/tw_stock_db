@@ -143,3 +143,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 只有需要使用者 take action 才停；回報附秒數與截圖；錄影標時間戳/fps。
 - 不讀 `desktop-app/builtin-secrets.json`；他人未提交檔案不動；生成檔（manifest/bundle）
   永遠重跑產生器、不手動 merge。
+
+- §2.177（2026-12-19）：ftst/fscale/fld tbyte/fstp tbyte 精確 inline＋fxam 52 位元 mask 被 i64_const 32 位元截斷的 latent bug 修復（零誤判 denormal）；Diablo 50 秒逃脫 19293→15387、unknown x87 8264→2786（剩 fyl2x/f2xm1）、遊戲內 0.071 秒/幀、menu 12.61 秒；回歸 558/8/7 全綠，未 deploy（下一版 802）。

@@ -797,4 +797,67 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- §2.177 ftst／fscale／fld tbyte／fstp tbyte JIT inline（數學庫逃脫）----------
+{
+  const runE = (jit, code, setup) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [0xbb, 0x00, 0x40, 0x00, 0x00, ...code, 0xc3]);
+    if (setup) setup(c);
+    prep(c);
+    c.fpu = { cw: 0x023f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG);
+    return { swMem: c.dv.getUint16(DATA + 36, true), out: c.dv.getFloat64(DATA + 40, true),
+             sw: c.fpu.sw, tw: c.fpu.tw, esc: c.stats.escape || 0,
+             t80: Array.from(new Uint8Array(c.buf, DATA + 48, 10)) };
+  };
+  // ftst：fld m64 [ebx+8]；ftst；fnstsw [ebx+36]
+  for (const x of [1.5, -1.5, 0, -0, 1e-300, -1e300]) {
+    const s = (c) => c.dv.setFloat64(DATA + 8, x, true);
+    const code = [0xdd, 0x43, 8, 0xd9, 0xe4, 0xdd, 0x7b, 36];
+    const ri = runE(false, code, s), rj = runE(true, code, s);
+    check(rj.swMem === ri.swMem && rj.sw === ri.sw && rj.esc === 0, 'ftst ' + x + ' JIT=直譯不 escape');
+  }
+  // fscale：fld m64 [ebx+16]（ST1=n）；fld m64 [ebx+8]（ST0=x）；fscale；fstp m64 [ebx+40]
+  for (const [x, n] of [[1.5, 3], [1.5, -3], [-2.25, 10.9], [3, -10.9], [1e300, 10], [1e-300, -10], [5, 0]]) {
+    const s = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setFloat64(DATA + 16, n, true); };
+    const code = [0xdd, 0x43, 16, 0xdd, 0x43, 8, 0xd9, 0xfd, 0xdd, 0x5b, 40];
+    const ri = runE(false, code, s), rj = runE(true, code, s);
+    check(rj.out === ri.out && rj.sw === ri.sw && rj.esc === 0, 'fscale ' + x + ' 2^' + n + ' JIT=直譯不 escape out=' + rj.out);
+  }
+  for (const [x, n] of [[1e308, 100], [1e-308, -100], [0, 5], [2, 1e10]]) {   // 溢位/下溢/零/大 n：escape 同直譯
+    const s = (c) => { c.dv.setFloat64(DATA + 8, x, true); c.dv.setFloat64(DATA + 16, n, true); };
+    const code = [0xdd, 0x43, 16, 0xdd, 0x43, 8, 0xd9, 0xfd, 0xdd, 0x5b, 40];
+    const ri = runE(false, code, s), rj = runE(true, code, s);
+    check(rj.out === ri.out && rj.esc >= 1, 'fscale 邊界 ' + x + ' 2^' + n + ' escape 同直譯');
+  }
+  // fld tbyte [ebx]；fstp m64 [ebx+40]：f64 精確值（1.5、-2.25、0、-0、2^100）
+  const t80 = (se, m) => (c) => { c.dv.setBigUint64(DATA, m, true); c.dv.setUint16(DATA + 8, se, true); };
+  for (const [se, m, want] of [[0x3fff, 0xc000000000000000n, 1.5], [0xc000, 0x9000000000000000n, -2.25],
+                               [0x0000, 0n, 0], [0x8000, 0n, -0], [0x4063, 0x8000000000000000n, 2 ** 100]]) {
+    const code = [0xdb, 0x2b, 0xdd, 0x5b, 40];
+    const ri = runE(false, code, t80(se, m)), rj = runE(true, code, t80(se, m));
+    check(rj.out === want && rj.out === ri.out && rj.esc === 0, 'fld80 se=' + se.toString(16) + ' JIT=直譯不 escape');
+  }
+  for (const [se, m] of [[0x3fff, 0xc000000000000001n], [0x7fff, 0x8000000000000000n], [0x0001, 0x8000000000000000n]]) {
+    const code = [0xdb, 0x2b, 0xdd, 0x5b, 40];   // 非 f64 精確/inf/denormal：escape 同直譯
+    const ri = runE(false, code, t80(se, m)), rj = runE(true, code, t80(se, m));
+    check(rj.out === ri.out && rj.esc >= 1, 'fld80 邊界 se=' + se.toString(16) + ' escape 同直譯');
+  }
+  // fxam 零/一（§2.177 修 mask 截斷：零曾誤判 denormal）：fldz/fld1；fxam；fnstsw [ebx+36]
+  for (const code of [[0xd9, 0xee, 0xd9, 0xe5, 0xdd, 0x7b, 36], [0xd9, 0xe8, 0xd9, 0xe5, 0xdd, 0x7b, 36]]) {
+    const ri = runE(false, code), rj = runE(true, code);
+    check(rj.swMem === ri.swMem && rj.esc === 0, 'fxam fldz/fld1 JIT=直譯不 escape sw=' + rj.swMem.toString(16));
+  }
+  // fstp tbyte [ebx+48]：fld m64 [ebx+8]；fstp tbyte（round-trip 位元組比對）
+  for (const x of [1.5, -2.25, 0, -0, 1e100, Math.PI]) {
+    const s = (c) => c.dv.setFloat64(DATA + 8, x, true);
+    const code = [0xdd, 0x43, 8, 0xdb, 0x7b, 48];
+    const ri = runE(false, code, s), rj = runE(true, code, s);
+    check(JSON.stringify(rj.t80) === JSON.stringify(ri.t80) && rj.tw === 0xffff && rj.esc === 0,
+      'fstp80 ' + x + ' JIT=直譯位元組相同不 escape');
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
