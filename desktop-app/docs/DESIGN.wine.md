@@ -151,3 +151,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.179（2026-12-19）：選單雜訊定位——menu14/16/18 hash 全同 68a1630e、12.635→19.284 秒零幀、dialog 640x482 從未 flush、滑鼠/Down 不重畫；排除 GetProp cache/coop/ddraw shim D2D/Esc 時機（A/B 同 hash），root cause 方向為 modal dialog paint 不 present/flush 到宿主（與 dialog 無文字同源）；遊戲內 0.074 秒/幀、逃脫 15391，未 deploy（下一版 802）。
 
 - §2.180（2026-12-19）：選單雜訊續查——宿主 surface re-flush（PeekMessage poll、300ms 節流、hash 變才送）與 shim modal timer（250ms、primary hash 變才 re-present＋InvalidateRect dialog）皆實作；證明 surface/primary 本身即雜訊、present 後 primary 不再變、invalidate 不修復，根因窄化到 primary 內容寫入（疑 §2.175-177 JIT inline，exclude 太慢未定）；遊戲內 0.074 秒/幀，未 deploy（下一版 802）。
+
+- §2.181（2026-12-19）：選單雜訊 A/B——新增 jitDisable bisect gate（str175/misc175/x87new/strall，SAMPLER_JIT_DISABLE），四組 28 秒 menu hash 全同雜訊版 68a1630e，§2.175-177 JIT inline 與字串指令整族排除（misc/x87new 在 menu 前未執行）；下一步 shim ring 匯出追 Blt dst/caller 或 present 停止條件。未 deploy（下一版 802）。

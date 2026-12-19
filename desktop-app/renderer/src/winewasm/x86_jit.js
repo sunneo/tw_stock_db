@@ -229,7 +229,9 @@
     const countInstr = !!o.countInstr;
     const x87Inline = o.x87Inline !== false;   // §2.148 量測開關：false 時 x87 全走 escape（inline on/off A/B）
     const x87Pc53 = o.x87Pc53 !== false;       // §2.149 量測開關：false 時 PC53 arith 走 escape（A/B）
-    const x87Disable = o.x87Disable || '';     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
+    const x87Disable = o.x87Disable || '';
+    const jitDisable = o.jitDisable || '';   // §2.192 bisect：str175/misc175/x87new/strall 逗號分隔，命中群組 throw 走 escape（選單雜訊 A/B）
+    const jitOff = (g) => jitDisable.split(',').includes(g);     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     const PP = o.pageProt !== false;
     // 記憶體守衛（§2.101）：檢查本體抽到模組內的 guard 函式（wasm_emit buildBlockModule
@@ -907,6 +909,8 @@
     // §2.175：lods／scas／cmps 原本在翻譯期 throw、整條指令逃脫直譯（Diablo 50 秒 lods 逃脫 236410 次、scas 91 次）；
     // scas／cmps 的旗標＝cmp（A＝acc／[ESI]、B＝[EDI]，R 遮罩到運算元大小後 setFlags），repe／repne 在 ECX-- 後看 ZF 停。
     const strOp = (ins) => {
+      if (jitOff('strall') || (jitOff('str175') && (ins.kind === 'lods' || ins.kind === 'scas' || ins.kind === 'cmps')))
+        throw new Error('translate: string op jitDisable');   // §2.192
       if (ins.kind !== 'movs' && ins.kind !== 'stos' && ins.kind !== 'lods' && ins.kind !== 'scas' && ins.kind !== 'cmps') throw new Error('translate: string op ' + ins.kind + ' not translated');
       if (ins.size !== 8 && ins.size !== 16 && ins.size !== 32) throw new Error('translate: string op size ' + ins.size + ' not translated');
       const sz = ins.size >> 3;
@@ -1433,6 +1437,7 @@
           return;
         }
         case 'xlat': {   // §2.175 AL = [EBX + AL (+GS/FS base)]（Diablo palette 查表；原翻譯 throw 逃脫 25385 次/50 秒）
+          if (jitOff('misc175')) throw new Error('translate: misc175 jitDisable');   // §2.192
           emit(op.local_get(3)); emit(op.local_get(0)); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_add);
           if (ins.gs || ins.fs) { emit(op.i32_const(S + 4 * (ins.gs ? 15 : 20))); emit(op.i32_load(0)); emit(op.i32_add); }
           nullGuard(1, 1); emit(op.i32_load8_u(0)); emit(op.local_set(T1));
@@ -1441,6 +1446,7 @@
           return;
         }
         case 'lahf': {   // §2.175 AH = SF ZF 0 AF(0) 0 PF 1 CF（與直譯器相同，AF 未追蹤讀 0）
+          if (jitOff('misc175')) throw new Error('translate: misc175 jitDisable');   // §2.192
           const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_const(sh)); emit(op.i32_shl); emit(op.i32_or); };
           emit(op.i32_const(2)); bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
           emit(op.i32_const(8)); emit(op.i32_shl); emit(op.local_set(T1));
@@ -1449,6 +1455,7 @@
           return;
         }
         case 'sahf': {   // §2.175 SF ZF PF CF ← AH（OF 不動；原翻譯 throw 逃脫 16425 次/50 秒）
+          if (jitOff('misc175')) throw new Error('translate: misc175 jitDisable');   // §2.192
           emit(op.local_get(0)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.local_set(T1));
           const bit = (reg, sh) => { emit(op.local_get(T1)); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shr_u); } emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(reg)); };
           bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
@@ -2099,6 +2106,8 @@
         else if (b === 0xd9 && reg === 5 && (i === 0 || i === 6)) kind = 'fldConst';   // fld1/fldz（其餘常數非 24/53 精確，mirror 存不下 64 位元 m，走 escape）
       }
       if (!kind) throw new Error('translate: unknown op x87');
+      if (jitOff('x87new') && (pop2 || kind === 'fild64' || kind === 'fnstswMem' || kind === 'fxam' || kind === 'fld80' || kind === 'fst80' || kind === 'ftst' || kind === 'fscale'))
+        throw new Error('translate: unknown op x87');   // §2.192 §2.176/177 新 inline 群組
       if (x87Disable) {
         const dis = x87Disable.split(',');
         if (dis.includes('conv') && (kind === 'fild32' || kind === 'fist64' || kind === 'frndint' || kind === 'fsqrt'))
@@ -2939,7 +2948,7 @@
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0);
-    mixStr(cpu.x87Disable || '');
+    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -2990,7 +2999,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Disable: cpu.x87Disable || '',
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '',
         });
         if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
