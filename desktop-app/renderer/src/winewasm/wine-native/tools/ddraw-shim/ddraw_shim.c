@@ -565,7 +565,7 @@ static void present(Surface *s){
     { DWORD x,y,nz=0,chk=0; if(s->bpp==8&&s->w>=515&&s->h>=160){
         for(y=0;y<160;y++)for(x=125;x<515;x++){ BYTE v=s->pixels[y*s->pitch+x];
           if(v)nz++; chk=chk*33+v; }
-        ring(10,0,dg_present,nz,chk,s->w,s->h,s->caps,0,0);
+        ring(10,0,dg_present,nz,chk,s->w,s->h,s->caps,(dg_pal_nz&0xffff)|(dg_last_pal_max<<16),dg_logpal_got);
         dg_pixels_ptr=(DWORD)s->pixels;
         if(chk!=dg_top_chk){ dg_top_chk=chk;
           for(y=0;y<160;y++)for(x=0;x<390;x++)

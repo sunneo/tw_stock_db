@@ -376,7 +376,7 @@ class UnixHost {
     // 內容真的變了才全幅 re-flush（沒變不送、不擾動 present 迴圈的遊戲）。
     // WINE_NO_GUI_REFLUSH=1 關閉（A/B）。bits 指標指向 win32u surface 記憶體，
     // 視窗存活期間有效；重讀前檢查範圍，失效就丟棄該筆不猜。
-    const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0;
+    const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0, guiLastHwnd = 0;
     const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
     const guiFlushStats = {};   // §2.182 diag: flush count/size per hwnd (which windows ever reach the host)
     globalThis.__wineGuiDiag = { flush: guiFlushStats, surfaces: {} };
@@ -385,6 +385,13 @@ class UnixHost {
       { const k = (hwnd >>> 0).toString(16); const e = guiFlushStats[k] || (guiFlushStats[k] = { n: 0, sw, sh, lastW: 0, lastH: 0 });
         e.n++; e.sw = sw; e.sh = sh; e.lastW = w; e.lastH = h; }
       if (sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192) {
+        // §2.184: a destroyed window's surface bits get reused; keeping its
+        // entry made reflush re-read freed/reused memory and send white-noise
+        // frames for a dead hwnd to the browser (Diablo menu dialog 0x10046
+        // after class dialog opened). Evict other hwnds sharing this bits
+        // pointer, and remember the most recent hwnd for reflush below.
+        for (const [h2, s2] of guiSurfaces) if (h2 !== (hwnd >>> 0) && s2.bits === bits) guiSurfaces.delete(h2);
+        guiLastHwnd = hwnd >>> 0;
         guiSurfaces.set(hwnd >>> 0, { hwnd: hwnd >>> 0, bits, sw, sh, hash: null });   // hash=null：下個靜止期 settle re-flush 一次
         globalThis.__wineGuiDiag.surfaces[(hwnd >>> 0).toString(16)] = { bits, sw, sh };
       }
@@ -397,6 +404,7 @@ class UnixHost {
       guiLastCheckAt = now;
       let sent = 0; const u = c.u8();
       for (const [hwnd, s] of guiSurfaces) {
+        if (hwnd !== guiLastHwnd) continue;   // §2.184: only the most recently flushed window can be the visible one; older entries may be destroyed windows whose bits were reused
         const len = s.sw * s.sh * 4;
         if (s.bits < 0 || s.bits + len > u.length) { guiSurfaces.delete(hwnd); continue; }
         const hash = guiHash(u, s.bits, len);
