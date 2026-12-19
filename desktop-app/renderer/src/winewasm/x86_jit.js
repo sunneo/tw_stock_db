@@ -269,6 +269,7 @@
     const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
 
 
+    let dispDepth = 0;   // §2.241 二元分派樹深度（emitBlock 設定；copy idiom 的 br 深度要加它）
     // §2.240 byte-copy idiom recompile：自我跳躍區塊恰為
     //   mov r8,[SRC]; inc SRC; mov [DST],r8; inc DST; dec dword [CB+disp]; jne head
     // （LZ77/PKWARE 解壓的 match copy 形狀，Storm loading 段 exec 第一名）時，
@@ -376,7 +377,7 @@
       lg(m.SRC); lg(A); emit(op.i32_add); ls(m.SRC);
       lg(m.DST); lg(A); emit(op.i32_add); ls(m.DST);
       k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(OF); k32(1); ls(PFL);
-      k32(m.fall); ls(CUR); emit(op.br(2));                                // if、dispatch if、outer loop
+      k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));                    // idiom if、dispatch if、（分派樹 if×dispDepth）、outer loop
       emit(op.end);
     };
     const tLive0 = tm ? nowMs() : 0;
@@ -3743,8 +3744,11 @@
     // 外層迴圈頭（每次分派）：燃料；離開時 CUR 就是還沒開始執行的下一個區塊，可以續跑
     fuelCheck(() => { emit(op.local_get(CUR)); emit(op.local_set(RES)); }, 2);
 
-    // ---- 分派：每個內部區塊一個 if；本體的每條路徑最後都是 br（回 loop 或離開 block）----
-    for (const [eip, sc] of blocks) {
+    // ---- 分派 §2.241：區塊數 >8 時用二元搜尋樹（CUR 無號比較）取代線性 if 鏈掃描
+    // （複合區塊上限 96、每轉移平均掃約半數；Storm Huffman 每 symbol 多次轉移）。
+    // depth＝包住 leaf if 的分派樹 if 層數，本體 br 深度一律加 depth。jitDisable=lindispatch 回舊線性（A/B）。
+    const emitBlock = (eip, sc, depth) => {
+      dispDepth = depth;
       emit(op.local_get(CUR)); emit(op.i32_const(eip)); emit(op.i32_eq); emit(op.if_void);
       const s0 = startOf.get(eip);
       const last = sc.instrs.length - 1;
@@ -3754,7 +3758,7 @@
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
-        fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4);
+        fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4 + depth);
       }
       sc.instrs.forEach((ins, p) => {
         const i = s0 + p;
@@ -3768,18 +3772,18 @@
             emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
             emit(op.local_get(ESP)); emit(op.i32_const(4 + (ins.pop | 0))); emit(op.i32_add); emit(op.local_set(ESP));
             emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-            emit(op.br(1));
+            emit(op.br(1 + depth));
             return;
           case 'call':
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
-            emit(op.br(1));
+            emit(op.br(1 + depth));
             return;
           case 'jmpi':   // 間接跳躍：目標是動態的，沒有返回位址
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));
             emit(op.local_set(CUR));
-            emit(op.br(1));
+            emit(op.br(1 + depth));
             return;
           case 'calli':
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));   // 先讀目標（暫存器或記憶體可能就是 esp）
@@ -3787,7 +3791,7 @@
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
             emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-            emit(op.br(1));
+            emit(op.br(1 + depth));
             return;
           case 'jcc':
             if (selfLoop) {
@@ -3796,7 +3800,7 @@
               condEmit(emit, ins.cc); emit(op.local_set(TK));
               emit(op.local_get(TK)); emit(op.br_if(0));
               emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
-              emit(op.br(2));
+              emit(op.br(2 + depth));
               return;
             }
             if (ins.cc === -1) { emit(op.i32_const(ins.target)); emit(op.local_set(CUR)); }
@@ -3805,29 +3809,45 @@
               emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
               emit(op.local_set(CUR));
             }
-            emit(op.br(1));
+            emit(op.br(1 + depth));
             return;
           case 'int':
             // 系統呼叫：S[12] = 向量，RES = 返回後的 eip，直接離開 block（br 2：if、loop、block）
             emit(op.i32_const(sc.fall)); emit(op.local_set(RES));
             emit(op.i32_const(S + 48)); emit(op.i32_const(ins.vec)); emit(op.i32_store(0));
-            emit(op.br(2));
+            emit(op.br(2 + depth));
             return;
           case 'hlt':
             // hlt 由直譯器執行（它會丟出錯誤）；不能回分派器，否則會在同一個 eip 無限回圈
             escapeEmit(ins, 'end hlt');
             emit(op.i32_const(sc.fall)); emit(op.local_set(RES));
-            emit(op.br(2));
+            emit(op.br(2 + depth));
             return;
           default: throw new Error('translate: end ' + sc.end);
         }
       });
       if (sc.end === 'limit') {
         emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
-        emit(op.br(1));
+        emit(op.br(1 + depth));
       }
       if (selfLoop) emit(op.end);   // 結束自我跳躍的 loop
       emit(op.end);   // 結束 if
+    };
+    const dispEntries = [...blocks.entries()];
+    if (jitOff('lindispatch') || dispEntries.length <= 8) {
+      for (const [eip, sc] of dispEntries) emitBlock(eip, sc, 0);
+    } else {
+      dispEntries.sort((a, b) => (a[0] >>> 0) - (b[0] >>> 0));
+      const emitDispatch = (ents, depth) => {
+        if (ents.length === 1) { emitBlock(ents[0][0], ents[0][1], depth); return; }
+        const mid = ents.length >> 1;
+        emit(op.local_get(CUR)); emit(op.i32_const(ents[mid][0])); emit(op.i32_lt_u); emit(op.if_void);
+        emitDispatch(ents.slice(0, mid), depth + 1);
+        emit(op.else);
+        emitDispatch(ents.slice(mid), depth + 1);
+        emit(op.end);
+      };
+      emitDispatch(dispEntries, 0);
     }
 
     // 沒有任何內部區塊符合 CUR：離開
@@ -3872,7 +3892,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 16;   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 17;   // v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
