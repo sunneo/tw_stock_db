@@ -6,6 +6,7 @@ const {
   convertPcm,
   encodeWav,
   PcmCaptureSink,
+  PcmStreamConverter,
   CdAudioPlayer,
 } = require('./pcm_bridge.js');
 
@@ -165,6 +166,28 @@ test('player PCM through sink yields verifiable non-silent stats', () => {
   assert.ok(Math.abs(stats.rms - 0.25 / Math.SQRT2) < 0.002, `rms ${stats.rms}`);
   assert.strictEqual(stats.silent, false);
   assert.strictEqual(Buffer.from(sink.wav()).readUInt32LE(40), 11025 * 4);
+});
+
+test('stream converter: chunk splits (incl. odd bytes) do not swap L/R or reset phase', () => {
+  const frames = 11025;
+  const buf = Buffer.alloc(frames * 4);
+  for (let f = 0; f < frames; f++) {
+    buf.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * f / 11025) * 16000), f * 4);
+    buf.writeInt16LE(Math.round(Math.cos(2 * Math.PI * 440 * f / 11025) * 16000), f * 4 + 2);
+  }
+  const fmt = { sampleRate: 11025, channels: 2, bitsPerSample: 16 };
+  const run = (cuts) => {
+    const c = new PcmStreamConverter(); const outs = []; let off = 0;
+    for (const n of cuts) { outs.push(Buffer.from(c.push(buf.subarray(off, off + n), fmt).bytes)); off += n; }
+    outs.push(Buffer.from(c.push(buf.subarray(off), fmt).bytes));
+    return Buffer.concat(outs);
+  };
+  const whole = run([]);
+  for (const cuts of [[2], [1, 3, 5, 7, 11], [4410, 2, 999], [4, 4, 4, 12345]]) {
+    assert.deepStrictEqual(run(cuts), whole, `cuts ${cuts}`);
+  }
+  assert.ok(Math.abs(whole.length - convertPcm(buf, fmt).bytes.byteLength) <= 16);
+  assert.ok(whole.readInt16LE(2) > 15000 && Math.abs(whole.readInt16LE(0)) < 1000, 'L/R not swapped');
 });
 
 console.log(`pcm_bridge.test: ${passed} passed`);

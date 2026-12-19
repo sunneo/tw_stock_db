@@ -79,14 +79,14 @@ static HANDLE pcm_open(void){
   if(st>=0 && h) g_pcmFile=h;
   return g_pcmFile;
 }
-static void pcm_send(DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){
+static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){
   if(!bytes || !pcm) return;
   HANDLE h=pcm_open(); if(!h) return;
   while(bytes){
     DWORD chunk=bytes>65536?65536:bytes;
     struct { char magic[4]; DWORD rate; WORD channels; WORD bits; DWORD bytes; DWORD reserved; } hdr;
     hdr.magic[0]='W'; hdr.magic[1]='A'; hdr.magic[2]='P'; hdr.magic[3]='1';
-    hdr.rate=rate; hdr.channels=channels; hdr.bits=bits; hdr.bytes=chunk; hdr.reserved=0;
+    hdr.rate=rate; hdr.channels=channels; hdr.bits=bits; hdr.bytes=chunk; hdr.reserved=stream;
     struct { LONG Status; DWORD Information; } iosb;
     if(NtWriteFile(h,NULL,NULL,NULL,&iosb,&hdr,sizeof(hdr),NULL,NULL)<0) break;
     if(NtWriteFile(h,NULL,NULL,NULL,&iosb,pcm,chunk,NULL,NULL)<0) break;
@@ -101,7 +101,7 @@ typedef struct Buffer {
   DWORD rate; WORD channels; WORD bits;
   LONG volume; LONG pan; DWORD freq;
   int playing; int looping; DWORD startTick; DWORD startPos; DWORD pos;
-  DWORD lastEmit; int hasEmit;
+  DWORD lastEmit; int hasEmit; DWORD lastEmitTick; DWORD emitOverruns; DWORD id;
 } Buffer;
 typedef struct DS { void **vt; LONG ref; } DS;
 
@@ -110,6 +110,11 @@ static DWORD byte_rate(Buffer*b){
   DWORD bits=b->bits?b->bits:16;
   return r*ch*(bits/8);
 }
+static DWORD frame_bytes(Buffer*b){
+  DWORD ch=b->channels?b->channels:2; DWORD bits=b->bits?b->bits:16;
+  return ch*(bits/8);
+}
+static DWORD align_down(Buffer*b,DWORD v){ DWORD f=frame_bytes(b); return f?(v/f)*f:v; }
 static DWORD cur_pos(Buffer*b){
   if(!b->playing) return b->pos;
   DWORD elapsed=GetTickCount()-b->startTick;
@@ -117,14 +122,16 @@ static DWORD cur_pos(Buffer*b){
   DWORD br=byte_rate(b);
   DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
   DWORD p=b->startPos+advanced;
-  if(b->looping) return b->size?p%b->size:0;
-  if(p>=b->size){ b->playing=0; b->pos=b->size; return b->size; }
-  return p;
+  if(b->looping) return b->size?align_down(b,p%b->size):0;
+  if(p>=b->size){ b->playing=0; b->pos=align_down(b,b->size); return b->pos; }
+  return align_down(b,p);
 }
 static void send_range(Buffer*b,DWORD off,DWORD bytes){
-  if(off>=b->size) return;
-  if(bytes>b->size-off) bytes=b->size-off;
-  pcm_send(b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
+  off=align_down(b,off); bytes=align_down(b,bytes);
+  if(off>=b->size||!bytes) return;
+  if(bytes>b->size-off) bytes=align_down(b,b->size-off);
+  if(!bytes) return;
+  pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
            b->data+off,bytes);
 }
 
@@ -176,7 +183,7 @@ static HRESULT WINAPI buf_GetCurrentPosition(Buffer*b,DWORD*play,DWORD*write){
   DWORD p=cur_pos(b);
   if(play) *play=p;
   if(write){
-    DWORD w=p+byte_rate(b)/10; /* write cursor ~100ms ahead */
+    DWORD w=align_down(b,p+byte_rate(b)/10); /* write cursor ~100ms ahead */
     if(b->looping && b->size) w%=b->size;
     else if(w>b->size) w=b->size;
     *write=w;
@@ -213,7 +220,8 @@ static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,
     DWORD play=0,write=0; buf_GetCurrentPosition(b,&play,&write); off=write;
   }
   if(b->size) off%=b->size;
-  if(bytes>b->size) bytes=b->size;
+  off=align_down(b,off); bytes=align_down(b,bytes);
+  if(bytes>b->size-off) bytes=align_down(b,b->size-off);
   DWORD first=b->size-off; if(first>bytes) first=bytes;
   *p1=b->data+off; *b1=first;
   if(p2&&b2){
@@ -236,6 +244,7 @@ static HRESULT WINAPI buf_Play(Buffer*b,DWORD r1,DWORD r2,DWORD flags){
 }
 static HRESULT WINAPI buf_SetCurrentPosition(Buffer*b,DWORD p){
   if(b->size) p%=b->size;
+  p=align_down(b,p);
   b->pos=p; b->startPos=p; b->startTick=GetTickCount();
   return DS_OK;
 }
@@ -252,11 +261,35 @@ static HRESULT WINAPI buf_Stop(Buffer*b){
   b->pos=cur_pos(b); b->playing=0; return DS_OK;
 }
 static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
-  (void)p1;(void)b1;(void)p2;(void)b2;
   if(b->playing && b->looping && !b->primary && b->size){
-    DWORD p=cur_pos(b)%b->size;
-    if(!b->hasEmit){ b->lastEmit=p; b->hasEmit=1; return DS_OK; }
+    /* Partial unlock = exactly the region the guest just painted
+     * (WinQuake S_Update locks the painted span): emit it in order.
+     * The play-cursor delta instead emits whatever the realtime
+     * cursor passed, which under slow emulation is mostly stale /
+     * unpainted ring (active 1.05s/25s, HANDOFF 2.191). Entire-buffer
+     * unlock carries no paint span, so keep cursor-delta there. */
+    DWORD painted=b1+b2;
+    if(painted && painted<b->size){
+      if(p1&&b1) pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
+                          (const BYTE*)p1,align_down(b,b1));
+      if(p2&&b2) pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
+                          (const BYTE*)p2,align_down(b,b2));
+      DWORD p=align_down(b,cur_pos(b)%b->size);
+      b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
+      return DS_OK;
+    }
+    DWORD p=align_down(b,cur_pos(b)%b->size);
+    DWORD now=GetTickCount();
+    if(!b->hasEmit){ b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=now; return DS_OK; }
     DWORD delta=(p + b->size - b->lastEmit) % b->size;
+    /* Slow frames: if wall time since last Unlock covers a whole ring
+     * or more, the modulo delta has silently lost whole laps and the
+     * segment was repainted; emit at most one lap (the freshest ring
+     * contents ending at the play cursor) and count the overrun. */
+    DWORD elapsed=now-b->lastEmitTick; DWORD br=byte_rate(b);
+    DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
+    if(advanced>=b->size){ b->emitOverruns++; delta=align_down(b,b->size); }
+    b->lastEmitTick=now;
     DWORD off=b->lastEmit, remain=delta;
     while(remain){
       DWORD chunk=b->size-off; if(chunk>remain) chunk=remain;
@@ -288,9 +321,10 @@ static void *g_bufVt[] = {
   (void*)buf_Stop,(void*)buf_Unlock,(void*)buf_Restore,
   (void*)buf_SetFX,(void*)buf_AcquireResources,(void*)buf_GetObjectInPath,
 };
+static DWORD g_nextBufferId=1;
 static Buffer *new_buffer(DWORD size,int primary,const BYTE*fmt){
   Buffer*b=alloc(sizeof(Buffer)); if(!b) return NULL;
-  b->vt=g_bufVt; b->ref=1; b->primary=primary;
+  b->vt=g_bufVt; b->ref=1; b->primary=primary; b->id=g_nextBufferId++;
   b->size=size?size:176400*2;
   b->data=alloc(b->size);
   if(!b->data){ free_(b); return NULL; }

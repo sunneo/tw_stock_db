@@ -142,6 +142,85 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
+
+/*
+ * 串流轉換器（HANDOFF 2.191）：dsound shim 的 record 邊界任意，
+ * 每段獨立 convertPcm 會 (a) 尾端不足 frame 的 byte 被丟棄累積漂移，
+ * 起點 %4=2 時整段左右互換；(b) 11025->44100 線性內插相位每段重置，
+ * 段邊界 click/跳變。此類保留 leftover byte 與 resample 相位
+ * （含最後一 frame 供內插），切塊方式不影響輸出串流。
+ */
+class PcmStreamConverter {
+  constructor({ format = CANONICAL } = {}) {
+    this.format = normalizeFormat({ ...format, bitsPerSample: 16 });
+    this.from = null;
+    this.leftover = new Uint8Array(0);
+    this.buf = new Float32Array(0); // 已解碼未消耗 frame（交錯，from.channels）
+    this.pos = 0; // 下一個輸出 frame 在 buf 中的輸入位置（float）
+    this.droppedBytes = 0;
+    this.formatResets = 0;
+  }
+  reset() {
+    this.leftover = new Uint8Array(0);
+    this.buf = new Float32Array(0);
+    this.pos = 0;
+  }
+  push(bytes, fromFormat) {
+    const from = normalizeFormat(fromFormat);
+    if (!this.from || from.sampleRate !== this.from.sampleRate ||
+        from.channels !== this.from.channels || from.bitsPerSample !== this.from.bitsPerSample) {
+      if (this.from) this.formatResets++;
+      this.from = from;
+      this.reset();
+    }
+    let pcm = asBytes(bytes, 'PCM bytes');
+    if (this.leftover.byteLength) {
+      const joined = new Uint8Array(this.leftover.byteLength + pcm.byteLength);
+      joined.set(this.leftover, 0); joined.set(pcm, this.leftover.byteLength);
+      pcm = joined;
+    }
+    const frames = Math.floor(pcm.byteLength / from.frameBytes);
+    this.leftover = pcm.slice(frames * from.frameBytes);
+    if (frames > 0) {
+      const decoded = decodePcm(pcm.subarray(0, frames * from.frameBytes), from);
+      const merged = new Float32Array(this.buf.length + decoded.samples.length);
+      merged.set(this.buf, 0); merged.set(decoded.samples, this.buf.length);
+      this.buf = merged;
+    }
+    const inFrames = this.buf.length / from.channels;
+    const ratio = from.sampleRate / this.format.sampleRate;
+    const out = [];
+    // 需 pos+1 frame 才能內插；最後一 frame 留到下一段（相位連續）
+    while (this.pos + 1 < inFrames) {
+      const i0 = Math.floor(this.pos);
+      const frac = this.pos - i0;
+      for (let c = 0; c < this.format.channels; c++) {
+        const pick = (frame) => {
+          if (from.channels === this.format.channels) return this.buf[frame * from.channels + c];
+          if (from.channels === 1) return this.buf[frame];
+          return (this.buf[frame * 2] + this.buf[frame * 2 + 1]) / 2;
+        };
+        out.push(pick(i0) * (1 - frac) + pick(i0 + 1) * frac);
+      }
+      this.pos += ratio;
+    }
+    const consumed = Math.min(Math.floor(this.pos), Math.max(0, inFrames - 1));
+    if (consumed > 0) {
+      this.buf = this.buf.slice(consumed * from.channels);
+      this.pos -= consumed;
+    }
+    const encoded = encodeS16(Float32Array.from(out));
+    return {
+      bytes: encoded.bytes,
+      frames: out.length / this.format.channels,
+      droppedBytes: 0,
+      clippedSamples: encoded.clippedSamples,
+      leftoverBytes: this.leftover.byteLength,
+      format: this.format,
+    };
+  }
+}
+
 /*
  * 擷取 sink：waveOutWrite / dsound buffer / cdaudio pump 的 PCM 都先進
  * 這裡轉 canonical、統計、留 WAV 證據，再以 base64 chunk 餵 audio_host
@@ -319,5 +398,6 @@ module.exports = {
   encodeWav,
   bytesToBase64,
   PcmCaptureSink,
+  PcmStreamConverter,
   CdAudioPlayer,
 };

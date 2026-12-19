@@ -926,11 +926,12 @@ function LIBC(w) {
           if (!(merged[off] === 0x57 && merged[off + 1] === 0x41 && merged[off + 2] === 0x50 && merged[off + 3] === 0x31)) { off++; continue; }
           const dvA = new DataView(merged.buffer, merged.byteOffset + off, 20);
           const rate = dvA.getUint32(4, true), channels = dvA.getUint16(8, true),
-            bits = dvA.getUint16(10, true), len = dvA.getUint32(12, true);
+            bits = dvA.getUint16(10, true), len = dvA.getUint32(12, true),
+            stream = dvA.getUint32(16, true); // reserved = dsound buffer id (2.191)
           if (merged.length - off - 20 < len) break;
           const sink = globalThis.__faPcmSink;
           if (typeof sink === 'function') {
-            try { sink({ rate, channels, bits, pcm: merged.slice(off + 20, off + 20 + len) }); } catch (e) { /* sink 錯誤不擋客體 */ }
+            try { sink({ rate, channels, bits, stream, pcm: merged.slice(off + 20, off + 20 + len) }); } catch (e) { /* sink 錯誤不擋客體 */ }
           }
           off += 20 + len;
         }

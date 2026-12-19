@@ -358,7 +358,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const recFrames = []; let recSeq = 0;
   if (frameDir) { try { require('fs').mkdirSync(frameDir, { recursive: true }); } catch (e) {} }
   // §2.166：SAMPLER_PCM_WAV 設定時把 cd_audio queue PCM（44100 stereo s16le）存 wav
-  const pcmChunks = [];
+  const pcmChunks = []; // {t,id,pcm}，寫 wav 時依時間戳分路混音補零（2.191）
   // §2.158：cd_audio 出口統計（queue 的 base64 PCM 解回 s16le 算 RMS/peak/nonzero）
   const cdAudio = { events: [], chunks: 0, bytes: 0, samples: 0, sumSq: 0, peak: 0, nonzero: 0, firstT: null, lastT: null };
   const noteAudioLog = (text) => { for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|PCM_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
@@ -382,10 +382,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         let bytes = 0;
         if (m.action === 'queue' && m.data) {
           const pcm = Buffer.from(m.data, 'base64'); bytes = pcm.length;
-          cdAudio.chunks++; cdAudio.bytes += bytes; if (process.env.SAMPLER_PCM_WAV) pcmChunks.push(pcm);
+          cdAudio.chunks++; cdAudio.bytes += bytes; if (process.env.SAMPLER_PCM_WAV) pcmChunks.push({ t, id: m.id || '', pcm });
           for (let i = 0; i + 1 < pcm.length; i += 2) { const v = pcm.readInt16LE(i); cdAudio.samples++; cdAudio.sumSq += v * v; const a = Math.abs(v); if (a > cdAudio.peak) cdAudio.peak = a; if (v) cdAudio.nonzero++; }
         }
-        cdAudio.events.push({ t: +t.toFixed(2), action: m.action, bytes });
+        cdAudio.events.push({ t: +t.toFixed(2), action: m.action, id: m.id || '', bytes });
       }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'stderr') { const b = m.bytes ? Buffer.from(m.bytes) : Buffer.from(m.text || '', 'latin1'); out.push(b); noteAudioLog(b.toString('latin1')); } // FDBG 的 Wine debug 輸出（§2.121）
@@ -566,7 +566,30 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     for (const M of phases) for (const [eip, e] of M) { const c = comb.get(eip) || { jit: 0, interp: 0, ns: 0 }; c.jit += e.jit; c.interp += e.interp; c.ns += e.ns; comb.set(eip, c); }
     const full = Array.from(comb.entries()).map(([eip, e]) => ({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), jit: e.jit, interp: e.interp, ms: +e.ns.toFixed(1) }));
     if (process.env.SAMPLER_FULL) fs.writeFileSync(process.env.SAMPLER_FULL, JSON.stringify(full));
-    if (process.env.SAMPLER_PCM_WAV) { const pcm = Buffer.concat(pcmChunks); const hdr = Buffer.alloc(44);
+    if (process.env.SAMPLER_PCM_WAV) {
+      // 依 id 分路、依到達時間戳混音補零：同路 chunk 依序排（不早於到達
+      // 時間），不同路（wine-pcm/wine-cdaudio）相加而非串接，間隔補靜音。
+      // 舊版直接 append 會把間隔吃掉、兩路串接，錄影 wav 不是即時混音。
+      let pcm = Buffer.alloc(0);
+      if (pcmChunks.length) {
+        const t0 = pcmChunks[0].t;
+        const cursor = new Map(); let totalFrames = 0;
+        const placed = pcmChunks.map((c) => {
+          const frames = Math.floor(c.pcm.length / 4);
+          const start = Math.max(Math.round((c.t - t0) * 44100), cursor.get(c.id) || 0);
+          cursor.set(c.id, start + frames);
+          totalFrames = Math.max(totalFrames, start + frames);
+          return { start, frames, pcm: c.pcm };
+        });
+        const mix = new Int32Array(totalFrames * 2);
+        for (const c of placed) for (let f = 0; f < c.frames; f++) {
+          mix[(c.start + f) * 2] += c.pcm.readInt16LE(f * 4);
+          mix[(c.start + f) * 2 + 1] += c.pcm.readInt16LE(f * 4 + 2);
+        }
+        pcm = Buffer.alloc(totalFrames * 4);
+        for (let i = 0; i < mix.length; i++) pcm.writeInt16LE(Math.max(-32768, Math.min(32767, mix[i])), i * 2);
+      }
+      const hdr = Buffer.alloc(44);
       hdr.write('RIFF', 0); hdr.writeUInt32LE(36 + pcm.length, 4); hdr.write('WAVEfmt ', 8);
       hdr.writeUInt32LE(16, 16); hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(2, 22);
       hdr.writeUInt32LE(44100, 24); hdr.writeUInt32LE(44100 * 4, 28); hdr.writeUInt16LE(4, 32);

@@ -169,3 +169,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.189（2026-12-19）：deploy v802（desktop-app cb3a0c780、patch 89a7e889e、manifest 802/123 md5 全核對；build 分段 mangle-only 20.7 秒＋web-lazy 47.3 秒）。banner heap JIT exclude（20000000-22000000）後 class hash ca70a945 不變、median 0.054 秒/幀，generated blitter JIT 排除；嫌疑轉直譯器語意/來源/translation/Lock pitch。
 
 - §2.190（2026-12-19 12:0x）：banner 追查——Storm SBltROP3 生成 row code 為逐 byte copy（反組譯證實），blitter 執行忠實；嫌疑轉來源 bitmap/src pitch/SRCAND+SRCPAINT mask 合成。class median 0.046-0.052 秒/幀，v802 已發布、下一版 803。
+
+- 音訊出口（§2.191）：dsound shim 全 frame 對齊、partial Unlock 發繪製 region、WAP1 reserved=buffer id；host per-stream PcmStreamConverter（leftover+resample 相位連續）與 per-stream queue cap（縮短不整段丟）；sampler wav 依 id/時間戳混音補零。WinQuake corr 0.161→0.993、單聲道 64%→0%、跳變 1.89%→0.03%；Diablo menu 音樂/音效分路有聲，Tristram 卡 event164。

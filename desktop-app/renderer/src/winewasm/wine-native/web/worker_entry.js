@@ -10,7 +10,7 @@ const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
-const { convertPcm } = require('../pcm_bridge.js');
+const { PcmStreamConverter } = require('../pcm_bridge.js');
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -191,20 +191,39 @@ async function runConsole(msg, post) {
   // s16le，走與 cd_audio 相同的 post 出口（id 'wine-pcm'，頁面
   // audio_host stream_queue）。統計行 PCM_AUDIO 供 sampler 驗證
   // PCM 真的到達出口（RMS/peak/nonzero），不只看 API 成功。
-  let pcmOpened = false, pcmQueuedSec = 0, pcmStartAt = 0, pcmDropped = 0;
+  let pcmDropped = 0, pcmTrimmed = 0;
+  // per dsound-buffer stream (2.191): music/sfx buffers have different
+  // formats and play in parallel; one shared converter/cap would reset
+  // phase on every format switch and serialize parallel audio. Each
+  // stream gets its own converter, queue cap and cd_audio id so the
+  // page audio_host (and sampler) mixes them instead of concatenating.
+  const pcmStreams = new Map();
   globalThis.__faPcmSink = (ev) => {
     try {
       // 節流（HANDOFF 2.167）：客體串流若重送整塊 buffer，佇列會無限
       // 超前即時播放；佇列超過即時+3 秒的 record 在轉換前直接丟棄
       // 並計數，頁面 audio_host 不會排到遙遠未來。sampler 仍看得到 RMS。
       const now = Date.now();
-      if (!pcmStartAt) pcmStartAt = now;
-      const rawDurSec = ev.pcm.byteLength / (ev.rate * ev.channels * (ev.bits / 8));
-      if (pcmQueuedSec > (now - pcmStartAt) / 1000 + 3) { pcmDropped += Math.round(rawDurSec * 176400); return; }
-      pcmQueuedSec += rawDurSec;
-      const pcm = convertPcm(ev.pcm, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
+      const streamId = ev.stream || 0;
+      let st = pcmStreams.get(streamId);
+      if (!st) { st = { opened: false, queuedSec: 0, startAt: now, converter: new PcmStreamConverter() }; pcmStreams.set(streamId, st); }
+      const frameBytes = ev.channels * (ev.bits / 8);
+      const byteRate = ev.rate * frameBytes;
+      let raw = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
+      // 佇列超前即時+3 秒時只縮短本 record（保留最新尾段、frame 對齊），
+      // 不整段丟棄造成靜音間隔（HANDOFF 2.191）；丟棄/縮短分開計數。
+      const allowanceSec = (now - st.startAt) / 1000 + 3 - st.queuedSec;
+      if (allowanceSec <= 0) { pcmDropped += Math.round(raw.byteLength / byteRate * 176400); return; }
+      const maxBytes = Math.floor(allowanceSec * byteRate / frameBytes) * frameBytes;
+      if (raw.byteLength > maxBytes) {
+        pcmTrimmed += raw.byteLength - maxBytes;
+        raw = raw.subarray(raw.byteLength - maxBytes);
+      }
+      st.queuedSec += raw.byteLength / byteRate;
+      const pcm = st.converter.push(raw, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
       if (!pcm.byteLength) return;
-      if (!pcmOpened) { post({ type: 'cd_audio', action: 'open', id: 'wine-pcm', rate: 44100, channels: 2 }); pcmOpened = true; }
+      const outId = streamId ? 'wine-pcm-' + streamId : 'wine-pcm';
+      if (!st.opened) { post({ type: 'cd_audio', action: 'open', id: outId, rate: 44100, channels: 2 }); st.opened = true; }
       let sumSq = 0, peak = 0, nonzero = 0;
       const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
       for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
@@ -213,14 +232,14 @@ async function runConsole(msg, post) {
       }
       const CHUNK = 196608;
       for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-        post({ type: 'cd_audio', action: 'queue', id: 'wine-pcm',
+        post({ type: 'cd_audio', action: 'queue', id: outId,
           data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
       }
       const samples = Math.floor(pcm.byteLength / 2);
-      post({ type: 'stderr', text: 'PCM_AUDIO rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
+      post({ type: 'stderr', text: 'PCM_AUDIO stream=' + streamId + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
         ' bytes=' + pcm.byteLength + ' peak=' + peak +
         ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
-        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + '\n' });
+        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed + '\n' });
     } catch (e) {
       post({ type: 'stderr', text: 'PCM_AUDIO error ' + String(e && e.message || e) + '\n' });
     }
