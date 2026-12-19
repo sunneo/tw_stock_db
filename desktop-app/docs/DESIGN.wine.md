@@ -175,3 +175,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 音訊音量（§2.192）：dsound shim 出口套用 volume/pan（百分貝→Q16 gain、pan 衰減對側、8/16-bit、靜音不送）、frequency 決定 eff_rate；WAP1 reserved=bit31|(vol+10000)<<16|id，PCM_AUDIO log 帶 vol。Diablo menu vol=0 未行使、遊戲內距離衰減才行使；WinQuake 長靜音為慢幀 underrun，pacing 虛擬時鐘待查。
 
 - Diablo event164（§2.193）：Storm 音效 coop 執行緒與主執行緒以 event164/done-event ping-pong 同步（52 秒 207 次），不是死等；load 黑畫面是主執行緒逐命令同步耗盡時間、present 停。pendingYield 節流與 coop slice 預算不可拿掉/加大（餓死主執行緒/輸入遺失，A/B 已證）；壓縮輸入腳本會遺失 name 打字。
+
+- deploy v803（§2.194）：§2.191-§2.193 音訊修復上線（desktop-app da60216dd、patch 86b79ecda、manifest 803/123 md5 全核對）；下一版 804。
