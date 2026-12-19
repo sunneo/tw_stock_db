@@ -183,3 +183,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - deploy v804（§2.196）：§2.195 event164 修復上線（desktop-app dc0d62219、patch ed3e5d310、manifest 804/123 md5 全核對）；下一版 805。
 
 - 帶聲幀速基準（§2.197）：Diablo Tristram 帶聲 median 0.111-0.139 秒/幀（無聲舊基準 0.074），幀間隔 0.05/0.14 秒雙峰；效能目標須以帶聲分段量測為準，先 A/B 分辨 coop 音效稅／present／遊戲 pacing，再動 blitter idiom。
+
+- 帶聲幀速歸因（§2.198 A/B）：Diablo Tristram 帶聲 median 0.104 秒/幀（n=46）vs 無聲 0.065（n=136），雙峰只在帶聲組；StretchDIBits 單次成本相同，稅在主執行緒 pipe wait loop——每圈一個 coop slice 後 sleepMs(timer)。設計原則：coop slice 有進展時 wait loop 不睡 timer，連續跑 slice（有界）直到 reply/無 runnable，sleep 只用於真閒置。
