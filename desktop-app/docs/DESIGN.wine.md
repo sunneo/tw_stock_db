@@ -243,3 +243,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **原則**：shim 人造的 WM_TIMER／Invalidate 是模擬全螢幕 scanout 的手段，不得改變 guest 訊息佇列的空/非空節奏。Storm SDlg timer 只在 PeekMessage 無訊息分支檢查（§2.223），任何週期性無條件 invalidate 都會以 WM_PAINT 餓死它——症狀不在 shim 自己的畫面，而在 guest 動畫停擺（banner logobuf 未合成）。同類人造訊息（timer、invalidate、post）新增前先問：佇列還會不會空？
 - **修法形狀**：invalidate 與造成它的 present 綁定（represented 才 invalidate），不與 tick 綁定。hash-gate 已存在於 re-present，invalidate 共用同一 gate；§2.179 的「present 蓋掉 dialog paint 需重畫」在 represented tick 仍成立，靜止畫面則完全不製造 paint。
 - **量測**：get_message 層計數（unix_host GUIDBG MSGDBG，header/reply 原始字）可直接判讀佇列節奏：空回覆次數、WM_PAINT/WM_TIMER 分布、wparam 分布。block-entry trace 在 JIT chaining 下不可靠（§2.223），wineserver request 層是可靠觀測點。
+
+### §2.225 host shim 出貨設計（host_shims.js／tools/embed_host_shims.py／web/worker_entry.js）
+
+- **原則**：guest 側 shim DLL 是宿主程式的一部分，必須隨宿主版本出貨，不能靠使用者目錄裡的手複製檔案——否則 C 修復 commit 了、deploy 了，使用者跑的還是舊 shim（§2.217/§2.224 皆中）。shim 原始碼在 tools/*-shim/*.c，建置產物經 embed 腳本轉成產生檔 host_shims.js 進 bundle；改 shim C 後必須重建 DLL＋重跑 embed，測試以 md5/size 鎖定內嵌內容。
+- **注入形狀**：只覆蓋「已經在用 shim」的 app（目錄已有同名 DLL 或 override 明示 native），不替沒用 shim 的 app 擅自啟用 native override——啟用與否是 app 相容性決策，更新已啟用者是版本一致性。注入點在 worker_entry 掛載 appFiles 之前，override 同步補齊，stderr 留 `SHIM injected` 行供驗收判讀。
+- **量測**：驗收要故意把目錄換回舊 shim 再跑（本輪 pre202），證明修復來自注入而非目錄檔案；截圖時機須等 guest timer 合成（menu 首幀後數秒），早期截圖雜訊不代表注入失敗。

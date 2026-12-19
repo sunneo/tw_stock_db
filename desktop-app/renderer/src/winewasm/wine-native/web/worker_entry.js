@@ -12,6 +12,7 @@ const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
 const { PcmStreamConverter } = require('../pcm_bridge.js');
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
+const { injectHostShims } = require('../host_shims.js');   // §2.225
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -113,7 +114,10 @@ async function runConsole(msg, post) {
   // /usr/lib/wine/i386-windows 樹：ntdll 載入 provider 時先探測 builtin 路徑
   // （usr/lib/wine/i386-windows/<name>），找不到就回 STATUS_NO_SUCH_FILE、不再回退 app 目錄，
   // Storm 因此報「Invalid network provider name」。不覆蓋內建 DLL。
-  for (const [k, v] of Object.entries(msg.appFiles || {})) {
+  // §2.225：內嵌 ddraw/dsound shim 覆蓋 app 目錄舊 shim（shim 修復隨 patch 出貨，不再靠手複製）
+  const shimInj = injectHostShims(msg.appFiles || {}, msg.env && msg.env.WINEDLLOVERRIDES);
+  if (shimInj.replaced.length) post({ type: 'stderr', text: 'SHIM injected ' + shimInj.replaced.join(',') + ' overrides=' + shimInj.overrides + '\n' });
+  for (const [k, v] of Object.entries(shimInj.files)) {
     const base = k.split('/').pop();
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
@@ -122,7 +126,7 @@ async function runConsole(msg, post) {
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
     // appFiles：程式資料夾的附帶檔案（相對路徑 → Uint8Array），與 exe 同掛在 /.wine-exe
     // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
-    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, msg.appFiles || {}), true), mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
+    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, shimInj.files), true), mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
   ];
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
@@ -280,7 +284,7 @@ async function runConsole(msg, post) {
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
   require('../wsrv_host.js').ENV.WINEDEBUG = (msg.env && msg.env.WINEDEBUG) || '-all';
   // DLL override（例：'ddraw=native' 讓遊戲目錄的 ddraw shim 蓋過 builtin，HANDOFF 2.121）
-  if (msg.env && msg.env.WINEDLLOVERRIDES) require('../wsrv_host.js').ENV.WINEDLLOVERRIDES = msg.env.WINEDLLOVERRIDES;
+  if (shimInj.overrides) require('../wsrv_host.js').ENV.WINEDLLOVERRIDES = shimInj.overrides;   // §2.225 含 shim 注入補的 native
   // 檔案橋接：終端機的虛擬檔案系統（含 FAP 掛載）以「預載快照」交給 Worker，放進宿主記憶體檔案系統的 /tmp/<終端機路徑>，
   // Wine 的 Unix 路徑 /work/x 與 Windows 路徑 Z:\work\x 就直接對到同一份；執行結束後把新增或被改過的檔案送回主執行緒寫回終端機。
   const before = {};
