@@ -42,7 +42,7 @@ class UnixHost {
     // 位元組＋逐 code 次數/毫秒），發布到 globalThis 供 sampler 讀；未開時只多一個 boolean 檢查。
     this.reqStats = process.env.REQSTATS ? { n: 0, dispatchMs: 0, srvCallMs: 0, reqAppendMs: 0, reqAppendCalls: 0, reqBytes: 0, replyBytes: 0, byCode: {} } : null;
     if (this.reqStats) globalThis.__wineReqStats = this.reqStats;
-    this.lastDialog = 0; this.dialogCount = 0;   // 最新 SDlgDialog hwnd，fErase 修正只套其子 SDlgStatic（隱藏的舊 dialog static 直寫 surface 會蓋畫面，diablo261）   // hwnd -> class name（create_window var），SDlgStatic erase 修正用（見 dispatch）
+    this.lastDialog = 0; this.dialogCount = 0; this.dialogOrder = new Map(); // hwnd -> SDlgDialog 建立序號（§2.258）   // 最新 SDlgDialog hwnd，fErase 修正只套其子 SDlgStatic（隱藏的舊 dialog static 直寫 surface 會蓋畫面，diablo261）   // hwnd -> class name（create_window var），SDlgStatic erase 修正用（見 dispatch）
   }
 
   async init() {
@@ -169,16 +169,19 @@ class UnixHost {
       const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
       const hwnd = Buffer.from(r.reply).readUInt32LE(8);
       this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
-      if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; }
+      if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; this.dialogOrder.set(hwnd, this.dialogCount); }
     }
-    if (code === this.codes.destroy_window && header.length >= 16) this.winClass.delete(header.readUInt32LE(12));
+    if (code === this.codes.destroy_window && header.length >= 16) { this.winClass.delete(header.readUInt32LE(12)); this.dialogOrder.delete(header.readUInt32LE(12)); }
     // Storm SDlgStatic fErase 修正（Diablo 主選單 logo，HANDOFF 2.143/2.144）：SDlgBeginPaint
     // 以 PAINTSTRUCT.fErase 決定是否 SDlgDrawBitmap；每幀 InvalidateRect(hwnd,NULL,FALSE) 後
     // BeginPaint 的 get_update_region（input flags 0x2f）reply flags 後續只剩 0x4，fErase=0，
     // logo 永不重畫、停在首次未初始化複製的雜訊。首次 paint reply flags=0x7（清 ERASE bit
     // 後為 0x3）時 fErase=1；實證補 bit（0x7/0x5）會送 WM_ERASEBKGND 擦黑、只清 0x4（0x0）
     // fErase 仍 0，設為 0x3 才 fErase=1 且不經 erase。範圍限最新 SDlgDialog 的 SDlgStatic
-    // 子視窗且至少第二個 dialog（主選單）：title dialog 的 static 也重畫會拖慢並干擾
+    // 子視窗且 parent dialog 建立序號>=2（§2.258：class/name 共用 banner static 的 parent 是 dialog#3，
+    // lastDialog 已移到 class#4/name#5，舊 parent===lastDialog 條件把修正擋掉、banner 條紋不退；
+    // 能走到 get_update_region 即正在 paint，隱藏舊 static 不 paint 不受影響，d275a FERASEDBG 實證）。
+    // title dialog(#1) 的 static 也重畫會拖慢並干擾
     // palette fade（diablo261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫
     // surface 也會蓋畫面。diablo267 截圖主選單 logo/文字/顏色完整正確。
     if (process.env.GUIDBG && code === this.codes.get_message) {
@@ -193,7 +196,7 @@ class UnixHost {
       const wc = this.winClass.get(header.readUInt32LE(12)) || {};
       console.log('FERASEDBG hwnd=' + header.readUInt32LE(12).toString(16) + ' cls=' + wc.cls + ' parent=' + (wc.parent || 0).toString(16) + ' lastDialog=' + this.lastDialog.toString(16) + ' dialogCount=' + this.dialogCount + ' replyFlags=' + (r.reply.length >= 16 ? Buffer.from(r.reply).readUInt32LE(12).toString(16) : 'short'));
     }
-    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 && r.reply.length >= 16) {
+    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (process.env.WINE_FERASE_PARENT === 'last' ? (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 : (this.dialogOrder.get((this.winClass.get(header.readUInt32LE(12)) || {}).parent) || 0) >= 2) && r.reply.length >= 16) {
       const rb = Buffer.from(r.reply); rb.writeUInt32LE(0x3, 12); r.reply = rb;
     }
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));

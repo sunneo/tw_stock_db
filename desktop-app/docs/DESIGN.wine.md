@@ -352,3 +352,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **量測（A/B/A 同腳本 46 秒、tcache258 warm、worker269 bundle+env）**：8192 d271a/d271c compare 155.6/154.1MB、sharedSync 113.5/113.8ms、town median -/0.078 秒/幀、peek 226223/214524；2048 d271b compare 92.9MB（-40%）、sharedSync 99.7ms（-12%）、town median 0.079 秒/幀、peek 219811。changedBytes 三跑皆約 1.50-1.52MB、輸入 28 全送達、截圖 hash 不變。不宣稱 fps，省 host 比對。
 
 - 2026-12-20 §2.257：WinQuake 音量鏈定位——dsound vol=0 全開、host 不重套 gain，小聲在 guest paint（volume cvar 預設 0.7、無 config.cfg；`+volume 1` peak 1297->1664 方向一致）；host 不做 normalization。效能目標不變：Diablo town median ~0.064 秒/幀先破 0.05 再往 0.030、WinQuake median 0.103 秒/幀破 0.05；主成本 JIT compile burst（6.08 秒/跑、tcache miss 511）餓 present/input，壓 compile/AOT 與 present 路徑，bug 修復不得以慢換、fps 不得掩蓋畫面/聲音 bug。
+
+- 2026-12-20 §2.258：Diablo class/name banner 條紋根因＝fErase 修正（§2.143）條件 parent===lastDialog，但共用 banner static 的 parent 是 dialog#3、lastDialog 已移到 class#4/name#5；改以 dialog 建立序號>=2 判定（title#1 仍排除待 A/B），class/name banner 火焰正確、menu 無回歸、title logo 雜訊未修。效能目標不變：town median ~0.064 秒/幀先破 0.05 再往 0.030、WinQuake 0.103 破 0.05；bug 修復不得以慢換、fps 不得掩蓋畫面/聲音 bug。
