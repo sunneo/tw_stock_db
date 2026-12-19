@@ -236,7 +236,7 @@ async function runConsole(msg, post) {
           data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
       }
       const samples = Math.floor(pcm.byteLength / 2);
-      post({ type: 'stderr', text: 'PCM_AUDIO stream=' + streamId + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
+      post({ type: 'stderr', text: 'PCM_AUDIO stream=' + streamId + ' vol=' + (ev.volume == null ? '?' : ev.volume) + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
         ' bytes=' + pcm.byteLength + ' peak=' + peak +
         ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
         ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed + '\n' });

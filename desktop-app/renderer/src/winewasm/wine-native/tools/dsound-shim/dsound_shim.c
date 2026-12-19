@@ -79,7 +79,7 @@ static HANDLE pcm_open(void){
   if(st>=0 && h) g_pcmFile=h;
   return g_pcmFile;
 }
-static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){
+static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){ /* stream arg = reserved word */
   if(!bytes || !pcm) return;
   HANDLE h=pcm_open(); if(!h) return;
   while(bytes){
@@ -105,8 +105,9 @@ typedef struct Buffer {
 } Buffer;
 typedef struct DS { void **vt; LONG ref; } DS;
 
+static DWORD eff_rate(Buffer*b){ return b->freq?b->freq:(b->rate?b->rate:44100); }
 static DWORD byte_rate(Buffer*b){
-  DWORD r=b->rate?b->rate:44100; DWORD ch=b->channels?b->channels:2;
+  DWORD r=eff_rate(b); DWORD ch=b->channels?b->channels:2;
   DWORD bits=b->bits?b->bits:16;
   return r*ch*(bits/8);
 }
@@ -126,13 +127,65 @@ static DWORD cur_pos(Buffer*b){
   if(p>=b->size){ b->playing=0; b->pos=align_down(b,b->size); return b->pos; }
   return align_down(b,p);
 }
+static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes);
 static void send_range(Buffer*b,DWORD off,DWORD bytes){
   off=align_down(b,off); bytes=align_down(b,bytes);
   if(off>=b->size||!bytes) return;
   if(bytes>b->size-off) bytes=align_down(b,b->size-off);
   if(!bytes) return;
-  pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
-           b->data+off,bytes);
+  send_scaled(b,b->data+off,bytes);
+}
+
+/* Volume/pan are hundredths of a dB (0 = full, -10000 = silence).
+ * They were stored but never applied (HANDOFF 2.192): every buffer
+ * played at full volume, so Diablo distance-attenuated sfx clipped
+ * over the music. Apply per-channel gain on the PCM exit; pan
+ * attenuates the opposite channel by |pan| hundredths dB.
+ * Table: Q16 gain per whole dB of attenuation, 0..100 dB. */
+static const DWORD g_gainDb[101]={65536,58409,52057,46396,41350,36854,32846,29274,26090,23253,20724,18471,16462,14672,13076,11654,10387,9257,8250,7353,6554,5841,5206,4640,4135,3685,3285,2927,2609,2325,2072,1847,1646,1467,1308,1165,1039,926,825,735,655,584,521,464,414,369,328,293,261,233,207,185,165,147,131,117,104,93,83,74,66,58,52,46,41,37,33,29,26,23,21,18,16,15,13,12,10,9,8,7,7,6,5,5,4,4,3,3,3,2,2,2,2,1,1,1,1,1,1,1,1};
+static DWORD gain_q16(LONG hundredthsDb){
+  if(hundredthsDb>=0) return 65536;
+  if(hundredthsDb<=-10000) return 0;
+  DWORD db=(DWORD)(-hundredthsDb)/100;
+  DWORD frac=(DWORD)(-hundredthsDb)%100;
+  DWORD g0=g_gainDb[db], g1=db<100?g_gainDb[db+1]:0;
+  return g0-((g0-g1)*frac)/100;
+}
+static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
+  bytes=align_down(b,bytes); if(!bytes) return;
+  DWORD rate=eff_rate(b); WORD ch=b->channels?b->channels:2; WORD bits=b->bits?b->bits:16;
+  DWORD reserved=0x80000000u|((DWORD)(b->volume+10000)<<16)|(b->id&0xFFFF);
+  if(b->volume==0 && b->pan==0){ pcm_send(reserved,rate,ch,bits,pcm,bytes); return; }
+  DWORD gl=gain_q16(b->volume), gr=gl;
+  if(b->pan<0) gr=(DWORD)(((unsigned long long)gr*gain_q16(b->pan))>>16);
+  else if(b->pan>0) gl=(DWORD)(((unsigned long long)gl*gain_q16(-b->pan))>>16);
+  if(!gl && !gr) return; /* silent: send nothing, host gap = silence */
+  static BYTE tmp[8192];
+  DWORD frame=frame_bytes(b); if(!frame) return;
+  while(bytes){
+    DWORD chunk=bytes>sizeof(tmp)?sizeof(tmp):bytes;
+    chunk=(chunk/frame)*frame; if(!chunk) break;
+    DWORD i;
+    if(bits==16){
+      for(i=0;i<chunk;i+=2){
+        LONG s=(short)(pcm[i]|(pcm[i+1]<<8));
+        DWORD g=(ch==2 && ((i/2)&1))?gr:gl;
+        LONG v=(LONG)(((long long)s*(LONG)g)>>16);
+        if(v>32767)v=32767; if(v<-32768)v=-32768;
+        tmp[i]=(BYTE)v; tmp[i+1]=(BYTE)(v>>8);
+      }
+    }else if(bits==8){
+      for(i=0;i<chunk;i++){
+        LONG s=(LONG)pcm[i]-128;
+        DWORD g=(ch==2 && (i&1))?gr:gl;
+        LONG v=128+(LONG)(((long long)s*(LONG)g)>>16);
+        if(v>255)v=255; if(v<0)v=0;
+        tmp[i]=(BYTE)v;
+      }
+    }else{ memcpy_(tmp,pcm,chunk); }
+    pcm_send(reserved,rate,ch,bits,tmp,chunk);
+    pcm+=chunk; bytes-=chunk;
+  }
 }
 
 /* ---- IDirectSoundBuffer ---- */
@@ -254,8 +307,8 @@ static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
   b->channels=w[1]; b->rate=d[1]; b->bits=w[7];
   return DS_OK;
 }
-static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ b->volume=v; return DS_OK; }
-static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ b->pan=v; return DS_OK; }
+static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ if(v>0)v=0; if(v<-10000)v=-10000; b->volume=v; return DS_OK; }
+static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ if(v>10000)v=10000; if(v<-10000)v=-10000; b->pan=v; return DS_OK; }
 static HRESULT WINAPI buf_SetFrequency(Buffer*b,DWORD v){ b->freq=v; return DS_OK; }
 static HRESULT WINAPI buf_Stop(Buffer*b){
   b->pos=cur_pos(b); b->playing=0; return DS_OK;
@@ -270,10 +323,8 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
      * unlock carries no paint span, so keep cursor-delta there. */
     DWORD painted=b1+b2;
     if(painted && painted<b->size){
-      if(p1&&b1) pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
-                          (const BYTE*)p1,align_down(b,b1));
-      if(p2&&b2) pcm_send(b->id,b->rate?b->rate:44100,b->channels?b->channels:2,b->bits?b->bits:16,
-                          (const BYTE*)p2,align_down(b,b2));
+      if(p1&&b1) send_scaled(b,(const BYTE*)p1,b1);
+      if(p2&&b2) send_scaled(b,(const BYTE*)p2,b2);
       DWORD p=align_down(b,cur_pos(b)%b->size);
       b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
       return DS_OK;
