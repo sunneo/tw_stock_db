@@ -162,6 +162,12 @@ static volatile DWORD dg_pal_nz_max,dg_setent_nz,dg_setent_nz_max; /* DIAG23 */
 static volatile DWORD dg_logpal_nz,dg_logpal0,dg_logpal239; /* DIAG24 */
 static volatile DWORD dg_logpal_got,dg_logpal_hp,dg_logpal_mdc,dg_logpal_pfn; /* DIAG26 */
 static volatile DWORD dg_logpal_ret,dg_logpal_cnt,dg_logpal_hp2,dg_logpal_ret2; /* DIAG27 */
+static volatile DWORD dg_diag_rgbnz,dg_diag_bright,dg_diag_target,dg_fb_nz; /* 2.186 class dialog palette diag */
+static BYTE dg_fb_pe[256*4]; static DWORD dg_last_scan_present,dg_last_scan_target;
+/* 2.186 diag dump: {magic,ptr,countPtr,entries} for SAMPLER_MEMSCAN;
+ * payload = hdr16 + cache_pal + surf_pal + fb_pe + primary indices 640x480 */
+static volatile DWORD dg_dump_hdr[16]; static volatile DWORD dg_dump_n;
+static BYTE dg_dump[64+3*1024+640*480];
 static volatile DWORD dg_scan_handle,dg_scan_found; /* DIAG28 */
 static DWORD dg_scan_cached; /* last winning GDI palette handle: re-read it instead of rescanning 4096 handles every present (perf165: ddraw present ~11s of 45s guest) */
 static volatile DWORD dg_expand,dg_expand_ret; /* DIAG29 */
@@ -205,8 +211,9 @@ static void ring(DWORD ty,DWORD ca,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD
  * the default GDI palette. Cache the last substantially-filled
  * palette at the shim boundary and present through it when the
  * surface palette is all zero. */
+static DWORD dg_cache_rgbnz;
 static void pal_cache_update(const DWORD *entries){
-  DWORD i,c=0; for(i=0;i<256;i++) if(entries[i])c++;
+  DWORD i,c=0; for(i=0;i<256;i++) if(entries[i]&0xFFFFFF)c++; /* 2.186 rgb only */
   { DWORD rgbnz=0,bright=0,mx=0;
     for(i=0;i<256;i++){ DWORD e=entries[i]&0xFFFFFF;
       if(e)rgbnz++;
@@ -216,12 +223,20 @@ static void pal_cache_update(const DWORD *entries){
       if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
     if(dg_pal_hist_n<32){ DWORD *h=(DWORD*)dg_pal_hist+dg_pal_hist_n*3;
       h[0]=rgbnz;h[1]=bright;h[2]=mx;dg_pal_hist_n++; } }
-  if(c>=200){ DWORD mx=0; for(i=0;i<256;i++){ DWORD e=entries[i];
+  { DWORD rgbnz=0,bright=0,mx=0;
+    for(i=0;i<256;i++){ DWORD e=entries[i]&0xFFFFFF;
+      if(e)rgbnz++;
+      if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)bright++;
       if((e&0xFF)>mx)mx=e&0xFF;
       if(((e>>8)&0xFF)>mx)mx=(e>>8)&0xFF;
       if(((e>>16)&0xFF)>mx)mx=(e>>16)&0xFF; }
-    if(mx>=dg_cache_max){ for(i=0;i<256;i++)dg_pal_cache[i]=entries[i];
-      dg_cache_nz=c; dg_cache_max=mx;
+    /* 2.186: only a full, bright palette may replace the cache, and
+     * never with a less-filled one (fade-to-black / flags-only
+     * SetEntries after the menu destroyed the class-dialog palette) */
+    if(rgbnz>=200&&bright>=16&&(rgbnz>dg_cache_rgbnz||
+        (rgbnz==dg_cache_rgbnz&&mx>=dg_cache_max))){
+      for(i=0;i<256;i++)dg_pal_cache[i]=entries[i];
+      dg_cache_nz=rgbnz; dg_cache_rgbnz=rgbnz; dg_cache_max=mx;
       for(i=0;i<16;i++)dg_cache_samp[i]=entries[i*16]; } }
 }
 
@@ -405,10 +420,11 @@ static void present(Surface *s){
        * (nz but max component tiny, diablo195/196 black); the real
        * menu palette is Storm's GDI logical palette. Treat a palette
        * with no bright entry the same as all-zero. */
-      { DWORD rgbnz=0;
+      { DWORD rgbnz=0,bright=0;
         for(i=0;i<256;i++){ DWORD e=pal[i]&0xFFFFFF;
           if(e)rgbnz++;
-          if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)pal_nz=1; }
+          if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64){pal_nz=1;bright++;} }
+        dg_diag_rgbnz=rgbnz; dg_diag_bright=bright;
         /* Diablo fades the menu in by palette only (diablo209
          * hist25: rgbnz=253,max=51 at sampler end); a complete
          * but dim palette is the correct current frame, not a
@@ -421,7 +437,7 @@ static void present(Surface *s){
          * the default palette (white background, HANDOFF 2.140).
          * Read the logical palette entries from the main DC and
          * expand indices ourselves. PALETTEENTRY = R,G,B,flags. */
-        static BYTE pe[256*4]; DWORD nz=0,x,y; int got=0;
+        static BYTE pe[256*4]; DWORD nz=0,x,y; int got=0; dg_fb_nz=0; dg_diag_target=(DWORD)target;
         { void *gdi=GetModuleHandleA("gdi32.dll");
           PFN_GetCurrentObject pGCO=gdi?(PFN_GetCurrentObject)GetProcAddress(gdi,"GetCurrentObject"):0;
           PFN_GetPaletteEntries pGPE=gdi?(PFN_GetPaletteEntries)GetProcAddress(gdi,"GetPaletteEntries"):0;
@@ -449,7 +465,8 @@ static void present(Surface *s){
               else dg_logpal_ret2=ret;
               if(ret){ DWORD j,n2=0;
                 for(j=0;j<256;j++) if(pe[j*4]||pe[j*4+1]||pe[j*4+2])n2++;
-                if(n2>=16){got=1;dg_logpal_got=0x600d+k;} }
+                if(n2>=16&&n2>dg_fb_nz){memcpy_(dg_fb_pe,pe,sizeof(pe));dg_fb_nz=n2;}
+                if(ret>=200&&n2>=200){got=1;dg_logpal_got=0x600d+k;} /* 2.186 */ }
             }
           }
           if(dcs[1])ReleaseDC(wins[1],dcs[1]);
@@ -477,7 +494,8 @@ static void present(Surface *s){
               else dg_scan_cached=0;
             } else dg_scan_cached=0;
           }
-          if(!got&&pGPE){ DWORD idx; static BYTE best[256*4];
+          if(!got&&pGPE&&(dg_present-dg_last_scan_present>=30||dg_last_scan_target!=(DWORD)target)){ DWORD idx; static BYTE best[256*4];
+            dg_last_scan_present=dg_present; dg_last_scan_target=(DWORD)target; /* 2.186 throttle 4096-handle scan */
             DWORD bestscore=0,cands=0;
             /* Several 256-entry palettes exist (diablo203 first hit
              * idx 0x3c was a red-only fade palette, menu presented
@@ -509,6 +527,7 @@ static void present(Surface *s){
                 { static DWORD cs_n; if(cs_n<8){ DWORD *cs=(DWORD*)dg_cand_stats+cs_n*6;
                     cs[0]=idx;cs[1]=n2;cs[2]=bright;cs[3]=colorful;
                     cs[4]=*(DWORD*)cand;cs[5]=*(DWORD*)(cand+255*4);cs_n++; } }
+                ring(21,0,idx,n2,bright,colorful,*(DWORD*)cand,*(DWORD*)(cand+255*4),dg_present,0); /* 2.186 */
                 if(cand[0]||cand[1]||cand[2])continue; /* entry0 black */
                 if(n2<200||bright<16)continue;
                 { DWORD j,multi=0;
@@ -526,9 +545,13 @@ static void present(Surface *s){
             if(bestscore){ memcpy_(pe,best,sizeof(pe)); got=1;
               dg_logpal_got=0x5ca0; dg_scan_cached=dg_scan_handle; }
           } }
+        if(!got&&dg_fb_nz&&dg_cache_nz<200){memcpy_(pe,dg_fb_pe,sizeof(pe));got=1;dg_logpal_got=0xfb00;} /* 2.186 */
+        if(got&&dg_logpal_got!=0xfb00){ DWORD tmp[256]; DWORD j;
+          for(j=0;j<256;j++)tmp[j]=(DWORD)pe[j*4+2]|((DWORD)pe[j*4+1]<<8)|((DWORD)pe[j*4]<<16);
+          pal_cache_update(tmp); } /* 2.186 */
         if(got){ for(i=0;i<256;i++) if(pe[i*4]||pe[i*4+1]||pe[i*4+2])nz++;
           dg_logpal_nz=nz; dg_logpal0=*(DWORD*)pe; dg_logpal239=*(DWORD*)(pe+239*4); }
-        if(!got&&dg_cache_nz>=200&&dg_cache_max>=200){
+        if(!got&&dg_cache_nz>=200){ /* 2.186: cache_max gate dropped, nz is the fill test */
           dg_cache_used++;
           { static DWORD lut2[256]; DWORD i2;
             for(i2=0;i2<256;i2++){ DWORD e=dg_pal_cache[i2];
@@ -566,6 +589,18 @@ static void present(Surface *s){
         for(y=0;y<160;y++)for(x=125;x<515;x++){ BYTE v=s->pixels[y*s->pitch+x];
           if(v)nz++; chk=chk*33+v; }
         ring(10,0,dg_present,nz,chk,s->w,s->h,s->caps,(dg_pal_nz&0xffff)|(dg_last_pal_max<<16),dg_logpal_got);
+        ring(20,0,dg_logpal_cnt,dg_logpal_ret,dg_logpal_ret2,dg_logpal_nz,dg_scan_cands,dg_scan_handle,dg_cache_nz,dg_cache_max);
+        ring(22,0,dg_diag_rgbnz,dg_diag_bright,dg_diag_target,dg_fb_nz,dg_scan_cached,dg_logpal_hp,dg_logpal_hp2,dg_cache_used);
+        if(s->bpp==8&&s->w<=640&&s->h<=480){ DWORD *dh=(DWORD*)dg_dump; DWORD yy;
+          dh[0]=s->w;dh[1]=s->h;dh[2]=s->pitch;dh[3]=s->bpp;dh[4]=dg_diag_target;dh[5]=dg_present;
+          dh[6]=dg_cache_nz;dh[7]=dg_cache_max;dh[8]=dg_fb_nz;dh[9]=dg_logpal_got;
+          memcpy_(dg_dump+64,dg_pal_cache,1024);
+          memcpy_(dg_dump+64+1024,pal_select(s),1024);
+          memcpy_(dg_dump+64+2048,dg_fb_pe,1024);
+          for(yy=0;yy<s->h;yy++)memcpy_(dg_dump+64+3072+yy*640,s->pixels+yy*s->pitch,s->w);
+          dg_dump_n++;
+          if(dg_dump_hdr[0]!=0xD6314E48UL){dg_dump_hdr[1]=(DWORD)dg_dump;
+            dg_dump_hdr[2]=(DWORD)&dg_dump_n;dg_dump_hdr[3]=1;dg_dump_hdr[0]=0xD6314E48UL;} }
         dg_pixels_ptr=(DWORD)s->pixels;
         if(chk!=dg_top_chk){ dg_top_chk=chk;
           for(y=0;y<160;y++)for(x=0;x<390;x++)
