@@ -765,14 +765,16 @@
       }
       emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
     };
-    const setFlags = (alu2, size, withCarry, skipCF) => {
+    const setFlags = (alu2, size, withCarry, skipCF, need = FALL) => {   // §2.273 need=liveOut&writes，只算活旗標（舊 alu 路徑早已如此，gx 路徑漏接）
       const sh = size - 1;
       const isAdd = alu2 === 'add' || alu2 === 'adc';
       const isSub = alu2 === 'sub' || alu2 === 'sbb' || alu2 === 'cmp';
       const isLogic = !isAdd && !isSub;
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
-      emit(op.local_get(R)); emit(op.i32_const(sh)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
-      if (isLogic) { emit(op.i32_const(0)); emit(op.local_set(OF)); }
+      if (need & FZ) { emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); }
+      if (need & FP) pfEmit();
+      if (need & FS) { emit(op.local_get(R)); emit(op.i32_const(sh)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF)); }
+      if (!(need & FO)) { /* OF dead */ }
+      else if (isLogic) { emit(op.i32_const(0)); emit(op.local_set(OF)); }
       else {
         if (isAdd) {
           emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);   // (A^R)
@@ -783,7 +785,7 @@
         }
         emit(op.i32_and); emit(op.i32_const(sh)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
       }
-      if (skipCF) return;
+      if (skipCF || !(need & FC)) return;
       // CF 最後算（adc／sbb 要先讀舊的 CF）
       if (isLogic) { emit(op.i32_const(0)); emit(op.local_set(CF)); return; }
       if (isAdd) {   // 進位 = (R <u A) | (cin & R==A)
@@ -796,7 +798,7 @@
       emit(op.local_set(CF));
     };
 
-    const aluGx = (ins) => {
+    const aluGx = (ins, need = FALL) => {
       const size = ins.size;
       loadOp(ins.dst, size); emit(op.local_set(A));
       loadOp(ins.src, size); emit(op.local_set(B));
@@ -819,18 +821,18 @@
         emit(op.i32_const(255)); emit(op.i32_and);
       }
       emit(op.local_set(R));
-      setFlags(ins.alu, size, withCarry, false);
+      setFlags(ins.alu, size, withCarry, false, need);
       if (ins.write) storeOp(ins.dst, size, () => emit(op.local_get(R)));
     };
 
-    const incdecGx = (ins) => {
+    const incdecGx = (ins, need = FALL) => {
       const size = ins.size;
       loadOp(ins.dst, size); emit(op.local_set(A));
       emit(op.i32_const(1)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.delta < 0 ? op.i32_sub : op.i32_add);
       if (size === 8) { emit(op.i32_const(255)); emit(op.i32_and); }
       emit(op.local_set(R));
-      setFlags(ins.delta < 0 ? 'sub' : 'add', size, false, true);
+      setFlags(ins.delta < 0 ? 'sub' : 'add', size, false, true, need);
       storeOp(ins.dst, size, () => emit(op.local_get(R)));
     };
 
@@ -1048,7 +1050,7 @@
         default: throw new Error('translate: 16-bit bad destination ' + o2.k);
       }
     };
-    const alu16Gx = (ins) => {
+    const alu16Gx = (ins, need = FALL) => {
       if (ins.alu === 'adc' || ins.alu === 'sbb') throw new Error('translate: 16-bit ' + ins.alu + ' not translated');
       // 前提：A＝目的地（16 位元）、B＝來源（16 位元）、R＝結果（16 位元）
       loadOp16(ins.dst); emit(op.local_set(A));
@@ -1063,24 +1065,25 @@
         default: throw new Error('translate: 16-bit alu ' + ins.alu + ' not translated');
       }
       emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
-      emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
-      pfEmit();
-      if (isSub) {
+      if (need & FZ) { emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); }
+      if (need & FS) { emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF)); }
+      if (need & FP) pfEmit();
+      if (!(need & (FC | FO))) { /* CF/OF dead */ }
+      else if (isSub) {
         // CF＝A<B（無號）；OF＝((A^B)&(A^R)) 的第 15 位元
-        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_lt_u); emit(op.local_set(CF));
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_lt_u); if (need & FC) emit(op.local_set(CF)); else emit(op.drop);
         emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor);
         emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
-        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); if (need & FO) emit(op.local_set(OF)); else emit(op.drop);
       } else if (ins.alu === 'add') {
         // CF＝R<A（無號，16 位元進位）；OF＝((A^R)&(B^R)) 的第 15 位元
-        emit(op.local_get(R)); emit(op.local_get(A)); emit(op.i32_lt_u); emit(op.local_set(CF));
+        emit(op.local_get(R)); emit(op.local_get(A)); emit(op.i32_lt_u); if (need & FC) emit(op.local_set(CF)); else emit(op.drop);
         emit(op.local_get(A)); emit(op.local_get(R)); emit(op.i32_xor);
         emit(op.local_get(B)); emit(op.local_get(R)); emit(op.i32_xor);
-        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+        emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); if (need & FO) emit(op.local_set(OF)); else emit(op.drop);
       } else {
         // and／or／xor／test：CF＝OF＝0
-        emit(op.i32_const(0)); emit(op.local_set(CF)); emit(op.i32_const(0)); emit(op.local_set(OF));
+        if (need & FC) { emit(op.i32_const(0)); emit(op.local_set(CF)); } if (need & FO) { emit(op.i32_const(0)); emit(op.local_set(OF)); }
       }
       if (ins.write) storeOp16(ins.dst, () => emit(op.local_get(R)));
     };
@@ -1217,12 +1220,12 @@
       storeOp16(ins.dst, () => emit(op.local_get(R)));
     };
 
-    const incdec16Gx = (ins) => {
+    const incdec16Gx = (ins, need = FALL) => {
       loadOp16(ins.dst); emit(op.local_set(A));
       emit(op.i32_const(1)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.delta < 0 ? op.i32_sub : op.i32_add);
       emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
-      setFlags(ins.delta < 0 ? 'sub' : 'add', 16, false, true);   // skipCF
+      setFlags(ins.delta < 0 ? 'sub' : 'add', 16, false, true, need);   // skipCF
       storeOp16(ins.dst, () => emit(op.local_get(R)));
     };
 
@@ -1617,12 +1620,13 @@
       }
       throw new Error('translate: unsupported general op sse ' + (pfx ? pfx + ' ' : '') + '0f' + b2.toString(16));
     };
-    const emitGx = (ins) => {
+    const emitGx = (ins, needIn = FALL) => {
+      const need = jitOff('gxflags') ? FALL : needIn;   // §2.273 jitDisable=gxflags 回全旗標（A/B）
       // 16 位元的 ALU、mov、立即數移位已翻譯；其餘 16 位元形式丟出翻譯錯誤，單一指令改走逃脫。
       if (ins.size === 16 && ins.k === 'shift') { shift16Gx(ins); return; }
-      if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'alu') { alu16Gx(ins, need); return; }
       if (ins.size === 16 && ins.k === 'mov') { storeOp16(ins.dst, () => loadOp16(ins.src)); return; }
-      if (ins.size === 16 && ins.k === 'incdec') { incdec16Gx(ins); return; }
+      if (ins.size === 16 && ins.k === 'incdec') { incdec16Gx(ins, need); return; }
       if (ins.size === 16 && ins.k === 'unary') { unary16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'xchg') {
         loadOp16(ins.a); emit(op.local_set(A));
@@ -1638,8 +1642,8 @@
       }
       if ((ins.size === 16 || ins.o16) && ins.k !== 'movseg') throw new Error('translate: 16-bit operand not translated');   // movseg 自行處理 66 前綴
       switch (ins.k) {
-        case 'alu': aluGx(ins); return;
-        case 'incdec': incdecGx(ins); return;
+        case 'alu': aluGx(ins, need); return;
+        case 'incdec': incdecGx(ins, need); return;
         case 'mov': storeOp(ins.dst, ins.size, () => loadOp(ins.src, ins.size)); return;
         case 'lea': addrEmit(ins.mem); emit(op.local_set(ins.d)); return;
         case 'xchg':
@@ -3924,7 +3928,7 @@
         case 'incdec':
           alu(ins.delta < 0, true, ins.d, { imm: 1 }, true, need);
           return;
-        case 'gx': emitGx(ins); return;
+        case 'gx': emitGx(ins, need); return;
         case 'x87': x87Emit(ins); return;
         case 'str': strOp(ins); return;
         default: throw new Error('translate: unknown op ' + ins.op);
@@ -4138,7 +4142,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 20;   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 21;   // v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

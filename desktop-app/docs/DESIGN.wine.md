@@ -379,3 +379,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 區塊：`x86_jit.js` matchZSpanLoop/emitZSpanIdiom（§2.271 xor idiom 旁，selfLoop hook，TCACHE_VERSION 20）；`x86_zspan_idiom_diff_test.js` 差分測試。
 - 形狀：19 指令 z-span 內圈（mov/add/shr/and/or 打包 16.16 定點 z、兩 dword store、DST+=8、dec CNT jne），角色泛化且全相異才匹配；入口驗 CNT/範圍/逐頁寫權限，精簡 wasm 迴圈重算，結尾狀態精確還原，不成立落回原迴圈；jitDisable=zspanidiom A/B。
 - 驗證：81 cases 差分 0 fails；WinQuake idiom hits 約 2.2 萬/跑、截圖 hash 與開 idiom 前同幀一致，busy/demo median 在 compile/host 漂移內不宣稱 fps。
+
+## §2.273 gx ALU flags need-gating（2026-12-20）
+
+- 區塊：`x86_jit.js` setFlags（need 參數）/aluGx/incdecGx/alu16Gx/incdec16Gx/emitGx/emitInstr（TCACHE_VERSION 21）。
+- 設計：flags 活性分析（liveOut&writes）結果串進 gx ALU 路徑，只 emit 活旗標的計算；PF 摺疊最貴、span 迴圈只需 CF。jitDisable=gxflags 回全旗標供 A/B（字串入 tcache key 不串味）。
+- 結果：WinQuake A/B/A 漂移內無 fps 增益（V8 DCE 死 local），保留為 codegen 瘦身；效能主因不在旗標計算，轉向 compile/instantiate 與 span 本體。

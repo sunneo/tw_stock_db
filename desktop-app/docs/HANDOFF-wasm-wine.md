@@ -3560,3 +3560,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：zspan 81、xor 213、copy 363、x86_subset 2705 assertions、prot24、prot_off8、ops_diff 4000 全綠（Electron node）。
 - **未關**：demo 本體 median 約 0.78-0.99 秒/幀（目標 0.05）、loading gap 約 4.1-5.6 秒、compile 3.5-4.7 秒/跑、span 展開入口群（+0x409xx sbb/adc 紋理步進）、dsound gain/aheadSec；Diablo 黑 fade/靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。
 - **下一步**：(1) span 展開入口 idiom/量測（+0x4098c 群形狀）或 compile miss 預熱（tcache preload 命中率）。(2) Diablo 黑屏/fade 與靜音、town 破 0.05、Huffman、tail OOB。
+
+## 2.273 gx ALU flags need-gating（2026-12-20 07:4x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806、BRIDGE 下次 v807 不變，不搶發、未 push。worker HEAD 9189097a1（§2.272）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **定位**：span 展開群（+0x4098c 起，Duff 16-pixel 展開）反組譯確認每像素 sbb/adc/add[mem] 三條 gx ALU；flags 活性分析早已算 need=liveOut&writes，舊 alu/incdec 路徑有接，但 gx 路徑（aluGx/incdecGx/alu16Gx/incdec16Gx）丟棄 need、無條件算全部旗標（含 PF xor 摺疊約 18 個 wasm op/條）。
+- **修復（x86_jit.js，TCACHE_VERSION 20->21，bundle worker320.js 1024944 bytes）**：setFlags 加 need 參數逐旗標 gating（預設 FALL，其餘呼叫點不變）；emitGx 串 need，jitDisable=gxflags 回全旗標 A/B。死旗標 local 留舊值，活性分析保證讀者前必有寫者（escape/離開區塊 succ 計 FALL）。
+- **驗證**：WinQuake 40 秒暖跑 A/B/A：開 q327/q329 busy 28.78/27.25 秒、demo(>=20 秒)幀距 median 0.836/0.941 秒/幀、compileMs 4734/3205（tcache hits 1748/1858）；關 q328（gxflags）busy 28.29 秒、demo median 0.791 秒/幀、compileMs 4629。**漂移內、無可宣稱 fps 增益**（V8 應已 DCE 從未被讀的旗標 local；保留為 codegen 瘦身，compile 成本不增）。截圖 goal files winquake-demo28/demo36-2026-12-20-329.png（3D demo+HUD 100/25 目視乾淨；q28 hash 0f8ebe13b946 與 q328 同幀相同，無視覺回歸）。wav q327 sec0-5 靜音、sec6 起 RMS 40-243、peak <=2280（sec31 突發 30463 未驗證），小聲/aheadSec 未修。
+- **回歸**：ops_diff 4000、alu16_diff 1500、zspan 81、xor 213、copy 363、x86_subset 2705 assertions、prot24、prot_off8 全綠（Electron node）。
+- **未關**：demo 本體 median 約 0.79-0.94 秒/幀（目標 0.05）、loading gap 約 3.8-4.5 秒、暖跑 compileMs 仍 3.2-4.7 秒/跑（hits 約 1800 仍要 instantiate/preload）、span 展開群本體、dsound gain/aheadSec/爆音；Diablo 黑 fade/靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。
+- **下一步**：(1) compile/instantiate 成本拆解（preload 命中仍 3 秒級：Module compile vs instantiate vs gen miss 分開量，tcache 預熱/延遲 instantiate）。(2) span 展開 idiom（整段 16-pixel 重算）或 Diablo town 破 0.05。黑 fade/靜音、Huffman、tail OOB 並行排隊。
