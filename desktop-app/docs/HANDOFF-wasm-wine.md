@@ -3437,3 +3437,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **狀態**：Diablo 三階段畫面 bug（title 藍底/logo 雜訊、Enter Name banner 條紋）sampler 截圖層面全修（banner §2.258、title 本輪）；但使用者驗收是含聲錄影逐 frame 審計，尚未重錄，不宣稱交付。WinQuake console->demo 已定位（tilde+volume，§2.256/§2.257），錄影同樣待重錄審計。
 - **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠；三檔 node --check rc0。
 - **下一步**：(1) 重錄 Diablo 含聲影片（title/menu/name/loading/Tristram 逐 frame+逐秒 RMS/peak/ffprobe）與 WinQuake（tilde@8+volume1、console->3D demo+HUD、槍聲段音量）交付審計。(2) 效能：Diablo town median ~0.064 先破 0.05、WinQuake median 0.103 破 0.05（compile burst/AOT、Huffman idiom、trap hit 組成）。(3) tail OOB、WinQuake underrun。
+
+## 2.260 Diablo 含聲錄影重錄（276）：title/menu/name 乾淨、loading 未走完、title 段靜音 10 秒（2026-12-20 04:3x 輪，Muse 推進）
+
+- **錄影**：worker276、SAMPLER_FRAME_EVERY_MS=250、54 秒腳本（esc@8.2、title16/20、menu26/30、enter-single@31、class35、enter-ok@36.5、name40 輸入 MUSE、enter-game@42.5、town50/52），97 recFrames、busy 16.37 秒、esc 2884。goal files `diablo-playtest-2026-12-20-276.mp4`（45.35 秒、h264+aac、1024x768、1741949 bytes，ffprobe 本機複驗）與抽幀 diablo-rec-{title,menu,name,loading,town}-2026-12-20-276.png。
+- **逐幀審計（抽幀目視）**：t=7.48 title 火焰 DIABLO+紅惡魔完整、無藍底/黑矩形/雜訊（§2.259 修復在錄影中成立）；t=17.52 menu 完整無洋紅；t=31.60 Enter Name banner 火焰正確無條紋（§2.258 成立）；t=39.00 loading 教堂+進度條乾淨；但 t=43.84 仍是 loading（進度約 60%），54 秒腳本未進 Tristram——enter-game 太晚（42.92 秒），不宣稱 town 段驗證。title 段 median 0.073、menu 0.074、class 0.052、name 0.089 秒/幀。
+- **逐秒音訊（wav 45.31 秒、peak 32253、RMS 2934.8）**：sec3 intro 聲（RMS 1205）、sec4-13 全靜音（title 段 10 秒無音樂，待查 CD audio 是否應在 title 播）、sec14-35 音樂 RMS 1590-7042 peak 至 32253（menu/class/name，音量正常、非重複小聲）、sec36-42 靜音（loading）、sec43-44 RMS 1223/1344（loading 尾聲）。cdAudio chunks 109、firstT 8.73。
+- **下一步**：(1) 錄影腳本提早：title 出現後 ldown/lup 點擊或按鍵跳 title（wsrv_host 支援 ldown/lup，游標先 move），或 enter-single 提前到 menu 一出現，目標 enter-game<=35 秒、54 秒內進 Tristram 並走動；WinQuake 同法 tilde@8+volume1 錄影。(2) title 段靜音：查 CD audio track 啟動時機（MCI play 是否被 title dialog 擋）。(3) town median 0.064->0.05、WinQuake 0.103->0.05。
