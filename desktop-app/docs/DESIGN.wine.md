@@ -264,3 +264,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 - **稅的形狀**：Diablo 52 秒 busy 17.35 秒中，SMC validate 約 2.4 秒（3.17M calls、602.8MB 逐 byte FNV、0.78 us/call 微基準）、JIT compile 4.24 秒（genMs 2.79 秒為主、emit 1.67 秒）。hash 改 aligned32 xor-fold 只省約 5%（0.74 us/call），不值得動正確性面；compile 槓桿是 codegen 產生速度、複合區塊大小（cblocks/compile 約 37、wasm 約 9.8KB/compile）與 tcache 命中率。報 fps 前先扣這兩筆宿主稅，否則 blitter 優化會被 compile/validate 噪音蓋掉。
 - **量測腳本原則**：固定時刻 input script 在宿主負載漂移下會把按鍵送進還沒出現的 dialog（本輪 winAppear 晚 1.1-1.5 秒、5 跑全卡 Choose Class），且卡住後的 dialog paint loop 會製造 eviction/compile 風暴（evicted 6.1k-6.6k vs 正常 1033），數據形狀完全不同。A/B 腳本必須以視窗/幀條件等待（waitWins/waitFrames）對準階段轉換，固定時刻只作最早送出下限；每輪先驗 shots/winAppear 階段正確，才比 median/p90/busy。
+
+### §2.230 條件等待量測腳本與 tcache 持久化的收益邊界（x86_sampler input script／x86_jit tcache）
+
+- **腳本形狀**：Diablo 階段轉換以大視窗出現序為準（主窗→menu→menu 後段→class 前置→class→Enter Name），waitWins 對準階段、delayMs 自條件滿足起算、at 只作最早下限。固定時刻腳本在宿主負載漂移下會階段錯位一格（enter 被前一 dialog 消費），且錯位後的 dialog paint loop 製造 compile/eviction 風暴，整組數據不可比。條件腳本兩跑 winAppear 漂移約 0.7 秒仍正確進 Tristram，A/B 前先驗 input 時刻與 winAppear 的相對序。
+- **tcache 收益邊界**：warm 命中使 compileMs 7.83→2.79 秒，省下的是 codegen（genMs 6.25→1.28 秒、emitMs 1.70→0.16 秒）；wasm module compile（modMs 約 1.07 秒）與 preload（1.08 秒）不隨命中下降，成為 warm 路徑的新地板。持久化下一步是 module 序列化快取或 preload 與 guest 啟動並行，而不是再提高命中率（warm misses 已只剩 171）。
+- **幀速歸因順序**：cold/warm town median 0.103/0.085 秒/幀的差主要來自 compile 稅，blitter 本體未變；報 fps 改善前先扣 compile/validate/preload 三筆宿主稅。walk 段 2 秒級 stall（兩跑皆現）是 mean/p90 的主因，優先於 median 微調。
