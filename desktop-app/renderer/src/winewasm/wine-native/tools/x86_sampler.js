@@ -644,11 +644,54 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         const ringPtr = u32[i + 1] >>> 0, cntPtr = u32[i + 2] >>> 0, entries = u32[i + 3] >>> 0;
         if (!ringPtr || ringPtr + len > dv.byteLength || !cntPtr || cntPtr + 4 > dv.byteLength || entries > 65536) continue;
         fs.writeFileSync(rest.join(':'), Buffer.from(new Uint8Array(dv.buffer, ringPtr, len)));
-        memscan = { hdr: '0x' + (i * 4).toString(16), ringPtr: '0x' + ringPtr.toString(16), count: dv.getUint32(cntPtr, true), entries, len, file: rest.join(':') };
+        memscan = { hdrWords: Array.from(u32.subarray(i, i + 16)).map((v) => '0x' + (v >>> 0).toString(16)), hdr: '0x' + (i * 4).toString(16), ringPtr: '0x' + ringPtr.toString(16), count: dv.getUint32(cntPtr, true), entries, len, file: rest.join(':') };
         console.log('memscan', JSON.stringify(memscan));
         break;
       }
       if (!memscan) console.log('memscan magic not found', mg);
+    }
+    // SAMPLER_SURFSCAN="640x482:C:\\path\\surf.bin"（§2.183）：掃 shared memory 找
+    // BITMAPINFOHEADER{40,W,-H,1|32<<16,0,W*H*4}（win32u window_surface 的 color_info），
+    // 回報命中位址/周邊 words 與候選 color_bits 指標的內容統計，並 dump 最佳候選 raw BGRA。
+    // 用途：dialog surface 從未 surf_flush 到宿主（§2.182）時，證明 surface 存在且內容正確，
+    // 並量出 struct 佈局偏移，供宿主 reflush 註冊未 flush 的 surface（免重建 unix_min）。
+    let surfscan = null;
+    if (process.env.SAMPLER_SURFSCAN && (cpuRef || cpu)) {
+      const [dim, ...rest] = process.env.SAMPLER_SURFSCAN.split(':');
+      const [sw, sh] = dim.split('x').map(Number), outFile = rest.join(':');
+      const dv = (cpuRef || cpu).dv, u32 = new Uint32Array(dv.buffer), u8 = new Uint8Array(dv.buffer);
+      const len = sw * sh * 4, hits = [], allDims = {};
+      for (let i = 0; i + 5 < u32.length; i++) {
+        if (u32[i] === 40 && u32[i + 3] === (1 | (32 << 16)) && u32[i + 4] === 0 &&
+            u32[i + 1] >= 300 && u32[i + 1] <= 4096 && Math.abs(u32[i + 2] | 0) >= 200 && Math.abs(u32[i + 2] | 0) <= 4096) {
+          const k = u32[i + 1] + 'x' + (u32[i + 2] | 0) + ':' + u32[i + 5];
+          (allDims[k] = allDims[k] || []).push('0x' + (i * 4).toString(16));
+        }
+        if (u32[i] !== 40 || u32[i + 1] !== sw || Math.abs(u32[i + 2] | 0) !== sh ||
+            u32[i + 3] !== (1 | (32 << 16)) || u32[i + 4] !== 0) continue;
+        const hdr = i * 4, around = [];
+        for (let j = -16; j < 24; j++) around.push((u32[i + j] >>> 0).toString(16));
+        const cands = [];
+        for (let j = -16; j < 24; j++) {
+          const p = u32[i + j] >>> 0;
+          if (!p || (p & 3) || p + len > dv.byteLength || p === hdr) continue;
+          let nz = 0, alpha0 = 0, n = 0;
+          for (let k = 0; k < len; k += 16) { n++; if (u8[p + k] | u8[p + k + 1] | u8[p + k + 2]) nz++; if (!u8[p + k + 3]) alpha0++; }
+          cands.push({ off: j * 4, ptr: '0x' + p.toString(16), nzPct: +(100 * nz / n).toFixed(1), alpha0Pct: +(100 * alpha0 / n).toFixed(1) });
+        }
+        hits.push({ hdr: '0x' + hdr.toString(16), around, cands });
+        if (hits.length >= 8) break;
+      }
+      let best = null;
+      // §2.183 佈局（1024x768 對照驗證）：color_bits 指標在 color_info 前 4 bytes（hdr-4），
+      // 其前依序為 width/height；優先 dump 該指標，即使內容全零（全零本身就是證據）。
+      for (const h of hits) for (const c of h.cands)
+        if (c.off === -4 && parseInt(c.ptr, 16) > 0x100000) best = { ...c, hdr: h.hdr };
+      if (!best) for (const h of hits) for (const c of h.cands)
+        if (c.nzPct > 1 && c.alpha0Pct > 90 && (!best || c.nzPct > best.nzPct)) best = { ...c, hdr: h.hdr };
+      if (best && outFile) fs.writeFileSync(outFile, Buffer.from(u8.subarray(parseInt(best.ptr, 16), parseInt(best.ptr, 16) + len)));
+      surfscan = { dim, hits, best, allDims, file: outFile || null };
+      console.log('surfscan', JSON.stringify(surfscan).slice(0, 2000));
     }
     // SAMPLER_PNG=<前綴>：每個 GUI 表面另存 PNG（<前綴>_<hwnd>.png），便於肉眼檢查（量測工具，預設關閉）
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
@@ -739,7 +782,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
       // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM
-      inputEvents, shots, recFrames, memscan, audioLog: audioLog.slice(0, 100),
+      inputEvents, shots, recFrames, memscan, surfscan, audioLog: audioLog.slice(0, 100),
       frameStats: (() => {
         const fr = timeline.filter((e) => e.k === 'frame');
         const byHwnd = {};

@@ -182,7 +182,7 @@ static volatile DWORD dg_ring[256*10]; static volatile DWORD dg_ring_n;
 /* Ring export header (HANDOFF 2.182): sampler SAMPLER_MEMSCAN finds the
  * magic in guest memory and dumps the ring via these pointers, so the
  * diag ring is readable without a title/log channel. */
-static volatile DWORD dg_ring_hdr[4];
+static volatile DWORD dg_ring_hdr[16];
 static volatile BYTE dg_top[390*160]; static volatile DWORD dg_top_chk,dg_pixels_ptr;
 static volatile DWORD dg_stack[32*10]; static volatile DWORD dg_stack_n;
 static void stack_snap(DWORD ty){
@@ -319,7 +319,13 @@ static void present(Surface *s){
    * which HWND is visible, so present to the visible foreground
    * window when the main window is hidden. */
   HWND target=g_dd->hwnd;
-  if(!IsWindowVisible(target)){ HWND fg=GetForegroundWindow();
+  /* §2.183: main stays WS_VISIBLE+topmost (style 0x9c000000) over the
+   * modal dialog, so the old hidden-main test never switched target
+   * and dialog paint was clipped under main (dialog surface bits
+   * all-zero, menu noise = primary garbage bottom half). Fullscreen
+   * DirectDraw flips to the screen regardless: present to the visible
+   * foreground window whenever it is not the cooperative window. */
+  { HWND fg=GetForegroundWindow();
     if(fg&&fg!=target&&IsWindowVisible(fg))target=fg; }
   RECT_ rc; rc.left=rc.top=rc.right=rc.bottom=0;
   GetClientRect(target,&rc);
@@ -336,6 +342,17 @@ static void present(Surface *s){
       while(tn&&bi<90)buf[bi++]=tmp[--tn]; }
     buf[bi]=0; logmsg(buf); }
   SetWindowTextA(g_dd->hwnd,g_lastlog);
+  /* §2.183 A/B: dialog surface bits stay all-zero while present runs
+   * (SAMPLER_SURFSCAN 640x512 hdr-4 bits nz=0 at 17s) -- StretchDIBits
+   * is clipped away, i.e. the dialog visible region is empty (covered
+   * in z-order or not really shown). Fullscreen DirectDraw owns the
+   * screen, so raise the present target topmost+shown once per hwnd. */
+  { static HWND raised[8]; static int raised_n; int ri,seen=0;
+    for(ri=0;ri<raised_n;ri++) if(raised[ri]==target)seen=1;
+    if(!seen&&raised_n<8&&target!=g_dd->hwnd){ void *u32=GetModuleHandleA("user32.dll");
+      typedef int (WINAPI *PFN_SetWindowPos)(HWND,HWND,int,int,int,int,UINT);
+      PFN_SetWindowPos pSWP=u32?(PFN_SetWindowPos)GetProcAddress(u32,"SetWindowPos"):0;
+      if(pSWP&&pSWP(target,(HWND)-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040))raised[raised_n++]=target; } }
   HDC dc=GetDC(target);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
     /* Expand 8bpp to 32bpp ourselves so palette byte order is under
@@ -554,6 +571,26 @@ static void present(Surface *s){
           for(y=0;y<160;y++)for(x=0;x<390;x++)
             dg_top[y*390+x]=s->pixels[y*s->pitch+125+x]; } } }
     dg_present++;
+    /* §2.183 diag export via ring hdr[4..15]: target,cw,ch,dc,expand_ret,
+     * clipbox_type,clip_w,clip_h,winrect_w,winrect_h,style,exstyle */
+    if(dg_ring_hdr[0]==0xD6314E47UL&&target!=g_dd->hwnd){ void *u32=GetModuleHandleA("user32.dll");
+      typedef int (WINAPI *PFN_GetClipBox)(HDC,void*);
+      typedef int (WINAPI *PFN_GetWindowRect)(HWND,void*);
+      typedef LONG (WINAPI *PFN_GetWindowLongA)(HWND,int);
+      PFN_GetClipBox pCB=0; PFN_GetWindowRect pWR=0; PFN_GetWindowLongA pWL=0;
+      { void *g32=GetModuleHandleA("gdi32.dll");
+        pCB=g32?(PFN_GetClipBox)GetProcAddress(g32,"GetClipBox"):0; }
+      pWR=u32?(PFN_GetWindowRect)GetProcAddress(u32,"GetWindowRect"):0;
+      pWL=u32?(PFN_GetWindowLongA)GetProcAddress(u32,"GetWindowLongA"):0;
+      RECT_ cr={0,0,0,0}, wr={0,0,0,0};
+      dg_ring_hdr[4]=(DWORD)target; dg_ring_hdr[5]=(DWORD)cw; dg_ring_hdr[6]=(DWORD)ch;
+      dg_ring_hdr[7]=(DWORD)dc; dg_ring_hdr[8]=dg_expand_ret;
+      dg_ring_hdr[9]=pCB?(DWORD)pCB(dc,&cr):0xdead;
+      dg_ring_hdr[10]=(DWORD)(cr.right-cr.left); dg_ring_hdr[11]=(DWORD)(cr.bottom-cr.top);
+      if(pWR)pWR(target,&wr);
+      dg_ring_hdr[12]=(DWORD)(wr.right-wr.left); dg_ring_hdr[13]=(DWORD)(wr.bottom-wr.top);
+      dg_ring_hdr[14]=pWL?(DWORD)pWL(target,-16):0;
+      dg_ring_hdr[15]=pWL?(DWORD)pWL(target,-20):0; }
     ReleaseDC(target,dc);
     /* hash/timer only for modal-dialog targets: in-game present target
      * is the cooperative window and per-frame hash is pure cost */
