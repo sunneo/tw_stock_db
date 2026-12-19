@@ -1081,6 +1081,9 @@ function LIBC(w) {
           // pendingYield 500ms 節流會讓它永遠等不到逾時）；wake 落入 waitQ 仍繞過節流。
           // §2.234 有限等待 yield 門檻可調：WINE_COOP_YIELD_MS（預設 50ms 不變）。
           // fade 步進時主執行緒 Delay 約 13ms，coop slice 坐滿 50ms 會把每步拉長；A/B 量測用。
+          // §2.235 A/B 結論：YIELD=10＋PENDING=50 會卡死進度（winmm 約 30ms 有限等待被提前 yield＋節流，
+          // guest 只跑 17.66 秒、esc 39、未進 class）；YIELD=35 單獨 fade gap/town 秒/幀與 baseline 同在負載漂移內、無改善。
+          // 勿把 YIELD 降到 winmm 等待週期以下；fade stall 下一槓桿是 coop hook 40ms 節流（m0_run）/slice 預算，不是 yield 門檻。
           const coopInfWait = (() => {
             try {
               const tr = globalThis.__coopTrap;

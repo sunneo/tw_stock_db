@@ -3174,3 +3174,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **預設值決策**：knob 維持預設關。翻預設（SELECT_COOP_MIN=5、HOST_SLEEP_BUSY=5）前須補 WinQuake underrun A/B＋Diablo 重複跑＋dropped 指標，確認 coop 音訊不被短睡餓死。
 - **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待使用者決定（領導主 repo 發佈／授權 VM 建置回傳／更換或分段 minifier）；他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) fade 窗 NtWait coop 切片拆分＋YIELD/PENDING/SLICE knob A/B；(2) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(3) tail OOB present 計數定值；之後 Storm blitter idiom、DLL AOT、overlay、menu banner 雜訊。
+
+## 2.235 fade 窗 coop knob A/B：YIELD=10/PENDING=50 卡死、YIELD=35 無改善（2026-12-19 22:3x-22:5x 輪，Muse 推進）
+
+- **接手狀態**：§2.234 已 commit（ebcebf0bf）；PATCH_VERSION 本地 805、desktop-app-patch 分支 v805，v806 由領導 Claude 主 repo 發佈中，Muse 不搶發。worker origin（..\videos-嗨投資）fetch 在 sandbox 失敗（git sh signal pipe Win32 error 5），origin/desktop-app 停在 v801、本地領先 68 個提交，BRIDGE 檔不在 worker 追蹤清單——v806 同步狀態本輪無法實查，待領導發佈後再核 BRIDGE/PATCH/manifest。使用者 22:28 起用電腦，宿主負載以 typeperf 記錄（CIM 在 sandbox 被拒）。
+- **A/B 設計**：同條件腳本（no-walk、tcache245 warm、52 秒 deadline、worker250 bundle）交錯 A-B-C-A 抗負載漂移。A=短睡（WINE_SELECT_COOP_MIN_MS=5＋WINE_HOST_SLEEP_BUSY_MS=5）；B=A+WINE_COOP_YIELD_MS=10＋WINE_COOP_PENDING_MS=50；C=A+WINE_COOP_YIELD_MS=35。
+- **秒數**：A warm251a（負載 17.8→19.9%）busy 17.07 秒、esc 5979、town >=44 秒 median 0.108、p90 0.200 秒/幀（n=49）、fade present gap 1.72/1.59/1.41 秒、Delay 中位 3.0ms、wav 45.78 秒 RMS 2200。B warm251b（負載 40.3→38.0%）**進度卡死**：guest 只跑 17.66 秒、busy 9.19 秒、esc 39、stop timer、未進 class（win 只到 131142@21.43 秒）、Delay/present 0 次、wav 16.52 秒 RMS 585。C warm251c（負載 45.9→42.2%）busy 17.42 秒、esc 5981、town median 0.127、p90 0.196 秒/幀（n=43）、gap 1.84/1.67/1.46 秒、wav 46.06 秒 RMS 2113。A 重跑 warm251d（負載 40.1→19.6%）busy 17.47 秒、town median 0.115、p90 0.206 秒/幀（n=47）、gap 1.74/1.73/1.44 秒、wav 45.95 秒 RMS 2153。
+- **判讀**：YIELD=35 的 fade gap/town 秒/幀與 A 兩跑同在負載漂移範圍內，無改善證據；YIELD=10＋PENDING=50 直接卡死——機制與 wsrv_host §2.195 註解一致：winmm 約 30ms 有限等待被提前 yield 後等不到逾時、pendingYield 節流又延後重播。yield 門檻有下限（須大於 winmm 等待週期）且不是 fade stall 的槓桿。已在 wsrv_host.js YIELD knob 處加 §2.235 guardrail 註解，DESIGN.wine.md 補量測判讀。預設值全不動。
+- **視覺**：goal files diablo-tristram-2026-12-19-251.png（320511 bytes，md5 3a0499d1，目視 Tristram 乾淨、紅藍球/horn 正常）、diablo-menu-2026-12-19-251.png（175957 bytes，md5 1f4d7369 與 baseline 相同，banner 雜訊已知狀態 §2.233、非退化）。B 組 menu16 同 md5，卡死非繪圖問題。
+- **deploy/push**：未 deploy、未 push（origin 為領導主 repo，v806 發佈中不干擾；fetch 亦失敗）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) fade 窗改量 coop hook 40ms 節流（m0_run.js:778 固定值）與 WINE_COOP_SLICE_INSTR 佔比；(2) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(3) Storm blitter idiom 熱迴圈覆蓋率；(4) tail OOB present 計數。領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步。
