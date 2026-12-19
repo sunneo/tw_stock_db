@@ -318,3 +318,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **識別**：NtUserCallOneParam 主導形狀 param=0x27fe54/code=7/caller user32+0x2e8ac 共 58585/58947 次；user32 export 表確認 caller 屬 GetCursorPos(POINT*)（函數體 mov [esp+4],7 後 call NtUserCallOneParam）。Diablo poll 每圈 Peek+GetProp+GetCursorPos 三 trap。
 - **實作**：真查結果 (x,y,status) 快取 1ms（env `WINE_CURSOR_CACHE_MS` 預設 1、0 關閉），窗內 onInt 頂部直接寫回 POINT* 並回 status，不進 unix win32u；code!=7 或 param=0 不命中。`WINE_CALLONE_TRACE` 儀器化保留（預設關）。worker_entry/sampler env 透傳。
 - **量測**：A/B/A 46 秒 town median 0.062/0.088/0.071 秒/幀，poll 次數 82.8k/64.9k/86.3k，CallOneParam 由關閉時 64873 次 697ms 掉出 sysTopExcl 前十；cursorHit 78.7k/82.2k、真查約 3.7k。
+### §2.247 GetProp hit 快速路徑（m0_run.js onInt 頂部）
+- **動機**：§2.174 GetProp 結果快取 hit 仍走完整 onInt（coop 快照配置、handler 查找、trace 字串），83-87k 次/46 秒、約 4.8us/次（419-438ms）。
+- **實作**：onInt 頂部（cursor/peek fast 之前）直接命中回值＋LastError 重放，跳 coop 快照（GetProp 不阻塞、快照重播不需要，同 peek/cursor 模式）；atom 形狀加 last-entry memo（hwnd+atom 完全決定鍵，命中前以 propCache.get 驗證未被 clear/覆寫），字串形狀逐次建鍵查 Map。env `WINE_PROP_FAST=0` 回舊路徑 A/B，`WINE_NO_PROP_CACHE` 全關不變。hostStats 新增 propFastHit；worker_entry/sampler env 透傳。
+- **量測**：A/B/A 46 秒 poll（peek 次數）95.8k/88.0k/94.0k（+7-9%）、propFastHit=全部 hit（96.5k/94.7k）、GetProp 由關閉時 88901 次 406ms 掉出 sysTopExcl；town median 0.077/0.077/0.076 秒/幀不變（幀節奏受 wait/delay  bound），不宣稱 fps，省 host CPU。

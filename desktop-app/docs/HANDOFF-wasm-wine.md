@@ -3303,3 +3303,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-262.png`（179804 bytes、banner 矩形雜訊已知未解、horn 正常）與 `diablo-loading-2026-12-20-262.png`（254893 bytes、loading 乾淨），目視未退化。
 - **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 node --check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) GetProp fast path（83-87k 次、419-438ms、約 5.2us/次，onInt 頂部 last-entry memo）；(2) peek/cursor 共用窗檢查消 performance.now；(3) Huffman bit-reader idiom；(4) WinQuake paint 小聲；(5) banner 雜訊、tail OOB；(6) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.247 GetProp hit 快速路徑：poll +7-9%、town median 不變 0.076-0.077 秒/幀（2026-12-20 01:4x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE「目前遠端版本是 v806、下次 v807」；worker PATCH 805、無 BRIDGE 檔。本輪不搶發、未 push。宿主負載乾淨（各跑前 0.8/4.8/4.5%）。
+- **含聲音錄影（本輪複驗）**：§2.243 交付 goal files `diablo-playtest-2026-12-20-259.mp4`（ffprobe 45.48 秒、h264+aac）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac）audio stream 存在；WinQuake 小聲（RMS 80.9）仍待 gain 語意，舊 198 雜訊版未冒充。早上彙總附此兩支。
+- **實作**：`m0_run.js` onInt 頂部 GetProp（0x112e）fast path：§2.174 快取 hit 直接回值＋TEB LastError 重放，跳 coop 快照配置/handler 查找/trace（GetProp 不阻塞，同 peek §2.245/cursor §2.246 模式）；atom 形狀 last-entry memo（hwnd+atom 決定鍵，`propCache.get(key)===hit` 驗證未 clear/覆寫），字串形狀建鍵查 Map。env `WINE_PROP_FAST=0` 回舊路徑；hostStats 新增 propFastHit；worker_entry/sampler 透傳。bundle worker263.js 997358 bytes。
+- **A/B/A（同腳本 46 秒、tcache258 warm）**：開 d263a peek 95822 次、propFastHit 96483（=全部 hit）、town median 0.077 秒/幀；關 d263b peek 87975、GetProp 88901 次 406ms（4.6us/次）、town 0.077；開 d263c peek 93996、propFastHit 94660、town 0.076。輸入事件三跑全送達、esc 約 5978 不變。結論：poll 迭代 +7-9%、省約 0.4 秒 host CPU/跑，town 幀節奏受 wait/delay bound 不宣稱 fps。
+- **截圖**：goal files `diablo-menu-2026-12-20-263.png`（175957 bytes、banner 矩形雜訊已知未解、horn 正常）、`diablo-loading-2026-12-20-263.png`（254893 bytes、loading 乾淨）、`diablo-tristram-2026-12-20-263.png`（255569 bytes），目視未退化。
+- **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 node --check rc0；未改 x86 codegen。他人 modified 檔（build-assistant 等）與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) peek/cursor 共用窗檢查消 performance.now 與 trap 進出約 13-14us/次（peek excl 1.26 秒/94k）；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲 gain；(4) banner 雜訊、tail OOB、WinQuake underrun；(5) 發 v807 前 fetch/rebase 接 v806（worker 已累積 §2.238-§2.247 未 push）。

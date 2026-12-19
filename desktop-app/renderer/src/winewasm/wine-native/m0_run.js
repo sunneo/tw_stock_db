@@ -338,7 +338,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 由 unix_host dispatch 經 __winePropCacheClear 全清（138 次/50 秒級，重填便宜），
   // 語意與逐次問 wineserver 相同。WINE_NO_PROP_CACHE=1 關閉（A/B）。
   const propCache = new Map();
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0 };
+  // §2.247 GetProp hit 快速路徑：§2.174 快取 hit 仍走完整 onInt（coop 快照配置、
+  // handler 查找、trace），83-87k 次/46 秒、約 5us/次。onInt 頂部直接命中回值+
+  // LastError 重放（GetProp 不阻塞，coop 快照重播不需要，同 peek/cursor 模式）；
+  // atom 形狀加 last-entry memo（hwnd+atom 完全決定鍵，命中前以 propCache.get
+  // 驗證未被 clear/覆寫）。WINE_PROP_FAST=0 回舊路徑 A/B；WINE_NO_PROP_CACHE 全關。
+  const propFast = process.env.WINE_PROP_FAST !== '0';
+  let propMemo = null;   // {hwnd, atom, key, hit}
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0 };
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
@@ -370,6 +377,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const onInt = (vec, c) => {
     // §2.245 peek 快取 hit 快速路徑：窗內同參數直接回 0，跳過 coop 快照配置、trace 字串、
     // handler 查找與 guiReflush（真查每窗至少一次，reflush 節流 300ms 不受影響）。
+    if (propFast && vec === 0x2e && (c.S[0] >>> 0) === 0x112e && !process.env.WINE_NO_PROP_CACHE) {
+      const espP = c.S[4] >>> 0;
+      const hwndP = c.dv.getUint32(espP + 8, true) >>> 0, strP2 = c.dv.getUint32(espP + 12, true) >>> 0;
+      let hitP = null;
+      if (strP2 < 0x10000) {
+        if (propMemo && propMemo.hwnd === hwndP && propMemo.atom === strP2 && propCache.get(propMemo.key) === propMemo.hit) hitP = propMemo.hit;
+        else { const keyP = hwndP + '|#' + strP2; hitP = propCache.get(keyP) || null; if (hitP) propMemo = { hwnd: hwndP, atom: strP2, key: keyP, hit: hitP }; }
+      } else {
+        let str2 = '', keyP = null;
+        for (let i = 0; i < 256; i++) { const ch = c.dv.getUint16(strP2 + 2 * i, true); if (!ch) { keyP = hwndP + '|' + str2; break; } str2 += String.fromCharCode(ch); }
+        if (keyP !== null) hitP = propCache.get(keyP) || null;
+      }
+      if (hitP) {
+        hostStats.propHit++; hostStats.propFastHit++;
+        const tebP = c.S[20] >>> 0; if (tebP) { try { c.dv.setUint32(tebP + 0x34, hitP.le, true); } catch (_) {} }
+        c.S[0] = hitP.val | 0;
+        return TRAP + 2;
+      }
+    }
     if (vec === 0x2e && cursorCacheMs > 0 && cursorCache && (c.S[0] >>> 0) === 0x10d4 && performance.now() < cursorCacheUntil) {
       const esp1 = c.S[4] >>> 0;
       const param = c.dv.getUint32(esp1 + 8, true) >>> 0;
