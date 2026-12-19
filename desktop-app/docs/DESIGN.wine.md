@@ -163,3 +163,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.185（2026-12-19）：新錄影 Diablo 52 秒/313 幀（選單完整無雜訊、class 仍黑、Tristram 移動；in-game median 0.107 秒/幀含錄影開銷，無錄影 0.071-0.077；無音訊）＋WinQuake 36 秒/55 幀（median 0.455 含錄影、CD 音訊併入）。未 deploy（802 待核對）。
 
 - §2.186（2026-12-19）：class dialog 黑畫面修復。memscan dump 證明 primary indices 完整（灰階即完整 Choose Class dialog），但 dg_pal_cache rgb nz 只有 19（flags-only palette 以 DWORD 非零計數冒充 nz=255 覆寫好 palette）。修復：cache 改 rgb 計數＋完整/bright 門檻＋單調不覆寫、GDI logical palette 入 cache、DC palette 只接受完整者（20 色作 fallback）、handle scan 節流。驗證：class dialog 完整顯示（median 0.050-0.056 秒/幀）、選單乾淨、52 秒錄影到 Tristram（in-game 0.114 秒/幀含錄影、無音訊）。未 deploy（802 待 fetch 核對）。
+
+- §2.187（2026-12-19）：class/name 頂部 banner 雜訊診斷。ring 去 present spam 後實測：banner 由 guest Lock/Unlock 直接寫入 primary（125,0-514,153、59210 bytes、每 stage 重寫、內容動畫變化），無 GetDC/Blt 參與，indices 本身橫條紋——非 shim mapback/Blt/present palette 問題，待查 guest Storm blitter 來源/translation table。WinQuake 同步錄影 30 秒（median 0.209 秒/幀含錄影、音訊 peak 32767）。未 deploy（802 待 fetch 核對）。

@@ -588,9 +588,10 @@ static void present(Surface *s){
     { DWORD x,y,nz=0,chk=0; if(s->bpp==8&&s->w>=515&&s->h>=160){
         for(y=0;y<160;y++)for(x=125;x<515;x++){ BYTE v=s->pixels[y*s->pitch+x];
           if(v)nz++; chk=chk*33+v; }
+        if(chk!=dg_top_chk){ /* 2.187: only on banner change */
         ring(10,0,dg_present,nz,chk,s->w,s->h,s->caps,(dg_pal_nz&0xffff)|(dg_last_pal_max<<16),dg_logpal_got);
         ring(20,0,dg_logpal_cnt,dg_logpal_ret,dg_logpal_ret2,dg_logpal_nz,dg_scan_cands,dg_scan_handle,dg_cache_nz,dg_cache_max);
-        ring(22,0,dg_diag_rgbnz,dg_diag_bright,dg_diag_target,dg_fb_nz,dg_scan_cached,dg_logpal_hp,dg_logpal_hp2,dg_cache_used);
+        ring(22,0,dg_diag_rgbnz,dg_diag_bright,dg_diag_target,dg_fb_nz,dg_scan_cached,dg_logpal_hp,dg_logpal_hp2,dg_cache_used); }
         if(s->bpp==8&&s->w<=640&&s->h<=480){ DWORD *dh=(DWORD*)dg_dump; DWORD yy;
           dh[0]=s->w;dh[1]=s->h;dh[2]=s->pitch;dh[3]=s->bpp;dh[4]=dg_diag_target;dh[5]=dg_present;
           dh[6]=dg_cache_nz;dh[7]=dg_cache_max;dh[8]=dg_fb_nz;dh[9]=dg_logpal_got;
@@ -763,7 +764,11 @@ static HRESULT WINAPI Surf_GetAttached(void*self,void*caps,void**out){
 }
 static HRESULT WINAPI Surf_GetCaps(void*self,void*caps){Surface*s=self;if(caps)*(DWORD*)caps=s->caps;return DD_OK;}
 static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
-  Surface*s=self; dg_getdc++; ring(7,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_GetDC\n");
+  Surface*s=self; dg_getdc++; { DWORD *pp=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:0); DWORD rn=0,br=0,i2;
+    if(pp)for(i2=0;i2<256;i2++){DWORD e=pp[i2]&0xFFFFFF; if(e)rn++;
+      if((e&0xFF)>=64||((e>>8)&0xFF)>=64||((e>>16)&0xFF)>=64)br++;}
+    ring(23,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,rn,br,dg_cache_nz,dg_present,0); }
+  logmsg("Surf_GetDC\n");
   if(!out)return DDERR_INVALIDPARAMS;
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
   DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi;
@@ -789,7 +794,8 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
   Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
-  if(s->dibbits&&s->bpp==8){
+  { static DWORD dg_reldc_exact,dg_reldc_near; (void)dg_reldc_exact; (void)dg_reldc_near; }
+  if(s->dibbits&&s->bpp==8){ DWORD exact_n=0,near_n=0,pal_rn=0;
     /* map back: exact-match hash (1024 slots) built per call, nearest
      * fallback only on miss; was 256-entry scan per pixel */
     DWORD *pal=s->pal?s->pal->entries:(g_dd?g_dd->pal_entries:NULL);
@@ -806,12 +812,15 @@ static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
         DWORD px=row[x]&0xFFFFFF; int best=-1;
         if(pal){ DWORD h=(px*2654435761L)>>22;
           while(hval[h]!=0xFFFF){ if(hkey[h]==px){best=hval[h];break;} h=(h+1)&1023; } }
-        if(best<0){ int r=(px>>16)&0xFF,g=(px>>8)&0xFF,b=px&0xFF,bd=1<<30,i; best=0;
+        if(best>=0)exact_n++;
+        if(best<0){ near_n++; int r=(px>>16)&0xFF,g=(px>>8)&0xFF,b=px&0xFF,bd=1<<30,i; best=0;
           if(pal)for(i=0;i<256;i++){DWORD e=pal[i];
             int dr=r-(int)(e&0xFF),dg=g-(int)((e>>8)&0xFF),db=b-(int)((e>>16)&0xFF);
             int dd=dr*dr+dg*dg+db*db; if(dd<bd){bd=dd;best=i;if(!dd)break;}} }
         dp[x]=(BYTE)best;
       } }
+    { DWORD i2; if(pal)for(i2=0;i2<256;i2++)if(pal[i2]&0xFFFFFF)pal_rn++;
+      ring(24,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,exact_n,near_n,pal_rn,dg_cache_nz,dg_present); }
   } else if(s->dibbits&&s->bpp==32){
     DWORD y; for(y=0;y<s->h;y++)memcpy_(s->pixels+y*s->pitch,(BYTE*)s->dibbits+y*s->w*4,s->w*4);
   }
