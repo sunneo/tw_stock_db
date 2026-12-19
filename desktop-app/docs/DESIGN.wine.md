@@ -159,3 +159,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.183（2026-12-19）：選單雜訊＋dialog 無文字修復。SAMPLER_SURFSCAN 掃 win32u surface BITMAPINFOHEADER（color_bits 在 hdr-4）證明 dialog surface 640x512 存在但 bits 全零；ring hdr present 診斷證明主視窗 WS_VISIBLE+topmost 蓋住 dialog、present target 從未切換、dialog paint 全被 clip。修復：ddraw present 改打可見前景視窗＋每 target raise topmost 一次。驗證：dialog flush 31 次、幀到 16.95 秒、menu 截圖完整（logo/火焰/文字）、50 秒實玩進 Tristram、median 0.074 秒/幀無回歸。未 deploy（802 待 BRIDGE 版號核對）。
 
 - §2.184（2026-12-19）：class dialog 黑畫面追查（present 有到、ddraw palette 全零走 GDI logical palette、primary indices 完整；CLIPCHILDREN 與 palette 門檻兩修法 A/B 排除）＋stale surface reflush 修復（已銷毀視窗 bits 重用送白噪聲回瀏覽器；淘汰同 bits 舊 entry、reflush 只送最近 hwnd，選單 dialog 最後幀 22.3→19.24 秒）。未 deploy（802 待 BRIDGE 核對）。
+
+- §2.185（2026-12-19）：新錄影 Diablo 52 秒/313 幀（選單完整無雜訊、class 仍黑、Tristram 移動；in-game median 0.107 秒/幀含錄影開銷，無錄影 0.071-0.077；無音訊）＋WinQuake 36 秒/55 幀（median 0.455 含錄影、CD 音訊併入）。未 deploy（802 待核對）。

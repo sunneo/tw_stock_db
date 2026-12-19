@@ -2751,3 +2751,10 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **修復（generic，unix_host reflush）**：guiSurfaces 永不淘汰，已銷毀視窗的 surface bits 被重用後，reflush 重讀該記憶體並把白噪聲幀以死 hwnd 送回瀏覽器（選單 dialog 0x10046 在 class dialog 開啟後 surface 變白噪聲帶、frameStats lastT 22.3 秒）。修法：新 hwnd flush 時淘汰共用同一 bits 指標的舊 entry；reflush 只送最近 flush 的 hwnd（唯一可能可見者）。
 - **驗證（秒數＋截圖）**：28 秒實玩（worker195 bundle 重建）：選單 dialog 最後幀 19.24 秒（修前 22.3 秒）、之後零 stale 幀；選單截圖完整、name dialog 正常、class 維持 ffbf89d9（未惡化）；各 dialog median 0.042-0.050 秒/幀、esc 83。回歸 x86_subset／pcm_bridge／virtual_media 見 commit 前輸出。
 - **未 deploy**（下一版 802，BRIDGE 版號待核對、不搶發）。他人檔案未動（FEATURES／judge-core／video-report 共 5 檔＋dsound-shim/out）；永遠不讀 builtin-secrets.json。待查：class dialog 黑畫面（palette 對照）、logo 角顏色、Diablo dsound event164；之後 PeekMessage/GetProp、Storm blitter idiom 0.071→0.05 秒/幀、tcache 持久化。
+
+## 2.185 新錄影：Diablo 啟動→選單→選職業→Tristram＋WinQuake（2026-12-19 10:41 輪，Muse 推進）
+
+- **Diablo 錄影（worker195 bundle，§2.183/2.184 後）**：52 秒實玩、313 幀（4.8-52.0 秒，SAMPLER_FRAME_FROM=0 全程）、時間戳燒入畫面。主選單完整無雜訊（截圖驗證）、name dialog 正常、Tristram 移動正常；**class dialog 仍黑**（上緣綠雜訊帶，§2.184 未解，錄影中可見約 19-21 秒）。秒數：選單 dialog median 0.233 秒/幀（火焰動畫）、class 0.054、name 0.050、in-game（42 秒後）median 0.107 秒/幀——含逐幀 PNG 錄影開銷，無錄影時 §2.172-176 為 0.071-0.077。esc 15385。無音訊（dsound event164 未解，wav 空）。
+- **WinQuake 錄影（同步）**：36 秒、55 幀（3.2-35.8 秒）、median 0.455 秒/幀（含錄影開銷）、esc 89402；CD 音訊 chunks 152、bytes 4433328、peak 32767、6.53-35.99 秒，wav 併入影片（delay 對齊 3.347 秒）。
+- **產物**：muse-wine-assets/diablo196.mp4（1.44MB，1024x768 時間戳）＋diablo196-small.mp4、quake196.mp4（1.66MB 含音訊）；截圖 chk196-menu/class/game/quake.png。
+- **未 deploy**（本輪無 code 變更；下一版 802，BRIDGE 版號見本輪輸出、不搶發）。他人檔案未動；永遠不讀 builtin-secrets.json。待查：class dialog 黑（palette 對照）、logo 角顏色、dsound event164；之後 Storm blitter idiom 0.071→0.05 秒/幀、tcache 持久化/export-import/FAP/LRU、DLL AOT、overlay 持久化。
