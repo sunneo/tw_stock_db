@@ -46,8 +46,8 @@
   const PFL = 23;           // 奇偶旗標 PF（狀態區 slot 18）
   const PFT = 24;           // PF 計算專用的暫存（不與 T1 共用：T1 可能正裝著要寫回的結果）
   const X0 = 25;   // SSE 來源 lane 快照（X0..X3）；dst 快照借用 A、B、R、T1
-  const NLOCALS = 50;   // i32 locals 個數（29..49 為 x87 inline 暫存，§2.147/§2.149）
-  const F0 = 57, F1 = 58;   // f64 locals（i32 50 個＋i64 7 個之後；comis 的兩個運算元、x87 PC53 暫存 F2..F5=59..62）
+  const NLOCALS = 51;   // i32 locals 個數（29..49 為 x87 inline 暫存，§2.147/§2.149；50=NG inline guard 位址，§2.242）
+  const F0 = 58, F1 = 59;   // f64 locals（i32 51 個＋i64 7 個之後；comis 的兩個運算元、x87 PC53 暫存 F2..F5=60..63）
   const ESP = 4;
   const MAX_CBLOCKS = 96;   // §2.136：32 時 Storm PKWARE 解壓迴圈頭（2c54a）被 BFS 擠出複合區塊，每圈回分派（2c551 入口 39 萬次/14.4s）
   const MAX_CINSTR = 4096;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
@@ -239,8 +239,42 @@
     // 的 opts.guard，函式索引固定 3），這裡只推 need／sz 再 call。進來時位址在堆疊頂，
     // 出去時仍是位址；失敗時 guard 呼叫 env.fault(addr, need) 後 unreachable，
     // 與舊 inline 版（每處約 55–75 bytes）語意相同。
+    // §2.242 inline guard：§2.101 把檢查抽成 call 3 省 code size，但量測顯示 V8 不 inline
+    // 該呼叫（8M 次存取 call 版 58-61ms、inline 版 24.5-25.4ms、無 guard 6.4-7.0ms），
+    // 每存取多付約 4.2ns。改回 inline 並特化 sz/need 常數：末位元組頁只在跨頁時查
+    // （舊 guard sz>1 一律查），need=1/2 用 eqz。語意與 guard 函式逐項相同（範圍界線
+    // cacheAddr-2-sz、首頁權限、跨頁末頁權限、失敗 env.fault(addr,need)+unreachable）；
+    // 位址先存專用 local NG（不借 EA/T1，呼叫點可能有活值）。jitDisable=inlineguard
+    // 走舊 call 3 路徑 A/B（字串已入 tcache key）。guard 函式仍由 buildBlockModule 發射。
+    const NG = 50;
     const nullGuard = (sz = 4, need = 1) => {
-      emit(op.i32_const(need)); emit(op.i32_const(sz)); emit(op.call(3));
+      if (jitOff('inlineguard')) { emit(op.i32_const(need)); emit(op.i32_const(sz)); emit(op.call(3)); return; }
+      const PB = o.protAddr | 0;
+      const needBad = () => {   // 堆疊頂是 prot byte → bad 布林
+        if (need === 3) { emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(3)); emit(op.i32_ne); }
+        else { emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_eqz); }
+      };
+      const protBad = (off) => {
+        emit(op.local_get(NG)); if (off) { emit(op.i32_const(off)); emit(op.i32_add); }
+        emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
+        emit(op.i32_load8_u(0)); needBad();
+      };
+      emit(op.local_set(NG));
+      emit(op.local_get(NG)); emit(op.i32_const(4096)); emit(op.i32_sub);
+      emit(op.i32_const(((o.cacheAddr | 0) - 2 - 4096 - sz) | 0)); emit(op.i32_ge_u);
+      if (PP) {
+        protBad(0); emit(op.i32_or);
+        if (sz > 1) {
+          emit(op.local_get(NG)); emit(op.i32_const(0xfff)); emit(op.i32_and);
+          emit(op.i32_const(4096 - sz)); emit(op.i32_gt_u);
+          emit(op.if_i32); protBad(sz - 1); emit(op.else); emit(op.i32_const(0)); emit(op.end);
+          emit(op.i32_or);
+        }
+      }
+      emit(op.if_void);
+      emit(op.local_get(NG)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop); emit(op.unreachable);
+      emit(op.end);
+      emit(op.local_get(NG));
     };
     const S = o.stateAddr;
     const chain = !!o.chain;
@@ -1596,9 +1630,9 @@
     const FRN = 40, FE2 = 41, FSTK = 42, FTMP = 43, FBITS = 44;    // 結果 neg、e2、sticky、暫存、m32 bits
     const FBL = 45, FSH = 46, FUP = 47, FRC = 48;                  // roundStore：bitlen、shift、up、rc
     const FPATH = 49;                                              // x87 路徑選擇：0=PC24 整數、1=PC53 f64（§2.149）
-    const FM = 50, FK64 = 51, FH64 = 52;                           // i64：結果 mantissa、keep、half/rem
-    const FA64 = 53, FB64 = 54, FC64 = 55, FD64 = 56;              // i64：§2.210 exact PC64 運算元 m64／128 位元對齊 hi/lo
-    const F2 = 59, F3 = 60, F4 = 61, F5 = 62;                      // f64 暫存（結果／運算元／誤差）
+    const FM = 51, FK64 = 52, FH64 = 53;                           // i64：結果 mantissa、keep、half/rem
+    const FA64 = 54, FB64 = 55, FC64 = 56, FD64 = 57;              // i64：§2.210 exact PC64 運算元 m64／128 位元對齊 hi/lo
+    const F2 = 60, F3 = 61, F4 = 62, F5 = 63;                      // f64 暫存（結果／運算元／誤差）
     const slotLoad = (n, dst) => { emit(op.i32_const(S + 4 * n)); emit(op.i32_load(0)); emit(op.local_set(dst)); };
     const slotStore = (n, src) => { emit(op.i32_const(S + 4 * n)); emit(op.local_get(src)); emit(op.i32_store(0)); };
     // 實體暫存器 p（local）的 mant/se 位址推到堆疊：mant 在 S+272+8p、se 在 S+276+8p
@@ -3892,7 +3926,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 17;   // v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 18;   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

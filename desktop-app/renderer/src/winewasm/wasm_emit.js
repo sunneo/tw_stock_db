@@ -44,6 +44,7 @@
   const op = {
     local_get: (i) => [0x20].concat(uleb(i)),
     local_set: (i) => [0x21].concat(uleb(i)),
+    local_tee: (i) => [0x22].concat(uleb(i)),   // §2.242 inline guard
     i32_const: (v) => [0x41].concat(sleb(v)),
     // memarg = align（log2，i32 是 2）、offset；位址已在堆疊上
     i32_load: (offset) => [0x28].concat(uleb(2), uleb(offset >>> 0)),
