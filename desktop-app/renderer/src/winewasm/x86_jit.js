@@ -229,6 +229,7 @@
     const countInstr = !!o.countInstr;
     const x87Inline = o.x87Inline !== false;   // §2.148 量測開關：false 時 x87 全走 escape（inline on/off A/B）
     const x87Pc53 = o.x87Pc53 !== false;       // §2.149 量測開關：false 時 PC53 arith 走 escape（A/B）
+    const x87Pc64As53 = o.x87Pc64As53 === true;   // §2.204 量測開關（預設關）：PC64 arith 以 f64 路徑 inline（53 位元捨入，非 80 位元精確；WinQuake cw=0x33f PC64 全 escape 的 A/B）
     const x87Disable = o.x87Disable || '';
     const jitDisable = o.jitDisable || '';   // §2.192 bisect：str175/misc175/x87new/strall 逗號分隔，命中群組 throw 走 escape（選單雜訊 A/B）
     const jitOff = (g) => jitDisable.split(',').includes(g);     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
@@ -1566,10 +1567,10 @@
       emit(op.i32_store(0));
     };
     const f64Addr = (pp) => { emit(op.i32_const(S + 336)); emit(op.local_get(pp)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add); };
-    const pc53Gate = () => {   // FPATH = (PC==2 && RC==0)
+    const pc53Gate = () => {   // FPATH = (PC==2 && RC==0)；§2.204 x87Pc64As53 時 PC==3 亦可（f64 捨入）
       if (!x87Pc53) { emit(op.i32_const(0)); emit(op.local_set(FPATH)); return; }
       emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
-      emit(op.i32_const(2)); emit(op.i32_eq);
+      if (x87Pc64As53) { emit(op.i32_const(2)); emit(op.i32_ge_u); } else { emit(op.i32_const(2)); emit(op.i32_eq); }
       emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and);
       emit(op.i32_eqz); emit(op.i32_and); emit(op.local_set(FPATH));
     };
@@ -2947,7 +2948,7 @@
     const mixStr = (s) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); mix(0x2f); };
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
-    mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0);
+    mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
@@ -2999,7 +3000,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '',
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '',
         });
         if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
