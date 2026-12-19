@@ -1059,4 +1059,147 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   check((c.stats.escape || 0) === 0, 'exact80 move esc=0 got ' + (c.stats.escape || 0));
 }
 
+
+// ---------- x87 exact PC64 fadd/fsub/fsubr inline（§2.210，FPATH=3，128 位元對齊） ----------
+// fld tbyte A; fld tbyte B; fadd/fsub/fsubr st1; fnstsw; fstp tbyte：JIT 與直譯器
+// 逐位元比對 m64/se/sw（C1/PE 含），RC0..3 全跑；含消去、d=63/64/65/127/128/200
+// sticky、tie、進位、零號、指數邊界、mant24/mask/m64 三來源運算元。esc 須為 0。
+{
+  const Z = (neg) => [neg, -16383, 0n];
+  const pairs222 = [
+    [[0, 0, 0x8000000000000000n], [0, 0, 0x8000000000000000n]],
+    [[0, 0, 0xffffffffffffffffn], [0, 0, 0xffffffffffffffffn]],
+    [[0, 0, 0x8000000000000001n], [1, 0, 0x8000000000000000n]],
+    [[0, 10, 0xc123456789abcdefn], [1, 10, 0xc123456789abcdeen]],
+    [[0, 63, 0x8000000000000000n], [0, 0, 0xffffffffffffffffn]],
+    [[0, 64, 0x8000000000000000n], [1, 0, 0x8000000000000000n]],
+    [[0, 0, 0x8000000000000001n], [0, -64, 0x8000000000000000n]],
+    [[0, 65, 0x8000000000000000n], [1, 0, 0xffffffffffffffffn]],
+    [[0, 0, 0x8000000000000000n], [1, -65, 0xe000000000000001n]],
+    [[0, 127, 0x8000000000000000n], [0, 0, 0xffffffffffffffffn]],
+    [[0, 128, 0x8000000000000000n], [1, 0, 0x8000000000000000n]],
+    [[0, 200, 0x8000000000000000n], [0, 0, 0xffffffffffffffffn]],
+    [Z(0), Z(1)], [Z(1), Z(1)], [Z(0), [1, 2000, 0xc123456789abcdefn]],
+    [[0, -2000, 0xffffffffffffffffn], Z(1)],
+    [[0, 16381, 0xffffffffffffffffn], [0, 16381, 0x8000000000000000n]],
+    [[0, -16319, 0x8000000000000000n], [1, -16319, 0x8000000000000001n]],
+    [[0, 0, 0xa000000000000000n], [0, 0, 0xc000000000000000n]],
+    [[1, 5, 0xdeadbeefcafef00dn], [0, 5, 0xdeadbeefcafef00dn]],
+    [[1, 5, 0xdeadbeefcafef00dn], [1, 4, 0x8000000000000001n]],
+    [[0, -1, 0xffffffffffffffffn], [1, 0, 0x8000000000000000n]],
+  ];
+  const run222 = (jit, rc, opByte) => {
+    const c = mkCpu(jit, 1);
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x44, 0, 0, 0xb9, pairs222.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];   // mov ebx,DATA; mov edx,DATA+0x100; mov ecx,N; fldcw [ebx-16]
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b,        // fld tbyte [ebx]      (A)
+              0xdb, 0x6b, 16,    // fld tbyte [ebx+16]   (B, ST0)
+              0xd8, opByte,      // fadd/fsub/fsubr st1
+              0xdd, 0x7a, 12,    // fnstsw [edx+12]
+              0xdb, 0x3a,        // fstp tbyte [edx]
+              0xdd, 0xd8,        // fstp st0 (pop A)
+              0x83, 0xc3, 32, 0x83, 0xc2, 16, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    load(c, PROG + 0x900, code);
+    pairs222.forEach((pr, i) => {
+      pr.forEach((v, k) => {
+        c.dv.setBigUint64(DATA + 32 * i + 16 * k, v[2], true);
+        c.dv.setUint16(DATA + 32 * i + 16 * k + 8, (v[0] ? 0x8000 : 0) | (v[1] + 16383), true);
+      });
+    });
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);   // PC64 + RC + 例外全遮罩
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    for (const opByte of [0xc1, 0xe1, 0xe9]) {   // fadd st1 / fsub st1 / fsubr st1
+      const ci = run222(false, rc, opByte);
+      const cj = run222(true, rc, opByte);
+      pairs222.forEach((pr, i) => {
+        const o = DATA + 0x400 + 16 * i;
+        check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true) &&
+              cj.dv.getUint16(o + 8, true) === ci.dv.getUint16(o + 8, true) &&
+              cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
+          'exactPC64 rc' + rc + ' op' + opByte.toString(16) + ' pair' + i + ' JIT=直譯');
+      });
+      check((cj.stats.escape || 0) === 0, 'exactPC64 rc' + rc + ' op' + opByte.toString(16) + ' esc=0 got ' + (cj.stats.escape || 0));
+    }
+  }
+  // arithRegRev（DC 形式 ST1 op= ST0，pop ST0 後存 ST1 結果）
+  const rev222 = (jit, rc, opByte) => {
+    const c = mkCpu(jit, 1);
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x44, 0, 0, 0xb9, pairs222.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b, 0xdb, 0x6b, 16, 0xdc, opByte, 0xdd, 0xd8,
+              0xdd, 0x7a, 12, 0xdb, 0x3a, 0x83, 0xc3, 32, 0x83, 0xc2, 16, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    load(c, PROG + 0x900, code);
+    pairs222.forEach((pr, i) => {
+      pr.forEach((v, k) => {
+        c.dv.setBigUint64(DATA + 32 * i + 16 * k, v[2], true);
+        c.dv.setUint16(DATA + 32 * i + 16 * k + 8, (v[0] ? 0x8000 : 0) | (v[1] + 16383), true);
+      });
+    });
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    for (const opByte of [0xc1, 0xe1, 0xe9]) {
+      const ci = rev222(false, rc, opByte);
+      const cj = rev222(true, rc, opByte);
+      pairs222.forEach((pr, i) => {
+        const o = DATA + 0x400 + 16 * i;
+        check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true) &&
+              cj.dv.getUint16(o + 8, true) === ci.dv.getUint16(o + 8, true) &&
+              cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
+          'exactPC64 rev rc' + rc + ' op' + opByte.toString(16) + ' pair' + i + ' JIT=直譯');
+      });
+      check((cj.stats.escape || 0) === 0, 'exactPC64 rev rc' + rc + ' op' + opByte.toString(16) + ' esc=0 got ' + (cj.stats.escape || 0));
+    }
+  }
+  // mem64/mem32 運算元
+  const mem222 = (jit, rc, bytes, bVal, is64) => {
+    const c = mkCpu(jit, 1);
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x44, 0, 0, 0xd9, 0x6b, 0xf0,
+                  0xdb, 0x2b].concat(bytes, [0xdd, 0x7a, 12, 0xdb, 0x3a, 0xc3]);
+    load(c, PROG + 0x900, code);
+    c.dv.setBigUint64(DATA, 0xc123456789abcdefn, true);
+    c.dv.setUint16(DATA + 8, 16383 + 3, true);
+    if (is64) c.dv.setFloat64(DATA + 16, bVal, true); else c.dv.setFloat32(DATA + 16, bVal, true);
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    for (const [bytes, bVal, is64, label] of [
+      [[0xdc, 0x43, 16], 1.1, true, 'fadd m64'], [[0xdc, 0x63, 16], -2.5, true, 'fsub m64'],
+      [[0xdc, 0x6b, 16], 0, true, 'fsubr m64 zero'], [[0xd8, 0x43, 16], 1.1, false, 'fadd m32'],
+      [[0xd8, 0x63, 16], -0.0, false, 'fsub m32 -0'], [[0xd8, 0x6b, 16], 1234.5, false, 'fsubr m32'],
+    ]) {
+      const ci = mem222(false, rc, bytes, bVal, is64);
+      const cj = mem222(true, rc, bytes, bVal, is64);
+      const o = DATA + 0x400;
+      check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true) &&
+            cj.dv.getUint16(o + 8, true) === ci.dv.getUint16(o + 8, true) &&
+            cj.dv.getUint16(o + 12, true) === ci.dv.getUint16(o + 12, true),
+        'exactPC64 mem rc' + rc + ' ' + label + ' JIT=直譯');
+      check((cj.stats.escape || 0) === 0, 'exactPC64 mem rc' + rc + ' ' + label + ' esc=0 got ' + (cj.stats.escape || 0));
+    }
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');
