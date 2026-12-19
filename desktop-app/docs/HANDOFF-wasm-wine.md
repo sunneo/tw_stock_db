@@ -3273,3 +3273,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **其他量測**：既有角色直進不可行（COW overlay 不跨 session，select 後仍進 class/name）；tcache245 與 worker258（TCACHE_VERSION 18）不相容，compileMs 11317。無錄影對照 n259 esc 2884 vs 錄影約 5979（路徑/負載差異，不宣稱）。
 - **回歸**：sampler --check rc0、prot 24 綠；x86_subset 本輪 45 秒 timeout（負載下未跑完，§2.242 已綠且本輪未改 x86 code）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) WinQuake dsound vol/gain 小聲根因（vol=0 log、rate 11025）；(2) Huffman bit-reader idiom；(3) prot hoist；(4) tail OOB present 計數、banner 雜訊；(5) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.244 PeekMessage false 快取預設 1ms：真查 41k→3.8k、town median 維持 0.073-0.087 秒/幀（2026-12-20 01:0x 輪，Muse 推進）
+
+- **發佈狀態**：主 repo PATCH_VERSION=806、worker 本地 805（BRIDGE 下次 v807）；本輪不搶發、未 push。宿主負載乾淨（開局 6.9%、各跑前 3.0-13.3%）。
+- **發現**：§2.243 d259d sysTop 中 NtUserPeekMessage 41083 次 host 3.72 秒、僅 337 true；乾淨 baseline d260a（worker258、46 秒、負載 7.9→15.4%）peek 41425 次/328 true/host 1.96 秒（約 47us/次）、town（>35 秒幀間隔）median 0.077 秒/幀、65592 幀 42。WinQuake 小聲先查：vol=0（全音量）、host pcm_bridge 無 gain、peak 1163 為客體 paint 本身，config 無 volume 設定；根因未定，不加假 gain。
+- **實作**：`m0_run.js` onInt 攔 NtUserPeekMessage（0x1157）：同參數 false 結果快取窗內直接回 0 不進 unix win32u；true 不快取、參數不同不命中、窗滿必真查（輸入/timer/paint 最多延遲一窗）。env `WINE_PEEK_CACHE_MS` 預設 1、設 0 關閉；worker_entry 與 sampler env 白名單透傳（首跑 d260b 因 sampler 白名單漏透傳 cacheHit=0，修正後才生效）。hostStats 新增 peekRealN/peekCacheHit。bundle worker260.js 992377 bytes。
+- **A/B（同腳本 46 秒、tcache258 warm）**：off d260a/d260b town median 0.077/0.087 秒/幀、幀 42/42、peek 真查 41425/42943；cache=1 d260c/d260d town median 0.087/0.073、幀 43/45、真查 3845/3981、hit 50527/55354；預設值驗證 d260e（無 env）town median 0.078、幀 43、真查 3806、hit 50958、peekTrue 342、輸入事件全送達、guiReflush 7。結論：fps 不宣稱提升（spin 變密、peekN 升至約 55k），收益為省約 90% win32u 往返與 CPU；sys 計時 peek ms 仍約 1.4 秒，顯示 trap 進出本身約 24us/次為下一層成本。
+- **截圖**：goal files `diablo-loading-2026-12-20-260.png`（255330 bytes、loading 乾淨、進度條約 12%）與 `diablo-menu-2026-12-20-260.png`（175957 bytes、banner 矩形雜訊已知未解、horn/眼睛正常）。
+- **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 syntax check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) trap 進出成本（GetProp/Peek 同形 spin，約 24us/次）或 peek spin yield 與 coop 配合；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲（客體 volume 語意）；(4) banner 雜訊、tail OOB；(5) 發 v807 前 fetch/rebase 接 v806。

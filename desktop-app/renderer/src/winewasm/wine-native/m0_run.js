@@ -338,7 +338,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 由 unix_host dispatch 經 __winePropCacheClear 全清（138 次/50 秒級，重填便宜），
   // 語意與逐次問 wineserver 相同。WINE_NO_PROP_CACHE=1 關閉（A/B）。
   const propCache = new Map();
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {} };
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0 };
+  // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
+  // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
+  // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
+  // 輸入/timer/paint 最多延遲一個窗（量測窗 1ms）。true 結果不快取、參數不同不命中。
+  const peekCacheMs = process.env.WINE_PEEK_CACHE_MS === undefined ? 1 : +process.env.WINE_PEEK_CACHE_MS;
+  let peekCacheArgs = null, peekCacheUntil = 0;
   globalThis.__wineHostStats = hostStats;
   // §2.201 pacing 儀器化（env WINE_PACE_TRACE，預設關）：主執行緒 syscall 逐秒直方圖
   // （name/號碼＋caller），每秒結束印 top 8 與 KUSER TickCount（0xf00320），
@@ -426,6 +432,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         else { hostStats.propMiss++; propKey = key; }
       }
     }
+    let peekCached = false;
+    if (!r && num === 0x1157 && peekCacheMs > 0) {
+      const a0 = arg(0) >>> 0, a1 = arg(1) >>> 0, a2 = arg(2) >>> 0, a3 = arg(3) >>> 0, a4 = arg(4) >>> 0;
+      if (peekCacheArgs && a0 === peekCacheArgs[0] && a1 === peekCacheArgs[1] && a2 === peekCacheArgs[2] && a3 === peekCacheArgs[3] && a4 === peekCacheArgs[4] && performance.now() < peekCacheUntil) { r = { status: 0 }; peekCached = true; hostStats.peekCacheHit++; }
+      else peekCacheArgs = [a0, a1, a2, a3, a4];
+    }
     if (!r) {
       r = h(arg);
       if (propKey !== null && !r.halt && r.jump === undefined) {
@@ -434,7 +446,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (propCache.size > 4096) propCache.clear();
       }
     }
-    if (num === 0x1157) { hostStats.peekN++; if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1;
+    if (num === 0x1157) { hostStats.peekN++; if (!peekCached) { hostStats.peekRealN++; if (!r.status && peekCacheMs > 0) peekCacheUntil = performance.now() + peekCacheMs; else peekCacheUntil = 0; } if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1;
       // §2.180 modal poll 是 dialog paint 後唯一還在跑的宿主節點：surface 變了才 re-flush（unix_host 內節流 300ms）
       if (unix && unix.ctx.reflushGuiIfChanged) hostStats.guiReflush = (hostStats.guiReflush || 0) + unix.ctx.reflushGuiIfChanged();
     }   // NtUserPeekMessage 分布（§2.174 量測）＋ §2.180 GUI re-flush

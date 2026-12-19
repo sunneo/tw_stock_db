@@ -308,3 +308,6 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **量測**：每 present 存 PNG（loading/town 幀約 400KB）干擾 loading 與音訊 flush：Diablo 無節流兩跑 52-54 秒只到 loading bar 約 12-20%、WinQuake PCM 只 flush 7 chunks、aheadSec -10.70。節流 250ms 後 Diablo 54 秒進 Tristram（enter-game 32.87 秒、town 幀至 53.93 秒）；WinQuake 節流 200ms＋短睡 knob 後 PCM 36 chunks、640x512 median 0.093 秒/幀。
 - **檔案區塊**：`wine-native/tools/x86_sampler.js` 新增 `SAMPLER_FRAME_EVERY_MS`（預設 0＝原行為；>0 時全域 lastRecT 節流 recFrames PNG）。僅 sampler 工具，不進 bundle、不影響正式 renderer。
 - **音訊驗收形狀**：wav 以 50ms 窗算 active/burst、L/R corr、mono 等值率、相鄰 sample jump；Diablo corr 1.000/mono 1.000（單聲道複製）、maxJump 3639、jump>20k 0；WinQuake corr 0.992/mono 0.933、maxJump 459，但 peak 1163/RMS 80.9 偏小聲（與 §2.237 q253 RMS 83.3 同量級，非雜訊版）。
+### §2.244 PeekMessage false 快取（m0_run.js onInt）
+- **量測**：Diablo 選單/town 主執行緒以約 900/s 輪詢 NtUserPeekMessage（46 秒跑 41425 次僅 328 true、host 1.96 秒）；同參數 false 結果快取 1ms 後真查降至約 3800 次、cache hit 約 51000，town 幀間隔 median 維持 0.073-0.087 秒/幀（off 0.077/0.087），不宣稱 fps 提升，收益是省 unix win32u 往返與瀏覽器 CPU。
+- **檔案區塊**：`wine-native/m0_run.js` onInt 在進 unix 前攔 0x1157：參數（msg/hwnd/filter/flags）逐項相同且窗內才回 0；true 不快取、窗滿必真查，輸入/timer/paint 最多延遲一窗。env `WINE_PEEK_CACHE_MS` 預設 1、設 0 關閉；`web/worker_entry.js` 與 sampler env 白名單透傳。hostStats 新增 peekRealN/peekCacheHit。
