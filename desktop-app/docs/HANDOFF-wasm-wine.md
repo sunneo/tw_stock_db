@@ -3368,3 +3368,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-268.png`（175957 bytes、banner 雜訊已知未解）、`diablo-loading-2026-12-20-268.png`（255569 bytes、乾淨）、`diablo-tristram-2026-12-20-268.png`（254681 bytes）、`diablo-name-2026-12-20-268.png`（35421 bytes）；sampler hash menu bdfc9dc5/game2 13ad2984 與 B 相同，無新增雜訊或上色錯誤。
 - **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，5 檔 syntax check rc0。shared_map_test 本輪跑出 WebAssembly.Memory allocate 失敗（addrspace 測試，與本輪 wsrv_host 改動無關，未追）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) 熱區再縮 2048 或冷區界限放寬量測；(2) reply 逐 byte push、trap hit 組成（peek hit 約 10-13us）、Huffman idiom；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.253 SMC validate 合併區間＋word-wise hash：poll +5%、busy -0.65 秒/跑（2026-12-20 02:5x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；worker PATCH 805、branch desktop-app，本輪不搶發、未 push。宿主負載乾淨（跑前 0-11%）。
+- **含聲音錄影（本輪 ffprobe 複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac）audio stream 存在；早上彙總附此兩支，舊 198 雜訊版未冒充。WinQuake 小聲（RMS 80.9）待 gain 語意。
+- **分析**：trap hit 組成——peek fast path 本身 trivial，成本在 poll 迴圈每圈約 43 次 JIT block 入口的 SMC validate：46 秒 validateCalls 4.6-4.7M、validateBytes 738-754MB 逐 byte FNV。SAMPLER_VALIDATE_OFF 對照 d269b peek excl 13.2->1.4us/次、peek 223923 次，但輸入只送達 7/27、卡 menu（SMC stale block），證明 validate 不可關、只能變便宜。
+- **實作**（`x86_jit.js` compile 端、`x86_subset.js` validateBlock）：smcRanges compile 時排序合併相鄰/重疊區間（覆蓋 byte 集合不變、迴圈段變長）；hash 改 word-wise（DataView 未對齊 getUint32 每 4 byte 一次 imul＋尾 byte 補齊，兩端同步，`cpu.validateWord` 旗標，`WINE_VALIDATE_BYTE=1` 回舊逐 byte A/B）。smcHash 不入 tcache（載入時重算），免 TCACHE bump。微基準 dvword vs byte：28 區間x6B 425->325ns、8x20B 269->157ns、1x161B 221->105ns。
+- **量測（同腳本 46 秒、tcache258 warm）**：舊版 d269a peek 111172、busy 19.45 秒、town median 0.116 秒/幀、validateBytes 754MB；word d269c/d269e peek 118150/116102、busy 18.83/18.76 秒、town median 0.085/0.124 秒/幀；byte+合併 d269d peek 117125、busy 18.83 秒、town 0.114 秒/幀。合併區間是主要收益，word 額外收益在漂移內（微基準支持保留）；poll 約 +5%、busy 約 -0.65 秒/跑，town median 漂移不單宣稱 fps。輸入 27 事件全送達、esc 5979 不變。
+- **截圖**：goal files `diablo-menu-2026-12-20-269.png`（175957 bytes、md5 與 268 相同、banner 雜訊已知未解）、`diablo-name-2026-12-20-269.png`（34146 bytes、Enter Name banner 雜訊已知）、`diablo-loading-2026-12-20-269.png`（255330 bytes、loading 乾淨無雜訊/上色錯誤）。
+- **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，7 檔 syntax check rc0，bundle worker269.js 1003369 bytes。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) validate 仍約 4.9M 次/跑——只驗 SMC 頁相交 block＋有界全驗、或 page write-version；(2) 熱區縮 2048、reply 逐 byte push、Huffman idiom；(3) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(4) 發 v807 前 fetch/rebase 接 v806。

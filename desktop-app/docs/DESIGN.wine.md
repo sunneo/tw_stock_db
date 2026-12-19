@@ -342,3 +342,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：desktop heap 映射 167936 bytes 每 mutating request/poll 全掃 cmp，Diablo 46 秒 sharedSync 484-487ms、比對 1.40GB、changed 2763-2816（約 1/3 全掃有變）；diff samples first 360-704/last <=801、changedBytes 均約 614，變動集中前 1KB。
 - **實作**：大映射只比對前 WINE_SHARED_HOT_BYTES（預設 8192，0=舊全掃）即時同步，冷區全掃有界延遲（100ms 或 256 次任一先到，同 §2.157 staleness 界限）；小映射（4KB queue）恆全掃，wake_bits 不延遲。REQSTATS 加 sharedHotCalls/sharedFullCalls/sharedMaxLast。
 - **量測**：B（HOT=0）sharedSync 484/487ms、compare 1.398/1.397GB、dispatch 869/856ms；A（預設熱區）sharedSync 101ms、compare 159MB、dispatch 521ms、hot 7825/full 365。peek/town median 有漂移不單宣稱 fps。
+### §2.253 SMC validate 合併區間＋word-wise hash（x86_jit.js compile 端、x86_subset.js validateBlock）
+- **動機**：Diablo 46 秒 validateCalls 4.6-4.7M（每 JIT block 入口一次）、validateBytes 約 738-754MB；peek poll 每圈約 43 block 入口、hash 約 6.6KB。SAMPLER_VALIDATE_OFF 對照 peek excl 13.2->1.4us/次但卡 menu（SMC stale，validate 不可關）。
+- **實作**：compile 時 smcRanges 排序合併相鄰/重疊區間（覆蓋 byte 集合不變）；hash 改 word-wise（DataView 未對齊 getUint32 每 4 byte 一次 imul＋尾 byte，compile/validate 同步，cpu.validateWord 旗標，WINE_VALIDATE_BYTE=1 回舊逐 byte A/B）。smcHash 不入 tcache，免 TCACHE bump。微基準 dvword 比 byte 快 1.3-2.1x（28x6B 425->325ns、8x20B 269->157ns、1x161B 221->105ns）。
+- **量測**：舊版 d269a peek 111172、busy 19.45 秒、town median 0.116 秒/幀；新版 word d269c/d269e peek 118150/116102、busy 18.83/18.76 秒；byte+合併 d269d peek 117125、busy 18.83 秒。合併是主要收益、word 額外收益在漂移內；poll 約 +5%、busy 約 -0.65 秒/跑，不單宣稱 fps。

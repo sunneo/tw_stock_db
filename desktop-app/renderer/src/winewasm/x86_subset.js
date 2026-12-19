@@ -603,6 +603,7 @@
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
       this.mirrorSnap = opts.mirrorSnap !== false;   // §2.248 fpuMirrorIn snapshot 跳過（A/B：opts.mirrorSnap=false）
+    this.validateWord = opts.validateWord !== undefined ? !!opts.validateWord : !(typeof process !== 'undefined' && process.env && process.env.WINE_VALIDATE_BYTE);   // §2.253 SMC validate word-wise hash（WINE_VALIDATE_BYTE=1 回舊逐 byte A/B；compile 端 x86_jit 讀同一旗標）
       this._mirrorSnap = null;
       this.onSignal = opts.onSignal || null;   // 客體同步錯誤的處理器（linux_abi 提供；沒有就照舊丟出）
       this.accel = null;   // 宿主加速（installAccel 設定；null＝關閉，正常執行不受影響）
@@ -1894,6 +1895,12 @@
       const t0 = this.validateTiming ? performance.now() : 0;
       let h = 0x811c9dc5;
       const mem = this.mem8, rg = f.smcRanges;
+      if (this.validateWord) {   // §2.253 word-wise：每 4 byte 一次 imul（dv 未對齊讀），尾 byte 補齊；覆蓋 byte 集合與舊版相同、hash 函數不同（compile 端同步）
+        const dv = this.dv;
+        for (let ri = 0; ri < rg.length; ri += 2) { let i = rg[ri]; const b = rg[ri + 1];
+          for (; i + 4 <= b; i += 4) { h ^= dv.getUint32(i, true); h = Math.imul(h, 0x01000193); }
+          for (; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+      } else
       for (let ri = 0; ri < rg.length; ri += 2) { const b = rg[ri + 1]; for (let i = rg[ri]; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
       if (this.validateTiming) { const dt = performance.now() - t0; st.validateMs = (st.validateMs || 0) + dt;
         st.validateRanges = (st.validateRanges || 0) + (rg.length >> 1);

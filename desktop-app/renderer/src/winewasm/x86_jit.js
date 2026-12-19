@@ -4093,7 +4093,20 @@
         });
         // §2.146：複合區塊涵蓋的所有指令頁（SMC 局部 evict 用；smcRanges 只含分支/首指令，不足以判斷相交）
         { const cp = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cp.add((ins.eip >>> 0) >>> 12); fn.coverPages = cp; }
+        // §2.253：ranges 排序合併相鄰/重疊（同區塊分支指令常相鄰），validate 迴圈次數與 word 讀取都變長段；
+        // hash 改 word-wise（與 x86_subset validateBlock 同步，cpu.validateWord 旗標；WINE_VALIDATE_BYTE=1 回舊逐 byte）。
+        // 合併只改區間表示、不改覆蓋 byte 集合；smcHash 不入 tcache（每次載入重算），免 TCACHE bump。
+        ranges.sort((x, y) => x[0] - y[0]);
+        const merged = [];
+        for (const r of ranges) { const last = merged[merged.length - 1];
+          if (last && r[0] <= last[1]) { if (r[1] > last[1]) last[1] = r[1]; } else merged.push([r[0], r[1]]); }
+        ranges.length = 0; for (const r of merged) ranges.push(r);
         let h = 0x811c9dc5; const mem = cpu.mem8;
+        if (cpu.validateWord !== false) { const dv = cpu.dv;
+          for (const [a, b] of ranges) { let i = a;
+            for (; i + 4 <= b; i += 4) { h ^= dv.getUint32(i, true); h = Math.imul(h, 0x01000193); }
+            for (; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+        } else
         for (const [a, b] of ranges) for (let i = a; i < b; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); }
         // §2.155：ranges 攤平成 Int32Array（validate 熱路徑免 iterator/解構，微基準 0.226->0.183 秒/284k 次）；
         // smcBytes 預算讓 validate 的 stats 只加一次。hash 語意不變（同一 FNV-1a 逐位元組）。
