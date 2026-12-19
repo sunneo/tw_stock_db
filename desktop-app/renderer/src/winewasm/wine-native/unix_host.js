@@ -181,6 +181,13 @@ class UnixHost {
     // 子視窗且至少第二個 dialog（主選單）：title dialog 的 static 也重畫會拖慢並干擾
     // palette fade（diablo261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫
     // surface 也會蓋畫面。diablo267 截圖主選單 logo/文字/顏色完整正確。
+    if (process.env.GUIDBG && (code === this.codes.set_win_timer || code === this.codes.kill_win_timer)) {
+      console.log('TIMERDBG code=' + code + ' status=' + r.status + ' hdr=' + Buffer.from(header.subarray(0, 48)).toString('hex') + ' reply=' + Buffer.from(r.reply.subarray(0, 32)).toString('hex'));
+    }
+    if (process.env.GUIDBG && code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f) {
+      const wc = this.winClass.get(header.readUInt32LE(12)) || {};
+      console.log('FERASEDBG hwnd=' + header.readUInt32LE(12).toString(16) + ' cls=' + wc.cls + ' parent=' + (wc.parent || 0).toString(16) + ' lastDialog=' + this.lastDialog.toString(16) + ' dialogCount=' + this.dialogCount + ' replyFlags=' + (r.reply.length >= 16 ? Buffer.from(r.reply).readUInt32LE(12).toString(16) : 'short'));
+    }
     if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 && r.reply.length >= 16) {
       const rb = Buffer.from(r.reply); rb.writeUInt32LE(0x3, 12); r.reply = rb;
     }
