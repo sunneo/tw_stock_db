@@ -326,3 +326,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：runSlice trap 前後各呼叫 fpuMirrorIn（§2.147），poll 三 trap/圈約 270k trap/46 秒；mirror 未變時仍做 8 組 BigInt 物化，微基準 0.36us/次。performance.now 窗檢查僅 97ns/次（全跑約 17ms）排除。
 - **實作**：snapshot 比對 slot 64..117（54 個 int，微基準 0.018us）相同跳過同步；fpuMirrorOut 失效 snapshot（物件可能有 mirror 表達不了的低位元變化，保證不漏同步）。opts.mirrorSnap，env `WINE_MIRROR_SNAP=0` 關閉 A/B，worker_entry/sampler 透傳；stats mirrorSkip/mirrorSync。另加 env `WINE_SHAPE_TRACE` 形狀計數（MessageCall/SetEvent 分佈量測，預設關）。
 - **量測**：A/B/A 46 秒 poll（peek 次數）99.7k/95.7k/97.5k（開 +2-4%）；town median 0.076/0.077/0.130 秒/幀（第三跑 host 負載升、copyIdiom 路徑不同，不宣稱 fps）。
+### §2.249 Peek/Cursor 快取窗 1->4ms（wine-native/m0_run.js）
+- **動機**：poll 圈約 0.46ms（peek/prop/cursor 各約 100k/46 秒），1ms 窗仍真查 peek 4.0k、cursor 3.7k 次/46 秒；真查進 unix win32u 約 70-90us/次（由 A/B 差分估），hit trap 本身約 11-13us/次（sampler excl 口徑，含包裝）。
+- **實作**：`WINE_PEEK_CACHE_MS`/`WINE_CURSOR_CACHE_MS` 預設 1 改 4（env 仍可調、0 關閉）；輸入/游標延遲上限 4ms，遠小於 town 幀 57-80ms。bundle worker265.js 999440 bytes。
+- **量測**：A/B/A 46 秒 peek 101.7k/108.1k/100.2k（4ms +7-8%）、真查 4048->1416、cursor 真查 3717->1097；預設驗證 d265d peek 104.0k、真查 1405、輸入 27 事件全送達。不宣稱 fps（幀 median 0.057-0.080 秒/幀噪聲內）。

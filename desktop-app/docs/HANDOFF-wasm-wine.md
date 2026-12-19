@@ -3324,3 +3324,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-264.png`（175957 bytes、banner 矩形雜訊已知未解、horn 正常）、`diablo-loading-2026-12-20-264.png`（255169 bytes）、`diablo-tristram-2026-12-20-264.png`（255569 bytes），目視未退化。
 - **回歸**：prot 24 綠、pcm_bridge 9 綠、ops_diff 4000 綠、node --check rc0；x86_subset_test 25 秒未跑完（長測試，非失敗）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) trap 進出剩餘約 12us/次組成（JIT block exit/enter、validateBlock hash、runSlice 迴圈）；(2) Huffman bit-reader idiom；(3) NtSetEvent 兩 handle 語意與 coalesce；(4) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(5) 發 v807 前 fetch/rebase 接 v806（worker 累積 §2.238-§2.248 未 push）。
+
+## 2.249 Peek/Cursor 快取窗 1->4ms：poll +7%（2026-12-20 02:0x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；worker PATCH 805，本輪不搶發。宿主負載低（各跑前 0.3-13.5%）。
+- **含聲音錄影（本輪 ffprobe 複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（45.48 秒、h264+aac、1508377 bytes）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac、537456 bytes）audio stream 存在；早上彙總附此兩支，舊 198 雜訊版未冒充。WinQuake 小聲（RMS 80.9）待 gain 語意。
+- **分析**：d264 peek excl 1256ms/99684 次＝12.6us/次（hostMs 1246、cbMs 10）；真查僅 3979 次。StretchDIBits 120 次 432ms（3.6ms/次 present）為下一 host 候選；NtWait hostMs 為等待非 CPU。
+- **實作**：`wine-native/m0_run.js` peek/cursor 快取窗預設 1->4ms（env 可調、0 關閉）。延遲上限 4ms << town 幀 57-80ms。bundle worker265.js 999440 bytes，含 4ms 預設驗證。
+- **A/B/A（同腳本 46 秒、tcache258 warm）**：1ms d265a peek 101669、真查 4048、excl 1363ms；4ms d265b peek 108091（+6.3%）、真查 1416、cursor 真查 3717->1097、excl 1220ms；1ms d265c peek 100197、真查 4065、excl 1209ms。預設 d265d peek 103974、真查 1405、輸入 27 事件全送達、esc 5979。結論 poll +7%、省真查 CPU，不宣稱 fps。
+- **截圖**：goal files `diablo-menu-2026-12-20-265.png`（175957 bytes、banner 矩形雜訊已知未解）、`diablo-loading-2026-12-20-265.png`（254893 bytes、乾淨）、`diablo-name-2026-12-20-265.png`（34213 bytes、Enter Name banner 雜訊已知），目視未退化。
+- **回歸**：prot 24、prot_off 8、pcm_bridge 9、ops_diff 4000 全綠，node --check rc0。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) StretchDIBits present 3.6ms/次組成（ddraw shim 8->32 展開＋win32u 轉換雙重成本、host present）；(2) trap hit 11-13us 組成（JIT int inline trap 可行性）；(3) Huffman idiom、NtSetEvent coalesce；(4) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(5) 發 v807 前 fetch/rebase 接 v806。

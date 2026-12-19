@@ -346,18 +346,18 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const propFast = process.env.WINE_PROP_FAST !== '0';
   let propMemo = null;   // {hwnd, atom, key, hit}
   const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} };
-  // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
+  // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 4（§2.249）、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
   // 輸入/timer/paint 最多延遲一個窗（量測窗 1ms）。true 結果不快取、參數不同不命中。
-  const peekCacheMs = process.env.WINE_PEEK_CACHE_MS === undefined ? 1 : +process.env.WINE_PEEK_CACHE_MS;
+  const peekCacheMs = process.env.WINE_PEEK_CACHE_MS === undefined ? 4 : +process.env.WINE_PEEK_CACHE_MS;   // §2.249：1->4ms，A/B/A poll +7%（真查 4.0k->1.4k/46 秒），輸入延遲上限 4ms << 幀 57-70ms
   let peekCacheArgs = null, peekCacheUntil = 0;
   const peekFast = process.env.WINE_PEEK_FAST !== '0';
   // §2.246 GetCursorPos 快取：NtUserCallOneParam(param=POINT*, code=7) 是 Diablo poll
   // 每圈第三個 trap（58.6k/46 秒、約 10.6us/次進 unix win32u）。同 peek 模式：真查結果
-  // (x,y,status) 在窗內（env WINE_CURSOR_CACHE_MS，預設 1、設 0 關閉）直接寫回 POINT*
+  // (x,y,status) 在窗內（env WINE_CURSOR_CACHE_MS，預設 4（§2.249）、設 0 關閉）直接寫回 POINT*
   // 不進 unix；游標移動最多延遲一個窗。參數不同（code!=7 或 param=0）不命中。
-  const cursorCacheMs = process.env.WINE_CURSOR_CACHE_MS === undefined ? 1 : +process.env.WINE_CURSOR_CACHE_MS;
+  const cursorCacheMs = process.env.WINE_CURSOR_CACHE_MS === undefined ? 4 : +process.env.WINE_CURSOR_CACHE_MS;   // §2.249 同 peek 窗
   let cursorCache = null, cursorCacheUntil = 0;   // §2.245 hit 提前返回（跳 coop 快照/trace/handler 查找），WINE_PEEK_FAST=0 回舊路徑 A/B
   globalThis.__wineHostStats = hostStats;
   // §2.201 pacing 儀器化（env WINE_PACE_TRACE，預設關）：主執行緒 syscall 逐秒直方圖
