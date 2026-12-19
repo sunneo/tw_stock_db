@@ -280,3 +280,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 - **工具**：tools/x86_sampler.js 的 wrapSys 在 SAMPLER_LONGSYS_MS>0 時記錄單次長呼叫的起訖秒、eax、excl/host/cb 拆分、巢狀深度與堆疊參數，輸出 longSys。excl 口徑已扣子呼叫，窗內加總可直接與幀間隔對照，差額即 sub-threshold 呼叫＋guest 計算。
 - **判讀**：town-entry stall 2.347 秒窗內長呼叫 excl 僅 1.102 秒（NtWait 15 次 1.054 秒），證明不是單一長等待；coop wait 以約 60ms 切片串聯時主窗不出幀，排程/喚醒節奏是槓桿，繪圖 idiom 修不了這種長幀。量長幀先分「等」「忙等輪詢」「真計算」三類再選優化線。
+
+### §2.233 長幀窗內計數用系統呼叫時間桶（SAMPLER_SYSBUCKET_MS）
+
+- **工具**：tools/x86_sampler.js 在 SAMPLER_SYSBUCKET_MS>0 時依呼叫起點分桶記錄次數/exclMs，輸出 sysBuckets＋sysNames。與 frameStats 逐幀秒數對照，可直接算長幀窗內 Peek/present/Dispatch 次數，分辨「訊息輪詢」「等事件」「guest 固定步進迴圈」三型長幀。
+- **判讀**：Diablo town-entry stall 窗內 Peek 0 次、present 約 0 次，固定 33 次 NtDelayExecution＋GetDC/SelectPalette/DoPalette/ReleaseDC 循環——是 palette fade 步進，每步 Sleep 約 13.4ms 被 coop NtWait 切片拉長到牆鐘約 78ms。長幀優化先分型：輪詢型砍 Peek/GetProp、等待型改 coop quantum、步進型量每步拆分再決定 host 合併或排程，blitter idiom 修不了步進型長幀。

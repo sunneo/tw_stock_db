@@ -87,6 +87,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const sysByEax = new Map();      // 系統呼叫號（eax）→ {n, ms（含巢狀子呼叫）, exclMs（扣子呼叫）}
   // §2.232 長系統呼叫時間軸：SAMPLER_LONGSYS_MS=N（預設 0=關）記錄單次 >=N ms 的呼叫起訖秒/eax/excl/host/深度/堆疊參數，定位長幀在等什麼（town-entry stall）。
   const LONGSYS_MS = +(process.env.SAMPLER_LONGSYS_MS || 0); const longSys = [];
+  // §2.233 系統呼叫時間桶：SAMPLER_SYSBUCKET_MS=N（預設 0=關）依呼叫起點把次數/exclMs 分桶，
+  // 回答長幀窗內主執行緒在輪詢什麼（Peek/CallOneParam/GetProp）vs 等什麼（NtWait/Delay），
+  // 與 frameStats 逐幀秒數對照即可算窗內 Peek 次數與 present（gui_frame）次數。
+  const SYSBUCKET_MS = +(process.env.SAMPLER_SYSBUCKET_MS || 0); const sysBuckets = new Map();
   // onInt 會巢狀重入：宿主 callback（WndProc 等）回到客體執行、再陷阱進來。
   // sysMs 只計最外層（真正的牆鐘占比）；sysInclMs 是舊的逐層加總（會重複計算，僅供對照）。
   let sysMs = 0, sysInclMs = 0, sysMaxDepth = 0;
@@ -144,7 +148,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const oi = cpu.onInt;
     cpu.onInt = (vec, c) => {
       const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16);
-      const lsStart = LONGSYS_MS ? at() : 0; let lsArgs = null;
+      const lsStart = (LONGSYS_MS || SYSBUCKET_MS) ? at() : 0; let lsArgs = null;
       if (LONGSYS_MS) { try { const esp0 = cpu.S[4] >>> 0; lsArgs = []; for (let i = 0; i < 8; i++) lsArgs.push('0x' + (cpu.dv.getUint32(esp0 + i * 4, true) >>> 0).toString(16)); } catch (_) { lsArgs = null; } }
       const frame = { childMs: 0, cbMs: 0, childCompileMs: 0, childInterp: 0, compile0: cpu.stats.compileMs, interp0: cpu.stats.interp };
       sysStack.push(frame);
@@ -163,6 +167,13 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         s.compileMs += Math.max(0, compileD - frame.childCompileMs);
         s.interp += Math.max(0, interpD - frame.childInterp);
         sysByEax.set(k, s);
+        if (SYSBUCKET_MS) {
+          const bi = Math.floor(lsStart * 1000 / SYSBUCKET_MS);
+          let bk = sysBuckets.get(bi);
+          if (!bk) { bk = { t: +(bi * SYSBUCKET_MS / 1000).toFixed(3), n: {}, exclMs: {} }; sysBuckets.set(bi, bk); }
+          bk.n[k] = (bk.n[k] || 0) + 1;
+          bk.exclMs[k] = +(((bk.exclMs[k] || 0) + excl)).toFixed(1);
+        }
         if (LONGSYS_MS && d >= LONGSYS_MS && longSys.length < 300) longSys.push({ t0: +lsStart.toFixed(3), t1: +at().toFixed(3), eax: '0x' + k, ms: +d.toFixed(1), exclMs: +excl.toFixed(1), hostMs: +(excl - cbExcl).toFixed(1), cbMs: +cbExcl.toFixed(1), depth: sysStack.length, args: lsArgs });
       }
     };
@@ -803,6 +814,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl, longSys,
+      sysBuckets: SYSBUCKET_MS ? { bucketMs: SYSBUCKET_MS, buckets: Array.from(sysBuckets.values()).sort((a, b) => a.t - b.t) } : null,
+      sysNames: SYSBUCKET_MS ? Object.fromEntries(Array.from(sysByEax.keys()).map((k) => [k, sysNameByNum.get(parseInt(k, 16)) || null])) : null,
       hostStats: globalThis.__wineHostStats || null, guiDiag: globalThis.__wineGuiDiag || null,   // §2.174 GetProp 快取/Peek 分布
       reqStats: globalThis.__wineReqStats ? (() => { const s = globalThis.__wineReqStats; const by = Object.entries(s.byCode || {}).map(([name, e]) => ({ name, n: e.n, ms: +e.ms.toFixed(1), varBytes: e.varBytes, replyVarBytes: e.replyVarBytes })).sort((a, b) => b.ms - a.ms); return { ...s, byCode: undefined, codeNames: undefined, reqTop: by.slice(0, 15), reqTopByN: by.slice().sort((a, b) => b.n - a.n).slice(0, 15) }; })() : null,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
