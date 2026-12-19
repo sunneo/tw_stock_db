@@ -91,6 +91,13 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 回答長幀窗內主執行緒在輪詢什麼（Peek/CallOneParam/GetProp）vs 等什麼（NtWait/Delay），
   // 與 frameStats 逐幀秒數對照即可算窗內 Peek 次數與 present（gui_frame）次數。
   const SYSBUCKET_MS = +(process.env.SAMPLER_SYSBUCKET_MS || 0); const sysBuckets = new Map();
+  // §2.234 fade 步進事件追蹤：SAMPLER_FADE_TRACE=1（預設關）記錄 Delay/NtWait/AlertByThreadId/
+  // palette 組呼叫的起訖秒/excl/深度/堆疊參數與 timeout int64（100ns，負=相對），
+  // SAMPLER_FADE_TRACE_FROM=秒（預設 35）只記該秒後，拆每步 guest/coop/host 佔比。
+  const FADE_TRACE = !!process.env.SAMPLER_FADE_TRACE;
+  const FADE_FROM = +(process.env.SAMPLER_FADE_TRACE_FROM || 35);
+  const FADE_EAX = new Set(['38', 'e9', 'e6', '1048', '1113', '1165', '116b', '10d4', '10bd']);
+  const fadeEvents = [];
   // onInt 會巢狀重入：宿主 callback（WndProc 等）回到客體執行、再陷阱進來。
   // sysMs 只計最外層（真正的牆鐘占比）；sysInclMs 是舊的逐層加總（會重複計算，僅供對照）。
   let sysMs = 0, sysInclMs = 0, sysMaxDepth = 0;
@@ -148,7 +155,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const oi = cpu.onInt;
     cpu.onInt = (vec, c) => {
       const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16);
-      const lsStart = (LONGSYS_MS || SYSBUCKET_MS) ? at() : 0; let lsArgs = null;
+      const lsStart = (LONGSYS_MS || SYSBUCKET_MS || FADE_TRACE) ? at() : 0; let lsArgs = null;
+      let fadeArgs = null, fadeTmo = null;
+      if (FADE_TRACE && FADE_EAX.has(k) && lsStart >= FADE_FROM && fadeEvents.length < 60000) {
+        try {
+          const esp0 = cpu.S[4] >>> 0; fadeArgs = [];
+          for (let i = 0; i < 8; i++) fadeArgs.push('0x' + (cpu.dv.getUint32(esp0 + i * 4, true) >>> 0).toString(16));
+          const tp = k === '38' ? cpu.dv.getUint32(esp0 + 12, true)
+            : k === 'e9' ? cpu.dv.getUint32(esp0 + 24, true)
+            : k === 'e6' ? cpu.dv.getUint32(esp0 + 12, true) : 0;
+          if (tp) fadeTmo = cpu.dv.getBigInt64(tp >>> 0, true).toString();
+        } catch (_) { fadeArgs = null; }
+      }
       if (LONGSYS_MS) { try { const esp0 = cpu.S[4] >>> 0; lsArgs = []; for (let i = 0; i < 8; i++) lsArgs.push('0x' + (cpu.dv.getUint32(esp0 + i * 4, true) >>> 0).toString(16)); } catch (_) { lsArgs = null; } }
       const frame = { childMs: 0, cbMs: 0, childCompileMs: 0, childInterp: 0, compile0: cpu.stats.compileMs, interp0: cpu.stats.interp };
       sysStack.push(frame);
@@ -174,6 +192,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
           bk.n[k] = (bk.n[k] || 0) + 1;
           bk.exclMs[k] = +(((bk.exclMs[k] || 0) + excl)).toFixed(1);
         }
+        if (fadeArgs) fadeEvents.push({ t0: +lsStart.toFixed(3), t1: +at().toFixed(3), eax: '0x' + k, ms: +d.toFixed(1), exclMs: +excl.toFixed(1), depth: sysStack.length, args: fadeArgs, tmo: fadeTmo });
         if (LONGSYS_MS && d >= LONGSYS_MS && longSys.length < 300) longSys.push({ t0: +lsStart.toFixed(3), t1: +at().toFixed(3), eax: '0x' + k, ms: +d.toFixed(1), exclMs: +excl.toFixed(1), hostMs: +(excl - cbExcl).toFixed(1), cbMs: +cbExcl.toFixed(1), depth: sysStack.length, args: lsArgs });
       }
     };
@@ -570,7 +589,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_SELECT_TRACE'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -814,6 +833,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl, longSys,
+      fadeEvents: FADE_TRACE ? fadeEvents : null,
       sysBuckets: SYSBUCKET_MS ? { bucketMs: SYSBUCKET_MS, buckets: Array.from(sysBuckets.values()).sort((a, b) => a.t - b.t) } : null,
       sysNames: SYSBUCKET_MS ? Object.fromEntries(Array.from(sysByEax.keys()).map((k) => [k, sysNameByNum.get(parseInt(k, 16)) || null])) : null,
       hostStats: globalThis.__wineHostStats || null, guiDiag: globalThis.__wineGuiDiag || null,   // §2.174 GetProp 快取/Peek 分布

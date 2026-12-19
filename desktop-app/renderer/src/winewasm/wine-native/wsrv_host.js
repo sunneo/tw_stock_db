@@ -1024,7 +1024,9 @@ function LIBC(w) {
         // 睡到下一個計時器：有 SharedArrayBuffer（跨來源隔離）用 Atomics.wait；沒有就忙等（Worker 裡 Atomics.wait 也要求 SAB）
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
         const coopWaitStart = Date.now(); pipeWaitStart = coopWaitStart;   // §2.163 協作式執行緒阻塞讓出計時
-        const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
+        // §2.234 Atomics.wait 在 Windows 粒度約 15.6ms（實測 1/3/5/10ms 全睡 15-16ms），
+        // 小睡改忙等才準（env WINE_HOST_SLEEP_BUSY_MS，預設 0=不變，A/B 量測用）。
+        const sleepMs = (ms) => { if (ms <= (+(process.env.WINE_HOST_SLEEP_BUSY_MS || 0))) { const t1 = performance.now() + ms; while (performance.now() < t1) { /* 忙等 */ } } else if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         let coopSpin = 0;   // §2.199 連續「coop 有進展不睡 timer」圈數（有界防餓死）
         let stallLastTrace = 0;   // §2.200 WINE_STALL_TRACE 長等待窗口取樣節流
         if (!globalThis.__wineT0) globalThis.__wineT0 = Date.now();
@@ -1077,6 +1079,8 @@ function LIBC(w) {
           // 立即 yield 後 cycle 中位 6ms、slice 2-7ms，Diablo 帶聲進 Tristram（§2.195）。
           // 有限 timeout 保持 50ms 規則（winmm 30ms 週期等待靠逾時返回，立即 yield＋
           // pendingYield 500ms 節流會讓它永遠等不到逾時）；wake 落入 waitQ 仍繞過節流。
+          // §2.234 有限等待 yield 門檻可調：WINE_COOP_YIELD_MS（預設 50ms 不變）。
+          // fade 步進時主執行緒 Delay 約 13ms，coop slice 坐滿 50ms 會把每步拉長；A/B 量測用。
           const coopInfWait = (() => {
             try {
               const tr = globalThis.__coopTrap;
@@ -1088,7 +1092,7 @@ function LIBC(w) {
               return !!off && w.dv().getUint32(esp + off, true) === 0;
             } catch (_) { return false; }
           })();
-          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && (coopInfWait || Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > 50)) {
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && (coopInfWait || Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > (+(process.env.WINE_COOP_YIELD_MS || 50)))) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;
@@ -1486,15 +1490,21 @@ function LIBC(w) {
   // timeout=NULL（無限等）且無就緒：睡 10ms 回 0，呼叫端自行重試（已知限制）。
   const hostSleepMs = (ms) => {
     if (!(ms > 0)) return;
+    // §2.234 同 pipe wait：小睡忙等（WINE_HOST_SLEEP_BUSY_MS，預設 0=不變）。
+    if (ms <= (+(process.env.WINE_HOST_SLEEP_BUSY_MS || 0))) { const end = performance.now() + ms; while (performance.now() < end) { /* 忙等 */ } return; }
     try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
     catch (_) { const end = performance.now() + Math.min(ms, 50); while (performance.now() < end) { /* 忙等 */ } }
   };
-  const selectImpl = (nfds, rP, wP, eP, tvP) => {
+  const selectImplInner = (nfds, rP, wP, eP, tvP) => {
     const readSet = (p) => { const s = []; if (p) for (let fd = 0; fd < Math.min(nfds, 1024); fd++) if (w.u8()[p + (fd >> 3)] & (1 << (fd & 7))) s.push(fd); return s; };
     const writeSet = (p, fds) => { if (!p) return; w.u8().fill(0, p, p + 128); for (const fd of fds) w.u8()[p + (fd >> 3)] |= (1 << (fd & 7)); };
     let rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
     let wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
-    if (!rReady.length && !wReady.length && typeof __wineCoopHook === 'function') {   // §2.163 睡前先跑協作式執行緒切片
+    // §2.234 短睡跳過睡前 coop（env WINE_SELECT_COOP_MIN_MS，預設 0=不變）：fade Delay 只要求 3ms，
+    // 睡前 coop slice 若佔約 11ms，Delay 實際約 14ms；A/B 量測短睡門檻對 stall/聲音的影響。
+    const tvMs0 = tvP ? Number(w.dv().getBigInt64(tvP, true)) * 1000 + Number(w.dv().getBigInt64(tvP + 8, true)) / 1000 : null;
+    const coopMinMs = +(process.env.WINE_SELECT_COOP_MIN_MS || 0);
+    if (!rReady.length && !wReady.length && typeof __wineCoopHook === 'function' && !(tvMs0 !== null && tvMs0 <= coopMinMs)) {   // §2.163 睡前先跑協作式執行緒切片
       __wineCoopHook(true);
       rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
       wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
@@ -1531,6 +1541,23 @@ function LIBC(w) {
     } else hostSleepMs(10);
     writeSet(rP, []); writeSet(wP, []); writeSet(eP, []);
     return 0;
+  };
+  // §2.234 select 量測：WINE_SELECT_TRACE=1（預設關）彙總 tvMs 與實際 duration 直方圖，
+  // 回答 Delay 3ms 為何實際約 14ms（timeout 被放大 vs host 睡眠粒度）。
+  const selStats = new Map(); let selN = 0;
+  const selectImpl = (nfds, rP, wP, eP, tvP) => {
+    if (!process.env.WINE_SELECT_TRACE) return selectImplInner(nfds, rP, wP, eP, tvP);
+    const tvMs = tvP ? Number(w.dv().getBigInt64(tvP, true)) * 1000 + Number(w.dv().getBigInt64(tvP + 8, true)) / 1000 : null;
+    const t0 = performance.now();
+    try { return selectImplInner(nfds, rP, wP, eP, tvP); } finally {
+      const dur = performance.now() - t0;
+      const key = (tvMs === null ? 'null' : tvMs <= 1 ? '<=1' : tvMs <= 5 ? '1-5' : tvMs <= 20 ? '5-20' : tvMs <= 100 ? '20-100' : '>100')
+        + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning ? '/coop' : '/main');
+      const st = selStats.get(key) || { n: 0, tvSum: 0, durSum: 0, durMax: 0 };
+      st.n++; st.tvSum += tvMs || 0; st.durSum += dur; st.durMax = Math.max(st.durMax, dur);
+      selStats.set(key, st);
+      if (++selN % 2000 === 0) console.log('SELTRACE', JSON.stringify(Array.from(selStats.entries()).map(([k, v]) => [k, v.n, +(v.tvSum / v.n).toFixed(2), +(v.durSum / v.n).toFixed(2), +v.durMax.toFixed(1)])));
+    }
   };
   L.__select64 = selectImpl;
   L.select = selectImpl;

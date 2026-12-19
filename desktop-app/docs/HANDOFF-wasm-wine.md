@@ -3162,3 +3162,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：goal files diablo-tristram-2026-12-19-248.png（320471 bytes，md5 218af51a，PNG 驗證並目視 Tristram 乾淨無雜訊/色偏、紅藍球與 horn 顏色正常）；diablo-menu-2026-12-19-248.png（175957 bytes，md5 1f4d7369）menu16 截圖 banner 矩形雜訊仍在（已知狀態，本輪無繪圖 code 變更，未回退任何 idiom）。
 - **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待 22:00 後彙總（領導主 repo 發佈／授權 VM 建置回傳／更換或分段 minifier）；他人 9 個 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) fade 每步拆分（Delay timeout 值、coop 切片長度、guest palette 計算）＋coop quantum A/B；(2) tail OOB present 計數定值；(3) tcache modMs 約 1.05 秒＋preload 約 1.20 秒地板；之後 Storm blitter idiom、DLL AOT、overlay、WinQuake underrun、menu banner 雜訊。
+
+## 2.234 fade Delay 3ms 被放大到約 14ms 的根因與短睡 knob（2026-12-19 22:1x-22:5x 輪，Muse 推進）
+
+- **接手狀態**：§2.233 後前輪留有未提交的 fade/coop knob（wsrv_host.js：WINE_COOP_YIELD_MS、WINE_HOST_SLEEP_BUSY_MS、WINE_SELECT_COOP_MIN_MS、WINE_SELECT_TRACE；m0_run.js：WINE_COOP_PENDING_MS、WINE_COOP_SLICE_INSTR；x86_sampler.js：SAMPLER_FADE_TRACE）與 warm249a-g 量測，但各跑 Delay 中位仍約 14ms、SELTRACE 零行——knob 實際未生效。
+- **根因（env 白名單雙層攔截）**：bundle 內 process.env 是 web/shims.js 的空物件；sampler 轉發清單與 web/worker_entry.js 的 msg.env 白名單都未含新 knob，host 端設的 env 進不了 bundle。本輪兩處各加 6 個 key（worker_entry 值原樣保留，預設不設=行為不變），重建 worker250.js bundle（977370 bytes，knob 字串計數驗證），node --check 四檔全過。另 SAMPLER_FADE_TRACE 事件上限 6000 會被 NtWait 灌滿（FROM=20 時 fade 前已滿），提高到 60000。
+- **量測（同條件腳本、no-walk、tcache245 warm、52 秒 deadline；22:00 後主機負載使時間軸漂移約 6 秒，town 秒/幀跨跑不可直接比，以逐事件 Delay 為主指標）**：baseline warm250g Delay（tmo=-30000，即請求 3ms）n=34 中位 14.2ms、p90 14.8ms、步進間隔中位 23ms；treatment warm250h（WINE_SELECT_COOP_MIN_MS=5＋WINE_HOST_SLEEP_BUSY_MS=5）Delay n=100 中位 3.0ms、p90 3.1ms、步進間隔中位 4ms——Delay 回到請求值。對照組 warm250e/f 同方向（Delay excl 總量 2237ms/37 次 → 681ms/37 次）。機制：短睡跳過睡前 coop slice（約 11ms）＋小睡忙等避開 Atomics.wait 約 15.6ms 粒度。
+- **秒數**：warm250h busy 16.61 秒、esc 5979、town >=44 秒 median 0.106、p90 0.325 秒/幀（n=42）；同晚 baseline warm250a（knob 未生效、時間軸較早）busy 16.32 秒、median 0.084、p90 0.191（n=36）——負載漂移下不宣稱 town fps 改善。fade present 長間隔 warm250h 1.72/1.67/1.40 秒 vs warm250a 2.20/1.52/1.49 秒：Delay 段已壓掉，stall 剩餘主體是 NtWait coop 切片（§2.232/233），下一步量 coop slice 在 fade 窗的佔比並 A/B WINE_COOP_YIELD_MS/WINE_COOP_PENDING_MS/WINE_COOP_SLICE_INSTR（本輪已可轉發）。
+- **聲音**：warm250h wav 45.64 秒 RMS 2387、peak 29160（baseline warm250a 45.56 秒 RMS 2102）；短睡跳過 coop 未見掉音跡象，dropped 指標本輪未量，下輪翻預設前補。
+- **視覺**：goal files diablo-tristram-2026-12-19-250.png（320448 bytes，md5 b9cd26f0，PNG 驗證並目視 Tristram 乾淨、紅藍球與 horn 正常）、diablo-menu-2026-12-19-250.png（175957 bytes，md5 1f4d7369，與 baseline 相同，banner 矩形雜訊為已知狀態、非本輪退化）。本輪無繪圖 code 變更。
+- **預設值決策**：knob 維持預設關。翻預設（SELECT_COOP_MIN=5、HOST_SLEEP_BUSY=5）前須補 WinQuake underrun A/B＋Diablo 重複跑＋dropped 指標，確認 coop 音訊不被短睡餓死。
+- **deploy**：未 deploy，PATCH_VERSION 805、下一版 806，minify 卡點待使用者決定（領導主 repo 發佈／授權 VM 建置回傳／更換或分段 minifier）；他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) fade 窗 NtWait coop 切片拆分＋YIELD/PENDING/SLICE knob A/B；(2) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(3) tail OOB present 計數定值；之後 Storm blitter idiom、DLL AOT、overlay、menu banner 雜訊。

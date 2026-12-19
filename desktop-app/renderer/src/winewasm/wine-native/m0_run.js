@@ -769,7 +769,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           for (let k = 0; k < coopThreads.length; k++) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
             if (cand.state !== 'new' && cand.state !== 'runnable') continue;
-            if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < 500) continue;
+            // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
+            if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (+(process.env.WINE_COOP_PENDING_MS || 500))) continue;
             th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
           }
           if (!th) return false;
@@ -824,7 +825,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
             console.log('COOP slice start eip=' + hx(th.eip));
-            const r = cpu.runSlice(th.eip, 300000); th.slices++;
+            const r = cpu.runSlice(th.eip, +(process.env.WINE_COOP_SLICE_INSTR || 300000)); // §2.234 slice 指令預算可調（預設 300k 不變） th.slices++;
             th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
             if (th.slices <= 5 || r.reason !== 'budget') console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
             if (r.reason === 'halt') { th.state = 'done'; console.log('COOP thread done slices=' + th.slices); }
