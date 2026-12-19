@@ -414,6 +414,110 @@
       k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));                    // idiom if、dispatch if、（分派樹 if×dispDepth）、outer loop
       emit(op.end);
     };
+
+    // §2.271 byte-xor80 idiom recompile：自我跳躍區塊恰為
+    //   mov r8,[IDX+SRC+d0]; inc IDX; sub/xor/add r8,0x80; cmp LIM,IDX;
+    //   mov [IDX+DST+d1],r8; jg head
+    // （WinQuake SNDDMA paint 轉換迴圈 0x4105b6，entryDiag exec 第一名 20%；
+    // sub/add/xor 0x80 對 byte 等價）時，入口檢查 n=LIM-IDX（有號）、範圍、
+    // 頁權限與重疊（dst<=src 或不重疊，前向 word 迴圈語意與逐 byte 相同），
+    // 成立就以 i32 word 迴圈一次轉換（load32^0x80808080），尾 byte 補齊；
+    // 不成立落回原逐 byte 迴圈，fault 語意不變。jitDisable=xoridiom 可關（A/B）。
+    const matchXorLoop = (sc, eip) => {
+      const I = sc.instrs;
+      if (I.length !== 6 || sc.end !== 'jcc') return null;
+      const a = I[0], b = I[1], c = I[2], d = I[3], e2 = I[4], f = I[5];
+      const plainM = (m) => m && m.k === 'm' && m.scale === 1 && m.base >= 0 && m.index >= 0 && !m.gs && !m.fs;
+      if (!(b.op === 'incdec' && b.delta === 1)) return null;
+      const IDX = b.d;
+      if (!(a.op === 'gx' && a.k === 'mov' && a.size === 8 && a.dst.k === 'r8' && plainM(a.src))) return null;
+      const SRC = a.src.base === IDX ? a.src.index : (a.src.index === IDX ? a.src.base : -1);
+      if (SRC < 0 || SRC === IDX) return null;
+      if (!(c.op === 'gx' && c.k === 'alu' && (c.alu === 'sub' || c.alu === 'xor' || c.alu === 'add') && c.size === 8 && c.write && c.dst.k === 'r8' && c.dst.r === a.dst.r && c.src.k === 'i' && (c.src.v & 0xff) === 0x80)) return null;
+      if (!(d.op === 'gx' && d.k === 'alu' && d.alu === 'cmp' && d.size === 32 && !d.write && d.dst.k === 'r' && d.src.k === 'r' && d.src.r === IDX)) return null;
+      const LIMR = d.dst.r;
+      if (!(e2.op === 'gx' && e2.k === 'mov' && e2.size === 8 && plainM(e2.dst) && e2.src.k === 'r8' && e2.src.r === a.dst.r)) return null;
+      const DST = e2.dst.base === IDX ? e2.dst.index : (e2.dst.index === IDX ? e2.dst.base : -1);
+      if (DST < 0 || DST === IDX) return null;
+      const R8 = a.dst.r, RR = R8 & 3;
+      const regs = [IDX, SRC, DST, LIMR, RR];
+      if (new Set(regs).size !== regs.length) return null;
+      if (!(f.op === 'jcc' && f.cc === 15 && f.target === eip)) return null;
+      return { IDX, SRC, DST, LIMR, d0: a.src.disp | 0, d1: e2.dst.disp | 0, R8, RR, fall: sc.fall };
+    };
+    const emitXorIdiom = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      // A = n = LIMR-IDX（有號差），NEXT = src0，EA = dst0，T2 = ok
+      lg(m.LIMR); lg(m.IDX); emit(op.i32_sub); ls(A);
+      lg(m.SRC); lg(m.IDX); emit(op.i32_add); if (m.d0) { k32(m.d0); emit(op.i32_add); } ls(NEXT);
+      lg(m.DST); lg(m.IDX); emit(op.i32_add); k32(m.d1 + 1); emit(op.i32_add); ls(EA);
+      k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      lg(m.LIMR); lg(m.IDX); emit(op.i32_gt_s); andOk();            // 有號 LIMR>IDX（防差值回繞假陽性）
+      cmpOk(A, 16, op.i32_ge_s); cmpOk(A, 0x100000, op.i32_le_s);   // n 門檻短路：小 n 走原迴圈
+      cmpOk(NEXT, 4096, op.i32_ge_u); cmpOk(EA, 4096, op.i32_ge_u);
+      for (const baseLocal of [NEXT, EA]) {                          // end = base+n 不回繞、<= LIM
+        lg(baseLocal); lg(A); emit(op.i32_add); ls(B);
+        lg(B); lg(baseLocal); emit(op.i32_ge_u); andOk();
+        cmpOk(B, LIM, op.i32_le_u);
+      }
+      lg(EA); lg(NEXT); emit(op.i32_le_u);                          // dst<=src 或 dst>=src+n（前向 word 安全）
+      lg(EA); lg(NEXT); lg(A); emit(op.i32_add); emit(op.i32_ge_u); emit(op.i32_or); andOk();
+      if (PP) {
+        for (const [baseLocal, need] of [[NEXT, 1], [EA, 2]]) {     // 逐頁檢查 src 讀 / dst 寫
+          lg(baseLocal); lg(A); emit(op.i32_add); ls(B);
+          lg(baseLocal); k32(-4096); emit(op.i32_and); ls(T1);
+          emit(op.block); emit(op.loop);
+          lg(T1); lg(B); emit(op.i32_ge_u); emit(op.br_if(1));
+          lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); andOk();
+          lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+          emit(op.br(0)); emit(op.end); emit(op.end);
+        }
+      }
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);   // 計數共用 slot 27 hits、28 bytes、29 declines、30 declinesBig
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_s); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(A); emit(op.i32_add); emit(op.i32_store(0));
+      if (shared) { k32(FUEL); lg(A); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(6); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      // word 迴圈：R = i；while i+4<=n store32(dst+i, load32(src+i)^0x80808080)
+      k32(0); ls(R);
+      emit(op.block); emit(op.loop);
+      lg(R); k32(4); emit(op.i32_add); lg(A); emit(op.i32_gt_u); emit(op.br_if(1));
+      lg(EA); lg(R); emit(op.i32_add);
+      lg(NEXT); lg(R); emit(op.i32_add); emit(op.i32_load(0)); k32(0x80808080); emit(op.i32_xor);
+      emit(op.i32_store(0));
+      lg(R); k32(4); emit(op.i32_add); ls(R);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      // tail byte 迴圈
+      emit(op.block); emit(op.loop);
+      lg(R); lg(A); emit(op.i32_ge_u); emit(op.br_if(1));
+      lg(EA); lg(R); emit(op.i32_add);
+      lg(NEXT); lg(R); emit(op.i32_add); emit(op.i32_load8_u(0)); k32(0x80); emit(op.i32_xor);
+      emit(op.i32_store8(0));
+      lg(R); k32(1); emit(op.i32_add); ls(R);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      // 結尾狀態：r8 = 最後轉換 byte、IDX = LIMR、旗標＝cmp LIMR,IDX（相等：ZF/PF=1，其餘 0）
+      lg(EA); lg(A); emit(op.i32_add); k32(1); emit(op.i32_sub); emit(op.i32_load8_u(0)); ls(T1);
+      const sh = m.R8 >= 4 ? 8 : 0;
+      lg(m.RR); k32(~(0xff << sh)); emit(op.i32_and);
+      lg(T1); if (sh) { k32(8); emit(op.i32_shl); }
+      emit(op.i32_or); ls(m.RR);
+      lg(m.LIMR); ls(m.IDX);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
+      emit(op.end);
+    };
     const tLive0 = tm ? nowMs() : 0;
     if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
@@ -3789,6 +3893,7 @@
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
+      if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
@@ -3926,7 +4031,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 18;   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 19;   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

@@ -365,3 +365,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 根因：title dialog 頭 4 次 present（present 5-8）ddraw palette 全零（Storm fade palette 未設），GDI palette 掃描候選被 multi-channel gate 拒，fallback 用到 logo/Smacker 期在 main window target 下 cache 的藍 palette，title indices 被呈現成藍底黑矩形（mean RGB 約 23,24,77 起，約 0.38 秒）。
 - 修復：pal cache 記錄填入時的 present target，fallback 只限同 target；跨 target stale cache 改直送全零 ddraw palette（黑＝fade-from-black 起點），不用 DIB_PAL_COLORS（預設 palette 黃綠垃圾，實測 mean 203,208,60）。ring type23 記錄每 present 的 rgbnz/bright/got/scan/cache_nz/target 供 memscan 診斷。
 - 驗證：worker298 title 逐幀 f0004-6 全黑、f0007 起紅 fade（mean 4,2,0→23,9,2），t18/t21 hash 與修復前相同；全程到 name banner/殘字乾淨。
+
+## §2.271 WinQuake loading/demo 口徑與 byte-xor80 idiom（2026-12-20）
+
+- 口徑更正：WinQuake 11.5-14.2 秒密集幀是 console loading 畫面 present（截圖 hash 不變），demo 本體在約 6.6-7.1 秒客體純運算 gap 後才開始，median 約 0.72-1.0 秒/幀；整體 frame median 被 loading 幀稀釋，不可作 demo fps。效能目標 demo 破 0.05 秒/幀不變。
+- 區塊：`x86_jit.js` matchXorLoop/emitXorIdiom（§2.240 copy idiom 旁，selfLoop hook，TCACHE_VERSION 19）；`x86_xor_idiom_diff_test.js` 差分測試。
+- 形狀：`mov r8,[IDX+SRC+d0]; inc IDX; sub/xor/add r8,0x80; cmp LIM,IDX; mov [IDX+DST+d1],r8; jg head`（SNDDMA paint，entryDiag exec 20%）。入口驗有號 n、範圍、逐頁權限、重疊（dst<=src 或不重疊），word 迴圈 load32^0x80808080＋tail，結尾狀態精確還原，不成立落回原迴圈；jitDisable=xoridiom A/B。
+- 驗證：213 cases 差分 0 fails；WinQuake idiom hits 121/bytes 1615948 確定性，busy 27.60 vs 28.79 秒（單跑、host 漂移不宣稱 fps），demo 截圖乾淨、聲音小聲/aheadSec 未關。
