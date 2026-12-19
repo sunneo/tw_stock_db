@@ -544,6 +544,44 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     check(run53(false, rc, seed) === run53(true, rc, seed), 'x87 PC53 inline 差分 rc=' + rc + ' seed=' + seed);
 }
 
+// ---------- x87 fsin/fcos f64 多項式 inline（§2.205，僅 x87Pc64As53 近似層） ----------
+// fldcw PC64; loop: fld m64[ebx]; fsin; fstp m64[edx]; fld m64[ebx]; fcos; fstp m64[edx+8]; ebx+=8; edx+=16
+{
+  const vals217 = [0, -0, 0.5, -2.7, 3.141592653589793, 6.283185307179586, 31.9, -31.9, 276.0, 5000, 1e300];
+  const runSin = (jit, approx) => {
+    const c = mkCpu(jit, 1);
+    if (approx) c.x87Pc64As53 = true;
+    const code = [0xbb,0,0x40,0,0, 0xba,0,0x41,0,0, 0xb9,vals217.length,0,0,0, 0xd9,0x6b,0x60];
+    const loopAt = PROG + 0x800 + code.length;   // 避開前面測試在 PROG 的區塊位址（tcache 跨實例）
+    code.push(0xdd,0x03, 0xd9,0xfe, 0xdd,0x1a, 0xdd,0x03, 0xd9,0xff, 0xdd,0x5a,8,
+              0x83,0xc3,8, 0x83,0xc2,16, 0x49);
+    const rel = loopAt - (PROG + 0x800 + code.length + 2);
+    code.push(0x75, rel & 255, 0xdf,0xe0, 0xc3);
+    load(c, PROG + 0x800, code);
+    vals217.forEach((v, i) => c.dv.setFloat64(DATA + 8 * i, v, true));
+    c.dv.setUint16(DATA + 96, 0x033f, true);   // PC64 RC0 例外全遮罩
+    prep(c);
+    c.fpu = { cw: 0x033f, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x800);
+    const out = vals217.map((v, i) => [c.dv.getFloat64(DATA + 0x100 + 16 * i, true),
+                                        c.dv.getFloat64(DATA + 0x100 + 16 * i + 8, true)]);
+    return { out, sw: c.S[0] & 0xffff };
+  };
+  const approx217 = runSin(true, true), exact217 = runSin(false, false), jitExact217 = runSin(true, false);
+  vals217.forEach((v, i) => {
+    if (Math.abs(v) <= 4096) {
+      check(Math.abs(approx217.out[i][0] - Math.sin(v)) <= 2e-15, 'fsin approx ' + v);
+      check(Math.abs(approx217.out[i][1] - Math.cos(v)) <= 2e-15, 'fcos approx ' + v);
+    } else {
+      // |x|>4096 gate 擋下走 escape：與直譯器逐位元相同（1e300 為 C2 超範圍原值）
+      check(approx217.out[i][0] === exact217.out[i][0] && approx217.out[i][1] === exact217.out[i][1], 'fsin/fcos escape ' + v);
+    }
+    check(jitExact217.out[i][0] === exact217.out[i][0] && jitExact217.out[i][1] === exact217.out[i][1], 'fsin/fcos 旗標關 exact ' + v);
+  });
+  check((approx217.sw & 0x400) !== 0, 'fsin 1e300 C2 超範圍旗標');
+}
+
 
 // ---------- x87 m64 運算元 hi word 不被 loadRegOp 覆寫（§2.149 回歸） ----------
 // fld m64 0; fcom m64 2.5 -> C0（lt）；fld m64 1.5; fmul m64 2.5; fstp m64 -> 3.75

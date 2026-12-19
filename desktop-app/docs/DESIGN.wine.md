@@ -197,3 +197,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - deploy v805（§2.203）：§2.199-§2.202 上線（desktop-app a7fc92f6f、patch 7f74f5d21、manifest 805/123 md5 全核對）；Diablo 帶聲 0.094 秒/幀。下一版 806。
 
 - §2.204 WinQuake PC64：CW=0x33f 使 x87 arith 全 escape（58886/61681）；新增預設關的 x87Pc64As53 A/B 開關（PC64 走 f64 路徑，53 位元捨入非 exact），esc→11634、median 0.411→0.337 秒/幀、q20 hash 不變。exact PC64 待 64 位元 mantissa mirror。
+
+- §2.205 fsin/fcos inline（僅 x87Pc64As53 近似層）：quadrant reduction（Cody-Waite pi/2 hi/lo/lo2）＋|r|<=pi/4 多項式（sin r^15／cos r^14），gate |x|<=4096（WinQuake sin table 角度至 276 rad）；WinQuake esc 11634→2783、q20 hash 不變；TCACHE_VERSION 3。旗標關走 escape 保 80 位元 exact。

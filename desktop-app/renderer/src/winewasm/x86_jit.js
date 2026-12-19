@@ -2102,6 +2102,7 @@
         else if (b === 0xdd && (reg === 4 || reg === 5)) { kind = 'fcomReg'; popAfter = reg === 5; }
         else if (b === 0xdc && (reg === 2 || reg === 3)) { kind = 'fcomReg'; popAfter = reg === 3; }
         else if (b === 0xd9 && reg === 7 && i === 2) kind = 'fsqrt';
+        else if (b === 0xd9 && reg === 7 && (i === 6 || i === 7) && x87Pc64As53) kind = i === 6 ? 'fsin' : 'fcos';   // §2.205 fsin/fcos f64 多項式（僅 §2.204 近似層；旗標關走 escape 保 80 位元 exact）
         else if (b === 0xd9 && reg === 7 && i === 4) kind = 'frndint';
         else if (b === 0xdf && reg === 4 && i === 0) kind = 'fnstsw';
         else if (b === 0xd9 && reg === 5 && (i === 0 || i === 6)) kind = 'fldConst';   // fld1/fldz（其餘常數非 24/53 精確，mirror 存不下 64 位元 m，走 escape）
@@ -2348,6 +2349,13 @@
         gateAnd(() => { emit(op.local_get(FPATH)); });
         gateRegF64(FPD, FAM, FAE, -450, 450);
         gateAnd(() => { emit(op.local_get(FAN)); emit(op.i32_eqz); emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.i32_or); });
+      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205：PC53/PC64-as53＋RC0＋f64 可載入＋|x|<=4096（Cody-Waite hi 32 位元尾數，k*hi 精確；WinQuake sin table 角度至 276 rad）
+        topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
+        gateCommon(false); pc53Gate();
+        gateAnd(() => { emit(op.local_get(FPATH)); });
+        gateRegF64(FPD, FAM, FAE, -450, 450);
+        loadRegF64(FPD, FAN, FAM, FAE, F0);
+        gateAnd(() => { emit(op.local_get(F0)); emit(op.f64_abs); emit(op.f64_const(4096)); emit(op.f64_le); });
       } else if (kind === 'fnstsw') {
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
       } else if (kind === 'fiArith' || kind === 'fiCom') {   // §2.153 整數 arith/com：f64 路徑（PC53 或 PC24 round24）
@@ -2662,6 +2670,40 @@
           () => { emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_ne); },
           () => { emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_gt); });
         storeF64Result(FPD, F2);
+      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205：k=round(x*2/pi)，r=x-k*pi/2（Cody-Waite hi/lo/lo2），|r|<=pi/4 多項式（sin 至 r^15、cos 至 r^14，絕對誤差 ~1e-15，非正確捨入）
+        emit(op.local_get(F0)); emit(op.f64_const(0.6366197723675814)); emit(op.f64_mul); emit(op.f64_nearest); emit(op.local_set(F1));   // k
+        emit(op.local_get(F1)); emit(op.i32_trunc_sat_f64_s); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FTMP));   // q=k&3
+        emit(op.local_get(F0));
+        emit(op.local_get(F1)); emit(op.f64_const(1.5707963267341256)); emit(op.f64_mul); emit(op.f64_sub);
+        emit(op.local_get(F1)); emit(op.f64_const(6.077100506506192e-11)); emit(op.f64_mul); emit(op.f64_sub);
+        emit(op.local_get(F1)); emit(op.f64_const(3.5215598651832e-27)); emit(op.f64_mul); emit(op.f64_sub);
+        emit(op.local_set(F2));   // r
+        emit(op.local_get(F2)); emit(op.local_get(F2)); emit(op.f64_mul); emit(op.local_set(F3));   // z=r*r
+        const horner = (coef, dst) => {
+          emit(op.f64_const(coef[coef.length - 1])); emit(op.local_set(dst));
+          for (let j = coef.length - 2; j >= 0; j--) {
+            emit(op.local_get(dst)); emit(op.local_get(F3)); emit(op.f64_mul);
+            emit(op.f64_const(coef[j])); emit(op.f64_add); emit(op.local_set(dst));
+          }
+        };
+        horner([1, -1/6, 1/120, -1/5040, 1/362880, -1/39916800, 1/6227020800, -1/1307674368000], F4);
+        emit(op.local_get(F2)); emit(op.local_get(F4)); emit(op.f64_mul); emit(op.local_set(F4));   // s=sin(r)
+        horner([1, -1/2, 1/24, -1/720, 1/40320, -1/3628800, 1/479001600, -1/87178291200], F5);   // c=cos(r)
+        emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.if_void);
+        emit(op.local_get(kind === 'fsin' ? F5 : F4)); emit(op.local_set(F2));
+        emit(op.else);
+        emit(op.local_get(kind === 'fsin' ? F4 : F5)); emit(op.local_set(F2));
+        emit(op.end);
+        if (kind === 'fsin') { emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_shr_u); }
+        else { emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_const(1)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); }
+        emit(op.if_void);
+        emit(op.local_get(F2)); emit(op.f64_neg); emit(op.local_set(F2));
+        emit(op.end);
+        emit(op.local_get(FSW)); emit(op.i32_const(~0x600)); emit(op.i32_and); emit(op.local_set(FSW));   // C1=C2=0（|x|<=4096 不超範圍）
+        emit(op.local_get(F0)); emit(op.f64_const(0)); emit(op.f64_ne); emit(op.if_void);
+        emit(op.local_get(FSW)); emit(op.i32_const(0x20)); emit(op.i32_or); emit(op.local_set(FSW));   // PE（x!=0 近似必 inexact；sticky 只置不清）
+        emit(op.end);
+        storeF64Result(FPD, F2);
       } else if (kind === 'ftst') {   // §2.177：setCC（C3C2C0），C1 不動
         loadRegF64(FPD, FAN, FAM, FAE, F0);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x4500)); emit(op.i32_and); emit(op.local_set(FSW));
@@ -2941,7 +2983,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 2;   // v2：整段 range hash（v1 逐指令 mix，keyMs 0.67s/Diablo）
+  const TCACHE_VERSION = 3;   // v3：§2.205 fsin/fcos inline codegen 變更（v2 整段 range hash；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
