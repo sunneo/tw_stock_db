@@ -3408,3 +3408,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **效能**：WinQuake median 0.107-0.111 秒/幀（目標破 0.05），主成本長 stall（compile 6.5 秒/跑 + coop 餓輸入）與 busy 佔比；Diablo town 沿用 §2.251 約 0.064 秒/幀，本輪未量。修復不得以慢換。
 - **下一步**：(1) 錄影腳本 tilde@約 8 秒 + 等 demo 露出，逐 frame 審計 console→3D 移動+HUD 後才交付新錄影；查 6.6 秒 stall 組成（compile burst/coop）與頂部殘條 present 覆蓋。(2) dsound SetVolume/paint peak log，定位 peak 1163/1297 上限來源（guest volume vs shim gain vs 11025 paint 縮放）。(3) Diablo title/class/name copy-back（§2.255 下一步 1）與 banner 雜訊仍未關。
 - **狀態**：本輪無程式碼變更（純量測定位）；回歸沿用 §2.254 全綠。
+
+## 2.257 WinQuake 音量定位：dsound vol=0 全開、小聲在 guest paint（volume cvar 預設 0.7、無 config.cfg）；tilde@8 秒 demo 露出、stall=compile burst（2026-12-20 04:0x 輪，Muse 推進）
+
+- **實查**：領導 PATCH_VERSION 806 不變，不搶發、未 push。worker HEAD 081333cc2（§2.256）；他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **音量鏈逐層排除**：dsound_shim.c send_scaled 已套 gain_q16 並把 volume 編進 WAP1 reserved（bit31|(vol+10000)<<16|id）；wsrv_host 解出 volume、worker_entry PCM_AUDIO 只記錄不重套（無 double attenuation）；pcm_bridge 線性內插不縮放。q273a/q273b PCM_AUDIO 全部 stream=2 vol=0（全開）、rate 11025 ch2 bits16，max peak 1163/1297——小聲在 guest paint 本身，不是 shim/host gain。game 目錄無 .cfg/.ini（COULDN'T EXEC CONFIG.CFG），volume cvar 走預設 0.7。
+- **q274（36 秒、tilde vk192@8.06 秒、`+volume 1 +scr_conspeed 10000`、tcache228）**：wav 5284120 bytes，0-7 秒靜音，8-23 秒 RMS 42.6-222.1、peak 上限 1664（q273b 同段 RMS 32-144、peak 1297；demo 相位不同不單宣稱倍率，方向與 0.7->1 一致），24-28 秒 RMS 36.3-85.0、peak 456-1088。結論：volume cvar 有效、ambient loop 本身小（peak 約 -26dB），host 端不做 normalization（會破 Diablo 平衡）；錄影腳本帶 `+volume 1`，且要等 demo 進到有槍聲/門聲段才驗音量，不得以 ambient peak 宣稱聲音正常或已修。
+- **畫面**：q10/q16 hash 9c492b5 console 全屏；q24 console 半開（上半 console 文字、下半 3D+HUD health 100/ammo 25，stall 凍結滑出中段）；q33 乾淨 3D demo、視角已移動（goal files winquake-demo-2026-12-20-274.png 60401 bytes，已逐張目視）。tilde 提前到 8 秒仍被 stall 餓：frame gaps 9.44+2.59、14.39+6.69、21.09+4.10 秒。
+- **效能/stall 組成**：131112 共 45 幀、median 0.103 秒/幀、p90 1.723 秒/幀、busy 25.72/36 秒、esc 72。JIT compile 1761 塊 6079ms（busy 的 24%）、tcache hits 1671/misses 511（put 有 writeback，miss 是新路徑塊）、tcachePreload 875ms。6.7 秒 gap 與 compile burst 同量級，sysTop 最大單項 NtWriteFile 487ms/150 次、NtGdiStretchBlt 148ms/374 次——stall 不是單一 syscall，是 compile+interp 忙碌餓 present/input。目標 median 破 0.05 仍遠；下一步壓 compile（miss 塊 gen/mod 成本、AOT 預編 demo 路徑）與 present 路徑，不得以慢換 bug 修復。
+- **下一步**：(1) Diablo title/class/name copy-back（§2.255 下一步 1，SAMPLER_CALLS 追 diabloui timer/SBltROP3）仍未關，優先於新錄影。(2) WinQuake 錄影腳本：tilde@8 秒 + `+volume 1` + 等 demo 露出後再算驗收段，逐 frame 審計 console 半開不入片、聲音進槍聲段驗 peak/RMS。(3) compile burst：量 miss 511 塊的 eip 分佈（demo 新路徑 vs 每跑重編），tcache key 是否含位址導致假 miss。
+- **狀態**：本輪無程式碼變更（純量測定位）；回歸沿用 §2.254 全綠。

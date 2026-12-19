@@ -350,3 +350,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：§2.252 熱區比對把 sharedSync 484->101ms、compare 1.40GB->159MB；diff 樣本 first/last 約 704-800，熱區 8192 仍多比約 6KB/次。
 - **實作**：WINE_SHARED_HOT_BYTES 預設 8192->2048（=8192 回舊、0=舊全掃）；冷區有界全掃（100ms/256 次）不變，正確性不靠熱區大小、只影響冷變更發現延遲上限內的比對量。
 - **量測（A/B/A 同腳本 46 秒、tcache258 warm、worker269 bundle+env）**：8192 d271a/d271c compare 155.6/154.1MB、sharedSync 113.5/113.8ms、town median -/0.078 秒/幀、peek 226223/214524；2048 d271b compare 92.9MB（-40%）、sharedSync 99.7ms（-12%）、town median 0.079 秒/幀、peek 219811。changedBytes 三跑皆約 1.50-1.52MB、輸入 28 全送達、截圖 hash 不變。不宣稱 fps，省 host 比對。
+
+- 2026-12-20 §2.257：WinQuake 音量鏈定位——dsound vol=0 全開、host 不重套 gain，小聲在 guest paint（volume cvar 預設 0.7、無 config.cfg；`+volume 1` peak 1297->1664 方向一致）；host 不做 normalization。效能目標不變：Diablo town median ~0.064 秒/幀先破 0.05 再往 0.030、WinQuake median 0.103 秒/幀破 0.05；主成本 JIT compile burst（6.08 秒/跑、tcache miss 511）餓 present/input，壓 compile/AOT 與 present 路徑，bug 修復不得以慢換、fps 不得掩蓋畫面/聲音 bug。
