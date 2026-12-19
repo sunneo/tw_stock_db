@@ -24,7 +24,7 @@ function prep(cpu, regs) {
   cpu.dv.setUint32(ESP0, X.HALT, true);
 }
 // 狀態比對：不含燃料槽（slot 14）——它是計數器，直譯與翻譯扣的時機不同（見 x86_subset.js 的 FUEL_SLOT）
-function stateOf(cpu) { const a = Array.from(cpu.S); a[14] = 0; return a; }
+function stateOf(cpu) { const a = Array.from(cpu.S); a[14] = 0; for (let i = 101; i <= 116; i++) a[i] = 0; return a; }   // slot 101..116 = m64 mirror（§2.208，僅 mirrorOut 維護，inline 不更新）
 // 比對用的記憶體視窗（程式、資料、堆疊）
 function windowOf(cpu) { return Array.from(new Uint8Array(cpu.buf, 0x0f00, 0x9000 - 0x0f00)); }
 
@@ -617,6 +617,48 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- x87 fist64 exact 80 位元 inline（§2.208，m64 mirror；WinQuake _ftol cw=0x0f3f） ----------
+// fld tbyte（exact-80，本身 escape）; fistpll：結果須等於 BigInt roundToInt 且 esc 只剩 fld 的次數（證明 fist64 inline）
+{
+  const vals220 = [   // [neg, e, m64]
+    [0, 0, 0x8000000000000001n], [1, 0, 0xc000000000000001n], [0, 10, 0xffffffffffffffffn],
+    [1, 62, 0xffffffffffffffffn], [0, 61, 0x8000000000000000n], [0, -1, 0xc000000000000000n],
+    [1, -2, 0xa000000000000001n], [0, -63, 0xffffffffffffffffn], [1, -63, 0x8000000000000000n],
+  ];
+  const expect220 = (neg, e, m, rc) => {
+    const sh = BigInt(63 - e), keep = sh >= 64n ? 0n : m >> sh;
+    const rem = sh >= 64n ? m : m & ((1n << sh) - 1n), half = 1n << (sh - 1n);
+    let up = false;
+    if (rem !== 0n) { if (rc === 0) up = rem > half || (rem === half && (keep & 1n) === 1n); else if (rc === 1) up = !!neg; else if (rc === 2) up = !neg; }
+    const mag = keep + (up ? 1n : 0n); return neg ? -mag : mag;
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    const cw = 0x033f | (rc << 10);   // PC64 + RC + 例外全遮罩
+    const c = mkCpu(true, 1);
+    const code = [0xbb,0,0x40,0,0, 0xba,0,0x41,0,0, 0xb9,vals220.length,0,0,0, 0xd9,0x6b,0xf0];   // fldcw [ebx-16]（vals 佔 DATA..+144，勿與 cw 重疊）
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb,0x2b, 0xdf,0x3a, 0x83,0xc3,16, 0x83,0xc2,8, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xdf,0xe0, 0xc3);
+    load(c, PROG + 0x900, code);
+    vals220.forEach((v, i) => {
+      c.dv.setBigUint64(DATA + 16 * i, v[2], true);
+      c.dv.setUint16(DATA + 16 * i + 8, (v[0] ? 0x8000 : 0) | (v[1] + 16383), true);
+    });
+    c.dv.setUint16(DATA - 16, cw, true);
+    prep(c);
+    c.fpu = { cw, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    vals220.forEach((v, i) => {
+      check(c.dv.getBigInt64(DATA + 0x100 + 8 * i, true) === expect220(v[0], v[1], v[2], rc),
+        'fist64 exact rc=' + rc + ' e=' + v[1] + ' m=' + v[2].toString(16));
+    });
+    const fistEsc220 = J.report(c).escapes.filter(e => e.desc.includes('b=df reg=7')).reduce((s, e) => s + e.hits, 0);
+    check(fistEsc220 === 0, 'fist64 exact inline hits=0 rc=' + rc + ' hits=' + fistEsc220);   // 全 inline（fld tbyte 部分 f64 精確 inline、部分 escape）
+  }
+}
 
 // ---------- x87 m64 運算元 hi word 不被 loadRegOp 覆寫（§2.149 回歸） ----------
 // fld m64 0; fcom m64 2.5 -> C0（lt）；fld m64 1.5; fmul m64 2.5; fstp m64 -> 3.75

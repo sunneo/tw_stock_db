@@ -35,7 +35,7 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）；84+2p/85+2p = f64 bits lo/hi、slot 100 = f64 有效 mask（§2.149）
+  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）；84+2p/85+2p = f64 bits lo/hi、slot 100 = f64 有效 mask（§2.149）；101+2p/102+2p = 80 位元 mantissa m64 lo/hi（§2.208，mant24=-1 且無 f64 mask 時 fist64 exact 用）
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
@@ -1643,7 +1643,10 @@
           }
           r.mStale = false;
         } else if (mant >= 0) { r.mant24 = mant; r.m = BigInt(mant) << 40n; r.mStale = false; }
-        // mant<0 且 f64 無效：inline 從未碰它，物件裡的 se/m 仍是權威值（se 已同步）
+        else {   // §2.208 m64 mirror：exact 80 位元 mantissa（fchs/fabs 只翻 se，m 不變；fxch/fldReg gate 擋 mant<0 無 mask，不會搬移遺失）
+          r.m = (BigInt(S[102 + 2 * p] >>> 0) << 32n) | BigInt(S[101 + 2 * p] >>> 0);
+          r.mant24 = -1; r.mStale = false;
+        }
       }
     }
     fpuMirrorOut() {
@@ -1679,6 +1682,10 @@
           S[84 + 2 * p] = Number(bits & 0xffffffffn) | 0;
           S[85 + 2 * p] = Number(bits >> 32n) | 0;
         }
+        // §2.208 m64 mirror：已知 mantissa 全寫（mStale 時 mant24 精確值展開；未知寫 0，fist64 gate 以整數位元擋下）
+        const m64 = r.mStale ? (mant > 0 ? BigInt(mant) << 40n : 0n) : (r.m || 0n);
+        S[101 + 2 * p] = Number(m64 & 0xffffffffn) | 0;
+        S[102 + 2 * p] = Number((m64 >> 32n) & 0xffffffffn) | 0;
       }
       S[100] = mask;
       S[67] = 1;

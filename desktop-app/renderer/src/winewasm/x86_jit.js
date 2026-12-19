@@ -2336,15 +2336,33 @@
           emit(op.i32_and);
           maskBit(FPD); emit(op.i32_or);
         });
-      } else if (kind === 'fist64') {
+      } else if (kind === 'fist64') {   // §2.208：mant<0 無 mask（exact 80 位元，如 _ftol cw=0x0f3f 運算元）走 m64 mirror exact 整數路徑 FPATH=1
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
-        gateCommon(false); gateRegF64(FPD, FAM, FAE, -1022, 62);
+        gateCommon(false);
+        emit(op.i32_const(S + 404)); emit(op.local_get(FPD)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add);
+        emit(op.i64_load(0)); emit(op.local_set(FM));   // m64（slot 101+2p）
+        emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_lt_s);
+        maskBit(FPD); emit(op.i32_eqz); emit(op.i32_and);
+        emit(op.local_get(FM)); emit(op.i64_const(0)); emit(op.i64_lt_s); emit(op.i32_and);   // 整數位元=1（unnormal/零/未知 escape）
+        emit(op.local_get(FAE)); emit(op.i32_const(63)); emit(op.i32_add); emit(op.i32_const(125)); emit(op.i32_le_u); emit(op.i32_and);   // e in [-63,62]
+        emit(op.local_get(FAN)); emit(op.local_get(FAE)); emit(op.i32_const(61)); emit(op.i32_le_s); emit(op.i32_or); emit(op.i32_and);   // 正值 e<=61 防 mag 溢位 2^63
+        emit(op.local_set(FPATH));
+        gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
+        gateAnd(() => {
+          emit(op.local_get(FPATH));
+          emit(op.local_get(FAM)); emit(op.i32_eqz);
+          maskBit(FPD); emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_gt_s); emit(op.i32_or);
+          emit(op.local_get(FAE)); emit(op.i32_const(1022)); emit(op.i32_add);
+          emit(op.i32_const(1084)); emit(op.i32_le_u); emit(op.i32_and);
+          emit(op.i32_or); emit(op.i32_or);
+        });
         loadRegF64(FPD, FAN, FAM, FAE, F0);
         roundMode53(F0, F1, trunc64);
         gateAnd(() => {
+          emit(op.local_get(FPATH));
           emit(op.local_get(F1)); emit(op.f64_const(-9223372036854775808)); emit(op.f64_ge);
           emit(op.f64_const(9223372036854775808)); emit(op.local_get(F1)); emit(op.f64_gt);
-          emit(op.i32_and);
+          emit(op.i32_and); emit(op.i32_or);
         });
       } else if (kind === 'frndint') {
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
@@ -2659,7 +2677,44 @@
         emit(op.local_get(FAN)); emit(op.i32_const(9)); emit(op.i32_shl); emit(op.i32_or);
         emit(op.local_set(FSW));
       } else if (kind === 'fist64') {
+        emit(op.local_get(FPATH)); emit(op.if_void);   // §2.208 exact：mag = round(m64 >> sh)，sh=63-e in [1,126]；旗標與直譯器 toIntStore 一致（不設 PE/C1）
+        emit(op.i32_const(63)); emit(op.local_get(FAE)); emit(op.i32_sub); emit(op.local_set(FTMP));   // sh
+        emit(op.local_get(FTMP)); emit(op.i32_const(64)); emit(op.i32_ge_u); emit(op.if_i64);
+        emit(op.i64_const(0)); emit(op.else);
+        emit(op.local_get(FM)); emit(op.local_get(FTMP)); emit(op.i64_extend_i32_u); emit(op.i64_shr_u);
+        emit(op.end); emit(op.local_set(FK64));   // keep
+        emit(op.local_get(FTMP)); emit(op.i32_const(65)); emit(op.i32_ge_u); emit(op.if_i32);   // guard=bit(sh-1)
+        emit(op.i32_const(0)); emit(op.else);
+        emit(op.local_get(FM)); emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i64_extend_i32_u); emit(op.i64_shr_u);
+        emit(op.i64_const(1)); emit(op.i64_and); emit(op.i32_wrap_i64);
+        emit(op.end); emit(op.local_set(FBITS));
+        emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.if_i32);   // sticky=bits below guard
+        emit(op.i32_const(0)); emit(op.else);
+        emit(op.local_get(FTMP)); emit(op.i32_const(65)); emit(op.i32_ge_u); emit(op.if_i32);
+        emit(op.local_get(FM)); emit(op.i64_const(0)); emit(op.i64_ne);
+        emit(op.else);
+        emit(op.local_get(FM)); emit(op.i64_const(1)); emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i64_extend_i32_u); emit(op.i64_shl);
+        emit(op.i64_const(1)); emit(op.i64_sub); emit(op.i64_and); emit(op.i64_const(0)); emit(op.i64_ne);
+        emit(op.end); emit(op.end); emit(op.local_set(FBN));   // sticky 存 FBN
+        emit(op.local_get(FBITS)); emit(op.local_get(FBN)); emit(op.i32_or); emit(op.local_set(FUP));   // rem!=0 存 FUP
+        if (trunc64) { emit(op.i32_const(3)); emit(op.local_set(FRC)); }
+        else { emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC)); }
+        emit(op.local_get(FUP));
+        emit(op.local_get(FRC)); emit(op.i32_const(1)); emit(op.i32_eq); emit(op.local_get(FAN)); emit(op.i32_and);
+        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.local_get(FAN)); emit(op.i32_eqz); emit(op.i32_and); emit(op.i32_or);
+        emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.local_get(FBITS));
+        emit(op.local_get(FBN));
+        emit(op.local_get(FK64)); emit(op.i64_const(1)); emit(op.i64_and); emit(op.i32_wrap_i64); emit(op.i32_or); emit(op.i32_and); emit(op.i32_and);
+        emit(op.i32_or); emit(op.i32_and);   // up
+        emit(op.i64_extend_i32_u); emit(op.local_get(FK64)); emit(op.i64_add); emit(op.local_set(FK64));   // mag
+        emit(op.local_get(EA));
+        emit(op.local_get(FAN)); emit(op.if_i64);
+        emit(op.i64_const(0)); emit(op.local_get(FK64)); emit(op.i64_sub);
+        emit(op.else); emit(op.local_get(FK64)); emit(op.end);
+        emit(op.i64_store(0));
+        emit(op.else);
         emit(op.local_get(EA)); emit(op.local_get(F1)); emit(op.i64_trunc_f64_s); emit(op.i64_store(0));
+        emit(op.end);
       } else if (kind === 'frndint') {
         loadRegF64(FPD, FAN, FAM, FAE, F0);
         roundMode53(F0, F1, false);
@@ -3017,7 +3072,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 5;   // v5：§2.207 fsin/fcos PC24 gate/捨入 codegen 變更（v4 16 位元 shift CL；舊條目不誤用）
+  const TCACHE_VERSION = 6;   // v6：§2.208 fist64 m64 exact gate/body codegen 變更（v5 fsin/fcos PC24；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

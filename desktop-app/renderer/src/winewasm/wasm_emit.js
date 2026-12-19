@@ -74,7 +74,7 @@
     if_f64: [0x04, 0x7c],                // if（結果 f64，§2.149）
     if_i64: [0x04, 0x7e],                // if（結果 i64，§2.149）
     else: [0x05],
-    i32_ge_u: [0x4f], i32_gt_s: [0x4a],
+    i32_ge_u: [0x4f], i32_gt_s: [0x4a], i32_le_s: [0x4c],   // §2.208 fist64 exact gate
     // 通用指令（L-M2 以後）用到的運算
     i32_gt_u: [0x4b], i32_le_u: [0x4d], i32_ge_s: [0x4e],
     i32_clz: [0x67], i32_ctz: [0x68],   // bsf／bsr／tzcnt／lzcnt（0 的 clz／ctz 都是 32，與直譯器相同）
