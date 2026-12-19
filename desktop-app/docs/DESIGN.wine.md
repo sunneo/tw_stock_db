@@ -219,3 +219,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 ### §2.214 exact PC64 fsqrt＋as53 退場（2026-12-19）
 - 檔案區塊：`x86_jit.js` sqrt64Emit（storeExact64 後）、fsqrt gate/emit 分流（FPATH=3 exact／1 f64）、fsin/fcos 解碼與 gate、TCACHE_VERSION 12；`x86_subset_test.js` exact fsqrt 測試區塊。
 - 設計：PC64 運算全面 exact（四則 §2.210/212/213＋fsqrt 本節），f64 近似只剩 fiArith PC64 與 as53 旗標下的 fsin/fcos；預設路徑不開旗標即 exact 且 esc 18/30 秒 demo，量測腳本不再需要 SAMPLER_X87_PC64_AS53。fsqrt 用 restoring 整數平方根而非 Newton：64 步 i64 運算、rem exact 判捨入、無收斂/修正證明負擔。
+
+### §2.215 exact PC64 fiArith/ficom（2026-12-19）
+- 檔案區塊：`x86_jit.js` loadIntExact（loadRegExact 後）、arith64Emit/fcomExactEmit intMem 分支、fiArith/fiCom gate（pc53Gate(opKey)/A-exact 分流）與 body 分流、TCACHE_VERSION 13；`x86_subset_test.js` exact fiArith/ficom 測試區塊。
+- 設計：整數運算元先正規化成 exact-80（clz 移位，零/INT_MIN 皆 exact）再共用 §2.210/212/213 exact 四則與比較，不另寫整數專用算術；gate 只需補 fimul 指數和上限（int 指數<=31 是常數界）。至此 PC64 arith/com/sqrt 全 exact，as53 旗標只剩 fsin/fcos PC64 量測近似（預設關、esc 18/30 秒 demo 為其 gate fallback）。

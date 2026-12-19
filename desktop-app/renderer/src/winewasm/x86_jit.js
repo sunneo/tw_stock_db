@@ -2090,6 +2090,18 @@
       emit(op.else); m64Addr(pp); emit(op.i64_load(0));
       emit(op.end); emit(op.end); emit(op.end); emit(op.local_set(dst));
     };
+    // §2.215 整數運算元 FBITS（i16/i32 sign-extend）-> FBN/FBE/FB64 exact-80：
+    // abs64 clz 即左移量（abs=1 clz63、E=0；abs=0 clz64 移位 mod64=0、FB64=0、E=-1 未用）
+    const loadIntExact = () => {
+      emit(op.local_get(FBITS)); emit(op.i32_const(0)); emit(op.i32_lt_s); emit(op.local_set(FBN));
+      emit(op.local_get(FBITS)); emit(op.i64_extend_i32_s); emit(op.local_set(FH64));
+      emit(op.local_get(FH64)); emit(op.i64_const(0)); emit(op.i64_lt_s); emit(op.if_i64);
+      emit(op.i64_const(0)); emit(op.local_get(FH64)); emit(op.i64_sub);
+      emit(op.else); emit(op.local_get(FH64)); emit(op.end); emit(op.local_set(FH64));   // abs（INT_MIN=2^31）
+      emit(op.local_get(FH64)); emit(op.i64_clz); emit(op.local_set(FC64));
+      emit(op.i32_const(63)); emit(op.local_get(FC64)); emit(op.i32_wrap_i64); emit(op.i32_sub); emit(op.local_set(FBE));
+      emit(op.local_get(FH64)); emit(op.local_get(FC64)); emit(op.i64_shl); emit(op.local_set(FB64));
+    };
     // 非零 exact-80 結果寫入 FPD：se/mant24/tag/m64 一併維護，低 11 位元零且
     // 指數在 f64 範圍才寫 f64 mirror＋mask（同 mirrorOut 條件）
     const storeExact64 = (negL, eL, m64L) => {
@@ -2246,9 +2258,10 @@
       emit(op.local_get(FB64)); emit(op.local_set(FA64));
       emit(op.local_get(FC64)); emit(op.local_set(FB64));
     };
-    const arith64Emit = (opKey, isMem, mem64) => {
+    const arith64Emit = (opKey, isMem, mem64, intMem) => {
       loadRegExact(FPD, FAM, FA64);
-      if (isMem && mem64) {
+      if (intMem) loadIntExact();   // §2.215 fiArith 整數運算元
+      else if (isMem && mem64) {
         emit(op.local_get(FTMP)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(FBN));
         emit(op.local_get(FTMP)); emit(op.i32_const(20)); emit(op.i32_shr_u);
         emit(op.i32_const(0x7ff)); emit(op.i32_and); emit(op.i32_const(1023)); emit(op.i32_sub);
@@ -2520,9 +2533,10 @@
     // §2.211 fcom exact（FPATH=3）：運算元 exact 已知（mant24/mask/m64/零）時
     // 以 sign/exp/m64 直接比較。gate：gateRegExact＋mem 常態/零（m32 denormal
     // 經 loadF32Op 正規化為 mant24+指數，亦 exact）；C3/C2/C0 同 fcomEmit、無 IE。
-    const fcomExactEmit = (isMem, mem64) => {
+    const fcomExactEmit = (isMem, mem64, intMem) => {
       loadRegExact(FPD, FAM, FA64);
-      if (isMem && mem64) {
+      if (intMem) loadIntExact();   // §2.215 ficom 整數運算元
+      else if (isMem && mem64) {
         emit(op.local_get(FTMP)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(FBN));
         emit(op.local_get(FTMP)); emit(op.i32_const(20)); emit(op.i32_shr_u);
         emit(op.i32_const(0x7ff)); emit(op.i32_and); emit(op.i32_const(1023)); emit(op.i32_sub);
@@ -3010,12 +3024,16 @@
         gateAnd(() => { emit(op.local_get(F0)); emit(op.f64_abs); emit(op.f64_const(4096)); emit(op.f64_le); });
       } else if (kind === 'fnstsw') {
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
-      } else if (kind === 'fiArith' || kind === 'fiCom') {   // §2.153 整數 arith/com：f64 路徑（PC53 或 PC24 round24）
+      } else if (kind === 'fiArith' || kind === 'fiCom') {   // §2.153 整數 arith/com；§2.215 PC1/3 fiArith 與 A-exact ficom 走 FPATH=3 exact
         topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
         gateCommon(false);
-        if (kind === 'fiCom') { emit(op.i32_const(1)); emit(op.local_set(FPATH)); }
-        else {
-          pc53Gate();
+        if (kind === 'fiCom') {   // A exact 已知（mant24/mask/m64/零）走 exact 比較，否則 f64（同 fcomMem）
+          emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ge_s);
+          maskBit(FPD); emit(op.i32_or); m64Known(FPD); emit(op.i32_or);
+          emit(op.if_i32); emit(op.i32_const(3)); emit(op.else); emit(op.i32_const(1)); emit(op.end);
+          emit(op.local_set(FPATH));
+        } else {
+          pc53Gate(opKey);   // PC1/3 -> FPATH=3 exact（優先於 as53 近似，as53 不再影響 fiArith）
           if (x87Pc53) {
             emit(op.local_get(FPATH)); emit(op.i32_eqz);
             emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz); emit(op.i32_and);
@@ -3025,7 +3043,16 @@
           }
           gateAnd(() => { emit(op.local_get(FPATH)); emit(op.i32_eqz); emit(op.i32_eqz); });   // 正規化 0/1（FPATH=2 時 TK&2 後續 gateAnd 會歸零）；PC64/PC53+RC!=0/PC24+RC1 escape
         }
+        emit(op.local_get(FPATH)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.if_void);
+        gateRegExact(FPD, FAM, FAE);
+        if (kind === 'fiArith' && opKey === 1) gateAnd(() => {   // fimul 指數和：int 指數<=31，FAE<=16350 保證和<=16381（下限 gateRegExact 已保）；零運算元免
+          emit(op.local_get(FAM)); emit(op.i32_eqz);
+          emit(op.local_get(FBITS)); emit(op.i32_eqz); emit(op.i32_or);
+          emit(op.local_get(FAE)); emit(op.i32_const(16350)); emit(op.i32_le_s); emit(op.i32_or);
+        });
+        emit(op.else);
         gateRegF64(FPD, FAM, FAE, -450, 450);
+        emit(op.end);
         if (opKey === 6) gateAnd(() => { emit(op.local_get(FBITS)); emit(op.i32_const(0)); emit(op.i32_ne); });
         if (opKey === 7) gateAnd(() => { emit(op.local_get(FAM)); emit(op.i32_const(0)); emit(op.i32_ne); });
       } else if (kind === 'ftst') {   // §2.177：f64 可載入（inf/nan 指數 1024 被 gateRegF64 擋下走 escape，IE 位元不分歧）
@@ -3097,11 +3124,17 @@
         emit(op.else); fcomEmit(); emit(op.end); emit(op.end);
       }
       else if (kind === 'fiArith') {
-        emit(op.local_get(FPATH)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.if_void);
+        emit(op.local_get(FPATH)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.if_void);
+        arith64Emit(opKey, true, false, true);   // §2.215 exact PC64 整數 arith
+        emit(op.else); emit(op.local_get(FPATH)); emit(op.i32_const(2)); emit(op.i32_eq); emit(op.if_void);
         arith53Emit(opKey, true, false, true, true);
-        emit(op.else); arith53Emit(opKey, true, false, false, true); emit(op.end);
+        emit(op.else); arith53Emit(opKey, true, false, false, true); emit(op.end); emit(op.end);
       }
-      else if (kind === 'fiCom') fcom53Emit(true, false, true);
+      else if (kind === 'fiCom') {
+        emit(op.local_get(FPATH)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.if_void);
+        fcomExactEmit(true, false, true);   // §2.215 exact ficom
+        emit(op.else); fcom53Emit(true, false, true); emit(op.end);
+      }
       else if (kind === 'fldConst') {
         topTo(FPD, 7);
         if (i === 6) { emit(op.i32_const(0)); emit(op.local_set(FRN)); zeroStore(true); }   // fldz +0，C1 保留（push 語意）
@@ -3727,7 +3760,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 12;   // v12：§2.214 exact PC64 fsqrt（FPATH=3）＋fsin/fcos 解碼常開 gate/body codegen 變更（v11 exact fdiv；舊條目不誤用）
+  const TCACHE_VERSION = 13;   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
