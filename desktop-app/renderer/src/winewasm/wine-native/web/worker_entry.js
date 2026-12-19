@@ -105,6 +105,7 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_SELECT_COOP_MIN_MS) process.env.WINE_SELECT_COOP_MIN_MS = msg.env.WINE_SELECT_COOP_MIN_MS;
   if (msg.env && msg.env.WINE_HOST_SLEEP_BUSY_MS) process.env.WINE_HOST_SLEEP_BUSY_MS = msg.env.WINE_HOST_SLEEP_BUSY_MS;
   if (msg.env && msg.env.WINE_PEEK_CACHE_MS) process.env.WINE_PEEK_CACHE_MS = msg.env.WINE_PEEK_CACHE_MS;
+  if (msg.env && msg.env.WINE_PEEK_FAST) process.env.WINE_PEEK_FAST = msg.env.WINE_PEEK_FAST;
   if (msg.env && msg.env.WINE_SELECT_TRACE) process.env.WINE_SELECT_TRACE = msg.env.WINE_SELECT_TRACE;   // §2.163 協作式執行緒實驗（預設關，見 unix_host.js／m0_run.js）
   if (msg.env && msg.env.FREERANGE_DEBUG) process.env.FREERANGE_DEBUG = '1'; // §2.128 free_ranges 診斷 // §2.124 虛擬光碟 handle 追蹤 log // §2.123 NtMapViewOfSection 參數 log
   if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }

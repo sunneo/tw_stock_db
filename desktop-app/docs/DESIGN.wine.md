@@ -311,3 +311,6 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 ### §2.244 PeekMessage false 快取（m0_run.js onInt）
 - **量測**：Diablo 選單/town 主執行緒以約 900/s 輪詢 NtUserPeekMessage（46 秒跑 41425 次僅 328 true、host 1.96 秒）；同參數 false 結果快取 1ms 後真查降至約 3800 次、cache hit 約 51000，town 幀間隔 median 維持 0.073-0.087 秒/幀（off 0.077/0.087），不宣稱 fps 提升，收益是省 unix win32u 往返與瀏覽器 CPU。
 - **檔案區塊**：`wine-native/m0_run.js` onInt 在進 unix 前攔 0x1157：參數（msg/hwnd/filter/flags）逐項相同且窗內才回 0；true 不快取、窗滿必真查，輸入/timer/paint 最多延遲一窗。env `WINE_PEEK_CACHE_MS` 預設 1、設 0 關閉；`web/worker_entry.js` 與 sampler env 白名單透傳。hostStats 新增 peekRealN/peekCacheHit。
+### §2.245 Peek 快取 hit 快速路徑（m0_run.js onInt 頂部）
+- **量測**：§2.244 後 peek sys 計時仍約 24us/次；hit 在 onInt 頂部提前返回（跳 coop 快照配置、trace 字串、handler 查找、guiReflush；真查每窗至少一次、reflush 節流 300ms 不受影響）後降至 19.0us/次（A/B/A：1200ms/63250、1388ms/59412、1245ms/65420），每 hit 省約 4.4us、46 秒跑約 0.26 秒；town median 0.080/0.079/0.086 秒/幀不宣稱 fps 提升。剩餘約 19us 為 trap 進出（JIT 離開/直譯分派/重入）本身，下一層是 wasm 內檢查或 spin yield。
+- **檔案區塊**：`wine-native/m0_run.js` onInt 頂部 fast path（vec 0x2e、eax 0x1157、窗內、五參數逐項相同才回 TRAP+2 且 eax=0；hostStats.peekFastHit 計數）；env `WINE_PEEK_FAST` 預設開、設 0 回舊路徑；`web/worker_entry.js` 與 sampler env 白名單透傳。

@@ -3283,3 +3283,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-loading-2026-12-20-260.png`（255330 bytes、loading 乾淨、進度條約 12%）與 `diablo-menu-2026-12-20-260.png`（175957 bytes、banner 矩形雜訊已知未解、horn/眼睛正常）。
 - **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 syntax check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) trap 進出成本（GetProp/Peek 同形 spin，約 24us/次）或 peek spin yield 與 coop 配合；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲（客體 volume 語意）；(4) banner 雜訊、tail OOB；(5) 發 v807 前 fetch/rebase 接 v806。
+
+## 2.245 Peek hit 快速路徑：24→19us/次、town median 維持 0.079-0.086 秒/幀（2026-12-20 01:2x 輪，Muse 推進）
+
+- **發佈狀態**：worker PATCH_VERSION 本地 805、無 BRIDGE 檔（領導 v806 已發、下次 v807）；本輪不搶發、未 push。宿主負載乾淨（各跑前 3.7-7.4%）。
+- **實作**：`m0_run.js` onInt 頂部 peek 快取 hit 提前返回：vec 0x2e、eax 0x1157、快取窗內、五參數逐項相同才直接 eax=0 回 TRAP+2，跳過 coop 快照 Int32Array 配置、trace 字串、handler 查找與 guiReflush（真查每 1ms 窗至少一次、reflush 節流 300ms 不受影響，guiReflush 三跑皆 8）。env `WINE_PEEK_FAST` 預設開、設 0 回舊路徑 A/B；worker_entry 與 sampler env 白名單透傳；hostStats 新增 peekFastHit。bundle worker261.js 993531 bytes。
+- **A/B/A（同腳本 46 秒、tcache258 warm、負載前 4.6/3.7/7.4%）**：fast d261a peek 63250 次 sys 1200ms（19.0us/次）、fastHit 59280、真查 3970、town median 0.080 秒/幀；off d261b peek 59412 次 1388ms（23.4us/次）、fastHit 0、真查 4000、town 0.079；fast d261c peek 65420 次 1245ms（19.0us/次）、fastHit 61369、真查 4051、town 0.086。輸入事件三跑全送達、enter-game 32.91/32.13/32.43 秒。結論：每 hit 省約 4.4us、46 秒約 0.26 秒 CPU；fps 不宣稱（poll-bound）；剩餘約 19us/次為 trap 進出本身（JIT 離開/直譯分派/重入），同形 NtUserCallOneParam 約 63-65k 次 667-715ms（約 10.6us/次）為下一候選。
+- **截圖**：goal files `diablo-menu-2026-12-20-261.png`（175957 bytes、banner 矩形雜訊已知未解、horn/眼睛正常）與 `diablo-loading-2026-12-20-261.png`（254893 bytes、loading 乾淨、進度條約 12%），目視未退化。
+- **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 syntax check rc0；未改 x86 codegen。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) CallOneParam/GetProp 同形 fast path 或 wasm 內 peek 窗檢查（消 19us trap）；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲（客體 volume 語意）；(4) banner 雜訊、tail OOB；(5) 發 v807 前 fetch/rebase 接 v806。

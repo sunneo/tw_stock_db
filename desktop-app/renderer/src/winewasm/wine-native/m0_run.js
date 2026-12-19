@@ -338,13 +338,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 由 unix_host dispatch 經 __winePropCacheClear 全清（138 次/50 秒級，重填便宜），
   // 語意與逐次問 wineserver 相同。WINE_NO_PROP_CACHE=1 關閉（A/B）。
   const propCache = new Map();
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0 };
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0 };
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
   // 輸入/timer/paint 最多延遲一個窗（量測窗 1ms）。true 結果不快取、參數不同不命中。
   const peekCacheMs = process.env.WINE_PEEK_CACHE_MS === undefined ? 1 : +process.env.WINE_PEEK_CACHE_MS;
   let peekCacheArgs = null, peekCacheUntil = 0;
+  const peekFast = process.env.WINE_PEEK_FAST !== '0';   // §2.245 hit 提前返回（跳 coop 快照/trace/handler 查找），WINE_PEEK_FAST=0 回舊路徑 A/B
   globalThis.__wineHostStats = hostStats;
   // §2.201 pacing 儀器化（env WINE_PACE_TRACE，預設關）：主執行緒 syscall 逐秒直方圖
   // （name/號碼＋caller），每秒結束印 top 8 與 KUSER TickCount（0xf00320），
@@ -361,6 +362,18 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   globalThis.__winePropCacheClear = () => { propCache.clear(); hostStats.propClear++; };
   const w32uHandlers = new Map();   // num -> {funcs, h}（服務表 funcs 指標變了才重建）
   const onInt = (vec, c) => {
+    // §2.245 peek 快取 hit 快速路徑：窗內同參數直接回 0，跳過 coop 快照配置、trace 字串、
+    // handler 查找與 guiReflush（真查每窗至少一次，reflush 節流 300ms 不受影響）。
+    if (peekFast && vec === 0x2e && peekCacheMs > 0 && peekCacheArgs && (c.S[0] >>> 0) === 0x1157 && performance.now() < peekCacheUntil) {
+      const esp0 = c.S[4] >>> 0;
+      if ((c.dv.getUint32(esp0 + 8, true) >>> 0) === peekCacheArgs[0] && (c.dv.getUint32(esp0 + 12, true) >>> 0) === peekCacheArgs[1] &&
+          (c.dv.getUint32(esp0 + 16, true) >>> 0) === peekCacheArgs[2] && (c.dv.getUint32(esp0 + 20, true) >>> 0) === peekCacheArgs[3] &&
+          (c.dv.getUint32(esp0 + 24, true) >>> 0) === peekCacheArgs[4]) {
+        hostStats.peekN++; hostStats.peekCacheHit++; hostStats.peekFastHit++;
+        c.S[0] = 0;
+        return TRAP + 2;
+      }
+    }
     // §2.163 協作式執行緒 yield 快照：阻塞等待逾時讓出時，排程器以此狀態重播同一個 syscall trap
     if (globalThis.__wineCoopRunning) globalThis.__coopTrap = { S: Int32Array.from(c.S), eip: vec === 0x2f ? UCALL : TRAP };
     if (vec === 0x2f) return unixCall(c);
