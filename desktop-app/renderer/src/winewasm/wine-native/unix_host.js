@@ -181,9 +181,10 @@ class UnixHost {
     // 子視窗且 parent dialog 建立序號>=2（§2.258：class/name 共用 banner static 的 parent 是 dialog#3，
     // lastDialog 已移到 class#4/name#5，舊 parent===lastDialog 條件把修正擋掉、banner 條紋不退；
     // 能走到 get_update_region 即正在 paint，隱藏舊 static 不 paint 不受影響，d275a FERASEDBG 實證）。
-    // title dialog(#1) 的 static 也重畫會拖慢並干擾
-    // palette fade（diablo261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫
-    // surface 也會蓋畫面。diablo267 截圖主選單 logo/文字/顏色完整正確。
+    // §2.259：title dialog(#1) 一併納入（預設序號>=1，WINE_FERASE_MIN_ORDER=2 回舊）——
+    // §2.143 的 palette fade 干擾是 §2.186 palette cache／§2.224 timer 修復之前；d276 A/B
+    // title logo 雜訊矩形消失、火焰 DIABLO 正確，menu26 截圖 hash 與舊行為完全相同（無洋紅），
+    // title 幀 9->88、median 0.130->0.067 秒/幀。隱藏舊 static 不 paint 不受影響（同 §2.258）。
     if (process.env.GUIDBG && code === this.codes.get_message) {
       const hw=[]; for(let i=12;i<44&&i+4<=header.length;i+=4) hw.push(header.readUInt32LE(i).toString(16));
       const rw=[]; const rb=Buffer.from(r.reply||[]); for(let i=0;i<48&&i+4<=rb.length;i+=4) rw.push(rb.readUInt32LE(i).toString(16));
@@ -196,7 +197,7 @@ class UnixHost {
       const wc = this.winClass.get(header.readUInt32LE(12)) || {};
       console.log('FERASEDBG hwnd=' + header.readUInt32LE(12).toString(16) + ' cls=' + wc.cls + ' parent=' + (wc.parent || 0).toString(16) + ' lastDialog=' + this.lastDialog.toString(16) + ' dialogCount=' + this.dialogCount + ' replyFlags=' + (r.reply.length >= 16 ? Buffer.from(r.reply).readUInt32LE(12).toString(16) : 'short'));
     }
-    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (process.env.WINE_FERASE_PARENT === 'last' ? (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 : (this.dialogOrder.get((this.winClass.get(header.readUInt32LE(12)) || {}).parent) || 0) >= 2) && r.reply.length >= 16) {
+    if (code === this.codes.get_update_region && header.length >= 24 && header.readUInt32LE(20) === 0x2f && (this.winClass.get(header.readUInt32LE(12)) || {}).cls === 'SDlgStatic' && (process.env.WINE_FERASE_PARENT === 'last' ? (this.winClass.get(header.readUInt32LE(12)) || {}).parent === this.lastDialog && this.dialogCount >= 2 : (this.dialogOrder.get((this.winClass.get(header.readUInt32LE(12)) || {}).parent) || 0) >= (+process.env.WINE_FERASE_MIN_ORDER || 1)) && r.reply.length >= 16) {
       const rb = Buffer.from(r.reply); rb.writeUInt32LE(0x3, 12); r.reply = rb;
     }
     if (process.env.HDRDBG && /winsta|desktop|class|atom/.test(Object.keys(this.codes).find((k) => this.codes[k] === code) || '')) console.log('HDR', Object.keys(this.codes).find((k) => this.codes[k] === code), Buffer.from(header.subarray(0, 32)).toString('hex'), '=> reply', Buffer.from(r.reply.subarray(0, 24)).toString('hex'));
