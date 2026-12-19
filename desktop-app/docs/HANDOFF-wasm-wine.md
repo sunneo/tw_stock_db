@@ -3230,3 +3230,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：pcm_bridge 9／virtual_media 7／tcache_store 7 全綠；node --check x86_subset/x86_sampler 過。x86_subset 全測本輪未跑（改動僅 gated 量測路徑，預設 null 不計；待負載降後補）。
 - **deploy/push**：未 deploy、未 push（v806 領導發佈中）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) storm+0x2c580 byte-copy 迴圈 idiom 識別（形狀確認→memory.copy/SIMD recompile＋guard/fallback），再 +0xc4c5/+0x2c551 分型；(2) 宿主負載降後 entryDiag 量 town 段；(3) 領導 v806 同步後實查 BRIDGE/PATCH/manifest；(4) tail OOB present 計數。
+
+## 2.240 byte-copy idiom recompile：bulk copy 落地、Diablo 覆蓋以短 match 為主（2026-12-19 23:3x-23:5x 輪，Muse 推進）
+
+- **發佈狀態**：worker PATCH_VERSION 本地 805、無 BRIDGE 檔；v806 仍由領導 Claude 主 repo 發佈，Muse 未搶發、未 push、未重試 minify/VM。宿主 CPU 本輪尾段 Get-Counter 36.1-39.3%（使用者使用中），量測漂移屬預期，不把單跑差異判為改善/退化。
+- **實作**：`x86_jit.js` matchCopyLoop/emitCopyIdiom 識別自我跳躍 6 指令形狀 `mov r8,[SRC]; inc SRC; mov [DST],r8; inc DST; dec dword [CB+disp]; jne head`。入口先驗 count cell 範圍才載入 n；n<4 或 n>1MiB、src/dst 越界/回繞、count cell 與 src/dst 區間重疊、逐頁 prot 不符（src 讀/dst 寫/count 讀寫）皆落回原逐 byte 迴圈，fault 語意不變。成立時 dist=1 用 `memory.fill`、0<dist<n 用 pattern doubling、其餘 `memory.copy`（`wasm_emit.js` 新增 memory_copy/memory_fill）；結尾還原 r8=最後 byte、count=0、SRC/DST+=n、ZF=1/SF=OF=0/PF=1、CF 不動；fuel 扣 n；slot27/28/29/30 計 hits/bytes/declines/declinesBig，sampler 輸出 copyIdiom；`jitDisable=copyidiom` 可關做 A/B；TCACHE_VERSION 13→16（codegen 變更，舊條目不誤用）。
+- **差分測試**：新增 `x86_copy_idiom_diff_test.js`，363 cases 0 fails（storm/ah/esi-edi 三形狀 × n=1..8192 × dist=1..4096、dst<src、不重疊、同址、未對齊/跨頁；比對 regs/ZF/SF/CF/OF/PF/資料區/count cell）。
+- **微基準 bench256**（Electron node、on/off/on）：n=7 dist64 on 42.3-86.9ms vs off 259.3ms；n=16 dist64 20.6-28.5 vs 181.1；n=64 dist3 12.0-17.3 vs 193.0；n=512 dist512 1.8-1.9 vs 182.9。n=3 全 declines（門檻 4），on 121.1-191.1 vs off 177.4-191.2，短 match 不付 bulk 檢查全成本。
+- **Diablo 52 秒量測**（worker256 bundle 987309 bytes）：d256e hits 2245/bytes 125018/declines 218120；d256f hits 119706/bytes 866145/declines 400005/declinesBig 0；d256g hits 64798/bytes 472521/declines 154824；d256h（copyidiom off 對照）hits 0。town 640x512 median/p90 秒/幀：f 0.123/0.284、g 0.133/0.203、h 0.157/0.305；busy f 20.77、g 17.54、h 18.94 秒。宿主負載漂移下不宣稱幀率改善；覆蓋結論是實際 match 多為短長度（avg bytes/hit 約 7.2），declines 以 n<4 為主，下一步應量 storm+0xc4c5/+0x2c551 兩迴圈形狀與短 match 展開，而非調高門檻。
+- **視覺**：goal files `diablo-copyidiom-2026-12-19-256.png`（640x512、35228 bytes、md5 4cee58d8b461）Enter Name 畫面正常；上方 banner 雜訊仍在，屬 §2.233 既存問題，本輪未修、未惡化判讀。
+- **回歸**：check256：pcm_bridge 9、virtual_media 7、tcache_store 7、b3 17、chain 25、prot 24、copy idiom diff 363 全綠；b2_test 失敗（中途離開 K=32 compiled>=2），已用 HEAD 版 x86_jit/wasm_emit 對照同樣失敗，證實既存、非本輪引入，列下一步 bug。其他 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) storm+0xc4c5/+0x2c551 形狀反組譯與 idiom 分型；(2) b2 compiled 計數既存失敗定位；(3) 領導 v806 同步後實查 BRIDGE/PATCH/manifest；(4) tail OOB present 計數、WinQuake underrun、Diablo 帶聲錄影驗收。

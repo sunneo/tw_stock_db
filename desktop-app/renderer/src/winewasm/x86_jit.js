@@ -268,6 +268,117 @@
     // 讀燃料（給 epilogue 判斷是否要停）
     const loadFuel = () => { emit(op.i32_const(FUEL)); emit(shared ? op.i32_atomic_load(0) : op.i32_load(0)); };
 
+
+    // §2.240 byte-copy idiom recompile：自我跳躍區塊恰為
+    //   mov r8,[SRC]; inc SRC; mov [DST],r8; inc DST; dec dword [CB+disp]; jne head
+    // （LZ77/PKWARE 解壓的 match copy 形狀，Storm loading 段 exec 第一名）時，
+    // 入口先做範圍/頁權限/重疊檢查，成立就一次 bulk copy（memory.copy／dist=1 用
+    // memory.fill／0<dist<n 用 pattern doubling，語意與逐 byte 前向複製相同），
+    // 不成立（n 太小/為 0、範圍越界、頁權限不符、count cell 落在 src/dst 區間）
+    // 就落回原本的逐 byte 自我跳躍迴圈，fault 語意不變。jitDisable=copyidiom 可關（A/B）。
+    const matchCopyLoop = (sc, eip) => {
+      const I = sc.instrs;
+      if (I.length !== 6 || sc.end !== 'jcc') return null;
+      const a = I[0], b = I[1], c = I[2], d = I[3], e2 = I[4], f = I[5];
+      const plainM = (m) => m && m.k === 'm' && m.index === -1 && !m.gs && !m.fs;
+      if (!(a.op === 'gx' && a.k === 'mov' && a.size === 8 && a.dst.k === 'r8' && plainM(a.src) && a.src.disp === 0)) return null;
+      const SRC = a.src.base; if (SRC < 0) return null;
+      if (!(b.op === 'incdec' && b.d === SRC && b.delta === 1)) return null;
+      if (!(c.op === 'gx' && c.k === 'mov' && c.size === 8 && plainM(c.dst) && c.dst.disp === 0 && c.src.k === 'r8' && c.src.r === a.dst.r)) return null;
+      const DST = c.dst.base; if (DST < 0 || DST === SRC) return null;
+      if (!(d.op === 'incdec' && d.d === DST && d.delta === 1)) return null;
+      if (!(e2.op === 'gx' && e2.k === 'incdec' && e2.size === 32 && e2.delta === -1 && plainM(e2.dst))) return null;
+      const CB = e2.dst.base; if (CB < 0 || CB === SRC || CB === DST) return null;
+      const R8 = a.dst.r, RR = R8 & 3;
+      if (RR === SRC || RR === DST || RR === CB) return null;
+      if (!(f.op === 'jcc' && f.cc === 5 && f.target === eip)) return null;
+      return { SRC, DST, CB, disp: e2.dst.disp | 0, R8, RR, fall: sc.fall };
+    };
+    const emitCopyIdiom = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      // NEXT = count cell 位址，A = n，T2 = ok
+      lg(m.CB); if (m.disp) { k32(m.disp); emit(op.i32_add); } ls(NEXT);
+      k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      cmpOk(NEXT, 4096, op.i32_ge_u); cmpOk(NEXT, LIM - 4, op.i32_le_u);   // count cell 先驗範圍才載入（wild 位址走原迴圈 fault 語意）
+      k32(0); ls(A);
+      lg(T2); emit(op.if_void); lg(NEXT); emit(op.i32_load(0)); ls(A); emit(op.end);
+      // n 門檻短路（§2.240 量測：declines 218k 多為短 match，檢查成本不能全付）：n<4 直接走原迴圈
+      lg(T2); lg(A); k32(4); emit(op.i32_ge_u); emit(op.i32_and); lg(A); k32(0x100000); emit(op.i32_le_u); emit(op.i32_and); emit(op.if_void);
+      cmpOk(m.SRC, 4096, op.i32_ge_u); cmpOk(m.DST, 4096, op.i32_ge_u);
+      for (const baseReg of [m.SRC, m.DST]) {                              // EA = base+n（不回繞、<= LIM）
+        lg(baseReg); lg(A); emit(op.i32_add); ls(EA);
+        lg(EA); lg(baseReg); emit(op.i32_ge_u); andOk();
+        cmpOk(EA, LIM, op.i32_le_u);
+        lg(NEXT); k32(4); emit(op.i32_add); lg(baseReg); emit(op.i32_le_u);   // count cell 與 [base, base+n) 不重疊
+        lg(NEXT); lg(EA); emit(op.i32_ge_u); emit(op.i32_or); andOk();
+      }
+      if (PP) {
+        const protPage = (addrLocal, off, need) => {                       // 單頁權限檢查（不 fault，失敗走原迴圈）
+          lg(addrLocal); if (off) { k32(off); emit(op.i32_add); }
+          k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); andOk();
+        };
+        protPage(NEXT, 0, 3); protPage(NEXT, 3, 3);
+        for (const [baseReg, need] of [[m.SRC, 1], [m.DST, 2]]) {          // 逐頁檢查 src 讀 / dst 寫
+          lg(baseReg); lg(A); emit(op.i32_add); ls(EA);
+          lg(baseReg); k32(-4096); emit(op.i32_and); ls(T1);
+          emit(op.block); emit(op.loop);
+          lg(T1); lg(EA); emit(op.i32_ge_u); emit(op.br_if(1));
+          lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); andOk();
+          lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+          emit(op.br(0)); emit(op.end); emit(op.end);
+        }
+      }
+      emit(op.else); k32(0); ls(T2); emit(op.end);
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);   // §2.240 計數：slot 27 hits、28 bytes、29 declines、30 declinesBig(n>=16)
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_u); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(A); emit(op.i32_add); emit(op.i32_store(0));
+      // 燃料扣 n（排程語意近似原逐圈扣 1；bulk 完成後下個分派點檢查）
+      if (shared) { k32(FUEL); lg(A); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(6); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      lg(m.DST); lg(m.SRC); emit(op.i32_sub); ls(B);                       // B = dist
+      lg(B); k32(1); emit(op.i32_eq); emit(op.if_void);
+      lg(m.DST); lg(m.SRC); emit(op.i32_load8_u(0)); lg(A); emit(op.memory_fill);
+      emit(op.else);
+      lg(B); k32(1); emit(op.i32_gt_u); lg(B); lg(A); emit(op.i32_lt_u); emit(op.i32_and); emit(op.if_void);
+      // 0<dist<n：pattern doubling（先複製 dist bytes，再以已寫區間倍增）
+      lg(m.DST); lg(m.SRC); lg(B); emit(op.memory_copy);
+      lg(B); ls(R);
+      emit(op.block); emit(op.loop);
+      lg(R); lg(A); emit(op.i32_ge_u); emit(op.br_if(1));
+      lg(A); lg(R); emit(op.i32_sub); ls(TK);
+      lg(TK); lg(R); emit(op.i32_gt_u); emit(op.if_void); lg(R); ls(TK); emit(op.end);
+      lg(m.DST); lg(R); emit(op.i32_add); lg(m.DST); lg(TK); emit(op.memory_copy);
+      lg(R); lg(TK); emit(op.i32_add); ls(R);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      emit(op.else);
+      lg(m.DST); lg(m.SRC); lg(A); emit(op.memory_copy);
+      emit(op.end); emit(op.end);
+      // 結尾狀態：r8 = 最後複製的 byte、count cell = 0、SRC/DST += n、旗標＝最後 dec 的 0（CF 不動）
+      lg(m.DST); lg(A); emit(op.i32_add); k32(1); emit(op.i32_sub); emit(op.i32_load8_u(0)); ls(T1);
+      const sh = m.R8 >= 4 ? 8 : 0;
+      lg(m.RR); k32(~(0xff << sh)); emit(op.i32_and);
+      lg(T1); if (sh) { k32(8); emit(op.i32_shl); }
+      emit(op.i32_or); ls(m.RR);
+      lg(NEXT); k32(0); emit(op.i32_store(0));
+      lg(m.SRC); lg(A); emit(op.i32_add); ls(m.SRC);
+      lg(m.DST); lg(A); emit(op.i32_add); ls(m.DST);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(m.fall); ls(CUR); emit(op.br(2));                                // if、dispatch if、outer loop
+      emit(op.end);
+    };
     const tLive0 = tm ? nowMs() : 0;
     if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
@@ -3639,6 +3750,7 @@
       const last = sc.instrs.length - 1;
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
+      if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
@@ -3760,7 +3872,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 13;   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 16;   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

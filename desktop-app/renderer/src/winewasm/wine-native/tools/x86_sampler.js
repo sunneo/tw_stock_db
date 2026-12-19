@@ -834,6 +834,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl, longSys,
+      copyIdiom: cpu ? { hits: cpu.S[27] >>> 0, bytes: cpu.S[28] >>> 0, declines: cpu.S[29] >>> 0, declinesBig: cpu.S[30] >>> 0 } : null,   // §2.240
       fadeEvents: FADE_TRACE ? fadeEvents : null,
       sysBuckets: SYSBUCKET_MS ? { bucketMs: SYSBUCKET_MS, buckets: Array.from(sysBuckets.values()).sort((a, b) => a.t - b.t) } : null,
       sysNames: SYSBUCKET_MS ? Object.fromEntries(Array.from(sysByEax.keys()).map((k) => [k, sysNameByNum.get(parseInt(k, 16)) || null])) : null,

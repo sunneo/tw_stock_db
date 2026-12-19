@@ -107,6 +107,8 @@
     f32_demote_f64: [0xb6], i32_trunc_f64_s: [0xaa], i64_trunc_f64_s: [0xb0],
     f64_convert_i32_s: [0xb7], f64_convert_i64_s: [0xb9], i64_reinterpret_f64: [0xbd], i32_reinterpret_f32: [0xbc],   // §2.176 fild m64 inline
     i32_trunc_sat_f64_s: [0xfc, 0x02],   // §2.177 fscale gate：大值/NaN 不 trap、飽和後由 gate 擋下
+    memory_copy: [0xfc, 0x0a, 0x00, 0x00],   // §2.240 byte-copy idiom（dst, src, n）
+    memory_fill: [0xfc, 0x0b, 0x00],         // §2.240 byte-copy idiom dist=1（dst, byte, n）
   };
 
   // 參數化構造器 memoize：local 編號、offset、小常數高度重複，每次重新配置陣列＋concat
