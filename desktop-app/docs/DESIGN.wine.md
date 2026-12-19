@@ -185,3 +185,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 帶聲幀速基準（§2.197）：Diablo Tristram 帶聲 median 0.111-0.139 秒/幀（無聲舊基準 0.074），幀間隔 0.05/0.14 秒雙峰；效能目標須以帶聲分段量測為準，先 A/B 分辨 coop 音效稅／present／遊戲 pacing，再動 blitter idiom。
 
 - 帶聲幀速歸因（§2.198 A/B）：Diablo Tristram 帶聲 median 0.104 秒/幀（n=46）vs 無聲 0.065（n=136），雙峰只在帶聲組；StretchDIBits 單次成本相同，稅在主執行緒 pipe wait loop——每圈一個 coop slice 後 sleepMs(timer)。設計原則：coop slice 有進展時 wait loop 不睡 timer，連續跑 slice（有界）直到 reply/無 runnable，sleep 只用於真閒置。
+
+- wait loop 修正與 pacing 邊界（§2.199）：coop hook 回報有無跑 slice，pipe wait 有進展時不睡 timer（有界 16 圈）；NtWait 總時 14.9→9.6-9.9 秒但 Diablo 帶聲幀速 median 未改善（0.104→0.139 秒/幀，44-52 秒 0.111→0.120），省下的牆鐘轉成 PeekMessage 輪詢——幀率由遊戲 pacing／音訊時鐘決定。設計原則：排程修法先量 wait 牆鐘與幀速兩者，wait 變快不等于幀變快；長尾 stall（約 46 秒 refill）須窗口儀器化再修。

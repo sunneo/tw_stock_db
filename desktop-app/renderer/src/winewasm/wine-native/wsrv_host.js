@@ -1024,6 +1024,7 @@ function LIBC(w) {
         let sab = null; try { sab = new Int32Array(new SharedArrayBuffer(4)); } catch (_) { sab = null; }
         const coopWaitStart = Date.now();   // §2.163 協作式執行緒阻塞讓出計時
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
+        let coopSpin = 0;   // §2.199 連續「coop 有進展不睡 timer」圈數（有界防餓死）
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
           // 牆鐘截止（取樣器設定 __wineWallDeadline，毫秒）：客體等伺服端回覆（沒有計時器、沒有輸入）時，這個迴圈會一直等。
           // 超過截止就丟出可辨識的 DeadlineError，讓取樣器收尾並記錄卡住的現場（沒有設定就不檢查）。
@@ -1036,7 +1037,8 @@ function LIBC(w) {
           // sampler 的 setTimeout 不會觸發，預定截圖／按鍵全被吞掉；等待迴圈每圈呼叫鉤子補送到期事件（截圖也在此拍）。
           if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef.inputPending()) w.srvRef.feedInput(); if (o.q.buf.length) break; }
           // §2.163 協作式執行緒鉤子：客體阻塞等伺服端回覆時跑其他 guest 執行緒的切片（m0_run.js 設定；未設定 no-op）
-          if (typeof __wineCoopHook === 'function') { __wineCoopHook(true); if (process.env.WINE_COOP_PTHREAD && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) console.log('COOPMAINWAIT fd=' + fd + ' qlen=' + o.q.buf.length); if (o.q.buf.length) break; }
+          let coopRan = false;
+          if (typeof __wineCoopHook === 'function') { coopRan = __wineCoopHook(true) === true; if (process.env.WINE_COOP_PTHREAD && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) console.log('COOPMAINWAIT fd=' + fd + ' qlen=' + o.q.buf.length); if (o.q.buf.length) break; }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);
@@ -1075,6 +1077,18 @@ function LIBC(w) {
           if (o.q.buf.length) break;
           // 量測用閒置鉤子（取樣器設定 __wineIdleHook，沒設定就不呼叫）：客體閒置等待（管線空、無計時器前後）時通知，取樣器可丟出例外以事件結束
           if (typeof __wineIdleHook === 'function') __wineIdleHook(w.srvRef.lastReqCode, ms);
+          // §2.199 coop slice 有進展且 reply 未到：不睡到下一個 server timer，立刻跑下一個 slice
+          // （round-robin 其他執行緒）。舊版每圈一個 slice 後 sleepMs(timer)，一幀需多個 slice
+          // （Storm/winmm/dsound）時每 slice 間插入 timer 睡眠，Diablo 帶聲幀間隔雙峰 0.05/0.14 秒
+          // （§2.198 A/B：帶聲 median 0.104 vs 無聲 0.065 秒/幀）。有界 16 圈防餓死 script hook／
+          // 輸入（每圈頂端照跑 script/live feed）；coop 無 runnable（hook 回 false，含 pendingYield
+          // 500ms 節流）或圈數用完才照舊睡 timer／結束等待。
+          if (coopRan && coopSpin < 16) {
+            coopSpin++;
+            if (process.env.WINE_COOP_PTHREAD && ((globalThis.__wineCoopSpinTotal = (globalThis.__wineCoopSpinTotal || 0) + 1) % 500) === 0) console.log('COOPSPIN total=' + globalThis.__wineCoopSpinTotal);
+            continue;
+          }
+          coopSpin = 0;
           // 沒有計時器＝伺服端沒有後續事件：若腳本還有輸入事件，送出下一個（客體閒置等待輸入）；否則照舊結束等待
           if (live && live.wait) { if (ms !== 0) { live.wait(ms < 0 ? 1000 : Math.min(ms, 1000)); if (ms < 0) i--; } continue; }
           if (ms < 0) { if (w.srvRef.inputPending && w.srvRef.inputPending() && w.srvRef.feedInput()) continue; break; }

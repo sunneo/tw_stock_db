@@ -732,7 +732,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0;
         const hx = (v) => '0x' + (v >>> 0).toString(16);
         globalThis.__wineCoopHook = (force) => {
-          if (coopRunning) return;
+          if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
           const pend = unix.ctx.coopPending || [];
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
@@ -746,9 +746,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < 500) continue;
             th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
           }
-          if (!th) return;
+          if (!th) return false;
           th.lastReplay = Date.now();
-          const now = Date.now(); if (!force && now - coopLast < 40) return; coopLast = now;
+          const now = Date.now(); if (!force && now - coopLast < 40) return false; coopLast = now;
           coopRunning = true; globalThis.__wineCoopRunning = true; globalThis.__wineCoopSliceStart = Date.now();
           const savedS = Int32Array.from(cpu.S), savedTls = new Map(unix.ctx.tls), savedReplyQ = unix.replyQ, savedTeb = unix.ctx.tebValue;
           // §2.164 診斷：主執行緒卡點取樣（esp 上看起來像 code 位址的字＋最後 syscall），每 10 片印一次
@@ -845,6 +845,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             cpu.S.set(savedS); unix.ctx.tls = savedTls; unix.replyQ = savedReplyQ; unix.ctx.tebValue = savedTeb; coopRunning = false; globalThis.__wineCoopRunning = false; globalThis.__wineCoopSliceStart = 0;
             unix.srv.dv().setUint32(127648, savedSrvCurrent, true);   // §2.164 還原主執行緒 current
           }
+          return true;   // §2.199 本次真的跑了一個 coop slice（有進展）
         };
         console.log('COOP scheduler installed');
       }
