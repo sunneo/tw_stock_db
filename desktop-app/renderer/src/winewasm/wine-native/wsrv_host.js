@@ -1505,7 +1505,29 @@ function LIBC(w) {
       if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) console.log('COOPWAIT select nfds=' + nfds + ' timeoutMs=' + (sec * 1000 + usec / 1000));
       if (sec < 0 || usec < 0) { setErr(EINVAL); return -1; }
       // §2.163 協作式執行緒的 Sleep/select 封頂 20ms，提早回 timeout 讓 guest 迴圈以切片預算讓出（睡眠變短，已知限制）
-      hostSleepMs(Math.min(sec * 1000 + usec / 1000, (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) ? 20 : 5000));
+      const coopSelf = typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning;
+      const totalMs = Math.min(sec * 1000 + usec / 1000, coopSelf ? 20 : 5000);
+      if (coopSelf || totalMs <= 5) {
+        hostSleepMs(totalMs);
+      } else {
+        // §2.202 主執行緒 Sleep/select 分段睡：舊版睡前只跑一次 coop hook 就 hostSleepMs
+        // 睡滿整段，睡期間其他 guest 執行緒（Storm 音效/winmm）完全不跑，但 dsound shim
+        // 播放位置以 GetTickCount 牆鐘前進（§2.201 PACETRACE：遊戲段 NtDelayExecution
+        // 約 24 次/秒），醒來時音效 refill 落後、guest 再 Sleep 等，帶聲幀間隔
+        // 0.104-0.138 秒/幀 vs 無聲 0.065（§2.198），且約 46 秒 refill stall。
+        // 改 5ms 分段：段間跑 coop slice 與腳本輸入鉤子（同 pipe_r 等待迴圈），
+        // fd 就緒即提前返回；總睡眠長度不變（guest 要求的 timeout 照睡滿）。
+        let slept = 0;
+        while (slept < totalMs) {
+          const chunk = Math.min(5, totalMs - slept);
+          hostSleepMs(chunk); slept += chunk;
+          if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef && w.srvRef.inputPending()) w.srvRef.feedInput(); }
+          if (typeof __wineCoopHook === 'function') __wineCoopHook(true);
+          rReady = readSet(rP).filter((fd) => { const o = w.fds.get(fd); return o && o.t === 'pipe_r' && o.q.buf.length > 0; });
+          wReady = readSet(wP).filter((fd) => { const o = w.fds.get(fd); return o && (o.t === 'pipe_w' || o.t === 'sock'); });
+          if (rReady.length || wReady.length) { writeSet(rP, rReady); writeSet(wP, wReady); writeSet(eP, []); return rReady.length + wReady.length; }
+        }
+      }
     } else hostSleepMs(10);
     writeSet(rP, []); writeSet(wP, []); writeSet(eP, []);
     return 0;
