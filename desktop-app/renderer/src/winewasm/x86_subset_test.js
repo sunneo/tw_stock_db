@@ -955,8 +955,14 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     const ri = runE(false, code, t80(se, m)), rj = runE(true, code, t80(se, m));
     check(rj.out === want && rj.out === ri.out && rj.esc === 0, 'fld80 se=' + se.toString(16) + ' JIT=直譯不 escape');
   }
-  for (const [se, m] of [[0x3fff, 0xc000000000000001n], [0x7fff, 0x8000000000000000n], [0x0001, 0x8000000000000000n]]) {
-    const code = [0xdb, 0x2b, 0xdd, 0x5b, 40];   // 非 f64 精確/inf/denormal：escape 同直譯
+  // 非 f64 精確 exact-80：§2.209 fld80＋§2.211 fst64 exact 皆 inline，esc=0
+  {
+    const code = [0xdb, 0x2b, 0xdd, 0x5b, 40];
+    const ri = runE(false, code, t80(0x3fff, 0xc000000000000001n)), rj = runE(true, code, t80(0x3fff, 0xc000000000000001n));
+    check(rj.out === ri.out && rj.esc === 0, 'fld80 exact se=3fff JIT=直譯不 escape');
+  }
+  for (const [se, m] of [[0x7fff, 0x8000000000000000n], [0x0001, 0x8000000000000000n]]) {
+    const code = [0xdb, 0x2b, 0xdd, 0x5b, 40];   // inf/denormal：escape 同直譯
     const ri = runE(false, code, t80(se, m)), rj = runE(true, code, t80(se, m));
     check(rj.out === ri.out && rj.esc >= 1, 'fld80 邊界 se=' + se.toString(16) + ' escape 同直譯');
   }
@@ -1202,4 +1208,153 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- x87 exact 下游 fst m32/m64＋fcom exact（§2.211） ----------
+// exact-80 值（低位元非零，mant<0 無 mask）fld tbyte 後 fst m32/fstp m64、
+// fcom m64/m32/st1：JIT 與直譯器逐位元比對（存值＋fnstsw），RC0..3；含 tie
+// 奇偶、進位、指數邊界、負數 RC1/2、f64 會判等而 exact 不等的近值對。esc=0。
+{
+  const mk223 = (jit, rc, code, fill) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG + 0x900, code);
+    fill(c);
+    c.dv.setUint16(DATA - 16, 0x033f | (rc << 10), true);   // PC64 + RC + 全遮罩
+    prep(c);
+    c.fpu = { cw: 0x033f | (rc << 10), sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
+    c.fpuMirrorOut();
+    c.run(PROG + 0x900);
+    return c;
+  };
+  const put80 = (c, o, v) => { c.dv.setBigUint64(o, v[2], true); c.dv.setUint16(o + 8, (v[0] ? 0x8000 : 0) | (v[1] + 16383), true); };
+  // fst m32 + fstp m64（E 在 m32 常態範圍）
+  const vals223 = [
+    [0, 0, 0xc123456789abcdefn], [1, 0, 0xc123456789abcdefn],
+    [0, 126, 0xffffffffffffffffn], [1, 126, 0xffffffffffffffffn],
+    [0, -126, 0x8000000000000001n], [0, -126, 0xffffffffffffffffn],
+    [0, 3, 0x8000018000000000n],   // m32 tie keep 偶
+    [0, 3, 0x8000038000000000n],   // m32 tie keep 奇
+    [0, 3, 0x8000018000000001n],   // rem>half
+    [0, 3, 0x8000017fffffffffn],   // rem<half
+    [1, -5, 0xdeadbeefcafef00dn], [0, 100, 0x80000000000007ffn],  // m64 tie-ish 低 11 位元
+    [0, 100, 0x8000000000000400n], [0, 100, 0x8000000000000c00n],
+    [1, 126, 0xffffff8000000000n],
+  ];
+  const fst223 = (jit, rc) => {
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x41, 0, 0, 0xb9, vals223.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b,        // fld tbyte [ebx]
+              0xd9, 0x12,        // fst m32 [edx]
+              0xdd, 0x5a, 8,     // fstp m64 [edx+8]
+              0x83, 0xc3, 16, 0x83, 0xc2, 16, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    return mk223(jit, rc, code, (c) => vals223.forEach((v, i) => put80(c, DATA + 16 * i, v)));
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    const ci = fst223(false, rc), cj = fst223(true, rc);
+    vals223.forEach((v, i) => {
+      const o = DATA + 0x100 + 16 * i;
+      check(cj.dv.getUint32(o, true) === ci.dv.getUint32(o, true) &&
+            cj.dv.getBigUint64(o + 8, true) === ci.dv.getBigUint64(o + 8, true),
+        'exactFst rc' + rc + ' val' + i + ' JIT=直譯');
+    });
+    // tie 等低 11 位元零的值 fld80 走 f64 精確 mask 路徑，fst m32 mask gate 限 RC0（既有限制）；exact 路徑本身 esc=0
+    check((cj.stats.escape || 0) <= (rc === 0 ? 0 : 3), 'exactFst rc' + rc + ' esc got ' + (cj.stats.escape || 0));
+  }
+  // fstp m64 指數邊界（E=±1022、進位到 1023）
+  const vals64_223 = [
+    [0, 1022, 0xffffffffffffffffn], [1, 1022, 0xffffffffffffffffn],
+    [0, -1022, 0x8000000000000001n], [0, 500, 0xc123456789abcdefn],
+    [1, -500, 0x8000000000000400n],
+  ];
+  const fst64_223 = (jit, rc) => {
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x41, 0, 0, 0xb9, vals64_223.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b, 0xdd, 0x1a, 0x83, 0xc3, 16, 0x83, 0xc2, 16, 0x49);   // fld tbyte; fstp m64 [edx]
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    return mk223(jit, rc, code, (c) => vals64_223.forEach((v, i) => put80(c, DATA + 16 * i, v)));
+  };
+  for (let rc = 0; rc < 4; rc++) {
+    const ci = fst64_223(false, rc), cj = fst64_223(true, rc);
+    vals64_223.forEach((v, i) => {
+      const o = DATA + 0x100 + 16 * i;
+      check(cj.dv.getBigUint64(o, true) === ci.dv.getBigUint64(o, true),
+        'exactFst64 rc' + rc + ' val' + i + ' JIT=直譯');
+    });
+    check((cj.stats.escape || 0) === 0, 'exactFst64 rc' + rc + ' esc=0 got ' + (cj.stats.escape || 0));
+  }
+  // fcom m64 / m32 / st1
+  const pairs223 = [
+    [[0, 0, 0x8000000000000001n], 1.0],        // exact gt（f64 判等）
+    [[0, 0, 0x8000000000000000n], 1.0],        // eq
+    [[1, 0, 0x8000000000000001n], -1.0],       // exact lt
+    [[0, 10, 0xc123456789abcdefn], 1536.0],
+    [[0, -16383, 0n], -0.0],                   // 雙零 eq
+    [[1, -16383, 0n], 0.5],
+    [[0, 500, 0x8000000000000001n], 0.0],
+    [[1, 500, 0xffffffffffffffffn], -1e30],
+    [[0, 0, 0xffffffffffffffffn], 2.0],
+    [[0, -1, 0xffffffffffffffffn], 1.0],        // exact lt（f64 判等）
+  ];
+  const fcomMem223 = (jit, is64) => {
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x41, 0, 0, 0xb9, pairs223.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x2b, is64 ? 0xdc : 0xd8, 0x53, 16,   // fld tbyte [ebx]; fcom m64/m32 [ebx+16]
+              0xdd, 0x3a,        // fnstsw [edx]（DD /7）
+              0xdd, 0xd8, 0x83, 0xc3, 32, 0x83, 0xc2, 4, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    return mk223(jit, 0, code, (c) => pairs223.forEach((pr, i) => {
+      put80(c, DATA + 32 * i, pr[0]);
+      if (is64) c.dv.setFloat64(DATA + 32 * i + 16, pr[1], true);
+      else c.dv.setFloat32(DATA + 32 * i + 16, pr[1], true);
+    }));
+  };
+  for (const is64 of [true, false]) {
+    const ci = fcomMem223(false, is64), cj = fcomMem223(true, is64);
+    pairs223.forEach((pr, i) => {
+      const o = DATA + 0x100 + 4 * i;
+      check(cj.dv.getUint16(o, true) === ci.dv.getUint16(o, true),
+        'exactFcomMem' + (is64 ? 64 : 32) + ' pair' + i + ' sw JIT=直譯 ' +
+        cj.dv.getUint16(o, true).toString(16) + '/' + ci.dv.getUint16(o, true).toString(16));
+    });
+    check((cj.stats.escape || 0) === 0, 'exactFcomMem' + (is64 ? 64 : 32) + ' esc=0 got ' + (cj.stats.escape || 0));
+  }
+  const regPairs223 = [
+    [[0, 0, 0x8000000000000001n], [0, 0, 0x8000000000000000n]],
+    [[1, 5, 0xdeadbeefcafef00dn], [1, 5, 0xdeadbeefcafef00dn]],
+    [[1, 5, 0xdeadbeefcafef00dn], [1, 4, 0xffffffffffffffffn]],
+    [[0, -16383, 0n], [1, -16383, 0n]],
+    [[0, 2000, 0xc123456789abcdefn], [0, 1999, 0xffffffffffffffffn]],
+    [[1, 0, 0x8000000000000000n], [0, -10, 0x8000000000000000n]],
+  ];
+  const fcomReg223 = (jit) => {
+    const code = [0xbb, 0, 0x40, 0, 0, 0xba, 0, 0x41, 0, 0, 0xb9, regPairs223.length, 0, 0, 0,
+                  0xd9, 0x6b, 0xf0];
+    const loopAt = PROG + 0x900 + code.length;
+    code.push(0xdb, 0x6b, 16,    // fld tbyte [ebx+16] (B)
+              0xdb, 0x2b,        // fld tbyte [ebx] (A, ST0)
+              0xd8, 0xd1,        // fcom st1
+              0xdd, 0x3a,        // fnstsw [edx]
+              0xdd, 0xd8, 0xdd, 0xd8, 0x83, 0xc3, 32, 0x83, 0xc2, 4, 0x49);
+    const rel = loopAt - (PROG + 0x900 + code.length + 2);
+    code.push(0x75, rel & 255, 0xc3);
+    return mk223(jit, 0, code, (c) => regPairs223.forEach((pr, i) => {
+      put80(c, DATA + 32 * i, pr[0]); put80(c, DATA + 32 * i + 16, pr[1]);
+    }));
+  };
+  {
+    const ci = fcomReg223(false), cj = fcomReg223(true);
+    regPairs223.forEach((pr, i) => {
+      const o = DATA + 0x100 + 4 * i;
+      check(cj.dv.getUint16(o, true) === ci.dv.getUint16(o, true),
+        'exactFcomReg pair' + i + ' sw JIT=直譯');
+    });
+    check((cj.stats.escape || 0) === 0, 'exactFcomReg esc=0 got ' + (cj.stats.escape || 0));
+  }
+}
 console.log('x86_subset: ' + ok + ' assertions passed');
