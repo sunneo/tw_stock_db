@@ -286,11 +286,13 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       if (Date.now() - t0 >= deadlineMs) finish('wall');
       return r;
     };
-    if (lite) return;
+    // §2.217 lite+CALLS/BTAT/WATCH/EIPTRACE：仍裝 dispatch hook（否則 SAMPLER_CALLS 在 lite 下靜默失效），
+    // 但跳過 phase/gap 計帳保留 lite 速度。
+    if (lite && !CALL_LIST.length && BTAT === null && !WATCH && !EIPTRACE_N) return;
     const blocks = cpu.blocks, g = blocks.get.bind(blocks);
     blocks.get = (eip) => {
       const now = performance.now();
-      if (cur !== null) {
+      if (!lite && cur !== null) {
         const gap = now - tCur;
         if (gap <= GAP_MS) cur.ns += gap;
         else {
@@ -329,6 +331,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         if (ct.addr === eip && onlyIfOk) { const n0 = tr.seq; tr.hit(cpu, ldrModules(cpu), cpu.stats.interp); if (tr.seq > n0 && ct === callTrs[0]) loopSnap.push(loopTotal);
           if (cfg.argMem) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * cfg.argMem.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (cfg.argMem.len || 64); j += 4) w0.push('0x' + (cpu.dv.getUint32(ptr0 + j, true) >>> 0).toString(16)); callLines.push('ARGMEM @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); }
           if (cfg.argsMem) { const esp0 = cpu.S[4] >>> 0; for (const am of cfg.argsMem) { const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * am.arg, true) >>> 0; const w0 = []; for (let j = 0; j < (am.len || 64); j += 4) w0.push(String(cpu.dv.getInt32(ptr0 + j, true))); callLines.push('ARGMEM' + am.arg + ' @0x' + ptr0.toString(16) + ': ' + w0.join(' ')); } }
+          if (cfg.argStr !== undefined) { const esp0 = cpu.S[4] >>> 0; const ptr0 = cpu.dv.getUint32(esp0 + 4 + 4 * cfg.argStr, true) >>> 0; let s0 = ''; try { for (let j = 0; j < 160; j++) { const c0 = cpu.dv.getUint8(ptr0 + j); if (!c0) break; s0 += String.fromCharCode(c0); } } catch (_) {} callLines.push('ARGSTR' + cfg.argStr + ' @0x' + ptr0.toString(16) + ': ' + JSON.stringify(s0)); }
           if (cfg.thisMem) { const tp = cpu.S[1] >>> 0; const tw = []; for (let j = 0; j < (cfg.thisMem.len || 64); j += 4) tw.push('0x' + (cpu.dv.getUint32(tp + j, true) >>> 0).toString(16)); callLines.push('THISMEM @0x' + tp.toString(16) + ': ' + tw.join(' ')); }
           if (cfg.retMem) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: cpu.dv.getUint32(esp + 4 + 4 * cfg.retMem.arg, true) >>> 0, len: cfg.retMem.len || 64, seq: tr.seq, spec: cfg.spec }); }
           if (cfg.retVal) { const esp = cpu.S[4] >>> 0; pendingRets.push({ ret: cpu.dv.getUint32(esp, true) >>> 0, ptr: 0, len: 0, seq: tr.seq, spec: cfg.spec }); } }
@@ -338,13 +341,15 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         const words = []; for (let j = 0; j < pr.len; j += 4) words.push('0x' + (cpu.dv.getUint32(pr.ptr + j, true) >>> 0).toString(16));
         callLines.push('#' + pr.seq + ' RET ' + (pr.spec || '') + ' eax=0x' + (cpu.S[0] >>> 0).toString(16) + (pr.len ? ' mem@0x' + pr.ptr.toString(16) + ': ' + words.join(' ') : ''));
       }
-      const M = phases[phase];
-      let e = M.get(eip);
-      if (!e) { e = { jit: 0, interp: 0, ns: 0 }; M.set(eip, e); }
-      if (f) e.jit++; else e.interp++;
       nDispatch++;
-      cur = e; tCur = performance.now();
-      curKey = eip.toString(16) + ' eax=0x' + (cpu.S[0] >>> 0).toString(16);
+      if (!lite) {
+        const M = phases[phase];
+        let e = M.get(eip);
+        if (!e) { e = { jit: 0, interp: 0, ns: 0 }; M.set(eip, e); }
+        if (f) e.jit++; else e.interp++;
+        cur = e; tCur = performance.now();
+        curKey = eip.toString(16) + ' eax=0x' + (cpu.S[0] >>> 0).toString(16);
+      }
       return f;
     };
   };

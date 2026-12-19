@@ -237,3 +237,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **合約**：DirectSound Lock(offset, bytes) 跨 ring 結尾時回傳兩段：segment1 到 ring 結尾、segment2 從 ring 開頭補足；guest 對兩段 paint 後 Unlock(p1,b1,p2,b2)，shim 以 painted-region emit（§2.191）依序送出。README 自始宣稱 wrap split，但實作把 bytes clamp 到 `size-off`，segment2 永遠空——合約與實作不一致即 bug 本體。
 - **量測方法**：pacing underrun 不看 RMS，看 cover＝ΣPCM 音長／chunk 到達 span 與播放游標模擬 underrun（cursor=max(cursor,arrival)+dur）。dropped/trimmed=0 先排除 worker_entry allowance 丟棄；steady-state dt≈dur 排除 paint 速度；剩餘缺口對照 ring lap 週期定位到跨界遺失。修復後同表對照：cover 78.3%→86.7%、underrun 6.56→4.59 秒。
 - **邊界**：lock bytes 超過整個 ring 時 clamp 到一 lap（真 DS 回 DSERR_INVALIDPARAM，guest 不應如此呼叫；clamp 保守不崩）。ENTIREBUFFER／FROMWRITECURSOR 路徑不變。stall 期 guest 不 Unlock 時維持靜音，不合成 ring loop 重播——重播是「重複」聽感來源，靜音＋縮短 stall（perf）才是正確方向。
+
+### §2.224 ddraw present_timer invalidate 設計（ddraw_shim.c present_timer）
+
+- **原則**：shim 人造的 WM_TIMER／Invalidate 是模擬全螢幕 scanout 的手段，不得改變 guest 訊息佇列的空/非空節奏。Storm SDlg timer 只在 PeekMessage 無訊息分支檢查（§2.223），任何週期性無條件 invalidate 都會以 WM_PAINT 餓死它——症狀不在 shim 自己的畫面，而在 guest 動畫停擺（banner logobuf 未合成）。同類人造訊息（timer、invalidate、post）新增前先問：佇列還會不會空？
+- **修法形狀**：invalidate 與造成它的 present 綁定（represented 才 invalidate），不與 tick 綁定。hash-gate 已存在於 re-present，invalidate 共用同一 gate；§2.179 的「present 蓋掉 dialog paint 需重畫」在 represented tick 仍成立，靜止畫面則完全不製造 paint。
+- **量測**：get_message 層計數（unix_host GUIDBG MSGDBG，header/reply 原始字）可直接判讀佇列節奏：空回覆次數、WM_PAINT/WM_TIMER 分布、wparam 分布。block-entry trace 在 JIT chaining 下不可靠（§2.223），wineserver request 層是可靠觀測點。

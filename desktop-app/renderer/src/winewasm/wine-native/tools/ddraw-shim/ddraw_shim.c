@@ -289,8 +289,9 @@ typedef UINT (WINAPI *PFN_SetTimer)(HWND,UINT,UINT,void*);
 typedef BOOL (WINAPI *PFN_InvalidateRect)(HWND,const void*,BOOL);
 static void WINAPI present_timer(HWND hwnd,UINT msg,UINT id,DWORD tick){
   (void)msg;(void)id;(void)tick; dg_timer_n++;
+  int represented=0;
   if(dg_last_surf&&!dg_in_present&&surf_hash((Surface*)dg_last_surf)!=dg_present_hash){
-    dg_timer_represent++; present((Surface*)dg_last_surf); }
+    dg_timer_represent++; present((Surface*)dg_last_surf); represented=1; }
   /* The palette-fade re-present StretchDIBits the primary over the modal
    * dialog's own GDI paint (menu text/background), and WM_PAINT was
    * already validated, so nothing repaints it (HANDOFF 2.179/2.180).
@@ -299,7 +300,13 @@ static void WINAPI present_timer(HWND hwnd,UINT msg,UINT id,DWORD tick){
    * overwrite it again unless the primary really changes. Only when
    * the target is not the cooperative window (in-game present target
    * is the game window itself; invalidating it would fight the game). */
-  if(g_dd&&hwnd&&hwnd!=g_dd->hwnd){
+  /* HANDOFF 2.224: invalidate only after an actual re-present. Invalidating
+   * every 250ms tick keeps WM_PAINT permanently queued, so the Storm modal
+   * loop's PeekMessage never returns FALSE and its SDlg timer check (only
+   * in the no-message branch) starves: menu WM_TIMER id1/id2 never fire,
+   * the banner logobuf background is never composited (banner noise).
+   * Real fullscreen DirectDraw generates no such paint stream. */
+  if(represented&&g_dd&&hwnd&&hwnd!=g_dd->hwnd){
     void *u32=GetModuleHandleA("user32.dll");
     PFN_InvalidateRect pIR=u32?(PFN_InvalidateRect)GetProcAddress(u32,"InvalidateRect"):0;
     if(pIR)pIR(hwnd,NULL,0);

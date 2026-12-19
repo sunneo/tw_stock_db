@@ -181,6 +181,11 @@ class UnixHost {
     // 子視窗且至少第二個 dialog（主選單）：title dialog 的 static 也重畫會拖慢並干擾
     // palette fade（diablo261/262 選單只剩洋紅殘字），隱藏舊 dialog 的 static 直寫
     // surface 也會蓋畫面。diablo267 截圖主選單 logo/文字/顏色完整正確。
+    if (process.env.GUIDBG && code === this.codes.get_message) {
+      const hw=[]; for(let i=12;i<44&&i+4<=header.length;i+=4) hw.push(header.readUInt32LE(i).toString(16));
+      const rw=[]; const rb=Buffer.from(r.reply||[]); for(let i=0;i<48&&i+4<=rb.length;i+=4) rw.push(rb.readUInt32LE(i).toString(16));
+      console.log('MSGDBG dc='+this.dialogCount+' last='+this.lastDialog.toString(16)+' st='+(r.status>>>0).toString(16)+' hdr='+hw.join(',')+' rep='+rw.join(','));
+    }
     if (process.env.GUIDBG && (code === this.codes.set_win_timer || code === this.codes.kill_win_timer)) {
       console.log('TIMERDBG code=' + code + ' status=' + r.status + ' hdr=' + Buffer.from(header.subarray(0, 48)).toString('hex') + ' reply=' + Buffer.from(r.reply.subarray(0, 32)).toString('hex'));
     }
