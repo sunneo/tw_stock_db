@@ -730,6 +730,13 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 靠其等待逾時/事件自行醒來；errno/pthread_self/mutex 仍為單執行緒墊片（共享）。
       if (process.env.WINE_COOP_PTHREAD) {
         const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0;
+        // §2.200 stall 儀器化：供 wsrv pipe wait 在長等待窗口印 coop 執行緒狀態快照
+        // （state/pendingYield/waitQ 長度/yields/slices/距上次 replay/sameWait/lastWaitKey）。
+        globalThis.__wineCoopState = () => coopThreads.map((t) =>
+          hx(t.id) + ':' + t.state + (t.pendingYield ? '/pend' : '') +
+          '/wq' + (t.waitQ ? t.waitQ.buf.length : -1) + '/y' + (t.yields || 0) +
+          '/s' + (t.slices || 0) + '/age' + (t.lastReplay ? Date.now() - t.lastReplay : -1) +
+          '/same' + (t.sameWait || 0) + '/' + (t.lastWaitKey || '-')).join(' ');
         const hx = (v) => '0x' + (v >>> 0).toString(16);
         globalThis.__wineCoopHook = (force) => {
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer

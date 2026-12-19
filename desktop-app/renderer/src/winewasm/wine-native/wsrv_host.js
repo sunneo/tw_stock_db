@@ -1025,6 +1025,8 @@ function LIBC(w) {
         const coopWaitStart = Date.now();   // §2.163 協作式執行緒阻塞讓出計時
         const sleepMs = (ms) => { if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         let coopSpin = 0;   // §2.199 連續「coop 有進展不睡 timer」圈數（有界防餓死）
+        let stallLastTrace = 0;   // §2.200 WINE_STALL_TRACE 長等待窗口取樣節流
+        if (!globalThis.__wineT0) globalThis.__wineT0 = Date.now();
         for (let i = 0; i < 200000 && o.q.buf.length === 0; i++) {
           // 牆鐘截止（取樣器設定 __wineWallDeadline，毫秒）：客體等伺服端回覆（沒有計時器、沒有輸入）時，這個迴圈會一直等。
           // 超過截止就丟出可辨識的 DeadlineError，讓取樣器收尾並記錄卡住的現場（沒有設定就不檢查）。
@@ -1046,6 +1048,20 @@ function LIBC(w) {
             if (o.q.buf.length) break;
           }
           const ms = w.srvRef.poll(); if (process.env.POLLDBG && (i < 3 || i % 20 === 0) && i < 200) console.log('POLL', i, ms, o.q.buf.length);
+          // §2.200 stall 窗口儀器化（env WINE_STALL_TRACE）：主執行緒 pipe 等待超過 250ms 時
+          // 每 250ms 印 fd/qlen/poll timer/lastReq/lastSys/coopRan/spin 與 coop 執行緒快照，
+          // 回答 §2.199 約 46 秒 refill stall 期間主執行緒到底在等什麼（或根本沒在 pipe 等）。
+          if (process.env.WINE_STALL_TRACE && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) {
+            const nowMs = Date.now(), waited = nowMs - coopWaitStart;
+            if (waited >= 250 && nowMs - stallLastTrace >= 250) {
+              stallLastTrace = nowMs;
+              console.log('STALLTRACE t=' + ((nowMs - globalThis.__wineT0) / 1000).toFixed(2) +
+                ' waited=' + waited + ' fd=' + fd + ' qlen=' + o.q.buf.length + ' pollMs=' + ms +
+                ' lastReq=' + (w.srvRef ? w.srvRef.lastReqCode : '-') +
+                ' lastSys=' + globalThis.__mainLastSys + ' coopRan=' + coopRan + ' spin=' + coopSpin +
+                ' coop=[' + (typeof __wineCoopState === 'function' ? __wineCoopState() : '-') + ']');
+            }
+          }
           // §2.163 協作式執行緒自己阻塞等 reply 超過 50ms 且 reply 未到：丟 CoopYield 讓排程器切回主執行緒，
           // 之後以 trap 快照重播 syscall。主執行緒的等待不走此路（__wineCoopRunning 只在執行緒切片內為真）。
           // §2.169：計時起點取 min(本次等待開始, coop slice 開始)。Diablo+dsound 的 winmm driver
@@ -1095,6 +1111,11 @@ function LIBC(w) {
           if (ms > 0) sleepMs(Math.min(ms, 1000));
         }
       }
+      if (process.env.WINE_STALL_TRACE && Date.now() - coopWaitStart >= 250 &&
+          !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning))
+        console.log('STALLEND t=' + ((Date.now() - globalThis.__wineT0) / 1000).toFixed(2) +
+          ' dur=' + (Date.now() - coopWaitStart) + ' fd=' + fd + ' qlen=' + o.q.buf.length +
+          ' lastSys=' + globalThis.__mainLastSys);
       if (o.q.buf.length === 0) throw new Error('read 於空的管線：伺服端未回覆（協定不一致）');
       const take = o.q.buf.splice(0, Math.min(n, o.q.buf.length));
       w.putBytes(bufP, Uint8Array.from(take)); return take.length;

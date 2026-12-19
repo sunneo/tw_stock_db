@@ -187,3 +187,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 帶聲幀速歸因（§2.198 A/B）：Diablo Tristram 帶聲 median 0.104 秒/幀（n=46）vs 無聲 0.065（n=136），雙峰只在帶聲組；StretchDIBits 單次成本相同，稅在主執行緒 pipe wait loop——每圈一個 coop slice 後 sleepMs(timer)。設計原則：coop slice 有進展時 wait loop 不睡 timer，連續跑 slice（有界）直到 reply/無 runnable，sleep 只用於真閒置。
 
 - wait loop 修正與 pacing 邊界（§2.199）：coop hook 回報有無跑 slice，pipe wait 有進展時不睡 timer（有界 16 圈）；NtWait 總時 14.9→9.6-9.9 秒但 Diablo 帶聲幀速 median 未改善（0.104→0.139 秒/幀，44-52 秒 0.111→0.120），省下的牆鐘轉成 PeekMessage 輪詢——幀率由遊戲 pacing／音訊時鐘決定。設計原則：排程修法先量 wait 牆鐘與幀速兩者，wait 變快不等于幀變快；長尾 stall（約 46 秒 refill）須窗口儀器化再修。
+
+- stall 歸因修正（§2.200）：WINE_STALL_TRACE 儀器化證明 Diablo 約 46-48 秒 refill stall 期間主執行緒從未在 pipe 等 >250ms（STALLTRACE/STALLEND 皆 0），尾段在 NtUserPeekMessage 輪詢＋Diablo 本體 stack——stall 是 guest pacing 自旋等 guest 側條件（音訊游標/tick/Storm 完成旗標），非 host 排程。設計原則：長幀間隔先分 host 阻塞與 guest 自旋，儀器化 env-gated 保留（__wineCoopState 快照）供後續窗口取樣。

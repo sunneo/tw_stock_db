@@ -2869,3 +2869,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **音訊未退化**：diablo211.wav 45.1 秒、corr 1.0、單聲道 active 0%、跳變 0.0%、peak 23257、burst 中位 3350ms（驗收口徑同 §2.197）；截圖 goal files diablo-tristram-sound-2026-12-19-211.png／-211b.png（1024x768，Tristram/UI 完整）。
 - **回歸全綠**：x86_subset 558（38.4 秒）、pcm_bridge 9、virtual_media 7。**不 deploy**：幀速無明確改善，不符合進版條件；下一版仍 805，發布前 fetch/BRIDGE 實查不搶發（BRIDGE 仍缺 v804 行，主 repo 寫入 PermissionError 待領導補）。他人 CRLF 檔＋dsound-shim/out 未動，不讀 builtin-secrets。
 - **待查順序**：46 秒 stall 窗口儀器化（wait fd/lastSys/waitQ 時間戳）→ WinQuake pacing 虛擬音訊時鐘 → banner src/mask（§2.190）；之後 Storm blitter（無聲 0.065→0.05 秒/幀空間約 0.015）、tcache 持久化/export-import/FAP/LRU、DLL AOT、overlay。
+
+## 2.200 stall 窗口儀器化：主執行緒不在 pipe 等，stall 是 guest pacing 自旋（2026-12-19 14:2x 輪，Muse 推進）
+
+- **儀器化（env gate，預設關）**：`WINE_STALL_TRACE=1` 時 wsrv_host.js pipe_r wait loop 在主執行緒等待 >250ms 時每 250ms 印 STALLTRACE（t/fd/qlen/pollMs/lastReq/lastSys/coopRan/spin＋coop 執行緒快照 state/pendingYield/waitQ/yields/slices/age/sameWait/lastWaitKey，m0_run.js 新增 `__wineCoopState`），等待結束 >250ms 印 STALLEND。bundle worker212.js 重建（STALLTRACE/STALLEND/__wineCoopState 標記核對），node --check 兩檔通過。
+- **量測（同 playdi-194j 腳本、52 秒、ddraw+dsound=native、WINE_STALL_TRACE=1）**：stall 重現——主視窗最後幀 48.104 秒、52 秒未恢復，game1→52 median 0.121 秒/幀（n=24）、44-52 秒 median 0.109（n=23），busy 14.92 秒，NtWaitForMultipleObjects 1022 次共 9.54 秒（與 §2.199 同水準）。**但 STALLTRACE 與 STALLEND 整輪皆 0 筆**：主執行緒從未在 pipe 等待超過 250ms，§2.199 的 refill stall 不是 host pipe 阻塞、不是 coop pendingYield 節流餓死、也不是 server timer 睡眠。
+- **主執行緒在做什麼**：尾段 COOPMAIN hook#681 lastSys=4439（win32u NtUserPeekMessage，23627 次共 1.86 秒）caller=7b2e47e7，stack 為 Diablo 本體位址（0x40a3db/0x40a664/0x458356/0x40ff35）；NtUserDispatchMessage 232 次共 6.69 秒（cb 5.21 秒）。即 stall 期間遊戲在 PeekMessage 輪詢＋訊息分派的 pacing 迴圈自旋，等某個 guest 側條件（音訊游標／tick／Storm 命令完成旗標），host 側沒有長等待可修。截圖 goal files diablo-tristram-sound-2026-12-19-212.png（1024x768，Tristram/UI 完整、角色存活）。
+- **音訊未退化**：diablo212.wav 44.17 秒、corr 1.0、單聲道 active 0%、跳變 0.0%、peak 27819、burst 中位 1175ms（驗收口徑同 §2.197）；wav 尾段 RMS 持續（34-43 秒逐秒 647→3268），stall 期間音樂串流仍在供 PCM。
+- **回歸全綠**：x86_subset 558（38.4 秒）、pcm_bridge 9、virtual_media 7。**不 deploy**：僅 env-gated 儀器化、無使用者可見改善；下一版仍 805，發布前 fetch/BRIDGE 實查不搶發（BRIDGE 仍停在 v803，主 repo 寫入 PermissionError 待領導補 v804）。他人 CRLF 檔＋dsound-shim/out 未動，不讀 builtin-secrets。
+- **待查順序**：guest pacing 條件識別（stall 窗口逐秒 syscall 計數：PeekMessage/GetTickCount/timeGetTime/dsound GetCurrentPosition 哪個在轉、回傳值是否前進）→ WinQuake pacing 虛擬音訊時鐘 → banner src/mask（§2.190）；之後 Storm blitter（無聲 0.065→0.05 秒/幀）、tcache 持久化/export-import/FAP/LRU、DLL AOT、overlay。
