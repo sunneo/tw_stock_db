@@ -81,6 +81,7 @@
 | §2.173 新版錄影 | 影片 24.12 秒（run 28–52 秒、119 幀）；錄影中遊戲內 gap median 0.113 秒/幀，無錄影 0.071 | 影片 24.89 秒含音訊、median 0.398 秒/幀、mean −12.6 dB、peak 0 dB | 錄影寫 PNG 本身拉慢，數字分開標 |
 
 | §2.174 host 快取第一刀 | 遊戲內 median 0.072 秒/幀（≈0.071 基線） | — | GetProp 快取命中 72198/72546、request 37889→9666 次、dispatch 2.24→0.63 秒；省下時間被 poll 迴圈多轉吃掉（Peek 32694→72189 次、99% 回 FALSE），幀率瓶頸轉到 Peek/CallOneParam 每輪成本＋guest busy |
+| §2.175 JIT 逃脫消解 | 遊戲內 median 0.077 秒/幀（251 幀） | lods/scas/cmps/xlat/lahf/sahf inline，翻譯 throw 逃脫全消、總逃脫約 358k→80116 次（剩 x87 70223＋gate 9339）；幀率仍被 poll 迴圈＋宿主負載吃掉，不宣稱改善；menu 雜訊確定性重現（PNG 232635 bytes 與 §2.174 相同） |
 
 目標：Diablo 遊戲內 0.05 秒/幀。宿主大頭（§2.172，50 秒）：PeekMessage 32694 次/4.22 秒、
 GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取是下一刀最大項。
@@ -128,8 +129,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 2. Diablo 音訊：winmm waveOut shim（Smack/Storm 走 waveOut）或查 coop alert-wait；
    有聲後重錄影片驗 fps＋聲音。WinQuake peak 觸頂 32767 段落待查。
 3. overlay 跨 session 持久化（/work＋Wine 路徑可寫層保留存檔/registry）。
-4. 待查 bug：dialog 無文字（瀏覽器 gui_frame 合成側，sampler 未重現）、主選單 fade 雜訊、
-   DIABLO logo 角顏色。
+4. 待查 bug：dialog 無文字（瀏覽器 guiPresent popup 插入順序合成假設 §2.175，背景蓋文字；
+   修法候選面積由大到小合成或 gui_window 帶 z-order）、主選單雜訊（§2.175 確定性重現，
+   title→menu 轉場未完成 paint 被 present）、DIABLO logo 角顏色。x87 unknown 逃脫 70223 次/50 秒待分類。
 5. coop 預設開的決策與 --no-web SHA 釘版（leader）；資產缺口 hid/setupapi/cabinet/
    msacm32＋audio DLL 正式打包。
 6. 之後：GLQuake/OpenArena、D3D/Glide wrapper、Diablo2（需使用者合法檔案）。

@@ -98,6 +98,9 @@
         return { reads: FALL, writes: 0 };
       case 'xadd': case 'cmpxchg': case 'cmpxchg8b': return { reads: 0, writes: FALL };   // 等同 add／cmp 的全部旗標
       case 'pushf': return { reads: FALL, writes: 0 };   // 讀全部旗標（PF 也要是最新的）
+      case 'xlat': return { reads: 0, writes: 0 };   // §2.175 AL=[EBX+AL]，不碰旗標
+      case 'lahf': return { reads: FS | FZ | FP | FC, writes: 0 };   // §2.175 AH←SF ZF PF CF
+      case 'sahf': return { reads: 0, writes: FS | FZ | FP | FC };   // §2.175 SF ZF PF CF←AH（OF 不動）
       case 'popf': return { reads: 0, writes: FALL };    // 寫 CF、PF、ZF、SF、OF（DF 不是旗標位元）
       case 'flag':   // clc／stc 寫 CF；cmc 讀寫 CF；cld／std 只改 DF（不是旗標位元）
         if (ins.which === 'cmc') return { reads: FC, writes: FC };
@@ -285,6 +288,7 @@
       if (ins.op === 'alu') writes[i] = FZ | FS | FC | FO | FP;
       else if (ins.op === 'incdec') writes[i] = FZ | FS | FO | FP;      // inc／dec 不改 CF
       else if (ins.op === 'gx') { const u = gxFlagUse(ins); reads[i] = u.reads; writes[i] = u.writes; }
+      else if (ins.op === 'str' && (ins.kind === 'cmps' || ins.kind === 'scas')) { reads[i] = FALL; writes[i] = FALL; }   // §2.175 cmp 旗標；rep 且 ECX=0 時旗標不變，故也算讀
       if (!last || sc.end === 'limit') { succ[i] = [last ? nodeOf(sc.fall) : i + 1]; continue; }
       switch (sc.end) {
         case 'jcc':
@@ -897,11 +901,13 @@
       }
     };
 
-    // 字串指令 movs／stos（8 與 32 位元；rep 與單次）。快速路徑條件（執行時判斷）：DF＝0、來源與目的的整段範圍都在客體 RAM 內
+    // 字串指令 movs／stos／lods／scas／cmps（8／16／32 位元；rep 與單次）。快速路徑條件（執行時判斷）：DF＝0、來源與目的的整段範圍都在客體 RAM 內
     // （位址 ≥4096、結束位址 ≤ cacheAddr−4，與直譯器的 checkAddr 一致）。條件不成立就逃脫給直譯器（它會在正確的元素丟出錯誤）。
     // 快速路徑是逐元素的迴圈，順序與直譯器相同（重疊時同樣的結果）；快速路徑不會出錯，所以不需要中途寫回狀態。
+    // §2.175：lods／scas／cmps 原本在翻譯期 throw、整條指令逃脫直譯（Diablo 50 秒 lods 逃脫 236410 次、scas 91 次）；
+    // scas／cmps 的旗標＝cmp（A＝acc／[ESI]、B＝[EDI]，R 遮罩到運算元大小後 setFlags），repe／repne 在 ECX-- 後看 ZF 停。
     const strOp = (ins) => {
-      if (ins.kind !== 'movs' && ins.kind !== 'stos') throw new Error('translate: string op ' + ins.kind + ' not translated');
+      if (ins.kind !== 'movs' && ins.kind !== 'stos' && ins.kind !== 'lods' && ins.kind !== 'scas' && ins.kind !== 'cmps') throw new Error('translate: string op ' + ins.kind + ' not translated');
       if (ins.size !== 8 && ins.size !== 16 && ins.size !== 32) throw new Error('translate: string op size ' + ins.size + ' not translated');
       const sz = ins.size >> 3;
       const rep = ins.rep !== null && ins.rep !== undefined;
@@ -916,28 +922,53 @@
         emit(op.i64_const(LIM)); emit(op.i64_le_u);
       };
       const floorOk = (reg) => { emit(op.local_get(reg)); emit(op.i32_const(4096)); emit(op.i32_ge_u); };
-      if (ins.kind === 'movs') { rangeOk(6); rangeOk(7); emit(op.i32_and); floorOk(6); emit(op.i32_and); floorOk(7); emit(op.i32_and); }
-      else { rangeOk(7); floorOk(7); emit(op.i32_and); }
+      const useSrc = ins.kind === 'movs' || ins.kind === 'lods' || ins.kind === 'cmps';
+      const useDst = ins.kind !== 'lods';
+      if (useSrc) { rangeOk(6); floorOk(6); emit(op.i32_and); }
+      if (useDst) { rangeOk(7); if (useSrc) emit(op.i32_and); floorOk(7); emit(op.i32_and); }
       emit(op.i32_const(S + 4 * 17)); emit(op.i32_load(0)); emit(op.i32_eqz); emit(op.i32_and);   // DF＝0
       emit(op.if_void);
-      memWrite = true;
+      if (ins.kind === 'movs' || ins.kind === 'stos') memWrite = true;
+      const ldAt = (reg) => { emit(op.local_get(reg)); nullGuard(sz, 1); emit(sz === 1 ? op.i32_load8_u(0) : sz === 2 ? op.i32_load16_u(0) : op.i32_load(0)); };
+      const accMasked = () => { emit(op.local_get(0)); if (sz < 4) { emit(op.i32_const(sz === 1 ? 0xff : 0xffff)); emit(op.i32_and); } };
       const body = () => {
         if (ins.kind === 'movs') {
           emit(op.local_get(7)); nullGuard(sz, 2);
-          emit(op.local_get(6)); nullGuard(sz, 1); emit(sz === 1 ? op.i32_load8_u(0) : sz === 2 ? op.i32_load16_u(0) : op.i32_load(0));
+          ldAt(6);
           emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
           emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6));
-        } else {
+          emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
+        } else if (ins.kind === 'stos') {
           emit(op.local_get(7)); nullGuard(sz, 2); emit(op.local_get(0));
           emit(sz === 1 ? op.i32_store8(0) : sz === 2 ? op.i32_store16(0) : op.i32_store(0));
+          emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
+        } else if (ins.kind === 'lods') {
+          ldAt(6); emit(op.local_set(A));
+          if (sz === 4) { emit(op.local_get(A)); }
+          else { emit(op.local_get(0)); emit(op.i32_const(sz === 1 ? -256 : -65536)); emit(op.i32_and); emit(op.local_get(A)); emit(op.i32_or); }
+          emit(op.local_set(0));
+          emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6));
+        } else {   // scas／cmps：cmp A,B 後推進指標（與直譯器 stepStr 相同順序）
+          if (ins.kind === 'scas') accMasked(); else ldAt(6);
+          emit(op.local_set(A));
+          ldAt(7); emit(op.local_set(B));
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub);
+          if (sz < 4) { emit(op.i32_const(sz === 1 ? 0xff : 0xffff)); emit(op.i32_and); }
+          emit(op.local_set(R));
+          setFlags('cmp', ins.size, false, false);
+          if (ins.kind === 'cmps') { emit(op.local_get(6)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(6)); }
+          emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
         }
-        emit(op.local_get(7)); emit(op.i32_const(sz)); emit(op.i32_add); emit(op.local_set(7));
       };
       if (rep) {
         emit(op.block); emit(op.loop);
         emit(op.local_get(1)); emit(op.i32_eqz); emit(op.br_if(1));
         body();
         emit(op.local_get(1)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.local_set(1));
+        if (ins.kind === 'cmps' || ins.kind === 'scas') {   // repe（rep）ZF=0 停、repne ZF=1 停（直譯器 stepStr）
+          emit(op.local_get(ZF)); if (ins.rep !== 'repne') emit(op.i32_eqz);
+          emit(op.br_if(1));
+        }
         emit(op.br(0));
         emit(op.end); emit(op.end);
       } else {
@@ -1399,6 +1430,28 @@
           emit(op.local_get(d)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(0xff00)); emit(op.i32_and); emit(op.i32_or);
           emit(op.local_get(d)); emit(op.i32_const(24)); emit(op.i32_shr_u); emit(op.i32_or);
           emit(op.local_set(d));
+          return;
+        }
+        case 'xlat': {   // §2.175 AL = [EBX + AL (+GS/FS base)]（Diablo palette 查表；原翻譯 throw 逃脫 25385 次/50 秒）
+          emit(op.local_get(3)); emit(op.local_get(0)); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_add);
+          if (ins.gs || ins.fs) { emit(op.i32_const(S + 4 * (ins.gs ? 15 : 20))); emit(op.i32_load(0)); emit(op.i32_add); }
+          nullGuard(1, 1); emit(op.i32_load8_u(0)); emit(op.local_set(T1));
+          emit(op.local_get(0)); emit(op.i32_const(-256)); emit(op.i32_and); emit(op.local_get(T1)); emit(op.i32_or);
+          emit(op.local_set(0));
+          return;
+        }
+        case 'lahf': {   // §2.175 AH = SF ZF 0 AF(0) 0 PF 1 CF（與直譯器相同，AF 未追蹤讀 0）
+          const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_const(sh)); emit(op.i32_shl); emit(op.i32_or); };
+          emit(op.i32_const(2)); bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
+          emit(op.i32_const(8)); emit(op.i32_shl); emit(op.local_set(T1));
+          emit(op.local_get(0)); emit(op.i32_const(-65281)); emit(op.i32_and); emit(op.local_get(T1)); emit(op.i32_or);
+          emit(op.local_set(0));
+          return;
+        }
+        case 'sahf': {   // §2.175 SF ZF PF CF ← AH（OF 不動；原翻譯 throw 逃脫 16425 次/50 秒）
+          emit(op.local_get(0)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.local_set(T1));
+          const bit = (reg, sh) => { emit(op.local_get(T1)); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shr_u); } emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(reg)); };
+          bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
           return;
         }
         default: throw new Error('translate: unsupported general op ' + ins.k);
