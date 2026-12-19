@@ -345,7 +345,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 驗證未被 clear/覆寫）。WINE_PROP_FAST=0 回舊路徑 A/B；WINE_NO_PROP_CACHE 全關。
   const propFast = process.env.WINE_PROP_FAST !== '0';
   let propMemo = null;   // {hwnd, atom, key, hit}
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0 };
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} };
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 1、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
@@ -425,6 +425,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const arg = (i) => c.dv.getUint32(esp + 8 + 4 * i, true);   // 存根：call *edx 之後，參數在 esp+8
     const num = c.S[0] >>> 0;
     if (num === 0x10d4 && process.env.WINE_CALLONE_TRACE) { const k = 'p' + (arg(0) >>> 0).toString(16) + '/c' + (arg(1) >>> 0) + '@' + (c.dv.getUint32(esp + 4, true) >>> 0).toString(16); hostStats.callOne[k] = (hostStats.callOne[k] || 0) + 1; }
+    if (process.env.WINE_SHAPE_TRACE && num === 0x114e) { const k = 'hwnd' + (arg(0) >>> 0).toString(16) + '/msg' + (arg(1) >>> 0).toString(16) + '/type' + (arg(5) >>> 0) + '@' + (c.dv.getUint32(esp + 4, true) >>> 0).toString(16); hostStats.msgCall[k] = (hostStats.msgCall[k] || 0) + 1; }
+    if (process.env.WINE_SHAPE_TRACE && num === 0xc0) { const k = 'h' + (arg(0) >>> 0).toString(16) + '@' + (c.dv.getUint32(esp + 4, true) >>> 0).toString(16); hostStats.setEvent[k] = (hostStats.setEvent[k] || 0) + 1; }
     const name = sys.byNum.get(num);
     const caller = c.dv.getUint32(esp + 4, true);   // 存根的返回位址（呼叫 Nt 存根的地方）：出錯的客體指令在這裡
     lastCaller = caller;
@@ -521,7 +523,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 翻譯器（JIT）：預設關閉。opts.jit 或環境變數 M1_JIT=1 開啟；門檻（同一進入點派送幾次才編譯）：opts.jitThreshold 或 M1_JIT_THRESHOLD（預設 50）。
   const JIT_ON = opts.jit !== undefined ? !!opts.jit : !!process.env.M1_JIT;
   const JIT_THRESHOLD = +(opts.jitThreshold || process.env.M1_JIT_THRESHOLD || 50);
-  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。

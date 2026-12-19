@@ -602,6 +602,8 @@
       if (typeof globalThis !== 'undefined' && typeof globalThis.__wineX86Probe === 'function') globalThis.__wineX86Probe(this);
       this.jitFactory = opts.jitFactory || null;
       this.onInt = opts.onInt || null;
+      this.mirrorSnap = opts.mirrorSnap !== false;   // §2.248 fpuMirrorIn snapshot 跳過（A/B：opts.mirrorSnap=false）
+      this._mirrorSnap = null;
       this.onSignal = opts.onSignal || null;   // 客體同步錯誤的處理器（linux_abi 提供；沒有就照舊丟出）
       this.accel = null;   // 宿主加速（installAccel 設定；null＝關閉，正常執行不受影響）
       // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
@@ -1626,6 +1628,15 @@
     fpuMirrorIn() {
       const S = this.S;
       if (S[67] !== 1) return;
+      // §2.248：trap 前後各呼叫一次（270k trap/46 秒），mirror 未變時 8 組 BigInt 物化是純浪費
+      // （微基準 0.36us/次）。snapshot 比對 slot 64..117（0.018us）相同就跳過：物件已與 mirror 同步。
+      // fpuMirrorOut 會失效 snapshot（物件可能有 mirror 表達不了的低位元變化），保證不漏同步。
+      if (this.mirrorSnap && this._mirrorSnap) {
+        const sn = this._mirrorSnap; let same = true;
+        for (let i = 0; i < 54; i++) if (S[64 + i] !== sn[i]) { same = false; break; }
+        if (same) { this.stats.mirrorSkip = (this.stats.mirrorSkip || 0) + 1; return; }
+      }
+      this.stats.mirrorSync = (this.stats.mirrorSync || 0) + 1;
       const f = this.fpu || (this.fpu = X87.newState());
       f.cw = S[64] & 0xffff; f.sw = S[65] & 0xffff; f.tw = S[66] & 0xffff;
       for (let p = 0; p < 8; p++) {
@@ -1648,8 +1659,10 @@
           r.mant24 = -1; r.mStale = false;
         }
       }
+      if (this.mirrorSnap) { const sn = this._mirrorSnap || (this._mirrorSnap = new Int32Array(54)); for (let i = 0; i < 54; i++) sn[i] = S[64 + i]; }
     }
     fpuMirrorOut() {
+      this._mirrorSnap = null;   // §2.248 物件→mirror 後 snapshot 失效，下次 mirrorIn 必同步
       const S = this.S;
       const f = this.fpu || (this.fpu = X87.newState());
       S[64] = f.cw & 0xffff; S[65] = f.sw & 0xffff; S[66] = f.tw & 0xffff;

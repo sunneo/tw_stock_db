@@ -322,3 +322,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：§2.174 GetProp 結果快取 hit 仍走完整 onInt（coop 快照配置、handler 查找、trace 字串），83-87k 次/46 秒、約 4.8us/次（419-438ms）。
 - **實作**：onInt 頂部（cursor/peek fast 之前）直接命中回值＋LastError 重放，跳 coop 快照（GetProp 不阻塞、快照重播不需要，同 peek/cursor 模式）；atom 形狀加 last-entry memo（hwnd+atom 完全決定鍵，命中前以 propCache.get 驗證未被 clear/覆寫），字串形狀逐次建鍵查 Map。env `WINE_PROP_FAST=0` 回舊路徑 A/B，`WINE_NO_PROP_CACHE` 全關不變。hostStats 新增 propFastHit；worker_entry/sampler env 透傳。
 - **量測**：A/B/A 46 秒 poll（peek 次數）95.8k/88.0k/94.0k（+7-9%）、propFastHit=全部 hit（96.5k/94.7k）、GetProp 由關閉時 88901 次 406ms 掉出 sysTopExcl；town median 0.077/0.077/0.076 秒/幀不變（幀節奏受 wait/delay  bound），不宣稱 fps，省 host CPU。
+### §2.248 fpuMirrorIn snapshot 跳過（x86_subset.js）
+- **動機**：runSlice trap 前後各呼叫 fpuMirrorIn（§2.147），poll 三 trap/圈約 270k trap/46 秒；mirror 未變時仍做 8 組 BigInt 物化，微基準 0.36us/次。performance.now 窗檢查僅 97ns/次（全跑約 17ms）排除。
+- **實作**：snapshot 比對 slot 64..117（54 個 int，微基準 0.018us）相同跳過同步；fpuMirrorOut 失效 snapshot（物件可能有 mirror 表達不了的低位元變化，保證不漏同步）。opts.mirrorSnap，env `WINE_MIRROR_SNAP=0` 關閉 A/B，worker_entry/sampler 透傳；stats mirrorSkip/mirrorSync。另加 env `WINE_SHAPE_TRACE` 形狀計數（MessageCall/SetEvent 分佈量測，預設關）。
+- **量測**：A/B/A 46 秒 poll（peek 次數）99.7k/95.7k/97.5k（開 +2-4%）；town median 0.076/0.077/0.130 秒/幀（第三跑 host 負載升、copyIdiom 路徑不同，不宣稱 fps）。

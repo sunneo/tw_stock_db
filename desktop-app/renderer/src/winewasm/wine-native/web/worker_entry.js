@@ -108,6 +108,8 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_PEEK_FAST) process.env.WINE_PEEK_FAST = msg.env.WINE_PEEK_FAST;
   if (msg.env && msg.env.WINE_CURSOR_CACHE_MS) process.env.WINE_CURSOR_CACHE_MS = msg.env.WINE_CURSOR_CACHE_MS;
   if (msg.env && msg.env.WINE_PROP_FAST) process.env.WINE_PROP_FAST = msg.env.WINE_PROP_FAST;
+  if (msg.env && msg.env.WINE_SHAPE_TRACE) process.env.WINE_SHAPE_TRACE = msg.env.WINE_SHAPE_TRACE;
+  if (msg.env && msg.env.WINE_MIRROR_SNAP) process.env.WINE_MIRROR_SNAP = msg.env.WINE_MIRROR_SNAP;
   if (msg.env && msg.env.WINE_CALLONE_TRACE) process.env.WINE_CALLONE_TRACE = msg.env.WINE_CALLONE_TRACE;
   if (msg.env && msg.env.WINE_SELECT_TRACE) process.env.WINE_SELECT_TRACE = msg.env.WINE_SELECT_TRACE;   // §2.163 協作式執行緒實驗（預設關，見 unix_host.js／m0_run.js）
   if (msg.env && msg.env.FREERANGE_DEBUG) process.env.FREERANGE_DEBUG = '1'; // §2.128 free_ranges 診斷 // §2.124 虛擬光碟 handle 追蹤 log // §2.123 NtMapViewOfSection 參數 log

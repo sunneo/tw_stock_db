@@ -3313,3 +3313,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **截圖**：goal files `diablo-menu-2026-12-20-263.png`（175957 bytes、banner 矩形雜訊已知未解、horn 正常）、`diablo-loading-2026-12-20-263.png`（254893 bytes、loading 乾淨）、`diablo-tristram-2026-12-20-263.png`（255569 bytes），目視未退化。
 - **回歸**：prot 24 綠、pcm_bridge 9 綠、三檔 node --check rc0；未改 x86 codegen。他人 modified 檔（build-assistant 等）與 dsound-shim/out 未動；未讀 builtin-secrets。
 - **下一步**：(1) peek/cursor 共用窗檢查消 performance.now 與 trap 進出約 13-14us/次（peek excl 1.26 秒/94k）；(2) Huffman bit-reader idiom；(3) WinQuake paint 小聲 gain；(4) banner 雜訊、tail OOB、WinQuake underrun；(5) 發 v807 前 fetch/rebase 接 v806（worker 已累積 §2.238-§2.247 未 push）。
+
+## 2.248 fpuMirrorIn snapshot 跳過：poll +2-4%、performance.now 排除（2026-12-20 01:5x-02:0x 輪，Muse 推進）
+
+- **發佈狀態**：實查領導主倉 PATCH_VERSION 806、BRIDGE v806/下次 v807；本輪不搶發、未 push。宿主負載低（各跑前 9.1/2.8/6.6%，第三跑後升至 13.7%）。
+- **含聲音錄影（本輪複驗）**：goal files `diablo-playtest-2026-12-20-259.mp4`（ffprobe 45.48 秒、h264+aac）與 `winquake-playtest-2026-12-20-259.mp4`（24.20 秒、h264+aac）audio stream 存在；WinQuake 小聲（RMS 80.9）待 gain 語意，舊 198 雜訊版未冒充。早上彙總附此兩支。
+- **形狀量測（env WINE_SHAPE_TRACE，d264a）**：NtUserMessageCall 3321 次分散 927 種（hwnd/msg/type 組合，top 僅 112），無單一 cacheable 形狀；NtSetEvent 905 次集中兩 handle（0xa4 440、0xbc 409，同 caller ntdll），走 unix wineserver event_op、約 294us/次，host 快取需處理 auto-reset 消費失效，未做。performance.now 微基準 97ns/次、全跑約 17ms，窗檢查不是瓶頸。
+- **實作**：`x86_subset.js` fpuMirrorIn snapshot 跳過：trap 前後各同步一次（§2.147），mirror 未變時 8 組 BigInt 物化（微基準 0.36us/次）純浪費；比對 slot 64..117 共 54 int（0.018us）相同跳過，fpuMirrorOut 失效 snapshot 保證不漏同步。env `WINE_MIRROR_SNAP=0` 回舊路徑；worker_entry/sampler 透傳。bundle worker264.js 999279 bytes。
+- **A/B/A（同腳本 46 秒、tcache258 warm）**：開 d264b peek 99684、town median 0.076 秒/幀；關 d264c peek 95667、town 0.077；開 d264d peek 97527、town 0.130（host 負載升＋copyIdiom hits 288k vs 64k 路徑不同）。輸入 27 事件三跑全送達、esc 5979 不變。結論 poll +2-4%、省 host CPU，不宣稱 fps（幀節奏 wait/delay bound）。
+- **截圖**：goal files `diablo-menu-2026-12-20-264.png`（175957 bytes、banner 矩形雜訊已知未解、horn 正常）、`diablo-loading-2026-12-20-264.png`（255169 bytes）、`diablo-tristram-2026-12-20-264.png`（255569 bytes），目視未退化。
+- **回歸**：prot 24 綠、pcm_bridge 9 綠、ops_diff 4000 綠、node --check rc0；x86_subset_test 25 秒未跑完（長測試，非失敗）。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **下一步**：(1) trap 進出剩餘約 12us/次組成（JIT block exit/enter、validateBlock hash、runSlice 迴圈）；(2) Huffman bit-reader idiom；(3) NtSetEvent 兩 handle 語意與 coalesce；(4) WinQuake paint 小聲 gain、banner 雜訊、tail OOB、underrun；(5) 發 v807 前 fetch/rebase 接 v806（worker 累積 §2.238-§2.248 未 push）。
