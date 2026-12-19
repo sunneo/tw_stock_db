@@ -199,3 +199,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.204 WinQuake PC64：CW=0x33f 使 x87 arith 全 escape（58886/61681）；新增預設關的 x87Pc64As53 A/B 開關（PC64 走 f64 路徑，53 位元捨入非 exact），esc→11634、median 0.411→0.337 秒/幀、q20 hash 不變。exact PC64 待 64 位元 mantissa mirror。
 
 - §2.205 fsin/fcos inline（僅 x87Pc64As53 近似層）：quadrant reduction（Cody-Waite pi/2 hi/lo/lo2）＋|r|<=pi/4 多項式（sin r^15／cos r^14），gate |x|<=4096（WinQuake sin table 角度至 276 rad）；WinQuake esc 11634→2783、q20 hash 不變；TCACHE_VERSION 3。旗標關走 escape 保 80 位元 exact。
+
+- §2.206 16 位元 shift/rotate inline 全面化：CL 計數、計數>=16、ror 比照 8 位元公式（寬度 16、與 shiftJS16 逐位元），TCACHE_VERSION 4；WinQuake esc 2783→1377（剩全 x87 gate fallback）、q20 hash 不變。

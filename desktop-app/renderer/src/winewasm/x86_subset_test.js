@@ -898,4 +898,41 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   }
 }
 
+
+// ---------- 16 位元 shift/rotate by CL、計數>=16、ror（§2.206） ----------
+{
+  const runS = (jit, code, eax, ecx, mem16) => {
+    const c = mkCpu(jit, 1);
+    load(c, PROG, [...code, 0xc3]);
+    prep(c, [eax, ecx, 0, DATA]);
+    c.S[8] = 1; c.S[9] = 1; c.S[10] = 1; c.S[11] = 1; c.S[18] = 1;   // 預置旗標：計數 0/rotate 不動者須保留
+    if (mem16 !== undefined) c.dv.setUint16(DATA, mem16, true);
+    c.run(PROG);
+    return { st: JSON.stringify(stateOf(c)), mem: c.dv.getUint16(DATA, true), esc: c.stats.escape || 0 };
+  };
+  for (const [kind, name] of [[0, 'rol'], [1, 'ror'], [4, 'shl'], [5, 'shr'], [7, 'sar']]) {
+    for (const cl of [0, 1, 15, 16, 17, 31, 32, 255]) {
+      for (const v of [0, 1, 0x8000, 0xffff, 0x1234, 0x8001]) {
+        const code = [0x66, 0xd3, 0xc0 | (kind << 3)];   // op ax,cl
+        const ri = runS(false, code, (0x12340000 | v) | 0, (0xffffff00 | cl) | 0);
+        const rj = runS(true, code, (0x12340000 | v) | 0, (0xffffff00 | cl) | 0);
+        check(rj.st === ri.st && rj.esc === 0, 'shift16 CL ' + name + ' ax=' + v.toString(16) + ' cl=' + cl);
+      }
+    }
+    for (const imm of [0, 1, 16, 31]) {   // imm 形式含 >=16 與 ror
+      const code = [0x66, 0xc1, 0xc2 | (kind << 3), imm];   // op dx,imm8
+      const ri = runS(false, code, 0, 0x77), rj = runS(true, code, 0, 0x77);
+      // dx 初值 0 兩邊同；再以 mem 形式驗非零值
+      check(rj.st === ri.st && rj.esc === 0, 'shift16 imm ' + name + ' imm=' + imm);
+      const mcode = [0x66, 0xd3, (kind << 3) | 3];   // op word [ebx],cl
+      const mi = runS(false, mcode, 0, 17, 0x8001), mj = runS(true, mcode, 0, 17, 0x8001);
+      check(mj.st === mi.st && mj.mem === mi.mem && mj.esc === 0, 'shift16 mem CL ' + name + ' cl=17');
+    }
+    // dst=cx 自身（計數先擷取、結果寫回 cx）
+    const scode = [0x66, 0xd3, 0xc1 | (kind << 3)];
+    const si = runS(false, scode, 0, 0x8004), sj = runS(true, scode, 0, 0x8004);
+    check(sj.st === si.st && sj.esc === 0, 'shift16 CL ' + name + ' cx,cl 自身');
+  }
+}
+
 console.log('x86_subset: ' + ok + ' assertions passed');

@@ -729,53 +729,59 @@
       if (ins.write) storeOp16(ins.dst, () => emit(op.local_get(R)));
     };
 
-    // 16 位元移位：立即數計數 1..15 的 shl／shr／sar（與直譯器的 shiftJS16 相同的 CF、OF 定義）；
-    // CL 計數、計數 ≥16、旋轉留給逃脫。
+    // 16 位元移位／旋轉（與直譯器的 shiftJS16 同一組公式；計數已遮成 0..31，含 CL、計數 >=16、ror）。
+    // rol／ror 只改 CF／OF（ZF／SF／PF 不動）；計數為 0 時整個指令不做事（§2.206 補 CL，WinQuake 660 次 escape）。
     const shift16Gx = (ins) => {
-      if (ins.cnt.cl) throw new Error('translate: 16-bit shift by CL not translated');
-      const c = ins.cnt.imm & 31;
-      if (c === 0) return;   // 次數為 0：什麼都不做（不寫目的地、不改旗標）
-      if (ins.kind === 'rol') {   // 16 位元左旋（與 shiftJS16 相同）：k＝c&15（k＝0 時不旋轉）；只寫 CF、OF，ZF／SF／PF 不動
-        const k = c & 15;
-        loadOp16(ins.dst); emit(op.local_set(A));
-        if (k === 0) { emit(op.local_get(A)); emit(op.local_set(R)); }
-        else {
-          emit(op.local_get(A)); emit(op.i32_const(k)); emit(op.i32_shl);
-          emit(op.local_get(A)); emit(op.i32_const(16 - k)); emit(op.i32_shr_u); emit(op.i32_or);
-          emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
-        }
-        emit(op.local_get(R)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
-        emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
-        emit(op.local_get(CF)); emit(op.i32_xor); emit(op.local_set(OF));
-        storeOp16(ins.dst, () => emit(op.local_get(R)));
-        return;
-      }
-      if (c > 15) throw new Error('translate: 16-bit shift count ' + c + ' not translated');
-      if (ins.kind !== 'shl' && ins.kind !== 'shr' && ins.kind !== 'sar') throw new Error('translate: 16-bit shift ' + ins.kind + ' not translated');
+      const variable = !!ins.cnt.cl;
+      if (!variable && (ins.cnt.imm & 31) === 0) return;
+      if (variable) { emit(op.local_get(1)); emit(op.i32_const(31)); emit(op.i32_and); }
+      else emit(op.i32_const(ins.cnt.imm & 31));
+      emit(op.local_set(B));
       loadOp16(ins.dst); emit(op.local_set(A));
+      if (variable) { emit(op.local_get(B)); emit(op.if_void); }
+      const kEmit = () => { emit(op.local_get(B)); emit(op.i32_const(15)); emit(op.i32_and); };
       switch (ins.kind) {
-        case 'shl':   // R＝(A<<c)&0xffff；CF＝A 的第 16−c 位元；OF＝msb(R)^CF
-          emit(op.local_get(A)); emit(op.i32_const(c)); emit(op.i32_shl); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
-          emit(op.local_get(A)); emit(op.i32_const(16 - c)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        case 'shl':   // R=(A<<c)&0xffff（c>=16 時 0）；CF=(A<<c)>>16&1（c>16 時 0）；OF=msb(R)^CF
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
           emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
           emit(op.local_get(CF)); emit(op.i32_xor); emit(op.local_set(OF));
           break;
-        case 'shr':   // R＝A>>c；CF＝A 的第 c−1 位元；OF＝msb(A)
-          emit(op.local_get(A)); emit(op.i32_const(c)); emit(op.i32_shr_u); emit(op.local_set(R));
-          emit(op.local_get(A)); emit(op.i32_const(c - 1)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        case 'shr':   // R=A>>c（c>=16 時 0）；CF=A 的第 c-1 位元（c>16 時 0）；OF=msb(A)
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shr_u); emit(op.local_set(R));
+          emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
           emit(op.local_get(A)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
           break;
-        case 'sar':   // 有號 16 位元：sa＝符號延伸的 A（暫存在 B）；R＝(sa>>c)&0xffff；CF＝sa 的第 c−1 位元；OF＝0
-          emit(op.local_get(A)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); emit(op.local_set(B));
-          emit(op.local_get(B)); emit(op.i32_const(c)); emit(op.i32_shr_s); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
-          emit(op.local_get(B)); emit(op.i32_const(c - 1)); emit(op.i32_shr_s); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+        case 'sar':   // sa=符號延伸 A（T2）；R=(sa>>c)&0xffff（c>=15 飽和）；CF=sa 第 c-1 位元；OF=0
+          emit(op.local_get(A)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); emit(op.local_set(T2));
+          emit(op.local_get(T2)); emit(op.local_get(B)); emit(op.i32_shr_s); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(T2)); emit(op.local_get(B)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_shr_s); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
           emit(op.i32_const(0)); emit(op.local_set(OF));
           break;
+        case 'rol':   // k=c&15（k=0 時 R=A、CF/OF 仍依公式寫）
+          emit(op.local_get(A)); kEmit(); emit(op.i32_shl);
+          emit(op.local_get(A)); emit(op.i32_const(16)); kEmit(); emit(op.i32_sub); emit(op.i32_shr_u);
+          emit(op.i32_or); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(R)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and);
+          emit(op.local_get(CF)); emit(op.i32_xor); emit(op.local_set(OF));
+          break;
+        case 'ror':
+          emit(op.local_get(A)); kEmit(); emit(op.i32_shr_u);
+          emit(op.local_get(A)); emit(op.i32_const(16)); kEmit(); emit(op.i32_sub); emit(op.i32_shl);
+          emit(op.i32_or); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+          emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+          emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.local_get(R)); emit(op.i32_const(14)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF));
+          break;
+        default: throw new Error('translate: bad 16-bit shift ' + ins.kind);
       }
-      emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
-      emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
-      pfEmit();
+      if (ins.kind !== 'rol' && ins.kind !== 'ror') {
+        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF));
+        emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
+        pfEmit();
+      }
       storeOp16(ins.dst, () => emit(op.local_get(R)));
+      if (variable) emit(op.end);
     };
 
     // 無號除法（F7 /6，32 位元）：除數為 0 或商超過 32 位元時，交給直譯器（它會丟出 SIGFPE 或溢位錯誤；此時還沒改任何暫存器）。
@@ -2983,7 +2989,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 3;   // v3：§2.205 fsin/fcos inline codegen 變更（v2 整段 range hash；舊條目不誤用）
+  const TCACHE_VERSION = 4;   // v4：§2.206 16 位元 shift CL/>=16/ror codegen 變更（v3 fsin/fcos；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
