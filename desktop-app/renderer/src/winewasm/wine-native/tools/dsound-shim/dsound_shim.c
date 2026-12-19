@@ -274,7 +274,13 @@ static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,
   }
   if(b->size) off%=b->size;
   off=align_down(b,off); bytes=align_down(b,bytes);
-  if(bytes>b->size-off) bytes=align_down(b,b->size-off);
+  /* Wrap split (README contract): a lock span crossing the ring end
+   * returns the tail as segment 1 and the head as segment 2. The old
+   * clamp to size-off silently dropped the wrapped part, so a
+   * streaming guest painting across the lap boundary lost that PCM
+   * every lap (WinQuake audio cover ~78% of wall span, HANDOFF
+   * 2.217). Locking more than the whole ring clamps to one lap. */
+  if(bytes>b->size) bytes=align_down(b,b->size);
   DWORD first=b->size-off; if(first>bytes) first=bytes;
   *p1=b->data+off; *b1=first;
   if(p2&&b2){

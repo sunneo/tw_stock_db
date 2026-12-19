@@ -231,3 +231,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **export/import（FAP）**：整包 bundle `FATC1|u32 version|u32 count|每條 u16 keyLen,key,u32 bytesLen,bytes,u32 metaLen,metaJSON{escRecs,reexec,lastUsed}`。匯入先全解析驗證（magic/版本/長度/meta）才插入，損壞或版本不符整包拒絕。宿主可把 bundle 存進使用者提供的 FAP/檔案，下次以 msg.tcacheImport 帶回、msg.tcacheExport 取回新包；無 FAP 時 IndexedDB（db `fa-wine-tcache`）為預設後端。
 - **接線**：`web/worker_entry.js` 在 runEmulator 前建 store＋preload＋import，stderr 印 `TCACHE version/preloaded/imported/entries/bytes/preloadMs` 與結束統計，msg.tcache=false 可關。`m0_run.js` 以 opts.translationCache 注入，但不覆寫 cpu 上已設者——X86Cpu 建構子內 sampler probe 先設檔案後端，覆寫會使量測後端失效（§2.216 實測抓到）。
 - **量測**：WinQuake 冷 compile 10.922 秒→暖 7.117 秒、emitMs 3.788→0.715 秒、hits 1543、preload 0.668 秒（1614 條/78MB，檔案後端）；剩餘 compile 為 modMs（V8 編 wasm bytes，命中仍在）與新區塊 miss。DLL AOT 方向即在此之上預先產生 bundle 隨資產出貨。
+
+### §2.217 dsound Lock wrap split 設計（dsound_shim.c buf_Lock）
+
+- **合約**：DirectSound Lock(offset, bytes) 跨 ring 結尾時回傳兩段：segment1 到 ring 結尾、segment2 從 ring 開頭補足；guest 對兩段 paint 後 Unlock(p1,b1,p2,b2)，shim 以 painted-region emit（§2.191）依序送出。README 自始宣稱 wrap split，但實作把 bytes clamp 到 `size-off`，segment2 永遠空——合約與實作不一致即 bug 本體。
+- **量測方法**：pacing underrun 不看 RMS，看 cover＝ΣPCM 音長／chunk 到達 span 與播放游標模擬 underrun（cursor=max(cursor,arrival)+dur）。dropped/trimmed=0 先排除 worker_entry allowance 丟棄；steady-state dt≈dur 排除 paint 速度；剩餘缺口對照 ring lap 週期定位到跨界遺失。修復後同表對照：cover 78.3%→86.7%、underrun 6.56→4.59 秒。
+- **邊界**：lock bytes 超過整個 ring 時 clamp 到一 lap（真 DS 回 DSERR_INVALIDPARAM，guest 不應如此呼叫；clamp 保守不崩）。ENTIREBUFFER／FROMWRITECURSOR 路徑不變。stall 期 guest 不 Unlock 時維持靜音，不合成 ring loop 重播——重播是「重複」聽感來源，靜音＋縮短 stall（perf）才是正確方向。
