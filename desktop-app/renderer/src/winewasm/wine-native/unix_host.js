@@ -378,10 +378,15 @@ class UnixHost {
     // 視窗存活期間有效；重讀前檢查範圍，失效就丟棄該筆不猜。
     const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0;
     const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
+    const guiFlushStats = {};   // §2.182 diag: flush count/size per hwnd (which windows ever reach the host)
+    globalThis.__wineGuiDiag = { flush: guiFlushStats, surfaces: {} };
     L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => {
       guiLastFlushAt = Date.now();
+      { const k = (hwnd >>> 0).toString(16); const e = guiFlushStats[k] || (guiFlushStats[k] = { n: 0, sw, sh, lastW: 0, lastH: 0 });
+        e.n++; e.sw = sw; e.sh = sh; e.lastW = w; e.lastH = h; }
       if (sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192) {
         guiSurfaces.set(hwnd >>> 0, { hwnd: hwnd >>> 0, bits, sw, sh, hash: null });   // hash=null：下個靜止期 settle re-flush 一次
+        globalThis.__wineGuiDiag.surfaces[(hwnd >>> 0).toString(16)] = { bits, sw, sh };
       }
       if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) });
     };

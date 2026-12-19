@@ -179,6 +179,10 @@ static DWORD dg_pal_cache[256]; static volatile DWORD dg_cache_nz,dg_cache_used;
  * 7=GetDC 8=ReleaseDC 9=SetColorKey(flags,val,w,h) 10=present(topnz,topchk)
  * 11=ColorFill(l,t,r,b,color) 12=SetPalette 13=CreatePalette(flags) */
 static volatile DWORD dg_ring[256*10]; static volatile DWORD dg_ring_n;
+/* Ring export header (HANDOFF 2.182): sampler SAMPLER_MEMSCAN finds the
+ * magic in guest memory and dumps the ring via these pointers, so the
+ * diag ring is readable without a title/log channel. */
+static volatile DWORD dg_ring_hdr[4];
 static volatile BYTE dg_top[390*160]; static volatile DWORD dg_top_chk,dg_pixels_ptr;
 static volatile DWORD dg_stack[32*10]; static volatile DWORD dg_stack_n;
 static void stack_snap(DWORD ty){
@@ -191,6 +195,8 @@ static void stack_snap(DWORD ty){
     if((DWORD)next<=(DWORD)ebp||(DWORD)next>0x7f000000||((DWORD)next&3))break;
     ebp=next; } }
 static void ring(DWORD ty,DWORD ca,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD f,DWORD g,DWORD h){
+  if(dg_ring_hdr[0]!=0xD6314E47UL){ dg_ring_hdr[1]=(DWORD)dg_ring;
+    dg_ring_hdr[2]=(DWORD)&dg_ring_n; dg_ring_hdr[3]=256; dg_ring_hdr[0]=0xD6314E47UL; }
   DWORD i=(dg_ring_n++&255)*10; dg_ring[i]=ty;dg_ring[i+1]=ca;dg_ring[i+2]=a;dg_ring[i+3]=b;
   dg_ring[i+4]=c;dg_ring[i+5]=d;dg_ring[i+6]=e;dg_ring[i+7]=f;dg_ring[i+8]=g;dg_ring[i+9]=h; }
 /* Storm fills a DirectDraw palette (SetEntries nz=254, diablo194) but

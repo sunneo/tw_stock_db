@@ -153,3 +153,5 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - §2.180（2026-12-19）：選單雜訊續查——宿主 surface re-flush（PeekMessage poll、300ms 節流、hash 變才送）與 shim modal timer（250ms、primary hash 變才 re-present＋InvalidateRect dialog）皆實作；證明 surface/primary 本身即雜訊、present 後 primary 不再變、invalidate 不修復，根因窄化到 primary 內容寫入（疑 §2.175-177 JIT inline，exclude 太慢未定）；遊戲內 0.074 秒/幀，未 deploy（下一版 802）。
 
 - §2.181（2026-12-19）：選單雜訊 A/B——新增 jitDisable bisect gate（str175/misc175/x87new/strall，SAMPLER_JIT_DISABLE），四組 28 秒 menu hash 全同雜訊版 68a1630e，§2.175-177 JIT inline 與字串指令整族排除（misc/x87new 在 menu 前未執行）；下一步 shim ring 匯出追 Blt dst/caller 或 present 停止條件。未 deploy（下一版 802）。
+
+- §2.182（2026-12-19）：選單雜訊根因定位——新增 dg_ring magic header＋SAMPLER_MEMSCAN ring 匯出與 guiDiag per-hwnd flush 統計；ring 證明 present 持續（139 次）但 gui frame 12.82 秒後歸零，guiDiag 證明只有主視窗曾 flush、dialog surface 從未到宿主，雜訊與 dialog 無文字同源於此 flush 缺口；present 改打主視窗/ShowWindow/GdiFlush A/B 皆無效已撤。下一步 wasmdrv 註冊/flush dialog surface（重建 unix_min）。未 deploy（下一版 802，BRIDGE 版號待核對）。

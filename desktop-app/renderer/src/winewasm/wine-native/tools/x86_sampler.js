@@ -631,6 +631,25 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       fs.writeFileSync(rest.join(':'), Buffer.from(new Uint8Array((cpuRef||cpu).dv.buffer, addr, len)));
       console.log('memdump', a, len, rest.join(':'));
     }
+    // SAMPLER_MEMSCAN="d6314e47:10240:C:\\path\\ring.bin"（§2.182）：掃 guest memory 找 magic
+    // header {magic,ringPtr,countPtr,entries}，dump ring 並把 header/計數寫進 res.memscan。
+    // 通用診斷匯出：guest diag ring 無 log 通道時用（ddraw shim dg_ring）。
+    let memscan = null;
+    if (process.env.SAMPLER_MEMSCAN && (cpuRef || cpu)) {
+      const [mg, ln, ...rest] = process.env.SAMPLER_MEMSCAN.split(':');
+      const magic = parseInt(mg, 16) >>> 0, len = parseInt(ln, 10);
+      const dv = (cpuRef || cpu).dv, u32 = new Uint32Array(dv.buffer);
+      for (let i = 0; i + 3 < u32.length; i++) {
+        if (u32[i] !== magic) continue;
+        const ringPtr = u32[i + 1] >>> 0, cntPtr = u32[i + 2] >>> 0, entries = u32[i + 3] >>> 0;
+        if (!ringPtr || ringPtr + len > dv.byteLength || !cntPtr || cntPtr + 4 > dv.byteLength || entries > 65536) continue;
+        fs.writeFileSync(rest.join(':'), Buffer.from(new Uint8Array(dv.buffer, ringPtr, len)));
+        memscan = { hdr: '0x' + (i * 4).toString(16), ringPtr: '0x' + ringPtr.toString(16), count: dv.getUint32(cntPtr, true), entries, len, file: rest.join(':') };
+        console.log('memscan', JSON.stringify(memscan));
+        break;
+      }
+      if (!memscan) console.log('memscan magic not found', mg);
+    }
     // SAMPLER_PNG=<前綴>：每個 GUI 表面另存 PNG（<前綴>_<hwnd>.png），便於肉眼檢查（量測工具，預設關閉）
     if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
     const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
@@ -707,7 +726,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       sysSec: +(sysMs / 1000).toFixed(2), sysInclSec: +(sysInclMs / 1000).toFixed(2),
       sysExclSumSec: +(sysExclSumMs / 1000).toFixed(2), sysMaxDepth,
       busySec: +busySec.toFixed(2), sysTop, sysTopExcl,
-      hostStats: globalThis.__wineHostStats || null,   // §2.174 GetProp 快取/Peek 分布
+      hostStats: globalThis.__wineHostStats || null, guiDiag: globalThis.__wineGuiDiag || null,   // §2.174 GetProp 快取/Peek 分布
       reqStats: globalThis.__wineReqStats ? (() => { const s = globalThis.__wineReqStats; const by = Object.entries(s.byCode || {}).map(([name, e]) => ({ name, n: e.n, ms: +e.ms.toFixed(1), varBytes: e.varBytes, replyVarBytes: e.replyVarBytes })).sort((a, b) => b.ms - a.ms); return { ...s, byCode: undefined, codeNames: undefined, reqTop: by.slice(0, 15), reqTopByN: by.slice().sort((a, b) => b.n - a.n).slice(0, 15) }; })() : null,
       interpInstrPerBusySec: stats && busySec > 0 ? Math.round(stats.interp / busySec) : null,
       dispatches: nDispatch, hostGapMs: +gapNs.toFixed(0), gapTop, byModule: byMod, hot,
@@ -720,7 +739,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
       // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM
-      inputEvents, shots, recFrames, audioLog: audioLog.slice(0, 100),
+      inputEvents, shots, recFrames, memscan, audioLog: audioLog.slice(0, 100),
       frameStats: (() => {
         const fr = timeline.filter((e) => e.k === 'frame');
         const byHwnd = {};
