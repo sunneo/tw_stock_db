@@ -3027,3 +3027,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **秒數**：Diablo menu 131142 surface median 0.050-0.051 秒/幀（127 幀，含 CALLS 追蹤）、65606 surface 0.196-0.226 秒/幀、esc 51；WinQuake 沿用 §2.217 median 0.114 秒/幀、PCM cover 86.7%。音訊本輪未量（audioLog 空，menu 段）。
 - **下一步**：dump logo buffer（0x22660020，550 寬渲染對照）確認大 logo 解碼；追 STransBlt 實際使用的 trans 陣列（0x203b8960 起與 out 陣列 0x203b93e0 關係）與 generated code 位置，精準排除單一 generated blitter 或比對 trans 資料與來源幀的 RLE 展開；修復後 deploy v806。之後 Diablo load 長幀、Storm blitter 0.065→0.05 秒/幀、DLL AOT、overlay。
 - **狀態**：無程式碼變更（純儀器化量測）；v805 已發布、下一版 806，他人 10 個 modified 檔＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change）。不讀 builtin-secrets。
+
+## 2.220 Diablo banner：trans 資料逐位元正確，scramble 在 STransBlt 執行（2026-12-19 19:1x 輪，Muse 推進）
+
+- **logo PCX buffer dump**（0x22660020、1782000B＝550x216x15）：pitch 掃描 550 vsame 0.844（1100 為 0.796、390 為 0.532），大 logo 解碼完整，與 §2.219 smlogo 結論一致。背景透明 index 250 佔 1223814B。
+- **trans 結構佈局解出**（16 秒短跑、動畫中途 dump 0x203b8800:8192；27 秒跑完 logo 結構已被回收/清零，事後 dump 無效）：logo 15 幀結構 0x203b8960 起 +0x30 步進，+0x00 前一結構指標、+0x04 資料 buffer 指標、+0x08/+0x0c 資料大小（約 0x9b4c-0xa68e）、+0x14 w=0x226=550、+0x18 h=0xd8=216 全部正確。smlogo 結構（27 秒跑）w=390/h=154 同佈局，logo 動畫期尚未建立、轉場後才建立並回收 logo 結構——共用 out 陣列 0x20022478 不是覆寫 bug，結構本體各自獨立配置。
+- **trans 資料逐位元驗證**：frame1 資料 buffer（0x21eab028、42518B）前 38026B 與來源幀非透明（!=250）像素 raster 序逐位元完全相同（38026/38026），其後 4492B 為 span 表（u16 零計數 216＝列數，總 runs 1773）。frame0 同樣吻合（239 計數 6939 一致）。STransCreate 產生的資料無誤。
+- **判定**：scramble 在 STransBlt（storm.dll 0x1501cb00）執行段——讀 span 表＋像素串流寫 dest（0x21631920、pitch 550）時錯位。dest pitch 550 vsame 動畫中途 0.669、27 秒終態 0.517。下一步反組譯 STransBlt 本體，查其使用的指令（string ops/16-bit addressing/DF 等）與 span 表格式對照，找模擬錯誤；或以 retMem/排除 storm 單函數 A/B（先前排除太慢，需 50 秒級長跑分段）。
+- **秒數**：Diablo menu 131142 surface median 0.051 秒/幀（119 幀、含 CALLS 追蹤）、65606 surface median 0.108-0.223 秒/幀、esc 51；menu 截圖 goal files diablo-menu-2026-12-19-234.png（md5 1ba663a5... 與 §2.233 相同，確定性、banner 雜訊仍在）。WinQuake 沿用 §2.217 median 0.114 秒/幀、PCM cover 86.7%；音訊本輪未量（audioLog 空）。
+- **狀態**：無程式碼變更（純儀器化量測）；PATCH_VERSION 805、下一版 806，他人 10 個 modified 檔＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change）。不讀 builtin-secrets。
