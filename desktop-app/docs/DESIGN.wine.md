@@ -223,3 +223,11 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 ### §2.215 exact PC64 fiArith/ficom（2026-12-19）
 - 檔案區塊：`x86_jit.js` loadIntExact（loadRegExact 後）、arith64Emit/fcomExactEmit intMem 分支、fiArith/fiCom gate（pc53Gate(opKey)/A-exact 分流）與 body 分流、TCACHE_VERSION 13；`x86_subset_test.js` exact fiArith/ficom 測試區塊。
 - 設計：整數運算元先正規化成 exact-80（clz 移位，零/INT_MIN 皆 exact）再共用 §2.210/212/213 exact 四則與比較，不另寫整數專用算術；gate 只需補 fimul 指數和上限（int 指數<=31 是常數界）。至此 PC64 arith/com/sqrt 全 exact，as53 旗標只剩 fsin/fcos PC64 量測近似（預設關、esc 18/30 秒 demo 為其 gate fallback）。
+
+### §2.216 tcache 持久化設計（tcache_store.js／worker_entry.js／m0_run.js）
+
+- **分層**：x86_jit makeFactory 只認同步 `cpu.translationCache {get,put}`（§2.154）；持久化層 `wine-native/tcache_store.js` 在同步介面後接非同步後端。啟動 preload 把現行版條目整批讀進 Map（get 零 await，瀏覽器 IndexedDB 與 sampler 檔案後端同型）；put 先進 Map 再 fire-and-forget 寫後端，pending 佇列以 flush(timeout) 有界落盤。正確性不依賴快取：後端任何錯誤吞掉當 miss，key 本身含版本＋guest bytes hash（§2.154），舊版/改碼自然不命中。
+- **LRU**：Map 插入序即 LRU 序，get touch 移到最新；淘汰以總 bytes（預設 128MB——WinQuake 1614 條實測 78MB，32MB 會淘汰大半）與條數（8192）雙上限，淘汰同步刪後端；單條大於上限直接不收，避免淘汰全表。preload 依 lastUsed 舊→新插入使 LRU 序正確，舊 TCACHE_VERSION 條目順手刪（永不命中、只佔配額）。
+- **export/import（FAP）**：整包 bundle `FATC1|u32 version|u32 count|每條 u16 keyLen,key,u32 bytesLen,bytes,u32 metaLen,metaJSON{escRecs,reexec,lastUsed}`。匯入先全解析驗證（magic/版本/長度/meta）才插入，損壞或版本不符整包拒絕。宿主可把 bundle 存進使用者提供的 FAP/檔案，下次以 msg.tcacheImport 帶回、msg.tcacheExport 取回新包；無 FAP 時 IndexedDB（db `fa-wine-tcache`）為預設後端。
+- **接線**：`web/worker_entry.js` 在 runEmulator 前建 store＋preload＋import，stderr 印 `TCACHE version/preloaded/imported/entries/bytes/preloadMs` 與結束統計，msg.tcache=false 可關。`m0_run.js` 以 opts.translationCache 注入，但不覆寫 cpu 上已設者——X86Cpu 建構子內 sampler probe 先設檔案後端，覆寫會使量測後端失效（§2.216 實測抓到）。
+- **量測**：WinQuake 冷 compile 10.922 秒→暖 7.117 秒、emitMs 3.788→0.715 秒、hits 1543、preload 0.668 秒（1614 條/78MB，檔案後端）；剩餘 compile 為 modMs（V8 編 wasm bytes，命中仍在）與新區塊 miss。DLL AOT 方向即在此之上預先產生 bundle 隨資產出貨。

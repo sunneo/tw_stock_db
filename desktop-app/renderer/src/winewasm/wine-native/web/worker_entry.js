@@ -11,6 +11,7 @@ const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
 const { PcmStreamConverter } = require('../pcm_bridge.js');
+const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -291,6 +292,22 @@ async function runConsole(msg, post) {
   const cwd0 = msg.cwd || '/home/user';
   fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
+  // §2.216 翻譯快取持久化：jit 開且未以 msg.tcache=false 關閉時，IndexedDB 預載現行版條目
+  // （無 IndexedDB 的環境 backend=null，退化為記憶體快取）；msg.tcacheImport（FAP/檔案帶回的
+  // bundle bytes）整包匯入；結束時 msg.tcacheExport 則 post 回整包供宿主存 FAP。
+  // 全部失敗只當冷啟，不擋執行（正確性不依賴快取）。
+  let tcache = null;
+  if (msg.jit && msg.tcache !== false) {
+    try {
+      const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
+      tcache = createTcache({ version, maxBytes: msg.tcacheMaxBytes || undefined, backend: createIndexedDbBackend({}) });
+      const pre = await tcache.preload();
+      let imp = 0;
+      if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }
+      const s = tcache.stats();
+      post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + ' preloadMs=' + s.preloadMs + '\n' });
+    } catch (e) { tcache = null; post({ type: 'stderr', text: 'TCACHE disabled: ' + String(e && e.message || e) + '\n' }); }
+  }
   if (globalThis.__winePhase) globalThis.__winePhase('setupDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   // guest ExitProcess 以 exit(code) 例外拋出（HANDOFF 2.124 probe 發現）：先接住，
   // 仍做下方檔案寫回，再把 exit code 當正常結束回傳，否則客體寫的檔案全丟失。
@@ -298,7 +315,7 @@ async function runConsole(msg, post) {
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
-    jit: msg.jit, jitThreshold: msg.jitThreshold, accel: msg.accel,   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
+    jit: msg.jit, jitThreshold: msg.jitThreshold, accel: msg.accel, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
@@ -315,6 +332,14 @@ async function runConsole(msg, post) {
     const m = /^exit\((-?\d+)\)/.exec(String(e && e.message || e));
     if (!m) throw e;
     r = { exitCode: +m[1] };
+  }
+  if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
+    try {
+      const s = tcache.stats();
+      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' backendErrors=' + s.backendErrors + '\n' });
+      if (msg.tcacheExport) post({ type: 'tcache_export', bytes: tcache.exportBundle() });
+      await tcache.flush(2000);
+    } catch (_) { /* 快取收尾失敗不影響結果 */ }
   }
   // 寫回：只看使用者檔案區（終端機路徑底下），排除 Wine 自己的暫存（/tmp 內的 .wine-*、wineprefix、wasm 與 wineserver 檔）
   const roots = new Set([...Object.keys(msg.files || {}).map((p) => '/' + p.split('/')[1]), ...(msg.cwd ? ['/' + msg.cwd.split('/')[1]] : [])]);
