@@ -3090,3 +3090,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：host_shims 16／pcm_bridge 9／virtual_media 7／tcache_store 7 全綠（x86 未改）。
 - **deploy**：本輪未 deploy v806——他人 7 個 modified 檔（行尾翻轉型 diff，ins=del=1152）仍在工作樹，不混發。PATCH_VERSION 805、下一版 806；ls-remote 實查 desktop-app=aba3b11d5（=HEAD、已 push）、desktop-app-patch=7f74f5d21（v805）。BRIDGE 主 repo 仍停舊版，待領導同步。
 - **下一步**：dirty 清掉後 deploy v806（BRIDGE 寫版號）；PCM pacing（chunk 超前即時）量測與修復；Storm blitter 0.065→0.05 秒/幀、DLL AOT、overlay。不讀 builtin-secrets、他人檔案未動。
+
+## 2.227 PCM pacing 假警報解除：bytes 是正規化後量、生產者即時；log 加 guestBytes/audioSec/aheadSec（2026-12-19 20:3x 輪，Muse 推進）
+
+- **§2.226 嫌疑更正**：PCM_AUDIO 的 `bytes=` 是 `pcm_bridge` 正規化後（44100 stereo s16＝176400 B/s）的 `pcm.byteLength`（web/worker_entry.js:247），不是 guest bytes。以 guest byte rate（22050 mono16＝44100 B/s）去除會放大 4 倍，誤判生產者 3-5 倍超前。實算：stream6/207 每 chunk 65536 bytes＝0.372 秒音訊，到達間隔平均 0.372 秒；stream5 11024 bytes＝0.0625 秒、間隔 0.061 秒。241 全 stream audioSecSum/span：stream5 2.62/2.51、stream6 11.52/11.17、stream207 8.17/7.80（比值 1.03-1.05 含末 chunk 未計入 span 的效應），dropped/trimmed 0——**pacing 即時正常，dsound shim cur_pos（GetTickCount 牆鐘，§2.201 tick 每秒約 1000）與 Unlock delta 無整圈重送**。sampler wav 45.24 秒 vs wall 52.6 秒是靜音/load 段不產生 PCM 的時間軸壓縮，不是超前。
+- **實作（web/worker_entry.js）**：PCM_AUDIO 行加 `guestBytes=`（trim 後接受的 guest bytes）、`audioSec=`（正規化 bytes/176400）、`aheadSec=`（該 stream 累計 queuedSec 減首 record 起牆鐘秒＝佇列超前量），註解寫明 bytes 的單位。bundle worker242.js 重建（22 模組）。
+- **驗證（同 241 腳本、52 秒、ddraw+dsound native、coop）**：帶聲進 Tristram 再次成立，game3 截圖正確（goal files diablo-tristram-sound-2026-12-19-242.jpg，46799 bytes）；1024x768 幀 n=78、median 0.108 秒/幀、last 49.98 秒，busy 17.35 秒、esc 5977、set164 440。stream6 guestBytes=16384/chunk、audioSec=0.372、aheadSec 0.04-0.41；stream207（Tristram 音樂）26 chunks 40.94-50.03 秒、aheadSec 0.18-0.56 穩定不增長、dropped/trimmed 0。wav 46.18 秒、active 23.10 秒、L/R corr 1.000、單聲道 active 0%、跳變 0.00%、peak 27697。對照使用者錄影 WinQuake 198（corr 0.161、單聲道 64%、跳變 1.89%）出口層維持修復；WinQuake pacing 同屬此出口，aheadSec 之後可直接判讀。
+- **回歸**：host_shims 16／pcm_bridge 9／virtual_media 7／tcache_store 7 全綠（x86 未改）。
+- **deploy**：本輪未 deploy v806——他人 7 個 modified 檔（行尾翻轉型 diff，ins=del=1152）仍在工作樹，不混發。PATCH_VERSION 805、下一版 806；ls-remote 實查 desktop-app=12900f41e（§2.226、已 push）、desktop-app-patch=7f74f5d21（v805）。BRIDGE 主 repo 仍停舊版，待領導同步。
+- **下一步**：dirty 清掉後 deploy v806（BRIDGE 寫版號）；Storm blitter 0.065→0.05 秒/幀、DLL AOT、overlay、WinQuake underrun（stall/perf 靜音）。不讀 builtin-secrets、他人檔案未動。

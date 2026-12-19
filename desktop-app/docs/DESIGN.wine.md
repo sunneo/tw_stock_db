@@ -254,3 +254,8 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 
 - **event164 定性更新**：Storm 音效 ping-pong 本身不是死等（§2.193），是主執行緒時間預算問題；累積效能修復後同腳本帶聲進城，證明不需改 coop 節流/預算（§2.193 A/B 排除項維持有效）。驗收帶聲進城必須同時給截圖（城鎮畫面）＋stream 分路量化（logo/menu/Tristram 各 stream 的時間窗、peak、dropped/trimmed）＋wav 逐秒 RMS 連續性，不能只報總 RMS。
 - **pacing 原則**：PCM 生產速率必須以 guest 游標的即時推進為準；chunk 音訊秒數（bytes/byte_rate）與到達間隔的比值是 pacing 健康指標，持續 >1 表示 shim 游標超前或整圈重送，host queue cap 只是吸收層、不是修復。量測先行：記錄 queue depth 與 delta/buffer_len 分布，再決定修 shim 游標或 host 節流。
+
+### §2.227 PCM pacing 量測單位（web/worker_entry.js __faPcmSink）
+
+- **單位原則**：PCM 出口 log 的 bytes 是正規化後 44100 stereo s16（176400 B/s），guest 格式只決定 guestBytes 與 byteRate；任何 pacing 判讀必須用 audioSec（正規化秒數）對牆鐘間隔，或直接讀 aheadSec（queuedSec 減牆鐘＝佇列超前量，穩定小正值＝即時、持續增長＝生產者超前、負值＝underrun/靜音段）。§2.226 的 4 倍超前是單位誤讀（22050 mono16 guest rate 恰為正規化 rate 的 1/4），不是 shim 游標 bug——查 pacing 前先確認量測單位，再查 cur_pos/Unlock。
+- **驗收形狀**：aheadSec 範圍＋dropped/trimmed＋wav 量化（active/corr/單聲道/跳變）＋截圖，四者一起給；只報 RMS 或只報 chunk bytes 都會誤導。

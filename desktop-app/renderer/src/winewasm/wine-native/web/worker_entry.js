@@ -243,8 +243,15 @@ async function runConsole(msg, post) {
           data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
       }
       const samples = Math.floor(pcm.byteLength / 2);
+      // bytes= is POST-normalization (44100 stereo s16 = 176400 B/s),
+      // not guest bytes: reading it at the guest byte rate made realtime
+      // pacing look 4x producer-ahead (HANDOFF 2.227). guestBytes/audioSec/
+      // aheadSec make pacing directly readable: aheadSec = queued audio
+      // seconds minus wall seconds since this stream's first record.
       post({ type: 'stderr', text: 'PCM_AUDIO stream=' + streamId + ' vol=' + (ev.volume == null ? '?' : ev.volume) + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
-        ' bytes=' + pcm.byteLength + ' peak=' + peak +
+        ' guestBytes=' + raw.byteLength + ' bytes=' + pcm.byteLength +
+        ' audioSec=' + (pcm.byteLength / 176400).toFixed(3) +
+        ' aheadSec=' + (st.queuedSec - (now - st.startAt) / 1000).toFixed(2) + ' peak=' + peak +
         ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
         ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed + '\n' });
     } catch (e) {
