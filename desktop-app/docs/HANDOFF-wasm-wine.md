@@ -3036,3 +3036,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **判定**：scramble 在 STransBlt（storm.dll 0x1501cb00）執行段——讀 span 表＋像素串流寫 dest（0x21631920、pitch 550）時錯位。dest pitch 550 vsame 動畫中途 0.669、27 秒終態 0.517。下一步反組譯 STransBlt 本體，查其使用的指令（string ops/16-bit addressing/DF 等）與 span 表格式對照，找模擬錯誤；或以 retMem/排除 storm 單函數 A/B（先前排除太慢，需 50 秒級長跑分段）。
 - **秒數**：Diablo menu 131142 surface median 0.051 秒/幀（119 幀、含 CALLS 追蹤）、65606 surface median 0.108-0.223 秒/幀、esc 51；menu 截圖 goal files diablo-menu-2026-12-19-234.png（md5 1ba663a5... 與 §2.233 相同，確定性、banner 雜訊仍在）。WinQuake 沿用 §2.217 median 0.114 秒/幀、PCM cover 86.7%；音訊本輪未量（audioLog 空）。
 - **狀態**：無程式碼變更（純儀器化量測）；PATCH_VERSION 805、下一版 806，他人 10 個 modified 檔＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change）。不讀 builtin-secrets。
+
+## 2.221 Diablo banner：span 格式解出、STransBlt 直譯 A/B 無變化，scramble 不在 Blt 本體（2026-12-19 19:2x 輪，Muse 推進）
+
+- **STransBlt 反組譯**（storm.dll RVA 0x1cb00，UsingMask 0x1cc00 同構）：trans 結構 +0x04 像素串流、+0x10 span 表偏移、+0x14 w、+0x18 h。span 表為 (copy u8, skip u8) 對、(0,0)=列尾；copy 先 byte 對齊 dest 到 4、再 dword 拷（shr $2,%dl／sub %bl,%cl／dec %dl）、尾 byte 拷（dec %cl）；skip 以 xor %ecx 後 mov %cl,[esp+0x13] 零擴展。全程 byte 暫存器語意（上位元組不清，靠 byte 指令），是 JIT byte-reg 處理的重點嫌疑面。
+- **span 表偏移驗證**：frame1 像素 38026B、span 表起於 38028（中間 2B 間隔），216 列每列 copy+skip=550、copy 總和=38026，離線模擬與來源幀 118800/118800 全等。frame0 同型（像素 36866、span 起 36868）。若誤從 38026 起讀，首對 (158,219) 會多拷 158 像素、dest 偏移 377——但實查 trans 結構（0x203b8990）+0x10=0x948c=38028 正確，STransCreate 與結構欄位無誤。實際 dest dump（logodest235.bin）logo 像素僅 12420/38026 與正確模擬吻合（dest 可能為後續幀/合成，僅供參考）。
+- **A/B 排除**：SAMPLER_JIT_EXCLUDE 只排除 STransBlt（1501cb00-1501cc00）、再擴到 UsingMask（-1501cd30）走直譯，27 秒 menu 截圖 md5 1ba663a5... 與 §2.234 完全相同、banner 雜訊不變，esc 51。STransCreate+Blt 全排除（-1501d1c0）直譯太慢（busy 20.7 秒、未達 menu），無法判定 Create。UsingMask 本流程無呼叫。後段呼叫：STransBlt(dest 0x216314f0, x=0/468, y=0, pitch=510, trans=0x203b8c00 w=550)——pitch<w 的後段合成值得追。
+- **判定更新**：scramble 不在 STransBlt/UsingMask 本體執行（直譯/JIT 同果）；嫌疑移往 (a) STransCreate 產生的 smlogo（390x154）資料本身（logo 幀已證正確，smlogo 未逐位元驗）、(b) dest→surface 後段 blit/pitch（510 vs 640）、(c) diabloui 呼叫端參數。下一步：dump smlogo trans 資料逐位元對照來源、追 pitch=510 呼叫鏈。
+- **秒數**：27 秒跑 busy 10.42 秒（排除 Blt）、10.47 秒（排除 Blt+UsingMask），esc 51；menu 截圖 goal files diablo-menu-2026-12-19-235.png。WinQuake/音訊本輪未量，沿用 §2.217（median 0.114 秒/幀、PCM cover 86.7%）與錄影音軌量化（active 7.40/17.60s、L/R 相關 0.161、單聲道 64%），修復驗收仍須同表對照。
+- **狀態**：無程式碼變更（純儀器化量測）；PATCH_VERSION 805、下一版 806，他人 10 個 modified 檔＋dsound-shim/out 未動、未 stage，不搶發。回歸未重跑（無 code change）。不讀 builtin-secrets。
