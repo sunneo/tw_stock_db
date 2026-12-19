@@ -948,7 +948,7 @@ function LIBC(w) {
         if (process.env.WINE_COOP_PTHREAD && w.onRequest && (o.reqStream || (n === 64 && data.length === 64 && (data[0] | (data[1] << 8)) < 400 && data[2] === 0 && data[3] === 0))) {
           o.reqStream = true; w.onRequest(data); return n;
         }
-        if (process.env.WINE_COOP_PTHREAD && n === 16) console.log('COOPWAKEWRITE fd=' + fd + ' qlen=' + o.q.buf.length + ' data=' + Buffer.from(data).toString('hex'));
+        if (process.env.WINE_COOP_DEBUG && n === 16) console.log('COOPWAKEWRITE fd=' + fd + ' qlen=' + o.q.buf.length + ' data=' + Buffer.from(data).toString('hex'));
         for (let i = 0; i < data.length; i++) o.q.buf.push(data[i]); return n;
       }
       if (o.t === 'host') { const p = hpos.has(o.hfd) ? hpos.get(o.hfd) : null; const k = fs.writeSync(o.hfd, data, 0, data.length, p); if (p !== null) hpos.set(o.hfd, p + k); return k; }
@@ -1043,7 +1043,7 @@ function LIBC(w) {
           if (typeof __wineScriptHook === 'function') { __wineScriptHook(); while (w.srvRef.inputPending()) w.srvRef.feedInput(); if (o.q.buf.length) break; }
           // §2.163 協作式執行緒鉤子：客體阻塞等伺服端回覆時跑其他 guest 執行緒的切片（m0_run.js 設定；未設定 no-op）
           let coopRan = false;
-          if (typeof __wineCoopHook === 'function') { coopRan = __wineCoopHook(true) === true; if (process.env.WINE_COOP_PTHREAD && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) console.log('COOPMAINWAIT fd=' + fd + ' qlen=' + o.q.buf.length); if (o.q.buf.length) break; }
+          if (typeof __wineCoopHook === 'function') { coopRan = __wineCoopHook(true) === true; if (process.env.WINE_COOP_DEBUG && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) console.log('COOPMAINWAIT fd=' + fd + ' qlen=' + o.q.buf.length); if (o.q.buf.length) break; }
           const live = w.srvRef.live;
           if (live) {   // 即時輸入：等待期間到達的事件直接送進伺服端，客體隨即被喚醒
             for (const e of live.drain()) w.srvRef.inputEvents.push(e);
@@ -1109,7 +1109,7 @@ function LIBC(w) {
           // 500ms 節流）或圈數用完才照舊睡 timer／結束等待。
           if (coopRan && coopSpin < 16) {
             coopSpin++;
-            if (process.env.WINE_COOP_PTHREAD && ((globalThis.__wineCoopSpinTotal = (globalThis.__wineCoopSpinTotal || 0) + 1) % 500) === 0) console.log('COOPSPIN total=' + globalThis.__wineCoopSpinTotal);
+            if (process.env.WINE_COOP_DEBUG && ((globalThis.__wineCoopSpinTotal = (globalThis.__wineCoopSpinTotal || 0) + 1) % 500) === 0) console.log('COOPSPIN total=' + globalThis.__wineCoopSpinTotal);
             continue;
           }
           coopSpin = 0;
@@ -1515,7 +1515,7 @@ function LIBC(w) {
     if (rReady.length || wReady.length) { writeSet(rP, rReady); writeSet(wP, wReady); writeSet(eP, []); return rReady.length + wReady.length; }
     if (tvP) {
       const sec = Number(w.dv().getBigInt64(tvP, true)), usec = Number(w.dv().getBigInt64(tvP + 8, true));
-      if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) console.log('COOPWAIT select nfds=' + nfds + ' timeoutMs=' + (sec * 1000 + usec / 1000));
+      if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && process.env.WINE_COOP_DEBUG) console.log('COOPWAIT select nfds=' + nfds + ' timeoutMs=' + (sec * 1000 + usec / 1000));
       if (sec < 0 || usec < 0) { setErr(EINVAL); return -1; }
       // §2.163 協作式執行緒的 Sleep/select 封頂 20ms，提早回 timeout 讓 guest 迴圈以切片預算讓出（睡眠變短，已知限制）
       const coopSelf = typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning;

@@ -334,3 +334,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **動機**：StretchDIBits host 3.6ms/次（640x480->1024x768 放大寫入為主，8bpp/32bpp 來源同價實測）；guest 側每 present 另做 expand8 307200px + banner checksum 62400B + 整面 dump 複製 307200B + SetWindowTextA，皆可省。
 - **實作**：pal_nz 且 pitch==w 時 8bpp DIB_RGB_COLORS 直送（bmi RGBQUAD 調色盤 present 頂部已建）並跳過 expand8；SVid 奇列複製僅 pal_nz=0 的 expand 分支保留。diag chk/dump 節流每 16 次 present；標題未變不 SetWindowTextA。
 - **量測**：A/B/A 46 秒 peek 106775/108374/106786（+1.5%）、present 119/128/122、Stretch 3.60/3.40/3.56ms/次、busy 18.39/18.60/18.42 秒，不宣稱 fps。截圖 hash 與舊 dll 完全相同（menu bdfc9dc5、game2 13ad2984），無視覺回歸。
+### §2.251 coop debug log 預設關（unix_host/wsrv_host/m0_run）
+- **動機**：REQSTATS 量測 dispatch 1516ms/46 秒、srv.call 639ms，差額約 877ms 為 dispatch 本體；其中 COOPALL 每 request（coopSeen 後約 10k 次）做 Object.keys(codes).find 線性查名＋console.log，COOPREQ 對 select/event_op/create_event 再 log 一次，m0 scheduler 每 slice/yield log。coop 功能啟用（WINE_COOP_PTHREAD）不應等於 debug log 全開。
+- **實作**：上述 log 改由 WINE_COOP_DEBUG=1 才輸出（worker_entry/sampler 透傳）；new_thread heap scan 與 coopSeen/coopSrvThreads 功能設定保留，thread error log 保留。sharedSync 480ms/11903 calls、compare 1.40GB 為下一層。
+- **量測**：A/B/A（debug 開/關/開）dispatch 1516/881/1491ms、select 267/130/267ms、event_op 239/106/227ms、peek 104.0k/111.5k/107.3k、town median 0.066/0.064/0.069 秒/幀；截圖 hash 不變。

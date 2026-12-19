@@ -838,7 +838,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
           if (!force && Date.now() - coopLast < 40) return false;
           const pend = unix.ctx.coopPending || [];
-          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
+          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
           // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
           // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
@@ -860,25 +860,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           if (th.hookN % 10 === 1) {
             const esp0 = savedS[4] >>> 0, words = [];
             for (let i = 0; i < 64 && words.length < 14; i++) { const v = cpu.dv.getUint32(esp0 + 4 * i, true); if (v > 0x10000 && v < 0x80000000) words.push('+' + (4 * i) + ':0x' + v.toString(16)); }
-            console.log('COOPMAIN hook#' + th.hookN + ' esp=0x' + esp0.toString(16) + ' lastSys=' + globalThis.__mainLastSys + ' stack=' + words.join(' '));
+            if (process.env.WINE_COOP_DEBUG) console.log('COOPMAIN hook#' + th.hookN + ' esp=0x' + esp0.toString(16) + ' lastSys=' + globalThis.__mainLastSys + ' stack=' + words.join(' '));
           }
           // §2.164：wsrv current 全域（127648）切到新 thread struct（new_thread 已建、unix_host 掃描存下），
           // 否則 init_thread 因 current 已初始化回 STATUS_INVALID_PARAMETER，select 等待全記在主執行緒名下、
           // event_op 喚醒不到協作執行緒。start_thread 內的 sendmsg inflight 登記也要在 coop current 下。
           if (!th.srvThread && unix.coopSrvThreads && unix.coopSrvThreads.length) th.srvThread = unix.coopSrvThreads.shift();
           const srvDv = unix.srv.dv(), savedSrvCurrent = srvDv.getUint32(127648, true);
-          if (th.srvThread) { srvDv.setUint32(127648, th.srvThread, true); console.log('COOP srv current -> 0x' + th.srvThread.toString(16)); }
+          if (th.srvThread) { srvDv.setUint32(127648, th.srvThread, true); if (process.env.WINE_COOP_DEBUG) console.log('COOP srv current -> 0x' + th.srvThread.toString(16)); }
           try {
             if (th.state === 'new') {
               // unix start_thread(arg)：init_thread 後以 signal_start_thread(entry, arg, suspend, teb) 例外結束（與主執行緒相同路徑）
               let st = null;
-              console.log('COOP calling start_thread start=' + th.start + ' arg=' + hx(th.arg));
+              if (process.env.WINE_COOP_DEBUG) console.log('COOP calling start_thread start=' + th.start + ' arg=' + hx(th.arg));
               try { unix.u.__indirect_function_table.get(th.start)(th.arg); }
               catch (e) { if (e && e.startThread) st = e.startThread; else throw e; }
               if (!st) throw new Error('COOP start_thread 未走到 signal_start_thread');
               th.teb = st.teb; th.entry = st.entry;
               const dv = cpu.dv, stackBase = dv.getUint32(st.teb + 4, true) >>> 0, stackLimit = dv.getUint32(st.teb + 8, true) >>> 0;
-              console.log('COOP start_thread entry=' + hx(st.entry) + ' arg=' + hx(st.peb) + ' suspend=' + st.suspend + ' teb=' + hx(st.teb) + ' stack=' + hx(stackLimit) + '..' + hx(stackBase));
+              if (process.env.WINE_COOP_DEBUG) console.log('COOP start_thread entry=' + hx(st.entry) + ' arg=' + hx(st.peb) + ' suspend=' + st.suspend + ' teb=' + hx(st.teb) + ' stack=' + hx(stackLimit) + '..' + hx(stackBase));
               const esp0 = stackBase - 16, ctx = ((esp0 & ~3) - 0x2cc) >>> 0;
               new Uint8Array(cpu.buf, ctx, 0x2cc).fill(0);
               dv.setUint32(ctx + 0x00, 0x1002f, true); dv.setUint32(ctx + 0x90, 0x3b, true);
@@ -898,25 +898,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               const wb = th.waitQ.buf.splice(0, 16);
               const signaled = Buffer.from(wb).readInt32LE(8);
               th.S[0] = signaled | 0; th.eip = TRAP + 2; th.pendingYield = false;
-              console.log('COOP wake signaled=' + signaled + ' synthesize return');
+              if (process.env.WINE_COOP_DEBUG) console.log('COOP wake signaled=' + signaled + ' synthesize return');
             }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
-            console.log('COOP slice start eip=' + hx(th.eip));
+            if (process.env.WINE_COOP_DEBUG) console.log('COOP slice start eip=' + hx(th.eip));
             const r = cpu.runSlice(th.eip, +(process.env.WINE_COOP_SLICE_INSTR || 300000)); // §2.234 slice 指令預算可調（預設 300k 不變） th.slices++;
             th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
-            if (th.slices <= 5 || r.reason !== 'budget') console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
-            if (r.reason === 'halt') { th.state = 'done'; console.log('COOP thread done slices=' + th.slices); }
+            if (process.env.WINE_COOP_DEBUG && (th.slices <= 5 || r.reason !== 'budget')) console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
+            if (r.reason === 'halt') { th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread done slices=' + th.slices); }
           } catch (e) {
             if (e && e.name === 'DeadlineError') throw e;
             if (e && e.name === 'CoopExit') {
-              th.state = 'done'; console.log('COOP thread exit slices=' + th.slices + ' yields=' + (th.yields || 0));
+              th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread exit slices=' + th.slices + ' yields=' + (th.yields || 0));
               // terminate_thread 後 server 應喚醒等 thread handle 的主執行緒；切回 main current 後 poll 推進
               unix.srv.dv().setUint32(127648, savedSrvCurrent, true);
-              for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); console.log('COOP exit poll#' + i + ' ms=' + ms); }
+              for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); if (process.env.WINE_COOP_DEBUG) console.log('COOP exit poll#' + i + ' ms=' + ms); }
               if (unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
                 const wb = Buffer.alloc(16); wb.writeInt32LE(unix.mainSelectCookie, 0); wb.writeInt32LE(0, 8);
                 for (const b of wb) unix.mainWaitQ.buf.push(b);
-                console.log('COOP exit synthesize main wake cookie=' + unix.mainSelectCookie);
+                if (process.env.WINE_COOP_DEBUG) console.log('COOP exit synthesize main wake cookie=' + unix.mainSelectCookie);
               }
             } else
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
@@ -931,16 +931,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
                 const cnt = dv2.getUint32(esp + 8, true), hp = dv2.getUint32(esp + 12, true), tp = dv2.getUint32(esp + 24, true);
                 const handles = Array.from({ length: Math.min(cnt, 4) }, (_, i) => dv2.getUint32(hp + 4 * i, true));
                 const tmo = tp ? dv2.getBigInt64(tp, true).toString() : 'null';
-                console.log('COOPWAIT yield#' + th.yields + ' cnt=' + cnt + ' handles=' + handles.join(',') + ' timeoutPtr=' + hx(tp) + ' timeout=' + tmo);
+                if (process.env.WINE_COOP_DEBUG) console.log('COOPWAIT yield#' + th.yields + ' cnt=' + cnt + ' handles=' + handles.join(',') + ' timeoutPtr=' + hx(tp) + ' timeout=' + tmo);
                 const synthN = +(process.env.WINE_COOP_TIMEOUT_SYNTH || 0);
                 th.sameWait = (th.lastWaitKey === handles.join(',') + ':' + tmo) ? (th.sameWait || 0) + 1 : 1;
                 th.lastWaitKey = handles.join(',') + ':' + tmo;
                 if (synthN && tp && th.sameWait >= synthN) {
                   th.S = Int32Array.from(trap.S); th.S[0] = 0x102; th.eip = TRAP + 2; th.pendingYield = false; th.sameWait = 0;
-                  console.log('COOP synthesize STATUS_TIMEOUT after ' + synthN + ' yields handles=' + handles.join(','));
+                  if (process.env.WINE_COOP_DEBUG) console.log('COOP synthesize STATUS_TIMEOUT after ' + synthN + ' yields handles=' + handles.join(','));
                 }
               }
-              if (th.yields <= 5 || th.yields % 50 === 0) console.log('COOP yield#' + th.yields + ' sliceMs=' + (Date.now() - (globalThis.__wineCoopSliceStart || Date.now())) + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
+              if (process.env.WINE_COOP_DEBUG && (th.yields <= 5 || th.yields % 50 === 0)) console.log('COOP yield#' + th.yields + ' sliceMs=' + (Date.now() - (globalThis.__wineCoopSliceStart || Date.now())) + ' replay eip=' + hx(th.eip) + ' syscall=' + (trap && trap.name) + ' caller=' + (trap && trap.caller !== undefined ? hx(trap.caller) : '-'));
             } else {
             th.state = 'error';
             console.log('COOP thread error: ' + (e && e.message) + ' guestEip=' + (e && e.guestEip !== undefined ? hx(e.guestEip) : '-'));
@@ -951,7 +951,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           }
           return true;   // §2.199 本次真的跑了一個 coop slice（有進展）
         };
-        console.log('COOP scheduler installed');
+        if (process.env.WINE_COOP_DEBUG) console.log('COOP scheduler installed');
       }
     } else {
     cpu.dv.setUint32(PEB + 0x08, EXE_IMAGE_BASE, true);

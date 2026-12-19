@@ -131,14 +131,14 @@ class UnixHost {
       // 協作執行緒結束時排程器合成 wake 寫入（見 m0_run.js CoopExit）。主執行緒走
       // init_first_thread 不是 init_thread，先前誤抓 coop 的 waitQ。
       const mwo = this.ctx.fds.get(header.readInt32LE(28));
-      if (process.env.WINE_COOP_PTHREAD) console.log('COOP init_first_thread hdr=' + Array.from({length: Math.min(12, header.length >> 2)}, (_, i) => header.readInt32LE(i * 4)).join(',') + ' waitFdType=' + (mwo ? mwo.t : 'none'));
+      if (process.env.WINE_COOP_DEBUG) console.log('COOP init_first_thread hdr=' + Array.from({length: Math.min(12, header.length >> 2)}, (_, i) => header.readInt32LE(i * 4)).join(',') + ' waitFdType=' + (mwo ? mwo.t : 'none'));
       if (mwo && mwo.t === 'pipe_w') this.mainWaitQ = mwo.q;
     }
     if (code === this.codes.init_thread) {
       // §2.163 協作式執行緒：新執行緒的回覆佇列（init_thread_request.reply_fd 偏移 16、wait_fd 20；實測 hdr=6,0,0,-1,165,167,…）
       const rf = header.readInt32LE(16);
       const o = this.ctx.fds.get(rf);
-      if (process.env.WINE_COOP_PTHREAD) console.log('COOP init_thread reply_fd=' + rf + ' fd=' + (o ? o.t : 'none') + ' hdr=' + Array.from({length: Math.min(12, header.length >> 2)}, (_, i) => header.readInt32LE(i * 4)).join(','));
+      if (process.env.WINE_COOP_DEBUG) console.log('COOP init_thread reply_fd=' + rf + ' fd=' + (o ? o.t : 'none') + ' hdr=' + Array.from({length: Math.min(12, header.length >> 2)}, (_, i) => header.readInt32LE(i * 4)).join(','));
       if (o && o.t === 'pipe_w') this.replyQ = o.q;
       // §2.164：wait_fd（偏移 20）寫端的佇列＝server wake_up_reply 落點，存下供排程器在 replay 前檢查
       const wo = this.ctx.fds.get(header.readInt32LE(20));
@@ -209,7 +209,7 @@ class UnixHost {
       // §2.163 探測：wsrv current 全域位址由 wsrv_call/wsrv_boot 反組譯得 127648（i32.load/store offset）
       const dv = this.srv.dv(), cur = dv.getUint32(127648, true);
       const words = Array.from({ length: 40 }, (_, i) => '0x' + dv.getUint32(cur + 4 * i, true).toString(16)).join(',');
-      console.log('COOPCUR code=' + code + ' current=0x' + cur.toString(16) + ' heapTop=0x' + this.srv.heapTop.toString(16) + ' mem=0x' + this.srv.mem.buffer.byteLength.toString(16) + ' words=' + words + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
+      if (process.env.WINE_COOP_DEBUG) console.log('COOPCUR code=' + code + ' current=0x' + cur.toString(16) + ' heapTop=0x' + this.srv.heapTop.toString(16) + ' mem=0x' + this.srv.mem.buffer.byteLength.toString(16) + ' words=' + words + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
     }
     if (process.env.WINE_COOP_PTHREAD && (code === this.codes.select || code === this.codes.event_op || code === this.codes.create_event || code === this.codes.new_thread || code === this.codes.init_thread || (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning))) {
       // §2.164：event_op（31）才是 set/reset event（舊 filter 用不存在的 set_event 名稱、從未記錄）；
@@ -235,11 +235,11 @@ class UnixHost {
             if (cands.length >= 8) break;
           }
         }
-        console.log('COOPSCAN tid=' + tid + ' mainTidWord=' + mainTid + ' mainOps=0x' + mainOps.toString(16) + ' mainW8=0x' + mainW8.toString(16) + ' cands=' + cands.join(' | '));
+        if (process.env.WINE_COOP_DEBUG) console.log('COOPSCAN tid=' + tid + ' mainTidWord=' + mainTid + ' mainOps=0x' + mainOps.toString(16) + ' mainW8=0x' + mainW8.toString(16) + ' cands=' + cands.join(' | '));
         // §2.164：存下新 thread struct 指標供排程器切換 wsrv current（m0_run.js）；主執行緒指標一併記。
         if (cands.length) { this.coopSeen = true; this.mainSrvThread = cur; const ptr = parseInt(cands[0].split(':')[0], 16); this.coopSrvThreads = this.coopSrvThreads || []; if (!this.coopSrvThreads.includes(ptr)) this.coopSrvThreads.push(ptr); }
       }
-      console.log('COOPREQ ' + nm + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' cur=0x' + cur.toString(16) + ' hdr=' + Array.from({ length: Math.min(10, header.length >> 2) }, (_, i) => header.readInt32LE(i * 4)).join(',') + ' var=' + Array.from({ length: Math.min(16, varBytes.length >> 2) }, (_, i) => Buffer.from(varBytes).readInt32LE(i * 4)).join(',') + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
+      if (process.env.WINE_COOP_DEBUG) console.log('COOPREQ ' + nm + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' cur=0x' + cur.toString(16) + ' hdr=' + Array.from({ length: Math.min(10, header.length >> 2) }, (_, i) => header.readInt32LE(i * 4)).join(',') + ' var=' + Array.from({ length: Math.min(16, varBytes.length >> 2) }, (_, i) => Buffer.from(varBytes).readInt32LE(i * 4)).join(',') + ' reply=' + Array.from({ length: Math.min(8, r.reply.length >> 2) }, (_, i) => Buffer.from(r.reply).readInt32LE(i * 4)).join(','));
     }
     const reply = Buffer.from(r.reply);
     reply.writeUInt32LE(r.status >>> 0, 0);         // reply_header.error
@@ -253,7 +253,7 @@ class UnixHost {
       if (nm === 'get_mapping_info' && r.replyVar.length >= 60) { const v = Buffer.from(r.replyVar); console.log('MAPDBG image base=0x' + v.readUInt32LE(0).toString(16) + ' entry=0x' + v.readUInt32LE(32).toString(16) + ' map_size=0x' + v.readUInt32LE(36).toString(16) + ' machine=0x' + v.readUInt16LE(56).toString(16) + ' bits=0x' + v.readUInt8(58).toString(16) + ' file_size=' + v.readUInt32LE(68)); }
     }
     if (code === this.codes.select && r.status === 0x103 && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) this.mainSelectCookie = header.readInt32LE(16);
-    if (process.env.WINE_COOP_PTHREAD && this.coopSeen) { if (this.replyQ && !this.replyQ.__qid) this.replyQ.__qid = (this.__nextQid = (this.__nextQid || 0) + 1); const nm2 = Object.keys(this.codes).find((k) => this.codes[k] === code); const varStr = (r.status && varBytes.length) ? ' var=' + JSON.stringify(Buffer.from(varBytes.subarray(0, 160)).toString('utf16le')) : ''; console.log('COOPALL code=' + code + ' ' + nm2 + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' replyQid=' + (this.replyQ ? this.replyQ.__qid : -1) + varStr); }
+    if (process.env.WINE_COOP_DEBUG && this.coopSeen) { if (this.replyQ && !this.replyQ.__qid) this.replyQ.__qid = (this.__nextQid = (this.__nextQid || 0) + 1); const nm2 = Object.keys(this.codes).find((k) => this.codes[k] === code); const varStr = (r.status && varBytes.length) ? ' var=' + JSON.stringify(Buffer.from(varBytes.subarray(0, 160)).toString('utf16le')) : ''; console.log('COOPALL code=' + code + ' ' + nm2 + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' replyQid=' + (this.replyQ ? this.replyQ.__qid : -1) + varStr); }
     if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
     for (let i = 0; i < reply.length; i++) this.replyQ.buf.push(reply[i]);
     for (let i = 0; i < r.replyVar.length; i++) this.replyQ.buf.push(r.replyVar[i]);
