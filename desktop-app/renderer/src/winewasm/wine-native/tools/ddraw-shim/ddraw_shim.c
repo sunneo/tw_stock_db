@@ -867,7 +867,12 @@ static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
         if(x<bl)bl=x; if(x>br)br=x; if(y<bt)bt=y; if(y>bb)bb=y;
         if(x>=125&&x<515&&y<160)topch++; }
       if(any)dg_chrows++; }
-    ring(5,(DWORD)__builtin_return_address(0),bl,bt,br,bb,dg_chbytes,topch,s->w,s->h); }
+    ring(5,(DWORD)__builtin_return_address(0),bl,bt,br,bb,dg_chbytes,topch,s->w,s->h);
+    if(bl==125&&bt==0&&br==514&&bb==153){ DWORD *ebp=(DWORD*)__builtin_frame_address(0); DWORD rets[8]={0}; int i;
+      { DWORD *sp=(DWORD*)__builtin_frame_address(0); int n=0;
+        for(i=0;i<512&&n<8;i++){ DWORD v=sp[i];
+          if((v>=0x400000&&v<0x6a1000)||(v>=0x15000000&&v<0x1503d000)||(v>=0x20000000&&v<0x20046000)||(v>=0x216a0000&&v<0x216b5000))rets[n++]=v; } }
+      ring(30,rets[0],rets[1],rets[2],rets[3],rets[4],rets[5],rets[6],rets[7],dg_chbytes); } }
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
