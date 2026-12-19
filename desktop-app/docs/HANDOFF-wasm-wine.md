@@ -3184,3 +3184,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺**：goal files diablo-tristram-2026-12-19-251.png（320511 bytes，md5 3a0499d1，目視 Tristram 乾淨、紅藍球/horn 正常）、diablo-menu-2026-12-19-251.png（175957 bytes，md5 1f4d7369 與 baseline 相同，banner 雜訊已知狀態 §2.233、非退化）。B 組 menu16 同 md5，卡死非繪圖問題。
 - **deploy/push**：未 deploy、未 push（origin 為領導主 repo，v806 發佈中不干擾；fetch 亦失敗）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
 - **下一步**：(1) fade 窗改量 coop hook 40ms 節流（m0_run.js:778 固定值）與 WINE_COOP_SLICE_INSTR 佔比；(2) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(3) Storm blitter idiom 熱迴圈覆蓋率；(4) tail OOB present 計數。領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步。
+
+## 2.236 coop slice 預算 A/B 無改善＋40ms 節流順序 bug 修正（2026-12-19 22:4x-23:1x 輪，Muse 推進）
+
+- **接手狀態**：§2.235 已 commit（dfbbe707c）；PATCH_VERSION 本地 805，v806 由領導 Claude 主 repo 發佈，Muse 不搶發、不重試 minify/VM。使用者用電腦中，宿主負載 typeperf 記錄（本輪各跑 15-35%），同條件交錯 A/B、漂移不誤判。
+- **slice A/B**：同腳本（no-walk、tcache245 warm、52 秒 deadline、worker250 bundle、短睡 SELECT=5/BUSY=5）交錯 A-B-A。A（slice 預設 300k）warm252a（負載 14.9→19.1%）busy 17.24 秒、esc 5980、town >=44 秒 median 0.129、p90 0.244 秒/幀（n=39）、fade present gap 1.62/1.61/1.52 秒、Delay 中位 3.0ms、wav 46.12 秒 RMS 2203。B（WINE_COOP_SLICE_INSTR=100000）warm252b（負載 21.9→18.2%）busy 16.75 秒、esc 5978、town median 0.129、p90 0.386 秒/幀（n=38）、gap 2.71/1.52/1.29 秒、present 81（A 86）、wav 44.71 秒 RMS 2330、視窗時間軸整體較晚。A 重跑 warm252c（負載 34.7→23.7%）busy 16.80 秒、town median 0.103、p90 0.237 秒/幀（n=48）、gap 1.74/1.71/1.35 秒、wav 46.09 秒 RMS 2255。判讀：縮小 slice 無改善、p90/gap/wav 偏差，預設 300k 維持；fade 窗 excl 以 NtWait（0xe9）2.3-3.3 秒/8 秒窗為主體，Delay 僅約 0.1 秒。
+- **40ms 節流盤點＋bug**：m0_run coop hook 的 40ms 節流只擋非 force 呼叫（主迴圈切片間隙 m0_run:989）；wsrv 等待三處全 force=true 繞過，故不是 fade stall 槓桿。但舊順序有 bug：選緒後先 th.lastReplay=now、再節流 return——被節流的呼叫刷新 lastReplay 卻沒跑 slice，該緒若 pendingYield，隨後被 500ms 重播節流（WINE_COOP_PENDING_MS）跳過，音訊緒可被無故延後。已修正：節流檢查移到選緒前，coopLast 只在真的跑 slice 時更新（force 路徑行為不變）。node --check 過、重建 worker252.js bundle（978191 bytes，含 §2.236、舊節流字串已消失）。
+- **修正後驗證**：warm252d（worker252 bundle、A 條件、負載 28.4→24.5%）busy 16.98 秒、esc 5981、town median 0.096、p90 0.242 秒/幀（n=42）、gap 1.77/1.48/1.46 秒、Delay 中位 3.0ms、wav 45.62 秒 RMS 2135——與 A 兩跑同在負載漂移內，無退化、不宣稱改善；修正的價值是消除 pendingYield 緒被假刷新延後的正確性問題。
+- **視覺**：goal files diablo-tristram-2026-12-19-252.png（320511 bytes，md5 3a0499d1 與 §2.235 相同，目視 Tristram 乾淨、紅藍球/horn 正常）、diablo-menu-2026-12-19-252.png（175957 bytes，md5 1f4d7369 baseline 相同，banner 雜訊已知 §2.233、非退化）。三組 menu16 同 md5。
+- **deploy/push**：未 deploy、未 push（v806 領導發佈中不干擾）。他人 modified 檔＋dsound-shim/out 未動。不讀 builtin-secrets。
+- **下一步**：(1) WinQuake 短睡 knob A/B（underrun/cover）後評估翻預設；(2) Storm blitter idiom 熱迴圈覆蓋率（主線 A）；(3) tail OOB present 計數；(4) fade 窗 NtWait 本體拆分（coop 切片實際佔比儀器化）。領導 v806 發佈後實查 BRIDGE/PATCH/manifest 同步。

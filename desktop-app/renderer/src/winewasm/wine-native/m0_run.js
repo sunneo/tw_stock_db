@@ -759,6 +759,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         const hx = (v) => '0x' + (v >>> 0).toString(16);
         globalThis.__wineCoopHook = (force) => {
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
+          // §2.236 40ms 節流（僅非 force 的主迴圈呼叫；wsrv 等待 force 繞過）須在選緒前檢查：
+          // 舊版在 th.lastReplay=now 之後才節流 return，被節流的呼叫刷新 lastReplay 卻沒跑 slice，
+          // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
+          if (!force && Date.now() - coopLast < 40) return false;
           const pend = unix.ctx.coopPending || [];
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
@@ -774,8 +778,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
           }
           if (!th) return false;
-          th.lastReplay = Date.now();
-          const now = Date.now(); if (!force && now - coopLast < 40) return false; coopLast = now;
+          th.lastReplay = Date.now(); coopLast = Date.now();
           coopRunning = true; globalThis.__wineCoopRunning = true; globalThis.__wineCoopSliceStart = Date.now();
           const savedS = Int32Array.from(cpu.S), savedTls = new Map(unix.ctx.tls), savedReplyQ = unix.replyQ, savedTeb = unix.ctx.tebValue;
           // §2.164 診斷：主執行緒卡點取樣（esp 上看起來像 code 位址的字＋最後 syscall），每 10 片印一次
