@@ -4550,3 +4550,57 @@ modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto side-exit 已實作預設開
 於 blocklto 內、覆蓋 42%）。
+
+
+## §2.312 blocklto partial collect root（審計批次二，覆蓋 42%→45%）（2026-12-20 19:xx 輪）
+
+- **partial collect**：collect 整包 probe/budget decline 時只併
+  root 單區塊，條件臂/jmp 後繼不在複合走 §2.311 side-exit 回
+  分派，root 本身 inline 不再 declineExternal。約束：root 非
+  accel/SMC、decode 成功、root 指令 <= probeInstrs 上限（單
+  區塊大 callee 不藉 partial 繞 cap）、併入量仍受 ext budget
+  （budget=0 不併）；ProbeBudget（scan 耗盡）不 partial 免繞
+  scan 上限。knob cpu.ltoPartialCollect（sampler
+  SAMPLER_LTO_PARTIAL，=0 回舊 all-or-nothing 供 A/B、入
+  tcache key），TCACHE v38。counters extPartialCollected/
+  FromBig/FromBudget/FromDecode/Call/Succ。
+- **VM 差分先行**：基線 389→394 綠（big-CFG root partial＋
+  inline、knob=0 不併、臂被取走 side-exit runtime、budget=1
+  partial、root SMC 不併；extbig 單區塊大 callee 與 budget=0
+  既有案不變）才送回 worker（分塊 sha256 一致），worker
+  七概念差分＋subset 2705 綠、bundle worker376 重建。
+- **WinQuake 冷跑交替 A/B**（tiered+regpromo+blocklto、每跑
+  新 tcache、a=partial0/b=partial1）：
+
+| 跑 | inlined/callBlocks | declineExternal | partial roots | busy 秒 | demo median 秒/幀 |
+|---|---|---|---|---|---|
+| a1 | 2378/5616 (42.3%) | 1026 | — | 31.89 | 0.467（n=22） |
+| b1 | 2471/5482 (45.1%) | 898 | 3775（Big 2132/Budget 1639） | 30.55 | 0.555（n=17） |
+| a2 | 2428/5797 (41.9%) | 1056 | — | 31.85 | 0.334（n=28） |
+| b2 | 2532/5566 (45.5%) | 919 | 3827（Big 2150/Budget 1673） | 30.47 | 0.413（n=23） |
+
+  覆蓋 +3.2-3.6 個百分點、declineExternal -128/-137（未全消：
+  root 併入後仍被 MultiSite/Size/CondDepth 等後段門擋，或
+  budget 被 partial root 先 claim——extDeclineBudget 反升
+  5758/5911→7718/7847 即此排擠，partial root 與整包種子的
+  claim 順序/成本模型是下一步）；busy b 兩跑較低但進度段
+  較淺（frames n17/23 vs 22/28）、median 混合，不宣稱秒數。
+  blocklto 仍未翻產品預設（待同溫度秒數 A/B 定案）。
+- Diablo b 臂跨應用：inlined 2507/7887（31.8%，§2.311
+  29.4%）、partial 4636、sideExitInlined 1967、busy 18.51
+  秒、town median 0.071 秒/幀（>40s n=38，僅記錄）、截圖
+  Tristram+HUD 乾淨（hidden_files/r376/d376town.png 目視）、
+  wav RMS 中位 1179。WinQuake q36 截圖 demo+HUD 乾淨
+  （r376/q376.png）、wav RMS 中位 92-142 小聲未關。
+
+下一步（依審計批次，平行獨立 flag/commit、A/B 一次一變數）：
+(1) MultiSite 成本模型（565→現 665-725）＋partial claim
+順序。(2) 深 cond stall bisect/fuzz（Size 547-560/CondDepth
+464-530 前提）。(3) pgo 分支方向 profile＋superblock 熱邊、
+heuristic 家族、lazyflags partialNeed 平行線。(4) 同溫度
+A/B 翻 blocklto 預設定案。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto side-exit＋partial
+collect 已實作預設開於 blocklto 內、WinQuake 覆蓋 45%）。

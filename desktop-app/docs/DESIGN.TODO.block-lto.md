@@ -200,3 +200,17 @@ leaf-exit 同病）。VM 差分先行 371→389 綠。未完成依審計
 stall bisect、NestedDepth knob、Cycle_frame、unknown-delta
 esp、movseg/x87state、indirect profile、跨複合 relink、
 同溫度 A/B 翻預設定案。詳 HANDOFF §2.311。
+
+
+§2.312 partial collect root（審計批次二）：collect 整包
+probe/budget decline 只併 root 單區塊、臂走 side-exit
+（root 非 accel/SMC、指令 <= probeInstrs、仍受 ext budget、
+ProbeBudget 不 partial；knob ltoPartialCollect 入 tcache
+key、TCACHE v38）。WinQuake 冷跑交替 A/B inlined
+41.9-42.3%→45.1-45.5%、declineExternal -128/-137、partial
+roots 3775/3827；extDeclineBudget 反升＝partial root claim
+排擠整包種子，claim 順序/成本模型待調。Diablo 31.8%。
+VM 差分先行 389→394 綠。未完成依審計批次：MultiSite 成本
+模型、深 cond stall bisect、NestedDepth knob、Cycle_frame、
+unknown-delta esp、movseg/x87state、indirect profile、跨
+複合 relink、同溫度 A/B 翻預設定案。詳 HANDOFF §2.312。

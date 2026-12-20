@@ -570,6 +570,54 @@ for (const v of variants) {
       cases++;
     }
   }
+  // §2.312 partial collect root：整包 probe Big／budget decline 時只併
+  // root 單區塊、臂走 side-exit；knob=0 回 all-or-nothing；root 本身
+  // accel/SMC 不併；單區塊大 callee（extbig）與 budget=0 既有案不變。
+  {
+    // callee test cl,1; je ARM; inc; ret; ARM 100 inc; ret（ecx=1 走 fall）
+    const bigCfg = [0xf6,0xc1,1,0x74,2,0x40,RET,...Array(100).fill(0x40),RET];
+    const { bytes, callee } = build(48, bigCfg);
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], 1, 'partial-bigcfg 直譯 eax');
+    const on = mkCpu(bytes, true, 'blocklto');
+    assert.ok(J.collect(on, PROG).has(callee), 'partial-bigcfg collect 應含 root');
+    assert.ok((on.stats.jitBfs.blocklto.extPartialCollected || 0) >= 1, 'partial-bigcfg counter');
+    assert.ok((on.stats.jitBfs.blocklto.extPartialFromBig || 0) >= 1, 'partial-bigcfg fromBig');
+    const bj = mkCpu(bytes, true, 'blocklto'); bj.run(PROG);
+    assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'partial-bigcfg runtime');
+    assert.ok(bj.stats.jitBfs.blocklto.inlinedCalls >= 1, 'partial-bigcfg 應 inline root');
+    cases++;
+    const off = mkCpu(bytes, true, 'blocklto'); off.ltoPartialCollect = 0;
+    assert.ok(!J.collect(off, PROG).has(callee), 'partial knob=0 不應併 root');
+    const oj = mkCpu(bytes, true, 'blocklto'); oj.ltoPartialCollect = 0; oj.run(PROG);
+    assert.strictEqual(oj.S[0], ai.S[0], 'partial knob=0 runtime eax');
+    cases++;
+    // 臂被取走：test al,1（eax=0）je ARM; inc; ret; ARM inc;inc;ret+填充
+    const armCfg = [0xa8,1,0x74,2,0x40,RET,0x40,0x40,...Array(100).fill(0x90),RET];
+    const arm = build(48, armCfg);
+    const aiA = mkCpu(arm.bytes, false); aiA.run(PROG);
+    assert.strictEqual(aiA.S[0], 2, 'partial-arm 直譯 eax');
+    const aj = mkCpu(arm.bytes, true, 'blocklto'); aj.run(PROG);
+    assert.strictEqual(Array.from(aj.S.slice(0, 12)).join(), Array.from(aiA.S.slice(0, 12)).join(), 'partial-arm side-exit runtime');
+    assert.ok((aj.stats.jitBfs.blocklto.sideExits || 0) >= 1, 'partial-arm sideExits');
+    cases++;
+    // budget partial：extBlocks=1 整包 3 區塊 decline、root 1 區塊 fits
+    const cond = build(48, [0xf6,0xc1,1,0x74,2,0x40,RET,0x40,0x40,RET]);
+    const bud = mkCpu(cond.bytes, true, 'blocklto');
+    bud.ltoExtBlocks = 1; bud.ltoExtInstrs = 64;
+    assert.ok(J.collect(bud, PROG).has(cond.callee), 'partial-budget collect 應含 root');
+    assert.ok((bud.stats.jitBfs.blocklto.extPartialFromBudget || 0) >= 1, 'partial-budget fromBudget');
+    const aiC = mkCpu(cond.bytes, false); aiC.run(PROG);
+    const cj = mkCpu(cond.bytes, true, 'blocklto');
+    cj.ltoExtBlocks = 1; cj.ltoExtInstrs = 64; cj.run(PROG);
+    assert.strictEqual(cj.S[0], aiC.S[0], 'partial-budget runtime eax');
+    cases++;
+    // root SMC 頁不 partial
+    const smc = mkCpu(bytes, true, 'blocklto');
+    smc.smcPages = new Set([(callee >>> 0) >>> 12]);
+    assert.ok(!J.collect(smc, PROG).has(callee), 'partial root SMC 不應併');
+    cases++;
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

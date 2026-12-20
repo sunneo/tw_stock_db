@@ -231,14 +231,39 @@
         }
         return { got, instr };
       };
+      // §2.312 partial collect root（decline 審計批次二，External 上界 851）：
+      // 整包 probe/budget decline 時只併 root 單區塊，條件臂/jmp 後繼不在
+      // 複合走 §2.311 side-exit 回分派，root 本身 inline 不再 declineExternal。
+      // 約束：root 非 accel/SMC、decode 成功、root 指令 <= probeInstrs 上限
+      // （單區塊大 callee 不藉 partial 繞 cap）、且併入量仍受 ext budget
+      // （budget=0 不併）；ProbeBudget（scan 耗盡）不 partial 免繞 scan 上限。
+      // knob cpu.ltoPartialCollect=0 回舊 all-or-nothing 供 A/B，入 tcache key。
+      const tryPartial = (seed, kind, reason) => {
+        if (cpu.ltoPartialCollect === 0 || reason === 'extDeclineProbeBudget') return false;
+        if (cpu.accel && cpu.accel.map.has(seed)) return false;
+        if (cpu.smcPages && cpu.smcPages.has((seed >>> 0) >>> 12)) return false;
+        let sc;
+        try { sc = X.scanBlock((a) => cpu.decodeAt(a), seed); }
+        catch (err) { return false; }
+        const n = sc.instrs.length;
+        if (n > (cpu.ltoProbeInstrs == null ? 64 : cpu.ltoProbeInstrs)) return false;
+        if (addedBlocks + 1 > (cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks)
+          || addedInstr + n > (cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs)) return false;
+        blocks.set(seed, sc);
+        addedBlocks += 1; addedInstr += n;
+        bump('extPartialCollected'); bump('extPartialFrom' + reason.slice(10));
+        bump(kind === 'call' ? 'extPartialCall' : 'extPartialSucc');
+        bump('extBlocks', 1); bump('extInstrs', n);
+        return true;
+      };
       for (const [seed, kind] of seeds) {
         if (blocks.has(seed)) continue;   // 已被先前種子整包帶入
         bump('extSeeds');
         let r = probe(seed, true);
         if (r === 'extDeclineBig') { const r2 = probe(seed, false); if (typeof r2 !== 'string') { r = r2; bump('extLeafProbe'); } }
-        if (typeof r === 'string') { bump(r); if (r === 'extDeclineProbeBudget') break; continue; }
+        if (typeof r === 'string') { bump(r); tryPartial(seed, kind, r); if (r === 'extDeclineProbeBudget') break; continue; }
         if (addedBlocks + r.got.size > (cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks)
-          || addedInstr + r.instr > (cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs)) { bump('extDeclineBudget'); continue; }
+          || addedInstr + r.instr > (cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs)) { bump('extDeclineBudget'); tryPartial(seed, kind, 'extDeclineBudget'); continue; }
         for (const [be, sc] of r.got) blocks.set(be, sc);
         addedBlocks += r.got.size; addedInstr += r.instr;
         bump(kind === 'call' ? 'extCallCollected' : 'extSuccCollected');
@@ -4939,7 +4964,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 37;   // v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 38;   // v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -4963,6 +4988,7 @@
     mix(cpu.ltoMultiSites == null ? 2 : cpu.ltoMultiSites);
     mix(cpu.ltoMultiMinTotal == null ? 8 : cpu.ltoMultiMinTotal);
     mix(cpu.ltoSideExit === 0 ? 0 : 1);   // §2.311 blocklto side-exit knob 入 key
+    mix(cpu.ltoPartialCollect === 0 ? 0 : 1);   // §2.312 blocklto partial collect knob 入 key
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -5045,7 +5071,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
