@@ -4263,93 +4263,197 @@
     const ltoCtr = (ltoOn && o.bfsStats)
       ? (o.bfsStats.blocklto || (o.bfsStats.blocklto = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
     const ltoDecline = (k) => { if (ltoCtr) ltoCtr[k] = (ltoCtr[k] || 0) + 1; };
-    const ltoEspFree = (ins) => {
-      // 白名單：只准不碰 esp 的簡單指令；運算元深掃 esp/段暫存器
-      const GX = ['mov', 'alu', 'incdec', 'unary', 'shift', 'shd', 'imul', 'bitscan', 'bt', 'setcc', 'cmov', 'movx', 'movx16', 'lea', 'xchg', 'xadd', 'flag'];
-      if (ins.op === 'gx') { if (!GX.includes(ins.k)) return false; }
-      else if (ins.op === 'movi' || ins.op === 'incdec') { if (ins.d === ESP) return false; }
-      else if (ins.op === 'movrr') { if (ins.d === ESP || ins.s === ESP) return false; }
-      else if (ins.op === 'load') { if (ins.d === ESP || ins.base === ESP) return false; }
-      else if (ins.op === 'store') { if (ins.s === ESP || ins.base === ESP) return false; }
-      else if (ins.op === 'alu') { if (ins.d === ESP || (ins.imm === null && ins.s === ESP)) return false; }
-      else if (ins.op !== 'nop') return false;
-      const scan = (x) => {
+    // §2.303 esp delta 追蹤：delta＝esp 相對 call 入口（[esp]=返回位址）的靜態
+    // 偏移，ebpDelta＝ebp 相對同基準（未知 null）。push/pop/sub/add esp,imm/
+    // pushad/popad/enter/leave/mov ebp,esp/mov esp,ebp/lea esp,ebp 形狀可靜態
+    // 追蹤就放行（callee prologue 是 declineEsp 最大頭）；未知 esp 寫入
+    // （mov/pop/xchg/alu reg/and 對齊/lea 任意）回 null 整體 decline。
+    // [esp+x]/[ebp+x] 讀寫照常 emit（esp/ebp local 是真值，返回位址槽被 alias
+    // 改寫由 ret 葉 [esp-delta] 比對攔截）；段暫存器記憶體仍 decline。
+    const ltoStep = (ins, delta, ebpDelta) => {
+      const EBP = 5;
+      const segScan = (x) => {
         if (!x || typeof x !== 'object') return true;
-        if (x.k === 'r' && x.r === ESP) return false;
-        if (x.k === 'm' && (x.base === ESP || x.index === ESP || x.fs || x.gs)) return false;
-        return Object.values(x).every(scan);
+        if (x.k === 'm' && (x.fs || x.gs)) return false;
+        return Object.values(x).every(segScan);
       };
-      return [ins.dst, ins.src, ins.a, ins.b, ins.mem].every(scan);
+      if (![ins.dst, ins.src, ins.a, ins.b, ins.mem].every(segScan)) return null;
+      const dstR = ins.dst && ins.dst.k === 'r' ? ins.dst.r : -1;
+      if (ins.op === 'push') return [delta - 4, ebpDelta];
+      if (ins.op === 'pop') return ins.d === ESP ? null : [delta + 4, ins.d === EBP ? null : ebpDelta];
+      if (ins.op === 'movrr') {
+        if (ins.d === ESP) return (ins.s === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : null;
+        if (ins.d === EBP) return [delta, ins.s === ESP ? delta : null];
+        return [delta, ebpDelta];
+      }
+      if (ins.op === 'movi' || ins.op === 'load') {
+        if (ins.d === ESP) return null;
+        return [delta, ins.d === EBP ? null : ebpDelta];
+      }
+      if (ins.op === 'store' || ins.op === 'nop') return [delta, ebpDelta];
+      if (ins.op === 'incdec') {
+        if (ins.d === ESP) return [delta + ins.delta, ebpDelta];
+        return [delta, ins.d === EBP && ebpDelta != null ? ebpDelta + ins.delta : (ins.d === EBP ? null : ebpDelta)];
+      }
+      if (ins.op === 'alu') {
+        if (ins.d === ESP) {
+          if (ins.imm == null || (ins.alu !== 'add' && ins.alu !== 'sub')) return null;
+          return [delta + (ins.alu === 'add' ? ins.imm : -ins.imm), ebpDelta];
+        }
+        return [delta, ins.d === EBP ? null : ebpDelta];
+      }
+      if (ins.op !== 'gx') return null;
+      switch (ins.k) {
+        case 'push': return ins.seg ? null : [delta - 4, ebpDelta];
+        case 'pop': {
+          if (dstR === ESP) return null;
+          if (ins.dst && ins.dst.k === 'm' && (ins.dst.base === ESP || ins.dst.index === ESP)) return null;   // EA 在 esp 增加後算，語意易錯先 decline
+          return [delta + 4, dstR === EBP ? null : ebpDelta];
+        }
+        case 'pushad': return ins.o16 ? null : [delta - 32, ebpDelta];
+        case 'popad': return ins.o16 ? null : [delta + 32, null];
+        case 'leave': return ebpDelta == null ? null : [ebpDelta + 4, null];
+        case 'enter': return ins.lvl === 0 ? [delta - 4 - ins.sz, delta - 4] : null;
+        case 'mov': {
+          if (dstR === ESP) return (ins.src && ins.src.k === 'r' && ins.src.r === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : null;
+          if (dstR === EBP) return [delta, ins.src && ins.src.k === 'r' && ins.src.r === ESP ? delta : null];
+          return [delta, ebpDelta];
+        }
+        case 'alu': {
+          if (dstR === ESP) {
+            if (ins.write === false) return [delta, ebpDelta];   // cmp/test esp,imm 只讀
+            if (!ins.src || ins.src.k !== 'i' || ins.size !== 32 || (ins.alu !== 'add' && ins.alu !== 'sub')) return null;
+            return [delta + (ins.alu === 'add' ? ins.src.v : -ins.src.v), ebpDelta];
+          }
+          return [delta, dstR === EBP && ins.write !== false ? null : ebpDelta];
+        }
+        case 'lea': {
+          const m = ins.mem;
+          if (ins.d === ESP) {
+            if (!m || m.index !== -1) return null;
+            if (m.base === ESP) return [delta + m.disp, ebpDelta];
+            if (m.base === EBP && ebpDelta != null) return [ebpDelta + m.disp, ebpDelta];
+            return null;
+          }
+          if (ins.d === EBP) return [delta, m && m.base === ESP && m.index === -1 ? delta + m.disp : null];
+          return [delta, ebpDelta];
+        }
+        case 'incdec': case 'unary': case 'shift': case 'shd': case 'imul':
+        case 'bitscan': case 'bt': case 'setcc': case 'cmov': case 'movx': case 'movx16': case 'flag': {
+          if (dstR === ESP) return null;
+          return [delta, dstR === EBP ? null : ebpDelta];
+        }
+        case 'xchg': case 'xadd': {
+          if (dstR === ESP || (ins.src && ins.src.k === 'r' && ins.src.r === ESP)) return null;
+          return [delta, dstR === EBP || (ins.src && ins.src.k === 'r' && ins.src.r === EBP) ? null : ebpDelta];
+        }
+        default: return null;
+      }
     };
     const tryBlockLto = (target, fall, depth, trace) => {
       if (!ltoOn) return false;
       if (trace.d >= 3) { ltoDecline('declineDepth'); return false; }
-      // §2.299 tune：多 block callee chain——只沿無條件邊（jmp cc=-1／limit fall）
-      // 追到 ret，總指令 <=24、chain <=4 block、全程 esp-free 才 inline；條件邊、
-      // call/int/indirect、ret imm、cycle、外部 block 一律 decline 落回原分派。
-      const chain = [];
-      const chainSeen = new Set();
-      let retPop = 0;
-      let cur = target, total = 0;
-      while (true) {
-        if (trace.seen.has(cur) || chainSeen.has(cur)) { ltoDecline('declineCycle'); return false; }
+      // §2.303 tune：條件邊多出口 inline——callee CFG 樹探索（diamond／early-ret
+      // 形狀）：limit/jmp 無條件邊單子、jcc 條件邊雙子（target/fall 皆追到 ret，
+      // merge 區塊在兩臂各複製一份）、ret 為出口葉（ret imm 每葉各自 pop）。
+      // guard：展開後總指令 <=32、展開區塊 <=8、條件節點 <=3、路徑無 cycle
+      // （callee 內迴圈先 decline）、全程 esp-free、任一臂 external/call/int/
+      // indirect/esp 一律整體 decline 落回原分派（不做單臂 inline，語意不分叉）。
+      // emit：join block 包住整棵樹，每 ret 葉載入 [esp] 與 fall 比對——alias
+      // 改寫走原 CUR 分派（br loop），相同 br join 收斂後只 inline 一份 fall，
+      // 多出口不複製 fall 本體。燃料：每區塊入口 fuelCheck（RES=該區塊起點，
+      // 棧上返回位址未動可續跑）；br 深度＝條件 nest＋join＋leaf＋分派 depth。
+      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, uniq: new Set() };
+      const build = (cur, pathSeen, delta, ebpDelta) => {
+        if (trace.seen.has(cur) || pathSeen.has(cur)) throw 'declineCycle';
         const csc = blocks.get(cur);
-        if (!csc) { ltoDecline(chain.length ? 'declineChainExternal' : 'declineExternal'); return false; }
-        chainSeen.add(cur);
-        chain.push([cur, csc]);
-        total += csc.instrs.length;
-        if (chain.length > 4) { ltoDecline('declineChainDepth'); return false; }
-        if (total > 24) { ltoDecline('declineSize'); return false; }
-        const lastI = csc.instrs[csc.instrs.length - 1];
-        if (csc.end === 'ret') {
-          retPop = lastI.pop | 0;   // §2.302 stdcall ret imm：esp 結尾 +=4+pop，語意同原 ret
-          break;
-        }
-        if (csc.end === 'limit') { cur = csc.fall; continue; }
-        if (csc.end === 'jcc' && lastI.cc === -1) { cur = lastI.target; continue; }
-        // §2.302 declineNotRet 子因分桶（四場景天花板後決定擴覆蓋形狀）
-        ltoDecline('declineNotRet');
-        ltoDecline(csc.end === 'jcc' ? 'declineNotRetJcc' : (csc.end === 'call' || csc.end === 'calli') ? 'declineNotRetCall' : 'declineNotRetOther');
-        return false;
-      }
-      if ((ltoSites.get(target) || 0) > 2 && total > 8) { ltoDecline('declineMultiSite'); return false; }
-      if (trace.budget < total) { ltoDecline('declineBudget'); return false; }
-      for (const [, csc] of chain) {
+        if (!csc) throw acc.blocks ? 'declineChainExternal' : 'declineExternal';
+        acc.blocks++; acc.total += csc.instrs.length; acc.uniq.add(cur);
+        if (acc.blocks > 8) throw 'declineChainDepth';
+        if (acc.total > 32) throw 'declineSize';
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         for (let q = 0; q < upto; q++) {
-          if (!ltoEspFree(csc.instrs[q])) { ltoDecline('declineEsp'); return false; }
+          const st = ltoStep(csc.instrs[q], delta, ebpDelta);
+          if (!st) throw 'declineEsp';
+          if (st[0] !== delta) acc.espFrame = 1;
+          delta = st[0]; ebpDelta = st[1];
+          if (delta < -65536 || delta > 65536) throw 'declineEsp';
         }
-      }
+        const lastI = csc.instrs[csc.instrs.length - 1];
+        const seen2 = new Set([...pathSeen, cur]);
+        if (csc.end === 'ret') { acc.rets++; return { eip: cur, sc: csc, pop: lastI.pop | 0, delta }; }
+        if (csc.end === 'limit') return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta) };
+        if (csc.end === 'jcc' && lastI.cc === -1) return { eip: cur, sc: csc, child: build(lastI.target, seen2, delta, ebpDelta) };
+        if (csc.end === 'jcc') {
+          acc.conds++;
+          if (acc.conds > 3) throw 'declineCondDepth';
+          if (lastI.target === csc.fall) return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta) };
+          return { eip: cur, sc: csc, cc: lastI.cc, tChild: build(lastI.target, seen2, delta, ebpDelta), fChild: build(csc.fall, seen2, delta, ebpDelta) };
+        }
+        ltoDecline('declineNotRet');
+        throw (csc.end === 'call' || csc.end === 'calli') ? 'declineNotRetCall' : 'declineNotRetOther';
+      };
+      let root;
+      try { root = build(target, new Set(), 0, null); }
+      catch (e) { if (typeof e !== 'string') throw e; ltoDecline(e); if (acc.conds) ltoDecline('declineCondTree'); return false; }
+      if ((ltoSites.get(target) || 0) > 2 && acc.total > 8) { ltoDecline('declineMultiSite'); return false; }
+      if (trace.budget < acc.total) { ltoDecline('declineBudget'); return false; }
       if (ltoCtr) {
         ltoCtr.saved++; ltoCtr.inlinedCalls = (ltoCtr.inlinedCalls || 0) + 1;
-        ltoCtr.inlinedInstrs = (ltoCtr.inlinedInstrs || 0) + total;
-        ltoCtr.inlinedBlocks = (ltoCtr.inlinedBlocks || 0) + chain.length;
-        if (chain.length > 1) ltoCtr.chainInlined = (ltoCtr.chainInlined || 0) + 1;
-        if (retPop) ltoCtr.retImmInlined = (ltoCtr.retImmInlined || 0) + 1;
+        ltoCtr.inlinedInstrs = (ltoCtr.inlinedInstrs || 0) + acc.total;
+        ltoCtr.inlinedBlocks = (ltoCtr.inlinedBlocks || 0) + acc.blocks;
+        if (acc.blocks > 1) ltoCtr.chainInlined = (ltoCtr.chainInlined || 0) + 1;
+        if (acc.conds) ltoCtr.condInlined = (ltoCtr.condInlined || 0) + 1;
+        if (acc.rets > 1) ltoCtr.multiExitInlined = (ltoCtr.multiExitInlined || 0) + 1;
+        ltoCtr.retExits = (ltoCtr.retExits || 0) + acc.rets;
+        if (acc.espFrame) ltoCtr.espFrameInlined = (ltoCtr.espFrameInlined || 0) + 1;
       }
-      for (const [ceip, csc] of chain) {
-        fuelCheck(() => { emit(op.i32_const(ceip)); emit(op.local_set(RES)); }, 3 + depth);
-        const s0 = startOf.get(ceip);
+      const emitNode = (node, nest) => {
+        const csc = node.sc;
+        fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + depth + 4);
+        const s0 = startOf.get(node.eip);
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         for (let q = 0; q < upto; q++) {
           eaCacheKey = null;
           if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
           emitSafe(csc.instrs[q], liveOut[s0 + q] & writes[s0 + q]);
         }
-      }
-      // ret 語意精確還原：載入 [esp]（callee 可能以 alias 改寫）、esp+=4；
-      // 與 fall 不同就回原分派，相同才 inline fall（在複合內且未 visited）或回分派。
-      emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
-      emit(op.local_get(ESP)); emit(op.i32_const(4 + retPop)); emit(op.i32_add); emit(op.local_set(ESP));
-      emit(op.local_get(NEXT)); emit(op.i32_const(fall)); emit(op.i32_ne); emit(op.if_void);
-      emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-      emit(op.br(2 + depth));
+        if (node.pop != null) {
+          // ret 葉：[esp] alias 比對，相同 br join（nest 層條件 if 外即 join），
+          // 不同 CUR=NEXT br loop 走原分派（esp 已還原 4+pop）
+          if (node.pop && ltoCtr) ltoCtr.retImmInlined = (ltoCtr.retImmInlined || 0) + 1;
+          emit(op.local_get(ESP));
+          if (node.delta) { emit(op.i32_const(-node.delta)); emit(op.i32_add); }
+          emit(op.i32_load(0)); emit(op.local_set(NEXT));
+          emit(op.local_get(ESP)); emit(op.i32_const(4 + node.pop - node.delta)); emit(op.i32_add); emit(op.local_set(ESP));
+          emit(op.local_get(NEXT)); emit(op.i32_const(fall)); emit(op.i32_ne); emit(op.if_void);
+          emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+          emit(op.br(nest + depth + 3));
+          emit(op.end);
+          emit(op.br(nest));
+          return;
+        }
+        if (node.cc != null) {
+          if (node.cc === 10 || node.cc === 11) pfMaterialize();
+          condEmit(emit, node.cc); emit(op.local_set(TK));
+          emit(op.local_get(TK)); emit(op.if_void);
+          emitNode(node.tChild, nest + 1);
+          emit(op.else);
+          emitNode(node.fChild, nest + 1);
+          emit(op.end);
+          return;
+        }
+        emitNode(node.child, nest);
+      };
+      emit(op.block);   // join：多出口 ret 葉收斂點，之後 fall 只 inline 一份
+      emitNode(root, 0);
       emit(op.end);
+      eaCacheKey = null;   // 條件臂 tee 不得跨 join 被 fall 命中
       const fsc = blocks.get(fall);
-      const budget2 = trace.budget - total;
-      if (fsc && !trace.seen.has(fall) && !chainSeen.has(fall) && budget2 >= fsc.instrs.length) {
+      const budget2 = trace.budget - acc.total;
+      if (fsc && !trace.seen.has(fall) && !acc.uniq.has(fall) && budget2 >= fsc.instrs.length) {
         fuelCheck(() => { emit(op.i32_const(fall)); emit(op.local_set(RES)); }, 3 + depth);
-        emitBody(fall, fsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, ...chainSeen, fall]), budget: budget2 });
+        emitBody(fall, fsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, ...acc.uniq, fall]), budget: budget2 });
       } else {
         emit(op.i32_const(fall)); emit(op.local_set(CUR));
         emit(op.br(1 + depth));
@@ -4599,7 +4703,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 31;   // v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 32;   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

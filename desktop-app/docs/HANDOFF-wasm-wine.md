@@ -4076,3 +4076,60 @@ tiered+regpromo+blocklto、worker365）：
 - **下一步**：(1) blocklto 條件邊多出口 inline（天花板
   callBlocks 約 52-58%）＋diff 隨機輸入。(2) pgo 分支方向
   profile→superblock 熱邊。(3) heuristic x87/mov/span 家族。
+
+
+## §2.303 blocklto 條件邊多出口 inline＋esp delta 追蹤（2026-12-20 17:xx 輪）
+
+依 §2.302 下一步擴覆蓋（jcc 子因 52-58% 最大頭），兩步同輪完成：
+
+- **條件邊多出口 inline**：callee CFG 樹探索取代線性 chain——limit/jmp
+  單子、jcc 條件邊雙子（target/fall 皆追到 ret，diamond merge 兩臂各
+  複製）、ret 為出口葉（ret imm 每葉各自 pop）。guard：展開總指令
+  <=32、展開區塊 <=8、條件節點 <=3、路徑無 cycle（callee 內迴圈
+  decline）、任一臂 external/call/int/indirect/未知 esp 整體 decline
+  （不做單臂 inline）。emit 以 join block 包整棵樹，每 ret 葉載入
+  返回位址與 fall 比對：alias 改寫 br loop 走原 CUR 分派，相同 br
+  join 收斂後 fall 只 inline 一份（多出口不複製 fall）。每區塊入口
+  fuelCheck（RES=區塊起點，棧未動可續跑）。counters 新增
+  condInlined/multiExitInlined/retExits/declineCondTree/declineCondDepth。
+- **esp delta 追蹤**（條件邊打通後 declineEsp 3659/5633 成新主門，
+  callee prologue push ebp/mov ebp,esp/sub esp,imm）：delta＝esp 相對
+  call 入口靜態偏移、ebpDelta 同基準追蹤；push/pop/sub/add esp,imm/
+  pushad/popad/enter/leave/mov ebp,esp/mov esp,ebp/lea esp,[ebp+x]
+  放行，ret 葉以 [esp-delta] 比對、esp 還原 +=4+pop-delta；[esp+x]/
+  [ebp+x] 讀寫照常（local 是真值）。未知 esp 寫入（mov/pop/xchg/
+  alu reg/and 對齊）declineEsp。counters espFrameInlined。
+  TCACHE_VERSION 31→32（jitEnable=blocklto codegen 變更；預設關
+  byte-identical 差分覆蓋 decline 形狀）。
+
+覆蓋（冷跑 tiered+regpromo+blocklto、worker367）：
+
+| 場景 | callBlocks | inlined | cond | espFrame | 主 decline |
+|---|---|---|---|---|---|
+| WinQuake q367bw2 | 5173 | 159 (3.1%，前 1.0%) | 79 | 40 | NotRetCall 1463、External+ChainExternal 1841、Esp 923、Size 450 |
+| Diablo d367bw2 | 6967 | 129 (1.9%，前 1.2%) | 8 | 15 | NotRetCall 2755、External+ChainExternal 2134、Esp 745、Size 520 |
+
+Diablo tcacheHits 2138（counters 為未命中部分，覆蓋率低估）；
+WinQuake hits 0 全冷。覆蓋仍小但方向證實：每打通一層 guard，
+下一層 decline 分佈就現形（jcc→esp→巢狀 call/external），是實作
+未完成不是技巧無效。下一步：(1) 巢狀 call inline（callee 內 call
+遞迴 tryBlockLto，inner delta 相對 inner 入口、fall 續接樹）——
+現最大頭 28-40%。(2) external on-demand collect（callee 不在複合
+內時 collect 進來）。(3) pgo 分支方向 profile→superblock 熱邊。
+覆蓋拉到有意義量級前不做翻預設 A/B 定案（同溫度交替 A/B 待覆蓋
+足夠後）；本輪 host load 29-37%、進度段不一，不宣稱秒數增益
+（WinQuake demo>28 median 0.724 秒/幀冷跑、Diablo town>40
+median 0.043 秒/幀，皆僅記錄）。
+
+驗證：blocklto diff 154 案（新增 condparity/diamond/condnested/
+condretimm/condframe/frame/esplocal/pushpop inline、movesp/andesp/
+condcall/condcycle decline、條件臂 alias 改寫返回位址專測）＋
+七概念差分（skeleton/tiered/regpromo/superblock/pgo/heuristic
+423/lazyflags 261）＋subset 2705 全綠。q36 截圖 3D demo+HUD
+乾淨、Diablo town 截圖乾淨無雜訊（hidden_files/r366/q367.png、
+d367.png 目視）；wav WinQuake RMS 中位 99 小聲未關、Diablo
+RMS 中位 0（靜音段既有問題）peak 29819。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。

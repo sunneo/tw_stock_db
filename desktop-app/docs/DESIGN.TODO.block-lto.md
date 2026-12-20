@@ -75,3 +75,14 @@ chain 版 A/B median 表面兩對皆優但與覆蓋量級不相稱，判定漂�
 guard hoisting、條件邊 callee（需分支 profile）、動態 call-site 權重。
 差分 blocklto 82 案（含 jmpchain/condchain/chainesp/chainbig）、
 七概念＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.299。
+
+## §2.303 tune：條件邊多出口 inline＋esp delta 追蹤（部分完成，維持 TODO）
+callee CFG 樹探索（jcc 雙臂追到 ret、diamond merge 複製、join block
+收斂 fall、每出口 ret alias 比對）＋esp/ebp delta 靜態追蹤
+（push/pop/frame/leave 放行、未知 esp 寫入 decline），TCACHE v32。
+冷跑覆蓋 WinQuake inlined 57→159/5173（3.1%）、Diablo 85→129/6967
+（1.9%，tcache hits 部分低估）；主 decline 轉巢狀 call
+（1463/2755）與 external（1841/2134）。未完成：巢狀 call 遞迴
+inline、external on-demand collect、跨複合 relink、constant
+propagation、guard hoisting。差分 blocklto 154 案＋七概念＋
+subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.303。
