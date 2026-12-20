@@ -37,3 +37,14 @@ demo >28 秒 median）：off 0.646 / lazy 0.838 / off 0.924 秒/幀，busy 28.22
 逐項開）再以更多重複定案。q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 71 小聲未關。
 下一步 BFS：其餘五概念功能本體（tiered/superblock/regpromo/pgo/heuristic）逐項
 實作（預設關＋差分），全完成後才逐項開關 tune。
+
+## §2.292 tune 結論：延遲不翻預設，PF popcnt 落預設路徑
+
+need-gating 已擋 dead PF，延遲的 PF 終究物化，snapshot+branch 純 overhead。
+微基準（wasm 30M 次）：摺疊 PF +1.03 ns/次、popcnt +0.30 ns、lazy snapshot+物化
++1.43 ns。故 pfEmit/pfMaterialize 改 i32_popcnt（wasm_emit 新增 0x69，7 ops 取代
+17 ops，TCACHE v28），預設路徑全員受益；lazyflags 開關保留預設關，本檔不改名。
+WinQuake 同溫度交替 A/B（off/lazy 各暖機後 a1/b1/a2/b2，demo >28 秒 median）：
+off 0.628/0.664、lazy 0.772/0.549 秒/幀，漂移內無 lazy 收益。差分低位元組
+256 值窮舉（261 值三模式）＋subset 2705 綠。若日後重試旗標延遲（OF/partialNeed），
+先量路徑覆寫率：物化率 <40% 才 break-even。

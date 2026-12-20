@@ -3760,3 +3760,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo/heuristic/blocklto 七項全已實作未開（本輪 blocklto inlinedCalls 42）。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；blocklto 多 block callee（declineNotRet 最大宗）。
 - **下一步**：BFS tune 階段——一次只開一項開關、同溫度同進度窗 A/B 量秒數、tune、驗收，通過才翻預設開並把 DESIGN.TODO 改 DESIGN，再開下一項；終態全部預設全開。
+
+## 2.292 BFS tune 第一項 lazyflags：PF popcnt 落預設路徑，lazy 延遲本身不翻預設（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD d1cebdc5d（§2.291，七項功能本體齊、預設全關）；領導 v806/next v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS tune 階段第一項 lazyflags。
+- **根因分析**：gxflags need-gating（§2.273）已擋 dead PF——pfEmit 只在 PF 為 live 時發射，延遲的 PF 終究要物化（讀取點或離開寫回），snapshot+pending branch 是純 overhead，只有路徑上被覆寫才省。微基準（Electron node、wasm 30M 次、median）：無 PF 1.40 ns/次、xor 摺疊 PF +1.03 ns、popcnt PF +0.30 ns（省 71%）、lazy snapshot 不物化 +0.13 ns、lazy snapshot+物化 +1.43 ns（比摺疊還貴 0.40 ns）。結論：lazyflags 延遲在 need-gating 之上無收益，不翻預設；真正的 tune 是把 PF 本身變便宜。
+- **實作**：wasm_emit 新增 i32_popcnt（0x69）；x86_jit pfEmit 預設路徑與 pfMaterialize 物化改 popcnt（7 ops 取代摺疊 17 ops，bytes 同步變小），全員受益、不靠開關；TCACHE_VERSION 27→28。lazyflags 開關與延遲機制保留（預設關），DESIGN.TODO.lazy-flags 不改名——延遲概念本身未通過驗收，partialNeed/OF 等旗標延遲若要再試，須先證明路徑覆寫率夠高（break-even 物化率約 <40%）。
+- **差分/回歸**：x86_jit_lazyflags_diff_test 擴至低位元組 256 值全窮舉（261 值 × 直譯/off/lazy 全狀態+PF slot 一致）綠；skeleton、tiered、superblock、regpromo、pgo、heuristic 423、blocklto 50 綠；subset 2705 綠（39.6 秒，首跑 host load 逾時重跑綠）。bundle worker354 重建（popcnt/TCACHE v28 入 bundle 確認）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker354，同溫度交替：off/lazy 各冷暖機一次後 a1/b1/a2/b2，demo >28 秒 median/p90、busy）**：off 0.628/0.904 busy29.00 compileMs4.99秒（q354a1，n=19）、lazy 0.772/1.055 busy28.57 compileMs4.91秒（q354b1，n=15）、off 0.664/0.976 busy27.35 compileMs4.36秒（q354a2，n=16）、lazy 0.549/0.756 busy28.59 compileMs4.51秒（q354b2，n=21）。off 均值 0.646、lazy 0.661 秒/幀，漂移內不宣稱 lazy 加速或退步，與微基準「延遲≈中性偏負」一致；popcnt 收益以微基準 +0.73 ns/PF 站點執行計，不以 WinQuake 幀秒宣稱（PF 站點動態次數未計）。lazy 冷暖機 counters pfDeferred 16421 靜態站點（flagWrites 61267、partialNeed 18908）。
+- **視覺/聲音**：q354b2 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-354.png，目視確認）；暖機跑 q36 hash off/lazy 相同（12f3ba11）、a2/b1 相同（6e79ab97）；wav RMS 中位 69–109、rmsMax 約 3270 爆音段仍在，小聲/爆音未關。
+- **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設路徑）；tiered/superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：BFS tune 第二項 tiered（同溫度交替 A/B，interp 2.71M→1.48M 的收益 vs compileMs 代價定案，tune baseline 預算/deferThreshold），通過才翻預設並改名 DESIGN.tiered-compilation.md。

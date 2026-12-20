@@ -73,7 +73,7 @@ function run(bytes, mode) {
   cpu.run(PROG);
   return cpu;
 }
-const vals = [0, 1, 2, 3, 0x55, 0x7f, 0x80, 0xff, 0x100, 0x101, 0x80000000, 0xffffffff, 0x12345678];
+const vals = [...Array(256).keys(), 0x100, 0x101, 0x80000000, 0xffffffff, 0x12345678];   // §2.292 popcnt PF：低位元組 256 值全窮舉
 for (const v of vals) {
   const bytes = program(v >>> 0);
   const ai = run(bytes, 'interp'), off = run(bytes, 'off'), lz = run(bytes, 'lazy');

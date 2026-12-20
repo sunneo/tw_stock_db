@@ -931,29 +931,26 @@
       }
     };
     // 旗標（A、B 是運算元，R 是結果，都已在區域變數裡）。withCarry：adc／sbb 讀舊的 CF。skipCF：inc／dec 不改 CF。
-    // 奇偶旗標 PF：R 低 8 位元的 xor 摺疊；bit0＝奇偶，PF＝bit0 為 0（與 X.pfOf 相同，以 PFT 為暫存）。
+    // 奇偶旗標 PF：R 低 8 位元 popcount 為偶數時 PF=1（與 X.pfOf 相同；§2.292 起 popcnt，PFT 為 lazy snapshot 暫存）。
     const pfEmit = () => {
       if (lazyPf) {   // §2.285：只存結果低位元組 snapshot＋pending 位元（PFT bit8，5 ops 取代 17 ops 摺疊）；被下一個旗標寫覆寫就永不物化
         emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.i32_const(256)); emit(op.i32_or); emit(op.local_set(PFT));
         if (o.bfsStats) { const c = o.bfsStats.lazyflags || (o.bfsStats.lazyflags = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.saved++; c.pfDeferred = (c.pfDeferred || 0) + 1; }
         return;
       }
-      emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(PFT));
-      for (const s of [4, 2, 1]) {
-        emit(op.local_get(PFT)); emit(op.local_get(PFT)); emit(op.i32_const(s)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.local_set(PFT));
-      }
-      emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
+      // §2.292 tune：PF 改 popcnt（7 ops 取代 xor 摺疊 17 ops；微基準 PF 成本 +1.03→+0.30 ns/次）。
+      // need-gating 已擋 dead PF，lazy 延遲的 PF 終究物化（snapshot+branch+摺疊 +1.43 ns 比摺疊還貴），
+      // 故 popcnt 落預設路徑全員受益，lazyflags 延遲本身不翻預設（見 DESIGN.TODO.lazy-flags §2.292）。
+      emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.i32_popcnt);
+      emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
     };
     // §2.285 PF 物化：pending 時由 snapshot 摺疊出 PF 寫回 PFL 並清 pending；非 lazy 時 no-op（不 emit，byte-identical）。
     // 物化點：jp/jnp（jcc/setcc/cmov）、pushf、lahf、escape 寫回、離開寫回。PFL 被寫成具體值處（sahf/popf/comis/bitscan/idiom/reload）呼叫 pfClear 清 pending。
     const pfMaterialize = () => {
       if (!lazyPf) return;
       emit(op.local_get(PFT)); emit(op.i32_const(256)); emit(op.i32_and); emit(op.if_void);
-      emit(op.local_get(PFT)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(PFT));
-      for (const s of [4, 2, 1]) {
-        emit(op.local_get(PFT)); emit(op.local_get(PFT)); emit(op.i32_const(s)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.local_set(PFT));
-      }
-      emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
+      emit(op.local_get(PFT)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.i32_popcnt);
+      emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
       emit(op.i32_const(0)); emit(op.local_set(PFT));
       emit(op.end);
     };
@@ -4544,7 +4541,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 27;   // v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 28;   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

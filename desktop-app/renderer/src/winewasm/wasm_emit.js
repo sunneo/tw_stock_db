@@ -78,7 +78,7 @@
     i32_ge_u: [0x4f], i32_gt_s: [0x4a], i32_le_s: [0x4c],   // §2.208 fist64 exact gate
     // 通用指令（L-M2 以後）用到的運算
     i32_gt_u: [0x4b], i32_le_u: [0x4d], i32_ge_s: [0x4e],
-    i32_clz: [0x67], i32_ctz: [0x68],   // bsf／bsr／tzcnt／lzcnt（0 的 clz／ctz 都是 32，與直譯器相同）
+    i32_clz: [0x67], i32_ctz: [0x68], i32_popcnt: [0x69],   // bsf／bsr／tzcnt／lzcnt（0 的 clz／ctz 都是 32，與直譯器相同）；popcnt §2.292 PF 奇偶（低位元組 popcount 偶數＝PF=1）
     i32_mul: [0x6c], i32_shr_s: [0x75], i32_shr_u: [0x76], i32_rotl: [0x77], i32_rotr: [0x78],
     i32_load8_u: (offset) => [0x2d].concat(uleb(0), uleb(offset >>> 0)),
     i32_load8_s: (offset) => [0x2c].concat(uleb(0), uleb(offset >>> 0)),
