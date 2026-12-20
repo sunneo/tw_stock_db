@@ -3716,3 +3716,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 已實作未開；tiered 已實作未開；superblock 已實作未開（本輪 straightened 5628 冷跑）；regpromo/pgo/heuristic/blocklto 骨架未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：BFS 第四項功能本體 regpromo（跨 block 暫存器提升，預設關+差分），依序 pgo/heuristic/blocklto；七項全實作後逐項開關 tune（superblock 條件邊拉直待 PGO 方向）。
+
+## 2.288 regpromo 功能本體 RMW 內 EA CSE（預設關）；A/B/A 進度段混淆不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD d44335692（§2.287）；主 repo PATCH 806、BRIDGE 下次 v807 不變，不搶發、未 push；worker PATCH 805 為舊值未動。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第四項功能本體 regpromo。
+- **實作**：x86_jit.js addrEmit EA CSE——jitEnable=regpromo 且 RMW 指令（gx alu/incdec/unary/shift/shd/xadd/cmpxchg/xchg，cmp/test 不 arm）內同形狀（base/index/scale/disp/seg）EA 只算一次 local.tee 存 EA local，第二次 local_get(EA)；簡單形狀不快取。guard：emit 攔截 guest reg（local 0..7）或 EA 本身 local_set/tee 即失效（xadd [esi+16],esi 寫回後重算）；emitSafe/emitBody 指令邊界重置；nullGuard 照跑。先做未 arm 版量到 eaComputed 53937 vs eaCse 902（60:1，tee 成本倒賠風險），改 RMW-only arm。counters saved/eaCse/eaComputed/eaSimple；TCACHE_VERSION 23→24。預設關 byte-identical（skeleton 驗證）。
+- **差分/回歸**：新 x86_jit_regpromo_diff_test（add [ebx+ecx*4+16]/inc/xadd 失效/cmpxchg 雙路徑/not/shl cl/xchg/alu16，四組初值直譯/off/regpromo 全狀態+PF+記憶體一致、eaCse 12=eaComputed）綠；skeleton（regpromo 真 codegen）、lazyflags、tiered、superblock、copy/xor/zspan/chain 25/shd 1500/alu16 1500/bitscan 4000/shift8 6720 綠；subset 2705 綠（Electron node 40.3 秒）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker350，demo >28 秒 median/p90、busy、host load）**：off 冷 0.402/0.720 busy32.37 compileMs9.82秒 load32.8%（q350a1）→ regpromo 未 arm 0.969/2.002 busy29.35 compileMs9.37秒 eaCse902（q350b1）→ off 暖 1.443/2.124 busy27.38 compileMs4.49秒 hits1268（q350a2）→ regpromo arm 0.886/2.553 busy27.95 compileMs4.68秒（q350b2，tcache 多為 b1 同版條目命中僅 39 新複合、eaCse 26）。demo 進度段組成（n=7..22）與 host load 差大於效應，不宣稱加速/退步，預設維持關；tune 階段同溫度同進度窗 A/B。
+- **視覺/聲音**：q350b2 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-350.png，目視確認，hash 與 b1 同幀一致）；wav RMS 中位 30（b2）/38（b1）/40（a2），小聲未關。
+- **開關狀態表**：lazyflags/tiered/superblock/regpromo 已實作未開（本輪 eaCse 902 未 arm 靜態）；pgo/heuristic/blocklto 骨架未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；regpromo 跨複合不寫回。
+- **下一步**：BFS 第五項功能本體 pgo（profile 收集+layout，預設關+差分），依序 heuristic/blocklto；七項全實作後逐項開關 tune。

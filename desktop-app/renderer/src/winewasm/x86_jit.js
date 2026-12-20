@@ -214,7 +214,15 @@
     // 的 set 走慢路徑）；容量不足時倍增（攤提 O(1)）。
     let buf = new Uint8Array(8192), blen = 0;
     let memWrite = false;
+    // §2.288 regpromo EA CSE 快取鍵（jitEnable=regpromo，預設關）：addrEmit 同形狀
+    // （base/index/scale/disp/seg）重算時改 local_get(EA)。失效條件在 emit 攔截：
+    // 任一 guest 暫存器（local 0..7）或 EA 本身被 local_set/local_tee 寫入即失效
+    // （xadd [ebx],ebx 這類來源寫回後重算 EA 的語意因此不變）；emitSafe/emitBody
+    // 每條客體指令邊界重置，不跨指令、不跨控制流。eaCacheKey 只在 regpromo 開時設定。
+    let eaCacheKey = null;
+    let eaArmed = false;   // §2.288 只在預期重算 EA 的 RMW 指令內 arm（emitSafe 依 ins.k 判定），一般 mem 存取不付 local.tee 成本（q350b1 eaComputed 53937 vs eaCse 902 靜態比 60:1）
     const emit = (arr) => {
+      if (eaCacheKey !== null && arr.length === 2 && (arr[0] === 0x21 || arr[0] === 0x22) && (arr[1] < 8 || arr[1] === EA)) eaCacheKey = null;
       const n = arr.length;
       if (blen + n > buf.length) {
         let cap = buf.length * 2;
@@ -239,7 +247,8 @@
     // 才逐項把 counters 換成真 codegen 並以秒數 A/B 驗收後翻預設。概念清單見 JIT_BFS。
     const jitEnable = o.jitEnable || '';
     const jitOn = (g) => jitEnable.split(',').includes(g);
-    const lazyPf = jitOn('lazyflags');   // §2.285 lazyflags 功能本體：PF 延遲物化（預設關 byte-identical；開時 pfEmit 只存 snapshot，讀取點/離開/escape 才物化）     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
+    const lazyPf = jitOn('lazyflags');
+    const regPromo = jitOn('regpromo');   // §2.288 regpromo 功能本體：EA CSE（預設關 byte-identical；RMW 指令 load/store 同形狀 EA 只算一次存 EA local，guard 見 eaCacheKey 失效規則，nullGuard 每次存取照跑不省）   // §2.285 lazyflags 功能本體：PF 延遲物化（預設關 byte-identical；開時 pfEmit 只存 snapshot，讀取點/離開/escape 才物化）     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     const PP = o.pageProt !== false;
     // 記憶體守衛（§2.101）：檢查本體抽到模組內的 guard 函式（wasm_emit buildBlockModule
@@ -757,6 +766,20 @@
     // ---- 通用運算元 ----
     // 有效位址（推到堆疊上）：base + index*scale + disp，32 位元回繞
     const addrEmit = (m) => {
+      // §2.288 regpromo EA CSE：同形狀且期間無 guest reg/EA 寫入（emit 攔截失效）
+      // 就重用 EA local；簡單形狀（單一運算元，如 [ebx]／[disp]）不快取（tee 反而多一 op）。
+      let eaKey = null;
+      if (regPromo && eaArmed) {
+        const parts = (m.gs || m.fs ? 1 : 0) + (m.base >= 0 ? 1 : 0) + (m.index >= 0 ? (m.scale !== 1 ? 2 : 1) : 0) + (m.disp !== 0 ? 1 : 0);
+        if (parts >= 2) {
+          eaKey = [m.base, m.index, m.scale, m.disp, m.gs ? 1 : 0, m.fs ? 1 : 0].join(',');
+          if (eaKey === eaCacheKey) {
+            emit(op.local_get(EA));
+            if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.saved++; c.eaCse = (c.eaCse || 0) + 1; }
+            return;
+          }
+        } else if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.eaSimple = (c.eaSimple || 0) + 1; }
+      }
       // GS／FS 段覆寫：基底在狀態區 slot 15（GS）或 20（FS），與直譯器相同，最後加上去（位址 32 位元回繞）。
       let have = false;
       if (m.gs || m.fs) { emit(op.i32_const(S + 4 * (m.gs ? 15 : 20))); emit(op.i32_load(0)); have = true; }
@@ -770,6 +793,10 @@
       if (m.disp !== 0 || !have) {
         emit(op.i32_const(m.disp));
         if (have) emit(op.i32_add);
+      }
+      if (eaKey !== null) {
+        emit(op.local_tee(EA)); eaCacheKey = eaKey;
+        if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.eaComputed = (c.eaComputed || 0) + 1; }
       }
     };
     // 讀值（推到堆疊上）：8 位元是 0..255，32 位元是原值
@@ -4047,11 +4074,14 @@
     };
     // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
     const emitSafe = (ins, need) => {
+      eaCacheKey = null;   // §2.288 EA CSE 不跨客體指令
+      eaArmed = ins.op === 'gx' && ['alu', 'incdec', 'unary', 'shift', 'shd', 'xadd', 'cmpxchg', 'xchg'].includes(ins.k)
+        && !(ins.k === 'alu' && ins.write === false);   // cmp/test 只讀不寫、bt/cmpxchg8b 已用 EA/T2 local，皆不 arm
       const mark = blen;
       try { emitInstr(ins, need); }
       catch (e) {
         if (!/^translate:/.test(String(e && e.message))) throw e;
-        blen = mark;   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
+        blen = mark; eaCacheKey = null;   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
         escapeEmit(ins, e.message);
       }
     };
@@ -4118,6 +4148,7 @@
         fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4 + depth);
       }
       sc.instrs.forEach((ins, p) => {
+        eaCacheKey = null;   // §2.288 末端指令（ret/call/jcc）不繼承前一條的 EA 快取
         const i = s0 + p;
         // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
         if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
@@ -4259,7 +4290,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 23;   // v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 24;   // v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

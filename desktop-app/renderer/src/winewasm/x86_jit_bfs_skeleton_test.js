@@ -1,4 +1,4 @@
-// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock 真 codegen；§2.286 tiered 功能本體在
+// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock、§2.288 regpromo 真 codegen；§2.286 tiered 功能本體在
 // factory/分派器層、translate 層仍 byte-identical，blocklto 第七概念骨架）：
 // jitEnable 預設關＝byte-identical；只開 translate 層未實作概念
 // bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
@@ -42,7 +42,7 @@ function mkCpu() {
     else assert.strictEqual(bfs[g].saved, 0, g + ' 骨架期 saved 恆 0');
   }
   assert.ok(bfs.lazyflags.flagWrites > 0 && bfs.pgo.hit > 0 && bfs.superblock.hit > 0, '機會量應 >0');
-  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags' && x !== 'superblock')) {
+  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags' && x !== 'superblock' && x !== 'regpromo')) {
     const b1 = {};
     const one = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: g, bfsStats: b1 });
     assert.ok(Buffer.from(one).equals(Buffer.from(off)), '只開 ' + g + '（骨架）byte-identical');
@@ -53,6 +53,20 @@ function mkCpu() {
   assert.ok(!Buffer.from(sb).equals(Buffer.from(off)), '只開 superblock bytes 應不同（真 codegen）');
   assert.ok(bfsSb.superblock.straightened >= 1, 'superblock 應拉直 entry->loop 邊');
   assert.deepStrictEqual(Object.keys(bfsSb), ['superblock'], '只開 superblock 只計該概念');
+  // §2.288 regpromo 真 codegen：RMW 程式（add [ebx+16],eax 迴圈）只開 regpromo bytes 不同、eaCse>0
+  {
+    const cpu2 = mkCpu();
+    const rmw = new Uint8Array([0xbb, 0x00, 0x30, 0x00, 0x00, 0xb9, 10, 0, 0, 0,
+      0x01, 0x43, 0x10, 0x49, 0x75, 0xfa, 0xc3]);   // mov ebx,0x3000; mov ecx,10; L: add [ebx+16],eax; dec ecx; jne L; ret
+    new Uint8Array(cpu2.buf).set(rmw, PROG);
+    const blocks2 = J.collect(cpu2, PROG);
+    const off2 = J.translate(blocks2, PROG, { ...base, escRecs: [] });
+    const bfsRp = {};
+    const rp = J.translate(blocks2, PROG, { ...base, escRecs: [], jitEnable: 'regpromo', bfsStats: bfsRp });
+    assert.ok(!Buffer.from(rp).equals(Buffer.from(off2)), '只開 regpromo bytes 應不同（真 codegen）');
+    assert.ok(bfsRp.regpromo.eaCse >= 1 && bfsRp.regpromo.saved >= 1, 'regpromo eaCse/saved 應 >0');
+    assert.deepStrictEqual(Object.keys(bfsRp), ['regpromo'], '只開 regpromo 只計該概念');
+  }
   const bfs2 = {};
   const lz = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });
   assert.ok(!Buffer.from(lz).equals(Buffer.from(off)), '只開 lazyflags bytes 應不同（真 codegen）');

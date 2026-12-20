@@ -457,3 +457,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：superblock 差分（五組初值直譯/off/on 全狀態一致、straightened 6）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：WinQuake >28 秒 median 冷 off 1.630→superblock 1.295（straightened 5628）；暖 off 0.443→superblock 0.962——tcache 冷暖/進度段組成混淆，不宣稱；tune 階段同溫度同窗再定奪。
 - **狀態**：七概念中 lazyflags/tiered/superblock 功能本體完成（已實作未開）；regpromo/pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。
+
+### §2.288 regpromo 功能本體：RMW 指令內 EA CSE（預設關）
+- **實作**：jitEnable=regpromo 時 RMW（alu/incdec/unary/shift/shd/xadd/cmpxchg/xchg）內同形狀 EA 只算一次 tee 存 EA local、第二次 local_get；guard＝guest reg/EA 寫入 emit 攔截失效、指令邊界重置、簡單形狀不快取、nullGuard 照跑、只 RMW arm 不付 tee 成本。TCACHE v24。
+- **驗證**：regpromo 差分（xadd base 寫回失效等四組初值全狀態+記憶體一致、eaCse 12）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：WinQuake >28 秒 median off 冷 0.402→regpromo 0.969→off 暖 1.443→regpromo arm 0.886——進度段/host load 混淆，不宣稱；eaCse 靜態 902（未 arm 計）。跨複合不寫回未做。
+- **狀態**：七概念中 lazyflags/tiered/superblock/regpromo 功能本體完成（已實作未開）；pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。
