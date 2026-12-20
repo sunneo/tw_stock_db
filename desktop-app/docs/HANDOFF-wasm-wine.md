@@ -3840,3 +3840,28 @@ m0_run JIT_ENABLE 預設 tiered,regpromo（opts/M1_JIT_ENABLE 覆寫、空字串
 subset 2705 全綠；q36/town 截圖乾淨無雜訊；wav RMS WinQuake 中位
 123-136 小聲未關、Diablo 349-1295。下一步 BFS tune 第五項 pgo
 （疊 tiered+regpromo 量增量；superblock 條件邊亦待其分支 profile）。
+
+## §2.297 BFS tune 5 pgo：hot-first 入碼，疊 tiered+regpromo 無穩定增益，不翻預設（2026-12-20 15:xx 輪）
+
+基線 tiered,regpromo vs +pgo 同溫度交替 A/B（tcache359，a/b/a/b）：
+WinQuake demo >28 秒 median 0.358/0.377→0.397/0.496 秒/幀（兩對皆劣）、
+busy 30.16/28.07→29.05/27.84 秒（jitCalls/進度段不同）；Diablo town
+>40 秒 median 0.073/0.054→0.066/0.049 秒/幀（兩對皆優）、busy
+17.30/14.63→16.27/14.63 秒。pgo counters 冷跑 WinQuake layoutLinear
+1514/layoutTrees 842/saved 128136、Diablo 1304/1160/166961——預期省
+比較約 0.45 次/分派，分派比較本身太便宜（jitCalls 約 0.5M、樹深約 4），
+layout 擾動 V8 code layout 的效應與省額同量級。
+tune 嘗試 hot-first：二元樹分派前先比最熱入口（1 次比較命中，其餘付
+1＋加權樹），成本模型（Σw·cost/Σw）優於加權樹才套用；knob cpu.pgoHot
+（SAMPLER_PGO_HOT，預設 1，=0 回 §2.289，入 tcache key，TCACHE v29）。
+冷跑 layoutHot WinQuake 181/855 樹、Diablo 265/1155 樹。hot vs no-hot
+交替：WinQuake median no-hot 0.367/0.394、hot 0.395/0.358 秒/幀，busy
+30.17/27.86 vs 29.04/28.49；Diablo town >40 median no-hot 0.085/0.055、
+hot 0.078/0.058，busy 16.72/14.57 vs 16.43/14.24——皆混合無穩定增益。
+結論 pgo 不翻預設、DESIGN.TODO.pgo-layout 不改名；hot-first 留在
+jitEnable=pgo 內（預設關 byte-identical）。真正缺的是分支方向 profile
+（superblock declineCond 主體）與 profile 持久化，待後續與 superblock
+一起做。差分七概念（pgo 新增 layoutHot/pgoHot=0 斷言）＋subset 2705
+全綠；q36/town 截圖乾淨無雜訊（hidden_files *-359.png）；wav RMS
+WinQuake 中位 96-149 小聲未關、Diablo 967-1324。領導 v806/BRIDGE
+下次 v807 不變，未 push。下一步 BFS tune 第六項 heuristic。

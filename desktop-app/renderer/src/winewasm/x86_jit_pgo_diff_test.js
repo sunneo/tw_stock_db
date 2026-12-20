@@ -52,6 +52,12 @@ function mkCpu(mode) {
   assert.ok(!Buffer.from(on).equals(Buffer.from(off)), '只開 pgo（偏斜權重）bytes 應不同（真 layout）');
   assert.ok(bfs.pgo.saved > 0 && bfs.pgo.layoutTrees >= 1, 'pgo saved/layoutTrees 應 >0 ' + JSON.stringify(bfs.pgo));
   assert.deepStrictEqual(Object.keys(bfs), ['pgo'], '只開 pgo 只計該概念');
+  // §2.297 hot-first：偏斜權重下最熱入口先比；pgoHot=0 回 §2.289 加權樹（bytes 不同）
+  assert.ok(bfs.pgo.layoutHot >= 1, 'hot-first 應套用 ' + JSON.stringify(bfs.pgo));
+  const bfsNoHot = {};
+  const noHot = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'pgo', bfsStats: bfsNoHot, pgoWeights: weights, pgoHot: 0 });
+  assert.ok(!bfsNoHot.pgo.layoutHot, 'pgoHot=0 不得 hot-first');
+  assert.ok(!Buffer.from(on).equals(Buffer.from(noHot)), 'hot-first 與加權樹 bytes 應不同');
   console.log('pgo translate counters', JSON.stringify(bfs.pgo), 'blocks', blocks.size);
 }
 // 執行差分

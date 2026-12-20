@@ -45,3 +45,15 @@ busy29.12 compileMs4.98秒 hits1337（q351a2）。tcache 冷暖（compileMs 10�
 與進度段差大於效應，不宣稱加速/退步；tune 階段同溫度同進度窗 A/B。
 q351b1 q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 48 小聲未關。
 下一步 BFS：heuristic/blocklto 功能本體逐項實作。
+
+## §2.297 tune：hot-first 入碼，pgo 不翻預設（部分完成，維持 TODO）
+二元樹分派加 hot-first（最熱入口先比，成本模型優於加權樹才套用，
+counters layoutHot；knob cpu.pgoHot／SAMPLER_PGO_HOT 預設 1、=0 回
+§2.289，入 tcache key，TCACHE v29）。疊 tiered+regpromo 交替 A/B：
+WinQuake demo median +pgo 兩對皆劣（0.358/0.377→0.397/0.496 秒/幀）、
+Diablo town 兩對皆優（0.073/0.054→0.066/0.049）；hot vs no-hot 兩遊戲
+皆混合。分派比較省額（約 0.45 次/分派）太小、被 code layout 擾動抵銷，
+pgo 不翻預設、本檔不改名。未完成：分支方向 profile（superblock
+declineCond 熱邊拉直的前提）、間接目標分佈、profile 隨 tcache 持久化。
+差分 x86_jit_pgo_diff_test 新增 layoutHot/pgoHot=0 斷言，七概念＋
+subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.297。

@@ -4457,10 +4457,10 @@
       }
       if (pgoCtr) { let tw = 0; for (const w of pgoW.values()) tw += w; pgoCtr.profileWeight = (pgoCtr.profileWeight || 0) + tw; }
     }
-    const pgoApply = (baseCost, pgoCost, kind) => {
+    const pgoApply = (baseCost, pgoCost, kind, quietDecline) => {
       // 回傳是否套用 pgo layout（成本改善才套）；counters 在此記
       if (!pgoOn) return false;
-      if (!(pgoCost < baseCost - 1e-9)) { if (pgoCtr) pgoCtr.declineLayout = (pgoCtr.declineLayout || 0) + 1; return false; }
+      if (!(pgoCost < baseCost - 1e-9)) { if (pgoCtr && !quietDecline) pgoCtr.declineLayout = (pgoCtr.declineLayout || 0) + 1; return false; }
       if (pgoCtr) {
         pgoCtr.saved += Math.round((baseCost - pgoCost) * 100);
         pgoCtr[kind] = (pgoCtr[kind] || 0) + 1;
@@ -4494,9 +4494,19 @@
         return treeCost(ents.slice(0, mid), depth + 1, weighted) + treeCost(ents.slice(mid), depth + 1, weighted);
       };
       let weighted = false;
+      let hotEnt = null;   // §2.297 pgo tune hot-first：最熱入口先比（1 次比較命中），其餘走加權樹
       if (pgoOn) {
         let tw = 0; for (const [eip] of dispEntries) tw += pgoW.get(eip);
-        weighted = pgoApply(treeCost(dispEntries, 0, false) / tw, treeCost(dispEntries, 0, true) / tw, 'layoutTrees');
+        const treeW = treeCost(dispEntries, 0, true) / tw;
+        weighted = pgoApply(treeCost(dispEntries, 0, false) / tw, treeW, 'layoutTrees');
+        if (o.pgoHot !== 0) {
+          let top = dispEntries[0];
+          for (const e of dispEntries) if (pgoW.get(e[0]) > pgoW.get(top[0])) top = e;
+          const rest = dispEntries.filter((e) => e !== top);
+          // hot 成本：top 1 次；其餘先付 hot 比較 1 次＋加權樹深度（treeCost depth+1 起算含葉比對）
+          const hotCost = (pgoW.get(top[0]) + (tw - pgoW.get(top[0])) + treeCost(rest, 0, true)) / tw;
+          if (pgoApply(weighted ? treeW : treeCost(dispEntries, 0, false) / tw, hotCost, 'layoutHot', true)) { hotEnt = top; weighted = true; }
+        }
       }
       const emitDispatch = (ents, depth) => {
         if (ents.length === 1) { emitBlock(ents[0][0], ents[0][1], depth); return; }
@@ -4507,7 +4517,8 @@
         emitDispatch(ents.slice(mid), depth + 1);
         emit(op.end);
       };
-      emitDispatch(dispEntries, 0);
+      if (hotEnt) { emitBlock(hotEnt[0], hotEnt[1], 0); emitDispatch(dispEntries.filter((e) => e !== hotEnt), 0); }
+      else emitDispatch(dispEntries, 0);
     }
 
     // 沒有任何內部區塊符合 CUR：離開
@@ -4553,7 +4564,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 28;   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 29;   // v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -4565,6 +4576,7 @@
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 6 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.rpCross === 0 ? 0 : 1);   // §2.296 regpromo 跨指令 EA CSE knob 入 key
+    mix(cpu.pgoHot === 0 ? 0 : 1);   // §2.297 pgo hot-first knob 入 key
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -4647,7 +4659,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
