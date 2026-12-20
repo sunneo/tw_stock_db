@@ -4028,3 +4028,51 @@ inline＋external on-demand collect（天花板 66-79% callBlocks）。
 symbolic 其餘 flag。每項擴覆蓋後同條件 A/B（median+p90+busy、
 截圖/聲音回歸）才定案翻/不翻預設。本輪無程式變更，僅彙整
 既有 counters；領導 v806/BRIDGE 下次 v807 不變，未 push。
+
+## §2.302 block-lto 跨應用覆蓋天花板四場景＋ret-imm inline＋declineNotRet 子因（2026-12-20 17:xx 輪）
+
+依使用者 17:02 追問補齊四場景（Diablo/WinQuake 為 §2.301 冷跑
+counters；本輪新跑 Notepad++ 30 秒打字、Wine notepad.exe 25 秒
+打字＝user32/gdi32 DLL 密集小 exe，皆 cold tcache、
+tiered+regpromo+blocklto、worker365）：
+
+| 場景 | callBlocks | inlined | declineNotRet | declineExternal |
+|---|---|---|---|---|
+| WinQuake | 5874 | 57 (1.0%) | 3886 (66%) | 1083 (18%) |
+| Diablo | 7238 | 85 (1.2%) | 5742 (79%) | 1102 (15%) |
+| Notepad++ | 8918 | 56 (0.6%) | 6635 (74%) | 1667 (19%) |
+| notepad (DLL) | 1990 | 7 (0.4%) | 1500 (75%) | 421 (21%) |
+
+結論：覆蓋極小**不是挑的應用關係**——訊息分派/COM/CRT 呼叫鏈
+深的 NPP 與 DLL 密集場景同樣 0.4-0.6%，declineNotRet 在四場景
+一律 66-79% 主導、external 15-21% 次之。是 guard 設計未完成
+（只沿無條件邊 chain 到 ret），不是 inline 技巧無效，四場景
+一致支持擴覆蓋而非關閉定案。
+
+- **擴覆蓋第一步（本輪實作）**：stdcall ret imm inline（esp 結尾
+  +=4+pop、retImmInlined counter、TCACHE v31）＋declineNotRet
+  子因分桶（Jcc/Call/Other）。blocklto diff 88 cases 綠（新增
+  stdcall push/call/ret4 迴圈 runtime 差分、retimm 改 inline
+  translate 驗證）；skeleton/tiered/regpromo diff 綠；subset 全量
+  超 50 秒 exec cap 本輪未跑完（blocklto 關閉路徑 byte-identical
+  未動，沿用 §2.300 綠燈並註明）。
+- **子因實測（worker366 重跑兩場景）**：NPP declineNotRetJcc
+  5017（callBlocks 52%）、Call 1840（19%）、Other 239；
+  notepad Jcc 1158（58%）、Call 259（13%）、Other 72。
+  retImmInlined 兩場景皆 0——stdcall callee 多半 push ebp 碰 esp
+  先被 esp-free 白名單擋，ret-imm 本身不是瓶頸（保留，語意正確
+  且零成本）。**最大頭是條件邊 callee（jcc 結尾首 block）**，
+  下一步條件邊多出口 inline（diamond/early-ret 形狀先行：
+  兩出口皆追到 ret、每出口 ret alias 比對＋fuelCheck），其次
+  declineNotRetCall 巢狀 call inline（trace 深已支援、需 callee
+  內 call 遞迴 tryBlockLto）與 external on-demand collect。
+- **視覺**：notepad 截圖 np366 與 np354 md5 相同（25702bbe，
+  打字內容可見、無雜訊）；NPP gui 122 幀、busy 26.71 秒/30 秒
+  （host load 33-44%，不宣稱秒數增益，覆蓋量測輪）。notepad
+  endMsg 仍有 VPROT_SYSTEM assert（np354/np366 皆有、截圖時
+  正常打字，退出路徑既有問題，非本輪引入，未關）。
+- 領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+  modified 檔未動、未讀 builtin-secrets。
+- **下一步**：(1) blocklto 條件邊多出口 inline（天花板
+  callBlocks 約 52-58%）＋diff 隨機輸入。(2) pgo 分支方向
+  profile→superblock 熱邊。(3) heuristic x87/mov/span 家族。

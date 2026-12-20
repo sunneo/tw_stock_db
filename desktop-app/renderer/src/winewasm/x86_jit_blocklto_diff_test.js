@@ -33,8 +33,8 @@ const variants = [
   { name: 'mov', bytes: [0x89, 0xc7, 0x83, 0xc7, 7, 0x89, 0xf8, RET], inline: true },
   // decline：push edx; add eax,ecx; pop edx; ret（碰 esp）
   { name: 'pushpop', bytes: [0x52, 0x01, 0xc8, 0x5a, RET], inline: false },
-  // decline：add eax,ecx; ret 4（pop!=0；caller 棧佈局不同，僅驗 translate 不 inline）
-  { name: 'retimm', bytes: [0x01, 0xc8, 0xc2, 4, 0], inline: false, translateOnly: true },
+  // §2.302 inline：add eax,ecx; ret 4（stdcall pop；caller 棧佈局不同，僅驗 translate inline，runtime 見下方 stdcall 專段）
+  { name: 'retimm', bytes: [0x01, 0xc8, 0xc2, 4, 0], inline: true, translateOnly: true },
   // decline：callee 30 指令 >24
   { name: 'big', bytes: [...Array(29).fill(0x40), RET], inline: false },   // inc eax x29; ret
   // §2.299 chain：add eax,ecx; jmp RET; inc eax; inc eax; RET（無條件鏈到 ret）
@@ -120,5 +120,21 @@ for (const v of variants) {
   }
   const ai = mkCpu(patched, false); ai.S[3] = ESP0 - 4; ai.run(PROG);
   assert.strictEqual(ai.S[0], 0x1234, 'alias 直譯基準');
+}
+// §2.302 stdcall runtime：push ecx; call CALLEE(add eax,ecx; ret 4) 迴圈，esp 每圈還原
+{
+  const a = new W.Asm(PROG);
+  a.movi('ecx', 50);
+  a.label('L'); a.put(0x51); a.call('CALLEE'); a.dec('ecx'); a.jcc8(5, 'L'); a.ret();
+  a.label('CALLEE'); a.put(0x01, 0xc8, 0xc2, 4, 0);
+  const bytes = a.finish().bytes;
+  for (const seedV of [1, 12345, -987654]) {
+    const ai = mkCpu(bytes, false); seed(ai, seedV); ai.run(PROG);
+    for (const enable of [null, 'blocklto']) {
+      const bj = mkCpu(bytes, true, enable); seed(bj, seedV); bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'stdcall seed ' + seedV + ' enable ' + enable);
+      cases++;
+    }
+  }
 }
 console.log('x86_jit_blocklto_diff_test: ok cases=' + cases + ' inlinedCalls=' + inlined);
