@@ -1823,6 +1823,17 @@
         }
         const d0 = S[13];   // 進入區塊時的串接深度（被串接呼叫時不是 0）
         try {
+          if (f && f.tierBaseline) {   // §2.286 tiered baseline：計入口 hits，到 tierUntil 換 optimizing 全複合重編（預設關時無此標記、零行為差）
+            const n = (this.hits.get(eip) || 0) + 1;
+            if (this.hits.size >= MAX_CACHE_ENTRIES) this.hits.clear();
+            this.hits.set(eip, n);
+            if (n >= f.tierUntil) {
+              this.blocks.delete(eip);
+              this.stats.tierUpgrades = (this.stats.tierUpgrades || 0) + 1;
+              this.tryCompile(eip);
+              continue;
+            }
+          }
           if (f) {
             this.stats.jitCalls++;
             eip = f() >>> 0;

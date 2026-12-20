@@ -23,3 +23,30 @@ SMC/accel 登記 flush 語意不變、tcache key 含 tier。
 ## 對應檔案區塊
 x86_jit.js makeFactory（defer 判斷、tcache）、x86_subset.js X86Cpu tryCompile/hits、
 wine-native/tools/x86_sampler.js threshold/defer env。
+
+## §2.286 功能本體已實作（預設關，未翻預設、未改名）
+`jitEnable=tiered` 開時，大複合（>=deferInstr）hits 未到 deferThreshold 不再純
+直譯延後：先編 baseline＝capped composite（collect BFS 前綴、指令預算
+max(24, deferInstr/8)；只編 entry block 實測後繼入口爆炸 compiled 974→3077、
+bytes 27→67MB，故加預算，capped 後 compiled 2638），不發佈 chain/return
+cache（分派器計 baseline 入口 hits，x86_subset tierBaseline/tierUntil）；
+hits 到 deferThreshold 刪 baseline 重編 optimizing＝完整複合換表（同 slot
+覆蓋）。預設關＝§2.275 defer 原行為（差分測試驗證 deferred 路徑不變）。
+tcache key 含區塊集合，baseline/optimizing 自然分 key，不 bump TCACHE。
+counters：stats.jitBfs.tiered baseline/optimizing＋各自 bytes、saved=baseline 數。
+差分：x86_jit_tiered_diff_test（indirect call 隔離大複合入口，直譯/off/tiered
+全狀態＋PF 一致；baseline 2/optimizing 1、compiled 6、interp 53）；subset
+2705、skeleton（七概念）、lazyflags、copy 363、xor 213、zspan 81、chain 25、
+shd 1500、alu16 1500、bitscan 4000、shift8 6720 全綠。
+秒數 A/B/A（WinQuake 40 秒 thr50/defer250/worker348，demo >28 秒 median）：
+off 0.089（q348a1，frames 31.7 秒後停、host 100%、tcache 冷）/ tiered 0.698
+（q348b1，busy 28.15 秒、host 約 19%）/ off 1.343（q348a2，busy 27.84 秒）——
+漂移與進度差大於效應，不宣稱加速/退步。counters 定量：tiered interp
+1.48M vs off 2.71/3.48M（baseline 確實早離直譯），但 compiled 2638 vs
+974/1296、compileMs 8.82 vs 8.83/6.98 秒、bytes 68.9MB——編譯量仍是代價，
+tune 階段（七項全實作後逐項開）再調預算/門檻（候選：預算依 bytes/指令、
+baseline 只給 entry 佔比高者、optimizing 門檻依 compile bytes 攤提）。
+q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 73 小聲未關（max 1202）。
+同輪 block-lto 第七概念骨架落地（DESIGN.TODO.block-lto.md、jitEnable=blocklto
+analysis counters hit=跨 block 邊/decline=出口邊、JIT_BFS 七項）。
+下一步 BFS：superblock/regpromo/pgo/heuristic/blocklto 功能本體逐項實作。

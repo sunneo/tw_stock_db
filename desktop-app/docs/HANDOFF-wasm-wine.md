@@ -3693,3 +3693,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 已實作未開（本輪 pfDeferred 1158）；regpromo/superblock/tiered/pgo/heuristic 骨架未開（counters 沿 §2.284）。
 - **未關**：WinQuake demo 破 0.05（約 0.60-0.92 漂移帶）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：BFS 第二項功能本體（tiered baseline：defer 入口小模組先編、熱後 optimizing 重編，預設關+差分），依序 superblock/regpromo/pgo/heuristic；六項全實作後逐項開關 tune。
+
+## 2.286 tiered 功能本體 baseline capped composite→optimizing（預設關）；block-lto 第七概念骨架；A/B/A 漂移內不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 597184dee（§2.285）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第二項功能本體 tiered，另補使用者 11:14 第七項 block-lto 骨架。
+- **實作**：x86_jit.js makeFactory：jitEnable 含 tiered 且複合 >=deferInstr、hits<deferThreshold 時編 baseline＝capped composite（collect BFS 前綴、指令預算 max(24,deferInstr/8)），fn.tierBaseline/tierUntil 標記、不發佈 chain/return cache；hits>=deferThreshold 編 optimizing 全複合照常發佈覆蓋 slot。x86_subset.js 分派器計 baseline 入口 hits，到 tierUntil 刪 baseline、stats.tierUpgrades++、tryCompile 換 optimizing。預設關走 §2.275 defer throw 原路徑。tcache key 含區塊集合自然分 baseline/optimizing，不 bump TCACHE_VERSION。counters stats.jitBfs.tiered baseline/optimizing/bytes、saved=baseline 數。blocklto：JIT_BFS 七項、translate analysis counters（hit=跨 block 邊、decline=出口邊）、DESIGN.TODO.block-lto.md（SSA lifting/block object LTO/SMC relink 設計與驗收）。
+- **迭代證據**：entry-only baseline 首版 WinQuake q348b0 compiled 3077、bytes 67.0MB、compileMs 12.93 秒（off q348a1 974/27.5MB/8.83 秒）——後繼各自成入口重複編譯；改 capped composite 後 q348b1 compiled 2638、bytes 68.9MB、compileMs 8.82 秒，interp 1.48M（off 2.71/3.48M）。編譯量仍高，tune 候選：預算依 bytes/指令、baseline 只給 entry 佔比高者、optimizing 門檻依 compile bytes 攤提。
+- **差分/回歸**：新 x86_jit_tiered_diff_test（indirect call 隔離大複合入口；直譯/off/tiered 全狀態+PF 一致；off 走 deferred、tiered baseline 2/optimizing 1、平均 baseline bytes<optimizing、upgrades 1、compiled 6、interp 53）綠；skeleton 七概念（tiered/blocklto translate 層 byte-identical、saved=0）綠；lazyflags、subset 2705、copy 363、xor 213、zspan 81、chain 25、shd 1500、alu16 1500、bitscan 4000、shift8 6720 全綠（subset 首跑 host 100% 超 50 秒，重跑綠）。
+- **秒數 A/B/A（WinQuake 40 秒 thr50/defer250/worker348，demo >28 秒 median/p90）**：off 0.089/0.162（q348a1，busy 23.69 秒、host 100%、tcache 冷、frames 31.7 秒後停、截圖 hash 不變）→ tiered 0.698/1.146（q348b1，busy 28.15 秒、host 約 19%、baseline 1418/11.9MB、optimizing 174/41.1MB）→ off 1.343/2.371（q348a2，busy 27.84 秒、host 約 21-26%）。漂移/進度差大於效應，不宣稱加速/退步；預設維持關。
+- **視覺/聲音**：q348b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-348.png）；wav 逐秒 RMS 中位 73、max 1202，小聲未關。
+- **開關狀態表**：lazyflags 已實作未開（§2.285 pfDeferred 1158）；tiered 已實作未開（本輪 baseline 1418/optimizing 174、interp 1.48M）；regpromo/superblock/pgo/heuristic/blocklto 骨架未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：BFS 第三項功能本體（superblock trace：熱路徑拉直消 dispatch/guard，預設關+差分），依序 regpromo/pgo/heuristic/blocklto；七項全實作後逐項開關 tune。

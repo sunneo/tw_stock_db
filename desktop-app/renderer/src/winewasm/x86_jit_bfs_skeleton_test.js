@@ -1,5 +1,6 @@
-// §2.284 BFS 骨架差分測試（§2.285 更新：lazyflags 已接真 codegen PF 延遲物化，
-// 其餘五概念仍 analysis-only）：jitEnable 預設關＝byte-identical；只開未實作概念
+// §2.284 BFS 骨架差分測試（§2.285 lazyflags 真 codegen；§2.286 tiered 功能本體在
+// factory/分派器層、translate 層仍 byte-identical，blocklto 第七概念骨架）：
+// jitEnable 預設關＝byte-identical；只開 translate 層未實作概念
 // bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
 // node renderer/src/winewasm/x86_jit_bfs_skeleton_test.js
 'use strict';
@@ -8,7 +9,7 @@ const X = require('./x86_subset.js');
 const J = require('./x86_jit.js');
 const W = require('./workloads.js');
 const PROG = 0x1000, ESP0 = 0xf000, MEM = 1 << 20;
-assert.deepStrictEqual(J.JIT_BFS, ['lazyflags', 'regpromo', 'superblock', 'tiered', 'pgo', 'heuristic']);
+assert.deepStrictEqual(J.JIT_BFS, ['lazyflags', 'regpromo', 'superblock', 'tiered', 'pgo', 'heuristic', 'blocklto']);
 
 // 程式：mov eax,0; mov ecx,N; L1: add eax,ecx; dec ecx; cmp ecx,0; jne L1; ret
 function program(N) {
@@ -25,7 +26,7 @@ function mkCpu() {
   return cpu;
 }
 // 1) translate：關 vs 開全概念（lazyflags 真 codegen，bytes 不同、saved>0）；
-//    只開其餘五概念逐 byte 相同、saved=0
+//    只開其餘六概念逐 byte 相同、saved=0（tiered 本體在 factory，見 tiered 差分測試）
 {
   const cpu = mkCpu();
   const blocks = J.collect(cpu, PROG);

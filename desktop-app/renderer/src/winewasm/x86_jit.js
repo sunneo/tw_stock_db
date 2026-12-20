@@ -722,6 +722,9 @@
       if (jitOn('tiered')) { const c = base('tiered'); const big = n >= 256 ? 1 : 0; c.hit += big; c.decline += 1 - big; c.small = (c.small || 0) + (n < 32 ? 1 : 0); c.med = (c.med || 0) + (n >= 32 && n < 256 ? 1 : 0); c.large = (c.large || 0) + big; }
       if (jitOn('pgo')) { const c = base('pgo'); c.hit += branches; c.decline += n - branches; c.calls = (c.calls || 0) + calls; c.indirect = (c.indirect || 0) + indirect; }
       if (jitOn('heuristic')) { const c = base('heuristic'); c.hit += spanChain; c.decline += n - spanChain; c.x87Instr = (c.x87Instr || 0) + x87Instr; c.movInstr = (c.movInstr || 0) + movInstr; c.selfLoops = (c.selfLoops || 0) + selfLoops; }
+      // §2.286 block-lto 骨架（第七概念，DESIGN.TODO.block-lto.md）：analysis-only，
+      // hit＝複合內跨 block 邊（linkable object 間可 LTO 的邊），decline＝出口邊。
+      if (jitOn('blocklto')) { const c = base('blocklto'); c.hit += internalEdges; c.decline += exits; c.callBlocks = (c.callBlocks || 0) + callBlocks; c.selfLoops = (c.selfLoops || 0) + selfLoops; }
     }
 
     // ---- 指令（舊的固定形式：與 B1 之前的語意相同；旗標只算 need 指定的）----
@@ -4244,13 +4247,36 @@
   function makeFactory() {
     return function (cpu, eip) {
       const t0 = nowMs();
-      const blocks = collect(cpu, eip);
+      let blocks = collect(cpu, eip);
       // §2.275 自適應門檻：複合指令數大的區塊編譯費高（WinQuake 平均約 70KB/條 vs Diablo 約 12KB/條），
       // hits 未到 deferThreshold 先延後（throw jitDefer，tryCompile 不黑名單）；小區塊照 threshold 50 編。
+      // §2.286 tiered 功能本體（jitEnable=tiered，預設關＝§2.275 原行為）：大複合 hits 未到
+      // deferThreshold 不再純直譯延後，先編 baseline＝capped composite 小模組（collect
+      // BFS 前綴、指令預算 deferInstr/8；只編 entry block 會讓每個後繼各自成為入口重複
+      // 編譯，q348b0 實測 compiled 974→3077、bytes 27→67MB，故加預算），先離開直譯器；
+      // 未涵蓋後繼出口回分派器各自驗證/解碼。分派器計
+      // baseline 入口 hits（x86_subset），到 deferThreshold 刪 baseline 重編 optimizing＝
+      // 完整複合區塊換表。baseline 不發佈 chain/return cache（同 SMC 理由：串接繞過分派
+      // 計數永不升級）。tcache key 含區塊集合，baseline（1 block）與 optimizing（全複合）
+      // 自然分 key、bytes 語意未變，不 bump TCACHE_VERSION。
+      let tier = null;
       if (cpu.deferInstr) {
         let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length;
-        if (ni >= cpu.deferInstr && (cpu.hits.get(eip) || 0) < (cpu.deferThreshold || 500)) {
-          const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
+        if (ni >= cpu.deferInstr) {
+          const tieredOn = (cpu.jitEnable || '').split(',').includes('tiered');
+          if ((cpu.hits.get(eip) || 0) < (cpu.deferThreshold || 500)) {
+            if (!tieredOn) {
+              const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
+            }
+            tier = 'baseline';
+            const cap = Math.max(24, cpu.deferInstr >> 3);
+            const capped = new Map(); let cum = 0;
+            for (const [be, sc] of blocks) {
+              if (capped.size && cum >= cap) break;
+              capped.set(be, sc); cum += sc.instrs.length;
+            }
+            blocks = capped;
+          } else if (tieredOn) tier = 'optimizing';
         }
       }
       const tCollect = nowMs();
@@ -4423,7 +4449,16 @@
       }
       // §2.159：SMC 區塊不發佈串接/返回快取——dynChain call_indirect 不經分派器，
       // 會繞過入口全位元組驗證；未發佈時進 SMC 區塊必回分派器 validateBlock。
-      if (chain && !fn.smcFull) cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
+      if (tier) {
+        fn.tier = tier;
+        if (tier === 'baseline') { fn.tierBaseline = true; fn.tierUntil = cpu.deferThreshold || 500; }
+        if (!cpu.stats.jitBfs) cpu.stats.jitBfs = {};
+        const c = cpu.stats.jitBfs.tiered || (cpu.stats.jitBfs.tiered = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 });
+        if (tier === 'baseline') { c.baseline = (c.baseline || 0) + 1; c.baselineBytes = (c.baselineBytes || 0) + bytes.length; c.saved++; }
+        else { c.optimizing = (c.optimizing || 0) + 1; c.optimizingBytes = (c.optimizingBytes || 0) + bytes.length; }
+      }
+      // §2.286 baseline 不發佈串接（分派器要計 hits 觸發升級）；optimizing 照常發佈覆蓋同 slot。
+      if (chain && !fn.smcFull && tier !== 'baseline') cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
       return fn;
     };
   }
@@ -4441,6 +4476,6 @@
   }
 
   // §2.284 BFS 概念清單（jitEnable 群組名；DESIGN.TODO.<topic>.md 各一份，驗收後改 DESIGN.<topic>.md）
-  const JIT_BFS = ['lazyflags', 'regpromo', 'superblock', 'tiered', 'pgo', 'heuristic'];
+  const JIT_BFS = ['lazyflags', 'regpromo', 'superblock', 'tiered', 'pgo', 'heuristic', 'blocklto'];   // §2.286 blocklto 第七概念骨架（DESIGN.TODO.block-lto.md）
   return { translate, collect, makeFactory, report, NLOCALS, TCACHE_VERSION, JIT_BFS };   // §2.154 宿主預載只讀現行版 key，舊版條目不浪費預載秒數
 }));

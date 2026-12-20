@@ -445,3 +445,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：lazyflags 差分 13 值×三模式全狀態一致；subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：A/B/A median（demo >28 秒）off 0.646/lazy 0.838/off 0.924 秒/幀、busy 約 28.2-28.6 秒，漂移內不宣稱；pfDeferred 靜態站點（71 個 miss composites 內）1158。
 - **狀態**：六概念中第一項功能本體完成（已實作未開）；其餘五項骨架。BFS：全實作後逐項開。
+
+### §2.286 tiered 功能本體：baseline capped composite→optimizing（預設關）＋block-lto 骨架
+- **實作**：jitEnable=tiered 開時大複合先編 baseline（collect BFS 前綴、指令預算 max(24,deferInstr/8)、不發佈 chain），分派器計 hits 到 deferThreshold 換 optimizing 全複合；預設關＝§2.275 defer 原行為。entry-only baseline 實測後繼入口爆炸（compiled 974→3077、27→67MB）改 capped。blocklto 第七概念骨架（DESIGN.TODO.block-lto.md、analysis counters、JIT_BFS 七項）。
+- **驗證**：tiered 差分（直譯/off/tiered 全狀態一致、baseline 2/optimizing 1）；subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：A/B/A demo >28 秒 median off 0.089（frames 停/host 100%）/tiered 0.698/off 1.343 秒/幀，漂移內不宣稱；tiered interp 1.48M vs off 2.71/3.48M，compiled 2638 vs 974/1296、compileMs 8.82 秒——早離直譯換編譯量，tune 再調。
+- **狀態**：七概念中 lazyflags/tiered 功能本體完成（已實作未開）；regpromo/superblock/pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。
