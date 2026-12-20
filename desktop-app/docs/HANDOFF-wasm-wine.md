@@ -4312,3 +4312,52 @@ WinQuake RMS 中位 86 小聲未關、Diablo RMS 中位 967 peak 27959。
 modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
+
+
+## §2.308 blocklto ext budget knob＋放寬 A/B 定案維持 8/64（2026-12-20 18:xx 輪）
+
+依 §2.307 下一步 (1)（ChainExternal+External 2389/2403、
+extDeclineBudget 5276/6513）做 ext budget 放寬同條件 A/B：
+
+- **knob 化**：cpu.ltoExtBlocks/ltoExtInstrs（sampler
+  SAMPLER_LTO_EXT_BLOCKS/_INSTRS，預設 8/64＝§2.305 收緊值
+  byte-identical），knob 入 tcache key（collect 集合不同不串味；
+  codegen 未變不 bump TCACHE_VERSION，維持 v35）。
+- **WinQuake 冷跑交替 A/B**（tiered+regpromo+blocklto、每跑新
+  tcache、a1/b1/a2/b2，a=8/64、b=16/128、worker372）：
+
+| 跑 | inlined/callBlocks | extBlocks/extInstrs | extDeclineBudget | compileMs | busy 秒 | demo>28 median 秒/幀 |
+|---|---|---|---|---|---|---|
+| a1 | 677/5166 (13.1%) | 8651/47423 | 5484 | 12034 | 28.49 | 0.873 (n8) |
+| b1 | 772/5682 (13.6%) | 17983/92687 | 3856 | 12830 | 31.50 | 0.574 (n16) |
+| a2 | 645/4879 (13.2%) | 8375/45744 | 5323 | 11423 | 26.12 | 0.858 (n3) |
+| b2 | 613/4675 (13.1%) | 16122/83126 | 3504 | 10009 | 22.20 | —（>28 幀窗無樣本） |
+
+  budget 加倍：extBlocks/extInstrs 近翻倍、extCallCollected
+  1036-1054→1453-1601、extDeclineBudget -1600 前後，但 inlined
+  比例 13.1-13.2%→13.1-13.6% 不升——多併入的 succ 臂多數沒轉成
+  inline（decline 轉移至 CondTree/Cycle/ChainExternal），compileMs
+  與 busy 漂移（host load 8-49%、進度段 n3-16 不一）同量級不宣稱
+  秒數。**定案：預設維持 8/64**，knob 保留供後續 tune；覆蓋瓶頸
+  不在 cumulative budget，在 per-seed probe cap（extDeclineBig
+  4331-4811，<=12 區塊/<=64 指令）與 ChainExternal 1473-1723。
+- Diablo 冷跑 d372a（8/64）：inlined 284/6293 (4.5%，hits 1733
+  部分）、compileMs 9218、busy 14.6 秒，town loading 截圖乾淨。
+
+下一步（平行推進，依使用者 18:28 節奏指示）：(1) probe cap knob
+（12/64→放寬 A/B，extDeclineBig 最大頭）與 cycle loop inline
+（declineCycle 466-566）／MultiSite（416）平行評估，先在 VM 寫
+差分測試綠了再送回整合。(2) pgo 分支方向 profile→superblock
+熱邊。(3) heuristic span/x87/mov 家族。(4) 同溫度 A/B 翻
+blocklto 預設定案（覆蓋 13% 已有意義，待秒數證據）。
+
+驗證：blocklto diff 310 案（新增 extbudget=0 decline 不併入＋
+runtime 一致、16/128 併入 inline）＋七概念差分＋subset 2705
+全綠。WinQuake q36 截圖 3D demo+HUD 乾淨（hidden_files/r372/
+q372.png 目視）、Diablo loading 截圖乾淨上色正確（d372town.png）；
+wav WinQuake RMS 中位 31-75 小聲未關、Diablo RMS 中位 1615
+peak 22933。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto ext budget 定案維持 8/64）。

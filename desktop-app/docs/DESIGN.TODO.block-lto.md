@@ -140,3 +140,15 @@ loop inline、MultiSite 上限、跨複合 relink、constant
 propagation、guard hoisting、同溫度 A/B 翻預設定案。差分
 blocklto 308 案＋七概念＋subset 2705 全綠，截圖乾淨。
 詳 HANDOFF §2.307。
+
+
+## §2.308 tune：ext budget knob＋放寬 A/B（部分完成，維持 TODO）
+cpu.ltoExtBlocks/ltoExtInstrs（預設 8/64、入 tcache key、sampler
+env）。WinQuake 冷跑交替 a/b/a/b（8/64 vs 16/128）：extBlocks
+近翻倍、extDeclineBudget -1600，但 inlined 比例 13.1-13.2%→
+13.1-13.6% 不升，compileMs/busy 漂移不宣稱秒數。定案預設維持
+8/64；瓶頸轉 per-seed probe cap（extDeclineBig 4.3-4.8k）與
+ChainExternal。未完成：probe cap 放寬、cycle loop inline、
+MultiSite、跨複合 relink、constant propagation、guard
+hoisting、同溫度 A/B 翻預設定案。差分 blocklto 310 案＋七概念
+＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.308。

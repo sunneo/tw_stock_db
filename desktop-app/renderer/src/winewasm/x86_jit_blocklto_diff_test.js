@@ -321,6 +321,26 @@ for (const v of variants) {
     assert.strictEqual(bj.S[0], ai.S[0], 'extbig runtime eax');
     cases++;
   }
+  // §2.308 ext budget knob：budget=0 時 callee 不併入、extDeclineBudget
+  // 計數、runtime 結果不變；budget 放大（16/128）照常併入並 inline。
+  {
+    const { bytes, callee } = build(48, [0x40, 0x40, RET]);
+    const zero = mkCpu(bytes, true, 'blocklto');
+    zero.ltoExtBlocks = 0; zero.ltoExtInstrs = 0;
+    assert.ok(!J.collect(zero, PROG).has(callee), 'extbudget=0 不應併入');
+    assert.ok(zero.stats.jitBfs.blocklto.extDeclineBudget >= 1, 'extbudget decline counter');
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    const zj = mkCpu(bytes, true, 'blocklto'); zj.ltoExtBlocks = 0; zj.ltoExtInstrs = 0; zj.run(PROG);
+    assert.strictEqual(zj.S[0], ai.S[0], 'extbudget=0 runtime eax');
+    cases++;
+    const wide = mkCpu(bytes, true, 'blocklto');
+    wide.ltoExtBlocks = 16; wide.ltoExtInstrs = 128;
+    assert.ok(J.collect(wide, PROG).has(callee), 'extbudget=16/128 應併入');
+    const wj = mkCpu(bytes, true, 'blocklto'); wj.ltoExtBlocks = 16; wj.ltoExtInstrs = 128; wj.run(PROG);
+    assert.strictEqual(wj.S[0], ai.S[0], 'extbudget=16/128 runtime eax');
+    assert.ok(wj.stats.jitBfs.blocklto.inlinedCalls >= 1, 'extbudget wide 應 inline');
+    cases++;
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

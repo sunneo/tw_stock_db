@@ -196,6 +196,11 @@
         else if (sc.end === 'limit') addSeed(sc.fall, 'succ');
       }
       let addedBlocks = 0, addedInstr = 0, probed = 0;
+      // §2.308 ext budget tune knob（cpu.ltoExtBlocks/ltoExtInstrs，sampler
+      // SAMPLER_LTO_EXT_BLOCKS/_INSTRS；預設 8/64＝§2.305 收緊值 byte-identical，
+      // knob 入 tcache key 故 A/B 不串味）：§2.307 extDeclineBudget
+      // WinQuake 5276／Diablo 6513 為最大 decline 類，放寬與否以同溫度
+      // 交替 A/B 的 compileMs vs 秒數/覆蓋定案，不憑靜態覆蓋翻預設。
       const probe = (seed, followCallFall) => {
         const got = new Map(); let instr = 0; const q = [seed];
         while (q.length) {
@@ -224,7 +229,8 @@
         let r = probe(seed, true);
         if (r === 'extDeclineBig') { const r2 = probe(seed, false); if (typeof r2 !== 'string') { r = r2; bump('extLeafProbe'); } }
         if (typeof r === 'string') { bump(r); if (r === 'extDeclineProbeBudget') break; continue; }
-        if (addedBlocks + r.got.size > 8 || addedInstr + r.instr > 64) { bump('extDeclineBudget'); continue; }
+        if (addedBlocks + r.got.size > (cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks)
+          || addedInstr + r.instr > (cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs)) { bump('extDeclineBudget'); continue; }
         for (const [be, sc] of r.got) blocks.set(be, sc);
         addedBlocks += r.got.size; addedInstr += r.instr;
         bump(kind === 'call' ? 'extCallCollected' : 'extSuccCollected');
@@ -4872,6 +4878,8 @@
     mix(cpu.sbMultiMax == null ? 6 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.rpCross === 0 ? 0 : 1);   // §2.296 regpromo 跨指令 EA CSE knob 入 key
     mix(cpu.pgoHot === 0 ? 0 : 1);   // §2.297 pgo hot-first knob 入 key
+    mix(cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks);   // §2.308 blocklto ext budget knob 入 key（collect 集合不同不得串味）
+    mix(cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs);
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;

@@ -259,7 +259,9 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_TIER_CAP_SHIFT) cpu.tierCapShift = +process.env.SAMPLER_TIER_CAP_SHIFT;
   if (process.env.SAMPLER_SB_MULTI_MAX !== undefined) cpu.sbMultiMax = +process.env.SAMPLER_SB_MULTI_MAX;   // §2.295 superblock tune
   if (process.env.SAMPLER_RP_CROSS !== undefined) cpu.rpCross = +process.env.SAMPLER_RP_CROSS;
-  if (process.env.SAMPLER_PGO_HOT !== undefined) cpu.pgoHot = +process.env.SAMPLER_PGO_HOT;   // §2.297 pgo tune   // §2.296 regpromo tune   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
+  if (process.env.SAMPLER_PGO_HOT !== undefined) cpu.pgoHot = +process.env.SAMPLER_PGO_HOT;
+  if (process.env.SAMPLER_LTO_EXT_BLOCKS !== undefined) cpu.ltoExtBlocks = +process.env.SAMPLER_LTO_EXT_BLOCKS;   // §2.308 blocklto ext budget tune
+  if (process.env.SAMPLER_LTO_EXT_INSTRS !== undefined) cpu.ltoExtInstrs = +process.env.SAMPLER_LTO_EXT_INSTRS;   // §2.297 pgo tune   // §2.296 regpromo tune   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;
