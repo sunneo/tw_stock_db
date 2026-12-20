@@ -261,11 +261,16 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       // §2.154 預載：逐檔 sync 讀在執行中太貴（Quake 暖啟 tcacheMs 2.3s）；啟動時整批讀進 Map，
       // get 只查 Map（瀏覽器 IndexedDB 後端同型：非同步預載後同步查詢）。put 寫檔＋進 Map。
       const tcMap = new Map(); const tcPre0 = performance.now();
+      // §2.276 lazy preload（SAMPLER_TCACHE_LAZY=1）：啟動只建 key 索引（readdir），
+      // 命中才 sync 讀該條並進 Map；未命中條目（實測約 40%）永不讀，省啟動秒數。
+      const tcLazy = process.env.SAMPLER_TCACHE_LAZY === '1';
+      const tcIndex = new Set();
       try {
         const tcPrefix = 'tc' + (J.TCACHE_VERSION || 0) + '-';
         for (const f of fs.readdirSync(dir)) {
           if (!f.endsWith('.wasm') || !f.startsWith(tcPrefix)) continue;   // 舊版 key 永遠不會命中，跳過預載
           const key = f.slice(0, -5);
+          if (tcLazy) { tcIndex.add(key); continue; }
           try {
             const meta = JSON.parse(fs.readFileSync(path.join(dir, key + '.json'), 'utf8'));
             tcMap.set(key, { bytes: new Uint8Array(fs.readFileSync(path.join(dir, f))), escRecs: meta.escRecs, reexec: meta.reexec });
@@ -273,9 +278,22 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         }
       } catch (_) { /* 目錄不存在＝冷啟 */ }
       cpu.stats.tcachePreloadMs = +(performance.now() - tcPre0).toFixed(1);
-      cpu.stats.tcachePreloaded = tcMap.size;
+      cpu.stats.tcachePreloaded = tcLazy ? tcIndex.size : tcMap.size;
       cpu.translationCache = {
-        get(key) { return tcMap.get(key) || null; },
+        get(key) {
+          const hit = tcMap.get(key);
+          if (hit) return hit;
+          if (tcLazy && tcIndex.has(key)) {
+            tcIndex.delete(key);
+            try {
+              const meta = JSON.parse(fs.readFileSync(path.join(dir, key + '.json'), 'utf8'));
+              const ent = { bytes: new Uint8Array(fs.readFileSync(path.join(dir, key + '.wasm'))), escRecs: meta.escRecs, reexec: meta.reexec };
+              tcMap.set(key, ent);
+              return ent;
+            } catch (_) { return null; }
+          }
+          return null;
+        },
         put(key, ent) {
           tcMap.set(key, ent);
           try {

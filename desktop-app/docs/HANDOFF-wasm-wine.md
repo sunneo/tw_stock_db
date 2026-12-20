@@ -3590,3 +3590,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：x86_subset 2705 assertions、prot24、prot_off8、pcm_bridge 9 全綠（Electron node）。
 - **未關**：Diablo town 本體破 0.05 秒/幀（本輪 median 含 loading，需進 Tristram 後分段口徑）、黑 fade/靜音；WinQuake demo median 距 0.05 仍遠、dsound gain/爆音/aheadSec；preload 全量讀取；MAX_CBLOCKS 掃描；Huffman idiom；tail OOB。
 - **下一步**：(1) defer 參數再掃（200/300、deferThr 300）同場景 A/B/A。(2) Diablo 進 Tristram 後 town 分段 median 口徑重測破 0.05。(3) preload 只讀命中/單檔 pack。黑 fade/靜音、Huffman、tail OOB 並行排隊。
+
+## 2.276 Diablo town 分段口徑＋tcache lazy preload：啟動省約 3.3 秒（2026-12-20 08:2x 輪，Muse 推進）
+
+- **實查**：worker HEAD 00de9ad56（§2.275）、主 repo PATCH_VERSION=806 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **town 口徑更正**：50 秒同腳本（worker321、thr50、tcache228 暖）A/B/A defer250/0/250，busy 17.02/16.80/16.96 秒。截圖證 town1（約 42 秒）仍是 loading 進度條、town3（約 48 秒）才是 Tristram+HUD（goal files diablo-town3-2026-12-20-337.jpg 乾淨無雜訊）；故 >36/40/44 秒 median 0.082-0.101 秒/幀含 loading，town 本體 >47 秒 median 0.071/0.081/0.074 秒/幀（n=24-26），距破 0.05 仍遠。defer 對 Diablo town 中性（interp 6.0M vs 2.0M、busy 同），價值在 bytes 72.6->45.0MB。p90 約 0.23 秒/幀；1.3-1.5 秒 gap 確定性出現在 36/41 秒轉場。組成：PeekMessage 9.2k 次快取命中 8.6k 仍耗 host 2.2 秒（trap 派送本身）、StretchDIBits 277 次 0.94 秒、Wait host 6.2 秒為 pacing 睡眠。
+- **lazy preload 實作**：sampler `SAMPLER_TCACHE_LAZY=1` 啟動只建 key 索引、命中才讀檔（預設舊全量預載 A/B）。d337e：preloadMs 3305->48.5ms（索引 8274 條、命中 4329、未命中約 48% 永不讀）、firstSliceAt 4.57->1.25 秒、enter-game 30.57->28.69 秒、town >44 秒 median 0.080 秒/幀漂移內、busy 17.68 秒（sync 讀攤入）。產品端 IndexedDB preload 背景化同理未做（worker_entry 仍等 preload 才跑）。
+- **事故記錄**：patch 腳本首版 newline 參數錯誤在 open('w') 後拋錯，x86_sampler.js 被截斷 0 bytes；已 git checkout 還原該檔（HEAD 含 §2.275）再以 temp+rename 重 patch，diff 僅 lazy 段 20+/2-。
+- **回歸**：prot24、pcm_bridge 9 綠；sampler 由 d337e 實跑 50 秒驗證（--check 不支援回 usage rc2，非語法錯）。
+- **未關**：Diablo town 破 0.05（trap 派送/StretchDIBits present）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；產品端 preload 背景化；Huffman idiom；tail OOB。
+- **下一步**：(1) 產品端 tcache preload 背景化（先跑 guest、miss 先編譯、preload 完成後命中）。(2) town present 路徑：StretchDIBits 1024x768 upscale 成本拆解/native-size present。(3) trap 派送瘦身（Peek/Cursor/GetProp 合併 fast path）。黑 fade/靜音、Huffman、tail OOB 並行排隊。
