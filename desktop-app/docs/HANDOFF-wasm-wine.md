@@ -4777,3 +4777,51 @@ modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 覆蓋 WinQuake 約 57%
 但同溫度秒數未贏，成本側微調後再定案）。
+
+## §2.316 blocklto multiCost 下修 A/B：128 維持、非成本門（2026-12-20 20:xx 輪）
+
+- **方法**：§2.315 定案 blocklto 不翻預設、門在編譯成本側；
+  本輪只切一個變數 multiCost（a=128 現預設、b=32），兩臂
+  皆 tiered,regpromo,blocklto、各自暖機建 tcache 後交替
+  a1/b1/a2/b2 共用各自 tcache，median+p90+busy+compileMs
+  同表。hostLoadBefore WinQuake 8-31%（b1 後 82% 尖峰）、
+  Diablo 12-33%。
+- **WinQuake**（demo >28s）：
+
+| 跑 | busy 秒 | median 秒/幀 | p90 | compileMs |
+|---|---|---|---|---|
+| a1(128) | 28.96 | 0.453（n=22） | 0.801 | 5169 |
+| b1(32) | 28.11 | 0.645（n=16） | 1.037 | 5461 |
+| a2(128) | 28.61 | 0.387（n=25） | 0.857 | 4701 |
+| b2(32) | 28.91 | 0.435（n=21） | 0.947 | 5203 |
+
+  median/p90/compileMs 兩對皆劣於 128；冷跑 compiled
+  2589→2559、compileMs 12961→12954 幾乎不動——multiCost
+  砍掉的複製量不是編譯成本主體。
+- **Diablo**（town >40s）：a busy 16.48/16.16、median
+  0.078/0.064、compileMs 4779/4309；b busy 16.53/16.53、
+  median 0.086/0.061、compileMs 5046/4237。busy 兩對皆不
+  優、median/compileMs 混合，冷跑 compileMs 11485→11401
+  同樣幾乎不動。
+- **定案**：multiCost 128 維持（§2.314 覆蓋收益不犧牲），
+  blocklto 仍不翻產品預設。編譯成本主體不在 MultiSite
+  複製，下一步成本側改查：展開上限 maxTotal/maxBlocks
+  下修、只對熱 call site inline 的 hits 門檻、side-exit
+  率分桶（jitCalls Diablo b 臂 3.17M vs a 3.03-3.12M，
+  side-exit 回分派疑為真成本）、collect/probe 掃描成本
+  計入 compileMs 的比例。與 pgo 熱邊結合亦待。
+- 七概念差分全綠（blocklto 407 案）；q36/town 截圖乾淨
+  （hidden_files/r380/q380.png、d380town.png 目視）；
+  WinQuake wav RMS 中位 85-112 小聲未關、Diablo 929-1519。
+  無程式碼改動（純量測＋定案）。
+
+下一步（平行獨立 flag/commit、A/B 一次一變數）：
+(1) blocklto 成本側：maxTotal 下修／hits 門檻／side-exit
+分桶。(2) 深 cond stall bisect/fuzz。(3) pgo 分支方向
+profile＋superblock 熱邊、heuristic 家族、lazyflags
+partialNeed。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto multiCost 128 定案
+維持、成本門不在複製量）。
