@@ -640,6 +640,103 @@
       emit(op.end);
     };
 
+    // §2.290 heuristic 功能本體（jitEnable=heuristic，預設關 byte-identical）：通用形狀
+    // 評分辨識 fill 迴圈家族——不比對固定指令序列，而是抽特徵評分：self-loop(2)＋
+    // 單一記憶體 store(3)＋induction advance 且 stride＝store 寬度(3)＋count dec(2)＋
+    // 值來源 loop-invariant(2)＋disp 與 store/advance 順序一致(2)，滿分 14、門檻 12。
+    // 涵蓋 byte/word/dword、inc/add advance、store/advance 兩種順序、imm/r8/r 值來源；
+    // count dec 必須是最後旗標寫者（結尾旗標可精確還原）。guard 全過（n 門檻、範圍、
+    // 逐頁寫權限、word/dword 值須 uniform-byte 才可用 memory.fill）才 bulk，任一不過
+    // 落回原迴圈、fault 語意不變。形狀為通用 span/fill 語意（pitch/stride/format/bounds
+    // guard），不寫死任何程式位址/函式/常數。counters：heuristicScore 近失分數、
+    // matched/declineShape（靜態，emitBody 計）、saved＝matched 數。
+    const heuristicFill = (sc, eip) => {
+      const I = sc.instrs;
+      let score = 0;
+      if (sc.end !== 'jcc' || I.length !== 4) return { score, match: null };
+      const last = I[3];
+      if (last.op === 'jcc' && last.cc === 5 && last.target === eip) score += 2; else return { score, match: null };
+      let store = null, adv = null, cnt = null, storePos = -1, advPos = -1;
+      for (let i = 0; i < 3; i++) {
+        const x = I[i];
+        if (x.op === 'store') { if (store) return { score, match: null }; store = { size: 32, base: x.base, disp: 0, src: { k: 'r', r: x.s } }; storePos = i; }
+        else if (x.op === 'gx' && x.k === 'mov' && x.dst.k === 'm' && x.dst.index === -1 && !x.dst.gs && !x.dst.fs) {
+          if (store) return { score, match: null };
+          store = { size: x.size, base: x.dst.base, disp: x.dst.disp | 0, src: x.src }; storePos = i;
+        } else if (x.op === 'incdec' && x.delta === 1) { if (adv) return { score, match: null }; adv = { reg: x.d, stride: 1, alu: false }; advPos = i; }
+        else if (x.op === 'alu' && x.alu === 'add' && x.s === -1 && x.imm > 0) { if (adv) return { score, match: null }; adv = { reg: x.d, stride: x.imm, alu: true }; advPos = i; }
+        else if (x.op === 'incdec' && x.delta === -1 && i === 2) { cnt = { reg: x.d }; }
+        else return { score, match: null };
+      }
+      if (store) score += 3;
+      if (!store || !adv || !cnt) return { score, match: null };
+      const sz = store.size / 8, PTR = store.base;
+      if (PTR < 0 || adv.reg !== PTR) return { score, match: null };
+      if (adv.stride === sz) score += 3;
+      score += 2;   // count dec 為最後旗標寫者
+      const src = store.src;
+      const srcReg = src.k === 'r' ? src.r : src.k === 'r8' ? (src.r & 3) : -1;
+      if (src.k === 'i' || (srcReg >= 0 && srcReg !== PTR && srcReg !== cnt.reg)) score += 2;
+      const wantDisp = advPos < storePos ? -sz : 0;
+      if (store.disp === wantDisp) score += 2;
+      if (cnt.reg === PTR || score < 12) return { score, match: null };
+      return { score, match: { PTR, CNT: cnt.reg, sz, src, advAlu: adv.alu, fall: sc.fall } };
+    };
+    const emitHeuristicFill = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      // A = n，NEXT = ptr0，EA = end，B = fill byte，T1 = 值，T2 = ok
+      lg(m.CNT); ls(A); lg(m.PTR); ls(NEXT);
+      if (m.src.k === 'i') k32(m.src.v);
+      else if (m.src.k === 'r8') { lg(m.src.r & 3); if (m.src.r >= 4) { k32(8); emit(op.i32_shr_u); } }
+      else lg(m.src.r);
+      ls(T1);
+      lg(T1); k32(0xff); emit(op.i32_and); ls(B);
+      k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      cmpOk(A, 8, op.i32_ge_u); cmpOk(A, 0x40000, op.i32_le_u);   // n 門檻：小 n/0（原語意大迴圈）走原迴圈
+      cmpOk(NEXT, 4096, op.i32_ge_u);
+      lg(NEXT); lg(A); if (m.sz > 1) { k32(m.sz === 2 ? 1 : 2); emit(op.i32_shl); } emit(op.i32_add); ls(EA);
+      lg(EA); lg(NEXT); emit(op.i32_ge_u); andOk();
+      cmpOk(EA, LIM, op.i32_le_u);
+      if (m.sz > 1) {   // uniform-byte guard：memory.fill 只填重複 byte
+        lg(B); k32(m.sz === 2 ? 0x0101 : 0x01010101); emit(op.i32_mul);
+        lg(T1); if (m.sz === 2) { k32(0xffff); emit(op.i32_and); }
+        emit(op.i32_eq); andOk();
+      }
+      if (PP) {
+        lg(NEXT); k32(-4096); emit(op.i32_and); ls(T1);
+        emit(op.block); emit(op.loop);
+        lg(T1); lg(EA); emit(op.i32_ge_u); emit(op.br_if(1));
+        lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+        k32(2); emit(op.i32_and); k32(2); emit(op.i32_eq); andOk();
+        lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+        emit(op.br(0)); emit(op.end); emit(op.end);
+      }
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);   // 計數共用 slot 27 hits、28 bytes、29 declines、30 declinesBig
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_u); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(EA); lg(NEXT); emit(op.i32_sub); emit(op.i32_add); emit(op.i32_store(0));
+      if (shared) { k32(FUEL); lg(A); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(4); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      lg(NEXT); lg(B); lg(EA); lg(NEXT); emit(op.i32_sub); emit(op.memory_fill);
+      // 結尾狀態：PTR=end、CNT=0、旗標＝dec CNT 至 0（ZF/PF=1、SF/OF=0；CF：alu advance
+      // 最後一次 add 無回繞故 0，inc advance 不動 CF 故保留）
+      lg(EA); ls(m.PTR); k32(0); ls(m.CNT);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(OF); k32(1); ls(PFL); pfClear();
+      if (m.advAlu) { k32(0); ls(CF); }
+      k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
+      emit(op.end);
+    };
+
     const tLive0 = tm ? nowMs() : 0;
     if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
@@ -4119,6 +4216,9 @@
     const sbCtr = (sbOn && o.bfsStats)
       ? (o.bfsStats.superblock || (o.bfsStats.superblock = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
     const sbDecline = (k) => { if (sbCtr) sbCtr[k] = (sbCtr[k] || 0) + 1; };
+    const heurOn = jitOn('heuristic');
+    const heurCtr = (heurOn && o.bfsStats)
+      ? (o.bfsStats.heuristic || (o.bfsStats.heuristic = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
     const tryStraighten = (target, depth, trace) => {
       if (!sbOn) return false;
       const tsc = blocks.get(target);
@@ -4141,7 +4241,12 @@
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
       if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }
-      if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }   // §2.272 z-span fill bulk, fallback original loop   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
+      if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }
+      if (selfLoop && heurOn) {   // §2.290 heuristic 形狀評分 fill（預設關；成立 bulk、guard 不過落回原迴圈）
+        const h = heuristicFill(sc, eip);
+        if (heurCtr) { heurCtr.heuristicScore = (heurCtr.heuristicScore || 0) + h.score; if (h.match) { heurCtr.matched = (heurCtr.matched || 0) + 1; heurCtr.saved++; } else if (h.score >= 6) heurCtr.declineShape = (heurCtr.declineShape || 0) + 1; }
+        if (h.match) emitHeuristicFill(h.match);
+      }   // §2.272 z-span fill bulk, fallback original loop   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
@@ -4357,7 +4462,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 25;   // v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 26;   // v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

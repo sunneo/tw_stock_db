@@ -3738,3 +3738,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo 已實作未開（本輪 pgo layoutTrees 734、saved 56470）；heuristic/blocklto 骨架未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；pgo 分支方向 profile。
 - **下一步**：BFS 第六項功能本體 heuristic（形狀評分+guard+differential，預設關），依序 blocklto；七項全實作後逐項開關 tune。
+
+## 2.290 heuristic 功能本體形狀評分 fill 家族（預設關，部分完成）；WinQuake matched 13、A/B/A 冷暖混淆不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 76bc68727（§2.289）；主 repo PATCH 806、BRIDGE 下次 v807 不變，不搶發、未 push；worker PATCH 805 舊值未動。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第六項功能本體 heuristic。
+- **實作**：x86_jit.js heuristicFill 形狀評分器＋emitHeuristicFill——jitEnable=heuristic 時 self-loop 區塊抽特徵評分（滿分 14、門檻 12：self-loop 2、單一 store 3、induction advance stride＝store 寬度 3、count dec 為最後旗標寫者 2、值來源 loop-invariant 2、disp 與 store/advance 順序一致 2），涵蓋 byte/word/dword、inc/add advance、store/advance 兩種順序、imm/r8（含 ah）/r 值來源，不比對固定序列、不寫死位址/函式/常數。guard：n 8..256K、ptr>=4096、end 不回繞 <=LIM、逐頁寫權限、word/dword 值 uniform-byte（memory.fill 語意），全過 bulk、任一不過落回原迴圈 fault 語意不變；結尾 PTR=end、CNT=0、旗標 dec 至 0 精確還原（alu advance CF=0、inc advance 保留 CF，差分以 CF=1 入口驗證）。counters matched/saved/heuristicScore/declineShape；TCACHE_VERSION 25→26。預設關 byte-identical（skeleton 非 fill 程式驗證）。span 定點鏈/palette-colormap/affine 家族與動態加權未做，DESIGN.TODO.heuristic-idiom 維持 TODO 註明部分完成。
+- **差分/回歸**：新 x86_jit_heuristic_diff_test（9 變體含 stride 不符/src=ptr 兩 decline 形狀，423 案 cnt 1..100000/val uniform 與否/dst 對齊與否，bulkHits 194，直譯/heuristic 全狀態+PF+記憶體一致）綠；skeleton（fill 真 codegen matched>=1）、lazyflags、tiered、superblock、regpromo、copy/xor/zspan/chain 25/shd 1500/alu16 1500/bitscan 4000/shift8 6720 綠；subset 2705 綠（Electron node 39.8 秒）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker352，demo >28 秒 median/p90、busy）**：off 冷 0.706/1.380 busy30.86 compileMs9.93秒（q352a1，n=14）→ heuristic 冷 0.919/2.178 busy29.67 compileMs9.49秒（q352b1，n=10，matched 13/saved 13/heuristicScore 268/selfLoops 410、hit spanChain 2845）→ off 暖 0.530/0.810 busy28.80 compileMs5.01秒 tcacheHits1333（q352a2，n=23）。tcache 冷暖與進度段差大於效應，不宣稱加速/退步，預設維持關；tune 階段同溫度同進度窗 A/B。host load 前 4.2/4.7/0.5%。
+- **視覺/聲音**：q352b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal hidden winquake-demo36-2026-12-20-352.png，目視確認）；wav RMS 中位 42（b1）/37（a1）/88（a2），小聲未關。
+- **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo/heuristic 已實作未開（本輪 heuristic matched 13、score 268）；blocklto 骨架未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；heuristic span/palette 家族。
+- **下一步**：BFS 第七項功能本體 blocklto（跨 block inline/const-prop/dead-flag/guard-hoist，預設關）；七項全實作後逐項開關 tune。

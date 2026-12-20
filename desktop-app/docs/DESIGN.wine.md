@@ -469,3 +469,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：pgo 差分（27 區塊偏斜權重 saved 298、直譯/off/pgo 一致）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：WinQuake >28 秒 median off 冷 0.749→pgo 冷 0.493→off 暖 0.425——tcache 冷暖混淆，不宣稱；layoutTrees 734/layoutLinear 277、saved 56470（預期比較省×100）。
 - **狀態**：七概念中 lazyflags/tiered/superblock/regpromo/pgo 功能本體完成（已實作未開）；heuristic/blocklto 骨架。BFS：全實作後逐項開。
+
+### §2.290 heuristic 功能本體：形狀評分 fill 家族（預設關，部分完成）
+- **實作**：jitEnable=heuristic 時 self-loop 以特徵評分（滿分 14/門檻 12：store、induction stride=寬度、count dec 最後旗標寫者、值 invariant、disp 順序一致）辨識 fill 家族（byte/word/dword、inc/add、兩種順序、imm/r8/r），guard 全過 memory.fill bulk、否則落回原迴圈。TCACHE v26。span/palette/affine 等家族未做，DESIGN.TODO.heuristic-idiom 維持 TODO。
+- **驗證**：heuristic 差分 423 案 bulkHits 194；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：WinQuake >28 秒 median off 冷 0.706→heuristic 冷 0.919→off 暖 0.530——tcache 冷暖/進度段混淆，不宣稱；matched 13、heuristicScore 268。
+- **狀態**：七概念中 lazyflags/tiered/superblock/regpromo/pgo/heuristic 功能本體完成（已實作未開）；blocklto 骨架。BFS：全實作後逐項開。

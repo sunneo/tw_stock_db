@@ -1,4 +1,4 @@
-// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock、§2.288 regpromo、§2.289 pgo 真 codegen；§2.286 tiered 功能本體在
+// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock、§2.288 regpromo、§2.289 pgo、§2.290 heuristic 真 codegen；§2.286 tiered 功能本體在
 // factory/分派器層、translate 層仍 byte-identical，blocklto 第七概念骨架）：
 // jitEnable 預設關＝byte-identical；只開 translate 層未實作概念
 // bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
@@ -43,7 +43,7 @@ function mkCpu() {
     else assert.strictEqual(bfs[g].saved, 0, g + ' 骨架期 saved 恆 0');
   }
   assert.ok(bfs.lazyflags.flagWrites > 0 && bfs.pgo.hit > 0 && bfs.superblock.hit > 0, '機會量應 >0');
-  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags' && x !== 'superblock' && x !== 'regpromo' && x !== 'pgo')) {
+  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags' && x !== 'superblock' && x !== 'regpromo' && x !== 'pgo' && x !== 'heuristic')) {
     const b1 = {};
     const one = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: g, bfsStats: b1 });
     assert.ok(Buffer.from(one).equals(Buffer.from(off)), '只開 ' + g + '（骨架）byte-identical');
@@ -75,6 +75,19 @@ function mkCpu() {
     assert.ok(!Buffer.from(pg).equals(Buffer.from(off)), '只開 pgo bytes 應不同（真 layout）');
     assert.ok(bfsPgo.pgo.saved > 0, 'pgo saved 應 >0');
     assert.deepStrictEqual(Object.keys(bfsPgo), ['pgo'], '只開 pgo 只計該概念');
+  }
+  // §2.290 heuristic 真 codegen：fill 形狀程式只開 heuristic bytes 不同、matched/saved>0；本程式非 fill 形狀故上方 byte-identical
+  {
+    const cpu3 = mkCpu();
+    const fill = new Uint8Array([0x88, 0x07, 0x47, 0x49, 0x75, 0xfa, 0xc3]);   // mov [edi],al; inc edi; dec ecx; jne; ret
+    new Uint8Array(cpu3.buf).set(fill, PROG);
+    const blocks3 = J.collect(cpu3, PROG);
+    const off3 = J.translate(blocks3, PROG, { ...base, escRecs: [] });
+    const bfsHe = {};
+    const he = J.translate(blocks3, PROG, { ...base, escRecs: [], jitEnable: 'heuristic', bfsStats: bfsHe });
+    assert.ok(!Buffer.from(he).equals(Buffer.from(off3)), '只開 heuristic（fill 形狀）bytes 應不同（真 codegen）');
+    assert.ok(bfsHe.heuristic.matched >= 1 && bfsHe.heuristic.saved >= 1, 'heuristic matched/saved 應 >0');
+    assert.deepStrictEqual(Object.keys(bfsHe), ['heuristic'], '只開 heuristic 只計該概念');
   }
   const bfs2 = {};
   const lz = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });
