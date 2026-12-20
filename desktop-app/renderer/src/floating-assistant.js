@@ -5018,6 +5018,9 @@ const FA_SUBCHAT_HANDOFF_SRC = "// 子對話交接內文（純函式，不碰 DO
 /* TOOLRUN-BEGIN */
 const FA_TOOL_RUN_SRC = "// 工具呼叫與工具結果收進同一個「執行紀錄」框（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 主對話的根層級工具呼叫，不論有沒有配到領域，原本都是每一次呼叫、每一次結果各自一則訊息，攤得很長。\n// 這裡把同一回合「連續的」工具呼叫（assistant 的 tool_calls，或文字式 [CALL:...]）與工具結果（role:'tool'）\n// 歸成一組，畫面與匯出都放進一個可折疊框，外觀跟領域的進度卡片一致。\n//\n// 規則：\n// - 委派給領域的那一則呼叫（delegate_to_subagent）與它的結果不收：領域自己有執行紀錄框，行為不變；\n//   前後的根層級工具呼叫各自成框。\n// - 帶特殊顯示旗標的結果（圖片、3D 場景、下載卡、進度卡…）也收進框，框裡仍用原本的渲染（見 isRich）。\n// - 「_reasoningDisplay」這類只是內部顯示用的非可枚舉屬性，不影響是否收框。\n//\n// 只影響顯示與匯出，不改送給模型的 messages（這裡只讀、不改任何訊息物件）。\n//\n// 用法：\n//   groupToolRuns(messages) → [{ run: true, msgs: [...] } | { run: false, msg }]\n//   runEntries(msgs, { clean }) → [{ kind: 'text' | 'call' | 'result', line }]\n//   runMarkdown(msgs, { clean }) → Markdown 字串（一個 <details> 框）\n//   isRich(m) → 這則訊息是否帶有需要用原本卡片渲染的顯示旗標\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaToolRun = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  // 委派給領域的工具：這一則與它的結果不收進一般的工具框，維持原本的領域執行紀錄框\n  const DELEGATE_TOOLS = new Set(['delegate_to_subagent']);\n  // 允許出現的底線開頭屬性：只是內部記號，不影響渲染\n  const BENIGN_UNDERSCORE = new Set(['_keep', '_placeholder', '_reasoningDisplay']);\n\n  // 需要用原本卡片渲染的訊息（圖片、3D、下載卡、進度卡…）：有任何不在 BENIGN 名單內的底線屬性\n  function isRich(m) {\n    if (!m || typeof m !== 'object') return false;\n    for (const k of Object.getOwnPropertyNames(m)) {\n      if (k[0] === '_' && !BENIGN_UNDERSCORE.has(k)) return true;\n    }\n    return false;\n  }\n  function hasToolCalls(m) { return m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0; }\n  function isTextCall(m) { return m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().startsWith('[CALL:'); }\n  function isCallMsg(m) { return hasToolCalls(m) || isTextCall(m); }\n  function isDelegateCall(m) {\n    if (hasToolCalls(m)) return m.tool_calls.some((tc) => DELEGATE_TOOLS.has(tc && tc.function && tc.function.name));\n    if (isTextCall(m)) {\n      const t = m.content.trim();\n      return Array.from(DELEGATE_TOOLS).some((name) => t.startsWith('[CALL: ' + name) || t.startsWith('[CALL:' + name));\n    }\n    return false;\n  }\n  // 先找出所有委派呼叫的 tool_call_id，其結果也不收\n  function collectDelegateIds(arr) {\n    const ids = new Set();\n    for (const m of arr) {\n      if (!hasToolCalls(m)) continue;\n      for (const tc of m.tool_calls) {\n        if (tc && tc.id && DELEGATE_TOOLS.has(tc.function && tc.function.name)) ids.add(tc.id);\n      }\n    }\n    return ids;\n  }\n  // 可以收進執行紀錄框的成員：工具呼叫（非委派）、工具結果（非委派的結果）\n  function isMember(m, delegateIds) {\n    if (!m || typeof m !== 'object') return false;\n    if (m._domainFolded) return false; // 根層級委派的那一則：畫面由領域框呈現，不進根層級的框\n    if (m.role === 'tool') return !delegateIds.has(m.tool_call_id);\n    if (isCallMsg(m)) return !isDelegateCall(m);\n    return false;\n  }\n\n  // 把訊息陣列切成「一般訊息」與「工具執行紀錄」。連續的成員才會成為同一框；\n  // 中間被一般訊息（例如模型的文字回答）或委派呼叫打斷就分成兩框。\n  function groupToolRuns(messages) {\n    const out = [];\n    const arr = Array.isArray(messages) ? messages : [];\n    const delegateIds = collectDelegateIds(arr);\n    let run = [];\n    const flush = () => {\n      if (!run.length) return;\n      if (run.some(isCallMsg)) out.push({ run: true, msgs: run });\n      else run.forEach((msg) => out.push({ run: false, msg }));\n      run = [];\n    };\n    for (const m of arr) {\n      if (isMember(m, delegateIds)) run.push(m);\n      else { flush(); out.push({ run: false, msg: m }); }\n    }\n    flush();\n    return out;\n  }\n\n  // 框裡的每一筆：模型的文字（有的話）、工具呼叫、工具結果。結果依 tool_call_id 找回工具名稱。\n  // opts.names：可選的共用對照表（tool_call_id → 工具名稱）；逐則呼叫時把同一份傳進來，結果才找得回名稱\n  function runEntries(msgs, opts) {\n    const clean = (opts && typeof opts.clean === 'function') ? opts.clean : (s) => s;\n    const names = (opts && opts.names) || {};\n    const out = [];\n    for (const m of Array.isArray(msgs) ? msgs : []) {\n      if (m.role === 'assistant') {\n        if (isTextCall(m)) { out.push({ kind: 'call', line: '⚙️ ' + clean(m.content.trim()) }); continue; }\n        const text = typeof m.content === 'string' ? m.content.trim() : '';\n        if (text) out.push({ kind: 'text', line: '💬 ' + clean(text) });\n        for (const tc of m.tool_calls || []) {\n          const name = (tc && tc.function && tc.function.name) || '?';\n          const args = (tc && tc.function && tc.function.arguments) || '';\n          if (tc && tc.id) names[tc.id] = name;\n          out.push({ kind: 'call', line: '⚙️ 呼叫工具：' + name + '(' + clean(String(args)) + ')' });\n        }\n      } else if (m.role === 'tool') {\n        const name = names[m.tool_call_id] || '';\n        const body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);\n        out.push({ kind: 'result', line: '↳ 工具結果' + (name ? '（' + name + '）' : '') + '：' + clean(String(body == null ? '' : body)) });\n      }\n    }\n    return out;\n  }\n\n  // 匯出用：一個 <details> 框，格式與領域的執行紀錄一致（``` 會被換成 '''，避免撐破程式區塊）\n  function runMarkdown(msgs, opts) {\n    const entries = runEntries(msgs, opts);\n    const body = entries.map((e) => String(e.line).replace(/```/g, \"'''\")).join('\\n');\n    return [\n      '### 🔧 工具呼叫與結果',\n      '<details><summary>執行紀錄（' + entries.length + ' 筆：工具呼叫與結果）</summary>',\n      '```text\\n' + body + '\\n```',\n      '</details>',\n    ].join('\\n\\n');\n  }\n\n  return { groupToolRuns, runEntries, runMarkdown, isRich, isMember, isDelegateCall, DELEGATE_TOOLS };\n});\n";
 /* TOOLRUN-END */
+/* SCHEDULECORE-BEGIN */
+const FA_SCHEDULE_CORE_SRC = "// schedule_core.js — 排程器的純函式核心（不碰 DOM、不做 I/O、不呼叫模型；node 與瀏覽器都能跑）。\n//\n// 一個排程 = 一個任務（title＋prompt）＋一個時間規則（spec）。到點時由外層（floating-assistant.js）開一個獨立對話、\n// 把 prompt 丟進去執行；這裡只負責「什麼時候該跑、要不要跳過、下一次／上一次是什麼時候、存檔」。\n//\n// 時間規則 spec（時間用本機時區）：\n//   { kind: 'once', at: ms }\n//   { kind: 'interval', everyMinutes: n>=1, startAt: ms }          // 從 startAt 起每 n 分鐘一次\n//   { kind: 'daily', time: 'HH:MM' }                              // 每天\n//   { kind: 'weekly', days: [0..6]（0＝週日）, time: 'HH:MM' }     // 每週指定幾天\n// 結束條件（都可省，省略＝沒有結束時間，無限重複）：\n//   endAt: ms|null（超過就不再觸發）、 maxRuns: 正整數|null（觸發滿這麼多次就結束）\n//\n// 重疊策略 overlap（每個任務各自設定）：\n//   'skip'     （預設）前一次還在跑、又到點 → 這次跳過，留下一筆「已跳過」紀錄（不排隊、不補跑）\n//   'parallel' 不管前一次，照跑（會有兩個獨立對話同時在跑）\n//\n// 錯過的時間（App 關著、睡眠）不補跑：到點檢查時只觸發一次，下一次從「現在」往後算。\n//\n// 用法：\n//   var S = FaScheduleCore.create({ now?: () => ms, store?: { load() -> obj|null, save(obj) }, newId?: () => string, maxLog? })\n//   S.add({ title, prompt, spec, overlap?, endAt?, maxRuns? }) -> { ok, job } | { ok:false, error }\n//   S.update(id, patch) -> { ok, job } | { ok:false, error }    // patch 可含 title、prompt、spec、overlap、endAt、maxRuns、enabled\n//   S.cancel(id) -> { ok }                                       // 取消：不再觸發，紀錄保留\n//   S.setEnabled(id, bool) -> { ok, job }                        // 暫停／恢復（暫停時 nextRunAt 為 null）\n//   S.list({ includeCancelled? }) -> 任務複本陣列（含 status 與下一次、上一次時間）\n//   S.get(id) -> 任務複本 | null\n//   S.due(nowMs?) -> [{ jobId, action:'run'|'skip', scheduledFor, reason? }]   // 會更新狀態（開始、跳過、推進下一次）\n//   S.finish(jobId, { ok, summary?, at? }) -> { ok }             // 一次執行結束（清掉「執行中」）\n//   S.log({ jobId?, limit? }) -> 紀錄（最新在前）\n//   S.nextRunAfter(spec, afterMs) -> ms | null                   // 純函式：下一次觸發時間（嚴格大於 afterMs）\n//   S.validate(spec, opts?) -> { ok, spec, error? }              // 純函式：檢查並正規化時間規則\n//\n// status：active（會再觸發）｜paused（已暫停）｜ended（已達結束條件）｜cancelled（已取消）\n\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.FaScheduleCore = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var DEFAULT_MAX_LOG = 300;\n  var OVERLAPS = { skip: 1, parallel: 1 };\n  var MAX_SEARCH_DAYS = 8;\n\n  function str(v) { return v == null ? '' : String(v); }\n  function pad2(n) { return (n < 10 ? '0' : '') + n; }\n\n  function parseHHMM(s) {\n    var m = /^(\\d{1,2}):(\\d{2})$/.exec(str(s).trim());\n    if (!m) return null;\n    var h = +m[1], mi = +m[2];\n    if (h > 23 || mi > 59) return null;\n    return { h: h, m: mi, text: pad2(h) + ':' + pad2(mi) };\n  }\n\n  function localAt(y, mo, d, h, mi) { return new Date(y, mo, d, h, mi, 0, 0).getTime(); }\n\n  // 檢查並正規化時間規則。回傳新物件，不改傳入的 spec。\n  function validate(spec) {\n    if (!spec || typeof spec !== 'object') return { ok: false, error: '缺少時間規則' };\n    var out = { kind: spec.kind };\n    if (spec.kind === 'once') {\n      var at = Number(spec.at);\n      if (!isFinite(at) || at <= 0) return { ok: false, error: '單次排程需要有效的觸發時間（at）' };\n      out.at = at;\n    } else if (spec.kind === 'interval') {\n      var every = Number(spec.everyMinutes);\n      if (!isFinite(every) || every < 1 || Math.floor(every) !== every) return { ok: false, error: '間隔排程的分鐘數必須是 1 以上的整數' };\n      out.everyMinutes = every;\n      var anchor = spec.startAt == null ? NaN : Number(spec.startAt);\n      if (!isFinite(anchor) || anchor <= 0) return { ok: false, error: '間隔排程需要起算時間（startAt）' };\n      out.startAt = anchor;\n    } else if (spec.kind === 'daily' || spec.kind === 'weekly') {\n      var t = parseHHMM(spec.time);\n      if (!t) return { ok: false, error: '時間格式必須是 HH:MM（24 小時制）' };\n      out.time = t.text;\n      if (spec.kind === 'weekly') {\n        if (!Array.isArray(spec.days) || !spec.days.length) return { ok: false, error: '每週排程至少要選一天' };\n        var seen = {}, days = [];\n        for (var i = 0; i < spec.days.length; i++) {\n          var d = Number(spec.days[i]);\n          if (Math.floor(d) !== d || d < 0 || d > 6) return { ok: false, error: '星期必須是 0（週日）到 6（週六）' };\n          if (!seen[d]) { seen[d] = 1; days.push(d); }\n        }\n        days.sort(function (a, b) { return a - b; });\n        out.days = days;\n      }\n    } else {\n      return { ok: false, error: '不認得的時間規則：' + str(spec.kind) + '（可用 once／interval／daily／weekly）' };\n    }\n    return { ok: true, spec: out };\n  }\n\n  // 下一次觸發時間（嚴格大於 afterMs）。回傳 null 表示不會再觸發（單次已過、或超過 endAt）。\n  function nextRunAfter(spec, afterMs) {\n    var v = validate(spec);\n    if (!v.ok) return null;\n    var s = v.spec, after = Number(afterMs), next = null;\n    // validate 只保留時間規則本身；結束時間從原始 spec 取（spec.endAt 可省）\n    if (spec.endAt != null && spec.endAt !== '') s.endAt = Number(spec.endAt);\n    if (s.kind === 'once') {\n      next = s.at > after ? s.at : null;\n    } else if (s.kind === 'interval') {\n      var step = s.everyMinutes * 60000;\n      if (s.startAt > after) next = s.startAt;\n      else next = s.startAt + (Math.floor((after - s.startAt) / step) + 1) * step;\n    } else {\n      var tp = parseHHMM(s.time), base = new Date(after);\n      var allowed = null;\n      if (s.kind === 'weekly') { allowed = {}; s.days.forEach(function (d) { allowed[d] = 1; }); }\n      for (var k = 0; k < MAX_SEARCH_DAYS && next == null; k++) {\n        var day = new Date(base.getFullYear(), base.getMonth(), base.getDate() + k, tp.h, tp.m, 0, 0);\n        if (allowed && !allowed[day.getDay()]) continue;\n        var cand = day.getTime();\n        if (cand > after) next = cand;\n      }\n    }\n    if (next != null && s.endAt != null && next > s.endAt) return null;\n    return next;\n  }\n\n  function copyJob(j) { return JSON.parse(JSON.stringify(j)); }\n\n  // 任務來源：由遠端任務（別台機器交來的需求）建立的排程才有 origin；本機建立的是 null。\n  function normalizeOrigin(o) {\n    if (!o || typeof o !== 'object') return null;\n    var fromId = str(o.fromId).trim();\n    if (!fromId) return null;\n    return { fromId: fromId, fromName: str(o.fromName).trim() || fromId };\n  }\n\n  // 由「正在執行 schedule_add 的對話」推出來源：對話本身是遠端來的（entry.remote），或它是某個排程的執行對話且該排程來自遠端。\n  // getJob(jobId) -> 任務（含 origin）或 null。找不到來源就回傳 null（＝本機）。\n  function originFromEntry(entry, getJob) {\n    if (!entry || typeof entry !== 'object') return null;\n    if (entry.remote && entry.remote.fromId) return normalizeOrigin({ fromId: entry.remote.fromId, fromName: entry.remote.fromName });\n    if (entry.scheduled && entry.scheduled.jobId && typeof getJob === 'function') {\n      var j = getJob(entry.scheduled.jobId);\n      if (j && j.origin) return normalizeOrigin(j.origin);\n    }\n    return null;\n  }\n\n  // 排程執行產生的對話要不要分享給群組：只有來源是遠端的排程才分享（沿用既有的對話分享機制）。\n  function shouldShareRun(job) { return !!(job && job.origin && job.origin.fromId); }\n\n  function create(opts) {\n    opts = opts || {};\n    var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };\n    var store = opts.store || null;\n    var maxLog = opts.maxLog > 0 ? opts.maxLog : DEFAULT_MAX_LOG;\n    var seq = 0;\n    var newId = typeof opts.newId === 'function' ? opts.newId : function () {\n      seq += 1; return 'sch_' + nowFn().toString(36) + '_' + seq.toString(36) + Math.random().toString(36).slice(2, 6);\n    };\n\n    var state = { jobs: {}, order: [], log: [] };\n    if (store && typeof store.load === 'function') {\n      var loaded = null;\n      try { loaded = store.load(); } catch (_) { loaded = null; }\n      if (loaded && typeof loaded === 'object') {\n        if (loaded.jobs && typeof loaded.jobs === 'object') state.jobs = loaded.jobs;\n        if (Array.isArray(loaded.order)) state.order = loaded.order.filter(function (id) { return state.jobs[id]; });\n        if (Array.isArray(loaded.log)) state.log = loaded.log.slice(0, maxLog);\n        // 重新載入時仍標成執行中的，代表上次還沒結束（App 關掉了）：清掉執行中，留下紀錄\n        Object.keys(state.jobs).forEach(function (id) {\n          var j = state.jobs[id];\n          if (j.running) { j.running = false; j.lastStatus = 'interrupted'; pushLog(state, { type: 'interrupted', jobId: id, at: nowFn(), reason: '上次執行時 App 關閉，未完成' }); }\n        });\n        Object.keys(state.jobs).forEach(function (id) { if (state.order.indexOf(id) < 0) state.order.push(id); });\n      }\n    }\n\n    function save() {\n      if (store && typeof store.save === 'function') {\n        try { store.save(JSON.parse(JSON.stringify(state))); } catch (_) { /* 存檔失敗不影響排程本身 */ }\n      }\n    }\n\n    function pushLog(st, entry) {\n      st.log.unshift(entry);\n      if (st.log.length > maxLog) st.log.length = maxLog;\n    }\n\n    function statusOf(j, now) {\n      if (j.cancelled) return 'cancelled';\n      if (!j.enabled) return 'paused';\n      if (j.nextRunAt == null) return 'ended';\n      return 'active';\n    }\n\n    function view(j) {\n      var c = copyJob(j);\n      c.status = statusOf(j, nowFn());\n      return c;\n    }\n\n    function specWithEnds(j) {\n      var s = copyJob(j.spec);\n      if (j.endAt != null) s.endAt = j.endAt;\n      if (j.maxRuns != null) s.maxRuns = j.maxRuns;\n      return s;\n    }\n\n    function computeNext(j, afterMs) {\n      if (j.cancelled || !j.enabled) return null;\n      if (j.maxRuns != null && j.runs >= j.maxRuns) return null;\n      return nextRunAfter(specWithEnds(j), afterMs);\n    }\n\n    function normalizeEnds(input, errOut) {\n      var endAt = null, maxRuns = null;\n      if (input.endAt != null && input.endAt !== '') {\n        endAt = Number(input.endAt);\n        if (!isFinite(endAt) || endAt <= 0) { errOut.error = '結束時間格式不對'; return null; }\n      }\n      if (input.maxRuns != null && input.maxRuns !== '') {\n        maxRuns = Number(input.maxRuns);\n        if (Math.floor(maxRuns) !== maxRuns || maxRuns < 1) { errOut.error = '最多執行次數必須是 1 以上的整數'; return null; }\n      }\n      return { endAt: endAt, maxRuns: maxRuns };\n    }\n\n    function add(input) {\n      input = input || {};\n      var title = str(input.title).trim(), prompt = str(input.prompt).trim();\n      if (!title) return { ok: false, error: '缺少排程名稱' };\n      if (!prompt) return { ok: false, error: '缺少要執行的內容（prompt）' };\n      var v = validate(input.spec);\n      if (!v.ok) return { ok: false, error: v.error };\n      var overlap = input.overlap == null ? 'skip' : str(input.overlap);\n      if (!OVERLAPS[overlap]) return { ok: false, error: '重疊策略只能是 skip 或 parallel' };\n      var err = {};\n      var ends = normalizeEnds(input, err);\n      if (!ends) return { ok: false, error: err.error };\n      var now = nowFn();\n      var s = v.spec;\n      if (s.kind === 'interval' && s.startAt == null) s.startAt = now;\n      var j = {\n        id: newId(), title: title, prompt: prompt, spec: s, overlap: overlap, origin: normalizeOrigin(input.origin),\n        endAt: ends.endAt, maxRuns: ends.maxRuns, enabled: input.enabled === false ? false : true, cancelled: false,\n        runs: 0, running: false, runningSince: null, lastStartedAt: null, lastRunAt: null, lastStatus: null, lastSummary: null,\n        createdAt: now, updatedAt: now, nextRunAt: null,\n      };\n      j.nextRunAt = computeNext(j, now);\n      state.jobs[j.id] = j; state.order.push(j.id);\n      pushLog(state, { type: 'added', jobId: j.id, at: now, reason: title });\n      save();\n      return { ok: true, job: view(j) };\n    }\n\n    function update(id, patch) {\n      var j = state.jobs[id];\n      if (!j) return { ok: false, error: '找不到這個排程' };\n      if (j.cancelled) return { ok: false, error: '這個排程已取消，不能修改' };\n      patch = patch || {};\n      var next = copyJob(j), now = nowFn(), scheduleChanged = false;\n      if (patch.title != null) { next.title = str(patch.title).trim(); if (!next.title) return { ok: false, error: '排程名稱不能是空的' }; }\n      if (patch.prompt != null) { next.prompt = str(patch.prompt).trim(); if (!next.prompt) return { ok: false, error: '內容不能是空的' }; }\n      if (patch.overlap != null) { if (!OVERLAPS[str(patch.overlap)]) return { ok: false, error: '重疊策略只能是 skip 或 parallel' }; next.overlap = str(patch.overlap); }\n      if (patch.spec != null) {\n        var v = validate(patch.spec);\n        if (!v.ok) return { ok: false, error: v.error };\n        next.spec = v.spec; if (v.spec.kind === 'interval' && patch.spec.startAt == null) next.spec.startAt = now;\n        scheduleChanged = true;\n      }\n      if (patch.endAt !== undefined || patch.maxRuns !== undefined) {\n        var err = {};\n        var ends = normalizeEnds({ endAt: patch.endAt !== undefined ? patch.endAt : next.endAt, maxRuns: patch.maxRuns !== undefined ? patch.maxRuns : next.maxRuns }, err);\n        if (!ends) return { ok: false, error: err.error };\n        next.endAt = ends.endAt; next.maxRuns = ends.maxRuns; scheduleChanged = true;\n      }\n      if (patch.enabled !== undefined) { next.enabled = !!patch.enabled; scheduleChanged = true; }\n      next.updatedAt = now;\n      if (scheduleChanged) next.nextRunAt = computeNext(next, now);\n      // 只有 spec 相關欄位改變時才重算；執行中的不影響（finish 時不動 nextRunAt）\n      state.jobs[id] = next;\n      pushLog(state, { type: 'updated', jobId: id, at: now, reason: Object.keys(patch).join(',') });\n      save();\n      return { ok: true, job: view(next) };\n    }\n\n    function setEnabled(id, on) { return update(id, { enabled: !!on }); }\n\n    function cancel(id) {\n      var j = state.jobs[id];\n      if (!j) return { ok: false, error: '找不到這個排程' };\n      if (j.cancelled) return { ok: true };\n      j.cancelled = true; j.enabled = false; j.nextRunAt = null; j.updatedAt = nowFn();\n      pushLog(state, { type: 'cancelled', jobId: id, at: j.updatedAt, reason: j.title });\n      save();\n      return { ok: true };\n    }\n\n    function list(opts2) {\n      var includeCancelled = !!(opts2 && opts2.includeCancelled);\n      var now = nowFn();\n      return state.order.map(function (id) { return state.jobs[id]; })\n        .filter(function (j) { return j && (includeCancelled || !j.cancelled); })\n        .map(function (j) { var c = view(j); c.status = statusOf(j, now); return c; });\n    }\n\n    function get(id) { var j = state.jobs[id]; return j ? view(j) : null; }\n\n    function due(nowArg) {\n      var now = nowArg == null ? nowFn() : Number(nowArg), out = [], changed = false;\n      state.order.forEach(function (id) {\n        var j = state.jobs[id];\n        if (!j || j.cancelled || !j.enabled || j.nextRunAt == null || j.nextRunAt > now) return;\n        var scheduledFor = j.nextRunAt;\n        if (j.running && j.overlap === 'skip') {\n          out.push({ jobId: id, action: 'skip', scheduledFor: scheduledFor, reason: '前一次還在執行，這次跳過' });\n          pushLog(state, { type: 'skipped', jobId: id, at: now, scheduledFor: scheduledFor, reason: '前一次還在執行（' + j.lastStartedAt + '起），這次跳過' });\n        } else {\n          j.runs += 1; j.running = true; j.runningSince = now; j.lastStartedAt = now;\n          out.push({ jobId: id, action: 'run', scheduledFor: scheduledFor });\n          pushLog(state, { type: 'started', jobId: id, at: now, scheduledFor: scheduledFor, reason: '第 ' + j.runs + ' 次' });\n        }\n        // 錯過的不補跑：下一次一律從「現在」往後算\n        j.nextRunAt = computeNext(j, now);\n        if (j.nextRunAt == null) j.endedAt = now;\n        changed = true;\n      });\n      if (changed) save();\n      return out;\n    }\n\n    function finish(id, res) {\n      var j = state.jobs[id];\n      if (!j) return { ok: false, error: '找不到這個排程' };\n      res = res || {};\n      var at = res.at == null ? nowFn() : Number(res.at);\n      j.running = false; j.runningSince = null; j.lastRunAt = at;\n      j.lastStatus = res.ok === false ? 'failed' : 'done';\n      j.lastSummary = res.summary == null ? null : str(res.summary).slice(0, 300);\n      pushLog(state, { type: res.ok === false ? 'failed' : 'finished', jobId: id, at: at, reason: j.lastSummary || '' });\n      save();\n      return { ok: true };\n    }\n\n    function log(opts2) {\n      var limit = opts2 && opts2.limit > 0 ? opts2.limit : maxLog;\n      var jobId = opts2 && opts2.jobId;\n      return state.log.filter(function (e) { return !jobId || e.jobId === jobId; }).slice(0, limit).map(function (e) { return JSON.parse(JSON.stringify(e)); });\n    }\n\n    function exportState() { return JSON.parse(JSON.stringify(state)); }\n\n    return {\n      add: add, update: update, setEnabled: setEnabled, cancel: cancel, list: list, get: get,\n      due: due, finish: finish, log: log, exportState: exportState,\n      nextRunAfter: nextRunAfter, validate: validate,\n    };\n  }\n\n  return { create: create, nextRunAfter: nextRunAfter, validate: validate, parseHHMM: parseHHMM, localAt: localAt, normalizeOrigin: normalizeOrigin, originFromEntry: originFromEntry, shouldShareRun: shouldShareRun };\n}));\n";
+/* SCHEDULECORE-END */
 /* FALLBACKDOM-BEGIN */
 const FA_FALLBACK_DOMAIN_SRC = "// 根層級（主對話）要呼叫工具時的退路選擇（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n//\n// 規則（2026-12-04 領導修正，使用者原話）：根層級不自己直接跑工具，一律走領域：\n//   配到領域 → 委派給配到的那個領域\n//   沒配到領域且有「預設領域」（設定 primaryDomainPreference）→ 預設領域\n//   沒配到領域也沒有預設 → 精簡領域（鍵 lean，只帶基本讀取工具；缺工具走 request_additional_tools）\n//   不是「認識所有工具」的 general：general 的系統提示是完整壓縮索引，太重，不適合當退路。\n// 同一回合委派成功後，根層級不再直接跑工具（blocked）；委派失敗才退回根層級直接執行（安全網）。\n// 預設領域設了但不存在、停用、或已在這次委派被排除：視同沒設定，退回精簡領域。\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.FaFallbackDomain = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  const MINIMAL = 'lean';\n\n  // opts: { domains: 領域表, preference: 設定的預設領域鍵（可空）, exclude: 這次不能用的鍵陣列 }\n  // 回傳 { key, why }：key 為 null 表示沒有任何退路（呼叫端維持原本行為）\n  function pickFallbackDomainKey(opts) {\n    const domains = (opts && opts.domains) || {};\n    const excl = new Set((opts && opts.exclude) || []);\n    const usable = (k) => !!k && !excl.has(k) && !!domains[k] && domains[k].enabled !== false;\n    const pref = String((opts && opts.preference) == null ? '' : opts.preference).trim();\n    if (pref && usable(pref)) return { key: pref, why: 'preference' };\n    if (usable(MINIMAL)) return { key: MINIMAL, why: pref ? 'preference-missing' : 'minimal' };\n    return { key: null, why: 'none' };\n  }\n\n  // 路由結果是否屬於「沒配到領域」：失敗、或沒有選出任何領域\n  function needsFallback(routed) {\n    return !routed || !routed.ok || !Array.isArray(routed.domains) || routed.domains.length === 0;\n  }\n\n  // 不攔的工具：委派與申請類（它們本來就是流程本身）。\n  const NEVER_REDIRECT = new Set([\"delegate_to_subagent\", \"request_additional_tools\", \"request_additional_tool\", \"get_tool_details\"]);\n  // opts: { fnName, routeHasDomain（這回合路由已配到領域）, hasFallback（有預設或精簡領域可用）,\n  //         turnFallback（這回合已委派過的結果：{ok}，沒有則 null） }\n  // 回傳：run＝根層級照舊直接執行（只剩委派失敗的安全網）；delegate＝委派給配到的領域或退路領域；blocked＝這回合已委派成功，不再直接用工具\n  function rootCallAction(opts) {\n    const o = opts || {};\n    if (!o.fnName || NEVER_REDIRECT.has(o.fnName)) return \"run\";\n    if (o.turnFallback && o.turnFallback.ok) return \"blocked\";\n    if (o.turnFallback) return \"run\"; // 已試過委派但失敗：安全網，維持原本行為，不再重複委派\n    if (o.routeHasDomain) return \"delegate\";\n    if (!o.hasFallback) return \"run\";\n    return \"delegate\";\n  }\n\n  return { pickFallbackDomainKey, needsFallback, rootCallAction, NEVER_REDIRECT, MINIMAL };\n});\n";
 /* FALLBACKDOM-END */
@@ -124971,6 +124974,8 @@ class FloatingAssistant {
         this._startFestivalTimer();
         if (this._chatListEnabled) this._chatListInit().catch((err) => console.warn('對話清單初始化失敗:', err));
         this._registerBuiltinAiTools();
+        this._registerScheduleTools();   // 排程器：對話工具＋每 30 秒檢查一次到點（見 _schedStart）
+        this._schedStart();
         // 2026-10-10：記下「引擎自己內建」的工具名稱；之後才登記進來、又不屬於任何領域的工具就是沒有歸類的宿主工具
         // （宿主頁面只用register_openai_tool掛、沒有register_domain的），見_getOrphanHostToolNames()。
         this._builtinToolNameSnapshot = new Set(Object.keys(this.tools));
@@ -127280,6 +127285,244 @@ ${fnData.code}
             `);
             return runner(args, helpers);
         };
+    }
+
+    // ==== 排程器（2026-12）====
+    // 時間規則與存檔在 renderer/src/schedule/schedule_core.js（嵌入後用 FA_SCHEDULE_CORE_SRC 載入）。
+    // 這裡負責：每 30 秒檢查到點、到點開一個獨立對話（標記是排程器執行）、對話工具、排程畫面。
+    // 限制：排程只在這個頁面（App 或分頁）開著的時候才會觸發；關掉就不跑，錯過的不補跑。
+    _schedCore() {
+        if (!this._schedCoreMod) { const holder = { exports: {} }; new Function('module', FA_SCHEDULE_CORE_SRC)(holder); this._schedCoreMod = holder.exports; }
+        return this._schedCoreMod;
+    }
+    _schedEngine() {
+        if (!this._sched) {
+            const KEY = 'fa_schedule_v1';
+            const store = {
+                load: () => { try { const raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : null; } catch (_) { return null; } },
+                save: (obj) => { try { localStorage.setItem(KEY, JSON.stringify(obj)); } catch (_) { /* 存不進去不影響排程本身 */ } },
+            };
+            this._sched = this._schedCore().create({ store: store, maxLog: 300 });
+        }
+        return this._sched;
+    }
+    _schedPad(n) { return (n < 10 ? '0' : '') + n; }
+    _schedFmt(ms) {
+        if (ms == null || !isFinite(Number(ms))) return '—';
+        const d = new Date(Number(ms));
+        return d.getFullYear() + '-' + this._schedPad(d.getMonth() + 1) + '-' + this._schedPad(d.getDate()) + ' ' + this._schedPad(d.getHours()) + ':' + this._schedPad(d.getMinutes());
+    }
+    _schedDescribe(spec, job) {
+        const DAYS = ['日', '一', '二', '三', '四', '五', '六'];
+        let s;
+        if (spec.kind === 'once') s = '單次 ' + this._schedFmt(spec.at);
+        else if (spec.kind === 'interval') s = '每 ' + spec.everyMinutes + ' 分鐘';
+        else if (spec.kind === 'daily') s = '每天 ' + spec.time;
+        else if (spec.kind === 'weekly') s = '每週' + (spec.days || []).map((d) => DAYS[d]).join('、') + ' ' + spec.time;
+        else s = String(spec.kind);
+        if (job && job.maxRuns != null) s += ' ・最多 ' + job.maxRuns + ' 次';
+        if (job && job.endAt != null) s += ' ・結束於 ' + this._schedFmt(job.endAt);
+        else if (!job || job.maxRuns == null) s += ' ・無結束時間（一直重複）';
+        return s;
+    }
+    _schedTimeArg(v) {
+        if (v == null || v === '') return null;
+        if (typeof v === 'number') return v;
+        const s = String(v).trim();
+        if (/^\d+$/.test(s)) return Number(s);
+        const t = Date.parse(s);
+        return isFinite(t) ? t : null;
+    }
+    // 工具參數 → 時間規則（與 schedule_core.validate 的格式一致）
+    _schedArgsToSpec(p) {
+        const kind = String(p.kind || '').trim();
+        if (kind === 'once') return { kind: kind, at: this._schedTimeArg(p.at) };
+        if (kind === 'interval') return { kind: kind, everyMinutes: p.every_minutes == null ? null : Number(p.every_minutes), startAt: this._schedTimeArg(p.start_at) || Date.now() };
+        if (kind === 'daily') return { kind: kind, time: p.time };
+        if (kind === 'weekly') return { kind: kind, days: Array.isArray(p.days) ? p.days.map(Number) : p.days, time: p.time };
+        return { kind: kind };
+    }
+    _schedEndsArgs(p) {
+        const out = {};
+        if (p.end_at !== undefined) out.endAt = p.end_at === null || p.end_at === '' ? null : this._schedTimeArg(p.end_at);
+        if (p.max_runs !== undefined) out.maxRuns = p.max_runs === null || p.max_runs === '' ? null : Number(p.max_runs);
+        return out;
+    }
+    _schedJobView(j) {
+        return {
+            id: j.id, title: j.title, prompt: j.prompt, status: j.status,
+            schedule: this._schedDescribe(j.spec, j),
+            overlap: j.overlap, 下一次觸發: this._schedFmt(j.nextRunAt), 上一次觸發: this._schedFmt(j.lastRunAt),
+            已執行次數: j.runs, 上一次結果: j.lastStatus || null, 執行中: !!j.running,
+        };
+    }
+    _schedStart() {
+        if (this._schedTimer) return;
+        this._schedTimer = setInterval(() => { try { this._schedTick(); } catch (err) { this._log('⚠️ 排程器檢查失敗：' + String((err && err.message) || err)); } }, 30000);
+    }
+    _schedTick() {
+        if (!this._chatIndex) return;   // 對話清單還沒載好，下一輪再說
+        const eng = this._schedEngine();
+        const items = eng.due(Date.now());
+        items.forEach((it) => {
+            const job = eng.get(it.jobId); if (!job) return;
+            if (it.action === 'skip') { this._log('⏭ 排程「' + job.title + '」前一次還在執行，這次（' + this._schedFmt(it.scheduledFor) + '）跳過，已留紀錄'); return; }
+            this._schedRunJob(job, it.scheduledFor);
+        });
+        if (items.length) this._schedRefreshPanel();
+    }
+    // 到點：開一個獨立對話（標題與開頭都標明是排程器執行），把 prompt 丟進去跑，跑完回報結果到排程紀錄。
+    async _schedRunJob(job, scheduledFor) {
+        const eng = this._schedEngine();
+        try {
+            const id = await this._schedCreateChat(job, scheduledFor);
+            const cctx = await this._chatCtxLoad(id);
+            const run = this._chatRunner(cctx);
+            const text = '【排程器執行】排程「' + job.title + '」於 ' + this._schedFmt(scheduledFor) + ' 觸發。\n\n' + job.prompt;
+            await Promise.resolve().then(() => run.executeChat(text));
+            const ui = cctx.messages.map((m) => m && m.role).lastIndexOf('user');
+            const why = ui >= 0 ? run._turnFailureText(ui) : '';
+            eng.finish(job.id, { ok: !why, summary: why ? why : '完成，結果在對話「⏰ ' + job.title + '」', at: Date.now() });
+        } catch (err) {
+            this._log('⚠️ 排程「' + job.title + '」執行失敗：' + String((err && err.message) || err));
+            eng.finish(job.id, { ok: false, summary: String((err && err.message) || err), at: Date.now() });
+        }
+        this._schedRefreshPanel();
+    }
+    async _schedCreateChat(job, scheduledFor) {
+        const id = this._chatNewId('c');
+        const now = Date.now();
+        // 來源是遠端的排程：執行對話分享給群組（沿用既有的對話分享機制：shared 旗標＋_rgPushChats）；本機的排程不分享
+        const share = this._schedCore().shouldShareRun(job);
+        this._chatIndex.chats.push({ id: id, title: '⏰ ' + job.title, groupId: null, createdAt: now, updatedAt: now, scheduled: { jobId: job.id, scheduledFor: scheduledFor }, shared: share });
+        this._chatCtxs.set(id, this._chatCtxNew(id));
+        await this._saveChatIndex();
+        try { this._renderChatList(); } catch (_) { /* 清單畫面不在也沒關係 */ }
+        if (share) { this._log('⏰ 排程「' + job.title + '」來自遠端，這次執行的對話已分享給群組'); try { this._rgPushChats(); } catch (_) { /* 沒有群組時不影響執行 */ } }
+        const run = this._chatRunner(this._chatCtxs.get(id));
+        run._pushAssistantMessage('⏰ **排程器執行的結果**\n\n排程「' + job.title + '」（預定 ' + this._schedFmt(scheduledFor) + '）。這個對話是排程器自動開的，不是你手動開的；同一排程每次執行都會各開一個新對話。', null);
+        try { run._persistChatHistory(); } catch (_) { /* 存檔失敗不影響執行 */ }
+        return id;
+    }
+    _registerScheduleTools() {
+        const app = this;
+        const parse = async (raw) => { let p = {}; try { p = await app.repairJsonPayload(String(raw || '{}')); } catch (_) { p = {}; } return p || {}; };
+        const timeProps = {
+            kind: { type: 'string', enum: ['once', 'interval', 'daily', 'weekly'], description: 'once=單次；interval=每 every_minutes 分鐘；daily=每天；weekly=每週' },
+            at: { type: 'string', description: 'kind=once 時必填，觸發時間（YYYY-MM-DD HH:MM 本機時間，或 ISO 字串）' },
+            every_minutes: { type: 'integer', description: 'kind=interval 時必填，1 以上的整數分鐘' },
+            start_at: { type: 'string', description: 'kind=interval 選填，起算時間；不給就從現在算' },
+            time: { type: 'string', description: 'kind=daily／weekly 時必填，HH:MM（24 小時）' },
+            days: { type: 'array', items: { type: 'integer' }, description: 'kind=weekly 時必填，0=週日 … 6=週六' },
+            end_at: { type: 'string', description: '選填，結束時間；不給＝沒有結束時間，無限重複' },
+            max_runs: { type: 'integer', description: '選填，最多執行幾次；不給＝不限' },
+            overlap: { type: 'string', enum: ['skip', 'parallel'], description: '選填，前一次還在跑、又到點時：skip（預設）＝跳過並留紀錄；parallel＝照跑' },
+        };
+        this.register_openai_tool('schedule_add',
+            '新增排程：到點時自動開一個獨立對話，把 prompt 丟進去執行，該對話會標記是排程器執行的。時間用本機時間。沒有結束時間就一直重複。如果是在遠端機器交來的需求（遠端來的對話）裡建立的排程，每次執行產生的對話會分享給群組；本機建立的不分享。',
+            async function (raw) {
+                const p = await parse(raw);
+                const eng = app._schedEngine();
+                // 來源：正在執行這個工具的對話若是遠端來的（或是來自遠端的排程的執行對話），這個排程記成遠端來源，執行對話會分享出去
+                const ctxId = this && this._ctx ? this._ctx.id : null;
+                const origin = app._schedCore().originFromEntry(ctxId ? app._chatEntry(ctxId) : null, (jid) => eng.get(jid));
+                const r = eng.add({ title: p.title, prompt: p.prompt, spec: app._schedArgsToSpec(p), overlap: p.overlap, endAt: app._schedEndsArgs(p).endAt, maxRuns: app._schedEndsArgs(p).maxRuns, origin: origin });
+                if (!r.ok) return JSON.stringify({ ok: false, error: r.error });
+                app._schedRefreshPanel();
+                return JSON.stringify({ ok: true, job: app._schedJobView(r.job) });
+            },
+            { type: 'object', properties: Object.assign({ title: { type: 'string' }, prompt: { type: 'string', description: '到點時要執行的內容（會開新對話送出）' } }, timeProps), required: ['title', 'prompt', 'kind'], additionalProperties: false });
+        this.register_openai_tool('schedule_list',
+            '列出所有排程（不含已取消的）：每個排程的下一次觸發時間、上一次觸發時間、狀態；並附最近的排程紀錄（含跳過）。無參數。',
+            async function () {
+                const eng = app._schedEngine();
+                return JSON.stringify({ ok: true, jobs: eng.list().map((j) => app._schedJobView(j)), recentLog: eng.log({ limit: 20 }).map((e) => ({ 時間: app._schedFmt(e.at), 類型: e.type, 排程: (eng.get(e.jobId) || {}).title || e.reason || '', 說明: e.reason || '' })) });
+            },
+            { type: 'object', properties: {}, additionalProperties: false });
+        this.register_openai_tool('schedule_update',
+            '修改排程（只給要改的欄位）。enabled=false 是暫停、true 是恢復。改時間規則會立刻重算下一次觸發時間。',
+            async function (raw) {
+                const p = await parse(raw);
+                const patch = {};
+                if (p.title !== undefined) patch.title = p.title;
+                if (p.prompt !== undefined) patch.prompt = p.prompt;
+                if (p.overlap !== undefined) patch.overlap = p.overlap;
+                if (p.enabled !== undefined) patch.enabled = !!p.enabled;
+                if (p.kind !== undefined) patch.spec = app._schedArgsToSpec(p);
+                Object.assign(patch, app._schedEndsArgs(p));
+                const r = app._schedEngine().update(String(p.id || ''), patch);
+                if (!r.ok) return JSON.stringify({ ok: false, error: r.error });
+                app._schedRefreshPanel();
+                return JSON.stringify({ ok: true, job: app._schedJobView(r.job) });
+            },
+            { type: 'object', properties: Object.assign({ id: { type: 'string', description: '排程 id（先用 schedule_list 查）' }, title: { type: 'string' }, prompt: { type: 'string' }, enabled: { type: 'boolean' } }, timeProps), required: ['id'], additionalProperties: false });
+        this.register_openai_tool('schedule_cancel',
+            '取消排程：之後不再觸發，但過去的紀錄保留。id 用 schedule_list 查。',
+            async function (raw) {
+                const p = await parse(raw);
+                const r = app._schedEngine().cancel(String(p.id || ''));
+                app._schedRefreshPanel();
+                return JSON.stringify(r.ok ? { ok: true } : { ok: false, error: r.error });
+            },
+            { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false });
+        this.register_openai_tool('schedule_open_panel',
+            '打開排程畫面，可以看到每個排程的下一次觸發時間、上一次觸發時間與紀錄。無參數。',
+            async function () { app._schedOpenPanel(); return JSON.stringify({ ok: true }); },
+            { type: 'object', properties: {}, additionalProperties: false });
+    }
+    _schedOpenPanel() {
+        let box = document.getElementById('fa-sched-panel');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'fa-sched-panel';
+            box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:2147483000;display:flex;align-items:center;justify-content:center;';
+            box.innerHTML = '<div style="background:#fff;color:#222;border-radius:10px;padding:16px;width:min(820px,94vw);max-height:84vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.3);font-size:13px">'
+                + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="font-size:16px">⏰ 排程</b><button data-act="close">關閉</button></div>'
+                + '<div style="color:#666;margin-bottom:8px">排程只在這個頁面開著時才會觸發；錯過的時間不補跑。執行結果在各自的對話裡（標題是「⏰」開頭）。</div>'
+                + '<div id="fa-sched-body"></div></div>';
+            box.addEventListener('click', (e) => {
+                if (e.target === box) { box.style.display = 'none'; return; }
+                const btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+                if (!btn) return;
+                const act = btn.getAttribute('data-act'), id = btn.getAttribute('data-id');
+                const eng = this._schedEngine();
+                if (act === 'close') box.style.display = 'none';
+                else if (act === 'pause') eng.setEnabled(id, false);
+                else if (act === 'resume') eng.setEnabled(id, true);
+                else if (act === 'cancel') { const j = eng.get(id); if (j && window.confirm('取消排程「' + j.title + '」？紀錄會保留。')) eng.cancel(id); }
+                this._schedRefreshPanel();
+            });
+            document.body.appendChild(box);
+        }
+        box.style.display = 'flex';
+        this._schedRefreshPanel();
+    }
+    _schedRefreshPanel() {
+        const box = document.getElementById('fa-sched-panel');
+        if (!box || box.style.display === 'none') return;
+        const body = document.getElementById('fa-sched-body'); if (!body) return;
+        const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const eng = this._schedEngine();
+        const jobs = eng.list();
+        const STATUS = { active: '啟用中', paused: '已暫停', ended: '已結束', cancelled: '已取消' };
+        let html = '<table style="width:100%;border-collapse:collapse"><tr style="text-align:left;border-bottom:1px solid #ddd"><th>名稱</th><th>時間規則</th><th>狀態</th><th>上一次觸發</th><th>下一次觸發</th><th>次數</th><th>重疊</th><th></th></tr>';
+        if (!jobs.length) html += '<tr><td colspan="8" style="padding:12px;color:#888">目前沒有排程。可以直接跟 AI 說「每天早上九點…」來新增。</td></tr>';
+        jobs.forEach((j) => {
+            const ops = j.status === 'active' ? '<button data-act="pause" data-id="' + esc(j.id) + '">暫停</button>' : (j.status === 'paused' ? '<button data-act="resume" data-id="' + esc(j.id) + '">恢復</button>' : '');
+            html += '<tr style="border-bottom:1px solid #eee;vertical-align:top"><td><b>' + esc(j.title) + '</b>' + (j.origin ? '<div style="color:#06c">來自遠端：' + esc(j.origin.fromName) + '（執行對話會分享給群組）</div>' : '') + '<div style="color:#888;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(j.prompt) + '</div></td>'
+                + '<td>' + esc(this._schedDescribe(j.spec, j)) + '</td><td>' + (STATUS[j.status] || j.status) + (j.lastStatus === 'failed' ? '<div style="color:#c00">上次失敗</div>' : '') + '</td>'
+                + '<td>' + esc(this._schedFmt(j.lastRunAt)) + '</td><td>' + esc(this._schedFmt(j.nextRunAt)) + '</td><td>' + j.runs + (j.maxRuns != null ? ' / ' + j.maxRuns : '') + '</td>'
+                + '<td>' + (j.overlap === 'parallel' ? '照跑' : '跳過') + '</td>'
+                + '<td style="white-space:nowrap">' + ops + (j.status === 'cancelled' ? '' : ' <button data-act="cancel" data-id="' + esc(j.id) + '">取消</button>') + '</td></tr>';
+        });
+        html += '</table><div style="margin-top:14px;font-weight:bold">最近紀錄</div><table style="width:100%;border-collapse:collapse;font-size:12px">';
+        const LOGT = { added: '新增', updated: '修改', started: '開始執行', finished: '完成', failed: '失敗', skipped: '跳過', cancelled: '取消', interrupted: '中斷' };
+        eng.log({ limit: 30 }).forEach((e) => {
+            const job = eng.get(e.jobId);
+            html += '<tr style="border-bottom:1px solid #f0f0f0"><td>' + esc(this._schedFmt(e.at)) + '</td><td>' + esc(LOGT[e.type] || e.type) + '</td><td>' + esc(job ? job.title : '') + '</td><td style="color:#666">' + esc(e.reason || '') + '</td></tr>';
+        });
+        html += '</table>';
+        body.innerHTML = html;
     }
 
     _registerBuiltinAiTools() {

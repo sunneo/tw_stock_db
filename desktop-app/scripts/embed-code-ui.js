@@ -263,6 +263,8 @@ embed('renderer/src/chat/handoff.js', 'SUBCHATHANDOFF-BEGIN', 'SUBCHATHANDOFF-EN
 embed('renderer/src/chat/sub_status.js', 'SUBCHATSTATUS-BEGIN', 'SUBCHATSTATUS-END', 'FA_SUBCHAT_STATUS_SRC');
 // 工具呼叫與結果的執行紀錄框（renderer/src/chat/tool_run.js，純函式、UMD）：沒配到領域時，連續的工具呼叫與結果收進同一框（畫面與匯出）。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/tool_run.js', 'TOOLRUN-BEGIN', 'TOOLRUN-END', 'FA_TOOL_RUN_SRC');
+// 排程器的時間規則與任務儲存（renderer/src/schedule/schedule_core.js，純函式、UMD）：排程器接線在 floating-assistant.js 的 _schedEngine()。
+embed('renderer/src/schedule/schedule_core.js', 'SCHEDULECORE-BEGIN', 'SCHEDULECORE-END', 'FA_SCHEDULE_CORE_SRC');
 // 沒配到領域的退路（renderer/src/chat/fallback_domain.js，純函式、UMD）：有預設領域用預設領域，沒有才用最簡領域 general。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/fallback_domain.js', 'FALLBACKDOM-BEGIN', 'FALLBACKDOM-END', 'FA_FALLBACK_DOMAIN_SRC');
 // 根層級路由門檻的訊息（renderer/src/chat/route_deadline.js，純函式、UMD）：門檻到了改用字詞比對，路由器晚回只記紀錄。同上，嵌入後用 new Function 載入。
