@@ -3639,3 +3639,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **量測 A/B/A（Diablo 50 秒同腳本）**：town >44 秒 median 0.092（341p）/0.101（341s）→0.066（341r）/0.067（341t）秒/幀；>47 秒 0.080/0.081→0.062/0.062。PeekMessage hostMs 2495→1566ms（poll 次數反而 9448→16323）。截圖 goal files diablo-town/menu-2026-12-20-341.png 目視乾淨，town3 hash 與 baseline 一致；wav 約 7.3MB。回歸 tcache_store 8、pcm_bridge 9、host_shims 16、virtual_media 7 綠。
 - **未關**：town 破 0.05 秒/幀（現 0.066）、intro race 本體、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
 - **下一步**：(1) town 真查 trap 成本（Peek real-call 約 4ms/次、StretchDIBits guest 約 2.8ms/次）與 DispatchMessage cb 內 guest 成本。(2) WinQuake span 群 idiom＋同 present 路徑受益驗證。(3) intro race 卡住跑 32-word mem 定案 one-shot timer。
+
+## 2.281 sampler gui copy lazy 修正 town 量測口徑，median >44 秒 0.073→0.050-0.058 秒/幀（A/B/A）；trap 子計時定點（2026-12-20 09:4x 輪，Muse 推進）
+
+- **實查**：worker HEAD 600545731（§2.280）、主 repo PATCH_VERSION=806 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **發現**：town bucket（250ms）Peek 約 3 次 excl 約 31ms＝約 10ms/次；大項是 sampler gui_frame 逐像素 copy（1024x768 微基準 5.02ms/幀）同步在 flush 鏈內，灌水 frame interval/sysTop，產品端無此成本。先前 town median 含約 5ms/幀量測開銷。
+- **實作**：sampler 全幀 gui_frame 只留 rgba 參考、shot/dump/錄影/結束才 materialize（Uint32 swap）；partial 先 materialize 再合成；SAMPLER_GUI_LAZY=0 回舊路徑。m0_run hostStats 子計時 peekRealMs/peekReflushMs/stretchMs/guiFlushMs。bundle worker326.js 1029086 bytes。
+- **量測 A/B/A（Diablo 50 秒同腳本）**：town >44 秒 median lazy 0.058（342c）/0.050（342e）vs lazy=0 0.073（342d）秒/幀；>47 秒 0.041/0.049 vs 0.064；p90 約 0.14-0.15。peekRealMs 925/972 vs 1549、guiFlushMs 1121/1127 vs 1747。明言：量測口徑修正非產品加速；修正後 town 約 0.05 秒/幀上下，長 gap 仍在。
+- **子計時**：Peek 真查約 1.4ms/次、reflush 約 46ms/跑；StretchDIBits 約 2.8ms/次含 flush 消費端；guiFlush 約 4.1ms/次主為 worker_entry BGRA→RGBA 轉換，產品下一步頁面 WebGL swizzle（src/floating-assistant.js guiFrame，非本線、待協調）。
+- **驗證**：截圖 goal files diablo-town/menu/name-2026-12-20-342.png 目視乾淨；wav 約 7.27MB；回歸 tcache_store 8、pcm_bridge 9、host_shims 16、virtual_media 7 綠。
+- **未關**：town 長 gap（0.12-0.25 秒）與 p90、Peek 真查 1.4ms 本體、intro race、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
+- **下一步**：(1) town 長 gap 定點（sysbucket+frame times 對照：Wait/coop/dsound refill）。(2) Peek 真查 1.4ms 拆解（server request 成本）。(3) WinQuake 同 lazy 口徑重量 demo median＋span idiom。

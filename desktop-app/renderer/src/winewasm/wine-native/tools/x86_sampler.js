@@ -431,6 +431,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
   const out = []; const timeline = []; const surfaces = new Map(); const fileOut = [];
   const inputEvents = []; const shots = []; const audioLog = [];
+  const materializeSurface = (f) => {
+    if (!f || !f.pendingRgba) return f;
+    const rgba = f.pendingRgba; f.pendingRgba = null;
+    if ((rgba.byteOffset & 3) === 0) {
+      const src = new Uint32Array(rgba.buffer, rgba.byteOffset, f.sw * f.sh);
+      const dst = new Uint32Array(f.bits.buffer, f.bits.byteOffset, f.sw * f.sh);
+      for (let i = 0; i < src.length; i++) { const v = src[i]; dst[i] = ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff) | 0xff000000; }
+    } else {
+      for (let i = 0; i < rgba.length; i += 4) { f.bits[i] = rgba[i + 2]; f.bits[i + 1] = rgba[i + 1]; f.bits[i + 2] = rgba[i]; f.bits[i + 3] = 255; }
+    }
+    return f;
+  };
   // §2.166 實玩錄影：SAMPLER_FRAME_DIR 設定時，每個 gui_frame 合成後存 PNG
   // （SAMPLER_FRAME_FROM 秒之後），frames 清單含 t/file 供 record_playtest 組影片。
   const frameDir = process.env.SAMPLER_FRAME_DIR || null;
@@ -449,12 +461,23 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       else if (m.type === 'gui_frame') {
         timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });
         let f = surfaces.get(m.hwnd);
-        if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4) }; surfaces.set(m.hwnd, f); }
-        for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) { const si = (y * m.w + x) * 4, di = ((m.y + y) * m.sw + m.x + x) * 4; f.bits[di] = m.rgba[si + 2]; f.bits[di + 1] = m.rgba[si + 1]; f.bits[di + 2] = m.rgba[si]; f.bits[di + 3] = 255; }
+        if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4), pendingRgba: null }; surfaces.set(m.hwnd, f); }
+        // §2.281 sampler gui copy lazy: full-frame gui_frame only retains the
+        // rgba reference (worker_entry allocates a fresh rgba per flush and
+        // never reuses it); the per-pixel RGBA->BGRA copy into f.bits
+        // (~5.0ms/frame at 1024x768, bench 342) is deferred to shot/dump/end
+        // via materializeSurface(). Partial rects materialize first, then
+        // composite. SAMPLER_GUI_LAZY=0 restores the old per-pixel copy (A/B).
+        if (process.env.SAMPLER_GUI_LAZY !== '0' && m.x === 0 && m.y === 0 && m.w === m.sw && m.h === m.sh && m.rgba && m.rgba.length === m.sw * m.sh * 4) {
+          f.pendingRgba = m.rgba;
+        } else {
+          materializeSurface(f);
+  for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) { const si = (y * m.w + x) * 4, di = ((m.y + y) * m.sw + m.x + x) * 4; f.bits[di] = m.rgba[si + 2]; f.bits[di + 1] = m.rgba[si + 1]; f.bits[di + 2] = m.rgba[si]; f.bits[di + 3] = 255; }
+        }
         if (frameDir && at() >= frameFrom && (at() - lastRecT) * 1000 >= frameEveryMs) {
           lastRecT = at();
           const file = frameDir + '/f' + String(recSeq++).padStart(4, '0') + '.png';
-          try { require('./gui_png.js').save(file, f, 1); recFrames.push({ t: +at().toFixed(3), file, hwnd: m.hwnd }); } catch (e) {}
+          try { materializeSurface(f); require('./gui_png.js').save(file, f, 1); recFrames.push({ t: +at().toFixed(3), file, hwnd: m.hwnd }); } catch (e) {}
         }
       }
       else if (m.type === 'cd_audio') {
@@ -502,7 +525,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const inputScript = process.env.SAMPLER_INPUT_SCRIPT ? JSON.parse(process.env.SAMPLER_INPUT_SCRIPT).map((e) => Array.isArray(e) ? { at: e[0], ev: e[1], label: e[2] } : e) : null;
   const takeShot = (label, scheduledMs) => {
     const files = [];
-    for (const [h, f] of surfaces.entries()) {
+    for (const [h, f] of surfaces.entries()) { materializeSurface(f);
       let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619);
       const rec = { hwnd: h, w: f.sw, h: f.sh, hash: (x >>> 0).toString(16) };
       if (process.env.SAMPLER_PNG) { rec.file = process.env.SAMPLER_PNG + '-' + label + '_' + h + '.png'; try { require('./gui_png.js').save(rec.file, f); } catch (e) { rec.err = e.message; } }
@@ -729,7 +752,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const winAppear = [];   // 首次出現的 (hwnd, 尺寸) 與時間（寬高都 ≥ 300）
     const seenW = new Set();
     for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300 && !seenW.has(e.hwnd)) { seenW.add(e.hwnd); winAppear.push({ t: +e.t.toFixed(2), hwnd: e.hwnd, w: e.w, h: e.h }); }
-    if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength));
+    if (process.env.SAMPLER_DUMP) for (const [h, f] of surfaces.entries()) { materializeSurface(f); fs.writeFileSync(process.env.SAMPLER_DUMP + '_' + h + '.bin', Buffer.from(f.bits.buffer, f.bits.byteOffset, f.bits.byteLength)); }
     // SAMPLER_MEMDUMP="330000:16384:C:\\path\\gen.bin,..." hex addr:len:file, dump guest memory at end (Diablo generated blitter, HANDOFF 2.133)
     if (process.env.SAMPLER_MEMDUMP && (cpuRef||cpu)) for (const spec of process.env.SAMPLER_MEMDUMP.split(',')) {
       const [a, n, ...rest] = spec.split(':'); const addr = parseInt(a, 16) >>> 0, len = parseInt(n, 10);
@@ -799,8 +822,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       console.log('surfscan', JSON.stringify(surfscan).slice(0, 2000));
     }
     // SAMPLER_PNG=<前綴>：每個 GUI 表面另存 PNG（<前綴>_<hwnd>.png），便於肉眼檢查（量測工具，預設關閉）
-    if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f);
-    const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
+    if (process.env.SAMPLER_PNG) for (const [h, f] of surfaces.entries()) { materializeSurface(f); require('./gui_png.js').save(process.env.SAMPLER_PNG + '_' + h + '.png', f); }
+    const hashes = Array.from(surfaces.entries()).sort((a, b) => a[0] - b[0]).map(([h, f]) => { materializeSurface(f); let x = 0x811c9dc5; for (let i = 0; i < f.bits.length; i++) x = Math.imul(x ^ f.bits[i], 16777619); return h + ':' + (x >>> 0).toString(16); });
     const surfHash = (() => { let x = 0x811c9dc5; for (const s of hashes) for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0).toString(16); })();
     // §2.156 系統呼叫號→名稱：掃各模組匯出存根（b8 <num> ba <disp> ff d2，同 nt_table.js），
     // win32u 的 NtUser* 與 ntdll 的 Nt* 都在此形；同號取第一個（Zw 正規化為 Nt）。

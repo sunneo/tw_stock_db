@@ -345,7 +345,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 驗證未被 clear/覆寫）。WINE_PROP_FAST=0 回舊路徑 A/B；WINE_NO_PROP_CACHE 全關。
   const propFast = process.env.WINE_PROP_FAST !== '0';
   let propMemo = null;   // {hwnd, atom, key, hit}
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} };
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} , peekRealMs: 0, peekReflushMs: 0, stretchN: 0, stretchMs: 0, guiFlushN: 0, guiFlushMs: 0 };   // §2.281 trap sub-timing: peek real-call vs reflush, StretchDIBits, gui flush consumer
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 4（§2.249）、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
@@ -497,7 +497,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       else peekCacheArgs = [a0, a1, a2, a3, a4];
     }
     if (!r) {
+      const ht0 = (num === 0x1157 || num === 0x10bd) ? performance.now() : 0;
       r = h(arg);
+      if (ht0) { const hd = performance.now() - ht0; if (num === 0x1157) hostStats.peekRealMs += hd; else { hostStats.stretchN++; hostStats.stretchMs += hd; } }
       if (propKey !== null && !r.halt && r.jump === undefined) {
         const teb = c.S[20] >>> 0; let le = 0; try { le = teb ? c.dv.getUint32(teb + 0x34, true) : 0; } catch (_) {}
         propCache.set(propKey, { val: r.status >>> 0, le });
@@ -510,7 +512,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     }
     if (num === 0x1157) { hostStats.peekN++; if (!peekCached) { hostStats.peekRealN++; if (!r.status && peekCacheMs > 0) peekCacheUntil = performance.now() + peekCacheMs; else peekCacheUntil = 0; } if (r.status) hostStats.peekTrue++; const fl = arg(4) >>> 0; hostStats.peekFlags[fl] = (hostStats.peekFlags[fl] || 0) + 1;
       // §2.180 modal poll 是 dialog paint 後唯一還在跑的宿主節點：surface 變了才 re-flush（unix_host 內節流 300ms）
-      if (unix && unix.ctx.reflushGuiIfChanged) hostStats.guiReflush = (hostStats.guiReflush || 0) + unix.ctx.reflushGuiIfChanged();
+      if (unix && unix.ctx.reflushGuiIfChanged) { const rt0 = performance.now(); hostStats.guiReflush = (hostStats.guiReflush || 0) + unix.ctx.reflushGuiIfChanged(); hostStats.peekReflushMs += performance.now() - rt0; }
     }   // NtUserPeekMessage 分布（§2.174 量測）＋ §2.180 GUI re-flush
     // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
     if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
@@ -658,9 +660,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     };
     // 視窗表面 flush（wasmdrv.c）：{ hwnd, x, y, w, h, sw, sh, bits(BGRA, sw*sh*4) }；opts.onGuiFlush 接到畫布，GUIDBG 印出摘要
     unix.ctx.onGuiFlush = (f) => {
+      const gt0 = performance.now();
       if (process.env.GUIDBG) { let nz = 0; for (let i = 0; i < f.bits.length; i += 4) if (f.bits[i] | f.bits[i + 1] | f.bits[i + 2]) nz++; console.log('GUIFLUSH hwnd 0x' + f.hwnd.toString(16), 'rect', f.x, f.y, f.w, f.h, 'surface', f.sw + 'x' + f.sh, '非黑像素', nz); }
       if (process.env.GUIPNG) require('./tools/' + 'gui_png.js').save(process.env.GUIPNG, f);   // 除錯：存成 PNG（動態路徑：不進網頁執行包）
       if (opts.onGuiFlush) opts.onGuiFlush(f);
+      hostStats.guiFlushN++; hostStats.guiFlushMs += performance.now() - gt0;
     };
     // 頂層視窗的可見矩形（wasmdrv 的 pWindowPosChanged）：宿主用它把外層視窗裁成實際大小
     if (opts.onGuiWindow) unix.ctx.onGuiWindow = opts.onGuiWindow;
