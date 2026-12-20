@@ -463,3 +463,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：regpromo 差分（xadd base 寫回失效等四組初值全狀態+記憶體一致、eaCse 12）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：WinQuake >28 秒 median off 冷 0.402→regpromo 0.969→off 暖 1.443→regpromo arm 0.886——進度段/host load 混淆，不宣稱；eaCse 靜態 902（未 arm 計）。跨複合不寫回未做。
 - **狀態**：七概念中 lazyflags/tiered/superblock/regpromo 功能本體完成（已實作未開）；pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。
+
+### §2.289 pgo 功能本體：profile 加權分派 layout（預設關，部分完成）
+- **實作**：jitEnable=pgo 時權重＝1＋profile hits（cpu.hits＋宿主 cpu.pgoProfile）＋8×in-edge；線性分派熱區塊前排、二元樹依累計權重切分；成本未改善不套用；任何權重下 CUR 全等比對、side-exit 完整（profile 只作提示）。TCACHE v25。分支方向/間接目標 profile 與熱方向拉直未做，DESIGN.TODO.pgo-layout 維持 TODO。
+- **驗證**：pgo 差分（27 區塊偏斜權重 saved 298、直譯/off/pgo 一致）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：WinQuake >28 秒 median off 冷 0.749→pgo 冷 0.493→off 暖 0.425——tcache 冷暖混淆，不宣稱；layoutTrees 734/layoutLinear 277、saved 56470（預期比較省×100）。
+- **狀態**：七概念中 lazyflags/tiered/superblock/regpromo/pgo 功能本體完成（已實作未開）；heuristic/blocklto 骨架。BFS：全實作後逐項開。

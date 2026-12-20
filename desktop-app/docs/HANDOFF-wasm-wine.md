@@ -3727,3 +3727,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags/tiered/superblock/regpromo 已實作未開（本輪 eaCse 902 未 arm 靜態）；pgo/heuristic/blocklto 骨架未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；regpromo 跨複合不寫回。
 - **下一步**：BFS 第五項功能本體 pgo（profile 收集+layout，預設關+差分），依序 heuristic/blocklto；七項全實作後逐項開關 tune。
+
+## 2.289 pgo 功能本體 profile 加權分派 layout（預設關，部分完成）；A/B/A tcache 冷暖混淆不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 3f1233f54（§2.288）；主 repo PATCH 806、BRIDGE 下次 v807 不變，不搶發、未 push；worker PATCH 805 為舊值未動。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第五項功能本體 pgo。
+- **實作**：x86_jit.js translate 分派段——jitEnable=pgo 時權重＝1＋profile hits（factory 由 cpu.hits 入口計數＋宿主持久 profile cpu.pgoProfile Map 合併傳 o.pgoWeights）＋8×複合內 in-edge 數；線性分派（<=8）熱區塊前排、二元樹（>8）依累計權重切分取代數量中點。guard：profile 只是佈局提示，任何權重（含錯誤/過期）下每區塊仍 CUR 全等比對、side-exit 完整；預期比較成本 Σw·cost/Σw 未改善不套用（declineLayout）。counters saved（預期省比較×100）/layoutTrees/layoutLinear/profileWeight；TCACHE_VERSION 24→25，tcache 命中沿用舊 layout 仍正確。預設關 byte-identical（skeleton 驗證）。分支方向/間接目標 profile、profile 持久化、熱方向拉直（superblock declineCond 銜接）未做，DESIGN.TODO.pgo-layout 維持 TODO 註明部分完成。
+- **差分/回歸**：新 x86_jit_pgo_diff_test（27 區塊複合、極端偏斜權重 bytes 不同 saved 298/layoutTrees 1、直譯/off/pgo 全狀態+PF 一致）綠；skeleton（pgo 真 codegen saved 91/layoutLinear 1）、lazyflags、tiered、superblock、regpromo、copy/xor/zspan/chain 25/shd 1500/alu16 1500/bitscan 4000/shift8 6720 綠；subset 2705 綠（Electron node 40.6 秒）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker351，demo >28 秒 median/p90、busy）**：off 冷 0.749/1.312 busy31.09 compileMs10.02秒（q351a1，n=14）→ pgo 冷 0.493/1.431 busy29.99 compileMs9.83秒（q351b1，n=18，layoutTrees 734/layoutLinear 277/declineLayout 114、saved 56470、profileWeight 3116867）→ off 暖 0.425/0.709 busy29.12 compileMs4.98秒 tcacheHits1337（q351a2，n=25）。tcache 冷暖與進度段差大於效應，不宣稱加速/退步，預設維持關；tune 階段同溫度同進度窗 A/B。
+- **視覺/聲音**：q351b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-351.png，目視確認）；wav RMS 中位 48（b1）/43（a1）/106（a2），小聲未關。
+- **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo 已實作未開（本輪 pgo layoutTrees 734、saved 56470）；heuristic/blocklto 骨架未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；pgo 分支方向 profile。
+- **下一步**：BFS 第六項功能本體 heuristic（形狀評分+guard+differential，預設關），依序 blocklto；七項全實作後逐項開關 tune。

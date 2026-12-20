@@ -4231,13 +4231,80 @@
       emit(op.end);   // 結束 if
     };
     const dispEntries = [...blocks.entries()];
+    // §2.289 pgo 功能本體（jitEnable=pgo，預設關 byte-identical）：profile 加權分派
+    // layout。權重＝1＋profile hits（o.pgoWeights：factory 由 cpu.hits 入口計數＋宿主
+    // cpu.pgoProfile 持久 profile 合併傳入）＋8×複合內 in-edge 數（結構熱度代理）。
+    // layout 兩式：線性分派（<=8 區塊）熱區塊前排；二元樹（>8）依累計權重切分取代
+    // §2.241 純數量中點，熱區塊深度較淺。guard：profile 只是佈局提示，任何權重下
+    // 每個區塊仍以 CUR 全等比對命中、side-exit 完整，正確性不依賴預測；預期比較
+    // 成本（Σw·cost/Σw）未改善就不套用（decline）。counters：saved＝每分派預期省下
+    // 比較次數×100 累計、layoutTrees/layoutLinear、profileWeight。分支方向與間接
+    // 目標分佈 profile 尚未收集（DESIGN.TODO.pgo-layout 部分完成）。
+    const pgoOn = jitOn('pgo');
+    const pgoCtr = (pgoOn && o.bfsStats)
+      ? (o.bfsStats.pgo || (o.bfsStats.pgo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+    let pgoW = null;   // eip -> weight（pgoOn 才建）
+    if (pgoOn) {
+      const inE = new Map();
+      for (const [be, bsc] of blocks) {
+        const bl = bsc.instrs[bsc.instrs.length - 1];
+        const edges = bsc.end === 'jcc' ? (bl.cc === -1 ? [bl.target] : [bl.target, bsc.fall])
+          : bsc.end === 'call' ? [bl.target] : bsc.end === 'limit' ? [bsc.fall] : [];
+        for (const tg of edges) if (blocks.has(tg)) inE.set(tg, (inE.get(tg) || 0) + 1);
+      }
+      pgoW = new Map();
+      for (const [eip] of dispEntries) {
+        let w = 1 + 8 * (inE.get(eip) || 0);
+        const pw = o.pgoWeights;
+        if (pw) { const v = pw instanceof Map ? pw.get(eip) : pw[eip]; if (v > 0) w += v; }
+        pgoW.set(eip, w);
+      }
+      if (pgoCtr) { let tw = 0; for (const w of pgoW.values()) tw += w; pgoCtr.profileWeight = (pgoCtr.profileWeight || 0) + tw; }
+    }
+    const pgoApply = (baseCost, pgoCost, kind) => {
+      // 回傳是否套用 pgo layout（成本改善才套）；counters 在此記
+      if (!pgoOn) return false;
+      if (!(pgoCost < baseCost - 1e-9)) { if (pgoCtr) pgoCtr.declineLayout = (pgoCtr.declineLayout || 0) + 1; return false; }
+      if (pgoCtr) {
+        pgoCtr.saved += Math.round((baseCost - pgoCost) * 100);
+        pgoCtr[kind] = (pgoCtr[kind] || 0) + 1;
+      }
+      return true;
+    };
     if (jitOff('lindispatch') || dispEntries.length <= 8) {
-      for (const [eip, sc] of dispEntries) emitBlock(eip, sc, 0);
+      let ents = dispEntries;
+      if (pgoOn && dispEntries.length > 1) {
+        const cost = (arr) => { let s = 0, tw = 0; arr.forEach(([eip], i) => { const w = pgoW.get(eip); s += w * (i + 1); tw += w; }); return s / tw; };
+        const sorted = [...dispEntries].sort((a, b) => pgoW.get(b[0]) - pgoW.get(a[0]));
+        if (pgoApply(cost(dispEntries), cost(sorted), 'layoutLinear')) ents = sorted;
+      }
+      for (const [eip, sc] of ents) emitBlock(eip, sc, 0);
     } else {
       dispEntries.sort((a, b) => (a[0] >>> 0) - (b[0] >>> 0));
+      // 加權切分：累計權重最接近一半處切（兩側至少一區塊）；成本＝Σw·(depth+1)/Σw
+      const wSplit = (ents) => {
+        let tw = 0; for (const [eip] of ents) tw += pgoW.get(eip);
+        let acc = 0, best = 1, bestDiff = Infinity;
+        for (let i = 1; i < ents.length; i++) {
+          acc += pgoW.get(ents[i - 1][0]);
+          const diff = Math.abs(tw - 2 * acc);
+          if (diff < bestDiff) { bestDiff = diff; best = i; }
+        }
+        return best;
+      };
+      const treeCost = (ents, depth, weighted) => {
+        if (ents.length === 1) return pgoW.get(ents[0][0]) * (depth + 1);
+        const mid = weighted ? wSplit(ents) : ents.length >> 1;
+        return treeCost(ents.slice(0, mid), depth + 1, weighted) + treeCost(ents.slice(mid), depth + 1, weighted);
+      };
+      let weighted = false;
+      if (pgoOn) {
+        let tw = 0; for (const [eip] of dispEntries) tw += pgoW.get(eip);
+        weighted = pgoApply(treeCost(dispEntries, 0, false) / tw, treeCost(dispEntries, 0, true) / tw, 'layoutTrees');
+      }
       const emitDispatch = (ents, depth) => {
         if (ents.length === 1) { emitBlock(ents[0][0], ents[0][1], depth); return; }
-        const mid = ents.length >> 1;
+        const mid = weighted ? wSplit(ents) : ents.length >> 1;
         emit(op.local_get(CUR)); emit(op.i32_const(ents[mid][0])); emit(op.i32_lt_u); emit(op.if_void);
         emitDispatch(ents.slice(0, mid), depth + 1);
         emit(op.else);
@@ -4290,7 +4357,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 24;   // v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 25;   // v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -4382,7 +4449,19 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', bfsStats: cpu.stats.jitBfs || null });
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', bfsStats: cpu.stats.jitBfs || null,
+          // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
+          // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
+          // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
+          pgoWeights: (() => {
+            if (!(cpu.jitEnable || '').split(',').includes('pgo')) return null;
+            const m = new Map();
+            for (const be of blocks.keys()) {
+              const w = (cpu.hits.get(be) || 0) + ((cpu.pgoProfile && cpu.pgoProfile.get(be)) || 0);
+              if (w > 0) m.set(be, w);
+            }
+            return m;
+          })() });
         if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
       if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
