@@ -4825,3 +4825,34 @@ modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto multiCost 128 定案
 維持、成本門不在複製量）。
+
+## §2.317 deploy v807 已發布（2026-12-20 21:1x，Gage 同意照發布流程）
+
+- **發布**：乾淨 sparse clone `muse-wine-deploy-v807` 自 worker
+  §2.316（112bfbedd）merge v806 發布 commit 330f101f
+  （merge 311d02329，無衝突），build（embed-code-ui →
+  build-assistant，node --check ×2、web-lazy-check 通過）後
+  claim 807，publish --no-web（Python 重演 publish.sh，
+  HANDOFF §2.228 慣例）。§2.234～§2.316 累積發布：七項
+  JIT 概念實作、tiered/regpromo 預設開、blocklto 覆蓋
+  WinQuake 57%/Diablo 36%、tcache 512MB。
+- **證據**：desktop-app d006f9491f8e66c65c913a59906279c6d8f738cf
+  已 push（330f101f..d006f9491）；desktop-app-patch
+  23e085bd9102478e83a233aa200d1a129a7bf250 已 force-push
+  （publish.sh 既有單一 commit 設計），ls-remote 兩 branch
+  與本地一致；manifest.v2 版號 807、123 檔 md5 全核對
+  bad=[]，legacy manifest.json 188、32 檔 md5 全核對；
+  PATCH_VERSION 807，release-version status 下一版 808、
+  check 一致 807。
+- **已知缺口不變**：--no-web 網頁版 SHA 仍釘 1d844348；
+  部分 DLL 僅本地未正式上傳 wspi-wasm-assets。build 產生的
+  video-report-py.js 修改未在 publish.sh 提交清單內，留在
+  deploy clone 未 commit（未帶入 desktop-app commit）。
+- 他人 modified 檔與 dsound-shim/out 未動（dirty worker
+  未 rebase/stash），未讀 builtin-secrets。下一版 v808，
+  發布前照舊 fetch＋BRIDGE＋release-version status 實查、
+  不搶發；v807 之後發布需 Gage 再次明確同意。
+- 開關狀態不變：tiered/regpromo 預設開；lazyflags/
+  superblock/pgo/heuristic/blocklto 微調中。下一步佇列：
+  blocklto 成本側（maxTotal 下修／hits 門檻／side-exit
+  分桶）、pgo 熱邊、heuristic 家族、winecfg。
