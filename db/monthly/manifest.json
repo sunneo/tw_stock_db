@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-20T10:16:45.599874+00:00",
+  "generated_at": "2026-12-20T22:16:04.243426+00:00",
   "core": {
     "path": "db/core.db",
-    "sha256": "61024bc63680ae9e0f034e1a51ddf9af06ffe729896db27eef3225101a74ca1d",
+    "sha256": "e712ace34786490c744334657913e039e563e47cac21d5c52fd9d1790b975622",
     "size_bytes": 147456
   },
   "months": [
