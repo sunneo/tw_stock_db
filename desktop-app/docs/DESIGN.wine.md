@@ -385,3 +385,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 區塊：`x86_jit.js` setFlags（need 參數）/aluGx/incdecGx/alu16Gx/incdec16Gx/emitGx/emitInstr（TCACHE_VERSION 21）。
 - 設計：flags 活性分析（liveOut&writes）結果串進 gx ALU 路徑，只 emit 活旗標的計算；PF 摺疊最貴、span 迴圈只需 CF。jitDisable=gxflags 回全旗標供 A/B（字串入 tcache key 不串味）。
 - 結果：WinQuake A/B/A 漂移內無 fps 增益（V8 DCE 死 local），保留為 codegen 瘦身；效能主因不在旗標計算，轉向 compile/instantiate 與 span 本體。
+
+## §2.274 compile 成本拆解與 threshold（2026-12-20）
+
+- 區塊：`wine-native/tools/x86_sampler.js`（SAMPLER_THRESHOLD env）；量測對象 `x86_jit.js` compileParts（gen/mod/inst/collect 分段，§2.101 起已有、sampler JSON 有輸出）與 `x86_subset.js` threshold 分派計數（hits>=threshold 觸發 tryCompile）。
+- 設計結論：暖跑 compileMs 大項是 V8 編譯約 132MB wasm bytes（modMs 約 1.85 秒），instantiate 僅約 0.13 秒；bytes 來自複合區塊子區塊重疊複製（約 50 子區塊/複合、平均約 70KB/條）乘上低門檻（50）編譯的約 1900 個入口。提高門檻等於只為真正熱的入口付編譯費，冷入口直譯反而便宜；WinQuake 甜點 thr500（demo median 0.83->0.44-0.47 秒/幀、compileMs 3.07->1.48-1.51 秒），thr1000 直譯量過高反轉。正式預設待 Diablo 驗證後調整，或改依複合大小自適應（預估 bytes 大者門檻更高）。
+- preload：全量預載約 3900 條/281MB 付 1.5-1.8 秒、利用率約 48%；單檔 pack 順序讀＋slice view 或命中才讀是後續方向（瀏覽器 tcache_store 同型）。

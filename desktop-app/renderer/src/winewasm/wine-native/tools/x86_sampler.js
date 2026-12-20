@@ -126,7 +126,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const arm = (cpu) => {
     if (!jitOn) return;
     if (!cpu.jit) {
-      cpu.jit = true; cpu.threshold = 50;
+      cpu.jit = true; cpu.threshold = +(process.env.SAMPLER_THRESHOLD || 50);   // §2.274 threshold A/B
       if (!cpu.table) cpu.table = new WebAssembly.Table({ element: 'anyfunc', initial: 64 });
       cpu.jitFactory = J.makeFactory();
     }
