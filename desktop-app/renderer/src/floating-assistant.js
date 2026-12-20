@@ -124975,7 +124975,10 @@ class FloatingAssistant {
         if (this._chatListEnabled) this._chatListInit().catch((err) => console.warn('對話清單初始化失敗:', err));
         this._registerBuiltinAiTools();
         // 排程器：對話工具＋每 30 秒檢查一次到點（見 _schedStart）。執行結果要放在獨立對話，沒開對話清單的宿主就不提供（否則排了永遠不會跑）
-        if (this._chatListEnabled) { this._registerScheduleTools(); this._schedStart(); }
+        if (this._chatListEnabled) {
+            this._registerScheduleTools(); this._schedStart();
+            this.register_slash_command('/schedule', '', '打開排程畫面：看每個排程的下一次／上一次觸發時間、暫停或取消。新增和修改直接用對話說就好，例如「每天早上九點幫我整理新聞」。', () => this._schedOpenPanel());
+        }
         // 2026-10-10：記下「引擎自己內建」的工具名稱；之後才登記進來、又不屬於任何領域的工具就是沒有歸類的宿主工具
         // （宿主頁面只用register_openai_tool掛、沒有register_domain的），見_getOrphanHostToolNames()。
         this._builtinToolNameSnapshot = new Set(Object.keys(this.tools));
@@ -152491,6 +152494,7 @@ ${sourceTool.handlerScript}
         const list = side.querySelector('#ai-chatlist-list');
         side.querySelector('[data-act="new"]').addEventListener('click', () => { if (this._rgCloseRemoteView) this._rgCloseRemoteView(); this._chatNew(null); });
         side.querySelector('[data-act="group"]').addEventListener('click', () => this._chatGroupCreate());
+        side.querySelector('[data-act="schedule"]').addEventListener('click', () => this._schedOpenPanel());
         list.addEventListener('click', (e) => {
             if (this._chatLpAt && Date.now() - this._chatLpAt < 800) { e.preventDefault(); e.stopPropagation(); return; } // 長按剛開過選單：這一下 click 不算
             const moreBtn = e.target.closest('.cl-more');
@@ -152561,7 +152565,7 @@ ${sourceTool.handlerScript}
         const side = document.createElement('div');
         side.id = 'ai-chatlist';
         side.innerHTML = `
-            <div class="cl-head"><button type="button" class="cl-btn" data-act="new">＋ 新對話</button><button type="button" class="cl-btn" data-act="group">＋ 群組</button></div>
+            <div class="cl-head"><button type="button" class="cl-btn" data-act="new">＋ 新對話</button><button type="button" class="cl-btn" data-act="group">＋ 群組</button><button type="button" class="cl-btn" data-act="schedule" title="查看與管理排程（也可以輸入 /schedule）">⏰ 排程</button></div>
             <div class="cl-list" id="ai-chatlist-list"></div>
             <div class="cl-hint">右鍵：重新命名／移到群組／匯出／刪除</div>`;
         const row = document.createElement('div');
@@ -180858,7 +180862,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         if (result.downloaded.length) lines.push('**已下載：**\n' + result.downloaded.map((d) => {
             const base = `- ${d.title || d.video_id}（${d.filename}）`;
             const dbg = verbose && Array.isArray(d.debug_log) && d.debug_log.length
-                ? `\n  <details><summary>yt-dlp verbose輸出（${d.debug_log.length}行）</summary>\n\n  \`\`\`\n${d.debug_log.join('\n')}\n  \`\`\`\n  </details>`
+                ? `\n  <details><summary>yt-dlp verbose輸出（${d.debug_log.length}行）</summary>\n\n  \`\`\`\n${d.debug_log.join('\n').replace(/^/gm, '  ')}\n  \`\`\`\n  </details>`
                 : '';
             return base + dbg;
         }).join('\n'));
