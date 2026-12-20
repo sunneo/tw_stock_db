@@ -232,4 +232,69 @@ for (const v of variants) {
     }
   }
 }
+// §2.305 external on-demand collect：60 段 test/je/jmp 填充把 BFS 擠到
+// MAX_CBLOCKS=96 上限，callAt 段的 callee（或其條件臂）被擠出複合；
+// blocklto 開時 collect 第二階段整包併入小 callee CFG 並 inline，
+// 預設關 collect 不含 callee（byte-identical 閘門）。大 callee／accel
+// 目標照規則 decline 不併入，runtime 結果不變。
+{
+  const build = (callAt, calleeBytes) => {
+    const a = new W.Asm(PROG);
+    a.movi('eax', 0); a.movi('ecx', 1);
+    for (let i = 0; i < 60; i++) {
+      a.label('L' + i);
+      if (i === callAt) a.call('CALLEE');
+      a.put(0x85, 0xc9); a.jcc8(4, 'L' + (i + 1)); a.jcc8(-1, 'L' + (i + 1));
+    }
+    a.label('L60'); a.ret();
+    a.label('CALLEE'); a.put(...calleeBytes);
+    return { bytes: a.finish().bytes, callee: a.labels.CALLEE };
+  };
+  const extCases = [
+    // callAt=48：callee 整包被擠出 -> extCallCollected（inc eax x2; ret，eax=2）
+    { name: 'extcall', callAt: 48, callee: [0x40, 0x40, RET], counter: 'extCallCollected', eax: 2 },
+    // callAt=46：callee 頭在複合、條件臂被擠出 -> extSuccCollected
+    // （test cl,1; je ARM; inc; ret; ARM inc; inc; ret，ecx=1 走 fall，eax=1）
+    { name: 'extsucc', callAt: 46, callee: [0xf6, 0xc1, 1, 0x74, 2, 0x40, RET, 0x40, 0x40, RET], counter: 'extSuccCollected', eax: 1 },
+  ];
+  for (const v of extCases) {
+    const { bytes, callee } = build(v.callAt, v.callee);
+    const offCpu = mkCpu(bytes, true);
+    assert.ok(!J.collect(offCpu, PROG).has(callee) || v.name === 'extsucc', v.name + ' 預設關 callee 應被擠出');
+    const onCpu = mkCpu(bytes, true, 'blocklto');
+    const onBlocks = J.collect(onCpu, PROG);
+    assert.ok(onBlocks.has(callee), v.name + ' blocklto collect 應含 callee');
+    assert.ok(onCpu.stats.jitBfs.blocklto[v.counter] >= 1, v.name + ' ' + v.counter + ' counter');
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], v.eax, v.name + ' 直譯 eax');
+    for (const enable of [null, 'blocklto']) {
+      const bj = mkCpu(bytes, true, enable); bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), v.name + ' enable ' + enable);
+      cases++;
+    }
+    const bj = mkCpu(bytes, true, 'blocklto'); bj.run(PROG);
+    assert.ok(bj.stats.jitBfs.blocklto.inlinedCalls >= 1, v.name + ' ext collect 後應 inline');
+    cases++;
+  }
+  // 大 callee（100 inc+ret，probe >96 指令）decline 不併入
+  {
+    const { bytes, callee } = build(48, [...Array(100).fill(0x40), RET]);
+    const cpu = mkCpu(bytes, true, 'blocklto');
+    assert.ok(!J.collect(cpu, PROG).has(callee), 'extbig 不應併入');
+    assert.ok(cpu.stats.jitBfs.blocklto.extDeclineBig >= 1, 'extbig decline counter');
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    const bj = mkCpu(bytes, true, 'blocklto'); bj.run(PROG);
+    assert.strictEqual(bj.S[0], ai.S[0], 'extbig runtime eax');
+    cases++;
+  }
+  // accel 目標排除（與 BFS 規則相同）
+  {
+    const { bytes, callee } = build(48, [0x40, 0x40, RET]);
+    const cpu = mkCpu(bytes, true, 'blocklto');
+    cpu.accel = { map: new Map([[callee, {}]]) };
+    assert.ok(!J.collect(cpu, PROG).has(callee), 'extaccel 不應併入');
+    assert.ok(cpu.stats.jitBfs.blocklto.extDeclineAccel >= 1, 'extaccel decline counter');
+    cases++;
+  }
+}
 console.log('x86_jit_blocklto_diff_test: ok cases=' + cases + ' inlinedCalls=' + inlined);

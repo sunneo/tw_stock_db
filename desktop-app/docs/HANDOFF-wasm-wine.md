@@ -4178,3 +4178,51 @@ q36 截圖 3D demo+HUD 乾淨、Diablo town 截圖乾淨無雜訊
 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
+
+
+## §2.305 blocklto external on-demand collect（2026-12-20 17:xx 輪）
+
+依 §2.304 下一步（External+ChainExternal 2275/2980 最大頭）擴覆蓋：
+
+- **collect 第二階段**（jitEnable=blocklto，預設關＝原 BFS
+  byte-identical）：種子＝複合內缺席的 call target（優先）與缺席的
+  jcc/limit 後繼（補 chainExternal 臂）；每種子先有界 probe 整包
+  CFG（<=12 區塊／<=64 指令，jcc 雙臂＋limit fall＋call target，
+  call fall 先跟、超限改不跟＝leaf-exit 仍可 inline inner），probe
+  完整才整包併入。accel/SMC/decode 失敗照 BFS 規則排除。collect
+  階段做是因 tcache key 含區塊集合、SMC ranges 涵蓋新增區塊；
+  codegen 未變不 bump TCACHE_VERSION（同 §2.286 理由）。counters
+  extSeeds/extCallCollected/extSuccCollected/extBlocks/extInstrs/
+  extLeafProbe/extDecline{Big,Budget,ProbeBudget,Accel,Smc,Decode}。
+- **budget 收緊**：初版每複合新增 <=24 區塊／<=192 指令實測併入
+  過大（WinQuake q369bw extBlocks 24086、複合指令近倍增、compile
+  成本上升、tiered defer 判定被推高，inlined 263/4320=6.1% 但
+  膨脹不可取）；收緊為 <=8／<=64、probe 總量 <=160，call 種子
+  優先 claim、succ 只用剩餘。
+
+覆蓋（冷跑 tiered+regpromo+blocklto、worker369 收緊版）：
+
+| 場景 | callBlocks | inlined | extCall/extSucc | 主 decline |
+|---|---|---|---|---|
+| WinQuake q369bw2 | 4082 | 199 (4.9%，前 4.2%) | 971/2778（extBlocks 7666） | CondTree 2280、ChainExternal 1241、Esp 850、External 761 |
+| Diablo d369bw2 | 6013 | 140 (2.3%，前 2.2%，hits 515 部分低估) | 1144/3848（extBlocks 10180） | NotRetCall 1595、ChainExternal 1318、Esp 1135、External 844 |
+
+host load 55-87% 漂移、進度段不一（WinQuake demo 幀少、Diablo
+town loading 截圖），不宣稱秒數增益；覆蓋仍小、未翻預設。
+下一步：(1) declineEsp 子因分桶（850/1135，esp 未知寫入形狀
+分佈）＋可放寬形狀。(2) declineCondTree 2280 拆解（條件樹內
+decline 真因被 cond 計數遮住）。(3) pgo 分支方向 profile→
+superblock 熱邊。ext budget 是否再放寬待同溫度 A/B（compileMs
+vs inlined 動態收益），不憑靜態覆蓋定案。
+
+驗證：blocklto diff 220 案（新增 extcall/extsucc/extbig/extaccel：
+cap 擠出 callee 後整包併入並 inline、預設關不併、大 callee 與
+accel 目標 decline、runtime 與直譯一致）＋七概念差分＋subset
+2705 全綠。WinQuake q36 截圖 HUD/console 無雜訊、Diablo town
+loading 截圖乾淨上色正確（hidden_files/r369/q369.png、
+d369town.png 目視）；wav WinQuake RMS 中位 24 小聲未關、Diablo
+RMS 中位 1511 peak 30111。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。

@@ -100,3 +100,17 @@ esp（997/1285）。未完成：external on-demand collect（collect
 跨複合 relink、constant propagation、guard hoisting。差分
 blocklto 212 案＋七概念＋subset 2705 全綠，截圖乾淨。
 詳 HANDOFF §2.304。
+
+## §2.305 tune：external on-demand collect（部分完成，維持 TODO）
+collect 第二階段（jitEnable=blocklto）：缺席 call target 優先、
+缺席 jcc/limit 後繼次之，有界 probe 整包 CFG（<=12 區塊/<=64
+指令、call fall 超限改 leaf probe）完整才併入，每複合新增
+<=8 區塊/<=64 指令（初版 24/192 併入過大、compile 膨脹後收緊）、
+probe 總量 <=160；accel/SMC/decode 排除同 BFS。tcache key 含
+區塊集合故 collect 階段做、不 bump TCACHE_VERSION。冷跑覆蓋
+WinQuake inlined 186→199（4.9%）、Diablo 158→140（2.3%，hits
+部分低估、進度段不一）；External+ChainExternal 2275→2002、
+2980→2162。未完成：declineEsp 子因、declineCondTree 拆解、
+ext budget 同溫度 A/B、跨複合 relink、constant propagation、
+guard hoisting。差分 blocklto 220 案＋七概念＋subset 2705 全綠，
+截圖乾淨。詳 HANDOFF §2.305。

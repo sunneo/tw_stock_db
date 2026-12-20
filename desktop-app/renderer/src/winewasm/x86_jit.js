@@ -167,6 +167,70 @@
       blocks.set(e, sc);
       for (const s of successorsOf(sc)) if (!blocks.has(s) && !(cpu.accel && cpu.accel.map.has(s)) && !(cpu.smcPages && cpu.smcPages.has((s >>> 0) >>> 12))) queue.push(s);   // 被攔截/SMC 進入點不併入複合區塊
     }
+    // §2.305 blocklto external on-demand collect（jitEnable=blocklto，預設關＝
+    // 原 BFS byte-identical）：§2.304 後 decline 最大頭是 External+ChainExternal
+    // （WinQuake 2275／Diablo 2980）——callee 或其 CFG 臂被 MAX_CBLOCKS=96／
+    // MAX_CINSTR BFS 廣度擠出複合，inline 無從下手。collect 階段（tcache key
+    // 含區塊集合、SMC ranges 涵蓋新增區塊，translate 內 collect 會漏 hash
+    // callee bytes 故不可）第二階段：種子＝複合內缺席的 call target（優先）
+    // 與缺席的 jcc/limit 後繼（補 chainExternal 臂）；每種子先有界 probe
+    // 整包 CFG（<=12 區塊／<=64 指令，jcc 雙臂＋limit fall＋call target，
+    // call fall 先跟、超限改不跟＝leaf-exit 仍可 inline inner），probe 完整
+    // 才整包併入（每複合新增 <=8 區塊／<=64 指令、probe 掃描總量 <=160
+    // 區塊 bound compile 成本）；accel/SMC/decode 失敗種子照 BFS 規則排除。
+    // budget 初版 24/192 實測併入量過大（WinQuake extBlocks 24086、複合
+    // 指令近倍增、compileMs 上升且 tiered defer 判定被推高），收緊為 8/64
+    // 讓 call 種子優先 claim、succ 只用剩餘。
+    // 新增區塊是一般分派入口，語意與 BFS 上限較大時相同；codegen 未變、
+    // 區塊集合入 tcache key，不 bump TCACHE_VERSION（同 §2.286 tiered 理由）。
+    if ((cpu.jitEnable || '').split(',').includes('blocklto')) {
+      const ctr = cpu.stats ? ((cpu.stats.jitBfs || (cpu.stats.jitBfs = {})).blocklto
+        || (cpu.stats.jitBfs.blocklto = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+      const bump = (k, n) => { if (ctr) ctr[k] = (ctr[k] || 0) + (n || 1); };
+      const seeds = [], seedSeen = new Set();
+      const addSeed = (addr, kind) => { if (!blocks.has(addr) && !seedSeen.has(addr)) { seedSeen.add(addr); seeds.push([addr, kind]); } };
+      for (const sc of blocks.values()) if (sc.end === 'call') addSeed(sc.instrs[sc.instrs.length - 1].target, 'call');
+      for (const sc of blocks.values()) {
+        const last = sc.instrs[sc.instrs.length - 1];
+        if (sc.end === 'jcc') { addSeed(last.target, 'succ'); if (last.cc !== -1) addSeed(sc.fall, 'succ'); }
+        else if (sc.end === 'limit') addSeed(sc.fall, 'succ');
+      }
+      let addedBlocks = 0, addedInstr = 0, probed = 0;
+      const probe = (seed, followCallFall) => {
+        const got = new Map(); let instr = 0; const q = [seed];
+        while (q.length) {
+          const e = q.shift();
+          if (blocks.has(e) || got.has(e)) continue;
+          if (cpu.accel && cpu.accel.map.has(e)) return 'extDeclineAccel';
+          if (cpu.smcPages && cpu.smcPages.has((e >>> 0) >>> 12)) return 'extDeclineSmc';
+          if (++probed > 160) return 'extDeclineProbeBudget';
+          let sc;
+          try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
+          catch (err) { return 'extDeclineDecode'; }
+          got.set(e, sc); instr += sc.instrs.length;
+          if (got.size > 12 || instr > 64) return 'extDeclineBig';
+          const last = sc.instrs[sc.instrs.length - 1];
+          let succ = [];
+          if (sc.end === 'jcc') succ = last.cc === -1 ? [last.target] : [last.target, sc.fall];
+          else if (sc.end === 'call') succ = followCallFall ? [last.target, sc.fall] : [last.target];
+          else if (sc.end === 'limit') succ = [sc.fall];
+          for (const s of succ) if (!blocks.has(s) && !got.has(s)) q.push(s);
+        }
+        return { got, instr };
+      };
+      for (const [seed, kind] of seeds) {
+        if (blocks.has(seed)) continue;   // 已被先前種子整包帶入
+        bump('extSeeds');
+        let r = probe(seed, true);
+        if (r === 'extDeclineBig') { const r2 = probe(seed, false); if (typeof r2 !== 'string') { r = r2; bump('extLeafProbe'); } }
+        if (typeof r === 'string') { bump(r); if (r === 'extDeclineProbeBudget') break; continue; }
+        if (addedBlocks + r.got.size > 8 || addedInstr + r.instr > 64) { bump('extDeclineBudget'); continue; }
+        for (const [be, sc] of r.got) blocks.set(be, sc);
+        addedBlocks += r.got.size; addedInstr += r.instr;
+        bump(kind === 'call' ? 'extCallCollected' : 'extSuccCollected');
+        bump('extBlocks', r.got.size); bump('extInstrs', r.instr);
+      }
+    }
     return blocks;
   }
 
