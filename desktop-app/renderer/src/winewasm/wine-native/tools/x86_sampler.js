@@ -255,7 +255,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_X87_PC64_AS53 === '1') cpu.x87Pc64As53 = true;   // §2.204 PC64 arith f64 A/B（預設關）
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
     if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;
-    if (process.env.SAMPLER_JIT_ENABLE) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
+    if (process.env.SAMPLER_JIT_ENABLE) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;
+  if (process.env.SAMPLER_TIER_CAP_SHIFT) cpu.tierCapShift = +process.env.SAMPLER_TIER_CAP_SHIFT;   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;

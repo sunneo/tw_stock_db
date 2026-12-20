@@ -3772,3 +3772,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設路徑）；tiered/superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：BFS tune 第二項 tiered（同溫度交替 A/B，interp 2.71M→1.48M 的收益 vs compileMs 代價定案，tune baseline 預算/deferThreshold），通過才翻預設並改名 DESIGN.tiered-compilation.md。
+
+## 2.293 BFS tune 第二項 tiered：同溫度交替 A/B 顯示收益，cap 加倍無效，待 Diablo 驗收才翻預設（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 3c6cb91c1（§2.292）；領導 PATCH 806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker355，同溫度交替：off/tiered 各暖機後 a1/b1/a2/b2，demo >28 秒 median/p90、busy）**：off 0.621/1.077 busy28.15 compileMs4.99秒 interp3.62M compiled1363（q355a1，n=13）、tiered 0.454/0.796 busy27.97 compileMs4.59秒 interp1.60M compiled2955 baseline1594/optimizing208（q355b1，n=26）、off 0.451/0.830 busy28.43 compileMs4.64秒 interp3.72M（q355a2，n=22）、tiered 0.487/0.776 busy27.39 compileMs3.58秒 interp1.59M（q355b2，n=24）。median 均值 off 0.536→tiered 0.471 秒/幀、busy 均值 28.29→27.68 秒、interp -57%、compileMs 不增（tcache 命中吸收 compiled 近倍）；tiered 進度段較前（n 較大）與 host load 漂移（11-37%）仍混淆，方向一致但不單宣稱定案加速。jitCalls 289/312k→518/503k、escapes 288/444→702/654 是 baseline 出口回分派器的代價。
+- **tune knob**：baseline cap 加倍實驗——新增 cpu.tierCapShift（sampler SAMPLER_TIER_CAP_SHIFT，預設 3＝cap31 原行為 byte-identical；tcache key 含區塊集合不串味）。capShift2（cap62）暖機後與 capShift3 交替 c1/b3/c2/b4：median 0.466/0.432/0.388/0.420 秒/幀（均值 cap2 0.427 vs cap3 0.426）、busy 27.67/27.47/27.80/27.90 秒、compiled 2808/3026/2931/3167、jitCalls 492/542/521/558k、baselineBytes 約 27.6/15.6/30.1/17.1MB。cap 加倍只省少量派送、bytes 近倍、秒數無收益，預設維持 capShift3，knob 保留供日後量測。
+- **判定**：tiered 本輪不翻預設、DESIGN.TODO.tiered-compilation 不改名——驗收尚缺 Diablo town（defer 路徑在 Diablo 是中性省 bytes，baseline 可能改變 town median/p90 與啟動秒數）與產品端 jitEnable 預設接線確認。下一步先 Diablo town 同溫度交替 A/B（off/tiered，town >47 秒 median/p90+busy+compileMs+截圖），通過才翻預設並改名。
+- **差分/回歸**：tiered/skeleton/lazyflags 261/superblock/regpromo/pgo/heuristic 423/blocklto 50 綠；subset 2705 綠（40.1 秒）。bundle worker355 重建（popcnt/TCACHE v28/cap knob 入 bundle）。
+- **視覺/聲音**：q355c2 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-355.png，目視確認）；c1/b3 q36 hash 相同（35469ead）；wav RMS 中位 64-140、rmsMax 3286-6292 爆音段仍在，小聲/爆音未關。
+- **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設）；tiered 微調中（收益方向一致、cap 維持、待 Diablo 驗收翻預設）；superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
+- **未關**：WinQuake demo 破 0.05（tiered 後約 0.42-0.49）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：Diablo town tiered A/B 定案翻預設與否；其後 BFS tune 第三項 superblock。

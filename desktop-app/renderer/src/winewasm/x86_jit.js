@@ -4594,7 +4594,7 @@
               const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
             }
             tier = 'baseline';
-            const cap = Math.max(24, cpu.deferInstr >> 3);
+            const cap = Math.max(24, cpu.deferInstr >> (cpu.tierCapShift == null ? 3 : cpu.tierCapShift));   // §2.293 tune knob（sampler SAMPLER_TIER_CAP_SHIFT，預設 3＝原行為）
             const capped = new Map(); let cum = 0;
             for (const [be, sc] of blocks) {
               if (capped.size && cum >= cap) break;

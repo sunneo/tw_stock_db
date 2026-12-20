@@ -50,3 +50,18 @@ q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 73 小聲未關（max 1202�
 同輪 block-lto 第七概念骨架落地（DESIGN.TODO.block-lto.md、jitEnable=blocklto
 analysis counters hit=跨 block 邊/decline=出口邊、JIT_BFS 七項）。
 下一步 BFS：superblock/regpromo/pgo/heuristic/blocklto 功能本體逐項實作。
+
+## §2.293 tune：WinQuake 交替 A/B 收益方向一致，cap 加倍無效，待 Diablo 驗收
+
+同溫度交替（off/tiered 各暖機後 a1/b1/a2/b2，WinQuake 40 秒 demo >28 秒
+median）：off 0.621/0.451、tiered 0.454/0.487 秒/幀（均值 0.536→0.471）；
+busy 28.15/28.43→27.97/27.39 秒；interp 3.62/3.72M→1.60/1.59M（-57%）；
+compileMs 4.99/4.64→4.59/3.58 秒（compiled 1363/1411→2955/2931 由 tcache
+命中吸收）；jitCalls/escapes 近倍是 baseline 出口回分派器代價。進度段與
+host load 漂移仍混淆，不單宣稱定案。
+baseline cap tune：cpu.tierCapShift knob（sampler SAMPLER_TIER_CAP_SHIFT，
+預設 3＝cap31）。capShift2（cap62）vs 3 交替 median 均值 0.427 vs 0.426
+秒/幀、busy 無差、baselineBytes 近倍——cap 加倍無收益，預設維持 3。
+翻預設前置：Diablo town 同溫度交替 A/B（town median/p90+busy+compileMs+
+截圖）＋產品端 jitEnable 預設接線；通過才改名 DESIGN.tiered-compilation.md。
+差分 tiered/skeleton＋subset 2705 綠；q36 截圖乾淨，wav 小聲/爆音未關。
