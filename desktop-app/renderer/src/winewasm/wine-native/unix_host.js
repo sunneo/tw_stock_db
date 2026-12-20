@@ -445,7 +445,7 @@ class UnixHost {
         guiSurfaces.set(hwnd >>> 0, { hwnd: hwnd >>> 0, bits, sw, sh, hash: null });   // hash=null：下個靜止期 settle re-flush 一次
         globalThis.__wineGuiDiag.surfaces[(hwnd >>> 0).toString(16)] = { bits, sw, sh };
       }
-      if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().slice(bits, bits + sw * sh * 4) });
+      if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().subarray(bits, bits + sw * sh * 4) /* view, not copy: onGuiFlush consumers read synchronously (worker_entry converts to a fresh rgba before posting); slice copied the whole surface (1024x768=3.1MB) every flush */ });
     };
     c.reflushGuiIfChanged = () => {
       if (process.env.WINE_NO_GUI_REFLUSH || !c.onGuiFlush || !guiSurfaces.size) return 0;
@@ -461,7 +461,7 @@ class UnixHost {
         if (s.hash !== null && hash === s.hash) continue;   // hash=null（剛 flush 過）＝靜止後 settle re-flush 一次，之後只在真的變了才送
         s.hash = hash; guiLastFlushAt = now; sent++;
         if (process.env.GUIDBG) console.log('GUIREFLUSH hwnd 0x' + hwnd.toString(16), 'surface', s.sw + 'x' + s.sh, 'hash', hash.toString(16));
-        c.onGuiFlush({ hwnd, x: 0, y: 0, w: s.sw, h: s.sh, sw: s.sw, sh: s.sh, bits: u.slice(s.bits, s.bits + len) });
+        c.onGuiFlush({ hwnd, x: 0, y: 0, w: s.sw, h: s.sh, sw: s.sw, sh: s.sh, bits: u.subarray(s.bits, s.bits + len) /* view, see above */ });
       }
       return sent;
     };

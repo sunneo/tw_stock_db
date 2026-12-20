@@ -3630,3 +3630,12 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **驗證**：worker324 20 秒同腳本 340t 通過（busy 6.61 秒、menu 14.93 秒、wav 653864 bytes）；截圖 goal files diablo-menu-2026-12-20-340.jpg 目視乾淨（紅惡魔、DIABLO logo 無雜訊/無藍底）。回歸 tcache_store 8、pcm_bridge 9 綠（Electron node）。效能秒數本輪未量 town（20 秒短跑只到 menu），不宣稱 fps 變化。
 - **未關**：intro race 本體（旗標為何未設：+0x28 路徑 vs notify 未喚醒，需卡住跑 sliceLogMem 對照通過跑）、Diablo town 破 0.05 秒/幀、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
 - **下一步**：(1) 連跑至卡住取 sliceLogMem（聲道 struct/聲音物件 +0x28）與通過跑對照，定案後修（notify 實作或 Stop/Release 語意）。(2) town present StretchDIBits／真查 trap 成本。(3) WinQuake span 群 idiom。
+
+## 2.280 present 雙重 copy 消除，town median 0.092-0.101→0.066-0.067 秒/幀；intro race 15 跑未重現（2026-12-20 09:xx 輪，Muse 推進）
+
+- **實查**：worker HEAD 57d51edd8（§2.279）、主 repo PATCH_VERSION=806 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **intro race**：sliceLogMem 擴 32 words 後連跑 15 次（esc 7.0/7.6/7.8/8.2/8.8/9.0 秒、含平行負載 2 跑）全通過，menu 約 13.9-15.9 秒，未重現、未宣稱修復。反組譯補強見 DESIGN §2.280：旗標設定者是 one-shot timeSetEvent 回呼（0x7220）或 stop 走串列（0x6ce0），dsound notify 非嫌疑主線；下次卡住取 32-word mem 對照。
+- **效能實作**：unix_host gui flush `slice`→`subarray` view（消費端同步、不保留引用）；worker_entry BGRA→RGBA 逐 byte→Uint32 R/B swap（未對齊 fallback）。微基準 diff 0、2.10→1.22ms/幀@640x482、slice 0.76→~0ms。bundle worker325.js 1028464 bytes。
+- **量測 A/B/A（Diablo 50 秒同腳本）**：town >44 秒 median 0.092（341p）/0.101（341s）→0.066（341r）/0.067（341t）秒/幀；>47 秒 0.080/0.081→0.062/0.062。PeekMessage hostMs 2495→1566ms（poll 次數反而 9448→16323）。截圖 goal files diablo-town/menu-2026-12-20-341.png 目視乾淨，town3 hash 與 baseline 一致；wav 約 7.3MB。回歸 tcache_store 8、pcm_bridge 9、host_shims 16、virtual_media 7 綠。
+- **未關**：town 破 0.05 秒/幀（現 0.066）、intro race 本體、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
+- **下一步**：(1) town 真查 trap 成本（Peek real-call 約 4ms/次、StretchDIBits guest 約 2.8ms/次）與 DispatchMessage cb 內 guest 成本。(2) WinQuake span 群 idiom＋同 present 路徑受益驗證。(3) intro race 卡住跑 32-word mem 定案 one-shot timer。

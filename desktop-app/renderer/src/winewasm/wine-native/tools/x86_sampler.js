@@ -352,7 +352,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
             chain, coop: (typeof globalThis.__wineCoopState === 'function') ? globalThis.__wineCoopState() : null,
             sliceLogMem: (() => { const o = {}; for (const [nm, v] of [['eax', cpu.S[0]], ['ecx', cpu.S[1]], ['edx', cpu.S[2]], ['esi', cpu.S[6]], ['edi', cpu.S[7]]]) {
               const ptr = v >>> 0; if (ptr < 0x10000 || ptr > 0x7f000000) continue;
-              try { const w = []; for (let j = 0; j < 16; j++) w.push('0x' + (cpu.dv.getUint32(ptr + 4 * j, true) >>> 0).toString(16)); o[nm + '@0x' + ptr.toString(16)] = w; } catch (_) {} } return o; })(),
+              try { const w = []; for (let j = 0; j < 32; j++) w.push('0x' + (cpu.dv.getUint32(ptr + 4 * j, true) >>> 0).toString(16)); /* 32w: +0x54/0x58 */ o[nm + '@0x' + ptr.toString(16)] = w; } catch (_) {} } return o; })(),
             interp: cpu.stats ? cpu.stats.interp : null });
         } catch (_) { /* 取樣失敗不影響量測 */ }
       }

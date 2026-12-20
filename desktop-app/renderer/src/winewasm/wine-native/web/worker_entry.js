@@ -359,7 +359,17 @@ async function runConsole(msg, post) {
     onGuiWindow: (f) => post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }),
     onGuiFlush: (f) => {
       const rgba = new Uint8Array(f.w * f.h * 4);
-      for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
+      // BGRA->RGBA as Uint32 R/B swap (little-endian): ~0.9ms/frame faster
+      // than the per-byte loop at 640x482, more at 1024x768 (bench 341).
+      // Fall back to bytes if the view is not 4-byte aligned.
+      if ((f.bits.byteOffset & 3) === 0 && f.bits.length >= f.sw * f.sh * 4) {
+        const src = new Uint32Array(f.bits.buffer, f.bits.byteOffset, f.sw * f.sh);
+        const dst = new Uint32Array(rgba.buffer);
+        for (let y = 0; y < f.h; y++) { const so = (f.y + y) * f.sw + f.x, doff = y * f.w;
+          for (let x = 0; x < f.w; x++) { const v = src[so + x]; dst[doff + x] = ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff) | 0xff000000; } }
+      } else {
+        for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
+      }
       post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba });
     },
   });
