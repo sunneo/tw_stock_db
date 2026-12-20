@@ -3797,3 +3797,22 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設）；tiered 預設開（本輪翻）；superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
 - **未關**：WinQuake demo 破 0.05（tiered 預設後約 0.42-0.49）、dsound gain/爆音；Diablo town p90（tiered 後 >40 秒 p90 0.127-0.141）、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：BFS tune 第三項 superblock（同溫度交替 A/B，WinQuake demo＋Diablo town，單開關 superblock 疊在 tiered 預設上量增量）。
+
+## §2.295 BFS tune 3 superblock：疊 tiered 無穩定增益，不翻預設（2026-12-20 14:xx 輪）
+
+同 tcache 溫度交替 A/B（各暖機後 a/b/a/b，tiered 產品預設為基線）：
+WinQuake demo >28 秒 median tiered 0.455/0.437、tiered+superblock 0.439/0.337
+秒/幀，busy 均值 28.08→27.74 秒，jitCalls -5%（straightened 冷跑 5248、
+inlinedInstrs 34621），但 p90 與進度段漂移同量級，不單宣稱。
+Diablo town >40 秒 median tiered 0.059、tiered+superblock 0.057/0.050 秒/幀，
+busy 15.18→15.68/15.62 秒（不降反升），compileMs/optimizingBytes 上升
+（複製多前驅小區塊的編譯成本抵銷 dispatch 省額）。
+tune knob：cpu.sbMultiMax（sampler SAMPLER_SB_MULTI_MAX，預設 6＝原行為，
+入 tcache key）；sbMultiMax=0（只拉直單前驅、不複製）WinQuake median 0.386
+busy 24.91 vs 同段 tiered 0.353 busy 23.86；Diablo median 0.051 busy 14.08
+vs tiered 0.046 busy 13.73——關複製亦無增益。結論：無條件邊拉直的 dispatch
+省額已被 tiered baseline 出口與二元分派攤薄，條件邊（declineCond 冷跑
+22663 為最大 decline）才是主體，需 PGO 分支方向 profile 才能做熱方向
+拉直＋冷方向 side-exit；superblock 不翻預設、DESIGN.TODO.superblock-trace
+不改名，待 pgo tune 後回頭。差分七概念＋subset 2705 全綠；q36/town 截圖
+乾淨無雜訊。下一步 BFS tune 第四項 regpromo（疊 tiered 量增量）。

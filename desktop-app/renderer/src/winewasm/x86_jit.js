@@ -4223,7 +4223,7 @@
       if (trace.seen.has(target)) { sbDecline('declineCycle'); return false; }
       if (trace.d >= 4) { sbDecline('declineDepth'); return false; }
       if (tsc.instrs.length > 48) { sbDecline('declineSize'); return false; }
-      if ((sbPred.get(target) || 0) > 1 && tsc.instrs.length > 6) { sbDecline('declineMultiPred'); return false; }
+      if ((sbPred.get(target) || 0) > 1 && tsc.instrs.length > (o.sbMultiMax == null ? 6 : o.sbMultiMax)) { sbDecline('declineMultiPred'); return false; }   // §2.295 tune knob sbMultiMax（預設 6＝原行為；0＝只拉直單前驅、不複製）
       if (trace.budget < tsc.instrs.length) { sbDecline('declineBudget'); return false; }
       if (sbCtr) { sbCtr.saved++; sbCtr.straightened = (sbCtr.straightened || 0) + 1; sbCtr.inlinedInstrs = (sbCtr.inlinedInstrs || 0) + tsc.instrs.length; }
       fuelCheck(() => { emit(op.i32_const(target)); emit(op.local_set(RES)); }, 3 + depth);
@@ -4551,6 +4551,7 @@
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
+    mix(cpu.sbMultiMax == null ? 6 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -4633,7 +4634,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
