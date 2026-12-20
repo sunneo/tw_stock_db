@@ -488,3 +488,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **秒數**：原版 A/B WinQuake median 0.411/0.411→0.453/0.406、Diablo town >40 0.055/0.049→0.115/0.054 秒/幀（混合）；chain 冷跑 chainInlined Q2/D1 覆蓋極小，chain 版 A/B 表面 median 兩對皆優但判定漂移，不宣稱。
 - **驗證**：blocklto 差分 82 案、七概念差分、subset 2705 全綠；q36/town 截圖乾淨。
 - **狀態**：BFS 七項 tune 全走完，tiered/regpromo 預設開，其餘五項已實作未開。下一步分支方向 profile＋superblock 熱邊、heuristic span/x87/mov 家族。
+
+
+### §2.300 tcache 512MB/32768＋整包淘汰（學習成本加權）
+- **實作**：`tcache_store.js` 預設 512MB/32768 條（原 128MB/8192）；條目 app 標籤（put/import 標目前 app、get 命中 retag、backend/bundle 落盤）；超限整包淘汰其他 app 中保留價值最低者（bytes/(1+ageDays)，學習成本×再用衰減），目前 app/legacy 才逐條 LRU；app 聚合增量維護，stats evictedGroups/groups。worker_entry 以 exeName 傳 appId。
+- **量測**：合成雙遊戲 preload 135.4MB（WinQuake 83.9+Diablo 51.5）：舊上限整包淘汰 WinQuake 只剩 Diablo，新上限 2800 條全保留、insert/evict 0.003 秒（IndexedDB 實讀未重測，仍 §2.277 背景 1.5-3.3 秒）。
+- **驗證**：tcache_store.test 14 案、subset 2705 全綠；worker365 bundle 入碼；q365 煙霧截圖乾淨（host load 漂移，不宣稱秒數）。
+- **狀態**：五項未翻預設概念依使用者定調改列微調中，覆蓋天花板量測＋擴覆蓋後再 A/B 定案，不以覆蓋極小定案保留關。

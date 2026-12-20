@@ -3930,3 +3930,54 @@ BFS 七項 tune 至此全走完（tiered/regpromo 翻預設，其餘五項不翻
 下一步效能主線：PGO 分支方向 profile 供 superblock 條件熱邊拉直＋
 heuristic span 定點鏈/palette-colormap/affine 與 x87/mov 形狀家族；
 blocklto 待動態 call-site 權重或 esp-free 大 callee 預算再重驗。
+
+
+## §2.300 tcache 上限 512MB/32768＋整包淘汰（學習成本加權）（2026-12-20 17:xx 輪）
+
+使用者 16:59 定調、17:01 質疑覆蓋極小定案。本輪先做 tcache：
+`tcache_store.js` 預設 maxBytes 128MB→512MB、maxEntries 8192→32768
+（WinQuake compiled 67-111MB、Diablo 40-63MB，128MB 兩款互擠）。
+條目帶 app 標籤：put/import 標目前 app（worker_entry 以
+msg.tcacheApp||msg.exeName 傳入，msg.tcacheMaxEntries 可覆寫），
+get 命中 retag 到目前 app（共用 DLL/legacy 區塊歸目前使用者，
+不被整包淘汰誤殺），標籤隨 backend 與 FATC1 bundle meta 落盤。
+淘汰改整包：超限先淘汰其他 app 中保留價值最低的整包——
+保留價值＝整包 bytes（學習成本≈重編成本）/(1+距上次使用天數)
+（再用機率衰減），不逐條啃其他遊戲的熱 block；目前 app 自己
+超限或 legacy 無標籤（無法歸屬）才退回逐條 LRU。app 聚合
+entries/bytes/lastUsed 增量維護（evict 不掃全表，lastUsed 只增
+不減＝保守保留）；stats 新增 evictedGroups/evictedBytes/groups，
+TCACHE done log 帶 groups。
+驗證：tcache_store.test 14 案全綠（新增預設上限、整包淘汰、
+學習成本加權（老的大包 90B/9天價值 9 先於新的小包 20B）、
+legacy 逐條+retag、目前 app 超限逐條、bundle app 往返）；
+subset 2705 全綠。preload 合成量測（WinQuake 1600 條/83.9MB＋
+Diablo 1200 條/51.5MB＝135.4MB，Electron node）：舊 128MB 上限
+preload 0.024 秒、整包淘汰 WinQuake 1600 條只剩 Diablo；
+新 512MB preload 0.003 秒、2800 條全保留 evicted=0。此為
+記憶體內 insert/evict 開銷，IndexedDB 實讀仍是 §2.277 的
+1.5-3.3 秒背景 preload，未重測。worker365 bundle 已重建
+（512MB/32768/evictedGroups/appId 皆入碼）；WinQuake 煙霧跑
+q365（tiered,regpromo、tcache364 warm）busy 24.77 秒、esc 90、
+q36 截圖 3D demo+HUD 乾淨無雜訊（hidden_files
+winquake-demo36-2026-12-20-365.png 目視）、wav rmsMedian 26
+小聲未關 peak 1163 本跑無爆音；host load 14.5%→41.1% 且
+frame 樣本 >28 秒僅 n=5，本跑不作秒數宣稱（tcache_store 不在
+sampler 檔案後端路徑，jit codegen 未變、TCACHE_VERSION 不 bump）。
+領導 v806/BRIDGE 下次 v807 不變，未 push、未搶發；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：lazyflags 已實作未開（PF popcnt 已入預設）；tiered
+預設開；superblock 微調中（覆蓋天花板待量，見下）；regpromo
+預設開；pgo 微調中（同）；heuristic 微調中（matched 15，
+覆蓋天花板待量）；blocklto 微調中（declineNotRet 3886/5742，
+覆蓋天花板待量）。依使用者 17:01 定調，五項「已實作未開」
+改列微調中：覆蓋極小是實作未完成、不是技巧無效，不得以此
+定案保留關；下輪起逐項量覆蓋天花板（decline 原因分佈中哪些
+是可放寬 guard、哪些是本質限制）並擴覆蓋，拉到有意義量級
+再同條件 A/B 定案。QEMU/LLVM 技巧在 wasm/V8 變慢要查前提
+差異（backend、guard 成本、compile 攤提期）。
+下一步：(1) blocklto 覆蓋天花板：declineNotRet 拆解（條件邊/
+call 結尾 callee 佔比、熱 call site 權重分佈），熱邊 profile
+導引 inline 設計。(2) heuristic/pgo/superblock/lazyflags 同型
+天花板表。(3) 真 IndexedDB 512MB preload 秒數（瀏覽器端，
+待產品跑驗證）。

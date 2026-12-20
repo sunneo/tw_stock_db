@@ -332,7 +332,7 @@ async function runConsole(msg, post) {
   if (msg.jit && msg.tcache !== false) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
-      tcache = createTcache({ version, maxBytes: msg.tcacheMaxBytes || undefined, backend: createIndexedDbBackend({}) });
+      tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined, backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
       let imp = 0;
       if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }
       // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
@@ -381,7 +381,7 @@ async function runConsole(msg, post) {
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();
-      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' backendErrors=' + s.backendErrors + '\n' });
+      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
       if (msg.tcacheExport) post({ type: 'tcache_export', bytes: tcache.exportBundle() });
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }

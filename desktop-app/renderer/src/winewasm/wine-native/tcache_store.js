@@ -3,7 +3,13 @@
 // ＋非同步後端（瀏覽器 IndexedDB／測試 fake／宿主 FAP 檔案經 export-import）。
 // 設計：啟動時 preload 現行 TCACHE_VERSION 的條目進記憶體 Map（get 只查 Map，零 await）；
 // put 進 Map 後 fire-and-forget 寫後端（pending 佇列可 flush）；LRU 以 Map 插入序維護，
-// 超過 maxBytes/maxEntries 從最舊淘汰並同步刪後端。正確性不依賴快取：任何後端錯誤都吞掉當 miss。
+// 超過 maxBytes/maxEntries 淘汰並同步刪後端。正確性不依賴快取：任何後端錯誤都吞掉當 miss。
+// §2.300 上限拉到 512MB/32768 條（WinQuake compiled 67-111MB、Diablo 40-63MB，128MB 兩款互擠）；
+// 淘汰以遊戲/應用整包為單位：條目帶 app 標籤（put 標目前 app、get 命中 retag 到目前 app，
+// 共用 DLL 區塊因此歸目前使用者），超限先整包淘汰其他 app 中保留價值最低者——
+// 保留價值＝整包 bytes（學習成本≈重編成本）／(1+距上次使用天數)（再用機率隨時間衰減）；
+// 不逐條啃其他遊戲的熱 block（啃一半＝學習成本照付、命中率還掉）。目前 app 自己超限、
+// 或無標籤 legacy 條目（無法歸屬）才退回逐條 LRU。
 // export/import：整包 bundle（magic FATC1）供宿主存進使用者提供的 FAP／檔案再帶回，
 // 版本不符或損壞整包拒絕（不部分匯入）。
 
@@ -12,14 +18,21 @@ const MAGIC = 'FATC1';
 function createTcache(opts = {}) {
   const version = opts.version | 0;
   const prefix = 'tc' + version + '-';
-  const maxBytes = opts.maxBytes || 128 * 1024 * 1024;   // 實測 WinQuake 1614 條＝78MB wasm（§2.216），32MB 會淘汰大半
-  const maxEntries = opts.maxEntries || 8192;
+  const maxBytes = opts.maxBytes || 512 * 1024 * 1024;   // §2.300 使用者定調（原 128MB，§2.216）
+  const maxEntries = opts.maxEntries || 32768;           // §2.300（原 8192）
+  const normApp = (a) => (typeof a === 'string' && a ? a.toLowerCase().slice(0, 128) : null);
+  const appId = normApp(opts.appId);   // 目前遊戲/應用（worker_entry 以 exeName 傳入）；null＝未知，退回逐條 LRU
   const backend = opts.backend || null;
   const now = opts.now || (() => Date.now());
-  const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed}；插入序＝LRU 序（舊→新）
+  const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed, app}；插入序＝LRU 序（舊→新）
   let totalBytes = 0;
+  const agg = new Map();   // §2.300 app -> {entries, bytes, lastUsed} 增量聚合（evict 不掃全表；lastUsed 只增不減，刪條目後偏新＝保守保留）
+  const aggAdd = (ent) => { if (!ent.app) return; const g = agg.get(ent.app) || { entries: 0, bytes: 0, lastUsed: 0 };
+    g.entries++; g.bytes += ent.bytes.length; if (ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; agg.set(ent.app, g); };
+  const aggRemove = (ent) => { if (!ent.app) return; const g = agg.get(ent.app); if (!g) return;
+    g.entries--; g.bytes -= ent.bytes.length; if (g.entries <= 0) agg.delete(ent.app); };
   const pending = new Set();
-  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, backendErrors: 0, imported: 0, exported: 0 };
+  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0 };
 
   const track = (p) => {
     if (!p || typeof p.then !== 'function') return;
@@ -27,27 +40,51 @@ function createTcache(opts = {}) {
     pending.add(q);
     q.then(() => pending.delete(q));
   };
-  const backendPut = (key, ent) => { if (backend) { try { track(backend.put({ key, bytes: ent.bytes, escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed })); } catch (_) { stats.backendErrors++; } } };
+  const backendPut = (key, ent) => { if (backend) { try { track(backend.put({ key, bytes: ent.bytes, escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed, app: ent.app || null })); } catch (_) { stats.backendErrors++; } } };
   const backendDel = (key) => { if (backend) { try { track(backend.del(key)); } catch (_) { stats.backendErrors++; } } };
 
+  function evictOne(k) {
+    aggRemove(map.get(k));
+    totalBytes -= map.get(k).bytes.length;
+    stats.evictedBytes += map.get(k).bytes.length;
+    map.delete(k);
+    stats.evicted++;
+    backendDel(k);
+  }
   function evict() {
     while (map.size > maxEntries || totalBytes > maxBytes) {
+      // §2.300 先找其他 app 整包：保留價值最低者整包淘汰（學習成本加權，見檔頭）
+      let hasOther = false;
+      for (const app of agg.keys()) if (app !== appId) { hasOther = true; break; }
+      if (hasOther) {
+        const tNow = now();
+        let victim = null, victimValue = Infinity;
+        for (const [app, g] of agg) {
+          if (app === appId) continue;
+          const ageDays = Math.max(0, tNow - g.lastUsed) / 86400000;
+          const value = g.bytes / (1 + ageDays);   // 學習成本（bytes）× 再用機率衰減
+          if (value < victimValue) { victimValue = value; victim = app; }
+        }
+        for (const k of [...map.keys()]) if (map.get(k).app === victim) evictOne(k);
+        stats.evictedGroups++;
+        continue;
+      }
+      // 只剩目前 app／legacy 無標籤：逐條 LRU（Map 插入序最舊）
       const k = map.keys().next().value;
       if (k === undefined) break;
-      totalBytes -= map.get(k).bytes.length;
-      map.delete(k);
-      stats.evicted++;
-      backendDel(k);
+      evictOne(k);
     }
   }
-  function insert(key, ent, writeBackend) {
+  function insert(key, ent, writeBackend, tagCurrent) {
     if (!key.startsWith(prefix) || !ent || !ent.bytes || !ent.bytes.length) return false;
     const bytes = ent.bytes instanceof Uint8Array ? ent.bytes : new Uint8Array(ent.bytes);
     if (bytes.length > maxBytes) return false;   // 單條大於上限永遠放不下，不淘汰全表陪葬
     const old = map.get(key);
-    if (old) { totalBytes -= old.bytes.length; map.delete(key); }
-    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now() };
+    if (old) { aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
+    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now(),
+      app: normApp(ent.app) || (tagCurrent ? appId : null) };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
     map.set(key, rec);
+    aggAdd(rec);
     totalBytes += bytes.length;
     evict();
     if (writeBackend && map.has(key)) backendPut(key, rec);
@@ -61,9 +98,11 @@ function createTcache(opts = {}) {
       if (!ent) return null;
       map.delete(key); map.set(key, ent);   // touch：移到最新
       ent.lastUsed = now();
+      if (appId && ent.app !== appId) { aggRemove(ent); ent.app = appId; aggAdd(ent); backendPut(key, ent); }   // §2.300 命中 retag：共用/legacy 區塊歸目前 app，不被整包淘汰誤殺
+      else if (ent.app) { const g = agg.get(ent.app); if (g && ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; }
       return ent;
     },
-    put(key, ent) { stats.puts++; insert(key, ent, true); },
+    put(key, ent) { stats.puts++; insert(key, ent, true, true); },
     // 啟動預載：後端全部條目只收現行版本、依 lastUsed 舊→新插入（LRU 序正確），超量淘汰最舊。
     // 舊版本條目順手刪（永遠不會命中，留著只佔配額）。
     async preload() {
@@ -104,7 +143,7 @@ function createTcache(opts = {}) {
       parts.push(head);
       for (const [key, ent] of map) {
         const kb = enc.encode(key);
-        const mb = enc.encode(JSON.stringify({ escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed }));
+        const mb = enc.encode(JSON.stringify({ escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed, app: ent.app || null }));
         const h = new Uint8Array(2 + kb.length + 4);
         const dv = new DataView(h.buffer);
         dv.setUint16(0, kb.length, true);
@@ -144,16 +183,20 @@ function createTcache(opts = {}) {
         let meta = {};
         try { meta = JSON.parse(dec.decode(buf.subarray(off, off + ml))); } catch (_) { throw new Error('tcache bundle: bad meta'); }
         off += ml;
-        rows.push({ key, bytes, escRecs: meta.escRecs || [], reexec: !!meta.reexec, lastUsed: meta.lastUsed || 0 });
+        rows.push({ key, bytes, escRecs: meta.escRecs || [], reexec: !!meta.reexec, lastUsed: meta.lastUsed || 0, app: meta.app || null });
       }
       rows.sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
       let n = 0;
-      for (const r of rows) if (insert(r.key, r, true)) n++;
+      for (const r of rows) if (insert(r.key, r, true, true)) n++;   // §2.300 bundle 無 app 標籤時歸目前 app（FAP 整包本就是為目前遊戲帶回）
       stats.imported += n;
       return n;
     },
     stats() {
-      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, pending: pending.size };
+      const groups = {};
+      for (const [a, g] of agg) groups[a] = { ...g };
+      const legacyEntries = map.size - [...agg.values()].reduce((s, g) => s + g.entries, 0);
+      if (legacyEntries > 0) groups['(legacy)'] = { entries: legacyEntries, bytes: totalBytes - [...agg.values()].reduce((s, g) => s + g.bytes, 0), lastUsed: 0 };
+      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, appId, groups, pending: pending.size };
     },
   };
 }

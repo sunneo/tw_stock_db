@@ -1,5 +1,5 @@
 'use strict';
-// §2.216 tcache_store 測試：LRU 淘汰、preload 版本過濾、export/import 整包、IndexedDB 後端（fake）。
+// §2.216/§2.300 tcache_store 測試：LRU/整包淘汰、preload 版本過濾、export/import 整包、IndexedDB 後端（fake）。
 const assert = require('assert');
 const { createTcache, createIndexedDbBackend } = require('./tcache_store.js');
 
@@ -148,6 +148,83 @@ test('IndexedDB 後端：put→preload 往返（fake idb）', async () => {
   assert.strictEqual(await tc2.preload(), 1);
   assert.deepStrictEqual([...tc2.get('tc5-aaaa').bytes], [...new Uint8Array(48).fill(3)]);
   assert.strictEqual(createIndexedDbBackend({ indexedDB: null }), null, '無 idb 回 null（Node）');
+});
+
+
+test('§2.300 預設上限 512MB/32768 條', async () => {
+  const s = createTcache({ version: 30, appId: 'Diablo.EXE' }).stats();
+  assert.strictEqual(s.maxBytes, 512 * 1024 * 1024);
+  assert.strictEqual(s.maxEntries, 32768);
+  assert.strictEqual(s.appId, 'diablo.exe', 'appId 正規化小寫');
+});
+
+test('§2.300 整包淘汰：超限先整包淘汰其他 app，不逐條啃', async () => {
+  const be = fakeBackend([
+    { key: 'tc1-q1', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 100, app: 'winquake.exe' },
+    { key: 'tc1-q2', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 101, app: 'winquake.exe' },
+    { key: 'tc1-q3', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 102, app: 'winquake.exe' },
+  ]);
+  const tc = createTcache({ version: 1, maxBytes: 130, appId: 'diablo.exe', backend: be, now: () => 200 });
+  await tc.preload();   // 120 <= 130 全收
+  tc.put('tc1-d1', ent(40));   // 160 > 130：整包淘汰 winquake（120），不是只啃 q1
+  await tc.flush();
+  assert.strictEqual(tc.get('tc1-q1'), null);
+  assert.strictEqual(tc.get('tc1-q2'), null, '整包：q2 一併淘汰');
+  assert.strictEqual(tc.get('tc1-q3'), null, '整包：q3 一併淘汰');
+  assert.ok(tc.get('tc1-d1'), '目前 app 保留');
+  assert.strictEqual(tc.stats().evictedGroups, 1);
+  assert.strictEqual(tc.stats().evicted, 3);
+  assert.ok(!be.m.has('tc1-q1') && !be.m.has('tc1-q2') && be.m.has('tc1-d1'), '後端同步整包刪除');
+  assert.strictEqual(be.m.get('tc1-d1').app, 'diablo.exe', 'put 標目前 app 落盤');
+});
+
+test('§2.300 學習成本加權：同齡小包先淘汰、老的大包可先於新的小包', async () => {
+  const day = 86400000, t0 = 100 * day;
+  const be = fakeBackend([
+    { key: 'tc1-big-old', bytes: new Uint8Array(90), escRecs: [], reexec: false, lastUsed: t0 - 9 * day, app: 'big.exe' },     // 價值 90/(1+9)=9
+    { key: 'tc1-small-new', bytes: new Uint8Array(20), escRecs: [], reexec: false, lastUsed: t0, app: 'small.exe' },          // 價值 20
+  ]);
+  const tc = createTcache({ version: 1, maxBytes: 115, appId: 'cur.exe', backend: be, now: () => t0 });
+  await tc.preload();   // 110 <= 115
+  tc.put('tc1-cur', ent(20));   // 130 > 115：價值低的 big.exe（9 < 20）整包先走，small 保留
+  assert.strictEqual(tc.get('tc1-big-old'), null, '老的大包價值低，先淘汰');
+  assert.ok(tc.get('tc1-small-new'), '新的小包保留（學習成本加權非純 LRU/純大小）');
+  assert.ok(tc.get('tc1-cur'));
+});
+
+test('§2.300 legacy 無標籤逐條 LRU、get 命中 retag 到目前 app', async () => {
+  const be = fakeBackend([
+    { key: 'tc1-l1', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 100 },
+    { key: 'tc1-l2', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 101 },
+    { key: 'tc1-l3', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 102 },
+  ]);
+  const tc = createTcache({ version: 1, maxBytes: 130, appId: 'diablo.exe', backend: be, now: () => 200 });
+  await tc.preload();
+  assert.ok(tc.get('tc1-l3'), '命中 legacy');
+  await tc.flush();
+  assert.strictEqual(be.m.get('tc1-l3').app, 'diablo.exe', 'retag 落盤');
+  tc.put('tc1-d1', ent(40));   // 160 > 130：無其他 app 整包可淘汰，逐條淘汰最舊 l1
+  assert.strictEqual(tc.get('tc1-l1'), null);
+  assert.ok(tc.get('tc1-l2') && tc.get('tc1-l3') && tc.get('tc1-d1'), 'legacy 只啃最舊一條，不整包誤殺');
+  assert.strictEqual(tc.stats().evictedGroups, 0);
+});
+
+test('§2.300 目前 app 自己超限退回逐條 LRU（不自殺整包）', async () => {
+  let t = 0;
+  const tc = createTcache({ version: 1, maxBytes: 100, appId: 'diablo.exe', now: () => ++t });
+  tc.put('tc1-a', ent(40)); tc.put('tc1-b', ent(40)); tc.put('tc1-c', ent(40));
+  assert.strictEqual(tc.get('tc1-a'), null, '最舊逐條淘汰');
+  assert.ok(tc.get('tc1-b') && tc.get('tc1-c'));
+  assert.strictEqual(tc.stats().evictedGroups, 0);
+  assert.strictEqual(tc.stats().groups['diablo.exe'].entries, 2);
+});
+
+test('§2.300 export/import 保留 app 標籤', async () => {
+  const a = createTcache({ version: 3, appId: 'winquake.exe' });
+  a.put('tc3-1111', ent(64, 7));
+  const b = createTcache({ version: 3, appId: 'diablo.exe' });
+  assert.strictEqual(b.importBundle(a.exportBundle()), 1);
+  assert.strictEqual(b.stats().groups['winquake.exe'].entries, 1, 'bundle 帶 app 標籤，不被改歸目前 app');
 });
 
 (async () => {
