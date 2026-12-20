@@ -3981,3 +3981,50 @@ call 結尾 callee 佔比、熱 call site 權重分佈），熱邊 profile
 導引 inline 設計。(2) heuristic/pgo/superblock/lazyflags 同型
 天花板表。(3) 真 IndexedDB 512MB preload 秒數（瀏覽器端，
 待產品跑驗證）。
+
+
+## §2.301 五項微調中概念覆蓋天花板（既有 counters 彙整，無新跑）（2026-12-20 17:xx 輪）
+
+依使用者 17:01 定調，先量天花板再談定案。以下皆冷跑全量
+counters（play json 實查），分類：可放寬 guard／未實作形狀
+家族＝實作未完成；本質限制＝放寬也拿不到。
+
+- **blocklto**（q365bw/d365bw）：callBlocks WinQuake 5874／
+  Diablo 7238，inlinedCalls 僅 57/85（約 1%）。declineNotRet
+  3886/5742＝callBlocks 的 66%/79%——callee 首 block 以條件邊/
+  call 結尾，現行只沿無條件邊 chain 到 ret。**可放寬**：條件邊
+  callee 多出口 inline（每出口 ret alias 比對＋fuelCheck，分支
+  profile 決定熱邊先行）可把靜態覆蓋天花板拉到約 67-80%；
+  declineExternal 1083/1102（18%/15%）＝callee 不在已收集
+  blocks，**可放寬**（on-demand collect callee）；declineMultiSite
+  352/16、declineSize 251/143、declineEsp 251/146 皆小頭，
+  esp 白名單擴充屬可放寬。結論：覆蓋極小是 guard 設計未完成，
+  不是 inline 無效。
+- **heuristic**（q362b1/d363b）：matched 15/16，但同跑
+  x87Instr 25754（WinQuake）、movInstr 56441/22863——span 定點
+  鏈/palette-colormap/affine 與 x87/mov 形狀家族**未實作**，
+  天花板是這兩個指令池，不是 matched 15 本身。heuristicScore
+  286/266 表示形狀訊號存在但未達現行門檻/家族缺席。
+- **pgo**（q359d1/d359d1）：layoutHot 181/855 trees（WinQuake）、
+  265/1155（Diablo），declineLayout 900/1177——layout guard
+  拒絕多數 tree；saved compares 134588/173412 但每 dispatch
+  只省約 0.45 compares。**可放寬/未實作**：分支方向 profile
+  （供 superblock 熱邊）與 profile 持久化未做，現行只有
+  dispatch layout 一條腿。
+- **superblock**（d357warmsb）：straightened 8599、inlinedInstrs
+  49061，但 declineCond 33431（jccBlocks 34394 幾乎全拒）、
+  declineMultiPred 2960、declineExternal 2207。條件邊拉直需
+  pgo 分支方向 profile——**未實作前提**，不是 superblock 無效。
+- **lazyflags**（q354b0）：flagWrites 61267、pfDeferred 16421
+  （PF 已入預設路徑）、partialNeed 18908、flagReads 25020。
+  其餘 flag 的 symbolic 延遲求值**未實作**，天花板＝partialNeed
+  池；wasm/V8 前提差異（gxflags 物化成本 vs V8 暫存器配置）
+  待查，不得以現行覆蓋定案。
+
+擴覆蓋順序（依天花板×可放寬度）：(1) blocklto 條件邊多出口
+inline＋external on-demand collect（天花板 66-79% callBlocks）。
+(2) pgo 分支方向 profile→superblock 條件熱邊（declineCond
+33431）。(3) heuristic x87/mov＋span 家族。(4) lazyflags
+symbolic 其餘 flag。每項擴覆蓋後同條件 A/B（median+p90+busy、
+截圖/聲音回歸）才定案翻/不翻預設。本輪無程式變更，僅彙整
+既有 counters；領導 v806/BRIDGE 下次 v807 不變，未 push。
