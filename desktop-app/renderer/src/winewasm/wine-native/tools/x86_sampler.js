@@ -102,6 +102,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // sysMs 只計最外層（真正的牆鐘占比）；sysInclMs 是舊的逐層加總（會重複計算，僅供對照）。
   let sysMs = 0, sysInclMs = 0, sysMaxDepth = 0;
   const sysStack = [];             // 每層 {childMs}：子系統呼叫的含巢狀時間總和
+  // §2.279 SAMPLER_SLICELOG_MS=N：slice 邊界低擾動取樣（每 N ms 記 eip/模組/堆疊鏈/coop 狀態），
+  // 定位 guest 純 spin 卡住（不進 syscall、EIPTRACE 逐派送 hook 會擾動時序壓掉 race）用；預設關。
+  const SLICELOG_MS = +(process.env.SAMPLER_SLICELOG_MS || 0);
+  const sliceLog = []; let sliceLogNext = 0;
   let stuck = null;   // DeadlineError 時的現場（stuckInfo）
   // 卡住現場：eip 與所在模組、堆疊上的返回位址鏈，以及等待中的伺服端請求（索引→名稱，名稱表 tools/wine10_req_names.json，由 wine-10.0 server/protocol.def 產生）
   const REQ_NAMES = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'wine10_req_names.json'), 'utf8')).names; } catch (_) { return []; } })();
@@ -335,6 +339,22 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
+      }
+      if (SLICELOG_MS && outer && r && sliceLog.length < 400 && Date.now() >= sliceLogNext) {
+        sliceLogNext = Date.now() + SLICELOG_MS;
+        try {
+          const mods = ldrModules(cpu), eipv = (r.eip >>> 0), sp = cpu.S[4] >>> 0;
+          const chain = GD.scanStack(cpu, { esp: sp, words: 512, max: 8 }).map((f) => GD.describeFrame(cpu, mods, f));
+          sliceLog.push({ t: +at().toFixed(2), eip: '0x' + eipv.toString(16),
+            at: GD.describeAddr ? GD.describeAddr(mods, eipv) : null, reason: r.reason,
+            esp: '0x' + sp.toString(16),
+            regs: Array.from(cpu.S.slice(0, 8)).map((v) => '0x' + (v >>> 0).toString(16)),
+            chain, coop: (typeof globalThis.__wineCoopState === 'function') ? globalThis.__wineCoopState() : null,
+            sliceLogMem: (() => { const o = {}; for (const [nm, v] of [['eax', cpu.S[0]], ['ecx', cpu.S[1]], ['edx', cpu.S[2]], ['esi', cpu.S[6]], ['edi', cpu.S[7]]]) {
+              const ptr = v >>> 0; if (ptr < 0x10000 || ptr > 0x7f000000) continue;
+              try { const w = []; for (let j = 0; j < 16; j++) w.push('0x' + (cpu.dv.getUint32(ptr + 4 * j, true) >>> 0).toString(16)); o[nm + '@0x' + ptr.toString(16)] = w; } catch (_) {} } return o; })(),
+            interp: cpu.stats ? cpu.stats.interp : null });
+        } catch (_) { /* 取樣失敗不影響量測 */ }
       }
       // 長跑結束判斷：客體同步迴圈裡 setTimeout 不會觸發，所以在切片返回後檢查牆鐘
       if (Date.now() - t0 >= deadlineMs) finish('wall');
@@ -872,6 +892,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null, callHits: callTrs.map((ct) => ({ spec: ct.cfg.spec, addr: ct.addr === null ? null : '0x' + (ct.addr >>> 0).toString(16), seq: ct.tr.seq, summary: ct.tr.summary() })),
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
+      sliceLog: SLICELOG_MS ? sliceLog : null,
       stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, failedSamples, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）

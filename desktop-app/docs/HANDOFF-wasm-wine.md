@@ -3620,3 +3620,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：tcache_store 8、pcm_bridge 9 綠（Electron node）。
 - **未關**：intro 黑屏 race、Diablo town 破 0.05（真查 trap/StretchDIBits）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
 - **下一步**：(1) intro race 定位：卡住跑的熱入口/EIP（ENTRYDIAG 會改變時序，需 watchdog 逾時 dump 或 EIPTRACE 取樣）＋ dsound stream 狀態。(2) 真查 trap 成本：server request 往返/coop slice 量化拆解。(3) StretchDIBits present。黑 fade/靜音、Huffman、tail OOB 並行排隊。
+
+## 2.279 intro 黑屏 race 定點：SmackClose spin 等聲道旗標＋slice 取樣儀器（2026-12-20 09:0x 輪，Muse 推進）
+
+- **實查**：worker HEAD 144be019c（§2.278）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **儀器**：sampler 新增 `SAMPLER_SLICELOG_MS=N`（預設關）：slice 邊界每 N ms 取樣 eip/模組/regs/堆疊鏈/coop 狀態/regs 指向記憶體（sliceLogMem），低擾動——EIPTRACE 逐派送 hook 連跑 3 次皆通過、疑壓掉 race；slice 取樣 20 秒短跑約 1/10 重現（340j 卡、其餘通過，esc 7.6/8.2/8.8 秒皆可通過）。
+- **定點（340j）**：esc 後 guiFrames 停在 3（lastT 12.16 秒）、busy 9.23/20 秒、sysTop 極小＝guest 純 spin 不進 syscall。sliceLog 12.4 秒起每 500ms 全凍結在 `smackw32.dll+0x6bd2`、regs/esp 不變，鏈 SmackClose→SVidPlayEnd→diablo_s。反組譯（smackw32 檔案位元組）：0x6bc0 關閉函式先 call 0x6ce0，再 spin 等兩聲道 struct（[edx+0x54]/[edx+0x58]）旗標 +0x10 bit0=1；0x6ce0 若聲音物件 byte +0x28==0 直接跳過不設旗標，否則呼叫 vtable+0x48 後走串列設旗標。卡住時 coop 執行緒已 done（y18、age 持續增長）——旗標設定者（聲音緒/dsound 通知）已結束或未被喚醒，旗標永遠 0。dsound shim 未實作 IDirectSoundNotify（§2.168 刻意 E_NOINTERFACE 走 polling）為嫌疑之一，未定案，不宣稱修復。
+- **附帶修正**：m0_run coop `th.slices++` 原寫在 `//` 註解內永不執行（coop 狀態 s0 誤導診斷），移出註解；bundle worker324.js 1027561 bytes。
+- **驗證**：worker324 20 秒同腳本 340t 通過（busy 6.61 秒、menu 14.93 秒、wav 653864 bytes）；截圖 goal files diablo-menu-2026-12-20-340.jpg 目視乾淨（紅惡魔、DIABLO logo 無雜訊/無藍底）。回歸 tcache_store 8、pcm_bridge 9 綠（Electron node）。效能秒數本輪未量 town（20 秒短跑只到 menu），不宣稱 fps 變化。
+- **未關**：intro race 本體（旗標為何未設：+0x28 路徑 vs notify 未喚醒，需卡住跑 sliceLogMem 對照通過跑）、Diablo town 破 0.05 秒/幀、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
+- **下一步**：(1) 連跑至卡住取 sliceLogMem（聲道 struct/聲音物件 +0x28）與通過跑對照，定案後修（notify 實作或 Stop/Release 語意）。(2) town present StretchDIBits／真查 trap 成本。(3) WinQuake span 群 idiom。

@@ -905,7 +905,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
             if (process.env.WINE_COOP_DEBUG) console.log('COOP slice start eip=' + hx(th.eip));
-            const r = cpu.runSlice(th.eip, +(process.env.WINE_COOP_SLICE_INSTR || 300000)); // §2.234 slice 指令預算可調（預設 300k 不變） th.slices++;
+            const r = cpu.runSlice(th.eip, +(process.env.WINE_COOP_SLICE_INSTR || 300000)); th.slices++; // §2.234 slice 指令預算可調（預設 300k 不變）；§2.279 slices++ 原在註解內永不執行
             th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
             if (process.env.WINE_COOP_DEBUG && (th.slices <= 5 || r.reason !== 'budget')) console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
             if (r.reason === 'halt') { th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread done slices=' + th.slices); }
