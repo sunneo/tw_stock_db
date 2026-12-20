@@ -124974,8 +124974,8 @@ class FloatingAssistant {
         this._startFestivalTimer();
         if (this._chatListEnabled) this._chatListInit().catch((err) => console.warn('對話清單初始化失敗:', err));
         this._registerBuiltinAiTools();
-        this._registerScheduleTools();   // 排程器：對話工具＋每 30 秒檢查一次到點（見 _schedStart）
-        this._schedStart();
+        // 排程器：對話工具＋每 30 秒檢查一次到點（見 _schedStart）。執行結果要放在獨立對話，沒開對話清單的宿主就不提供（否則排了永遠不會跑）
+        if (this._chatListEnabled) { this._registerScheduleTools(); this._schedStart(); }
         // 2026-10-10：記下「引擎自己內建」的工具名稱；之後才登記進來、又不屬於任何領域的工具就是沒有歸類的宿主工具
         // （宿主頁面只用register_openai_tool掛、沒有register_domain的），見_getOrphanHostToolNames()。
         this._builtinToolNameSnapshot = new Set(Object.keys(this.tools));
@@ -127322,7 +127322,7 @@ ${fnData.code}
         else s = String(spec.kind);
         if (job && job.maxRuns != null) s += ' ・最多 ' + job.maxRuns + ' 次';
         if (job && job.endAt != null) s += ' ・結束於 ' + this._schedFmt(job.endAt);
-        else if (!job || job.maxRuns == null) s += ' ・無結束時間（一直重複）';
+        else if (spec.kind !== 'once' && (!job || job.maxRuns == null)) s += ' ・無結束時間（一直重複）';
         return s;
     }
     _schedTimeArg(v) {
