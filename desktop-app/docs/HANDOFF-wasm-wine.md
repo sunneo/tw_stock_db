@@ -3816,3 +3816,27 @@ vs tiered 0.046 busy 13.73——關複製亦無增益。結論：無條件邊拉
 拉直＋冷方向 side-exit；superblock 不翻預設、DESIGN.TODO.superblock-trace
 不改名，待 pgo tune 後回頭。差分七概念＋subset 2705 全綠；q36/town 截圖
 乾淨無雜訊。下一步 BFS tune 第四項 regpromo（疊 tiered 量增量）。
+
+## §2.296 BFS tune 4 regpromo：跨指令 EA CSE，驗收翻產品預設開（2026-12-20 15:xx 輪）
+
+原 regpromo 只 arm RMW 指令內、每指令重置，WinQuake 冷跑 eaCse 686／
+eaComputed 3180，覆蓋太小。tune 改跨指令 EA CSE：同 block 直線全 arm、
+不重置；失效改只看 base/index/EA 被寫（無關暫存器寫入不失效）；段形狀
+（gs/fs 基底在記憶體 slot，store alias 無法排除）不快取；非白名單指令
+（條件路徑/內部迴圈，tee 可能沒執行）後斷 cache；block 入口重置；
+loop head 指令處重置（第二圈 EA local 是上一圈末端 tee 值——差分 p3
+hazard 案例實證，loop head 在 block 中段 collect 未切分時亦擋）。
+knob cpu.rpCross（SAMPLER_RP_CROSS，預設 1，=0 舊行為，入 tcache key）。
+冷跑 counters：WinQuake eaCse 686→1899（eaCseCross 1342、eaComputed
+51530 tee 成本）、Diablo eaCse 2444（cross 1462）。
+同溫度交替 A/B（tiered vs tiered+regpromo，各暖機後 a/b/a/b）：
+WinQuake demo >28 秒 median 0.537/0.383→0.433/0.346 秒/幀、busy
+27.49/26.27→26.33/25.70 秒，兩對皆優；Diablo town >40 秒 median
+0.042/0.082→0.065/0.054（均值 0.062→0.060）、busy 14.08/13.10→
+13.38/13.20（均值 13.59→13.29），進度段漂移內不劣。結論翻產品預設：
+m0_run JIT_ENABLE 預設 tiered,regpromo（opts/M1_JIT_ENABLE 覆寫、空字串
+全關不變），DESIGN.TODO.register-promotion 改名 DESIGN.register-promotion。
+差分七概念（regpromo 新增跨指令/base 失效/self-loop hazard 三組）＋
+subset 2705 全綠；q36/town 截圖乾淨無雜訊；wav RMS WinQuake 中位
+123-136 小聲未關、Diablo 349-1295。下一步 BFS tune 第五項 pgo
+（疊 tiered+regpromo 量增量；superblock 條件邊亦待其分支 profile）。

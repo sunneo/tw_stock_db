@@ -219,10 +219,12 @@
     // 任一 guest 暫存器（local 0..7）或 EA 本身被 local_set/local_tee 寫入即失效
     // （xadd [ebx],ebx 這類來源寫回後重算 EA 的語意因此不變）；emitSafe/emitBody
     // 每條客體指令邊界重置，不跨指令、不跨控制流。eaCacheKey 只在 regpromo 開時設定。
-    let eaCacheKey = null;
+    let eaCacheKey = null;   // §2.296 {key,base,index,at}：失效只看 base/index/EA 被寫（無關暫存器寫入不失效，跨指令命中前提）
     let eaArmed = false;   // §2.288 只在預期重算 EA 的 RMW 指令內 arm（emitSafe 依 ins.k 判定），一般 mem 存取不付 local.tee 成本（q350b1 eaComputed 53937 vs eaCse 902 靜態比 60:1）
+    let eaCross = false;   // §2.296 regpromo tune：跨指令 EA CSE（emitBody 依 selfLoop 設定；self-loop 排除——迴圈第二圈 EA local 是上一圈末端 tee 的值，早期 hit 會用到錯形狀）
+    let eaInstrSeq = 0;
     const emit = (arr) => {
-      if (eaCacheKey !== null && arr.length === 2 && (arr[0] === 0x21 || arr[0] === 0x22) && (arr[1] < 8 || arr[1] === EA)) eaCacheKey = null;
+      if (eaCacheKey !== null && arr.length === 2 && (arr[0] === 0x21 || arr[0] === 0x22) && (arr[1] === EA || arr[1] === eaCacheKey.base || arr[1] === eaCacheKey.index)) eaCacheKey = null;
       const n = arr.length;
       if (blen + n > buf.length) {
         let cap = buf.length * 2;
@@ -866,13 +868,13 @@
       // §2.288 regpromo EA CSE：同形狀且期間無 guest reg/EA 寫入（emit 攔截失效）
       // 就重用 EA local；簡單形狀（單一運算元，如 [ebx]／[disp]）不快取（tee 反而多一 op）。
       let eaKey = null;
-      if (regPromo && eaArmed) {
+      if (regPromo && eaArmed && !m.gs && !m.fs) {   // §2.296 段形狀不快取：段基底在記憶體 slot，跨指令 store alias 無法排除
         const parts = (m.gs || m.fs ? 1 : 0) + (m.base >= 0 ? 1 : 0) + (m.index >= 0 ? (m.scale !== 1 ? 2 : 1) : 0) + (m.disp !== 0 ? 1 : 0);
         if (parts >= 2) {
-          eaKey = [m.base, m.index, m.scale, m.disp, m.gs ? 1 : 0, m.fs ? 1 : 0].join(',');
-          if (eaKey === eaCacheKey) {
+          eaKey = [m.base, m.index, m.scale, m.disp].join(',');
+          if (eaCacheKey !== null && eaKey === eaCacheKey.key) {
             emit(op.local_get(EA));
-            if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.saved++; c.eaCse = (c.eaCse || 0) + 1; }
+            if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.saved++; c.eaCse = (c.eaCse || 0) + 1; if (eaCacheKey.at < eaInstrSeq) c.eaCseCross = (c.eaCseCross || 0) + 1; }
             return;
           }
         } else if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.eaSimple = (c.eaSimple || 0) + 1; }
@@ -892,7 +894,7 @@
         if (have) emit(op.i32_add);
       }
       if (eaKey !== null) {
-        emit(op.local_tee(EA)); eaCacheKey = eaKey;
+        emit(op.local_tee(EA)); eaCacheKey = { key: eaKey, base: m.base, index: m.index, at: eaInstrSeq };
         if (o.bfsStats) { const c = o.bfsStats.regpromo || (o.bfsStats.regpromo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.eaComputed = (c.eaComputed || 0) + 1; }
       }
     };
@@ -4168,9 +4170,13 @@
     };
     // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
     const emitSafe = (ins, need) => {
-      eaCacheKey = null;   // §2.288 EA CSE 不跨客體指令
-      eaArmed = ins.op === 'gx' && ['alu', 'incdec', 'unary', 'shift', 'shd', 'xadd', 'cmpxchg', 'xchg'].includes(ins.k)
-        && !(ins.k === 'alu' && ins.write === false);   // cmp/test 只讀不寫、bt/cmpxchg8b 已用 EA/T2 local，皆不 arm
+      eaInstrSeq++;
+      if (eaCross) eaArmed = true;   // §2.296 跨指令：全 arm、不重置（失效靠 base/index/EA 寫入攔截＋下方白名單 carry）
+      else {
+        eaCacheKey = null;   // §2.288 EA CSE 不跨客體指令（rpCross=0 舊行為／self-loop block）
+        eaArmed = ins.op === 'gx' && ['alu', 'incdec', 'unary', 'shift', 'shd', 'xadd', 'cmpxchg', 'xchg'].includes(ins.k)
+          && !(ins.k === 'alu' && ins.write === false);   // cmp/test 只讀不寫、bt/cmpxchg8b 已用 EA/T2 local，皆不 arm
+      }
       const mark = blen;
       try { emitInstr(ins, need); }
       catch (e) {
@@ -4178,6 +4184,9 @@
         blen = mark; eaCacheKey = null;   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
         escapeEmit(ins, e.message);
       }
+      // §2.296 跨指令 carry 白名單：條件路徑/內部迴圈指令的 tee 可能沒執行，之後 hit 會用到舊 EA——非白名單一律斷 cache
+      if (eaCross && !(ins.op === 'nop' || ins.op === 'movi' || ins.op === 'movrr' || ins.op === 'load' || ins.op === 'store' || ins.op === 'alu' || ins.op === 'incdec'
+        || (ins.op === 'gx' && ['mov', 'alu', 'incdec', 'unary', 'shift', 'shd', 'imul', 'bitscan', 'bt', 'setcc', 'cmov', 'movx', 'movx16', 'lea', 'xchg', 'xadd', 'flag'].includes(ins.k)))) eaCacheKey = null;
     };
 
     // ---- 進入 ----
@@ -4318,6 +4327,8 @@
       const last = sc.instrs.length - 1;
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
+      eaCacheKey = null;   // §2.296 block 入口（分派/straighten/inline）不繼承前一 block 的 EA 快取
+      eaCross = regPromo && o.rpCross !== 0;   // §2.296 self-loop/loopInto 不關 cross：loop head 處重置 cache（下方 forEach），圈內 hit 的 tee 必在本圈 body 先執行
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
       if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }
       if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }
@@ -4332,7 +4343,8 @@
         fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4 + depth);
       }
       sc.instrs.forEach((ins, p) => {
-        eaCacheKey = null;   // §2.288 末端指令（ret/call/jcc）不繼承前一條的 EA 快取
+        if (sc.end === 'jcc' && ins.eip === sc.instrs[last].target) eaCacheKey = null;   // §2.296 loop head 重置：第二圈起 EA local 是上一圈末端 tee 值，head 前的 cache 不得跨圈 hit
+        if (!eaCross) eaCacheKey = null;   // §2.288/§2.296 非跨指令模式每條重置；跨指令模式只在末端前斷（下方 p===last 處理靠 emitSafe 白名單）
         const i = s0 + p;
         // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
         if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
@@ -4552,6 +4564,7 @@
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 6 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
+    mix(cpu.rpCross === 0 ? 0 : 1);   // §2.296 regpromo 跨指令 EA CSE knob 入 key
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -4634,7 +4647,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。

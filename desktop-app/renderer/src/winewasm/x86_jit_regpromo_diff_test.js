@@ -67,4 +67,92 @@ for (const eax0 of [0, 7, -12345, 100000000]) {
     }
   }
 }
+
+// §2.296 跨指令 EA CSE：同 block 直線 load→store 同形狀（dest 寫入非 base/index 不失效）、
+// base 寫入失效、self-loop block 不跨（第二圈 EA local 是上一圈末端 tee 值）。
+function program2() {
+  const b = [];
+  b.push(0xbb, 0x00, 0x30, 0x00, 0x00);        // mov ebx,0x3000
+  b.push(0xb9, 0x05, 0, 0, 0);                 // mov ecx,5
+  b.push(0x8b, 0x44, 0x8b, 0x10);              // mov eax,[ebx+ecx*4+16]（tee）
+  b.push(0x89, 0x44, 0x8b, 0x10);              // mov [ebx+ecx*4+16],eax（跨指令 hit）
+  b.push(0x01, 0x44, 0x8b, 0x10);              // add [ebx+ecx*4+16],eax（hit＋RMW）
+  b.push(0x8b, 0x54, 0x8b, 0x14);              // mov edx,[ebx+ecx*4+20]（新形狀 tee）
+  b.push(0x83, 0xc3, 0x40);                    // add ebx,0x40（base 寫入失效）
+  b.push(0x8b, 0x44, 0x8b, 0x10);              // mov eax,[ebx+ecx*4+16]（必須以新 ebx 重算）
+  b.push(0x89, 0x44, 0x8b, 0x10);              // mov [ebx+ecx*4+16],eax
+  b.push(0xb9, 0x04, 0, 0, 0);                 // mov ecx,4
+  const L = PROG + b.length;
+  b.push(0x8b, 0x44, 0x8b, 0x10);              // L: mov eax,[ebx+ecx*4+16]
+  b.push(0x89, 0x44, 0x8b, 0x10);              // mov [ebx+ecx*4+16],eax
+  b.push(0x8b, 0x54, 0x8b, 0x14);              // mov edx,[ebx+ecx*4+20]（末端 tee 不同形狀）
+  b.push(0x49);                                // dec ecx
+  b.push(0x75, (L - (PROG + b.length + 2)) & 0xff);   // jne L（self-loop hazard）
+  b.push(0xc3);                                // ret
+  return new Uint8Array(b);
+}
+{
+  const bytes2 = program2();
+  const run2 = (mode) => {
+    const opts = { memBytes: MEM };
+    if (mode !== 'interp') Object.assign(opts, { jit: true, threshold: 1, chain: false, jitFactory: J.makeFactory() });
+    const cpu = new X.X86Cpu(opts);
+    if (mode === 'regpromo') cpu.jitEnable = 'regpromo';
+    new Uint8Array(cpu.buf).set(bytes2, PROG);
+    cpu.S.fill(0); cpu.S[4] = ESP0; cpu.dv.setUint32(ESP0, X.HALT, true);
+    for (let a = 0x3000; a < 0x3300; a += 4) cpu.dv.setUint32(a, (a * 2654435761) >>> 0, true);
+    cpu.run(PROG);
+    return cpu;
+  };
+  const ai = run2('interp');
+  for (const mode of ['off', 'regpromo']) {
+    const cpu = run2(mode);
+    assert.strictEqual(Array.from(cpu.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), mode + ' p2 狀態＝直譯');
+    for (let a = 0x3000; a < 0x3300; a += 4)
+      assert.strictEqual(cpu.dv.getUint32(a, true), ai.dv.getUint32(a, true), mode + ' p2 mem[0x' + a.toString(16) + '] 一致');
+    if (mode === 'regpromo') {
+      const c = cpu.stats.jitBfs.regpromo;
+      assert.ok(c.eaCseCross >= 2, '跨指令命中 ' + JSON.stringify(c));
+      console.log('regpromo cross counters', JSON.stringify(c));
+    }
+  }
+}
+
+// §2.296 hazard：loop head 在 block 中段，pre-loop tee 的形狀在圈內被 base 寫入＋
+// 不同 disp tee 覆蓋，第二圈 head hit 會用到上一圈末端 EA——loopInto guard 必須擋下。
+function program3() {
+  const b = [];
+  b.push(0xbb, 0x00, 0x30, 0x00, 0x00);        // mov ebx,0x3000
+  b.push(0xb9, 0x03, 0, 0, 0);                 // mov ecx,3
+  b.push(0x8b, 0x43, 0x10);                    // mov eax,[ebx+16]（tee）
+  const L = PROG + b.length;
+  b.push(0x89, 0x43, 0x10);                    // L: mov [ebx+16],eax
+  b.push(0x83, 0xc3, 0x08);                    // add ebx,8
+  b.push(0x8b, 0x53, 0x14);                    // mov edx,[ebx+20]（tee 不同 disp）
+  b.push(0x49);                                // dec ecx
+  b.push(0x75, (L - (PROG + b.length + 2)) & 0xff);   // jne L
+  b.push(0xc3);                                // ret
+  return new Uint8Array(b);
+}
+{
+  const bytes3 = program3();
+  const run3 = (mode) => {
+    const opts = { memBytes: MEM };
+    if (mode !== 'interp') Object.assign(opts, { jit: true, threshold: 1, chain: false, jitFactory: J.makeFactory() });
+    const cpu = new X.X86Cpu(opts);
+    if (mode === 'regpromo') cpu.jitEnable = 'regpromo';
+    new Uint8Array(cpu.buf).set(bytes3, PROG);
+    cpu.S.fill(0); cpu.S[4] = ESP0; cpu.dv.setUint32(ESP0, X.HALT, true);
+    for (let a = 0x3000; a < 0x3300; a += 4) cpu.dv.setUint32(a, (a * 2654435761) >>> 0, true);
+    cpu.run(PROG);
+    return cpu;
+  };
+  const ai = run3('interp');
+  for (const mode of ['off', 'regpromo']) {
+    const cpu = run3(mode);
+    assert.strictEqual(Array.from(cpu.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), mode + ' p3 狀態＝直譯');
+    for (let a = 0x3000; a < 0x3300; a += 4)
+      assert.strictEqual(cpu.dv.getUint32(a, true), ai.dv.getUint32(a, true), mode + ' p3 mem[0x' + a.toString(16) + '] 一致');
+  }
+}
 console.log('x86_jit_regpromo_diff_test: ok');
