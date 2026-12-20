@@ -4726,3 +4726,54 @@ modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 heuristic/blocklto 微調中（blocklto side-exit＋partial
 collect＋defer claim＋MultiSite 成本模型已實作預設開於
 blocklto 內、WinQuake 覆蓋約 57%）。
+
+## §2.315 blocklto 同溫度 A/B 定案：不翻產品預設（2026-12-20 20:xx 輪）
+
+- **方法**：覆蓋 WinQuake 57%/Diablo 36%（§2.314）後，兩臂
+  各自暖機一跑建 tcache，再交替 a1/b1/a2/b2 共用各自
+  tcache（a=tiered,regpromo 產品預設、b=+blocklto），
+  median+p90+busy+compileMs 同表；hostLoadBefore 2-13%。
+- **WinQuake**（demo >28s）：
+
+| 跑 | busy 秒 | median 秒/幀 | p90 | compileMs | jitCalls |
+|---|---|---|---|---|---|
+| a1 | 28.51 | 0.548（n=21） | 0.754 | 4100 | 547804 |
+| b1 | 29.58 | 0.406（n=25） | 0.861 | 5715 | 502596 |
+| a2 | 28.93 | 0.401（n=17） | 1.738 | 4767 | 578591 |
+| b2 | 28.93 | 0.411（n=27） | 0.555 | 4241 | 514059 |
+
+  median 均值 0.475→0.409、p90 兩對一劣一優、jitCalls
+  -8/-11%、interp -1/-4%，但 busy 均值 28.72→29.26 秒
+  （compileMs +1615/-526）：幀段變快被編譯成本吃掉，
+  進度段（n 差）混淆下不宣稱秒數增益。
+- **Diablo**（town >40s）：
+
+| 跑 | busy 秒 | median 秒/幀 | p90 | compileMs | jitCalls |
+|---|---|---|---|---|---|
+| a1 | 15.22 | 0.063（n=59） | 0.133 | 4372 | 2975619 |
+| b1 | 16.12 | 0.066（n=59） | 0.194 | 4637 | 3163808 |
+| a2 | 15.53 | 0.054（n=81） | 0.139 | 3804 | 3056152 |
+| b2 | 15.46 | 0.066（n=64） | 0.163 | 4637 | 2659479 |
+
+  median 兩對皆劣、busy 一劣一平、compileMs 兩對皆升、
+  interp -6/-2% 但 jitCalls 混合（side-exit 回分派成本）。
+- **定案**：blocklto 不翻產品預設、DESIGN.TODO.block-lto
+  不改名。覆蓋已足（57%/36%）而秒數不贏，真因是編譯＋
+  side-exit 分派成本抵銷 inline 省額，不是覆蓋不足；
+  下一步成本側微調（multiCost/展開上限下修 A/B、只對
+  熱 call site inline 的 hits 門檻、side-exit 率高的樹
+  降級），或與 pgo 熱邊結合後再同溫度 A/B。
+- 七概念差分全綠（blocklto 407 案）；q36/town 截圖乾淨
+  （hidden_files/r379/q379.png、d379town.png 目視）；
+  WinQuake wav RMS 中位 123/149 小聲未關、Diablo wav
+  RMS 中位 800/967。無程式碼改動（純量測＋定案）。
+
+下一步（平行獨立 flag/commit、A/B 一次一變數）：
+(1) blocklto 成本側微調（multiCost 下修/hits 門檻）。
+(2) 深 cond stall bisect/fuzz。(3) pgo 分支方向 profile
+＋superblock 熱邊、heuristic 家族、lazyflags partialNeed。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 覆蓋 WinQuake 約 57%
+但同溫度秒數未贏，成本側微調後再定案）。
