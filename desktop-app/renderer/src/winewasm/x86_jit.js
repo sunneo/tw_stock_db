@@ -4173,6 +4173,14 @@
     return function (cpu, eip) {
       const t0 = nowMs();
       const blocks = collect(cpu, eip);
+      // §2.275 自適應門檻：複合指令數大的區塊編譯費高（WinQuake 平均約 70KB/條 vs Diablo 約 12KB/條），
+      // hits 未到 deferThreshold 先延後（throw jitDefer，tryCompile 不黑名單）；小區塊照 threshold 50 編。
+      if (cpu.deferInstr) {
+        let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length;
+        if (ni >= cpu.deferInstr && (cpu.hits.get(eip) || 0) < (cpu.deferThreshold || 500)) {
+          const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
+        }
+      }
       const tCollect = nowMs();
       const tm = { setupMs: 0, liveMs: 0, emitMs: 0 };
       const chain = !!cpu.table;

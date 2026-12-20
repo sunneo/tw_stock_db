@@ -391,3 +391,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - 區塊：`wine-native/tools/x86_sampler.js`（SAMPLER_THRESHOLD env）；量測對象 `x86_jit.js` compileParts（gen/mod/inst/collect 分段，§2.101 起已有、sampler JSON 有輸出）與 `x86_subset.js` threshold 分派計數（hits>=threshold 觸發 tryCompile）。
 - 設計結論：暖跑 compileMs 大項是 V8 編譯約 132MB wasm bytes（modMs 約 1.85 秒），instantiate 僅約 0.13 秒；bytes 來自複合區塊子區塊重疊複製（約 50 子區塊/複合、平均約 70KB/條）乘上低門檻（50）編譯的約 1900 個入口。提高門檻等於只為真正熱的入口付編譯費，冷入口直譯反而便宜；WinQuake 甜點 thr500（demo median 0.83->0.44-0.47 秒/幀、compileMs 3.07->1.48-1.51 秒），thr1000 直譯量過高反轉。正式預設待 Diablo 驗證後調整，或改依複合大小自適應（預估 bytes 大者門檻更高）。
 - preload：全量預載約 3900 條/281MB 付 1.5-1.8 秒、利用率約 48%；單檔 pack 順序讀＋slice view 或命中才讀是後續方向（瀏覽器 tcache_store 同型）。
+### §2.275 自適應 JIT 門檻（大複合區塊延後編譯）
+- **量測**：全域 threshold 對兩遊戲方向相反——WinQuake thr500 demo median 約減半（§2.274），Diablo thr50/200/500 town/loading median 0.052-0.057/0.073/0.081 秒/幀（提高反而慢，interp 1.9M→5.5M→9.9M）；差異在複合區塊大小（WinQuake 平均約 63KB/條、Diablo 約 12KB/條）。
+- **實作**：`x86_jit.js` collect 後算複合指令數，>=250 且 hits<500 丟 jitDefer；`x86_subset.js` tryCompile 接住不黑名單/不計編譯次數、deferUntil 前走直譯；`m0_run.js` 預設 deferInstr=250/deferThr=500（M1_JIT_DEFER_INSTR=0 關），worker_entry/sampler 透傳（SAMPLER_DEFER_INSTR）。免 TCACHE bump（bytes 不變）。
+- **結果**：Diablo defer250 median 0.056 秒/幀維持 thr50 水準、wasm bytes 63.4→40.2MB；WinQuake defer250 demo(>36秒)median 0.532 vs defer800 0.669 秒/幀、bytes 111→80MB。compileMs 兩邊未同步下降（tcache miss/gen 浮動），不宣稱全域 fps。

@@ -592,6 +592,9 @@
       this.S[26] = 0x1f80;   // MXCSR 預設值（SSE；fxsave／ldmxcsr 用）
       this.jit = !!opts.jit;
       this.threshold = opts.threshold || 50;
+      this.deferInstr = opts.deferInstr || 0;   // §2.275 大複合區塊延後編譯門檻（指令數，0=關）
+      this.deferThreshold = opts.deferThreshold || 500;
+      this.deferUntil = new Map();
       this.dcache = new Map();
       this.compileCount = new Map();   // eip → 翻過幾次（只增不減；超過上限就永遠交給直譯）
       this.lastEip = 0;
@@ -1737,6 +1740,14 @@
         this.blocks.set(eip, fn);
         this.stats.compiled++;
       } catch (e) {
+        if (e && e.jitDefer) {   // §2.275 大區塊延後：不黑名單、不計編譯次數，hits 到 deferThreshold 再編
+          this.deferUntil.set(eip, e.jitDefer);
+          this.compileCount.set(eip, n - 1);
+          this.stats.deferred = (this.stats.deferred || 0) + 1;
+          this.stats.deferredInstr = (this.stats.deferredInstr || 0) + (e.jitDeferInstr || 0);
+          this.stats.compileMs += Date.now() - t0;
+          return;
+        }
         this.blocks.set(eip, null);
         this.badEips.add(eip);
         this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e), stack: String(e && e.stack || '').slice(0, 900) });   // §2.270 stack 供定位翻譯器拋錯（451 個 undefined length）
@@ -1820,7 +1831,7 @@
               const n = (this.hits.get(eip) || 0) + 1;
               if (this.hits.size >= MAX_CACHE_ENTRIES) this.hits.clear();
               this.hits.set(eip, n);
-              if (n >= this.threshold) { this.tryCompile(eip); continue; }
+              if (n >= this.threshold && n >= (this.deferUntil.get(eip) || 0)) { this.tryCompile(eip); continue; }   // §2.275 deferUntil 前走直譯
             }
             Atomics.sub(S, FUEL_SLOT, 1);
             eip = this.step(eip);

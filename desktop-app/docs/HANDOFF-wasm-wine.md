@@ -3580,3 +3580,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：x86_subset 2705 assertions 全綠（Electron node）；本輪只改 sampler env 開關、未改 codegen，正式預設門檻（m0_run 50）未動。
 - **未關**：demo median 0.44-0.47 秒/幀距 0.05 仍遠；preload 1.77 秒全量讀取（利用率 48%）；複合區塊重疊 bytes（MAX_CBLOCKS 96/MAX_CINSTR 4096 未掃）；dsound gain/爆音/aheadSec；Diablo 黑 fade/靜音、town 破 0.05 秒/幀、Huffman idiom、tail OOB。
 - **下一步**：(1) Diablo 同法掃 thr（town median＋loading 秒數）後再決定正式預設 200/500 或依複合大小自適應門檻（大區塊延後編譯）。(2) MAX_CBLOCKS/MAX_CINSTR 上限掃描（key 需含上限避免串味）量 bytes/dispatch 取捨。(3) preload 改單檔 pack/只讀命中（sampler 與 tcache_store 同型問題）。黑 fade/靜音、Huffman、tail OOB 並行排隊。
+
+## 2.275 Diablo threshold 掃描＋自適應門檻落地：大複合區塊延後編譯（2026-12-20 08:1x 輪，Muse 推進）
+
+- **實查**：worker HEAD 21410b451（§2.274）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **Diablo 掃描（44 秒同腳本、worker320、tcache228 暖、host load 前 2.7-9.3%）**：thr50 d336a/c town/loading(>36秒)median 0.052/0.057 秒/幀、compileMs 8174(冷 miss2401)/3715、bytes 58.0/63.4MB、interp 1.84/1.92M、busy 16.54/14.80 秒。thr200 d336d median 0.073、compileMs 2565、bytes 47.8MB、interp 5.46M。thr500 d336b median 0.081、compileMs 2246、bytes 32.4MB、interp 9.87M、enter-game 29.26 秒（thr50 約 31.1-31.6 秒）。結論：全域提高門檻對 Diablo 是淨負（與 WinQuake 相反），正式預設不動 50；差異在複合大小（Diablo 約 12KB/條 vs WinQuake 約 63KB/條）。
+- **自適應實作**：collect 後複合指令數 >=250 且 hits<500 延後編譯（jitDefer throw，tryCompile 不黑名單/不計次，deferUntil 前直譯）；小區塊照 50 編。m0_run 預設 deferInstr=250/deferThr=500、M1_JIT_DEFER_INSTR=0 關閉 A/B，worker_entry/sampler 透傳，bundle worker321.js。免 TCACHE bump。defer800 兩遊戲皆未觸發（ninstr 上限低於預估），defer150 Diablo median 0.062 略傷、WinQuake demo 0.334 但場景位置漂移大，取 250 平衡。
+- **驗證**：Diablo defer250 d336g median 0.056 秒/幀（thr50 水準）、bytes 40.2MB（-37%）、compiled 4660、busy 14.91 秒。WinQuake defer250 q336c demo(>36秒)median 0.532 vs defer800 q336b 0.669 秒/幀、bytes 80.3 vs 111.0MB、compiled 1391 vs 1841；compileMs 4452 vs 3575 未降（miss/gen 浮動）不宣稱 fps 翻倍。截圖 goal files diablo-name/loading-2026-12-20-336.png（name banner 無條紋無殘字、loading 乾淨；game3 截圖為 loading 畫面非 town 本體，median 口徑含 loading）、winquake-demo36-2026-12-20-336.png（3D demo+HUD、YOU GOT THE SHELLS，無雜訊）。
+- **回歸**：x86_subset 2705 assertions、prot24、prot_off8、pcm_bridge 9 全綠（Electron node）。
+- **未關**：Diablo town 本體破 0.05 秒/幀（本輪 median 含 loading，需進 Tristram 後分段口徑）、黑 fade/靜音；WinQuake demo median 距 0.05 仍遠、dsound gain/爆音/aheadSec；preload 全量讀取；MAX_CBLOCKS 掃描；Huffman idiom；tail OOB。
+- **下一步**：(1) defer 參數再掃（200/300、deferThr 300）同場景 A/B/A。(2) Diablo 進 Tristram 後 town 分段 median 口徑重測破 0.05。(3) preload 只讀命中/單檔 pack。黑 fade/靜音、Huffman、tail OOB 並行排隊。
