@@ -4361,3 +4361,63 @@ peak 22933。
 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto ext budget 定案維持 8/64）。
+
+
+## §2.309 blocklto probe cap knob＋probe+budget 同步加倍 A/B 定案維持預設（2026-12-20 18:xx 輪）
+
+依 §2.308 下一步 (1)（per-seed probe cap 為瓶頸、extDeclineBig
+4331-4811）做 probe cap 放寬同條件 A/B。先在 Muse VM 拉回
+x86_jit.js＋差分測試＋依賴（x86_subset/x87/wasm_emit/workloads）
+跑基線 310 案綠，VM 內實作＋新增差分案綠（313）才送回 worker
+整合（依 18:30 正確性先行指示）：
+
+- **knob 化**：cpu.ltoProbeBlocks/ltoProbeInstrs/ltoProbeScan
+  （sampler SAMPLER_LTO_PROBE_BLOCKS/_INSTRS/_SCAN，預設
+  12/64/160＝§2.305 值 byte-identical），knob 入 tcache key；
+  codegen 未變不 bump TCACHE_VERSION，維持 v35。probe 單放會被
+  cumulative budget 8/64 擋（probe 區塊上限本就寬於 budget），
+  故 A/B 以 probe＋budget 同步加倍對照，counters 分辨轉移去向。
+- **WinQuake 冷跑交替 A/B**（tiered+regpromo+blocklto、每跑新
+  tcache、a1/b1/a2/b2、worker373、host load 0-5% 低漂移；
+  a=probe12/64/scan160+budget8/64、b=24/128/320+16/128）：
+
+| 跑 | inlined/callBlocks | extDeclineBig | extDeclineBudget | extBlocks/extInstrs | compileMs | busy 秒 |
+|---|---|---|---|---|---|---|
+| a1 | 648/4891 (13.2%) | 4434 | 5350 | 8386/45859 | 9878 | 23.69 |
+| b1 | 654/4832 (13.5%) | 3163 | 7050 | 17324/92882 | 10380 | 23.13 |
+| a2 | 678/5137 (13.2%) | 4509 | 5444 | 8558/46736 | 10506 | 25.40 |
+| b2 | 679/4986 (13.6%) | 3176 | 7082 | 17362/92915 | 10193 | 23.18 |
+
+  同步加倍：extDeclineBig -1270 前後、extCallCollected
+  1030-1045→1508、extBlocks 近翻倍，但 decline 轉移至
+  extDeclineBudget +1650（多併入的種子排擠後續種子），inlined
+  比例僅 13.2%→13.5-13.6%、inlinedInstrs +約 400；busy b 兩跑
+  較低但同設定 a1/a2 漂移 23.69→25.40 大於效應，不宣稱秒數。
+  **定案：預設維持 probe 12/64/160＋budget 8/64**，knob 保留。
+  collect 側放寬已兩輪（§2.308 budget、§2.309 probe+budget）
+  證明不是門；真門在 inline 展開側：ChainExternal 1493-1645、
+  declineCycle 460-509、declineSize 312-349（展開上限
+  total<=64/blocks<=16/conds<=5）、MultiSite（§2.307 416）。
+- Diablo b 臂冷跑 d373b（跨應用覆蓋）：inlined 322/6338
+  (5.1%，hits 439 部分；§2.308 a 臂 284/6293、hits 1733 不嚴格
+  對照）、extDeclineBig 3262、extDeclineBudget 7593、
+  compileMs 9122、busy 14.9 秒，town loading 截圖乾淨。
+
+下一步（平行推進，依使用者 18:28 節奏指示）：(1) cycle loop
+inline（declineCycle 約 460-509，callee 迴圈形狀）與 MultiSite
+上限評估，先在 VM 寫差分測試（flags 物化/esp delta/aliasing/
+SMC/邊界）綠了再送回整合。(2) pgo 分支方向 profile→
+superblock 熱邊。(3) heuristic span/x87/mov 家族。(4) 展開上限
+knob（total/blocks/conds）A/B 與同溫度翻 blocklto 預設定案。
+
+驗證：VM 基線 310→313 案（新增 probe 收緊 decline、probe+budget
+加倍併入大 callee、scan=0 decline，runtime 全一致）＋worker
+七概念差分＋subset 2705 全綠。WinQuake q36 截圖 3D demo+HUD
+乾淨（hidden_files/r373/q373.png 目視）、Diablo town loading
+截圖乾淨上色正確（d373town.png）；wav WinQuake RMS 中位
+60-99 小聲未關、Diablo RMS 中位 1158 peak 23994。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto collect 放寬兩輪定案維持
+預設，轉攻 cycle/MultiSite/展開上限）。

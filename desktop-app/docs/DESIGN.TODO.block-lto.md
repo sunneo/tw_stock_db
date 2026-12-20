@@ -152,3 +152,19 @@ ChainExternal。未完成：probe cap 放寬、cycle loop inline、
 MultiSite、跨複合 relink、constant propagation、guard
 hoisting、同溫度 A/B 翻預設定案。差分 blocklto 310 案＋七概念
 ＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.308。
+
+
+§2.309 probe cap knob（cpu.ltoProbeBlocks/ltoProbeInstrs/
+ltoProbeScan 預設 12/64/160、sampler env、knob 入 tcache key、
+TCACHE v35 不變；VM 差分先行 310→313 綠才送回整合）。WinQuake
+冷跑交替 a/b/a/b（probe+budget 同步加倍 24/128/320+16/128）：
+extDeclineBig -1270、extCallCollected 1040→1508，但 decline
+轉移 extDeclineBudget +1650，inlined 13.2%→13.5-13.6% 微升，
+busy 差在同設定漂移內不宣稱秒數。定案預設維持 probe
+12/64/160＋budget 8/64；collect 放寬兩輪證明不是門，真門在
+inline 展開側（ChainExternal 約 1.5k、declineCycle 約 0.5k、
+declineSize/展開上限、MultiSite）。未完成：cycle loop inline、
+MultiSite 上限、展開上限 knob、跨複合 relink、constant
+propagation、guard hoisting、同溫度 A/B 翻預設定案。差分
+blocklto 313 案＋七概念＋subset 2705 全綠，截圖乾淨。詳
+HANDOFF §2.309。

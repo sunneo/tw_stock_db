@@ -341,6 +341,39 @@ for (const v of variants) {
     assert.ok(wj.stats.jitBfs.blocklto.inlinedCalls >= 1, 'extbudget wide 應 inline');
     cases++;
   }
+  // §2.309 probe cap knob：probe 收緊（instrs=1）小 callee 也
+  // extDeclineBig 不併入；probe+budget 同步加倍（24/128＋16/128）
+  // 大 callee（100 inc+ret）整包併入；scan=0 extDeclineProbeBudget
+  // 不併入；三者 runtime 結果皆與直譯一致。
+  {
+    const small = build(48, [0x40, 0x40, RET]);
+    const tight = mkCpu(small.bytes, true, 'blocklto');
+    tight.ltoProbeInstrs = 1;
+    assert.ok(!J.collect(tight, PROG).has(small.callee), 'probe instrs=1 不應併入');
+    assert.ok(tight.stats.jitBfs.blocklto.extDeclineBig >= 1, 'probe tight decline counter');
+    const aiS = mkCpu(small.bytes, false); aiS.run(PROG);
+    const tj = mkCpu(small.bytes, true, 'blocklto'); tj.ltoProbeInstrs = 1; tj.run(PROG);
+    assert.strictEqual(tj.S[0], aiS.S[0], 'probe tight runtime eax');
+    cases++;
+    const big = build(48, [...Array(100).fill(0x40), RET]);
+    const wide = mkCpu(big.bytes, true, 'blocklto');
+    wide.ltoProbeBlocks = 24; wide.ltoProbeInstrs = 128; wide.ltoProbeScan = 320;
+    wide.ltoExtBlocks = 16; wide.ltoExtInstrs = 128;
+    assert.ok(J.collect(wide, PROG).has(big.callee), 'probe+budget 加倍應併入大 callee');
+    const aiB = mkCpu(big.bytes, false); aiB.run(PROG);
+    const wj = mkCpu(big.bytes, true, 'blocklto');
+    wj.ltoProbeBlocks = 24; wj.ltoProbeInstrs = 128; wj.ltoProbeScan = 320;
+    wj.ltoExtBlocks = 16; wj.ltoExtInstrs = 128; wj.run(PROG);
+    assert.strictEqual(wj.S[0], aiB.S[0], 'probe wide runtime eax');
+    cases++;
+    const noScan = mkCpu(small.bytes, true, 'blocklto');
+    noScan.ltoProbeScan = 0;
+    assert.ok(!J.collect(noScan, PROG).has(small.callee), 'probe scan=0 不應併入');
+    assert.ok(noScan.stats.jitBfs.blocklto.extDeclineProbeBudget >= 1, 'probe scan decline counter');
+    const sj = mkCpu(small.bytes, true, 'blocklto'); sj.ltoProbeScan = 0; sj.run(PROG);
+    assert.strictEqual(sj.S[0], aiS.S[0], 'probe scan=0 runtime eax');
+    cases++;
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

@@ -201,6 +201,13 @@
       // knob 入 tcache key 故 A/B 不串味）：§2.307 extDeclineBudget
       // WinQuake 5276／Diablo 6513 為最大 decline 類，放寬與否以同溫度
       // 交替 A/B 的 compileMs vs 秒數/覆蓋定案，不憑靜態覆蓋翻預設。
+      // §2.309 probe cap tune knob（cpu.ltoProbeBlocks/ltoProbeInstrs/
+      // ltoProbeScan，sampler SAMPLER_LTO_PROBE_BLOCKS/_INSTRS/_SCAN；
+      // 預設 12/64/160＝§2.305 值 byte-identical，knob 入 tcache key）：
+      // §2.308 budget 加倍 inlined 比例不升、瓶頸轉 per-seed probe cap
+      // （extDeclineBig 4.3-4.8k）；probe 單放會被 cumulative budget
+      // 8/64 擋（probe 區塊上限本就寬於 budget），故 A/B 以 probe＋
+      // budget 同步加倍對照，counters 分辨 decline 轉移去向。
       const probe = (seed, followCallFall) => {
         const got = new Map(); let instr = 0; const q = [seed];
         while (q.length) {
@@ -208,12 +215,13 @@
           if (blocks.has(e) || got.has(e)) continue;
           if (cpu.accel && cpu.accel.map.has(e)) return 'extDeclineAccel';
           if (cpu.smcPages && cpu.smcPages.has((e >>> 0) >>> 12)) return 'extDeclineSmc';
-          if (++probed > 160) return 'extDeclineProbeBudget';
+          if (++probed > (cpu.ltoProbeScan == null ? 160 : cpu.ltoProbeScan)) return 'extDeclineProbeBudget';
           let sc;
           try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
           catch (err) { return 'extDeclineDecode'; }
           got.set(e, sc); instr += sc.instrs.length;
-          if (got.size > 12 || instr > 64) return 'extDeclineBig';
+          if (got.size > (cpu.ltoProbeBlocks == null ? 12 : cpu.ltoProbeBlocks)
+            || instr > (cpu.ltoProbeInstrs == null ? 64 : cpu.ltoProbeInstrs)) return 'extDeclineBig';
           const last = sc.instrs[sc.instrs.length - 1];
           let succ = [];
           if (sc.end === 'jcc') succ = last.cc === -1 ? [last.target] : [last.target, sc.fall];
@@ -4880,6 +4888,9 @@
     mix(cpu.pgoHot === 0 ? 0 : 1);   // §2.297 pgo hot-first knob 入 key
     mix(cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks);   // §2.308 blocklto ext budget knob 入 key（collect 集合不同不得串味）
     mix(cpu.ltoExtInstrs == null ? 64 : cpu.ltoExtInstrs);
+    mix(cpu.ltoProbeBlocks == null ? 12 : cpu.ltoProbeBlocks);   // §2.309 blocklto probe cap knob 入 key（collect 集合不同不得串味）
+    mix(cpu.ltoProbeInstrs == null ? 64 : cpu.ltoProbeInstrs);
+    mix(cpu.ltoProbeScan == null ? 160 : cpu.ltoProbeScan);
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
