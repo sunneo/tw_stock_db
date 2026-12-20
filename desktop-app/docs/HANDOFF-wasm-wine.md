@@ -3650,3 +3650,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **驗證**：截圖 goal files diablo-town/menu/name-2026-12-20-342.png 目視乾淨；wav 約 7.27MB；回歸 tcache_store 8、pcm_bridge 9、host_shims 16、virtual_media 7 綠。
 - **未關**：town 長 gap（0.12-0.25 秒）與 p90、Peek 真查 1.4ms 本體、intro race、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
 - **下一步**：(1) town 長 gap 定點（sysbucket+frame times 對照：Wait/coop/dsound refill）。(2) Peek 真查 1.4ms 拆解（server request 成本）。(3) WinQuake 同 lazy 口徑重量 demo median＋span idiom。
+
+## 2.282 WinQuake lazy 口徑重量 demo median 約 0.60 秒/幀；defer 現預設最佳、熱點攤平（2026-12-20 10:xx 輪，Muse 推進）
+
+- **實查**：worker HEAD 41a16ee8c（§2.281）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **量測 A/B/A（WinQuake 40 秒同腳本 thr50/defer250/worker326/tcache228）**：demo 本體 >28 秒 median lazy 0.604（q343a）/0.617（q343c）vs lazy=0 0.601（q343b）秒/幀，p90 約 0.99-1.25；busy 約 26.1-26.6 秒、compileMs 約 4.0-4.2 秒、bytes 約 82-84MB。lazy 對 WinQuake 中性（640x512、guiFlush 約 55 次、guiFlushMs 約 192-207ms/跑）。
+- **對照**：defer0 median 0.954 秒/幀（bytes 126MB、demo firstT 10.44 秒）；deferThr100 0.982（bytes 109MB）；M1_ACCEL=1 0.565 單跑漂移內。現預設 defer250/deferThr500 不改。
+- **熱點**：非 lite 全量（q343full2，注意 SAMPLER_LITE=0 仍為真值、須移除 env）：winquake.exe 25.68/31.17 秒，最高單入口約 1%，大量入口 interp 恰 500 各 120-220ms；ntdll floor/fabs 約 0.85 秒合計。span 單點 idiom 救不了，需渲染整體加速。
+- **town gap 附帶**：342c/d/e frame times 長 gap 確定性在 41.3-41.6 秒約 1.15-1.42 秒（轉場/shot 窗），其餘 0.18-0.54 秒散布；sysBuckets 在 lite 下為空，下輪開 SYSBUCKET 對照。
+- **驗證**：截圖 goal files winquake-demo36-2026-12-20-343.png 目視乾淨（3D demo+HUD、無雜訊）；wav 5.53MB 逐秒 RMS 25-234 為主、28 秒爆音 RMS 3282/peak 23050，gain/爆音未關。本輪無程式變更（僅量測），回歸沿用 §2.281 綠燈。
+- **未關**：WinQuake demo 破 0.05（現約 0.60，差約 12 倍）、dsound gain/爆音/aheadSec 約 -2.3 至 -2.7 秒；Diablo town 長 gap/p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：(1) WinQuake pattern 量測找渲染重複序列（span 群 idiom 目標）＋floor/fabs host accel 評估。(2) Diablo SYSBUCKET=250 對照 town 長 gap。(3) Peek 真查 1.4ms 拆解。

@@ -417,3 +417,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **量測 A/B/A（Diablo 50 秒同腳本 thr50/defer250/tcache228、worker326）**：town >44 秒 median lazy 0.058/0.050 vs lazy=0 0.073 秒/幀；>47 秒 0.041/0.049 vs 0.064。peekRealMs 925/972 vs 1549ms、guiFlushMs 1121/1127（約 4.1ms/次）vs 1747ms。**這是量測口徑修正、非產品加速**；修正後 town 本體 median 約 0.05 秒/幀上下、p90 約 0.14-0.15，長 gap（0.12-0.25 秒、約每 3 幀）仍在。
 - **子計時結論**：Peek 真查本體約 1.4ms/次（655-680 次、約 0.93-0.97 秒/跑）、reflush 僅約 46ms/跑；StretchDIBits 約 2.8ms/次含 gui flush 消費端；guiFlush 約 4.1ms/次主要是 worker_entry BGRA→RGBA 轉換（1024x768 Uint32 約 2.4ms＋配置），產品端下一步是頁面 WebGL swizzle 免 CPU 轉換（頁面端在 src/floating-assistant.js guiFrame putImageData，非本線檔案、待協調）。
 - **視覺回歸**：342e town/menu/name 截圖目視乾淨（Tristram+HUD、紅惡魔 logo 無雜訊、Enter Name banner 無條紋、MUSE 字正常）；wav 約 7.27MB。bundle worker326.js 1029086 bytes。
+
+### §2.282 WinQuake lazy 口徑重量＋defer/accel 對照：demo median 約 0.60 秒/幀，瓶頸 guest 渲染
+- **量測（40 秒同腳本 thr50/worker326/tcache228、tilde 8 秒關 console、demo 本體 >28 秒 median）**：lazy 預設 0.604（q343a）/0.617（q343c）vs SAMPLER_GUI_LAZY=0 0.601（q343b）秒/幀——WinQuake 640x512、guiFlush 僅約 55 次/跑，lazy 口徑修正對它中性（Diablo 1024x768 才有約 5ms/幀量測開銷）。p90 約 0.99-1.25 秒/幀。
+- **defer 對照**：defer250/deferThr500（現預設）0.604-0.617；defer0 0.954（bytes 126MB、firstT 10.44 vs 8.74 秒）；deferThr100 0.982（bytes 109MB）。現預設仍最佳，不改。M1_ACCEL=1 單跑 0.565（host load 前 19%）漂移內未定案。
+- **熱點（非 lite 全量，q343full2）**：winquake.exe 25.68 秒/31.17 秒總計，單一入口最高僅約 1%（0x116c0 80601 jit 323ms、0x2aced 33558 jit 244ms），其後大量入口 interp 恰 500（defer 門檻）各 120-220ms——成本攤在整個軟體渲染器，非單一 span。ntdll floor 485ms/fabs 363ms（interp 各約 11 萬、eips 1652/961）為次要目標。JIT 內指令約 250M/40 秒（q343jit，計數擾動下）。
+- **結論**：WinQuake 破 0.05 秒/幀需 guest 渲染整體加速（JIT codegen 品質/idiom 群/host 2D 卡），present/trap/accel 單點救不了 12 倍差距。下一步 span 群 idiom 先以 pattern 量測找重複序列，或評估 640x400 DIB present 路徑把 guest blit 換 host。
+- **視覺/聲音**：q343c q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-343.png）；wav 逐秒 RMS 多在 25-234、peak 319-2551，28 秒爆音 RMS 3282/peak 23050——gain/爆音未關，不宣稱修復。
