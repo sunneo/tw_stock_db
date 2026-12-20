@@ -254,7 +254,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_X87_PC53 === '0') cpu.x87Pc53 = false;   // §2.149 PC53 arith A/B
   if (process.env.SAMPLER_X87_PC64_AS53 === '1') cpu.x87Pc64As53 = true;   // §2.204 PC64 arith f64 A/B（預設關）
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
-    if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;   // §2.192 bisect str175/misc175/x87new/strall
+    if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;
+    if (process.env.SAMPLER_JIT_ENABLE) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;
@@ -727,6 +728,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
       validateMs: +(cpu.stats.validateMs || 0).toFixed(1), validateRanges: cpu.stats.validateRanges || 0, validateMaxMs: +(cpu.stats.validateMaxMs || 0).toFixed(2), validateMaxEip: cpu.stats.validateMaxEip ? '0x' + cpu.stats.validateMaxEip.toString(16) : null, validateMaxBytes: cpu.stats.validateMaxBytes || 0, validateMaxRanges: cpu.stats.validateMaxRanges || 0, validateSlowCalls: cpu.stats.validateSlowCalls || 0, validateSlowMs: +(cpu.stats.validateSlowMs || 0).toFixed(1), memBytes: cpu.memBytes, smcPageList: cpu.smcPages ? Array.from(cpu.smcPages).map((x) => '0x' + (x << 12).toString(16)) : [],
       gateWhy: cpu.stats.gateWhy || null,
+      jitBfs: cpu.stats.jitBfs || null,   // §2.284 BFS 骨架 counters
       tcacheHits: cpu.stats.tcacheHits || 0, tcacheMisses: cpu.stats.tcacheMisses || 0,
       tcacheHitBytes: cpu.stats.tcacheHitBytes || 0, tcacheMs: +(cpu.stats.tcacheMs || 0).toFixed(1),
       tcachePreloadMs: cpu.stats.tcachePreloadMs || 0, tcachePreloaded: cpu.stats.tcachePreloaded || 0,

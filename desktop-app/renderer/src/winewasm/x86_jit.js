@@ -232,7 +232,13 @@
     const x87Pc64As53 = o.x87Pc64As53 === true;   // §2.204 量測開關（預設關）：PC64 arith 以 f64 路徑 inline（53 位元捨入，非 80 位元精確；WinQuake cw=0x33f PC64 全 escape 的 A/B）
     const x87Disable = o.x87Disable || '';
     const jitDisable = o.jitDisable || '';   // §2.192 bisect：str175/misc175/x87new/strall 逗號分隔，命中群組 throw 走 escape（選單雜訊 A/B）
-    const jitOff = (g) => jitDisable.split(',').includes(g);     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
+    const jitOff = (g) => jitDisable.split(',').includes(g);
+    // §2.284 BFS 骨架開關（使用者 2026-12-20 定調）：新概念一律 jitEnable 逗號分隔、預設全關；
+    // 關閉時不跑分析、不改 codegen（byte-identical，差分測試驗證）；開啟時骨架階段只做
+    // analysis-only counters（o.bfsStats，命中/decline/機會量），不改產出 bytes，tune 階段
+    // 才逐項把 counters 換成真 codegen 並以秒數 A/B 驗收後翻預設。概念清單見 JIT_BFS。
+    const jitEnable = o.jitEnable || '';
+    const jitOn = (g) => jitEnable.split(',').includes(g);     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     const PP = o.pageProt !== false;
     // 記憶體守衛（§2.101）：檢查本體抽到模組內的 guard 函式（wasm_emit buildBlockModule
@@ -676,6 +682,46 @@
     }
     const tEmit0 = tm ? nowMs() : 0;
     if (tm) tm.liveMs += tEmit0 - tLive0;
+
+    // §2.284 BFS 骨架 counters（analysis-only）：只在 jitEnable 非空且宿主給了 bfsStats 時跑，
+    // 讀 nodes/reads/writes/liveOut/succ 統計各概念的機會量（hit）與不適用量（decline），
+    // saved 恆 0 直到 tune 階段接上真 codegen。靜態計數以複合區塊為單位（未以執行次數加權，
+    // 排名訊號；動態加權留待 PGO/tiered 骨架接 profile）。不 emit 任何 bytes。
+    if (jitEnable && o.bfsStats) {
+      const B = o.bfsStats;
+      const ctr = (g) => B[g] || (B[g] = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 });
+      let flagWrites = 0, deadFlagWrites = 0, partialNeed = 0, flagReads = 0;
+      let memInstr = 0, exits = 0, internalEdges = 0, branches = 0, calls = 0, indirect = 0;
+      let selfLoops = 0, jccBlocks = 0, callBlocks = 0, retBlocks = 0;
+      let spanChain = 0, x87Instr = 0, movInstr = 0, prevAlu = null;
+      for (let i = 0; i < n; i++) {
+        const ins = nodes[i].ins, need = liveOut[i] & writes[i];
+        if (writes[i]) { flagWrites++; if (!need) deadFlagWrites++; else if (need !== writes[i]) partialNeed++; }
+        if (reads[i]) flagReads++;
+        const hasMem = [ins.dst, ins.src, ins.a, ins.b, ins.mem].some((x) => x && x.k === 'm');
+        if (hasMem) memInstr++;
+        for (const s of succ[i]) { if (s < 0) exits++; else internalEdges++; }
+        if (ins.op === 'x87') x87Instr++;
+        if (ins.op === 'gx' && ins.k === 'mov') movInstr++;
+        const aluName = ins.op === 'gx' && ins.k === 'alu' ? ins.alu : null;
+        if (aluName && (aluName === 'adc' || aluName === 'sbb') && (prevAlu === 'add' || prevAlu === 'adc' || prevAlu === 'sbb')) spanChain++;
+        prevAlu = aluName;
+      }
+      for (const [eip, sc] of blocks) {
+        const last = sc.instrs[sc.instrs.length - 1];
+        if (sc.end === 'jcc') { jccBlocks++; if (last.cc !== -1) branches++; if (last.target === eip) selfLoops++; }
+        else if (sc.end === 'call') { callBlocks++; calls++; }
+        else if (sc.end === 'calli' || sc.end === 'jmpi') indirect++;
+        else if (sc.end === 'ret') retBlocks++;
+      }
+      const base = (g) => { const c = ctr(g); c.composites++; c.blocks += blocks.size; c.instrs += n; return c; };
+      if (jitOn('lazyflags')) { const c = base('lazyflags'); c.hit += deadFlagWrites; c.decline += flagWrites - deadFlagWrites; c.flagWrites = (c.flagWrites || 0) + flagWrites; c.partialNeed = (c.partialNeed || 0) + partialNeed; c.flagReads = (c.flagReads || 0) + flagReads; }
+      if (jitOn('regpromo')) { const c = base('regpromo'); c.hit += n - memInstr; c.decline += memInstr; c.exits = (c.exits || 0) + exits; }
+      if (jitOn('superblock')) { const c = base('superblock'); c.hit += internalEdges; c.decline += exits; c.selfLoops = (c.selfLoops || 0) + selfLoops; c.jccBlocks = (c.jccBlocks || 0) + jccBlocks; c.callBlocks = (c.callBlocks || 0) + callBlocks; c.retBlocks = (c.retBlocks || 0) + retBlocks; }
+      if (jitOn('tiered')) { const c = base('tiered'); const big = n >= 256 ? 1 : 0; c.hit += big; c.decline += 1 - big; c.small = (c.small || 0) + (n < 32 ? 1 : 0); c.med = (c.med || 0) + (n >= 32 && n < 256 ? 1 : 0); c.large = (c.large || 0) + big; }
+      if (jitOn('pgo')) { const c = base('pgo'); c.hit += branches; c.decline += n - branches; c.calls = (c.calls || 0) + calls; c.indirect = (c.indirect || 0) + indirect; }
+      if (jitOn('heuristic')) { const c = base('heuristic'); c.hit += spanChain; c.decline += n - spanChain; c.x87Instr = (c.x87Instr || 0) + x87Instr; c.movInstr = (c.movInstr || 0) + movInstr; c.selfLoops = (c.selfLoops || 0) + selfLoops; }
+    }
 
     // ---- 指令（舊的固定形式：與 B1 之前的語意相同；旗標只算 need 指定的）----
     const alu = (isSub, write, d, src, keepCF, need) => {
@@ -4151,6 +4197,7 @@
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
+    mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -4205,12 +4252,12 @@
         tcMs += nowMs() - tcT0;
       }
       if (!bytes) {
+        if (cpu.jitEnable && !cpu.stats.jitBfs) cpu.stats.jitBfs = {};
         bytes = translate(blocks, eip, {
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '',
-        });
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', bfsStats: cpu.stats.jitBfs || null });
         if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
       if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
@@ -4368,5 +4415,7 @@
     return { escapes: esc, failed, totalEscHits: esc.reduce((s, r) => s + r.hits, 0) };
   }
 
-  return { translate, collect, makeFactory, report, NLOCALS, TCACHE_VERSION };   // §2.154 宿主預載只讀現行版 key，舊版條目不浪費預載秒數
+  // §2.284 BFS 概念清單（jitEnable 群組名；DESIGN.TODO.<topic>.md 各一份，驗收後改 DESIGN.<topic>.md）
+  const JIT_BFS = ['lazyflags', 'regpromo', 'superblock', 'tiered', 'pgo', 'heuristic'];
+  return { translate, collect, makeFactory, report, NLOCALS, TCACHE_VERSION, JIT_BFS };   // §2.154 宿主預載只讀現行版 key，舊版條目不浪費預載秒數
 }));

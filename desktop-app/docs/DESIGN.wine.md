@@ -431,3 +431,11 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **結論**：span heuristic idiom 單做覆蓋率不足以救 12 倍差距，暫緩硬做；優先序改 x87 快路徑擴大、tiered compilation（解 defer-interp 與 compile bytes 兩難）、call 串接/inline，GL 路線平行評估。BFS 路線表見 docs/DESIGN.TODO.jit-heuristic.md（骨架＋flag 預設關＋counters，coverage×payoff 逐項調，終態全開）。
 - **更正 §2.282**：ntdll!floor/fabs 是最近匯出符號歸屬（eips 1652/961 為整段區間），非該函式熱；WinQuake 無 CRT import（靜態 CRT）、Diablo 亦然。floor/ceil/fabs host accel 骨架（x86_subset 指紋＋kind:f64 攔截、m0_run 執行期登記 msvcrt/ucrtbase、登記後 flushCache）差分測試 3000/函式全綠（hits 約 2950、declines 為非有限/denormal 交回客體），但 WinQuake（q344a-d）與 Diablo（344a）hits 皆 0——保留為 M1_ACCEL 閘門後骨架，不宣稱加速，待呼叫 CRT 匯出的程式驗證。
 - **視覺/聲音**：q345pat q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-345.jpg）；wav 逐秒 RMS 5-16 秒 57-145、17 秒後 21-60、peak 最高 1208，小聲未關不宣稱修復。
+
+### §2.284 BFS 骨架全數落地：六份 DESIGN.TODO＋jitEnable counters（預設關、byte-identical）
+- **文件**：desktop-app/docs/DESIGN.TODO.{heuristic-idiom,tiered-compilation,superblock-trace,lazy-flags,register-promotion,pgo-layout}.md 各一份（設計、guard/驗收、對應檔案區塊）；驗收後逐項改名 DESIGN.<topic>.md，未實現不提前改名。DESIGN.TODO.jit-heuristic.md 為總表。
+- **骨架**：x86_jit.js 新增 jitEnable 概念開關（JIT_BFS 六概念，sampler SAMPLER_JIT_ENABLE，tcache key 入字串）；預設全關，關時不跑分析不改 codegen；開啟時 analysis-only counters（stats.jitBfs：composites/blocks/instrs/hit/decline/saved=0＋各概念機會量），不 emit 任何 bytes。x86_jit_bfs_skeleton_test 驗證開/關 translate bytes 逐 byte 相同、執行與直譯一致、只開單一概念只計該概念。
+- **counters 實測（WinQuake q346bfs2，worker346 bundle 全開，1209 composites/33273 blocks/208679 指令靜態、未動態加權）**：lazyflags flagWrites 53408、dead 26869（50.3%）、partialNeed 16614；heuristic span 鏈 2361（1.13%）、x87 21394（10.3%）、mov 51193（24.5%）；tiered small/med/large 446/480/283；regpromo mem 指令 80010（38.4%）、exits 10552；pgo 分支 17478、indirect 1794；superblock jcc 區塊 20440、selfLoop 376（internalEdges 含保守後繼灌水僅排名）。coverage×payoff 初判：lazyflags partialNeed 與 x87/mov 群優先，span 仍低。
+- **秒數**：本輪不宣稱加速（骨架不改 codegen）；q346bfs2 因 jitEnable 入 tcache key 全 miss 重編（compileMs 9405、host load 前 22.9%）demo 本體 median 不與 §2.282 的 0.60 比。預設關路徑與 §2.283 相同。
+- **視覺/聲音**：q36 截圖 demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-346.jpg）；wav 逐秒 RMS 23-133、peak <=1163，小聲未關不宣稱修復。
+- **下一步 tune 順序**：(1) lazyflags：partialNeed 物化延遲（PF 優先）骨架→真 codegen A/B。(2) x87 快路徑 coverage（PC 分佈）歸 heuristic-idiom 項。(3) tiered baseline 小模組編譯量 compile bytes/modMs。

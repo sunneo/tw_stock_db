@@ -23,3 +23,8 @@
 - pattern n-gram dyn 以入口 jit 次數加權，複合區塊內迴圈迭代低估，屬排名訊號非絕對指令數。
 - 小函式 dispatch：0x116c0（mov eax,[esp+4];ret）jit 80605 次、338.6ms，約 4.2us/次；
   0x11680/0x11710 同類 getter——call/return 串接與 inline 是獨立 payoff 面。
+
+## 分項文件（§2.284）
+DESIGN.TODO.heuristic-idiom.md、DESIGN.TODO.tiered-compilation.md、DESIGN.TODO.superblock-trace.md、
+DESIGN.TODO.lazy-flags.md、DESIGN.TODO.register-promotion.md、DESIGN.TODO.pgo-layout.md。
+骨架 counters 見 DESIGN.wine.md §2.284；開關 jitEnable/SAMPLER_JIT_ENABLE，預設全關。

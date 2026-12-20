@@ -3671,3 +3671,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **視覺/聲音**：q36 截圖 demo+HUD 乾淨（goal files winquake-demo36-2026-12-20-345.jpg）；wav RMS 21-145、peak 1208，小聲未關。
 - **未關**：WinQuake demo 破 0.05（約 0.60，差約 12 倍）、dsound gain/爆音；Diablo town p90 長 gap、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：(1) x87 快路徑 coverage 量測（PC 設定分佈、f32/f64 影子可行性）＋骨架 flag。(2) tiered baseline 骨架：defer 入口先小模組編譯、熱後 optimizing 重編，量 compile bytes/modMs。(3) GLQuake 路線評估（opengl32 現況、WebGL 對應面）。
+
+## 2.284 BFS 骨架：六份 DESIGN.TODO＋jitEnable counters 全概念落地（預設關 byte-identical）（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD edc9c5830（§2.283）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **文件**：新建 DESIGN.TODO.heuristic-idiom/tiered-compilation/superblock-trace/lazy-flags/register-promotion/pgo-layout 六份（設計、guard/驗收、檔案區塊粗描）；jit-heuristic 總表加分項索引。未實現不改名。
+- **骨架**：x86_jit.js jitEnable 六概念（JIT_BFS）＋translate 活性分析後 analysis-only counters（stats.jitBfs，saved=0）；tcache key 入 jitEnable；sampler SAMPLER_JIT_ENABLE＋stats.jitBfs 輸出。預設全關。注意 sampler 須用新 bundle（worker346）才含新 x86_jit，舊 worker326 會忽略 jitEnable 且 tcache 全 hit、counters 為 null（q346bfs 首跑即此，作廢）。
+- **驗證**：x86_jit_bfs_skeleton_test（開/關 bytes 逐 byte 相同、直譯差分、單概念只計該概念）綠；chain 25、zspan 81、copy 363、xor 213、accel f64 3000/函式、x86_subset 2705 全綠。
+- **counters（q346bfs2 全開，1209 composites/208679 指令靜態）**：lazyflags dead 26869/53408（50.3%）、partialNeed 16614；heuristic span 鏈 2361（1.13%）、x87 21394、mov 51193；tiered 446/480/283；regpromo mem 80010、exits 10552；pgo 分支 17478、indirect 1794。
+- **秒數/視覺/聲音**：骨架不改 codegen，不宣稱加速；q346bfs2 tcache 全 miss 重編 compileMs 9405、host load 22.9%，median 不與 0.60 比。q36 截圖乾淨（goal files winquake-demo36-2026-12-20-346.jpg）；wav RMS 23-133 小聲未關。
+- **未關**：WinQuake demo 破 0.05（約 0.60）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步（tune 一次一項）**：(1) lazyflags partialNeed 延遲物化（PF 優先）真 codegen＋秒數 A/B。(2) x87 PC 分佈 coverage。(3) tiered baseline 骨架量 compile bytes/modMs。
