@@ -37,6 +37,14 @@ const variants = [
   { name: 'retimm', bytes: [0x01, 0xc8, 0xc2, 4, 0], inline: false, translateOnly: true },
   // decline：callee 30 指令 >24
   { name: 'big', bytes: [...Array(29).fill(0x40), RET], inline: false },   // inc eax x29; ret
+  // §2.299 chain：add eax,ecx; jmp RET; inc eax; inc eax; RET（無條件鏈到 ret）
+  { name: 'jmpchain', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, RET], inline: true, chain: true },
+  // decline：add eax,ecx; je RET; inc eax; inc eax; RET（條件邊不追）
+  { name: 'condchain', bytes: [0x01, 0xc8, 0x74, 0x02, 0x40, 0x40, RET], inline: false },
+  // decline：add; jmp +2; inc; inc; push edx; pop edx; ret（chain 第二 block 碰 esp）
+  { name: 'chainesp', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, 0x52, 0x5a, RET], inline: false },
+  // decline：add; jmp +2; inc; inc; inc x29; ret（chain 總指令 >24）
+  { name: 'chainbig', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, ...Array(29).fill(0x40), RET], inline: false },
 ];
 function mkCpu(bytes, jit, enable) {
   const cpu = new X.X86Cpu(jit ? { memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() } : { memBytes: MEM });
@@ -64,6 +72,7 @@ for (const v of variants) {
     if (v.inline) {
       assert.ok(!Buffer.from(on).equals(Buffer.from(off)), v.name + ' inline bytes 應不同');
       assert.ok(bfs.blocklto.inlinedCalls >= 1 && bfs.blocklto.saved >= 1, v.name + ' inlinedCalls/saved >0');
+      if (v.chain) assert.ok(bfs.blocklto.chainInlined >= 1 && bfs.blocklto.inlinedBlocks >= 2, v.name + ' chain counters');
       inlined += bfs.blocklto.inlinedCalls;
     } else {
       assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');

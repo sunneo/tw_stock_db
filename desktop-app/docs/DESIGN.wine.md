@@ -481,3 +481,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：blocklto 差分 50 案（含 alias 專測、三 decline 形狀）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：WinQuake >28 秒 median off 冷 0.480→blocklto 冷 0.870→off 暖 0.427——tcache 冷暖/進度段混淆，不宣稱；inlinedCalls 42、declineNotRet 5078。
 - **狀態**：七概念 lazyflags/tiered/superblock/regpromo/pgo/heuristic/blocklto 功能本體全完成（已實作未開）。BFS 下一階段：逐項開關 tune，一次一項。
+
+
+### §2.299 BFS tune 7 blocklto：multi-block chain（預設關，不翻預設）
+- **實作**：call callee 沿 jmp/limit 無條件邊追到 ret 的 chain inline（<=4 block、總 <=24 指令、全程 esp-free、每 block fuelCheck、ret [esp] alias 比對）；counters chainInlined/inlinedBlocks，TCACHE v30，預設關 byte-identical。
+- **秒數**：原版 A/B WinQuake median 0.411/0.411→0.453/0.406、Diablo town >40 0.055/0.049→0.115/0.054 秒/幀（混合）；chain 冷跑 chainInlined Q2/D1 覆蓋極小，chain 版 A/B 表面 median 兩對皆優但判定漂移，不宣稱。
+- **驗證**：blocklto 差分 82 案、七概念差分、subset 2705 全綠；q36/town 截圖乾淨。
+- **狀態**：BFS 七項 tune 全走完，tiered/regpromo 預設開，其餘五項已實作未開。下一步分支方向 profile＋superblock 熱邊、heuristic span/x87/mov 家族。

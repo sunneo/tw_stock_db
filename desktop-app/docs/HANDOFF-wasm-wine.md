@@ -3889,3 +3889,44 @@ q36 demo+HUD 乾淨（winquake-demo36-2026-12-20-362.png）。差分 heuristic
 423 案 bulkHits 194＋skeleton＋blocklto 50 案＋subset 2705 全綠；wav RMS
 Diablo 中位 817-1272、WinQuake 小聲未關。下一步 BFS tune 第七項
 blocklto（疊 tiered+regpromo 量增量）。
+
+
+## §2.299 BFS tune 7 blocklto：multi-block chain 入碼、覆蓋極小，疊 tiered+regpromo 無穩定增益，不翻預設（2026-12-20 16:xx 輪）
+
+先量原單 block call-ret inline（tcache362、worker359，基線 tiered,regpromo
+交替 A/B）：WinQuake demo >28 秒 median 0.411/0.411→+blocklto
+0.453/0.406 秒/幀、p90 0.561/0.650→0.666/0.647、busy
+23.45/23.73→23.55/23.35 秒；Diablo town >40 秒 median
+0.055/0.049→0.115/0.054、p90 0.166/0.174→0.270/0.179、busy
+13.10/13.29→13.38/12.86 秒（>44 秒 median 0.051/0.041→0.056/0.046）。
+兩遊戲皆混合，decline 主因 not-ret（callee 首 block 以條件邊/call 結尾），
+非 size/multi-site 門檻。
+tune 實作 multi-block chain：只沿無條件邊（jmp cc=-1／limit fall）追到
+ret，chain <=4 block、總指令 <=24、全程 esp-free 白名單、cycle/外部/
+條件邊/ret imm 一律 decline；每 chain block 入口 fuelCheck（RES=該 block，
+棧上返回位址不變可續跑），ret 仍載入 [esp] 比對 fall（alias 改寫走原分派）。
+counters inlinedBlocks/chainInlined/declineChain*；TCACHE v30；預設關
+byte-identical。差分新增 jmpchain（chain counters）、condchain/chainesp/
+chainbig 三 decline，blocklto 82 案、七概念差分、subset 2705 全綠。
+冷跑 counters（tcache364、worker364）：WinQuake inlinedCalls 57、
+chainInlined 2、declineNotRet 3886/declineMultiSite 352/declineSize 251/
+declineEsp 251；Diablo inlinedCalls 85、chainInlined 1、
+declineNotRet 5742——chain 只多救 1-2 個靜態 call 邊，覆蓋極小。
+chain 版交替 A/B（a1 冷跑溫度混淆、a2/b2 較公平）：WinQuake demo >28 秒
+median 0.379/0.460→0.373/0.445、p90 0.709/0.809→0.716/0.687、busy
+28.30/26.97→26.88/26.89 秒；Diablo town >40 秒 median
+0.063/0.063→0.053/0.061、p90 0.253/0.179→0.176/0.174、busy
+16.31/14.29→14.12/14.12 秒。表面 median 兩對皆優，但 chain 覆蓋與
+效應量級不相稱、原版 A/B 混合，判定 code-layout/進度段漂移，不單宣稱。
+結論 blocklto 不翻預設、DESIGN.TODO.block-lto 不改名；chain 留在
+jitEnable=blocklto 內。q36 demo+HUD、Diablo town 截圖乾淨無雜訊
+（hidden_files *-365.png 目視）；wav RMS 中位 WinQuake 130-133 小聲未關、
+Diablo 1204-1403。領導 v806/BRIDGE 下次 v807 不變，未 push、未搶發；
+他人 modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：lazyflags 已實作未開（PF popcnt 已入預設路徑）；tiered 預設開；
+superblock 已實作未開；regpromo 預設開；pgo 已實作未開；heuristic
+已實作未開；blocklto 已實作未開（本輪 chainInlined Q2/D1）。
+BFS 七項 tune 至此全走完（tiered/regpromo 翻預設，其餘五項不翻）。
+下一步效能主線：PGO 分支方向 profile 供 superblock 條件熱邊拉直＋
+heuristic span 定點鏈/palette-colormap/affine 與 x87/mov 形狀家族；
+blocklto 待動態 call-site 權重或 esp-free 大 callee 預算再重驗。

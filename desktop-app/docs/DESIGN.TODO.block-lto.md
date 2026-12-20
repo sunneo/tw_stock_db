@@ -61,3 +61,17 @@ busy28.69 compileMs4.70秒 hits1366（q353a2）。tcache 冷暖與進度段差�
 q353b1 q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 54 小聲未關。
 七項概念功能本體至此全實作（預設全關）；下一步 BFS tune：一次只開一項
 A/B 量秒數、tune、驗收，通過才翻預設開並改名 DESIGN。
+
+
+## §2.299 tune：multi-block chain 入碼，blocklto 不翻預設（部分完成，維持 TODO）
+原單 block 版交替 A/B 兩遊戲皆混合（WinQuake median
+0.411/0.411→0.453/0.406、Diablo town >40 0.055/0.049→0.115/0.054 秒/幀）。
+chain tune：沿 jmp/limit 無條件邊追到 ret（<=4 block、總 <=24 指令、
+全程 esp-free、每 block fuelCheck、ret alias 比對不變），counters
+inlinedBlocks/chainInlined，TCACHE v30。冷跑 chainInlined WinQuake 2／
+Diablo 1（inlinedCalls 57/85、declineNotRet 3886/5742），覆蓋極小；
+chain 版 A/B median 表面兩對皆優但與覆蓋量級不相稱，判定漂移，
+不翻預設、本檔不改名。未完成：跨複合 relink、constant propagation、
+guard hoisting、條件邊 callee（需分支 profile）、動態 call-site 權重。
+差分 blocklto 82 案（含 jmpchain/condchain/chainesp/chainbig）、
+七概念＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.299。
