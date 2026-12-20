@@ -90,6 +90,28 @@ const variants = [
   { name: 'condnestedleaf', bytes: [0xf6,0xc1,0x01,0x74,55,0xe8,51,0,0,0,...Array(50).fill(0x40),RET,0x40,RET], inline: true, nested: true, cond: true },
   // decline：callee 遞迴 call 自己（cycle，僅 translate）
   { name: 'nestedcycle', bytes: [0xe8,0xfb,0xff,0xff,0xff,RET], inline: false, translateOnly: true },
+  // §2.306 esp-neutral 白名單：fld [ebx]; fadd [ebx]; fstp [ebx+4]; inc eax; ret
+  { name: 'x87callee', bytes: [0xd9,0x03,0xd8,0x03,0xd9,0x5b,0x04,0x40,RET], inline: true, neutral: true },
+  // §2.306 str：mov esi,ebx; lea edi,[ebx+8]; movsb; inc eax; ret
+  { name: 'strcallee', bytes: [0x89,0xde,0x8d,0x7b,0x08,0xa4,0x40,RET], inline: true, neutral: true },
+  // §2.306 muldiv：mov eax,ecx; mul ecx; add eax,edx; ret
+  { name: 'mulcallee', bytes: [0x89,0xc8,0xf7,0xe1,0x01,0xd0,RET], inline: true, neutral: true },
+  // §2.306 cdq/bswap：mov eax,ecx; cdq; add eax,edx; bswap edx; ret
+  { name: 'cdqbswap', bytes: [0x89,0xc8,0x99,0x01,0xd0,0x0f,0xca,RET], inline: true, neutral: true },
+  // §2.306 pushf/popf delta 追蹤：pushfd; popfd; inc eax; ret
+  { name: 'pushfpopf', bytes: [0x9c,0x9d,0x40,RET], inline: true, neutral: true },
+  // §2.306 cmpxchg：mov eax,[ebx]; cmpxchg [ebx],ecx; ret
+  { name: 'cmpxchgcallee', bytes: [0x8b,0x03,0x0f,0xb1,0x0b,RET], inline: true, neutral: true },
+  // §2.306 sse movd 往返：movd xmm0,ecx; movd eax,xmm0; ret
+  { name: 'ssecallee', bytes: [0x66,0x0f,0x6e,0xc1,0x66,0x0f,0x7e,0xc0,RET], inline: true, neutral: true },
+  // §2.306 xlat/lahf/sahf：xlat; lahf; sahf; inc eax; ret
+  { name: 'xlatlahf', bytes: [0xd7,0x9f,0x9e,0x40,RET], inline: true, neutral: true },
+  // §2.306 decline 子因：mov esp,eax -> declineEsp_movEsp（僅 translate）
+  { name: 'movespwhy', bytes: [0x89,0xc4,RET], inline: false, translateOnly: true, expectDecline: 'declineEsp_movEsp' },
+  // §2.306 decline 子因：and esp,-16 -> declineEsp_aluEspAlign（僅 translate）
+  { name: 'andeswhy', bytes: [0x83,0xe4,0xf0,RET], inline: false, translateOnly: true, expectDecline: 'declineEsp_aluEspAlign' },
+  // §2.306 condTree 真因：test cl,1; je R; mov esp,eax; R ret -> declineCondTree_declineEsp_movEsp
+  { name: 'condespwhy', bytes: [0xf6,0xc1,0x01,0x74,0x02,0x89,0xc4,RET], inline: false, translateOnly: true, expectDecline: 'declineCondTree_declineEsp_movEsp' },
 ];
 function mkCpu(bytes, jit, enable) {
   const cpu = new X.X86Cpu(jit ? { memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() } : { memBytes: MEM });
@@ -120,10 +142,12 @@ for (const v of variants) {
       if (v.chain) assert.ok(bfs.blocklto.chainInlined >= 1 && bfs.blocklto.inlinedBlocks >= 2, v.name + ' chain counters');
       if (v.cond) assert.ok(bfs.blocklto.condInlined >= 1 && bfs.blocklto.retExits >= 1, v.name + ' cond counters');
       if (v.nested) assert.ok(bfs.blocklto.nestedInlined >= 1 && bfs.blocklto.nestedCalls >= 1, v.name + ' nested counters');
+      if (v.neutral) assert.ok(bfs.blocklto.neutralInlined >= 1 && bfs.blocklto.neutralInstrs >= 1, v.name + ' neutral counters');
       inlined += bfs.blocklto.inlinedCalls;
     } else {
       assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');
       assert.strictEqual(bfs.blocklto.saved, 0, v.name + ' decline saved=0');
+      if (v.expectDecline) assert.ok(bfs.blocklto[v.expectDecline] >= 1, v.name + ' expectDecline ' + v.expectDecline + ' got ' + JSON.stringify(bfs.blocklto));
     }
     assert.deepStrictEqual(Object.keys(bfs), ['blocklto'], v.name + ' 只計 blocklto');
   }

@@ -114,3 +114,16 @@ WinQuake inlined 186→199（4.9%）、Diablo 158→140（2.3%，hits
 ext budget 同溫度 A/B、跨複合 relink、constant propagation、
 guard hoisting。差分 blocklto 220 案＋七概念＋subset 2705 全綠，
 截圖乾淨。詳 HANDOFF §2.305。
+
+## §2.306 tune：declineEsp 子因分桶＋esp-neutral 白名單（部分完成，維持 TODO）
+ltoStep 回傳子因（declineEsp_<reason>、declineCondTree_<真因>），
+揭露 declineEsp 大頭是白名單未完成：x87/str/sse/muldiv/cmpxchg/
+bswap/xlat/lahf/sahf/cdq/cwde/rdtsc/cmpxchg8b 不碰 esp 卻被誤歸
+esp 未知寫入。放行 esp-neutral 形狀（dst=esp 仍 decline）＋
+pushf/popf delta 追蹤，TCACHE v34。冷跑 WinQuake inlined
+199→600/4647（12.9%，neutral 417/600）、declineEsp 850→266
+（seg 182 為主）；declineCondTree 真因 ChainExternal 1287/
+Cycle 382/Size 242。未完成：seg 放行、ext budget A/B、cycle
+loop inline、跨複合 relink、constant propagation、guard
+hoisting、同溫度 A/B 翻預設定案。差分 blocklto 284 案＋七概念
+＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.306。

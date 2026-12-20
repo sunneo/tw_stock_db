@@ -4226,3 +4226,50 @@ RMS 中位 1511 peak 30111。
 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
+
+
+## §2.306 blocklto declineEsp 子因分桶＋esp-neutral 白名單（2026-12-20 18:xx 輪）
+
+依 §2.305 下一步（declineEsp 850/1135、declineCondTree 2280 拆解）：
+
+- **子因分桶**：ltoStep 改回傳子因字串（declineEsp:<reason>），
+  counters declineEsp_<reason>；條件樹 decline 另計
+  declineCondTree_<base>[_<reason>]，真因不再被 cond 計數遮住。
+- **esp-neutral 白名單擴充**（真因揭露：原白名單外形狀一律計
+  declineEsp，x87/str/sse/muldiv 等不碰 esp 的形狀被誤歸「esp
+  未知寫入」）：放行 x87、str、gx muldiv/cmpxchg/cmpxchg8b/
+  rdtsc/sse/bswap/xlat/lahf/sahf/cdq/cwde（dst=esp 仍 decline、
+  dst=ebp 重置 ebpDelta）、pushf/popf（delta -/+4 靜態追蹤）。
+  escape 續跑語意同一般區塊（env.esc 執行一條後 reload 續行）。
+  counters neutralInlined/neutralInstrs。TCACHE_VERSION 33→34。
+
+覆蓋（冷跑 tiered+regpromo+blocklto、worker370）：
+
+| 場景 | callBlocks | inlined | neutral | 主 decline |
+|---|---|---|---|---|
+| WinQuake q370bw | 4647 | 600 (12.9%，前 4.9%) | 417/600、neutralInstrs 2778 | ChainExternal 1414、External 816、Cycle 450、MultiSite 350、Esp 266（seg 182、movEsp 32、aluEspAlign 28、movseg 18） |
+| Diablo d370bw | 505（hits 5318、僅未命中部分） | 40 | — | Esp 165（seg 110、movseg 15）、ChainExternal 136 |
+
+declineCondTree 2641 真因：ChainExternal 1287、Cycle 382、
+NotRetCall 256、Size 242、CondDepth 189、Esp_seg 113——條件樹
+本身不是門，external/cycle/size 才是。WinQuake 覆蓋 4.9%→12.9%
+證實 declineEsp 大頭是白名單未完成、非 esp 真未知。host load
+24-65% 漂移、冷跑 compileMs 14.98 秒、demo 幀少，不宣稱秒數
+增益；覆蓋到有意義量級後下一步同溫度交替 A/B 定案翻預設。
+下一步：(1) seg 形狀（fs/gs 記憶體 182/110）評估放行條件。
+(2) ChainExternal+External 2230：ext budget 放寬 A/B（compileMs
+vs 動態收益）或 probe 上限調整。(3) declineCycle 450（callee
+迴圈）loop 形狀 inline 評估。(4) pgo 分支方向 profile→
+superblock 熱邊。
+
+驗證：blocklto diff 284 案（新增 x87/str/mul/cdq-bswap/
+pushf-popf/cmpxchg/sse/xlat-lahf inline runtime 全狀態一致、
+movesp/andes/condesp 子因 counters）＋七概念差分＋subset
+2705 全綠。WinQuake q36 截圖 3D demo+HUD 乾淨、Diablo town
+loading 截圖乾淨上色正確（hidden_files/r370/q370.png、
+d370town.png 目視）；wav WinQuake RMS 中位 74 小聲未關、
+Diablo RMS 中位 1120 peak 29507。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。

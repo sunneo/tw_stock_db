@@ -4334,6 +4334,14 @@
     // （mov/pop/xchg/alu reg/and 對齊/lea 任意）回 null 整體 decline。
     // [esp+x]/[ebp+x] 讀寫照常 emit（esp/ebp local 是真值，返回位址槽被 alias
     // 改寫由 ret 葉 [esp-delta] 比對攔截）；段暫存器記憶體仍 decline。
+    // §2.306 declineEsp 子因分桶＋esp-neutral 白名單擴充：原 ltoStep 對白名單外
+    // 形狀一律回 null 計 declineEsp，x87/str/sse/muldiv 等不碰 esp 的形狀被誤歸
+    // 「esp 未知寫入」遮住真因（declineEsp 850/1135、declineCondTree 2280 同理被
+    // cond 計數遮住）。改回傳子因字串（declineEsp:<reason>），並放行 esp-neutral
+    // 形狀：x87（FPU 暫存器/記憶體、escape 續跑語意同一般區塊）、str（esi/edi/
+    // ecx/eax）、gx muldiv/cmpxchg/cmpxchg8b/rdtsc/sse/bswap/xlat/lahf/sahf/
+    // cdq/cwde（dst=esp 時仍 decline）、pushf/popf（delta -/+4 靜態可追）。
+    // ebpDelta：dst=ebp 的形狀重置未知，其餘保持。第三回傳值=neutral 計數旗標。
     const ltoStep = (ins, delta, ebpDelta) => {
       const EBP = 5;
       const segScan = (x) => {
@@ -4341,17 +4349,17 @@
         if (x.k === 'm' && (x.fs || x.gs)) return false;
         return Object.values(x).every(segScan);
       };
-      if (![ins.dst, ins.src, ins.a, ins.b, ins.mem].every(segScan)) return null;
+      if (![ins.dst, ins.src, ins.a, ins.b, ins.mem].every(segScan)) return 'seg';
       const dstR = ins.dst && ins.dst.k === 'r' ? ins.dst.r : -1;
       if (ins.op === 'push') return [delta - 4, ebpDelta];
-      if (ins.op === 'pop') return ins.d === ESP ? null : [delta + 4, ins.d === EBP ? null : ebpDelta];
+      if (ins.op === 'pop') return ins.d === ESP ? 'popEsp' : [delta + 4, ins.d === EBP ? null : ebpDelta];
       if (ins.op === 'movrr') {
-        if (ins.d === ESP) return (ins.s === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : null;
+        if (ins.d === ESP) return (ins.s === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : 'movEsp';
         if (ins.d === EBP) return [delta, ins.s === ESP ? delta : null];
         return [delta, ebpDelta];
       }
       if (ins.op === 'movi' || ins.op === 'load') {
-        if (ins.d === ESP) return null;
+        if (ins.d === ESP) return 'loadEsp';
         return [delta, ins.d === EBP ? null : ebpDelta];
       }
       if (ins.op === 'store' || ins.op === 'nop') return [delta, ebpDelta];
@@ -4361,32 +4369,33 @@
       }
       if (ins.op === 'alu') {
         if (ins.d === ESP) {
-          if (ins.imm == null || (ins.alu !== 'add' && ins.alu !== 'sub')) return null;
+          if (ins.imm == null || (ins.alu !== 'add' && ins.alu !== 'sub')) return ins.imm == null ? 'aluEspReg' : 'aluEspAlign';
           return [delta + (ins.alu === 'add' ? ins.imm : -ins.imm), ebpDelta];
         }
         return [delta, ins.d === EBP ? null : ebpDelta];
       }
-      if (ins.op !== 'gx') return null;
+      if (ins.op === 'x87' || ins.op === 'str') return [delta, ebpDelta, 1];   // §2.306 esp-neutral
+      if (ins.op !== 'gx') return 'unknownOp_' + ins.op;
       switch (ins.k) {
-        case 'push': return ins.seg ? null : [delta - 4, ebpDelta];
+        case 'push': return ins.seg ? 'pushSeg' : [delta - 4, ebpDelta];
         case 'pop': {
-          if (dstR === ESP) return null;
-          if (ins.dst && ins.dst.k === 'm' && (ins.dst.base === ESP || ins.dst.index === ESP)) return null;   // EA 在 esp 增加後算，語意易錯先 decline
+          if (dstR === ESP) return 'popEsp';
+          if (ins.dst && ins.dst.k === 'm' && (ins.dst.base === ESP || ins.dst.index === ESP)) return 'popMemEspEa';   // EA 在 esp 增加後算，語意易錯先 decline
           return [delta + 4, dstR === EBP ? null : ebpDelta];
         }
-        case 'pushad': return ins.o16 ? null : [delta - 32, ebpDelta];
-        case 'popad': return ins.o16 ? null : [delta + 32, null];
-        case 'leave': return ebpDelta == null ? null : [ebpDelta + 4, null];
-        case 'enter': return ins.lvl === 0 ? [delta - 4 - ins.sz, delta - 4] : null;
+        case 'pushad': return ins.o16 ? 'pushad16' : [delta - 32, ebpDelta];
+        case 'popad': return ins.o16 ? 'popad16' : [delta + 32, null];
+        case 'leave': return ebpDelta == null ? 'leaveEbpUnknown' : [ebpDelta + 4, null];
+        case 'enter': return ins.lvl === 0 ? [delta - 4 - ins.sz, delta - 4] : 'enterLvl';
         case 'mov': {
-          if (dstR === ESP) return (ins.src && ins.src.k === 'r' && ins.src.r === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : null;
+          if (dstR === ESP) return (ins.src && ins.src.k === 'r' && ins.src.r === EBP && ebpDelta != null) ? [ebpDelta, ebpDelta] : 'movEsp';
           if (dstR === EBP) return [delta, ins.src && ins.src.k === 'r' && ins.src.r === ESP ? delta : null];
           return [delta, ebpDelta];
         }
         case 'alu': {
           if (dstR === ESP) {
             if (ins.write === false) return [delta, ebpDelta];   // cmp/test esp,imm 只讀
-            if (!ins.src || ins.src.k !== 'i' || ins.size !== 32 || (ins.alu !== 'add' && ins.alu !== 'sub')) return null;
+            if (!ins.src || ins.src.k !== 'i' || ins.size !== 32 || (ins.alu !== 'add' && ins.alu !== 'sub')) return ins.src && ins.src.k === 'i' ? 'aluEspAlign' : 'aluEspReg';
             return [delta + (ins.alu === 'add' ? ins.src.v : -ins.src.v), ebpDelta];
           }
           return [delta, dstR === EBP && ins.write !== false ? null : ebpDelta];
@@ -4394,24 +4403,36 @@
         case 'lea': {
           const m = ins.mem;
           if (ins.d === ESP) {
-            if (!m || m.index !== -1) return null;
+            if (!m || m.index !== -1) return 'leaEsp';
             if (m.base === ESP) return [delta + m.disp, ebpDelta];
             if (m.base === EBP && ebpDelta != null) return [ebpDelta + m.disp, ebpDelta];
-            return null;
+            return 'leaEsp';
           }
           if (ins.d === EBP) return [delta, m && m.base === ESP && m.index === -1 ? delta + m.disp : null];
           return [delta, ebpDelta];
         }
         case 'incdec': case 'unary': case 'shift': case 'shd': case 'imul':
         case 'bitscan': case 'bt': case 'setcc': case 'cmov': case 'movx': case 'movx16': case 'flag': {
-          if (dstR === ESP) return null;
+          if (dstR === ESP) return 'gxEsp_' + ins.k;
           return [delta, dstR === EBP ? null : ebpDelta];
         }
         case 'xchg': case 'xadd': {
-          if (dstR === ESP || (ins.src && ins.src.k === 'r' && ins.src.r === ESP)) return null;
+          if (dstR === ESP || (ins.src && ins.src.k === 'r' && ins.src.r === ESP)) return 'xchgEsp';
           return [delta, dstR === EBP || (ins.src && ins.src.k === 'r' && ins.src.r === EBP) ? null : ebpDelta];
         }
-        default: return null;
+        case 'pushf': return [delta - 4, ebpDelta, 1];   // §2.306 delta 靜態可追
+        case 'popf': return [delta + 4, ebpDelta, 1];
+        case 'muldiv': case 'cmpxchg8b': case 'rdtsc': case 'xlat': case 'lahf': case 'sahf':
+        case 'cdq': case 'cwde': return [delta, ebpDelta, 1];   // §2.306 esp/ebp-neutral（eax/edx/flags）
+        case 'cmpxchg': case 'sse': {
+          if (dstR === ESP || (ins.src && ins.src.k === 'r' && ins.src.r === ESP)) return 'gxEsp_' + ins.k;
+          return [delta, dstR === EBP ? null : ebpDelta, 1];
+        }
+        case 'bswap': {
+          if (ins.d === ESP) return 'gxEsp_bswap';
+          return [delta, ins.d === EBP ? null : ebpDelta, 1];
+        }
+        default: return 'unknownGx_' + ins.k;
       }
     };
     const tryBlockLto = (target, fall, depth, trace) => {
@@ -4434,7 +4455,7 @@
       // inner 多出口 pop 不一致 decline（cont delta 無法靜態定）；call 深度 <=2、
       // 路徑 cycle decline（遞迴/互遞迴不 inline）；展開上限放寬 total<=48、
       // blocks<=12、conds<=4（巢狀樹本來就大，trace budget 仍把關複製量）。
-      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, uniq: new Set() };
+      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, neutral: 0, uniq: new Set() };
       const build = (cur, pathSeen, delta, ebpDelta, baseDelta, retFall, callDepth) => {
         if (trace.seen.has(cur) || pathSeen.has(cur)) throw 'declineCycle';
         const csc = blocks.get(cur);
@@ -4453,10 +4474,11 @@
             delta = baseDelta; acc.espFrame = 1; continue;
           }
           const st = ltoStep(csc.instrs[q], delta, ebpDelta);
-          if (!st) throw 'declineEsp';
+          if (typeof st === 'string') throw 'declineEsp:' + st;
           if (st[0] !== delta) acc.espFrame = 1;
+          if (st[2]) acc.neutral++;
           delta = st[0]; ebpDelta = st[1];
-          if (delta < -65536 || delta > 65536) throw 'declineEsp';
+          if (delta < -65536 || delta > 65536) throw 'declineEsp:deltaRange';
         }
         const lastI = csc.instrs[csc.instrs.length - 1];
         const seen2 = new Set([...pathSeen, cur]);
@@ -4487,7 +4509,7 @@
           // external/esp）改 leaf-exit：inner inline 後 CUR=innerFall 回分派，
           // cont 由分派器照常處理——真實 callee 多半 call 後還有大段本體，
           // 要求整段入樹會讓巢狀 inline 幾乎全滅（q368bw nested 成功 0）。
-          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, uniq: new Set(acc.uniq) };
+          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, neutral: acc.neutral, uniq: new Set(acc.uniq) };
           let cont = null;
           try { cont = build(csc.fall, seen2, delta + pop, null, baseDelta, retFall, callDepth); }
           catch (e) {
@@ -4501,7 +4523,7 @@
       };
       let root;
       try { root = build(target, new Set(), 0, null, 0, fall, 0); }
-      catch (e) { if (typeof e !== 'string') throw e; ltoDecline(e); if (acc.conds) ltoDecline('declineCondTree'); return false; }
+      catch (e) { if (typeof e !== 'string') throw e; const ci = e.indexOf(':'); const base = ci < 0 ? e : e.slice(0, ci), subR = ci < 0 ? '' : e.slice(ci + 1); ltoDecline(base); if (subR) ltoDecline(base + '_' + subR); if (acc.conds) { ltoDecline('declineCondTree'); ltoDecline('declineCondTree_' + base + (subR ? '_' + subR : '')); } return false; }
       if ((ltoSites.get(target) || 0) > 2 && acc.total > 8) { ltoDecline('declineMultiSite'); return false; }
       if (trace.budget < acc.total) { ltoDecline('declineBudget'); return false; }
       if (ltoCtr) {
@@ -4515,6 +4537,7 @@
         if (acc.espFrame) ltoCtr.espFrameInlined = (ltoCtr.espFrameInlined || 0) + 1;
         if (acc.nested) { ltoCtr.nestedInlined = (ltoCtr.nestedInlined || 0) + 1; ltoCtr.nestedCalls = (ltoCtr.nestedCalls || 0) + acc.nested; }
         if (acc.leafExit) ltoCtr.leafExitInlined = (ltoCtr.leafExitInlined || 0) + 1;
+        if (acc.neutral) { ltoCtr.neutralInlined = (ltoCtr.neutralInlined || 0) + 1; ltoCtr.neutralInstrs = (ltoCtr.neutralInstrs || 0) + acc.neutral; }
       }
       const emitNode = (node, nest, joins) => {
         const csc = node.sc;
@@ -4827,7 +4850,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 33;   // v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 34;   // v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
