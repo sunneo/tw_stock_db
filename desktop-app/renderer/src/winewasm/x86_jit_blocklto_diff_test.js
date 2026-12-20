@@ -1,0 +1,115 @@
+// §2.291 blocklto 功能本體差分測試：call-ret inline（jitEnable=blocklto，預設關
+// byte-identical）vs 直譯 vs JIT 預設，全狀態＋PF＋記憶體逐 byte 一致。
+// 涵蓋：callee alu/mov/mem/incdec/shift 變體、迴圈多次 call、callee 以 alias
+// 指標改寫 [esp] 返回位址（mismatch 走原分派）、decline 形狀（push/pop 碰 esp、
+// ret imm16、callee 過大）落回原 call 且結果不變、隨機輸入。
+// node renderer/src/winewasm/x86_jit_blocklto_diff_test.js
+'use strict';
+const assert = require('assert');
+const X = require('./x86_subset.js');
+const J = require('./x86_jit.js');
+const W = require('./workloads.js');
+const PROG = 0x1000, ESP0 = 0xf000, MEM = 1 << 20, DATA = 0x3000;
+
+// 程式骨架：mov ebx,DATA; mov ecx,N; L: call CALLEE; dec ecx; jne L; ret
+// CALLEE 由 caller 以 raw bytes 注入（須以 ret 結尾，decline 變體除外）。
+function program(N, calleeBytes, extra) {
+  const a = new W.Asm(PROG);
+  a.movi('ebx', DATA); a.movi('ecx', N);
+  a.label('L'); a.call('CALLEE'); a.dec('ecx'); a.jcc8(5, 'L'); a.ret();
+  a.label('CALLEE'); a.put(...calleeBytes);
+  if (extra) extra(a);
+  return a.finish().bytes;
+}
+const RET = 0xc3;
+const variants = [
+  // add eax,ecx; ret
+  { name: 'alu', bytes: [0x01, 0xc8, RET], inline: true },
+  // mov edx,[ebx]; add eax,edx; mov [ebx],eax; inc esi; ret
+  { name: 'mem', bytes: [0x8b, 0x13, 0x01, 0xd0, 0x89, 0x03, 0x46, RET], inline: true },
+  // shl eax,3 (C1 E0 03); xor eax,0x5a5a (35 ..); ret
+  { name: 'shift', bytes: [0xc1, 0xe0, 3, 0x35, 0x5a, 0x5a, 0, 0, RET], inline: true },
+  // mov edi,eax; add edi,7; mov eax,edi; ret
+  { name: 'mov', bytes: [0x89, 0xc7, 0x83, 0xc7, 7, 0x89, 0xf8, RET], inline: true },
+  // decline：push edx; add eax,ecx; pop edx; ret（碰 esp）
+  { name: 'pushpop', bytes: [0x52, 0x01, 0xc8, 0x5a, RET], inline: false },
+  // decline：add eax,ecx; ret 4（pop!=0；caller 棧佈局不同，僅驗 translate 不 inline）
+  { name: 'retimm', bytes: [0x01, 0xc8, 0xc2, 4, 0], inline: false, translateOnly: true },
+  // decline：callee 30 指令 >24
+  { name: 'big', bytes: [...Array(29).fill(0x40), RET], inline: false },   // inc eax x29; ret
+];
+function mkCpu(bytes, jit, enable) {
+  const cpu = new X.X86Cpu(jit ? { memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() } : { memBytes: MEM });
+  new Uint8Array(cpu.buf).set(bytes, PROG);
+  cpu.S.fill(0); cpu.S[4] = ESP0; cpu.dv.setUint32(ESP0, X.HALT, true);
+  if (enable) cpu.jitEnable = enable;
+  return cpu;
+}
+function seed(cpu, seedV) {
+  cpu.S[0] = seedV | 0; cpu.S[6] = (seedV * 7) | 0;
+  cpu.dv.setUint32(DATA, (seedV * 13) | 0, true);
+  cpu.dv.setUint32(DATA + 4, (seedV * 29) | 0, true);
+}
+let cases = 0, inlined = 0;
+for (const v of variants) {
+  const bytes = program(50, v.bytes);
+  // translate 層：blocklto bytes/counters
+  {
+    const cpu = mkCpu(bytes, true);
+    const blocks = J.collect(cpu, PROG);
+    const base = { stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt, shared: cpu.shared, stackFloor: cpu.stackFloor, chain: !!cpu.table, tableLength: () => (cpu.table ? cpu.table.length : 0), escRecs: [] };
+    const off = J.translate(blocks, PROG, { ...base, escRecs: [] });
+    const bfs = {};
+    const on = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'blocklto', bfsStats: bfs });
+    if (v.inline) {
+      assert.ok(!Buffer.from(on).equals(Buffer.from(off)), v.name + ' inline bytes 應不同');
+      assert.ok(bfs.blocklto.inlinedCalls >= 1 && bfs.blocklto.saved >= 1, v.name + ' inlinedCalls/saved >0');
+      inlined += bfs.blocklto.inlinedCalls;
+    } else {
+      assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');
+      assert.strictEqual(bfs.blocklto.saved, 0, v.name + ' decline saved=0');
+    }
+    assert.deepStrictEqual(Object.keys(bfs), ['blocklto'], v.name + ' 只計 blocklto');
+  }
+  if (v.translateOnly) continue;
+  for (const seedV of [1, 12345, -987654, 0x7fffffff]) {
+    const ai = mkCpu(bytes, false); seed(ai, seedV); ai.run(PROG);
+    for (const enable of [null, 'blocklto']) {
+      const bj = mkCpu(bytes, true, enable); seed(bj, seedV); bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), v.name + ' seed ' + seedV + ' enable ' + enable + ' 狀態');
+      assert.strictEqual(bj.S[18], ai.S[18], v.name + ' PF');
+      assert.strictEqual(bj.dv.getUint32(DATA, true), ai.dv.getUint32(DATA, true), v.name + ' mem');
+      cases++;
+    }
+  }
+}
+// alias 改寫返回位址：callee 以 [ebx]（ebx=esp-4 由 caller 設定）寫入 ALT 位址，
+// inline 後 mismatch 必須跳 ALT（mov eax,0x1234; ret）而非 fall。
+{
+  const a = new W.Asm(PROG);
+  a.movi('eax', 0);
+  a.label('CALLER'); a.call('CALLEE');
+  a.movi('eax', 0x9999); a.ret();               // fall（不應執行）
+  a.label('CALLEE');
+  // mov edx, ALT；mov [ebx],edx；ret —— ALT 位址以 fixup 手算：先組裝再 patch
+  const calleeAt = a.here();
+  a.put(0xba, 0, 0, 0, 0);                       // mov edx, imm32（patch）
+  a.put(0x89, 0x13);                             // mov [ebx], edx
+  a.ret();
+  a.label('ALT'); a.movi('eax', 0x1234); a.ret();
+  const { bytes } = a.finish();
+  const alt = PROG + bytes.length - 6;           // ALT = movi(5)+ret(1) 起點
+  const patched = Uint8Array.from(bytes);
+  new DataView(patched.buffer).setUint32(calleeAt - PROG + 1, alt, true);
+  for (const enable of [null, 'blocklto']) {
+    const cpu = mkCpu(patched, true, enable);
+    cpu.S[3] = ESP0 - 4;                          // ebx = [esp] 位置（call 後 esp=ESP0-4）
+    cpu.run(PROG);
+    assert.strictEqual(cpu.S[0], 0x1234, 'alias 改寫返回位址 enable=' + enable);
+    assert.strictEqual(cpu.S[4], ESP0 + 4, 'alias esp 還原 enable=' + enable);
+    cases++;
+  }
+  const ai = mkCpu(patched, false); ai.S[3] = ESP0 - 4; ai.run(PROG);
+  assert.strictEqual(ai.S[0], 0x1234, 'alias 直譯基準');
+}
+console.log('x86_jit_blocklto_diff_test: ok cases=' + cases + ' inlinedCalls=' + inlined);

@@ -1,5 +1,5 @@
-// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock、§2.288 regpromo、§2.289 pgo、§2.290 heuristic 真 codegen；§2.286 tiered 功能本體在
-// factory/分派器層、translate 層仍 byte-identical，blocklto 第七概念骨架）：
+// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock、§2.288 regpromo、§2.289 pgo、§2.290 heuristic、§2.291 blocklto 真 codegen；§2.286 tiered 功能本體在
+// factory/分派器層、translate 層仍 byte-identical，七概念功能本體齊）：
 // jitEnable 預設關＝byte-identical；只開 translate 層未實作概念
 // bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
 // node renderer/src/winewasm/x86_jit_bfs_skeleton_test.js
@@ -88,6 +88,21 @@ function mkCpu() {
     assert.ok(!Buffer.from(he).equals(Buffer.from(off3)), '只開 heuristic（fill 形狀）bytes 應不同（真 codegen）');
     assert.ok(bfsHe.heuristic.matched >= 1 && bfsHe.heuristic.saved >= 1, 'heuristic matched/saved 應 >0');
     assert.deepStrictEqual(Object.keys(bfsHe), ['heuristic'], '只開 heuristic 只計該概念');
+  }
+  // §2.291 blocklto 真 codegen：call 小 callee 程式只開 blocklto bytes 不同、inlinedCalls/saved>0；本程式無 call 故上方 byte-identical
+  {
+    const cpu4 = mkCpu();
+    const a4 = new W.Asm(PROG);
+    a4.movi('ecx', 10); a4.label('L4'); a4.call('F4'); a4.dec('ecx'); a4.jcc8(5, 'L4'); a4.ret();
+    a4.label('F4'); a4.addrr('eax', 'ecx'); a4.ret();
+    new Uint8Array(cpu4.buf).set(a4.finish().bytes, PROG);
+    const blocks4 = J.collect(cpu4, PROG);
+    const off4 = J.translate(blocks4, PROG, { ...base, escRecs: [] });
+    const bfsLto = {};
+    const lto = J.translate(blocks4, PROG, { ...base, escRecs: [], jitEnable: 'blocklto', bfsStats: bfsLto });
+    assert.ok(!Buffer.from(lto).equals(Buffer.from(off4)), '只開 blocklto（call 小 callee）bytes 應不同（真 codegen）');
+    assert.ok(bfsLto.blocklto.inlinedCalls >= 1 && bfsLto.blocklto.saved >= 1, 'blocklto inlinedCalls/saved 應 >0');
+    assert.deepStrictEqual(Object.keys(bfsLto), ['blocklto'], '只開 blocklto 只計該概念');
   }
   const bfs2 = {};
   const lz = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });

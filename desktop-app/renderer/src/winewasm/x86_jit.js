@@ -4233,6 +4233,88 @@
       emitBody(target, tsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, target]), budget: trace.budget - tsc.instrs.length });
       return true;
     };
+    // §2.291 blocklto 功能本體（jitEnable=blocklto，預設關 byte-identical）：跨 block
+    // call-ret inline——call 目標在複合內、為小區塊（<=24 指令）且以 ret（pop=0）結尾、
+    // 本體全為不碰 esp 的簡單指令（白名單 op/gx 子類、運算元無 esp/段暫存器）時，
+    // 把 callee 本體 inline 在 call 點，省 callee 與 ret 後 fall 兩次 CUR 分派。
+    // 與 superblock 分工：superblock 拉直無條件邊（call 目標拉直後 ret 仍回分派）；
+    // blocklto 是 link 期 inline，連 ret 一起消。語意精確：返回位址照常壓棧寫入，
+    // inline 後仍載入 [esp] 與 fall 比對——callee 若以 alias 指標改寫返回位址，
+    // 走原 CUR 分派（不假設 fall）；esp 只在結尾 +4 還原。燃料：callee 前原地
+    // fuelCheck（RES=target，棧已壓好可續跑）、fall inline 前同理（RES=fall）。
+    // guard：trace 深 <=3、累計 inline <=96、visited 防遞迴循環、多 call-site
+    // （>2）只准 <=8 指令 callee（防複製爆炸）；任一不過 decline 落回原 call 分派。
+    // 跨複合（跨入口）relink/const-prop/guard-hoist 未做，DESIGN.TODO.block-lto 維持 TODO。
+    // counters：saved/inlinedCalls＝inline 的 call 邊數（靜態）、inlinedInstrs、decline* 分因。
+    const ltoOn = jitOn('blocklto');
+    const ltoSites = new Map();
+    if (ltoOn) for (const [be, bsc] of blocks) {
+      if (bsc.end !== 'call') continue;
+      const tg = bsc.instrs[bsc.instrs.length - 1].target;
+      ltoSites.set(tg, (ltoSites.get(tg) || 0) + 1);
+    }
+    const ltoCtr = (ltoOn && o.bfsStats)
+      ? (o.bfsStats.blocklto || (o.bfsStats.blocklto = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+    const ltoDecline = (k) => { if (ltoCtr) ltoCtr[k] = (ltoCtr[k] || 0) + 1; };
+    const ltoEspFree = (ins) => {
+      // 白名單：只准不碰 esp 的簡單指令；運算元深掃 esp/段暫存器
+      const GX = ['mov', 'alu', 'incdec', 'unary', 'shift', 'shd', 'imul', 'bitscan', 'bt', 'setcc', 'cmov', 'movx', 'movx16', 'lea', 'xchg', 'xadd', 'flag'];
+      if (ins.op === 'gx') { if (!GX.includes(ins.k)) return false; }
+      else if (ins.op === 'movi' || ins.op === 'incdec') { if (ins.d === ESP) return false; }
+      else if (ins.op === 'movrr') { if (ins.d === ESP || ins.s === ESP) return false; }
+      else if (ins.op === 'load') { if (ins.d === ESP || ins.base === ESP) return false; }
+      else if (ins.op === 'store') { if (ins.s === ESP || ins.base === ESP) return false; }
+      else if (ins.op === 'alu') { if (ins.d === ESP || (ins.imm === null && ins.s === ESP)) return false; }
+      else if (ins.op !== 'nop') return false;
+      const scan = (x) => {
+        if (!x || typeof x !== 'object') return true;
+        if (x.k === 'r' && x.r === ESP) return false;
+        if (x.k === 'm' && (x.base === ESP || x.index === ESP || x.fs || x.gs)) return false;
+        return Object.values(x).every(scan);
+      };
+      return [ins.dst, ins.src, ins.a, ins.b, ins.mem].every(scan);
+    };
+    const tryBlockLto = (target, fall, depth, trace) => {
+      if (!ltoOn) return false;
+      const tsc = blocks.get(target);
+      if (!tsc) { ltoDecline('declineExternal'); return false; }
+      if (trace.seen.has(target)) { ltoDecline('declineCycle'); return false; }
+      if (trace.d >= 3) { ltoDecline('declineDepth'); return false; }
+      const lastI = tsc.instrs[tsc.instrs.length - 1];
+      if (tsc.end !== 'ret' || (lastI.pop | 0) !== 0) { ltoDecline('declineNotRet'); return false; }
+      if (tsc.instrs.length > 24) { ltoDecline('declineSize'); return false; }
+      if ((ltoSites.get(target) || 0) > 2 && tsc.instrs.length > 8) { ltoDecline('declineMultiSite'); return false; }
+      if (trace.budget < tsc.instrs.length) { ltoDecline('declineBudget'); return false; }
+      for (let p = 0; p < tsc.instrs.length - 1; p++) {
+        if (!ltoEspFree(tsc.instrs[p])) { ltoDecline('declineEsp'); return false; }
+      }
+      if (ltoCtr) { ltoCtr.saved++; ltoCtr.inlinedCalls = (ltoCtr.inlinedCalls || 0) + 1; ltoCtr.inlinedInstrs = (ltoCtr.inlinedInstrs || 0) + tsc.instrs.length; }
+      fuelCheck(() => { emit(op.i32_const(target)); emit(op.local_set(RES)); }, 3 + depth);
+      const s0 = startOf.get(target);
+      for (let p = 0; p < tsc.instrs.length - 1; p++) {
+        eaCacheKey = null;
+        if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
+        emitSafe(tsc.instrs[p], liveOut[s0 + p] & writes[s0 + p]);
+      }
+      // ret 語意精確還原：載入 [esp]（callee 可能以 alias 改寫）、esp+=4；
+      // 與 fall 不同就回原分派，相同才 inline fall（在複合內且未 visited）或回分派。
+      emit(op.local_get(ESP)); emit(op.i32_load(0)); emit(op.local_set(NEXT));
+      emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
+      emit(op.local_get(NEXT)); emit(op.i32_const(fall)); emit(op.i32_ne); emit(op.if_void);
+      emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+      emit(op.br(2 + depth));
+      emit(op.end);
+      const fsc = blocks.get(fall);
+      const budget2 = trace.budget - tsc.instrs.length;
+      if (fsc && !trace.seen.has(fall) && budget2 >= fsc.instrs.length) {
+        fuelCheck(() => { emit(op.i32_const(fall)); emit(op.local_set(RES)); }, 3 + depth);
+        emitBody(fall, fsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, target, fall]), budget: budget2 });
+      } else {
+        emit(op.i32_const(fall)); emit(op.local_set(CUR));
+        emit(op.br(1 + depth));
+      }
+      return true;
+    };
     const emitBody = (eip, sc, depth, trace) => {
       dispDepth = depth;
       const s0 = startOf.get(eip);
@@ -4270,7 +4352,7 @@
           case 'call':
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
-            if (!tryStraighten(ins.target, depth, trace)) {
+            if (!tryBlockLto(ins.target, sc.fall, depth, trace) && !tryStraighten(ins.target, depth, trace)) {
               emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
               emit(op.br(1 + depth));
             }
@@ -4462,7 +4544,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 26;   // v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 27;   // v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

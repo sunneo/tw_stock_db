@@ -3749,3 +3749,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo/heuristic 已實作未開（本輪 heuristic matched 13、score 268）；blocklto 骨架未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；heuristic span/palette 家族。
 - **下一步**：BFS 第七項功能本體 blocklto（跨 block inline/const-prop/dead-flag/guard-hoist，預設關）；七項全實作後逐項開關 tune。
+
+## 2.291 blocklto 功能本體 call-ret inline（預設關，部分完成）；七項功能本體齊，WinQuake inlinedCalls 42、A/B/A 冷暖混淆不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 3f4ee5f20（§2.290）；主 repo PATCH 806、BRIDGE 下次 v807 不變，不搶發、未 push；worker PATCH 805 舊值未動。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第七項功能本體 blocklto。
+- **實作**：x86_jit.js tryBlockLto——jitEnable=blocklto 時 call 目標在複合內、<=24 指令、以 ret（pop=0）結尾、本體全為不碰 esp 的白名單簡單指令（op：nop/movi/movrr/load/store/alu/incdec；gx 子類白名單 mov/alu/incdec/unary/shift/shd/imul/bitscan/bt/setcc/cmov/movx/movx16/lea/xchg/xadd/flag；運算元深掃 esp/段暫存器）時 callee inline 在 call 點、連 ret 一起消，省 callee 與 fall 兩次 CUR 分派（superblock 拉直後 ret 仍回分派，此為 link 期 inline 分工）。語意精確：返回位址照常壓棧寫入，inline 後載入 [esp] 與 fall 比對——callee 以 alias 指標改寫返回位址走原 CUR 分派，esp 結尾 +4；燃料 callee 前/fall inline 前原地 fuelCheck（RES=target/fall，棧已壓好可續跑）。guard：trace 深 <=3、累計 inline <=96、visited 防遞迴循環、多 call-site（>2）只准 <=8 指令 callee；任一不過 decline 落回原 call 分派。counters saved/inlinedCalls/inlinedInstrs/decline*；TCACHE_VERSION 26→27。預設關 byte-identical（skeleton 無 call 程式驗證）。跨複合 relink/const-prop/guard-hoist/多 block callee inline 未做，DESIGN.TODO.block-lto 維持 TODO 註明部分完成。
+- **差分/回歸**：新 x86_jit_blocklto_diff_test（7 變體含 push/pop、ret imm16、過大三 decline 形狀，50 案直譯/off/blocklto 全狀態+PF+記憶體一致，alias 改寫 [esp] 返回位址專測跳 ALT）綠；skeleton（call 小 callee 真 codegen inlinedCalls>=1）、heuristic 423、lazyflags、tiered、superblock、regpromo、copy/xor/zspan/chain 25/shd 1500/alu16 1500/bitscan 4000/shift8 6720 綠；subset 2705 綠（Electron node 39.8 秒）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker353，demo >28 秒 median/p90、busy）**：off 冷 0.480/1.016 busy30.98 compileMs9.40秒（q353a1，n=17）→ blocklto 冷 0.870/1.427 busy29.45 compileMs9.54秒（q353b1，n=11，inlinedCalls 42/inlinedInstrs 158、declineNotRet 5078/declineMultiSite 460/declineEsp 240/declineSize 96/declineExternal 596）→ off 暖 0.427/0.707 busy28.69 compileMs4.70秒 tcacheHits1366（q353a2，n=24）。tcache 冷暖與進度段差大於效應，不宣稱加速/退步，預設維持關；tune 階段同溫度同進度窗 A/B。host load 前 5.7/1.0/1.9%。
+- **視覺/聲音**：q353b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal hidden winquake-demo36-2026-12-20-353.png，目視確認）；wav RMS 中位 54（b1）/70（a1）/113（a2），小聲未關。
+- **開關狀態表**：lazyflags/tiered/superblock/regpromo/pgo/heuristic/blocklto 七項全已實作未開（本輪 blocklto inlinedCalls 42）。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB；blocklto 多 block callee（declineNotRet 最大宗）。
+- **下一步**：BFS tune 階段——一次只開一項開關、同溫度同進度窗 A/B 量秒數、tune、驗收，通過才翻預設開並把 DESIGN.TODO 改 DESIGN，再開下一項；終態全部預設全開。

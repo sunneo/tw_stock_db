@@ -34,3 +34,30 @@ slot 換表語意不變，任一 guard 不過 fallback 現行分派。
 ## 對應檔案區塊
 x86_jit.js collect/translate/makeFactory（block object、chain slot）、
 x86_subset.js X86Cpu blocks/slotIdx/setSlot/validateBlock/evictSmcPages。
+
+## §2.291 blocklto 功能本體：call-ret inline 已實作（預設關，未翻預設、未改名；部分完成）
+`jitEnable=blocklto` 開時，call 目標在複合內、<=24 指令、以 ret（pop=0）結尾、
+本體全為不碰 esp 的白名單簡單指令（op/gx 子類白名單＋運算元深掃 esp/段暫存器）
+時，callee 本體 inline 在 call 點，連 ret 一起消（與 superblock 拉直分工：
+superblock 拉直後 ret 仍回分派）。語意精確：返回位址照常壓棧，inline 後載入
+[esp] 與 fall 比對，callee 以 alias 改寫返回位址時走原 CUR 分派；esp 結尾 +4。
+guard：trace 深 <=3、累計 inline <=96、visited 防循環、多 call-site（>2）只准
+<=8 指令。counters：saved/inlinedCalls/inlinedInstrs、decline* 分因。
+TCACHE_VERSION 26→27。
+未完成：跨複合（跨入口）relink、constant propagation、guard hoisting、
+多 block callee inline（WinQuake declineNotRet 5078 為最大宗）——本檔維持 TODO，
+tune 階段逐項補。
+差分：x86_jit_blocklto_diff_test（7 變體含 push/pop、ret imm、過大三 decline，
+50 案直譯/off/blocklto 全狀態+PF+記憶體一致，alias 改寫返回位址專測）；
+skeleton（call 小 callee 真 codegen、無 call 程式 byte-identical）；
+subset 2705、lazyflags/tiered/superblock/regpromo/heuristic、
+copy/xor/zspan/chain/shd/alu16/bitscan/shift8 全綠。
+秒數（WinQuake 40 秒 thr50/defer250/worker353，demo >28 秒 median/p90、busy）：
+off 冷 0.480/1.016 busy30.98 compileMs9.40秒（q353a1）→ blocklto 冷
+0.870/1.427 busy29.45 compileMs9.54秒（q353b1，inlinedCalls 42/inlinedInstrs 158、
+declineNotRet 5078/declineMultiSite 460/declineEsp 240）→ off 暖 0.427/0.707
+busy28.69 compileMs4.70秒 hits1366（q353a2）。tcache 冷暖與進度段差大於效應，
+不宣稱加速/退步；tune 階段同溫度同進度窗 A/B。
+q353b1 q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 54 小聲未關。
+七項概念功能本體至此全實作（預設全關）；下一步 BFS tune：一次只開一項
+A/B 量秒數、tune、驗收，通過才翻預設開並改名 DESIGN。
