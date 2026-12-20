@@ -45,8 +45,8 @@ const variants = [
   { name: 'andesp', bytes: [0x83, 0xe4, 0xf0, RET], inline: false, translateOnly: true },
   // §2.302 inline：add eax,ecx; ret 4（stdcall pop；caller 棧佈局不同，僅驗 translate inline，runtime 見下方 stdcall 專段）
   { name: 'retimm', bytes: [0x01, 0xc8, 0xc2, 4, 0], inline: true, translateOnly: true },
-  // decline：callee 41 指令 >32（§2.303 展開上限）
-  { name: 'big', bytes: [...Array(40).fill(0x40), RET], inline: false },   // inc eax x40; ret
+  // decline：callee 71 指令 >64（§2.304 展開上限）
+  { name: 'big', bytes: [...Array(70).fill(0x40), RET], inline: false },   // inc eax x70; ret
   // §2.299 chain：add eax,ecx; jmp RET; inc eax; inc eax; RET（無條件鏈到 ret）
   { name: 'jmpchain', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, RET], inline: true, chain: true },
   // §2.303 inline：add eax,ecx; je RET; inc eax; inc eax; RET（條件邊雙臂追到 ret）
@@ -61,16 +61,35 @@ const variants = [
   { name: 'condretimm', bytes: [0xf6, 0xc1, 0x01, 0x74, 0x04, 0x40, 0xc2, 4, 0, 0xc2, 4, 0], inline: true, cond: true, translateOnly: true },
   // §2.303 inline：條件臂 push/pop（delta 每臂各自追蹤）
   { name: 'condesp', bytes: [0xf6, 0xc1, 0x01, 0x74, 0x03, 0x52, 0x5a, RET, RET], inline: true, cond: true },
-  // decline：條件臂巢狀 call 整體 decline
+  // decline：條件臂巢狀 call inner 碰未知 esp 整體 decline（§2.304 後仍 decline）
   { name: 'condcall', bytes: [0xf6, 0xc1, 0x01, 0x74, 0x06, 0xe8, 2, 0, 0, 0, RET, RET, 0x89, 0xc4, RET], inline: false, translateOnly: true },
   // decline：條件邊回 callee 頭（cycle，僅 translate 避免直譯無限迴圈）
   { name: 'condcycle', bytes: [0xf6, 0xc1, 0x01, 0x74, 0xfb, RET], inline: false, translateOnly: true },
-  // decline：條件臂展開 >32 指令
-  { name: 'condbig', bytes: [0xf6, 0xc1, 0x01, 0x74, 40, ...Array(40).fill(0x40), RET], inline: false },
+  // decline：條件臂展開 >64 指令
+  { name: 'condbig', bytes: [0xf6, 0xc1, 0x01, 0x74, 70, ...Array(70).fill(0x40), RET], inline: false },
   // §2.303 inline：add; jmp +2; inc; inc; push edx; pop edx; ret（chain 第二 block esp delta）
   { name: 'chainesp', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, 0x52, 0x5a, RET], inline: true },
   // decline：add; jmp +2; inc; inc; inc x29; ret（chain 總指令 >24）
-  { name: 'chainbig', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, ...Array(40).fill(0x40), RET], inline: false },
+  { name: 'chainbig', bytes: [0x01, 0xc8, 0xeb, 0x02, 0x40, 0x40, ...Array(70).fill(0x40), RET], inline: false },
+  // §2.304 巢狀 call：call INNER; add eax,ecx; ret / INNER inc; inc; ret
+  { name: 'nested', bytes: [0xe8, 3, 0, 0, 0, 0x01, 0xc8, RET, 0x40, 0x40, RET], inline: true, nested: true },
+  // §2.304 巢狀 inner 條件雙出口（pop 一致）: call INNER; inc; ret / INNER test cl,1; je R; inc; R ret
+  { name: 'nestedcond', bytes: [0xe8, 2, 0, 0, 0, 0x40, RET, 0xf6, 0xc1, 0x01, 0x74, 0x01, 0x40, RET], inline: true, nested: true },
+  // §2.304 巢狀 frame+stdcall：push ebp;mov ebp,esp;push ecx;call INNER;leave;ret / INNER add eax,[esp+4];ret 4
+  { name: 'nestedframe', bytes: [0x55,0x89,0xe5,0x51,0xe8,2,0,0,0,0xc9,RET,0x03,0x44,0x24,0x04,0xc2,4,0], inline: true, nested: true },
+  // §2.304 兩層巢狀：call MID; ret / MID call LEAF; inc; ret / LEAF inc; ret
+  { name: 'nested2', bytes: [0xe8,1,0,0,0,RET,0xe8,2,0,0,0,0x40,RET,0x40,RET], inline: true, nested: true },
+  // §2.304 條件臂巢狀 call：test cl,1; je R; call INNER; R ret / INNER inc; ret
+  { name: 'condnestedcall', bytes: [0xf6,0xc1,0x01,0x74,0x06,0xe8,1,0,0,0,RET,0x40,RET], inline: true, nested: true, cond: true },
+  // inner 多出口 pop 不一致（ret4/ret0）：外層巢狀 decline，但 inner call site 本身
+  // 條件 inline 成立（bytes 不同、cond counters；僅 translate 因棧佈局）
+  { name: 'nestedmultipop', bytes: [0xe8,1,0,0,0,RET,0xf6,0xc1,0x01,0x74,0x03,0xc2,4,0,RET], inline: true, cond: true, translateOnly: true },
+  // §2.304 leaf-exit：call INNER; inc x50; ret（cont 太大追不到 ret，inner inline 後回分派）
+  { name: 'nestedleaf', bytes: [0xe8, 53, 0, 0, 0, ...Array(50).fill(0x40), RET, 0x40, 0x40, RET], inline: true, nested: true },
+  // §2.304 leaf-exit 條件臂：test cl,1; je R; call INNER; inc x50; R ret / INNER inc; ret
+  { name: 'condnestedleaf', bytes: [0xf6,0xc1,0x01,0x74,55,0xe8,51,0,0,0,...Array(50).fill(0x40),RET,0x40,RET], inline: true, nested: true, cond: true },
+  // decline：callee 遞迴 call 自己（cycle，僅 translate）
+  { name: 'nestedcycle', bytes: [0xe8,0xfb,0xff,0xff,0xff,RET], inline: false, translateOnly: true },
 ];
 function mkCpu(bytes, jit, enable) {
   const cpu = new X.X86Cpu(jit ? { memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() } : { memBytes: MEM });
@@ -100,6 +119,7 @@ for (const v of variants) {
       assert.ok(bfs.blocklto.inlinedCalls >= 1 && bfs.blocklto.saved >= 1, v.name + ' inlinedCalls/saved >0');
       if (v.chain) assert.ok(bfs.blocklto.chainInlined >= 1 && bfs.blocklto.inlinedBlocks >= 2, v.name + ' chain counters');
       if (v.cond) assert.ok(bfs.blocklto.condInlined >= 1 && bfs.blocklto.retExits >= 1, v.name + ' cond counters');
+      if (v.nested) assert.ok(bfs.blocklto.nestedInlined >= 1 && bfs.blocklto.nestedCalls >= 1, v.name + ' nested counters');
       inlined += bfs.blocklto.inlinedCalls;
     } else {
       assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');
@@ -169,6 +189,32 @@ for (const v of variants) {
   }
   const ai = mkCpu(bytes, false); ai.S[3] = ESP0 - 4; ai.S[2] = alt; ai.run(PROG);
   assert.strictEqual(ai.S[0], 0x1234, 'cond alias 直譯基準');
+}
+// §2.304 巢狀 inner alias 改寫 inner 返回位址：outer call INNER; mov eax,0x9999; ret
+// INNER mov [ebx],edx; ret（ebx=inner [esp]）-> ALT mov eax,0x1234; ret（pop outer 返回）
+{
+  const a = new W.Asm(PROG);
+  a.movi('eax', 0);
+  a.call('CALLEE');
+  a.ret();
+  a.label('CALLEE');
+  a.call('INNER');
+  a.movi('eax', 0x9999); a.ret();
+  a.label('INNER');
+  a.put(0x89, 0x13); a.ret();
+  a.label('ALT'); a.movi('eax', 0x1234); a.ret();
+  const { bytes } = a.finish();
+  const alt = PROG + bytes.length - 6;
+  for (const enable of [null, 'blocklto']) {
+    const cpu = mkCpu(bytes, true, enable);
+    cpu.S[3] = ESP0 - 8; cpu.S[2] = alt;
+    cpu.run(PROG);
+    assert.strictEqual(cpu.S[0], 0x1234, 'nested alias 改寫 enable=' + enable);
+    assert.strictEqual(cpu.S[4], ESP0 + 4, 'nested alias esp enable=' + enable);
+    cases++;
+  }
+  const ai = mkCpu(bytes, false); ai.S[3] = ESP0 - 8; ai.S[2] = alt; ai.run(PROG);
+  assert.strictEqual(ai.S[0], 0x1234, 'nested alias 直譯基準');
 }
 // §2.302 stdcall runtime：push ecx; call CALLEE(add eax,ecx; ret 4) 迴圈，esp 每圈還原
 {

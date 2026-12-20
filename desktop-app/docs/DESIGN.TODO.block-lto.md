@@ -86,3 +86,17 @@ callee CFG 樹探索（jcc 雙臂追到 ret、diamond merge 複製、join block
 inline、external on-demand collect、跨複合 relink、constant
 propagation、guard hoisting。差分 blocklto 154 案＋七概念＋
 subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.303。
+
+## §2.304 tune：巢狀 call inline＋leaf-exit（部分完成，維持 TODO）
+callee 內 call 遞迴 build inner 樹（baseDelta/retFall 一般化、
+深度<=2、cycle decline、多出口 pop 不一致 decline）；cont 追不到
+ret 時 leaf-exit 回分派（第一版整段 cont 要求使 nested 成功 0，
+leaf-exit 後 WinQuake nested 56、Diablo 29，全為 leaf-exit）。
+展開上限 total<=64/blocks<=16/conds<=5，TCACHE v33。冷跑覆蓋
+WinQuake inlined 159→186（4.2%）、Diablo 129→158（2.2%）；
+主 decline 轉 external（ChainExternal+External 2275/2980）與
+esp（997/1285）。未完成：external on-demand collect（collect
+階段 call target 優先，tcache key 完整性）、declineEsp 子因、
+跨複合 relink、constant propagation、guard hoisting。差分
+blocklto 212 案＋七概念＋subset 2705 全綠，截圖乾淨。
+詳 HANDOFF §2.304。

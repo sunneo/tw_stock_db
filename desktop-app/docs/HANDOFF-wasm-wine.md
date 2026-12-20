@@ -4133,3 +4133,48 @@ RMS 中位 0（靜音段既有問題）peak 29819。
 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
+
+
+## §2.304 blocklto 巢狀 call inline＋leaf-exit（2026-12-20 17:xx 輪）
+
+依 §2.303 下一步（巢狀 call 28-40% 最大頭）擴覆蓋：
+
+- **巢狀 call 遞迴 inline**：callee 內 call 遞迴 build inner 樹
+  （baseDelta=delta-4、retFall=inner fall、深度 <=2、路徑 cycle
+  decline、inner 多出口 pop 不一致 declineNestedMultiPop）。
+  ret 葉公式一般化 [esp-(delta-base)] 比對 retFall（alias 改寫
+  走分派）、esp 還原 4+pop-(delta-base)。leave/mov esp,ebp 在
+  inner 後 ebpDelta 未知時，緊接 ret 放行（ret 本來就 pop [esp]，
+  delta=base 語意精確）。展開上限 total<=64、blocks<=16、conds<=5。
+- **leaf-exit**（關鍵修正）：第一版要求 cont（call 的 fall）整段
+  追到 ret，WinQuake 冷跑 nested 成功 0——真實 callee call 後多半
+  還有大段本體。改 cont 追不到時 inner inline 後 CUR=innerFall
+  br 回分派，cont 由分派器照常處理（acc snapshot/restore 不重計）。
+  counters nestedInlined/nestedCalls/leafExitInlined。TCACHE v33。
+
+覆蓋（冷跑 tiered+regpromo+blocklto、worker368）：
+
+| 場景 | callBlocks | inlined | nested | 主 decline |
+|---|---|---|---|---|
+| WinQuake q368bw2 | 4474 | 186 (4.2%，前 3.1%) | 56（全 leaf-exit） | ChainExternal 1415、Esp 997、External 860、NotRetCall 326 |
+| Diablo d368bw | 7138 | 158 (2.2%，前 1.9%，hits 1726 部分低估) | 29（全 leaf-exit） | ChainExternal 1851、NotRetCall 1659、Esp 1285、External 1129 |
+
+進度段/host load 漂移（WinQuake demo 幀少、Diablo town>40
+median 0.042 秒/幀僅記錄），不宣稱秒數增益；覆蓋仍小、未翻預設。
+下一步：(1) external on-demand collect——ChainExternal+External
+合計 2275/2980 成最大頭；collect 階段 call target 優先入複合
+（tcache key 含區塊集合，translate 內 collect 會漏 hash callee
+bytes，不可）。(2) declineEsp 子因分桶（997/1285）。
+(3) pgo 分支方向 profile→superblock 熱邊。
+
+驗證：blocklto diff 212 案（新增 nested/nestedcond/nestedframe/
+nested2/condnestedcall/nestedleaf/condnestedleaf inline、
+nestedmultipop 外層 decline、nestedcycle decline、巢狀 inner
+alias 改寫返回位址專測）＋七概念差分＋subset 2705 全綠。
+q36 截圖 3D demo+HUD 乾淨、Diablo town 截圖乾淨無雜訊
+（hidden_files *-368.png 目視）；wav WinQuake RMS 中位 39
+小聲未關、Diablo RMS 中位 0 靜音段既有、peak 26715。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。

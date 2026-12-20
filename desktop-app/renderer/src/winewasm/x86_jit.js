@@ -4363,16 +4363,31 @@
       // 改寫走原 CUR 分派（br loop），相同 br join 收斂後只 inline 一份 fall，
       // 多出口不複製 fall 本體。燃料：每區塊入口 fuelCheck（RES=該區塊起點，
       // 棧上返回位址未動可續跑）；br 深度＝條件 nest＋join＋leaf＋分派 depth。
-      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, uniq: new Set() };
-      const build = (cur, pathSeen, delta, ebpDelta) => {
+      // §2.304 巢狀 call inline（declineNotRetCall 是 §2.303 後最大頭 28-40%）：
+      // callee 內 call 遞迴 build inner 樹（baseDelta=delta-4、retFall=inner fall），
+      // inner ret 葉以 [esp-(delta-base)] 比對 inner fall（alias 改寫走分派），
+      // 之後續接 cont＝call 的 fall 區塊（delta+pop、ebpDelta 未知重置）。
+      // inner 多出口 pop 不一致 decline（cont delta 無法靜態定）；call 深度 <=2、
+      // 路徑 cycle decline（遞迴/互遞迴不 inline）；展開上限放寬 total<=48、
+      // blocks<=12、conds<=4（巢狀樹本來就大，trace budget 仍把關複製量）。
+      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, uniq: new Set() };
+      const build = (cur, pathSeen, delta, ebpDelta, baseDelta, retFall, callDepth) => {
         if (trace.seen.has(cur) || pathSeen.has(cur)) throw 'declineCycle';
         const csc = blocks.get(cur);
         if (!csc) throw acc.blocks ? 'declineChainExternal' : 'declineExternal';
         acc.blocks++; acc.total += csc.instrs.length; acc.uniq.add(cur);
-        if (acc.blocks > 8) throw 'declineChainDepth';
-        if (acc.total > 32) throw 'declineSize';
+        if (acc.blocks > 16) throw 'declineChainDepth';
+        if (acc.total > 64) throw 'declineSize';
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         for (let q = 0; q < upto; q++) {
+          // leave/mov esp,ebp 在巢狀 call 後 ebpDelta 未知：緊接 ret 時 ret 本來就
+          // pop [esp] 當返回位址，delta 設 base（rel=0）語意精確；中間有其他指令
+          // 則 delta 假設不成立，照常 declineEsp。
+          const insQ = csc.instrs[q];
+          if (ebpDelta == null && q === upto - 1 && csc.end === 'ret'
+            && ((insQ.op === 'gx' && insQ.k === 'leave') || (insQ.op === 'movrr' && insQ.d === ESP && insQ.s === 5))) {
+            delta = baseDelta; acc.espFrame = 1; continue;
+          }
           const st = ltoStep(csc.instrs[q], delta, ebpDelta);
           if (!st) throw 'declineEsp';
           if (st[0] !== delta) acc.espFrame = 1;
@@ -4381,20 +4396,47 @@
         }
         const lastI = csc.instrs[csc.instrs.length - 1];
         const seen2 = new Set([...pathSeen, cur]);
-        if (csc.end === 'ret') { acc.rets++; return { eip: cur, sc: csc, pop: lastI.pop | 0, delta }; }
-        if (csc.end === 'limit') return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta) };
-        if (csc.end === 'jcc' && lastI.cc === -1) return { eip: cur, sc: csc, child: build(lastI.target, seen2, delta, ebpDelta) };
+        if (csc.end === 'ret') { acc.rets++; return { eip: cur, sc: csc, pop: lastI.pop | 0, delta, base: baseDelta, retFall }; }
+        if (csc.end === 'limit') return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta, baseDelta, retFall, callDepth) };
+        if (csc.end === 'jcc' && lastI.cc === -1) return { eip: cur, sc: csc, child: build(lastI.target, seen2, delta, ebpDelta, baseDelta, retFall, callDepth) };
         if (csc.end === 'jcc') {
           acc.conds++;
-          if (acc.conds > 3) throw 'declineCondDepth';
-          if (lastI.target === csc.fall) return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta) };
-          return { eip: cur, sc: csc, cc: lastI.cc, tChild: build(lastI.target, seen2, delta, ebpDelta), fChild: build(csc.fall, seen2, delta, ebpDelta) };
+          if (acc.conds > 5) throw 'declineCondDepth';
+          if (lastI.target === csc.fall) return { eip: cur, sc: csc, child: build(csc.fall, seen2, delta, ebpDelta, baseDelta, retFall, callDepth) };
+          return { eip: cur, sc: csc, cc: lastI.cc, tChild: build(lastI.target, seen2, delta, ebpDelta, baseDelta, retFall, callDepth), fChild: build(csc.fall, seen2, delta, ebpDelta, baseDelta, retFall, callDepth) };
+        }
+        if (csc.end === 'call') {
+          if (callDepth >= 2) throw 'declineNestedDepth';
+          acc.nested++;
+          const inner = build(lastI.target, seen2, delta - 4, null, delta - 4, csc.fall, callDepth + 1);
+          const pops = new Set();
+          const collectPops = (n) => {
+            if (n.pop != null) { pops.add(n.pop); return; }
+            if (n.cc != null) { collectPops(n.tChild); collectPops(n.fChild); return; }
+            if (n.call) { if (n.call.cont) collectPops(n.call.cont); else pops.add(n.call.pop); return; }
+            collectPops(n.child);
+          };
+          collectPops(inner);
+          if (pops.size !== 1) throw 'declineNestedMultiPop';
+          const pop = [...pops][0];
+          // cont 整段追到 ret 優先（fall 只 inline 一份）；追不到（cont 太大/迴圈/
+          // external/esp）改 leaf-exit：inner inline 後 CUR=innerFall 回分派，
+          // cont 由分派器照常處理——真實 callee 多半 call 後還有大段本體，
+          // 要求整段入樹會讓巢狀 inline 幾乎全滅（q368bw nested 成功 0）。
+          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, uniq: new Set(acc.uniq) };
+          let cont = null;
+          try { cont = build(csc.fall, seen2, delta + pop, null, baseDelta, retFall, callDepth); }
+          catch (e) {
+            if (typeof e !== 'string') throw e;
+            Object.assign(acc, snap); acc.leafExit++;
+          }
+          return { eip: cur, sc: csc, call: { inner, cont, innerFall: csc.fall, pop } };
         }
         ltoDecline('declineNotRet');
-        throw (csc.end === 'call' || csc.end === 'calli') ? 'declineNotRetCall' : 'declineNotRetOther';
+        throw csc.end === 'calli' ? 'declineNotRetCall' : 'declineNotRetOther';
       };
       let root;
-      try { root = build(target, new Set(), 0, null); }
+      try { root = build(target, new Set(), 0, null, 0, fall, 0); }
       catch (e) { if (typeof e !== 'string') throw e; ltoDecline(e); if (acc.conds) ltoDecline('declineCondTree'); return false; }
       if ((ltoSites.get(target) || 0) > 2 && acc.total > 8) { ltoDecline('declineMultiSite'); return false; }
       if (trace.budget < acc.total) { ltoDecline('declineBudget'); return false; }
@@ -4407,10 +4449,12 @@
         if (acc.rets > 1) ltoCtr.multiExitInlined = (ltoCtr.multiExitInlined || 0) + 1;
         ltoCtr.retExits = (ltoCtr.retExits || 0) + acc.rets;
         if (acc.espFrame) ltoCtr.espFrameInlined = (ltoCtr.espFrameInlined || 0) + 1;
+        if (acc.nested) { ltoCtr.nestedInlined = (ltoCtr.nestedInlined || 0) + 1; ltoCtr.nestedCalls = (ltoCtr.nestedCalls || 0) + acc.nested; }
+        if (acc.leafExit) ltoCtr.leafExitInlined = (ltoCtr.leafExitInlined || 0) + 1;
       }
-      const emitNode = (node, nest) => {
+      const emitNode = (node, nest, joins) => {
         const csc = node.sc;
-        fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + depth + 4);
+        fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + joins + depth + 4);
         const s0 = startOf.get(node.eip);
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         for (let q = 0; q < upto; q++) {
@@ -4419,16 +4463,17 @@
           emitSafe(csc.instrs[q], liveOut[s0 + q] & writes[s0 + q]);
         }
         if (node.pop != null) {
-          // ret 葉：[esp] alias 比對，相同 br join（nest 層條件 if 外即 join），
-          // 不同 CUR=NEXT br loop 走原分派（esp 已還原 4+pop）
+          // ret 葉：[esp-(delta-base)] alias 比對 retFall，相同 br 本層 join，
+          // 不同 CUR=NEXT br loop 走原分派（esp 已還原 4+pop-(delta-base)）
           if (node.pop && ltoCtr) ltoCtr.retImmInlined = (ltoCtr.retImmInlined || 0) + 1;
+          const rel = node.delta - node.base;
           emit(op.local_get(ESP));
-          if (node.delta) { emit(op.i32_const(-node.delta)); emit(op.i32_add); }
+          if (rel) { emit(op.i32_const(-rel)); emit(op.i32_add); }
           emit(op.i32_load(0)); emit(op.local_set(NEXT));
-          emit(op.local_get(ESP)); emit(op.i32_const(4 + node.pop - node.delta)); emit(op.i32_add); emit(op.local_set(ESP));
-          emit(op.local_get(NEXT)); emit(op.i32_const(fall)); emit(op.i32_ne); emit(op.if_void);
+          emit(op.local_get(ESP)); emit(op.i32_const(4 + node.pop - rel)); emit(op.i32_add); emit(op.local_set(ESP));
+          emit(op.local_get(NEXT)); emit(op.i32_const(node.retFall)); emit(op.i32_ne); emit(op.if_void);
           emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-          emit(op.br(nest + depth + 3));
+          emit(op.br(nest + joins + depth + 3));
           emit(op.end);
           emit(op.br(nest));
           return;
@@ -4437,16 +4482,31 @@
           if (node.cc === 10 || node.cc === 11) pfMaterialize();
           condEmit(emit, node.cc); emit(op.local_set(TK));
           emit(op.local_get(TK)); emit(op.if_void);
-          emitNode(node.tChild, nest + 1);
+          emitNode(node.tChild, nest + 1, joins);
           emit(op.else);
-          emitNode(node.fChild, nest + 1);
+          emitNode(node.fChild, nest + 1, joins);
           emit(op.end);
           return;
         }
-        emitNode(node.child, nest);
+        if (node.call) {
+          // §2.304 巢狀 call：照常壓 inner 返回位址，inner 樹包自己的 join，
+          // ret 葉收斂後續接 cont（同層 nest/joins）；eaCache 不跨 inner join
+          emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
+          emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(node.call.innerFall)); emit(op.i32_store(0));
+          emit(op.block);
+          emitNode(node.call.inner, 0, joins + 1);
+          emit(op.end);
+          eaCacheKey = null;
+          if (node.call.cont) { emitNode(node.call.cont, nest, joins); return; }
+          // leaf-exit：CUR=innerFall br 回分派 loop（跳出 cond nest＋join 層＋分派 if）
+          emit(op.i32_const(node.call.innerFall)); emit(op.local_set(CUR));
+          emit(op.br(nest + joins + depth + 2));
+          return;
+        }
+        emitNode(node.child, nest, joins);
       };
       emit(op.block);   // join：多出口 ret 葉收斂點，之後 fall 只 inline 一份
-      emitNode(root, 0);
+      emitNode(root, 0, 0);
       emit(op.end);
       eaCacheKey = null;   // 條件臂 tee 不得跨 join 被 fall 命中
       const fsc = blocks.get(fall);
@@ -4703,7 +4763,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 32;   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 33;   // v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
