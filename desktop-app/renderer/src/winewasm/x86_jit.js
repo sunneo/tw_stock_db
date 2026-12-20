@@ -4342,14 +4342,21 @@
     // ecx/eax）、gx muldiv/cmpxchg/cmpxchg8b/rdtsc/sse/bswap/xlat/lahf/sahf/
     // cdq/cwde（dst=esp 時仍 decline）、pushf/popf（delta -/+4 靜態可追）。
     // ebpDelta：dst=ebp 的形狀重置未知，其餘保持。第三回傳值=neutral 計數旗標。
+    // §2.307 seg 形狀放行（declineEsp 最大子因 seg 182/110）：fs/gs 記憶體
+    // emit EA 每次從 state slot 載段基底（gs S+60、fs S+80），inline emit
+    // 每指令重置 eaCacheKey（regpromo EA CSE 本就排除段形狀 §2.296），
+    // movseg（改段基底）仍 decline、escape 改基底後下一個 EA 重載仍精確，
+    // seg 寫入 alias 返回位址由 ret 葉 [esp-delta] 比對攔截。ltoHasSeg 計數。
+    const ltoHasSeg = (ins) => {
+      const scan = (x) => {
+        if (!x || typeof x !== 'object') return false;
+        if (x.k === 'm' && (x.fs || x.gs)) return true;
+        return Object.values(x).some(scan);
+      };
+      return [ins.dst, ins.src, ins.a, ins.b, ins.mem].some(scan);
+    };
     const ltoStep = (ins, delta, ebpDelta) => {
       const EBP = 5;
-      const segScan = (x) => {
-        if (!x || typeof x !== 'object') return true;
-        if (x.k === 'm' && (x.fs || x.gs)) return false;
-        return Object.values(x).every(segScan);
-      };
-      if (![ins.dst, ins.src, ins.a, ins.b, ins.mem].every(segScan)) return 'seg';
       const dstR = ins.dst && ins.dst.k === 'r' ? ins.dst.r : -1;
       if (ins.op === 'push') return [delta - 4, ebpDelta];
       if (ins.op === 'pop') return ins.d === ESP ? 'popEsp' : [delta + 4, ins.d === EBP ? null : ebpDelta];
@@ -4455,7 +4462,7 @@
       // inner 多出口 pop 不一致 decline（cont delta 無法靜態定）；call 深度 <=2、
       // 路徑 cycle decline（遞迴/互遞迴不 inline）；展開上限放寬 total<=48、
       // blocks<=12、conds<=4（巢狀樹本來就大，trace budget 仍把關複製量）。
-      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, neutral: 0, uniq: new Set() };
+      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, neutral: 0, seg: 0, uniq: new Set() };
       const build = (cur, pathSeen, delta, ebpDelta, baseDelta, retFall, callDepth) => {
         if (trace.seen.has(cur) || pathSeen.has(cur)) throw 'declineCycle';
         const csc = blocks.get(cur);
@@ -4477,6 +4484,7 @@
           if (typeof st === 'string') throw 'declineEsp:' + st;
           if (st[0] !== delta) acc.espFrame = 1;
           if (st[2]) acc.neutral++;
+          if (ltoHasSeg(csc.instrs[q])) acc.seg++;   // §2.307
           delta = st[0]; ebpDelta = st[1];
           if (delta < -65536 || delta > 65536) throw 'declineEsp:deltaRange';
         }
@@ -4509,7 +4517,7 @@
           // external/esp）改 leaf-exit：inner inline 後 CUR=innerFall 回分派，
           // cont 由分派器照常處理——真實 callee 多半 call 後還有大段本體，
           // 要求整段入樹會讓巢狀 inline 幾乎全滅（q368bw nested 成功 0）。
-          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, neutral: acc.neutral, uniq: new Set(acc.uniq) };
+          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, neutral: acc.neutral, seg: acc.seg, uniq: new Set(acc.uniq) };
           let cont = null;
           try { cont = build(csc.fall, seen2, delta + pop, null, baseDelta, retFall, callDepth); }
           catch (e) {
@@ -4538,6 +4546,7 @@
         if (acc.nested) { ltoCtr.nestedInlined = (ltoCtr.nestedInlined || 0) + 1; ltoCtr.nestedCalls = (ltoCtr.nestedCalls || 0) + acc.nested; }
         if (acc.leafExit) ltoCtr.leafExitInlined = (ltoCtr.leafExitInlined || 0) + 1;
         if (acc.neutral) { ltoCtr.neutralInlined = (ltoCtr.neutralInlined || 0) + 1; ltoCtr.neutralInstrs = (ltoCtr.neutralInstrs || 0) + acc.neutral; }
+        if (acc.seg) { ltoCtr.segInlined = (ltoCtr.segInlined || 0) + 1; ltoCtr.segInstrs = (ltoCtr.segInstrs || 0) + acc.seg; }   // §2.307
       }
       const emitNode = (node, nest, joins) => {
         const csc = node.sc;
@@ -4850,7 +4859,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 34;   // v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 35;   // v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

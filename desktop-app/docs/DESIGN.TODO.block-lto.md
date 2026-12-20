@@ -127,3 +127,16 @@ Cycle 382/Size 242。未完成：seg 放行、ext budget A/B、cycle
 loop inline、跨複合 relink、constant propagation、guard
 hoisting、同溫度 A/B 翻預設定案。差分 blocklto 284 案＋七概念
 ＋subset 2705 全綠，截圖乾淨。詳 HANDOFF §2.306。
+
+## §2.307 tune：seg 形狀放行（部分完成，維持 TODO）
+fs/gs 記憶體放行入 inline 樹：emit EA 每次從 state slot 載段
+基底（gs S+60、fs S+80）、inline 每指令重置 eaCacheKey、
+movseg 仍 decline、alias 返回位址由 ret 葉比對攔截，TCACHE
+v35，counters segInlined/segInstrs。冷跑 WinQuake inlined
+600→641/4837（13.3%）、declineEsp 266→87（seg 子因歸零），
+Diablo 236/5922（hits 部分）；seg 入樹僅 5/26 棵，多數含 seg
+callee 還被 ChainExternal 擋。未完成：ext budget A/B、cycle
+loop inline、MultiSite 上限、跨複合 relink、constant
+propagation、guard hoisting、同溫度 A/B 翻預設定案。差分
+blocklto 308 案＋七概念＋subset 2705 全綠，截圖乾淨。
+詳 HANDOFF §2.307。

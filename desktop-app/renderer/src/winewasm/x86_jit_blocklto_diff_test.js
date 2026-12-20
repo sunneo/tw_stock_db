@@ -112,6 +112,13 @@ const variants = [
   { name: 'andeswhy', bytes: [0x83,0xe4,0xf0,RET], inline: false, translateOnly: true, expectDecline: 'declineEsp_aluEspAlign' },
   // §2.306 condTree 真因：test cl,1; je R; mov esp,eax; R ret -> declineCondTree_declineEsp_movEsp
   { name: 'condespwhy', bytes: [0xf6,0xc1,0x01,0x74,0x02,0x89,0xc4,RET], inline: false, translateOnly: true, expectDecline: 'declineCondTree_declineEsp_movEsp' },
+  // §2.307 seg 放行：mov eax,fs:[0x2c]; add eax,ecx; mov fs:[0x30],ecx; inc eax; ret
+  { name: 'segfscallee', bytes: [0x64,0xa1,0x2c,0,0,0,0x01,0xc8,0x64,0x89,0x0d,0x30,0,0,0,0x40,RET], inline: true, seg: true },
+  // §2.307 seg 放行：mov edx,gs:[0x2c]; add eax,edx; mov gs:[ebx],eax; ret（ebx=DATA, gs base=DATA）
+  { name: 'seggscallee', bytes: [0x65,0x8b,0x15,0x2c,0,0,0,0x01,0xd0,0x65,0x89,0x03,RET], inline: true, seg: true },
+  // §2.307 seg+frame：push ebp; mov ebp,esp; mov eax,fs:[ebp+8] 形狀不成立（fs 覆寫 ebp 槽）
+  // 改：push ebp; mov ebp,esp; mov eax,fs:[0x2c]; mov [ebp-4],eax; add eax,[ebp-4]; leave; ret
+  { name: 'segframe', bytes: [0x55,0x89,0xe5,0x64,0xa1,0x2c,0,0,0,0x89,0x45,0xfc,0x03,0x45,0xfc,0xc9,RET], inline: true, seg: true },
 ];
 function mkCpu(bytes, jit, enable) {
   const cpu = new X.X86Cpu(jit ? { memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() } : { memBytes: MEM });
@@ -143,6 +150,7 @@ for (const v of variants) {
       if (v.cond) assert.ok(bfs.blocklto.condInlined >= 1 && bfs.blocklto.retExits >= 1, v.name + ' cond counters');
       if (v.nested) assert.ok(bfs.blocklto.nestedInlined >= 1 && bfs.blocklto.nestedCalls >= 1, v.name + ' nested counters');
       if (v.neutral) assert.ok(bfs.blocklto.neutralInlined >= 1 && bfs.blocklto.neutralInstrs >= 1, v.name + ' neutral counters');
+      if (v.seg) assert.ok(bfs.blocklto.segInlined >= 1 && bfs.blocklto.segInstrs >= 1, v.name + ' seg counters');
       inlined += bfs.blocklto.inlinedCalls;
     } else {
       assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');
@@ -153,12 +161,14 @@ for (const v of variants) {
   }
   if (v.translateOnly) continue;
   for (const seedV of [1, 12345, -987654, 0x7fffffff]) {
-    const ai = mkCpu(bytes, false); seed(ai, seedV); ai.run(PROG);
+    const segSeed = (cpu) => { if (v.seg) { cpu.S[20] = DATA; cpu.S[15] = DATA; cpu.dv.setUint32(DATA + 0x2c, seedV | 0, true); } };
+    const ai = mkCpu(bytes, false); seed(ai, seedV); segSeed(ai); ai.run(PROG);
     for (const enable of [null, 'blocklto']) {
-      const bj = mkCpu(bytes, true, enable); seed(bj, seedV); bj.run(PROG);
+      const bj = mkCpu(bytes, true, enable); seed(bj, seedV); segSeed(bj); bj.run(PROG);
       assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), v.name + ' seed ' + seedV + ' enable ' + enable + ' 狀態');
       assert.strictEqual(bj.S[18], ai.S[18], v.name + ' PF');
       assert.strictEqual(bj.dv.getUint32(DATA, true), ai.dv.getUint32(DATA, true), v.name + ' mem');
+      assert.strictEqual(bj.dv.getUint32(DATA + 0x30, true), ai.dv.getUint32(DATA + 0x30, true), v.name + ' mem30');
       cases++;
     }
   }

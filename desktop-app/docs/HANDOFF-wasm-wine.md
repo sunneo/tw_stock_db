@@ -4273,3 +4273,42 @@ Diablo RMS 中位 1120 peak 29507。
 modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
+
+## §2.307 blocklto seg 形狀放行（2026-12-20 18:xx 輪）
+
+依 §2.306 下一步（declineEsp 最大子因 seg 182/110）評估放行：
+
+- **seg mem 放行**：fs/gs 記憶體 emit EA 每次從 state slot 載段
+  基底（gs S+60、fs S+80），inline emit 每指令重置 eaCacheKey
+  （regpromo EA CSE 本就排除段形狀 §2.296），movseg（改段基底）
+  仍 decline（unknownGx_movseg）、escape 改基底後下一個 EA
+  重載仍精確，seg 寫入 alias 返回位址由 ret 葉 [esp-delta]
+  比對攔截。counters segInlined/segInstrs。TCACHE_VERSION 34→35。
+
+覆蓋（冷跑 tiered+regpromo+blocklto、worker371）：
+
+| 場景 | callBlocks | inlined | seg | 主 decline |
+|---|---|---|---|---|
+| WinQuake q371bw | 4837 | 641 (13.3%，前 12.9%) | 5 棵/15 指令 | ChainExternal 1557、External 832、Cycle 460、MultiSite 416、Esp 87（movEsp 32、aluEspAlign 31、movseg 18、x87state 6） |
+| Diablo d371bw | 5922（hits 1490 部分） | 236 (4.0%) | 26 棵/71 指令 | NotRetCall 1752、ChainExternal 1572、External 831、Esp 269（aluEspAlign 166、movseg 83、x87state 18） |
+
+declineEsp WinQuake 266→87，seg 子因歸零；但 seg 形狀實際入樹
+僅 5/26 棵——多數含 seg 的 callee 還被 ChainExternal/condTree
+擋，seg 不是單獨的門。host load 19-31%、冷跑 compileMs
+13.0/10.5 秒、進度段不一，不宣稱秒數增益；未翻預設。
+下一步：(1) ChainExternal+External 2389/2403：ext budget
+放寬 A/B（extDeclineBudget 5276/6513、extDeclineBig 4395/5196，
+compileMs vs 動態收益同溫度交替）。(2) declineCycle 460/368
+loop 形狀 inline 評估。(3) declineMultiSite 416（WinQuake）
+多 call-site 上限評估。(4) pgo 分支方向 profile→superblock
+熱邊。覆蓋足夠後同溫度 A/B 翻預設定案。
+
+驗證：blocklto diff 308 案（新增 segfs/seggs/segframe inline
+runtime 全狀態一致、fs/gs base=DATA 播種）＋七概念差分＋
+subset 2705 全綠。WinQuake q36 截圖 3D demo+HUD 乾淨、Diablo
+loading 截圖乾淨上色正確（hidden_files/r371/ 目視）；wav
+WinQuake RMS 中位 86 小聲未關、Diablo RMS 中位 967 peak 27959。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto 本輪擴覆蓋中）。
