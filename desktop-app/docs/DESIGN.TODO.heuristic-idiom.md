@@ -48,3 +48,12 @@ busy29.67 compileMs9.49秒（q352b1，matched 13/heuristicScore 268/selfLoops 41
 進度段差大於效應，不宣稱加速/退步；tune 階段同溫度同進度窗 A/B。
 q352b1 q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 42 小聲未關。
 下一步 BFS：blocklto 功能本體（第七項，七項全實作後逐項開）。
+
+
+## §2.298 tune 結論：fill 家族不翻預設
+疊 tiered+regpromo 交替 A/B：WinQuake demo >28 秒 median
+0.409/0.430→0.433/0.428 秒/幀、busy 28.75/27.55→29.16/28.05 秒；
+Diablo town >40 秒 median 0.086→0.070（單對）、busy 15.06→14.96 秒。
+matched/saved WinQuake 15/15、Diablo 16/16，覆蓋極小。本檔維持
+TODO；span 定點鏈/palette-colormap/affine span、x87/mov 形狀家族補齊
+後再重新 tune/驗收。

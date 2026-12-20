@@ -3865,3 +3865,27 @@ jitEnable=pgo 內（預設關 byte-identical）。真正缺的是分支方向 pr
 全綠；q36/town 截圖乾淨無雜訊（hidden_files *-359.png）；wav RMS
 WinQuake 中位 96-149 小聲未關、Diablo 967-1324。領導 v806/BRIDGE
 下次 v807 不變，未 push。下一步 BFS tune 第六項 heuristic。
+
+
+## §2.298 BFS tune 6 heuristic：fill 家族覆蓋極小、疊 tiered+regpromo 無穩定增益，不翻預設（2026-12-20 16:xx 輪）
+
+基線 tiered,regpromo vs +heuristic 同溫度交替 A/B（tcache362，worker359 bundle）：
+WinQuake demo >28 秒 median 0.409/0.430→0.433/0.428 秒/幀、p90 0.783/0.757→
+0.666/0.688、busy 28.75/27.55→29.16/28.05 秒；Diablo town（r359 正規腳本
+waitWins/delayMs，單對）>40 秒 median 0.086→0.070 秒/幀、p90 0.284→0.226、
+>44 秒 median 0.053→0.047、busy 15.06→14.96 秒。heuristic counters 冷跑：
+WinQuake matched 15/saved 15（selfLoops 424）、Diablo matched 16/saved 16
+（selfLoops 431）——fill 家族在動態熱點覆蓋極小，saved 指令數與秒數差
+同量級以下，Diablo 單對優勢視為漂移內不單宣稱。結論 heuristic
+不翻預設、DESIGN.TODO.heuristic-idiom 不改名；fill 家族留在
+jitEnable=heuristic 內（預設關 byte-identical）。真正缺的是 span
+定點鏈/palette-colormap/affine span 與 x87/mov 大宗形狀家族（§2.283
+動態 n-gram：x87 bigram 3.27M、gx.mov 3.07M、span 鏈約 0.41-0.48M），
+tune 階段逐家族補後再重新驗收。
+註：r362 Diablo 腳本缺 waitWins/delayMs，town2 截圖為 class dialog、
+合成圖全黑（a/b 同），該批 Diablo 秒數不採用，改用 r359 腳本重跑
+d363a/d363b；town 截圖乾淨無雜訊（hidden_files diablo-town-2026-12-20-363.png）、
+q36 demo+HUD 乾淨（winquake-demo36-2026-12-20-362.png）。差分 heuristic
+423 案 bulkHits 194＋skeleton＋blocklto 50 案＋subset 2705 全綠；wav RMS
+Diablo 中位 817-1272、WinQuake 小聲未關。下一步 BFS tune 第七項
+blocklto（疊 tiered+regpromo 量增量）。
