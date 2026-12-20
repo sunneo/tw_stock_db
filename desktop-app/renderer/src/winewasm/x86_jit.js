@@ -4068,9 +4068,43 @@
     // ---- 分派 §2.241：區塊數 >8 時用二元搜尋樹（CUR 無號比較）取代線性 if 鏈掃描
     // （複合區塊上限 96、每轉移平均掃約半數；Storm Huffman 每 symbol 多次轉移）。
     // depth＝包住 leaf if 的分派樹 if 層數，本體 br 深度一律加 depth。jitDisable=lindispatch 回舊線性（A/B）。
-    const emitBlock = (eip, sc, depth) => {
+    // §2.287 superblock 功能本體（jitEnable=superblock，預設關 byte-identical）：
+    // 無條件邊（jmp／limit fall／call 目標）指向複合內區塊時，把後繼本體直接拉直
+    // inline 在前驅末端，省 CUR 二元分派樹比對＋br 回 loop；分派表中的原區塊仍保留
+    // （動態入口 ret/jmpi/chain 照常）。guard：後繼須在複合內（accel/SMC 已被 collect
+    // 排除）、trace 深 <=4、後繼 <=48 指令、trace 累計 inline <=96 指令、visited 防
+    // 循環、多前驅後繼只准 <=6 指令（防複製爆炸；單前驅拉直不增加邏輯副本）。
+    // 燃料語意不變：inline 前原地 fuelCheck（扣 1、耗盡 RES=後繼起點離開），與原
+    // 「br 回 loop 頭扣燃料再分派」逐次等價。條件 jcc 先 decline（等 PGO 方向 profile
+    // 再做熱方向拉直＋冷方向 side-exit）。counters：saved/straightened＝拉直邊數
+    // （靜態，inline 副本重計）、inlinedInstrs、decline* 分因。
+    const sbOn = jitOn('superblock');
+    const sbPred = new Map();
+    if (sbOn) for (const [be, bsc] of blocks) {
+      const bl = bsc.instrs[bsc.instrs.length - 1];
+      const edges = bsc.end === 'jcc' ? (bl.cc === -1 ? [bl.target] : [bl.target, bsc.fall])
+        : bsc.end === 'call' ? [bl.target] : bsc.end === 'limit' ? [bsc.fall] : [];
+      for (const t of edges) sbPred.set(t, (sbPred.get(t) || 0) + 1);
+    }
+    const sbCtr = (sbOn && o.bfsStats)
+      ? (o.bfsStats.superblock || (o.bfsStats.superblock = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+    const sbDecline = (k) => { if (sbCtr) sbCtr[k] = (sbCtr[k] || 0) + 1; };
+    const tryStraighten = (target, depth, trace) => {
+      if (!sbOn) return false;
+      const tsc = blocks.get(target);
+      if (!tsc) { sbDecline('declineExternal'); return false; }
+      if (trace.seen.has(target)) { sbDecline('declineCycle'); return false; }
+      if (trace.d >= 4) { sbDecline('declineDepth'); return false; }
+      if (tsc.instrs.length > 48) { sbDecline('declineSize'); return false; }
+      if ((sbPred.get(target) || 0) > 1 && tsc.instrs.length > 6) { sbDecline('declineMultiPred'); return false; }
+      if (trace.budget < tsc.instrs.length) { sbDecline('declineBudget'); return false; }
+      if (sbCtr) { sbCtr.saved++; sbCtr.straightened = (sbCtr.straightened || 0) + 1; sbCtr.inlinedInstrs = (sbCtr.inlinedInstrs || 0) + tsc.instrs.length; }
+      fuelCheck(() => { emit(op.i32_const(target)); emit(op.local_set(RES)); }, 3 + depth);
+      emitBody(target, tsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, target]), budget: trace.budget - tsc.instrs.length });
+      return true;
+    };
+    const emitBody = (eip, sc, depth, trace) => {
       dispDepth = depth;
-      emit(op.local_get(CUR)); emit(op.i32_const(eip)); emit(op.i32_eq); emit(op.if_void);
       const s0 = startOf.get(eip);
       const last = sc.instrs.length - 1;
       // 自我跳躍（跳回本區塊起點）：在本區塊的 if 裡再包一層 loop，直接 br 0 重跑本體，不經過分派
@@ -4100,8 +4134,10 @@
           case 'call':
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
-            emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
-            emit(op.br(1 + depth));
+            if (!tryStraighten(ins.target, depth, trace)) {
+              emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
+              emit(op.br(1 + depth));
+            }
             return;
           case 'jmpi':   // 間接跳躍：目標是動態的，沒有返回位址
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));
@@ -4126,8 +4162,11 @@
               emit(op.br(2 + depth));
               return;
             }
-            if (ins.cc === -1) { emit(op.i32_const(ins.target)); emit(op.local_set(CUR)); }
-            else {
+            if (ins.cc === -1) {
+              if (tryStraighten(ins.target, depth, trace)) return;
+              emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
+            } else {
+              if (sbOn) sbDecline('declineCond');
               if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmit(emit, ins.cc); emit(op.local_set(TK));
               emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
               emit(op.local_set(CUR));
@@ -4149,11 +4188,15 @@
           default: throw new Error('translate: end ' + sc.end);
         }
       });
-      if (sc.end === 'limit') {
+      if (sc.end === 'limit' && !tryStraighten(sc.fall, depth, trace)) {
         emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
         emit(op.br(1 + depth));
       }
       if (selfLoop) emit(op.end);   // 結束自我跳躍的 loop
+    };
+    const emitBlock = (eip, sc, depth) => {
+      emit(op.local_get(CUR)); emit(op.i32_const(eip)); emit(op.i32_eq); emit(op.if_void);
+      emitBody(eip, sc, depth, { d: 0, seen: new Set([eip]), budget: 96 });
       emit(op.end);   // 結束 if
     };
     const dispEntries = [...blocks.entries()];
@@ -4216,7 +4259,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 22;   // v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 23;   // v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

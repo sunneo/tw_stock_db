@@ -1,4 +1,4 @@
-// §2.284 BFS 骨架差分測試（§2.285 lazyflags 真 codegen；§2.286 tiered 功能本體在
+// §2.284 BFS 骨架差分測試（§2.285 lazyflags、§2.287 superblock 真 codegen；§2.286 tiered 功能本體在
 // factory/分派器層、translate 層仍 byte-identical，blocklto 第七概念骨架）：
 // jitEnable 預設關＝byte-identical；只開 translate 層未實作概念
 // bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
@@ -15,7 +15,7 @@ assert.deepStrictEqual(J.JIT_BFS, ['lazyflags', 'regpromo', 'superblock', 'tiere
 function program(N) {
   const a = new W.Asm(PROG);
   a.movi('eax', 0); a.movi('ecx', N);
-  a.label('L1'); a.addrr('eax', 'ecx'); a.dec('ecx'); a.cmpri8('ecx', 0); a.jcc8(5, 'L1'); a.ret();
+  a.label('L1'); a.addrr('eax', 'ecx'); a.dec('ecx'); a.cmpri8('ecx', 0); a.jcc8(5, 'L1'); a.jcc8(-1, 'DONE'); a.label('DONE'); a.ret();   // §2.287 無條件邊供 superblock 拉直
   return a.finish().bytes;
 }
 const bytes = program(1000);
@@ -38,15 +38,21 @@ function mkCpu() {
   for (const g of J.JIT_BFS) {
     assert.ok(bfs[g] && bfs[g].composites === 1 && bfs[g].instrs > 0, g + ' counters 應有計數');
     if (g === 'lazyflags') assert.ok(bfs[g].saved > 0 && bfs[g].pfDeferred > 0, 'lazyflags saved/pfDeferred 應 >0');
+    else if (g === 'superblock') assert.ok(bfs[g].saved > 0 && bfs[g].straightened > 0, 'superblock saved/straightened 應 >0');
     else assert.strictEqual(bfs[g].saved, 0, g + ' 骨架期 saved 恆 0');
   }
   assert.ok(bfs.lazyflags.flagWrites > 0 && bfs.pgo.hit > 0 && bfs.superblock.hit > 0, '機會量應 >0');
-  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags')) {
+  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags' && x !== 'superblock')) {
     const b1 = {};
     const one = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: g, bfsStats: b1 });
     assert.ok(Buffer.from(one).equals(Buffer.from(off)), '只開 ' + g + '（骨架）byte-identical');
     assert.deepStrictEqual(Object.keys(b1), [g], '只開 ' + g + ' 只計該概念');
   }
+  const bfsSb = {};
+  const sb = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'superblock', bfsStats: bfsSb });
+  assert.ok(!Buffer.from(sb).equals(Buffer.from(off)), '只開 superblock bytes 應不同（真 codegen）');
+  assert.ok(bfsSb.superblock.straightened >= 1, 'superblock 應拉直 entry->loop 邊');
+  assert.deepStrictEqual(Object.keys(bfsSb), ['superblock'], '只開 superblock 只計該概念');
   const bfs2 = {};
   const lz = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });
   assert.ok(!Buffer.from(lz).equals(Buffer.from(off)), '只開 lazyflags bytes 應不同（真 codegen）');

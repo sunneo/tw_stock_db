@@ -3705,3 +3705,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 已實作未開（§2.285 pfDeferred 1158）；tiered 已實作未開（本輪 baseline 1418/optimizing 174、interp 1.48M）；regpromo/superblock/pgo/heuristic/blocklto 骨架未開。
 - **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：BFS 第三項功能本體（superblock trace：熱路徑拉直消 dispatch/guard，預設關+差分），依序 regpromo/pgo/heuristic/blocklto；七項全實作後逐項開關 tune。
+
+## 2.287 superblock 功能本體無條件邊拉直 inline（預設關）；A/B tcache 冷暖混淆不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD c47ea7784（§2.286）；主 repo PATCH 806、BRIDGE 下次 v807 不變，不搶發、未 push；worker PATCH 805 為舊值未動。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。BFS 第三項功能本體 superblock。
+- **實作**：x86_jit.js emitBlock 抽 emitBody(eip,sc,depth,trace) 共用；jitEnable=superblock 時 tryStraighten 把無條件邊（jmp/limit fall/call 目標）後繼本體 inline 在前驅末端，省 CUR 二元分派＋br loop，分派表原區塊保留。guard：後繼在複合內（accel/SMC collect 已排除）、trace 深<=4、後繼<=48 指令、累計 inline<=96、visited 防循環、多前驅後繼只准<=6 指令。inline 前 fuelCheck（扣 1、耗盡 RES=後繼）與原 loop 頭扣燃料逐次等價；call 先壓返回位址再拉直。條件 jcc declineCond 等 PGO。counters saved/straightened/inlinedInstrs/decline*；TCACHE_VERSION 22→23。預設關 byte-identical（skeleton 驗證其餘骨架不變、superblock 真 codegen）。
+- **差分/回歸**：新 x86_jit_superblock_diff_test（call/jmp/jae 雙向，五組初值直譯/off/superblock 全狀態+PF+記憶體一致、straightened 6/declineCond 5；jmp $ 不無限 inline）綠；skeleton、lazyflags、tiered、copy/xor/zspan/chain 25/shd 1500/alu16 1500/bitscan 4000/shift8 6720 綠；subset 2705 綠（Electron node 48.3 秒，node16 >40 秒超時改 Electron）。
+- **秒數（WinQuake 40 秒 thr50/defer250/worker349，demo >28 秒 median/p90、busy）**：冷 off 1.630/2.544（q349a1，busy 29.45、compileMs 9.97 秒、tcacheHits 0）→ 冷 superblock 1.295/2.583（q349b1，busy 29.78、compileMs 10.09 秒、straightened 5628/inlinedInstrs 35870/declineCond 22186/declineMultiPred 3490）→ 暖 off 0.443/0.946（q349a2，busy 28.55、hits 1244、compileMs 5.29 秒）→ 暖 superblock 0.962/1.416（q349b2，busy 29.02、hits 1252、compileMs 5.50 秒；該跑中途服務重啟、Windows 端自行完成後補分析）。tcache 冷暖（compileMs 10→5.3 秒）與 demo 進度段組成差大於效應，不宣稱加速/退步，預設維持關；tune 階段同溫度同進度窗 A/B。
+- **視覺/聲音**：q349b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-349.png，目視確認）；wav RMS 中位 58（b1）/59（b2）、peak 1297/1746，小聲未關。
+- **開關狀態表**：lazyflags 已實作未開；tiered 已實作未開；superblock 已實作未開（本輪 straightened 5628 冷跑）；regpromo/pgo/heuristic/blocklto 骨架未開。
+- **未關**：WinQuake demo 破 0.05、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：BFS 第四項功能本體 regpromo（跨 block 暫存器提升，預設關+差分），依序 pgo/heuristic/blocklto；七項全實作後逐項開關 tune（superblock 條件邊拉直待 PGO 方向）。

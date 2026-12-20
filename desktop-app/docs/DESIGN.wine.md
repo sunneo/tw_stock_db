@@ -451,3 +451,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **驗證**：tiered 差分（直譯/off/tiered 全狀態一致、baseline 2/optimizing 1）；subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
 - **秒數**：A/B/A demo >28 秒 median off 0.089（frames 停/host 100%）/tiered 0.698/off 1.343 秒/幀，漂移內不宣稱；tiered interp 1.48M vs off 2.71/3.48M，compiled 2638 vs 974/1296、compileMs 8.82 秒——早離直譯換編譯量，tune 再調。
 - **狀態**：七概念中 lazyflags/tiered 功能本體完成（已實作未開）；regpromo/superblock/pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。
+
+### §2.287 superblock 功能本體：無條件邊拉直 inline（預設關）
+- **實作**：jitEnable=superblock 開時 jmp/limit/call 後繼本體 inline 在前驅末端（emitBody 共用、分派表保留），guard＝複合內/trace 深<=4/後繼<=48 指令/累計<=96/visited 防循環/多前驅只准<=6 指令；inline 前 fuelCheck 扣燃料語意不變。條件邊 declineCond（冷跑 22186，最大項，等 PGO 方向）。TCACHE v23。
+- **驗證**：superblock 差分（五組初值直譯/off/on 全狀態一致、straightened 6）；skeleton/subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：WinQuake >28 秒 median 冷 off 1.630→superblock 1.295（straightened 5628）；暖 off 0.443→superblock 0.962——tcache 冷暖/進度段組成混淆，不宣稱；tune 階段同溫度同窗再定奪。
+- **狀態**：七概念中 lazyflags/tiered/superblock 功能本體完成（已實作未開）；regpromo/pgo/heuristic/blocklto 骨架。BFS：全實作後逐項開。

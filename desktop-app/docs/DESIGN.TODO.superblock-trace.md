@@ -20,3 +20,28 @@ guard：SMC 頁、accel 入口、燃料檢查點不得被拉直跨越而改變�
 
 ## 對應檔案區塊
 x86_jit.js collect/successorsOf、emitBlock 分派樹（§2.241 二元分派）、fuelCheck。
+
+## §2.287 功能本體已實作（預設關，未翻預設、未改名）
+`jitEnable=superblock` 開時，無條件邊（jmp／limit fall／call 目標）指向複合內
+區塊者，把後繼本體拉直 inline 在前驅末端（emitBody 抽出共用，分派表原區塊保留
+給 ret/jmpi/chain 動態入口），省 CUR 二元分派樹比對＋br 回 loop。guard：後繼在
+複合內（accel/SMC 已被 collect 排除）、trace 深 <=4、後繼 <=48 指令、trace 累計
+inline <=96 指令、visited 防循環、多前驅後繼只准 <=6 指令防複製爆炸。燃料語意
+不變：inline 前原地 fuelCheck 扣 1（耗盡 RES=後繼起點離開），與原 br 回 loop 頭
+扣燃料逐次等價。條件 jcc 先 decline（declineCond，WinQuake 冷跑 22186 為最大
+decline 項）——等 PGO 方向 profile 再做熱方向拉直＋冷方向 side-exit。
+counters：saved/straightened＝拉直邊數、inlinedInstrs、decline* 分因（靜態、
+inline 副本重計）。TCACHE_VERSION 22→23。
+差分：x86_jit_superblock_diff_test（call/jmp/jae/jae-not-taken 五組初值
+直譯/off/superblock 全狀態＋PF＋記憶體一致、straightened 6、declineCond 5；
+jmp $ translate 不無限 inline）；skeleton（superblock 真 codegen、其餘骨架
+byte-identical）；subset 2705、lazyflags、tiered、copy/xor/zspan/chain/shd/
+alu16/bitscan/shift8 全綠。
+秒數（WinQuake 40 秒 thr50/defer250/worker349，demo >28 秒 median/p90）：
+冷 tcache off 1.630/2.544（q349a1）→ superblock 1.295/2.583（q349b1，
+straightened 5628、inlinedInstrs 35870、compileMs 10.09 秒）→ 暖 tcache off
+0.443/0.946（q349a2，hits 1244）→ superblock 0.962/1.416（q349b2，hits 1252）。
+冷暖與 demo 進度段組成差大於效應，不宣稱加速/退步；tune 階段（七項全實作後
+逐項開）再以同 tcache 溫度、同進度窗 A/B 定奪，並評估條件邊拉直（需 PGO）。
+q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 58-59 小聲未關（peak 1297-1746）。
+下一步 BFS：regpromo/pgo/heuristic/blocklto 功能本體逐項實作。
