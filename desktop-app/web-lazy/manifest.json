@@ -137,6 +137,14 @@
    "size": 7018,
    "md5": "17f83b47d0d5b753be3f6cecfb25d8e0"
   },
+  "schedulecore": {
+   "file": "chunks/schedulecore.js",
+   "names": [
+    "FA_SCHEDULE_CORE_SRC"
+   ],
+   "size": 18852,
+   "md5": "d062a877f41ca0e1f710839c87689812"
+  },
   "routerreply": {
    "file": "chunks/routerreply.js",
    "names": [
@@ -176,7 +184,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1905569,
-   "md5": "38c341fcf0ea85efdaaaa5ddb1d86276"
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2338,7 +2346,7 @@
   }
  },
  "core": {
-  "size": 7447523,
-  "md5": "10115f1d83f6d0c20d524db15f27eb5f"
+  "size": 7460262,
+  "md5": "e39128d26afe091178a06b976f8ca272"
  }
 }
