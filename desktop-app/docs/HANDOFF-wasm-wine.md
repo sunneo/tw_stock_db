@@ -3682,3 +3682,14 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **秒數/視覺/聲音**：骨架不改 codegen，不宣稱加速；q346bfs2 tcache 全 miss 重編 compileMs 9405、host load 22.9%，median 不與 0.60 比。q36 截圖乾淨（goal files winquake-demo36-2026-12-20-346.jpg）；wav RMS 23-133 小聲未關。
 - **未關**：WinQuake demo 破 0.05（約 0.60）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步（tune 一次一項）**：(1) lazyflags partialNeed 延遲物化（PF 優先）真 codegen＋秒數 A/B。(2) x87 PC 分佈 coverage。(3) tiered baseline 骨架量 compile bytes/modMs。
+
+## 2.285 lazyflags 功能本體 PF 延遲物化（預設關 byte-identical）；A/B/A 漂移內不宣稱（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 11e7d7e6e（§2.284）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。使用者 11:02 BFS 更正：六項先全部實作（骨架+功能本體+開關+counters+差分，預設關），再逐項開。本輪完成第一項功能本體。
+- **實作**：x86_jit.js lazyPf=jitOn('lazyflags')。開時 pfEmit 只存 snapshot（PFT=結果低位元組|0x100 pending，5 ops 取代 17 ops xor 摺疊，含未 need-gate 的 shift/imul/mul/shd 站點）；pfMaterialize 於 jp/jnp（jcc/setcc/cmov）、pushf、lahf、escape 寫回（writeBackRegs）、離開寫回；pfClear 於 sahf/popf/comis/bitscan/copy/xor/zspan idiom/reloadRegs。預設關不 emit 任何新 bytes（byte-identical）。counters saved/pfDeferred 計靜態延遲站點。TCACHE_VERSION 21→22 防骨架期 lazyflags 快取誤用。
+- **差分/回歸**：新 x86_jit_lazyflags_diff_test（13 邊界值×直譯/off/lazy，jp/jnp/setcc/cmov/pushf/lahf/sahf/popf/bitscan/shift8/16-bit/cpuid escape，regs+flags+PF slot 全一致）綠；骨架測試更新（lazy 真 codegen bytes 不同、其餘五概念 byte-identical、saved 僅 lazy>0）綠；subset 2705、copy 363、xor 213、zspan 81、shd 1500、bitscan 4000、alu16 1500、shift8 6720、chain 25 全綠。
+- **秒數 A/B/A（WinQuake 40 秒 thr50/defer250/worker347，各臂 tcache 暖機後量測，demo >28 秒 median/p90）**：off 0.646/1.179（q347a1，busy 28.22 秒、host 15.5%）→ lazy 0.838/1.829（q347b1，busy 28.36 秒、host 12.4%、pfDeferred 1158/71 miss composites）→ off 0.924/1.494（q347a2，busy 28.59 秒、host 23.4%）。漂移大於效應，不宣稱加速/退步；預設維持關，tune 階段重複量測再定。
+- **視覺/聲音**：q347b1 q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-347.png）；wav 逐秒 RMS 中位 71、max 238，小聲未關（off 臂 max 3248 爆音亦在）。
+- **開關狀態表**：lazyflags 已實作未開（本輪 pfDeferred 1158）；regpromo/superblock/tiered/pgo/heuristic 骨架未開（counters 沿 §2.284）。
+- **未關**：WinQuake demo 破 0.05（約 0.60-0.92 漂移帶）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：BFS 第二項功能本體（tiered baseline：defer 入口小模組先編、熱後 optimizing 重編，預設關+差分），依序 superblock/regpromo/pgo/heuristic；六項全實作後逐項開關 tune。

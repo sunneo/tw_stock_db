@@ -21,3 +21,19 @@ guard：escape/int/離開點一律物化全部活旗標；未定義旗標語意�
 
 ## 對應檔案區塊
 x86_jit.js 活性分析（reads/writes/liveOut）、setFlags/emitGx need 參數、condEmit。
+
+## §2.285 功能本體已實作（預設關，未翻預設、未改名）
+PF 延遲物化：`jitEnable=lazyflags` 開時 pfEmit 只存結果低位元組 snapshot＋pending
+位元（PFT bit8，5 ops 取代 17 ops xor 摺疊），物化點＝jp/jnp（jcc/setcc/cmov）、
+pushf、lahf、escape 寫回、離開寫回；PFL 寫具體值處（sahf/popf/comis/bitscan/
+copy/xor/zspan idiom/reload）清 pending。預設關 byte-identical（骨架測試驗證其餘
+五概念亦然）。counters：saved/pfDeferred＝靜態 pfEmit 延遲站點數（tcache hit 不計）。
+差分：x86_jit_lazyflags_diff_test 13 邊界值 × 直譯/off/lazy 全狀態＋PF slot 一致；
+subset 2705、copy 363、xor 213、zspan 81、shd 1500、bitscan 4000、alu16 1500、
+shift8 6720、chain 25 全綠。TCACHE_VERSION 21→22（骨架期 lazyflags 快取不得誤用）。
+秒數 A/B/A（WinQuake 40 秒 thr50/defer250/worker347、各自 tcache 暖機後量測、
+demo >28 秒 median）：off 0.646 / lazy 0.838 / off 0.924 秒/幀，busy 28.22/28.36/
+28.59 秒——host 漂移大於效應，不宣稱加速也不宣稱退步；tune 階段（六項全實作後
+逐項開）再以更多重複定案。q36 截圖 demo+HUD 乾淨無雜訊；wav RMS 中位 71 小聲未關。
+下一步 BFS：其餘五概念功能本體（tiered/superblock/regpromo/pgo/heuristic）逐項
+實作（預設關＋差分），全完成後才逐項開關 tune。

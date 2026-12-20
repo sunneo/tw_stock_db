@@ -439,3 +439,9 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **秒數**：本輪不宣稱加速（骨架不改 codegen）；q346bfs2 因 jitEnable 入 tcache key 全 miss 重編（compileMs 9405、host load 前 22.9%）demo 本體 median 不與 §2.282 的 0.60 比。預設關路徑與 §2.283 相同。
 - **視覺/聲音**：q36 截圖 demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-346.jpg）；wav 逐秒 RMS 23-133、peak <=1163，小聲未關不宣稱修復。
 - **下一步 tune 順序**：(1) lazyflags：partialNeed 物化延遲（PF 優先）骨架→真 codegen A/B。(2) x87 快路徑 coverage（PC 分佈）歸 heuristic-idiom 項。(3) tiered baseline 小模組編譯量 compile bytes/modMs。
+
+### §2.285 lazyflags 功能本體：PF 延遲物化（預設關）
+- **實作**：jitEnable=lazyflags 開時 pfEmit 存 snapshot（PFT＝低位元組|pending bit8，5 ops 取代 17 ops 摺疊），jp/jnp/pushf/lahf/escape/離開才物化，被覆寫永不物化；sahf/popf/comis/bitscan/idiom/reload 清 pending。預設關 byte-identical。TCACHE v22。
+- **驗證**：lazyflags 差分 13 值×三模式全狀態一致；subset 2705 等回歸全綠；WinQuake q36 截圖乾淨。
+- **秒數**：A/B/A median（demo >28 秒）off 0.646/lazy 0.838/off 0.924 秒/幀、busy 約 28.2-28.6 秒，漂移內不宣稱；pfDeferred 靜態站點（71 個 miss composites 內）1158。
+- **狀態**：六概念中第一項功能本體完成（已實作未開）；其餘五項骨架。BFS：全實作後逐項開。

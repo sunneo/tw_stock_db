@@ -238,7 +238,8 @@
     // analysis-only counters（o.bfsStats，命中/decline/機會量），不改產出 bytes，tune 階段
     // 才逐項把 counters 換成真 codegen 並以秒數 A/B 驗收後翻預設。概念清單見 JIT_BFS。
     const jitEnable = o.jitEnable || '';
-    const jitOn = (g) => jitEnable.split(',').includes(g);     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
+    const jitOn = (g) => jitEnable.split(',').includes(g);
+    const lazyPf = jitOn('lazyflags');   // §2.285 lazyflags 功能本體：PF 延遲物化（預設關 byte-identical；開時 pfEmit 只存 snapshot，讀取點/離開/escape 才物化）     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     const PP = o.pageProt !== false;
     // 記憶體守衛（§2.101）：檢查本體抽到模組內的 guard 函式（wasm_emit buildBlockModule
@@ -416,7 +417,7 @@
       lg(NEXT); k32(0); emit(op.i32_store(0));
       lg(m.SRC); lg(A); emit(op.i32_add); ls(m.SRC);
       lg(m.DST); lg(A); emit(op.i32_add); ls(m.DST);
-      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(OF); k32(1); ls(PFL); pfClear();
       k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));                    // idiom if、dispatch if、（分派樹 if×dispDepth）、outer loop
       emit(op.end);
     };
@@ -520,7 +521,7 @@
       lg(T1); if (sh) { k32(8); emit(op.i32_shl); }
       emit(op.i32_or); ls(m.RR);
       lg(m.LIMR); ls(m.IDX);
-      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL); pfClear();
       k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
       emit(op.end);
     };
@@ -625,7 +626,7 @@
       emit(op.i32_or); ls(m.T2);
       lg(m.CUR); lg(m.STEP); emit(op.i32_sub); k32(-65536); emit(op.i32_and); ls(m.TMP);
       lg(EA); ls(m.DST); k32(0); ls(m.CNT);
-      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL);
+      k32(1); ls(ZF); k32(0); ls(SF); k32(0); ls(CF); k32(0); ls(OF); k32(1); ls(PFL); pfClear();
       k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
       emit(op.end);
     };
@@ -805,12 +806,31 @@
     // 旗標（A、B 是運算元，R 是結果，都已在區域變數裡）。withCarry：adc／sbb 讀舊的 CF。skipCF：inc／dec 不改 CF。
     // 奇偶旗標 PF：R 低 8 位元的 xor 摺疊；bit0＝奇偶，PF＝bit0 為 0（與 X.pfOf 相同，以 PFT 為暫存）。
     const pfEmit = () => {
+      if (lazyPf) {   // §2.285：只存結果低位元組 snapshot＋pending 位元（PFT bit8，5 ops 取代 17 ops 摺疊）；被下一個旗標寫覆寫就永不物化
+        emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.i32_const(256)); emit(op.i32_or); emit(op.local_set(PFT));
+        if (o.bfsStats) { const c = o.bfsStats.lazyflags || (o.bfsStats.lazyflags = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 }); c.saved++; c.pfDeferred = (c.pfDeferred || 0) + 1; }
+        return;
+      }
       emit(op.local_get(R)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(PFT));
       for (const s of [4, 2, 1]) {
         emit(op.local_get(PFT)); emit(op.local_get(PFT)); emit(op.i32_const(s)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.local_set(PFT));
       }
       emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
     };
+    // §2.285 PF 物化：pending 時由 snapshot 摺疊出 PF 寫回 PFL 並清 pending；非 lazy 時 no-op（不 emit，byte-identical）。
+    // 物化點：jp/jnp（jcc/setcc/cmov）、pushf、lahf、escape 寫回、離開寫回。PFL 被寫成具體值處（sahf/popf/comis/bitscan/idiom/reload）呼叫 pfClear 清 pending。
+    const pfMaterialize = () => {
+      if (!lazyPf) return;
+      emit(op.local_get(PFT)); emit(op.i32_const(256)); emit(op.i32_and); emit(op.if_void);
+      emit(op.local_get(PFT)); emit(op.i32_const(255)); emit(op.i32_and); emit(op.local_set(PFT));
+      for (const s of [4, 2, 1]) {
+        emit(op.local_get(PFT)); emit(op.local_get(PFT)); emit(op.i32_const(s)); emit(op.i32_shr_u); emit(op.i32_xor); emit(op.local_set(PFT));
+      }
+      emit(op.local_get(PFT)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_eqz); emit(op.local_set(PFL));
+      emit(op.i32_const(0)); emit(op.local_set(PFT));
+      emit(op.end);
+    };
+    const pfClear = () => { if (lazyPf) { emit(op.i32_const(0)); emit(op.local_set(PFT)); } };
     const setFlags = (alu2, size, withCarry, skipCF, need = FALL) => {   // §2.273 need=liveOut&writes，只算活旗標（舊 alu 路徑早已如此，gx 路徑漏接）
       const sh = size - 1;
       const isAdd = alu2 === 'add' || alu2 === 'adc';
@@ -1287,7 +1307,7 @@
         else { emit(op.local_get(T1)); emit(op.i32_ctz); }
         emit(op.local_set(ins.d));
         emit(op.local_get(ins.d)); emit(op.i32_eqz); emit(op.local_set(ZF));
-        emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL));
+        emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL)); pfClear();
         return;
       }
       emit(op.local_get(T1)); emit(op.i32_eqz); emit(op.if_void);
@@ -1298,7 +1318,7 @@
       else { emit(op.local_get(T1)); emit(op.i32_ctz); }
       emit(op.local_set(ins.d));
       emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(CF));
-      emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL));
+      emit(op.i32_const(0)); emit(op.local_set(OF)); emit(op.i32_const(0)); emit(op.local_set(PFL)); pfClear();
       emit(op.end);
     };
 
@@ -1653,7 +1673,7 @@
         emit(op.local_set(F1));
         emit(op.local_get(F0)); emit(op.local_get(F0)); emit(op.f64_ne);   // a 是 NaN
         emit(op.local_get(F1)); emit(op.local_get(F1)); emit(op.f64_ne);   // b 是 NaN
-        emit(op.i32_or); emit(op.local_set(PFL));                          // PF＝unordered
+        emit(op.i32_or); emit(op.local_set(PFL)); pfClear();               // PF＝unordered
         emit(op.local_get(PFL));
         emit(op.local_get(F0)); emit(op.local_get(F1)); emit(op.f64_eq); emit(op.i32_or);
         emit(op.local_set(ZF));
@@ -1761,8 +1781,9 @@
             }
           });
           return;
-        case 'setcc': storeOp(ins.dst, 8, () => condEmit(emit, ins.cc)); return;
+        case 'setcc': if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); storeOp(ins.dst, 8, () => condEmit(emit, ins.cc)); return;
         case 'cmov':
+          if (ins.cc === 10 || ins.cc === 11) pfMaterialize();
           condEmit(emit, ins.cc); emit(op.if_void);
           loadOp(ins.src, 32); emit(op.local_set(ins.d));
           emit(op.end);
@@ -1800,6 +1821,7 @@
           return;
         }
         case 'pushf': {
+          pfMaterialize();
           // EFLAGS＝0x202 | CF | PF<<2 | ZF<<6 | SF<<7 | OF<<11（與直譯器相同）
           emit(op.i32_const(0x202));
           const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shl); } emit(op.i32_or); };
@@ -1814,7 +1836,7 @@
           emit(op.local_get(ESP)); nullGuard(); emit(op.i32_load(0)); emit(op.local_set(T1));
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_add); emit(op.local_set(ESP));
           const bit = (reg, sh) => { emit(op.local_get(T1)); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shr_u); } emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(reg)); };
-          bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11);
+          bit(CF, 0); bit(PFL, 2); bit(ZF, 6); bit(SF, 7); bit(OF, 11); pfClear();
           return;
         }
         case 'pop':
@@ -1860,6 +1882,7 @@
         }
         case 'lahf': {   // §2.175 AH = SF ZF 0 AF(0) 0 PF 1 CF（與直譯器相同，AF 未追蹤讀 0）
           if (jitOff('misc175')) throw new Error('translate: misc175 jitDisable');   // §2.192
+          pfMaterialize();
           const bit = (reg, sh) => { emit(op.local_get(reg)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.i32_const(sh)); emit(op.i32_shl); emit(op.i32_or); };
           emit(op.i32_const(2)); bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
           emit(op.i32_const(8)); emit(op.i32_shl); emit(op.local_set(T1));
@@ -1871,7 +1894,7 @@
           if (jitOff('misc175')) throw new Error('translate: misc175 jitDisable');   // §2.192
           emit(op.local_get(0)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.local_set(T1));
           const bit = (reg, sh) => { emit(op.local_get(T1)); if (sh) { emit(op.i32_const(sh)); emit(op.i32_shr_u); } emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(reg)); };
-          bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0);
+          bit(SF, 7); bit(ZF, 6); bit(PFL, 2); bit(CF, 0); pfClear();
           return;
         }
         default: throw new Error('translate: unsupported general op ' + ins.k);
@@ -4004,12 +4027,13 @@
     // ---- 直譯器逃脫（escape）：翻譯器沒有能力 inline 的指令，改由 JS 的直譯器執行一條（同一份語意）。
     // 先把區域變數寫回狀態區，呼叫 env.esc(eip, 下一個 eip)，再從狀態區載回來；直譯器可能改了任何暫存器或旗標。
     const writeBackRegs = () => {
+      pfMaterialize();
       for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); }
       emit(op.i32_const(S + 4 * 18)); emit(op.local_get(PFL)); emit(op.i32_store(0));
     };
     const reloadRegs = () => {
       for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.i32_load(0)); emit(op.local_set(i)); }
-      emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL));
+      emit(op.i32_const(S + 4 * 18)); emit(op.i32_load(0)); emit(op.local_set(PFL)); pfClear();
     };
     const escapeEmit = (ins, reason) => {
       hasEsc = true; memWrite = true;   // 直譯器可能寫記憶體，且有副作用：不能從進入點重跑
@@ -4093,7 +4117,7 @@
             if (selfLoop) {
               // 自我跳躍：成立就 br_if 0 重跑（loop 內），不成立就離開到外層分派
               if (ins.cc === -1) { emit(op.br(0)); return; }
-              condEmit(emit, ins.cc); emit(op.local_set(TK));
+              if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmit(emit, ins.cc); emit(op.local_set(TK));
               emit(op.local_get(TK)); emit(op.br_if(0));
               emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
               emit(op.br(2 + depth));
@@ -4101,7 +4125,7 @@
             }
             if (ins.cc === -1) { emit(op.i32_const(ins.target)); emit(op.local_set(CUR)); }
             else {
-              condEmit(emit, ins.cc); emit(op.local_set(TK));
+              if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmit(emit, ins.cc); emit(op.local_set(TK));
               emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
               emit(op.local_set(CUR));
             }
@@ -4153,6 +4177,7 @@
     emit(op.end);   // 結束 block
 
     // ---- 寫回狀態區 ----
+    pfMaterialize();
     for (let i = 0; i < 12; i++) { emit(op.i32_const(S + 4 * i)); emit(op.local_get(i)); emit(op.i32_store(0)); } emit(op.i32_const(S + 4 * 18)); emit(op.local_get(PFL)); emit(op.i32_store(0));
     if (!shared) { emit(op.i32_const(FUEL)); emit(op.local_get(FL)); emit(op.i32_store(0)); }
 
@@ -4188,7 +4213,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 21;   // v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 22;   // v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };

@@ -1,5 +1,6 @@
-// §2.284 BFS 骨架差分測試：jitEnable 預設關＝byte-identical；開啟（analysis-only counters）
-// 產出 bytes 與關閉時逐 byte 相同、執行結果與直譯一致、counters 有計數。
+// §2.284 BFS 骨架差分測試（§2.285 更新：lazyflags 已接真 codegen PF 延遲物化，
+// 其餘五概念仍 analysis-only）：jitEnable 預設關＝byte-identical；只開未實作概念
+// bytes 逐 byte 相同；開 lazyflags bytes 不同且 saved>0；執行結果與直譯一致。
 // node renderer/src/winewasm/x86_jit_bfs_skeleton_test.js
 'use strict';
 const assert = require('assert');
@@ -23,7 +24,8 @@ function mkCpu() {
   cpu.S.fill(0); cpu.S[4] = ESP0; cpu.dv.setUint32(ESP0, X.HALT, true);
   return cpu;
 }
-// 1) translate byte-identical：關 / 開全概念 / 開單一概念，bytes 逐 byte 相同
+// 1) translate：關 vs 開全概念（lazyflags 真 codegen，bytes 不同、saved>0）；
+//    只開其餘五概念逐 byte 相同、saved=0
 {
   const cpu = mkCpu();
   const blocks = J.collect(cpu, PROG);
@@ -31,23 +33,29 @@ function mkCpu() {
   const off = J.translate(blocks, PROG, { ...base, escRecs: [] });
   const bfs = {};
   const on = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: J.JIT_BFS.join(','), bfsStats: bfs });
-  assert.strictEqual(on.length, off.length, 'jitEnable 開啟不得改變 bytes 長度');
-  assert.ok(Buffer.from(on).equals(Buffer.from(off)), 'jitEnable 開啟（骨架）bytes 必須 byte-identical');
+  assert.ok(!Buffer.from(on).equals(Buffer.from(off)), 'lazyflags 真 codegen 後全開 bytes 應不同');
   for (const g of J.JIT_BFS) {
     assert.ok(bfs[g] && bfs[g].composites === 1 && bfs[g].instrs > 0, g + ' counters 應有計數');
-    assert.strictEqual(bfs[g].saved, 0, g + ' 骨架期 saved 恆 0');
+    if (g === 'lazyflags') assert.ok(bfs[g].saved > 0 && bfs[g].pfDeferred > 0, 'lazyflags saved/pfDeferred 應 >0');
+    else assert.strictEqual(bfs[g].saved, 0, g + ' 骨架期 saved 恆 0');
   }
   assert.ok(bfs.lazyflags.flagWrites > 0 && bfs.pgo.hit > 0 && bfs.superblock.hit > 0, '機會量應 >0');
+  for (const g of J.JIT_BFS.filter((x) => x !== 'lazyflags')) {
+    const b1 = {};
+    const one = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: g, bfsStats: b1 });
+    assert.ok(Buffer.from(one).equals(Buffer.from(off)), '只開 ' + g + '（骨架）byte-identical');
+    assert.deepStrictEqual(Object.keys(b1), [g], '只開 ' + g + ' 只計該概念');
+  }
   const bfs2 = {};
-  const one = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });
-  assert.ok(Buffer.from(one).equals(Buffer.from(off)), '單一概念開啟亦 byte-identical');
+  const lz = J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: 'lazyflags', bfsStats: bfs2 });
+  assert.ok(!Buffer.from(lz).equals(Buffer.from(off)), '只開 lazyflags bytes 應不同（真 codegen）');
   assert.deepStrictEqual(Object.keys(bfs2), ['lazyflags'], '只開 lazyflags 只計該概念');
   const bfs3 = {};
   J.translate(blocks, PROG, { ...base, escRecs: [], jitEnable: '', bfsStats: bfs3 });
   assert.deepStrictEqual(bfs3, {}, 'jitEnable 空字串不得計數');
-  console.log('bfs counters sample', JSON.stringify(bfs));
+  console.log('bfs counters sample', JSON.stringify(bfs), 'bytes off/on', off.length, on.length);
 }
-// 2) 執行差分：直譯 vs JIT 預設 vs JIT 全概念開啟
+// 2) 執行差分：直譯 vs JIT 預設 vs JIT 全概念開啟（含 PF slot 18）
 for (const enable of [null, J.JIT_BFS.join(',')]) {
   const ai = new X.X86Cpu({ memBytes: MEM });
   new Uint8Array(ai.buf).set(bytes, PROG); ai.S.fill(0); ai.S[4] = ESP0; ai.dv.setUint32(ESP0, X.HALT, true);
@@ -57,6 +65,7 @@ for (const enable of [null, J.JIT_BFS.join(',')]) {
   bj.run(PROG);
   assert.strictEqual(bj.S[0], ai.S[0], 'enable=' + enable + ' 結果＝直譯');
   assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'enable=' + enable + ' 狀態一致');
+  assert.strictEqual(bj.S[18], ai.S[18], 'enable=' + enable + ' PF 一致');
   if (enable) assert.ok(bj.stats.jitBfs && bj.stats.jitBfs.lazyflags.composites >= 1, 'factory 應累計 jitBfs');
   else assert.ok(!bj.stats.jitBfs, '預設關不得建立 jitBfs');
 }
