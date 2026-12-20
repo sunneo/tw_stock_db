@@ -4421,3 +4421,55 @@ knob（total/blocks/conds）A/B 與同溫度翻 blocklto 預設定案。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto collect 放寬兩輪定案維持
 預設，轉攻 cycle/MultiSite/展開上限）。
+
+
+## §2.310 blocklto cycle loop inline＋展開/MultiSite knob（展開放寬暴露 stall、定案維持預設）（2026-12-20 18:51 輪）
+
+依 §2.309 下一步平行三線（VM 差分先行、綠了才送回整合）：
+(1) cycle loop inline、(2) 展開上限 knob、(3) MultiSite knob。
+VM 基線 313 案綠後實作，新增 loop/knob/alias 差分至 371 案全綠
+（loop-sum/frame/nested-call/diamond/zero-trip/mem、無條件自迴圈、
+delta/ebp 漂移 decline 子因、loop 內/後 alias 改寫返回位址、
+maxTotal/maxConds/multiSites/multiMinTotal knob runtime 全一致），
+分塊傳輸 sha256 一致才重組進 worker。
+
+- **cycle loop inline**：back-edge 回路徑祖先區塊改 loopBack 葉，
+  emit 以 wasm loop 包住 loop-head 子樹、葉 br 回 loop（燃料在
+  head 每圈檢查、RES=head 可續跑）；guard：back-edge esp delta
+  等於 head 入口、ebpDelta 等於 head（head 未知保守放行）、
+  baseDelta/retFall/callDepth 同 frame。子因分桶
+  declineCycle_trace/frame/delta/ebp。TCACHE v36。
+- **展開/MultiSite knob**：cpu.ltoMaxTotal/ltoMaxBlocks/
+  ltoMaxConds（預設 64/16/5）、cpu.ltoMultiSites/
+  ltoMultiMinTotal（預設 2/8），sampler env 對應、入 tcache key。
+- **WinQuake 冷跑**（tiered+regpromo+blocklto、每跑新 tcache、
+  worker374）：a1/a2 預設上限 inlined 815/5141（15.9%）、
+  897/5467（16.4%）（§2.309 a 臂 13.2%），loopInlined 143/159，
+  declineCycle 460-509→152/153（trace 95/98、frame 57/55、
+  delta/ebp 0）；busy 25.66/28.81 秒、demo>28s median
+  0.727（n=6）/0.718（n=12）秒/幀，host load 8-28%＋進度段
+  漂移不宣稱秒數增益。Diablo a 臂 inlined 229/4642
+  （hits 449 部分）、loopInlined 107，跨應用成立。
+- **展開放寬 stall（重要發現）**：b 臂（maxTotal128/blocks32/
+  conds10/multiSites8）busy 1.14 秒、無幀無聲早停；c 臂單
+  maxConds=10 亦 stall（busy 7.96 秒、無 demo 幀、wav 靜音，
+  declineCondDepth 278→8）。深 cond 樹暴露既有 inline 語意/
+  br 深度問題（escape 為 call 無 br，疑 cond 複製＋flags
+  need-gating 或深 nest br），未定位前**定案維持預設上限
+  64/16/5＋MultiSite 2/8**，knob 保留供 bisect。blocklto
+  仍預設關、TODO 不改名。
+
+下一步（平行）：(1) maxConds bisect 6/7/8＋VM 深 cond/loop/call
+差分 fuzz 定位 stall 樹形，修好再展開 A/B。(2) declineCycle_frame
+57（跨巢狀 call back-edge）放行評估。(3) pgo 分支方向 profile→
+superblock 熱邊。(4) heuristic span/x87/mov 家族。
+
+驗證：VM 313→371 案＋worker 七概念差分＋subset 2705 全綠。
+WinQuake q36 截圖 3D demo+HUD 乾淨（hidden_files/r374/q374.png
+目視）、Diablo Enter Name 截圖乾淨上色正確（d374town.png）；
+wav WinQuake RMS 中位 50/71 小聲未關、Diablo RMS 中位 1075。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人 modified
+檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto cycle 已實作、展開放寬
+stall 待定位，預設上限維持）。

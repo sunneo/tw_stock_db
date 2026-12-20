@@ -63,8 +63,26 @@ const variants = [
   { name: 'condesp', bytes: [0xf6, 0xc1, 0x01, 0x74, 0x03, 0x52, 0x5a, RET, RET], inline: true, cond: true },
   // decline：條件臂巢狀 call inner 碰未知 esp 整體 decline（§2.304 後仍 decline）
   { name: 'condcall', bytes: [0xf6, 0xc1, 0x01, 0x74, 0x06, 0xe8, 2, 0, 0, 0, RET, RET, 0x89, 0xc4, RET], inline: false, translateOnly: true },
-  // decline：條件邊回 callee 頭（cycle，僅 translate 避免直譯無限迴圈）
-  { name: 'condcycle', bytes: [0xf6, 0xc1, 0x01, 0x74, 0xfb, RET], inline: false, translateOnly: true },
+  // §2.310 inline：條件邊回 callee 頭（cycle loop inline；僅 translate 避免直譯無限迴圈）
+  { name: 'condcycle', bytes: [0xf6, 0xc1, 0x01, 0x74, 0xfb, RET], inline: true, loop: true, translateOnly: true },
+  // §2.310 loop-sum：mov edx,10; xor eax,eax; L add eax,edx; dec edx; jne L; ret（eax=55）
+  { name: 'loopsum', bytes: [0xba,10,0,0,0,0x31,0xc0,0x01,0xd0,0x4a,0x75,0xfb,RET], inline: true, loop: true },
+  // §2.310 loop-frame：push ebp;mov ebp,esp;sub esp,8;mov [ebp-4],5;L inc eax;dec [ebp-4];jne L;leave;ret
+  { name: 'loopframe', bytes: [0x55,0x89,0xe5,0x83,0xec,8,0xc7,0x45,0xfc,5,0,0,0,0x40,0xff,0x4d,0xfc,0x75,0xfa,0xc9,RET], inline: true, loop: true },
+  // §2.310 loop 內巢狀 call：mov edx,3;L call INNER;dec edx;jne L;ret/INNER inc eax;ret
+  { name: 'loopnested', bytes: [0xba,3,0,0,0,0xe8,4,0,0,0,0x4a,0x75,0xf8,RET,0x40,RET], inline: true, loop: true, nested: true },
+  // §2.310 loop 內 diamond：mov edx,6;L test dl,1;je EVEN;inc eax;jmp NEXT;EVEN inc eax;inc eax;NEXT dec edx;jne L;ret
+  { name: 'loopdiamond', bytes: [0xba,6,0,0,0,0xeb,0,0xf6,0xc2,1,0x74,3,0x40,0xeb,2,0x40,0x40,0x4a,0x75,0xf3,RET], inline: true, loop: true, cond: true },
+  // §2.310 loop zero-trip：mov edx,0;test edx,edx;je RET;inc eax;dec edx;jne -4;ret
+  { name: 'loopzero', bytes: [0xba,0,0,0,0,0x85,0xd2,0x74,4,0x40,0x4a,0x75,0xfc,RET], inline: true, loop: true, cond: true },
+  // §2.310 loop 後 mem 寫：mov edx,3;L dec edx;jne L;mov [ebx],eax;ret
+  { name: 'loopmem', bytes: [0xba,3,0,0,0,0x4a,0x75,0xfd,0x89,0x03,RET], inline: true, loop: true },
+  // §2.310 無條件 jmp 自迴圈（僅 translate）：jmp $
+  { name: 'loopinf', bytes: [0xeb,0xfe], inline: true, loop: true, translateOnly: true },
+  // decline：loop 每圈 push 不 pop（delta 漂移，僅 translate）
+  { name: 'loopdelta', bytes: [0x52,0xf6,0xc1,1,0x75,0xfa,0x5a,RET], inline: false, translateOnly: true, expectDecline: 'declineCycle_delta' },
+  // decline：loop 每圈 inc ebp（ebpDelta 漂移，僅 translate）
+  { name: 'loopebp', bytes: [0x55,0x89,0xe5,0x45,0xf6,0xc1,1,0x75,0xfa,0x5d,RET], inline: false, translateOnly: true, expectDecline: 'declineCycle_ebp' },
   // decline：條件臂展開 >64 指令
   { name: 'condbig', bytes: [0xf6, 0xc1, 0x01, 0x74, 70, ...Array(70).fill(0x40), RET], inline: false },
   // §2.303 inline：add; jmp +2; inc; inc; push edx; pop edx; ret（chain 第二 block esp delta）
@@ -151,6 +169,7 @@ for (const v of variants) {
       if (v.nested) assert.ok(bfs.blocklto.nestedInlined >= 1 && bfs.blocklto.nestedCalls >= 1, v.name + ' nested counters');
       if (v.neutral) assert.ok(bfs.blocklto.neutralInlined >= 1 && bfs.blocklto.neutralInstrs >= 1, v.name + ' neutral counters');
       if (v.seg) assert.ok(bfs.blocklto.segInlined >= 1 && bfs.blocklto.segInstrs >= 1, v.name + ' seg counters');
+      if (v.loop) assert.ok(bfs.blocklto.loopInlined >= 1 && bfs.blocklto.loopBacks >= 1, v.name + ' loop counters');
       inlined += bfs.blocklto.inlinedCalls;
     } else {
       assert.ok(Buffer.from(on).equals(Buffer.from(off)), v.name + ' decline byte-identical');
@@ -223,6 +242,33 @@ for (const v of variants) {
   }
   const ai = mkCpu(bytes, false); ai.S[3] = ESP0 - 4; ai.S[2] = alt; ai.run(PROG);
   assert.strictEqual(ai.S[0], 0x1234, 'cond alias 直譯基準');
+}
+// §2.310 loop alias 改寫返回位址：mov esi,3;L dec esi;jne L;mov [ebx],edx;ret
+// （ret 葉在 loop 外但經 loop 子樹；另變體 loop 內寫、exit 後 ret 葉在 loop 臂內）
+{
+  for (const callee of [
+    [0xbe,3,0,0,0,0x4e,0x75,0xfd,0x89,0x13,RET],
+    [0xbe,3,0,0,0,0x89,0x13,0x4e,0x75,0xfb,RET],
+  ]) {
+    const a = new W.Asm(PROG);
+    a.movi('eax', 0);
+    a.call('CALLEE');
+    a.movi('eax', 0x9999); a.ret();
+    a.label('CALLEE'); a.put(...callee);
+    a.label('ALT'); a.movi('eax', 0x1234); a.ret();
+    const { bytes } = a.finish();
+    const alt = PROG + bytes.length - 6;
+    for (const enable of [null, 'blocklto']) {
+      const cpu = mkCpu(bytes, true, enable);
+      cpu.S[3] = ESP0 - 4; cpu.S[2] = alt;
+      cpu.run(PROG);
+      assert.strictEqual(cpu.S[0], 0x1234, 'loop alias 改寫 enable=' + enable);
+      assert.strictEqual(cpu.S[4], ESP0 + 4, 'loop alias esp enable=' + enable);
+      cases++;
+    }
+    const ai = mkCpu(bytes, false); ai.S[3] = ESP0 - 4; ai.S[2] = alt; ai.run(PROG);
+    assert.strictEqual(ai.S[0], 0x1234, 'loop alias 直譯基準');
+  }
 }
 // §2.304 巢狀 inner alias 改寫 inner 返回位址：outer call INNER; mov eax,0x9999; ret
 // INNER mov [ebx],edx; ret（ebx=inner [esp]）-> ALT mov eax,0x1234; ret（pop outer 返回）
@@ -372,6 +418,52 @@ for (const v of variants) {
     assert.ok(noScan.stats.jitBfs.blocklto.extDeclineProbeBudget >= 1, 'probe scan decline counter');
     const sj = mkCpu(small.bytes, true, 'blocklto'); sj.ltoProbeScan = 0; sj.run(PROG);
     assert.strictEqual(sj.S[0], aiS.S[0], 'probe scan=0 runtime eax');
+    cases++;
+  }
+  // §2.310 展開/MultiSite knob：maxTotal 收緊 declineSize、放寬大 callee
+  // inline；maxConds=0 條件 callee declineCondDepth；multiSites 放寬多站
+  // 大 callee inline、multiMinTotal 收緊 declineMultiSite。runtime 全一致。
+  {
+    const big = build(48, [...Array(70).fill(0x40), RET]);
+    const aiB = mkCpu(big.bytes, false); aiB.run(PROG);
+    const small12 = build(48, [...Array(12).fill(0x40), RET]);
+    const aiS12 = mkCpu(small12.bytes, false); aiS12.run(PROG);
+    const tight = mkCpu(small12.bytes, true, 'blocklto'); tight.ltoMaxTotal = 8;
+    tight.run(PROG);
+    assert.strictEqual(tight.S[0], aiS12.S[0], 'maxTotal tight runtime eax');
+    assert.ok((tight.stats.jitBfs.blocklto.declineSize || 0) >= 1, 'maxTotal tight declineSize');
+    cases++;
+    const wide = mkCpu(big.bytes, true, 'blocklto');
+    wide.ltoMaxTotal = 128; wide.ltoMaxBlocks = 32;
+    wide.ltoProbeInstrs = 128; wide.ltoExtInstrs = 128;
+    wide.run(PROG);
+    assert.strictEqual(wide.S[0], aiB.S[0], 'maxTotal wide runtime eax');
+    assert.ok(wide.stats.jitBfs.blocklto.inlinedCalls >= 1, 'maxTotal wide 應 inline');
+    cases++;
+    const cond = build(48, [0xf6,0xc1,1,0x74,2,0x40,0x40,RET]);
+    const aiC = mkCpu(cond.bytes, false); aiC.run(PROG);
+    const noCond = mkCpu(cond.bytes, true, 'blocklto'); noCond.ltoMaxConds = 0;
+    noCond.run(PROG);
+    assert.strictEqual(noCond.S[0], aiC.S[0], 'maxConds=0 runtime eax');
+    assert.ok((noCond.stats.jitBfs.blocklto.declineCondDepth || 0) >= 1, 'maxConds=0 declineCondDepth');
+    cases++;
+    // 多站：4 個 call site 同一 12 指令 callee（預設 multiSites=2 decline）
+    const a = new W.Asm(PROG);
+    a.call('CALLEE'); a.call('CALLEE'); a.call('CALLEE'); a.call('CALLEE'); a.ret();
+    a.label('CALLEE'); a.put(...Array(11).fill(0x40), RET);
+    const msBytes = a.finish().bytes;
+    const aiM = mkCpu(msBytes, false); aiM.run(PROG);
+    const msDef = mkCpu(msBytes, true, 'blocklto'); msDef.run(PROG);
+    assert.strictEqual(msDef.S[0], aiM.S[0], 'multiSite default runtime eax');
+    assert.ok((msDef.stats.jitBfs.blocklto.declineMultiSite || 0) >= 1, 'multiSite default decline');
+    cases++;
+    const msWide = mkCpu(msBytes, true, 'blocklto'); msWide.ltoMultiSites = 8; msWide.run(PROG);
+    assert.strictEqual(msWide.S[0], aiM.S[0], 'multiSites=8 runtime eax');
+    assert.ok(msWide.stats.jitBfs.blocklto.inlinedCalls >= 1, 'multiSites=8 應 inline');
+    cases++;
+    const msMin = mkCpu(msBytes, true, 'blocklto'); msMin.ltoMultiMinTotal = 4; msMin.run(PROG);
+    assert.strictEqual(msMin.S[0], aiM.S[0], 'multiMinTotal=4 runtime eax');
+    assert.ok((msMin.stats.jitBfs.blocklto.declineMultiSite || 0) >= 1, 'multiMinTotal=4 decline');
     cases++;
   }
   // accel 目標排除（與 BFS 規則相同）

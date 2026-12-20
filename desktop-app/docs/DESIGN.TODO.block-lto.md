@@ -168,3 +168,20 @@ MultiSite 上限、展開上限 knob、跨複合 relink、constant
 propagation、guard hoisting、同溫度 A/B 翻預設定案。差分
 blocklto 313 案＋七概念＋subset 2705 全綠，截圖乾淨。詳
 HANDOFF §2.309。
+
+
+§2.310 cycle loop inline（back-edge 回祖先區塊改 loopBack 葉、
+wasm loop 包 loop-head 子樹、燃料每圈檢查；delta/ebp/frame
+guard、declineCycle_trace/frame/delta/ebp 子因；TCACHE v36；
+VM 差分先行 313→371 綠）＋展開/MultiSite knob（ltoMaxTotal/
+Blocks/Conds 預設 64/16/5、ltoMultiSites/MinTotal 預設 2/8、
+入 tcache key）。WinQuake 冷跑預設上限 inlined 15.9-16.4%
+（§2.309 13.2%）、loopInlined 143/159、declineCycle
+460-509→152（trace 95、frame 57）；Diablo loopInlined 107
+跨應用成立。展開放寬（conds10 單獨或全放寬）guest stall
+（busy 1.14/7.96 秒、無 demo 幀），深 cond 樹疑既有 inline
+語意/br 問題未定位，定案維持預設上限、knob 保留 bisect。
+未完成：深 cond stall 定位、declineCycle_frame 放行、跨複合
+relink、constant propagation、guard hoisting、同溫度 A/B
+翻預設定案。差分 blocklto 371 案＋七概念＋subset 2705 全綠，
+截圖乾淨。詳 HANDOFF §2.310。

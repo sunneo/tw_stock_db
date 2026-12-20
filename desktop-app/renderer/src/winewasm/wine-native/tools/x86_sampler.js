@@ -264,7 +264,12 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_LTO_EXT_INSTRS !== undefined) cpu.ltoExtInstrs = +process.env.SAMPLER_LTO_EXT_INSTRS;
   if (process.env.SAMPLER_LTO_PROBE_BLOCKS !== undefined) cpu.ltoProbeBlocks = +process.env.SAMPLER_LTO_PROBE_BLOCKS;   // §2.309 blocklto probe cap tune
   if (process.env.SAMPLER_LTO_PROBE_INSTRS !== undefined) cpu.ltoProbeInstrs = +process.env.SAMPLER_LTO_PROBE_INSTRS;
-  if (process.env.SAMPLER_LTO_PROBE_SCAN !== undefined) cpu.ltoProbeScan = +process.env.SAMPLER_LTO_PROBE_SCAN;   // §2.297 pgo tune   // §2.296 regpromo tune   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
+  if (process.env.SAMPLER_LTO_PROBE_SCAN !== undefined) cpu.ltoProbeScan = +process.env.SAMPLER_LTO_PROBE_SCAN;
+  if (process.env.SAMPLER_LTO_MAX_TOTAL !== undefined) cpu.ltoMaxTotal = +process.env.SAMPLER_LTO_MAX_TOTAL;   // §2.310 blocklto 展開上限 tune
+  if (process.env.SAMPLER_LTO_MAX_BLOCKS !== undefined) cpu.ltoMaxBlocks = +process.env.SAMPLER_LTO_MAX_BLOCKS;
+  if (process.env.SAMPLER_LTO_MAX_CONDS !== undefined) cpu.ltoMaxConds = +process.env.SAMPLER_LTO_MAX_CONDS;
+  if (process.env.SAMPLER_LTO_MULTI_SITES !== undefined) cpu.ltoMultiSites = +process.env.SAMPLER_LTO_MULTI_SITES;
+  if (process.env.SAMPLER_LTO_MULTI_MIN_TOTAL !== undefined) cpu.ltoMultiMinTotal = +process.env.SAMPLER_LTO_MULTI_MIN_TOTAL;   // §2.297 pgo tune   // §2.296 regpromo tune   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;
