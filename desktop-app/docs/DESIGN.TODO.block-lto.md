@@ -185,3 +185,18 @@ Blocks/Conds 預設 64/16/5、ltoMultiSites/MinTotal 預設 2/8、
 relink、constant propagation、guard hoisting、同溫度 A/B
 翻預設定案。差分 blocklto 371 案＋七概念＋subset 2705 全綠，
 截圖乾淨。詳 HANDOFF §2.310。
+
+
+§2.311 decline 一次審計（guard 未完成／本質限制＋樣本形狀＋
+預估增量，表見 HANDOFF §2.311）＋批次一 side-exit：callee
+臂後繼不在複合改 exit leaf（CUR=外部 eip br 回分派，root
+external 仍 decline；knob ltoSideExit 入 tcache key、TCACHE
+v37、counters sideExits/sideExitInlined）。WinQuake 冷跑
+交替 A/B inlined 16.0-16.5%→41.9%、ChainExternal 1598-1796
+→0；Diablo 29.4%。同輪修 baseNest br 深度（巢狀 call 在
+cond 臂內 inner dispatch br 漏算外層 cond nest，alias/fuel/
+leaf-exit 同病）。VM 差分先行 371→389 綠。未完成依審計
+批次：partial collect root、MultiSite 成本模型、深 cond
+stall bisect、NestedDepth knob、Cycle_frame、unknown-delta
+esp、movseg/x87state、indirect profile、跨複合 relink、
+同溫度 A/B 翻預設定案。詳 HANDOFF §2.311。

@@ -466,6 +466,110 @@ for (const v of variants) {
     assert.ok((msMin.stats.jitBfs.blocklto.declineMultiSite || 0) >= 1, 'multiMinTotal=4 decline');
     cases++;
   }
+  // §2.311 chain-external side-exit：ext budget=0 使條件臂不併入複合，
+  // inline 樹以 exit leaf br 回分派（舊行為整棵 declineChainExternal）。
+  // 涵蓋 cond 雙路徑、jmp chain、frame esp delta、loop+exit、knob=0 回舊。
+  {
+    const seCases = [
+      // test cl,1; jne ARM; inc; ret; ARM inc; inc; ret（ecx=1 走 ARM，eax=2）
+      { name: 'se-cond-taken', callee: [0xf6,0xc1,1,0x75,2,0x40,RET,0x40,0x40,RET], eax: 2 },
+      // test cl,1; je ARM; inc; ret; ARM inc; inc; ret（ecx=1 走 fall，eax=1）
+      { name: 'se-cond-fall', callee: [0xf6,0xc1,1,0x74,2,0x40,RET,0x40,0x40,RET], eax: 1 },
+      // push ebp;mov ebp,esp;test cl,1;jne ARM;inc;pop ebp;ret;ARM inc;inc;pop ebp;ret（eax=2, esp/ebp 還原）
+      { name: 'se-frame', callee: [0x55,0x89,0xe5,0xf6,0xc1,1,0x75,3,0x40,0x5d,RET,0x40,0x40,0x5d,RET], eax: 2 },
+      // mov edx,3;L dec edx;jne L;test cl,1;jne ARM;inc;ret;ARM inc;inc;ret（eax=2）
+      { name: 'se-loop', callee: [0xba,3,0,0,0,0x4a,0x75,0xfd,0xf6,0xc1,1,0x75,2,0x40,RET,0x40,0x40,RET], eax: 2 },
+      // 深 cond nest=2 臂 external：test cl,1;je A;test cl,2;jne ARM;inc;ret;A inc;inc;ret;ARM incx3;ret（ecx=1 走 ARM，eax=3）
+      { name: 'se-deepcond', callee: [0xf6,0xc1,1,0x74,7,0xf6,0xc1,1,0x75,5,0x40,RET,0x40,0x40,RET,0x40,0x40,0x40,RET], eax: 3 },
+      // 巢狀 inner 條件臂 external：call INNER;inc;ret/INNER test cl,1;jne ARM;inc;ret;ARM inc;inc;ret（eax=3）
+      { name: 'se-nested', callee: [0xe8,2,0,0,0,0x40,RET,0xf6,0xc1,1,0x75,2,0x40,RET,0x40,0x40,RET], eax: 3 },
+    ];
+    for (const v of seCases) {
+      const { bytes } = build(46, v.callee);
+      const ai = mkCpu(bytes, false); ai.run(PROG);
+      assert.strictEqual(ai.S[0], v.eax, v.name + ' 直譯 eax');
+      for (const knob of [null, 0]) {
+        const bj = mkCpu(bytes, true, 'blocklto');
+        bj.ltoExtBlocks = 0; bj.ltoExtInstrs = 0;
+        if (knob === 0) bj.ltoSideExit = 0;
+        bj.run(PROG);
+        assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), v.name + ' knob=' + knob + ' 狀態');
+        const b = bj.stats.jitBfs.blocklto;
+        if (knob === null) assert.ok((b.sideExits || 0) >= 1 && b.inlinedCalls >= 1, v.name + ' side-exit inline counters ' + JSON.stringify(b));
+        else assert.ok((b.declineChainExternal || 0) >= 1, v.name + ' knob=0 declineChainExternal ' + JSON.stringify(b));
+        cases++;
+      }
+    }
+  }
+  // §2.311 se-jmp：callee inc; jmp rel32 ARM(0x2000, SMC 頁排除於複合);
+  // ARM inc; inc; ret。side-exit 後分派到 ARM 照常執行（eax=3）。
+  {
+    const a = new W.Asm(PROG);
+    a.call('CALLEE'); a.ret();
+    a.label('CALLEE'); a.put(0x40); a.jcc8(-1, 'ARM'); a.ret();
+    a.label('ARM'); a.put(0x40, 0x40, RET);
+    // 手工 rel32 版：call(5) ret(1) inc(1) jmp rel32(5) ret(1)，ARM 放 0x2000
+    const bytes = new Uint8Array(0x1003);
+    bytes.set([0xe8,1,0,0,0, RET, 0x40, 0xe9,0,0,0,0, RET], 0);
+    new DataView(bytes.buffer).setInt32(8, 0x2000 - (PROG + 12), true);
+    bytes.set([0x40,0x40,RET], 0x1000);
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], 3, 'se-jmp 直譯 eax');
+    for (const knob of [null, 0]) {
+      const bj = mkCpu(bytes, true, 'blocklto');
+      bj.smcPages = new Set([2]);
+      if (knob === 0) bj.ltoSideExit = 0;
+      bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'se-jmp knob=' + knob + ' 狀態');
+      const b = bj.stats.jitBfs.blocklto;
+      if (knob === null) assert.ok((b.sideExits || 0) >= 1, 'se-jmp sideExits ' + JSON.stringify(b));
+      else assert.ok((b.declineChainExternal || 0) >= 1, 'se-jmp knob=0 decline ' + JSON.stringify(b));
+      cases++;
+    }
+  }
+  // §2.311 cond 臂內巢狀 call inner side-exit（baseNest 回歸）：
+  // callee test cl,1; je R; call INNER; inc; R ret /
+  // INNER test cl,1; jne ARM; inc; ret; ARM inc; inc; ret（ecx=1，eax=3）
+  {
+    const callee = [0xf6,0xc1,1,0x74,7,0xe8,2,0,0,0,0x40,RET,0xf6,0xc1,1,0x75,2,0x40,RET,0x40,0x40,RET];
+    const { bytes } = build(46, callee);
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], 3, 'se-condnested 直譯 eax');
+    for (const knob of [null, 0]) {
+      const bj = mkCpu(bytes, true, 'blocklto');
+      bj.ltoExtBlocks = 0; bj.ltoExtInstrs = 0;
+      if (knob === 0) bj.ltoSideExit = 0;
+      bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'se-condnested knob=' + knob + ' 狀態');
+      const b = bj.stats.jitBfs.blocklto;
+      if (knob === null) assert.ok((b.sideExits || 0) >= 1, 'se-condnested sideExits ' + JSON.stringify(b));
+      cases++;
+    }
+  }
+  // §2.311 cond 臂內巢狀 alias 改寫 inner 返回位址（baseNest 回歸，舊公式
+  // alias br 漏算外層 cond nest）：callee test cl,1; je R; call INNER; R ret /
+  // INNER mov edx,ALT; mov [ebx],edx; ret（ebx=inner [esp]）/ ALT mov eax,0x1234; ret
+  {
+    const a = new W.Asm(PROG);
+    a.movi('ecx', 1); a.call('CALLEE'); a.ret();
+    a.label('CALLEE'); a.put(0xf6,0xc1,1); a.jcc8(4, 'R'); a.call('INNER');
+    a.label('R'); a.ret();
+    a.label('INNER');
+    const innerAt = a.here();
+    a.put(0xba,0,0,0,0, 0x89,0x13); a.ret();
+    a.label('ALT'); a.movi('eax', 0x1234); a.ret();
+    const { bytes } = a.finish();
+    const alt = PROG + bytes.length - 6;
+    const patched = Uint8Array.from(bytes);
+    new DataView(patched.buffer).setUint32(innerAt - PROG + 1, alt, true);
+    for (const enable of [null, 'blocklto']) {
+      const cpu = mkCpu(patched, true, enable);
+      cpu.S[3] = ESP0 - 8;   // ebx = inner 返回位址槽（outer call -4、inner call -4）
+      cpu.run(PROG);
+      assert.strictEqual(cpu.S[0], 0x1234, 'alias-condnested eax enable=' + enable);
+      cases++;
+    }
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

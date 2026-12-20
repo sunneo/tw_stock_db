@@ -4490,7 +4490,7 @@
       // (2) 展開上限 knob cpu.ltoMaxTotal/ltoMaxBlocks/ltoMaxConds（預設
       // 64/16/5＝原值）與 MultiSite knob cpu.ltoMultiSites/ltoMultiMinTotal
       // （預設 2/8＝原值），sampler env 對應、入 tcache key，A/B 定案。
-      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, neutral: 0, seg: 0, loops: 0, uniq: new Set() };
+      const acc = { total: 0, blocks: 0, conds: 0, rets: 0, espFrame: 0, nested: 0, leafExit: 0, neutral: 0, seg: 0, loops: 0, sideExits: 0, uniq: new Set() };
       const build = (cur, pathSeen, delta, ebpDelta, baseDelta, retFall, callDepth) => {
         if (trace.seen.has(cur)) throw 'declineCycle:trace';
         if (pathSeen.has(cur)) {
@@ -4502,7 +4502,16 @@
           return { loopBack: cur };
         }
         const csc = blocks.get(cur);
-        if (!csc) throw acc.blocks ? 'declineChainExternal' : 'declineExternal';
+        // §2.311 decline 一次審計批次一：ChainExternal 是 guard 未完成非本質限制——
+        // callee 臂後繼不在複合（collect budget/probe/accel/SMC 排除）時整棵 decline，
+        // 但該臂 guest 狀態（esp/flags/regs local 皆真值、返回位址在棧上）本就可
+        // side-exit：CUR=外部 eip br 回分派，外部區塊由分派器照常編譯/攔截/直譯，
+        // 與 alias/leaf-exit 同形。root 本身 external（acc.blocks=0）仍 decline
+        // （本體不在手上）。knob cpu.ltoSideExit=0 回舊 decline 供 A/B，入 tcache key。
+        if (!csc) {
+          if (acc.blocks && o.ltoSideExit !== 0) { acc.sideExits++; return { exitEip: cur }; }
+          throw acc.blocks ? 'declineChainExternal' : 'declineExternal';
+        }
         acc.blocks++; acc.total += csc.instrs.length; acc.uniq.add(cur);
         if (acc.blocks > (o.ltoMaxBlocks == null ? 16 : o.ltoMaxBlocks)) throw 'declineChainDepth';
         if (acc.total > (o.ltoMaxTotal == null ? 64 : o.ltoMaxTotal)) throw 'declineSize';
@@ -4542,20 +4551,20 @@
           const inner = build(lastI.target, seen2, delta - 4, null, delta - 4, csc.fall, callDepth + 1);
           const pops = new Set();
           const collectPops = (n) => {
-            if (n.loopBack != null) return;   // §2.310 loopBack 葉無出口 pop
+            if (n.loopBack != null || n.exitEip != null) return;   // §2.310 loopBack／§2.311 side-exit 葉無出口 pop（exit 路徑 br 分派不續 cont）
             if (n.pop != null) { pops.add(n.pop); return; }
             if (n.cc != null) { collectPops(n.tChild); collectPops(n.fChild); return; }
             if (n.call) { if (n.call.cont) collectPops(n.call.cont); else pops.add(n.call.pop); return; }
             collectPops(n.child);
           };
           collectPops(inner);
-          if (pops.size !== 1) throw 'declineNestedMultiPop';
-          const pop = [...pops][0];
+          if (pops.size > 1) throw 'declineNestedMultiPop';
+          const pop = pops.size ? [...pops][0] : 0;   // §2.311 inner 全 side-exit：cont 不可達，pop 任意
           // cont 整段追到 ret 優先（fall 只 inline 一份）；追不到（cont 太大/迴圈/
           // external/esp）改 leaf-exit：inner inline 後 CUR=innerFall 回分派，
           // cont 由分派器照常處理——真實 callee 多半 call 後還有大段本體，
           // 要求整段入樹會讓巢狀 inline 幾乎全滅（q368bw nested 成功 0）。
-          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, neutral: acc.neutral, seg: acc.seg, loops: acc.loops, uniq: new Set(acc.uniq) };
+          const snap = { total: acc.total, blocks: acc.blocks, conds: acc.conds, rets: acc.rets, espFrame: acc.espFrame, nested: acc.nested, leafExit: acc.leafExit, neutral: acc.neutral, seg: acc.seg, loops: acc.loops, sideExits: acc.sideExits, uniq: new Set(acc.uniq) };
           let cont = null;
           try { cont = build(csc.fall, seen2, delta + pop, null, baseDelta, retFall, callDepth); }
           catch (e) {
@@ -4587,6 +4596,7 @@
         if (acc.neutral) { ltoCtr.neutralInlined = (ltoCtr.neutralInlined || 0) + 1; ltoCtr.neutralInstrs = (ltoCtr.neutralInstrs || 0) + acc.neutral; }
         if (acc.seg) { ltoCtr.segInlined = (ltoCtr.segInlined || 0) + 1; ltoCtr.segInstrs = (ltoCtr.segInstrs || 0) + acc.seg; }   // §2.307
         if (acc.loops) { ltoCtr.loopInlined = (ltoCtr.loopInlined || 0) + 1; ltoCtr.loopBacks = (ltoCtr.loopBacks || 0) + acc.loops; }   // §2.310
+        if (acc.sideExits) { ltoCtr.sideExitInlined = (ltoCtr.sideExitInlined || 0) + 1; ltoCtr.sideExits = (ltoCtr.sideExits || 0) + acc.sideExits; }   // §2.311
       }
       // §2.310 loopTargets：有 loopBack 指向的 head 區塊，emit 時以 wasm
       // loop 包住其子樹。loops 堆疊記 {eip,nest}（nest＝head 的 cond nest），
@@ -4600,7 +4610,14 @@
           if (n.call) { walk(n.call.inner); walk(n.call.cont); return; }
           walk(n.child); };
         walk(root); }
-      const emitNode = (node, nest, joins, loops, loopsInJoin) => {
+      const emitNode = (node, nest, joins, loops, loopsInJoin, baseNest) => {   // §2.311 baseNest=外層 cond nest 累計（dispatch br 深度）
+        if (node.exitEip != null) {
+          // §2.311 side-exit 葉：CUR=外部 eip br 回分派 loop（跳出 cond nest＋
+          // join 層＋分派 if＋loop 層），與 call leaf-exit 同深度公式
+          emit(op.i32_const(node.exitEip)); emit(op.local_set(CUR));
+          emit(op.br(nest + baseNest + joins + depth + 2 + loops.length));
+          return;
+        }
         if (node.loopBack != null) {
           const head = loops[loops.length - 1];
           emit(op.br(nest - head.nest));
@@ -4609,7 +4626,7 @@
         const wrapLoop = loopTargets.has(node.eip) && !loops.some((l) => l.eip === node.eip);
         if (wrapLoop) { emit(op.loop); loops = [...loops, { eip: node.eip, nest }]; loopsInJoin++; }
         const csc = node.sc;
-        fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + joins + depth + 4 + loops.length);
+        fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + baseNest + joins + depth + 4 + loops.length);
         const s0 = startOf.get(node.eip);
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         for (let q = 0; q < upto; q++) {
@@ -4628,7 +4645,7 @@
           emit(op.local_get(ESP)); emit(op.i32_const(4 + node.pop - rel)); emit(op.i32_add); emit(op.local_set(ESP));
           emit(op.local_get(NEXT)); emit(op.i32_const(node.retFall)); emit(op.i32_ne); emit(op.if_void);
           emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-          emit(op.br(nest + joins + depth + 3 + loops.length));
+          emit(op.br(nest + baseNest + joins + depth + 3 + loops.length));
           emit(op.end);
           emit(op.br(nest + loopsInJoin));
           if (wrapLoop) emit(op.end);
@@ -4638,9 +4655,9 @@
           if (node.cc === 10 || node.cc === 11) pfMaterialize();
           condEmit(emit, node.cc); emit(op.local_set(TK));
           emit(op.local_get(TK)); emit(op.if_void);
-          emitNode(node.tChild, nest + 1, joins, loops, loopsInJoin);
+          emitNode(node.tChild, nest + 1, joins, loops, loopsInJoin, baseNest);
           emit(op.else);
-          emitNode(node.fChild, nest + 1, joins, loops, loopsInJoin);
+          emitNode(node.fChild, nest + 1, joins, loops, loopsInJoin, baseNest);
           emit(op.end);
           if (wrapLoop) emit(op.end);
           return;
@@ -4651,21 +4668,21 @@
           emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
           emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(node.call.innerFall)); emit(op.i32_store(0));
           emit(op.block);
-          emitNode(node.call.inner, 0, joins + 1, loops, 0);
+          emitNode(node.call.inner, 0, joins + 1, loops, 0, baseNest + nest);
           emit(op.end);
           eaCacheKey = null;
-          if (node.call.cont) { emitNode(node.call.cont, nest, joins, loops, loopsInJoin); if (wrapLoop) emit(op.end); return; }
+          if (node.call.cont) { emitNode(node.call.cont, nest, joins, loops, loopsInJoin, baseNest); if (wrapLoop) emit(op.end); return; }
           // leaf-exit：CUR=innerFall br 回分派 loop（跳出 cond nest＋join 層＋分派 if）
           emit(op.i32_const(node.call.innerFall)); emit(op.local_set(CUR));
-          emit(op.br(nest + joins + depth + 2 + loops.length));
+          emit(op.br(nest + baseNest + joins + depth + 2 + loops.length));
           if (wrapLoop) emit(op.end);
           return;
         }
-        emitNode(node.child, nest, joins, loops, loopsInJoin);
+        emitNode(node.child, nest, joins, loops, loopsInJoin, baseNest);
         if (wrapLoop) emit(op.end);
       };
       emit(op.block);   // join：多出口 ret 葉收斂點，之後 fall 只 inline 一份
-      emitNode(root, 0, 0, [], 0);
+      emitNode(root, 0, 0, [], 0, 0);
       emit(op.end);
       eaCacheKey = null;   // 條件臂 tee 不得跨 join 被 fall 命中
       const fsc = blocks.get(fall);
@@ -4922,7 +4939,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 36;   // v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 37;   // v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -4945,6 +4962,7 @@
     mix(cpu.ltoMaxConds == null ? 5 : cpu.ltoMaxConds);
     mix(cpu.ltoMultiSites == null ? 2 : cpu.ltoMultiSites);
     mix(cpu.ltoMultiMinTotal == null ? 8 : cpu.ltoMultiMinTotal);
+    mix(cpu.ltoSideExit === 0 ? 0 : 1);   // §2.311 blocklto side-exit knob 入 key
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -5027,7 +5045,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。

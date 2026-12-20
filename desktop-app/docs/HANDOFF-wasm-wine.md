@@ -4473,3 +4473,80 @@ wav WinQuake RMS 中位 50/71 小聲未關、Diablo RMS 中位 1075。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto cycle 已實作、展開放寬
 stall 待定位，預設上限維持）。
+
+
+## §2.311 decline 一次審計＋批次一 side-exit（覆蓋 16%→42%）（2026-12-20 19:xx 輪）
+
+依使用者指示先把所有 decline reason 一次分類（guard 未完成／
+本質限制、樣本形狀、預估增量），再依增量批次放行，不一輪
+只放一種。量測基準 WinQuake q374a1 冷跑（callBlocks 5141、
+inlined 815=15.9%）；counters 有重疊（declineCondTree 子集、
+declineNotRet 雙計），增量為上界。
+
+| reason | q374a1 | 分類 | 處置（批次） |
+|---|---|---|---|
+| declineChainExternal | 1632 | guard 未完成：callee 臂後繼不在複合（collect budget/probe 擠出、accel/SMC 排除）整棵 decline，但臂上 guest 狀態（esp/flags/regs local 真值、返回位址在棧）本可 side-exit 回分派 | 批次一（本輪）：exit leaf |
+| declineExternal | 851 | guard 未完成（collect all-or-nothing） | 批次二：partial collect 只併 root 單區塊、臂走 side-exit |
+| declineMultiSite | 565 | guard 未完成（成本模型粗：sites>2 且 total>8） | 批次二：熱度/總量成本模型或 knob A/B |
+| declineNotRetCall | 393 | 本質限制（暫）：calli 間接目標動態 | 需 indirect target profile（pgo 線）+runtime guard |
+| declineSize/CondDepth | 384/278 | guard 未完成（上限＋§2.310 深 cond stall 疑 bug） | 批次三：先 bisect/fuzz 深 cond 再談放寬 |
+| declineNestedDepth | 121 | guard 未完成（callDepth>=2 上限） | 批次四：knob 化 A/B |
+| declineNotRetOther | 100 | 本質限制多數（int/jmpi/retf） | int 可 side-exit 式處理待樣本分桶 |
+| declineCycle_trace/frame | 95/57 | trace 本質（遞迴）；frame guard 未完成（跨 inner join back-edge） | frame 批次四 |
+| declineEsp movEsp/aluEspAlign/movseg/x87state | 41/31/14/4 | guard 未完成（unknown-delta 狀態可解 movEsp/align；movseg 待差分；x87state 白名單漏） | 批次四 |
+| declineBudget/Depth/ChainDepth、Cycle_delta/ebp | 0 | 上限未綁／量為零 | 不動 |
+| extDeclineBudget/Big/ProbeBudget | 5527/4517/706 | guard 未完成（all-or-nothing＋排擠；§2.308/309 加倍無效已定案） | partial collect 取代整包 |
+| extDeclineDecode/Accel/Smc | 50/0/0 | 本質限制（正確排除） | side-exit 覆蓋 accel/SMC 臂形狀 |
+| superblock declineCond、pgo declineLayout、heuristic declineShape、lazyflags partialNeed | — | guard 未完成（分支 profile／家族／partial 物化未做） | 既定順序平行線 |
+
+- **批次一 side-exit leaf**：build 遇不在複合的後繼（acc.blocks>0）
+  不再 throw declineChainExternal，改 exit leaf，emit CUR=外部
+  eip br 回分派 loop（外部區塊由分派器照常編譯/accel 攔截/
+  SMC 直譯）；root 本身 external 仍 decline。inner 全 side-exit
+  時 pops 空集放行（cont 不可達）。knob cpu.ltoSideExit
+  （sampler SAMPLER_LTO_SIDE_EXIT，=0 回舊 decline 供 A/B、
+  入 tcache key），TCACHE v37。counters sideExits/sideExitInlined。
+- **baseNest br 深度修正（重要）**：首版 WinQuake b 臂 guest
+  早停（busy 2.59 秒、無 demo、wav 空）。根因：巢狀 call 在
+  cond 臂內時 inner 樹 dispatch br（side-exit/alias/fuel/
+  leaf-exit）漏算外層 cond nest——alias 路徑罕走未暴露，
+  side-exit 高頻走才暴露。emitNode 加 baseNest 累計修正四處
+  公式；差分補 cond 臂內巢狀 side-exit 與 alias mismatch 案。
+  教訓：同 tag tcache 目錄重用會 hit 壞 bytes，A/B 換 tag 冷跑。
+- **VM 差分先行**：基線 371→389 綠（cond 雙路徑/jmp rel32
+  SMC 頁/frame esp delta/loop+exit/巢狀/deep cond/cond 臂內
+  巢狀 side-exit+alias、knob=0 declineChainExternal）才送回
+  worker（分塊 sha256 一致），worker 七概念差分＋subset 2705 綠。
+- **WinQuake 冷跑交替 A/B**（tiered+regpromo+blocklto、每跑
+  新 tcache、worker375、c=sideExit0/d=sideExit1）：
+
+| 跑 | inlined/callBlocks | sideExits | ChainExternal | busy 秒 | demo median 秒/幀 |
+|---|---|---|---|---|---|
+| c1 | 791/4949 (16.0%) | — | 1598 | 28.95 | 0.987（n=9，host load 99%） |
+| d1 | 2327/5552 (41.9%) | 3348 | 0 | 30.52 | 0.476（n=21） |
+| c2 | 934/5662 (16.5%) | — | 1796 | 30.31 | 0.419（n=23） |
+| d2 | 2355/5617 (41.9%) | 3378 | 0 | 32.39 | 0.388（n=25） |
+
+  覆蓋跳一級（16%→42%）；busy d 兩跑較高但進度段更深
+  （frames n21/25 vs 9/23）、median 混合，host load 漂移
+  不宣稱秒數。declineSize/CondDepth 上升（353→547、
+  266→486）是 DFS 不再被 ChainExternal 截斷、探索更深臂
+  暴露的下一道門，與審計批次三一致。blocklto 仍未翻產品
+  預設（覆蓋已足，待同溫度秒數 A/B 定案）。
+- Diablo d 臂跨應用：inlined 2285/7764（29.4%）、
+  sideExitInlined 1734、busy 18.5 秒、town 截圖乾淨
+  （hidden_files/r375/d375town.png 目視）、wav RMS 中位 602。
+  WinQuake q36 截圖 demo+HUD 乾淨（r375/q375.png）、wav
+  RMS 中位 83-90 小聲未關。
+
+下一步（依審計批次，平行獨立 flag/commit、A/B 一次一變數）：
+(1) partial collect root（External 851）＋MultiSite 成本
+模型（565）。(2) 深 cond stall bisect/fuzz（Size/CondDepth
+前提）。(3) pgo 分支方向 profile＋superblock 熱邊、
+heuristic 家族、lazyflags partialNeed 平行線。(4) 同溫度
+A/B 翻 blocklto 預設定案。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto side-exit 已實作預設開
+於 blocklto 內、覆蓋 42%）。
