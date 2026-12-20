@@ -229,3 +229,16 @@ sites×total 成本上限放行小複製。VM 差分先行 394→401 綠。
 bisect、NestedDepth knob、Cycle_frame、unknown-delta esp、
 movseg/x87state、indirect profile、跨複合 relink、同溫度
 A/B 翻預設定案。詳 HANDOFF §2.313。
+
+
+§2.314 MultiSite 成本模型：sites×total<=cpu.ltoMultiCostCap
+（預設 128、knob=0 回 sites 一刀切、sampler
+SAMPLER_LTO_MULTI_COST、入 tcache key、TCACHE v40）。
+WinQuake 冷跑交替 A/B 覆蓋 45.1/44.7%→56.6/56.8%、
+declineMultiSite 689/706→110、multiCostInlined 610/640，
+busy/median 漂移不宣稱秒數，128 預設定案。Diablo
+32.0%→35.9%、declineMultiSite 437→153。VM 差分先行
+401→407 綠。未完成依審計批次：深 cond stall bisect、
+NestedDepth knob、Cycle_frame、unknown-delta esp、
+movseg/x87state、indirect profile、跨複合 relink、同溫度
+A/B 翻預設定案。詳 HANDOFF §2.314。

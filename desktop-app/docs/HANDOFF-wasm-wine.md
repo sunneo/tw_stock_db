@@ -4670,3 +4670,59 @@ modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
 heuristic/blocklto 微調中（blocklto side-exit＋partial
 collect＋defer claim 已實作預設開於 blocklto 內、WinQuake
 覆蓋約 45%）。
+
+
+## §2.314 blocklto MultiSite 成本模型 sites×total<=128（覆蓋 45%→57%）（2026-12-20 20:xx 輪）
+
+- **成本模型**：§2.313 分桶（WinQuake declineMultiSite
+  671-706 中 total<=16 約 54%、Diablo 437 中 total>32 242）
+  證明 sites>2 一刀切誤殺小複製。放行改成本上限
+  sites×total<=cpu.ltoMultiCostCap（預設 128：total16 至多
+  8 站、total32 至多 4 站、total64 仍 2 站）；knob=0 回
+  sites 一刀切供 A/B（sampler SAMPLER_LTO_MULTI_COST、入
+  tcache key），TCACHE v40。成本放行計 multiCostInlined，
+  decline 分桶保留。
+- **VM 差分先行**：基線 401→407 綠（4×10 成本放行、邊界
+  4×32=128 放行/4×33=132 decline、3×48=144 decline/
+  cap144 放行、cap39 decline、runtime 全一致；既有
+  §2.310/§2.313 decline 案改 knob=0 量舊規則）才送回
+  worker（分塊 sha256 一致），worker 七概念差分＋subset
+  2705 綠、bundle worker378 重建。
+- **WinQuake 冷跑交替 A/B**（tiered+regpromo+blocklto、每跑
+  新 tcache、a=cost0/b=cost128）：
+
+| 跑 | inlined/callBlocks | multiCost | declineMultiSite | busy 秒 | demo median 秒/幀 |
+|---|---|---|---|---|---|
+| a1 | 2491/5528 (45.1%) | — | 689 | 30.71 | 0.542（n=20） |
+| b1 | 3084/5445 (56.6%) | 610 | 110 | 30.98 | 0.563（n=15） |
+| a2 | 2479/5541 (44.7%) | — | 706 | 31.19 | 0.502（n=19） |
+| b2 | 3148/5541 (56.8%) | 640 | 110 | 32.53 | 0.465（n=19） |
+
+  覆蓋 +11.5/+12.1 個百分點、inlinedInstrs +11477/+12505、
+  declineMultiSite 689/706→110（殘 total>32 75 為主，成本
+  上限正確擋大複製）、declineExternal 持平；busy/median
+  進度段與宿主負載漂移（b2 hostLoadBefore 9.8%）不宣稱
+  秒數。costCap 128 預設定案開於 blocklto 內，blocklto
+  仍未翻產品預設（待同溫度秒數 A/B）。
+- Diablo b 臂跨應用：inlined 2765/7710（35.9%，§2.313
+  32.0%）、multiCost 309、declineMultiSite 437→153
+  （total>32 126）、busy 19.13 秒、town median 0.078
+  秒/幀（>44s n=17，僅記錄）、截圖 Tristram+HUD 乾淨
+  （hidden_files/r378/d378town.png 目視）、wav peak 26299
+  但 rmsMedian 0（多數秒靜音段，未宣稱聲音正常）。
+  WinQuake q36 截圖 demo+HUD 乾淨（r378/q378.png）、wav
+  RMS 中位 61/99 小聲未關。
+
+下一步（依審計批次，平行獨立 flag/commit、A/B 一次一變數）：
+(1) 深 cond stall bisect/fuzz（Size 549-584/CondDepth
+483-493 前提，覆蓋升後更值得）。(2) pgo 分支方向
+profile＋superblock 熱邊、heuristic 家族、lazyflags
+partialNeed 平行線。(3) 同溫度 A/B 翻 blocklto 預設定案
+（覆蓋 57% 後秒數差應更可量）。(4) declineExternal
+887-896/Size/CondDepth 下一輪審計增量排序。
+領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push；他人
+modified 檔與 dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto side-exit＋partial
+collect＋defer claim＋MultiSite 成本模型已實作預設開於
+blocklto 內、WinQuake 覆蓋約 57%）。

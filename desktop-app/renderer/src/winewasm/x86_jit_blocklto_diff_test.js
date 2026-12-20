@@ -453,7 +453,7 @@ for (const v of variants) {
     a.label('CALLEE'); a.put(...Array(11).fill(0x40), RET);
     const msBytes = a.finish().bytes;
     const aiM = mkCpu(msBytes, false); aiM.run(PROG);
-    const msDef = mkCpu(msBytes, true, 'blocklto'); msDef.run(PROG);
+    const msDef = mkCpu(msBytes, true, 'blocklto'); msDef.ltoMultiCostCap = 0; msDef.run(PROG);   // §2.314 成本模型預設放行，knob=0 回 sites 一刀切
     assert.strictEqual(msDef.S[0], aiM.S[0], 'multiSite default runtime eax');
     assert.ok((msDef.stats.jitBfs.blocklto.declineMultiSite || 0) >= 1, 'multiSite default decline');
     cases++;
@@ -461,7 +461,7 @@ for (const v of variants) {
     assert.strictEqual(msWide.S[0], aiM.S[0], 'multiSites=8 runtime eax');
     assert.ok(msWide.stats.jitBfs.blocklto.inlinedCalls >= 1, 'multiSites=8 應 inline');
     cases++;
-    const msMin = mkCpu(msBytes, true, 'blocklto'); msMin.ltoMultiMinTotal = 4; msMin.run(PROG);
+    const msMin = mkCpu(msBytes, true, 'blocklto'); msMin.ltoMultiMinTotal = 4; msMin.ltoMultiCostCap = 0; msMin.run(PROG);
     assert.strictEqual(msMin.S[0], aiM.S[0], 'multiMinTotal=4 runtime eax');
     assert.ok((msMin.stats.jitBfs.blocklto.declineMultiSite || 0) >= 1, 'multiMinTotal=4 decline');
     cases++;
@@ -672,7 +672,7 @@ for (const v of variants) {
     const bytes = a.finish().bytes;
     const ai = mkCpu(bytes, false); ai.run(PROG);
     assert.strictEqual(ai.S[0], 36, 'multisite 直譯 eax');
-    const cpu = mkCpu(bytes, true, 'blocklto'); cpu.run(PROG);
+    const cpu = mkCpu(bytes, true, 'blocklto'); cpu.ltoMultiCostCap = 0; cpu.run(PROG);   // §2.314 knob=0 量 decline 分桶
     const b = cpu.stats.jitBfs.blocklto;
     assert.ok((b.declineMultiSite || 0) >= 1, 'multisite decline counter');
     assert.ok((b.declineMultiSite_totalLe16 || 0) >= 1, 'multisite totalLe16 桶');
@@ -683,6 +683,31 @@ for (const v of variants) {
     assert.ok((wide.stats.jitBfs.blocklto.inlinedCalls || 0) >= 1, 'multisite 放寬後 inline');
     assert.strictEqual(wide.S[0], 36, 'multisite 放寬 runtime eax');
     cases++;
+  }
+  // §2.314 MultiSite 成本模型 sites×total<=128（預設）：4 站
+  // total=10 成本 40 放行 inline＋multiCostInlined；邊界 4×32=128
+  // 放行、4×33=132 decline；3 站 total=48 成本 144 decline、
+  // cap=144 放行。runtime 全與直譯一致（eax=sites×(total-1)）。
+  {
+    const mk = (sites, total) => {
+      const a = new W.Asm(PROG); a.movi('eax', 0);
+      for (let i = 0; i < sites; i++) a.call('CALLEE');
+      a.ret(); a.label('CALLEE'); a.put(...Array(total - 1).fill(0x40), RET);
+      return a.finish().bytes;
+    };
+    for (const [sites, total, cap, inline] of [[4, 10, null, true], [4, 32, null, true], [4, 33, null, false], [3, 48, null, false], [3, 48, 144, true], [4, 10, 39, false]]) {
+      const bytes = mk(sites, total);
+      const ai = mkCpu(bytes, false); ai.run(PROG);
+      const cpu = mkCpu(bytes, true, 'blocklto');
+      if (cap != null) cpu.ltoMultiCostCap = cap;
+      cpu.run(PROG);
+      const b = cpu.stats.jitBfs.blocklto;
+      assert.strictEqual(cpu.S[0], ai.S[0], `multicost ${sites}x${total} cap=${cap} runtime eax`);
+      assert.strictEqual(ai.S[0], sites * (total - 1), `multicost ${sites}x${total} 直譯 eax`);
+      if (inline) assert.ok((b.multiCostInlined || 0) >= 1, `multicost ${sites}x${total} cap=${cap} 應成本放行`);
+      else assert.ok((b.declineMultiSite || 0) >= 1, `multicost ${sites}x${total} cap=${cap} 應 decline`);
+      cases++;
+    }
   }
   // accel 目標排除（與 BFS 規則相同）
   {
