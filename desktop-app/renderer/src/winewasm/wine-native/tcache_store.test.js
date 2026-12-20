@@ -67,6 +67,19 @@ test('preload：只收現行版、舊版刪後端、lastUsed 序', async () => {
   assert.ok(!be.m.has('tc1-old'), '舊版條目已刪');
 });
 
+test('preload 背景化：不覆蓋執行期已 put 的同 key', async () => {
+  const be = fakeBackend([
+    { key: 'tc2-a', bytes: new Uint8Array(10).fill(1), escRecs: [], reexec: false, lastUsed: 100 },
+    { key: 'tc2-b', bytes: new Uint8Array(10).fill(2), escRecs: [], reexec: false, lastUsed: 200 },
+  ]);
+  const tc = createTcache({ version: 2, backend: be });
+  tc.put('tc2-a', ent(10, 9));   // guest 先編譯 put（背景 preload 完成前）
+  const n = await tc.preload();
+  assert.strictEqual(n, 1, '只計新插入的 b');
+  assert.strictEqual(tc.get('tc2-a').bytes[0], 9, 'a 保留執行期新條目');
+  assert.strictEqual(tc.get('tc2-b').bytes[0], 2);
+});
+
 test('export/import 整包往返＋損壞/版本不符拒絕', async () => {
   const a = createTcache({ version: 3 });
   a.put('tc3-1111', ent(64, 7)); a.put('tc3-2222', ent(32, 9));

@@ -399,3 +399,6 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **量測**：Diablo 50 秒同腳本 A/B/A（defer250/0/250）town 本體（>47 秒、town3 截圖證 Tristram+HUD）median 0.071/0.081/0.074 秒/幀，defer 中性、wasm bytes 72.6->45.0MB；>36-44 秒口徑含 loading（town1 截圖為 loading 進度條）median 約 0.09-0.10 不可當 town。town 距 0.05 仍遠，p90 約 0.23 秒/幀，1.3-1.5 秒確定性 gap 在 loading/walk 轉場。
 - **實作**：sampler tcache 預載改 lazy（`SAMPLER_TCACHE_LAZY=1`，預設舊行為）：啟動只 readdir 建 key 索引，命中才 sync 讀條目進 Map；未命中約 40% 永不讀。產品端 IndexedDB preload 同理可背景化（未做）。
 - **結果**：preloadMs 3305->48.5ms、firstSlice 4.57->1.25 秒、enter-game 提早約 1.9 秒；town median 漂移內、busy +0.7 秒（sync 讀攤入執行期）。
+### §2.277 產品端 tcache preload 背景化（worker_entry.js／tcache_store.js）
+- **實作**：`web/worker_entry.js` 不再 await IndexedDB preload 才跑 guest——preload 背景進行、完成才 post TCACHE 統計；`msg.tcachePreloadBg=false` 回舊 await（A/B）。importBundle（FAP 整包）維持同步先行。`tcache_store.js` preload 跳過 map 已有 key：背景期間 guest 先編譯 put 的同 key 較新，不覆蓋、不動 LRU 序；新測試覆蓋（tcache_store 8 項）。
+- **預期收益**：啟動省 preload 全量讀時間（sampler 同型量測 preloadMs 3305ms、§2.274 產品口徑約 1.5-1.8 秒、利用率約 48%）；代價是 preload 完成前命中的區塊先編譯一次（put 後 preload 跳過，正確性不依賴快取）。真瀏覽器 IndexedDB 實測待發版後驗。

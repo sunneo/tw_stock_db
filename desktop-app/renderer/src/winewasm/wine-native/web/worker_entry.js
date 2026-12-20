@@ -333,11 +333,14 @@ async function runConsole(msg, post) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
       tcache = createTcache({ version, maxBytes: msg.tcacheMaxBytes || undefined, backend: createIndexedDbBackend({}) });
-      const pre = await tcache.preload();
       let imp = 0;
       if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }
-      const s = tcache.stats();
-      post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + ' preloadMs=' + s.preloadMs + '\n' });
+      // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
+      // 不再擋啟動；preload 完成前 miss 先編譯 put，preload 不覆蓋同 key（tcache_store）。
+      // msg.tcachePreloadBg=false 回舊 await 行為（A/B）。
+      const reportPre = (pre) => { const s = tcache.stats(); post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + ' preloadMs=' + s.preloadMs + '\n' }); };
+      if (msg.tcachePreloadBg === false) reportPre(await tcache.preload());
+      else tcache.preload().then(reportPre, () => reportPre(0));
     } catch (e) { tcache = null; post({ type: 'stderr', text: 'TCACHE disabled: ' + String(e && e.message || e) + '\n' }); }
   }
   if (globalThis.__winePhase) globalThis.__winePhase('setupDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）

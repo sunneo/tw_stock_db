@@ -75,6 +75,7 @@ function createTcache(opts = {}) {
       for (const r of rows) {
         if (!r || typeof r.key !== 'string') continue;
         if (!r.key.startsWith(prefix)) { backendDel(r.key); continue; }
+        if (map.has(r.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新，不覆蓋也不動 LRU 序
         if (insert(r.key, r, false)) stats.preloaded++;
       }
       stats.preloadMs = now() - t0;

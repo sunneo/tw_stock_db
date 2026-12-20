@@ -3600,3 +3600,11 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **回歸**：prot24、pcm_bridge 9 綠；sampler 由 d337e 實跑 50 秒驗證（--check 不支援回 usage rc2，非語法錯）。
 - **未關**：Diablo town 破 0.05（trap 派送/StretchDIBits present）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；產品端 preload 背景化；Huffman idiom；tail OOB。
 - **下一步**：(1) 產品端 tcache preload 背景化（先跑 guest、miss 先編譯、preload 完成後命中）。(2) town present 路徑：StretchDIBits 1024x768 upscale 成本拆解/native-size present。(3) trap 派送瘦身（Peek/Cursor/GetProp 合併 fast path）。黑 fade/靜音、Huffman、tail OOB 並行排隊。
+
+## 2.277 產品端 tcache preload 背景化：啟動不再等 IndexedDB 全量讀（2026-12-20 08:4x 輪，Muse 推進）
+
+- **實查**：worker HEAD 8b89d1902（§2.276）、主 repo PATCH_VERSION=806 不變，不搶發、未 push。他人 modified 檔（build-assistant/judge-core/sqlite-engine 等）與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **實作**：`web/worker_entry.js` preload 改背景（完成才 post TCACHE 統計、`msg.tcachePreloadBg=false` 回舊 await A/B、importBundle 維持同步）；`tcache_store.js` preload 跳過執行期已 put 的同 key（不覆蓋較新條目、不動 LRU 序）。bundle worker322.js 1027385 bytes。預期啟動省約 1.5-3.3 秒（§2.276 sampler preloadMs 3305、§2.274 約 1.5-1.8 秒、利用率約 48%）；preload 完成前 miss 先編譯，正確性不依賴快取。真瀏覽器 IndexedDB 計時未驗（sampler 後端為檔案、Node 無 IndexedDB），待發版後實測。
+- **驗證**：tcache_store 8 項（含新背景 preload 不覆蓋測試）、prot24、pcm9 綠。Diablo 50 秒同腳本（worker322、thr50、defer250、tcache228 暖、host load 10.6%→3.9%）：busy 16.80 秒、town 本體 >47 秒 median 0.077 秒/幀 p90 0.173（§2.276 A/B/A 0.071/0.081/0.074 漂移內，不宣稱 fps 變化）、enter-game 30.61 秒、tcacheHits 4514/misses 10、failed 0。截圖 goal files diablo-town3/name-2026-12-20-338.png 目視乾淨（Tristram+HUD、Enter Name 無條紋無殘字）。
+- **未關**：Diablo town 破 0.05（StretchDIBits 279 次 965ms、trap 派送）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
+- **下一步**：(1) town present：StretchDIBits 1024x768 upscale 成本拆解/native-size present。(2) trap 派送瘦身（Peek/Cursor/GetProp 合併 fast path）。(3) WinQuake span 群 idiom。黑 fade/靜音、Huffman、tail OOB 並行排隊。
