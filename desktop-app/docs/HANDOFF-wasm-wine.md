@@ -4856,3 +4856,67 @@ heuristic/blocklto 微調中（blocklto multiCost 128 定案
   superblock/pgo/heuristic/blocklto 微調中。下一步佇列：
   blocklto 成本側（maxTotal 下修／hits 門檻／side-exit
   分桶）、pgo 熱邊、heuristic 家族、winecfg。
+
+## §2.318 blocklto maxTotal 下修 A/B：64 維持、展開量非成本門（2026-12-20 21:xx 輪）
+
+- **方法**：接 §2.316（multiCost 非成本門）查展開上限。
+  只切一個變數 maxTotal（a=64 現預設、b=32），兩臂皆
+  tiered,regpromo,blocklto、各自冷跑建 tcache 後交替
+  a1/b1/a2/b2 共用各自 tcache，median+p90+busy+compileMs
+  同表。hostLoadBefore WinQuake 17-35%（b2 後 82% 尖峰）、
+  Diablo 5-53%，漂移大、n 小，秒數只作方向不宣稱精確差。
+  本輪裝置 unsandboxed exec 2 次（WinQuake/Diablo 各一，
+  合併 build+七概念 diff+六跑）；Diablo b2 因單次 exec
+  300 秒上限未跑完，如實缺一臂第二對，不加跑第三次。
+- **WinQuake**（demo >28s，warmed）：
+
+| 跑 | busy 秒 | median 秒/幀 | p90 | compileMs |
+|---|---|---|---|---|
+| a1(64) | 28.52 | 0.678（n=17） | 1.096 | 5767 |
+| b1(32) | 28.53 | 0.764（n=13） | 1.240 | 5338 |
+| a2(64) | 27.91 | 0.804（n=9） | 3.199 | 4252 |
+| b2(32) | 27.10 | 1.434（n=8） | 2.866 | 4484 |
+
+  冷跑 a/b：compileMs 12350→12429 不降，compiled
+  2529→2572，inlined 2782/4926→2587/5135，
+  inlinedInstrs 48728→37303（-23%），declineSize
+  487→1451，sideExits 3719→3359。砍掉近四分之一展開
+  指令量，冷編譯成本幾乎不動——展開量不是成本主體。
+  warmed median 兩對皆 b 劣（b2 受 host 尖峰污染，
+  只作輔證），busy 混合。
+- **Diablo**（town >40s，warmed）：a1 busy 16.20、
+  median 0.055（n=38）、compileMs 5074；b1 busy 16.44、
+  median 0.063（n=58）、compileMs 4840；a2 busy 15.91、
+  median 0.056（n=53）、compileMs 4345；b2 未跑完（上）。
+  冷跑 compileMs 10129→10893（但冷跑 tcache hits
+  a 516/b 1595 不對稱，冷比較受污染，只記錄），
+  inlined 2405/7071→2176/7299、declineSize 390→1906。
+  warmed 唯一完整對 b busy/median 皆不優。
+- **定案**：maxTotal 64 維持，不下修；blocklto 仍不翻
+  產品預設。multiCost（§2.316）與 maxTotal 兩刀都證明
+  「砍展開量」不省編譯成本，成本主體在 collect/probe
+  掃描側：WinQuake 冷跑 extSeeds ~15.0-15.3k、
+  extPartialDeferredDeclined ~8.6-8.8k、extDeclineBudget
+  ~6.2k，兩臂幾乎不變。下一步成本側改查：(1) 只對熱
+  call site inline 的 hits 門檻（減少 collect 觸發面，
+  不是減少展開量）；(2) side-exit 率分桶；(3) collect/
+  probe 掃描成本計入 compileMs 的比例與早退條件。
+- 七概念差分全綠（blocklto 407 案、heuristic 423 案、
+  lazyflags 261 值等）；q36 demo+HUD、Diablo town 截圖
+  目視乾淨；WinQuake wav RMS 中位 38-94 小聲未關、
+  Diablo rmsMax ~4.5-5.4k。無程式碼改動（純量測＋定案）。
+  本輪量測腳本 muse-wine-assets/_r383/run.py（單次
+  unsandboxed 合併六跑，300 秒上限下 Diablo 缺 b2，
+  下輪腳本應縮短單臂或拆冷/暖）。
+
+下一步（平行獨立 flag/commit、A/B 一次一變數）：
+(1) blocklto hits 門檻／side-exit 分桶／collect 成本。
+(2) 深 cond stall bisect/fuzz。(3) pgo 分支方向
+profile＋superblock 熱邊、heuristic 家族、lazyflags
+partialNeed。(4) winecfg 設定頁。
+v807 已發布（§2.317），下一版 v808 需 Gage 再次明確
+同意才發，本輪未 deploy/push；他人 modified 檔與
+dsound-shim/out 未動，未讀 builtin-secrets。
+開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
+heuristic/blocklto 微調中（blocklto multiCost 128、
+maxTotal 64 皆定案維持，成本門在 collect/probe 側）。
