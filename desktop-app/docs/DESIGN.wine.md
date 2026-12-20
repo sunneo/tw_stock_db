@@ -402,3 +402,7 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 ### §2.277 產品端 tcache preload 背景化（worker_entry.js／tcache_store.js）
 - **實作**：`web/worker_entry.js` 不再 await IndexedDB preload 才跑 guest——preload 背景進行、完成才 post TCACHE 統計；`msg.tcachePreloadBg=false` 回舊 await（A/B）。importBundle（FAP 整包）維持同步先行。`tcache_store.js` preload 跳過 map 已有 key：背景期間 guest 先編譯 put 的同 key 較新，不覆蓋、不動 LRU 序；新測試覆蓋（tcache_store 8 項）。
 - **預期收益**：啟動省 preload 全量讀時間（sampler 同型量測 preloadMs 3305ms、§2.274 產品口徑約 1.5-1.8 秒、利用率約 48%）；代價是 preload 完成前命中的區塊先編譯一次（put 後 preload 跳過，正確性不依賴快取）。真瀏覽器 IndexedDB 實測待發版後驗。
+### §2.278 PeekMessage false 快取 flags 遮罩＋intro 黑屏 race 重現（m0_run.js）
+- **實作**：peek false 快取比對忽略 PM_REMOVE/PM_NOYIELD（無訊息時 false 與此二位無關），PM_QS_* 高位仍比對；fast/slow 兩路徑同步。bundle worker323.js 1027514 bytes。
+- **量測**：Diablo 50 秒同腳本 town 本體 >47 秒 median 0.062-0.087 秒/幀（漂移、未破 0.05）；PeekMessage hostMs 2.3-2.5 秒/跑、真查僅約 514-607 次（平均約 4ms/次，server request/coop 量化疑似），fast hit 本身便宜。peek/cursor 窗 4->12ms 實驗：hostMs 2512->1977ms、town median 0.087->0.069 秒/幀（單跑漂移內）、guest poll 次數 7343->19196（spin 吃掉收益），未改預設。
+- **bug（未關、優先）**：intro esc 後黑屏 spin 本輪 7 跑重現 3 次（339a/c/g，busy 約 32 秒、guiFrames 3、全黑截圖、wav 僅約 0.53MB），patch 前後皆發生，非本輪引入；esc/winAppear 時序無明顯分界，疑 Smacker/dsound 或 coop event race。下輪先定位此 race（ENTRYDIAG/EIPTRACE 或 watchdog dump），再談 town 破 0.05。

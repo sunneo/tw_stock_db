@@ -410,7 +410,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       const esp0 = c.S[4] >>> 0;
       if ((c.dv.getUint32(esp0 + 8, true) >>> 0) === peekCacheArgs[0] && (c.dv.getUint32(esp0 + 12, true) >>> 0) === peekCacheArgs[1] &&
           (c.dv.getUint32(esp0 + 16, true) >>> 0) === peekCacheArgs[2] && (c.dv.getUint32(esp0 + 20, true) >>> 0) === peekCacheArgs[3] &&
-          (c.dv.getUint32(esp0 + 24, true) >>> 0) === peekCacheArgs[4]) {
+          ((c.dv.getUint32(esp0 + 24, true) >>> 0) & ~3) === (peekCacheArgs[4] & ~3)) {   /* §2.278 false 結果與 PM_REMOVE/PM_NOYIELD 無關，QS 位仍比對 */
         hostStats.peekN++; hostStats.peekCacheHit++; hostStats.peekFastHit++;
         c.S[0] = 0;
         return TRAP + 2;
@@ -493,7 +493,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     let peekCached = false;
     if (!r && num === 0x1157 && peekCacheMs > 0) {
       const a0 = arg(0) >>> 0, a1 = arg(1) >>> 0, a2 = arg(2) >>> 0, a3 = arg(3) >>> 0, a4 = arg(4) >>> 0;
-      if (peekCacheArgs && a0 === peekCacheArgs[0] && a1 === peekCacheArgs[1] && a2 === peekCacheArgs[2] && a3 === peekCacheArgs[3] && a4 === peekCacheArgs[4] && performance.now() < peekCacheUntil) { r = { status: 0 }; peekCached = true; hostStats.peekCacheHit++; }
+      if (peekCacheArgs && a0 === peekCacheArgs[0] && a1 === peekCacheArgs[1] && a2 === peekCacheArgs[2] && a3 === peekCacheArgs[3] && (a4 & ~3) === (peekCacheArgs[4] & ~3) && performance.now() < peekCacheUntil)   /* §2.278 同上 */ { r = { status: 0 }; peekCached = true; hostStats.peekCacheHit++; }
       else peekCacheArgs = [a0, a1, a2, a3, a4];
     }
     if (!r) {

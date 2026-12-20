@@ -3608,3 +3608,15 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **驗證**：tcache_store 8 項（含新背景 preload 不覆蓋測試）、prot24、pcm9 綠。Diablo 50 秒同腳本（worker322、thr50、defer250、tcache228 暖、host load 10.6%→3.9%）：busy 16.80 秒、town 本體 >47 秒 median 0.077 秒/幀 p90 0.173（§2.276 A/B/A 0.071/0.081/0.074 漂移內，不宣稱 fps 變化）、enter-game 30.61 秒、tcacheHits 4514/misses 10、failed 0。截圖 goal files diablo-town3/name-2026-12-20-338.png 目視乾淨（Tristram+HUD、Enter Name 無條紋無殘字）。
 - **未關**：Diablo town 破 0.05（StretchDIBits 279 次 965ms、trap 派送）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
 - **下一步**：(1) town present：StretchDIBits 1024x768 upscale 成本拆解/native-size present。(2) trap 派送瘦身（Peek/Cursor/GetProp 合併 fast path）。(3) WinQuake span 群 idiom。黑 fade/靜音、Huffman、tail OOB 並行排隊。
+
+## 2.278 Peek false 快取 flags 遮罩＋intro 黑屏 race 3/7 重現（2026-12-20 08:5x 輪，Muse 推進）
+
+- **實查**：worker HEAD e3845ff11（§2.277）、主 repo PATCH_VERSION=806 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **組成定案**：Diablo 50 秒同腳本（worker322、thr50、defer250、tcache228 暖）通過跑 busy 16.48-16.98 秒、town 本體 >47 秒 median 0.062/0.087/0.069 秒/幀 p90 0.164-0.253（漂移，未破 0.05）。sysTop：NtWaitForMultipleObjects hostMs 約 5.7-6.2 秒（pacing 睡眠）、NtUserPeekMessage hostMs 1977-2512ms（n 7343-19196、真查僅 514-607 次、平均約 4ms/次——fast hit 9393-18682 次本身便宜，貴在真查 server request/coop 量化）、StretchDIBits 269-285 次 926-968ms（約 3.4ms/次）、EndPaint 約 424-466ms。trap 派送瘦身的下一步是真查成本（server request 往返），不是 hit 路徑。
+- **實驗**：peek/cursor 快取窗 4->12ms（339f）：Peek hostMs 2512->1977ms、town median 0.087->0.069 秒/幀，但 guest poll 7343->19196 次 spin 吃收益、單跑漂移內，未改預設窗。
+- **實作**：`m0_run.js` peek false 快取比對忽略 PM_REMOVE/PM_NOYIELD 位（false 與此二位無關、PM_QS_* 仍比對），fast/slow 兩路徑同步；bundle worker323.js 1027514 bytes。驗證跑 339g 卡 intro race（見下），flags 遮罩收益未量到，不宣稱 fps 變化。
+- **bug 重現（未關、第一優先）**：intro esc 後黑屏 spin 7 跑中 3 次（339a/c/g：busy 31.6-32.6 秒、guiFrames 3、截圖全黑、wav 約 0.53MB vs 通過跑約 7.3MB、input 只到 esc）；patch 前（339a/c）後（339g）皆發生，非本輪引入。esc 時刻 8.23-8.31 秒、winAppear 6.98-7.63 秒與通過跑重疊，無時序分界；疑 Smacker intro 結束/dsound stream/coop event race。
+- **視覺/聲音**：通過跑 town3 截圖 hash 770d3f76 與 §2.277 已驗乾淨幀相同（Tristram+HUD 無雜訊）；name-typed 截圖存在。黑屏跑無聲段未修，不宣稱修復。
+- **回歸**：tcache_store 8、pcm_bridge 9 綠（Electron node）。
+- **未關**：intro 黑屏 race、Diablo town 破 0.05（真查 trap/StretchDIBits）、黑 fade/靜音；WinQuake demo 破 0.05、dsound gain/爆音；Huffman idiom；tail OOB。
+- **下一步**：(1) intro race 定位：卡住跑的熱入口/EIP（ENTRYDIAG 會改變時序，需 watchdog 逾時 dump 或 EIPTRACE 取樣）＋ dsound stream 狀態。(2) 真查 trap 成本：server request 往返/coop slice 量化拆解。(3) StretchDIBits present。黑 fade/靜音、Huffman、tail OOB 並行排隊。
