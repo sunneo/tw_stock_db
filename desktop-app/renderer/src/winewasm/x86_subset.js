@@ -594,6 +594,7 @@
       this.threshold = opts.threshold || 50;
       this.deferInstr = opts.deferInstr || 0;   // §2.275 大複合區塊延後編譯門檻（指令數，0=關）
       this.deferThreshold = opts.deferThreshold || 500;
+      this.jitEnable = opts.jitEnable || '';   // §2.294 BFS 概念開關（逗號分隔）；產品預設 tiered 由 m0_run 傳入，裸 CPU 預設全關供差分測試 off 對照
       this.deferUntil = new Map();
       this.dcache = new Map();
       this.compileCount = new Map();   // eip → 翻過幾次（只增不減；超過上限就永遠交給直譯）

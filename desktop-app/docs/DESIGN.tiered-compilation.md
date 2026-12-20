@@ -1,6 +1,6 @@
-# DESIGN.TODO.tiered-compilation — tiered compilation
+# DESIGN.tiered-compilation — tiered compilation
 
-狀態：未完成議題（TODO，§2.284 BFS 骨架）。開關 `jitEnable`（sampler：`SAMPLER_JIT_ENABLE`），
+狀態：已實現並驗收，產品預設開（§2.294 改名；原 §2.284 BFS 骨架、§2.286 功能本體、§2.293/§2.294 tune 定案）。開關 `jitEnable`（sampler：`SAMPLER_JIT_ENABLE`），
 預設關、關時 byte-identical（x86_jit_bfs_skeleton_test 驗證）；骨架期開啟只計 counters
 （stats.jitBfs，analysis-only、不改 bytes、saved=0），tune 階段一次一項：差分測試＋截圖
 無雜訊/上色正確＋秒數 A/B（同條件 median+p90+busy）全過才翻預設開並改名 DESIGN.<topic>.md。
@@ -65,3 +65,18 @@ baseline cap tune：cpu.tierCapShift knob（sampler SAMPLER_TIER_CAP_SHIFT，
 翻預設前置：Diablo town 同溫度交替 A/B（town median/p90+busy+compileMs+
 截圖）＋產品端 jitEnable 預設接線；通過才改名 DESIGN.tiered-compilation.md。
 差分 tiered/skeleton＋subset 2705 綠；q36 截圖乾淨，wav 小聲/爆音未關。
+
+## §2.294 Diablo town 驗收通過，翻產品預設開（改名 DESIGN）
+
+同溫度交替（off/tiered 各暖機後 a1/b1/a2/b2，Diablo 50 秒 town >40 秒
+median/p90）：off 0.064/0.170、0.057/0.173 → tiered 0.046/0.141、0.045/0.127
+秒/幀；busy 均值 18.31→15.34 秒；interp 6.07M→2.19M（-64%）；compileMs
+5.29/4.85→4.38/3.83 秒不增（tcache 吸收 compiled 近倍）；jitCalls/escapes
+小幅上升為 baseline 出口代價。與 WinQuake §2.293 雙場景方向一致。
+預設接線：m0_run JIT_ENABLE 預設 'tiered'（opts.jitEnable／M1_JIT_ENABLE
+覆寫，空字串全關），worker_entry 透傳 msg.jitEnable，X86Cpu opts.jitEnable；
+裸 CPU 預設全關保留差分 off 對照；sampler 空字串強制全關 A/B。
+tcache key 含 jitEnable，不 bump TCACHE v28。
+預設路徑實跑（d356def，無 SAMPLER_JIT_ENABLE）：baseline2685/optimizing349、
+busy15.26 秒、town >44 秒 median 0.040 秒/幀。差分七概念＋subset 2705 綠；
+town 截圖乾淨、wav RMS 中位約 1.4-1.6k 無靜音回歸。

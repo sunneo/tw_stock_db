@@ -3784,3 +3784,16 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設）；tiered 微調中（收益方向一致、cap 維持、待 Diablo 驗收翻預設）；superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
 - **未關**：WinQuake demo 破 0.05（tiered 後約 0.42-0.49）、dsound gain/爆音；Diablo town p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：Diablo town tiered A/B 定案翻預設與否；其後 BFS tune 第三項 superblock。
+
+## 2.294 BFS tune 第二項 tiered 定案：Diablo town 交替 A/B 全向好，翻產品預設開，DESIGN.TODO 改名 DESIGN（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD 86ab72139（§2.293）；領導 PATCH 806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。
+- **秒數（Diablo 50 秒 thr50/defer250/worker356，同溫度交替：off/tiered 各暖機後 a1/b1/a2/b2，town 1024x768 frame >40 秒 median/p90、busy）**：off 0.064/0.170 busy18.50 compileMs5.29秒 interp6.08M（d356a1，n=96）、tiered 0.046/0.141 busy15.35 compileMs4.38秒 interp2.19M baseline2696/optimizing323（d356b1，n=85）、off 0.057/0.173 busy18.12 compileMs4.85秒 interp6.06M（d356a2，n=92）、tiered 0.045/0.127 busy15.32 compileMs3.83秒 interp2.19M baseline2692/optimizing328（d356b2，n=104）。>44 秒 median off 0.051/0.048→tiered 0.046/0.042 秒/幀；busy 均值 18.31→15.34 秒（-2.98 秒）；interp -64%；compileMs 不增反降（tcache 命中吸收 compiled 4593/4587→7122/7097）；jitCalls 2.25/2.30M→2.92/2.97M、escapes 5498/5497→5943/5944 為 baseline 出口代價。game1 輸入時刻 off 32.57/33.25→tiered 31.55/31.39 秒（啟動段亦提前約 1.4 秒，含 script wait 僅作方向）。tiered 兩跑最後 present 在 46.35/46.80 秒（off 49.89/49.54），>47 秒段 n=0 不宣稱該口徑；48.18 秒 town3 截圖仍乾淨（b1/b2 hash 相同 e1057663）。
+- **判定/翻預設**：WinQuake（§2.293）＋Diablo town 雙場景交替 A/B 方向一致、compileMs 不增、截圖/聲音無回歸，tiered 翻產品預設開。接線：m0_run JIT_ENABLE 預設 'tiered'（opts.jitEnable／M1_JIT_ENABLE 覆寫，空字串全關 A/B）傳入 X86Cpu opts.jitEnable；worker_entry 透傳 msg.jitEnable；裸 X86Cpu 預設全關保留差分 off 對照；sampler SAMPLER_JIT_ENABLE 空字串強制全關。tcache key 已含 jitEnable 不 bump TCACHE（v28）。
+- **預設路徑驗證**：bundle worker356 重建後不給 SAMPLER_JIT_ENABLE 跑 Diablo（d356def）：tiered counters baseline2685/optimizing349、busy15.26 秒、town >44 秒 median 0.040/p90 0.134 秒/幀、compileMs3.47秒——產品預設確實生效。
+- **差分/回歸**：lazyflags 261/skeleton/tiered/superblock/regpromo/pgo/heuristic 423/blocklto 50 綠；subset 2705 綠（39.8 秒）。
+- **視覺/聲音**：d356b2 town3 截圖 Tristram+HUD 乾淨無雜訊/上色正確（goal files diablo-town-2026-12-20-356.png，目視確認）；wav RMS 中位 off 1319/1289、tiered 1560/1437、peak 約 25-29k，無靜音回歸（Diablo title/loading 靜音段仍未關）。
+- **文件**：DESIGN.TODO.tiered-compilation.md 改名 DESIGN.tiered-compilation.md（驗收通過，內容補 §2.294 實測與預設接線）。
+- **開關狀態表**：lazyflags 微調中（延遲不翻預設、popcnt 已落預設）；tiered 預設開（本輪翻）；superblock/regpromo/pgo/heuristic/blocklto 已實作未開。
+- **未關**：WinQuake demo 破 0.05（tiered 預設後約 0.42-0.49）、dsound gain/爆音；Diablo town p90（tiered 後 >40 秒 p90 0.127-0.141）、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：BFS tune 第三項 superblock（同溫度交替 A/B，WinQuake demo＋Diablo town，單開關 superblock 疊在 tiered 預設上量增量）。

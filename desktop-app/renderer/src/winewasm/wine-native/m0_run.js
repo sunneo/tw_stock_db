@@ -549,7 +549,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // §2.275 大複合區塊（>=250 指令）延後到 500 hits 才編，小區塊維持 50；M1_JIT_DEFER_INSTR=0 關閉 A/B。
   const JIT_DEFER_INSTR = opts.jitDeferInstr !== undefined ? +opts.jitDeferInstr : (process.env.M1_JIT_DEFER_INSTR !== undefined ? +process.env.M1_JIT_DEFER_INSTR : 250);
   const JIT_DEFER_THR = +(opts.jitDeferThreshold || process.env.M1_JIT_DEFER_THR || 500);
-  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  // §2.294 BFS tune 定案：tiered 翻產品預設開（WinQuake §2.293 + Diablo town 交替 A/B busy/interp/median 全向好）；
+  // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
+  const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered');
+  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
