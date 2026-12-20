@@ -618,6 +618,72 @@ for (const v of variants) {
     assert.ok(!J.collect(smc, PROG).has(callee), 'partial root SMC 不應併');
     cases++;
   }
+  // §2.313 partial defer claim 順序：BIGCFG（整包 3 區塊、budget
+  // decline 後 partial 候選）種子先到、SMALL（整包 1 區塊）後到，
+  // extBlocks=1 時立即 claim 讓 BIG root
+  // 擠掉 SMALL 整包；defer 後 SMALL 整包先 claim、BIG partial 被
+  // budget 擋。extBlocks=2 defer 兩者皆入（DeferredClaimed）。
+  // runtime 兩序皆 eax=3（BIG inc 一次＋SMALL inc 兩次，ecx=1）。
+  {
+    // 直線 nop 填滿 MAX_CINSTR=4096，兩 callee 皆被 BFS 擠出、
+    // 兩 call 區塊皆在複合（n=4093 掃描定版）
+    const a = new W.Asm(PROG);
+    a.movi('ecx', 1); a.put(...Array(4093).fill(0x90));
+    a.call('BIGCFG'); a.call('SMALL'); a.ret();
+    a.label('BIGCFG'); a.put(0xf6,0xc1,1,0x74,2,0x40,RET,0x40,0x40,RET);
+    a.label('SMALL'); a.put(0x40,0x40,RET);
+    const bytes = a.finish().bytes, big = a.labels.BIGCFG, small = a.labels.SMALL;
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], 3, 'defer 直譯 eax');
+    const imm = mkCpu(bytes, true, 'blocklto');
+    imm.ltoExtBlocks = 1; imm.ltoExtInstrs = 64; imm.ltoPartialDefer = 0;
+    const immBlocks = J.collect(imm, PROG);
+    assert.ok(immBlocks.has(big) && !immBlocks.has(small), 'defer=0 BIG root 擠掉 SMALL 整包');
+    cases++;
+    const def = mkCpu(bytes, true, 'blocklto');
+    def.ltoExtBlocks = 1; def.ltoExtInstrs = 64;
+    const defBlocks = J.collect(def, PROG);
+    assert.ok(defBlocks.has(small) && !defBlocks.has(big), 'defer SMALL 整包優先於 BIG partial');
+    assert.ok((def.stats.jitBfs.blocklto.extPartialDeferredDeclined || 0) >= 1, 'defer Declined counter');
+    cases++;
+    const def2 = mkCpu(bytes, true, 'blocklto');
+    def2.ltoExtBlocks = 2; def2.ltoExtInstrs = 64;
+    const def2Blocks = J.collect(def2, PROG);
+    assert.ok(def2Blocks.has(small) && def2Blocks.has(big), 'defer budget=2 兩者皆入');
+    assert.ok((def2.stats.jitBfs.blocklto.extPartialDeferredClaimed || 0) >= 1, 'defer Claimed counter');
+    cases++;
+    for (const defer of [0, 1]) {
+      const bj = mkCpu(bytes, true, 'blocklto');
+      bj.ltoExtBlocks = 1; bj.ltoExtInstrs = 64; bj.ltoPartialDefer = defer;
+      bj.run(PROG);
+      assert.strictEqual(Array.from(bj.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'defer runtime defer=' + defer);
+      cases++;
+    }
+  }
+  // §2.313 MultiSite 成本分桶 counters：同 callee 4 個 call site、
+  // total=10（>8）declineMultiSite＋totalLe16＋sitesLe4 分桶；
+  // 放寬 ltoMultiSites=4 後 inline（成本模型 knob 對照）。
+  {
+    const a = new W.Asm(PROG);
+    a.movi('eax', 0);
+    for (let i = 0; i < 4; i++) a.call('CALLEE');
+    a.ret();
+    a.label('CALLEE'); a.put(...Array(9).fill(0x40), RET);
+    const bytes = a.finish().bytes;
+    const ai = mkCpu(bytes, false); ai.run(PROG);
+    assert.strictEqual(ai.S[0], 36, 'multisite 直譯 eax');
+    const cpu = mkCpu(bytes, true, 'blocklto'); cpu.run(PROG);
+    const b = cpu.stats.jitBfs.blocklto;
+    assert.ok((b.declineMultiSite || 0) >= 1, 'multisite decline counter');
+    assert.ok((b.declineMultiSite_totalLe16 || 0) >= 1, 'multisite totalLe16 桶');
+    assert.ok((b.declineMultiSite_sitesLe4 || 0) >= 1, 'multisite sitesLe4 桶');
+    assert.strictEqual(cpu.S[0], 36, 'multisite runtime eax');
+    cases++;
+    const wide = mkCpu(bytes, true, 'blocklto'); wide.ltoMultiSites = 4; wide.run(PROG);
+    assert.ok((wide.stats.jitBfs.blocklto.inlinedCalls || 0) >= 1, 'multisite 放寬後 inline');
+    assert.strictEqual(wide.S[0], 36, 'multisite 放寬 runtime eax');
+    cases++;
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

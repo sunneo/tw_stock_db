@@ -214,3 +214,18 @@ VM 差分先行 389→394 綠。未完成依審計批次：MultiSite 成本
 模型、深 cond stall bisect、NestedDepth knob、Cycle_frame、
 unknown-delta esp、movseg/x87state、indirect profile、跨
 複合 relink、同溫度 A/B 翻預設定案。詳 HANDOFF §2.312。
+
+
+§2.313 partial defer claim 順序＋MultiSite 成本分桶：
+collect 四段 claim call-whole→call-partial→succ-whole→
+succ-partial（knob ltoPartialDefer 入 tcache key、TCACHE
+v39）。WinQuake 冷跑交替 A/B 整包 claim call +131/+157、
+succ +847/+990，partial -1433/-1574，extDeclineBudget
+-1073/-1259，inlined 只 +5/+7（45% 持平）、無回歸，defer
+預設定案開。MultiSite 分桶：WinQuake 671-706 中
+totalLe16 約 54%、Diablo 437 中 totalGt32 242；下一步
+sites×total 成本上限放行小複製。VM 差分先行 394→401 綠。
+未完成依審計批次：MultiSite 成本模型、深 cond stall
+bisect、NestedDepth knob、Cycle_frame、unknown-delta esp、
+movseg/x87state、indirect profile、跨複合 relink、同溫度
+A/B 翻預設定案。詳 HANDOFF §2.313。
