@@ -3661,3 +3661,13 @@ M3（GUI 整合）見 §8。未跑：hello.exe、`--native` 以外的黃金檔 n
 - **驗證**：截圖 goal files winquake-demo36-2026-12-20-343.png 目視乾淨（3D demo+HUD、無雜訊）；wav 5.53MB 逐秒 RMS 25-234 為主、28 秒爆音 RMS 3282/peak 23050，gain/爆音未關。本輪無程式變更（僅量測），回歸沿用 §2.281 綠燈。
 - **未關**：WinQuake demo 破 0.05（現約 0.60，差約 12 倍）、dsound gain/爆音/aheadSec 約 -2.3 至 -2.7 秒；Diablo town 長 gap/p90、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
 - **下一步**：(1) WinQuake pattern 量測找渲染重複序列（span 群 idiom 目標）＋floor/fabs host accel 評估。(2) Diablo SYSBUCKET=250 對照 town 長 gap。(3) Peek 真查 1.4ms 拆解。
+
+## 2.283 WinQuake 形狀分佈量測：span 覆蓋率低暫緩、x87/defer-interp 優先；floor accel 骨架 hits=0 更正 §2.282（2026-12-20 輪，Muse 推進）
+
+- **實查**：worker HEAD e9f5d9625（§2.282）、領導 v806/BRIDGE 下次 v807 不變，不搶發、未 push。他人 modified 檔與 dsound-shim/out 未動；未讀 builtin-secrets。上輪 r344 的 floor/ceil/fabs accel 改動未 commit，本輪驗證後收尾。
+- **量測（q345pat pattern 全量 40 秒 worker326）**：busy 26.46 秒、demo >28 秒 median 0.945 秒/幀（pattern 擾動，不與 0.60 比）、winquake.exe 佔 hot 82.6%、單入口最高 1.04%。n-gram dyn：x87 x87 3.27M、gx.mov 3.07M、span 定點鏈 add/adc/sbb 約 0.41-0.48M（約 x87 的 1/7）。top25 合計 5.37 秒，interp=500（defer）21 個佔 3.29 秒；小 getter 0x116c0 jit 80605 次 338.6ms。
+- **決策**：span heuristic 覆蓋率低，依使用者指示不硬做；優先 x87 快路徑、tiered compilation、call 串接/inline，GL 路線評估。BFS 路線表 docs/DESIGN.TODO.jit-heuristic.md（骨架＋flag 預設關＋counters、coverage×payoff 逐項、終態全開；通用形狀、guard+fallback+差分測試，不寫死位址/函式名）。
+- **更正**：§2.282 的 ntdll floor/fabs 熱點是最近匯出符號歸屬（eips 1652/961），非函式本身。floor/ceil/fabs accel 骨架（指紋 48B 含分歧點、kind:f64、非有限/denormal/PE 未遮罩/堆疊滿 decline、msvcrt/ucrtbase 執行期登記＋flushCache）差分 3000/函式綠（ACCEL_NTDLL 指定 assets ntdll），x86_subset 2705 綠；但 WinQuake q344a-d、Diablo 344a hits=0（靜態 CRT），不宣稱加速，M1_ACCEL 閘門後保留。
+- **視覺/聲音**：q36 截圖 demo+HUD 乾淨（goal files winquake-demo36-2026-12-20-345.jpg）；wav RMS 21-145、peak 1208，小聲未關。
+- **未關**：WinQuake demo 破 0.05（約 0.60，差約 12 倍）、dsound gain/爆音；Diablo town p90 長 gap、intro race、黑 fade/靜音；Huffman idiom；tail OOB。
+- **下一步**：(1) x87 快路徑 coverage 量測（PC 設定分佈、f32/f64 影子可行性）＋骨架 flag。(2) tiered baseline 骨架：defer 入口先小模組編譯、熱後 optimizing 重編，量 compile bytes/modMs。(3) GLQuake 路線評估（opengl32 現況、WebGL 對應面）。

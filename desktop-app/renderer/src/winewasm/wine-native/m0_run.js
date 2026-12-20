@@ -21,7 +21,7 @@ const UNIX_SYSCALLS = {   // 系統呼叫名 → 參數個數（Unix 側實作�
   NtInitializeNlsFiles: 3, NtCreateSection: 7, NtMapViewOfSection: 10, NtProtectVirtualMemory: 5, NtQueryDefaultLocale: 2, NtGetNlsSectionPtr: 5, NtQuerySection: 5, NtOpenKeyEx: 4, NtQueryAttributesFile: 2, NtUnmapViewOfSection: 2, NtWow64IsProcessorFeaturePresent: 1, NtQueryInformationThread: 5, NtGetNextThread: 6, NtQuerySystemTime: 1, NtWriteFile: 9, NtTerminateProcess: 2, NtSetValueKey: 6, NtQuerySystemTime: 1, NtCreateFile: 11, NtAllocateVirtualMemory: 6,
 };   // Unix 側（unix_min.wasm）：NtOpenFile 等經此執行
 const { loadImage } = require('./pe_load.js');
-const { ldrModules, describeAddr } = require('./guest_debug.js');
+const { ldrModules, describeAddr, exportsOf } = require('./guest_debug.js');
 const { traceFromEnv } = require('./trace.js');
 const { deriveSyscalls } = require('./nt_table.js');
 
@@ -117,6 +117,26 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // user32 的基址只在執行期才知道（由 PEB 模組表 ldrModules 取得），所以在每次 PE→Unix 呼叫時檢查一次：找到 user32 就試登記，之後不再檢查。
   // 指紋不符就不登記（不報錯，照常直譯）。狀態：0＝待找，1＝已試，2＝關閉。
   let alphaState = (opts.accel !== undefined ? !!opts.accel : !!process.env.M1_ACCEL) ? 0 : 2;
+  // §2.283 CRT f64 加速：floor/ceil/fabs 的實作在 msvcrt/ucrtbase（與 ntdll 同一份 Wine 靜態碼、指紋相同），
+  // 只登記 ntdll 攔不到遊戲實際呼叫（WinQuake hits=0 實測）。模組基址執行期才知道，比照 alpha_loop 在
+  // PE→Unix 呼叫時掃模組表登記（每 64 次掃一次，兩模組都登記或掃滿 512 次後停）。
+  const crtAccelDone = new Set();
+  let crtAccelScans = 0, crtAccelTick = 0;
+  function tryCrtAccel() {
+    if (alphaState === 2 || cpu === null || crtAccelScans >= 512) return;
+    if ((++crtAccelTick & 63) !== 0 && crtAccelScans > 0) return;
+    crtAccelScans++;
+    for (const m of ldrModules(cpu)) {
+      if ((m.name !== 'msvcrt.dll' && m.name !== 'ucrtbase.dll') || crtAccelDone.has(m.base)) continue;
+      const exports = {};
+      for (const x of exportsOf(cpu, m.base)) if (x.name === 'floor' || x.name === 'ceil' || x.name === 'fabs') exports[x.name] = (m.base + x.rva) >>> 0;
+      if (!Object.keys(exports).length) continue;
+      crtAccelDone.add(m.base);
+      const acc = X.installAccel(cpu, { base: m.base, sizeOfImage: m.size, exports }, ['floor', 'ceil', 'fabs']);
+      console.log('ACCEL CRT 登記 ' + m.name + ' 基址 0x' + (m.base >>> 0).toString(16) + ' map=' + acc.map.size + ' 略過 ' + JSON.stringify(acc.stats.skipped));
+    }
+    if (crtAccelDone.size >= 2) crtAccelScans = 512;
+  }
   function tryAlphaLoop() {
     if (alphaState !== 0 || cpu === null) return;
     const u = ldrModules(cpu).find((m) => m.name === 'user32.dll');
@@ -302,6 +322,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     'wine_server_fd_to_handle', 'wine_server_handle_to_fd', 'wine_spawnvp', 'system_time_precise'];
   const unixCall = (c) => {
     if (alphaState === 0) tryAlphaLoop();
+    tryCrtAccel();   // §2.283
     const esp = c.S[4] >>> 0;
     // stdcall：[esp]＝返回位址；第 1 個參數 handle 是 UINT64（unixlib_handle_t，占 esp+4..esp+12）；code 在 esp+12，args 在 esp+16
     const code = c.dv.getUint32(esp + 12, true) >>> 0;

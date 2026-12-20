@@ -424,3 +424,10 @@ GetProp 33218 次/2.45 秒、NtWait 2.35 秒、Delay 1.87 秒——host 快取�
 - **熱點（非 lite 全量，q343full2）**：winquake.exe 25.68 秒/31.17 秒總計，單一入口最高僅約 1%（0x116c0 80601 jit 323ms、0x2aced 33558 jit 244ms），其後大量入口 interp 恰 500（defer 門檻）各 120-220ms——成本攤在整個軟體渲染器，非單一 span。ntdll floor 485ms/fabs 363ms（interp 各約 11 萬、eips 1652/961）為次要目標。JIT 內指令約 250M/40 秒（q343jit，計數擾動下）。
 - **結論**：WinQuake 破 0.05 秒/幀需 guest 渲染整體加速（JIT codegen 品質/idiom 群/host 2D 卡），present/trap/accel 單點救不了 12 倍差距。下一步 span 群 idiom 先以 pattern 量測找重複序列，或評估 640x400 DIB present 路徑把 guest blit 換 host。
 - **視覺/聲音**：q343c q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-343.png）；wav 逐秒 RMS 多在 25-234、peak 319-2551，28 秒爆音 RMS 3282/peak 23050——gain/爆音未關，不宣稱修復。
+
+### §2.283 WinQuake 熱迴圈形狀分佈：span 覆蓋率低、x87 與 defer-interp 為主；floor accel 骨架 hits=0
+- **量測（q345pat：40 秒 pattern 全量、worker326、thr50/defer250/tcache228、host load 前 15.7%）**：busy 26.46 秒、compileMs 3600、bytes 76.9MB、compiled 1285、interp 指令 3.52M、jitCalls 267031、esc 180。demo 本體 >28 秒 median 0.945 秒/幀（pattern 擾動＋負載，不與 §2.282 的 0.60 直接比）。winquake.exe 26.77 秒佔 hot 總計 32.42 秒的 82.6%，單一入口最高 1.04%。
+- **形狀分佈（pattern n-gram dyn，入口加權、內迴圈低估，排名訊號）**：x87 x87 3.27M 第一、gx.mov gx.mov 3.07M、test/jcc 1.02M；span 定點鏈 add/sbb 0.485M、adc/add 0.418M、mov/adc 0.413M，約 x87 的 1/7。top25 入口合計 5.37 秒，其中 interp 恰 500（defer 門檻）21 個佔 3.29 秒。小 getter 0x116c0（2 指令）jit 80605 次 338.6ms（約 4.2us/次 dispatch）。
+- **結論**：span heuristic idiom 單做覆蓋率不足以救 12 倍差距，暫緩硬做；優先序改 x87 快路徑擴大、tiered compilation（解 defer-interp 與 compile bytes 兩難）、call 串接/inline，GL 路線平行評估。BFS 路線表見 docs/DESIGN.TODO.jit-heuristic.md（骨架＋flag 預設關＋counters，coverage×payoff 逐項調，終態全開）。
+- **更正 §2.282**：ntdll!floor/fabs 是最近匯出符號歸屬（eips 1652/961 為整段區間），非該函式熱；WinQuake 無 CRT import（靜態 CRT）、Diablo 亦然。floor/ceil/fabs host accel 骨架（x86_subset 指紋＋kind:f64 攔截、m0_run 執行期登記 msvcrt/ucrtbase、登記後 flushCache）差分測試 3000/函式全綠（hits 約 2950、declines 為非有限/denormal 交回客體），但 WinQuake（q344a-d）與 Diablo（344a）hits 皆 0——保留為 M1_ACCEL 閘門後骨架，不宣稱加速，待呼叫 CRT 匯出的程式驗證。
+- **視覺/聲音**：q345pat q36 截圖 3D demo+HUD 乾淨無雜訊（goal files winquake-demo36-2026-12-20-345.jpg）；wav 逐秒 RMS 5-16 秒 57-145、17 秒後 21-60、peak 最高 1208，小聲未關不宣稱修復。

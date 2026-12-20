@@ -1975,6 +1975,10 @@
     wcslen: [1, "5589e58b550866833a00741489d06690"], wcscmp: [2, "5589e5538b4d088b550c0fb7010fb71a"],
     memcpy: [3, "5589e5578b450c8b4d1056538b5d0889"], memmove: [3, "e9fbfeffff90909090909090909090 90"],
     memset: [3, "55ba0101010189e5570fb6450c8b4d10"], memcmp: [3, "5589e5538b4d108b45088b550c85c974"],
+    // §2.283 f64 純函式（double 引數、x87 st(0) 回傳）：floor/ceil 指紋取 48 位元組（含 7f46/7f4a 分歧點，避免互認）
+    floor: [2, "5589e557565383e4f883ec088b4d0cdd45088b45088b550cc1e91481e1ff070000dd1c2481e9ff03000083f9337f46"],
+    ceil: [2, "5589e557565383e4f883ec088b4d0cdd45088b45088b550cc1e91481e1ff070000dd1c2481e9ff03000083f9337f4a"],
+    fabs: [2, "5589e583e4f883ec088b45088904248b450c25ffffff7f89442404dd0424c9c3"],
   };
   const ACCEL_NAMES = Object.keys(ACCEL_FP);
   // installAccel(cpu, mod, names?)：mod＝{ base, sizeOfImage, exports（名稱→客體位址）}；回傳登記表（掛到 cpu.accel）。
@@ -1997,6 +2001,10 @@
       memmove: { argc: 3, fn: (d, s, n) => { if (n) { rangeOK(s, n, R); rangeOK(d, n, W); u8.copyWithin(d, s, s + n); } return d; } },
       memset: { argc: 3, fn: (d, c, n) => { if (n) { rangeOK(d, n, W); u8.fill(c & 0xff, d, d + n); } return d; } },
       memcmp: { argc: 3, fn: (a, b, n) => { if (!n) return 0; rangeOK(a, n, R); rangeOK(b, n, R); for (let i = 0; i < n; i++) { const x = u8[a + i], y = u8[b + i]; if (x !== y) return x > y ? 1 : -1; } return 0; } },
+      // §2.283 kind:"f64"：argc＝double 佔的 dword 數；run() 讀 [esp+4] double、結果 push x87 st(0)
+      floor: { argc: 2, kind: 'f64', fn: Math.floor },
+      ceil: { argc: 2, kind: 'f64', fn: Math.ceil },
+      fabs: { argc: 2, kind: 'f64', fn: Math.abs },
     };
     const map = new Map(), stats = { hits: {}, declines: {}, skipped: [] };
     // user32 _create_alpha_bitmap 的內層 premultiply 迴圈（見 ALPHA_LOOP）。以 kind:"loop" 登記，由 run() 處理。
@@ -2034,7 +2042,7 @@
       let ok = true;
       for (let i = 0; i < n && ok; i++) if (dv.getUint8(a + i) !== parseInt(hex.substr(2 * i, 2), 16)) ok = false;
       if (!ok) { stats.skipped.push(name + ":fingerprint"); continue; }
-      map.set(a >>> 0, { name, argc: im.argc, fn: im.fn });
+      map.set(a >>> 0, { name, argc: im.argc, kind: im.kind, fn: im.fn });
       stats.hits[name] = 0; stats.declines[name] = 0;
     }
     // 若 cpu 已有登記表（例如 installAlphaLoop 先於此登記），保留舊項目與計數，不被覆蓋
@@ -2053,6 +2061,33 @@
         }
         const esp = S[4] >>> 0;
         try {
+          if (h.kind === 'f64') {   // §2.283：double 引數在 [esp+4]，結果 push 到 x87 st(0)；eax 不保證（與原函式殘值可不同）
+            rangeOK(esp, 12, R);
+            const x = dv.getFloat64(esp + 4, true);
+            // 非有限／denormal 交回原函式（NaN payload、IE/DE 旗標由客體產生）；有限正規數與零才攔截
+            if (!Number.isFinite(x) || (x !== 0 && Math.abs(x) < 2.2250738585072014e-308)) throw DECL;
+            const r = h.fn(x), inexact = r !== x;
+            if (typeof cpu.fpuMirrorIn === 'function') cpu.fpuMirrorIn();
+            const f = cpu.fpu || (cpu.fpu = X87.newState());
+            if (inexact && !(f.cw & 0x20)) throw DECL;   // PE 未遮罩：原函式會陷阱，交回客體
+            const np = (((f.sw >> 11) & 7) + 7) & 7;
+            if (((f.tw >> (2 * np)) & 3) !== 3) throw DECL;   // x87 堆疊滿：原函式 fld 溢位語意交回客體
+            // double 結果精確編碼為 80 位元（r 為整數或 |x|，皆 double 精確值）
+            const bits = new DataView(new ArrayBuffer(8)); bits.setFloat64(0, r, true);
+            const lo = bits.getUint32(0, true), hi = bits.getUint32(4, true);
+            const ex = (hi >>> 20) & 0x7ff;
+            const se = (hi & 0x80000000 ? 0x8000 : 0) | (ex === 0 ? 0 : ex - 1023 + 16383);
+            const m = ex === 0 ? 0n : ((BigInt(hi & 0xfffff) << 32n | BigInt(lo)) | (1n << 52n)) << 11n;
+            f.sw = (f.sw & ~0x3800) | (np << 11);
+            if (inexact) f.sw |= 0x20;   // PE（frndint 語意）
+            f.regs[np] = { se, m };
+            f.tw = (f.tw & ~(3 << (2 * np))) | (X87.tagOf(se, m) << (2 * np));
+            if (typeof cpu.fpuMirrorOut === 'function') cpu.fpuMirrorOut();
+            const ret = dv.getUint32(esp, true);
+            S[4] = (esp + 4) | 0;
+            stats.hits[h.name]++;
+            return ret;
+          }
           rangeOK(esp, 4 * (h.argc + 1), R);
           const args = [];
           for (let i = 0; i < h.argc; i++) args.push(dv.getUint32(esp + 4 + 4 * i, true));
@@ -2069,6 +2104,9 @@
       },
     };
     cpu.accel = accel;
+    // §2.283 執行中登記（CRT 模組晚載入）：已編譯區塊可能串接進被攔截入口，丟掉翻譯結果讓派送必經攔截檢查
+    // （tcache key 含 collect 區塊集合，accel 登記後 collect 排除該入口、key 不同，不會復活舊串接區塊）
+    if (map.size && cpu.blocks && cpu.blocks.size && typeof cpu.flushCache === 'function') cpu.flushCache('accel');
     return accel;
   }
 
