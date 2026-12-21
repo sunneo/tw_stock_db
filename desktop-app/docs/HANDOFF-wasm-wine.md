@@ -5445,3 +5445,7 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 - 整合驗證：host_shims 內嵌 ddraw 73328/dsound 20281/opengl32 36452，嵌入版 opengl32 guest gltest7 fog 截圖像素正確。未含：他人未 commit 檔案、host UI 接線（gain/overlay/winecfg）、web 版 SHA 釘版（--no-web）。
 
 - 2026-12-22 deploy v814：llc 編譯器 i16 型別支援（498398ceb＋build 18c15cd2d，patch 6037d486d，manifest/manifest.v2 814/123 檔 md5 全對，--no-web，主檔 mangle-only、web-lazy 只重生 llvm chunk）。manifest notes：FamiTracker/NSF 匯出（.txt/.ftm/.nsf）、examples/llc 內建 famitracker tracker、llc 編譯器新增 i16 型別支援；history 接力 v813/v812，檢查更新顯示版本特性。下次 v815。
+
+## deploy v815（2026-12-22）
+
+famitracker trap 修復（noise phase wrap、啟動預設暫停、argv .txt 開檔）＋ llvm_core fptosi saturating。desktop-app `89508a261`、patch `10ff212c7`，manifest/manifest.v2 version 815、123 檔 md5 全對（v2 含 parts 136 項全對），notes「famitracker trap 修復＋預設暫停＋.txt 開檔」，history 接力 v814/v813/v812。缺口：--no-web、主檔 mangle-only、web-lazy 只重生 llvm+pyexamples chunk。
