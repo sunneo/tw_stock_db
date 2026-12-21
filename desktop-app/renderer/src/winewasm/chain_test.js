@@ -39,7 +39,9 @@ function run(cpu, bytes) {
 for (const N of [1, 2, 37, 1000, 5000]) {
   const { bytes, L1, L2 } = program(N);
   const ai = new X.X86Cpu({ memBytes: MEM });
-  const bj = new X.X86Cpu({ memBytes: MEM, jit: true, threshold: 1, jitFactory: J.makeFactory() });
+  // §2.430：複合函式合併（B2）自 §2.287 起由 jitEnable=superblock 閘控，裸 CPU 預設全關
+  // 只會把 L2 編成獨立表項（結果仍正確）；本測試驗 B2 合併，故明開 superblock。
+  const bj = new X.X86Cpu({ memBytes: MEM, jit: true, threshold: 1, jitEnable: 'superblock', jitFactory: J.makeFactory() });
   run(ai, bytes);
   run(bj, bytes);
   check(bj.S[0] === (W.refSum(N) | 0), 'N=' + N + ': JIT 結果＝JS 參考');

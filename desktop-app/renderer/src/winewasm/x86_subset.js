@@ -35,12 +35,12 @@
 
   // 狀態區 20 個 slot（80 位元組）：0..7 暫存器、8..11 旗標、12 待處理中斷、13 串接深度、14 燃料、
   // 15 GS 段基底（set_thread_area 設定）、16 GS 選擇子、17 方向旗標 DF（0／1）。18..19 保留。
-  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）；84+2p/85+2p = f64 bits lo/hi、slot 100 = f64 有效 mask（§2.149）；101+2p/102+2p = 80 位元 mantissa m64 lo/hi（§2.208，mant24=-1 且無 f64 mask 時 fist64 exact 用）
+  const STATE_BYTES = 512;   // slot 0..31 同前；32..63 = XMM0..7；64..67 = x87 mirror cw/sw/tw/valid；68+2p/69+2p = ST 實體暫存器 mant24/se（§2.147）；84+2p/85+2p = f64 bits lo/hi、slot 100 = f64 有效 mask（§2.149）；101+2p/102+2p = 80 位元 mantissa m64 lo/hi（§2.208，mant24=-1 且無 f64 mask 時 fist64 exact 用）；118..120 = dynChain hit/miss/deep 計數（§2.416，opt-in chainStats）
   const SLOT_GSBASE = 15, SLOT_GSSEL = 16, SLOT_DF = 17;
   // FS（G4）：基底 20、選擇子 21；set_thread_area 的表項目（GDT 6..8）在 22..24，載入 gs／fs 時複製到上面的基底
   const SLOT_FSBASE = 20, SLOT_FSSEL = 21, SLOT_TLS0 = 22;
   const SLOT_RDTSC = 25;   // rdtsc 的計數器（狀態區，直譯器與 JIT 共用同一份）
-  const CACHE_ENTRIES = 256, CACHE_BYTES = CACHE_ENTRIES * 8;  // 返回快取（B3）：{eip, 表索引} 直接映射，放在狀態區之下
+  const CACHE_ENTRIES = 2048;  // 返回快取（B3）預設槽數：{eip, 表索引} 直接映射，放在狀態區之下；§2.418 chainEntries knob（opts 或 SAMPLER_CHAIN_ENTRIES，64..16384 的 2 次冪）；§2.420 預設 256→1024（WinQuake 兩對 A/B：chain miss -35.6%/-28.6%、hit 率 53–54%→70%、busy 中位 -0.9%、compileMs 持平，代價客體上限 -6KB）；§2.429 預設 1024→2048（WinQuake 兩臂 busy 不輸 1024、chain miss 再 -31% 級；Diablo sanity 進城、chainPublish 2066>1024 槽、hit 率 93.2%，代價客體上限再 -8KB）
   const HALT = 0xdeadbee0 >>> 0;  // 客體的「返回位址」哨兵：eip 到這裡就停
   const MAX_BLOCK = 256;
   // 燃料與停止旗標（狀態區 slot 14）：每個迴圈回邊、每條直譯指令扣 1；≤0 就帶著完整狀態回分派器。
@@ -580,7 +580,10 @@
       // 客體位址不得進入 [cacheBase, memBytes)。
       this.protBase = memBytes - memBytes / PROT_PAGE;
       this.stateBase = this.protBase - STATE_BYTES;
-      this.cacheBase = this.stateBase - CACHE_BYTES;   // 客體位址不得進入 [cacheBase, memBytes)
+      const ceRaw = opts.chainEntries !== undefined ? opts.chainEntries
+        : (typeof process !== 'undefined' && process.env && process.env.SAMPLER_CHAIN_ENTRIES ? +process.env.SAMPLER_CHAIN_ENTRIES : CACHE_ENTRIES);
+      this.cacheEntries = (Number.isInteger(ceRaw) && ceRaw >= 64 && ceRaw <= 16384 && (ceRaw & (ceRaw - 1)) === 0) ? ceRaw : CACHE_ENTRIES;
+      this.cacheBase = this.stateBase - this.cacheEntries * 8;   // 客體位址不得進入 [cacheBase, memBytes)；擴槽使 cacheBase 下移、客體上限略縮
       this.prot = new Uint8Array(this.buf, this.protBase, memBytes / PROT_PAGE);
       // 堆疊下限（僅供記錄與初始化）：不再用來判斷溢位。溢位＝存取落在未映射／保護頁（SIGSEGV，頁權限表）。
       // stackRlimit（RLIMIT_STACK）：主堆疊的上限，堆疊區＝ [cacheBase−stackRlimit, cacheBase)；其下方未映射，就是 guard。
@@ -594,6 +597,18 @@
       this.threshold = opts.threshold || 50;
       this.deferInstr = opts.deferInstr || 0;   // §2.275 大複合區塊延後編譯門檻（指令數，0=關）
       this.deferThreshold = opts.deferThreshold || 500;
+      // §2.435 profile 自動接線：superblock 熱方向拉直（§2.321）需 branchProfile、pgo 間接
+      // guard（§2.406）需 indirectProfile，先前只有 sampler 會建立，正式宿主路徑（worker_entry/
+      // m0_run）從未建立，兩功能在產品路徑等於沒開。用 setter 攔 jitEnable 設定（建構子 opts
+      // 與 sampler probe 建構後覆寫 cpu.jitEnable 兩條路徑都涵蓋）：含對應概念就自動建立計數
+      // Map，不含不建立（undefined，byte-identical）。只建不刪：概念後關閉計數續跑但 factory
+      // 不傳入，僅多直譯期計數成本。sampler 仍可覆寫成新 Map 量測。
+      { let jitEnableVal = '';
+        Object.defineProperty(this, 'jitEnable', { enumerable: true, configurable: true,
+          get: () => jitEnableVal,
+          set: (v) => { jitEnableVal = v || ''; const concepts = jitEnableVal.split(',');
+            if (concepts.includes('superblock') && !this.branchProfile) this.branchProfile = new Map();
+            if (concepts.includes('pgo') && !this.indirectProfile) this.indirectProfile = new Map(); } }); }
       this.jitEnable = opts.jitEnable || '';   // §2.294 BFS 概念開關（逗號分隔）；產品預設 tiered 由 m0_run 傳入，裸 CPU 預設全關供差分測試 off 對照
       this.deferUntil = new Map();
       this.dcache = new Map();
@@ -614,8 +629,8 @@
       // 串接表（B1）：所有編好的區塊共用一張 funcref 表；eip → 索引在 slotIdx。未編好的索引為 null。
       this.table = (this.jit && opts.chain !== false) ? new WebAssembly.Table({ element: 'anyfunc', initial: 64 }) : null;
       this.slotIdx = new Map();
-      // 返回快取（B3）：[cacheBase + 8*(eip&255)] = eip，[+4] = 表索引；0xffffffff 表示空。
-      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
+      // 返回快取（B3）：[cacheBase + 8*(eip&(cacheEntries-1))] = eip，[+4] = 表索引；0xffffffff 表示空。
+      for (let i = 0; i < this.cacheEntries; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
 
     // 取得 eip 對應的表索引；表不夠大就長大（只長不縮）。
@@ -633,7 +648,12 @@
       const idx = this.slotOf(eip);
       this.table.set(idx, fn);
       // 發佈到返回快取（同一個位置後來的會覆蓋；未命中就回分派器，結果仍正確）
-      const e = this.cacheBase + ((eip >>> 0) & (CACHE_ENTRIES - 1)) * 8;
+      const e = this.cacheBase + ((eip >>> 0) & (this.cacheEntries - 1)) * 8;
+      // §2.416 發佈側碰撞計數（僅編譯期、零執行期成本）：publish 總數、evictOther 覆蓋他人入口、republishSame 同入口重發
+      const prev = this.dv.getUint32(e, true);
+      this.stats.chainPublish = (this.stats.chainPublish || 0) + 1;
+      if (prev === (eip >>> 0)) this.stats.chainRepublishSame = (this.stats.chainRepublishSame || 0) + 1;
+      else if (prev !== 0xffffffff) this.stats.chainEvictOther = (this.stats.chainEvictOther || 0) + 1;
       this.dv.setUint32(e, eip >>> 0, true);
       this.dv.setInt32(e + 4, idx, true);
     }
@@ -1557,6 +1577,19 @@
       return next;
     }
 
+    // pgo 間接目標 profile（opt-in，預設 undefined 不計、零行為差；sampler SAMPLER_INDIRECT_PROFILE=1 開）。
+    // 只計直譯 calli/jmpi（JIT 內間接分支不計，量的是直譯期/未編譯段目標集中度）。
+    // 每站 distinct target 上限 64，超過記 overflow，避免量測本身無界成長。
+    noteIndirect(eip, kind, target) {
+      let e = this.indirectProfile.get(eip);
+      if (!e) { e = { kind, total: 0, targets: new Map(), overflow: 0 }; this.indirectProfile.set(eip, e); }
+      e.total++;
+      const n = e.targets.get(target);
+      if (n !== undefined) e.targets.set(target, n + 1);
+      else if (e.targets.size < 64) e.targets.set(target, 1);
+      else e.overflow++;
+    }
+
     // 直譯執行一條指令，回傳下一個 eip。
     step(eip) {
       const S = this.S;
@@ -1576,7 +1609,7 @@
           throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
         }); } finally { this.fpuMirrorOut(); }
         case 'str': return this.stepStr(ins, next);
-        case 'jmpi': return (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0;
+        case 'jmpi': { const t = (ins.mem ? this.readOp(ins.mem, 32) : S[ins.s]) >>> 0; if (this.indirectProfile) this.noteIndirect(eip, 'jmp', t); return t; }
         case 'movi': S[ins.d] = ins.imm; return next;
         case 'movrr': S[ins.d] = S[ins.s]; return next;
         case 'load': S[ins.d] = this.dv.getInt32(this.checkSpan(S[ins.base] >>> 0, 4), true); return next;
@@ -1606,12 +1639,16 @@
           return next;
         }
         case 'jcc': {
-          if (ins.cc <= -3) { S[1] = (S[1] - 1) | 0; const nz = S[1] !== 0, zf = S[8] !== 0; return (nz && (ins.cc === -5 || (ins.cc === -4) === zf)) ? ins.target : next; }
-          return condJS(S, ins.cc) ? ins.target : next;
+          let taken;
+          if (ins.cc <= -3) { S[1] = (S[1] - 1) | 0; const nz = S[1] !== 0, zf = S[8] !== 0; taken = nz && (ins.cc === -5 || (ins.cc === -4) === zf); }
+          else taken = condJS(S, ins.cc);
+          if (this.branchProfile) { const bp = this.branchProfile.get(eip); if (bp) { if (taken) bp.taken++; else bp.fall++; } else this.branchProfile.set(eip, { taken: taken ? 1 : 0, fall: taken ? 0 : 1 }); }   // §2.320 分支方向 profile（opt-in，預設 undefined 不計、零行為差；sampler SAMPLER_BRANCH_PROFILE=1 開）；供 superblock 熱方向拉直門檻
+          return taken ? ins.target : next;
         }
         case 'call': this.push32(next | 0); return ins.target;
         case 'calli': {
           const t = ins.mem ? (this.readOp(ins.mem, 32) >>> 0) : (S[ins.s] >>> 0);   // 先讀目標再壓返回位址
+          if (this.indirectProfile) this.noteIndirect(eip, 'call', t);
           this.push32(next | 0);
           return t;
         }
@@ -1770,7 +1807,7 @@
           if (hi > lo) dst.set(src.subarray(lo, hi), lo);
         }
       }
-      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
+      for (let i = 0; i < this.cacheEntries; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
     mapError(e, eip, jf) {
       if (e instanceof GuestFault) return e;
@@ -1946,7 +1983,7 @@
         this.blocks.delete(eip);
         this.hits.delete(eip);
         if (this.table) { const idx = this.slotIdx.get(eip); if (idx !== undefined) this.table.set(idx, null); }
-        const e = this.cacheBase + ((eip >>> 0) & (CACHE_ENTRIES - 1)) * 8;
+        const e = this.cacheBase + ((eip >>> 0) & (this.cacheEntries - 1)) * 8;
         if (this.dv.getUint32(e, true) === (eip >>> 0)) this.dv.setUint32(e, 0xffffffff, true);
         evicted++;
       }
@@ -1964,7 +2001,7 @@
         for (let i = 0; i < this.slotIdx.size; i++) this.table.set(i, null);
         this.slotIdx.clear();
       }
-      for (let i = 0; i < CACHE_ENTRIES; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
+      for (let i = 0; i < this.cacheEntries; i++) this.dv.setUint32(this.cacheBase + i * 8, 0xffffffff, true);
     }
 
     trap(eip) {

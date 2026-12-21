@@ -23,6 +23,9 @@ function createTcache(opts = {}) {
   const normApp = (a) => (typeof a === 'string' && a ? a.toLowerCase().slice(0, 128) : null);
   const appId = normApp(opts.appId);   // 目前遊戲/應用（worker_entry 以 exeName 傳入）；null＝未知，退回逐條 LRU
   const backend = opts.backend || null;
+  const modPrecompileOn = opts.modPrecompile === true;   // §2.461 背景預編 Module（opt-in，宿主決定）
+  const modPrecompileMaxBytes = opts.modPrecompileMaxBytes || 64 * 1024 * 1024;   // 預編 bytes 預算（RSS 約 +1.5x）
+  const modPrecompileConcurrency = Math.max(1, opts.modPrecompileConcurrency || 4);
   const now = opts.now || (() => Date.now());
   const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed, app}；插入序＝LRU 序（舊→新）
   let totalBytes = 0;
@@ -32,7 +35,7 @@ function createTcache(opts = {}) {
   const aggRemove = (ent) => { if (!ent.app) return; const g = agg.get(ent.app); if (!g) return;
     g.entries--; g.bytes -= ent.bytes.length; if (g.entries <= 0) agg.delete(ent.app); };
   const pending = new Set();
-  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0 };
+  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0 };   // §2.461
 
   const track = (p) => {
     if (!p || typeof p.then !== 'function') return;
@@ -82,6 +85,7 @@ function createTcache(opts = {}) {
     const old = map.get(key);
     if (old) { aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
     const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now(),
+      mod: (typeof WebAssembly !== 'undefined' && ent.mod instanceof WebAssembly.Module) ? ent.mod : null,   // §2.460 預編 Module 只留記憶體，不入後端/bundle
       app: normApp(ent.app) || (tagCurrent ? appId : null) };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
     map.set(key, rec);
     aggAdd(rec);
@@ -89,6 +93,32 @@ function createTcache(opts = {}) {
     evict();
     if (writeBackend && map.has(key)) backendPut(key, rec);
     return map.has(key);
+  }
+
+  // §2.461 背景預編：preload/import 後以 WebAssembly.compile 非同步編 ent.mod，
+  // 命中時 x86_jit 跳過同步 new WebAssembly.Module（modMs）。優先目前 app、lastUsed 新者；
+  // bytes 預算控 RSS。失敗/被淘汰/已被同步編譯填 mod 皆無害，正確性不依賴預編。
+  const modPreQueue = []; let modPreActive = 0;
+  const modPrePump = () => {
+    while (modPreActive < modPrecompileConcurrency && modPreQueue.length) {
+      const [key, ent] = modPreQueue.shift(); modPreActive++;
+      WebAssembly.compile(ent.bytes).then((mod) => {
+        if (map.get(key) === ent && !ent.mod) { ent.mod = mod; stats.modPrecompiled++; }
+      }).catch(() => { stats.modPrecompileErrors++; })
+        .finally(() => { modPreActive--; modPrePump(); });
+    }
+  };
+  function precompileMods() {
+    if (!modPrecompileOn || typeof WebAssembly === 'undefined' || !WebAssembly.compile) return 0;
+    const rows = [...map.entries()].filter(([, e]) => !e.mod && !e._modPreQueued);
+    rows.sort((a, b) => ((b[1].app === appId) - (a[1].app === appId)) || ((b[1].lastUsed || 0) - (a[1].lastUsed || 0)));
+    let n = 0;
+    for (const [key, ent] of rows) {
+      if (stats.modPrecompileBytes + ent.bytes.length > modPrecompileMaxBytes) continue;
+      ent._modPreQueued = true; stats.modPrecompileBytes += ent.bytes.length;
+      modPreQueue.push([key, ent]); n++;
+    }
+    stats.modPrecompileQueued += n; modPrePump(); return n;
   }
 
   return {
@@ -103,6 +133,7 @@ function createTcache(opts = {}) {
       return ent;
     },
     put(key, ent) { stats.puts++; insert(key, ent, true, true); },
+    precompileMods,   // §2.461 手動觸發背景預編（preload/import 已自動觸發）
     // 啟動預載：後端全部條目只收現行版本、依 lastUsed 舊→新插入（LRU 序正確），超量淘汰最舊。
     // 舊版本條目順手刪（永遠不會命中，留著只佔配額）。
     async preload() {
@@ -118,6 +149,7 @@ function createTcache(opts = {}) {
         if (insert(r.key, r, false)) stats.preloaded++;
       }
       stats.preloadMs = now() - t0;
+      precompileMods();   // §2.461
       return stats.preloaded;
     },
     // 等待後端寫入落盤（有界；逾時不擋結束，快取遺失只是下次 miss）
@@ -189,6 +221,7 @@ function createTcache(opts = {}) {
       let n = 0;
       for (const r of rows) if (insert(r.key, r, true, true)) n++;   // §2.300 bundle 無 app 標籤時歸目前 app（FAP 整包本就是為目前遊戲帶回）
       stats.imported += n;
+      precompileMods();   // §2.461
       return n;
     },
     stats() {

@@ -8,6 +8,7 @@ const {
   PcmCaptureSink,
   PcmStreamConverter,
   CdAudioPlayer,
+  applyAudioGainS16,
 } = require('./pcm_bridge.js');
 
 let passed = 0;
@@ -188,6 +189,27 @@ test('stream converter: chunk splits (incl. odd bytes) do not swap L/R or reset 
   }
   assert.ok(Math.abs(whole.length - convertPcm(buf, fmt).bytes.byteLength) <= 16);
   assert.ok(whole.readInt16LE(2) > 15000 && Math.abs(whole.readInt16LE(0)) < 1000, 'L/R not swapped');
+});
+
+test('applyAudioGainS16: gain 1 identity, x8 scales, clipping clamps without wraparound', () => {
+  const src = Buffer.alloc(8);
+  [0, 1000, -1000, 1297].forEach((v, i) => src.writeInt16LE(v, i * 2));
+  const id = applyAudioGainS16(src, 1);
+  assert.deepStrictEqual(Buffer.from(id.bytes), src);
+  assert.strictEqual(id.clipped, 0);
+  const g8 = applyAudioGainS16(src, 8);
+  assert.deepStrictEqual([0, 1, 2, 3].map((i) => Buffer.from(g8.bytes).readInt16LE(i * 2)), [0, 8000, -8000, 10376]);
+  assert.strictEqual(g8.clipped, 0);
+  const hot = Buffer.alloc(4);
+  hot.writeInt16LE(20000, 0); hot.writeInt16LE(-20000, 2);
+  const clipped = applyAudioGainS16(hot, 8);
+  assert.strictEqual(Buffer.from(clipped.bytes).readInt16LE(0), 32767);
+  assert.strictEqual(Buffer.from(clipped.bytes).readInt16LE(2), -32768);
+  assert.strictEqual(clipped.clipped, 2);
+  // 壞輸入視為 1、超上限夾到 16、0 全靜音
+  assert.deepStrictEqual(Buffer.from(applyAudioGainS16(src, NaN).bytes), src);
+  assert.strictEqual(Buffer.from(applyAudioGainS16(src, 100).bytes).readInt16LE(2), 16000);
+  assert.ok(Buffer.from(applyAudioGainS16(src, 0).bytes).every((b) => b === 0));
 });
 
 console.log(`pcm_bridge.test: ${passed} passed`);

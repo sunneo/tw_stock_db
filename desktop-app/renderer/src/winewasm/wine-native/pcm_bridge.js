@@ -390,11 +390,38 @@ class CdAudioPlayer {
   }
 }
 
+/* §2.338 host 音訊增益（winecfg AUDIO_GAIN，Gage 2026-12-21 決策）：
+ * 對 canonical s16le 套用增益並削波（clamp -32768..32767，不得溢位
+ * 回繞）。gain 已由 winecfg_profiles.normalizeAudioGain 正規化
+ * （0..16、預設 1）；這裡再防禦性夾限，壞輸入視為 1（零行為差）。
+ * gain===1 原樣複製回傳。回傳 { bytes, clipped }，clipped 為被削波
+ * 的樣本數，供出口統計判讀增益是否過頭。 */
+function applyAudioGainS16(bytes, gain) {
+  const src = asBytes(bytes, 'PCM bytes');
+  let g = Number(gain);
+  if (!Number.isFinite(g)) g = 1;
+  g = Math.min(16, Math.max(0, g));
+  const out = new Uint8Array(src.byteLength);
+  if (g === 1) { out.set(src); return { bytes: out, clipped: 0 }; }
+  const dvIn = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  const dvOut = new DataView(out.buffer);
+  let clipped = 0;
+  for (let i = 0; i + 1 < src.byteLength; i += 2) {
+    let v = Math.round(dvIn.getInt16(i, true) * g);
+    if (v > 32767) { v = 32767; clipped++; }
+    else if (v < -32768) { v = -32768; clipped++; }
+    dvOut.setInt16(i, v, true);
+  }
+  if (src.byteLength % 2) out[src.byteLength - 1] = src[src.byteLength - 1];
+  return { bytes: out, clipped };
+}
+
 module.exports = {
   CANONICAL,
   normalizeFormat,
   decodePcm,
   convertPcm,
+  applyAudioGainS16,
   encodeWav,
   bytesToBase64,
   PcmCaptureSink,

@@ -10,9 +10,11 @@ const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
-const { PcmStreamConverter } = require('../pcm_bridge.js');
+const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
+const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
 const { injectHostShims } = require('../host_shims.js');   // §2.225
+const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
 // 快取內容被竄改或損毀時驗證會失敗，此時清掉快取重下載一次。
@@ -143,11 +145,13 @@ async function runConsole(msg, post) {
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
+  const appTree = Object.assign({ [msg.exeName]: msg.exe }, shimInj.files);
+  const appOverlay = mk('/.wine-exe', appTree, true);
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
     // appFiles：程式資料夾的附帶檔案（相對路徑 → Uint8Array），與 exe 同掛在 /.wine-exe
     // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
-    mk('/.wine-exe', Object.assign({ [msg.exeName]: msg.exe }, shimInj.files), true), mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
+    appOverlay, mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
   ];
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
@@ -219,7 +223,12 @@ async function runConsole(msg, post) {
   // s16le，走與 cd_audio 相同的 post 出口（id 'wine-pcm'，頁面
   // audio_host stream_queue）。統計行 PCM_AUDIO 供 sampler 驗證
   // PCM 真的到達出口（RMS/peak/nonzero），不只看 API 成功。
-  let pcmDropped = 0, pcmTrimmed = 0;
+  let pcmDropped = 0, pcmTrimmed = 0, pcmClipped = 0;
+  // §2.338 host 音訊增益：msg.audioGain（winecfg 設定，預設 1 零行為差）。
+  // 套用點在 PCM 出口正規化後、統計/post 前，PCM_AUDIO peak/rms 與
+  // 頁面 audio_host 收到的都是增益後樣本；削波由 applyAudioGainS16
+  // clamp 保護並計數。CD audio 出口不套（本輪範圍 dsound PCM）。
+  const audioGain = normalizeAudioGain(msg.audioGain);
   // per dsound-buffer stream (2.191): music/sfx buffers have different
   // formats and play in parallel; one shared converter/cap would reset
   // phase on every format switch and serialize parallel audio. Each
@@ -248,8 +257,11 @@ async function runConsole(msg, post) {
         raw = raw.subarray(raw.byteLength - maxBytes);
       }
       st.queuedSec += raw.byteLength / byteRate;
-      const pcm = st.converter.push(raw, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
-      if (!pcm.byteLength) return;
+      const conv = st.converter.push(raw, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
+      if (!conv.byteLength) return;
+      const gained = applyAudioGainS16(conv, audioGain);
+      pcmClipped += gained.clipped;
+      const pcm = gained.bytes;
       const outId = streamId ? 'wine-pcm-' + streamId : 'wine-pcm';
       if (!st.opened) { post({ type: 'cd_audio', action: 'open', id: outId, rate: 44100, channels: 2 }); st.opened = true; }
       let sumSq = 0, peak = 0, nonzero = 0;
@@ -274,7 +286,8 @@ async function runConsole(msg, post) {
         ' audioSec=' + (pcm.byteLength / 176400).toFixed(3) +
         ' aheadSec=' + (st.queuedSec - (now - st.startAt) / 1000).toFixed(2) + ' peak=' + peak +
         ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
-        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed + '\n' });
+        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed +
+        ' gain=' + audioGain + ' clipped=' + pcmClipped + '\n' });
     } catch (e) {
       post({ type: 'stderr', text: 'PCM_AUDIO error ' + String(e && e.message || e) + '\n' });
     }
@@ -324,6 +337,29 @@ async function runConsole(msg, post) {
   const cwd0 = msg.cwd || '/home/user';
   fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
+  // §2.347 overlay 跨 session 持久化（預設關，零行為差）：msg.overlayImport（宿主存的 bundle）
+  // 還原進 COW 目錄＋whiteouts，存檔/角色檔跨 session 存活；結束時 msg.overlayPersist 則
+  // post overlay_export 整包供宿主存。失敗只當無存檔，不擋執行。
+  const cowDir = require('../wsrv_host.js').HOST_ROOT + '/.wine-exe';
+  if (msg.overlayImport) {
+    try {
+      const s = importOverlayToCow(fs, cowDir, msg.overlayImport, appOverlay.whiteouts);
+      post({ type: 'stderr', text: 'OVERLAY imported files=' + s.files + ' whiteouts=' + s.whiteouts + ' bytes=' + s.totalBytes + '\n' });
+    } catch (e) { post({ type: 'stderr', text: 'OVERLAY import rejected: ' + e.message + '\n' }); }
+  }
+  // §2.348 隨時匯出：客體不正常結束（sampler 牆鐘截止、宿主關閉 Worker 前）時，
+  // 結束路徑的 overlay_export 不會跑到，存檔會丟。把匯出抽成函數並掛 global hook，
+  // sampler finish／宿主可在終止前呼叫；msg.overlayPersist 未開時 no-op（零行為差）。
+  const exportOverlayNow = () => {
+    if (!msg.overlayPersist) return null;
+    try {
+      const bundle = collectOverlayFromCow(fs, cowDir, appTree, appOverlay.whiteouts);
+      post({ type: 'stderr', text: 'OVERLAY export files=' + bundle.files.length + ' whiteouts=' + bundle.whiteouts.length + ' bytes=' + bundle.totalBytes + '\n' });
+      post({ type: 'overlay_export', bundle });
+      return bundle;
+    } catch (e) { post({ type: 'stderr', text: 'OVERLAY export failed: ' + e.message + '\n' }); return null; }
+  };
+  globalThis.__wineOverlayExportNow = exportOverlayNow;
   // §2.216 翻譯快取持久化：jit 開且未以 msg.tcache=false 關閉時，IndexedDB 預載現行版條目
   // （無 IndexedDB 的環境 backend=null，退化為記憶體快取）；msg.tcacheImport（FAP/檔案帶回的
   // bundle bytes）整包匯入；結束時 msg.tcacheExport 則 post 回整包供宿主存 FAP。
@@ -386,6 +422,7 @@ async function runConsole(msg, post) {
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }
   }
+  exportOverlayNow();   // §2.347/§2.348 正常結束匯出（overlayPersist 未開時 no-op）
   // 寫回：只看使用者檔案區（終端機路徑底下），排除 Wine 自己的暫存（/tmp 內的 .wine-*、wineprefix、wasm 與 wineserver 檔）
   const roots = new Set([...Object.keys(msg.files || {}).map((p) => '/' + p.split('/')[1]), ...(msg.cwd ? ['/' + msg.cwd.split('/')[1]] : [])]);
   for (const [k, data] of Object.entries(fs.__files('/tmp/'))) {

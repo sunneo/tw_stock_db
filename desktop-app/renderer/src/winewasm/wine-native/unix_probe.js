@@ -236,6 +236,16 @@ const FT_PATCHES = [
   { match: 'win32u/freetype.c', from: String.raw`#define LOAD_FUNCPTR(f) if((p##f = dlsym(fc_handle, #f)) == NULL){WARN("Can't find symbol %s\n", #f); return;}`, to: '#define LOAD_FUNCPTR(f) do{}while(0)   /* fc_handle 為 NULL 時上面已 return，這裡不會執行 */', why: 'wasm：fontconfig 不會載入，取消其符號解析（不會執行）' },
 ];
 PATCHES.push(...FT_PATCHES);
+// Diablo tail freeze 修復（2026-12-21）：三處 wow64 假設把 GdiBatchCount 當 TEB64 指標解參照。
+// wasm 是純 32-bit guest、沒有 TEB64，GdiBatchCount 是 GDI batch 計數器；非零即讀垃圾指標
+// -> thread_info 損壞 -> present GetDC 路徑 OOB（NtUserGetThreadInfo<-get_desktop_window<-NtUserGetDCEx）。
+// 把三處的 GdiBatchCount 讀取改為 0，等同 _WIN64 分支（NtCurrentTeb64 回 NULL）的行為。
+PATCHES.push(
+  { match: 'include/ntuser.h', all: true, from: 'NtCurrentTeb()->GdiBatchCount', to: '0 /* wasm: no TEB64 */', why: 'wasm 無 TEB64；GdiBatchCount 是計數器不是指標，解參照會損壞 thread_info' },
+  { match: 'win32u/gdiobj.c', all: true, from: 'NtCurrentTeb()->GdiBatchCount', to: '0 /* wasm: no TEB64 */', why: 'wasm 無 TEB64；GdiBatchCount 是計數器不是指標' },
+  { match: 'win32u/winstation.c', all: true, from: 'NtCurrentTeb()->GdiBatchCount', to: '0 /* wasm: no TEB64 */', why: 'wasm 無 TEB64；NtCurrentTeb64 應回 NULL' },
+  { match: 'unix/server.c', from: 'NtCurrentTeb()->GdiBatchCount = PtrToUlong( (char *)NtCurrentTeb() - teb_offset );', to: 'NtCurrentTeb()->GdiBatchCount = 0; /* wasm: no TEB64, do not store teb pointer in GdiBatchCount */', why: 'wasm 無 wow64 TEB64；寫入 teb 指標會被 PE/unix 側 NtUserGetThreadInfo 當 TEB64 解參照損壞 thread_info' },
+);
 const patchLog = [];
 function applyPatches(rel, buf) {
   let s = buf.toString('utf8'), changed = false;

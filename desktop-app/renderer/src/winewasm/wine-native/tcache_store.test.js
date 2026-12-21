@@ -227,6 +227,29 @@ test('§2.300 export/import 保留 app 標籤', async () => {
   assert.strictEqual(b.stats().groups['winquake.exe'].entries, 1, 'bundle 帶 app 標籤，不被改歸目前 app');
 });
 
+test('§2.461 modPrecompile：preload 後背景預編填 ent.mod、壞 bytes 計 error、預算截斷', async () => {
+  const wasm = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);   // 最小合法 module
+  const be = fakeBackend([
+    { key: 'tc1-m1', bytes: wasm, escRecs: [], reexec: false, lastUsed: 100 },
+    { key: 'tc1-m2', bytes: wasm, escRecs: [], reexec: false, lastUsed: 101 },
+    { key: 'tc1-bad', bytes: new Uint8Array([1, 2, 3]), escRecs: [], reexec: false, lastUsed: 102 },
+  ]);
+  const tc = createTcache({ version: 1, backend: be, modPrecompile: true });
+  await tc.preload();
+  for (let i = 0; i < 100 && tc.stats().modPrecompiled < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(tc.stats().modPrecompiled, 2);
+  assert.ok(tc.get('tc1-m1').mod instanceof WebAssembly.Module, '預編 mod 已填');
+  assert.ok(tc.stats().modPrecompileErrors >= 1, '壞 bytes 計 error 不丟例外');
+  const tc2 = createTcache({ version: 1, backend: be, modPrecompile: true, modPrecompileMaxBytes: 8 });
+  await tc2.preload();
+  assert.strictEqual(tc2.stats().modPrecompileQueued, 1, 'bytes 預算只排一條');
+  const tc3 = createTcache({ version: 1, backend: be });   // 預設關
+  await tc3.preload();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.strictEqual(tc3.stats().modPrecompileQueued, 0, '未 opt-in 不預編');
+  assert.ok(!tc3.get('tc1-m1').mod);
+});
+
 (async () => {
   for (const [name, fn] of tests) { await fn(); passed++; console.log('ok -', name); }
   console.log(`tcache_store.test: ${passed} passed`);

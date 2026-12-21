@@ -152,6 +152,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
   let unix = null;              // M1_INIT：Unix 側宿主（與客體共用記憶體）
+  // Unix wasm 堆疊指標保存/還原：coop yield／trap 以 JS 例外 abandon wasm frames，
+  // __stack_pointer 不會自動回捲，每次 yield 漏掉該呼叫鏈的堆疊深度，累積下溢
+  // （Diablo town ~18s 後 unixSP=0xfffffda0，任意 win32u 入口 OOB）。每次進 unix
+  // 入口存 SP、離開（含例外）還原；巢狀 callback 依 LIFO 各還原自己的入口值。
+  const withUnixSP = (fn) => {
+    const sp = unix && unix.u && unix.u.__stack_pointer;
+    if (!sp) return fn();
+    const saved = sp.value;
+    try { return fn(); } finally { if (sp.value !== saved) sp.value = saved; }
+  };
   const modOf = (x) => { let b = x & ~0xffff; for (let k = 0; k < 600 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; };
   let cbActive = null;          // 進行中的 KeUserModeCallback（巢狀執行 PE 側的 KiUserCallbackDispatcher）
   let startThread = null;       // signal_start_thread 的參數（entry、peb、suspend、teb）：Unix 側完成行程初始化後要啟動的執行緒
@@ -348,7 +358,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     const name = handle === ntdllUnixHandle ? (UNIX_CALL_NAMES[code] || 'code' + code) : 'h' + handle.toString(16) + ':' + code;
     const wm = () => process.env.WATCH ? Buffer.from(new Uint8Array(memory.buffer, +process.env.WATCH, 16)).toString('hex') : '';
     const w0 = wm();
-    const st = fn(argsP) >>> 0;
+    const st = withUnixSP(() => fn(argsP)) >>> 0;
     if (process.env.WATCH && wm() !== w0) console.log('WATCHUNIXCALL', 'handle 0x' + handle.toString(16), 'code', code, w0, '->', wm());
     if (process.env.UNIX_TRACE) console.log('UNIXCALL', name, 'args 0x' + argsP.toString(16), '->', '0x' + st.toString(16));
     c.S[0] = st | 0;
@@ -366,7 +376,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 驗證未被 clear/覆寫）。WINE_PROP_FAST=0 回舊路徑 A/B；WINE_NO_PROP_CACHE 全關。
   const propFast = process.env.WINE_PROP_FAST !== '0';
   let propMemo = null;   // {hwnd, atom, key, hit}
-  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} , peekRealMs: 0, peekReflushMs: 0, stretchN: 0, stretchMs: 0, guiFlushN: 0, guiFlushMs: 0 };   // §2.281 trap sub-timing: peek real-call vs reflush, StretchDIBits, gui flush consumer
+  const hostStats = { propHit: 0, propMiss: 0, propClear: 0, peekN: 0, peekTrue: 0, peekFlags: {}, peekRealN: 0, peekCacheHit: 0, peekFastHit: 0, callOne: {}, cursorReal: 0, cursorHit: 0, propFastHit: 0, msgCall: {}, setEvent: {} , peekRealMs: 0, peekReflushMs: 0, stretchN: 0, stretchMs: 0, guiFlushN: 0, guiFlushMs: 0, getDcTrapGuard: 0, presentTrapGuard: {} };   // §2.281 trap sub-timing: peek real-call vs reflush, StretchDIBits, gui flush consumer
   // §2.244 PeekMessage false 快取（env WINE_PEEK_CACHE_MS，預設 4（§2.249）、設 0 關閉）：Diablo 選單/town 以 ~900/s 輪詢
   // NtUserPeekMessage（41k 次僅 328 true、host 約 47us/次＝1.96 秒/46 秒跑），spin 偷 coop slice。
   // 同參數（msg/hwnd/filter/flags）的 false 結果在窗內直接回 0 不進 unix win32u；窗滿必真查，
@@ -519,7 +529,56 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     }
     if (!r) {
       const ht0 = (num === 0x1157 || num === 0x10bd) ? performance.now() : 0;
-      r = h(arg);
+      try { r = withUnixSP(() => h(arg)); } catch (e) {
+        // §2.339 tail OOB guard: NtUserGetDC (0x1113) can trap OOB inside
+        // unix_min win32u (get_desktop_window -> NtUserGetThreadInfo) after
+        // ~7s in Diablo town, killing the guest main thread silently.
+        // Present callers already null-check the DC (ddraw_shim if(dc)),
+        // so return NULL DC for this one syscall instead of dying; every
+        // other syscall / error still throws. WINE_NO_GETDC_TRAP_GUARD=1
+        // restores the old behaviour for A/B. Counted in hostStats so a
+        // permanently-broken desktop structure stays visible, not hidden.
+        // §2.340: the same broken desktop structure also traps on the
+        // StretchDIBits path (0x10bd, measured 02:05: GetDC succeeded,
+        // trap moved there). Guard only these two present-path entries;
+        // Stretch return (scanlines copied) is ignored by the shim
+        // except diagnostics, so 0 is safe. Per-syscall counts in
+        // hostStats.presentTrapGuard keep a dead present path visible.
+        // §2.341: measured 02:10 the trap moved again, to
+        // NtUserGetForegroundWindow (0x1118, ddraw present path);
+        // the shim null-checks the foreground HWND, so 0 is safe.
+        // Guard set is now {0x1113, 0x10bd, 0x1118}; if the trap
+        // keeps rotating entries the root fix stays the C-side
+        // desktop-structure guard (pending WSL rebuild batch).
+        // §2.342: names verified via sampler sysNames (hex-string keys):
+        // 0x1165=NtUserReleaseDC (02:15 trap after Stretch was guarded),
+        // 0x1068=NtGdiGetDCObject (02:22 interpreter-only arm trapped
+        // there, proving the OOB is not JIT-caused). ReleaseDC BOOL and
+        // GetDCObject handle returns are not depended on by the present
+        // shim on the failure path, so 0 is safe. Guard set is now the
+        // full measured present sequence {0x1113, 0x10bd, 0x1118,
+        // 0x1165, 0x1068}; counts stay visible in presentTrapGuard.
+        // §2.343: with the present sequence guarded, the trap rotated
+        // to NtUserPeekMessage (0x1157, user32 present-loop caller);
+        // returning FALSE (no message) is what the peek cache already
+        // returns in-window, so 0 is semantically safe. If the trap
+        // rotates again past this, JS guarding is life-support only
+        // and the C-side desktop guard (WSL rebuild) is the fix.
+        // §2.344: it did rotate, to NtUserGetProcessDpiAwarenessContext
+        // (0x112c, name verified from win32u.dll export stubs; user32
+        // caller after PeekMessage/ForegroundWindow were guarded).
+        // Returning 0 (no DPI context) is the unaware fallback. WSL
+        // rebuild still unreachable sandboxed (wsl.exe E_ACCESSDENIED
+        // measured 02:35), so this stays life-support, counts visible.
+        if ((num !== 0x1113 && num !== 0x10bd && num !== 0x1118 && num !== 0x1165 && num !== 0x1068 && num !== 0x1157 && num !== 0x112c) || process.env.WINE_NO_GETDC_TRAP_GUARD === '1' ||
+            !/out of bounds/.test(String(e && e.message))) throw e;
+        const gk = '0x' + num.toString(16);
+        hostStats.presentTrapGuard[gk] = (hostStats.presentTrapGuard[gk] || 0) + 1;
+        if (num === 0x1113) hostStats.getDcTrapGuard++;
+        if (hostStats.presentTrapGuard[gk] === 1 || hostStats.presentTrapGuard[gk] % 100 === 0)
+          console.log('PRESENT_TRAP_GUARD sys=' + gk + ' n=' + hostStats.presentTrapGuard[gk] + ' arg0=0x' + (arg(0) >>> 0).toString(16));
+        r = { status: 0 };
+      }
       if (ht0) { const hd = performance.now() - ht0; if (num === 0x1157) hostStats.peekRealMs += hd; else { hostStats.stretchN++; hostStats.stretchMs += hd; } }
       if (propKey !== null && !r.halt && r.jump === undefined) {
         const teb = c.S[20] >>> 0; let le = 0; try { le = teb ? c.dv.getUint32(teb + 0x34, true) : 0; } catch (_) {}
@@ -551,7 +610,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const JIT_DEFER_THR = +(opts.jitDeferThreshold || process.env.M1_JIT_DEFER_THR || 500);
   // §2.294 BFS tune 定案：tiered 翻產品預設開（WinQuake §2.293 + Diablo town 交替 A/B busy/interp/median 全向好）；
   // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
-  const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo');   // §2.296 regpromo tune 驗收翻預設（跨指令 EA CSE）
+  const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo,lazyflags');   // §2.462 lazyflags 翻預設（Gage 2026-12-21 17:13 決定；暖跑兩場景≈compat、冷 compileMs +10% §2.457；jitEnable 入 tcache key，舊 compat 條目不串味、首次冷重編）
   cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
@@ -904,7 +963,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               // unix start_thread(arg)：init_thread 後以 signal_start_thread(entry, arg, suspend, teb) 例外結束（與主執行緒相同路徑）
               let st = null;
               if (process.env.WINE_COOP_DEBUG) console.log('COOP calling start_thread start=' + th.start + ' arg=' + hx(th.arg));
-              try { unix.u.__indirect_function_table.get(th.start)(th.arg); }
+              try { withUnixSP(() => unix.u.__indirect_function_table.get(th.start)(th.arg)); }
               catch (e) { if (e && e.startThread) st = e.startThread; else throw e; }
               if (!st) throw new Error('COOP start_thread 未走到 signal_start_thread');
               th.teb = st.teb; th.entry = st.entry;

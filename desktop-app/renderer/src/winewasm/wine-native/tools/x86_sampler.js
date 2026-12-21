@@ -124,6 +124,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   let probeCount = 0, firstSliceAt = null;   // probeCount＝建過幾個 CPU（只追第一個）；firstSliceAt 分開資產載入與客體執行
   let cur = null, curKey = '', tCur = 0;   // cur＝上一個派送的 entry 物件
   let done = false, end = null;
+  let tcFlushSync = null, tcPutStats = null;   // §2.458 sampler tcache async put（finish 前 sync drain 殘量）
   let nextDump = Date.now() + DUMP_EVERY_MS;
 
   // 第一次切片時才設定翻譯器（建構子之後才設：建構子會覆寫 jitFactory／table）
@@ -258,6 +259,11 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     if (process.env.SAMPLER_JIT_ENABLE !== undefined) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;   // §2.294 空字串＝強制全關（產品預設 tiered 的 A/B 對照）
   if (process.env.SAMPLER_TIER_CAP_SHIFT) cpu.tierCapShift = +process.env.SAMPLER_TIER_CAP_SHIFT;
   if (process.env.SAMPLER_SB_MULTI_MAX !== undefined) cpu.sbMultiMax = +process.env.SAMPLER_SB_MULTI_MAX;   // §2.295 superblock tune
+  if (process.env.SAMPLER_SB_MAX_DEPTH !== undefined) cpu.sbMaxDepth = +process.env.SAMPLER_SB_MAX_DEPTH;   // §2.445 superblock 深度上限 tune（預設 4）
+  if (process.env.SAMPLER_CHAIN_STATS === '1') cpu.chainStats = true;   // §2.416 dynChain hit/miss/deep 計數（opt-in）
+  if (process.env.SAMPLER_SB_COND_MIN !== undefined) cpu.sbCondMin = +process.env.SAMPLER_SB_COND_MIN;   // §2.364 superblock 熱方向拉直樣本門檻 tune（預設 16）
+  if (process.env.SAMPLER_SB_COND_SKEW !== undefined) cpu.sbCondSkew = +process.env.SAMPLER_SB_COND_SKEW;   // §2.364 偏斜門檻 tune（預設 0.9；Skew80 缺口 Q 17.9%/D 11.8% declineCond）
+  if (process.env.SAMPLER_MAX_CBLOCKS !== undefined) cpu.maxCblocks = +process.env.SAMPLER_MAX_CBLOCKS;   // §2.431 collect 上限 tune（預設 96）
   if (process.env.SAMPLER_RP_CROSS !== undefined) cpu.rpCross = +process.env.SAMPLER_RP_CROSS;
   if (process.env.SAMPLER_PGO_HOT !== undefined) cpu.pgoHot = +process.env.SAMPLER_PGO_HOT;
   if (process.env.SAMPLER_LTO_EXT_BLOCKS !== undefined) cpu.ltoExtBlocks = +process.env.SAMPLER_LTO_EXT_BLOCKS;   // §2.308 blocklto ext budget tune
@@ -274,10 +280,20 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_LTO_PARTIAL !== undefined) cpu.ltoPartialCollect = +process.env.SAMPLER_LTO_PARTIAL;   // §2.312 blocklto partial collect A/B
   if (process.env.SAMPLER_LTO_PARTIAL_DEFER !== undefined) cpu.ltoPartialDefer = +process.env.SAMPLER_LTO_PARTIAL_DEFER;   // §2.313 blocklto partial defer claim A/B
   if (process.env.SAMPLER_LTO_MULTI_COST !== undefined) cpu.ltoMultiCostCap = +process.env.SAMPLER_LTO_MULTI_COST;   // §2.314 blocklto MultiSite cost cap A/B   // §2.297 pgo tune   // §2.296 regpromo tune   // §2.293 tiered baseline cap tune   // §2.284 BFS 骨架 counters（lazyflags,regpromo,superblock,tiered,pgo,heuristic）   // §2.192 bisect str175/misc175/x87new/strall
+  if (process.env.SAMPLER_LTO_SEED_HITS !== undefined) cpu.ltoSeedHitsMin = +process.env.SAMPLER_LTO_SEED_HITS;   // §2.319 blocklto seed hits 門檻 A/B
     if (process.env.SAMPLER_VALIDATE_OFF) cpu.validateOff = true;   // §2.154 SMC validate on/off A/B（量測專用）
     if (process.env.SAMPLER_VALIDATE_TIMING) cpu.validateTiming = true;   // §2.155 validate in-situ 計時（量測專用）
     if (process.env.SAMPLER_PATTERN) cpu.patternDiag = true;
-    if (process.env.SAMPLER_ENTRYDIAG) { cpu.entryDiag = new Map(); cpu.countJitInstr = true; }   // §2.238/2.239 熱入口計數＋實際執行指令歸屬（JITCOUNT 逐指令計數，時序不可與未開時比）   // §2.154 指令序列 n-gram 量測
+    if (process.env.SAMPLER_ENTRYDIAG) { cpu.entryDiag = new Map(); cpu.countJitInstr = true; }
+    if (process.env.SAMPLER_BRANCH_PROFILE) cpu.branchProfile = new Map();   // §2.320 分支方向計數（見下行間接目標）
+    if (process.env.SAMPLER_INDIRECT_PROFILE) cpu.indirectProfile = new Map();   // pgo 間接目標集中度（opt-in；只計直譯 calli/jmpi，時序不可與未開時比）   // §2.320 interp jcc taken/fall 方向計數（opt-in；JIT 內分支不計，量的是直譯期/未編譯段偏斜，時序不可與未開時比）   // §2.238/2.239 熱入口計數＋實際執行指令歸屬（JITCOUNT 逐指令計數，時序不可與未開時比）   // §2.154 指令序列 n-gram 量測
+  if (process.env.SAMPLER_IND_GUARD !== undefined) cpu.indGuard = +process.env.SAMPLER_IND_GUARD;   // §2.406 間接 guard A/B（0=關）
+  if (process.env.SAMPLER_IND_ROOT_MAX !== undefined) cpu.indRootMax = +process.env.SAMPLER_IND_ROOT_MAX;   // §2.411 indGuard root/Size 上限 A/B（預設 48）
+  if (process.env.SAMPLER_IND_COLLECT_MAX_INSTR !== undefined) cpu.indCollectMaxInstr = +process.env.SAMPLER_IND_COLLECT_MAX_INSTR;   // §2.451 indCollect 每複合總指令預算 A/B（預設 64）
+  if (process.env.SAMPLER_IND_COLLECT_MAX_BLOCKS !== undefined) cpu.indCollectMaxBlocks = +process.env.SAMPLER_IND_COLLECT_MAX_BLOCKS;   // §2.453 indCollect 每複合區塊上限 A/B（預設 8）
+if (process.env.SAMPLER_IND_SMC !== undefined) cpu.indSmcCollect = +process.env.SAMPLER_IND_SMC;   // §2.455 ind collect 放行 SMC seed A/B（1=放行、預設關）
+if (process.env.SAMPLER_SCAN_CACHE_OFF) cpu.scanCacheOff = 1;   // §2.459 collect scanCache A/B（1=關）
+if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;   // §2.463 collectMs 分拆 scanHitMs/scanMissMs（analysis-only）
     if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
       const dir = process.env.SAMPLER_TCACHE;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* 目錄已存在 */ }
@@ -302,6 +318,65 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       } catch (_) { /* 目錄不存在＝冷啟 */ }
       cpu.stats.tcachePreloadMs = +(performance.now() - tcPre0).toFixed(1);
       cpu.stats.tcachePreloaded = tcLazy ? tcIndex.size : tcMap.size;
+      // §2.461 SAMPLER_MOD_PRECOMPILE=1：preload 後背景 WebAssembly.compile 預編 ent.mod
+      // （bytes 大者優先＝modMs 大者先，預算 SAMPLER_MOD_PRECOMPILE_MB 預設 64），
+      // 命中跳過同步 Module；=0/未設原行為。lazy 模式條目未讀入，不預編。
+      if (process.env.SAMPLER_MOD_PRECOMPILE === '1' && !tcLazy) {
+        const mpStats = { queued: 0, done: 0, errors: 0, bytes: 0 };
+        cpu.stats.modPrecompile = mpStats;
+        const budget = (+(process.env.SAMPLER_MOD_PRECOMPILE_MB || 64)) * 1024 * 1024;
+        const conc = Math.max(1, +(process.env.SAMPLER_MOD_PRECOMPILE_CONC || 8));
+        const queue = [...tcMap.values()].filter((e) => !e.mod).sort((a, b) => b.bytes.length - a.bytes.length);
+        let active = 0;
+        const pump = () => {
+          while (active < conc && queue.length) {
+            const ent = queue.shift();
+            if (mpStats.bytes + ent.bytes.length > budget) continue;
+            mpStats.bytes += ent.bytes.length; mpStats.queued++; active++;
+            WebAssembly.compile(ent.bytes).then((mod) => { if (!ent.mod) { ent.mod = mod; mpStats.done++; } })
+              .catch(() => { mpStats.errors++; })
+              .finally(() => { active--; pump(); });
+          }
+        };
+        pump();
+      }
+      // §2.458 SAMPLER_TCACHE_ASYNC_PUT=1：put 只入佇列、非同步批次寫檔（比照產品
+      // tcache_store fire-and-forget），避免同步 writeFileSync 灌水 compileMs（§2.457 後盤點：
+      // 冷跑 tcacheMs 約 4.4-4.9s 屬量測工具成本）。finish 前 await flush，暖臂重用完整性不變。
+      // 預設關＝原同步行為。並發 128：libuv threadpool 佇列在客體同步迴圈期間仍推進
+      // （並發太小則 callback 被客體餓死、佇列不動，實測 8 時冷跑只寫完約 2000/2700）。
+      // finish 不可 async 等待：客體會繼續跑切片餓死事件迴圈（實測撞 60s 上限）。
+      // 故 finish 時 sync drain 殘量（tcPending 含佇列＋進行中，同 key 同內容重寫無害），
+      // flushMs 另計、不入 busy/compileMs。
+      const tcAsyncPut = process.env.SAMPLER_TCACHE_ASYNC_PUT !== '0';   // §2.458 預設開（冷 tcacheMs -83%、暖 hits 完整），=0 退回同步
+      const tcQueue = []; let tcActive = 0; const tcPending = new Map();
+      tcPutStats = { async: tcAsyncPut, queued: 0, written: 0, errors: 0, flushMs: 0, flushedSync: 0 };
+      const tcPump = () => {
+        while (tcActive < 128 && tcQueue.length) {
+          const [k, e] = tcQueue.shift(); tcActive++;
+          fs.writeFile(path.join(dir, k + '.wasm'), Buffer.from(e.bytes), (err1) => {
+            if (err1) { tcPutStats.errors++; if (tcPending.get(k) === e) tcPending.delete(k); tcActive--; tcPump(); return; }
+            fs.writeFile(path.join(dir, k + '.json'), JSON.stringify({ escRecs: e.escRecs, reexec: e.reexec }), (err2) => {
+              if (err2) tcPutStats.errors++; else tcPutStats.written++;
+              if (tcPending.get(k) === e) tcPending.delete(k);
+              tcActive--; tcPump();
+            });
+          });
+        }
+      };
+      tcFlushSync = () => {
+        if (!tcAsyncPut || !tcPending.size) return;
+        const f0 = performance.now();
+        for (const [k, e] of tcPending) {
+          try {
+            fs.writeFileSync(path.join(dir, k + '.wasm'), Buffer.from(e.bytes));
+            fs.writeFileSync(path.join(dir, k + '.json'), JSON.stringify({ escRecs: e.escRecs, reexec: e.reexec }));
+            tcPutStats.flushedSync++;
+          } catch (_) { tcPutStats.errors++; }
+        }
+        tcPending.clear(); tcQueue.length = 0;
+        tcPutStats.flushMs = +(performance.now() - f0).toFixed(1);
+      };
       cpu.translationCache = {
         get(key) {
           const hit = tcMap.get(key);
@@ -319,6 +394,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         },
         put(key, ent) {
           tcMap.set(key, ent);
+          if (tcAsyncPut) { tcPutStats.queued++; tcPending.set(key, ent); tcQueue.push([key, ent]); tcPump(); return; }
           try {
             fs.writeFileSync(path.join(dir, key + '.wasm'), Buffer.from(ent.bytes));
             fs.writeFileSync(path.join(dir, key + '.json'), JSON.stringify({ escRecs: ent.escRecs, reexec: ent.reexec }));
@@ -450,6 +526,17 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
   const out = []; const timeline = []; const surfaces = new Map(); const fileOut = [];
   const inputEvents = []; const shots = []; const audioLog = [];
+  // §2.348 overlay 跨 session 驗證 knob（預設全關，零行為差）：SAMPLER_OVERLAY_PERSIST=1
+  // 讓 worker 結束 post overlay_export；SAMPLER_OVERLAY_EXPORT=<檔> 另把 bundle 存檔；
+  // SAMPLER_OVERLAY_IMPORT=<檔> 啟動把存好的 bundle 以 msg.overlayImport 帶回還原。
+  // 摘要進 res.overlayImport/overlayExport（路徑清單上限 200，內容只存檔不進結果）。
+  let overlayImportBundle = null; let overlayImportInfo = null; let overlayExportInfo = null;
+  if (process.env.SAMPLER_OVERLAY_IMPORT) {
+    try {
+      overlayImportBundle = JSON.parse(fs.readFileSync(process.env.SAMPLER_OVERLAY_IMPORT, 'utf8'));
+      overlayImportInfo = { file: process.env.SAMPLER_OVERLAY_IMPORT, files: (overlayImportBundle.files || []).length, whiteouts: (overlayImportBundle.whiteouts || []).length, totalBytes: overlayImportBundle.totalBytes || 0, paths: (overlayImportBundle.files || []).slice(0, 200).map((f) => f.path) };
+    } catch (e) { overlayImportInfo = { file: process.env.SAMPLER_OVERLAY_IMPORT, error: e.message }; }
+  }
   const materializeSurface = (f) => {
     if (!f || !f.pendingRgba) return f;
     const rgba = f.pendingRgba; f.pendingRgba = null;
@@ -515,6 +602,14 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       else if (m.type === 'stderr') { const b = m.bytes ? Buffer.from(m.bytes) : Buffer.from(m.text || '', 'latin1'); out.push(b); noteAudioLog(b.toString('latin1')); } // FDBG 的 Wine debug 輸出（§2.121）
       else if (m.type === 'end') end = m;
       else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 4000) });
+      else if (m.type === 'overlay_export') {   // §2.348 存 bundle 供下一 run SAMPLER_OVERLAY_IMPORT 還原
+        const b = m.bundle || {};
+        overlayExportInfo = { t: +at().toFixed(2), files: (b.files || []).length, whiteouts: (b.whiteouts || []).length, totalBytes: b.totalBytes || 0, paths: (b.files || []).slice(0, 200).map((f) => f.path), whiteoutPaths: (b.whiteouts || []).slice(0, 200) };
+        if (process.env.SAMPLER_OVERLAY_EXPORT) {
+          try { fs.writeFileSync(process.env.SAMPLER_OVERLAY_EXPORT, JSON.stringify(b)); overlayExportInfo.file = process.env.SAMPLER_OVERLAY_EXPORT; }
+          catch (e) { overlayExportInfo.error = e.message; }
+        }
+      }
     },
   };
   // 牆鐘截止（毫秒）：wsrv_host 的管線等待迴圈每次檢查，客體卡在等待伺服端時也能收尾（見 DeadlineError）
@@ -672,12 +767,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
     if (done) return; done = true;
+    // §2.348 牆鐘截止時客體未正常結束，worker 結束路徑的 overlay_export 跑不到；
+    // 收尾前先呼叫 worker 掛的 hook 匯出存檔 bundle（未開 overlay 時 hook 不存在/no-op）。
+    if (!overlayExportInfo && (process.env.SAMPLER_OVERLAY_PERSIST || process.env.SAMPLER_OVERLAY_EXPORT)) {
+      try { const hook = globalThis.__wineOverlayExportNow || sandbox.__wineOverlayExportNow; if (hook) hook(); } catch (e) { overlayExportInfo = { error: e.message }; }
+    }
     if (outerSliceStart !== null) { inSliceMs += performance.now() - outerSliceStart; outerSliceStart = null; }
+    if (tcFlushSync) tcFlushSync();   // §2.458 sync drain 殘量，不計入 busy（inSlice 已結算）
     const wall = at();
     const cpu = cpuRef;
     const mods = cpu ? ldrModules(cpu) : [];
@@ -747,11 +848,17 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       validateMs: +(cpu.stats.validateMs || 0).toFixed(1), validateRanges: cpu.stats.validateRanges || 0, validateMaxMs: +(cpu.stats.validateMaxMs || 0).toFixed(2), validateMaxEip: cpu.stats.validateMaxEip ? '0x' + cpu.stats.validateMaxEip.toString(16) : null, validateMaxBytes: cpu.stats.validateMaxBytes || 0, validateMaxRanges: cpu.stats.validateMaxRanges || 0, validateSlowCalls: cpu.stats.validateSlowCalls || 0, validateSlowMs: +(cpu.stats.validateSlowMs || 0).toFixed(1), memBytes: cpu.memBytes, smcPageList: cpu.smcPages ? Array.from(cpu.smcPages).map((x) => '0x' + (x << 12).toString(16)) : [],
       gateWhy: cpu.stats.gateWhy || null,
       jitBfs: cpu.stats.jitBfs || null,   // §2.284 BFS 骨架 counters
+      chainStats: cpu.chainStats ? { hit: cpu.S[118] >>> 0, miss: cpu.S[119] >>> 0, deep: cpu.S[120] >>> 0 } : null,   // §2.416
+      chainEntries: cpu.cacheEntries || 2048, chainPublish: cpu.stats.chainPublish || 0,   // §2.418 chainEvictOther: cpu.stats.chainEvictOther || 0, chainRepublishSame: cpu.stats.chainRepublishSame || 0,   // §2.416
       tcacheHits: cpu.stats.tcacheHits || 0, tcacheMisses: cpu.stats.tcacheMisses || 0,
+    scanCacheHits: cpu.stats.scanCacheHits || 0, scanCacheMisses: cpu.stats.scanCacheMisses || 0,   // §2.459
+      scanHitMs: +(cpu.stats.scanHitMs || 0).toFixed(1), scanMissMs: +(cpu.stats.scanMissMs || 0).toFixed(1),   // §2.463
       tcacheHitBytes: cpu.stats.tcacheHitBytes || 0, tcacheMs: +(cpu.stats.tcacheMs || 0).toFixed(1),
       tcachePreloadMs: cpu.stats.tcachePreloadMs || 0, tcachePreloaded: cpu.stats.tcachePreloaded || 0,
+      modCacheHits: cpu.stats.modCacheHits || 0, modCacheMisses: cpu.stats.modCacheMisses || 0, modPrecompile: cpu.stats.modPrecompile || null,   // §2.460/§2.461
       tcacheKeyMs: +(cpu.stats.tcacheKeyMs || 0).toFixed(1),
       tcacheKeyBytes: cpu.stats.tcacheKeyBytes || 0,
+      tcachePut: tcPutStats,   // §2.458 async put 統計（queued/written/errors/flushMs）
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
       threshold: cpu.threshold, maxCompiled: cpu.maxCompiled,
       compileHist: (() => { const h = {}; let recompiles = 0; for (const n of cpu.compileCount.values()) { h[n] = (h[n] || 0) + 1; recompiles += Math.max(0, n - 1); } return { uniqueEips: cpu.compileCount.size, recompiles, hist: h }; })(),
@@ -896,7 +1003,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       };
     })();
     const res = {
-      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, endMsg: end,
+      mode: lite ? 'lite' : 'full', jit: jitOn, stuck, fixed, accel: !!process.env.M1_ACCEL, accelStats: cpuRef && cpuRef.accel ? cpuRef.accel.stats : null, stopReason: why, winAppear, surfHash, hashes, fileOut, overlayImport: overlayImportInfo, overlayExport: overlayExportInfo, endMsg: end,
       // SAMPLER_CRASHDUMP=1：結束時 dump CPU 現場（暫存器／lastEip 附近 bytes／stack／decode），診斷客體 crash 用（§2.107）
       crashDump: process.env.SAMPLER_CRASHDUMP && cpu ? (() => { try {
         const eip = cpu.lastEip >>> 0, u8 = new Uint8Array(cpu.dv.buffer);
@@ -931,6 +1038,40 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         rows.sort((a, b) => b.n - a.n); const byEst = rows.slice().sort((a, b) => (b.est || 0) - (a.est || 0)); const byExec = rows.slice().sort((a, b) => b.exec - a.exec); const totExec = rows.reduce((a, r) => a + r.exec, 0);
         return { entries: cpu.entryDiag.size, totalDispatch: tot, totalJit: totJit, totalExec: totExec, topByN: rows.slice(0, 40), topByEst: byEst.slice(0, 40), topByExec: byExec.slice(0, 40), top10ExecSharePct: totExec ? +(100 * byExec.slice(0, 10).reduce((a, r) => a + r.exec, 0) / totExec).toFixed(2) : 0,
           top10SharePct: tot ? +(100 * rows.slice(0, 10).reduce((a, r) => a + r.n, 0) / tot).toFixed(2) : 0 }; })(),
+      branchProfile: (() => { if (!cpu || !cpu.branchProfile) return null; let samples = 0, skew90 = 0, skew99 = 0, skew90Samples = 0; const rows = [];
+        for (const [eip, e] of cpu.branchProfile) { const n = e.taken + e.fall; samples += n; const mx = Math.max(e.taken, e.fall);
+          if (n >= 10 && mx / n >= 0.9) { skew90++; skew90Samples += n; } if (n >= 10 && mx / n >= 0.99) skew99++;
+          rows.push({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), taken: e.taken, fall: e.fall }); }
+        rows.sort((a, b) => (b.taken + b.fall) - (a.taken + a.fall));
+        // §2.436 declineCond NoProfile/LowSamples 站點交叉：編譯時無/少 profile 的站點，
+        // 到跑完有多少長出 >=16 樣本且偏斜>=0.9（重編譯可回收上限）vs 仍無 profile。
+        const sbC = cpu.stats && cpu.stats.jitBfs && cpu.stats.jitBfs.superblock;
+        const cross = (set) => { if (!set) return null; let later16 = 0, laterSkew90 = 0, stillNone = 0, laterSamples = 0;
+          for (const eip of set) { const e = cpu.branchProfile.get(eip); if (!e) { stillNone++; continue; }
+            const n = e.taken + e.fall; laterSamples += n;
+            if (n >= 16) { later16++; if (Math.max(e.taken, e.fall) >= 0.9 * n) laterSkew90++; } }
+          return { uniqueSites: set.size, later16, laterSkew90, stillNone, laterSamples }; };
+        const npCross = sbC ? cross(sbC._npSites) : null, lsCross = sbC ? cross(sbC._lsSites) : null;
+        if (sbC) { delete sbC._npSites; delete sbC._lsSites; }
+        return { sites: cpu.branchProfile.size, samples, skew90Sites: skew90, skew99Sites: skew99,
+          skew90SampleSharePct: samples ? +(100 * skew90Samples / samples).toFixed(2) : 0, npCross, lsCross, top: rows.slice(0, 40) }; })(),
+      indirectProfile: (() => { if (!cpu || !cpu.indirectProfile) return null; let samples = 0, callSites = 0, jmpSites = 0, single = 0, singleSamples = 0, top90 = 0, top90Samples = 0, topTargetSamples = 0, top90TargetSamples = 0, overflow = 0; const rows = [];
+        const byKind = { call: { sites: 0, samples: 0, top90Sites: 0, top90TargetSamples: 0 }, jmp: { sites: 0, samples: 0, top90Sites: 0, top90TargetSamples: 0 } };
+        for (const [eip, e] of cpu.indirectProfile) { samples += e.total; overflow += e.overflow; if (e.kind === 'call') callSites++; else jmpSites++;
+          const bk = byKind[e.kind] || byKind.jmp; bk.sites++; bk.samples += e.total;
+          let topTarget = null, topN = 0; for (const [t, n] of e.targets) if (n > topN) { topN = n; topTarget = t; }
+          if (e.targets.size === 1 && !e.overflow) { single++; singleSamples += e.total; }
+          topTargetSamples += topN; if (e.total >= 10 && topN / e.total >= 0.9) { top90++; top90Samples += e.total; top90TargetSamples += topN; bk.top90Sites++; bk.top90TargetSamples += topN; }
+          rows.push({ eip: '0x' + (eip >>> 0).toString(16), where: modOf(eip), kind: e.kind, total: e.total, distinct: e.targets.size, overflow: e.overflow,
+            topTarget: topTarget === null ? null : '0x' + (topTarget >>> 0).toString(16), topWhere: topTarget === null ? null : modOf(topTarget),
+            topSharePct: e.total ? +(100 * topN / e.total).toFixed(2) : 0 }); }
+        rows.sort((a, b) => b.total - a.total);
+        return { sites: cpu.indirectProfile.size, callSites, jmpSites, samples, overflow,
+          singleTargetSites: single, singleTargetSampleSharePct: samples ? +(100 * singleSamples / samples).toFixed(2) : 0,
+          top90Sites: top90, top90SampleSharePct: samples ? +(100 * top90Samples / samples).toFixed(2) : 0, topTargetSampleSharePct: samples ? +(100 * topTargetSamples / samples).toFixed(2) : 0, top90TargetSampleSharePct: samples ? +(100 * top90TargetSamples / samples).toFixed(2) : 0,
+          byKind: { call: { sites: byKind.call.sites, samples: byKind.call.samples, top90Sites: byKind.call.top90Sites, top90TargetSampleSharePct: byKind.call.samples ? +(100 * byKind.call.top90TargetSamples / byKind.call.samples).toFixed(2) : 0 },
+            jmp: { sites: byKind.jmp.sites, samples: byKind.jmp.samples, top90Sites: byKind.jmp.top90Sites, top90TargetSampleSharePct: byKind.jmp.samples ? +(100 * byKind.jmp.top90TargetSamples / byKind.jmp.samples).toFixed(2) : 0 } },
+          top: rows.slice(0, 40) }; })(),
       btSamples: Array.from(btCount.entries()).map(([k, n]) => ({ n, chain: k })).sort((a, b) => b.n - a.n).slice(0, 10), btHits,
       callAddr: callAddr === null ? null : '0x' + (callAddr >>> 0).toString(16), callDispatchHits: callTr ? callTr.seq : null, calls: callLines, callSummary: callTr ? callTr.summary() : null, callHits: callTrs.map((ct) => ({ spec: ct.cfg.spec, addr: ct.addr === null ? null : '0x' + (ct.addr >>> 0).toString(16), seq: ct.tr.seq, summary: ct.tr.summary() })),
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },

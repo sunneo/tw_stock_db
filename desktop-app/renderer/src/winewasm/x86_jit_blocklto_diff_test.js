@@ -709,6 +709,29 @@ for (const v of variants) {
       cases++;
     }
   }
+  // §2.319 seed hits 分桶＋門檻 knob：預設 0 行為不變（callee 併入、
+  // hits=0 桶＋extProbedBlocks 計數）；門檻 1 且 hits=0 跳過 probe 不併入；
+  // hits=5 達門檻照併入；runtime 門檻 999 全跳過結果與直譯一致。
+  {
+    const { bytes, callee } = build(48, [0x40, 0x40, RET]);
+    const def = mkCpu(bytes, true, 'blocklto');
+    assert.ok(J.collect(def, PROG).has(callee), 'seedhits 預設應併入');
+    const db = def.stats.jitBfs.blocklto;
+    assert.ok((db.extSeedHits_call_0 || 0) >= 1, 'seedhits call_0 桶');
+    assert.ok((db.extProbedBlocks || 0) >= 1, 'seedhits extProbedBlocks');
+    const skip = mkCpu(bytes, true, 'blocklto'); skip.ltoSeedHitsMin = 1;
+    assert.ok(!J.collect(skip, PROG).has(callee), 'seedhits 門檻未達不應併入');
+    assert.ok((skip.stats.jitBfs.blocklto.extSeedHitsSkip_call || 0) >= 1, 'seedhits skip counter');
+    const hot = mkCpu(bytes, true, 'blocklto'); hot.ltoSeedHitsMin = 1;
+    hot.hits = hot.hits || new Map(); hot.hits.set(callee, 5);
+    assert.ok(J.collect(hot, PROG).has(callee), 'seedhits 達門檻應併入');
+    assert.ok((hot.stats.jitBfs.blocklto.extSeedHits_call_1to9 || 0) >= 1, 'seedhits call_1to9 桶');
+    const rtBytes = program(50, [0x01, 0xc8, RET]);
+    const ai = mkCpu(rtBytes, false); seed(ai, 7); ai.run(PROG);
+    const rt = mkCpu(rtBytes, true, 'blocklto'); rt.ltoSeedHitsMin = 999; seed(rt, 7); rt.run(PROG);
+    assert.strictEqual(Array.from(rt.S.slice(0, 12)).join(), Array.from(ai.S.slice(0, 12)).join(), 'seedhits runtime 狀態');
+    cases += 4;
+  }
   // accel 目標排除（與 BFS 規則相同）
   {
     const { bytes, callee } = build(48, [0x40, 0x40, RET]);

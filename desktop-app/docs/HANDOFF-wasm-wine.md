@@ -4920,3 +4920,426 @@ dsound-shim/out 未動，未讀 builtin-secrets。
 開關狀態：tiered/regpromo 預設開；lazyflags/superblock/pgo/
 heuristic/blocklto 微調中（blocklto multiCost 128、
 maxTotal 64 皆定案維持，成本門在 collect/probe 側）。
+
+## §2.419 Diablo tail freeze 根因與修復（2026-12-21，VM 建置＋零打擾）
+
+- 症狀：進 Tristram 約 18 秒後畫面凍結、town 音樂停，任意 win32u 入口
+  （GetDC/ReleaseDC/GetForegroundWindow/DPI/CallHwnd/StretchDIBits…）輪流
+  OOB trap，JS presentTrapGuard 逐入口攔截只是打地鼠。
+- TEB64 guard（unix_probe.js PATCHES 4 筆：ntuser.h/gdiobj.c/winstation.c
+  GdiBatchCount 讀取改 0、ntdll/unix/server.c 不寫 teb 指標入 GdiBatchCount）
+  為必要修正但非主因；VM 重建 unix_min.wasm md5 a78f78df…（wsrv 與原資產
+  一致、imports 為 __fstat64_time64 家族）已推資產。
+- 主因：coop yield／trap 以 JS 例外 abandon unix wasm frames，
+  __stack_pointer 不自動回捲，每次 yield 漏掉該呼叫鏈堆疊深度，累積下溢
+  （量測 unixSP=0xfffffda0），之後任意 unix 入口存取堆疊即 OOB。
+- 修復（m0_run.js withUnixSP）：每次進 unix 入口（onInt handler、unixCall、
+  coop start_thread）存 SP，離開含例外還原；巢狀 callback 依 LIFO。
+- 驗證：Diablo warm 75s 兩臂 frames lastT 74.99/74.95、presentTrapGuard {}、
+  endMsg null、town 音樂 wav 連續至 67.9s（RMS 3-4k）、town55/65/72 截圖
+  相異；WinQuake q417chain busy 30.56s 截圖正常無回歸。全流程影片
+  files/diablo-wine-wasm-fixed.mp4（68.9s，標題→Enter Name MUSE→進城→
+  idle→連續走路地圖捲動，mean -21.6dB/max -1.3dB；走路 frame median
+  0.163s/p90 0.341s，約 6fps 等效，不宣稱順暢）。06:05 Diablo 鎖解除。
+
+## §2.420 dynChain 返回快取預設 256→1024（2026-12-21）
+
+- 背景：§2.416 chainStats 量到 WinQuake 256 槽 direct-mapped 嚴重不足
+  （publish 1326 相異入口、evictOther 1071、hit 率 54.3%）；§2.418 加
+  chainEntries knob（64..16384 的 2 次冪，預設 256）。
+- A/B 兩對（WinQuake 40s 冷跑、tiered,regpromo、fresh tcache、交替順序）：
+  1024 臂 busy 30.49/30.46 vs 256 臂 30.56/30.97（中位約 -0.9%），
+  compileMs 中位 11691 vs 11626 持平，chain miss -35.6%/-28.6%、
+  hit 率 53–54%→70%、jitCalls -32%/-25%。代價客體上限 -6KB。
+- 定案：x86_subset.js CACHE_ENTRIES 預設改 1024（knob 仍可覆寫；
+  tcache key 已含 cacheEntries/cacheBase，舊快取不串味）。
+- 驗收：裝置單元預設 cacheEntries=1024、顯式 256 cacheBase 差 +6144；
+  indguard/superblock/branchProfile/pgo diff 四綠；build worker421
+  1170800 bytes。Diablo sanity 單臂（46s 冷跑、不帶 knob 走新預設、
+  host load 約 12%）：chainEntries=1024、hit 7166762/miss 4678799
+  （hit 率 60.5%、publish 1852>1024 仍有 evict）、busy 18.25s、
+  compileMs 9533、>40s frame median 0.036/p90 0.252（n=31），
+  town 主窗截圖 255KB/249KB 已進城。
+- 後續：2048/4096 天花板（Diablo publish 1852、WinQuake 約 1350，
+  1024 仍 evict）預期再收益 <0.5%，排後不優先；sbMultiMax 24 diff
+  test 為下一候選。未 deploy/publish/push。
+
+## §2.422 sbMultiMax 24 diff test：多前驅 13–24 拉直正確性（2026-12-21）
+
+- 背景：sbMultiMax（多前驅區塊可複製拉直的指令上限）預設 6；WinQuake
+  兩臂（06:40/06:45）顯示 24 覆蓋收益明確，翻預設前先補正確性背書。
+- x86_jit_superblock_diff_test.js 新增多前驅段：迴圈內依 ecx 奇偶交替
+  走 A/B 雙前驅進同一 T 區塊，T=13/20/24/25 指令 × sbMultiMax 6/12/24，
+  狀態/PF/記憶體全＝直譯；邊界精確——nT<=sbMultiMax 雙邊拉直
+  （nT20/24：straightened 2、inlinedInstrs 40、declineMultiPred 0），
+  超限 declineMultiPred 不拉直。
+- 驗收：裝置 node superblock diff 全綠（job_LFkRyq21L8wOzhTcJFEj）。
+  未 deploy/publish/push。
+
+## §2.423 sbMultiMax 預設 6→24：Diablo 單臂＋翻預設（2026-12-21）
+
+- Diablo 單臂（tiered,regpromo,superblock＋BRANCH_PROFILE＋
+  SAMPLER_SB_MULTI_MAX=24、MAXFILE 64/MAXTOTAL 96、fresh tcache423-dsb24、
+  46s 冷跑、build worker423 1170800 bytes）：host load 5.7%→29.7%、
+  busy 19.0s、compileMs 11375、compiled 6133、jitCalls 1740302、
+  interp 2035689、>40s town frame n=36 median 0.046 p90 0.218；
+  town1/town2 主窗截圖 255569/247829 bytes 已進城。
+- superblock 覆蓋：composites 3841、blocks 59955、instrs 329895、
+  jccBlocks 35521、condStraightened 26746（jcc 75.3%；23:30 sb6 臂
+  20130/63.7%）、condTakenHot 13934、condFallHot 12812、
+  straightened 41986、inlinedInstrs 225671（sb6 134661）、
+  declineCond 22947、declineCondGuard 7822、declineMultiPred 151
+  （sb6 3398）、guard MultiPred 111（全 sz25to48）、declineExternal 2948。
+  不同輪進度差（compiled 6133 vs 5328）使 busy/compileMs 不直接定案，
+  覆蓋大幅上升且無回歸跡象。
+- 定案：sbMultiMax 預設 6→24（x86_jit.js canStraighten 預設＋tcache mix
+  預設兩處；mix 值入 key 故不 bump TCACHE_VERSION）。WinQuake 兩臂＋
+  Diablo 本臂＋§2.422 diff test 四重背書；翻後 superblock diff（含
+  sbMultiMax24 段）＋pgo diff 皆 rc0。
+- 後續候選：guard External CapBlocks（Diablo guard External_CapBlocks
+  1626/CapTier 2800）、declineCond NoProfile/LowSamples（10117/4737）
+  成因、dynChain 2048 天花板單臂。未 deploy/publish/push。
+
+## §2.429 dynChain 預設 1024→2048：WinQuake 兩臂＋Diablo sanity＋翻預設（2026-12-21）
+
+- WinQuake 三臂（40s 冷跑、tiered,regpromo＋SAMPLER_CHAIN_STATS=1、fresh tcache）：
+  2048 臂 q425 busy 32.05s、chain hit 率 80.3%（miss 268693）、deep 1075；
+  1024 對照 q426 busy 32.30s、hit 率 69.7%（miss 385251）、deep 411；
+  2048 複跑 q427 busy 31.57s、hit 率 80.0%（miss 259312）、deep 1075。
+  兩次 2048 busy 皆不輸 1024 對照、miss 約 -31% 級、compileMs 同級
+  （12324/12328 vs 12029）；host load 各臂 2.6–27.5% 有漂移，busy 差異
+  不單獨宣稱加速，定案依據為 miss 大降＋busy 不退。
+- Diablo sanity d428c2048（MAXFILE 64/MAXTOTAL 96、46s 冷跑）：busy 18.51s、
+  compileMs 10512、>40s frame n=53 median 0.060 p90 0.226、town2 截圖
+  320452 bytes 已進城；chain hit 率 93.2%、chainPublish 2066（>1024 槽，
+  1024 必有 evict，2048 幾乎全容納）。
+- 定案：CACHE_ENTRIES 預設 1024→2048（x86_subset.js:43；tcache key 已含
+  cacheEntries 不串味；sampler chainEntries fallback 256→2048 同步）。
+  代價客體上限再 -8KB。翻後回歸：x86_subset_test 2705 assertions、
+  branch_profile/indirect_profile/bfs_skeleton diff 皆 rc0；chain_test
+  N=37 複合函式斷言失敗，256/1024/2048 三種槽數皆同樣失敗，屬既有
+  問題、非本次翻預設造成，待另輪查。
+- 未 deploy/publish/push；commit 仍因 sandboxed .git/logs 權限待批次。
+
+### §2.430 chain_test 既有失敗成因：測試過時，非產品 bug（2026-12-21 10:55）
+
+| 項目 | 結果 |
+|---|---|
+| 成因 | B2 複合函式合併自 §2.287 起由 jitEnable=superblock 閘控；chain_test 用裸 CPU（jitEnable=''），L2 被編成獨立表項（slotKeys 0x1000,0x100f、compiled 2），斷言「L1/L2 無獨立表項」因此失敗；eax 結果兩路徑皆正確 |
+| 對照 | jitEnable 含 superblock 時 compiled 1、slotKeys 只有 0x1000，合併行為完好；tiered,regpromo（產品預設）不含 superblock，同裸 CPU 行為 |
+| 修法 | chain_test.js 明開 jitEnable:'superblock'（附 §2.430 註解），保留 B2 合併意圖；未改產品碼 |
+| 驗收 | chain_test 25 assertions、superblock diff、x86_subset_test 2705 assertions 皆 rc0（裝置 Electron-as-node） |
+
+## §2.431 guard External CapBlocks knob＋Diablo 192 單臂（2026-12-21）
+
+- 背景：declineCond 門檻（sbCondSkew/sbCondMin）與靜態預測先前已關閉，
+  剩 guard External CapBlocks（MAX_CBLOCKS=96，WinQuake 517/Diablo 1626）。
+- 實作 cpu.maxCblocks（collect 上限，預設 96 byte-identical）＋tcache mix
+  ＋sampler SAMPLER_MAX_CBLOCKS；node --check 雙綠、裝置 superblock diff
+  rc0（cond-hot/sbMultiMax24 ok）。
+- Diablo d431cb192（tiered,regpromo,superblock＋BRANCH_PROFILE＋
+  MAX_CBLOCKS=192、MAXFILE 64/MAXTOTAL 96、fresh tcache431、46s 冷跑、
+  build worker431 1171393 bytes）：host load 2.7%→11.8%、busy 19.98s、
+  compileMs 11756、compiled 5233、jitCalls 1557540、interp 1887627、
+  >40s frame n=27 median 0.045 p90 1.109（p90 受尾段污染不作 fps 定案）；
+  town2 主窗 254681 bytes 已進城。superblock：composites 3520、
+  blocks 68752、instrs 379146、jccBlocks 40255、condStraightened 29562
+  （jcc 73.4%）、inlinedInstrs 272949、declineCondGuard 7781、
+  guardExternal CapBlocks 1243/CapTier 2490、declineMultiPred 121。
+- 對 §2.423 Diablo sb24/96 臂（condStraightened 26746、inlinedInstrs
+  225671、compileMs 11375、busy 19.0、compiled 6133）：192 覆蓋絕對量
+  上升但 busy/compileMs 未贏，CapBlocks 仍 1243 未消除。單臂＋不同輪
+  不改預設，待近時 96 對照臂。
+
+## §2.432 CapBlocks 96 近時對照臂：維持 96，此 tune 關閉（2026-12-21）
+
+| 場景 Diablo 46s 冷跑 | 臂 A MAX_CBLOCKS 192（§2.431） | 臂 B 預設 96（本節） | 差異 | 判定 |
+|---|---:|---:|---:|---|
+| host load 前→後 | 2.7%→11.8% | 5.1%→6.5% | 同級低 | 可比 |
+| busy s | 19.98 | 18.9 | -5.4% | 96 勝 |
+| compileMs | 11756 | 11145 | -5.2% | 96 勝 |
+| compiled | 5233 | 6029 | +15.2% | 96 進度不落後 |
+| condStraightened | 29562 | 26227 | -11.3% | 192 覆蓋量大 |
+| inlinedInstrs | 272949 | 222950 | -18.3% | 192 覆蓋量大 |
+| guardExternal CapBlocks | 1243 | 1566 | +26% | 192 略降未消除 |
+
+- 臂 B d432cb96（不設 MAX_CBLOCKS 走預設 96、其餘同 §2.431、fresh
+  tcache432、build worker432 1171393 bytes 與 192 臂同）：jitCalls
+  1675351、interp 2025164、>40s frame n=35 median 0.053 p90 0.290；
+  town2 主窗 247829 bytes 已進城。superblock：composites 3809、
+  blocks 59118、instrs 325449、jccBlocks 35128、condStraightened 26227
+  （jcc 74.7%）、declineCond 22741（NoProfile 9971、LowSamples 4815）、
+  declineCondGuard 7628、guardExternal CapTier 2749、declineMultiPred 143。
+- 定案：MAX_CBLOCKS 預設維持 96、此 tune 關閉（knob 保留供日後複查）。
+  192 只換到覆蓋絕對量，未換到秒數。下一步候選：declineCond NoProfile
+  9971 入口重編譯 sizing（Entry 8501/Fwd 7718 為主）或 dynChain 天花板。
+  未 deploy/publish/push。
+
+## §2.435 profile 自動接線：superblock/pgo 計數由 jitEnable 自動建立（2026-12-21）
+
+- 發現（§2.434 sizing 續）：cpu.branchProfile（§2.320）與 cpu.indirectProfile
+  （§2.401）先前只有 sampler（SAMPLER_BRANCH_PROFILE / SAMPLER_INDIRECT_PROFILE）
+  與 diff test 會建立，正式宿主路徑（worker_entry msg.jitEnable → m0_run opts →
+  X86Cpu）從未建立。即 superblock 熱方向拉直（§2.321）與 pgo 間接 guard
+  （§2.406）在產品路徑等於沒開，winecfg balanced/performance 檔位即使開
+  superblock/pgo 也不會有 cond 拉直/indirect inline。
+- 修復（x86_subset.js）：jitEnable 改 setter 攔截設定——含 superblock 自動建
+  branchProfile、含 pgo 自動建 indirectProfile；建構子 opts 與 sampler probe
+  建構後覆寫 cpu.jitEnable（x86_sampler.js:258）兩條路徑都涵蓋。只建不刪；
+  概念關時不建立（undefined，byte-identical，產品預設 tiered,regpromo 不受
+  影響）。winecfg_profiles.js 註解同步。
+- 驗證：branch_profile diff test 新增自動接線案（建構子/建構後設定/預設檔位
+  不建立/superblock 不連帶 indirect），裝置 Electron-as-node 五測全綠
+  （branch/indirect/superblock/pgo/indguard）。
+- Diablo 單臂 d435bsbauto（tiered,regpromo,superblock、不設
+  SAMPLER_BRANCH_PROFILE、fresh tcache435b、46s 冷跑）：branchProfile 自動
+  計數 sites 12462、samples 236072；condStraightened 24863（jcc 33081 的
+  75.2%，與 §2.432 開 knob 臂 26227/74.7% 同級；修復前同條件臂為 0、
+  declineCondNoProfile 38028 全數）。busy 19.12、compileMs 11435、compiled
+  5851、>40s frame n=31 median 0.044 p90 0.293、town2 主窗 247948 bytes
+  已進城。單臂不宣稱秒數改善；結論是正式路徑覆蓋恢復。
+- 未 commit（累積待批次，sandboxed .git/logs 權限同既往）、未
+  deploy/publish/push。下一步：declineCond NoProfile 執行加權 sizing
+  （NoProfile jcc 在 JIT 內實際執行次數）或 dynChain 天花板擇一。
+
+### §2.436 declineCond NoProfile 站點交叉 sizing（2026-12-21 11:25）
+
+- analysis-only（零 codegen 差）：x86_jit.js NoProfile/LowSamples
+  decline 時把 jcc eip 記入 sbCtr._npSites/_lsSites（僅 bfsStats
+  路徑）；x86_sampler.js 結尾與 branchProfile 交叉後刪除集合，
+  輸出 npCross/lsCross。裝置 superblock/branch diff 雙綠。
+- Diablo 單臂 d436np（tiered,regpromo,superblock、自動 profile、
+  MAXFILE 64/MAXTOTAL 96、fresh tcache436、46s 冷跑；host load
+  2.8%→7.7%、busy 19.02、compileMs 11225、compiled 5914、
+  jitCalls 1598170、interp 2033435、>40s frame n=38 median
+  0.104 p90 0.242、town2 主窗 255569 bytes 已進城）：
+  condStraightened 26436（jccBlocks 35740 的 74.0%）、
+  declineCond 23346（NoProfile 10326、LowSamples 4767、
+  Skew 桶合計 8253）、declineCondGuard 7739。
+  branchProfile sites 12875、samples 247361、skew90 樣本占比
+  75.29%。
+
+| 站點集合 | decline 事件 | 唯一站點 | 之後 >=16 樣本 | 之後偏斜>=0.9 | 仍無 profile | 之後樣本 |
+|---|---:|---:|---:|---:|---:|---:|
+| NoProfile | 10326 | 2184 | 221（10.1%） | 174（8.0%） | 1793（82.1%） | 11304 |
+| LowSamples | 4767 | 1001 | 306（30.6%） | 209（20.9%） | 0 | 18031 |
+
+- 判讀：編譯時無 profile 的站點，跑完只有 8.0% 長成可拉直的
+  偏斜 profile（LowSamples 20.9%），合計可回收站點 383，
+  相對 condStraightened 26436 事件量級很小；82.1% NoProfile
+  站點全程未再被 interp 執行（冷站點或只在 JIT 內執行，後者
+  執行權重仍未知、需 wasm 計數器才能量）。入口重編譯回收
+  方向收益上限低，不實作、此 sizing 關閉。
+- 未 commit（累積待批次）、未 deploy/publish/push。下一步：
+  dynChain 天花板 4096 評估（Diablo chainPublish 1828 已接近
+  2048 槽）或 declineCondGuard External CapTier 2814 方向。
+
+## §2.437–§2.442 dynChain 天花板 4096：維持 2048，關閉（2026-12-21 11:30–11:40）
+
+結論：4096 容量效應真實（串接量 +40% 級、deep 6214→0、jitCalls
+-8.7%～-19.3%），但 hit 率未升、Diablo 兩對 busy 皆反升，維持預設
+2048、不翻預設。
+
+| 場景 | 臂 A 2048 | 臂 B 4096 | 差異 | 判定 |
+|---|---|---|---|---|
+| Diablo 第一對 busy | 18.29 | 18.45 | +0.9% | 4096 輸（host load 上漂 17.9%） |
+| Diablo 反序對 busy | 18.54 | 18.84 | +1.6% | 4096 輸（host load 較低仍輸） |
+| WinQuake 一對 busy | 31.03 | 30.35 | -2.2% | 4096 贏，兩場景分歧 |
+| Diablo hit 率 | 92.3–93.2% | 92.1–92.8% | 未升 | miss 主體非容量 |
+
+## §2.443–§2.444 tierCapShift CapTier 放寬：維持 shift3，關閉（2026-12-21 11:45–11:50）
+
+結論：shift 3→2（baseline cap 約 31→62 instr）未換到覆蓋占比，
+只放大 baseline 與計數，維持預設 shift3。
+
+| 場景 Diablo | 臂 A shift3 | 臂 B shift2 | 差異 | 判定 |
+|---|---|---|---|---|
+| condStraightened 占比 | 75.8% | 76.0% | +0.2pp | 無覆蓋收益 |
+| compileMs | 12246 | 12618 | +3.0% | 成本上升 |
+| baselineBytes | 17.26MB | +20.9% | 放大 | 不採用 |
+| busy | 19.74 | 19.27 | -2.4% | host load/進度混雜，不定案 |
+
+## §2.445 sbMaxDepth knob＋Depth/Cycle 回收分桶（2026-12-21 11:55）
+
+- canStraighten Depth 由硬編碼 4 改 knob（SAMPLER_SB_MAX_DEPTH，
+  預設當時 4），加 Depth/Cycle 子因分桶（entry/inner、大小、
+  budgetOk），analysis-only 零 codegen 差。
+
+## §2.448 sbMaxDepth 預設 4→6（2026-12-21 12:00–12:10）
+
+結論：兩場景覆蓋 +7.4～8.4pp、busy/compile 持平或較好，翻預設 6。
+
+| 場景 | 臂 A depth4 | 臂 B depth6 | 差異 | 判定 |
+|---|---|---|---|---|
+| Diablo condStraightened | 74.8% | 83.2% | +8.4pp | 覆蓋收益明確 |
+| Diablo busy/compileMs | 19.27/11424 | 19.23/11402 | 持平 | 無成本 |
+| WinQuake condStraightened | 76.4% 級 | 83.8% | +7.4pp | 同向 |
+| WinQuake busy/compileMs | — | -1.9%/-3.8% | 較好 | host load 不利下仍贏 |
+
+## §2.449 sbMaxDepth 預設 6→8（2026-12-21 12:15–12:20）
+
+結論：兩場景覆蓋再增、無 compile 退化，翻預設 8（x86_jit.js
+canStraighten 預設＋tcache mix 預設，mix 值入 key 不 bump
+TCACHE_VERSION；裝置 node --check＋superblock diff test 綠）。
+
+| 場景 | 臂 A depth6 | 臂 B depth8 | 差異 | 判定 |
+|---|---|---|---|---|
+| Diablo condStraightened | 83.2% | 88.7% | +5.5pp | Depth 938→614 |
+| Diablo busy/compileMs | 19.23/11402 | 18.90/11088 | -1.7%/-2.8% | 較好 |
+| WinQuake condStraightened | 83.8% | 85.3% 級 | +1.5pp | Depth 409→88 近枯竭 |
+| WinQuake busy/compileMs | 30.87/12738 | 30.75/12555 | -0.4%/-1.4% | 較好 |
+
+## §2.450 Cycle 熱邊樣本加權：loop 形成關閉（2026-12-21 12:25–12:40）
+
+結論：Cycle 加權占比兩場景皆 <5%，回收上限小，不實作 wasm loop
+形成；MultiPred 剩餘回收上限 WinQuake 1.4%/Diablo 0.33% 同步關閉。
+superblock guard 缺口至此清完（External CapTier/CapBlocks、Depth、
+Cycle、MultiPred、NoProfile 皆已定案或關閉，不重開）。
+
+| 場景 | Cycle 熱邊樣本占比 | entry 占比 | 判定 |
+|---|---:|---:|---|
+| WinQuake q453cyc | 3.9% | 2.6% | 關閉 |
+| Diablo d454cyc | 4.8% | — | 關閉 |
+
+- 決策記錄（2026-12-21 12:49–12:50，Gage）：音訊增益預設維持 1，
+  靠 winecfg UI 手調（不做 per-app 預設、不全域 8），host UI 接線
+  待批次；blocklto seed 門檻維持 0（03:20 三對裁決，不重開）；
+  空間刪除範圍＝明確清單＋REVIEW 全刪（patch 快照留最新），先刷新
+  dry-run 清單經 Gage 確認後才刪，排程輪次不自行刪除。
+- 未 commit（累積待批次）、未 deploy/publish/push。
+
+## §2.451 indCollect 指令預算 knob：64→128 無效，維持 64（2026-12-21 14:30–14:40）
+
+結論：pgo ind collect 每複合預算（addedBlocks>=8 或 addedInstr>=64）
+的 early 擋在 Diablo 樣本權重約 hotIn 的 27.7%（WinQuake 近零），
+但指令預算 64→128 只讓收集指令 +1.2%、early 737→665、inlined
+總量反降，維持預設 64，關閉指令預算放寬。knob
+cpu.indCollectMaxInstr（SAMPLER_IND_COLLECT_MAX_INSTR、預設 64
+零行為差、tcache key 入 mix）保留。
+
+| 場景 Diablo 冷跑 | 臂 A 預算64 | 臂 B 預算128 | 差異 | 判定 |
+|---|---:|---:|---|---|
+| busy / compileMs | 18.34 / 11053 | 18.53 / 11041 | +1.0% / 持平 | 未贏 |
+| indCollected 指令 | 37169 | 37609 | +1.2% | 覆蓋未兌現 |
+| inlinedCall+Jmp | 1818 | 1789 | -1.6% | 不採用 |
+
+## §2.452 indDeclineBudget_early 成因分拆：98% 是區塊上限（2026-12-21 14:45）
+
+結論：early 擋幾乎全是 addedBlocks>=8，指令預算幾乎不擋，
+解釋 §2.451 無效。analysis-only 分拆計數（earlyBlocks/
+earlyInstr/earlyBoth＋樣本），零行為差。
+
+| early 成因（Diablo d483split） | 種子 | 樣本 | 占比 |
+|---|---:|---:|---:|
+| earlyBlocks | 647 | 23010 | 98.0% / 98.6% |
+| earlyInstr | 13 | 319 | 2.0% |
+| earlyBoth | 0 | 0 | — |
+
+## §2.453 indCollectMaxBlocks knob：8→12 覆蓋增但未兌現，維持 8（2026-12-21 14:50–14:55）
+
+結論：區塊上限 8→12 覆蓋兌現（indCollected +7.9%、early
+692→534）但 compileMs +5.3%、inlined 反降、busy 持平，
+維持預設 8，關閉 collect 區塊放寬。knob
+cpu.indCollectMaxBlocks（SAMPLER_IND_COLLECT_MAX_BLOCKS、
+預設 8 零行為差、tcache mix）保留。
+
+| 場景 Diablo 冷跑 | 臂 A 上限8 | 臂 B 上限12 | 差異 | 判定 |
+|---|---:|---:|---|---|
+| busy / compileMs | 18.80 / 11505 | 18.71 / 12144 | 持平 / +5.3% | 未兌現 |
+| indCollected / 區塊 | 972 / 5853 | 1049 / 6566 | +7.9% / +12.2% | 覆蓋增 |
+| inlinedCall/Jmp | 1256/488 | 1205/465 | 反降 | 不採用 |
+
+## §2.454 declineExcluded 分拆：全數 SMC seed（2026-12-21 15:00–15:05）
+
+結論：indCollectDeclineExcluded 全數為 seed 本身 SMC 排除
+（484 種子／樣本 23701，Accel 0），樣本權重與預算擋同級。
+新增 indDeclineExcludedSeed_Accel/Smc＋Samples 計數
+（analysis-only、tcache key 不變）。declineBig 樣本小
+（gt96 1421、le48 1170 級），不值得回收。
+
+## §2.455 ind collect SMC seed 放行 knob：不翻預設，關閉（2026-12-21 15:10–15:25）
+
+結論：放行安全性沿用既有 SMC 區塊條件（coverPages 涵蓋
+collect 區塊、入口 validateBlock 全 hash、smcFull 不發佈
+串接），diff test 綠（patch SMC 頁後入口 evict、全狀態＝
+直譯）。但 A/B 近時一對 busy 持平（放行 18.44 vs 關閉
+18.46、compileMs/jitCalls 亦持平），先前 -1.4% 未重現。
+cpu.indSmcCollect（SAMPLER_IND_SMC）維持 opt-in 關閉，
+不翻預設，此線關閉，不重開。
+
+| 場景 Diablo 冷跑 | 臂 A 關閉 | 臂 B 放行 | 差異 | 判定 |
+|---|---:|---:|---|---|
+| busy / compileMs | 18.46 / 11058 | 18.44 / 11083 | 持平 | 未贏 |
+| indCollectedSmcSeed | 0（排除 503） | 61／樣本 4724 | 多數仍未收集 | 不翻預設 |
+| validateBytes | — | 339.7MB | 未吃掉收益 | 安全性無虞 |
+
+## §2.456 balanced / performance 檔位整體 A/B：皆不翻預設（2026-12-21 12:55–15:45）
+
+結論：產品預設維持 compat（tiered,regpromo）。balanced
+（+lazyflags,superblock,pgo,heuristic）收益場景相依：
+WinQuake 暖跑 busy 約 -7.3%（兩對），Diablo 暖跑約 +6.4%
+（兩對）且第三臂 16.48 仍高於 compat 15.70/15.72 約
++0.77s——多概念編譯成本疊加、tcache 補齊後不消失
+（單概念拆解：lazyflags≈compat、superblock 16.11、
+heuristic 16.14 未證實、pgo 15.96–16.18）。performance
+（balanced+blocklto）Diablo 冷/暖 busy 20.32/17.31 皆高於
+balanced 與 compat，blocklto 編譯成本攤銷後未收斂；
+WinQuake 冷跑 31.17 低於 balanced 兩臂但暖跑 28.99 未見
+同方向優勢。兩檔位維持 winecfg opt-in，不調整組成。
+
+| 場景 | compat busy | balanced busy | performance busy | 判定 |
+|---|---:|---:|---:|---|
+| WinQuake 冷跑 | 30.40/30.59 | 32.23/31.72 | 31.17 | 冷跑皆輸 compat |
+| WinQuake 暖跑 | 28.85/30.64 | 26.63/28.54 | 28.99 | balanced 贏（host load caveat） |
+| Diablo 冷跑 | 18.30 | 19.35 | 20.32 | 皆輸 compat |
+| Diablo 暖跑 | 15.70/15.72 | 16.64/16.79/16.48 | 17.31 | 皆輸 compat |
+
+- 未 commit（累積待批次）、未 deploy/publish/push。
+
+## §2.457 lazyflags 單獨 A/B：暖跑兩場景≈compat，冷編譯約 +1.2s，翻預設待 Gage 決定（2026-12-21 15:55–16:10）
+
+結論：lazyflags（tiered,regpromo,lazyflags）暖跑兩場景皆
+不輸 compat（WinQuake busy 28.65 vs 近時 compat 28.83，
+且 lazyflags 臂 host load 反較高 21.0%→7.4% vs 3.3%→1.0%；
+Diablo 15.68 vs 15.70/15.72），覆蓋真實，為翻入預設
+候選。冷跑成本方向確認為真：WinQuake 冷跑 compileMs
+13012 vs 近時 compat 冷臂 11831（+10.0%、約 +1.2s/冷跑），
+busy 32.83 vs 30.17（host load 13.3%→26.2% vs 6.4%→2.6%
+且進度較深 compiled 2863 vs 2790，busy 不作定案）；
+frame median 持平 0.431 vs 0.438。tcache 跨 session
+持久化已通，暖跑為常態，冷成本只付一次。翻預設屬
+產品預設變更，已提出請 Gage 決定，未自行翻；同意則
+改 m0_run 預設＋winecfg compat 檔位＋diff/回歸驗證。
+
+| 場景 | 臂 A compat | 臂 B +lazyflags | 差異 | 判定 |
+|---|---:|---:|---|---|
+| WinQuake 冷跑 busy/compileMs | 30.17/11831 | 32.83/13012 | compile +10.0% | 冷成本真（約 +1.2s） |
+| WinQuake 暖跑 busy/compileMs | 28.83/5577 | 28.65/4895 | -0.6%（噪音內） | ≈compat |
+| Diablo 暖跑 busy | 15.70/15.72 | 15.68 | 持平 | ≈compat |
+
+- 未 commit（累積待批次）、未 deploy/publish/push。
+
+## §2.462 lazyflags 翻入產品預設（Gage 2026-12-21 17:13 決定）
+
+結論：產品預設由 tiered,regpromo 改為
+tiered,regpromo,lazyflags。m0_run.js 預設 jitEnable 與
+winecfg_profiles compat 檔位同步修改，winecfg test
+期望同步更新。依據 §2.457：暖跑兩場景≈compat
+（WinQuake 28.65 vs 28.83、Diablo 15.68 vs 15.70/15.72），
+冷跑 compileMs 約 +10%（約 +1.2s，只付一次）。
+jitEnable 字串入 tcache key（x86_jit 5553），舊 compat
+條目不串味；代價是既有使用者首次以新預設啟動時
+tcache 不命中、冷重編一次，之後暖跑常態。
+不 bump TCACHE_VERSION（codegen 語意未變）。
+
+| 項目 | 結果 |
+|---|---|
+| winecfg_profiles.test | 9 passed |
+| lazyflags diff test | ok 261 values x interp/off/lazy |
+| 回歸 skeleton/branchProfile/scancache/modcache | 全 rc0 |
+| WinQuake 新預設暖跑 q512lfdef（重用 tcache497-qlf） | busy 28.89、compileMs 4048、hits 2971/misses 94、frame >28s median 0.439 p90 0.745、host load 8.5%→25.6%、q36 主窗 60299 bytes |
+
+判讀：busy 與 compat 暖跑 28.83／lazyflags 暖跑 28.65
+同級（host load 上升中），無回歸跡象，畫面正常。
+未 commit（累積待批次）、未 deploy/publish/push；
+發布需 Gage 再次明確同意。

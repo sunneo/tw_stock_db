@@ -151,21 +151,71 @@
     return parts.join(' ');
   }
 
+  // §2.406 pgo 間接 guard 熱目標判定（collect 擴收與 translate guard 共用）：
+  // profile 站 total>=10 且首目標 >=90% 才算熱；profile 只是佈局提示，
+  // guard 未命中完整 side-exit，正確性不依賴預測。
+  function indTop(profile, eip) {
+    const pr = profile && profile.get(eip);
+    if (!pr || pr.total < 10) return null;
+    let top = -1, topN = 0;
+    for (const [t, n] of pr.targets) if (n > topN) { topN = n; top = t >>> 0; }
+    return topN >= 0.9 * pr.total ? { top, total: pr.total } : null;
+  }
+
+  // §2.459 collect scanCache：scanBlock 結果（sc＋instrs）跨 collect 共享。
+  // sc/instrs 在 x86_jit.js 內無任何改寫（審計 sc.*=／instrs 變異皆 0），ins 本就經
+  // dcache 共享。命中先整段位元組比對 [start,fall)，取代逐指令 decodeAt 的 Map 查＋
+  // SMC 比對；不符刪除並走原 scanBlock（decodeAt 自行觸發 SMC evict，語意不變）。
+  // knob cpu.scanCacheOff 供 A/B（sampler SAMPLER_SCAN_CACHE_OFF=1）；容量比照 dcache。
+  function scanCached(cpu, e) {
+    // §2.463 collectMs 分拆（analysis-only，cpu.scanTiming opt-in、預設關零行為差）：
+    // scanHitMs=命中 byte 比對、scanMissMs=miss 全 scan；collectMs-scan 合計＝BFS/queue/successors/extWhy，
+    // 決定 tcache 快路徑（跳 BFS、仍付 scan）收益上限。sampler SAMPLER_SCAN_TIMING=1。
+    const _st = cpu.scanTiming && cpu.stats ? nowMs() : 0;
+    if (cpu.scanCacheOff) { const _r = X.scanBlock((a) => cpu.decodeAt(a), e); if (_st) cpu.stats.scanMissMs = (cpu.stats.scanMissMs || 0) + (nowMs() - _st); return _r; }
+    let cache = cpu.scanCache;
+    if (!cache) cache = cpu.scanCache = new Map();
+    const hit = cache.get(e);
+    if (hit) {
+      const raw = hit.raw, mem = cpu.mem8;
+      let same = true;
+      for (let i = 0; i < raw.length; i++) if (mem[e + i] !== raw[i]) { same = false; break; }
+      if (same) { if (cpu.stats) cpu.stats.scanCacheHits = (cpu.stats.scanCacheHits || 0) + 1; if (_st) cpu.stats.scanHitMs = (cpu.stats.scanHitMs || 0) + (nowMs() - _st); return hit.sc; }
+      cache.delete(e);
+    }
+    if (cpu.stats) cpu.stats.scanCacheMisses = (cpu.stats.scanCacheMisses || 0) + 1;
+    const sc = X.scanBlock((a) => cpu.decodeAt(a), e);
+    const len = (sc.fall >>> 0) - (e >>> 0);
+    if (len > 0 && len <= 4096) {
+      if (cache.size >= 65536) cache.clear();
+      cache.set(e, { sc, raw: cpu.mem8.slice(e, e + len) });
+    }
+    if (_st) cpu.stats.scanMissMs = (cpu.stats.scanMissMs || 0) + (nowMs() - _st);
+    return sc;
+  }
+
   function collect(cpu, entry) {
     const blocks = new Map();
-    const queue = [entry];
+    // §2.390 collect 排除原因表（analysis-only）：熱邊目標不在複合時，分辨 CapBlocks（MAX_CBLOCKS=96）/
+    // CapInstr（MAX_CINSTR=4096）/Accel/Smc/Decode，供 declineCondGuardExternal 分桶；零 codegen 行為差。
+    const extWhy = new Map(); blocks.extWhy = extWhy;
+    const queue = [entry]; let qi = 0;   // §2.464 queue.shift() O(n) 搬移改 index 指標（順序/語意不變，collectMs BFS 份額削減）
     let ninstr = 0;
-    while (queue.length) {
-      const e = queue.shift();
+    while (qi < queue.length) {
+      const e = queue[qi++];
       if (blocks.has(e)) continue;
-      if (blocks.size >= MAX_CBLOCKS) break;
+      // §2.431 collect 上限 tune knob（預設 96 byte-identical；guard External CapBlocks Q517/D1626 回收評估）
+      if (blocks.size >= (cpu.maxCblocks == null ? MAX_CBLOCKS : cpu.maxCblocks)) { for (const q of [e, ...queue.slice(qi)]) if (!blocks.has(q) && !extWhy.has(q)) extWhy.set(q, 'CapBlocks'); break; }
       let sc;
-      try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
-      catch (err) { if (e === entry) throw err; continue; }
-      if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) continue;   // 位元組／指令上限：超過就視為區域外
+      try { sc = scanCached(cpu, e); }
+      catch (err) { if (e === entry) throw err; extWhy.set(e, 'Decode'); continue; }
+      if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) { extWhy.set(e, 'CapInstr'); continue; }   // 位元組／指令上限：超過就視為區域外
       ninstr += sc.instrs.length;
       blocks.set(e, sc);
-      for (const s of successorsOf(sc)) if (!blocks.has(s) && !(cpu.accel && cpu.accel.map.has(s)) && !(cpu.smcPages && cpu.smcPages.has((s >>> 0) >>> 12))) queue.push(s);   // 被攔截/SMC 進入點不併入複合區塊
+      for (const s of successorsOf(sc)) { if (blocks.has(s)) continue;
+        if (cpu.accel && cpu.accel.map.has(s)) { if (!extWhy.has(s)) extWhy.set(s, 'Accel'); continue; }
+        if (cpu.smcPages && cpu.smcPages.has((s >>> 0) >>> 12)) { if (!extWhy.has(s)) extWhy.set(s, 'Smc'); continue; }
+        queue.push(s); }   // 被攔截/SMC 進入點不併入複合區塊
     }
     // §2.305 blocklto external on-demand collect（jitEnable=blocklto，預設關＝
     // 原 BFS byte-identical）：§2.304 後 decline 最大頭是 External+ChainExternal
@@ -209,15 +259,15 @@
       // 8/64 擋（probe 區塊上限本就寬於 budget），故 A/B 以 probe＋
       // budget 同步加倍對照，counters 分辨 decline 轉移去向。
       const probe = (seed, followCallFall) => {
-        const got = new Map(); let instr = 0; const q = [seed];
-        while (q.length) {
-          const e = q.shift();
+        const got = new Map(); let instr = 0; const q = [seed]; let qi = 0;   // §2.464 同上
+        while (qi < q.length) {
+          const e = q[qi++];
           if (blocks.has(e) || got.has(e)) continue;
           if (cpu.accel && cpu.accel.map.has(e)) return 'extDeclineAccel';
           if (cpu.smcPages && cpu.smcPages.has((e >>> 0) >>> 12)) return 'extDeclineSmc';
           if (++probed > (cpu.ltoProbeScan == null ? 160 : cpu.ltoProbeScan)) return 'extDeclineProbeBudget';
           let sc;
-          try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); }
+          try { sc = scanCached(cpu, e); }
           catch (err) { return 'extDeclineDecode'; }
           got.set(e, sc); instr += sc.instrs.length;
           if (got.size > (cpu.ltoProbeBlocks == null ? 12 : cpu.ltoProbeBlocks)
@@ -243,7 +293,8 @@
         if (cpu.accel && cpu.accel.map.has(seed)) return false;
         if (cpu.smcPages && cpu.smcPages.has((seed >>> 0) >>> 12)) return false;
         let sc;
-        try { sc = X.scanBlock((a) => cpu.decodeAt(a), seed); }
+        bump('extPartialScans');   // §2.319 partial 重掃 root 計數（probe 已掃過，量化重複掃描）
+        try { sc = scanCached(cpu, seed); }
         catch (err) { return false; }
         const n = sc.instrs.length;
         if (n > (cpu.ltoProbeInstrs == null ? 64 : cpu.ltoProbeInstrs)) return false;
@@ -277,6 +328,14 @@
         for (const [seed, kind] of seeds) {
           if (kind !== kindWanted || probeBudgetHit) continue;
           if (blocks.has(seed)) continue;   // 已被先前種子整包帶入
+          // §2.319 seed hits 分桶＋門檻 knob（cpu.ltoSeedHitsMin，sampler
+          // SAMPLER_LTO_SEED_HITS；預設 0＝原行為、extSeeds 不變，knob 入
+          // tcache key）：§2.316/§2.318 證成本在 collect/probe 掃描側，
+          // 先量種子 hits 分布（call/succ×0/1-9/10-49/50-499/500+）與
+          // extProbedBlocks 總掃描量，再 A/B 門檻是否省 compileMs 而不傷覆蓋。
+          const seedHits = (cpu.hits && cpu.hits.get(seed)) || 0;
+          bump('extSeedHits_' + kind + '_' + (seedHits === 0 ? '0' : seedHits < 10 ? '1to9' : seedHits < 50 ? '10to49' : seedHits < 500 ? '50to499' : '500plus'));
+          if (cpu.ltoSeedHitsMin > 0 && seedHits < cpu.ltoSeedHitsMin) { bump('extSeedHitsSkip'); bump('extSeedHitsSkip_' + kind); continue; }
           bump('extSeeds');
           let r = probe(seed, true);
           if (r === 'extDeclineBig') { const r2 = probe(seed, false); if (typeof r2 !== 'string') { r = r2; bump('extLeafProbe'); } }
@@ -296,6 +355,73 @@
       };
       runSeeds('call');
       runSeeds('succ');
+      bump('extProbedBlocks', probed);   // §2.319 probe 總掃描區塊數（collect 成本分母）
+    }
+    // §2.406 pgo 間接 guard collect 擴收（jitEnable=pgo＋cpu.indirectProfile，
+    // cpu.indGuard=0 關；無 profile 零行為差）：§2.404/§2.405 量測熱目標從不在
+    // 複合內（hotIn=0）、call hotOut 目標 entry 2-4 指令占 78%、end=ret 76%，
+    // guard 無落點。種子＝複合內 calli/jmpi 的熱目標（indTop），依樣本降序；
+    // 每種子有界 probe 整包 CFG（<=12 區塊/<=64 指令、scan<=160），整包併入
+    // 受每複合 <=8 區塊/<=64 指令預算（比照 blocklto ext）；整包不下改 partial
+    // root（<=48 指令，guard inline 上限）side-exit 其餘邊。accel/SMC/decode
+    // 排除同 BFS。新增區塊是一般分派入口、入 tcache key；guard 目標選擇另入
+    // key（見 tcacheKey），TCACHE v43。
+    if ((cpu.jitEnable || '').split(',').includes('pgo') && cpu.indirectProfile && cpu.indGuard !== 0) {
+      const indRootMax = cpu.indRootMax == null ? 48 : cpu.indRootMax;   // §2.411 partial root/guard Size 同步上限 knob（預設 48 零行為差）
+      const indCollectMaxInstr = cpu.indCollectMaxInstr == null ? 64 : cpu.indCollectMaxInstr;   // §2.451 每複合 collect 總指令預算 knob（預設 64 零行為差；單包 probe 上限不變）
+      const indCollectMaxBlocks = cpu.indCollectMaxBlocks == null ? 8 : cpu.indCollectMaxBlocks;   // §2.453 每複合 collect 區塊上限 knob（預設 8 零行為差；§2.452 early 擋 98% 為此上限）
+      const ctr = cpu.stats ? ((cpu.stats.jitBfs || (cpu.stats.jitBfs = {})).pgo
+        || (cpu.stats.jitBfs.pgo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+      const bump = (k, n) => { if (ctr) ctr[k] = (ctr[k] || 0) + (n || 1); };
+      const seeds = [], seedSeen = new Set();
+      for (const sc of blocks.values()) {
+        if (sc.end !== 'calli' && sc.end !== 'jmpi') continue;
+        const hot = indTop(cpu.indirectProfile, sc.instrs[sc.instrs.length - 1].eip);
+        if (hot && !blocks.has(hot.top) && !seedSeen.has(hot.top)) { seedSeen.add(hot.top); seeds.push(hot); }
+      }
+      seeds.sort((a, b) => b.total - a.total);
+      let addedBlocks = 0, addedInstr = 0, probed = 0;
+      for (const { top: seed, total: seedTotal } of seeds) {
+        if (blocks.has(seed)) continue;
+        if (addedBlocks >= indCollectMaxBlocks || addedInstr >= indCollectMaxInstr) { bump('indCollectDeclineBudget'); bump('indDeclineBudget_early'); bump('indDeclineBudget_earlySamples', seedTotal); const eb = addedBlocks >= indCollectMaxBlocks, ei = addedInstr >= indCollectMaxInstr; const ek = eb && ei ? 'earlyBoth' : eb ? 'earlyBlocks' : 'earlyInstr'; bump('indDeclineBudget_' + ek); bump('indDeclineBudget_' + ek + 'Samples', seedTotal); continue; }   // §2.452 early 擋成因分拆（analysis-only：blocks 上限 8 vs instr 預算，決定是否試 addedBlocks 放寬）
+        if ((cpu.accel && cpu.accel.map.has(seed)) || (!cpu.indSmcCollect && cpu.smcPages && cpu.smcPages.has(seed >>> 12))) { bump('indCollectDeclineExcluded'); const xk = (cpu.accel && cpu.accel.map.has(seed)) ? 'Accel' : 'Smc'; bump('indDeclineExcludedSeed_' + xk); bump('indDeclineExcludedSeed_' + xk + 'Samples', seedTotal); continue; }   // §2.455 cpu.indSmcCollect=1 放行 SMC seed（coverPages 涵蓋 collect 區塊、入口 validateBlock 全 hash＋evict，§2.159 條件；accel 排除保留；預設關零行為差）
+        const got = new Map(); let instr = 0, bad = null; const q = [seed]; let qi = 0;   // §2.464 同上
+        while (qi < q.length && !bad) {
+          const e = q[qi++];
+          if (blocks.has(e) || got.has(e)) continue;
+          if ((cpu.accel && cpu.accel.map.has(e)) || (!cpu.indSmcCollect && cpu.smcPages && cpu.smcPages.has((e >>> 0) >>> 12))) { bad = 'Excluded'; break; }   // §2.455 後繼 SMC 區塊同 seed 放行條件
+          if (++probed > 160) { bad = 'ProbeBudget'; break; }
+          let sc;
+          try { sc = scanCached(cpu, e); } catch (err) { bad = 'Decode'; break; }
+          got.set(e, sc); instr += sc.instrs.length;
+          if (got.size > 12 || instr > 64) { bad = 'Big'; break; }
+          for (const nx of successorsOf(sc)) if (!blocks.has(nx) && !got.has(nx)) q.push(nx);
+        }
+        if (!bad && addedBlocks + got.size <= indCollectMaxBlocks && addedInstr + instr <= indCollectMaxInstr) {
+          for (const [be, sc] of got) blocks.set(be, sc);
+          addedBlocks += got.size; addedInstr += instr;
+          bump('indCollected'); bump('indCollectedBlocks', got.size); bump('indCollectedInstrs', instr); if (cpu.indSmcCollect && cpu.smcPages && cpu.smcPages.has(seed >>> 12)) { bump('indCollectedSmcSeed'); bump('indCollectedSmcSeedSamples', seedTotal); }   // §2.455 SMC seed 回收量
+          continue;
+        }
+        // partial root：整包不下/超預算時只收 root，guard 仍可 inline、其餘邊 side-exit
+        const root = got.get(seed);
+        if (bad !== 'ProbeBudget' && root && root.instrs.length <= indRootMax
+            && addedBlocks + 1 <= indCollectMaxBlocks && addedInstr + root.instrs.length <= indCollectMaxInstr) {
+          blocks.set(seed, root);
+          addedBlocks += 1; addedInstr += root.instrs.length;
+          bump('indCollectedPartial'); bump('indCollectedBlocks', 1); bump('indCollectedInstrs', root.instrs.length); if (cpu.indSmcCollect && cpu.smcPages && cpu.smcPages.has(seed >>> 12)) { bump('indCollectedSmcSeed'); bump('indCollectedSmcSeedSamples', seedTotal); }   // §2.455 SMC seed partial 回收量
+        } else {
+          // §2.410 decline root 大小分桶（analysis-only）：le48=大小可收但預算擋、
+          // 49to64=partial root 與 guard Size 上限同步放寬到 64 才有用、gt64=不值得。
+          const why = bad || 'Budget';
+          bump('indCollectDecline' + why);
+          const rs = root ? root.instrs.length : -1;
+          const rb = rs < 0 ? 'noroot' : rs <= 48 ? 'root_le48' : rs <= 64 ? 'root_49to64' : rs <= 96 ? 'root_65to96' : 'root_gt96';
+          bump('indDecline' + why + '_' + rb);
+          bump('indDecline' + why + '_' + rb + 'Samples', seedTotal);
+        }
+      }
+      bump('indProbedBlocks', probed);
     }
     return blocks;
   }
@@ -380,6 +506,19 @@
     const jitEnable = o.jitEnable || '';
     const jitOn = (g) => jitEnable.split(',').includes(g);
     const lazyPf = jitOn('lazyflags');
+    // §2.379 lazyflags Z 融合（jitEnable=lazyflags，預設關 byte-identical）：producer
+    // need=FZ、緊接 je/jne、且 Z 在 jcc 後不再活（deadPast，§2.376 兩場景 99.97%/100%）
+    // 時跳過 ZF 物化（producer need 清 FZ），jcc 直接看結果 local R（cc4 eqz、cc5 非零
+    // truthiness，TK 消費者 select/br_if/if/eqz 皆可）。ZF local 保持舊值，屬既有
+    // need-gating 死旗標不變量（deadPast 保證覆寫前不讀、離開點 FALL 活性保護）。
+    // producer 逃脫（emitSafe catch）清 pending，jcc 回讀 ZF（直譯器已物化）。
+    let zFusedPending = false;
+    const condEmitZ = (cc) => {
+      const fused = zFusedPending && (cc === 4 || cc === 5);
+      zFusedPending = false;
+      if (fused) { emit(op.local_get(R)); if (cc === 4) emit(op.i32_eqz); return; }
+      condEmit(emit, cc);
+    };
     const regPromo = jitOn('regpromo');   // §2.288 regpromo 功能本體：EA CSE（預設關 byte-identical；RMW 指令 load/store 同形狀 EA 只算一次存 EA local，guard 見 eaCacheKey 失效規則，nullGuard 每次存取照跑不省）   // §2.285 lazyflags 功能本體：PF 延遲物化（預設關 byte-identical；開時 pfEmit 只存 snapshot，讀取點/離開/escape 才物化）     // §2.149 bisect 開關：逗號分隔群組 conv/fcom53/maskpath/fld64/dcfcom   // 量測用：計數 JIT 內執行的指令（見 emit 迴圈）
     const escRecs = o.escRecs || [];   // 逃脫登記：{eip, desc, reason}，由工廠併入 cpu.escInfo
     const PP = o.pageProt !== false;
@@ -919,6 +1058,22 @@
         if (out !== liveOut[i] || inn !== liveIn[i]) { changed = true; liveOut[i] = out; liveIn[i] = inn; }
       }
     }
+    // §2.379 Z 融合候選集合（node index）：producer 限 need-gated 路徑（舊 alu/incdec、
+    // gx alu/incdec 含 8/16-bit，R 已遮罩至運算元寬度）；16-bit adc/sbb 未翻譯會逃脫，排除。
+    const zFuseSet = new Set();
+    if (lazyPf) for (let i = 0; i + 1 < n; i++) {
+      if ((liveOut[i] & writes[i]) !== FZ) continue;
+      const ins = nodes[i].ins;
+      const elig = ins.op === 'alu' || ins.op === 'incdec'
+        || (ins.op === 'gx' && (ins.k === 'alu' || ins.k === 'incdec')
+          && !(ins.size === 16 && (ins.alu === 'adc' || ins.alu === 'sbb')));
+      if (!elig) continue;
+      const j = nodes[i + 1];
+      if (j.sc !== nodes[i].sc || !j.last || j.sc.end !== 'jcc') continue;
+      if (j.ins.cc !== 4 && j.ins.cc !== 5) continue;
+      if (liveOut[i + 1] & FZ) continue;   // livePast：ZF 物化不可跳過
+      zFuseSet.add(i);
+    }
     const tEmit0 = tm ? nowMs() : 0;
     if (tm) tm.liveMs += tEmit0 - tLive0;
 
@@ -930,36 +1085,171 @@
       const B = o.bfsStats;
       const ctr = (g) => B[g] || (B[g] = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 });
       let flagWrites = 0, deadFlagWrites = 0, partialNeed = 0, flagReads = 0;
+      // §2.371 lazyflags need mask sizing (analysis-only)：partialNeed 的 need
+      // 組合分桶（Z/S/C/O/P 字母組合）＋全部 need!=0 的組合，量 lazy 條件碼
+      // 延遲物化可覆蓋範圍；只計數、零 codegen 行為差。
+      const needMasks = {}, partialMasks = {};
+      // §2.373 lazyflags partialNext sizing (analysis-only)：Z/C 單旗標 partialNeed
+      // 寫入後同區塊內下一個旗標事件（jcc/read/overwrite/blockEnd＋距離桶）。
+      // Z 直接算 3 ops、C 4 ops，snapshot 延遲物化反更貴（§2.292 PF 前例）；真正可省的是
+      // 緊接 jcc 融合與被覆蓋免算，先量這兩者占比再決定 lazy CC 範圍。只計數、零 codegen 行為差。
+      const partialNext = {};
+      // §2.376 lazyflags Z-fuse sizing (analysis-only)：Z 單旗標 partialNeed 緊接 jcc 的
+      // producer 形狀（op/k/alu/size/write）、cc 類、Z 在 jcc 後是否仍活（livePast 則不能跳過 ZF 物化）、
+      // self-loop 與否。融合可行性＝producer 經 setFlags need-gating 且 deadPast 的占比。只計數、零 codegen 行為差。
+      const zFuse = {};
+      const maskKey = (m) => (m & FZ ? 'Z' : '') + (m & FS ? 'S' : '') + (m & FC ? 'C' : '') + (m & FO ? 'O' : '') + (m & FP ? 'P' : '');
       let memInstr = 0, exits = 0, internalEdges = 0, branches = 0, calls = 0, indirect = 0;
       let selfLoops = 0, jccBlocks = 0, callBlocks = 0, retBlocks = 0;
+      // §2.404 pgo 間接 guard sizing (analysis-only)：編譯期 calli/jmpi 站點以
+      // o.indirectProfile（§2.401 直譯期目標分布）分桶——noProfile/lowSamples(<10)/
+      // diffuse(top<90%)/hotIn(熱目標已在複合內，guard+tryStraighten 即可)/
+      // hotOut(熱目標在複合外，須擴 collect 收熱目標)；kind 分拆、樣本加權另計。
+      // 只計數、零 codegen 行為差；無 profile 不計。
+      const indGuard = {}, indGuardSamples = {};
+      // §2.405 collect 擴收 sizing (analysis-only)：hotOut 熱目標 entry 區塊
+      // 大小/end/hits 分桶＋複合餘量，決定擴收預算（比照 blocklto ext 8/64）。
+      // 目標掃描經 o.indTarget（factory 傳入，pgo 開才有）；只計數、零 codegen 差。
+      const indTgtSize = {}, indTgtSizeSamples = {}, indTgtEnd = {}, indTgtHits = {}, indCompSize = {};
+      const indScanCache = new Map();
       let spanChain = 0, x87Instr = 0, movInstr = 0, prevAlu = null;
+      // §2.323 heuristic 家族形狀分桶（analysis-only）：mov 含舊形式 movrr/load/store/movi
+      // 與 gx mov/movx（dst_k_src_k_size）；x87 以 opcode byte.reg+mem/sti 分桶。
+      const movShapes = {}, x87Shapes = {}, heurOnBfs = jitOn('heuristic');
+      const bumpShape = (o, k) => { o[k] = (o[k] || 0) + 1; };
+      // §2.324 fxch rename sizing（analysis-only）：sti 分布、相鄰 fxch 同 i 抵消/
+      // 異 i、fxch 下一指令形狀。rename 收益上限＝fxch 總數，抵消對與 next 形狀
+      // 決定物化點密度；只計 heuristic 開時，零 codegen 行為差。
+      const fxchI = {}, fxchNext = {};
+      let fxchAdjSame = 0, fxchAdjDiff = 0, prevFxchI = -1, fxchPending = false;
+      // §2.329 span 配對率 sizing（analysis-only）：adc/sbb link 的 prev op（含
+      // sub→sbb，原 spanChain 漏計）、size、dst/src kind 配對、i64 融合可行性
+      // （雙 32-bit write、dst rr 相異或 mm 同 EA disp+4、src rr/mm/ii 配對）。
+      const spanPairs = {}, spanDst = {}, spanSrc = {}, spanFuse = {};
+      let prevNorm = null;
+      const spanNorm = (ins) => ins.op === 'gx' && ins.k === 'alu' ? ins
+        : ins.op === 'alu' ? { alu: ins.alu, size: 32, write: ins.alu !== 'cmp',
+            dst: { k: 'r', r: ins.d },
+            src: ins.imm !== null && ins.imm !== undefined ? { k: 'i', v: ins.imm } : { k: 'r', r: ins.s } }
+        : null;
+      const shapeKey = (ins) => ins.op === 'x87' ? ins.b.toString(16) + '.' + ins.reg + (ins.mem ? 'm' : 's') : ins.op;
       for (let i = 0; i < n; i++) {
         const ins = nodes[i].ins, need = liveOut[i] & writes[i];
-        if (writes[i]) { flagWrites++; if (!need) deadFlagWrites++; else if (need !== writes[i]) partialNeed++; }
+        if (writes[i]) { flagWrites++; if (!need) deadFlagWrites++; else { needMasks[maskKey(need)] = (needMasks[maskKey(need)] || 0) + 1; if (need !== writes[i]) { partialNeed++; partialMasks[maskKey(need)] = (partialMasks[maskKey(need)] || 0) + 1; } } }
         if (reads[i]) flagReads++;
+        if ((need === FZ || need === FC) && need !== writes[i]) {
+          const fk = need === FZ ? 'Z' : 'C'; let ev = null, jIdx = -1;
+          for (let j = i + 1; j < n && nodes[j].sc === nodes[i].sc; j++) {
+            const dist = j - i === 1 ? '1' : j - i <= 3 ? '2_3' : '4p';
+            if (reads[j] & need) { ev = (nodes[j].last && nodes[j].sc.end === 'jcc' ? 'jcc' : 'read') + dist; jIdx = j; break; }
+            if (writes[j] & need) { ev = 'overwrite' + dist; break; }
+            if (nodes[j].last) break;
+          }
+          if (!ev) ev = 'blockEnd_' + nodes[i].sc.end;
+          partialNext[fk + ':' + ev] = (partialNext[fk + ':' + ev] || 0) + 1;
+          if (fk === 'Z' && ev === 'jcc1' && jIdx >= 0) {
+            const pk = ins.op + ':' + (ins.k || '') + ':' + (ins.alu || ins.kind || '') + ':' + (ins.size || '') + ':w' + (ins.write ? 1 : 0)
+              + ':cc' + nodes[jIdx].ins.cc + ':' + ((liveOut[jIdx] & FZ) ? 'livePast' : 'deadPast')
+              + (nodes[jIdx].ins.target === nodes[jIdx].sc.instrs[0].eip ? ':self' : '');
+            zFuse[pk] = (zFuse[pk] || 0) + 1;
+          }
+        }
         const hasMem = [ins.dst, ins.src, ins.a, ins.b, ins.mem].some((x) => x && x.k === 'm');
         if (hasMem) memInstr++;
         for (const s of succ[i]) { if (s < 0) exits++; else internalEdges++; }
-        if (ins.op === 'x87') x87Instr++;
+        if (ins.op === 'x87') { x87Instr++; if (heurOnBfs) bumpShape(x87Shapes, ins.b.toString(16) + '.' + ins.reg + (ins.mem ? 'm' : 's')); }
+        if (heurOnBfs) {
+          const isFxch = ins.op === 'x87' && ins.b === 0xd9 && ins.reg === 1 && !ins.mem;
+          if (fxchPending) bumpShape(fxchNext, shapeKey(ins));
+          fxchPending = isFxch;
+          if (isFxch) {
+            bumpShape(fxchI, String(ins.sti));
+            if (prevFxchI >= 0) { if (prevFxchI === ins.sti) fxchAdjSame++; else fxchAdjDiff++; }
+            prevFxchI = ins.sti;
+          } else prevFxchI = -1;
+        }
         if (ins.op === 'gx' && ins.k === 'mov') movInstr++;
+        if (heurOnBfs) {
+          if (ins.op === 'movrr') bumpShape(movShapes, 'rr32');
+          else if (ins.op === 'load') bumpShape(movShapes, 'mr32s');
+          else if (ins.op === 'store') bumpShape(movShapes, 'rm32s');
+          else if (ins.op === 'movi') bumpShape(movShapes, 'ir32');
+          else if (ins.op === 'gx' && ins.k === 'mov') bumpShape(movShapes, ins.dst.k + '_' + ins.src.k + '_' + ins.size);
+          else if (ins.op === 'gx' && (ins.k === 'movx' || ins.k === 'movx16')) bumpShape(movShapes, ins.k);
+        }
         const aluName = ins.op === 'gx' && ins.k === 'alu' ? ins.alu : null;
         if (aluName && (aluName === 'adc' || aluName === 'sbb') && (prevAlu === 'add' || prevAlu === 'adc' || prevAlu === 'sbb')) spanChain++;
+        const spanCur = heurOnBfs ? spanNorm(ins) : null;
+        if (spanCur && (spanCur.alu === 'adc' || spanCur.alu === 'sbb') && prevNorm &&
+            (prevNorm.alu === 'add' || prevNorm.alu === 'sub' || prevNorm.alu === 'adc' || prevNorm.alu === 'sbb')) {
+          bumpShape(spanPairs, prevNorm.alu + '>' + spanCur.alu + '_' + spanCur.size);
+          bumpShape(spanDst, prevNorm.dst.k + spanCur.dst.k);
+          bumpShape(spanSrc, prevNorm.src.k + spanCur.src.k);
+          const memPair = (x, y) => x.k === 'm' && y.k === 'm' && x.base === y.base && x.index === y.index && (x.scale || 1) === (y.scale || 1) && y.disp === x.disp + 4 && !x.gs && !x.fs && !y.gs && !y.fs;
+          const dstOk = (prevNorm.dst.k === 'r' && spanCur.dst.k === 'r' && prevNorm.dst.r !== spanCur.dst.r) || memPair(prevNorm.dst, spanCur.dst);
+          const srcOk = (prevNorm.src.k === 'r' && spanCur.src.k === 'r' && prevNorm.src.r !== spanCur.src.r) || memPair(prevNorm.src, spanCur.src) || (prevNorm.src.k === 'i' && spanCur.src.k === 'i');
+          bumpShape(spanFuse, prevNorm.size !== 32 || spanCur.size !== 32 ? 'size' : !prevNorm.write || !spanCur.write ? 'nowrite' : !dstOk ? 'dst' : !srcOk ? 'src' : 'fusable');
+        }
+        prevNorm = spanCur;
         prevAlu = aluName;
       }
       for (const [eip, sc] of blocks) {
         const last = sc.instrs[sc.instrs.length - 1];
         if (sc.end === 'jcc') { jccBlocks++; if (last.cc !== -1) branches++; if (last.target === eip) selfLoops++; }
         else if (sc.end === 'call') { callBlocks++; calls++; }
-        else if (sc.end === 'calli' || sc.end === 'jmpi') indirect++;
+        else if (sc.end === 'calli' || sc.end === 'jmpi') {
+          indirect++;
+          if (o.indirectProfile) {
+            const kind = sc.end === 'calli' ? 'call' : 'jmp';
+            const rec = o.indirectProfile.get(last.eip >>> 0);
+            let bucket, samples = 0, topT = -1;
+            if (!rec) bucket = 'noProfile';
+            else {
+              samples = rec.total;
+              let topN = 0;
+              for (const [t, c] of rec.targets) if (c > topN) { topN = c; topT = t; }
+              bucket = rec.total < 10 ? 'lowSamples'
+                : topN / rec.total < 0.9 ? 'diffuse'
+                : blocks.has(topT >>> 0) ? 'hotIn' : 'hotOut';
+              if (rec.overflow) bucket += '+ovf';
+            }
+            const k = kind + ':' + bucket;
+            indGuard[k] = (indGuard[k] || 0) + 1;
+            indGuardSamples[k] = (indGuardSamples[k] || 0) + samples;
+            if (bucket.startsWith('hotOut') && o.indTarget) {
+              const t = topT >>> 0;
+              let info = indScanCache.get(t);
+              if (!info) {
+                info = { size: 'decodeFail', end: 'decodeFail' };
+                if (o.indTarget.accel && o.indTarget.accel.has(t)) info = { size: 'accel', end: 'accel' };
+                else if (o.indTarget.smc && o.indTarget.smc.has(t >>> 12)) info = { size: 'smc', end: 'smc' };
+                else {
+                  try {
+                    const tsc = o.indTarget.scan(t), m = tsc.instrs.length;
+                    info = { size: m === 1 ? '1' : m <= 4 ? '2to4' : m <= 8 ? '5to8' : m <= 16 ? '9to16' : m <= 32 ? '17to32' : m <= 64 ? '33to64' : '65plus', end: tsc.end };
+                  } catch (_) { /* decodeFail */ }
+                }
+                indScanCache.set(t, info);
+              }
+              const bumpT = (o2, kk, w) => { o2[kk] = (o2[kk] || 0) + w; };
+              bumpT(indTgtSize, kind + ':' + info.size, 1);
+              bumpT(indTgtSizeSamples, kind + ':' + info.size, samples);
+              bumpT(indTgtEnd, kind + ':' + info.end, 1);
+              const th = (o.indTarget.hits && o.indTarget.hits.get(t)) || 0;
+              bumpT(indTgtHits, kind + ':' + (th === 0 ? '0' : th < 10 ? '1to9' : th < 50 ? '10to49' : th < 500 ? '50to499' : '500plus'), 1);
+              bumpT(indCompSize, kind + ':' + (n < 256 ? 'lt256' : n < 1024 ? '256to1023' : '1024plus') + ':b' + (blocks.size < 32 ? 'lt32' : blocks.size < 96 ? '32to95' : '96'), 1);
+            }
+          }
+        }
         else if (sc.end === 'ret') retBlocks++;
       }
       const base = (g) => { const c = ctr(g); c.composites++; c.blocks += blocks.size; c.instrs += n; return c; };
-      if (jitOn('lazyflags')) { const c = base('lazyflags'); c.hit += deadFlagWrites; c.decline += flagWrites - deadFlagWrites; c.flagWrites = (c.flagWrites || 0) + flagWrites; c.partialNeed = (c.partialNeed || 0) + partialNeed; c.flagReads = (c.flagReads || 0) + flagReads; }
+      if (jitOn('lazyflags')) { const c = base('lazyflags'); c.hit += deadFlagWrites; c.decline += flagWrites - deadFlagWrites; c.flagWrites = (c.flagWrites || 0) + flagWrites; c.partialNeed = (c.partialNeed || 0) + partialNeed; c.flagReads = (c.flagReads || 0) + flagReads; c.zFused = (c.zFused || 0) + zFuseSet.size; for (const [nm, src] of [['needMasks', needMasks], ['partialMasks', partialMasks], ['partialNext', partialNext], ['zFuse', zFuse]]) { c[nm] = c[nm] || {}; for (const k in src) c[nm][k] = (c[nm][k] || 0) + src[k]; } }
       if (jitOn('regpromo')) { const c = base('regpromo'); c.hit += n - memInstr; c.decline += memInstr; c.exits = (c.exits || 0) + exits; }
       if (jitOn('superblock')) { const c = base('superblock'); c.hit += internalEdges; c.decline += exits; c.selfLoops = (c.selfLoops || 0) + selfLoops; c.jccBlocks = (c.jccBlocks || 0) + jccBlocks; c.callBlocks = (c.callBlocks || 0) + callBlocks; c.retBlocks = (c.retBlocks || 0) + retBlocks; }
       if (jitOn('tiered')) { const c = base('tiered'); const big = n >= 256 ? 1 : 0; c.hit += big; c.decline += 1 - big; c.small = (c.small || 0) + (n < 32 ? 1 : 0); c.med = (c.med || 0) + (n >= 32 && n < 256 ? 1 : 0); c.large = (c.large || 0) + big; }
-      if (jitOn('pgo')) { const c = base('pgo'); c.hit += branches; c.decline += n - branches; c.calls = (c.calls || 0) + calls; c.indirect = (c.indirect || 0) + indirect; }
-      if (jitOn('heuristic')) { const c = base('heuristic'); c.hit += spanChain; c.decline += n - spanChain; c.x87Instr = (c.x87Instr || 0) + x87Instr; c.movInstr = (c.movInstr || 0) + movInstr; c.selfLoops = (c.selfLoops || 0) + selfLoops; }
+      if (jitOn('pgo')) { const c = base('pgo'); c.hit += branches; c.decline += n - branches; c.calls = (c.calls || 0) + calls; c.indirect = (c.indirect || 0) + indirect; for (const [nm, src2] of [['indGuard', indGuard], ['indGuardSamples', indGuardSamples], ['indTgtSize', indTgtSize], ['indTgtSizeSamples', indTgtSizeSamples], ['indTgtEnd', indTgtEnd], ['indTgtHits', indTgtHits], ['indCompSize', indCompSize]]) { c[nm] = c[nm] || {}; for (const k in src2) c[nm][k] = (c[nm][k] || 0) + src2[k]; } }
+      if (jitOn('heuristic')) { const c = base('heuristic'); c.hit += spanChain; c.decline += n - spanChain; c.x87Instr = (c.x87Instr || 0) + x87Instr; c.movInstr = (c.movInstr || 0) + movInstr; c.selfLoops = (c.selfLoops || 0) + selfLoops; c.movShapes = c.movShapes || {}; for (const k in movShapes) c.movShapes[k] = (c.movShapes[k] || 0) + movShapes[k]; c.x87Shapes = c.x87Shapes || {}; for (const k in x87Shapes) c.x87Shapes[k] = (c.x87Shapes[k] || 0) + x87Shapes[k]; c.fxchI = c.fxchI || {}; for (const k in fxchI) c.fxchI[k] = (c.fxchI[k] || 0) + fxchI[k]; c.fxchNext = c.fxchNext || {}; for (const k in fxchNext) c.fxchNext[k] = (c.fxchNext[k] || 0) + fxchNext[k]; if (fxchPending) c.fxchNext.end = (c.fxchNext.end || 0) + 1; c.fxchAdjSame = (c.fxchAdjSame || 0) + fxchAdjSame; c.fxchAdjDiff = (c.fxchAdjDiff || 0) + fxchAdjDiff; for (const [nm, src] of [['spanPairs', spanPairs], ['spanDst', spanDst], ['spanSrc', spanSrc], ['spanFuse', spanFuse]]) { c[nm] = c[nm] || {}; for (const k in src) c[nm][k] = (c[nm][k] || 0) + src[k]; } }
       // §2.286 block-lto 骨架（第七概念，DESIGN.TODO.block-lto.md）：analysis-only，
       // hit＝複合內跨 block 邊（linkable object 間可 LTO 的邊），decline＝出口邊。
       if (jitOn('blocklto')) { const c = base('blocklto'); c.hit += internalEdges; c.decline += exits; c.callBlocks = (c.callBlocks || 0) + callBlocks; c.selfLoops = (c.selfLoops || 0) + selfLoops; }
@@ -2178,8 +2468,21 @@
     const regAddr = (p, isSe) => { emit(op.i32_const(S + (isSe ? 276 : 272))); emit(op.local_get(p)); emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_add); };
     const regLoad = (p, isSe, dst) => { regAddr(p, isSe); emit(op.i32_load(0)); emit(op.local_set(dst)); };
     const regStore = (p, isSe, src) => { regAddr(p, isSe); emit(op.local_get(src)); emit(op.i32_store(0)); };
-    const topTo = (dst, delta) => {   // dst = (top + delta) & 7
-      emit(op.local_get(FSW)); emit(op.i32_const(11)); emit(op.i32_shr_u); emit(op.i32_const(delta)); emit(op.i32_add);
+    // §2.327 fxch rename（jitEnable=heuristic，預設關 byte-identical）：編譯期
+    // permutation fxPerm[邏輯 offset]=實體 delta（相對 TOP）。fxch 只交換
+    // fxPerm[0]/fxPerm[i] 不 emit 實體交換（gate 照跑：空槽/無 mirror 時 gate
+    // 失敗走 flush+escape+re-permute，例外語意由直譯器執行）；其餘 x87 指令
+    // 經 topTo 映射讀寫實體槽（mant/se/tag/f64/m64 mirror/mask 全在實體槽，
+    // 映射只改索引故一致性自動保持）。物化點：非 x87 指令前、區塊末端/
+    // 分派/fuel 出口前、push 形狀前（delta7 槽可能放活邏輯暫存器，push 會
+    // 覆寫）、gate-fail escape 前（escape 後 re-permute 回 fxPermAfter）。
+    // pop 以 rebase 更新 fxPerm（popEmit 的 tag-empty 打 fxPerm[0] 槽）。
+    const fxRename = jitOn('heuristic');
+    let fxPerm = [0, 1, 2, 3, 4, 5, 6, 7];
+    const fxIdentity = (pm) => pm.every((v, k) => v === k);
+    const topTo = (dst, delta) => {   // dst = (top + delta) & 7（rename 開時 delta 經 fxPerm 映射）
+      const d = fxRename ? fxPerm[delta] : delta;
+      emit(op.local_get(FSW)); emit(op.i32_const(11)); emit(op.i32_shr_u); emit(op.i32_const(d)); emit(op.i32_add);
       emit(op.i32_const(7)); emit(op.i32_and); emit(op.local_set(dst));
     };
     const tagOf = (p) => { emit(op.local_get(FTW)); emit(op.local_get(p)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); };
@@ -2194,8 +2497,55 @@
       emit(op.local_get(FTW)); emit(op.i32_const(3)); emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_shl); emit(op.i32_shl);
       emit(op.i32_or); emit(op.local_set(FTW));
       emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
-      emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_const(7)); emit(op.i32_and);
+      // §2.327 新 TOP=舊 TOP+1（rename 時被 pop 實體槽 FTMP=TOP+fxPerm[0]，不可用 FTMP+1；關時原 bytes）
+      if (fxRename) { emit(op.local_get(FSW)); emit(op.i32_const(11)); emit(op.i32_shr_u); }
+      else emit(op.local_get(FTMP));
+      emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_const(7)); emit(op.i32_and);
       emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+    };
+    // §2.327 實體槽 delta a/b 全交換（mant/se/tag/f64 mirror/m64 mirror/mask，
+    // 同原 fxch 本體）；FSW/FTW locals 須已載入，FTW 變更由呼叫端 slotStore。
+    const fxSwapDelta = (a, b) => {
+      const phys = (dst, delta) => {
+        emit(op.local_get(FSW)); emit(op.i32_const(11)); emit(op.i32_shr_u); emit(op.i32_const(delta)); emit(op.i32_add);
+        emit(op.i32_const(7)); emit(op.i32_and); emit(op.local_set(dst));
+      };
+      phys(FPD, a); phys(FQS, b);
+      regLoad(FPD, false, FTMP); regLoad(FQS, false, FBITS); regStore(FPD, false, FBITS); regStore(FQS, false, FTMP);
+      regLoad(FPD, true, FTMP); regLoad(FQS, true, FBITS); regStore(FPD, true, FBITS); regStore(FQS, true, FTMP);
+      tagOf(FPD); emit(op.local_set(FTMP)); tagOf(FQS); emit(op.local_set(FBITS));
+      setTagDyn(FPD, FBITS); setTagDyn(FQS, FTMP);
+      f64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));
+      f64Addr(FPD); f64Addr(FQS); emit(op.i64_load(0)); emit(op.i64_store(0));
+      f64Addr(FQS); emit(op.local_get(FM)); emit(op.i64_store(0));
+      m64Addr(FPD); emit(op.i64_load(0)); emit(op.local_set(FM));
+      m64Addr(FPD); m64Addr(FQS); emit(op.i64_load(0)); emit(op.i64_store(0));
+      m64Addr(FQS); emit(op.local_get(FM)); emit(op.i64_store(0));
+      maskBit(FPD); maskBit(FQS); emit(op.i32_xor); emit(op.local_set(FTMP));
+      emit(op.i32_const(S + 400)); emit(op.i32_const(S + 400)); emit(op.i32_load(0));
+      emit(op.local_get(FTMP)); emit(op.local_get(FPD)); emit(op.i32_shl);
+      emit(op.local_get(FTMP)); emit(op.local_get(FQS)); emit(op.i32_shl);
+      emit(op.i32_or); emit(op.i32_xor); emit(op.i32_store(0));
+    };
+    // §2.327 把實體排列從 cur（邏輯 k 在 delta cur[k]）變成 target，emit 交換序列；
+    // 自行 slotLoad/Store FSW/FTW（TOP 不變、tag 隨值移動）。
+    const fxPermuteTo = (cur, target) => {
+      if (cur.every((v, k) => v === target[k])) return;
+      slotLoad(65, FSW); slotLoad(66, FTW);
+      const at = cur.slice();   // at[k]=邏輯 k 目前 delta
+      for (let k = 0; k < 8; k++) {
+        while (at[k] !== target[k]) {
+          const j = at.indexOf(target[k]);   // 目前佔 target[k] 的邏輯暫存器
+          fxSwapDelta(at[k], target[k]);
+          at[j] = at[k]; at[k] = target[k];
+        }
+      }
+      slotStore(65, FSW); slotStore(66, FTW);
+    };
+    const fxFlush = () => {   // 物化回 identity（非 x87/出口/push 前）
+      if (!fxRename || fxIdentity(fxPerm)) return;
+      fxPermuteTo(fxPerm, [0, 1, 2, 3, 4, 5, 6, 7]);
+      fxPerm = [0, 1, 2, 3, 4, 5, 6, 7];
     };
     const loadRegOp = (p, nL, mL, eL) => {
       // se 暫存用 FUP 不用 FTMP：mem64 運算元 hi word 在 FTMP，loadRegOp 在其載入後呼叫，
@@ -3359,6 +3709,18 @@
           throw new Error('translate: unknown op x87');   // §2.153 A/B 開關
       }
       if (kind === 'fnop') return;
+      // §2.327 push 形狀先物化（delta7 槽可能放活邏輯暫存器）；fxch/pop 更新
+      // fxPermAfter 供 gate-fail escape 後 re-permute，本體路徑在下方逐步套用。
+      const fxPush = kind === 'fldMem' || kind === 'fldReg' || kind === 'fld64' || kind === 'fld80'
+        || kind === 'fild32' || kind === 'fild64' || kind === 'fldConst';
+      if (fxRename && fxPush) fxFlush();
+      const fxPermBefore = fxPerm.slice();
+      let fxPermAfter = fxPermBefore.slice();
+      if (fxRename && kind === 'fxch') { const t = fxPermAfter[0]; fxPermAfter[0] = fxPermAfter[i]; fxPermAfter[i] = t; }
+      if (fxRename && popAfter) {
+        const popOnce = (pm) => { const q = []; for (let k = 0; k < 7; k++) q[k] = (pm[k + 1] + 7) & 7; q[7] = (pm[0] + 7) & 7; return q; };
+        fxPermAfter = popOnce(fxPermAfter); if (pop2) fxPermAfter = popOnce(fxPermAfter);
+      }
       memWrite = true;   // x87 可能寫記憶體/狀態：越界不重跑（與 escape 相同保守）
       slotLoad(64, FCW); slotLoad(65, FSW); slotLoad(66, FTW);
       gateInit();
@@ -3867,6 +4229,10 @@
         copyReg(FPD, FQS);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x3800)); emit(op.i32_and);
         emit(op.local_get(FPD)); emit(op.i32_const(11)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));
+      } else if (kind === 'fxch' && fxRename) {
+        // §2.327 rename：本體不 emit（gate 已驗兩槽有效＋mirror 已知）；邏輯交換
+        // 由 fxPerm 在本指令結束時套用，後續 x87 經 topTo 映射。
+        if (heurCtr) heurCtr.fxchRenamed = (heurCtr.fxchRenamed || 0) + 1;
       } else if (kind === 'fxch') {
         regLoad(FPD, false, FTMP); regLoad(FQS, false, FBITS); regStore(FPD, false, FBITS); regStore(FQS, false, FTMP);
         regLoad(FPD, true, FTMP); regLoad(FQS, true, FBITS); regStore(FPD, true, FBITS); regStore(FQS, true, FTMP);
@@ -4223,11 +4589,22 @@
         emit(op.local_get(0)); emit(op.i32_const(~0xffff)); emit(op.i32_and);
         emit(op.local_get(FSW)); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(0));
       }
-      if (popAfter) { popEmit(); if (pop2) popEmit(); }   // fcompp 連彈兩次（§2.176）
+      if (popAfter) {   // fcompp 連彈兩次（§2.176）；§2.327 popEmit 前 fxPerm 須為該次 pop 前映射
+        popEmit();
+        if (fxRename) { const pm = fxPerm; const q = []; for (let k = 0; k < 7; k++) q[k] = (pm[k + 1] + 7) & 7; q[7] = (pm[0] + 7) & 7; fxPerm = q; }
+        if (pop2) { popEmit(); if (fxRename) { const pm = fxPerm; const q = []; for (let k = 0; k < 7; k++) q[k] = (pm[k + 1] + 7) & 7; q[7] = (pm[0] + 7) & 7; fxPerm = q; } }
+      }
       slotStore(65, FSW); slotStore(66, FTW);
       emit(op.else);
-      escapeEmit(ins, 'x87 inline gate fallback');
+      if (fxRename && (!fxIdentity(fxPermBefore) || !fxIdentity(fxPermAfter))) {
+        // §2.327 gate 失敗：先物化 fxPermBefore、直譯器執行本指令、再 re-permute
+        // 回 fxPermAfter（相對新 TOP），後續編譯期映射在兩條路徑一致。
+        fxPermuteTo(fxPermBefore, [0, 1, 2, 3, 4, 5, 6, 7]);
+        escapeEmit(ins, 'x87 inline gate fallback');
+        fxPermuteTo([0, 1, 2, 3, 4, 5, 6, 7], fxPermAfter);
+      } else escapeEmit(ins, 'x87 inline gate fallback');
       emit(op.end);
+      if (fxRename) fxPerm = fxPermAfter;
     };
     const emitInstr = (ins, need) => {
       switch (ins.op) {
@@ -4263,19 +4640,24 @@
     // 動態目標的快取分派（B3）：NEXT 是目標位址；命中且深度未超過上限就 call_indirect，否則回 NEXT。
     const CA = o.cacheAddr;
     const dynChain = () => {
-      emit(op.local_get(NEXT)); emit(op.i32_const(255)); emit(op.i32_and);
+      // §2.416 chainStats（opt-in，預設關 byte-identical）：S slot 118=hit（命中且未超深、實際串接）、119=miss（不在快取回分派器）、120=deep（命中但深度上限）
+      const bump = (slot) => { if (!o.chainStats) return; const a = S + 4 * slot; emit(op.i32_const(a)); emit(op.i32_const(a)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); };
+      emit(op.local_get(NEXT)); emit(op.i32_const(o.chainMask == null ? 255 : o.chainMask)); emit(op.i32_and);   // §2.418 chainEntries mask（預設 255 byte-identical）
       emit(op.i32_const(3)); emit(op.i32_shl); emit(op.i32_const(CA)); emit(op.i32_add); emit(op.local_set(EA));
       emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_get(NEXT)); emit(op.i32_eq);
       emit(op.if_i32);
       emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(CHAIN_LIMIT)); emit(op.i32_ge_u);
       emit(op.if_i32);
+      bump(120);
       emit(op.local_get(NEXT));                                // 太深：回分派器
       emit(op.else);
+      bump(118);
       emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
       emit(op.local_get(EA)); emit(op.i32_load(4)); emit(op.call_indirect);
       emit(op.i32_const(DEPTH)); emit(op.i32_const(DEPTH)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_sub); emit(op.i32_store(0));
       emit(op.end);
       emit(op.else);
+      bump(119);
       emit(op.local_get(NEXT));                                // 不在快取：回分派器（它會編譯並發佈）
       emit(op.end);
     };
@@ -4307,12 +4689,19 @@
         eaArmed = ins.op === 'gx' && ['alu', 'incdec', 'unary', 'shift', 'shd', 'xadd', 'cmpxchg', 'xchg'].includes(ins.k)
           && !(ins.k === 'alu' && ins.write === false);   // cmp/test 只讀不寫、bt/cmpxchg8b 已用 EA/T2 local，皆不 arm
       }
+      if (ins.op !== 'x87') fxFlush();   // §2.327 非 x87 前物化（gx/str/escape/fault 出口皆 identity）
       const mark = blen;
       try { emitInstr(ins, need); }
       catch (e) {
         if (!/^translate:/.test(String(e && e.message))) throw e;
-        blen = mark; eaCacheKey = null;   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
-        escapeEmit(ins, e.message);
+        blen = mark; eaCacheKey = null; zFusedPending = false;   // §2.379 producer 逃脫：ZF 由直譯器物化，jcc 回讀 ZF   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
+        if (ins.op === 'x87' && fxRename && !fxIdentity(fxPerm)) {
+          // §2.327 非 inline x87（finit/frstor 等）：物化後 escape，再 re-permute
+          // 回同一 fxPerm（相對可能已變的 TOP），後續映射不變。
+          fxPermuteTo(fxPerm, [0, 1, 2, 3, 4, 5, 6, 7]);
+          escapeEmit(ins, e.message);
+          fxPermuteTo([0, 1, 2, 3, 4, 5, 6, 7], fxPerm);
+        } else escapeEmit(ins, e.message);
       }
       // §2.296 跨指令 carry 白名單：條件路徑/內部迴圈指令的 tee 可能沒執行，之後 hit 會用到舊 EA——非白名單一律斷 cache
       if (eaCross && !(ins.op === 'nop' || ins.op === 'movi' || ins.op === 'movrr' || ins.op === 'load' || ins.op === 'store' || ins.op === 'alu' || ins.op === 'incdec'
@@ -4338,8 +4727,8 @@
     // 排除）、trace 深 <=4、後繼 <=48 指令、trace 累計 inline <=96 指令、visited 防
     // 循環、多前驅後繼只准 <=6 指令（防複製爆炸；單前驅拉直不增加邏輯副本）。
     // 燃料語意不變：inline 前原地 fuelCheck（扣 1、耗盡 RES=後繼起點離開），與原
-    // 「br 回 loop 頭扣燃料再分派」逐次等價。條件 jcc 先 decline（等 PGO 方向 profile
-    // 再做熱方向拉直＋冷方向 side-exit）。counters：saved/straightened＝拉直邊數
+    // 「br 回 loop 頭扣燃料再分派」逐次等價。條件 jcc 熱方向拉直見 §2.321（jcc 末端）。
+    // counters：saved/straightened＝拉直邊數
     // （靜態，inline 副本重計）、inlinedInstrs、decline* 分因。
     const sbOn = jitOn('superblock');
     const sbPred = new Map();
@@ -4352,21 +4741,64 @@
     const sbCtr = (sbOn && o.bfsStats)
       ? (o.bfsStats.superblock || (o.bfsStats.superblock = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
     const sbDecline = (k) => { if (sbCtr) sbCtr[k] = (sbCtr[k] || 0) + 1; };
+  const sbAdd = (k, v) => { if (sbCtr) sbCtr[k] = (sbCtr[k] || 0) + v; };   // §2.450 樣本加權計數
     const heurOn = jitOn('heuristic');
     const heurCtr = (heurOn && o.bfsStats)
       ? (o.bfsStats.heuristic || (o.bfsStats.heuristic = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
-    const tryStraighten = (target, depth, trace) => {
-      if (!sbOn) return false;
+    const canStraighten = (target, trace) => {   // §2.321 抽出純檢查（不 emit），jcc 熱邊先驗 guard 再 emit
+      if (!sbOn) return 'declineOff';
       const tsc = blocks.get(target);
-      if (!tsc) { sbDecline('declineExternal'); return false; }
-      if (trace.seen.has(target)) { sbDecline('declineCycle'); return false; }
-      if (trace.d >= 4) { sbDecline('declineDepth'); return false; }
-      if (tsc.instrs.length > 48) { sbDecline('declineSize'); return false; }
-      if ((sbPred.get(target) || 0) > 1 && tsc.instrs.length > (o.sbMultiMax == null ? 6 : o.sbMultiMax)) { sbDecline('declineMultiPred'); return false; }   // §2.295 tune knob sbMultiMax（預設 6＝原行為；0＝只拉直單前驅、不複製）
-      if (trace.budget < tsc.instrs.length) { sbDecline('declineBudget'); return false; }
+      if (!tsc) return 'declineExternal';
+      if (trace.seen.has(target)) return 'declineCycle';
+      if (trace.d >= (o.sbMaxDepth == null ? 8 : o.sbMaxDepth)) return 'declineDepth';   // §2.449 深度上限預設 6→8（Diablo cond 83.2→88.7%、WinQuake 83.8→85.3%，busy/compile 皆未退化；§2.448 原註：4→6（Diablo cond 74.8→83.2%、WinQuake 76.4→83.8%，busy/compile 無退化）
+      if (tsc.instrs.length > 48) return 'declineSize';
+      if ((sbPred.get(target) || 0) > 1 && tsc.instrs.length > (o.sbMultiMax == null ? 24 : o.sbMultiMax)) return 'declineMultiPred';   // §2.295 tune knob sbMultiMax（§2.423 預設 6→24：WinQuake 兩臂覆蓋 +11% 級、Diablo condStraightened 75.3% jcc、declineMultiPred 3398→151；0＝只拉直單前驅、不複製）
+      if (trace.budget < tsc.instrs.length) return 'declineBudget';
+      return null;
+    };
+    const tryStraighten = (target, depth, trace) => {
+      const why = canStraighten(target, trace);
+      if (why) { if (sbOn) sbDecline(why); return false; }
+      const tsc = blocks.get(target);
       if (sbCtr) { sbCtr.saved++; sbCtr.straightened = (sbCtr.straightened || 0) + 1; sbCtr.inlinedInstrs = (sbCtr.inlinedInstrs || 0) + tsc.instrs.length; }
       fuelCheck(() => { emit(op.i32_const(target)); emit(op.local_set(RES)); }, 3 + depth);
       emitBody(target, tsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, target]), budget: trace.budget - tsc.instrs.length });
+      return true;
+    };
+    // §2.406 pgo 間接 guard（jitEnable=pgo＋o.indirectProfile，o.indGuard=0 關）：
+    // calli/jmpi 目標已讀入 NEXT（calli 返回位址已壓棧）時，目標==熱目標且該
+    // 區塊在複合內（collect §2.406 擴收）就 inline 其本體（同 tryStraighten
+    // 燃料/深度/budget 規則，但不要求 superblock 開），未命中 CUR=NEXT 回分派
+    // （side-exit 語意完整）。熱區塊 ret/jcc 等末端照常 emit（ret 彈返回位址
+    // 回分派接 fall）。counters indGuardInlined{Call,Jmp} 靜態 inline 站數。
+    const indCtr = (jitOn('pgo') && o.bfsStats)
+      ? (o.bfsStats.pgo || (o.bfsStats.pgo = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
+    const tryIndGuard = (kind, ins, depth, trace, loadTarget) => {
+      if (!jitOn('pgo') || !o.indirectProfile || o.indGuard === 0) return false;
+      const hot = indTop(o.indirectProfile, ins.eip);
+      if (!hot) return false;
+      const tsc = blocks.get(hot.top);
+      // §2.409 decline 子因分桶（analysis-only）：External=熱目標未收進複合
+      // （collect decline/種子去重後未收）、Cycle/Depth/Size/Budget=已收但
+      // straighten 規則擋下；emit 副本重計，總數保留供與 §2.406 對照。
+      const why = !tsc ? 'External' : trace.seen.has(hot.top) ? 'Cycle'
+        : trace.d >= 4 ? 'Depth' : tsc.instrs.length > (o.indRootMax == null ? 48 : o.indRootMax) ? 'Size'   // §2.411 與 partial root 上限同步
+        : trace.budget < tsc.instrs.length ? 'Budget' : null;
+      if (why) {
+        if (indCtr) for (const k of ['indGuardDecline' + (kind === 'call' ? 'Call' : 'Jmp'),
+          'indGuardDecline' + (kind === 'call' ? 'Call' : 'Jmp') + '_' + why])
+          indCtr[k] = (indCtr[k] || 0) + 1;
+        return false;
+      }
+      if (loadTarget) { loadTarget(); emit(op.local_set(NEXT)); }
+      emit(op.local_get(NEXT)); emit(op.i32_const(hot.top)); emit(op.i32_ne);
+      emit(op.if_void);
+      emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+      emit(op.br(2 + depth));
+      emit(op.end);
+      if (indCtr) { const k = 'indGuardInlined' + (kind === 'call' ? 'Call' : 'Jmp'); indCtr[k] = (indCtr[k] || 0) + 1; indCtr.saved++; }
+      fuelCheck(() => { emit(op.i32_const(hot.top)); emit(op.local_set(RES)); }, 3 + depth);
+      emitBody(hot.top, tsc, depth, { d: trace.d + 1, seen: new Set([...trace.seen, hot.top]), budget: trace.budget - tsc.instrs.length });
       return true;
     };
     // §2.291 blocklto 功能本體＋§2.299 chain tune（jitEnable=blocklto，預設關
@@ -4666,7 +5098,7 @@
         if (acc.neutral) { ltoCtr.neutralInlined = (ltoCtr.neutralInlined || 0) + 1; ltoCtr.neutralInstrs = (ltoCtr.neutralInstrs || 0) + acc.neutral; }
         if (acc.seg) { ltoCtr.segInlined = (ltoCtr.segInlined || 0) + 1; ltoCtr.segInstrs = (ltoCtr.segInstrs || 0) + acc.seg; }   // §2.307
         if (acc.loops) { ltoCtr.loopInlined = (ltoCtr.loopInlined || 0) + 1; ltoCtr.loopBacks = (ltoCtr.loopBacks || 0) + acc.loops; }   // §2.310
-        if (acc.sideExits) { ltoCtr.sideExitInlined = (ltoCtr.sideExitInlined || 0) + 1; ltoCtr.sideExits = (ltoCtr.sideExits || 0) + acc.sideExits; }   // §2.311
+        if (acc.sideExits) { ltoCtr.sideExitInlined = (ltoCtr.sideExitInlined || 0) + 1; ltoCtr.sideExits = (ltoCtr.sideExits || 0) + acc.sideExits; ltoCtr['sideExitInlined_' + (acc.sideExits === 1 ? '1' : acc.sideExits === 2 ? '2' : '3plus')] = (ltoCtr['sideExitInlined_' + (acc.sideExits === 1 ? '1' : acc.sideExits === 2 ? '2' : '3plus')] || 0) + 1; }   // §2.311＋§2.319 side-exit 數分桶
         if (ltoMultiCost) ltoCtr.multiCostInlined = (ltoCtr.multiCostInlined || 0) + 1;   // §2.314
       }
       // §2.310 loopTargets：有 loopBack 指向的 head 區塊，emit 時以 wasm
@@ -4682,6 +5114,8 @@
           walk(n.child); };
         walk(root); }
       const emitNode = (node, nest, joins, loops, loopsInJoin, baseNest) => {   // §2.311 baseNest=外層 cond nest 累計（dispatch br 深度）
+        zFusedPending = false;   // §2.379 pending 只跨同 node 的 producer→cond
+        fxFlush();   // §2.327 node 邊界物化（fuel/side-exit/loopBack 出口 identity；blocklto 內不跨 node 保留 perm）
         if (node.exitEip != null) {
           // §2.311 side-exit 葉：CUR=外部 eip br 回分派 loop（跳出 cond nest＋
           // join 層＋分派 if＋loop 層），與 call leaf-exit 同深度公式
@@ -4703,8 +5137,10 @@
         for (let q = 0; q < upto; q++) {
           eaCacheKey = null;
           if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
-          emitSafe(csc.instrs[q], liveOut[s0 + q] & writes[s0 + q]);
+          const zf = zFuseSet.has(s0 + q); if (zf) zFusedPending = true;
+          emitSafe(csc.instrs[q], zf ? 0 : liveOut[s0 + q] & writes[s0 + q]);
         }
+        fxFlush();   // §2.327 node 末端葉（ret/cond/call）前物化
         if (node.pop != null) {
           // ret 葉：[esp-(delta-base)] alias 比對 retFall，相同 br 本層 join，
           // 不同 CUR=NEXT br loop 走原分派（esp 已還原 4+pop-(delta-base)）
@@ -4724,7 +5160,7 @@
         }
         if (node.cc != null) {
           if (node.cc === 10 || node.cc === 11) pfMaterialize();
-          condEmit(emit, node.cc); emit(op.local_set(TK));
+          condEmitZ(node.cc); emit(op.local_set(TK));
           emit(op.local_get(TK)); emit(op.if_void);
           emitNode(node.tChild, nest + 1, joins, loops, loopsInJoin, baseNest);
           emit(op.else);
@@ -4768,6 +5204,8 @@
       return true;
     };
     const emitBody = (eip, sc, depth, trace) => {
+      zFusedPending = false;   // §2.379 pending 只跨同 block 的 producer→jcc
+      fxFlush();   // §2.327 block 入口物化（分派/straighten/inline 入口 identity；selfLoop 第二圈靠末端 flush）
       dispDepth = depth;
       const s0 = startOf.get(eip);
       const last = sc.instrs.length - 1;
@@ -4795,7 +5233,8 @@
         // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
         if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
         const need = liveOut[i] & writes[i];
-        if (p < last || sc.end === 'limit') { emitSafe(ins, need); return; }
+        if (p < last || sc.end === 'limit') { const zf = zFuseSet.has(i); if (zf) zFusedPending = true; emitSafe(ins, zf ? 0 : need); return; }
+        fxFlush();   // §2.327 區塊末端（ret/call/jcc/int/hlt/straighten 出口）前物化
         // 末端
         switch (sc.end) {
           case 'ret':
@@ -4813,23 +5252,28 @@
             }
             return;
           case 'jmpi':   // 間接跳躍：目標是動態的，沒有返回位址
-            if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));
-            emit(op.local_set(CUR));
-            emit(op.br(1 + depth));
+            if (!tryIndGuard('jmp', ins, depth, trace,
+                () => { if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s)); })) {
+              if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));
+              emit(op.local_set(CUR));
+              emit(op.br(1 + depth));
+            }
             return;
           case 'calli':
             if (ins.mem) loadOp(ins.mem, 32); else emit(op.local_get(ins.s));   // 先讀目標（暫存器或記憶體可能就是 esp）
             emit(op.local_set(NEXT));
             emit(op.local_get(ESP)); emit(op.i32_const(4)); emit(op.i32_sub); emit(op.local_set(ESP));
             emit(op.local_get(ESP)); nullGuard(4, 2); emit(op.i32_const(sc.fall)); emit(op.i32_store(0));
-            emit(op.local_get(NEXT)); emit(op.local_set(CUR));
-            emit(op.br(1 + depth));
+            if (!tryIndGuard('call', ins, depth, trace)) {   // §2.406 返回位址已壓棧，guard inline 後 ret 照常彈
+              emit(op.local_get(NEXT)); emit(op.local_set(CUR));
+              emit(op.br(1 + depth));
+            }
             return;
           case 'jcc':
             if (selfLoop) {
               // 自我跳躍：成立就 br_if 0 重跑（loop 內），不成立就離開到外層分派
               if (ins.cc === -1) { emit(op.br(0)); return; }
-              if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmit(emit, ins.cc); emit(op.local_set(TK));
+              if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmitZ(ins.cc); emit(op.local_set(TK));
               emit(op.local_get(TK)); emit(op.br_if(0));
               emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
               emit(op.br(2 + depth));
@@ -4839,12 +5283,103 @@
               if (tryStraighten(ins.target, depth, trace)) return;
               emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
             } else {
-              if (sbOn) sbDecline('declineCond');
-              if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmit(emit, ins.cc); emit(op.local_set(TK));
-              emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
-              emit(op.local_set(CUR));
+              // §2.321 superblock 熱方向拉直（jitEnable=superblock＋o.branchProfile，預設無
+              // profile 時 byte-identical）：§2.320 分支方向計數顯示兩場景約 1/3 站點
+              // >=90% 單向、承載約 3/4 樣本。樣本 >= sbCondMin（預設 16，編譯門檻 50 下
+              // 單站上限約 98）且偏斜 >= sbCondSkew（預設 0.9）時，熱邊走 tryStraighten
+              // inline（guard 同無條件邊），冷邊 side-exit：guard if 內 CUR=冷邊 br 回分派
+              // （燃料由分派 loop 頭扣，同原 jcc）；熱路徑燃料由 straighten 的 fuelCheck 扣。
+              // profile 只是佈局提示：冷邊完整、熱邊本體精確，正確性不依賴預測。
+              // counters：condStraightened/condTakenHot/condFallHot、declineCond（無 profile
+              // 或未達門檻）、declineCondGuard（偏斜達標但 straighten guard 不過）。
+              const bp = sbOn && o.branchProfile ? o.branchProfile.get(ins.eip) : null;
+              const bpTot = bp ? bp.taken + bp.fall : 0;
+              let condDone = false;
+              if (bp && bpTot >= (o.sbCondMin == null ? 16 : o.sbCondMin)
+                  && Math.max(bp.taken, bp.fall) >= (o.sbCondSkew == null ? 0.9 : o.sbCondSkew) * bpTot) {
+                const hotTaken = bp.taken >= bp.fall;
+                const hot = hotTaken ? ins.target : sc.fall;
+                const cold = hotTaken ? sc.fall : ins.target;
+                // §2.382 declineCondGuard 子分桶（analysis-only，零 codegen 差）：
+                // 熱邊偏斜達標但 guard 不過的原因分開計（External/Cycle/Depth/
+                // Size/MultiPred/Budget/same），決定 sbMultiMax/collect 範圍/深度
+                // 哪個 guard 值得放寬；原 declineCondGuard 總數保留可比。
+                const guardWhy = hot === cold ? 'same' : canStraighten(hot, trace);
+                if (!guardWhy) {
+                  if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmitZ(ins.cc); emit(op.local_set(TK));
+                  emit(op.local_get(TK)); if (hotTaken) emit(op.i32_eqz);   // 冷邊條件
+                  emit(op.if_void);
+                  emit(op.i32_const(cold)); emit(op.local_set(CUR));
+                  emit(op.br(2 + depth));
+                  emit(op.end);
+                  if (sbCtr) { sbCtr.condStraightened = (sbCtr.condStraightened || 0) + 1; const hk = hotTaken ? 'condTakenHot' : 'condFallHot'; sbCtr[hk] = (sbCtr[hk] || 0) + 1; sbAdd('condStraightenedHotSamples', hotTaken ? bp.taken : bp.fall); }   // §2.450 已拉直熱邊樣本加權（Cycle 回收對照分母）
+                  tryStraighten(hot, depth, trace);
+                  condDone = true;
+                } else { sbDecline('declineCondGuard'); sbDecline('declineCondGuard_' + guardWhy);
+                  // §2.385 declineCondGuard_declineMultiPred 大小/前驅分桶（analysis-only，零 codegen 差）：
+                  // sbMultiMax 現值 6，放寬到 12/24 各回收多少、複製成本多大，先量分布再 A/B；
+                  // External 為熱邊目標不在 collect 集合（96 區塊/4096 指令上限或 accel/SMC 排除），
+                  // 放寬 collect 影響所有複合編譯成本，排 MultiPred 之後。
+                  if (guardWhy === 'declineMultiPred') { const hn = blocks.get(hot).instrs.length;
+                    sbDecline('declineCondGuardMultiPred_' + (hn <= 12 ? 'sz7to12' : hn <= 24 ? 'sz13to24' : 'sz25to48'));
+                    sbDecline('declineCondGuardMultiPred_' + ((sbPred.get(hot) || 0) >= 3 ? 'pred3plus' : 'pred2')); }
+                  // §2.390 declineCondGuard_declineExternal 成因分桶（analysis-only）：Other=從未排入 collect
+                  // （前驅被 CapInstr 跳過、blocklto partial 等）；CapTier=tiered baseline 截斷。
+                  if (guardWhy === 'declineExternal') sbDecline('declineCondGuardExternal_' + ((blocks.extWhy && blocks.extWhy.get(hot)) || 'Other'));
+                  // §2.445 Depth/Cycle 回收分桶（analysis-only，零 codegen 差）：Depth 分
+                  // 熱目標大小與 budget 是否足夠（budget 不足者放寬深度仍被 96 預算擋）；
+                  // Cycle 分祖先位置（entry=回入口、inner=回內部祖先）與大小，決定
+                  // loop 形成（wasm loop+燃料）是否值得做。guard 順序 Cycle>Depth>Size>
+                  // MultiPred>Budget，故 Depth 桶仍可能被後段 guard 擋，回收為上限。
+                  if (guardWhy === 'declineDepth') { const hn = blocks.get(hot).instrs.length;
+                    sbDecline('declineCondGuardDepth_' + (hn <= 8 ? 'szLe8' : hn <= 24 ? 'sz9to24' : hn <= 48 ? 'sz25to48' : 'sz49plus'));
+                    sbDecline('declineCondGuardDepth_' + (trace.budget >= hn ? 'budgetOk' : 'budgetLow')); }
+                  if (guardWhy === 'declineCycle') { const hn = blocks.get(hot).instrs.length;
+                    const cycPos = [...trace.seen][0] === hot ? 'entry' : 'inner';
+                    sbDecline('declineCondGuardCycle_' + cycPos);
+                    sbDecline('declineCondGuardCycle_' + (hn <= 8 ? 'szLe8' : hn <= 24 ? 'sz9to24' : hn <= 48 ? 'sz25to48' : 'sz49plus'));
+                    // §2.450 Cycle 熱邊樣本加權（analysis-only）：bp 為編譯前 interp 樣本
+                    // （單站上限約 98），熱邊樣本 entry/inner 分開加總，與
+                    // condStraightenedHotSamples 比回收材料；樣本小＝冷 back-edge 不值得 loop 形成。
+                    sbAdd('declineCondGuardCycleHotSamples_' + cycPos, hotTaken ? bp.taken : bp.fall);
+                    sbAdd('declineCondGuardCycleBpTot_' + cycPos, bpTot); } }
+              } else if (sbOn) {
+                // §2.354 declineCond 子分桶（analysis-only，零 codegen 差）：決定
+                // sbCondMin/sbCondSkew 下修是否有材料——無 profile／樣本不足／
+                // 偏斜不足分開計，偏斜不足再分 0.8/0.7/0.6 桶看下修一階的回收量。
+                sbDecline('declineCond');
+                // §2.355 NoProfile/LowSamples 再分入口(trace.d=0)/內部拉直區塊(trace.d>0)：
+                // 入口 jcc 編譯前已被 interp 執行約 threshold 次應有 profile；內部區塊是
+                // 靜態拉直進來的後繼，可能從未 interp 執行過或早已 JIT 化不再計數。
+                if (!bp) {
+                  sbDecline('declineCondNoProfile'); sbDecline(trace.d ? 'declineCondNoProfileInner' : 'declineCondNoProfileEntry');
+                  // §2.436 NoProfile/LowSamples 站點集合（analysis-only，零 codegen 差）：編譯時無
+                  // profile 的 jcc eip 記入 sbCtr._npSites，sampler 結尾與 branchProfile 交叉，
+                  // 量「之後長出 >=sbCondMin 樣本且偏斜>=0.9」的站點占比＝入口重編譯回收上限。
+                  if (sbCtr) (sbCtr._npSites || (sbCtr._npSites = new Set())).add(ins.eip >>> 0);
+                  // §2.359 NoProfile 靜態方向 sizing（analysis-only，零 codegen 差）：
+                  // 經典靜態預測 backward-taken／forward-not-taken 能回收多少 NoProfile，
+                  // 先分方向（target<eip 為 backward）與 cc 類（loop 家族 cc<=-3、
+                  // jecxz cc=-2、一般 cc 0..15）；back 占比高才值得實作靜態拉直，
+                  // 且須先驗證靜態預測方向與 branchProfile 實測偏斜一致率。
+                  const npBack = (ins.target >>> 0) < (ins.eip >>> 0);
+                  sbDecline(npBack ? 'declineCondNoProfileBack' : 'declineCondNoProfileFwd');
+                  sbDecline(ins.cc <= -3 ? 'declineCondNoProfileLoop' : ins.cc === -2 ? 'declineCondNoProfileJecxz' : 'declineCondNoProfileCc');
+                  if (npBack && ins.cc >= 0) sbDecline('declineCondNoProfileBackCc');
+                }
+                else if (bpTot < (o.sbCondMin == null ? 16 : o.sbCondMin)) { sbDecline('declineCondLowSamples'); sbDecline(trace.d ? 'declineCondLowSamplesInner' : 'declineCondLowSamplesEntry'); if (sbCtr) (sbCtr._lsSites || (sbCtr._lsSites = new Set())).add(ins.eip >>> 0); }
+                else {
+                  const sk = Math.max(bp.taken, bp.fall) / bpTot;
+                  sbDecline(sk >= 0.8 ? 'declineCondSkew80' : sk >= 0.7 ? 'declineCondSkew70' : sk >= 0.6 ? 'declineCondSkew60' : 'declineCondSkewLow');
+                }
+              }
+              if (!condDone) {
+                if (ins.cc === 10 || ins.cc === 11) pfMaterialize(); condEmitZ(ins.cc); emit(op.local_set(TK));
+                emit(op.i32_const(ins.target)); emit(op.i32_const(sc.fall)); emit(op.local_get(TK)); emit(op.select);
+                emit(op.local_set(CUR));
+                emit(op.br(1 + depth));
+              }
             }
-            emit(op.br(1 + depth));
             return;
           case 'int':
             // 系統呼叫：S[12] = 向量，RES = 返回後的 eip，直接離開 block（br 2：if、loop、block）
@@ -4861,6 +5396,7 @@
           default: throw new Error('translate: end ' + sc.end);
         }
       });
+      if (sc.end === 'limit') fxFlush();   // §2.327 limit fall/straighten 前物化
       if (sc.end === 'limit' && !tryStraighten(sc.fall, depth, trace)) {
         emit(op.i32_const(sc.fall)); emit(op.local_set(CUR));
         emit(op.br(1 + depth));
@@ -5010,7 +5546,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 40;   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 43;   // v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -5020,7 +5556,11 @@
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
-    mix(cpu.sbMultiMax == null ? 6 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
+    mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
+    mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
+    mix(cpu.maxCblocks == null ? 96 : cpu.maxCblocks);   // §2.431 collect 上限 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.sbCondMin == null ? 16 : cpu.sbCondMin);   // §2.321 熱方向拉直門檻 knob 入 key（profile 內容不入 key：正確性不依賴預測，同 pgoWeights）
+    mix(Math.round((cpu.sbCondSkew == null ? 0.9 : cpu.sbCondSkew) * 1000));
     mix(cpu.rpCross === 0 ? 0 : 1);   // §2.296 regpromo 跨指令 EA CSE knob 入 key
     mix(cpu.pgoHot === 0 ? 0 : 1);   // §2.297 pgo hot-first knob 入 key
     mix(cpu.ltoExtBlocks == null ? 8 : cpu.ltoExtBlocks);   // §2.308 blocklto ext budget knob 入 key（collect 集合不同不得串味）
@@ -5037,6 +5577,21 @@
     mix(cpu.ltoPartialCollect === 0 ? 0 : 1);   // §2.312 blocklto partial collect knob 入 key
     mix(cpu.ltoPartialDefer === 0 ? 0 : 1);   // §2.313 blocklto partial defer knob 入 key
     mix(cpu.ltoMultiCostCap == null ? 128 : cpu.ltoMultiCostCap);   // §2.314 blocklto MultiSite 成本上限 knob 入 key
+    mix(cpu.ltoSeedHitsMin || 0);   // §2.319 blocklto seed hits 門檻 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.indGuard === 0 ? 0 : 1);   // §2.406 間接 guard knob 入 key
+    mix(cpu.indRootMax == null ? 48 : cpu.indRootMax);   // §2.411 indRootMax knob 入 key（collect/inline 集合不同不得串味）
+    mix(cpu.indCollectMaxInstr == null ? 64 : cpu.indCollectMaxInstr);   // §2.451 indCollect 預算 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.indCollectMaxBlocks == null ? 8 : cpu.indCollectMaxBlocks);   // §2.453 indCollect 區塊上限 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.indSmcCollect ? 1 : 0);   // §2.455 indSmcCollect knob 入 key（collect 集合不同不得串味）
+    mix(cpu.chainStats ? 1 : 0);   // §2.416 chainStats 計數 emit 入 key
+    mix(cpu.cacheEntries || 256);   // §2.418 chainEntries 槽數入 key（cacheBase 已入 key，明寫防串味）
+    // §2.406 guard 熱目標選擇入 key：同區塊集合、不同 profile 熱目標 bytes 不同不得串味
+    if ((cpu.jitEnable || '').split(',').includes('pgo') && cpu.indirectProfile && cpu.indGuard !== 0)
+      for (const sc of blocks.values()) {
+        if (sc.end !== 'calli' && sc.end !== 'jmpi') continue;
+        const hot = indTop(cpu.indirectProfile, sc.instrs[sc.instrs.length - 1].eip);
+        mix(sc.instrs[sc.instrs.length - 1].eip >>> 0); mix(hot ? hot.top : 0);
+      }
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
@@ -5086,6 +5641,8 @@
               if (capped.size && cum >= cap) break;
               capped.set(be, sc); cum += sc.instrs.length;
             }
+            capped.extWhy = new Map(blocks.extWhy || []);
+            for (const be of blocks.keys()) if (!capped.has(be)) capped.extWhy.set(be, 'CapTier');
             blocks = capped;
           } else if (tieredOn) tier = 'optimizing';
         }
@@ -5096,7 +5653,7 @@
       let escRecs = [];
       // §2.154 翻譯快取查詢：命中跳過 translate（emit 是 compileMs 大項）；collect 仍要跑（key 需要區塊集合）。
       // 快取任何錯誤都當 miss，正確性不依賴快取。modMs（V8 編 wasm bytes）命中後仍在。
-      let bytes = null, cachedReexec = null;
+      let bytes = null, cachedReexec = null, cachedMod = null, tcHitEnt = null, tcPutEnt = null;   // §2.460 modMs：tcache ent.mod 預編 Module
       const tc = cpu.translationCache || null;
       let tcKey = null; const tcT0 = tc ? nowMs() : 0; let tcMs = 0;
       if (tc) {
@@ -5107,6 +5664,8 @@
           if (hit && hit.bytes && hit.bytes.length) {
             bytes = hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);
             escRecs = hit.escRecs || []; cachedReexec = !!hit.reexec;
+            tcHitEnt = hit;
+            if (!cpu.modCacheOff && hit.mod instanceof WebAssembly.Module) cachedMod = hit.mod;   // §2.460 背景預編命中，跳過同步 Module
             cpu.stats.tcacheHits = (cpu.stats.tcacheHits || 0) + 1;
             cpu.stats.tcacheHitBytes = (cpu.stats.tcacheHitBytes || 0) + bytes.length;
           } else cpu.stats.tcacheMisses = (cpu.stats.tcacheMisses || 0) + 1;
@@ -5119,7 +5678,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
@@ -5131,15 +5690,31 @@
               if (w > 0) m.set(be, w);
             }
             return m;
-          })() });
-        if (tc && tcKey) { const tp0 = nowMs(); try { tc.put(tcKey, { bytes, escRecs, reexec: lastReexec }); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
+          })(),
+          // §2.321 分支方向 profile（§2.320 cpu.branchProfile Map eip->{taken,fall}）：
+          // 只在 superblock 開時傳入供熱方向拉直；無 profile 時行為不變。
+          branchProfile: (cpu.jitEnable || '').split(',').includes('superblock') ? (cpu.branchProfile || null) : null,
+          // §2.404 間接目標 profile（§2.401 cpu.indirectProfile）：只在 pgo 開時傳入
+          // 供 guard sizing 計數；profile 內容不入 tcache key、正確性不依賴預測。
+          indirectProfile: (cpu.jitEnable || '').split(',').includes('pgo') ? (cpu.indirectProfile || null) : null,
+          // §2.405 hotOut 目標 sizing 掃描入口（analysis-only，pgo 開才傳）
+          indTarget: (cpu.jitEnable || '').split(',').includes('pgo') && cpu.indirectProfile
+            ? { scan: (a) => X.scanBlock((x) => cpu.decodeAt(x), a), hits: cpu.hits,
+                accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
+          sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
+        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
       if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
       if (!cpu.escInfo) cpu.escInfo = new Map();
       for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
       const t1 = nowMs();
-      const mod = new WebAssembly.Module(bytes);
+      const mod = cachedMod || new WebAssembly.Module(bytes);   // §2.460
+      if (cachedMod) cpu.stats.modCacheHits = (cpu.stats.modCacheHits || 0) + 1;
+      else {
+        if (tcHitEnt && !cpu.modCacheOff) cpu.stats.modCacheMisses = (cpu.stats.modCacheMisses || 0) + 1;
+        if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; } catch (_) {} }
+      }
       const t2 = nowMs();
       const env = { mem: cpu.memory };
       if (chain) env.tbl = cpu.table;
