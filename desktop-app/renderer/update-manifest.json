@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-21T16:45:59.339Z",
+  "generatedAt": "2026-12-21T17:27:49.569Z",
   "files": {
     "renderer/index.html": "34c4e63a95200839ffc0fa2e6cf0e1d3",
     "renderer/bootstrap.js": "38a6e8ec8a9dcc5646045b6f6455aac3",
-    "renderer/floating-assistant.js": "0e9a4984bdb17baf408aaf629541a525",
-    "renderer/floating-assistant.min.js": "0e9a4984bdb17baf408aaf629541a525",
+    "renderer/floating-assistant.js": "868f2e51eb6616af8fffd77aade10f53",
+    "renderer/floating-assistant.min.js": "868f2e51eb6616af8fffd77aade10f53",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
