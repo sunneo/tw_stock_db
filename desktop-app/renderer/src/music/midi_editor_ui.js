@@ -26,7 +26,7 @@
     head.appendChild(el('span', 'font-size:18px', '🎼')); head.appendChild(el('b', 'flex:1;min-width:80px', opts.title || hist.song.title || 'MIDI 編輯器'));
     const colB = el('button', BTN, '👥 共編'); colB.style.display = host.collab ? '' : 'none';
     const undoB = el('button', BTN, '↶'), redoB = el('button', BTN, '↷'), pianoB = el('button', BTN, '🎹'), recB = el('button', BTN + 'display:none;', '⏺ 錄入'), playB = el('button', BTN, '▶ 試聽'), dlB = el('button', BTN, '⬇ 匯出');
-    dlB.title = '匯出成 MIDI（.mid）或 MP3（.mp3）';
+    dlB.title = '匯出成 MIDI（.mid）、MP3（.mp3）或 FamiTracker（.txt/.ftm）/ NSF（.nsf）';
     // 📂 開啟 .mid：開成新的編輯器卡片（不動目前這首）。沒有 host.openMidi（例如沒接開檔）就不顯示
     const openB = el('button', BTN, '📂 開啟');
     openB.title = '開一個 .mid 檔成新的 MIDI 編輯器（不影響目前這首）';
@@ -53,6 +53,15 @@
       const title = opts.title || hist.song.title || 'song';
       try {
         if (kind === 'midi') { host.download(exportName(title, 'mid'), M.write(hist.song), 'audio/midi'); return; }
+        if (kind === 'ftm' || kind === 'ftxt' || kind === 'nsf') {
+          const FT = (typeof FaFamiTracker !== 'undefined' && FaFamiTracker) ? FaFamiTracker : null;
+          if (!FT) { say('⚠️ 這個環境沒有 FamiTracker 模組'); return; }
+          const mod = FT.fromSong(hist.song);
+          if (kind === 'ftxt') host.download(exportName(title, 'txt'), new TextEncoder().encode(FT.toText(mod)), 'text/plain');
+          else if (kind === 'ftm') host.download(exportName(title, 'ftm'), FT.writeFtm(mod), 'application/octet-stream');
+          else host.download(exportName(title, 'nsf'), FT.writeNsf(mod), 'application/octet-stream');
+          say('已匯出 ' + kind); return;
+        }
         if (!host.toMp3) { say('⚠️ 這個環境不能轉 mp3'); return; }
         dlB.disabled = true; say('渲染 mp3 中…');
         try { const blob = await host.toMp3(hist.song, (m) => say(m)); host.download(exportName(title, 'mp3'), new Uint8Array(await blob.arrayBuffer()), 'audio/mpeg'); say('已匯出 mp3(' + Math.round(blob.size / 1024) + ' KB)'); }
@@ -239,7 +248,7 @@
     return card;
   }
   // 匯出選單的選項與檔名（純函式，node 可測）：MIDI 直接存 .mid；MP3 先渲染再存 .mp3
-  const EXPORT_CHOICES = [{ id: 'midi', label: 'MIDI（.mid）' }, { id: 'mp3', label: 'MP3（.mp3）' }];
+  const EXPORT_CHOICES = [{ id: 'midi', label: 'MIDI（.mid）' }, { id: 'mp3', label: 'MP3（.mp3）' }, { id: 'ftxt', label: 'FamiTracker 文字（.txt）' }, { id: 'ftm', label: 'FamiTracker（.ftm）' }, { id: 'nsf', label: 'NSF（.nsf）' }];
   const exportName = (title, ext) => String(title || 'song').replace(/[\\/:*?"<>|]/g, '_') + '.' + ext;
   return { mount, GS_NAMES, gsName, EXPORT_CHOICES, exportName, fillMetrics };
 });
