@@ -5437,3 +5437,9 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 - 使用者同意照常執行 repo 發布流程。FamiTracker .txt/.ftm＋NSF 匯出、內建 examples/llc/gui/famitracker.ll（source commit d3c14f287，build commit 91b703d54，PATCH_VERSION 812）。
 - desktop-app 已 push 91b703d54；desktop-app-patch force push f7dfdd083，manifest/manifest.v2 version 812、123 檔 md5 全對。--no-web：網頁版 SHA pin 未更新。
 - build 註記：terser compress 超過 sandbox 60 秒上限，主檔/web-lazy core 以 mangle-only 產生，音樂三 chunk 以 compress 產生並更新 web-lazy manifest；web-lazy-check 通過（291 區塊）。
+
+## §2.585 deploy v813 發布紀錄（2026-12-22）
+
+- Gage 明確要求 commit/push/deploy 並輸入版本特性供檢查更新介面讀取。worker 累積 commit 1aac6c5ad（19 檔，§2.466–§2.584），deploy clone muse-wine-deploy-v813 merge origin/desktop-app（v812 ea1b25bf7，HANDOFF 衝突 union 解）9017273ca，publish.sh --no-web 發布 v813：desktop-app e43ef1ae8、desktop-app-patch 407612c0c、manifest.v2 813/102 檔 md5 全驗、PATCH_VERSION 813。
+- manifest notes（檢查更新介面顯示）：Wine-on-wasm DirectX/OpenGL 功能補齊（DDraw7/D3D7 軟體光柵、opengl32 shim guest 實測通過、Diablo 回歸正常）、present 零拷貝與 collect 成本削減；誠實標示軟體光柵效能有限、batchCompile 未量測。
+- 整合驗證：host_shims 內嵌 ddraw 73328/dsound 20281/opengl32 36452，嵌入版 opengl32 guest gltest7 fog 截圖像素正確。未含：他人未 commit 檔案、host UI 接線（gain/overlay/winecfg）、web 版 SHA 釘版（--no-web）。
