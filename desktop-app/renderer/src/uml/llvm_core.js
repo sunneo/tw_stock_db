@@ -398,7 +398,7 @@
                 case 'trunc': { push(i.v, i.from); if (wt(i.from) === 'i64') emit(0xa7); const tb = resolve(mod, i.to).bits; if (tb < 32) emit(OP.i32_const, sleb((1 << tb) - 1), 0x71); setRes(i); return; }
                 case 'sitofp': { push(i.v, i.from); const f32 = wt(i.to) === 'f32'; emit(wt(i.from) === 'i64' ? (f32 ? 0xb4 : 0xb9) : (f32 ? 0xb2 : 0xb7)); setRes(i); return; }
                 case 'uitofp': { push(i.v, i.from); const f32 = wt(i.to) === 'f32'; emit(wt(i.from) === 'i64' ? (f32 ? 0xb5 : 0xba) : (f32 ? 0xb3 : 0xb8)); setRes(i); return; }
-                case 'fptosi': { push(i.v, i.from); const f32 = wt(i.from) === 'f32'; emit(wt(i.to) === 'i64' ? (f32 ? 0xae : 0xb0) : (f32 ? 0xa8 : 0xaa)); setRes(i); return; }
+                case 'fptosi': { push(i.v, i.from); const f32 = wt(i.from) === 'f32'; emit(0xfc, wt(i.to) === 'i64' ? (f32 ? 4 : 6) : (f32 ? 0 : 2)); setRes(i); return; } // trunc_sat：超界/NaN 夾值不 trap（LLVM 語意是 UB，範例音訊合成 phase 曾因此 trap）
                 case 'fpext': { push(i.v, i.from); emit(0xbb); setRes(i); return; }
                 case 'fptrunc': { push(i.v, i.from); emit(0xb6); setRes(i); return; }
                 case 'ptrtoint': { push(i.v, i.from); if (wt(i.to) === 'i64') emit(0xad); setRes(i); return; }

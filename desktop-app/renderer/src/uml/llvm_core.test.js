@@ -31,6 +31,7 @@ function fromParts(src, withRuntime) {
     // ---- i64、浮點、型別轉換 ----
     r = await exec('define i32 @main() {\nentry:\n  %a = shl i64 1, 40\n  %b = shl i64 1, 38\n  %c = sdiv i64 %a, %b\n  %d = trunc i64 %c to i32\n  ret i32 %d\n}'); check('i64：2^40 / 2^38 = 4', r.exit === 4, r);
     r = await exec('define i32 @main() {\nentry:\n  %a = fmul double 1.5, 4.0\n  %b = fadd double %a, 0.5\n  %c = fptosi double %b to i32\n  ret i32 %c\n}'); check('浮點：1.5*4+0.5 → 6', r.exit === 6, r);
+    r = await exec('define i32 @main() {\nentry:\n  %a = fptosi double 3000000000.0 to i32\n  %b = icmp eq i32 %a, 2147483647\n  %c = fdiv double 0.0, 0.0\n  %d = fptosi double %c to i32\n  %e = icmp eq i32 %d, 0\n  %f = and i1 %b, %e\n  %g = zext i1 %f to i32\n  ret i32 %g\n}'); check('fptosi saturating：超界夾 i32max、NaN→0 不 trap', r.exit === 1, r);
     r = await exec('define i32 @main() {\nentry:\n  %a = sitofp i32 7 to double\n  %b = fdiv double %a, 2.0\n  %c = fcmp ogt double %b, 3.4\n  %d = zext i1 %c to i32\n  ret i32 %d\n}'); check('fcmp／sitofp：7/2 > 3.4', r.exit === 1, r);
     r = await exec('define i32 @main() {\nentry:\n  %a = trunc i32 300 to i8\n  %b = zext i8 %a to i32\n  ret i32 %b\n}'); check('trunc i32→i8：300 → 44', r.exit === 44, r);
     r = await exec('define i32 @main() {\nentry:\n  %a = trunc i32 255 to i8\n  %b = sext i8 %a to i32\n  %c = add i32 %b, 10\n  ret i32 %c\n}'); check('sext i8：-1 + 10 = 9', r.exit === 9, r);

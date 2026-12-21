@@ -1,6 +1,7 @@
 ; FamiTracker 範例（SDL2 pattern 編輯＋即時合成）：NES 2A03 五聲道（Pulse1/Pulse2/Triangle/Noise/DPCM 占位），64 row pattern。
 ; 方向鍵移動游標；Z 鍵盤列/Q 鍵盤列輸入音符（tracker 慣例）；Backspace/Delete 清除；空白播放/暫停；+/- 速度；Esc 離開。
-; 第一個參數＝跑幾幀後離開（測試用）。匯出 .txt/.ftm/.nsf 走 musiclib 的 FaFamiTracker（renderer/src/music/famitracker.js）。
+; 用法：lli famitracker.ll [song.txt] [跑幾幀]——第一個參數是 FamiTracker .txt 文字格式檔（fopen 讀沙盒或 /mnt/<名稱>，只取第一個 PATTERN 的 64 row）；純數字則當跑幾幀（舊測試慣例）。沒給檔案＝內建 demo（C 大調琶音）。
+; 啟動不自動播放（畫面標 SONG: 曲名與 PAUSED），按空白才播，開檔後也一樣。匯出 .txt/.ftm/.nsf 走 musiclib 的 FaFamiTracker（renderer/src/music/famitracker.js）。
 target triple = "x86_64-pc-linux-gnu"
 
 declare i32 @SDL_SetRenderDrawColor(ptr, i8, i8, i8, i8)
@@ -22,6 +23,9 @@ declare i32 @SDL_GetQueuedAudioSize(i32)
 declare void @SDL_CloseAudioDevice(i32)
 declare double @pow(double, double)
 declare i32 @atoi(ptr)
+declare ptr @fopen(ptr, ptr)
+declare i64 @fread(ptr, i64, i64, ptr)
+declare i32 @fclose(ptr)
 declare i32 @printf(ptr, ...)
 
 @.title = private constant [22 x i8] c"FAMITRACKER 2A03\00\00\00\00\00\00"
@@ -38,6 +42,18 @@ declare i32 @printf(ptr, ...)
 @pat = global [320 x i32] zeroinitializer
 @phase = global [5 x double] zeroinitializer
 @active = global [5 x i32] zeroinitializer
+@filebuf = global [65536 x i8] zeroinitializer
+@songtitle = global [64 x i8] c"DEMO C-MAJOR ARP\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00"
+@songlen = global i32 16
+@.songlbl = private constant [7 x i8] c"SONG: \00"
+@.paused = private constant [7 x i8] c"PAUSED\00"
+@.playing = private constant [8 x i8] c"PLAYING\00"
+@.rb = private constant [3 x i8] c"rb\00"
+@.openerr = private constant [16 x i8] c"cannot open %s\0A\00"
+@.parseerr = private constant [30 x i8] c"not a FamiTracker .txt: %s\0A\00"
+@.kwtitle = private constant [6 x i8] c"TITLE\00"
+@.kwpat = private constant [8 x i8] c"PATTERN\00"
+@.kwrow = private constant [4 x i8] c"ROW\00"
 
 define void @hud_text(ptr %ren, i32 %x, i32 %y, ptr %s, i32 %n, i8 %r, i8 %g, i8 %b) {
 entry:
@@ -133,6 +149,370 @@ entry:
   ret void
 }
 
+
+; ---- .txt 開檔解析 ----
+define i32 @byte_at(ptr %buf, i32 %pos) {
+entry:
+  %p = getelementptr i8, ptr %buf, i32 %pos
+  %b = load i8, ptr %p
+  %v = zext i8 %b to i32
+  ret i32 %v
+}
+define i32 @hexval(i32 %c) {
+entry:
+  %isd = icmp sge i32 %c, 48
+  %isd2 = icmp sle i32 %c, 57
+  %dig = and i1 %isd, %isd2
+  br i1 %dig, label %digit, label %upper
+digit:
+  %dv = sub i32 %c, 48
+  ret i32 %dv
+upper:
+  %isu = icmp sge i32 %c, 65
+  %isu2 = icmp sle i32 %c, 70
+  %up = and i1 %isu, %isu2
+  br i1 %up, label %upv, label %lower
+upv:
+  %uv = sub i32 %c, 55
+  ret i32 %uv
+lower:
+  %isl = icmp sge i32 %c, 97
+  %isl2 = icmp sle i32 %c, 102
+  %lo = and i1 %isl, %isl2
+  br i1 %lo, label %lov, label %bad
+lov:
+  %lv = sub i32 %c, 87
+  ret i32 %lv
+bad:
+  ret i32 -1
+}
+define i32 @starts(ptr %buf, i32 %pos, i32 %len, ptr %kw, i32 %n) {
+entry:
+  %i = alloca i32
+  %end = add i32 %pos, %n
+  %over = icmp sgt i32 %end, %len
+  br i1 %over, label %no, label %init
+init:
+  store i32 0, ptr %i
+  br label %loop
+loop:
+  %iv = load i32, ptr %i
+  %done = icmp eq i32 %iv, %n
+  br i1 %done, label %yes, label %body
+body:
+  %bp = add i32 %pos, %iv
+  %bc = call i32 @byte_at(ptr %buf, i32 %bp)
+  %kp = getelementptr i8, ptr %kw, i32 %iv
+  %kb = load i8, ptr %kp
+  %kc = zext i8 %kb to i32
+  %eq = icmp eq i32 %bc, %kc
+  br i1 %eq, label %next, label %no
+next:
+  %i1 = add i32 %iv, 1
+  store i32 %i1, ptr %i
+  br label %loop
+yes:
+  ret i32 1
+no:
+  ret i32 0
+}
+; 解析 .txt：TITLE 進 @songtitle；第一個 PATTERN 的 ROW 進 @pat（64 row x 5 聲道）；回傳音符數
+define i32 @parse_txt(ptr %buf, i32 %len) {
+entry:
+  %pos = alloca i32
+  %notes = alloca i32
+  %patseen = alloca i32
+  %row = alloca i32
+  %ch = alloca i32
+  %i = alloca i32
+  %cellnote = alloca i32
+  store i32 0, ptr %pos
+  store i32 0, ptr %notes
+  store i32 0, ptr %patseen
+  br label %lineloop
+lineloop:
+  %pv = load i32, ptr %pos
+  %eof = icmp sge i32 %pv, %len
+  br i1 %eof, label %done, label %chkpat
+chkpat:
+  %ispat = call i32 @starts(ptr %buf, i32 %pv, i32 %len, ptr @.kwpat, i32 7)
+  %patb = icmp ne i32 %ispat, 0
+  br i1 %patb, label %dopat, label %chktitle
+dopat:
+  %ps = load i32, ptr %patseen
+  %ps1 = add i32 %ps, 1
+  store i32 %ps1, ptr %patseen
+  %second = icmp sgt i32 %ps1, 1
+  br i1 %second, label %done, label %nextline
+chktitle:
+  %ist = call i32 @starts(ptr %buf, i32 %pv, i32 %len, ptr @.kwtitle, i32 5)
+  %tb = icmp ne i32 %ist, 0
+  br i1 %tb, label %dotitle, label %chkrow
+dotitle:
+  %q0 = add i32 %pv, 5
+  store i32 %q0, ptr %i
+  br label %findq
+findq:
+  %iv = load i32, ptr %i
+  %qover = icmp sge i32 %iv, %len
+  br i1 %qover, label %nextline, label %qbody
+qbody:
+  %qc = call i32 @byte_at(ptr %buf, i32 %iv)
+  %isq = icmp eq i32 %qc, 34
+  %isnl = icmp eq i32 %qc, 10
+  br i1 %isq, label %copytitle, label %qnext
+qnext:
+  br i1 %isnl, label %nextline, label %qadv
+qadv:
+  %iv1 = add i32 %iv, 1
+  store i32 %iv1, ptr %i
+  br label %findq
+copytitle:
+  %src0 = add i32 %iv, 1
+  store i32 %src0, ptr %i
+  store i32 0, ptr %ch
+  br label %tloop
+tloop:
+  %tv = load i32, ptr %i
+  %tn = load i32, ptr %ch
+  %tfull = icmp sge i32 %tn, 48
+  %tover = icmp sge i32 %tv, %len
+  %tstop = or i1 %tfull, %tover
+  br i1 %tstop, label %tfin, label %tbody
+tbody:
+  %tc = call i32 @byte_at(ptr %buf, i32 %tv)
+  %tend = icmp eq i32 %tc, 34
+  %tnl = icmp eq i32 %tc, 10
+  %tbrk = or i1 %tend, %tnl
+  br i1 %tbrk, label %tfin, label %tstore
+tstore:
+  %tp = getelementptr [64 x i8], ptr @songtitle, i32 0, i32 %tn
+  %tb8 = trunc i32 %tc to i8
+  store i8 %tb8, ptr %tp
+  %tv1 = add i32 %tv, 1
+  store i32 %tv1, ptr %i
+  %tn1 = add i32 %tn, 1
+  store i32 %tn1, ptr %ch
+  br label %tloop
+tfin:
+  %fn = load i32, ptr %ch
+  %has = icmp sgt i32 %fn, 0
+  br i1 %has, label %tset, label %nextline
+tset:
+  store i32 %fn, ptr @songlen
+  br label %nextline
+chkrow:
+  %psv = load i32, ptr %patseen
+  %inpat = icmp eq i32 %psv, 1
+  %isrow = call i32 @starts(ptr %buf, i32 %pv, i32 %len, ptr @.kwrow, i32 3)
+  %rowb0 = icmp ne i32 %isrow, 0
+  %rowb = and i1 %inpat, %rowb0
+  br i1 %rowb, label %dorow, label %nextline
+dorow:
+  %r0 = add i32 %pv, 3
+  store i32 %r0, ptr %i
+  store i32 0, ptr %row
+  br label %skipsp1
+skipsp1:
+  %sv = load i32, ptr %i
+  %sc = call i32 @byte_at(ptr %buf, i32 %sv)
+  %issp = icmp eq i32 %sc, 32
+  br i1 %issp, label %spadv1, label %rowhex
+spadv1:
+  %sv1 = add i32 %sv, 1
+  store i32 %sv1, ptr %i
+  br label %skipsp1
+rowhex:
+  %hv0 = load i32, ptr %i
+  %hc = call i32 @byte_at(ptr %buf, i32 %hv0)
+  %hvv = call i32 @hexval(i32 %hc)
+  %ishex = icmp sge i32 %hvv, 0
+  br i1 %ishex, label %hexacc, label %findcolon
+hexacc:
+  %rv0 = load i32, ptr %row
+  %rv16 = mul i32 %rv0, 16
+  %rvn = add i32 %rv16, %hvv
+  store i32 %rvn, ptr %row
+  %hv1 = add i32 %hv0, 1
+  store i32 %hv1, ptr %i
+  br label %rowhex
+findcolon:
+  %fv = load i32, ptr %i
+  %fover = icmp sge i32 %fv, %len
+  br i1 %fover, label %done, label %fbody
+fbody:
+  %fc = call i32 @byte_at(ptr %buf, i32 %fv)
+  %iscolon = icmp eq i32 %fc, 58
+  %isnl2 = icmp eq i32 %fc, 10
+  br i1 %iscolon, label %cellsinit, label %fnext
+fnext:
+  br i1 %isnl2, label %nextline, label %fadv
+fadv:
+  %fv1 = add i32 %fv, 1
+  store i32 %fv1, ptr %i
+  br label %findcolon
+cellsinit:
+  %ci0 = load i32, ptr %i
+  %ci1 = add i32 %ci0, 1
+  store i32 %ci1, ptr %i
+  store i32 0, ptr %ch
+  br label %cellloop
+cellloop:
+  %chv = load i32, ptr %ch
+  %chdone = icmp eq i32 %chv, 5
+  br i1 %chdone, label %nextline, label %cellsp
+cellsp:
+  %cv0 = load i32, ptr %i
+  %cover = icmp sge i32 %cv0, %len
+  br i1 %cover, label %done, label %cspbody
+cspbody:
+  %cc0 = call i32 @byte_at(ptr %buf, i32 %cv0)
+  %cissp = icmp eq i32 %cc0, 32
+  br i1 %cissp, label %cspadv, label %cellnote
+cspadv:
+  %cv1 = add i32 %cv0, 1
+  store i32 %cv1, ptr %i
+  br label %cellsp
+cellnote:
+  %np0 = load i32, ptr %i
+  %c0 = call i32 @byte_at(ptr %buf, i32 %np0)
+  %np1 = add i32 %np0, 1
+  %c1 = call i32 @byte_at(ptr %buf, i32 %np1)
+  %np2 = add i32 %np0, 2
+  %c2 = call i32 @byte_at(ptr %buf, i32 %np2)
+  %isdot = icmp eq i32 %c0, 46
+  %isdash = icmp eq i32 %c0, 45
+  %empty = or i1 %isdot, %isdash
+  br i1 %empty, label %cellskip, label %cellval
+cellval:
+  %isnoise = icmp eq i32 %chv, 3
+  br i1 %isnoise, label %noiseval, label %toneval
+noiseval:
+  %nvv = call i32 @hexval(i32 %c0)
+  %nvok = icmp sge i32 %nvv, 0
+  %nvfin = select i1 %nvok, i32 %nvv, i32 0
+  store i32 %nvfin, ptr %cellnote
+  br label %storeit
+toneval:
+  %base = call i32 @notebase(i32 %c0)
+  %sharp = icmp eq i32 %c1, 35
+  %shv = select i1 %sharp, i32 1, i32 0
+  %oct = sub i32 %c2, 48
+  %octok0 = icmp sge i32 %oct, 0
+  %octok1 = icmp sle i32 %oct, 9
+  %octok = and i1 %octok0, %octok1
+  %octv = select i1 %octok, i32 %oct, i32 4
+  %oct12 = add i32 %octv, 1
+  %octm = mul i32 %oct12, 12
+  %note0 = add i32 %octm, %base
+  %nvfin2 = add i32 %note0, %shv
+  store i32 %nvfin2, ptr %cellnote
+  br label %storeit
+storeit:
+  %fin = load i32, ptr %cellnote
+  %rowv = load i32, ptr %row
+  %rowok = icmp ult i32 %rowv, 64
+  %finok = icmp sgt i32 %fin, 0
+  %canstore = and i1 %rowok, %finok
+  br i1 %canstore, label %dostore, label %cellskip
+dostore:
+  %sidx0 = mul i32 %rowv, 5
+  %chv2 = load i32, ptr %ch
+  %sidx = add i32 %sidx0, %chv2
+  %sp = getelementptr [320 x i32], ptr @pat, i32 0, i32 %sidx
+  store i32 %fin, ptr %sp
+  %nn0 = load i32, ptr %notes
+  %nn1 = add i32 %nn0, 1
+  store i32 %nn1, ptr %notes
+  br label %cellskip
+cellskip:
+  br label %celladv
+celladv:
+  %av = load i32, ptr %i
+  br label %advloop
+advloop:
+  %avv = load i32, ptr %i
+  %aover = icmp sge i32 %avv, %len
+  br i1 %aover, label %done, label %abody
+abody:
+  %ac = call i32 @byte_at(ptr %buf, i32 %avv)
+  %aiscolon = icmp eq i32 %ac, 58
+  %aisnl = icmp eq i32 %ac, 10
+  br i1 %aiscolon, label %cellnext, label %anext
+anext:
+  br i1 %aisnl, label %nextline, label %aadv
+aadv:
+  %av1 = add i32 %avv, 1
+  store i32 %av1, ptr %i
+  br label %advloop
+cellnext:
+  %cn0 = load i32, ptr %i
+  %cn1 = add i32 %cn0, 1
+  store i32 %cn1, ptr %i
+  %ch1 = load i32, ptr %ch
+  %ch2 = add i32 %ch1, 1
+  store i32 %ch2, ptr %ch
+  br label %cellloop
+nextline:
+  %nv0 = load i32, ptr %pos
+  store i32 %nv0, ptr %i
+  br label %nlscan
+nlscan:
+  %nlv = load i32, ptr %i
+  %nlover = icmp sge i32 %nlv, %len
+  br i1 %nlover, label %done, label %nlbody
+nlbody:
+  %nlc = call i32 @byte_at(ptr %buf, i32 %nlv)
+  %isnl3 = icmp eq i32 %nlc, 10
+  br i1 %isnl3, label %nlfin, label %nladv
+nladv:
+  %nl1 = add i32 %nlv, 1
+  store i32 %nl1, ptr %i
+  br label %nlscan
+nlfin:
+  %nl2 = load i32, ptr %i
+  %nl3 = add i32 %nl2, 1
+  store i32 %nl3, ptr %pos
+  br label %lineloop
+done:
+  %nv9 = load i32, ptr %notes
+  ret i32 %nv9
+}
+define i32 @notebase(i32 %c) {
+entry:
+  %isC = icmp eq i32 %c, 67
+  br i1 %isC, label %rc, label %chkd
+rc:
+  ret i32 0
+chkd:
+  %isD = icmp eq i32 %c, 68
+  br i1 %isD, label %rd, label %chke
+rd:
+  ret i32 2
+chke:
+  %isE = icmp eq i32 %c, 69
+  br i1 %isE, label %re, label %chkf
+re:
+  ret i32 4
+chkf:
+  %isF = icmp eq i32 %c, 70
+  br i1 %isF, label %rf, label %chkg
+rf:
+  ret i32 5
+chkg:
+  %isG = icmp eq i32 %c, 71
+  br i1 %isG, label %rg, label %chka
+rg:
+  ret i32 7
+chka:
+  %isA = icmp eq i32 %c, 65
+  br i1 %isA, label %ra, label %chkb
+ra:
+  ret i32 9
+chkb:
+  ret i32 11
+}
+
 ; 合成一個 row 的 PCM（2205 samples @22050Hz = 150bpm 十六分音符，bpm 變了就縮放 sample 數）
 define i32 @synth_row(ptr %buf, i32 %row, i32 %bpm) {
 entry:
@@ -206,7 +586,10 @@ noise:
   %accv = load double, ptr %acc
   %accn = fadd double %accv, %nv3
   store double %accn, ptr %acc
-  %phn = fadd double %ph, 12345.678
+  %phn0 = fadd double %ph, 12345.678
+  %phbig = fcmp oge double %phn0, 1000000.0
+  %phsub = fsub double %phn0, 1000000.0
+  %phn = select i1 %phbig, double %phsub, double %phn0
   %phw = fptosi double %phn to i32
   %phf = sitofp i32 %phw to double
   store double %phf, ptr %php
@@ -289,20 +672,38 @@ entry:
   store i32 1, ptr %run
   store i32 0, ptr %frames
   store i32 0, ptr %maxframes
-  store i32 1, ptr %playing
+  store i32 0, ptr %playing
   store i32 0, ptr %playrow
   store i32 0, ptr %currow
   store i32 0, ptr %curch
   store i32 150, ptr %bpm
   store i32 0, ptr %tick
   store i32 0, ptr %samples
+  %filepath = alloca ptr
+  store ptr null, ptr %filepath
   %hasarg = icmp sgt i32 %argc, 1
   br i1 %hasarg, label %arg, label %init
 arg:
   %avp = getelementptr ptr, ptr %argv, i32 1
   %av = load ptr, ptr %avp
+  %a0 = call i32 @byte_at(ptr %av, i32 0)
+  %isdig0 = icmp sge i32 %a0, 48
+  %isdig1 = icmp sle i32 %a0, 57
+  %isdig = and i1 %isdig0, %isdig1
+  br i1 %isdig, label %argframes, label %argfile
+argframes:
   %mf = call i32 @atoi(ptr %av)
   store i32 %mf, ptr %maxframes
+  br label %init
+argfile:
+  store ptr %av, ptr %filepath
+  %hasarg2 = icmp sgt i32 %argc, 2
+  br i1 %hasarg2, label %arg2, label %init
+arg2:
+  %avp2 = getelementptr ptr, ptr %argv, i32 2
+  %av2 = load ptr, ptr %avp2
+  %mf2 = call i32 @atoi(ptr %av2)
+  store i32 %mf2, ptr %maxframes
   br label %init
 init:
   %ci = alloca i32
@@ -311,7 +712,7 @@ init:
 copyloop:
   %civ = load i32, ptr %ci
   %cdone2 = icmp eq i32 %civ, 320
-  br i1 %cdone2, label %sdl, label %copybody
+  br i1 %cdone2, label %loadchk, label %copybody
 copybody:
   %src = getelementptr [320 x i32], ptr @pat_init, i32 0, i32 %civ
   %dst = getelementptr [320 x i32], ptr @pat, i32 0, i32 %civ
@@ -320,6 +721,82 @@ copybody:
   %ci1 = add i32 %civ, 1
   store i32 %ci1, ptr %ci
   br label %copyloop
+loadchk:
+  %fpv = load ptr, ptr %filepath
+  %hasfile = icmp ne ptr %fpv, null
+  br i1 %hasfile, label %loadfile, label %sdl
+loadfile:
+  %fh = call ptr @fopen(ptr %fpv, ptr @.rb)
+  %fhok = icmp ne ptr %fh, null
+  br i1 %fhok, label %readfile, label %openfail
+openfail:
+  %oe = call i32 (ptr, ...) @printf(ptr @.openerr, ptr %fpv)
+  ret i32 1
+readfile:
+  %nread = call i64 @fread(ptr @filebuf, i64 1, i64 65535, ptr %fh)
+  %fc = call i32 @fclose(ptr %fh)
+  %nread32 = trunc i64 %nread to i32
+  ; 曲名預設用檔名（TITLE 行會覆寫）：複製最後一個 / 之後、最多 48 字
+  %bi = alloca i32
+  %bn = alloca i32
+  store i32 0, ptr %bi
+  store i32 0, ptr %bn
+  br label %bnscan
+bnscan:
+  %biv = load i32, ptr %bi
+  %bc0 = call i32 @byte_at(ptr %fpv, i32 %biv)
+  %bzero = icmp eq i32 %bc0, 0
+  br i1 %bzero, label %bnfin, label %bnbody
+bnbody:
+  %isslash = icmp eq i32 %bc0, 47
+  %isbs = icmp eq i32 %bc0, 92
+  %issep = or i1 %isslash, %isbs
+  br i1 %issep, label %bnreset, label %bncopy
+bnreset:
+  store i32 0, ptr %bn
+  br label %bnadv
+bncopy:
+  %bnv = load i32, ptr %bn
+  %bnfull = icmp sge i32 %bnv, 48
+  br i1 %bnfull, label %bnadv, label %bnstore
+bnstore:
+  %bnp = getelementptr [64 x i8], ptr @songtitle, i32 0, i32 %bnv
+  %bc8 = trunc i32 %bc0 to i8
+  store i8 %bc8, ptr %bnp
+  %bn1 = add i32 %bnv, 1
+  store i32 %bn1, ptr %bn
+  br label %bnadv
+bnadv:
+  %bi1 = add i32 %biv, 1
+  store i32 %bi1, ptr %bi
+  br label %bnscan
+bnfin:
+  %bnfinv = load i32, ptr %bn
+  %bnhas = icmp sgt i32 %bnfinv, 0
+  br i1 %bnhas, label %bnset, label %clearpat
+bnset:
+  store i32 %bnfinv, ptr @songlen
+  br label %clearpat
+clearpat:
+  store i32 0, ptr %ci
+  br label %clearloop
+clearloop:
+  %clv = load i32, ptr %ci
+  %cldone = icmp eq i32 %clv, 320
+  br i1 %cldone, label %doparse, label %clearbody
+clearbody:
+  %clp = getelementptr [320 x i32], ptr @pat, i32 0, i32 %clv
+  store i32 0, ptr %clp
+  %cl1 = add i32 %clv, 1
+  store i32 %cl1, ptr %ci
+  br label %clearloop
+doparse:
+  %nnotes = call i32 @parse_txt(ptr @filebuf, i32 %nread32)
+  %parseok = icmp sgt i32 %nnotes, 0
+  br i1 %parseok, label %sdl, label %parsefail
+parsefail:
+  %pe = call i32 (ptr, ...) @printf(ptr @.parseerr, ptr %fpv)
+  ret i32 1
 sdl:
   %initrc = call i32 @SDL_Init(i32 48)
   %win = call ptr @SDL_CreateWindow(ptr @.title, i32 805240832, i32 805240832, i32 880, i32 600, i32 0)
@@ -637,6 +1114,19 @@ draw:
   %bgc = call i32 @SDL_SetRenderDrawColor(ptr %ren, i8 16, i8 16, i8 32, i8 -1)
   %clr = call i32 @SDL_RenderClear(ptr %ren)
   call void @hud_text(ptr %ren, i32 16, i32 10, ptr @.title, i32 16, i8 120, i8 220, i8 255)
+  call void @hud_text(ptr %ren, i32 180, i32 10, ptr @.songlbl, i32 6, i8 180, i8 180, i8 180)
+  %slen = load i32, ptr @songlen
+  call void @hud_text(ptr %ren, i32 222, i32 10, ptr @songtitle, i32 %slen, i8 255, i8 220, i8 120)
+  %plv = load i32, ptr %playing
+  %plon = icmp ne i32 %plv, 0
+  br i1 %plon, label %drawplaying, label %drawpaused
+drawplaying:
+  call void @hud_text(ptr %ren, i32 790, i32 10, ptr @.playing, i32 7, i8 120, i8 255, i8 160)
+  br label %drawhelp
+drawpaused:
+  call void @hud_text(ptr %ren, i32 790, i32 10, ptr @.paused, i32 6, i8 255, i8 140, i8 140)
+  br label %drawhelp
+drawhelp:
   call void @hud_text(ptr %ren, i32 16, i32 570, ptr @.help, i32 45, i8 180, i8 180, i8 180)
   call void @hud_text(ptr %ren, i32 80, i32 36, ptr @.ch0, i32 6, i8 255, i8 200, i8 80)
   call void @hud_text(ptr %ren, i32 240, i32 36, ptr @.ch1, i32 6, i8 120, i8 255, i8 160)
