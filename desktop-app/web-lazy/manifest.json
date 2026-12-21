@@ -30,24 +30,24 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 1106608,
-   "md5": "c3a8afb15e07411644fe8f5441483b9b"
+   "size": 1140373,
+   "md5": "9ca9fc7115c1f6d6b54c6cf64474be08"
   },
   "wine": {
    "file": "chunks/wine.js",
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 739675,
-   "md5": "ca8aaabc114a9483a08685baf42221c2"
+   "size": 763402,
+   "md5": "e85bf6884987076f102e3a1baa0a2392"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 1199082,
-   "md5": "7fa387fe1237a3a6b1ecca020afb26f2"
+   "size": 1323109,
+   "md5": "aed935cb2bfd173183a45b97ad4c3113"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -1968,6 +1968,14 @@
    "size": 7400,
    "md5": "3e5dfa67ac07ce3a7a908a10b2345e87"
   },
+  "musicfami": {
+   "file": "chunks/musicfami.js",
+   "names": [
+    "FaFamiTracker"
+   ],
+   "size": 13773,
+   "md5": "130e5826028117e7175d3f52cffd8e41"
+  },
   "musicui": {
    "file": "chunks/musicui.js",
    "names": [
@@ -2343,18 +2351,10 @@
    ],
    "size": 32535,
    "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
-  },
-  "musicfami": {
-   "file": "chunks/musicfami.js",
-   "names": [
-    "FaFamiTracker"
-   ],
-   "size": 13773,
-   "md5": "130e5826028117e7175d3f52cffd8e41"
   }
  },
  "core": {
-  "size": 7460822,
-  "md5": "4b7903a022e55d4d726d53659f1ac0ca"
+  "size": 7460820,
+  "md5": "0d003d117fa6bb2c3978e44984e3ba5b"
  }
 }
