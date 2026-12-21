@@ -36,6 +36,14 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(out, 'renderer'), { recursive: true });
 const local = JSON.parse(fs.readFileSync(path.join(root, 'renderer/update-manifest.json'), 'utf8'));
 const FILES = Object.keys(local.files); // 發佈的檔案清單以 build-assistant.js 產生的 update-manifest.json 為準（不只 renderer 四個檔案，主行程模組也在內）
+// 前幾版的版本說明（新到舊，最多 5 筆）：patch 分支只有一個 commit，所以由上一次發佈的 manifest.v2.json 接力帶下去；「檢查更新」用它列出前一版特性
+const history = (() => {
+  try {
+    const prev = JSON.parse(require('child_process').execFileSync('git', ['show', (process.env.LIVE_PATCH_PREV_REF || 'origin/desktop-app-patch') + ':manifest.v2.json'], { cwd: root, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8'));
+    const list = [{ version: prev.version, publishedAt: prev.publishedAt, notes: prev.notes || '' }].concat(Array.isArray(prev.history) ? prev.history : []);
+    return list.filter((x) => x && String(x.version) !== String(version)).slice(0, 5);
+  } catch (_) { return []; }
+})();
 // ── 凍結的互換版（舊版主程式 EOL）──
 // 舊版主程式（單檔 8MB 上限、不認得 parts）的升級路線已經收尾：它們只會停在凍結的互換版（git 標籤 live-patch-compat，
 // 內容是 v182：內含新的更新處理 main-ext.js），套用後重啟、再檢查更新，就改走 manifest.v2.json。所以互換版不再跟著新內容走；
@@ -57,7 +65,7 @@ if (frozen) {
     const info = { md5: md5(buf), path: vp }; if (buf.length > PART_BYTES) { info.parts = []; for (let k = 0, n = 0; k < buf.length; k += PART_BYTES, n++) { const slice = buf.subarray(k, k + PART_BYTES), p = 'v2/parts/' + path.basename(rel) + '.' + String(n).padStart(3, '0'); fs.mkdirSync(path.join(out, 'v2/parts'), { recursive: true }); fs.writeFileSync(path.join(out, p), slice); info.parts.push({ path: p, md5: md5(slice), size: slice.length }); } if (md5(Buffer.concat(info.parts.map((x) => fs.readFileSync(path.join(out, x.path))))) !== info.md5) throw new Error(rel + ' 分段接回來的 md5 不符'); }
     v2files[rel] = info;
   }
-  fs.writeFileSync(path.join(out, 'manifest.v2.json'), JSON.stringify({ schema: 1, version: String(version), publishedAt: new Date().toISOString(), notes: notes || '', files: v2files }, null, 2) + String.fromCharCode(10));
+  fs.writeFileSync(path.join(out, 'manifest.v2.json'), JSON.stringify({ schema: 1, version: String(version), publishedAt: new Date().toISOString(), notes: notes || '', history, files: v2files }, null, 2) + String.fromCharCode(10));
   console.log('已組好 ' + out + '：互換版凍結在 v' + compat.version + '（' + COMPAT_REF + '），新內容 ' + Object.values(v2files).filter((x) => x.path).length + ' 個檔案放在 v2/' + '，版本 ' + version);
   process.exit(0);
 }
@@ -91,7 +99,7 @@ for (const rel of FILES) {
   if (md5(Buffer.concat(info.parts.map((x) => fs.readFileSync(path.join(out, x.path))))) !== info.md5) throw new Error(rel + ' 分段接回來的 md5 不符');
   filesV2[rel] = info;
 }
-const head = { schema: 1, version: String(version), publishedAt: new Date().toISOString(), notes: notes || '' };
+const head = { schema: 1, version: String(version), publishedAt: new Date().toISOString(), notes: notes || '', history };
 fs.writeFileSync(path.join(out, 'manifest.v2.json'), JSON.stringify({ ...head, files: filesV2 }, null, 2) + '\n');
 fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ ...head, files }, null, 2) + '\n');
 console.log('已組好 ' + out + '：' + Object.entries(files).map(([k, v]) => k.split('/').pop() + (v.parts ? '（' + v.parts.length + ' 段）' : '')).join('、'));
