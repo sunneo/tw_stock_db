@@ -5443,3 +5443,5 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 - Gage 明確要求 commit/push/deploy 並輸入版本特性供檢查更新介面讀取。worker 累積 commit 1aac6c5ad（19 檔，§2.466–§2.584），deploy clone muse-wine-deploy-v813 merge origin/desktop-app（v812 ea1b25bf7，HANDOFF 衝突 union 解）9017273ca，publish.sh --no-web 發布 v813：desktop-app e43ef1ae8、desktop-app-patch 407612c0c、manifest.v2 813/102 檔 md5 全驗、PATCH_VERSION 813。
 - manifest notes（檢查更新介面顯示）：Wine-on-wasm DirectX/OpenGL 功能補齊（DDraw7/D3D7 軟體光柵、opengl32 shim guest 實測通過、Diablo 回歸正常）、present 零拷貝與 collect 成本削減；誠實標示軟體光柵效能有限、batchCompile 未量測。
 - 整合驗證：host_shims 內嵌 ddraw 73328/dsound 20281/opengl32 36452，嵌入版 opengl32 guest gltest7 fog 截圖像素正確。未含：他人未 commit 檔案、host UI 接線（gain/overlay/winecfg）、web 版 SHA 釘版（--no-web）。
+
+- 2026-12-22 deploy v814：llc 編譯器 i16 型別支援（498398ceb＋build 18c15cd2d，patch 6037d486d，manifest/manifest.v2 814/123 檔 md5 全對，--no-web，主檔 mangle-only、web-lazy 只重生 llvm chunk）。manifest notes：FamiTracker/NSF 匯出（.txt/.ftm/.nsf）、examples/llc 內建 famitracker tracker、llc 編譯器新增 i16 型別支援；history 接力 v813/v812，檢查更新顯示版本特性。下次 v815。
