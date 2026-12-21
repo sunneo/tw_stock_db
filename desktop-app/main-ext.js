@@ -749,7 +749,7 @@ function installChunkedUpdater(ipcMain, ctx, overlay) {
     if (!files.length) await confirmVersion(local, baselineVersion, remote);
     console.log("[main-ext] 檢查更新：目前 " + local.version + "，遠端 " + (remote.version || "?") + "，來源 " + BASE.slice(-12) + "，要更新 " + files.length + " 個檔案" + (files.length ? "：" + files.slice(0, 8).join("、") : ""));
     const prompt = autoPrompt && files.length > 0; if (prompt) autoPrompt = false; // 只提示一次
-    return { ok: true, currentVersion: local.version, remoteVersion: remote.version || null, notes: remote.notes || "", publishedAt: remote.publishedAt || null, hasUpdate: files.length > 0, changedFiles: files, autoPrompt: prompt };
+    return { ok: true, currentVersion: local.version, remoteVersion: remote.version || null, notes: remote.notes || "", history: Array.isArray(remote.history) ? remote.history : [], publishedAt: remote.publishedAt || null, hasUpdate: files.length > 0, changedFiles: files, autoPrompt: prompt };
   }
   async function apply() {
     await refreshBase();

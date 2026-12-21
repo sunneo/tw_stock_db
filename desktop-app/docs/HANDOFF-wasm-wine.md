@@ -5432,3 +5432,8 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 - DirectX 補齊（ddraw shim，guest 實測 4/4、Diablo 回歸進城正常）：IDirectDraw7/Surface7 全長 vtable、QI 白名單防短 vtable 崩潰、Clipper、EnumerateEx；IDirect3D/3/7 入口、IDirect3DDevice7 軟體光柵（Clear、DrawPrimitive/Indexed、VertexBuffer、z-buffer 深度測試、XYZ world/view/proj transform＋viewport）。限制：無紋理真採樣/alpha/lighting，軟體光柵效能有限。
 - OpenGL 補齊（新 opengl32 shim，guest 實測通過）：wgl context/pixel format/SwapBuffers、glClear/glBegin 軟體光柵、矩陣 transform（ortho/frustum/translate/scale/rotate/push-pop）、深度測試、紋理真採樣（nearest/linear、wrap）、alpha blending/test、stencil/scissor/colorMask、fog（LINEAR/EXP/EXP2）。限制：軟體光柵慢、無 lighting/display list、mipmap 僅 level0。
 - 整合（deploy 前）：opengl shim 入 tools/opengl-shim（源碼＋opengl32.def＋build_opengl_shim.py＋README），tools/ddraw-shim/out 同步最新 ddraw.dll，embed_host_shims.py 增 opengl32.dll，host_shims.js 內嵌 ddraw/dsound/opengl32 三者，injectHostShims 泛用注入（appFiles 已有同名或 WINEDLLOVERRIDES=native 時換入並設 native）。
+## 2026-12-21 Muse deploy v812
+
+- 使用者同意照常執行 repo 發布流程。FamiTracker .txt/.ftm＋NSF 匯出、內建 examples/llc/gui/famitracker.ll（source commit d3c14f287，build commit 91b703d54，PATCH_VERSION 812）。
+- desktop-app 已 push 91b703d54；desktop-app-patch force push f7dfdd083，manifest/manifest.v2 version 812、123 檔 md5 全對。--no-web：網頁版 SHA pin 未更新。
+- build 註記：terser compress 超過 sandbox 60 秒上限，主檔/web-lazy core 以 mangle-only 產生，音樂三 chunk 以 compress 產生並更新 web-lazy manifest；web-lazy-check 通過（291 區塊）。

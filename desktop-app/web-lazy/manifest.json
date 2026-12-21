@@ -38,16 +38,16 @@
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 513116,
-   "md5": "c0f2b87b3f83668ba03fbed72c167f75"
+   "size": 739675,
+   "md5": "ca8aaabc114a9483a08685baf42221c2"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 811451,
-   "md5": "049ddf60cb371d99a1502dc6d0eb2ca6"
+   "size": 1199082,
+   "md5": "7fa387fe1237a3a6b1ecca020afb26f2"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -137,6 +137,14 @@
    "size": 7018,
    "md5": "17f83b47d0d5b753be3f6cecfb25d8e0"
   },
+  "schedulecore": {
+   "file": "chunks/schedulecore.js",
+   "names": [
+    "FA_SCHEDULE_CORE_SRC"
+   ],
+   "size": 18852,
+   "md5": "d062a877f41ca0e1f710839c87689812"
+  },
   "routerreply": {
    "file": "chunks/routerreply.js",
    "names": [
@@ -175,8 +183,8 @@
     "FA_WEBTRAIN_WORKER_SRC",
     "FA_STUDIO_HOST_FILES"
    ],
-   "size": 1906248,
-   "md5": "deaade1837ccba264592ddbd81cd237c"
+   "size": 1905569,
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -1965,8 +1973,8 @@
    "names": [
     "FaMidiUI"
    ],
-   "size": 4659,
-   "md5": "e3c0eb35f0fb7e725333c85b21cd1661"
+   "size": 5299,
+   "md5": "3aa4758f8545b7b68966ff2be9654675"
   },
   "musicvpiano": {
    "file": "chunks/musicvpiano.js",
@@ -1981,8 +1989,8 @@
    "names": [
     "FaMidiEditUI"
    ],
-   "size": 20457,
-   "md5": "01e0b04527ce8d5bf7204e72c8ec359b"
+   "size": 21086,
+   "md5": "ca56261e26bc8e2f0837c99d2ebda9d0"
   },
   "musicknow": {
    "file": "chunks/musicknow.js",
@@ -2335,10 +2343,18 @@
    ],
    "size": 32535,
    "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
+  },
+  "musicfami": {
+   "file": "chunks/musicfami.js",
+   "names": [
+    "FaFamiTracker"
+   ],
+   "size": 13773,
+   "md5": "130e5826028117e7175d3f52cffd8e41"
   }
  },
  "core": {
-  "size": 7599880,
-  "md5": "5055266b1603f7a9e1522ea0f72717ae"
+  "size": 7460822,
+  "md5": "4b7903a022e55d4d726d53659f1ac0ca"
  }
 }
