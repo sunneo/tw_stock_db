@@ -5449,3 +5449,8 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 ## deploy v815（2026-12-22）
 
 famitracker trap 修復（noise phase wrap、啟動預設暫停、argv .txt 開檔）＋ llvm_core fptosi saturating。desktop-app `89508a261`、patch `10ff212c7`，manifest/manifest.v2 version 815、123 檔 md5 全對（v2 含 parts 136 項全對），notes「famitracker trap 修復＋預設暫停＋.txt 開檔」，history 接力 v814/v813/v812。缺口：--no-web、主檔 mangle-only、web-lazy 只重生 llvm+pyexamples chunk。
+
+
+## deploy v816（2026-12-22）
+
+Doom 音樂串流播放（合成器快取＋createPlayer 前瞻排程，不再整首離線渲染）；desktop-app 79629f5e7、patch b3c54c927、manifest 816 md5 全對、notes 已寫。--no-web、mangle-only。
