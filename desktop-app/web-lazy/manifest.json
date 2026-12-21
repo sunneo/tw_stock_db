@@ -1,2360 +1,2360 @@
 {
-  "schema": 1,
-  "chunks": {
-    "yk": {
-      "file": "chunks/yk.js",
-      "names": [
-        "FaYamlKind"
-      ],
-      "size": 3445,
-      "md5": "1376b52d35501a1ca10ce50563797edd"
-    },
-    "codeui": {
-      "file": "chunks/codeui.js",
-      "names": [
-        "FA_CODEUI_HTML"
-      ],
-      "size": 89515,
-      "md5": "1be726c28d385da3b8183d0f0590ab79"
-    },
-    "pybridge": {
-      "file": "chunks/pybridge.js",
-      "names": [
-        "FA_PYBRIDGE_FILES"
-      ],
-      "size": 905410,
-      "md5": "96687c39afffb570de8a1b36dbe6bff2"
-    },
-    "pyexamples": {
-      "file": "chunks/pyexamples.js",
-      "names": [
-        "FA_PY_EXAMPLES"
-      ],
-      "size": 1155328,
-      "md5": "7f868c2cca0c9ad0585823aa060885c1"
-    },
-    "wine": {
-      "file": "chunks/wine.js",
-      "names": [
-        "FA_WINE_SRC"
-      ],
-      "size": 763402,
-      "md5": "e85bf6884987076f102e3a1baa0a2392"
-    },
-    "winecon": {
-      "file": "chunks/winecon.js",
-      "names": [
-        "FA_WINE_CONSOLE_SRC"
-      ],
-      "size": 1323109,
-      "md5": "aed935cb2bfd173183a45b97ad4c3113"
-    },
-    "headsvc": {
-      "file": "chunks/headsvc.js",
-      "names": [
-        "FA_HEAD_SRC"
-      ],
-      "size": 167777,
-      "md5": "fe2df686536d070780f56fcc97d19075"
-    },
-    "llmfullgpu": {
-      "file": "chunks/llmfullgpu.js",
-      "names": [
-        "FA_LLMFULL_GPU_SRC"
-      ],
-      "size": 197272,
-      "md5": "6d2d6d7b1cb1893096d1bef454c0233b"
-    },
-    "ktune": {
-      "file": "chunks/ktune.js",
-      "names": [
-        "FA_KERNEL_TUNE_SRC"
-      ],
-      "size": 29996,
-      "md5": "4240dd0c66c3bb936665f5d9a9e37ca2"
-    },
-    "gpuview": {
-      "file": "chunks/gpuview.js",
-      "names": [
-        "FA_GPU_VIEW_SIMPLE",
-        "FA_GPU_VIEW_PRO",
-        "faGpuCompatView",
-        "faGpuCompatSummary",
-        "faProfileFit",
-        "faCrossoverFromPoints",
-        "faForceGpuRoute",
-        "faGpuPointsVerdict",
-        "faProfilePlan"
-      ],
-      "size": 5868,
-      "md5": "3f32fe154577c49e99e34639a7034974"
-    },
-    "webnndev": {
-      "file": "chunks/webnndev.js",
-      "names": [
-        "FA_WEBNN_DEVICE_SRC"
-      ],
-      "size": 16101,
-      "md5": "414e588daecc44d812061746242b2fbd"
-    },
-    "qwengpu": {
-      "file": "chunks/qwengpu.js",
-      "names": [
-        "FA_QWEN_SRC"
-      ],
-      "size": 613827,
-      "md5": "ea967929e44eae1fce9715eac0b708e6"
-    },
-    "guiaudio": {
-      "file": "chunks/guiaudio.js",
-      "names": [
-        "FA_GUI_AUDIO_SRC"
-      ],
-      "size": 15817,
-      "md5": "95a033aeff4f5852401b5a07565adafc"
-    },
-    "chunkstore": {
-      "file": "chunks/chunkstore.js",
-      "names": [
-        "FA_CHUNK_STORE_SRC"
-      ],
-      "size": 9917,
-      "md5": "3a9b45b0dc6c07be0fc624937707d0d5"
-    },
-    "bigstash": {
-      "file": "chunks/bigstash.js",
-      "names": [
-        "FA_BIG_STASH_SRC"
-      ],
-      "size": 10485,
-      "md5": "6a408e8a1a23ef8a010b30d1dd8caa16"
-    },
-    "toolrun": {
-      "file": "chunks/toolrun.js",
-      "names": [
-        "FA_TOOL_RUN_SRC"
-      ],
-      "size": 7018,
-      "md5": "17f83b47d0d5b753be3f6cecfb25d8e0"
-    },
-    "schedulecore": {
-      "file": "chunks/schedulecore.js",
-      "names": [
-        "FA_SCHEDULE_CORE_SRC"
-      ],
-      "size": 18852,
-      "md5": "d062a877f41ca0e1f710839c87689812"
-    },
-    "routerreply": {
-      "file": "chunks/routerreply.js",
-      "names": [
-        "FA_ROUTER_REPLY_SRC"
-      ],
-      "size": 5249,
-      "md5": "339077f6ebe431e37898e91133be736d"
-    },
-    "trainfb": {
-      "file": "chunks/trainfb.js",
-      "names": [
-        "FA_TRAIN_FB_SRC"
-      ],
-      "size": 86645,
-      "md5": "b00de468fe969a20a46abf9c49555167"
-    },
-    "aidocview": {
-      "file": "chunks/aidocview.js",
-      "names": [
-        "FA_AIDOC_VIEWER_HTML"
-      ],
-      "size": 52024,
-      "md5": "b4c4c659ecb8e9fc0cd8c8ec469fcf68"
-    },
-    "studio": {
-      "file": "chunks/studio.js",
-      "names": [
-        "FaStudio",
-        "FA_STUDIO_SEED_COUNTS",
-        "FA_STUDIO_LORA_DATA",
-        "FA_STUDIO_LAYOUT_SRC",
-        "FA_STUDIO_LORA_MANAGE_SRC",
-        "FA_STUDIO_PIPELINE_VIEW_SRC",
-        "FA_STUDIO_GUIDED_SRC",
-        "FA_WEBLORA_WORKER_SRC",
-        "FA_WEBTRAIN_WORKER_SRC",
-        "FA_STUDIO_HOST_FILES"
-      ],
-      "size": 1905569,
-      "md5": "bdba66151a88549e4d2f19d0566d5263"
-    },
-    "studioview": {
-      "file": "chunks/studioview.js",
-      "names": [
-        "FA_STUDIO_VIEWER_HTML"
-      ],
-      "size": 204130,
-      "md5": "63662a6e5bf43958fe637b22a482b3f0"
-    },
-    "behavior": {
-      "file": "chunks/behavior.js",
-      "names": [
-        "FA_BEHAVIOR_DATA"
-      ],
-      "size": 955189,
-      "md5": "e944fbaa8ecbac6dba64ff39f880cb6b"
-    },
-    "beh2": {
-      "file": "chunks/beh2.js",
-      "names": [
-        "FaBeh2"
-      ],
-      "size": 93099,
-      "md5": "21971924c4c084b36869d18147be2fc6"
-    },
-    "ref": {
-      "file": "chunks/ref.js",
-      "names": [
-        "FA_REF_DATA",
-        "FaRef"
-      ],
-      "size": 493193,
-      "md5": "899af8b9f1f7b859a944211428519d34"
-    },
-    "annot": {
-      "file": "chunks/annot.js",
-      "names": [
-        "FaAnnot"
-      ],
-      "size": 8580,
-      "md5": "5dabeb097d1703e25dc6f885213288e2"
-    },
-    "skin": {
-      "file": "chunks/skin.js",
-      "names": [
-        "FaSkin"
-      ],
-      "size": 7316,
-      "md5": "8f1bf36804b115de60014a6100196632"
-    },
-    "vsample": {
-      "file": "chunks/vsample.js",
-      "names": [
-        "FaVoiceSample"
-      ],
-      "size": 6431,
-      "md5": "c3171e80f85c3b01464f5315e389d768"
-    },
-    "vrec": {
-      "file": "chunks/vrec.js",
-      "names": [
-        "FaVoiceRecording"
-      ],
-      "size": 7303,
-      "md5": "d1c271459f6a8dc6293816f2872cce71"
-    },
-    "vclean": {
-      "file": "chunks/vclean.js",
-      "names": [
-        "FaVoiceClean"
-      ],
-      "size": 6244,
-      "md5": "7c789ec5c8f7effed72b535afdfe6e56"
-    },
-    "liveq": {
-      "file": "chunks/liveq.js",
-      "names": [
-        "FaLiveQueue"
-      ],
-      "size": 2162,
-      "md5": "e570119e7581e99ea47e9f4e2af6173b"
-    },
-    "livectrl": {
-      "file": "chunks/livectrl.js",
-      "names": [
-        "FaLiveController"
-      ],
-      "size": 4328,
-      "md5": "b75e834bf092ce7eba4d23d5385bd04e"
-    },
-    "liveloop": {
-      "file": "chunks/liveloop.js",
-      "names": [
-        "FaLiveLoop"
-      ],
-      "size": 2695,
-      "md5": "5742f60a00eb3c6c54045e9f44e8973a"
-    },
-    "fbank": {
-      "file": "chunks/fbank.js",
-      "names": [
-        "FaFbank"
-      ],
-      "size": 1688,
-      "md5": "458ff0ca8794dd704769c342fd838911"
-    },
-    "vpstore": {
-      "file": "chunks/vpstore.js",
-      "names": [
-        "FaVoiceprintStore"
-      ],
-      "size": 2503,
-      "md5": "3b6ab29a16be54e2144513154d3a4bb5"
-    },
-    "moss": {
-      "file": "chunks/moss.js",
-      "names": [
-        "FaMossTts"
-      ],
-      "size": 5563,
-      "md5": "ab1a97702d12afe3d7075c85e2e34903"
-    },
-    "mossworker": {
-      "file": "chunks/mossworker.js",
-      "names": [
-        "FA_MOSS_WORKER_SRC"
-      ],
-      "size": 26205,
-      "md5": "5cc89448c04296d91ef8d0699396b44c"
-    },
-    "mossgpu": {
-      "file": "chunks/mossgpu.js",
-      "names": [
-        "FA_MOSS_GPU_SRC"
-      ],
-      "size": 159931,
-      "md5": "c217d1a58722eb169a9aa25760c70908"
-    },
-    "midigpu": {
-      "file": "chunks/midigpu.js",
-      "names": [
-        "FA_MIDI_GPU_SRC"
-      ],
-      "size": 132878,
-      "md5": "c82c51fdf225773845abfa4fddcb5160"
-    },
-    "guitpl": {
-      "file": "chunks/guitpl.js",
-      "names": [
-        "FaGuiTplMods",
-        "FaGuiTplIndex",
-        "FaGuiTplAI"
-      ],
-      "size": 14824,
-      "md5": "2b5f50aba672dfae0a4e4fda24d90633"
-    },
-    "langcolu": {
-      "file": "chunks/langcolu.js",
-      "names": [
-        "FaLangColu"
-      ],
-      "size": 7743,
-      "md5": "a2dc15625621d6fcd1df1ad1c0ea02af"
-    },
-    "plan": {
-      "file": "chunks/plan.js",
-      "names": [
-        "FaPlan"
-      ],
-      "size": 25409,
-      "md5": "fc485ab37da838b7ff8847c65e533917"
-    },
-    "newsdigest": {
-      "file": "chunks/newsdigest.js",
-      "names": [
-        "FaWebNews",
-        "FaNewsDigest"
-      ],
-      "size": 11903,
-      "md5": "29b17d63cc54391a6d068e6fcaf4f6ea"
-    },
-    "thinkstack": {
-      "file": "chunks/thinkstack.js",
-      "names": [
-        "FaThinkStack"
-      ],
-      "size": 7911,
-      "md5": "61121f453e6e0c0aaaa12305c5966cd9"
-    },
-    "grammar": {
-      "file": "chunks/grammar.js",
-      "names": [
-        "FaGrammar"
-      ],
-      "size": 15246,
-      "md5": "79519bea1640c4bd974ff0300866e793"
-    },
-    "syntaxfix": {
-      "file": "chunks/syntaxfix.js",
-      "names": [
-        "FaSyntaxFix"
-      ],
-      "size": 34042,
-      "md5": "e8fe10c9f0fb9b5e6118a7078d67aaf0"
-    },
-    "guidedwrite": {
-      "file": "chunks/guidedwrite.js",
-      "names": [
-        "FaGuidedWrite"
-      ],
-      "size": 20029,
-      "md5": "4ee911e73e640ccecabdb4d3c340c6b0"
-    },
-    "matrixsynth": {
-      "file": "chunks/matrixsynth.js",
-      "names": [
-        "FaMatrixSynth"
-      ],
-      "size": 26246,
-      "md5": "9bb480181baef9231647de3045b02e4f"
-    },
-    "matrixgraph": {
-      "file": "chunks/matrixgraph.js",
-      "names": [
-        "FaMatrixGraph"
-      ],
-      "size": 24782,
-      "md5": "a14f7d6b9b2184de5ae3a09c5b639995"
-    },
-    "matrixl0": {
-      "file": "chunks/matrixl0.js",
-      "names": [
-        "FaMatrixL0"
-      ],
-      "size": 9787,
-      "md5": "9741fb8d6a6024163c67c79048fc6fca"
-    },
-    "matrixedit": {
-      "file": "chunks/matrixedit.js",
-      "names": [
-        "FaMatrixEdit"
-      ],
-      "size": 4684,
-      "md5": "f3e67ecec0841acb75f077353e412b5c"
-    },
-    "matrixblocks": {
-      "file": "chunks/matrixblocks.js",
-      "names": [
-        "FaMatrixBlocks"
-      ],
-      "size": 9016,
-      "md5": "d293cc140d3f0edc60c9452db6ba90ec"
-    },
-    "matrixcompose": {
-      "file": "chunks/matrixcompose.js",
-      "names": [
-        "FaMatrixCompose"
-      ],
-      "size": 13669,
-      "md5": "2b66ce39fdc23ec4ce926abedf51044a"
-    },
-    "stepsplit": {
-      "file": "chunks/stepsplit.js",
-      "names": [
-        "FaStepSplit"
-      ],
-      "size": 11337,
-      "md5": "c1f0920703a97f352edd3ac87fb2f444"
-    },
-    "matrixtext": {
-      "file": "chunks/matrixtext.js",
-      "names": [
-        "FaMatrixText"
-      ],
-      "size": 15571,
-      "md5": "f15a89134828a2f744962c7808e777e2"
-    },
-    "matrixchecksum": {
-      "file": "chunks/matrixchecksum.js",
-      "names": [
-        "FaMatrixChecksum"
-      ],
-      "size": 10310,
-      "md5": "149c0352020cdcd7b84a9ab616e303c5"
-    },
-    "matrixbytes": {
-      "file": "chunks/matrixbytes.js",
-      "names": [
-        "FaMatrixBytes"
-      ],
-      "size": 6056,
-      "md5": "ca816f9f45f9cd63f8a18b89ee31dd5a"
-    },
-    "matrixregex": {
-      "file": "chunks/matrixregex.js",
-      "names": [
-        "FaMatrixRegex"
-      ],
-      "size": 6881,
-      "md5": "b31dda0a7fae88d68234d081e97a648c"
-    },
-    "matrixsketch": {
-      "file": "chunks/matrixsketch.js",
-      "names": [
-        "FaMatrixSketch"
-      ],
-      "size": 19381,
-      "md5": "61f0fa8dd33bbf887e251fcbf7fe0cfc"
-    },
-    "matrixlist": {
-      "file": "chunks/matrixlist.js",
-      "names": [
-        "FaMatrixList"
-      ],
-      "size": 23038,
-      "md5": "a4a0abd3835a2fe41443ce346cbd2ca2"
-    },
-    "matrixos": {
-      "file": "chunks/matrixos.js",
-      "names": [
-        "FaMatrixOS"
-      ],
-      "size": 8922,
-      "md5": "8132899a4615d2d1828d8a120f0be9ce"
-    },
-    "matrixspec": {
-      "file": "chunks/matrixspec.js",
-      "names": [
-        "FaMatrixSpec"
-      ],
-      "size": 14691,
-      "md5": "44e10398d5483d78ae6574405d65c1b1"
-    },
-    "matrixteachqueue": {
-      "file": "chunks/matrixteachqueue.js",
-      "names": [
-        "FaMatrixTeachQueue"
-      ],
-      "size": 2036,
-      "md5": "4c81a164639e83da84de96476d1c135b"
-    },
-    "teachercheck": {
-      "file": "chunks/teachercheck.js",
-      "names": [
-        "FaTeacherCheck"
-      ],
-      "size": 2810,
-      "md5": "7bd17424bb2a4f00087b8ab66af859d7"
-    },
-    "codeloop": {
-      "file": "chunks/codeloop.js",
-      "names": [
-        "FaCodeLoop"
-      ],
-      "size": 15528,
-      "md5": "3f7b27c989d6e1300d39fe016985a2ab"
-    },
-    "codeproject": {
-      "file": "chunks/codeproject.js",
-      "names": [
-        "FaCodeProject"
-      ],
-      "size": 10188,
-      "md5": "08059f368a925a4a83ce47625fa221ec"
-    },
-    "codeedit": {
-      "file": "chunks/codeedit.js",
-      "names": [
-        "FaCodeEdit"
-      ],
-      "size": 11923,
-      "md5": "6a1b403a6783b7602e05bdab21576a5e"
-    },
-    "pycode2uml": {
-      "file": "chunks/pycode2uml.js",
-      "names": [
-        "FaPyCode2Uml"
-      ],
-      "size": 18491,
-      "md5": "82bd69d567ec52ad3d70ff0335afd33e"
-    },
-    "pyblockslib": {
-      "file": "chunks/pyblockslib.js",
-      "names": [
-        "FaPyBlocksLib"
-      ],
-      "size": 21967,
-      "md5": "3660af3438063c40039f3fbfb8afcf3a"
-    },
-    "pyblocks": {
-      "file": "chunks/pyblocks.js",
-      "names": [
-        "FaPyBlocks"
-      ],
-      "size": 18510,
-      "md5": "2a071700186bb0fc924f18d0b9fb5180"
-    },
-    "pyblocksrules": {
-      "file": "chunks/pyblocksrules.js",
-      "names": [
-        "FaPyBlocksRules"
-      ],
-      "size": 7170,
-      "md5": "25519210aa8e4001dc0cb4917a0f6943"
-    },
-    "pybody": {
-      "file": "chunks/pybody.js",
-      "names": [
-        "FaPyBody"
-      ],
-      "size": 7646,
-      "md5": "fa3bef0c67c7194b4ee6daad8639cebd"
-    },
-    "pycnlchoose": {
-      "file": "chunks/pycnlchoose.js",
-      "names": [
-        "FaPyCnlChoose"
-      ],
-      "size": 13360,
-      "md5": "3ee2a02ec756cd346b7eaa8e5430f519"
-    },
-    "algointent": {
-      "file": "chunks/algointent.js",
-      "names": [
-        "FaAlgoIntent"
-      ],
-      "size": 28735,
-      "md5": "e236ff9d94487fe4fba2fb2eb6681cbd"
-    },
-    "pylessons": {
-      "file": "chunks/pylessons.js",
-      "names": [
-        "FaPyLessons"
-      ],
-      "size": 3147,
-      "md5": "902f806a995b86dc249b2333e48b1d87"
-    },
-    "pylessonsbuiltin": {
-      "file": "chunks/pylessonsbuiltin.js",
-      "names": [
-        "FaPyLessonsBuiltin"
-      ],
-      "size": 22640,
-      "md5": "53012e11828147d36559b1b82e373eff"
-    },
-    "pyparadigms": {
-      "file": "chunks/pyparadigms.js",
-      "names": [
-        "FaPyParadigms"
-      ],
-      "size": 89740,
-      "md5": "1abef1532f02b3a2fcfe4e11f0b7844b"
-    },
-    "domaindsp": {
-      "file": "chunks/domaindsp.js",
-      "names": [
-        "FaDomainDsp"
-      ],
-      "size": 9525,
-      "md5": "7baa99e3654a97e8303bea4cfecf60a2"
-    },
-    "domainalgo2": {
-      "file": "chunks/domainalgo2.js",
-      "names": [
-        "FaDomainAlgo2"
-      ],
-      "size": 11480,
-      "md5": "bcf06bc2d3ce560c8d570237cead33c6"
-    },
-    "domainos": {
-      "file": "chunks/domainos.js",
-      "names": [
-        "FaDomainOs"
-      ],
-      "size": 15035,
-      "md5": "07b883a51262aae132c55a2324521d59"
-    },
-    "domainds": {
-      "file": "chunks/domainds.js",
-      "names": [
-        "FaDomainDs"
-      ],
-      "size": 17753,
-      "md5": "6dc51daae0e96a240208fef334cf2606"
-    },
-    "domainlt": {
-      "file": "chunks/domainlt.js",
-      "names": [
-        "FaDomainLinuxText"
-      ],
-      "size": 9262,
-      "md5": "45dee8f60ba76b7c71ec50b88119f715"
-    },
-    "domainsy": {
-      "file": "chunks/domainsy.js",
-      "names": [
-        "FaDomainSync"
-      ],
-      "size": 5341,
-      "md5": "e73e5c7e99d8b3e5e33070911f2dc904"
-    },
-    "domaing2": {
-      "file": "chunks/domaing2.js",
-      "names": [
-        "FaDomainGraph2"
-      ],
-      "size": 10350,
-      "md5": "3a5370a2b8aff77887bce5a75c2706c9"
-    },
-    "domaintf": {
-      "file": "chunks/domaintf.js",
-      "names": [
-        "FaDomainTwofile"
-      ],
-      "size": 5401,
-      "md5": "3862f8b2b50bb5ab3b03a4eb61511a08"
-    },
-    "domainfs": {
-      "file": "chunks/domainfs.js",
-      "names": [
-        "FaDomainFs"
-      ],
-      "size": 12415,
-      "md5": "a0c49e1e8623a85a036680de0d43a332"
-    },
-    "domainls": {
-      "file": "chunks/domainls.js",
-      "names": [
-        "FaDomainLinuxsem"
-      ],
-      "size": 18800,
-      "md5": "d1b003956dbb4fe587d5b96a60ba5d82"
-    },
-    "domainlf": {
-      "file": "chunks/domainlf.js",
-      "names": [
-        "FaDomainLinuxfmt"
-      ],
-      "size": 5086,
-      "md5": "ae82b2989952577b4afd4fe808dd6020"
-    },
-    "domainlr": {
-      "file": "chunks/domainlr.js",
-      "names": [
-        "FaDomainLinuxreal"
-      ],
-      "size": 11499,
-      "md5": "fe2e85372e24770230b52d4215cdc448"
-    },
-    "domainlz": {
-      "file": "chunks/domainlz.js",
-      "names": [
-        "FaDomainLzma"
-      ],
-      "size": 10975,
-      "md5": "f272aa7fa44d4f230166ee4cae869e88"
-    },
-    "domainbf": {
-      "file": "chunks/domainbf.js",
-      "names": [
-        "FaDomainBinfmt"
-      ],
-      "size": 7303,
-      "md5": "e495a2bf36b3b25ae9b557f5f2f0921f"
-    },
-    "domaing3": {
-      "file": "chunks/domaing3.js",
-      "names": [
-        "FaDomainGraph3"
-      ],
-      "size": 14020,
-      "md5": "0cbc87616d6c5469c929509d691550c8"
-    },
-    "domainsy2": {
-      "file": "chunks/domainsy2.js",
-      "names": [
-        "FaDomainSync2"
-      ],
-      "size": 7154,
-      "md5": "466c5df2b732d1950d484202c4fcd221"
-    },
-    "domainfieldcount": {
-      "file": "chunks/domainfieldcount.js",
-      "names": [
-        "FaDomainFieldCount"
-      ],
-      "size": 4312,
-      "md5": "1defd1fe3c3774febd3963122fc3b5fb"
-    },
-    "domainavbits": {
-      "file": "chunks/domainavbits.js",
-      "names": [
-        "FaDomainAvbits"
-      ],
-      "size": 18065,
-      "md5": "dfde7a13da688da75c64886df0d661b6"
-    },
-    "domainbmpx": {
-      "file": "chunks/domainbmpx.js",
-      "names": [
-        "FaDomainBmpx"
-      ],
-      "size": 4574,
-      "md5": "75f3ba4a81f79d94828792ed523ecf4c"
-    },
-    "domaingif": {
-      "file": "chunks/domaingif.js",
-      "names": [
-        "FaDomainGif"
-      ],
-      "size": 5280,
-      "md5": "30d3d9bfdea10a9ca5820fd2204055a0"
-    },
-    "domaininflate": {
-      "file": "chunks/domaininflate.js",
-      "names": [
-        "FaDomainInflate"
-      ],
-      "size": 7732,
-      "md5": "5d29467099396642ffae093342a04a55"
-    },
-    "domainjpeg": {
-      "file": "chunks/domainjpeg.js",
-      "names": [
-        "FaDomainJpeg"
-      ],
-      "size": 9313,
-      "md5": "343cc11c4eb2ab4d72d3e36b936c53dd"
-    },
-    "domainpar": {
-      "file": "chunks/domainpar.js",
-      "names": [
-        "FaDomainPar"
-      ],
-      "size": 5884,
-      "md5": "a8e8333800fc7555e1009b84c2e0a6fb"
-    },
-    "domainpar2": {
-      "file": "chunks/domainpar2.js",
-      "names": [
-        "FaDomainPar2"
-      ],
-      "size": 4252,
-      "md5": "4037eafad554f3ba1b782268e1a6c575"
-    },
-    "domainpar3": {
-      "file": "chunks/domainpar3.js",
-      "names": [
-        "FaDomainPar3"
-      ],
-      "size": 6330,
-      "md5": "1b9f0df905ce4cf0a67c4ec7ca3b8497"
-    },
-    "domainpcx": {
-      "file": "chunks/domainpcx.js",
-      "names": [
-        "FaDomainPcx"
-      ],
-      "size": 3900,
-      "md5": "32b9abfc697317d58ebf91ca01fc515f"
-    },
-    "domainpng": {
-      "file": "chunks/domainpng.js",
-      "names": [
-        "FaDomainPng"
-      ],
-      "size": 4100,
-      "md5": "3abb8c7c0a4a848ee5cc9a4b973733ab"
-    },
-    "domaintarx": {
-      "file": "chunks/domaintarx.js",
-      "names": [
-        "FaDomainTarx"
-      ],
-      "size": 5090,
-      "md5": "2d2affaef0308e77469f38ec9e848a05"
-    },
-    "domainavaudio": {
-      "file": "chunks/domainavaudio.js",
-      "names": [
-        "FaDomainAvaudio"
-      ],
-      "size": 4893,
-      "md5": "06cdf2f16e7fa02bc8b8e754dc88e21f"
-    },
-    "domainavimage": {
-      "file": "chunks/domainavimage.js",
-      "names": [
-        "FaDomainAvimage"
-      ],
-      "size": 6059,
-      "md5": "def8993e0423d6c710ffa8650fb40ad4"
-    },
-    "domainh264cabac": {
-      "file": "chunks/domainh264cabac.js",
-      "names": [
-        "FaDomainH264cabac"
-      ],
-      "size": 12267,
-      "md5": "70602719fb73218b2209a10c224ed18e"
-    },
-    "domainh264dec": {
-      "file": "chunks/domainh264dec.js",
-      "names": [
-        "FaDomainH264dec"
-      ],
-      "size": 20732,
-      "md5": "751ad2a001ac3f23568a9369dbf80f86"
-    },
-    "domainh264motion": {
-      "file": "chunks/domainh264motion.js",
-      "names": [
-        "FaDomainH264motion"
-      ],
-      "size": 6620,
-      "md5": "df6fd29c700692a205cc881c15c32ad5"
-    },
-    "domainh264pb": {
-      "file": "chunks/domainh264pb.js",
-      "names": [
-        "FaDomainH264pb"
-      ],
-      "size": 10672,
-      "md5": "e9cf577f39845dab5a7df0f573e65ecf"
-    },
-    "pyumlpipeline": {
-      "file": "chunks/pyumlpipeline.js",
-      "names": [
-        "FaPyUmlPipeline"
-      ],
-      "size": 9380,
-      "md5": "abe8f2c8ec6e24c0e68d55495f956a94"
-    },
-    "codeagent": {
-      "file": "chunks/codeagent.js",
-      "names": [
-        "FaCodeAgent"
-      ],
-      "size": 15645,
-      "md5": "68711385cefbca1d82ca5816cb95a69a"
-    },
-    "codeopt": {
-      "file": "chunks/codeopt.js",
-      "names": [
-        "FaCodeOptimize"
-      ],
-      "size": 12548,
-      "md5": "131917cb728e9bb8518802f369370827"
-    },
-    "codeslash": {
-      "file": "chunks/codeslash.js",
-      "names": [
-        "FaCodeSlash"
-      ],
-      "size": 7775,
-      "md5": "6ef402c41706d3cbbc2747a9c03255d8"
-    },
-    "offlinestack": {
-      "file": "chunks/offlinestack.js",
-      "names": [
-        "FaOfflineStack"
-      ],
-      "size": 10556,
-      "md5": "2433d9738f52008204d1d386b863699c"
-    },
-    "codepatch": {
-      "file": "chunks/codepatch.js",
-      "names": [
-        "FaCodePatch"
-      ],
-      "size": 31569,
-      "md5": "9a021cf21de8ea402b83c15dde887930"
-    },
-    "merge3": {
-      "file": "chunks/merge3.js",
-      "names": [
-        "FaMergeBundle",
-        "FaMergeWire",
-        "FaCodeTpl"
-      ],
-      "size": 24342,
-      "md5": "349b79f15a9c9e56f82eeab29fedc15e"
-    },
-    "tsassets": {
-      "file": "chunks/tsassets.js",
-      "names": [
-        "FaTsAssets"
-      ],
-      "size": 2748,
-      "md5": "426571017bd238be700130d7631d45ea"
-    },
-    "ir": {
-      "file": "chunks/ir.js",
-      "names": [
-        "FaIrBundle"
-      ],
-      "size": 292191,
-      "md5": "80386705ef7dcfdec12c6ebf0521364d"
-    },
-    "view": {
-      "file": "chunks/view.js",
-      "names": [
-        "FaView"
-      ],
-      "size": 13159,
-      "md5": "89ed238d297aac2640bf63c814d59616"
-    },
-    "card": {
-      "file": "chunks/card.js",
-      "names": [
-        "FaCard"
-      ],
-      "size": 10827,
-      "md5": "0d03a3c07805b9b9cead285df2725ff1"
-    },
-    "log": {
-      "file": "chunks/log.js",
-      "names": [
-        "FaLog"
-      ],
-      "size": 21188,
-      "md5": "8db5e75a5cd7b75afd0994b967618bf4"
-    },
-    "cfg": {
-      "file": "chunks/cfg.js",
-      "names": [
-        "FaCfg"
-      ],
-      "size": 19446,
-      "md5": "28918207cbead8b90c06e5f847c9a882"
-    },
-    "gram": {
-      "file": "chunks/gram.js",
-      "names": [
-        "FaGram"
-      ],
-      "size": 32576,
-      "md5": "b8a5a546dd18c97936f3af5299649e1a"
-    },
-    "catprobepy": {
-      "file": "chunks/catprobepy.js",
-      "names": [
-        "FA_CATALOG_PROBE_PY"
-      ],
-      "size": 6911,
-      "md5": "9b02366d00cddda2489fd8d91545748e"
-    },
-    "catevalset": {
-      "file": "chunks/catevalset.js",
-      "names": [
-        "FA_CATALOG_EVAL_SET_JSON"
-      ],
-      "size": 10886,
-      "md5": "2e6e09615c6c3c64696ba8e12b347a2c"
-    },
-    "catintents": {
-      "file": "chunks/catintents.js",
-      "names": [
-        "FA_CATALOG_INTENTS_JSON"
-      ],
-      "size": 9573,
-      "md5": "a7c6f014b8fa1e2eb328071aafe8de05"
-    },
-    "catpy": {
-      "file": "chunks/catpy.js",
-      "names": [
-        "FA_CATALOG_EXTRACT_PY"
-      ],
-      "size": 22374,
-      "md5": "c185fca0641aba50280c45bf9a9242c9"
-    },
-    "catprobe": {
-      "file": "chunks/catprobe.js",
-      "names": [
-        "FaCatalogProbe"
-      ],
-      "size": 6615,
-      "md5": "a09bccfc1761b31531eb26abc15769a4"
-    },
-    "catonb": {
-      "file": "chunks/catonb.js",
-      "names": [
-        "FaCatalogOnboard"
-      ],
-      "size": 7497,
-      "md5": "ebdd89de9058998ceb3186e64781b3af"
-    },
-    "catsel": {
-      "file": "chunks/catsel.js",
-      "names": [
-        "FaCatalogSelect"
-      ],
-      "size": 8277,
-      "md5": "d629fece62c7d78cf003fe8941bfff64"
-    },
-    "catir": {
-      "file": "chunks/catir.js",
-      "names": [
-        "FaCatalogIR"
-      ],
-      "size": 11340,
-      "md5": "4dc424f57d0ff4a4a003bd1dad7b8c76"
-    },
-    "catshape": {
-      "file": "chunks/catshape.js",
-      "names": [
-        "FaCatalogShape"
-      ],
-      "size": 6869,
-      "md5": "c4bbd9f6e4255e83f9457324391c31c9"
-    },
-    "catembed": {
-      "file": "chunks/catembed.js",
-      "names": [
-        "FaCatalogEmbed"
-      ],
-      "size": 2615,
-      "md5": "9f85280dc885a4c8b5e63ae2507b7f7e"
-    },
-    "catbind": {
-      "file": "chunks/catbind.js",
-      "names": [
-        "FaCatalogBind"
-      ],
-      "size": 13716,
-      "md5": "04844bf8710ad8ae311e4473e00bd5a8"
-    },
-    "catextjs": {
-      "file": "chunks/catextjs.js",
-      "names": [
-        "FaCatalogExtractJs"
-      ],
-      "size": 16204,
-      "md5": "29a1d0dc2ccdb956ff56bda45458525f"
-    },
-    "catcard": {
-      "file": "chunks/catcard.js",
-      "names": [
-        "FaCatalogCard"
-      ],
-      "size": 16464,
-      "md5": "bbda669f927eeebdcf656ed6eaf04891"
-    },
-    "catdisc": {
-      "file": "chunks/catdisc.js",
-      "names": [
-        "FaCatalogDiscover"
-      ],
-      "size": 20742,
-      "md5": "922c07f310577b2aeed1590a4a958f8d"
-    },
-    "catfb": {
-      "file": "chunks/catfb.js",
-      "names": [
-        "FaCatalogFeedback"
-      ],
-      "size": 4590,
-      "md5": "375bb240b84bcc87a646fcf5f96a954a"
-    },
-    "catbr": {
-      "file": "chunks/catbr.js",
-      "names": [
-        "FaCatalogBranch"
-      ],
-      "size": 6700,
-      "md5": "1914ea1ae8df76207ca17c6fd702032b"
-    },
-    "catrelu": {
-      "file": "chunks/catrelu.js",
-      "names": [
-        "FaCatalogRelu"
-      ],
-      "size": 4988,
-      "md5": "d0541923d163308b3e576790b56b1816"
-    },
-    "catref": {
-      "file": "chunks/catref.js",
-      "names": [
-        "FaCatalogReflect"
-      ],
-      "size": 7933,
-      "md5": "1f7df2861ec6076790067a5cb81cc364"
-    },
-    "umle": {
-      "file": "chunks/umle.js",
-      "names": [
-        "FaUmlEdit"
-      ],
-      "size": 15367,
-      "md5": "0768b905a7d99e12fa9c3933655048df"
-    },
-    "pyfb": {
-      "file": "chunks/pyfb.js",
-      "names": [
-        "FaPyFallback"
-      ],
-      "size": 17011,
-      "md5": "0a723665d3591b5dff98375e2f850293"
-    },
-    "route": {
-      "file": "chunks/route.js",
-      "names": [
-        "FaRoute"
-      ],
-      "size": 9858,
-      "md5": "089a14556a806f4efbb02438b7e6d3fc"
-    },
-    "skillc": {
-      "file": "chunks/skillc.js",
-      "names": [
-        "FaSkillC"
-      ],
-      "size": 6802,
-      "md5": "df64df79d4c0149ea2b400bd4fb024f1"
-    },
-    "uintent": {
-      "file": "chunks/uintent.js",
-      "names": [
-        "FaUserIntent"
-      ],
-      "size": 20994,
-      "md5": "4c2b7d3f67be20435ab9c6b85aea96f3"
-    },
-    "bcplan": {
-      "file": "chunks/bcplan.js",
-      "names": [
-        "FaBcPlan"
-      ],
-      "size": 20660,
-      "md5": "80070f943cf78db6a2aaafd48bc9973d"
-    },
-    "dq": {
-      "file": "chunks/dq.js",
-      "names": [
-        "FaDataQuery"
-      ],
-      "size": 33540,
-      "md5": "1f2255b45172cbbaddc9228e1c028040"
-    },
-    "llvm": {
-      "file": "chunks/llvm.js",
-      "names": [
-        "FaLlvm"
-      ],
-      "size": 59334,
-      "md5": "9abfd9582da104f26308e402cdd32d55"
-    },
-    "llvmhost": {
-      "file": "chunks/llvmhost.js",
-      "names": [
-        "FaLlvmHost"
-      ],
-      "size": 59725,
-      "md5": "dffd7ba26b8afc1eb16a492d615a621d"
-    },
-    "trans": {
-      "file": "chunks/trans.js",
-      "names": [
-        "FaTranslate"
-      ],
-      "size": 9455,
-      "md5": "01e60f74756a421f094167f1b97ca178"
-    },
-    "ttsi": {
-      "file": "chunks/ttsi.js",
-      "names": [
-        "FaTtsIntent"
-      ],
-      "size": 2388,
-      "md5": "b00884b078d3fc978a39f5a99ba8177e"
-    },
-    "capr": {
-      "file": "chunks/capr.js",
-      "names": [
-        "FaCapReflect"
-      ],
-      "size": 7113,
-      "md5": "5a99c3b1f330b72a0476a2924d2fddc8"
-    },
-    "wks": {
-      "file": "chunks/wks.js",
-      "names": [
-        "FaWorksheet"
-      ],
-      "size": 58233,
-      "md5": "18d78dd23fd49b77471ca92db5000e06"
-    },
-    "wksui": {
-      "file": "chunks/wksui.js",
-      "names": [
-        "FaWorksheetUI"
-      ],
-      "size": 26516,
-      "md5": "0e0a92fe17b36e921211e3be4f1938f8"
-    },
-    "nvimg": {
-      "file": "chunks/nvimg.js",
-      "names": [
-        "FaNvidiaImage"
-      ],
-      "size": 6769,
-      "md5": "7ec34cd6e8f408e7283eaade3e32ae5e"
-    },
-    "localsd": {
-      "file": "chunks/localsd.js",
-      "names": [
-        "FaLocalSd"
-      ],
-      "size": 5654,
-      "md5": "c194bfe8a2e94423649b00e2807a5dcb"
-    },
-    "sdturbo": {
-      "file": "chunks/sdturbo.js",
-      "names": [
-        "FaSdTurbo"
-      ],
-      "size": 7798,
-      "md5": "184e5b00112f28bb946fe79dc5a78b23"
-    },
-    "decktopic": {
-      "file": "chunks/decktopic.js",
-      "names": [
-        "FaDeckTopic"
-      ],
-      "size": 14079,
-      "md5": "293252a41579db51ec25e28378d55480"
-    },
-    "imgplan": {
-      "file": "chunks/imgplan.js",
-      "names": [
-        "FaImagePlan"
-      ],
-      "size": 7175,
-      "md5": "9ec9361bad461a1e2317603d4517fa8a"
-    },
-    "scenecat": {
-      "file": "chunks/scenecat.js",
-      "names": [
-        "FaSceneCatalog"
-      ],
-      "size": 12826,
-      "md5": "494dd399b96becf925ab1b92fa1f5667"
-    },
-    "docrend": {
-      "file": "chunks/docrend.js",
-      "names": [
-        "FaDocRender"
-      ],
-      "size": 20102,
-      "md5": "194563176aa421f7f48863df96b6a130"
-    },
-    "docvec": {
-      "file": "chunks/docvec.js",
-      "names": [
-        "FaDocVector"
-      ],
-      "size": 4126,
-      "md5": "292bd9512104422d51470dc742dff686"
-    },
-    "docoffice": {
-      "file": "chunks/docoffice.js",
-      "names": [
-        "FaDocOffice"
-      ],
-      "size": 18146,
-      "md5": "a98754281a04e4fa82aacc22e4414418"
-    },
-    "artout": {
-      "file": "chunks/artout.js",
-      "names": [
-        "FaArticleOutline"
-      ],
-      "size": 5132,
-      "md5": "24201369b9220561b0d21a44e06ff245"
-    },
-    "know": {
-      "file": "chunks/know.js",
-      "names": [
-        "FaKnowledge"
-      ],
-      "size": 18762,
-      "md5": "cf34401e631d90fab4d7801b3d367add"
-    },
-    "kstore": {
-      "file": "chunks/kstore.js",
-      "names": [
-        "FaKnowledgeStore"
-      ],
-      "size": 20526,
-      "md5": "985c91a50a51f85617aa85c404526511"
-    },
-    "kui": {
-      "file": "chunks/kui.js",
-      "names": [
-        "FaKnowledgeUI"
-      ],
-      "size": 51534,
-      "md5": "10ca7d32de401a0fd71f7cf716c4d8ac"
-    },
-    "web": {
-      "file": "chunks/web.js",
-      "names": [
-        "FaWebEdit"
-      ],
-      "size": 33367,
-      "md5": "c40c505af855d6e4345198fe28f7d89d"
-    },
-    "webui": {
-      "file": "chunks/webui.js",
-      "names": [
-        "FaWebEditUI"
-      ],
-      "size": 29763,
-      "md5": "532c9625d219ac8dd27826a72933e250"
-    },
-    "archive": {
-      "file": "chunks/archive.js",
-      "names": [
-        "FaArchive"
-      ],
-      "size": 10302,
-      "md5": "c5b2b3a97dd5c0181186f13ac8c858d3"
-    },
-    "mcp": {
-      "file": "chunks/mcp.js",
-      "names": [
-        "FaMcp"
-      ],
-      "size": 19940,
-      "md5": "a63febd2a1d142c933c71a41af496a4b"
-    },
-    "catrt": {
-      "file": "chunks/catrt.js",
-      "names": [
-        "FaCatalogRankTrain"
-      ],
-      "size": 2391,
-      "md5": "0dab4ef6e0dc92ac661dc1df11cfa636"
-    },
-    "datacore": {
-      "file": "chunks/datacore.js",
-      "names": [
-        "FaDataCore"
-      ],
-      "size": 28097,
-      "md5": "de65997271b0112763d1dc809ac5c3c2"
-    },
-    "dataui": {
-      "file": "chunks/dataui.js",
-      "names": [
-        "FaDataView"
-      ],
-      "size": 28756,
-      "md5": "696f7bf5f9bac37e60250251e25c1d25"
-    },
-    "lr": {
-      "file": "chunks/lr.js",
-      "names": [
-        "FaLR"
-      ],
-      "size": 7739,
-      "md5": "c5e8cac52054c9f5bb2feb896f82912b"
-    },
-    "cfgl": {
-      "file": "chunks/cfgl.js",
-      "names": [
-        "FaCfgLearn"
-      ],
-      "size": 17325,
-      "md5": "96aebf27cd26644d11b0e98ec0689539"
-    },
-    "bound": {
-      "file": "chunks/bound.js",
-      "names": [
-        "FaBound"
-      ],
-      "size": 12602,
-      "md5": "261d33ccadf68005e3c6374b7c612ecd"
-    },
-    "mix": {
-      "file": "chunks/mix.js",
-      "names": [
-        "FaMix"
-      ],
-      "size": 21909,
-      "md5": "e81d599dd6491b35ce1cc4bfe21514bd"
-    },
-    "nlu": {
-      "file": "chunks/nlu.js",
-      "names": [
-        "FaNlu"
-      ],
-      "size": 33495,
-      "md5": "9e863068a7065eed834b0d2ed7f8eaf8"
-    },
-    "intent": {
-      "file": "chunks/intent.js",
-      "names": [
-        "FaIntent"
-      ],
-      "size": 24296,
-      "md5": "9664f6d5ae7cfaf190f7a8299458155d"
-    },
-    "sqlsplit": {
-      "file": "chunks/sqlsplit.js",
-      "names": [
-        "FaSqlSplit"
-      ],
-      "size": 1711,
-      "md5": "6e99d1b4034688cca1fb3494025474a5"
-    },
-    "sqlsh": {
-      "file": "chunks/sqlsh.js",
-      "names": [
-        "FaSqliteShell"
-      ],
-      "size": 20110,
-      "md5": "67bde990cac60c14edb731522b43ca76"
-    },
-    "sqlbc": {
-      "file": "chunks/sqlbc.js",
-      "names": [
-        "FaSqliteBrowserCore"
-      ],
-      "size": 5902,
-      "md5": "bea93c1fd18da8b8d07bf23865dc07aa"
-    },
-    "sqlbu": {
-      "file": "chunks/sqlbu.js",
-      "names": [
-        "FaSqliteBrowser"
-      ],
-      "size": 29972,
-      "md5": "f4e5d5437ddb9411cb721ee4f3e2ba39"
-    },
-    "ci": {
-      "file": "chunks/ci.js",
-      "names": [
-        "FaCi"
-      ],
-      "size": 52842,
-      "md5": "3c2ece5f0d8f875a51f25a7761bd4f66"
-    },
-    "pipeline": {
-      "file": "chunks/pipeline.js",
-      "names": [
-        "FaPipeline"
-      ],
-      "size": 28895,
-      "md5": "8bd7c90179c781b73e6809cd188df766"
-    },
-    "compactix": {
-      "file": "chunks/compactix.js",
-      "names": [
-        "FaCompactIndex"
-      ],
-      "size": 6960,
-      "md5": "ebd748674bb98a564d61eceff947d113"
-    },
-    "toolargs": {
-      "file": "chunks/toolargs.js",
-      "names": [
-        "FaToolArgs"
-      ],
-      "size": 5438,
-      "md5": "44a6cff51753b70292324d595ecc80cf"
-    },
-    "docmerge": {
-      "file": "chunks/docmerge.js",
-      "names": [
-        "FaDocMerge"
-      ],
-      "size": 11249,
-      "md5": "23fa0d8a1db28438605a39a8961f5ffd"
-    },
-    "imgproc": {
-      "file": "chunks/imgproc.js",
-      "names": [
-        "FaImgProc"
-      ],
-      "size": 26204,
-      "md5": "c1a5153c61cdd4f88996537a1bcab2a0"
-    },
-    "edvp": {
-      "file": "chunks/edvp.js",
-      "names": [
-        "FaEditViewport"
-      ],
-      "size": 7034,
-      "md5": "a227eb083feced9053f92c99a925a7e8"
-    },
-    "edpsrc": {
-      "file": "chunks/edpsrc.js",
-      "names": [
-        "FaPictureSource"
-      ],
-      "size": 5013,
-      "md5": "ed4782e083e3d181c02125afa2b09c65"
-    },
-    "edpics": {
-      "file": "chunks/edpics.js",
-      "names": [
-        "FaEditPictures"
-      ],
-      "size": 5652,
-      "md5": "a7b65d38d3e44f12189634fd6f98669e"
-    },
-    "edi18n": {
-      "file": "chunks/edi18n.js",
-      "names": [
-        "FaEditI18n"
-      ],
-      "size": 7835,
-      "md5": "b67e9e34a41cc9ab15f0951b411ece77"
-    },
-    "edimport": {
-      "file": "chunks/edimport.js",
-      "names": [
-        "FaEditImport"
-      ],
-      "size": 2020,
-      "md5": "f25758b68ea4ae4f599e4e41d68b6486"
-    },
-    "psheet": {
-      "file": "chunks/psheet.js",
-      "names": [
-        "FaPartsSheet"
-      ],
-      "size": 4960,
-      "md5": "bb28151a303d0ee2cd10e75a24c1dbe9"
-    },
-    "cadsheet": {
-      "file": "chunks/cadsheet.js",
-      "names": [
-        "FaCadSheet"
-      ],
-      "size": 16209,
-      "md5": "12bfa292f3bf4b90c78340ce5c614ed8"
-    },
-    "edoff": {
-      "file": "chunks/edoff.js",
-      "names": [
-        "FaEditOffline"
-      ],
-      "size": 31248,
-      "md5": "83b8a233c410d6d5207dcb4bc290daaa"
-    },
-    "edsvg": {
-      "file": "chunks/edsvg.js",
-      "names": [
-        "FaEditSvg"
-      ],
-      "size": 21066,
-      "md5": "7a70de5b5e39769fb92c4b868089bea4"
-    },
-    "edsvgimp": {
-      "file": "chunks/edsvgimp.js",
-      "names": [
-        "FaSvgImport"
-      ],
-      "size": 1957,
-      "md5": "330441489917c868644e25e5899d6be0"
-    },
-    "edtrace": {
-      "file": "chunks/edtrace.js",
-      "names": [
-        "FaSvgTrace"
-      ],
-      "size": 8104,
-      "md5": "b3a7349d4569947ea5e92f5100e77113"
-    },
-    "edsvgui": {
-      "file": "chunks/edsvgui.js",
-      "names": [
-        "FaEditSvgUI"
-      ],
-      "size": 12228,
-      "md5": "c679b8df14942d3b950b5e9c272323b0"
-    },
-    "edtextui": {
-      "file": "chunks/edtextui.js",
-      "names": [
-        "FaEditTextUI"
-      ],
-      "size": 16398,
-      "md5": "a5de698ce1fb4861b9f820d4d22471fc"
-    },
-    "edsheetf": {
-      "file": "chunks/edsheetf.js",
-      "names": [
-        "FaSheetFormula"
-      ],
-      "size": 10144,
-      "md5": "6d01754a5ecedd31a4709bd64331aa3e"
-    },
-    "edsheet": {
-      "file": "chunks/edsheet.js",
-      "names": [
-        "FaEditSheet"
-      ],
-      "size": 34643,
-      "md5": "329e27081da065ac0fa15eac46262bcb"
-    },
-    "edsheetui": {
-      "file": "chunks/edsheetui.js",
-      "names": [
-        "FaEditSheetUI"
-      ],
-      "size": 20276,
-      "md5": "6b5ef6e5f0826a249a186ab84bf34ac8"
-    },
-    "eddocx": {
-      "file": "chunks/eddocx.js",
-      "names": [
-        "FaEditDocx"
-      ],
-      "size": 39301,
-      "md5": "9f2e5738270cff5efda10d534e178232"
-    },
-    "eddocxui": {
-      "file": "chunks/eddocxui.js",
-      "names": [
-        "FaEditDocxUI"
-      ],
-      "size": 16419,
-      "md5": "f6e7232d22f0a018493cc122e3dfc17a"
-    },
-    "edlocalfile": {
-      "file": "chunks/edlocalfile.js",
-      "names": [
-        "FaLocalFile"
-      ],
-      "size": 4087,
-      "md5": "1a624c5830c46f74c9370aa2e0500149"
-    },
-    "edpfx": {
-      "file": "chunks/edpfx.js",
-      "names": [
-        "FaPicFx"
-      ],
-      "size": 11439,
-      "md5": "3d3dce621305c7c033d50333dd5728c0"
-    },
-    "edpdet": {
-      "file": "chunks/edpdet.js",
-      "names": [
-        "FaPicDetail"
-      ],
-      "size": 5509,
-      "md5": "fec00e30829feea52548eecd4948eab2"
-    },
-    "edpic": {
-      "file": "chunks/edpic.js",
-      "names": [
-        "FaEditPicture"
-      ],
-      "size": 21929,
-      "md5": "fb60758b7ff81e0952641acc5ed4ca02"
-    },
-    "edpicui": {
-      "file": "chunks/edpicui.js",
-      "names": [
-        "FaEditPictureUI"
-      ],
-      "size": 27586,
-      "md5": "a99217f57b009d465f442c878cb4a62a"
-    },
-    "edpici18n": {
-      "file": "chunks/edpici18n.js",
-      "names": [
-        "FaEditPictureI18n"
-      ],
-      "size": 5220,
-      "md5": "fef5083ba84374e782c4967e66408094"
-    },
-    "edcases": {
-      "file": "chunks/edcases.js",
-      "names": [
-        "FaEditCases"
-      ],
-      "size": 4620,
-      "md5": "31d58cd578bb27e0d74abab1fdc68a6d"
-    },
-    "subjres": {
-      "file": "chunks/subjres.js",
-      "names": [
-        "FaSubjectResearch"
-      ],
-      "size": 10350,
-      "md5": "2b8de664d72460b2ea7cac7f1249fea1"
-    },
-    "subj3d": {
-      "file": "chunks/subj3d.js",
-      "names": [
-        "FaSubject3d"
-      ],
-      "size": 10902,
-      "md5": "8eeb7b05f6b767e9fb9afa27ac17e605"
-    },
-    "aidtrace": {
-      "file": "chunks/aidtrace.js",
-      "names": [
-        "FaAidocTrace"
-      ],
-      "size": 15859,
-      "md5": "28d57d37b5ffd188a82576bfb2765bfe"
-    },
-    "aidelf": {
-      "file": "chunks/aidelf.js",
-      "names": [
-        "FaAidocElf"
-      ],
-      "size": 21395,
-      "md5": "68e529b34d2c39ee222ec2f19b2d71df"
-    },
-    "aidtriage": {
-      "file": "chunks/aidtriage.js",
-      "names": [
-        "FaLogTriage"
-      ],
-      "size": 2618,
-      "md5": "cf554a3bf52ae01ba64decc3645331b9"
-    },
-    "img3d": {
-      "file": "chunks/img3d.js",
-      "names": [
-        "FaImage3d"
-      ],
-      "size": 44239,
-      "md5": "edfe4bc0828670de288eb7060c4e8f07"
-    },
-    "img3dworker": {
-      "file": "chunks/img3dworker.js",
-      "names": [
-        "FA_IMG3D_WORKER_SRC"
-      ],
-      "size": 85796,
-      "md5": "aaa98c87b293869d6e2e0f5160a75241"
-    },
-    "musicmidi": {
-      "file": "chunks/musicmidi.js",
-      "names": [
-        "FaMidi"
-      ],
-      "size": 11655,
-      "md5": "52583ce66bdb76987fd54d724bb1e14c"
-    },
-    "musicplay": {
-      "file": "chunks/musicplay.js",
-      "names": [
-        "FaMidiPlay"
-      ],
-      "size": 11213,
-      "md5": "266662555de4e3c43e49bd59a6874d8a"
-    },
-    "musicopl2": {
-      "file": "chunks/musicopl2.js",
-      "names": [
-        "FaMidiOpl"
-      ],
-      "size": 4996,
-      "md5": "733434766247365d02918b24efe23cf8"
-    },
-    "musicsoundtrack": {
-      "file": "chunks/musicsoundtrack.js",
-      "names": [
-        "FaSoundtrack"
-      ],
-      "size": 3959,
-      "md5": "619a0913e3df3d0a3febe622ce33e02d"
-    },
-    "musicedit": {
-      "file": "chunks/musicedit.js",
-      "names": [
-        "FaMidiEdit"
-      ],
-      "size": 7586,
-      "md5": "8468672eec4b06e46f60773527c232af"
-    },
-    "musiccompose": {
-      "file": "chunks/musiccompose.js",
-      "names": [
-        "FaMidiCompose"
-      ],
-      "size": 13333,
-      "md5": "0912c303efca875bfbef3237cc30632e"
-    },
-    "musicplan": {
-      "file": "chunks/musicplan.js",
-      "names": [
-        "FaComposePlan"
-      ],
-      "size": 14779,
-      "md5": "180a5ee819b73ce4197c3e492a0f5f7b"
-    },
-    "musictree": {
-      "file": "chunks/musictree.js",
-      "names": [
-        "FaComposeTree"
-      ],
-      "size": 33352,
-      "md5": "c66d424d8e0329aa03dec7e9ce764e63"
-    },
-    "musicbridge": {
-      "file": "chunks/musicbridge.js",
-      "names": [
-        "FaMidigenBridge"
-      ],
-      "size": 9338,
-      "md5": "e6d211a5d5d51411b1ebe8c624abbcce"
-    },
-    "musicnp": {
-      "file": "chunks/musicnp.js",
-      "names": [
-        "FaNotePost"
-      ],
-      "size": 3920,
-      "md5": "71f8cbe181e7365878967febc279bfd3"
-    },
-    "musicdrum": {
-      "file": "chunks/musicdrum.js",
-      "names": [
-        "FaDrumFlux"
-      ],
-      "size": 5112,
-      "md5": "038897bd165e956f704569a494749c0b"
-    },
-    "musicdsp": {
-      "file": "chunks/musicdsp.js",
-      "names": [
-        "FaAudioDsp"
-      ],
-      "size": 5235,
-      "md5": "0f0e622abbfbaf1d4ff8713e9d1ba35d"
-    },
-    "musica2m": {
-      "file": "chunks/musica2m.js",
-      "names": [
-        "FaAudioToMidi"
-      ],
-      "size": 6716,
-      "md5": "f9af229f8ab69ae8a37a5772ce7ecb0e"
-    },
-    "musica2mpipe": {
-      "file": "chunks/musica2mpipe.js",
-      "names": [
-        "FaAudioPipeline"
-      ],
-      "size": 7175,
-      "md5": "812f8afbc446aa5aff3247372bad77ab"
-    },
-    "musicbp": {
-      "file": "chunks/musicbp.js",
-      "names": [
-        "FaBasicPitch"
-      ],
-      "size": 1629,
-      "md5": "75476714b0a5f6a4774c316d2e8231af"
-    },
-    "musicmodels": {
-      "file": "chunks/musicmodels.js",
-      "names": [
-        "FaAudioModels"
-      ],
-      "size": 5231,
-      "md5": "d4d44ec08a0dc1a5e03a8807c26c17ad"
-    },
-    "musicrt": {
-      "file": "chunks/musicrt.js",
-      "names": [
-        "FaAudioRuntime"
-      ],
-      "size": 4691,
-      "md5": "41ce662089f84d3c126f2e3ba6c0a928"
-    },
-    "musicnative": {
-      "file": "chunks/musicnative.js",
-      "names": [
-        "FaNativeOrt"
-      ],
-      "size": 7400,
-      "md5": "3e5dfa67ac07ce3a7a908a10b2345e87"
-    },
-    "musicfami": {
-      "file": "chunks/musicfami.js",
-      "names": [
-        "FaFamiTracker"
-      ],
-      "size": 13773,
-      "md5": "130e5826028117e7175d3f52cffd8e41"
-    },
-    "musicui": {
-      "file": "chunks/musicui.js",
-      "names": [
-        "FaMidiUI"
-      ],
-      "size": 5299,
-      "md5": "3aa4758f8545b7b68966ff2be9654675"
-    },
-    "musicvpiano": {
-      "file": "chunks/musicvpiano.js",
-      "names": [
-        "FaVirtualPiano"
-      ],
-      "size": 10274,
-      "md5": "99e3570c0e510e8a1fc482773341982c"
-    },
-    "musiceditui": {
-      "file": "chunks/musiceditui.js",
-      "names": [
-        "FaMidiEditUI"
-      ],
-      "size": 21086,
-      "md5": "ca56261e26bc8e2f0837c99d2ebda9d0"
-    },
-    "musicknow": {
-      "file": "chunks/musicknow.js",
-      "names": [
-        "FaMusicKnowledge"
-      ],
-      "size": 6753,
-      "md5": "c7a4fb7dc985f65afdd64d56984d4b0d"
-    },
-    "filesource": {
-      "file": "chunks/filesource.js",
-      "names": [
-        "FaFileSource"
-      ],
-      "size": 1966,
-      "md5": "a7d7958ec6d48270e78ec94c28741e28"
-    },
-    "transcodefb": {
-      "file": "chunks/transcodefb.js",
-      "names": [
-        "FaTranscodeFallback"
-      ],
-      "size": 3673,
-      "md5": "ae956cb4b0eb08c54014f1d0c068e80c"
-    },
-    "explain": {
-      "file": "chunks/explain.js",
-      "names": [
-        "FaExplain"
-      ],
-      "size": 11161,
-      "md5": "19650e86cc6210d67de98f4215432c75"
-    },
-    "expsrc": {
-      "file": "chunks/expsrc.js",
-      "names": [
-        "FA_EXPORT_SRC"
-      ],
-      "size": 217271,
-      "md5": "0ff56dd24a15a08285137f677a95544c"
-    },
-    "sqlix": {
-      "file": "chunks/sqlix.js",
-      "names": [
-        "FaIdxSql"
-      ],
-      "size": 15249,
-      "md5": "f9ea93f3b314907b8ded44518f9d2e2e"
-    },
-    "sqlwe": {
-      "file": "chunks/sqlwe.js",
-      "names": [
-        "FaWasmEngine"
-      ],
-      "size": 41902,
-      "md5": "c99600e0d681c0a020e730d4ea75e06e"
-    },
-    "fapfs": {
-      "file": "chunks/fapfs.js",
-      "names": [
-        "FaFapFs"
-      ],
-      "size": 12648,
-      "md5": "5792d63c65c099b51dd741551e96bc15"
-    },
-    "fapt": {
-      "file": "chunks/fapt.js",
-      "names": [
-        "FaFapFsTransport"
-      ],
-      "size": 11941,
-      "md5": "5156db532f1574b7450f5e36c558957b"
-    },
-    "otgate": {
-      "file": "chunks/otgate.js",
-      "names": [
-        "FaIntentGate"
-      ],
-      "size": 30803,
-      "md5": "a240bef32f25a28535de8de0b768b52c"
-    },
-    "dialogue": {
-      "file": "chunks/dialogue.js",
-      "names": [
-        "FaDialogueAct"
-      ],
-      "size": 5789,
-      "md5": "fcf64730711ef2ff5a8d28b67e5fb507"
-    },
-    "ytnet": {
-      "file": "chunks/ytnet.js",
-      "names": [
-        "FaYtNet"
-      ],
-      "size": 4307,
-      "md5": "fc93e30fe29065762030867e01b9991c"
-    },
-    "vfetch": {
-      "file": "chunks/vfetch.js",
-      "names": [
-        "FaVideoFetch"
-      ],
-      "size": 21561,
-      "md5": "583d1c53e834e75d14f0c2e207763a71"
-    },
-    "umlview": {
-      "file": "chunks/umlview.js",
-      "names": [
-        "FA_UMLVIEW_HTML"
-      ],
-      "size": 27311,
-      "md5": "cc9ac1bf844591cb0e123aed0023ccae"
-    },
-    "fapoverview": {
-      "file": "chunks/fapoverview.js",
-      "names": [
-        "FaFapOverview"
-      ],
-      "size": 2956,
-      "md5": "609109451b61615c49af6d56efea3886"
-    },
-    "projhandoff": {
-      "file": "chunks/projhandoff.js",
-      "names": [
-        "FaProjectHandoff"
-      ],
-      "size": 13903,
-      "md5": "28c7ee819c7fe88b311db4a7f63444f3"
-    },
-    "decksrc": {
-      "file": "chunks/decksrc.js",
-      "names": [
-        "FA_DECK_SRC"
-      ],
-      "size": 827937,
-      "md5": "d91259d807516725177b08c41a40f18e"
-    },
-    "mlcore": {
-      "file": "chunks/mlcore.js",
-      "names": [
-        "FaMusicLib"
-      ],
-      "size": 38464,
-      "md5": "80aadbe8bb1f76a3e66d33dda27b2596"
-    },
-    "mlmd5": {
-      "file": "chunks/mlmd5.js",
-      "names": [
-        "FaMd5"
-      ],
-      "size": 1883,
-      "md5": "ada7319dc8a312ab2c6139da9f6cc0d7"
-    },
-    "mlmel": {
-      "file": "chunks/mlmel.js",
-      "names": [
-        "FaMusicLibMelody"
-      ],
-      "size": 13099,
-      "md5": "8836ff9d16e1598e272ea415e0361e4b"
-    },
-    "mlfp": {
-      "file": "chunks/mlfp.js",
-      "names": [
-        "FaMusicLibFP"
-      ],
-      "size": 12412,
-      "md5": "e61d8123f0eda4d75a9c88612c2a81d0"
-    },
-    "mlaud": {
-      "file": "chunks/mlaud.js",
-      "names": [
-        "FaMusicLibAudio"
-      ],
-      "size": 8029,
-      "md5": "e3453cea0793c3c1a85869c1430a6208"
-    },
-    "mlrix": {
-      "file": "chunks/mlrix.js",
-      "names": [
-        "FaMusicLibRix"
-      ],
-      "size": 5365,
-      "md5": "82fa02513f51b4082ca56ac510210f4d"
-    },
-    "mlopl2": {
-      "file": "chunks/mlopl2.js",
-      "names": [
-        "FaOpl2"
-      ],
-      "size": 4523,
-      "md5": "e6d6a407d784d72ab584309ffbc5e1e8"
-    },
-    "mlchip": {
-      "file": "chunks/mlchip.js",
-      "names": [
-        "FaChipPlayer"
-      ],
-      "size": 3223,
-      "md5": "f0b67bfa0165b5ffe008133a47df03ae"
-    },
-    "mlchipui": {
-      "file": "chunks/mlchipui.js",
-      "names": [
-        "FaChipPlayerUI"
-      ],
-      "size": 7062,
-      "md5": "fe86024c4e140a5d84f106e4fcadd523"
-    },
-    "mlswf": {
-      "file": "chunks/mlswf.js",
-      "names": [
-        "FaMusicLibSwf"
-      ],
-      "size": 5705,
-      "md5": "5cfeccd9eb52aa0922e9cd13c63980e5"
-    },
-    "mlnes": {
-      "file": "chunks/mlnes.js",
-      "names": [
-        "FaMusicLibNes"
-      ],
-      "size": 19633,
-      "md5": "d0ce8a9013bf7279d852082b95ee8cf7"
-    },
-    "jsnes": {
-      "file": "chunks/jsnes.js",
-      "names": [
-        "FaJsnes"
-      ],
-      "size": 139342,
-      "md5": "86961bf1aaab7a4f08f3ae2dd4d2c7f3"
-    },
-    "mlnesmap": {
-      "file": "chunks/mlnesmap.js",
-      "names": [
-        "FaMusicLibNesMappers"
-      ],
-      "size": 21008,
-      "md5": "c93ebbe753caa1d263ecfc2b6d00ca90"
-    },
-    "mlplay": {
-      "file": "chunks/mlplay.js",
-      "names": [
-        "FaMediaPlay"
-      ],
-      "size": 6772,
-      "md5": "c0abbe0dc33a40570b06f520f93c59a6"
-    },
-    "mlpcecpu": {
-      "file": "chunks/mlpcecpu.js",
-      "names": [
-        "FaMusicLibPceCpu"
-      ],
-      "size": 18853,
-      "md5": "c851fcd3756b392dd5c3e3161705212d"
-    },
-    "mlpce": {
-      "file": "chunks/mlpce.js",
-      "names": [
-        "FaMusicLibPce"
-      ],
-      "size": 7887,
-      "md5": "306da4901e5963adc016629c0931ebcf"
-    },
-    "mlsfc": {
-      "file": "chunks/mlsfc.js",
-      "names": [
-        "FaMusicLibSfc"
-      ],
-      "size": 7103,
-      "md5": "89910e888eca70dc19ba34660e29e8b1"
-    },
-    "mlsnescpu": {
-      "file": "chunks/mlsnescpu.js",
-      "names": [
-        "FaMusicLibSnesCpu"
-      ],
-      "size": 14993,
-      "md5": "8041a72fdd0c53a96788957706eed04e"
-    },
-    "mlsnesbus": {
-      "file": "chunks/mlsnesbus.js",
-      "names": [
-        "FaMusicLibSnesBus"
-      ],
-      "size": 8362,
-      "md5": "1d9e01ee51585a42fb0c974b784b51d7"
-    },
-    "mlyt": {
-      "file": "chunks/mlyt.js",
-      "names": [
-        "FaMusicLibYoutube"
-      ],
-      "size": 7961,
-      "md5": "b2bf9428e9092c97be5f46fa1852e800"
-    },
-    "mlchipnsf": {
-      "file": "chunks/mlchipnsf.js",
-      "names": [
-        "FaChipNsf"
-      ],
-      "size": 8106,
-      "md5": "a81f644d4f79c15b68c7c4bcbd466391"
-    },
-    "spccore": {
-      "file": "chunks/spccore.js",
-      "names": [
-        "FaMusicLibSpcCore"
-      ],
-      "size": 16489,
-      "md5": "096425f01050203910e1bc4aaea5f05d"
-    },
-    "mlchipspc": {
-      "file": "chunks/mlchipspc.js",
-      "names": [
-        "FaChipSpc"
-      ],
-      "size": 5101,
-      "md5": "01fd95b0b3af4845168cee751f7deab1"
-    },
-    "mxlz": {
-      "file": "chunks/mxlz.js",
-      "names": [
-        "FaMatrixLzma"
-      ],
-      "size": 8654,
-      "md5": "6ce3a0d9190c5bc9fbf81d868b1a480e"
-    },
-    "mlui": {
-      "file": "chunks/mlui.js",
-      "names": [
-        "FaMusicLibUI"
-      ],
-      "size": 55379,
-      "md5": "b363df682b998cc9d439d9d5c32d03b4"
-    },
-    "mlhost": {
-      "file": "chunks/mlhost.js",
-      "names": [
-        "FaMusicLibHost"
-      ],
-      "size": 56314,
-      "md5": "2bd073ed5c0f000e5e1e401296058ded"
-    },
-    "biginput": {
-      "file": "chunks/biginput.js",
-      "names": [
-        "FA_BIG_INPUT_SRC"
-      ],
-      "size": 32535,
-      "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
-    }
+ "schema": 1,
+ "chunks": {
+  "yk": {
+   "file": "chunks/yk.js",
+   "names": [
+    "FaYamlKind"
+   ],
+   "size": 3445,
+   "md5": "1376b52d35501a1ca10ce50563797edd"
   },
-  "core": {
-    "size": 7613977,
-    "md5": "50ba3a428cbd1382680365871fdc886d"
+  "codeui": {
+   "file": "chunks/codeui.js",
+   "names": [
+    "FA_CODEUI_HTML"
+   ],
+   "size": 89515,
+   "md5": "1be726c28d385da3b8183d0f0590ab79"
+  },
+  "pybridge": {
+   "file": "chunks/pybridge.js",
+   "names": [
+    "FA_PYBRIDGE_FILES"
+   ],
+   "size": 905410,
+   "md5": "96687c39afffb570de8a1b36dbe6bff2"
+  },
+  "pyexamples": {
+   "file": "chunks/pyexamples.js",
+   "names": [
+    "FA_PY_EXAMPLES"
+   ],
+   "size": 1155328,
+   "md5": "7f868c2cca0c9ad0585823aa060885c1"
+  },
+  "wine": {
+   "file": "chunks/wine.js",
+   "names": [
+    "FA_WINE_SRC"
+   ],
+   "size": 763402,
+   "md5": "e85bf6884987076f102e3a1baa0a2392"
+  },
+  "winecon": {
+   "file": "chunks/winecon.js",
+   "names": [
+    "FA_WINE_CONSOLE_SRC"
+   ],
+   "size": 1510892,
+   "md5": "ea2b518ce566ffb2382e5b8a6173cf72"
+  },
+  "headsvc": {
+   "file": "chunks/headsvc.js",
+   "names": [
+    "FA_HEAD_SRC"
+   ],
+   "size": 167777,
+   "md5": "fe2df686536d070780f56fcc97d19075"
+  },
+  "llmfullgpu": {
+   "file": "chunks/llmfullgpu.js",
+   "names": [
+    "FA_LLMFULL_GPU_SRC"
+   ],
+   "size": 197272,
+   "md5": "6d2d6d7b1cb1893096d1bef454c0233b"
+  },
+  "ktune": {
+   "file": "chunks/ktune.js",
+   "names": [
+    "FA_KERNEL_TUNE_SRC"
+   ],
+   "size": 29996,
+   "md5": "4240dd0c66c3bb936665f5d9a9e37ca2"
+  },
+  "gpuview": {
+   "file": "chunks/gpuview.js",
+   "names": [
+    "FA_GPU_VIEW_SIMPLE",
+    "FA_GPU_VIEW_PRO",
+    "faGpuCompatView",
+    "faGpuCompatSummary",
+    "faProfileFit",
+    "faCrossoverFromPoints",
+    "faForceGpuRoute",
+    "faGpuPointsVerdict",
+    "faProfilePlan"
+   ],
+   "size": 5868,
+   "md5": "3f32fe154577c49e99e34639a7034974"
+  },
+  "webnndev": {
+   "file": "chunks/webnndev.js",
+   "names": [
+    "FA_WEBNN_DEVICE_SRC"
+   ],
+   "size": 16101,
+   "md5": "414e588daecc44d812061746242b2fbd"
+  },
+  "qwengpu": {
+   "file": "chunks/qwengpu.js",
+   "names": [
+    "FA_QWEN_SRC"
+   ],
+   "size": 613827,
+   "md5": "ea967929e44eae1fce9715eac0b708e6"
+  },
+  "guiaudio": {
+   "file": "chunks/guiaudio.js",
+   "names": [
+    "FA_GUI_AUDIO_SRC"
+   ],
+   "size": 15817,
+   "md5": "95a033aeff4f5852401b5a07565adafc"
+  },
+  "chunkstore": {
+   "file": "chunks/chunkstore.js",
+   "names": [
+    "FA_CHUNK_STORE_SRC"
+   ],
+   "size": 9917,
+   "md5": "3a9b45b0dc6c07be0fc624937707d0d5"
+  },
+  "bigstash": {
+   "file": "chunks/bigstash.js",
+   "names": [
+    "FA_BIG_STASH_SRC"
+   ],
+   "size": 10485,
+   "md5": "6a408e8a1a23ef8a010b30d1dd8caa16"
+  },
+  "toolrun": {
+   "file": "chunks/toolrun.js",
+   "names": [
+    "FA_TOOL_RUN_SRC"
+   ],
+   "size": 7018,
+   "md5": "17f83b47d0d5b753be3f6cecfb25d8e0"
+  },
+  "schedulecore": {
+   "file": "chunks/schedulecore.js",
+   "names": [
+    "FA_SCHEDULE_CORE_SRC"
+   ],
+   "size": 18852,
+   "md5": "d062a877f41ca0e1f710839c87689812"
+  },
+  "routerreply": {
+   "file": "chunks/routerreply.js",
+   "names": [
+    "FA_ROUTER_REPLY_SRC"
+   ],
+   "size": 5249,
+   "md5": "339077f6ebe431e37898e91133be736d"
+  },
+  "trainfb": {
+   "file": "chunks/trainfb.js",
+   "names": [
+    "FA_TRAIN_FB_SRC"
+   ],
+   "size": 86645,
+   "md5": "b00de468fe969a20a46abf9c49555167"
+  },
+  "aidocview": {
+   "file": "chunks/aidocview.js",
+   "names": [
+    "FA_AIDOC_VIEWER_HTML"
+   ],
+   "size": 52024,
+   "md5": "b4c4c659ecb8e9fc0cd8c8ec469fcf68"
+  },
+  "studio": {
+   "file": "chunks/studio.js",
+   "names": [
+    "FaStudio",
+    "FA_STUDIO_SEED_COUNTS",
+    "FA_STUDIO_LORA_DATA",
+    "FA_STUDIO_LAYOUT_SRC",
+    "FA_STUDIO_LORA_MANAGE_SRC",
+    "FA_STUDIO_PIPELINE_VIEW_SRC",
+    "FA_STUDIO_GUIDED_SRC",
+    "FA_WEBLORA_WORKER_SRC",
+    "FA_WEBTRAIN_WORKER_SRC",
+    "FA_STUDIO_HOST_FILES"
+   ],
+   "size": 1905569,
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
+  },
+  "studioview": {
+   "file": "chunks/studioview.js",
+   "names": [
+    "FA_STUDIO_VIEWER_HTML"
+   ],
+   "size": 204130,
+   "md5": "63662a6e5bf43958fe637b22a482b3f0"
+  },
+  "behavior": {
+   "file": "chunks/behavior.js",
+   "names": [
+    "FA_BEHAVIOR_DATA"
+   ],
+   "size": 955189,
+   "md5": "e944fbaa8ecbac6dba64ff39f880cb6b"
+  },
+  "beh2": {
+   "file": "chunks/beh2.js",
+   "names": [
+    "FaBeh2"
+   ],
+   "size": 93099,
+   "md5": "21971924c4c084b36869d18147be2fc6"
+  },
+  "ref": {
+   "file": "chunks/ref.js",
+   "names": [
+    "FA_REF_DATA",
+    "FaRef"
+   ],
+   "size": 493193,
+   "md5": "899af8b9f1f7b859a944211428519d34"
+  },
+  "annot": {
+   "file": "chunks/annot.js",
+   "names": [
+    "FaAnnot"
+   ],
+   "size": 8580,
+   "md5": "5dabeb097d1703e25dc6f885213288e2"
+  },
+  "skin": {
+   "file": "chunks/skin.js",
+   "names": [
+    "FaSkin"
+   ],
+   "size": 7316,
+   "md5": "8f1bf36804b115de60014a6100196632"
+  },
+  "vsample": {
+   "file": "chunks/vsample.js",
+   "names": [
+    "FaVoiceSample"
+   ],
+   "size": 6431,
+   "md5": "c3171e80f85c3b01464f5315e389d768"
+  },
+  "vrec": {
+   "file": "chunks/vrec.js",
+   "names": [
+    "FaVoiceRecording"
+   ],
+   "size": 7303,
+   "md5": "d1c271459f6a8dc6293816f2872cce71"
+  },
+  "vclean": {
+   "file": "chunks/vclean.js",
+   "names": [
+    "FaVoiceClean"
+   ],
+   "size": 6244,
+   "md5": "7c789ec5c8f7effed72b535afdfe6e56"
+  },
+  "liveq": {
+   "file": "chunks/liveq.js",
+   "names": [
+    "FaLiveQueue"
+   ],
+   "size": 2162,
+   "md5": "e570119e7581e99ea47e9f4e2af6173b"
+  },
+  "livectrl": {
+   "file": "chunks/livectrl.js",
+   "names": [
+    "FaLiveController"
+   ],
+   "size": 4328,
+   "md5": "b75e834bf092ce7eba4d23d5385bd04e"
+  },
+  "liveloop": {
+   "file": "chunks/liveloop.js",
+   "names": [
+    "FaLiveLoop"
+   ],
+   "size": 2695,
+   "md5": "5742f60a00eb3c6c54045e9f44e8973a"
+  },
+  "fbank": {
+   "file": "chunks/fbank.js",
+   "names": [
+    "FaFbank"
+   ],
+   "size": 1688,
+   "md5": "458ff0ca8794dd704769c342fd838911"
+  },
+  "vpstore": {
+   "file": "chunks/vpstore.js",
+   "names": [
+    "FaVoiceprintStore"
+   ],
+   "size": 2503,
+   "md5": "3b6ab29a16be54e2144513154d3a4bb5"
+  },
+  "moss": {
+   "file": "chunks/moss.js",
+   "names": [
+    "FaMossTts"
+   ],
+   "size": 5563,
+   "md5": "ab1a97702d12afe3d7075c85e2e34903"
+  },
+  "mossworker": {
+   "file": "chunks/mossworker.js",
+   "names": [
+    "FA_MOSS_WORKER_SRC"
+   ],
+   "size": 26205,
+   "md5": "5cc89448c04296d91ef8d0699396b44c"
+  },
+  "mossgpu": {
+   "file": "chunks/mossgpu.js",
+   "names": [
+    "FA_MOSS_GPU_SRC"
+   ],
+   "size": 159931,
+   "md5": "c217d1a58722eb169a9aa25760c70908"
+  },
+  "midigpu": {
+   "file": "chunks/midigpu.js",
+   "names": [
+    "FA_MIDI_GPU_SRC"
+   ],
+   "size": 132878,
+   "md5": "c82c51fdf225773845abfa4fddcb5160"
+  },
+  "guitpl": {
+   "file": "chunks/guitpl.js",
+   "names": [
+    "FaGuiTplMods",
+    "FaGuiTplIndex",
+    "FaGuiTplAI"
+   ],
+   "size": 14824,
+   "md5": "2b5f50aba672dfae0a4e4fda24d90633"
+  },
+  "langcolu": {
+   "file": "chunks/langcolu.js",
+   "names": [
+    "FaLangColu"
+   ],
+   "size": 7743,
+   "md5": "a2dc15625621d6fcd1df1ad1c0ea02af"
+  },
+  "plan": {
+   "file": "chunks/plan.js",
+   "names": [
+    "FaPlan"
+   ],
+   "size": 25409,
+   "md5": "fc485ab37da838b7ff8847c65e533917"
+  },
+  "newsdigest": {
+   "file": "chunks/newsdigest.js",
+   "names": [
+    "FaWebNews",
+    "FaNewsDigest"
+   ],
+   "size": 11903,
+   "md5": "29b17d63cc54391a6d068e6fcaf4f6ea"
+  },
+  "thinkstack": {
+   "file": "chunks/thinkstack.js",
+   "names": [
+    "FaThinkStack"
+   ],
+   "size": 7911,
+   "md5": "61121f453e6e0c0aaaa12305c5966cd9"
+  },
+  "grammar": {
+   "file": "chunks/grammar.js",
+   "names": [
+    "FaGrammar"
+   ],
+   "size": 15246,
+   "md5": "79519bea1640c4bd974ff0300866e793"
+  },
+  "syntaxfix": {
+   "file": "chunks/syntaxfix.js",
+   "names": [
+    "FaSyntaxFix"
+   ],
+   "size": 34042,
+   "md5": "e8fe10c9f0fb9b5e6118a7078d67aaf0"
+  },
+  "guidedwrite": {
+   "file": "chunks/guidedwrite.js",
+   "names": [
+    "FaGuidedWrite"
+   ],
+   "size": 20029,
+   "md5": "4ee911e73e640ccecabdb4d3c340c6b0"
+  },
+  "matrixsynth": {
+   "file": "chunks/matrixsynth.js",
+   "names": [
+    "FaMatrixSynth"
+   ],
+   "size": 26246,
+   "md5": "9bb480181baef9231647de3045b02e4f"
+  },
+  "matrixgraph": {
+   "file": "chunks/matrixgraph.js",
+   "names": [
+    "FaMatrixGraph"
+   ],
+   "size": 24782,
+   "md5": "a14f7d6b9b2184de5ae3a09c5b639995"
+  },
+  "matrixl0": {
+   "file": "chunks/matrixl0.js",
+   "names": [
+    "FaMatrixL0"
+   ],
+   "size": 9787,
+   "md5": "9741fb8d6a6024163c67c79048fc6fca"
+  },
+  "matrixedit": {
+   "file": "chunks/matrixedit.js",
+   "names": [
+    "FaMatrixEdit"
+   ],
+   "size": 4684,
+   "md5": "f3e67ecec0841acb75f077353e412b5c"
+  },
+  "matrixblocks": {
+   "file": "chunks/matrixblocks.js",
+   "names": [
+    "FaMatrixBlocks"
+   ],
+   "size": 9016,
+   "md5": "d293cc140d3f0edc60c9452db6ba90ec"
+  },
+  "matrixcompose": {
+   "file": "chunks/matrixcompose.js",
+   "names": [
+    "FaMatrixCompose"
+   ],
+   "size": 13669,
+   "md5": "2b66ce39fdc23ec4ce926abedf51044a"
+  },
+  "stepsplit": {
+   "file": "chunks/stepsplit.js",
+   "names": [
+    "FaStepSplit"
+   ],
+   "size": 11337,
+   "md5": "c1f0920703a97f352edd3ac87fb2f444"
+  },
+  "matrixtext": {
+   "file": "chunks/matrixtext.js",
+   "names": [
+    "FaMatrixText"
+   ],
+   "size": 15571,
+   "md5": "f15a89134828a2f744962c7808e777e2"
+  },
+  "matrixchecksum": {
+   "file": "chunks/matrixchecksum.js",
+   "names": [
+    "FaMatrixChecksum"
+   ],
+   "size": 10310,
+   "md5": "149c0352020cdcd7b84a9ab616e303c5"
+  },
+  "matrixbytes": {
+   "file": "chunks/matrixbytes.js",
+   "names": [
+    "FaMatrixBytes"
+   ],
+   "size": 6056,
+   "md5": "ca816f9f45f9cd63f8a18b89ee31dd5a"
+  },
+  "matrixregex": {
+   "file": "chunks/matrixregex.js",
+   "names": [
+    "FaMatrixRegex"
+   ],
+   "size": 6881,
+   "md5": "b31dda0a7fae88d68234d081e97a648c"
+  },
+  "matrixsketch": {
+   "file": "chunks/matrixsketch.js",
+   "names": [
+    "FaMatrixSketch"
+   ],
+   "size": 19381,
+   "md5": "61f0fa8dd33bbf887e251fcbf7fe0cfc"
+  },
+  "matrixlist": {
+   "file": "chunks/matrixlist.js",
+   "names": [
+    "FaMatrixList"
+   ],
+   "size": 23038,
+   "md5": "a4a0abd3835a2fe41443ce346cbd2ca2"
+  },
+  "matrixos": {
+   "file": "chunks/matrixos.js",
+   "names": [
+    "FaMatrixOS"
+   ],
+   "size": 8922,
+   "md5": "8132899a4615d2d1828d8a120f0be9ce"
+  },
+  "matrixspec": {
+   "file": "chunks/matrixspec.js",
+   "names": [
+    "FaMatrixSpec"
+   ],
+   "size": 14691,
+   "md5": "44e10398d5483d78ae6574405d65c1b1"
+  },
+  "matrixteachqueue": {
+   "file": "chunks/matrixteachqueue.js",
+   "names": [
+    "FaMatrixTeachQueue"
+   ],
+   "size": 2036,
+   "md5": "4c81a164639e83da84de96476d1c135b"
+  },
+  "teachercheck": {
+   "file": "chunks/teachercheck.js",
+   "names": [
+    "FaTeacherCheck"
+   ],
+   "size": 2810,
+   "md5": "7bd17424bb2a4f00087b8ab66af859d7"
+  },
+  "codeloop": {
+   "file": "chunks/codeloop.js",
+   "names": [
+    "FaCodeLoop"
+   ],
+   "size": 15528,
+   "md5": "3f7b27c989d6e1300d39fe016985a2ab"
+  },
+  "codeproject": {
+   "file": "chunks/codeproject.js",
+   "names": [
+    "FaCodeProject"
+   ],
+   "size": 10188,
+   "md5": "08059f368a925a4a83ce47625fa221ec"
+  },
+  "codeedit": {
+   "file": "chunks/codeedit.js",
+   "names": [
+    "FaCodeEdit"
+   ],
+   "size": 11923,
+   "md5": "6a1b403a6783b7602e05bdab21576a5e"
+  },
+  "pycode2uml": {
+   "file": "chunks/pycode2uml.js",
+   "names": [
+    "FaPyCode2Uml"
+   ],
+   "size": 18491,
+   "md5": "82bd69d567ec52ad3d70ff0335afd33e"
+  },
+  "pyblockslib": {
+   "file": "chunks/pyblockslib.js",
+   "names": [
+    "FaPyBlocksLib"
+   ],
+   "size": 21967,
+   "md5": "3660af3438063c40039f3fbfb8afcf3a"
+  },
+  "pyblocks": {
+   "file": "chunks/pyblocks.js",
+   "names": [
+    "FaPyBlocks"
+   ],
+   "size": 18510,
+   "md5": "2a071700186bb0fc924f18d0b9fb5180"
+  },
+  "pyblocksrules": {
+   "file": "chunks/pyblocksrules.js",
+   "names": [
+    "FaPyBlocksRules"
+   ],
+   "size": 7170,
+   "md5": "25519210aa8e4001dc0cb4917a0f6943"
+  },
+  "pybody": {
+   "file": "chunks/pybody.js",
+   "names": [
+    "FaPyBody"
+   ],
+   "size": 7646,
+   "md5": "fa3bef0c67c7194b4ee6daad8639cebd"
+  },
+  "pycnlchoose": {
+   "file": "chunks/pycnlchoose.js",
+   "names": [
+    "FaPyCnlChoose"
+   ],
+   "size": 13360,
+   "md5": "3ee2a02ec756cd346b7eaa8e5430f519"
+  },
+  "algointent": {
+   "file": "chunks/algointent.js",
+   "names": [
+    "FaAlgoIntent"
+   ],
+   "size": 28735,
+   "md5": "e236ff9d94487fe4fba2fb2eb6681cbd"
+  },
+  "pylessons": {
+   "file": "chunks/pylessons.js",
+   "names": [
+    "FaPyLessons"
+   ],
+   "size": 3147,
+   "md5": "902f806a995b86dc249b2333e48b1d87"
+  },
+  "pylessonsbuiltin": {
+   "file": "chunks/pylessonsbuiltin.js",
+   "names": [
+    "FaPyLessonsBuiltin"
+   ],
+   "size": 22640,
+   "md5": "53012e11828147d36559b1b82e373eff"
+  },
+  "pyparadigms": {
+   "file": "chunks/pyparadigms.js",
+   "names": [
+    "FaPyParadigms"
+   ],
+   "size": 89740,
+   "md5": "1abef1532f02b3a2fcfe4e11f0b7844b"
+  },
+  "domaindsp": {
+   "file": "chunks/domaindsp.js",
+   "names": [
+    "FaDomainDsp"
+   ],
+   "size": 9525,
+   "md5": "7baa99e3654a97e8303bea4cfecf60a2"
+  },
+  "domainalgo2": {
+   "file": "chunks/domainalgo2.js",
+   "names": [
+    "FaDomainAlgo2"
+   ],
+   "size": 11480,
+   "md5": "bcf06bc2d3ce560c8d570237cead33c6"
+  },
+  "domainos": {
+   "file": "chunks/domainos.js",
+   "names": [
+    "FaDomainOs"
+   ],
+   "size": 15035,
+   "md5": "07b883a51262aae132c55a2324521d59"
+  },
+  "domainds": {
+   "file": "chunks/domainds.js",
+   "names": [
+    "FaDomainDs"
+   ],
+   "size": 17753,
+   "md5": "6dc51daae0e96a240208fef334cf2606"
+  },
+  "domainlt": {
+   "file": "chunks/domainlt.js",
+   "names": [
+    "FaDomainLinuxText"
+   ],
+   "size": 9262,
+   "md5": "45dee8f60ba76b7c71ec50b88119f715"
+  },
+  "domainsy": {
+   "file": "chunks/domainsy.js",
+   "names": [
+    "FaDomainSync"
+   ],
+   "size": 5341,
+   "md5": "e73e5c7e99d8b3e5e33070911f2dc904"
+  },
+  "domaing2": {
+   "file": "chunks/domaing2.js",
+   "names": [
+    "FaDomainGraph2"
+   ],
+   "size": 10350,
+   "md5": "3a5370a2b8aff77887bce5a75c2706c9"
+  },
+  "domaintf": {
+   "file": "chunks/domaintf.js",
+   "names": [
+    "FaDomainTwofile"
+   ],
+   "size": 5401,
+   "md5": "3862f8b2b50bb5ab3b03a4eb61511a08"
+  },
+  "domainfs": {
+   "file": "chunks/domainfs.js",
+   "names": [
+    "FaDomainFs"
+   ],
+   "size": 12415,
+   "md5": "a0c49e1e8623a85a036680de0d43a332"
+  },
+  "domainls": {
+   "file": "chunks/domainls.js",
+   "names": [
+    "FaDomainLinuxsem"
+   ],
+   "size": 18800,
+   "md5": "d1b003956dbb4fe587d5b96a60ba5d82"
+  },
+  "domainlf": {
+   "file": "chunks/domainlf.js",
+   "names": [
+    "FaDomainLinuxfmt"
+   ],
+   "size": 5086,
+   "md5": "ae82b2989952577b4afd4fe808dd6020"
+  },
+  "domainlr": {
+   "file": "chunks/domainlr.js",
+   "names": [
+    "FaDomainLinuxreal"
+   ],
+   "size": 11499,
+   "md5": "fe2e85372e24770230b52d4215cdc448"
+  },
+  "domainlz": {
+   "file": "chunks/domainlz.js",
+   "names": [
+    "FaDomainLzma"
+   ],
+   "size": 10975,
+   "md5": "f272aa7fa44d4f230166ee4cae869e88"
+  },
+  "domainbf": {
+   "file": "chunks/domainbf.js",
+   "names": [
+    "FaDomainBinfmt"
+   ],
+   "size": 7303,
+   "md5": "e495a2bf36b3b25ae9b557f5f2f0921f"
+  },
+  "domaing3": {
+   "file": "chunks/domaing3.js",
+   "names": [
+    "FaDomainGraph3"
+   ],
+   "size": 14020,
+   "md5": "0cbc87616d6c5469c929509d691550c8"
+  },
+  "domainsy2": {
+   "file": "chunks/domainsy2.js",
+   "names": [
+    "FaDomainSync2"
+   ],
+   "size": 7154,
+   "md5": "466c5df2b732d1950d484202c4fcd221"
+  },
+  "domainfieldcount": {
+   "file": "chunks/domainfieldcount.js",
+   "names": [
+    "FaDomainFieldCount"
+   ],
+   "size": 4312,
+   "md5": "1defd1fe3c3774febd3963122fc3b5fb"
+  },
+  "domainavbits": {
+   "file": "chunks/domainavbits.js",
+   "names": [
+    "FaDomainAvbits"
+   ],
+   "size": 18065,
+   "md5": "dfde7a13da688da75c64886df0d661b6"
+  },
+  "domainbmpx": {
+   "file": "chunks/domainbmpx.js",
+   "names": [
+    "FaDomainBmpx"
+   ],
+   "size": 4574,
+   "md5": "75f3ba4a81f79d94828792ed523ecf4c"
+  },
+  "domaingif": {
+   "file": "chunks/domaingif.js",
+   "names": [
+    "FaDomainGif"
+   ],
+   "size": 5280,
+   "md5": "30d3d9bfdea10a9ca5820fd2204055a0"
+  },
+  "domaininflate": {
+   "file": "chunks/domaininflate.js",
+   "names": [
+    "FaDomainInflate"
+   ],
+   "size": 7732,
+   "md5": "5d29467099396642ffae093342a04a55"
+  },
+  "domainjpeg": {
+   "file": "chunks/domainjpeg.js",
+   "names": [
+    "FaDomainJpeg"
+   ],
+   "size": 9313,
+   "md5": "343cc11c4eb2ab4d72d3e36b936c53dd"
+  },
+  "domainpar": {
+   "file": "chunks/domainpar.js",
+   "names": [
+    "FaDomainPar"
+   ],
+   "size": 5884,
+   "md5": "a8e8333800fc7555e1009b84c2e0a6fb"
+  },
+  "domainpar2": {
+   "file": "chunks/domainpar2.js",
+   "names": [
+    "FaDomainPar2"
+   ],
+   "size": 4252,
+   "md5": "4037eafad554f3ba1b782268e1a6c575"
+  },
+  "domainpar3": {
+   "file": "chunks/domainpar3.js",
+   "names": [
+    "FaDomainPar3"
+   ],
+   "size": 6330,
+   "md5": "1b9f0df905ce4cf0a67c4ec7ca3b8497"
+  },
+  "domainpcx": {
+   "file": "chunks/domainpcx.js",
+   "names": [
+    "FaDomainPcx"
+   ],
+   "size": 3900,
+   "md5": "32b9abfc697317d58ebf91ca01fc515f"
+  },
+  "domainpng": {
+   "file": "chunks/domainpng.js",
+   "names": [
+    "FaDomainPng"
+   ],
+   "size": 4100,
+   "md5": "3abb8c7c0a4a848ee5cc9a4b973733ab"
+  },
+  "domaintarx": {
+   "file": "chunks/domaintarx.js",
+   "names": [
+    "FaDomainTarx"
+   ],
+   "size": 5090,
+   "md5": "2d2affaef0308e77469f38ec9e848a05"
+  },
+  "domainavaudio": {
+   "file": "chunks/domainavaudio.js",
+   "names": [
+    "FaDomainAvaudio"
+   ],
+   "size": 4893,
+   "md5": "06cdf2f16e7fa02bc8b8e754dc88e21f"
+  },
+  "domainavimage": {
+   "file": "chunks/domainavimage.js",
+   "names": [
+    "FaDomainAvimage"
+   ],
+   "size": 6059,
+   "md5": "def8993e0423d6c710ffa8650fb40ad4"
+  },
+  "domainh264cabac": {
+   "file": "chunks/domainh264cabac.js",
+   "names": [
+    "FaDomainH264cabac"
+   ],
+   "size": 12267,
+   "md5": "70602719fb73218b2209a10c224ed18e"
+  },
+  "domainh264dec": {
+   "file": "chunks/domainh264dec.js",
+   "names": [
+    "FaDomainH264dec"
+   ],
+   "size": 20732,
+   "md5": "751ad2a001ac3f23568a9369dbf80f86"
+  },
+  "domainh264motion": {
+   "file": "chunks/domainh264motion.js",
+   "names": [
+    "FaDomainH264motion"
+   ],
+   "size": 6620,
+   "md5": "df6fd29c700692a205cc881c15c32ad5"
+  },
+  "domainh264pb": {
+   "file": "chunks/domainh264pb.js",
+   "names": [
+    "FaDomainH264pb"
+   ],
+   "size": 10672,
+   "md5": "e9cf577f39845dab5a7df0f573e65ecf"
+  },
+  "pyumlpipeline": {
+   "file": "chunks/pyumlpipeline.js",
+   "names": [
+    "FaPyUmlPipeline"
+   ],
+   "size": 9380,
+   "md5": "abe8f2c8ec6e24c0e68d55495f956a94"
+  },
+  "codeagent": {
+   "file": "chunks/codeagent.js",
+   "names": [
+    "FaCodeAgent"
+   ],
+   "size": 15645,
+   "md5": "68711385cefbca1d82ca5816cb95a69a"
+  },
+  "codeopt": {
+   "file": "chunks/codeopt.js",
+   "names": [
+    "FaCodeOptimize"
+   ],
+   "size": 12548,
+   "md5": "131917cb728e9bb8518802f369370827"
+  },
+  "codeslash": {
+   "file": "chunks/codeslash.js",
+   "names": [
+    "FaCodeSlash"
+   ],
+   "size": 7775,
+   "md5": "6ef402c41706d3cbbc2747a9c03255d8"
+  },
+  "offlinestack": {
+   "file": "chunks/offlinestack.js",
+   "names": [
+    "FaOfflineStack"
+   ],
+   "size": 10556,
+   "md5": "2433d9738f52008204d1d386b863699c"
+  },
+  "codepatch": {
+   "file": "chunks/codepatch.js",
+   "names": [
+    "FaCodePatch"
+   ],
+   "size": 31569,
+   "md5": "9a021cf21de8ea402b83c15dde887930"
+  },
+  "merge3": {
+   "file": "chunks/merge3.js",
+   "names": [
+    "FaMergeBundle",
+    "FaMergeWire",
+    "FaCodeTpl"
+   ],
+   "size": 24342,
+   "md5": "349b79f15a9c9e56f82eeab29fedc15e"
+  },
+  "tsassets": {
+   "file": "chunks/tsassets.js",
+   "names": [
+    "FaTsAssets"
+   ],
+   "size": 2748,
+   "md5": "426571017bd238be700130d7631d45ea"
+  },
+  "ir": {
+   "file": "chunks/ir.js",
+   "names": [
+    "FaIrBundle"
+   ],
+   "size": 292191,
+   "md5": "80386705ef7dcfdec12c6ebf0521364d"
+  },
+  "view": {
+   "file": "chunks/view.js",
+   "names": [
+    "FaView"
+   ],
+   "size": 13159,
+   "md5": "89ed238d297aac2640bf63c814d59616"
+  },
+  "card": {
+   "file": "chunks/card.js",
+   "names": [
+    "FaCard"
+   ],
+   "size": 10827,
+   "md5": "0d03a3c07805b9b9cead285df2725ff1"
+  },
+  "log": {
+   "file": "chunks/log.js",
+   "names": [
+    "FaLog"
+   ],
+   "size": 21188,
+   "md5": "8db5e75a5cd7b75afd0994b967618bf4"
+  },
+  "cfg": {
+   "file": "chunks/cfg.js",
+   "names": [
+    "FaCfg"
+   ],
+   "size": 19446,
+   "md5": "28918207cbead8b90c06e5f847c9a882"
+  },
+  "gram": {
+   "file": "chunks/gram.js",
+   "names": [
+    "FaGram"
+   ],
+   "size": 32576,
+   "md5": "b8a5a546dd18c97936f3af5299649e1a"
+  },
+  "catprobepy": {
+   "file": "chunks/catprobepy.js",
+   "names": [
+    "FA_CATALOG_PROBE_PY"
+   ],
+   "size": 6911,
+   "md5": "9b02366d00cddda2489fd8d91545748e"
+  },
+  "catevalset": {
+   "file": "chunks/catevalset.js",
+   "names": [
+    "FA_CATALOG_EVAL_SET_JSON"
+   ],
+   "size": 10886,
+   "md5": "2e6e09615c6c3c64696ba8e12b347a2c"
+  },
+  "catintents": {
+   "file": "chunks/catintents.js",
+   "names": [
+    "FA_CATALOG_INTENTS_JSON"
+   ],
+   "size": 9573,
+   "md5": "a7c6f014b8fa1e2eb328071aafe8de05"
+  },
+  "catpy": {
+   "file": "chunks/catpy.js",
+   "names": [
+    "FA_CATALOG_EXTRACT_PY"
+   ],
+   "size": 22374,
+   "md5": "c185fca0641aba50280c45bf9a9242c9"
+  },
+  "catprobe": {
+   "file": "chunks/catprobe.js",
+   "names": [
+    "FaCatalogProbe"
+   ],
+   "size": 6615,
+   "md5": "a09bccfc1761b31531eb26abc15769a4"
+  },
+  "catonb": {
+   "file": "chunks/catonb.js",
+   "names": [
+    "FaCatalogOnboard"
+   ],
+   "size": 7497,
+   "md5": "ebdd89de9058998ceb3186e64781b3af"
+  },
+  "catsel": {
+   "file": "chunks/catsel.js",
+   "names": [
+    "FaCatalogSelect"
+   ],
+   "size": 8277,
+   "md5": "d629fece62c7d78cf003fe8941bfff64"
+  },
+  "catir": {
+   "file": "chunks/catir.js",
+   "names": [
+    "FaCatalogIR"
+   ],
+   "size": 11340,
+   "md5": "4dc424f57d0ff4a4a003bd1dad7b8c76"
+  },
+  "catshape": {
+   "file": "chunks/catshape.js",
+   "names": [
+    "FaCatalogShape"
+   ],
+   "size": 6869,
+   "md5": "c4bbd9f6e4255e83f9457324391c31c9"
+  },
+  "catembed": {
+   "file": "chunks/catembed.js",
+   "names": [
+    "FaCatalogEmbed"
+   ],
+   "size": 2615,
+   "md5": "9f85280dc885a4c8b5e63ae2507b7f7e"
+  },
+  "catbind": {
+   "file": "chunks/catbind.js",
+   "names": [
+    "FaCatalogBind"
+   ],
+   "size": 13716,
+   "md5": "04844bf8710ad8ae311e4473e00bd5a8"
+  },
+  "catextjs": {
+   "file": "chunks/catextjs.js",
+   "names": [
+    "FaCatalogExtractJs"
+   ],
+   "size": 16204,
+   "md5": "29a1d0dc2ccdb956ff56bda45458525f"
+  },
+  "catcard": {
+   "file": "chunks/catcard.js",
+   "names": [
+    "FaCatalogCard"
+   ],
+   "size": 16464,
+   "md5": "bbda669f927eeebdcf656ed6eaf04891"
+  },
+  "catdisc": {
+   "file": "chunks/catdisc.js",
+   "names": [
+    "FaCatalogDiscover"
+   ],
+   "size": 20742,
+   "md5": "922c07f310577b2aeed1590a4a958f8d"
+  },
+  "catfb": {
+   "file": "chunks/catfb.js",
+   "names": [
+    "FaCatalogFeedback"
+   ],
+   "size": 4590,
+   "md5": "375bb240b84bcc87a646fcf5f96a954a"
+  },
+  "catbr": {
+   "file": "chunks/catbr.js",
+   "names": [
+    "FaCatalogBranch"
+   ],
+   "size": 6700,
+   "md5": "1914ea1ae8df76207ca17c6fd702032b"
+  },
+  "catrelu": {
+   "file": "chunks/catrelu.js",
+   "names": [
+    "FaCatalogRelu"
+   ],
+   "size": 4988,
+   "md5": "d0541923d163308b3e576790b56b1816"
+  },
+  "catref": {
+   "file": "chunks/catref.js",
+   "names": [
+    "FaCatalogReflect"
+   ],
+   "size": 7933,
+   "md5": "1f7df2861ec6076790067a5cb81cc364"
+  },
+  "umle": {
+   "file": "chunks/umle.js",
+   "names": [
+    "FaUmlEdit"
+   ],
+   "size": 15367,
+   "md5": "0768b905a7d99e12fa9c3933655048df"
+  },
+  "pyfb": {
+   "file": "chunks/pyfb.js",
+   "names": [
+    "FaPyFallback"
+   ],
+   "size": 17011,
+   "md5": "0a723665d3591b5dff98375e2f850293"
+  },
+  "route": {
+   "file": "chunks/route.js",
+   "names": [
+    "FaRoute"
+   ],
+   "size": 9858,
+   "md5": "089a14556a806f4efbb02438b7e6d3fc"
+  },
+  "skillc": {
+   "file": "chunks/skillc.js",
+   "names": [
+    "FaSkillC"
+   ],
+   "size": 6802,
+   "md5": "df64df79d4c0149ea2b400bd4fb024f1"
+  },
+  "uintent": {
+   "file": "chunks/uintent.js",
+   "names": [
+    "FaUserIntent"
+   ],
+   "size": 20994,
+   "md5": "4c2b7d3f67be20435ab9c6b85aea96f3"
+  },
+  "bcplan": {
+   "file": "chunks/bcplan.js",
+   "names": [
+    "FaBcPlan"
+   ],
+   "size": 20660,
+   "md5": "80070f943cf78db6a2aaafd48bc9973d"
+  },
+  "dq": {
+   "file": "chunks/dq.js",
+   "names": [
+    "FaDataQuery"
+   ],
+   "size": 33540,
+   "md5": "1f2255b45172cbbaddc9228e1c028040"
+  },
+  "llvm": {
+   "file": "chunks/llvm.js",
+   "names": [
+    "FaLlvm"
+   ],
+   "size": 59334,
+   "md5": "9abfd9582da104f26308e402cdd32d55"
+  },
+  "llvmhost": {
+   "file": "chunks/llvmhost.js",
+   "names": [
+    "FaLlvmHost"
+   ],
+   "size": 59725,
+   "md5": "dffd7ba26b8afc1eb16a492d615a621d"
+  },
+  "trans": {
+   "file": "chunks/trans.js",
+   "names": [
+    "FaTranslate"
+   ],
+   "size": 9455,
+   "md5": "01e60f74756a421f094167f1b97ca178"
+  },
+  "ttsi": {
+   "file": "chunks/ttsi.js",
+   "names": [
+    "FaTtsIntent"
+   ],
+   "size": 2388,
+   "md5": "b00884b078d3fc978a39f5a99ba8177e"
+  },
+  "capr": {
+   "file": "chunks/capr.js",
+   "names": [
+    "FaCapReflect"
+   ],
+   "size": 7113,
+   "md5": "5a99c3b1f330b72a0476a2924d2fddc8"
+  },
+  "wks": {
+   "file": "chunks/wks.js",
+   "names": [
+    "FaWorksheet"
+   ],
+   "size": 58233,
+   "md5": "18d78dd23fd49b77471ca92db5000e06"
+  },
+  "wksui": {
+   "file": "chunks/wksui.js",
+   "names": [
+    "FaWorksheetUI"
+   ],
+   "size": 26516,
+   "md5": "0e0a92fe17b36e921211e3be4f1938f8"
+  },
+  "nvimg": {
+   "file": "chunks/nvimg.js",
+   "names": [
+    "FaNvidiaImage"
+   ],
+   "size": 6769,
+   "md5": "7ec34cd6e8f408e7283eaade3e32ae5e"
+  },
+  "localsd": {
+   "file": "chunks/localsd.js",
+   "names": [
+    "FaLocalSd"
+   ],
+   "size": 5654,
+   "md5": "c194bfe8a2e94423649b00e2807a5dcb"
+  },
+  "sdturbo": {
+   "file": "chunks/sdturbo.js",
+   "names": [
+    "FaSdTurbo"
+   ],
+   "size": 7798,
+   "md5": "184e5b00112f28bb946fe79dc5a78b23"
+  },
+  "decktopic": {
+   "file": "chunks/decktopic.js",
+   "names": [
+    "FaDeckTopic"
+   ],
+   "size": 14079,
+   "md5": "293252a41579db51ec25e28378d55480"
+  },
+  "imgplan": {
+   "file": "chunks/imgplan.js",
+   "names": [
+    "FaImagePlan"
+   ],
+   "size": 7175,
+   "md5": "9ec9361bad461a1e2317603d4517fa8a"
+  },
+  "scenecat": {
+   "file": "chunks/scenecat.js",
+   "names": [
+    "FaSceneCatalog"
+   ],
+   "size": 12826,
+   "md5": "494dd399b96becf925ab1b92fa1f5667"
+  },
+  "docrend": {
+   "file": "chunks/docrend.js",
+   "names": [
+    "FaDocRender"
+   ],
+   "size": 20102,
+   "md5": "194563176aa421f7f48863df96b6a130"
+  },
+  "docvec": {
+   "file": "chunks/docvec.js",
+   "names": [
+    "FaDocVector"
+   ],
+   "size": 4126,
+   "md5": "292bd9512104422d51470dc742dff686"
+  },
+  "docoffice": {
+   "file": "chunks/docoffice.js",
+   "names": [
+    "FaDocOffice"
+   ],
+   "size": 18146,
+   "md5": "a98754281a04e4fa82aacc22e4414418"
+  },
+  "artout": {
+   "file": "chunks/artout.js",
+   "names": [
+    "FaArticleOutline"
+   ],
+   "size": 5132,
+   "md5": "24201369b9220561b0d21a44e06ff245"
+  },
+  "know": {
+   "file": "chunks/know.js",
+   "names": [
+    "FaKnowledge"
+   ],
+   "size": 18762,
+   "md5": "cf34401e631d90fab4d7801b3d367add"
+  },
+  "kstore": {
+   "file": "chunks/kstore.js",
+   "names": [
+    "FaKnowledgeStore"
+   ],
+   "size": 20526,
+   "md5": "985c91a50a51f85617aa85c404526511"
+  },
+  "kui": {
+   "file": "chunks/kui.js",
+   "names": [
+    "FaKnowledgeUI"
+   ],
+   "size": 51534,
+   "md5": "10ca7d32de401a0fd71f7cf716c4d8ac"
+  },
+  "web": {
+   "file": "chunks/web.js",
+   "names": [
+    "FaWebEdit"
+   ],
+   "size": 33367,
+   "md5": "c40c505af855d6e4345198fe28f7d89d"
+  },
+  "webui": {
+   "file": "chunks/webui.js",
+   "names": [
+    "FaWebEditUI"
+   ],
+   "size": 29763,
+   "md5": "532c9625d219ac8dd27826a72933e250"
+  },
+  "archive": {
+   "file": "chunks/archive.js",
+   "names": [
+    "FaArchive"
+   ],
+   "size": 10302,
+   "md5": "c5b2b3a97dd5c0181186f13ac8c858d3"
+  },
+  "mcp": {
+   "file": "chunks/mcp.js",
+   "names": [
+    "FaMcp"
+   ],
+   "size": 19940,
+   "md5": "a63febd2a1d142c933c71a41af496a4b"
+  },
+  "catrt": {
+   "file": "chunks/catrt.js",
+   "names": [
+    "FaCatalogRankTrain"
+   ],
+   "size": 2391,
+   "md5": "0dab4ef6e0dc92ac661dc1df11cfa636"
+  },
+  "datacore": {
+   "file": "chunks/datacore.js",
+   "names": [
+    "FaDataCore"
+   ],
+   "size": 28097,
+   "md5": "de65997271b0112763d1dc809ac5c3c2"
+  },
+  "dataui": {
+   "file": "chunks/dataui.js",
+   "names": [
+    "FaDataView"
+   ],
+   "size": 28756,
+   "md5": "696f7bf5f9bac37e60250251e25c1d25"
+  },
+  "lr": {
+   "file": "chunks/lr.js",
+   "names": [
+    "FaLR"
+   ],
+   "size": 7739,
+   "md5": "c5e8cac52054c9f5bb2feb896f82912b"
+  },
+  "cfgl": {
+   "file": "chunks/cfgl.js",
+   "names": [
+    "FaCfgLearn"
+   ],
+   "size": 17325,
+   "md5": "96aebf27cd26644d11b0e98ec0689539"
+  },
+  "bound": {
+   "file": "chunks/bound.js",
+   "names": [
+    "FaBound"
+   ],
+   "size": 12602,
+   "md5": "261d33ccadf68005e3c6374b7c612ecd"
+  },
+  "mix": {
+   "file": "chunks/mix.js",
+   "names": [
+    "FaMix"
+   ],
+   "size": 21909,
+   "md5": "e81d599dd6491b35ce1cc4bfe21514bd"
+  },
+  "nlu": {
+   "file": "chunks/nlu.js",
+   "names": [
+    "FaNlu"
+   ],
+   "size": 33495,
+   "md5": "9e863068a7065eed834b0d2ed7f8eaf8"
+  },
+  "intent": {
+   "file": "chunks/intent.js",
+   "names": [
+    "FaIntent"
+   ],
+   "size": 24296,
+   "md5": "9664f6d5ae7cfaf190f7a8299458155d"
+  },
+  "sqlsplit": {
+   "file": "chunks/sqlsplit.js",
+   "names": [
+    "FaSqlSplit"
+   ],
+   "size": 1711,
+   "md5": "6e99d1b4034688cca1fb3494025474a5"
+  },
+  "sqlsh": {
+   "file": "chunks/sqlsh.js",
+   "names": [
+    "FaSqliteShell"
+   ],
+   "size": 20110,
+   "md5": "67bde990cac60c14edb731522b43ca76"
+  },
+  "sqlbc": {
+   "file": "chunks/sqlbc.js",
+   "names": [
+    "FaSqliteBrowserCore"
+   ],
+   "size": 5902,
+   "md5": "bea93c1fd18da8b8d07bf23865dc07aa"
+  },
+  "sqlbu": {
+   "file": "chunks/sqlbu.js",
+   "names": [
+    "FaSqliteBrowser"
+   ],
+   "size": 29972,
+   "md5": "f4e5d5437ddb9411cb721ee4f3e2ba39"
+  },
+  "ci": {
+   "file": "chunks/ci.js",
+   "names": [
+    "FaCi"
+   ],
+   "size": 52842,
+   "md5": "3c2ece5f0d8f875a51f25a7761bd4f66"
+  },
+  "pipeline": {
+   "file": "chunks/pipeline.js",
+   "names": [
+    "FaPipeline"
+   ],
+   "size": 28895,
+   "md5": "8bd7c90179c781b73e6809cd188df766"
+  },
+  "compactix": {
+   "file": "chunks/compactix.js",
+   "names": [
+    "FaCompactIndex"
+   ],
+   "size": 6960,
+   "md5": "ebd748674bb98a564d61eceff947d113"
+  },
+  "toolargs": {
+   "file": "chunks/toolargs.js",
+   "names": [
+    "FaToolArgs"
+   ],
+   "size": 5438,
+   "md5": "44a6cff51753b70292324d595ecc80cf"
+  },
+  "docmerge": {
+   "file": "chunks/docmerge.js",
+   "names": [
+    "FaDocMerge"
+   ],
+   "size": 11249,
+   "md5": "23fa0d8a1db28438605a39a8961f5ffd"
+  },
+  "imgproc": {
+   "file": "chunks/imgproc.js",
+   "names": [
+    "FaImgProc"
+   ],
+   "size": 26204,
+   "md5": "c1a5153c61cdd4f88996537a1bcab2a0"
+  },
+  "edvp": {
+   "file": "chunks/edvp.js",
+   "names": [
+    "FaEditViewport"
+   ],
+   "size": 7034,
+   "md5": "a227eb083feced9053f92c99a925a7e8"
+  },
+  "edpsrc": {
+   "file": "chunks/edpsrc.js",
+   "names": [
+    "FaPictureSource"
+   ],
+   "size": 5013,
+   "md5": "ed4782e083e3d181c02125afa2b09c65"
+  },
+  "edpics": {
+   "file": "chunks/edpics.js",
+   "names": [
+    "FaEditPictures"
+   ],
+   "size": 5652,
+   "md5": "a7b65d38d3e44f12189634fd6f98669e"
+  },
+  "edi18n": {
+   "file": "chunks/edi18n.js",
+   "names": [
+    "FaEditI18n"
+   ],
+   "size": 7835,
+   "md5": "b67e9e34a41cc9ab15f0951b411ece77"
+  },
+  "edimport": {
+   "file": "chunks/edimport.js",
+   "names": [
+    "FaEditImport"
+   ],
+   "size": 2020,
+   "md5": "f25758b68ea4ae4f599e4e41d68b6486"
+  },
+  "psheet": {
+   "file": "chunks/psheet.js",
+   "names": [
+    "FaPartsSheet"
+   ],
+   "size": 4960,
+   "md5": "bb28151a303d0ee2cd10e75a24c1dbe9"
+  },
+  "cadsheet": {
+   "file": "chunks/cadsheet.js",
+   "names": [
+    "FaCadSheet"
+   ],
+   "size": 16209,
+   "md5": "12bfa292f3bf4b90c78340ce5c614ed8"
+  },
+  "edoff": {
+   "file": "chunks/edoff.js",
+   "names": [
+    "FaEditOffline"
+   ],
+   "size": 31248,
+   "md5": "83b8a233c410d6d5207dcb4bc290daaa"
+  },
+  "edsvg": {
+   "file": "chunks/edsvg.js",
+   "names": [
+    "FaEditSvg"
+   ],
+   "size": 21066,
+   "md5": "7a70de5b5e39769fb92c4b868089bea4"
+  },
+  "edsvgimp": {
+   "file": "chunks/edsvgimp.js",
+   "names": [
+    "FaSvgImport"
+   ],
+   "size": 1957,
+   "md5": "330441489917c868644e25e5899d6be0"
+  },
+  "edtrace": {
+   "file": "chunks/edtrace.js",
+   "names": [
+    "FaSvgTrace"
+   ],
+   "size": 8104,
+   "md5": "b3a7349d4569947ea5e92f5100e77113"
+  },
+  "edsvgui": {
+   "file": "chunks/edsvgui.js",
+   "names": [
+    "FaEditSvgUI"
+   ],
+   "size": 12228,
+   "md5": "c679b8df14942d3b950b5e9c272323b0"
+  },
+  "edtextui": {
+   "file": "chunks/edtextui.js",
+   "names": [
+    "FaEditTextUI"
+   ],
+   "size": 16398,
+   "md5": "a5de698ce1fb4861b9f820d4d22471fc"
+  },
+  "edsheetf": {
+   "file": "chunks/edsheetf.js",
+   "names": [
+    "FaSheetFormula"
+   ],
+   "size": 10144,
+   "md5": "6d01754a5ecedd31a4709bd64331aa3e"
+  },
+  "edsheet": {
+   "file": "chunks/edsheet.js",
+   "names": [
+    "FaEditSheet"
+   ],
+   "size": 34643,
+   "md5": "329e27081da065ac0fa15eac46262bcb"
+  },
+  "edsheetui": {
+   "file": "chunks/edsheetui.js",
+   "names": [
+    "FaEditSheetUI"
+   ],
+   "size": 20276,
+   "md5": "6b5ef6e5f0826a249a186ab84bf34ac8"
+  },
+  "eddocx": {
+   "file": "chunks/eddocx.js",
+   "names": [
+    "FaEditDocx"
+   ],
+   "size": 39301,
+   "md5": "9f2e5738270cff5efda10d534e178232"
+  },
+  "eddocxui": {
+   "file": "chunks/eddocxui.js",
+   "names": [
+    "FaEditDocxUI"
+   ],
+   "size": 16419,
+   "md5": "f6e7232d22f0a018493cc122e3dfc17a"
+  },
+  "edlocalfile": {
+   "file": "chunks/edlocalfile.js",
+   "names": [
+    "FaLocalFile"
+   ],
+   "size": 4087,
+   "md5": "1a624c5830c46f74c9370aa2e0500149"
+  },
+  "edpfx": {
+   "file": "chunks/edpfx.js",
+   "names": [
+    "FaPicFx"
+   ],
+   "size": 11439,
+   "md5": "3d3dce621305c7c033d50333dd5728c0"
+  },
+  "edpdet": {
+   "file": "chunks/edpdet.js",
+   "names": [
+    "FaPicDetail"
+   ],
+   "size": 5509,
+   "md5": "fec00e30829feea52548eecd4948eab2"
+  },
+  "edpic": {
+   "file": "chunks/edpic.js",
+   "names": [
+    "FaEditPicture"
+   ],
+   "size": 21929,
+   "md5": "fb60758b7ff81e0952641acc5ed4ca02"
+  },
+  "edpicui": {
+   "file": "chunks/edpicui.js",
+   "names": [
+    "FaEditPictureUI"
+   ],
+   "size": 27586,
+   "md5": "a99217f57b009d465f442c878cb4a62a"
+  },
+  "edpici18n": {
+   "file": "chunks/edpici18n.js",
+   "names": [
+    "FaEditPictureI18n"
+   ],
+   "size": 5220,
+   "md5": "fef5083ba84374e782c4967e66408094"
+  },
+  "edcases": {
+   "file": "chunks/edcases.js",
+   "names": [
+    "FaEditCases"
+   ],
+   "size": 4620,
+   "md5": "31d58cd578bb27e0d74abab1fdc68a6d"
+  },
+  "subjres": {
+   "file": "chunks/subjres.js",
+   "names": [
+    "FaSubjectResearch"
+   ],
+   "size": 10350,
+   "md5": "2b8de664d72460b2ea7cac7f1249fea1"
+  },
+  "subj3d": {
+   "file": "chunks/subj3d.js",
+   "names": [
+    "FaSubject3d"
+   ],
+   "size": 10902,
+   "md5": "8eeb7b05f6b767e9fb9afa27ac17e605"
+  },
+  "aidtrace": {
+   "file": "chunks/aidtrace.js",
+   "names": [
+    "FaAidocTrace"
+   ],
+   "size": 15859,
+   "md5": "28d57d37b5ffd188a82576bfb2765bfe"
+  },
+  "aidelf": {
+   "file": "chunks/aidelf.js",
+   "names": [
+    "FaAidocElf"
+   ],
+   "size": 21395,
+   "md5": "68e529b34d2c39ee222ec2f19b2d71df"
+  },
+  "aidtriage": {
+   "file": "chunks/aidtriage.js",
+   "names": [
+    "FaLogTriage"
+   ],
+   "size": 2618,
+   "md5": "cf554a3bf52ae01ba64decc3645331b9"
+  },
+  "img3d": {
+   "file": "chunks/img3d.js",
+   "names": [
+    "FaImage3d"
+   ],
+   "size": 44239,
+   "md5": "edfe4bc0828670de288eb7060c4e8f07"
+  },
+  "img3dworker": {
+   "file": "chunks/img3dworker.js",
+   "names": [
+    "FA_IMG3D_WORKER_SRC"
+   ],
+   "size": 85796,
+   "md5": "aaa98c87b293869d6e2e0f5160a75241"
+  },
+  "musicmidi": {
+   "file": "chunks/musicmidi.js",
+   "names": [
+    "FaMidi"
+   ],
+   "size": 11655,
+   "md5": "52583ce66bdb76987fd54d724bb1e14c"
+  },
+  "musicplay": {
+   "file": "chunks/musicplay.js",
+   "names": [
+    "FaMidiPlay"
+   ],
+   "size": 11213,
+   "md5": "266662555de4e3c43e49bd59a6874d8a"
+  },
+  "musicopl2": {
+   "file": "chunks/musicopl2.js",
+   "names": [
+    "FaMidiOpl"
+   ],
+   "size": 4996,
+   "md5": "733434766247365d02918b24efe23cf8"
+  },
+  "musicsoundtrack": {
+   "file": "chunks/musicsoundtrack.js",
+   "names": [
+    "FaSoundtrack"
+   ],
+   "size": 3959,
+   "md5": "619a0913e3df3d0a3febe622ce33e02d"
+  },
+  "musicedit": {
+   "file": "chunks/musicedit.js",
+   "names": [
+    "FaMidiEdit"
+   ],
+   "size": 7586,
+   "md5": "8468672eec4b06e46f60773527c232af"
+  },
+  "musiccompose": {
+   "file": "chunks/musiccompose.js",
+   "names": [
+    "FaMidiCompose"
+   ],
+   "size": 13333,
+   "md5": "0912c303efca875bfbef3237cc30632e"
+  },
+  "musicplan": {
+   "file": "chunks/musicplan.js",
+   "names": [
+    "FaComposePlan"
+   ],
+   "size": 14779,
+   "md5": "180a5ee819b73ce4197c3e492a0f5f7b"
+  },
+  "musictree": {
+   "file": "chunks/musictree.js",
+   "names": [
+    "FaComposeTree"
+   ],
+   "size": 33352,
+   "md5": "c66d424d8e0329aa03dec7e9ce764e63"
+  },
+  "musicbridge": {
+   "file": "chunks/musicbridge.js",
+   "names": [
+    "FaMidigenBridge"
+   ],
+   "size": 9338,
+   "md5": "e6d211a5d5d51411b1ebe8c624abbcce"
+  },
+  "musicnp": {
+   "file": "chunks/musicnp.js",
+   "names": [
+    "FaNotePost"
+   ],
+   "size": 3920,
+   "md5": "71f8cbe181e7365878967febc279bfd3"
+  },
+  "musicdrum": {
+   "file": "chunks/musicdrum.js",
+   "names": [
+    "FaDrumFlux"
+   ],
+   "size": 5112,
+   "md5": "038897bd165e956f704569a494749c0b"
+  },
+  "musicdsp": {
+   "file": "chunks/musicdsp.js",
+   "names": [
+    "FaAudioDsp"
+   ],
+   "size": 5235,
+   "md5": "0f0e622abbfbaf1d4ff8713e9d1ba35d"
+  },
+  "musica2m": {
+   "file": "chunks/musica2m.js",
+   "names": [
+    "FaAudioToMidi"
+   ],
+   "size": 6716,
+   "md5": "f9af229f8ab69ae8a37a5772ce7ecb0e"
+  },
+  "musica2mpipe": {
+   "file": "chunks/musica2mpipe.js",
+   "names": [
+    "FaAudioPipeline"
+   ],
+   "size": 7175,
+   "md5": "812f8afbc446aa5aff3247372bad77ab"
+  },
+  "musicbp": {
+   "file": "chunks/musicbp.js",
+   "names": [
+    "FaBasicPitch"
+   ],
+   "size": 1629,
+   "md5": "75476714b0a5f6a4774c316d2e8231af"
+  },
+  "musicmodels": {
+   "file": "chunks/musicmodels.js",
+   "names": [
+    "FaAudioModels"
+   ],
+   "size": 5231,
+   "md5": "d4d44ec08a0dc1a5e03a8807c26c17ad"
+  },
+  "musicrt": {
+   "file": "chunks/musicrt.js",
+   "names": [
+    "FaAudioRuntime"
+   ],
+   "size": 4691,
+   "md5": "41ce662089f84d3c126f2e3ba6c0a928"
+  },
+  "musicnative": {
+   "file": "chunks/musicnative.js",
+   "names": [
+    "FaNativeOrt"
+   ],
+   "size": 7400,
+   "md5": "3e5dfa67ac07ce3a7a908a10b2345e87"
+  },
+  "musicfami": {
+   "file": "chunks/musicfami.js",
+   "names": [
+    "FaFamiTracker"
+   ],
+   "size": 13773,
+   "md5": "130e5826028117e7175d3f52cffd8e41"
+  },
+  "musicui": {
+   "file": "chunks/musicui.js",
+   "names": [
+    "FaMidiUI"
+   ],
+   "size": 5299,
+   "md5": "3aa4758f8545b7b68966ff2be9654675"
+  },
+  "musicvpiano": {
+   "file": "chunks/musicvpiano.js",
+   "names": [
+    "FaVirtualPiano"
+   ],
+   "size": 10274,
+   "md5": "99e3570c0e510e8a1fc482773341982c"
+  },
+  "musiceditui": {
+   "file": "chunks/musiceditui.js",
+   "names": [
+    "FaMidiEditUI"
+   ],
+   "size": 21086,
+   "md5": "ca56261e26bc8e2f0837c99d2ebda9d0"
+  },
+  "musicknow": {
+   "file": "chunks/musicknow.js",
+   "names": [
+    "FaMusicKnowledge"
+   ],
+   "size": 6753,
+   "md5": "c7a4fb7dc985f65afdd64d56984d4b0d"
+  },
+  "filesource": {
+   "file": "chunks/filesource.js",
+   "names": [
+    "FaFileSource"
+   ],
+   "size": 1966,
+   "md5": "a7d7958ec6d48270e78ec94c28741e28"
+  },
+  "transcodefb": {
+   "file": "chunks/transcodefb.js",
+   "names": [
+    "FaTranscodeFallback"
+   ],
+   "size": 3673,
+   "md5": "ae956cb4b0eb08c54014f1d0c068e80c"
+  },
+  "explain": {
+   "file": "chunks/explain.js",
+   "names": [
+    "FaExplain"
+   ],
+   "size": 11161,
+   "md5": "19650e86cc6210d67de98f4215432c75"
+  },
+  "expsrc": {
+   "file": "chunks/expsrc.js",
+   "names": [
+    "FA_EXPORT_SRC"
+   ],
+   "size": 217271,
+   "md5": "0ff56dd24a15a08285137f677a95544c"
+  },
+  "sqlix": {
+   "file": "chunks/sqlix.js",
+   "names": [
+    "FaIdxSql"
+   ],
+   "size": 15249,
+   "md5": "f9ea93f3b314907b8ded44518f9d2e2e"
+  },
+  "sqlwe": {
+   "file": "chunks/sqlwe.js",
+   "names": [
+    "FaWasmEngine"
+   ],
+   "size": 41902,
+   "md5": "c99600e0d681c0a020e730d4ea75e06e"
+  },
+  "fapfs": {
+   "file": "chunks/fapfs.js",
+   "names": [
+    "FaFapFs"
+   ],
+   "size": 12648,
+   "md5": "5792d63c65c099b51dd741551e96bc15"
+  },
+  "fapt": {
+   "file": "chunks/fapt.js",
+   "names": [
+    "FaFapFsTransport"
+   ],
+   "size": 11941,
+   "md5": "5156db532f1574b7450f5e36c558957b"
+  },
+  "otgate": {
+   "file": "chunks/otgate.js",
+   "names": [
+    "FaIntentGate"
+   ],
+   "size": 30803,
+   "md5": "a240bef32f25a28535de8de0b768b52c"
+  },
+  "dialogue": {
+   "file": "chunks/dialogue.js",
+   "names": [
+    "FaDialogueAct"
+   ],
+   "size": 5789,
+   "md5": "fcf64730711ef2ff5a8d28b67e5fb507"
+  },
+  "ytnet": {
+   "file": "chunks/ytnet.js",
+   "names": [
+    "FaYtNet"
+   ],
+   "size": 4307,
+   "md5": "fc93e30fe29065762030867e01b9991c"
+  },
+  "vfetch": {
+   "file": "chunks/vfetch.js",
+   "names": [
+    "FaVideoFetch"
+   ],
+   "size": 21561,
+   "md5": "583d1c53e834e75d14f0c2e207763a71"
+  },
+  "umlview": {
+   "file": "chunks/umlview.js",
+   "names": [
+    "FA_UMLVIEW_HTML"
+   ],
+   "size": 27311,
+   "md5": "cc9ac1bf844591cb0e123aed0023ccae"
+  },
+  "fapoverview": {
+   "file": "chunks/fapoverview.js",
+   "names": [
+    "FaFapOverview"
+   ],
+   "size": 2956,
+   "md5": "609109451b61615c49af6d56efea3886"
+  },
+  "projhandoff": {
+   "file": "chunks/projhandoff.js",
+   "names": [
+    "FaProjectHandoff"
+   ],
+   "size": 13903,
+   "md5": "28c7ee819c7fe88b311db4a7f63444f3"
+  },
+  "decksrc": {
+   "file": "chunks/decksrc.js",
+   "names": [
+    "FA_DECK_SRC"
+   ],
+   "size": 827937,
+   "md5": "d91259d807516725177b08c41a40f18e"
+  },
+  "mlcore": {
+   "file": "chunks/mlcore.js",
+   "names": [
+    "FaMusicLib"
+   ],
+   "size": 38464,
+   "md5": "80aadbe8bb1f76a3e66d33dda27b2596"
+  },
+  "mlmd5": {
+   "file": "chunks/mlmd5.js",
+   "names": [
+    "FaMd5"
+   ],
+   "size": 1883,
+   "md5": "ada7319dc8a312ab2c6139da9f6cc0d7"
+  },
+  "mlmel": {
+   "file": "chunks/mlmel.js",
+   "names": [
+    "FaMusicLibMelody"
+   ],
+   "size": 13099,
+   "md5": "8836ff9d16e1598e272ea415e0361e4b"
+  },
+  "mlfp": {
+   "file": "chunks/mlfp.js",
+   "names": [
+    "FaMusicLibFP"
+   ],
+   "size": 12412,
+   "md5": "e61d8123f0eda4d75a9c88612c2a81d0"
+  },
+  "mlaud": {
+   "file": "chunks/mlaud.js",
+   "names": [
+    "FaMusicLibAudio"
+   ],
+   "size": 8029,
+   "md5": "e3453cea0793c3c1a85869c1430a6208"
+  },
+  "mlrix": {
+   "file": "chunks/mlrix.js",
+   "names": [
+    "FaMusicLibRix"
+   ],
+   "size": 5365,
+   "md5": "82fa02513f51b4082ca56ac510210f4d"
+  },
+  "mlopl2": {
+   "file": "chunks/mlopl2.js",
+   "names": [
+    "FaOpl2"
+   ],
+   "size": 4523,
+   "md5": "e6d6a407d784d72ab584309ffbc5e1e8"
+  },
+  "mlchip": {
+   "file": "chunks/mlchip.js",
+   "names": [
+    "FaChipPlayer"
+   ],
+   "size": 3223,
+   "md5": "f0b67bfa0165b5ffe008133a47df03ae"
+  },
+  "mlchipui": {
+   "file": "chunks/mlchipui.js",
+   "names": [
+    "FaChipPlayerUI"
+   ],
+   "size": 7062,
+   "md5": "fe86024c4e140a5d84f106e4fcadd523"
+  },
+  "mlswf": {
+   "file": "chunks/mlswf.js",
+   "names": [
+    "FaMusicLibSwf"
+   ],
+   "size": 5705,
+   "md5": "5cfeccd9eb52aa0922e9cd13c63980e5"
+  },
+  "mlnes": {
+   "file": "chunks/mlnes.js",
+   "names": [
+    "FaMusicLibNes"
+   ],
+   "size": 19633,
+   "md5": "d0ce8a9013bf7279d852082b95ee8cf7"
+  },
+  "jsnes": {
+   "file": "chunks/jsnes.js",
+   "names": [
+    "FaJsnes"
+   ],
+   "size": 139342,
+   "md5": "86961bf1aaab7a4f08f3ae2dd4d2c7f3"
+  },
+  "mlnesmap": {
+   "file": "chunks/mlnesmap.js",
+   "names": [
+    "FaMusicLibNesMappers"
+   ],
+   "size": 21008,
+   "md5": "c93ebbe753caa1d263ecfc2b6d00ca90"
+  },
+  "mlplay": {
+   "file": "chunks/mlplay.js",
+   "names": [
+    "FaMediaPlay"
+   ],
+   "size": 6772,
+   "md5": "c0abbe0dc33a40570b06f520f93c59a6"
+  },
+  "mlpcecpu": {
+   "file": "chunks/mlpcecpu.js",
+   "names": [
+    "FaMusicLibPceCpu"
+   ],
+   "size": 18853,
+   "md5": "c851fcd3756b392dd5c3e3161705212d"
+  },
+  "mlpce": {
+   "file": "chunks/mlpce.js",
+   "names": [
+    "FaMusicLibPce"
+   ],
+   "size": 7887,
+   "md5": "306da4901e5963adc016629c0931ebcf"
+  },
+  "mlsfc": {
+   "file": "chunks/mlsfc.js",
+   "names": [
+    "FaMusicLibSfc"
+   ],
+   "size": 7103,
+   "md5": "89910e888eca70dc19ba34660e29e8b1"
+  },
+  "mlsnescpu": {
+   "file": "chunks/mlsnescpu.js",
+   "names": [
+    "FaMusicLibSnesCpu"
+   ],
+   "size": 14993,
+   "md5": "8041a72fdd0c53a96788957706eed04e"
+  },
+  "mlsnesbus": {
+   "file": "chunks/mlsnesbus.js",
+   "names": [
+    "FaMusicLibSnesBus"
+   ],
+   "size": 8362,
+   "md5": "1d9e01ee51585a42fb0c974b784b51d7"
+  },
+  "mlyt": {
+   "file": "chunks/mlyt.js",
+   "names": [
+    "FaMusicLibYoutube"
+   ],
+   "size": 7961,
+   "md5": "b2bf9428e9092c97be5f46fa1852e800"
+  },
+  "mlchipnsf": {
+   "file": "chunks/mlchipnsf.js",
+   "names": [
+    "FaChipNsf"
+   ],
+   "size": 8106,
+   "md5": "a81f644d4f79c15b68c7c4bcbd466391"
+  },
+  "spccore": {
+   "file": "chunks/spccore.js",
+   "names": [
+    "FaMusicLibSpcCore"
+   ],
+   "size": 16489,
+   "md5": "096425f01050203910e1bc4aaea5f05d"
+  },
+  "mlchipspc": {
+   "file": "chunks/mlchipspc.js",
+   "names": [
+    "FaChipSpc"
+   ],
+   "size": 5101,
+   "md5": "01fd95b0b3af4845168cee751f7deab1"
+  },
+  "mxlz": {
+   "file": "chunks/mxlz.js",
+   "names": [
+    "FaMatrixLzma"
+   ],
+   "size": 8654,
+   "md5": "6ce3a0d9190c5bc9fbf81d868b1a480e"
+  },
+  "mlui": {
+   "file": "chunks/mlui.js",
+   "names": [
+    "FaMusicLibUI"
+   ],
+   "size": 55379,
+   "md5": "b363df682b998cc9d439d9d5c32d03b4"
+  },
+  "mlhost": {
+   "file": "chunks/mlhost.js",
+   "names": [
+    "FaMusicLibHost"
+   ],
+   "size": 56314,
+   "md5": "2bd073ed5c0f000e5e1e401296058ded"
+  },
+  "biginput": {
+   "file": "chunks/biginput.js",
+   "names": [
+    "FA_BIG_INPUT_SRC"
+   ],
+   "size": 32535,
+   "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
   }
+ },
+ "core": {
+  "size": 7461260,
+  "md5": "33f60f8851bcb74f8bf88f154b3d9f92"
+ }
 }
