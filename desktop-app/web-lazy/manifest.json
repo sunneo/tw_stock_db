@@ -1973,8 +1973,8 @@
    "names": [
     "FaMidiUI"
    ],
-   "size": 4659,
-   "md5": "e3c0eb35f0fb7e725333c85b21cd1661"
+   "size": 5299,
+   "md5": "3aa4758f8545b7b68966ff2be9654675"
   },
   "musicvpiano": {
    "file": "chunks/musicvpiano.js",
@@ -1989,8 +1989,8 @@
    "names": [
     "FaMidiEditUI"
    ],
-   "size": 20457,
-   "md5": "01e0b04527ce8d5bf7204e72c8ec359b"
+   "size": 21086,
+   "md5": "ca56261e26bc8e2f0837c99d2ebda9d0"
   },
   "musicknow": {
    "file": "chunks/musicknow.js",
@@ -2343,10 +2343,18 @@
    ],
    "size": 32535,
    "md5": "7149e2035bf5b2bd0bbf0fd02000fb98"
+  },
+  "musicfami": {
+   "file": "chunks/musicfami.js",
+   "names": [
+    "FaFamiTracker"
+   ],
+   "size": 13773,
+   "md5": "130e5826028117e7175d3f52cffd8e41"
   }
  },
  "core": {
-  "size": 7460773,
-  "md5": "cdb2bd1a4d78b0b7a76f27de94702f26"
+  "size": 7460822,
+  "md5": "4b7903a022e55d4d726d53659f1ac0ca"
  }
 }
