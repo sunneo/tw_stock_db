@@ -147000,6 +147000,21 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
     // 網頁版:合成器程式庫跟延遲載入區塊釘在同一個提交(web-lazy/chunks/ 往上兩層就是 renderer/vendor/);桌面版用安裝包內的相對路徑
     // Doom 等 clang 路線程式的音樂（llvm_host 的 fa_dg_music_*）：MIDI 用 app 的 MIDI 合成器離線渲染（與編輯器試聽同一個合成器與音色庫）；
     // OPL2 用 musiclib 的 OPL2 模擬器（FaMidiOpl，GENMIDI 音色表由 WAD 送來）。兩者都回傳 {rate, channels, pcm（s16le）}。
+    // Doom 音樂串流播放：與 MIDI 播放卡片共用同一個已快取的即時合成器（音色庫只載入一次），
+    // createPlayer 前瞻排程邊播邊合成，樂器就緒就出聲，不整首離線渲染。回傳控制器給 llvm_host。
+    async _dgPlayMidi(bytes, opts) {
+        opts = opts || {};
+        const song = FaMidi.validate(FaMidi.parse(bytes));
+        const player = await this._midiHost().player(song, null, { loop: !!opts.loop });
+        const applyVol = (v) => { const f = Math.max(0, Math.min(1, Number(v))); song.tracks.forEach((_, i) => { try { player.setTrackVolume(i, f); } catch (_) { /* */ } }); };
+        if (opts.volume != null) applyVol(opts.volume);
+        return {
+            play() { player.play(); },
+            stop() { try { player.dispose(); } catch (_) { /* */ } },
+            pause(on) { if (on) player.pause(); else player.play(); },
+            setVolume(v) { applyVol(v); },
+        };
+    }
     async _dgRenderMidi(bytes) {
         const song = FaMidi.validate(FaMidi.parse(bytes));
         const buf = await FaMidiPlay.renderOffline(song, this._midiSources(), { tail: 1, sampleRate: 22050 });   // 22050：渲染時間與記憶體約少一半
@@ -147303,14 +147318,14 @@ CREATE VIEW v_uses AS SELECT f.path AS caller_file, s.name AS symbol, d.path AS 
     _midiHost() {
         const self = this;
         return {
-            async player(song, prog) {
+            async player(song, prog, opts) {
                 if (!self._midiSynthP) {
                     self._midiCtx = new (window.AudioContext || window.webkitAudioContext)();
                     self._midiSynthP = FaMidiPlay.loadSynth(self._midiCtx, self._midiCtx.destination, self._midiSources(), prog).catch((e) => { self._midiSynthP = null; try { self._midiCtx.close(); } catch (_) { /* */ } throw e; });
                 }
                 const synth = await self._midiSynthP; try { await self._midiCtx.resume(); } catch (_) { /* */ }
                 const ctx = self._midiCtx;
-                return FaMidiPlay.createPlayer(song, { noteOn: (c, n, v, o) => synth.noteOn(c, n, v, o), noteOff: (c, n, o) => synth.noteOff(c, n, o), programChange: (c, p, o) => synth.programChange(c, p, o), controllerChange: (c, cc, v, o) => synth.controllerChange(c, cc, v, o), stopAll: (f) => synth.stopAll(f) }, { clock: () => ctx.currentTime, group: self._midiGroupGet() });
+                return FaMidiPlay.createPlayer(song, { noteOn: (c, n, v, o) => synth.noteOn(c, n, v, o), noteOff: (c, n, o) => synth.noteOff(c, n, o), programChange: (c, p, o) => synth.programChange(c, p, o), controllerChange: (c, cc, v, o) => synth.controllerChange(c, cc, v, o), stopAll: (f) => synth.stopAll(f) }, { clock: () => ctx.currentTime, group: self._midiGroupGet(), loop: !!(opts && opts.loop) });
             },
             async download(name, bytes, mime) { await self.generateAndDeliverFile(new Blob([bytes], { type: mime }), name, mime); },
             // 即時發聲(編輯器的虛擬鋼琴):用同一個合成器,旋律走頻道 15、鼓走頻道 9;換音色才送 programChange
@@ -161253,7 +161268,7 @@ ${sourceTool.handlerScript}
         };
         const kirSetup = await this._kirHostSetup();   // OpenCL 核心：WebGPU → WebGL2 → JS（kir_host_hooks.js，實際後端與原因在 describe）
         const kirHooks = kirSetup.hooks;
-        const H = FaLlvmHost.create(Object.assign({ renderMidi: (b) => this._dgRenderMidi(b), renderOpl: (b, g) => this._dgRenderOpl(b, g), fs: llFs, gui: (op, args) => this._pyBridgeGui(op, args, session), warn: (t) => session.term.write('\x1b[33m' + String(t).replace(/\r?\n/g, '\r\n') + '\x1b[0m'), setExtern: (winId, nodeId, name, src) => { if (session.guiHost) { session.guiHost.setExtern(winId, nodeId, name, src); } }, noInterop: !!(typeof window !== 'undefined' && window.FA_KIR_NO_INTEROP) }, kirHooks)); H.install(FaLlvm);
+        const H = FaLlvmHost.create(Object.assign({ renderMidi: (b) => this._dgRenderMidi(b), playMidi: (b, o) => this._dgPlayMidi(b, o), renderOpl: (b, g) => this._dgRenderOpl(b, g), fs: llFs, gui: (op, args) => this._pyBridgeGui(op, args, session), warn: (t) => session.term.write('\x1b[33m' + String(t).replace(/\r?\n/g, '\r\n') + '\x1b[0m'), setExtern: (winId, nodeId, name, src) => { if (session.guiHost) { session.guiHost.setExtern(winId, nodeId, name, src); } }, noInterop: !!(typeof window !== 'undefined' && window.FA_KIR_NO_INTEROP) }, kirHooks)); H.install(FaLlvm);
         H.kirSetup = kirSetup;   // ICD 模式重用這次的 GPU 偵測結果（_terminalTryLliHostRun）
         try {
             const res = await this._terminalTryLliHostRun(session, argsText, guiTimeoutSec, H);
