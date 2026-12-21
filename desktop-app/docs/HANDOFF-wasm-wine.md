@@ -5442,3 +5442,7 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 - Direct3D 7 續補齊：紋理真採樣（stage0、wrap/mirror/clamp、nearest/bilinear、COLOROP/ALPHAOP）、alpha blending/test、fog（LINEAR/EXP/EXP2、specular-alpha）、逐頂點光照（方向/point/spot、材質、COLORVERTEX）、stencil、user clip planes、紋理變換與座標生成（法線模式實測）、multi-stage texture（stage1、26 combine ops、A–F 六組驗證）、bump mapping（BUMPENVMAP 真擾動＋luminance，整數定點避 x87 escape）。
 - OpenGL 續補齊：lighting、vertex array 正式整合、display list（錄放/巢狀/Delete/CallLists）、像素路徑（DrawPixels/ReadPixels/CopyPixels/Bitmap/RasterPos/PixelZoom/Transfer）、evaluator（Map1/Map2 Bezier、EvalCoord/Mesh、AUTO_NORMAL）、selection/feedback、光柵狀態（cull/polygon mode/line stipple/logic op/edge flag/glRect/flat shading）、型別變體家族（Color/Vertex/Normal/TexCoord/Index 全型別）與 texenv 五模式；texgen 目前存狀態/查詢，座標生成尚未套用。
 - 全部以 guest 小程式截圖四區/六區像素驗證；host_shims.js 內嵌 ddraw 92326/dsound 20281/opengl32 143438（guest 實測版），tools out 同步同版。限制誠實標示：D3D/OpenGL 皆軟體光柵、效能有限；GL 1.2+（multitexture/VBO/shader）、D3D8/9、DXGI、DirectInput 尚未做；batchCompile 已接線未量測。
+
+## §2.612 deploy v817 發布紀錄（2026-12-22）
+
+- 已發布 v817：desktop-app 415cc8a23、desktop-app-patch b54466dac、manifest.v2 817、notes 已輸入檢查更新介面。deploy clone muse-wine-deploy-v814（遠端原 v816）。texgen 真套用 guest 驗證通過並含於本版。
