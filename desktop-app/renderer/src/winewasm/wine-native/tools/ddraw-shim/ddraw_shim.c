@@ -1096,6 +1096,8 @@ static void dev_fill_caps(BYTE*d){
   *(DWORD*)(d+124)=1; *(DWORD*)(d+128)=1;
   *(DWORD*)(d+132)=1024; *(DWORD*)(d+136)=1024;
   *(DWORD*)(d+140)=1024; *(DWORD*)(d+144)=1024;
+  *(DWORD*)(d+180)=0x3FFFFFFL; /* textureOpCaps incl. bump */
+  *(WORD*)(d+184)=8; *(WORD*)(d+186)=8; /* blend stages/simult. */
 }
 static HRESULT WINAPI D3D_EnumDevices(void*self,void*cb,void*ctx){
   static BYTE desc[512]; (void)self;
@@ -1182,7 +1184,8 @@ typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   DWORD lightEnable[16]; BYTE lights[16][104];
   BYTE material[68]; BYTE viewport[40]; DWORD mats[16][16];
   DWORD clipPlanes[6][4];
-  float *zbuf; DWORD zw,zh; int zWriteSet;
+  float *zbuf; DWORD zw,zh; int zWriteSet; DWORD curFvf;
+  BYTE *sbuf; DWORD sw,sh;
 } Dev;
 static void *dev_vt[];
 static HRESULT WINAPI Dev_QI(void*self,const void*iid,void**out){
@@ -1198,7 +1201,8 @@ static DWORD WINAPI Dev_Release(void*self){Dev*d=self;
   if(--d->ref<=0){ lognum("Dev_Release draws=",(LONG)d->draws);
     lognum("Dev_Release verts=",(LONG)d->verts);
     lognum("Dev_Release px=",(LONG)d->px);
-    if(d->zbuf)free_(d->zbuf); free_(d); return 0; }
+    if(d->zbuf)free_(d->zbuf); if(d->sbuf)free_(d->sbuf);
+    free_(d); return 0; }
   return d->ref;}
 static HRESULT WINAPI Dev_GetCaps(void*self,void*caps){(void)self;
   logmsg("Dev_GetCaps\n"); if(caps)dev_fill_caps((BYTE*)caps); return DD_OK;}
@@ -1235,8 +1239,9 @@ static HRESULT WINAPI Dev_GetRenderTarget(void*self,void**out){Dev*d=self;
  * surface (32bpp ARGB / 16bpp 565 / 8bpp low byte); untransformed
  * XYZ vertices go through world/view/projection + viewport (no
  * polygon clipping: a primitive with a behind-eye vertex is
- * skipped whole; no lighting -- diffuse or white). Honest limits:
- * no texture sampling, no alpha blending, strided draws count
+ * skipped whole; no lighting -- diffuse or white). Stage-0
+ * texture sampling + alpha test/blending below. Honest
+ * limits: affine texcoords, strided draws count
  * only (VB draws rasterize). */
 static DWORD surf_color(Surface*s,DWORD argb){
   if(s->bpp==16){ DWORD r=(argb>>16)&255,g=(argb>>8)&255,b=argb&255;
@@ -1259,15 +1264,196 @@ static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
     if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
     else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
     else fill_pat(p+x1,pat,x2-x1); } }
-typedef struct { float x,y,z; DWORD c; int ok; } RVtx;
+typedef struct { float x,y,z,ff; DWORD c; int ok;
+  float tu[8],tv[8]; /* per-stage texcoords */
+  float cd[6]; } RVtx; /* cd: user clip-plane distances */
+/* ---- multi-stage texture blending (2026-12-22) ----
+ * All 8 stages really sampled and combined in order:
+ * CURRENT starts as diffuse; each stage's COLOROP/ALPHAOP
+ * combines TEXTURE/DIFFUSE/CURRENT/TFACTOR args (COMPLEMENT
+ * and ALPHAREPLICATE modifiers honored; SPECULAR arg falls
+ * back to diffuse, no separate specular color is carried).
+ * Ops: DISABLE (ends the chain), SELECTARG1/2, MODULATE,
+ * MODULATE2X/4X, ADD, ADDSIGNED/2X, SUBTRACT, ADDSMOOTH,
+ * BLENDDIFFUSE/TEXTURE/FACTOR/CURRENTALPHA,
+ * BLENDTEXTUREALPHAPM, PREMODULATE, MODULATEALPHA_ADDCOLOR,
+ * MODULATECOLOR_ADDALPHA, MODULATEINVALPHA_ADDCOLOR,
+ * MODULATEINVCOLOR_ADDALPHA, DOTPRODUCT3, MULTIPLYADD and
+ * LERP (COLORARG0/ALPHAARG0). BUMPENVMAP(22) perturbs the
+ * NEXT stage's texcoords: bump texel R/G are signed Du/Dv
+ * (int8/128; no V8U8 surface format is advertised, so the
+ * 32bpp ARGB texel carries them), offset =
+ * (Du*M00+Dv*M10, Du*M01+Dv*M11) with BUMPENVMAT00/01/10/11
+ * (TSS 7..10, float bits); the stage passes ARG2 through.
+ * BUMPENVMAPLUMINANCE(23) additionally scales ARG2 rgb by
+ * clamp(BUMPENVLSCALE*B/255+BUMPENVLOFFSET) (TSS 22/23,
+ * B = bump texel blue). Perturbation applies once, to the
+ * immediately following stage's sample.
+ * Per stage: FVF texcoord set via TEXCOORDINDEX (or TCI
+ * generation), texture transform matrix, ADDRESSU/V
+ * wrap/mirror/clamp, MAG/MIN POINT or LINEAR (bilinear),
+ * texel 32bpp ARGB / 16bpp 565 / 8bpp palette. Unset
+ * COLOROP: stage 0 defaults MODULATE (diffuse passes when
+ * no texture bound), stages 1..7 default DISABLE. Arg
+ * defaults TEXTURE/CURRENT are set at CreateDevice. */
+static int tex_floor(float f){ int i=(int)f; if(f<(float)i)i--; return i; }
+static float tex_addr(float u,DWORD mode){
+  if(mode==3){ if(u<0)return 0; if(u>1)return 1; return u; } /* CLAMP */
+  if(mode==2){ float t=u-2.0f*(float)tex_floor(u*0.5f);    /* MIRROR */
+    return t>1.0f?2.0f-t:t; }
+  return u-(float)tex_floor(u); }                            /* WRAP */
+static DWORD surf_texel(Surface*t,int x,int y){
+  BYTE*p; if(x<0)x=0; if(y<0)y=0;
+  if(x>=(int)t->w)x=(int)t->w-1; if(y>=(int)t->h)y=(int)t->h-1;
+  p=t->pixels+y*t->pitch;
+  if(t->bpp==32)return ((DWORD*)p)[x];
+  if(t->bpp==16){ DWORD v=((WORD*)p)[x];
+    return 0xFF000000|(((v>>11)&31)*255/31<<16)|(((v>>5)&63)*255/63<<8)|((v&31)*255/31); }
+  if(t->bpp==8&&t->pal){ DWORD e=t->pal->entries[p[x]];
+    return 0xFF000000|((e&255)<<16)|(e&0xFF00)|((e>>16)&255); }
+  return 0xFFFFFFFF; }
+static DWORD dev_sample_tex(Dev*d,int stage,float u,float v){
+  Surface*t=(Surface*)d->tex[stage]; DWORD au,av;
+  if(!t||!t->pixels||!t->w||!t->h)return 0xFFFFFFFF;
+  au=d->tss[stage][13]?d->tss[stage][13]:d->tss[stage][12];
+  av=d->tss[stage][14]?d->tss[stage][14]:d->tss[stage][12];
+  u=tex_addr(u,au); v=tex_addr(v,av);
+  if(d->tss[stage][16]==2||d->tss[stage][17]==2){ /* LINEAR: bilinear */
+    float fx=u*(float)t->w-0.5f, fy=v*(float)t->h-0.5f;
+    int x0=tex_floor(fx),y0=tex_floor(fy),ch; float tx=fx-(float)x0,ty=fy-(float)y0;
+    DWORD c00=surf_texel(t,x0,y0),c10=surf_texel(t,x0+1,y0);
+    DWORD c01=surf_texel(t,x0,y0+1),c11=surf_texel(t,x0+1,y0+1),out=0;
+    for(ch=0;ch<4;ch++){ int sh=ch*8;
+      float a=(float)((c00>>sh)&255)*(1-tx)+(float)((c10>>sh)&255)*tx;
+      float b=(float)((c01>>sh)&255)*(1-tx)+(float)((c11>>sh)&255)*tx;
+      out|=(DWORD)(a*(1-ty)+b*ty+0.5f)<<sh; }
+    return out; }
+  return surf_texel(t,(int)(u*(float)t->w),(int)(v*(float)t->h)); }
+static DWORD tex_arg(Dev*d,DWORD sel,DWORD tex,DWORD diffuse,DWORD current){
+  DWORD v;
+  switch(sel&0xF){
+    case 2: v=tex; break;              /* TEXTURE */
+    case 1: v=current; break;          /* CURRENT */
+    case 3: v=d->rs[60]; break;        /* TFACTOR */
+    default: v=diffuse; break; }       /* DIFFUSE / SPECULAR */
+  if(sel&0x20){ DWORD a=v>>24;         /* ALPHAREPLICATE */
+    v=(a<<24)|(a<<16)|(a<<8)|a; }
+  if(sel&0x10)v^=0xFFFFFFFFL;          /* COMPLEMENT */
+  return v; }
+static DWORD tex_combine(DWORD op,DWORD a1,DWORD a2,DWORD a0,
+    DWORD da,DWORD ta,DWORD ca,DWORD fa){
+  DWORD out=0; int ch;
+  if(op==2)return a1;                  /* SELECTARG1 */
+  if(op==3)return a2;                  /* SELECTARG2 */
+  if(op==22||op==23)return a2;         /* BUMPENVMAP: no perturb yet */
+  if(op==24){                          /* DOTPRODUCT3 */
+    int s=0; DWORD v;
+    for(ch=0;ch<3;ch++){ int sh=ch*8;
+      s+=((int)((a1>>sh)&255)-128)*((int)((a2>>sh)&255)-128); }
+    s=s*4/255+128; if(s<0)s=0; if(s>255)s=255; v=(DWORD)s;
+    return (((a1>>24)*(a2>>24)/255)<<24)|(v<<16)|(v<<8)|v; }
+  for(ch=0;ch<4;ch++){ int sh=ch*8;
+    int x=(int)((a1>>sh)&255),y=(int)((a2>>sh)&255),
+        z=(int)((a0>>sh)&255),v;
+    switch(op){
+      case 5: v=x*y/255*2; break;                 /* MODULATE2X */
+      case 6: v=x*y/255*4; break;                 /* MODULATE4X */
+      case 7: v=x+y; break;                       /* ADD */
+      case 8: v=x+y-128; break;                   /* ADDSIGNED */
+      case 9: v=(x+y-128)*2; break;               /* ADDSIGNED2X */
+      case 10: v=x-y; break;                      /* SUBTRACT */
+      case 11: v=x+y-x*y/255; break;              /* ADDSMOOTH */
+      case 12: v=(x*(int)da+y*(255-(int)da))/255; break;
+      case 13: v=(x*(int)ta+y*(255-(int)ta))/255; break;
+      case 14: v=(x*(int)fa+y*(255-(int)fa))/255; break;
+      case 16: v=(x*(int)ca+y*(255-(int)ca))/255; break;
+      case 15: case 17:                           /* BLENDTEXTUREALPHAPM
+                                                     / PREMODULATE */
+        v=x+y*(255-(int)(a1>>24))/255; break;
+      case 18: v=(ch==3)?y:x+y*(int)(a1>>24)/255; break;
+      case 19: v=(ch==3)?x+y:x*y/255; break;
+      case 20: v=(ch==3)?y:x+y*(255-(int)(a1>>24))/255; break;
+      case 21: v=(ch==3)?x+y:x*(255-y)/255; break;
+      case 25: v=z+x*y/255; break;                /* MULTIPLYADD */
+      case 26: v=(z*x+(255-z)*y)/255; break;      /* LERP */
+      default: v=x*y/255; break; }                /* MODULATE */
+    if(v<0)v=0; if(v>255)v=255; out|=(DWORD)v<<sh; }
+  return out; }
+/* Integer fixed-point for the bump path: per-pixel float math
+ * in the shim escapes to the interpreter (x87 ops are not
+ * JIT-translated), so decode float bits with integer shifts.
+ * fbits_fixed(v,frac) = round-ish(value * 2^frac). */
+static int fbits_fixed(DWORD v,int frac){
+  int e=(int)((v>>23)&255)-127, sh; DWORD m; int r;
+  if(e<-30)return 0; if(e>20)e=20;
+  m=(v&0x7FFFFFL)|0x800000L; sh=e-23+frac;
+  r=(sh>=0)?(int)(m<<sh):(int)(m>>(-sh));
+  return (v&0x80000000L)?-r:r; }
+static int tex_addr_fixed(int u,DWORD mode){ /* u in 1/65536 */
+  if(mode==3){ if(u<0)return 0; if(u>65535)return 65535; return u; }
+  if(mode==2){ int t=u%131072; if(t<0)t+=131072;
+    return t>65536?131072-t:t; }              /* MIRROR */
+  u%=65536; if(u<0)u+=65536; return u; }      /* WRAP */
+static DWORD dev_sample_tex_perturbed(Dev*d,int stage,float fu,float fv,
+    int pdu,int pdv){ /* pdu/pdv in 1/65536 of UV */
+  Surface*t=(Surface*)d->tex[stage]; DWORD au,av; int u,v;
+  if(!t||!t->pixels||!t->w||!t->h)return 0xFFFFFFFF;
+  if(d->tss[stage][16]==2||d->tss[stage][17]==2) /* LINEAR: float path */
+    return dev_sample_tex(d,stage,
+      fu+(float)pdu/65536.0f,fv+(float)pdv/65536.0f);
+  au=d->tss[stage][13]?d->tss[stage][13]:d->tss[stage][12];
+  av=d->tss[stage][14]?d->tss[stage][14]:d->tss[stage][12];
+  { union{ float f; DWORD u; }cv; cv.f=fu; u=fbits_fixed(cv.u,16)+pdu;
+    cv.f=fv; v=fbits_fixed(cv.u,16)+pdv; }
+  u=tex_addr_fixed(u,au); v=tex_addr_fixed(v,av);
+  return surf_texel(t,u*(int)t->w/65536,v*(int)t->h/65536); }
+static DWORD dev_shade(Dev*d,DWORD diffuse,float*tu,float*tv){
+  DWORD current=diffuse; int stage; int pdu=0,pdv=0;
+  for(stage=0;stage<8;stage++){
+    DWORD cop=d->tss[stage][1],aop=d->tss[stage][4];
+    DWORD tex,arg1,arg2,arg0,rgb,alpha;
+    if(cop==1)break;                   /* DISABLE ends the chain */
+    if(stage>0&&cop==0)break;          /* unset above 0 = disabled */
+    if(stage==0&&cop==0&&!d->tex[0])continue; /* diffuse to stage 1 */
+    tex=(pdu||pdv)?dev_sample_tex_perturbed(d,stage,tu[stage],tv[stage],pdu,pdv)
+                   :dev_sample_tex(d,stage,tu[stage],tv[stage]);
+    pdu=0; pdv=0;
+    arg1=tex_arg(d,d->tss[stage][2],tex,diffuse,current);
+    arg2=tex_arg(d,d->tss[stage][3],tex,diffuse,current);
+    arg0=tex_arg(d,d->tss[stage][26],tex,diffuse,current);
+    rgb=tex_combine(cop?cop:4,arg1,arg2,arg0,
+      diffuse>>24,tex>>24,current>>24,d->rs[60]>>24)&0x00FFFFFF;
+    if(cop==22||cop==23){ /* bump: perturb next stage (fixed) */
+      int du=(int)(signed char)(tex>>16);   /* -128..127 */
+      int dv=(int)(signed char)(tex>>8);
+      /* offset(1/65536) = du/128 * M ; M fixed 1/256 */
+      pdu=2*(du*fbits_fixed(d->tss[stage][7],8)
+            +dv*fbits_fixed(d->tss[stage][9],8));
+      pdv=2*(du*fbits_fixed(d->tss[stage][8],8)
+            +dv*fbits_fixed(d->tss[stage][10],8));
+      if(cop==23){ int lum=fbits_fixed(d->tss[stage][22],8)*(int)(tex&255)/255
+          +fbits_fixed(d->tss[stage][23],8); int ch; DWORD scaled=0;
+        if(lum<0)lum=0; if(lum>256)lum=256;
+        for(ch=0;ch<3;ch++){ int sh=ch*8;
+          scaled|=(DWORD)(((rgb>>sh)&255)*(DWORD)lum/256)<<sh; }
+        rgb=scaled; } }
+    if(aop==1)alpha=current&0xFF000000;          /* DISABLE: pass */
+    else if(aop==0&&stage>0)alpha=current&0xFF000000;
+    else { DWORD aa1=tex_arg(d,d->tss[stage][5],tex,diffuse,current);
+      DWORD aa2=tex_arg(d,d->tss[stage][6],tex,diffuse,current);
+      DWORD aa0=tex_arg(d,d->tss[stage][27],tex,diffuse,current);
+      alpha=tex_combine(aop?aop:4,aa1,aa2,aa0,
+        diffuse>>24,tex>>24,current>>24,d->rs[60]>>24)&0xFF000000; }
+    current=alpha|rgb; }
+  return current; }
+
 /* ---- z-buffer (2026-12-21) ----
  * EnumZBufferFormats advertises D16/D32; the device keeps a float
  * depth buffer sized to the render target (allocated lazily,
  * cleared to the Clear z value, default 1.0). Depth test runs
  * only when the game enables it: D3DRENDERSTATE_ZENABLE(7)!=0,
  * ZFUNC(23) default LESSEQUAL, ZWRITEENABLE(14) default on until
- * explicitly set. Stencil is not stored yet (Clear stencil flag
- * is accepted and ignored). Painter-order titles that never set
+ * explicitly set. Painter-order titles that never set
  * ZENABLE see byte-identical raster behavior. */
 static float *dev_zbuf(Dev*d,Surface*s){
   if(!s||!s->w||!s->h)return NULL;
@@ -1276,6 +1462,49 @@ static float *dev_zbuf(Dev*d,Surface*s){
   d->zbuf=(float*)alloc(s->w*s->h*4); d->zw=s->w; d->zh=s->h;
   if(d->zbuf){ DWORD i,n=s->w*s->h; for(i=0;i<n;i++)d->zbuf[i]=1.0f; }
   return d->zbuf; }
+/* ---- stencil (2026-12-22) ----
+ * 8-bit stencil buffer sized to the render target, allocated
+ * lazily, cleared by D3DCLEAR_STENCIL(4) to the Clear stencil
+ * value. STENCILENABLE(52), STENCILFAIL(53)/STENCILZFAIL(54)/
+ * STENCILPASS(55) D3DSTENCILOP (KEEP1 ZERO2 REPLACE3 INCRSAT4
+ * DECRSAT5 INVERT6 INCR7 DECR8), STENCILFUNC(56) D3DCMP,
+ * STENCILREF(57), STENCILMASK(58), STENCILWRITEMASK(59).
+ * Defaults (set at CreateDevice): ops KEEP, func ALWAYS, ref 0,
+ * masks 0xFF. Test compares (ref&mask) against (stored&mask);
+ * ops write through the write mask. Order in dev_put: alpha
+ * test, stencil test (sfail op), depth test (zfail op), then
+ * pass op + fog/blend/write. EnumZBufferFormats also advertises
+ * D24S8. Single-sided only (D3D7 has no two-sided stencil). */
+static BYTE *dev_sbuf(Dev*d,Surface*s){
+  if(!s||!s->w||!s->h)return NULL;
+  if(d->sbuf&&d->sw==s->w&&d->sh==s->h)return d->sbuf;
+  if(d->sbuf)free_(d->sbuf);
+  d->sbuf=(BYTE*)alloc(s->w*s->h); d->sw=s->w; d->sh=s->h;
+  if(d->sbuf){ DWORD i,n=s->w*s->h; for(i=0;i<n;i++)d->sbuf[i]=0; }
+  return d->sbuf; }
+static int dev_cmp(DWORD fn,DWORD a,DWORD b){
+  switch(fn){
+    case 1: return 0;                 /* NEVER */
+    case 2: return a<b;               /* LESS */
+    case 3: return a==b;              /* EQUAL */
+    case 4: return a<=b;              /* LESSEQUAL */
+    case 5: return a>b;               /* GREATER */
+    case 6: return a!=b;              /* NOTEQUAL */
+    case 7: return a>=b;              /* GREATEREQUAL */
+    default: return 1; } }            /* ALWAYS */
+static void dev_stencil_op(Dev*d,BYTE*p,DWORD op){
+  DWORD v=*p, nv=v;
+  switch(op){
+    case 2: nv=0; break;                       /* ZERO */
+    case 3: nv=d->rs[57]&255; break;           /* REPLACE */
+    case 4: nv=v<255?v+1:255; break;           /* INCRSAT */
+    case 5: nv=v>0?v-1:0; break;               /* DECRSAT */
+    case 6: nv=(~v)&255; break;                /* INVERT */
+    case 7: nv=(v+1)&255; break;               /* INCR */
+    case 8: nv=(v-1)&255; break;               /* DECR */
+    default: return; }                         /* KEEP */
+  { DWORD wm=d->rs[59]&255;
+    *p=(BYTE)((v&~wm)|(nv&wm)); } }
 static int dev_zpass(Dev*d,Surface*s,int x,int y,float z){
   float *zb,*p; DWORD fn;
   if(!d->rs[7])return 1; /* ZENABLE off: painter order */
@@ -1293,9 +1522,235 @@ static int dev_zpass(Dev*d,Surface*s,int x,int y,float z){
     default: if(!(z<=*p))return 0; break; } /* LESSEQUAL */
   if(!d->zWriteSet||d->rs[14])*p=z;   /* ZWRITEENABLE */
   return 1; }
-static void dev_put(Dev*d,Surface*s,int x,int y,float z,DWORD argb){
-  if(dev_zpass(d,s,x,y,z)){ surf_put(s,x,y,argb); d->px++; } }
-static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
+/* ---- alpha test + blending (2026-12-22) ----
+ * ALPHATESTENABLE(15)/ALPHAREF(24)/ALPHAFUNC(25, D3DCMP) run
+ * before the depth test, so a discarded pixel writes no depth.
+ * ALPHABLENDENABLE(27) with SRCBLEND(19)/DESTBLEND(20) D3DBLEND
+ * factors (ZERO..SRCALPHASAT, BOTHSRCALPHA/BOTHINVSRCALPHA;
+ * defaults ONE/ZERO), per channel including alpha, clamped.
+ * Destination read via surf_texel (32/16/8bpp). */
+static int dev_alpha_pass(Dev*d,DWORD argb){
+  DWORD a=(argb>>24)&255, ref=d->rs[24]&255, fn=d->rs[25]?d->rs[25]:8;
+  if(!d->rs[15])return 1;
+  switch(fn){
+    case 1: return 0;                 /* NEVER */
+    case 2: return a<ref;             /* LESS */
+    case 3: return a==ref;            /* EQUAL */
+    case 4: return a<=ref;            /* LESSEQUAL */
+    case 5: return a>ref;             /* GREATER */
+    case 6: return a!=ref;            /* NOTEQUAL */
+    case 7: return a>=ref;            /* GREATEREQUAL */
+    default: return 1; } }            /* ALWAYS */
+static DWORD blend_factor(DWORD mode,DWORD src,DWORD dst,int sh){
+  DWORD sa=(src>>24)&255, da=(dst>>24)&255;
+  switch(mode){
+    case 1: return 0;                             /* ZERO */
+    case 3: return (src>>sh)&255;                 /* SRCCOLOR */
+    case 4: return 255-((src>>sh)&255);           /* INVSRCCOLOR */
+    case 5: return sa;                            /* SRCALPHA */
+    case 6: return 255-sa;                        /* INVSRCALPHA */
+    case 7: return da;                            /* DESTALPHA */
+    case 8: return 255-da;                        /* INVDESTALPHA */
+    case 9: return (dst>>sh)&255;                 /* DESTCOLOR */
+    case 10: return 255-((dst>>sh)&255);          /* INVDESTCOLOR */
+    case 11: return sh==24?255:(sa<255-da?sa:255-da); /* SRCALPHASAT */
+    default: return 255; } }                      /* ONE */
+static DWORD dev_blend(Dev*d,Surface*s,int x,int y,DWORD src){
+  DWORD dst=surf_texel(s,x,y), out=0, sm=d->rs[19], dm=d->rs[20];
+  int ch;
+  if(sm==12){ sm=5; dm=6; }           /* BOTHSRCALPHA */
+  else if(sm==13){ sm=6; dm=5; }      /* BOTHINVSRCALPHA */
+  if(!sm)sm=2; if(!dm)dm=1;           /* defaults ONE / ZERO */
+  for(ch=0;ch<4;ch++){ int sh=ch*8; DWORD v;
+    v=(((src>>sh)&255)*blend_factor(sm,src,dst,sh)
+      +((dst>>sh)&255)*blend_factor(dm,src,dst,sh))/255;
+    if(v>255)v=255; out|=v<<sh; }
+  return out; }
+/* ---- fog (2026-12-22) ----
+ * FOGENABLE(28), FOGCOLOR(34), FOGTABLEMODE(35)/FOGVERTEXMODE(140)
+ * D3DFOGMODE (EXP=1 EXP2=2 LINEAR=3; mode 0 with fog enabled is
+ * treated as LINEAR, titles often set only enable+start/end),
+ * FOGSTART(36)/FOGEND(37)/FOGDENSITY(38) float bits in rs,
+ * RANGEFOGENABLE(48). Vertex factor from eye-space distance
+ * (-ez, or radial range when RANGEFOGENABLE) for XYZ, from the
+ * specular alpha for XYZRHW (D3D pre-transformed convention;
+ * without specular, z is the distance). Factor interpolated
+ * across the primitive, mixed toward FOGCOLOR before blending,
+ * alpha unchanged. Defaults: start 0/end 1, density 1. */
+static float rs_float(Dev*d,int i){ union{ DWORD u; float f; }v;
+  v.u=d->rs[i]; return v.f; }
+static float fexp_neg(float x){ /* exp(-x), x>=0 */
+  int k; float r,p; union{ DWORD u; float f; }s;
+  if(x>80.0f)return 0.0f; if(x<=0.0f)return 1.0f;
+  k=(int)(x*1.44269504f); r=x-(float)k*0.69314718f;
+  p=1.0f-r*(1.0f-r*(0.5f-r*(0.16666667f-r*(0.04166667f-r*0.00833333f))));
+  s.u=(DWORD)(127-k)<<23; return p*s.f; }
+static float fsqrt_(float x){ union{ DWORD u; float f; }v; int i;
+  if(x<=0.0f)return 0.0f; v.f=x; v.u=(v.u>>1)+0x1FC00000;
+  for(i=0;i<4;i++)v.f=0.5f*(v.f+x/v.f); return v.f; }
+static float dev_fog_factor(Dev*d,float dist){
+  DWORD mode; float f,start,end,dens;
+  if(!d->rs[28])return 1.0f;
+  mode=d->rs[140]?d->rs[140]:d->rs[35]; if(!mode)mode=3;
+  if(dist<0.0f)dist=0.0f;
+  if(mode==1||mode==2){ dens=rs_float(d,38); if(dens<=0.0f)dens=1.0f;
+    f=(mode==1)?fexp_neg(dens*dist):fexp_neg(dens*dens*dist*dist); }
+  else { start=rs_float(d,36); end=rs_float(d,37);
+    if(end<=start){ if(start==0.0f&&end==0.0f)end=1.0f;
+      else return dist>=end?0.0f:1.0f; }
+    f=(end-dist)/(end-start); }
+  if(f<0.0f)f=0.0f; if(f>1.0f)f=1.0f; return f; }
+static DWORD dev_apply_fog(Dev*d,DWORD argb,float ff){
+  DWORD fog,out; int sh;
+  if(!d->rs[28]||ff>=1.0f)return argb;
+  fog=d->rs[34]; out=argb&0xFF000000;
+  for(sh=0;sh<24;sh+=8){
+    float v=ff*(float)((argb>>sh)&255)+(1.0f-ff)*(float)((fog>>sh)&255);
+    out|=((DWORD)(v+0.5f)&255)<<sh; }
+  return out; }
+/* ---- lighting (2026-12-22) ----
+ * LIGHTING(137, default on), SPECULARENABLE(29), AMBIENT(139),
+ * COLORVERTEX(141, default on), DIFFUSEMATERIALSOURCE(145)/
+ * SPECULARMATERIALSOURCE(146)/AMBIENTMATERIALSOURCE(147)/
+ * EMISSIVEMATERIALSOURCE(148): 0=COLOR1 vertex diffuse,
+ * 1=COLOR2 vertex specular, 2=MATERIAL. D3DLIGHT7 (104 bytes):
+ * type, diffuse/specular/ambient COLORVALUEs, position, direction,
+ * range, falloff, attenuation0..2, theta, phi. D3DMATERIAL7
+ * (68 bytes): diffuse/ambient/specular/emissive, power.
+ * Per-vertex in world space: emissive + ambient*(global ambient
+ * + sum light ambient*att) + sum att*spot*(diffuse*lightDiffuse*
+ * max(NdotL,0) + specular*lightSpecular*pow(max(NdotH,0),power)).
+ * Types 1=POINT 2=SPOT 3=DIRECTIONAL; direction is the direction
+ * the light travels, so L=-direction. Normals transformed by the
+ * world upper 3x3 and normalized (non-uniform scale approximated).
+ * Eye from the inverse view translation (LOCALVIEWER assumed).
+ * Only XYZ vertices with a normal are lit; XYZRHW and normal-less
+ * vertices keep their diffuse color, as before. */
+static float fln_(float x){ /* ln(x), 0<x<=1 */
+  union{ DWORD u; float f; }v; int e; float m,t,t2,s;
+  if(x<=0.0f)return -80.0f; if(x>=1.0f)return 0.0f;
+  v.f=x; e=(int)((v.u>>23)&255)-127; v.u=(v.u&0x7FFFFF)|0x3F800000; m=v.f;
+  t=(m-1.0f)/(m+1.0f); t2=t*t;
+  s=t*(1.0f+t2*(0.33333333f+t2*(0.2f+t2*0.14285714f)));
+  return (float)e*0.69314718f+2.0f*s; }
+static float fpow_(float x,float p){
+  if(x<=0.0f)return 0.0f; if(p<=0.0f||x>=1.0f)return 1.0f;
+  return fexp_neg(p*(-fln_(x))); }
+static void mat_src(Dev*d,DWORD rsIdx,const float*matCol,DWORD vdiff,
+    DWORD vspec,int hasd,int hass,float*out){
+  DWORD s=d->rs[rsIdx]; int i;
+  if(d->rs[141]&&s==0&&hasd){ DWORD c=vdiff;
+    out[0]=((c>>16)&255)/255.0f; out[1]=((c>>8)&255)/255.0f;
+    out[2]=(c&255)/255.0f; out[3]=((c>>24)&255)/255.0f; }
+  else if(d->rs[141]&&s==1&&hass){ DWORD c=vspec;
+    out[0]=((c>>16)&255)/255.0f; out[1]=((c>>8)&255)/255.0f;
+    out[2]=(c&255)/255.0f; out[3]=((c>>24)&255)/255.0f; }
+  else for(i=0;i<4;i++)out[i]=matCol[i]; }
+static DWORD dev_light_vertex(Dev*d,float*wp,float*nrm,DWORD vdiff,DWORD vspec,int hasd,int hass){
+  float*mat=(float*)d->material;
+  float md[4],ma[4],ms[4],me[4],acc[3],n[3],nl,eye[3];
+  float*view=(float*)d->mats[2]; int i,j;
+  mat_src(d,145,mat+0,vdiff,vspec,hasd,hass,md);
+  mat_src(d,147,mat+4,vdiff,vspec,hasd,hass,ma);
+  mat_src(d,146,mat+8,vdiff,vspec,hasd,hass,ms);
+  mat_src(d,148,mat+12,vdiff,vspec,hasd,hass,me);
+  for(i=0;i<3;i++)acc[i]=me[i]+ma[i]*(((d->rs[139]>>(16-8*i))&255)/255.0f);
+  nl=fsqrt_(nrm[0]*nrm[0]+nrm[1]*nrm[1]+nrm[2]*nrm[2]);
+  if(nl<=0.0f){ n[0]=0;n[1]=0;n[2]=1; } else
+    for(i=0;i<3;i++)n[i]=nrm[i]/nl;
+  for(j=0;j<3;j++)eye[j]=-(view[12]*view[j]+view[13]*view[4+j]
+                            +view[14]*view[8+j]);
+  for(i=0;i<16;i++){ float*L; DWORD type; float lv[3],dist,att,spot,ndl;
+    if(!d->lightEnable[i])continue;
+    L=(float*)d->lights[i]; type=*(DWORD*)L;
+    if(type==3){ lv[0]=-L[16]; lv[1]=-L[17]; lv[2]=-L[18];
+      dist=fsqrt_(lv[0]*lv[0]+lv[1]*lv[1]+lv[2]*lv[2]);
+      if(dist<=0.0f)continue;
+      lv[0]/=dist; lv[1]/=dist; lv[2]/=dist; att=1.0f; spot=1.0f; }
+    else if(type==1||type==2){
+      lv[0]=L[13]-wp[0]; lv[1]=L[14]-wp[1]; lv[2]=L[15]-wp[2];
+      dist=fsqrt_(lv[0]*lv[0]+lv[1]*lv[1]+lv[2]*lv[2]);
+      if(dist<=0.0f)continue;
+      if(L[19]>0.0f&&dist>L[19])continue; /* range */
+      lv[0]/=dist; lv[1]/=dist; lv[2]/=dist;
+      att=L[21]+L[22]*dist+L[23]*dist*dist;
+      att=(att>0.0f)?1.0f/att:1.0f; spot=1.0f;
+      if(type==2){ float dx=-L[16],dy=-L[17],dz=-L[18],dl,cosang;
+        float cosPhi,cosTheta;
+        dl=fsqrt_(dx*dx+dy*dy+dz*dz); if(dl<=0.0f)continue;
+        cosang=(lv[0]*dx+lv[1]*dy+lv[2]*dz)/dl;
+        /* theta/phi are full cone angles; compare cosines via
+         * cos(a/2)=sqrt((1+cos a)/2), cos a from fpow-free series
+         * is overkill: use small-angle-free identity with a
+         * polynomial cos. */
+        { float a=L[25]*0.5f; cosPhi=1.0f-a*a*(0.5f-a*a*0.04166667f); }
+        { float a=L[24]*0.5f; cosTheta=1.0f-a*a*(0.5f-a*a*0.04166667f); }
+        if(cosang<=cosPhi)continue;
+        if(cosang<cosTheta&&cosTheta>cosPhi){
+          float t=(cosang-cosPhi)/(cosTheta-cosPhi);
+          spot=fpow_(t,L[20]>0.0f?L[20]:1.0f); } } }
+    else continue;
+    for(j=0;j<3;j++)acc[j]+=ma[j]*L[9+j]*att;
+    ndl=n[0]*lv[0]+n[1]*lv[1]+n[2]*lv[2];
+    if(ndl>0.0f)for(j=0;j<3;j++)
+      acc[j]+=md[j]*L[1+j]*ndl*att*spot;
+    if(d->rs[29]&&ndl>0.0f){ float vv[3],hv[3],vd,hd,ndh,spec;
+      vv[0]=eye[0]-wp[0]; vv[1]=eye[1]-wp[1]; vv[2]=eye[2]-wp[2];
+      vd=fsqrt_(vv[0]*vv[0]+vv[1]*vv[1]+vv[2]*vv[2]);
+      if(vd>0.0f){ vv[0]/=vd; vv[1]/=vd; vv[2]/=vd;
+        hv[0]=lv[0]+vv[0]; hv[1]=lv[1]+vv[1]; hv[2]=lv[2]+vv[2];
+        hd=fsqrt_(hv[0]*hv[0]+hv[1]*hv[1]+hv[2]*hv[2]);
+        if(hd>0.0f){ ndh=(n[0]*hv[0]+n[1]*hv[1]+n[2]*hv[2])/hd;
+          spec=fpow_(ndh>0.0f?ndh:0.0f,mat[16]);
+          for(j=0;j<3;j++)acc[j]+=ms[j]*L[5+j]*spec*att*spot; } } } }
+  { DWORD out=((DWORD)(md[3]*255.0f+0.5f)&255)<<24;
+    for(i=0;i<3;i++){ float v=acc[i];
+      if(v<0.0f)v=0.0f; if(v>1.0f)v=1.0f;
+      out|=((DWORD)(v*255.0f+0.5f)&255)<<(16-8*i); }
+    return out; } }
+static void dev_put(Dev*d,Surface*s,int x,int y,float z,DWORD argb,float ff){
+  BYTE*sp=NULL;
+  if(!dev_alpha_pass(d,argb))return;
+  if(d->rs[52]){ BYTE*sb; /* STENCILENABLE */
+    if(x<0||y<0||x>=(int)s->w||y>=(int)s->h)return;
+    sb=dev_sbuf(d,s);
+    if(sb){ DWORD mask=d->rs[58]&255;
+      sp=&sb[y*s->w+x];
+      if(!dev_cmp(d->rs[56]?d->rs[56]:8,(d->rs[57]&255)&mask,*sp&mask)){
+        dev_stencil_op(d,sp,d->rs[53]); return; } } }
+  if(dev_zpass(d,s,x,y,z)){
+    if(sp)dev_stencil_op(d,sp,d->rs[55]);
+    argb=dev_apply_fog(d,argb,ff);
+    if(d->rs[27])argb=dev_blend(d,s,x,y,argb);
+    surf_put(s,x,y,argb); d->px++; }
+  else if(sp)dev_stencil_op(d,sp,d->rs[54]); }
+/* ---- user clip planes (2026-12-22) ----
+ * SetClipPlane(i, float[4]) planes are in world space (D3D7);
+ * CLIPPLANEENABLE(152) bit i enables plane i. rvtx_at stores
+ * cd[i]=a*x+b*y+c*z+d at the world-space position; keep cd>=0.
+ * Triangles Sutherland-Hodgman clip the polygon per enabled
+ * plane (attributes interpolated), lines clip the segment,
+ * points outside are dropped. XYZRHW (pre-transformed) vertices
+ * bypass user clip planes in D3D, so their cd stays +1. */
+static RVtx rvtx_lerp(RVtx a,RVtx b,float t){
+  RVtx r; int i;
+  r.x=a.x+(b.x-a.x)*t; r.y=a.y+(b.y-a.y)*t; r.z=a.z+(b.z-a.z)*t;
+  { int k; for(k=0;k<8;k++){ r.tu[k]=a.tu[k]+(b.tu[k]-a.tu[k])*t;
+      r.tv[k]=a.tv[k]+(b.tv[k]-a.tv[k])*t; } }
+  r.ff=a.ff+(b.ff-a.ff)*t; r.ok=1;
+  { DWORD al=(DWORD)(((a.c>>24)&255)+t*((int)((b.c>>24)&255)-(int)((a.c>>24)&255)));
+    DWORD rr=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
+    DWORD gg=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
+    DWORD bb=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
+    r.c=(al<<24)|(rr<<16)|(gg<<8)|bb; }
+  for(i=0;i<6;i++)r.cd[i]=a.cd[i]+(b.cd[i]-a.cd[i])*t;
+  return r; }
+static int dev_clip_any(Dev*d){ return (d->rs[152]&0x3F)!=0; }
+static int dev_clip_out(Dev*d,RVtx a){
+  int i; for(i=0;i<6;i++)
+    if((d->rs[152]>>i)&1){ if(a.cd[i]<0)return 1; }
+  return 0; }
+static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   float minx=a.x,maxx=a.x,miny=a.y,maxy=a.y,area;
   if(!a.ok||!b.ok||!c.ok)return;
   int x0,x1,y0,y1,x,y;
@@ -1317,9 +1772,30 @@ static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
     r=(DWORD)(w0*((a.c>>16)&255)+w1*((b.c>>16)&255)+w2*((c.c>>16)&255));
     g=(DWORD)(w0*((a.c>>8)&255)+w1*((b.c>>8)&255)+w2*((c.c>>8)&255));
     bl=(DWORD)(w0*(a.c&255)+w1*(b.c&255)+w2*(c.c&255));
-    dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,
-      0xFF000000|(r<<16)|(g<<8)|bl); } }
-static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
+    { DWORD al=(DWORD)(w0*((a.c>>24)&255)+w1*((b.c>>24)&255)+w2*((c.c>>24)&255));
+      float tu[8],tv[8]; int k;
+      for(k=0;k<8;k++){ tu[k]=w0*a.tu[k]+w1*b.tu[k]+w2*c.tu[k];
+        tv[k]=w0*a.tv[k]+w1*b.tv[k]+w2*c.tv[k]; }
+      dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,
+        dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
+        w0*a.ff+w1*b.ff+w2*c.ff); } } }
+static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
+  RVtx poly[9],next[9]; int n=3,i,j;
+  if(!dev_clip_any(d)){ dev_tri_raw(d,s,a,b,c); return; }
+  poly[0]=a; poly[1]=b; poly[2]=c;
+  for(i=0;i<6&&n>0;i++){
+    int m=0;
+    if(!((d->rs[152]>>i)&1))continue;
+    for(j=0;j<n;j++){
+      RVtx cur=poly[j],nxt=poly[(j+1)%n];
+      int cin=cur.cd[i]>=0,nin=nxt.cd[i]>=0;
+      if(cin)next[m++]=cur;
+      if(cin!=nin){
+        float t=cur.cd[i]/(cur.cd[i]-nxt.cd[i]);
+        next[m++]=rvtx_lerp(cur,nxt,t); } }
+    n=m; for(j=0;j<n;j++)poly[j]=next[j]; }
+  for(j=1;j+1<n;j++)dev_tri_raw(d,s,poly[0],poly[j],poly[j+1]); }
+static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
   float dx=b.x-a.x,dy=b.y-a.y; int steps,i;
   if(!a.ok||!b.ok)return;
   float adx=dx<0?-dx:dx,ady=dy<0?-dy:dy;
@@ -1328,23 +1804,44 @@ static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
     DWORD r=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
     DWORD g=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
     DWORD bl=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
-    dev_put(d,s,(int)(a.x+dx*t),(int)(a.y+dy*t),a.z+(b.z-a.z)*t,
-      0xFF000000|(r<<16)|(g<<8)|bl); } }
+    { DWORD al=(DWORD)(((a.c>>24)&255)+t*((int)((b.c>>24)&255)-(int)((a.c>>24)&255)));
+      float tu[8],tv[8]; int k;
+      for(k=0;k<8;k++){ tu[k]=a.tu[k]+(b.tu[k]-a.tu[k])*t;
+        tv[k]=a.tv[k]+(b.tv[k]-a.tv[k])*t; }
+      dev_put(d,s,(int)(a.x+dx*t),(int)(a.y+dy*t),a.z+(b.z-a.z)*t,
+        dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
+        a.ff+(b.ff-a.ff)*t); } } }
+static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
+  int i;
+  if(dev_clip_any(d))for(i=0;i<6;i++){
+    float da,db;
+    if(!((d->rs[152]>>i)&1))continue;
+    da=a.cd[i]; db=b.cd[i];
+    if(da<0&&db<0)return;
+    if(da<0)a=rvtx_lerp(a,b,da/(da-db));
+    else if(db<0)b=rvtx_lerp(a,b,da/(da-db)); }
+  dev_line_raw(d,s,a,b); }
 /* FVF stride/diffuse offset. *tl=1: D3DFVF_XYZRHW pre-transformed;
  * *tl=0: D3DFVF_XYZ untransformed (world/view/proj + viewport below).
  * Blended XYZBn positions still count only. Texcoord sets assumed
  * 2 floats each (FVF texture-format size codes not parsed yet). */
-static int fvf_parse(DWORD fvf,int*stride,int*coff,int*tl){
+static int fvf_parse(DWORD fvf,int*stride,int*coff,int*tl,int*toff,int*soff,int*noff){
   int n; DWORD pos=fvf&0x00E;
   if(pos==0x004){n=4;*tl=1;}       /* XYZRHW */
   else if(pos==0x002){n=3;*tl=0;}  /* XYZ */
   else return 0;
-  if(fvf&0x010)n+=3; /* NORMAL */
+  *noff=(fvf&0x010)?n*4:-1; /* NORMAL */
+  if(fvf&0x010)n+=3;
   if(fvf&0x020)n+=1; /* PSIZE */
   *coff=(fvf&0x040)?n*4:-1; /* DIFFUSE */
   if(fvf&0x040)n+=1;
-  if(fvf&0x080)n+=1; /* SPECULAR */
-  n+=((fvf>>8)&0xF)*2;
+  *soff=(fvf&0x080)?n*4:-1; /* SPECULAR (fog factor in alpha) */
+  if(fvf&0x080)n+=1;
+  { int i,sets=(fvf>>8)&0xF; /* texcoord sets, size codes
+     * D3DFVF_TEXCOORDSIZE: 0=2 floats,1=3,2=4,3=1 */
+    static const BYTE tsz[4]={2,3,4,1};
+    *toff=sets?n*4:-1;
+    for(i=0;i<sets;i++)n+=tsz[(fvf>>(16+2*i))&3]; }
   *stride=n*4; return 1; }
 /* D3DTRANSFORMSTATETYPE -> mats slot. WORLD is 256 (WORLD1..3
  * 257..259), VIEW 2, PROJECTION 3, TEXTURE0..7 16..23; the old
@@ -1357,16 +1854,107 @@ static int mat_slot(DWORD type){
 static void mat_apply(const float*m,float*p){ /* row-vector p*=M */
   float x=p[0],y=p[1],z=p[2],w=p[3]; int j;
   for(j=0;j<4;j++)p[j]=x*m[j]+y*m[4+j]+z*m[8+j]+w*m[12+j]; }
+/* ---- texture transform + texcoord generation, per stage ----
+ * TSS TEXTURETRANSFORMFLAGS(24): low byte COUNT1..4 (0=disable),
+ * 0x100 PROJECTED divides u,v by the last transformed component
+ * (w' for COUNT3, q' for COUNT4). Input vector is (u,0,0,1) /
+ * (u,v,0,1) / (u,v,w,1) / (u,v,w,q) by count, row-vector times
+ * the D3DTS_TEXTUREn matrix (mats slot 8+stage).
+ * TSS TEXCOORDINDEX(11):
+ * low 16 bits select the FVF texcoord set; high bits
+ * D3DTSS_TCI_* generate coords instead of the vertex set:
+ * CAMERASPACENORMAL 0x00010000, CAMERASPACEPOSITION 0x00020000,
+ * CAMERASPACEREFLECTIONVECTOR 0x00030000 (camera-space, computed
+ * in rvtx_at after VIEW; generated coords then go through the
+ * texture transform like vertex coords). XYZRHW vertices have no
+ * camera space, so generation is skipped for them. */
+static int tex_set_size(DWORD fvf,int set){
+  static const BYTE tsz[4]={2,3,4,1};
+  return tsz[(fvf>>(16+2*set))&3]; }
+static void dev_tex_xform(Dev*d,int stage,float*tc,int ncomp){
+  DWORD fl=d->tss[stage][24]; int cnt=(int)(fl&0xFF),i;
+  float in[4],out[4];
+  if(!cnt||cnt>4)return;
+  for(i=0;i<4;i++)
+    in[i]=(i<cnt&&i<ncomp)?tc[i]:(i==3?1.0f:0.0f);
+  for(i=0;i<4;i++)out[i]=in[i];
+  mat_apply((float*)d->mats[8+stage],out); /* TEXTUREn */
+  if((fl&0x100)&&cnt>=3){ float q=out[cnt-1];
+    if(q!=0.0f){ out[0]/=q; out[1]/=q; } }
+  tc[0]=out[0];
+  if(cnt>1)tc[1]=out[1]; }
 static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
-    DWORD i){
+    int toff,int soff,int noff,DWORD i){
   float*f=(float*)(v+i*stride); RVtx r; r.ok=1;
   r.c=(coff>=0)?*(DWORD*)((BYTE*)f+coff):0xFFFFFFFF;
-  if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2]; return r; }
+  { int stage; for(stage=0;stage<8;stage++){
+    float tc4[4]={0,0,0,1}; int tcn=0;
+    DWORD tci=d->tss[stage][11]&0xFFFF0000L;
+    r.tu[stage]=0; r.tv[stage]=0;
+    if(d->tss[stage][1]==1)break;
+    if(stage>0&&!d->tss[stage][1])break;
+    if(tci&&!tl)continue; /* generated after VIEW below */
+    if(toff>=0){ int set=(int)(d->tss[stage][11]&0xFFFF);
+      int sets=(int)((d->curFvf>>8)&0xF),off=toff,k;
+      if(set<sets){ float*tc; int k2;
+        for(k=0;k<set;k++)off+=tex_set_size(d->curFvf,k)*4;
+        tcn=tex_set_size(d->curFvf,set);
+        tc=(float*)((BYTE*)f+off);
+        for(k2=0;k2<tcn&&k2<4;k2++)tc4[k2]=tc[k2]; } }
+    dev_tex_xform(d,stage,tc4,tcn?tcn:2);
+    r.tu[stage]=tc4[0]; r.tv[stage]=tc4[1]; } }
+  { int i; for(i=0;i<6;i++)r.cd[i]=1.0f; }
+  if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2];
+    r.ff=(soff>=0)?(float)((*(DWORD*)((BYTE*)f+soff)>>24)&255)/255.0f
+                  :dev_fog_factor(d,r.z);
+    return r; }
   { float p[4]; DWORD*vp=(DWORD*)d->viewport;
     float vx=0,vy=0,vw=(float)s->w,vh=(float)s->h,minz=0,maxz=1;
     p[0]=f[0]; p[1]=f[1]; p[2]=f[2]; p[3]=1.0f;
     mat_apply((float*)d->mats[4],p); /* WORLD */
+    if(d->rs[152]&0x3F){ int i; /* clip distances, world space */
+      for(i=0;i<6;i++){ float*pl=(float*)d->clipPlanes[i];
+        r.cd[i]=pl[0]*p[0]+pl[1]*p[1]+pl[2]*p[2]+pl[3]; } }
+    if(noff>=0&&d->rs[137]){ float*nf=(float*)((BYTE*)f+noff);
+      float*wm=(float*)d->mats[4]; float wn[3]; int j;
+      for(j=0;j<3;j++)wn[j]=nf[0]*wm[j]+nf[1]*wm[4+j]+nf[2]*wm[8+j];
+      r.c=dev_light_vertex(d,p,wn,r.c,
+        (soff>=0)?*(DWORD*)((BYTE*)f+soff):0,coff>=0,soff>=0); }
     mat_apply((float*)d->mats[2],p); /* VIEW */
+    r.ff=dev_fog_factor(d,d->rs[48]
+      ?fsqrt_(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]):-p[2]);
+    { int stage; for(stage=0;stage<8;stage++){
+      DWORD tci=d->tss[stage][11]&0xFFFF0000L;
+      if(d->tss[stage][1]==1)break;
+      if(stage>0&&!d->tss[stage][1])break;
+      if(!tci)continue;
+      { float gen[4]={0,0,0,1}; int gn=3;
+      if(tci==0x00020000L){ /* CAMERASPACEPOSITION */
+        gen[0]=p[0]; gen[1]=p[1]; gen[2]=p[2]; }
+      else if(tci==0x00010000L||tci==0x00030000L){
+        float cn[3]={0,0,1};
+        if(noff>=0){ float*nf=(float*)((BYTE*)f+noff);
+          float*wm=(float*)d->mats[4]; float*vm=(float*)d->mats[2];
+          float wn[3],ln; int j;
+          for(j=0;j<3;j++)
+            wn[j]=nf[0]*wm[j]+nf[1]*wm[4+j]+nf[2]*wm[8+j];
+          for(j=0;j<3;j++)
+            cn[j]=wn[0]*vm[j]+wn[1]*vm[4+j]+wn[2]*vm[8+j];
+          ln=fsqrt_(cn[0]*cn[0]+cn[1]*cn[1]+cn[2]*cn[2]);
+          if(ln>0){ cn[0]/=ln; cn[1]/=ln; cn[2]/=ln; } }
+        if(tci==0x00010000L){ /* CAMERASPACENORMAL */
+          gen[0]=cn[0]; gen[1]=cn[1]; gen[2]=cn[2]; }
+        else { /* CAMERASPACEREFLECTIONVECTOR: R=2(N.V)N-V,
+                  V = unit vector from vertex to camera origin */
+          float vl=fsqrt_(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);
+          float vx=0,vy=0,vz=1,ndv; int j;
+          if(vl>0){ vx=-p[0]/vl; vy=-p[1]/vl; vz=-p[2]/vl; }
+          ndv=cn[0]*vx+cn[1]*vy+cn[2]*vz;
+          gen[0]=2*ndv*cn[0]-vx; gen[1]=2*ndv*cn[1]-vy;
+          gen[2]=2*ndv*cn[2]-vz; (void)j; } }
+      else gn=0;
+      if(gn){ dev_tex_xform(d,stage,gen,gn);
+        r.tu[stage]=gen[0]; r.tv[stage]=gen[1]; } } } }
     mat_apply((float*)d->mats[3],p); /* PROJECTION */
     if(p[3]<=0.000001f){ r.ok=0; r.x=r.y=r.z=0; return r; }
     p[0]/=p[3]; p[1]/=p[3]; p[2]/=p[3];
@@ -1379,35 +1967,36 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
   return r; }
 static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
     WORD*idx,DWORD icount){
-  Surface*s=(Surface*)d->surf; int stride,coff,tl;
+  Surface*s=(Surface*)d->surf; int stride,coff,tl,toff,soff,noff;
   DWORD i,n=idx?icount:count;
   if(!s||!s->pixels||!v)return;
-  if(!fvf_parse(fvf,&stride,&coff,&tl)){
+  d->curFvf=fvf;
+  if(!fvf_parse(fvf,&stride,&coff,&tl,&toff,&soff,&noff)){
     if(d->draws<4)lognum("Dev draw unsupported fvf=",(LONG)fvf); return; }
   if(t==1){ /* POINTLIST */
-    for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i);
-      if(a.ok)dev_put(d,s,(int)a.x,(int)a.y,a.z,a.c); } }
+    for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i);
+      if(a.ok&&!dev_clip_out(d,a))dev_put(d,s,(int)a.x,(int)a.y,a.z,dev_shade(d,a.c,a.tu,a.tv),a.ff); } }
   else if(t==2){ /* LINELIST */
-    for(i=0;i+1<n;i+=2)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); }
+    for(i=0;i+1<n;i+=2)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1)); }
   else if(t==3){ /* LINESTRIP */
-    for(i=0;i+1<n;i++)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); }
+    for(i=0;i+1<n;i++)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1)); }
   else if(t==4){ /* TRIANGLELIST */
-    for(i=0;i+2<n;i+=3)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+2]:i+2)); }
+    for(i=0;i+2<n;i+=3)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+2]:i+2)); }
   else if(t==5){ /* TRIANGLESTRIP */
-    for(i=0;i+2<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+2]:i+2)); }
+    for(i=0;i+2<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+2]:i+2)); }
   else if(t==6){ /* TRIANGLEFAN */
-    for(i=1;i+1<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[0]:0),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); } }
+    for(i=1;i+1<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[0]:0),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1)); } }
 static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
     DWORD color,float z,DWORD stencil){Dev*d=self; Surface*s=(Surface*)d->surf;
-  (void)stencil; /* no stencil storage yet */
+
   if(d->clears<4||(d->clears&1023)==0){
     lognum("Dev_Clear n=",(LONG)n); lognum("Dev_Clear flags=",(LONG)flags);
     lognum("Dev_Clear color=",(LONG)color); }
@@ -1426,6 +2015,17 @@ static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
           for(y=y1;y<y2;y++)for(x=x1;x<x2;x++)zb[y*s->w+x]=z; } }
       else { DWORD i,cnt=s->w*s->h;
         for(i=0;i<cnt;i++)zb[i]=z; } } }
+  if(s&&(flags&4)){ BYTE*sb=dev_sbuf(d,s); /* D3DCLEAR_STENCIL */
+    if(sb){ BYTE v=(BYTE)(stencil&255);
+      if(rects&&n){ DWORD i; LONG*r=(LONG*)rects;
+        for(i=0;i<n;i++){ LONG x,y,x1=r[i*4],y1=r[i*4+1],
+            x2=r[i*4+2],y2=r[i*4+3];
+          if(x1<0)x1=0; if(y1<0)y1=0;
+          if(x2>(LONG)s->w)x2=(LONG)s->w;
+          if(y2>(LONG)s->h)y2=(LONG)s->h;
+          for(y=y1;y<y2;y++)for(x=x1;x<x2;x++)sb[y*s->w+x]=v; } }
+      else { DWORD i,cnt=s->w*s->h;
+        for(i=0;i<cnt;i++)sb[i]=v; } } }
   d->clears++; return DD_OK;}
 static HRESULT WINAPI Dev_SetTransform(void*self,DWORD type,void*mat){
   Dev*d=self; int sl=mat_slot(type);
@@ -1563,6 +2163,15 @@ static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
   d->vt=dev_vt; d->ref=1; d->surf=surf;
   for(i=0;i<16;i++){ d->mats[i][0]=0x3F800000L; d->mats[i][5]=0x3F800000L;
     d->mats[i][10]=0x3F800000L; d->mats[i][15]=0x3F800000L; }
+  d->rs[53]=1; d->rs[54]=1; d->rs[55]=1; /* stencil ops KEEP */
+  d->rs[56]=8; /* STENCILFUNC ALWAYS */
+  d->rs[58]=0xFF; d->rs[59]=0xFF; /* stencil masks */
+  d->rs[137]=1; /* LIGHTING default on */
+  d->rs[141]=1; /* COLORVERTEX default on */
+  { int st; for(st=0;st<8;st++){ d->tss[st][2]=2; d->tss[st][3]=1;
+      d->tss[st][5]=2; d->tss[st][6]=1; } } /* TEXTURE/CURRENT */
+  { float*mt=(float*)d->material; int j;
+    for(j=0;j<4;j++){ mt[j]=1.0f; mt[4+j]=1.0f; } }
   *out=d; return DD_OK;
 }
 static HRESULT WINAPI D3D_CreateDevice3(void*self,const void*clsid,
@@ -1613,10 +2222,13 @@ static HRESULT WINAPI D3D_EnumZBufferFormats(void*self,const void*guid,
     void*cb,void*ctx){ static DWORD fmt[8]; int k;
   (void)self;(void)guid; logmsg("D3D_EnumZBufferFormats\n");
   if(!cb)return DDERR_INVALIDPARAMS;
-  for(k=0;k<2;k++){ int i; for(i=0;i<8;i++)fmt[i]=0;
+  for(k=0;k<3;k++){ int i; for(i=0;i<8;i++)fmt[i]=0;
     fmt[0]=32; fmt[1]=0x400; /* DDPF_ZBUFFER */
     if(k==0){ fmt[3]=16; fmt[5]=0x0000FFFFL; }
-    else { fmt[3]=32; fmt[5]=0xFFFFFFFFL; }
+    else if(k==1){ fmt[3]=32; fmt[5]=0xFFFFFFFFL; }
+    else { fmt[1]=0x400|0x40000; /* +DDPF_STENCILBUFFER, D24S8 */
+      fmt[3]=32; fmt[4]=8; fmt[5]=0x00FFFFFFL;
+      fmt[6]=0xFF000000L; }
     if(((PFN_ZFmtCb)cb)(fmt,ctx)!=DD_OK)break; }
   return DD_OK; }
 static void *d3d_vt7[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
