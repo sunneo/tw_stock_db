@@ -475,6 +475,29 @@ function patchCloudflareWording(root) {
     updateLabel.textContent = text;
   }
 
+  // 版本特性：這一版（遠端最新）＋前一版（manifest 的 history[0]）。舊的版本清單沒有 history 時只顯示這一版。
+  function releaseNotesHtml(info) {
+    const esc = (s) => String(s).replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+    const section = (label, ver, notes) => `<div style="font-weight:bold; margin:0 0 4px 0;">${label}（v${esc(ver || "?")}）</div>` +
+      `<div style="color:#93a4b7; white-space:pre-wrap; line-height:1.5; margin:0 0 12px 0;">${esc(notes || "（沒有說明）")}</div>`;
+    const prev = Array.isArray(info.history) ? info.history[0] : null;
+    return section("這一版特性", info.remoteVersion, info.notes) + (prev ? section("前一版特性", prev.version, prev.notes) : "");
+  }
+
+  // 已是最新版本時，在按鈕下面列出版本特性；點別處關閉
+  function showReleaseNotesPanel(info) {
+    const old = document.getElementById("update-notes-panel");
+    if (old) old.remove();
+    const r = updateBtn.getBoundingClientRect();
+    const panel = document.createElement("div");
+    panel.id = "update-notes-panel";
+    panel.style.cssText = `position:fixed; top:${Math.round(r.bottom + 6)}px; right:${Math.max(8, Math.round(window.innerWidth - r.right))}px; z-index:1000002; width:min(400px,90vw); max-height:60vh; overflow-y:auto; background:#161b22; color:#e5e7eb; border:1px solid #30363d; border-radius:10px; padding:14px 16px; font-size:13px; font-family:inherit; box-shadow:0 8px 24px rgba(0,0,0,0.45);`;
+    panel.innerHTML = releaseNotesHtml(info);
+    document.body.appendChild(panel);
+    const away = (e) => { if (panel.contains(e.target)) return; panel.remove(); document.removeEventListener("mousedown", away, true); };
+    document.addEventListener("mousedown", away, true);
+  }
+
   // 跟showSecretsDialog/showAddFolderDialog同一種手刻modal寫法（全螢幕
   // 半透明遮罩+置中卡片、z-index 1000002蓋過.ai-advanced-overlay），
   // 顯示遠端manifest.json帶的version/notes/變動檔案清單，使用者確認後
@@ -495,7 +518,7 @@ function patchCloudflareWording(root) {
     const box = document.createElement("div");
     box.style.cssText = "background:#161b22; color:#e5e7eb; border:1px solid #30363d; border-radius:10px; padding:20px 22px; width:min(460px,90vw); max-height:80vh; display:flex; flex-direction:column; font-size:13px; font-family:inherit;";
     const escapeHtml = (s) => String(s).replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
-    const notesHtml = info.notes ? `<p style="color:#93a4b7; white-space:pre-wrap; line-height:1.5; margin:0 0 14px 0;">${escapeHtml(info.notes)}</p>` : "";
+    const notesHtml = releaseNotesHtml(info);
     box.innerHTML = `
       <div style="font-weight:bold; font-size:15px; margin-bottom:10px; flex:0 0 auto;">⬆️ 發現新版本</div>
       <div style="overflow-y:auto; flex:1 1 auto; min-height:0;">
@@ -574,7 +597,7 @@ function patchCloudflareWording(root) {
         if (updateDot) updateDot.style.display = "none";
         setUpdateBtnLabel(UPDATE_IDLE_LABEL);
         console.log(`[live-update] 已是最新版本（${info.currentVersion || "?"}）`);
-        if (!silent) { setUpdateBtnLabel(`✅ 已是最新版本（v${info.currentVersion || "?"}）`); setTimeout(() => setUpdateBtnLabel(UPDATE_IDLE_LABEL), 4000); }
+        if (!silent) { showReleaseNotesPanel(info); setUpdateBtnLabel(`✅ 已是最新版本（v${info.currentVersion || "?"}）`); setTimeout(() => setUpdateBtnLabel(UPDATE_IDLE_LABEL), 4000); }
       }
     } catch (err) {
       // tw_stock_db客製: 跟festival theme同一種「下載失敗就靜默、不影響

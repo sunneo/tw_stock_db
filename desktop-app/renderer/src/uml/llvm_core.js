@@ -1,6 +1,6 @@
 /* UML → LLVM IR → WebAssembly（wasm32-wasi）（FaLlvm）。設計見 DESIGN.uml-framework.md 的「LLVM IR」一節。
  *
- * 範圍（第一版，刻意小）：結構、函式、i1／i8／i32／i64／double、指標、字串常數、全域變數、if／迴圈（br）、直接呼叫、記憶體讀寫、整數與浮點運算、型別轉換。
+ * 範圍（第一版，刻意小）：結構、函式、i1／i8／i16／i32／i64／double、指標、字串常數、全域變數、if／迴圈（br）、直接呼叫、記憶體讀寫、整數與浮點運算、型別轉換。
  *   不做：繼承的虛擬呼叫、例外、容器、浮點以外的 float、phi（產生器用 alloca／load／store，跟 clang -O0 一樣）。
  * 為什麼自己寫 IR → wasm：使用者的機器不一定有 clang／llc，網頁版更沒有。IR 是我們自己產生的、範圍很小，所以：
  *   ① fromModel：UML → IR 文字（類別→struct、操作→函式、使用案例→會依序呼叫的函式、_start）＋預期的輸出（執行軌跡）。
@@ -21,7 +21,7 @@
     // 型別
     // =====================================================================
     const T = {
-        i1: { k: 'int', bits: 1 }, i8: { k: 'int', bits: 8 }, i32: { k: 'int', bits: 32 }, i64: { k: 'int', bits: 64 }, float: { k: 'float' }, double: { k: 'double' }, void: { k: 'void' }, ptr: { k: 'ptr', to: null }
+        i1: { k: 'int', bits: 1 }, i8: { k: 'int', bits: 8 }, i16: { k: 'int', bits: 16 }, i32: { k: 'int', bits: 32 }, i64: { k: 'int', bits: 64 }, float: { k: 'float' }, double: { k: 'double' }, void: { k: 'void' }, ptr: { k: 'ptr', to: null }
     };
     const ptrTo = (to) => ({ k: 'ptr', to });
     function typeStr(t) {
@@ -41,7 +41,7 @@
         } else if (s[i] === '%') {
             const m = /^%([\w.$-]+)/.exec(s.slice(i)); if (!m) throw new Error('型別名稱格式錯誤：' + s); i += m[0].length; t = { k: 'named', name: m[1] };
         } else {
-            const m = /^(i1|i8|i32|i64|float|double|void|ptr)\b/.exec(s.slice(i)); if (!m) throw new Error('不支援的型別：' + s.slice(i, i + 12)); i += m[0].length; t = T[m[1]];
+            const m = /^(i16|i1|i8|i32|i64|float|double|void|ptr)\b/.exec(s.slice(i)); if (!m) throw new Error('不支援的型別：' + s.slice(i, i + 12)); i += m[0].length; t = T[m[1]];
         }
         for (;;) { let j = i; while (s[j] === ' ') j++; if (s[j] === '*') { t = ptrTo(t); i = j + 1; } else break; }
         return { ty: t, end: i };
@@ -158,7 +158,7 @@
     function layout(mod, t) {
         t = resolve(mod, t);
         switch (t.k) {
-            case 'int': return t.bits <= 8 ? { size: 1, align: 1 } : t.bits === 32 ? { size: 4, align: 4 } : { size: 8, align: 8 };
+            case 'int': return t.bits <= 8 ? { size: 1, align: 1 } : t.bits === 16 ? { size: 2, align: 2 } : t.bits === 32 ? { size: 4, align: 4 } : { size: 8, align: 8 };
             case 'double': return { size: 8, align: 8 };
             case 'float': return { size: 4, align: 4 };
             case 'ptr': return { size: 4, align: 4 };
@@ -179,7 +179,7 @@
     // 主機函式庫（host import）：IR 宣告了這些函式、又沒有自己定義，就編成 wasm 匯入（模組 env），由執行端用 JS 實作（SDL2、OpenGL、GTK3、printf…，見 llvm_host.js）。
     // registerHost({ 名字: { params:['ptr','i32|i64'（size_t 兩種都收）,…], ret:'i32', varargs:false, async:false } })；可變參數函式在 wasm 端多收一個最後的指標（指向 8 位元組對齊的引數緩衝區）。
     const HOST = {};
-    const TYPE_BY_NAME = { i1: T.i1, i8: T.i8, i32: T.i32, i64: T.i64, float: T.float, double: T.double, void: T.void, ptr: T.ptr };
+    const TYPE_BY_NAME = { i1: T.i1, i8: T.i8, i16: T.i16, i32: T.i32, i64: T.i64, float: T.float, double: T.double, void: T.void, ptr: T.ptr };
     function registerHost(table) { for (const name of Object.keys(table)) { const sg = table[name]; HOST[name] = { params: sg.params.map((n) => TYPE_BY_NAME[String(n).split('|')[0]]), alts: sg.params.map((n) => String(n).split('|').map((x) => TYPE_BY_NAME[x])), ret: TYPE_BY_NAME[String(sg.ret || 'void').split('|')[0]], retAlts: String(sg.ret || 'void').split('|').map((x) => TYPE_BY_NAME[x]), varargs: !!sg.varargs, async: !!sg.async }; } }
     function unregisterHost(names) { for (const n of names) delete HOST[n]; }
     const isImport = (name) => !!(WASI[name] || HOST[name]);
@@ -379,8 +379,8 @@
         function emitInst(i) {
             switch (i.op) {
                 case 'alloca': return;
-                case 'load': { push(i.ptr, i.ptrTy); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x2d, 0, 0); else if (w === 'i32') emit(0x28, 0, 0); else if (w === 'i64') emit(0x29, 0, 0); else if (w === 'f32') emit(0x2a, 0, 0); else emit(0x2b, 0, 0); setRes(i); return; }
-                case 'store': { push(i.ptr, i.ptrTy); push(i.val, i.ty); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x3a, 0, 0); else if (w === 'i32') emit(0x36, 0, 0); else if (w === 'i64') emit(0x37, 0, 0); else if (w === 'f32') emit(0x38, 0, 0); else emit(0x39, 0, 0); return; }
+                case 'load': { push(i.ptr, i.ptrTy); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x2d, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x2f, 0, 0); else if (w === 'i32') emit(0x28, 0, 0); else if (w === 'i64') emit(0x29, 0, 0); else if (w === 'f32') emit(0x2a, 0, 0); else emit(0x2b, 0, 0); setRes(i); return; }
+                case 'store': { push(i.ptr, i.ptrTy); push(i.val, i.ty); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x3a, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x3b, 0, 0); else if (w === 'i32') emit(0x36, 0, 0); else if (w === 'i64') emit(0x37, 0, 0); else if (w === 'f32') emit(0x38, 0, 0); else emit(0x39, 0, 0); return; }
                 case 'getelementptr': {
                     push(i.base, i.baseTy); let cur = i.ty; let cst = 0; const dyn = [];
                     const step = (ix, size) => { if (ix.v.k === 'int') cst += Number(ix.v.v) * size; else dyn.push([ix, size]); };
@@ -398,7 +398,7 @@
                 case 'trunc': { push(i.v, i.from); if (wt(i.from) === 'i64') emit(0xa7); const tb = resolve(mod, i.to).bits; if (tb < 32) emit(OP.i32_const, sleb((1 << tb) - 1), 0x71); setRes(i); return; }
                 case 'sitofp': { push(i.v, i.from); const f32 = wt(i.to) === 'f32'; emit(wt(i.from) === 'i64' ? (f32 ? 0xb4 : 0xb9) : (f32 ? 0xb2 : 0xb7)); setRes(i); return; }
                 case 'uitofp': { push(i.v, i.from); const f32 = wt(i.to) === 'f32'; emit(wt(i.from) === 'i64' ? (f32 ? 0xb5 : 0xba) : (f32 ? 0xb3 : 0xb8)); setRes(i); return; }
-                case 'fptosi': { push(i.v, i.from); const f32 = wt(i.from) === 'f32'; emit(wt(i.to) === 'i64' ? (f32 ? 0xae : 0xb0) : (f32 ? 0xa8 : 0xaa)); setRes(i); return; }
+                case 'fptosi': { push(i.v, i.from); const f32 = wt(i.from) === 'f32'; emit(0xfc, wt(i.to) === 'i64' ? (f32 ? 4 : 6) : (f32 ? 0 : 2)); setRes(i); return; } // trunc_sat：超界/NaN 夾值不 trap（LLVM 語意是 UB，範例音訊合成 phase 曾因此 trap）
                 case 'fpext': { push(i.v, i.from); emit(0xbb); setRes(i); return; }
                 case 'fptrunc': { push(i.v, i.from); emit(0xb6); setRes(i); return; }
                 case 'ptrtoint': { push(i.v, i.from); if (wt(i.to) === 'i64') emit(0xad); setRes(i); return; }

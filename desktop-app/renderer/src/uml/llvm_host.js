@@ -789,7 +789,7 @@
         let dgMusic = null, dgMusicToken = 0, dgMusicWarned = false, dgMusicVol = 127, dgGenmidi = null;
         function dgMusicStop() {
             dgMusicToken++;
-            if (dgMusic) { if (dgMusic.timer) clearInterval(dgMusic.timer); const id = dgMusic.id; dgMusic = null; gui('audio', { cmd: 'stream_close', id }).catch(() => {}); }
+            if (dgMusic) { if (dgMusic.timer) clearInterval(dgMusic.timer); const m = dgMusic; dgMusic = null; if (m.ctl) { try { m.ctl.stop(); } catch (_) { /* */ } } else gui('audio', { cmd: 'stream_close', id: m.id }).catch(() => {}); }
         }
         async function dgOpen(w, h) {
             if (dgWin) return dgWin;
@@ -856,6 +856,18 @@
                 const token = dgMusicToken;
                 // mode 1＝OPL2（-fa-opl）：用 o.renderOpl；沒給的話，若頁面載入了 FaMidiOpl（renderer/src/music/midi_opl2.js）就用它，音色表是 GENMIDI
                 const opl = mode === 1;
+                // 串流播放（app 提供 o.playMidi）：合成器載入一次後快取，事件前瞻排程邊播邊合成，
+                // 不再整首離線渲染完才出聲（舊路徑每首都要重載音色庫＋固定等待＋整首渲染，換曲卡好幾秒）。
+                if (!opl && typeof o.playMidi === 'function') {
+                    const startStream = async () => {
+                        const ctl = await o.playMidi(bytes, { loop: !!loop, volume: dgMusicVol / 127 });
+                        if (token !== dgMusicToken || !ctl) { if (ctl) { try { ctl.stop(); } catch (_) { /* */ } } return; }
+                        dgMusic = { id: null, ctl, timer: null };
+                        ctl.play();
+                    };
+                    startStream().catch((e) => { warn('音樂播放失敗：' + String((e && e.message) || e) + '\n'); });
+                    return;
+                }
                 let render = opl ? o.renderOpl : o.renderMidi;
                 if (opl && typeof render !== 'function' && typeof FaMidiOpl !== 'undefined') { render = (b) => FaMidiOpl.renderSmf(b, dgGenmidi, { rate: 22050, tail: 1 }); }
                 if (opl && !dgGenmidi) { if (!dgMusicWarned) { dgMusicWarned = true; warn('音樂（OPL2）：沒有收到 GENMIDI 音色表（WAD 裡沒有？）\n'); } return; }
@@ -888,8 +900,8 @@
                 startMusic().catch((e) => { warn('音樂播放失敗：' + String((e && e.message) || e) + '\n'); });
             },
             fa_dg_music_stop: async () => { dgMusicStop(); },
-            fa_dg_music_pause: async (ctx, on) => { if (dgMusic) await gui('audio', { cmd: 'stream_pause', id: dgMusic.id, on: !!on }); },
-            fa_dg_music_volume: async (ctx, v) => { dgMusicVol = Math.max(0, Math.min(127, v | 0)); },
+            fa_dg_music_pause: async (ctx, on) => { if (dgMusic && dgMusic.ctl) { try { dgMusic.ctl.pause(!!on); } catch (_) { /* */ } } else if (dgMusic) await gui('audio', { cmd: 'stream_pause', id: dgMusic.id, on: !!on }); },
+            fa_dg_music_volume: async (ctx, v) => { dgMusicVol = Math.max(0, Math.min(127, v | 0)); if (dgMusic && dgMusic.ctl) { try { dgMusic.ctl.setVolume(dgMusicVol / 127); } catch (_) { /* */ } } },
         });
         sigs.fa_dg_present = { params: ['ptr', 'i32', 'i32'], ret: 'void', async: true };
         sigs.fa_dg_next_key = { params: [], ret: 'i32', async: true };

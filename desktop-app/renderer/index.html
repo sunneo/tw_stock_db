@@ -5,6 +5,13 @@
 <title>FloatingAssistant</title>
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: calc(100% - 10px); background: #0d1117; font-family: -apple-system, "Segoe UI", sans-serif; overflow: hidden;}
+  /* 2026-12-21 修底部截斷：#app 原本寫死 calc(100% - 33px)，但標題列實際高度依字型/按鈕而定（實測 45px），
+     固定扣 33px 會讓 #app 比剩下的空間多出十幾px，底部被 body 的 overflow:hidden 切掉。
+     改成 body 用直排 flex，標題列固定高度，#app 吃掉剩下的全部空間，不再依賴標題列的猜測高度。 */
+  body { display: flex; flex-direction: column; }
+  #topbar { flex: 0 0 auto; }
+  /* 聊天視窗 height:100% 加上 1px 邊框，content-box 會比 #app 多出 2px，同樣會被切掉；這裡改成 border-box */
+  #ai-floating-window { box-sizing: border-box; }
   #topbar {
     display: flex; align-items: center; gap: 14px; padding: 6px 12px;
     background: #161b22; border-bottom: 1px solid #30363d; color: #cbd5e1; font-size: 12px;
@@ -79,7 +86,7 @@
     撐滿寬度，不是只有高度。這個bug害面板只剩~475px寬、右邊一大片空白，
     实測（真的跑起來截圖+查computed style）才抓到的，不是憑空猜的。
   -->
-  <div id="app" style="display:block; width:100%; height:calc(100% - 33px);"></div>
+  <div id="app" style="display:block; width:100%; height:auto; flex:1 1 0; min-height:0;"></div>
 
   <script src="floating-assistant.js"></script>
   <script src="bootstrap.js"></script>

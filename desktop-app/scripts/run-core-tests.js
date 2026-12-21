@@ -28,6 +28,7 @@ const suites = [
     ['工具預算：短說明、精簡參數、階段切割、檢索', 'renderer/src/tools/tool_budget_core.test.js'],
     ['壓縮工具索引：多層索引、內容雜湊快取、描述式比對、可達性', 'renderer/src/tools/compact_index.test.js'],
     ['工具參數消毒（所有工具共用：型別／欄位名／字串化 JSON／args_id＋patch）', 'renderer/src/tools/tool_args_core.test.js'],
+    ['排程核心（時間規則、重疊跳過、結束條件、存檔、中斷還原）', 'renderer/src/schedule/schedule_core.test.js'],
     ['選測工具（依相依只測改動與受影響功能）', 'scripts/test-affected.test.js'],
     ['主行程模組閉包與建置檢查（子目錄 require 必須擋下、扁平檔名、build.files 涵蓋；v629 事故回歸）', 'scripts/live-patch-closure.test.js'],
     ['啟動外部程式必須帶 windowsHide: true（棘輪：既有違規不得增加）', 'scripts/windowshide-scan.test.js'],
