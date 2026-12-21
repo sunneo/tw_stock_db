@@ -5464,3 +5464,8 @@ famitracker trap 修復（noise phase wrap、啟動預設暫停、argv .txt 開�
 ## deploy v816（2026-12-22）
 
 Doom 音樂串流播放（合成器快取＋createPlayer 前瞻排程，不再整首離線渲染）；desktop-app 79629f5e7、patch b3c54c927、manifest 816 md5 全對、notes 已寫。--no-web、mangle-only。
+
+## §2.612 deploy v817 發布紀錄（2026-12-22）
+
+- Gage 明確要求 commit/push/deploy。worker 累積 commit a04a20c56（5 檔，§2.586–§2.611＋texgen 真套用 guest 驗證通過），遠端已是 v816（leader 線），deploy clone muse-wine-deploy-v814 merge origin/desktop-app（HANDOFF union 解）d58f349d7，publish.sh --no-web -m notes 發布 **v817**：desktop-app 415cc8a23、desktop-app-patch b54466dac、manifest.v2 817、notes 已輸入檢查更新介面（DirectX/OpenGL 功能續補齊、軟體光柵限制、D3D8/9 與 GL 1.2+ 未支援、batchCompile 未量測）。
+- 未含：他人未 commit 檔案、host UI 接線（gain/overlay/winecfg）、web SHA 釘版（--no-web）。下次發布需 Gage 新同意。
