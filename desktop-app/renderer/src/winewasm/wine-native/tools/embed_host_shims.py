@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Regenerate ../host_shims.js from the built ddraw/dsound shim DLLs.
+"""Regenerate ../host_shims.js from the built ddraw/dsound/opengl32 shim DLLs.
 
-Usage: python build_ddraw_shim.py && python ../dsound-shim/build_dsound_shim.py
+Usage: python build_ddraw_shim.py && python ../dsound-shim/build_dsound_shim.py && python ../opengl-shim/build_opengl_shim.py
        python embed_host_shims.py
 The embedded copies are what ships in the patch bundle (HANDOFF 2.225);
 game-directory copies are replaced at run time by injectHostShims.
@@ -10,7 +10,8 @@ import base64, hashlib, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)
 SHIMS = [('ddraw.dll', os.path.join(HERE, 'ddraw-shim', 'out', 'ddraw.dll')),
-         ('dsound.dll', os.path.join(HERE, 'dsound-shim', 'out', 'dsound.dll'))]
+         ('dsound.dll', os.path.join(HERE, 'dsound-shim', 'out', 'dsound.dll')),
+         ('opengl32.dll', os.path.join(HERE, 'opengl-shim', 'out', 'opengl32.dll'))]
 def b64js(data):
     s = base64.b64encode(data).decode()
     return '\n'.join("    '%s' +" % s[i:i+100] for i in range(0, len(s), 100)).rstrip('+')

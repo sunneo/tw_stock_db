@@ -233,5 +233,124 @@
     return bytes;
   }
 
-  return { uleb, sleb, op, buildBlockModule };
+  // batch compile（§2.558）：把多個 buildBlockModule 產出的模組合併成單一多函數模組，
+  // 省每模組固定成本（d554 量測：小模組約 0.23–0.26ms/份與大小近無關，<4K 占 modMs 58.7%；
+  // 合成微測 Module+Instance+首呼合併約分開的 0.20–0.39）。前提：同 cpu session 的模組
+  // header（type/import/func section）只差 body，guard chunk 亦同（cpu 級常數）。
+  // body 內 call 目標全固定（fault 0／esc 1／guard 3／call_indirect type0 table0），
+  // 故宣告順序 blk0(type0)、guard(type2，若有)、blk1..blkN-1(type0) 可讓所有 body
+  // 位元組原封不動：函數索引 fault0/esc1/blk0=2/guard=3/blk_i=3+i（無 guard 時
+  // blk_i=匯入函數數+i，body 不直接 call blk 本身）。export 改名 blk0..blkN-1。
+  // header/guard 不一致、section 形狀非 buildBlockModule 固定形狀一律 throw，
+  // 呼叫端 fallback 逐一編譯；tcache 仍逐複合存 bytes，合併只在 Module/Instance 層。
+  function mergeBlockModules(bytesList) {
+    if (!bytesList || bytesList.length === 0) throw new Error('mergeBlockModules: empty list');
+    const readUleb = (b, p, end) => {
+      let v = 0, s = 0;
+      for (;;) {
+        if (p >= end) throw new Error('mergeBlockModules: truncated uleb');
+        const x = b[p++];
+        v += (x & 0x7f) * Math.pow(2, s);
+        if ((x & 0x80) === 0) break;
+        s += 7;
+        if (s > 28) throw new Error('mergeBlockModules: uleb too long');
+      }
+      return [v, p];
+    };
+    const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const parse = (bytes) => {
+      const b = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+      if (b.length < 8 || b[0] !== 0x00 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d)
+        throw new Error('mergeBlockModules: bad magic');
+      const secs = {};
+      let p = 8, lastId = 0;
+      while (p < b.length) {
+        const id = b[p++];
+        if (id <= lastId || (id !== 1 && id !== 2 && id !== 3 && id !== 7 && id !== 10))
+          throw new Error('mergeBlockModules: unexpected section ' + id);
+        lastId = id;
+        let size; [size, p] = readUleb(b, p, b.length);
+        if (p + size > b.length) throw new Error('mergeBlockModules: section overrun');
+        secs[id] = b.subarray(p, p + size);
+        p += size;
+      }
+      if (!secs[1] || !secs[2] || !secs[3] || !secs[7] || !secs[10])
+        throw new Error('mergeBlockModules: missing section');
+      // func section：[0]（無 guard）或 [0,2]（blk+guard）
+      let q = 0, nFuncs; [nFuncs, q] = readUleb(secs[3], q, secs[3].length);
+      const types = [];
+      for (let i = 0; i < nFuncs; i++) { let t; [t, q] = readUleb(secs[3], q, secs[3].length); types.push(t); }
+      if (q !== secs[3].length || !(types.length === 1 && types[0] === 0) &&
+          !(types.length === 2 && types[0] === 0 && types[1] === 2))
+        throw new Error('mergeBlockModules: unexpected func section');
+      const guard = types.length === 2;
+      // import section：數匯入函數（kind 0），其餘 kind 只跳過描述
+      q = 0; let nImports; [nImports, q] = readUleb(secs[2], q, secs[2].length);
+      let nFuncImports = 0;
+      for (let i = 0; i < nImports; i++) {
+        for (let k = 0; k < 2; k++) { let len; [len, q] = readUleb(secs[2], q, secs[2].length); q += len; }
+        if (q >= secs[2].length) throw new Error('mergeBlockModules: truncated import');
+        const kind = secs[2][q++];
+        if (kind === 0) { let t; [t, q] = readUleb(secs[2], q, secs[2].length); nFuncImports++; }
+        else if (kind === 1) { q++; let f; [f, q] = readUleb(secs[2], q, secs[2].length); let m; [m, q] = readUleb(secs[2], q, secs[2].length); if (f & 1) { let x; [x, q] = readUleb(secs[2], q, secs[2].length); } }
+        else if (kind === 2) { let f; [f, q] = readUleb(secs[2], q, secs[2].length); let m; [m, q] = readUleb(secs[2], q, secs[2].length); if (f & 1) { let x; [x, q] = readUleb(secs[2], q, secs[2].length); } }
+        else if (kind === 3) { q += 2; }
+        else throw new Error('mergeBlockModules: bad import kind ' + kind);
+        if (q > secs[2].length) throw new Error('mergeBlockModules: import overrun');
+      }
+      if (q !== secs[2].length) throw new Error('mergeBlockModules: import trailing bytes');
+      // export section：恰一個 blk 函數匯出，索引＝匯入函數數
+      q = 0; let nExports; [nExports, q] = readUleb(secs[7], q, secs[7].length);
+      let nameLen; [nameLen, q] = readUleb(secs[7], q, secs[7].length);
+      const name = String.fromCharCode(...secs[7].subarray(q, q + nameLen)); q += nameLen;
+      const expKind = secs[7][q++];
+      let expIdx; [expIdx, q] = readUleb(secs[7], q, secs[7].length);
+      if (nExports !== 1 || name !== 'blk' || expKind !== 0 || expIdx !== nFuncImports || q !== secs[7].length)
+        throw new Error('mergeBlockModules: unexpected export section');
+      if (guard && nFuncImports !== 2) throw new Error('mergeBlockModules: guard without fault+esc imports');
+      // code section：函數數須與 func section 一致，chunk（含 size 前綴）原封保留
+      q = 0; let nCode; [nCode, q] = readUleb(secs[10], q, secs[10].length);
+      if (nCode !== nFuncs) throw new Error('mergeBlockModules: code/func count mismatch');
+      const chunks = [];
+      for (let i = 0; i < nCode; i++) {
+        const start = q; let size; [size, q] = readUleb(secs[10], q, secs[10].length);
+        if (q + size > secs[10].length) throw new Error('mergeBlockModules: code overrun');
+        chunks.push(secs[10].subarray(start, q + size));
+        q += size;
+      }
+      if (q !== secs[10].length) throw new Error('mergeBlockModules: code trailing bytes');
+      return { typeSec: secs[1], importSec: secs[2], guard, nFuncImports, blk: chunks[0], guardChunk: guard ? chunks[1] : null };
+    };
+    const parts = bytesList.map(parse);
+    const head = parts[0];
+    for (const pt of parts) {
+      if (!eq(pt.typeSec, head.typeSec) || !eq(pt.importSec, head.importSec) || pt.guard !== head.guard ||
+          (head.guard && !eq(pt.guardChunk, head.guardChunk)))
+        throw new Error('mergeBlockModules: header mismatch');
+    }
+    const n = parts.length;
+    const funcTypes = [0];
+    if (head.guard) funcTypes.push(2);
+    for (let i = 1; i < n; i++) funcTypes.push(0);
+    const funcSec = section(0x03, uleb(funcTypes.length).concat(funcTypes));
+    const blkIndex = (i) => head.guard ? (i === 0 ? 2 : 3 + i) : head.nFuncImports + i;
+    let exportBody = uleb(n);
+    for (let i = 0; i < n; i++) exportBody = exportBody.concat(str('blk' + i), [0x00], uleb(blkIndex(i)));
+    const exportSec = section(0x07, exportBody);
+    const codeChunks = [parts[0].blk];
+    if (head.guard) codeChunks.push(head.guardChunk);
+    for (let i = 1; i < n; i++) codeChunks.push(parts[i].blk);
+    let codeBodyLen = uleb(codeChunks.length).length;
+    for (const c of codeChunks) codeBodyLen += c.length;
+    const prefix = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+      .concat(section(0x01, Array.from(head.typeSec)), section(0x02, Array.from(head.importSec)),
+        funcSec, exportSec, [0x0a], uleb(codeBodyLen), uleb(codeChunks.length));
+    const out = new Uint8Array(prefix.length + codeChunks.reduce((s, c) => s + c.length, 0));
+    out.set(prefix, 0);
+    let off = prefix.length;
+    for (const c of codeChunks) { out.set(c, off); off += c.length; }
+    return out;
+  }
+
+  return { uleb, sleb, op, buildBlockModule, mergeBlockModules };
 }));

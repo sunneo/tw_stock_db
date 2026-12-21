@@ -25,7 +25,9 @@ IMPORTS = {
               "DeleteObject@4", "SetStretchBltMode@8"],
 }
 EXPORTS = ["DirectDrawCreate@12", "DirectDrawCreateEx@16",
-           "DirectDrawEnumerateA@8", "DirectDrawEnumerateW@8"]
+           "DirectDrawEnumerateA@8", "DirectDrawEnumerateW@8",
+           "DirectDrawEnumerateExA@12", "DirectDrawEnumerateExW@12",
+           "DirectDrawCreateClipper@12"]
 
 
 def run(args):

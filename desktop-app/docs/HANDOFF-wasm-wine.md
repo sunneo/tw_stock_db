@@ -5343,3 +5343,92 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 同級（host load 上升中），無回歸跡象，畫面正常。
 未 commit（累積待批次）、未 deploy/publish/push；
 發布需 Gage 再次明確同意。
+
+## §2.458 sampler tcache async put：量測工具灌水修正，翻預設開（2026-12-21 16:25–16:35）
+
+| 場景（WinQuake tiered,regpromo 40s） | 臂 A 同步 put | 臂 B async put | 差異 | 判定 |
+|---|---:|---:|---:|---|
+| 冷跑 tcacheMs | 4352（q499compatc） | 743.5（q503asyncb） | -83% | 同步寫檔灌水證實 |
+| 冷跑 compileMs / compiled | 11831 / 2790 | 10096 / 3087 | -14.7%（進度更深） | — |
+| 暖跑 compileMs（q499compatw vs q504asyncw） | 5577 | 3974 | -28.7% | hits 3023 完整未漏寫 |
+| 暖跑 busy / frame median | 28.83 / 0.469 | 29.32 / 0.411 | 進度/host load 混雜 | 不作 fps 定案 |
+
+- 實作：put 只入佇列、並發 128 非同步寫、finish 前 sync drain 殘量（flushMs 不入 busy）、stats.tcachePut；`SAMPLER_TCACHE_ASYNC_PUT !== '0'` 翻預設開，=0 退回同步。
+- 教訓：並發 8 時 callback 被客體同步迴圈餓死、finish async await 撞 60s 上限；半成品 tcache503-qasync 勿用（正式為 tcache503b-qasync）。
+- 產品 tcache_store 本就 fire-and-forget，非產品行為變更；歷史 A/B 中 miss 數不同臂的 compileMs 須扣此污染（lazyflags 冷 +1181ms 中約 553ms 為此）。
+
+## §2.459 collect scanCache：collectMs 約 -46%，預設開（2026-12-21 16:45）
+
+| 場景（WinQuake 暖跑 40s，tcache503b-qasync） | 臂 A 關 | 臂 B 開 | 差異 | 判定 |
+|---|---:|---:|---:|---|
+| collectMs | 837.7（q506scanoff）／861.6（q504asyncw） | 444.4（q506scanw2） | 約 -46% | 保留預設開 |
+| scanCache hits/misses | — | 161089/14236（91.9%） | — | — |
+| busy / frame median | 28.44 / 0.430 | 28.15 / 0.434 | 噪音內 | 不宣稱 fps 改善 |
+
+- 實作：`scanCached(cpu,e)` Map start->{sc,raw}，命中整段位元組比對、不符刪除走原 scanBlock（decodeAt 觸發 SMC evict）、容量 65536、knob cpu.scanCacheOff / SAMPLER_SCAN_CACHE_OFF=1；collect 4 處呼叫改走快取。
+- 驗收：x86_jit_scancache_diff_test 綠（patch imm 後 SMC evict 拿到新解碼）；superblock/branchProfile/heuristic423/blocklto411/pgo 回歸 rc0。
+
+## §2.460 modCache jit 側：ent.mod 跳過同步 Module 編譯（2026-12-21 16:55）
+
+- x86_jit：tcache hit 帶 ent.mod 時跳過同步 `new WebAssembly.Module`（stats modCacheHits）；無 mod 計 modCacheMisses 並把同步編出的 mod 回存 ent（同 session 重用）；knob cpu.modCacheOff。
+- tcache_store insert 保留 ent.mod 於記憶體 rec，backendPut/exportBundle 只挑欄位——mod 不落盤、不入 bundle（v8.serialize(Module) 不可行，16:50 微基準證實）。
+- 驗收：x86_jit_modcache_diff_test 綠（put 回存、第二 cpu hits>0、knob 關無 hits、bogus mod fallback 並覆寫）；scancache/superblock/tcache_store 14 案等回歸 rc0。
+
+## §2.461 modPrecompile 生產者：opt-in，淨值判定維持預設關（2026-12-21 17:00–17:20）
+
+| 場景（WinQuake 暖跑，tcache503b-qasync） | 無預編 | 64MB/併發8 | 160MB/併發8 | 64MB/併發2 | 判定 |
+|---|---:|---:|---:|---:|---|
+| modMs | 1984.1（q513nopre） | 1487.2 | 671.3 | 1410.9 | 確降 |
+| compileMs | 3228 | 2846 | 2268 | 3116 | 只省約 112ms（64c2） |
+| busy | 28.42（另一 baseline 28.15） | 28.65 | 29.43 | 28.88 | 全高於 baseline |
+| frame median >28s | 0.455 | 0.435 | 0.524 | 0.419 | n 小不作定案 |
+
+- 實作：tcache_store opts.modPrecompile opt-in（預算預設 64MB、併發 4、app 優先/lastUsed 新者先）、sampler SAMPLER_MOD_PRECOMPILE=1（MB/CONC knob）；tcache_store.test 15 案綠。
+- 結論：背景預編 CPU 競爭吃掉收益，WinQuake 暖跑淨負，維持 opt-in 預設關、不翻產品預設；Diablo modMs 只占 compileMs 25%（17:25 d514dmod），上限更低。延後啟動（idle 才預編）屬新設計另排。worker_entry 接線維持 opt-in 傳入、待批次。
+
+## §2.463 collectMs 分拆計數：scan 占 61.6%（2026-12-21 17:45）
+
+| Diablo 暖臂 d518dscan（tiered,regpromo、tcache463-dcompat、SCAN_TIMING=1） | 數值 |
+|---|---:|
+| busy / compileMs / compiled / hits | 15.28 / 2800 / 4984 / 4942 |
+| collectMs（計時膨脹，無計時基準 630.1） | 715.5 |
+| scanHitMs + scanMissMs | 150.1 級 + 287.8 級 = 440.9（61.6%） |
+| BFS/queue/successors/extWhy 其餘 | 約 274.6（38.4%） |
+| modMs（仍最大段） | 1322.4 |
+
+- 實作：scanCached opt-in cpu.scanTiming 計 scanHitMs/scanMissMs，預設關零行為差；sampler SAMPLER_SCAN_TIMING knob。
+- tcache 快路徑（跳 BFS、仍付 scan）收益上限約 240–275ms ≈ compileMs 9%、busy 1.7%。
+
+## §2.464 collect queue shift→index 指標：語意等價保留（2026-12-21 17:50）
+
+| 場景（Diablo 暖臂，同 d518 條件） | 臂 A d518 | 臂 B d519 | 差異 | 判定 |
+|---|---:|---:|---:|---|
+| collectMs | 715.5 | 693.7 | -3.0% | 噪聲內 |
+| 非 scan 份額 | 274.6 | 255.8 | -6.8% | 不宣稱定案加速 |
+| compileMs / busy | 2800 / 15.28 | 2725 / 15.38 | 進度差 | — |
+
+- 三處 queue.shift 改 index 指標（主 collect、blocklto probe、pgo indirect probe；CapBlocks 分支 queue.slice(qi)）；MAX_CBLOCKS=96 界定佇列長，shift 本非主成本。
+- 驗收：bfs skeleton、blocklto diff 411、pgo diff、scancache diff 四測全綠。collect 剩餘大頭：scan 437.9（63%）與 modMs 1329.7；下一步配置削減草案（extWhy lazy＋successors inline）見 r521-collect-alloc-draft.md，發佈後套用。
+
+## §2.465 collect 配置削減：extWhy lazy＋successors inline，語意等價保留（2026-12-21 18:30）
+
+| 場景（Diablo 暖臂，同 d519 條件） | 臂 A d519 | 臂 B d527dscan | 差異 | 判定 |
+|---|---:|---:|---:|---|
+| collectMs | 693.7 | 654.6 | -5.6% | 方向一致 |
+| scan 合計（hit＋miss） | 437.9 | 439.1（146＋293.1） | 約同 | — |
+| 非 scan 份額 | 255.8 | 215.5 | -40.3ms（-15.8%） | 單臂不宣稱定案加速 |
+| compileMs / busy | 2725 / 15.38 | 2734 / 13.97 | 進度差（jitCalls 3473099 vs 3097345） | 不可直接比 |
+| host load | 7.4%→7.1% | 6.2%→14.3% | B 後段較高 | 標註 |
+
+- 改動（x86_jit.js md5 22bf520e→596a92f8、419241 bytes，write API 帶 if_version 讀回一致）：extWhy Map 僅 superblock 開時建立（消費者原已 null-safe，tier cap 複製同步 guard），superblock 關時不再每 collect 建一張 analysis 表；successorsOf 兩處呼叫（主 collect、pgo indirect probe）inline 化為 pushSucc 閉包直接處理 target/fall，免每區塊配置 0–2 元素陣列，BFS 順序（target 先於 fall）不變、tcache key 不變；successorsOf 定義保留。
+- 量測 d527dscan（tiered,regpromo、46s、MAXFILE 64/MAXTOTAL 96、重用 tcache463-dcompat、ASYNC_PUT=1＋SCAN_TIMING=1）：compiled 4929、hits 4904、interp 2077650、frame n=65 median 0.055 p90 0.169、town2 主窗 320559 bytes 已進城；modMs 1293、cblocks 74148。
+- 驗收：五測全綠（裝置 Electron-as-node：bfs skeleton、blocklto diff 411、pgo diff、scancache diff、superblock diff 皆 rc0）。改動語意等價＋無下行，保留；未 commit（sandboxed commit 待批次試）。
+- collect 剩餘大頭：scan 439.1（67%：hit byte 比對 146ms/207804 次、miss 全 scan 293.1ms/22484 次）與 modMs 1293。下一步：collect scan 側（hit 比對成本）或 modMs 盤點擇一；tcache 快路徑（跳 BFS）上限隨非 scan 份額縮小而下降，優先序後移。
+
+## §2.466–§2.584 累積：呈現/collect 優化、batchCompile 接線、DirectX 與 OpenGL 功能補齊（2026-12-21 晚～12-22 00:20）
+
+- 呈現路徑：present 鏈計時、gui_frame 零拷貝 transferable、BGRA→RGBA convert swap-trick unroll8（每像素 -14.8%）；main/child 視窗為階段互斥非重複，presentMode 路線關閉。StretchDIBits upscale 與 convert 仍為大頭，host GPU upscale/BGRA 直送待批次。
+- 編譯成本：collect scanCache（collectMs -46%）、sampler async tcache put 預設、tcacheKey hash 快取與 bookkeeping 削減、collect BFS 配置削減（§2.465）；modPrecompile 量測淨負、維持預設關；merged-module batchCompile 已實作 merge 函式＋opt-in 接線與 diff test，**尚未量測、不宣稱效能**。
+- DirectX 補齊（ddraw shim，guest 實測 4/4、Diablo 回歸進城正常）：IDirectDraw7/Surface7 全長 vtable、QI 白名單防短 vtable 崩潰、Clipper、EnumerateEx；IDirect3D/3/7 入口、IDirect3DDevice7 軟體光柵（Clear、DrawPrimitive/Indexed、VertexBuffer、z-buffer 深度測試、XYZ world/view/proj transform＋viewport）。限制：無紋理真採樣/alpha/lighting，軟體光柵效能有限。
+- OpenGL 補齊（新 opengl32 shim，guest 實測通過）：wgl context/pixel format/SwapBuffers、glClear/glBegin 軟體光柵、矩陣 transform（ortho/frustum/translate/scale/rotate/push-pop）、深度測試、紋理真採樣（nearest/linear、wrap）、alpha blending/test、stencil/scissor/colorMask、fog（LINEAR/EXP/EXP2）。限制：軟體光柵慢、無 lighting/display list、mipmap 僅 level0。
+- 整合（deploy 前）：opengl shim 入 tools/opengl-shim（源碼＋opengl32.def＋build_opengl_shim.py＋README），tools/ddraw-shim/out 同步最新 ddraw.dll，embed_host_shims.py 增 opengl32.dll，host_shims.js 內嵌 ddraw/dsound/opengl32 三者，injectHostShims 泛用注入（appFiles 已有同名或 WINEDLLOVERRIDES=native 時換入並設 native）。

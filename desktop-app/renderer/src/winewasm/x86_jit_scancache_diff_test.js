@@ -77,4 +77,24 @@ for (const mode of ['interp', 'on', 'off']) {
   assert.strictEqual(cpu.dv.getInt32(0x3004, true), 10, 'patch 後 main2 應拿到新 imm');
   console.log('patch ok, hits before/after', hitsBefore, cpu.stats.scanCacheHits, 'smc', cpu.stats.smc);
 }
+// §2.466 tcacheKey per-block hash 等價：同 bytes 同 key、改 1 byte 不同 key、
+// scanCacheOff fallback 現算 bh 與快取路徑同 key（key 值不依賴快取狀態）。
+{
+  const keysOf = (mode, bytes, entry) => {
+    const cpu = mkCpu(mode); const keys = [];
+    cpu.translationCache = { get: (k) => { keys.push(k); return null; }, put: () => {} };
+    runMain(cpu, entry, bytes);
+    return keys;
+  };
+  const kOn = keysOf('on', p3.bytes, PROG);
+  const kOn2 = keysOf('on', p3.bytes, PROG);
+  const kOff = keysOf('off', p3.bytes, PROG);
+  assert.ok(kOn.length > 0, 'tcache key 應被查詢');
+  assert.deepStrictEqual(kOn2, kOn, '同 bytes 同 key');
+  assert.deepStrictEqual(kOff, kOn, 'scanCacheOff fallback 同 key');
+  const p10 = program(10);
+  const kPatch = keysOf('on', p10.bytes, PROG);
+  assert.notDeepStrictEqual(kPatch, kOn, '改 imm 後 key 應不同');
+  console.log('tcacheKey bh equivalence ok', kOn[0]);
+}
 console.log('scancache diff test OK');

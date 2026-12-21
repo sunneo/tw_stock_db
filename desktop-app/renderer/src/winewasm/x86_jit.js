@@ -179,43 +179,67 @@
     if (hit) {
       const raw = hit.raw, mem = cpu.mem8;
       let same = true;
-      for (let i = 0; i < raw.length; i++) if (mem[e + i] !== raw[i]) { same = false; break; }
+      // word-wise 比對（裝置微測 len21/32/12：dvWord 46.8/69.2/42.8 vs byte 91.1/164.1/78.8 ms/2M，約省半）；
+      // rawDv 存入時預建，無 dv/rawDv（測試 fake cpu）走 byte。
+      if (hit.rawDv && cpu.dv) { const dv = cpu.dv, rdv = hit.rawDv; let i = 0;
+        for (; i + 4 <= raw.length; i += 4) if (dv.getUint32(e + i, true) !== rdv.getUint32(i, true)) { same = false; break; }
+        if (same) for (; i < raw.length; i++) if (mem[e + i] !== raw[i]) { same = false; break; }
+      } else for (let i = 0; i < raw.length; i++) if (mem[e + i] !== raw[i]) { same = false; break; }
       if (same) { if (cpu.stats) cpu.stats.scanCacheHits = (cpu.stats.scanCacheHits || 0) + 1; if (_st) cpu.stats.scanHitMs = (cpu.stats.scanHitMs || 0) + (nowMs() - _st); return hit.sc; }
       cache.delete(e);
     }
     if (cpu.stats) cpu.stats.scanCacheMisses = (cpu.stats.scanCacheMisses || 0) + 1;
-    const sc = X.scanBlock((a) => cpu.decodeAt(a), e);
+    if (_st) cpu._inScanStats = 1;   // scan miss sizing: decodeAt dcache hit/miss/smc split (analysis-only, scanTiming opt-in)
+    let sc;
+    try { sc = X.scanBlock((a) => cpu.decodeAt(a), e); } finally { if (_st) cpu._inScanStats = 0; }
+    if (_st) { cpu.stats.scanInstrs = (cpu.stats.scanInstrs || 0) + sc.instrs.length; cpu.stats.scanBytes = (cpu.stats.scanBytes || 0) + Math.max(0, (sc.fall >>> 0) - (e >>> 0)); }
     const len = (sc.fall >>> 0) - (e >>> 0);
     if (len > 0 && len <= 4096) {
       if (cache.size >= 65536) cache.clear();
-      cache.set(e, { sc, raw: cpu.mem8.slice(e, e + len) });
+      const raw = cpu.mem8.slice(e, e + len);
+      // §2.466 per-block hash 快取：存入時對 raw 算雙 hash，tcacheKey 命中 scanCache
+      // 的區塊只 mix bh1/bh2 跳逐 byte 迴圈（d544collb tcacheKeyMs 131.3/5001 複合）。
+      let bh1 = 0x811c9dc5, bh2 = 0x9e3779b9;
+      for (let i = 0; i < raw.length; i++) { const v = raw[i];
+        bh1 = Math.imul(bh1 ^ v, 0x01000193); bh2 = Math.imul(bh2 ^ v, 0x85ebca6b); bh2 ^= bh2 >>> 13; }
+      sc._bh1 = bh1; sc._bh2 = bh2; sc._bhA = e >>> 0; sc._bhB = (e >>> 0) + len;   // §2.551 bh 掛 sc：tcacheKey 免 scanCache Map 查（key 值不變）
+      cache.set(e, { sc, raw, rawDv: new DataView(raw.buffer, raw.byteOffset, raw.byteLength), bh1, bh2, bhA: e >>> 0, bhB: (e >>> 0) + len });
     }
     if (_st) cpu.stats.scanMissMs = (cpu.stats.scanMissMs || 0) + (nowMs() - _st);
     return sc;
   }
 
+  const _collectQueue = [];   // §2.552 collect queue 物件池：collect 單一呼叫點（5664）、scanCached 不編譯故不可重入，每次開頭 reset
   function collect(cpu, entry) {
     const blocks = new Map();
     // §2.390 collect 排除原因表（analysis-only）：熱邊目標不在複合時，分辨 CapBlocks（MAX_CBLOCKS=96）/
     // CapInstr（MAX_CINSTR=4096）/Accel/Smc/Decode，供 declineCondGuardExternal 分桶；零 codegen 行為差。
-    const extWhy = new Map(); blocks.extWhy = extWhy;
-    const queue = [entry]; let qi = 0;   // §2.464 queue.shift() O(n) 搬移改 index 指標（順序/語意不變，collectMs BFS 份額削減）
+    const _je = ',' + (cpu.jitEnable || '') + ',';   // §2.552 免 split：padded includes 與 split(',').includes 語意等價
+    const extWhy = _je.includes(',superblock,') ? new Map() : null; blocks.extWhy = extWhy;   // §2.465 extWhy 僅 superblock 分桶用，關時不建 Map（零 codegen 差）
+    const queue = _collectQueue; queue.length = 0; queue.push(entry); let qi = 0;
+    const _ct = cpu.scanTiming && cpu.stats ? cpu.stats : null;   // collect 非 scan 份額 sizing（analysis-only，scanTiming 開才計）
+    const _accelMap = cpu.accel ? cpu.accel.map : null, _smcPages = cpu.smcPages || null;   // §2.552 hoist：collect 期間 accel/smcPages 不變（scanCached 只 decode）
+    const _maxCb = cpu.maxCblocks == null ? MAX_CBLOCKS : cpu.maxCblocks;
+    const pushSucc = (s) => { if (blocks.has(s)) return;
+      if (_accelMap && _accelMap.has(s)) { if (extWhy && !extWhy.has(s)) extWhy.set(s, 'Accel'); return; }
+      if (_smcPages && _smcPages.has((s >>> 0) >>> 12)) { if (extWhy && !extWhy.has(s)) extWhy.set(s, 'Smc'); return; }
+      if (_ct) _ct.collectPush = (_ct.collectPush || 0) + 1; queue.push(s); };   // §2.465 successors inline（被攔截/SMC 進入點不併入複合區塊）   // §2.464 queue.shift() O(n) 搬移改 index 指標（順序/語意不變，collectMs BFS 份額削減）
     let ninstr = 0;
     while (qi < queue.length) {
       const e = queue[qi++];
-      if (blocks.has(e)) continue;
+      if (blocks.has(e)) { if (_ct) _ct.collectDup = (_ct.collectDup || 0) + 1; continue; }
       // §2.431 collect 上限 tune knob（預設 96 byte-identical；guard External CapBlocks Q517/D1626 回收評估）
-      if (blocks.size >= (cpu.maxCblocks == null ? MAX_CBLOCKS : cpu.maxCblocks)) { for (const q of [e, ...queue.slice(qi)]) if (!blocks.has(q) && !extWhy.has(q)) extWhy.set(q, 'CapBlocks'); break; }
+      if (blocks.size >= _maxCb) { for (const q of [e, ...queue.slice(qi)]) if (extWhy && !blocks.has(q) && !extWhy.has(q)) extWhy.set(q, 'CapBlocks'); break; }
       let sc;
       try { sc = scanCached(cpu, e); }
-      catch (err) { if (e === entry) throw err; extWhy.set(e, 'Decode'); continue; }
-      if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) { extWhy.set(e, 'CapInstr'); continue; }   // 位元組／指令上限：超過就視為區域外
+      catch (err) { if (e === entry) throw err; if (extWhy) extWhy.set(e, 'Decode'); continue; }
+      if (blocks.size > 0 && ninstr + sc.instrs.length > MAX_CINSTR) { if (_ct) _ct.collectCapInstr = (_ct.collectCapInstr || 0) + 1; if (extWhy) extWhy.set(e, 'CapInstr'); continue; }   // 位元組／指令上限：超過就視為區域外
       ninstr += sc.instrs.length;
       blocks.set(e, sc);
-      for (const s of successorsOf(sc)) { if (blocks.has(s)) continue;
-        if (cpu.accel && cpu.accel.map.has(s)) { if (!extWhy.has(s)) extWhy.set(s, 'Accel'); continue; }
-        if (cpu.smcPages && cpu.smcPages.has((s >>> 0) >>> 12)) { if (!extWhy.has(s)) extWhy.set(s, 'Smc'); continue; }
-        queue.push(s); }   // 被攔截/SMC 進入點不併入複合區塊
+      { const li = sc.instrs[sc.instrs.length - 1];   // §2.465 successorsOf 陣列 inline，BFS 序/tcache key 不變
+        if (sc.end === 'jcc') { pushSucc(li.target); if (li.cc !== -1) pushSucc(sc.fall); }
+        else if (sc.end === 'call') { pushSucc(li.target); pushSucc(sc.fall); }
+        else if (sc.end === 'calli' || sc.end === 'jmpi' || sc.end === 'limit') pushSucc(sc.fall); }
     }
     // §2.305 blocklto external on-demand collect（jitEnable=blocklto，預設關＝
     // 原 BFS byte-identical）：§2.304 後 decline 最大頭是 External+ChainExternal
@@ -233,7 +257,7 @@
     // 讓 call 種子優先 claim、succ 只用剩餘。
     // 新增區塊是一般分派入口，語意與 BFS 上限較大時相同；codegen 未變、
     // 區塊集合入 tcache key，不 bump TCACHE_VERSION（同 §2.286 tiered 理由）。
-    if ((cpu.jitEnable || '').split(',').includes('blocklto')) {
+    if (_je.includes(',blocklto,')) {
       const ctr = cpu.stats ? ((cpu.stats.jitBfs || (cpu.stats.jitBfs = {})).blocklto
         || (cpu.stats.jitBfs.blocklto = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 })) : null;
       const bump = (k, n) => { if (ctr) ctr[k] = (ctr[k] || 0) + (n || 1); };
@@ -395,7 +419,9 @@
           try { sc = scanCached(cpu, e); } catch (err) { bad = 'Decode'; break; }
           got.set(e, sc); instr += sc.instrs.length;
           if (got.size > 12 || instr > 64) { bad = 'Big'; break; }
-          for (const nx of successorsOf(sc)) if (!blocks.has(nx) && !got.has(nx)) q.push(nx);
+          { const li = sc.instrs[sc.instrs.length - 1];   // §2.465 同上 inline
+            if ((sc.end === 'jcc' || sc.end === 'call') && !blocks.has(li.target) && !got.has(li.target)) q.push(li.target);
+            if ((sc.end === 'call' || sc.end === 'calli' || sc.end === 'jmpi' || sc.end === 'limit' || (sc.end === 'jcc' && li.cc !== -1)) && !blocks.has(sc.fall) && !got.has(sc.fall)) q.push(sc.fall); }
         }
         if (!bad && addedBlocks + got.size <= indCollectMaxBlocks && addedInstr + instr <= indCollectMaxInstr) {
           for (const [be, sc] of got) blocks.set(be, sc);
@@ -5546,7 +5572,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 43;   // v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 44;   // v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -5595,127 +5621,55 @@
     // 基本區塊內指令連續：整段 [首 eip, 末 eip+len) 直接 hash guest bytes，
     // 不逐指令 mix（v1 keyMs：Diablo 668ms、Quake 約 1.2s；整段迴圈接近 FNV 微基準速率）
     const mem = cpu.mem8;
+    // §2.468 簿記削減：block 迴圈 mix inline 化（免 closure 呼叫）＋stats 本地累加後一次寫回；
+    // 算術順序與 mix 完全相同，key 值不變、不 bump TCACHE_VERSION（VM 微測 inline 約 -20%）。
+    let keyBytes = 0, keyBlkN = 0, keyHitN = 0, keyMissN = 0;
+    const keyScache = !cpu.scanCacheOff && cpu.scanCache ? cpu.scanCache : null, keyTiming = !!cpu.scanTiming; let ent = null;   // §2.551
     for (const [be, sc] of blocks) {
-      const first = sc.instrs[0], last = sc.instrs[sc.instrs.length - 1];
+      const ins = sc.instrs, first = ins[0], last = ins[ins.length - 1];
       const a = first.eip >>> 0, b = (last.eip >>> 0) + last.len;
-      mix(be >>> 0); mix(a); mix(b); mix(sc.instrs.length);
-      cpu.stats.tcacheKeyBytes = (cpu.stats.tcacheKeyBytes || 0) + (b - a);
-      for (let i = a; i < b; i++) {
-        const v = mem[i];
-        h1 = Math.imul(h1 ^ v, 0x01000193);
-        h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      let v = be | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      v = a | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      v = b | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      v = ins.length | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+      keyBytes += b - a;
+      // §2.466 per-block hash：scanCache entry 的 sc 身分＋span 相符才用快取 bh
+      // （collect 已整段比對 raw==mem、collect 與 key 間無 guest 執行，bytes 保證相同）；
+      // scanCacheOff／未快取（len>4096）／entry 已被清掉走 fallback 現算 bh，兩路徑 key 相同。
+      if (keyTiming) keyBlkN++;   // §2.467 key 快取命中 sizing（analysis-only，scanTiming opt-in）
+      // §2.551 sc._bh 快路徑：sc 來自 scanCached（命中已整段比對 raw==mem、miss 剛掃完），
+      // _bhA/_bhB 與 [a,b) 相符即 bh 對應現行 bytes；scanCacheOff 的 sc 無 _bh 走 fallback。
+      // 算術順序與 ent 路徑完全相同，key 值不變、不 bump TCACHE_VERSION。
+      if (sc._bhA === a && sc._bhB === b) { if (keyTiming) keyHitN++;
+        v = sc._bh1 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+        v = sc._bh2 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; }
+      else if (keyScache && (ent = keyScache.get(be)) && ent.sc === sc && ent.bhA === a && ent.bhB === b) { if (keyTiming) keyHitN++;
+        v = ent.bh1 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+        v = ent.bh2 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; }
+      else { if (keyTiming) keyMissN++;
+        let bh1 = 0x811c9dc5, bh2 = 0x9e3779b9;
+        for (let i = a; i < b; i++) { const bv = mem[i];
+          bh1 = Math.imul(bh1 ^ bv, 0x01000193); bh2 = Math.imul(bh2 ^ bv, 0x85ebca6b); bh2 ^= bh2 >>> 13; }
+        v = bh1 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
+        v = bh2 | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13;
       }
     }
+    cpu.stats.tcacheKeyBytes = (cpu.stats.tcacheKeyBytes || 0) + keyBytes;
+    if (keyTiming) { cpu.stats.keyBlocks = (cpu.stats.keyBlocks || 0) + keyBlkN;
+      cpu.stats.keyCacheHit = (cpu.stats.keyCacheHit || 0) + keyHitN;
+      cpu.stats.keyCacheMiss = (cpu.stats.keyCacheMiss || 0) + keyMissN; }
     return 'tc' + TCACHE_VERSION + '-' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
   }
 
   // 工廠：給 X86Cpu.jitFactory 用。回傳 wasm 的 blk 函式（一個進入點 = 一個複合區塊）。
   function makeFactory() {
-    return function (cpu, eip) {
-      const t0 = nowMs();
-      let blocks = collect(cpu, eip);
-      // §2.275 自適應門檻：複合指令數大的區塊編譯費高（WinQuake 平均約 70KB/條 vs Diablo 約 12KB/條），
-      // hits 未到 deferThreshold 先延後（throw jitDefer，tryCompile 不黑名單）；小區塊照 threshold 50 編。
-      // §2.286 tiered 功能本體（jitEnable=tiered，預設關＝§2.275 原行為）：大複合 hits 未到
-      // deferThreshold 不再純直譯延後，先編 baseline＝capped composite 小模組（collect
-      // BFS 前綴、指令預算 deferInstr/8；只編 entry block 會讓每個後繼各自成為入口重複
-      // 編譯，q348b0 實測 compiled 974→3077、bytes 27→67MB，故加預算），先離開直譯器；
-      // 未涵蓋後繼出口回分派器各自驗證/解碼。分派器計
-      // baseline 入口 hits（x86_subset），到 deferThreshold 刪 baseline 重編 optimizing＝
-      // 完整複合區塊換表。baseline 不發佈 chain/return cache（同 SMC 理由：串接繞過分派
-      // 計數永不升級）。tcache key 含區塊集合，baseline（1 block）與 optimizing（全複合）
-      // 自然分 key、bytes 語意未變，不 bump TCACHE_VERSION。
-      let tier = null;
-      if (cpu.deferInstr) {
-        let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length;
-        if (ni >= cpu.deferInstr) {
-          const tieredOn = (cpu.jitEnable || '').split(',').includes('tiered');
-          if ((cpu.hits.get(eip) || 0) < (cpu.deferThreshold || 500)) {
-            if (!tieredOn) {
-              const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
-            }
-            tier = 'baseline';
-            const cap = Math.max(24, cpu.deferInstr >> (cpu.tierCapShift == null ? 3 : cpu.tierCapShift));   // §2.293 tune knob（sampler SAMPLER_TIER_CAP_SHIFT，預設 3＝原行為）
-            const capped = new Map(); let cum = 0;
-            for (const [be, sc] of blocks) {
-              if (capped.size && cum >= cap) break;
-              capped.set(be, sc); cum += sc.instrs.length;
-            }
-            capped.extWhy = new Map(blocks.extWhy || []);
-            for (const be of blocks.keys()) if (!capped.has(be)) capped.extWhy.set(be, 'CapTier');
-            blocks = capped;
-          } else if (tieredOn) tier = 'optimizing';
-        }
-      }
-      const tCollect = nowMs();
-      const tm = { setupMs: 0, liveMs: 0, emitMs: 0 };
-      const chain = !!cpu.table;
-      let escRecs = [];
-      // §2.154 翻譯快取查詢：命中跳過 translate（emit 是 compileMs 大項）；collect 仍要跑（key 需要區塊集合）。
-      // 快取任何錯誤都當 miss，正確性不依賴快取。modMs（V8 編 wasm bytes）命中後仍在。
-      let bytes = null, cachedReexec = null, cachedMod = null, tcHitEnt = null, tcPutEnt = null;   // §2.460 modMs：tcache ent.mod 預編 Module
-      const tc = cpu.translationCache || null;
-      let tcKey = null; const tcT0 = tc ? nowMs() : 0; let tcMs = 0;
-      if (tc) {
-        try {
-          tcKey = tcacheKey(cpu, eip, blocks, chain);
-          cpu.stats.tcacheKeyMs = (cpu.stats.tcacheKeyMs || 0) + (nowMs() - tcT0);
-          const hit = tc.get(tcKey);
-          if (hit && hit.bytes && hit.bytes.length) {
-            bytes = hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);
-            escRecs = hit.escRecs || []; cachedReexec = !!hit.reexec;
-            tcHitEnt = hit;
-            if (!cpu.modCacheOff && hit.mod instanceof WebAssembly.Module) cachedMod = hit.mod;   // §2.460 背景預編命中，跳過同步 Module
-            cpu.stats.tcacheHits = (cpu.stats.tcacheHits || 0) + 1;
-            cpu.stats.tcacheHitBytes = (cpu.stats.tcacheHitBytes || 0) + bytes.length;
-          } else cpu.stats.tcacheMisses = (cpu.stats.tcacheMisses || 0) + 1;
-        } catch (_) { bytes = null; }
-        tcMs += nowMs() - tcT0;
-      }
-      if (!bytes) {
-        if (cpu.jitEnable && !cpu.stats.jitBfs) cpu.stats.jitBfs = {};
-        bytes = translate(blocks, eip, {
-          stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
-          shared: cpu.shared, stackFloor: cpu.stackFloor,
-          chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null,
-          // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
-          // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
-          // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
-          pgoWeights: (() => {
-            if (!(cpu.jitEnable || '').split(',').includes('pgo')) return null;
-            const m = new Map();
-            for (const be of blocks.keys()) {
-              const w = (cpu.hits.get(be) || 0) + ((cpu.pgoProfile && cpu.pgoProfile.get(be)) || 0);
-              if (w > 0) m.set(be, w);
-            }
-            return m;
-          })(),
-          // §2.321 分支方向 profile（§2.320 cpu.branchProfile Map eip->{taken,fall}）：
-          // 只在 superblock 開時傳入供熱方向拉直；無 profile 時行為不變。
-          branchProfile: (cpu.jitEnable || '').split(',').includes('superblock') ? (cpu.branchProfile || null) : null,
-          // §2.404 間接目標 profile（§2.401 cpu.indirectProfile）：只在 pgo 開時傳入
-          // 供 guard sizing 計數；profile 內容不入 tcache key、正確性不依賴預測。
-          indirectProfile: (cpu.jitEnable || '').split(',').includes('pgo') ? (cpu.indirectProfile || null) : null,
-          // §2.405 hotOut 目標 sizing 掃描入口（analysis-only，pgo 開才傳）
-          indTarget: (cpu.jitEnable || '').split(',').includes('pgo') && cpu.indirectProfile
-            ? { scan: (a) => X.scanBlock((x) => cpu.decodeAt(x), a), hits: cpu.hits,
-                accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
-          sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
-        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
-      }
-      if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
-      // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
-      if (!cpu.escInfo) cpu.escInfo = new Map();
-      for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
-      const t1 = nowMs();
-      const mod = cachedMod || new WebAssembly.Module(bytes);   // §2.460
-      if (cachedMod) cpu.stats.modCacheHits = (cpu.stats.modCacheHits || 0) + 1;
-      else {
-        if (tcHitEnt && !cpu.modCacheOff) cpu.stats.modCacheMisses = (cpu.stats.modCacheMisses || 0) + 1;
-        if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; } catch (_) {} }
-      }
-      const t2 = nowMs();
+    // §2.560 batch compile（opt-in cpu.batchCompile、預設關＝原路徑 byte-identical）：
+    // fresh compile 湊批後 mergeBlockModules（§2.558）合併成單一 Module+Instance，
+    // 省每模組固定成本（§2.554/§2.555 sizing 約 0.22ms/份）。湊批期間 throw jitDefer
+    // 續直譯（Δ=16，嚴禁 +1 忙迴圈）；flush 觸發：批滿 64／bytes>=512KB／重試時
+    // 佇列>=8 或該 entry 已等>=4 次（尾端防餓死）。tcache hit 的 cachedMod 不走合併；
+    // 合併模組不寫 tcPutEnt.mod（exports 是 blk_i、cachedMod 路徑取 blk 會拿錯）。
+    function makeEnv(cpu, chain) {
       const env = { mem: cpu.memory };
       if (chain) env.tbl = cpu.table;
       // 直譯器逃脫：執行 eip 那一條指令（與直譯器完全相同的語意），回傳下一個 eip；必須等於順序的下一條（fall）。
@@ -5782,14 +5736,13 @@
         cpu.stats.escape = (cpu.stats.escape || 0) + 1;
         return nx;
       };
-      const inst = new WebAssembly.Instance(mod, { env });
-      // 編譯成本分段（stats.compileParts）：JS 產生 bytes／V8 編譯 Module／Instance，附 bytes 與複合區塊數，
-      // 用來判斷 compileMs 該優化 codegen、wasm 大小還是區塊數量。只計成功路徑。
-      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
-      cp.genMs += t1 - t0; cp.modMs += t2 - t1; cp.instMs += nowMs() - t2; cp.bytes += bytes.length; cp.cblocks += blocks.size;
-      cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
-      const fn = inst.exports.blk;
-      fn.reexec = cachedReexec !== null ? cachedReexec : lastReexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
+      return env;
+    }
+    // fn metadata（reexec/SMC ranges+hash/coverPages/tier/patternDiag）：佇列時就算好，
+    // flush 時才算會把 SMC 後的新 bytes hash 蓋在舊 fn 上、validate 誤放行。
+    function computeMeta(cpu, eip, blocks, bytes, tier, reexec) {
+      const meta = {};
+      meta.reexec = reexec;   // 區塊沒有非堆疊的記憶體寫入：越界時可以在直譯器重跑（精確 eip／si_addr）
       // SMC 驗證資料：複合區塊涵蓋的指令位元組區間（合併相鄰）＋ FNV-1a，
       // 分派器入口重算比對（x86_subset validateBlock，HANDOFF 2.133）。
       { const ranges = [];
@@ -5801,7 +5754,7 @@
             const first = sc.instrs[0], last = sc.instrs[sc.instrs.length - 1];
             ranges.push([first.eip >>> 0, (last.eip >>> 0) + last.len]);
           }
-          fn.smcFull = true;
+          meta.smcFull = true;
           cpu.stats.smcJitCompiles = (cpu.stats.smcJitCompiles || 0) + 1;
         } else
         // 只驗證分支指令（jmp/jcc/call 的 rel 運算元是 SMC patch 的典型目標，
@@ -5812,7 +5765,7 @@
           ranges.push([ins.eip >>> 0, (ins.eip >>> 0) + ins.len]);
         });
         // §2.146：複合區塊涵蓋的所有指令頁（SMC 局部 evict 用；smcRanges 只含分支/首指令，不足以判斷相交）
-        { const cp = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cp.add((ins.eip >>> 0) >>> 12); fn.coverPages = cp; }
+        { const cp = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cp.add((ins.eip >>> 0) >>> 12); meta.coverPages = cp; }
         // §2.253：ranges 排序合併相鄰/重疊（同區塊分支指令常相鄰），validate 迴圈次數與 word 讀取都變長段；
         // hash 改 word-wise（與 x86_subset validateBlock 同步，cpu.validateWord 旗標；WINE_VALIDATE_BYTE=1 回舊逐 byte）。
         // 合併只改區間表示、不改覆蓋 byte 集合；smcHash 不入 tcache（每次載入重算），免 TCACHE bump。
@@ -5832,10 +5785,10 @@
         // smcBytes 預算讓 validate 的 stats 只加一次。hash 語意不變（同一 FNV-1a 逐位元組）。
         const flat = new Int32Array(ranges.length * 2); let sb = 0;
         ranges.forEach(([a, b], i) => { flat[i * 2] = a; flat[i * 2 + 1] = b; sb += b - a; });
-        fn.smcRanges = flat; fn.smcHash = h >>> 0; fn.smcBytes = sb; fn.entryEip = eip >>> 0; }
-      fn.wasmBytes = bytes.length;
-      fn.nblocks = blocks.size;
-      { let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length; fn.ninstr = ni; }
+        meta.smcRanges = flat; meta.smcHash = h >>> 0; meta.smcBytes = sb; meta.entryEip = eip >>> 0; }
+      meta.wasmBytes = bytes.length;
+      meta.nblocks = blocks.size;
+      { let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length; meta.ninstr = ni; }
       // §2.154 pattern 量測（cpu.patternDiag 才開）：記錄複合區塊指令序列（op/kind/alu 正規化），
       // sampler 以進入點 jit 次數加權算 n-gram 頻率（macro/inline 與 idiom 抽取的依據）。
       if (cpu.patternDiag) {
@@ -5843,20 +5796,251 @@
         const seq = [];
         for (const sc of blocks.values()) for (const ins of sc.instrs)
           seq.push(ins.op + (ins.k ? '.' + ins.k : '') + (ins.alu ? ':' + ins.alu : ''));
-        cpu.blockPatterns.set(eip >>> 0, { seq, ninstr: fn.ninstr, nblocks: blocks.size, wasmBytes: bytes.length });
+        cpu.blockPatterns.set(eip >>> 0, { seq, ninstr: meta.ninstr, nblocks: blocks.size, wasmBytes: bytes.length });
       }
       // §2.159：SMC 區塊不發佈串接/返回快取——dynChain call_indirect 不經分派器，
       // 會繞過入口全位元組驗證；未發佈時進 SMC 區塊必回分派器 validateBlock。
       if (tier) {
-        fn.tier = tier;
-        if (tier === 'baseline') { fn.tierBaseline = true; fn.tierUntil = cpu.deferThreshold || 500; }
+        meta.tier = tier;
+        if (tier === 'baseline') { meta.tierBaseline = true; meta.tierUntil = cpu.deferThreshold || 500; }
         if (!cpu.stats.jitBfs) cpu.stats.jitBfs = {};
         const c = cpu.stats.jitBfs.tiered || (cpu.stats.jitBfs.tiered = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 });
         if (tier === 'baseline') { c.baseline = (c.baseline || 0) + 1; c.baselineBytes = (c.baselineBytes || 0) + bytes.length; c.saved++; }
         else { c.optimizing = (c.optimizing || 0) + 1; c.optimizingBytes = (c.optimizingBytes || 0) + bytes.length; }
       }
       // §2.286 baseline 不發佈串接（分派器要計 hits 觸發升級）；optimizing 照常發佈覆蓋同 slot。
-      if (chain && !fn.smcFull && tier !== 'baseline') cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取
+      return meta;
+    }
+    function applyMeta(cpu, eip, fn, meta, chain) {
+      Object.assign(fn, meta);
+      if (chain && !fn.smcFull && meta.tier !== 'baseline') cpu.setSlot(eip, fn);   // 發佈到串接表與返回快取（§2.159/§2.286）
+      return fn;
+    }
+    function batchHashOk(cpu, meta) {
+      let h = 0x811c9dc5; const mem = cpu.mem8, rg = meta.smcRanges;
+      if (cpu.validateWord !== false) { const dv = cpu.dv;
+        for (let ri = 0; ri < rg.length; ri += 2) { let i = rg[ri]; const bb = rg[ri + 1];
+          for (; i + 4 <= bb; i += 4) { h ^= dv.getUint32(i, true); h = Math.imul(h, 0x01000193); }
+          for (; i < bb; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+      } else
+      for (let ri = 0; ri < rg.length; ri += 2) { const bb = rg[ri + 1]; for (let i = rg[ri]; i < bb; i++) { h ^= mem[i]; h = Math.imul(h, 0x01000193); } }
+      return (h >>> 0) === meta.smcHash;
+    }
+    function flushBatch(cpu, ownEip) {
+      const q = cpu._batchQ, out = new Map();
+      if (!q || !q.size) return out;
+      const entries = Array.from(q.values()); q.clear(); cpu._batchBytes = 0;
+      const live = [];
+      for (const ent of entries) {
+        let drop = !batchHashOk(cpu, ent.meta);
+        if (!drop && cpu.smcPages && cpu.smcPages.size)
+          for (const pg of ent.meta.coverPages) if (cpu.smcPages.has(pg)) { drop = true; break; }
+        if (drop) cpu.stats.batchDropped = (cpu.stats.batchDropped || 0) + 1;
+        else live.push(ent);
+      }
+      if (!live.length) return out;
+      if (cpu.blocks && cpu.blocks.size >= (cpu.maxCompiled || 8192)) cpu.flushCache('maxCompiled');
+      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
+      const publish = (ent, fn) => {
+        applyMeta(cpu, ent.eip, fn, ent.meta, ent.chain);
+        if (cpu.blocks) cpu.blocks.set(ent.eip, fn);
+        out.set(ent.eip, fn);
+        if (ent.eip !== ownEip) {   // own 由 tryCompile 計數（compileCount 本次已加、compiled 回傳後加）
+          cpu.stats.compiled++;
+          if (cpu.compileCount) cpu.compileCount.set(ent.eip, (cpu.compileCount.get(ent.eip) || 0) + 1);
+        }
+      };
+      let fns = null; const tf0 = nowMs();
+      try {
+        const merged = E.mergeBlockModules(live.map((e) => e.bytes));
+        const mod = new WebAssembly.Module(merged); const t2 = nowMs();
+        const inst = new WebAssembly.Instance(mod, { env: makeEnv(cpu, live[0].chain) });
+        cp.modMs += t2 - tf0; cp.instMs += nowMs() - t2;
+        cpu.stats.batchFlushes = (cpu.stats.batchFlushes || 0) + 1;
+        cpu.stats.batchMerged = (cpu.stats.batchMerged || 0) + live.length;
+        fns = live.map((e, i) => inst.exports['blk' + i]);
+      } catch (_) { fns = null; }
+      if (fns) { live.forEach((ent, i) => publish(ent, fns[i])); return out; }
+      // merge 失敗（header 不一致等）逐一 fallback 現行路徑；own 最後、失敗照丟給 tryCompile 黑名單
+      cpu.stats.batchFallback = (cpu.stats.batchFallback || 0) + 1;
+      const ordered = live.filter((e) => e.eip !== ownEip).concat(live.filter((e) => e.eip === ownEip));
+      for (const ent of ordered) {
+        try {
+          const ts0 = nowMs();
+          const mod = new WebAssembly.Module(ent.bytes); const t2 = nowMs();
+          const inst = new WebAssembly.Instance(mod, { env: makeEnv(cpu, ent.chain) });
+          cp.modMs += t2 - ts0; cp.instMs += nowMs() - t2;
+          publish(ent, inst.exports.blk);
+        } catch (e) {
+          if (ent.eip === ownEip) throw e;
+          cpu.stats.batchFallbackFail = (cpu.stats.batchFallbackFail || 0) + 1;
+        }
+      }
+      return out;
+    }
+    return function (cpu, eip) {
+      const t0 = nowMs();
+      // §2.560 已佇列 entry 重試：達 flush 條件整批發佈並回自己 fn；未達續 defer；
+      // 自己被 SMC/hash 丟棄則 noBatch 單獨編譯，保證進度不餓死。
+      let noBatch = false;
+      if (cpu.batchCompile && cpu._batchQ && cpu._batchQ.has(eip >>> 0)) {
+        const ent = cpu._batchQ.get(eip >>> 0); ent.retries++;
+        if (cpu._batchQ.size >= (cpu.batchMinFlush || 8) || ent.retries >= (cpu.batchMaxRetries || 4)) {
+          const m = flushBatch(cpu, eip >>> 0);
+          if (m.has(eip >>> 0)) return m.get(eip >>> 0);
+          noBatch = true;
+        } else {
+          const e = new Error('jit batch defer'); e.jitDefer = (cpu.hits.get(eip >>> 0) || 0) + (cpu.batchDeferDelta || 16); throw e;
+        }
+      }
+      let blocks = collect(cpu, eip);
+      // §2.275 自適應門檻：複合指令數大的區塊編譯費高（WinQuake 平均約 70KB/條 vs Diablo 約 12KB/條），
+      // hits 未到 deferThreshold 先延後（throw jitDefer，tryCompile 不黑名單）；小區塊照 threshold 50 編。
+      // §2.286 tiered 功能本體（jitEnable=tiered，預設關＝§2.275 原行為）：大複合 hits 未到
+      // deferThreshold 不再純直譯延後，先編 baseline＝capped composite 小模組（collect
+      // BFS 前綴、指令預算 deferInstr/8；只編 entry block 會讓每個後繼各自成為入口重複
+      // 編譯，q348b0 實測 compiled 974→3077、bytes 27→67MB，故加預算），先離開直譯器；
+      // 未涵蓋後繼出口回分派器各自驗證/解碼。分派器計
+      // baseline 入口 hits（x86_subset），到 deferThreshold 刪 baseline 重編 optimizing＝
+      // 完整複合區塊換表。baseline 不發佈 chain/return cache（同 SMC 理由：串接繞過分派
+      // 計數永不升級）。tcache key 含區塊集合，baseline（1 block）與 optimizing（全複合）
+      // 自然分 key、bytes 語意未變，不 bump TCACHE_VERSION。
+      let tier = null;
+      if (cpu.deferInstr) {
+        let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length;
+        if (ni >= cpu.deferInstr) {
+          const tieredOn = (cpu.jitEnable || '').split(',').includes('tiered');
+          if ((cpu.hits.get(eip) || 0) < (cpu.deferThreshold || 500)) {
+            if (!tieredOn) {
+              const e = new Error('jit defer large composite'); e.jitDefer = cpu.deferThreshold || 500; e.jitDeferInstr = ni; throw e;
+            }
+            tier = 'baseline';
+            const cap = Math.max(24, cpu.deferInstr >> (cpu.tierCapShift == null ? 3 : cpu.tierCapShift));   // §2.293 tune knob（sampler SAMPLER_TIER_CAP_SHIFT，預設 3＝原行為）
+            const capped = new Map(); let cum = 0;
+            for (const [be, sc] of blocks) {
+              if (capped.size && cum >= cap) break;
+              capped.set(be, sc); cum += sc.instrs.length;
+            }
+            capped.extWhy = blocks.extWhy ? new Map(blocks.extWhy) : null;
+            if (capped.extWhy) for (const be of blocks.keys()) if (!capped.has(be)) capped.extWhy.set(be, 'CapTier');
+            blocks = capped;
+          } else if (tieredOn) tier = 'optimizing';
+        }
+      }
+      const tCollect = nowMs();
+      const tm = { setupMs: 0, liveMs: 0, emitMs: 0 };
+      const chain = !!cpu.table;
+      let escRecs = [];
+      // §2.154 翻譯快取查詢：命中跳過 translate（emit 是 compileMs 大項）；collect 仍要跑（key 需要區塊集合）。
+      // 快取任何錯誤都當 miss，正確性不依賴快取。modMs（V8 編 wasm bytes）命中後仍在。
+      let bytes = null, cachedReexec = null, cachedMod = null, tcHitEnt = null, tcPutEnt = null;   // §2.460 modMs：tcache ent.mod 預編 Module
+      const tc = cpu.translationCache || null;
+      let tcKey = null; const tcT0 = tc ? nowMs() : 0; let tcMs = 0;
+      if (tc) {
+        try {
+          tcKey = tcacheKey(cpu, eip, blocks, chain);
+          cpu.stats.tcacheKeyMs = (cpu.stats.tcacheKeyMs || 0) + (nowMs() - tcT0);
+          const hit = tc.get(tcKey);
+          if (hit && hit.bytes && hit.bytes.length) {
+            bytes = hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);
+            escRecs = hit.escRecs || []; cachedReexec = !!hit.reexec;
+            tcHitEnt = hit;
+            if (!cpu.modCacheOff && hit.mod instanceof WebAssembly.Module) cachedMod = hit.mod;   // §2.460 背景預編命中，跳過同步 Module
+            cpu.stats.tcacheHits = (cpu.stats.tcacheHits || 0) + 1;
+            cpu.stats.tcacheHitBytes = (cpu.stats.tcacheHitBytes || 0) + bytes.length;
+          } else cpu.stats.tcacheMisses = (cpu.stats.tcacheMisses || 0) + 1;
+        } catch (_) { bytes = null; }
+        tcMs += nowMs() - tcT0;
+      }
+      if (!bytes) {
+        if (cpu.jitEnable && !cpu.stats.jitBfs) cpu.stats.jitBfs = {};
+        bytes = translate(blocks, eip, {
+          stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
+          shared: cpu.shared, stackFloor: cpu.stackFloor,
+          chain, tableLength: () => (chain ? cpu.table.length : 0),
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null,
+          // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
+          // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
+          // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
+          pgoWeights: (() => {
+            if (!(cpu.jitEnable || '').split(',').includes('pgo')) return null;
+            const m = new Map();
+            for (const be of blocks.keys()) {
+              const w = (cpu.hits.get(be) || 0) + ((cpu.pgoProfile && cpu.pgoProfile.get(be)) || 0);
+              if (w > 0) m.set(be, w);
+            }
+            return m;
+          })(),
+          // §2.321 分支方向 profile（§2.320 cpu.branchProfile Map eip->{taken,fall}）：
+          // 只在 superblock 開時傳入供熱方向拉直；無 profile 時行為不變。
+          branchProfile: (cpu.jitEnable || '').split(',').includes('superblock') ? (cpu.branchProfile || null) : null,
+          // §2.404 間接目標 profile（§2.401 cpu.indirectProfile）：只在 pgo 開時傳入
+          // 供 guard sizing 計數；profile 內容不入 tcache key、正確性不依賴預測。
+          indirectProfile: (cpu.jitEnable || '').split(',').includes('pgo') ? (cpu.indirectProfile || null) : null,
+          // §2.405 hotOut 目標 sizing 掃描入口（analysis-only，pgo 開才傳）
+          indTarget: (cpu.jitEnable || '').split(',').includes('pgo') && cpu.indirectProfile
+            ? { scan: (a) => X.scanBlock((x) => cpu.decodeAt(x), a), hits: cpu.hits,
+                accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
+          sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
+        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
+      }
+      if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
+      // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）
+      if (!cpu.escInfo) cpu.escInfo = new Map();
+      for (const r of escRecs) if (!cpu.escInfo.has(r.eip)) cpu.escInfo.set(r.eip, { eip: r.eip, desc: r.desc, reason: r.reason, hits: 0 });
+      // §2.560 湊批：fresh compile（無 cachedMod）先入佇列，批滿立即 flush 回自己 fn，
+      // 未滿 throw jitDefer 續直譯。gen/collect 成本佇列時計，mod/inst 成本 flush 時計。
+      if (cpu.batchCompile && !noBatch && !cachedMod) {
+        if (!cpu._batchQ) { cpu._batchQ = new Map(); cpu._batchBytes = 0; }
+        const meta = computeMeta(cpu, eip, blocks, bytes, tier, cachedReexec !== null ? cachedReexec : lastReexec);
+        cpu._batchQ.set(eip >>> 0, { eip: eip >>> 0, bytes, meta, chain, retries: 0 });
+        cpu._batchBytes += bytes.length;
+        const cpq = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
+        cpq.genMs += nowMs() - t0; cpq.bytes += bytes.length; cpq.cblocks += blocks.size;
+        cpq.collectMs += tCollect - t0; cpq.setupMs += tm.setupMs; cpq.liveMs += tm.liveMs; cpq.emitMs += tm.emitMs;
+        cpu.stats.batchQueued = (cpu.stats.batchQueued || 0) + 1;
+        if (cpu._batchQ.size >= (cpu.batchSize || 64) || cpu._batchBytes >= (cpu.batchBytesMax || 524288)) {
+          const m = flushBatch(cpu, eip >>> 0);
+          if (m.has(eip >>> 0)) return m.get(eip >>> 0);
+          // 自己被丟棄（collect 期間 bytes 已變）：落回下方單獨編譯路徑
+        } else {
+          const e = new Error('jit batch defer'); e.jitDefer = (cpu.hits.get(eip >>> 0) || 0) + (cpu.batchDeferDelta || 16); throw e;
+        }
+      }
+      const t1 = nowMs();
+      const mod = cachedMod || new WebAssembly.Module(bytes);   // §2.460
+      if (cachedMod) cpu.stats.modCacheHits = (cpu.stats.modCacheHits || 0) + 1;
+      else {
+        if (tcHitEnt && !cpu.modCacheOff) cpu.stats.modCacheMisses = (cpu.stats.modCacheMisses || 0) + 1;
+        if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; } catch (_) {} }
+      }
+      const t2 = nowMs();
+      // mod bytes dedup sizing (analysis-only, opt-in cpu.modDedupStats Map, default off = zero change):
+      // hash fresh Module bytes (cachedMod skips excluded) after t2 so modMs stays unpolluted.
+      if (!cachedMod && cpu.modDedupStats) {
+        let h1 = 0x811c9dc5, h2 = 5381;
+        const n4 = bytes.length >> 2;
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, n4 * 4);
+        for (let i = 0; i < n4; i++) { const w = dv.getUint32(i * 4, true); h1 = Math.imul(h1 ^ w, 0x01000193); h2 = (Math.imul(h2, 33) ^ w) | 0; }
+        for (let i = n4 * 4; i < bytes.length; i++) { h1 = Math.imul(h1 ^ bytes[i], 0x01000193); h2 = (Math.imul(h2, 33) ^ bytes[i]) | 0; }
+        const k = bytes.length + ':' + (h1 >>> 0) + ':' + (h2 >>> 0);
+        const e = cpu.modDedupStats.get(k);
+        if (e) e.n++; else cpu.modDedupStats.set(k, { n: 1, bytes: bytes.length });
+        // mod size histogram (analysis-only, same opt-in): fresh Module bytes bucket -> n/bytes/modMs(t2-t1)
+        const mh = cpu.stats.modHist || (cpu.stats.modHist = {});
+        const bk = bytes.length < 1024 ? '<1K' : bytes.length < 2048 ? '1-2K' : bytes.length < 4096 ? '2-4K' : bytes.length < 8192 ? '4-8K' : bytes.length < 16384 ? '8-16K' : bytes.length < 32768 ? '16-32K' : '32K+';
+        const he = mh[bk] || (mh[bk] = { n: 0, bytes: 0, ms: 0 });
+        he.n++; he.bytes += bytes.length; he.ms += t2 - t1;
+      }
+      const env = makeEnv(cpu, chain);
+      const inst = new WebAssembly.Instance(mod, { env });
+      // 編譯成本分段（stats.compileParts）：JS 產生 bytes／V8 編譯 Module／Instance，附 bytes 與複合區塊數，
+      // 用來判斷 compileMs 該優化 codegen、wasm 大小還是區塊數量。只計成功路徑。
+      const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
+      cp.genMs += t1 - t0; cp.modMs += t2 - t1; cp.instMs += nowMs() - t2; cp.bytes += bytes.length; cp.cblocks += blocks.size;
+      cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
+      const fn = inst.exports.blk;
+      applyMeta(cpu, eip, fn, computeMeta(cpu, eip, blocks, bytes, tier, cachedReexec !== null ? cachedReexec : lastReexec), chain);
       return fn;
     };
   }

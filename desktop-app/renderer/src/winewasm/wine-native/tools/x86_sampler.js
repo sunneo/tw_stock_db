@@ -293,7 +293,9 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_IND_COLLECT_MAX_BLOCKS !== undefined) cpu.indCollectMaxBlocks = +process.env.SAMPLER_IND_COLLECT_MAX_BLOCKS;   // §2.453 indCollect 每複合區塊上限 A/B（預設 8）
 if (process.env.SAMPLER_IND_SMC !== undefined) cpu.indSmcCollect = +process.env.SAMPLER_IND_SMC;   // §2.455 ind collect 放行 SMC seed A/B（1=放行、預設關）
 if (process.env.SAMPLER_SCAN_CACHE_OFF) cpu.scanCacheOff = 1;   // §2.459 collect scanCache A/B（1=關）
-if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;   // §2.463 collectMs 分拆 scanHitMs/scanMissMs（analysis-only）
+if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;
+if (process.env.SAMPLER_MOD_DEDUP_STATS) cpu.modDedupStats = new Map();
+if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch compile A/B（1=開、預設關）   // mod bytes dedup sizing (analysis-only)   // §2.463 collectMs 分拆 scanHitMs/scanMissMs（analysis-only）
     if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
       const dir = process.env.SAMPLER_TCACHE;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* 目錄已存在 */ }
@@ -767,7 +769,7 @@ if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;   // §2.463 collectMs 
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -853,10 +855,16 @@ if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;   // §2.463 collectMs 
       tcacheHits: cpu.stats.tcacheHits || 0, tcacheMisses: cpu.stats.tcacheMisses || 0,
     scanCacheHits: cpu.stats.scanCacheHits || 0, scanCacheMisses: cpu.stats.scanCacheMisses || 0,   // §2.459
       scanHitMs: +(cpu.stats.scanHitMs || 0).toFixed(1), scanMissMs: +(cpu.stats.scanMissMs || 0).toFixed(1),   // §2.463
+      scanDecodeHits: cpu.stats.scanDecodeHits || 0, scanDecodeMisses: cpu.stats.scanDecodeMisses || 0, scanDecodeSmc: cpu.stats.scanDecodeSmc || 0, scanInstrs: cpu.stats.scanInstrs || 0, scanBytes: cpu.stats.scanBytes || 0,
       tcacheHitBytes: cpu.stats.tcacheHitBytes || 0, tcacheMs: +(cpu.stats.tcacheMs || 0).toFixed(1),
       tcachePreloadMs: cpu.stats.tcachePreloadMs || 0, tcachePreloaded: cpu.stats.tcachePreloaded || 0,
       modCacheHits: cpu.stats.modCacheHits || 0, modCacheMisses: cpu.stats.modCacheMisses || 0, modPrecompile: cpu.stats.modPrecompile || null,   // §2.460/§2.461
+      modDedup: cpu.modDedupStats ? (() => { let total = 0, totalBytes = 0, dupCount = 0, dupBytes = 0, maxN = 0; for (const e of cpu.modDedupStats.values()) { total += e.n; totalBytes += e.n * e.bytes; dupCount += e.n - 1; dupBytes += (e.n - 1) * e.bytes; if (e.n > maxN) maxN = e.n; } return { total, totalBytes, distinct: cpu.modDedupStats.size, dupCount, dupBytes, dupByteSharePct: totalBytes ? +(100 * dupBytes / totalBytes).toFixed(2) : 0, maxN }; })() : null,
+      modHist: cpu.stats.modHist ? Object.fromEntries(Object.entries(cpu.stats.modHist).map(([k, v]) => [k, { n: v.n, bytes: v.bytes, ms: +v.ms.toFixed(1) }])) : null,
+      batch: cpu.batchCompile ? { queued: cpu.stats.batchQueued || 0, flushes: cpu.stats.batchFlushes || 0, merged: cpu.stats.batchMerged || 0, dropped: cpu.stats.batchDropped || 0, fallback: cpu.stats.batchFallback || 0, fallbackFail: cpu.stats.batchFallbackFail || 0, pending: cpu._batchQ ? cpu._batchQ.size : 0 } : null,
       tcacheKeyMs: +(cpu.stats.tcacheKeyMs || 0).toFixed(1),
+      collectPush: cpu.stats.collectPush || 0, collectDup: cpu.stats.collectDup || 0, collectCapInstr: cpu.stats.collectCapInstr || 0,
+      keyCacheHit: cpu.stats.keyCacheHit || 0, keyCacheMiss: cpu.stats.keyCacheMiss || 0, keyBlocks: cpu.stats.keyBlocks || 0,   // §2.467
       tcacheKeyBytes: cpu.stats.tcacheKeyBytes || 0,
       tcachePut: tcPutStats,   // §2.458 async put 統計（queued/written/errors/flushMs）
       liveBlocks: Array.from(cpu.blocks.values()).filter(Boolean).length, jitInstr: cpu.countJitInstr ? cpu.S[31] : null,
@@ -1083,7 +1091,8 @@ if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;   // §2.463 collectMs 
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
       // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM
       inputEvents, shots, recFrames, memscan, surfscan, audioLog: audioLog.slice(0, 100),
-      frameStats: (() => {
+      presentStats: (typeof sandbox !== 'undefined' && sandbox.__winePresentStats) || globalThis.__winePresentStats || null,   // §2.466 worker_entry BGRA->RGBA convert timing
+    frameStats: (() => {
         const fr = timeline.filter((e) => e.k === 'frame');
         const byHwnd = {};
         for (const e of fr) { const k = e.hwnd + ':' + e.sw + 'x' + e.sh; (byHwnd[k] = byHwnd[k] || []).push(+e.t.toFixed(3)); }

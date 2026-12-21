@@ -394,6 +394,46 @@ async function runConsole(msg, post) {
     screen: msg.screen || [1024, 768],
     onGuiWindow: (f) => post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }),
     onGuiFlush: (f) => {
+      // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
+      // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
+      const _ps = globalThis.__winePresentStats || (globalThis.__winePresentStats = { frames: 0, px: 0, fullPx: 0, bytes: 0, convertMs: 0, maxMs: 0, bySize: {}, byHwnd: {}, presentMode: msg.presentMode || null, seenMain: false, seenSub: false, suppressed: 0, suppressedPx: 0, blankFrames: 0, suppressedBlank: 0, sentBlank: 0, lastContentMain: -1e9, lastContentSub: -1e9, blankDiag: {} });
+      // presentMode knob (default off, zero behavior change): 'main' keeps only the
+      // screen-sized surface, 'native' keeps only sub-screen surfaces. Suppression
+      // starts only after BOTH classes were seen, so single-window apps are untouched.
+      if (msg.presentMode === 'main' || msg.presentMode === 'native' || msg.presentMode === 'auto') {
+        const _scr = msg.screen || [1024, 768];
+        const _isMain = f.sw === _scr[0] && f.sh === _scr[1];
+        if (_isMain) _ps.seenMain = true; else _ps.seenSub = true;
+        if (msg.presentMode === 'auto') {
+          // content-aware: stride-sample the dirty rect; near-uniform = blank.
+          // Suppress a blank frame only when the OTHER class showed content
+          // within 2s, so a genuinely blank screen still reaches the host.
+          const _now = performance.now();
+          let _blank = false;
+          if (f.w > 0 && f.h > 0 && f.bits && f.bits.length >= f.sw * f.sh * 4) {
+            const _step = Math.max(1, Math.floor(Math.sqrt((f.w * f.h) / 512)));
+            let _n = 0, _same = 0, _c0 = -1;
+            for (let _y = 0; _y < f.h; _y += _step) for (let _x = 0; _x < f.w; _x += _step) {
+              const _si = ((f.y + _y) * f.sw + f.x + _x) * 4;
+              const _c = (f.bits[_si] << 16) | (f.bits[_si + 1] << 8) | f.bits[_si + 2];
+              if (_c0 < 0) _c0 = _c;
+              if (_c === _c0) _same++;
+              _n++;
+            }
+            _blank = _n > 0 && _same >= _n * 0.99;
+          }
+          if (_blank) {
+            _ps.blankFrames++;
+            { const _k = (_isMain ? 'main' : 'sub') + '/' + f.hwnd; const _bd = _ps.blankDiag[_k] || (_ps.blankDiag[_k] = { n: 0, firstMs: Math.round(_now), lastMs: 0, otherAgeMinMs: 1e9, otherAgeMaxMs: -1, w: f.w, h: f.h });
+              const _age = Math.round(_now - (_isMain ? _ps.lastContentSub : _ps.lastContentMain));
+              _bd.n++; _bd.lastMs = Math.round(_now); if (_age < _bd.otherAgeMinMs) _bd.otherAgeMinMs = _age; if (_age > _bd.otherAgeMaxMs) _bd.otherAgeMaxMs = _age; }
+            const _other = _isMain ? _ps.lastContentSub : _ps.lastContentMain;
+            if (_ps.seenMain && _ps.seenSub && _now - _other < 2000) { _ps.suppressed++; _ps.suppressedBlank++; _ps.suppressedPx += f.w * f.h; return; }
+            _ps.sentBlank++;
+          } else if (_isMain) _ps.lastContentMain = _now; else _ps.lastContentSub = _now;
+        } else if (_ps.seenMain && _ps.seenSub && ((msg.presentMode === 'main') !== _isMain)) { _ps.suppressed++; _ps.suppressedPx += f.w * f.h; return; }
+      }
+      const _pt0 = performance.now();
       const rgba = new Uint8Array(f.w * f.h * 4);
       // BGRA->RGBA as Uint32 R/B swap (little-endian): ~0.9ms/frame faster
       // than the per-byte loop at 640x482, more at 1024x768 (bench 341).
@@ -401,12 +441,27 @@ async function runConsole(msg, post) {
       if ((f.bits.byteOffset & 3) === 0 && f.bits.length >= f.sw * f.sh * 4) {
         const src = new Uint32Array(f.bits.buffer, f.bits.byteOffset, f.sw * f.sh);
         const dst = new Uint32Array(rgba.buffer);
+        // unroll x8 + R/B swap trick ((v<<16)|(v>>>16))&0x00ff00ff: device bench r550
+        // 1.32 vs 1.78 ms/frame at 1024x768 (-26%, outputs equal); tail scalar.
+        const _w8 = f.w & ~7;
         for (let y = 0; y < f.h; y++) { const so = (f.y + y) * f.sw + f.x, doff = y * f.w;
-          for (let x = 0; x < f.w; x++) { const v = src[so + x]; dst[doff + x] = ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff) | 0xff000000; } }
+          let x = 0;
+          for (; x < _w8; x += 8) {
+            let v = src[so + x]; dst[doff + x] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 1]; dst[doff + x + 1] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 2]; dst[doff + x + 2] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 3]; dst[doff + x + 3] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 4]; dst[doff + x + 4] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 5]; dst[doff + x + 5] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 6]; dst[doff + x + 6] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+            v = src[so + x + 7]; dst[doff + x + 7] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000;
+          }
+          for (; x < f.w; x++) { const v = src[so + x]; dst[doff + x] = (((v<<16)|(v>>>16))&0x00ff00ff)|(v&0xff00)|0xff000000; } }
       } else {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
-      post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba });
+      { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; }
+      post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
   } catch (e) {

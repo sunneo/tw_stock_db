@@ -667,8 +667,15 @@
         // 不符就重解碼並清掉 JIT 翻譯（已編譯區塊可能含舊指令）。
         const raw = ins.raw, mem = this.mem8;
         let same = true;
-        for (let i = 0; i < raw.length; i++) if (mem[eip + i] !== raw[i]) { same = false; break; }
-        if (same) return ins;
+        // word-wise SMC 比對（裝置微測 len3/4/7：dvMask 51/106/104 vs byte 82/119/150 ms/5M）：
+        // ins.rawWords 為 decode 時預算的 LE word（尾 word 高 byte 補 0），rawLastMask 遮尾 word
+        // 超出 ins.len 的 byte；讀到 eip+16<=cacheBase 已由 miss 路徑保證。無 rawWords（舊 ins）走 byte。
+        const rw = ins.rawWords;
+        if (rw) { const dv = this.dv, lm = ins.rawLastMask, last = rw.length - 1;
+          for (let j = 0; j <= last; j++) { const w = dv.getUint32(eip + j * 4, true); if ((j === last ? (w & lm) >>> 0 : w) !== rw[j]) { same = false; break; } }
+        } else for (let i = 0; i < raw.length; i++) if (mem[eip + i] !== raw[i]) { same = false; break; }
+        if (same) { if (this._inScanStats) this.stats.scanDecodeHits = (this.stats.scanDecodeHits || 0) + 1; return ins; }
+        if (this._inScanStats) this.stats.scanDecodeSmc = (this.stats.scanDecodeSmc || 0) + 1;
         this.dcache.delete(eip);
         if (!this.smcPages) this.smcPages = new Set();
         this.smcPages.add((eip >>> 0) >>> 12);
@@ -679,8 +686,12 @@
       if (ins === undefined) {
         // 位址必須在客體 RAM 之內（最長一條指令 15 位元組，且不能進到狀態區／快取區）
         if (eip < 0 || eip + 16 > this.cacheBase) throw new GuestSignal(SIG_SEGV, 1, eip >>> 0, 'eip ' + hex(eip) + ' is outside guest RAM');
+        if (this._inScanStats) this.stats.scanDecodeMisses = (this.stats.scanDecodeMisses || 0) + 1;
         ins = decode(this.dv, eip);
         ins.raw = this.mem8.slice(eip, eip + ins.len);
+        { const r = ins.raw, nw = (r.length + 3) >> 2; ins.rawWords = new Array(nw);
+          for (let j = 0; j < nw; j++) ins.rawWords[j] = ((r[j * 4] || 0) | (r[j * 4 + 1] || 0) << 8 | (r[j * 4 + 2] || 0) << 16 | (r[j * 4 + 3] || 0) << 24) >>> 0;
+          ins.rawLastMask = r.length % 4 ? (1 << ((r.length % 4) * 8)) - 1 : 0xffffffff; }
         if (this.dcache.size >= MAX_CACHE_ENTRIES) this.dcache.clear();
         this.dcache.set(eip, ins);
       }

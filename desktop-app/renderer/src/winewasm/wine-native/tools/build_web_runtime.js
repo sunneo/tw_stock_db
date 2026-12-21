@@ -72,7 +72,7 @@ self.onmessage = async (e) => {
   process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });
   const t = (b) => b;
   try {
-    const exitCode = await entry.runConsole(m, (x) => self.postMessage(x));
+    const exitCode = await entry.runConsole(m, (x, t) => self.postMessage(x, t));   // transfer list passthrough (gui_frame rgba zero-copy)
     self.postMessage({ type: 'end', exitCode });
   } catch (err) {
     self.postMessage({ type: 'end', exitCode: null, error: String(err && err.stack || err) });

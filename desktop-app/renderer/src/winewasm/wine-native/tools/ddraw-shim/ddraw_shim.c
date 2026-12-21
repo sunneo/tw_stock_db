@@ -18,6 +18,7 @@ typedef long HRESULT; typedef unsigned int UINT;
 #define DDERR_UNSUPPORTED ((HRESULT)0x80004001L)
 #define DDERR_INVALIDPARAMS ((HRESULT)0x80070057L)
 #define DDERR_SURFACELOST ((HRESULT)0x887601C2L)
+#define E_NOINTERFACE_ ((HRESULT)0x80004002L)
 #define DDSD_CAPS 0x1
 #define DDSD_HEIGHT 0x2
 #define DDSD_WIDTH 0x4
@@ -137,7 +138,12 @@ typedef struct Surface {
   BYTE *pixels; Palette *pal; struct Surface *attached; /* back buffer */
   DWORD key_src,key_dst; int has_key_src,has_key_dst;
   HDC dc; HANDLE dib; void *dibbits; HANDLE oldobj;
+  void *clipper; DWORD priority,lod,uniq;
+  DWORD priv_tag[4]; void *priv_data; DWORD priv_size;
 } Surface;
+typedef struct Clipper {
+  void **vt; LONG ref; HWND hwnd; void *cliplist; int changed;
+} Clipper;
 typedef struct DD {
   void **vt; LONG ref; HWND hwnd; DWORD w,h,bpp; Surface *primary;
   DWORD pal_entries[256];
@@ -668,8 +674,50 @@ static void present(Surface *s){
   dg_in_present=0;
 }
 
+/* QI accepts only the interface families this shim actually
+ * implements (matched on the GUID first DWORD; a miss returns
+ * E_NOINTERFACE so callers fall back instead of calling through a
+ * vtable that is too short, e.g. IDirect3D* on the DD object). */
+static DWORD iid0(const void*iid){return iid?((const DWORD*)iid)[0]:0;}
+static int iid_is_dd(DWORD v){return v==0||v==0x6C14DB80L||v==0xB3A6F3E0L||v==0x9C59509AL||v==0x15E65EC0L;}
+static int iid_is_dd4plus(DWORD v){return v==0x9C59509AL||v==0x15E65EC0L;}
+static int iid_is_surf(DWORD v){return v==0||v==0x6C14DB81L||v==0x57805885L||v==0xDA044E00L||v==0x0B2B8630L||v==0x06675A80L;}
+static int iid_is_pal(DWORD v){return v==0||v==0x6C14DB84L;}
+static int iid_is_clip(DWORD v){return v==0||v==0x6C14DB85L;}
+
+/* ---- Clipper ---- */
+static HRESULT WINAPI Clip_QI(void*self,const void*iid,void**out){
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(!iid_is_clip(iid0(iid)))return E_NOINTERFACE_;
+  ((Clipper*)self)->ref++; *out=self; return DD_OK;}
+static DWORD WINAPI Clip_AddRef(void*self){Clipper*c=self;return ++c->ref;}
+static DWORD WINAPI Clip_Release(void*self){Clipper*c=self;if(--c->ref<=0){free_(c);return 0;}return c->ref;}
+static HRESULT WINAPI Clip_GetClipList(void*self,RECT_*rc,void*list,DWORD*size){
+  Clipper*c=self;(void)rc;
+  if(size){ if(!list){*size=c->cliplist?((DWORD*)c->cliplist)[0]:8;return DD_OK;}
+    if(c->cliplist){DWORD n=((DWORD*)c->cliplist)[0]; if(n>*size)n=*size; memcpy_(list,c->cliplist,n); *size=n;}
+    else *size=0; }
+  return DD_OK;}
+static HRESULT WINAPI Clip_GetHWnd(void*self,HWND*hwnd){Clipper*c=self;if(hwnd)*hwnd=c->hwnd;return DD_OK;}
+static HRESULT WINAPI Clip_Initialize(void*self,void*dd,DWORD f){(void)self;(void)dd;(void)f;return DD_OK;}
+static HRESULT WINAPI Clip_IsClipListChanged(void*self,BOOL*changed){
+  Clipper*c=self; if(changed)*changed=c->changed; c->changed=0; return DD_OK;}
+static HRESULT WINAPI Clip_SetClipList(void*self,void*list,DWORD f){
+  Clipper*c=self;(void)f; c->cliplist=list; c->changed=1; return DD_OK;}
+static HRESULT WINAPI Clip_SetHWnd(void*self,DWORD f,HWND hwnd){
+  Clipper*c=self;(void)f; c->hwnd=hwnd; c->changed=1; return DD_OK;}
+static void *clip_vt[]={(void*)Clip_QI,(void*)Clip_AddRef,(void*)Clip_Release,
+  (void*)Clip_GetClipList,(void*)Clip_GetHWnd,(void*)Clip_Initialize,
+  (void*)Clip_IsClipListChanged,(void*)Clip_SetClipList,(void*)Clip_SetHWnd};
+static Clipper *new_clipper(HWND hwnd){
+  Clipper*c=alloc(sizeof(Clipper)); memset_(c,0,sizeof(*c));
+  c->vt=clip_vt; c->ref=1; c->hwnd=hwnd; return c;}
+
 /* ---- Palette ---- */
-static HRESULT WINAPI Pal_QI(void*self,const void*iid,void**out){(void)self;(void)iid;if(out)*out=NULL;return DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Pal_QI(void*self,const void*iid,void**out){
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(!iid_is_pal(iid0(iid)))return E_NOINTERFACE_;
+  ((Palette*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Pal_AddRef(void*self){Palette*p=self;return ++p->ref;}
 static DWORD WINAPI Pal_Release(void*self){Palette*p=self;if(--p->ref<=0){free_(p);return 0;}return p->ref;}
 static HRESULT WINAPI Pal_GetCaps(void*self,DWORD*c){(void)self;if(c)*c=0x44;return DD_OK;} /* DDPCAPS_8BIT|ALLOW256 */
@@ -707,7 +755,10 @@ static void fill_desc(Surface*s,BYTE*desc){
   if(s->bpp==16){pf[4]=0xF800;pf[5]=0x07E0;pf[6]=0x001F;}
   d[26]=s->caps;
 }
-static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){(void)self;(void)iid;if(out)*out=NULL;return DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(!iid_is_surf(iid0(iid)))return E_NOINTERFACE_;
+  ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
   if(--s->ref<=0){free_(s->pixels);free_(s);return 0;}return s->ref;}
@@ -917,21 +968,80 @@ static HRESULT WINAPI Surf_SetColorKey(void*self,DWORD flags,void*key){
   if(flags&1){s->key_src=v;s->has_key_src=1;} /* DDCKEY_COLORSPACE */
   return DD_OK;
 }
+static HRESULT WINAPI Surf_GetClipper(void*self,void**out){
+  Surface*s=self; if(!out)return DDERR_INVALIDPARAMS;
+  if(s->clipper)((Clipper*)s->clipper)->ref++;
+  *out=s->clipper; return s->clipper?DD_OK:DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Surf_SetClipper(void*self,void*clip){
+  Surface*s=self;
+  if(s->clipper)Clip_Release(s->clipper);
+  s->clipper=clip; if(clip)((Clipper*)clip)->ref++;
+  return DD_OK;}
+static HRESULT WINAPI Surf_GetColorKey(void*self,DWORD flags,void*key){
+  Surface*s=self; if(!key)return DDERR_INVALIDPARAMS;
+  *(DWORD*)key=(flags&2)?s->key_dst:s->key_src; ((DWORD*)key)[1]=((DWORD*)key)[0];
+  return DD_OK;}
+static HRESULT WINAPI Surf_GetStatus(void*self,DWORD flags){(void)self;(void)flags;return DD_OK;}
+static HRESULT WINAPI Surf_DeleteAttached(void*self,DWORD flags,void*att){
+  Surface*s=self;(void)flags;
+  if(!att||s->attached==att)s->attached=NULL;
+  return DD_OK;}
+typedef HRESULT (WINAPI *PFN_EnumSurfCb)(void*,void*,void*);
+static HRESULT WINAPI Surf_EnumAttached(void*self,void*ctx,void*cb){
+  Surface*s=self; if(!cb)return DDERR_INVALIDPARAMS;
+  if(s->attached){ BYTE desc[108]; memset_(desc,0,sizeof(desc));
+    ((DWORD*)desc)[0]=sizeof(desc); fill_desc(s->attached,desc);
+    s->attached->ref++;
+    ((PFN_EnumSurfCb)cb)(s->attached,desc,ctx); }
+  return DD_OK;}
+static HRESULT WINAPI Surf_GetDDInterface(void*self,void**out){
+  (void)self; if(!out)return DDERR_INVALIDPARAMS;
+  if(g_dd)g_dd->ref++; *out=g_dd; return g_dd?DD_OK:DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Surf_SetSurfaceDesc(void*self,void*desc,DWORD f){
+  (void)self;(void)desc;(void)f; return DD_OK;}
+static HRESULT WINAPI Surf_SetPrivateData(void*self,const void*tag,void*data,DWORD size,DWORD f){
+  Surface*s=self;(void)f; if(!tag)return DDERR_INVALIDPARAMS;
+  memcpy_(s->priv_tag,tag,16); s->priv_data=data; s->priv_size=size; return DD_OK;}
+static HRESULT WINAPI Surf_GetPrivateData(void*self,const void*tag,void*data,DWORD*size){
+  Surface*s=self; if(!tag||!size)return DDERR_INVALIDPARAMS;
+  { int i; for(i=0;i<4;i++) if(s->priv_tag[i]!=((const DWORD*)tag)[i])return DDERR_UNSUPPORTED; }
+  if(!data){*size=s->priv_size;return DD_OK;}
+  { DWORD n=s->priv_size; if(n>*size)n=*size; memcpy_(data,s->priv_data,n); *size=n; }
+  return DD_OK;}
+static HRESULT WINAPI Surf_FreePrivateData(void*self,const void*tag){
+  Surface*s=self;(void)tag; s->priv_data=NULL; s->priv_size=0;
+  memset_(s->priv_tag,0,16); return DD_OK;}
+static HRESULT WINAPI Surf_GetUniqueness(void*self,DWORD*out){
+  Surface*s=self; if(out)*out=s->uniq?s->uniq:1; return DD_OK;}
+static HRESULT WINAPI Surf_ChangeUniqueness(void*self){
+  Surface*s=self; s->uniq=(s->uniq?s->uniq:1)+1; return DD_OK;}
+static HRESULT WINAPI Surf_SetPriority(void*self,DWORD p){((Surface*)self)->priority=p;return DD_OK;}
+static HRESULT WINAPI Surf_GetPriority(void*self,DWORD*p){if(p)*p=((Surface*)self)->priority;return DD_OK;}
+static HRESULT WINAPI Surf_SetLOD(void*self,DWORD lod){((Surface*)self)->lod=lod;return DD_OK;}
+static HRESULT WINAPI Surf_GetLOD(void*self,DWORD*lod){if(lod)*lod=((Surface*)self)->lod;return DD_OK;}
+/* IDirectDrawSurface7-length vtable (49 slots): QI for Surface2/3/4/7
+ * returns this same object, so every slot must exist. */
 static void *surf_vt[]={
  (void*)Surf_QI,(void*)Surf_AddRef,(void*)Surf_Release,
  (void*)Surf_AddAttached,(void*)Surf_Stub/*AddOverlayDirtyRect*/,
  (void*)Surf_Blt,(void*)Surf_Stub/*BltBatch*/,(void*)Surf_BltFast,
- (void*)Surf_Stub/*DeleteAttachedSurface*/,(void*)Surf_Stub/*EnumAttached*/,
+ (void*)Surf_DeleteAttached,(void*)Surf_EnumAttached,
  (void*)Surf_Stub/*EnumOverlayZOrders*/,(void*)Surf_Flip,
- (void*)Surf_GetAttached,(void*)Surf_Stub/*GetBltStatus*/,(void*)Surf_GetCaps,
- (void*)Surf_Stub/*GetClipper*/,(void*)Surf_Stub/*GetColorKey*/,(void*)Surf_GetDC,
- (void*)Surf_Stub/*GetFlipStatus*/,(void*)Surf_Stub/*GetOverlayPosition*/,
+ (void*)Surf_GetAttached,(void*)Surf_GetStatus/*GetBltStatus*/,(void*)Surf_GetCaps,
+ (void*)Surf_GetClipper,(void*)Surf_GetColorKey,(void*)Surf_GetDC,
+ (void*)Surf_GetStatus/*GetFlipStatus*/,(void*)Surf_Stub/*GetOverlayPosition*/,
  (void*)Surf_GetPalette,(void*)Surf_GetPixelFormat,(void*)Surf_GetSurfaceDesc,
  (void*)Surf_Stub/*Initialize*/,(void*)Surf_IsLost,(void*)Surf_Lock,
- (void*)Surf_ReleaseDC,(void*)Surf_Restore,(void*)Surf_Stub/*SetClipper*/,
+ (void*)Surf_ReleaseDC,(void*)Surf_Restore,(void*)Surf_SetClipper,
  (void*)Surf_SetColorKey,(void*)Surf_Stub/*SetOverlayPosition*/,
  (void*)Surf_SetPalette,(void*)Surf_Unlock,(void*)Surf_Stub/*UpdateOverlay*/,
- (void*)Surf_Stub/*UpdateOverlayDisplay*/,(void*)Surf_Stub/*UpdateOverlayZOrder*/};
+ (void*)Surf_Stub/*UpdateOverlayDisplay*/,(void*)Surf_Stub/*UpdateOverlayZOrder*/,
+ /* Surface2 */ (void*)Surf_GetDDInterface,(void*)Surf_Stub/*PageLock*/,(void*)Surf_Stub/*PageUnlock*/,
+ /* Surface3 */ (void*)Surf_SetSurfaceDesc,
+ /* Surface4 */ (void*)Surf_SetPrivateData,(void*)Surf_GetPrivateData,
+ (void*)Surf_FreePrivateData,(void*)Surf_GetUniqueness,(void*)Surf_ChangeUniqueness,
+ /* Surface7 */ (void*)Surf_SetPriority,(void*)Surf_GetPriority,
+ (void*)Surf_SetLOD,(void*)Surf_GetLOD};
 
 /* ---- DirectDraw ---- */
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
@@ -947,13 +1057,610 @@ static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   memset_(s->pixels,0,s->pitch*h+262144);
   return s;
 }
+
+/* ---- IDirect3D / IDirect3D3 / IDirect3D7 entry (2026-12-21) ----
+ * DirectX completion line: games QI the DD object for IDirect3D7
+ * (IID first DWORD F5049E77; IDirect3D 3BBA0080, IDirect3D3
+ * BB223240) and previously got E_NOINTERFACE, so any D3D title
+ * stopped at startup. This object makes the entry reachable:
+ * EnumDevices reports one RGB software device, CreateDevice is
+ * logged and returns DDERR_UNSUPPORTED until the device object
+ * lands. Vtable slot order follows d3d.h (IDirect3D7: EnumDevices,
+ * CreateDevice, CreateVertexBuffer, EnumZBufferFormats,
+ * EvictManagedTextures; IDirect3D v1: Initialize, EnumDevices,
+ * FindDevice, CreateDevice, CreateLight, CreateMaterial,
+ * CreateViewport). One shared object; QI back to DD returns g_dd. */
+typedef struct D3D { void **vt; LONG ref; } D3D;
+static D3D *g_d3d;
+static int iid_is_d3d(DWORD v){return v==0x3BBA0080L||v==0x6AAE1EC1L||v==0xBB223240L||v==0xF5049E77L;}
+static void **d3d_vt_for(DWORD v);
+static HRESULT WINAPI D3D_QI(void*self,const void*iid,void**out){
+  DWORD v=iid0(iid); logmsg("D3D_QueryInterface\n");
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(iid_is_d3d(v)){ D3D*d=self; d->vt=d3d_vt_for(v);
+    d->ref++; *out=self; return DD_OK; }
+  if(iid_is_dd(v)&&g_dd){ g_dd->ref++; *out=g_dd; return DD_OK; }
+  return E_NOINTERFACE_;
+}
+static DWORD WINAPI D3D_AddRef(void*self){return ++((D3D*)self)->ref;}
+static DWORD WINAPI D3D_Release(void*self){D3D*d=self;
+  if(--d->ref<=0){if(g_d3d==d)g_d3d=NULL;free_(d);return 0;}return d->ref;}
+typedef BOOL (WINAPI *PFN_D3DEnumCb)(char*,char*,void*,void*);
+/* D3DDEVICEDESC7 prefix (offsets per d3dtypes.h): dwDevCaps,
+ * dpcLineCaps, dpcTriCaps, render/z bit depths, texture size
+ * limits. Zero caps = minimal software device, honestly. */
+static void dev_fill_caps(BYTE*d){
+  int i; for(i=0;i<200;i++)d[i]=0;
+  *(DWORD*)(d+116)=0x200|0x800; /* DDBD_16|DDBD_32 render */
+  *(DWORD*)(d+120)=0x200|0x800; /* z-buffer depths */
+  *(DWORD*)(d+124)=1; *(DWORD*)(d+128)=1;
+  *(DWORD*)(d+132)=1024; *(DWORD*)(d+136)=1024;
+  *(DWORD*)(d+140)=1024; *(DWORD*)(d+144)=1024;
+}
+static HRESULT WINAPI D3D_EnumDevices(void*self,void*cb,void*ctx){
+  static BYTE desc[512]; (void)self;
+  logmsg("D3D_EnumDevices\n");
+  dev_fill_caps(desc);
+  if(cb)((PFN_D3DEnumCb)cb)((char*)"RGB Emulation",
+    (char*)"Wine-on-wasm RGB software device",desc,ctx);
+  return DD_OK;
+}
+/* ---- IDirect3DDevice7 skeleton (2026-12-21) ----
+ * CreateDevice now returns a real device object: full 49-slot
+ * vtable in d3d.h order, state recording (render/texture-stage
+ * states, transforms, material, lights, viewport, textures,
+ * render target), scene/draw/clear counters logged. No rasterizer
+ * yet: Draw* are counted, not drawn -- the next step is a software
+ * triangle path into the render-target surface. QI accepts only
+ * IDirect3DDevice7 (F5049E79); older device layouts differ and
+ * return E_NOINTERFACE instead of a wrong-shaped vtable. */
+/* ---- IDirect3DVertexBuffer7 (2026-12-21) ----
+ * System-memory vertex buffer: Lock hands out the real allocation,
+ * DrawPrimitiveVB / DrawIndexedPrimitiveVB feed the software
+ * rasterizer with the buffer FVF (XYZRHW path; untransformed XYZ
+ * still counts only until transform+lighting lands).
+ * ProcessVertices copies same-FVF vertices (no transform yet);
+ * Optimize is a no-op (already system memory). Slot order and IIDs
+ * per d3d.h: Lock/Unlock/ProcessVertices/GetVertexBufferDesc/
+ * Optimize/ProcessVerticesStrided; VB7 f5049e7d, VB (DX6) 7a503555
+ * shares the 8-slot prefix. */
+static int fvf_stride(DWORD fvf){
+  static const BYTE pos[8]={0,3,4,4,5,6,7,8};
+  int n=pos[(fvf>>1)&7],i,sets=(fvf>>8)&0xF;
+  if(fvf&0x010)n+=3; /* NORMAL */
+  if(fvf&0x020)n+=1; /* PSIZE */
+  if(fvf&0x040)n+=1; /* DIFFUSE */
+  if(fvf&0x080)n+=1; /* SPECULAR */
+  for(i=0;i<sets;i++){ int c=(fvf>>(16+2*i))&3;
+    n+=(c==0)?2:(c==1)?3:(c==2)?4:1; }
+  return n*4; }
+typedef struct VBuf { void **vt; LONG ref; DWORD caps,fvf,num,stride;
+  BYTE *data; } VBuf;
+static void *vb_vt[];
+static HRESULT WINAPI VB_QI(void*self,const void*iid,void**out){
+  DWORD v=iid0(iid); logmsg("VB_QueryInterface\n");
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(v==0xF5049E7DL||v==0x7A503555L||v==0){
+    ((VBuf*)self)->ref++; *out=self; return DD_OK; }
+  return E_NOINTERFACE_; }
+static DWORD WINAPI VB_AddRef(void*self){return ++((VBuf*)self)->ref;}
+static DWORD WINAPI VB_Release(void*self){VBuf*b=self;
+  if(--b->ref<=0){ free_(b->data); free_(b); return 0; } return b->ref; }
+static HRESULT WINAPI VB_Lock(void*self,DWORD flags,void**out,DWORD*size){
+  VBuf*b=self; (void)flags;
+  if(!out)return DDERR_INVALIDPARAMS;
+  *out=b->data; if(size)*size=b->num*b->stride; return DD_OK; }
+static HRESULT WINAPI VB_Unlock(void*self){(void)self;return DD_OK;}
+static HRESULT WINAPI VB_ProcessVertices(void*self,DWORD op,DWORD dstI,
+    DWORD count,void*srcV,DWORD srcI,void*dev,DWORD flags){
+  VBuf*b=self,*s=(VBuf*)srcV; DWORD i;
+  (void)op;(void)dev;(void)flags;
+  lognum("VB_ProcessVertices count=",(LONG)count);
+  if(!s||!s->data||s->stride!=b->stride)return DD_OK; /* no transform yet */
+  for(i=0;i<count;i++){ DWORD di=dstI+i,si=srcI+i;
+    if(di>=b->num||si>=s->num)break;
+    memcpy_(b->data+di*b->stride,s->data+si*s->stride,b->stride); }
+  return DD_OK; }
+static HRESULT WINAPI VB_GetDesc(void*self,void*desc){
+  VBuf*b=self; DWORD*d=(DWORD*)desc;
+  if(!d)return DDERR_INVALIDPARAMS;
+  d[0]=16; d[1]=b->caps; d[2]=b->fvf; d[3]=b->num; return DD_OK; }
+static HRESULT WINAPI VB_Optimize(void*self,void*dev,DWORD flags){
+  (void)self;(void)dev;(void)flags; return DD_OK; }
+static HRESULT WINAPI VB_ProcessVerticesStrided(void*self,DWORD op,
+    DWORD dstI,DWORD count,void*data,DWORD srcI,void*dev,DWORD flags){
+  (void)self;(void)op;(void)dstI;(void)data;(void)srcI;(void)dev;(void)flags;
+  lognum("VB_ProcessVerticesStrided count=",(LONG)count); return DD_OK; }
+static void *vb_vt[]={(void*)VB_QI,(void*)VB_AddRef,(void*)VB_Release,
+  (void*)VB_Lock,(void*)VB_Unlock,(void*)VB_ProcessVertices,
+  (void*)VB_GetDesc,(void*)VB_Optimize,
+  (void*)VB_ProcessVerticesStrided};
+
+typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
+  DWORD draws, verts, clears, px;
+  DWORD rs[256]; DWORD tss[8][32]; void *tex[8];
+  DWORD lightEnable[16]; BYTE lights[16][104];
+  BYTE material[68]; BYTE viewport[40]; DWORD mats[16][16];
+  DWORD clipPlanes[6][4];
+  float *zbuf; DWORD zw,zh; int zWriteSet;
+} Dev;
+static void *dev_vt[];
+static HRESULT WINAPI Dev_QI(void*self,const void*iid,void**out){
+  DWORD v=iid0(iid); logmsg("Dev_QueryInterface\n");
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(v==0xF5049E79L||v==0){ ((Dev*)self)->ref++; *out=self; return DD_OK; }
+  if(iid_is_d3d(v)&&g_d3d){ g_d3d->ref++; *out=g_d3d; return DD_OK; }
+  if(iid_is_dd(v)&&g_dd){ g_dd->ref++; *out=g_dd; return DD_OK; }
+  return E_NOINTERFACE_;
+}
+static DWORD WINAPI Dev_AddRef(void*self){return ++((Dev*)self)->ref;}
+static DWORD WINAPI Dev_Release(void*self){Dev*d=self;
+  if(--d->ref<=0){ lognum("Dev_Release draws=",(LONG)d->draws);
+    lognum("Dev_Release verts=",(LONG)d->verts);
+    lognum("Dev_Release px=",(LONG)d->px);
+    if(d->zbuf)free_(d->zbuf); free_(d); return 0; }
+  return d->ref;}
+static HRESULT WINAPI Dev_GetCaps(void*self,void*caps){(void)self;
+  logmsg("Dev_GetCaps\n"); if(caps)dev_fill_caps((BYTE*)caps); return DD_OK;}
+typedef HRESULT (WINAPI *PFN_TexFmtCb)(void*,void*);
+static HRESULT WINAPI Dev_EnumTextureFormats(void*self,void*cb,void*ctx){
+  static DWORD fmt[8]; int k; (void)self;
+  logmsg("Dev_EnumTextureFormats\n"); if(!cb)return DDERR_INVALIDPARAMS;
+  for(k=0;k<2;k++){ int i; for(i=0;i<8;i++)fmt[i]=0;
+    fmt[0]=32; /* dwSize */
+    if(k==0){ fmt[1]=0x40|0x1; fmt[2]=32; /* RGB|ALPHAPIXELS */
+      fmt[3]=0x00FF0000L; fmt[4]=0x0000FF00L; fmt[5]=0x000000FFL;
+      fmt[6]=0xFF000000L; }
+    else { fmt[1]=0x40; fmt[2]=16;
+      fmt[3]=0xF800; fmt[4]=0x07E0; fmt[5]=0x001F; }
+    if(((PFN_TexFmtCb)cb)(fmt,ctx)!=DD_OK)break; }
+  return DD_OK;
+}
+static HRESULT WINAPI Dev_BeginScene(void*self){Dev*d=self;
+  d->inScene=1; logmsg("Dev_BeginScene\n"); return DD_OK;}
+static HRESULT WINAPI Dev_EndScene(void*self){Dev*d=self;
+  d->inScene=0; logmsg("Dev_EndScene\n"); return DD_OK;}
+static HRESULT WINAPI Dev_GetDirect3D(void*self,void**out){(void)self;
+  if(!out)return DDERR_INVALIDPARAMS;
+  if(g_d3d)g_d3d->ref++; *out=g_d3d; return DD_OK;}
+static HRESULT WINAPI Dev_SetRenderTarget(void*self,void*surf,DWORD flags){
+  Dev*d=self; (void)flags; d->surf=surf;
+  logmsg("Dev_SetRenderTarget\n"); return DD_OK;}
+static HRESULT WINAPI Dev_GetRenderTarget(void*self,void**out){Dev*d=self;
+  if(!out)return DDERR_INVALIDPARAMS; *out=d->surf; return DD_OK;}
+/* ---- software rasterizer, step 1 (2026-12-21) ----
+ * Clear really fills the render target; DrawPrimitive /
+ * DrawIndexedPrimitive rasterize pre-transformed (D3DFVF_XYZRHW)
+ * points/lines/triangles with Gouraud diffuse into the target
+ * surface (32bpp ARGB / 16bpp 565 / 8bpp low byte); untransformed
+ * XYZ vertices go through world/view/projection + viewport (no
+ * polygon clipping: a primitive with a behind-eye vertex is
+ * skipped whole; no lighting -- diffuse or white). Honest limits:
+ * no texture sampling, no alpha blending, strided draws count
+ * only (VB draws rasterize). */
+static DWORD surf_color(Surface*s,DWORD argb){
+  if(s->bpp==16){ DWORD r=(argb>>16)&255,g=(argb>>8)&255,b=argb&255;
+    return ((r>>3)<<11)|((g>>2)<<5)|(b>>3); }
+  if(s->bpp==8)return argb&255;
+  return argb; }
+static void surf_put(Surface*s,int x,int y,DWORD argb){
+  BYTE*p; if(x<0||y<0||x>=(int)s->w||y>=(int)s->h)return;
+  p=s->pixels+y*s->pitch;
+  if(s->bpp==32)((DWORD*)p)[x]=argb;
+  else if(s->bpp==16)((WORD*)p)[x]=(WORD)surf_color(s,argb);
+  else p[x]=(BYTE)argb; }
+static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
+  int y; DWORD pat,c=surf_color(s,argb);
+  if(x1<0)x1=0; if(y1<0)y1=0;
+  if(x2>(int)s->w)x2=(int)s->w; if(y2>(int)s->h)y2=(int)s->h;
+  if(x2<=x1||y2<=y1)return;
+  pat=(s->bpp==32)?c:(s->bpp==16?(c|(c<<16)):(c|(c<<8)|(c<<16)|(c<<24)));
+  for(y=y1;y<y2;y++){ BYTE*p=s->pixels+y*s->pitch;
+    if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
+    else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
+    else fill_pat(p+x1,pat,x2-x1); } }
+typedef struct { float x,y,z; DWORD c; int ok; } RVtx;
+/* ---- z-buffer (2026-12-21) ----
+ * EnumZBufferFormats advertises D16/D32; the device keeps a float
+ * depth buffer sized to the render target (allocated lazily,
+ * cleared to the Clear z value, default 1.0). Depth test runs
+ * only when the game enables it: D3DRENDERSTATE_ZENABLE(7)!=0,
+ * ZFUNC(23) default LESSEQUAL, ZWRITEENABLE(14) default on until
+ * explicitly set. Stencil is not stored yet (Clear stencil flag
+ * is accepted and ignored). Painter-order titles that never set
+ * ZENABLE see byte-identical raster behavior. */
+static float *dev_zbuf(Dev*d,Surface*s){
+  if(!s||!s->w||!s->h)return NULL;
+  if(d->zbuf&&d->zw==s->w&&d->zh==s->h)return d->zbuf;
+  if(d->zbuf)free_(d->zbuf);
+  d->zbuf=(float*)alloc(s->w*s->h*4); d->zw=s->w; d->zh=s->h;
+  if(d->zbuf){ DWORD i,n=s->w*s->h; for(i=0;i<n;i++)d->zbuf[i]=1.0f; }
+  return d->zbuf; }
+static int dev_zpass(Dev*d,Surface*s,int x,int y,float z){
+  float *zb,*p; DWORD fn;
+  if(!d->rs[7])return 1; /* ZENABLE off: painter order */
+  if(x<0||y<0||x>=(int)s->w||y>=(int)s->h)return 0;
+  zb=dev_zbuf(d,s); if(!zb)return 1;
+  p=&zb[y*s->w+x]; fn=d->rs[23]?d->rs[23]:4; /* ZFUNC, def LESSEQUAL */
+  switch(fn){
+    case 1: return 0;                 /* NEVER */
+    case 2: if(!(z<*p))return 0; break;  /* LESS */
+    case 3: if(!(z==*p))return 0; break; /* EQUAL */
+    case 5: if(!(z>*p))return 0; break;  /* GREATER */
+    case 6: if(!(z!=*p))return 0; break; /* NOTEQUAL */
+    case 7: if(!(z>=*p))return 0; break; /* GREATEREQUAL */
+    case 8: break;                    /* ALWAYS */
+    default: if(!(z<=*p))return 0; break; } /* LESSEQUAL */
+  if(!d->zWriteSet||d->rs[14])*p=z;   /* ZWRITEENABLE */
+  return 1; }
+static void dev_put(Dev*d,Surface*s,int x,int y,float z,DWORD argb){
+  if(dev_zpass(d,s,x,y,z)){ surf_put(s,x,y,argb); d->px++; } }
+static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
+  float minx=a.x,maxx=a.x,miny=a.y,maxy=a.y,area;
+  if(!a.ok||!b.ok||!c.ok)return;
+  int x0,x1,y0,y1,x,y;
+  if(b.x<minx)minx=b.x; if(c.x<minx)minx=c.x;
+  if(b.x>maxx)maxx=b.x; if(c.x>maxx)maxx=c.x;
+  if(b.y<miny)miny=b.y; if(c.y<miny)miny=c.y;
+  if(b.y>maxy)maxy=b.y; if(c.y>maxy)maxy=c.y;
+  x0=(int)minx; x1=(int)maxx+1; y0=(int)miny; y1=(int)maxy+1;
+  if(x0<0)x0=0; if(y0<0)y0=0;
+  if(x1>(int)s->w)x1=(int)s->w; if(y1>(int)s->h)y1=(int)s->h;
+  area=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+  if(area==0)return;
+  for(y=y0;y<y1;y++)for(x=x0;x<x1;x++){
+    float px=x+0.5f,py=y+0.5f,w0,w1,w2; DWORD r,g,bl;
+    w0=((b.x-px)*(c.y-py)-(b.y-py)*(c.x-px))/area;
+    w1=((c.x-px)*(a.y-py)-(c.y-py)*(a.x-px))/area;
+    w2=1.0f-w0-w1;
+    if(w0<0||w1<0||w2<0)continue;
+    r=(DWORD)(w0*((a.c>>16)&255)+w1*((b.c>>16)&255)+w2*((c.c>>16)&255));
+    g=(DWORD)(w0*((a.c>>8)&255)+w1*((b.c>>8)&255)+w2*((c.c>>8)&255));
+    bl=(DWORD)(w0*(a.c&255)+w1*(b.c&255)+w2*(c.c&255));
+    dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,
+      0xFF000000|(r<<16)|(g<<8)|bl); } }
+static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
+  float dx=b.x-a.x,dy=b.y-a.y; int steps,i;
+  if(!a.ok||!b.ok)return;
+  float adx=dx<0?-dx:dx,ady=dy<0?-dy:dy;
+  steps=(int)(adx>ady?adx:ady); if(steps<1)steps=1;
+  for(i=0;i<=steps;i++){ float t=(float)i/(float)steps;
+    DWORD r=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
+    DWORD g=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
+    DWORD bl=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
+    dev_put(d,s,(int)(a.x+dx*t),(int)(a.y+dy*t),a.z+(b.z-a.z)*t,
+      0xFF000000|(r<<16)|(g<<8)|bl); } }
+/* FVF stride/diffuse offset. *tl=1: D3DFVF_XYZRHW pre-transformed;
+ * *tl=0: D3DFVF_XYZ untransformed (world/view/proj + viewport below).
+ * Blended XYZBn positions still count only. Texcoord sets assumed
+ * 2 floats each (FVF texture-format size codes not parsed yet). */
+static int fvf_parse(DWORD fvf,int*stride,int*coff,int*tl){
+  int n; DWORD pos=fvf&0x00E;
+  if(pos==0x004){n=4;*tl=1;}       /* XYZRHW */
+  else if(pos==0x002){n=3;*tl=0;}  /* XYZ */
+  else return 0;
+  if(fvf&0x010)n+=3; /* NORMAL */
+  if(fvf&0x020)n+=1; /* PSIZE */
+  *coff=(fvf&0x040)?n*4:-1; /* DIFFUSE */
+  if(fvf&0x040)n+=1;
+  if(fvf&0x080)n+=1; /* SPECULAR */
+  n+=((fvf>>8)&0xF)*2;
+  *stride=n*4; return 1; }
+/* D3DTRANSFORMSTATETYPE -> mats slot. WORLD is 256 (WORLD1..3
+ * 257..259), VIEW 2, PROJECTION 3, TEXTURE0..7 16..23; the old
+ * type<16 store silently dropped every world matrix. */
+static int mat_slot(DWORD type){
+  if(type==2||type==3)return (int)type;
+  if(type>=256&&type<260)return 4+(int)(type-256);
+  if(type>=16&&type<24)return 8+(int)(type-16);
+  return -1; }
+static void mat_apply(const float*m,float*p){ /* row-vector p*=M */
+  float x=p[0],y=p[1],z=p[2],w=p[3]; int j;
+  for(j=0;j<4;j++)p[j]=x*m[j]+y*m[4+j]+z*m[8+j]+w*m[12+j]; }
+static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
+    DWORD i){
+  float*f=(float*)(v+i*stride); RVtx r; r.ok=1;
+  r.c=(coff>=0)?*(DWORD*)((BYTE*)f+coff):0xFFFFFFFF;
+  if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2]; return r; }
+  { float p[4]; DWORD*vp=(DWORD*)d->viewport;
+    float vx=0,vy=0,vw=(float)s->w,vh=(float)s->h,minz=0,maxz=1;
+    p[0]=f[0]; p[1]=f[1]; p[2]=f[2]; p[3]=1.0f;
+    mat_apply((float*)d->mats[4],p); /* WORLD */
+    mat_apply((float*)d->mats[2],p); /* VIEW */
+    mat_apply((float*)d->mats[3],p); /* PROJECTION */
+    if(p[3]<=0.000001f){ r.ok=0; r.x=r.y=r.z=0; return r; }
+    p[0]/=p[3]; p[1]/=p[3]; p[2]/=p[3];
+    if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1];
+      vw=(float)vp[2]; vh=(float)vp[3];
+      minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
+    r.x=vx+(p[0]+1.0f)*0.5f*vw;
+    r.y=vy+(1.0f-p[1])*0.5f*vh;
+    r.z=minz+p[2]*(maxz-minz); }
+  return r; }
+static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
+    WORD*idx,DWORD icount){
+  Surface*s=(Surface*)d->surf; int stride,coff,tl;
+  DWORD i,n=idx?icount:count;
+  if(!s||!s->pixels||!v)return;
+  if(!fvf_parse(fvf,&stride,&coff,&tl)){
+    if(d->draws<4)lognum("Dev draw unsupported fvf=",(LONG)fvf); return; }
+  if(t==1){ /* POINTLIST */
+    for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i);
+      if(a.ok)dev_put(d,s,(int)a.x,(int)a.y,a.z,a.c); } }
+  else if(t==2){ /* LINELIST */
+    for(i=0;i+1<n;i+=2)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); }
+  else if(t==3){ /* LINESTRIP */
+    for(i=0;i+1<n;i++)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); }
+  else if(t==4){ /* TRIANGLELIST */
+    for(i=0;i+2<n;i+=3)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+2]:i+2)); }
+  else if(t==5){ /* TRIANGLESTRIP */
+    for(i=0;i+2<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+2]:i+2)); }
+  else if(t==6){ /* TRIANGLEFAN */
+    for(i=1;i+1<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,idx?idx[0]:0),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,idx?idx[i+1]:i+1)); } }
+static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
+    DWORD color,float z,DWORD stencil){Dev*d=self; Surface*s=(Surface*)d->surf;
+  (void)stencil; /* no stencil storage yet */
+  if(d->clears<4||(d->clears&1023)==0){
+    lognum("Dev_Clear n=",(LONG)n); lognum("Dev_Clear flags=",(LONG)flags);
+    lognum("Dev_Clear color=",(LONG)color); }
+  if(s&&s->pixels&&(flags&1)){ /* D3DCLEAR_TARGET */
+    if(rects&&n){ DWORD i; LONG*r=(LONG*)rects;
+      for(i=0;i<n;i++)surf_fill_rect(s,r[i*4],r[i*4+1],r[i*4+2],r[i*4+3],color); }
+    else surf_fill_rect(s,0,0,(int)s->w,(int)s->h,color);
+    d->px+=s->w*s->h; }
+  if(s&&(flags&2)){ float*zb=dev_zbuf(d,s); /* D3DCLEAR_ZBUFFER */
+    if(zb){ if(rects&&n){ DWORD i; LONG*r=(LONG*)rects;
+        for(i=0;i<n;i++){ LONG x,y,x1=r[i*4],y1=r[i*4+1],
+            x2=r[i*4+2],y2=r[i*4+3];
+          if(x1<0)x1=0; if(y1<0)y1=0;
+          if(x2>(LONG)s->w)x2=(LONG)s->w;
+          if(y2>(LONG)s->h)y2=(LONG)s->h;
+          for(y=y1;y<y2;y++)for(x=x1;x<x2;x++)zb[y*s->w+x]=z; } }
+      else { DWORD i,cnt=s->w*s->h;
+        for(i=0;i<cnt;i++)zb[i]=z; } } }
+  d->clears++; return DD_OK;}
+static HRESULT WINAPI Dev_SetTransform(void*self,DWORD type,void*mat){
+  Dev*d=self; int sl=mat_slot(type);
+  if(mat&&sl>=0)memcpy_(d->mats[sl],mat,64); return DD_OK;}
+static HRESULT WINAPI Dev_GetTransform(void*self,DWORD type,void*mat){
+  Dev*d=self; int sl=mat_slot(type);
+  if(mat&&sl>=0)memcpy_(mat,d->mats[sl],64); return DD_OK;}
+static HRESULT WINAPI Dev_SetViewport(void*self,void*vp){Dev*d=self;
+  if(vp)memcpy_(d->viewport,vp,40); logmsg("Dev_SetViewport\n");
+  return DD_OK;}
+static HRESULT WINAPI Dev_MultiplyTransform(void*self,DWORD type,void*mat){
+  Dev*d=self; int sl=mat_slot(type); float cur[16],giv[16],out[16];
+  int i,j,k; logmsg("Dev_MultiplyTransform\n");
+  if(!mat||sl<0)return DD_OK;
+  memcpy_(cur,d->mats[sl],64); memcpy_(giv,mat,64);
+  for(i=0;i<4;i++)for(j=0;j<4;j++){ float a=0;
+    for(k=0;k<4;k++)a+=cur[i*4+k]*giv[k*4+j]; out[i*4+j]=a; }
+  memcpy_(d->mats[sl],out,64); return DD_OK;}
+static HRESULT WINAPI Dev_GetViewport(void*self,void*vp){Dev*d=self;
+  if(vp)memcpy_(vp,d->viewport,40); return DD_OK;}
+static HRESULT WINAPI Dev_SetMaterial(void*self,void*m){Dev*d=self;
+  if(m)memcpy_(d->material,m,68); return DD_OK;}
+static HRESULT WINAPI Dev_GetMaterial(void*self,void*m){Dev*d=self;
+  if(m)memcpy_(m,d->material,68); return DD_OK;}
+static HRESULT WINAPI Dev_SetLight(void*self,DWORD i,void*l){Dev*d=self;
+  if(l&&i<16)memcpy_(d->lights[i],l,104); return DD_OK;}
+static HRESULT WINAPI Dev_GetLight(void*self,DWORD i,void*l){Dev*d=self;
+  if(l&&i<16)memcpy_(l,d->lights[i],104); return DD_OK;}
+static HRESULT WINAPI Dev_SetRenderState(void*self,DWORD s,DWORD v){
+  Dev*d=self; if(s<256)d->rs[s]=v; if(s==14)d->zWriteSet=1;
+  return DD_OK;}
+static HRESULT WINAPI Dev_GetRenderState(void*self,DWORD s,DWORD*out){
+  Dev*d=self; if(out)*out=(s<256)?d->rs[s]:0; return DD_OK;}
+static HRESULT WINAPI Dev_EndStateBlock(void*self,DWORD*out){(void)self;
+  if(out)*out=1; return DD_OK;}
+static void dev_draw(Dev*d,DWORD count){
+  if(d->draws<4||(d->draws&4095)==0)
+    lognum("Dev_Draw count=",(LONG)count);
+  d->draws++; d->verts+=count; }
+static HRESULT WINAPI Dev_DrawPrimitive(void*self,DWORD t,DWORD fvf,
+    void*v,DWORD count,DWORD flags){(void)flags;
+  dev_raster((Dev*)self,t,fvf,(BYTE*)v,count,NULL,0);
+  dev_draw((Dev*)self,count); return DD_OK;}
+static HRESULT WINAPI Dev_DrawIndexedPrimitive(void*self,DWORD t,DWORD fvf,
+    void*v,DWORD vc,void*idx,DWORD ic,DWORD flags){
+  (void)vc;(void)flags;
+  dev_raster((Dev*)self,t,fvf,(BYTE*)v,vc,(WORD*)idx,ic);
+  dev_draw((Dev*)self,ic); return DD_OK;}
+static HRESULT WINAPI Dev_DrawPrimitiveStrided(void*self,DWORD t,DWORD fvf,
+    void*data,DWORD count,DWORD flags){(void)t;(void)fvf;(void)data;
+  (void)flags; dev_draw((Dev*)self,count); return DD_OK;}
+static HRESULT WINAPI Dev_DrawIndexedPrimitiveStrided(void*self,DWORD t,
+    DWORD fvf,void*data,DWORD vc,void*idx,DWORD ic,DWORD flags){
+  (void)t;(void)fvf;(void)data;(void)vc;(void)idx;(void)flags;
+  dev_draw((Dev*)self,ic); return DD_OK;}
+static HRESULT WINAPI Dev_DrawPrimitiveVB(void*self,DWORD t,void*vb,
+    DWORD start,DWORD count,DWORD flags){VBuf*b=(VBuf*)vb;(void)flags;
+  if(b&&b->data&&start<b->num){
+    if(start+count>b->num)count=b->num-start;
+    dev_raster((Dev*)self,t,b->fvf,b->data+start*b->stride,count,NULL,0); }
+  dev_draw((Dev*)self,count); return DD_OK;}
+static HRESULT WINAPI Dev_DrawIndexedPrimitiveVB(void*self,DWORD t,void*vb,
+    DWORD start,DWORD count,void*idx,DWORD ic,DWORD flags){
+  VBuf*b=(VBuf*)vb;(void)flags;
+  if(b&&b->data&&start<b->num)
+    dev_raster((Dev*)self,t,b->fvf,b->data+start*b->stride,count,
+      (WORD*)idx,ic);
+  dev_draw((Dev*)self,ic); return DD_OK;}
+static HRESULT WINAPI Dev_ComputeSphereVisibility(void*self,void*c,void*r,
+    DWORD n,DWORD flags,DWORD*out){int i;(void)self;(void)c;(void)r;
+  (void)flags; if(out)for(i=0;i<(int)n;i++)out[i]=0; return DD_OK;}
+static HRESULT WINAPI Dev_GetTexture(void*self,DWORD stage,void**out){
+  Dev*d=self; if(!out)return DDERR_INVALIDPARAMS;
+  *out=(stage<8)?d->tex[stage]:NULL; return DD_OK;}
+static HRESULT WINAPI Dev_SetTexture(void*self,DWORD stage,void*tex){
+  Dev*d=self; if(stage<8)d->tex[stage]=tex;
+  logmsg("Dev_SetTexture\n"); return DD_OK;}
+static HRESULT WINAPI Dev_GetTextureStageState(void*self,DWORD stage,
+    DWORD type,DWORD*out){Dev*d=self;
+  if(out)*out=(stage<8&&type<32)?d->tss[stage][type]:0; return DD_OK;}
+static HRESULT WINAPI Dev_SetTextureStageState(void*self,DWORD stage,
+    DWORD type,DWORD v){Dev*d=self;
+  if(stage<8&&type<32)d->tss[stage][type]=v; return DD_OK;}
+static HRESULT WINAPI Dev_ValidateDevice(void*self,DWORD*passes){
+  (void)self; if(passes)*passes=1; return DD_OK;}
+static HRESULT WINAPI Dev_CreateStateBlock(void*self,DWORD type,DWORD*out){
+  (void)self;(void)type; if(out)*out=1; return DD_OK;}
+static HRESULT WINAPI Dev_LightEnable(void*self,DWORD i,DWORD on){
+  Dev*d=self; if(i<16)d->lightEnable[i]=on; return DD_OK;}
+static HRESULT WINAPI Dev_GetLightEnable(void*self,DWORD i,DWORD*out){
+  Dev*d=self; if(out)*out=(i<16)?d->lightEnable[i]:0; return DD_OK;}
+static HRESULT WINAPI Dev_SetClipPlane(void*self,DWORD i,void*p){
+  Dev*d=self; if(p&&i<6)memcpy_(d->clipPlanes[i],p,16); return DD_OK;}
+static HRESULT WINAPI Dev_GetClipPlane(void*self,DWORD i,void*p){
+  Dev*d=self; if(p&&i<6)memcpy_(p,d->clipPlanes[i],16); return DD_OK;}
+static HRESULT WINAPI Dev_GetClipStatus(void*self,void*cs){(void)self;
+  if(cs)memset_(cs,0,24); return DD_OK;}
+static HRESULT WINAPI Dev_Stub0(void*self){(void)self;dg_stub++;
+  logmsg("Dev stub0\n");return DD_OK;}
+static HRESULT WINAPI Dev_Stub1(void*self,DWORD a){(void)self;(void)a;
+  dg_stub++;logmsg("Dev stub1\n");return DD_OK;}
+static HRESULT WINAPI Dev_Stub5(void*self,DWORD a,DWORD b,DWORD c,
+    DWORD e,DWORD f){(void)self;(void)a;(void)b;(void)c;(void)e;(void)f;
+  dg_stub++;logmsg("Dev stub5\n");return DD_OK;}
+static HRESULT WINAPI Dev_GetInfo(void*self,DWORD id,void*buf,DWORD size){
+  (void)self;(void)id;(void)buf;(void)size;
+  logmsg("Dev_GetInfo unsupported\n"); return DDERR_UNSUPPORTED;}
+static void *dev_vt[]={(void*)Dev_QI,(void*)Dev_AddRef,(void*)Dev_Release,
+  (void*)Dev_GetCaps,(void*)Dev_EnumTextureFormats,(void*)Dev_BeginScene,
+  (void*)Dev_EndScene,(void*)Dev_GetDirect3D,(void*)Dev_SetRenderTarget,
+  (void*)Dev_GetRenderTarget,(void*)Dev_Clear,(void*)Dev_SetTransform,
+  (void*)Dev_GetTransform,(void*)Dev_SetViewport,
+  (void*)Dev_MultiplyTransform,
+  (void*)Dev_GetViewport,(void*)Dev_SetMaterial,(void*)Dev_GetMaterial,
+  (void*)Dev_SetLight,(void*)Dev_GetLight,(void*)Dev_SetRenderState,
+  (void*)Dev_GetRenderState,(void*)Dev_Stub0,(void*)Dev_EndStateBlock,
+  (void*)Dev_Stub1,(void*)Dev_DrawPrimitive,
+  (void*)Dev_DrawIndexedPrimitive,(void*)Dev_Stub1,
+  (void*)Dev_GetClipStatus,(void*)Dev_DrawPrimitiveStrided,
+  (void*)Dev_DrawIndexedPrimitiveStrided,(void*)Dev_DrawPrimitiveVB,
+  (void*)Dev_DrawIndexedPrimitiveVB,(void*)Dev_ComputeSphereVisibility,
+  (void*)Dev_GetTexture,(void*)Dev_SetTexture,
+  (void*)Dev_GetTextureStageState,(void*)Dev_SetTextureStageState,
+  (void*)Dev_ValidateDevice,(void*)Dev_Stub1,(void*)Dev_Stub1,
+  (void*)Dev_Stub1,(void*)Dev_CreateStateBlock,(void*)Dev_Stub5,
+  (void*)Dev_LightEnable,(void*)Dev_GetLightEnable,
+  (void*)Dev_SetClipPlane,(void*)Dev_GetClipPlane,(void*)Dev_GetInfo};
+static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
+    void*surf,void**out){
+  Dev*d; int i; (void)self;
+  logmsg("D3D_CreateDevice\n");
+  if(clsid)lognum("D3D_CreateDevice clsid0=",(LONG)iid0(clsid));
+  if(!out)return DDERR_INVALIDPARAMS;
+  d=alloc(sizeof(Dev)); memset_(d,0,sizeof(Dev));
+  d->vt=dev_vt; d->ref=1; d->surf=surf;
+  for(i=0;i<16;i++){ d->mats[i][0]=0x3F800000L; d->mats[i][5]=0x3F800000L;
+    d->mats[i][10]=0x3F800000L; d->mats[i][15]=0x3F800000L; }
+  *out=d; return DD_OK;
+}
+static HRESULT WINAPI D3D_CreateDevice3(void*self,const void*clsid,
+    void*surf,void**out,void*unk){(void)unk;
+  return D3D_CreateDevice(self,clsid,surf,out);}
+static HRESULT WINAPI D3D_CreateVertexBuffer(void*self,void*desc,
+    void**out,DWORD flags){DWORD*d=(DWORD*)desc; VBuf*b; DWORD num,stride;
+  (void)self;(void)flags; logmsg("D3D_CreateVertexBuffer\n");
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(!d)return DDERR_INVALIDPARAMS;
+  num=d[3]; stride=(DWORD)fvf_stride(d[2]);
+  lognum("D3D_CreateVertexBuffer fvf=",(LONG)d[2]);
+  lognum("D3D_CreateVertexBuffer num=",(LONG)num);
+  if(!stride||num>(1u<<20))return DDERR_INVALIDPARAMS;
+  b=alloc(sizeof(VBuf)); memset_(b,0,sizeof(VBuf));
+  b->vt=vb_vt; b->ref=1; b->caps=d[1]; b->fvf=d[2]; b->num=num;
+  b->stride=stride; b->data=alloc(num*stride);
+  if(num&&!b->data){ free_(b); return DDERR_UNSUPPORTED; }
+  *out=b; return DD_OK;}
+static HRESULT WINAPI D3D_CreateVertexBuffer3(void*self,void*desc,
+    void**out,DWORD flags,void*unk){(void)unk;
+  return D3D_CreateVertexBuffer(self,desc,out,flags);}
+static HRESULT WINAPI D3D_Stub0(void*self){(void)self;dg_stub++;
+  logmsg("D3D stub0\n");return DD_OK;}
+static HRESULT WINAPI D3D_Stub1(void*self,DWORD a){(void)self;(void)a;
+  dg_stub++;logmsg("D3D stub1\n");return DD_OK;}
+static HRESULT WINAPI D3D_Stub3(void*self,DWORD a,DWORD b,DWORD c){
+  (void)self;(void)a;(void)b;(void)c;dg_stub++;
+  logmsg("D3D stub3\n");return DD_OK;}
+static HRESULT WINAPI D3D_Stub4(void*self,DWORD a,DWORD b,DWORD c,DWORD e){
+  (void)self;(void)a;(void)b;(void)c;(void)e;dg_stub++;
+  logmsg("D3D stub4\n");return DD_OK;}
+static HRESULT WINAPI D3D_StubOut2(void*self,void**out,void*unk){
+  (void)self;(void)unk;dg_stub++;logmsg("D3D stubOut2 unsupported\n");
+  if(out)*out=NULL; return DDERR_UNSUPPORTED;}
+/* Vtable orders per d3d.h: v1 Initialize/EnumDevices/CreateLight/
+ * CreateMaterial/CreateViewport/FindDevice; v2 drops Initialize,
+ * adds CreateDevice; v3 adds CreateVertexBuffer/EnumZBufferFormats/
+ * EvictManagedTextures (CreateDevice takes a 4th arg); v7 is
+ * EnumDevices/CreateDevice/CreateVertexBuffer/EnumZBufferFormats/
+ * EvictManagedTextures. */
+typedef HRESULT (WINAPI *PFN_ZFmtCb)(void*,void*);
+/* DDPIXELFORMAT z layout: [0]size [1]flags(DDPF_ZBUFFER=0x400)
+ * [2]FourCC [3]dwZBufferBitDepth [4]dwStencilBitDepth
+ * [5]dwZBitMask [6]dwStencilBitMask [7]reserved. Depth storage
+ * is float internally; D16/D32 match the advertised caps depths. */
+static HRESULT WINAPI D3D_EnumZBufferFormats(void*self,const void*guid,
+    void*cb,void*ctx){ static DWORD fmt[8]; int k;
+  (void)self;(void)guid; logmsg("D3D_EnumZBufferFormats\n");
+  if(!cb)return DDERR_INVALIDPARAMS;
+  for(k=0;k<2;k++){ int i; for(i=0;i<8;i++)fmt[i]=0;
+    fmt[0]=32; fmt[1]=0x400; /* DDPF_ZBUFFER */
+    if(k==0){ fmt[3]=16; fmt[5]=0x0000FFFFL; }
+    else { fmt[3]=32; fmt[5]=0xFFFFFFFFL; }
+    if(((PFN_ZFmtCb)cb)(fmt,ctx)!=DD_OK)break; }
+  return DD_OK; }
+static void *d3d_vt7[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
+  (void*)D3D_EnumDevices,(void*)D3D_CreateDevice,
+  (void*)D3D_CreateVertexBuffer,(void*)D3D_EnumZBufferFormats,
+  (void*)D3D_Stub0};
+static void *d3d_vt3[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
+  (void*)D3D_EnumDevices,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
+  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice3,
+  (void*)D3D_CreateVertexBuffer3,(void*)D3D_EnumZBufferFormats,
+  (void*)D3D_Stub0};
+static void *d3d_vt2[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
+  (void*)D3D_EnumDevices,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
+  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice};
+static void *d3d_vt1[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
+  (void*)D3D_Stub1,(void*)D3D_EnumDevices,(void*)D3D_StubOut2,
+  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_StubOut2};
+static void **d3d_vt_for(DWORD v){
+  if(v==0xF5049E77L)return d3d_vt7;
+  if(v==0xBB223240L)return d3d_vt3;
+  if(v==0x6AAE1EC1L)return d3d_vt2;
+  return d3d_vt1;
+}
+static void *d3d_get(DWORD v){
+  if(!g_d3d){ g_d3d=alloc(sizeof(D3D)); memset_(g_d3d,0,sizeof(D3D));
+    g_d3d->ref=0; }
+  g_d3d->vt=d3d_vt_for(v);
+  g_d3d->ref++; return g_d3d;
+}
+
+static void *dd_vt[]; static void *dd_vt7[];
 static HRESULT WINAPI DD_QI(void*self,const void*iid,void**out){
-  /* accept any IID: games QI for IDirectDraw2/4/7 and use the same
-   * leading vtable slots; extra slots beyond IDirectDraw are not
-   * provided, so log it. */
-  if(iid&&dg_qin<4)dg_qi[dg_qin++]=((DWORD*)iid)[0];
-  logmsg("DD_QueryInterface (returning same object)\n");
-  if(!out)return DDERR_INVALIDPARAMS; ((DD*)self)->ref++; *out=self; return DD_OK;
+  DWORD v=iid0(iid);
+  if(iid&&dg_qin<4)dg_qi[dg_qin++]=v;
+  logmsg("DD_QueryInterface\n");
+  if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(iid_is_d3d(v)){ *out=d3d_get(v); return DD_OK; }
+  if(!iid_is_dd(v))return E_NOINTERFACE_;
+  /* IDirectDraw4+ SetDisplayMode takes two extra args (stdcall
+   * callee-clean), so swap in the matching vtable. One object is
+   * shared between the v1 and v4+ pointers; games normally use
+   * only the newest pointer they QI'd for. */
+  ((DD*)self)->vt=iid_is_dd4plus(v)?dd_vt7:dd_vt;
+  ((DD*)self)->ref++; *out=self; return DD_OK;
 }
 static DWORD WINAPI DD_AddRef(void*self){DD*d=self;return ++d->ref;}
 static DWORD WINAPI DD_Release(void*self){DD*d=self;lognum("DD_Release ref=",d->ref-1);
@@ -1031,18 +1738,78 @@ static HRESULT WINAPI DD_SetDisplayMode(void*self,DWORD w,DWORD h,DWORD bpp){
 static HRESULT WINAPI DD_WaitForVerticalBlank(void*self,DWORD flags,HANDLE ev){
   (void)self;(void)flags;(void)ev; return DD_OK;
 }
+static HRESULT WINAPI DD_CreateClipper(void*self,DWORD flags,void**out,void*unk){
+  DD*d=self;(void)flags;(void)unk;
+  if(!out)return DDERR_INVALIDPARAMS;
+  *out=new_clipper(d->hwnd); return DD_OK;}
+static HRESULT WINAPI DD_DuplicateSurface(void*self,void*src,void**out){
+  (void)self; if(!src||!out)return DDERR_INVALIDPARAMS;
+  { Surface*ss=src; Surface*s=new_surface(ss->w,ss->h,ss->bpp,ss->caps);
+    memcpy_(s->pixels,ss->pixels,ss->pitch*ss->h);
+    s->pal=ss->pal; if(s->pal)s->pal->ref++;
+    *out=s; }
+  return DD_OK;}
+static HRESULT WINAPI DD_EnumSurfaces(void*self,DWORD flags,void*desc,void*ctx,void*cb){
+  DD*d=self;(void)flags;(void)desc;
+  if(!cb)return DDERR_INVALIDPARAMS;
+  if(d->primary){ BYTE dsc[108]; memset_(dsc,0,sizeof(dsc));
+    ((DWORD*)dsc)[0]=sizeof(dsc); fill_desc(d->primary,dsc);
+    d->primary->ref++;
+    ((PFN_EnumSurfCb)cb)(d->primary,dsc,ctx); }
+  return DD_OK;}
+static HRESULT WINAPI DD_GetFourCCCodes(void*self,DWORD*num,DWORD*codes){
+  (void)self;(void)codes; if(num)*num=0; return DD_OK;}
+static HRESULT WINAPI DD_GetMonitorFrequency(void*self,DWORD*freq){
+  (void)self; if(freq)*freq=60; return DD_OK;}
+static HRESULT WINAPI DD_GetAvailableVidMem(void*self,void*caps,DWORD*total,DWORD*free_){
+  (void)self;(void)caps;
+  if(total)*total=64*1024*1024; if(free_)*free_=64*1024*1024;
+  return DD_OK;}
+static HRESULT WINAPI DD_GetSurfaceFromDC(void*self,HDC dc,void**out){
+  DD*d=self;(void)dc; if(!out)return DDERR_INVALIDPARAMS;
+  if(d->primary)d->primary->ref++; *out=d->primary;
+  return d->primary?DD_OK:DDERR_UNSUPPORTED;}
+static HRESULT WINAPI DD_GetDeviceIdentifier(void*self,void*desc,DWORD flags){
+  (void)self;(void)flags; if(!desc)return DDERR_INVALIDPARAMS;
+  memset_(desc,0,1024); /* DDDEVICEIDENTIFIER2 is ~1060 bytes; zeroed ids */
+  return DD_OK;}
+static HRESULT WINAPI DD_StartModeTest(void*self,void*modes,DWORD num,DWORD flags){
+  (void)self;(void)modes;(void)num;(void)flags; return DD_OK;}
+static HRESULT WINAPI DD_EvaluateMode(void*self,DWORD flags,DWORD*seconds){
+  (void)self;(void)flags; if(seconds)*seconds=0; return DD_OK;}
+static HRESULT WINAPI DD_SetDisplayMode4(void*self,DWORD w,DWORD h,DWORD bpp,DWORD refresh,DWORD flags){
+  (void)refresh;(void)flags; return DD_SetDisplayMode(self,w,h,bpp);}
+/* IDirectDraw7-length vtable (30 slots) in both variants; they
+ * differ only in the SetDisplayMode slot arity (see DD_QI). */
+#define DD_VT_TAIL \
+ (void*)DD_GetAvailableVidMem, /* DD2 */ \
+ (void*)DD_GetSurfaceFromDC,(void*)DD_Stub/*RestoreAllSurfaces*/, \
+ (void*)DD_Stub/*TestCooperativeLevel*/,(void*)DD_GetDeviceIdentifier, /* DD4 */ \
+ (void*)DD_StartModeTest,(void*)DD_EvaluateMode /* DD7 */
 static void *dd_vt[]={
  (void*)DD_QI,(void*)DD_AddRef,(void*)DD_Release,
- (void*)DD_Stub/*Compact*/,(void*)DD_Stub/*CreateClipper*/,
+ (void*)DD_Stub/*Compact*/,(void*)DD_CreateClipper,
  (void*)DD_CreatePalette,(void*)DD_CreateSurface,
- (void*)DD_Stub/*DuplicateSurface*/, (void*)DD_EnumDisplayModes,
- (void*)DD_Stub/*EnumSurfaces*/,(void*)DD_Stub/*FlipToGDISurface*/,
- (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_Stub/*GetFourCCCodes*/,
- (void*)DD_GetGDISurface,(void*)DD_Stub/*GetMonitorFrequency*/,
+ (void*)DD_DuplicateSurface, (void*)DD_EnumDisplayModes,
+ (void*)DD_EnumSurfaces,(void*)DD_Stub/*FlipToGDISurface*/,
+ (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_GetFourCCCodes,
+ (void*)DD_GetGDISurface,(void*)DD_GetMonitorFrequency,
  (void*)DD_GetScanLine,(void*)DD_GetVerticalBlankStatus,
  (void*)DD_Stub/*Initialize*/,(void*)DD_RestoreDisplayMode,
  (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode,
- (void*)DD_WaitForVerticalBlank};
+ (void*)DD_WaitForVerticalBlank, DD_VT_TAIL};
+static void *dd_vt7[]={
+ (void*)DD_QI,(void*)DD_AddRef,(void*)DD_Release,
+ (void*)DD_Stub/*Compact*/,(void*)DD_CreateClipper,
+ (void*)DD_CreatePalette,(void*)DD_CreateSurface,
+ (void*)DD_DuplicateSurface, (void*)DD_EnumDisplayModes,
+ (void*)DD_EnumSurfaces,(void*)DD_Stub/*FlipToGDISurface*/,
+ (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_GetFourCCCodes,
+ (void*)DD_GetGDISurface,(void*)DD_GetMonitorFrequency,
+ (void*)DD_GetScanLine,(void*)DD_GetVerticalBlankStatus,
+ (void*)DD_Stub/*Initialize*/,(void*)DD_RestoreDisplayMode,
+ (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode4,
+ (void*)DD_WaitForVerticalBlank, DD_VT_TAIL};
 
 HRESULT WINAPI DirectDrawCreate(void*guid,void**out,void*unk){
   (void)guid;(void)unk; logmsg("DirectDrawCreate\n");
@@ -1052,10 +1819,34 @@ HRESULT WINAPI DirectDrawCreate(void*guid,void**out,void*unk){
   g_dd=d; *out=d; return DD_OK;
 }
 HRESULT WINAPI DirectDrawCreateEx(void*guid,void**out,const void*iid,void*unk){
-  (void)iid; return DirectDrawCreate(guid,out,unk);
+  HRESULT hr=DirectDrawCreate(guid,out,unk);
+  if(hr==DD_OK&&out&&*out&&iid_is_dd4plus(iid0(iid)))((DD*)*out)->vt=dd_vt7;
+  return hr;
 }
-HRESULT WINAPI DirectDrawEnumerateA(void*cb,void*ctx){(void)cb;(void)ctx;return DD_OK;}
-HRESULT WINAPI DirectDrawEnumerateW(void*cb,void*ctx){(void)cb;(void)ctx;return DD_OK;}
+typedef BOOL (WINAPI *PFN_EnumCbA)(void*,char*,char*,void*);
+typedef BOOL (WINAPI *PFN_EnumCbExA)(void*,char*,char*,void*,void*);
+HRESULT WINAPI DirectDrawEnumerateA(void*cb,void*ctx){
+  if(cb)((PFN_EnumCbA)cb)(NULL,(char*)"Primary Display Driver",(char*)"display",ctx);
+  return DD_OK;}
+HRESULT WINAPI DirectDrawEnumerateW(void*cb,void*ctx){
+  static const WORD desc[]={'P','r','i','m','a','r','y',0};
+  static const WORD name[]={'d','i','s','p','l','a','y',0};
+  if(cb)((PFN_EnumCbA)cb)(NULL,(char*)desc,(char*)name,ctx);
+  return DD_OK;}
+HRESULT WINAPI DirectDrawEnumerateExA(void*cb,void*ctx,DWORD flags){
+  (void)flags;
+  if(cb)((PFN_EnumCbExA)cb)(NULL,(char*)"Primary Display Driver",(char*)"display",ctx,NULL);
+  return DD_OK;}
+HRESULT WINAPI DirectDrawEnumerateExW(void*cb,void*ctx,DWORD flags){
+  static const WORD desc[]={'P','r','i','m','a','r','y',0};
+  static const WORD name[]={'d','i','s','p','l','a','y',0};
+  (void)flags;
+  if(cb)((PFN_EnumCbExA)cb)(NULL,(char*)desc,(char*)name,ctx,NULL);
+  return DD_OK;}
+HRESULT WINAPI DirectDrawCreateClipper(DWORD flags,void**out,void*unk){
+  (void)flags;(void)unk;
+  if(!out)return DDERR_INVALIDPARAMS;
+  *out=new_clipper(g_dd?g_dd->hwnd:NULL); return DD_OK;}
 BOOL WINAPI DllMain(HANDLE inst,DWORD reason,void*res){
   (void)inst;(void)res;
   if(reason==1)logmsg("ddraw shim DllMain attach\n");
