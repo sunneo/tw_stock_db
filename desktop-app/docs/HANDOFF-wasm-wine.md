@@ -5343,3 +5343,9 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 同級（host load 上升中），無回歸跡象，畫面正常。
 未 commit（累積待批次）、未 deploy/publish/push；
 發布需 Gage 再次明確同意。
+
+## 2026-12-21 Muse deploy v812
+
+- 使用者同意照常執行 repo 發布流程。FamiTracker .txt/.ftm＋NSF 匯出、內建 examples/llc/gui/famitracker.ll（source commit d3c14f287，build commit 91b703d54，PATCH_VERSION 812）。
+- desktop-app 已 push 91b703d54；desktop-app-patch force push f7dfdd083，manifest/manifest.v2 version 812、123 檔 md5 全對。--no-web：網頁版 SHA pin 未更新。
+- build 註記：terser compress 超過 sandbox 60 秒上限，主檔/web-lazy core 以 mangle-only 產生，音樂三 chunk 以 compress 產生並更新 web-lazy manifest；web-lazy-check 通過（291 區塊）。
