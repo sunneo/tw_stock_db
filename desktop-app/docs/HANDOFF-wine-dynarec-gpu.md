@@ -297,7 +297,7 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 - 資產包加了 `mcicda.dll`（`manifest.json` 已加；**產品端資產包沒有，要發布得使用者同意**）。本次實際沒走光碟音軌路徑，探測程式 `games/mciprobe` 證實 `mcicda` 開啟／播放正常。
 - 影片成品：`.wine-work/videos/ft-20261223-f8294004f-title-coop-fullmovie.mp4`（923 幀、561 種畫面、孤立幀 0、無聲；開關 `WINE_COOP_SLEEP_YIELD=1`；含擷取開銷，秒數不可當基準）。
 
-撞牆與捷徑：`SAMPLER_CALLS` 的命中只看得到經分派器進入的呼叫（翻譯後互相串接的呼叫看不到），判斷「有沒有呼叫」改用 `SAMPLER_MEMDUMP` 讀遊戲全域變數；
+撞牆與捷徑（9.6 節續）：`SAMPLER_CALLS` 的命中只看得到經分派器進入的呼叫（翻譯後互相串接的呼叫看不到），判斷「有沒有呼叫」改用 `SAMPLER_MEMDUMP` 讀遊戲全域變數；
 `${VAR:-含大括號的 JSON}` 在 bash 會被截斷；`sys.stdout` 約 660 位元組後的客體 `printf` 會掉（用 `WriteFile`）。
 
 ### 9.7 第七棒（2026-12-23）
@@ -312,3 +312,10 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 - 轉接層陷阱：有些虛擬表與參數是照我們自己的舊測試寫的，和正式標頭不符；改轉接層前用 WSL `/home/user/wine-full/wine-10.0/include` 核對格號。
 - WALLS（第七棒）：大型 grep 打到 `host_shims.js`／`floating-assistant.js` 單行內嵌資料會吐數十 MB（指定檔案或 `cut -c1-200`）；WSL 腳本輸出開頭有亂碼警告可忽略。
 
+
+### 9.8 第八棒（2026-12-23）
+
+**聲音（魔法少年背景音樂，完成）**：`FT.exe` 唯一的 `mciSendCommandA` 包裝（`0x572a98`）只用來開光碟音軌（裝置型別 `cdaudio`）；預設設定下音樂走「WAV 串流」：執行緒讀 `music\bgm%02d.wav` 餵 DirectSound 環形緩衝（128 KB，約 1.49 秒）。原本轉接層在「寫入時」送聲音 → 開頭一圈整段漏掉、之後提早一圈。改成：游標後方回填（距游標超過環長 3/4 的部分鎖定）改依播放游標送出；寫在游標前面的作法（WinQuake）不變。結果與 `bgm01.wav` 位移 0.000 秒、相關 0.999（668 個 0.15 秒視窗 667 個 >0.8）。
+工具：`tools/audio_align.py`（需 numpy，不要加 `-I`，否則找不到使用者套件）、`tools/mkvideo.py <result.json> <輸出.mp4> --audio <wav>`（含 25 MB 以下副本）。影片 `.wine-work/videos/ft-20261223-dc47b0364-bgm.mp4`（含聲音、選單上下與確認）。
+node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
+**發布注意**：遠端名是 `github`（`scripts/publish.sh` 預設 `origin` 指向本機目錄，要 `REMOTE=github`）；線上是 v817，下一版 818。工作樹有 8 個只有換行字元差異的 M 檔（`git diff --ignore-space-at-eol` 為空），發布前會被當成未提交來源擋下。
