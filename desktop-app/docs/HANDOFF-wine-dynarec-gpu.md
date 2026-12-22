@@ -6,7 +6,7 @@ ROLE: worker
 LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
 THRESHOLD: 30%
 依 `desktop-app/docs/HANDOFF-wine-dynarec-gpu.md` 接手（先整份讀完，含使用者原話與工作方式），以 worker 身分跑 low-context-long-run 技能；
-分支 `claude/wine-dynarec-gpu-c4bf61`，工作目錄 `D:\Downloads\videos-嗨投資\.claude\worktrees\wine-dynarec-gpu-c4bf61`（續用，不要另開 worktree）。
+分支 `desktop-app`，工作目錄 `D:\Downloads\muse-wine-worker`（2026-12-22 起；舊工作樹只當唯讀來源）。
 第一則回覆用一行確認讀過文件與要做的第一個待辦。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
 
 ## 2. 概況
@@ -35,7 +35,7 @@ THRESHOLD: 30%
 
 ## 4. 工作方式
 
-每步提交；不推送、不部署、不發布、不重啟排程；不讀不提交 `desktop-app/builtin-secrets.json`；不改 `D:\Downloads\muse-wine-worker`、`D:\Downloads\videos-嗨投資-desktop-app`、前一棒工作目錄 `wine-gfx-idiom-02fa5c`；不安裝套件、不刪 `node_modules`；不做大範圍遞迴搜尋（`HANDOFF-wasm-wine.md` 近 1MB，用 Grep 工具加 `-o` 限定，勿用 Git Bash 的 grep，會卡住）；只停自己開的行程；建置雜訊不提交；改檔用 Edit 工具；量測輸出重導向到檔案；只跑動到的測試；量不到寫「未量」，不外推。
+每步提交；不推送、不部署、不發布、不重啟排程；不讀不提交 `desktop-app/builtin-secrets.json`；不改 `D:\Downloads\videos-嗨投資-desktop-app`、前一棒工作目錄 `wine-gfx-idiom-02fa5c`；不安裝套件、不刪 `node_modules`；不做大範圍遞迴搜尋（`HANDOFF-wasm-wine.md` 近 1MB，用 Grep 工具加 `-o` 限定，勿用 Git Bash 的 grep，會卡住）；只停自己開的行程；建置雜訊不提交；改檔用 Edit 工具；量測輸出重導向到檔案；只跑動到的測試；量不到寫「未量」，不外推。
 
 ## 5. 使用者原話（2026-12-22）
 
@@ -75,3 +75,26 @@ THRESHOLD: 30%
   `id1/pak0.pak` 18,689,235（35a9c55e5e5a284a159ad2a62e0e8def23d829561fe2f54eb402dbc0a9a946af）。
   Diablo 分享版複製自前一代理目錄 `wine319-out\diablo569-app`（不含其中的轉接層程式庫），雜湊在 `.wine-work/diablo.sha256`。
 - WALLS：缺程式庫、Diablo 卡住、真實時間造成畫面不重現、Git Bash grep 大檔逾時、WSL 引號。
+
+## 8. 第零步盤點（2026-12-22，工作目錄切換到 `D:\Downloads\muse-wine-worker`）
+
+`.wine-work/`（259 MB）已從舊工作樹複製到本目錄，被它自己的 `.gitignore` 排除。未追蹤檔一個都沒刪。
+
+已提交：
+- `desktop-app/docs/HANDOFF-MANUAL-wine-on-wasm-2026-12-20.md`（操作手冊；內容是舊狀態，以本檔為準）。
+- `desktop-app/renderer/src/winewasm/wine-native/tools/muse-probes/`：`wine319-out/` 的 71 個客體探測程式原始碼。
+- `desktop-app/renderer/src/winewasm/gfx-idiom/muse-cube/`：`cube_d3d_opt.ll` 與量測腳本（未重跑）。
+
+不提交與理由：
+- `ai-temp/clang-toolchain`、`ai-temp/node`、`ai-temp/wine-src`：下載的工具鏈與第三方原始碼。
+- `ai-temp/cube_backend.eval.js`：產生物。`probe_backend*.py`：一次性的原始碼搜尋。`commit-push-614.js`、`push-wt-614.js`：一次性推送腳本（會推送，不要執行）。`handoff614.txt`：即 `HANDOFF-wasm-wine.md` §2.614 的草稿。
+- `wine319-out/` 其餘：建置產物（wasm、json 快取、dll、exe、o、a）、截圖、紀錄、遊戲檔；`worker*.js`、`host_shims*.js` 是建出的執行環境副本；各版 `opengl_shim.c` 是中間快照（正式版在 `tools/opengl-shim/`）；`examples-*`、`scr*.c`、`tick*.c`、`deploy-v811*.py` 是一次性腳本。
+- `dsound-shim/out/`：建置產物，原始碼已在版控（`dsound_shim.c`、`build_dsound_shim.py`、`README.md`）。
+
+回答橋樑檔「接手有出入」（只看過本工作目錄的 `ai-temp/`、`wine319-out/`，以檔名與關鍵字搜尋）：
+- 重播、分類器、轉發緩衝：沒找到檔案。
+- 編碼規格模擬程式：沒找到（`*spec*` 是 `d3d8spec.c` 鏡面反射測試，不是它）。
+- 收斂文件 `pattern-convergence-2026-12-22`：沒有檔案，只在 `ai-temp/handoff614.txt` 被提到。
+- P3–P5 量測程式：沒找到。
+- `cube_d3d_opt.ll`：`ai-temp/cube_d3d_opt.ll`，本次提交到 `gfx-idiom/muse-cube/`。
+- `D:\Downloads\muse-wine-assets\`：本機不存在。
