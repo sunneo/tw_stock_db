@@ -64,6 +64,15 @@ THRESHOLD: 30%
 12. （經領導，2026-12-22）「舉例D:\Downloads\muse-wine-worker\desktop-app\renderer\src\winewasm\wine-native\tools 這裡沒有track」「dsound跟d3d,相關的前面的修正進度都在這」
 13. （經領導，2026-12-22）「我們要切換工作目錄過去   因為另一邊有一些untrack的東西沒commit上去」「他已經停了，來確認一下他的現況並接手」「然後我們再真正把結果同步回D:\Downloads\videos-嗨投資-desktop-app\desktop-app」
 
+14. （經領導，2026-12-22）「有辦法都各自有錄影嗎」
+
+錄影要求（領導轉述第 14 項，尚未開始；與第 3 節第 0 項併行安排）：
+- 每個目標各一支 mp4：魔法少年、Diablo 分享版、Diablo II、WinQuake、GLQuake、Half-Life Uplink。放 `.wine-work/videos/`（不提交），檔名含目標、日期、提交短雜湊、開關狀態。
+- ffmpeg：`J:\Downloads\softwares\ffmpeg-x86\bin\ffmpeg.exe`。用擷取的畫面逐格合成，間隔夠密、能看出是否順暢；時間軸照實際經過時間，不用固定幀率假裝流暢；畫面或檔名標明是否用了虛擬時鐘。
+- 有聲音且擷取得到就併入，沒有就標明無聲。跑不起來的目標也錄到卡住的畫面並在回報寫明，不可略過不講。
+- 每次該目標有實質進展就更新，回報附完整路徑。WinQuake、GLQuake、Diablo 分享版已能跑，先錄。
+- 取樣器可用的料：`SAMPLER_FRAME_DIR`（每個畫面存 PNG，附時間）、`SAMPLER_FRAME_EVERY_MS`、`SAMPLER_PCM_WAV`（聲音）；`tools/x86_sampler.js` 的註解提到 `record_playtest` 組影片（未查證該工具是否在）。
+
 ### 5.1 追加工作（領導轉達，尚未開始；併入待辦 0–3）
 
 - Half-Life: Uplink（取代先前「不要下載」）：本機已有先用；否則抓官方免費試玩版（不抓完整版）。記網址、檔名、大小、SHA256，有公開檢查碼就比對；放新的空資料夾、不提交；安裝檔不直接執行，用解壓工具取檔，解不開就回報；明顯超過約 200 MB 或來源可疑就停下回報。回報能不能跑、卡在哪、繪圖呼叫追蹤結果；部分畫面不算通過。
