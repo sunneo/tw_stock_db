@@ -98,3 +98,13 @@ THRESHOLD: 30%
 - P3–P5 量測程式：沒找到。
 - `cube_d3d_opt.ll`：`ai-temp/cube_d3d_opt.ll`，本次提交到 `gfx-idiom/muse-cube/`。
 - `D:\Downloads\muse-wine-assets\`：本機不存在。
+
+## 9. 進度（2026-12-22，第三棒）
+
+- 甲完成：`d8b0d9dbb`，數字與判讀在設計文件「甲」一節（顯示卡一次落地 5 毫秒；宿主腳本直接畫同清單只要 1.3 毫秒，已如實寫明）。
+- 乙第一版：`b876b9b88`，見設計文件「乙」一節。GLQuake 驗收結果見下一行。
+- 重建順序：`opengl-shim/build_opengl_shim.py` 建出程式庫 → 只換 `host_shims.js` 裡 `opengl32.dll` 那一段
+  （不要跑整個 `embed_host_shims.py`，其他轉接層的 `out/` 未確認是最新）→ 重建 `wine_web_worker.js`。
+- 陷阱：客體的 Windows 環境變數拿不到宿主自訂值；`wine319-out/gl658` 這支測試在本版會以位址 0 當掉（未查是否原本就如此）。
+- 本工作樹沒有 `node_modules`，Electron 唯讀借用 `D:\Downloads\videos-嗨投資-desktop-app`。
+- 待辦：乙驗收（GLQuake 畫面比對與秒數）→ 退回軟體的項目依命中補 → 讓 Wine 認為支援 Direct3D／OpenGL → 丙（WinQuake 掃描線）→ Diablo、Half-Life Uplink、魔法少年。
