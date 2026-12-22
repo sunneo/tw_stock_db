@@ -5,6 +5,7 @@ const assert = require('assert');
 const TF = require('./trace_format.js');
 const CL = require('./classifier.js');
 const RG = require('./ring.js');
+const HC = require('./host_consumer.js');
 
 let n = 0; const ok = (c, m) => { assert(c, m); n++; console.log('ok -', m); };
 
@@ -152,6 +153,46 @@ function drawRec(opts = {}) {
   ok(r.push(new Uint8Array(30000)).reason === 'full', '第 9 幀放不下 → full');
   for (let i = 0; i < 8; i++) { const f = r.pop(); if (f[0] !== i) throw new Error('order'); }
   ok(r.used() === 0, '全部取出後 used=0');
+}
+
+// ---- 6. host_consumer：開關、整幀原子、原因、整包解析錯誤不採用 ----
+{
+  const okFrame = () => [clearRec(), drawRec(), presentRec(1)];
+  // 6a 開關預設關：不讀位元組、不寫 ring
+  const ring0 = RG.createRing(1 << 20);
+  const off = HC.createConsumer({ ring: ring0 });
+  const r0 = off.pump(encodeTrace(okFrame()));
+  ok(r0.enabled === false && r0.decisions.length === 0 && ring0.used() === 0, '開關預設關：pump 不讀、不寫 ring');
+  // 6b 開啟、支援幀 → ring；pop 回來的位元組首筆為 clear 記錄
+  const ring1 = RG.createRing(1 << 20);
+  const on = HC.createConsumer({ enabled: true, ring: ring1 });
+  const r1 = on.pump(encodeTrace(okFrame()));
+  ok(r1.decisions.length === 1 && r1.decisions[0].decision === 'ring', '支援幀原子寫入 ring');
+  const fb = ring1.pop();
+  ok(new DataView(fb.buffer).getUint32(0, true) === 1, 'ring 內容首筆為 clear 記錄（整幀原樣）');
+  // 6c 不支援的 draw（光照開）→ 整幀 fallback 且附原因
+  const litDraw = drawRec({ rs: { [CL.RS.LIGHTING]: 1 } });
+  const r2 = on.pump(encodeTrace([clearRec(), litDraw, presentRec(2)]));
+  ok(r2.decisions[0].decision === 'fallback' && r2.decisions[0].reason === 'lighting-on', '不支援：整幀 fallback 並給原因');
+  ok(ring1.used() === 0, '不支援幀未寫入 ring');
+  // 6d 未收尾的最後幀 → fallback（open）
+  const r3 = on.pump(encodeTrace([clearRec(), drawRec()]));
+  ok(r3.decisions[0].reason === 'open-frame-not-presented', '未 present 的尾幀不轉發');
+  // 6e ring 滿：後續幀 fallback，先前幀不被破壞
+  // 一幀約 2992B（4 長度 ＋ clear 32 ＋ draw 2916 ＋ present 40）；容量 3000 只放得下一幀
+  const small = RG.createRing(3000);
+  const c2 = HC.createConsumer({ enabled: true, ring: small });
+  const t = encodeTrace([clearRec(), drawRec(), presentRec(1), clearRec(), drawRec(), presentRec(2)]);
+  const r4 = c2.pump(t);
+  const kinds = r4.decisions.map(d => d.decision + ':' + (d.reason || 'ok'));
+  ok(kinds.join(',') === 'ring:ok,fallback:ring-full', '滿載：第二幀 fallback（ring-full），第一幀已原子寫入');
+  const kept = small.pop();
+  ok(kept !== null && new DataView(kept.buffer).getUint32(0, true) === 1 && small.pop() === null,
+    '滿載後第一幀完整保留（首筆 clear），且只有一幀在 ring');
+  // 6f 解析錯誤：整包不採用
+  const bad = encodeTrace(okFrame()); bad[0] = 0;
+  const r5 = on.pump(bad);
+  ok(r5.parseErrors.includes('bad-magic') && r5.decisions.length === 0, '解析錯誤：整包不採用（不轉發任何幀）');
 }
 
 console.log('gfx-idiom: ' + n + ' passed');
