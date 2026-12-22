@@ -507,6 +507,9 @@ function LIBC(w) {
         if (s && s.bsize) { bsize = s.bsize; blocks = Number(s.blocks); bfree = Number(s.bavail); }
       }
     } catch (e) { /* 用 fallback */ }
+    // WINE_DISK_CAP_MB：回報的總量與可用量上限。老遊戲用 32 位元算磁碟空間，幾百 GB 會溢位成「空間不足」（Diablo II 建角色）。
+    const cap = +(process.env.WINE_DISK_CAP_MB || 0);
+    if (cap > 0) { const n = Math.floor(cap * 1048576 / bsize); blocks = Math.min(blocks, n); bfree = Math.min(bfree, n); }
     dv.setUint32(bufP + 0, bsize, true);     // f_bsize
     dv.setUint32(bufP + 4, bsize, true);     // f_frsize
     dv.setBigUint64(bufP + 8, BigInt(blocks), true);
@@ -1124,7 +1127,7 @@ function LIBC(w) {
               return !!off && w.dv().getUint32(esp + off, true) === 0;
             } catch (_) { return false; }
           })();
-          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && (coopInfWait || Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > (+(process.env.WINE_COOP_YIELD_MS || 50)))) {
+          if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && o.q.buf.length === 0 && (coopInfWait || Date.now() - Math.min(coopWaitStart, (typeof __wineCoopSliceStart !== 'undefined' && __wineCoopSliceStart) || coopWaitStart) > (+(process.env.WINE_COOP_YIELD_MS || 1)))) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;

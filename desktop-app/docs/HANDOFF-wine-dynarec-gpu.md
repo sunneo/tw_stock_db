@@ -328,3 +328,12 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - 按鍵注入原本掃描碼恆為 0（`wsrv_host.js` `hwInputRequest`），已補 US 掃描碼與延伸鍵旗標。
 - 取樣器新增 `SAMPLER_APP_LAZY_MB`（大檔按需讀磁碟）；Diablo II 用硬連結放 `.wine-work/games/d2/`（只放原版程式與資料檔，不含 BH／PlugY／D2GS）。
 - **Diablo II 1.13c 出到標題畫面**：啟動即在 `fog.dll` 無窮遞迴的根因＝`fog.dll` 檢查 `CRITICAL_SECTION.DebugInfo`，Wine 只在回報版本低於 6.2 時配置。改：程式資料夾有 `fog.dll` 時回報 `winxp`（`user.reg` 的 `Software\Wine\Version`；`WINE_WINVER=<版本>` 指定、`0` 關）。跑法：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 SAMPLER_ARGS='["-w"]' WINE_COOP_PTHREAD=1`，`run.sh d2 Game.exe`。另需原版 `binkw32.dll`、`ijl11.dll`、`glide3x.dll`。標題約 31 秒後不再上屏、取樣器也收不了尾（要靠外層逾時），未查。
+
+**Diablo II 進到遊戲內（2026-12-23，盜賊營地）**，依序修了四個根因：
+1. 例外分派巢狀執行，客體接住例外後主迴圈不再讓出（`m0_run.js`，改成系統呼叫返回時轉跳分派器）→ 出到主選單。
+2. 建立角色報「磁碟空間不足」：大容量被當 32 位元溢位 → 有 `fog.dll` 時把回報容量上限設 1900 MB（`WINE_DISK_CAP_MB`）。
+3. 協作執行緒在 `NtContinue` 內部讓出後，喚醒時被「合成返回值」→ 落到呼叫後的中斷指令，執行緒死掉。喚醒後要重播、不可合成（`NtContinue` 不返回）；也不可禁止它讓出（暫停狀態建立的執行緒會永遠卡住整個模擬器）。
+4. 讀取畫面停住＝其實是太慢：協作執行緒的有限時間等待要睡滿 50 毫秒才讓出（`WINE_COOP_YIELD_MS`），音效執行緒每拍踩到，約四到五成時間在宿主端空睡。預設改 1（立即讓出；逾時由伺服端寫回喚醒）。
+另外 `dsound_shim.c` 套音量的逐取樣迴圈改字組＋32 位元乘法（這項單獨量不出差別）。
+目前速度（單次、含錄影開銷）：遊戲內中位數約 0.57 秒／幀、p90 約 2 秒。跑法加 `SAMPLER_INPUT_SCRIPT`（畫面座標＝視窗座標＋(112,84)：60 秒點單一玩者、68 秒點職業、85 秒確認、95 秒起打名字、102 秒 Enter），約 230 秒進到遊戲。
+量測手法：在 `m0_run.js` 協作排程器返回前暫時累加每條執行緒的片數、耗時、讓出時的系統呼叫（用完還原）；`WINE_PACE_TRACE=1` 看主執行緒每秒系統呼叫與時鐘是否前進；`SAMPLER_EIPTRACE=4000` 配 `result.json` 的 `mods` 看最後停在哪。

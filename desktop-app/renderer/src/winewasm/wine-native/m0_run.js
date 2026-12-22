@@ -1032,7 +1032,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (th.pendingYield && th.waitQ && th.waitQ.buf.length >= 16) {
               const wb = th.waitQ.buf.splice(0, 16);
               const signaled = Buffer.from(wb).readInt32LE(8);
-              th.S[0] = signaled | 0; th.eip = TRAP + 2; th.pendingYield = false;
+              th.pendingYield = false;
+              // NtContinue 不返回（讓出點是它內部的 NtTestAlert，例如以暫停狀態建立的執行緒）：保留重播，不可合成返回值（會落到呼叫後的 int3）
+              if (th.trapName !== 'NtContinue') { th.S[0] = signaled | 0; th.eip = TRAP + 2; }
               if (process.env.WINE_COOP_DEBUG) console.log('COOP wake signaled=' + signaled + ' synthesize return');
             }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
@@ -1057,7 +1059,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
               // 阻塞等待讓出：以 trap 快照重播該 syscall（reply 尚未到達才 yield，見 wsrv_host.js）；TLS/replyQ 保留執行緒現值
               const trap = globalThis.__coopTrap;
-              if (trap) { th.S = trap.S; th.eip = trap.eip; }
+              if (trap) { th.S = trap.S; th.eip = trap.eip; th.trapName = trap.name; }
               th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1; th.pendingYield = true;
               if (e.sleepMs !== undefined && trap) {   // 純睡眠：不重播系統呼叫，時間到直接以 STATUS_SUCCESS 返回
                 th.S[0] = 0; th.eip = TRAP + 2; th.pendingYield = false; th.sleepUntil = Date.now() + e.sleepMs;

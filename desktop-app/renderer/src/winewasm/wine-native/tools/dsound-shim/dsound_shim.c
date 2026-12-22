@@ -167,22 +167,21 @@ static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
     DWORD chunk=bytes>sizeof(tmp)?sizeof(tmp):bytes;
     chunk=(chunk/frame)*frame; if(!chunk) break;
     DWORD i;
+    /* This runs under emulation for every buffer with a volume set
+     * (Diablo II spent ~45% of all time here): word access, 32-bit
+     * multiply (Q15), no clamp needed since gain <= 1. */
     if(bits==16){
-      for(i=0;i<chunk;i+=2){
-        LONG s=(short)(pcm[i]|(pcm[i+1]<<8));
-        DWORD g=(ch==2 && ((i/2)&1))?gr:gl;
-        LONG v=(LONG)(((long long)s*(LONG)g)>>16);
-        if(v>32767)v=32767; if(v<-32768)v=-32768;
-        tmp[i]=(BYTE)v; tmp[i+1]=(BYTE)(v>>8);
+      const short *in=(const short*)pcm; short *out=(short*)tmp;
+      LONG a0=(LONG)(gl>>1), a1=(LONG)((ch==2?gr:gl)>>1);
+      DWORD n=chunk/2;
+      for(i=0;i+4<=n;i+=4){
+        out[i]=(short)((in[i]*a0)>>15);     out[i+1]=(short)((in[i+1]*a1)>>15);
+        out[i+2]=(short)((in[i+2]*a0)>>15); out[i+3]=(short)((in[i+3]*a1)>>15);
       }
+      for(;i<n;i++) out[i]=(short)((in[i]*((i&1)?a1:a0))>>15);
     }else if(bits==8){
-      for(i=0;i<chunk;i++){
-        LONG s=(LONG)pcm[i]-128;
-        DWORD g=(ch==2 && (i&1))?gr:gl;
-        LONG v=128+(LONG)(((long long)s*(LONG)g)>>16);
-        if(v>255)v=255; if(v<0)v=0;
-        tmp[i]=(BYTE)v;
-      }
+      LONG a0=(LONG)gl, a1=(LONG)(ch==2?gr:gl);
+      for(i=0;i<chunk;i++) tmp[i]=(BYTE)(128+((((LONG)pcm[i]-128)*((i&1)?a1:a0))>>16));
     }else{ memcpy_(tmp,pcm,chunk); }
     pcm_send(reserved,rate,ch,bits,tmp,chunk);
     pcm+=chunk; bytes-=chunk;

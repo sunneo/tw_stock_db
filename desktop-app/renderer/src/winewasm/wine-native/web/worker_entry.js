@@ -350,6 +350,8 @@ async function runConsole(msg, post) {
     // 回報給客體的 Windows 版本（msg.env.WINE_WINVER，例 winxp；'0' 關）。沒指定時，Blizzard 舊遊戲（程式資料夾有 fog.dll，
     // 如 Diablo II 1.13）用 winxp：它檢查 CRITICAL_SECTION 的除錯資訊，Wine 只在 6.2 以前的版本配置，否則啟動時在 fog.dll 無窮遞迴。
     if (k === 'user.reg') {
+      // 同一類老遊戲的磁碟空間上限（msg.env.WINE_DISK_CAP_MB 可指定，'0' 關），見 wsrv_host.js fillStatvfs
+      { const c = msg.env && msg.env.WINE_DISK_CAP_MB; process.env.WINE_DISK_CAP_MB = c !== undefined ? String(c) : Object.keys(msg.appFiles || {}).some((n) => n.toLowerCase() === 'fog.dll') ? '1900' : '0'; }
       let ver = msg.env && msg.env.WINE_WINVER;
       if (ver === undefined && Object.keys(msg.appFiles || {}).some((n) => n.toLowerCase() === 'fog.dll')) ver = 'winxp';
       if (ver && String(ver) !== '0' && /^[a-z0-9]+$/.test(ver)) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
