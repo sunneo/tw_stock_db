@@ -46,6 +46,8 @@ __declspec(dllimport) HWND WINAPI GetActiveWindow(void);
 __declspec(dllimport) int WINAPI IsWindowVisible(HWND);
 __declspec(dllimport) void* WINAPI GetModuleHandleA(const char*);
 __declspec(dllimport) void* WINAPI GetProcAddress(void*,const char*);
+__declspec(dllimport) HANDLE WINAPI GetStdHandle(DWORD);
+__declspec(dllimport) BOOL WINAPI WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
 /* GetCurrentObject/GetPaletteEntries resolved dynamically: adding
  * them as static gdi32 imports made Diablo report ddraw.dll
  * initialization failed (diablo187/188, HANDOFF 2.140). */
@@ -93,6 +95,13 @@ static void logmsg(const char *s){
    * message and show it in the window title from present(). */
   DWORD i=0; while(s[i]&&i<sizeof(g_lastlog)-1){g_lastlog[i]=s[i];i++;}
   g_lastlog[i]=0;
+#ifdef SHIM_TRACE /* 診斷版：逐筆寫到標準輸出（取樣器的 stdout 欄），出貨版不編入 */
+  { static DWORD hs[128],cnt[128]; DWORD h=2166136261u,k,n=0; /* 同一訊息最多 12 次 */
+    for(k=0;k<i;k++)h=(h^(BYTE)g_lastlog[k])*16777619u;
+    k=h&127; if(hs[k]!=h){hs[k]=h;cnt[k]=0;} if(++cnt[k]>12)return; }
+  { DWORD n=0; WriteFile(GetStdHandle((DWORD)-11),g_lastlog,i,&n,0);
+    if(i&&g_lastlog[i-1]!='\n')WriteFile(GetStdHandle((DWORD)-11),"\n",1,&n,0); }
+#endif
 }
 static void lognum(const char *pre,LONG v){
   char buf[96];int i=0;DWORD u;int neg=0;
@@ -140,6 +149,8 @@ typedef struct Surface {
   HDC dc; HANDLE dib; void *dibbits; HANDLE oldobj;
   void *clipper; DWORD priority,lod,uniq;
   DWORD priv_tag[4]; void *priv_data; DWORD priv_size;
+  DWORD pff,rm,gm,bm,am; /* DDPIXELFORMAT 旗標與遮罩（0＝依 bpp 預設） */
+  void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
 } Surface;
 typedef struct Clipper {
   void **vt; LONG ref; HWND hwnd; void *cliplist; int changed;
@@ -424,6 +435,10 @@ static void present(Surface *s){
       else for(y=0;y<s->h;y++){ DWORD *dst=rgb+y*s->w;
         if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
           for(x=0;x<s->w;x++)dst[x]=src[x];
+        } else if(s->bpp==16){ const WORD *src=(const WORD*)(s->pixels+y*s->pitch); /* 565 */
+          for(x=0;x<s->w;x++){ DWORD v=src[x];
+            dst[x]=((v&0xF800)<<8)|((v&0xE000)<<3)|((v&0x07E0)<<5)|((v&0x0600)>>1)
+                  |((v&0x001F)<<3)|((v&0x001C)>>2); }
         } else for(x=0;x<s->w;x++)dst[x]=0;
         } }
     dg_cmd_n[4]++; dg_cmd_px[4]+=s->w*s->h; dg_stats_mirror(); /* r743 */
@@ -763,10 +778,13 @@ static void fill_desc(Surface*s,BYTE*desc){
   pf[3]=s->bpp;
   if(s->bpp==32){pf[4]=0x00FF0000;pf[5]=0x0000FF00;pf[6]=0x000000FF;}
   if(s->bpp==16){pf[4]=0xF800;pf[5]=0x07E0;pf[6]=0x001F;}
+  if(s->pff){pf[1]=s->pff; pf[4]=s->rm; pf[5]=s->gm; pf[6]=s->bm; pf[7]=s->am;}
   d[26]=s->caps;
 }
 static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
+  if(iid0(iid)==0x93281502L){ /* IDirect3DTexture2 */
+    ((Surface*)self)->ref++; *out=&((Surface*)self)->tvt; return DD_OK; }
   if(!iid_is_surf(iid0(iid)))return E_NOINTERFACE_;
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
@@ -818,6 +836,13 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
         if(keysrc&&px==(BYTE)ss->key_src)continue;
         if(keydst&&dp[x]!=(BYTE)s->key_dst)continue;
         dp[x]=px; }
+    } else if(bytes==2&&!keydst&&sw&&sx+sw<=ss->w&&dx<s->w){ /* 16 位元拉伸／色鍵：直接存取，定點步進 */
+      WORD*dp=(WORD*)(s->pixels+yy*s->pitch)+dx;
+      const WORD*sp=(const WORD*)(ss->pixels+srcy*ss->pitch)+sx;
+      DWORD n=dw, step=(sw<<16)/dw, acc=0; if(dx+n>s->w)n=s->w-dx;
+      if(keysrc){ WORD key=(WORD)ss->key_src;
+        for(x=0;x<n;x++,acc+=step){ WORD v=sp[acc>>16]; if(v!=key)dp[x]=v; } }
+      else for(x=0;x<n;x++,acc+=step)dp[x]=sp[acc>>16];
     } else for(x=0;x<dw;x++){ DWORD xx=dx+x; if(xx>=s->w)break;
       DWORD srcx=sx+(sw?x*sw/dw:0); if(srcx>=ss->w)break;
       DWORD px=0; memcpy_(&px,ss->pixels+srcy*ss->pitch+srcx*bytes,bytes);
@@ -881,6 +906,9 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
       if(s->bpp==8&&pal){ const BYTE*sp=s->pixels+y*s->pitch;
         for(x=0;x<s->w;x++)row[x]=lut[sp[x]]; }
       else if(s->bpp==32)memcpy_(row,s->pixels+y*s->pitch,s->w*4);
+      else if(s->bpp==16){ const WORD*sp=(const WORD*)(s->pixels+y*s->pitch); /* 565 */
+        for(x=0;x<s->w;x++){ DWORD v=sp[x],r=v>>11,g=(v>>5)&63,b=v&31;
+          row[x]=(((r<<3)|(r>>2))<<16)|(((g<<2)|(g>>4))<<8)|((b<<3)|(b>>2)); } }
     }
   }
   *out=s->dc; return DD_OK;
@@ -889,6 +917,10 @@ static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
   Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
   { static DWORD dg_reldc_exact,dg_reldc_near; (void)dg_reldc_exact; (void)dg_reldc_near; }
+#ifdef SHIM_TRACE
+  if(s->dibbits){ DWORD i,c=0; for(i=0;i<s->w*s->h;i++)if(((DWORD*)s->dibbits)[i]&0xFFFFFF)c++;
+    lognum("reldc nonzero=",(LONG)c); lognum("reldc h=",(LONG)s->h); }
+#endif
   if(s->dibbits&&s->bpp==8){ DWORD exact_n=0,near_n=0,pal_rn=0;
     /* map back: exact-match hash (1024 slots) built per call, nearest
      * fallback only on miss; was 256-entry scan per pixel */
@@ -917,6 +949,11 @@ static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
       ring(24,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,exact_n,near_n,pal_rn,dg_cache_nz,dg_present); }
   } else if(s->dibbits&&s->bpp==32){
     DWORD y; for(y=0;y<s->h;y++)memcpy_(s->pixels+y*s->pitch,(BYTE*)s->dibbits+y*s->w*4,s->w*4);
+  } else if(s->dibbits&&s->bpp==16){ /* 沒寫回的話，GDI／DrawDib 畫的字與影片全部消失 */
+    DWORD x,y; for(y=0;y<s->h;y++){ const DWORD*row=(const DWORD*)((BYTE*)s->dibbits+y*s->w*4);
+      WORD*dp=(WORD*)(s->pixels+y*s->pitch);
+      for(x=0;x<s->w;x++){ DWORD px=row[x];
+        dp[x]=(WORD)(((px>>8)&0xF800)|((px>>5)&0x07E0)|((px>>3)&0x001F)); } }
   }
   if(s->dc){SelectObject(s->dc,s->oldobj);DeleteDC(s->dc);s->dc=NULL;}
   if(s->dib){DeleteObject(s->dib);s->dib=NULL;}
@@ -931,6 +968,7 @@ static HRESULT WINAPI Surf_GetPixelFormat(void*self,void*pf){
   d[1]=DDPF_RGB|(s->bpp==8?DDPF_PALETTEINDEXED8:0); d[3]=s->bpp;
   if(s->bpp==32){d[4]=0x00FF0000;d[5]=0x0000FF00;d[6]=0x000000FF;}
   if(s->bpp==16){d[4]=0xF800;d[5]=0x07E0;d[6]=0x001F;}
+  if(s->pff){d[1]=s->pff; d[4]=s->rm; d[5]=s->gm; d[6]=s->bm; if(sz>=32)d[7]=s->am;}
   return DD_OK;
 }
 static HRESULT WINAPI Surf_GetSurfaceDesc(void*self,void*desc){
@@ -953,6 +991,7 @@ static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
 static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=pal;
   ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n"); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
+  lognum("Surf_Unlock caps=",(LONG)((Surface*)self)->caps);
   Surface*s=self;(void)rc; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
   if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
     DWORD bl=9999,bt=9999,br=0,bb=0,topch=0;
@@ -1054,9 +1093,10 @@ static void *surf_vt[]={
  (void*)Surf_SetLOD,(void*)Surf_GetLOD};
 
 /* ---- DirectDraw ---- */
+static void *tex2_vt[];
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   Surface*s=alloc(sizeof(Surface)); memset_(s,0,sizeof(*s));
-  s->vt=surf_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
+  s->vt=surf_vt; s->tvt=tex2_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
   /* pitch = row bytes (640 for 640x480x8). A/B 2026-12-18: pitch 768
    * (padded) and 640 both striped under 8bpp present; stripes were
    * the GDI 8bpp StretchDIBits path, not pitch (see present()). */
@@ -1140,7 +1180,7 @@ static void dev3_fill(BYTE*d){
   w[43]=1; w[44]=1; w[45]=1024; w[46]=1024;
   w[47]=1; w[48]=1; w[49]=32; w[50]=32;
   w[51]=2048; w[52]=0; w[53]=1;
-  w[59]=1; w[60]=0x3FFFF; *(WORD*)(d+244)=2; *(WORD*)(d+246)=2;
+  w[59]=1; w[60]=8; w[61]=0x3FFFF; *(WORD*)(d+248)=2; *(WORD*)(d+250)=2;
 }
 static HRESULT WINAPI D3D_EnumDevices3(void*self,void*cb,void*ctx){
   static BYTE hw[252], hel[252]; static DWORD guid[4]; int i; (void)self;
@@ -1232,6 +1272,7 @@ typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   DWORD clipPlanes[6][4];
   float *zbuf; DWORD zw,zh; int zWriteSet; DWORD curFvf;
   BYTE *sbuf; DWORD sw,sh;
+  void *vp3; DWORD ls[16]; /* IDirect3DDevice3：目前視埠、光照狀態 */
 } Dev;
 static void *dev_vt[];
 static HRESULT WINAPI Dev_QI(void*self,const void*iid,void**out){
@@ -1348,11 +1389,20 @@ static float tex_addr(float u,DWORD mode){
   if(mode==2){ float t=u-2.0f*(float)tex_floor(u*0.5f);    /* MIRROR */
     return t>1.0f?2.0f-t:t; }
   return u-(float)tex_floor(u); }                            /* WRAP */
+static DWORD chan(DWORD v,DWORD m){ /* 依遮罩取出並放大到 8 位元 */
+  int sh=0; DWORD top; if(!m)return 0; while(!((m>>sh)&1))sh++; top=m>>sh;
+  return ((v&m)>>sh)*255/top; }
 static DWORD surf_texel(Surface*t,int x,int y){
   BYTE*p; if(x<0)x=0; if(y<0)y=0;
   if(x>=(int)t->w)x=(int)t->w-1; if(y>=(int)t->h)y=(int)t->h-1;
   p=t->pixels+y*t->pitch;
   if(t->bpp==32)return ((DWORD*)p)[x];
+  if(t->pff&&!(t->pff&0x20/*PAL8*/)){
+    DWORD v=(t->bpp==16)?((WORD*)p)[x]:p[x];
+    if(t->pff&0x20000){ DWORD l=v&255, a=(t->pff&1)?(v>>8)&255:255; /* L8／AL88 */
+      return (a<<24)|(l<<16)|(l<<8)|l; }
+    if(!(t->bpp==16&&t->gm==0x07E0))
+      return (t->am?chan(v,t->am)<<24:0xFF000000)|(chan(v,t->rm)<<16)|(chan(v,t->gm)<<8)|chan(v,t->bm); }
   if(t->bpp==16){ DWORD v=((WORD*)p)[x];
     return 0xFF000000|(((v>>11)&31)*255/31<<16)|(((v>>5)&63)*255/63<<8)|((v&31)*255/31); }
   if(t->bpp==8&&t->pal){ DWORD e=t->pal->entries[p[x]];
@@ -2220,9 +2270,11 @@ static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
     for(j=0;j<4;j++){ mt[j]=1.0f; mt[4+j]=1.0f; } }
   *out=d; return DD_OK;
 }
+static void *dev3_vt[];
 static HRESULT WINAPI D3D_CreateDevice3(void*self,const void*clsid,
     void*surf,void**out,void*unk){(void)unk;
-  return D3D_CreateDevice(self,clsid,surf,out);}
+  { HRESULT hr=D3D_CreateDevice(self,clsid,surf,out);
+    if(hr==DD_OK)((Dev*)*out)->vt=dev3_vt; return hr; }}
 static HRESULT WINAPI D3D_CreateVertexBuffer(void*self,void*desc,
     void**out,DWORD flags){DWORD*d=(DWORD*)desc; VBuf*b; DWORD num,stride;
   (void)self;(void)flags; logmsg("D3D_CreateVertexBuffer\n");
@@ -2253,6 +2305,7 @@ static HRESULT WINAPI D3D_Stub4(void*self,DWORD a,DWORD b,DWORD c,DWORD e){
 static HRESULT WINAPI D3D_StubOut2(void*self,void**out,void*unk){
   (void)self;(void)unk;dg_stub++;logmsg("D3D stubOut2 unsupported\n");
   if(out)*out=NULL; return DDERR_UNSUPPORTED;}
+#include "d3d6.inc"
 /* Vtable orders per d3d.h: v1 Initialize/EnumDevices/CreateLight/
  * CreateMaterial/CreateViewport/FindDevice; v2 drops Initialize,
  * adds CreateDevice; v3 adds CreateVertexBuffer/EnumZBufferFormats/
@@ -2275,15 +2328,15 @@ static HRESULT WINAPI D3D_EnumZBufferFormats(void*self,const void*guid,
     else { fmt[1]=0x400|0x40000; /* +DDPF_STENCILBUFFER, D24S8 */
       fmt[3]=32; fmt[4]=8; fmt[5]=0x00FFFFFFL;
       fmt[6]=0xFF000000L; }
-    if(((PFN_ZFmtCb)cb)(fmt,ctx)!=DD_OK)break; }
+    if(((PFN_ZFmtCb)cb)(fmt,ctx)==0/*D3DENUMRET_CANCEL*/)break; }
   return DD_OK; }
 static void *d3d_vt7[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_EnumDevices,(void*)D3D_CreateDevice,
   (void*)D3D_CreateVertexBuffer,(void*)D3D_EnumZBufferFormats,
   (void*)D3D_Stub0};
 static void *d3d_vt3[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_EnumDevices3,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
-  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice3,
+  (void*)D3D_EnumDevices3,(void*)D3D_CreateLight,(void*)D3D_CreateMaterial,
+  (void*)D3D_CreateViewport,(void*)D3D_StubOut2/*FindDevice*/,(void*)D3D_CreateDevice3,
   (void*)D3D_CreateVertexBuffer3,(void*)D3D_EnumZBufferFormats,
   (void*)D3D_Stub0};
 static void *d3d_vt2[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
@@ -2346,6 +2399,8 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   lognum("  w=",w); lognum("  h=",h); lognum("  bpp=",bpp);
   ring(1,(DWORD)__builtin_return_address(0),w,h,caps,bpp,flags,0,0,0);
   Surface*s=new_surface(w,h,bpp,caps);
+  if((flags&DDSD_PIXELFORMAT)&&!(caps&0x20000/*ZBUFFER*/)){
+    s->pff=dd[19]; s->rm=dd[22]; s->gm=dd[23]; s->bm=dd[24]; s->am=dd[25]; }
   if(dg_creates<4){dg_create_info[dg_creates*3]=w;dg_create_info[dg_creates*3+1]=h;dg_create_info[dg_creates*3+2]=caps;}
   dg_creates++;
   if(caps&DDSCAPS_PRIMARYSURFACE){
@@ -2359,9 +2414,26 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   }
   *out=s; return DD_OK;
 }
+/* 列舉常見顯示模式（回呼回 0＝取消）。IDirectDraw4 以上的描述是 124 位元組。
+ * 傳入的篩選描述只看寬、高、位元數。 */
+typedef HRESULT (WINAPI *PFN_ModeCb)(void*,void*);
 static HRESULT WINAPI DD_EnumDisplayModes(void*self,DWORD flags,void*desc,void*ctx,void*cb){
-  (void)self;(void)flags;(void)desc;(void)ctx;(void)cb; dg_enum++;
-  logmsg("DD_EnumDisplayModes (none reported)\n"); return DD_OK;
+  static const WORD wh[3][2]={{640,480},{800,600},{1024,768}};
+  static const BYTE bp[3]={8,16,32}; static DWORD d[31]; int i,k;
+  DWORD*f=(DWORD*)desc; DWORD size=(((DD*)self)->vt==dd_vt7)?124:108; (void)flags;
+  dg_enum++; logmsg("DD_EnumDisplayModes\n");
+  if(!cb)return DDERR_INVALIDPARAMS;
+  for(i=0;i<3;i++)for(k=0;k<3;k++){ DWORD w=wh[i][0],h=wh[i][1],bpp=bp[k];
+    if(f){ if((f[1]&DDSD_WIDTH)&&f[3]!=w)continue; if((f[1]&DDSD_HEIGHT)&&f[2]!=h)continue;
+      if((f[1]&DDSD_PIXELFORMAT)&&f[21]&&f[21]!=bpp)continue; }
+    memset_(d,0,sizeof(d)); d[0]=size;
+    d[1]=DDSD_WIDTH|DDSD_HEIGHT|DDSD_PITCH|DDSD_PIXELFORMAT|0x40000/*REFRESHRATE*/;
+    d[2]=h; d[3]=w; d[4]=w*(bpp/8); d[6]=60;
+    d[18]=32; d[19]=DDPF_RGB|(bpp==8?DDPF_PALETTEINDEXED8:0); d[21]=bpp;
+    if(bpp==16){d[22]=0xF800;d[23]=0x07E0;d[24]=0x001F;}
+    if(bpp==32){d[22]=0x00FF0000;d[23]=0x0000FF00;d[24]=0x000000FF;}
+    if(((PFN_ModeCb)cb)(d,ctx)==0)return DD_OK; }
+  return DD_OK;
 }
 static HRESULT WINAPI DD_GetCaps(void*self,void*drv,void*hel){
   (void)self; dg_getcaps++; logmsg("DD_GetCaps\n");

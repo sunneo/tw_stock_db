@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORTS = {
     "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12",
                  "GetTickCount@0", "GetModuleHandleA@4",
-                 "GetProcAddress@8"],
+                 "GetProcAddress@8", "GetStdHandle@4", "WriteFile@20"],
     "user32": ["GetDC@4", "ReleaseDC@8", "GetClientRect@8",
                "SetWindowTextA@8", "GetForegroundWindow@0",
                "GetActiveWindow@0", "IsWindowVisible@4"],
@@ -54,7 +54,7 @@ def main():
     obj = os.path.join(out, "ddraw_shim.o")
     run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2",
          "-march=i586", "-mno-mmx", "-mno-sse", "-mno-sse2",
-         "-Wall", "-c", "-o", obj, os.path.join(HERE, "ddraw_shim.c")])
+         "-Wall", *os.environ.get("SHIM_CFLAGS", "").split(), "-c", "-o", obj, os.path.join(HERE, "ddraw_shim.c")])
     edef = os.path.join(out, "ddraw.def")
     with open(edef, "w") as f:
         f.write("LIBRARY ddraw.dll\nEXPORTS\n" + "\n".join(EXPORTS) + "\n")

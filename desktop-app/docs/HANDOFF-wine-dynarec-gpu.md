@@ -7,7 +7,7 @@ LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
 THRESHOLD: 30%
 依 `desktop-app/docs/HANDOFF-wine-dynarec-gpu.md` 接手（先整份讀完，含使用者原話與工作方式），以 worker 身分跑 low-context-long-run 技能；
 分支 `desktop-app`，工作目錄 `D:\Downloads\muse-wine-worker`（2026-12-22 起；舊工作樹只當唯讀來源）。
-第一則回覆用一行確認讀過文件與要做的第一個待辦。主目標（使用者 2026-12-22）：「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」，從第 3 節第 0 項做起（先讀第 9.3、9.4 節）。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
+第一則回覆用一行確認讀過文件與要做的第一個待辦。主目標（使用者 2026-12-22）：「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」，從第 3 節第 0 項做起（先讀第 9.3–9.5 節）。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
 
 ## 2. 概況
 
@@ -20,8 +20,12 @@ THRESHOLD: 30%
 
 ## 3. 待辦（依序；2026-12-23 第四棒更新）
 
-0. **下一步（第五棒）**：魔法少年 `ft.log` 停在 `d3dlib: Action not supported.`。見第 9.3 節：找出是哪個轉接層方法回 `DDERR_UNSUPPORTED`（`ddraw-shim/ddraw_shim.c` 的 `IDirect3D3`／裝置建立／Z 緩衝列舉），依序補到遊戲進入畫面；判準是 `ft.log` 繼續往下寫（全螢幕 640x480x16、多重紋理、紋理格式清單、顯示記憶體，對照原始 `ft.log`）與截圖出現遊戲畫面。之後才是把 3D 呼叫轉給顯示卡（`int 0xfa`）。
-先看第 9 節：GLQuake 轉送驗收的背景結果在 `.wine-work/out/glq-fwd/`（`log.txt` 的「顯示卡轉送」行與 `frames.txt`）。
+0. **下一步（第六棒）**，依序：
+   a. 魔法少年開場影片（BAROQUE 段）播完後一直黑畫面（每 0.1 秒仍在呈現）。轉檔影片前 10 秒裡第 8 秒起應有雲景，沒出現。查：影片執行緒是否停在黑場、遊戲腳本在等什麼（按鍵走 DirectInput，合成按鍵沒反應，未確認原因）。判準：標題畫面。重跑與診斷見 9.5。
+   b. **使用者 2026-12-23：「這種慢速是我們需要優化的」**：影片 320×240→640×480 放大（`Surf_Blt` 拉伸）與 `present` 的 565→32 位元展開，要改由顯示卡做（沿用 `gfx-idiom/gl_forward.js` 的 `int 0xfa`），開關預設關、畫面比對、不錄影時量秒數。目前只做了處理器端直接存取。
+   c. 錄影（逐幀）：WinQuake、GLQuake、Diablo 分享版各一支（尚未錄）；Diablo 要順便回歸檢查本棒的 `ddraw` 改動（16 位元路徑、顯示模式列舉現在回 9 種，之前回 0 種）。合成腳本 `.wine-work/mkvideo.py`。
+   d. 之後才是把 3D 呼叫轉給顯示卡。
+先前待辦：GLQuake 轉送驗收的背景結果在 `.wine-work/out/glq-fwd/`。
 
 1. 魔法少年（`D:\Downloads\Softwares\Elemental Arts\Elemental Arts`，唯讀，複製到 `.wine-work/games/` 用，不提交）：先讓它跑起來（直接跑 `FT.exe`）。記下卡在哪（缺函式庫、裝置列舉、DirectDraw／Direct3D 版本、影片、音樂）；新寫出的 `ft.log` 是裝置辨識的證據。
 2. 橋接驅動：讓客體環境認得硬體 Direct3D（及 OpenGL）。
@@ -67,6 +71,8 @@ THRESHOLD: 30%
 14. （經領導，2026-12-22）「有辦法都各自有錄影嗎」
 
 15. （經領導，2026-12-22）「用來確保中間有雜訊我們可以看到」（補充錄影目的）
+
+16. （使用者直接對第五棒，2026-12-23）「這種慢速是我們需要優化的」（針對開場影片每格很慢、轉接層逐像素放大）
 
 依第 15 項，錄影要抓得到中間的雜訊／閃爍／錯幀（優先於下面第 14 項的取樣寫法）：
 - 每一個呈現出來的畫面（每次顯示／翻頁／搬移上螢幕）都存一張，**不可用 `SAMPLER_FRAME_EVERY_MS` 依時間抽樣**；量太大就分段，不丟幀。
@@ -184,3 +190,12 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 - WALLS（第四棒）：序號匯入兩次中招（新轉接層匯出一律寫原版序號）；回呼參數個數依介面版本不同；Bash 工作目錄會在子代理式切換後跑掉（指令一律先 `cd` 絕對路徑）。
 - 「Action not supported」線索（未查證是哪一處）：`DDERR_UNSUPPORTED`＝`0x80004001`。`d3d_vt3` 的 `CreateLight`／`CreateMaterial`／`CreateViewport`／`FindDevice` 都接 `D3D_StubOut2`；`DD_GetCaps` 回的能力幾乎全零（沒有 3D、沒有顯示記憶體欄位）。原始 `ft.log` 下一行是 `Fullscreen Mode (640 x 480 x 16bit)`，所以錯在寫它之前。`IDirect3DDevice3` 的虛擬函式表與轉接層現有的 `Device7` 版面不同，`D3D_CreateDevice3` 直接沿用 `D3D_CreateDevice`，要核對。
 - 原版 `ft.log` 顯示卡需求：多重紋理 2、紋理格式 565／1555／4444／332／PAL8／L8／AL88、顯示記憶體約 14 MB。
+
+### 9.5 第五棒（2026-12-23）：魔法少年進到開場影片
+
+依序解掉（皆在 `ddraw-shim/ddraw_shim.c` 與新檔 `d3d6.inc`）：`IDirect3D3` 的材質／光源／視埠／`Device3`／`Texture2`；顯示模式列舉（原回 0 種 → 「Invalid Screen Mode」）；多重紋理欄位位置；Z 緩衝列舉回呼判斷；`GetDC`／`ReleaseDC` 與 `present` 不支援 16 位元（全黑的原因）；16 位元拉伸逐像素呼叫 `memcpy_` 太慢。`ft.log` 現在寫到全螢幕 640x480x16、7 種紋理格式、顯示記憶體，`Multi Texture` 欄位修正後未重新核對。
+- 影片：遊戲用 Indeo 5（`op50.avi`），Wine 沒有解碼器，MS Video 1 也解不開。**只在自己的副本**轉成未壓縮 24 位元、前 10 秒、正高度（`vflip` 後把 `biHeight` 改正）；原檔備份在 `.wine-work/games/ft-movie-orig/`。這是測試用繞法，產品端要另有解碼方案。
+- 秒數（錄影中量的，含擷取開銷）：影片段每次呈現中位數 0.34→0.11 秒（p90 0.42→0.18），黑畫面段 0.93→0.10 秒。
+- 影片：`.wine-work/videos/ft-20261223-6ca5cace2-d3d6fix-trimmovie.mp4`（1118 幀、43 種畫面、孤立幀 0、無聲）。
+- 診斷法：`SHIM_CFLAGS=-DSHIM_TRACE python build_ddraw_shim.py <暫存目錄>` 建出逐筆寫標準輸出的版本（同訊息最多 12 次），`embed_one_shim.py` 換段、`build_web_runtime.js` 重建；取樣時 `SAMPLER_STDOUT_MAX=2000000`。出貨前要用不帶旗標的版本換回。輸出約 25 KB 處會截斷（原因未查）。`SAMPLER_EIPTRACE=200000` 加 `result.json` 的 `mods` 可定位空轉位置。
+- 未驗證：沒有做 3D 繪圖（目前遊戲還沒呼叫任何 `Draw*`），`d3d6.inc` 的繪圖相關方法未實跑。
