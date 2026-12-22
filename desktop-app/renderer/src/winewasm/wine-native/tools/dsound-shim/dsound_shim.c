@@ -102,6 +102,7 @@ typedef struct Buffer {
   LONG volume; LONG pan; DWORD freq;
   int playing; int looping; DWORD startTick; DWORD startPos; DWORD pos;
   DWORD lastEmit; int hasEmit; DWORD lastEmitTick; DWORD emitOverruns; DWORD id;
+  int cursorMode; /* refill-behind streaming: emit what the play cursor passed */
 } Buffer;
 typedef struct DS { void **vt; LONG ref; } DS;
 
@@ -188,6 +189,32 @@ static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
   }
 }
 
+/* Emit the ring segment the play cursor passed since the last emit,
+ * i.e. what real hardware has just played. Must run before the guest
+ * can overwrite that segment (Lock entry), so nothing is lost -- the
+ * prefill lap included. */
+static void advance_emit(Buffer*b){
+  if(!b->playing || !b->looping || b->primary || !b->size) return;
+  DWORD p=align_down(b,cur_pos(b)%b->size);
+  DWORD now=GetTickCount();
+  if(!b->hasEmit){ b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=now; return; }
+  DWORD delta=(p + b->size - b->lastEmit) % b->size;
+  /* Slow frames: if wall time since the last emit covers a whole ring
+   * or more, the modulo delta has silently lost whole laps; emit at
+   * most one lap and count the overrun. */
+  DWORD elapsed=now-b->lastEmitTick; DWORD br=byte_rate(b);
+  DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
+  if(advanced>=b->size){ b->emitOverruns++; delta=align_down(b,b->size); }
+  b->lastEmitTick=now;
+  DWORD off=b->lastEmit, remain=delta;
+  while(remain){
+    DWORD chunk=b->size-off; if(chunk>remain) chunk=remain;
+    send_range(b,off,chunk);
+    off=(off+chunk)%b->size; remain-=chunk;
+  }
+  b->lastEmit=p;
+}
+
 /* ---- IDirectSoundBuffer ---- */
 /* GUIDs are stored little-endian in the first three fields. Only
  * claim interfaces we really implement: returning this object for
@@ -233,6 +260,7 @@ static HRESULT WINAPI buf_GetCaps(Buffer*b,DWORD*caps){
   return DS_OK;
 }
 static HRESULT WINAPI buf_GetCurrentPosition(Buffer*b,DWORD*play,DWORD*write){
+  if(b->cursorMode) advance_emit(b);
   DWORD p=cur_pos(b);
   if(play) *play=p;
   if(write){
@@ -281,6 +309,17 @@ static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,
    * every lap (WinQuake audio cover ~78% of wall span, HANDOFF
    * 2.217). Locking more than the whole ring clamps to one lap. */
   if(bytes>b->size) bytes=align_down(b,b->size);
+  /* A partial lock far "ahead" of the play cursor (more than 3/4 of
+   * the ring) is really a refill of the part just played. Such
+   * streams (Elemental Arts BGM) must be sent by play cursor, not by
+   * paint order: paint order is one ring early and drops the prefill.
+   * Paint-ahead mixers (WinQuake) lock close to the cursor and keep
+   * the paint-order path. */
+  if(b->playing && b->looping && !b->primary && b->size && bytes && bytes<b->size/2){
+    DWORD p=align_down(b,cur_pos(b)%b->size);
+    if((off+b->size-p)%b->size > b->size-b->size/4) b->cursorMode=1;
+  }
+  if(b->cursorMode) advance_emit(b);
   DWORD first=b->size-off; if(first>bytes) first=bytes;
   *p1=b->data+off; *b1=first;
   if(p2&&b2){
@@ -298,13 +337,16 @@ static HRESULT WINAPI buf_Play(Buffer*b,DWORD r1,DWORD r2,DWORD flags){
   b->startTick=GetTickCount(); b->startPos=p; b->pos=p;
   if(!wasPlaying && !b->primary && !b->looping)
     send_range(b,p,b->size-p);
-  if(b->looping) b->hasEmit=0; /* streaming: Unlock emits by cursor */
+  if(b->looping && !wasPlaying){
+    /* streaming: emit from where playback starts */
+    b->lastEmit=align_down(b,p); b->hasEmit=1; b->lastEmitTick=b->startTick;
+  }
   return DS_OK;
 }
 static HRESULT WINAPI buf_SetCurrentPosition(Buffer*b,DWORD p){
   if(b->size) p%=b->size;
   p=align_down(b,p);
-  b->pos=p; b->startPos=p; b->startTick=GetTickCount();
+  b->pos=p; b->startPos=p; b->startTick=GetTickCount(); b->lastEmit=p; b->lastEmitTick=b->startTick;
   return DS_OK;
 }
 static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
@@ -317,6 +359,7 @@ static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ if(v>0)v=0; if(v<-10000)v=
 static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ if(v>10000)v=10000; if(v<-10000)v=-10000; b->pan=v; return DS_OK; }
 static HRESULT WINAPI buf_SetFrequency(Buffer*b,DWORD v){ b->freq=v; return DS_OK; }
 static HRESULT WINAPI buf_Stop(Buffer*b){
+  if(b->cursorMode) advance_emit(b);
   b->pos=cur_pos(b); b->playing=0; return DS_OK;
 }
 static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
@@ -328,6 +371,7 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
      * unpainted ring (active 1.05s/25s, HANDOFF 2.191). Entire-buffer
      * unlock carries no paint span, so keep cursor-delta there. */
     DWORD painted=b1+b2;
+    if(b->cursorMode) return DS_OK; /* sent by play cursor (Lock/poll) */
     if(painted && painted<b->size){
       if(p1&&b1) send_scaled(b,(const BYTE*)p1,b1);
       if(p2&&b2) send_scaled(b,(const BYTE*)p2,b2);
@@ -335,25 +379,7 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
       b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
       return DS_OK;
     }
-    DWORD p=align_down(b,cur_pos(b)%b->size);
-    DWORD now=GetTickCount();
-    if(!b->hasEmit){ b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=now; return DS_OK; }
-    DWORD delta=(p + b->size - b->lastEmit) % b->size;
-    /* Slow frames: if wall time since last Unlock covers a whole ring
-     * or more, the modulo delta has silently lost whole laps and the
-     * segment was repainted; emit at most one lap (the freshest ring
-     * contents ending at the play cursor) and count the overrun. */
-    DWORD elapsed=now-b->lastEmitTick; DWORD br=byte_rate(b);
-    DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
-    if(advanced>=b->size){ b->emitOverruns++; delta=align_down(b,b->size); }
-    b->lastEmitTick=now;
-    DWORD off=b->lastEmit, remain=delta;
-    while(remain){
-      DWORD chunk=b->size-off; if(chunk>remain) chunk=remain;
-      send_range(b,off,chunk);
-      off=(off+chunk)%b->size; remain-=chunk;
-    }
-    b->lastEmit=p;
+    advance_emit(b);
   }
   return DS_OK;
 }
