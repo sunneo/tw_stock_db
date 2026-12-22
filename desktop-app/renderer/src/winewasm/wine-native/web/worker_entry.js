@@ -339,8 +339,9 @@ async function runConsole(msg, post) {
     // system.ini [mci]（wineboot 會建、我們的 prefix 資產沒有 system.ini），兩者皆無
     // 就回 MCIERR_DEVICE_NOT_INSTALLED(306)／263——與 waveOut 裝置數無關。補 MCI 區段
     // （值同 MCI32／wine.inf system.ini [mci]）＋ Drivers32 cdaudio（OpenDriver 路徑）。
-    // 一律寫入（不限虛擬光碟）：播開場影片（avivideo）的程式沒掛光碟也需要。
-    if (k === 'system.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
+    // 有虛擬光碟才寫；WINE_MCI_ALL=1 時一律寫（播開場影片的程式沒掛光碟也需要）。預設關：
+    // Half-Life: Uplink 開場影片播得出來之後，進遊戲約 11 秒會偶發停住（原因未查，見交接 9.8）。
+    if (k === 'system.reg' && (globalThis.__faVirtualCdrom || (msg.env && String(msg.env.WINE_MCI_ALL) === '1'))) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
       '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\MCI] 1796898812\n#time=1dd8891e7a17f1c\n' +
       '"CDAudio"="mcicda.dll"\n"cdaudio"="mcicda.dll"\n"WaveAudio"="mciwave.dll"\n' +
       '"Sequencer"="mciseq.dll"\n"AVIVideo"="mciavi32.dll"\n"MPEGVideo"="mciqtz32.dll"\n' +

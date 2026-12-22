@@ -35,6 +35,20 @@ function postMessageRequest(ev, tid) {
   dv.setBigUint64(40, BigInt(ev.lparam || 0), true);
   return b;
 }
+// 虛擬鍵碼 → 掃描碼（US 鍵盤第一組）；+0x100＝延伸鍵（方向鍵、Insert 一組、右側 Ctrl／Alt、小鍵盤除號）
+const VK_SCAN = (() => {
+  const t = {};
+  const row = (chars, first) => { for (let i = 0; i < chars.length; i++) t[chars.charCodeAt(i)] = first + i; };
+  row('1234567890', 0x02); row('QWERTYUIOP', 0x10); row('ASDFGHJKL', 0x1e); row('ZXCVBNM', 0x2c);
+  Object.assign(t, { 8: 0x0e, 9: 0x0f, 13: 0x1c, 16: 0x2a, 17: 0x1d, 18: 0x38, 20: 0x3a, 27: 0x01, 32: 0x39,
+    33: 0x149, 34: 0x151, 35: 0x14f, 36: 0x147, 37: 0x14b, 38: 0x148, 39: 0x14d, 40: 0x150, 45: 0x152, 46: 0x153,
+    106: 0x37, 107: 0x4e, 109: 0x4a, 110: 0x53, 111: 0x135, 144: 0x45, 145: 0x46, 160: 0x2a, 161: 0x36, 162: 0x1d, 163: 0x11d, 164: 0x38, 165: 0x138,
+    186: 0x27, 187: 0x0d, 188: 0x33, 189: 0x0c, 190: 0x34, 191: 0x35, 192: 0x29, 219: 0x1a, 220: 0x2b, 221: 0x1b, 222: 0x28 });
+  [0x52, 0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 0x49].forEach((sc, i) => { t[96 + i] = sc; });   // 小鍵盤 0–9
+  for (let i = 0; i < 10; i++) t[112 + i] = 0x3b + i;   // F1–F10
+  t[122] = 0x57; t[123] = 0x58;
+  return t;
+})();
 function hwInputRequest(ev) {
   const b = new Uint8Array(64); const dv = new DataView(b.buffer);
   if (ev.win) dv.setUint32(12, ev.win >>> 0, true);   // 目標視窗（user handle）；沒指定＝伺服端依游標或前景視窗決定
@@ -44,7 +58,11 @@ function hwInputRequest(ev) {
     const f = { ldown: 0x2, lup: 0x4, rdown: 0x8, rup: 0x10 }[ev.t];
     dv.setInt32(16, 0, true); dv.setUint32(32, f, true);   // x／y 不設：伺服端以目前游標位置為準（queue_mouse_message）
   } else if (ev.t === 'char') { dv.setInt32(16, 1, true); dv.setUint16(22, ev.ch & 0xffff, true); dv.setUint32(24, ev.up ? 0x6 : 0x4, true); }   // KEYEVENTF_UNICODE：scan＝UTF-16 碼
-  else if (ev.t === 'key') { dv.setInt32(16, 1, true); dv.setUint16(20, ev.vk & 0xffff, true); dv.setUint32(24, ev.up ? 0x2 : 0, true); }
+  else if (ev.t === 'key') {   // 掃描碼一定要帶：Quake 系引擎（含 Half-Life）用 lParam 的掃描碼認按鍵，0＝方向鍵沒反應
+    const vk = ev.vk & 0xffff, sc = VK_SCAN[vk] || 0;
+    dv.setInt32(16, 1, true); dv.setUint16(20, vk, true); dv.setUint16(22, sc & 0xff, true);
+    dv.setUint32(24, (ev.up ? 0x2 : 0) | (sc & 0x100 ? 0x1 : 0), true);   // 0x1＝KEYEVENTF_EXTENDEDKEY
+  }
   else throw new Error('未知的輸入事件：' + JSON.stringify(ev));
   return b;
 }

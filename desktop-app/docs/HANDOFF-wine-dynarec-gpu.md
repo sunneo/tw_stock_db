@@ -324,3 +324,6 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 
 **發布（未完成）**：`scripts/publish.sh --skip-build`（`REMOTE=github WEB_REMOTE=origin LIVE_PATCH_PREV_REF=github/desktop-app-patch NODE_PATH=D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules`）被自動模式權限檢查擋下，已請領導向使用者取得核准；不要換工具或拆步驟繞過。乾跑通過（v818）。建置前要把 `renderer/video-report/*.py` 還原成 LF（`git show HEAD:檔 > 檔`），否則換行字元會嵌進 `video-report-py.js`。回歸：三款不比 v817 差（`scratchpad` 的 v817 執行環境由 `git archive 415cc8a23` 建出）。
 **Half-Life: Uplink 第一次跑起來**：`SAMPLER_ARGS='["-nojoy","-window","-soft","-w","640","-h","480","-console"]'`、`SAMPLER_APP_MAXFILE_MB=100 SAMPLER_APP_MAXTOTAL_MB=160`、`WINE_COOP_PTHREAD=1`。開場影片走 MCI `avivideo` 開不起來（錯誤 263，跳訊息框），按 Enter 後進主選單與難度畫面。
+- Half-Life 偶發停住（四次兩次，約第 231 秒、第 1674 次上屏後）：客體在 `sw.dll+0x88ec9` 的表面串列迴圈無窮繞（`mov esi,[esi]`／比較 `[esi+0xc]`），同函式含執行期改寫的指令（`mov esi,ds:0x12345678` 佔位）。原因未定（翻譯器對自我改寫或浮點的誤譯、或協作執行緒競爭都可能），未追。
+- 按鍵注入原本掃描碼恆為 0（`wsrv_host.js` `hwInputRequest`），已補 US 掃描碼與延伸鍵旗標。
+- 取樣器新增 `SAMPLER_APP_LAZY_MB`（大檔按需讀磁碟）；Diablo II 用硬連結放 `.wine-work/games/d2/`（只放原版程式與資料檔，不含 BH／PlugY／D2GS）。
