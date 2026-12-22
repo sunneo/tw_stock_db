@@ -171,7 +171,8 @@ void main(){
   } else { if(c.a<0.5) discard; o=vec4(c.rgb,1.0); }
 }`;
 
-function createGlideForward(gl) {
+function createGlideForward(gl, opts) {
+  const trace = opts && opts.trace; let traced = 0;
   const compile = (type, src) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
@@ -669,6 +670,40 @@ function createGlideForward(gl) {
     return any ? out : null;
   }
 
+  /* Diablo II 的影片：D2Glide.dll 以 8888 鎖定，卻叫 Bink 寫每像素 3 位元組（BinkCopyToBuffer 旗標 2）。
+     判別：8888 鎖定、每列右側四分之一完全沒人寫、且寫過的字高位元組不像透明度（00／FF）。 */
+  function packed24(dv, ptr, stride, w, h) {
+    const limit = Math.ceil(w * 3 / 4);
+    let odd = false;
+    for (let y = 0; y < h; y++) {
+      for (let x = limit; x < w; x++) if (dv.getUint32(ptr + y * stride + x * 4, true) !== SENT32) return false;
+      if (!odd) for (let x = 0; x < limit; x += 7) {
+        const v = dv.getUint32(ptr + y * stride + x * 4, true), hi = v >>> 24;
+        if (v !== SENT32 && hi !== 0 && hi !== 255) { odd = true; break; }
+      }
+    }
+    return odd || G.packed24;
+  }
+  function pixels24(dv, ptr, stride, w, h) {
+    const out = new Uint8Array(w * h * 4);
+    let any = false;
+    for (let y = 0; y < h; y++) {
+      const row = ptr + y * stride;
+      let touched = false;
+      for (let x = 0; x < Math.ceil(w * 3 / 4) && !touched; x += 5) touched = dv.getUint32(row + x * 4, true) !== SENT32;
+      if (!touched) continue;
+      for (let x = 0; x < w; x++) {
+        const o = x * 3, c0 = dv.getUint8(row + o), c1 = dv.getUint8(row + o + 1), c2 = dv.getUint8(row + o + 2);
+        // 還是填充值（位元組 03 02 01 00 循環）的像素＝客體沒寫（Bink 只寫有變化的區塊），保留原畫面
+        if (c0 === ((3 - (o & 3)) & 3) && c1 === ((3 - ((o + 1) & 3)) & 3) && c2 === ((3 - ((o + 2) & 3)) & 3)) continue;
+        const d = (y * w + x) * 4;
+        out[d] = c2; out[d + 1] = c1; out[d + 2] = c0; out[d + 3] = 255;
+      }
+      any = true;
+    }
+    return any ? out : null;
+  }
+
   /** 把 RGBA 區塊貼到前或後緩衝的 (x,y)；flip＝來源第 0 列在下方。 */
   function composite(rgba, x, y, w, h, buffer, flip) {
     drawBatch();
@@ -755,6 +790,7 @@ function createGlideForward(gl) {
       const op = u[p], len = u[p + 1], a = p + 2, n = len - 2;
       if (len < 2 || p + len > u.length) { stats.errors++; return 2; }
       p += len;
+      if (trace && traced < 3000 && op !== C.DRAW && op !== C.TEXDL) { traced++; trace(op + ':' + Array.from(u.subarray(a, a + Math.min(n, 8)), (v) => v >>> 0).join(',')); }
       if (op === C.WINOPEN) {
         if (!R) initGL();
         drawBatch(); cache.forEach((e) => gl.deleteTexture(e.tex)); cache.clear();
@@ -827,7 +863,9 @@ function createGlideForward(gl) {
         case C.LFBUNLOCK: {
           const type = u[a], buf = u[a + 1], wmode = u[a + 2], origin = u[a + 3], ptr = u[a + 4], stride = u[a + 5];
           if (type !== 1 || buf > 1) break;
-          const img = pixelsFrom(dv, ptr, stride, wmode, G.w, G.h, true);
+          if (opts && opts.dumpLfb) opts.dumpLfb(mem.subarray(ptr, ptr + stride * G.h), { wmode, stride, w: G.w, h: G.h });
+          G.packed24 = wmode === 5 && packed24(dv, ptr, stride, G.w, G.h);
+          const img = G.packed24 ? pixels24(dv, ptr, stride, G.w, G.h) : pixelsFrom(dv, ptr, stride, wmode, G.w, G.h, true);
           if (img) { composite(img, 0, 0, G.w, G.h, buf, origin === 1); if (buf === 0) drewFront = true; }
           break;
         }

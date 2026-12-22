@@ -1,23 +1,10 @@
 <!doctype html><meta charset="utf-8"><script>
-const fs = require('fs'), path = require('path'), util = require('util');
-const out = (...a) => fs.appendFileSync(process.env.FA_GL_LOG, util.format(...a) + '\n');
-console.log = console.error = console.warn = out;
-window.addEventListener('error', (e) => out('[gl-run] error', e.message, e.filename, e.lineno));
-window.addEventListener('unhandledrejection', (e) => out('[gl-run] rejection', e.reason && e.reason.stack || e.reason));
+const { ipcRenderer } = require('electron');
 window.faRun = (args) => {
   const dir = decodeURIComponent(location.pathname.replace(/^\/([A-Za-z]:)/, '$1')).replace(/\/[^/]*$/, '');
-  const gl = document.createElement('canvas').getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
-  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-  out('[gl-run] 顯示卡', gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
-  const fwd = [];
-  if (process.env.FA_GL_FORWARD === '1') fwd.push(require(dir + '/../gl_forward.js').createGlForward(gl));
-  if (process.env.FA_GLIDE !== '0') {   // Glide 3 轉送（客體有載入 glide3x.dll 才會敲門）
-    const g2 = document.createElement('canvas').getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' });
-    fwd.push(require(dir + '/../glide_forward.js').createGlideForward(g2));
-  }
-  if (fwd.length) globalThis.__faGfx = { install: (cpu) => fwd.forEach((x) => x.install(cpu)), get stats() { return fwd.map((x) => x.stats); } };
-  const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
-  process.argv = [process.execPath, sampler, ...args];
-  require(sampler);
+  const w = new Worker('sampler_worker.js');
+  w.onmessage = (e) => { if (e.data && e.data.faExit !== undefined) ipcRenderer.send('fa-exit', e.data.faExit); };
+  w.onerror = (e) => require('fs').appendFileSync(process.env.FA_GL_LOG, '[gl-run] worker ' + e.message + '\n');
+  w.postMessage({ faRun: { args, dir } });
 };
 </script>

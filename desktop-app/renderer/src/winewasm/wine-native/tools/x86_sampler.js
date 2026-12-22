@@ -635,6 +635,8 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     const ctx = vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
   } else {
+    // 在真的 Web Worker 裡（gl-run）self 只有 getter，改用自有屬性蓋掉；其他環境與 Object.assign 等效
+    Object.defineProperty(globalThis, 'self', { value: self_, configurable: true, writable: true });
     Object.assign(globalThis, sandbox);
     // SAMPLER_VCLOCK=<每次查詢前進的毫秒>（預設關）：只讓 Worker 看到虛擬時鐘（Date.now／performance.now
     // 每查一次前進固定步長），取樣器自己仍用真實時間；供畫面一致性比對。
