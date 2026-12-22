@@ -5552,3 +5552,18 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 | 待批次 | deploy（預先同意、需 attended allow）、host UI（gain/overlay/winecfg＋原生尺寸 screen＋present 合併/buffer 回傳）、examples exe 同步 |
 
 下一步優先序：(1) D3D9 ring 轉發進 runtime（開關預設關、分類器把關、frame-atomic、span=32）裝置 A/B；(2) Diablo 逐 blit 參數流→matcher；(3) GL trace＋emitter；(4) 宿主 WebGL2 真 GPU 量測；(5) deploy attended 批次。
+
+## 2.615 emitter 編碼規格收尾（r767-r770，2026-12-22 21:35-21:50）與排程停止
+
+承 §2.614 的 ring 轉發規格，本段補 GL/DDraw emitter 的 state 傳輸編碼，四輪皆 VM 規格驗證（fails=0），未碰裝置、未改產品路徑、非真 GPU 證據。
+
+| 輪次 | 結論 |
+|---|---|
+| r767 state interning | state-id interning 只有配 16B slim draw head（mode/nIdx/idxType/stateId/flags/vboRef）才大贏：500 draws、K=4-16 種 material 時 9.1-12.2KB vs 差分 27.0-72.8KB，且不受 material 交錯順序影響；保留 44B head 只小贏，head 才是大頭。只 intern 重複出現的 version（首次走差分）或表格 cap 溢出落差分。查表禁用每 draw hash 66 words（0.633ms/500 draws），改 shim setter 遞增 stateVersion、version->id O(1)（0.042ms） |
+| r768 合併編碼 | slim head 16B + interning + churn diff fallback（變更 <=32 word 才 diff，成本門檻）：500 draws/幀 K=4 ratio 0.064（9.1KB vs 全量 142KB）、K=16 0.087、K=64 0.177、churn 8w/draw 0.265。K=300 超 dict cap 256 時 LRU thrash 零收益，cap 定 1024（host 記憶體約 270KB）救回 ratio 0.623；churn 40w 正確退回全量 |
+| r769 跨幀持久字典 | dict 跨幀持久 + host 鏡像 FIFO eviction（id 不重用、免 eviction record）：500 draws/幀穩態只剩 slim head 8,000B/幀，256KB ring 可緩衝 32 穩態幀；首幀 K=4/64/300 為 9,072/25,152/88,400B；ack timeout 後 resync 額外約 17KB 仍入 ring。cap256 thrash 跨幀持續，cap1024 維持 |
+| r770 ack-commit | 發現規格缺口：幀被 latest-wins/ack timeout 丟棄時，naive 持久字典把已丟幀的 full record 當已 intern，host 之後每幀 id miss、整幀退回軟體渲染直到 resync。修法 ack-commit：dict 條目與 diff base 只在 present-ack 後生效，未 ack 幀的 full 下一幀重送（cap1 在途使未 ack 狀態至多一幀）。驗證每 7 幀丟 1 + material swap、600 幀 miss 0、avg 8,057B/幀；無丟幀穩態 8,000B/幀零額外成本 |
+
+emitter 規格定案：slim head 16B + state interning（dict cap1024、跨幀持久、ack-commit）+ churn diff fallback + present ack cap1/timeout100ms，配合 §2.614 的 ring 256KB、frame-atomic、分類器 fallback、span=32。誠實邊界：全部 VM 模擬，未接 runtime、裝置 A/B 未做、宿主 WebGL2 真 GPU replay 未量、guest 軟體光柵仍是 correctness baseline/fallback 不微調。
+
+狀態（2026-12-22 21:52 Gage 指示）：每 5 分鐘 wine-perf 排程已停止，不再有新輪次。v817 已發布；v817 之後工作（含 §2.613-§2.615）已 commit/push 到 GitHub desktop-app 分支，未 deploy——deploy 仍待 Gage 明確同意的 attended allow 批次。下一步（接手者）：(1) ring 轉發進 runtime 做裝置同條件 A/B（開關預設關、分類器把關、frame-atomic）；(2) GL/DDraw shim emitter 本體；(3) 宿主 WebGL2 replay 真 GPU 量測；(4) deploy 待 Gage 同意。入口索引見 docs/HANDOFF-wine-wasm.md。
