@@ -1530,6 +1530,11 @@ function LIBC(w) {
       if (sec < 0 || usec < 0) { setErr(EINVAL); return -1; }
       // §2.163 協作式執行緒的 Sleep/select 封頂 20ms，提早回 timeout 讓 guest 迴圈以切片預算讓出（睡眠變短，已知限制）
       const coopSelf = typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning;
+      // WINE_COOP_SLEEP_YIELD=1（預設關）：協作執行緒的純睡眠（nfds=0）改為讓出給主執行緒，時間到才從系統呼叫返回。
+      // 原做法原地睡 20ms、要燒完 30 萬指令的切片才讓出，Sleep(100) 迴圈（DirectSound 串流緒）會把主執行緒餓死。
+      if (coopSelf && nfds === 0 && process.env.WINE_COOP_SLEEP_YIELD && globalThis.__coopTrap) {
+        const e = new Error('CoopYield'); e.name = 'CoopYield'; e.sleepMs = sec * 1000 + usec / 1000; throw e;
+      }
       const totalMs = Math.min(sec * 1000 + usec / 1000, coopSelf ? 20 : 5000);
       if (coopSelf || totalMs <= 5) {
         hostSleepMs(totalMs);
@@ -1576,6 +1581,9 @@ function LIBC(w) {
   L.__select64 = selectImpl;
   L.select = selectImpl;
   // sched_yield：單執行緒宿主沒有其他執行緒可讓，但仍記一次「自願讓出」（ru_nvcsw），供 getrusage 判斷（NtYieldExecution 用）。
+  // kill：伺服端對客體執行緒送訊號（TerminateThread 別的執行緒時）。in-process 不投遞訊號：回成功，
+  // 被終止的協作執行緒不會被強制收掉（已知限制）；之前未實作會讓整個客體結束（魔法少年停音樂串流緒時）。
+  L.kill = () => 0;
   L.sched_yield = () => { w.yieldCount = (w.yieldCount || 0) + 1; return 0; };
   // getrusage（wasm32，64 位元 time_t）：struct rusage＝ru_utime(16)、ru_stime(16)、14 個 long(4 bytes)，共 88 bytes；
   // 只有 ru_nvcsw（偏移 80）填入 sched_yield 次數，其餘欄位為 0（與原生不同：時間與頁錯誤等計數未實作，不宣稱相同）。

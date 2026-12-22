@@ -120,6 +120,7 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
   if (msg.env && msg.env.WINE_COOP_PTHREAD) process.env.WINE_COOP_PTHREAD = '1';
+  if (msg.env && msg.env.WINE_COOP_SLEEP_YIELD) process.env.WINE_COOP_SLEEP_YIELD = '1';
   if (msg.env && msg.env.WINE_COOP_DEBUG) process.env.WINE_COOP_DEBUG = '1';   // §2.251 coop debug log 預設關（熱路徑 COOPALL/COOPREQ 每 request log）
   if (msg.env && msg.env.WINE_STALL_TRACE) process.env.WINE_STALL_TRACE = '1';   // §2.200/§2.201 stall/pacing 儀器化（預設關）
   if (msg.env && msg.env.WINE_PACE_TRACE) process.env.WINE_PACE_TRACE = '1';

@@ -979,6 +979,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           for (let k = 0; k < coopThreads.length; k++) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
             if (cand.state !== 'new' && cand.state !== 'runnable') continue;
+            if (cand.sleepUntil && Date.now() < cand.sleepUntil) continue;
             // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
             if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (+(process.env.WINE_COOP_PENDING_MS || 500))) continue;
             th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
@@ -1056,6 +1057,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               const trap = globalThis.__coopTrap;
               if (trap) { th.S = trap.S; th.eip = trap.eip; }
               th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1; th.pendingYield = true;
+              if (e.sleepMs !== undefined && trap) {   // 純睡眠：不重播系統呼叫，時間到直接以 STATUS_SUCCESS 返回
+                th.S[0] = 0; th.eip = TRAP + 2; th.pendingYield = false; th.sleepUntil = Date.now() + e.sleepMs;
+              } else th.sleepUntil = 0;
               // §2.164 診斷：NtWaitForMultipleObjects 的 timeout 參數（esp+8 起：count,handles,type,alertable,timeoutPtr）；
               // yield+replay 會讓有限 timeout 永不過期（每次重播重算），連續 yield 達門檻改合成 STATUS_TIMEOUT 返回。
               if (trap && trap.name === 'NtWaitForMultipleObjects') {

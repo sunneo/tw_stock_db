@@ -774,7 +774,28 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   }
   // SAMPLER_CDROM_SINE=<秒>（HANDOFF 2.125）：合成一條 440Hz audio track PCM 掛上虛擬光碟，
   // 供 mcicda TOC/MCI 驗證（RMS 非零可驗）；不設就沒有 audio track。
+  // SAMPLER_CDROM_AUDIO_DIR=<資料夾>：依檔名順序把 *.wav（16 位元立體聲 44.1／22.05 kHz）當成光碟音軌
+  // （第 2 軌起）；SAMPLER_CDROM_AUDIO_SEC 限每軌秒數（省記憶體）。
   let cdromAudioTracks;
+  if (process.env.SAMPLER_CDROM_AUDIO_DIR) {
+    const dir = process.env.SAMPLER_CDROM_AUDIO_DIR, limit = +process.env.SAMPLER_CDROM_AUDIO_SEC || 0;
+    cdromAudioTracks = fs.readdirSync(dir).filter((f) => /\.wav$/i.test(f)).sort().map((f) => {
+      const b = fs.readFileSync(path.join(dir, f));
+      let off = 12, rate = 0, data = null;
+      while (off + 8 <= b.length) {
+        const id = b.toString('ascii', off, off + 4), n = b.readUInt32LE(off + 4);
+        if (id === 'fmt ') { if (b.readUInt16LE(off + 10) !== 2 || b.readUInt16LE(off + 22) !== 16) throw new Error('只支援 16 位元立體聲：' + f); rate = b.readUInt32LE(off + 12); }
+        if (id === 'data') data = b.subarray(off + 8, off + 8 + n);
+        off += 8 + n + (n & 1);
+      }
+      const dup = 44100 / rate; if (!data || (dup !== 1 && dup !== 2)) throw new Error('不支援的取樣率或缺資料：' + f);
+      const frames = Math.min(data.length >> 2, limit ? limit * rate : Infinity);
+      const pcm = new Uint8Array(frames * dup * 4);
+      for (let i = 0; i < frames; i++) for (let k = 0; k < dup; k++) pcm.set(data.subarray(i * 4, i * 4 + 4), (i * dup + k) * 4);
+      return { title: f, pcm };
+    });
+    console.log('cdromAudioTracks', cdromAudioTracks.length, '軌');
+  }
   if (process.env.SAMPLER_CDROM_SINE) {
     const secs = Math.max(1, +process.env.SAMPLER_CDROM_SINE || 3);
     const pcm = new Uint8Array(Math.floor(secs * 44100) * 4);
@@ -787,7 +808,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     console.log('cdromAudioTracks sine440', secs, 's', pcm.length, 'bytes');
   }
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
+  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_COOP_SLEEP_YIELD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
