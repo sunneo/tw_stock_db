@@ -17,6 +17,7 @@ typedef struct { DWORD id; DWORD target; int w,h,d; BYTE* rgba; int wrapS,wrapT,
   int compFmt; BYTE* comp; int compSize;
   int intFmt,cmpMode,cmpFunc,depthMode,genMip;
   int baseLevel,maxLevel; float minLod,maxLod;
+  int fwSent; /* 顯示卡轉送：像素已送過宿主 */
   BYTE* mip[12]; int mipW[12],mipH[12]; } Tex; /* GL 1.4 mip levels 1..12 (2D) */
 typedef struct { int on; float amb[4],dif[4],spec[4],pos[4],spotDir[3];
   float spotExp,spotCut,attC,attL,attQ; } Light;
@@ -99,7 +100,17 @@ typedef struct {
   int triUact[4]; float triRho[4];
   int texGenOn[4], texGenMode[4]; float texGenPlane[4][4];
   float texGenEyePlane[4][4];
+  int fwOff; /* 顯示卡轉送：遇到軟體寫畫面後停用 */
 } Ctx;
+
+/* ---- 顯示卡轉送（預設關；宿主掛了 gfx-idiom/gl_forward.js 才開：它在 0x00f01190 寫魔數並接 int 0xfa） ----
+   頂點運算仍在這裡做，只把視窗座標三角形、清除與貼圖排進清單，
+   需要畫面內容時由宿主畫完讀回到 fb。格式見 gfx-idiom/gl_forward.js。 */
+static void fw_sync(Ctx*c);
+static void fw_dirty_bound(DWORD target);
+static int fw_clear(Ctx*c,DWORD mask);
+static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d);
+static void fw_soft_write(Ctx*c);
 static Ctx* g_cur;
 /* evaluator caps: MAP1 D92-D98,D99,D9A / MAP2 DB2-DB8,DB9,DBA /
    AUTO_NORMAL D80. Index: 0 normal,1 tex1,2 tex2,3 index,4 color4,
@@ -610,6 +621,7 @@ BOOL WINAPI wglSwapBuffers(HDC hdc){
   if(!c){ return 0; }
   if(hdc)c->hdc=hdc; ctx_size(c);
   if(!c->fb||!c->hdc)return 0;
+  fw_sync(c);
   z(bmi,40); *(DWORD*)(bmi+0)=40; *(LONG*)(bmi+4)=c->w; *(LONG*)(bmi+8)=-c->h;
   *(short*)(bmi+12)=1; *(short*)(bmi+14)=32;
   { volatile DWORD*p=gl_wst(); p[32]++; p[39]+=(DWORD)(c->w*c->h); } /* r744 */
@@ -815,6 +827,7 @@ void WINAPI glClear(DWORD mask){ gl_wst()[38]++; /* r744 */
   Ctx*c=g_cur; int i,n; DWORD px; DCmd*dc=dl_rec(DL_CLEAR);
   if(dc)dc->i[0]=(int)mask; if(dl_skip())return;
   if(!c||c->renderMode!=0x1C00||!c->fb)return; ctx_size(c);
+  if(fw_clear(c,mask))return;
   n=c->w*c->h;
   px=pack4(c->cr,c->cg,c->cb,c->ca);
   { int x,y; for(y=0;y<c->h;y++)for(x=0;x<c->w;x++){
@@ -892,6 +905,7 @@ static void plot(Ctx*c,int x,int y,float r,float g,float b,float a,float zndc,fl
   int idx,pass; float dep,old;
   if(c->renderMode!=0x1C00)return;
   if(x<0||y<0||x>=c->w||y>=c->h)return;
+  fw_soft_write(c);
   if(c->scissorTest){ int gy=c->h-1-y;
     if(x<c->scx||x>=c->scx+c->scw||gy<c->scy||gy>=c->scy+c->sch)return; }
   if(c->polyStippleOn&&c->inPolyFill){ int gy=c->h-1-y;
@@ -1202,6 +1216,123 @@ static void point_stamp(Ctx*c,Vert*v){
   for(yy=lo;yy<=hi;yy++)for(xx=lo;xx<=hi;xx++)
     plot(c,cx+xx,cy+yy,v->r+v->sr,v->g+v->sg,v->b+v->sb,v->a,v->z+zoff,v->fog);
 }
+#define FW_CAP (8u<<20)
+#define FW_MAGIC 0x46414731u
+static BYTE* g_fwBuf; static DWORD g_fwLen; static int g_fwEnv=-1;
+static DWORD g_fwState[24]; static int g_fwStateValid;
+static int fw_env(void){
+  if(g_fwEnv<0){ /* 宿主掛了消費端才會在固定位址寫魔數；沒寫就是關 */
+    g_fwEnv=(*(volatile DWORD*)0x00f01190==FW_MAGIC);
+    if(g_fwEnv){ g_fwBuf=(BYTE*)HeapAlloc(GetProcessHeap(),0,FW_CAP); if(!g_fwBuf)g_fwEnv=0; } }
+  return g_fwEnv;
+}
+static void fw_bell(Ctx*c){
+  int r;
+  __asm__ volatile("int $0xfa" : "=a"(r)
+    : "a"(FW_MAGIC), "b"(g_fwBuf), "c"(g_fwLen), "d"(c->fb) : "memory");
+  if(r!=0){ c->fwOff=1; }
+}
+static void fw_sync(Ctx*c){
+  if(!c||!g_fwLen)return;
+  fw_bell(c); g_fwLen=0; g_fwStateValid=0;
+}
+/* 清單開頭固定是 op 0：寬、高 */
+static DWORD* fw_alloc(Ctx*c,DWORD words){
+  DWORD* p; DWORD need=words*4;
+  if(g_fwLen+need>FW_CAP)fw_sync(c);
+  if(!g_fwLen){ p=(DWORD*)g_fwBuf; p[0]=0; p[1]=(DWORD)c->w; p[2]=(DWORD)c->h; g_fwLen=12; }
+  if(g_fwLen+need>FW_CAP)return NULL;
+  p=(DWORD*)(g_fwBuf+g_fwLen); g_fwLen+=need; return p;
+}
+static DWORD fw_f(float f){ union{float f;DWORD u;}x; x.f=f; return x.u; }
+static int fw_on(Ctx*c){
+  return fw_env()&&!c->fwOff&&c->fb&&c->renderMode==0x1C00;
+}
+static void fw_soft_write(Ctx*c){
+  if(g_fwEnv!=1||c->fwOff)return;
+  fw_sync(c); c->fwOff=1;
+}
+static void fw_dirty_bound(DWORD target){
+  Ctx*c=g_cur; int* s;
+  if(!c||g_fwEnv!=1)return;
+  if(target>=0x8515&&target<=0x851A)target=0x8513;
+  s=unit_slot(c,c->activeTex,target);
+  if(s&&*s>=0&&*s<16)c->texs[*s].fwSent=0;
+}
+static int fw_clear(Ctx*c,DWORD mask){
+  DWORD* p; int i;
+  if(!fw_on(c))return 0;
+  if(mask&0x0400){ fw_soft_write(c); return 0; } /* 樣板緩衝：不轉送 */
+  p=fw_alloc(c,13); if(!p)return 0;
+  p[0]=3; p[1]=mask; p[2]=fw_f(c->cr); p[3]=fw_f(c->cg); p[4]=fw_f(c->cb); p[5]=fw_f(c->ca);
+  p[6]=fw_f(c->clearDepth);
+  p[7]=0; for(i=0;i<4;i++)if(c->cmask[i])p[7]|=1u<<i;
+  p[8]=c->scissorTest?1:0;
+  p[9]=(DWORD)c->scx; p[10]=(DWORD)(c->h-c->scy-c->sch); p[11]=(DWORD)c->scw;
+  p[12]=(DWORD)c->sch;
+  return 1;
+}
+static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
+  Vert* v[3]; DWORD st[24]; DWORD* p; Tex*tx=NULL; int i,slot=-1,flat;
+  if(!fw_on(c))return 0;
+  if(c->stencilTest||c->polyStippleOn||c->logicOpOn||c->activeQuery)goto soft;
+  for(i=1;i<4;i++)if(tex_active_u(c,i))goto soft;
+  if(tex_active_u(c,0)){
+    if(unit_tex3d(c,0)||unit_texcube(c,0))goto soft;
+    slot=*unit_slot(c,0,0x0DE1); if(slot<0||slot>=16)goto soft;
+    tx=&c->texs[slot];
+    if(!tx->rgba||tx->w<=0||tx->h<=0||tx->cmpMode||(DWORD)tx->w*tx->h>(FW_CAP/8))goto soft;
+    if(c->texEnvMode!=0x2100&&c->texEnvMode!=0x1E01&&c->texEnvMode!=0x2101)goto soft;
+    if(!tx->fwSent){
+      DWORD px=(DWORD)tx->w*tx->h;
+      p=fw_alloc(c,4+px); if(!p)goto soft;
+      p[0]=1; p[1]=(DWORD)slot; p[2]=(DWORD)tx->w; p[3]=(DWORD)tx->h;
+      { DWORD* src=(DWORD*)tx->rgba; DWORD k; for(k=0;k<px;k++)p[4+k]=src[k]; }
+      tx->fwSent=1;
+    }
+  }
+  st[0]=(c->depthTest&&c->zb)?1:0; st[1]=(DWORD)c->depthFunc; st[2]=c->depthMask?1:0;
+  st[3]=c->blend?1:0; st[4]=(DWORD)c->blendSrc; st[5]=(DWORD)c->blendDst;
+  st[6]=(DWORD)c->blendSrcA; st[7]=(DWORD)c->blendDstA; st[8]=(DWORD)c->blendEq;
+  st[9]=c->alphaTest?(DWORD)c->alphaFunc:0; st[10]=fw_f(c->alphaRef);
+  st[11]=(DWORD)slot; st[12]=tx?(DWORD)c->texEnvMode:0;
+  st[13]=tx?(DWORD)((tx->magF==0x2601?1:0)):0;
+  st[14]=tx?(DWORD)tx->wrapS:0; st[15]=tx?(DWORD)tx->wrapT:0;
+  st[16]=c->scissorTest?1:0; st[17]=(DWORD)c->scx; st[18]=(DWORD)(c->h-c->scy-c->sch);
+  st[19]=(DWORD)c->scw; st[20]=(DWORD)c->sch;
+  st[21]=0; for(i=0;i<4;i++)if(c->cmask[i])st[21]|=1u<<i;
+  st[22]=c->fog?(DWORD)c->fogMode:0; st[23]=0;
+  for(i=0;i<24;i++)if(!g_fwStateValid||st[i]!=g_fwState[i])break;
+  if(i<24||!g_fwLen||c->fog){
+    p=fw_alloc(c,32); if(!p)goto soft;
+    p[0]=2; for(i=0;i<24;i++){ p[1+i]=st[i]; g_fwState[i]=st[i]; }
+    p[25]=fw_f(c->fogColor[0]); p[26]=fw_f(c->fogColor[1]); p[27]=fw_f(c->fogColor[2]);
+    p[28]=fw_f(c->fogDensity); p[29]=fw_f(c->fogStart); p[30]=fw_f(c->fogEnd); p[31]=0;
+    g_fwStateValid=1;
+  }
+  { DWORD before=g_fwLen;
+    p=fw_alloc(c,1+3*10); if(!p)goto soft;
+    if(g_fwLen<before){ g_fwStateValid=0; g_fwLen=12; return fw_tri(c,a,b,d); } /* 滿了剛送出：狀態重發 */
+  }
+  p[0]=5; v[0]=a; v[1]=b; v[2]=d; flat=(c->shadeModel==0x1D00);
+  for(i=0;i<3;i++){ Vert*q=v[i]; DWORD*o=p+1+i*10; float dep;
+    dep=c->depthNear+(c->depthFar-c->depthNear)*(q->z+(c->polyOffFill?c->polyZOff:0)+1)*0.5f;
+    if(dep<0)dep=0;
+    if(dep>1)dep=1;
+    o[0]=fw_f(c->vx+(q->x+1)*0.5f*c->vw);
+    o[1]=fw_f(c->h-(c->vy+(q->y+1)*0.5f*c->vh));
+    o[2]=fw_f(dep); o[3]=fw_f(q->fog);
+    o[4]=fw_f(flat?(c->flatOverride?c->flatR:d->r):q->r);
+    o[5]=fw_f(flat?(c->flatOverride?c->flatG:d->g):q->g);
+    o[6]=fw_f(flat?(c->flatOverride?c->flatB:d->b):q->b);
+    o[7]=fw_f(flat?(c->flatOverride?c->flatA:d->a):q->a);
+    o[8]=fw_f(q->s); o[9]=fw_f(q->t);
+  }
+  return 1;
+soft:
+  fw_soft_write(c);
+  return 0;
+}
 static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
   float ax=c->vx+(a->x+1)*0.5f*c->vw, ay=c->h-(c->vy+(a->y+1)*0.5f*c->vh);
   float bx=c->vx+(b->x+1)*0.5f*c->vw, by=c->h-(c->vy+(b->y+1)*0.5f*c->vh);
@@ -1226,6 +1357,7 @@ static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
     if(pmode==0x1B01){ if(a->edge)line(c,a,b); if(b->edge)line(c,b,d);
       if(d->edge)line(c,d,a); return; }
   }
+  if(fw_tri(c,a,b,d))return;
   { int uu; float dw0x=(by-dy)*invArea, dw0y=(dx-bx)*invArea;
     float dw1x=(dy-ay)*invArea, dw1y=(ax-dx)*invArea;
     for(uu=0;uu<4;uu++){ float sa,ta,sb,tb,sd,td,dsx,dsy,dtx,dty,rho;
@@ -1850,7 +1982,7 @@ void WINAPI glBitmap(int w,int h,float xorig,float yorig,
         if(on)plot(c,dx,c->h-1-dy,c->rpR,c->rpG,c->rpB,c->rpA,zndc,0);
       } } }
   c->rpX+=xmove; c->rpY+=ymove; }
-void WINAPI glCopyPixels(int x,int y,int w,int h,DWORD type){
+void WINAPI glCopyPixels(int x,int y,int w,int h,DWORD type){ fw_sync(g_cur);
   Ctx*c=g_cur; DCmd*dc=dl_rec(DL_COPYPIXELS);
   int xlo,xhi,ylo,yhi,dx,dy,k; DWORD*snap=NULL; float*dsnap=NULL;
   BYTE*ssnap=NULL;
@@ -1918,7 +2050,7 @@ static void pix_write_comp(BYTE*p,DWORD t,int swap,float v){
     default: p[0]=(BYTE)clamp255(v); return; }
   for(k=0;k<n;k++)p[k]=(BYTE)((u>>(swap?(n-1-k)*8:k*8))&255); }
 void WINAPI glReadPixels(int x,int y,int w,int h,DWORD format,
-                         DWORD type,void*pixels){
+                         DWORD type,void*pixels){ fw_sync(g_cur);
   Ctx*c=g_cur; int stride,bppB,i,j;
   if(!c||!pixels||w<=0||h<=0)return;
   ctx_size(c); if(!c->fb)return;
@@ -2667,7 +2799,7 @@ static void tex_fetch_px(Ctx*c,const BYTE*src,int x,int y,int w,
             fm,ty,c->unpackSwap,rgba,&idx);
   for(k=0;k<4;k++){ float v=rgba[k]*255.0f+0.5f;
     dst[k]=(BYTE)(v<0?0:(v>255?255:v)); } }
-void WINAPI glTexImage2D(DWORD t,int l,int f,int w,int h,int bd,DWORD fm,DWORD ty,const void* p){ { volatile DWORD*q=gl_wst(); q[40]++; if(w>0&&h>0)q[41]+=(DWORD)(w*h); } /* r745 */
+void WINAPI glTexImage2D(DWORD t,int l,int f,int w,int h,int bd,DWORD fm,DWORD ty,const void* p){ fw_dirty_bound(t); { volatile DWORD*q=gl_wst(); q[40]++; if(w>0&&h>0)q[41]+=(DWORD)(w*h); } /* r745 */
   Tex*tx; const BYTE*src=(const BYTE*)p; int x,y;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_TEXIMAGE);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->i[2]=(int)fm; dc->i[3]=(int)ty;
@@ -2707,7 +2839,7 @@ void WINAPI glTexImage2D(DWORD t,int l,int f,int w,int h,int bd,DWORD fm,DWORD t
     if(face<0){ tex_free_mips(tx);
       if(tx->genMip)tex_gen_mips(tx); } }
 }
-void WINAPI glTexSubImage2D(DWORD t,int l,int xo,int yo,int w,int h,DWORD fm,DWORD ty,const void* p){ { volatile DWORD*q=gl_wst(); q[42]++; if(w>0&&h>0)q[43]+=(DWORD)(w*h); } /* r745 */
+void WINAPI glTexSubImage2D(DWORD t,int l,int xo,int yo,int w,int h,DWORD fm,DWORD ty,const void* p){ fw_dirty_bound(t); { volatile DWORD*q=gl_wst(); q[42]++; if(w>0&&h>0)q[43]+=(DWORD)(w*h); } /* r745 */
   Tex*tx; const BYTE*src=(const BYTE*)p; int x,y;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_TEXSUBIMAGE);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->i[2]=(int)fm; dc->i[3]=(int)ty;
@@ -2756,7 +2888,7 @@ static void tex_fetch_px3(Ctx*c,const BYTE*src,int x,int y,int zz,int w,
   for(k=0;k<4;k++){ float v=rgba[k]*255.0f+0.5f;
     dst[k]=(BYTE)(v<0?0:(v>255?255:v)); } }
 void WINAPI glTexImage3D(DWORD t,int l,int f,int w,int h,int d,int bd,
-                         DWORD fm,DWORD ty,const void* p){
+                         DWORD fm,DWORD ty,const void* p){ fw_dirty_bound(t);
   Tex*tx; const BYTE*src=(const BYTE*)p; int x,y,zz;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_TEXIMAGE3D);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->i[2]=(int)fm; dc->i[3]=(int)ty;
@@ -2873,7 +3005,7 @@ static void comp_store(Tex*tx,DWORD fm,const BYTE*src,int size){
     if(tx->comp){ int i; for(i=0;i<size;i++)tx->comp[i]=src[i]; }
     else tx->compSize=0; } }
 void WINAPI glCompressedTexImage2D(DWORD t,int l,DWORD fm,int w,int h,
-                                   int bd,int size,const void* p){
+                                   int bd,int size,const void* p){ fw_dirty_bound(t);
   Tex*tx; const BYTE*src=(const BYTE*)p;
   { volatile DWORD*q=gl_wst(); q[46]++; if(size>0)q[47]+=(DWORD)size; } /* r745 */
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_COMPRESSEDTEXIMAGE2D);
@@ -2899,7 +3031,7 @@ void WINAPI glCompressedTexImage2D(DWORD t,int l,DWORD fm,int w,int h,
 }
 void WINAPI glCompressedTexSubImage2D(DWORD t,int l,int xo,int yo,int w,
                                       int h,DWORD fm,int size,
-                                      const void* p){
+                                      const void* p){ fw_dirty_bound(t);
   Tex*tx; const BYTE*src=(const BYTE*)p;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_COMPRESSEDTEXSUBIMAGE2D);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->i[2]=(int)fm; dc->i[3]=size;
@@ -2952,7 +3084,7 @@ void WINAPI glGetCompressedTexImage(DWORD t,int l,void* img){
 }
 
 void WINAPI glCopyTexImage2D(DWORD t,int l,DWORD f,int x,int y,int w,int h,
-                             int bd){
+                             int bd){ fw_dirty_bound(t); fw_sync(g_cur);
   Tex*tx; int i,j;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_COPYTEXIMAGE);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->f[0]=(float)(int)f;
@@ -2979,7 +3111,7 @@ void WINAPI glCopyTexImage2D(DWORD t,int l,DWORD f,int x,int y,int w,int h,
       if(tx->genMip)tex_gen_mips(tx); } }
 }
 void WINAPI glCopyTexSubImage2D(DWORD t,int l,int xo,int yo,int x,int y,
-                                int w,int h){
+                                int w,int h){ fw_dirty_bound(t); fw_sync(g_cur);
   Tex*tx; int i,j;
   if(dl_recording(g_cur)){ DCmd*dc=dl_rec(DL_COPYTEXSUBIMAGE);
     if(dc){ dc->i[0]=(int)t; dc->i[1]=l; dc->f[0]=(float)xo;

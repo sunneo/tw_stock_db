@@ -410,6 +410,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     cpu.runSlice = (eip, budget) => {
       arm(cpu);
       wrapSys(cpu);
+      if (globalThis.__faGfx) globalThis.__faGfx.install(cpu); // 顯示卡轉送（只有 gl-run 會掛）
       sliceCalls++;
       const tn = Date.now();
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
@@ -1141,6 +1142,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     if (stats && stats.jitInstr != null) console.log('JIT 內指令', stats.jitInstr);
     if (stats) console.log('直譯指令', stats.interp, '；每秒（忙碌時間內）', res.interpInstrPerBusySec, '；JIT 呼叫', stats.jitCalls, '；編譯', stats.compiled, '（' + stats.compileMs + ' ms）；逃脫', stats.escapeHits);
     for (const r of gapTop.slice(0, 3)) console.log('  長間隔', r.at, 'n', r.n, 'ms', r.ms);
+    if (globalThis.__faGfx) console.log('顯示卡轉送', JSON.stringify(globalThis.__faGfx.stats));
     process.exit(0);
   }
 

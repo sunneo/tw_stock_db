@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><script>
+const fs = require('fs'), path = require('path'), util = require('util');
+const out = (...a) => fs.appendFileSync(process.env.FA_GL_LOG, util.format(...a) + '\n');
+console.log = console.error = console.warn = out;
+window.addEventListener('error', (e) => out('[gl-run] error', e.message, e.filename, e.lineno));
+window.addEventListener('unhandledrejection', (e) => out('[gl-run] rejection', e.reason && e.reason.stack || e.reason));
+window.faRun = (args) => {
+  const dir = decodeURIComponent(location.pathname.replace(/^\/([A-Za-z]:)/, '$1')).replace(/\/[^/]*$/, '');
+  const gl = document.createElement('canvas').getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  out('[gl-run] 顯示卡', gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
+  if (process.env.FA_GL_FORWARD === '1') globalThis.__faGfx = require(dir + '/../gl_forward.js').createGlForward(gl);
+  const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
+  process.argv = [process.execPath, sampler, ...args];
+  require(sampler);
+};
+</script>
