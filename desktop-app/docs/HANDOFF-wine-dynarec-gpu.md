@@ -34,10 +34,11 @@ THRESHOLD: 30%
 **優先順序（2026-12-23 領導依使用者第 17 項更新，蓋過下面第 0 項的排序）：** 先支援度與能用（跑得起來、畫面對、能操作），再把效率做到可玩、趨近天花板速度。
 所以第 0 項的 a 照做、其次是下面第 00 項；b（顯示卡加速）排在支援度之後。
 
-**第七棒順序（2026-12-23 領導指派；下面各項的細節照舊，先後以此為準）：**
-① 魔法少年標題選單能操作（文字、按鍵）＝第 0 項 a；② 轉接層內建＝第 000 項；③ 旋轉材質立方體四支＝第 00 項；
-④ 呈現與繪圖呼叫交給顯示卡（魔法少年選單約 3 秒一幀是第一個量測對象；附客體翻譯／跨界／顯示卡／呈現時間拆解與原生比值）；
-⑤ 翻譯結果持久化量測（第 1 次、暖快取、長跑 10 分鐘）；⑥ 三款錄影與 Diablo 回歸，之後 Diablo II、Half-Life Uplink。
+**第八棒接續（2026-12-23 第七棒更新；順序照領導指派，細節在第 9.7 節）：**
+① 轉接層內建的回歸：Diablo、WinQuake、GLQuake 各跑一次（現在 `opengl32` 預設注入，GLQuake 走的路會變；WinQuake 基準命令裡的 `WINEDLLOVERRIDES` 照舊）。
+② 四支立方體各錄一支影片（逐幀、無失真、照停留時間＋25 MB 以下壓縮副本，`.wine-work/mkvideo.py`）；魔法少年選單操作也錄一支。登記到應用程式內的範例清單（`floating-assistant.js` 的 `FA_PY_EXAMPLES` 由腳本產生，查 `scripts/`；目前只登記在 `examples/wine/README.md`）。
+③ 呈現與繪圖呼叫交給顯示卡（立方體目前軟體光柵約每秒 1 張，魔法少年選單約 3 秒一幀）；附時間拆解與原生比值。
+④ 翻譯結果持久化量測（第 1 次、暖快取、長跑 10 分鐘）。⑤ 三款錄影與 Diablo 回歸，之後 Diablo II、Half-Life Uplink。
 影片另附 25 MB 以下壓縮副本（使用者手機端看不到超過 30 MB 的檔案）。
 
 000. **轉接層內建到執行環境（使用者第 21 項；支援度，排在第 0 項 a 黑畫面／按鍵之後立刻做）：**
@@ -264,4 +265,16 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 
 撞牆與捷徑：`SAMPLER_CALLS` 的命中只看得到經分派器進入的呼叫（翻譯後互相串接的呼叫看不到），判斷「有沒有呼叫」改用 `SAMPLER_MEMDUMP` 讀遊戲全域變數；
 `${VAR:-含大括號的 JSON}` 在 bash 會被截斷；`sys.stdout` 約 660 位元組後的客體 `printf` 會掉（用 `WriteFile`）。
+
+### 9.7 第七棒（2026-12-23）
+
+提交：`aaafae0e5`（`dinput.dll` 轉接層、轉接層預設全部注入，`WINE_HOST_SHIMS=0` 關閉）、`aad872418`（資產清單加中日韓字碼頁表）、`7ac895b77`（四支立方體、d3d8／d3d9 轉接層修正）。
+
+- **魔法少年標題選單已能操作、有文字**（開始新遊戲／讀取進度／結束遊戲）。空白字原因：Big5 字元集的細明體、缺 `c_950.nls`；按鍵：Wine 內建 `dinput` 在協作執行緒下收不到，改用自己的輪詢轉接層。
+  本機資產已補 `nls/c_932/936/949/950`（`manifest.json` 原檔備份 `.wine-work/assets/manifest.before-nls.json`）；**產品資產包 `wspi-wasm-assets` 沒有這些檔，發布要使用者同意**。應用程式內嵌的 wine 執行環境成品未重建（只改原始碼）。
+- 測試捷徑：`ft.sh 280` ＋ `SAMPLER_INPUT_SCRIPT` 在 205／225 秒按方向鍵（vk 40）、245 秒按 Enter；選單約 200 秒出現。
+- 立方體：`examples/wine/cube_{d3d7,d3d8,d3d9,gl}.c`，`python build_cubes.py <暫存目錄>`（Strawberry 的 gcc）；跑法：複製到 `.wine-work/games/cubes/`，`bash .wine-work/run.sh cubes cube_d3d9.exe 40 <名>`。d3d8／d3d9／d3d7 都畫得出來，**軟體光柵約每秒 1 張（第一張要數秒）**；GL 版只看到啟動訊息與「Wine-on-wasm software GL」，40 秒內沒有畫面，未查。d3d8test／d3d9test 子檢查全過，只有 120 幀目標不過。
+- 回歸未做：Diablo、WinQuake、GLQuake；`d3d9` 修正後其他用到貼圖的程式未驗。
+- 轉接層陷阱：有些虛擬表與參數是照我們自己的舊測試寫的，和正式標頭不符；改轉接層前用 WSL `/home/user/wine-full/wine-10.0/include` 核對格號。
+- WALLS（第七棒）：大型 grep 打到 `host_shims.js`／`floating-assistant.js` 單行內嵌資料會吐數十 MB（指定檔案或 `cut -c1-200`）；WSL 腳本輸出開頭有亂碼警告可忽略。
 
