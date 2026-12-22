@@ -332,19 +332,20 @@ async function runConsole(msg, post) {
       const cd = globalThis.__faVirtualCdrom;
       bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
         '\n[Software\\\\Wine\\\\Drives] 1796898812\n#time=1dd8891e7a17f1c\n"' +
-        cd.drive[0].toLowerCase() + ':"="cdrom"\n' +
-        // MCI driver 查找（HANDOFF 2.126 根因）：winmm MCI_OpenMciDriver 以區段名 "MCI"
-        // 查 CurrentVersion\\MCI（不是 prefix 已有的 MCI32），查不到才 fallback 到
-        // system.ini [mci]（wineboot 會建、我們的 prefix 資產沒有 system.ini），兩者皆無
-        // 就回 MCIERR_DEVICE_NOT_INSTALLED(306)——與 waveOut 裝置數無關。補 MCI 區段
-        // （值同 MCI32／wine.inf system.ini [mci]）＋ Drivers32 cdaudio（OpenDriver 路徑）。
-        // wave/midi/aux 等音訊驅動仍待 unix 音訊側定案，不捏造。
-        '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\MCI] 1796898812\n#time=1dd8891e7a17f1c\n' +
-        '"CDAudio"="mcicda.dll"\n"cdaudio"="mcicda.dll"\n"WaveAudio"="mciwave.dll"\n' +
-        '"Sequencer"="mciseq.dll"\n"AVIVideo"="mciavi32.dll"\n"MPEGVideo"="mciqtz32.dll"\n' +
-        '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Drivers32] 1796898812\n#time=1dd8891e7a17f1c\n' +
-        '"cdaudio"="mcicda.dll"\n"CDAudio"="mcicda.dll"\n', 'utf8');
+        cd.drive[0].toLowerCase() + ':"="cdrom"\n', 'utf8');
     }
+    // MCI driver 查找（HANDOFF 2.126 根因）：winmm MCI_OpenMciDriver 以區段名 "MCI"
+    // 查 CurrentVersion\\MCI（不是 prefix 已有的 MCI32），查不到才 fallback 到
+    // system.ini [mci]（wineboot 會建、我們的 prefix 資產沒有 system.ini），兩者皆無
+    // 就回 MCIERR_DEVICE_NOT_INSTALLED(306)／263——與 waveOut 裝置數無關。補 MCI 區段
+    // （值同 MCI32／wine.inf system.ini [mci]）＋ Drivers32 cdaudio（OpenDriver 路徑）。
+    // 一律寫入（不限虛擬光碟）：播開場影片（avivideo）的程式沒掛光碟也需要。
+    if (k === 'system.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
+      '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\MCI] 1796898812\n#time=1dd8891e7a17f1c\n' +
+      '"CDAudio"="mcicda.dll"\n"cdaudio"="mcicda.dll"\n"WaveAudio"="mciwave.dll"\n' +
+      '"Sequencer"="mciseq.dll"\n"AVIVideo"="mciavi32.dll"\n"MPEGVideo"="mciqtz32.dll"\n' +
+      '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Drivers32] 1796898812\n#time=1dd8891e7a17f1c\n' +
+      '"cdaudio"="mcicda.dll"\n"CDAudio"="mcicda.dll"\n', 'utf8');
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）

@@ -321,3 +321,6 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **發布注意**：遠端名是 `github`（`scripts/publish.sh` 預設 `origin` 指向本機目錄，要 `REMOTE=github`）；線上是 v817，下一版 818。工作樹有 8 個只有換行字元差異的 M 檔（`git diff --ignore-space-at-eol` 為空），發布前會被當成未提交來源擋下。
 
 **Half-Life: Uplink（已取得）**：`https://archive.org/download/Half-lifeUplink/hluplink.exe`，50,872,079 位元組，SHA256 `9f236e9785980c127d46870a828ba4dac756308767ebd498b85bd7edff3305a8`（MD5 `498afa6af130a64ff5966774654b0f18`，與另一個上傳者 `archive.org/details/hluplink` 的記錄一致；沒有官方公開檢查碼）。放 `.wine-work/dl/hluplink/`，不執行安裝檔：用 `tools/wise_extract.py <exe> <空資料夾>` 解出 82 段（逐段以 CRC32 驗證），再 `tools/wise_names.py <解出資料夾> <目的資料夾>` 依腳本檔名還原（`sw.dll` 名稱比對會配錯，要手動用 880128 位元組那段蓋掉）。已解到 `.wine-work/games/hluplink/`。
+
+**發布（未完成）**：`scripts/publish.sh --skip-build`（`REMOTE=github WEB_REMOTE=origin LIVE_PATCH_PREV_REF=github/desktop-app-patch NODE_PATH=D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules`）被自動模式權限檢查擋下，已請領導向使用者取得核准；不要換工具或拆步驟繞過。乾跑通過（v818）。建置前要把 `renderer/video-report/*.py` 還原成 LF（`git show HEAD:檔 > 檔`），否則換行字元會嵌進 `video-report-py.js`。回歸：三款不比 v817 差（`scratchpad` 的 v817 執行環境由 `git archive 415cc8a23` 建出）。
+**Half-Life: Uplink 第一次跑起來**：`SAMPLER_ARGS='["-nojoy","-window","-soft","-w","640","-h","480","-console"]'`、`SAMPLER_APP_MAXFILE_MB=100 SAMPLER_APP_MAXTOTAL_MB=160`、`WINE_COOP_PTHREAD=1`。開場影片走 MCI `avivideo` 開不起來（錯誤 263，跳訊息框），按 Enter 後進主選單與難度畫面。
