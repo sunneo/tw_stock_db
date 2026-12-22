@@ -48,6 +48,16 @@ THRESHOLD: 30%
 
 領導指示（經領導）：第 1–4 步做完回報一次，然後不用等回覆，接著把占比最高的樣式打通到顯示卡（開關預設關、基準畫面比對、同條件開關量秒數中位數／p90／忙碌時間、標明是否真的跑在顯示卡上）。
 
+7. （經領導，2026-12-22）「一併抓」（回答：「要我讓它也抓 Half-Life Uplink 試玩版來測嗎？」）
+8. （經領導，2026-12-22）「這裡有一套早期的exe檔案是魔法少年 "D:\Downloads\Softwares\Elemental Arts\Elemental Arts"  裡面也是3D+2d繪圖 首次打開會辨識有沒有顯示卡」
+
+### 5.1 追加工作（領導轉達，尚未開始；併入待辦 0–3）
+
+- Half-Life: Uplink（取代先前「不要下載」）：本機已有先用；否則抓官方免費試玩版（不抓完整版）。記網址、檔名、大小、SHA256，有公開檢查碼就比對；放新的空資料夾、不提交；安裝檔不直接執行，用解壓工具取檔，解不開就回報；明顯超過約 200 MB 或來源可疑就停下回報。回報能不能跑、卡在哪、繪圖呼叫追蹤結果；部分畫面不算通過。
+- 魔法少年（`D:\Downloads\Softwares\Elemental Arts\Elemental Arts`，約 379 MB）：原目錄唯讀、一個位元組都不改，複製到自己的空資料夾，遊戲檔不提交，任何裡面的程式都不在本機原生執行。先直接跑 `FT.exe`（1999，匯入 DDRAW、DINPUT、DSOUND；3D 是經 DirectDraw 取得的 Direct3D 立即模式，介面版本待確認）。`ft.log`（cp950）要求硬體「Direct3D HAL」、全螢幕 640x480x16、多重紋理 2、紋理格式 565／1555／4444／332／PAL8／L8／AL88、顯示記憶體約 14 MB。橋接驅動完成判準加一項：裝置列舉把橋接認成硬體 HAL，以遊戲新寫出的 `ft.log` 為證。3D 呼叫在橋接錄；2D（DirectDraw 搬移／鎖定畫點）兩條路都看。
+- 把分支 `claude/wine-gfx-idiom-02fa5c` 的提交 `69b0920bd`（HANDOFF §2.619）併進本分支，先確認只有文件與原始碼。該節列的暫存資料夾有 Diablo、Quake 分享版可唯讀複製。
+- 領導提到缺 WinQuake／GLQuake 的 Windows 執行檔：本分支已取得（見第 7 節雜湊，`.wine-work/games/`），不必再找；`QUAKE.EXE` 是 DOS 程式不能用。
+
 ## 6. 交接程序
 
 以 worker 身分跑 low-context-long-run 技能（ROLE: worker，LEADER 與 THRESHOLD 如上）；到門檻時更新本檔、提交、向領導送 `HANDOFF READY`。
