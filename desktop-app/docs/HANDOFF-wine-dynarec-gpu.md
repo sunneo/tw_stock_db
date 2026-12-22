@@ -327,3 +327,4 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - Half-Life 偶發停住（四次兩次，約第 231 秒、第 1674 次上屏後）：客體在 `sw.dll+0x88ec9` 的表面串列迴圈無窮繞（`mov esi,[esi]`／比較 `[esi+0xc]`），同函式含執行期改寫的指令（`mov esi,ds:0x12345678` 佔位）。原因未定（翻譯器對自我改寫或浮點的誤譯、或協作執行緒競爭都可能），未追。
 - 按鍵注入原本掃描碼恆為 0（`wsrv_host.js` `hwInputRequest`），已補 US 掃描碼與延伸鍵旗標。
 - 取樣器新增 `SAMPLER_APP_LAZY_MB`（大檔按需讀磁碟）；Diablo II 用硬連結放 `.wine-work/games/d2/`（只放原版程式與資料檔，不含 BH／PlugY／D2GS）。
+- **Diablo II 1.13c 出到標題畫面**：啟動即在 `fog.dll` 無窮遞迴的根因＝`fog.dll` 檢查 `CRITICAL_SECTION.DebugInfo`，Wine 只在回報版本低於 6.2 時配置。改：程式資料夾有 `fog.dll` 時回報 `winxp`（`user.reg` 的 `Software\Wine\Version`；`WINE_WINVER=<版本>` 指定、`0` 關）。跑法：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 SAMPLER_ARGS='["-w"]' WINE_COOP_PTHREAD=1`，`run.sh d2 Game.exe`。另需原版 `binkw32.dll`、`ijl11.dll`、`glide3x.dll`。標題約 31 秒後不再上屏、取樣器也收不了尾（要靠外層逾時），未查。

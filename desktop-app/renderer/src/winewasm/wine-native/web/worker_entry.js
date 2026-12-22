@@ -347,6 +347,14 @@ async function runConsole(msg, post) {
       '"Sequencer"="mciseq.dll"\n"AVIVideo"="mciavi32.dll"\n"MPEGVideo"="mciqtz32.dll"\n' +
       '\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Drivers32] 1796898812\n#time=1dd8891e7a17f1c\n' +
       '"cdaudio"="mcicda.dll"\n"CDAudio"="mcicda.dll"\n', 'utf8');
+    // 回報給客體的 Windows 版本（msg.env.WINE_WINVER，例 winxp；'0' 關）。沒指定時，Blizzard 舊遊戲（程式資料夾有 fog.dll，
+    // 如 Diablo II 1.13）用 winxp：它檢查 CRITICAL_SECTION 的除錯資訊，Wine 只在 6.2 以前的版本配置，否則啟動時在 fog.dll 無窮遞迴。
+    if (k === 'user.reg') {
+      let ver = msg.env && msg.env.WINE_WINVER;
+      if (ver === undefined && Object.keys(msg.appFiles || {}).some((n) => n.toLowerCase() === 'fog.dll')) ver = 'winxp';
+      if (ver && String(ver) !== '0' && /^[a-z0-9]+$/.test(ver)) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
+        '\n[Software\\\\Wine] 1796898812\n#time=1dd8891e7a17f1c\n"Version"="' + ver + '"\n', 'utf8');
+    }
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
