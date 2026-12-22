@@ -4,12 +4,16 @@ Usage: python build_dinput8_shim.py [out_dir]"""
 import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORTS = {
-    "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12"],
+    "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12", "GetTickCount@0"],
     "user32": ["GetAsyncKeyState@4", "GetCursorPos@4"],
 }
 EXPORTS = ["DirectInput8Create@20", "DllCanUnloadNow@0",
            "DllGetClassObject@12", "DllRegisterServer@0",
            "DllUnregisterServer@0"]
+# dinput.dll（DirectX 3–7 的舊介面）由同一份原始碼加 -DDI1 建出
+EXPORTS_DI1 = ["DirectInputCreateA@16", "DirectInputCreateW@16", "DirectInputCreateEx@20",
+               "DllCanUnloadNow@0", "DllGetClassObject@12", "DllRegisterServer@0",
+               "DllUnregisterServer@0"]
 def run(args):
     print("+", " ".join(args), flush=True)
     r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=55)
@@ -28,22 +32,24 @@ def main():
         lib = os.path.join(out, "lib" + dll + ".a")
         run(["dlltool", "-m", "i386", "-f", "--32", "-k", "-d", defpath, "-l", lib])
         libs.append("-l" + dll)
-    obj = os.path.join(out, "dinput8_shim.o")
-    run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2",
-         "-march=i586", "-mno-mmx", "-mno-sse", "-mno-sse2",
-         "-Wall", "-c", "-o", obj, os.path.join(HERE, "dinput8_shim.c")])
-    edef = os.path.join(out, "dinput8.def")
-    with open(edef, "w") as f:
-        f.write("LIBRARY dinput8.dll\nEXPORTS\n" + "\n".join(EXPORTS) + "\n")
-    dll = os.path.join(out, "dinput8.dll")
-    run(["ld", "-mi386pe", "--shared", "--kill-at", "-e", "_DllMain@12",
-         "-o", dll, obj, edef, "-L" + out] + libs)
-    data = open(dll, "rb").read()
-    pe = struct.unpack_from("<I", data, 0x3C)[0]
-    machine = struct.unpack_from("<H", data, pe + 4)[0]
-    assert data[:2] == b"MZ" and machine == 0x14C, hex(machine)
-    assert b"DirectInput8Create" in data
-    print(f"OK {dll} size={len(data)} machine=0x{machine:x}")
+    for name, exports, flags, probe in (("dinput8", EXPORTS, [], b"DirectInput8Create"),
+                                       ("dinput", EXPORTS_DI1, ["-DDI1"], b"DirectInputCreateA")):
+        obj = os.path.join(out, name + "_shim.o")
+        run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2",
+             "-march=i586", "-mno-mmx", "-mno-sse", "-mno-sse2", *flags,
+             "-Wall", "-c", "-o", obj, os.path.join(HERE, "dinput8_shim.c")])
+        edef = os.path.join(out, name + ".def")
+        with open(edef, "w") as f:
+            f.write(f"LIBRARY {name}.dll\nEXPORTS\n" + "\n".join(exports) + "\n")
+        dll = os.path.join(out, name + ".dll")
+        run(["ld", "-mi386pe", "--shared", "--kill-at", "-e", "_DllMain@12",
+             "-o", dll, obj, edef, "-L" + out] + libs)
+        data = open(dll, "rb").read()
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        machine = struct.unpack_from("<H", data, pe + 4)[0]
+        assert data[:2] == b"MZ" and machine == 0x14C, hex(machine)
+        assert probe in data
+        print(f"OK {dll} size={len(data)} machine=0x{machine:x}")
     return 0
 if __name__ == "__main__":
     raise SystemExit(main())

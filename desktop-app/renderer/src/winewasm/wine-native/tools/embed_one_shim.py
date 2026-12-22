@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """只替換 ../host_shims.js 裡指定的轉接層（其他轉接層的 out/ 不一定是最新，不要整份重產）。
 
-用法：python embed_one_shim.py <建好的 dll> [<dll> ...]   （以檔名當鍵，必須已在 host_shims.js 裡）
+用法：python embed_one_shim.py <建好的 dll> [<dll> ...]   （以檔名當鍵；沒有的鍵加在表尾）
 """
 import base64, hashlib, os, re, sys
 
@@ -17,7 +17,9 @@ for path in sys.argv[1:]:
     if '\r\n' in src:
         entry = entry.replace('\n', '\r\n')
     src, n = pat.subn(lambda m: entry, src, count=1)
+    if n == 0:   # 新的轉接層：加在表尾
+        src, n = re.subn(r"\r?\n\};\r?\nfunction decode", lambda m: ('\r\n' if '\r\n' in src else '\n') + entry.rstrip('\r\n') + m.group(0), src, count=1)
     if n != 1:
-        sys.exit('host_shims.js 裡找不到 ' + name)
+        sys.exit('host_shims.js 插入失敗：' + name)
     print(name, len(data))
 open(P, 'w', encoding='utf-8', newline='').write(src)

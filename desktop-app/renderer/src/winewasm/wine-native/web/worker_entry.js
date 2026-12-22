@@ -162,7 +162,8 @@ async function runConsole(msg, post) {
   // （usr/lib/wine/i386-windows/<name>），找不到就回 STATUS_NO_SUCH_FILE、不再回退 app 目錄，
   // Storm 因此報「Invalid network provider name」。不覆蓋內建 DLL。
   // §2.225：內嵌 ddraw/dsound shim 覆蓋 app 目錄舊 shim（shim 修復隨 patch 出貨，不再靠手複製）
-  const shimInj = injectHostShims(msg.appFiles || {}, msg.env && msg.env.WINEDLLOVERRIDES);
+  const shimInj = injectHostShims(msg.appFiles || {}, msg.env && msg.env.WINEDLLOVERRIDES,
+    { builtin: !(msg.env && String(msg.env.WINE_HOST_SHIMS) === '0') });   // WINE_HOST_SHIMS=0 關掉內建轉接層
   if (shimInj.replaced.length) post({ type: 'stderr', text: 'SHIM injected ' + shimInj.replaced.join(',') + ' overrides=' + shimInj.overrides + '\n' });
   for (const [k, v] of Object.entries(shimInj.files)) {
     const base = k.split('/').pop();

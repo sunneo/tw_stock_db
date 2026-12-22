@@ -21,6 +21,7 @@ __declspec(dllimport) void* WINAPI HeapAlloc(HANDLE,DWORD,DWORD);
 __declspec(dllimport) BOOL WINAPI HeapFree(HANDLE,DWORD,void*);
 __declspec(dllimport) short WINAPI GetAsyncKeyState(int);
 __declspec(dllimport) BOOL WINAPI GetCursorPos(LONG*);
+__declspec(dllimport) DWORD WINAPI GetTickCount(void);
 #define S_OK 0
 #define S_FALSE 1
 #define E_INVALIDARG ((LONG)0x80070057)
@@ -48,12 +49,16 @@ static const BYTE GUID_KBDEM[16]={0x62,0x2B,0x1D,0x6F,0xA0,0xD5,0xCF,0x11,0xBF,0
 static const BYTE GUID_MOUSEEM[16]={0x63,0x2B,0x1D,0x6F,0xA0,0xD5,0xCF,0x11,0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
 typedef struct Obj{void**vt;LONG ref;int kind;int wide;int devType; /*1 kbd 2 mouse*/
   int acquired;HWND hwnd;DWORD coopFlags;DWORD dataFmtSize;
+  BYTE prev[256];DWORD seq;int di1;
   LONG lastX,lastY;int havePos;DWORD eventCount;}Obj;
 static void*allocObj(void**vt,int kind,int wide){
   Obj*o=HeapAlloc(GetProcessHeap(),8,sizeof(Obj)); if(!o)return NULL;
   z(o,sizeof(Obj)); o->vt=vt; o->ref=1; o->kind=kind; o->wide=wide; return o;}
 static LONG WINAPI unkQI(Obj*o,const BYTE*iid,void**out){
   if(!out)return E_INVALIDARG; *out=NULL;
+#ifdef DI1
+  (void)iid; o->ref++; *out=o; return S_OK;
+#endif
   if(eq16(iid,IID_IUnknown)||(o->kind==1&&(eq16(iid,IID_DI8W)||eq16(iid,IID_DI8A)))
      ||(o->kind==2&&(eq16(iid,IID_DEVW)||eq16(iid,IID_DEVA)))){
     o->ref++; *out=o; return S_OK;}
@@ -94,11 +99,23 @@ static const BYTE dik2vk[256]={
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+/* 延伸鍵（方向鍵、Home 等，掃描碼 0x80 以上）不在上表 */
+static int vkOf(int i){
+  switch(i){
+    case 0x9C:return 0x0D; case 0x9D:return 0xA3; case 0xB5:return 0x6F; case 0xB8:return 0xA5;
+    case 0xC5:return 0x13; case 0xC7:return 0x24; case 0xC8:return 0x26; case 0xC9:return 0x21;
+    case 0xCB:return 0x25; case 0xCD:return 0x27; case 0xCF:return 0x23; case 0xD0:return 0x28;
+    case 0xD1:return 0x22; case 0xD2:return 0x2D; case 0xD3:return 0x2E; case 0xDB:return 0x5B;
+    case 0xDC:return 0x5C;
+  }
+  return dik2vk[i];}
+/* 低位元＝上次查詢後按過：畫面很慢的程式也不會漏掉短按 */
+static void kbdRead(BYTE*k){int i;for(i=0;i<256;i++){int vk=vkOf(i);k[i]=(vk&&(GetAsyncKeyState(vk)&0x8001))?0x80:0;}}
 static LONG WINAPI devGetState(Obj*o,DWORD size,void*out){
   if(!out||!size)return E_INVALIDARG;
   if(o->devType==1){
-    BYTE*k=out; DWORD i,n=size<256?size:256; z(k,size);
-    for(i=0;i<n;i++){int vk=dik2vk[i]; if(vk&&(GetAsyncKeyState(vk)&0x8000))k[i]=0x80;}
+    BYTE k[256]; DWORD i,n=size<256?size:256; z(out,size); kbdRead(k);
+    for(i=0;i<n;i++)((BYTE*)out)[i]=k[i];
     return S_OK;}
   /* DIMOUSESTATE(16)/STATE2(20): lX,lY,lZ,rgbButtons[4/8] */
   LONG*m=out; z(out,size);
@@ -114,8 +131,16 @@ static LONG WINAPI devGetState(Obj*o,DWORD size,void*out){
                  if(GetAsyncKeyState(0x06)&0x8000)b[5]=0x80;}}
   return S_OK;}
 static LONG WINAPI devGetData(Obj*o,DWORD objSize,void*out,DWORD*count,DWORD flags){
-  (void)o;(void)objSize;(void)out;(void)flags;
-  if(count)*count=0; return S_OK; /* buffered events not fed yet */}
+  if(!count)return E_INVALIDARG;
+  DWORD cap=*count,n=0; *count=0;
+  if(o->devType!=1||objSize<16)return S_OK; /* 滑鼠緩衝事件未供應 */
+  BYTE k[256]; int i; kbdRead(k);
+  for(i=0;i<256;i++){ if(k[i]==o->prev[i])continue;
+    if(n>=cap)break;
+    if(out){BYTE*e=(BYTE*)out+n*objSize; z(e,objSize);
+      ((DWORD*)e)[0]=i; ((DWORD*)e)[1]=k[i]; ((DWORD*)e)[2]=GetTickCount(); ((DWORD*)e)[3]=++o->seq;}
+    n++; if(!(flags&1))o->prev[i]=k[i]; } /* DIGDD_PEEK=1 */
+  *count=n; return S_OK;}
 static LONG WINAPI devSetFmt(Obj*o,const DWORD*fmt){
   if(!fmt)return E_INVALIDARG; o->dataFmtSize=fmt[0]; return S_OK;}
 static LONG WINAPI devSetEvent(Obj*o,HANDLE ev){(void)o;(void)ev;return S_OK;}
@@ -222,6 +247,22 @@ LONG WINAPI DirectInput8Create(HANDLE inst,DWORD ver,const BYTE*riid,void**out,v
   initDiVt();
   Obj*o=allocObj(diVt,1,wide); if(!o)return E_FAIL;
   *out=o; return S_OK;}
+#ifdef DI1
+/* dinput.dll（DirectX 3–7）：裝置虛擬表與 8 版相同（前段一致），工廠表第 8 格起不同 */
+static void*di1Vt[10];
+static LONG WINAPI di1FindDevice(Obj*o,const BYTE*cls,const void*name,BYTE*outGuid){return diFindDevice(o,cls,name,outGuid);}
+static LONG WINAPI di1CreateDeviceEx(Obj*o,const BYTE*guid,const BYTE*riid,void**out,void*unk){
+  (void)riid; return diCreateDevice(o,guid,out,unk);}
+static LONG makeDI1(int wide,void**out){
+  if(!out)return E_INVALIDARG; *out=NULL; initDiVt();
+  int i; for(i=0;i<8;i++)di1Vt[i]=diVt[i];
+  di1Vt[8]=(void*)di1FindDevice; di1Vt[9]=(void*)di1CreateDeviceEx;
+  Obj*o=allocObj(di1Vt,1,wide); if(!o)return E_FAIL; o->di1=1; *out=o; return S_OK;}
+LONG WINAPI DirectInputCreateA(HANDLE inst,DWORD ver,void**out,void*unk){(void)inst;(void)ver;(void)unk;return makeDI1(0,out);}
+LONG WINAPI DirectInputCreateW(HANDLE inst,DWORD ver,void**out,void*unk){(void)inst;(void)ver;(void)unk;return makeDI1(1,out);}
+LONG WINAPI DirectInputCreateEx(HANDLE inst,DWORD ver,const BYTE*riid,void**out,void*unk){
+  (void)inst;(void)ver;(void)unk; return makeDI1(riid&&(riid[0]&1),out);} /* IID 末位奇數＝W */
+#endif
 LONG WINAPI DllCanUnloadNow(void){return S_FALSE;}
 LONG WINAPI DllGetClassObject(const BYTE*clsid,const BYTE*riid,void**out){
   if(!clsid||!riid||!out)return E_INVALIDARG; *out=NULL;
