@@ -163,6 +163,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     try { return fn(); } finally { if (sp.value !== saved) sp.value = saved; }
   };
   const modOf = (x) => { let b = x & ~0xffff; for (let k = 0; k < 600 && b > 0x10000; k++, b -= 0x10000) if (cpu.dv.getUint16(b, true) === 0x5a4d) { let n = ''; try { const pe = b + cpu.dv.getUint32(b + 0x3c, true), ex = b + cpu.dv.getUint32(pe + 0x78, true); n = Buffer.from(new Uint8Array(cpu.dv.buffer, b + cpu.dv.getUint32(ex + 12, true), 16)).toString('latin1').split('\0')[0]; } catch (_) {} return n + '+0x' + (x - b).toString(16); } return '?'; };
+  let pendingDispatch = null;   // 例外分派器位址：目前的系統呼叫返回時改跳到它（見 callUserExceptionDispatcher）
   let cbActive = null;          // 進行中的 KeUserModeCallback（巢狀執行 PE 側的 KiUserCallbackDispatcher）
   let startThread = null;       // signal_start_thread 的參數（entry、peb、suspend、teb）：Unix 側完成行程初始化後要啟動的執行緒
   const HANDLERS = {
@@ -636,6 +637,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // §2.180 modal poll 是 dialog paint 後唯一還在跑的宿主節點：surface 變了才 re-flush（unix_host 內節流 300ms）
       if (unix && unix.ctx.reflushGuiIfChanged) { const rt0 = performance.now(); hostStats.guiReflush = (hostStats.guiReflush || 0) + unix.ctx.reflushGuiIfChanged(); hostStats.peekReflushMs += performance.now() - rt0; }
     }   // NtUserPeekMessage 分布（§2.174 量測）＋ §2.180 GUI re-flush
+    if (pendingDispatch !== null) { const to = pendingDispatch; pendingDispatch = null; if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: null }); return to; }   // 例外：跳到 KiUserExceptionDispatcher
     // 原生不會為不返回的呼叫（NtTerminateProcess、NtContinue）記錄 Ret，對應回 status: null
     if (tsink && traced) tsink.emit({ layer: 'nt-', name, status: (r.halt || r.jump !== undefined) ? null : (r.status >>> 0) });
     if (r.halt) return X.HALT;      // 行程結束：執行停在返回哨兵
@@ -777,11 +779,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       dv.setUint32(stack, recData, true); dv.setUint32(stack + 4, ctxData, true);
       if (process.env.EXCDBG) console.log('EXC dispatch code=0x' + (dv.getUint32(recData, true) >>> 0).toString(16) + ' addr=0x' + (dv.getUint32(recData + 12, true) >>> 0).toString(16) + ' espCtx=0x' + espCtx.toString(16) + ' stack=0x' + stack.toString(16));
       if (process.env.EXCDBG) { const hx = (v) => '0x' + (v >>> 0).toString(16); console.log('EXC teb excList=' + hx(dv.getUint32(TEB, true)) + ' stackBase=' + hx(dv.getUint32(TEB + 4, true)) + ' stackLimit=' + hx(dv.getUint32(TEB + 8, true)) + ' ctx ebp=' + hx(dv.getUint32(ctxData + 0xb4, true)) + ' eip=' + hx(dv.getUint32(ctxData + 0xb8, true)) + ' eflags=' + hx(dv.getUint32(ctxData + 0xc0, true)) + ' esp=' + hx(dv.getUint32(ctxData + 0xc4, true)) + ' fsBase=' + hx(S[20])); let fr = dv.getUint32(TEB, true) >>> 0; for (let i = 0; i < 32 && fr !== 0xffffffff && fr !== 0; i++) { console.log('EXC frame[' + i + '] @' + hx(fr) + ' prev=' + hx(dv.getUint32(fr, true)) + ' handler=' + hx(dv.getUint32(fr + 4, true)) + ' w2=' + hx(dv.getUint32(fr + 8, true)) + ' w3=' + hx(dv.getUint32(fr + 12, true))); fr = dv.getUint32(fr, true) >>> 0; } console.log('EXC chain end=' + hx(fr)); console.log('EXC regs ' + Array.from({ length: 8 }, (_, i) => hx(S[i])).join(' ')); const sw = []; for (let o = 0; o < 0x200; o += 4) sw.push(hx(dv.getUint32(espCtx + o, true))); console.log('EXC stack@espCtx ' + sw.join(' ')); }
+      // 不巢狀執行：只擺好堆疊，目前這個系統呼叫返回時跳到分派器（和 NtContinue 同一招）。以前在這裡同步跑
+      // dispatcher 直到行程結束，例外一旦被接住，整個程式就在巢狀迴圈裡跑：主迴圈不再讓出，計時器、輸入、
+      // 協作執行緒全部停擺（Diablo II 標題畫面後停住的原因）。
       S[4] = stack;
-      const r = cpu.runSlice(pDisp, 0x3fffffff);
-      if (process.env.EXCDBG) { const hx = (v) => '0x' + (v >>> 0).toString(16); console.log('EXC after reason=' + r.reason + ' recFlags=' + hx(dv.getUint32(recData + 4, true)) + ' ctx ebp=' + hx(dv.getUint32(ctxData + 0xb4, true)) + ' eip=' + hx(dv.getUint32(ctxData + 0xb8, true)) + ' esp=' + hx(dv.getUint32(ctxData + 0xc4, true)) + ' tebExcList=' + hx(dv.getUint32(TEB, true))); }
-      if (r.reason === 'halt') throw new Error('exit(' + ((exitCode === null ? 0 : exitCode) >>> 0) + ')');
-      throw new Error('KiUserExceptionDispatcher 未以 halt 結束：' + r.reason + ' eip 0x' + (r.eip >>> 0).toString(16));
+      pendingDispatch = pDisp;
     };
     // 視窗表面 flush（wasmdrv.c）：{ hwnd, x, y, w, h, sw, sh, bits(BGRA, sw*sh*4) }；opts.onGuiFlush 接到畫布，GUIDBG 印出摘要
     unix.ctx.onGuiFlush = (f) => {
