@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "note": "Own-built Wine host shim DLLs (sources: desktop-app/renderer/src/winewasm/wine-native/tools/*-shim, MIT)",
+  "files": {
+    "ddraw.dll": {
+      "path": "ddraw-c4b8311f9b7b.dll",
+      "size": 106304,
+      "md5": "c4b8311f9b7bfbfb9b8ca40a5ce8ca79",
+      "sha256": "cf9c2f2d545ac685314cbb4cd708258fb83ffde3e1b539d4f2d0836ca1471b6f"
+    },
+    "dsound.dll": {
+      "path": "dsound-9ebc7697a915.dll",
+      "size": 20521,
+      "md5": "9ebc7697a915dbd23d32c57be983677c",
+      "sha256": "0f2aa802f6aa52aa444aefc71698cf7d559b637d1ece86b86de48f0f4a9a4637"
+    },
+    "d3d8.dll": {
+      "path": "d3d8-d47e60fce081.dll",
+      "size": 75972,
+      "md5": "d47e60fce0815ea6852351b04d145672",
+      "sha256": "700516be79c84490810677a22f7e9dcb6966e3b2dc0525dbb7af81b0b7925630"
+    },
+    "d3d9.dll": {
+      "path": "d3d9-72bbf6137abe.dll",
+      "size": 88366,
+      "md5": "72bbf6137abe6062ad99bb04855fd428",
+      "sha256": "59fab1165a1e62d7215e6b46b7e3316a306a6fb3f4f51bfa3a410ba23516ab7c"
+    },
+    "opengl32.dll": {
+      "path": "opengl32-15ebc3fe318d.dll",
+      "size": 206910,
+      "md5": "15ebc3fe318da394c5130fa5340ff3ec",
+      "sha256": "68a39811c6bee1908206560f70b40fd4b7f298946f4ed92c32aa5959e6ad46f4"
+    },
+    "dxgi.dll": {
+      "path": "dxgi-e8b48ffdf7e0.dll",
+      "size": 18858,
+      "md5": "e8b48ffdf7e01155800443142c4fe6ba",
+      "sha256": "d6e2a293fbe4436dad9e0c15dd9dfe1b1566a03bae5ac6f6ce2bcead0dbe2ec4"
+    },
+    "dinput8.dll": {
+      "path": "dinput8-32ac61d29464.dll",
+      "size": 16621,
+      "md5": "32ac61d294644c91866b2f33164608ad",
+      "sha256": "e15a7ddc0923f041a44e8f6c8f50bd09c38c3c6dfea3982324ee8455873af145"
+    },
+    "d3d10.dll": {
+      "path": "d3d10-4742f5c2c271.dll",
+      "size": 45062,
+      "md5": "4742f5c2c2713f80c50dcadc76599cbc",
+      "sha256": "47c9419cbc7de62d18aa754ba73f80ec9eece46f5124253173c0a896f973fcbd"
+    },
+    "dmusic.dll": {
+      "path": "dmusic-86c6965a3121.dll",
+      "size": 28165,
+      "md5": "86c6965a312101fcadb11f3c7017d4d3",
+      "sha256": "70fe6f849f5c06b2b546465d6e1df3bb8d5cfce1fbb08a9d8ae4d90b7ffd70a0"
+    },
+    "quartz.dll": {
+      "path": "quartz-e3726940381f.dll",
+      "size": 35564,
+      "md5": "e3726940381ff64813b13a3b0a71fea0",
+      "sha256": "a1fe02f09f9fc3b9ca66cc95c76171adf71d14ec6513e47a7a000a8011f5f4f0"
+    },
+    "dpnet.dll": {
+      "path": "dpnet-6655e56ddfa2.dll",
+      "size": 28363,
+      "md5": "6655e56ddfa24d4f8d58046e660cedd3",
+      "sha256": "0efa600043017fe0d73181d70e30164abc7df02e88550d1f25cde58bd5fa285f"
+    },
+    "xinput1_3.dll": {
+      "path": "xinput1_3-ad7f8d732c21.dll",
+      "size": 5857,
+      "md5": "ad7f8d732c21b07b9f77d75666c359fd",
+      "sha256": "804fb4ae40180e1c2c16be5088113bc1642922323fb13f322166e2b230c2ab8f"
+    },
+    "xinput9_1_0.dll": {
+      "path": "xinput9_1_0-dd026a78b49a.dll",
+      "size": 5857,
+      "md5": "dd026a78b49abf098345ed38eaa87ecb",
+      "sha256": "153dde17bf3d18855bbcc17348a7b031262263b1bf2d116b5fa73424542b7cb8"
+    },
+    "xinput1_4.dll": {
+      "path": "xinput1_4-7ae0cf1014a3.dll",
+      "size": 5857,
+      "md5": "7ae0cf1014a3536229ca166a6280dee4",
+      "sha256": "3e9cd7be69cc352a8fbc4422825a98b0095af16ae10cd49c11e630b1dce4e4b8"
+    },
+    "dsetup.dll": {
+      "path": "dsetup-fd700266ce6c.dll",
+      "size": 7132,
+      "md5": "fd700266ce6c6ac76e54917b6ef16105",
+      "sha256": "200438ce3578d7ac9d9461828e82370a2557cd75c17b01dced33d414d949ab7a"
+    },
+    "dsetup32.dll": {
+      "path": "dsetup32-8380c63d1625.dll",
+      "size": 7132,
+      "md5": "8380c63d162561904d118a6c827abe6f",
+      "sha256": "d3f3984555df270ce44e4d56070a7a4fb311259d469c2b7319a44ef725835980"
+    },
+    "d3dxof.dll": {
+      "path": "d3dxof-d02563ce244a.dll",
+      "size": 27104,
+      "md5": "d02563ce244a689f93fdf13a3139696c",
+      "sha256": "51ff8249f00c83a117f19eb3243026f0eb760ada41f562d5e0aae37d91b00fcb"
+    },
+    "dplayx.dll": {
+      "path": "dplayx-12c6e7557de0.dll",
+      "size": 28734,
+      "md5": "12c6e7557de0c7b7bf417f2e77e8219c",
+      "sha256": "ea61faa20c66e38dda17a6a0e94775e649203ee53fa613f47401e9129cdf3d17"
+    },
+    "dinput.dll": {
+      "path": "dinput-64cbfa888dc7.dll",
+      "size": 18287,
+      "md5": "64cbfa888dc7c63d8b8063423c11c4c5",
+      "sha256": "0f7d63db97175f37cb7a4686ba56b61b76f81d82df212f49ed29e4dc0a2b139b"
+    }
+  }
+}
