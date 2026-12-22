@@ -5585,6 +5585,7 @@
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
     mix(cpu.maxCblocks == null ? 96 : cpu.maxCblocks);   // §2.431 collect 上限 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.optCapInstr == null ? 512 : cpu.optCapInstr | 0);   // S2.732/736 optimizing instr cap knob in key (default 512)
     mix(cpu.sbCondMin == null ? 16 : cpu.sbCondMin);   // §2.321 熱方向拉直門檻 knob 入 key（profile 內容不入 key：正確性不依賴預測，同 pgoWeights）
     mix(Math.round((cpu.sbCondSkew == null ? 0.9 : cpu.sbCondSkew) * 1000));
     mix(cpu.rpCross === 0 ? 0 : 1);   // §2.296 regpromo 跨指令 EA CSE knob 入 key
@@ -5806,7 +5807,7 @@
         if (!cpu.stats.jitBfs) cpu.stats.jitBfs = {};
         const c = cpu.stats.jitBfs.tiered || (cpu.stats.jitBfs.tiered = { composites: 0, blocks: 0, instrs: 0, hit: 0, decline: 0, saved: 0 });
         if (tier === 'baseline') { c.baseline = (c.baseline || 0) + 1; c.baselineBytes = (c.baselineBytes || 0) + bytes.length; c.saved++; }
-        else { c.optimizing = (c.optimizing || 0) + 1; c.optimizingBytes = (c.optimizingBytes || 0) + bytes.length; }
+        else { c.optimizing = (c.optimizing || 0) + 1; c.optimizingBytes = (c.optimizingBytes || 0) + bytes.length; const oh = c.optHist || (c.optHist = {}); const ob = bytes.length < 16384 ? '<16K' : bytes.length < 65536 ? '16-64K' : bytes.length < 262144 ? '64-256K' : bytes.length < 1048576 ? '256K-1M' : '>=1M'; const oe = oh[ob] || (oh[ob] = { n: 0, bytes: 0, instrs: 0 }); oe.n++; oe.bytes += bytes.length; oe.instrs += meta.ninstr || 0; if (bytes.length > (c.optMaxBytes || 0)) { c.optMaxBytes = bytes.length; c.optMaxInstrs = meta.ninstr || 0; c.optMaxBlocks = blocks.size; } } // S2.730 opt size hist (stats only)
       }
       // §2.286 baseline 不發佈串接（分派器要計 hits 觸發升級）；optimizing 照常發佈覆蓋同 slot。
       return meta;
@@ -5924,7 +5925,26 @@
             capped.extWhy = blocks.extWhy ? new Map(blocks.extWhy) : null;
             if (capped.extWhy) for (const be of blocks.keys()) if (!capped.has(be)) capped.extWhy.set(be, 'CapTier');
             blocks = capped;
-          } else if (tieredOn) tier = 'optimizing';
+          } else if (tieredOn) {
+            tier = 'optimizing';
+            // S2.732 optCapInstr (S2.736 default 512, explicit 0=off): r731 optHist showed
+            // 91/233 optimizing composites >256K bytes = 77.7% of output, bytes/instr grows
+            // superlinearly; truncate collect BFS prefix to cap instr (baseline capped shape,
+            // much larger budget), uncovered successors dispatch/compile on their own, chain
+            // still published. extWhy CapOpt; stats optCapTrunc/optCapDroppedInstr.
+            const ocap = cpu.optCapInstr == null ? 512 : cpu.optCapInstr | 0;   // S2.736 default 512 (WinQuake busy -3~6%/optBytes -18~20% r732-733, cap768 worse r734, Diablo neutral r735); explicit 0=off
+            if (ocap > 0 && ni > ocap) {
+              const capped = new Map(); let cum = 0;
+              for (const [be, sc] of blocks) {
+                if (capped.size && cum >= ocap) break;
+                capped.set(be, sc); cum += sc.instrs.length;
+              }
+              capped.extWhy = blocks.extWhy ? new Map(blocks.extWhy) : null;
+              if (capped.extWhy) for (const be of blocks.keys()) if (!capped.has(be)) capped.extWhy.set(be, 'CapOpt');
+              if (cpu.stats) { cpu.stats.optCapTrunc = (cpu.stats.optCapTrunc || 0) + 1; cpu.stats.optCapDroppedInstr = (cpu.stats.optCapDroppedInstr || 0) + (ni - cum); cpu.stats.optCapKeptInstr = (cpu.stats.optCapKeptInstr || 0) + cum; }
+              blocks = capped;
+            }
+          }
         }
       }
       const tCollect = nowMs();

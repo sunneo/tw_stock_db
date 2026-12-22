@@ -54,6 +54,28 @@ class MemProvider {
 const liveQueue = [];
 function pushLiveInput(ev) { liveQueue.push(ev); }
 
+// §2.727 gui_frame buffer pool (worker side, opt-in by host): each frame allocs a fresh
+// Uint8Array and transfers it; first-touch/GC on the new pages costs ~0.6ms@640x512,
+// ~1.3ms@1024x768 per frame (r724 bench), while reuse+structuredClone does not pay
+// (r725). If the host returns used buffers via {type:'gui_frame_return', buffer}
+// (transfer back after putImageData), onGuiFlush reuses exact-size buffers from this
+// pool instead of allocating. Host never returning = pool stays empty = old behaviour.
+// Convert writes every byte of w*h*4, so stale contents never leak into a frame.
+// Caps: 4 buffers per size, 8 sizes (dirty rects vary; bound retained memory).
+const guiBufPool = new Map();   // byteLength -> ArrayBuffer[]
+function pushGuiFrameReturn(buf) {
+  if (!buf || typeof buf.byteLength !== 'number' || buf.byteLength === 0 || (buf.byteLength & 3)) return;
+  let a = guiBufPool.get(buf.byteLength);
+  if (!a) { if (guiBufPool.size >= 8) return; a = []; guiBufPool.set(buf.byteLength, a); }
+  if (a.length >= 4) return;
+  a.push(buf);
+  const ps = globalThis.__winePresentStats; if (ps) ps.poolReturn = (ps.poolReturn || 0) + 1;
+}
+function takeGuiBuffer(n) {
+  const a = guiBufPool.get(n);
+  return a && a.length ? a.pop() : null;
+}
+
 // 共享記憶體輸入環（有 SharedArrayBuffer 時用）：客體阻塞等待時 Worker 收不到 postMessage，主執行緒改寫進這塊記憶體並 Atomics.notify，
 // 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
 const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char'];
@@ -112,6 +134,7 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_CURSOR_CACHE_MS) process.env.WINE_CURSOR_CACHE_MS = msg.env.WINE_CURSOR_CACHE_MS;
   if (msg.env && msg.env.WINE_PROP_FAST) process.env.WINE_PROP_FAST = msg.env.WINE_PROP_FAST;
   if (msg.env && msg.env.WINE_SHAPE_TRACE) process.env.WINE_SHAPE_TRACE = msg.env.WINE_SHAPE_TRACE;
+  if (msg.env && msg.env.WINE_NATIVE_SCREEN) process.env.WINE_NATIVE_SCREEN = msg.env.WINE_NATIVE_SCREEN;   // §2.721 native screen 覆寫（'0'/'off' 關預設開；winecfg 繪圖加速開關）
   if (msg.env && msg.env.WINE_MIRROR_SNAP) process.env.WINE_MIRROR_SNAP = msg.env.WINE_MIRROR_SNAP;
   if (msg.env && msg.env.WINE_SHARED_HOT_BYTES) process.env.WINE_SHARED_HOT_BYTES = msg.env.WINE_SHARED_HOT_BYTES;   // §2.252 sharedSync 熱區
   if (msg.env && msg.env.WINE_CALLONE_TRACE) process.env.WINE_CALLONE_TRACE = msg.env.WINE_CALLONE_TRACE;
@@ -391,12 +414,12 @@ async function runConsole(msg, post) {
     live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
-    screen: msg.screen || [1024, 768],
+    screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
     onGuiWindow: (f) => post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }),
     onGuiFlush: (f) => {
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
-      const _ps = globalThis.__winePresentStats || (globalThis.__winePresentStats = { frames: 0, px: 0, fullPx: 0, bytes: 0, convertMs: 0, maxMs: 0, bySize: {}, byHwnd: {}, presentMode: msg.presentMode || null, seenMain: false, seenSub: false, suppressed: 0, suppressedPx: 0, blankFrames: 0, suppressedBlank: 0, sentBlank: 0, lastContentMain: -1e9, lastContentSub: -1e9, blankDiag: {} });
+      const _ps = globalThis.__winePresentStats || (globalThis.__winePresentStats = { frames: 0, px: 0, fullPx: 0, bytes: 0, convertMs: 0, maxMs: 0, bySize: {}, byHwnd: {}, presentMode: msg.presentMode || null, seenMain: false, seenSub: false, suppressed: 0, suppressedPx: 0, blankFrames: 0, suppressedBlank: 0, sentBlank: 0, lastContentMain: -1e9, lastContentSub: -1e9, blankDiag: {}, lastPresentT: 0, gapN: 0, gapMs: 0, gapMaxMs: 0, gapHist: {} });   // r740 gap hist
       // presentMode knob (default off, zero behavior change): 'main' keeps only the
       // screen-sized surface, 'native' keeps only sub-screen surfaces. Suppression
       // starts only after BOTH classes were seen, so single-window apps are untouched.
@@ -434,7 +457,9 @@ async function runConsole(msg, post) {
         } else if (_ps.seenMain && _ps.seenSub && ((msg.presentMode === 'main') !== _isMain)) { _ps.suppressed++; _ps.suppressedPx += f.w * f.h; return; }
       }
       const _pt0 = performance.now();
-      const rgba = new Uint8Array(f.w * f.h * 4);
+      const _pooled = takeGuiBuffer(f.w * f.h * 4);   // §2.727 host-returned buffer reuse
+      if (_pooled) _ps.poolHit = (_ps.poolHit || 0) + 1; else _ps.poolMiss = (_ps.poolMiss || 0) + 1;
+      const rgba = _pooled ? new Uint8Array(_pooled) : new Uint8Array(f.w * f.h * 4);
       // BGRA->RGBA as Uint32 R/B swap (little-endian): ~0.9ms/frame faster
       // than the per-byte loop at 640x482, more at 1024x768 (bench 341).
       // Fall back to bytes if the view is not 4-byte aligned.
@@ -460,7 +485,7 @@ async function runConsole(msg, post) {
       } else {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
-      { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; }
+      { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; if (_ps.lastPresentT) { const _gap = _pt0 - _ps.lastPresentT; _ps.gapN++; _ps.gapMs += _gap; if (_gap > _ps.gapMaxMs) _ps.gapMaxMs = _gap; const _gk = _gap < 8 ? '<8' : _gap < 16 ? '8-16' : _gap < 33 ? '16-33' : _gap < 66 ? '33-66' : _gap < 125 ? '66-125' : _gap < 250 ? '125-250' : '250+'; _ps.gapHist[_gk] = (_ps.gapHist[_gk] || 0) + 1; } _ps.lastPresentT = _pt0; }
       post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
@@ -492,4 +517,4 @@ async function runConsole(msg, post) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput };
+module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn };

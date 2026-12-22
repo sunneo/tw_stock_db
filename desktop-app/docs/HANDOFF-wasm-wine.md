@@ -5446,3 +5446,109 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 ## §2.612 deploy v817 發布紀錄（2026-12-22）
 
 - 已發布 v817：desktop-app 415cc8a23、desktop-app-patch b54466dac、manifest.v2 817、notes 已輸入檢查更新介面。deploy clone muse-wine-deploy-v814（遠端原 v816）。texgen 真套用 guest 驗證通過並含於本版。
+
+## §2.613 post-v817 功能補齊累積段（2026-12-22，deploy 前記錄，未發布）
+
+結論：v817（§2.612）之後依 Gage 定序把 DirectX／OpenGL／DirectSound／DirectInput 等功能面補齊，全部 guest 自檢通過並嵌入 host_shims（18 條目），但**尚未 commit／deploy**；deploy 需 Gage 在場 attended allow 批次（他已預先同意這次發布，排程不 deploy）。deploy 後轉效能線：繪圖加速為主（先量 Freedoom/Doom 每幀成本分布），加速預設開＋winecfg 可調，圖層 3D 化為 experimental、預設關。
+
+| 面 | 狀態 | 驗證 | 誠實缺口 |
+|---|---|---|---|
+| D3D8 | device vt 0–96 實作 | guest 自檢過 | caps 全零；VS/PS 只儲存不執行 |
+| D3D9 | vt119、caps 填值、Create9Ex/Device9Ex | guest 約 109 檢查過 | shader 只儲存不執行 |
+| OpenGL 1.2–1.5 | 主線＋multitexture/COMBINE/cube map/DXT、mip level 建模＋GENERATE_MIPMAP 真生成、VBO、occlusion query，版本字串 1.5 | guest 自檢過（含四象限像素核對） | 1.2 imaging subset 未做；軟體光柵慢 |
+| DXGI | factory/adapter/output/swapchain、軟體 backbuffer Present | guest 自檢過 | DXGI 1.2+、shared handle 未做 |
+| D3D10 | Draw／depth／stencil／texture／blend／rasterizer state／depth clipping／clip-space／透視插值 | examples 9/9 | 軟體光柵慢；shader 執行面有限 |
+| DirectInput8 | 落地 | examples 27/0 | — |
+| DirectMusic | 落地 | examples 52/52 | — |
+| DirectShow（quartz） | 最小面 | examples 45/0 | 無 decode |
+| DirectPlay（dpnet）＋舊版 dplayx | 最小面＋IDirectPlay4 | dpnet 66/66、dplayx 48/0 | 無網路傳輸 |
+| XInput | 落地 | examples 23/0 | — |
+| DirectSetup | 落地 | examples 24/0 | — |
+| DirectXFile（d3dxof） | 落地 | guest 54/0 | — |
+| DirectSound／DDraw | 既有面（v817 前已在） | 隨 host_shims 嵌入 | host 增益 knob 接線待批次 |
+
+| 項目 | 內容 |
+|---|---|
+| host_shims | 18 條目（ddraw/dsound/d3d8/d3d9/opengl32/dxgi/dinput8/d3d10/dmusic/quartz/dpnet/xinput×3/dsetup×2/d3dxof/dplayx），1067667B md5 3ae720a21305（r692 核對） |
+| examples/wine 矩陣 | d3d8 30/0、dxgi 6/6、d3d10 9/9、dinput8 27/0、dmusic 52/52、quartz 45/0、dpnet 66/66、xinput 23/0、dsetup 24/0；GL/D3D9 動畫軟體光柵慢 |
+| 已修 bug | D3D10 Present tick-mirror 覆寫（mirror page 0xf00000 保留） |
+| deploy 待辦 | BRIDGE/fetch 查 remote 版號、version=remote+1、publish.sh --no-web -m 誠實 notes、manifest md5 驗證；commit 只含 wine 範圍、不碰他人未 commit 檔 |
+| deploy 後效能線 | 先量 Freedoom/Doom 每幀成本分布（軟體渲染 vs palette vs present vs JIT escape），同條件 A/B 秒數決定 WebGL 呈現或通用 column/span idiom 改寫；加速 winecfg 可調、預設開；3D 化 experimental 預設關 |
+| 待批次（host UI） | 增益／overlay／winecfg 宿主接線（host 檔為他人未 commit 檔） |
+
+## §2.614 post-v817 效能線與 pattern 置換累積段（2026-12-22 r694–r766，未發布、未接 runtime）
+
+結論：功能補齊（§2.613）後轉效能線，方向經 Gage 多次校正後收斂為「找繪圖 pattern/idiom 並置換到宿主 GPU／快路徑」，不是微調 guest 軟體光柵（那只是功能期正確性 baseline/fallback）。lli 側天花板已實測成立，D3D9 指令 trace→replay→分類→ring 規格整鏈離線閉合；但 ring 轉發與 idiom matcher 都**尚未接進 runtime**，真 GPU 秒數**尚未量到**，deploy 仍待 Gage attended allow 批次（預先同意仍在，排程不 deploy）。
+
+### 方向校正（Gage，依序）
+
+| 時間 | 校正 | 落實 |
+|---|---|---|
+| 13:56–14:00 | 補齊後 deploy、效能線看繪圖加速、加速 winecfg 可調預設開、3D 化 experimental 預設關 | deploy 延後（15:20「晚點再 deploy」），效能線先行 |
+| 18:50–18:58 | D3D 理想應趨近 0.022s/幀（nbody3d_cl 基準）；llc 對照組要有 d2d/d3d/ogl＋OpenCL/KIR；host（web）準備 DDraw/D2D/D3D 接線 API；找 pattern 置換、不要停在軟體渲染；OpenCL/KIR 不是 wasm CPU | cube 對照組、host_graphics_api 骨架、後端層級標籤修正 |
+| 19:00 | DirectX 優化先做、確認 lli 能趨近才算拿到天花板 | cube_d3d pattern 改寫實測 |
+| 20:06–20:10 | Diablo 不用 DDraw Blt 是已知事實；要找繪圖 idiom 改寫；流程是錄指令→離線寫 idiom 改寫驗證→再放 runtime | trace/replay/classifier/ring 規格鏈 |
+
+### lli 天花板與對照組（examples/llc/gpgpu）
+
+| 範例 | 後端層級 | ms/幀 | 備註 |
+|---|---|---:|---|
+| cube_d3d（pattern 改寫版） | wasm CPU | 暖機約 4.6、獨立複測 5.075 | 舊版逐像素 81.8–90.267；span fill＋邊函數解 span（只著色約 39%）＋增量插值＋fptosi 取代 floor；checksum 差 -2/幀（捨入），差異像素 ≤6/307200 |
+| cube_opencl | host JS 後備（code=2） | 約 24.9 | 二維 NDRange 不符 KIR 一維派送；真 GPU 未驗證 |
+| cube_kir | host JS 後備（KIR runJs） | 約 22.9 | 先前 BACKEND code=1 為 harness 注入 runJs 誤標，已修正檔頭/README |
+| cube_d2d / cube_ogl | wasm＋SDL2/WebGL2 呈現 | 未量 | 需 JSPI/Electron，sandbox 跑不起來 |
+| nbody3d_cl（基準） | 真環境 WebGPU/WebGL2-KIR | 22（Gage 真環境數字） | 此環境未複現；真機入口 ai-temp/cube_backend.eval.js＋FA_EVAL_GL=gpu |
+
+判讀：cube 工作量遠小於 nbody，D3D 形狀用正確 pattern 時 CPU 側天花板已低於 22ms，GPU 接線只會更低；Wine D3D8 shim 約 1627ms/幀與天花板差約 350 倍，差距在 guest JIT 軟體光柵＋present 路徑。產品預設啟動帶 --disable-gpu，FA_EVAL_GL=gpu 才是真 GPU 基準，swiftshader 為軟體 GL 不可冒充。
+
+### 效能線已落地（worker 側，未發布）
+
+| 項目 | 結果 | 誠實邊界 |
+|---|---|---|
+| present 成本分布 | WinQuake convert 佔 busy 0.57%、Diablo 約 4.5%（1.52–1.58ms/幀）；大頭是 guest 渲染＋JIT 編譯（compileMs 約 busy 29–35%） | convert 只量宿主 BGRA→RGBA |
+| native 解析度注入 | 預設開（env/opts 可關）；Diablo 主 surface 640 原生、convert/幀 2.61→1.61ms、stretch/call 3.01→2.01ms，兩組 A/B 機制成立 | 宿主目前傳 screen 1024x768，需宿主傳遊戲原生尺寸才生效（待批次） |
+| buffer pool receiver | §2.727 落地、零差異驗證（poolMiss/Hit/Return=66/0/0） | 宿主未回傳 buffer，pool 恆空；present 合併＋回傳待批次 |
+| optCapInstr 512 | 翻產品預設（WinQuake busy -3–6%、Diablo 中性；cap768 排除） | 明確設 0 仍可關 |
+| batchCompile | 實測有害（編譯塊 4.5x、compileMs +84%、busy +13%），維持 opt-in 預設關 | 修法方向：只合併已過門檻的塊 |
+| warm-start | 快取 busy -18%、compileMs -53%；lazy preload 為成本搬移，線已關 | 真剩餘成本為快取模組重編約 1.3–1.5s |
+| JIT 完整性盤點 | compile 失敗 0、escapes ≤0.22%；效能頭是編譯產出成本（genMs 64–74%） | x87 超越函數/SSE 缺口為完整性項非效能主線 |
+| Diablo town 凍結疑雲 | 證實為 sampler harness stdout PIPE 假象，改重導向檔案後三跑正常，town median 0.042–0.045s/幀 | pipe 機制未完全證明；harness 必須重導向檔案 |
+| ARB 別名入口 | opengl32 補 42 個 ARB 別名＋wglGetProcAddress 去後綴重查，gl1315 VBO 實呼叫 PASS | 先前宣稱支援但 ARB 名查詢回 NULL |
+
+### Pattern 目錄與統一演算法（收斂文件 pattern-convergence-2026-12-22）
+
+| # | Pattern | 改寫 | 等價證據 | 狀態 |
+|---|---|---|---|---|
+| P1 | D3D textured triangle（每幀 1 DrawUP/12 prims） | 32px span＋增量定點＋紋理直取，或 WebGL2 轉發 | span=32 差 0px/307200；分類器 20 突變正確 fallback | 離線通過，未接 runtime |
+| P2 | GL VBO draw（36 verts/幀） | 同 P1 宿主轉發，ARB 同攔 | 實呼叫 PASS，像素未驗 | 缺 GL trace |
+| P3 | 透明 sprite blit（Diablo storm，約 46/幀） | SWAR word-parallel＋clip 一次算清 | diffPx 0、1500 案等價、VM 約 2x | 缺逐 blit 參數流 |
+| P4 | Palette remap | 16-bit pair-table | 480 案全綠 | VM 驗證，未接 matcher |
+| P5 | 透明＋remap | word 偵測＋pair-table | 480 案全綠 | 同上 |
+| P6 | Byte copy（storm 解壓） | 既有 copy idiom | 已在 runtime，hits 64796 | 已落地 |
+
+統一流程：錄製（開關預設關）→ 分類（unsupported 命名原因落 guest 軟體光柵 fallback，benign 不誤殺）→ 快路徑/宿主轉發或 fallback → present 雜湊驗收＋同條件 A/B。只認通用形狀，不寫死遊戲位址/常數。
+
+### Trace/ring 規格鏈（r749–r766，VM 離線驗證，未接 runtime）
+
+| 段 | 結果 |
+|---|---|
+| D3D9 trace 錄製 | WINE_GFX_TRACE 開關（預設關）；實錄 5 幀 17 records dropped 0，穩態幀 6392B、首幀含紋理 31048B；關閉臂無迴歸 |
+| Replay | 忠實重播第 5 幀雜湊全等；快路徑 span=32 五幀 diffPx 0、VM 7.26ms/幀（非裝置/真 GPU） |
+| 分類器 | sampler 狀態已錄（point）；20 突變正確 fallback、5 benign supported、fails=0 |
+| 統一格式 v2 | D3D9/GL/DDraw 共用 framing；GL 在 glEnd 捕捉涵蓋 immediate/VBO/display list；DDraw Lock 用 row-hash dirty 列；GL indexed type12 保留索引結構（穩態傳輸約 1/50，hash 去重與展開串流為禁路） |
+| Ring | frame-atomic push（整幀全入或 rollback）、滿載訊號 fallback、256KB＋Present 節流；消費端同樣 frame-atomic、快取即時生效、seq gap resync、present 合併僅 full-clear 幀 |
+| Present 政策 | block cap1＋ack timeout 100ms→丟 present（絕不 timeout→軟體光柵 fallback）＋dirty resync row-band 分塊（≤64KB/幀、shadow 收齊才 swap）；outage backoff 100ms 指數 cap 1s＋logic pacing 60Hz 跳 render |
+| 編碼成本 | indexed/dirty 路線可忽略；GL state 必須差分編碼（500 draws 全量吃大半 ring），emitter 由 setter dirty-flag 驅動 |
+| 端到端 | 真 trace 1000 幀全 presented、fallback 0、checksum 全對（VM） |
+
+### 宿主接線與未完成
+
+| 項目 | 狀態 |
+|---|---|
+| host_graphics_api 骨架 | wine-native/web/ spec＋實作＋14 測試綠（DDraw/D2D/D3D 形狀、present 合併、buffer pool、winecfg 加速預設開形狀）；D2D drawText 為 placeholder（capabilities.text=false） |
+| 未接 runtime | shim draw 轉命令、頂點上傳＋shader、宿主 canvas/context 共享、ring emitter＋宿主消費端實作、GL/DDraw emitter、Diablo blit 參數流＋matcher |
+| 未量 | WebGL2 真 GPU replay、cube_d2d/ogl PERF、opencl/kir 真 GPU、Doom 成本分布（裝置無 Freedoom/Doom 資產，待 Gage 提供或同意下載） |
+| 功能缺口（誠實） | shader 執行（D3D8/9/10 store-only）、D3D8 caps 全零、GL imaging subset、DirectMusic 無 MIDI 合成、quartz 無 decode、dpnet/dplayx 無網路傳輸、XInput 無 gamepad 後端、D3D10 無 MSAA/dual-source、sRGB 未轉換 |
+| 待批次 | deploy（預先同意、需 attended allow）、host UI（gain/overlay/winecfg＋原生尺寸 screen＋present 合併/buffer 回傳）、examples exe 同步 |
+
+下一步優先序：(1) D3D9 ring 轉發進 runtime（開關預設關、分類器把關、frame-atomic、span=32）裝置 A/B；(2) Diablo 逐 blit 參數流→matcher；(3) GL trace＋emitter；(4) 宿主 WebGL2 真 GPU 量測；(5) deploy attended 批次。

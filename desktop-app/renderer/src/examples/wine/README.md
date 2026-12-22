@@ -19,3 +19,74 @@ i686-w64-mingw32-gcc -Os -s -mwindows g0.c -o g0.exe
 ```
 
 終端機裡的 clang 目前還不能直接產生 Windows 程式。
+
+## DirectX / OpenGL 世代驗收範例
+
+功能補齊順序（2026-12-22 定）：D3D8 → D3D9 → GL 1.2 → GL 1.3–1.5 → DXGI → D3D10。
+每支都是對應世代的驗收測試：功能未落地時誠實印 FAIL/SKIP，落地後同一支要印 PASS
+並畫出可截圖判讀的畫面。全部動態 `LoadLibrary`/`GetProcAddress` 探測入口，
+不靜態連結未實作的 dll，所以缺 dll 時不會載入即死。
+
+```sh
+wine d3d8test.exe
+wine d3d9test.exe
+wine gl12test.exe
+wine gl1315test.exe
+wine dxgitest.exe
+wine d3d10test.exe
+```
+
+| 程式 | 主畫面 | 子檢查矩陣 |
+|---|---|---|
+| d3d8test / d3d9test | 旋轉中的立方體：棋盤紋理＋bump env map 凹凸、透視投影、深度測試（640x480，目標 120 幀） | caps、格式列舉（CheckDeviceFormat）、CreateDevice（HWVP→SWVP fallback）、Reset、紋理建立/Lock（含 V8U8 bump 格式）、頂點/索引緩衝、render state 設定與回讀（alpha/fog/lighting/stencil/alpha test）、viewport 設定與回讀、錯誤路徑（壞格式/零尺寸紋理應回錯誤碼不 crash） |
+| gl12test | 旋轉紋理方塊；multitexture 可用時第二紋理單位放 bump 漸層 | GL_VERSION/EXTENSIONS 列舉、glActiveTextureARB/glMultiTexCoord2fARB、MAX_TEXTURE_UNITS、glTexImage3D、BGRA、glDrawRangeElements |
+| gl1315test | 旋轉紋理方塊（VBO 可用時走 VBO 路徑，否則 immediate 並印 SKIP） | cube map 面上傳、compressed texture、VBO 三入口、occlusion query、point parameters |
+| dxgitest | 無畫面（列舉型） | CreateDXGIFactory、EnumAdapters、adapter GetDesc（名稱/vendor/device）、錯誤路徑 EnumAdapters(999) |
+| d3d10test | swapchain 可用時 clear 色彩循環＋Present | D3D10CreateDeviceAndSwapChain / D3D10CreateDevice 入口、GetBuffer、CreateRenderTargetView |
+
+### 輸出怎麼讀
+
+每項檢查一行，格式 `<tag>: <check> PASS|FAIL|SKIP ...`，最後兩行：
+
+```
+PERF d3d8 frames=120 ms=... fps=... ms_per_frame=... res=640x480
+RESULT d3d8 pass=N fail=M skip=K
+```
+
+- `PERF` 是效能量測：固定 640x480、目標 120 幀（tick 正常時上限約 12 秒），
+  印實際幀數、耗時、fps、每幀 ms。軟體光柵慢會如實反映在 fps 上，不縮減工作量。
+  注意 Wine-on-wasm 的 guest 時鐘可能跳躍，ms/fps 以同條件相對比較為準。
+- `RESULT` 的 fail 數就是結束碼（上限 125）；skip 是「上游缺功能導致本項無法測」，
+  不算 fail，但會列出原因（例如 multitexture 缺失時第二紋理單位 SKIP）。
+- 輸出同時寫到 stdout 與工作目錄的 `wine-example-result.txt`。
+- 裝置建立成功但紋理/bump 不支援時，D3D 兩支退化成純色旋轉方塊，
+  並印明哪一項缺（checker texture / bump texture FAIL 或 SKIP）。
+
+### 目前預期輸出（2026-12-22，v817 之後）
+
+- d3d8test：Wine 內建 d3d8.dll 可載入，但 CreateDevice 在 wined3d 內 crash
+  （guest address 0x0，返回位址 wined3d.dll+0xa033）——這是待修的實作缺口，
+  範例會先印到 `CreateDevice probe` 行。D3D8 shim 落地後應整支 PASS。
+- d3d9test：同上世代未做，預期在 CreateDevice 前後 FAIL（未實跑驗證）。
+- gl12test：實跑驗證 `RESULT gl12 pass=13 fail=5 skip=1`——GL 1.1 底座 PASS，
+  multitexture/3D texture FAIL（GL 1.2 未做），單紋理方塊可畫但軟體光柵很慢。
+- gl1315test / dxgitest / d3d10test：世代未做，預期入口或裝置建立 FAIL/SKIP
+  （未實跑驗證）。
+
+### 編譯
+
+每支 `.c` 自包含（不依賴 DirectX/GL header，COM vtable slot 已查證後寫死在源碼註解）：
+
+```sh
+i686-w64-mingw32-gcc -Os -s d3d8test.c -o d3d8test.exe
+i686-w64-mingw32-gcc -Os -s d3d9test.c -o d3d9test.exe
+i686-w64-mingw32-gcc -Os -s gl12test.c -o gl12test.exe
+i686-w64-mingw32-gcc -Os -s gl1315test.c -o gl1315test.exe
+i686-w64-mingw32-gcc -Os -s dxgitest.c -o dxgitest.exe
+i686-w64-mingw32-gcc -Os -s d3d10test.c -o d3d10test.exe
+```
+
+裝置（DESKTOP-Q0R4M94）上沒有 32 位元 mingw runtime，現行 `.exe` 是用
+freestanding 配方建的：`gcc -m32 -ffreestanding -fno-builtin -DWINE_EXAMPLE_FREESTANDING -c`
+＋ `ld -mi386pe --kill-at -e __start --subsystem console`，import lib 以 dlltool
+從 kernel32/user32/gdi32 的 def 產生。

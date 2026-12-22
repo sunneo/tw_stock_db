@@ -56,7 +56,7 @@ class UnixHost {
     this.ctx.tebValue = this.teb;
     this.ctx.overlays = this.overlays;
     // fixed：arena 之外、可供 MAP_FIXED 的範圍。KUSER_SHARED_DATA 固定在 0x7ffe0000（virtual_map_user_shared_data 映射它，原生相同）。
-    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x01000000], [0x10000000, 0x20000000], [0x60000000, 0x7c000000], [0x7c000000, 0x7ffe0000]] };   // KUSER_SHARED_DATA；主程式區（exe 的偏好基址 0x400000）；DLL 映射區（伺服端 map_addr 範圍）
+    this.ctx.arena = { base: this.arena.base, end: this.arena.end, used: [[0x00f00000, 0x00f01000], [0x00f01000, 0x00f02000], [0x00f02000, 0x00f82000]], fixed: [[0x7ffe0000, 0x7ffe1000], [0x00400000, 0x00f00000], [0x00f82000, 0x01000000], [0x10000000, 0x20000000], [0x60000000, 0x7c000000], [0x7c000000, 0x7ffe0000]] };   // KUSER_SHARED_DATA + 0xf00000 鏡像頁保留（2026-12-22：Present 的 surface 寫入曾覆寫鏡像 TickCount，fixed 挖洞＋used 登記使配置器避開該頁）；主程式區（exe 的偏好基址 0x400000）；DLL 映射區（伺服端 map_addr 範圍）
     this.ctx.heapLimit = this.arena.base;
     this.codes = require('./request_codes.json');   // server_protocol.h 的 enum request（由 wsrv_hello.requestCodes() 產生；網頁版不能讀 Wine 原始碼）
     this.wireHooks();
@@ -430,6 +430,31 @@ class UnixHost {
     const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
     const guiFlushStats = {};   // §2.182 diag: flush count/size per hwnd (which windows ever reach the host)
     globalThis.__wineGuiDiag = { flush: guiFlushStats, surfaces: {} };
+    // r743 shim stats page reader: guest shims mirror draw/blit counters to
+    // 0x00f01000 (reserved above); sampler calls this at end of run.
+    globalThis.__wineShimStats = () => { try { const u = c.u8(); const dv = new DataView(u.buffer, u.byteOffset + 0x00f01000, 512);
+      const g = (i) => dv.getUint32(i * 4, true); const magic = g(0);
+      if (magic !== 0x31545357) return { magic: '0x' + magic.toString(16), present: false };
+      return { present: true, ver: g(1), seq: g(2), cmdN: [4,5,6,7,8,9,10,11].map(g), cmdPx: [12,13,14,15,16,17,18,19].map(g),
+        presentN: g(20), blt: g(21), flip: g(22), lock: g(23), unlock: g(24), setent: g(25), getdc: g(26), reldc: g(27),
+        gl: { swap: g(32), begin: g(33), end: g(34), verts: g(35), drawArrays: g(36), drawElements: g(37), clear: g(38), swapPx: g(39), texImage: g(40), texImagePx: g(41), texSub: g(42), texSubPx: g(43), bindTex: g(44), genTex: g(45), compressed: g(46), compressedBytes: g(47), aliasHits: g(89), genBuffers: g(80), bindBuffer: g(81), bufferData: g(82), bufferDataBytes: g(83), bufferSub: g(84), vertexPtr: g(85), clientState: g(86) },
+        d3d9: { present: g(48), draw: g(49), drawIdx: g(50), drawUP: g(51), drawIdxUP: g(52), prims: g(53), createTex: g(54), createTexPx: g(55), updateTex: g(56), setTex: g(57), texLock: g(58), createVB: g(59), createVBBytes: g(60), createIB: g(61), setStream: g(62), setIndices: g(63), bufLock: g(87) },
+        d3d8: { present: g(64), draw: g(65), drawIdx: g(66), drawUP: g(67), drawIdxUP: g(68), prims: g(69), createTex: g(70), createTexPx: g(71), updateTex: g(72), setTex: g(73), texLock: g(74), createVB: g(75), createVBBytes: g(76), createIB: g(77), setStream: g(78), setIndices: g(79), bufLock: g(88) } };
+    } catch (e) { return { err: e.message }; } };
+    // r749 gfx trace: WINE_GFX_TRACE=1 sets stats[100] so the d3d9 shim
+    // records clear/draw/texture/present into 0x00f02000..0x00f82000;
+    // sampler reads it back as base64 for offline replay.
+    if (process.env.WINE_GFX_TRACE) { try { const u = c.u8();
+      new DataView(u.buffer, u.byteOffset + 0x00f01000, 512).setUint32(400, 1, true);
+    } catch (_) {} }
+    globalThis.__wineTrace = () => { try { const u = c.u8();
+      const dv = new DataView(u.buffer, u.byteOffset + 0x00f02000, 64);
+      if (dv.getUint32(0, true) !== 0x31525457) return null;
+      const bytes = dv.getUint32(12, true);
+      return { bytes, records: dv.getUint32(16, true),
+        dropped: dv.getUint32(20, true), presents: dv.getUint32(24, true),
+        b64: Buffer.from(u.subarray(0x00f02000, 0x00f02000 + bytes)).toString('base64') };
+    } catch (e) { return { err: e.message }; } };
     L.wasm_gui_flush = (hwnd, x, y, w, h, bits, sw, sh) => {
       guiLastFlushAt = Date.now();
       { const k = (hwnd >>> 0).toString(16); const e = guiFlushStats[k] || (guiFlushStats[k] = { n: 0, sw, sh, lastW: 0, lastH: 0 });
@@ -467,7 +492,7 @@ class UnixHost {
     };
     // rootless：頂層視窗的可見矩形（螢幕座標）；舊資產不會呼叫，宿主不需要它也能照舊運作
     L.wasm_gui_window = (hwnd, x, y, w, h) => { if (c.onGuiWindow) c.onGuiWindow({ hwnd: hwnd >>> 0, x, y, w, h }); };
-    L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };
+    L.wasm_gui_screen = (pw, ph) => { const s2 = c.guiScreen || [1024, 768]; if (process.env.GUIDBG) console.log('GUISCREEN call guiScreen=' + JSON.stringify(c.guiScreen || null) + ' -> ' + s2[0] + 'x' + s2[1]); c.wr32(pw, s2[0]); c.wr32(ph, s2[1]); };
     // signal_alloc_thread(teb)（signal_i386.c）：為新執行緒配置 TEB 的訊號／LDT 區段。我們的模型沒有 LDT／GDT：FS 基底由宿主以 TEB 位址直接設定（見 setPeb／wasm 行程初始化），
     // 因此不需另外配置，回 STATUS_SUCCESS（0）。virtual.c 的 virtual_alloc_thread 在失敗時會把 TEB 還回空閒清單，成功即沿用。
     L.signal_alloc_thread = () => 0;

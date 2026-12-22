@@ -404,7 +404,48 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     pace.counts.clear();
   };
   globalThis.__winePropCacheClear = () => { propCache.clear(); hostStats.propClear++; };
-  const w32uHandlers = new Map();   // num -> {funcs, h}（服務表 funcs 指標變了才重建）
+  const w32uHandlers = new Map();
+  // §2.718 native screen: host calls NtUserChangeDisplaySettings (0x10d7, captured r717) once,
+  // before guest window creation, so the desktop/main surface is native guiScreen size instead
+  // of 1024x768 + stretch/convert (r719/r720 A/B: convert/stretch per-frame cost down both pairs).
+  // §2.721 default ON (drawing acceleration default, winecfg-adjustable): resolution order is
+  // env WINE_NATIVE_SCREEN (explicit, '0'/'off' disables) > opts.nativeScreen (true=createwindow,
+  // false/'off' disables, string passthrough; winecfg/host knob) > 'createwindow' when opts.screen
+  // is set. No screen and no knob = off, as before.
+  const nativeScreenMode = process.env.WINE_NATIVE_SCREEN !== undefined ? process.env.WINE_NATIVE_SCREEN
+    : opts.nativeScreen !== undefined ? (opts.nativeScreen === true ? 'createwindow' : opts.nativeScreen)
+    : (opts.screen ? 'createwindow' : null);
+  let nativeScreenDone = false;
+  const maybeNativeScreen = (num, c) => {
+    if (nativeScreenDone) return;
+    const mode = nativeScreenMode;
+    if (!mode || mode === '0' || mode === 'off' || mode === false || !unix) return;
+    if (mode === 'createwindow' ? num !== 0x10bd : (num >>> 12) !== 1) return;
+    nativeScreenDone = true;
+    try {
+      const scr = (unix.ctx && unix.ctx.guiScreen) || opts.screen;
+      if (!scr) { console.log('NATIVESCREEN no guiScreen'); return; }
+      const ent = unix.u.KeServiceDescriptorTable.value + 16;
+      const funcs = c.dv.getUint32(ent, true), limit = c.dv.getUint32(ent + 8, true);
+      if (!funcs || 0xd7 >= limit) { console.log('NATIVESCREEN no service table funcs=0x' + funcs.toString(16) + ' limit=' + limit); return; }
+      const fn = unix.u.__indirect_function_table.get(c.dv.getUint32(funcs + 4 * 0xd7, true));
+      const base = TRAP + 0x400, nameP = base + 0x40, dm = base + 0x100;
+      new Uint8Array(memory.buffer, base, 0x400).fill(0);
+      const dev = '\\\\.\\DISPLAY1';
+      for (let i = 0; i < dev.length; i++) c.dv.setUint16(nameP + 2 * i, dev.charCodeAt(i), true);
+      c.dv.setUint16(base, dev.length * 2, true);
+      c.dv.setUint16(base + 2, (dev.length + 1) * 2, true);
+      c.dv.setUint32(base + 4, nameP, true);
+      c.dv.setUint16(dm + 68, 220, true);                    // dmSize = sizeof(DEVMODEW)
+      c.dv.setUint32(dm + 72, 0x00040000 | 0x00080000 | 0x00100000, true);  // dmFields BITSPERPEL|PELSWIDTH|PELSHEIGHT
+      c.dv.setUint32(dm + 168, 32, true);                    // dmBitsPerPel
+      c.dv.setUint32(dm + 172, scr[0], true);                // dmPelsWidth
+      c.dv.setUint32(dm + 176, scr[1], true);                // dmPelsHeight
+      const st = withUnixSP(() => fn(base, dm, 0, 0, 0)) >>> 0;
+      console.log('NATIVESCREEN mode=' + mode + ' at=0x' + num.toString(16) + ' ' + scr[0] + 'x' + scr[1] + ' ret=' + st);
+    } catch (e) { console.log('NATIVESCREEN fail ' + (e && e.message)); }
+  };
+   // num -> {funcs, h}（服務表 funcs 指標變了才重建）
   const onInt = (vec, c) => {
     // §2.245 peek 快取 hit 快速路徑：窗內同參數直接回 0，跳過 coop 快照配置、trace 字串、
     // handler 查找與 guiReflush（真查每窗至少一次，reflush 節流 300ms 不受影響）。
@@ -481,7 +522,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (!funcs || id >= limit) throw new Error('未登記的系統呼叫表／號碼 0x' + num.toString(16));
         const fn = unix.u.__indirect_function_table.get(c.dv.getUint32(funcs + 4 * id, true));
         const argc = new Uint8Array(memory.buffer)[argt + id] / 4;
-        h = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = fn(...args) >>> 0; if (process.env.UNIX_TRACE) console.log('W32U 0x' + num.toString(16), args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16)); return { status: st }; };
+        h = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); if (process.env.GUIDBG) { const seen = globalThis.__w32uSeen || (globalThis.__w32uSeen = new Set()); if (!seen.has(num)) { seen.add(num); console.log('W32UFIRST 0x' + num.toString(16), 'argc', argc, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' ')); } } const st = fn(...args) >>> 0; if (process.env.UNIX_TRACE) console.log('W32U 0x' + num.toString(16), args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16)); return { status: st }; };
         w32uHandlers.set(num, { funcs, h });
       }
     }
@@ -490,6 +531,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       h = HANDLERS[name] = (a) => { const args = []; for (let i = 0; i < argc; i++) args.push(a(i)); const st = unix.u[name](...args) >>> 0; if (process.env.UNIX_TRACE) console.log('UNIX*', name, '->', '0x' + st.toString(16)); return { status: st }; };
     }
     if (!h) throw new Error('未實作的系統呼叫 ' + (name || '?') + '（號碼 0x' + num.toString(16) + '），呼叫者 0x' + caller.toString(16));
+    maybeNativeScreen(num, c);
     trace.push((name || ('sys0x' + num.toString(16))) + ' <- 0x' + caller.toString(16));
     if (process.env.MAPDBG && (name === 'NtMapViewOfSection' || name === 'NtCreateSection')) {
       const a = Array.from({ length: 10 }, (_, i) => arg(i) >>> 0);

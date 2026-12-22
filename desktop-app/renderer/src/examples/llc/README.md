@@ -35,6 +35,11 @@ IR 裡 `declare` 了 SDL2／OpenGL／GTK3／printf 的函式、又沒有自己�
 | `gpgpu/opencl_vecadd.ll` | OpenCL：執行時編譯核心字串、buffer、NDRange、讀回驗證 | **CPU 後備**（`llvm_host.js` 的 OpenCL 墊片）：run terminal／job 內可跑，`lli opencl_vecadd.ll [N]` 印 `vadd OK`；真機器有驅動時同一份 IR 也能跑。限制見 `DESIGN.run-terminal.md` §21 |
 | `gpgpu/opencl_icd_reduce.ll` | OpenCL：`__local`＋`barrier` 的樹狀歸約（4 個工作群各 64 個 float）。第一行註解 `; fa-opencl: icd` 讓 cl* 呼叫改走 ICD 載入器（完整 OpenCL C；預設墊片不支援 `__local`） | **ICD 模式**（`llvm_cl_icd.js`；見 DESIGN.pyopencl.md §12）：run terminal 內可跑；真機器照常連結 libOpenCL |
 | `gpgpu/opencl_spirv_reduce.ll` | OpenCL：同一個歸約核心，但核心是 **SPIR-V**（`clCreateProgramWithIL`），不經 OpenCL C 前端。SPIR-V 位元組內嵌（`scripts/gen-spv-ll.js` 產生） | **ICD 模式**（`; fa-opencl: icd`）；真機器要支援 OpenCL 2.1+ 的驅動 |
+| `gpgpu/cube_d2d.ll` | 對照組 D2D：640x480 旋轉棋盤貼圖+凹凸光照方塊面，SDL2 renderer 16x12 磚填色（192 rect/幀），`lli cube_d2d.ll [frames=120]` 印 `PERF/RESULT` | llc host 無 Direct2D API，用 SDL2 renderer 2D 路徑等價對照；目標 0.022s/幀（22ms），實測以 PERF 行為準 |
+| `gpgpu/cube_d3d.ll` | 對照組 D3D 等價：頂點旋轉/投影+棋盤貼圖+凹凸光照寫入 640x480 render target，`lli cube_d3d.ll [frames=120]`；pattern 置換版（背景列常數 i64 span fill、邊函數解 span 只著色面內約 39% 像素、u/v/light 增量插值、fptosi 取代 floor()） | **不是真 D3D API**（llc host 無 Direct3D 入口）；離屏 Present=讀回 checksum。node host 實跑約 4.6–7.8ms/幀（舊逐像素版約 82–90ms/幀），低於 nbody3d_cl 約 22ms/幀基準；checksum 與舊版差 -240/120 幀（增量插值捨入，抽樣像素差 ≤6/307200、通道差 ≤1，邊界像素偶有翻轉） |
+| `gpgpu/cube_ogl.ll` | 對照組 OpenGL：SDL2+OpenGL 固定管線真方塊（6 面 4x4 細分、192 三角形、頂點色棋盤+凹凸），`lli cube_ogl.ll [frames=120]` | host 無紋理 API（無 glTexCoord），故頂點色而非紋理取樣；WebGL2 批次呈現 |
+| `gpgpu/cube_opencl.ll` | OpenCL 版：標準 OpenCL C 二維 NDRange 逐像素著色、uchar RGB 輸出，`lli cube_opencl.ll [frames=120]` | 刻意不在 KIR 子集內；核心非 wasm CPU，框架內二維 NDRange 走 host JS 墊片（backend=2），真 GPU 需原生 libOpenCL/ICD（未驗證）；離屏 buffer、最後讀回 checksum |
+| `gpgpu/cube_kir.ll` | KIR 對等版：同一核心寫在 KIR 子集（一維、float 只寫 buffer、無 __local/barrier），經 OpenCL 前端→KIR→WebGPU/WebGL2 派送，印 `BACKEND` 實際後端 | KIR 無獨立 llc API，入口就是 OpenCL 前端翻譯；核心非 wasm CPU，Electron 走 WebGPU(3)/WebGL2(1)/JS 墊片(2)，node 無掛鉤為 JS 墊片(2)、注入 runJs 的 code=1 為 harness 誤標；`fa_cl_backend()` 為框架專屬查詢，真機器 libOpenCL 無此函式 |
 
 ## ② 在真機器上編成原生執行檔
 

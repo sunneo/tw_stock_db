@@ -334,3 +334,197 @@ glGetTexGendv@12
 glLightf@12
 glLightModelf@8
 glMaterialf@12
+glBlendColor@16
+glBlendEquation@4
+glTexImage3D@40
+glTexSubImage3D@44
+glCopyTexImage2D@32
+glCopyTexSubImage2D@32
+glCopyTexSubImage3D@36
+glActiveTexture@4
+glClientActiveTexture@4
+glMultiTexCoord1f@8
+glMultiTexCoord1d@12
+glMultiTexCoord1i@8
+glMultiTexCoord1s@8
+glMultiTexCoord1fv@8
+glMultiTexCoord1dv@8
+glMultiTexCoord1iv@8
+glMultiTexCoord1sv@8
+glMultiTexCoord2f@12
+glMultiTexCoord2d@20
+glMultiTexCoord2i@12
+glMultiTexCoord2s@12
+glMultiTexCoord2fv@8
+glMultiTexCoord2dv@8
+glMultiTexCoord2iv@8
+glMultiTexCoord2sv@8
+glMultiTexCoord3f@16
+glMultiTexCoord3d@28
+glMultiTexCoord3i@16
+glMultiTexCoord3s@16
+glMultiTexCoord3fv@8
+glMultiTexCoord3dv@8
+glMultiTexCoord3iv@8
+glMultiTexCoord3sv@8
+glMultiTexCoord4f@20
+glMultiTexCoord4d@36
+glMultiTexCoord4i@20
+glMultiTexCoord4s@20
+glMultiTexCoord4fv@8
+glMultiTexCoord4dv@8
+glMultiTexCoord4iv@8
+glMultiTexCoord4sv@8
+glLoadTransposeMatrixf@4
+glMultTransposeMatrixf@4
+glLoadTransposeMatrixd@4
+glMultTransposeMatrixd@4
+glSampleCoverage@8
+glBlendFuncSeparate
+glMultiDrawArrays
+glMultiDrawElements
+glWindowPos2d
+glWindowPos2f
+glWindowPos2i
+glWindowPos2s
+glWindowPos3d
+glWindowPos3f
+glWindowPos3i
+glWindowPos3s
+glWindowPos2dv
+glWindowPos2fv
+glWindowPos2iv
+glWindowPos2sv
+glWindowPos3dv
+glWindowPos3fv
+glWindowPos3iv
+glWindowPos3sv
+glPointParameterf
+glPointParameteri
+glPointParameterfv
+glPointParameteriv
+glSecondaryColor3b
+glSecondaryColor3d
+glSecondaryColor3f
+glSecondaryColor3i
+glSecondaryColor3s
+glSecondaryColor3ub
+glSecondaryColor3ui
+glSecondaryColor3us
+glSecondaryColor3bv
+glSecondaryColor3dv
+glSecondaryColor3fv
+glSecondaryColor3iv
+glSecondaryColor3sv
+glSecondaryColor3ubv
+glSecondaryColor3uiv
+glSecondaryColor3usv
+glFogCoordd
+glFogCoordf
+glFogCoorddv
+glFogCoordfv
+glFogCoordPointer
+glSecondaryColorPointer
+glCompressedTexImage1D
+glCompressedTexImage2D
+glCompressedTexImage3D
+glCompressedTexSubImage1D
+glCompressedTexSubImage2D
+glCompressedTexSubImage3D
+glGetCompressedTexImage
+glGenBuffers
+glBindBuffer
+glIsBuffer
+glDeleteBuffers
+glBufferData
+glBufferSubData
+glGetBufferSubData
+glMapBuffer
+glUnmapBuffer
+glGetBufferParameteriv
+glGetBufferPointerv
+glGenQueries
+glDeleteQueries
+glIsQuery
+glBeginQuery
+glEndQuery
+glGetQueryiv
+glGetQueryObjectiv
+glGetQueryObjectuiv
+glGenerateMipmap
+glGenerateMipmapEXT
+; r747 ARB alias exports
+glGenBuffersARB = glGenBuffers
+glBindBufferARB = glBindBuffer
+glBufferDataARB = glBufferData
+glBufferSubDataARB = glBufferSubData
+glDeleteBuffersARB = glDeleteBuffers
+glIsBufferARB = glIsBuffer
+glMapBufferARB = glMapBuffer
+glUnmapBufferARB = glUnmapBuffer
+glGetBufferParameterivARB = glGetBufferParameteriv
+glGetBufferPointervARB = glGetBufferPointerv
+glGetBufferSubDataARB = glGetBufferSubData
+glGenQueriesARB = glGenQueries
+glDeleteQueriesARB = glDeleteQueries
+glBeginQueryARB = glBeginQuery
+glEndQueryARB = glEndQuery
+glGetQueryivARB = glGetQueryiv
+glGetQueryObjectivARB = glGetQueryObjectiv
+glGetQueryObjectuivARB = glGetQueryObjectuiv
+glIsQueryARB = glIsQuery
+glCompressedTexImage1DARB = glCompressedTexImage1D
+glCompressedTexImage2DARB = glCompressedTexImage2D
+glCompressedTexImage3DARB = glCompressedTexImage3D
+glCompressedTexSubImage1DARB = glCompressedTexSubImage1D
+glCompressedTexSubImage2DARB = glCompressedTexSubImage2D
+glCompressedTexSubImage3DARB = glCompressedTexSubImage3D
+glGetCompressedTexImageARB = glGetCompressedTexImage
+glPointParameterfARB = glPointParameterf
+glPointParameterfvARB = glPointParameterfv
+glPointParameteriARB = glPointParameteri
+glPointParameterivARB = glPointParameteriv
+glFogCoordfARB = glFogCoordf
+glFogCoordfvARB = glFogCoordfv
+glFogCoorddARB = glFogCoordd
+glFogCoorddvARB = glFogCoorddv
+glSecondaryColor3fARB = glSecondaryColor3f
+glSecondaryColor3fvARB = glSecondaryColor3fv
+glWindowPos2dARB = glWindowPos2d
+glWindowPos2fARB = glWindowPos2f
+glWindowPos2iARB = glWindowPos2i
+glWindowPos3dARB = glWindowPos3d
+glWindowPos3fARB = glWindowPos3f
+glWindowPos3iARB = glWindowPos3i
+glMultiTexCoord1fARB@8 = glMultiTexCoord1f@8
+glMultiTexCoord1dARB@12 = glMultiTexCoord1d@12
+glMultiTexCoord1iARB@8 = glMultiTexCoord1i@8
+glMultiTexCoord1sARB@8 = glMultiTexCoord1s@8
+glMultiTexCoord1fvARB@8 = glMultiTexCoord1fv@8
+glMultiTexCoord1dvARB@8 = glMultiTexCoord1dv@8
+glMultiTexCoord1ivARB@8 = glMultiTexCoord1iv@8
+glMultiTexCoord1svARB@8 = glMultiTexCoord1sv@8
+glMultiTexCoord2fARB@12 = glMultiTexCoord2f@12
+glMultiTexCoord2dARB@20 = glMultiTexCoord2d@20
+glMultiTexCoord2iARB@12 = glMultiTexCoord2i@12
+glMultiTexCoord2sARB@12 = glMultiTexCoord2s@12
+glMultiTexCoord2fvARB@8 = glMultiTexCoord2fv@8
+glMultiTexCoord2dvARB@8 = glMultiTexCoord2dv@8
+glMultiTexCoord2ivARB@8 = glMultiTexCoord2iv@8
+glMultiTexCoord2svARB@8 = glMultiTexCoord2sv@8
+glMultiTexCoord3fARB@16 = glMultiTexCoord3f@16
+glMultiTexCoord3dARB@28 = glMultiTexCoord3d@28
+glMultiTexCoord3iARB@16 = glMultiTexCoord3i@16
+glMultiTexCoord3sARB@16 = glMultiTexCoord3s@16
+glMultiTexCoord3fvARB@8 = glMultiTexCoord3fv@8
+glMultiTexCoord3dvARB@8 = glMultiTexCoord3dv@8
+glMultiTexCoord3ivARB@8 = glMultiTexCoord3iv@8
+glMultiTexCoord3svARB@8 = glMultiTexCoord3sv@8
+glMultiTexCoord4fARB@20 = glMultiTexCoord4f@20
+glMultiTexCoord4dARB@36 = glMultiTexCoord4d@36
+glMultiTexCoord4iARB@20 = glMultiTexCoord4i@20
+glMultiTexCoord4sARB@20 = glMultiTexCoord4s@20
+glMultiTexCoord4fvARB@8 = glMultiTexCoord4fv@8
+glMultiTexCoord4dvARB@8 = glMultiTexCoord4dv@8
+glMultiTexCoord4ivARB@8 = glMultiTexCoord4iv@8
+glMultiTexCoord4svARB@8 = glMultiTexCoord4sv@8

@@ -154,6 +154,16 @@ static DWORD dg_present,dg_blt,dg_flip,dg_lock,dg_unlock,dg_setent,dg_getdc,dg_r
 /* D2D command stats (HANDOFF 2.171): index 0=colorfill 1=copy 2=keyed
  * 3=flip 4=present 5=getdc-seed 6=reldc-mapback; n=calls, px=pixels */
 static volatile DWORD dg_cmd_n[8],dg_cmd_px[8];
+/* r743 shim stats page: host reserves 0x00f01000 (unix_host arena used,
+ * like the 0x00f00000 KUSER mirror). Layout DWORDs: [0]=magic 'WST1'
+ * [1]=ver [2]=present seq [4..11]=cmd_n [12..19]=cmd_px
+ * [20..27]=present/blt/flip/lock/unlock/setent/getdc/reldc.
+ * Mirrored on every present; zero behavior change otherwise. */
+static void dg_stats_mirror(void){ volatile DWORD *p=(volatile DWORD*)0x00f01000; DWORD i;
+  p[0]=0x31545357; p[1]=1; p[2]=dg_cmd_n[4]; p[3]=0;
+  for(i=0;i<8;i++){ p[4+i]=dg_cmd_n[i]; p[12+i]=dg_cmd_px[i]; }
+  p[20]=dg_present; p[21]=dg_blt; p[22]=dg_flip; p[23]=dg_lock;
+  p[24]=dg_unlock; p[25]=dg_setent; p[26]=dg_getdc; p[27]=dg_reldc; }
 static LONG dg_blt_dst[4],dg_blt_src[4],dg_lock_rc[4]; static DWORD dg_blt_flags;
 static DWORD dg_hist[16]; /* DIAG7 */
 static DWORD dg_creates,dg_create_info[12]; /* DIAG6 */
@@ -416,7 +426,7 @@ static void present(Surface *s){
           for(x=0;x<s->w;x++)dst[x]=src[x];
         } else for(x=0;x<s->w;x++)dst[x]=0;
         } }
-    dg_cmd_n[4]++; dg_cmd_px[4]+=s->w*s->h;
+    dg_cmd_n[4]++; dg_cmd_px[4]+=s->w*s->h; dg_stats_mirror(); /* r743 */
     { DWORD i,n1=0,n2=0; DWORD *pal=pal_select(s);
       /* D2D 2.172: diag scan early-exits once >1000 nonzero bytes
        * (only consumer is dg_last_surf selection below); the old
