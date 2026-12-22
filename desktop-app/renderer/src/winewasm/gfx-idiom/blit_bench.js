@@ -1,6 +1,7 @@
 'use strict';
 /* blit_bench.js — 純 JS 函式的同條件微基準（參考 vs 改寫）。
  * 執行：node blit_bench.js > 輸出檔（標準輸出請重導向到檔案）。
+ * 方法：5 次試驗；每次試驗內 15 次重複取中位數；報告各試驗中位數的中位數與範圍（最小～最大）。
  * 只量本機 node 上的純函式，不是遊戲實測、不是 guest 實測、不是真 GPU。 */
 const B = require('./blit_idiom.js');
 
@@ -12,20 +13,16 @@ const R = new Uint8Array(256); for (let i = 0; i < 256; i++) R[i] = Math.floor(r
 const T = B.buildPairTable(R);
 const dst = new Uint8Array(W * H);
 
-function timeRuns(label, fn, reps, iters) {
-  const t = [];
-  for (let k = 0; k < reps; k++) {
-    const s = process.hrtime.bigint();
-    for (let i = 0; i < iters; i++) fn();
-    t.push(Number(process.hrtime.bigint() - s) / 1e6 / iters);
-  }
-  t.sort((a, b) => a - b);
-  const med = t[Math.floor(t.length / 2)], p90 = t[Math.floor(t.length * 0.9)];
-  console.log(label + ' median=' + med.toFixed(4) + 'ms p90=' + p90.toFixed(4) + 'ms (reps=' + reps + ', iters=' + iters + ')');
-  return med;
+function median(a) { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; }
+
+// 一次計時：iters 次呼叫的平均毫秒
+function timeOnce(fn, iters) {
+  const s = process.hrtime.bigint();
+  for (let i = 0; i < iters; i++) fn();
+  return Number(process.hrtime.bigint() - s) / 1e6 / iters;
 }
 
-// 同一幀內 64x64 sprite 貼 46 次（對應 §2.614 P3 的貼圖數量量級，僅為函式負載）
+// 一個 frame：64x64 sprite 貼 46 次（函式負載，非遊戲實測）
 function frameWith(mode, fast) {
   for (let s = 0; s < 46; s++) {
     B.blitRect({ dst, W, H, x: (s * 13) % 600, y: (s * 7) % 400, w: SW, h: SH,
@@ -33,9 +30,21 @@ function frameWith(mode, fast) {
   }
 }
 
+const TRIALS = 5, REPS = 15, ITERS = 20;
 console.log('# blit_bench 純 JS 微基準（本機 node，非遊戲、非 guest、非真 GPU）');
+console.log('# LITTLE_ENDIAN=' + B.LITTLE_ENDIAN + '，每筆＝64x64 sprite×46/幀，' + TRIALS + ' 次試驗×' + REPS + ' 重複×' + ITERS + ' 迭代');
 for (const mode of ['key', 'remap', 'keyRemap']) {
-  const ref = timeRuns(mode + ' 參考(逐像素)', () => frameWith(mode, false), 15, 20);
-  const fast = timeRuns(mode + ' 改寫(整字)  ', () => frameWith(mode, true), 15, 20);
-  console.log(mode + ' 比值（改寫/參考）=' + (fast / ref).toFixed(3));
+  const refT = [], fastT = [];
+  for (let t = 0; t < TRIALS; t++) {
+    const rs = [], fs = [];
+    for (let k = 0; k < REPS; k++) rs.push(timeOnce(() => frameWith(mode, false), ITERS));
+    for (let k = 0; k < REPS; k++) fs.push(timeOnce(() => frameWith(mode, true), ITERS));
+    refT.push(median(rs)); fastT.push(median(fs));
+  }
+  const rMed = median(refT), fMed = median(fastT);
+  const rng2 = (a) => Math.min(...a).toFixed(4) + '～' + Math.max(...a).toFixed(4);
+  const ratios = refT.map((v, i) => fastT[i] / v);
+  console.log(mode + ' 參考(逐像素) 試驗中位數＝' + rMed.toFixed(4) + 'ms 範圍 ' + rng2(refT));
+  console.log(mode + ' 改寫(整字)   試驗中位數＝' + fMed.toFixed(4) + 'ms 範圍 ' + rng2(fastT));
+  console.log(mode + ' 比值（改寫/參考）中位數＝' + median(ratios).toFixed(3) + ' 範圍 ' + Math.min(...ratios).toFixed(3) + '～' + Math.max(...ratios).toFixed(3));
 }

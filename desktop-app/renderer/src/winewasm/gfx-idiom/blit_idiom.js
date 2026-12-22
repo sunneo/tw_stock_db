@@ -6,7 +6,11 @@
  * P4 調色盤重映射：每個像素索引經 R 表映射；以 16 位元「成對查表」T（65536 項）一次換兩個像素。
  * P5 透明＋重映射：先以來源索引判透明，再以成對表重映射，兩者以整字遮罩合併。
  *
- * 參考實作（逐像素）與改寫（整字）必須在差分測試中位元全等。
+ * 字存取策略：
+ *   - 若來源與目的的位元組位址「相位」相同（同 mod 4），首部逐位元組對齊到 4，
+ *     中段以 Uint32Array 視圖整字存取，尾部逐位元組。
+ *   - 相位不同，或平台非小端時，退回以 4 位元組組字的路徑（同結果、較慢）。
+ * 參考實作（逐像素）與改寫必須在差分測試中位元全等。
  * 只認通用形狀：不含任何遊戲位址、函式名或資料常數。
  */
 (function (root, factory) {
@@ -14,7 +18,10 @@
   else root.FaBlitIdiom = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
 
-  // 4 位元組（小端）組成的 u32；超出陣列時以 0 補（僅用於尾端，呼叫端已保證長度）。
+  // Uint32Array 採平台位元序；只有小端平台才能與位元組序的參考一致。
+  var LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+  // 4 位元組（小端）組成的 u32（不對齊路徑用）。
   function rd4(a, i) { return (a[i] | (a[i + 1] << 8) | (a[i + 2] << 16) | (a[i + 3] << 24)) >>> 0; }
   function wr4(a, i, w) { a[i] = w & 255; a[i + 1] = (w >>> 8) & 255; a[i + 2] = (w >>> 16) & 255; a[i + 3] = (w >>> 24) & 255; }
 
@@ -28,17 +35,42 @@
     return ((opaque >>> 7) * 255) >>> 0;           // 0x01→0xFF，各 lane 獨立、無進位
   }
 
+  // 對齊檢查：回傳 {head, words, sw, dw} 或 null（相位不同或非小端）。
+  // head：兩邊一起對齊到 4 所需的位元組數（≤ n）；words：之後可整字處理的字數。
+  function wordSpan(src, si, dst, di, n) {
+    if (!LITTLE_ENDIAN) return null;
+    var sa = src.byteOffset + si, da = dst.byteOffset + di;
+    if ((sa & 3) !== (da & 3)) return null;
+    var head = (4 - (sa & 3)) & 3;
+    if (head > n) head = n;
+    var words = (n - head) >>> 2;
+    return {
+      head: head, words: words,
+      sw: words ? new Uint32Array(src.buffer, sa + head, words) : null,
+      dw: words ? new Uint32Array(dst.buffer, da + head, words) : null,
+    };
+  }
+
   // 逐像素參考：dst[i] = src[i] （src[i] !== key）。
   function blitKeyRef(dst, di, src, si, n, key) {
     for (var i = 0; i < n; i++) { var s = src[si + i]; if (s !== key) dst[di + i] = s; }
   }
 
-  // 整字平行改寫（P3）。尾端不足 4 的部分退回逐像素，保證與參考一致。
+  // 整字平行改寫（P3）。首尾不足一字的部分逐像素處理。
   function blitKeySwar(dst, di, src, si, n, key) {
-    var i = 0;
-    for (; i + 4 <= n; i += 4) {
-      var s = rd4(src, si + i), m = opaqueMask(s, key), d = rd4(dst, di + i);
-      wr4(dst, di + i, ((d & ~m) | (s & m)) >>> 0);
+    var i = 0, sp = wordSpan(src, si, dst, di, n);
+    if (sp) {
+      for (; i < sp.head; i++) { var v0 = src[si + i]; if (v0 !== key) dst[di + i] = v0; }
+      for (var k = 0; k < sp.words; k++) {
+        var s = sp.sw[k], m = opaqueMask(s, key), d = sp.dw[k];
+        sp.dw[k] = (d & ~m) | (s & m);
+      }
+      i = sp.head + sp.words * 4;
+    } else {
+      for (; i + 4 <= n; i += 4) {
+        var s2 = rd4(src, si + i), m2 = opaqueMask(s2, key), d2 = rd4(dst, di + i);
+        wr4(dst, di + i, ((d2 & ~m2) | (s2 & m2)) >>> 0);
+      }
     }
     for (; i < n; i++) { var v = src[si + i]; if (v !== key) dst[di + i] = v; }
   }
@@ -57,13 +89,21 @@
 
   // P4 改寫：一次處理 4 位元組，兩次成對查表。
   function remapPair(dst, di, src, si, n, T) {
-    var i = 0;
-    for (; i + 4 <= n; i += 4) {
-      var s = rd4(src, si + i);
-      var r = (T[s & 0xffff] | (T[s >>> 16] << 16)) >>> 0;
-      wr4(dst, di + i, r);
+    var i = 0, sp = wordSpan(src, si, dst, di, n);
+    if (sp) {
+      for (; i < sp.head; i++) dst[di + i] = T[src[si + i]] & 255; // 單一位元組：T 的低位即 R[lo]
+      for (var k = 0; k < sp.words; k++) {
+        var s = sp.sw[k];
+        sp.dw[k] = T[s & 0xffff] | (T[s >>> 16] << 16);
+      }
+      i = sp.head + sp.words * 4;
+    } else {
+      for (; i + 4 <= n; i += 4) {
+        var s2 = rd4(src, si + i);
+        wr4(dst, di + i, (T[s2 & 0xffff] | (T[s2 >>> 16] << 16)) >>> 0);
+      }
     }
-    for (; i < n; i++) dst[di + i] = T[src[si + i]] & 255; // 單一位元組：T 的低位即 R[lo]
+    for (; i < n; i++) dst[di + i] = T[src[si + i]] & 255;
   }
 
   // P5 參考：透明判定用來源索引，非透明者寫入 R[src]。
@@ -73,11 +113,21 @@
 
   // P5 改寫：整字透明遮罩 ＋ 成對表重映射，以遮罩合併。
   function transRemapPair(dst, di, src, si, n, key, T, R) {
-    var i = 0;
-    for (; i + 4 <= n; i += 4) {
-      var s = rd4(src, si + i), m = opaqueMask(s, key), d = rd4(dst, di + i);
-      var r = (T[s & 0xffff] | (T[s >>> 16] << 16)) >>> 0;
-      wr4(dst, di + i, ((d & ~m) | (r & m)) >>> 0);
+    var i = 0, sp = wordSpan(src, si, dst, di, n);
+    if (sp) {
+      for (; i < sp.head; i++) { var v0 = src[si + i]; if (v0 !== key) dst[di + i] = R[v0]; }
+      for (var k = 0; k < sp.words; k++) {
+        var s = sp.sw[k], m = opaqueMask(s, key), d = sp.dw[k];
+        var r = T[s & 0xffff] | (T[s >>> 16] << 16);
+        sp.dw[k] = (d & ~m) | (r & m);
+      }
+      i = sp.head + sp.words * 4;
+    } else {
+      for (; i + 4 <= n; i += 4) {
+        var s2 = rd4(src, si + i), m2 = opaqueMask(s2, key), d2 = rd4(dst, di + i);
+        var r2 = (T[s2 & 0xffff] | (T[s2 >>> 16] << 16)) >>> 0;
+        wr4(dst, di + i, ((d2 & ~m2) | (r2 & m2)) >>> 0);
+      }
     }
     for (; i < n; i++) { var v = src[si + i]; if (v !== key) dst[di + i] = R[v]; }
   }
@@ -111,7 +161,8 @@
     }
   }
 
-  return { opaqueMask: opaqueMask, blitKeyRef: blitKeyRef, blitKeySwar: blitKeySwar,
+  return { LITTLE_ENDIAN: LITTLE_ENDIAN, opaqueMask: opaqueMask, blitKeyRef: blitKeyRef, blitKeySwar: blitKeySwar,
     buildPairTable: buildPairTable, remapRef: remapRef, remapPair: remapPair,
-    transRemapRef: transRemapRef, transRemapPair: transRemapPair, clipRect: clipRect, blitRect: blitRect };
+    transRemapRef: transRemapRef, transRemapPair: transRemapPair, clipRect: clipRect, blitRect: blitRect,
+    wordSpan: wordSpan };
 });

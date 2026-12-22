@@ -129,4 +129,36 @@ function eq(a, b) { if (a.length !== b.length) return false; for (let i = 0; i <
   ok(eq(a, good), '未突變的成對表與參考一致');
 }
 
+// 8. 對齊視圖：不同起點（首尾不對齊）、不同 byteOffset、相位相同與不同，全部與參考全等
+{
+  const r = rng(8);
+  let fails = 0, cases = 0, wordPath = 0, bytePath = 0;
+  const BIG = new Uint8Array(4096);
+  for (let t = 0; t < 1200; t++) {
+    const R = new Uint8Array(256); for (let i = 0; i < 256; i++) R[i] = Math.floor(r() * 256);
+    const T = B.buildPairTable(R);
+    const key = Math.floor(r() * 256);
+    const n = Math.floor(r() * 70);
+    const bsrc = Math.floor(r() * 3) + (r() < 0.5 ? 0 : 4 * Math.floor(r() * 8));
+    const bdst = Math.floor(r() * 3) + (r() < 0.5 ? 0 : 4 * Math.floor(r() * 8));
+    const srcFull = randBuf(r, 300), dstBase = randBuf(r, 300);
+    const sView = srcFull.subarray(bsrc, bsrc + n);
+    for (let i = 0; i < n; i++) if (r() < 0.3) sView[i] = key;
+    const dFresh = randBuf(r, 300);
+    if (B.wordSpan(sView, 0, dFresh, bdst, n) !== null && n >= 4) wordPath++; else bytePath++;
+    for (const mode of ['key', 'remap', 'keyRemap']) {
+      const a = Uint8Array.from(dstBase), b = Uint8Array.from(dstBase);
+      const aV = a.subarray(bdst, bdst + n), bV = b.subarray(bdst, bdst + n);
+      // 每個模式都從同一份初值出發
+      if (mode === 'key') { B.blitKeyRef(aV, 0, sView, 0, n, key); B.blitKeySwar(bV, 0, sView, 0, n, key); }
+      else if (mode === 'remap') { B.remapRef(aV, 0, sView, 0, n, R); B.remapPair(bV, 0, sView, 0, n, T); }
+      else { B.transRemapRef(aV, 0, sView, 0, n, key, R); B.transRemapPair(bV, 0, sView, 0, n, key, T, R); }
+      cases++;
+      if (!eq(a, b)) fails++;
+    }
+  }
+  ok(fails === 0, '對齊視圖（首尾不對齊、byteOffset 0–35、同相位與不同相位）與參考全等（' + cases + ' 組）');
+  ok(wordPath > 0 && bytePath > 0, '測試確實同時走到整字路徑與位元組路徑（字路徑 ' + wordPath + '、位元組 ' + bytePath + '）');
+}
+
 console.log('blit_idiom: ' + n + ' passed');
