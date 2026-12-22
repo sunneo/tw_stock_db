@@ -18,12 +18,16 @@ THRESHOLD: 30%
 本機工作目錄 `.wine-work/`（已被自己的 `.gitignore` 排除，勿提交、勿刪）：
 `assets/wine`（wine-v3 下載 63 檔 81,685,929 位元組，加上 12 個自編程式庫）、`games/{diablo,quake,glquake}`、`dl/`、`run.sh`、`wine_web_worker.js`、`winquake.asm`、`out/`。
 
-## 3. 待辦（依序；2026-12-23 第四棒更新）
+## 3. 待辦（依序；2026-12-23 第六棒更新）
 
-0. **下一步（第六棒）**，依序：
-   a. 魔法少年開場影片（BAROQUE 段）播完後一直黑畫面（每 0.1 秒仍在呈現）。轉檔影片前 10 秒裡第 8 秒起應有雲景，沒出現。查：影片執行緒是否停在黑場、遊戲腳本在等什麼（按鍵走 DirectInput，合成按鍵沒反應，未確認原因）。判準：標題畫面。重跑與診斷見 9.5。
-   b. **使用者 2026-12-23：「這種慢速是我們需要優化的」**：影片 320×240→640×480 放大（`Surf_Blt` 拉伸）與 `present` 的 565→32 位元展開，要改由顯示卡做（沿用 `gfx-idiom/gl_forward.js` 的 `int 0xfa`），開關預設關、畫面比對、不錄影時量秒數。目前只做了處理器端直接存取。
-   c. 錄影（逐幀）：WinQuake、GLQuake、Diablo 分享版各一支（尚未錄）；Diablo 要順便回歸檢查本棒的 `ddraw` 改動（16 位元路徑、顯示模式列舉現在回 9 種，之前回 0 種）。合成腳本 `.wine-work/mkvideo.py`。
+0. **下一步（第七棒）**，依序：
+   a. 魔法少年標題選單：(1) 選單框出現了但**文字是空白**（查 `GetDC` 後的 GDI 文字／字型，另 9.3 提到字碼頁 1252）；
+      (2) 合成按鍵送不到遊戲（DirectInput，未查；線索：`wsrv_host.js` 輸入走 `send_hardware_message`，看 Wine `dinput` 靠哪個掛鉤收鍵盤）；
+      (3) 選單畫面約每 3 秒才呈現一幀（標題之後很慢，未查熱點）。判準：按鍵能在選單移動並開始遊戲。
+   b. **使用者 2026-12-23：「這種慢速是我們需要優化的」**：影片 320×240→640×480 放大（`Surf_Blt` 拉伸）與 `present` 的 565→32 位元展開改由顯示卡做
+      （沿用 `gfx-idiom/gl_forward.js` 的 `int 0xfa`），開關預設關、畫面比對、不錄影時量秒數。尚未開始。
+   c. 錄影（逐幀）：WinQuake、GLQuake、Diablo 分享版各一支（尚未錄）；Diablo 順便回歸檢查第五棒的 `ddraw` 改動（16 位元路徑、顯示模式列舉現在回 9 種，之前 0 種）。
+      本棒改了 `wsrv_host.js`、`m0_run.js`（新開關預設關、`kill` 補上），Diablo 回歸也要涵蓋。合成腳本 `.wine-work/mkvideo.py`。
    d. 之後才是把 3D 呼叫轉給顯示卡。
 先前待辦：GLQuake 轉送驗收的背景結果在 `.wine-work/out/glq-fwd/`。
 
@@ -199,3 +203,24 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 - 影片：`.wine-work/videos/ft-20261223-6ca5cace2-d3d6fix-trimmovie.mp4`（1118 幀、43 種畫面、孤立幀 0、無聲）。
 - 診斷法：`SHIM_CFLAGS=-DSHIM_TRACE python build_ddraw_shim.py <暫存目錄>` 建出逐筆寫標準輸出的版本（同訊息最多 12 次），`embed_one_shim.py` 換段、`build_web_runtime.js` 重建；取樣時 `SAMPLER_STDOUT_MAX=2000000`。出貨前要用不帶旗標的版本換回。輸出約 25 KB 處會截斷（原因未查）。`SAMPLER_EIPTRACE=200000` 加 `result.json` 的 `mods` 可定位空轉位置。
 - 未驗證：沒有做 3D 繪圖（目前遊戲還沒呼叫任何 `Draw*`），`d3d6.inc` 的繪圖相關方法未實跑。
+
+### 9.6 第六棒（2026-12-23）：魔法少年開場影片播完、進到標題選單
+
+重跑：`bash .wine-work/ft.sh 215 <輸出名>`（`ft.sh` 已內建：啟動對話框 Enter、光碟音軌、`WINE_COOP_PTHREAD=1`、`WINE_COOP_SLEEP_YIELD=1`）；逐幀畫面加 `SAMPLER_FRAME_DIR=<絕對路徑>`（先 `mkdir`）。提交 `f8294004f`。
+
+黑畫面原因（反組譯 `ft.exe` 影片函式 `0x575000`）：播放位置是浮點數 `[0x76e3ac]`（單位＝格），到第 85 格後，若音樂視窗就緒（`[0x5df5f8]`）而未在播放（`[0x5df600]==0`）就固定在 85。
+遊戲用的是「WAV 串流」那套音樂（`[0x5df5ec]=1`，執行緒 `0x572d1a` 讀 `d:\music\bgm01.wav` 餵 DirectSound），依序卡在：
+1. 沒開協作執行緒時 `CreateThread` 失敗 → 開 `WINE_COOP_PTHREAD=1`；
+2. 開了之後協作執行緒的 `Sleep(100)` 原地睡 20 毫秒不讓出，主執行緒餓死 → 新開關 `WINE_COOP_SLEEP_YIELD`（預設關；`wsrv_host.js`、`m0_run.js`）；
+3. 停串流緒（`TerminateThread`）呼叫到沒實作的 `kill`，客體整個結束 → `L.kill` 回成功（被終止的協作執行緒不會真的收掉）。
+
+另外的本機改動（`.wine-work/`，不提交）：
+- **影片仍是測試用繞法，Indeo 解碼列待辦、未解決。** `games/ft-cd/movie/op50.avi` 由原檔（`games/ft-movie-orig/`）轉成全長 1849 格索引、每 3 格共用一份 24 位元畫面（約 142 MB，腳本 `x/mkavi.py`）。
+  不可剪短：腳本按格數寫死（第 1605–1699 格循環），剪成 150 格會走不下去；8 位元調色盤版會讓 `msvfw32` 當掉（未查）。
+- 虛擬光碟 `ft-cd/music` 只放 `bgm01–09.wav`（遊樂資料夾上限 256 MB），完整 24 首在 `games/ft-music/`；之後的關卡可能要調高上限。
+- 資產包加了 `mcicda.dll`（`manifest.json` 已加；**產品端資產包沒有，要發布得使用者同意**）。本次實際沒走光碟音軌路徑，探測程式 `games/mciprobe` 證實 `mcicda` 開啟／播放正常。
+- 影片成品：`.wine-work/videos/ft-20261223-f8294004f-title-coop-fullmovie.mp4`（923 幀、561 種畫面、孤立幀 0、無聲；開關 `WINE_COOP_SLEEP_YIELD=1`；含擷取開銷，秒數不可當基準）。
+
+撞牆與捷徑：`SAMPLER_CALLS` 的命中只看得到經分派器進入的呼叫（翻譯後互相串接的呼叫看不到），判斷「有沒有呼叫」改用 `SAMPLER_MEMDUMP` 讀遊戲全域變數；
+`${VAR:-含大括號的 JSON}` 在 bash 會被截斷；`sys.stdout` 約 660 位元組後的客體 `printf` 會掉（用 `WriteFile`）。
+
