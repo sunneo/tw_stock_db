@@ -9,7 +9,13 @@ window.faRun = (args) => {
   const gl = document.createElement('canvas').getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   out('[gl-run] 顯示卡', gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
-  if (process.env.FA_GL_FORWARD === '1') globalThis.__faGfx = require(dir + '/../gl_forward.js').createGlForward(gl);
+  const fwd = [];
+  if (process.env.FA_GL_FORWARD === '1') fwd.push(require(dir + '/../gl_forward.js').createGlForward(gl));
+  if (process.env.FA_GLIDE !== '0') {   // Glide 3 轉送（客體有載入 glide3x.dll 才會敲門）
+    const g2 = document.createElement('canvas').getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' });
+    fwd.push(require(dir + '/../glide_forward.js').createGlideForward(g2));
+  }
+  if (fwd.length) globalThis.__faGfx = { install: (cpu) => fwd.forEach((x) => x.install(cpu)), get stats() { return fwd.map((x) => x.stats); } };
   const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
   process.argv = [process.execPath, sampler, ...args];
   require(sampler);
