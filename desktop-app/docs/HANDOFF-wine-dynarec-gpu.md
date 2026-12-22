@@ -344,6 +344,6 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 ### 9.9 接手點（2026-12-23，隨時更新）
 
 **現況**：`desktop-app` 分支最後提交 `64e52b87d`（已推 `github`）。Diablo II 進到遊戲內；線上仍是 v817；v818 未發布（發布指令被自動模式權限檢查擋下，要使用者親自核准，不可繞過）。
-**半成品**：`WINE_COOP_YIELD_MS` 預設剛改成 1，回歸正在跑：`bash <暫存目錄>/regress2.sh`（魔法少年 90 秒→`out/rg2-ft`、Half-Life 270 秒→`out/rg2-hl`、WinQuake／GLQuake／Diablo 分享版→`out/rg-rg2-*`）。暫存目錄重開機會消失：腳本內容＝`ft.sh`／`run.sh` 加 9.8 節各遊戲的環境變數。若任一款比提交前差，先用 `WINE_COOP_YIELD_MS=50` 對照確認。
-**下一步（依序）**：(1) 看回歸；(2) Diablo II 遊戲內走動、聲音比對、含聲音錄影（`tools/mkvideo.py`）；(3) 速度：Diablo II 遊戲內 0.57／2.0 秒，再量每條執行緒耗時找下一個瓶頸，之後做顯示卡加速；(4) 更新 `REPORT.wine-progress.md`。
+**回歸（`WINE_COOP_YIELD_MS` 預設 1）已通過**：魔法少年（聲音相關 0.999、開場影片 0.078 秒／幀）、Half-Life 進到遊戲開場、WinQuake 上屏 138（提交前 133、v817 119）、GLQuake 與 Diablo 分享版同前。
+**下一步（依序）**：(1) Diablo II 錄影（`scratchpad/d2rec.sh` → `.wine-work/out/s8-d2rec`，跑中）；(2) Diablo II 遊戲內走動、聲音比對、含聲音錄影（`tools/mkvideo.py`）；(3) 速度：Diablo II 遊戲內 0.57／2.0 秒，再量每條執行緒耗時找下一個瓶頸，之後做顯示卡加速；(4) 更新 `REPORT.wine-progress.md`。
 **陷阱**：工作樹有自己建置出來的產物（`renderer/*.js`、`web-lazy/*`、`judge-core.js`、`video-report-*`），不要提交，`git add` 逐檔指定；改 `dsound_shim.c` 後用 `build_dsound_shim.py` 加 `embed_one_shim.py`，不可整批 `embed_host_shims.py`；改 `wine-native` 後要重建 `.wine-work/wine_web_worker.js`。
