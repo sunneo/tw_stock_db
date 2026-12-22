@@ -319,3 +319,5 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 工具：`tools/audio_align.py`（需 numpy，不要加 `-I`，否則找不到使用者套件）、`tools/mkvideo.py <result.json> <輸出.mp4> --audio <wav>`（含 25 MB 以下副本）。影片 `.wine-work/videos/ft-20261223-dc47b0364-bgm.mp4`（含聲音、選單上下與確認）。
 node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **發布注意**：遠端名是 `github`（`scripts/publish.sh` 預設 `origin` 指向本機目錄，要 `REMOTE=github`）；線上是 v817，下一版 818。工作樹有 8 個只有換行字元差異的 M 檔（`git diff --ignore-space-at-eol` 為空），發布前會被當成未提交來源擋下。
+
+**Half-Life: Uplink（已取得）**：`https://archive.org/download/Half-lifeUplink/hluplink.exe`，50,872,079 位元組，SHA256 `9f236e9785980c127d46870a828ba4dac756308767ebd498b85bd7edff3305a8`（MD5 `498afa6af130a64ff5966774654b0f18`，與另一個上傳者 `archive.org/details/hluplink` 的記錄一致；沒有官方公開檢查碼）。放 `.wine-work/dl/hluplink/`，不執行安裝檔：用 `tools/wise_extract.py <exe> <空資料夾>` 解出 82 段（逐段以 CRC32 驗證），再 `tools/wise_names.py <解出資料夾> <目的資料夾>` 依腳本檔名還原（`sw.dll` 名稱比對會配錯，要手動用 880128 位元組那段蓋掉）。已解到 `.wine-work/games/hluplink/`。
