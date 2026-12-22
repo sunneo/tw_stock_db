@@ -1117,6 +1117,42 @@ static HRESULT WINAPI D3D_EnumDevices(void*self,void*cb,void*ctx){
     (char*)"Wine-on-wasm RGB software device",desc,ctx);
   return DD_OK;
 }
+/* IDirect3D/2/3 的 EnumDevices 回呼是 6 個參數（guid,desc,name,hwDesc,helDesc,ctx），
+ * 與 IDirect3D7 的 4 個不同；用錯形式會弄壞遊戲堆疊。回報一個硬體「Direct3D HAL」
+ * （實際由橋接轉給顯示卡），D3DDEVICEDESC 共 252 位元組。 */
+typedef HRESULT (WINAPI *PFN_D3DEnumCb3)(void*,char*,char*,void*,void*,void*);
+static const DWORD IID_HAL[4]={0x84E63DE0u,0x11CF46AAu,0x00006F81u,0x6E1520C0u};
+static void prim_fill(DWORD*c){ /* D3DPRIMCAPS，56 位元組 */
+  c[0]=56; c[1]=0x70|0x02; /* CULLNONE/CW/CCW、MASKZ */
+  c[2]=0x0181|0x10; /* DITHER、ZTEST、FOGVERTEX、SUBPIXEL */
+  c[3]=0xFF; c[4]=0x1FFF; c[5]=0x1FFF; c[6]=0xFF;
+  c[7]=0x000A000A|0x4208; /* 平面／高洛德色彩、透明度、霧 */
+  c[8]=0x01|0x04|0x08; c[9]=0x3F; c[10]=0xFF; c[11]=0x1F; c[12]=32; c[13]=32;
+}
+static void dev3_fill(BYTE*d){
+  int i; DWORD*w=(DWORD*)d; for(i=0;i<63;i++)w[i]=0;
+  w[0]=252; w[1]=0x7FF; w[2]=2; /* D3DCOLOR_RGB */
+  w[3]=0x1|0x40|0x400|0x800|0x8000|0x10000; /* 浮點深度排序、貼圖記憶體、DrawPrimitive、HWTRANSFORMLESS 光柵 */
+  w[4]=8; w[5]=1; w[6]=1;
+  w[7]=16; w[8]=7; w[9]=1; w[10]=8;
+  prim_fill(w+11); prim_fill(w+25);
+  w[39]=0x400; w[40]=0x400; w[41]=0; w[42]=65535; /* 16 位元成像與深度 */
+  w[43]=1; w[44]=1; w[45]=1024; w[46]=1024;
+  w[47]=1; w[48]=1; w[49]=32; w[50]=32;
+  w[51]=2048; w[52]=0; w[53]=1;
+  w[59]=1; w[60]=0x3FFFF; *(WORD*)(d+244)=2; *(WORD*)(d+246)=2;
+}
+static HRESULT WINAPI D3D_EnumDevices3(void*self,void*cb,void*ctx){
+  static BYTE hw[252], hel[252]; static DWORD guid[4]; int i; (void)self;
+  logmsg("D3D_EnumDevices3\n");
+  if(!cb)return DDERR_INVALIDPARAMS;
+  for(i=0;i<4;i++)guid[i]=IID_HAL[i];
+  dev3_fill(hw); for(i=0;i<252;i++)hel[i]=0; *(DWORD*)hel=252;
+  ((PFN_D3DEnumCb3)cb)(guid,
+    (char*)"Microsoft Direct3D Hardware acceleration through Direct3D HAL",
+    (char*)"Direct3D HAL",hw,hel,ctx);
+  return DD_OK;
+}
 /* ---- IDirect3DDevice7 skeleton (2026-12-21) ----
  * CreateDevice now returns a real device object: full 49-slot
  * vtable in d3d.h order, state recording (render/texture-stage
@@ -2246,12 +2282,12 @@ static void *d3d_vt7[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_CreateVertexBuffer,(void*)D3D_EnumZBufferFormats,
   (void*)D3D_Stub0};
 static void *d3d_vt3[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_EnumDevices,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
+  (void*)D3D_EnumDevices3,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
   (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice3,
   (void*)D3D_CreateVertexBuffer3,(void*)D3D_EnumZBufferFormats,
   (void*)D3D_Stub0};
 static void *d3d_vt2[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_EnumDevices,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
+  (void*)D3D_EnumDevices3,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
   (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice};
 static void *d3d_vt1[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_Stub1,(void*)D3D_EnumDevices,(void*)D3D_StubOut2,
@@ -2393,7 +2429,10 @@ static HRESULT WINAPI DD_GetSurfaceFromDC(void*self,HDC dc,void**out){
   return d->primary?DD_OK:DDERR_UNSUPPORTED;}
 static HRESULT WINAPI DD_GetDeviceIdentifier(void*self,void*desc,DWORD flags){
   (void)self;(void)flags; if(!desc)return DDERR_INVALIDPARAMS;
-  memset_(desc,0,1024); /* DDDEVICEIDENTIFIER2 is ~1060 bytes; zeroed ids */
+  memset_(desc,0,1064); /* DDDEVICEIDENTIFIER(2): szDriver[512], szDescription[512], ids */
+  /* 名稱不能空：遊戲把 szDescription 列進顯示卡清單（魔法少年啟動對話框） */
+  memcpy_(desc,"display.dll",12);
+  memcpy_((BYTE*)desc+512,"WebGL2 Display Adapter",23);
   return DD_OK;}
 static HRESULT WINAPI DD_StartModeTest(void*self,void*modes,DWORD num,DWORD flags){
   (void)self;(void)modes;(void)num;(void)flags; return DD_OK;}

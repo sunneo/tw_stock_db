@@ -18,8 +18,9 @@ THRESHOLD: 30%
 本機工作目錄 `.wine-work/`（已被自己的 `.gitignore` 排除，勿提交、勿刪）：
 `assets/wine`（wine-v3 下載 63 檔 81,685,929 位元組，加上 12 個自編程式庫）、`games/{diablo,quake,glquake}`、`dl/`、`run.sh`、`wine_web_worker.js`、`winquake.asm`、`out/`。
 
-## 3. 待辦（依序；2026-12-22 第三棒改寫，取代舊清單）
+## 3. 待辦（依序；2026-12-23 第四棒更新）
 
+0. **下一步（第五棒）**：魔法少年 `ft.log` 停在 `d3dlib: Action not supported.`。見第 9.3 節：找出是哪個轉接層方法回 `DDERR_UNSUPPORTED`（`ddraw-shim/ddraw_shim.c` 的 `IDirect3D3`／裝置建立／Z 緩衝列舉），依序補到遊戲進入畫面；判準是 `ft.log` 繼續往下寫（全螢幕 640x480x16、多重紋理、紋理格式清單、顯示記憶體，對照原始 `ft.log`）與截圖出現遊戲畫面。之後才是把 3D 呼叫轉給顯示卡（`int 0xfa`）。
 先看第 9 節：GLQuake 轉送驗收的背景結果在 `.wine-work/out/glq-fwd/`（`log.txt` 的「顯示卡轉送」行與 `frames.txt`）。
 
 1. 魔法少年（`D:\Downloads\Softwares\Elemental Arts\Elemental Arts`，唯讀，複製到 `.wine-work/games/` 用，不提交）：先讓它跑起來（直接跑 `FT.exe`）。記下卡在哪（缺函式庫、裝置列舉、DirectDraw／Direct3D 版本、影片、音樂）；新寫出的 `ft.log` 是裝置辨識的證據。
@@ -140,3 +141,20 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 呈現 395 次、轉送 286 次清單、463525 個三角形、宿主端累計 2819 毫秒、宿主端零錯誤。虛擬時鐘下的數字，不是秒數基準。
 **畫面不正確**：`out/glq-fwd/shot_131124.png` 是灰階、看不到貼圖。原因未查；首要嫌疑是轉接層只有 16 個貼圖槽
 （`Ctx.texs[16]`，整輪只上傳 12 次），次要是光照圖那一遍的混合或亮度格式。先用同一畫面的軟體路徑比對再下結論。
+
+### 9.3 魔法少年第一次跑起來（2026-12-23，第四棒）
+
+重跑：`bash .wine-work/ft.sh <秒> <輸出名>`（虛擬光碟＝`.wine-work/games/ft-cd`：`FT.exe`＋`music`＋`movie`；`games/ft` 是整份副本）。
+啟動對話框要送 Enter：`SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[{"at":22000,"ev":{"t":"key","vk":13}},{"at":22200,"ev":{"t":"key","vk":13,"up":true}}]'`；
+遊戲寫的 `ft.log` 用 `SAMPLER_OVERLAY_EXPORT=<絕對路徑.json>` 取出（`files[].b64`，cp950）。`SAMPLER_CALLS`／`SAMPLER_INPUTDBG=1` 可追呼叫與輸入。
+
+依序解掉的卡點：
+1. 缺程式庫（0xC0000135）：`avifil32 msvfw32 dinput lz32 msrle32 msvidc32 iccvid mciavi32`，用 WSL `/home/user/wine-build/pe-gfx` 編（清單已加進 `tools/build_missing_dlls.sh`），放進 `.wine-work/assets/wine/i386-windows/` 並改 `manifest.json`（原清單備份 `.wine-work/assets/manifest.before-ft.json`）。**產品端的資產包（`wspi-wasm-assets`）沒有這些檔，要發布得使用者同意。**
+2. 光碟檢查：遊戲在光碟機找 `ft.exe`，掛虛擬光碟即過。
+3. 序號匯入：`DSETUP.dll` 第 11 號、`DSOUND.dll` 第 2 號（原本指到 `DirectSoundCreate8`，裝置筆數變成指標值、紀錄框寫一百多萬行）。兩個轉接層改成原版序號。
+4. 顯示卡名稱空白：`GetDeviceIdentifier` 補上名稱。
+5. 裝置列舉：`IDirect3D`／`2`／`3` 回呼是 6 參數且要硬體裝置；已回報「Direct3D HAL」，`ft.log` 寫出 `is selected`。
+
+注意：轉接層只用 `tools/embed_one_shim.py <dll>` 換單一段；各 `tools/*/out/` 沒有重建（建在暫存資料夾），**比 `host_shims.js` 舊，絕不可跑整份 `embed_host_shims.py`**。
+另外未處理：遊戲裡的中文顯示成亂碼（系統字碼頁是 1252，不是 950）；`movie/*.avi` 是 Indeo 3.2／5.0，沒有解碼器，影片能否跳過未查。
+
