@@ -93,7 +93,7 @@ typedef HRESULT_ (WINAPI *FSetTransform)(Obj,DWORD,const float*);
 typedef HRESULT_ (WINAPI *FSetState)(Obj,DWORD,DWORD);
 typedef HRESULT_ (WINAPI *FSetTexture)(Obj,DWORD,Obj);
 typedef HRESULT_ (WINAPI *FSetTSS)(Obj,DWORD,DWORD,DWORD);
-typedef HRESULT_ (WINAPI *FCreateTex)(Obj,UINT,UINT,UINT,DWORD,DWORD,DWORD,Obj*,void*);
+typedef HRESULT_ (WINAPI *FCreateTex)(Obj,UINT,UINT,UINT,DWORD,DWORD,DWORD,Obj*);
 typedef HRESULT_ (WINAPI *FLockRect)(Obj,UINT,void*,const void*,DWORD);
 typedef HRESULT_ (WINAPI *FUnlockRect)(Obj,UINT);
 typedef HRESULT_ (WINAPI *FDrawUP)(Obj,DWORD,UINT,const void*,UINT);
@@ -101,8 +101,8 @@ typedef HRESULT_ (WINAPI *FSetFVF)(Obj,DWORD);
 typedef HRESULT_ (WINAPI *FGetCaps)(Obj,UINT,UINT,void*);
 typedef HRESULT_ (WINAPI *FCheckFmt)(Obj,UINT,UINT,DWORD,DWORD,DWORD,DWORD);
 typedef HRESULT_ (WINAPI *FReset)(Obj,void*);
-typedef HRESULT_ (WINAPI *FCreateVB)(Obj,UINT,DWORD,DWORD,DWORD,Obj*,void*);
-typedef HRESULT_ (WINAPI *FCreateIB)(Obj,UINT,DWORD,DWORD,DWORD,Obj*,void*);
+typedef HRESULT_ (WINAPI *FCreateVB)(Obj,UINT,DWORD,DWORD,DWORD,Obj*);
+typedef HRESULT_ (WINAPI *FCreateIB)(Obj,UINT,DWORD,DWORD,DWORD,Obj*);
 typedef HRESULT_ (WINAPI *FLockBuf)(Obj,UINT,UINT,void**,DWORD);
 typedef HRESULT_ (WINAPI *FUnlockBuf)(Obj);
 typedef HRESULT_ (WINAPI *FGetState)(Obj,DWORD,DWORD*);
@@ -143,8 +143,8 @@ static void mat_world(float *m,float a,float b){
 static Obj make_texture(Obj dev,int bump,int *fmt_used){
   Obj tex=0; HRESULT_ hr; DWORD fmt=bump?60:21; /* V8U8 / A8R8G8B8 */
   FCreateTex ct=(FCreateTex)vt(dev)[20];
-  hr=ct(dev,64,64,1,0,fmt,1,&tex,0); /* pool MANAGED=1 */
-  if(hr<0&&bump){ fmt=21; hr=ct(dev,64,64,1,0,fmt,1,&tex,0); }
+  hr=ct(dev,64,64,1,0,fmt,1,&tex); /* pool MANAGED=1 */
+  if(hr<0&&bump){ fmt=21; hr=ct(dev,64,64,1,0,fmt,1,&tex); }
   if(hr<0||!tex) return 0;
   *fmt_used=(int)fmt;
   { struct { INT pitch; void *bits; } lr; int x,y;
@@ -211,7 +211,7 @@ int main(void){
   hr=((FReset)vt(dev)[14])(dev,pp);
   report_hr(TAG,"Reset device",hr);
   { Obj vb=0,ib=0; void *ptr=0;
-    hr=((FCreateVB)vt(dev)[23])(dev,36*sizeof(struct Vert),8,0x0002|0x0010|0x0040|0x0200,1,&vb,0);
+    hr=((FCreateVB)vt(dev)[23])(dev,36*sizeof(struct Vert),8,0x0002|0x0010|0x0040|0x0200,1,&vb);
     report_hr(TAG,"vertex buffer create",hr);
     if(vb){ hr=((FLockBuf)vt(vb)[11])(vb,0,0,&ptr,0);
       report(TAG,"vertex buffer lock",hr>=0&&ptr!=0,"");
@@ -220,7 +220,7 @@ int main(void){
       ((FUnlockBuf)vt(vb)[12])(vb);
       hr=((FSetStream)vt(dev)[83])(dev,0,vb,0);
       report_hr(TAG,"SetStreamSource",hr); com_release(vb); }
-    hr=((FCreateIB)vt(dev)[24])(dev,36*2,8,101,1,&ib,0);
+    hr=((FCreateIB)vt(dev)[24])(dev,36*2,8,101,1,&ib);
     report_hr(TAG,"index buffer create (D3DFMT_INDEX16=101)",hr);
     if(ib){ hr=((FSetIndices)vt(dev)[85])(dev,ib,0);
       report_hr(TAG,"SetIndices",hr); com_release(ib); } }
@@ -249,12 +249,12 @@ int main(void){
     hr=((FGetViewport)vt(dev)[41])(dev,got);
     report(TAG,"GetViewport readback",hr>=0&&got[2]==640&&got[3]==480,""); }
   { Obj bad=0; FCreateTex ct=(FCreateTex)vt(dev)[20];
-    hr=ct(dev,0,0,1,0,21,1,&bad,0);
+    hr=ct(dev,0,0,1,0,21,1,&bad);
     report(TAG,"error path zero-size texture rejected",hr<0,"no crash");
     if(bad)com_release(bad); }
   build_cube();
   { FSetState rs=(FSetState)vt(dev)[50];
-    FSetTexture st=(FSetTexture)vt(dev)[60] /* SetTexture; 61=GetTexture */;
+    FSetTexture st=(FSetTexture)vt(dev)[61] /* SetTexture; 60=GetTexture */;
     FSetTSS tss=(FSetTSS)vt(dev)[63];
     float view[16],proj[16];
     rs(dev,7,1);    /* ZENABLE */

@@ -20,6 +20,18 @@ i686-w64-mingw32-gcc -Os -s -mwindows g0.c -o g0.exe
 
 終端機裡的 clang 目前還不能直接產生 Windows 程式。
 
+## 旋轉材質立方體（像早期 dxdiag 的測試畫面）
+
+```sh
+wine cube_d3d7.exe   # DirectDraw＋Direct3D 7，全螢幕翻頁
+wine cube_d3d8.exe
+wine cube_d3d9.exe
+wine cube_gl.exe     # OpenGL 1.1
+```
+
+持續旋轉到按 ESC；左上角顯示每秒張數與圖形介面自己回報的裝置（不代表真的跑在顯示卡上，目前轉接層是軟體光柵）。
+每秒在標準輸出印一行。建置：`python build_cubes.py`（同時重建 d3d8test／d3d9test）。
+
 ## DirectX / OpenGL 世代驗收範例
 
 功能補齊順序（2026-12-22 定）：D3D8 → D3D9 → GL 1.2 → GL 1.3–1.5 → DXGI → D3D10。

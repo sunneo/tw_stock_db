@@ -189,9 +189,14 @@ static LONG WINAPI tex_lock(Tex*t,DWORD l,void*lr,const LONG*rect,DWORD flags){ 
 static LONG WINAPI tex_unlock(Tex*t,DWORD l){
   return l<t->levels?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI tex_dirty(Tex*t,const LONG*r){ (void)t;(void)r; return D3D_OK; }
+/* 14–16 格：自動產生多層貼圖（不支援自動產生，回預設） */
+static LONG WINAPI tex_setautogen(void*t,DWORD f){ (void)t;(void)f; return D3D_OK; }
+static DWORD WINAPI tex_getautogen(void*t){ (void)t; return 2; } /* D3DTEXF_LINEAR */
+static void WINAPI tex_genmips(void*t){ (void)t; }
 static void* tex_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
-  tex_setlod,tex_getlod,tex_levelcount,tex_leveldesc,tex_surfacelevel,
+  tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
+  tex_leveldesc,tex_surfacelevel,
   tex_lock,tex_unlock,tex_dirty};
 static Tex* tex_new(Dev*dev,DWORD w,DWORD h,DWORD levels,DWORD usage,
                     DWORD fmt,DWORD pool){
@@ -243,7 +248,8 @@ static LONG WINAPI cube_dirty(Tex*t,DWORD face,const LONG*r){
   (void)r; return face<6?D3D_OK:D3DERR_INVALIDCALL; }
 static void* cube_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
-  tex_setlod,tex_getlod,tex_levelcount,tex_leveldesc,cube_surface,
+  tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
+  tex_leveldesc,cube_surface,
   cube_lock,cube_unlock,cube_dirty};
 static LONG WINAPI voltex_level(Tex*t,DWORD l,Vol**out){
   if(!out||l>=t->levels)return D3DERR_INVALIDCALL;
@@ -257,7 +263,8 @@ static LONG WINAPI voltex_unlockbox(Tex*t,DWORD l){
 static LONG WINAPI voltex_dirty(Tex*t,const UINT*box){ (void)t;(void)box; return D3D_OK; }
 static void* voltex_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
-  tex_setlod,tex_getlod,tex_levelcount,tex_leveldesc,voltex_level,
+  tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
+  tex_leveldesc,voltex_level,
   voltex_lockbox,voltex_unlockbox,voltex_dirty};
 static Tex* tex_new_ex(Dev*dev,DWORD w,DWORD h,DWORD depth,DWORD levels,
                        DWORD usage,DWORD fmt,DWORD pool,DWORD kind){

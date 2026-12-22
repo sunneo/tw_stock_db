@@ -148,8 +148,8 @@ static Obj make_texture(Obj dev,int bump,int *fmt_used){
   if(hr<0||!tex) return 0;
   *fmt_used=(int)fmt;
   { struct { INT pitch; void *bits; } lr; int x,y;
-    FLockRect lock=(FLockRect)vt(tex)[16] /* LockRect */;
-    FUnlockRect unlock=(FUnlockRect)vt(tex)[17] /* UnlockRect */;
+    FLockRect lock=(FLockRect)vt(tex)[19] /* LockRect */;
+    FUnlockRect unlock=(FUnlockRect)vt(tex)[20] /* UnlockRect */;
     lr.pitch=0; lr.bits=0;
     hr=lock(tex,0,&lr,0,0);
     if(hr<0||!lr.bits){ com_release(tex); return 0; }
@@ -183,8 +183,8 @@ int main(void){
   if(!hwnd){ com_release(d3d); return result(TAG); }
   for(i=0;i<14;i++)pp[i]=0;
   pp[0]=640; pp[1]=480; pp[2]=22; /* X8R8G8B8 */ pp[3]=1;
-  pp[5]=1; /* SWAPEFFECT_DISCARD */ pp[6]=(DWORD)(UINT_PTR)hwnd; pp[7]=1; /* windowed */
-  pp[8]=1; /* auto depth stencil */ pp[9]=80; /* D16 */
+  pp[6]=1; /* SWAPEFFECT_DISCARD */ pp[7]=(DWORD)(UINT_PTR)hwnd; pp[8]=1; /* windowed */
+  pp[9]=1; /* auto depth stencil */ pp[10]=80; /* D16 */
   out_s(TAG); out_s(": CreateDevice probe HAL hardware-vp...\n"); out_flush();
   hr=((FCreateDevice)vt(d3d)[16])(d3d,0,1,hwnd,0x40,pp,&dev);
   report_hr(TAG,"CreateDevice HAL hardware-vp",hr);

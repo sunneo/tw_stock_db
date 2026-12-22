@@ -467,10 +467,9 @@ static LONG WINAPI dev_createswap(Dev*d,D3DPRESENT_PARAMETERS*p,Swap**out){
   if(!s->fb){ HeapFree(GetProcessHeap(),0,s); return D3DERR_INVALIDCALL; }
   *out=s; return D3D_OK; }
 static LONG WINAPI dev_raster(Dev*d,void*st){(void)d;if(st)z(st,8);return D3D_OK;}
-/* trailing shared-handle arg: examples/wine d3d8test passes one
-   (D3D9-style); accept+ignore so stdcall stack stays balanced */
-static LONG WINAPI dev_createtex(Dev*d,UINT w,UINT h,UINT lv,DWORD u,DWORD f,DWORD pool,void**out,void*shared){ { volatile DWORD*q=d8_wst(); q[70]++; q[71]+=w*h; } /* r745 */
-  (void)shared; if(!out)return D3DERR_INVALIDCALL; *out=NULL;
+/* Direct3D 8 沒有 9 版才有的 shared handle 參數（多收一個會弄壞呼叫端的堆疊） */
+static LONG WINAPI dev_createtex(Dev*d,UINT w,UINT h,UINT lv,DWORD u,DWORD f,DWORD pool,void**out){ { volatile DWORD*q=d8_wst(); q[70]++; q[71]+=w*h; } /* r745 */
+  if(!out)return D3DERR_INVALIDCALL; *out=NULL;
   if(!w||!h)return D3DERR_INVALIDCALL;
   *out=tex_new(d,w,h,lv,u,f,pool); return *out?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI dev_createvoltex(Dev*d,UINT w,UINT h,UINT depth,UINT lv,
@@ -485,12 +484,12 @@ static LONG WINAPI dev_createcubetex(Dev*d,UINT edge,UINT lv,DWORD u,DWORD f,
   if(!edge)return D3DERR_INVALIDCALL;
   *out=tex_new_ex(d,edge,edge,1,lv,u,f,pool,5);
   return *out?D3D_OK:D3DERR_INVALIDCALL; }
-static LONG WINAPI dev_createvb(Dev*d,UINT len,DWORD u,DWORD fvf,DWORD pool,void**out,void*shared){ { volatile DWORD*q=d8_wst(); q[75]++; q[76]+=len; } /* r746 */
-  (void)shared; if(!out)return D3DERR_INVALIDCALL; *out=NULL;
+static LONG WINAPI dev_createvb(Dev*d,UINT len,DWORD u,DWORD fvf,DWORD pool,void**out){ { volatile DWORD*q=d8_wst(); q[75]++; q[76]+=len; } /* r746 */
+  if(!out)return D3DERR_INVALIDCALL; *out=NULL;
   if(!len)return D3DERR_INVALIDCALL;
   *out=buf_new(d,len,u,fvf,pool,6); return *out?D3D_OK:D3DERR_INVALIDCALL; }
-static LONG WINAPI dev_createib(Dev*d,UINT len,DWORD u,DWORD f,DWORD pool,void**out,void*shared){ d8_wst()[77]++; /* r746 */
-  (void)shared; if(!out)return D3DERR_INVALIDCALL; *out=NULL;
+static LONG WINAPI dev_createib(Dev*d,UINT len,DWORD u,DWORD f,DWORD pool,void**out){ d8_wst()[77]++; /* r746 */
+  if(!out)return D3DERR_INVALIDCALL; *out=NULL;
   if(!len)return D3DERR_INVALIDCALL;
   *out=buf_new(d,len,u,f,pool,7); return *out?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI dev_creatert(Dev*d,UINT w,UINT h,DWORD f,UINT ms,BOOL lock,Surf**out){
@@ -1688,7 +1687,7 @@ static void* dev_vt[]={
  dev_create_sb,     /* 57 CreateStateBlock */
  dev_setclipstatus, /* 58 SetClipStatus */
  dev_getclipstatus, /* 59 GetClipStatus */
- dev_settex,dev_gettex,dev_gettss,dev_settss,dev_validate, /* 60 SetTexture 61 GetTexture (d3d8.h order; was swapped) */
+ dev_gettex,dev_settex,dev_gettss,dev_settss,dev_validate, /* 60 GetTexture 61 SetTexture（d3d8.h 順序） */
  dev_getinfo,       /* 65 GetInfo */
  dev_setpal,        /* 66 SetPaletteEntries */
  dev_getpal,        /* 67 GetPaletteEntries */
