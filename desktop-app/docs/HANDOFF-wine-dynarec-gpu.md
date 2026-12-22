@@ -347,3 +347,8 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **回歸（`WINE_COOP_YIELD_MS` 預設 1）已通過**：魔法少年（聲音相關 0.999、開場影片 0.078 秒／幀）、Half-Life 進到遊戲開場、WinQuake 上屏 138（提交前 133、v817 119）、GLQuake 與 Diablo 分享版同前。
 **下一步（依序）**：(1) 已完成：Diablo II 遊戲內走動並錄影（`.wine-work/videos/d2-20261223-29fdf55e2-ingame-walk.mp4`，926 幀、孤立幀 0，遊戲內 0.42／0.71 秒）；(2) Diablo II 遊戲內走動、聲音比對、含聲音錄影（`tools/mkvideo.py`）；(3) 速度：Diablo II 遊戲內 0.57／2.0 秒，再量每條執行緒耗時找下一個瓶頸，之後做顯示卡加速；(4) 更新 `REPORT.wine-progress.md`。
 **陷阱**：工作樹有自己建置出來的產物（`renderer/*.js`、`web-lazy/*`、`judge-core.js`、`video-report-*`），不要提交，`git add` 逐檔指定；改 `dsound_shim.c` 後用 `build_dsound_shim.py` 加 `embed_one_shim.py`，不可整批 `embed_host_shims.py`；改 `wine-native` 後要重建 `.wine-work/wine_web_worker.js`。
+
+**速度量測的更正與結果（Diablo II 遊戲內）**：
+- 取樣器非精簡模式會包住 `blocks.get`，剖析裡佔約 16%，量到的秒數偏慢。量速度一律加 `SAMPLER_LITE=1`、不存圖：遊戲內 0.197／0.266、0.200／0.297 秒（兩次）。
+- 剖析法：`--inspect` 開跑，約 250 秒時取 25 秒（`Profiler.start/stop`，websocket 要 `ping_interval=None`）。精簡模式下：翻譯區塊入口驗證 `validateBlock` 20–22%、宿主睡眠 11%、分派迴圈 9–11%、翻譯後程式約 29%。
+- 試過沒效（已撤）：驗證改「字索引／遮罩／期望值」比對表（比例不變，成本在每次要比的字數，平均約 157 位元組）；宿主睡眠用協作執行緒下次可跑時間限制（中位數無改善）。要壓驗證成本得改成寫入追蹤（頁面沒被寫過就不驗）或縮小驗證範圍，屬較大改動。
