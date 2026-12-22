@@ -13,6 +13,7 @@
 #   WEB_REPO        網頁版的 repo（預設 <本 repo>/../videos-嗨投資）
 #   PUBLISH_TRAILER 附在每個提交訊息最後的一行（例如 "Co-Authored-By: ..."），預設不加
 #   REMOTE          遠端名稱（預設 origin）
+#   WEB_REMOTE      網頁版 repo 的遠端名稱（預設同 REMOTE）
 # 被 sh（dash 等）誤用時改用 bash 重跑；腳本用了 bash 專有語法
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
@@ -157,7 +158,7 @@ if [ "$WEB" = 1 ]; then
       WMSG="$(mktemp)"; with_trailer "網頁版：載入的 floating-assistant 釘到 ${HEAD_SHA:0:8}（$NOTES）" > "$WMSG"
       git -C "$WEB_REPO" add -A -- web/index.html web/aiweb
       git -C "$WEB_REPO" commit -q -F "$WMSG"; rm -f "$WMSG"
-      git -C "$WEB_REPO" push -q "$REMOTE" main
+      git -C "$WEB_REPO" push -q "${WEB_REMOTE:-$REMOTE}" main
       CODE="$(curl -sI -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/sunneo/tw_stock_db/$HEAD_SHA/desktop-app/renderer/floating-assistant.js" || true)"
       node scripts/web-lazy-check.js --remote "$HEAD_SHA" || echo "⚠️ 網頁版區塊檔遠端驗證沒過（CDN 可能還沒更新，稍後重跑 node scripts/web-lazy-check.js --remote $HEAD_SHA）" >&2
       echo "釘住的檔案網址回應：HTTP $CODE（Pages 約 1～2 分鐘後換上新版；要確認頁面實際載入的版本，用 fa._createProgressWidget.toString() 之類檢查）"
