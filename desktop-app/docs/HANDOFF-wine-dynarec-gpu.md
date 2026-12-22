@@ -7,7 +7,7 @@ LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
 THRESHOLD: 30%
 依 `desktop-app/docs/HANDOFF-wine-dynarec-gpu.md` 接手（先整份讀完，含使用者原話與工作方式），以 worker 身分跑 low-context-long-run 技能；
 分支 `desktop-app`，工作目錄 `D:\Downloads\muse-wine-worker`（2026-12-22 起；舊工作樹只當唯讀來源）。
-第一則回覆用一行確認讀過文件與要做的第一個待辦。主目標（使用者 2026-12-22）：「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」，從第 3 節第一項做起。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
+第一則回覆用一行確認讀過文件與要做的第一個待辦。主目標（使用者 2026-12-22）：「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」，從第 3 節第 0 項做起（先讀第 9.3、9.4 節）。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
 
 ## 2. 概況
 
@@ -157,4 +157,11 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 
 注意：轉接層只用 `tools/embed_one_shim.py <dll>` 換單一段；各 `tools/*/out/` 沒有重建（建在暫存資料夾），**比 `host_shims.js` 舊，絕不可跑整份 `embed_host_shims.py`**。
 另外未處理：遊戲裡的中文顯示成亂碼（系統字碼頁是 1252，不是 950）；`movie/*.avi` 是 Indeo 3.2／5.0，沒有解碼器，影片能否跳過未查。
+
+### 9.4 給下一棒的捷徑與撞牆紀錄
+
+- 反組譯遊戲：暫存資料夾裡寫腳本檔，PowerShell 或 `MSYS_NO_PATHCONV=1 wsl.exe -e sh /mnt/e/...`；`i686-w64-mingw32-objdump -d -M intel`。
+- 找卡點的順序：`ft.log` → `SAMPLER_CALLS`（匯入函式）→ 反組譯呼叫端。COM 方法（vtable）追不到，直接在轉接層加記錄或看回傳值；轉接層的 `logmsg` 沒有寫檔（只留最後一行）。
+- 輸入：滑鼠座標沒對準對話框按鈕，用按鍵（Enter）；`post` 事件沒作用（`guiTid` 沒有人設）。
+- WALLS（第四棒）：序號匯入兩次中招（新轉接層匯出一律寫原版序號）；回呼參數個數依介面版本不同；Bash 工作目錄會在子代理式切換後跑掉（指令一律先 `cd` 絕對路徑）。
 
