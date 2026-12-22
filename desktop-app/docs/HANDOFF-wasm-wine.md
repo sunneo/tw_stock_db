@@ -5567,3 +5567,32 @@ tcache 不命中、冷重編一次，之後暖跑常態。
 emitter 規格定案：slim head 16B + state interning（dict cap1024、跨幀持久、ack-commit）+ churn diff fallback + present ack cap1/timeout100ms，配合 §2.614 的 ring 256KB、frame-atomic、分類器 fallback、span=32。誠實邊界：全部 VM 模擬，未接 runtime、裝置 A/B 未做、宿主 WebGL2 真 GPU replay 未量、guest 軟體光柵仍是 correctness baseline/fallback 不微調。
 
 狀態（2026-12-22 21:52 Gage 指示）：每 5 分鐘 wine-perf 排程已停止，不再有新輪次。v817 已發布；v817 之後工作（含 §2.613-§2.615）已 commit/push 到 GitHub desktop-app 分支，未 deploy——deploy 仍待 Gage 明確同意的 attended allow 批次。下一步（接手者）：(1) ring 轉發進 runtime 做裝置同條件 A/B（開關預設關、分類器把關、frame-atomic）；(2) GL/DDraw shim emitter 本體；(3) 宿主 WebGL2 replay 真 GPU 量測；(4) deploy 待 Gage 同意。入口索引見 docs/HANDOFF-wine-wasm.md。
+
+## §2.616 接手盤點：版本庫有什麼、Muse 機器有什麼、哪些必須重建（worker，2026-12-22）
+
+結論：接手第一步（盤點）完成。版本庫 HEAD 2d8ae2dea 與 origin/desktop-app 相同，工作區乾淨，未推送、未部署。版本庫只有錄製端與宿主 API 骨架；§2.614–§2.615 描述的分類器、重播、ring、emitter 在版本庫與 Muse 的 ai-temp 目錄都找不到可用檔案，視為**不存在**，需重建。本段未進 runtime、未量裝置。
+
+| 項目 | 版本庫（HEAD） | Muse 機器 ai-temp | 判定 |
+|---|---|---|---|
+| D3D9 trace 錄製（WINE_GFX_TRACE、stats[100]、記錄區 0x00f02000、__wineTrace 讀回） | 有：unix_host.js 約 444–460；tools/d3d9-shim/d3d9_shim.c 約 388 起 | 無 | 存在，可用 |
+| sampler 讀回 trace | 有：tools/x86_sampler.js | — | 存在（未重跑） |
+| D3D9 忠實重播（replay） | 無 | 無對應檔 | 缺，需重建 |
+| 分類器（sampler 狀態、突變測試） | 無 | 無 | 缺，需重建 |
+| ring（frame-atomic、256KB、Present cap1＋ack timeout 100ms） | 無 | 無 | 缺，需重建 |
+| emitter：slim head 16B＋state interning | 無 | 無 | 缺，需重建 |
+| span=32 快路徑（§2.614 P1） | 只有 d3d9_shim.c 內既有 textured span 程式（約 1207–1327），不是 §2.614 的快路徑 | 無 | 快路徑未實作 |
+| host_graphics_api 骨架 | 有：renderer/src/winewasm/wine-native/web/host_graphics_api.js（227 行）＋ .test.js | — | 存在；2026-12-22 實跑 14 passed |
+| GL trace／GL emitter | 無 | 無 | 缺 |
+| Diablo 逐 blit 參數流、SWAR、palette pair-table（P3–P5） | 無 | 無 | 缺，只剩文件描述 |
+| pattern-convergence-2026-12-22 收斂文件（§2.614 引用） | 無 | — | 被引用但不存在 |
+| cube_d3d_opt.ll（pattern 改寫版） | 版本庫只有原版 examples/llc/gpgpu/cube_d3d.ll | 有 ai-temp/cube_d3d_opt.ll | 改寫版只在 Muse 機器，未進版本庫 |
+| wine_web_worker.js 打包檔 | git ls-files 找不到 | — | 位置未知，重建前先確認 |
+| D:\Downloads\muse-wine-assets | — | 目錄不存在 | 資產缺 |
+| Freedoom／Doom 資產 | 無 | — | 未量（§2.614 已記） |
+
+重現指令（唯讀，可重跑）：
+
+- `node renderer/src/winewasm/wine-native/web/host_graphics_api.test.js`（期望：host_graphics_api: 14 passed）
+- `git grep -n "WINE_GFX_TRACE" -- desktop-app`（確認錄製端位置）
+
+下一步（需領導決定範圍）：先把 §2.614 的重播、分類器、ring 寫成不碰 wine 打包檔的純 JS 模組並附單元測試（開關預設關），通過後才接 runtime 與裝置同條件 A/B。在此之前不宣稱任何 pattern 已達成或已加速。
