@@ -7,7 +7,7 @@ LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
 THRESHOLD: 30%
 依 `desktop-app/docs/HANDOFF-wine-dynarec-gpu.md` 接手（先整份讀完，含使用者原話與工作方式），以 worker 身分跑 low-context-long-run 技能；
 分支 `desktop-app`，工作目錄 `D:\Downloads\muse-wine-worker`（2026-12-22 起；舊工作樹只當唯讀來源）。
-第一則回覆用一行確認讀過文件與要做的第一個待辦。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
+第一則回覆用一行確認讀過文件與要做的第一個待辦。主目標（使用者 2026-12-22）：「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」，從第 3 節第一項做起。回覆與文件一律繁體中文（中文句子裡不夾英文縮寫術語）。
 
 ## 2. 概況
 
@@ -18,12 +18,18 @@ THRESHOLD: 30%
 本機工作目錄 `.wine-work/`（已被自己的 `.gitignore` 排除，勿提交、勿刪）：
 `assets/wine`（wine-v3 下載 63 檔 81,685,929 位元組，加上 12 個自編程式庫）、`games/{diablo,quake,glquake}`、`dl/`、`run.sh`、`wine_web_worker.js`、`winquake.asm`、`out/`。
 
-## 3. 待辦（依序）
+## 3. 待辦（依序；2026-12-22 第三棒改寫，取代舊清單）
 
-0. 先做：比較並實查橋接驅動甲、乙兩案（設計文件「追加目標」一節），沒查證的不寫成可行；依量測與比較決定第一條要打通的路，理由寫進設計文件。下列步驟不取消。
-1. 量「繪圖清單→WebGL2 整數著色器→讀回」單次成本（640x384、8 位元、GT 720；先確認不是軟體 GL，入口參考交接索引的 `FA_EVAL_GL=gpu`）。把結果寫進設計文件；不划算就停下向領導回報並建議改做 GL 呼叫轉送。
-2. 掃描線比對器（只比對與計數，開關預設關），接點 `x86_jit.js` 約 5242 行 `matchCopyLoop`／`matchZSpanLoop` 旁；附差分測試。
-3. 清單與畫面同步、著色器；開關開啟時畫面序列與基準相同；秒數關／開對照。
+先看第 9 節：GLQuake 轉送驗收的背景結果在 `.wine-work/out/glq-fwd/`（`log.txt` 的「顯示卡轉送」行與 `frames.txt`）。
+
+1. 魔法少年（`D:\Downloads\Softwares\Elemental Arts\Elemental Arts`，唯讀，複製到 `.wine-work/games/` 用，不提交）：先讓它跑起來（直接跑 `FT.exe`）。記下卡在哪（缺函式庫、裝置列舉、DirectDraw／Direct3D 版本、影片、音樂）；新寫出的 `ft.log` 是裝置辨識的證據。
+2. 橋接驅動：讓客體環境認得硬體 Direct3D（及 OpenGL）。
+3. 量它的熱點：繪圖呼叫在橋接處轉給顯示卡（可沿用 `gfx-idiom/gl_forward.js` 的清單與 `int 0xfa` 敲門）；自己畫點的 2D 迴圈由翻譯器辨識改寫。落點 WebGL2（或查證後的 WebGPU），理由寫進設計文件。
+4. 「順暢」驗收：同條件、不用虛擬時鐘，各場景（選單、2D、3D 戰鬥或地圖）每幀秒數中位數與 p90，開關前後對照加截圖。
+5. Diablo II（`D:\Downloads\Diablo2`，約 2.2 GB，唯讀、不提交任何遊戲檔）：先 `Game.exe -w`；比較橋接在 DirectDraw 與 Direct3D 兩條路；`D2VidTst.exe` 可驗證硬體 Direct3D 辨識。Glide 不在範圍。不要載入或執行 `BH.dll`、`BH.Injector.exe`、`113map`、`PlugY`、`D2GS*`；存檔與紀錄內容不寫進提交或回報；注意 `SAMPLER_APP_MAXFILE_MB`／`MAXTOTAL_MB`；使用者開著的原生遊戲行程不要動。原生全螢幕失敗是 `SetDisplayMode failed - DDERR_UNSUPPORTED`，不需重裝。
+6. 回歸與其餘：GLQuake（轉送的畫面與秒數）、WinQuake 掃描線改寫（開關預設關）、暗黑破壞神分享版、Half-Life Uplink。
+
+開關一律預設關（驗收通過後是否預設開由使用者決定）。
 
 重建與重跑（在版本庫根目錄，Git Bash）：
 
@@ -50,6 +56,12 @@ THRESHOLD: 30%
 
 7. （經領導，2026-12-22）「一併抓」（回答：「要我讓它也抓 Half-Life Uplink 試玩版來測嗎？」）
 8. （經領導，2026-12-22）「這裡有一套早期的exe檔案是魔法少年 "D:\Downloads\Softwares\Elemental Arts\Elemental Arts"  裡面也是3D+2d繪圖 首次打開會辨識有沒有顯示卡」
+
+9. （經領導，2026-12-22）「接手後幫我做一樣的優化，辨識繪圖pattern與runtime jit, dynarec改寫成d2d或d3d，讓裡面環境認得d3d, opengl，讓elementary arts可以順利順暢執行」
+10. （經領導，2026-12-22）「我有diablo2 之前放在raspberry pi，我把他從raspberry pi scp回來，D:\Downloads\Diablo2」
+11. （經領導，2026-12-22）「幫我讓他在我本地run起來，並讓wine跑起來  還是我要重裝」
+12. （經領導，2026-12-22）「舉例D:\Downloads\muse-wine-worker\desktop-app\renderer\src\winewasm\wine-native\tools 這裡沒有track」「dsound跟d3d,相關的前面的修正進度都在這」
+13. （經領導，2026-12-22）「我們要切換工作目錄過去   因為另一邊有一些untrack的東西沒commit上去」「他已經停了，來確認一下他的現況並接手」「然後我們再真正把結果同步回D:\Downloads\videos-嗨投資-desktop-app\desktop-app」
 
 ### 5.1 追加工作（領導轉達，尚未開始；併入待辦 0–3）
 
@@ -108,3 +120,16 @@ THRESHOLD: 30%
 - 陷阱：客體的 Windows 環境變數拿不到宿主自訂值；`wine319-out/gl658` 這支測試在本版會以位址 0 當掉（未查是否原本就如此）。
 - 本工作樹沒有 `node_modules`，Electron 唯讀借用 `D:\Downloads\videos-嗨投資-desktop-app`。
 - 待辦：乙驗收（GLQuake 畫面比對與秒數）→ 退回軟體的項目依命中補 → 讓 Wine 認為支援 Direct3D／OpenGL → 丙（WinQuake 掃描線）→ Diablo、Half-Life Uplink、魔法少年。
+### 9.1 各轉接層編好檔的盤點（2026-12-22）
+
+`out/` 沒有刪改；備份在第三棒的暫存資料夾。比較方式：版控原始碼重編到別處，比程式段、唯讀資料段、匯出、字串。
+
+| 檔案 | SHA256 | 結果 |
+|---|---|---|
+| `ddraw-shim/out/ddraw.dll`（92326） | `8a89d88196e05a94ea1505ca07ac52f3cfa6f077923754e3f93760a3902a9e11` | 舊版：程式段與提交 `a04a20c56` 的原始碼相同 |
+| `dsound-shim/out/dsound.dll`（20281） | `6df5e4c01f2f0efcb165c0132f52b8666d130e3fddfb3b87d401bd61e7b609df` | 與現行原始碼同（程式段、資料段、匯出） |
+| `opengl-shim/out/opengl32.dll`（145486） | `c87aba4d9456c9698cfaf878011254041a66ef4c7393a9ddd4fa243078f457d3` | 舊版（334 個匯出）：同 `a04a20c56` |
+
+`host_shims.js` 內嵌的 18 個程式庫（提交 `d8b0d9dbb` 時）與現行原始碼重編的程式段、唯讀資料段、匯出全部相同。
+d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒有只存在二進位裡的修正，因此不提交任何二進位。
+上述時間戳全是同一秒（04:16:36，看來是複製時間），不代表比原始碼新。
