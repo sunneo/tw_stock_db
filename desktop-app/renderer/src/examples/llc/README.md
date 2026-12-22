@@ -15,7 +15,7 @@ IR 裡 `declare` 了 SDL2／OpenGL／GTK3／printf 的函式、又沒有自己�
 會等事件的函式（`SDL_Delay`、`SDL_PollEvent`、`SDL_RenderPresent`、`gtk_main`）用 JSPI 暫停 wasm，不會卡住頁面（需要 Chrome／Edge 137 以上或桌面版）。
 程式結束或 Ctrl+C 會收掉它開的視窗。
 
-編譯器為此新增：`float`（f32）、`fpext`／`fptrunc`、可變參數呼叫（`call i32 (ptr, ...) @printf(...)`，額外引數放進 8 位元組對齊的緩衝區）、函式指標當值（只能傳給主機函式當回呼，不能在 wasm 裡間接呼叫）、`main(argc, argv)`。
+編譯器為此新增：`i16`（wasm 無 i16，映射 i32 暫存器＋`load16_u`／`store16`，S16 音訊樣本用）、`float`（f32）、`fpext`／`fptrunc`、可變參數呼叫（`call i32 (ptr, ...) @printf(...)`，額外引數放進 8 位元組對齊的緩衝區）、函式指標當值（只能傳給主機函式當回呼，不能在 wasm 裡間接呼叫）、`main(argc, argv)`。
 **仍然不支援**：`phi`（用 alloca／load／store）、定義可變參數函式、wasm 內的間接呼叫。全域陣列的初始值支援整數與浮點的一維陣列（`[i32 1, i32 2]`）。
 **音訊**：SDL 的音訊裝置對應頁面端的一個串流（`gui.audio` 的 `stream_*`，見 `DESIGN.pygame-opengl-standard.md`「音訊」）；裝置一開始是暫停的（SDL 的規則）、`SDL_PauseAudioDevice(dev, 0)` 才開始播；暫停時新資料先留著、繼續才排程（暫停中已排程的不會倒回）。callback 模式需要主機在 wasm 記憶體配置緩衝區，目前辦不到。簽名要跟 C 原型一致（`SDL_SetRenderDrawColor` 的 `Uint8` 是 `i8`；`snprintf` 的 `size_t` 可以是 `i32` 或 `i64`；GTK 的 `g_signal_connect_data` 回傳值宣告成 `i32`）；宣告了沒實作的函式，檢查階段會明確說「沒有實作」。
 
@@ -32,6 +32,7 @@ IR 裡 `declare` 了 SDL2／OpenGL／GTK3／printf 的函式、又沒有自己�
 | `gpgpu/interop_cl_gl.ll` | **OpenCL 與 OpenGL 的標準互通**（`cl_khr_gl_sharing`）：OpenCL 核心每幀把 N 個點的位置寫進與 OpenGL 共享的頂點緩衝區，`glDrawArrays(GL_POINTS)` 直接畫；`lli interop_cl_gl.ll [點數=4096] [幀數]`，結束時印 `interop OK frames=… n=… checksum=…`。**完全是標準呼叫**（`glGenBuffers／BindBuffer／BufferData／VertexPointer／DrawArrays`、`clCreateFromGLBuffer／clEnqueueAcquireGLObjects／clEnqueueReleaseGLObjects`），給你抄用與驗證；加速不用你改寫——框架在執行期看到「共享緩衝區由 WebGPU 核心寫入、再 `glDrawArrays(GL_POINTS)` 加法混合畫出」就跳過讀回直接畫，條件不吻合（光照、紋理、其他屬性、非 WebGPU 後端）退回「Release 時把內容交給 GL」的標準語意，像素相同。 |
 | `gui/music_player.ll` | 音樂盒：內建〈歡樂頌〉即時合成（方波／三角／正弦），兩個八度的琴鍵與進度；空白暫停、↑↓速度、1 2 3 波形、R 從頭 | `SDL_QueueAudio` 佇列模式；`pow／floor／sin`；合成的音高用 FFT 驗證（E4 量到 330.8 Hz） |
 | `gui/midi_player.ll` | MIDI 播放器：在 IR 裡解析標準 MIDI（SMF 0／1、變長時間、running status、tempo 表），12 聲部正弦合成，捲動的 piano roll | **檔案**：`lli gui/midi_player.ll gui/demo.mid`（用 `fopen／fread` 讀終端機沙盒，`/mnt/<名稱>` 也行）；參數 `-` 或不給＝內嵌示範曲；第二個參數＝跑幾幀後離開 |
+| `gui/famitracker.ll` | 內建 FamiTracker：NES 2A03 五聲道（Pulse1/Pulse2/Triangle/Noise/DPCM 占位）64 row pattern 編輯，方向鍵移動、Z/Q 鍵盤列輸入音符、空白播放/暫停、+/- 速度。**啟動不自動播放**（畫面標 `SONG:` 曲名＋PAUSED，按空白才播）；`lli gui/famitracker.ll [song.txt] [幀數]` 開 FamiTracker .txt 文字格式（只取第一個 PATTERN，TITLE 顯示為曲名，沒 TITLE 用檔名），沒給檔案是內建 demo（C 大調琶音）；純數字參數＝跑幾幀（測試慣例） | SDL2 佇列音訊即時合成方波（duty 0.5/0.25）/三角波/noise；匯出 .txt/.ftm/.nsf 走 musiclib `FaFamiTracker` |
 | `gpgpu/opencl_vecadd.ll` | OpenCL：執行時編譯核心字串、buffer、NDRange、讀回驗證 | **CPU 後備**（`llvm_host.js` 的 OpenCL 墊片）：run terminal／job 內可跑，`lli opencl_vecadd.ll [N]` 印 `vadd OK`；真機器有驅動時同一份 IR 也能跑。限制見 `DESIGN.run-terminal.md` §21 |
 | `gpgpu/opencl_icd_reduce.ll` | OpenCL：`__local`＋`barrier` 的樹狀歸約（4 個工作群各 64 個 float）。第一行註解 `; fa-opencl: icd` 讓 cl* 呼叫改走 ICD 載入器（完整 OpenCL C；預設墊片不支援 `__local`） | **ICD 模式**（`llvm_cl_icd.js`；見 DESIGN.pyopencl.md §12）：run terminal 內可跑；真機器照常連結 libOpenCL |
 | `gpgpu/opencl_spirv_reduce.ll` | OpenCL：同一個歸約核心，但核心是 **SPIR-V**（`clCreateProgramWithIL`），不經 OpenCL C 前端。SPIR-V 位元組內嵌（`scripts/gen-spv-ll.js` 產生） | **ICD 模式**（`; fa-opencl: icd`）；真機器要支援 OpenCL 2.1+ 的驅動 |

@@ -75,7 +75,16 @@
       catch (e) { say('⚠️ 轉 mp3 失敗:' + String((e && e.message) || e)); }
       mp3.disabled = false; mp3.textContent = old;
     };
-    foot.append(loop, dl, mp3); card.appendChild(foot);
+    const ftm = el('button', BTN, '⬇ FamiTracker/NSF'); ftm.title = '匯出 FamiTracker .ftm（按住 Shift 匯出 .txt，Alt 匯出 .nsf）';
+    ftm.onclick = (ev) => { try {
+      const FT = (typeof FaFamiTracker !== 'undefined' && FaFamiTracker) ? FaFamiTracker : null;
+      if (!FT) { say('⚠️ 這個環境沒有 FamiTracker 模組'); return; }
+      const base = (opts.title || song.title || 'song').replace(/[\\/:*?"<>|]/g, '_'), mod = FT.fromSong(song);
+      if (ev && ev.altKey) host.download(base + '.nsf', FT.writeNsf(mod), 'application/octet-stream');
+      else if (ev && ev.shiftKey) host.download(base + '.txt', new TextEncoder().encode(FT.toText(mod)), 'text/plain');
+      else host.download(base + '.ftm', FT.writeFtm(mod), 'application/octet-stream');
+    } catch (e) { say('⚠️ ' + String((e && e.message) || e)); } };
+    foot.append(loop, dl, mp3, ftm); card.appendChild(foot);
     card._midi = { destroy() { if (player) { try { player.dispose(); } catch (_) { /* */ } playBtn.textContent = '▶ 播放'; } } };
     return card;
   }
