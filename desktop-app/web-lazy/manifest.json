@@ -30,24 +30,24 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 1155328,
-   "md5": "7f868c2cca0c9ad0585823aa060885c1"
+   "size": 1653077,
+   "md5": "991fa53a738e8356fb39d13ce42bec4f"
   },
   "wine": {
    "file": "chunks/wine.js",
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 763402,
-   "md5": "e85bf6884987076f102e3a1baa0a2392"
+   "size": 765497,
+   "md5": "c453953c17140745e869fb79445dc1fe"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 1510892,
-   "md5": "ea2b518ce566ffb2382e5b8a6173cf72"
+   "size": 2289205,
+   "md5": "e9797887e57e310e45df03bdfb2f0b8d"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
