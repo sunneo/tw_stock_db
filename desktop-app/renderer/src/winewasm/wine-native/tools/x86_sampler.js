@@ -540,6 +540,8 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       overlayImportInfo = { file: process.env.SAMPLER_OVERLAY_IMPORT, files: (overlayImportBundle.files || []).length, whiteouts: (overlayImportBundle.whiteouts || []).length, totalBytes: overlayImportBundle.totalBytes || 0, paths: (overlayImportBundle.files || []).slice(0, 200).map((f) => f.path) };
     } catch (e) { overlayImportInfo = { file: process.env.SAMPLER_OVERLAY_IMPORT, error: e.message }; }
   }
+  const frameHashFile = process.env.SAMPLER_FRAMEHASH || null; let frameSeq = 0;
+  if (frameHashFile) fs.writeFileSync(frameHashFile, '');
   const materializeSurface = (f) => {
     if (!f || !f.pendingRgba) return f;
     const rgba = f.pendingRgba; f.pendingRgba = null;
@@ -569,6 +571,12 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone });
       else if (m.type === 'gui_frame') {
         timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });
+        // SAMPLER_FRAMEHASH=<檔>（預設關）：每個 present 一行「序號 秒 hwnd 矩形 雜湊」，供兩次執行比對畫面序列
+        if (frameHashFile && m.rgba) {
+          let hx = 0x811c9dc5; const px = m.rgba;
+          for (let i = 0; i < px.length; i++) hx = Math.imul(hx ^ px[i], 16777619);
+          fs.appendFileSync(frameHashFile, `${frameSeq++} ${at().toFixed(2)} ${m.hwnd} ${m.x},${m.y},${m.w}x${m.h}/${m.sw}x${m.sh} ${(hx >>> 0).toString(16)}\n`);
+        }
         let f = surfaces.get(m.hwnd);
         if (!f || f.sw !== m.sw || f.sh !== m.sh) { f = { sw: m.sw, sh: m.sh, bits: new Uint8Array(m.sw * m.sh * 4), pendingRgba: null }; surfaces.set(m.hwnd, f); }
         // §2.281 sampler gui copy lazy: full-frame gui_frame only retains the
@@ -627,7 +635,15 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     vm.runInContext(fs.readFileSync(workerJs, 'utf8'), ctx);
   } else {
     Object.assign(globalThis, sandbox);
-    vm.runInThisContext(fs.readFileSync(workerJs, 'utf8'));
+    // SAMPLER_VCLOCK=<每次查詢前進的毫秒>（預設關）：只讓 Worker 看到虛擬時鐘（Date.now／performance.now
+    // 每查一次前進固定步長），取樣器自己仍用真實時間；供畫面一致性比對。
+    const vstep = +(process.env.SAMPLER_VCLOCK || 0);
+    if (vstep > 0) {
+      let vt = 1000; const tick = () => (vt += vstep);
+      const VDate = class extends Date { static now() { return Math.floor(tick()) + 1.7e12; } };
+      const vperf = { now: tick, timeOrigin: 1.7e12 };
+      vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
+    } else vm.runInThisContext(fs.readFileSync(workerJs, 'utf8'));
   }
   loadPhases.workerEvalAt = +at().toFixed(2);
 
