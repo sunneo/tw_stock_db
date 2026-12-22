@@ -175,6 +175,9 @@ THRESHOLD: 30%
 - 把分支 `claude/wine-gfx-idiom-02fa5c` 的提交 `69b0920bd`（HANDOFF §2.619）併進本分支，先確認只有文件與原始碼。該節列的暫存資料夾有 Diablo、Quake 分享版可唯讀複製。
 - 領導提到缺 WinQuake／GLQuake 的 Windows 執行檔：本分支已取得（見第 7 節雜湊，`.wine-work/games/`），不必再找；`QUAKE.EXE` 是 DOS 程式不能用。
 
+28. （經領導，2026-12-23）使用者原話：「可以讓他寫好交接後，自己寫，撞到compact的位置也寫交接」
+做法：交接文件自己維護；每個工作段落後看脈絡用量，超過 40% 先寫到冷啟動能接手、提交、推送，之後每多約 5% 再更新；看到前文被摘要＝壓縮發生，先重讀本文件與原話；大指令輸出先限長度。（本工作階段實測自動壓縮點是 97%、視窗 100 萬。）
+
 ## 6. 交接程序
 
 以 worker 身分跑 low-context-long-run 技能（ROLE: worker，LEADER 與 THRESHOLD 如上）；到門檻時更新本檔、提交、向領導送 `HANDOFF READY`。
@@ -337,3 +340,10 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 另外 `dsound_shim.c` 套音量的逐取樣迴圈改字組＋32 位元乘法（這項單獨量不出差別）。
 目前速度（單次、含錄影開銷）：遊戲內中位數約 0.57 秒／幀、p90 約 2 秒。跑法加 `SAMPLER_INPUT_SCRIPT`（畫面座標＝視窗座標＋(112,84)：60 秒點單一玩者、68 秒點職業、85 秒確認、95 秒起打名字、102 秒 Enter），約 230 秒進到遊戲。
 量測手法：在 `m0_run.js` 協作排程器返回前暫時累加每條執行緒的片數、耗時、讓出時的系統呼叫（用完還原）；`WINE_PACE_TRACE=1` 看主執行緒每秒系統呼叫與時鐘是否前進；`SAMPLER_EIPTRACE=4000` 配 `result.json` 的 `mods` 看最後停在哪。
+
+### 9.9 接手點（2026-12-23，隨時更新）
+
+**現況**：`desktop-app` 分支最後提交 `64e52b87d`（已推 `github`）。Diablo II 進到遊戲內；線上仍是 v817；v818 未發布（發布指令被自動模式權限檢查擋下，要使用者親自核准，不可繞過）。
+**半成品**：`WINE_COOP_YIELD_MS` 預設剛改成 1，回歸正在跑：`bash <暫存目錄>/regress2.sh`（魔法少年 90 秒→`out/rg2-ft`、Half-Life 270 秒→`out/rg2-hl`、WinQuake／GLQuake／Diablo 分享版→`out/rg-rg2-*`）。暫存目錄重開機會消失：腳本內容＝`ft.sh`／`run.sh` 加 9.8 節各遊戲的環境變數。若任一款比提交前差，先用 `WINE_COOP_YIELD_MS=50` 對照確認。
+**下一步（依序）**：(1) 看回歸；(2) Diablo II 遊戲內走動、聲音比對、含聲音錄影（`tools/mkvideo.py`）；(3) 速度：Diablo II 遊戲內 0.57／2.0 秒，再量每條執行緒耗時找下一個瓶頸，之後做顯示卡加速；(4) 更新 `REPORT.wine-progress.md`。
+**陷阱**：工作樹有自己建置出來的產物（`renderer/*.js`、`web-lazy/*`、`judge-core.js`、`video-report-*`），不要提交，`git add` 逐檔指定；改 `dsound_shim.c` 後用 `build_dsound_shim.py` 加 `embed_one_shim.py`，不可整批 `embed_host_shims.py`；改 `wine-native` 後要重建 `.wine-work/wine_web_worker.js`。
