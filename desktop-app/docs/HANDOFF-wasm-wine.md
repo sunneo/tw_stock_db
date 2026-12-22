@@ -5596,3 +5596,53 @@ emitter 規格定案：slim head 16B + state interning（dict cap1024、跨幀�
 - `git grep -n "WINE_GFX_TRACE" -- desktop-app`（確認錄製端位置）
 
 下一步（需領導決定範圍）：先把 §2.614 的重播、分類器、ring 寫成不碰 wine 打包檔的純 JS 模組並附單元測試（開關預設關），通過後才接 runtime 與裝置同條件 A/B。在此之前不宣稱任何 pattern 已達成或已加速。
+
+## §2.617 gfx-idiom 純 JS 模組重建、宿主決策層（預設關）、blit 差分（worker，2026-12-22）
+
+結論：領導指示「重建並做到底」。已重建並測試純 JS 層（解碼、分類器、ring、宿主決策、blit 改寫）；**尚未接進 runtime**，**沒有任何像素級 guest 實測**，**沒有開關對照量測**。原因見「建不出來的部分」。
+
+### 已提交（desktop-app/renderer/src/winewasm/gfx-idiom/）
+
+| 檔案 | 內容 | 測試 |
+|---|---|---|
+| trace_format.js | 依 d3d9_shim.c tr_* 版面解碼檔頭、記錄、幀切分、draw／texture 欄位；解析錯誤回 errors，不猜 | gfx_idiom.test.js |
+| classifier.js | draw 分類；不支援回具體原因（prim、fvf、stage1、光照、alpha、深度、模板、霧、索引數、頂點數） | 13 項突變案例 |
+| ring.js | 256KB 整幀原子 ring；滿載回 full 且狀態不變；超大幀 too-big | 整合於 gfx_idiom.test.js |
+| host_consumer.js | 開關預設關（關閉不讀不寫）；整幀原子入 ring；不支援整幀 fallback 附原因；未 present 尾幀不轉發；解析錯誤整包不採用 | 6a–6f |
+| blit_idiom.js | P3 整字透明遮罩（opaqueMask）、P4 成對查表（buildPairTable）、P5 合併；剪裁 clipRect、矩形 blitRect | blit_idiom.test.js（12 項） |
+| blit_bench.js | 純 JS 微基準（只量本機 node 函式） | 不屬測試 |
+
+重跑指令（於 desktop-app/）：
+
+- `node renderer/src/winewasm/gfx-idiom/gfx_idiom.test.js`（期望：gfx-idiom: 50 passed）
+- `node renderer/src/winewasm/gfx-idiom/blit_idiom.test.js`（期望：blit_idiom: 12 passed）
+- `node renderer/src/winewasm/gfx-idiom/blit_bench.js > 輸出檔`（標準輸出請重導向）
+
+### 步驟 2：打包與接線的實際狀況
+
+- worker 打包檔由 `renderer/src/winewasm/wine-native/tools/build_web_runtime.js` 產生（版本庫沒有 `wine_web_worker.js` 是因為它是建置產物）。本機可建：`node tools/build_web_runtime.js <輸出檔>`，實測輸出 2,122,908 位元組、24 個模組，退出碼 0。
+- **建不出來的部分（需實測）**：執行 guest 需要 Wine 資產樹（wine/ 目錄，含 ntdll 與 d3d9 等）。版本庫沒有；Muse 機器上的 ai-temp 也沒有（只有 freetype 原始碼）。來源是遠端 wspi-wasm-assets（約 77.6 MB，需使用者明確同意下載）。因此**像素一致的端到端測試與同條件開關對照未量**。
+- **接線的實際狀況**：host_consumer.js 尚未被 unix_host.js 呼叫。接線需要 guest 端 shim 把 draw 轉成 ring 幀（目前 shim 只寫 trace），這要重編 guest 的 d3d9 shim（需 clang 工具鏈，只在 Muse 的 ai-temp 有 clang-toolchain）。未在本機驗證，不做。
+
+### 步驟 3：blit 改寫的差分與微基準
+
+| 項目 | 結果 |
+|---|---|
+| P3 整字透明（1500 組，含尾端） | 與逐像素參考位元全等 |
+| P4 成對查表（480 組） | 與逐像素查表位元全等 |
+| P5 透明＋重映射（480 組） | 與逐像素參考位元全等 |
+| 矩形 blit＋剪裁（300 組×3 模式） | 快路徑與參考全等 |
+| 突變（成對表單項錯誤） | 差分會偵測到（測試靈敏） |
+| 純 JS 微基準（本機 node，64×64 貼 46 次/幀，15 次中位數） | 改寫/參考：key 1.003、remap 1.105、keyRemap 0.874；p90 雜訊大，**沒有一致加速證據** |
+
+誠實判讀：HANDOFF §2.614 的「P3 VM 約 2x」在這個 node 純 JS 微基準中**未重現**。推測原因是 rd4 以四個位元組組字，抵消了整字平行的收益；改用對齊的 Uint32Array 視圖可能不同，未試，列為下一步。不宣稱加速。
+
+### 未量／未完成（誠實清單）
+
+- 像素一致的 guest 端重播（含 span=32 快路徑與 present 雜湊比對）：未做。trace 只有 present 的列雜湊，沒有像素，因此單靠 trace 無法證明與 guest 光柵全等。
+- 開關對照（中位數、p90、忙碌時間，guest 層）：未量，需資產。
+- Diablo／Doom 逐 blit 參數流：無資產，未錄。
+- P2 GL trace、GL emitter：未做。
+- pattern-convergence-2026-12-22 收斂文件：版本庫沒有（§2.614 引用它，但它不存在）。
+
+下一步：(1) 經使用者同意後取得 wspi-wasm-assets，建 bundle 跑 cube／d3d9test 的像素比對與同條件開關對照；(2) 改寫 rd4 為對齊 Uint32Array 視圖後重測 P3 微基準；(3) 決定是否重編 d3d9 shim 以發出 ring 幀（需 clang 工具鏈）。
