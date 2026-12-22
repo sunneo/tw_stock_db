@@ -2,11 +2,13 @@
 """Build PE32 dsetup/dsetup32 shim (same freestanding recipe as xinput)."""
 import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXPORTS = ["DirectXSetupA@12","DirectXSetupW@12","DirectXSetupGetVersion@8",
- "DirectXSetupGetFileVersion@12","DirectXSetupIsAppInstalled@4",
- "DirectXRegisterApplicationA@8","DirectXRegisterApplicationW@8",
- "DirectXUnRegisterApplicationA@8","DirectXUnRegisterApplicationW@8",
- "DirectXSetupSetCallback@4"]
+# 序號照微軟原版 DSETUP.DLL（早期遊戲用序號匯入，例如 FT.exe 匯入 #11）；原版沒有的排在 15 之後。
+EXPORTS = [
+ "DirectXRegisterApplicationA@8 @3","DirectXRegisterApplicationW@8 @4",
+ "DirectXSetupA@12 @5","DirectXSetupW@12 @8",
+ "DirectXUnRegisterApplicationA@8 @9","DirectXSetupSetCallback@4 @10",
+ "DirectXSetupGetVersion@8 @11","DirectXSetupGetFileVersion@12 @13",
+ "DirectXSetupIsAppInstalled@4 @16","DirectXUnRegisterApplicationW@8 @17"]
 def run(args):
     print("+"," ".join(args),flush=True)
     r=subprocess.run(args,capture_output=True,text=True,errors="replace",timeout=55)

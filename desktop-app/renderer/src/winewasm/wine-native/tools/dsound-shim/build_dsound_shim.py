@@ -13,9 +13,11 @@ IMPORTS = {
                  "GetTickCount@0"],
     "ntdll": ["NtCreateFile@44", "NtWriteFile@36", "NtClose@4"],
 }
-EXPORTS = ["DirectSoundCreate@12", "DirectSoundCreate8@12",
-           "DirectSoundEnumerateA@8", "DirectSoundEnumerateW@8",
-           "DllCanUnloadNow@0", "DllGetClassObject@12", "GetDeviceID@8"]
+# 序號照微軟原版 dsound.dll：早期遊戲用序號匯入（1＝建立、2＝列舉），順序錯會呼叫到別的函式。
+EXPORTS = ["DirectSoundCreate@12 @1", "DirectSoundEnumerateA@8 @2",
+           "DirectSoundEnumerateW@8 @3", "DllCanUnloadNow@0 @4",
+           "DllGetClassObject@12 @5", "GetDeviceID@8 @9",
+           "DirectSoundCreate8@12 @11"]
 
 
 def run(args):
