@@ -164,4 +164,5 @@ d3d8／d3d9／d3d10 沒有 `out/`，出貨的編好檔就是內嵌那份。沒�
 - 找卡點的順序：`ft.log` → `SAMPLER_CALLS`（匯入函式）→ 反組譯呼叫端。COM 方法（vtable）追不到，直接在轉接層加記錄或看回傳值；轉接層的 `logmsg` 沒有寫檔（只留最後一行）。
 - 輸入：滑鼠座標沒對準對話框按鈕，用按鍵（Enter）；`post` 事件沒作用（`guiTid` 沒有人設）。
 - WALLS（第四棒）：序號匯入兩次中招（新轉接層匯出一律寫原版序號）；回呼參數個數依介面版本不同；Bash 工作目錄會在子代理式切換後跑掉（指令一律先 `cd` 絕對路徑）。
-
+- 「Action not supported」線索（未查證是哪一處）：`DDERR_UNSUPPORTED`＝`0x80004001`。`d3d_vt3` 的 `CreateLight`／`CreateMaterial`／`CreateViewport`／`FindDevice` 都接 `D3D_StubOut2`；`DD_GetCaps` 回的能力幾乎全零（沒有 3D、沒有顯示記憶體欄位）。原始 `ft.log` 下一行是 `Fullscreen Mode (640 x 480 x 16bit)`，所以錯在寫它之前。`IDirect3DDevice3` 的虛擬函式表與轉接層現有的 `Device7` 版面不同，`D3D_CreateDevice3` 直接沿用 `D3D_CreateDevice`，要核對。
+- 原版 `ft.log` 顯示卡需求：多重紋理 2、紋理格式 565／1555／4444／332／PAL8／L8／AL88、顯示記憶體約 14 MB。
