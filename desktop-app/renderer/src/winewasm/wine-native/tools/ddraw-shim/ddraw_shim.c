@@ -2290,7 +2290,7 @@ static void *d3d_vt2[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_EnumDevices3,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
   (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice};
 static void *d3d_vt1[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_Stub1,(void*)D3D_EnumDevices,(void*)D3D_StubOut2,
+  (void*)D3D_Stub1,(void*)D3D_EnumDevices3,(void*)D3D_StubOut2,
   (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_StubOut2};
 static void **d3d_vt_for(DWORD v){
   if(v==0xF5049E77L)return d3d_vt7;
