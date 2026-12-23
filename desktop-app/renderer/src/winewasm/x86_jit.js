@@ -2378,7 +2378,7 @@
         case 'pushad': {   // pushad：esp-=32 後依序存 edi..eax（推入的 esp 是原值）；o16 形式被 16 位元閘門擋下走逃脫（HANDOFF 2.135）
           emit(op.local_get(ESP)); emit(op.local_set(T1));   // esp0
           emit(op.local_get(ESP)); emit(op.i32_const(32)); emit(op.i32_sub); emit(op.local_set(ESP));
-          emit(op.local_get(ESP)); nullGuard(32, 2); memWrite = true;
+          emit(op.local_get(ESP)); nullGuard(32, 2); emit(op.drop); memWrite = true;
           const st = (off, reg) => { emit(op.local_get(ESP)); emit(op.local_get(reg)); emit(op.i32_store(off)); };
           st(0, 7); st(4, 6); st(8, 5);
           emit(op.local_get(ESP)); emit(op.local_get(T1)); emit(op.i32_store(12));
@@ -2386,7 +2386,7 @@
           return;
         }
         case 'popad': {   // popad：edi..eax 依序讀回，esp 那格略過，esp+=32
-          emit(op.local_get(ESP)); nullGuard(32, 1);
+          emit(op.local_get(ESP)); nullGuard(32, 1); emit(op.drop);
           const ld = (off, reg) => { emit(op.local_get(ESP)); emit(op.i32_load(off)); emit(op.local_set(reg)); };
           ld(0, 7); ld(4, 6); ld(8, 5); ld(16, 3); ld(20, 2); ld(24, 1); ld(28, 0);
           emit(op.local_get(ESP)); emit(op.i32_const(32)); emit(op.i32_add); emit(op.local_set(ESP));
