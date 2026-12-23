@@ -1849,6 +1849,144 @@ static int dev_clip_out(Dev*d,RVtx a){
   int i; for(i=0;i<6;i++)
     if((d->rs[152]>>i)&1){ if(a.cd[i]<0)return 1; }
   return 0; }
+/* ---- 整數快速路徑 ----
+ * 常見情況（單層貼圖或無貼圖、貼圖色乘頂點色、不混色／透明度混色／相加、16 或 32 位元畫面）
+ * 用定點數逐列畫，覆蓋範圍與通用路徑相同、顏色誤差至多 1。其餘情況回 0 走通用路徑。
+ * 緣由：通用路徑每像素約 1400 個客體指令，魔法少年開場一幀要 38 秒。 */
+static int g_fast_off; /* 測試用：1＝一律走通用路徑 */
+static BYTE g_t5[32],g_t6[64];
+static __inline__ DWORD fx_texel(int kind,const BYTE*row,int x){
+  DWORD v;
+  if(kind==4)return ((const DWORD*)row)[x];
+  v=((const WORD*)row)[x];
+  if(kind==1)return 0xFF000000u|((DWORD)g_t5[v>>11]<<16)|((DWORD)g_t6[(v>>5)&63]<<8)|g_t5[v&31];
+  if(kind==2)return ((v>>12)*17<<24)|(((v>>8)&15)*17<<16)|(((v>>4)&15)*17<<8)|((v&15)*17);
+  return ((v&0x8000)?0xFF000000u:0)|((DWORD)g_t5[(v>>10)&31]<<16)|((DWORD)g_t5[(v>>5)&31]<<8)|g_t5[v&31]; }
+static __inline__ DWORD fx_div255(DWORD x){ return (x+1+(x>>8))>>8; }
+static __inline__ DWORD fx_lerp4(DWORD c00,DWORD c10,DWORD c01,DWORD c11,DWORD tx,DWORD ty){
+  DWORD w11=(tx*ty)>>8,w10=tx-w11,w01=ty-w11,w00=256-tx-ty+w11,lo,hi;
+  lo=(c00&0x00FF00FFu)*w00+(c10&0x00FF00FFu)*w10+(c01&0x00FF00FFu)*w01+(c11&0x00FF00FFu)*w11;
+  hi=((c00>>8)&0x00FF00FFu)*w00+((c10>>8)&0x00FF00FFu)*w10+((c01>>8)&0x00FF00FFu)*w01+((c11>>8)&0x00FF00FFu)*w11;
+  return (((lo+0x00800080u)>>8)&0x00FF00FFu)|((hi+0x00800080u)&0xFF00FF00u); }
+static int fx_clamp255(int v){ v>>=16; return v<0?0:v>255?255:v; }
+static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,float area,int x0,int x1,int y0,int y1){
+  Surface*t=(Surface*)d->tex[0]; DWORD cop=d->tss[0][1],aop=d->tss[0][4];
+  int kind=0,usetex=0,amode=0,blend=0,linear=0,clampu=0,clampv=0,zon=0,zwr=0,um=0,vm=0;
+  DWORD zfn=4; float*zbuf=NULL; float A[3],B[3],C[3]; int i,y;
+  if(g_fast_off)return 0;
+  if((s->bpp!=16&&s->bpp!=32)||d->rs[52]||d->rs[28])return 0;
+  if(s->bpp==16&&s->pff&&!(s->pff&0x20)&&s->gm!=0x07E0)return 0;
+  if(cop==1||(cop==0&&!d->tex[0])){ if(cop==0&&(d->tss[1][1]>1))return 0; }
+  else {
+    DWORD a1=d->tss[0][2],a2=d->tss[0][3],op=cop?cop:4,cm;
+    if(d->tss[1][1]>1)return 0;
+    if(op==4&&((a1==2&&a2<=1)||(a2==2&&a1<=1)))cm=1;      /* 貼圖×頂點 */
+    else if((op==2&&a1==2)||(op==3&&a2==2))cm=2;           /* 只用貼圖 */
+    else return 0;
+    if(aop==1)amode=0;                                     /* 頂點透明度 */
+    else { DWORD p=d->tss[0][5],q=d->tss[0][6],o=aop?aop:4;
+      if((o==2&&p==2)||(o==3&&q==2))amode=1;
+      else if((o==2&&p<=1)||(o==3&&q<=1))amode=0;
+      else if(o==4&&((p==2&&q<=1)||(q==2&&p<=1)))amode=2;
+      else return 0; }
+    usetex=cm;
+    if(t&&t->pixels&&t->w&&t->h){
+      DWORD au=d->tss[0][13]?d->tss[0][13]:d->tss[0][12], av=d->tss[0][14]?d->tss[0][14]:d->tss[0][12];
+      if(t->bpp==32)kind=4;
+      else if(t->bpp==16){
+        if(!t->pff||(t->pff&0x20)||t->gm==0x07E0){ if(t->pff&0x20000)return 0; kind=1; }
+        else if(t->am==0xF000&&t->rm==0x0F00&&t->gm==0x00F0&&t->bm==0x000F)kind=2;
+        else if(t->am==0x8000&&t->rm==0x7C00&&t->gm==0x03E0&&t->bm==0x001F)kind=3;
+        else return 0; }
+      else return 0;
+      if(au==2||av==2)return 0;                            /* MIRROR */
+      clampu=(au==3); clampv=(av==3);
+      if((!clampu&&(t->w&(t->w-1)))||(!clampv&&(t->h&(t->h-1))))return 0;
+      um=(int)t->w-1; vm=(int)t->h-1;
+      linear=(d->tss[0][16]==2||d->tss[0][17]==2);
+      { const RVtx*q[3]; q[0]=a; q[1]=b; q[2]=c;
+        for(i=0;i<3;i++){ float u=q[i]->tu[0]*(float)t->w, v=q[i]->tv[0]*(float)t->h;
+          if(!(u>-16000.f&&u<16000.f&&v>-16000.f&&v<16000.f))return 0; } }
+    } }
+  if(d->rs[27]){ DWORD sm=d->rs[19],dm=d->rs[20];
+    if(sm==12){sm=5;dm=6;} if(!sm)sm=2; if(!dm)dm=1;
+    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else return 0; }
+  if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)return 0;
+    zbuf=dev_zbuf(d,s); zon=zbuf!=NULL; zwr=!d->zWriteSet||d->rs[14]; }
+  if(!g_t5[31]){ for(i=0;i<32;i++)g_t5[i]=(BYTE)(i*255/31); for(i=0;i<64;i++)g_t6[i]=(BYTE)(i*255/63); }
+  /* wi(px)＝A[i]+B[i]*px，每列重算 A */
+  B[0]=(b->y-c->y)/area; B[1]=(c->y-a->y)/area; B[2]=-B[0]-B[1];
+  for(y=y0;y<y1;y++){
+    float py=y+0.5f, lo=(float)x0, hi=(float)x1; int xs,xe,x,n;
+    A[0]=(b->x*(c->y-py)-(b->y-py)*c->x)/area;
+    A[1]=(c->x*(a->y-py)-(c->y-py)*a->x)/area;
+    A[2]=1.0f-A[0]-A[1];
+    for(i=0;i<3;i++){
+      if(B[i]>0){ float r=-A[i]/B[i]; if(r>lo)lo=r; }
+      else if(B[i]<0){ float r=-A[i]/B[i]; if(r<hi)hi=r; }
+      else if(A[i]<0){ hi=lo-2.0f; } }
+    if(!(hi>=lo-1.0f))continue;
+    xs=(int)(lo-0.5f)-1; if(xs<x0)xs=x0; xe=(int)(hi-0.5f)+1; if(xe>x1-1)xe=x1-1;
+#define FX_IN(X) ({ float px_=(X)+0.5f; float w0_=((b->x-px_)*(c->y-py)-(b->y-py)*(c->x-px_))/area; \
+      float w1_=((c->x-px_)*(a->y-py)-(c->y-py)*(a->x-px_))/area; w0_>=0&&w1_>=0&&1.0f-w0_-w1_>=0; })
+    while(xs<=xe&&!FX_IN(xs))xs++;
+    while(xe>=xs&&!FX_IN(xe))xe--;
+#undef FX_IN
+    if(xs>xe)continue;
+    n=xe-xs+1;
+    { float px=xs+0.5f, w0=A[0]+B[0]*px, w1=A[1]+B[1]*px, w2=1.0f-w0-w1;
+      int cr,cg,cb,ca,dr,dg,db,da,U=0,V=0,dU=0,dV=0; float z=0,dz=0;
+      BYTE*row=s->pixels+y*s->pitch;
+#define FX_AT(va,vb,vc) (w0*(va)+w1*(vb)+w2*(vc))
+#define FX_DX(va,vb,vc) (B[0]*((va)-(vc))+B[1]*((vb)-(vc)))
+#define FX_CH(C_,D_,SH) { float fa=(float)((a->c>>SH)&255),fb=(float)((b->c>>SH)&255),fc=(float)((c->c>>SH)&255); \
+        C_=(int)(FX_AT(fa,fb,fc)*65536.0f)+32; D_=(int)(FX_DX(fa,fb,fc)*65536.0f); }
+      FX_CH(cr,dr,16) FX_CH(cg,dg,8) FX_CH(cb,db,0) FX_CH(ca,da,24)
+      if(kind){ float tw=(float)t->w*65536.0f, th=(float)t->h*65536.0f;
+        U=(int)(FX_AT(a->tu[0],b->tu[0],c->tu[0])*tw); dU=(int)(FX_DX(a->tu[0],b->tu[0],c->tu[0])*tw);
+        V=(int)(FX_AT(a->tv[0],b->tv[0],c->tv[0])*th); dV=(int)(FX_DX(a->tv[0],b->tv[0],c->tv[0])*th); }
+      if(zon){ z=FX_AT(a->z,b->z,c->z); dz=FX_DX(a->z,b->z,c->z); }
+#undef FX_CH
+#undef FX_DX
+#undef FX_AT
+      for(x=xs;n>0;n--,x++,cr+=dr,cg+=dg,cb+=db,ca+=da,U+=dU,V+=dV,z+=dz){
+        DWORD r=fx_clamp255(cr),g=fx_clamp255(cg),bl=fx_clamp255(cb),al=fx_clamp255(ca),out;
+        if(usetex){ DWORD tx=0xFFFFFFFFu;
+          if(kind){ int u=U,v=V,ix,iy;
+            if(clampu){ if(u<0)u=0; if(u>(int)(t->w<<16))u=(int)(t->w<<16); }
+            if(clampv){ if(v<0)v=0; if(v>(int)(t->h<<16))v=(int)(t->h<<16); }
+            if(linear){ int ix1,iy1; DWORD fu,fv;
+              if(!clampu)u&=(int)((t->w<<16)-1); if(!clampv)v&=(int)((t->h<<16)-1); /* 同通用路徑：先折回，索引再夾住 */
+              u-=32768; v-=32768; ix=u>>16; iy=v>>16; fu=(u>>8)&255; fv=(v>>8)&255;
+              ix1=ix+1; iy1=iy+1;
+              if(ix<0)ix=0; if(ix>um)ix=um; if(ix1<0)ix1=0; if(ix1>um)ix1=um;
+              if(iy<0)iy=0; if(iy>vm)iy=vm; if(iy1<0)iy1=0; if(iy1>vm)iy1=vm;
+              { const BYTE*r0=t->pixels+iy*t->pitch,*r1=t->pixels+iy1*t->pitch;
+                tx=fx_lerp4(fx_texel(kind,r0,ix),fx_texel(kind,r0,ix1),fx_texel(kind,r1,ix),fx_texel(kind,r1,ix1),fu,fv); } }
+            else { ix=u>>16; iy=v>>16;
+              if(clampu){ if(ix>um)ix=um; } else ix&=um;
+              if(clampv){ if(iy>vm)iy=vm; } else iy&=vm;
+              tx=fx_texel(kind,t->pixels+iy*t->pitch,ix); } }
+          if(amode==1)al=tx>>24; else if(amode==2)al=fx_div255((tx>>24)*al);
+          if(usetex==1){ r=fx_div255(((tx>>16)&255)*r); g=fx_div255(((tx>>8)&255)*g); bl=fx_div255((tx&255)*bl); }
+          else { r=(tx>>16)&255; g=(tx>>8)&255; bl=tx&255; } }
+        out=(al<<24)|(r<<16)|(g<<8)|bl;
+        if(d->rs[15]&&!dev_alpha_pass(d,out))continue;
+        if(zon){ float*zp=&zbuf[y*s->w+x];
+          if(zfn==4){ if(!(z<=*zp))continue; } else if(zfn==2){ if(!(z<*zp))continue; }
+          if(zwr)*zp=z; }
+        d->px++;
+        if(blend){ DWORD dr8,dg8,db8,da8=255;
+          if(blend==1&&al==0)continue;
+          if(s->bpp==16){ DWORD v=((WORD*)row)[x]; dr8=g_t5[v>>11]; dg8=g_t6[(v>>5)&63]; db8=g_t5[v&31]; }
+          else { DWORD v=((DWORD*)row)[x]; da8=v>>24; dr8=(v>>16)&255; dg8=(v>>8)&255; db8=v&255; }
+          if(blend==1){ DWORD ia=255-al;
+            r=fx_div255(r*al+dr8*ia); g=fx_div255(g*al+dg8*ia); bl=fx_div255(bl*al+db8*ia); al=fx_div255(al*al+da8*ia); }
+          else { r+=dr8; g+=dg8; bl+=db8; al+=da8; if(r>255)r=255; if(g>255)g=255; if(bl>255)bl=255; if(al>255)al=255; }
+          out=(al<<24)|(r<<16)|(g<<8)|bl; }
+        if(s->bpp==16)((WORD*)row)[x]=(WORD)(((r>>3)<<11)|((g>>2)<<5)|(bl>>3));
+        else ((DWORD*)row)[x]=out; } } }
+  return 1; }
 static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   float minx=a.x,maxx=a.x,miny=a.y,maxy=a.y,area;
   if(!a.ok||!b.ok||!c.ok)return;
@@ -1864,6 +2002,7 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   if(area==0)return;
   /* 只內插實際啟用的貼圖層（dev_shade 在第一個停用層就停） */
   { int k; for(k=0;k<8;k++){ if(d->tss[k][1]==1)break; if(k>0&&!d->tss[k][1])break; } ns=k; }
+  if(dev_tri_fast(d,s,&a,&b,&c,area,x0,x1,y0,y1))return;
   for(y=y0;y<y1;y++)for(x=x0;x<x1;x++){
     float px=x+0.5f,py=y+0.5f,w0,w1,w2; DWORD r,g,bl;
     w0=((b.x-px)*(c.y-py)-(b.y-py)*(c.x-px))/area;
