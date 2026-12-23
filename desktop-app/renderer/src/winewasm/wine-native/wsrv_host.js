@@ -1148,7 +1148,11 @@ function LIBC(w) {
           // 沒有計時器＝伺服端沒有後續事件：若腳本還有輸入事件，送出下一個（客體閒置等待輸入）；否則照舊結束等待
           if (live && live.wait) { if (ms !== 0) { live.wait(ms < 0 ? 1000 : Math.min(ms, 1000)); if (ms < 0) i--; } continue; }
           if (ms < 0) { if (w.srvRef.inputPending && w.srvRef.inputPending() && w.srvRef.feedInput()) continue; break; }
-          if (ms > 0) sleepMs(Math.min(ms, 1000));
+          if (ms > 0) {
+            // 有協作執行緒在休眠時只睡到它該醒的時間（下一圈由 coop 鉤子跑它）；執行緒內的等待不受此限。
+            const wake = (typeof __wineCoopNextWake === 'function' && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) ? __wineCoopNextWake() : Infinity;
+            sleepMs(Math.max(1, Math.min(ms, 1000, wake)));
+          }
         }
       }
       if (process.env.WINE_STALL_TRACE && pipeWaitStart && Date.now() - pipeWaitStart >= 250 &&
@@ -1831,7 +1835,20 @@ function LIBC(w) {
     if ((flags & 1) && fd >= 0) { const o = w.fds.get(fd); if (o && o.t === 'host') sharedRegister(w, at, len, o.hfd, Number(BigInt.asIntN(64, BigInt(off)))); }   // MAP_SHARED
     return at;
   };
+  // 客體唯讀頁追蹤（globalThis.__smcProt 由 m0_run.js 設定，只認客體那塊線性記憶體）：翻譯器用它略過
+  // 唯讀碼頁的自我改寫驗證。任何映射／保護變更都讓 epoch 加一；沒記到的頁一律視為可寫。
+  const notePerm = (at, len, ro) => {
+    const sp = globalThis.__smcProt;
+    if (!sp || !len || w.u8().buffer !== sp.buf) return;
+    for (let i = (at >>> 0) >>> 12, e = ((at >>> 0) + (len >>> 0) - 1) >>> 12; i <= e && i < sp.ro.length; i++) sp.ro[i] = ro;
+    sp.epoch++;
+  };
   L.mmap64 = (addr, len, prot, flags, fd, off) => {
+    const at = mmap64Inner(addr, len, prot, flags, fd, off);
+    if (at !== -1) notePerm(at, len, prot & 2 ? 0 : 1);
+    return at;
+  };
+  const mmap64Inner = (addr, len, prot, flags, fd, off) => {
     if (process.env.MMAPDBG2 === 'stack' && (addr >>> 0) === 0x7bd00000) console.log(new Error('mmap').stack.split('\n').slice(1, 8).join('\n'));
     if (w.arena) { const r = arenaMap(addr, len, flags, fd, off); if (process.env.MMAPDBG2) console.log('MMAP2 addr=0x' + (addr >>> 0).toString(16) + ' len=0x' + (len >>> 0).toString(16) + ' flags=0x' + flags.toString(16) + ' used=' + JSON.stringify(w.arena.used.map(([a,b])=>[a.toString(16),b.toString(16)]).filter(([a,b])=>parseInt(b,16)>0x60000000)) + ' -> ' + (r === -1 ? 'FAIL' : '0x' + (r >>> 0).toString(16))); return r; }
     if (fd < 0) { const p = w.malloc(len); w.u8().fill(0, p, p + len); return p; }
@@ -1901,11 +1918,12 @@ function LIBC(w) {
   // munmap：arena 內的區段真正釋放（可被之後的映射重用）；區外（客體區段）為無動作，記入偏離清單
   L.munmap = (addr, len) => {
     sharedUnmap(w, addr);
+    notePerm(addr, len, 0);
     if (w.arena && addr >= w.arena.base && addr < w.arena.end) arenaCarve(addr, addr + Math.ceil(len / PG) * PG);
     return 0;
   };
   // mprotect：平坦記憶體沒有頁保護位元（PLAN §12），保護變更以成功回報，不改變內容
-  L.mprotect = () => 0;
+  L.mprotect = (addr, len, prot) => { notePerm(addr, len, prot & 2 ? 0 : 1); return 0; };
   // uname：struct utsname（6 欄位，各 65 位元組）；報告與 WSL 的 Linux i686 宿主相同的欄位值
   // glibc ctype 表（C locale，ASCII）：索引可到 -128..255；位元值與 glibc 小端序的 _IS* 相同
   let ctypeB = 0, ctypeLow = 0, ctypeUp = 0;

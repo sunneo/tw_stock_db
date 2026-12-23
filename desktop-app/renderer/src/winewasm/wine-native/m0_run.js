@@ -656,6 +656,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
   const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo,lazyflags');   // §2.462 lazyflags 翻預設（Gage 2026-12-21 17:13 決定；暖跑兩場景≈compat、冷 compileMs +10% §2.457；jitEnable 入 tcache key，舊 compat 條目不串味、首次冷重編）
   cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
+  globalThis.__smcProt = undefined;
+  if (process.env.WINE_SMC_RO !== '0') cpu.smcProt = globalThis.__smcProt = { buf: memory.buffer, epoch: 1, ro: new Uint8Array(Math.ceil(MEM_BYTES / 4096)) };
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
@@ -965,6 +968,20 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           '/s' + (t.slices || 0) + '/age' + (t.lastReplay ? Date.now() - t.lastReplay : -1) +
           '/same' + (t.sameWait || 0) + '/' + (t.lastWaitKey || '-')).join(' ');
         const hx = (v) => '0x' + (v >>> 0).toString(16);
+        // 距離最早一個協作執行緒該醒來還有幾毫秒（沒有任何待醒者回 Infinity）。主執行緒等伺服端計時器時
+        // 不可以一口氣睡過頭：Sleep(100) 中的音樂串流緒要能在主執行緒的 WaitForSingleObject(1000) 內醒來
+        // 結束自己，否則遊戲逾時後 TerminateThread，鎖沒放掉（魔法少年換曲失敗、開新遊戲卡死）。
+        globalThis.__wineCoopNextWake = () => {
+          if ((unix.ctx.coopPending || []).length) return 0;
+          let best = Infinity; const now = Date.now();
+          for (const t of coopThreads) {
+            if (t.state !== 'new' && t.state !== 'runnable') continue;
+            let at = t.sleepUntil || 0;
+            if (t.pendingYield && t.waitQ && t.waitQ.buf.length < 16) at = Math.max(at, (t.lastReplay || 0) + (+(process.env.WINE_COOP_PENDING_MS || 500)));
+            best = Math.min(best, Math.max(0, at - now));
+          }
+          return best;
+        };
         globalThis.__wineCoopHook = (force) => {
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
           // §2.236 40ms 節流（僅非 force 的主迴圈呼叫；wsrv 等待 force 繞過）須在選緒前檢查：

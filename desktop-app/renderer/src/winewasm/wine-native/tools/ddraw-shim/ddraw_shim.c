@@ -1849,7 +1849,7 @@ static int dev_clip_out(Dev*d,RVtx a){
 static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   float minx=a.x,maxx=a.x,miny=a.y,maxy=a.y,area;
   if(!a.ok||!b.ok||!c.ok)return;
-  int x0,x1,y0,y1,x,y;
+  int x0,x1,y0,y1,x,y,ns;
   if(b.x<minx)minx=b.x; if(c.x<minx)minx=c.x;
   if(b.x>maxx)maxx=b.x; if(c.x>maxx)maxx=c.x;
   if(b.y<miny)miny=b.y; if(c.y<miny)miny=c.y;
@@ -1859,6 +1859,8 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   if(x1>(int)s->w)x1=(int)s->w; if(y1>(int)s->h)y1=(int)s->h;
   area=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
   if(area==0)return;
+  /* 只內插實際啟用的貼圖層（dev_shade 在第一個停用層就停） */
+  { int k; for(k=0;k<8;k++){ if(d->tss[k][1]==1)break; if(k>0&&!d->tss[k][1])break; } ns=k; }
   for(y=y0;y<y1;y++)for(x=x0;x<x1;x++){
     float px=x+0.5f,py=y+0.5f,w0,w1,w2; DWORD r,g,bl;
     w0=((b.x-px)*(c.y-py)-(b.y-py)*(c.x-px))/area;
@@ -1870,7 +1872,7 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
     bl=(DWORD)(w0*(a.c&255)+w1*(b.c&255)+w2*(c.c&255));
     { DWORD al=(DWORD)(w0*((a.c>>24)&255)+w1*((b.c>>24)&255)+w2*((c.c>>24)&255));
       float tu[8],tv[8]; int k;
-      for(k=0;k<8;k++){ tu[k]=w0*a.tu[k]+w1*b.tu[k]+w2*c.tu[k];
+      for(k=0;k<ns;k++){ tu[k]=w0*a.tu[k]+w1*b.tu[k]+w2*c.tu[k];
         tv[k]=w0*a.tv[k]+w1*b.tv[k]+w2*c.tv[k]; }
       dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,
         dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
@@ -1983,6 +1985,8 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     int toff,int soff,int noff,DWORD i){
   float*f=(float*)(v+i*stride); RVtx r; r.ok=1;
   r.c=(coff>=0)?*(DWORD*)((BYTE*)f+coff):0xFFFFFFFF;
+  /* 未啟用層的座標一律歸零：原本留著堆疊垃圾值（含 NaN），內插與裁切照樣拿去算 */
+  { int k; for(k=0;k<8;k++){ r.tu[k]=0; r.tv[k]=0; } }
   { int stage; for(stage=0;stage<8;stage++){
     float tc4[4]={0,0,0,1}; int tcn=0;
     DWORD tci=d->tss[stage][11]&0xFFFF0000L;

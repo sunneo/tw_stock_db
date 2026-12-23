@@ -3711,6 +3711,7 @@
         else if (b === 0xd9 && reg === 4 && i === 4) kind = 'ftst';   // §2.177 ftst（1393 次）
         else if (b === 0xd9 && reg === 7 && i === 5) kind = 'fscale';   // §2.177 fscale（1393 次）
         else if (b === 0xde && reg === 3 && i === 1) { kind = 'fcomReg'; popAfter = true; pop2 = true; }   // §2.176 fcompp（1393 次）
+        else if (b === 0xda && reg === 5 && i === 1) { kind = 'fcomReg'; popAfter = true; pop2 = true; }   // fucompp（DA E9）：同 fcompp；非數值由 gate 擋給直譯器
         else if (b === 0xdc && ARITH_DC[reg] !== undefined) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; }
         else if (b === 0xde && ARITH_DC[reg] !== undefined && !(reg === 3 && i === 1)) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; popAfter = true; }
         else if (b === 0xdd && (reg === 2 || reg === 3)) { kind = 'fstReg'; popAfter = reg === 3; }
