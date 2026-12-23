@@ -27,6 +27,16 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
 - 未完成（牆）：Diablo II 進標題前中止 `D2Win.dll+0x79c5`、line #143：讀 `data\global\palette\sky\pal.dat`（768 位元組）回失敗。只有 Glide 模式讀天空調色盤。已排除影片、聲音（`-ns`）、檔案本身（MPQ 內結構與 act1 相同）。讀取走 `Fog.dll` 10104（rva 0x17e00，ecx=控制碼 edx=緩衝），同一層稍早讀 `sky\pal.pl2`（443,175）成功。下一步：追 `Fog.dll`／`Storm.dll` 讀取路徑回失敗的分支（取樣器追蹤點只抓得到經分派器進入的區塊）。
 - 因此沒有遊戲內畫面與速度前後對照（軟體路徑不播片頭影片，沒有同場景可比）。
 
+## 轉接層 DLL 從 vendor-assets 拿（2026-12-23）
+- 使用者原話（領導轉達）：「編出來的版本希望可以盡vendor assets的branch」「讓實際runtime可以拿到」
+- `wine-native/shim_remote.js`：Worker 啟動時抓 `vendor/wine-shims/manifest.json`（逾時 3 秒），只有遠端 `rev` 大於內嵌 `rev`、或內嵌沒有該檔時下載；驗大小與 SHA-256，放 Cache Storage；任何失敗退回內嵌。`WINE_SHIM_REMOTE=0` 關。
+- `host_shims.js` 內嵌 base64 **保留**：離線第一次執行要能用。代價是包大小不減。
+- 清單本身沒有簽章，信任等同 GitHub 的 HTTPS（和其他素材一樣）。
+- 改轉接層的流程：`embed_one_shim.py`（內容變了版次自動加一）→ `tools/publish_shims.py <vendor-assets 工作樹>/vendor/wine-shims` → 提交、一般推送。版次相同但內容不同時腳本會停下。
+- 轉接層與宿主端指令格式改得不相容時，要把該檔的 `abi` 加一（清單與 `shim_remote.js` 的 `HOST_ABI`）。
+- `glide3x.dll` 已發到 `vendor-assets`（提交 7dde633）。
+- 取 vendor-assets 用**獨立的暫存複本**；不要在共用版本庫做 `--filter` 抓取（會把 `github` 遠端改成部分抓取，影響原工作目錄）。
+
 ## D2 跑法（量測）
 環境：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1 SAMPLER_ARGS='["-3dfx","-w"]'`；
 素材 `D:\Downloads\muse-wine-worker\.wine-work\{assets,games/d2}`（唯讀）；執行環境成品用 `tools/build_web_runtime.js <輸出>` 自己建。

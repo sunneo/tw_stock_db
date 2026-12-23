@@ -10767,12 +10767,13 @@ function injectHostShims(appFiles, overrides, opts) {
   const replaced = [];
   let ov = overrides || '';
   const wantsNative = (name) => new RegExp('(^|;)\\s*' + name.replace('.dll', '') + '\\s*=\\s*native', 'i').test(ov);
-  for (const name of Object.keys(SHIMS)) {
+  const remote = (opts && opts.remote) || {};   // shim_remote.js 抓到的較新版本
+  for (const name of Object.keys(SHIMS).concat(Object.keys(remote).filter((n) => !SHIMS[n]))) {
     const key = Object.keys(files).find((k) => k.split('/').pop().toLowerCase() === name && !k.includes('/'));
     // 覆寫字串已經提到這個程式庫（例如 =builtin、=disabled）就照呼叫端的意思
     const mentioned = new RegExp('(^|;|,)\\s*' + name.replace('.dll', '') + '(\\.dll)?\\s*[=,]', 'i').test(ov);
     if (!key && !wantsNative(name) && !(builtin && !mentioned)) continue;
-    files[key || name] = shimBytes(name);
+    files[key || name] = remote[name] || shimBytes(name);
     replaced.push(name);
     if (!wantsNative(name)) ov = (ov ? ov + ';' : '') + name.replace('.dll', '') + '=native';
   }
