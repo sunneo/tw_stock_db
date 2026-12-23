@@ -1626,6 +1626,48 @@
       emit(op.local_get(R)); emit(op.i32_const(31)); emit(op.i32_shr_u); emit(op.local_set(SF));
     };
 
+    // 8／16 位元 mul／imul／div／idiv：與直譯器 muldivSub 相同；除零、商溢位交給直譯器丟 SIGFPE（此時還沒改任何暫存器）。
+    const muldivSubGx = (ins) => {
+      const sz = ins.size, signed = ins.kind === 'imul1' || ins.kind === 'idiv';
+      const mask = sz === 8 ? 0xff : 0xffff, sh = 32 - sz;
+      const sext = () => { emit(op.i32_const(sh)); emit(op.i32_shl); emit(op.i32_const(sh)); emit(op.i32_shr_s); };
+      if (sz === 8) loadOp(ins.src, 8); else loadOp16(ins.src);
+      emit(op.i32_const(mask)); emit(op.i32_and); if (signed) sext(); emit(op.local_set(T1));
+      const merge16 = (reg, valueFn) => { emit(op.local_get(reg)); emit(op.i32_const(-65536)); emit(op.i32_and); valueFn(); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(reg)); };
+      if (ins.kind === 'mul' || ins.kind === 'imul1') {
+        emit(op.local_get(0)); emit(op.i32_const(mask)); emit(op.i32_and); if (signed) sext();
+        emit(op.local_get(T1)); emit(op.i32_mul); emit(op.local_set(T2));   // 乘積（32 位元裝得下）
+        merge16(0, () => emit(op.local_get(T2)));
+        if (sz === 16) merge16(2, () => { emit(op.local_get(T2)); emit(op.i32_const(16)); emit(op.i32_shr_u); });
+        emit(op.local_get(T2)); emit(op.i32_const(mask)); emit(op.i32_and); emit(op.local_set(R));
+        if (signed) { emit(op.local_get(T2)); sext(); emit(op.local_get(T2)); emit(op.i32_ne); }
+        else { emit(op.local_get(T2)); emit(op.i32_const(sz)); emit(op.i32_shr_u); emit(op.i32_const(0)); emit(op.i32_ne); }
+        emit(op.local_set(OF)); emit(op.local_get(OF)); emit(op.local_set(CF));
+        emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); pfEmit();
+        emit(op.local_get(R)); emit(op.i32_const(sz - 1)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF));
+        return;
+      }
+      const why = 'div: 8/16-bit 除零或商溢位（直譯器丟 SIGFPE）';
+      const dividend = () => {
+        if (sz === 8) { emit(op.local_get(0)); if (signed) { emit(op.i32_const(16)); emit(op.i32_shl); emit(op.i32_const(16)); emit(op.i32_shr_s); } else { emit(op.i32_const(0xffff)); emit(op.i32_and); } }
+        else { emit(op.local_get(2)); emit(op.i32_const(16)); emit(op.i32_shl); emit(op.local_get(0)); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); }
+      };
+      dividend(); emit(op.local_set(T2));
+      // 先擋除零與 INT_MIN / -1（wasm 除法會 trap）
+      emit(op.local_get(T1)); emit(op.i32_eqz);
+      if (signed) { emit(op.local_get(T1)); emit(op.i32_const(-1)); emit(op.i32_eq); emit(op.local_get(T2)); emit(op.i32_const(-2147483648)); emit(op.i32_eq); emit(op.i32_and); emit(op.i32_or); }
+      emit(op.if_void); escapeEmit(ins, why); emit(op.else);
+      emit(op.local_get(T2)); emit(op.local_get(T1)); emit(signed ? op.i32_div_s : op.i32_div_u); emit(op.local_set(R));
+      // 商超出運算元寬度
+      if (signed) { emit(op.local_get(R)); sext(); emit(op.local_get(R)); emit(op.i32_ne); }
+      else { emit(op.local_get(R)); emit(op.i32_const(sz)); emit(op.i32_shr_u); emit(op.i32_const(0)); emit(op.i32_ne); }
+      emit(op.if_void); escapeEmit(ins, why); emit(op.else);
+      emit(op.local_get(T2)); emit(op.local_get(T1)); emit(signed ? op.i32_rem_s : op.i32_rem_u); emit(op.local_set(T2));
+      if (sz === 8) merge16(0, () => { emit(op.local_get(T2)); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_const(8)); emit(op.i32_shl); emit(op.local_get(R)); emit(op.i32_const(0xff)); emit(op.i32_and); emit(op.i32_or); });
+      else { merge16(0, () => emit(op.local_get(R))); merge16(2, () => emit(op.local_get(T2))); }
+      emit(op.end); emit(op.end);
+    };
+
     // shld／shrd（0F A4／A5／AC／AD）：與直譯器相同；計數為 0 時什麼都不做（不寫目的地、不改旗標）；OF 固定為 0。
     // 計數是立即數時直接展開；是 CL 時在執行時判斷（c＝ECX&31，為 0 就跳過）。
     const shdGx = (ins) => {
@@ -1689,24 +1731,31 @@
       }
     };
     const alu16Gx = (ins, need = FALL) => {
-      if (ins.alu === 'adc' || ins.alu === 'sbb') throw new Error('translate: 16-bit ' + ins.alu + ' not translated');
       // 前提：A＝目的地（16 位元）、B＝來源（16 位元）、R＝結果（16 位元）
       loadOp16(ins.dst); emit(op.local_set(A));
       loadOp16(ins.src); emit(op.local_set(B));
-      const isSub = ins.alu === 'sub' || ins.alu === 'cmp';
+      const isSub = ins.alu === 'sub' || ins.alu === 'cmp' || ins.alu === 'sbb', carry = ins.alu === 'adc' || ins.alu === 'sbb';
       switch (ins.alu) {
         case 'add': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_add); break;
         case 'sub': case 'cmp': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub); break;
+        case 'adc': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_add); emit(op.local_get(CF)); emit(op.i32_add); break;
+        case 'sbb': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.local_get(CF)); emit(op.i32_sub); break;
         case 'and': case 'test': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_and); break;
         case 'or': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_or); break;
         case 'xor': emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_xor); break;
         default: throw new Error('translate: 16-bit alu ' + ins.alu + ' not translated');
       }
+      // adc／sbb：遮罩前的結果第 16 位元就是進位／借位（含進位輸入時不能用 R<A 判斷）
+      if (carry) { emit(op.local_tee(T1)); }
       emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
       if (need & FZ) { emit(op.local_get(R)); emit(op.i32_eqz); emit(op.local_set(ZF)); }
       if (need & FS) { emit(op.local_get(R)); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(SF)); }
       if (need & FP) pfEmit();
       if (!(need & (FC | FO))) { /* CF/OF dead */ }
+      else if (carry) {
+        if (need & FO) { emit(op.local_get(A)); emit(op.local_get(B)); if (!isSub) { emit(op.drop); emit(op.local_get(R)); } emit(op.i32_xor); emit(op.local_get(isSub ? A : B)); emit(op.local_get(R)); emit(op.i32_xor); emit(op.i32_and); emit(op.i32_const(15)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(OF)); }
+        emit(op.local_get(T1)); emit(op.i32_const(16)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF));
+      }
       else if (isSub) {
         // CF＝A<B（無號）；OF＝((A^B)&(A^R)) 的第 15 位元
         emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_lt_u); if (need & FC) emit(op.local_set(CF)); else emit(op.drop);
@@ -2278,7 +2327,7 @@
         }
         return;
       }
-      if ((ins.size === 16 || ins.o16) && ins.k !== 'movseg') throw new Error('translate: 16-bit operand not translated');   // movseg 自行處理 66 前綴
+      if ((ins.size === 16 || ins.o16) && ins.k !== 'movseg' && ins.k !== 'muldiv') throw new Error('translate: 16-bit operand not translated');   // movseg 自行處理 66 前綴
       switch (ins.k) {
         case 'alu': aluGx(ins, need); return;
         case 'incdec': incdecGx(ins, need); return;
@@ -2421,7 +2470,7 @@
         case 'unary': unaryGx(ins); return;
         case 'imul': if (ins.size === 16) throw new Error('translate: 16-bit imul（交給直譯器）'); imulGx(ins); return;
         case 'muldiv':
-          if (ins.size === 8 || ins.size === 16) throw new Error('translate: 8/16-bit mul/div（交給直譯器）');
+          if (ins.size === 8 || ins.size === 16) { muldivSubGx(ins); return; }
           if (ins.kind === 'div' && (!ins.size || ins.size === 32)) divGx(ins);
           else if (ins.kind === 'idiv' && (!ins.size || ins.size === 32)) idivGx(ins);
           else mulGx(ins);
