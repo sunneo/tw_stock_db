@@ -196,7 +196,7 @@ async function runConsole(msg, post) {
   delete globalThis.__faPcmSink;
   // Glide 3（3dfx）轉 WebGL2：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
   delete globalThis.__faGlide;
-  if (typeof OffscreenCanvas !== 'undefined' && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
+  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
     globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
   }
   if (msg.cdromIso || msg.cdromFiles) {

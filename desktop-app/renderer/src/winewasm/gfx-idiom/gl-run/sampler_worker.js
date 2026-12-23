@@ -17,6 +17,7 @@ self.addEventListener('message', function start(e) {
     out('[gl-run] 顯示卡', probe.getParameter(probe.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL));
     const fwd = [];
     if (process.env.FA_GL_FORWARD === '1') fwd.push(require(dir + '/../gl_forward.js').createGlForward(probe));
+    globalThis.__faGlideExternal = process.env.FA_GLIDE !== '0';   // 不讓產品端再掛一份
     if (process.env.FA_GLIDE !== '0') fwd.push(require(dir + '/../glide_forward.js').createGlideForward(ctx({ depth: false }), { trace: process.env.FA_GLIDE_TRACE ? (m) => out('[glide]', m) : null,
       // FA_GLIDE_DUMP=<目錄>：每 10 次解鎖倒一次客體寫的 LFB 原始位元組（除錯用）
       dumpLfb: process.env.FA_GLIDE_DUMP ? (b) => { if (lfbN++ % 10 === 0 && lfbN < 300) fs.writeFileSync(process.env.FA_GLIDE_DUMP + '/lfb' + lfbN + '.raw', b.slice()); } : null }));
