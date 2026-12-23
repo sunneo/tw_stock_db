@@ -430,3 +430,18 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - WinQuake 單次畫格數在 116–145 之間浮動（處理速率相同），不要拿單次當退步。
 - `raster_fast_test.c` 用本機 gcc 不加 `-m32`。
 
+### 9.15 接手點（2026-12-23，第十棒；比 9.14 新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。先讀本節與 9.14（使用者原話、陷阱、原版跑法都在 9.14，仍有效），跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與第一項。回覆繁體中文（中文句子裡不夾英文縮寫術語），最後一行 `WALLS:`。
+
+**本棒完成**：客體 `NtFreeVirtualMemory` 原本是空動作。魔法少年反覆保留／釋放 1984 KB（類型 0x2000／0x8000），累積到約 593 MB 後 2 MB 配置全部失敗。改成只把整塊釋放（位址 0x20000000..0x40000000）交給 virtual.c：用量穩在 114 MB、配置失敗 0 次。全部轉交會在啟動時 `free_ranges` 斷言失敗（`virtual.c:1416`），不要那樣改。回歸：WinQuake 120 格、Diablo 分享版仍是舊的 `0xd6` 當機；GLQuake 未跑。
+
+**還沒解的：戰後黑白、字框空白**（記憶體修好後 900 秒實跑仍在）
+- 事實：戰後遊戲以 256×256 8 位元呼叫 `CreateDIBitmap`，得到單色（開場同一流程得 32 位元）。傳入的裝置是轉接層表面 `GetDC` 的記憶體裝置；黑白那次裝置裡選的是 1×1 單色預設圖（開場是 640 寬 32 位元）。表示轉接層 `Surf_GetDC` 的 `CreateDIBSection` 或 `SelectObject` 失敗（當時記憶體已耗盡；修好後是否仍如此**尚未證實**）。
+- 下一步：先確認修好後戰後那一刻 `CreateDIBitmap` 的裝置狀態。用輕量記錄（只掛遊戲匯入表的繪圖函式，`-DSHIM_HOOK`），**不要**用 `-DSHIM_TRACE`（太慢，900 秒走不到戰後）。記錄腳本在筆記夾 `wine-w10-scripts/`（`hook.py` 改原始碼→建置→`embed_one_shim.py`→`build_web_runtime.js`→`git checkout` 還原）。另查：GDI 物件代號是否耗盡、轉接層每次 `GetDC` 新建 DIB 是否改成每個表面快取一份。
+- 畫面判定：抽 `.wine-work/out/<名>/frames` 尾段拼圖看；戰後在第 376 格之後。
+
+**其他順手看到、未改**：`Dev_MultiplyTransform` 相乘順序反了（應為傳入矩陣 × 目前矩陣），但舊診斷輸出沒看到遊戲呼叫它。
+
+**之後**：特效缺失（9.14 第 1 項，未開始）→ 重錄大戰逐項回報秒數（9.14 第 3 項）。
+

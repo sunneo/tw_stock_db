@@ -194,8 +194,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       dv.setUint32(pSize, size, true);
       return { status: STATUS_SUCCESS };
     },
-    // NtFreeVirtualMemory(ProcessHandle, BaseAddress*, RegionSize*, FreeType)：暫不回收（配置器只往上長），只回報成功（見 PLAN §12）
-    NtFreeVirtualMemory: () => ({ status: STATUS_SUCCESS }),
+    // NtFreeVirtualMemory(ProcessHandle, BaseAddress*, RegionSize*, FreeType)：只把「整塊釋放」（MEM_RELEASE、位址在客體配置區
+    // 0x20000000..0x40000000）交給 Unix 側 virtual.c 回收；其餘維持只回報成功。全部不回收時，反覆保留／釋放大區塊的遊戲
+    // （魔法少年每次 1984 KB）幾百次後配置失敗，圖片退成單色、字框空白。全部轉交則啟動時 free_ranges 斷言失敗。
+    NtFreeVirtualMemory: (arg) => {
+      if (unix && arg(3) === 0x8000) {
+        const base = cpu.dv.getUint32(arg(1), true);
+        if (base >= 0x20000000 && base < 0x40000000) return { status: withUnixSP(() => unix.u.NtFreeVirtualMemory(arg(0), arg(1), arg(2), arg(3)) >>> 0) };
+      }
+      return { status: STATUS_SUCCESS };
+    },
     // NtContinue(CONTEXT*, TestAlert)：把 CONTEXT 裝回暫存器並跳到 Eip（i386 CONTEXT 偏移：Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）
     // NtCallbackReturn(ret_ptr, ret_len, status)：結束巢狀的 KiUserCallbackDispatcher（見 unix.keUserCallback）
     NtCallbackReturn: (arg) => {
