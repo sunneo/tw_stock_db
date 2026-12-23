@@ -115,6 +115,13 @@
       "size": 18287,
       "md5": "64cbfa888dc7c63d8b8063423c11c4c5",
       "sha256": "0f7d63db97175f37cb7a4686ba56b61b76f81d82df212f49ed29e4dc0a2b139b"
+    },
+    "glide3x.dll": {
+      "path": "glide3x-b2ee8b5ef486.dll",
+      "size": 26624,
+      "md5": "b2ee8b5ef486ff791c2b67591e9363df",
+      "sha256": "4d1f5559d21188de71f4deb4ecbd8dba80efd7dbe926f5131dccec9e5d4fb71f",
+      "rev": 1
     }
   }
 }
