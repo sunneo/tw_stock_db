@@ -3682,7 +3682,7 @@
       const ARITH_DC = { 0: 0, 1: 1, 4: 5, 5: 4, 6: 7, 7: 6 };
       // 決定形狀；不支援直接丟出（在任何 emit 之前）
       let kind = null, opKey = -1, popAfter = false, pop2 = false, mem64 = false, trunc64 = false;   // pop2：fcompp 連彈兩次（§2.176）
-      let int16 = false, constK = 0;   // int16：DF /0..3 的 m16 整數讀寫；constK：D9 E9..ED 的常數載入
+      let int16 = false, constK = 0, comi = false;   // int16：DF /0..3 的 m16 整數讀寫；constK：D9 E9..ED 的常數載入
       if (ins.mem) {
         if ((b === 0xd8 || b === 0xdc) && (reg === 0 || reg === 1 || reg === 4 || reg === 5 || reg === 6 || reg === 7)) { kind = 'arithMem'; opKey = reg; mem64 = b === 0xdc; }
         else if ((b === 0xd8 || b === 0xdc) && (reg === 2 || reg === 3)) { kind = 'fcomMem'; popAfter = reg === 3; mem64 = b === 0xdc; }
@@ -3715,6 +3715,8 @@
         else if (b === 0xd9 && reg === 7 && i === 5) kind = 'fscale';   // §2.177 fscale（1393 次）
         else if (b === 0xde && reg === 3 && i === 1) { kind = 'fcomReg'; popAfter = true; pop2 = true; }   // §2.176 fcompp（1393 次）
         else if (b === 0xda && reg === 5 && i === 1) { kind = 'fcomReg'; popAfter = true; pop2 = true; }   // fucompp（DA E9）：同 fcompp；非數值由 gate 擋給直譯器
+        else if ((b === 0xdb || b === 0xdf) && (reg === 5 || reg === 6)) { kind = 'fcomReg'; comi = true; popAfter = b === 0xdf; }   // fucomi／fcomi（p）：結果寫 EFLAGS
+        else if ((b === 0xda || b === 0xdb) && reg <= 3) kind = 'fcmov';   // fcmovb／e／be／u 與反條件
         else if (b === 0xdc && ARITH_DC[reg] !== undefined) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; }
         else if (b === 0xde && ARITH_DC[reg] !== undefined && !(reg === 3 && i === 1)) { kind = 'arithRegRev'; opKey = ARITH_DC[reg]; popAfter = true; }
         else if (b === 0xdd && (reg === 2 || reg === 3)) { kind = 'fstReg'; popAfter = reg === 3; }
@@ -3957,6 +3959,13 @@
         if (kind === 'fxch') { gateAnd(() => { tagOf(FQS); emit(op.i32_const(3)); emit(op.i32_ne); });
           regLoad(FQS, false, FTMP);
           gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); m64Known(FQS); emit(op.i32_or); }); }
+      } else if (kind === 'fcmov') {
+        topTo(FPD, 0); topTo(FQS, i);
+        gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
+        gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
+        gateAnd(() => { tagOf(FQS); emit(op.i32_const(3)); emit(op.i32_ne); });
+        regLoad(FQS, false, FTMP);
+        gateAnd(() => { emit(op.local_get(FTMP)); emit(op.i32_const(0)); emit(op.i32_ge_s); maskBit(FQS); emit(op.i32_or); m64Known(FQS); emit(op.i32_or); });
       } else if (kind === 'fchs' || kind === 'fabs') {
         topTo(FPD, 0);
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
@@ -4286,6 +4295,15 @@
         emit(op.i32_or); emit(op.i32_xor); emit(op.i32_store(0));
       } else if (kind === 'fstReg') {
         copyReg(FQS, FPD);
+      } else if (kind === 'fcmov') {
+        // 條件：DA＝B／E／BE／U，DB＝其反條件；ZF、CF、PF 取自 EFLAGS
+        pfMaterialize();
+        if (reg === 0) emit(op.local_get(CF));
+        else if (reg === 1) emit(op.local_get(ZF));
+        else if (reg === 2) { emit(op.local_get(CF)); emit(op.local_get(ZF)); emit(op.i32_or); }
+        else emit(op.local_get(PFL));
+        emit(op.i32_eqz); if (b === 0xda) emit(op.i32_eqz);
+        emit(op.if_void); copyReg(FPD, FQS); emit(op.end);
       } else if (kind === 'fchs') {
         regLoad(FPD, true, FTMP);
         emit(op.local_get(FTMP)); emit(op.i32_const(0x8000)); emit(op.i32_xor); emit(op.local_set(FTMP));
@@ -4623,6 +4641,12 @@
       } else if (kind === 'fnstsw') {
         emit(op.local_get(0)); emit(op.i32_const(~0xffff)); emit(op.i32_and);
         emit(op.local_get(FSW)); emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.i32_or); emit(op.local_set(0));
+      }
+      if (comi) {   // fcomi 系：比較結果（本體算在 FSW 的 C3 C2 C0）搬到 ZF PF CF，SF OF 清零，FSW 還原
+        const bit = (flag, sh) => { emit(op.local_get(FSW)); emit(op.i32_const(sh)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(flag)); };
+        bit(ZF, 14); bit(PFL, 10); bit(CF, 8); pfClear();
+        emit(op.i32_const(0)); emit(op.local_set(SF)); emit(op.i32_const(0)); emit(op.local_set(OF));
+        slotLoad(65, FSW);
       }
       if (popAfter) {   // fcompp 連彈兩次（§2.176）；§2.327 popEmit 前 fxPerm 須為該次 pop 前映射
         popEmit();
