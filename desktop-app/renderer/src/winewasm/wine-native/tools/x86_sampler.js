@@ -646,6 +646,14 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       const VDate = class extends Date { static now() { return Math.floor(tick()) + 1.7e12; } };
       const vperf = { now: tick, timeOrigin: 1.7e12 };
       vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
+    } else if (process.env.SAMPLER_SLOWCLOCK) {
+      // SAMPLER_SLOWCLOCK=<秒>,<倍數>（預設關）：執行滿 <秒> 之後，Worker 看到的時間只走真實的 1/<倍數>。
+      // 遊戲照時鐘推進動畫，畫得慢時短特效會整段落在兩格之間；放慢時鐘才能逐格檢查畫得對不對。
+      const [from, k] = process.env.SAMPLER_SLOWCLOCK.split(',').map(Number), rp = performance, p0 = rp.now(), d0 = Date.now(), cut = from * 1000;
+      const el = () => { const e = rp.now() - p0; return e <= cut ? e : cut + (e - cut) / k; };
+      const VDate = class extends Date { constructor(...a) { if (a.length) super(...a); else super(d0 + el()); } static now() { return Math.floor(d0 + el()); } };
+      const vperf = { now: () => p0 + el(), timeOrigin: rp.timeOrigin };
+      vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
     } else vm.runInThisContext(fs.readFileSync(workerJs, 'utf8'));
   }
   loadPhases.workerEvalAt = +at().toFixed(2);

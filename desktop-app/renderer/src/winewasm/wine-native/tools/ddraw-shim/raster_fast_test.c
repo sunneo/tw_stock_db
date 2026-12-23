@@ -34,7 +34,7 @@ int main(int argc,char**argv){
     d.tss[0][1]=rnd(4)==0?2:(rnd(3)==0?0:4); d.tss[0][2]=2; d.tss[0][3]=1;
     d.tss[0][4]=rnd(5); if(d.tss[0][4]==3)d.tss[0][4]=2; d.tss[0][5]=2; d.tss[0][6]=1;
     d.tss[0][12]=rnd(2)?1:3; d.tss[0][16]=d.tss[0][17]=rnd(2)?2:1;
-    if(rnd(2)){ d.rs[27]=1; k=rnd(3); d.rs[19]=k==0?5:k==1?2:2; d.rs[20]=k==0?6:k==1?2:1; }
+    if(rnd(2)){ d.rs[27]=1; k=rnd(4); d.rs[19]=(k==0||k==3)?5:2; d.rs[20]=k==0?6:k==2?1:2; }
     if(rnd(3)==0){ d.rs[7]=1; d.rs[23]=rnd(2)?4:2; d.zw=64; d.zh=64; }
     for(i=0;i<3;i++){ RVtx*q=&v[i]; BYTE*z=(BYTE*)q; int j; for(j=0;j<(int)sizeof(*q);j++)z[j]=0;
       q->ok=1; q->x=rf(-20,84); q->y=rf(-20,84); q->z=rf(0,1); q->c=rnd(65536)|(rnd(65536)<<16);

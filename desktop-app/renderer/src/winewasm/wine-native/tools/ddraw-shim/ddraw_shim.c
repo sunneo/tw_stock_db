@@ -1978,7 +1978,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     } }
   if(d->rs[27]){ DWORD sm=d->rs[19],dm=d->rs[20];
     if(sm==12){sm=5;dm=6;} if(!sm)sm=2; if(!dm)dm=1;
-    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else return 0; }
+    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else if(sm==5&&dm==2)blend=3; else return 0; } /* 3＝依透明度疊加（光點、火球） */
   if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)return 0;
     zbuf=dev_zbuf(d,s); zon=zbuf!=NULL; zwr=!d->zWriteSet||d->rs[14]; }
   if(!g_t5[31]){ for(i=0;i<32;i++)g_t5[i]=(BYTE)(i*255/31); for(i=0;i<64;i++)g_t6[i]=(BYTE)(i*255/63); }
@@ -2066,12 +2066,13 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
           if(zwr)*zp=z; }
         d->px++;
         if(blend){ DWORD dr8,dg8,db8,da8=255;
-          if(blend==1&&al==0)continue;
+          if((blend==1||blend==3)&&al==0)continue;
           if(s->bpp==16){ DWORD v=((WORD*)row)[x]; dr8=g_t5[v>>11]; dg8=g_t6[(v>>5)&63]; db8=g_t5[v&31]; }
           else { DWORD v=((DWORD*)row)[x]; da8=v>>24; dr8=(v>>16)&255; dg8=(v>>8)&255; db8=v&255; }
           if(blend==1){ DWORD ia=255-al;
             r=fx_div255(r*al+dr8*ia); g=fx_div255(g*al+dg8*ia); bl=fx_div255(bl*al+db8*ia); al=fx_div255(al*al+da8*ia); }
-          else { r+=dr8; g+=dg8; bl+=db8; al+=da8; if(r>255)r=255; if(g>255)g=255; if(bl>255)bl=255; if(al>255)al=255; }
+          else { if(blend==3){ r=fx_div255(r*al); g=fx_div255(g*al); bl=fx_div255(bl*al); al=fx_div255(al*al); }
+            r+=dr8; g+=dg8; bl+=db8; al+=da8; if(r>255)r=255; if(g>255)g=255; if(bl>255)bl=255; if(al>255)al=255; }
           out=(al<<24)|(r<<16)|(g<<8)|bl; }
         if(s->bpp==16)((WORD*)row)[x]=(WORD)(((r>>3)<<11)|((g>>2)<<5)|(bl>>3));
         else ((DWORD*)row)[x]=out; } } }

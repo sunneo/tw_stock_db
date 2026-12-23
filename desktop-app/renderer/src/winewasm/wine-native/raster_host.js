@@ -121,12 +121,13 @@ function draw(buffer, base, paramPtr) {
       }
       count++;
       if (blend) {
-        if (blend === 1 && al === 0) continue;
+        if ((blend === 1 || blend === 3) && al === 0) continue;
         let r2, g2, b2, a2 = 255;
         if (bpp === 16) { const v = u16[(row >>> 1) + x]; r2 = T5[v >> 11]; g2 = T6[(v >> 5) & 63]; b2 = T5[v & 31]; }
         else { const v = u32[(row >>> 2) + x]; a2 = v >>> 24; r2 = (v >>> 16) & 255; g2 = (v >>> 8) & 255; b2 = v & 255; }
         if (blend === 1) { const ia = 255 - al; r = div255(r * al + r2 * ia); g = div255(g * al + g2 * ia); b = div255(b * al + b2 * ia); al = div255(al * al + a2 * ia); }
-        else { r = Math.min(255, r + r2); g = Math.min(255, g + g2); b = Math.min(255, b + b2); al = Math.min(255, al + a2); }
+        else { if (blend === 3) { r = div255(r * al); g = div255(g * al); b = div255(b * al); al = div255(al * al); }
+          r = Math.min(255, r + r2); g = Math.min(255, g + g2); b = Math.min(255, b + b2); al = Math.min(255, al + a2); }
       }
       if (bpp === 16) u16[(row >>> 1) + x] = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
       else u32[(row >>> 2) + x] = ((al << 24) | (r << 16) | (g << 8) | b) >>> 0;
