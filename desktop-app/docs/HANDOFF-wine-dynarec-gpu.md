@@ -369,5 +369,15 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - 野蠻人吼聲：遊戲 8 條串流聲道建好後，選單到點野蠻人**從未呼叫一次性音效的 `Play`**（只播音樂／環境音）；不是轉接層丟掉。原因未找到。記錄法：暫時在 `dsound_shim.c` 加 `pcm_send(..., bits=99)`、`worker_entry.js` 的 sink 印出，用完還原。
 - 讀取畫面偏左上：是錄影工具的錯（已修）。
 - 模擬視窗：遊戲換解析度時網頁端關掉重開成新尺寸（`floating-assistant.js` `guiWindow`）；可拉邊框／最大化但畫布固定一比一、不縮放。可用畫布節點的 `fit` 開等比例填滿（滑鼠座標要確認），等使用者決定。（讀程式判斷，未實機驗證。）
-**下一件（使用者指示）**：自寫 `glide3x.dll` 轉接層把 D2 的 Glide 呼叫改接 WebGL2（不載入遊戲資料夾裡的第三方 `glide3x.dll`），`Game.exe -3dfx -w`。`D2Glide.dll` 匯入 47 個函式（`objdump -p`）。先讀 `tools/opengl-shim` 與 `gfx-idiom/gl_forward.js` 的轉送做法。預期上限：軟體繪圖只佔客體指令約 14%（`storm.dll` 解壓／解碼佔 55%），速度收益有限，量了才算。
+**下一件（使用者指示）**：自寫 `glide3x.dll` 轉接層把 D2 的 Glide 呼叫改接 WebGL2（不載入遊戲資料夾裡的第三方 `glide3x.dll`），`Game.exe -3dfx -w`。`D2Glide.dll` 匯入 35 個函式（`objdump -p`；第三方包裝器匯出 126 項＝整套 Glide 3）。使用者問「可以做齊嗎」→ 目標是整套匯出，D2 用不到的標明未驗證。先讀 `tools/opengl-shim` 與 `gfx-idiom/gl_forward.js` 的轉送做法。預期上限：軟體繪圖只佔客體指令約 14%（`storm.dll` 解壓／解碼佔 55%），速度收益有限，量了才算。
 **剖析資料**：`SAMPLER_ENTRYDIAG=1 SAMPLER_ENTRYDIAG_CLEAR=split SAMPLER_SPLIT_VK=16`（腳本在 240 秒送一次 Shift）→ `result.json` 的 `entryDiag`。
+
+**Glide／DirectX 做齊不在本棒**（使用者 2026-12-23 原話「跟directx一樣  我請leader開一個分支去全部做齊」）：本棒不動。接手筆記在共用筆記資料夾 `glide3x-handover-from-w8.md`。9.10 的「下一件」改為：量測收尾 → Diablo 分享版含聲音錄影 → 修它約 41 秒的當掉 → 回到速度。
+
+### 9.11 接手點（2026-12-23，脈絡 21%；比 9.10 新）
+
+**已推送**：到 `10d4efb05`。魔法少年：換曲不重疊（`3113be542`）、故事畫面世界地圖（`10d4efb05`：`ProcessVertices` 轉換＋世界矩陣型別 1）。新影片 `.wine-work/videos/ft-20261223-10d4efb05-newgame-story-small.mp4`。
+**未提交**：`x86_subset.js` 唯讀碼頁略過驗證（需開關對照與 WinQuake 回歸）。`.wine-work/wine_web_worker.js` 是含這個未提交改動編出來的。
+**未做回歸**：`10d4efb05` 後沒重跑 GLQuake／Diablo（改動只動 `ProcessVertices` 與矩陣型別 1）。
+**下一件**：黑畫面數分鐘的速度（軟體繪圖 5000 三角形混色；接顯示卡）、故事文字行首缺字方框、翻譯器 SSE／MMX 等補齊、Diablo 分享版含聲音錄影（`d1rec.sh`，暫存區）再修約 41 秒的當掉。
+**魔法少年追查法**：`SAMPLER_CALLS` 支援 `{"mod":"ft.exe","rva":"…","argStr":n,"retVal":true}` 追遊戲內部函式；轉接層 `SHIM_TRACE` 版記錄逐筆繪圖。
