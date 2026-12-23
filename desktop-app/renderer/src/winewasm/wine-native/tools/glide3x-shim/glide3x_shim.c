@@ -72,14 +72,15 @@ static void present(void){
   ReleaseDC(w,dc);
 }
 
-static void flush(void){
+static DWORD flush(void){
   DWORD r=1;
-  if(!g_used)return;
+  if(!g_used)return 0;
   if(HOSTFLAG==MAGIC){
     __asm__ volatile("int $0xfa" : "=a"(r) : "a"(MAGIC), "b"(g_buf), "c"(g_used*4), "d"(g_fb) : "memory", "cc");
   }
   g_used=0;
   if(r&0x100) present();
+  return r&~0x100u;
 }
 /* 保留一筆指令（n＝參數字數），回傳參數起點 */
 static DWORD* cmd(DWORD op, DWORD n){
@@ -128,7 +129,7 @@ API(DWORD,grSstWinOpen)(HWND hwnd,int res,int refresh,int cfmt,int origin,int nc
   g_open=1;
   p=cmd(C_WINOPEN,7);
   p[0]=g_w;p[1]=g_h;p[2]=cfmt;p[3]=origin;p[4]=ncol;p[5]=naux;p[6]=refresh;
-  flush();
+  if(flush()){ g_open=0; return 0; }          /* 宿主建不起繪圖環境 */
   return 1;
 }
 API(BOOL,grSstWinClose)(DWORD ctx){ (void)ctx; if(!g_open)return 0; cmd(C_WINCLOSE,0); flush(); g_open=0; return 1; }

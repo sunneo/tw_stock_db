@@ -656,6 +656,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
   const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo,lazyflags');   // §2.462 lazyflags 翻預設（Gage 2026-12-21 17:13 決定；暖跑兩場景≈compat、冷 compileMs +10% §2.457；jitEnable 入 tcache key，舊 compat 條目不串味、首次冷重編）
   cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  if (globalThis.__faGlide) globalThis.__faGlide.attach(cpu);   // Glide 轉 WebGL2（web/worker_entry.js 掛）
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。

@@ -5,6 +5,7 @@
 //   Worker → 主執行緒：{ type:'stdout'|'stderr', bytes } 串流；{ type:'end', exitCode, error? }
 'use strict';
 const { runEmulator } = require('../m0_run.js');
+const { createGlideForward } = require('../../gfx-idiom/glide_forward.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
@@ -193,6 +194,11 @@ async function runConsole(msg, post) {
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
   delete globalThis.__faPcmSink;
+  // Glide 3（3dfx）轉 WebGL2：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
+  delete globalThis.__faGlide;
+  if (typeof OffscreenCanvas !== 'undefined' && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
+    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
+  }
   if (msg.cdromIso || msg.cdromFiles) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })

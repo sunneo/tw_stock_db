@@ -171,7 +171,9 @@ void main(){
   } else { if(c.a<0.5) discard; o=vec4(c.rgb,1.0); }
 }`;
 
-function createGlideForward(gl, opts) {
+function createGlideForward(glSource, opts) {
+  // glSource：WebGL2 內容，或回傳它的函式（產品端：客體真的開 Glide 視窗才建）
+  let gl = typeof glSource === 'function' ? null : glSource;
   const trace = opts && opts.trace; let traced = 0;
   const compile = (type, src) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -792,6 +794,8 @@ function createGlideForward(gl, opts) {
       p += len;
       if (trace && traced < 3000 && op !== C.DRAW && op !== C.TEXDL) { traced++; trace(op + ':' + Array.from(u.subarray(a, a + Math.min(n, 8)), (v) => v >>> 0).join(',')); }
       if (op === C.WINOPEN) {
+        if (!gl) gl = glSource();
+        if (!gl) return 4;                 // 沒有 WebGL2：grSstWinOpen 回失敗
         if (!R) initGL();
         drawBatch(); cache.forEach((e) => gl.deleteTexture(e.tex)); cache.clear();
         G = newContext(u[a], u[a + 1], u[a + 2], u[a + 3]);
@@ -912,7 +916,13 @@ function createGlideForward(gl, opts) {
       return undefined;
     };
   }
-  return { install, flush, stats };
+  /** 產品端用：掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
+  function attach(cpu) {
+    install(cpu);
+    const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
+    if (rs) cpu.runSlice = (eip, budget) => { install(cpu); return rs(eip, budget); };
+  }
+  return { install, attach, flush, stats };
 }
 
 module.exports = { createGlideForward, MAGIC, FLAG_ADDR };
