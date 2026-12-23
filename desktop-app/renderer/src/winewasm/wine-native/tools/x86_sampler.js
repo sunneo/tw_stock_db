@@ -1161,7 +1161,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       })(),
       cdAudio: { events: cdAudio.events, chunks: cdAudio.chunks, bytes: cdAudio.bytes, samples: cdAudio.samples,
         rms: cdAudio.samples ? +(Math.sqrt(cdAudio.sumSq / cdAudio.samples)).toFixed(1) : 0,
-        peak: cdAudio.peak, nonzero: cdAudio.nonzero, firstT: cdAudio.firstT, lastT: cdAudio.lastT }, 
+        peak: cdAudio.peak, nonzero: cdAudio.nonzero, firstT: cdAudio.firstT, lastT: cdAudio.lastT, pcmT0: cdAudio.pcmT0 }, 
       // x87 狀態（§2.111：確認客體 CW 的 PC/RC，決定 f64 fast path 條件）
       fpu: cpuRef && cpuRef.fpu ? { cw: '0x' + cpuRef.fpu.cw.toString(16), sw: '0x' + cpuRef.fpu.sw.toString(16), tw: '0x' + cpuRef.fpu.tw.toString(16), top: (cpuRef.fpu.sw >> 11) & 7 } : null,
     };
