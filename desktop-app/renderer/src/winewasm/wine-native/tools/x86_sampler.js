@@ -741,7 +741,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const r = rel ? rel + '/' + e.name : e.name;
         if (e.isDirectory()) { if (!skip.has(r)) walk(path.join(dir, e.name), r); continue; }
-        if (r === path.basename(exePath)) continue;
+        if (r === path.basename(exePath) || skip.has(r)) continue;   // 略過清單也適用單一檔案
         const st = fs.statSync(path.join(dir, e.name));
         // SAMPLER_APP_LAZY_MB=<n>（預設關）：大於 n MB 的檔案不載入記憶體，給覆蓋層一個按需讀磁碟的物件
         // （覆蓋層只用 .length 與 .subarray(start,end)）。Diablo II 的資料檔約 2 GB，整包載入放不下。

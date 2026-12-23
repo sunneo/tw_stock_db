@@ -22,10 +22,10 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
 - 量測：`gfx-idiom/gl-run/`（取樣器跑在專用 Worker；主執行緒不准 `Atomics.wait`）。`FA_GLIDE=0` 關、`FA_GLIDE_TRACE=1` 印指令、`FA_GLIDE_DUMP=<目錄>` 倒 LFB 原始位元組。
 - 驗收：`examples/wine/glide_test.c`（`build_glide_test.py`），24 項像素比對全過。
 
-## 現況
-- 已完成：92 個匯出、端到端 24 項通過、Diablo II `-3dfx -w` 片頭影片畫面正確。
-- 未完成：D2 標題／遊戲內畫面驗證（跳過片頭後 `D2Win.dll+0x79c5` 讀檔失敗中止，原因未定）；產品端 `web/worker_entry.js` 接線；速度對照；含聲音錄影；介面涵蓋表。
-- 依公開 SDK 列函式，本機沒有官方 `glide.h` 核對過；clip 座標模式、NCC 貼圖、深度緩衝的 LFB 讀寫未實測。
+## 現況（2026-12-23）
+- 已完成：92 個匯出（涵蓋表 `docs/COVERAGE.glide3.md`）、端到端 24 項像素驗收（量測與產品路徑都過）、接進產品 Worker、Diablo II `-3dfx -w` 片頭影片畫面與顏色正確（對過從 `d2video.mpq` 切出的原片）、含聲音錄影。
+- 未完成（牆）：Diablo II 進標題前中止 `D2Win.dll+0x79c5`、line #143：讀 `data\global\palette\sky\pal.dat`（768 位元組）回失敗。只有 Glide 模式讀天空調色盤。已排除影片、聲音（`-ns`）、檔案本身（MPQ 內結構與 act1 相同）。讀取走 `Fog.dll` 10104（rva 0x17e00，ecx=控制碼 edx=緩衝），同一層稍早讀 `sky\pal.pl2`（443,175）成功。下一步：追 `Fog.dll`／`Storm.dll` 讀取路徑回失敗的分支（取樣器追蹤點只抓得到經分派器進入的區塊）。
+- 因此沒有遊戲內畫面與速度前後對照（軟體路徑不播片頭影片，沒有同場景可比）。
 
 ## D2 跑法（量測）
 環境：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1 SAMPLER_ARGS='["-3dfx","-w"]'`；
