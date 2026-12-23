@@ -399,3 +399,34 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 下一步：(1) 雷射方向／起點錯：場景用 `ProcessVertices`（10800、4628 頂點），拿 Wine 的 ddraw 行為比對座標轉換；(2) 冰、雷沒畫出來：查 `Dev_DrawPrimitiveStrided` 等略過的呼叫；(3) 戰後字框空白、貼圖黑白。
 原版對照：`wsl -d Ubuntu-22.04`，遊戲複本 `~/ft-ref`，`WINEPREFIX=~/ft-ref-prefix wine explorer /desktop=ftref,1024x768 FT.exe`（`LANG=zh_TW.UTF-8`），設定視窗要點「開始遊戲」（按鍵 Return 無效）；直接用 `wine FT.exe` 開始遊戲會因視窗系統錯誤結束。用完 `wineserver -k`。一次只跑一組模擬或錄影（使用者反映很卡）。
 
+### 9.14 接手點（2026-12-23，第九棒交接；脈絡 44%；最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。先讀本節與 `REPORT.wine-progress.md`，跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與第一項。回覆繁體中文（中文句子裡不夾英文縮寫術語），最後一行 `WALLS:`。
+
+**概況**：分支 `desktop-app`，程式最後提交 `f3c6d7ea6`（已推送、領導已發布 v820，`ddraw.dll` 版次 6）。發布由領導做。回歸（Diablo、Quake）無新壞掉；Diablo 分享版 `opcode 0xd6 @0x2020eff0` 是舊問題。
+
+**待辦（依序）**
+1. 特效缺失（火球、冰晶、粒子、雷球）。原版對照影片 `.wine-work/videos/ft-wine-reference.mp4`（99–129 秒；戰後 200 秒起彩色、字框有字、之後可操作戰棋）。我方長直線不是原版內容。診斷資料（筆記夾 `wine-w8-scripts/diag_e.txt`、`an.py`）：疊加混色（`SRCALPHA/ONE`）的 FVF `0x1e2` 三角形，`COLOROP=MODULATE(貼圖,頂點)`、`ALPHAOP=SELECTARG1(貼圖)`；冰晶頂點色 `0xff9999ff`（固定值，照理看得到卻沒有）、粒子主色 0＋鏡面色 `0xff4c1919`、放射光束主色黑。下一步：對冰晶那種呼叫記 WORLD 矩陣、投影後螢幕座標、實際改變的像素數（先分清是座標轉換、深度測試或貼圖透明度）。
+2. 戰後場景黑白、字框空白：戰後貼圖 `256×256` 565 格式只有 2 色（`uniq 2`，黑白），表示貼圖內容在載入時就壞了；查轉接層把圖寫進貼圖表面的路徑（`GetDC`／`ReleaseDC`、`Blt`、8 位元調色盤轉換）。這項可能比第 1 項好查。
+3. 修完重錄大戰（`host.sh` 的輸入時間表，900 秒），逐項回報影片秒數給領導。使用者清單原話：「大戰的地方他會載入地圖動畫，然後是人物對話，會有魔法師使用冰魔法，雷魔法，然後魔王用熱閃彈，最後魔王被勇者一劍砍下去」。
+4. 之後：效率（影片解碼、儲存、Glide）、Diablo 分享版當掉、Diablo II、Half-Life、GLQuake。
+
+**使用者原話（本棒新增，逐字，2026-12-23）**
+- 「出現全黑、全紅背景應該是錯的，表示透明沒上」
+- 「好像沒看到一開始冰塊魔法的特效?」
+- 「8:13 感覺是魔法的座標跟方向錯了，一開始魔王應該是發射直線雷射」
+- 「然後後面被打後，用熱光彈打一個人」
+- 「接著禿頭的魔法師應該要舉手放由上到下的雷電  雷電會有一個球狀特效從魔王身上跑出來」
+- 「wine應該可以跑原版」「可以跑原版錄影」「可以用wine嗎」「wsl」「安裝 Wine」
+- 「裡面顯卡的設定是錯的  大概記到我以前的」（那是 Wine 的預設顯示卡名稱，已說明）
+- 「很卡，把不該執行的process，多的background process kill」（經領導轉達）
+
+**原版（Wine）跑法**：WSL `Ubuntu-22.04` 已裝 wine 6.0.3（使用者同意安裝）。遊戲複本 `~/ft-ref`，前綴 `~/ft-ref-prefix`。用 `wine-w8-scripts/w3.sh`（虛擬桌面、滑鼠點「開始遊戲」），約 20 秒後按 Return 跳到標題選單，`wrec.sh` 錄影（`x11grab`＋`RDPSink.monitor`，按 Up、Return 開新遊戲，之後每 8 秒 Return），結束自動 `wineserver -k`。
+
+**陷阱**
+- 一次只跑一組模擬或錄影；不要用 `find /` 掃整顆碟。只停自己開的行程。
+- 診斷版轉接層：`SHIM_CFLAGS=-DSHIM_TRACE`＋`embed_one_shim.py` 會改 `host_shims.js`，建完 worker 要把 `host_shims.js` 與 `ddraw_shim.c` 還原。
+- 影片是可變幀率，抽圖量秒數要從頭逐秒抽（`fps=1:round=up`，不要用 `-ss` 跳）。
+- WinQuake 單次畫格數在 116–145 之間浮動（處理速率相同），不要拿單次當退步。
+- `raster_fast_test.c` 用本機 gcc 不加 `-m32`。
+
