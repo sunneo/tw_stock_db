@@ -119,6 +119,18 @@ class UnixHost {
     return parts.length === 1 ? Buffer.from(parts[0]) : Buffer.concat(parts, n);
   }
 
+  // 協作執行緒沒有自己的伺服端連線，結束後伺服端不會知道（真 wineserver 靠連線關閉）。由主執行緒身分
+  // 開它的 handle 再 terminate_thread，讓伺服端標記結束、記下結束碼並正常叫醒等待者。
+  reapCoopThread(tid, exitCode) {
+    const req = (code, a, b, c) => { const q = Buffer.alloc(64); q.writeUInt32LE(a >>> 0, 12); q.writeUInt32LE(b >>> 0, 16); q.writeUInt32LE(c >>> 0, 20); return this.srv.call(code, q, null); };
+    const o = req(this.codes.open_thread, tid, 0x1fffff, 0);
+    if (o.status || o.reply.length < 12) return false;
+    const handle = Buffer.from(o.reply).readUInt32LE(8);
+    const t = req(this.codes.terminate_thread, handle, exitCode, 0);
+    req(this.codes.close_handle, handle, 0, 0);
+    return !t.status;
+  }
+
   dispatch(code, header, varBytes) {
     const rsT0 = this.reqStats ? performance.now() : 0;
     if (code === this.codes.init_first_thread) {
@@ -160,6 +172,16 @@ class UnixHost {
     // 輸入注入（§2.23）：客體要取訊息（get_message）時，先把腳本的下一個輸入事件送進佇列，之後的回覆才看得到它
     if (this.srv.inputDebug && (code === this.codes.get_message || code === this.codes.get_queue_status)) console.log('REQ', code === this.codes.get_message ? 'get_message' : 'get_queue_status', 'pending=' + this.srv.inputPending());
     if (code === this.codes.get_message && this.srv.inputPending()) this.srv.feedInput();
+    // 協作執行緒：記下結束碼（CoopExit 時用）；客體 TerminateThread 別的協作執行緒時，排程器要跟著停掉它
+    if (code === this.codes.terminate_thread && header.length >= 20) {
+      const th = header.readUInt32LE(12);
+      if (th === 0xfffffffe) { if (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) this.coopExitCode = header.readInt32LE(16); }
+      else {
+        const q = Buffer.alloc(64); q.writeUInt32LE(th, 12);
+        const gi = this.srv.call(this.codes.get_thread_info, q, null);   // reply：pid @8、tid @12
+        if (!gi.status && gi.reply.length >= 16) (this.coopKilled = this.coopKilled || new Set()).add(Buffer.from(gi.reply).readUInt32LE(12));
+      }
+    }
     const rsSrvT0 = this.reqStats ? performance.now() : 0;
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
     if (this.reqStats) this.reqStats.srvCallMs += performance.now() - rsSrvT0;

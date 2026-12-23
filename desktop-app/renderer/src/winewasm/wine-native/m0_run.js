@@ -998,6 +998,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           for (let k = 0; k < coopThreads.length; k++) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
             if (cand.state !== 'new' && cand.state !== 'runnable') continue;
+            if (unix.coopKilled && unix.coopKilled.has(cand.tid)) { cand.state = 'done'; continue; }   // 被 TerminateThread
             if (cand.sleepUntil && Date.now() < cand.sleepUntil) continue;
             // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
             if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (+(process.env.WINE_COOP_PENDING_MS || 500))) continue;
@@ -1028,6 +1029,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               try { withUnixSP(() => unix.u.__indirect_function_table.get(th.start)(th.arg)); }
               catch (e) { if (e && e.startThread) st = e.startThread; else throw e; }
               if (!st) throw new Error('COOP start_thread 未走到 signal_start_thread');
+              th.tid = new DataView(memory.buffer).getUint32(st.teb + 0x24, true);   // TEB.ClientId.UniqueThread
               th.teb = st.teb; th.entry = st.entry;
               const dv = cpu.dv, stackBase = dv.getUint32(st.teb + 4, true) >>> 0, stackLimit = dv.getUint32(st.teb + 8, true) >>> 0;
               if (process.env.WINE_COOP_DEBUG) console.log('COOP start_thread entry=' + hx(st.entry) + ' arg=' + hx(st.peb) + ' suspend=' + st.suspend + ' teb=' + hx(st.teb) + ' stack=' + hx(stackLimit) + '..' + hx(stackBase));
@@ -1066,11 +1068,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread exit slices=' + th.slices + ' yields=' + (th.yields || 0));
               // terminate_thread 後 server 應喚醒等 thread handle 的主執行緒；切回 main current 後 poll 推進
               unix.srv.dv().setUint32(127648, savedSrvCurrent, true);
+              const reaped = th.tid !== undefined && unix.reapCoopThread(th.tid, unix.coopExitCode || 0);
+              unix.coopExitCode = 0;
               for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); if (process.env.WINE_COOP_DEBUG) console.log('COOP exit poll#' + i + ' ms=' + ms); }
-              if (unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
+              // 結束請求失敗時才退回合成喚醒（主執行緒的等待不會自己返回）
+              if (!reaped && unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
                 const wb = Buffer.alloc(16); wb.writeInt32LE(unix.mainSelectCookie, 0); wb.writeInt32LE(0, 8);
                 for (const b of wb) unix.mainWaitQ.buf.push(b);
-                if (process.env.WINE_COOP_DEBUG) console.log('COOP exit synthesize main wake cookie=' + unix.mainSelectCookie);
+                console.log('COOP exit: 伺服端結束請求失敗，合成喚醒 cookie=' + unix.mainSelectCookie);
               }
             } else
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
