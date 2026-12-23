@@ -1131,6 +1131,11 @@ function LIBC(w) {
             const e = new Error('CoopYield'); e.name = 'CoopYield'; throw e;
           }
           if (o.q.buf.length) break;
+          // 協作執行緒的有限時間等待：回覆要等伺服端計時器到期時不在這裡睡（整個行程會一起停住，Diablo II 遊戲內
+          // 每次約 30 毫秒），讓出給其他執行緒；到期回覆由排程器推進伺服端後送達。WINE_COOP_TIMED_YIELD=0 關閉。
+          if (ms > 0 && typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning && process.env.WINE_COOP_TIMED_YIELD !== '0') {
+            const e = new Error('CoopYield'); e.name = 'CoopYield'; e.timed = true; throw e;
+          }
           // 量測用閒置鉤子（取樣器設定 __wineIdleHook，沒設定就不呼叫）：客體閒置等待（管線空、無計時器前後）時通知，取樣器可丟出例外以事件結束
           if (typeof __wineIdleHook === 'function') __wineIdleHook(w.srvRef.lastReqCode, ms);
           // §2.199 coop slice 有進展且 reply 未到：不睡到下一個 server timer，立刻跑下一個 slice

@@ -978,7 +978,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           for (const t of coopThreads) {
             if (t.state !== 'new' && t.state !== 'runnable') continue;
             let at = t.sleepUntil || 0;
-            if (t.pendingYield && t.waitQ && t.waitQ.buf.length < 16) at = Math.max(at, (t.lastReplay || 0) + (+(process.env.WINE_COOP_PENDING_MS || 500)));
+            if (t.pendingYield && t.waitQ && t.waitQ.buf.length < 16) at = Math.max(at, (t.lastReplay || 0) + (t.retryMs || 500));
             best = Math.min(best, Math.max(0, at - now));
           }
           return best;
@@ -995,6 +995,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
           // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
           // 但只跳過該執行緒、改跑下一個；wake 落入 waitQ 後立即合成返回。
+          // 有執行緒在等伺服端回覆：推進一次伺服端，讓到期的等待寫出喚醒回覆（主執行緒忙著運算時沒有別人推進）
+          if (process.env.WINE_COOP_TIMED_YIELD !== '0' && coopThreads.some((t) => t.state === 'runnable' && t.pendingYield && t.waitQ && t.waitQ.buf.length < 16)) unix.srv.poll();
           let th = null;
           for (let k = 0; k < coopThreads.length; k++) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
@@ -1002,7 +1004,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (unix.coopKilled && unix.coopKilled.has(cand.tid)) { cand.state = 'done'; continue; }   // 被 TerminateThread
             if (cand.sleepUntil && Date.now() < cand.sleepUntil) continue;
             // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
-            if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (+(process.env.WINE_COOP_PENDING_MS || 500))) continue;
+            if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (cand.retryMs || 500)) continue;
             th = cand; coopCursor = (coopCursor + k + 1) % coopThreads.length; break;
           }
           if (!th) return false;
@@ -1080,6 +1082,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               const trap = globalThis.__coopTrap;
               if (trap) { th.S = trap.S; th.eip = trap.eip; th.trapName = trap.name; }
               th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ; th.yields = (th.yields || 0) + 1; th.pendingYield = true;
+              // 有限時間等待讓出：只等喚醒回覆（含逾時）到達才恢復。提早重送系統呼叫會重算逾時、永遠不到期。
+              th.retryMs = e.timed && th.waitQ ? 5000 : +(process.env.WINE_COOP_PENDING_MS || 500);
               if (e.sleepMs !== undefined && trap) {   // 純睡眠：不重播系統呼叫，時間到直接以 STATUS_SUCCESS 返回
                 th.S[0] = 0; th.eip = TRAP + 2; th.pendingYield = false; th.sleepUntil = Date.now() + e.sleepMs;
               } else th.sleepUntil = 0;
