@@ -1239,12 +1239,15 @@ static HRESULT WINAPI VB_Lock(void*self,DWORD flags,void**out,DWORD*size){
   if(!out)return DDERR_INVALIDPARAMS;
   *out=b->data; if(size)*size=b->num*b->stride; return DD_OK; }
 static HRESULT WINAPI VB_Unlock(void*self){(void)self;return DD_OK;}
+static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev,DWORD op);
 static HRESULT WINAPI VB_ProcessVertices(void*self,DWORD op,DWORD dstI,
     DWORD count,void*srcV,DWORD srcI,void*dev,DWORD flags){
   VBuf*b=self,*s=(VBuf*)srcV; DWORD i;
-  (void)op;(void)dev;(void)flags;
+  (void)flags;
   lognum("VB_ProcessVertices count=",(LONG)count);
-  if(!s||!s->data||s->stride!=b->stride)return DD_OK; /* no transform yet */
+  if(!s||!s->data)return DD_OK;
+  if(vb_transform(b,dstI,count,s,srcI,dev,op))return DD_OK; /* XYZ → XYZRHW */
+  if(s->stride!=b->stride)return DD_OK;
   for(i=0;i<count;i++){ DWORD di=dstI+i,si=srcI+i;
     if(di>=b->num||si>=s->num)break;
     memcpy_(b->data+di*b->stride,s->data+si*s->stride,b->stride); }
@@ -1946,6 +1949,7 @@ static int fvf_parse(DWORD fvf,int*stride,int*coff,int*tl,int*toff,int*soff,int*
  * type<16 store silently dropped every world matrix. */
 static int mat_slot(DWORD type){
   if(type==2||type==3)return (int)type;
+  if(type==1)return 4; /* DirectX 7 以前的 D3DTRANSFORMSTATE_WORLD */
   if(type>=256&&type<260)return 4+(int)(type-256);
   if(type>=16&&type<24)return 8+(int)(type-16);
   return -1; }
@@ -2065,6 +2069,41 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     r.y=vy+(1.0f-p[1])*0.5f*vh;
     r.z=minz+p[2]*(maxz-minz); }
   return r; }
+/* ProcessVertices：未轉換來源（XYZ）算成螢幕座標（XYZRHW）寫入目的緩衝。
+ * 原本只整批複製，地圖網格等於以模型座標當螢幕座標畫（魔法少年世界地圖不見）。 */
+static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev,DWORD op){
+  Dev*d=(Dev*)dev; int ss,sc,stl,st,ssp,sn,ds,dc,dtl,dt,dsp,dn; DWORD i,*vp; Surface*rt;
+  float vx=0,vy=0,vw,vh,minz=0,maxz=1;
+  if(!d||!b->data||!fvf_parse(s->fvf,&ss,&sc,&stl,&st,&ssp,&sn)||stl)return 0;
+  if(!fvf_parse(b->fvf,&ds,&dc,&dtl,&dt,&dsp,&dn)||!dtl)return 0;
+  rt=(Surface*)d->surf; vp=(DWORD*)d->viewport;
+  vw=rt?(float)rt->w:640.0f; vh=rt?(float)rt->h:480.0f;
+  if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1]; vw=(float)vp[2]; vh=(float)vp[3];
+    minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
+  for(i=0;i<count;i++){ DWORD di=dstI+i,si=srcI+i,col,spec; float*in,*out,p[4]; int k,sets,n;
+    if(di>=b->num||si>=s->num)break;
+    in=(float*)(s->data+si*s->stride); out=(float*)(b->data+di*b->stride);
+    p[0]=in[0]; p[1]=in[1]; p[2]=in[2]; p[3]=1.0f;
+    mat_apply((float*)d->mats[4],p);
+    col=sc>=0?*(DWORD*)((BYTE*)in+sc):0xFFFFFFFF;
+    spec=ssp>=0?*(DWORD*)((BYTE*)in+ssp):0;
+    if((op&0x400)&&sn>=0&&d->rs[137]){ float*nf=(float*)((BYTE*)in+sn); float*wm=(float*)d->mats[4]; float wn[3];
+      for(k=0;k<3;k++)wn[k]=nf[0]*wm[k]+nf[1]*wm[4+k]+nf[2]*wm[8+k];
+      col=dev_light_vertex(d,p,wn,col,spec,sc>=0,ssp>=0); }
+    mat_apply((float*)d->mats[2],p);
+    mat_apply((float*)d->mats[3],p);
+    if(p[3]>0.000001f){ float iw=1.0f/p[3];
+      out[0]=vx+(p[0]*iw+1.0f)*0.5f*vw; out[1]=vy+(1.0f-p[1]*iw)*0.5f*vh;
+      out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw; }
+    else { out[0]=out[1]=out[2]=out[3]=0.0f; col&=0x00FFFFFF; } /* 在視點後方 */
+    if(dc>=0)*(DWORD*)((BYTE*)out+dc)=col;
+    if(dsp>=0)*(DWORD*)((BYTE*)out+dsp)=spec;
+    sets=(int)((b->fvf>>8)&0xF);
+    if(dt>=0&&st>=0){ int off=dt,soffs=st; int ssets=(int)((s->fvf>>8)&0xF);
+      for(k=0;k<sets&&k<ssets;k++){ int dsz=tex_set_size(b->fvf,k),ssz=tex_set_size(s->fvf,k);
+        for(n=0;n<dsz;n++)*(float*)((BYTE*)out+off+n*4)=n<ssz?*(float*)((BYTE*)in+soffs+n*4):0.0f;
+        off+=dsz*4; soffs+=ssz*4; } } }
+  return 1; }
 static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
     WORD*idx,DWORD icount){
   Surface*s=(Surface*)d->surf; int stride,coff,tl,toff,soff,noff;
