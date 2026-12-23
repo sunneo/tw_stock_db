@@ -659,6 +659,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
   globalThis.__smcProt = undefined;
   if (process.env.WINE_SMC_RO !== '0') cpu.smcProt = globalThis.__smcProt = { buf: memory.buffer, epoch: 1, ro: new Uint8Array(Math.ceil(MEM_BYTES / 4096)) };
+  if (process.env.WINE_RASTER_HOST !== '0') require('./raster_host.js').attach(cpu);   // ddraw 轉接層的三角形由宿主畫
   if (globalThis.__faGlide) globalThis.__faGlide.attach(cpu);   // Glide 轉 WebGL2（web/worker_entry.js 掛）
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，

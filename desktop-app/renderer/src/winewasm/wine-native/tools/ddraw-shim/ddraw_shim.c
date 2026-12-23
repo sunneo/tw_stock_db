@@ -1354,7 +1354,7 @@ static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
     if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
     else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
     else fill_pat(p+x1,pat,x2-x1); } }
-typedef struct { float x,y,z,ff; DWORD c; int ok;
+typedef struct { float x,y,z,ff; DWORD c,sp; int ok; /* sp: 鏡面色（SPECULARENABLE 時加在貼圖結果上） */
   float tu[8],tv[8]; /* per-stage texcoords */
   float cd[6]; } RVtx; /* cd: user clip-plane distances */
 /* ---- multi-stage texture blending (2026-12-22) ----
@@ -1842,6 +1842,8 @@ static RVtx rvtx_lerp(RVtx a,RVtx b,float t){
     DWORD gg=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
     DWORD bb=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
     r.c=(al<<24)|(rr<<16)|(gg<<8)|bb; }
+  { int sh; r.sp=0; for(sh=0;sh<24;sh+=8){ int va=(int)((a.sp>>sh)&255),vb=(int)((b.sp>>sh)&255);
+      r.sp|=(DWORD)((va+t*(vb-va))+0.5f)<<sh; } }
   for(i=0;i<6;i++)r.cd[i]=a.cd[i]+(b.cd[i]-a.cd[i])*t;
   return r; }
 static int dev_clip_any(Dev*d){ return (d->rs[152]&0x3F)!=0; }
@@ -1869,10 +1871,21 @@ static __inline__ DWORD fx_lerp4(DWORD c00,DWORD c10,DWORD c01,DWORD c11,DWORD t
   hi=((c00>>8)&0x00FF00FFu)*w00+((c10>>8)&0x00FF00FFu)*w10+((c01>>8)&0x00FF00FFu)*w01+((c11>>8)&0x00FF00FFu)*w11;
   return (((lo+0x00800080u)>>8)&0x00FF00FFu)|((hi+0x00800080u)&0xFF00FF00u); }
 static int fx_clamp255(int v){ v>>=16; return v<0?0:v>255?255:v; }
+/* 宿主繪製（../raster_host.js；宿主在 0x00f0119c 寫魔數才用）。參數區版面要和該檔一致。 */
+#define RASTER_MAGIC 0x46415253u
+#ifndef RASTER_HOSTFLAG
+#define RASTER_HOSTFLAG (*(volatile DWORD*)0x00f0119c)
+#endif
+static DWORD g_rp[46];
+#ifndef RASTER_CALL
+static DWORD raster_call(DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(RASTER_MAGIC),"b"(p):"memory","cc"); return r; }
+#define RASTER_CALL(p) raster_call(p)
+#endif
 static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,float area,int x0,int x1,int y0,int y1){
   Surface*t=(Surface*)d->tex[0]; DWORD cop=d->tss[0][1],aop=d->tss[0][4];
   int kind=0,usetex=0,amode=0,blend=0,linear=0,clampu=0,clampv=0,zon=0,zwr=0,um=0,vm=0;
-  DWORD zfn=4; float*zbuf=NULL; float A[3],B[3],C[3]; int i,y;
+  DWORD zfn=4; float*zbuf=NULL; float A[3],B[3]; int i,y;
+  int atest=d->rs[15]!=0; DWORD aref=d->rs[24]&255,afunc=d->rs[25]?d->rs[25]:8;
   if(g_fast_off)return 0;
   if((s->bpp!=16&&s->bpp!=32)||d->rs[52]||d->rs[28])return 0;
   if(s->bpp==16&&s->pff&&!(s->pff&0x20)&&s->gm!=0x07E0)return 0;
@@ -1914,6 +1927,18 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
   if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)return 0;
     zbuf=dev_zbuf(d,s); zon=zbuf!=NULL; zwr=!d->zWriteSet||d->rs[14]; }
   if(!g_t5[31]){ for(i=0;i<32;i++)g_t5[i]=(BYTE)(i*255/31); for(i=0;i<64;i++)g_t6[i]=(BYTE)(i*255/63); }
+#ifndef RASTER_NO_HOST
+  if(RASTER_HOSTFLAG==RASTER_MAGIC){ DWORD r; const RVtx*q[3]; q[0]=a; q[1]=b; q[2]=c;
+    g_rp[0]=(DWORD)s->pixels; g_rp[1]=s->pitch; g_rp[2]=s->bpp; g_rp[3]=zon?(DWORD)zbuf:0; g_rp[4]=zfn; g_rp[5]=zwr;
+    g_rp[6]=kind?(DWORD)t->pixels:0; g_rp[7]=kind?t->pitch:0; g_rp[8]=kind; g_rp[9]=kind?t->w:0; g_rp[10]=kind?t->h:0;
+    g_rp[11]=clampu; g_rp[12]=clampv; g_rp[13]=linear; g_rp[14]=usetex; g_rp[15]=amode; g_rp[16]=blend;
+    g_rp[17]=d->rs[15]!=0; g_rp[18]=d->rs[24]&255; g_rp[19]=d->rs[25]?d->rs[25]:8;
+    g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1; g_rp[42]=s->w;
+    for(i=0;i<3;i++){ float*f=(float*)&g_rp[24+i*6]; f[0]=q[i]->x; f[1]=q[i]->y; f[2]=q[i]->z; g_rp[24+i*6+3]=q[i]->c;
+      f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; }
+    r=RASTER_CALL(g_rp);
+    d->px+=r; return 1; }
+#endif
   /* wi(px)＝A[i]+B[i]*px，每列重算 A */
   B[0]=(b->y-c->y)/area; B[1]=(c->y-a->y)/area; B[2]=-B[0]-B[1];
   for(y=y0;y<y1;y++){
@@ -1936,12 +1961,18 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     n=xe-xs+1;
     { float px=xs+0.5f, w0=A[0]+B[0]*px, w1=A[1]+B[1]*px, w2=1.0f-w0-w1;
       int cr,cg,cb,ca,dr,dg,db,da,U=0,V=0,dU=0,dV=0; float z=0,dz=0;
+      int hasSp=(a->sp|b->sp|c->sp)!=0,sr=0,sg=0,sb=0,dsr=0,dsg=0,dsb=0;
       BYTE*row=s->pixels+y*s->pitch;
 #define FX_AT(va,vb,vc) (w0*(va)+w1*(vb)+w2*(vc))
 #define FX_DX(va,vb,vc) (B[0]*((va)-(vc))+B[1]*((vb)-(vc)))
 #define FX_CH(C_,D_,SH) { float fa=(float)((a->c>>SH)&255),fb=(float)((b->c>>SH)&255),fc=(float)((c->c>>SH)&255); \
         C_=(int)(FX_AT(fa,fb,fc)*65536.0f)+32; D_=(int)(FX_DX(fa,fb,fc)*65536.0f); }
       FX_CH(cr,dr,16) FX_CH(cg,dg,8) FX_CH(cb,db,0) FX_CH(ca,da,24)
+      if(hasSp){
+#define FX_SP(C_,D_,SH) { float fa=(float)((a->sp>>SH)&255),fb=(float)((b->sp>>SH)&255),fc=(float)((c->sp>>SH)&255); \
+        C_=(int)(FX_AT(fa,fb,fc)*65536.0f)+32; D_=(int)(FX_DX(fa,fb,fc)*65536.0f); }
+        FX_SP(sr,dsr,16) FX_SP(sg,dsg,8) FX_SP(sb,dsb,0) }
+#undef FX_SP
       if(kind){ float tw=(float)t->w*65536.0f, th=(float)t->h*65536.0f;
         U=(int)(FX_AT(a->tu[0],b->tu[0],c->tu[0])*tw); dU=(int)(FX_DX(a->tu[0],b->tu[0],c->tu[0])*tw);
         V=(int)(FX_AT(a->tv[0],b->tv[0],c->tv[0])*th); dV=(int)(FX_DX(a->tv[0],b->tv[0],c->tv[0])*th); }
@@ -1949,7 +1980,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
 #undef FX_CH
 #undef FX_DX
 #undef FX_AT
-      for(x=xs;n>0;n--,x++,cr+=dr,cg+=dg,cb+=db,ca+=da,U+=dU,V+=dV,z+=dz){
+      for(x=xs;n>0;n--,x++,cr+=dr,cg+=dg,cb+=db,ca+=da,sr+=dsr,sg+=dsg,sb+=dsb,U+=dU,V+=dV,z+=dz){
         DWORD r=fx_clamp255(cr),g=fx_clamp255(cg),bl=fx_clamp255(cb),al=fx_clamp255(ca),out;
         if(usetex){ DWORD tx=0xFFFFFFFFu;
           if(kind){ int u=U,v=V,ix,iy;
@@ -1970,8 +2001,11 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
           if(amode==1)al=tx>>24; else if(amode==2)al=fx_div255((tx>>24)*al);
           if(usetex==1){ r=fx_div255(((tx>>16)&255)*r); g=fx_div255(((tx>>8)&255)*g); bl=fx_div255((tx&255)*bl); }
           else { r=(tx>>16)&255; g=(tx>>8)&255; bl=tx&255; } }
+        if(hasSp){ r+=fx_clamp255(sr); g+=fx_clamp255(sg); bl+=fx_clamp255(sb); if(r>255)r=255; if(g>255)g=255; if(bl>255)bl=255; }
         out=(al<<24)|(r<<16)|(g<<8)|bl;
-        if(d->rs[15]&&!dev_alpha_pass(d,out))continue;
+        if(atest){ DWORD fn=afunc; /* 逐像素呼叫 dev_alpha_pass 佔快速路徑一成多，改在此判斷 */
+          if(fn==5){ if(!(al>aref))continue; } else if(fn==7){ if(!(al>=aref))continue; }
+          else if(!dev_alpha_pass(d,out))continue; }
         if(zon){ float*zp=&zbuf[y*s->w+x];
           if(zfn==4){ if(!(z<=*zp))continue; } else if(zfn==2){ if(!(z<*zp))continue; }
           if(zwr)*zp=z; }
@@ -2016,8 +2050,11 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
       float tu[8],tv[8]; int k;
       for(k=0;k<ns;k++){ tu[k]=w0*a.tu[k]+w1*b.tu[k]+w2*c.tu[k];
         tv[k]=w0*a.tv[k]+w1*b.tv[k]+w2*c.tv[k]; }
-      dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,
-        dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
+      DWORD col=dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv);
+      if(a.sp|b.sp|c.sp){ int sh; for(sh=0;sh<24;sh+=8){
+          DWORD v_=((col>>sh)&255)+(DWORD)(w0*((a.sp>>sh)&255)+w1*((b.sp>>sh)&255)+w2*((c.sp>>sh)&255));
+          if(v_>255)v_=255; col=(col&~(255u<<sh))|(v_<<sh); } }
+      dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,col,
         w0*a.ff+w1*b.ff+w2*c.ff); } } }
 static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   RVtx poly[9],next[9]; int n=3,i,j;
@@ -2128,6 +2165,7 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     int toff,int soff,int noff,DWORD i){
   float*f=(float*)(v+i*stride); RVtx r; r.ok=1;
   r.c=(coff>=0)?*(DWORD*)((BYTE*)f+coff):0xFFFFFFFF;
+  r.sp=(soff>=0&&d->rs[29]&&!(!tl&&noff>=0&&d->rs[137]))?*(DWORD*)((BYTE*)f+soff)&0x00FFFFFF:0; /* 有打光時鏡面已併入頂點色 */
   /* 未啟用層的座標一律歸零：原本留著堆疊垃圾值（含 NaN），內插與裁切照樣拿去算 */
   { int k; for(k=0;k<8;k++){ r.tu[k]=0; r.tv[k]=0; } }
   { int stage; for(stage=0;stage<8;stage++){
@@ -2148,6 +2186,7 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     r.tu[stage]=tc4[0]; r.tv[stage]=tc4[1]; } }
   { int i; for(i=0;i<6;i++)r.cd[i]=1.0f; }
   if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2];
+    if(f[3]<0.0f)r.ok=0; /* ProcessVertices 標記的視點後方頂點 */
     r.ff=(soff>=0)?(float)((*(DWORD*)((BYTE*)f+soff)>>24)&255)/255.0f
                   :dev_fog_factor(d,r.z);
     return r; }
@@ -2228,13 +2267,13 @@ static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev
     spec=ssp>=0?*(DWORD*)((BYTE*)in+ssp):0;
     if((op&0x400)&&sn>=0&&d->rs[137]){ float*nf=(float*)((BYTE*)in+sn); float*wm=(float*)d->mats[4]; float wn[3];
       for(k=0;k<3;k++)wn[k]=nf[0]*wm[k]+nf[1]*wm[4+k]+nf[2]*wm[8+k];
-      col=dev_light_vertex(d,p,wn,col,spec,sc>=0,ssp>=0); }
+      col=dev_light_vertex(d,p,wn,col,spec,sc>=0,ssp>=0); spec&=0xFF000000; /* 鏡面已併入頂點色，別再加一次 */ }
     mat_apply((float*)d->mats[2],p);
     mat_apply((float*)d->mats[3],p);
     if(p[3]>0.000001f){ float iw=1.0f/p[3];
       out[0]=vx+(p[0]*iw+1.0f)*0.5f*vw; out[1]=vy+(1.0f-p[1]*iw)*0.5f*vh;
       out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw; }
-    else { out[0]=out[1]=out[2]=out[3]=0.0f; col&=0x00FFFFFF; } /* 在視點後方 */
+    else { out[0]=out[1]=out[2]=0.0f; out[3]=-1.0f; col&=0x00FFFFFF; } /* 在視點後方：rhw<0 作記號，繪製時整個三角形丟掉 */
     if(dc>=0)*(DWORD*)((BYTE*)out+dc)=col;
     if(dsp>=0)*(DWORD*)((BYTE*)out+dsp)=spec;
     sets=(int)((b->fvf>>8)&0xF);

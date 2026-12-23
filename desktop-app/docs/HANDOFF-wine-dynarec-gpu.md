@@ -385,3 +385,11 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **Diablo 分享版（9.11 之後）**：含聲音影片 `.wine-work/videos/diablo1-20261223-ef7f356d6-shareware-small.mp4` 已交。缺陷：標題畫面燃燒的 DIABLO 字樣（`ui_art\logo.pcx`）是雜訊；改動前舊版模擬器同樣，不是本日回歸。`SAMPLER_JIT=0` 太慢、兩次都沒走到標題（第二次停在北方工作室標誌約 100 秒後）。下一步可試：解出 `logo.pcx`（封包內 implode 壓縮，需寫解壓）比對，或追 `storm.dll` 透明搬移呼叫。
 
 **魔法少年故事文字行首缺字方框（放下）**：遊戲資料 `game00.dat` 的字串沒有前導字元；故事文字不走 `ExtTextOutA`／`TextOutA`／`DrawTextA`（這些只畫到選單）。下一步可追逐字繪製（`GetGlyphOutlineA` 或遊戲自帶字型）。
+
+### 9.12 接手點（2026-12-23，大魔王大戰；比 9.11 新）
+
+**已做**：三角形改由主機端畫（`wine-native/raster_host.js`）、鏡面色、鏡頭後方頂點丟掉。逐項結果與影片秒數見 `REPORT.wine-progress.md`。
+**未解**：(1) 冰、雷特效：FVF `0x1e2`、`SRCALPHA/ONE`、64×64 貼圖的放射三角形，頂點主色與鏡面色皆 0；下一步倒出整個頂點與第 0 層混色參數，往遊戲端算色處追（`SAMPLER_CALLS`）。(2) 戰後劇情（影片 634 秒起）字框空白、場景貼圖變黑白。(3) 快速路徑與主機端光柵未對 Quake／Diablo 重跑回歸（這兩者不走 Direct3D 三角形）。
+**重跑**：暫存區的腳本不保證存在；輸入腳本要點是 22 秒 Enter、190 秒上、200 秒 Enter、260–380 秒每 30 秒 Enter、392 秒起每 8 秒按住 Enter 1.5 秒，跑 900 秒。
+**發布提醒**：`ddraw.dll` 有變（版次已在 `host_shims.js` 遞增），要跑 `publish_shims.py` 更新 vendor-assets。
+
