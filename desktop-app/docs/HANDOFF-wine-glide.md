@@ -48,6 +48,19 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
 - 修法：`unix_host.js` 記住主執行緒正在等哪些 handle，只有其中有已結束執行緒的 thread handle 時才合成喚醒（`coop_wake.test.js`）。
 - 查法：`SAMPLER_WATCH=<lo-hi> SAMPLER_EIPTRACE=N` 取失敗前的派送軌跡；`SAMPLER_CALLS` 追得到協作執行緒的呼叫。改過執行時程式要重跑 `tools/build_web_runtime.js <量測用 bundle>`，量測吃的是打包檔。
 
+### 遊戲內結果與速度（2026-12-23，取樣器 gl-run，4 核心單獨跑）
+- `-3dfx` 已走到主選單→建角→第一幕營地，畫面正確。影片（含聲音）不進版本庫。
+- 視窗在 1024×768 桌面置中：800×600 畫面的點擊座標要加 (112,84)。無存檔，腳本要建角；主選單點擊偶爾不生效，多點一次。
+- 軟體模式（不帶 `-3dfx`）不放片頭，腳本**不可**送 Esc（會在主選單直接離開遊戲）。
+
+| fps（330 s 一輪，有聲、不存畫面） | Glide | 軟體 |
+|---|---|---|
+| 角色選擇畫面（90–120 s 窗） | 8.5–10.5 | 17–22 |
+| 第一幕營地（270–320 s） | 約 2.5 | 約 3.0 |
+
+- Glide 目前比軟體模式慢。每幀 `readPixels` 回讀約 22 ms（影格要交還客體 `StretchDIBits`）；選單上占比大，遊戲內一幀約 400 ms、主要是客體 CPU 模擬。
+- 下一步效能：Glide 畫面直接上 OffscreenCanvas、不回讀；遊戲內看 JIT 熱點。
+
 ## D2 跑法（量測）
 環境：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1 SAMPLER_ARGS='["-3dfx","-w"]'`；
 素材 `D:\Downloads\muse-wine-worker\.wine-work\{assets,games/d2}`（唯讀）；執行環境成品用 `tools/build_web_runtime.js <輸出>` 自己建。
