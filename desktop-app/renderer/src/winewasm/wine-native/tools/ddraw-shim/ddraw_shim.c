@@ -1543,6 +1543,10 @@ static DWORD dev_shade(Dev*d,DWORD diffuse,float*tu,float*tv){
       DWORD aa0=tex_arg(d,d->tss[stage][27],tex,diffuse,current);
       alpha=tex_combine(aop?aop:4,aa1,aa2,aa0,
         diffuse>>24,tex>>24,current>>24,d->rs[60]>>24)&0xFF000000; }
+    if(!d->tex[stage]){ /* 沒綁貼圖卻取用貼圖＝該運算停用，沿用目前值。原本當白色不透明，半透明遮罩畫成全黑全紅 */
+      DWORD c1=d->tss[stage][2]&0xF,c2=d->tss[stage][3]&0xF,p1=d->tss[stage][5]&0xF,p2=d->tss[stage][6]&0xF;
+      if(cop==2?c1==2:cop==3?c2==2:(c1==2||c2==2))rgb=current&0x00FFFFFF;
+      if(aop==2?p1==2:aop==3?p2==2:(p1==2||p2==2))alpha=current&0xFF000000; }
     current=alpha|rgb; }
   return current; }
 
@@ -1903,6 +1907,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
       else if(o==4&&((p==2&&q<=1)||(q==2&&p<=1)))amode=2;
       else return 0; }
     usetex=cm;
+    if(!d->tex[0]){ usetex=0; amode=0; } /* 同 dev_shade：沒綁貼圖就只用頂點色與頂點透明度 */
     if(t&&t->pixels&&t->w&&t->h){
       DWORD au=d->tss[0][13]?d->tss[0][13]:d->tss[0][12], av=d->tss[0][14]?d->tss[0][14]:d->tss[0][12];
       if(t->bpp==32)kind=4;

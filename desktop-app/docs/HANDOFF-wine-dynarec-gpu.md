@@ -393,3 +393,9 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **重跑**：暫存區的腳本不保證存在；輸入腳本要點是 22 秒 Enter、190 秒上、200 秒 Enter、260–380 秒每 30 秒 Enter、392 秒起每 8 秒按住 Enter 1.5 秒，跑 900 秒。
 **發布提醒**：`ddraw.dll` 有變（版次已在 `host_shims.js` 遞增），要跑 `publish_shims.py` 更新 vendor-assets。
 
+### 9.13 接手點（2026-12-23；比 9.12 新）
+
+透明遮罩已修（沒綁貼圖時貼圖引數的運算停用）。使用者原版描述的演出順序見 `REPORT.wine-progress.md`。
+下一步：(1) 雷射方向／起點錯：場景用 `ProcessVertices`（10800、4628 頂點），拿 Wine 的 ddraw 行為比對座標轉換；(2) 冰、雷沒畫出來：查 `Dev_DrawPrimitiveStrided` 等略過的呼叫；(3) 戰後字框空白、貼圖黑白。
+原版對照：`wsl -d Ubuntu-22.04`，遊戲複本 `~/ft-ref`，`WINEPREFIX=~/ft-ref-prefix wine explorer /desktop=ftref,1024x768 FT.exe`（`LANG=zh_TW.UTF-8`），設定視窗要點「開始遊戲」（按鍵 Return 無效）；直接用 `wine FT.exe` 開始遊戲會因視窗系統錯誤結束。用完 `wineserver -k`。一次只跑一組模擬或錄影（使用者反映很卡）。
+
