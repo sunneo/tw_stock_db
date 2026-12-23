@@ -381,3 +381,5 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **未做回歸**：`10d4efb05` 後沒重跑 GLQuake／Diablo（改動只動 `ProcessVertices` 與矩陣型別 1）。
 **下一件**：黑畫面數分鐘的速度（軟體繪圖 5000 三角形混色；接顯示卡）、故事文字行首缺字方框、翻譯器 SSE／MMX 等補齊、Diablo 分享版含聲音錄影（`d1rec.sh`，暫存區）再修約 41 秒的當掉。
 **魔法少年追查法**：`SAMPLER_CALLS` 支援 `{"mod":"ft.exe","rva":"…","argStr":n,"retVal":true}` 追遊戲內部函式；轉接層 `SHIM_TRACE` 版記錄逐筆繪圖。
+
+**Diablo 分享版（9.11 之後）**：含聲音影片 `.wine-work/videos/diablo1-20261223-ef7f356d6-shareware-small.mp4` 已交。缺陷：標題畫面燃燒的 DIABLO 字樣（`ui_art\logo.pcx`）是雜訊；改動前舊版模擬器同樣，不是本日回歸。`SAMPLER_JIT=0` 太慢、兩次都沒走到標題（第二次停在北方工作室標誌約 100 秒後）。下一步可試：解出 `logo.pcx`（封包內 implode 壓縮，需寫解壓）比對，或追 `storm.dll` 透明搬移呼叫。
