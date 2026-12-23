@@ -12,7 +12,11 @@ for path in sys.argv[1:]:
     data = open(path, 'rb').read()
     s = base64.b64encode(data).decode()
     b64 = '\n'.join("    '%s' +" % s[i:i + 100] for i in range(0, len(s), 100)).rstrip('+')
-    entry = "  '%s': { size: %d, md5: '%s', b64:\n%s },\n" % (name, len(data), hashlib.md5(data).hexdigest(), b64)
+    md5 = hashlib.md5(data).hexdigest()
+    # 版次：內容變了就加一（執行時只有遠端版次比內嵌新才下載，見 shim_remote.js）
+    old = re.search(r"^  '%s': \{ size: \d+, md5: '(\w+)',(?: rev: (\d+),)?" % re.escape(name), src, re.M)
+    rev = 1 if not old else int(old.group(2) or 1) + (old.group(1) != md5)
+    entry = "  '%s': { size: %d, md5: '%s', rev: %d, b64:\n%s },\n" % (name, len(data), md5, rev, b64)
     pat = re.compile(r"^  '%s': \{ size:.*?\},\r?\n" % re.escape(name), re.M | re.S)
     if '\r\n' in src:
         entry = entry.replace('\n', '\r\n')

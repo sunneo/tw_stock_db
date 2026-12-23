@@ -659,6 +659,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
   globalThis.__smcProt = undefined;
   if (process.env.WINE_SMC_RO !== '0') cpu.smcProt = globalThis.__smcProt = { buf: memory.buffer, epoch: 1, ro: new Uint8Array(Math.ceil(MEM_BYTES / 4096)) };
+  if (globalThis.__faGlide) globalThis.__faGlide.attach(cpu);   // Glide 轉 WebGL2（web/worker_entry.js 掛）
   if (opts.translationCache && !cpu.translationCache) cpu.translationCache = opts.translationCache;   // 不覆寫 probe（sampler 檔案後端）已設者：建構子內 probe 先跑   // §2.216 宿主注入持久化翻譯快取（同步 get/put；瀏覽器 IndexedDB 預載後注入，見 web/worker_entry.js）
   // REAL（M1_INIT 預設）：ntdll 與 exe 都由 Unix 側（load_ntdll／load_main_exe，真 virtual.c＋伺服端映射）載入，
   // JS 不預載；Unix 側完成 start_main_thread 後再依 load_ntdll_functions 的結果建立 ntdll 描述（setupNtdll）。
@@ -1071,12 +1072,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               const reaped = th.tid !== undefined && unix.reapCoopThread(th.tid, unix.coopExitCode || 0);
               unix.coopExitCode = 0;
               for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); if (process.env.WINE_COOP_DEBUG) console.log('COOP exit poll#' + i + ' ms=' + ms); }
-              // 結束請求失敗時才退回合成喚醒（主執行緒的等待不會自己返回）
-              if (!reaped && unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
-                const wb = Buffer.alloc(16); wb.writeInt32LE(unix.mainSelectCookie, 0); wb.writeInt32LE(0, 8);
-                for (const b of wb) unix.mainWaitQ.buf.push(b);
-                console.log('COOP exit: 伺服端結束請求失敗，合成喚醒 cookie=' + unix.mainSelectCookie);
-              }
+              // 結束請求失敗時才退回合成喚醒，且只喚醒正在等這條 thread handle 的主執行緒
+              if (!reaped) { console.log('COOP exit: 伺服端結束請求失敗，改用合成喚醒'); unix.threadExited(cpu.dv.getUint32(th.teb + 0x24, true)); }
             } else
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
               // 阻塞等待讓出：以 trap 快照重播該 syscall（reply 尚未到達才 yield，見 wsrv_host.js）；TLS/replyQ 保留執行緒現值

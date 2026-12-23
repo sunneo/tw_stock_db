@@ -5,6 +5,7 @@
 //   Worker → 主執行緒：{ type:'stdout'|'stderr', bytes } 串流；{ type:'end', exitCode, error? }
 'use strict';
 const { runEmulator } = require('../m0_run.js');
+const { createGlideForward } = require('../../gfx-idiom/glide_forward.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
@@ -13,7 +14,8 @@ const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('..
 const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
 const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
-const { injectHostShims } = require('../host_shims.js');   // §2.225
+const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
+const { loadRemoteShims } = require('../shim_remote.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -162,8 +164,16 @@ async function runConsole(msg, post) {
   // （usr/lib/wine/i386-windows/<name>），找不到就回 STATUS_NO_SUCH_FILE、不再回退 app 目錄，
   // Storm 因此報「Invalid network provider name」。不覆蓋內建 DLL。
   // §2.225：內嵌 ddraw/dsound shim 覆蓋 app 目錄舊 shim（shim 修復隨 patch 出貨，不再靠手複製）
+  // vendor-assets 分支若有比內嵌新的轉接層就用它（失敗一律退回內嵌；WINE_SHIM_REMOTE=0 關閉）
+  let remoteShims = {};
+  if (!(msg.env && (String(msg.env.WINE_SHIM_REMOTE) === '0' || String(msg.env.WINE_HOST_SHIMS) === '0'))) {
+    const got = await loadRemoteShims({ shims: SHIMS, base: msg.shimBase });
+    remoteShims = got.files;
+    const lines = got.notes.concat(Object.keys(remoteShims).length ? ['採用遠端版本 ' + Object.keys(remoteShims).join(',')] : []);
+    if (lines.length) post({ type: 'stderr', text: 'SHIM ' + lines.join('\nSHIM ') + '\n' });
+  }
   const shimInj = injectHostShims(msg.appFiles || {}, msg.env && msg.env.WINEDLLOVERRIDES,
-    { builtin: !(msg.env && String(msg.env.WINE_HOST_SHIMS) === '0') });   // WINE_HOST_SHIMS=0 關掉內建轉接層
+    { builtin: !(msg.env && String(msg.env.WINE_HOST_SHIMS) === '0'), remote: remoteShims });   // WINE_HOST_SHIMS=0 關掉內建轉接層
   if (shimInj.replaced.length) post({ type: 'stderr', text: 'SHIM injected ' + shimInj.replaced.join(',') + ' overrides=' + shimInj.overrides + '\n' });
   for (const [k, v] of Object.entries(shimInj.files)) {
     const base = k.split('/').pop();
@@ -193,6 +203,11 @@ async function runConsole(msg, post) {
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
   delete globalThis.__faPcmSink;
+  // Glide 3（3dfx）轉 WebGL2：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
+  delete globalThis.__faGlide;
+  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
+    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
+  }
   if (msg.cdromIso || msg.cdromFiles) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
