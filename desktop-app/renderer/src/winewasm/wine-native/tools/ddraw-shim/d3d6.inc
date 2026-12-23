@@ -81,9 +81,34 @@ static HRESULT WINAPI Vp3_Set(void*self,void*p){Vp3*o=self; DWORD n;
 static HRESULT WINAPI Vp3_Set2(void*self,void*p){Vp3*o=self; DWORD n;
   if(!p)return DDERR_INVALIDPARAMS;
   n=*(DWORD*)p; if(n>44)n=44; memcpy_(o->v,p,n); o->v2=1; vp3_apply(o); return DD_OK;}
+/* TransformVertices：XYZ 經 world/view/proj 與視埠換成螢幕座標（遊戲用它算粒子等 2D 貼片的位置）。
+ * D3DTRANSFORMDATA 的欄位：1=輸入、2=輸入跨距、3=輸出（sx sy sz rhw）、4=輸出跨距、5=齊次輸出（旗標 hx hy hz）、
+ * 6=起始裁切旗標、7=交集、8=聯集、9..12=範圍矩形。旗標 1＝要算裁切。 */
 static HRESULT WINAPI Vp3_Transform(void*self,DWORD n,void*data,DWORD flags,DWORD*off){
-  (void)self;(void)n;(void)data;(void)flags; logmsg("Vp3_TransformVertices stub\n");
-  if(off)*off=0; return DD_OK;}
+  Vp3*o=self; Dev*d=o->dev; DWORD*t=data,i,inter=0xFFFFFFFFu,uni=0,*vp; int clip=(flags&1)!=0;
+  float vx,vy,vw,vh,minz,maxz; LONG x0=0x7FFFFFFF,y0=0x7FFFFFFF,x1=-0x7FFFFFFF,y1=-0x7FFFFFFF;
+  if(!d||!t||!t[1]||!t[3])return DDERR_INVALIDPARAMS;
+  vp=(DWORD*)d->viewport; vx=(float)vp[0]; vy=(float)vp[1]; vw=(float)vp[2]; vh=(float)vp[3];
+  minz=((float*)vp)[4]; maxz=((float*)vp)[5];
+  for(i=0;i<n;i++){
+    float*in=(float*)((BYTE*)t[1]+i*t[2]),*out=(float*)((BYTE*)t[3]+i*t[4]),p[4],nx,ny,iw; DWORD c=0;
+    p[0]=in[0]; p[1]=in[1]; p[2]=in[2]; p[3]=1.0f;
+    mat_apply((float*)d->mats[4],p); mat_apply((float*)d->mats[2],p); mat_apply((float*)d->mats[3],p);
+    if(clip){ float hw=p[3]; nx=p[0]; ny=p[1];
+      if(d->vclipOn){ nx=(p[0]-(d->vclip[0]+d->vclip[2]*0.5f)*hw)*2.0f/d->vclip[2]; ny=(p[1]-(d->vclip[1]-d->vclip[3]*0.5f)*hw)*2.0f/d->vclip[3]; }
+      if(nx<-hw)c|=1; if(nx>hw)c|=2; if(ny>hw)c|=4; if(ny<-hw)c|=8; if(p[2]<0)c|=0x10; if(p[2]>hw)c|=0x20;
+      if(t[5]){ DWORD*h=(DWORD*)t[5]+i*4; h[0]=c; ((float*)h)[1]=p[0]; ((float*)h)[2]=p[1]; ((float*)h)[3]=p[2]; }
+      inter&=c; uni|=c; }
+    if(p[3]>0.000001f||p[3]<-0.000001f){ iw=1.0f/p[3]; }else iw=1.0f;
+    nx=p[0]*iw; ny=p[1]*iw; vp_clip_ndc(d,&nx,&ny);
+    if(!c){ out[0]=vx+(nx+1.0f)*0.5f*vw; out[1]=vy+(1.0f-ny)*0.5f*vh; out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw;
+      if((LONG)out[0]<x0)x0=(LONG)out[0]; if((LONG)out[0]>x1)x1=(LONG)out[0];
+      if((LONG)out[1]<y0)y0=(LONG)out[1]; if((LONG)out[1]>y1)y1=(LONG)out[1]; } }
+  if(!clip||!n)inter=0;
+  t[7]=inter; t[8]=uni;
+  if(x0<=x1){ t[9]=x0; t[10]=y0; t[11]=x1; t[12]=y1; }
+  if(off)*off=inter;
+  return DD_OK;}
 static HRESULT WINAPI Vp3_LightElements(void*self,DWORD n,void*data){
   (void)self;(void)n;(void)data; return DD_OK;}
 static HRESULT WINAPI Vp3_SetBackground(void*self,DWORD h){((Vp3*)self)->bg=(Mat3*)h; return DD_OK;}
@@ -184,13 +209,33 @@ static HRESULT WINAPI Dev3_SetCurrentViewport(void*self,void*vp){Dev*d=self;
   if(!vp)return DDERR_INVALIDPARAMS; ((Vp3*)vp)->dev=d; d->vp3=vp; vp3_apply(vp); return DD_OK;}
 static HRESULT WINAPI Dev3_GetCurrentViewport(void*self,void**out){Dev*d=self;
   if(!out)return DDERR_INVALIDPARAMS; *out=d->vp3; if(d->vp3)Obj_AddRef(d->vp3); return DD_OK;}
-/* Begin／Vertex／Index 逐點輸入：魔法少年未用到，有呼叫就留記錄 */
-static HRESULT WINAPI Dev3_Begin(void*self,DWORD a,DWORD b,DWORD c){
-  (void)self;(void)a;(void)b;(void)c; logmsg("Dev3_Begin stub\n"); return DD_OK;}
-static HRESULT WINAPI Dev3_BeginIndexed(void*self,DWORD a,DWORD b,void*v,DWORD n,DWORD f){
-  (void)self;(void)a;(void)b;(void)v;(void)n;(void)f; logmsg("Dev3_BeginIndexed stub\n"); return DD_OK;}
-static HRESULT WINAPI Dev3_Stub1(void*self,DWORD a){(void)self;(void)a;
-  logmsg("Dev3 stub1\n"); return DD_OK;}
+/* Begin／Vertex／Index／End 逐點輸入：收進緩衝，End 時一次繪出（只有一個裝置在用，用靜態狀態） */
+static struct { DWORD type,fvf,stride,n,cap,ni,icap,nv; BYTE*v; WORD*idx; void*ext; int indexed; } g_bg;
+static int bg_reserve(void**p,DWORD*cap,DWORD need,DWORD unit){
+  if(need>*cap){ DWORD c=*cap?*cap*2:256; void*q; while(c<need)c*=2; q=alloc(c*unit); if(!q)return 0;
+    if(*p){ memcpy_(q,*p,*cap*unit); free_(*p); } *p=q; *cap=c; } return 1; }
+static int bg_start(DWORD type,DWORD fvf){
+  int st,co,tl,to,so,no; if(!fvf_parse(fvf,&st,&co,&tl,&to,&so,&no))return 0;
+  if(g_bg.v){ free_(g_bg.v); g_bg.v=NULL; } g_bg.cap=0; g_bg.n=0; g_bg.ni=0;
+  g_bg.type=type; g_bg.fvf=fvf; g_bg.stride=st; return 1; }
+static HRESULT WINAPI Dev3_Begin(void*self,DWORD type,DWORD fvf,DWORD flags){
+  (void)self;(void)flags; if(!bg_start(type,fvf))return DDERR_INVALIDPARAMS; g_bg.indexed=0; return DD_OK;}
+static HRESULT WINAPI Dev3_BeginIndexed(void*self,DWORD type,DWORD fvf,void*v,DWORD n,DWORD flags){
+  (void)self;(void)flags; if(!v||!bg_start(type,fvf))return DDERR_INVALIDPARAMS;
+  g_bg.indexed=1; g_bg.ext=v; g_bg.nv=n; return DD_OK;}
+static HRESULT WINAPI Dev3_Vertex(void*self,void*v){ (void)self;
+  if(!v||!g_bg.stride||g_bg.indexed)return DDERR_INVALIDPARAMS;
+  if(!bg_reserve((void**)&g_bg.v,&g_bg.cap,g_bg.n+1,g_bg.stride))return DDERR_INVALIDPARAMS;
+  memcpy_(g_bg.v+g_bg.n*g_bg.stride,v,g_bg.stride); g_bg.n++; return DD_OK;}
+static HRESULT WINAPI Dev3_Index(void*self,DWORD i){ (void)self;
+  if(!g_bg.indexed)return DDERR_INVALIDPARAMS;
+  if(!bg_reserve((void**)&g_bg.idx,&g_bg.icap,g_bg.ni+1,2))return DDERR_INVALIDPARAMS;
+  g_bg.idx[g_bg.ni++]=(WORD)i; return DD_OK;}
+static HRESULT WINAPI Dev3_End(void*self,DWORD flags){ (void)flags;
+  if(g_bg.stride){
+    if(g_bg.indexed){ dev_raster((Dev*)self,g_bg.type,g_bg.fvf,(BYTE*)g_bg.ext,g_bg.nv,g_bg.idx,g_bg.ni); dev_draw((Dev*)self,g_bg.ni); }
+    else if(g_bg.n){ dev_raster((Dev*)self,g_bg.type,g_bg.fvf,g_bg.v,g_bg.n,NULL,0); dev_draw((Dev*)self,g_bg.n); } }
+  g_bg.stride=0; return DD_OK;}
 static HRESULT WINAPI Dev3_SetRenderState(void*self,DWORD st,DWORD v){Dev*d=self;
   if(st==1){ d->tex[0]=(void*)v; return DD_OK; } /* TEXTUREHANDLE */
   if(st==21){ /* TEXTUREMAPBLEND：舊式混合模式換成階段設定 */
@@ -205,6 +250,7 @@ static HRESULT WINAPI Dev3_SetLightState(void*self,DWORD st,DWORD v){Dev*d=self;
   if(st==1&&v)memcpy_(d->material,((Mat3*)v)->m+4,68);  /* MATERIAL */
   if(st==2)d->rs[139]=v;                                 /* AMBIENT */
   return DD_OK;}
+static HRESULT WINAPI Dev3_SetClipStatus(void*self,void*cs){(void)self;(void)cs; return DD_OK;} /* 只是應用程式給的提示值 */
 static HRESULT WINAPI Dev3_DrawPrimitiveVB(void*self,DWORD t,void*vb,DWORD start,
     DWORD count,DWORD flags){ return Dev_DrawPrimitiveVB(self,t,vb,start,count,flags); }
 static HRESULT WINAPI Dev3_DrawIndexedPrimitiveVB(void*self,DWORD t,void*vb,
@@ -225,13 +271,13 @@ static void *dev3_vt[]={
   (void*)Dev3_NextViewport,(void*)Dev3_EnumTextureFormats,(void*)Dev_BeginScene,
   (void*)Dev_EndScene,(void*)Dev_GetDirect3D,(void*)Dev3_SetCurrentViewport,
   (void*)Dev3_GetCurrentViewport,(void*)Dev_SetRenderTarget,(void*)Dev_GetRenderTarget,
-  (void*)Dev3_Begin,(void*)Dev3_BeginIndexed,(void*)Dev3_Stub1/*Vertex*/,
-  (void*)Dev3_Stub1/*Index*/,(void*)Dev3_Stub1/*End*/,
+  (void*)Dev3_Begin,(void*)Dev3_BeginIndexed,(void*)Dev3_Vertex,
+  (void*)Dev3_Index,(void*)Dev3_End,
   (void*)Dev_GetRenderState,(void*)Dev3_SetRenderState,
   (void*)Dev3_GetLightState,(void*)Dev3_SetLightState,
   (void*)Dev_SetTransform,(void*)Dev_GetTransform,(void*)Dev_MultiplyTransform,
   (void*)Dev_DrawPrimitive,(void*)Dev_DrawIndexedPrimitive,
-  (void*)Dev3_Stub1/*SetClipStatus*/,(void*)Dev_GetClipStatus,
+  (void*)Dev3_SetClipStatus,(void*)Dev_GetClipStatus,
   (void*)Dev_DrawPrimitiveStrided,(void*)Dev_DrawIndexedPrimitiveStrided,
   (void*)Dev3_DrawPrimitiveVB,(void*)Dev3_DrawIndexedPrimitiveVB,
   (void*)Dev_ComputeSphereVisibility,(void*)Dev3_GetTexture,(void*)Dev3_SetTexture,

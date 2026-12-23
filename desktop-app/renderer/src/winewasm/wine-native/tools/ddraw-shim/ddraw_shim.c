@@ -19,6 +19,11 @@ typedef long HRESULT; typedef unsigned int UINT;
 #define DDERR_INVALIDPARAMS ((HRESULT)0x80070057L)
 #define DDERR_SURFACELOST ((HRESULT)0x887601C2L)
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
+#define DDERR_ALREADYINITIALIZED ((HRESULT)0x88760005L)
+#define DDERR_NOTAOVERLAYSURFACE ((HRESULT)0x88760244L)
+#define DDERR_NOTPAGELOCKED ((HRESULT)0x887602A8L)
+#define DDERR_VERTICALBLANKINPROGRESS ((HRESULT)0x88760219L)
+__declspec(dllimport) void WINAPI Sleep(DWORD);
 #define DDSD_CAPS 0x1
 #define DDSD_HEIGHT 0x2
 #define DDSD_WIDTH 0x4
@@ -150,6 +155,7 @@ typedef struct Surface {
   void *clipper; DWORD priority,lod,uniq;
   DWORD priv_tag[4]; void *priv_data; DWORD priv_size;
   DWORD pff,rm,gm,bm,am; /* DDPIXELFORMAT 旗標與遮罩（0＝依 bpp 預設） */
+  DWORD pagelocks; int extmem; /* PageLock 次數；pixels 是呼叫端給的記憶體（SetSurfaceDesc），不可釋放 */
   void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
 } Surface;
 typedef struct Clipper {
@@ -724,7 +730,7 @@ static HRESULT WINAPI Clip_GetClipList(void*self,RECT_*rc,void*list,DWORD*size){
     else *size=0; }
   return DD_OK;}
 static HRESULT WINAPI Clip_GetHWnd(void*self,HWND*hwnd){Clipper*c=self;if(hwnd)*hwnd=c->hwnd;return DD_OK;}
-static HRESULT WINAPI Clip_Initialize(void*self,void*dd,DWORD f){(void)self;(void)dd;(void)f;return DD_OK;}
+static HRESULT WINAPI Clip_Initialize(void*self,void*dd,DWORD f){(void)self;(void)dd;(void)f;return DDERR_ALREADYINITIALIZED;}
 static HRESULT WINAPI Clip_IsClipListChanged(void*self,BOOL*changed){
   Clipper*c=self; if(changed)*changed=c->changed; c->changed=0; return DD_OK;}
 static HRESULT WINAPI Clip_SetClipList(void*self,void*list,DWORD f){
@@ -750,7 +756,7 @@ static HRESULT WINAPI Pal_GetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
   if(base+n>256)n=256-base; pal_copy_swap((DWORD*)entries,p->entries+base,n); return DD_OK;
 }
-static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DD_OK;}
+static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DDERR_ALREADYINITIALIZED;}
 static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){ dg_setent_ptr=(DWORD)self;
   Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
   if(base+n>256)n=256-base; pal_copy_maybe_swap(p->entries+base,(DWORD*)entries,n,__builtin_return_address(0));
@@ -789,9 +795,28 @@ static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
-  if(--s->ref<=0){free_(s->pixels);free_(s);return 0;}return s->ref;}
+  if(--s->ref<=0){if(!s->extmem)free_(s->pixels);free_(s);return 0;}return s->ref;}
 static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->attached=att;return DD_OK;}
-static HRESULT WINAPI Surf_Stub(void*self){(void)self;logmsg("Surf stub called\n");return DD_OK;}
+static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx);
+/* 覆疊：這個裝置沒有覆疊硬體能力，對一般表面照 DirectDraw 回 DDERR_NOTAOVERLAYSURFACE */
+static HRESULT WINAPI Surf_AddOverlayDirtyRect(void*self,RECT_*r){(void)self;(void)r;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_EnumOverlayZOrders(void*self,DWORD f,void*ctx,void*cb){(void)self;(void)f;(void)ctx;
+  return cb?DD_OK:DDERR_INVALIDPARAMS;} /* 沒有覆疊可列舉：回呼零次 */
+static HRESULT WINAPI Surf_GetOverlayPosition(void*self,LONG*x,LONG*y){(void)self;(void)x;(void)y;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_SetOverlayPosition(void*self,LONG x,LONG y){(void)self;(void)x;(void)y;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_UpdateOverlay(void*self,RECT_*sr,void*dst,RECT_*dr,DWORD f,void*fx){
+  (void)self;(void)sr;(void)dst;(void)dr;(void)f;(void)fx;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_UpdateOverlayDisplay(void*self,DWORD f){(void)self;(void)f;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_UpdateOverlayZOrder(void*self,DWORD f,void*ref){(void)self;(void)f;(void)ref;return DDERR_NOTAOVERLAYSURFACE;}
+static HRESULT WINAPI Surf_Initialize(void*self,void*dd,void*desc){(void)self;(void)dd;(void)desc;return DDERR_ALREADYINITIALIZED;}
+typedef struct { RECT_*dst; void*src; RECT_*srcrect; DWORD flags; void*fx; } BltBatchItem;
+static HRESULT WINAPI Surf_BltBatch(void*self,BltBatchItem*b,DWORD count,DWORD flags){ DWORD i; HRESULT hr; (void)flags;
+  if(!b&&count)return DDERR_INVALIDPARAMS;
+  for(i=0;i<count;i++){ hr=Surf_Blt(self,b[i].dst,b[i].src,b[i].srcrect,b[i].flags,b[i].fx); if(hr!=DD_OK)return hr; }
+  return DD_OK; }
+static HRESULT WINAPI Surf_PageLock(void*self,DWORD f){(void)f; ((Surface*)self)->pagelocks++; return DD_OK;}
+static HRESULT WINAPI Surf_PageUnlock(void*self,DWORD f){Surface*s=self;(void)f;
+  if(!s->pagelocks)return DDERR_NOTPAGELOCKED; s->pagelocks--; return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx){
   Surface*s=self; Surface*ss=src;
   dg_blt++; dg_blt_flags=flags;
@@ -1046,8 +1071,12 @@ static HRESULT WINAPI Surf_EnumAttached(void*self,void*ctx,void*cb){
 static HRESULT WINAPI Surf_GetDDInterface(void*self,void**out){
   (void)self; if(!out)return DDERR_INVALIDPARAMS;
   if(g_dd)g_dd->ref++; *out=g_dd; return g_dd?DD_OK:DDERR_UNSUPPORTED;}
+/* DDSURFACEDESC2：[1] 旗標、[2] 高、[3] 寬、[4] 跨距、[9] 表面記憶體 */
 static HRESULT WINAPI Surf_SetSurfaceDesc(void*self,void*desc,DWORD f){
-  (void)self;(void)desc;(void)f; return DD_OK;}
+  Surface*s=self; DWORD*d=desc; DWORD fl; (void)f; if(!d)return DDERR_INVALIDPARAMS; fl=d[1];
+  if(fl&0x2)s->h=d[2]; if(fl&0x4)s->w=d[3]; if(fl&0x8)s->pitch=d[4];
+  if(fl&0x800){ if(!d[9])return DDERR_INVALIDPARAMS; if(!s->extmem)free_(s->pixels); s->pixels=(BYTE*)d[9]; s->extmem=1; }
+  s->uniq++; return DD_OK;}
 static HRESULT WINAPI Surf_SetPrivateData(void*self,const void*tag,void*data,DWORD size,DWORD f){
   Surface*s=self;(void)f; if(!tag)return DDERR_INVALIDPARAMS;
   memcpy_(s->priv_tag,tag,16); s->priv_data=data; s->priv_size=size; return DD_OK;}
@@ -1072,20 +1101,20 @@ static HRESULT WINAPI Surf_GetLOD(void*self,DWORD*lod){if(lod)*lod=((Surface*)se
  * returns this same object, so every slot must exist. */
 static void *surf_vt[]={
  (void*)Surf_QI,(void*)Surf_AddRef,(void*)Surf_Release,
- (void*)Surf_AddAttached,(void*)Surf_Stub/*AddOverlayDirtyRect*/,
- (void*)Surf_Blt,(void*)Surf_Stub/*BltBatch*/,(void*)Surf_BltFast,
+ (void*)Surf_AddAttached,(void*)Surf_AddOverlayDirtyRect,
+ (void*)Surf_Blt,(void*)Surf_BltBatch,(void*)Surf_BltFast,
  (void*)Surf_DeleteAttached,(void*)Surf_EnumAttached,
- (void*)Surf_Stub/*EnumOverlayZOrders*/,(void*)Surf_Flip,
+ (void*)Surf_EnumOverlayZOrders,(void*)Surf_Flip,
  (void*)Surf_GetAttached,(void*)Surf_GetStatus/*GetBltStatus*/,(void*)Surf_GetCaps,
  (void*)Surf_GetClipper,(void*)Surf_GetColorKey,(void*)Surf_GetDC,
- (void*)Surf_GetStatus/*GetFlipStatus*/,(void*)Surf_Stub/*GetOverlayPosition*/,
+ (void*)Surf_GetStatus/*GetFlipStatus*/,(void*)Surf_GetOverlayPosition,
  (void*)Surf_GetPalette,(void*)Surf_GetPixelFormat,(void*)Surf_GetSurfaceDesc,
- (void*)Surf_Stub/*Initialize*/,(void*)Surf_IsLost,(void*)Surf_Lock,
+ (void*)Surf_Initialize,(void*)Surf_IsLost,(void*)Surf_Lock,
  (void*)Surf_ReleaseDC,(void*)Surf_Restore,(void*)Surf_SetClipper,
- (void*)Surf_SetColorKey,(void*)Surf_Stub/*SetOverlayPosition*/,
- (void*)Surf_SetPalette,(void*)Surf_Unlock,(void*)Surf_Stub/*UpdateOverlay*/,
- (void*)Surf_Stub/*UpdateOverlayDisplay*/,(void*)Surf_Stub/*UpdateOverlayZOrder*/,
- /* Surface2 */ (void*)Surf_GetDDInterface,(void*)Surf_Stub/*PageLock*/,(void*)Surf_Stub/*PageUnlock*/,
+ (void*)Surf_SetColorKey,(void*)Surf_SetOverlayPosition,
+ (void*)Surf_SetPalette,(void*)Surf_Unlock,(void*)Surf_UpdateOverlay,
+ (void*)Surf_UpdateOverlayDisplay,(void*)Surf_UpdateOverlayZOrder,
+ /* Surface2 */ (void*)Surf_GetDDInterface,(void*)Surf_PageLock,(void*)Surf_PageUnlock,
  /* Surface3 */ (void*)Surf_SetSurfaceDesc,
  /* Surface4 */ (void*)Surf_SetPrivateData,(void*)Surf_GetPrivateData,
  (void*)Surf_FreePrivateData,(void*)Surf_GetUniqueness,(void*)Surf_ChangeUniqueness,
@@ -1258,10 +1287,29 @@ static HRESULT WINAPI VB_GetDesc(void*self,void*desc){
   d[0]=16; d[1]=b->caps; d[2]=b->fvf; d[3]=b->num; return DD_OK; }
 static HRESULT WINAPI VB_Optimize(void*self,void*dev,DWORD flags){
   (void)self;(void)dev;(void)flags; return DD_OK; }
+/* D3DDRAWPRIMITIVESTRIDEDDATA（位置、法線、漫射、鏡面、貼圖座標 0..7，每項是指標＋跨距）收成一般的交錯頂點 */
+static BYTE*strided_gather(DWORD fvf,const void*data,DWORD start,DWORD count,DWORD*outStride){
+  const DWORD*sd=data; DWORD part[12],size[12],n=0,i,k,stride=0,pos=fvf&0x00E; BYTE*v,*o;
+  if(!sd||!count||(pos!=0x002&&pos!=0x004))return NULL;
+  part[n]=0; size[n++]=pos==0x004?16:12;
+  if(fvf&0x010){ part[n]=1; size[n++]=12; }
+  if(fvf&0x020){ part[n]=12; size[n++]=4; } /* 保留欄：填 0 */
+  if(fvf&0x040){ part[n]=2; size[n++]=4; }
+  if(fvf&0x080){ part[n]=3; size[n++]=4; }
+  { static const BYTE tsz[4]={2,3,4,1}; DWORD sets=(fvf>>8)&0xF; if(sets>8)sets=8;
+    for(k=0;k<sets;k++){ part[n]=4+k; size[n++]=tsz[(fvf>>(16+2*k))&3]*4; } }
+  for(k=0;k<n;k++)stride+=size[k];
+  v=alloc(stride*count); if(!v)return NULL; memset_(v,0,stride*count); o=v;
+  for(i=0;i<count;i++)for(k=0;k<n;k++){ if(part[k]<12){ const BYTE*p=(const BYTE*)sd[part[k]*2];
+      if(p)memcpy_(o,p+(start+i)*sd[part[k]*2+1],size[k]); } o+=size[k]; }
+  *outStride=stride; return v; }
 static HRESULT WINAPI VB_ProcessVerticesStrided(void*self,DWORD op,
-    DWORD dstI,DWORD count,void*data,DWORD srcI,void*dev,DWORD flags){
-  (void)self;(void)op;(void)dstI;(void)data;(void)srcI;(void)dev;(void)flags;
-  lognum("VB_ProcessVerticesStrided count=",(LONG)count); return DD_OK; }
+    DWORD dstI,DWORD count,void*data,DWORD fvf,void*dev,DWORD flags){ VBuf tmp; (void)flags;
+  lognum("VB_ProcessVerticesStrided count=",(LONG)count);
+  memset_(&tmp,0,sizeof(tmp)); tmp.fvf=fvf; tmp.num=count;
+  tmp.data=strided_gather(fvf,data,0,count,&tmp.stride);
+  if(tmp.data){ vb_transform((VBuf*)self,dstI,count,&tmp,0,dev,op); free_(tmp.data); }
+  return DD_OK; }
 static void *vb_vt[]={(void*)VB_QI,(void*)VB_AddRef,(void*)VB_Release,
   (void*)VB_Lock,(void*)VB_Unlock,(void*)VB_ProcessVertices,
   (void*)VB_GetDesc,(void*)VB_Optimize,
@@ -1277,6 +1325,7 @@ typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   float *zbuf; DWORD zw,zh; int zWriteSet; DWORD curFvf;
   BYTE *sbuf; DWORD sw,sh;
   void *vp3; DWORD ls[16]; /* IDirect3DDevice3：目前視埠、光照狀態 */
+  DWORD clipStatus[8]; void *blocks[64]; void *rec; void *vps[8];
 } Dev;
 static void *dev_vt[];
 static HRESULT WINAPI Dev_QI(void*self,const void*iid,void**out){
@@ -2392,8 +2441,6 @@ static HRESULT WINAPI Dev_SetRenderState(void*self,DWORD s,DWORD v){
   return DD_OK;}
 static HRESULT WINAPI Dev_GetRenderState(void*self,DWORD s,DWORD*out){
   Dev*d=self; if(out)*out=(s<256)?d->rs[s]:0; return DD_OK;}
-static HRESULT WINAPI Dev_EndStateBlock(void*self,DWORD*out){(void)self;
-  if(out)*out=1; return DD_OK;}
 static void dev_draw(Dev*d,DWORD count){
   if(d->draws<4||(d->draws&4095)==0)
     lognum("Dev_Draw count=",(LONG)count);
@@ -2408,11 +2455,14 @@ static HRESULT WINAPI Dev_DrawIndexedPrimitive(void*self,DWORD t,DWORD fvf,
   dev_raster((Dev*)self,t,fvf,(BYTE*)v,vc,(WORD*)idx,ic);
   dev_draw((Dev*)self,ic); return DD_OK;}
 static HRESULT WINAPI Dev_DrawPrimitiveStrided(void*self,DWORD t,DWORD fvf,
-    void*data,DWORD count,DWORD flags){(void)t;(void)fvf;(void)data;
-  (void)flags; dev_draw((Dev*)self,count); return DD_OK;}
+    void*data,DWORD count,DWORD flags){ BYTE*v; DWORD stride; (void)flags;
+  v=strided_gather(fvf,data,0,count,&stride);
+  if(v){ dev_raster((Dev*)self,t,fvf,v,count,NULL,0); free_(v); }
+  dev_draw((Dev*)self,count); return DD_OK;}
 static HRESULT WINAPI Dev_DrawIndexedPrimitiveStrided(void*self,DWORD t,
-    DWORD fvf,void*data,DWORD vc,void*idx,DWORD ic,DWORD flags){
-  (void)t;(void)fvf;(void)data;(void)vc;(void)idx;(void)flags;
+    DWORD fvf,void*data,DWORD vc,void*idx,DWORD ic,DWORD flags){ BYTE*v; DWORD stride; (void)flags;
+  v=strided_gather(fvf,data,0,vc,&stride);
+  if(v){ dev_raster((Dev*)self,t,fvf,v,vc,(WORD*)idx,ic); free_(v); }
   dev_draw((Dev*)self,ic); return DD_OK;}
 static HRESULT WINAPI Dev_DrawPrimitiveVB(void*self,DWORD t,void*vb,
     DWORD start,DWORD count,DWORD flags){VBuf*b=(VBuf*)vb;(void)flags;
@@ -2444,8 +2494,6 @@ static HRESULT WINAPI Dev_SetTextureStageState(void*self,DWORD stage,
   if(stage<8&&type<32)d->tss[stage][type]=v; return DD_OK;}
 static HRESULT WINAPI Dev_ValidateDevice(void*self,DWORD*passes){
   (void)self; if(passes)*passes=1; return DD_OK;}
-static HRESULT WINAPI Dev_CreateStateBlock(void*self,DWORD type,DWORD*out){
-  (void)self;(void)type; if(out)*out=1; return DD_OK;}
 static HRESULT WINAPI Dev_LightEnable(void*self,DWORD i,DWORD on){
   Dev*d=self; if(i<16)d->lightEnable[i]=on; return DD_OK;}
 static HRESULT WINAPI Dev_GetLightEnable(void*self,DWORD i,DWORD*out){
@@ -2454,15 +2502,44 @@ static HRESULT WINAPI Dev_SetClipPlane(void*self,DWORD i,void*p){
   Dev*d=self; if(p&&i<6)memcpy_(d->clipPlanes[i],p,16); return DD_OK;}
 static HRESULT WINAPI Dev_GetClipPlane(void*self,DWORD i,void*p){
   Dev*d=self; if(p&&i<6)memcpy_(p,d->clipPlanes[i],16); return DD_OK;}
-static HRESULT WINAPI Dev_GetClipStatus(void*self,void*cs){(void)self;
-  if(cs)memset_(cs,0,24); return DD_OK;}
-static HRESULT WINAPI Dev_Stub0(void*self){(void)self;dg_stub++;
-  logmsg("Dev stub0\n");return DD_OK;}
-static HRESULT WINAPI Dev_Stub1(void*self,DWORD a){(void)self;(void)a;
-  dg_stub++;logmsg("Dev stub1\n");return DD_OK;}
-static HRESULT WINAPI Dev_Stub5(void*self,DWORD a,DWORD b,DWORD c,
-    DWORD e,DWORD f){(void)self;(void)a;(void)b;(void)c;(void)e;(void)f;
-  dg_stub++;logmsg("Dev stub5\n");return DD_OK;}
+/* 狀態區塊（D3D7）：裝置狀態是 Dev 中 rs..zbuf 之前的連續欄位，逐字組記錄 */
+#define SB_OFF __builtin_offsetof(Dev,rs)
+#define SB_WORDS ((__builtin_offsetof(Dev,zbuf)-SB_OFF)/4)
+#define SB_NONE 0xFEEDFACEu
+typedef struct { DWORD val[SB_WORDS]; BYTE mask[SB_WORDS]; } StateBlk;
+static DWORD *sb_area(Dev*d){ return (DWORD*)((BYTE*)d+SB_OFF); }
+static int sb_add(Dev*d,StateBlk*b){ int i; for(i=1;i<64;i++)if(!d->blocks[i]){ d->blocks[i]=b; return i; } free_(b); return 0; }
+static StateBlk *sb_get(Dev*d,DWORD h){ return (h>0&&h<64)?d->blocks[h]:NULL; }
+static HRESULT WINAPI Dev_BeginStateBlock(void*self){Dev*d=self; DWORD i,*a=sb_area(d),*keep;
+  if(d->rec)return DDERR_INVALIDPARAMS; keep=alloc(SB_WORDS*4); if(!keep)return DDERR_UNSUPPORTED;
+  memcpy_(keep,a,SB_WORDS*4); for(i=0;i<SB_WORDS;i++)a[i]=SB_NONE; d->rec=keep; return DD_OK;}
+static HRESULT WINAPI Dev_EndStateBlock(void*self,DWORD*out){Dev*d=self; DWORD i,*a=sb_area(d),*keep=d->rec; StateBlk*b;
+  if(!keep||!out)return DDERR_INVALIDPARAMS; b=alloc(sizeof(StateBlk));
+  if(b)for(i=0;i<SB_WORDS;i++){ b->mask[i]=a[i]!=SB_NONE; b->val[i]=a[i]; }
+  memcpy_(a,keep,SB_WORDS*4); free_(keep); d->rec=NULL;
+  if(!b)return DDERR_UNSUPPORTED; *out=sb_add(d,b); return *out?DD_OK:DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Dev_CreateStateBlock(void*self,DWORD type,DWORD*out){Dev*d=self; DWORD i; StateBlk*b;
+  (void)type; if(!out)return DDERR_INVALIDPARAMS; b=alloc(sizeof(StateBlk)); if(!b)return DDERR_UNSUPPORTED;
+  for(i=0;i<SB_WORDS;i++){ b->mask[i]=1; b->val[i]=sb_area(d)[i]; }
+  *out=sb_add(d,b); return *out?DD_OK:DDERR_UNSUPPORTED;}
+static HRESULT WINAPI Dev_ApplyStateBlock(void*self,DWORD h){Dev*d=self; StateBlk*b=sb_get(d,h); DWORD i,*a=sb_area(d);
+  if(!b)return DDERR_INVALIDPARAMS; for(i=0;i<SB_WORDS;i++)if(b->mask[i])a[i]=b->val[i]; return DD_OK;}
+static HRESULT WINAPI Dev_CaptureStateBlock(void*self,DWORD h){Dev*d=self; StateBlk*b=sb_get(d,h); DWORD i,*a=sb_area(d);
+  if(!b)return DDERR_INVALIDPARAMS; for(i=0;i<SB_WORDS;i++)if(b->mask[i])b->val[i]=a[i]; return DD_OK;}
+static HRESULT WINAPI Dev_DeleteStateBlock(void*self,DWORD h){Dev*d=self; StateBlk*b=sb_get(d,h);
+  if(!b)return DDERR_INVALIDPARAMS; free_(b); d->blocks[h]=NULL; return DD_OK;}
+/* 貼圖本來就在系統記憶體（繪製時直接讀），預載入只需驗證指標 */
+static HRESULT WINAPI Dev_PreLoad(void*self,void*tex){(void)self; return tex?DD_OK:DDERR_INVALIDPARAMS;}
+static HRESULT WINAPI Dev_SetClipStatus(void*self,void*cs){ if(!cs)return DDERR_INVALIDPARAMS;
+  memcpy_(((Dev*)self)->clipStatus,cs,32); return DD_OK;}
+static HRESULT WINAPI Dev_GetClipStatus(void*self,void*cs){ if(!cs)return DDERR_INVALIDPARAMS;
+  memcpy_(cs,((Dev*)self)->clipStatus,32); return DD_OK;}
+static HRESULT WINAPI Dev_Load(void*self,void*dst,const LONG*pt,void*src,RECT_*rc,DWORD flags){
+  Surface*ss=src; RECT_ r; (void)self;(void)flags; if(!dst||!ss)return DDERR_INVALIDPARAMS;
+  r.left=pt?pt[0]:0; r.top=pt?pt[1]:0;
+  r.right=r.left+(rc?rc->right-rc->left:(LONG)ss->w); r.bottom=r.top+(rc?rc->bottom-rc->top:(LONG)ss->h);
+  if(ss->pal)((Surface*)dst)->pal=ss->pal;
+  return Surf_Blt(dst,&r,src,rc,0,NULL); }
 static HRESULT WINAPI Dev_GetInfo(void*self,DWORD id,void*buf,DWORD size){
   (void)self;(void)id;(void)buf;(void)size;
   logmsg("Dev_GetInfo unsupported\n"); return DDERR_UNSUPPORTED;}
@@ -2474,16 +2551,16 @@ static void *dev_vt[]={(void*)Dev_QI,(void*)Dev_AddRef,(void*)Dev_Release,
   (void*)Dev_MultiplyTransform,
   (void*)Dev_GetViewport,(void*)Dev_SetMaterial,(void*)Dev_GetMaterial,
   (void*)Dev_SetLight,(void*)Dev_GetLight,(void*)Dev_SetRenderState,
-  (void*)Dev_GetRenderState,(void*)Dev_Stub0,(void*)Dev_EndStateBlock,
-  (void*)Dev_Stub1,(void*)Dev_DrawPrimitive,
-  (void*)Dev_DrawIndexedPrimitive,(void*)Dev_Stub1,
+  (void*)Dev_GetRenderState,(void*)Dev_BeginStateBlock,(void*)Dev_EndStateBlock,
+  (void*)Dev_PreLoad,(void*)Dev_DrawPrimitive,
+  (void*)Dev_DrawIndexedPrimitive,(void*)Dev_SetClipStatus,
   (void*)Dev_GetClipStatus,(void*)Dev_DrawPrimitiveStrided,
   (void*)Dev_DrawIndexedPrimitiveStrided,(void*)Dev_DrawPrimitiveVB,
   (void*)Dev_DrawIndexedPrimitiveVB,(void*)Dev_ComputeSphereVisibility,
   (void*)Dev_GetTexture,(void*)Dev_SetTexture,
   (void*)Dev_GetTextureStageState,(void*)Dev_SetTextureStageState,
-  (void*)Dev_ValidateDevice,(void*)Dev_Stub1,(void*)Dev_Stub1,
-  (void*)Dev_Stub1,(void*)Dev_CreateStateBlock,(void*)Dev_Stub5,
+  (void*)Dev_ValidateDevice,(void*)Dev_ApplyStateBlock,(void*)Dev_CaptureStateBlock,
+  (void*)Dev_DeleteStateBlock,(void*)Dev_CreateStateBlock,(void*)Dev_Load,
   (void*)Dev_LightEnable,(void*)Dev_GetLightEnable,
   (void*)Dev_SetClipPlane,(void*)Dev_GetClipPlane,(void*)Dev_GetInfo};
 static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
@@ -2530,20 +2607,16 @@ static HRESULT WINAPI D3D_CreateVertexBuffer(void*self,void*desc,
 static HRESULT WINAPI D3D_CreateVertexBuffer3(void*self,void*desc,
     void**out,DWORD flags,void*unk){(void)unk;
   return D3D_CreateVertexBuffer(self,desc,out,flags);}
-static HRESULT WINAPI D3D_Stub0(void*self){(void)self;dg_stub++;
-  logmsg("D3D stub0\n");return DD_OK;}
-static HRESULT WINAPI D3D_Stub1(void*self,DWORD a){(void)self;(void)a;
-  dg_stub++;logmsg("D3D stub1\n");return DD_OK;}
-static HRESULT WINAPI D3D_Stub3(void*self,DWORD a,DWORD b,DWORD c){
-  (void)self;(void)a;(void)b;(void)c;dg_stub++;
-  logmsg("D3D stub3\n");return DD_OK;}
-static HRESULT WINAPI D3D_Stub4(void*self,DWORD a,DWORD b,DWORD c,DWORD e){
-  (void)self;(void)a;(void)b;(void)c;(void)e;dg_stub++;
-  logmsg("D3D stub4\n");return DD_OK;}
-static HRESULT WINAPI D3D_StubOut2(void*self,void**out,void*unk){
-  (void)self;(void)unk;dg_stub++;logmsg("D3D stubOut2 unsupported\n");
-  if(out)*out=NULL; return DDERR_UNSUPPORTED;}
+/* 受管理貼圖只存在系統記憶體，沒有顯示記憶體副本要逐出 */
+static HRESULT WINAPI D3D_EvictManagedTextures(void*self){(void)self; return DD_OK;}
+static HRESULT WINAPI D3D_Initialize(void*self,void*guid){(void)self;(void)guid; return DDERR_ALREADYINITIALIZED;}
+static HRESULT WINAPI D3D_FindDevice(void*self,void*search,void*result);
 #include "d3d6.inc"
+/* FindDevice：唯一的裝置是硬體抽象層；D3DFINDDEVICERESULT＝大小、GUID、硬體描述（252）、軟體描述（252） */
+static HRESULT WINAPI D3D_FindDevice(void*self,void*search,void*result){
+  static const DWORD hal[4]={0x84E63DE0u,0x11CF46AAu,0x00006F81u,0x6E350220u}; BYTE*r=result; (void)self;
+  if(!search||!r)return DDERR_INVALIDPARAMS;
+  memset_(r+4,0,*(DWORD*)r>4?*(DWORD*)r-4:0); memcpy_(r+4,hal,16); dev3_fill(r+20); return DD_OK; }
 /* Vtable orders per d3d.h: v1 Initialize/EnumDevices/CreateLight/
  * CreateMaterial/CreateViewport/FindDevice; v2 drops Initialize,
  * adds CreateDevice; v3 adds CreateVertexBuffer/EnumZBufferFormats/
@@ -2571,18 +2644,18 @@ static HRESULT WINAPI D3D_EnumZBufferFormats(void*self,const void*guid,
 static void *d3d_vt7[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_EnumDevices,(void*)D3D_CreateDevice,
   (void*)D3D_CreateVertexBuffer,(void*)D3D_EnumZBufferFormats,
-  (void*)D3D_Stub0};
+  (void*)D3D_EvictManagedTextures};
 static void *d3d_vt3[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
   (void*)D3D_EnumDevices3,(void*)D3D_CreateLight,(void*)D3D_CreateMaterial,
-  (void*)D3D_CreateViewport,(void*)D3D_StubOut2/*FindDevice*/,(void*)D3D_CreateDevice3,
+  (void*)D3D_CreateViewport,(void*)D3D_FindDevice,(void*)D3D_CreateDevice3,
   (void*)D3D_CreateVertexBuffer3,(void*)D3D_EnumZBufferFormats,
-  (void*)D3D_Stub0};
+  (void*)D3D_EvictManagedTextures};
 static void *d3d_vt2[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_EnumDevices3,(void*)D3D_StubOut2,(void*)D3D_StubOut2,
-  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_CreateDevice};
+  (void*)D3D_EnumDevices3,(void*)D3D_CreateLight,(void*)D3D_CreateMaterial,
+  (void*)D3D_CreateViewport,(void*)D3D_FindDevice,(void*)D3D_CreateDevice};
 static void *d3d_vt1[]={(void*)D3D_QI,(void*)D3D_AddRef,(void*)D3D_Release,
-  (void*)D3D_Stub1,(void*)D3D_EnumDevices3,(void*)D3D_StubOut2,
-  (void*)D3D_StubOut2,(void*)D3D_StubOut2,(void*)D3D_StubOut2};
+  (void*)D3D_Initialize,(void*)D3D_EnumDevices3,(void*)D3D_CreateLight,
+  (void*)D3D_CreateMaterial,(void*)D3D_CreateViewport,(void*)D3D_FindDevice};
 static void **d3d_vt_for(DWORD v){
   if(v==0xF5049E77L)return d3d_vt7;
   if(v==0xBB223240L)return d3d_vt3;
@@ -2614,7 +2687,12 @@ static HRESULT WINAPI DD_QI(void*self,const void*iid,void**out){
 static DWORD WINAPI DD_AddRef(void*self){DD*d=self;return ++d->ref;}
 static DWORD WINAPI DD_Release(void*self){DD*d=self;lognum("DD_Release ref=",d->ref-1);
   if(--d->ref<=0){if(g_dd==d)g_dd=NULL;free_(d);return 0;}return d->ref;}
-static HRESULT WINAPI DD_Stub(void*self){(void)self;dg_stub++;logmsg("DD stub called\n");return DD_OK;}
+/* 表面都在系統記憶體，不會遺失：全部還原與合作層級照實回成功 */
+static HRESULT WINAPI DD_RestoreAllSurfaces(void*self){(void)self; return DD_OK;}
+static HRESULT WINAPI DD_TestCooperativeLevel(void*self){(void)self; return DD_OK;}
+static HRESULT WINAPI DD_Compact(void*self){(void)self; return DD_OK;} /* 沒有顯示記憶體碎片要整理 */
+static HRESULT WINAPI DD_Initialize(void*self,void*guid){(void)self;(void)guid; return DDERR_ALREADYINITIALIZED;}
+static HRESULT WINAPI DD_FlipToGDISurface(void*self){DD*d=self; if(d->primary)present(d->primary); return DD_OK;}
 static HRESULT WINAPI DD_CreatePalette(void*self,DWORD flags,void*entries,void**out,void*unk){
   (void)self;(void)flags;(void)unk; logmsg("DD_CreatePalette\n");
   if(!out)return DDERR_INVALIDPARAMS;
@@ -2690,9 +2768,12 @@ static HRESULT WINAPI DD_GetGDISurface(void*self,void**out){
   DD*d=self; if(!out)return DDERR_INVALIDPARAMS;
   if(d->primary)d->primary->ref++; *out=d->primary; return DD_OK;
 }
-static HRESULT WINAPI DD_GetScanLine(void*self,DWORD*line){(void)self;if(line)*line=0;return DD_OK;}
+/* 以 60 赫茲、每幅 525 條掃描線推算目前位置（480 以後是垂直遮沒） */
+static DWORD dd_scanline(void){ return (GetTickCount()%1000)*31500/1000%525; }
+static HRESULT WINAPI DD_GetScanLine(void*self,DWORD*line){DWORD l=dd_scanline();(void)self; if(!line)return DDERR_INVALIDPARAMS;
+  *line=l; return l>=480?DDERR_VERTICALBLANKINPROGRESS:DD_OK;}
 static HRESULT WINAPI DD_GetVerticalBlankStatus(void*self,BOOL*inblank){
-  (void)self; if(inblank)*inblank=1; return DD_OK;
+  (void)self; if(!inblank)return DDERR_INVALIDPARAMS; *inblank=dd_scanline()>=480; return DD_OK;
 }
 static HRESULT WINAPI DD_RestoreDisplayMode(void*self){(void)self;logmsg("DD_RestoreDisplayMode\n");return DD_OK;}
 static HRESULT WINAPI DD_SetCooperativeLevel(void*self,HWND hwnd,DWORD flags){
@@ -2704,7 +2785,11 @@ static HRESULT WINAPI DD_SetDisplayMode(void*self,DWORD w,DWORD h,DWORD bpp){
   return DD_OK;
 }
 static HRESULT WINAPI DD_WaitForVerticalBlank(void*self,DWORD flags,HANDLE ev){
-  (void)self;(void)flags;(void)ev; return DD_OK;
+  DWORD l=dd_scanline(); (void)self;(void)ev;
+  if(flags&4)return DDERR_UNSUPPORTED; /* BLOCKBEGINEVENT */
+  if(flags&1){ /* BLOCKBEGIN：等到下一次垂直遮沒開始 */ DWORD ms=((l<480?480:1005)-l)*1000/31500; if(ms)Sleep(ms); }
+  else { /* BLOCKEND：等遮沒結束 */ DWORD ms=((525-l)*1000)/31500; if(ms)Sleep(ms); }
+  return DD_OK;
 }
 static HRESULT WINAPI DD_CreateClipper(void*self,DWORD flags,void**out,void*unk){
   DD*d=self;(void)flags;(void)unk;
@@ -2754,31 +2839,31 @@ static HRESULT WINAPI DD_SetDisplayMode4(void*self,DWORD w,DWORD h,DWORD bpp,DWO
  * differ only in the SetDisplayMode slot arity (see DD_QI). */
 #define DD_VT_TAIL \
  (void*)DD_GetAvailableVidMem, /* DD2 */ \
- (void*)DD_GetSurfaceFromDC,(void*)DD_Stub/*RestoreAllSurfaces*/, \
- (void*)DD_Stub/*TestCooperativeLevel*/,(void*)DD_GetDeviceIdentifier, /* DD4 */ \
+ (void*)DD_GetSurfaceFromDC,(void*)DD_RestoreAllSurfaces, \
+ (void*)DD_TestCooperativeLevel,(void*)DD_GetDeviceIdentifier, /* DD4 */ \
  (void*)DD_StartModeTest,(void*)DD_EvaluateMode /* DD7 */
 static void *dd_vt[]={
  (void*)DD_QI,(void*)DD_AddRef,(void*)DD_Release,
- (void*)DD_Stub/*Compact*/,(void*)DD_CreateClipper,
+ (void*)DD_Compact,(void*)DD_CreateClipper,
  (void*)DD_CreatePalette,(void*)DD_CreateSurface,
  (void*)DD_DuplicateSurface, (void*)DD_EnumDisplayModes,
- (void*)DD_EnumSurfaces,(void*)DD_Stub/*FlipToGDISurface*/,
+ (void*)DD_EnumSurfaces,(void*)DD_FlipToGDISurface,
  (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_GetFourCCCodes,
  (void*)DD_GetGDISurface,(void*)DD_GetMonitorFrequency,
  (void*)DD_GetScanLine,(void*)DD_GetVerticalBlankStatus,
- (void*)DD_Stub/*Initialize*/,(void*)DD_RestoreDisplayMode,
+ (void*)DD_Initialize,(void*)DD_RestoreDisplayMode,
  (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode,
  (void*)DD_WaitForVerticalBlank, DD_VT_TAIL};
 static void *dd_vt7[]={
  (void*)DD_QI,(void*)DD_AddRef,(void*)DD_Release,
- (void*)DD_Stub/*Compact*/,(void*)DD_CreateClipper,
+ (void*)DD_Compact,(void*)DD_CreateClipper,
  (void*)DD_CreatePalette,(void*)DD_CreateSurface,
  (void*)DD_DuplicateSurface, (void*)DD_EnumDisplayModes,
- (void*)DD_EnumSurfaces,(void*)DD_Stub/*FlipToGDISurface*/,
+ (void*)DD_EnumSurfaces,(void*)DD_FlipToGDISurface,
  (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_GetFourCCCodes,
  (void*)DD_GetGDISurface,(void*)DD_GetMonitorFrequency,
  (void*)DD_GetScanLine,(void*)DD_GetVerticalBlankStatus,
- (void*)DD_Stub/*Initialize*/,(void*)DD_RestoreDisplayMode,
+ (void*)DD_Initialize,(void*)DD_RestoreDisplayMode,
  (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode4,
  (void*)DD_WaitForVerticalBlank, DD_VT_TAIL};
 
