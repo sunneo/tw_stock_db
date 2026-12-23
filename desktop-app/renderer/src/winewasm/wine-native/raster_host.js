@@ -6,6 +6,8 @@
 const MAGIC = 0x46415253;   // 'SRAF'
 const FLAG_ADDR = 0x00f0119c;
 const PARAM_WORDS = 46;
+const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
+const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
 const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
@@ -21,57 +23,89 @@ function texel(kind, u16, u32, idx16, idx32) {
   return ((v & 0x8000) ? 0xFF000000 : 0) | (T5[(v >> 10) & 31] << 16) | (T5[(v >> 5) & 31] << 8) | T5[v & 31];
 }
 
+/* 繪圖狀態與記憶體視圖放模組層：整批三角形共用一次設定 */
+let vBuf = null, vBase = -1, u16, u32, i32, f32;
+let g_fb, g_pitch, g_bpp, g_zp, g_zfn, g_zwr, g_tex, g_tpitch, g_kind, g_tw, g_th, g_clampu, g_clampv, g_linear, g_usetex, g_amode, g_blend, g_atest, g_aref, g_afunc, g_sw, g_um, g_vm;
+function views(buffer, base) {
+  if (buffer === vBuf && base === vBase) return;   // 記憶體長大會換 buffer
+  const n = buffer.byteLength - base;
+  u16 = new Uint16Array(buffer, base, n >>> 1); u32 = new Uint32Array(buffer, base, n >>> 2);
+  i32 = new Int32Array(buffer, base, n >>> 2); f32 = new Float32Array(buffer, base, n >>> 2);
+  vBuf = buffer; vBase = base;
+}
+function setup(q) {   // q＝參數區的字組索引
+  g_fb = u32[q]; g_pitch = i32[q + 1]; g_bpp = i32[q + 2]; g_zp = u32[q + 3]; g_zfn = i32[q + 4]; g_zwr = i32[q + 5];
+  g_tex = u32[q + 6]; g_tpitch = i32[q + 7]; g_kind = i32[q + 8]; g_tw = i32[q + 9]; g_th = i32[q + 10]; g_clampu = i32[q + 11]; g_clampv = i32[q + 12]; g_linear = i32[q + 13];
+  g_usetex = i32[q + 14]; g_amode = i32[q + 15]; g_blend = i32[q + 16]; g_atest = i32[q + 17]; g_aref = i32[q + 18]; g_afunc = i32[q + 19];
+  g_sw = i32[q + 42]; g_um = g_tw - 1; g_vm = g_th - 1;
+}
+
+/** 單一三角形（舊介面，int 0xfa eax=MAGIC）。 */
 function draw(buffer, base, paramPtr) {
-  const P = new Int32Array(buffer, base + paramPtr, PARAM_WORDS), F = new Float32Array(buffer, base + paramPtr, PARAM_WORDS);
-  const u8len = buffer.byteLength - base;
-  const u16 = new Uint16Array(buffer, base, u8len >>> 1), u32 = new Uint32Array(buffer, base, u8len >>> 2), f32 = new Float32Array(buffer, base, u8len >>> 2);
-  const fb = P[0] >>> 0, pitch = P[1] | 0, bpp = P[2], zp = P[3] >>> 0, zfn = P[4], zwr = P[5];
-  const tex = P[6] >>> 0, tpitch = P[7] | 0, kind = P[8], tw = P[9], th = P[10], clampu = P[11], clampv = P[12], linear = P[13];
-  const usetex = P[14], amode = P[15], blend = P[16], atest = P[17], aref = P[18], afunc = P[19];
-  const x0 = P[20], x1 = P[21], y0 = P[22], y1 = P[23], sw = P[42];
-  const um = tw - 1, vm = th - 1;
-  const ax = F[24], ay = F[25], az = F[26], ac = P[27] >>> 0, au = F[28], av = F[29];
-  const bx = F[30], by = F[31], bz = F[32], bc = P[33] >>> 0, bu = F[34], bv = F[35];
-  const cx = F[36], cy = F[37], cz = F[38], cc = P[39] >>> 0, cu = F[40], cv = F[41];
+  views(buffer, base); const q = paramPtr >>> 2; setup(q);
+  return tri(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23],
+    f32[q + 24], f32[q + 25], f32[q + 26], u32[q + 27], f32[q + 28], f32[q + 29], i32[q + 43] & 0xFFFFFF,
+    f32[q + 30], f32[q + 31], f32[q + 32], u32[q + 33], f32[q + 34], f32[q + 35], i32[q + 44] & 0xFFFFFF,
+    f32[q + 36], f32[q + 37], f32[q + 38], u32[q + 39], f32[q + 40], f32[q + 41], i32[q + 45] & 0xFFFFFF);
+}
+
+/* 像素迴圈優先用 WebAssembly 向量核心（tools/raster-kernel）；不支援或記憶體不是 WebAssembly.Memory 時用下面的 tri()，兩者結果逐位元組相同 */
+let kernel = null;
+function useKernel(memory) {
+  kernel = null;
+  try { if (memory) kernel = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(require('./raster_kernel.js')), (c) => c.charCodeAt(0))), { env: { memory } }).exports.tri; } catch (e) { stats.kernelError = String(e && e.message || e); }
+  stats.kernel = !!kernel; return !!kernel;
+}
+
+function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv, bs, cx, cy, cz, cc, cu, cv, cs) {
   const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
   if (!area) return 0;
   const B0 = (by - cy) / area, B1 = (cy - ay) / area, B2 = -B0 - B1;
-  const as = P[43] & 0xFFFFFF, bs = P[44] & 0xFFFFFF, cs = P[45] & 0xFFFFFF, hasSp = (as | bs | cs) !== 0;
+  const hasSp = (as | bs | cs) !== 0;
+  // 像素迴圈只碰區域變數：模組層變數每次都要重讀，慢數倍
+  const h16 = u16, h32 = u32, hf = f32, fb = g_fb, pitch = g_pitch, bpp = g_bpp, zp = g_zp, zfn = g_zfn, zwr = g_zwr, tex = g_tex, tpitch = g_tpitch, kind = g_kind, tw = g_tw, th = g_th, clampu = g_clampu, clampv = g_clampv, linear = g_linear, usetex = g_usetex, amode = g_amode, blend = g_blend, atest = g_atest, aref = g_aref, afunc = g_afunc, sw = g_sw, um = g_um, vm = g_vm;
   let count = 0;
   const white = ac === 0xFFFFFFFF && bc === 0xFFFFFFFF && cc === 0xFFFFFFFF;
   const flat = ac === bc && bc === cc;
+  // 每個屬性橫向的增量整個三角形相同，先算一次
+  const F = 65536, D = (a, b, c) => ((B0 * (a - c) + B1 * (b - c)) * F) | 0;
+  const ar = (ac >>> 16) & 255, ag = (ac >>> 8) & 255, ab = ac & 255, aa = ac >>> 24;
+  const br = (bc >>> 16) & 255, bg = (bc >>> 8) & 255, bb = bc & 255, ba = bc >>> 24;
+  const c_r = (cc >>> 16) & 255, c_g = (cc >>> 8) & 255, c_b = cc & 255, c_a = cc >>> 24;
+  let dr = 0, dg = 0, db = 0, da = 0, dsr = 0, dsg = 0, dsb = 0, dU = 0, dV = 0, dz = 0;
+  if (!flat) { dr = D(ar, br, c_r); dg = D(ag, bg, c_g); db = D(ab, bb, c_b); da = D(aa, ba, c_a); }
+  if (hasSp) { dsr = D(as >> 16, bs >> 16, cs >> 16); dsg = D((as >> 8) & 255, (bs >> 8) & 255, (cs >> 8) & 255); dsb = D(as & 255, bs & 255, cs & 255); }
+  if (kind) { dU = ((B0 * (au - cu) + B1 * (bu - cu)) * tw * F) | 0; dV = ((B0 * (av - cv) + B1 * (bv - cv)) * th * F) | 0; }
+  if (zp) dz = B0 * (az - cz) + B1 * (bz - cz);
   for (let y = y0; y < y1; y++) {
     const py = y + 0.5;
     const A0 = (bx * (cy - py) - (by - py) * cx) / area;
     const A1 = (cx * (ay - py) - (cy - py) * ax) / area;
     const A2 = 1 - A0 - A1;
-    let lo = x0, hi = x1;
-    if (B0 > 0) lo = Math.max(lo, -A0 / B0); else if (B0 < 0) hi = Math.min(hi, -A0 / B0); else if (A0 < 0) continue;
-    if (B1 > 0) lo = Math.max(lo, -A1 / B1); else if (B1 < 0) hi = Math.min(hi, -A1 / B1); else if (A1 < 0) continue;
-    if (B2 > 0) lo = Math.max(lo, -A2 / B2); else if (B2 < 0) hi = Math.min(hi, -A2 / B2); else if (A2 < 0) continue;
+    let lo = x0, hi = x1, r_;
+    if (B0 > 0) { r_ = -A0 / B0; if (r_ > lo) lo = r_; } else if (B0 < 0) { r_ = -A0 / B0; if (r_ < hi) hi = r_; } else if (A0 < 0) continue;
+    if (B1 > 0) { r_ = -A1 / B1; if (r_ > lo) lo = r_; } else if (B1 < 0) { r_ = -A1 / B1; if (r_ < hi) hi = r_; } else if (A1 < 0) continue;
+    if (B2 > 0) { r_ = -A2 / B2; if (r_ > lo) lo = r_; } else if (B2 < 0) { r_ = -A2 / B2; if (r_ < hi) hi = r_; } else if (A2 < 0) continue;
     if (!(hi >= lo - 1)) continue;
     let xs = Math.trunc(lo - 0.5) - 1, xe = Math.trunc(hi - 0.5) + 1;
     if (xs < x0) xs = x0; if (xe > x1 - 1) xe = x1 - 1;
-    const inside = (x) => { const w0 = A0 + B0 * (x + 0.5), w1 = A1 + B1 * (x + 0.5); return w0 >= 0 && w1 >= 0 && 1 - w0 - w1 >= 0; };
-    while (xs <= xe && !inside(xs)) xs++;
-    while (xe >= xs && !inside(xe)) xe--;
+    for (; xs <= xe; xs++) { const u0 = A0 + B0 * (xs + 0.5), u1 = A1 + B1 * (xs + 0.5); if (u0 >= 0 && u1 >= 0 && 1 - u0 - u1 >= 0) break; }
+    for (; xe >= xs; xe--) { const u0 = A0 + B0 * (xe + 0.5), u1 = A1 + B1 * (xe + 0.5); if (u0 >= 0 && u1 >= 0 && 1 - u0 - u1 >= 0) break; }
     if (xs > xe) continue;
     const px = xs + 0.5, w0 = A0 + B0 * px, w1 = A1 + B1 * px, w2 = 1 - w0 - w1;
-    const at = (a, b, c) => w0 * a + w1 * b + w2 * c, dx = (a, b, c) => B0 * (a - c) + B1 * (b - c);
-    let cr = 0, cg = 0, cb = 0, ca = 0, dr = 0, dg = 0, db = 0, da = 0;
-    if (flat) { cr = (((ac >>> 16) & 255) << 16) + 32; cg = (((ac >>> 8) & 255) << 16) + 32; cb = ((ac & 255) << 16) + 32; ca = ((ac >>> 24) << 16) + 32; }
+    let cr, cg, cb, ca, sr = 0, sg = 0, sb = 0, U = 0, V = 0, z = 0;
+    if (flat) { cr = (ar << 16) + 32; cg = (ag << 16) + 32; cb = (ab << 16) + 32; ca = (aa << 16) + 32; }
     else {
-      const ch = (sh) => { const fa = (ac >>> sh) & 255, fb_ = (bc >>> sh) & 255, fc = (cc >>> sh) & 255; return [((at(fa, fb_, fc) * 65536) | 0) + 32, (dx(fa, fb_, fc) * 65536) | 0]; };
-      [cr, dr] = ch(16); [cg, dg] = ch(8); [cb, db] = ch(0); [ca, da] = ch(24);
+      cr = (((w0 * ar + w1 * br + w2 * c_r) * F) | 0) + 32; cg = (((w0 * ag + w1 * bg + w2 * c_g) * F) | 0) + 32;
+      cb = (((w0 * ab + w1 * bb + w2 * c_b) * F) | 0) + 32; ca = (((w0 * aa + w1 * ba + w2 * c_a) * F) | 0) + 32;
     }
-    let sr = 0, sg = 0, sb = 0, dsr = 0, dsg = 0, dsb = 0;
     if (hasSp) {
-      const sp = (sh) => { const fa = (as >>> sh) & 255, fb_ = (bs >>> sh) & 255, fc = (cs >>> sh) & 255; return [((at(fa, fb_, fc) * 65536) | 0) + 32, (dx(fa, fb_, fc) * 65536) | 0]; };
-      [sr, dsr] = sp(16); [sg, dsg] = sp(8); [sb, dsb] = sp(0);
+      sr = (((w0 * (as >> 16) + w1 * (bs >> 16) + w2 * (cs >> 16)) * F) | 0) + 32;
+      sg = (((w0 * ((as >> 8) & 255) + w1 * ((bs >> 8) & 255) + w2 * ((cs >> 8) & 255)) * F) | 0) + 32;
+      sb = (((w0 * (as & 255) + w1 * (bs & 255) + w2 * (cs & 255)) * F) | 0) + 32;
     }
-    let U = 0, V = 0, dU = 0, dV = 0, z = 0, dz = 0;
-    if (kind) { const W = tw * 65536, H = th * 65536; U = (at(au, bu, cu) * W) | 0; dU = (dx(au, bu, cu) * W) | 0; V = (at(av, bv, cv) * H) | 0; dV = (dx(av, bv, cv) * H) | 0; }
-    if (zp) { z = at(az, bz, cz); dz = dx(az, bz, cz); }
+    if (kind) { U = ((w0 * au + w1 * bu + w2 * cu) * tw * F) | 0; V = ((w0 * av + w1 * bv + w2 * cv) * th * F) | 0; }
+    if (zp) z = w0 * az + w1 * bz + w2 * cz;
     const row = fb + y * pitch;
     let zi = (zp >>> 2) + y * sw + xs;
     for (let x = xs; x <= xe; x++, cr += dr, cg += dg, cb += db, ca += da, sr += dsr, sg += dsg, sb += dsb, U += dU, V += dV, z += dz, zi++) {
@@ -91,8 +125,8 @@ function draw(buffer, base, paramPtr) {
             if (ix < 0) ix = 0; if (ix > um) ix = um; if (ix1 < 0) ix1 = 0; if (ix1 > um) ix1 = um;
             if (iy < 0) iy = 0; if (iy > vm) iy = vm; if (iy1 < 0) iy1 = 0; if (iy1 > vm) iy1 = vm;
             const r0 = tex + iy * tpitch, r1 = tex + iy1 * tpitch;
-            const c00 = texel(kind, u16, u32, (r0 >>> 1) + ix, (r0 >>> 2) + ix), c10 = texel(kind, u16, u32, (r0 >>> 1) + ix1, (r0 >>> 2) + ix1);
-            const c01 = texel(kind, u16, u32, (r1 >>> 1) + ix, (r1 >>> 2) + ix), c11 = texel(kind, u16, u32, (r1 >>> 1) + ix1, (r1 >>> 2) + ix1);
+            const c00 = texel(kind, h16, h32, (r0 >>> 1) + ix, (r0 >>> 2) + ix), c10 = texel(kind, h16, h32, (r0 >>> 1) + ix1, (r0 >>> 2) + ix1);
+            const c01 = texel(kind, h16, h32, (r1 >>> 1) + ix, (r1 >>> 2) + ix), c11 = texel(kind, h16, h32, (r1 >>> 1) + ix1, (r1 >>> 2) + ix1);
             const w11 = (fu * fv) >>> 8, w10 = fu - w11, w01 = fv - w11, w00 = 256 - fu - fv + w11;
             const lo_ = (Math.imul(c00 & 0x00FF00FF, w00) + Math.imul(c10 & 0x00FF00FF, w10) + Math.imul(c01 & 0x00FF00FF, w01) + Math.imul(c11 & 0x00FF00FF, w11) + 0x00800080) | 0;
             const hi_ = (Math.imul((c00 >>> 8) & 0x00FF00FF, w00) + Math.imul((c10 >>> 8) & 0x00FF00FF, w10) + Math.imul((c01 >>> 8) & 0x00FF00FF, w01) + Math.imul((c11 >>> 8) & 0x00FF00FF, w11) + 0x00800080) | 0;
@@ -102,7 +136,7 @@ function draw(buffer, base, paramPtr) {
             if (clampu) { if (ix > um) ix = um; } else ix &= um;
             if (clampv) { if (iy > vm) iy = vm; } else iy &= vm;
             const r0 = tex + iy * tpitch;
-            t = texel(kind, u16, u32, (r0 >>> 1) + ix, (r0 >>> 2) + ix);
+            t = texel(kind, h16, h32, (r0 >>> 1) + ix, (r0 >>> 2) + ix);
           }
         }
         if (amode === 1) al = t >>> 24; else if (amode === 2) al = div255((t >>> 24) * al);
@@ -115,40 +149,129 @@ function draw(buffer, base, paramPtr) {
           || (afunc === 5 && !(al > aref)) || (afunc === 6 && al === aref) || (afunc === 7 && !(al >= aref))) continue;
       }
       if (zp) {
-        const old = f32[zi], fz = Math.fround(z);
+        const old = hf[zi], fz = Math.fround(z);
         if (zfn === 4) { if (!(fz <= old)) continue; } else if (zfn === 2) { if (!(fz < old)) continue; }
-        if (zwr) f32[zi] = fz;
+        if (zwr) hf[zi] = fz;
       }
       count++;
       if (blend) {
         if ((blend === 1 || blend === 3) && al === 0) continue;
         let r2, g2, b2, a2 = 255;
-        if (bpp === 16) { const v = u16[(row >>> 1) + x]; r2 = T5[v >> 11]; g2 = T6[(v >> 5) & 63]; b2 = T5[v & 31]; }
-        else { const v = u32[(row >>> 2) + x]; a2 = v >>> 24; r2 = (v >>> 16) & 255; g2 = (v >>> 8) & 255; b2 = v & 255; }
+        if (bpp === 16) { const v = h16[(row >>> 1) + x]; r2 = T5[v >> 11]; g2 = T6[(v >> 5) & 63]; b2 = T5[v & 31]; }
+        else { const v = h32[(row >>> 2) + x]; a2 = v >>> 24; r2 = (v >>> 16) & 255; g2 = (v >>> 8) & 255; b2 = v & 255; }
         if (blend === 1) { const ia = 255 - al; r = div255(r * al + r2 * ia); g = div255(g * al + g2 * ia); b = div255(b * al + b2 * ia); al = div255(al * al + a2 * ia); }
         else { if (blend === 3) { r = div255(r * al); g = div255(g * al); b = div255(b * al); al = div255(al * al); }
           r = Math.min(255, r + r2); g = Math.min(255, g + g2); b = Math.min(255, b + b2); al = Math.min(255, al + a2); }
       }
-      if (bpp === 16) u16[(row >>> 1) + x] = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
-      else u32[(row >>> 2) + x] = ((al << 24) | (r << 16) | (g << 8) | b) >>> 0;
+      if (bpp === 16) h16[(row >>> 1) + x] = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+      else h32[(row >>> 2) + x] = ((al << 24) | (r << 16) | (g << 8) | b) >>> 0;
     }
   }
   return count;
 }
 
-const stats = { tris: 0, pixels: 0, errors: 0, lastError: null };
+/* ---- 整批（eax=BATCH_MAGIC）：參數區字組 0..19、42 同單一三角形，46 起如下；與 ddraw_shim.c 的 dev_batch 一致 ----
+ * 46 頂點 47 步距 48 頂點數 49 索引(0=無) 50 個數 51 類型(4/5/6) 52 顏色位移 53 貼圖座標位移 54 鏡面位移（無＝-1）
+ * 55 已轉換 56 剔除模式 57 畫面高 58..63 視埠 x y 寬 高 最小深度 最大深度(浮點) 64 裁剪範圍開關 65..68 裁剪範圍 69..71 世界/視角/投影矩陣位址
+ * 回傳像素數；貼圖座標超出定點範圍時什麼都不畫、回 0xFFFFFFFF，由客體走通用路徑。 */
+const fround = Math.fround;
+const M = new Float64Array(48);
+let vx, vy, vw, vh, minz, maxz, vclip, cx0, cy0, cw, ch;
+function loadXform(q, w, v, p) {   // q＝視埠六個浮點的字組索引，其後是裁剪範圍開關與四個浮點
+  vx = f32[q]; vy = f32[q + 1]; vw = f32[q + 2]; vh = f32[q + 3]; minz = f32[q + 4]; maxz = f32[q + 5];
+  vclip = i32[q + 6]; cx0 = f32[q + 7]; cy0 = f32[q + 8]; cw = f32[q + 9]; ch = f32[q + 10];
+  for (let i = 0; i < 16; i++) { M[i] = f32[(w >>> 2) + i]; M[16 + i] = f32[(v >>> 2) + i]; M[32 + i] = f32[(p >>> 2) + i]; }
+}
+let ox = 0, oy = 0, oz = 0, ow = 0;
+function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點後方回 false
+  let w = 1;
+  for (let k = 0; k < 48; k += 16) {
+    const X = fround(x * M[k] + y * M[k + 4] + z * M[k + 8] + w * M[k + 12]), Y = fround(x * M[k + 1] + y * M[k + 5] + z * M[k + 9] + w * M[k + 13]);
+    const Z = fround(x * M[k + 2] + y * M[k + 6] + z * M[k + 10] + w * M[k + 14]), W = fround(x * M[k + 3] + y * M[k + 7] + z * M[k + 11] + w * M[k + 15]);
+    x = X; y = Y; z = Z; w = W;
+  }
+  if (!(w > 0.000001)) return false;
+  let nx = x / w, ny = y / w;
+  if (vclip) { nx = (nx - cx0) / cw * 2 - 1; ny = 1 - (cy0 - ny) / ch * 2; }
+  ox = fround(vx + (nx + 1) * 0.5 * vw); oy = fround(vy + (1 - ny) * 0.5 * vh); oz = fround(minz + z / w * (maxz - minz)); ow = 1 / w;
+  return true;
+}
+let cap = 0, VX, VC, VS, VO;
+function batch(buffer, base, paramPtr) {
+  views(buffer, base); const q = paramPtr >>> 2; setup(q);
+  const vp = u32[q + 46], st = u32[q + 47] >>> 2, nv = u32[q + 48], ip = u32[q + 49] >>> 1, n = u32[q + 50], type = i32[q + 51];
+  const co = i32[q + 52], to = i32[q + 53], so = i32[q + 54], tl = i32[q + 55], cull = i32[q + 56], sh = i32[q + 57];
+  // 有索引時先找最大值：頂點只轉換一次（索引可能超過宣告的個數，照客體原本的行為不擋）
+  let nmax = n;
+  if (ip) { nmax = 0; for (let i = 0; i < n; i++) { const k = u16[ip + i]; if (k >= nmax) nmax = k + 1; } }
+  if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 5); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }
+  if (!tl) loadXform(q + 58, u32[q + 69], u32[q + 70], u32[q + 71]);
+  for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 5) {
+    if (tl) { VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VO[i] = f32[p + 3] < 0 ? 0 : 1; }
+    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VO[i] = 1; } else VO[i] = 0;
+    VC[i] = co >= 0 ? u32[p + (co >> 2)] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + (so >> 2)] & 0xFFFFFF : 0;
+    if (to >= 0) { VX[o + 3] = f32[p + (to >> 2)]; VX[o + 4] = f32[p + (to >> 2) + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
+  }
+  if (g_kind) for (let i = 0; i < n; i++) {
+    const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
+    const u = VX[k * 5 + 3] * g_tw, v = VX[k * 5 + 4] * g_th;
+    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return 0xFFFFFFFF;
+  }
+  let px = 0; const step = type === 4 ? 3 : 1;
+  for (let i = 0; i + 2 < n; i += step) {
+    let a = i, b = i + 1, c = i + 2;
+    if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
+    if (ip) { a = u16[ip + a]; b = u16[ip + b]; c = u16[ip + c]; }
+    if (!(VO[a] & VO[b] & VO[c])) continue;
+    const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
+    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(g_sw, Math.trunc(Math.max(ax, bx, cx)) + 1);
+    const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
+    if (x0 >= x1 || y0 >= y1) continue;
+    stats.tris++;
+    if (kernel) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
+      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]); continue; }
+    px += tri(x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
+      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]);
+  }
+  return px;
+}
+
+/* ---- 頂點緩衝轉換（eax=PV_MAGIC）：與 ddraw_shim.c 的 vb_transform 一致 ----
+ * 0 來源 1 來源步距 2 個數 3 目的 4 目的步距 5 來源顏色 6 來源鏡面 7 目的顏色 8 目的鏡面 9 來源貼圖 10 目的貼圖 11 貼圖浮點數 12..22 視埠與裁剪範圍 23..25 矩陣 */
+function pv(buffer, base, paramPtr) {
+  views(buffer, base); const q = paramPtr >>> 2;
+  const ss = u32[q + 1] >>> 2, n = u32[q + 2], ds = u32[q + 4] >>> 2, sc = i32[q + 5], sp = i32[q + 6], dc = i32[q + 7], dp = i32[q + 8], st = i32[q + 9], dt = i32[q + 10], nt = i32[q + 11];
+  loadXform(q + 12, u32[q + 23], u32[q + 24], u32[q + 25]);
+  for (let i = 0, a = u32[q] >>> 2, o = u32[q + 3] >>> 2; i < n; i++, a += ss, o += ds) {
+    let col = sc >= 0 ? u32[a + (sc >> 2)] : 0xFFFFFFFF; const spec = sp >= 0 ? u32[a + (sp >> 2)] : 0;
+    if (xform(f32[a], f32[a + 1], f32[a + 2])) { f32[o] = ox; f32[o + 1] = oy; f32[o + 2] = oz; f32[o + 3] = ow; }
+    else { f32[o] = 0; f32[o + 1] = 0; f32[o + 2] = 0; f32[o + 3] = -1; col &= 0x00FFFFFF; }
+    if (dc >= 0) u32[o + (dc >> 2)] = col;
+    if (dp >= 0) u32[o + (dp >> 2)] = spec;
+    for (let k = 0; k < nt; k++) u32[o + (dt >> 2) + k] = u32[a + (st >> 2) + k];
+  }
+  return n;
+}
+
+const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
 
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
 function attach(cpu) {
-  const flag = () => { if (cpu.dv && cpu.dv.byteLength > FLAG_ADDR + 4) cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); };
+  const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); } };
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
+  if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useKernel(cpu.memory);
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
-    if (vec !== 0xfa || (cpu.S[0] >>> 0) !== MAGIC) return oi(vec, c);
-    let n = 0;
-    try { n = draw(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); stats.tris++; stats.pixels += n; }
+    const op = cpu.S[0] >>> 0;
+    if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
+    let n = 0; const t0 = performance.now();
+    try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
+      if (op === MAGIC) stats.tris++; else if (op === BATCH_MAGIC) stats.batches++; else stats.pvVerts += n;
+      if (op !== PV_MAGIC && n !== 0xFFFFFFFF) stats.pixels += n; stats.ms += performance.now() - t0; }
     catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); if (stats.errors === 1) console.error('raster_host: ' + stats.lastError); }
     cpu.S[0] = n;
     return undefined;
@@ -157,4 +280,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); return rs(eip, budget); };
 }
 
-module.exports = { attach, draw, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

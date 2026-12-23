@@ -3,6 +3,7 @@
 /* 加參數「檔名」會另外倒出宿主繪製（../../raster_host.js）的比對資料，給 raster_host.test.js 重放。 */
 static unsigned long g_flag;
 #define RASTER_HOSTFLAG g_flag
+#define BATCH_HOSTFLAG 0ul /* 整批介面用 raster_host.test.js 測 */
 static unsigned long dump_call(unsigned long*p);
 #define RASTER_CALL(p) dump_call(p)
 #include "ddraw_shim.c"

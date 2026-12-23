@@ -4,7 +4,7 @@
  * 沒給資料檔時只驗基本行為（覆蓋、混色、深度）。 */
 const assert = require('assert');
 const fs = require('fs');
-const { draw, PARAM_WORDS } = require('./raster_host.js');
+const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
 
 // 基本行為：4×4 畫面、16 位元、不貼圖的全畫面三角形
 {
@@ -17,6 +17,83 @@ const { draw, PARAM_WORDS } = require('./raster_host.js');
   P[16] = 2; v.forEach((_, i) => { P[27 + i * 6] = 0xFF0000FF | 0; });   // 相加混色
   draw(mem, 0, 0);
   assert.strictEqual(new Uint16Array(mem, 1024, 1)[0], 0xF81F);
+}
+
+// 整批與頂點轉換：照 ddraw_shim.c 的 rvtx_at／dev_raster／dev_tri_raw 逐個三角形算出期望畫面，和一次畫完的結果逐位元組比對
+{
+  let seed = 7; const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; }, rf = (a, b) => a + (b - a) * rnd(100000) / 100000;
+  const fr = Math.fround, wm = new WebAssembly.Memory({ initial: 1 }), mem = wm.buffer, I = new Int32Array(mem), U = new Uint32Array(mem), F = new Float32Array(mem), W = new Uint16Array(mem), B8 = new Uint8Array(mem);
+  const TEXA = 8192, ZA = 24576, FBA = 40960, VA = 2048, IA = 1536, MA = 1024, PA = 0, QA = 512, OA = 5120;   // 位元組位址
+  const xf = (p) => {   // 參照 rvtx_at：世界→視角→投影→視埠
+    let v = [p[0], p[1], p[2], 1];
+    for (let m = 0; m < 3; m++) { const M = MA / 4 + m * 16; v = [0, 1, 2, 3].map((j) => fr(v[0] * F[M + j] + v[1] * F[M + 4 + j] + v[2] * F[M + 8 + j] + v[3] * F[M + 12 + j])); }
+    if (v[3] <= 0.000001) return null;
+    let x = v[0] / v[3], y = v[1] / v[3];
+    x = (x + 1) / 2 * 2 - 1; y = 1 - (0.75 - y) / 1.5 * 2;   // 裁剪範圍 x=-1 上緣 0.75 寬 2 高 1.5
+    return [fr((x + 1) * 0.5 * 64), fr((1 - y) * 0.5 * 64), fr(v[2] / v[3]), 1 / v[3]];
+  };
+  let drawn = 0, behind = 0, culled = 0, wasmBad = 0; const wasm = useKernel(wm); useKernel(null);
+  for (let it = 0; it < 3000; it++) {
+    const tl = rnd(2), type = 4 + rnd(3), n = 3 + rnd(12), idx = rnd(2), nv = 16, so = rnd(2) ? (tl ? 20 : 16) : -1, stride = 32, co = tl ? 16 : 12, to = 24, cull = 1 + rnd(3), bpp = rnd(2) ? 16 : 32;
+    for (let i = 0; i < 4096; i++) U[TEXA / 4 + i] = (rnd(65536) << 16 | rnd(65536)) >>> 0;
+    for (let i = 0; i < 4096; i++) F[ZA / 4 + i] = rf(0, 1);
+    for (let i = 0; i < 4096; i++) U[FBA / 4 + i] = (rnd(65536) << 16 | rnd(65536)) >>> 0;
+    for (let m = 0; m < 3; m++) for (let i = 0; i < 16; i++) F[MA / 4 + m * 16 + i] = (i % 5 === 0 ? 1 : 0) + (i < 12 && i % 4 < 3 ? rf(-0.2, 0.2) : 0);
+    F[MA / 4 + 32 + 11] = 1; F[MA / 4 + 32 + 15] = 0.5; F[MA / 4 + 32 + 14] = -0.1;   // 投影：w＝z+0.5
+    for (let i = 0; i < nv; i++) { const v = VA / 4 + i * 8;
+      F[v] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 1] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 2] = tl ? rf(0, 1) : rf(-0.8, 2); F[v + 3] = tl && rnd(8) === 0 ? -1 : 1;
+      U[v + co / 4] = (rnd(65536) << 16 | rnd(65536)) >>> 0; U[v + co / 4 + 1] = (rnd(65536) << 16 | rnd(65536)) >>> 0; F[v + 6] = rf(-1, 2); F[v + 7] = rf(-1, 2); }
+    for (let i = 0; i < n; i++) W[IA / 2 + i] = rnd(nv);
+    const st = [FBA, 64 * bpp / 8, bpp, rnd(2) ? ZA : 0, 4, rnd(2), rnd(4) ? TEXA : 0, 256, 4, 64, 64, rnd(2), rnd(2), rnd(2), 1, rnd(3), rnd(4), rnd(2), 40, 5];
+    st[8] = 1 + rnd(4); if (st[8] !== 4) st[7] = 128;
+    if (rnd(2)) st[19] = 1 + rnd(8);
+    if (!st[6]) { st[8] = 0; st[14] = 0; st[15] = 0; }
+
+    const q = PA / 4; I.fill(0, q, q + 72); st.forEach((x, i) => { I[q + i] = x; }); I[q + 42] = 64;
+    [VA, stride, nv, idx ? IA : 0, n, type, co, to, so, tl, cull, 64].forEach((x, i) => { I[q + 46 + i] = x; });
+    [0, 0, 64, 64, 0, 1].forEach((x, i) => { F[q + 58 + i] = x; }); I[q + 64] = 1; [-1, 0.75, 2, 1.5].forEach((x, i) => { F[q + 65 + i] = x; });
+    [MA, MA + 64, MA + 128].forEach((x, i) => { I[q + 69 + i] = x; });
+    const before = B8.slice(ZA, FBA + 16384), params = B8.slice(PA, PA + 288);
+    // 期望
+    const get = (k) => { if (idx) k = W[IA / 2 + k]; const v = VA / 4 + k * 8; const p = tl ? (F[v + 3] < 0 ? null : [F[v], F[v + 1], F[v + 2]]) : xf([F[v], F[v + 1], F[v + 2]]);
+      return p && { p, c: U[v + co / 4], sp: so >= 0 ? U[v + so / 4] & 0xFFFFFF : 0, u: F[v + 6], w: F[v + 7] }; };
+    let want = 0;
+    for (let i = 0; i + 2 < n; i += type === 4 ? 3 : 1) {
+      const t = (type === 4 ? [i, i + 1, i + 2] : type === 5 ? [i, i + 1 + (i & 1), i + 2 - (i & 1)] : [0, i + 1, i + 2]).map(get);
+      if (t.some((x) => !x)) { behind++; continue; }
+      const [a, b, c] = t.map((x) => x.p), area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (area === 0 || (cull === 3 && area < 0) || (cull === 2 && area > 0)) { culled++; continue; }
+      const xs = t.map((x) => x.p[0]), ys = t.map((x) => x.p[1]);
+      I[q + 20] = Math.max(0, Math.trunc(Math.min(...xs))); I[q + 21] = Math.min(64, Math.trunc(Math.max(...xs)) + 1);
+      I[q + 22] = Math.max(0, Math.trunc(Math.min(...ys))); I[q + 23] = Math.min(64, Math.trunc(Math.max(...ys)) + 1);
+      t.forEach((x, k) => { const o = q + 24 + k * 6; F[o] = x.p[0]; F[o + 1] = x.p[1]; F[o + 2] = x.p[2]; U[o + 3] = x.c; F[o + 4] = x.u; F[o + 5] = x.w; });
+      const sp = t.map((x) => x.sp), keep = [I[q + 43], I[q + 44], I[q + 45]]; sp.forEach((x, k) => { I[q + 43 + k] = x; });
+      want += draw(mem, 0, PA); keep.forEach((x, k) => { I[q + 43 + k] = x; });
+    }
+    const expect = B8.slice(ZA, FBA + 16384);
+    B8.set(before, ZA); B8.set(params, PA);
+    assert.strictEqual(batch(mem, 0, PA), want, `batch ${it} 像素數`);
+    assert.ok(Buffer.compare(Buffer.from(expect), Buffer.from(B8.slice(ZA, FBA + 16384))) === 0, `batch ${it} 畫面 tl=${tl} type=${type}`);
+    if (wasm) {   // 向量核心：同一批重畫一次，也要逐位元組相同
+      B8.set(before, ZA); B8.set(params, PA); useKernel(wm); const got = batch(mem, 0, PA); useKernel(null);
+      const now = B8.slice(ZA, FBA + 16384); let d = 0; for (let i = 0; i < now.length; i++) if (now[i] !== expect[i]) d++;
+      if (d || got !== want) { if (wasmBad++ < 5) console.log(`核心不同 ${it}：${d} 位元組，像素 ${got}／${want}，狀態 ${st.slice(2).join(',')}`); }
+    }
+    drawn += want;
+    if (!tl) {   // 頂點緩衝轉換：同一批頂點轉成 XYZRHW
+      const k = QA / 4; [VA, 32, nv, OA, 32, 12, 16, 16, 20, 24, 24, 2].forEach((x, i) => { I[k + i] = x; });
+      for (let i = 0; i < 11; i++) I[k + 12 + i] = I[q + 58 + i]; for (let i = 0; i < 3; i++) I[k + 23 + i] = I[q + 69 + i];
+      assert.strictEqual(pv(mem, 0, QA), nv);
+      for (let i = 0; i < nv; i++) { const v = VA / 4 + i * 8, o = OA / 4 + i * 8, e = xf([F[v], F[v + 1], F[v + 2]]);
+        assert.deepStrictEqual([F[o], F[o + 1], F[o + 2], F[o + 3], U[o + 4], U[o + 5], F[o + 6], F[o + 7]],
+          [...(e ? [e[0], e[1], e[2], fr(e[3])] : [0, 0, 0, -1]), e ? U[v + 3] : U[v + 3] & 0xFFFFFF, U[v + 4], F[v + 6], F[v + 7]]); }
+    }
+  }
+  assert.strictEqual(wasmBad, 0);
+  assert.ok(drawn > 1e6 && behind > 1000 && culled > 1000);
+  F[VA / 4 + 6] = 1e6; I[PA / 4 + 6] = TEXA; I[PA / 4 + 7] = 256; I[PA / 4 + 8] = 4; I[PA / 4 + 9] = I[PA / 4 + 10] = 64; I[PA / 4 + 49] = 0; I[PA / 4 + 55] = 1; F[VA / 4 + 3] = 1;
+  assert.strictEqual(batch(mem, 0, PA), 0xFFFFFFFF);   // 貼圖座標過大：不畫，交回客體
+  console.log(`整批 3000 組相同：${drawn} 像素，視點後 ${behind}、剔除 ${culled}；向量核心${wasm ? '也相同' : '不支援，未測'}`);
 }
 
 let cases = 0, pxBad = 0, pxAll = 0;

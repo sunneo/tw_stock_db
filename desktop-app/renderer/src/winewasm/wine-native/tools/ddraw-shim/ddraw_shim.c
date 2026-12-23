@@ -1930,7 +1930,18 @@ static int fx_clamp255(int v){ v>>=16; return v<0?0:v>255?255:v; }
 #ifndef RASTER_HOSTFLAG
 #define RASTER_HOSTFLAG (*(volatile DWORD*)0x00f0119c)
 #endif
-static DWORD g_rp[46];
+static DWORD g_rp[72]; /* 0..45 單一三角形；46..71 整批（dev_batch） */
+static int g_rsetup;   /* 1＝dev_tri_fast 只把狀態填進 g_rp，不畫 */
+/* 整批介面另設旗標：遇到不懂的舊宿主就走逐個三角形的舊路 */
+#define BATCH_MAGIC 0x42415253u
+#define PV_MAGIC 0x56415253u
+#ifndef BATCH_HOSTFLAG
+#define BATCH_HOSTFLAG (*(volatile DWORD*)0x00f011a0)
+#endif
+#ifndef HOST_CALL
+static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(op),"b"(p):"memory","cc"); return r; }
+#define HOST_CALL(op,p) host_call(op,p)
+#endif
 #ifndef RASTER_CALL
 static DWORD raster_call(DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(RASTER_MAGIC),"b"(p):"memory","cc"); return r; }
 #define RASTER_CALL(p) raster_call(p)
@@ -1988,7 +1999,8 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     g_rp[6]=kind?(DWORD)t->pixels:0; g_rp[7]=kind?t->pitch:0; g_rp[8]=kind; g_rp[9]=kind?t->w:0; g_rp[10]=kind?t->h:0;
     g_rp[11]=clampu; g_rp[12]=clampv; g_rp[13]=linear; g_rp[14]=usetex; g_rp[15]=amode; g_rp[16]=blend;
     g_rp[17]=d->rs[15]!=0; g_rp[18]=d->rs[24]&255; g_rp[19]=d->rs[25]?d->rs[25]:8;
-    g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1; g_rp[42]=s->w;
+    g_rp[42]=s->w; if(g_rsetup)return 1;
+    g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1;
     for(i=0;i<3;i++){ float*f=(float*)&g_rp[24+i*6]; f[0]=q[i]->x; f[1]=q[i]->y; f[2]=q[i]->z; g_rp[24+i*6+3]=q[i]->c;
       f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; }
     r=RASTER_CALL(g_rp);
@@ -2313,6 +2325,9 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
   return r; }
 /* ProcessVertices：未轉換來源（XYZ）算成螢幕座標（XYZRHW）寫入目的緩衝。
  * 原本只整批複製，地圖網格等於以模型座標當螢幕座標畫（魔法少年世界地圖不見）。 */
+/* 視埠與裁剪範圍交給宿主（raster_host.js 的 loadXform 同一版面，11 個字組） */
+static void host_xform(Dev*d,DWORD*o,float vx,float vy,float vw,float vh,float minz,float maxz){ float*f=(float*)o; int i;
+  f[0]=vx; f[1]=vy; f[2]=vw; f[3]=vh; f[4]=minz; f[5]=maxz; o[6]=(DWORD)d->vclipOn; for(i=0;i<4;i++)f[7+i]=d->vclip[i]; }
 static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev,DWORD op){
   Dev*d=(Dev*)dev; int ss,sc,stl,st,ssp,sn,ds,dc,dtl,dt,dsp,dn; DWORD i,*vp; Surface*rt;
   float vx=0,vy=0,vw,vh,minz=0,maxz=1;
@@ -2322,6 +2337,17 @@ static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev
   vw=rt?(float)rt->w:640.0f; vh=rt?(float)rt->h:480.0f;
   if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1]; vw=(float)vp[2]; vh=(float)vp[3];
     minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
+#ifndef RASTER_NO_HOST
+  if(BATCH_HOSTFLAG==BATCH_MAGIC&&!((op&0x400)&&sn>=0&&d->rs[137])&&dstI<b->num&&srcI<s->num){
+    static DWORD g_pv[26]; int k,ok=1,sets=(int)((b->fvf>>8)&0xF),ssets=(int)((s->fvf>>8)&0xF); DWORD n=count;
+    if(dt<0||st<0)sets=0; else if(ssets<sets)sets=ssets;
+    for(k=0;k<sets;k++)if(tex_set_size(b->fvf,k)!=2||tex_set_size(s->fvf,k)!=2)ok=0;
+    if(n>b->num-dstI)n=b->num-dstI; if(n>s->num-srcI)n=s->num-srcI;
+    if(ok){ g_pv[0]=(DWORD)(s->data+srcI*s->stride); g_pv[1]=s->stride; g_pv[2]=n; g_pv[3]=(DWORD)(b->data+dstI*b->stride); g_pv[4]=b->stride;
+      g_pv[5]=(DWORD)sc; g_pv[6]=(DWORD)ssp; g_pv[7]=(DWORD)dc; g_pv[8]=(DWORD)dsp; g_pv[9]=(DWORD)st; g_pv[10]=(DWORD)dt; g_pv[11]=(DWORD)sets*2;
+      host_xform(d,g_pv+12,vx,vy,vw,vh,minz,maxz); g_pv[23]=(DWORD)d->mats[4]; g_pv[24]=(DWORD)d->mats[2]; g_pv[25]=(DWORD)d->mats[3];
+      HOST_CALL(PV_MAGIC,g_pv); return 1; } }
+#endif
   for(i=0;i<count;i++){ DWORD di=dstI+i,si=srcI+i,col,spec; float*in,*out,p[4]; int k,sets,n;
     if(di>=b->num||si>=s->num)break;
     in=(float*)(s->data+si*s->stride); out=(float*)(b->data+di*b->stride);
@@ -2346,6 +2372,33 @@ static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev
         for(n=0;n<dsz;n++)*(float*)((BYTE*)out+off+n*4)=n<ssz?*(float*)((BYTE*)in+soffs+n*4):0.0f;
         off+=dsz*4; soffs+=ssz*4; } } }
   return 1; }
+/* 整批三角形一次交給宿主（逐個敲門時，客體取頂點與準備參數比實際畫像素還久）。
+ * 條件同 dev_tri_fast，再加上：沒有使用者裁切面、打光、座標產生與貼圖矩陣。回 0＝沒畫，走逐個三角形。 */
+static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,int toff,int soff,int noff,DWORD count,WORD*idx,DWORD n){
+#ifndef RASTER_NO_HOST
+  RVtx z; int i,ok; DWORD r,*vp=(DWORD*)d->viewport; BYTE*p=(BYTE*)&z;
+  float vx=0,vy=0,vw=(float)s->w,vh=(float)s->h,minz=0,maxz=1;
+  if(BATCH_HOSTFLAG!=BATCH_MAGIC||RASTER_HOSTFLAG!=RASTER_MAGIC||t<4||t>6||n<3||dev_clip_any(d))return 0;
+  if((stride&3)||((DWORD)v&3)||((DWORD)idx&1)||(d->tss[0][24]&0xFF))return 0;
+  if(!tl&&((noff>=0&&d->rs[137])||(d->tss[0][11]&0xFFFF0000L)))return 0;
+  if(toff>=0){ int set=(int)(d->tss[0][11]&0xFFFF),sets=(int)((d->curFvf>>8)&0xF),k;
+    if(set>=sets)toff=-1; else { for(k=0;k<set;k++)toff+=tex_set_size(d->curFvf,k)*4; if(tex_set_size(d->curFvf,set)<2)return 0; } }
+  for(i=0;i<(int)sizeof(z);i++)p[i]=0;
+  g_rsetup=1; ok=dev_tri_fast(d,s,&z,&z,&z,1.0f,0,0,0,0); g_rsetup=0;
+  if(!ok)return 0;
+  g_rp[46]=(DWORD)v; g_rp[47]=(DWORD)stride; g_rp[48]=count; g_rp[49]=(DWORD)idx; g_rp[50]=n; g_rp[51]=t;
+  g_rp[52]=(DWORD)coff; g_rp[53]=(DWORD)toff; g_rp[54]=(soff>=0&&d->rs[29])?(DWORD)soff:0xFFFFFFFFu;
+  g_rp[55]=(DWORD)tl; g_rp[56]=d->rs[22]; g_rp[57]=s->h;
+  if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1]; vw=(float)vp[2]; vh=(float)vp[3]; minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
+  host_xform(d,g_rp+58,vx,vy,vw,vh,minz,maxz);
+  g_rp[69]=(DWORD)d->mats[4]; g_rp[70]=(DWORD)d->mats[2]; g_rp[71]=(DWORD)d->mats[3];
+  r=HOST_CALL(BATCH_MAGIC,g_rp);
+  if(r==0xFFFFFFFFu)return 0;   /* 貼圖座標超出定點範圍，宿主沒畫 */
+  d->px+=r; return 1;
+#else
+  return 0;
+#endif
+}
 static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
     WORD*idx,DWORD icount){
   Surface*s=(Surface*)d->surf; int stride,coff,tl,toff,soff,noff;
@@ -2354,6 +2407,7 @@ static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
   d->curFvf=fvf;
   if(!fvf_parse(fvf,&stride,&coff,&tl,&toff,&soff,&noff)){
     if(d->draws<4)lognum("Dev draw unsupported fvf=",(LONG)fvf); return; }
+  if(dev_batch(d,s,t,tl,v,stride,coff,toff,soff,noff,count,idx,n))return;
   if(t==1){ /* POINTLIST */
     for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i);
       if(a.ok&&!dev_clip_out(d,a))dev_put(d,s,(int)a.x,(int)a.y,a.z,dev_shade(d,a.c,a.tu,a.tv),a.ff); } }

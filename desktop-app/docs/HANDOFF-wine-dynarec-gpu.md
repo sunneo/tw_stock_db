@@ -507,3 +507,32 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 使用者原話：「特效修好，快速畫法請在衝刺效能的時候達成」。
 1. 先在繪圖轉接層加慢速路徑計數，量出各遊戲實際退回慢速路徑的原因與像素占比。
 2. 再照占比高低補快速畫法，含：線、點、平面圖塊搬移（含去背色與放大）、霧效、8 位元與去背色貼圖、第二層貼圖等。
+
+
+### 9.19 接手點（2026-12-24，第十三棒交接；比 9.18 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。先讀本節、9.18、9.14（陷阱與原版跑法），再讀 `REPORT.wine-progress.md` 第十二棒兩節，跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與第一項。回覆繁體中文（中文句子裡不夾英文縮寫術語），最後一行 `WALLS:`。
+
+**已完成**：`377a4086a`（疊加混色走快速畫法，版次 9）；其後一筆「整批三角形」（版次 10）。特效的**畫法已與原版一致**（放慢時鐘逐格比對，`.wine-work/videos/ft-effects-compare.png`）。白色塊、只剩長直線、沒有冰晶雷球都是跳格，不要再往座標或貼圖找。
+
+**待辦（依序）**
+1. 特效段停頓（正常速度看不到完整特效的剩餘原因）：
+   - `ft.exe` 0x5a5edb–0x5a5f25：`for(i=0;i<20000;i++) if(tbl[i]==p)`，表在 0x7aecbc，計數存在 [ebp-0xc]；配置端同型迴圈 0x5a5e72–0x5a5eb1 掃位元組表 0x7a9d34。未最佳化編譯，每圈約 9 個指令、跨 3 個小區塊。做法：在翻譯器（`x86_subset.js`，已有搬移迴圈辨識 `copyIdiom` 可參考）辨識「堆疊計數的線性搜尋迴圈」一次算完；要通用，不可認遊戲位址。
+   - `lstrcmpiA`→`CompareStringA/W` 逐一找檔名（476–481 秒）。
+   - 用 `SAMPLER_SLICELOG_MS=1250` 看停頓落在哪（`result.json` 的 `sliceLog`，配 `frameStats` 的間隔）。
+2. 停頓解掉後用正常速度重錄整場，逐段看完，和原版 99–129 秒並排。錄影時特效段停按確認鍵（`input_nokey.json`）。
+3. 冰晶、雷球、揮劍在正常速度下確認出現；揮劍尚未與原版比對。
+4. 對話框應半透明（原版看得到後面地形，我方是實心藍；放慢時鐘下也是實心，**這是畫錯不是跳格**，貼圖可能是 4444 或頂點透明度沒吃到）；畫面 640x480 被拉成 646x512。
+5. 舊版 `IDirect3DDevice`／`IDirect3DDevice2`。
+6. 效能衝刺階段：補快速畫法（見本檔末段，使用者指定留到那時）。
+
+**捷徑**（腳本都在筆記夾 `wine-w12-scripts/`，暫存路徑要改成自己的）
+- `SAMPLER_SLOWCLOCK=420,20`＋`go_slow.sh`：第 420 秒起客體時間走 1/20，判斷「畫錯」或「跳格」的唯一可靠方法。
+- `mk.sh` 擷取版（逐呼叫倒出）、`mkprof.sh` 計時版（每 10 秒印各步驟毫秒，`pf.py` 解讀）；兩者都會改 `host_shims.js` 再還原，`mk.sh` 用 `git checkout` 還原，**有未提交的正式嵌入時改用 `mkprof.sh` 的備份做法**。
+- `sheet.sh <輸出> <起> <迄> <步距> <欄> <列> <寬> <檔>`：畫格拼圖。`regress.sh <標籤> <worker>`：WinQuake＋Diablo。
+- 改 `raster_host.js` 的 `tri()` 要同步改 `tools/raster-kernel/raster_kernel.c`，用 electron 跑 `tools/raster-kernel/build.js`，再跑 `raster_host.test.js`（本機 node 16 太舊，用 electron 當 node）。
+- 客體 `rdtsc` 只是計數器，不能計時。
+
+**使用者原話（本棒，經領導，2026-12-24）**
+- 「先修特效」
+- 「特效修好，快速畫法請在衝刺效能的時候達成」
