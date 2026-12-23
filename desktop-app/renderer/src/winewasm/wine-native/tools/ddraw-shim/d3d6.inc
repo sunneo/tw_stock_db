@@ -5,7 +5,7 @@
 
 typedef struct Mat3 { void **vt; LONG ref; BYTE m[80]; } Mat3; /* D3DMATERIAL */
 typedef struct Light3 { void **vt; LONG ref; DWORD l[19]; int idx; Dev *dev; } Light3;
-typedef struct Vp3 { void **vt; LONG ref; DWORD v[11]; Dev *dev; Mat3 *bg;
+typedef struct Vp3 { void **vt; LONG ref; DWORD v[11]; int v2; Dev *dev; Mat3 *bg;
   Light3 *lights[16]; void *bgdepth; } Vp3;
 
 /* 共用的參考計數（物件開頭都是 vt, ref） */
@@ -64,14 +64,23 @@ static void vp3_apply(Vp3*o){
   vp=(DWORD*)d->viewport;
   vp[0]=o->v[1]; vp[1]=o->v[2]; vp[2]=o->v[3]; vp[3]=o->v[4];
   vp[4]=o->v[9]; vp[5]=o->v[10];     /* 最小／最大深度 */
-  if(!o->v[10])((float*)vp)[5]=1.0f; }
+  if(!o->v[10])((float*)vp)[5]=1.0f;
+  { float*f=(float*)o->v; d->vclipOn=0;
+    if(o->v2){ /* D3DVIEWPORT2：v[5..8]＝裁剪範圍 x、y（上緣）、寬、高 */
+      if(f[7]>0&&f[8]>0){ d->vclip[0]=f[5]; d->vclip[1]=f[6]; d->vclip[2]=f[7]; d->vclip[3]=f[8]; d->vclipOn=1; } }
+    else if(f[5]>0&&f[6]>0){ /* D3DVIEWPORT：v[5..6]＝每單位像素數 */
+      float cw=(float)o->v[3]/f[5], ch=(float)o->v[4]/f[6];
+      d->vclip[0]=-cw*0.5f; d->vclip[1]=ch*0.5f; d->vclip[2]=cw; d->vclip[3]=ch; d->vclipOn=1; } } }
 static HRESULT WINAPI Vp3_Init(void*self,void*d3d){(void)self;(void)d3d;return DD_OK;}
 static HRESULT WINAPI Vp3_Get(void*self,void*p){Vp3*o=self; DWORD n;
   if(!p)return DDERR_INVALIDPARAMS;
   n=*(DWORD*)p; if(n>44)n=44; memcpy_(p,o->v,n); return DD_OK;}
 static HRESULT WINAPI Vp3_Set(void*self,void*p){Vp3*o=self; DWORD n;
   if(!p)return DDERR_INVALIDPARAMS;
-  n=*(DWORD*)p; if(n>44)n=44; memcpy_(o->v,p,n); vp3_apply(o); return DD_OK;}
+  n=*(DWORD*)p; if(n>44)n=44; memcpy_(o->v,p,n); o->v2=0; vp3_apply(o); return DD_OK;}
+static HRESULT WINAPI Vp3_Set2(void*self,void*p){Vp3*o=self; DWORD n;
+  if(!p)return DDERR_INVALIDPARAMS;
+  n=*(DWORD*)p; if(n>44)n=44; memcpy_(o->v,p,n); o->v2=1; vp3_apply(o); return DD_OK;}
 static HRESULT WINAPI Vp3_Transform(void*self,DWORD n,void*data,DWORD flags,DWORD*off){
   (void)self;(void)n;(void)data;(void)flags; logmsg("Vp3_TransformVertices stub\n");
   if(off)*off=0; return DD_OK;}
@@ -114,7 +123,7 @@ static void *vp3_vt[]={(void*)Obj_QI,(void*)Obj_AddRef,(void*)Obj_Release,
   (void*)Vp3_LightElements,(void*)Vp3_SetBackground,(void*)Vp3_GetBackground,
   (void*)Vp3_SetBgDepth,(void*)Vp3_GetBgDepth,(void*)Vp3_Clear,
   (void*)Vp3_AddLight,(void*)Vp3_DeleteLight,(void*)Vp3_NextLight,
-  (void*)Vp3_Get,(void*)Vp3_Set,(void*)Vp3_SetBgDepth,(void*)Vp3_GetBgDepth,
+  (void*)Vp3_Get,(void*)Vp3_Set2,(void*)Vp3_SetBgDepth,(void*)Vp3_GetBgDepth,
   (void*)Vp3_Clear2};
 static HRESULT WINAPI D3D_CreateViewport(void*self,void**out,void*unk){
   Vp3*o; (void)self;(void)unk; logmsg("D3D_CreateViewport\n");

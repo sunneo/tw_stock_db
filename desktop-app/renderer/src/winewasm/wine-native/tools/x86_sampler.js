@@ -605,7 +605,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         let bytes = 0;
         if (m.action === 'queue' && m.data) {
           const pcm = Buffer.from(m.data, 'base64'); bytes = pcm.length;
-          cdAudio.chunks++; cdAudio.bytes += bytes; if (process.env.SAMPLER_PCM_WAV) pcmChunks.push({ t, id: m.id || '', pcm });
+          cdAudio.chunks++; cdAudio.bytes += bytes; if (process.env.SAMPLER_PCM_WAV) { if (!pcmChunks.length) cdAudio.pcmT0 = +t.toFixed(3); /* wav 第 0 秒＝這個時刻，合成影片時要補這段靜音 */ pcmChunks.push({ t, id: m.id || '', pcm }); }
           for (let i = 0; i + 1 < pcm.length; i += 2) { const v = pcm.readInt16LE(i); cdAudio.samples++; cdAudio.sumSq += v * v; const a = Math.abs(v); if (a > cdAudio.peak) cdAudio.peak = a; if (v) cdAudio.nonzero++; }
         }
         cdAudio.events.push({ t: +t.toFixed(2), action: m.action, id: m.id || '', bytes });

@@ -1272,6 +1272,7 @@ typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   DWORD rs[256]; DWORD tss[8][32]; void *tex[8];
   DWORD lightEnable[16]; BYTE lights[16][104];
   BYTE material[68]; BYTE viewport[40]; DWORD mats[16][16];
+  float vclip[4]; int vclipOn; /* D3D3／6 視埠的裁剪範圍 x、y（上緣）、寬、高；D3D7 視埠沒有，不啟用 */
   DWORD clipPlanes[6][4];
   float *zbuf; DWORD zw,zh; int zWriteSet; DWORD curFvf;
   BYTE *sbuf; DWORD sw,sh;
@@ -2166,6 +2167,11 @@ static void dev_tex_xform(Dev*d,int stage,float*tc,int ncomp){
     if(q!=0.0f){ out[0]/=q; out[1]/=q; } }
   tc[0]=out[0];
   if(cnt>1)tc[1]=out[1]; }
+/* 把投影後座標依視埠裁剪範圍換成 [-1,1]：遊戲的投影矩陣常不含寬高比（魔法少年 640x480 用高 1.5 的裁剪範圍），忽略它會讓地形與特效直向壓成 0.75 倍、人物浮空 */
+static void vp_clip_ndc(Dev*d,float*x,float*y){
+  if(!d->vclipOn)return;
+  *x=(*x-d->vclip[0])/d->vclip[2]*2.0f-1.0f;
+  *y=1.0f-(d->vclip[1]-*y)/d->vclip[3]*2.0f; }
 static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     int toff,int soff,int noff,DWORD i){
   float*f=(float*)(v+i*stride); RVtx r; r.ok=1;
@@ -2248,8 +2254,9 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1];
       vw=(float)vp[2]; vh=(float)vp[3];
       minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
-    r.x=vx+(p[0]+1.0f)*0.5f*vw;
-    r.y=vy+(1.0f-p[1])*0.5f*vh;
+    r.x=p[0]; r.y=p[1]; vp_clip_ndc(d,&r.x,&r.y);
+    r.x=vx+(r.x+1.0f)*0.5f*vw;
+    r.y=vy+(1.0f-r.y)*0.5f*vh;
     r.z=minz+p[2]*(maxz-minz); }
   return r; }
 /* ProcessVertices：未轉換來源（XYZ）算成螢幕座標（XYZRHW）寫入目的緩衝。
@@ -2276,7 +2283,7 @@ static int vb_transform(VBuf*b,DWORD dstI,DWORD count,VBuf*s,DWORD srcI,void*dev
     mat_apply((float*)d->mats[2],p);
     mat_apply((float*)d->mats[3],p);
     if(p[3]>0.000001f){ float iw=1.0f/p[3];
-      out[0]=vx+(p[0]*iw+1.0f)*0.5f*vw; out[1]=vy+(1.0f-p[1]*iw)*0.5f*vh;
+      { float nx=p[0]*iw,ny=p[1]*iw; vp_clip_ndc(d,&nx,&ny); out[0]=vx+(nx+1.0f)*0.5f*vw; out[1]=vy+(1.0f-ny)*0.5f*vh; }
       out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw; }
     else { out[0]=out[1]=out[2]=0.0f; out[3]=-1.0f; col&=0x00FFFFFF; } /* 在視點後方：rhw<0 作記號，繪製時整個三角形丟掉 */
     if(dc>=0)*(DWORD*)((BYTE*)out+dc)=col;
@@ -2356,15 +2363,16 @@ static HRESULT WINAPI Dev_GetTransform(void*self,DWORD type,void*mat){
   Dev*d=self; int sl=mat_slot(type);
   if(mat&&sl>=0)memcpy_(mat,d->mats[sl],64); return DD_OK;}
 static HRESULT WINAPI Dev_SetViewport(void*self,void*vp){Dev*d=self;
-  if(vp)memcpy_(d->viewport,vp,40); logmsg("Dev_SetViewport\n");
+  if(vp){ memcpy_(d->viewport,vp,40); d->vclipOn=0; } logmsg("Dev_SetViewport\n");
   return DD_OK;}
+/* D3D：新矩陣＝傳入矩陣 × 目前矩陣（列向量，傳入的先作用） */
 static HRESULT WINAPI Dev_MultiplyTransform(void*self,DWORD type,void*mat){
   Dev*d=self; int sl=mat_slot(type); float cur[16],giv[16],out[16];
   int i,j,k; logmsg("Dev_MultiplyTransform\n");
   if(!mat||sl<0)return DD_OK;
   memcpy_(cur,d->mats[sl],64); memcpy_(giv,mat,64);
   for(i=0;i<4;i++)for(j=0;j<4;j++){ float a=0;
-    for(k=0;k<4;k++)a+=cur[i*4+k]*giv[k*4+j]; out[i*4+j]=a; }
+    for(k=0;k<4;k++)a+=giv[i*4+k]*cur[k*4+j]; out[i*4+j]=a; }
   memcpy_(d->mats[sl],out,64); return DD_OK;}
 static HRESULT WINAPI Dev_GetViewport(void*self,void*vp){Dev*d=self;
   if(vp)memcpy_(vp,d->viewport,40); return DD_OK;}
