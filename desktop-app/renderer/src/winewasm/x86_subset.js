@@ -1963,6 +1963,9 @@
       // validateMs（sampler SAMPLER_VALIDATE_TIMING，量測專用：performance.now 本身有成本）。
       const st = this.stats; st.validateCalls = (st.validateCalls || 0) + 1;
       st.validateBytes = (st.validateBytes || 0) + (f.smcBytes || 0);
+      // 唯讀碼頁快路徑：上次驗證通過時這些頁都不可寫，且之後沒有任何映射／保護變更（世代相同）就不必重算。
+      const sp = this.smcProt;
+      if (sp !== undefined && f.okEpoch === sp.epoch && !this.validateTiming) { st.validateSkipped = (st.validateSkipped || 0) + 1; return true; }
       const t0 = this.validateTiming ? performance.now() : 0;
       let h = 0x811c9dc5;
       const mem = this.mem8, rg = f.smcRanges;
@@ -1977,7 +1980,13 @@
         st.validateRanges = (st.validateRanges || 0) + (rg.length >> 1);
         if (dt > 0.1) { st.validateSlowCalls = (st.validateSlowCalls || 0) + 1; st.validateSlowMs = (st.validateSlowMs || 0) + dt; }
         if (dt > (st.validateMaxMs || 0)) { st.validateMaxMs = dt; st.validateMaxEip = f.entryEip; st.validateMaxBytes = f.smcBytes; st.validateMaxRanges = rg.length >> 1; } }
-      return (h >>> 0) === f.smcHash;
+      const ok = (h >>> 0) === f.smcHash;
+      if (ok && sp !== undefined) {
+        let ro = true;
+        for (let ri = 0; ro && ri < rg.length; ri += 2) for (let i = rg[ri] >>> 12, e = (rg[ri + 1] - 1) >>> 12; i <= e; i++) if (!sp.ro[i]) { ro = false; break; }
+        if (ro) f.okEpoch = sp.epoch;
+      }
+      return ok;
     }
 
     // §2.146 SMC 局部失效：只丟掉涵蓋 SMC 頁的已編譯區塊（blocks／串接表／返回快取），
