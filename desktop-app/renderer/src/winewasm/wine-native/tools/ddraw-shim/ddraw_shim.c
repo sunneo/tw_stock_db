@@ -2040,6 +2040,8 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   if(x1>(int)s->w)x1=(int)s->w; if(y1>(int)s->h)y1=(int)s->h;
   area=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
   if(area==0)return;
+  /* 背面剔除：螢幕 y 向下，area>0 是順時針。CULL_CW(2) 丟順時針、CULL_CCW(3) 丟逆時針、NONE(1) 全畫 */
+  if((d->rs[22]==3&&area<0)||(d->rs[22]==2&&area>0))return;
   /* 只內插實際啟用的貼圖層（dev_shade 在第一個停用層就停） */
   { int k; for(k=0;k<8;k++){ if(d->tss[k][1]==1)break; if(k>0&&!d->tss[k][1])break; } ns=k; }
   if(dev_tri_fast(d,s,&a,&b,&c,area,x0,x1,y0,y1))return;
@@ -2316,9 +2318,10 @@ static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1),
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+2]:i+2)); }
   else if(t==5){ /* TRIANGLESTRIP */
-    for(i=0;i+2<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
-      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1),
-      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+2]:i+2)); }
+    for(i=0;i+2<n;i++){ DWORD i1=i+1+(i&1),i2=i+2-(i&1); /* 奇數三角形繞向相反，交換兩點保持一致 */
+      dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i1]:i1),
+      rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i2]:i2)); } }
   else if(t==6){ /* TRIANGLEFAN */
     for(i=1;i+1<n;i++)dev_tri(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[0]:0),
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
@@ -2498,6 +2501,7 @@ static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
   d->rs[58]=0xFF; d->rs[59]=0xFF; /* stencil masks */
   d->rs[137]=1; /* LIGHTING default on */
   d->rs[141]=1; /* COLORVERTEX default on */
+  d->rs[22]=3; /* CULLMODE 預設 D3DCULL_CCW（背向鏡頭的面不畫） */
   { int st; for(st=0;st<8;st++){ d->tss[st][2]=2; d->tss[st][3]=1;
       d->tss[st][5]=2; d->tss[st][6]=1; } } /* TEXTURE/CURRENT */
   { float*mt=(float*)d->material; int j;
