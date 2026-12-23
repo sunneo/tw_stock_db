@@ -290,7 +290,7 @@ class UnixHost {
       else console.log('MAPDBG get_mapping_info size=' + dv.getBigUint64(8, true) + ' flags=0x' + dv.getUint32(16, true).toString(16) + ' total=' + dv.getUint32(24, true) + ' reply_len=' + reply.length);
       if (nm === 'get_mapping_info' && r.replyVar.length >= 60) { const v = Buffer.from(r.replyVar); console.log('MAPDBG image base=0x' + v.readUInt32LE(0).toString(16) + ' entry=0x' + v.readUInt32LE(32).toString(16) + ' map_size=0x' + v.readUInt32LE(36).toString(16) + ' machine=0x' + v.readUInt16LE(56).toString(16) + ' bits=0x' + v.readUInt8(58).toString(16) + ' file_size=' + v.readUInt32LE(68)); }
     }
-    if (code === this.codes.select && r.status === 0x103 && !(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) this.mainSelectCookie = header.readInt32LE(16);
+    if (!(typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning)) this.noteMainRequest(code, header, varBytes, r);
     if (process.env.WINE_COOP_DEBUG && this.coopSeen) { if (this.replyQ && !this.replyQ.__qid) this.replyQ.__qid = (this.__nextQid = (this.__nextQid || 0) + 1); const nm2 = Object.keys(this.codes).find((k) => this.codes[k] === code); const varStr = (r.status && varBytes.length) ? ' var=' + JSON.stringify(Buffer.from(varBytes.subarray(0, 160)).toString('utf16le')) : ''; console.log('COOPALL code=' + code + ' ' + nm2 + ' coop=' + (typeof __wineCoopRunning !== 'undefined' && __wineCoopRunning) + ' status=0x' + (r.status >>> 0).toString(16) + ' replyQid=' + (this.replyQ ? this.replyQ.__qid : -1) + varStr); }
     if (!this.replyQ) throw new Error('請求送出前未設定回覆佇列');
     for (let i = 0; i < reply.length; i++) this.replyQ.buf.push(reply[i]);
@@ -637,6 +637,44 @@ class UnixHost {
     this.srv.symlinks = this.ctx.symlinks;   // 伺服端開啟 unix 名稱時看到同一份路徑視圖（create_file 的 open）
   }
 }
+
+// 主執行緒的等待狀態：只有主執行緒正等著某條已結束協作執行緒的 thread handle 時，才合成 wake_up_reply。
+// 不分對象就合成的話，假回覆會留在 wait 管線，下一個無關的等待立刻「成功」
+// （Diablo II：Storm 非同步讀檔的完成事件，讀到 0 位元組而中止）。
+UnixHost.prototype.noteMainRequest = function (code, header, varBytes, r) {
+  if (code === this.codes.new_thread && !r.status) {
+    // new_thread_reply：tid @8、handle @12
+    const rep = Buffer.from(r.reply);
+    (this.threadHandles || (this.threadHandles = new Map())).set(rep.readUInt32LE(12), rep.readUInt32LE(8));
+  }
+  if (code === this.codes.close_handle && this.threadHandles) this.threadHandles.delete(header.readUInt32LE(12));
+  this.mainWait = null;   // 主執行緒又送出請求＝先前的等待已結束
+  if (code !== this.codes.select || r.status !== 0x103) return;
+  const size = header.readUInt32LE(32);   // select_request.size＝select_op 長度，位於 var 資料尾端
+  if (size < 8 || size > varBytes.length) return;
+  const op = Buffer.from(varBytes.subarray(varBytes.length - size));
+  const kind = op.readUInt32LE(0), count = (size - 4) >> 2;
+  if (kind !== 1 && !(kind === 2 && count === 1)) return;   // SELECT_WAIT，或只等一個的 SELECT_WAIT_ALL
+  const handles = [];
+  for (let i = 0; i < count; i++) handles.push(op.readUInt32LE(4 + 4 * i));
+  this.mainWait = { cookie: header.readInt32LE(16), handles };
+  this.wakeMainIfThreadExited();
+};
+UnixHost.prototype.threadExited = function (tid) {
+  (this.exitedTids || (this.exitedTids = new Set())).add(tid >>> 0);
+  this.wakeMainIfThreadExited();
+};
+UnixHost.prototype.wakeMainIfThreadExited = function () {
+  const wait = this.mainWait, q = this.mainWaitQ;
+  if (!wait || !q || !this.exitedTids || !this.threadHandles || q.buf.length >= 16) return false;
+  const index = wait.handles.findIndex((h) => this.exitedTids.has(this.threadHandles.get(h)));
+  if (index < 0) return false;
+  const wb = Buffer.alloc(16); wb.writeInt32LE(wait.cookie, 0); wb.writeInt32LE(index, 8);
+  for (const b of wb) q.buf.push(b);
+  this.mainWait = null;
+  if (process.env.WINE_COOP_DEBUG) console.log('COOP exit synthesize main wake cookie=' + wait.cookie + ' index=' + index);
+  return true;
+};
 
 function fail(c, errno) { c.wr32(c.errnoPtr, errno); return -1; }
 

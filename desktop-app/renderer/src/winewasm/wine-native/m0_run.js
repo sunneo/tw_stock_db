@@ -1051,11 +1051,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               // terminate_thread 後 server 應喚醒等 thread handle 的主執行緒；切回 main current 後 poll 推進
               unix.srv.dv().setUint32(127648, savedSrvCurrent, true);
               for (let i = 0; i < 5; i++) { const ms = unix.srv.poll(); if (process.env.WINE_COOP_DEBUG) console.log('COOP exit poll#' + i + ' ms=' + ms); }
-              if (unix.mainWaitQ && unix.mainSelectCookie !== undefined && unix.mainWaitQ.buf.length < 16) {
-                const wb = Buffer.alloc(16); wb.writeInt32LE(unix.mainSelectCookie, 0); wb.writeInt32LE(0, 8);
-                for (const b of wb) unix.mainWaitQ.buf.push(b);
-                if (process.env.WINE_COOP_DEBUG) console.log('COOP exit synthesize main wake cookie=' + unix.mainSelectCookie);
-              }
+              unix.threadExited(cpu.dv.getUint32(th.teb + 0x24, true));   // 只喚醒正在等這條 thread handle 的主執行緒
             } else
             if (e && e.name === 'CoopYield' && th.state === 'runnable') {
               // 阻塞等待讓出：以 trap 快照重播該 syscall（reply 尚未到達才 yield，見 wsrv_host.js）；TLS/replyQ 保留執行緒現值

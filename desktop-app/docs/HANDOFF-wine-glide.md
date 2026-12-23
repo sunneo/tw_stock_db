@@ -24,7 +24,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
 
 ## 現況（2026-12-23）
 - 已完成：92 個匯出（涵蓋表 `docs/COVERAGE.glide3.md`）、端到端 24 項像素驗收（量測與產品路徑都過）、接進產品 Worker、Diablo II `-3dfx -w` 片頭影片畫面與顏色正確（對過從 `d2video.mpq` 切出的原片）、含聲音錄影。
-- 未完成（牆）：Diablo II 進標題前中止 `D2Win.dll+0x79c5`、line #143：讀 `data\global\palette\sky\pal.dat`（768 位元組）回失敗。只有 Glide 模式讀天空調色盤。已排除影片、聲音（`-ns`）、檔案本身（MPQ 內結構與 act1 相同）。讀取走 `Fog.dll` 10104（rva 0x17e00，ecx=控制碼 edx=緩衝），同一層稍早讀 `sky\pal.pl2`（443,175）成功。下一步：追 `Fog.dll`／`Storm.dll` 讀取路徑回失敗的分支（取樣器追蹤點只抓得到經分派器進入的區塊）。
+- Diablo II 進標題前中止（讀 `sky\pal.dat`）：根因是排程器的假喚醒，見下節。
 - 因此沒有遊戲內畫面與速度前後對照（軟體路徑不播片頭影片，沒有同場景可比）。
 
 ## 轉接層 DLL 從 vendor-assets 拿（2026-12-23）
@@ -36,6 +36,17 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
 - 轉接層與宿主端指令格式改得不相容時，要把該檔的 `abi` 加一（清單與 `shim_remote.js` 的 `HOST_ABI`）。
 - `glide3x.dll` 已發到 `vendor-assets`（提交 7dde633）。
 - 取 vendor-assets 用**獨立的暫存複本**；不要在共用版本庫做 `--filter` 抓取（會把 `github` 遠端改成部分抓取，影響原工作目錄）。
+
+## 效能目標（之後要優化；2026-12-23 量測）
+使用者原話：「片頭影片很頓  聲音也卡卡的」「這是後面效能要優化的目標」。
+- D2 `-3dfx` 片頭（取樣器，gl-run）：畫面中位數 0.46 s 一幀（約 2 fps）、p90 0.98 s；聲音 112 s 中 82 s 靜音斷點。影片照模擬實際時間合成，頓的是模擬本身。
+- 熱點：binkw32.dll 像素轉換（最近匯出名 `_YUV_blit_UYVY_mask`）約 39%，內部幾個大 JIT 區塊（+0x26420、+0x260ba、+0x257e0、+0x254b4）每次呼叫數毫秒；`_ExpandPlane` 約 4.5%。
+- 量測時機器只有 4 核心，量效能前先確認沒有別的模擬在跑。
+
+## 進標題前中止（`sky\pal.dat`）——根因與修法（2026-12-23）
+- 根因不在 Glide：協作執行緒結束時，`m0_run.js` 不分對象替主執行緒合成 wake_up_reply；假回覆留在 wait 管線，下一個無關的等待立刻「成功」。Storm 非同步讀檔的完成事件就這樣被提早喚醒，讀到 0 位元組，D2Win 中止。宿主端完全沒有那次讀檔。
+- 修法：`unix_host.js` 記住主執行緒正在等哪些 handle，只有其中有已結束執行緒的 thread handle 時才合成喚醒（`coop_wake.test.js`）。
+- 查法：`SAMPLER_WATCH=<lo-hi> SAMPLER_EIPTRACE=N` 取失敗前的派送軌跡；`SAMPLER_CALLS` 追得到協作執行緒的呼叫。改過執行時程式要重跑 `tools/build_web_runtime.js <量測用 bundle>`，量測吃的是打包檔。
 
 ## D2 跑法（量測）
 環境：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1 SAMPLER_ARGS='["-3dfx","-w"]'`；
