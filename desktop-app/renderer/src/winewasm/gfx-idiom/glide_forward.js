@@ -697,7 +697,7 @@ function createGlideForward(gl, opts) {
         // 還是填充值（位元組 03 02 01 00 循環）的像素＝客體沒寫（Bink 只寫有變化的區塊），保留原畫面
         if (c0 === ((3 - (o & 3)) & 3) && c1 === ((3 - ((o + 1) & 3)) & 3) && c2 === ((3 - ((o + 2) & 3)) & 3)) continue;
         const d = (y * w + x) * 4;
-        out[d] = c2; out[d + 1] = c1; out[d + 2] = c0; out[d + 3] = 255;
+        out[d] = c0; out[d + 1] = c1; out[d + 2] = c2; out[d + 3] = 255;   // 24R：記憶體順序 R G B
       }
       any = true;
     }
