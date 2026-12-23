@@ -1,0 +1,41 @@
+# 交接：Glide 3（glide3x.dll）→ WebGL2
+
+ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。
+分支 `claude/wine-glide-webgl2-4328c5`（推 `github`），工作樹 `D:\Downloads\muse-wine-worker\.claude\worktrees\wine-glide-webgl2-4328c5`。
+合併到 `desktop-app` 與發布由領導做。
+
+## 使用者原話（2026-12-23）
+- 「開一個session專門來讓glide  3dfx可以用  把它做齊  轉寫成webgl/webgl2」
+- 「那glide3x.dll可以做齊嗎」「glide3x是我忘了列  但如果我們可以對他翻譯改寫成webgl2會更好」「跟directx一樣  我請leader開一個分支去全部做齊」
+- 「我們不要軟體光柵  要讓runtime jit把idiom抓出來動態改寫做dynarec 去改寫成openg或d3d」
+- 「支援度，availability第一，接著必須優化效率到playable，要趨近天花板速度」
+- 「要有錄影 要有進步的報告，每次進步都要commit, push, deploy」
+- 「我們整個wine的優化跟移植+d3d, opengl, dynarec的overall solution 我希望整個可以盡可能的是一個群體，也就是將來具備可移植性跟持續維護性」
+- 「glide3x一共有多少呢?」（答：D2 用 35、第三方包裝器 45、本實作 92）
+- 「那個顏色不太對  可能R,B對調了」（影片路徑，已修）
+
+限制：不讀不提交 `desktop-app/builtin-secrets.json`；遊戲檔與影片不提交；不載入遊戲資料夾裡第三方 `glide3x.dll`；只停自己開的行程；不強制推送。
+
+## 結構
+- 客體：`wine-native/tools/glide3x-shim/`（薄：呼叫序列化成指令串，`int 0xfa` 敲門）。建置 `python build_glide3x_shim.py <暫存目錄>`，再 `python ../embed_one_shim.py <暫存目錄>/glide3x.dll`。
+- 宿主：`gfx-idiom/glide_forward.js`（所有 Glide 語意；WebGL2）。旗標位址 `0x00f01198`。指令代號兩邊各一份，要同步。
+- 量測：`gfx-idiom/gl-run/`（取樣器跑在專用 Worker；主執行緒不准 `Atomics.wait`）。`FA_GLIDE=0` 關、`FA_GLIDE_TRACE=1` 印指令、`FA_GLIDE_DUMP=<目錄>` 倒 LFB 原始位元組。
+- 驗收：`examples/wine/glide_test.c`（`build_glide_test.py`），24 項像素比對全過。
+
+## 現況
+- 已完成：92 個匯出、端到端 24 項通過、Diablo II `-3dfx -w` 片頭影片畫面正確。
+- 未完成：D2 標題／遊戲內畫面驗證（跳過片頭後 `D2Win.dll+0x79c5` 讀檔失敗中止，原因未定）；產品端 `web/worker_entry.js` 接線；速度對照；含聲音錄影；介面涵蓋表。
+- 依公開 SDK 列函式，本機沒有官方 `glide.h` 核對過；clip 座標模式、NCC 貼圖、深度緩衝的 LFB 讀寫未實測。
+
+## D2 跑法（量測）
+環境：`SAMPLER_APP_LAZY_MB=4 SAMPLER_APP_MAXFILE_MB=8 SAMPLER_APP_MAXTOTAL_MB=64 WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1 SAMPLER_ARGS='["-3dfx","-w"]'`；
+素材 `D:\Downloads\muse-wine-worker\.wine-work\{assets,games/d2}`（唯讀）；執行環境成品用 `tools/build_web_runtime.js <輸出>` 自己建。
+呼叫 `electron.exe <gl-run 絕對路徑> <worker.js> <assets> <exe> <秒> <json>`，`FA_GL_LOG`、`SAMPLER_FRAME_DIR` 指到暫存目錄。
+
+## 陷阱
+- 沒開 `WINE_COOP_SLEEP_YIELD=1`：D2 只生到第二條協作執行緒就空睡，不開視窗。
+- `gl-run` 路徑要絕對：找不到時 Electron 會在使用者桌面彈錯誤框。
+- Bash 的工作目錄會跳回工作樹根目錄，指令先 `cd` 絕對路徑。
+- Python 改檔用 `newline=''`，否則整檔變 CRLF。
+- D2Glide 影片：8888 鎖定但寫 24 位元（`BinkCopyToBuffer` 旗標 2＝R G B）；Bink 只寫有變化的區塊。
+- D2 開窗色彩格式是 RGBA（2）。
