@@ -775,3 +775,7 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - `.wine-work/wine_worker_tier2.js` 是接線前建的；量新碼前用 `build_web_runtime.js` 重建。
 - `uml` 有四支測試要把 `../gpu/*` 轉到 `gpgpu/*/`（改動前就如此）；轉接後三支過，`llvm_vbo_test.js` 因沒有 JSPI 失敗。
 - **範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。** 領導發布清單要含 `uml/llvm_core.js` 與 worker（`m0_run.js`、`x86_jit.js`、`opt_registry.js`）。
+
+**9.26 補：發布回歸（領導 2026-12-24 要求，做到一半因脈絡 29% 交接；下一棒接這項，優先於上面的待辦；期間不要推影響產品的改動）**
+- 已過（基準 `7eaac96a4`，`build_web_runtime.js` 建出）：搜尋／複製／XOR／z-span 改寫、掃描快取、模組快取、間接呼叫防護、間接自我修改、間接取樣、x87 區段與缺口差分、`chain_test`、`opt_registry`；`WINE_OPT=-all` 立方體能跑、校驗一致（取樣器原本不傳 `WINE_OPT`，已補）。立方體關文字前後各兩次（接線前後）：整格 49.0、52.4 → 45.8、37.6 毫秒，沒有變慢（雜訊大）。
+- **未做**：WinQuake 96 格一致性；「索引」那組差分測試（`winewasm` 下沒找到以 index 命名的測試，要向領導確認指哪一支）；魔法少年離線開場到大戰；先前停在需要瀏覽器的 14 支 `.ll` 範例開／關比對（含 SDL2、OpenGL、OpenCL 各看畫面）。
