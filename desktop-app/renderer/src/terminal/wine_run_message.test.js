@@ -1,0 +1,40 @@
+'use strict';
+// 產品端（floating-assistant.js 的 _terminalRunPe）實際送給 Wine 工作執行緒的 run 訊息：翻譯器要開。
+// 直接取原始碼裡的方法執行，用假的 Worker 攔下 postMessage。用法：node wine_run_message.test.js
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const src = fs.readFileSync(path.join(__dirname, '..', 'floating-assistant.js'), 'utf8').replace(/\r\n/g, '\n');
+const a = src.indexOf('    async _terminalRunPe('), b = src.indexOf('    _isElf(b)', a);
+assert(a > 0 && b > a, '找不到 _terminalRunPe');
+let sent = [];
+class FakeWorker {
+    postMessage(m) { sent.push(m); setTimeout(() => this.onmessage({ data: { type: 'end', exitCode: 0 } }), 0); }
+    terminate() {}
+}
+const Host = new Function('FA_WINE_CONSOLE_SRC', 'Worker', 'URL', 'Blob', 'return class {\n' + src.slice(a, b) + '}')(
+    'x', FakeWorker, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }, class {});
+const run = async (subsystem, env) => {
+    const h = new Host();
+    Object.assign(h, {
+        advancedSettings: {}, _peInfo: () => ({ machine: 0x14c, subsystem }), _elfParseArgs: () => ({ args: [], error: null }),
+        _ensureTerminalFsStore: async () => ({ readdirSync: () => [] }), _ensureBashWasmLoaded: async () => ({}),
+        _hydrateReferencedFapMounts: async () => {}, _terminalResolvePath: (c, t) => t, _terminalIsDir: () => false,
+        _terminalSandboxFileBytes: () => new Uint8Array(0), _terminalRegisterAbort: () => () => {}, _terminalSetExit: () => {},
+        _terminalFlushLive: () => {}, _writeBytesToTerminalFs: () => {}, _terminalGuiHost: () => ({ present() {}, drainInput: () => [] }),
+        _pyBridgeGui: async () => ({}), _wineCdromMessage: async () => ({}), _wineLoadTree: async () => ({ files: {}, count: 0, bytes: 0 }),
+    });
+    const session = { cwd: '/work', userExportedEnv: new Map(Object.entries(env)), term: { write: () => {} } };
+    sent = [];
+    await h._terminalRunPe(session, null, 'a.exe', new Uint8Array(8), '', 0, '/work/a.exe');
+    assert.strictEqual(sent.length, 1, '應送出一則 run 訊息');
+    assert.strictEqual(sent[0].type, 'run');
+    return sent[0];
+};
+(async () => {
+    for (const [name, sub] of [['主控台', 3], ['視窗', 2]]) {
+        assert.strictEqual((await run(sub, {})).jit, true, name + '：預設要開翻譯器');
+        assert.strictEqual((await run(sub, { WINE_JIT: '1' })).jit, true, name + '：WINE_JIT=1');
+        assert.strictEqual((await run(sub, { WINE_JIT: '0' })).jit, false, name + '：WINE_JIT=0 要關');
+        console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
+    }
+    process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });

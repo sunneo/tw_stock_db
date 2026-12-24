@@ -162032,6 +162032,8 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live: isGui };
+                // x86→wasm 翻譯器：預設開（沒有它整個程式用直譯執行，慢數十倍）；終端機 export WINE_JIT=0 關閉
+                run.jit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT')) ?? '').trim() !== '0';
                 inputRing = null;
                 if (isGui) {
                     try {   // 環境不支援（沒有跨來源隔離）就退回 postMessage
