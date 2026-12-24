@@ -64,7 +64,7 @@ class CowSync {
   poll(busy) {
     const t0 = Date.now(), st = this.stats; st.polls++; const wrote = [];
     try {
-      for (const d of this.fs.__dirs(this.pre)) { const rel = d.slice(this.pre.length); if (this.done.has('d:' + rel) || this.skip(rel)) continue; this.done.set('d:' + rel, 1); try { this._mkdirs(rel); } catch (e) { this._fail(rel, null, e); } }
+      for (const d of this.fs.__dirs(this.pre)) { const rel = d.slice(this.pre.length); if (this.done.has('d:' + rel) || this.skip(rel)) continue; this.done.set('d:' + rel, 1); this.gone.delete(rel); try { this._mkdirs(rel); } catch (e) { this._fail(rel, null, e); } }
       for (const [k, f] of this.fs.__entries(this.pre)) {
         const rel = k.slice(this.pre.length), ver = f.ino + ':' + (f.ver || 0); if (this.done.get(rel) === ver || this.skip(rel)) continue;
         if (busy && f.size > BIG) { const w = this.wait.get(rel); if (!w || (w.ver !== ver && t0 - w.since < 30000)) { this.wait.set(rel, { ver, since: w ? w.since : t0 }); continue; } }
@@ -73,9 +73,10 @@ class CowSync {
         let b = f.data.subarray(0, f.size); if (this.transform) b = this.transform(rel, b);
         try { const i = rel.lastIndexOf('/'); if (i > 0) this._mkdirs(rel.slice(0, i)); this.store.replaceSync(join(this.base, rel), b); wrote.push([rel, b]); this.gone.delete(rel); } catch (e) { this._fail(rel, b, e); }
       }
+      const rmdirs = [];
       if (this.whiteouts) for (const rel of this.whiteouts) {
-        if (this.gone.has(rel) || this.fs.existsSync(this.pre + rel)) continue; this.gone.add(rel); this.done.delete(rel);
-        try { this.store.unlinkSync(join(this.base, rel)); if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); }
+        if (this.gone.has(rel) || this.fs.existsSync(this.pre + rel)) continue; this.gone.add(rel); this.done.delete(rel); this.done.delete('d:' + rel);
+        try { const cur = this.store.statSync(join(this.base, rel)); if ((cur.mode & 0o170000) === 0o040000) { rmdirs.push(rel); continue; } this.store.unlinkSync(join(this.base, rel)); if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); }
       }
       if (this.store.dirtyCount()) {
         const r = this.store.flush(); st.written += r.written; st.deleted += r.deleted; st.conflicts += r.conflicts.length; st.errors += r.errors.length;
@@ -84,6 +85,7 @@ class CowSync {
           if (bad) { this._fail(rel, b, new Error(bad), true); this.store.dropPath(p); } if (this.provider) this.provider.changed(rel);
         }
       }
+      for (const rel of rmdirs.sort((a, b) => b.length - a.length)) { try { this.store.rmdirSync(join(this.base, rel)); st.deleted++; if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); } }   // 檔案的刪除送出後才輪到資料夾，深的先刪；不是空的就不刪
     } finally { this.last = Date.now(); this.cost = this.last - t0; st.ms += this.cost; }
     return st;
   }
