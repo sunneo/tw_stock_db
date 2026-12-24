@@ -644,11 +644,31 @@
       return idx;
     }
 
+    // 返回快取的槽位址。預設把高位元混進索引（函式進入點多半對齊 16，只取低位元會擠在少數格子）；
+    // jitDisable=chainfix 回到舊行為（只取低位元、不重新發佈），供對照。翻譯器的 dynChain 用同一個算式。
+    cacheSlot(eip) {
+      const x = eip >>> 0, h = this.chainFix() ? (x ^ (x >>> 11)) : x;
+      return this.cacheBase + ((h >>> 0) & (this.cacheEntries - 1)) * 8;
+    }
+    chainFix() {
+      if (this._chainFixSrc !== this.jitDisable) { this._chainFixSrc = this.jitDisable; this._chainFix = !String(this.jitDisable || '').split(',').includes('chainfix'); }
+      return this._chainFix !== false;
+    }
+    // 分派器走到已翻譯的區塊＝返回快取沒中（或被別的進入點蓋掉）：把它放回快取，下次直接串接
+    republish(eip, fn) {
+      const e = this.cacheSlot(eip);
+      if (this.dv.getUint32(e, true) !== (eip >>> 0) || this.dv.getInt32(e + 4, true) !== fn.pubIdx) {
+        this.dv.setUint32(e, eip >>> 0, true);
+        this.dv.setInt32(e + 4, fn.pubIdx, true);
+      }
+    }
+
     setSlot(eip, fn) {
       const idx = this.slotOf(eip);
       this.table.set(idx, fn);
       // 發佈到返回快取（同一個位置後來的會覆蓋；未命中就回分派器，結果仍正確）
-      const e = this.cacheBase + ((eip >>> 0) & (this.cacheEntries - 1)) * 8;
+      const e = this.cacheSlot(eip);
+      if (fn) fn.pubIdx = idx;   // 分派器命中時重新發佈用
       // §2.416 發佈側碰撞計數（僅編譯期、零執行期成本）：publish 總數、evictOther 覆蓋他人入口、republishSame 同入口重發
       const prev = this.dv.getUint32(e, true);
       this.stats.chainPublish = (this.stats.chainPublish || 0) + 1;
@@ -1885,6 +1905,7 @@
           }
           if (f) {
             this.stats.jitCalls++;
+            if (f.pubIdx !== undefined && this.chainFix()) this.republish(eip, f);
             eip = f() >>> 0;
           } else {
             if (f === undefined && this.jit) {
@@ -2003,7 +2024,7 @@
         this.blocks.delete(eip);
         this.hits.delete(eip);
         if (this.table) { const idx = this.slotIdx.get(eip); if (idx !== undefined) this.table.set(idx, null); }
-        const e = this.cacheBase + ((eip >>> 0) & (this.cacheEntries - 1)) * 8;
+        const e = this.cacheSlot(eip);
         if (this.dv.getUint32(e, true) === (eip >>> 0)) this.dv.setUint32(e, 0xffffffff, true);
         evicted++;
       }
