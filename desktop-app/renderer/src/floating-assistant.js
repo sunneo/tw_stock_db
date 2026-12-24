@@ -162402,6 +162402,8 @@ ${sourceTool.handlerScript}
         const env = (k) => String((session.userExportedEnv && session.userExportedEnv.get(k)) || '').trim();
         const dirOrFile = env('WINE_CDROM'), iso = env('WINE_CDROM_ISO'), audio = env('WINE_CDROM_AUDIO'), msg = {};
         const abs = (v) => this._terminalResolvePath(session.cwd, v);
+        // 只在環境變數裡提到的資料夾（例如 /mnt/music）指令列看不到，這裡先掛上；沒掛就會被當成空的
+        const refs = [dirOrFile, iso, audio].filter(Boolean).map(abs); if (refs.length) { try { await this._hydrateReferencedFapMounts(session, fsStore, refs.join(' ')); } catch (_) { /* 掛不上就由下面回報找不到 */ } }
         const cdMount = dirOrFile && ports ? await this._wineOpenMount(session, ports, abs(dirOrFile)) : null;
         if (cdMount) {
             if (!this._terminalIsDir(fsStore, abs(dirOrFile))) throw new Error('WINE_CDROM：資料夾不存在：' + dirOrFile);
