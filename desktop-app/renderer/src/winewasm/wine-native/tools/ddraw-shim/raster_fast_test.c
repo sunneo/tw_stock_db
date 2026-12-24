@@ -4,6 +4,7 @@
 static unsigned long g_flag;
 #define RASTER_HOSTFLAG g_flag
 #define WHY_HOSTFLAG 0ul
+#define GPU_HOSTFLAG 0ul
 #define BATCH_HOSTFLAG 0ul /* 整批介面用 raster_host.test.js 測 */
 static unsigned long dump_call(unsigned long*p);
 #define RASTER_CALL(p) dump_call(p)

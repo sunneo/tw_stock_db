@@ -124,3 +124,14 @@ if (process.argv[2]) {
   }
 }
 console.log('raster_host.test.js OK' + (cases ? `：${cases} 組，${pxAll} 像素，超出容差 ${(100 * pxBad / pxAll).toFixed(4)}%` : ''));
+{ // 客體位址上的宿主旗標不可共用（顯示卡旗標曾和影片解碼器撞在 0x00f011a4，影片因此不播）
+  const fs = require('fs'), path = require('path'), at = new Map();
+  for (const f of ['raster_host.js', 'indeo_host.js', '../gfx-idiom/gl_forward.js', '../gfx-idiom/glide_forward.js'])
+    for (const m of fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/(\w*FLAG_ADDR) = (0x00f0[0-9a-f]{4})/g)) { assert.ok(!at.has(m[2]), `旗標位址重複 ${m[2]}：${at.get(m[2])}、${f} ${m[1]}`); at.set(m[2], f + ' ' + m[1]); }
+  assert.ok(at.size >= 7, '旗標清單');
+  const c = fs.readFileSync(path.join(__dirname, 'tools/ddraw-shim/ddraw_shim.c'), 'utf8'); assert.ok(c.includes('GPU_HOSTFLAG (*(volatile DWORD*)0x00f011b0)') && at.get('0x00f011b0') === 'raster_host.js FLUSH_FLAG_ADDR', '轉接層與宿主的旗標位址要一致');
+  // int 0xfa 的指令代號也不可重複（色彩轉換曾和「清除」都用 SRAC）
+  const ops = new Map(); for (const m of fs.readFileSync(path.join(__dirname, 'raster_host.js'), 'utf8').matchAll(/(\w*MAGIC) = (0x[0-9a-f]{8})/g)) { assert.ok(!ops.has(m[2]), `指令代號重複 ${m[2]}：${ops.get(m[2])}、${m[1]}`); ops.set(m[2], m[1]); }
+  assert.ok(ops.size >= 10 && c.includes('0x00f011b4!=0x45415253u') && at.get('0x00f011b4') === 'raster_host.js CONV_FLAG_ADDR' && ops.get('0x45415253') === 'CONV_MAGIC', '色彩轉換的旗標與代號要和轉接層一致');
+  console.log('旗標位址不重複：' + at.size + ' 個');
+}
