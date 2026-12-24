@@ -1,56 +1,81 @@
-# 交接：Direct3D 由顯示卡畫並直接呈現
+# 交接：Direct3D 由顯示卡畫並直接呈現＋桌面版可玩（第五棒 → 第六棒）
 
 ## 1. 開場提示
-ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。讀本檔全部，跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與正在做哪一項。分支從 `claude/wine-d3d-present-w4-2b5711` 的最新提交切出（工作樹起點不含它就併進來）。回覆繁體中文，最後一行 `WALLS:`。
-使用者原話：「繪圖加速還沒接上去?」「絕對不會有什麼顯示卡的問題」「我們不要軟體光柵  要讓runtime jit把idiom抓出來動態改寫做dynarec 去改寫成openg或d3d」
+ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。讀本檔全部，跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與正在做哪一項。分支從 `claude/wine-d3d-present-w5-7ef9f9` 的最新提交切出（工作樹起點不含它就併進來）。回覆繁體中文，最後一行 `WALLS:`。
 
-## 2. 概況
-目標：真遊戲大戰由顯示卡畫並直接顯示、畫面正確、可合併發布。分支 `claude/wine-d3d-present-w4-2b5711`（已併 `github/desktop-app` `a9fef7840`，推到 `github`；未合併、未發布）。
-- `a95797ce6` 量測工具（gl-run）呈現時每格取出點陣圖。
-- `61ee76566` 產品端直接呈現接線（gui_bitmap → 畫進 @gui 視窗畫布；設定 `terminal.wineRasterGl`、終端機 `export WINE_RASTER_GL=lazy`；預設關）。**尚未在真應用程式驗證。**
-- `b7441abb5` 縮放與來源色鍵搬移改顯示卡（指令 `SRAX`）；修 32 位元清除與呈現紅藍互換。像素測試過（`electron tools/raster-replay/runtime_gl.test.js`），遊戲未實跑。
-- `a4340c870` 內嵌 ddraw.dll 版次 14 與 FA_WINE_CONSOLE_SRC（只重嵌 Wine 那段；`scripts/embed-code-ui.js` 在工作樹缺 `renderer/src/gpu/kernel_gen.js` 會中斷）。
+## 2. 現況
+分支 `claude/wine-d3d-present-w5-7ef9f9`（已推 `github`，未合併、未發布）：
+- `7200fa023` 併入 `github/desktop-app` `ca26e1b0b`（v828）；併後 `runtime_gl.test.js`（GT 720，含內容遺失退路）與 `recorder.test.js` 通過。
+- `4d19f1461` 整包載入遊戲資料夾＋虛擬光碟（`_wine*` 方法、`WINE_CDROM`／`WINE_CDROM_ISO`／`WINE_CDROM_AUDIO`、`terminal.wineMaxLoadMB` 預設 1536、`shims.js` 對 SharedArrayBuffer 檔案不複製）。測試 `renderer/src/terminal/wine_load.test.js`；真實遊戲 619 檔 377.8 MB 經目錄把手與沙盒檔案系統兩條路 sha256 全一致。**桌面版尚未實跑遊戲。** 使用者後來定案改為直接掛 FAP（見第 4 節），這段載入碼留作「沒有 SharedArrayBuffer 時的整包退路」，超限訊息要改成列出檔名與大小。
+- 真桌面版（i5-2320＋GT 720，額度兩次已用完，再開要先告訴領導）：D3D7 立方體畫面正確且走直接呈現；最小化、改大小、移動、蓋 zenity 對話框、關閉後終端機正常。
+  每格約 10 秒（第一次 0.1 fps；第二次畫格時間戳 24.3／39.0／50.9／65.4／74.6 秒）。第二次的 `--disable-3d-apis` **沒有**擋住工作執行緒的 WebGL2（畫格仍是 `gui_bitmap`），所以真桌面版的軟體退路未驗。
 
-實測（本機 i5-2320＋GT 720；第一輪，單次；worker＝上述接線前的計時版）：
-- 同一段劇情（特效段：紅色流星開始到「怎、怎麼會」對話前）：軟體每格 231 毫秒、顯示卡 154；畫圖 35.5→8.1、翻頁含送出 12.0→8.7、清除 1.1→0.1、翻譯器編譯 24→20。兩版該段牆鐘時間相近（約 14 秒），特效跟著時間走。起訖用 2 秒一張截圖與 2 秒一段的計時對齊，誤差約 ±2 秒。指令：`python -I seg.py w4_gpu1 437 449`、`... w4_sw1 438 450`（版本庫根目錄 `D:/Downloads/muse-wine-worker`）。
-- 436–456 秒固定秒數（顯示卡）：每格 103.4（畫圖 5.9、翻頁含呈現 5.8、GetDC 2.5、編譯 9.6）。**固定秒數含對話畫面，不可拿來跨版本比。**
-- 380–416 對話段（顯示卡）：17.5 格／秒；每格 1 次 `GetDC` 整張讀回約 11 毫秒。
-- `Surf_Blt` 整張讀回 4874 次全在開場：320x240→640x480 放大（旗標 0、無色鍵），198 秒後沒有。大戰沒有。
-- 合併／不合併各三次交替（離線重播、每格強制等顯示卡）：中位 6.5/5.8/5.9 對 6.1/6.1/6.1，看不出差別，維持合併。
-- 畫面：顯示卡版特效、對話框、文字、頭像看過，與軟體版同幕一致（目視，未逐像素）。文字前的方框是缺字，原版對照也有。
-- 第二輪（交替順序 顯示卡→軟體，同 worker）同一段劇情：軟體 227.9、顯示卡 132.3（畫圖 35.2→7.3、翻頁含送出 12.2→6.8）。兩輪合計：軟體 231／228，顯示卡 154／132。指令 `seg.py w4_gpu2 437 449`、`seg.py w4_sw2 437 449`。兩邊截圖在共用筆記夾 `wine-d3d4-scripts/battle_{gpu,sw}_round2.png`。
+## 3. 慢因調查（第五棒做到這裡）
+- 程式事實：產品端 `_terminalRunPe` 送出的 `run` 訊息沒有 `jit`；`web/worker_entry.js:449` 翻譯器預設關閉；`tools/x86_sampler.js` 第 24 行註明「Wine 執行期目前沒有開 JIT」。離線量測都用 `SAMPLER_JIT=1`。gl-run 另外開了 `WINE_COOP_PTHREAD=1`、`WINE_COOP_SLEEP_YIELD=1`，產品端也沒帶（終端機只轉 `WINE_RASTER_GL`）。
+- 隱藏視窗量測頁（暫存資料夾的 `bench/`，已複製到共用筆記夾 `wine-d3d5-scripts/`）：發布版 `FA_WINE_CONSOLE_SRC`＋產品端相同的 `run` 訊息跑 `cube_d3d7.exe` 30 秒，四組（即時輸入開／關 × 顯示卡／軟體）都是數秒到十幾秒一格；`Atomics.wait` 呼叫 0 次、`WebAssembly.Module` 只建 4 次（約 15–20 ms）、繪圖累計 41 ms。→ 耗時不在等待、翻譯編譯、繪製。（第一批量測與建置重疊，數字只看趨勢。）
+- 下一步（量測已排隊或已出結果，見本節末「量測結果」）：只加 `jit:true` 重量。若證實：在 `_terminalRunPe` 的 `run` 加 `jit`（建議預設開、終端機 `export WINE_JIT=0` 關），把終端機 `export` 的 `WINE_*` 傳進 `env`（注意 `worker_entry` 只判斷字串真假，值 `0` 要濾掉），協作執行緒兩個開關是否預設開要用遊戲實測決定；改完跑 `regress.sh` 與一次遊戲。
+- 量測結果：（待補）
 
-## 3. 待辦（依序）
-1. （兩輪對照已完成，見上。）顯示卡兩輪差 22 毫秒，原因未查（翻譯器編譯 20 對 17.5，其餘差在客體運算）。
-2. 對話段 `GetDC` 讀回（管理者指定依序評估並附數字，全部未動手）：(a) 只讀會被寫到的區域（用上一格 GetDC 期間變動的矩形預測，超出補讀；結果須與整張讀回逐像素相同。注意：GDI 寫完才知道超出，屆時區域外是舊內容，要想清楚怎麼補）；(b) 畫面沒變就不讀（例如比對本格繪圖指令流與上格相同）；(c) 非同步／送出佇列後立刻開始讀。**不要**用填特殊色再疊上去（會弄壞文字邊緣混色），除非證明結果相同。先量：等顯示卡與搬資料各占多少（`raster_webgl.js` 的 `opts.splitWait`），決定哪個有用。
-3. 用遊戲實跑新轉接層（版次 14）確認開場放大搬移在顯示卡上、`Surf_Blt` 讀回歸零、畫面與軟體一致。
-4. 真 Electron 應用程式驗證接線：獨立 `--user-data-dir`、換預設埠；視窗移動／最小化／改大小／關閉、對話視窗與選單蓋回；無 WebGL2 與內容遺失的退路。node_modules 用 `D:\Downloads\videos-嗨投資-desktop-app\desktop-app\node_modules`（`NODE_PATH`）；要先 `node build-assistant.js`。
-5. 回歸 WinQuake、Diablo；轉接層除錯快照移除（`17a4200d4`，已在分支）一起上。
-6. 回報「建議合併」：檔案清單、開關 `terminal.wineRasterGl`／`WINE_RASTER_GL`、建議預設與理由。
+## 4. 新需求（領導轉述使用者定案，順序固定）
+順序：慢因調查 → **FAP 掛載** → `sync`／範例更新 → **永久保存與三種後端** → 重置。下面是領導訊息的要點，不可縮水。
 
-## 4. 工作方式
-- 第十四棒在主要工作目錄改翻譯器：不改 `x86_jit.js`、`x86_subset.js`、`x87.js`、`x86_sampler.js`、`m0_run.js`；要接線就把改法傳給管理者。`ddraw_shim.c`、`d3d6.inc`、`raster_*`、`worker_entry.js` 歸本線。
-- 絕不讀、不提交 `desktop-app/builtin-secrets.json`；原遊戲目錄唯讀；遊戲檔、錄製檔、貼圖、影片不提交；不安裝套件、不刪 node_modules；只停自己開的行程；腳本先寫成檔案再執行；只跑動到的測試；長工作放背景；命令盡量一分鐘內結束。
-- 模擬鎖 `D:/Downloads/muse-wine-worker/.wine-work/SIM.lock`（`mkdir` 取、`rmdir` 放），每次一輪，量完立刻放。
-- 每步提交並推送到 `github` 的自己分支；合併與發布由管理者做。只寫實測、標機器，未量寫「未量」，歸因要有對照。
+使用者原話（2026-12-24）：「桌面版打不開?怎麼處理」「要傳送進去還是fap可以處理?」「我希望我們的wine可以做到掛載fap」「目前虛擬檔案系統是記憶體嗎，還是可以讓他是基於persistentstorage / indexdb?」「一起做」「我希望可以私有檔案系統, fap, indexdb, terminal的configure跟終端機要有一個重置檔案系統的，用來跟上最新的狀態」「例如examples可能當時是舊的  可以重置，或透過 sync指令」「fap的不要刪  重置只重置terminal裡面的虛擬檔案系統」
 
-## 5. 使用者原話
-- （2026-12-22）「我們不要軟體光柵  要讓runtime jit把idiom抓出來動態改寫做dynarec 去改寫成openg或d3d」「就像即使是跑half-life uplink 在wine on wasm，也要錄製/trace出繪圖，然後改寫。甚至要做到一個橋接driver讓wine那層認為裝置支援d3d, opengl」「我們要讓wine裡面看得懂d3d，而且要優化到趨近直接寫原生」
-- （2026-12-23）「每次進步都要commit, push, deploy」；加速一律要有退路，顯示卡不支援就退回軟體。
-- （2026-12-24）「繪圖加速還沒接上去?」「我們不是有錄很多繪圖指令  可以有個地方先動工?」
-- （2026-12-24, via leader）「如果每一次的繪圖都這麼忙  runtime可以做到定期累積繪圖指令送出?」
-- （2026-12-24, via leader）「為什麼會得到認為是顯卡壓力大的猜測? 這台在很早期很爛的顯卡可以100fps」
-- （2026-12-24, via leader）「絕對不會有什麼顯示卡的問題  目前他連要做到30fps的畫面長出來再去送給顯卡都沒辦法辦到」
-- （2026-12-24, via leader 開場）「我當年是用amd k6-400mhz跑的  可以順暢執行」「目前他連要做到30fps的畫面長出來再去送給顯卡都沒辦法辦到」
-- （2026-12-23, via leader）「甚至要做到一個橋接driver讓wine那層認為裝置支援d3d, opengl」「每次進步都要commit, push, deploy」
+### 4.1 wine 直接掛 FAP
+1. 在 `/mnt/<label>/…` 執行 `wine FT.exe`，FAP 資料夾（含子資料夾）直接是 wine 磁碟目錄，不整包複製；光碟資料夾也能用 FAP 掛成虛擬光碟（`__faVirtualCdrom`／`virtual_media.js`）。
+2. 重用 `terminal/fapfs_core.js`＋`fapfs_transport.js`（SharedArrayBuffer＋worker）同步後端，不另寫。**先查證** wine worker 直接接它會不會互相等待卡死，查清再動工。
+3. 加預讀；現有快取 1 MB 區塊最多 128 塊（128 MB），`game01.dat` 172,021,998 位元組會一直淘汰重讀，wine 掛載要自有額度並量命中率。
+4. 目錄列表、stat、「找不到」在 wine 執行期間快取（遊戲放魔法會反覆找不存在的散檔）；自己寫、增、刪要正確失效。
+5. 寫入沿用既有寫回與衝突檢查，不繞過 FAP 唯讀權限；測試用遊戲複本或唯讀授權，原遊戲目錄不可寫。
+6. 沒有 SharedArrayBuffer 退回整包；超限列出哪個檔、多大。
+驗收：619 檔約 379 MB 經掛載讀出 sha256 一致；子資料夾、檔名大小寫不分、大檔隨機讀；記錄啟動時間、特效段往返次數、命中率；桌面版開到主選單（開視窗前先告訴領導）。
 
-## 6. 交接程序
-跑 low-context-long-run 技能的 worker 守則（ROLE: worker、LEADER 同上、THRESHOLD 30%）；到門檻改寫本檔、提交推送、傳 `HANDOFF READY` 給管理者後停下。不自己開工作階段。
+### 4.2 範例更新（`sync`）
+- 「重新同步」把 `/work/examples` 與內建種子檔更新到目前版本（`FA_PY_EXAMPLES`、`_ensureTerminalFsStore`；先查何時寫入、是否永久保存、升版為何留舊的）。
+- 現有 `sync`（寫回 FAP，`fapfs_core.js`）原行為保留；擴充：先寫回，再比內建檔版本，較新才更新，同版不做事（不能拖慢腳本裡的 `sync`）。
+- 每個內建檔記錄當初寫入的檢查碼：沒改過→更新；改過→保留並列名，加強制選項才更新且先備份；使用者自增檔永不動；使用者刪掉的 `sync` 不補、重置才補；新版移除的沒改過才刪；舊安裝無紀錄→與已知舊版比對，判不出當改過。
+- 印出更新／保留／略過數；Configure 按鈕與 `sync` 共用同一函式。驗收：舊版範例 `sync` 後變新版；六種情況各一測試；既有 `sync` 寫回測試通過。
 
-## 7. 陷阱與捷徑
-- 腳本在共用筆記夾 `wine-d3d4-scripts/`（暫存路徑與工作樹路徑要改成自己的）。`mkprof.sh` 建計時版 worker（含 `Surf_Blt` 種類統計 `BL` 行）。
-- `battle.sh` 一輪約 8 分鐘，走 `gfx-idiom/gl-run`（取樣器一般 node 模式沒有 WebGL2）。
-- 指令魔數 `SRAB` 已是整批三角形；新指令別重用（搬移是 `SRAX`）。
-- 整張清除要同步影子；表面釋放或搬移要先丟棄顯示卡副本（`SRAD`）。
-- 遊戲若快取 `lpSurface` 指標、`Unlock` 後直接寫，偵測不到（本遊戲未查）。
-- `WALLS:` 歷史：模擬鎖等待約 6 分鐘；32 位元紅藍互換由像素測試抓到；`embed-code-ui.js` 缺 `kernel_gen.js`。
+### 4.3 永久保存（和掛載共用檔案層介面，一起設計）
+已確認事實（免重查）：載入上限約在 `floating-assistant.js` 161826 行（`8<<20`、`32<<20`，超過默默略過）；`web/shims.js` 是記憶體 Map；`worker_entry.js` 約 336–388 行每次重建 `/tmp/wineprefix` 與登錄檔並放入 `msg.files`，約 535 行起只在正常結束才寫回；`msg.overlayPersist`／`__wineOverlayExportNow` 有 C 槽匯出還原但終端機沒開，`overlay_bundle.js` 上限單檔 32 MB 合計 64 MB（不適合大型安裝）；翻譯快取已在 IndexedDB（`tcache_store.js`，不要動）。
+1. 分工：遊戲／光碟走 FAP；C 槽、登錄檔、安裝程式走 OPFS（worker `createSyncAccessHandle`）；記憶體只當快取。先看 `sql/wasm_vfs.js`、`sql/wasm_worker.js` 的 OPFS 用法。
+2. 只存相對內建 C 槽的變更（新增、修改、刪除記號），格式帶版本。
+3. 執行中定期寫回，另在關檔與結束寫回；登錄檔也定期落盤。強制終止後重開只能是完整舊版或新版。
+4. 兩個 wine 同時：先定鎖定行為（例：第二個唯讀＋記憶體並明確提示）。
+5. `navigator.storage.persist()`、空間不足處理；匯出、匯入、重設 C 槽指令（重設要使用者明確下令）。
+6. OPFS 不可用退記憶體並提示不會保存。
+7. 啟動時的動態登錄檔修補（字型、光碟、MCI）不可累積寫進永久副本。
+8. 三種後端 OPFS／IndexedDB／FAP 同一介面、同一套測試；沿用 `fapfs_core.js` 同步後端介面，IndexedDB 用 SharedArrayBuffer＋worker 轉同步、固定大小區塊。存放位置在終端機 Configure 選，預設「自動」OPFS→IndexedDB→記憶體；FAP 只有使用者選資料夾才用。畫面顯示目前實際用哪個，退回要說原因。切後端可搬資料，驗證檢查碼前不刪舊的。
+驗收：寫 C 槽檔與登錄值重開仍在；強制終止再開完整；同時執行不損壞；OPFS 不可用正常退回；啟動時間前後對照；用獨立使用者資料目錄。三種後端跑同一套讀寫／重開／強制終止／同時執行測試。
+
+### 4.4 重置檔案系統
+- Configure（⚙ 彈出畫面）與終端機指令都要有、呼叫同一函式；先查有沒有現成重置功能，有就擴充；指令名沿用既有命名習慣，`--help` 寫清兩級。終端機設定介面若 `index.html` 與 `floating-assistant.js` 兩份要兩邊核對；`floating-assistant.js` 內嵌區塊改來源模組再重嵌。
+- 「重新同步」（預設）：寫回未存變更、清 stat／列表／找不到／內容快取、重掛 FAP、內建檔換目前版本；保留使用者檔案、存檔、登錄檔、安裝程式。寫回失敗或衝突就停下列出。
+- 「恢復原始狀態」：清 C 槽與登錄檔變更；要再次確認、列出刪什麼與大小、先提供匯出。wine 執行中兩級都先要求結束程式。
+- **硬性界線**：重置只作用於終端機內部虛擬檔案系統，絕不刪改任何 FAP 內容。`/mnt/<label>` 在刪除／改寫最底層就擋掉，指向 `/mnt` 的符號連結不跟進去。C 槽若使用者選存在 FAP，重置也不刪該資料夾（提示自行處理或換新的空白 C 槽）。範例路徑實際在 FAP 時不更新不刪，只列出略過。記憶體中的 FAP 快取與掛載可清掉重建。
+- 驗收：重置與 `sync` 各路徑（含符號連結、C 槽在 FAP）前後 FAP 資料夾清單與檢查碼完全相同（寫回測試除外）；外部改 FAP 檔後重新同步讀到新內容；重新同步前後使用者資料檢查碼不變；Configure 與指令結果相同。
+
+## 5. 其他未做（原簡報）
+1. 用墊片修訂 14 跑遊戲，確認開場 `Surf_Blt` 讀回歸零；對話段 `GetDC` 整面讀回（第四棒量約 11 ms／格；先用 `opts.splitWait` 分等待與搬資料）。
+2. WinQuake／Diablo 回歸：腳本已備好 `regress.sh <base|new>`（比 `github/desktop-app` 與本分支兩版 `FA_WINE_CONSOLE_SRC`，用 `extract.py` 抽出），**尚未跑**。Diablo 有既有 `0xd6`。
+3. 同一段劇情新舊交替各兩次量純特效段毫秒＋截圖；第四棒那 45–60 ms 額外節省原因仍未知。
+4. 合併建議要等慢因有結論。
+
+## 6. 工作方式與陷阱
+- 不改翻譯器線的 `x86_jit.js`、`x86_subset.js`、`x87.js`、`x86_sampler.js`、`m0_run.js`。
+- 絕不讀不提交 `desktop-app/builtin-secrets.json`；原遊戲目錄唯讀；遊戲檔、影片不提交；不安裝套件、不刪 node_modules；只停自己開的行程。
+- 模擬鎖 `D:/Downloads/muse-wine-worker/.wine-work/SIM.lock`（`mkdir`／`rmdir`），翻譯器線優先；常要等數分鐘，用背景指令排。
+- 工作樹子模組沒初始化（不是缺檔）：嵌入時 `FA_GPGPU_DIR=…/desktop-app/renderer/src/gpgpu FA_STUDIO_DIR=…/renderer/src/studio-lib`（指主工作目錄）。嵌入會順手改到 `FA_STUDIO_LORA_DATA`，用 `keep.py` 還原。
+- `build-assistant.js` 要數分鐘，放背景跑（被切斷會讓 `web-lazy/` 半途缺檔）；要 `NODE_PATH=D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules`。
+- 桌面版驅動：`main.js` 有 `FA_DEBUG_EVAL_FILE` 掛鉤（`window.fa`、`fa._createTerminalForAI`、`fa._runTerminalCommand`）；`FA_BROWSER_CONTROL_PORT` 換埠、`--user-data-dir` 獨立；Wine 資產用本機 http 供應（`terminal.wineAssetsBase`），不要下載。腳本在共用筆記夾 `wine-d3d5-scripts/`。
+- 量測頁的伺服器可能抽到瀏覽器禁用埠（`ERR_UNSAFE_PORT`），重跑即可。
+
+## 7. 使用者原話（歷次）
+- 「繪圖加速還沒接上去?」「絕對不會有什麼顯示卡的問題」「我們不要軟體光柵  要讓runtime jit把idiom抓出來動態改寫做dynarec 去改寫成openg或d3d」
+- （2026-12-22）「就像即使是跑half-life uplink 在wine on wasm，也要錄製/trace出繪圖，然後改寫。甚至要做到一個橋接driver讓wine那層認為裝置支援d3d, opengl」
+- （2026-12-23）「接下來請持續完成，直到可以達到正常運作，順暢的目標。包括魔法少年、diablo , winquake, glquake, diablo 2, half life-uplink 要讓裡面認得d3d, opengl, 並讓不支援3d的，可以用ddraw/d2d的優化去改寫，來達到順暢繪圖的目標 要有錄影 要有進步的報告，每次進步都要commit, push, deploy 碰到reset limit必須寫好handoff, commit, push 接下來都要自動產生接手的任務，不要特別過問」「可以讓他寫好交接後，自己寫，撞到compact的位置也寫交接」
+- （2026-12-24）「為什麼會得到認為是顯卡壓力大的猜測? 這台在很早期很爛的顯卡可以100fps」「如果每一次的繪圖都這麼忙  runtime可以做到定期累積繪圖指令送出?」「兩棒都啟動」「我當年是用amd k6-400mhz跑的  可以順暢執行」「目前他連要做到30fps的畫面長出來再去送給顯卡都沒辦法辦到」「看能不能讓他放魔法找資料夾的事情最小化   因為我們還透過fap串接」「即使沒有fap，全部檔案送進去呢?」「或者這邊應該要做到read ahead」
+- 第 4 節另有今天的掛載／保存／重置原話。
+
+## 8. 交接程序
+low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、傳 `HANDOFF READY` 給領導後停。不自己開工作階段。
