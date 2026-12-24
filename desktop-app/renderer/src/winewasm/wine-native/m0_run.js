@@ -1017,7 +1017,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
           if (!force && Date.now() - coopLast < 40) return false;
           const pend = unix.ctx.coopPending || [];
-          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
+          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0, born: Date.now() }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
           // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
           // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
@@ -1029,6 +1029,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
             if (cand.state !== 'new' && cand.state !== 'runnable') continue;
             if (unix.coopKilled && unix.coopKilled.has(cand.tid)) { cand.state = 'done'; continue; }   // 被 TerminateThread
+            // 剛建立的執行緒：主執行緒沒有阻塞時先讓它跑 100 毫秒（真 Windows 上建立者會接著跑完手上的事）。立刻插進來會撞上遊戲自己的競態：
+            // 魔法少年建立音樂執行緒後，馬上用同一塊全域緩衝組影片路徑，被蓋掉就不播影片（全黑）。主執行緒一等待（force）就照舊立刻跑。
+            if (cand.state === 'new' && !force && Date.now() - cand.born < 100) continue;
             if (cand.sleepUntil && Date.now() < cand.sleepUntil) continue;
             // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
             if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (cand.retryMs || 500)) continue;
