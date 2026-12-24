@@ -8,7 +8,10 @@ j.onRequest(C.open_key, hdr(0, 0, 0), w(U), ok(4)); j.onRequest(C.create_key, hd
 set(8, 'Name', 1, w('中文\0')); set(8, '', 4, new Uint8Array([5, 0, 0, 0])); set(12, 'b', 3, new Uint8Array([9]));
 j.onRequest(C.delete_key_value, hdr(12), w('A'), ok());
 j.onRequest(C.create_key, hdr(0, 1), attr(4, 'Volatile X'), ok(16)); set(16, 'v', 1, w('x')); assert.strictEqual(j.keys.size, 2, '揮發性的不記');
-j.onRequest(C.set_key_value, hdr(12, 1, 2), cat(w('q'), w('x')), { status: 5, reply: new Uint8Array(64) });
+j.onRequest(C.set_key_value, hdr(12, 1, 2), cat(w('q'), w('x')), { status: 0xC0000022, reply: new Uint8Array(64) });
+{ // 建立已存在的機碼：狀態碼 0x40000000 也算成功，代號要跟著換（曾經當成失敗，之後的路徑全錯）
+  const m = new RegJournal(C); m.onRequest(C.open_key, hdr(0, 0, 0), w('\\Registry\\Machine\\Software\\X'), ok(8)); m.onRequest(C.create_key, hdr(0, 0), attr(0, '\\Registry\\Machine'), Object.assign(ok(8), { status: 0x40000000 })); m.onRequest(C.create_key, hdr(0, 0), attr(8, 'Software\\Y'), ok(20)); m.onRequest(C.set_key_value, hdr(20, 1, 2), cat(w('q'), w('x')), ok()); assert.deepStrictEqual([...m.keys.keys()], ['\\registry\\machine\\software\\y']);
+}
 const t = j.apply('user.reg', base); assert(!/"A"=/.test(t) && !/02,03/.test(t) && /"b"=hex\(3\):09/.test(t) && /"C"="c"/.test(t) && /"K"="k"/.test(t) && /@=dword:00000005/.test(t), t); assert(t.includes('[Software\\\\\\x904a\\x6232 \\[x\\]]'), t);
 assert.strictEqual(j.apply('system.reg', base), base, '別的登錄檔不動');
 const k = new RegJournal(C, JSON.parse(JSON.stringify(j))); assert.strictEqual(k.apply('user.reg', base), t, '存了再讀結果相同'); assert.strictEqual(k.dirty, false);

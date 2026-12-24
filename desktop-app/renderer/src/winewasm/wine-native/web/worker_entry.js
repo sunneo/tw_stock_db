@@ -652,7 +652,7 @@ function reportMounts(mounts, syncers, post, msg) {
     post({ type: 'mount_stats', id, stats: o });
     if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') post({ type: 'stderr', text: 'MOUNT ' + id + ' ' + JSON.stringify(o) + '\n' });
   }
-  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' });
+  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') { for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' }); const j = globalThis.__wineRegJournal; if (j) post({ type: 'stderr', text: 'REGISTRY ' + JSON.stringify(Object.assign({ keys: j.keys.size, requests: j.seen }, j.stats)) + '\n' }); }
 }
 
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）

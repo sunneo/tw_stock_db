@@ -23,13 +23,13 @@ class RegJournal {
   _keep(p) { if (p === null || p === undefined) { this.stats.unknown++; return false; } return !this._isVolatile(p.toLowerCase()) && HIVES.some(([, re]) => re.test(p)); }
   /** header＝請求的固定部分、varb＝變長資料、r＝{ status, reply } */
   onRequest(code, header, varb, r) {
-    const op = this.by.get(code); if (op === undefined || r.status) return;
+    const op = this.by.get(code); if (op === undefined) return; this.seen = (this.seen || 0) + 1; if (r.status >>> 0 >= 0x80000000) return;   // 0x40000000（STATUS_OBJECT_NAME_EXISTS）＝機碼本來就有，也是成功
     const h = new DataView(header.buffer, header.byteOffset, header.byteLength), u = (o) => h.getUint32(o, true), out = () => new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.byteLength).getUint32(8, true);
     if (op === 'open_key') { const p = this._path(u(12), u16(varb)); if (p !== null) this.handles.set(out(), p); else this.handles.delete(out()); return; }
     if (op === 'create_key') {
       const v = new DataView(varb.buffer, varb.byteOffset, varb.byteLength), sd = v.getUint32(8, true), nl = v.getUint32(12, true), p = this._path(v.getUint32(0, true), u16(varb.subarray(16 + sd, 16 + sd + nl)));
       if (p === null) { this.handles.delete(out()); this.stats.unknown++; return; } this.handles.set(out(), p);
-      if (u(16) & 1) { if (!this.keys.has(p.toLowerCase())) this.volatile.add(p.toLowerCase()); return; }
+      if (u(16) & 1) { if (!r.status && !this.keys.has(p.toLowerCase())) this.volatile.add(p.toLowerCase()); return; }
       this.volatile.delete(p.toLowerCase()); return;   // 沒有任何值的空機碼不記
     }
     const p = this.handles.get(u(12)); if (!this._keep(p)) return;
