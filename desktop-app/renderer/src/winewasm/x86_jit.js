@@ -563,6 +563,8 @@
     const nullGuard = (sz = 4, need = 1) => {
       if (jitOff('inlineguard')) { emit(op.i32_const(need)); emit(op.i32_const(sz)); emit(op.call(3)); return; }
       const PB = o.protAddr | 0;
+      // op.guard_merge：本指令屬於已整段檢查過的群組 → MG（local FPATH，整數段內沒人用）成立就整個跳過；不成立照原樣逐條檢查（例外仍落在原指令）
+      if (mgMember) { emit(op.local_set(NG)); emit(op.local_get(FPATH)); emit(op.i32_eqz); emit(op.if_void); emit(op.local_get(NG)); }
       const needBad = () => {   // 堆疊頂是 prot byte → bad 布林
         if (need === 3) { emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(3)); emit(op.i32_ne); }
         else { emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_eqz); }
@@ -576,24 +578,27 @@
       emit(op.if_void);
       emit(op.local_get(NG)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop); emit(op.unreachable);
       emit(op.end);
+      if (mgMember) emit(op.end);
       emit(op.local_get(NG));
     };
     // 堆疊頂的客體位址收進 NG，推出「不可存取」布林（不 trap）。nullGuard 與 x87 區段閘門共用。
-    const nullBad = (PB, sz, need, needBad, protBad) => {
+    // lazy：位址超界就不讀 prot 表（整段預檢用；超界位址的頁號可能超出表尾而讓 wasm 自己 trap）
+    const nullBad = (PB, sz, need, needBad, protBad, lazy) => {
       emit(op.local_set(NG));
       emit(op.local_get(NG)); emit(op.i32_const(4096)); emit(op.i32_sub);
       emit(op.i32_const(((o.cacheAddr | 0) - 2 - 4096 - sz) | 0)); emit(op.i32_ge_u);
       if (PP) {
-        protBad(0); emit(op.i32_or);
+        if (lazy) { emit(op.if_i32); emit(op.i32_const(1)); emit(op.else); protBad(0); } else { protBad(0); emit(op.i32_or); }
         if (sz > 1) {
           emit(op.local_get(NG)); emit(op.i32_const(0xfff)); emit(op.i32_and);
           emit(op.i32_const(4096 - sz)); emit(op.i32_gt_u);
           emit(op.if_i32); protBad(sz - 1); emit(op.else); emit(op.i32_const(0)); emit(op.end);
           emit(op.i32_or);
         }
+        if (lazy) emit(op.end);
       }
     };
-    const guardBad = (sz, need) => {
+    const guardBad = (sz, need, lazy) => {
       const PB = o.protAddr | 0;
       const needBad = () => {
         if (need === 3) { emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(3)); emit(op.i32_ne); }
@@ -604,7 +609,71 @@
         emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
         emit(op.i32_load8_u(0)); needBad();
       };
-      nullBad(PB, sz, need, needBad, protBad);
+      nullBad(PB, sz, need, needBad, protBad, lazy);
+    };
+    // op.guard_merge：同一直線段裡以同一基底暫存器（不含索引、段覆寫）做的多次存取，合併成一次範圍檢查。
+    // 只認白名單指令（load／store／push／pop／movi／movrr／gx mov／movx），其他一律結束該段；基底被改寫就結束。
+    const mergeOn = !jitOff('guardmerge') && !jitOff('inlineguard') && (!o.opt || o.opt.enabled('op.guard_merge'));
+    let mgMember = false, mgRun = null;
+    const MG_SPAN = 256, MG_MIN = 3;
+    // 回傳 {base 用到的暫存器, acc: null|{disp,sz,need}, wr: 被寫的暫存器|-1, espAdj}；不認得的指令回 null
+    const mgInfo = (ins) => {
+      const plain = (m) => m && m.k === 'm' && m.index < 0 && !m.gs && !m.fs && m.base >= 0;
+      switch (ins.op) {
+        case 'load': return { base: ins.base, acc: { disp: 0, sz: 4, need: 1 }, wr: ins.d };
+        case 'store': return { base: ins.base, acc: { disp: 0, sz: 4, need: 2 }, wr: -1 };
+        case 'push': return { base: 4, acc: { disp: -4, sz: 4, need: 2 }, wr: -1, esp: -4 };
+        case 'pop': return { base: -1, acc: null, wr: ins.d, esp: 4 };
+        case 'movi': case 'movrr': return { base: -1, acc: null, wr: ins.d };
+        case 'gx': break;
+        default: return null;
+      }
+      if (ins.k === 'movx') {
+        const m = ins.src, wr = ins.d;
+        if (m && m.k === 'm') return plain(m) && ins.size !== 16 ? { base: m.base, acc: { disp: m.disp | 0, sz: 1, need: 1 }, wr } : null;
+        return { base: -1, acc: null, wr };
+      }
+      if (ins.k !== 'mov' || ins.size === 16) return null;
+      const d = ins.dst, src = ins.src, sz = ins.size === 8 ? 1 : 4;
+      if (d.k === 'm') return plain(d) && src.k !== 'm' ? { base: d.base, acc: { disp: d.disp | 0, sz, need: 2 }, wr: -1 } : null;
+      const wr = d.k === 'r' ? d.r : d.k === 'r8' ? d.r & 3 : -2;
+      if (wr === -2) return null;
+      if (src.k === 'm') return plain(src) ? { base: src.base, acc: { disp: src.disp | 0, sz, need: 1 }, wr } : null;
+      return { base: -1, acc: null, wr };
+    };
+    const mgPlan = (instrs, p, end) => {
+      const first = mgInfo(instrs[p]);
+      if (!first || !first.acc) return null;
+      const base = first.base, members = new Set();
+      let esp = 0, lo = 1e9, hi = -1e9, need = 0;
+      for (let q = p; q < end; q++) {
+        const f = mgInfo(instrs[q]);
+        if (!f) break;
+        if (f.acc && f.base === base) {
+          const at = (base === 4 ? esp : 0) + f.acc.disp, nlo = Math.min(lo, at), nhi = Math.max(hi, at + f.acc.sz);
+          if (nhi - nlo > MG_SPAN) break;
+          lo = nlo; hi = nhi; need |= f.acc.need; members.add(q);
+        }
+        if (base === 4 && f.esp) esp += f.esp;
+        if (f.wr === base) break;   // pop／push 只以位移追蹤 esp；直接寫基底（含 pop esp）就停
+      }
+      return members.size >= MG_MIN ? { base, lo, span: hi - lo, need, members, start: p, last: Math.max(...members) } : null;
+    };
+    // 在每條指令翻譯前呼叫：需要時開一段（吐整段預檢），並標記本指令是否是段內成員
+    const mgStep = (instrs, q, end) => {
+      mgMember = false;
+      if (!mergeOn) return;
+      if (mgRun && (mgRun.instrs !== instrs || q < mgRun.plan.start || q > mgRun.plan.last)) mgRun = null;
+      if (!mgRun) {
+        const plan = mgPlan(instrs, q, end);
+        if (!plan) return;
+        mgRun = { instrs, plan };
+        emit(op.local_get(plan.base)); if (plan.lo) { emit(op.i32_const(plan.lo)); emit(op.i32_add); }
+        guardBad(plan.span, plan.need, true); emit(op.i32_eqz); emit(op.local_set(FPATH));
+        if (o.stats) { o.stats.guardMerge = (o.stats.guardMerge || 0) + 1; o.stats.guardMerged = (o.stats.guardMerged || 0) + plan.members.size; }
+        if (o.opt) o.opt.hit('op.guard_merge', 1, 0);
+      }
+      mgMember = mgRun.plan.members.has(q);
     };
     const S = o.stateAddr;
     const chain = !!o.chain;
@@ -4787,13 +4856,50 @@
     };
     const TYSZ = { f32: 4, f64: 8, i32: 4, i16: 2 };
     // 靜態模擬堆疊：回傳可走區段版本的計畫（指令數 n），不足 2 條回 null
-    const x87Plan = (instrs, start, end) => {
+    // op.x87_span：區段版本可以跨過不會出錯的整數指令（mov／lea／add…）。它們與浮點運算元的記憶體位址都在進段時一次檢查，
+    // 所以段內被寫過的暫存器不能再拿來當位址（遇到就在那裡結束）。浮點值因此一直留在 wasm 區域變數裡。
+    const spanOn = !jitOff('x87span') && (!o.opt || o.opt.enabled('op.x87_span'));
+    const spanInfo = (ins) => {
+      const plain = (m) => m && m.k === 'm' && !m.gs && !m.fs;
+      const reg = (x) => (x.k === 'r' ? x.r : x.k === 'r8' ? x.r & 3 : -2);
+      switch (ins.op) {
+        case 'movi': case 'movrr': case 'incdec': return { wr: ins.d };
+        case 'alu': return { wr: ins.alu === 'cmp' ? -1 : ins.d };
+        case 'load': return { wr: ins.d, mem: { k: 'm', base: ins.base, index: -1, scale: 1, disp: 0 }, sz: 4, store: false };
+        case 'store': return { wr: -1, mem: { k: 'm', base: ins.base, index: -1, scale: 1, disp: 0 }, sz: 4, store: true };
+        case 'gx': break;
+        default: return null;
+      }
+      if (ins.k === 'lea') return { wr: ins.d };
+      if (ins.k === 'movx') return ins.src.k !== 'm' ? { wr: ins.d } : plain(ins.src) ? { wr: ins.d, mem: ins.src, sz: 1, store: false } : null;
+      if (ins.size === 16) return null;
+      if (ins.k === 'incdec') return reg(ins.dst) >= 0 ? { wr: reg(ins.dst) } : null;
+      if (ins.k === 'alu') return (ins.dst.k === 'r' && (ins.src.k === 'r' || ins.src.k === 'i') && ins.alu !== 'adc' && ins.alu !== 'sbb') ? { wr: ins.write === false ? -1 : ins.dst.r } : null;
+      if (ins.k !== 'mov') return null;
+      const sz = ins.size === 8 ? 1 : 4;
+      if (ins.dst.k === 'm') return plain(ins.dst) && ins.src.k !== 'm' ? { wr: -1, mem: ins.dst, sz, store: true } : null;
+      if (reg(ins.dst) < 0) return null;
+      if (ins.src.k === 'm') return plain(ins.src) ? { wr: reg(ins.dst), mem: ins.src, sz, store: false } : null;
+      return { wr: reg(ins.dst) };
+    };
+    const x87Plan = (instrs, start, end, flagsOf) => {
       const steps = [], needLoad = [], needEmpty = [], mems = [];
       const st = new Array(8).fill('u');
       let d = 0, dm = 0, em = 0;
+      const written = new Set();
+      const stale = (m) => m && (written.has(m.base) || written.has(m.index));
+      let fpuSteps = 0, keep = 0, keepMems = 0;   // 段尾的整數指令不留在段裡
       for (let q = start; q < end && steps.length < 48; q++) {
         const ins = instrs[q], x = x87Desc(ins);
-        if (!x) break;
+        if (!x) {
+          const f = spanOn && flagsOf ? spanInfo(ins) : null, fl = f ? flagsOf(q) : null;
+          if (!f || fl === null || stale(f.mem)) break;
+          if (f.wr >= 0) written.add(f.wr);
+          if (f.mem) mems.push({ mem: f.mem, sz: f.sz, wr: f.store });
+          steps.push({ ins, x: { t: 'int' }, dm, em, td: d, need: fl });
+          continue;
+        }
+        if (ins.mem && stale(ins.mem)) break;
         const save = st.slice(), sd = d, sdm = dm, sem = em, nl = needLoad.length, ne = needEmpty.length;
         let ok = true;
         const at = (i) => (d + i) & 7;
@@ -4823,9 +4929,11 @@
         if (!ok) { st.splice(0, 8, ...save); d = sd; dm = sdm; em = sem; needLoad.length = nl; needEmpty.length = ne; break; }
         if (ins.mem) mems.push({ mem: ins.mem, sz: TYSZ[x.ty], wr: x.t === 'stm' });
         steps.push(step);
+        fpuSteps++; keep = steps.length; keepMems = mems.length;
         if (x.t === 'fnstsw') break;   // 改 EAX：之後的位址可能依賴它，區段到此為止
       }
-      if (steps.length < 2) return null;
+      steps.length = keep; mems.length = keepMems;
+      if (fpuSteps < 2) return null;
       return { steps, needLoad, needEmpty, mems, dm, em, td: d };
     };
     const f64Exp = (l) => { emit(op.local_get(l)); emit(op.i64_reinterpret_f64); emit(op.i64_const(52)); emit(op.i64_shr_u); emit(op.i32_wrap_i64); emit(op.i32_const(0x7ff)); emit(op.i32_and); };
@@ -5005,6 +5113,7 @@
             break;
           }
           case 'fnstsw': break;   // 寫回之後做
+          case 'int': eaCacheKey = null; emitSafe(t.ins, t.need); eaCacheKey = null; break;
         }
       }
       k32(plan.dm); ls(RUN_DM); k32(plan.em); ls(RUN_EM); k32(plan.td); ls(RUN_TD); k32(n); ls(RUN_K);
@@ -5037,15 +5146,16 @@
       for (let k = 0; k < n; k++) { lg(RUN_K); k32(k); emit(op.i32_eq); emit(op.br_if(k)); }
       emit(op.br(n));                                        // D
       // ---- 逐條路徑（第 k 條起）----
-      for (let k = 0; k < n; k++) { emit(op.end); eaCacheKey = null; emitSafe(steps[k].ins, 0); }
+      for (let k = 0; k < n; k++) { emit(op.end); eaCacheKey = null; emitSafe(steps[k].ins, steps[k].need || 0); }
       emit(op.end);                                          // D
       eaCacheKey = null;
     };
     // 在 instrs[start..end) 開頭嘗試區段版本；回傳處理掉的指令數（0＝沒有）
-    const x87Run = (instrs, start, end) => {
+    const x87Run = (instrs, start, end, flagsOf) => {
       if (!x87RunOn || instrs[start].op !== 'x87') return 0;
-      const plan = x87Plan(instrs, start, end);
+      const plan = x87Plan(instrs, start, end, flagsOf);
       if (!plan) return 0;
+      if (plan.steps.some((t) => t.x.t === 'int')) { if (o.stats) o.stats.x87Span = (o.stats.x87Span || 0) + 1; if (o.opt) o.opt.hit('op.x87_span', 1, 0); }
       x87RunEmit(plan);
       return plan.steps.length;
     };
@@ -5584,11 +5694,14 @@
           eaCacheKey = null;
           if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
           if (x87Skip > 0) { x87Skip--; continue; }
-          const rn = x87Run(csc.instrs, q, upto);
+          const rn = x87Run(csc.instrs, q, upto, (k) => (zFuseSet.has(s0 + k) ? null : liveOut[s0 + k] & writes[s0 + k]));
           if (rn) { x87Skip = rn - 1; continue; }
           const zf = zFuseSet.has(s0 + q); if (zf) zFusedPending = true;
+          mgStep(csc.instrs, q, upto);
           emitSafe(csc.instrs[q], zf ? 0 : liveOut[s0 + q] & writes[s0 + q]);
+          mgMember = false;
         }
+        mgRun = null;
         fxFlush();   // §2.327 node 末端葉（ret/cond/call）前物化
         if (node.pop != null) {
           // ret 葉：[esp-(delta-base)] alias 比對 retFall，相同 br 本層 join，
@@ -5785,10 +5898,15 @@
         const need = liveOut[i] & writes[i];
         if (x87Skip > 0) { x87Skip--; return; }
         if (p < last || sc.end === 'limit') {
-          const rn = x87Run(sc.instrs, p, sc.end === 'limit' ? sc.instrs.length : last);
+          const rn = x87Run(sc.instrs, p, sc.end === 'limit' ? sc.instrs.length : last, (k) => (zFuseSet.has(s0 + k) ? null : liveOut[s0 + k] & writes[s0 + k]));
           if (rn) { x87Skip = rn - 1; return; }
         }
-        if (p < last || sc.end === 'limit') { const zf = zFuseSet.has(i); if (zf) zFusedPending = true; emitSafe(ins, zf ? 0 : need); return; }
+        if (p < last || sc.end === 'limit') {
+          const zf = zFuseSet.has(i); if (zf) zFusedPending = true;
+          mgStep(sc.instrs, p, sc.end === 'limit' ? sc.instrs.length : last);
+          emitSafe(ins, zf ? 0 : need); mgMember = false; return;
+        }
+        mgRun = null;
         fxFlush();   // §2.327 區塊末端（ret/call/jcc/int/hlt/straighten 出口）前物化
         // 末端
         switch (sc.end) {
@@ -6118,7 +6236,7 @@
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
-    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); if (cpu.opt && !cpu.opt.enabled('op.search')) mixStr('-op.search');   // §2.192
+    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); if (cpu.opt && !cpu.opt.enabled('op.search')) mixStr('-op.search'); if (cpu.opt && !cpu.opt.enabled('op.guard_merge')) mixStr('-op.guard_merge'); if (cpu.opt && !cpu.opt.enabled('op.x87_span')) mixStr('-op.x87_span');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
