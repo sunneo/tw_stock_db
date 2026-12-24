@@ -32,12 +32,15 @@ self.addEventListener('message', function start(e) {
     if (process.env.FA_RASTER_PRESENT) {
       const png = require(dir + '/../../wine-native/tools/gui_png.js'), every = +(process.env.FA_RASTER_SHOT_MS || 5000), t0 = Date.now(); let next = 0, c2 = null;
       globalThis.__wineRasterPresent = (canvas) => {
-        const t = Date.now() - t0; if (!canvas || t < next) return; next = t + every;
+        /* 產品端每次呈現要做的事：取出點陣圖（清掉畫布緩衝）。存圖那幾次在存完後才取。 */
+        const take = () => canvas.transferToImageBitmap().close();
+        const t = Date.now() - t0; if (!canvas) return; if (t < next) { take(); return; } next = t + every;
         if (!c2 || c2.width !== canvas.width) c2 = new OffscreenCanvas(canvas.width, canvas.height);
         const g = c2.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0);
         const d = g.getImageData(0, 0, c2.width, c2.height).data, bits = new Uint8Array(d.length);
         for (let i = 0; i < d.length; i += 4) { bits[i] = d[i + 2]; bits[i + 1] = d[i + 1]; bits[i + 2] = d[i]; bits[i + 3] = 255; }
         png.save(process.env.FA_RASTER_PRESENT + '/gpu' + String(Math.round(t / 1000)).padStart(5, '0') + '.png', { sw: c2.width, sh: c2.height, bits }, 1);
+        take();
       };
     }
     const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
