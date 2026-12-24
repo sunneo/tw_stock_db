@@ -220,8 +220,10 @@ static int gpu_blit(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD sw,DWORD sh,
 
 /* ---- 16 位元表面的像素記憶體改用 565 點陣區：GetDC 直接交出裝置內容，不必整張轉換 ---- */
 #define SURF_GUARD 262144
+static Surface *g_lazy;
 static void surf_drop_dib(Surface*s,int keep){
   if(!s->cdc)return;
+  if(g_lazy==s)g_lazy=NULL;
   if(keep)gpu_sync(s);
   gpu_discard(s->pixels,s->pitch*s->h);
   if(keep){ BYTE*p=alloc(s->pitch*s->h+SURF_GUARD); memcpy_(p,s->pixels,s->pitch*s->h+SURF_GUARD); s->pixels=p; }
@@ -242,6 +244,7 @@ static int surf_to_dib(Surface*s){
   s->cdc=dc; s->cdib=dib; s->cold=SelectObject(dc,dib);
   IntersectClipRect(dc,0,0,(int)s->w,(int)s->h); SaveDC(dc);
   return 1; }
+#include "lazy_text.inc"
 
 typedef struct Clipper {
   void **vt; LONG ref; HWND hwnd; void *cliplist; int changed;
@@ -1018,6 +1021,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
     ring(23,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,rn,br,dg_cache_nz,dg_present,0); }
   logmsg("Surf_GetDC\n");
   if(!out)return DDERR_INVALIDPARAMS;
+  if(lazy_begin(s,(DWORD)__builtin_return_address(0))){ dg_cmd_n[5]++; *out=s->cdc; return DD_OK; }
   gpu_sync(s);
   if(s->bpp==16&&!s->dc&&(s->cdc||surf_to_dib(s))){ dg_cmd_n[5]++; *out=s->cdc; return DD_OK; }
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
@@ -1047,7 +1051,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
   Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
-  gpu_sync(s);   /* GetDC 與這裡之間若畫過圖或呈現過，重新標記讓寫入的列會再上傳 */
+  if(g_lazy==s)g_lazy=NULL; else gpu_sync(s);   /* GetDC 與這裡之間若畫過圖或呈現過，重新標記讓寫入的列會再上傳 */
   if(!s->dc&&s->cdc){ RestoreDC(s->cdc,-1); SaveDC(s->cdc); /* 下次 GetDC 拿到和新裝置內容一樣的初始狀態 */
     if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s); return DD_OK; }
 #ifdef SHIM_TRACE

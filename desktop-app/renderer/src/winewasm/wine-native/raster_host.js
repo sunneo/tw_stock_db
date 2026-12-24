@@ -11,7 +11,7 @@ const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：�
 const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
 /* 直接呈現（只有轉接層在 SYNC_FLAG_ADDR 自報 SYNC_MAGIC 時可用）：清除、表面搬移、呈現、丟棄。回 1＝宿主做完，0＝客體自己做 */
 const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415253, DISCARD_MAGIC = 0x44415253;   // 'SRAC'、'SRAK'、'SRAP'、'SRAD'
-const BLIT_MAGIC = 0x58415253;   // 'SRAX'
+const BLIT_MAGIC = 0x58415253, TEXT_MAGIC = 0x54415253;   // 'SRAX'、'SRAT'
 const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
 const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
 // 畫面呈現的 565→X8R8G8B8 整面展開（優化項目 draw.present565）：int 0xfa，eax=魔數 ebx=參數區[來源,來源步距,目的,寬,高]；回傳 eax=1 表示做了
@@ -333,19 +333,22 @@ function gpuDraw(buffer, base, ptr, single) {
 }
 
 /* 轉接層的同步與直接呈現指令。參數（字組）：
- * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1) 3 呼叫端函式名（客體字串，統計用）
+ * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1)／只問顯示卡那份是否較新(2，回 2＝是) 3 呼叫端函式名（客體字串，統計用）
  * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
  * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
  * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標） 9 目的視窗 hwnd
  * SRAD 0 位址 1 長度
- * SRAX（縮放／色鍵搬移）0..3 來源位址 寬 高 pitch 4..7 目的同上 8 bpp 9..12 來源矩形 13..16 目的矩形（x y 寬 高） 17 色鍵（-1＝無） */
+ * SRAX（縮放／色鍵搬移）0..3 來源位址 寬 高 pitch 4..7 目的同上 8 bpp 9..12 來源矩形 13..16 目的矩形（x y 寬 高） 17 色鍵（-1＝無）
+ * SRAT（565 畫面上的文字，反鋸齒照表混色）0..3 濃度圖位址 寬 高 編號（每點 1 位元組：0 不畫，k＝對照表第 k-1 級） 4..6 對照表位址 級數 編號（每級 128 位元組：紅 32、綠 64、藍 32） 7..10 目的位址 寬 高 pitch 11..16 sx sy dx dy 寬 高；編號變了才重傳 */
 function command(op, buffer, base, ptr) {
-  const p = new Int32Array(buffer, base + ptr, op === BLIT_MAGIC ? 18 : 12), u = (i) => p[i] >>> 0;
+  const p = new Int32Array(buffer, base + ptr, op === BLIT_MAGIC ? 18 : op === TEXT_MAGIC ? 17 : 12), u = (i) => p[i] >>> 0;
+  if (op === TEXT_MAGIC) return gpu.text(buffer, base, { addr: u(0), w: p[1], h: p[2], id: u(3) }, { addr: u(4), n: p[5], id: u(6) }, { addr: u(7), w: p[8], h: p[9], pitch: p[10] }, p[11], p[12], p[13], p[14], p[15], p[16]) ? 1 : 0;
   if (op === BLIT_MAGIC) {
     const surf = (i) => ({ addr: u(i), w: p[i + 1], h: p[i + 2], pitch: p[i + 3] });
     return gpu.blit(buffer, base, surf(0), surf(4), p[8], [p[9], p[10], p[11], p[12]], [p[13], p[14], p[15], p[16]], p[17]) ? 1 : 0;
   }
   if (op === FLUSH_MAGIC) {
+    if (p[2] === 2) return gpu.ahead(u(0), u(1)) ? 2 : 1;   // 只問：顯示卡那份是不是比客體新（不讀回）
     const g = gpu.stats, n = g.colorReads + g.zReads;
     gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1));
     let why = ''; for (let a = base + u(3), m = new Uint8Array(buffer), i = 0; u(3) && i < 40 && m[a + i]; i++) why += String.fromCharCode(m[a + i]);
@@ -422,7 +425,7 @@ function attach(cpu) {
       }
       cpu.S[0] = done; return undefined;
     }
-    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC)) {
+    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC || op === TEXT_MAGIC)) {
       let r = 0;
       if (gpu) {
         try { r = command(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); if (gpu.gl.isContextLost()) throw new Error('WebGL 內容遺失'); }

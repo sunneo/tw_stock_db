@@ -231,7 +231,8 @@ async function runConsole(msg, post) {
   ];
   // 缺 DLL：啟動前先列出來；執行中找過卻沒有的，等程式沒開出視窗就結束時再說
   const lowDll = new Map(Object.keys(dllTree2).filter((k) => !k.includes('/')).concat(Object.keys(dllTree)).map((k) => [k.toLowerCase(), k])), inCDrive = (n) => ['system32/', 'system/', ''].some((d) => { try { return fs.existsSync('/tmp/wineprefix/drive_c/windows/' + d + n) || !!(cSaved && cSaved.ov.stat('windows/' + d + n)); } catch (_) { return false; } });
-  const findDll = (n) => { const k = lowDll.get(n); return k ? dllTree2[k] || dllTree[k] : inCDrive(n); };
+  const appLow = new Map(appTop.concat(Object.keys(shimInj.files)).map((k) => [k.toLowerCase(), k]));   // exe 旁邊的 DLL 與內建轉接層
+  const findDll = (n) => { const k = lowDll.get(n); if (k) return dllTree2[k] || dllTree[k]; const x = appLow.get(n); if (x && shimInj.files[x]) return shimInj.files[x]; return !!x || inCDrive(n); };
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
   const fontOff = msg.env && msg.env.WINE_FONTS === '0';
