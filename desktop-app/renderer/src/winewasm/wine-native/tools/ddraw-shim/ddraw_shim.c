@@ -379,6 +379,13 @@ static void ensure_present_timer(HWND target){
     PFN_SetTimer pST=u32?(PFN_SetTimer)GetProcAddress(u32,"SetTimer"):0;
     if(pST&&pST(target,0xDDA0,250,(void*)present_timer))dg_timer_hwnd=target; }
 }
+/* 宿主在 0x00f011a4 寫魔數時，565 整面展開交給 ../raster_host.js（優化項目 draw.present565）；回 0＝宿主不做，照原迴圈。 */
+static int present565_host(DWORD *rgb, Surface *s){
+  volatile DWORD q[5]; DWORD r;
+  if(*(volatile DWORD*)0x00f011a4!=0x43415253u)return 0;
+  q[0]=(DWORD)s->pixels; q[1]=s->pitch; q[2]=(DWORD)rgb; q[3]=s->w; q[4]=s->h;
+  __asm__ volatile("int $0xfa":"=a"(r):"a"(0x43415253u),"b"((DWORD)q):"memory","cc");
+  return r==1; }
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
 static void present(Surface *s){
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
@@ -466,7 +473,7 @@ static void present(Surface *s){
       if(s->bpp==8&&!skip_expand){ int i; for(i=0;i<256;i++){ DWORD e=pal[i];
         lut[i]=((e&0xFF)<<16)|(((e>>8)&0xFF)<<8)|((e>>16)&0xFF); } }
       if(s->bpp==8&&!skip_expand){ lut[0]=0; expand8(rgb,s,lut); }
-      else for(y=0;y<s->h;y++){ DWORD *dst=rgb+y*s->w;
+      else if(!(s->bpp==16&&present565_host(rgb,s)))for(y=0;y<s->h;y++){ DWORD *dst=rgb+y*s->w;
         if(s->bpp==32){ DWORD *src=(DWORD*)(s->pixels+y*s->pitch);
           for(x=0;x<s->w;x++)dst[x]=src[x];
         } else if(s->bpp==16){ const WORD *src=(const WORD*)(s->pixels+y*s->pitch); /* 565 */

@@ -1,4 +1,5 @@
 'use strict';
+const { rangeCheck } = require('../opt_registry.js');
 /* ddraw 轉接層的三角形由宿主繪製（客體每像素要跑數百個指令，宿主直接畫快兩個數量級，不需顯示卡）。
  * 開關：attach 在客體位址 0x00f0119c 寫魔數；轉接層看到才改用本檔。
  * 敲門：int 0xfa，eax=魔數 ebx=參數區位址；回傳 eax=通過深度測試的像素數。
@@ -8,6 +9,8 @@ const FLAG_ADDR = 0x00f0119c;
 const PARAM_WORDS = 46;
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
 const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
+// 畫面呈現的 565→X8R8G8B8 整面展開（優化項目 draw.present565）：int 0xfa，eax=魔數 ebx=參數區[來源,來源步距,目的,寬,高]；回傳 eax=1 表示做了
+const CONV_MAGIC = 0x43415253, CONV_FLAG_ADDR = 0x00f011a4;   // 'SRAC'
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
 const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
@@ -258,8 +261,37 @@ function pv(buffer, base, paramPtr) {
 const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
 
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
+let conv = null;
+function useConv(memory) {
+  conv = null;
+  try { if (memory) conv = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(require('./conv565_kernel.js')), (c) => c.charCodeAt(0))), { env: { memory } }).exports.conv565; } catch (e) { stats.convError = String(e && e.message || e); }
+  return !!conv;
+}
+// 目的範圍：Wine 的資料堆整片帶執行權限（rangeCheck 寫入時會一律拒絕），這裡改看「可寫」與「沒有已知的自我修改頁」；
+// 若該處真的有翻譯過的區塊，分派器每次進入前比對原始位元組，仍會發現。
+function writeCheck(cpu, addr, bytes) {
+  const why = rangeCheck(cpu, addr, bytes, false);
+  if (why) return why;
+  for (let p = addr >>> 12, last = (addr + bytes - 1) >>> 12; p <= last; p++) {
+    if (cpu.pageProt && !(cpu.prot[p] & 2)) return 'prot';
+    if (cpu.smcPages && cpu.smcPages.has(p)) return 'code';
+  }
+  return null;
+}
+// 回傳字串＝退回原因（客體照原迴圈做），null＝已做
+function present565(cpu, q) {
+  if (!conv) return 'no-kernel';
+  const dv = cpu.dv, src = dv.getUint32(q, true), pitch = dv.getUint32(q + 4, true), dst = dv.getUint32(q + 8, true), w = dv.getUint32(q + 12, true), h = dv.getUint32(q + 16, true);
+  if (!w || !h || w > 8192 || h > 8192) return 'size';
+  const why = rangeCheck(cpu, src, (h - 1) * pitch + w * 2, false) || writeCheck(cpu, dst, w * h * 4);
+  if (why) return why;
+  conv(src, pitch, dst, w, h);
+  return null;
+}
 function attach(cpu) {
-  const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); } };
+  const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true); } };
+  if (cpu.opt && !cpu.faPresentReg) { cpu.faPresentReg = true; cpu.opt.register({ id: 'draw.present565', kind: 'draw', site: 'hostcall', example: 'patterns/scene3d_overlay2d' }); }
+  if (cpu.memory && cpu.dv && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useConv(cpu.memory);
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
@@ -267,6 +299,15 @@ function attach(cpu) {
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
+    if (vec === 0xfa && op === CONV_MAGIC) {
+      let done = 0;
+      if (!cpu.opt || cpu.opt.enabled('draw.present565')) {
+        const why = present565(cpu, cpu.S[3] >>> 0);
+        if (why) { if (cpu.opt) cpu.opt.fallback('draw.present565', why); }
+        else { done = 1; if (cpu.opt) cpu.opt.hit('draw.present565', 1, 0); }
+      }
+      cpu.S[0] = done; return undefined;
+    }
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
     let n = 0; const t0 = performance.now();
     try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
@@ -280,4 +321,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); return rs(eip, budget); };
 }
 
-module.exports = { attach, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
