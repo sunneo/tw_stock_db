@@ -196,8 +196,9 @@ function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點�
   ox = fround(vx + (nx + 1) * 0.5 * vw); oy = fround(vy + (1 - ny) * 0.5 * vh); oz = fround(minz + z / w * (maxz - minz)); ow = 1 / w;
   return true;
 }
-let cap = 0, VX, VC, VS, VO;
-function batch(buffer, base, paramPtr) {
+let cap = 0, VX, VC, VS, VO, TI, TB, tcap = 0;
+/* 整批的前半段（轉換頂點、剔除、外框），軟體與顯示卡共用。回傳三角形數（TI＝頂點索引三個一組、TB＝x0 x1 y0 y1），-1＝貼圖座標超出範圍 */
+function prepare(buffer, base, paramPtr) {
   views(buffer, base); const q = paramPtr >>> 2; setup(q);
   const vp = u32[q + 46], st = u32[q + 47] >>> 2, nv = u32[q + 48], ip = u32[q + 49] >>> 1, n = u32[q + 50], type = i32[q + 51];
   const co = i32[q + 52], to = i32[q + 53], so = i32[q + 54], tl = i32[q + 55], cull = i32[q + 56], sh = i32[q + 57];
@@ -215,9 +216,10 @@ function batch(buffer, base, paramPtr) {
   if (g_kind) for (let i = 0; i < n; i++) {
     const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
     const u = VX[k * 5 + 3] * g_tw, v = VX[k * 5 + 4] * g_th;
-    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return 0xFFFFFFFF;
+    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return -1;
   }
-  let px = 0; const step = type === 4 ? 3 : 1;
+  if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
+  let nt = 0; const step = type === 4 ? 3 : 1;
   for (let i = 0; i + 2 < n; i += step) {
     let a = i, b = i + 1, c = i + 2;
     if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
@@ -229,13 +231,39 @@ function batch(buffer, base, paramPtr) {
     const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(g_sw, Math.trunc(Math.max(ax, bx, cx)) + 1);
     const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
     if (x0 >= x1 || y0 >= y1) continue;
-    stats.tris++;
+    TI[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TB[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
+  }
+  return nt;
+}
+function batch(buffer, base, paramPtr) {
+  const nt = prepare(buffer, base, paramPtr);
+  if (nt < 0) return 0xFFFFFFFF;
+  stats.tris += nt;
+  let px = 0;
+  for (let t = 0; t < nt; t++) {
+    const a = TI[t * 3], b = TI[t * 3 + 1], c = TI[t * 3 + 2], x0 = TB[t * 4], x1 = TB[t * 4 + 1], y0 = TB[t * 4 + 2], y1 = TB[t * 4 + 3];
+    const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
     if (kernel) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]); continue; }
     px += tri(x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]);
   }
   return px;
+}
+
+/* ---- 顯示卡（raster_webgl.js）：把一次繪圖整理成「頂點陣列＋三角形清單＋狀態字組」 ---- */
+function collect(buffer, base, paramPtr, single) {
+  views(buffer, base); const q = paramPtr >>> 2;
+  if (!single) {
+    const nt = prepare(buffer, base, paramPtr);
+    if (nt < 0) return null;
+    let nv = 0; for (let i = 0; i < nt * 3; i++) if (TI[i] >= nv) nv = TI[i] + 1;
+    return { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };
+  }
+  setup(q);
+  const vx = new Float32Array(15), vc = new Uint32Array(3), vs = new Uint32Array(3);
+  for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5]], i * 5); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
+  return { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
 }
 
 /* ---- 頂點緩衝轉換（eax=PV_MAGIC）：與 ddraw_shim.c 的 vb_transform 一致 ----
@@ -283,4 +311,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); return rs(eip, budget); };
 }
 
-module.exports = { attach, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

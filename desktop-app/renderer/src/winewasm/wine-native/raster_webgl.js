@@ -1,0 +1,366 @@
+'use strict';
+/* ddraw 轉接層的三角形改由顯示卡（WebGL2）畫。頂點轉換、剔除、外框仍用 raster_host.js 的 collect()（與軟體同一套座標），
+ * 貼圖取樣、混合、透明度測試在著色器用整數照軟體算式做；畫面與深度緩衝在顯示卡上，客體記憶體是另一份，兩邊用影子比對同步：
+ *   畫之前：客體寫過的列上傳；flush()：顯示卡畫過的範圍讀回客體記憶體。
+ * 同步時機（mode）：'each'＝每次繪圖後立刻讀回（客體不必配合，一定正確）；'lazy'＝呼叫端在客體要讀寫緩衝前呼叫 flush()。
+ * 任何不支援或出錯回 null，呼叫端要先 flush() 再走軟體。 */
+
+const VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aColor; layout(location=2) in vec4 aSpec; layout(location=3) in vec2 aUV;
+uniform vec2 uSize;
+out vec4 vColor; out vec3 vSpec; out vec2 vUV; out float vZ;
+void main(){ vColor=aColor.bgra*255.0; vSpec=aSpec.bgr*255.0; vUV=aUV; vZ=aPos.z; gl_Position=vec4(aPos.xy/uSize*2.0-1.0,0.0,1.0); }`;
+
+const FS = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D;
+in vec4 vColor; in vec3 vSpec; in vec2 vUV; in float vZ;
+uniform usampler2D uTex; uniform ivec2 uDim;
+uniform int uKind,uClampU,uClampV,uLinear,uUseTex,uAMode,uBlend,uATest,uARef,uAFunc,uOut;
+out vec4 oColor;
+int d255(int x){ return (x+1+(x>>8))>>8; }
+void main(){
+  ivec4 c=clamp(ivec4(floor(vColor+0.0005)),0,255);
+  int r=c.r,g=c.g,b=c.b,al=c.a;
+  if(uUseTex!=0){
+    ivec4 t=ivec4(255);
+    if(uKind!=0){
+      ivec2 top=uDim<<16, m=uDim-1;
+      int u=int(vUV.x*float(uDim.x)*65536.0), v=int(vUV.y*float(uDim.y)*65536.0);
+      if(uClampU!=0) u=clamp(u,0,top.x);
+      if(uClampV!=0) v=clamp(v,0,top.y);
+      if(uLinear!=0){
+        if(uClampU==0) u&=top.x-1;
+        if(uClampV==0) v&=top.y-1;
+        u-=32768; v-=32768;
+        int fu=(u>>8)&255, fv=(v>>8)&255;
+        ivec2 i0=ivec2(u>>16,v>>16);
+        ivec2 a=clamp(i0,ivec2(0),m), z=clamp(i0+1,ivec2(0),m);
+        int w11=(fu*fv)>>8, w10=fu-w11, w01=fv-w11, w00=256-fu-fv+w11;
+        t=(ivec4(texelFetch(uTex,a,0))*w00+ivec4(texelFetch(uTex,ivec2(z.x,a.y),0))*w10
+          +ivec4(texelFetch(uTex,ivec2(a.x,z.y),0))*w01+ivec4(texelFetch(uTex,z,0))*w11+128)>>8;
+      }else{
+        ivec2 i=ivec2(u>>16,v>>16);
+        i.x= uClampU!=0 ? min(i.x,m.x) : (i.x&m.x);
+        i.y= uClampV!=0 ? min(i.y,m.y) : (i.y&m.y);
+        t=ivec4(texelFetch(uTex,i,0));
+      }
+    }
+    if(uAMode==1) al=t.a; else if(uAMode==2) al=d255(t.a*al);
+    if(uUseTex==1){ r=d255(t.r*r); g=d255(t.g*g); b=d255(t.b*b); } else { r=t.r; g=t.g; b=t.b; }
+  }
+  ivec3 sp=clamp(ivec3(floor(vSpec+0.0005)),0,255);
+  r=min(255,r+sp.r); g=min(255,g+sp.g); b=min(255,b+sp.b);
+  if(uATest!=0){
+    if(uAFunc==1 || (uAFunc==2&&!(al<uARef)) || (uAFunc==3&&al!=uARef) || (uAFunc==4&&!(al<=uARef))
+      || (uAFunc==5&&!(al>uARef)) || (uAFunc==6&&al==uARef) || (uAFunc==7&&!(al>=uARef))) discard;
+  }
+  if(uBlend==3){ r=d255(r*al); g=d255(g*al); b=d255(b*al); al=d255(al*al); }
+  gl_FragDepth=clamp(vZ,0.0,1.0);
+  if(uOut==16){
+    /* 565：不混合與疊加時先照軟體截位，再交給顯示卡；透明混合保留 8 位元 */
+    /* 565：不混合時照軟體截位；混合時保留 8 位元交給顯示卡進位（軟體是「8 位元相加再截位」，實測這樣最接近） */
+    if(uBlend!=0) oColor=vec4(float(r),float(g),float(b),float(al))/255.0;
+    else oColor=vec4(float(r>>3)/31.0,float(g>>2)/63.0,float(b>>3)/31.0,float(al)/255.0);
+  }else oColor=vec4(float(b),float(g),float(r),float(al))/255.0;
+}`;
+
+const QUAD_VS = `#version 300 es
+void main(){ gl_Position=vec4(float((gl_VertexID<<1)&2)*2.0-1.0, float(gl_VertexID&2)*2.0-1.0, 0.0, 1.0); }`;
+const Z_UP_FS = `#version 300 es
+precision highp float; uniform sampler2D uSrc;
+void main(){ gl_FragDepth=texelFetch(uSrc,ivec2(gl_FragCoord.xy),0).r; }`;
+const Z_DOWN_FS = `#version 300 es
+precision highp float; precision highp int; uniform highp sampler2D uSrc; out vec4 o;
+void main(){ uint b=floatBitsToUint(texelFetch(uSrc,ivec2(gl_FragCoord.xy),0).r); o=vec4(float(b&255u),float((b>>8)&255u),float((b>>16)&255u),float(b>>24))/255.0; }`;
+
+function createRenderer(opts) {
+  const host = opts.host || require('./raster_host.js');
+  const gl = opts.gl || (opts.canvas || (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(16, 16) : null))
+    ?.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  if (!gl) return null;
+  const mode = opts.mode || 'each';
+  const now = () => performance.now();
+  const stats = { draws: 0, tris: 0, rejected: 0, texUploads: 0, texBytes: 0, colorUploads: 0, zUploads: 0, zClears: 0, colorReads: 0, zReads: 0, uploadRows: 0, readRows: 0,
+    uploadMs: 0, drawMs: 0, readMs: 0, errors: 0, lastError: null, renderer: '' };
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  stats.renderer = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('著色器編譯失敗：' + gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('著色器連結失敗：' + gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+    return { p, u };
+  }
+  const prog = program(VS, FS), zUp = program(QUAD_VS, Z_UP_FS), zDown = program(QUAD_VS, Z_DOWN_FS);
+  const emptyVao = gl.createVertexArray(), vao = gl.createVertexArray(), vbo = gl.createBuffer(), ibo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  for (const [loc, size, type, norm, off] of [[0, 3, gl.FLOAT, false, 0], [1, 4, gl.UNSIGNED_BYTE, true, 12], [2, 4, gl.UNSIGNED_BYTE, true, 16], [3, 2, gl.FLOAT, false, 20]]) {
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, norm, 28, off);
+  }
+  gl.disable(gl.DITHER);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+  const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  let vdata = new ArrayBuffer(28 * 1024), vf = new Float32Array(vdata), vu = new Uint32Array(vdata);
+
+  function makeTex(internal, w, h) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    return t;
+  }
+  const colors = new Map(), depths = new Map(), textures = new Map(), fbos = new Map();
+  const dummy = makeTex(gl.RGBA8UI, 1, 1);   // 沒貼圖時也要綁一張整數貼圖（取樣器型別要相符，也避免綁到畫面本身）
+
+  /* 影子：客體記憶體與顯示卡上次一致時的內容。回傳客體改過的列範圍 */
+  function diffRows(s, mem) {
+    const rowW = s.rowBytes >>> 2, cur = new Uint32Array(mem.buffer, mem.byteOffset + s.addr, rowW * s.h), old = s.shadow32;
+    const n = cur.length;
+    let a = 0; while (a < n && cur[a] === old[a]) a++;
+    if (a === n) return null;
+    let b = n - 1; while (cur[b] === old[b]) b--;
+    return [(a / rowW) | 0, ((b / rowW) | 0) + 1];
+  }
+  function newSurface(kind, addr, w, h, rowBytes) {
+    const s = { kind, addr, w, h, rowBytes, size: rowBytes * h, shadow: new Uint8Array(rowBytes * h), gpu: null, fresh: true };
+    s.shadow32 = new Uint32Array(s.shadow.buffer, 0, s.size >>> 2);
+    return s;
+  }
+  const union = (r, x0, y0, x1, y1) => r ? [Math.min(r[0], x0), Math.min(r[1], y0), Math.max(r[2], x1), Math.max(r[3], y1)] : [x0, y0, x1, y1];
+
+  function uploadColor(s, mem) {
+    const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
+    if (!rows) return;
+    if (s.gpu) { readColor(s, mem.buffer, mem.byteOffset, rows); }   // 兩邊都寫過：先讀回顯示卡沒被蓋掉的部分
+    const [y0, y1] = s.fresh ? rows : (diffRows(s, mem) || rows);
+    s.fresh = false;
+    s.shadow.set(mem.subarray(s.addr + y0 * s.rowBytes, s.addr + y1 * s.rowBytes), y0 * s.rowBytes);
+    gl.bindTexture(gl.TEXTURE_2D, s.tex);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, s.rowBytes / (s.bpp >>> 3));
+    if (s.bpp === 16) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, s.w, y1 - y0, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, new Uint16Array(s.shadow.buffer, y0 * s.rowBytes));
+    else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, s.w, y1 - y0, gl.RGBA, gl.UNSIGNED_BYTE, s.shadow, y0 * s.rowBytes);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    stats.colorUploads++; stats.uploadRows += y1 - y0;
+  }
+  function uploadDepth(s, mem) {
+    const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
+    if (!rows) return;
+    if (s.gpu) readDepth(s, mem.buffer, mem.byteOffset, rows);
+    const [y0, y1] = s.fresh ? rows : (diffRows(s, mem) || rows);
+    s.fresh = false;
+    s.shadow.set(mem.subarray(s.addr + y0 * s.rowBytes, s.addr + y1 * s.rowBytes), y0 * s.rowBytes);
+    const f = new Float32Array(s.shadow.buffer, y0 * s.rowBytes, (y1 - y0) * s.w);
+    let same = true; const v = f[0]; for (let i = 1; i < f.length; i++) if (f[i] !== v) { same = false; break; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(0, y0, s.w, y1 - y0); gl.depthMask(true);
+    if (same && v >= 0 && v <= 1) { gl.clearDepth(v); gl.clear(gl.DEPTH_BUFFER_BIT); stats.zClears++; }
+    else {   // 一般內容：經 R32F 貼圖用全螢幕三角形寫進深度
+      gl.bindTexture(gl.TEXTURE_2D, s.stage);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, s.w, y1 - y0, gl.RED, gl.FLOAT, f);
+      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.disable(gl.BLEND);
+      gl.viewport(0, 0, s.w, s.h); gl.useProgram(zUp.p); gl.bindVertexArray(emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      stats.zUploads++; stats.uploadRows += y1 - y0;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+  }
+
+  /* 讀回：把顯示卡畫過的範圍寫回客體記憶體與影子；skip＝客體已改寫、不可蓋掉的列 */
+  let scratch = new Uint8Array(1 << 16);
+  const room = (n) => { if (scratch.length < n) scratch = new Uint8Array(n * 2); return scratch; };
+  function readColor(s, buffer, base, skip) {
+    const d = s.gpu; if (!d) return; s.gpu = null;
+    const t0 = now();
+    const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
+    const px = room(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const bytes = s.bpp >>> 3, out16 = new Uint16Array(s.shadow.buffer), mem = new Uint8Array(buffer, base);
+    for (let j = 0; j < h; j++) {
+      const y = y0 + j;
+      if (skip && y >= skip[0] && y < skip[1]) {   // 這列客體也寫過：只收顯示卡畫過、客體沒動的像素
+        const cur = new Uint8Array(buffer, base + s.addr + y * s.rowBytes, s.rowBytes);
+        for (let i = 0; i < w; i++) {
+          const o = (x0 + i) * bytes, so = y * s.rowBytes + o;
+          let guestSame = true; for (let k = 0; k < bytes; k++) if (cur[o + k] !== s.shadow[so + k]) { guestSame = false; break; }
+          if (guestSame) putPixel(s, out16, so, px, (j * w + i) * 4, cur, o);
+        }
+        continue;
+      }
+      let so = y * s.rowBytes + x0 * bytes;
+      if (s.bpp === 16) { let o = so >>> 1; for (let i = 0, p = j * w * 4; i < w; i++, p += 4) out16[o++] = ((px[p] >> 3) << 11) | ((px[p + 1] >> 2) << 5) | (px[p + 2] >> 3); }
+      else s.shadow.set(px.subarray(j * w * 4, (j + 1) * w * 4), so);
+      mem.set(s.shadow.subarray(so, so + w * bytes), s.addr + so);
+    }
+    stats.colorReads++; stats.readRows += h; stats.readMs += now() - t0;
+  }
+  function putPixel(s, out16, so, px, p, cur, o) {
+    if (s.bpp === 16) { out16[so >>> 1] = ((px[p] >> 3) << 11) | ((px[p + 1] >> 2) << 5) | (px[p + 2] >> 3); cur[o] = s.shadow[so]; cur[o + 1] = s.shadow[so + 1]; }
+    else for (let k = 0; k < 4; k++) { s.shadow[so + k] = px[p + k]; cur[o + k] = px[p + k]; }
+  }
+  function readDepth(s, buffer, base, skip) {
+    const d = s.gpu; if (!d) return; s.gpu = null;
+    const t0 = now();
+    const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.packFbo);
+    gl.viewport(0, 0, s.w, s.h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(x0, y0, w, h);
+    gl.useProgram(zDown.p); gl.bindVertexArray(emptyVao); gl.bindTexture(gl.TEXTURE_2D, s.tex); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.SCISSOR_TEST);
+    const px = room(w * h * 4);
+    gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const mem = new Uint8Array(buffer, base);
+    for (let j = 0; j < h; j++) {
+      const y = y0 + j, so = y * s.rowBytes + x0 * 4;
+      if (skip && y >= skip[0] && y < skip[1]) continue;   // 客體重寫的深度列以客體為準
+      s.shadow.set(px.subarray(j * w * 4, (j + 1) * w * 4), so);
+      mem.set(s.shadow.subarray(so, so + w * 4), s.addr + so);
+    }
+    stats.zReads++; stats.readRows += h; stats.readMs += now() - t0;
+  }
+
+  function flush(buffer, base, what) {
+    for (const s of colors.values()) if (s.gpu) readColor(s, buffer, base);
+    if (what !== 'color') for (const s of depths.values()) if (s.gpu) readDepth(s, buffer, base);
+  }
+  const overlaps = (s, addr, len) => s.addr < addr + len && addr < s.addr + s.size;
+  /* 同一段記憶體換了尺寸或格式：先讀回舊的再丟掉 */
+  function evict(addr, len, keep, buffer, base) {
+    for (const map of [colors, depths]) for (const [k, s] of map) {
+      if (s === keep || !overlaps(s, addr, len)) continue;
+      if (s.gpu) (s.kind === 'c' ? readColor : readDepth)(s, buffer, base);
+      gl.deleteTexture(s.tex); if (s.stage) gl.deleteTexture(s.stage);
+      for (const f of [s.fbo, s.packFbo]) if (f) gl.deleteFramebuffer(f);
+      if (s.packTex) gl.deleteRenderbuffer(s.packTex);
+      map.delete(k);
+      for (const [fk, f] of fbos) if (f.c === s || f.z === s) { gl.deleteFramebuffer(f.fbo); fbos.delete(fk); }
+    }
+  }
+  function colorSurface(buffer, base, addr, w, h, pitch, bpp) {
+    const key = addr + '/' + w + '/' + pitch + '/' + bpp;
+    let s = colors.get(key);
+    if (s && s.h >= h) return s;
+    evict(addr, pitch * h, null, buffer, base);
+    s = newSurface('c', addr, w, h, pitch); s.bpp = bpp;
+    s.tex = makeTex(bpp === 16 ? gl.RGB565 : gl.RGBA8, w, h);
+    s.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('畫面緩衝不完整');
+    colors.set(key, s); return s;
+  }
+  function depthSurface(buffer, base, addr, w, h) {
+    const key = addr + '/' + w;
+    let s = depths.get(key);
+    if (s && s.h >= h) return s;
+    evict(addr, w * 4 * h, null, buffer, base);
+    s = newSurface('z', addr, w, h, w * 4);
+    s.tex = makeTex(gl.DEPTH_COMPONENT32F, w, h); s.stage = makeTex(gl.R32F, w, h);
+    s.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, s.tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    s.packFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, s.packFbo);
+    s.packTex = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, s.packTex); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, s.packTex);
+    depths.set(key, s); return s;
+  }
+  function target(c, z) {
+    if (!z) return c.fbo;
+    const key = c.addr + '/' + c.w + '/' + c.rowBytes + ':' + z.addr;
+    let f = fbos.get(key);
+    if (f && f.c === c && f.z === z) return f.fbo;
+    f = { c, z, fbo: gl.createFramebuffer() };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, c.tex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, z.tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('畫面＋深度緩衝不完整');
+    fbos.set(key, f); return f.fbo;
+  }
+
+  /* 貼圖快取：位址＋格式當鍵，內容（含每列填充）改變才重新解碼上傳 */
+  function texture(mem, buffer, base, addr, pitch, kind, w, h) {
+    const len = pitch * h;
+    for (const s of colors.values()) if (s.gpu && overlaps(s, addr, len)) readColor(s, buffer, base);   // 拿畫過的畫面當貼圖
+    const key = addr + '/' + pitch + '/' + kind + '/' + w + '/' + h;
+    let t = textures.get(key);
+    const cur = new Uint32Array(mem.buffer, mem.byteOffset + addr, len >>> 2);
+    if (t) { const old = t.shadow; let i = 0; while (i < cur.length && cur[i] === old[i]) i++; if (i === cur.length) return t.tex; }
+    else {
+      if (textures.size >= 512) { const [k, v] = textures.entries().next().value; gl.deleteTexture(v.tex); textures.delete(k); }
+      t = { tex: makeTex(gl.RGBA8UI, w, h), shadow: new Uint32Array(len >>> 2) }; textures.set(key, t);
+    }
+    t.shadow.set(cur);
+    const out = new Uint8Array(w * h * 4);
+    const u16 = new Uint16Array(t.shadow.buffer), u32 = t.shadow;
+    for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+      const c = host.texel(kind, u16, u32, ((y * pitch) >>> 1) + x, ((y * pitch) >>> 2) + x);
+      out[o] = c >>> 16; out[o + 1] = c >>> 8; out[o + 2] = c; out[o + 3] = c >>> 24;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, out);
+    stats.texUploads++; stats.texBytes += out.length;
+    return t.tex;
+  }
+
+  /** buffer/base＝客體記憶體；d＝raster_host.collect() 的結果；paramPtr 同軟體路徑。畫好回 true，不支援回 null（未改任何像素）。 */
+  function draw(buffer, base, paramPtr, d, single) {
+    if (gl.isContextLost()) return null;
+    const p = new Int32Array(buffer, base + paramPtr, single ? 46 : 72);
+    const fb = p[0] >>> 0, pitch = p[1], bpp = p[2], zp = p[3] >>> 0, zfn = p[4], zwr = p[5], kind = p[8], tw = p[9], th = p[10], sw = p[42];
+    if (!d.nt) return true;
+    let x0 = sw, y0 = 1 << 30, x1 = 0, y1 = 0;
+    for (let t = 0; t < d.nt * 4; t += 4) { if (d.tb[t] < x0) x0 = d.tb[t]; if (d.tb[t + 1] > x1) x1 = d.tb[t + 1]; if (d.tb[t + 2] < y0) y0 = d.tb[t + 2]; if (d.tb[t + 3] > y1) y1 = d.tb[t + 3]; }
+    if (x0 >= x1 || y0 >= y1) return true;
+    const h = single ? y1 : p[57];
+    if ((bpp !== 16 && bpp !== 32) || pitch <= 0 || (pitch & 3) || pitch < sw * (bpp >>> 3) || sw <= 0 || sw > maxTex || h > maxTex
+      || (kind && (tw > maxTex || th > maxTex || (p[7] & 3) || p[7] <= 0))) { stats.rejected++; return null; }
+    const mem = new Uint8Array(buffer, base);
+    let t0 = now();
+    const c = colorSurface(buffer, base, fb, sw, h, pitch, bpp);
+    const z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
+    if (z && z.h < c.h) { stats.rejected++; return null; }
+    uploadColor(c, mem); if (z) uploadDepth(z, mem);
+    const tex = kind ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th) : null;
+    const fbo = target(c, z);
+    stats.uploadMs += now() - t0; t0 = now();
+
+    if (d.nv * 28 > vdata.byteLength) { vdata = new ArrayBuffer(d.nv * 56); vf = new Float32Array(vdata); vu = new Uint32Array(vdata); }
+    for (let i = 0, o = 0, v = 0; i < d.nv; i++, o += 7, v += 5) {
+      vf[o] = d.vx[v]; vf[o + 1] = d.vx[v + 1]; vf[o + 2] = d.vx[v + 2]; vu[o + 3] = d.vc[i]; vu[o + 4] = d.vs[i]; vf[o + 5] = d.vx[v + 3]; vf[o + 6] = d.vx[v + 4];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, c.w, c.h);
+    gl.useProgram(prog.p);
+    const u = prog.u;
+    gl.uniform2f(u.uSize, c.w, c.h); gl.uniform2i(u.uDim, tw || 1, th || 1);
+    gl.uniform1i(u.uKind, kind); gl.uniform1i(u.uClampU, p[11]); gl.uniform1i(u.uClampV, p[12]); gl.uniform1i(u.uLinear, p[13]);
+    gl.uniform1i(u.uUseTex, p[14]); gl.uniform1i(u.uAMode, p[15]); gl.uniform1i(u.uBlend, p[16]);
+    gl.uniform1i(u.uATest, p[17]); gl.uniform1i(u.uARef, p[18]); gl.uniform1i(u.uAFunc, p[19]); gl.uniform1i(u.uOut, bpp);
+    gl.bindTexture(gl.TEXTURE_2D, tex || dummy);
+    const blend = p[16];
+    if (!blend) gl.disable(gl.BLEND);
+    else { gl.enable(gl.BLEND); if (blend === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE); }
+    if (z) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(zfn === 4 ? gl.LEQUAL : zfn === 2 ? gl.LESS : gl.ALWAYS); gl.depthMask(!!zwr); }
+    else gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(vdata, 0, d.nv * 28), gl.STREAM_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.ti.subarray(0, d.nt * 3), gl.STREAM_DRAW);
+    gl.drawElements(gl.TRIANGLES, d.nt * 3, gl.UNSIGNED_INT, 0);
+    gl.depthMask(true);
+    const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
+    c.gpu = union(c.gpu, cx0, cy0, cx1, cy1);
+    if (z && zwr) z.gpu = union(z.gpu, cx0, cy0, cx1, cy1);
+    stats.draws++; stats.tris += d.nt; stats.drawMs += now() - t0;
+    if (mode === 'each') { readColor(c, buffer, base); if (z) readDepth(z, buffer, base); }
+    return true;
+  }
+
+  return { draw, flush, stats, gl, mode, finish() { const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
+}
+
+module.exports = { createRenderer };
