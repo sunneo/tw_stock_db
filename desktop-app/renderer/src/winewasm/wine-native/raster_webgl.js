@@ -133,6 +133,11 @@ function createRenderer(opts) {
     ?.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
   if (!gl) return null;
   const mode = opts.mode || 'each';
+  /* 對照實驗用（tools/raster-replay/exp_page.js），產品路徑不設：noDraw、noUpload、scissor1、trivial、readMode='px'|'none' */
+  const exp = opts.exp || {};
+  let lastColor = null;
+  const syncPx = () => { if (lastColor) { gl.bindFramebuffer(gl.FRAMEBUFFER, lastColor.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, onePx); stats.pxSyncs = (stats.pxSyncs || 0) + 1; } };
+  const skipRead = (s) => { if (!exp.readMode) return false; s.gpu = null; if (exp.readMode === 'px') syncPx(); return true; };
   const now = () => performance.now();
   const stats = { draws: 0, tris: 0, rejected: 0, texUploads: 0, texBytes: 0, colorUploads: 0, zUploads: 0, zClears: 0, colorReads: 0, zReads: 0, uploadRows: 0, readRows: 0,
     uploadMs: 0, drawMs: 0, readMs: 0, errors: 0, lastError: null, renderer: '' };
@@ -157,7 +162,10 @@ function createRenderer(opts) {
   stats.fast = fast; stats.programs = 0; stats.compileMs = 0; stats.zFallbacks = 0;
   const programs = new Map();
   /* st＝STATE_NAMES 順序的狀態值；不特化時狀態仍是 uniform */
+  let trivialProg = null;
   function drawProgram(zpos, st) {
+    if (exp.trivial) return trivialProg || (trivialProg = program('#version 300 es\nlayout(location=0) in vec3 aPos; uniform vec2 uSize; void main(){ gl_Position=vec4(aPos.xy/uSize*2.0-1.0,0.0,1.0); }',
+      '#version 300 es\nprecision mediump float; out vec4 o; void main(){ o=vec4(0.5); }'));
     const key = (zpos ? 1 : 0) + (fast.spec ? ':' + st.join(',') : '');
     let p = programs.get(key);
     if (p) return p;
@@ -211,6 +219,7 @@ function createRenderer(opts) {
   const union = (r, x0, y0, x1, y1) => r ? [Math.min(r[0], x0), Math.min(r[1], y0), Math.max(r[2], x1), Math.max(r[3], y1)] : [x0, y0, x1, y1];
 
   function uploadColor(s, mem) {
+    if (exp.noUpload) return;
     if (mode === 'lazy' && !s.fresh && !s.stale) return;
     s.stale = false;
     const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
@@ -227,6 +236,7 @@ function createRenderer(opts) {
     stats.colorUploads++; stats.uploadRows += y1 - y0;
   }
   function uploadDepth(s, mem) {
+    if (exp.noUpload) return;
     if (mode === 'lazy' && !s.fresh && !s.stale) return;
     s.stale = false;
     const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
@@ -260,7 +270,7 @@ function createRenderer(opts) {
     const t = now(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, onePx); stats.waitMs = (stats.waitMs || 0) + now() - t;
   }
   function readColor(s, buffer, base, skip) {
-    const d = s.gpu; if (!d) return; s.gpu = null;
+    const d = s.gpu; if (!d || skipRead(s)) return; s.gpu = null;
     waitGpu(s.fbo);
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
@@ -307,7 +317,7 @@ function createRenderer(opts) {
     else for (let k = 0; k < 4; k++) { s.shadow[so + k] = px[p + k]; cur[o + k] = px[p + k]; }
   }
   function readDepth(s, buffer, base, skip) {
-    const d = s.gpu; if (!d) return; s.gpu = null;
+    const d = s.gpu; if (!d || skipRead(s)) return; s.gpu = null;
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.packFbo);
@@ -428,7 +438,8 @@ function createRenderer(opts) {
     const z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
     if (z && z.h < c.h) { stats.rejected++; return null; }
     uploadColor(c, mem); if (z) uploadDepth(z, mem);
-    const tex = kind ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th) : null;
+    lastColor = c;
+    const tex = kind && !exp.noUpload ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th) : null;
     const fbo = target(c, z);
     stats.uploadMs += now() - t0; t0 = now();
 
@@ -464,7 +475,12 @@ function createRenderer(opts) {
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(vdata, 0, d.nv * 28), gl.STREAM_DRAW);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.ti.subarray(0, d.nt * 3), gl.STREAM_DRAW);
-    gl.drawElements(gl.TRIANGLES, d.nt * 3, gl.UNSIGNED_INT, 0);
+    if (exp.scissor1) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1); }
+    let tq = null;   // exp.timerExt＝EXT_disjoint_timer_query_webgl2：只計這次繪圖本身
+    if (exp.timerExt) { tq = gl.createQuery(); gl.beginQuery(exp.timerExt.TIME_ELAPSED_EXT, tq); }
+    if (!exp.noDraw) gl.drawElements(gl.TRIANGLES, d.nt * 3, gl.UNSIGNED_INT, 0);
+    if (tq) { gl.endQuery(exp.timerExt.TIME_ELAPSED_EXT); (stats.queries || (stats.queries = [])).push(tq); }
+    if (exp.scissor1) gl.disable(gl.SCISSOR_TEST);
     gl.depthMask(true);
     if (hw && tex) gl.bindSampler(0, null);   // 深度讀回用同一個貼圖單元，不能留著線性取樣
     const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
@@ -475,7 +491,14 @@ function createRenderer(opts) {
     return true;
   }
 
-  return { draw, flush, stats, gl, mode, finish() { const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
+  /* 把最後畫的畫面直接貼到畫布（不讀回） */
+  function present() {
+    if (!lastColor) return;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, lastColor.fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, lastColor.w, lastColor.h, 0, lastColor.h, lastColor.w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  }
+
+  return { draw, flush, present, syncPx, stats, gl, mode, finish() { const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
 }
 
 module.exports = { createRenderer };
