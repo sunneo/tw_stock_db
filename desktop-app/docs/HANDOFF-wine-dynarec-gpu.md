@@ -643,3 +643,22 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - `prot_test`、`shared_map_test` 本機配不到記憶體、`safety_test` 兩項逾時：改動前就如此。
 - 模擬鎖 `.wine-work/SIM.lock` 和顯示卡線輪流，常要等 5～10 分鐘。
 - 工具指令裡不要用 `rm -f $變數/*`（會被安全檢查整條拒絕）。
+
+### 9.23 量測工具與產品端啟動設定的差異（2026-12-24，只讀程式得出，未實跑驗證）
+
+產品端指 `desktop-app/renderer/src/floating-assistant.js:162034` 送出的啟動訊息，只有 `base/exe/exeName/args/files/extraDlls/cwd/screen/live`。以下路徑的 `winewasm/` 指 `desktop-app/renderer/src/winewasm/`。
+
+| 項目 | 量測工具（`x86_sampler.js:849` 加本線腳本） | 產品端 | 依據 |
+|---|---|---|---|
+| `jit` | `SAMPLER_JIT=1` → `true` | 沒送 → 關（直譯） | `wine-native/m0_run.js:673`、`web/worker_entry.js:441` |
+| `jitThreshold` | 未設 → 50 | 未設 → 50 | `m0_run.js:674` |
+| `jitDeferInstr`／`jitDeferThreshold` | 未設 → 250／500 | 同左（開翻譯器後才有作用） | `m0_run.js:676-677` |
+| `jitEnable` | 未設 → `tiered,regpromo,lazyflags` | 同左 | `m0_run.js:680` |
+| `accel` | `M1_ACCEL` 未設 → 關 | 未送 → 關 | `m0_run.js:119`、`m0_run.js:1223` |
+| `tcache`（翻譯快取） | Node 沒有 IndexedDB，只在記憶體；`SAMPLER_TCACHE` 未設 | `jit` 開時預設持久化到 IndexedDB | `web/worker_entry.js:420-431` |
+| `WINE_COOP_PTHREAD`／`WINE_COOP_SLEEP_YIELD` | `1`／`1`（`.wine-work/ft.sh`） | 沒有 `env` → 關 | `web/worker_entry.js:124-125`、`m0_run.js:986` |
+| `WINEDLLOVERRIDES` | `dsound=native;ddraw=native` | 未設，由內嵌轉接層注入時補上 | `web/worker_entry.js:175`、`:380` |
+| `WINEDEBUG` | `err+all,warn+module` | 未設 | `.wine-work/ft.sh` |
+| `screen`／原生畫面 | 未設 `SAMPLER_SCREEN` → 無 `screen`，原生畫面關 | GUI 程式送 `[1024,768]` → 預設開 `createwindow` | `m0_run.js:434-440`、`floating-assistant.js:162034` |
+
+影響：開翻譯器後產品端仍和量測不同的是多執行緒排程器、原生畫面模式、翻譯快取持久化、除錯輸出量。本文件所有格數都是「離線量測，翻譯器開啟」，不代表產品已達到。
