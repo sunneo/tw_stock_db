@@ -126168,6 +126168,9 @@ class FloatingAssistant {
                 elfPageProt: true,
                 // Windows 主控台程式（.exe）的 Wine 資產網址（結尾要有 /；空字串＝預設的 wspi-wasm-assets）。只收 http／https。
                 wineAssetsBase: '',
+                // Windows 程式的 Direct3D 由顯示卡畫並直接顯示：'auto'（預設）能用就用；'off' 一律軟體繪圖。沒有 WebGL2 或執行中內容遺失會自動退回軟體。
+                // 終端機 export WINE_RASTER_GL=0（關）／lazy（開）可單次覆蓋。
+                wineRasterGl: 'auto',
             },
         };
     }
@@ -127631,6 +127634,7 @@ class FloatingAssistant {
             elfMemMB: Number.isFinite(Number(raw.elfMemMB)) && Number(raw.elfMemMB) >= 8 && Number(raw.elfMemMB) <= 2048 ? Math.round(Number(raw.elfMemMB)) : defaults.elfMemMB,
             elfPageProt: typeof raw.elfPageProt === 'boolean' ? raw.elfPageProt : defaults.elfPageProt,
             wineAssetsBase: typeof raw.wineAssetsBase === 'string' && /^https?:\/\//.test(raw.wineAssetsBase.trim()) ? raw.wineAssetsBase.trim() : '',
+            wineRasterGl: raw.wineRasterGl === 'off' ? 'off' : 'auto',
             wineMaxLoadMB: Number.isFinite(Number(raw.wineMaxLoadMB)) && Number(raw.wineMaxLoadMB) >= 64 && Number(raw.wineMaxLoadMB) <= 8192 ? Math.round(Number(raw.wineMaxLoadMB)) : 1536,
             // tw_stock_db客製: 2026-11-20 bash 執行環境的來源與下載（見 _bashSettings）
             bashSource: ['auto', 'imported', 'custom', 'jsdelivr', 'backup'].includes(raw.bashSource) ? raw.bashSource : 'auto',
@@ -162116,7 +162120,9 @@ ${sourceTool.handlerScript}
         };
         const guiWindow = async (m) => {
             if (globalThis.WINE_GUI_DEBUG) console.log('[wine-gui] window', m.hwnd.toString(16), m.gone ? 'gone' : [m.x, m.y, m.w, m.h].join(','), 'framed', guiFramed.has(m.hwnd));
+            if (!m.gone) guiGone.delete(m.hwnd);
             if (m.gone) {   // 視窗已銷毀
+                guiGone.add(m.hwnd);
                 guiRects.delete(m.hwnd); guiFramed.delete(m.hwnd);
                 const own = guiWins.get(m.hwnd), pop = guiPopups.get(m.hwnd), tgt = pop ? guiWins.get(pop.target) : null;
                 guiPopups.delete(m.hwnd);
@@ -162144,6 +162150,25 @@ ${sourceTool.handlerScript}
                 await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: guiFitWidth(m.w), height: guiFitHeight(m.w, m.h) }, session);
                 await this._pyBridgeGui('add', { id: g.id, parent: 'root', node: { id: g.node, kind: 'canvas', width: m.w, height: m.h, ime: true } }, session);
             }
+        };
+        // 直接呈現的整格畫面（顯示卡路徑，gui_bitmap）：畫進該視窗的畫布；之後的 GDI 髒矩形照順序蓋在上面
+        const guiGone = new Set();   // 已銷毀的視窗：遲到的畫面不可把它重開
+        const guiBitmap = async (m) => {
+            const bmp = m.bitmap;
+            try {
+                let g = guiWins.get(m.hwnd);
+                if (!g && guiGone.has(m.hwnd)) return;
+                if (!g) {
+                    const r = guiRects.get(m.hwnd), known = !!(r && r.w > 1 && r.h > 1);
+                    g = await guiOpen(m.hwnd, known ? r.w : m.w, known ? r.h : m.h, known);
+                    g.ox = known ? r.x : m.x; g.oy = known ? r.y : m.y;
+                }
+                if (g.closed) return;
+                const dx = g.fixed ? m.x - g.ox : 0, dy = g.fixed ? m.y - g.oy : 0;
+                if (!g.fixed && (g.canvas.width !== m.w || g.canvas.height !== m.h)) { g.canvas.width = m.w; g.canvas.height = m.h; }
+                g.ctx.drawImage(bmp, dx, dy, m.w, m.h);
+                await guiPresent(g);
+            } finally { bmp.close(); }
         };
         const guiFrame = async (m) => {
             if (globalThis.WINE_GUI_DEBUG) { let nz = 0; const d = m.rgba; for (let i = 0; i < d.length; i += 4) if (d[i] | d[i + 1] | d[i + 2]) nz++; console.log('[wine-gui] flush', m.hwnd.toString(16), 'dirty', m.x, m.y, m.w, m.h, 'surface', m.sw + 'x' + m.sh, 'nonblack', nz); }
@@ -162234,6 +162259,13 @@ ${sourceTool.handlerScript}
             }
         };
         let guiChain = Promise.resolve(), sawOut = false;
+        // 主執行緒跟不上時只留每個視窗最新的一張整格畫面；中間若插了 GDI 畫面或視窗變動就不合併，維持先後順序
+        let guiBmpPending = null;
+        const guiQueueBitmap = (m, onError) => {
+            if (guiBmpPending && guiBmpPending.m.hwnd === m.hwnd) { guiBmpPending.m.bitmap.close(); guiBmpPending.m = m; return; }
+            const slot = guiBmpPending = { m };
+            guiChain = guiChain.then(() => { if (guiBmpPending === slot) guiBmpPending = null; return guiBitmap(slot.m); }).catch(onError);
+        };
         // CD audio 頁面端（HANDOFF 2.157）：worker 的 {type:'cd_audio'} 原本沒有接收端、PCM 被丟棄。
         // 對映 audio_host stream_*（id 固定 wine-cdaudio）；audioChain 保證 open→queue→pause 順序。
         let audioChain = Promise.resolve(), cdAudioOpen = false;
@@ -162260,8 +162292,9 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'stderr') w(m.text !== undefined ? m.text : errDec.decode(m.bytes, { stream: true }), true);   // worker_entry 的 FDBG/CD_AUDIO 統計走 {text}，資產錯誤走 {bytes}
                     else if (m.type === 'progress') { const pct = Math.floor(100 * m.done / m.total); if (pct !== lastPct && pct % 20 === 0) { lastPct = pct; session.term.write('\x1b[2m[wine 資產 ' + pct + '%]\x1b[0m\r\n'); } }
                     else if (m.type === 'file') { this._wineWriteBack(session, fsStore, filename, m.path, m.bytes); wrote = true; }
-                    else if (m.type === 'gui_window') guiChain = (sawOut = true, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
-                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'gui_bitmap') { sawOut = true; guiQueueBitmap(m, (err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)); }
+                    else if (m.type === 'gui_window') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
@@ -162270,6 +162303,11 @@ ${sourceTool.handlerScript}
                 run.jit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT')) ?? '').trim() !== '0';
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
                 for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
+                if (isGui) {
+                    const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_RASTER_GL')) ?? '').trim() || (term.wineRasterGl === 'off' ? '0' : 'lazy');
+                    if (v !== '0') { (run.env = run.env || {}).WINE_RASTER_GL = 'lazy'; run.rasterPresent = true; }
+                }
                 Object.assign(run, cdromMsg);   // 虛擬光碟
                 if (exePath) run.exePath = exePath;
                 inputRing = null;

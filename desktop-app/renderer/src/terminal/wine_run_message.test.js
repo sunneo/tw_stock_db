@@ -12,10 +12,10 @@ class FakeWorker {
 }
 const Host = new Function('FA_WINE_CONSOLE_SRC', 'Worker', 'URL', 'Blob', 'return class {\n' + src.slice(a, b) + '}')(
     'x', FakeWorker, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }, class {});
-const run = async (subsystem, env) => {
+const run = async (subsystem, env, adv) => {
     const h = new Host();
     Object.assign(h, {
-        advancedSettings: {}, _peInfo: () => ({ machine: 0x14c, subsystem }), _elfParseArgs: () => ({ args: [], error: null }),
+        advancedSettings: adv || {}, _peInfo: () => ({ machine: 0x14c, subsystem }), _elfParseArgs: () => ({ args: [], error: null }),
         _ensureTerminalFsStore: async () => ({ readdirSync: () => [] }), _ensureBashWasmLoaded: async () => ({}),
         _hydrateReferencedFapMounts: async () => {}, _terminalResolvePath: (c, t) => t, _terminalIsDir: () => false,
         _terminalSandboxFileBytes: () => new Uint8Array(0), _terminalRegisterAbort: () => () => {}, _terminalSetExit: () => {},
@@ -34,8 +34,12 @@ const run = async (subsystem, env) => {
         assert.strictEqual((await run(sub, {})).jit, true, name + '：預設要開翻譯器');
         assert.strictEqual((await run(sub, { WINE_JIT: '1' })).jit, true, name + '：WINE_JIT=1');
         assert.strictEqual((await run(sub, { WINE_JIT: '0' })).jit, false, name + '：WINE_JIT=0 要關');
-        assert.strictEqual((await run(sub, {})).env, undefined, name + '：沒有 export 就不帶 env');
-        assert.deepStrictEqual((await run(sub, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0', OTHER: 'x' })).env, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0' }, name + '：只轉交執行器設定');
+        const base = sub === 2 ? { WINE_RASTER_GL: 'lazy' } : undefined;   // 視窗程式預設由顯示卡畫 Direct3D
+        assert.deepStrictEqual((await run(sub, {})).env, base, name + '：沒有 export 時的 env');
+        assert.strictEqual((await run(sub, {})).rasterPresent, sub === 2 ? true : undefined, name + '：直接呈現');
+        assert.strictEqual((await run(sub, { WINE_RASTER_GL: '0' })).env, undefined, name + '：WINE_RASTER_GL=0 關顯示卡');
+        assert.strictEqual((await run(sub, {}, { terminal: { wineRasterGl: 'off' } })).env, undefined, name + '：設定關顯示卡');
+        assert.deepStrictEqual((await run(sub, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0', OTHER: 'x' })).env, Object.assign({ WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0' }, base), name + '：只轉交執行器設定');
         console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
     }
     process.exit(0);
