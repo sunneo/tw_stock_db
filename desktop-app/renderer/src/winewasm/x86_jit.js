@@ -572,6 +572,14 @@
         emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
         emit(op.i32_load8_u(0)); needBad();
       };
+      nullBad(PB, sz, need, needBad, protBad);
+      emit(op.if_void);
+      emit(op.local_get(NG)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop); emit(op.unreachable);
+      emit(op.end);
+      emit(op.local_get(NG));
+    };
+    // 堆疊頂的客體位址收進 NG，推出「不可存取」布林（不 trap）。nullGuard 與 x87 區段閘門共用。
+    const nullBad = (PB, sz, need, needBad, protBad) => {
       emit(op.local_set(NG));
       emit(op.local_get(NG)); emit(op.i32_const(4096)); emit(op.i32_sub);
       emit(op.i32_const(((o.cacheAddr | 0) - 2 - 4096 - sz) | 0)); emit(op.i32_ge_u);
@@ -584,10 +592,19 @@
           emit(op.i32_or);
         }
       }
-      emit(op.if_void);
-      emit(op.local_get(NG)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop); emit(op.unreachable);
-      emit(op.end);
-      emit(op.local_get(NG));
+    };
+    const guardBad = (sz, need) => {
+      const PB = o.protAddr | 0;
+      const needBad = () => {
+        if (need === 3) { emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(3)); emit(op.i32_ne); }
+        else { emit(op.i32_const(need)); emit(op.i32_and); emit(op.i32_eqz); }
+      };
+      const protBad = (off) => {
+        emit(op.local_get(NG)); if (off) { emit(op.i32_const(off)); emit(op.i32_add); }
+        emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
+        emit(op.i32_load8_u(0)); needBad();
+      };
+      nullBad(PB, sz, need, needBad, protBad);
     };
     const S = o.stateAddr;
     const chain = !!o.chain;
@@ -3805,6 +3822,10 @@
       }
       memWrite = true;   // x87 可能寫記憶體/狀態：越界不重跑（與 escape 相同保守）
       slotLoad(64, FCW); slotLoad(65, FSW); slotLoad(66, FTW);
+      if (countInstr) {   // 量測用：x87 指令依精度控制分桶（狀態區 slot 121..124 = cw.PC 0..3）
+        const addr = () => { emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_const(2)); emit(op.i32_shl); emit(op.i32_const(S + 4 * 121)); emit(op.i32_add); };
+        addr(); addr(); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0));
+      }
       gateInit();
       // 記憶體運算元先載入 FBITS（fstMem 只算 EA，存入在 gate 後）
       if (ins.mem) {
@@ -4714,6 +4735,320 @@
       emit(op.end);
       if (fxRename) fxPerm = fxPermAfter;
     };
+    // ---- x87 區段版本：連續的 x87 指令整段只檢查一次 ----
+    // 進段時檢查控制字（例外全遮罩、最近偶數、24 或 53 位元）、狀態字 PE 已設、堆疊用到的槽與所有記憶體位址；
+    // 數值放 f64 區域變數（依「相對進段時 TOP 的槽號」編號），fxch 只交換區域變數。離開段或中途失敗才寫回
+    // 狀態區（mirror slot）。中途失敗（非常規輸入、結果超出範圍、雙重捨入中點）就寫回該指令之前的狀態，
+    // 接到原本的逐條翻譯繼續執行，所以結果與逐條路徑逐位元相同。C1 只在寫回時用最後一次運算的
+    // 運算元算一次。PE 是黏著位元，進段時已為 1 就不必再算。
+    const RUN_V = 64, RUN_CA = 72, RUN_CB = 73, RUN_CR = 74, RUN_TV = 75, RUN_TW = 76;
+    const RUN_DM = 34, RUN_EM = 35, RUN_TD = 36, RUN_K = 37, RUN_CK = 38, RUN_PC = 39;
+    const x87RunOn = x87Inline && x87Pc53 && !jitOff('x87run') && !jitOff('inlineguard') && !x87Disable && !jitOn('heuristic');
+    // 解出區段版本支援的指令；不支援回 null
+    const x87Desc = (ins) => {
+      if (ins.op !== 'x87') return null;
+      const b = ins.b, reg = ins.reg, i = ins.sti;
+      const DC = [0, 1, -1, -1, 5, 4, 7, 6];
+      if (ins.mem) {
+        if (b === 0xd8 || b === 0xdc || b === 0xda || b === 0xde) {
+          const ty = b === 0xd8 ? 'f32' : b === 0xdc ? 'f64' : b === 0xda ? 'i32' : 'i16';
+          if (reg === 2 || reg === 3) return { t: 'cmp', ty, pop: reg === 3 ? 1 : 0 };
+          return { t: 'arith', key: reg, ty };
+        }
+        if (b === 0xd9) return reg === 0 ? { t: 'ldm', ty: 'f32' } : (reg === 2 || reg === 3) ? { t: 'stm', ty: 'f32', pop: reg === 3 } : null;
+        if (b === 0xdd) return reg === 0 ? { t: 'ldm', ty: 'f64' } : (reg === 2 || reg === 3) ? { t: 'stm', ty: 'f64', pop: reg === 3 } : null;
+        if (b === 0xdb || b === 0xdf) {
+          const ty = b === 0xdb ? 'i32' : 'i16';
+          return reg === 0 ? { t: 'ldm', ty } : (reg === 2 || reg === 3) ? { t: 'stm', ty, pop: reg === 3 } : null;
+        }
+        return null;
+      }
+      switch (b) {
+        case 0xd8: return (reg === 2 || reg === 3) ? { t: 'cmp', i, pop: reg === 3 ? 1 : 0 } : { t: 'arith', key: reg, dst: 0, src: i };
+        case 0xd9:
+          if (reg === 0) return { t: 'ldst', i };
+          if (reg === 1) return { t: 'xch', i };
+          if (reg === 4) return i === 0 ? { t: 'chs' } : i === 1 ? { t: 'abs' } : i === 4 ? { t: 'cmp', zero: true, pop: 0 } : null;
+          if (reg === 5) return i === 0 ? { t: 'const', v: 1 } : i === 6 ? { t: 'const', v: 0 } : null;
+          if (reg === 7 && i === 2) return { t: 'sqrt' };
+          return null;
+        case 0xda: return (reg === 5 && i === 1) ? { t: 'cmp', i: 1, pop: 2 } : null;
+        case 0xdc: return (reg === 2 || reg === 3) ? { t: 'cmp', i, pop: reg === 3 ? 1 : 0 } : { t: 'arith', key: DC[reg], dst: i, src: 0 };
+        case 0xdd:
+          if (reg === 2 || reg === 3) return { t: 'stst', i, pop: reg === 3 };
+          return (reg === 4 || reg === 5) ? { t: 'cmp', i, pop: reg === 5 ? 1 : 0 } : null;
+        case 0xde:
+          if (reg === 3) return i === 1 ? { t: 'cmp', i: 1, pop: 2 } : null;
+          if (reg === 2) return null;
+          return { t: 'arith', key: DC[reg], dst: i, src: 0, pop: true };
+        case 0xdf: return (reg === 4 && i === 0) ? { t: 'fnstsw' } : null;
+        default: return null;
+      }
+    };
+    const TYSZ = { f32: 4, f64: 8, i32: 4, i16: 2 };
+    // 靜態模擬堆疊：回傳可走區段版本的計畫（指令數 n），不足 2 條回 null
+    const x87Plan = (instrs, start, end) => {
+      const steps = [], needLoad = [], needEmpty = [], mems = [];
+      const st = new Array(8).fill('u');
+      let d = 0, dm = 0, em = 0;
+      for (let q = start; q < end && steps.length < 48; q++) {
+        const ins = instrs[q], x = x87Desc(ins);
+        if (!x) break;
+        const save = st.slice(), sd = d, sdm = dm, sem = em, nl = needLoad.length, ne = needEmpty.length;
+        let ok = true;
+        const at = (i) => (d + i) & 7;
+        const read = (i) => { const s = at(i); if (st[s] === 'u') { needLoad.push(s); st[s] = 'v'; } else if (st[s] === 'e') ok = false; return s; };
+        const write = (i) => { const s = at(i); st[s] = 'v'; dm |= 1 << s; em &= ~(1 << s); return s; };
+        const push = () => { d = (d + 7) & 7; const s = d; if (st[s] === 'u') needEmpty.push(s); else if (st[s] === 'v') ok = false; st[s] = 'v'; dm |= 1 << s; em &= ~(1 << s); return s; };
+        const pop = () => { const s = d; st[s] = 'e'; dm |= 1 << s; em |= 1 << s; d = (d + 1) & 7; };
+        const step = { ins, x, dm: sdm, em: sem, td: sd };
+        switch (x.t) {
+          case 'ldm': step.d = push(); break;
+          case 'const': step.d = push(); break;
+          case 'ldst': step.s = read(x.i); step.d = push(); break;
+          case 'stm': step.s = read(0); if (x.pop) pop(); break;
+          case 'stst': step.s = read(0); step.d = write(x.i); if (x.pop) pop(); break;
+          case 'xch': step.s = read(0); step.d = read(x.i); write(0); write(x.i); break;
+          case 'chs': case 'abs': case 'sqrt': step.s = read(0); step.d = write(0); break;
+          case 'arith':
+            if (x.ty) { step.a = read(0); step.d = write(0); }
+            else { step.a = read(x.dst); step.b = read(x.src); step.d = write(x.dst); if (x.pop) pop(); }
+            break;
+          case 'cmp':
+            step.a = read(0); if (!x.ty && !x.zero) step.b = read(x.i);
+            for (let k = 0; k < x.pop; k++) pop();
+            break;
+          case 'fnstsw': break;
+        }
+        if (!ok) { st.splice(0, 8, ...save); d = sd; dm = sdm; em = sem; needLoad.length = nl; needEmpty.length = ne; break; }
+        if (ins.mem) mems.push({ mem: ins.mem, sz: TYSZ[x.ty], wr: x.t === 'stm' });
+        steps.push(step);
+        if (x.t === 'fnstsw') break;   // 改 EAX：之後的位址可能依賴它，區段到此為止
+      }
+      if (steps.length < 2) return null;
+      return { steps, needLoad, needEmpty, mems, dm, em, td: d };
+    };
+    const f64Exp = (l) => { emit(op.local_get(l)); emit(op.i64_reinterpret_f64); emit(op.i64_const(52)); emit(op.i64_shr_u); emit(op.i32_wrap_i64); emit(op.i32_const(0x7ff)); emit(op.i32_and); };
+    const lg64 = (l) => emit(op.local_get(l)), ls64 = (l) => emit(op.local_set(l));
+    const k64 = (v) => emit(op.f64_const(v));
+    const isZero = (l) => { lg64(l); k64(0); emit(op.f64_eq); };
+    const expIn = (l, lo, hi) => { f64Exp(l); emit(op.i32_const(lo)); emit(op.i32_sub); emit(op.i32_const(hi - lo)); emit(op.i32_le_u); };
+    // Dekker 乘法誤差：err = a*b - p（p 已是捨入後的乘積），結果留在堆疊
+    const dekkerErr = (a, b, p) => {
+      const split = (v, hi, lo) => {
+        lg64(v); k64(134217729); emit(op.f64_mul); ls64(F5);
+        lg64(F5); lg64(F5); lg64(v); emit(op.f64_sub); emit(op.f64_sub); ls64(hi);
+        lg64(v); lg64(hi); emit(op.f64_sub); ls64(lo);
+      };
+      split(a, F0, F1); split(b, F2, F3);
+      lg64(F0); lg64(F2); emit(op.f64_mul); lg64(p); emit(op.f64_sub);
+      lg64(F0); lg64(F3); emit(op.f64_mul); emit(op.f64_add);
+      lg64(F1); lg64(F2); emit(op.f64_mul); emit(op.f64_add);
+      lg64(F1); lg64(F3); emit(op.f64_mul); emit(op.f64_add);
+    };
+    // 寫回時算 C1（量值是否被進位）：kind 1 加、2 減、3 乘、4 除、5 開方；A/B 運算元、R 結果。推出 i32
+    const emitUp = (kind) => {
+      const RR = F4;
+      lg64(RUN_CA);
+      if (kind !== 5) lg64(RUN_CB);
+      emit(kind === 1 ? op.f64_add : kind === 2 ? op.f64_sub : kind === 3 ? op.f64_mul : kind === 4 ? op.f64_div : op.f64_sqrt); ls64(RR);
+      lg64(RUN_CR); lg64(RR); emit(op.f64_ne); emit(op.if_i32);
+      lg64(RUN_CR); emit(op.f64_abs); lg64(RR); emit(op.f64_abs); emit(op.f64_gt);
+      emit(op.else);
+      // exact − r 的值（除法、開方為同號的殘差）放 RUN_TW
+      if (kind === 1 || kind === 2) {
+        const nb = () => { lg64(RUN_CB); if (kind === 2) emit(op.f64_neg); };
+        lg64(RR); lg64(RUN_CA); emit(op.f64_sub); ls64(F0);   // bv
+        lg64(RR); lg64(F0); emit(op.f64_sub); ls64(F1);       // av
+        lg64(RUN_CA); lg64(F1); emit(op.f64_sub); nb(); lg64(F0); emit(op.f64_sub); emit(op.f64_add); ls64(RUN_TW);
+      } else if (kind === 3) {
+        dekkerErr(RUN_CA, RUN_CB, RR); ls64(RUN_TW);
+      } else {
+        const m = kind === 4 ? RUN_CB : RR;
+        lg64(RR); lg64(m); emit(op.f64_mul); ls64(RUN_TV);
+        dekkerErr(RR, m, RUN_TV); ls64(RUN_TW);
+        lg64(RUN_CA); lg64(RUN_TV); emit(op.f64_sub); lg64(RUN_TW); emit(op.f64_sub); ls64(RUN_TW);
+        if (kind === 4) { lg64(RUN_CB); k64(0); emit(op.f64_lt); emit(op.if_void); lg64(RUN_TW); emit(op.f64_neg); ls64(RUN_TW); emit(op.end); }
+      }
+      lg64(RUN_TW); k64(0); emit(op.f64_ne);
+      lg64(RUN_TW); k64(0); emit(op.f64_lt); lg64(RR); k64(0); emit(op.f64_lt); emit(op.i32_ne); emit(op.i32_and);
+      emit(op.end);
+    };
+    const x87RunEmit = (plan) => {
+      const { steps, needLoad, needEmpty, mems } = plan, n = steps.length;
+      const k32 = (v) => emit(op.i32_const(v)), lg = (l) => emit(op.local_get(l)), ls = (l) => emit(op.local_set(l));
+      memWrite = true;
+      const phys = (dst, s) => { lg(FSW); k32(11); emit(op.i32_shr_u); k32(s); emit(op.i32_add); k32(7); emit(op.i32_and); ls(dst); };
+      let nest = 0;   // X 區塊內目前開著的 if 層數
+      const IF = () => { emit(op.if_void); nest++; };
+      const END = () => { emit(op.end); nest--; };
+      // 堆疊頂布林為真就寫回到第 k 條之前的狀態，改走逐條路徑
+      const bailIf = (k) => {
+        IF();
+        const t = steps[k];
+        k32(t.dm); ls(RUN_DM); k32(t.em); ls(RUN_EM); k32(t.td); ls(RUN_TD); k32(k); ls(RUN_K);
+        emit(op.br(nest));   // → X 區塊結尾
+        END();
+      };
+      emit(op.block);                                       // D
+      for (let k = n - 1; k >= 0; k--) emit(op.block);      // S[k]
+      emit(op.block);                                       // X
+      slotLoad(64, FCW); slotLoad(65, FSW); slotLoad(66, FTW);
+      k32(0); ls(RUN_CK);
+      lg(FCW); k32(8); emit(op.i32_shr_u); k32(3); emit(op.i32_and); ls(RUN_PC);
+      // ---- 進段閘門 ----
+      // 控制字不合（例如 64 位元精度）就不做其他檢查，直接逐條
+      lg(FCW); k32(0x0c3f); emit(op.i32_and); k32(0x3f); emit(op.i32_ne); lg(RUN_PC); k32(1); emit(op.i32_and); emit(op.i32_or); emit(op.br_if(1));
+      gateInit();
+      gateAnd(() => { k32(S + 4 * 67); emit(op.i32_load(0)); k32(1); emit(op.i32_eq); });
+      gateAnd(() => { lg(FSW); k32(5); emit(op.i32_shr_u); k32(1); emit(op.i32_and); });
+      for (const s of needEmpty) { phys(FPD, s); gateAnd(() => { tagOf(FPD); k32(3); emit(op.i32_eq); }); }
+      for (const s of needLoad) {
+        phys(FPD, s); loadRegOp(FPD, 45, FAM, FAE);
+        gateRegF64(FPD, FAM, FAE, -450, 450);
+        loadRegF64(FPD, 45, FAM, FAE, RUN_V + s);
+        gateAnd(() => { expIn(RUN_V + s, 573, 1473); isZero(RUN_V + s); emit(op.i32_or); });
+      }
+      for (const m of mems) { addrEmit(m.mem); guardBad(m.sz, m.wr ? 2 : 1); emit(op.i32_eqz); ls(FTMP); gateAnd(() => lg(FTMP)); }
+      lg(TK); emit(op.i32_eqz); IF(); emit(op.br(nest + 1)); END();   // 閘門失敗：S[0] 之後從第一條逐條跑
+      if (countInstr) {
+        const addr = () => { lg(RUN_PC); k32(2); emit(op.i32_shl); k32(S + 4 * 121); emit(op.i32_add); };
+        addr(); addr(); emit(op.i32_load(0)); k32(n); emit(op.i32_add); emit(op.i32_store(0));
+        k32(S + 4 * 125); k32(S + 4 * 125); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      }
+      // ---- 本體 ----
+      // 讀記憶體運算元到 f64 區域變數 dst；浮點輸入非有限、次常態或超出範圍就離段
+      const loadMem = (t, k, dst) => {
+        addrEmit(t.ins.mem);
+        const ty = t.x.ty;
+        if (ty === 'f32') { emit(op.f32_load(0)); emit(op.f64_promote_f32); ls64(dst); expIn(dst, 897, 1150); isZero(dst); emit(op.i32_or); emit(op.i32_eqz); bailIf(k); }
+        else if (ty === 'f64') { emit(op.f64_load(0)); ls64(dst); expIn(dst, 573, 1473); isZero(dst); emit(op.i32_or); emit(op.i32_eqz); bailIf(k); }
+        else { emit(ty === 'i16' ? op.i32_load16_s(0) : op.i32_load(0)); emit(op.f64_convert_i32_s); ls64(dst); }
+      };
+      // RUN_TV 是雙精度結果（A、B 運算元區域變數）：捨入到目前精度並檢查範圍，通過才提交
+      const finish = (k, kind, a, b, d) => {
+        lg(RUN_PC); emit(op.i32_eqz); IF();
+        // 24 位元：落在兩個單精度數正中間時雙重捨入可能錯，交回原路
+        lg64(RUN_TV); emit(op.i64_reinterpret_f64); emit(op.i32_wrap_i64); k32(0x1fffffff); emit(op.i32_and); k32(0x10000000); emit(op.i32_eq); bailIf(k);
+        lg64(RUN_TV); emit(op.f32_demote_f64); emit(op.f64_promote_f32); ls64(RUN_TW);
+        lg64(RUN_TV); emit(op.f64_abs); k64(1.1754943508222875e-38); emit(op.f64_ge);
+        lg64(RUN_TW); emit(op.f64_abs); k64(3.4028234663852886e38); emit(op.f64_le); emit(op.i32_and);
+        isZero(RUN_TV); emit(op.i32_or); emit(op.i32_eqz); bailIf(k);
+        emit(op.else);
+        expIn(RUN_TV, 573, 1473);
+        if (kind === 1 || kind === 2) isZero(RUN_TV);
+        else if (kind === 3) { isZero(RUN_TV); isZero(a); isZero(b); emit(op.i32_or); emit(op.i32_and); }
+        else if (kind === 4) { isZero(RUN_TV); isZero(a); emit(op.i32_and); }
+        else isZero(RUN_TV);
+        emit(op.i32_or); emit(op.i32_eqz); bailIf(k);
+        lg64(RUN_TV); ls64(RUN_TW);
+        END();
+        lg64(a); ls64(RUN_CA); if (b !== null) { lg64(b); ls64(RUN_CB); }
+        lg64(RUN_TW); ls64(RUN_CR); k32(kind); ls(RUN_CK);
+        lg64(RUN_TW); ls64(d);
+      };
+      for (let k = 0; k < n; k++) {
+        const t = steps[k], x = t.x;
+        switch (x.t) {
+          case 'ldm': loadMem(t, k, F4); lg64(F4); ls64(RUN_V + t.d); break;
+          case 'const': k64(x.v); ls64(RUN_V + t.d); break;
+          case 'ldst': lg64(RUN_V + t.s); ls64(RUN_V + t.d); break;
+          case 'stst': lg64(RUN_V + t.s); ls64(RUN_V + t.d); break;
+          case 'xch':
+            if (t.s !== t.d) { lg64(RUN_V + t.s); ls64(RUN_TV); lg64(RUN_V + t.d); ls64(RUN_V + t.s); lg64(RUN_TV); ls64(RUN_V + t.d); }
+            break;
+          case 'chs': lg64(RUN_V + t.s); emit(op.f64_neg); ls64(RUN_V + t.d); break;
+          case 'abs': lg64(RUN_V + t.s); emit(op.f64_abs); ls64(RUN_V + t.d); break;
+          case 'sqrt':
+            lg64(RUN_V + t.s); ls64(F4);
+            lg64(F4); k64(0); emit(op.f64_lt); bailIf(k);
+            lg64(F4); emit(op.f64_sqrt); ls64(RUN_TV);
+            finish(k, 5, F4, null, RUN_V + t.d);
+            break;
+          case 'arith': {
+            let a, b;
+            if (x.ty) { loadMem(t, k, F4); a = RUN_V + t.a; b = F4; }
+            else { a = RUN_V + t.a; b = RUN_V + t.b; }
+            const key = x.key;
+            if (key === 5 || key === 7) { const tmp = a; a = b; b = tmp; }
+            const kind = key === 0 ? 1 : (key === 4 || key === 5) ? 2 : key === 1 ? 3 : 4;
+            if (kind === 4) { isZero(b); bailIf(k); }
+            lg64(a); lg64(b); emit(kind === 1 ? op.f64_add : kind === 2 ? op.f64_sub : kind === 3 ? op.f64_mul : op.f64_div); ls64(RUN_TV);
+            finish(k, kind, a, b, RUN_V + t.d);
+            break;
+          }
+          case 'cmp': {
+            let b = null;
+            if (x.ty) { loadMem(t, k, F4); b = F4; } else if (!x.zero) b = RUN_V + t.b;
+            const rhs = () => { if (b === null) k64(0); else lg64(b); };
+            lg(FSW); k32(~0x4500); emit(op.i32_and);
+            lg64(RUN_V + t.a); rhs(); emit(op.f64_lt); k32(8); emit(op.i32_shl); emit(op.i32_or);
+            lg64(RUN_V + t.a); rhs(); emit(op.f64_eq); k32(14); emit(op.i32_shl); emit(op.i32_or);
+            ls(FSW);
+            break;
+          }
+          case 'stm': {
+            const v = RUN_V + t.s, ty = x.ty;
+            if (ty === 'f32') {
+              lg64(v); emit(op.f64_abs); k64(1.1754943508222875e-38); emit(op.f64_ge);
+              lg64(v); emit(op.f32_demote_f64); emit(op.f64_promote_f32); emit(op.f64_abs); k64(3.4028234663852886e38); emit(op.f64_le); emit(op.i32_and);
+              isZero(v); emit(op.i32_or); emit(op.i32_eqz); bailIf(k);
+              addrEmit(t.ins.mem); lg64(v); emit(op.f32_demote_f64); emit(op.i32_reinterpret_f32); emit(op.i32_store(0));
+            } else if (ty === 'f64') {
+              addrEmit(t.ins.mem); lg64(v); emit(op.i64_reinterpret_f64); emit(op.i64_store(0));
+            } else {
+              lg64(v); emit(op.f64_nearest); ls64(F4);
+              lg64(F4); k64(ty === 'i16' ? -32768 : -2147483648); emit(op.f64_ge);
+              lg64(F4); k64(ty === 'i16' ? 32767 : 2147483647); emit(op.f64_le); emit(op.i32_and); emit(op.i32_eqz); bailIf(k);
+              addrEmit(t.ins.mem); lg64(F4); emit(op.i32_trunc_sat_f64_s); emit(ty === 'i16' ? op.i32_store16(0) : op.i32_store(0));
+            }
+            break;
+          }
+          case 'fnstsw': break;   // 寫回之後做
+        }
+      }
+      k32(plan.dm); ls(RUN_DM); k32(plan.em); ls(RUN_EM); k32(plan.td); ls(RUN_TD); k32(n); ls(RUN_K);
+      emit(op.end);                                          // X
+      // ---- 寫回 ----
+      let allDm = plan.dm; for (const t of steps) allDm |= t.dm;
+      for (let s = 0; s < 8; s++) {
+        if (!(allDm & (1 << s))) continue;
+        lg(RUN_DM); k32(1 << s); emit(op.i32_and); emit(op.if_void);
+        phys(FPD, s); storeF64Result(FPD, RUN_V + s);
+        lg(RUN_EM); k32(1 << s); emit(op.i32_and); emit(op.if_void); setTag(FPD, 3); emit(op.end);
+        emit(op.end);
+      }
+      const kinds = new Set(steps.map((t) => t.x.t === 'sqrt' ? 5 : t.x.t !== 'arith' ? 0 : (t.x.key === 0 ? 1 : (t.x.key === 4 || t.x.key === 5) ? 2 : t.x.key === 1 ? 3 : 4)));
+      for (const kind of kinds) {
+        if (!kind) continue;
+        lg(RUN_CK); k32(kind); emit(op.i32_eq); emit(op.if_void);
+        lg(FSW); k32(~0x200); emit(op.i32_and); emitUp(kind); k32(9); emit(op.i32_shl); emit(op.i32_or); ls(FSW);
+        emit(op.end);
+      }
+      // TOP = 進段 TOP + TD
+      lg(FSW); k32(~0x3800); emit(op.i32_and);
+      lg(FSW); k32(11); emit(op.i32_shr_u); lg(RUN_TD); emit(op.i32_add); k32(7); emit(op.i32_and); k32(11); emit(op.i32_shl); emit(op.i32_or); ls(FSW);
+      slotStore(65, FSW); slotStore(66, FTW);
+      if (steps[n - 1].x.t === 'fnstsw') {
+        lg(RUN_K); k32(n); emit(op.i32_eq); emit(op.if_void);
+        lg(0); k32(0xffff0000 | 0); emit(op.i32_and); lg(FSW); k32(0xffff); emit(op.i32_and); emit(op.i32_or); ls(0);
+        emit(op.end);
+      }
+      for (let k = 0; k < n; k++) { lg(RUN_K); k32(k); emit(op.i32_eq); emit(op.br_if(k)); }
+      emit(op.br(n));                                        // D
+      // ---- 逐條路徑（第 k 條起）----
+      for (let k = 0; k < n; k++) { emit(op.end); eaCacheKey = null; emitSafe(steps[k].ins, 0); }
+      emit(op.end);                                          // D
+      eaCacheKey = null;
+    };
+    // 在 instrs[start..end) 開頭嘗試區段版本；回傳處理掉的指令數（0＝沒有）
+    const x87Run = (instrs, start, end) => {
+      if (!x87RunOn || instrs[start].op !== 'x87') return 0;
+      const plan = x87Plan(instrs, start, end);
+      if (!plan) return 0;
+      x87RunEmit(plan);
+      return plan.steps.length;
+    };
     const emitInstr = (ins, need) => {
       switch (ins.op) {
         case 'nop': return;
@@ -5242,9 +5577,13 @@
         fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + baseNest + joins + depth + 4 + loops.length);
         const s0 = startOf.get(node.eip);
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
+        let x87Skip = 0;
         for (let q = 0; q < upto; q++) {
           eaCacheKey = null;
           if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
+          if (x87Skip > 0) { x87Skip--; continue; }
+          const rn = x87Run(csc.instrs, q, upto);
+          if (rn) { x87Skip = rn - 1; continue; }
           const zf = zFuseSet.has(s0 + q); if (zf) zFusedPending = true;
           emitSafe(csc.instrs[q], zf ? 0 : liveOut[s0 + q] & writes[s0 + q]);
         }
@@ -5434,6 +5773,7 @@
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block
         fuelCheck(() => { emit(op.i32_const(eip)); emit(op.local_set(RES)); }, 4 + depth);
       }
+      let x87Skip = 0;
       sc.instrs.forEach((ins, p) => {
         if (sc.end === 'jcc' && ins.eip === sc.instrs[last].target) eaCacheKey = null;   // §2.296 loop head 重置：第二圈起 EA local 是上一圈末端 tee 值，head 前的 cache 不得跨圈 hit
         if (!eaCross) eaCacheKey = null;   // §2.288/§2.296 非跨指令模式每條重置；跨指令模式只在末端前斷（下方 p===last 處理靠 emitSafe 白名單）
@@ -5441,6 +5781,11 @@
         // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
         if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
         const need = liveOut[i] & writes[i];
+        if (x87Skip > 0) { x87Skip--; return; }
+        if (p < last || sc.end === 'limit') {
+          const rn = x87Run(sc.instrs, p, sc.end === 'limit' ? sc.instrs.length : last);
+          if (rn) { x87Skip = rn - 1; return; }
+        }
         if (p < last || sc.end === 'limit') { const zf = zFuseSet.has(i); if (zf) zFusedPending = true; emitSafe(ins, zf ? 0 : need); return; }
         fxFlush();   // §2.327 區塊末端（ret/call/jcc/int/hlt/straighten 出口）前物化
         // 末端
@@ -5739,7 +6084,7 @@
     emit(op.ret);
     lastReexec = !memWrite;
     const bytes = E.buildBlockModule({
-      minPages: o.minPages, nLocals: NLOCALS, nLocalsI64: 7, nLocalsF64: 6, body: buf.subarray(0, blen), shared,
+      minPages: o.minPages, nLocals: NLOCALS, nLocalsI64: 7, nLocalsF64: 19, body: buf.subarray(0, blen), shared,
       tableMin: chain ? 0 : undefined,   // §2.154 正規化：表最小值不隨編譯時機變，bytes 才可進翻譯快取（實際表長 ≥0 恆成立）
       escape: hasEsc,
       guard: { cacheAddr: o.cacheAddr, protAddr: o.protAddr, pageProt: PP },
@@ -5754,7 +6099,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 45;   // v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 46;   // v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
