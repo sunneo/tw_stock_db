@@ -288,7 +288,7 @@ function pv(buffer, base, paramPtr) {
   return n;
 }
 
-const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
+const stats = { sync: {}, frames: 0, tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
 
 /* ---- 顯示卡（預設關閉）：WINE_RASTER_GL=1 每次繪圖後讀回；=lazy 只在客體敲門（FLUSH_MAGIC）時讀回，需要轉接層配合 ---- */
 let gpu, gpuDraws = 0;
@@ -326,14 +326,20 @@ function gpuDraw(buffer, base, ptr, single) {
 }
 
 /* 轉接層的同步與直接呈現指令。參數（字組）：
- * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1)
+ * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1) 3 呼叫端函式名（客體字串，統計用）
  * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
  * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
  * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標）
  * SRAD 0 位址 1 長度 */
 function command(op, buffer, base, ptr) {
   const p = new Int32Array(buffer, base + ptr, 12), u = (i) => p[i] >>> 0;
-  if (op === FLUSH_MAGIC) { gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1)); return 1; }
+  if (op === FLUSH_MAGIC) {
+    const g = gpu.stats, n = g.colorReads + g.zReads;
+    gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1));
+    let why = ''; for (let a = base + u(3), m = new Uint8Array(buffer), i = 0; u(3) && i < 40 && m[a + i]; i++) why += String.fromCharCode(m[a + i]);
+    const t = stats.sync[why] || (stats.sync[why] = { calls: 0, reads: 0 }); t.calls++; t.reads += g.colorReads + g.zReads - n;
+    return 1;
+  }
   if (op === DISCARD_MAGIC) { gpu.discard(u(0), u(1)); return 1; }
   if (op === CLEAR_MAGIC) {
     const rect = [p[7], p[8], p[9], p[10]];
@@ -345,7 +351,7 @@ function command(op, buffer, base, ptr) {
   const show = globalThis.__wineRasterPresent;
   if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
   if (!gpu.presentSurface(buffer, base, u(0))) { show(null); return 0; }
-  show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8] });
+  stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8] });
   return 1;
 }
 

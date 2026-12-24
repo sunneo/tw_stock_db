@@ -28,6 +28,18 @@ self.addEventListener('message', function start(e) {
       const t0 = Date.now(); let last = 0;
       globalThis.__wineRasterTick = (st) => { const t = Date.now(); if (t - last < 2000) return; last = t; fs.appendFileSync(process.env.FA_RASTER_LOG, JSON.stringify(Object.assign({ t: (t - t0) / 1000 }, st)) + '\n'); };
     }
+    /* FA_RASTER_PRESENT=<目錄>：直接呈現也由本工具接手（沒有畫面可貼，只定期把畫布存成 PNG，每 FA_RASTER_SHOT_MS 毫秒一張） */
+    if (process.env.FA_RASTER_PRESENT) {
+      const png = require(dir + '/../../wine-native/tools/gui_png.js'), every = +(process.env.FA_RASTER_SHOT_MS || 5000), t0 = Date.now(); let next = 0, c2 = null;
+      globalThis.__wineRasterPresent = (canvas) => {
+        const t = Date.now() - t0; if (!canvas || t < next) return; next = t + every;
+        if (!c2 || c2.width !== canvas.width) c2 = new OffscreenCanvas(canvas.width, canvas.height);
+        const g = c2.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0);
+        const d = g.getImageData(0, 0, c2.width, c2.height).data, bits = new Uint8Array(d.length);
+        for (let i = 0; i < d.length; i += 4) { bits[i] = d[i + 2]; bits[i + 1] = d[i + 1]; bits[i + 2] = d[i]; bits[i + 3] = 255; }
+        png.save(process.env.FA_RASTER_PRESENT + '/gpu' + String(Math.round(t / 1000)).padStart(5, '0') + '.png', { sw: c2.width, sh: c2.height, bits }, 1);
+      };
+    }
     const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
     process.argv = [process.execPath, sampler, ...args];
     process.exit = (code) => host.postMessage({ faExit: code || 0 });

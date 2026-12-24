@@ -187,16 +187,18 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #endif
 static DWORD g_gp[12];
 static int gpu_on(void){ return GPU_HOSTFLAG==FLUSH_MAGIC; }
-static void gpu_flush(const void*p,DWORD len,DWORD coloronly){ if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; HOST_CALL(FLUSH_MAGIC,g_gp); }
-static void gpu_sync(Surface*s){ if(s&&s->pixels&&s->bpp>8)gpu_flush(s->pixels,s->pitch*s->h,1); }
-static void gpu_sync_all(void){ gpu_flush(0,0,0); }
+/* why＝呼叫端函式名：宿主按它統計每個同步點造成幾次讀回 */
+static void gpu_flush_(const void*p,DWORD len,DWORD coloronly,const char*why){ if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; g_gp[3]=(DWORD)why; HOST_CALL(FLUSH_MAGIC,g_gp); }
+static void gpu_sync_(Surface*s,const char*why){ if(s&&s->pixels&&s->bpp>8)gpu_flush_(s->pixels,s->pitch*s->h,1,why); }
+#define gpu_sync(s) gpu_sync_((s),__func__)
+#define gpu_sync_all() gpu_flush_(0,0,0,__func__)
 static void gpu_discard(const void*p,DWORD len){ if(!gpu_on()||!p||!len)return; g_gp[0]=(DWORD)p; g_gp[1]=len; HOST_CALL(DISCARD_MAGIC,g_gp); }
 /* 回 1＝宿主清好了；0＝呼叫端自己清（清之前已同步過） */
 static int gpu_clear(DWORD kind,const void*p,DWORD w,DWORD h,DWORD pitch,DWORD bpp,DWORD value,LONG x0,LONG y0,LONG x1,LONG y1){
   if(!gpu_on())return 0;
   g_gp[0]=kind; g_gp[1]=(DWORD)p; g_gp[2]=w; g_gp[3]=h; g_gp[4]=pitch; g_gp[5]=bpp; g_gp[6]=value; g_gp[7]=x0; g_gp[8]=y0; g_gp[9]=x1; g_gp[10]=y1;
   if(HOST_CALL(CLEAR_MAGIC,g_gp)==1)return 1;
-  gpu_flush(p,pitch*h,0); return 0; }
+  gpu_flush_(p,pitch*h,0,"clear"); return 0; }
 /* 同格式表面間搬一塊矩形。回 1＝宿主在顯示卡上搬好了；0＝呼叫端用記憶體搬（兩邊都已同步） */
 static int gpu_copy(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD dx,DWORD dy,DWORD w,DWORD h){
   if(!gpu_on())return 0;
