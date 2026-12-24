@@ -237,11 +237,13 @@ static HRESULT WINAPI Dev3_End(void*self,DWORD flags){ (void)flags;
     else if(g_bg.n){ dev_raster((Dev*)self,g_bg.type,g_bg.fvf,g_bg.v,g_bg.n,NULL,0); dev_draw((Dev*)self,g_bg.n); } }
   g_bg.stride=0; return DD_OK;}
 static HRESULT WINAPI Dev3_SetRenderState(void*self,DWORD st,DWORD v){Dev*d=self;
-  if(st==1){ d->tex[0]=(void*)v; return DD_OK; } /* TEXTUREHANDLE */
+  if(st==1){ d->tex[0]=(void*)v; legacy_tblend_alpha(d); return DD_OK; } /* TEXTUREHANDLE */
   if(st==21){ /* TEXTUREMAPBLEND：舊式混合模式換成階段設定 */
     d->tss[0][1]=(v==1||v==7)?2:4;  /* DECAL／COPY＝取貼圖，其餘相乘 */
     d->tss[0][2]=2; d->tss[0][3]=0;
-    d->tss[0][4]=2; d->tss[0][5]=2; }
+    d->tss[0][4]=2; d->tss[0][5]=2;
+    if(v==4)d->tss[0][4]=4,d->tss[0][5]=2,d->tss[0][6]=0;   /* MODULATEALPHA */
+    d->tblend=v; legacy_tblend_alpha(d); }
   return Dev_SetRenderState(self,st,v); }
 static HRESULT WINAPI Dev3_GetLightState(void*self,DWORD st,DWORD*v){Dev*d=self;
   if(v)*v=(st<16)?d->ls[st]:0; return DD_OK;}
@@ -264,6 +266,7 @@ static HRESULT WINAPI Dev3_GetTexture(void*self,DWORD stage,void**out){Dev*d=sel
   t->ref++; *out=&t->tvt; return DD_OK;}
 static HRESULT WINAPI Dev3_SetTexture(void*self,DWORD stage,void*tex){Dev*d=self;
   if(stage<8)d->tex[stage]=tex?(void*)TEX2S(tex):NULL;
+  if(!stage)legacy_tblend_alpha(d);
   return DD_OK;}
 static void *dev3_vt[]={
   (void*)Dev3_QI,(void*)Dev_AddRef,(void*)Dev_Release,(void*)Dev3_GetCaps,

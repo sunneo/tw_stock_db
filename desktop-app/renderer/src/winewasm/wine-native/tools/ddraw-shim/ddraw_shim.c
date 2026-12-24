@@ -67,6 +67,9 @@ __declspec(dllimport) HANDLE WINAPI CreateDIBSection(HDC,const void*,UINT,void**
 __declspec(dllimport) HANDLE WINAPI SelectObject(HDC,HANDLE);
 __declspec(dllimport) BOOL WINAPI DeleteDC(HDC);
 __declspec(dllimport) BOOL WINAPI DeleteObject(HANDLE);
+__declspec(dllimport) int WINAPI SaveDC(HDC);
+__declspec(dllimport) BOOL WINAPI RestoreDC(HDC,int);
+__declspec(dllimport) int WINAPI IntersectClipRect(HDC,int,int,int,int);
 __declspec(dllimport) int WINAPI SetStretchBltMode(HDC,int);
 
 /* D2D accel (HANDOFF 2.171): these were byte loops in guest x86 code;
@@ -85,9 +88,11 @@ static void *memcpy_(void *d,const void *s,DWORD n){BYTE*p=d;const BYTE*q=s;
   }
   while(n--)*p++=*q++;return d;}
 /* pattern fill (COLORFILL): pat is the pixel repeated to 4 bytes */
+/* 整塊填雙字：rep stosl（翻譯器有整塊填值快速路徑） */
+static void fill_dw(void*p,DWORD v,DWORD n){ __asm__ volatile("cld; rep stosl":"+D"(p),"+c"(n):"a"(v):"memory","cc"); }
 static void fill_pat(BYTE*p,DWORD pat,DWORD nbytes){
   while(nbytes&&((DWORD)p&3)){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);nbytes--;}
-  {DWORD*q=(DWORD*)p;while(nbytes>=4){*q++=pat;nbytes-=4;}p=(BYTE*)q;}
+  fill_dw(p,pat,nbytes>>2); p+=nbytes&~3u; nbytes&=3;
   while(nbytes--){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);} }
 static DWORD strlen_(const char*s){DWORD n=0;while(s[n])n++;return n;}
 static void *alloc(DWORD n){void*p=HeapAlloc(GetProcessHeap(),8,n?n:1);return p;}
@@ -157,7 +162,30 @@ typedef struct Surface {
   DWORD pff,rm,gm,bm,am; /* DDPIXELFORMAT 旗標與遮罩（0＝依 bpp 預設） */
   DWORD pagelocks; int extmem; /* PageLock 次數；pixels 是呼叫端給的記憶體（SetSurfaceDesc），不可釋放 */
   void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
+  int lockn; HDC cdc; HANDLE cdib, cold; /* cdc 非 0：pixels 就是 565 點陣區本身（GetDC 免複製） */
 } Surface;
+/* ---- 16 位元表面的像素記憶體改用 565 點陣區：GetDC 直接交出裝置內容，不必整張轉換 ---- */
+#define SURF_GUARD 262144
+static void surf_drop_dib(Surface*s,int keep){
+  if(!s->cdc)return;
+  if(keep){ BYTE*p=alloc(s->pitch*s->h+SURF_GUARD); memcpy_(p,s->pixels,s->pitch*s->h+SURF_GUARD); s->pixels=p; }
+  else s->pixels=NULL;
+  RestoreDC(s->cdc,-1); SelectObject(s->cdc,s->cold); DeleteDC(s->cdc); DeleteObject(s->cdib);
+  s->cdc=NULL; s->cdib=NULL; }
+static int surf_to_dib(Surface*s){
+  static BYTE bmi[40+12]; DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi; void*bits=NULL; HDC dc; HANDLE dib;
+  if(s->bpp!=16||s->extmem||s->lockn||!s->w||!s->h)return 0;
+  memset_(bmi,0,sizeof(bmi));
+  d[0]=40; d[1]=s->w; d[2]=(DWORD)(-(LONG)(s->h+(SURF_GUARD+s->pitch-1)/s->pitch)); w[6]=1; w[7]=16;
+  d[4]=3 /* BI_BITFIELDS */; d[10]=0xF800; d[11]=0x07E0; d[12]=0x001F;
+  dc=CreateCompatibleDC(NULL); if(!dc)return 0;
+  dib=CreateDIBSection(dc,bmi,0,&bits,NULL,0);
+  if(!dib||!bits){ if(dib)DeleteObject(dib); DeleteDC(dc); return 0; }
+  memcpy_(bits,s->pixels,s->pitch*s->h+SURF_GUARD); free_(s->pixels); s->pixels=bits;
+  s->cdc=dc; s->cdib=dib; s->cold=SelectObject(dc,dib);
+  IntersectClipRect(dc,0,0,(int)s->w,(int)s->h); SaveDC(dc);
+  return 1; }
+
 typedef struct Clipper {
   void **vt; LONG ref; HWND hwnd; void *cliplist; int changed;
 } Clipper;
@@ -795,7 +823,7 @@ static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
-  if(--s->ref<=0){if(!s->extmem)free_(s->pixels);free_(s);return 0;}return s->ref;}
+  if(--s->ref<=0){ surf_drop_dib(s,0); if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
 static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->attached=att;return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx);
 /* 覆疊：這個裝置沒有覆疊硬體能力，對一般表面照 DirectDraw 回 DDERR_NOTAOVERLAYSURFACE */
@@ -914,6 +942,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
     ring(23,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,rn,br,dg_cache_nz,dg_present,0); }
   logmsg("Surf_GetDC\n");
   if(!out)return DDERR_INVALIDPARAMS;
+  if(s->bpp==16&&!s->dc&&(s->cdc||surf_to_dib(s))){ dg_cmd_n[5]++; *out=s->cdc; return DD_OK; }
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
   DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi;
   d[0]=40;d[1]=s->w;d[2]=(DWORD)(-(LONG)s->h);w[6]=1;w[7]=32;
@@ -942,6 +971,8 @@ static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
   Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
   { static DWORD dg_reldc_exact,dg_reldc_near; (void)dg_reldc_exact; (void)dg_reldc_near; }
+  if(!s->dc&&s->cdc){ RestoreDC(s->cdc,-1); SaveDC(s->cdc); /* 下次 GetDC 拿到和新裝置內容一樣的初始狀態 */
+    if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s); return DD_OK; }
 #ifdef SHIM_TRACE
   if(s->dibbits){ DWORD i,c=0; for(i=0;i<s->w*s->h;i++)if(((DWORD*)s->dibbits)[i]&0xFFFFFF)c++;
     lognum("reldc nonzero=",(LONG)c); lognum("reldc h=",(LONG)s->h); }
@@ -1010,6 +1041,7 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
     if(!seen) for(ci=0;ci<3;ci++) if(!dg_lock_caller[ci]){dg_lock_caller[ci]=ca;break;} } if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
   if(dg_prev_cap<s->pitch*s->h){ if(dg_prev)free_(dg_prev); dg_prev_cap=s->pitch*s->h; dg_prev=alloc(dg_prev_cap); }
   memcpy_(dg_prev,s->pixels,s->pitch*s->h);
+  s->lockn++;
   fill_desc(s,desc); return DD_OK;
 }
 static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
@@ -1017,7 +1049,7 @@ static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=
   ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n"); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
   lognum("Surf_Unlock caps=",(LONG)((Surface*)self)->caps);
-  Surface*s=self;(void)rc; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
+  Surface*s=self;(void)rc; if(s->lockn)s->lockn--; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
   if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
     DWORD bl=9999,bt=9999,br=0,bb=0,topch=0;
     for(y=0;y<s->h;y++){ int any=0;
@@ -1074,6 +1106,7 @@ static HRESULT WINAPI Surf_GetDDInterface(void*self,void**out){
 /* DDSURFACEDESC2：[1] 旗標、[2] 高、[3] 寬、[4] 跨距、[9] 表面記憶體 */
 static HRESULT WINAPI Surf_SetSurfaceDesc(void*self,void*desc,DWORD f){
   Surface*s=self; DWORD*d=desc; DWORD fl; (void)f; if(!d)return DDERR_INVALIDPARAMS; fl=d[1];
+  if(fl&(0x2|0x4|0x8|0x800))surf_drop_dib(s,1);
   if(fl&0x2)s->h=d[2]; if(fl&0x4)s->w=d[3]; if(fl&0x8)s->pitch=d[4];
   if(fl&0x800){ if(!d[9])return DDERR_INVALIDPARAMS; if(!s->extmem)free_(s->pixels); s->pixels=(BYTE*)d[9]; s->extmem=1; }
   s->uniq++; return DD_OK;}
@@ -1134,6 +1167,7 @@ static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
    * to detect writes past pitch*h (assumed-pitch overflow). */
   s->pixels=alloc(s->pitch*h+262144);
   memset_(s->pixels,0,s->pitch*h+262144);
+  if(caps&(DDSCAPS_BACKBUFFER|DDSCAPS_PRIMARYSURFACE))surf_to_dib(s); /* 一開始就換好，指標終身不變 */
   return s;
 }
 
@@ -1317,7 +1351,7 @@ static void *vb_vt[]={(void*)VB_QI,(void*)VB_AddRef,(void*)VB_Release,
 
 typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   DWORD draws, verts, clears, px;
-  DWORD rs[256]; DWORD tss[8][32]; void *tex[8];
+  DWORD rs[256]; DWORD tss[8][32]; void *tex[8]; DWORD tblend; /* 舊式 TEXTUREMAPBLEND（0＝未用） */
   DWORD lightEnable[16]; BYTE lights[16][104];
   BYTE material[68]; BYTE viewport[40]; DWORD mats[16][16];
   float vclip[4]; int vclipOn; /* D3D3／6 視埠的裁剪範圍 x、y（上緣）、寬、高；D3D7 視埠沒有，不啟用 */
@@ -1400,6 +1434,8 @@ static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
   if(x2>(int)s->w)x2=(int)s->w; if(y2>(int)s->h)y2=(int)s->h;
   if(x2<=x1||y2<=y1)return;
   pat=(s->bpp==32)?c:(s->bpp==16?(c|(c<<16)):(c|(c<<8)|(c<<16)|(c<<24)));
+  { DWORD bp=s->bpp==32?4:(s->bpp==16?2:1),row=s->w*bp; /* 整列且列與列相接：一次填完整塊 */
+    if(x1==0&&x2==(int)s->w&&(DWORD)s->pitch==row){ fill_pat(s->pixels+y1*s->pitch,pat,row*(y2-y1)); return; } }
   for(y=y1;y<y2;y++){ BYTE*p=s->pixels+y*s->pitch;
     if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
     else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
@@ -2448,9 +2484,8 @@ static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
           if(x1<0)x1=0; if(y1<0)y1=0;
           if(x2>(LONG)s->w)x2=(LONG)s->w;
           if(y2>(LONG)s->h)y2=(LONG)s->h;
-          for(y=y1;y<y2;y++)for(x=x1;x<x2;x++)zb[y*s->w+x]=z; } }
-      else { DWORD i,cnt=s->w*s->h;
-        for(i=0;i<cnt;i++)zb[i]=z; } } }
+          if(x2>x1){ union { float f; DWORD u; } zv; zv.f=z; for(y=y1;y<y2;y++)fill_dw(zb+y*s->w+x1,zv.u,x2-x1); } } }
+      else { union { float f; DWORD u; } zv; zv.f=z; fill_dw(zb,zv.u,s->w*s->h); } } }
   if(s&&(flags&4)){ BYTE*sb=dev_sbuf(d,s); /* D3DCLEAR_STENCIL */
     if(sb){ BYTE v=(BYTE)(stencil&255);
       if(rects&&n){ DWORD i; LONG*r=(LONG*)rects;
@@ -2538,14 +2573,23 @@ static HRESULT WINAPI Dev_ComputeSphereVisibility(void*self,void*c,void*r,
 static HRESULT WINAPI Dev_GetTexture(void*self,DWORD stage,void**out){
   Dev*d=self; if(!out)return DDERR_INVALIDPARAMS;
   *out=(stage<8)?d->tex[stage]:NULL; return DD_OK;}
+/* 舊式混合的透明度來源依貼圖而定（與 Wine 相同）：MODULATE、DECAL 在貼圖有
+ * alpha 時取貼圖的，沒有時取頂點的。換貼圖或換模式時重算。 */
+static void legacy_tblend_alpha(Dev*d){
+  Surface*t=(Surface*)d->tex[0]; int has;
+  if(d->tblend!=1&&d->tblend!=2)return;
+  has=t&&(t->am||(t->pff&1));
+  d->tss[0][4]=2; d->tss[0][5]=has?2:0; }
 static HRESULT WINAPI Dev_SetTexture(void*self,DWORD stage,void*tex){
   Dev*d=self; if(stage<8)d->tex[stage]=tex;
+  if(!stage)legacy_tblend_alpha(d);
   logmsg("Dev_SetTexture\n"); return DD_OK;}
 static HRESULT WINAPI Dev_GetTextureStageState(void*self,DWORD stage,
     DWORD type,DWORD*out){Dev*d=self;
   if(out)*out=(stage<8&&type<32)?d->tss[stage][type]:0; return DD_OK;}
 static HRESULT WINAPI Dev_SetTextureStageState(void*self,DWORD stage,
     DWORD type,DWORD v){Dev*d=self;
+  if(!stage&&type>=1&&type<=6)d->tblend=0;
   if(stage<8&&type<32)d->tss[stage][type]=v; return DD_OK;}
 static HRESULT WINAPI Dev_ValidateDevice(void*self,DWORD*passes){
   (void)self; if(passes)*passes=1; return DD_OK;}
