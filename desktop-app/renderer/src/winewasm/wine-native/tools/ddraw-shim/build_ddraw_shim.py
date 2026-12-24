@@ -22,7 +22,8 @@ IMPORTS = {
                "GetActiveWindow@0", "IsWindowVisible@4"],
     "gdi32": ["StretchDIBits@52", "CreateCompatibleDC@4",
               "CreateDIBSection@24", "SelectObject@8", "DeleteDC@4",
-              "DeleteObject@4", "SetStretchBltMode@8"],
+              "DeleteObject@4", "SetStretchBltMode@8",
+              "SaveDC@4", "RestoreDC@8", "IntersectClipRect@20"],
 }
 EXPORTS = ["DirectDrawCreate@12", "DirectDrawCreateEx@16",
            "DirectDrawEnumerateA@8", "DirectDrawEnumerateW@8",
