@@ -18,6 +18,9 @@ const PAIRS = [
     { name: 'particles', cpu: 200, exe: 'wine/patterns/particles.exe', ll: 'llc/patterns/particles.ll', args: [] },
     { name: 'scene', cpu: 500, exe: 'wine/patterns/scene3d_overlay2d.exe', ll: 'llc/patterns/scene3d_overlay2d.ll', args: [] },
     { name: 'scene_noread', cpu: 500, exe: 'wine/patterns/scene3d_overlay2d.exe', ll: 'llc/patterns/scene3d_overlay2d.ll', args: ['noread'] },
+    // glide3x 的宿主端要 WebGL2：Wine 端用 gfx-idiom/gl-run（electron 渲染頁）跑，繪圖走顯示卡
+    { name: 'glide_like', cpu: 200, exe: 'wine/patterns/glide_like.exe', ll: 'llc/patterns/glide_like.ll', args: [], gl: true },
+    { name: 'd3d_like', cpu: 50, exe: 'wine/patterns/d3d_like.exe', ll: 'llc/patterns/d3d_like.ll', args: [] },
 ];
 
 const argv = process.argv.slice(2);
@@ -56,7 +59,7 @@ async function lock() {
 process.on('exit', unlock);
 process.on('SIGINT', () => process.exit(130));
 
-function runWine(exe, args) {
+function runWine(exe, args, gl) {
     const electron = env('WINE_ELECTRON', 'desktop-app/node_modules/electron/dist/electron.exe');
     const worker = env('WINE_WORKER', '.wine-work/wine_worker_tier2.js'), assets = env('WINE_ASSETS', '.wine-work/assets');
     for (const p of [electron, worker, assets]) if (!fs.existsSync(p)) throw new Error('找不到 ' + p + '（見檔頭的環境變數）');
@@ -65,8 +68,12 @@ function runWine(exe, args) {
     fs.copyFileSync(exe, path.join(app, path.basename(exe)));
     const out = path.join(dir, 'result.json');
     const e = Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1', SAMPLER_APP_DIR: app, SAMPLER_SCREEN: '1024x768', SAMPLER_SCRIPT: '[]', SAMPLER_INPUT_SCRIPT: '[]', SAMPLER_JIT: process.env.SAMPLER_JIT || '1', SAMPLER_ARGS: JSON.stringify(args), SAMPLER_EXIT_ON_END: '1', SAMPLER_STDOUT_MAX: '200000', WINEDEBUG: '-all' });
-    const r = cp.spawnSync(electron, ['--max-old-space-size=4096', path.join(TOOLS, 'x86_sampler.js'), worker, assets, path.join(app, path.basename(exe)), '90', out], { env: e, encoding: 'utf8', timeout: 180000, maxBuffer: 64 << 20 });
+    const glLog = path.join(dir, 'gl.log');
+    if (gl) { delete e.ELECTRON_RUN_AS_NODE; e.FA_GL_LOG = glLog; }
+    const head = gl ? [path.join(SRC, 'winewasm', 'gfx-idiom', 'gl-run')] : ['--max-old-space-size=4096', path.join(TOOLS, 'x86_sampler.js')];
+    const r = cp.spawnSync(electron, [...head, worker, assets, path.join(app, path.basename(exe)), '90', out], { env: e, encoding: 'utf8', timeout: 240000, maxBuffer: 64 << 20 });
     let text = (r.stdout || '') + (r.stderr || '');
+    if (gl) { try { text += fs.readFileSync(glLog, 'utf8'); } catch (err) { /* 沒產生紀錄 */ } }
     try { text += fs.readFileSync(out, 'utf8').replace(/\\n/g, '\n'); } catch (err) { /* 沒產生結果檔 */ }
     fs.rmSync(dir, { recursive: true, force: true });
     return parsePerf(text);
@@ -92,7 +99,7 @@ function cpuLoad() {
             await lock();
             row.load = [cpuLoad()];
             const s = Date.now();
-            try { row.wine = runWine(path.join(EX, p.exe), [...base, ...(p.exeArgs || [])]); } finally { unlock(); }
+            try { row.wine = runWine(path.join(EX, p.exe), [...base, ...(p.exeArgs || [])], p.gl); } finally { unlock(); }
             row.wineRunSec = (Date.now() - s) / 1000; row.load.push(cpuLoad());
         }
         rows.push(row);

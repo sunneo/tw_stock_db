@@ -52,5 +52,11 @@ static void open_d3d(const char *title) {
   if (CALL(dd, 6, FSurface)(dd, sd, &prim, 0) < 0) die("CreateSurface primary");
   { static DWORD caps[4] = {0x4, 0, 0, 0}; if (CALL(prim, 12, FAttached)(prim, caps, &back) < 0) die("GetAttachedSurface"); }
   if (CALL(dd, 0, FQI)(dd, IID_D3D7, &d3d) < 0) die("QueryInterface IDirect3D7");
+#ifdef PAIR_ZBUFFER   /* 深度緩衝：要在建裝置前掛到背景緩衝 */
+  { Obj z = 0; typedef HRESULT (WINAPI *FAttach)(Obj, Obj);
+    desc(0x1 | 0x2 | 0x4 | 0x1000, 0x20000); sd[2] = H; sd[3] = W; sd[19] = 0x400; sd[21] = 16; sd[23] = 0xffff;
+    if (CALL(dd, 6, FSurface)(dd, sd, &z, 0) < 0) die("CreateSurface zbuffer");
+    if (CALL(back, 3, FAttach)(back, z) < 0) die("AddAttachedSurface zbuffer"); }
+#endif
   if (CALL(d3d, 4, FDevice)(d3d, IID_HAL, back, &dev) < 0 || !dev) die("CreateDevice HAL");
 }
