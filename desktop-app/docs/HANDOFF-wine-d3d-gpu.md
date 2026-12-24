@@ -128,3 +128,19 @@ low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、
 - 文字批次的退回原因統計：原因名稱與計數格式照規格第 2、3 節（`reg.fallback(id, 原因)`、`reg.report()`）；現在**不引入登錄表**（還沒接進 worker 建置）。
   繪圖模式登錄（規格第 6 節）仍在原第 6 項做。
 - 主線已到 v830（`1e231fa22`，只改 `renderer/index.html` 標題列）；新分支從最新 `github/desktop-app` 切。`claude/wine-load-tree` 是從 `f6c074f66` 切的，合併時留意。
+
+### 9.4 第二輪（領導退回清單 1～4）— `claude/wine-load-tree` 已推新提交
+- 1～3 做完：超限退回小檔載入（掃描上限 20000 項）；寫回補父資料夾、唯讀另存 `/work/wine-unsaved`；非共享記憶體 transfer、重試重讀。
+  順帶修掉**沙盒路徑大檔損壞**（`readSync(路徑,緩衝,起點,終點)` 用錯）；桌面版整包載入改走即時掛載同步讀取（目錄把手 `getFile()` 是整檔 base64）。
+- 測試：`wine_load.test.js`（含真實 619 檔兩條路、項目上限、用真的 `fapfs_core` 即時掛載＋記憶體後端驗新增／覆寫／不動／唯讀）與 `wine_run_message.test.js` 通過；建置 rc=0。
+- 真桌面版（同意的唯一一次，已用掉）：真的 FAP 把手（`fap-roots.json` 預放、`ElectronDirectHandle`）掛遊戲複本。
+  `typeof SharedArrayBuffer=function`、`crossOriginIsolated=false`、即時掛載存在（`session.fsRouter` 有，走 `IpcSyncBackend` 同步 IPC）。
+  寫檔程式（`fio.exe` 改成視窗子系統）：只有 `out.txt` 被覆寫進真實資料夾，`in.txt`、`keep.bin`、`sub/x.dat`、使用者自己的 `DDRAW.DLL` 與遊戲 619 檔檢查碼不變。
+  新增檔案與唯讀只在 node 測試驗過，桌面版沒有。
+  魔法少年：啟動對話框正常（`dialog.png` 親看）；遊戲開始後首次呈現 31.3 秒；全部行程峰值 2.46 GB（改前 3.78 GB；量法不同：這次每約 4 秒取樣、改前只取兩個時點）。
+  **主選單沒拍到**（截圖與中斷指令搶跑，畫布 PNG 也沒抓到；呈現次數 645、程式未自行結束）。
+- **第 4 點未做**：黑背景比對。做法：持鎖跑 `SAMPLER_FRAME_DIR=<絕對路徑> bash .wine-work/ft.sh 215 <名>`（從版本庫根目錄），
+  取與 `bench2` 同時間點的幀；離線版略過 `movie/`（只限 app 目錄，光碟 `D:` 的影片仍在）。開場畫面來源應是影片（`op32.avi`），尚未證實。
+- **對第 3 項（Wine 直接掛 FAP）的要點**：桌面版沒有跨來源隔離；終端機的即時掛載靠渲染端同步 IPC（`window.desktopAPI.fsx`），
+  Wine 工作執行緒拿不到 `window`，`fapfs_transport` 的 `WorkerBackend` 需要 `Atomics.wait`＋可跨執行緒的 SharedArrayBuffer，桌面版能否 postMessage SAB 要先查證，再決定設計。
+- 腳本（共用筆記夾 `wine-d3d6-scripts/`）：`desk-orch2.js` 為這次的桌面版驅動。
