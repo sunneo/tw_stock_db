@@ -85,9 +85,11 @@ static void *memcpy_(void *d,const void *s,DWORD n){BYTE*p=d;const BYTE*q=s;
   }
   while(n--)*p++=*q++;return d;}
 /* pattern fill (COLORFILL): pat is the pixel repeated to 4 bytes */
+/* 整塊填雙字：rep stosl（翻譯器有整塊填值快速路徑） */
+static void fill_dw(void*p,DWORD v,DWORD n){ __asm__ volatile("cld; rep stosl":"+D"(p),"+c"(n):"a"(v):"memory","cc"); }
 static void fill_pat(BYTE*p,DWORD pat,DWORD nbytes){
   while(nbytes&&((DWORD)p&3)){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);nbytes--;}
-  {DWORD*q=(DWORD*)p;while(nbytes>=4){*q++=pat;nbytes-=4;}p=(BYTE*)q;}
+  fill_dw(p,pat,nbytes>>2); p+=nbytes&~3u; nbytes&=3;
   while(nbytes--){*p++=(BYTE)pat;pat=(pat>>8)|(pat<<24);} }
 static DWORD strlen_(const char*s){DWORD n=0;while(s[n])n++;return n;}
 static void *alloc(DWORD n){void*p=HeapAlloc(GetProcessHeap(),8,n?n:1);return p;}
@@ -1400,6 +1402,8 @@ static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
   if(x2>(int)s->w)x2=(int)s->w; if(y2>(int)s->h)y2=(int)s->h;
   if(x2<=x1||y2<=y1)return;
   pat=(s->bpp==32)?c:(s->bpp==16?(c|(c<<16)):(c|(c<<8)|(c<<16)|(c<<24)));
+  { DWORD bp=s->bpp==32?4:(s->bpp==16?2:1),row=s->w*bp; /* 整列且列與列相接：一次填完整塊 */
+    if(x1==0&&x2==(int)s->w&&(DWORD)s->pitch==row){ fill_pat(s->pixels+y1*s->pitch,pat,row*(y2-y1)); return; } }
   for(y=y1;y<y2;y++){ BYTE*p=s->pixels+y*s->pitch;
     if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
     else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
@@ -2448,9 +2452,8 @@ static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
           if(x1<0)x1=0; if(y1<0)y1=0;
           if(x2>(LONG)s->w)x2=(LONG)s->w;
           if(y2>(LONG)s->h)y2=(LONG)s->h;
-          for(y=y1;y<y2;y++)for(x=x1;x<x2;x++)zb[y*s->w+x]=z; } }
-      else { DWORD i,cnt=s->w*s->h;
-        for(i=0;i<cnt;i++)zb[i]=z; } } }
+          if(x2>x1){ union { float f; DWORD u; } zv; zv.f=z; for(y=y1;y<y2;y++)fill_dw(zb+y*s->w+x1,zv.u,x2-x1); } } }
+      else { union { float f; DWORD u; } zv; zv.f=z; fill_dw(zb,zv.u,s->w*s->h); } } }
   if(s&&(flags&4)){ BYTE*sb=dev_sbuf(d,s); /* D3DCLEAR_STENCIL */
     if(sb){ BYTE v=(BYTE)(stencil&255);
       if(rects&&n){ DWORD i; LONG*r=(LONG*)rects;
