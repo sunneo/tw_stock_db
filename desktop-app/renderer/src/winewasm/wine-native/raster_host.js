@@ -329,7 +329,7 @@ function gpuDraw(buffer, base, ptr, single) {
  * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1) 3 呼叫端函式名（客體字串，統計用）
  * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
  * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
- * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標）
+ * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標） 9 目的視窗 hwnd
  * SRAD 0 位址 1 長度 */
 function command(op, buffer, base, ptr) {
   const p = new Int32Array(buffer, base + ptr, 12), u = (i) => p[i] >>> 0;
@@ -351,7 +351,7 @@ function command(op, buffer, base, ptr) {
   const show = globalThis.__wineRasterPresent;
   if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
   if (!gpu.presentSurface(buffer, base, u(0))) { show(null); return 0; }
-  stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8] });
+  stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8], hwnd: u(9) });
   return 1;
 }
 

@@ -488,7 +488,7 @@ static void present(Surface *s){
       if(pSWP&&pSWP(target,(HWND)-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040))raised[raised_n++]=target; } }
   if(s->bpp>8&&gpu_on()){ /* 宿主直接把顯示卡畫面貼到視窗位置；回 0＝它已把畫面讀回，照原路呈現 */
     LONG pt[2]={0,0}; ClientToScreen(target,pt);
-    g_gp[0]=(DWORD)s->pixels; g_gp[1]=s->w; g_gp[2]=s->h; g_gp[3]=s->pitch; g_gp[4]=s->bpp; g_gp[5]=pt[0]; g_gp[6]=pt[1]; g_gp[7]=cw; g_gp[8]=ch;
+    g_gp[0]=(DWORD)s->pixels; g_gp[1]=s->w; g_gp[2]=s->h; g_gp[3]=s->pitch; g_gp[4]=s->bpp; g_gp[5]=pt[0]; g_gp[6]=pt[1]; g_gp[7]=cw; g_gp[8]=ch; g_gp[9]=(DWORD)target;
     if(HOST_CALL(PRESENT_MAGIC,g_gp)==1){ dg_in_present=0; return; } }
   HDC dc=GetDC(target);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */

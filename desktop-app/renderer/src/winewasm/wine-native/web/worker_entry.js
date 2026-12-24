@@ -121,6 +121,13 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
   if (msg.env && msg.env.WINE_RASTER_GL) process.env.WINE_RASTER_GL = String(msg.env.WINE_RASTER_GL);   // ddraw 三角形改由顯示卡畫（預設關，見 raster_host.js）
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
+  /* 直接呈現（WINE_RASTER_GL=lazy）：宿主有能力顯示點陣圖（msg.rasterPresent）時，把畫布內容取成 ImageBitmap 傳回主執行緒，
+   * 不經客體的 GDI 呈現。show(null)＝顯示卡停用，之後客體照原路呈現，這裡不用做事。同一個 Worker 重跑時要先清掉舊的掛鉤。 */
+  globalThis.__wineRasterPresent = msg.rasterPresent && msg.env && msg.env.WINE_RASTER_GL === 'lazy' ? (canvas, r) => {
+    if (!canvas) return;
+    const bitmap = canvas.transferToImageBitmap();
+    post({ type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap }, [bitmap]);
+  } : undefined;
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
   if (msg.env && msg.env.WINE_COOP_PTHREAD) process.env.WINE_COOP_PTHREAD = '1';
   if (msg.env && msg.env.WINE_COOP_SLEEP_YIELD) process.env.WINE_COOP_SLEEP_YIELD = '1';
