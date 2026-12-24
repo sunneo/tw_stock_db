@@ -108,7 +108,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   let cpuProf = null, profMark = null;
   // 取樣時段前後的分派計數差（chain* 需 SAMPLER_CHAIN_STATS=1）
   const profCounters = (cpu) => ({ jitCalls: cpu.stats.jitCalls || 0, chainHit: cpu.S[118] >>> 0, chainMiss: cpu.S[119] >>> 0, chainDeep: cpu.S[120] >>> 0,
-    compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0 });
+    compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0, jitInstr: cpu.S[31] >>> 0 });
   const SLICELOG_MS = +(process.env.SAMPLER_SLICELOG_MS || 0);
   const SLICELOG_FROM = +(process.env.SAMPLER_SLICELOG_FROM || 0), SLICELOG_MAX = +(process.env.SAMPLER_SLICELOG_MAX || 400);   // 只密集取某段時間
   const sliceLog = []; let sliceLogNext = 0;
@@ -451,11 +451,14 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         if (!cpuProf && at() >= CPUPROF[0] && at() < CPUPROF[1]) {
           cpuProf = new (require('inspector').Session)(); cpuProf.connect();
           profMark = profCounters(cpu);
+          profMark.startAt = +at().toFixed(3);
+          if (cpu.stats.bkEip) cpu.stats.bkEip.clear();   // 邊界計時版（量測副本）才有
           cpuProf.post('Profiler.enable'); cpuProf.post('Profiler.setSamplingInterval', { interval: 500 }); cpuProf.post('Profiler.start');
         } else if (cpuProf && cpuProf !== true && at() >= CPUPROF[1]) {
           cpuProf.post('Profiler.stop', (err, res) => { if (!err) require('fs').writeFileSync(process.argv[6] + '.cpuprofile', JSON.stringify(res.profile)); });
           const end = profCounters(cpu);
-          require('fs').writeFileSync(process.argv[6] + '.counters.json', JSON.stringify({ sec: CPUPROF[1] - CPUPROF[0], delta: Object.fromEntries(Object.keys(end).map((k) => [k, end[k] - profMark[k]])) }));
+          if (cpu.stats.bkEip) require('fs').writeFileSync(process.argv[6] + '.eips.json', JSON.stringify([...cpu.stats.bkEip]));
+          require('fs').writeFileSync(process.argv[6] + '.counters.json', JSON.stringify({ sec: CPUPROF[1] - CPUPROF[0], startAt: profMark.startAt, endAt: +at().toFixed(3), delta: Object.fromEntries(Object.keys(end).map((k) => [k, end[k] - profMark[k]])) }));
           cpuProf = true;
         }
       }
