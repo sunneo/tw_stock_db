@@ -144,3 +144,18 @@ low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、
 - **對第 3 項（Wine 直接掛 FAP）的要點**：桌面版沒有跨來源隔離；終端機的即時掛載靠渲染端同步 IPC（`window.desktopAPI.fsx`），
   Wine 工作執行緒拿不到 `window`，`fapfs_transport` 的 `WorkerBackend` 需要 `Atomics.wait`＋可跨執行緒的 SharedArrayBuffer，桌面版能否 postMessage SAB 要先查證，再決定設計。
 - 腳本（共用筆記夾 `wine-d3d6-scripts/`）：`desk-orch2.js` 為這次的桌面版驅動。
+
+### 9.5 主選單背景全黑＝產品路徑的錯（領導已核對，必須查；修好前 `wine-load-tree` 不發布）
+使用者原話（2026-12-24）：「魔法少年的標題畫面是全黑的嗎  我以為應該要有藍色背景」
+- 正確畫面：`.wine-work/videos/ft-20261223-98b3f2652-newgame-story-small.mp4` 約 16 秒起廠商標誌、藍天海面、`Elemental Arts` 與人物介紹，約 128 秒停在藍天標題，選單疊在上面。
+  藍色背景＝開場影片 `movie/op32.avi`／`op50.avi` 的最後一格（領導抽格 `E:\Temp\claude\1845096e089295dd\e49cfb73-b239-407d-a0c7-0036bc8d60d4\scratchpad\our_sheet.png`）。
+  `ft-wine-reference.mp4` 的選單也是黑的（參考端沒播影片），不可當正確答案。啟動對話框亂碼舊離線版就有，不擋發布，另列待辦。
+- 已觀察（`bench2`，產品原始碼路徑；皆為黑）：
+  `ft9` 不帶協作開關、不按鍵，60／90／118 秒黑（120 秒呈現 3932 次）；
+  `ft12` 帶 `WINE_COOP_PTHREAD=1`＋`WINE_COOP_SLEEP_YIELD=1`、按開始後不按鍵，40 秒黑 → **只加協作開關不足以解決**（觀察時間短於影片全長 123 秒，仍要看較早的格）；
+  `ft13` `WINEDEBUG=err+all,warn+mciavi,warn+msvfw,warn+mci,warn+module` 40 秒，終端機輸出沒有任何影片相關警告。
+  檔案清單：`run` 訊息帶了遊戲資料夾 619 檔（含 `movie/`）與光碟 27 檔（含 `movie/`）。
+- **尚未排除**：影片檔實際開啟的路徑與結果（大小寫、子資料夾；遊戲從 `D:` 還是自身資料夾讀）；`msvfw32`／`mciavi32`／Indeo 解碼器是否在資產清單且被載入；
+  MCI 登錄值；`WINEDLLOVERRIDES`；影片子視窗或直接繪製的畫面是否有送回（`gui_window`／`gui_frame`）。
+  舊版啟動參數：`.wine-work/ft.sh`（協作開關、`dsound=native;ddraw=native`、`SAMPLER_APP_SKIP=DirectX,movie,music`、光碟與音軌目錄），交接 `HANDOFF-wine-dynarec-gpu.md` 9.5／9.6。
+- 建議第一步：舊離線版與 `bench2` 同開 `WINEDEBUG=+mci,+msvideo,+file`（過濾 `op32`／`op50`／`.avi`），比兩邊開檔結果。桌面版那一次已用掉，先用離線與隱藏視窗。
