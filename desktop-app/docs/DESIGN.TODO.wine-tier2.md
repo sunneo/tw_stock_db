@@ -86,3 +86,9 @@
 
 - 專案的 clang：`ai-temp/clang-toolchain/yowasp-clang/x/package/gen/bundle.js`（`runClang`，node 可直接用；本機沒有原生 clang）。
 - 側記筆記夾 `wine-w17-scripts/`：`cube.sh`、`cubesum.py`、`llvm/base.c`＋`run.mjs`（C 版天花板對照草稿，使用者後來指定用 `.ll`，僅供參考）、`seg2.py`（劇情畫格界定純特效段）。
+
+## 7. 立方體第一次分帳後的修正（2026-12-24）
+
+- `cube_d3d7.exe` 目前的數字被 HUD 文字批次主導，**不能代表翻譯器整體快慢**：HUD 用 `SELECTARG1＋DIFFUSE`，`dev_tri_fast` 不接受，整批退回 `dev_tri_raw` 在客體逐像素畫（顯示卡線第六棒修，本線不改轉接層）。
+- `cube_3d.exe` 要能用參數**關掉 HUD**，有／無兩種都量；`cube_cl.ll` 同樣分開。
+- 保留「**強制客體光柵**」模式（`dev_tri_raw`，翻譯碼密集運算）當第二層翻譯的測試對象。
