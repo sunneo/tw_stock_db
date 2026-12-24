@@ -30,12 +30,12 @@ function parsePerf(text) {
     return { ms: +o.ms_per_frame, cpu: +o.cpu_ms_per_frame, raster: o.raster, backend: o.backend, checksum: res[3], fail: +res[2] };
 }
 
-async function runLlvm(file, args) {
+async function runLlvm(file, args, mem2reg) {
     const U = path.join(SRC, 'uml');
     const L = require(path.join(U, 'llvm_core.js')), H = require(path.join(U, 'llvm_host.js'));
     const mem = new Map(), fsx = { read: (p) => mem.get(p) || null, write: (p, b) => mem.set(p, new Uint8Array(b)), exists: (p) => mem.has(p), remove: (p) => mem.delete(p) };
     const host = H.create({ gui: async () => null, fs: fsx }); host.install(L);
-    const ir = fs.readFileSync(file, 'utf8'), r = L.compileIr(ir, {});
+    const ir = fs.readFileSync(file, 'utf8'), r = L.compileIr(ir, { mem2reg });
     if (!r.wasm) throw new Error(r.stage + ' ' + JSON.stringify(r.errors).slice(0, 400));
     const dec = {}; for (const d of L.parse(ir).mod.declares) dec[d.name] = d;
     const o = await L.runHost(r.wasm, { args: [path.basename(file), ...args] }, host.impls, undefined, dec);
@@ -84,6 +84,7 @@ function cpuLoad() {
         const base = [n, ...p.args, 'cpu=20'];
         const row = { name: p.name, frames: +n };
         row.llvm = await runLlvm(path.join(EX, p.ll), [...base, 'wasm']);
+        row.llvmOld = await runLlvm(path.join(EX, p.ll), [...base, 'wasm'], false);   // 區域變數不提升（舊編法），兩邊並列
         if (withCl) row.opencl = await runLlvm(path.join(EX, p.ll), base);
         if (!llvmOnly) {
             await lock();
@@ -95,11 +96,11 @@ function cpuLoad() {
         rows.push(row);
     }
     const f = (x, d) => (x === undefined || x === null || Number.isNaN(x) ? '未量' : x.toFixed(d));
-    console.log('| 範例 | 格數 | LLVM IR 毫秒/格 | Wine 毫秒/格 | 倍數 | LLVM IR 只算頂點 | Wine 只算頂點 | 倍數 | 校驗 |');
-    console.log('|---|---|---|---|---|---|---|---|---|');
+    console.log('| 範例 | 格數 | LLVM IR 未提升 毫秒/格 | LLVM IR 毫秒/格 | Wine 毫秒/格 | 倍數 | LLVM IR 只算頂點 | Wine 只算頂點 | 倍數 | 校驗 |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|');
     for (const r of rows) {
         const a = r.llvm, b = r.wine, same = a && b && a.checksum === b.checksum && !a.fail && !b.fail;
-        console.log('| ' + [r.name, r.frames, f(a && a.ms, 3), f(b && b.ms, 3), same && a.ms > 0 ? f(b.ms / a.ms, 1) : '未量', f(a && a.cpu, 4), f(b && b.cpu, 4), same && a.cpu > 0 && b.cpu > 0 ? f(b.cpu / a.cpu, 1) : '未量', b ? (same ? '一致 ' + a.checksum : '不一致 ' + (a && a.checksum) + '／' + b.checksum) : (a ? a.checksum : '失敗')].join(' | ') + ' |');
+        console.log('| ' + [r.name, r.frames, f(r.llvmOld && r.llvmOld.ms, 3), f(a && a.ms, 3), f(b && b.ms, 3), same && a.ms > 0 ? f(b.ms / a.ms, 1) : '未量', f(a && a.cpu, 4), f(b && b.cpu, 4), same && a.cpu > 0 && b.cpu > 0 ? f(b.cpu / a.cpu, 1) : '未量', b ? (same ? '一致 ' + a.checksum : '不一致 ' + (a && a.checksum) + '／' + b.checksum) : (a ? a.checksum : '失敗')].join(' | ') + ' |');
         if (r.opencl) console.log('  （' + r.name + ' OpenCL 路：' + f(r.opencl.ms, 3) + ' 毫秒/格，backend=' + r.opencl.backend + '，raster=' + r.opencl.raster + '）');
     }
     const loads = rows.filter((r) => r.load).map((r) => r.name + ' ' + r.load.join('→') + '%');
