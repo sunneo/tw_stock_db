@@ -656,6 +656,7 @@ class UnixHost {
       fs.mkdirSync(path.join(pre, 'virtual-media', cd.drive[0].toLowerCase()), { recursive: true });
       this.ctx.symlinks.set(this.cfgDir + '/dosdevices/' + cd.drive[0].toLowerCase() + ':', '../virtual-media/' + cd.drive[0].toLowerCase());
     }
+    for (const [link, target] of this.overlays.links || []) this.ctx.symlinks.set(link, target);   // 直接掛載：終端機路徑 /mnt/<label>/… 指到程式資料夾的覆蓋層
     this.srv.symlinks = this.ctx.symlinks;   // 伺服端開啟 unix 名稱時看到同一份路徑視圖（create_file 的 open）
   }
 }

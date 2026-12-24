@@ -94,7 +94,7 @@ const fs = (() => {
       if (mode === 'r') { if (!f) throw err('ENOENT', p); }
       else {
         if (!dirs.has(path.dirname(p))) throw err('ENOENT', p);
-        if (!f || mode === 'w' || mode === 'w+') { f = { data: new Uint8Array(0), size: 0, mtimeMs: Date.now(), ino: nextIno++ }; files.set(p, f); }
+        if (!f || mode === 'w' || mode === 'w+') { f = { data: new Uint8Array(0), size: 0, mtimeMs: Date.now(), ino: nextIno++, ver: 1 }; files.set(p, f); }
       }
       const fd = nextFd++; fds.set(fd, { f, pos: mode[0] === 'a' ? f.size : 0, append: mode[0] === 'a' }); return fd;
     },
@@ -114,11 +114,22 @@ const fs = (() => {
       const at = o.append ? o.f.size : (pos === null || pos === undefined ? o.pos : pos);
       grow(o.f, at + len);
       o.f.data.set(data.subarray(off, off + len), at);
-      o.f.size = Math.max(o.f.size, at + len); o.f.mtimeMs = Date.now();
+      o.f.size = Math.max(o.f.size, at + len); o.f.mtimeMs = Date.now(); o.f.ver = (o.f.ver || 0) + 1;
       if (pos === null || pos === undefined) o.pos = at + len;
       return len;
     },
-    ftruncateSync: (fd, n) => { const o = fds.get(fd); grow(o.f, n); if (n > o.f.size) o.f.data.fill(0, o.f.size, n); o.f.size = n; },
+    ftruncateSync: (fd, n) => { const o = fds.get(fd); grow(o.f, n); if (n > o.f.size) o.f.data.fill(0, o.f.size, n); if (n !== o.f.size) o.f.ver = (o.f.ver || 0) + 1; o.f.size = n; o.f.mtimeMs = Date.now(); },
+    renameSync: (a, b) => {   // 檔案或整個資料夾；目的地是檔案時蓋掉
+      a = norm(a); b = norm(b); if (a === b) return;
+      const f = files.get(a);
+      if (!f && !dirs.has(a)) throw err('ENOENT', a);
+      if (!dirs.has(path.dirname(b))) throw err('ENOENT', b);
+      if (f) { if (dirs.has(b)) throw err('EISDIR', b); files.delete(a); f.ver = (f.ver || 0) + 1; files.set(b, f); return; }
+      if (files.has(b) || [...files.keys(), ...dirs].some((k) => k.startsWith(b + '/'))) throw err('ENOTEMPTY', b);
+      for (const [k, v] of [...files]) if (k.startsWith(a + '/')) { files.delete(k); v.ver = (v.ver || 0) + 1; files.set(b + k.slice(a.length), v); }
+      for (const d of [...dirs]) if (d === a || d.startsWith(a + '/')) { dirs.delete(d); dirs.add(b + d.slice(a.length)); }
+    },
+    rmdirSync: (p) => { p = norm(p); if (!dirs.has(p)) throw err('ENOENT', p); if (api.readdirSync(p).length) throw err('ENOTEMPTY', p); dirs.delete(p); },
     unlinkSync: (p) => { p = norm(p); if (!files.delete(p)) throw err('ENOENT', p); },
     readFileSync: (p, enc) => {
       const f = files.get(norm(p)); if (!f) throw err('ENOENT', String(p));
@@ -134,6 +145,9 @@ const fs = (() => {
   api.lstatSync = api.statSync;
   // 擴充（非 Node API）：列出前綴底下所有檔案 { 路徑: Uint8Array }（檔案橋接用：執行結束後找出被寫過的檔案）
   api.__files = (prefix) => { const o = {}; for (const [k, f] of files) if (k.startsWith(prefix)) o[k] = f.data.subarray(0, f.size); return o; };
+  // 擴充：列出前綴底下的檔案物件與資料夾（寫回／永久保存用）。f.ver＝寫入過幾次（0／沒有＝種進來後沒動過）
+  api.__entries = (prefix) => { const o = []; for (const [k, f] of files) if (k.startsWith(prefix)) o.push([k, f]); return o; };
+  api.__dirs = (prefix) => [...dirs].filter((k) => k.startsWith(prefix));
   return api;
 })();
 

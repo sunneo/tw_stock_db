@@ -17,6 +17,9 @@ const { createTcache, createIndexedDbBackend } = require('../tcache_store.js'); 
 const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
 const { loadRemoteShims } = require('../shim_remote.js');
 const { createIndeoSource, createIndeoHost, addVideoDrivers } = require('../indeo_host.js');
+const { FapMountFs } = require('../../../terminal/fapfs_core.js');
+const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
+const { MountProvider, CowSync } = require('../mount_provider.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -183,6 +186,12 @@ async function runConsole(msg, post) {
     const lines = got.notes.concat(Object.keys(remoteShims).length ? ['採用遠端版本 ' + Object.keys(remoteShims).join(',')] : []);
     if (lines.length) post({ type: 'stderr', text: 'SHIM ' + lines.join('\nSHIM ') + '\n' });
   }
+  // 直接掛載（msg.mounts）：終端機的 /mnt/<label> 由共享記憶體通道同步讀寫，不整包複製（見 mount_provider.js）
+  const mounts = new Map();
+  for (const m of msg.mounts || []) {
+    const be = new ChannelBackend(m.sab, (x) => post(Object.assign({ type: 'mount', id: m.id }, x)), { poke: m.poke });
+    mounts.set(m.id, { be, store: new FapMountFs(be, { label: m.label, writable: m.writable, maxBlocks: Math.max(16, Math.round(m.cacheMB || 256)) }) });
+  }
   const shimInj = injectHostShims(msg.appFiles || {}, msg.env && msg.env.WINEDLLOVERRIDES,
     { builtin: !(msg.env && String(msg.env.WINE_HOST_SHIMS) === '0'), remote: remoteShims });   // WINE_HOST_SHIMS=0 關掉內建轉接層
   if (shimInj.replaced.length) post({ type: 'stderr', text: 'SHIM injected ' + shimInj.replaced.join(',') + ' overrides=' + shimInj.overrides + '\n' });
@@ -193,7 +202,7 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
   // 整棵載入的程式資料夾（msg.exePath＝exe 在終端機裡的絕對路徑）：整個資料夾掛在 exe 旁邊（/.wine-exe，可寫覆蓋層），
   // 程式用「自己所在資料夾」找資料、寫存檔才對得上；寫過的檔案在結束時送回原資料夾。同名轉接層 DLL 不分大小寫蓋掉原檔（只在記憶體）。
-  const appDir = msg.exePath && msg.files && msg.files[msg.exePath] ? msg.exePath.slice(0, msg.exePath.lastIndexOf('/')) : null;
+  const appDir = msg.exePath && (msg.appMount || (msg.files && msg.files[msg.exePath])) ? msg.exePath.slice(0, msg.exePath.lastIndexOf('/')) : null;
   const gameTree = {};
   if (appDir !== null) {
     const shimNames = new Set(Object.keys(shimInj.files).map((n) => n.toLowerCase()));
@@ -201,7 +210,18 @@ async function runConsole(msg, post) {
   }
   const exeName = appDir === null ? msg.exeName : msg.exePath.slice(appDir.length + 1);
   const appTree = Object.assign({}, gameTree, { [exeName]: msg.exe }, shimInj.files);
+  let appMount = null;   // 程式資料夾直接掛載：{ store, provider, cow }
+  if (msg.appMount && mounts.has(msg.appMount.id)) {
+    const { store } = mounts.get(msg.appMount.id);
+    appMount = { store, base: msg.appMount.dir, provider: new MountProvider(store, msg.appMount.dir, { hide: new Set(Object.keys(shimInj.files).map((n) => n.toLowerCase())), extra: shimInj.files }) };
+  }
+  const appTop = appMount ? appMount.provider.list('') || [] : Object.keys(appTree).concat(Object.keys(msg.appFiles || {})).filter((n) => !n.includes('/'));
+  if (appMount || appDir !== null) for (const n of appTop) if (/\.snp$/i.test(n) && !(n in A.dlls)) {   // 同上面 §2.164，整個資料夾載入或直接掛載時從那裡拿
+    const b = appMount ? appMount.provider.read(n, 0, appMount.provider.stat(n).size) : appTree[n]; dllTree2['i386-windows/' + n] = b; dllTree2[n] = b;
+  }
+  const appHasFog = appTop.some((n) => n.toLowerCase() === 'fog.dll');
   const appOverlay = mk('/.wine-exe', appTree, true);
+  if (appMount) appOverlay.provider = appMount.provider;
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
     // appFiles：程式資料夾的附帶檔案（相對路徑 → Uint8Array），與 exe 同掛在 /.wine-exe
@@ -234,18 +254,19 @@ async function runConsole(msg, post) {
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;
   globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); indeo.attach(cpu); } };
-  if (msg.cdromIso || msg.cdromFiles) {
+  if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
       : null;
-    const files = cd ? materializeVolume(cd.volume) : msg.cdromFiles;
+    const files = cd ? materializeVolume(cd.volume) : msg.cdromFiles || {};
     const plan = cd ? cd.plan : require('../virtual_media.js').cdromMountPlan({ letter: msg.cdromLetter || 'D', volumeId: msg.cdromLabel || 'FOLDER', audioTrackCount: (msg.cdromAudioTracks || []).length });
     // Wine 以磁碟根目錄的 .windows-label／.windows-serial 檔回報 volume label/serial，
     // 以 HKLM\\Software\\Wine\\Drives 的 "d:"="cdrom" 決定 GetDriveType=DRIVE_CDROM(5)。
     const tree = Object.assign({}, files);
     if (plan.volumeId) tree['.windows-label'] = new TextEncoder().encode(plan.volumeId + '\n');
     tree['.windows-serial'] = new TextEncoder().encode('1234abcd\n');
-    overlays.push(mk(plan.dosdevice.unixTarget, tree));
+    const cdOverlay = mk(plan.dosdevice.unixTarget, tree); overlays.push(cdOverlay);
+    if (msg.cdromMount && mounts.has(msg.cdromMount.id)) cdOverlay.provider = new MountProvider(mounts.get(msg.cdromMount.id).store, msg.cdromMount.dir, { extra: tree });   // 光碟資料夾直接掛載（唯讀）
     // audioTracks PCM 供 host cdrom_DeviceIoControl 組 TOC（HANDOFF 2.125）；
     // 資料夾掛載時 msg.cdromAudioTracks 是 [{title,pcm}] 原始形狀，一併正規化。
     plan.audioTracks = cd ? cd.audioTracks
@@ -392,9 +413,9 @@ async function runConsole(msg, post) {
     // 如 Diablo II 1.13）用 winxp：它檢查 CRITICAL_SECTION 的除錯資訊，Wine 只在 6.2 以前的版本配置，否則啟動時在 fog.dll 無窮遞迴。
     if (k === 'user.reg') {
       // 同一類老遊戲的磁碟空間上限（msg.env.WINE_DISK_CAP_MB 可指定，'0' 關），見 wsrv_host.js fillStatvfs
-      { const c = msg.env && msg.env.WINE_DISK_CAP_MB; process.env.WINE_DISK_CAP_MB = c !== undefined ? String(c) : Object.keys(msg.appFiles || {}).some((n) => n.toLowerCase() === 'fog.dll') ? '1900' : '0'; }
+      { const c = msg.env && msg.env.WINE_DISK_CAP_MB; process.env.WINE_DISK_CAP_MB = c !== undefined ? String(c) : appHasFog ? '1900' : '0'; }
       let ver = msg.env && msg.env.WINE_WINVER;
-      if (ver === undefined && Object.keys(msg.appFiles || {}).some((n) => n.toLowerCase() === 'fog.dll')) ver = 'winxp';
+      if (ver === undefined && appHasFog) ver = 'winxp';
       if (ver && String(ver) !== '0' && /^[a-z0-9]+$/.test(ver)) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
         '\n[Software\\\\Wine] 1796898812\n#time=1dd8891e7a17f1c\n"Version"="' + ver + '"\n', 'utf8');
     }
@@ -422,6 +443,23 @@ async function runConsole(msg, post) {
   // 還原進 COW 目錄＋whiteouts，存檔/角色檔跨 session 存活；結束時 msg.overlayPersist 則
   // post overlay_export 整包供宿主存。失敗只當無存檔，不擋執行。
   const cowDir = require('../wsrv_host.js').HOST_ROOT + '/.wine-exe';
+  const syncers = [];   // 寫回器：直接掛載的程式資料夾（之後還有 C 槽）
+  if (appMount) {
+    const shimNames = new Set(Object.keys(shimInj.files).map((n) => n.toLowerCase()));
+    appMount.cow = new CowSync({ fs, cowDir, store: appMount.store, base: appMount.base, provider: appMount.provider, whiteouts: appOverlay.whiteouts, skip: (rel) => shimNames.has(rel.toLowerCase()),
+      onUnsaved: (rel, bytes, why, again) => post({ type: 'file_unsaved', again, path: appDir + '/' + rel, bytes: bytes ? Uint8Array.from(bytes) : null, reason: why }) });
+    syncers.push(appMount.cow); overlays.links = [[appDir, '/.wine-exe']];
+    // 同一個掛載的其他資料夾（Z:\\mnt\\<label>\\…、目前資料夾在別處時）也看得到、寫得回去
+    if (appMount.base !== '/') for (const [id, m] of mounts) {
+      fs.mkdirSync('/tmp/mnt/' + id, { recursive: true });
+      const at = '/mnt/' + id, ov = mk(at, {}, true), out = (rel) => (at + '/' + rel + '/').startsWith(appDir + '/');
+      ov.provider = new MountProvider(m.store, '/'); overlays.push(ov);
+      syncers.push(new CowSync({ fs, cowDir: require('../wsrv_host.js').HOST_ROOT + at, store: m.store, base: '/', provider: ov.provider, whiteouts: ov.whiteouts, skip: out,
+        onUnsaved: (rel, bytes, why, again) => post({ type: 'file_unsaved', again, path: at + '/' + rel, bytes: bytes ? Uint8Array.from(bytes) : null, reason: why }) }));
+    }
+  }
+  const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
+  if (syncers.length) overlays.onHostClose = tickAll;
   if (msg.overlayImport) {
     try {
       const s = importOverlayToCow(fs, cowDir, msg.overlayImport, appOverlay.whiteouts);
@@ -469,7 +507,7 @@ async function runConsole(msg, post) {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
-    live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
+    live: msg.live ? withTick(makeLive(msg.inputSab), syncers, tickAll) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
@@ -562,7 +600,9 @@ async function runConsole(msg, post) {
   }
   exportOverlayNow();   // §2.347/§2.348 正常結束匯出（overlayPersist 未開時 no-op）
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
-  if (appDir !== null) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
+  for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
+  reportMounts(mounts, syncers, post, msg);
+  if (appDir !== null && !appMount) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
     const rel = k.slice('/tmp/.wine-exe/'.length), was = appTree[rel];
     if (was && was.length === data.length && hashOf(was) === hashOf(data)) continue;
     post({ type: 'file', path: appDir + '/' + rel, bytes: Uint8Array.from(data) });
@@ -572,10 +612,23 @@ async function runConsole(msg, post) {
   for (const [k, data] of Object.entries(fs.__files('/tmp/'))) {
     const p = k.slice(4);
     if (!roots.has('/' + p.split('/')[1])) continue;
+    if (mounts.has((/^\/mnt\/([^/]+)\//.exec(p) || [])[1])) continue;   // 直接掛載的由 CowSync 寫回
     if (before[p] === data.length + ':' + hashOf(data)) continue;
     post({ type: 'file', path: p, bytes: Uint8Array.from(data) });
   }
   return r.exitCode;
+}
+
+// 每個切片之後順便檢查要不要寫回（CowSync 自己節流）；長時間不關檔、最後被強制結束的程式也只會少最近一小段
+function withTick(live, syncers, tick) { if (syncers.length) { const d = live.drain; live.drain = () => { tick(); return d(); }; } return live; }
+// 直接掛載的統計（讀了多少、快取命中、往返次數）：結束時送出；msg.mountStats 開時另外印在終端機
+function reportMounts(mounts, syncers, post, msg) {
+  for (const [id, m] of mounts) {
+    const s = m.store.stats, b = m.be, o = { roundTrips: b.calls, waitMs: Math.round(b.waitMs), aheadSent: b.aheadSent, aheadHits: b.aheadHits, blockHits: s.blockHits, blockMisses: s.blockMisses, statCalls: s.statCalls, listCalls: s.listCalls, readCalls: s.readCalls };
+    post({ type: 'mount_stats', id, stats: o });
+    if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') post({ type: 'stderr', text: 'MOUNT ' + id + ' ' + JSON.stringify(o) + '\n' });
+  }
+  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' });
 }
 
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
