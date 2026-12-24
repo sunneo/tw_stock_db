@@ -105,6 +105,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // §2.279 SAMPLER_SLICELOG_MS=N：slice 邊界低擾動取樣（每 N ms 記 eip/模組/堆疊鏈/coop 狀態），
   // 定位 guest 純 spin 卡住（不進 syscall、EIPTRACE 逐派送 hook 會擾動時序壓掉 race）用；預設關。
   const SLICELOG_MS = +(process.env.SAMPLER_SLICELOG_MS || 0);
+  const SLICELOG_FROM = +(process.env.SAMPLER_SLICELOG_FROM || 0), SLICELOG_MAX = +(process.env.SAMPLER_SLICELOG_MAX || 400);   // 只密集取某段時間
   const sliceLog = []; let sliceLogNext = 0;
   let stuck = null;   // DeadlineError 時的現場（stuckInfo）
   // 卡住現場：eip 與所在模組、堆疊上的返回位址鏈，以及等待中的伺服端請求（索引→名稱，名稱表 tools/wine10_req_names.json，由 wine-10.0 server/protocol.def 產生）
@@ -439,7 +440,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
       }
-      if (SLICELOG_MS && outer && r && sliceLog.length < 400 && Date.now() >= sliceLogNext) {
+      if (SLICELOG_MS && outer && r && sliceLog.length < SLICELOG_MAX && at() >= SLICELOG_FROM && Date.now() >= sliceLogNext) {
         sliceLogNext = Date.now() + SLICELOG_MS;
         try {
           const mods = ldrModules(cpu), eipv = (r.eip >>> 0), sp = cpu.S[4] >>> 0;

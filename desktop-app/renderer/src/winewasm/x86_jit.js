@@ -5311,6 +5311,105 @@
       }
       return true;
     };
+    // 線性搜尋迴圈（計數器放在記憶體，未最佳化編譯的 for(i…;i<N;i++) if(tbl[i]==v)）：
+    //   H: i=[CB]+1; [CB]=i; cmp [CB],N; jae/jge 出口        （mov/add/mov 或 inc dword）
+    //   P: r=[CB]; x=tbl[r]（dword，或 byte 的 movzx/movsx）; cmp x,[V]|imm 或 test x,x; jne S
+    //   S: jmp H（或 jne 直接回 H）
+    // 只在 H 入口把計數器往前推到「下一個相符元素的前一圈」，最後一圈仍由原指令執行，
+    // 所以暫存器、旗標、記憶體與原迴圈完全相同（跳過的各圈只寫過 [CB]）。
+    // 範圍、頁權限、重疊任一不成立就什麼都不做（原迴圈照原語意 fault）。jitDisable=searchidiom 可關。
+    const matchSearchLoop = (sc, eip) => {
+      const I = sc.instrs;
+      if (sc.end !== 'jcc' || (I.length !== 5 && I.length !== 3)) return null;
+      const plain = (m) => m && m.k === 'm' && m.index === -1 && m.base >= 0 && !m.gs && !m.fs;
+      const same = (a, b) => plain(a) && plain(b) && a.base === b.base && (a.disp | 0) === (b.disp | 0);
+      const isMov32 = (x) => x.op === 'gx' && x.k === 'mov' && x.size === 32;
+      const br = I[I.length - 1], cmp = I[I.length - 2];
+      if (!(br.op === 'jcc' && (br.cc === 3 || br.cc === 13))) return null;
+      if (!(cmp.op === 'gx' && cmp.k === 'alu' && cmp.alu === 'cmp' && cmp.size === 32 && plain(cmp.dst) && cmp.src.k === 'i')) return null;
+      const CB = cmp.dst, N = cmp.src.v | 0;
+      if (N < 3 || N > 0x100000) return null;
+      let R1 = -1;
+      if (I.length === 5) {
+        const a = I[0], b = I[1], c = I[2];
+        if (!(isMov32(a) && a.dst.k === 'r' && same(a.src, CB))) return null;
+        R1 = a.dst.r;
+        const inc = (b.op === 'incdec' && b.d === R1 && b.delta === 1) || (b.op === 'alu' && b.alu === 'add' && b.d === R1 && b.s === -1 && b.imm === 1);
+        if (!inc || !(isMov32(c) && same(c.dst, CB) && c.src.k === 'r' && c.src.r === R1)) return null;
+      } else {
+        const a = I[0];
+        if (!(a.op === 'gx' && a.k === 'incdec' && a.size === 32 && a.delta === 1 && same(a.dst, CB))) return null;
+      }
+      const P = blocks.get(sc.fall);
+      if (!P || P.end !== 'jcc' || P.instrs.length !== 4) return null;
+      const [ld, el, t, j] = P.instrs;
+      if (!(j.op === 'jcc' && j.cc === 5)) return null;
+      if (j.target !== eip) {
+        const K = blocks.get(j.target);
+        if (!K || K.instrs.length !== 1 || !(K.instrs[0].op === 'jcc' && K.instrs[0].cc === -1 && K.instrs[0].target === eip)) return null;
+      }
+      if (!(isMov32(ld) && ld.dst.k === 'r' && same(ld.src, CB))) return null;
+      const R2 = ld.dst.r;
+      const tm = el.src;
+      if (!(el.op === 'gx' && tm && tm.k === 'm' && !tm.gs && !tm.fs && ((tm.base === -1 && tm.index === R2) || (tm.base === R2 && tm.index === -1)))) return null;
+      const scale = tm.base === -1 ? tm.scale : 1;
+      let R3, size, signed = false;
+      if (el.k === 'mov' && el.size === 32 && el.dst.k === 'r' && scale === 4) { R3 = el.dst.r; size = 4; }
+      else if (el.k === 'movx' && el.src.k === 'm' && scale === 1) { R3 = el.d; size = 1; signed = !!el.signed; }
+      else return null;
+      let V = null, imm = 0;
+      if (!(t.op === 'gx' && t.k === 'alu' && t.size === 32 && t.dst.k === 'r' && t.dst.r === R3)) return null;
+      if (t.alu === 'test') { if (!(t.src.k === 'r' && t.src.r === R3)) return null; }
+      else if (t.alu === 'cmp' && t.src.k === 'i') imm = t.src.v | 0;
+      else if (t.alu === 'cmp' && plain(t.src)) V = t.src;
+      else return null;
+      const regs = [R1, R2, R3];
+      if (regs.includes(CB.base) || (V && regs.includes(V.base))) return null;
+      const T = tm.disp >>> 0, end = T + N * size;
+      if (T < 4096 || end > (((o.cacheAddr | 0) - 4) >>> 0)) return null;
+      return { CB, V, imm, N, T, size, signed };
+    };
+    const emitSearchSkip = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0, PB = o.protAddr | 0, end = m.T + m.N * m.size;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      const addr = (mm, dst) => { lg(mm.base); if (mm.disp) { k32(mm.disp); emit(op.i32_add); } ls(dst); };
+      const bail = (label) => { emit(op.i32_eqz); emit(op.br_if(label)); };   // 條件不成立就跳出整段
+      const inRange = (l) => { lg(l); k32(4096); emit(op.i32_ge_u); bail(0); lg(l); k32(LIM - 4); emit(op.i32_le_u); bail(0); };
+      const page = (l, off, need) => { if (!PP) return; lg(l); if (off) { k32(off); emit(op.i32_add); } k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0)); k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); bail(0); };
+      emit(op.block);
+      addr(m.CB, NEXT); inRange(NEXT); page(NEXT, 0, 3); page(NEXT, 3, 3);
+      lg(NEXT); k32(4); emit(op.i32_add); k32(m.T); emit(op.i32_le_u); lg(NEXT); k32(end); emit(op.i32_ge_u); emit(op.i32_or); bail(0);   // 計數器不在表內
+      lg(NEXT); emit(op.i32_load(0)); ls(A);
+      lg(A); k32(m.N - 2); emit(op.i32_lt_u); bail(0);
+      if (m.V) {
+        addr(m.V, EA); inRange(EA); page(EA, 0, 1); page(EA, 3, 1);
+        lg(EA); k32(4); emit(op.i32_add); lg(NEXT); emit(op.i32_le_u); lg(EA); lg(NEXT); k32(4); emit(op.i32_add); emit(op.i32_ge_u); emit(op.i32_or); bail(0);
+        lg(EA); emit(op.i32_load(0)); ls(B);
+      } else { k32(m.imm); ls(B); }
+      if (PP) {   // 表的剩餘範圍逐頁可讀
+        lg(A); k32(1); emit(op.i32_add); k32(m.size); emit(op.i32_mul); k32(m.T); emit(op.i32_add); k32(-4096); emit(op.i32_and); ls(T1);
+        emit(op.block); emit(op.loop);
+        lg(T1); k32(end); emit(op.i32_ge_u); emit(op.br_if(1));
+        lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0)); k32(1); emit(op.i32_and); emit(op.i32_eqz); emit(op.br_if(2));
+        lg(T1); k32(4096); emit(op.i32_add); ls(T1); emit(op.br(0)); emit(op.end); emit(op.end);
+      }
+      // T1 = 第一個相符的索引 k（從 i+1 起），找不到 k=N
+      lg(A); k32(1); emit(op.i32_add); ls(T1);
+      emit(op.block); emit(op.loop);
+      lg(T1); k32(m.N); emit(op.i32_ge_u); emit(op.br_if(1));
+      lg(T1); k32(m.size); emit(op.i32_mul); k32(m.T); emit(op.i32_add);
+      emit(m.size === 4 ? op.i32_load(0) : m.signed ? op.i32_load8_s(0) : op.i32_load8_u(0));
+      lg(B); emit(op.i32_eq); emit(op.br_if(1));
+      lg(T1); k32(1); emit(op.i32_add); ls(T1); emit(op.br(0)); emit(op.end); emit(op.end);
+      // 新計數器：找到 → k-1；沒找到 → N-2（讓最後一圈比較 N-1 照原指令跑完）
+      k32(m.N - 2); lg(T1); k32(1); emit(op.i32_sub); lg(T1); k32(m.N); emit(op.i32_ge_u); emit(op.select); ls(T2);
+      lg(NEXT); lg(T2); emit(op.i32_store(0));
+      lg(T2); lg(A); emit(op.i32_sub); ls(T2);   // 跳過的圈數，扣燃料
+      if (shared) { k32(FUEL); lg(T2); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(T2); emit(op.i32_sub); ls(FL); }
+      emit(op.end);
+    };
     const emitBody = (eip, sc, depth, trace) => {
       zFusedPending = false;   // §2.379 pending 只跨同 block 的 producer→jcc
       fxFlush();   // §2.327 block 入口物化（分派/straighten/inline 入口 identity；selfLoop 第二圈靠末端 flush）
@@ -5321,6 +5420,7 @@
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
       eaCacheKey = null;   // §2.296 block 入口（分派/straighten/inline）不繼承前一 block 的 EA 快取
       eaCross = regPromo && o.rpCross !== 0;   // §2.296 self-loop/loopInto 不關 cross：loop head 處重置 cache（下方 forEach），圈內 hit 的 tee 必在本圈 body 先執行
+      if (!selfLoop && !jitOff('searchidiom')) { const sm = matchSearchLoop(sc, eip); if (sm) { emitSearchSkip(sm); if (o.stats) o.stats.searchIdiom = (o.stats.searchIdiom || 0) + 1; } }
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
       if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }
       if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }
@@ -5654,7 +5754,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 44;   // v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_VERSION = 45;   // v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -6060,7 +6160,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null,
+          escRecs, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
