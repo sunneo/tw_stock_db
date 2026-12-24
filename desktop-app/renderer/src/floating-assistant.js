@@ -187102,6 +187102,11 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                                         <span id="ai-terminal-apply-all-status" class="ai-advanced-hint" style="margin:0;"></span>
                                     </div>
                                 </div>
+                                <div class="ai-advanced-stack" id="ai-wine-licenses">
+                                    <label class="ai-advanced-label">Wine 影片解碼元件授權</label>
+                                    <p class="ai-advanced-hint">用 Wine 執行舊 Windows 程式、播放 Indeo 3／5 影片時，使用 <a href="https://ffmpeg.org" target="_blank" rel="noopener noreferrer">FFmpeg</a> 的解碼器，授權為 GNU LGPL 2.1 或更新版本。解碼器在第一次用到時才下載，不內嵌在本程式裡。</p>
+                                    <p class="ai-advanced-hint"><a href="https://github.com/sunneo/tw_stock_db/tree/vendor-assets/vendor/wine-indeo" target="_blank" rel="noopener noreferrer">對應原始碼與授權文件</a>。要換成自己修改編譯的版本，在終端機執行 <code>export WINE_INDEO_URL=網址</code> 後再啟動程式。</p>
+                                </div>
                                 <div class="ai-advanced-stack">
                                     <label class="ai-advanced-label">終端機資源管理</label>
                                     <p class="ai-advanced-hint">一次對話裡可能同時存在多個/run-terminal終端機（每個都是一個活的xterm.js instance），這裡控制哪些session維持正常背景重繪頻率（例如top指令的每秒刷新）、哪些自動放慢頻率省資源——不影響手動輸入指令，只影響「沒有你操作時，畫面自己在背景更新」的頻率。</p>
