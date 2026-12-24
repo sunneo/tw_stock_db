@@ -16,6 +16,7 @@ const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 h
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
 const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
 const { loadRemoteShims } = require('../shim_remote.js');
+const { createIndeoSource, createIndeoHost, addVideoDrivers } = require('../indeo_host.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -121,14 +122,15 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
-  if (msg.env && msg.env.WINE_COOP_PTHREAD) process.env.WINE_COOP_PTHREAD = '1';
-  if (msg.env && msg.env.WINE_COOP_SLEEP_YIELD) process.env.WINE_COOP_SLEEP_YIELD = '1';
+  // 協作執行緒：預設開（沒有它 CreateThread 一律失敗，遊戲的音樂執行緒建不起來）；export WINE_COOP_PTHREAD=0／WINE_COOP_SLEEP_YIELD=0 可關
+  for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD']) { if (msg.env && String(msg.env[k]).trim() === '0') delete process.env[k]; else process.env[k] = '1'; }
   if (msg.env && msg.env.WINE_COOP_DEBUG) process.env.WINE_COOP_DEBUG = '1';   // §2.251 coop debug log 預設關（熱路徑 COOPALL/COOPREQ 每 request log）
   if (msg.env && msg.env.WINE_STALL_TRACE) process.env.WINE_STALL_TRACE = '1';   // §2.200/§2.201 stall/pacing 儀器化（預設關）
   if (msg.env && msg.env.WINE_PACE_TRACE) process.env.WINE_PACE_TRACE = '1';
   // §2.234 fade/coop 排程 knob 轉發（值原樣保留，預設不設=行為不變）：
   if (msg.env && msg.env.WINE_COOP_YIELD_MS) process.env.WINE_COOP_YIELD_MS = msg.env.WINE_COOP_YIELD_MS;
   if (msg.env && msg.env.WINE_COOP_PENDING_MS) process.env.WINE_COOP_PENDING_MS = msg.env.WINE_COOP_PENDING_MS;
+  if (msg.env && msg.env.WINE_COOP_NEW_INSTR) process.env.WINE_COOP_NEW_INSTR = msg.env.WINE_COOP_NEW_INSTR;   // 新執行緒延後起跑的指令數（0＝舊行為，立刻起跑）
   if (msg.env && msg.env.WINE_COOP_SLICE_INSTR) process.env.WINE_COOP_SLICE_INSTR = msg.env.WINE_COOP_SLICE_INSTR;
   if (msg.env && msg.env.WINE_SELECT_COOP_MIN_MS) process.env.WINE_SELECT_COOP_MIN_MS = msg.env.WINE_SELECT_COOP_MIN_MS;
   if (msg.env && msg.env.WINE_HOST_SLEEP_BUSY_MS) process.env.WINE_HOST_SLEEP_BUSY_MS = msg.env.WINE_HOST_SLEEP_BUSY_MS;
@@ -217,6 +219,12 @@ async function runConsole(msg, post) {
   if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
     globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
   }
+  // Indeo 影片解碼：同一個掛點（m0_run.js 建好處理器後呼叫 attach）。解碼器第一次用到才下載；本機快取有就先取出。
+  const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm, url: msg.env && msg.env.WINE_INDEO_URL });
+  await indeoSource.preload();
+  const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
+  globalThis.__faIndeoStats = indeo.stats;
+  globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); indeo.attach(cpu); } };
   if (msg.cdromIso || msg.cdromFiles) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -351,7 +359,7 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
-    if (k === 'system.reg') bytes = Buffer.from(linkCjkFont(Buffer.from(bytes).toString('utf8')), 'utf8');
+    if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(Buffer.from(bytes).toString('utf8'))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
       const cd = globalThis.__faVirtualCdrom;
       bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +

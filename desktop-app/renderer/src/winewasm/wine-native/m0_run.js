@@ -989,7 +989,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 之後還原。限制：執行緒自己阻塞等待時無法切回主執行緒（主執行緒的等待迴圈在 JS 堆疊下方），
       // 靠其等待逾時/事件自行醒來；errno/pthread_self/mutex 仍為單執行緒墊片（共享）。
       if (process.env.WINE_COOP_PTHREAD) {
-        const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0;
+        const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0, coopMainInstr = 0;
+        const COOP_NEW_INSTR = +(process.env.WINE_COOP_NEW_INSTR || 1000000);
         // §2.200 stall 儀器化：供 wsrv pipe wait 在長等待窗口印 coop 執行緒狀態快照
         // （state/pendingYield/waitQ 長度/yields/slices/距上次 replay/sameWait/lastWaitKey）。
         globalThis.__wineCoopState = () => coopThreads.map((t) =>
@@ -1012,14 +1013,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           }
           return best;
         };
-        globalThis.__wineCoopHook = (force) => {
+        globalThis.__wineCoopHook = (force, mainInstr) => {
+          if (mainInstr) coopMainInstr += mainInstr;
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
           // §2.236 40ms 節流（僅非 force 的主迴圈呼叫；wsrv 等待 force 繞過）須在選緒前檢查：
           // 舊版在 th.lastReplay=now 之後才節流 return，被節流的呼叫刷新 lastReplay 卻沒跑 slice，
           // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
           if (!force && Date.now() - coopLast < 40) return false;
           const pend = unix.ctx.coopPending || [];
-          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0 }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
+          while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0, born: coopMainInstr }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
           // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
           // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
@@ -1031,6 +1033,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             const cand = coopThreads[(coopCursor + k) % coopThreads.length];
             if (cand.state !== 'new' && cand.state !== 'runnable') continue;
             if (unix.coopKilled && unix.coopKilled.has(cand.tid)) { cand.state = 'done'; continue; }   // 被 TerminateThread
+            // 剛建立的執行緒：主執行緒沒有阻塞時先讓建立者再跑 COOP_NEW_INSTR 道客體指令（單核心 Windows 也是建立者跑完時間片才換人；
+            // 用指令數不用牆鐘，快慢與負載不影響結果，主執行緒忙等旗標時也一定會輪到）。立刻插進來會撞上遊戲自己的競態：
+            // 魔法少年建立音樂執行緒後，馬上用同一塊全域緩衝組影片路徑，被蓋掉就不播影片（全黑）。主執行緒一等待（force）就照舊立刻跑。
+            if (cand.state === 'new' && !force && coopMainInstr - cand.born < COOP_NEW_INSTR) continue;
             if (cand.sleepUntil && Date.now() < cand.sleepUntil) continue;
             // §2.234 pendingYield 節流可調：WINE_COOP_PENDING_MS（預設 500ms 不變），與 WINE_COOP_YIELD_MS 成對 A/B。
             if (cand.pendingYield && cand.waitQ && cand.waitQ.buf.length < 16 && Date.now() - (cand.lastReplay || 0) < (cand.retryMs || 500)) continue;
@@ -1255,7 +1261,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         const r = cpu.runSlice(ev, slice); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
         if (r.reason === 'halt') { if (spinTimer) clearInterval(spinTimer); break; }
         ev = r.eip;
-        if (typeof __wineCoopHook === 'function') __wineCoopHook(false);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
+        if (typeof __wineCoopHook === 'function') __wineCoopHook(false, slice);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
         if (opts.live) { if (Date.now() - lastYield < 30) continue; await new Promise((res) => setTimeout(res, 0)); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息
