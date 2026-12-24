@@ -102,3 +102,16 @@ i686-w64-mingw32-gcc -Os -s d3d10test.c -o d3d10test.exe
 freestanding 配方建的：`gcc -m32 -ffreestanding -fno-builtin -DWINE_EXAMPLE_FREESTANDING -c`
 ＋ `ld -mi386pe --kill-at -e __start --subsystem console`，import lib 以 dlltool
 從 kernel32/user32/gdi32 的 def 產生。
+
+## 成對範例（Wine 端對 LLVM IR 端）
+
+`3d/cube_3d.exe [格數=120] [notext] [raw] [cpu=50]`（原始碼 `3d/cube_3d.c`，Direct3D 7）對照 `examples/llc/gpgpu/cube_cl.ll`。
+角度依格號、不限速、跑完離開。`notext` 關畫面文字；`raw` 開樣板狀態讓轉接層走客體逐像素光柵（翻譯器的測試對象）。
+頂點轉換由程式在客體做（雙精度）再送 XYZRHW 給裝置；兩邊 `RESULT` 的 `checksum` 必須一致。時間取 `QueryPerformanceCounter`，前 10 格算暖機。
+建置：`python build_cubes.py <暫存目錄> 3d/cube_3d`。
+
+一個指令跑全部對照（版本庫根目錄；Wine 端要先建出 worker，路徑用環境變數 `WINE_ELECTRON`、`WINE_WORKER`、`WINE_ASSETS`）：
+
+```sh
+node desktop-app/renderer/src/winewasm/wine-native/tools/pair_bench.js
+```

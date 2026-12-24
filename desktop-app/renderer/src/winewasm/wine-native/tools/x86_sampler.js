@@ -632,7 +632,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'stderr') { const b = m.bytes ? Buffer.from(m.bytes) : Buffer.from(m.text || '', 'latin1'); out.push(b); noteAudioLog(b.toString('latin1')); } // FDBG 的 Wine debug 輸出（§2.121）
-      else if (m.type === 'end') end = m;
+      else if (m.type === 'end') { end = m; if (process.env.SAMPLER_EXIT_ON_END) setTimeout(() => finish('end'), 300); }   // 客體結束就收工，不等到期限
       else if (m.type === 'file') fileOut.push({ t: at(), path: m.path, len: m.bytes.length, text: Buffer.from(m.bytes).toString('latin1').slice(0, 4000) });
       else if (m.type === 'overlay_export') {   // §2.348 存 bundle 供下一 run SAMPLER_OVERLAY_IMPORT 還原
         const b = m.bundle || {};
