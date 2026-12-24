@@ -161807,6 +161807,7 @@ ${sourceTool.handlerScript}
         if (typeof SharedArrayBuffer !== 'undefined' && (typeof crossOriginIsolated === 'undefined' || crossOriginIsolated)) return new Uint8Array(new SharedArrayBuffer(size));
         return new Uint8Array(size);
     }
+    _wineOverLimit(msg) { const e = new Error(msg); e.wineOverLimit = true; return e; }
     _wineFmtSize(n) {
         return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' 位元組';
     }
@@ -161821,20 +161822,29 @@ ${sourceTool.handlerScript}
     _wineCharge(budget, entries) {
         const add = entries.reduce((a, e) => a + e[1], 0);
         budget.used += add;
-        if (budget.used > budget.max) throw new Error('要載入的檔案超過上限 ' + Math.round(budget.max / 1048576) + ' MB（合計需要 ' + Math.ceil(budget.used / 1048576) + ' MB，這一批 ' + entries.length + ' 個檔案、' + this._wineFmtSize(add) + '）。可把設定 terminal.wineMaxLoadMB 調大（受電腦記憶體限制），或把用不到的檔案移出資料夾。這一批最大的檔案：\n' + this._wineFileList(entries));
+        if (budget.used > budget.max) throw this._wineOverLimit('要載入的檔案超過上限 ' + Math.round(budget.max / 1048576) + ' MB（合計需要 ' + Math.ceil(budget.used / 1048576) + ' MB，這一批 ' + entries.length + ' 個檔案、' + this._wineFmtSize(add) + '）。可把設定 terminal.wineMaxLoadMB 調大（受電腦記憶體限制），或把用不到的檔案移出資料夾。這一批最大的檔案：\n' + this._wineFileList(entries));
     }
     // 回傳 [{ rel, size, read: async () => Uint8Array }]。FAP 資料夾直接走目錄把手（不經沙盒檔案系統、不必整棵水合）。
     async _wineListTree(session, fsStore, absDir) {
-        const out = [];
+        const out = [], maxEntries = this._wineMaxEntries || 20000;
+        let entries = 0;
+        const count = () => { if (++entries > maxEntries) throw this._wineOverLimit('資料夾 ' + absDir + ' 的項目超過上限 ' + maxEntries + ' 個，停止掃描。'); };
         const m = /^\/mnt\/([^/]+)(?:\/(.*))?$/.exec(absDir);
-        if (m && session.fapLabels && session.fapLabels.includes(m[1])) {
+        // 目錄把手串流只用在網頁版的即時掛載；桌面版的把手（rootId）getFile() 是整檔 base64 經 IPC，列目錄取大小就會把每個檔讀一遍，
+        // 改走掛載的同步讀取（下面的沙盒路徑）。沒有即時掛載時資料夾已整棵在沙盒裡（含尚未寫回的變更），也走沙盒路徑。
+        let rec = null;
+        if (m && session.fsRouter && session.fapLabels && session.fapLabels.includes(m[1])) {
+            rec = await this._resolveFapAccessPoint(m[1]);
+            if (rec.handle && rec.handle.rootId) rec = null;
+        }
+        if (rec) {
             try { this._terminalFlushLive(session); } catch (_) { /* 沒有 live 掛載就沒有可刷回的 */ }
-            const rec = await this._resolveFapAccessPoint(m[1]);
             await this._checkFapPermission(rec, 'read');
             let dir = rec.handle;
             for (const part of (m[2] || '').split('/').filter(Boolean)) dir = await dir.getDirectoryHandle(part);
             const walk = async (h, rel) => {
                 for await (const [name, child] of h.entries()) {
+                    count();
                     const r = rel ? rel + '/' + name : name;
                     if (child.kind === 'directory') { await walk(child, r); continue; }
                     const file = await child.getFile();
@@ -161853,12 +161863,13 @@ ${sourceTool.handlerScript}
             const walk = (abs, rel) => {
                 for (const n of fsStore.readdirSync(abs || '/')) {
                     if (n === '.' || n === '..') continue;
+                    count();
                     const a = abs + '/' + n, r = rel ? rel + '/' + n : n;
                     if (this._terminalIsDir(fsStore, a)) { walk(a, r); continue; }
                     const size = fsStore.statSync(a).size;
                     out.push({ rel: r, size, read: async () => {
                         const buf = this._wineAlloc(size);
-                        for (let at = 0; at < size;) { const chunk = buf.subarray(at, Math.min(size, at + 8388608)); const got = fsStore.readSync(a, chunk, 0, chunk.length, at); const n2 = typeof got === 'number' ? got : chunk.length; if (n2 <= 0) throw new Error(a + '：只讀到 ' + at + '／' + size + ' 位元組'); at += n2; }
+                        for (let at = 0; at < size;) { const chunk = buf.subarray(at, Math.min(size, at + 8388608)); const got = fsStore.readSync(a, chunk, at, at + chunk.length); const n2 = typeof got === 'number' ? got : chunk.length; if (n2 <= 0) throw new Error(a + '：只讀到 ' + at + '／' + size + ' 位元組'); at += n2; }
                         return buf;
                     } });
                 }
@@ -161921,6 +161932,27 @@ ${sourceTool.handlerScript}
         }
         return msg;
     }
+    // Windows 程式寫過的檔案送回終端機（FAP 即時掛載時接著寫回真實資料夾）。寫不進（例如唯讀授權）就另存到 /work/wine-unsaved 並明確說明，不讓內容遺失。
+    _wineWriteBack(session, fsStore, filename, path, bytes) {
+        const say = (t) => session.term.write('\x1b[31m' + String(t).replace(/\n/g, '\r\n') + '\x1b[0m\r\n');
+        const parents = (p) => { const parts = p.split('/').filter(Boolean); let d = ''; for (const x of parts.slice(0, -1)) { d += '/' + x; try { fsStore.mkdirSync(d); } catch (_) { /* 已存在 */ } } };
+        try { parents(path); this._writeBytesToTerminalFs(fsStore, path, bytes); return true; }
+        catch (err) {
+            const keep = '/work/wine-unsaved' + path;
+            try { parents(keep); this._writeBytesToTerminalFs(fsStore, keep, bytes); say(filename + ': 寫不進 ' + path + '（' + String((err && err.message) || err) + '）；內容改存到 ' + keep); }
+            catch (err2) { say(filename + ': 寫不進 ' + path + '（' + String((err && err.message) || err) + '），另存也失敗：' + String((err2 && err2.message) || err2)); }
+            return false;
+        }
+    }
+    // 非共享記憶體（桌面版沒有跨來源隔離）時，遊戲檔用 transfer 交給工作執行緒，主執行緒不再留一份。
+    _wineTransferList(run) {
+        const set = new Set();
+        const add = (b) => { if (b && b.buffer && b.buffer instanceof ArrayBuffer) set.add(b.buffer); };
+        for (const m of [run.files, run.cdromFiles]) for (const b of Object.values(m || {})) add(b);
+        add(run.cdromIso);
+        for (const t of run.cdromAudioTracks || []) add(t.pcm);
+        return [...set];
+    }
     async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs) {
         fsStore = fsStore || await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
@@ -161942,42 +161974,54 @@ ${sourceTool.handlerScript}
         // 程式資料夾裡的 .dll（例如接龍的 cards.dll）：檔案橋接的檔案不能被映射成模組，所以直接交給執行器放進 DLL 覆蓋層
         const extraDlls = {};
         if (exeAbs) { try { const dir = exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/'; for (const n of fsStore.readdirSync(dir)) if (/\.dll$/i.test(n)) { const b = this._terminalSandboxFileBytes(fsStore, dir + '/' + n); if (b.length) extraDlls[n.toLowerCase()] = b; } } catch (_) { /* 讀不到就不補 */ } }
-        const files = {}; let preTotal = 0, wrote = false;
-        const skipped = new Map(); let unlisted = 0;   // 超過小檔上限沒帶給程式的檔案
-        const preload = (abs) => {
-            if (files[abs] || skipped.has(abs) || this._terminalIsDir(fsStore, abs)) return;
-            try {
-                const size = fsStore.statSync(abs).size;
-                if (size > 8 << 20 || preTotal + size > 32 << 20) { skipped.set(abs, size); return; }
-                const b = this._terminalSandboxFileBytes(fsStore, abs); files[abs] = b; preTotal += b.length;
-            } catch (_) { /* 不是檔案 */ }
+        let files, cdromMsg, exePath, wrote = false;
+        const loadInput = async () => {
+            files = {}; let preTotal = 0;
+            const skipped = new Map(); let unlisted = 0;   // 超過小檔上限沒帶給程式的檔案
+            const preload = (abs) => {
+                if (files[abs] || skipped.has(abs) || this._terminalIsDir(fsStore, abs)) return;
+                try {
+                    const size = fsStore.statSync(abs).size;
+                    if (size > 8 << 20 || preTotal + size > 32 << 20) { skipped.set(abs, size); return; }
+                    const b = this._terminalSandboxFileBytes(fsStore, abs); files[abs] = b; preTotal += b.length;
+                } catch (_) { /* 不是檔案 */ }
+            };
+            const preloadCwd = () => {
+                try { const dir = session.cwd === '/' ? '' : session.cwd, names = fsStore.readdirSync(session.cwd).filter((n) => n !== '.' && n !== '..'); unlisted = Math.max(0, names.length - 500); for (const n of names.slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數指到的檔案 */ }
+            };
+            for (const a of p.args) { try { preload(this._terminalResolvePath(session.cwd, a)); } catch (_) { /* 不是路徑 */ } }
+            // 視窗程式（遊戲）：exe 所在資料夾整棵（含子資料夾、大檔）與虛擬光碟一次載入；主控台程式照舊只帶目前資料夾的小檔。
+            cdromMsg = {}; exePath = undefined;
+            if (isGui) {
+                const budget = { used: 0, max: (Number(term.wineMaxLoadMB) > 0 ? Number(term.wineMaxLoadMB) : 1536) * 1048576 };
+                const say = (t) => session.term.write('\x1b[2m[wine] ' + t + '\x1b[0m\r\n');
+                try {
+                    const exeDir = exeAbs ? (exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/') : session.cwd;
+                    // 只有專屬的程式資料夾才整棵載入：根目錄、/work、/mnt 本身太大太雜，照舊
+                    if (!['/', '/work', '/mnt', '/tmp'].includes(exeDir)) {
+                        let shown = 0;
+                        try {
+                            const t = await this._wineLoadTree(session, fsStore, exeDir, budget, (d, all) => { const pct = Math.floor(100 * d / (all || 1)); if (pct >= shown + 20) { shown = pct; say('載入程式資料夾 ' + pct + '%'); } });
+                            const base = exeDir === '/' ? '' : exeDir;
+                            for (const [rel, b] of Object.entries(t.files)) files[base + '/' + rel] = b;
+                            if (exeAbs && files[exeAbs]) exePath = exeAbs;   // 整棵載入：exe 以真實位置啟動
+                            say('程式資料夾 ' + exeDir + '：' + t.count + ' 個檔案、' + Math.round(t.bytes / 1048576) + ' MB');
+                        } catch (err) {
+                            if (!err || !err.wineOverLimit) throw err;
+                            budget.used = 0;   // 程式資料夾沒有載入，不占光碟的額度
+                            w('[wine] ' + err.message + '\n[wine] 改用舊的小檔載入（目前資料夾、單檔 8 MB、合計 32 MB）照常執行；程式要的檔案若沒帶到，請把它放進專屬資料夾或調大 terminal.wineMaxLoadMB。\n', true);
+                            preloadCwd();
+                        }
+                    } else preloadCwd();
+                    cdromMsg = await this._wineCdromMessage(session, fsStore, budget, say);
+                } catch (err) { w(filename + ': ' + String((err && err.message) || err) + '\n', true); done(126); return false; }
+            } else preloadCwd();
+            for (const k of Object.keys(files)) skipped.delete(k);   // 整棵載入已經帶到的不算略過
+            if (skipped.size) w('[wine] 下列 ' + skipped.size + ' 個檔案超過小檔上限（單檔 8 MB、合計 32 MB），沒有帶給程式：\n' + this._wineFileList([...skipped]) + '\n', true);
+            if (unlisted) w('[wine] 目前資料夾另有 ' + unlisted + ' 個項目超過 500 個上限，沒有帶給程式\n', true);
+            return true;
         };
-        const preloadCwd = () => {
-            try { const dir = session.cwd === '/' ? '' : session.cwd, names = fsStore.readdirSync(session.cwd).filter((n) => n !== '.' && n !== '..'); unlisted = Math.max(0, names.length - 500); for (const n of names.slice(0, 500)) preload(dir + '/' + n); } catch (_) { /* 讀不了資料夾就只用引數指到的檔案 */ }
-        };
-        for (const a of p.args) { try { preload(this._terminalResolvePath(session.cwd, a)); } catch (_) { /* 不是路徑 */ } }
-        // 視窗程式（遊戲）：exe 所在資料夾整棵（含子資料夾、大檔）與虛擬光碟一次載入；主控台程式照舊只帶目前資料夾的小檔。
-        let cdromMsg = {}, exePath;
-        if (isGui) {
-            const budget = { used: 0, max: (Number(term.wineMaxLoadMB) > 0 ? Number(term.wineMaxLoadMB) : 1536) * 1048576 };
-            const say = (t) => session.term.write('\x1b[2m[wine] ' + t + '\x1b[0m\r\n');
-            try {
-                const exeDir = exeAbs ? (exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/') : session.cwd;
-                // 只有專屬的程式資料夾才整棵載入：根目錄、/work、/mnt 本身太大太雜，照舊
-                if (!['/', '/work', '/mnt', '/tmp'].includes(exeDir)) {
-                    let shown = 0;
-                    const t = await this._wineLoadTree(session, fsStore, exeDir, budget, (d, all) => { const pct = Math.floor(100 * d / (all || 1)); if (pct >= shown + 20) { shown = pct; say('載入程式資料夾 ' + pct + '%'); } });
-                    const base = exeDir === '/' ? '' : exeDir;
-                    for (const [rel, b] of Object.entries(t.files)) files[base + '/' + rel] = b;
-                    if (exeAbs && files[exeAbs]) exePath = exeAbs;   // 整棵載入：exe 以真實位置啟動
-                    say('程式資料夾 ' + exeDir + '：' + t.count + ' 個檔案、' + Math.round(t.bytes / 1048576) + ' MB');
-                } else preloadCwd();
-                cdromMsg = await this._wineCdromMessage(session, fsStore, budget, say);
-            } catch (err) { w(filename + ': ' + String((err && err.message) || err) + '\n', true); done(126); return; }
-        } else preloadCwd();
-        for (const k of Object.keys(files)) skipped.delete(k);   // 整棵載入已經帶到的不算略過
-        if (skipped.size) w('[wine] 下列 ' + skipped.size + ' 個檔案超過小檔上限（單檔 8 MB、合計 32 MB），沒有帶給程式：\n' + this._wineFileList([...skipped]) + '\n', true);
-        if (unlisted) w('[wine] 目前資料夾另有 ' + unlisted + ' 個項目超過 500 個上限，沒有帶給程式\n', true);
+        if (!(await loadInput())) return;
         const url = URL.createObjectURL(new Blob([FA_WINE_CONSOLE_SRC], { type: 'text/javascript' }));
         const outDec = new TextDecoder('utf-8'), errDec = new TextDecoder('utf-8');
         let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, inputRing = null;
@@ -162165,6 +162209,7 @@ ${sourceTool.handlerScript}
         };
         try {
             guiInputTimer = setInterval(drainWineInput, 8);
+            let transferred = false;
             const runOnce = () => new Promise((resolve) => {
                 worker = new Worker(url);
                 unreg = this._terminalRegisterAbort(session, () => resolve({ exitCode: 130, error: null }));
@@ -162176,7 +162221,7 @@ ${sourceTool.handlerScript}
                     if (m.type === 'stdout') { sawOut = true; w(outDec.decode(m.bytes, { stream: true })); }
                     else if (m.type === 'stderr') w(m.text !== undefined ? m.text : errDec.decode(m.bytes, { stream: true }), true);   // worker_entry 的 FDBG/CD_AUDIO 統計走 {text}，資產錯誤走 {bytes}
                     else if (m.type === 'progress') { const pct = Math.floor(100 * m.done / m.total); if (pct !== lastPct && pct % 20 === 0) { lastPct = pct; session.term.write('\x1b[2m[wine 資產 ' + pct + '%]\x1b[0m\r\n'); } }
-                    else if (m.type === 'file') { try { this._writeBytesToTerminalFs(fsStore, m.path, m.bytes); wrote = true; } catch (err) { w(filename + ': 寫不進 ' + m.path + '：' + String((err && err.message) || err) + '\n', true); } }
+                    else if (m.type === 'file') { this._wineWriteBack(session, fsStore, filename, m.path, m.bytes); wrote = true; }
                     else if (m.type === 'gui_window') guiChain = (sawOut = true, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
                     else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true));
@@ -162191,8 +162236,9 @@ ${sourceTool.handlerScript}
                 if (isGui) {
                     try {   // 環境不支援（沒有跨來源隔離）就退回 postMessage
                         const inputSab = new SharedArrayBuffer(4 * (4 + 256 * 8));
-                        worker.postMessage(Object.assign({ inputSab }, run)); inputRing = new Int32Array(inputSab);
-                    } catch (_) { worker.postMessage(run); }
+                        const list = this._wineTransferList(run); transferred = list.length > 0;
+                        worker.postMessage(Object.assign({ inputSab }, run), list); inputRing = new Int32Array(inputSab);
+                    } catch (_) { const list = this._wineTransferList(run); transferred = list.length > 0; worker.postMessage(run, list); }
                 } else worker.postMessage(run);
             });
             let r = await runOnce();
@@ -162201,7 +162247,7 @@ ${sourceTool.handlerScript}
                 w('[wine] 啟動失敗（找不到系統 dll），本機資產可能過期；清除快取、重新下載後再試一次…\n', true);
                 try { if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); } catch (_) { /* 舊 Worker 已結束 */ }
                 try { if (typeof caches !== 'undefined') await caches.delete('fa-wine-assets-v1'); } catch (_) { /* 沒有 Cache Storage */ }
-                lastPct = -1; r = await runOnce();
+                lastPct = -1; if (!transferred || await loadInput()) r = await runOnce();   // 遊戲檔已 transfer 出去：重新讀
             }
             if (wrote) { try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } }
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
