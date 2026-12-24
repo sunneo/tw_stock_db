@@ -180,7 +180,16 @@ async function runConsole(msg, post) {
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
-  const appTree = Object.assign({ [msg.exeName]: msg.exe }, shimInj.files);
+  // 整棵載入的程式資料夾（msg.exePath＝exe 在終端機裡的絕對路徑）：整個資料夾掛在 exe 旁邊（/.wine-exe，可寫覆蓋層），
+  // 程式用「自己所在資料夾」找資料、寫存檔才對得上；寫過的檔案在結束時送回原資料夾。同名轉接層 DLL 不分大小寫蓋掉原檔（只在記憶體）。
+  const appDir = msg.exePath && msg.files && msg.files[msg.exePath] ? msg.exePath.slice(0, msg.exePath.lastIndexOf('/')) : null;
+  const gameTree = {};
+  if (appDir !== null) {
+    const shimNames = new Set(Object.keys(shimInj.files).map((n) => n.toLowerCase()));
+    for (const [p, b] of Object.entries(msg.files)) if (p.startsWith(appDir + '/')) { const rel = p.slice(appDir.length + 1); if (!shimNames.has(rel.toLowerCase())) gameTree[rel] = b; }
+  }
+  const exeName = appDir === null ? msg.exeName : msg.exePath.slice(appDir.length + 1);
+  const appTree = Object.assign({}, gameTree, { [exeName]: msg.exe }, shimInj.files);
   const appOverlay = mk('/.wine-exe', appTree, true);
   const overlays = [
     mk('/wineprefix/drive_c/windows/system32', dllTree), mk('/usr/share/wine/nls', nlsTree),
@@ -382,11 +391,14 @@ async function runConsole(msg, post) {
   // Wine 的 Unix 路徑 /work/x 與 Windows 路徑 Z:\work\x 就直接對到同一份；執行結束後把新增或被改過的檔案送回主執行緒寫回終端機。
   const before = {};
   for (const [p, b] of Object.entries(msg.files || {})) {
+    if (appDir !== null && p.startsWith(appDir + '/')) continue;   // 已在 exe 旁的覆蓋層，不重複放
     fs.mkdirSync('/tmp' + p.slice(0, p.lastIndexOf('/')) || '/tmp', { recursive: true });
     fs.writeFileSync('/tmp' + p, b); before[p] = b.length + ':' + hashOf(b);
   }
   // 行程的目前資料夾：沒指定時用 WSL 登入的家目錄（/home/user），不用 '/'（那會讓 Z:\\ 根目錄成為預設資料夾，對話框會逐一取圖示而極慢）
-  const cwd0 = msg.cwd || '/home/user';
+  // 目前資料夾在程式資料夾裡：跟著換到覆蓋層的對應位置（遊戲用相對路徑讀資料）
+  let cwd0 = msg.cwd || '/home/user';
+  if (appDir !== null && (cwd0 === appDir || cwd0.startsWith(appDir + '/'))) cwd0 = '/.wine-exe' + cwd0.slice(appDir.length);
   fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   // §2.347 overlay 跨 session 持久化（預設關，零行為差）：msg.overlayImport（宿主存的 bundle）
@@ -437,7 +449,7 @@ async function runConsole(msg, post) {
   let r;
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
-    init: true, real: true, overlays, exeName: msg.exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
+    init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     live: msg.live ? makeLive(msg.inputSab) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
@@ -532,6 +544,12 @@ async function runConsole(msg, post) {
     } catch (_) { /* 快取收尾失敗不影響結果 */ }
   }
   exportOverlayNow();   // §2.347/§2.348 正常結束匯出（overlayPersist 未開時 no-op）
+  // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
+  if (appDir !== null) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
+    const rel = k.slice('/tmp/.wine-exe/'.length), was = appTree[rel];
+    if (was && was.length === data.length && hashOf(was) === hashOf(data)) continue;
+    post({ type: 'file', path: appDir + '/' + rel, bytes: Uint8Array.from(data) });
+  }
   // 寫回：只看使用者檔案區（終端機路徑底下），排除 Wine 自己的暫存（/tmp 內的 .wine-*、wineprefix、wasm 與 wineserver 檔）
   const roots = new Set([...Object.keys(msg.files || {}).map((p) => '/' + p.split('/')[1]), ...(msg.cwd ? ['/' + msg.cwd.split('/')[1]] : [])]);
   for (const [k, data] of Object.entries(fs.__files('/tmp/'))) {
