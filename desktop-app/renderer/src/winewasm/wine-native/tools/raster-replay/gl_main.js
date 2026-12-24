@@ -9,7 +9,7 @@ fs.mkdirSync(out, { recursive: true });
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 if (process.argv.includes('--swiftshader')) app.commandLine.appendSwitch('use-angle', 'swiftshader');
 app.setPath('userData', path.join(out, '.electron'));
-const opt = { file, dump: out, mode: flag('mode', 'lazy'), perDraw: process.argv.includes('--per-draw'), maxFrames: +flag('max-frames', 0), every: +flag('every', 20), maxPng: +flag('max-png', 8) };
+const opt = { file, dump: out, mode: flag('mode', 'lazy'), perDraw: process.argv.includes('--per-draw'), splitWait: process.argv.includes('--split-wait'), maxFrames: +flag('max-frames', 0), every: +flag('every', 20), maxPng: +flag('max-png', 8) };
 app.whenReady().then(() => {
   const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
   ipcMain.once('done', (e, result, error) => {

@@ -15,18 +15,18 @@ const rgb = (u8, addr, bpp, i) => {
 async function run(opt) {
   const sw = new Space(), hw = new Space();
   raster.useKernel(sw.memory);
-  const gr = createRenderer({ canvas: document.createElement('canvas'), mode: opt.mode, host: raster });
+  const gr = createRenderer({ canvas: document.createElement('canvas'), mode: opt.mode, host: raster, splitWait: !!opt.splitWait });
   if (!gr) throw new Error('沒有 WebGL2');
   const R = { renderer: gr.stats.renderer, mode: opt.mode, kernel: !!raster.stats.kernel, draws: 0, frames: 0, rejected: 0, comparedPx: 0, diffPx: 0, bigDiffPx: 0, maxDiff: 0, worstFrame: null, byState: {} };
-  const swMs = [], glMs = [], upMs = [], drMs = [], rdMs = [], readsPerFrame = [], drawsPerFrame = [];
+  const swMs = [], glMs = [], upMs = [], drMs = [], rdMs = [], wtMs = [], readsPerFrame = [], drawsPerFrame = [];
   let f = null, pngs = 0, tm = null;
   const endTiming = () => {
     if (!tm) return;
     const s = snap();
-    swMs.push(tm.sw); glMs.push(tm.gl); upMs.push(s.up - tm.s.up); drMs.push(s.dr - tm.s.dr); rdMs.push(s.rd - tm.s.rd); readsPerFrame.push(s.n - tm.s.n); drawsPerFrame.push(tm.draws); tm = null;
+    swMs.push(tm.sw); glMs.push(tm.gl); upMs.push(s.up - tm.s.up); drMs.push(s.dr - tm.s.dr); rdMs.push(s.rd - tm.s.rd); wtMs.push(s.wt - tm.s.wt); readsPerFrame.push(s.n - tm.s.n); drawsPerFrame.push(tm.draws); tm = null;
   };
   const bufs = () => hw.buffer;
-  const snap = () => ({ up: gr.stats.uploadMs, dr: gr.stats.drawMs, rd: gr.stats.readMs, n: gr.stats.colorReads + gr.stats.zReads });
+  const snap = () => ({ up: gr.stats.uploadMs, dr: gr.stats.drawMs, rd: gr.stats.readMs, wt: gr.stats.waitMs || 0, n: gr.stats.colorReads + gr.stats.zReads });
   function endFrame() {
     if (!f) return;
     let t = performance.now(); gr.flush(bufs(), 0, 'color'); if (tm) tm.gl += performance.now() - t;
@@ -93,7 +93,7 @@ async function run(opt) {
   }
   endFrame(); endTiming();
   const dist = (a) => ({ median: pct(a, 0.5), p90: pct(a, 0.9), mean: a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(2) : 0 });
-  R.frameMs = { software: dist(swMs), webgl: dist(glMs), upload: dist(upMs), submit: dist(drMs), readback: dist(rdMs) };
+  R.frameMs = { software: dist(swMs), webgl: dist(glMs), upload: dist(upMs), submit: dist(drMs), readback: dist(rdMs), gpuWait: dist(wtMs) };
   R.perFrame = { draws: dist(drawsPerFrame), readbacks: dist(readsPerFrame) };
   R.gl = gr.stats;
   if (opt.perDraw) { const t = [0, 0, 0]; const bm = {}; for (const [k, v] of Object.entries(R.byState)) { const bl = k.match(/blend(\d) .*bpp(\d+)/); const key = 'blend' + bl[1] + ' bpp' + bl[2]; const m = bm[key] || (bm[key] = [0, 0, 0]); m[0] += v.px; m[1] += v.any; m[2] += v.big; } R.byBlend = bm; R.byState = Object.entries(R.byState).map(([k, v]) => [k, v.draws, v.px, v.any, v.big]).sort((a, b) => b[3] / (b[2] || 1) - a[3] / (a[2] || 1)).slice(0, 6); }

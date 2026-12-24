@@ -178,8 +178,15 @@ function createRenderer(opts) {
   /* 讀回：把顯示卡畫過的範圍寫回客體記憶體與影子；skip＝客體已改寫、不可蓋掉的列 */
   let scratch = new Uint8Array(1 << 16);
   const room = (n) => { if (scratch.length < n) scratch = new Uint8Array(n * 2); return scratch; };
+  /* 量測用（opts.splitWait）：先讀 1 個像素逼顯示卡畫完，把「等待」和「搬資料」分開記 */
+  const onePx = new Uint8Array(4);
+  function waitGpu(fbo) {
+    if (!opts.splitWait) return;
+    const t = now(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, onePx); stats.waitMs = (stats.waitMs || 0) + now() - t;
+  }
   function readColor(s, buffer, base, skip) {
     const d = s.gpu; if (!d) return; s.gpu = null;
+    waitGpu(s.fbo);
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);

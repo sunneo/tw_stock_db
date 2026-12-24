@@ -22,11 +22,14 @@ static void gpu_sync(void){ if(FLUSH_HOSTFLAG==FLUSH_MAGIC) HOST_CALL(FLUSH_MAGI
 ```
 呼叫點（客體讀或寫畫面／深度緩衝之前）：`Surf_Lock`、`Surf_GetDC`、`Surf_Blt`（`BltFast` 走同一支；來源或目的）、`present()`、`Dev_Clear`、`dev_tri_raw` 中 `dev_tri_fast` 回 0 之後的通用迴圈、線與點的繪製、`dev_zbuf` 重新配置與 `Dev_Release` 的 `free_(zbuf)`、表面像素記憶體釋放前。`d3d6.inc` 是否有直接讀寫像素的路徑未查。漏一個呼叫點：lazy 模式畫面缺三角形或被舊內容蓋掉；預設模式不受影響。
 
-## 4. 待辦
-1. 轉接層加敲門（第 3 節，第十二棒），之後真遊戲用 `WINE_RASTER_GL=lazy` 驗證。
-2. 真遊戲開 `WINE_RASTER_GL=1` 確認畫面：模擬器的 node 沒有 WebGL2，要在應用程式或 Electron 畫面端的 worker 裡跑。
-3. 讀回仍占大宗（含等顯示卡畫完），可試 `PIXEL_PACK_BUFFER`＋`fenceSync` 或讓畫面直接呈現不經客體記憶體。
-重播工具用法：`electron gl_main.js <draws.bin> <輸出> --mode=lazy|each`；量測前取 `SIM.lock`。
+## 4. 待辦（依序；管理者 2026-12-24 指示：「真遊戲要由顯示卡畫，而且要明顯比軟體快」）
+**最新量測**（`--split-wait`，`lazy` 每格中位數／p90 毫秒）：總 24.5／37.5（軟體 40.8／58.7）＝上傳 2.0、送出 0.5、**等顯示卡畫完 16.3／25.9**、搬資料 2.9／7.3。瓶頸是 GT 720 畫像素，不是搬資料。
+1. 減輕顯示卡負擔（下一步，先做）：`raster_webgl.js` 的片段著色器現在每像素整數運算＋雙線性 4 次 `texelFetch`＋寫 `gl_FragDepth`（關掉提早深度測試）。試：依狀態編出特化著色器（避免大量分支）、改用硬體取樣（`texture()`，重疊邊與環繞接縫會有小差異，用比對工具量）、深度改由 `gl_Position.z` 輸出（z 在 0..1 時）。每項單獨量、看差異像素。
+2. 讀回：遊戲沒用 Lock／Blt 讀畫面時直接從顯示卡呈現不讀回；必須讀回時只讀變動區（目前已按三角形外框）；評估像素緩衝＋`fenceSync` 非同步讀回。統計真遊戲每格幾次真的需要讀回、由誰觸發（轉接層敲門時帶呼叫點代號）。
+3. 不改轉接層，用 `WINE_RASTER_GL=1`（`each`）在 Electron 畫面端或應用程式的 worker 跑真遊戲：確認畫面、量每格時間。node 沒有 WebGL2；可試隱藏視窗 `nodeIntegration` 內 `require` `tools/x86_sampler.js`（同步編 WebAssembly 在畫面主執行緒可能被擋，擋了就放進 worker）。
+4. 轉接層敲門（第 3 節）：**先等第十三棒的轉接層版次 11（對話框半透明）提交並推送到 `github/desktop-app`**，併進本分支後才改 `ddraw_shim.c`（版次加 1）、重新編譯嵌入、跑回歸。在那之前不動該檔。
+5. 預設保持關閉；真遊戲畫面正確、量到變快、不支援時確認能退回軟體後，才回報建議合併。
+模擬與離線計時都要持 `SIM.lock`（與第十二棒輪流，每次一輪，量完立刻刪）。量測腳本樣本：筆記夾 `measure2.sh`（錄製用 `record.sh`）（等鎖→`electron gl_main.js <draws.bin> <輸出> --mode=lazy --split-wait --every=100000 --max-png=0`→放鎖）。
 
 ## 5. 作法
 不改 `x86_jit.js`、`x86_subset.js`、`x86_sampler.js`、`ddraw_shim.c`、`d3d6.inc`；絕不讀、不提交 `desktop-app/builtin-secrets.json`；遊戲檔、錄製檔、貼圖、影片不提交；不安裝套件、不刪 `node_modules`；只停自己開的行程；腳本先寫成檔案再執行；只跑動到的測試；長工作放背景；每步提交並推送。
@@ -42,4 +45,6 @@ static void gpu_sync(void){ if(FLUSH_HOSTFLAG==FLUSH_MAGIC) HOST_CALL(FLUSH_MAGI
 ## 8. 陷阱與捷徑
 - 565 透明混合不要扣偏移模仿軟體截位（差異像素 19%→67%）；混合時保留 8 位元、不混合時截位，實測最接近。
 - 著色器沒貼圖時也要綁整數貼圖（`dummy`），否則取樣器型別不符。
-- `WALLS:`：上述偏移嘗試一次。
+- 重播工具分兩種「格」：比對段（整張改寫前比一次）與計時格（深度清除或新的一段）；不要混用。
+- 迴圈量測前先確認鎖；`lazy` 數字是重播模擬。
+- `WALLS:`：565 偏移嘗試一次（撤掉）；計時分格定義錯一次（已修）。
