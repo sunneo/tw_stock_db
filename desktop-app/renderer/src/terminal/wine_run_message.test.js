@@ -3,8 +3,8 @@
 // 直接取原始碼裡的方法執行，用假的 Worker 攔下 postMessage。用法：node wine_run_message.test.js
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const src = fs.readFileSync(path.join(__dirname, '..', 'floating-assistant.js'), 'utf8').replace(/\r\n/g, '\n');
-const a = src.indexOf('    async _terminalRunPe('), b = src.indexOf('    _isElf(b)', a);
-assert(a > 0 && b > a, '找不到 _terminalRunPe');
+const a = src.indexOf('    _wineAlloc(size) {'), b = src.indexOf('    _isElf(b)', a);
+assert(a > 0 && b > a, '找不到 _wineAlloc 到 _terminalRunPe 的區段');
 let sent = [];
 class FakeWorker {
     postMessage(m) { sent.push(m); setTimeout(() => this.onmessage({ data: { type: 'end', exitCode: 0 } }), 0); }
