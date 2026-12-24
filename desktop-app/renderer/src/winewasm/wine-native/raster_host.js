@@ -290,7 +290,8 @@ const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, la
 /* ---- 顯示卡（預設關閉）：WINE_RASTER_GL=1 每次繪圖後讀回；=lazy 只在客體敲門（FLUSH_MAGIC）時讀回，需要轉接層配合 ---- */
 let gpu, gpuDraws = 0;
 function openGpu() {
-  const want = typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_GL;
+  /* globalThis.__wineRasterGl＝量測工具（gfx-idiom/gl-run）直接指定模式：打包後的 Worker 看不到外面的環境變數 */
+  const want = globalThis.__wineRasterGl || (typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_GL);
   if (!want || want === '0') return null;
   try {
     /* 快速選項見 raster_webgl.js；WINE_RASTER_GL_FAST 可覆寫（逗號分隔，空字串＝全關，即逐位元仿軟體的畫法） */
@@ -346,7 +347,8 @@ function attach(cpu) {
     return undefined;
   };
   const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
-  if (rs) cpu.runSlice = (eip, budget) => { flag(); return rs(eip, budget); };
+  /* 量測工具可掛 globalThis.__wineRasterTick(stats)：每個時間片之間呼叫（客體同步迴圈裡計時器不會觸發） */
+  if (rs) cpu.runSlice = (eip, budget) => { flag(); if (globalThis.__wineRasterTick) globalThis.__wineRasterTick(stats); return rs(eip, budget); };
 }
 
 module.exports = { attach, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

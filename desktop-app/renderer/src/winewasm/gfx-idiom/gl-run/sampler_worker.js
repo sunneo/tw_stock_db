@@ -22,6 +22,12 @@ self.addEventListener('message', function start(e) {
       // FA_GLIDE_DUMP=<目錄>：每 10 次解鎖倒一次客體寫的 LFB 原始位元組（除錯用）
       dumpLfb: process.env.FA_GLIDE_DUMP ? (b) => { if (lfbN++ % 10 === 0 && lfbN < 300) fs.writeFileSync(process.env.FA_GLIDE_DUMP + '/lfb' + lfbN + '.raw', b.slice()); } : null }));
     if (fwd.length) globalThis.__faGfx = { install: (cpu) => fwd.forEach((x) => x.install(cpu)), get stats() { return fwd.map((x) => x.stats); } };
+    /* Direct3D（ddraw 轉接層）的三角形：WINE_RASTER_GL=1 由顯示卡畫；FA_RASTER_LOG=<檔> 每 2 秒記一行繪圖累計值 */
+    if (process.env.WINE_RASTER_GL) globalThis.__wineRasterGl = process.env.WINE_RASTER_GL;
+    if (process.env.FA_RASTER_LOG) {
+      const t0 = Date.now(); let last = 0;
+      globalThis.__wineRasterTick = (st) => { const t = Date.now(); if (t - last < 2000) return; last = t; fs.appendFileSync(process.env.FA_RASTER_LOG, JSON.stringify(Object.assign({ t: (t - t0) / 1000 }, st)) + '\n'); };
+    }
     const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
     process.argv = [process.execPath, sampler, ...args];
     process.exit = (code) => host.postMessage({ faExit: code || 0 });
