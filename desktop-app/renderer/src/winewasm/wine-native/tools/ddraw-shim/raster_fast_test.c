@@ -3,6 +3,7 @@
 /* 加參數「檔名」會另外倒出宿主繪製（../../raster_host.js）的比對資料，給 raster_host.test.js 重放。 */
 static unsigned long g_flag;
 #define RASTER_HOSTFLAG g_flag
+#define WHY_HOSTFLAG 0ul
 #define BATCH_HOSTFLAG 0ul /* 整批介面用 raster_host.test.js 測 */
 static unsigned long dump_call(unsigned long*p);
 #define RASTER_CALL(p) dump_call(p)
@@ -17,7 +18,7 @@ static float rf(float lo,float hi){ return lo+(hi-lo)*(float)rnd(100000)/100000.
 int main(int argc,char**argv){
   FILE*df=argc>1?fopen(argv[1],"wb"):0; int ndump=0;
   static BYTE fb[2][64*64*4],tex[64*64*4]; static float zbufs[2][64*64];
-  int it,i,fails=0,used=0; DWORD worst=0; double pxAll[2]={0,0},pxBad[2]={0,0};
+  int it,i,fails=0,used=0; DWORD worst=0; int sel[2][2]={{0,0},{0,0}},whyn[32]={0}; double pxAll[2]={0,0},pxBad[2]={0,0};
   for(it=0;it<20000;it++){
     static Dev d; Surface s,t; RVtx v[3]; int bpp=rnd(2)?16:32, tk=rnd(5), k, diff=0;
     float area; DWORD px0,px1;
@@ -33,7 +34,10 @@ int main(int argc,char**argv){
     for(i=0;i<64*64;i++)zbufs[0][i]=zbufs[1][i]=rf(0,1);
     d.tex[0]=tk?&t:NULL;
     d.tss[0][1]=rnd(4)==0?2:(rnd(3)==0?0:4); d.tss[0][2]=2; d.tss[0][3]=1;
+    /* 每 4 次一次：SELECTARG1／2 × 貼圖／頂點／目前色 × 透明度來源全組合 */
+    if(it%4==1){ d.tss[0][1]=2+rnd(2); d.tss[0][2]=rnd(3); d.tss[0][3]=rnd(3); }
     d.tss[0][4]=rnd(5); if(d.tss[0][4]==3)d.tss[0][4]=2; d.tss[0][5]=2; d.tss[0][6]=1;
+    if(it%4==1){ d.tss[0][4]=rnd(5); d.tss[0][5]=rnd(3); d.tss[0][6]=rnd(3); }
     d.tss[0][12]=rnd(2)?1:3; d.tss[0][16]=d.tss[0][17]=rnd(2)?2:1;
     if(rnd(2)){ d.rs[27]=1; k=rnd(4); d.rs[19]=(k==0||k==3)?5:2; d.rs[20]=k==0?6:k==2?1:2; }
     if(rnd(3)==0){ d.rs[7]=1; d.rs[23]=rnd(2)?4:2; d.zw=64; d.zh=64; }
@@ -44,7 +48,9 @@ int main(int argc,char**argv){
     area=(v[1].x-v[0].x)*(v[2].y-v[0].y)-(v[1].y-v[0].y)*(v[2].x-v[0].x);
     if(area>-4&&area<4)continue;
     for(k=0;k<2;k++){ s.pixels=fb[k]; d.zbuf=zbufs[k]; g_fast_off=(k==0); d.px=0;
+      if(k==1){ g_why=0; }
       dev_tri_raw(&d,&s,v[0],v[1],v[2]); if(k==0)px0=d.px; else px1=d.px; }
+    if(it%4==1){ int c1=d.tss[0][1]==2?d.tss[0][2]:d.tss[0][3]; sel[c1==2][g_why!=0]++; if(g_why)whyn[g_why&31]++; }
     g_fast_off=0; used++;
     if(df&&ndump<1500){ static BYTE fb0[64*64*4]; static float zb0[64*64]; static BYTE fb2[64*64*4]; static float zb2[64*64];
       static DWORD s2; (void)s2;
@@ -66,5 +72,6 @@ int main(int argc,char**argv){
   }
   printf("cases=%d fails=%d\n",used,fails);
   printf("point/none: %.0f px, %.4f%% differ; linear: %.0f px, %.4f%% differ\n",pxAll[0],100*pxBad[0]/pxAll[0],pxAll[1],100*pxBad[1]/pxAll[1]);
+  printf("select vertex: fast %d fallback %d; select texture: fast %d fallback %d; why8(vertex color + texture alpha)=%d\n",sel[0][0],sel[0][1],sel[1][0],sel[1][1],whyn[8]);
   if(df){ fclose(df); printf("dumped=%d\n",ndump); }
   return fails?1:0; }
