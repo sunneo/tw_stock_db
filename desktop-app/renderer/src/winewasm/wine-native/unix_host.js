@@ -184,6 +184,7 @@ class UnixHost {
     }
     const rsSrvT0 = this.reqStats ? performance.now() : 0;
     const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (globalThis.__wineRegJournal) globalThis.__wineRegJournal.onRequest(code, header, varBytes, r);   // 永久保存的登錄檔變更（reg_journal.js）
     if (this.reqStats) this.reqStats.srvCallMs += performance.now() - rsSrvT0;
     // §2.174：prop 變更／視窗生滅使 m0_run 的 GetProp 快取全清（不猜 header 偏移）
     if ((code === this.codes.set_window_property || code === this.codes.remove_window_property || code === this.codes.destroy_window || code === this.codes.create_window) && globalThis.__winePropCacheClear) globalThis.__winePropCacheClear();

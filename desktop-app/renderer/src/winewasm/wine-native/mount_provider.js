@@ -46,7 +46,7 @@ class MountProvider {
 }
 
 class CowSync {
-  /** o：{ fs（web/shims.js 的 fs）, cowDir, store, base, provider?, whiteouts?, skip?(rel), transform?(rel, bytes), onUnsaved?(rel, bytes, 原因), minMs } */
+  /** o：{ fs（web/shims.js 的 fs）, cowDir, store, base, provider?, whiteouts?, skip?(rel), transform?(rel, bytes), onUnsaved?(rel, bytes, 原因, 已說過), minMs } */
   constructor(o) {
     Object.assign(this, { base: '/', skip: () => false, onUnsaved: () => {}, minMs: 1000, transform: null }, o);
     this.pre = this.cowDir.replace(/\/+$/, '') + '/'; this.done = new Map(); this.failed = new Set(); this.gone = new Set(); this.last = 0; this.quiet = false;
@@ -84,7 +84,7 @@ class CowSync {
     } finally { this.last = Date.now(); st.ms += this.last - t0; }
     return st;
   }
-  _fail(rel, bytes, e, counted) { if (!counted) this.stats.errors++; this.failed.add(rel); this.onUnsaved(rel, bytes, String((e && e.message) || e)); }
+  _fail(rel, bytes, e, counted) { if (!counted) this.stats.errors++; const why = String((e && e.message) || e), again = this.failed.has(rel + '|' + why); this.failed.add(rel + '|' + why); this.onUnsaved(rel, bytes, why, again); }   // again＝同一個檔案、同樣原因已經說過
 }
 
 module.exports = { MountProvider, CowSync };
