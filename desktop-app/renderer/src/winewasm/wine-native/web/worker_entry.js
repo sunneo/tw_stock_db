@@ -14,7 +14,7 @@ const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('..
 const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
 const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
-const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
+const { missingDlls, DllWatch } = require('../missing_dlls.js'); const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
 const { loadRemoteShims } = require('../shim_remote.js');
 const { createIndeoSource, createIndeoHost, addVideoDrivers } = require('../indeo_host.js');
 const { FapMountFs } = require('../../../terminal/fapfs_core.js');
@@ -229,6 +229,9 @@ async function runConsole(msg, post) {
     // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
     appOverlay, mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
   ];
+  // 缺 DLL：啟動前先列出來；執行中找過卻沒有的，等程式沒開出視窗就結束時再說
+  const lowDll = new Map(Object.keys(dllTree2).filter((k) => !k.includes('/')).concat(Object.keys(dllTree)).map((k) => [k.toLowerCase(), k])), inCDrive = (n) => ['system32/', 'system/', ''].some((d) => { try { return fs.existsSync('/tmp/wineprefix/drive_c/windows/' + d + n) || !!(cSaved && cSaved.ov.stat('windows/' + d + n)); } catch (_) { return false; } });
+  const findDll = (n) => { const k = lowDll.get(n); return k ? dllTree2[k] || dllTree[k] : inCDrive(n); };
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
   const fontOff = msg.env && msg.env.WINE_FONTS === '0';
@@ -482,6 +485,8 @@ async function runConsole(msg, post) {
       const r = poll(busy); if (cSaved.store.dirtyCount()) cSaved.store.flush({ force: true }); return r; };   // 只有持有鎖的這一個在寫，沒有外部修改可保護
     syncers.push(c);
   }
+  const lacking = missingDlls(exeName, msg.exe, findDll), dllWatch = new DllWatch(overlays[0], (n) => !!findDll(n)); let sawWindow = false;
+  if (lacking.length) post({ type: 'stderr', text: '[wine] 找不到 DLL，程式無法啟動：' + lacking.map((x) => x.dll + '（' + x.by + ' 需要）').join('、') + '\n[wine] 內建的 DLL 缺少時，請更新 Wine 資產；程式自己的 DLL 請放在 exe 旁邊\n' });
   const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
   if (syncers.length) overlays.onHostClose = tickAll;
   if (msg.overlayImport) {
@@ -535,7 +540,7 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }),
+    onGuiWindow: (f) => { sawWindow = true; post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
@@ -606,7 +611,7 @@ async function runConsole(msg, post) {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
       { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; if (_ps.lastPresentT) { const _gap = _pt0 - _ps.lastPresentT; _ps.gapN++; _ps.gapMs += _gap; if (_gap > _ps.gapMaxMs) _ps.gapMaxMs = _gap; const _gk = _gap < 8 ? '<8' : _gap < 16 ? '8-16' : _gap < 33 ? '16-33' : _gap < 66 ? '33-66' : _gap < 125 ? '66-125' : _gap < 250 ? '125-250' : '250+'; _ps.gapHist[_gk] = (_ps.gapHist[_gk] || 0) + 1; } _ps.lastPresentT = _pt0; }
-      post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
+      sawWindow = true; post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
   } catch (e) {
@@ -626,6 +631,9 @@ async function runConsole(msg, post) {
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
   for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
   reportMounts(mounts, syncers, post, msg);
+  if (!sawWindow && !lacking.length && msg.exe[new DataView(msg.exe.buffer, msg.exe.byteOffset).getUint32(0x3c, true) + 24 + 68] === 2) {   // 視窗程式卻沒開過視窗
+    const l = dllWatch.list(); if (l.length) post({ type: 'stderr', text: '[wine] 程式沒有開出視窗就結束了（結束碼 ' + r.exitCode + '）。它找過但沒有的 DLL：' + l.join('、') + '\n' });
+  }
   if (appDir !== null && !appMount) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
     const rel = k.slice('/tmp/.wine-exe/'.length), was = appTree[rel];
     if (was && was.length === data.length && hashOf(was) === hashOf(data)) continue;
