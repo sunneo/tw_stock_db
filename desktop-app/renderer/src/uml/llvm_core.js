@@ -260,6 +260,7 @@
             }
         }
         if (!mod.funcs.some((f) => f.name === '_start' || f.name === 'main')) errors.push({ line: 0, msg: '沒有進入點 @_start（或 @main）' });
+        if (copts && copts.kernel) return errors.filter((e) => !/沒有進入點/.test(e.msg));   // 替換核心只匯出具名函式，不需要進入點
         return partial ? errors.filter((e) => !/沒有實作|沒有進入點/.test(e.msg)) : errors;
     }
     function resolveShallow(mod, t) { try { return resolve(mod, t); } catch (_) { return t; } }
@@ -295,7 +296,7 @@
     const DATA_BASE = 1024, STACK_TOP = 65536, PAGES = 16;
 
     function toWasm(mod, opts) {
-        opts = opts || {}; const errs = check(mod); if (errs.length) throw new Error('IR 沒有通過檢查：' + errs.slice(0, 5).map((e) => (e.line ? '第 ' + e.line + ' 行：' : '') + e.msg).join('；'));
+        opts = opts || {}; const errs = check(mod, opts); if (errs.length) throw new Error('IR 沒有通過檢查：' + errs.slice(0, 5).map((e) => (e.line ? '第 ' + e.line + ' 行：' : '') + e.msg).join('；'));
         // 全域變數的位址
         const addr = new Map(); let off = DATA_BASE; const segs = [];
         for (const g of mod.globals) {
@@ -314,7 +315,26 @@
         const imports = mod.declares.filter((d) => isImport(d.name)); const fidx = new Map(); imports.forEach((d, i) => fidx.set(d.name, i)); mod.funcs.forEach((f, i) => fidx.set(f.name, imports.length + i));
         const sigs = []; const sigOf = (params, ret) => { const key = params.map((p) => wtype(mod, p)).join() + '>' + (wtype(mod, ret) || ''); let i = sigs.findIndex((s) => s.key === key); if (i < 0) { sigs.push({ key, params: params.map((p) => wtype(mod, p)), ret: wtype(mod, ret) }); i = sigs.length - 1; } return i; };
         const impSig = imports.map((d) => sigOf(d.varargs ? d.params.concat([T.ptr]) : d.params, d.ret)); const fnSig = mod.funcs.map((f) => sigOf(f.params.map((p) => p.ty), f.ret));
-        const bodies = mod.funcs.map((f) => emitFunction(mod, f, addr, fidx, !!(opts.fuel), stackStart, opts.mem2reg !== false));
+        // 替換核心模式（opts.kernel）：匯入呼叫端的記憶體、依名稱匯出函式；不能有全域、堆疊、宿主匯入、燃料計數，
+        // 因為那些都要寫固定位址，而核心的記憶體是客體的。
+        const K = opts.kernel || null;
+        if (K) {
+            const bad = mod.globals.filter((g) => g.name !== '__heap_base').map((g) => '@' + g.name);
+            if (bad.length) throw new Error('核心模式不能有全域變數：' + bad.join(' '));
+            if (imports.length) throw new Error('核心模式不能呼叫宿主函式：' + imports.map((d) => '@' + d.name).join(' '));
+            if (opts.fuel) throw new Error('核心模式不支援燃料計數');
+        }
+        const bodies = mod.funcs.map((f) => emitFunction(mod, f, addr, fidx, !!(opts.fuel), stackStart, opts.mem2reg !== false, !!K));
+        if (K) {
+            const max = K.max || 65536, shared = !!K.shared;
+            const memImp = str(K.module || 'env').concat(str(K.name || 'memory'), [0x02, shared ? 0x03 : 0x01], uleb(K.min || 0), uleb(max));
+            const exps = (K.exports || []).map((n) => { if (!mod.funcs.some((f) => f.name === n)) throw new Error('核心模式要匯出的函式不存在：@' + n); return str(n).concat([0x00], uleb(fidx.get(n))); });
+            if (!exps.length) throw new Error('核心模式要用 exports 指定匯出的函式');
+            return new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00].concat(
+                section(1, vec(sigs.map((s) => [0x60].concat(vec(s.params.map((p) => [VT[p]])), s.ret ? vec([[VT[s.ret]]]) : [0])))),
+                section(2, vec([memImp])), section(3, vec(fnSig.map((i) => uleb(i)))), section(7, vec(exps)),
+                section(10, vec(bodies.map((b) => uleb(b.length).concat(b))))));
+        }
         const typeSec = section(1, vec(sigs.map((s) => [0x60].concat(vec(s.params.map((p) => [VT[p]])), s.ret ? vec([[VT[s.ret]]]) : [0]))));
         const impSec = section(2, vec(imports.map((d, i) => str(WASI[d.name] ? 'wasi_snapshot_preview1' : 'env').concat(str(d.name), [0x00], uleb(impSig[i])))));
         const funcSec = section(3, vec(fnSig.map((i) => uleb(i))));
@@ -348,7 +368,7 @@
         }
         return cand;
     }
-    function emitFunction(mod, f, addr, fidx, fuel, stackStart, mem2reg) {
+    function emitFunction(mod, f, addr, fidx, fuel, stackStart, mem2reg, noStack) {
         const code = []; const emit = (...b) => { for (const x of b) { if (Array.isArray(x)) code.push.apply(code, x); else code.push(x); } };
         const localTypes = []; const regIdx = new Map();
         f.params.forEach((p, i) => { regIdx.set(p.name || String(i), i); });
@@ -358,6 +378,7 @@
         const promo = mem2reg ? promotableAllocas(mod, f) : new Map();
         for (const b of f.blocks) for (const i of b.insts) if (i.op === 'alloca' && !promo.has(i.res)) { const l = layout(mod, i.ty); frame = Math.ceil(frame / Math.max(l.align, 1)) * Math.max(l.align, 1); allocas.push({ res: i.res, off: frame }); frame += Math.max(l.size, 1); }
         frame = Math.ceil(frame / 8) * 8;
+        if (noStack && frame) throw new Error('核心模式不能用堆疊：@' + f.name + ' 有取位址的或非純量的 alloca（或關掉了區域變數提升）');
         const fp = frame ? newLocal('i32') : -1; const pc = newLocal('i32');
         for (const b of f.blocks) for (const i of b.insts) if (i.res) regIdx.set(i.res, newLocal(i.op === 'alloca' ? (promo.has(i.res) ? wtype(mod, i.ty) : 'i32') : (wtype(mod, f.regTypes.get(i.res)) || 'i32')));
         const wt = (t) => wtype(mod, t);
@@ -654,8 +675,8 @@
     // 連結好的模組 → wasm（連結 libc、檢查、輸出）
     function compileModule(mod, opts) {
         opts = opts || {}; let linked = []; try { linked = linkLibc(mod); } catch (e) { return { errors: [{ line: 0, msg: e.message }], stage: 'link' }; }
-        const errs = check(mod); if (errs.length) return { errors: errs, stage: 'check' };
-        try { return { wasm: toWasm(mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
+        const errs = check(mod, opts); if (errs.length) return { errors: errs, stage: 'check' };
+        try { return { wasm: toWasm(mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg, kernel: opts.kernel }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
     }
     // 多個檔案一次：連結＋編譯。texts：[{ name, text }]
     function compileMany(texts, opts) { const l = loadAndLink(texts); if (!l.mod) return l; return compileModule(l.mod, opts); }
@@ -664,8 +685,8 @@
     function compileIr(text, opts) {
         opts = opts || {}; const p = parse(text); if (p.errors.length) return { errors: p.errors, stage: 'parse' };
         let linked = []; try { linked = linkLibc(p.mod); } catch (e) { return { errors: [{ line: 0, msg: e.message }], stage: 'link' }; }
-        const errs = check(p.mod); if (errs.length) return { errors: errs, stage: 'check' };
-        try { return { wasm: toWasm(p.mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
+        const errs = check(p.mod, opts); if (errs.length) return { errors: errs, stage: 'check' };
+        try { return { wasm: toWasm(p.mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg, kernel: opts.kernel }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
     }
 
     // =====================================================================

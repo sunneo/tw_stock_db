@@ -38,5 +38,21 @@
     };
     return reg;
   }
-  return { createRegistry, parseSpec };
+  // 呼叫 .ll 替換核心前檢查整段客體範圍（核心沒有逐次存取的頁面保護）。回 null＝可做，否則回退回原因。
+  // cpu：{ cacheBase, pageProt, prot }（x86_subset.js 的欄位）。write 時另外拒絕可執行頁：裡面可能是翻譯過的程式碼。
+  function rangeCheck(cpu, addr, bytes, write) {
+    const a = addr >>> 0, n = bytes >>> 0;
+    if (!n) return null;
+    if (a < 4096 || a + n > cpu.cacheBase - 3) return 'bounds';
+    if (cpu.pageProt) {
+      const need = write ? 2 : 1;
+      for (let p = a >>> 12, last = (a + n - 1) >>> 12; p <= last; p++) {
+        const f = cpu.prot[p];
+        if ((f & need) !== need) return 'prot';
+        if (write && (f & 4)) return 'code';
+      }
+    }
+    return null;
+  }
+  return { createRegistry, parseSpec, rangeCheck };
 });

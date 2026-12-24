@@ -59,7 +59,7 @@ if (reg.enabled('draw.flat_batch')) {
 
 ## 4. 能不能用 `.ll` 當替換核心（已查 `uml/llvm_core.js`，2026-12-24）
 
-**現在不能。** 依讀碼結果缺這些：
+下表是補上核心模式之前的盤點（匯入記憶體、基底、匯出、提升四項已補）：
 
 | 缺 | 現況 | 需要 |
 |---|---|---|
@@ -82,6 +82,12 @@ if (reg.enabled('draw.flat_batch')) {
 
 另一個限制：翻譯器的記憶體存取有頁面保護檢查，`.ll` 核心沒有；掛點呼叫核心前要先在宿主端檢查整段範圍
 （超界、唯讀頁、含翻譯碼的頁），不通過就退回。
+
+**核心模式（2026-12-24 補上）**：`compileIr(text, { kernel: { exports: [名稱], shared, max, min, module, name } })` 產生只有
+匯入記憶體（預設 `env.memory`，可帶共享旗標與上限）與具名匯出的模組；有全域變數、宿主匯入、燃料計數、取位址或非純量的
+`alloca` 就拒絕。呼叫前用 `opt_registry.rangeCheck(cpu, addr, bytes, write)` 檢查整段範圍（超界、頁面保護、寫入可執行頁），
+回傳字串就退回原路。範例 `examples/llc/patterns/scan_fill.ll`，測試 `uml/llvm_kernel.test.js`（4000 組與參考逐位元相同；
+參考是 `TypedArray.fill` 與 JS 比對迴圈，**還沒有**和翻譯器內嵌的搜尋改寫直接對跑，速度未量）。核心尚未掛進任何掛點。
 
 ## 5. 移入順序與驗收
 
