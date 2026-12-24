@@ -126,7 +126,8 @@ const fs = (() => {
     },
     writeFileSync: (p, data) => {
       p = norm(p); api.mkdirSync(path.dirname(p), { recursive: true });
-      const d = typeof data === 'string' ? Buffer.from(data) : Uint8Array.from(data);
+      // 共享記憶體的大檔（主執行緒整棵載入的遊戲檔）直接使用，不再複製一份
+      const d = typeof data === 'string' ? Buffer.from(data) : typeof SharedArrayBuffer !== 'undefined' && data.buffer instanceof SharedArrayBuffer ? data : Uint8Array.from(data);
       files.set(p, { data: d, size: d.length, mtimeMs: Date.now(), ino: nextIno++ });
     },
   };
