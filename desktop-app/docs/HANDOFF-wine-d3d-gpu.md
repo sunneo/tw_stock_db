@@ -159,3 +159,16 @@ low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、
   MCI 登錄值；`WINEDLLOVERRIDES`；影片子視窗或直接繪製的畫面是否有送回（`gui_window`／`gui_frame`）。
   舊版啟動參數：`.wine-work/ft.sh`（協作開關、`dsound=native;ddraw=native`、`SAMPLER_APP_SKIP=DirectX,movie,music`、光碟與音軌目錄），交接 `HANDOFF-wine-dynarec-gpu.md` 9.5／9.6。
 - 建議第一步：舊離線版與 `bench2` 同開 `WINEDEBUG=+mci,+msvideo,+file`（過濾 `op32`／`op50`／`.avi`），比兩邊開檔結果。桌面版那一次已用掉，先用離線與隱藏視窗。
+
+### 9.6 領導更正：黑背景根因已知，不擋 `wine-load-tree` 發布（取代 9.5 的「必須查／不發布」）
+根因（舊交接 `HANDOFF-wine-dynarec-gpu.md` 9.5／9.6 就有）：遊戲影片是 Indeo 3／5，Wine 沒有解碼器；舊離線版能播是因為測試複本 `games/ft-cd/movie/op50.avi` 被轉成未壓縮格式，產品端用原檔所以黑。
+使用者描述：「他有著一個動畫  像是下雪一樣重播的」——標題不是靜止圖，腳本按格數寫死，第 1605–1699 格循環（藍天、標題、飄雪）。
+選單黑背景列為 `wine-load-tree` 的**已知缺口**；該分支只含退回清單 1～3 與真桌面版驗收（主選單截圖沒拍到，見 9.4）。
+
+**下一棒第一項（排在 `wine-hud-batch` 之前）**
+1. Indeo 3／5 解碼：Windows 影像解碼驅動（`drivers32` 登錄 `vidc.iv32`／`vidc.iv50`），客體端只收送資料，解碼在宿主 wasm。
+   解碼程式若取自 FFmpeg（LGPL），單獨編譯放資產庫並附授權，**不可嵌進本專案原始碼**。
+   驗收：原始 `op32.avi`、`op50.avi` 每格輸出與本機 ffmpeg 解碼結果比對，隨機定位（1699 → 1605）正確。
+2. 產品端協作執行緒 `WINE_COOP_PTHREAD=1`、`WINE_COOP_SLEEP_YIELD=1`（沒有它們音樂執行緒建不起來，影片停在第 85 格）：
+   量清楚對主控台程式、立方體、WinQuake、魔法少年的影響後，決定預設開或依程式開。
+3. 用原始遊戲檔（不轉檔）在產品路徑錄到：廠商標誌 → 開場動畫 → 藍色標題與飄雪循環 → 選單，聲音對齊 `bgm01.wav`。
