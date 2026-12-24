@@ -1317,7 +1317,7 @@ static void *vb_vt[]={(void*)VB_QI,(void*)VB_AddRef,(void*)VB_Release,
 
 typedef struct Dev { void **vt; LONG ref; void *surf; int inScene;
   DWORD draws, verts, clears, px;
-  DWORD rs[256]; DWORD tss[8][32]; void *tex[8];
+  DWORD rs[256]; DWORD tss[8][32]; void *tex[8]; DWORD tblend; /* 舊式 TEXTUREMAPBLEND（0＝未用） */
   DWORD lightEnable[16]; BYTE lights[16][104];
   BYTE material[68]; BYTE viewport[40]; DWORD mats[16][16];
   float vclip[4]; int vclipOn; /* D3D3／6 視埠的裁剪範圍 x、y（上緣）、寬、高；D3D7 視埠沒有，不啟用 */
@@ -2538,14 +2538,23 @@ static HRESULT WINAPI Dev_ComputeSphereVisibility(void*self,void*c,void*r,
 static HRESULT WINAPI Dev_GetTexture(void*self,DWORD stage,void**out){
   Dev*d=self; if(!out)return DDERR_INVALIDPARAMS;
   *out=(stage<8)?d->tex[stage]:NULL; return DD_OK;}
+/* 舊式混合的透明度來源依貼圖而定（與 Wine 相同）：MODULATE、DECAL 在貼圖有
+ * alpha 時取貼圖的，沒有時取頂點的。換貼圖或換模式時重算。 */
+static void legacy_tblend_alpha(Dev*d){
+  Surface*t=(Surface*)d->tex[0]; int has;
+  if(d->tblend!=1&&d->tblend!=2)return;
+  has=t&&(t->am||(t->pff&1));
+  d->tss[0][4]=2; d->tss[0][5]=has?2:0; }
 static HRESULT WINAPI Dev_SetTexture(void*self,DWORD stage,void*tex){
   Dev*d=self; if(stage<8)d->tex[stage]=tex;
+  if(!stage)legacy_tblend_alpha(d);
   logmsg("Dev_SetTexture\n"); return DD_OK;}
 static HRESULT WINAPI Dev_GetTextureStageState(void*self,DWORD stage,
     DWORD type,DWORD*out){Dev*d=self;
   if(out)*out=(stage<8&&type<32)?d->tss[stage][type]:0; return DD_OK;}
 static HRESULT WINAPI Dev_SetTextureStageState(void*self,DWORD stage,
     DWORD type,DWORD v){Dev*d=self;
+  if(!stage&&type>=1&&type<=6)d->tblend=0;
   if(stage<8&&type<32)d->tss[stage][type]=v; return DD_OK;}
 static HRESULT WINAPI Dev_ValidateDevice(void*self,DWORD*passes){
   (void)self; if(passes)*passes=1; return DD_OK;}
