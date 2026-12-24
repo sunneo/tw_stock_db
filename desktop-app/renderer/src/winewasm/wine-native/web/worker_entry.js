@@ -458,7 +458,8 @@ async function runConsole(msg, post) {
         onUnsaved: (rel, bytes, why, again) => post({ type: 'file_unsaved', again, path: at + '/' + rel, bytes: bytes ? Uint8Array.from(bytes) : null, reason: why }) }));
     }
   }
-  const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
+  let statAt = 0;   // WINE_MOUNT_STATS=1：執行中每 10 秒也送一次統計（不印文字），被中斷的程式才量得到
+  const tickAll = () => { if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1' && Date.now() - statAt > 10000) { statAt = Date.now(); reportMounts(mounts, [], post, { env: {} }); } for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
   if (syncers.length) overlays.onHostClose = tickAll;
   if (msg.overlayImport) {
     try {

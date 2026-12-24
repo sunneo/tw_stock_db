@@ -18,6 +18,19 @@ if (!isMainThread) {
     const walk = (rel) => { for (const n of p.list(rel)) { const r = rel ? rel + '/' + n : n, st = p.stat(r); if (st.isDirectory) { walk(r); continue; } if (!big || st.size > big.size) big = { r, size: st.size }; const c = crypto.createHash('sha256'); for (let o = 0; o < st.size;) { const b = p.read(r, o, 65536 * 5 + 7); assert(b.length); c.update(b); o += b.length; } h[r] = c.digest('hex'); bytes += st.size; } };
     walk(''); out.hash = h; out.bytes = bytes; out.ms = Date.now() - t0;
     out.random = []; for (let i = 0; i < 200; i++) { const off = Math.floor((i * 7919331) % (big.size - 5000)), len = 1 + (i * 37) % 4999; out.random.push([off, len, sha(p.read(big.r, off, len))]); } out.big = big;
+  } else if (workerData.rename) {   // 改名＝寫新檔＋刪舊檔：新檔沒存好，舊檔一定要留著；恢復正常後才刪
+    const { dir, mode } = workerData.rename, p = new MountProvider(store, '/game', {}), wh = new Set(), unsaved = [], R = '/tmp/.wine-exe/';
+    const cow = new CowSync({ fs: vfs, cowDir: R, store, base: '/game', provider: p, whiteouts: wh, onUnsaved: (r, b, why) => unsaved.push([r, b && Buffer.from(b).toString(), why]) });
+    const from = dir ? 'Sub/x.dat' : 'mod.txt', to = dir ? 'New/x.dat' : 'mod2.txt', text = Buffer.from(p.read(from, 0, 99));
+    vfs.mkdirSync(R + (dir ? 'New' : ''), { recursive: true }); vfs.writeFileSync(R + 'tmp.bin', text); vfs.renameSync(R + 'tmp.bin', R + to); wh.add(from); if (dir) wh.add('Sub');
+    const w0 = be.writeFile, s0 = be.stat, there = () => { const has = (r) => { try { return !!s0.call(be, '/game/' + r); } catch (_) { return false; } }; return [has(from), has(to)]; };
+    be.writeFile = function (path, ...a) { if (!path.endsWith(to)) return w0.call(be, path, ...a); if (mode === 'error') throw new Error('磁碟滿了'); return { ok: false, conflict: true }; };
+    if (mode === 'conflict') be.stat = function (path) { return path.endsWith(to) ? { kind: 'file', size: 3, mtime: 12345 } : s0.call(be, path); };
+    // 第一次查目的地時還沒有這個檔案，送出時才發現外部放了一個
+    if (mode === 'conflict') store.statCache.set('/game/' + to, null);
+    cow.poll(true); assert.deepStrictEqual(there(), [true, false]); cow.poll(true); cow.poll(); cow.poll(); assert.deepStrictEqual(there(), [true, false], '新檔沒存好，舊檔不可刪');
+    assert.strictEqual(unsaved.filter((u) => u[0] === to).length, 1, '同一份內容只通知一次'); assert.strictEqual(unsaved.find((u) => u[0] === to)[1], text.toString()); assert(unsaved.some((u) => u[0] === from && u[1] === null)); assert(cow.stats.held >= 1);
+    be.writeFile = w0; be.stat = s0; cow.poll(); assert.deepStrictEqual(there(), [false, true], '恢復正常後：新檔存好、舊檔刪掉'); out.text = text.toString(); out.to = to;
   } else {
     const p = new MountProvider(store, '/game', { hide: new Set(['ddraw.dll']), extra: { 'ddraw.dll': new Uint8Array([1, 2, 3]) } });
     out.list = p.list('').sort(); out.sub = p.list('Sub').sort(); out.big = sha(p.read('big.bin', 0, p.stat('big.bin').size)); out.mid = sha(p.read('big.bin', 1500000, 1300000));
@@ -69,6 +82,11 @@ if (!isMainThread) {
     assert.deepStrictEqual(after, want); assert.strictEqual(o.unsaved.length, 1); assert.strictEqual(o.unsaved[0][0], 'conflict.txt'); assert.strictEqual(o.unsaved[0][1], 4);
     assert.ok(o.ahead[1] >= 2, '預讀有命中 ' + o.ahead);
     console.log('ok 讀取、子資料夾、快取、寫回、刪除、衝突；', JSON.stringify([o.stats, o.ahead, o.store])); fs.rmSync(d, { recursive: true, force: true });
+  }
+  for (const dir of [false, true]) for (const mode of ['error', 'conflict']) {
+    const { d } = mk(), before = tree(d), o = await run(d, true, { rename: { dir, mode } }, () => {}), want = Object.assign({}, before);
+    if (dir) { delete want['game/Sub/']; delete want['game/Sub/x.dat']; want['game/New/'] = 'dir'; } else delete want['game/mod.txt'];
+    want['game/' + o.to] = sha(o.text); assert.deepStrictEqual(tree(d), want); console.log('ok 改名' + (dir ? '資料夾' : '檔案') + '，新檔' + (mode === 'error' ? '寫入失敗' : '衝突') + '：舊檔保留，恢復後才刪'); fs.rmSync(d, { recursive: true, force: true });
   }
   {
     const { d } = mk(); const before = tree(d); const o = await run(d, false, {}, () => {});

@@ -51,7 +51,8 @@ class CowSync {
   constructor(o) {
     Object.assign(this, { base: '/', skip: () => false, onUnsaved: () => {}, minMs: 1000, transform: null }, o);
     this.pre = this.cowDir.replace(/\/+$/, '') + '/'; this.done = new Map(); this.failed = new Set(); this.gone = new Set(); this.last = 0; this.cost = 0; this.wait = new Map();
-    this.stats = { written: 0, deleted: 0, dirs: 0, conflicts: 0, errors: 0, polls: 0, ms: 0 };
+    this.blocked = new Map(); this.retryAt = 0;   // 還沒存成功的寫入：路徑（資料夾加 d:）→ { ver, conflict, base }；有任何一筆就不送刪除（改名＝寫新檔＋刪舊檔，新檔沒存好舊檔要留著）
+    this.stats = { written: 0, deleted: 0, held: 0, dirs: 0, conflicts: 0, errors: 0, polls: 0, ms: 0 };
   }
   _mkdirs(rel) { // rel＝資料夾
     if (!rel) return; const p = join(this.base, rel);
@@ -62,32 +63,49 @@ class CowSync {
   tick() { const t = Date.now(); if (t - this.last < Math.max(this.minMs, 10 * this.cost)) return; this.poll(true); }
   /** busy＝執行中的定期檢查：還在寫的大檔（4 MB 以上）等它停一輪或滿 30 秒才存，免得每秒重存整個檔 */
   poll(busy) {
-    const t0 = Date.now(), st = this.stats; st.polls++; const wrote = [];
+    const t0 = Date.now(), st = this.stats; st.polls++; const wrote = [], retry = this.blocked.size > 0 && (!busy || t0 >= this.retryAt), live = new Set(); if (retry) this.retryAt = t0 + 5000;
     try {
-      for (const d of this.fs.__dirs(this.pre)) { const rel = d.slice(this.pre.length); if (this.done.has('d:' + rel) || this.skip(rel)) continue; this.done.set('d:' + rel, 1); this.gone.delete(rel); try { this._mkdirs(rel); } catch (e) { this._fail(rel, null, e); } }
+      for (const d of this.fs.__dirs(this.pre)) { const rel = d.slice(this.pre.length), key = 'd:' + rel; live.add(key); if ((this.done.has(key) && !(retry && this.blocked.has(key))) || this.skip(rel)) continue; this.done.set(key, 1); this.gone.delete(rel); try { this._mkdirs(rel); this.blocked.delete(key); } catch (e) { this._block(key, 1, null, e); } }
       for (const [k, f] of this.fs.__entries(this.pre)) {
-        const rel = k.slice(this.pre.length), ver = f.ino + ':' + (f.ver || 0); if (this.done.get(rel) === ver || this.skip(rel)) continue;
+        const rel = k.slice(this.pre.length), ver = f.ino + ':' + (f.ver || 0), old = this.blocked.get(rel); live.add(rel); if ((this.done.get(rel) === ver && !(retry && old)) || this.skip(rel)) continue;
+        if (old && old.ver === ver && old.conflict && !this._sameAsBase(rel, old.base)) continue;   // 外部那一份還在：不重送，免得把它當成新的基準蓋掉
         if (busy && f.size > BIG) { const w = this.wait.get(rel); if (!w || (w.ver !== ver && t0 - w.since < 30000)) { this.wait.set(rel, { ver, since: w ? w.since : t0 }); continue; } }
         this.wait.delete(rel); this.done.set(rel, ver);
         if (!f.ver) { let cur = null; try { cur = this.store.statSync(join(this.base, rel)); } catch (_) { /* 目的地沒有＝新檔 */ } if (cur && cur.size === f.size) continue; }   // 只是開檔時複製進來的原內容
         let b = f.data.subarray(0, f.size); if (this.transform) b = this.transform(rel, b);
-        try { const i = rel.lastIndexOf('/'); if (i > 0) this._mkdirs(rel.slice(0, i)); this.store.replaceSync(join(this.base, rel), b); wrote.push([rel, b]); this.gone.delete(rel); } catch (e) { this._fail(rel, b, e); }
+        try { const i = rel.lastIndexOf('/'); if (i > 0) this._mkdirs(rel.slice(0, i)); this.store.replaceSync(join(this.base, rel), b); wrote.push([rel, b, ver]); this.gone.delete(rel); } catch (e) { this._block(rel, ver, b, e); }
       }
-      const rmdirs = [];
-      if (this.whiteouts) for (const rel of this.whiteouts) {
-        if (this.gone.has(rel) || this.fs.existsSync(this.pre + rel)) continue; this.gone.add(rel); this.done.delete(rel); this.done.delete('d:' + rel);
-        try { const cur = this.store.statSync(join(this.base, rel)); if ((cur.mode & 0o170000) === 0o040000) { rmdirs.push(rel); continue; } this.store.unlinkSync(join(this.base, rel)); if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); }
-      }
-      if (this.store.dirtyCount()) {
-        const r = this.store.flush(); st.written += r.written; st.deleted += r.deleted; st.conflicts += r.conflicts.length; st.errors += r.errors.length;
-        for (const [rel, b] of wrote) {
+      // 先寫後刪：這一輪的寫入全部確定存好，才送刪除
+      if (wrote.length || this.store.dirtyCount()) {
+        let r; try { r = this.store.flush(); } catch (e) { r = { written: 0, conflicts: [], errors: wrote.map(([rel]) => join(this.base, rel) + ': ' + String((e && e.message) || e)) }; }
+        st.written += r.written; st.conflicts += r.conflicts.length; st.errors += r.errors.length;
+        for (const [rel, b, ver] of wrote) {
           const p = join(this.base, rel), bad = r.conflicts.includes(p) ? '外部改過這個檔案，沒有覆蓋' : (r.errors.find((x) => x.startsWith(p + ': ')) || '').slice(p.length + 2);
-          if (bad) { this._fail(rel, b, new Error(bad), true); this.store.dropPath(p); } if (this.provider) this.provider.changed(rel);
+          if (bad) { const o = this.store.ov && this.store.ov.get(p); this._block(rel, ver, b, new Error(bad), { conflict: r.conflicts.includes(p), base: o ? o.base : null }); this.store.dropPath(p); } else this.blocked.delete(rel); if (this.provider) this.provider.changed(rel);
         }
       }
+      const rmdirs = [];
+      for (const k of [...this.blocked.keys()]) if (!live.has(k)) this.blocked.delete(k);   // 程式自己又刪掉了
+      for (const k of [...this.wait.keys()]) if (!live.has(k)) this.wait.delete(k);
+      const hold = this.blocked.size > 0 || this.wait.size > 0; st.held = 0;
+      if (this.whiteouts) for (const rel of this.whiteouts) {
+        if (this.gone.has(rel) || this.fs.existsSync(this.pre + rel)) continue;
+        if (hold) { st.held++; if (!busy) this._fail(rel, null, new Error('有檔案還沒存成功，先不刪除原來的'), true); continue; } this.gone.add(rel); this.done.delete(rel); this.done.delete('d:' + rel);
+        try { const cur = this.store.statSync(join(this.base, rel)); if ((cur.mode & 0o170000) === 0o040000) { rmdirs.push(rel); continue; } this.store.unlinkSync(join(this.base, rel)); if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); }
+      }
+      if (this.store.dirtyCount()) { const r = this.store.flush(); st.deleted += r.deleted; st.conflicts += r.conflicts.length; st.errors += r.errors.length; }
       for (const rel of rmdirs.sort((a, b) => b.length - a.length)) { try { this.store.rmdirSync(join(this.base, rel)); st.deleted++; if (this.provider) this.provider.changed(rel); } catch (e) { if (e.code !== 'ENOENT') this._fail(rel, null, e); } }   // 檔案的刪除送出後才輪到資料夾，深的先刪；不是空的就不刪
     } finally { this.last = Date.now(); this.cost = this.last - t0; st.ms += this.cost; }
     return st;
+  }
+  _block(key, ver, bytes, e, extra) {   // 記下沒存成功的寫入；同一份內容重試又失敗就不再重複通知
+    const old = this.blocked.get(key); this.blocked.set(key, Object.assign({ ver, conflict: false, base: null }, extra)); if (!old) this.retryAt = Date.now() + 5000;
+    if (!old || old.ver !== ver) this._fail(key.replace(/^d:/, ''), bytes, e, !!extra);
+  }
+  _sameAsBase(rel, base) {
+    const p = join(this.base, rel); let cur; try { cur = this.store.be.stat(p); } catch (_) { return false; }
+    if (!(base ? cur && cur.size === base.size && cur.mtime === base.mtime : !cur)) return false;
+    this.store.statCache.delete(p); return true;
   }
   _fail(rel, bytes, e, counted) { if (!counted) this.stats.errors++; const why = String((e && e.message) || e), again = this.failed.has(rel + '|' + why); this.failed.add(rel + '|' + why); this.onUnsaved(rel, bytes, why, again); }   // again＝同一個檔案、同樣原因已經說過
 }

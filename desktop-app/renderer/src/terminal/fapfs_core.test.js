@@ -82,6 +82,10 @@ t('路由：/mnt/<label> 整個走 FAP，其餘走原本的 store；沒掛載的
 t('flushAll 回報衝突時帶完整路徑', () => {
     const { be, fs } = mk({ '/z.txt': 'a' }); const router = mountRouter(tinyBase()); router.mount('x', fs); router.writeSync('/mnt/x/z.txt', enc('b'), 0); be.external('/z.txt', 'zzz'); assert.deepStrictEqual(router.flushAll().conflicts, ['/mnt/x/z.txt']);
 });
+t('改名（mv）的新檔衝突時不刪舊檔；--force 蓋過去後才刪', () => {
+    const { be, fs } = mk({ '/a': 'mine' }); fs.renameSync('/a', '/b'); be.external('/b', 'other'); let r = fs.flush(); assert.deepStrictEqual([r.conflicts, r.deleted], [['/b'], 0]); assert.ok(be.files.has('/a'), '舊檔要留著');
+    r = fs.flush({ force: true }); assert.strictEqual(r.deleted, 1); assert.ok(!be.files.has('/a')); assert.strictEqual(readAll(fs, '/b'), 'mine');
+});
 (async () => {
     for (const [n, f] of tests) { try { await f(); ok++; } catch (e) { bad.push(n + ': ' + (e && e.message || e)); } }
     console.log(ok + ' passed, ' + bad.length + ' failed', bad);
