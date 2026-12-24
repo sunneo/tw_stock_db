@@ -14,12 +14,13 @@ const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('..
 const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
 const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
-const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
+const { missingDlls, DllWatch } = require('../missing_dlls.js'); const { injectHostShims, SHIMS } = require('../host_shims.js');   // §2.225
 const { loadRemoteShims } = require('../shim_remote.js');
 const { createIndeoSource, createIndeoHost, addVideoDrivers } = require('../indeo_host.js');
 const { FapMountFs } = require('../../../terminal/fapfs_core.js');
 const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
+const { RegJournal } = require('../reg_journal.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -228,6 +229,10 @@ async function runConsole(msg, post) {
     // （如 Notepad++ 的 langs.xml／stylers.xml；沒有它們程式會跳「Load langs.xml failed」）
     appOverlay, mk('/usr/lib/wine', dllTree2),  // app 目錄可寫（§2.160）：遊戲存檔／角色檔寫在 exe 旁邊，唯讀 overlay 會讓 Diablo 跳 Unable to create character
   ];
+  // 缺 DLL：啟動前先列出來；執行中找過卻沒有的，等程式沒開出視窗就結束時再說
+  const lowDll = new Map(Object.keys(dllTree2).filter((k) => !k.includes('/')).concat(Object.keys(dllTree)).map((k) => [k.toLowerCase(), k])), inCDrive = (n) => ['system32/', 'system/', ''].some((d) => { try { return fs.existsSync('/tmp/wineprefix/drive_c/windows/' + d + n) || !!(cSaved && cSaved.ov.stat('windows/' + d + n)); } catch (_) { return false; } });
+  const appLow = new Map(appTop.concat(Object.keys(shimInj.files)).map((k) => [k.toLowerCase(), k]));   // exe 旁邊的 DLL 與內建轉接層
+  const findDll = (n) => { const k = lowDll.get(n); if (k) return dllTree2[k] || dllTree[k]; const x = appLow.get(n); if (x && shimInj.files[x]) return shimInj.files[x]; return !!x || inCDrive(n); };
   // 字型：資產含 fonts/ 就預設掛到 /usr/share/fonts（ReadFontDir 掃描）；msg.env.WINE_FONTS='0' 可關閉。資產沒有字型時不掛，與舊行為相同。
   // 使用者本機字型（msg.hostFonts，見 host_fonts.js）：讀到才掛，並把 FontSubstitutes 指向它們；沒有就與只有開源字型時相同。
   const fontOff = msg.env && msg.env.WINE_FONTS === '0';
@@ -385,6 +390,18 @@ async function runConsole(msg, post) {
   // 否則 SHGetDesktopFolder 回 E_UNEXPECTED，檔案對話框的「Save in」就是空的。
   for (const d of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Favorites', 'Templates', 'AppData/Roaming', 'AppData/Local'])
     fs.mkdirSync('/tmp/wineprefix/drive_c/users/user/' + d, { recursive: true });
+  // 永久保存的 C 槽（msg.cDrive）：保存區的 drive_c/ 疊在內建 C 槽上，客體寫的由 CowSync 送回；登錄檔只存變更（reg_journal.js）。
+  // cDrive.writable=false（另一個 Wine 正在用）：讀得到保存的內容，這次的變更只留在記憶體。
+  let cSaved = null;
+  if (msg.cDrive && mounts.has(msg.cDrive.id)) {
+    const { store } = mounts.get(msg.cDrive.id); let saved = null;
+    try { const n = store.statSync('/registry.json').size, b = new Uint8Array(n); store.readSync('/registry.json', b, 0, n); saved = JSON.parse(new TextDecoder().decode(b)); }
+    catch (e) { if (e.code !== 'ENOENT') post({ type: 'stderr', text: '[wine] 保存的登錄檔讀不出來，這次用內建的：' + String((e && e.message) || e) + '\n' }); }
+    if (msg.cDrive.writable) for (const d of ['/drive_c']) { try { store.statSync(d); } catch (_) { store.mkdirSync(d); } }
+    cSaved = { store, writable: !!msg.cDrive.writable, reg: new RegJournal(require('../request_codes.json'), saved), ov: mk('/wineprefix/drive_c', {}, true), last: 0 };
+    cSaved.ov.provider = new MountProvider(store, '/drive_c'); overlays.push(cSaved.ov);   // system32 的覆蓋層排在前面，仍然優先
+  }
+  globalThis.__wineRegJournal = cSaved ? cSaved.reg : null;
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
@@ -419,6 +436,7 @@ async function runConsole(msg, post) {
       if (ver && String(ver) !== '0' && /^[a-z0-9]+$/.test(ver)) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
         '\n[Software\\\\Wine] 1796898812\n#time=1dd8891e7a17f1c\n"Version"="' + ver + '"\n', 'utf8');
     }
+    if (cSaved && /\.reg$/.test(k)) bytes = Buffer.from(cSaved.reg.apply(k, Buffer.from(bytes).toString('utf8')), 'utf8');   // 保存的變更最後套用；上面的修補不會進到紀錄
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
@@ -451,6 +469,7 @@ async function runConsole(msg, post) {
     syncers.push(appMount.cow); overlays.links = [[appDir, '/.wine-exe']];
     // 同一個掛載的其他資料夾（Z:\\mnt\\<label>\\…、目前資料夾在別處時）也看得到、寫得回去
     if (appMount.base !== '/') for (const [id, m] of mounts) {
+      if (msg.cDrive && id === msg.cDrive.id) continue;   // 私有的 C 槽不出現在 /mnt
       fs.mkdirSync('/tmp/mnt/' + id, { recursive: true });
       const at = '/mnt/' + id, ov = mk(at, {}, true), out = (rel) => (at + '/' + rel + '/').startsWith(appDir + '/');
       ov.provider = new MountProvider(m.store, '/'); overlays.push(ov);
@@ -458,6 +477,17 @@ async function runConsole(msg, post) {
         onUnsaved: (rel, bytes, why, again) => post({ type: 'file_unsaved', again, path: at + '/' + rel, bytes: bytes ? Uint8Array.from(bytes) : null, reason: why }) }));
     }
   }
+  if (cSaved && cSaved.writable) {
+    const root = '/tmp/wineprefix/drive_c', c = new CowSync({ fs, cowDir: root, store: cSaved.store, base: '/drive_c', provider: cSaved.ov.provider, whiteouts: cSaved.ov.whiteouts,
+      onUnsaved: (rel, bytes, why, again) => { if (!again) post({ type: 'stderr', text: '[wine] C 槽的 ' + (rel || '\\') + ' 沒有保存：' + why + '\n' }); } });
+    for (const d of fs.__dirs(root + '/')) c.done.set('d:' + d.slice(root.length + 1), 1);   // 宿主自己建的空資料夾不存
+    const poll = c.poll.bind(c); c.poll = (busy) => {   // 登錄檔跟著同一個節流
+      if (cSaved.reg.dirty) { cSaved.reg.dirty = false; try { cSaved.store.replaceSync('/registry.json', new TextEncoder().encode(JSON.stringify(cSaved.reg))); } catch (e) { cSaved.reg.dirty = true; throw e; } }
+      const r = poll(busy); if (cSaved.store.dirtyCount()) cSaved.store.flush({ force: true }); return r; };   // 只有持有鎖的這一個在寫，沒有外部修改可保護
+    syncers.push(c);
+  }
+  const lacking = missingDlls(exeName, msg.exe, findDll), dllWatch = new DllWatch(overlays[0], (n) => !!findDll(n)); let sawWindow = false;
+  if (lacking.length) post({ type: 'stderr', text: '[wine] 找不到 DLL，程式無法啟動：' + lacking.map((x) => x.dll + '（' + x.by + ' 需要）').join('、') + '\n[wine] 內建的 DLL 缺少時，請更新 Wine 資產；程式自己的 DLL 請放在 exe 旁邊\n' });
   let statAt = 0;   // WINE_MOUNT_STATS=1：執行中每 10 秒也送一次統計（不印文字），被中斷的程式才量得到
   const tickAll = () => { if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1' && Date.now() - statAt > 10000) { statAt = Date.now(); reportMounts(mounts, [], post, { env: {} }); } for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
   if (syncers.length) overlays.onHostClose = tickAll;
@@ -512,7 +542,7 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }),
+    onGuiWindow: (f) => { sawWindow = true; post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
@@ -583,7 +613,7 @@ async function runConsole(msg, post) {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
       { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; if (_ps.lastPresentT) { const _gap = _pt0 - _ps.lastPresentT; _ps.gapN++; _ps.gapMs += _gap; if (_gap > _ps.gapMaxMs) _ps.gapMaxMs = _gap; const _gk = _gap < 8 ? '<8' : _gap < 16 ? '8-16' : _gap < 33 ? '16-33' : _gap < 66 ? '33-66' : _gap < 125 ? '66-125' : _gap < 250 ? '125-250' : '250+'; _ps.gapHist[_gk] = (_ps.gapHist[_gk] || 0) + 1; } _ps.lastPresentT = _pt0; }
-      post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
+      sawWindow = true; post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
   } catch (e) {
@@ -603,6 +633,9 @@ async function runConsole(msg, post) {
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
   for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
   reportMounts(mounts, syncers, post, msg);
+  if (!sawWindow && !lacking.length && msg.exe[new DataView(msg.exe.buffer, msg.exe.byteOffset).getUint32(0x3c, true) + 24 + 68] === 2) {   // 視窗程式卻沒開過視窗
+    const l = dllWatch.list(); if (l.length) post({ type: 'stderr', text: '[wine] 程式沒有開出視窗就結束了（結束碼 ' + r.exitCode + '）。它找過但沒有的 DLL：' + l.join('、') + '\n' });
+  }
   if (appDir !== null && !appMount) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
     const rel = k.slice('/tmp/.wine-exe/'.length), was = appTree[rel];
     if (was && was.length === data.length && hashOf(was) === hashOf(data)) continue;
@@ -629,7 +662,7 @@ function reportMounts(mounts, syncers, post, msg) {
     post({ type: 'mount_stats', id, stats: o });
     if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') post({ type: 'stderr', text: 'MOUNT ' + id + ' ' + JSON.stringify(o) + '\n' });
   }
-  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' });
+  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') { for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' }); const j = globalThis.__wineRegJournal; if (j) post({ type: 'stderr', text: 'REGISTRY ' + JSON.stringify(Object.assign({ keys: j.keys.size, requests: j.seen }, j.stats)) + '\n' }); }
 }
 
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）

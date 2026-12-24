@@ -26,7 +26,7 @@ function makeSelf(over) {
         _terminalRunUnits: never,
         _writeTerminalPrompt: () => self.out.push('<PROMPT>'),
         _persistTerminalSnapshot: async () => {},
-        _redrawTerminalLine: () => {}, _terminalSetExit: () => {}, _terminalInterrupt: null,
+        _redrawTerminalLine: () => {}, _terminalSetExit: () => {}, _privFlush: () => null, _terminalInterrupt: null,
         _terminalStdinFeed: () => {}, _handleTerminalTabComplete: async () => {}, _terminalPromptText: () => '$ ',
         _setTerminalLine: () => {}, _guiAudioStop: () => {},
         _ensureBashWasmLoaded: async () => ({ wasmBytes: new Uint8Array(4), run: never }),

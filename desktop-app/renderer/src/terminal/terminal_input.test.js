@@ -46,7 +46,7 @@ function makeSelf(runUnits) {
         _writeTerminalPrompt: () => out.push('<PROMPT>'),
         _persistTerminalSnapshot: async () => {},
         _redrawTerminalLine: () => {},
-        _terminalSetExit: () => {},
+        _terminalSetExit: () => {}, _privFlush: () => null,
         _terminalInterrupt: () => {},
         _terminalStdinFeed: () => {},
         _handleTerminalTabComplete: async () => {},
