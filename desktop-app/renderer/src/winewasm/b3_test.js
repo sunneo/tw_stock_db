@@ -55,7 +55,7 @@ function rewriteProg(labels) {
   check(interp.S[0] === 300, '改寫返回位址：直譯 eax＝300（實際 ' + interp.S[0] + '）');
   check(jit.S[0] === 300, '改寫返回位址：翻譯 eax＝300（實際 ' + jit.S[0] + '）');
   check(jit.S[1] === interp.S[1] && jit.S[3] === interp.S[3] && jit.S[4] === interp.S[4], '改寫返回位址：ecx／ebx／esp 與直譯一致');
-  const e = jit.cacheBase + (altAddr & 255) * 8;
+  const e = jit.cacheSlot(altAddr);
   check(jit.dv.getUint32(e, true) === altAddr, '返回快取：ALT 已發佈到快取');
   const nc = both(bytes, false);
   check(nc.jit.S[0] === 300, '改寫返回位址（不串接）：翻譯 eax＝300');

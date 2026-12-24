@@ -104,6 +104,11 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const sysStack = [];             // 每層 {childMs}：子系統呼叫的含巢狀時間總和
   // §2.279 SAMPLER_SLICELOG_MS=N：slice 邊界低擾動取樣（每 N ms 記 eip/模組/堆疊鏈/coop 狀態），
   // 定位 guest 純 spin 卡住（不進 syscall、EIPTRACE 逐派送 hook 會擾動時序壓掉 race）用；預設關。
+  const CPUPROF = process.env.SAMPLER_CPUPROF ? process.env.SAMPLER_CPUPROF.split(',').map(Number) : null;
+  let cpuProf = null, profMark = null;
+  // 取樣時段前後的分派計數差（chain* 需 SAMPLER_CHAIN_STATS=1）
+  const profCounters = (cpu) => ({ jitCalls: cpu.stats.jitCalls || 0, chainHit: cpu.S[118] >>> 0, chainMiss: cpu.S[119] >>> 0, chainDeep: cpu.S[120] >>> 0,
+    compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0 });
   const SLICELOG_MS = +(process.env.SAMPLER_SLICELOG_MS || 0);
   const SLICELOG_FROM = +(process.env.SAMPLER_SLICELOG_FROM || 0), SLICELOG_MAX = +(process.env.SAMPLER_SLICELOG_MAX || 400);   // 只密集取某段時間
   const sliceLog = []; let sliceLogNext = 0;
@@ -257,6 +262,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_X87_PC64_AS53 === '1') cpu.x87Pc64As53 = true;   // §2.204 PC64 arith f64 A/B（預設關）
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
     if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;
+    if (process.env.SAMPLER_CPUPROF) cpu.jitNames = true;   // 量測：翻譯模組帶客體位址名稱
     if (process.env.SAMPLER_JIT_ENABLE !== undefined) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;   // §2.294 空字串＝強制全關（產品預設 tiered 的 A/B 對照）
   if (process.env.SAMPLER_TIER_CAP_SHIFT) cpu.tierCapShift = +process.env.SAMPLER_TIER_CAP_SHIFT;
   if (process.env.SAMPLER_SB_MULTI_MAX !== undefined) cpu.sbMultiMax = +process.env.SAMPLER_SB_MULTI_MAX;   // §2.295 superblock tune
@@ -439,6 +445,19 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
+      }
+      // SAMPLER_CPUPROF=起秒,迄秒：只在這段時間開 V8 取樣器，結果寫到 <result.json>.cpuprofile
+      if (CPUPROF && outer) {
+        if (!cpuProf && at() >= CPUPROF[0] && at() < CPUPROF[1]) {
+          cpuProf = new (require('inspector').Session)(); cpuProf.connect();
+          profMark = profCounters(cpu);
+          cpuProf.post('Profiler.enable'); cpuProf.post('Profiler.setSamplingInterval', { interval: 500 }); cpuProf.post('Profiler.start');
+        } else if (cpuProf && cpuProf !== true && at() >= CPUPROF[1]) {
+          cpuProf.post('Profiler.stop', (err, res) => { if (!err) require('fs').writeFileSync(process.argv[6] + '.cpuprofile', JSON.stringify(res.profile)); });
+          const end = profCounters(cpu);
+          require('fs').writeFileSync(process.argv[6] + '.counters.json', JSON.stringify({ sec: CPUPROF[1] - CPUPROF[0], delta: Object.fromEntries(Object.keys(end).map((k) => [k, end[k] - profMark[k]])) }));
+          cpuProf = true;
+        }
       }
       if (SLICELOG_MS && outer && r && sliceLog.length < SLICELOG_MAX && at() >= SLICELOG_FROM && Date.now() >= sliceLogNext) {
         sliceLogNext = Date.now() + SLICELOG_MS;
