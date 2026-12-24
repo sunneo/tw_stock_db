@@ -46,8 +46,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 2780981,
-   "md5": "d8dfb99ca85692349d89b0f47a5fe30e"
+   "size": 2792114,
+   "md5": "8423571546a27a70bcc8f9d795233182"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -2064,6 +2064,14 @@
    "size": 13325,
    "md5": "b093654db9f15f2af1d62389f01bec57"
   },
+  "privfs": {
+   "file": "chunks/privfs.js",
+   "names": [
+    "FaPrivFs"
+   ],
+   "size": 14262,
+   "md5": "d27ea3d7921f595d9a2bc48db6c62347"
+  },
   "fapt": {
    "file": "chunks/fapt.js",
    "names": [
@@ -2354,7 +2362,7 @@
   }
  },
  "core": {
-  "size": 7473410,
-  "md5": "aaf35ac7af7b572f2b66ab57ac3c2c8d"
+  "size": 7493215,
+  "md5": "9bdb6ed3a8873255a2c75a65eeba5e7c"
  }
 }

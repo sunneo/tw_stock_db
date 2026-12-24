@@ -20,6 +20,7 @@ const { createIndeoSource, createIndeoHost, addVideoDrivers } = require('../inde
 const { FapMountFs } = require('../../../terminal/fapfs_core.js');
 const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
+const { RegJournal } = require('../reg_journal.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -385,6 +386,18 @@ async function runConsole(msg, post) {
   // 否則 SHGetDesktopFolder 回 E_UNEXPECTED，檔案對話框的「Save in」就是空的。
   for (const d of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Favorites', 'Templates', 'AppData/Roaming', 'AppData/Local'])
     fs.mkdirSync('/tmp/wineprefix/drive_c/users/user/' + d, { recursive: true });
+  // 永久保存的 C 槽（msg.cDrive）：保存區的 drive_c/ 疊在內建 C 槽上，客體寫的由 CowSync 送回；登錄檔只存變更（reg_journal.js）。
+  // cDrive.writable=false（另一個 Wine 正在用）：讀得到保存的內容，這次的變更只留在記憶體。
+  let cSaved = null;
+  if (msg.cDrive && mounts.has(msg.cDrive.id)) {
+    const { store } = mounts.get(msg.cDrive.id); let saved = null;
+    try { const n = store.statSync('/registry.json').size, b = new Uint8Array(n); store.readSync('/registry.json', b, 0, n); saved = JSON.parse(new TextDecoder().decode(b)); }
+    catch (e) { if (e.code !== 'ENOENT') post({ type: 'stderr', text: '[wine] 保存的登錄檔讀不出來，這次用內建的：' + String((e && e.message) || e) + '\n' }); }
+    if (msg.cDrive.writable) for (const d of ['/drive_c']) { try { store.statSync(d); } catch (_) { store.mkdirSync(d); } }
+    cSaved = { store, writable: !!msg.cDrive.writable, reg: new RegJournal(require('../request_codes.json'), saved), ov: mk('/wineprefix/drive_c', {}, true), last: 0 };
+    cSaved.ov.provider = new MountProvider(store, '/drive_c'); overlays.push(cSaved.ov);   // system32 的覆蓋層排在前面，仍然優先
+  }
+  globalThis.__wineRegJournal = cSaved ? cSaved.reg : null;
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
@@ -419,6 +432,7 @@ async function runConsole(msg, post) {
       if (ver && String(ver) !== '0' && /^[a-z0-9]+$/.test(ver)) bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
         '\n[Software\\\\Wine] 1796898812\n#time=1dd8891e7a17f1c\n"Version"="' + ver + '"\n', 'utf8');
     }
+    if (cSaved && /\.reg$/.test(k)) bytes = Buffer.from(cSaved.reg.apply(k, Buffer.from(bytes).toString('utf8')), 'utf8');   // 保存的變更最後套用；上面的修補不會進到紀錄
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
@@ -451,12 +465,22 @@ async function runConsole(msg, post) {
     syncers.push(appMount.cow); overlays.links = [[appDir, '/.wine-exe']];
     // 同一個掛載的其他資料夾（Z:\\mnt\\<label>\\…、目前資料夾在別處時）也看得到、寫得回去
     if (appMount.base !== '/') for (const [id, m] of mounts) {
+      if (msg.cDrive && id === msg.cDrive.id) continue;   // 私有的 C 槽不出現在 /mnt
       fs.mkdirSync('/tmp/mnt/' + id, { recursive: true });
       const at = '/mnt/' + id, ov = mk(at, {}, true), out = (rel) => (at + '/' + rel + '/').startsWith(appDir + '/');
       ov.provider = new MountProvider(m.store, '/'); overlays.push(ov);
       syncers.push(new CowSync({ fs, cowDir: require('../wsrv_host.js').HOST_ROOT + at, store: m.store, base: '/', provider: ov.provider, whiteouts: ov.whiteouts, skip: out,
         onUnsaved: (rel, bytes, why, again) => post({ type: 'file_unsaved', again, path: at + '/' + rel, bytes: bytes ? Uint8Array.from(bytes) : null, reason: why }) }));
     }
+  }
+  if (cSaved && cSaved.writable) {
+    const root = '/tmp/wineprefix/drive_c', c = new CowSync({ fs, cowDir: root, store: cSaved.store, base: '/drive_c', provider: cSaved.ov.provider, whiteouts: cSaved.ov.whiteouts,
+      onUnsaved: (rel, bytes, why, again) => { if (!again) post({ type: 'stderr', text: '[wine] C 槽的 ' + (rel || '\\') + ' 沒有保存：' + why + '\n' }); } });
+    for (const d of fs.__dirs(root + '/')) c.done.set('d:' + d.slice(root.length + 1), 1);   // 宿主自己建的空資料夾不存
+    const poll = c.poll.bind(c); c.poll = (busy) => {   // 登錄檔跟著同一個節流
+      if (cSaved.reg.dirty) { cSaved.reg.dirty = false; try { cSaved.store.replaceSync('/registry.json', new TextEncoder().encode(JSON.stringify(cSaved.reg))); } catch (e) { cSaved.reg.dirty = true; throw e; } }
+      const r = poll(busy); if (cSaved.store.dirtyCount()) cSaved.store.flush({ force: true }); return r; };   // 只有持有鎖的這一個在寫，沒有外部修改可保護
+    syncers.push(c);
   }
   const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
   if (syncers.length) overlays.onHostClose = tickAll;
@@ -628,7 +652,7 @@ function reportMounts(mounts, syncers, post, msg) {
     post({ type: 'mount_stats', id, stats: o });
     if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') post({ type: 'stderr', text: 'MOUNT ' + id + ' ' + JSON.stringify(o) + '\n' });
   }
-  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' });
+  if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1') { for (const c of syncers) post({ type: 'stderr', text: 'MOUNT_WRITE ' + JSON.stringify(c.stats) + '\n' }); const j = globalThis.__wineRegJournal; if (j) post({ type: 'stderr', text: 'REGISTRY ' + JSON.stringify(Object.assign({ keys: j.keys.size, requests: j.seen }, j.stats)) + '\n' }); }
 }
 
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
