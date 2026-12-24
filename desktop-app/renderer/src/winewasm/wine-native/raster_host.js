@@ -12,8 +12,8 @@ const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩�
 const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415253, DISCARD_MAGIC = 0x44415253;   // 'SRAC'、'SRAK'、'SRAP'、'SRAD'
 const BLIT_MAGIC = 0x58415253;   // 'SRAX'
 const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
-const BATCH_FLAG_ADDR = 0x00f011a0;
-const FLUSH_FLAG_ADDR = 0x00f011a4;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
+const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
+const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標，不可共用（曾經蓋掉它，影片就不播）
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
 const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];

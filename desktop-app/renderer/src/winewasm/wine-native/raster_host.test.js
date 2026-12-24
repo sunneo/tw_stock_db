@@ -124,3 +124,11 @@ if (process.argv[2]) {
   }
 }
 console.log('raster_host.test.js OK' + (cases ? `：${cases} 組，${pxAll} 像素，超出容差 ${(100 * pxBad / pxAll).toFixed(4)}%` : ''));
+{ // 客體位址上的宿主旗標不可共用（顯示卡旗標曾和影片解碼器撞在 0x00f011a4，影片因此不播）
+  const fs = require('fs'), path = require('path'), at = new Map();
+  for (const f of ['raster_host.js', 'indeo_host.js', '../gfx-idiom/gl_forward.js', '../gfx-idiom/glide_forward.js'])
+    for (const m of fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/(\w*FLAG_ADDR) = (0x00f0[0-9a-f]{4})/g)) { assert.ok(!at.has(m[2]), `旗標位址重複 ${m[2]}：${at.get(m[2])}、${f} ${m[1]}`); at.set(m[2], f + ' ' + m[1]); }
+  assert.ok(at.size >= 7, '旗標清單');
+  const c = fs.readFileSync(path.join(__dirname, 'tools/ddraw-shim/ddraw_shim.c'), 'utf8'); assert.ok(c.includes('GPU_HOSTFLAG (*(volatile DWORD*)0x00f011b0)') && at.get('0x00f011b0') === 'raster_host.js FLUSH_FLAG_ADDR', '轉接層與宿主的旗標位址要一致');
+  console.log('旗標位址不重複：' + at.size + ' 個');
+}

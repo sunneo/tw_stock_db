@@ -180,7 +180,7 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #define SYNC_MAGIC 0x434e5953u    /* 'SYNC'：轉接層自報會敲門 */
 #define BLIT_MAGIC 0x58415253u    /* 'SRAX'：縮放／色鍵搬移 */
 #ifndef GPU_HOSTFLAG
-#define GPU_HOSTFLAG (*(volatile DWORD*)0x00f011a4)
+#define GPU_HOSTFLAG (*(volatile DWORD*)0x00f011b0)
 #define GPU_ANNOUNCE() (*(volatile DWORD*)0x00f011a8=SYNC_MAGIC)
 #endif
 #ifndef GPU_ANNOUNCE
