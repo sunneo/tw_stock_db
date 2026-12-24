@@ -31,6 +31,10 @@ if (!isMainThread) {
     put('new/deep/a.sav', 'first'); put('mod.txt', 'changed'); wh.add('del.txt');
     cow.poll(); out.afterStat = p.stat('new/deep/a.sav'); out.afterRead = Buffer.from(p.read('mod.txt', 0, 99)).toString(); out.delStat = p.stat('del.txt');
     put('new/deep/a.sav', 'second!'); cow.poll(); const w0 = be.calls; cow.poll(); out.idleCalls = be.calls - w0;
+    if (writable) { // 資料夾：建立後刪掉（檔案先刪、深的先刪）；裡面還有東西就不刪
+      const R = '/tmp/.wine-exe/'; vfs.mkdirSync(R + 'rd/in', { recursive: true }); put('rd/in/f', 'x'); cow.poll(); assert.strictEqual(p.stat('rd/in/f').size, 1); vfs.unlinkSync(R + 'rd/in/f'); vfs.rmdirSync(R + 'rd/in'); vfs.rmdirSync(R + 'rd'); for (const r of ['rd', 'rd/in', 'rd/in/f']) wh.add(r); cow.poll(); assert.strictEqual(p.stat('rd'), null);
+      wh.add('Sub'); const n0 = unsaved.length; cow.poll(); assert(p.stat('Sub/x.dat') && unsaved.length === n0 + 1); unsaved.length = n0; cow.stats.errors--; wh.delete('Sub');
+    }
     if (writable) { // 寫到一半的大檔：執行中不每次重存，停一輪才存
       const big = '/tmp/.wine-exe/new/big.tmp', chunk = Buffer.alloc(5 << 20, 1), fd = vfs.openSync(big, 'w+'); vfs.writeSync(fd, chunk, 0, chunk.length, 0); cow.poll(true); assert.strictEqual(p.stat('new/big.tmp'), null); vfs.writeSync(fd, chunk, 0, 10, chunk.length); cow.poll(true); assert.strictEqual(p.stat('new/big.tmp'), null); cow.poll(true); assert.strictEqual(p.stat('new/big.tmp').size, chunk.length + 10); vfs.closeSync(fd); vfs.unlinkSync(big); wh.add('new/big.tmp'); cow.poll(); assert.strictEqual(p.stat('new/big.tmp'), null); }
     parentPort.postMessage({ type: 'external' }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);   // 主執行緒改 conflict.txt
