@@ -610,3 +610,34 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 **工具**（筆記夾 `wine-w15-scripts/`，暫存路徑要改成自己的）
 - `locked.sh`（取模擬鎖）、`battle.sh`＋`go.sh`（`NOFRAMES=1` 不存圖不雜湊）、`mkprof2.sh`／`mkprof3.sh`（計時版／含指令數；`prof2.py`、`prof3.py`）、`pf2.py <out> <欄數>`（436–456 秒每格分項；`mkprof2` 欄數 4、`mkprof3` 欄數 6，指令數用 `SAMPLER_JITCOUNT=1`）、`bench.sh`（熱點小測試）、`sym.sh`（停頓取樣換函式名）、`sd.sh`（字串比對開／關）、`dct.sh`（GetDC 客體測試新舊對照）、`regress.sh <標籤> <worker 絕對路徑>`。
 - 陷阱：`.wine-work/run.sh` 不吃 `WORKER`（用筆記夾的 `run_w.sh`）；取樣器只把白名單裡的環境變數傳進客體；MinGW 程式預設 80 位元浮點精度。
+
+### 9.22 接手點（2026-12-24，第十六棒交接，翻譯器線；比 9.21 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。在 `D:\Downloads\muse-wine-worker`、分支 `desktop-app` 接手翻譯器線。先讀本節、9.21、9.14（使用者原話、陷阱、原版跑法），跑 low-context-long-run 技能的 worker 守則；第一則回覆一行確認讀過與第一項。回覆繁體中文（中文句子裡不夾英文縮寫術語），最後一行 `WALLS:`。
+
+**概況**：目標是大戰特效段每秒 30 格。只改 `x86_jit.js`、`x86_subset.js`、`x87.js`、`x86_sampler.js`、`m0_run.js`；`ddraw_shim.c`、`d3d6.inc`、`raster_host.js`、`raster_kernel.*`、`raster_webgl.js` 歸顯示卡線。發布由領導做。
+
+**已完成（已推送）**
+- `a9fef7840` 浮點指令區段版本。熱點小測試 53／24 位元快 1.6 倍（原生的 111→68、140→86 倍）。但特效段浮點只占指令 0.1～0.75%（只用 53 位元），對魔法少年幫助很小。
+- `a9b447d60` 返回快取重新發佈＋索引混高位元。特效段同一段 20 秒：進分派器 509 萬→51 萬次，命中率 42%→98%。開關 `SAMPLER_JIT_DISABLE=chainfix`（浮點那筆是 `x87run`）。
+
+**量到的時間分布**（特效段 20 秒，V8 取樣器，修正前）：翻譯出的客體程式只占 15～18%；宿主畫三角形（沒具名的 WebAssembly）16～23%；進出分派器與取樣器自身約一半。修正後翻譯碼 20%、畫圖 23%。所以下一個大頭**不是**單條指令的品質，而是區塊之間與 JavaScript 的往返，以及宿主端。
+
+**待辦（依序）**
+1. 修正後重做一次取樣（指令在下面），看剩下的 JavaScript 時間：`js-to-wasm::i`（修正後仍 12.5%，但進分派器只剩十分之一，歸屬不明，先查是不是取樣器把翻譯碼算進包裝層）、`fpuMirrorIn`、`validateBlock`（每次進分派器都比對原始位元組）、編譯。
+2. 每次串接都把 12 個暫存器寫回、再載入（區塊之間走 `call_indirect` 跨模組）：量它占翻譯碼多少；小函式併入呼叫端。
+3. 記憶體讀寫（慢 10 倍）與旗標（慢 7 倍）。
+4. 翻譯器編譯：特效段 20 秒約 1.7～1.9 秒、600～670 個區塊。
+
+**量測做法**
+- 分派計數與取樣：`SAMPLER_CPUPROF=436,456 SAMPLER_CHAIN_STATS=1 SAMPLER_LITE=1 NOFRAMES=1 bash locked.sh bash battle.sh <名> <worker> 470`，結果在 `.wine-work/out/<名>/result.json.cpuprofile`、`.counters.json`；`prof_an.py <名>`、`prof2an.py <名>` 分析。
+- 新舊交替量格數：`abrun.sh`（先 `mkprof3.sh` 建計時版）。
+- 不加 `SAMPLER_LITE=1` 時取樣器每次分派都計時，約多一成開銷；舊的每格毫秒（156）含這一成。
+
+**工具**：筆記夾 `wine-w16-scripts/`（裡面的暫存路徑要改成自己的）。
+
+**陷阱**
+- `x87_run_diff_test.js` 要有 `process.exit`；進段條件含狀態字 PE 已設，測試要先設。
+- `prot_test`、`shared_map_test` 本機配不到記憶體、`safety_test` 兩項逾時：改動前就如此。
+- 模擬鎖 `.wine-work/SIM.lock` 和顯示卡線輪流，常要等 5～10 分鐘。
+- 工具指令裡不要用 `rm -f $變數/*`（會被安全檢查整條拒絕）。
