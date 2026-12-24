@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-24T12:28:53.482Z",
+  "generatedAt": "2026-12-24T13:02:47.698Z",
   "files": {
-    "renderer/index.html": "34c4e63a95200839ffc0fa2e6cf0e1d3",
+    "renderer/index.html": "55d6fc29df613f74670203d8134ac9cd",
     "renderer/bootstrap.js": "38a6e8ec8a9dcc5646045b6f6455aac3",
     "renderer/floating-assistant.js": "6f6ee3370149a0574ef61378e4fa1e99",
     "renderer/floating-assistant.min.js": "6f6ee3370149a0574ef61378e4fa1e99",
@@ -128,7 +128,7 @@
     "preload.js": "dda6d4494740cd06421e25ac082f0477"
   },
   "sizes": {
-    "renderer/index.html": 7066,
+    "renderer/index.html": 10198,
     "renderer/bootstrap.js": 207605,
     "renderer/floating-assistant.js": 23961771,
     "renderer/floating-assistant.min.js": 23961771,
