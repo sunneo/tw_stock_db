@@ -12,6 +12,9 @@ const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂
 // 畫面呈現的 565→X8R8G8B8 整面展開（優化項目 draw.present565）：int 0xfa，eax=魔數 ebx=參數區[來源,來源步距,目的,寬,高]；回傳 eax=1 表示做了
 const CONV_MAGIC = 0x43415253, CONV_FLAG_ADDR = 0x00f011a4;   // 'SRAC'
 
+const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
+const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
+
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
 const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
 const div255 = (x) => (x + 1 + (x >>> 8)) >>> 8;
@@ -258,7 +261,7 @@ function pv(buffer, base, paramPtr) {
   return n;
 }
 
-const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
+const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null, fallbacks: {} };   // fallbacks[原因]＝{ batches 整批退回次數, tris 其三角形數, slow 逐點畫的三角形數 }
 
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
 let conv = null;
@@ -289,7 +292,7 @@ function present565(cpu, q) {
   return null;
 }
 function attach(cpu) {
-  const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true); } };
+  const flag = () => { if (cpu.dv && cpu.dv.byteLength > WHY_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true); if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true); } };
   if (cpu.opt && !cpu.faPresentReg) { cpu.faPresentReg = true; cpu.opt.register({ id: 'draw.present565', kind: 'draw', site: 'hostcall', example: 'patterns/scene3d_overlay2d' }); }
   if (cpu.memory && cpu.dv && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useConv(cpu.memory);
   flag();
@@ -308,6 +311,11 @@ function attach(cpu) {
       }
       cpu.S[0] = done; return undefined;
     }
+    if (vec === 0xfa && op === WHY_MAGIC) {
+      const p = cpu.S[3] >>> 0, id = WHY[cpu.dv.getUint32(p, true)] || '其他', f = stats.fallbacks[id] || (stats.fallbacks[id] = { batches: 0, tris: 0, slow: 0 });
+      if (cpu.dv.getUint32(p + 4, true)) { f.batches++; f.tris += cpu.dv.getUint32(p + 8, true); } else f.slow++;
+      cpu.S[0] = 1; return undefined;
+    }
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
     let n = 0; const t0 = performance.now();
     try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
@@ -318,7 +326,9 @@ function attach(cpu) {
     return undefined;
   };
   const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
-  if (rs) cpu.runSlice = (eip, budget) => { flag(); return rs(eip, budget); };
+  let next = 0;   // WINE_RASTER_LOG=1（量測用）：每 5 秒印一行累計，含退回原因
+  const log = typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_LOG === '1' ? () => { const t = Date.now(); if (t < next) return; next = t + 5000; console.log('RASTER ' + JSON.stringify(stats)); } : null;
+  if (rs) cpu.runSlice = (eip, budget) => { flag(); if (log) log(); return rs(eip, budget); };
 }
 
 module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

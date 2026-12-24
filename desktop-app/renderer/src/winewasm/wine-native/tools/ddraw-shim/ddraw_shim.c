@@ -1989,51 +1989,62 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 static DWORD raster_call(DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(RASTER_MAGIC),"b"(p):"memory","cc"); return r; }
 #define RASTER_CALL(p) raster_call(p)
 #endif
+/* 退回原因統計：宿主寫了旗標才敲門（舊宿主不認得這個編號）。原因編號對應 raster_host.js 的 WHY。 */
+#define WHY_MAGIC 0x57415253u /* 'SRAW' */
+#ifndef WHY_HOSTFLAG
+#define WHY_HOSTFLAG (*(volatile DWORD*)0x00f011ac)
+#endif
+static int g_why; static DWORD g_wp[3];
+#define FALL(n) do{ g_why=(n); return 0; }while(0)
+static void why_report(DWORD whole,DWORD tris){ /* whole：1＝整批退回、0＝單一三角形逐點畫 */
+  if(WHY_HOSTFLAG!=WHY_MAGIC)return; g_wp[0]=(DWORD)g_why; g_wp[1]=whole; g_wp[2]=tris; HOST_CALL(WHY_MAGIC,g_wp); }
 static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,float area,int x0,int x1,int y0,int y1){
   Surface*t=(Surface*)d->tex[0]; DWORD cop=d->tss[0][1],aop=d->tss[0][4];
   int kind=0,usetex=0,amode=0,blend=0,linear=0,clampu=0,clampv=0,zon=0,zwr=0,um=0,vm=0;
   DWORD zfn=4; float*zbuf=NULL; float A[3],B[3]; int i,y;
   int atest=d->rs[15]!=0; DWORD aref=d->rs[24]&255,afunc=d->rs[25]?d->rs[25]:8;
-  if(g_fast_off)return 0;
-  if((s->bpp!=16&&s->bpp!=32)||d->rs[52]||d->rs[28])return 0;
-  if(s->bpp==16&&s->pff&&!(s->pff&0x20)&&s->gm!=0x07E0)return 0;
-  if(cop==1||(cop==0&&!d->tex[0])){ if(cop==0&&(d->tss[1][1]>1))return 0; }
+  if(g_fast_off)FALL(1);
+  if(s->bpp!=16&&s->bpp!=32)FALL(2); if(d->rs[52])FALL(3); if(d->rs[28])FALL(4);
+  if(s->bpp==16&&s->pff&&!(s->pff&0x20)&&s->gm!=0x07E0)FALL(2);
+  if(cop==1||(cop==0&&!d->tex[0])){ if(cop==0&&(d->tss[1][1]>1))FALL(5); }
   else {
     DWORD a1=d->tss[0][2],a2=d->tss[0][3],op=cop?cop:4,cm;
-    if(d->tss[1][1]>1)return 0;
+    if(d->tss[1][1]>1)FALL(5);
     if(op==4&&((a1==2&&a2<=1)||(a2==2&&a1<=1)))cm=1;      /* 貼圖×頂點 */
     else if((op==2&&a1==2)||(op==3&&a2==2))cm=2;           /* 只用貼圖 */
-    else return 0;
+    else if((op==2&&a1<=1)||(op==3&&a2<=1))cm=0;           /* 只用頂點色（文字、介面方塊） */
+    else FALL(6);
     if(aop==1)amode=0;                                     /* 頂點透明度 */
     else { DWORD p=d->tss[0][5],q=d->tss[0][6],o=aop?aop:4;
       if((o==2&&p==2)||(o==3&&q==2))amode=1;
       else if((o==2&&p<=1)||(o==3&&q<=1))amode=0;
       else if(o==4&&((p==2&&q<=1)||(q==2&&p<=1)))amode=2;
-      else return 0; }
+      else FALL(7); }
     usetex=cm;
     if(!d->tex[0]){ usetex=0; amode=0; } /* 同 dev_shade：沒綁貼圖就只用頂點色與頂點透明度 */
-    if(t&&t->pixels&&t->w&&t->h){
+    if(!cm&&amode)FALL(8);                                 /* 頂點色＋貼圖透明度：核心沒有這種組合 */
+    if((usetex||amode)&&t&&t->pixels&&t->w&&t->h){
       DWORD au=d->tss[0][13]?d->tss[0][13]:d->tss[0][12], av=d->tss[0][14]?d->tss[0][14]:d->tss[0][12];
       if(t->bpp==32)kind=4;
       else if(t->bpp==16){
-        if(!t->pff||(t->pff&0x20)||t->gm==0x07E0){ if(t->pff&0x20000)return 0; kind=1; }
+        if(!t->pff||(t->pff&0x20)||t->gm==0x07E0){ if(t->pff&0x20000)FALL(9); kind=1; }
         else if(t->am==0xF000&&t->rm==0x0F00&&t->gm==0x00F0&&t->bm==0x000F)kind=2;
         else if(t->am==0x8000&&t->rm==0x7C00&&t->gm==0x03E0&&t->bm==0x001F)kind=3;
-        else return 0; }
-      else return 0;
-      if(au==2||av==2)return 0;                            /* MIRROR */
+        else FALL(9); }
+      else FALL(9);
+      if(au==2||av==2)FALL(10);                            /* MIRROR */
       clampu=(au==3); clampv=(av==3);
-      if((!clampu&&(t->w&(t->w-1)))||(!clampv&&(t->h&(t->h-1))))return 0;
+      if((!clampu&&(t->w&(t->w-1)))||(!clampv&&(t->h&(t->h-1))))FALL(11);
       um=(int)t->w-1; vm=(int)t->h-1;
       linear=(d->tss[0][16]==2||d->tss[0][17]==2);
       { const RVtx*q[3]; q[0]=a; q[1]=b; q[2]=c;
         for(i=0;i<3;i++){ float u=q[i]->tu[0]*(float)t->w, v=q[i]->tv[0]*(float)t->h;
-          if(!(u>-16000.f&&u<16000.f&&v>-16000.f&&v<16000.f))return 0; } }
+          if(!(u>-16000.f&&u<16000.f&&v>-16000.f&&v<16000.f))FALL(12); } }
     } }
   if(d->rs[27]){ DWORD sm=d->rs[19],dm=d->rs[20];
     if(sm==12){sm=5;dm=6;} if(!sm)sm=2; if(!dm)dm=1;
-    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else if(sm==5&&dm==2)blend=3; else return 0; } /* 3＝依透明度疊加（光點、火球） */
-  if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)return 0;
+    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else if(sm==5&&dm==2)blend=3; else FALL(13); } /* 3＝依透明度疊加（光點、火球） */
+  if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)FALL(14);
     zbuf=dev_zbuf(d,s); zon=zbuf!=NULL; zwr=!d->zWriteSet||d->rs[14]; }
   if(!g_t5[31]){ for(i=0;i<32;i++)g_t5[i]=(BYTE)(i*255/31); for(i=0;i<64;i++)g_t6[i]=(BYTE)(i*255/63); }
 #ifndef RASTER_NO_HOST
@@ -2150,6 +2161,7 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   /* 只內插實際啟用的貼圖層（dev_shade 在第一個停用層就停） */
   { int k; for(k=0;k<8;k++){ if(d->tss[k][1]==1)break; if(k>0&&!d->tss[k][1])break; } ns=k; }
   if(dev_tri_fast(d,s,&a,&b,&c,area,x0,x1,y0,y1))return;
+  why_report(0,1);
   for(y=y0;y<y1;y++)for(x=x0;x<x1;x++){
     float px=x+0.5f,py=y+0.5f,w0,w1,w2; DWORD r,g,bl;
     w0=((b.x-px)*(c.y-py)-(b.y-py)*(c.x-px))/area;
@@ -2421,11 +2433,12 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
 #ifndef RASTER_NO_HOST
   RVtx z; int i,ok; DWORD r,*vp=(DWORD*)d->viewport; BYTE*p=(BYTE*)&z;
   float vx=0,vy=0,vw=(float)s->w,vh=(float)s->h,minz=0,maxz=1;
-  if(BATCH_HOSTFLAG!=BATCH_MAGIC||RASTER_HOSTFLAG!=RASTER_MAGIC||t<4||t>6||n<3||dev_clip_any(d))return 0;
-  if((stride&3)||((DWORD)v&3)||((DWORD)idx&1)||(d->tss[0][24]&0xFF))return 0;
-  if(!tl&&((noff>=0&&d->rs[137])||(d->tss[0][11]&0xFFFF0000L)))return 0;
+  if(BATCH_HOSTFLAG!=BATCH_MAGIC||RASTER_HOSTFLAG!=RASTER_MAGIC||t<4||t>6||n<3)FALL(15);
+  if(dev_clip_any(d))FALL(16);
+  if((stride&3)||((DWORD)v&3)||((DWORD)idx&1)||(d->tss[0][24]&0xFF))FALL(17);
+  if(!tl&&((noff>=0&&d->rs[137])||(d->tss[0][11]&0xFFFF0000L)))FALL(18);
   if(toff>=0){ int set=(int)(d->tss[0][11]&0xFFFF),sets=(int)((d->curFvf>>8)&0xF),k;
-    if(set>=sets)toff=-1; else { for(k=0;k<set;k++)toff+=tex_set_size(d->curFvf,k)*4; if(tex_set_size(d->curFvf,set)<2)return 0; } }
+    if(set>=sets)toff=-1; else { for(k=0;k<set;k++)toff+=tex_set_size(d->curFvf,k)*4; if(tex_set_size(d->curFvf,set)<2)FALL(17); } }
   for(i=0;i<(int)sizeof(z);i++)p[i]=0;
   g_rsetup=1; ok=dev_tri_fast(d,s,&z,&z,&z,1.0f,0,0,0,0); g_rsetup=0;
   if(!ok)return 0;
@@ -2436,7 +2449,7 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
   host_xform(d,g_rp+58,vx,vy,vw,vh,minz,maxz);
   g_rp[69]=(DWORD)d->mats[4]; g_rp[70]=(DWORD)d->mats[2]; g_rp[71]=(DWORD)d->mats[3];
   r=HOST_CALL(BATCH_MAGIC,g_rp);
-  if(r==0xFFFFFFFFu)return 0;   /* 貼圖座標超出定點範圍，宿主沒畫 */
+  if(r==0xFFFFFFFFu)FALL(12);   /* 貼圖座標超出定點範圍，宿主沒畫 */
   d->px+=r; return 1;
 #else
   return 0;
@@ -2451,6 +2464,7 @@ static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
   if(!fvf_parse(fvf,&stride,&coff,&tl,&toff,&soff,&noff)){
     if(d->draws<4)lognum("Dev draw unsupported fvf=",(LONG)fvf); return; }
   if(dev_batch(d,s,t,tl,v,stride,coff,toff,soff,noff,count,idx,n))return;
+  if(t>=4&&t<=6&&n>=3)why_report(1,t==4?n/3:n-2);
   if(t==1){ /* POINTLIST */
     for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i);
       if(a.ok&&!dev_clip_out(d,a))dev_put(d,s,(int)a.x,(int)a.y,a.z,dev_shade(d,a.c,a.tu,a.tv),a.ff); } }
