@@ -938,7 +938,7 @@ function LIBC(w) {
     if (process.env.OPENDBG && w.fds.get(fd) && w.fds.get(fd).t === 'host') console.log('CLOSE', fd);
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
-    if (o.t === 'host') fs.closeSync(o.hfd);
+    if (o.t === 'host') { fs.closeSync(o.hfd); if (w.overlays && w.overlays.onHostClose) w.overlays.onHostClose(); }   // 關檔時把寫過的內容送回掛載／永久保存（mount_provider.js，有節流）
     w.fds.delete(fd); return 0;
   };
   L.write = (fd, bufP, n) => {

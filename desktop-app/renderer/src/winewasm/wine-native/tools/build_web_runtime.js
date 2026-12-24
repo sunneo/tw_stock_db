@@ -37,7 +37,7 @@ function add(file) {
 add(ENTRY);
 
 const root = path.resolve(__dirname, '../..');   // renderer/src/winewasm
-const key = (f) => path.relative(root, f).replace(/\\/g, '/');
+const key = (f) => path.relative(root, f).replace(/\\/g, '/').replace(/^(\.\.\/)+/, '');   // 上層目錄的模組（terminal/fapfs_*.js）去掉開頭的 ../，和 norm() 的結果一致
 let out = '// 由 wine-native/tools/build_web_runtime.js 產生，勿手改。\n\'use strict\';\n(function () {\n';
 out += 'const SH = (function () { const module = { exports: {} };\n' + fs.readFileSync(SHIMS, 'utf8') + '\nreturn module.exports; })();\n';
 out += 'const Buffer = SH.Buffer, process = SH.process; self.Buffer = Buffer;\n';
