@@ -8,6 +8,9 @@ const FLAG_ADDR = 0x00f0119c;
 const PARAM_WORDS = 46;
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
 const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
+/* 直接呈現（只有轉接層在 SYNC_FLAG_ADDR 自報 SYNC_MAGIC 時可用）：清除、表面搬移、呈現、丟棄。回 1＝宿主做完，0＝客體自己做 */
+const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415253, DISCARD_MAGIC = 0x44415253;   // 'SRAC'、'SRAK'、'SRAP'、'SRAD'
+const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
 const BATCH_FLAG_ADDR = 0x00f011a0;
 const FLUSH_FLAG_ADDR = 0x00f011a4;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
 
@@ -298,6 +301,7 @@ function openGpu() {
     const list = process.env.WINE_RASTER_GL_FAST === undefined ? 'spec,zpos,hwtex' : process.env.WINE_RASTER_GL_FAST;
     const fast = Object.fromEntries(list.split(',').filter(Boolean).map((k) => [k, true]));
     const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports, fast });
+    if (r) r.strict = true;   // 轉接層自報會敲門之前，每次繪圖後照樣讀回
     stats.gl = r ? r.stats : 'WebGL2 不可用';
     console.log('raster_host: ' + (r ? '顯示卡繪圖（' + r.mode + '）' + r.stats.renderer : 'WebGL2 不可用，用軟體'));
     return r;
@@ -321,9 +325,38 @@ function gpuDraw(buffer, base, ptr, single) {
   }
 }
 
+/* 轉接層的同步與直接呈現指令。參數（字組）：
+ * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1)
+ * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
+ * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
+ * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標）
+ * SRAD 0 位址 1 長度 */
+function command(op, buffer, base, ptr) {
+  const p = new Int32Array(buffer, base + ptr, 12), u = (i) => p[i] >>> 0;
+  if (op === FLUSH_MAGIC) { gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1)); return 1; }
+  if (op === DISCARD_MAGIC) { gpu.discard(u(0), u(1)); return 1; }
+  if (op === CLEAR_MAGIC) {
+    const rect = [p[7], p[8], p[9], p[10]];
+    if (p[0] === 1) return gpu.clearColor(buffer, base, u(1), p[2], p[3], p[4], p[5], u(6), rect) ? 1 : 0;
+    return gpu.clearDepth(buffer, base, u(1), p[2], p[3], new Float32Array(p.buffer, p.byteOffset + 24, 1)[0], rect) ? 1 : 0;
+  }
+  if (op === COPY_MAGIC) return gpu.copy(buffer, base, u(0), u(1), p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]) ? 1 : 0;
+  /* 呈現：要有人接手把畫布放到畫面上（globalThis.__wineRasterPresent），否則讓客體照原路呈現 */
+  const show = globalThis.__wineRasterPresent;
+  if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
+  if (!gpu.presentSurface(buffer, base, u(0))) { show(null); return 0; }
+  show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8] });
+  return 1;
+}
+
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
 function attach(cpu) {
-  const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true); } };   // 轉接層看到 FLUSH 旗標才敲 SRAY
+  const flag = () => {
+    if (!cpu.dv || cpu.dv.byteLength <= SYNC_FLAG_ADDR + 4) return;
+    cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true);
+    cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true);   // 轉接層看到 FLUSH 旗標才敲 SRAY 等指令
+    if (gpu) gpu.strict = cpu.dv.getUint32(SYNC_FLAG_ADDR, true) !== SYNC_MAGIC;   // 舊轉接層不會敲門：每次繪圖後讀回
+  };
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
@@ -332,7 +365,14 @@ function attach(cpu) {
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
-    if (vec === 0xfa && op === FLUSH_MAGIC) { if (gpu) { try { gpu.flush(cpu.dv.buffer, cpu.dv.byteOffset); } catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); gpu = null; } } cpu.S[0] = 1; return undefined; }
+    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC)) {
+      let r = 0;
+      if (gpu) {
+        try { r = command(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); if (gpu.gl.isContextLost()) throw new Error('WebGL 內容遺失'); }
+        catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host: 顯示卡停用，改用軟體：' + stats.lastError); gpu = null; r = 0; if (globalThis.__wineRasterPresent) globalThis.__wineRasterPresent(null); }
+      }
+      cpu.S[0] = r; return undefined;
+    }
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
     const rec = globalThis.__faRasterRec;   // 錄製器（tools/raster-replay/recorder.js）只有預載時才存在
     if (rec) rec.before(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
