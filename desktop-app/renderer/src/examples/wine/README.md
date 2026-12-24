@@ -110,6 +110,9 @@ freestanding 配方建的：`gcc -m32 -ffreestanding -fno-builtin -DWINE_EXAMPLE
 頂點轉換由程式在客體做（雙精度）再送 XYZRHW 給裝置；兩邊 `RESULT` 的 `checksum` 必須一致。時間取 `QueryPerformanceCounter`，前 10 格算暖機。
 建置：`python build_cubes.py <暫存目錄> 3d/cube_3d`。
 
+`patterns/particles.exe [格數=60] [n=600] [cpu=20]`（原始碼 `patterns/particles.c`，共用部分 `patterns/pair_common.h`）對照 `examples/llc/patterns/particles.ll`：
+粒子更新＋加法混合小四邊形；預設每格 1200 個三角形（魔法少年純特效段實測約 600–1950）。
+
 一個指令跑全部對照（版本庫根目錄；Wine 端要先建出 worker，路徑用環境變數 `WINE_ELECTRON`、`WINE_WORKER`、`WINE_ASSETS`）：
 
 ```sh

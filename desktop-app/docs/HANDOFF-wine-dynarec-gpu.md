@@ -696,3 +696,43 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 
 差 26.5 毫秒/格（約 17%），其中編譯少約 3.6 毫秒（產生的程式較小），宿主時間相同。離線量測、翻譯器開啟。這是**上限**，不是可直接拿到的值。在已試過的項目裡它是目前最大的一項，下一棒做翻譯器時建議先做守衛合併。
 同一版本這一批的現行值（157.4）和前面基準（173.6、224.2）不同，跨批次不能直接比，只能比同一批的交替結果。
+
+### 9.25 接手點（2026-12-24，第十八棒交接，翻譯器線；比 9.24 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。在 `D:\Downloads\muse-wine-worker`、分支 `desktop-app`。先讀本節、`DESIGN.TODO.wine-tier2.md`（使用者原話與工作方法）、`DESIGN.wine-opt-layer.md`；第一則回覆一行確認讀過與第一項。回覆繁體中文，最後一行 `WALLS:`。
+
+**已完成（已推送）**
+- 成對立方體：`examples/wine/3d/cube_3d.c`／`.exe` 對 `examples/llc/gpgpu/cube_cl.ll`（產生器 `_gen/_gen_cube_cl.py`）。頂點轉換逐位元相同，校驗一致。
+- 成對粒子：`examples/wine/patterns/particles.c`／`.exe` 對 `examples/llc/patterns/particles.ll`。Wine 端共用部分 `patterns/pair_common.h`（下三支場景直接用）。
+- 對照表：`node desktop-app/renderer/src/winewasm/wine-native/tools/pair_bench.js`（要設 `WINE_ELECTRON`；worker 預設 `.wine-work/wine_worker_tier2.js`，用 `build_web_runtime.js` 建）。`x86_sampler.js` 新增 `SAMPLER_EXIT_ON_END=1`。
+- 登錄表介面 `DESIGN.wine-opt-layer.md`＋核心 `winewasm/opt_registry.js`（有測試，**尚未接進 worker**）。已通知領導轉告顯示卡線。
+- `.ll` 編譯器查證：不能直接操作客體記憶體（缺匯入記憶體、資料基底、具名匯出），而且 `alloca` 全在線性記憶體、沒有提升成區域變數（對照組本身偏慢）。詳見該設計文件第 4 節。
+
+**量測**（離線、翻譯器開啟、i5-2320、`screen` 1024x768、無協作執行緒、裝置路徑為軟體光柵；整機占用 11～93%，顯示卡線同時在跑，兩輪或三輪的範圍；毫秒/格）
+
+| 範例 | LLVM IR（wasm） | Wine | 倍數 | 只算頂點／粒子更新：LLVM IR 對 Wine |
+|---|---|---|---|---|
+| cube（含 HUD） | 3.3～4.6 | 323～366 | 73～104 | 0.0037 對 2.7～3.3 |
+| cube_notext | 3.6～7.0 | 46～54 | 7～13 | 0.0037 對 2.1～2.7 |
+| cube_raw（客體逐像素） | 2.75 | 1880～4747 | 684～1726 | 不可靠：穩定期只有 4 格 |
+| particles（1200 三角形） | 9.0～11.4 | 44～48 | 4～5 | 0.07～0.08 對 2.0～2.1 |
+
+- HUD 一項就把立方體從約 50 拉到約 330 毫秒/格（客體光柵，顯示卡線的項目）。
+- **只算頂點**那段 Wine 慢 490～900 倍，遠高於熱點小測試的 x87 68～86 倍；內容是雙精度泰勒級數、兩次 4x4 乘法、36 頂點、144 次浮點轉整數。原因未查。建議下一棒先取樣這段（`cpu=200`、格數 40），是第二層翻譯最明確的目標。
+- 顯示卡線 9.24 量到的產品端 207～214 毫秒和這裡的數字條件不同，不能比。
+
+**待辦（依序）**
+1. 查「只算頂點」為何慢到數百倍（取樣；看是否大量 `fldcw`、直譯或離開翻譯碼，量了才下結論）。
+2. 場景範例還缺 `scene3d_overlay2d`、`glide_like`、`d3d_like`，接進 `pair_bench.js` 的 `PAIRS` 與 `build_cubes.py` 名單。
+3. 盤點表與小模式（設計文件第 4 節）。
+4. 第二層翻譯：記憶體保護查表合併（9.24 量到上限約 17%）。
+5. 登錄表接線（`cpu.opt`、worker 建置、把 `x86_jit.js` 迴圈改寫移入）。
+6. 選做：`llvm_core.js` 加區域變數提升後重量對照組。
+
+**陷阱**
+- 對照表一次要 3～4 分鐘（每支 Wine 開機約 20 秒以上，加上前 10 格編譯十幾秒），達不到「約一分鐘」；要更快得讓一次開機跑多支。
+- `pair_bench.js` 取模擬鎖；等鎖可能近 10 分鐘，請在背景跑。同時只啟一個寫同一輸出檔。
+- 這個資料夾同時有別的工作階段在提交（2026-12-24 有標題列改動），只加自己改的檔。
+- 墊片版 OpenCL 只懂很簡單的 OpenCL C：強制轉型只能套在單一變數，整數除法兩邊要都是整數名稱。
+
+**範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。**

@@ -15,6 +15,7 @@ const PAIRS = [
     { name: 'cube_notext', exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'] },
     // 客體逐像素光柵（轉接層的通用路徑）：翻譯碼密集運算的測試對象；LLVM IR 端同樣是逐像素光柵
     { name: 'cube_raw', exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'], exeArgs: ['raw'], frames: 14 },
+    { name: 'particles', exe: 'wine/patterns/particles.exe', ll: 'llc/patterns/particles.ll', args: [] },
 ];
 
 const argv = process.argv.slice(2);
@@ -69,6 +70,12 @@ function runWine(exe, args) {
     return parsePerf(text);
 }
 
+// 整機處理器占用（%），只在 Windows 取得；取不到回 null
+function cpuLoad() {
+    const r = cp.spawnSync('powershell', ['-NoProfile', '-Command', '(Get-CimInstance Win32_Processor).LoadPercentage'], { encoding: 'utf8' });
+    const n = parseInt(r.stdout, 10); return Number.isNaN(n) ? null : n;
+}
+
 (async () => {
     const t0 = Date.now(), rows = [];
     const pick = PAIRS.filter((p) => !names.length || names.includes(p.name));
@@ -80,9 +87,10 @@ function runWine(exe, args) {
         if (withCl) row.opencl = await runLlvm(path.join(EX, p.ll), base);
         if (!llvmOnly) {
             await lock();
+            row.load = [cpuLoad()];
             const s = Date.now();
             try { row.wine = runWine(path.join(EX, p.exe), [...base, ...(p.exeArgs || [])]); } finally { unlock(); }
-            row.wineRunSec = (Date.now() - s) / 1000;
+            row.wineRunSec = (Date.now() - s) / 1000; row.load.push(cpuLoad());
         }
         rows.push(row);
     }
@@ -94,6 +102,8 @@ function runWine(exe, args) {
         console.log('| ' + [r.name, r.frames, f(a && a.ms, 3), f(b && b.ms, 3), same && a.ms > 0 ? f(b.ms / a.ms, 1) : '未量', f(a && a.cpu, 4), f(b && b.cpu, 4), same && a.cpu > 0 && b.cpu > 0 ? f(b.cpu / a.cpu, 1) : '未量', b ? (same ? '一致 ' + a.checksum : '不一致 ' + (a && a.checksum) + '／' + b.checksum) : (a ? a.checksum : '失敗')].join(' | ') + ' |');
         if (r.opencl) console.log('  （' + r.name + ' OpenCL 路：' + f(r.opencl.ms, 3) + ' 毫秒/格，backend=' + r.opencl.backend + '，raster=' + r.opencl.raster + '）');
     }
+    const loads = rows.filter((r) => r.load).map((r) => r.name + ' ' + r.load.join('→') + '%');
+    if (loads.length) console.log('Wine 端前後的整機處理器占用：' + loads.join('；'));
     console.log('機器：' + os.cpus()[0].model.trim() + '；翻譯器 ' + (process.env.SAMPLER_JIT === '0' ? '關' : '開') + '；總時間 ' + ((Date.now() - t0) / 1000).toFixed(0) + ' 秒');
     const j = opt('json', ''); if (j) fs.writeFileSync(j, JSON.stringify(rows, null, 1));
 })().catch((e) => { console.error(e.stack || String(e)); process.exit(1); });
