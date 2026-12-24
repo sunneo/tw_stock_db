@@ -18,6 +18,7 @@ THRESHOLD: 30%
 - **抓不到解碼器**：`WINE_INDEO_URL` 指向連不上的位址實跑，終端機顯示「影片（iv50）無法播放：連不上 …。程式照常執行，影片畫面會是空的。」，遊戲走到選單、按鍵有反應。
 - **授權說明**：設定的「終端機」頁（`#ai-wine-licenses`），含 FFmpeg LGPL 2.1+、原始碼資料夾連結、`WINE_INDEO_URL`。
 - **已併主線**（`dd499feaa`）：只有內嵌執行器那行衝突，用合併後原始碼重建。`wine-native` 單元測試與 `opt_registry` 通過；`abi_layout_test.js` 需要工作樹沒有的 `ai-temp` 工具鏈，未跑成。
+- **併入後產品流程 60 秒**：有影片與聲音（呈現 1137 次，聲音對 `bgm01.wav` 相關 0.998）。`renderer/floating-assistant.js`／`.min.js` 來自主線、還不含本線改動，發布時要重建。
 - **另外看到、未處理**：遊戲啟動視窗的中文是亂碼（Big5 被當 Latin-1 顯示）。
 - 量測腳本在 `E:/Temp/claude/s/604966285818/scratchpad`（暫存，由筆記夾 `wine-video-scripts` 改路徑而來）。
 
