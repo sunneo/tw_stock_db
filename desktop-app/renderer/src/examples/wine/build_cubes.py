@@ -25,7 +25,8 @@ for dll, funcs in IMPORTS.items():
     lib = os.path.join(OUT, "lib%s.a" % dll)
     run("dlltool", "-m", "i386", "-f", "--32", "-k", "-d", d, "-l", lib)
     libs.append(lib)
-for name in ("cube_d3d7", "cube_d3d8", "cube_d3d9", "cube_gl", "3d/cube_3d", "patterns/particles"):
+for name in ("cube_d3d7", "cube_d3d8", "cube_d3d9", "cube_gl", "3d/cube_3d", "patterns/particles", "patterns/scene3d_overlay2d",
+             "patterns/glide_like", "patterns/d3d_like"):
     if ONLY and name not in ONLY:
         continue
     obj = os.path.join(OUT, os.path.basename(name) + ".o")

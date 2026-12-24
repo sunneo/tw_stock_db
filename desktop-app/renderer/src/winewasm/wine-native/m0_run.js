@@ -681,7 +681,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   // 獨立優化層（DESIGN.wine-opt-layer.md）：WINE_OPT 控制各項開關。要在任何翻譯之前掛上。
   cpu.opt = require('../opt_registry.js').createRegistry(process.env.WINE_OPT)
-    .register({ id: 'op.search', kind: 'compute', site: 'loop', example: 'patterns/scan_fill' });
+    .register({ id: 'op.search', kind: 'compute', site: 'loop', example: 'patterns/scan_fill' })
+    .register({ id: 'op.guard_merge', kind: 'compute', site: 'loop', example: 'patterns/glide_like' })
+    .register({ id: 'op.x87_span', kind: 'compute', site: 'loop', example: 'patterns/d3d_like' });
   // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
   globalThis.__smcProt = undefined;
   if (process.env.WINE_SMC_RO !== '0') cpu.smcProt = globalThis.__smcProt = { buf: memory.buffer, epoch: 1, ro: new Uint8Array(Math.ceil(MEM_BYTES / 4096)) };

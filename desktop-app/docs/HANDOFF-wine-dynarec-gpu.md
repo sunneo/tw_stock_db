@@ -739,3 +739,94 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - 墊片版 OpenCL 只懂很簡單的 OpenCL C：強制轉型只能套在單一變數，整數除法兩邊要都是整數名稱。
 
 **範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。**
+
+### 9.26 接手點（2026-12-24，第十九棒交接，翻譯器線；比 9.25 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。在 `D:\Downloads\muse-wine-worker`、分支 `desktop-app`。先讀本節、`DESIGN.TODO.wine-tier2.md`、`DESIGN.wine-opt-layer.md`；第一則回覆一行確認讀過與第一項。回覆繁體中文，最後一行 `WALLS:`。
+
+**本棒完成（已推送 `github`）**
+- `ae0283756` 「只算頂點」的 490～900 倍**作廢**：原本只量 20 回合（800 次呼叫平均 2.65 毫秒，8 萬次平均 0.15），翻譯器分層重編與升級的一次性開銷佔大部分，LLVM 端又只有約 2 毫秒。成對範例改成先跑同樣回合數暖身再計時、回合數拉高。
+  取樣（穩定期）：翻譯碼 75.6%、JavaScript 12%（多是取樣器自身）、離開翻譯碼可忽略（逃脫 0）、直譯只在開機。熱點小測試的 x87 倍數（68）與此相符；關掉區段版本（`x87run`）每格 0.36 對 0.15 毫秒。控制字切換與浮點狀態載入存回各占多少：**未分開量**。
+- `cddc4e719`（前一棒）`.ll` 區域變數提升；`eb40420e2` 對專案 clang `-O2` 差約 1.4～3 倍（表在設計文件第 4 節）。
+- `491c1b89c` `.ll` 核心模式（匯入記憶體、具名匯出）＋`rangeCheck`＋`patterns/scan_fill.ll`。
+- `48b25916d` 登錄表接進 worker，`op.search` 移入（`WINE_OPT=-op.search` 可關）。
+- 場景範例第一支 `scene3d_overlay2d`（本節同一批提交）。
+
+**量測**（i5-2320、GT 720、翻譯器開、離線取樣器、軟體光柵；整機占用 8～99%，兩輪範圍，毫秒/格）
+
+| 範例 | LLVM IR（wasm） | Wine | 只算頂點：LLVM IR 對 Wine（倍數） |
+|---|---|---|---|
+| cube_notext | 3.4～5.3 | 38.7～44.0 | 0.0035～0.0048 對 0.13～0.16（28～45） |
+| particles | 7.2～8.3 | 50～94 | 0.060 對 1.95～2.08（33～35） |
+| scene | 5.0～6.0 | 84～97 | 0.020～0.024 對 0.68～0.97（28～49） |
+| scene_noread | 4.7～5.2 | 116～152 | 0.016～0.020 對 0.68～0.79（33～50） |
+
+`scene_noread`（不讀回）量到比讀回版慢，原因未查（量測時占用起伏大）。
+
+**待辦（依序）**
+1. 場景範例 `glide_like`、`d3d_like`（寫法照 `scene3d_overlay2d`：`wine/patterns/*.c`＋`llc/_gen/_gen_*.py`，加進 `build_cubes.py` 與 `pair_bench.js` 的 `PAIRS`）。
+2. 盤點表與小模式（`scan_fill.ll` 已有搜尋、填色核心，還沒有 Wine 端成對程式）。
+3. 第二層翻譯：x87 狀態留在區域變數、記憶體保護查表合併（上限約 17%，不可直接關）。
+4. 登錄表：其餘改寫（`op.copy`／`op.xor`／`op.zspan`／`op.fill`／`entry`）移入；`.ll` 核心掛進掛點（呼叫前 `rangeCheck`）。
+5. 對照表一次開機跑多支（目前兩支約 85～115 秒，全部約 4～5 分鐘，推估）。
+
+**工具與陷阱**
+- 筆記夾 `wine-w18-scripts/`：`vx.sh`（單跑一支範例）、`prof_an.py`、`clangref.mjs`（暫存路徑要改）。electron 在 `D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/`，跑 `pair_bench.js` 要設 `WINE_ELECTRON`。
+- `.wine-work/wine_worker_tier2.js` 是接線前建的；量新碼前用 `build_web_runtime.js` 重建。
+- `uml` 有四支測試要把 `../gpu/*` 轉到 `gpgpu/*/`（改動前就如此）；轉接後三支過，`llvm_vbo_test.js` 因沒有 JSPI 失敗。
+- **範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。** 領導發布清單要含 `uml/llvm_core.js` 與 worker（`m0_run.js`、`x86_jit.js`、`opt_registry.js`）。
+
+**9.26 補：發布回歸（領導 2026-12-24 要求，做到一半因脈絡 29% 交接；下一棒接這項，優先於上面的待辦；期間不要推影響產品的改動）**
+- 已過（基準 `7eaac96a4`，`build_web_runtime.js` 建出）：搜尋／複製／XOR／z-span 改寫、掃描快取、模組快取、間接呼叫防護、間接自我修改、間接取樣、x87 區段與缺口差分、`chain_test`、`opt_registry`；`WINE_OPT=-all` 立方體能跑、校驗一致（取樣器原本不傳 `WINE_OPT`，已補）。立方體關文字前後各兩次（接線前後）：整格 49.0、52.4 → 45.8、37.6 毫秒，沒有變慢（雜訊大）。
+- **未做**：WinQuake 96 格一致性；「索引」那組差分測試（`winewasm` 下沒找到以 index 命名的測試，要向領導確認指哪一支）；魔法少年離線開場到大戰；先前停在需要瀏覽器的 14 支 `.ll` 範例開／關比對（含 SDL2、OpenGL、OpenCL 各看畫面）。
+
+### 9.27 接手點（2026-12-24，第二十棒交接，翻譯器線；比 9.26 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。在 `D:\Downloads\muse-wine-worker`、分支 `desktop-app`（GitHub 遠端名稱 `github`）。先讀本節、`DESIGN.TODO.wine-tier2.md`、`DESIGN.wine-opt-layer.md`；第一則回覆一行確認讀過與第一項。執行 `low-context-long-run` 技能（worker）。回覆繁體中文、不夾英文縮寫、結果寫前面、最後一行 `WALLS:`。
+
+**概況**
+- **9.26 的「發布回歸」那段作廢**：領導已全部補完並通過，v831 已發布（`5117f6dd0`）。不要再做。
+- 本棒完成並推送：成對範例 `glide_like`、`d3d_like`；第二層翻譯兩項（`op.x87_span`、`op.guard_merge`，皆可用 `WINE_OPT=-id` 關）。
+- 影片解碼的分支 `claude/wine-indeo-video-988647` 由領導合併；`indeo_host.js`、`tools/indeo-decoder`、`tools/vidc-indeo`、`worker_entry.js`／`host_shims.js` 的影片與協作執行緒部分、`m0_run.js` 的 `__wineCoopHook` 與執行緒切換時機都不要改。本棒的改動只在單一區塊內的產生碼，區塊邊界與燃料扣點沒改，切換點語意不變。
+- 未發布、未重嵌 `floating-assistant.js`、未整體建置（等領導）。領導發布要含 `x86_jit.js`、`wine-native/m0_run.js`。
+
+**量測**（i5-2320、GT 720、翻譯器開、離線；整機占用 1～100%，雜訊大）
+- 純翻譯碼（`winewasm/tools/x87_cost_bench.js`，三次最小值，奈秒／圈）：四條浮點中間各隔一條整數指令 115 → 46；連續四條 38～49；一次 `fldcw` 約 3～6、`fnstcw` 約 5。區段版本關掉時四條連續約 143。**控制字切換占比小，浮點段被整數指令打斷才是大宗。** 狀態字／控制字／標記字載入存回單獨的占比：**未分開量**（含在逐條路徑的閘門與記憶體鏡像裡）。
+- 範例「只算頂點」毫秒／格（40 格，兩輪交替：全關／只開 `x87_span`／兩項都開）：particles 2.77、3.09／1.57、1.40／1.54、1.37；d3d_like 7.53、11.05／5.94、5.14／5.35、4.72；scene 0.98、0.55／0.62、0.66／0.59、0.53（看不出差異）。整格毫秒被占用起伏蓋過，不下結論。`guard_merge` 單獨效果在雜訊內（d3d 約 9%、particles 約 2%）。校驗全部一致。
+- **魔法少年大戰同一段劇情前後差異：未量**（第 2 項的完成條件，下一棒第一項）。
+- 新成對範例（兩輪，LLVM IR 對 Wine，毫秒／格，改動前）：glide_like 整格 22.6 對 40.7、只算頂點 0.024 對 1.28（第二輪 LLVM IR 端被同時跑的測試污染不採用，Wine 53.9／1.56）；d3d_like 整格 17.5 對 251.7、17.6 對 173.3，只算頂點 0.20 對 10.2、0.18 對 8.9。
+
+**待辦（依序）**
+1. 第 2 項收尾：魔法少年離線開場到大戰同一段，`WINE_OPT=-op.x87_span,-op.guard_merge` 對預設，新舊交替各兩次（模擬類取鎖 `.wine-work/SIM.lock`）。先用 `build_web_runtime.js` 重建 `.wine-work/wine_worker_tier2.js`。
+2. 可接著做的翻譯器項目：浮點區段再納入 `fldcw`／`fnstcw`／`fild`、`fistp` 64 位元（範例反組譯裡這些仍在打斷）與跨分支；量 `countJitInstr` 的區段／逐條比例看實際遊戲。
+3. 遊戲模式盤點表與小模式成對程式（`scan_fill.ll` 先補 Wine 端）。
+4. 其餘改寫（`op.copy`、`op.xor`、`op.zspan`、`op.fill`、`entry`）移入登錄表（`x86_jit.js` 在各 `match*Loop` 呼叫前加 `o.opt.enabled`，並併入 `tcacheKey` 的 `mixStr`；`entry` 類在 `m0_run.js` 的 `tryStrcmpAccel`／`tryCrtAccel`／`tryAlphaLoop`）；`.ll` 核心掛進掛點（呼叫前 `rangeCheck`）。登錄規定要有成對範例，copy／xor／zspan 還沒有。
+5. 對照表一次開機跑多支。
+
+**工作方式**
+- 不發布、不重嵌、不整體建置；領導通知暫停推主線時照做。每項：測試通過、新舊交替各兩次數字（寫明機器與條件）、一個提交推 `github desktop-app`。沒量到寫「未量」，不外推不猜原因。歧義自己決定並記錄。
+- 模擬類取 `.wine-work/SIM.lock`（mkdir／rmdir，失敗也要放），影片線也在用，單次盡量一分鐘內。效能量測不要跟其他測試並行。
+- 絕不讀、不提交 `desktop-app/builtin-secrets.json`；原遊戲目錄唯讀；不裝套件、不刪 `node_modules`；只停自己開的行程。
+
+**使用者原話（2026-12-23／24，經領導轉達）**
+- 「接下來請持續完成，直到可以達到正常運作，順暢的目標。…每次進步都要commit, push, deploy 碰到reset limit必須寫好handoff, commit, push」
+- 「讓這個優化可以做到貼近直接用llvm/llir寫」
+- 「把目前觀察到的遊戲的pattern,都各別做成llvm ir放到examples，以及wine的example」
+- 「像是粒子特效, 3d scene+ 2d overlay, 類glide, 類d3d,」
+- 「我想應該可以用這方式做一個第三方的優化，把這邊全部接起來，改善到收斂後，來看遊戲真實可以到什麼程度，有落差就再錄製繪圖指令跟運算指令來檢討跟優化」
+- 「我當年是用amd k6-400mhz跑的  可以順暢執行」
+- 「啟動接手」
+
+**陷阱與捷徑**
+- `E:\Program Files (x86)\nodejs\node.exe` 是 32 位元，多個 CPU 實例會配不到記憶體：翻譯器測試用 electron 的 node（`ELECTRON_RUN_AS_NODE=1 D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe`）。
+- `X86Cpu` 的 `jitDisable` 不吃建構參數，要建好後設 `cpu.jitDisable`；量翻譯碼要給 `jit:true`。
+- 取樣器期限 90 秒：回合數 `cpu=N` 太大會沒有任何輸出（d3d_like 用 50）。Glide 只能用 `gfx-idiom/gl-run` 跑。
+- 跨頁或超界的故障位址，翻譯器與直譯器回報值原本就不同（開關一致），差分測試只比訊號。
+- 單跑一支範例：側記夾 `wine-w20-scripts/vx.sh`（第四個參數 `gl` 走顯示卡）、`ab.sh`（開關比較）、`brk.py`（反組譯統計浮點段被什麼打斷）。
+
+### 9.28 接手點（2026-12-25，第二十一棒，翻譯器線；比 9.27 新，最新）
+
+**9.27 待辦第 1 項（領導完成）**：魔法少年大戰純特效段（`seg2.py`，`.wine-work/out/t832-{off1,on1,on2,off2}`，同一個計時版執行器只切 `WINE_OPT`，順序關、開、開、關；i5-2320、GT 720、離線軟體光柵）：
+- 關 `op.x87_span`、`op.guard_merge`：180.8、203.4 毫秒/格。開：209.2、188.9 毫秒/格。範圍重疊，看不出差異；四次都沒當掉。
+- 其中編譯 20～26 毫秒/格、宿主 29～31 毫秒/格，其餘未細分。
+- 結論：小範例的熱點不是遊戲的瓶頸。之後任何優化都要先有大戰取樣的證據才動手。

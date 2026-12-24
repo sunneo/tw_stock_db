@@ -42,6 +42,10 @@ IR 裡 `declare` 了 SDL2／OpenGL／GTK3／printf 的函式、又沒有自己�
 | `gpgpu/cube_opencl.ll` | OpenCL 版：標準 OpenCL C 二維 NDRange 逐像素著色、uchar RGB 輸出，`lli cube_opencl.ll [frames=120]` | 刻意不在 KIR 子集內；核心非 wasm CPU，框架內二維 NDRange 走 host JS 墊片（backend=2），真 GPU 需原生 libOpenCL/ICD（未驗證）；離屏 buffer、最後讀回 checksum |
 | `gpgpu/cube_kir.ll` | KIR 對等版：同一核心寫在 KIR 子集（一維、float 只寫 buffer、無 __local/barrier），經 OpenCL 前端→KIR→WebGPU/WebGL2 派送，印 `BACKEND` 實際後端 | KIR 無獨立 llc API，入口就是 OpenCL 前端翻譯；核心非 wasm CPU，Electron 走 WebGPU(3)/WebGL2(1)/JS 墊片(2)，node 無掛鉤為 JS 墊片(2)、注入 runJs 的 code=1 為 harness 誤標；`fa_cl_backend()` 為框架專屬查詢，真機器 libOpenCL 無此函式 |
 | `gpgpu/cube_cl.ll` | `wine/3d/cube_3d.exe` 的**對照組**（由 `_gen/_gen_cube_cl.py` 產生）：640x480 565、36 頂點（雙精度，運算順序與 Wine 端逐位元相同，`checksum` 必須一致）、64x64 材質、HUD。`lli cube_cl.ll [格數=120] [notext] [wasm] [cpu=50] [dump]`：預設用 OpenCL 核心光柵，`wasm` 改用 IR 直接寫的光柵（OpenCL 不可用時自動退回並印原因）；印 `PERF`（`raster=`、`backend=` 為實際後端）與 `RESULT` | 主機函式庫沒有整張畫面送出的介面，畫面只留在記憶體（OpenCL 路含每格讀回）；KIR 快路徑不收此核心，走 JS 墊片（backend=2） |
+| `patterns/scene3d_overlay2d.ll` | `wine/patterns/scene3d_overlay2d.exe` 的對照組（`_gen/_gen_scene.py` 產生）：100 個旋轉貼圖四邊形後疊半透明面板與色鍵圖塊；`noread` 不讀回 | 光柵是 IR 直接寫 |
+| `patterns/glide_like.ll` | `wine/patterns/glide_like.exe` 的對照組（`_gen/_gen_like.py` 產生）：300 個旋轉四邊形（600 三角形），每 2 個四邊形切一次狀態（頂點色／貼圖乘頂點色／半透明） | 等價而非真的 Glide；光柵是 IR 直接寫，Wine 端走顯示卡，整格倍數不能當翻譯器倍數 |
+| `patterns/d3d_like.ll` | `wine/patterns/d3d_like.exe` 的對照組（`_gen/_gen_like.py` 產生）：200 個物件各自乘 4x4 矩陣、切材質與混合、深度測試 | 等價而非真的 Direct3D；光柵是 IR 直接寫 |
+| `patterns/scan_fill.ll` | 替換核心範例（匯入記憶體、具名匯出）：搜尋與填色 | 沒有進入點，用 `uml/llvm_kernel.test.js` 跑 |
 | `patterns/particles.ll` | `wine/patterns/particles.exe` 的對照組（由 `_gen/_gen_particles.py` 產生）：粒子更新（雙精度，`checksum` 與 Wine 端一致）＋16x16 貼圖四邊形加法混合。`lli particles.ll [格數=60] [n=600] [cpu=20]` | 光柵是 IR 直接寫（沒有 OpenCL 版）；畫面只留在記憶體 |
 
 ## ② 在真機器上編成原生執行檔

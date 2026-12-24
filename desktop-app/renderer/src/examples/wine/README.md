@@ -118,3 +118,5 @@ freestanding 配方建的：`gcc -m32 -ffreestanding -fno-builtin -DWINE_EXAMPLE
 ```sh
 node desktop-app/renderer/src/winewasm/wine-native/tools/pair_bench.js
 ```
+
+`patterns/glide_like.exe [格數=60] [cpu=500]`（類 Glide：逐三角形 `grDrawTriangle`、頻繁切狀態；宿主端要 WebGL2，離線用 `winewasm/gfx-idiom/gl-run` 跑）與 `patterns/d3d_like.exe [格數=60] [cpu=500]`（類 Direct3D 7：逐物件矩陣、材質、混合、深度測試），對照 `examples/llc/patterns/` 同名 `.ll`，`checksum` 為頂點座標。
