@@ -3,16 +3,7 @@
 #include <wasm_simd128.h>
 typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
 #define PX static inline __attribute__((always_inline))
-PX u32 t5(u32 i){ return (i*8424u)>>10; }          /* i*255/31 */
-PX u32 t6(u32 i){ return (i*16580u)>>12; }         /* i*255/63 */
-PX u32 from565(u32 v){ return 0xFF000000u|(t5(v>>11)<<16)|(t6((v>>5)&63)<<8)|t5(v&31); }
-PX u32 texel(int kind,u32 row,int ix){
-  if(kind==4)return ((u32*)(row&~3u))[ix];
-  u32 v=((u16*)(row&~1u))[ix];
-  if(kind==1)return from565(v);
-  if(kind==2)return (((v>>12)*17)<<24)|((((v>>8)&15)*17)<<16)|((((v>>4)&15)*17)<<8)|((v&15)*17);
-  return ((v&0x8000)?0xFF000000u:0)|(t5((v>>10)&31)<<16)|(t5((v>>5)&31)<<8)|t5(v&31); }
-PX v128_t ext(u32 c){ return wasm_u16x8_extend_low_u8x16(wasm_i32x4_splat((int)c)); }   /* B G R A 各 16 位元 */
+/* i*255/31＝(i*8424)>>10，i*255/63＝(i*16580)>>12 */
 PX v128_t div255(v128_t x){ return wasm_u16x8_shr(wasm_i16x8_add(wasm_i16x8_add(x,wasm_i16x8_splat(1)),wasm_u16x8_shr(x,8)),8); }
 PX v128_t chan(u32 c){ return wasm_i32x4_make(c&255,(c>>8)&255,(c>>16)&255,c>>24); }
 PX v128_t fch(u32 c){ return wasm_f64x2_convert_low_i32x4(chan(c)); }
@@ -23,49 +14,102 @@ PX v128_t mix3(v128_t a,v128_t b,v128_t c,double w0,double w1,double w2){
   return wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_mul(wasm_f64x2_splat(w0),a),wasm_f64x2_mul(wasm_f64x2_splat(w1),b)),wasm_f64x2_mul(wasm_f64x2_splat(w2),c)); }
 PX v128_t grad(v128_t a,v128_t b,v128_t c,double B0,double B1){
   return wasm_f64x2_add(wasm_f64x2_mul(wasm_f64x2_splat(B0),wasm_f64x2_sub(a,c)),wasm_f64x2_mul(wasm_f64x2_splat(B1),wasm_f64x2_sub(b,c))); }
-PX int apass(int fn,int al,int ref){ switch(fn){ case 1:return 0; case 2:return al<ref; case 3:return al==ref; case 4:return al<=ref; case 5:return al>ref; case 6:return al!=ref; case 7:return al>=ref; default:return 1; } }
+
+/* ---- 一次 4 個像素。像素用 2 個 i16x8（各 2 像素的 B G R A），貼圖與畫面讀寫是逐道純量 ---- */
+#define SPLAT32(v) wasm_i32x4_splat((int)(v))
+PX v128_t vt5(v128_t i){ return wasm_u32x4_shr(wasm_i32x4_mul(i,SPLAT32(8424)),10); }
+PX v128_t vt6(v128_t i){ return wasm_u32x4_shr(wasm_i32x4_mul(i,SPLAT32(16580)),12); }
+PX v128_t vargb(v128_t a,v128_t r,v128_t g,v128_t b){ return wasm_v128_or(wasm_v128_or(wasm_i32x4_shl(a,24),wasm_i32x4_shl(r,16)),wasm_v128_or(wasm_i32x4_shl(g,8),b)); }
+PX v128_t vfrom565(v128_t v){ const v128_t m31=SPLAT32(31);
+  return vargb(SPLAT32(255),vt5(wasm_u32x4_shr(v,11)),vt6(wasm_v128_and(wasm_u32x4_shr(v,5),SPLAT32(63))),vt5(wasm_v128_and(v,m31))); }
+/* 4 道的貼圖取樣：row＝各道該列起始位址，ix＝各道欄號 */
+PX v128_t vtexel(int kind,v128_t row,v128_t ix){
+  if(kind==4){ v128_t a=wasm_i32x4_add(wasm_v128_and(row,SPLAT32(~3u)),wasm_i32x4_shl(ix,2));
+    return wasm_i32x4_make(*(int*)wasm_i32x4_extract_lane(a,0),*(int*)wasm_i32x4_extract_lane(a,1),*(int*)wasm_i32x4_extract_lane(a,2),*(int*)wasm_i32x4_extract_lane(a,3)); }
+  v128_t a=wasm_i32x4_add(wasm_v128_and(row,SPLAT32(~1u)),wasm_i32x4_shl(ix,1));
+  v128_t v=wasm_i32x4_make(*(u16*)wasm_i32x4_extract_lane(a,0),*(u16*)wasm_i32x4_extract_lane(a,1),*(u16*)wasm_i32x4_extract_lane(a,2),*(u16*)wasm_i32x4_extract_lane(a,3));
+  if(kind==1)return vfrom565(v);
+  const v128_t m31=SPLAT32(31),m15=SPLAT32(15),x17=SPLAT32(17);
+  if(kind==2)return vargb(wasm_i32x4_mul(wasm_u32x4_shr(v,12),x17),wasm_i32x4_mul(wasm_v128_and(wasm_u32x4_shr(v,8),m15),x17),wasm_i32x4_mul(wasm_v128_and(wasm_u32x4_shr(v,4),m15),x17),wasm_i32x4_mul(wasm_v128_and(v,m15),x17));
+  return vargb(wasm_v128_and(wasm_i32x4_shr(wasm_i32x4_shl(v,16),31),SPLAT32(255)),vt5(wasm_v128_and(wasm_u32x4_shr(v,10),m31)),vt5(wasm_v128_and(wasm_u32x4_shr(v,5),m31)),vt5(wasm_v128_and(v,m31))); }
+/* 把每像素的權重（i32x4）展成一對像素的 8 個 16 位元道 */
+#define WLO(w) wasm_i16x8_shuffle(w,w,0,0,0,0,2,2,2,2)
+#define WHI(w) wasm_i16x8_shuffle(w,w,4,4,4,4,6,6,6,6)
+#define ALPHA2(s) wasm_i16x8_shuffle(s,s,3,3,3,3,7,7,7,7)
+PX v128_t shade(v128_t t,v128_t s,int usetex,int amode){
+  v128_t m=div255(wasm_i16x8_mul(t,s)),rgb=usetex==1?m:t,a=amode==1?t:amode==2?m:s;
+  return wasm_i16x8_shuffle(rgb,a,0,1,2,11,4,5,6,15); }
+PX v128_t clamp16(v128_t lo,v128_t hi){ return wasm_i16x8_min(wasm_i16x8_max(wasm_i16x8_narrow_i32x4(wasm_i32x4_shr(lo,16),wasm_i32x4_shr(hi,16)),wasm_i32x4_splat(0)),wasm_i16x8_splat(255)); }
+PX v128_t avec(int fn,v128_t al,v128_t ref){ switch(fn){ case 1:return SPLAT32(0); case 2:return wasm_i32x4_lt(al,ref); case 3:return wasm_i32x4_eq(al,ref); case 4:return wasm_i32x4_le(al,ref); case 5:return wasm_i32x4_gt(al,ref); case 6:return wasm_i32x4_ne(al,ref); case 7:return wasm_i32x4_ge(al,ref); default:return SPLAT32(-1); } }
+PX v128_t blendv(int blend,v128_t s,v128_t d){
+  if(blend==1){ v128_t a=ALPHA2(s); return div255(wasm_i16x8_add(wasm_i16x8_mul(s,a),wasm_i16x8_mul(d,wasm_i16x8_sub(wasm_i16x8_splat(255),a)))); }
+  if(blend==3)s=div255(wasm_i16x8_mul(s,ALPHA2(s)));
+  return wasm_i16x8_min(wasm_i16x8_add(s,d),wasm_i16x8_splat(255)); }
 
 /* 常數參數展開成專用迴圈：kind／linear／blend 不在像素迴圈裡判斷 */
 PX int span(int kind,int linear,int blend,int bpp,const int*P,u32 row,int xs,int xe,float*zp,double z,double dz,
     v128_t c,v128_t dc,v128_t sp,v128_t dsp,int hasSp,int U,int dU,int V,int dV){
   const u32 tex=(u32)P[6]; const int tpitch=P[7],tw=P[9],th=P[10],clampu=P[11],clampv=P[12],usetex=P[14],amode=P[15],atest=P[17],aref=P[18],afunc=P[19];
   const int um=tw-1,vm=th-1,zfn=P[4],zwr=P[5],zon=P[3]!=0,uw=tw<<16,vw=th<<16; int count=0,x;
-  const v128_t zero=wasm_i32x4_splat(0),m255=wasm_i32x4_splat(255);
-  for(x=xs;x<=xe;x++,zp++,z+=dz,c=wasm_i32x4_add(c,dc),sp=wasm_i32x4_add(sp,dsp),U+=dU,V+=dV){
-    if(zon){ float fz=(float)z; if(zfn==4){ if(!(fz<=*zp)&&!atest)continue; } else if(zfn==2){ if(!(fz<*zp)&&!atest)continue; } }   /* 沒有透明測試時先擋掉 */
-    v128_t s=wasm_i32x4_min(wasm_i32x4_max(wasm_i32x4_shr(c,16),zero),m255); s=wasm_i16x8_narrow_i32x4(s,s);
-    if(usetex){ v128_t t;
-      if(!kind)t=wasm_i16x8_splat(255);
-      else { int u=U,v=V;
-        if(clampu){ if(u<0)u=0; if(u>uw)u=uw; }
-        if(clampv){ if(v<0)v=0; if(v>vw)v=vw; }
-        if(linear){ int ix,iy,ix1,iy1; u32 fu,fv,w11,r0,r1;
-          if(!clampu)u&=uw-1; if(!clampv)v&=vw-1;
-          u-=32768; v-=32768; ix=u>>16; iy=v>>16; ix1=ix+1; iy1=iy+1; fu=(u>>8)&255; fv=(v>>8)&255;
-          if(ix<0)ix=0; if(ix>um)ix=um; if(ix1<0)ix1=0; if(ix1>um)ix1=um;
-          if(iy<0)iy=0; if(iy>vm)iy=vm; if(iy1<0)iy1=0; if(iy1>vm)iy1=vm;
-          r0=tex+(u32)(iy*tpitch); r1=tex+(u32)(iy1*tpitch); w11=(fu*fv)>>8;
-          t=wasm_i16x8_add(wasm_i16x8_mul(ext(texel(kind,r0,ix)),wasm_i16x8_splat((short)(256-fu-fv+w11))),wasm_i16x8_mul(ext(texel(kind,r0,ix1)),wasm_i16x8_splat((short)(fu-w11))));
-          t=wasm_i16x8_add(t,wasm_i16x8_add(wasm_i16x8_mul(ext(texel(kind,r1,ix)),wasm_i16x8_splat((short)(fv-w11))),wasm_i16x8_mul(ext(texel(kind,r1,ix1)),wasm_i16x8_splat((short)w11))));
-          t=wasm_u16x8_shr(wasm_i16x8_add(t,wasm_i16x8_splat(128)),8); }
-        else { int ix=u>>16,iy=v>>16;
-          if(clampu){ if(ix>um)ix=um; } else ix&=um;
-          if(clampv){ if(iy>vm)iy=vm; } else iy&=vm;
-          t=ext(texel(kind,tex+(u32)(iy*tpitch),ix)); } }
-      v128_t m=div255(wasm_i16x8_mul(t,s)),rgb=usetex==1?m:t,a=amode==1?t:amode==2?m:s;
-      s=wasm_i16x8_shuffle(rgb,a,0,1,2,11,0,1,2,11); }
-    if(hasSp){ v128_t q=wasm_i32x4_min(wasm_i32x4_max(wasm_i32x4_shr(sp,16),zero),m255); s=wasm_i16x8_min(wasm_i16x8_add(s,wasm_i16x8_narrow_i32x4(q,q)),wasm_i16x8_splat(255)); }
-    int al=wasm_u16x8_extract_lane(s,3);
-    if(atest&&!apass(afunc,al,aref))continue;
-    if(zon){ float fz=(float)z; if(zfn==4){ if(!(fz<=*zp))continue; } else if(zfn==2){ if(!(fz<*zp))continue; } if(zwr)*zp=fz; }
-    count++;
-    if(blend){ v128_t d;
-      if((blend==1||blend==3)&&!al)continue;
-      d=ext(bpp==16?from565(((u16*)(row&~1u))[x]):((u32*)(row&~3u))[x]);
-      if(blend==1)s=div255(wasm_i16x8_add(wasm_i16x8_mul(s,wasm_i16x8_splat((short)al)),wasm_i16x8_mul(d,wasm_i16x8_splat((short)(255-al)))));
-      else { if(blend==3)s=div255(wasm_i16x8_mul(s,wasm_i16x8_splat((short)al))); s=wasm_i16x8_min(wasm_i16x8_add(s,d),wasm_i16x8_splat(255)); } }
-    { u32 o=(u32)wasm_i32x4_extract_lane(wasm_u8x16_narrow_i16x8(s,s),0);
-      if(bpp==16)((u16*)(row&~1u))[x]=(u16)(((o>>19)&31)<<11|((o>>10)&63)<<5|((o>>3)&31)); else ((u32*)(row&~3u))[x]=o; } }
+  const v128_t lane=wasm_i32x4_make(0,1,2,3),zero=SPLAT32(0),vum=SPLAT32(um),vvm=SPLAT32(vm);
+  const v128_t dc2=wasm_i32x4_shl(dc,1),dc4=wasm_i32x4_shl(dc,2),dsp2=wasm_i32x4_shl(dsp,1),dsp4=wasm_i32x4_shl(dsp,2);
+  v128_t U4=wasm_i32x4_add(SPLAT32(U),wasm_i32x4_mul(lane,SPLAT32(dU))),V4=wasm_i32x4_add(SPLAT32(V),wasm_i32x4_mul(lane,SPLAT32(dV)));
+  const v128_t dU4=SPLAT32((u32)dU*4u),dV4=SPLAT32((u32)dV*4u);
+  for(x=xs;x<=xe;x+=4,zp+=4,c=wasm_i32x4_add(c,dc4),sp=wasm_i32x4_add(sp,dsp4),U4=wasm_i32x4_add(U4,dU4),V4=wasm_i32x4_add(V4,dV4)){
+    int m=xe-x>=3?15:(2<<(xe-x))-1;
+    /* 深度值要和逐像素累加完全一樣 */
+    double z1=z+dz,z2=z1+dz,z3=z2+dz; v128_t fz=wasm_f32x4_make((float)z,(float)z1,(float)z2,(float)z3); z=z3+dz;
+    if(zon){   /* 深度先測（沒過的像素不管透明測試結果都不畫）；整組被擋就跳過 */
+      if(zfn==4)m&=wasm_i32x4_bitmask(wasm_f32x4_le(fz,wasm_v128_load(zp))); else if(zfn==2)m&=wasm_i32x4_bitmask(wasm_f32x4_lt(fz,wasm_v128_load(zp)));
+      if(!m)continue; }
+    v128_t s0=clamp16(c,wasm_i32x4_add(c,dc)),s1=clamp16(wasm_i32x4_add(c,dc2),wasm_i32x4_add(c,wasm_i32x4_add(dc2,dc)));
+    if(usetex){ v128_t t0,t1;
+      if(!kind){ t0=wasm_i16x8_splat(255); t1=t0; }
+      else { v128_t u=U4,v=V4;
+        if(clampu)u=wasm_i32x4_min(wasm_i32x4_max(u,zero),SPLAT32(uw));
+        if(clampv)v=wasm_i32x4_min(wasm_i32x4_max(v,zero),SPLAT32(vw));
+        if(linear){
+          if(!clampu)u=wasm_v128_and(u,SPLAT32(uw-1)); if(!clampv)v=wasm_v128_and(v,SPLAT32(vw-1));
+          u=wasm_i32x4_sub(u,SPLAT32(32768)); v=wasm_i32x4_sub(v,SPLAT32(32768));
+          v128_t ix=wasm_i32x4_shr(u,16),iy=wasm_i32x4_shr(v,16),fu=wasm_v128_and(wasm_u32x4_shr(u,8),SPLAT32(255)),fv=wasm_v128_and(wasm_u32x4_shr(v,8),SPLAT32(255));
+          v128_t ix1=wasm_i32x4_min(wasm_i32x4_max(wasm_i32x4_add(ix,SPLAT32(1)),zero),vum),iy1=wasm_i32x4_min(wasm_i32x4_max(wasm_i32x4_add(iy,SPLAT32(1)),zero),vvm);
+          ix=wasm_i32x4_min(wasm_i32x4_max(ix,zero),vum); iy=wasm_i32x4_min(wasm_i32x4_max(iy,zero),vvm);
+          v128_t r0=wasm_i32x4_add(SPLAT32(tex),wasm_i32x4_mul(iy,SPLAT32(tpitch))),r1=wasm_i32x4_add(SPLAT32(tex),wasm_i32x4_mul(iy1,SPLAT32(tpitch)));
+          v128_t c00=vtexel(kind,r0,ix),c10=vtexel(kind,r0,ix1),c01=vtexel(kind,r1,ix),c11=vtexel(kind,r1,ix1);
+          v128_t w11=wasm_u32x4_shr(wasm_i32x4_mul(fu,fv),8),w10=wasm_i32x4_sub(fu,w11),w01=wasm_i32x4_sub(fv,w11),w00=wasm_i32x4_add(wasm_i32x4_sub(wasm_i32x4_sub(SPLAT32(256),fu),fv),w11);
+#define MIX(X,W) wasm_u16x8_shr(wasm_i16x8_add(wasm_i16x8_add(wasm_i16x8_add(wasm_i16x8_mul(wasm_u16x8_extend_##X##_u8x16(c00),W(w00)),wasm_i16x8_mul(wasm_u16x8_extend_##X##_u8x16(c10),W(w10))), \
+          wasm_i16x8_add(wasm_i16x8_mul(wasm_u16x8_extend_##X##_u8x16(c01),W(w01)),wasm_i16x8_mul(wasm_u16x8_extend_##X##_u8x16(c11),W(w11)))),wasm_i16x8_splat(128)),8)
+          t0=MIX(low,WLO); t1=MIX(high,WHI);
+        } else { v128_t ix=wasm_i32x4_shr(u,16),iy=wasm_i32x4_shr(v,16);
+          ix=clampu?wasm_i32x4_min(ix,vum):wasm_v128_and(ix,vum);
+          iy=clampv?wasm_i32x4_min(iy,vvm):wasm_v128_and(iy,vvm);
+          v128_t t=vtexel(kind,wasm_i32x4_add(SPLAT32(tex),wasm_i32x4_mul(iy,SPLAT32(tpitch))),ix);
+          t0=wasm_u16x8_extend_low_u8x16(t); t1=wasm_u16x8_extend_high_u8x16(t); } }
+      s0=shade(t0,s0,usetex,amode); s1=shade(t1,s1,usetex,amode); }
+    if(hasSp){ const v128_t m16=wasm_i16x8_splat(255);
+      s0=wasm_i16x8_min(wasm_i16x8_add(s0,clamp16(sp,wasm_i32x4_add(sp,dsp))),m16);
+      s1=wasm_i16x8_min(wasm_i16x8_add(s1,clamp16(wasm_i32x4_add(sp,dsp2),wasm_i32x4_add(sp,wasm_i32x4_add(dsp2,dsp)))),m16); }
+    v128_t al=wasm_u32x4_extend_low_u16x8(wasm_i16x8_shuffle(s0,s1,3,7,11,15,3,7,11,15));
+    if(atest){ m&=wasm_i32x4_bitmask(avec(afunc,al,SPLAT32(aref))); if(!m)continue; }
+    if(zon&&zwr){ if(m==15)wasm_v128_store(zp,fz); else {
+      if(m&1)zp[0]=wasm_f32x4_extract_lane(fz,0); if(m&2)zp[1]=wasm_f32x4_extract_lane(fz,1); if(m&4)zp[2]=wasm_f32x4_extract_lane(fz,2); if(m&8)zp[3]=wasm_f32x4_extract_lane(fz,3); } }
+    count+=__builtin_popcount(m);
+    if(blend==1||blend==3){ m&=~wasm_i32x4_bitmask(wasm_i32x4_eq(al,zero)); if(!m)continue; }
+    u16*p16=(u16*)(row&~1u)+x; u32*p32=(u32*)(row&~3u)+x;
+    if(blend){ v128_t d;   /* 只讀要混的那幾道（跨度外的位址可能超出記憶體） */
+      if(bpp==16){
+        d=m==15?wasm_u32x4_load16x4(p16):wasm_i32x4_make(m&1?p16[0]:0,m&2?p16[1]:0,m&4?p16[2]:0,m&8?p16[3]:0);
+        d=vfrom565(d);
+      } else d=m==15?wasm_v128_load(p32):wasm_i32x4_make(m&1?p32[0]:0,m&2?p32[1]:0,m&4?p32[2]:0,m&8?p32[3]:0);
+      s0=blendv(blend,s0,wasm_u16x8_extend_low_u8x16(d)); s1=blendv(blend,s1,wasm_u16x8_extend_high_u8x16(d)); }
+    v128_t o=wasm_u8x16_narrow_i16x8(s0,s1);
+    if(bpp==16){
+      o=wasm_v128_or(wasm_v128_or(wasm_i32x4_shl(wasm_v128_and(wasm_u32x4_shr(o,19),SPLAT32(31)),11),wasm_i32x4_shl(wasm_v128_and(wasm_u32x4_shr(o,10),SPLAT32(63)),5)),wasm_v128_and(wasm_u32x4_shr(o,3),SPLAT32(31)));
+      o=wasm_i16x8_shuffle(o,o,0,2,4,6,0,2,4,6);
+      if(m==15)wasm_v128_store64_lane(p16,o,0); else {
+        if(m&1)p16[0]=wasm_u16x8_extract_lane(o,0); if(m&2)p16[1]=wasm_u16x8_extract_lane(o,1); if(m&4)p16[2]=wasm_u16x8_extract_lane(o,2); if(m&8)p16[3]=wasm_u16x8_extract_lane(o,3); }
+    } else { if(m==15)wasm_v128_store(p32,o); else {
+        if(m&1)p32[0]=wasm_i32x4_extract_lane(o,0); if(m&2)p32[1]=wasm_i32x4_extract_lane(o,1); if(m&4)p32[2]=wasm_i32x4_extract_lane(o,2); if(m&8)p32[3]=wasm_i32x4_extract_lane(o,3); } } }
   return count; }
 
 #define ARGS P,row,xs,xe,zp,z,dz,c,dc,sp,dsp,hasSp,U,dU,V,dV
