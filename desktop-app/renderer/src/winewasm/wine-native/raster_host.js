@@ -7,7 +7,13 @@ const MAGIC = 0x46415253;   // 'SRAF'
 const FLAG_ADDR = 0x00f0119c;
 const PARAM_WORDS = 46;
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
+const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
+/* 直接呈現（只有轉接層在 SYNC_FLAG_ADDR 自報 SYNC_MAGIC 時可用）：清除、表面搬移、呈現、丟棄。回 1＝宿主做完，0＝客體自己做 */
+const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415253, DISCARD_MAGIC = 0x44415253;   // 'SRAC'、'SRAK'、'SRAP'、'SRAD'
+const BLIT_MAGIC = 0x58415253;   // 'SRAX'
+const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
 const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
+const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標，不可共用（曾經蓋掉它，影片就不播）
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
 const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
@@ -199,8 +205,9 @@ function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點�
   ox = fround(vx + (nx + 1) * 0.5 * vw); oy = fround(vy + (1 - ny) * 0.5 * vh); oz = fround(minz + z / w * (maxz - minz)); ow = 1 / w;
   return true;
 }
-let cap = 0, VX, VC, VS, VO;
-function batch(buffer, base, paramPtr) {
+let cap = 0, VX, VC, VS, VO, TI, TB, tcap = 0;
+/* 整批的前半段（轉換頂點、剔除、外框），軟體與顯示卡共用。回傳三角形數（TI＝頂點索引三個一組、TB＝x0 x1 y0 y1），-1＝貼圖座標超出範圍 */
+function prepare(buffer, base, paramPtr) {
   views(buffer, base); const q = paramPtr >>> 2; setup(q);
   const vp = u32[q + 46], st = u32[q + 47] >>> 2, nv = u32[q + 48], ip = u32[q + 49] >>> 1, n = u32[q + 50], type = i32[q + 51];
   const co = i32[q + 52], to = i32[q + 53], so = i32[q + 54], tl = i32[q + 55], cull = i32[q + 56], sh = i32[q + 57];
@@ -218,9 +225,10 @@ function batch(buffer, base, paramPtr) {
   if (g_kind) for (let i = 0; i < n; i++) {
     const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
     const u = VX[k * 5 + 3] * g_tw, v = VX[k * 5 + 4] * g_th;
-    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return 0xFFFFFFFF;
+    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return -1;
   }
-  let px = 0; const step = type === 4 ? 3 : 1;
+  if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
+  let nt = 0; const step = type === 4 ? 3 : 1;
   for (let i = 0; i + 2 < n; i += step) {
     let a = i, b = i + 1, c = i + 2;
     if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
@@ -232,13 +240,39 @@ function batch(buffer, base, paramPtr) {
     const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(g_sw, Math.trunc(Math.max(ax, bx, cx)) + 1);
     const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
     if (x0 >= x1 || y0 >= y1) continue;
-    stats.tris++;
+    TI[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TB[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
+  }
+  return nt;
+}
+function batch(buffer, base, paramPtr) {
+  const nt = prepare(buffer, base, paramPtr);
+  if (nt < 0) return 0xFFFFFFFF;
+  stats.tris += nt;
+  let px = 0;
+  for (let t = 0; t < nt; t++) {
+    const a = TI[t * 3], b = TI[t * 3 + 1], c = TI[t * 3 + 2], x0 = TB[t * 4], x1 = TB[t * 4 + 1], y0 = TB[t * 4 + 2], y1 = TB[t * 4 + 3];
+    const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
     if (kernel) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]); continue; }
     px += tri(x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]);
   }
   return px;
+}
+
+/* ---- 顯示卡（raster_webgl.js）：把一次繪圖整理成「頂點陣列＋三角形清單＋狀態字組」 ---- */
+function collect(buffer, base, paramPtr, single) {
+  views(buffer, base); const q = paramPtr >>> 2;
+  if (!single) {
+    const nt = prepare(buffer, base, paramPtr);
+    if (nt < 0) return null;
+    let nv = 0; for (let i = 0; i < nt * 3; i++) if (TI[i] >= nv) nv = TI[i] + 1;
+    return { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };
+  }
+  setup(q);
+  const vx = new Float32Array(15), vc = new Uint32Array(3), vs = new Uint32Array(3);
+  for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5]], i * 5); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
+  return { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
 }
 
 /* ---- 頂點緩衝轉換（eax=PV_MAGIC）：與 ddraw_shim.c 的 vb_transform 一致 ----
@@ -258,36 +292,123 @@ function pv(buffer, base, paramPtr) {
   return n;
 }
 
-const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null, fallbacks: {} };   // fallbacks[原因]＝{ batches 整批退回次數, tris 其三角形數, slow 逐點畫的三角形數 }
+const stats = { sync: {}, frames: 0, tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null, fallbacks: {} };   // fallbacks[原因]＝{ batches 整批退回次數, tris 其三角形數, slow 逐點畫的三角形數 }
+
+/* ---- 顯示卡（預設關閉）：WINE_RASTER_GL=1 每次繪圖後讀回；=lazy 只在客體敲門（FLUSH_MAGIC）時讀回，需要轉接層配合 ---- */
+let gpu, gpuDraws = 0;
+function openGpu() {
+  /* globalThis.__wineRasterGl＝量測工具（gfx-idiom/gl-run）直接指定模式：打包後的 Worker 看不到外面的環境變數 */
+  const want = globalThis.__wineRasterGl || (typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_GL);
+  if (!want || want === '0') return null;
+  try {
+    /* 快速選項見 raster_webgl.js；WINE_RASTER_GL_FAST 可覆寫（逗號分隔，空字串＝全關，即逐位元仿軟體的畫法） */
+    const list = process.env.WINE_RASTER_GL_FAST === undefined ? 'spec,zpos,hwtex' : process.env.WINE_RASTER_GL_FAST;
+    const fast = Object.fromEntries(list.split(',').filter(Boolean).map((k) => [k, true]));
+    const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports, fast });
+    if (r) { r.strict = true; stats.glContext = r.gl; }   // 轉接層自報會敲門之前，每次繪圖後照樣讀回
+    stats.gl = r ? r.stats : 'WebGL2 不可用';
+    console.log('raster_host: ' + (r ? '顯示卡繪圖（' + r.mode + '）' + r.stats.renderer : 'WebGL2 不可用，用軟體'));
+    return r;
+  } catch (e) { stats.gl = String((e && e.message) || e); console.error('raster_host: 顯示卡初始化失敗，用軟體：' + stats.gl); return null; }
+}
+/* 回傳 null＝這次要走軟體（顯示卡畫面已讀回記憶體） */
+function gpuDraw(buffer, base, ptr, single) {
+  try {
+    const d = collect(buffer, base, ptr, single);
+    if (!d) return 0xFFFFFFFF;
+    if (gpu.draw(buffer, base, ptr, d, single)) {
+      // 前幾十次檢查 GL 錯誤（會同步等顯示卡，之後不查）
+      if (++gpuDraws <= 32) { const err = gpu.gl.getError(); if (err) throw new Error('WebGL 錯誤 0x' + err.toString(16)); }
+      stats.tris += d.nt; return 0;
+    }
+    gpu.flush(buffer, base); return null;
+  } catch (e) {
+    stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host: 顯示卡停用，改用軟體：' + stats.lastError);
+    try { gpu.flush(buffer, base); } catch (_) { /* 讀回也失敗：只能讓下一格重畫 */ }
+    gpu = null; return null;
+  }
+}
+
+/* 轉接層的同步與直接呈現指令。參數（字組）：
+ * SRAY 0 位址 1 長度（0＝全部） 2 只同步畫面(1) 3 呼叫端函式名（客體字串，統計用）
+ * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
+ * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
+ * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標） 9 目的視窗 hwnd
+ * SRAD 0 位址 1 長度
+ * SRAX（縮放／色鍵搬移）0..3 來源位址 寬 高 pitch 4..7 目的同上 8 bpp 9..12 來源矩形 13..16 目的矩形（x y 寬 高） 17 色鍵（-1＝無） */
+function command(op, buffer, base, ptr) {
+  const p = new Int32Array(buffer, base + ptr, op === BLIT_MAGIC ? 18 : 12), u = (i) => p[i] >>> 0;
+  if (op === BLIT_MAGIC) {
+    const surf = (i) => ({ addr: u(i), w: p[i + 1], h: p[i + 2], pitch: p[i + 3] });
+    return gpu.blit(buffer, base, surf(0), surf(4), p[8], [p[9], p[10], p[11], p[12]], [p[13], p[14], p[15], p[16]], p[17]) ? 1 : 0;
+  }
+  if (op === FLUSH_MAGIC) {
+    const g = gpu.stats, n = g.colorReads + g.zReads;
+    gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1));
+    let why = ''; for (let a = base + u(3), m = new Uint8Array(buffer), i = 0; u(3) && i < 40 && m[a + i]; i++) why += String.fromCharCode(m[a + i]);
+    const t = stats.sync[why] || (stats.sync[why] = { calls: 0, reads: 0 }); t.calls++; t.reads += g.colorReads + g.zReads - n;
+    return 1;
+  }
+  if (op === DISCARD_MAGIC) { gpu.discard(u(0), u(1)); return 1; }
+  if (op === CLEAR_MAGIC) {
+    const rect = [p[7], p[8], p[9], p[10]];
+    if (p[0] === 1) return gpu.clearColor(buffer, base, u(1), p[2], p[3], p[4], p[5], u(6), rect) ? 1 : 0;
+    return gpu.clearDepth(buffer, base, u(1), p[2], p[3], new Float32Array(p.buffer, p.byteOffset + 24, 1)[0], rect) ? 1 : 0;
+  }
+  if (op === COPY_MAGIC) return gpu.copy(buffer, base, u(0), u(1), p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]) ? 1 : 0;
+  /* 呈現：要有人接手把畫布放到畫面上（globalThis.__wineRasterPresent），否則讓客體照原路呈現 */
+  const show = globalThis.__wineRasterPresent;
+  if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
+  if (!gpu.presentSurface(buffer, base, u(0))) { show(null); return 0; }
+  stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8], hwnd: u(9) });
+  return 1;
+}
 
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
 function attach(cpu) {
-  const flag = () => { if (cpu.dv && cpu.dv.byteLength > WHY_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true); } };
+  const flag = () => {
+    if (!cpu.dv || cpu.dv.byteLength <= WHY_FLAG_ADDR + 4) return;
+    cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true);
+    cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true);   // 轉接層看到 FLUSH 旗標才敲 SRAY 等指令
+    if (gpu) gpu.strict = cpu.dv.getUint32(SYNC_FLAG_ADDR, true) !== SYNC_MAGIC;   // 舊轉接層不會敲門：每次繪圖後讀回
+  };
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
   if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useKernel(cpu.memory);
+  if (gpu === undefined) gpu = openGpu();
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
+    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC)) {
+      let r = 0;
+      if (gpu) {
+        try { r = command(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); if (gpu.gl.isContextLost()) throw new Error('WebGL 內容遺失'); }
+        catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host: 顯示卡停用，改用軟體：' + stats.lastError); gpu = null; r = 0; if (globalThis.__wineRasterPresent) globalThis.__wineRasterPresent(null); }
+      }
+      cpu.S[0] = r; return undefined;
+    }
     if (vec === 0xfa && op === WHY_MAGIC) {
       const p = cpu.S[3] >>> 0, id = WHY[cpu.dv.getUint32(p, true)] || '其他', f = stats.fallbacks[id] || (stats.fallbacks[id] = { batches: 0, tris: 0, slow: 0 });
       if (cpu.dv.getUint32(p + 4, true)) { f.batches++; f.tris += cpu.dv.getUint32(p + 8, true); } else f.slow++;
       cpu.S[0] = 1; return undefined;
     }
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
+    const rec = globalThis.__faRasterRec;   // 錄製器（tools/raster-replay/recorder.js）只有預載時才存在
+    if (rec) rec.before(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
     let n = 0; const t0 = performance.now();
-    try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
+    try { const g = gpu && op !== PV_MAGIC ? gpuDraw(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0, op === MAGIC) : null;
+      n = g !== null ? g : (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
       if (op === MAGIC) stats.tris++; else if (op === BATCH_MAGIC) stats.batches++; else stats.pvVerts += n;
       if (op !== PV_MAGIC && n !== 0xFFFFFFFF) stats.pixels += n; stats.ms += performance.now() - t0; }
     catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); if (stats.errors === 1) console.error('raster_host: ' + stats.lastError); }
+    if (rec) rec.after(n);
     cpu.S[0] = n;
     return undefined;
   };
   const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
-  let next = 0;   // WINE_RASTER_LOG=1（量測用）：每 5 秒印一行累計，含退回原因
-  const log = typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_LOG === '1' ? () => { const t = Date.now(); if (t < next) return; next = t + 5000; console.log('RASTER ' + JSON.stringify(stats)); } : null;
-  if (rs) cpu.runSlice = (eip, budget) => { flag(); if (log) log(); return rs(eip, budget); };
+  /* 量測工具可掛 globalThis.__wineRasterTick(stats)：每個時間片之間呼叫（客體同步迴圈裡計時器不會觸發） */
+  if (rs) cpu.runSlice = (eip, budget) => { flag(); if (globalThis.__wineRasterTick) globalThis.__wineRasterTick(stats); return rs(eip, budget); };
 }
 
-module.exports = { attach, useKernel, draw, batch, pv, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

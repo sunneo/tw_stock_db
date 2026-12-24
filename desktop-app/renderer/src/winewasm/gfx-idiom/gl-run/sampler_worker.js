@@ -22,6 +22,27 @@ self.addEventListener('message', function start(e) {
       // FA_GLIDE_DUMP=<目錄>：每 10 次解鎖倒一次客體寫的 LFB 原始位元組（除錯用）
       dumpLfb: process.env.FA_GLIDE_DUMP ? (b) => { if (lfbN++ % 10 === 0 && lfbN < 300) fs.writeFileSync(process.env.FA_GLIDE_DUMP + '/lfb' + lfbN + '.raw', b.slice()); } : null }));
     if (fwd.length) globalThis.__faGfx = { install: (cpu) => fwd.forEach((x) => x.install(cpu)), get stats() { return fwd.map((x) => x.stats); } };
+    /* Direct3D（ddraw 轉接層）的三角形：WINE_RASTER_GL=1 由顯示卡畫；FA_RASTER_LOG=<檔> 每 2 秒記一行繪圖累計值 */
+    if (process.env.WINE_RASTER_GL) globalThis.__wineRasterGl = process.env.WINE_RASTER_GL;
+    if (process.env.FA_RASTER_LOG) {
+      const t0 = Date.now(); let last = 0;
+      globalThis.__wineRasterTick = (st) => { const t = Date.now(); if (t - last < 2000) return; last = t; fs.appendFileSync(process.env.FA_RASTER_LOG, JSON.stringify(Object.assign({ t: (t - t0) / 1000 }, st)) + '\n'); };
+    }
+    /* FA_RASTER_PRESENT=<目錄>：直接呈現也由本工具接手（沒有畫面可貼，只定期把畫布存成 PNG，每 FA_RASTER_SHOT_MS 毫秒一張） */
+    if (process.env.FA_RASTER_PRESENT) {
+      const png = require(dir + '/../../wine-native/tools/gui_png.js'), every = +(process.env.FA_RASTER_SHOT_MS || 5000), t0 = Date.now(); let next = 0, c2 = null;
+      globalThis.__wineRasterPresent = (canvas) => {
+        /* 產品端每次呈現要做的事：取出點陣圖（清掉畫布緩衝）。存圖那幾次在存完後才取。 */
+        const take = () => canvas.transferToImageBitmap().close();
+        const t = Date.now() - t0; if (!canvas) return; if (t < next) { take(); return; } next = t + every;
+        if (!c2 || c2.width !== canvas.width) c2 = new OffscreenCanvas(canvas.width, canvas.height);
+        const g = c2.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0);
+        const d = g.getImageData(0, 0, c2.width, c2.height).data, bits = new Uint8Array(d.length);
+        for (let i = 0; i < d.length; i += 4) { bits[i] = d[i + 2]; bits[i + 1] = d[i + 1]; bits[i + 2] = d[i]; bits[i + 3] = 255; }
+        png.save(process.env.FA_RASTER_PRESENT + '/gpu' + String(Math.round(t / 1000)).padStart(5, '0') + '.png', { sw: c2.width, sh: c2.height, bits }, 1);
+        take();
+      };
+    }
     const sampler = dir + '/../../wine-native/tools/x86_sampler.js';
     process.argv = [process.execPath, sampler, ...args];
     process.exit = (code) => host.postMessage({ faExit: code || 0 });

@@ -170,6 +170,7 @@ static HRESULT WINAPI Tex2_Load(void*self,void*src){
   Surface*d=TEX2S(self),*s; DWORD y,n;
   if(!src)return DDERR_INVALIDPARAMS; s=TEX2S(src);
   n=s->pitch<d->pitch?s->pitch:d->pitch;
+  gpu_sync(s); gpu_sync(d);
   for(y=0;y<s->h&&y<d->h;y++)memcpy_(d->pixels+y*d->pitch,s->pixels+y*s->pitch,n);
   if(s->pal)d->pal=s->pal;
   d->has_key_src=s->has_key_src; d->key_src=s->key_src;
