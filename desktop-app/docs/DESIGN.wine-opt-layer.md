@@ -2,7 +2,8 @@
 
 上位要求見 `DESIGN.TODO.wine-tier2.md` 第 1 節。本文件是翻譯器線與顯示卡線共用的介面。
 核心模組 `renderer/src/winewasm/opt_registry.js`（測試 `opt_registry.test.js`）已實作第 2、3 節；
-**尚未接進 worker 建置，也還沒有任何既有辨識改寫移進來**（第 5 節），所以現在沒有任何速度影響。
+**已接進 worker**（`m0_run.js` 掛成 `cpu.opt`），第一個移入項目是 `op.search`（線性搜尋迴圈改寫，產生碼不變）；其餘改寫未移。
+離線取樣器把帳寫進 `result.json` 的 `opt`；`hits` 只算本次實際翻譯的區塊，翻譯快取命中的不計。
 
 ## 1. 三種掛點
 

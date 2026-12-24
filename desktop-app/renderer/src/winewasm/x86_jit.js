@@ -5761,7 +5761,7 @@
       const selfLoop = sc.end === 'jcc' && sc.instrs[last].target === eip;
       eaCacheKey = null;   // §2.296 block 入口（分派/straighten/inline）不繼承前一 block 的 EA 快取
       eaCross = regPromo && o.rpCross !== 0;   // §2.296 self-loop/loopInto 不關 cross：loop head 處重置 cache（下方 forEach），圈內 hit 的 tee 必在本圈 body 先執行
-      if (!selfLoop && !jitOff('searchidiom')) { const sm = matchSearchLoop(sc, eip); if (sm) { emitSearchSkip(sm); if (o.stats) o.stats.searchIdiom = (o.stats.searchIdiom || 0) + 1; } }
+      if (!selfLoop && !jitOff('searchidiom') && (!o.opt || o.opt.enabled('op.search'))) { const sm = matchSearchLoop(sc, eip); if (sm) { emitSearchSkip(sm); if (o.stats) o.stats.searchIdiom = (o.stats.searchIdiom || 0) + 1; if (o.opt) o.opt.hit('op.search', 1, 0); } }
       if (selfLoop && !jitOff('copyidiom')) { const cm = matchCopyLoop(sc, eip); if (cm) emitCopyIdiom(cm); }   // §2.240 bulk 路徑成立時直接 br 回分派，否則落回下方原迴圈
       if (selfLoop && !jitOff('xoridiom')) { const xm = matchXorLoop(sc, eip); if (xm) emitXorIdiom(xm); }
       if (selfLoop && !jitOff('zspanidiom')) { const zm = matchZSpanLoop(sc, eip); if (zm) emitZSpanIdiom(zm); }
@@ -6118,7 +6118,7 @@
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
-    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || '');   // §2.192
+    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); if (cpu.opt && !cpu.opt.enabled('op.search')) mixStr('-op.search');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
@@ -6516,7 +6516,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, profileName: !!cpu.jitNames, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
+          escRecs, profileName: !!cpu.jitNames, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', opt: cpu.opt || null, jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
