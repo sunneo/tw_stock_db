@@ -739,3 +739,39 @@ node 是 16 版，沒有 `node --test`，逐檔 `node xxx.test.js`。
 - 墊片版 OpenCL 只懂很簡單的 OpenCL C：強制轉型只能套在單一變數，整數除法兩邊要都是整數名稱。
 
 **範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。**
+
+### 9.26 接手點（2026-12-24，第十九棒交接，翻譯器線；比 9.25 新，最新）
+
+**開場白（給下一棒）**：ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 30%。在 `D:\Downloads\muse-wine-worker`、分支 `desktop-app`。先讀本節、`DESIGN.TODO.wine-tier2.md`、`DESIGN.wine-opt-layer.md`；第一則回覆一行確認讀過與第一項。回覆繁體中文，最後一行 `WALLS:`。
+
+**本棒完成（已推送 `github`）**
+- `ae0283756` 「只算頂點」的 490～900 倍**作廢**：原本只量 20 回合（800 次呼叫平均 2.65 毫秒，8 萬次平均 0.15），翻譯器分層重編與升級的一次性開銷佔大部分，LLVM 端又只有約 2 毫秒。成對範例改成先跑同樣回合數暖身再計時、回合數拉高。
+  取樣（穩定期）：翻譯碼 75.6%、JavaScript 12%（多是取樣器自身）、離開翻譯碼可忽略（逃脫 0）、直譯只在開機。熱點小測試的 x87 倍數（68）與此相符；關掉區段版本（`x87run`）每格 0.36 對 0.15 毫秒。控制字切換與浮點狀態載入存回各占多少：**未分開量**。
+- `cddc4e719`（前一棒）`.ll` 區域變數提升；`eb40420e2` 對專案 clang `-O2` 差約 1.4～3 倍（表在設計文件第 4 節）。
+- `491c1b89c` `.ll` 核心模式（匯入記憶體、具名匯出）＋`rangeCheck`＋`patterns/scan_fill.ll`。
+- `48b25916d` 登錄表接進 worker，`op.search` 移入（`WINE_OPT=-op.search` 可關）。
+- 場景範例第一支 `scene3d_overlay2d`（本節同一批提交）。
+
+**量測**（i5-2320、GT 720、翻譯器開、離線取樣器、軟體光柵；整機占用 8～99%，兩輪範圍，毫秒/格）
+
+| 範例 | LLVM IR（wasm） | Wine | 只算頂點：LLVM IR 對 Wine（倍數） |
+|---|---|---|---|
+| cube_notext | 3.4～5.3 | 38.7～44.0 | 0.0035～0.0048 對 0.13～0.16（28～45） |
+| particles | 7.2～8.3 | 50～94 | 0.060 對 1.95～2.08（33～35） |
+| scene | 5.0～6.0 | 84～97 | 0.020～0.024 對 0.68～0.97（28～49） |
+| scene_noread | 4.7～5.2 | 116～152 | 0.016～0.020 對 0.68～0.79（33～50） |
+
+`scene_noread`（不讀回）量到比讀回版慢，原因未查（量測時占用起伏大）。
+
+**待辦（依序）**
+1. 場景範例 `glide_like`、`d3d_like`（寫法照 `scene3d_overlay2d`：`wine/patterns/*.c`＋`llc/_gen/_gen_*.py`，加進 `build_cubes.py` 與 `pair_bench.js` 的 `PAIRS`）。
+2. 盤點表與小模式（`scan_fill.ll` 已有搜尋、填色核心，還沒有 Wine 端成對程式）。
+3. 第二層翻譯：x87 狀態留在區域變數、記憶體保護查表合併（上限約 17%，不可直接關）。
+4. 登錄表：其餘改寫（`op.copy`／`op.xor`／`op.zspan`／`op.fill`／`entry`）移入；`.ll` 核心掛進掛點（呼叫前 `rangeCheck`）。
+5. 對照表一次開機跑多支（目前兩支約 85～115 秒，全部約 4～5 分鐘，推估）。
+
+**工具與陷阱**
+- 筆記夾 `wine-w18-scripts/`：`vx.sh`（單跑一支範例）、`prof_an.py`、`clangref.mjs`（暫存路徑要改）。electron 在 `D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/`，跑 `pair_bench.js` 要設 `WINE_ELECTRON`。
+- `.wine-work/wine_worker_tier2.js` 是接線前建的；量新碼前用 `build_web_runtime.js` 重建。
+- `uml` 有四支測試要把 `../gpu/*` 轉到 `gpgpu/*/`（改動前就如此）；轉接後三支過，`llvm_vbo_test.js` 因沒有 JSPI 失敗。
+- **範例重嵌 `floating-assistant.js` 與整體建置：未做，等領導通知。** 領導發布清單要含 `uml/llvm_core.js` 與 worker（`m0_run.js`、`x86_jit.js`、`opt_registry.js`）。

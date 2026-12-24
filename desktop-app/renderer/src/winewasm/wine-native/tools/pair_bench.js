@@ -16,6 +16,8 @@ const PAIRS = [
     // 客體逐像素光柵（轉接層的通用路徑）：翻譯碼密集運算的測試對象；LLVM IR 端同樣是逐像素光柵
     { name: 'cube_raw', cpu: 1000, exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'], exeArgs: ['raw'], frames: 14 },
     { name: 'particles', cpu: 200, exe: 'wine/patterns/particles.exe', ll: 'llc/patterns/particles.ll', args: [] },
+    { name: 'scene', cpu: 500, exe: 'wine/patterns/scene3d_overlay2d.exe', ll: 'llc/patterns/scene3d_overlay2d.ll', args: [] },
+    { name: 'scene_noread', cpu: 500, exe: 'wine/patterns/scene3d_overlay2d.exe', ll: 'llc/patterns/scene3d_overlay2d.ll', args: ['noread'] },
 ];
 
 const argv = process.argv.slice(2);
