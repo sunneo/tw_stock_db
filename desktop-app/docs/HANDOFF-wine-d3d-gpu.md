@@ -122,3 +122,9 @@ low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、
    透明度算出 `amode!=0` 且有綁貼圖時退回（要保留就得改宿主與顯示卡端），`amode==0` 時 `usetex=0、kind=0`（跳過貼圖格式檢查）。
    `dev_batch` 以全零頂點呼叫 `dev_tri_fast` 做狀態設定，退回統計要分得出逐個與整批。
 3. 之後依序：FAP 掛載 → `sync`／範例 → 永久保存 → 重置 → 併回直接呈現 → 繪圖模式／錄製（第 4、5 節）。
+
+### 9.3 領導補充（2026-12-24，登錄表介面定稿後）
+- 翻譯器線登錄表已在主線 `34de39684`：規格 `desktop-app/docs/DESIGN.wine-opt-layer.md`，核心 `renderer/src/winewasm/opt_registry.js`。
+- 文字批次的退回原因統計：原因名稱與計數格式照規格第 2、3 節（`reg.fallback(id, 原因)`、`reg.report()`）；現在**不引入登錄表**（還沒接進 worker 建置）。
+  繪圖模式登錄（規格第 6 節）仍在原第 6 項做。
+- 主線已到 v830（`1e231fa22`，只改 `renderer/index.html` 標題列）；新分支從最新 `github/desktop-app` 切。`claude/wine-load-tree` 是從 `f6c074f66` 切的，合併時留意。
