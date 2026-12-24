@@ -14,10 +14,15 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 3
 - 程式事實：產品端 `_terminalRunPe` 送出的 `run` 訊息沒有 `jit`；`web/worker_entry.js:449` 翻譯器預設關閉；`tools/x86_sampler.js` 第 24 行註明「Wine 執行期目前沒有開 JIT」。離線量測都用 `SAMPLER_JIT=1`。gl-run 另外開了 `WINE_COOP_PTHREAD=1`、`WINE_COOP_SLEEP_YIELD=1`，產品端也沒帶（終端機只轉 `WINE_RASTER_GL`）。
 - 隱藏視窗量測頁（暫存資料夾的 `bench/`，已複製到共用筆記夾 `wine-d3d5-scripts/`）：發布版 `FA_WINE_CONSOLE_SRC`＋產品端相同的 `run` 訊息跑 `cube_d3d7.exe` 30 秒，四組（即時輸入開／關 × 顯示卡／軟體）都是數秒到十幾秒一格；`Atomics.wait` 呼叫 0 次、`WebAssembly.Module` 只建 4 次（約 15–20 ms）、繪圖累計 41 ms。→ 耗時不在等待、翻譯編譯、繪製。（第一批量測與建置重疊，數字只看趨勢。）
 - 下一步（量測已排隊或已出結果，見本節末「量測結果」）：只加 `jit:true` 重量。若證實：在 `_terminalRunPe` 的 `run` 加 `jit`（建議預設開、終端機 `export WINE_JIT=0` 關），把終端機 `export` 的 `WINE_*` 傳進 `env`（注意 `worker_entry` 只判斷字串真假，值 `0` 要濾掉），協作執行緒兩個開關是否預設開要用遊戲實測決定；改完跑 `regress.sh` 與一次遊戲。
-- 量測結果：（待補）
+- **已證實**（i5-2320＋GT 720，`cube_d3d7.exe`，量測頁、產品端同樣訊息）：顯示卡路徑關 `jit` 8423／8215、開 `jit` 298／313 毫秒／格（各兩次 45 秒）；軟體路徑開 `jit` 360／335 毫秒／格，關 `jit` 30 秒只出 2 格（兩格相隔 11.1／10.8 秒）。
+- **已修、待領導核對發布**：分支 `claude/wine-product-jit-on` `090051544`（從 `github/desktop-app` `ca26e1b0b` 開，只含 `_terminalRunPe` 的 `jit`＋測試 `terminal/wine_run_message.test.js`，已推）。本顯示卡分支**還沒併入它**，第六棒先併。
+- 該分支建置版驗收：主控台 `hot_bench.exe` 結束碼 0（用主線 v828 執行器跑，同大小）；WinQuake 開 `jit` 45 秒 72 格、畫面進到展示片段（目視正常，無同格參考）；載入畫面開／關 `jit` 的 PNG sha256 相同；立方體開／關畫面目視正常；翻譯快取第一次首格 7.0 秒、第二次 5.7 秒（預載 686 筆）。
+- 協作執行緒開關／不送 `screen` 的對照（基準 298／635、協作 304／831、不送 screen 869／1095）**標為不可用**：起伏原因未知（時間戳顯示 base2、coop2 在建置開始前就結束，不能歸給建置）。立方體不需這兩項即可跑；遊戲是否需要協作開關未驗。
+- 待查（第六棒，不要猜）：早先單輪軟體路徑 1080 毫秒／格（`r-1-0-jit.json`），後來同條件 360／335；無 WebGL2 那組 409。起伏原因未知，量測時記處理器占用。
+- 翻譯器線接手立方體穩定後的速度改善。
 
 ## 4. 新需求（領導轉述使用者定案，順序固定）
-順序：慢因調查 → **FAP 掛載** → `sync`／範例更新 → **永久保存與三種後端** → 重置。下面是領導訊息的要點，不可縮水。
+順序：（慢因已結案）→ **FAP 掛載** → `sync`／範例更新 → **永久保存與三種後端** → 重置。下面是領導訊息的要點，不可縮水。
 
 使用者原話（2026-12-24）：「桌面版打不開?怎麼處理」「要傳送進去還是fap可以處理?」「我希望我們的wine可以做到掛載fap」「目前虛擬檔案系統是記憶體嗎，還是可以讓他是基於persistentstorage / indexdb?」「一起做」「我希望可以私有檔案系統, fap, indexdb, terminal的configure跟終端機要有一個重置檔案系統的，用來跟上最新的狀態」「例如examples可能當時是舊的  可以重置，或透過 sync指令」「fap的不要刪  重置只重置terminal裡面的虛擬檔案系統」
 
@@ -59,7 +64,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 3
 1. 用墊片修訂 14 跑遊戲，確認開場 `Surf_Blt` 讀回歸零；對話段 `GetDC` 整面讀回（第四棒量約 11 ms／格；先用 `opts.splitWait` 分等待與搬資料）。
 2. WinQuake／Diablo 回歸：腳本已備好 `regress.sh <base|new>`（比 `github/desktop-app` 與本分支兩版 `FA_WINE_CONSOLE_SRC`，用 `extract.py` 抽出），**尚未跑**。Diablo 有既有 `0xd6`。
 3. 同一段劇情新舊交替各兩次量純特效段毫秒＋截圖；第四棒那 45–60 ms 額外節省原因仍未知。
-4. 合併建議要等慢因有結論。
+4. 合併建議：慢因已結案，顯示卡分支要先併 `claude/wine-product-jit-on` 再重量顯示卡／軟體差距。
 
 ## 6. 工作方式與陷阱
 - 不改翻譯器線的 `x86_jit.js`、`x86_subset.js`、`x87.js`、`x86_sampler.js`、`m0_run.js`。
