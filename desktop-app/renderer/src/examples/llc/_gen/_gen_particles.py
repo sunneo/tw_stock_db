@@ -163,7 +163,7 @@ f.ret()
 f = m.fn('i32', 'main', ('i32', 'argc'), ('ptr', 'argv'))
 argc, argv = f.args
 argv.elem = 'ptr'
-frames = f.var('i32', 60); warm = f.var('i32', 10); rounds = f.var('i32', 20)
+frames = f.var('i32', 60); warm = f.var('i32', 10); rounds = f.var('i32', 20); w1 = f.var('i32', 0)
 f.store('i32', f.const('i32', 600), '@n')
 i = f.var('i32')
 with f.loop(i, 1, argc):
@@ -203,10 +203,18 @@ with f.loop(ri, 0, rounds.get()):
         h.set(f.call('update', h.get()))
     with f.if_(h.get().ne(check.get())):
         fail.set(1)
+w1.set(f.call('SDL_GetTicks'))   # 上一輪是暖身，不計入
+with f.loop(ri, 0, rounds.get()):
+    f.call('reset')
+    h.set(-2128831035)
+    with f.loop(fi, 0, frames.get()):
+        h.set(f.call('update', h.get()))
+    with f.if_(h.get().ne(check.get())):
+        fail.set(1)
 c1.set(f.call('SDL_GetTicks'))
 per = (t1 - tw.get()).to('double') / (frames - warm.get()).to('double')
 cnt = (rounds * frames.get()).to('double')
-cper = (cnt > 0.0).sel((c1 - t1.get()).to('double') / cnt, f.const('double', 0.0))
+cper = (cnt > 0.0).sel((c1 - w1.get()).to('double') / cnt, f.const('double', 0.0))
 f.call('printf', 'PERF particles frames=%d n=%d warm_ms=%d steady_ms=%d ms_per_frame=%.3f cpu_ms_per_frame=%.4f raster=llvm backend=wasm\n',
        frames.get(), f.load('i32', '@n'), tw - t0.get(), t1 - tw.get(), per, cper)
 f.call('printf', 'RESULT particles pass=%d fail=%d checksum=%08x\n', fail.get() ^ 1, fail.get(), check.get())

@@ -11,11 +11,11 @@ const EX = path.join(SRC, 'examples');
 
 // 一筆＝一對。args 是兩邊共用的參數；exe／ll 相對於 examples/
 const PAIRS = [
-    { name: 'cube', exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: [] },
-    { name: 'cube_notext', exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'] },
+    { name: 'cube', cpu: 1000, exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: [] },
+    { name: 'cube_notext', cpu: 1000, exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'] },
     // 客體逐像素光柵（轉接層的通用路徑）：翻譯碼密集運算的測試對象；LLVM IR 端同樣是逐像素光柵
-    { name: 'cube_raw', exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'], exeArgs: ['raw'], frames: 14 },
-    { name: 'particles', exe: 'wine/patterns/particles.exe', ll: 'llc/patterns/particles.ll', args: [] },
+    { name: 'cube_raw', cpu: 1000, exe: 'wine/3d/cube_3d.exe', ll: 'llc/gpgpu/cube_cl.ll', args: ['notext'], exeArgs: ['raw'], frames: 14 },
+    { name: 'particles', cpu: 200, exe: 'wine/patterns/particles.exe', ll: 'llc/patterns/particles.ll', args: [] },
 ];
 
 const argv = process.argv.slice(2);
@@ -81,7 +81,7 @@ function cpuLoad() {
     const pick = PAIRS.filter((p) => !names.length || names.includes(p.name));
     for (const p of pick) {
         const n = String(p.frames && !argv.some((x) => x.startsWith('--frames=')) ? p.frames : frames);
-        const base = [n, ...p.args, 'cpu=20'];
+        const base = [n, ...p.args, 'cpu=' + p.cpu];   // 回合數要夠大：計時解析度 1 毫秒，兩端都另跑同樣回合數暖身
         const row = { name: p.name, frames: +n };
         row.llvm = await runLlvm(path.join(EX, p.ll), [...base, 'wasm']);
         row.llvmOld = await runLlvm(path.join(EX, p.ll), [...base, 'wasm'], false);   // 區域變數不提升（舊編法），兩邊並列

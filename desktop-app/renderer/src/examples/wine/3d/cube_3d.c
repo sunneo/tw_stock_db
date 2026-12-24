@@ -72,7 +72,7 @@ static double now_ms(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); retur
 void start(void) {
   HMODULE dll; Obj dd = 0, d3d = 0, prim = 0, back = 0, dev = 0, tex = 0; HWND hwnd; int x, y, f, r;
   int frames = 120, text = 1, raw = 0, rounds = 50, warm = 10;
-  DWORD check = 2166136261u, h = 0; double t0, tw, t1, c0, c1; int fail = 0;
+  DWORD check = 2166136261u, h = 0; double t0, tw, t1, tw2, c0, c1; int fail = 0;
   const char *p = GetCommandLineA();
   if (*p == '"') { for (p++; *p && *p != '"'; p++) {} if (*p) p++; } else while (*p && *p != ' ') p++;
   while (*p) { while (*p == ' ') p++; if (!*p) break;
@@ -124,13 +124,16 @@ void start(void) {
     CALL(prim, 11, FFlip)(prim, 0, 1);
   }
   t1 = now_ms();
+  /* 先跑同樣回合數暖身（不計入）：翻譯器分層重編與 wasm 升級的一次性開銷會蓋過穩定期 */
+  tw2 = now_ms();
+  for (r = 0; r < rounds; r++) { h = 2166136261u; for (f = 0; f < frames; f++) h = compute(f, h); if (h != check) fail = 1; }
   c0 = now_ms();
   for (r = 0; r < rounds; r++) { h = 2166136261u; for (f = 0; f < frames; f++) h = compute(f, h); if (h != check) fail = 1; }
   c1 = now_ms();
   put_s("PERF cube_3d frames="); put_u((DWORD)frames); put_s(" warm="); put_u((DWORD)warm);
   put_s(" warm_ms="); put_f(tw - t0, 1); put_s(" steady_ms="); put_f(t1 - tw, 1);
   put_s(" ms_per_frame="); put_f((t1 - tw) / (double)(frames - warm), 3);
-  put_s(" cpu_rounds="); put_u((DWORD)rounds); put_s(" cpu_ms="); put_f(c1 - c0, 1);
+  put_s(" cpu_rounds="); put_u((DWORD)rounds); put_s(" cpu_warm_ms="); put_f(c0 - tw2, 1); put_s(" cpu_ms="); put_f(c1 - c0, 1);
   put_s(" cpu_ms_per_frame="); put_f(rounds ? (c1 - c0) / ((double)rounds * (double)frames) : 0.0, 4);
   put_s(" res=640x480 text="); put_u((DWORD)text); put_s(" raster="); put_s(raw ? "guest" : "device"); put_s(" backend=d3d7\n");
   put_s("RESULT cube_3d pass="); put_u(!fail); put_s(" fail="); put_u((DWORD)fail); put_s(" checksum="); put_x(check); put_s("\n");

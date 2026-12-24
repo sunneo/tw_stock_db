@@ -1211,117 +1211,156 @@ endif42:
 le34:
   %t96 = call i32 @SDL_GetTicks()
   store i32 %t96, ptr %a23
-  %t97 = load i32, ptr %a23
-  store i32 %t97, ptr %a24
-  %t98 = load i32, ptr %a5
+  %t97 = load i32, ptr %a5
   store i32 0, ptr %a28
   br label %lc43
 lc43:
-  %t99 = load i32, ptr %a28
-  %t100 = icmp slt i32 %t99, %t98
-  br i1 %t100, label %lb44, label %le45
+  %t98 = load i32, ptr %a28
+  %t99 = icmp slt i32 %t98, %t97
+  br i1 %t99, label %lb44, label %le45
 lb44:
   store i32 -2128831035, ptr %a20
-  %t101 = load i32, ptr %a1
+  %t100 = load i32, ptr %a1
   store i32 0, ptr %a27
   br label %lc46
 lc46:
-  %t102 = load i32, ptr %a27
-  %t103 = icmp slt i32 %t102, %t101
-  br i1 %t103, label %lb47, label %le48
+  %t101 = load i32, ptr %a27
+  %t102 = icmp slt i32 %t101, %t100
+  br i1 %t102, label %lb47, label %le48
 lb47:
-  %t104 = load i32, ptr %a27
-  %t105 = load i32, ptr %a20
-  %t106 = call i32 @compute(i32 %t104, i32 %t105)
-  store i32 %t106, ptr %a20
-  %t107 = load i32, ptr %a27
-  %t108 = add i32 %t107, 1
-  store i32 %t108, ptr %a27
+  %t103 = load i32, ptr %a27
+  %t104 = load i32, ptr %a20
+  %t105 = call i32 @compute(i32 %t103, i32 %t104)
+  store i32 %t105, ptr %a20
+  %t106 = load i32, ptr %a27
+  %t107 = add i32 %t106, 1
+  store i32 %t107, ptr %a27
   br label %lc46
 le48:
-  %t109 = load i32, ptr %a20
-  %t110 = load i32, ptr %a19
-  %t111 = icmp ne i32 %t109, %t110
-  br i1 %t111, label %then49, label %endif50
+  %t108 = load i32, ptr %a20
+  %t109 = load i32, ptr %a19
+  %t110 = icmp ne i32 %t108, %t109
+  br i1 %t110, label %then49, label %endif50
 then49:
   store i32 1, ptr %a26
   br label %endif50
 endif50:
-  %t112 = load i32, ptr %a28
-  %t113 = add i32 %t112, 1
-  store i32 %t113, ptr %a28
+  %t111 = load i32, ptr %a28
+  %t112 = add i32 %t111, 1
+  store i32 %t112, ptr %a28
   br label %lc43
 le45:
-  %t114 = call i32 @SDL_GetTicks()
-  store i32 %t114, ptr %a25
-  %t115 = load i32, ptr %a6
-  %t116 = icmp ne i32 %t115, 0
-  br i1 %t116, label %then51, label %endif52
-then51:
-  %t117 = call ptr @fopen(ptr @.s5, ptr @.s6)
-  %t118 = load ptr, ptr @fb
-  %t119 = call i32 @fwrite(ptr %t118, i32 1, i32 614400, ptr %t117)
-  %t120 = call i32 @fclose(ptr %t117)
-  br label %endif52
-endif52:
-  %t121 = load i32, ptr %a21
-  %t122 = load i32, ptr %a22
-  %t123 = sub i32 %t122, %t121
-  %t124 = sitofp i32 %t123 to double
-  %t125 = load i32, ptr %a22
-  %t126 = load i32, ptr %a23
-  %t127 = sub i32 %t126, %t125
-  %t128 = sitofp i32 %t127 to double
-  %t129 = load i32, ptr %a2
-  %t130 = load i32, ptr %a1
-  %t131 = sub i32 %t130, %t129
-  %t132 = sitofp i32 %t131 to double
-  %t133 = fdiv double %t128, %t132
-  %t134 = load i32, ptr %a24
-  %t135 = load i32, ptr %a25
-  %t136 = sub i32 %t135, %t134
-  %t137 = sitofp i32 %t136 to double
-  %t138 = load i32, ptr %a1
-  %t139 = load i32, ptr %a5
-  %t140 = mul i32 %t139, %t138
-  %t141 = sitofp i32 %t140 to double
-  %t142 = fcmp ogt double %t141, 0x0000000000000000
-  %t143 = fdiv double %t137, %t141
-  %t144 = select i1 %t142, double %t143, double 0x0000000000000000
-  store i32 0, ptr %a29
-  %t145 = load i32, ptr %a4
-  %t146 = icmp ne i32 %t145, 0
-  br i1 %t146, label %then53, label %endif54
-then53:
-  %t147 = call i32 @fa_cl_backend()
-  store i32 %t147, ptr %a29
-  br label %endif54
-endif54:
-  %t148 = load i32, ptr %a1
-  %t149 = load i32, ptr %a2
-  %t150 = load i32, ptr %a5
-  %t151 = load i32, ptr %a3
-  %t152 = call i32 (ptr, ...) @printf(ptr @.s7, i32 %t148, i32 %t149, double %t124, double %t128, double %t133, i32 %t150, double %t137, double %t144, i32 %t151)
-  %t153 = load i32, ptr %a4
-  %t154 = icmp ne i32 %t153, 0
-  br i1 %t154, label %then55, label %endif56
-then55:
-  %t155 = load i32, ptr %a29
-  %t156 = call i32 (ptr, ...) @printf(ptr @.s8, i32 %t155)
-  br label %endif56
-endif56:
-  %t157 = load i32, ptr %a4
-  %t158 = icmp eq i32 %t157, 0
-  br i1 %t158, label %then57, label %endif58
+  %t113 = call i32 @SDL_GetTicks()
+  store i32 %t113, ptr %a24
+  %t114 = load i32, ptr %a5
+  store i32 0, ptr %a28
+  br label %lc51
+lc51:
+  %t115 = load i32, ptr %a28
+  %t116 = icmp slt i32 %t115, %t114
+  br i1 %t116, label %lb52, label %le53
+lb52:
+  store i32 -2128831035, ptr %a20
+  %t117 = load i32, ptr %a1
+  store i32 0, ptr %a27
+  br label %lc54
+lc54:
+  %t118 = load i32, ptr %a27
+  %t119 = icmp slt i32 %t118, %t117
+  br i1 %t119, label %lb55, label %le56
+lb55:
+  %t120 = load i32, ptr %a27
+  %t121 = load i32, ptr %a20
+  %t122 = call i32 @compute(i32 %t120, i32 %t121)
+  store i32 %t122, ptr %a20
+  %t123 = load i32, ptr %a27
+  %t124 = add i32 %t123, 1
+  store i32 %t124, ptr %a27
+  br label %lc54
+le56:
+  %t125 = load i32, ptr %a20
+  %t126 = load i32, ptr %a19
+  %t127 = icmp ne i32 %t125, %t126
+  br i1 %t127, label %then57, label %endif58
 then57:
-  %t159 = call i32 (ptr, ...) @printf(ptr @.s9)
+  store i32 1, ptr %a26
   br label %endif58
 endif58:
-  %t160 = load i32, ptr %a26
-  %t161 = xor i32 %t160, 1
-  %t162 = load i32, ptr %a26
-  %t163 = load i32, ptr %a19
-  %t164 = call i32 (ptr, ...) @printf(ptr @.s10, i32 %t161, i32 %t162, i32 %t163)
-  %t165 = load i32, ptr %a26
-  ret i32 %t165
+  %t128 = load i32, ptr %a28
+  %t129 = add i32 %t128, 1
+  store i32 %t129, ptr %a28
+  br label %lc51
+le53:
+  %t130 = call i32 @SDL_GetTicks()
+  store i32 %t130, ptr %a25
+  %t131 = load i32, ptr %a6
+  %t132 = icmp ne i32 %t131, 0
+  br i1 %t132, label %then59, label %endif60
+then59:
+  %t133 = call ptr @fopen(ptr @.s5, ptr @.s6)
+  %t134 = load ptr, ptr @fb
+  %t135 = call i32 @fwrite(ptr %t134, i32 1, i32 614400, ptr %t133)
+  %t136 = call i32 @fclose(ptr %t133)
+  br label %endif60
+endif60:
+  %t137 = load i32, ptr %a21
+  %t138 = load i32, ptr %a22
+  %t139 = sub i32 %t138, %t137
+  %t140 = sitofp i32 %t139 to double
+  %t141 = load i32, ptr %a22
+  %t142 = load i32, ptr %a23
+  %t143 = sub i32 %t142, %t141
+  %t144 = sitofp i32 %t143 to double
+  %t145 = load i32, ptr %a2
+  %t146 = load i32, ptr %a1
+  %t147 = sub i32 %t146, %t145
+  %t148 = sitofp i32 %t147 to double
+  %t149 = fdiv double %t144, %t148
+  %t150 = load i32, ptr %a24
+  %t151 = load i32, ptr %a25
+  %t152 = sub i32 %t151, %t150
+  %t153 = sitofp i32 %t152 to double
+  %t154 = load i32, ptr %a1
+  %t155 = load i32, ptr %a5
+  %t156 = mul i32 %t155, %t154
+  %t157 = sitofp i32 %t156 to double
+  %t158 = fcmp ogt double %t157, 0x0000000000000000
+  %t159 = fdiv double %t153, %t157
+  %t160 = select i1 %t158, double %t159, double 0x0000000000000000
+  store i32 0, ptr %a29
+  %t161 = load i32, ptr %a4
+  %t162 = icmp ne i32 %t161, 0
+  br i1 %t162, label %then61, label %endif62
+then61:
+  %t163 = call i32 @fa_cl_backend()
+  store i32 %t163, ptr %a29
+  br label %endif62
+endif62:
+  %t164 = load i32, ptr %a1
+  %t165 = load i32, ptr %a2
+  %t166 = load i32, ptr %a5
+  %t167 = load i32, ptr %a3
+  %t168 = call i32 (ptr, ...) @printf(ptr @.s7, i32 %t164, i32 %t165, double %t140, double %t144, double %t149, i32 %t166, double %t153, double %t160, i32 %t167)
+  %t169 = load i32, ptr %a4
+  %t170 = icmp ne i32 %t169, 0
+  br i1 %t170, label %then63, label %endif64
+then63:
+  %t171 = load i32, ptr %a29
+  %t172 = call i32 (ptr, ...) @printf(ptr @.s8, i32 %t171)
+  br label %endif64
+endif64:
+  %t173 = load i32, ptr %a4
+  %t174 = icmp eq i32 %t173, 0
+  br i1 %t174, label %then65, label %endif66
+then65:
+  %t175 = call i32 (ptr, ...) @printf(ptr @.s9)
+  br label %endif66
+endif66:
+  %t176 = load i32, ptr %a26
+  %t177 = xor i32 %t176, 1
+  %t178 = load i32, ptr %a26
+  %t179 = load i32, ptr %a19
+  %t180 = call i32 (ptr, ...) @printf(ptr @.s10, i32 %t177, i32 %t178, i32 %t179)
+  %t181 = load i32, ptr %a26
+  ret i32 %t181
 }

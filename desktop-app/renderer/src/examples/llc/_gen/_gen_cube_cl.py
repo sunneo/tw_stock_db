@@ -387,7 +387,13 @@ with f.loop(fi, 0, frames.get()):
     with f.if_(text.get().ne(0)):
         f.call('hud', fi.get())
 t1.set(f.call('SDL_GetTicks'))
-c0v.set(t1.get())
+with f.loop(ri, 0, rounds.get()):
+    h.set(-2128831035)
+    with f.loop(fi, 0, frames.get()):
+        h.set(f.call('compute', fi.get(), h.get()))
+    with f.if_(h.get().ne(check.get())):
+        fail.set(1)
+c0v.set(f.call('SDL_GetTicks'))   # 上一輪是暖身，不計入
 with f.loop(ri, 0, rounds.get()):
     h.set(-2128831035)
     with f.loop(fi, 0, frames.get()):

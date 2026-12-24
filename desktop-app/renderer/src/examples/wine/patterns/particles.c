@@ -23,7 +23,7 @@ static DWORD update(DWORD h) {
   return h; }
 
 void start(void) {
-  Obj tex = 0; int x, y, f, r, frames = 60, rounds = 20, warm = 10, fail = 0; DWORD check = 2166136261u, h = 0; double t0, tw, t1, c1;
+  Obj tex = 0; int x, y, f, r, frames = 60, rounds = 20, warm = 10, fail = 0; DWORD check = 2166136261u, h = 0; double t0, tw, t1, w1, c1;
   const char *p = GetCommandLineA();
   if (*p == '"') { for (p++; *p && *p != '"'; p++) {} if (*p) p++; } else while (*p && *p != ' ') p++;
   while (*p) { while (*p == ' ') p++; if (!*p) break;
@@ -56,10 +56,12 @@ void start(void) {
   }
   t1 = now_ms();
   for (r = 0; r < rounds; r++) { reset(); h = 2166136261u; for (f = 0; f < frames; f++) h = update(h); if (h != check) fail = 1; }
+  w1 = now_ms();   /* 上一輪是暖身，不計入 */
+  for (r = 0; r < rounds; r++) { reset(); h = 2166136261u; for (f = 0; f < frames; f++) h = update(h); if (h != check) fail = 1; }
   c1 = now_ms();
   put_s("PERF particles frames="); put_u((DWORD)frames); put_s(" n="); put_u((DWORD)n); put_s(" warm_ms="); put_f(tw - t0, 1); put_s(" steady_ms="); put_f(t1 - tw, 1);
   put_s(" ms_per_frame="); put_f((t1 - tw) / (double)(frames - warm), 3);
-  put_s(" cpu_ms_per_frame="); put_f(rounds ? (c1 - t1) / ((double)rounds * (double)frames) : 0.0, 4);
+  put_s(" cpu_ms_per_frame="); put_f(rounds ? (c1 - w1) / ((double)rounds * (double)frames) : 0.0, 4);
   put_s(" raster=device backend=d3d7\n");
   put_s("RESULT particles pass="); put_u(!fail); put_s(" fail="); put_u((DWORD)fail); put_s(" checksum="); put_x(check); put_s("\n");
   out[outn] = 0; say(out);
