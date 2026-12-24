@@ -29,7 +29,7 @@ app.whenReady().then(() => {
   const cfg = () => ({ src: up('floating-assistant.js'), term: up('terminal'), exe: path.resolve(EXE), real, kind: KIND, step, worker: process.env.WORKER_SRC });
   const srv = http.createServer((q, r) => { const u = q.url.split('?')[0]; if (u === '/') { r.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8' }, H)); return r.end('<script>(' + page + ')(' + JSON.stringify(cfg()) + ').then((o)=>require("electron").ipcRenderer.send("done",o),(e)=>require("electron").ipcRenderer.send("done",null,String(e&&e.stack||e)))</script>'); }
     const p = path.join(ASSETS, decodeURIComponent(u.replace(/^\/assets\//, ''))); if (!u.startsWith('/assets/') || !p.startsWith(path.resolve(ASSETS)) || !fs.existsSync(p)) { r.writeHead(404, H); return r.end(); } r.writeHead(200, H); fs.createReadStream(p).pipe(r); });
-  srv.listen(0, '127.0.0.1', () => { const url = 'http://127.0.0.1:' + srv.address().port + '/', w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
+  srv.listen(20000 + process.pid % 40000, '127.0.0.1', () => { const url = 'http://127.0.0.1:' + srv.address().port + '/', w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
     ipcMain.on('done', (e, o, err) => { console.log(err ? 'FAIL ' + KIND + ' 第 ' + step + ' 段 ' + err : 'ok ' + KIND + ' 第 ' + step + ' 段 ' + JSON.stringify(o)); if (err) return app.exit(1); if (++step === 4) { console.log('persist OK ' + KIND); return app.exit(0); } w.loadURL(url); }); w.loadURL(url); });
   setTimeout(() => { console.log('FAIL 逾時（第 ' + step + ' 段）'); app.exit(1); }, 150000);
 });

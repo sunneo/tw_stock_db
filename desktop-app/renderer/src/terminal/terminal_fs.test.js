@@ -78,5 +78,5 @@ app.whenReady().then(() => {
     const go = () => { if (file) { fs.writeFileSync(f, html()); w.loadFile(f); } else w.loadURL('http://127.0.0.1:' + srv.address().port + '/'); };
     ipcMain.on('done', (e, o, err) => { console.log(err ? 'FAIL 第 ' + step + ' 段 ' + err : 'ok 第 ' + step + ' 段 ' + JSON.stringify(o)); if (err) return app.exit(1); if (++step === N) { console.log('terminal_fs OK'); return app.exit(0); } go(); });
     setTimeout(() => { console.log('FAIL 逾時（第 ' + step + ' 段）'); app.exit(1); }, 55000);
-    if (file) go(); else srv.listen(0, '127.0.0.1', go);
+    if (file) go(); else srv.listen(20000 + process.pid % 40000, '127.0.0.1', go);
 });
