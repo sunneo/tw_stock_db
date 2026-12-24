@@ -1,4 +1,4 @@
-// lstrcmpiA 快速路徑單元測試：判定規則、stdcall 堆疊清理、拒絕時照常執行原函式。
+// lstrcmpiA／lstrcmpA 快速路徑單元測試：判定規則、stdcall 堆疊清理、拒絕時照常執行原函式。
 // 與真 Wine 的逐筆對照另用 wine-native/tools/strcmp-diff（客體程式在開／關快速路徑各跑一次）。
 'use strict';
 const assert = require('assert');
@@ -32,4 +32,16 @@ for (const [a, b, want] of cases) {
 }
 assert.strictEqual(call('a', 'b', 0x41f).r, 0x77, 'tr-TR declines');
 assert.strictEqual(call('a', 'b', 0x409).r, -1);
+// lstrcmpA：分大小寫，只差大小寫時小寫較小；主要權重（字母序）優先於大小寫。
+for (const [a, b, want] of [['abc', 'abc', 0], ['abc', 'ABC', -1], ['ABC', 'abc', 1], ['aB', 'Ab', -1], ['Abc', 'abd', -1], ['a-b', 'A-b', -1], ['ab-c', 'abc', null]]) {
+  const cpu = new X.X86Cpu({ memBytes: 1 << 20 }), u8 = new Uint8Array(cpu.buf);
+  u8.set([0xb8, 0x77, 0, 0, 0, 0xc2, 8, 0], ENTRY);
+  u8.set(Buffer.from(a + '\0', 'latin1'), A); u8.set(Buffer.from(b + '\0', 'latin1'), B);
+  cpu.S[20] = TEB; cpu.dv.setUint32(TEB + 0xc4, 0x404, true);
+  X.installStringCompare(cpu, ENTRY, 'lstrcmpA');
+  cpu.S[4] = ESP; cpu.dv.setUint32(ESP, X.HALT, true); cpu.dv.setUint32(ESP + 4, A, true); cpu.dv.setUint32(ESP + 8, B, true);
+  cpu.run(ENTRY);
+  assert.strictEqual(cpu.S[0] | 0, want === null ? 0x77 : want, JSON.stringify(['lstrcmpA', a, b, cpu.S[0] | 0, want]));
+  n++;
+}
 console.log('strcmp accel ok:', n + 2, 'cases');

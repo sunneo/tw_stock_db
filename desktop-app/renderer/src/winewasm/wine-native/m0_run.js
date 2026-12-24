@@ -137,16 +137,19 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     }
     if (crtAccelDone.size >= 2) crtAccelScans = 512;
   }
-  // lstrcmpiA 快速路徑（預設開；WINE_STRCMP_ACCEL=0 關）：kernelbase 載入後登記一次。
+  // lstrcmpiA／lstrcmpA 快速路徑（預設開；WINE_STRCMP_ACCEL=0 關）：kernelbase 載入後登記一次。
   let strcmpDone = (opts.env && opts.env.WINE_STRCMP_ACCEL === '0') || process.env.WINE_STRCMP_ACCEL === '0', strcmpTick = 0;
   function tryStrcmpAccel() {
     if (strcmpDone || cpu === null || (strcmpTick++ & 63) !== 0) return;
     const m = ldrModules(cpu).find((x) => x.name === 'kernelbase.dll');
     if (!m) return;
-    const e = exportsOf(cpu, m.base).find((x) => x.name === 'lstrcmpiA');
+    const exps = exportsOf(cpu, m.base);
     strcmpDone = true;
-    console.log('ACCEL lstrcmpiA ' + (e ? '\u767b\u8a18 0x' + ((m.base + e.rva) >>> 0).toString(16) : '\u627e\u4e0d\u5230\u532f\u51fa'));
-    if (e) X.installStringCompare(cpu, (m.base + e.rva) >>> 0);
+    for (const name of ['lstrcmpiA', 'lstrcmpA']) {
+      const e = exps.find((x) => x.name === name);
+      console.log('ACCEL ' + name + ' ' + (e ? '\u767b\u8a18 0x' + ((m.base + e.rva) >>> 0).toString(16) : '\u627e\u4e0d\u5230\u532f\u51fa'));
+      if (e) X.installStringCompare(cpu, (m.base + e.rva) >>> 0, name);
+    }
   }
   function tryAlphaLoop() {
     if (alphaState !== 0 || cpu === null) return;
