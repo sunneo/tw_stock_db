@@ -268,11 +268,14 @@ function attach(cpu) {
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
+    const rec = globalThis.__faRasterRec;   // 錄製器（tools/raster-replay/recorder.js）只有預載時才存在
+    if (rec) rec.before(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
     let n = 0; const t0 = performance.now();
     try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
       if (op === MAGIC) stats.tris++; else if (op === BATCH_MAGIC) stats.batches++; else stats.pvVerts += n;
       if (op !== PV_MAGIC && n !== 0xFFFFFFFF) stats.pixels += n; stats.ms += performance.now() - t0; }
     catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); if (stats.errors === 1) console.error('raster_host: ' + stats.lastError); }
+    if (rec) rec.after(n);
     cpu.S[0] = n;
     return undefined;
   };
