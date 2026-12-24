@@ -7,6 +7,7 @@ const MAGIC = 0x46415253;   // 'SRAF'
 const FLAG_ADDR = 0x00f0119c;
 const PARAM_WORDS = 46;
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
+const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
 const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
@@ -285,6 +286,36 @@ function pv(buffer, base, paramPtr) {
 
 const stats = { tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null };
 
+/* ---- 顯示卡（預設關閉）：WINE_RASTER_GL=1 每次繪圖後讀回；=lazy 只在客體敲門（FLUSH_MAGIC）時讀回，需要轉接層配合 ---- */
+let gpu, gpuDraws = 0;
+function openGpu() {
+  const want = typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_GL;
+  if (!want || want === '0') return null;
+  try {
+    const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports });
+    stats.gl = r ? r.stats : 'WebGL2 不可用';
+    console.log('raster_host: ' + (r ? '顯示卡繪圖（' + r.mode + '）' + r.stats.renderer : 'WebGL2 不可用，用軟體'));
+    return r;
+  } catch (e) { stats.gl = String((e && e.message) || e); console.error('raster_host: 顯示卡初始化失敗，用軟體：' + stats.gl); return null; }
+}
+/* 回傳 null＝這次要走軟體（顯示卡畫面已讀回記憶體） */
+function gpuDraw(buffer, base, ptr, single) {
+  try {
+    const d = collect(buffer, base, ptr, single);
+    if (!d) return 0xFFFFFFFF;
+    if (gpu.draw(buffer, base, ptr, d, single)) {
+      // 前幾十次檢查 GL 錯誤（會同步等顯示卡，之後不查）
+      if (++gpuDraws <= 32) { const err = gpu.gl.getError(); if (err) throw new Error('WebGL 錯誤 0x' + err.toString(16)); }
+      stats.tris += d.nt; return 0;
+    }
+    gpu.flush(buffer, base); return null;
+  } catch (e) {
+    stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host: 顯示卡停用，改用軟體：' + stats.lastError);
+    try { gpu.flush(buffer, base); } catch (_) { /* 讀回也失敗：只能讓下一格重畫 */ }
+    gpu = null; return null;
+  }
+}
+
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
 function attach(cpu) {
   const flag = () => { if (cpu.dv && cpu.dv.byteLength > BATCH_FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); } };
@@ -292,14 +323,17 @@ function attach(cpu) {
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
   if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useKernel(cpu.memory);
+  if (gpu === undefined) gpu = openGpu();
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
+    if (vec === 0xfa && op === FLUSH_MAGIC) { if (gpu) { try { gpu.flush(cpu.dv.buffer, cpu.dv.byteOffset); } catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); gpu = null; } } cpu.S[0] = 1; return undefined; }
     if (vec !== 0xfa || (op !== MAGIC && op !== BATCH_MAGIC && op !== PV_MAGIC)) return oi(vec, c);
     const rec = globalThis.__faRasterRec;   // 錄製器（tools/raster-replay/recorder.js）只有預載時才存在
     if (rec) rec.before(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
     let n = 0; const t0 = performance.now();
-    try { n = (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
+    try { const g = gpu && op !== PV_MAGIC ? gpuDraw(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0, op === MAGIC) : null;
+      n = g !== null ? g : (op === BATCH_MAGIC ? batch : op === PV_MAGIC ? pv : draw)(cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
       if (op === MAGIC) stats.tris++; else if (op === BATCH_MAGIC) stats.batches++; else stats.pvVerts += n;
       if (op !== PV_MAGIC && n !== 0xFFFFFFFF) stats.pixels += n; stats.ms += performance.now() - t0; }
     catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); if (stats.errors === 1) console.error('raster_host: ' + stats.lastError); }

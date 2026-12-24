@@ -119,6 +119,7 @@ async function runConsole(msg, post) {
   // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
+  if (msg.env && msg.env.WINE_RASTER_GL) process.env.WINE_RASTER_GL = String(msg.env.WINE_RASTER_GL);   // ddraw 三角形改由顯示卡畫（預設關，見 raster_host.js）
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
   if (msg.env && msg.env.WINE_COOP_PTHREAD) process.env.WINE_COOP_PTHREAD = '1';
