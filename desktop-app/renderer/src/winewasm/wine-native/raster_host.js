@@ -301,7 +301,7 @@ function openGpu() {
     const list = process.env.WINE_RASTER_GL_FAST === undefined ? 'spec,zpos,hwtex' : process.env.WINE_RASTER_GL_FAST;
     const fast = Object.fromEntries(list.split(',').filter(Boolean).map((k) => [k, true]));
     const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports, fast });
-    if (r) r.strict = true;   // 轉接層自報會敲門之前，每次繪圖後照樣讀回
+    if (r) { r.strict = true; stats.glContext = r.gl; }   // 轉接層自報會敲門之前，每次繪圖後照樣讀回
     stats.gl = r ? r.stats : 'WebGL2 不可用';
     console.log('raster_host: ' + (r ? '顯示卡繪圖（' + r.mode + '）' + r.stats.renderer : 'WebGL2 不可用，用軟體'));
     return r;

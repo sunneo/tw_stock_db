@@ -4,7 +4,7 @@ const raster = require('../../raster_host.js');
 const assert = require('assert');
 module.exports.run = async () => {
   const W = 128, H = 96, FB = 0x100000, Z = 0x200000, TEX = 0x300000, VB = 0x400000, P = 0x500000, IB = 0x600000;
-  process.env.WINE_RASTER_GL = '1';
+  process.env.WINE_RASTER_GL = 'lazy';
   const buffer = new ArrayBuffer(0x01000000), dv = new DataView(buffer), ref = new ArrayBuffer(0x01000000), rv = new DataView(ref);
   const cpu = { dv, S: new Uint32Array(8), onInt: () => { throw new Error('不該走到'); } };
   raster.attach(cpu);
@@ -41,5 +41,27 @@ module.exports.run = async () => {
   const st = raster.stats.gl;
   assert.strictEqual(raster.stats.errors, 0, raster.stats.lastError);
   assert.ok(st.draws === 3 && big < 400 && zd < 400, JSON.stringify({ diff, big, zd, draws: st.draws }));
-  return { ok: true, diff, big, zd, renderer: st.renderer };
+
+  /* 直接呈現指令（轉接層自報 SYNC 後）：清除在顯示卡上做；弄丟內容後指令回 0、繪圖退回軟體、客體記憶體不被垃圾蓋掉 */
+  const hw2 = require('../../raster_host.js'); assert.strictEqual(hw2, raster);
+  const gp = 0x700000, gpArgs = (a) => a.forEach((x, i) => dv.setUint32(gp + i * 4, x >>> 0, true));
+  const cmd = (op, a) => { gpArgs(a); cpu.S[0] = op; cpu.S[3] = gp; cpu.onInt(0xfa, cpu); return cpu.S[0]; };
+  put(dv); put(rv);
+  assert.strictEqual(cmd(0x43415253, [1, FB, W, H, W * 2, 16, 0xF800, 0, 0, W, H]), 1);   // 清畫面
+  assert.strictEqual(dv.getUint16(FB, true), 0x0841, '清除不該寫客體記憶體');
+  assert.strictEqual(cmd(0x59415253, [FB, W * 2 * H, 1, 0]), 1);
+  assert.strictEqual(dv.getUint16(FB, true), 0xF800, '同步後讀得到清除結果');
+  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 0, '沒有人接手呈現就回 0');
+  let shown = 0; globalThis.__wineRasterPresent = (c) => { if (c) shown++; };
+  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 1); assert.strictEqual(shown, 1);
+  params(dv, 0); knock(0x42415253);
+  const lose = raster.stats.glContext.getExtension('WEBGL_lose_context'); lose.loseContext();
+  const before = new Uint8Array(buffer, FB, W * 2 * H).slice();
+  assert.strictEqual(cmd(0x59415253, [0, 0, 0, 0]), 0);
+  assert.deepStrictEqual(Array.from(new Uint8Array(buffer, FB, W * 2 * H)), Array.from(before), '內容遺失後客體記憶體不可被改');
+  for (let i = 0; i < W * H; i++) { dv.setUint16(FB + i * 2, 0x0841, true); rv.setUint16(FB + i * 2, 0x0841, true); dv.setFloat32(Z + i * 4, 1, true); rv.setFloat32(Z + i * 4, 1, true); }
+  assert.strictEqual(cmd(0x43415253, [1, FB, W, H, W * 2, 16, 0xF800, 0, 0, W, H]), 0, '清除改由客體做');
+  params(dv, 0); params(rv, 0); knock(0x42415253); raster.batch(ref, 0, P);
+  assert.deepStrictEqual(Array.from(new Uint16Array(buffer, FB, W * H)), Array.from(new Uint16Array(ref, FB, W * H)), '退回軟體後逐像素相同');
+  return { ok: true, diff, big, zd, renderer: st.renderer, fallback: 'context-loss OK' };
 };

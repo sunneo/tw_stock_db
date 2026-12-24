@@ -309,6 +309,7 @@ function createRenderer(opts) {
   function readColor(s, buffer, base, skip) {
     submit();
     const d = s.gpu; if (!d || skipRead(s)) return; s.gpu = null;
+    if (gl.isContextLost()) return;
     waitGpu(s.fbo);
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
@@ -357,6 +358,7 @@ function createRenderer(opts) {
   function readDepth(s, buffer, base, skip) {
     submit();
     const d = s.gpu; if (!d || skipRead(s)) return; s.gpu = null;
+    if (gl.isContextLost()) return;
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.packFbo);
