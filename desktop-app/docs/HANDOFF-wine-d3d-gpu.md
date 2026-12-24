@@ -9,7 +9,8 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 3
 - `raster_webgl.js`：畫面／深度／貼圖快取與影子比對同步；不支援或出錯退回軟體。
 - `tools/raster-replay/`：`recorder.js`（`node -r` 預載、`RASTER_REC=<資料夾>`）、`verify_sw.js`（軟體重播比雜湊）、`gl_main.js`（Electron：軟體與顯示卡逐格比對、量時間，`--mode=each|lazy --per-draw`）、`gen_synth.js`、兩個測試 `recorder.test.js`、`runtime_gl.test.js`。
 - electron 用 `/d/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe`（`ELECTRON_RUN_AS_NODE=1` 當 node）。
-已驗證僅合成場景（GT 720，D3D11）：色差超過 16 的像素各混色方式低於 0.3%；真遊戲畫面與速度尚未驗證。
+已驗證（魔法少年錄製 `.wine-work/out/d3dgpu/ft1/draws.bin`，2166 次繪圖、深度清除分格約 201 格）：軟體重播與當時畫面／深度雜湊零不符；顯示卡版比對 1.17 億像素，有差異 1.87%、色差超過 16 的 2041 個（0.0017%），零退回。GT 720（ANGLE D3D11）每格中位數／p90 毫秒：軟體 41.5／57.4；`lazy` 24.7／37.1（上傳 2.0、送出 0.5、讀回 21.1）；`each` 41.4／63.5（上傳 8.8、讀回 31.3，沒有比較快）。`lazy` 數字是重播模擬（只在客體寫緩衝處敲門）；客體只讀不寫的敲門（`present()` 每格讀畫面）在重播中由分段比對的讀回代替。
+未驗證：真遊戲開 `WINE_RASTER_GL` 跑（畫面與速度）；轉接層敲門尚未實作。
 
 ## 3. 轉接層建議改法（`ddraw_shim.c`，尚未改，由管理者排給第十二棒）
 理由：預設模式每次繪圖後都同步讀回畫面與深度，顯示卡要等畫完才回傳，一格有多少批就停多少次；宿主無法得知客體何時讀緩衝，只能由客體通知。改了之後才能用 `lazy`（只在客體要碰緩衝前讀回一次）。
@@ -22,10 +23,10 @@ static void gpu_sync(void){ if(FLUSH_HOSTFLAG==FLUSH_MAGIC) HOST_CALL(FLUSH_MAGI
 呼叫點（客體讀或寫畫面／深度緩衝之前）：`Surf_Lock`、`Surf_GetDC`、`Surf_Blt`（`BltFast` 走同一支；來源或目的）、`present()`、`Dev_Clear`、`dev_tri_raw` 中 `dev_tri_fast` 回 0 之後的通用迴圈、線與點的繪製、`dev_zbuf` 重新配置與 `Dev_Release` 的 `free_(zbuf)`、表面像素記憶體釋放前。`d3d6.inc` 是否有直接讀寫像素的路徑未查。漏一個呼叫點：lazy 模式畫面缺三角形或被舊內容蓋掉；預設模式不受影響。
 
 ## 4. 待辦
-1. 錄魔法少年（鎖 `.wine-work/SIM.lock`，與第十二棒輪流，一次一輪；早期看畫格，標題選單走錯就中止重跑）。腳本樣本：暫存資料夾的 `record.sh`（內容：`wine-w12-scripts/run.sh`＋`ft.sh` 的環境變數，加 `-r recorder.js`），輸出 `.wine-work/out/d3dgpu/`。
-2. `verify_sw.js` 證明軟體重播與當時一致。
-3. `gl_main.js` 比對與量測（每格毫秒：上傳、繪製、讀回分開；繪圖器名稱）。
-4. 真遊戲開 `WINE_RASTER_GL` 確認畫面（模擬器的 node 沒有 WebGL2，要在應用程式或瀏覽器的 worker 裡跑）。
+1. 轉接層加敲門（第 3 節，第十二棒），之後真遊戲用 `WINE_RASTER_GL=lazy` 驗證。
+2. 真遊戲開 `WINE_RASTER_GL=1` 確認畫面：模擬器的 node 沒有 WebGL2，要在應用程式或 Electron 畫面端的 worker 裡跑。
+3. 讀回仍占大宗（含等顯示卡畫完），可試 `PIXEL_PACK_BUFFER`＋`fenceSync` 或讓畫面直接呈現不經客體記憶體。
+重播工具用法：`electron gl_main.js <draws.bin> <輸出> --mode=lazy|each`；量測前取 `SIM.lock`。
 
 ## 5. 作法
 不改 `x86_jit.js`、`x86_subset.js`、`x86_sampler.js`、`ddraw_shim.c`、`d3d6.inc`；絕不讀、不提交 `desktop-app/builtin-secrets.json`；遊戲檔、錄製檔、貼圖、影片不提交；不安裝套件、不刪 `node_modules`；只停自己開的行程；腳本先寫成檔案再執行；只跑動到的測試；長工作放背景；每步提交並推送。

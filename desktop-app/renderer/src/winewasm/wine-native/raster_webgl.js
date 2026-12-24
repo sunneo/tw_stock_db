@@ -136,6 +136,8 @@ function createRenderer(opts) {
   const union = (r, x0, y0, x1, y1) => r ? [Math.min(r[0], x0), Math.min(r[1], y0), Math.max(r[2], x1), Math.max(r[3], y1)] : [x0, y0, x1, y1];
 
   function uploadColor(s, mem) {
+    if (mode === 'lazy' && !s.fresh && !s.stale) return;
+    s.stale = false;
     const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
     if (!rows) return;
     if (s.gpu) { readColor(s, mem.buffer, mem.byteOffset, rows); }   // 兩邊都寫過：先讀回顯示卡沒被蓋掉的部分
@@ -150,6 +152,8 @@ function createRenderer(opts) {
     stats.colorUploads++; stats.uploadRows += y1 - y0;
   }
   function uploadDepth(s, mem) {
+    if (mode === 'lazy' && !s.fresh && !s.stale) return;
+    s.stale = false;
     const rows = s.fresh ? [0, s.h] : diffRows(s, mem);
     if (!rows) return;
     if (s.gpu) readDepth(s, mem.buffer, mem.byteOffset, rows);
@@ -242,6 +246,7 @@ function createRenderer(opts) {
   }
 
   function flush(buffer, base, what) {
+    for (const map of [colors, depths]) for (const s of map.values()) s.stale = true;   // 敲門之後客體可能寫緩衝
     for (const s of colors.values()) if (s.gpu) readColor(s, buffer, base);
     if (what !== 'color') for (const s of depths.values()) if (s.gpu) readDepth(s, buffer, base);
   }
