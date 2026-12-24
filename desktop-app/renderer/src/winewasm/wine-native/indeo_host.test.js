@@ -33,5 +33,9 @@ if (process.argv[2]) {
   cpu = cpuOf(); const h = H.createIndeoHost(H.createIndeoSource(), (t) => said.push(t)); h.attach(cpu);
   assert(open(cpu, IV50) > 0, '開啟成功'); assert.strictEqual(open(cpu, 0x34357669), 0); assert(/iv54/.test(said[1]), '不支援的格式也說明');
   assert.strictEqual(h.stats.opens, 1);
+  // 使用者自己編的版本：尾端加一個自訂區段（內容合法、檢查碼不同），指定網址時可用，沒指定時要拒絕
+  const own = Buffer.concat([b, Buffer.from([0, 2, 1, 0x78])]); reply = () => ({ status: 200, response: own.buffer.slice(own.byteOffset, own.byteOffset + own.length) });
+  assert(H.createIndeoSource({ url: 'https://example.test/my.wasm' }).get() instanceof WebAssembly.Module, '自訂解碼器');
+  assert.throws(() => H.createIndeoSource().get(), /檢查碼不符/);
 }
 console.log('indeo_host.test OK' + (process.argv[2] ? '（含解碼器）' : ''));
