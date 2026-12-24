@@ -2179,6 +2179,59 @@
     return accel;
   }
 
+  // ---- kernel 字串比對 lstrcmpiA 快速路徑 ----
+  // 只回答「結果必然和 Wine 的地區排序相同」的情形，其餘一律交回原函式：
+  //   相同（ASCII 忽略大小寫逐位元組相等）→ 0；
+  //   第一個不同處兩邊都是英數字 → 依 數字<字母、字母序（主要權重就決定結果）；
+  //   一邊結束、另一邊在該處是英數字 → 短的小。
+  // 第一個不同處含標點（'-'、'\'' 有特殊排序）、任何高位元位元組、空指標、不可讀位址、
+  // 地區不是 zh／en／ja／ko／de／fr（部分地區有 ASCII 的合併字母規則）都不攔截。
+  const CMP_LANGS = new Set([0x04, 0x07, 0x09, 0x0c, 0x11, 0x12]);
+  function asciiCompareNoCase(u8, readable, a, b) {   // 回傳 -1／0／1，不能確定回傳 null
+    for (let i = 0; i < 65536; i++) {
+      if (!readable(a + i) || !readable(b + i)) return null;
+      const x = u8[a + i], y = u8[b + i];
+      if (x >= 0x80 || y >= 0x80) return null;
+      const fx = x >= 0x41 && x <= 0x5a ? x + 32 : x, fy = y >= 0x41 && y <= 0x5a ? y + 32 : y;
+      if (fx === fy) { if (x === 0) return 0; continue; }
+      const ax = (fx >= 0x30 && fx <= 0x39) || (fx >= 0x61 && fx <= 0x7a), ay = (fy >= 0x30 && fy <= 0x39) || (fy >= 0x61 && fy <= 0x7a);
+      if (ax && ay) return fx < fy ? -1 : 1;
+      if (x === 0 && ay) return -1;
+      if (y === 0 && ax) return 1;
+      return null;
+    }
+    return null;
+  }
+  // installStringCompare(cpu, entry)：entry＝kernelbase 匯出的 lstrcmpiA 位址（stdcall，2 個引數）。
+  function installStringCompare(cpu, entry) {
+    const u8 = new Uint8Array(cpu.buf), dv = cpu.dv, S = cpu.S, prot = cpu.prot, pp = cpu.pageProt;
+    const lo = 4096, hi = cpu.cacheBase - 3;
+    const readable = (x) => x >= lo && x < hi && (!pp || (prot[x >>> 12] & 1) !== 0);
+    const word = (x) => readable(x) && readable(x + 3);
+    const prev = cpu.accel;
+    const map = new Map(prev ? prev.map : []);
+    const stats = prev ? prev.stats : { hits: {}, declines: {}, skipped: [] };
+    stats.hits.lstrcmpiA = 0; stats.declines.lstrcmpiA = 0;
+    map.set(entry >>> 0, { name: 'lstrcmpiA', kind: 'strcmpi' });
+    const run = (eip) => {
+      const h = map.get(eip);
+      if (h.kind !== 'strcmpi') return prev.run(eip);
+      const esp = S[4] >>> 0, teb = S[20] >>> 0;
+      let r = null;
+      if (word(esp) && word(esp + 4) && word(esp + 8) && word(teb + 0xc4) && CMP_LANGS.has(dv.getUint32(teb + 0xc4, true) & 0x3ff)) {
+        r = asciiCompareNoCase(u8, readable, dv.getUint32(esp + 4, true), dv.getUint32(esp + 8, true));
+      }
+      if (r === null) { stats.declines.lstrcmpiA++; return -1; }
+      const ret = dv.getUint32(esp, true);
+      S[0] = r; S[4] = (esp + 12) | 0;
+      stats.hits.lstrcmpiA++;
+      return ret;
+    };
+    cpu.accel = { map, stats, run };
+    if (cpu.blocks && cpu.blocks.size && typeof cpu.flushCache === 'function') cpu.flushCache('strcmpi');   // 已翻譯的區塊可能內含原函式
+    return cpu.accel;
+  }
+
   // ---- user32 _create_alpha_bitmap 內層迴圈（M1_ACCEL，預設關閉；installAlphaLoop 才會登記）----
   // RVA（user32.dll，wspi-assets-wine 版本）：進入點 0x5cae0、迴圈頭 0x5cc90、迴圈出口 0x5cce0。
   // 指紋：進入點前 16 位元組、迴圈頭前 32 位元組、迴圈末段（cmp/jg）11 位元組；任一不符就整個不登記。
@@ -2205,6 +2258,7 @@
 
   return {
     installAlphaLoop, ALPHA_LOOP,
+    installStringCompare, asciiCompareNoCase,
     installAccel, ACCEL_NAMES,
     HALT, STATE_BYTES
 , MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,

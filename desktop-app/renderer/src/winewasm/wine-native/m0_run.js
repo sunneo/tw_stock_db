@@ -137,6 +137,17 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     }
     if (crtAccelDone.size >= 2) crtAccelScans = 512;
   }
+  // lstrcmpiA 快速路徑（預設開；WINE_STRCMP_ACCEL=0 關）：kernelbase 載入後登記一次。
+  let strcmpDone = (opts.env && opts.env.WINE_STRCMP_ACCEL === '0') || process.env.WINE_STRCMP_ACCEL === '0', strcmpTick = 0;
+  function tryStrcmpAccel() {
+    if (strcmpDone || cpu === null || (strcmpTick++ & 63) !== 0) return;
+    const m = ldrModules(cpu).find((x) => x.name === 'kernelbase.dll');
+    if (!m) return;
+    const e = exportsOf(cpu, m.base).find((x) => x.name === 'lstrcmpiA');
+    strcmpDone = true;
+    console.log('ACCEL lstrcmpiA ' + (e ? '\u767b\u8a18 0x' + ((m.base + e.rva) >>> 0).toString(16) : '\u627e\u4e0d\u5230\u532f\u51fa'));
+    if (e) X.installStringCompare(cpu, (m.base + e.rva) >>> 0);
+  }
   function tryAlphaLoop() {
     if (alphaState !== 0 || cpu === null) return;
     const u = ldrModules(cpu).find((m) => m.name === 'user32.dll');
@@ -500,6 +511,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // §2.163 協作式執行緒 yield 快照：阻塞等待逾時讓出時，排程器以此狀態重播同一個 syscall trap
     if (globalThis.__wineCoopRunning) globalThis.__coopTrap = { S: Int32Array.from(c.S), eip: vec === 0x2f ? UCALL : TRAP };
     if (vec === 0x2f) return unixCall(c);
+    if (!strcmpDone) tryStrcmpAccel();
     if (vec !== 0x2e) throw new Error('未預期的中斷 ' + vec.toString(16));
     if (process.env.WATCH) { const wa = +process.env.WATCH, cur = Buffer.from(new Uint8Array(memory.buffer, wa, 16)).toString('hex'); if (cur !== globalThis.__watchPrev) { console.log('WATCH', '0x' + (c.S[0] >>> 0).toString(16), sys.byNum.get(c.S[0] >>> 0), 'prev:', globalThis.__lastName, cur); globalThis.__watchPrev = cur; } }
     const esp = c.S[4] >>> 0;
