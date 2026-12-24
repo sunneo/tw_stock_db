@@ -158,7 +158,8 @@
                 try { const r = this.be.writeFile(p, v.data, v.base, force); if (r.ok) { out.written++; this.dirtyBytes -= v.data.length; this.ov.delete(p); this.statCache.set(p, { kind: 'file', size: r.size, mtime: r.mtime }); this.blocks.forEach((_, k) => { if (k.startsWith(p + '|')) this.blocks.delete(k); }); this.listCache.delete(parentOf(p)); } else out.conflicts.push(p); }
                 catch (e) { out.errors.push(p + ': ' + (e && e.message || e)); }
             }
-            for (const [p, v] of dels) {
+            // 改名＝寫新檔＋刪舊檔：有寫入沒成功就先不刪，留到下次一起送
+            if (!(out.conflicts.length || out.errors.length)) for (const [p, v] of dels) {
                 try {
                     const cur = this.be.stat(p); if (!cur) { this.ov.delete(p); continue; }
                     if (!force && v.base && (cur.size !== v.base.size || cur.mtime !== v.base.mtime)) { out.conflicts.push(p); continue; }

@@ -1,4 +1,5 @@
 'use strict';
+const { rangeCheck } = require('../opt_registry.js');
 /* ddraw 轉接層的三角形由宿主繪製（客體每像素要跑數百個指令，宿主直接畫快兩個數量級，不需顯示卡）。
  * 開關：attach 在客體位址 0x00f0119c 寫魔數；轉接層看到才改用本檔。
  * 敲門：int 0xfa，eax=魔數 ebx=參數區位址；回傳 eax=通過深度測試的像素數。
@@ -13,6 +14,8 @@ const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415
 const BLIT_MAGIC = 0x58415253;   // 'SRAX'
 const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
 const BATCH_FLAG_ADDR = 0x00f011a0;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
+// 畫面呈現的 565→X8R8G8B8 整面展開（優化項目 draw.present565）：int 0xfa，eax=魔數 ebx=參數區[來源,來源步距,目的,寬,高]；回傳 eax=1 表示做了
+const CONV_MAGIC = 0x45415253, CONV_FLAG_ADDR = 0x00f011b4;   // 'SRAE'
 const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標，不可共用（曾經蓋掉它，影片就不播）
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
@@ -365,13 +368,43 @@ function command(op, buffer, base, ptr) {
 }
 
 /** 掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
+let conv = null;
+function useConv(memory) {
+  conv = null;
+  try { if (memory) conv = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(require('./conv565_kernel.js')), (c) => c.charCodeAt(0))), { env: { memory } }).exports.conv565; } catch (e) { stats.convError = String(e && e.message || e); }
+  return !!conv;
+}
+// 目的範圍：Wine 的資料堆整片帶執行權限（rangeCheck 寫入時會一律拒絕），這裡改看「可寫」與「沒有已知的自我修改頁」；
+// 若該處真的有翻譯過的區塊，分派器每次進入前比對原始位元組，仍會發現。
+function writeCheck(cpu, addr, bytes) {
+  const why = rangeCheck(cpu, addr, bytes, false);
+  if (why) return why;
+  for (let p = addr >>> 12, last = (addr + bytes - 1) >>> 12; p <= last; p++) {
+    if (cpu.pageProt && !(cpu.prot[p] & 2)) return 'prot';
+    if (cpu.smcPages && cpu.smcPages.has(p)) return 'code';
+  }
+  return null;
+}
+// 回傳字串＝退回原因（客體照原迴圈做），null＝已做
+function present565(cpu, q) {
+  if (!conv) return 'no-kernel';
+  const dv = cpu.dv, src = dv.getUint32(q, true), pitch = dv.getUint32(q + 4, true), dst = dv.getUint32(q + 8, true), w = dv.getUint32(q + 12, true), h = dv.getUint32(q + 16, true);
+  if (!w || !h || w > 8192 || h > 8192) return 'size';
+  const why = rangeCheck(cpu, src, (h - 1) * pitch + w * 2, false) || writeCheck(cpu, dst, w * h * 4);
+  if (why) return why;
+  conv(src, pitch, dst, w, h);
+  return null;
+}
 function attach(cpu) {
   const flag = () => {
     if (!cpu.dv || cpu.dv.byteLength <= WHY_FLAG_ADDR + 4) return;
     cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true);
     cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true);   // 轉接層看到 FLUSH 旗標才敲 SRAY 等指令
+    if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true);
     if (gpu) gpu.strict = cpu.dv.getUint32(SYNC_FLAG_ADDR, true) !== SYNC_MAGIC;   // 舊轉接層不會敲門：每次繪圖後讀回
   };
+  if (cpu.opt && !cpu.faPresentReg) { cpu.faPresentReg = true; cpu.opt.register({ id: 'draw.present565', kind: 'draw', site: 'hostcall', example: 'patterns/scene3d_overlay2d' }); }
+  if (cpu.memory && cpu.dv && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useConv(cpu.memory);
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
@@ -380,6 +413,15 @@ function attach(cpu) {
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
+    if (vec === 0xfa && op === CONV_MAGIC) {
+      let done = 0;
+      if (!cpu.opt || cpu.opt.enabled('draw.present565')) {
+        const why = present565(cpu, cpu.S[3] >>> 0);
+        if (why) { if (cpu.opt) cpu.opt.fallback('draw.present565', why); }
+        else { done = 1; if (cpu.opt) cpu.opt.hit('draw.present565', 1, 0); }
+      }
+      cpu.S[0] = done; return undefined;
+    }
     if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC)) {
       let r = 0;
       if (gpu) {
@@ -411,4 +453,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); if (globalThis.__wineRasterTick) globalThis.__wineRasterTick(stats); return rs(eip, budget); };
 }
 
-module.exports = { attach, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

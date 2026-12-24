@@ -487,7 +487,8 @@ async function runConsole(msg, post) {
   }
   const lacking = missingDlls(exeName, msg.exe, findDll), dllWatch = new DllWatch(overlays[0], (n) => !!findDll(n)); let sawWindow = false;
   if (lacking.length) post({ type: 'stderr', text: '[wine] 找不到 DLL，程式無法啟動：' + lacking.map((x) => x.dll + '（' + x.by + ' 需要）').join('、') + '\n[wine] 內建的 DLL 缺少時，請更新 Wine 資產；程式自己的 DLL 請放在 exe 旁邊\n' });
-  const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
+  let statAt = 0;   // WINE_MOUNT_STATS=1：執行中每 10 秒也送一次統計（不印文字），被中斷的程式才量得到
+  const tickAll = () => { if (msg.env && String(msg.env.WINE_MOUNT_STATS) === '1' && Date.now() - statAt > 10000) { statAt = Date.now(); reportMounts(mounts, [], post, { env: {} }); } for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
   if (syncers.length) overlays.onHostClose = tickAll;
   if (msg.overlayImport) {
     try {
