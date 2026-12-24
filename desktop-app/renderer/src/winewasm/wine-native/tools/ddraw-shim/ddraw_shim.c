@@ -178,6 +178,7 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #define PRESENT_MAGIC 0x50415253u /* 'SRAP' */
 #define DISCARD_MAGIC 0x44415253u /* 'SRAD' */
 #define SYNC_MAGIC 0x434e5953u    /* 'SYNC'：轉接層自報會敲門 */
+#define BLIT_MAGIC 0x58415253u    /* 'SRAX'：縮放／色鍵搬移 */
 #ifndef GPU_HOSTFLAG
 #define GPU_HOSTFLAG (*(volatile DWORD*)0x00f011a4)
 #define GPU_ANNOUNCE() (*(volatile DWORD*)0x00f011a8=SYNC_MAGIC)
@@ -185,7 +186,7 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #ifndef GPU_ANNOUNCE
 #define GPU_ANNOUNCE() ((void)0)
 #endif
-static DWORD g_gp[12];
+static DWORD g_gp[18];
 static int gpu_on(void){ return GPU_HOSTFLAG==FLUSH_MAGIC; }
 /* why＝呼叫端函式名：宿主按它統計每個同步點造成幾次讀回 */
 static void gpu_flush_(const void*p,DWORD len,DWORD coloronly,const char*why){ if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; g_gp[3]=(DWORD)why; HOST_CALL(FLUSH_MAGIC,g_gp); }
@@ -207,6 +208,15 @@ static int gpu_copy(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD dx,DWORD dy,
     g_gp[6]=sx; g_gp[7]=sy; g_gp[8]=dx; g_gp[9]=dy; g_gp[10]=w; g_gp[11]=h;
     if(HOST_CALL(COPY_MAGIC,g_gp)==1)return 1; }
   gpu_sync(src); gpu_sync(dst); return 0; }
+
+/* 縮放或帶來源色鍵的搬移交給顯示卡。回 1＝做好了；0＝呼叫端照舊（要自己同步） */
+static int gpu_blit(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD sw,DWORD sh,DWORD dx,DWORD dy,DWORD dw,DWORD dh,int keyed){
+  if(!gpu_on()||src==dst||src->bpp!=dst->bpp||(src->bpp!=16&&src->bpp!=32)||!src->pixels||!dst->pixels)return 0;
+  g_gp[0]=(DWORD)src->pixels; g_gp[1]=src->w; g_gp[2]=src->h; g_gp[3]=src->pitch;
+  g_gp[4]=(DWORD)dst->pixels; g_gp[5]=dst->w; g_gp[6]=dst->h; g_gp[7]=dst->pitch; g_gp[8]=src->bpp;
+  g_gp[9]=sx; g_gp[10]=sy; g_gp[11]=sw; g_gp[12]=sh; g_gp[13]=dx; g_gp[14]=dy; g_gp[15]=dw; g_gp[16]=dh;
+  g_gp[17]=keyed?(src->bpp==16?(src->key_src&0xFFFF):src->key_src):0xFFFFFFFFu;
+  return HOST_CALL(BLIT_MAGIC,g_gp)==1; }
 
 /* ---- 16 位元表面的像素記憶體改用 565 點陣區：GetDC 直接交出裝置內容，不必整張轉換 ---- */
 #define SURF_GUARD 262144
@@ -935,6 +945,7 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
   dg_cmd_n[(keysrc||keydst)?2:1]++; dg_cmd_px[(keysrc||keydst)?2:1]+=dw*dh;
   if(!keysrc&&!keydst&&dw==sw&&dh==sh&&s!=ss){
     if(gpu_copy(ss,s,sx,sy,dx,dy,dw,dh))dh=0; }   /* 顯示卡搬好了，下面的記憶體迴圈不跑 */
+  else if(!keydst&&gpu_blit(ss,s,sx,sy,sw,sh,dx,dy,dw,dh,keysrc))dh=0;
   else { gpu_sync(ss); gpu_sync(s); }
   for(y=0;y<dh;y++){ DWORD yy=dy+y; if(yy>=s->h)break;
     DWORD srcy=sy+(sh?y*sh/dh:0); if(srcy>=ss->h)break;

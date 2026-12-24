@@ -10,6 +10,7 @@ const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：�
 const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
 /* 直接呈現（只有轉接層在 SYNC_FLAG_ADDR 自報 SYNC_MAGIC 時可用）：清除、表面搬移、呈現、丟棄。回 1＝宿主做完，0＝客體自己做 */
 const CLEAR_MAGIC = 0x43415253, COPY_MAGIC = 0x4b415253, PRESENT_MAGIC = 0x50415253, DISCARD_MAGIC = 0x44415253;   // 'SRAC'、'SRAK'、'SRAP'、'SRAD'
+const BLIT_MAGIC = 0x58415253;   // 'SRAX'
 const SYNC_MAGIC = 0x434e5953, SYNC_FLAG_ADDR = 0x00f011a8;   // 'SYNC'
 const BATCH_FLAG_ADDR = 0x00f011a0;
 const FLUSH_FLAG_ADDR = 0x00f011a4;   // 另設旗標：新轉接層遇到不懂整批的舊宿主時走舊路
@@ -330,9 +331,14 @@ function gpuDraw(buffer, base, ptr, single) {
  * SRAC 0 種類(1 畫面 2 深度) 1 位址 2 寬 3 高 4 pitch 5 bpp 6 值（畫面原始像素；深度浮點位元） 7..10 矩形 x0 y0 x1 y1
  * SRAK 0 來源 1 目的 2 寬 3 高 4 pitch 5 bpp 6..11 sx sy dx dy 寬 高
  * SRAP 0 位址 1 寬 2 高 3 pitch 4 bpp 5..8 目的地 x y 寬 高（螢幕座標） 9 目的視窗 hwnd
- * SRAD 0 位址 1 長度 */
+ * SRAD 0 位址 1 長度
+ * SRAX（縮放／色鍵搬移）0..3 來源位址 寬 高 pitch 4..7 目的同上 8 bpp 9..12 來源矩形 13..16 目的矩形（x y 寬 高） 17 色鍵（-1＝無） */
 function command(op, buffer, base, ptr) {
-  const p = new Int32Array(buffer, base + ptr, 12), u = (i) => p[i] >>> 0;
+  const p = new Int32Array(buffer, base + ptr, op === BLIT_MAGIC ? 18 : 12), u = (i) => p[i] >>> 0;
+  if (op === BLIT_MAGIC) {
+    const surf = (i) => ({ addr: u(i), w: p[i + 1], h: p[i + 2], pitch: p[i + 3] });
+    return gpu.blit(buffer, base, surf(0), surf(4), p[8], [p[9], p[10], p[11], p[12]], [p[13], p[14], p[15], p[16]], p[17]) ? 1 : 0;
+  }
   if (op === FLUSH_MAGIC) {
     const g = gpu.stats, n = g.colorReads + g.zReads;
     gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1));
@@ -371,7 +377,7 @@ function attach(cpu) {
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;
-    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC)) {
+    if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC)) {
       let r = 0;
       if (gpu) {
         try { r = command(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); if (gpu.gl.isContextLost()) throw new Error('WebGL 內容遺失'); }

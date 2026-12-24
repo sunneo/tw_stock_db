@@ -127,6 +127,27 @@ const Z_DOWN_FS = `#version 300 es
 precision highp float; precision highp int; uniform highp sampler2D uSrc; out vec4 o;
 void main(){ uint b=floatBitsToUint(texelFetch(uSrc,ivec2(gl_FragCoord.xy),0).r); o=vec4(float(b&255u),float((b>>8)&255u),float((b>>16)&255u),float(b>>24))/255.0; }`;
 
+/* 縮放／色鍵搬移：取樣公式與 ddraw 轉接層的記憶體迴圈相同（16 位元用 16.16 定點步進，32 位元用整數除法） */
+const BLIT_FS = `#version 300 es
+precision highp float; precision highp int; uniform highp sampler2D uSrc;
+uniform ivec4 uS; uniform ivec4 uD; uniform int uKey; uniform bool u16; out vec4 o;
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy)-uD.xy;
+  uint x = u16 ? (uint(p.x)*((uint(uS.z)<<16)/uint(uD.z)))>>16 : uint(p.x)*uint(uS.z)/uint(uD.z);
+  uint y = uint(p.y)*uint(uS.w)/uint(uD.w);
+  o=texelFetch(uSrc,uS.xy+ivec2(int(x),int(y)),0);
+  if(uKey>=0){
+    ivec3 c=ivec3(o.rgb*(u16?vec3(31.0,63.0,31.0):vec3(255.0))+0.5);
+    int v = u16 ? (c.r<<11)|(c.g<<5)|c.b : (c.b<<16)|(c.g<<8)|c.r;
+    if(v==uKey && (u16 || o.a==0.0)) discard;
+  }
+}`;
+
+/* 32 位元表面貼到畫布：貼圖裡 B 在紅色通道，要換回來；畫布上下顛倒 */
+const SWAP_FS = `#version 300 es
+precision highp float; uniform highp sampler2D uSrc; out vec4 o;
+void main(){ o=vec4(texelFetch(uSrc,ivec2(int(gl_FragCoord.x),textureSize(uSrc,0).y-1-int(gl_FragCoord.y)),0).bgr,1.0); }`;
+
 function createRenderer(opts) {
   const host = opts.host || require('./raster_host.js');
   const gl = opts.gl || (opts.canvas || (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(16, 16) : null))
@@ -553,7 +574,7 @@ function createRenderer(opts) {
     const r = clearRect(c, new Uint8Array(buffer, base), rect, uploadColor);
     if (r) {
       if (bpp === 16) gl.clearColor((value >>> 11) / 31, ((value >>> 5) & 63) / 63, (value & 31) / 31, 1);
-      else gl.clearColor(((value >>> 16) & 255) / 255, ((value >>> 8) & 255) / 255, (value & 255) / 255, (value >>> 24) / 255);
+      else gl.clearColor((value & 255) / 255, ((value >>> 8) & 255) / 255, ((value >>> 16) & 255) / 255, (value >>> 24) / 255);   // 32 位元貼圖照記憶體順序（B 在紅色通道）
       gl.clear(gl.COLOR_BUFFER_BIT); c.gpu = union(c.gpu, ...r); gl.disable(gl.SCISSOR_TEST);
     }
     lastColor = c; stats.colorClears++; return true;
@@ -579,9 +600,46 @@ function createRenderer(opts) {
     gl.blitFramebuffer(sx, sy, sx + cw, sy + ch, dx, dy, dx + cw, dy + ch, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     b.gpu = union(b.gpu, dx, dy, dx + cw, dy + ch); stats.copies++; return true;
   }
+  /** 兩個表面間搬矩形，可縮放、可帶來源色鍵（key<0＝無）。目的地不在顯示卡上回 false（留在記憶體做比較省）。
+   *  矩形要整個落在表面內。32 位元色鍵只處理高位元組為 0 的鍵值（客體是整個 32 位元比對）。 */
+  let blitProg = null;
+  function blit(buffer, base, s, d, bpp, sr, dr, key) {
+    const [sx, sy, sw, sh] = sr, [dx, dy, dw, dh] = dr;
+    if (gl.isContextLost() || (bpp !== 16 && bpp !== 32) || s.addr === d.addr) return false;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx + sw > s.w || sy + sh > s.h || dx + dw > d.w || dy + dh > d.h) return false;
+    if (sw > 4096 || dw > 4096 || sh > 4096 || dh > 4096 || (key >= 0 && key > (bpp === 16 ? 0xffff : 0xffffff))) return false;
+    for (const t of [s, d]) if (t.pitch <= 0 || (t.pitch & 3) || t.pitch < t.w * (bpp >>> 3) || t.w > maxTex || t.h > maxTex) return false;
+    const dk = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
+    if (!dk || dk.h < d.h) return false;
+    const mem = new Uint8Array(buffer, base);
+    const a = colorSurface(buffer, base, s.addr, s.w, s.h, s.pitch, bpp);
+    const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
+    if (!b) return false;   // 來源與目的記憶體重疊，目的地剛被讀回丟棄
+    if (!a.gpu) a.stale = true;   // 純客體內容的來源：每次比對影子，客體直接寫的像素不會漏
+    uploadColor(a, mem); uploadColor(b, mem); submit();
+    if (!blitProg) blitProg = program(QUAD_VS, BLIT_FS);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo);
+    gl.viewport(0, 0, b.w, b.h); gl.enable(gl.SCISSOR_TEST); gl.scissor(dx, dy, dw, dh);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
+    gl.useProgram(blitProg.p); gl.bindVertexArray(emptyVao);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a.tex); gl.uniform1i(blitProg.u.uSrc, 0);
+    gl.uniform4i(blitProg.u.uS, sx, sy, sw, sh); gl.uniform4i(blitProg.u.uD, dx, dy, dw, dh);
+    gl.uniform1i(blitProg.u.uKey, key); gl.uniform1i(blitProg.u.u16, bpp === 16 ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
+    b.gpu = union(b.gpu, dx, dy, dx + dw, dy + dh); lastColor = b; stats.blits = (stats.blits || 0) + 1; return true;
+  }
+  let swapProg = null;
   function blitToCanvas(c) {
     submit();
     if (gl.canvas.width !== c.w || gl.canvas.height !== c.h) { gl.canvas.width = c.w; gl.canvas.height = c.h; }
+    if (c.bpp === 32) {
+      if (!swapProg) swapProg = program(QUAD_VS, SWAP_FS);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, c.w, c.h);
+      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
+      gl.useProgram(swapProg.p); gl.bindVertexArray(emptyVao);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, c.tex); gl.uniform1i(swapProg.u.uSrc, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3); return;
+    }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, c.fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, c.w, c.h, 0, c.h, c.w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   }
@@ -596,7 +654,7 @@ function createRenderer(opts) {
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
   function present() { if (lastColor) blitToCanvas(lastColor); }
 
-  const api = { draw, flush, present, presentSurface, clearColor, clearDepth, copy, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
+  const api = { draw, flush, present, presentSurface, clearColor, clearDepth, copy, blit, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
   return api;
 }
 

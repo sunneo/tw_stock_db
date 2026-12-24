@@ -54,6 +54,40 @@ module.exports.run = async () => {
   assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 0, '沒有人接手呈現就回 0');
   let shown = 0; globalThis.__wineRasterPresent = (c) => { if (c) shown++; };
   assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 1); assert.strictEqual(shown, 1);
+  /* 縮放／色鍵搬移（SRAX）：逐像素比對轉接層記憶體迴圈的取樣公式 */
+  let blits = 0;
+  for (const bpp of [16, 32]) {
+    const B = bpp / 8, SRC = 0x800000, DST = 0x900000, SW = 64, SH = 48, DW = 160, DH = 100;
+    const get = (a) => bpp === 16 ? dv.getUint16(a, true) : dv.getUint32(a, true);
+    const set = (a, v) => bpp === 16 ? dv.setUint16(a, v, true) : dv.setUint32(a, v, true);
+    const KEY = bpp === 16 ? 0xF81F : 0x00FF00FF;
+    for (let i = 0; i < SW * SH; i++) set(SRC + i * B, i % 7 === 3 ? KEY : ((i * 2654435761) >>> (bpp === 16 ? 16 : 8)));
+    const want = new Array(DW * DH).fill(bpp === 16 ? 0x0841 : 0x00102030);
+    for (let i = 0; i < DW * DH; i++) set(DST + i * B, want[i]);
+    assert.strictEqual(cmd(0x43415253, [1, DST, DW, DH, DW * B, bpp, want[0], 0, 0, DW, 1]), 1);   // 讓目的地在顯示卡上
+    for (const [sx, sy, sw, sh, dx, dy, dw, dh, key] of [
+      [0, 0, 64, 48, 0, 0, 128, 96, -1], [0, 0, 64, 48, 3, 1, 150, 97, -1], [5, 7, 40, 30, 20, 10, 40, 30, KEY], [1, 2, 60, 40, 7, 3, 101, 77, KEY], [0, 0, 64, 48, 10, 5, 33, 21, -1]]) {
+      assert.strictEqual(cmd(0x58415253, [SRC, SW, SH, SW * B, DST, DW, DH, DW * B, bpp, sx, sy, sw, sh, dx, dy, dw, dh, key]), 1); blits++;
+      const step = Math.floor(sw * 65536 / dw);
+      for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+        const u = bpp === 16 ? Math.floor(x * step / 65536) : Math.floor(x * sw / dw), v = get(SRC + ((sy + Math.floor(y * sh / dh)) * SW + sx + u) * B);
+        if (key < 0 || v !== key) want[(dy + y) * DW + dx + x] = v;
+      }
+    }
+    assert.strictEqual(cmd(0x59415253, [DST, DW * B * DH, 1, 0]), 1);
+    let bad = 0; for (let i = 0; i < DW * DH; i++) if (get(DST + i * B) !== want[i]) bad++;
+    const ex = []; for (let i = 0; i < DW * DH && ex.length < 5; i++) if (get(DST + i * B) !== want[i]) ex.push([i % DW, (i / DW) | 0, get(DST + i * B).toString(16), want[i].toString(16)]);
+    assert.strictEqual(bad, 0, JSON.stringify(ex) + bpp + ' 位元搬移與記憶體迴圈不同像素數 ' + bad);
+  }
+  /* 32 位元呈現到畫布：紅藍與上下都要正確 */
+  { const S = 0xA00000, w = 16, h = 8;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) dv.setUint32(S + (y * w + x) * 4, y < 4 ? 0x00C02010 : 0x001020C0, true);
+    assert.strictEqual(cmd(0x43415253, [1, S, w, h, w * 4, 32, 0x00C02010, 0, 0, w, 4]), 1);
+    let px = null; globalThis.__wineRasterPresent = (c) => { if (c) { const g = raster.stats.glContext, o = new Uint8Array(8); g.readPixels(0, c.height - 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, o.subarray(0, 4)); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, o.subarray(4)); px = Array.from(o); } };
+    assert.strictEqual(cmd(0x50415253, [S, w, h, w * 4, 32, 0, 0, w, h]), 1);
+    assert.deepStrictEqual(px, [0xC0, 0x20, 0x10, 255, 0x10, 0x20, 0xC0, 255], '32 位元呈現 ' + px);
+    globalThis.__wineRasterPresent = (c) => { if (c) shown++; };
+  }
   params(dv, 0); knock(0x42415253);
   const lose = raster.stats.glContext.getExtension('WEBGL_lose_context'); lose.loseContext();
   const before = new Uint8Array(buffer, FB, W * 2 * H).slice();
@@ -63,5 +97,5 @@ module.exports.run = async () => {
   assert.strictEqual(cmd(0x43415253, [1, FB, W, H, W * 2, 16, 0xF800, 0, 0, W, H]), 0, '清除改由客體做');
   params(dv, 0); params(rv, 0); knock(0x42415253); raster.batch(ref, 0, P);
   assert.deepStrictEqual(Array.from(new Uint16Array(buffer, FB, W * H)), Array.from(new Uint16Array(ref, FB, W * H)), '退回軟體後逐像素相同');
-  return { ok: true, diff, big, zd, renderer: st.renderer, fallback: 'context-loss OK' };
+  return { ok: true, diff, big, zd, blits, renderer: st.renderer, fallback: 'context-loss OK' };
 };
