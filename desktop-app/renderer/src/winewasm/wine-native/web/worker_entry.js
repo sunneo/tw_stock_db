@@ -477,9 +477,9 @@ async function runConsole(msg, post) {
     const root = '/tmp/wineprefix/drive_c', c = new CowSync({ fs, cowDir: root, store: cSaved.store, base: '/drive_c', provider: cSaved.ov.provider, whiteouts: cSaved.ov.whiteouts,
       onUnsaved: (rel, bytes, why, again) => { if (!again) post({ type: 'stderr', text: '[wine] C 槽的 ' + (rel || '\\') + ' 沒有保存：' + why + '\n' }); } });
     for (const d of fs.__dirs(root + '/')) c.done.set('d:' + d.slice(root.length + 1), 1);   // 宿主自己建的空資料夾不存
-    const poll = c.poll.bind(c); c.poll = () => {   // 登錄檔跟著同一個節流
+    const poll = c.poll.bind(c); c.poll = (busy) => {   // 登錄檔跟著同一個節流
       if (cSaved.reg.dirty) { cSaved.reg.dirty = false; try { cSaved.store.replaceSync('/registry.json', new TextEncoder().encode(JSON.stringify(cSaved.reg))); } catch (e) { cSaved.reg.dirty = true; throw e; } }
-      const r = poll(); if (cSaved.store.dirtyCount()) cSaved.store.flush({ force: true }); return r; };   // 只有持有鎖的這一個在寫，沒有外部修改可保護
+      const r = poll(busy); if (cSaved.store.dirtyCount()) cSaved.store.flush({ force: true }); return r; };   // 只有持有鎖的這一個在寫，沒有外部修改可保護
     syncers.push(c);
   }
   const tickAll = () => { for (const s of syncers) { try { s.tick(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } } };
