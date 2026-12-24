@@ -19,14 +19,17 @@ async function run(opt) {
   if (!gr) throw new Error('沒有 WebGL2');
   const R = { renderer: gr.stats.renderer, mode: opt.mode, kernel: !!raster.stats.kernel, draws: 0, frames: 0, rejected: 0, comparedPx: 0, diffPx: 0, bigDiffPx: 0, maxDiff: 0, worstFrame: null, byState: {} };
   const swMs = [], glMs = [], upMs = [], drMs = [], rdMs = [], readsPerFrame = [], drawsPerFrame = [];
-  let f = null, pngs = 0;
+  let f = null, pngs = 0, tm = null;
+  const endTiming = () => {
+    if (!tm) return;
+    const s = snap();
+    swMs.push(tm.sw); glMs.push(tm.gl); upMs.push(s.up - tm.s.up); drMs.push(s.dr - tm.s.dr); rdMs.push(s.rd - tm.s.rd); readsPerFrame.push(s.n - tm.s.n); drawsPerFrame.push(tm.draws); tm = null;
+  };
   const bufs = () => hw.buffer;
   const snap = () => ({ up: gr.stats.uploadMs, dr: gr.stats.drawMs, rd: gr.stats.readMs, n: gr.stats.colorReads + gr.stats.zReads });
   function endFrame() {
     if (!f) return;
-    let t = performance.now(); gr.flush(bufs(), 0, 'color'); f.gl += performance.now() - t;
-    const s = snap();
-    swMs.push(f.sw); glMs.push(f.gl); upMs.push(s.up - f.s.up); drMs.push(s.dr - f.s.dr); rdMs.push(s.rd - f.s.rd); readsPerFrame.push(s.n - f.s.n); drawsPerFrame.push(f.draws);
+    let t = performance.now(); gr.flush(bufs(), 0, 'color'); if (tm) tm.gl += performance.now() - t;
     for (const [key, t2] of f.targets) {
       const a = sw.surface('fb', t2.id, t2.row), b = hw.surface('fb', t2.id, t2.row), n = t2.w * t2.h;
       let diff = 0, big = 0, max = 0;
@@ -54,25 +57,27 @@ async function run(opt) {
   for (const { head, data } of records(opt.file)) {
     if (head.k !== 'draw') {
       const boundary = head.k === 'burst' || ((head.k === 'z' || head.k === 'fb') && !head.full && head.rows > 200);   // 整張改寫＝換格
-      if (boundary) endFrame();
+      if (boundary) endFrame();   // 比對段：整張改寫前先比一次
+      if (head.k === 'burst' || (head.k === 'z' && !head.full && head.rows > 200)) endTiming();   // 計時的一格：深度清除或新的一段
       if (head.k === 'tex') { sw.apply(head, data); hw.apply(head, data); continue; }
       if (head.k === 'burst') continue;
       /* 客體寫緩衝＝遊戲 Lock／Blt／Clear：真實接法要先敲門讓顯示卡讀回 */
-      const t = performance.now(); gr.flush(bufs(), 0, head.k === 'fb' ? 'color' : undefined); if (f) f.gl += performance.now() - t;
+      const t = performance.now(); gr.flush(bufs(), 0, head.k === 'fb' ? 'color' : undefined); if (tm) tm.gl += performance.now() - t;
       sw.apply(head, data); hw.apply(head, data); continue;
     }
     if (opt.maxFrames && R.frames >= opt.maxFrames) break;
     const a = sw.place(head, data), b = hw.place(head, data);
-    if (!f) f = { sw: 0, gl: 0, s: snap(), targets: new Map(), draws: 0 };
+    if (!f) f = { targets: new Map() };
+    if (!tm) tm = { sw: 0, gl: 0, s: snap(), draws: 0 };
     let t = performance.now();
     if (a.batch) raster.batch(sw.buffer, 0, a.ptr); else raster.draw(sw.buffer, 0, a.ptr);
-    f.sw += performance.now() - t;
+    tm.sw += performance.now() - t;
     t = performance.now();
     const d = raster.collect(hw.buffer, 0, b.ptr, !b.batch);
     if (d && gr.draw(hw.buffer, 0, b.ptr, d, !b.batch) === null) { R.rejected++; gr.flush(hw.buffer, 0); if (b.batch) raster.batch(hw.buffer, 0, b.ptr); else raster.draw(hw.buffer, 0, b.ptr); }
-    f.gl += performance.now() - t;
+    tm.gl += performance.now() - t;
     const p = b.p, id = head.p[0];
-    f.targets.set(id.toString(16), { id, row: p[1], bpp: p[2], w: p[42], h: head.h }); f.draws++;
+    f.targets.set(id.toString(16), { id, row: p[1], bpp: p[2], w: p[42], h: head.h }); tm.draws++;
     R.draws++;
     if (opt.perDraw) {
       gr.flush(hw.buffer, 0);
@@ -86,7 +91,7 @@ async function run(opt) {
       if (p[3]) { const za = sw.surface('z', head.p[3], p[42] * 4), zb = hw.surface('z', head.p[3], p[42] * 4); hw.u8.set(sw.u8.subarray(za.addr, za.addr + za.row * head.h), zb.addr); }
     }
   }
-  endFrame();
+  endFrame(); endTiming();
   const dist = (a) => ({ median: pct(a, 0.5), p90: pct(a, 0.9), mean: a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(2) : 0 });
   R.frameMs = { software: dist(swMs), webgl: dist(glMs), upload: dist(upMs), submit: dist(drMs), readback: dist(rdMs) };
   R.perFrame = { draws: dist(drawsPerFrame), readbacks: dist(readsPerFrame) };

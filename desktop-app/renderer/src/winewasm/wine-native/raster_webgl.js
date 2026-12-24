@@ -178,8 +178,24 @@ function createRenderer(opts) {
     const d = s.gpu; if (!d) return; s.gpu = null;
     const t0 = now();
     const x0 = d[0], y0 = d[1], w = d[2] - d[0], h = d[3] - d[1];
-    const px = room(w * h * 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    if (s.direct === undefined) {   // 565 能直接讀回就不必在 JS 逐像素轉換
+      s.direct = s.bpp === 16 && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RGB && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.UNSIGNED_SHORT_5_6_5;
+      stats.direct565 = s.direct;
+    }
+    if (s.direct && !skip) {
+      const rows16 = s.rowBytes >>> 1, buf = new Uint16Array(room(w * h * 2).buffer, 0, w * h), m = new Uint8Array(buffer, base);
+      gl.readPixels(x0, y0, w, h, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, buf);
+      const sh16 = new Uint16Array(s.shadow.buffer);
+      for (let j = 0; j < h; j++) {
+        const so = (y0 + j) * rows16 + x0;
+        sh16.set(buf.subarray(j * w, (j + 1) * w), so);
+        m.set(s.shadow.subarray(so * 2, (so + w) * 2), s.addr + so * 2);
+      }
+      stats.colorReads++; stats.readRows += h; stats.readMs += now() - t0;
+      return;
+    }
+    const px = room(w * h * 4);
     gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     const bytes = s.bpp >>> 3, out16 = new Uint16Array(s.shadow.buffer), mem = new Uint8Array(buffer, base);
     for (let j = 0; j < h; j++) {
