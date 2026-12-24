@@ -130,6 +130,7 @@ async function runConsole(msg, post) {
   // §2.234 fade/coop 排程 knob 轉發（值原樣保留，預設不設=行為不變）：
   if (msg.env && msg.env.WINE_COOP_YIELD_MS) process.env.WINE_COOP_YIELD_MS = msg.env.WINE_COOP_YIELD_MS;
   if (msg.env && msg.env.WINE_COOP_PENDING_MS) process.env.WINE_COOP_PENDING_MS = msg.env.WINE_COOP_PENDING_MS;
+  if (msg.env && msg.env.WINE_COOP_NEW_INSTR) process.env.WINE_COOP_NEW_INSTR = msg.env.WINE_COOP_NEW_INSTR;   // 新執行緒延後起跑的指令數（1＝舊行為）
   if (msg.env && msg.env.WINE_COOP_SLICE_INSTR) process.env.WINE_COOP_SLICE_INSTR = msg.env.WINE_COOP_SLICE_INSTR;
   if (msg.env && msg.env.WINE_SELECT_COOP_MIN_MS) process.env.WINE_SELECT_COOP_MIN_MS = msg.env.WINE_SELECT_COOP_MIN_MS;
   if (msg.env && msg.env.WINE_HOST_SLEEP_BUSY_MS) process.env.WINE_HOST_SLEEP_BUSY_MS = msg.env.WINE_HOST_SLEEP_BUSY_MS;
