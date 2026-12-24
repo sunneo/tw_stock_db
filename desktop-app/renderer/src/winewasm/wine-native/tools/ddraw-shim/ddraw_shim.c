@@ -212,7 +212,7 @@ static void dg_stats_mirror(void){ volatile DWORD *p=(volatile DWORD*)0x00f01000
 static LONG dg_blt_dst[4],dg_blt_src[4],dg_lock_rc[4]; static DWORD dg_blt_flags;
 static DWORD dg_hist[16]; /* DIAG7 */
 static DWORD dg_creates,dg_create_info[12]; /* DIAG6 */
-static BYTE *dg_prev; static DWORD dg_prev_cap,dg_chrows,dg_chbytes,dg_lockcaps; /* DIAG5 */
+static DWORD dg_chrows,dg_chbytes,dg_lockcaps; /* DIAG5 */
 static DWORD dg_lockdesc; /* DIAG13 */
 static DWORD dg_qi[4],dg_qin,dg_enum,dg_getcaps,dg_coop,dg_mode[3],dg_createflags,dg_stub; /* DIAG16 */
 static DWORD dg_lock_caller[3],dg_unlock_caller,dg_setent_caller,dg_lock_flags; /* DIAG19 */
@@ -1039,8 +1039,6 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
   { DWORD ca=(DWORD)__builtin_return_address(0); int ci,seen=0;
     for(ci=0;ci<3;ci++) if(dg_lock_caller[ci]==ca)seen=1;
     if(!seen) for(ci=0;ci<3;ci++) if(!dg_lock_caller[ci]){dg_lock_caller[ci]=ca;break;} } if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
-  if(dg_prev_cap<s->pitch*s->h){ if(dg_prev)free_(dg_prev); dg_prev_cap=s->pitch*s->h; dg_prev=alloc(dg_prev_cap); }
-  memcpy_(dg_prev,s->pixels,s->pitch*s->h);
   s->lockn++;
   fill_desc(s,desc); return DD_OK;
 }
@@ -1050,19 +1048,6 @@ static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
   lognum("Surf_Unlock caps=",(LONG)((Surface*)self)->caps);
   Surface*s=self;(void)rc; if(s->lockn)s->lockn--; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
-  if(dg_prev&&dg_prev_cap>=s->pitch*s->h){ DWORD x,y; dg_chrows=0; dg_chbytes=0;
-    DWORD bl=9999,bt=9999,br=0,bb=0,topch=0;
-    for(y=0;y<s->h;y++){ int any=0;
-      for(x=0;x<s->pitch;x++) if(s->pixels[y*s->pitch+x]!=dg_prev[y*s->pitch+x]){any=1;dg_chbytes++;
-        if(x<bl)bl=x; if(x>br)br=x; if(y<bt)bt=y; if(y>bb)bb=y;
-        if(x>=125&&x<515&&y<160)topch++; }
-      if(any)dg_chrows++; }
-    ring(5,(DWORD)__builtin_return_address(0),bl,bt,br,bb,dg_chbytes,topch,s->w,s->h);
-    if(bl==125&&bt==0&&br==514&&bb==153){ DWORD *ebp=(DWORD*)__builtin_frame_address(0); DWORD rets[8]={0}; int i;
-      { DWORD *sp=(DWORD*)__builtin_frame_address(0); int n=0;
-        for(i=0;i<512&&n<8;i++){ DWORD v=sp[i];
-          if((v>=0x400000&&v<0x6a1000)||(v>=0x15000000&&v<0x1503d000)||(v>=0x20000000&&v<0x20046000)||(v>=0x216a0000&&v<0x216b5000))rets[n++]=v; } }
-      ring(30,rets[0],rets[1],rets[2],rets[3],rets[4],rets[5],rets[6],rets[7],dg_chbytes); } }
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
