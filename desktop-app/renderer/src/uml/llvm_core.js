@@ -314,7 +314,7 @@
         const imports = mod.declares.filter((d) => isImport(d.name)); const fidx = new Map(); imports.forEach((d, i) => fidx.set(d.name, i)); mod.funcs.forEach((f, i) => fidx.set(f.name, imports.length + i));
         const sigs = []; const sigOf = (params, ret) => { const key = params.map((p) => wtype(mod, p)).join() + '>' + (wtype(mod, ret) || ''); let i = sigs.findIndex((s) => s.key === key); if (i < 0) { sigs.push({ key, params: params.map((p) => wtype(mod, p)), ret: wtype(mod, ret) }); i = sigs.length - 1; } return i; };
         const impSig = imports.map((d) => sigOf(d.varargs ? d.params.concat([T.ptr]) : d.params, d.ret)); const fnSig = mod.funcs.map((f) => sigOf(f.params.map((p) => p.ty), f.ret));
-        const bodies = mod.funcs.map((f) => emitFunction(mod, f, addr, fidx, !!(opts.fuel), stackStart));
+        const bodies = mod.funcs.map((f) => emitFunction(mod, f, addr, fidx, !!(opts.fuel), stackStart, opts.mem2reg !== false));
         const typeSec = section(1, vec(sigs.map((s) => [0x60].concat(vec(s.params.map((p) => [VT[p]])), s.ret ? vec([[VT[s.ret]]]) : [0]))));
         const impSec = section(2, vec(imports.map((d, i) => str(WASI[d.name] ? 'wasi_snapshot_preview1' : 'env').concat(str(d.name), [0x00], uleb(impSig[i])))));
         const funcSec = section(3, vec(fnSig.map((i) => uleb(i))));
@@ -332,17 +332,34 @@
         return new Uint8Array(bytes);
     }
 
-    function emitFunction(mod, f, addr, fidx, fuel, stackStart) {
+    // 可提升的 alloca：純量（整數、浮點、指標），而且它的位址只當同型別 load／store 的指標用（沒被存起來、沒進 gep／call）。
+    // 這種變數改放 wasm 區域變數，不走線性記憶體的影子堆疊。opts.mem2reg === false 可關。
+    function promotableAllocas(mod, f) {
+        const cand = new Map();
+        for (const b of f.blocks) for (const i of b.insts) if (i.op === 'alloca' && ['int', 'float', 'double', 'ptr'].includes(resolve(mod, i.ty).k)) cand.set(i.res, i.ty);
+        const bits = (t) => { const r = resolve(mod, t); return r.k === 'int' ? r.bits : r.k; };
+        const scan = (o) => { if (!o || typeof o !== 'object') return; if (o.k === 'reg') { cand.delete(o.name); return; } for (const key of Object.keys(o)) scan(o[key]); };
+        for (const b of f.blocks) {
+            for (const i of b.insts) {
+                const direct = (i.op === 'load' || i.op === 'store') && i.ptr.k === 'reg' && cand.has(i.ptr.name) && bits(cand.get(i.ptr.name)) === bits(i.ty);
+                if (!direct) scan(i); else if (i.op === 'store') scan(i.val);
+            }
+            scan(b.term);
+        }
+        return cand;
+    }
+    function emitFunction(mod, f, addr, fidx, fuel, stackStart, mem2reg) {
         const code = []; const emit = (...b) => { for (const x of b) { if (Array.isArray(x)) code.push.apply(code, x); else code.push(x); } };
         const localTypes = []; const regIdx = new Map();
         f.params.forEach((p, i) => { regIdx.set(p.name || String(i), i); });
         let nParams = f.params.length; const newLocal = (wt) => { localTypes.push(wt); return nParams + localTypes.length - 1; };
         // 影子堆疊：每個 alloca 一個固定位置
         const allocas = []; let frame = 0;
-        for (const b of f.blocks) for (const i of b.insts) if (i.op === 'alloca') { const l = layout(mod, i.ty); frame = Math.ceil(frame / Math.max(l.align, 1)) * Math.max(l.align, 1); allocas.push({ res: i.res, off: frame }); frame += Math.max(l.size, 1); }
+        const promo = mem2reg ? promotableAllocas(mod, f) : new Map();
+        for (const b of f.blocks) for (const i of b.insts) if (i.op === 'alloca' && !promo.has(i.res)) { const l = layout(mod, i.ty); frame = Math.ceil(frame / Math.max(l.align, 1)) * Math.max(l.align, 1); allocas.push({ res: i.res, off: frame }); frame += Math.max(l.size, 1); }
         frame = Math.ceil(frame / 8) * 8;
         const fp = frame ? newLocal('i32') : -1; const pc = newLocal('i32');
-        for (const b of f.blocks) for (const i of b.insts) if (i.res) regIdx.set(i.res, newLocal(i.op === 'alloca' ? 'i32' : (wtype(mod, f.regTypes.get(i.res)) || 'i32')));
+        for (const b of f.blocks) for (const i of b.insts) if (i.res) regIdx.set(i.res, newLocal(i.op === 'alloca' ? (promo.has(i.res) ? wtype(mod, i.ty) : 'i32') : (wtype(mod, f.regTypes.get(i.res)) || 'i32')));
         const wt = (t) => wtype(mod, t);
         const constAddr = (v) => { if (v.k === 'global') return addr.get(v.name); if (v.k === 'cgep') { const g = addr.get(v.base.name); let o = 0; let cur = v.ty; const idx = v.idx; if (idx[0].v.k !== 'int') throw new Error('常數 getelementptr 的索引必須是整數'); o += Number(idx[0].v.v) * layout(mod, cur).size; for (let k = 1; k < idx.length; k++) { const r = resolve(mod, cur); const n = Number(idx[k].v.v); if (r.k === 'struct') { o += layout(mod, r).offsets[n]; cur = r.fields[n]; } else { o += n * layout(mod, r.of).size; cur = r.of; } } return g + o; } if (v.k === 'cbitcast') return constAddr(v.v); throw new Error('不是常數位址'); };
         const push = (v, ty) => {
@@ -379,8 +396,8 @@
         function emitInst(i) {
             switch (i.op) {
                 case 'alloca': return;
-                case 'load': { push(i.ptr, i.ptrTy); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x2d, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x2f, 0, 0); else if (w === 'i32') emit(0x28, 0, 0); else if (w === 'i64') emit(0x29, 0, 0); else if (w === 'f32') emit(0x2a, 0, 0); else emit(0x2b, 0, 0); setRes(i); return; }
-                case 'store': { push(i.ptr, i.ptrTy); push(i.val, i.ty); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x3a, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x3b, 0, 0); else if (w === 'i32') emit(0x36, 0, 0); else if (w === 'i64') emit(0x37, 0, 0); else if (w === 'f32') emit(0x38, 0, 0); else emit(0x39, 0, 0); return; }
+                case 'load': { if (i.ptr.k === 'reg' && promo.has(i.ptr.name)) { emit(OP.local_get, uleb(regIdx.get(i.ptr.name))); setRes(i); return; } push(i.ptr, i.ptrTy); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x2d, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x2f, 0, 0); else if (w === 'i32') emit(0x28, 0, 0); else if (w === 'i64') emit(0x29, 0, 0); else if (w === 'f32') emit(0x2a, 0, 0); else emit(0x2b, 0, 0); setRes(i); return; }
+                case 'store': { if (i.ptr.k === 'reg' && promo.has(i.ptr.name)) { push(i.val, i.ty); const n = resolve(mod, i.ty); if (n.k === 'int' && n.bits <= 16) emit(OP.i32_const, sleb(n.bits <= 8 ? 0xff : 0xffff), 0x71); emit(OP.local_set, uleb(regIdx.get(i.ptr.name))); return; } push(i.ptr, i.ptrTy); push(i.val, i.ty); const r = resolve(mod, i.ty); const w = wt(i.ty); if (r.k === 'int' && r.bits <= 8) emit(0x3a, 0, 0); else if (r.k === 'int' && r.bits === 16) emit(0x3b, 0, 0); else if (w === 'i32') emit(0x36, 0, 0); else if (w === 'i64') emit(0x37, 0, 0); else if (w === 'f32') emit(0x38, 0, 0); else emit(0x39, 0, 0); return; }
                 case 'getelementptr': {
                     push(i.base, i.baseTy); let cur = i.ty; let cst = 0; const dyn = [];
                     const step = (ix, size) => { if (ix.v.k === 'int') cst += Number(ix.v.v) * size; else dyn.push([ix, size]); };
@@ -638,7 +655,7 @@
     function compileModule(mod, opts) {
         opts = opts || {}; let linked = []; try { linked = linkLibc(mod); } catch (e) { return { errors: [{ line: 0, msg: e.message }], stage: 'link' }; }
         const errs = check(mod); if (errs.length) return { errors: errs, stage: 'check' };
-        try { return { wasm: toWasm(mod, { fuel: opts.fuel, entry: opts.entry }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
+        try { return { wasm: toWasm(mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
     }
     // 多個檔案一次：連結＋編譯。texts：[{ name, text }]
     function compileMany(texts, opts) { const l = loadAndLink(texts); if (!l.mod) return l; return compileModule(l.mod, opts); }
@@ -648,7 +665,7 @@
         opts = opts || {}; const p = parse(text); if (p.errors.length) return { errors: p.errors, stage: 'parse' };
         let linked = []; try { linked = linkLibc(p.mod); } catch (e) { return { errors: [{ line: 0, msg: e.message }], stage: 'link' }; }
         const errs = check(p.mod); if (errs.length) return { errors: errs, stage: 'check' };
-        try { return { wasm: toWasm(p.mod, { fuel: opts.fuel, entry: opts.entry }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
+        try { return { wasm: toWasm(p.mod, { fuel: opts.fuel, entry: opts.entry, mem2reg: opts.mem2reg }), linked, stage: 'ok' }; } catch (e) { return { errors: [{ line: 0, msg: String((e && e.message) || e) }], stage: 'wasm' }; }
     }
 
     // =====================================================================
