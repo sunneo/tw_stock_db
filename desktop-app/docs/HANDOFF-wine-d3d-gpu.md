@@ -13,7 +13,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 3
 - `gfx-idiom/gl-run`：Electron 的 Web Worker 裡跑真遊戲取樣器；`WINE_RASTER_GL`、`FA_RASTER_LOG=<檔>`。
 - electron：`D:/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe`。錄製：`D:/Downloads/muse-wine-worker/.wine-work/out/d3dgpu/ft1/draws.bin`（唯讀、不提交）。
 
-已提交：`7059f69f0`（快速著色器）、`a744e59d0`（gl-run 掛鉤）、`8292e0eb3`（對照實驗）、`3eded8cdb`（軟體核心 4 像素，已請管理者優先合併）。都未發布。
+已提交：`7059f69f0`（快速著色器）、`a744e59d0`（gl-run 掛鉤）、`8292e0eb3`（對照實驗）、`3eded8cdb`（軟體核心 4 像素，已請管理者優先合併）。管理者回報：核心兩個檔已放進 `desktop-app`（`e9dbf10cf`），排進 v827 發布；`bench_sw.js` 留在本分支。其餘未合併、未發布。
 
 實測（i5-2320＋GT 720，離線重播 201 格，每格中位數毫秒）：
 - 軟體核心：改前 40.6 → 改後 20.0（每通過像素 54.3 → 26.7 奈秒），畫面與深度逐位元組相同；三角形設定約 0.56。
