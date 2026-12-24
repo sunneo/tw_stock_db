@@ -38,13 +38,14 @@ const good = (b) => !!b && b.length === ASSET.size && sha256Hex(b) === ASSET.sha
 
 /** 解碼器 wasm 的取得：preload() 只看本機快取（不連網路）；get() 在第一次開啟 Indeo 影片時才同步下載。 */
 function createIndeoSource(opts = {}) {
-  const url = (opts.base || DEFAULT_BASE) + ASSET.file;
+  // opts.url：使用者自己編的解碼器（終端機 export WINE_INDEO_URL=網址）；LGPL 要求能換成修改過的版本，所以不比對檢查碼、也不進快取
+  const custom = opts.url || '', url = custom || (opts.base || DEFAULT_BASE) + ASSET.file, ok = (b) => !!custom || good(b);
   let mod = null, failed = null;
   const accept = (b) => { mod = new WebAssembly.Module(b); return mod; };
   const store = async (b) => { try { await (await caches.open(CACHE_NAME)).put(url, new Response(b)); } catch (_) { /* 沒有快取空間就每次下載 */ } };
   return {
     async preload() {
-      if (opts.bytes || mod) return;
+      if (opts.bytes || custom || mod) return;
       try { const hit = typeof caches !== 'undefined' && await (await caches.open(CACHE_NAME)).match(url); if (hit) { const b = new Uint8Array(await hit.arrayBuffer()); if (good(b)) accept(b); } } catch (_) { /* 讀不到快取，用到時再下載 */ }
     },
     get() {   // 失敗丟例外（訊息給使用者看）；同一次執行只試一次
@@ -59,8 +60,8 @@ function createIndeoSource(opts = {}) {
           if (x.status !== 200) throw new Error('HTTP ' + x.status + ' ' + url);
           b = new Uint8Array(x.response);
         }
-        if (!good(b)) throw new Error('檔案檢查碼不符');
-        accept(b); if (!opts.bytes) store(b);
+        if (!ok(b)) throw new Error('檔案檢查碼不符');
+        accept(b); if (!opts.bytes && !custom) store(b);
         return mod;
       } catch (e) { failed = e; throw e; }
     },

@@ -34,6 +34,8 @@ const run = async (subsystem, env) => {
         assert.strictEqual((await run(sub, {})).jit, true, name + '：預設要開翻譯器');
         assert.strictEqual((await run(sub, { WINE_JIT: '1' })).jit, true, name + '：WINE_JIT=1');
         assert.strictEqual((await run(sub, { WINE_JIT: '0' })).jit, false, name + '：WINE_JIT=0 要關');
+        assert.strictEqual((await run(sub, {})).env, undefined, name + '：沒有 export 就不帶 env');
+        assert.deepStrictEqual((await run(sub, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0', OTHER: 'x' })).env, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0' }, name + '：只轉交執行器設定');
         console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
     }
     process.exit(0);

@@ -219,7 +219,7 @@ async function runConsole(msg, post) {
     globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
   }
   // Indeo 影片解碼：同一個掛點（m0_run.js 建好處理器後呼叫 attach）。解碼器第一次用到才下載；本機快取有就先取出。
-  const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm });
+  const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm, url: msg.env && msg.env.WINE_INDEO_URL });
   await indeoSource.preload();
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;

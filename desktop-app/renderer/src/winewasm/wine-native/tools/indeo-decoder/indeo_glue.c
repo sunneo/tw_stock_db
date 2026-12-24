@@ -1,4 +1,5 @@
 /* FFmpeg 的 indeo3／indeo5 解碼器與宿主之間的膠合層（本專案自寫；FFmpeg 原始碼不改、不放在本專案）。
+ * SPDX-License-Identifier: LGPL-2.1-or-later（與連結的 FFmpeg 相同）
  * 只實作兩個解碼器實際呼叫到的 libavutil／libavcodec 函式，其餘不連結。
  * 匯出：iv_open／iv_close／iv_input／iv_decode／iv_plane／iv_stride／iv_convert／iv_output。 */
 #include <stdarg.h>
