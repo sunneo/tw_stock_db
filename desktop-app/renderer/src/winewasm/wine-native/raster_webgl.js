@@ -5,26 +5,80 @@
  * 同步時機（mode）：'each'＝每次繪圖後立刻讀回（客體不必配合，一定正確）；'lazy'＝呼叫端在客體要讀寫緩衝前呼叫 flush()。
  * 任何不支援或出錯回 null，呼叫端要先 flush() 再走軟體。 */
 
-const VS = `#version 300 es
+/* 快速選項（opts.fast，逐項可關）：
+ *   spec  依繪圖狀態編特化著色器（狀態變常數，沒有分支）
+ *   zpos  深度由頂點位置輸出（保留提早深度測試；該次繪圖的 z 超出 0..1 才退回 gl_FragDepth）
+ *   hwtex 貼圖用硬體取樣（環繞貼圖的邊緣與軟體有細微差異）
+ *   flt   浮點運算代替整數仿算（需 hwtex） */
+const VS = `
 precision highp float;
 layout(location=0) in vec3 aPos; layout(location=1) in vec4 aColor; layout(location=2) in vec4 aSpec; layout(location=3) in vec2 aUV;
 uniform vec2 uSize;
 out vec4 vColor; out vec3 vSpec; out vec2 vUV; out float vZ;
-void main(){ vColor=aColor.bgra*255.0; vSpec=aSpec.bgr*255.0; vUV=aUV; vZ=aPos.z; gl_Position=vec4(aPos.xy/uSize*2.0-1.0,0.0,1.0); }`;
+invariant gl_Position;
+void main(){ vColor=aColor.bgra*255.0; vSpec=aSpec.bgr*255.0; vUV=aUV; vZ=aPos.z;
+#ifdef ZPOS
+  float z=aPos.z*2.0-1.0;
+#else
+  float z=0.0;
+#endif
+  gl_Position=vec4(aPos.xy/uSize*2.0-1.0,z,1.0); }`;
 
-const FS = `#version 300 es
-precision highp float; precision highp int; precision highp usampler2D;
+const STATE_NAMES = ['uKind', 'uClampU', 'uClampV', 'uLinear', 'uUseTex', 'uAMode', 'uBlend', 'uATest', 'uAFunc', 'uOut'];
+
+const FS = `
+precision highp float; precision highp int; precision highp usampler2D; precision highp sampler2D;
 in vec4 vColor; in vec3 vSpec; in vec2 vUV; in float vZ;
-uniform usampler2D uTex; uniform ivec2 uDim;
-uniform int uKind,uClampU,uClampV,uLinear,uUseTex,uAMode,uBlend,uATest,uARef,uAFunc,uOut;
+#ifdef HWTEX
+uniform sampler2D uTex;
+/* 軟體在環繞邊緣是夾住取樣（不混到對面），所以自己取小數部分、取樣器一律夾邊 */
+vec2 wrapUV(){ return vec2(uClampU!=0 ? vUV.x : fract(vUV.x), uClampV!=0 ? vUV.y : fract(vUV.y)); }
+#else
+uniform usampler2D uTex;
+#endif
+uniform ivec2 uDim; uniform int uARef;
 out vec4 oColor;
 int d255(int x){ return (x+1+(x>>8))>>8; }
+bool alphaFails(int al){
+  return uAFunc==1 || (uAFunc==2&&!(al<uARef)) || (uAFunc==3&&al!=uARef) || (uAFunc==4&&!(al<=uARef))
+    || (uAFunc==5&&!(al>uARef)) || (uAFunc==6&&al==uARef) || (uAFunc==7&&!(al>=uARef));
+}
+#ifdef FLT
+void main(){
+  vec4 c=clamp(vColor/255.0,0.0,1.0);
+  vec3 rgb=c.rgb; float al=c.a;
+  if(uUseTex!=0){
+    vec4 t=vec4(1.0);
+    if(uKind!=0) t=textureLod(uTex,wrapUV(),0.0);
+    if(uAMode==1) al=t.a; else if(uAMode==2) al=t.a*al;
+    rgb= uUseTex==1 ? t.rgb*rgb : t.rgb;
+  }
+  rgb=min(vec3(1.0),rgb+clamp(vSpec/255.0,0.0,1.0));
+  if(uATest!=0 && alphaFails(int(al*255.0+0.001))) discard;
+  if(uBlend==3){ rgb*=al; al*=al; }
+#ifndef ZPOS
+  gl_FragDepth=clamp(vZ,0.0,1.0);
+#endif
+  if(uOut==16){
+    if(uBlend!=0) oColor=vec4(rgb,al);
+    else { vec3 q=floor(rgb*255.0+0.001); oColor=vec4(floor(q.r/8.0)/31.0,floor(q.g/4.0)/63.0,floor(q.b/8.0)/31.0,al); }
+  }else oColor=vec4(rgb.bgr,al);
+}
+#else
+#ifdef HWTEX
+ivec4 fetch(ivec2 i){ return ivec4(texelFetch(uTex,i,0)*255.0+0.5); }
+#else
+ivec4 fetch(ivec2 i){ return ivec4(texelFetch(uTex,i,0)); }
+#endif
 void main(){
   ivec4 c=clamp(ivec4(floor(vColor+0.0005)),0,255);
   int r=c.r,g=c.g,b=c.b,al=c.a;
   if(uUseTex!=0){
     ivec4 t=ivec4(255);
     if(uKind!=0){
+#ifdef HWTEX
+      t=ivec4(textureLod(uTex,wrapUV(),0.0)*255.0+0.5);
+#else
       ivec2 top=uDim<<16, m=uDim-1;
       int u=int(vUV.x*float(uDim.x)*65536.0), v=int(vUV.y*float(uDim.y)*65536.0);
       if(uClampU!=0) u=clamp(u,0,top.x);
@@ -37,33 +91,32 @@ void main(){
         ivec2 i0=ivec2(u>>16,v>>16);
         ivec2 a=clamp(i0,ivec2(0),m), z=clamp(i0+1,ivec2(0),m);
         int w11=(fu*fv)>>8, w10=fu-w11, w01=fv-w11, w00=256-fu-fv+w11;
-        t=(ivec4(texelFetch(uTex,a,0))*w00+ivec4(texelFetch(uTex,ivec2(z.x,a.y),0))*w10
-          +ivec4(texelFetch(uTex,ivec2(a.x,z.y),0))*w01+ivec4(texelFetch(uTex,z,0))*w11+128)>>8;
+        t=(fetch(a)*w00+fetch(ivec2(z.x,a.y))*w10+fetch(ivec2(a.x,z.y))*w01+fetch(z)*w11+128)>>8;
       }else{
         ivec2 i=ivec2(u>>16,v>>16);
         i.x= uClampU!=0 ? min(i.x,m.x) : (i.x&m.x);
         i.y= uClampV!=0 ? min(i.y,m.y) : (i.y&m.y);
-        t=ivec4(texelFetch(uTex,i,0));
+        t=fetch(i);
       }
+#endif
     }
     if(uAMode==1) al=t.a; else if(uAMode==2) al=d255(t.a*al);
     if(uUseTex==1){ r=d255(t.r*r); g=d255(t.g*g); b=d255(t.b*b); } else { r=t.r; g=t.g; b=t.b; }
   }
   ivec3 sp=clamp(ivec3(floor(vSpec+0.0005)),0,255);
   r=min(255,r+sp.r); g=min(255,g+sp.g); b=min(255,b+sp.b);
-  if(uATest!=0){
-    if(uAFunc==1 || (uAFunc==2&&!(al<uARef)) || (uAFunc==3&&al!=uARef) || (uAFunc==4&&!(al<=uARef))
-      || (uAFunc==5&&!(al>uARef)) || (uAFunc==6&&al==uARef) || (uAFunc==7&&!(al>=uARef))) discard;
-  }
+  if(uATest!=0 && alphaFails(al)) discard;
   if(uBlend==3){ r=d255(r*al); g=d255(g*al); b=d255(b*al); al=d255(al*al); }
+#ifndef ZPOS
   gl_FragDepth=clamp(vZ,0.0,1.0);
+#endif
   if(uOut==16){
-    /* 565：不混合與疊加時先照軟體截位，再交給顯示卡；透明混合保留 8 位元 */
     /* 565：不混合時照軟體截位；混合時保留 8 位元交給顯示卡進位（軟體是「8 位元相加再截位」，實測這樣最接近） */
     if(uBlend!=0) oColor=vec4(float(r),float(g),float(b),float(al))/255.0;
     else oColor=vec4(float(r>>3)/31.0,float(g>>2)/63.0,float(b>>3)/31.0,float(al)/255.0);
   }else oColor=vec4(float(b),float(g),float(r),float(al))/255.0;
-}`;
+}
+#endif`;
 
 const QUAD_VS = `#version 300 es
 void main(){ gl_Position=vec4(float((gl_VertexID<<1)&2)*2.0-1.0, float(gl_VertexID&2)*2.0-1.0, 0.0, 1.0); }`;
@@ -99,7 +152,28 @@ function createRenderer(opts) {
     for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
     return { p, u };
   }
-  const prog = program(VS, FS), zUp = program(QUAD_VS, Z_UP_FS), zDown = program(QUAD_VS, Z_DOWN_FS);
+  const fast = Object.assign({ spec: false, zpos: false, hwtex: false, flt: false }, opts.fast);
+  if (fast.flt) fast.hwtex = true;
+  stats.fast = fast; stats.programs = 0; stats.compileMs = 0; stats.zFallbacks = 0;
+  const programs = new Map();
+  /* st＝STATE_NAMES 順序的狀態值；不特化時狀態仍是 uniform */
+  function drawProgram(zpos, st) {
+    const key = (zpos ? 1 : 0) + (fast.spec ? ':' + st.join(',') : '');
+    let p = programs.get(key);
+    if (p) return p;
+    const t = now();
+    const head = '#version 300 es\n' + (zpos ? '#define ZPOS\n' : '') + (fast.hwtex ? '#define HWTEX\n' : '') + (fast.flt ? '#define FLT\n' : '')
+      + STATE_NAMES.map((n, i) => (fast.spec ? '#define ' + n + ' ' + (st[i] | 0) + '\n' : 'uniform highp int ' + n + ';\n')).join('');
+    p = program(head + VS, head + FS); programs.set(key, p); stats.programs++; stats.compileMs += now() - t;
+    return p;
+  }
+  const samplers = [false, true].map((linear) => {   // 硬體取樣：只分濾波方式（環繞在著色器處理）
+    const sm = gl.createSampler(), f = linear ? gl.LINEAR : gl.NEAREST;
+    gl.samplerParameteri(sm, gl.TEXTURE_MIN_FILTER, f); gl.samplerParameteri(sm, gl.TEXTURE_MAG_FILTER, f);
+    gl.samplerParameteri(sm, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.samplerParameteri(sm, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return sm;
+  });
+  const zUp = program(QUAD_VS, Z_UP_FS), zDown = program(QUAD_VS, Z_DOWN_FS);
   const emptyVao = gl.createVertexArray(), vao = gl.createVertexArray(), vbo = gl.createBuffer(), ibo = gl.createBuffer();
   gl.bindVertexArray(vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
@@ -117,7 +191,8 @@ function createRenderer(opts) {
     return t;
   }
   const colors = new Map(), depths = new Map(), textures = new Map(), fbos = new Map();
-  const dummy = makeTex(gl.RGBA8UI, 1, 1);   // 沒貼圖時也要綁一張整數貼圖（取樣器型別要相符，也避免綁到畫面本身）
+  const texFormat = fast.hwtex ? gl.RGBA8 : gl.RGBA8UI;
+  const dummy = makeTex(texFormat, 1, 1);   // 沒貼圖時也要綁一張型別相符的貼圖（取樣器型別要相符，也避免綁到畫面本身）
 
   /* 影子：客體記憶體與顯示卡上次一致時的內容。回傳客體改過的列範圍 */
   function diffRows(s, mem) {
@@ -320,7 +395,7 @@ function createRenderer(opts) {
     if (t) { const old = t.shadow; let i = 0; while (i < cur.length && cur[i] === old[i]) i++; if (i === cur.length) return t.tex; }
     else {
       if (textures.size >= 512) { const [k, v] = textures.entries().next().value; gl.deleteTexture(v.tex); textures.delete(k); }
-      t = { tex: makeTex(gl.RGBA8UI, w, h), shadow: new Uint32Array(len >>> 2) }; textures.set(key, t);
+      t = { tex: makeTex(texFormat, w, h), shadow: new Uint32Array(len >>> 2) }; textures.set(key, t);
     }
     t.shadow.set(cur);
     const out = new Uint8Array(w * h * 4);
@@ -330,7 +405,7 @@ function createRenderer(opts) {
       out[o] = c >>> 16; out[o + 1] = c >>> 8; out[o + 2] = c; out[o + 3] = c >>> 24;
     }
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, out);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, fast.hwtex ? gl.RGBA : gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, out);
     stats.texUploads++; stats.texBytes += out.length;
     return t.tex;
   }
@@ -358,18 +433,29 @@ function createRenderer(opts) {
     stats.uploadMs += now() - t0; t0 = now();
 
     if (d.nv * 28 > vdata.byteLength) { vdata = new ArrayBuffer(d.nv * 56); vf = new Float32Array(vdata); vu = new Uint32Array(vdata); }
+    let zIn = true;   // 有頂點 z 超出 0..1 就不能讓硬體依位置裁剪
     for (let i = 0, o = 0, v = 0; i < d.nv; i++, o += 7, v += 5) {
-      vf[o] = d.vx[v]; vf[o + 1] = d.vx[v + 1]; vf[o + 2] = d.vx[v + 2]; vu[o + 3] = d.vc[i]; vu[o + 4] = d.vs[i]; vf[o + 5] = d.vx[v + 3]; vf[o + 6] = d.vx[v + 4];
+      const vz = d.vx[v + 2]; if (!(vz >= 0 && vz <= 1)) zIn = false;
+      vf[o] = d.vx[v]; vf[o + 1] = d.vx[v + 1]; vf[o + 2] = vz; vu[o + 3] = d.vc[i]; vu[o + 4] = d.vs[i]; vf[o + 5] = d.vx[v + 3]; vf[o + 6] = d.vx[v + 4];
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, c.w, c.h);
+    const zpos = fast.zpos && (!z || zIn);
+    if (fast.zpos && !zpos) stats.zFallbacks++;
+    // 特化時把沒作用的狀態歸零，減少變體數
+    const textured = p[14] !== 0 && kind !== 0, hw = fast.hwtex;
+    const st = [textured ? 1 : 0, textured ? p[11] : 0, textured ? p[12] : 0, textured && !hw ? p[13] : 0,
+      p[14], p[14] ? p[15] : 0, p[16], p[17] ? 1 : 0, p[17] ? p[19] : 0, bpp];
+    if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
+    const prog = drawProgram(zpos, st);
     gl.useProgram(prog.p);
     const u = prog.u;
-    gl.uniform2f(u.uSize, c.w, c.h); gl.uniform2i(u.uDim, tw || 1, th || 1);
-    gl.uniform1i(u.uKind, kind); gl.uniform1i(u.uClampU, p[11]); gl.uniform1i(u.uClampV, p[12]); gl.uniform1i(u.uLinear, p[13]);
-    gl.uniform1i(u.uUseTex, p[14]); gl.uniform1i(u.uAMode, p[15]); gl.uniform1i(u.uBlend, p[16]);
-    gl.uniform1i(u.uATest, p[17]); gl.uniform1i(u.uARef, p[18]); gl.uniform1i(u.uAFunc, p[19]); gl.uniform1i(u.uOut, bpp);
+    gl.uniform2f(u.uSize, c.w, c.h);
+    if (u.uDim) gl.uniform2i(u.uDim, tw || 1, th || 1);
+    if (u.uARef) gl.uniform1i(u.uARef, p[18]);
+    if (!fast.spec) for (let i = 0; i < STATE_NAMES.length; i++) if (u[STATE_NAMES[i]]) gl.uniform1i(u[STATE_NAMES[i]], st[i]);
     gl.bindTexture(gl.TEXTURE_2D, tex || dummy);
+    if (hw && tex) gl.bindSampler(0, samplers[p[13] ? 1 : 0]);
     const blend = p[16];
     if (!blend) gl.disable(gl.BLEND);
     else { gl.enable(gl.BLEND); if (blend === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE); }
@@ -380,6 +466,7 @@ function createRenderer(opts) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.ti.subarray(0, d.nt * 3), gl.STREAM_DRAW);
     gl.drawElements(gl.TRIANGLES, d.nt * 3, gl.UNSIGNED_INT, 0);
     gl.depthMask(true);
+    if (hw && tex) gl.bindSampler(0, null);   // 深度讀回用同一個貼圖單元，不能留著線性取樣
     const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
     c.gpu = union(c.gpu, cx0, cy0, cx1, cy1);
     if (z && zwr) z.gpu = union(z.gpu, cx0, cy0, cx1, cy1);

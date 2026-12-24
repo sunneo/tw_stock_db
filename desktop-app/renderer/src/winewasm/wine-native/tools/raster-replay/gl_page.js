@@ -15,7 +15,7 @@ const rgb = (u8, addr, bpp, i) => {
 async function run(opt) {
   const sw = new Space(), hw = new Space();
   raster.useKernel(sw.memory);
-  const gr = createRenderer({ canvas: document.createElement('canvas'), mode: opt.mode, host: raster, splitWait: !!opt.splitWait });
+  const gr = createRenderer({ canvas: document.createElement('canvas'), mode: opt.mode, host: raster, splitWait: !!opt.splitWait, fast: opt.fast });
   if (!gr) throw new Error('沒有 WebGL2');
   const R = { renderer: gr.stats.renderer, mode: opt.mode, kernel: !!raster.stats.kernel, draws: 0, frames: 0, rejected: 0, comparedPx: 0, diffPx: 0, bigDiffPx: 0, maxDiff: 0, worstFrame: null, byState: {} };
   const swMs = [], glMs = [], upMs = [], drMs = [], rdMs = [], wtMs = [], readsPerFrame = [], drawsPerFrame = [];

@@ -293,7 +293,10 @@ function openGpu() {
   const want = typeof process !== 'undefined' && process.env && process.env.WINE_RASTER_GL;
   if (!want || want === '0') return null;
   try {
-    const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports });
+    /* 快速選項見 raster_webgl.js；WINE_RASTER_GL_FAST 可覆寫（逗號分隔，空字串＝全關，即逐位元仿軟體的畫法） */
+    const list = process.env.WINE_RASTER_GL_FAST === undefined ? 'spec,zpos,hwtex' : process.env.WINE_RASTER_GL_FAST;
+    const fast = Object.fromEntries(list.split(',').filter(Boolean).map((k) => [k, true]));
+    const r = require('./raster_webgl.js').createRenderer({ mode: want === 'lazy' ? 'lazy' : 'each', host: module.exports, fast });
     stats.gl = r ? r.stats : 'WebGL2 不可用';
     console.log('raster_host: ' + (r ? '顯示卡繪圖（' + r.mode + '）' + r.stats.renderer : 'WebGL2 不可用，用軟體'));
     return r;
