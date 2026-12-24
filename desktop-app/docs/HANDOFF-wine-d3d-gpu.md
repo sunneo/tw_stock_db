@@ -96,3 +96,29 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 3
 
 ## 8. 交接程序
 low-context-long-run 的 worker 守則；到門檻改寫本檔、提交推送、傳 `HANDOFF READY` 給領導後停。不自己開工作階段。
+
+## 9. 第六棒（2026-12-24）：整包載入分支做完（桌面版畫面未驗）
+
+### 9.1 第 1 項 `claude/wine-load-tree`（`9a0293d8f`，已推 `github`，從 `f6c074f66` 切，不含直接呈現）
+- 內容：`4d19f1461` 的整包載入＋虛擬光碟；超限列檔名與大小（含主控台路徑原本默默略過的 8 MB／32 MB／500 個）；
+  **新增根因修正**：原本 exe 掛在 `/.wine-exe`、資料在 `/mnt/…`，魔法少年按「開始」後以結束碼 0 離開。現在 `run` 帶 `exePath`，
+  `worker_entry` 把整個遊戲資料夾掛在 exe 旁的可寫覆蓋層，寫過的檔案結束時送回原資料夾（寫回路徑沒有實測過存檔）。
+- 驗過（i5-2320＋GT 720，軟體繪圖路徑）：`wine_load.test.js` 真實遊戲 619 檔 377.8 MB 兩條路 sha256 一致；`wine_run_message.test.js` 通過；建置 rc=0。
+- 隱藏視窗量測（直接執行產品原始碼的 `_terminalRunPe`；GUI 主機與 FAP 把手是替身；沒帶協作執行緒開關）：
+  WinQuake 首次呈現 5.8／9.7 秒，渲染行程峰值 1.12–1.15 GB、全部行程 1.37–1.41 GB，展示片段畫面正確；
+  魔法少年送出 `run` 4.9–6.6 秒、首次呈現 11.9–17.6 秒，渲染峰值 2.03–2.16 GB、全部 2.28–2.41 GB，啟動對話框滑鼠點「開始」(187,393) 後到主選單，三個中文選項正確。
+- **已知缺口（原因未驗，不要猜）**：主選單背景全黑（舊離線影片 `ft-20261223-f8294004f-title-coop-fullmovie.mp4` 有 Elemental Arts 開場畫面；
+  量測頁加協作執行緒開關也是黑的；`WINEDEBUG=warn+mciavi…` 沒有影片警告）；啟動對話框中文是亂碼。
+- **真桌面版只開了一次，沒拿到遊戲畫面**：量測包裝漏了 GUI 主機其他方法（「視窗顯示失敗：r.apply is not a function」，是包裝的錯不是產品的錯；已修在腳本，未重跑）。
+  當次量到：首次呈現 59.3 秒（遊戲檔經本機 http 串流，不是真 FAP）、全部行程記憶體 3.78 GB、`crossOriginIsolated=false`
+  （檔案以複製方式傳給工作執行緒；改用 transfer 可省一份，未做，要處理資產過期重試那條路）。再開需領導同意。
+- 腳本：共用筆記夾 `wine-d3d6-scripts/`（`bench2-main.js` 改名 `main.js` 放進 `bench2/`：`electron bench2 <版本庫> <遊戲資料夾> <exe> <輸出> <秒> <截圖秒> <秒:鍵或 click@x@y>`，環境 `CDROM`／`AUDIO`／`XENV`／`SKIP`；`desk-orch.js <輸出>` 跑真桌面版；`embed_con.js <worker.js> --write` 重嵌執行器）。
+- 重嵌：`node wine-native/tools/build_web_runtime.js <out>` → `embed_con.js` → `build-assistant.js`。
+
+### 9.2 下一步
+1. 領導同意後重跑 `desk-orch.js` 一次（看 `canvas-*.png` 與 `menu.png`；更新提示彈窗會蓋住視窗截圖，以畫布圖為準）。
+2. 第 3.5 節 `claude/wine-hud-batch`（尚未改任何檔）。已讀碼確認：`cube_d3d7.c` HUD 設 `COLOROP=2(SELECTARG1)、ARG1=0(DIFFUSE)` 且 `SetTexture(0,0)`；
+   `ddraw_shim.c` `dev_tri_fast` 的 `op==2&&a1==2 / op==3&&a2==2` 之外一律退回。修法：`(op==2&&a1<=1)||(op==3&&a2<=1)` 只用頂點色；
+   透明度算出 `amode!=0` 且有綁貼圖時退回（要保留就得改宿主與顯示卡端），`amode==0` 時 `usetex=0、kind=0`（跳過貼圖格式檢查）。
+   `dev_batch` 以全零頂點呼叫 `dev_tri_fast` 做狀態設定，退回統計要分得出逐個與整批。
+3. 之後依序：FAP 掛載 → `sync`／範例 → 永久保存 → 重置 → 併回直接呈現 → 繪圖模式／錄製（第 4、5 節）。
