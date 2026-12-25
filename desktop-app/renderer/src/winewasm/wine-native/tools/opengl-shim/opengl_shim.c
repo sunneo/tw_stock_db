@@ -104,6 +104,7 @@ typedef struct {
   float texGenEyePlane[4][4];
   int fwOff; /* 顯示卡轉送：遇到軟體寫畫面後停用 */
   int fbStale; /* 顯示卡那份比 c->fb 新 */
+  int gpuFull; /* 顯示卡那份是完整的目前畫面（讀回過也算），可以直接顯示 */
   DWORD fwId; /* 送給宿主的貼圖編號高 16 位：同一程式開多個內容時各用各的貼圖 */
 } Ctx;
 
@@ -524,7 +525,7 @@ static void ctx_size(Ctx*c){
   if(!c->fb){ /* keep fb across client-size drift: realloc would wipe cleared frame */
     if(c->fb)HeapFree(GetProcessHeap(),0,c->fb);
   if(c->zb)HeapFree(GetProcessHeap(),0,c->zb);
-    c->w=nw;c->h=nh;c->fb=(DWORD*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
+    c->gpuFull=0; c->w=nw;c->h=nh;c->fb=(DWORD*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
     c->zb=(float*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
     c->sb=(BYTE*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh);
     c->scx=0;c->scy=0;c->scw=nw;c->sch=nh;
@@ -1243,7 +1244,7 @@ static int fw_bell(Ctx*c){
   int r;
   __asm__ volatile("int $0xfa" : "=a"(r)
     : "a"(FW_MAGIC), "b"(g_fwBuf), "c"(g_fwLen), "d"(c->fb) : "memory");
-  c->fbStale=(r==FW_KEPT);
+  c->fbStale=(r==FW_KEPT); c->gpuFull=(r==0||r==FW_KEPT);
   if(r!=0&&r!=FW_KEPT)c->fwOff=1;
   g_fwLen=0; g_fwStateValid=0;
   return r;
@@ -1264,7 +1265,7 @@ static void fw_sync(Ctx*c){
 static int fw_present(Ctx*c){
   static int looked; static HWND (WINAPI*pAnc)(HWND,DWORD); static HWND (WINAPI*pWin)(HWND,DWORD); static BOOL (WINAPI*pC2S)(HWND,LONG*); static BOOL (WINAPI*pVis)(HWND);
   HWND w; LONG rc[4],pt[2]={0,0}; DWORD*p;
-  if(g_fwEnv!=1||c->fwOff||(!g_fwLen&&!c->fbStale))return 0;
+  if(g_fwEnv!=1||c->fwOff||(!g_fwLen&&!c->gpuFull))return 0;
   if(!looked){ HANDLE u=GetModuleHandleA("user32.dll"); looked=1;
     if(u){ pAnc=(void*)GetProcAddress(u,"GetAncestor"); pWin=(void*)GetProcAddress(u,"GetWindow"); pC2S=(void*)GetProcAddress(u,"ClientToScreen"); pVis=(void*)GetProcAddress(u,"IsWindowVisible"); } }
   if(!pAnc||!pWin||!pC2S||!pVis)return 0;
