@@ -50,7 +50,8 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 
 ### 回歸怎麼跑
 - `WK=<執行器> BASE=<基準標籤> bash WN/tools/regress_games.sh <標籤> wq glq glide cube7 cube8 cube9 dia ft`。每項都做健康檢查（`run_health.js`：例外、提早結束、最後 15 秒沒有新畫面、忙碌比例過低），`wq`／`glq` 再逐格比對（`cmp_frames.js`，多跑的尾段不算差異）。`run_health.js` 也能讀頁面路徑的 `ev.json`。
-- GLQuake 先前「2 格不在基準內」：是主控台多印幾行字，因為那輪跑得比基準遠，之後的執行以相同雜湊重現。45 秒只到主控台，還沒進 3D，所以改成 90 秒。
+- GLQuake 先前「2 格不在基準內」：是主控台多印幾行字，因為那輪跑得比基準遠，之後的執行以相同雜湊重現。90 秒仍只到載入模型的主控台。
+- **GLQuake 的 3D 畫面還不正常（舊問題，12-22 就記過，不是這次造成）**：轉送顯示卡時跑 200 秒會進 3D，但牆全黑、模型沒有貼圖（`out/rg-f10long-glq/shot_131124.png`）。`opengl_shim.c` 的貼圖表只有 16 格（`Ctx.texs[16]`），滿了以後 `tex_find` 回空值、`glBindTexture` 設成 -1，之後的貼圖都不會畫；是不是唯一原因要改完才知道。而且轉送只有測試工具的 `FA_GL_FORWARD=1` 會開，頁面沒有接；不轉送（使用者實際走的路）跑 240 秒，最後存下的畫面仍是主控台，最後 66 秒沒有新畫面，健康檢查失敗。所以 `glq` 通過只代表啟動到載入正常。
 - `ft` 用 `SAMPLER_INPUT_SCRIPT` 送 Enter（22、40、50 秒），75 秒走到標題的讀取進度畫面；用 `SAMPLER_SCRIPT` 送的 Enter 會停在啟動設定頁。
 - 模擬鎖改放擁有者檔，只移除自己建立的。
 
@@ -85,6 +86,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - 決定（未另問）：`sync` 的強制更新範例用 `--force-examples`，因為 `--force` 已經是「覆蓋真實資料夾」；`fs-reset --factory` 只清 C 槽與登錄檔並把範例換回原版（先備份），要連 `/work` 一起清才加 `--all`；都要 `--yes`。換存放位置時舊的那份不刪。
 
 ## 3. 待辦
+0. GLQuake：放大 `opengl_shim.c` 的貼圖表、確認貼圖正常，再把 `gfx-idiom/gl_forward.js` 接到頁面；之後把 `glq` 回歸加長到進 3D。
 1. （完成）戰鬥無聲：v839 已發布，桌面驗收通過。
 2. Diablo 修正待領導發布；ddraw 轉接層版次 19 的檔案在共用筆記夾 `wine-w9-shim/rev19/`。
 3. 開場影片音樂慢約 0.4～0.55 秒：查音效緩衝到頁面播放的延遲。
