@@ -162742,7 +162742,8 @@ ${sourceTool.handlerScript}
         };
         // 頁面主執行緒停住的紀錄：每 8 毫秒一次的輸入計時器隔了 5 秒以上才再跑，就是這段時間停住（頁面在背景時計時器本來就會變慢，另外標明）
         const heapMB = () => { const p = performance.memory; return p ? Math.round(p.usedJSHeapSize / 1048576) : null; };
-        let beatAt = Date.now(), beatMem = heapMB(), memAt = beatAt, beatHidden = document.hidden, stall = null;
+        const isHidden = () => typeof document !== 'undefined' && !!document.hidden;
+        let beatAt = Date.now(), beatMem = heapMB(), memAt = beatAt, beatHidden = isHidden(), stall = null;
         const hhmmss = (t) => new Date(t).toTimeString().slice(0, 8);
         const stallReport = () => {
             const s = stall; stall = null; if (!s) return;
@@ -162753,7 +162754,7 @@ ${sourceTool.handlerScript}
             if (!s.hidden) session.term.write('\x1b[2m[wine] 頁面停住 ' + hhmmss(s.from) + '～' + hhmmss(s.to) + '（' + ((s.to - s.from) / 1000).toFixed(1) + ' 秒）' + (s.after === null ? '' : '，記憶體 ' + s.before + ' → ' + s.after + ' MB') + (rec.merged ? '，合併 ' + rec.merged + ' 格畫面' : '') + (late ? '，略過過時的聲音 ' + late + ' 秒' : '') + '\x1b[0m\r\n');
         };
         const beat = () => {
-            const t = Date.now(), hidden = document.hidden;
+            const t = Date.now(), hidden = isHidden();
             if (t - beatAt > 5000) { stallReport(); stall = { from: beatAt, to: t, before: beatMem, after: heapMB(), hidden: hidden || beatHidden, flow: null }; setTimeout(stallReport, 3000); }
             if (t - memAt > 1000) { memAt = t; beatMem = heapMB(); }
             beatAt = t; beatHidden = hidden;
