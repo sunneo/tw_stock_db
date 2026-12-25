@@ -57,7 +57,11 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
   - 貼圖、顏色、霧沒有透視校正；軟體路徑逐點除、轉送路徑多帶 w（清單版本 3，兩端代號 `0x46414733`；`0x46414732` 是 Glide 的，曾撞號而全黑）。
   - `gfx-idiom/gl_forward.js` 的 `createGlHost` 由 `web/worker_entry.js` 掛上，預設開；`WINE_GL_GPU=0` 關閉；沒有 WebGL2 時自動走軟體。`WINE_GL_STATS=1` 每 5 秒印 `GLSTAT`。
   - 快速路徑：`glBegin` 查一次狀態（`fw_begin`），之後每個頂點只抄 10 個字；轉換、裁切、剔除、三角化在 `gl_forward.js` 的 `rawPrim`。產品路徑 demo1 前 313 格由 96 秒降到 42 秒；遊戲自己測得 969 格 83.4 秒、11.6 格／秒（含首次翻譯），熱起來約 18～20 格。
-  - 還能再快：每格要把畫面讀回客體再顯示（宿主端每格約 9 毫秒），可比照 ddraw 直接呈現。
+  - **直接顯示**（分支 `claude/wine-gl-present`，轉接層版次 3，兩端代號 `0x46414734`）：`wglSwapBuffers` 送指令 8（視窗、位置），宿主把畫布直接交給頁面（和 ddraw 同一條 `gui_bitmap` 路），不再讀回。程式呼叫 `glReadPixels`、退回軟體、換內容時才用指令 9 讀回（`fw_sync`）。`WINE_GL_DIRECT=0` 關閉。
+    - 只有最上層、可見、沒有子視窗、客戶區和畫面同大的視窗才直接顯示；其餘照舊讀回。
+    - 疊畫：直接顯示期間看到這個視窗有 GDI 更新，就退回讀回 30 格，再犯就加倍（`createDirectGate`）。照舊路的最後一格由 Wine 晚幾十毫秒送出，所以切換後 250 毫秒內放過一筆；一開始沒放過，結果幾乎永遠退回。
+    - 限制：從視窗裝置內容抓圖（`BitBlt` 自己的視窗）會抓到舊畫面。
+    - 驗收程式 `WN/tools/opengl-shim/present_test.c`（`build_present_test.py`）：每 16 格在換頁前後各核對一次 `glReadPixels`；加參數 `gdi` 會每格疊字。
   - 轉接層版次 2：md5 `0f0b198f61599dc5a23f4b7a0e3d5990`，檔案在共用筆記夾 `wine-w9-shim/opengl-rev2/`。
 - **視窗銷毀通知**：12-18 誤刪，關掉的對話框一直留在畫面上。已在 `unix_host.js` 補回（`gone`），同時停止補送已銷毀視窗的畫面（`forgetGuiSurface`），頁面也不再替它重開視窗。改這裡時要看頁面紀錄 `ev.json` 的 `gui` 開關順序，截圖看不出多開的視窗。
   - 會讓整個程式退回軟體的情況：樣板緩衝、多重貼圖、立體貼圖、畫線或畫點。

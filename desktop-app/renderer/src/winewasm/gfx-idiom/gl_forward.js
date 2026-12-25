@@ -11,9 +11,12 @@
  *   5 三角形：3 ×（x y 深度 霧距 r g b a s t w）   共 34 字（x y 深度已除過 w，w 只供透視內插）
  *   6 原始頂點：模式 個數，每點 10 字（x y z w r g b a s t）；轉換、裁切、剔除、三角化都在這裡做
  *   7 座標轉換：模型矩陣 16、投影 16、視埠 x y w h、深度範圍 近 遠、剔除 開 面 正面、平面著色   共 43 字
- * 讀回失敗或格式錯就回傳非零，客體之後改走軟體路徑。
+ *   8 換頁：視窗 x y（螢幕座標）；能直接顯示就不讀回，否則讀回並回 0，客體照原路貼到視窗
+ *   9 讀回
+ * 回傳 0＝已讀回客體畫面、0x200＝畫好但沒讀回，其他＝失敗，客體之後改走軟體路徑。
  */
-const MAGIC = 0x46414733;   // 3：頂點多帶 w（透視校正）；指令 6、7 由宿主做座標轉換
+const MAGIC = 0x46414734;   // 4：頂點帶 w、指令 6、7 由宿主做座標轉換、8 直接顯示、9 讀回
+const KEPT = 0x200;   // 回傳：畫好但沒讀回（客體的畫面是舊的，要用時再送指令 9）
 const FLAG_ADDR = 0x00f01190;
 const VS = `#version 300 es
 layout(location=0) in vec4 a; layout(location=1) in vec4 c; layout(location=2) in vec3 st;
@@ -39,7 +42,8 @@ void main(){
   o=floor(clamp(c,0.0,1.0)*255.0+0.5)/255.0; // 與轉接層軟體路徑同樣四捨五入
 }`;
 
-function createGlForward(gl) {
+/** direct：{ show(canvas, r)、busy(hwnd) }，省略＝不直接顯示（一律讀回） */
+function createGlForward(gl, direct) {
   const sh = (type, src) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
@@ -59,7 +63,9 @@ function createGlForward(gl) {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
   const textures = new Map(), targets = new Map();
   const stats = { flushes: 0, triangles: 0, draws: 0, uploads: 0, uploadPixels: 0, clears: 0, errors: 0, ms: 0,
-    frames3d: 0, tri3d: 0, tri3dTex: 0 };   // 立體畫面數、透視三角形數、其中有貼圖的（回歸用來確認真的進了 3D）
+    frames3d: 0, tri3d: 0, tri3dTex: 0,
+    shown: 0, reads: 0 };   // 直接顯示幾次、讀回幾次
+    // 立體畫面數、透視三角形數、其中有貼圖的（回歸用來確認真的進了 3D）
   let env3 = false, batch = new Float32Array(33 * 4096), used = 0;
 
   function target(key, w, h) {
@@ -169,7 +175,7 @@ function createGlForward(gl) {
     const w = u[1], h = u[2];
     const tg = target(fb, w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); W = w; H = h; mode5 = null; xf.ok = false; cap(gl.CULL_FACE, false);
-    let p = 3; const n3 = stats.tri3d;
+    let p = 3, back = false, page = null; const n3 = stats.tri3d;
     while (p < u.length) {
       const op = u[p];
       if (op === 5) {
@@ -188,7 +194,9 @@ function createGlForward(gl) {
       }
       if (op === 6) { if (!xf.ok) { stats.errors++; return 2; } setMode(false); rawPrim(u[p + 1], u[p + 2], f, p + 3); p += 3 + u[p + 2] * 10; continue; }
       draw();
-      if (op === 7) { setXform(u, f, p); p += 43; }
+      if (op === 9) { back = true; p++; }
+      else if (op === 8) { page = { hwnd: u[p + 1], x: u[p + 2] | 0, y: u[p + 3] | 0, width: w, height: h }; p += 4; }
+      else if (op === 7) { setXform(u, f, p); p += 43; }
       else if (op === 2) { state(u, f, p); p += 32; }
       else if (op === 1) {
         const slot = u[p + 1], tw = u[p + 2], th = u[p + 3];
@@ -209,16 +217,52 @@ function createGlForward(gl) {
     }
     draw();
     if (stats.tri3d > n3) stats.frames3d++;
+    stats.flushes++;
+    if (page && direct && !gl.isContextLost() && !direct.busy(page.hwnd)) {
+      const c = gl.canvas;
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tg.fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);   // 離屏緩衝第 0 列是最上列，顯示時翻回來
+      direct.show(c, page); stats.shown++; stats.ms += Date.now() - t0;
+      return KEPT;
+    }
+    if (!back && !page) { stats.ms += Date.now() - t0; return gl.isContextLost() ? 3 : KEPT; }
+    stats.reads++;
     const px = tg.pixels;
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     const src = new Uint32Array(px.buffer), dst = new Uint32Array(mem, base + fb, w * h);
     for (let i = 0; i < dst.length; i++) { const v = src[i]; dst[i] = (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >>> 16) & 0xff); }
-    stats.flushes++; stats.ms += Date.now() - t0;
+    stats.ms += Date.now() - t0;
     if (gl.getError() || gl.isContextLost()) { stats.errors++; return 3; }
     return 0;
   }
 
   return { install: createGlForward.install({ flush, stats }), flush, stats };
+}
+
+/**
+ * 視窗能不能直接顯示：程式同時用 GDI 畫在這個視窗上時（疊字、選單列），要走 StretchDIBits 才會疊在正確的底圖上。
+ * 開頭先照原路 WARM 格（只畫一兩張的程式一直走原路）；直接顯示期間看到 GDI 更新就退回 HOLD 格，反覆發生就加倍。
+ */
+const WARM = 10, HOLD = 30, LATE_MS = 250, HOLD_MAX = 1 << 20;
+function createDirectGate(now = () => Date.now()) {
+  const wins = new Map();
+  const of = (hwnd) => { let g = wins.get(hwnd); if (!g) wins.set(hwnd, g = { wait: WARM, hold: HOLD, on: false, dirty: false, good: 0 }); return g; };
+  return {
+    /** 每次換頁問一次；true＝這一格照原路 */
+    busy(hwnd) {
+      const g = of(hwnd);
+      if (g.on && g.dirty) { g.on = false; g.wait = g.hold; g.hold = Math.min(HOLD_MAX, g.hold * 2); g.good = 0; }
+      g.dirty = false;
+      if (g.wait > 0) { g.wait--; return true; }
+      if (!g.on) { g.on = true; g.fresh = now() + LATE_MS; } else if (++g.good === 1000) g.hold = HOLD;
+      return false;
+    },
+    /** GDI 更新了這個視窗。剛切過來後的第一筆不算：照原路的最後一格由 Wine 延後幾十毫秒才送出 */
+    gdi(hwnd) { const g = wins.get(hwnd); if (!g || !g.on) return; if (g.fresh > now()) { g.fresh = 0; return; } g.dirty = true; },
+    gone(hwnd) { wins.delete(hwnd); },
+  };
 }
 
 /** 包住翻譯器的中斷掛鉤；只攔 int 0xfa 且魔數相符者。 */
@@ -244,7 +288,7 @@ createGlForward.install = ({ flush, stats }) => {
  * 建不起來就回傳非零，客體改走軟體路徑。每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。
  * report：每 5 秒回報一次累計值（WINE_GL_STATS=1）。
  */
-function createGlHost(makeContext, report) {
+function createGlHost(makeContext, report, direct) {
   const all = []; let next = 0;
   return {
     get stats() { return all.map((f) => f.stats); },
@@ -252,7 +296,7 @@ function createGlHost(makeContext, report) {
       let fwd = null;
       const lazy = createGlForward.install({
         flush(...a) {
-          if (!fwd) { const gl = makeContext(); if (!gl) return 4; fwd = createGlForward(gl); all.push(fwd); }
+          if (!fwd) { const gl = makeContext(); if (!gl) return 4; fwd = createGlForward(gl, direct); all.push(fwd); }
           const rc = fwd.flush(...a);
           if (report && Date.now() >= next) { next = Date.now() + 5000; report(Object.assign({ rc }, fwd.stats)); }
           return rc;
@@ -265,4 +309,4 @@ function createGlHost(makeContext, report) {
   };
 }
 
-module.exports = { createGlForward, createGlHost, MAGIC };
+module.exports = { createGlForward, createGlHost, createDirectGate, MAGIC };
