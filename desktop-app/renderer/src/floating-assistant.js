@@ -162785,6 +162785,9 @@ ${sourceTool.handlerScript}
             else if (m.action === 'queue') { if (!audioOpen.has(id) && !await audioStart(id, 44100, 2)) return;
                 const late = m.due === undefined ? 0 : Date.now() - m.due;   // 頁面停住超過 2 秒：過時的部分不播，恢復後聲音才不會一直落後
                 if (late > 2000) { flowLate += Math.min(late, m.ms); m.data = m.data.slice(Math.floor(late / 1000 * 176400 / 12) * 16); }
+                else if (m.due !== undefined && !m.once && m.data) {   // 頁面忙時訊息晚到不到 2 秒：會比該播的時間（due）晚 0.15 秒以上就切掉過時的開頭，留 0.05 秒緩衝；否則整首音樂之後一直落後
+                    const q = await audioDo('stream_queued', id), over = Date.now() - m.due + ((q && q.seconds) || 0) * 1000;
+                    if (over > 150) m.data = m.data.slice(Math.floor((over - 50) / 1000 * 176400 / 12) * 16); }
                 if (m.data) await audioDo('stream_queue', id, { data: m.data }); }
             else if (!audioOpen.has(id)) return;   // 沒開（或開不起來）的串流：暫停、繼續、停止都不用做
             else if (m.action === 'pause') await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session);

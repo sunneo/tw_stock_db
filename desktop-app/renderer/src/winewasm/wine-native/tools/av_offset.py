@@ -29,7 +29,17 @@ a = np.polyfit(ks[near], ts[near], 1)
 for _ in range(4):
     e = ts - np.polyval(a, ks); m = near & (np.abs(e) < 0.3); a = np.polyfit(ks[m], ts[m], 1)
 tk = np.polyval(a, K); print('第 %d 格 %.3f 秒；每格 %.4f 秒；用 %d 點，殘差 %.3f 秒' % (K, tk, a[0], m.sum(), np.std((ts - np.polyval(a, ks))[m])))
-x, y = pcm(rec), pcm(wav); y = y[:11025 * 8]; n = 1 << int(np.ceil(np.log2(len(x) + len(y))))
-c = np.fft.irfft(np.fft.rfft(x, n) * np.conj(np.fft.rfft(y, n)), n)[:len(x) - len(y)]
-cs = np.concatenate([[0], np.cumsum(x * x)]); en = np.sqrt(np.maximum(cs[len(y):len(y) + len(c)] - cs[:len(c)], 1)) * np.linalg.norm(y); q = c / en; j = int(q.argmax())
-print('配樂第 0 秒 %.3f 秒（相關 %.3f）；慢 %.3f 秒' % (j / 11025, q[j], j / 11025 - tk))
+x, y = pcm(rec), pcm(wav); Q = 11025; L = int(1.5 * Q)
+def find(seg, lo, hi):   # 在錄音 lo～hi 秒裡找這一小段，回（秒，相關）
+    z = x[max(0, int(lo * Q)):int(hi * Q)]; n = 1 << int(np.ceil(np.log2(len(z) + len(seg))))
+    if len(z) <= len(seg): return 0, 0
+    c = np.fft.irfft(np.fft.rfft(z, n) * np.conj(np.fft.rfft(seg, n)), n)[:len(z) - len(seg)]
+    cs = np.concatenate([[0], np.cumsum(z * z)]); q = c / np.sqrt(np.maximum(cs[len(seg):len(seg) + len(c)] - cs[:len(c)], 1)) / (np.linalg.norm(seg) + 1); j = int(q.argmax())
+    return max(0, lo) + j / Q, q[j]
+# 逐小段比對：機器忙時錄音會斷續，整段比對會失敗；每段都換算成「配樂第 0 秒在什麼時間」
+off = []
+for k in np.arange(0, 10, 0.75):
+    t, q = find(y[int(k * Q):int(k * Q) + L], tk + k - 3, tk + k + 4.5); off.append((k, t - k - tk, q))
+print('各段（配樂秒:慢:相關）', ' '.join('%.2f:%.3f:%.2f' % o for o in off))
+good = [o[1] for o in off if o[2] > 0.8]
+print('慢 %s 秒（相關 0.8 以上 %d／%d 段的中位數；第一個可信段 %s）' % ('%.3f' % np.median(good) if good else '量不到', len(good), len(off), '%.3f' % good[0] if good else '無'))

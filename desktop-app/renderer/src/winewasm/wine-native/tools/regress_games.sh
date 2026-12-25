@@ -38,5 +38,5 @@ one() (
   if [ -n "$BASE" ]; then node "$(m "$H/cmp_frames.js")" "$W/out/rg-$BASE-$g/frames.txt" "$O/frames.txt" || rc=1; fi
   exit $rc
 )
-fail=0; first=1; for g in "$@"; do [ $first = 1 ] || sleep 10; first=0; one "$g" || fail=1; done
+fail=0; first=1; for g in "$@"; do [ $first = 1 ] || sleep 20; first=0; one "$g" || fail=1; done
 [ $fail = 0 ] && echo "全部通過" || echo "有項目失敗"; exit $fail
