@@ -97,10 +97,10 @@ const check = async (root, label) => {
     wav.write('RIFF', 0); wav.writeUInt32LE(44, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(22050, 24); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(8, 40); wav.writeUInt32LE(0x11112222, 44); wav.writeUInt32LE(0x33334444, 48);
     fs.mkdirSync(path.join(tmp, 'music'));
     fs.writeFileSync(path.join(tmp, 'music', 'b.wav'), wav);
-    const cd = make(tmp, { WINE_CDROM: '/mnt/game/data', WINE_CDROM_AUDIO: '/mnt/game/music' });
+    const cd = make(tmp, { WINE_CDROM: '/mnt/game/data', WINE_CDROM_AUDIO: '/mnt/game/music' }); let refs = ''; cd.l._hydrateReferencedFapMounts = async (_, __, t) => { refs = t; };
     const msg = await cd.l._wineCdromMessage(cd.session, storeOf(tmp), { used: 0, max: 1 << 30 }, () => {});
     assert.deepStrictEqual(Object.keys(msg.cdromFiles).sort(), ['big.dat', 'deep/empty']);
-    assert.strictEqual(msg.cdromAudioTracks.length, 1);
+    assert.strictEqual(msg.cdromAudioTracks.length, 1); assert.strictEqual(refs, '/mnt/game/data /mnt/game/music');   // 只在環境變數裡提到的資料夾也要先掛上
     assert.strictEqual(Buffer.from(msg.cdromAudioTracks[0].pcm).toString('hex'), '22221111222211114444333344443333');
     console.log('ok 虛擬光碟資料夾與音軌');
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -46,6 +46,18 @@ const pcm = (n, v) => { const b = Buffer.alloc(n * 2); for (let i = 0; i < n; i+
   await H.handle({ cmd: 'stream_clear', id: 's1' }); check('stream_clear 清空', (await H.handle({ cmd: 'stream_queued', id: 's1' })).seconds === 0);
   H.stopOwner('o2'); check('stopOwner 收掉串流', H.stats().streams === 0, H.stats());
   let em = ''; try { await H.handle({ cmd: 'stream_queue', id: 'nope', data: pcm(10, 1) }); } catch (e) { em = e.message; } check('沒開的串流有明確錯誤', /沒有這個串流/.test(em), em);
+  // 播完才關：開關 200 次後數量歸零，尾音沒有被切
+  { const C3 = fakeCtx(), H3 = A.create({ AudioContext: C3 }), run = async (a) => H3.handle(a, 'p'); let peak = 0, cut = 0, sched = 0;
+    await run({ cmd: 'stream_open', id: 'bgm' }); await run({ cmd: 'stream_queue', id: 'bgm', data: pcm(882, 1) }); const M = C3.last.made;
+    const step = (t) => { C3.last.currentTime = t; for (const s of M.sources) if (s.t1 !== undefined && !s.done && s.t1 <= t) { s.done = true; if (s.onended) s.onended(); } };
+    const track = () => { for (const s of M.sources) if (s.t1 === undefined && s.buffer) { s.t1 = 0; sched++; const stop = s.stop; s.stop = function () { if (!this.done) cut++; stop.call(this); }; } };
+    for (let i = 0; i < 200; i++) { const id = 'se' + (i % 40), now = i * 0.1;
+      step(now); await run({ cmd: 'stream_open', id }); const n0 = M.sources.length; await run({ cmd: 'stream_queue', id, data: pcm(44100, 5) }); track(); M.sources[n0].t1 = now + 0.02 + 0.5; await run({ cmd: 'stream_close', id, drain: true }); peak = Math.max(peak, H3.stats().streams); }
+    check('200 次開關：同時最多只有還在響的幾條', peak <= 8, peak); check('200 次開關：尾音沒有被切', cut === 0 && sched >= 200, { cut, sched });
+    step(100); check('200 次開關：播完後只剩背景音樂', H3.stats().streams <= 1, H3.stats());
+    await run({ cmd: 'stream_open', id: 'r1:a' }); await run({ cmd: 'stream_queue', id: 'r1:a', data: pcm(44100, 5) }); await run({ cmd: 'stream_close', id: 'r1:a', drain: true }); await run({ cmd: 'stream_open', id: 'r1:b' }); await run({ cmd: 'stream_open', id: 'r2:a' });
+    const left = H3.stats().streams; await run({ cmd: 'stream_close', id: 'r1:', prefix: true }); check('程式結束：依名稱開頭全部關掉（含尾音），別的程式不受影響', H3.stats().streams === left - 2, H3.stats());
+    await run({ cmd: 'stream_open', id: 'x' }); await run({ cmd: 'stream_queue', id: 'x', data: pcm(44100 * 2, 5) }); await run({ cmd: 'stream_close', id: 'x', drain: true }); const c0 = cut; track(); await run({ cmd: 'stream_open', id: 'x' }); check('同一個音效從頭重播：剩很多的上一次停掉', cut === c0 + 1, cut); }
   // 限制與錯誤
   const err = async (a) => { try { await H.handle(a); return ''; } catch (e) { return e.message; } };
   check('沒載入的聲音', /沒有載入/.test(await err({ cmd: 'play', name: 'zzz' })));

@@ -46,8 +46,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 2712601,
-   "md5": "10bcbd3891145c54fdd6c29a6621f4e2"
+   "size": 2845088,
+   "md5": "70865cbaa9f29882af594f13f92dd2fc"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -110,8 +110,8 @@
    "names": [
     "FA_GUI_AUDIO_SRC"
    ],
-   "size": 15817,
-   "md5": "95a033aeff4f5852401b5a07565adafc"
+   "size": 17321,
+   "md5": "1d4b305a2ecd5ca4a2a5d65f12c3a4cb"
   },
   "chunkstore": {
    "file": "chunks/chunkstore.js",
@@ -2061,16 +2061,24 @@
    "names": [
     "FaFapFs"
    ],
-   "size": 12648,
-   "md5": "5792d63c65c099b51dd741551e96bc15"
+   "size": 13366,
+   "md5": "b08feab6a6d77add40bf132d0c9570ef"
+  },
+  "privfs": {
+   "file": "chunks/privfs.js",
+   "names": [
+    "FaPrivFs"
+   ],
+   "size": 14262,
+   "md5": "d27ea3d7921f595d9a2bc48db6c62347"
   },
   "fapt": {
    "file": "chunks/fapt.js",
    "names": [
     "FaFapFsTransport"
    ],
-   "size": 11941,
-   "md5": "5156db532f1574b7450f5e36c558957b"
+   "size": 24973,
+   "md5": "43591cf575e3d0f83d844465b6aab38c"
   },
   "otgate": {
    "file": "chunks/otgate.js",
@@ -2354,7 +2362,7 @@
   }
  },
  "core": {
-  "size": 7470778,
-  "md5": "3adcaffde47655cb3cfa66272d7d0791"
+  "size": 7495694,
+  "md5": "95b65225f75afbda36350cd33167d85c"
  }
 }

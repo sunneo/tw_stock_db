@@ -79,6 +79,22 @@ module.exports.run = async () => {
     const ex = []; for (let i = 0; i < DW * DH && ex.length < 5; i++) if (get(DST + i * B) !== want[i]) ex.push([i % DW, (i / DW) | 0, get(DST + i * B).toString(16), want[i].toString(16)]);
     assert.strictEqual(bad, 0, JSON.stringify(ex) + bpp + ' 位元搬移與記憶體迴圈不同像素數 ' + bad);
   }
+  /* 文字（SRAT）：每個濃度級照對照表，逐像素比對；換編號才重傳 */
+  { const C = 0xB00000, L = 0xB10000, D = 0xB20000, cw = 37, ch = 21, w = 160, h = 100, n = 9, buf = new Uint8Array(buffer), want = new Uint16Array(w * h);
+    for (let i = 0; i < cw * ch; i++) buf[C + i] = i % 3 ? (i * 7) % (n + 1) : 0;
+    for (let k = 0; k < n; k++) for (let i = 0; i < 128; i++) buf[L + k * 128 + i] = ((i * (k + 3) + k * 11) ^ (i >> 2)) & (i >= 32 && i < 96 ? 63 : 31);
+    assert.strictEqual(cmd(0x59415253, [D, w * h * 2, 2, 0]), 1, '還沒在顯示卡上');
+    assert.strictEqual(cmd(0x43415253, [1, D, w, h, w * 2, 16, 0x1234, 0, 0, w, h]), 1);
+    for (let i = 0; i < w * h; i++) dv.setUint16(D + i * 2, 0x1234, true);
+    assert.strictEqual(cmd(0x59415253, [D, w * h * 2, 1, 0]), 1);
+    for (let i = 0; i < w * h; i++) { want[i] = (i * 40503) & 0xffff; dv.setUint16(D + i * 2, want[i], true); }   // 客體寫過的背景：要先上傳
+    const T = (id, sx, sy, dx, dy, tw, th) => { assert.strictEqual(cmd(0x54415253, [C, cw, ch, id, L, n, 77, D, w, h, w * 2, sx, sy, dx, dy, tw, th]), 1);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) { const k = buf[C + (sy + y) * cw + sx + x]; if (!k) continue; const o = (dy + y) * w + dx + x, v = want[o], t = L + (k - 1) * 128; want[o] = (buf[t + (v >> 11)] << 11) | (buf[t + 32 + ((v >> 5) & 63)] << 5) | buf[t + 96 + (v & 31)]; } };
+    T(1, 0, 0, 5, 6, cw, ch); T(1, 0, 0, 6, 7, cw, ch); T(1, 10, 3, 0, 0, 20, 18); T(1, 0, 0, w - 12, h - 9, 12, 9);
+    for (let i = 0; i < cw * ch; i++) buf[C + i] = (i * 5) % (n + 1); T(2, 0, 0, 60, 40, cw, ch);
+    assert.strictEqual(cmd(0x54415253, [C, cw, ch, 3, L, n, 77, D, w, h, w * 2, 0, 0, w - 5, 0, cw, ch]), 0, '超出畫面要拒絕');
+    assert.strictEqual(cmd(0x59415253, [D, w * h * 2, 2, 0]), 2, '只問：顯示卡那份較新'); assert.strictEqual(cmd(0x59415253, [D, w * h * 2, 1, 0]), 1); assert.strictEqual(cmd(0x59415253, [D, w * h * 2, 2, 0]), 1);
+    let bad = 0; for (let i = 0; i < w * h; i++) if (dv.getUint16(D + i * 2, true) !== want[i]) bad++; assert.strictEqual(bad, 0, '文字混色不同像素數 ' + bad); }
   /* 32 位元呈現到畫布：紅藍與上下都要正確 */
   { const S = 0xA00000, w = 16, h = 8;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) dv.setUint32(S + (y * w + x) * 4, y < 4 ? 0x00C02010 : 0x001020C0, true);

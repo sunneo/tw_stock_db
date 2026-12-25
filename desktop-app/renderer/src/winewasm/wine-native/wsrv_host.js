@@ -16,7 +16,7 @@ const UID = 1000;
 // 宿主 fd → 目前檔案位置（write／read／lseek 共用）。放在模組層：同一宿主程序的 fd 號碼全域唯一，dup 出來的 fd 共用同一個位置（與 POSIX 相同）。沒有記錄的 fd 維持舊行為（用宿主 fd 的目前位置）。
 const hpos = new Map();
 
-const ENOENT = 2, EBADF = 9, EAGAIN = 11, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38, ENOTCONN = 107;
+const ENOENT = 2, EBADF = 9, EAGAIN = 11, ENOMEM = 12, EACCES = 13, EFAULT = 14, EEXIST = 17, EINVAL = 22, ESPIPE = 29, ENOSYS = 38, EXDEV = 18, ENOTDIR = 20, ENOTEMPTY = 39, ENOTCONN = 107;
 
 // 輸入注入：send_hardware_message 請求（server_protocol.h，請求碼 120）。佈局（64 bytes）：request_header 0..12、win@12、
 // hw_input union@16（40 bytes；mouse：type@16 x@20 y@24 data@28 flags@32 time@36 info@40；kbd：type@16 vkey@20(u16) scan@22(u16) flags@24）、flags@56。
@@ -438,7 +438,7 @@ function LIBC(w) {
   // 伺服端依 (dev, ino) 辨識「同一個檔案」（映射快取、fd 物件）；全部為 0 時 ntdll.dll 會被當成 m0.exe（get_mapping_info 回了錯的映像資訊）。
   const OVL_DEV = 0x0ac1;
   w.ovlInos = w.ovlInos || new Map();
-  const ovlIno = (abs) => { let n = w.ovlInos.get(abs); if (!n) { n = 0x10000 + w.ovlInos.size; w.ovlInos.set(abs, n); } return n; };
+  const ovlIno = (oh) => { const abs = oh.ov.mount + '/' + oh.rel; let n = w.ovlInos.get(abs); if (!n) { n = 0x10000 + w.ovlInos.size; w.ovlInos.set(abs, n); } return n; };   // 用覆蓋層裡的正規路徑：經 dosdevices/c: 與直接路徑要是同一個 inode，否則伺服端關檔時認為檔案換過、不執行刪除
   const fillStat = (st, bufP, modeOverride) => {
     const dv = w.dv();
     w.u8().fill(0, bufP, bufP + 112);
@@ -464,7 +464,7 @@ function LIBC(w) {
   L.__fstat64_time64 = (fd, bufP) => {
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
-    if (o.t === 'dir') return fillStat({ isDirectory: () => true, size: 0 }, bufP);
+    if (o.t === 'dir') return statAbs(o.path, true, bufP) === 0 ? 0 : fillStat({ isDirectory: () => true, size: 0 }, bufP);   // 與 stat 同一個 inode：伺服端關檔刪資料夾前會比對
     if (o.t === 'ovl') return fillStat({ size: o.size, dev: OVL_DEV, ino: o.ino, isDirectory: () => false }, bufP);
     if (o.t === 'host') return fillStat(fs.fstatSync(o.hfd), bufP);
     return fillStat({ size: 0 }, bufP, 0o10600);     // 管線／捕捉：FIFO 型
@@ -478,7 +478,7 @@ function LIBC(w) {
       if (oh.ov.writable) { try { return fillStat(fs.statSync(hostOf(abs)), bufP); } catch (e) { /* 無 COW 副本，落回 overlay */ } }
       const st = oh.ov.stat(oh.rel);
       if (!st) { setErr(ENOENT); return -1; }
-      return fillStat({ size: st.size, dev: OVL_DEV, ino: ovlIno(abs), isDirectory: () => st.isDirectory }, bufP);
+      return fillStat({ size: st.size, dev: OVL_DEV, ino: ovlIno(oh), isDirectory: () => st.isDirectory }, bufP);
     }
     if (w.symlinks && w.symlinks.has(abs)) {
       const target = w.symlinks.get(abs);
@@ -820,7 +820,7 @@ function LIBC(w) {
     if (process.env.OVLDBG) console.log('OVLDBG open ' + abs + ' -> ' + (st ? st.size : 'ENOENT'));
     if (!st) { setErr(ENOENT); return -1; }
     const fd = w.nextFd++;
-    w.fds.set(fd, st.isDirectory ? { t: 'dir', path: abs } : { t: 'ovl', rel: oh.rel, size: st.size, pos: 0, ov: oh.ov, ino: ovlIno(abs) });
+    w.fds.set(fd, st.isDirectory ? { t: 'dir', path: abs } : { t: 'ovl', rel: oh.rel, size: st.size, pos: 0, ov: oh.ov, ino: ovlIno(oh) });
     return fd;
   };
   L.open64 = (pathP, flags) => {
@@ -873,7 +873,9 @@ function LIBC(w) {
     w.putBytes(bufP, s); return bufP;
   };
   L.mkdir = (pathP) => {
-    try { const hp = hostOf(absOf(w.cstr(pathP))); fs.mkdirSync(path.dirname(hp), { recursive: true }); fs.mkdirSync(hp); return 0; }
+    const abs = absOf(w.cstr(pathP)), oh = ovlRel(abs);
+    if (oh && oh.ov.writable) { if (!fs.existsSync(hostOf(abs)) && !oh.ov.whiteouts.has(oh.rel) && oh.ov.stat(oh.rel)) { setErr(EEXIST); return -1; } oh.ov.whiteouts.delete(oh.rel); }
+    try { const hp = hostOf(abs); fs.mkdirSync(path.dirname(hp), { recursive: true }); fs.mkdirSync(hp); return 0; }
     catch (e) { setErr(e.code === 'EEXIST' ? EEXIST : ENOENT); return -1; }
   };
   L.access = (pathP) => {
@@ -891,7 +893,8 @@ function LIBC(w) {
   L.realpath = (pathP, resP) => {
     const abs = absOf(w.cstr(pathP));
     const hp = hostOf(abs);
-    if (!fs.existsSync(hp) && !fs.existsSync(path.dirname(hp))) { setErr(ENOENT); return 0; }
+    const oh = ovlRel(abs);   // 只在覆蓋層裡的子資料夾還沒有本機副本：也算存在，否則伺服端沒有檔名可用，刪除與改名都做不成
+    if (!fs.existsSync(hp) && !fs.existsSync(path.dirname(hp)) && !(oh && !oh.ov.whiteouts.has(oh.rel) && oh.ov.stat(oh.rel))) { setErr(ENOENT); return 0; }
     const dst = resP || w.malloc(abs.length + 1);
     w.putBytes(dst, Buffer.from(abs + '\0', 'latin1'));
     return dst;
@@ -917,10 +920,40 @@ function LIBC(w) {
       setErr(ENOENT); return -1;
     }
   };
+  // 可寫覆蓋層的資料夾內容（覆蓋層＋本機副本－已刪除）；null＝沒有這個資料夾
+  const ovlNames = (oh, abs) => {
+    let host = null; try { host = fs.readdirSync(hostOf(abs)); } catch (e) { /* 還沒有本機副本 */ }
+    const base = oh.ov.whiteouts.has(oh.rel) ? null : oh.ov.list(oh.rel); if (!host && !base) return null;
+    return [...new Set([...(base || []).filter((n) => !oh.ov.whiteouts.has(oh.rel ? oh.rel + '/' + n : n)), ...(host || [])])];
+  };
+  L.rmdir = (pathP) => {
+    const abs = absOf(w.cstr(pathP)), oh = ovlRel(abs), hp = hostOf(abs);
+    try {
+      if (!oh || !oh.ov.writable) { fs.rmdirSync(hp); return 0; }
+      const names = ovlNames(oh, abs); if (!names) { setErr(ENOENT); return -1; }
+      if (names.length) { setErr(ENOTEMPTY); return -1; }
+      if (fs.existsSync(hp)) fs.rmdirSync(hp); if (oh.ov.stat(oh.rel)) oh.ov.whiteouts.add(oh.rel); return 0;
+    } catch (e) { setErr(e.code === 'ENOTEMPTY' ? ENOTEMPTY : e.code === 'ENOTDIR' ? ENOTDIR : ENOENT); return -1; }
+  };
+  L.link = () => { setErr(EACCES); return -1; };   // 不支援硬連結
+  // 改名覆蓋層裡的資料夾：先把底下還沒有本機副本的檔案複製過來（上限 256 MB），改名後把舊位置逐一標成已刪除
+  const pullDir = (oh, abs) => {
+    const gone = []; let total = 0;
+    const walk = (rel, at) => {
+      gone.push(rel); fs.mkdirSync(hostOf(at), { recursive: true });
+      for (const n of ovlNames({ ov: oh.ov, rel }, at) || []) {
+        const r = rel + '/' + n, p = at + '/' + n, st = oh.ov.whiteouts.has(r) ? null : oh.ov.stat(r);
+        if (fs.existsSync(hostOf(p)) ? fs.statSync(hostOf(p)).isDirectory() : st && st.isDirectory) { walk(r, p); continue; }
+        if (st) { gone.push(r); if (!fs.existsSync(hostOf(p))) { if ((total += st.size) > 256 * 1048576) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' }); fs.writeFileSync(hostOf(p), Buffer.from(oh.ov.read(r, 0, st.size))); } }
+      }
+    };
+    walk(oh.rel, abs); return gone;
+  };
   L.rename = (aP, bP) => {
     const a = absOf(w.cstr(aP)), b = absOf(w.cstr(bP));
     try {
-      const oh = ovlRel(a);
+      const oh = ovlRel(a); let gone = null; const base = oh && oh.ov.writable && !oh.ov.whiteouts.has(oh.rel) ? oh.ov.stat(oh.rel) : null;
+      if (base && base.isDirectory) gone = pullDir(oh, a);
       if (oh && oh.ov.writable && !fs.existsSync(hostOf(a)) && !oh.ov.whiteouts.has(oh.rel)) {
         const st0 = oh.ov.stat(oh.rel);
         if (st0 && !st0.isDirectory) { fs.mkdirSync(path.dirname(hostOf(a)), { recursive: true }); fs.writeFileSync(hostOf(a), Buffer.from(oh.ov.read(oh.rel, 0, st0.size))); }
@@ -929,8 +962,9 @@ function LIBC(w) {
       fs.renameSync(hostOf(a), hostOf(b));
       const bh = ovlRel(b); if (bh && bh.ov.writable) bh.ov.whiteouts.delete(bh.rel);
       if (oh && oh.ov.writable && oh.ov.stat(oh.rel)) oh.ov.whiteouts.add(oh.rel);
+      if (gone) for (const r of gone) if (oh.ov.stat(r)) oh.ov.whiteouts.add(r);
       return 0;
-    } catch (e) { setErr(ENOENT); return -1; }
+    } catch (e) { setErr(e.code === 'EXDEV' ? EXDEV : ENOENT); return -1; }
   };
 
   // ---- fd 操作（統一表）----
@@ -938,7 +972,7 @@ function LIBC(w) {
     if (process.env.OPENDBG && w.fds.get(fd) && w.fds.get(fd).t === 'host') console.log('CLOSE', fd);
     const o = w.fds.get(fd);
     if (!o) { setErr(EBADF); return -1; }
-    if (o.t === 'host') fs.closeSync(o.hfd);
+    if (o.t === 'host') { fs.closeSync(o.hfd); if (w.overlays && w.overlays.onHostClose) w.overlays.onHostClose(); }   // 關檔時把寫過的內容送回掛載／永久保存（mount_provider.js，有節流）
     w.fds.delete(fd); return 0;
   };
   L.write = (fd, bufP, n) => {
@@ -959,13 +993,13 @@ function LIBC(w) {
           const dvA = new DataView(merged.buffer, merged.byteOffset + off, 20);
           const rate = dvA.getUint32(4, true), channels = dvA.getUint16(8, true),
             bits = dvA.getUint16(10, true), len = dvA.getUint32(12, true),
-            reserved = dvA.getUint32(16, true), // bit31|(vol+10000)<<16|buffer id (2.192); old shim: plain id
+            reserved = dvA.getUint32(16, true), // bit31|bit30 一次性音效|(vol+10000)<<16|buffer id (2.192); old shim: plain id；bytes=0 是結束紀錄
             stream = reserved & 0xFFFF,
             volume = (reserved & 0x80000000) ? ((reserved >>> 16) & 0x3FFF) - 10000 : null;
           if (merged.length - off - 20 < len) break;
           const sink = globalThis.__faPcmSink;
           if (typeof sink === 'function') {
-            try { sink({ rate, channels, bits, stream, volume, pcm: merged.slice(off + 20, off + 20 + len) }); } catch (e) { /* sink 錯誤不擋客體 */ }
+            try { sink(len ? { rate, channels, bits, stream, volume, once: (reserved & 0xC0000000) === (0xC0000000 | 0), pcm: merged.slice(off + 20, off + 20 + len) } : { end: channels, stream }); } catch (e) { /* sink 錯誤不擋客體 */ }
           }
           off += 20 + len;
         }
@@ -1515,8 +1549,11 @@ function LIBC(w) {
   // 時間
   // __clock_getres64：Linux 的 CLOCK_REALTIME／MONOTONIC 等解析度為 1 ns（struct timespec64：tv_sec i64、tv_nsec i32 並填補）
   L.__clock_getres64 = (clk, tsP) => { if (tsP) { w.dv().setBigInt64(tsP, 0n, true); w.dv().setInt32(tsP + 8, 1, true); w.dv().setInt32(tsP + 12, 0, true); } return 0; };
+  let realOffset = null;
   L.__clock_gettime64 = (clk, tsP) => {
-    const ns = process.hrtime.bigint();
+    // CLOCK_REALTIME（0）與 REALTIME_COARSE（5）是 1970 年起的實際時間；以前一律給單調時鐘，程式看到的日期是 1970/1/1 加上執行時間（遊戲存檔日期就錯了）
+    let ns = process.hrtime.bigint();
+    if (clk === 0 || clk === 5) { if (realOffset === null) realOffset = BigInt(Date.now()) * 1000000n - ns; ns += realOffset; }
     w.dv().setBigInt64(tsP, ns / 1000000000n, true);
     w.dv().setBigInt64(tsP + 8, ns % 1000000000n, true);
     return 0;
@@ -1646,7 +1683,7 @@ function LIBC(w) {
     return localeStr.get(s);
   };
   L.setlocale = (cat, namep) => {
-    if (!namep) return localeCstr(curLocale.get(cat) || 'C');
+    if (!namep) return localeCstr(cat === 0 && process.env.WINE_SYSTEM_LOCALE ? process.env.WINE_SYSTEM_LOCALE + '.UTF-8' : curLocale.get(cat) || 'C');   // LC_CTYPE：Wine 由它決定系統地區與字碼頁（exe_locale.js）
     let name = w.cstr(namep);
     if (name === '') name = ENV.LANG;
     const canon = LOCALE_CANON[name];
@@ -1691,7 +1728,7 @@ function LIBC(w) {
           const merged = new Set([...(names || []), ...hostNames]);
           for (const n of [...merged]) { const rel = oh.rel ? oh.rel + '/' + n : n; if (oh.ov.whiteouts.has(rel) && !hostNames.includes(n)) merged.delete(n); }
           names = [...merged];
-          if (!names.length && !oh.ov.stat(oh.rel)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          if (!names.length && !oh.ov.stat(oh.rel) && !fs.existsSync(hostOf(abs))) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         } else if (!names) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       }
       else names = fs.readdirSync(hostOf(abs));

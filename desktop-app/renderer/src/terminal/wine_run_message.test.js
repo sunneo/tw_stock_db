@@ -18,7 +18,7 @@ const run = async (subsystem, env, adv) => {
         advancedSettings: adv || {}, _peInfo: () => ({ machine: 0x14c, subsystem }), _elfParseArgs: () => ({ args: [], error: null }),
         _ensureTerminalFsStore: async () => ({ readdirSync: () => [] }), _ensureBashWasmLoaded: async () => ({}),
         _hydrateReferencedFapMounts: async () => {}, _terminalResolvePath: (c, t) => t, _terminalIsDir: () => false,
-        _terminalSandboxFileBytes: () => new Uint8Array(0), _terminalRegisterAbort: () => () => {}, _terminalSetExit: () => {},
+        _terminalSandboxFileBytes: () => new Uint8Array(0), _terminalRegisterAbort: () => () => {}, _terminalSetExit: () => {}, _privFlush: () => null, _privWineC: async () => {},
         _terminalFlushLive: () => {}, _writeBytesToTerminalFs: () => {}, _terminalGuiHost: () => ({ present() {}, drainInput: () => [] }),
         _pyBridgeGui: async () => ({}), _wineCdromMessage: async () => ({}), _wineLoadTree: async () => ({ files: {}, count: 0, bytes: 0 }),
     });

@@ -35,7 +35,7 @@
 
     class FapMountFs {
         constructor(backend, opts) {
-            opts = opts || {}; this.be = backend; this.label = opts.label || ''; this.writable = opts.writable !== false; this.now = opts.now || (() => Date.now());
+            opts = opts || {}; this.be = backend; this.label = opts.label || ''; this.writable = opts.writable !== false; this.now = opts.now || (() => Date.now()); this.maxBlocks = opts.maxBlocks || MAX_BLOCKS; /* Wine 掛載用自己的額度 */
             this.statCache = new Map(); this.listCache = new Map(); this.ov = new Map(); this.blocks = new Map(); this.inos = new Map(); this.nextIno = 1000000; this.dirtyBytes = 0; this.meta = new Map(); // path -> {mode, mtimeMs, uid, gid, id}（虛擬的權限位元與時間戳）
             this.stats = { statCalls: 0, listCalls: 0, readCalls: 0, writeCalls: 0, blockHits: 0, blockMisses: 0 };
         }
@@ -113,7 +113,7 @@
                     else {
                         this.stats.blockMisses++; this.stats.readCalls++; const r = this.be.read(n.p, b * BLOCK, Math.min((b + 1) * BLOCK, st.size));
                         if (idOf(r) !== id) { st = { kind: 'file', size: r.size, mtime: r.mtime }; this.statCache.set(n.p, st); this.blocks.forEach((_, k) => { if (k.startsWith(n.p + '|')) this.blocks.delete(k); }); want = Math.min(end, st.size); changed = true; break; } // 外部改過：重讀
-                        blk = r.bytes; this.blocks.set(key, blk); if (this.blocks.size > MAX_BLOCKS) this.blocks.delete(this.blocks.keys().next().value);
+                        blk = r.bytes; this.blocks.set(key, blk); if (this.blocks.size > this.maxBlocks) this.blocks.delete(this.blocks.keys().next().value);
                     }
                     const bs = b * BLOCK; const from = Math.max(start, bs), to = Math.min(want, bs + blk.length); if (to > from) { buffer.set(blk.subarray(from - bs, to - bs), from - start); filled = Math.max(filled, to - start); }
                 }
@@ -130,6 +130,13 @@
             this._rw(path); const n = this._need(path); if (n.kind === 'directory') throw fsError('EISDIR', path);
             const end = offset + buffer.length; if (end > MAX_WRITE_FILE) throw fsError('EFBIG', path); const o = this._dirtyFile(n.p);
             if (end > o.data.length) { const g = new Uint8Array(end); g.set(o.data, 0); this.dirtyBytes += end - o.data.length; o.data = g; } o.data.set(buffer, offset); o.mtime = this.now(); this.statCache.delete(n.p); this._checkHigh();
+        }
+        // 整檔換成新內容（不存在就建立）：Wine 的寫回用；衝突檢查與寫回照舊（base＝第一次看到這個檔案時的身分）
+        replaceSync(path, bytes) {
+            this._rw(path); if (bytes.length > MAX_WRITE_FILE) throw fsError('EFBIG', path); const p = normalize(path); let n = null; try { n = this._need(p); } catch (_) { n = null; }
+            if (n && n.kind === 'directory') throw fsError('EISDIR', path); if (!n) this.createFileSync(p); let o = this.ov.get(p);
+            if (!o || o.state !== 'dirty') { const r = this._rstat(p); o = { state: 'dirty', data: new Uint8Array(0), base: { size: r.size, mtime: r.mtime }, mtime: this.now(), created: false }; this.ov.set(p, o); }
+            this.dirtyBytes += bytes.length - o.data.length; o.data = bytes.slice(); o.mtime = this.now(); this.statCache.delete(p); this._checkHigh();
         }
         touchSync(path, md) {
             md = md || {}; const n = this._need(path); if (md.size !== undefined && n.kind === 'file') { this._rw(path); const o = this._dirtyFile(n.p); if (md.size !== o.data.length) { const g = new Uint8Array(md.size); g.set(o.data.subarray(0, Math.min(md.size, o.data.length)), 0); this.dirtyBytes += g.length - o.data.length; o.data = g; } o.mtime = this.now(); this.statCache.delete(n.p); this._checkHigh(); }
@@ -151,7 +158,8 @@
                 try { const r = this.be.writeFile(p, v.data, v.base, force); if (r.ok) { out.written++; this.dirtyBytes -= v.data.length; this.ov.delete(p); this.statCache.set(p, { kind: 'file', size: r.size, mtime: r.mtime }); this.blocks.forEach((_, k) => { if (k.startsWith(p + '|')) this.blocks.delete(k); }); this.listCache.delete(parentOf(p)); } else out.conflicts.push(p); }
                 catch (e) { out.errors.push(p + ': ' + (e && e.message || e)); }
             }
-            for (const [p, v] of dels) {
+            // 改名＝寫新檔＋刪舊檔：有寫入沒成功就先不刪，留到下次一起送
+            if (!(out.conflicts.length || out.errors.length)) for (const [p, v] of dels) {
                 try {
                     const cur = this.be.stat(p); if (!cur) { this.ov.delete(p); continue; }
                     if (!force && v.base && (cur.size !== v.base.size || cur.mtime !== v.base.mtime)) { out.conflicts.push(p); continue; }
@@ -160,6 +168,7 @@
             }
             if (this.ov.size === 0) this.dirtyBytes = 0; return out;
         }
+        dropPath(path) { const p = normalize(path), o = this.ov.get(p); if (o) { if (o.data) this.dirtyBytes -= o.data.length; this.ov.delete(p); this.statCache.delete(p); } } // 放棄一個檔案的未寫回內容（呼叫端已另存）
         discard() { this.ov.clear(); this.dirtyBytes = 0; this.dropCaches(); }
         pending() { return Array.from(this.ov, ([p, v]) => ({ path: p, state: v.state, bytes: v.data ? v.data.length : 0 })); }
     }

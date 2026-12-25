@@ -143,6 +143,16 @@ void main(){
   }
 }`;
 
+/* 反鋸齒文字：濃度圖選對照表的列，用目的地原來的顏色查出混色結果 */
+const TEXT_FS = `#version 300 es
+precision highp float; precision highp int; uniform highp sampler2D uDst; uniform highp usampler2D uCls; uniform highp usampler2D uLut;
+uniform ivec2 uS; uniform ivec2 uD; out vec4 o;
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy); int k=int(texelFetch(uCls,uS+p-uD,0).r); if(k==0)discard;
+  ivec3 c=ivec3(texelFetch(uDst,p,0).rgb*vec3(31.0,63.0,31.0)+0.5); k--;
+  o=vec4(float(texelFetch(uLut,ivec2(c.r,k),0).r)/31.0,float(texelFetch(uLut,ivec2(32+c.g,k),0).r)/63.0,float(texelFetch(uLut,ivec2(96+c.b,k),0).r)/31.0,1.0);
+}`;
+
 /* 32 位元表面貼到畫布：貼圖裡 B 在紅色通道，要換回來；畫布上下顛倒 */
 const SWAP_FS = `#version 300 es
 precision highp float; uniform highp sampler2D uSrc; out vec4 o;
@@ -407,6 +417,8 @@ function createRenderer(opts) {
     for (const s of colors.values()) if (s.gpu && hit(s)) readColor(s, buffer, base);
     if (what !== 'color') for (const s of depths.values()) if (s.gpu && hit(s)) readDepth(s, buffer, base);
   }
+  /** 這段畫面在顯示卡上有還沒讀回的內容 */
+  function ahead(addr, len) { submit(); for (const s of colors.values()) if (s.gpu && overlaps(s, addr, len)) return true; return false; }
   const overlaps = (s, addr, len) => s.addr < addr + len && addr < s.addr + s.size;
   /* 同一段記憶體換了尺寸或格式：先讀回舊的再丟掉 */
   function evict(addr, len, keep, buffer, base) {
@@ -628,6 +640,30 @@ function createRenderer(opts) {
     gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
     b.gpu = union(b.gpu, dx, dy, dx + dw, dy + dh); lastColor = b; stats.blits = (stats.blits || 0) + 1; return true;
   }
+  /** 文字（SRAT）：目的地要已經在顯示卡上。混色要讀目的地，先把那一塊複製到另一張貼圖。 */
+  let textProg = null, textCopy = null; const byteTex = new Map();
+  function bytes(buffer, base, tag, id, addr, w, h) {
+    const key = tag + id; let t = byteTex.get(key); if (t) { byteTex.delete(key); byteTex.set(key, t); return t; }
+    if (byteTex.size >= 160) { const [k, x] = byteTex.entries().next().value; gl.deleteTexture(x); byteTex.delete(k); }
+    t = makeTex(gl.R8UI, w, h); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(buffer, base + addr, w * h).slice()); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    byteTex.set(key, t); return t;
+  }
+  function text(buffer, base, c, l, d, sx, sy, dx, dy, w, h) {
+    if (gl.isContextLost() || w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx + w > c.w || sy + h > c.h || dx + w > d.w || dy + h > d.h || c.w > 4096 || c.h > 4096 || l.n < 1 || l.n > 24) return false;
+    const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/16'); if (!b || b.h < d.h) return false;
+    uploadColor(b, new Uint8Array(buffer, base)); submit();
+    if (!textProg) textProg = program(QUAD_VS, TEXT_FS);
+    gl.activeTexture(gl.TEXTURE0); const cls = bytes(buffer, base, 'c', c.id, c.addr, c.w, c.h), lut = bytes(buffer, base, 'l', l.id, l.addr, 128, l.n);
+    if (!textCopy || textCopy.w < b.w || textCopy.h < b.h) { if (textCopy) gl.deleteTexture(textCopy.tex); textCopy = { w: b.w, h: b.h, tex: makeTex(gl.RGB565, b.w, b.h) }; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo); gl.bindTexture(gl.TEXTURE_2D, textCopy.tex); gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dx, dy, dx, dy, w, h);
+    gl.viewport(0, 0, b.w, b.h); gl.enable(gl.SCISSOR_TEST); gl.scissor(dx, dy, w, h);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.disable(gl.DITHER); gl.colorMask(true, true, true, true);
+    gl.useProgram(textProg.p); gl.bindVertexArray(emptyVao); gl.uniform1i(textProg.u.uDst, 0); gl.uniform1i(textProg.u.uCls, 1); gl.uniform1i(textProg.u.uLut, 2); gl.uniform2i(textProg.u.uS, sx, sy); gl.uniform2i(textProg.u.uD, dx, dy);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, cls); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lut);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
+    for (const u of [gl.TEXTURE2, gl.TEXTURE1, gl.TEXTURE0]) { gl.activeTexture(u); gl.bindTexture(gl.TEXTURE_2D, dummy); }
+    b.gpu = union(b.gpu, dx, dy, dx + w, dy + h); lastColor = b; stats.texts = (stats.texts || 0) + 1; return true;
+  }
   let swapProg = null;
   function blitToCanvas(c) {
     submit();
@@ -654,7 +690,7 @@ function createRenderer(opts) {
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
   function present() { if (lastColor) blitToCanvas(lastColor); }
 
-  const api = { draw, flush, present, presentSurface, clearColor, clearDepth, copy, blit, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
+  const api = { draw, flush, ahead, present, presentSurface, clearColor, clearDepth, copy, blit, text, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
   return api;
 }
 
