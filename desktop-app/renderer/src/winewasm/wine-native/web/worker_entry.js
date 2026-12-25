@@ -21,6 +21,8 @@ const { FapMountFs } = require('../../../terminal/fapfs_core.js');
 const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
+const { createPageFlow } = require('../page_flow.js');
+const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -87,6 +89,8 @@ function takeGuiBuffer(n) {
 // 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
 const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char'];
 // 中文字形：西文字型缺字時連到內附的 Noto Sans CJK（預設的 SystemLink 只指向 Windows 字型，這裡沒有那些檔案）
+// 編輯框（EDIT）用 Uniscribe 排字，它不走字型連結，漢字找不到字形時固定換成 SimSun（這裡沒有）而畫成方框；指到內附的中文字型。鍵名＝文字系統標籤 hani／kana／bopo／hang
+const UNISCRIBE_CJK = '\n[Software\\\\Wine\\\\Uniscribe\\\\Fallback] 1796898808\n#time=1dd8891e4e23492\n' + ['696e6168', '616e616b', '6f706f62', '676e6168'].map((t) => '"' + t + '"="Noto Sans CJK TC"\n').join('');
 function linkCjkFont(reg) {
   const head = '[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontLink\\\\SystemLink]';
   const at = reg.indexOf(head); if (at < 0) return reg;
@@ -97,9 +101,12 @@ function linkCjkFont(reg) {
   body = names.map((n) => '"' + n + '"=str(7):"' + cjk + '"').join('\n') + '\n' + body;
   return reg.slice(0, bodyAt) + body + (end < 0 ? '' : reg.slice(end));
 }
+let pageFlow = null;   // 頁面跟不上時的未處理量上限（page_flow.js）；頁面沒給 msg.flow 就不啟用
+function pushFlowAck(m) { if (pageFlow) { pageFlow.ack(m.kb | 0, m.n | 0, m.pcm | 0); pageFlow.pump(); } }
 function makeLive(sab) {
   const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
   const drain = () => {
+    if (pageFlow) pageFlow.pump();
     const out = liveQueue.splice(0);
     if (!ctl) return out;
     const head = Atomics.load(ctl, 0);
@@ -116,22 +123,29 @@ function makeLive(sab) {
     Atomics.store(ctl, 1, tail);   // 主執行緒依此控制送入速度
     return out;
   };
-  return { drain, wait: ctl ? (ms) => { Atomics.wait(ctl, 0, tail, ms); } : undefined };
+  return { drain, wait: ctl ? (ms) => {
+    // 有合併中的畫面或聲音時分段等，頁面一恢復就補送（程式可能不再畫下一格）
+    for (const end = Date.now() + ms; pageFlow && pageFlow.busy();) { const left = end - Date.now(); if (left <= 0 || Atomics.wait(ctl, 0, tail, Math.min(left, 30)) !== 'timed-out') return; ms = end - Date.now(); pageFlow.pump(); }
+    if (ms > 0) Atomics.wait(ctl, 0, tail, ms);
+  } : undefined };
 }
 
 async function runConsole(msg, post) {
   let A = msg.assets;
+  pageFlow = msg.flow ? createPageFlow({ post, ctl: msg.flow.sab ? new Int32Array(msg.flow.sab) : null, limitKB: msg.flow.limitKB }) : null;
   // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
   if (msg.env && msg.env.WINE_RASTER_GL) process.env.WINE_RASTER_GL = String(msg.env.WINE_RASTER_GL);   // ddraw 三角形改由顯示卡畫（預設關，見 raster_host.js）
+  { const l = exeLocale(msg.exe, msg.env && msg.env.WINE_LANG); if (l) process.env.WINE_SYSTEM_LOCALE = l; else delete process.env.WINE_SYSTEM_LOCALE; }   // 中日韓程式的系統字碼頁
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
   /* 直接呈現（WINE_RASTER_GL=lazy）：宿主有能力顯示點陣圖（msg.rasterPresent）時，把畫布內容取成 ImageBitmap 傳回主執行緒，
    * 不經客體的 GDI 呈現。show(null)＝顯示卡停用，之後客體照原路呈現，這裡不用做事。同一個 Worker 重跑時要先清掉舊的掛鉤。 */
   if (msg.rasterPresent || (globalThis.__wineRasterPresent && globalThis.__wineRasterPresent.fromRun)) globalThis.__wineRasterPresent = msg.rasterPresent && msg.env && msg.env.WINE_RASTER_GL === 'lazy' ? (canvas, r) => {
     if (!canvas) return;
     const bitmap = canvas.transferToImageBitmap();
-    post({ type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap }, [bitmap]);
+    const m = { type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap };
+    if (pageFlow) pageFlow.bitmap(m); else post(m, [bitmap]);
   } : undefined;   // 外部（量測工具）自己掛的不清掉
   if (globalThis.__wineRasterPresent && msg.rasterPresent) globalThis.__wineRasterPresent.fromRun = true;
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
@@ -200,7 +214,7 @@ async function runConsole(msg, post) {
     const base = k.split('/').pop();
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
-  for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
+  for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = k === 'c_950.nls' && process.env.WINE_SYSTEM_LOCALE === 'zh_TW' ? patchBig5Space(v) : v;
   // 整棵載入的程式資料夾（msg.exePath＝exe 在終端機裡的絕對路徑）：整個資料夾掛在 exe 旁邊（/.wine-exe，可寫覆蓋層），
   // 程式用「自己所在資料夾」找資料、寫存檔才對得上；寫過的檔案在結束時送回原資料夾。同名轉接層 DLL 不分大小寫蓋掉原檔（只在記憶體）。
   const appDir = msg.exePath && (msg.appMount || (msg.files && msg.files[msg.exePath])) ? msg.exePath.slice(0, msg.exePath.lastIndexOf('/')) : null;
@@ -364,8 +378,8 @@ async function runConsole(msg, post) {
       }
       const CHUNK = 196608;
       for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-        post({ type: 'cd_audio', action: 'queue', id: outId,
-          data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
+        const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: outId, data: Buffer.from(part).toString('base64') };
+        if (pageFlow) pageFlow.pcm(q, part.byteLength); else post(q);
       }
       const samples = Math.floor(pcm.byteLength / 2);
       // bytes= is POST-normalization (44100 stereo s16 = 176400 B/s),
@@ -406,6 +420,8 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
+    if (k === 'user.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK, 'utf8');
+    if (k === 'user.reg' && process.env.WINE_SYSTEM_LOCALE) bytes = Buffer.from(patchCodepages(Buffer.from(bytes).toString('utf8'), process.env.WINE_SYSTEM_LOCALE), 'utf8');
     if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(Buffer.from(bytes).toString('utf8'))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
       const cd = globalThis.__faVirtualCdrom;
@@ -542,7 +558,7 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => { sawWindow = true; post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
+    onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
@@ -613,7 +629,8 @@ async function runConsole(msg, post) {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
       { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; if (_ps.lastPresentT) { const _gap = _pt0 - _ps.lastPresentT; _ps.gapN++; _ps.gapMs += _gap; if (_gap > _ps.gapMaxMs) _ps.gapMaxMs = _gap; const _gk = _gap < 8 ? '<8' : _gap < 16 ? '8-16' : _gap < 33 ? '16-33' : _gap < 66 ? '33-66' : _gap < 125 ? '66-125' : _gap < 250 ? '125-250' : '250+'; _ps.gapHist[_gk] = (_ps.gapHist[_gk] || 0) + 1; } _ps.lastPresentT = _pt0; }
-      sawWindow = true; post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
+      sawWindow = true; const m = { type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba };
+      if (pageFlow) pageFlow.frame(m); else post(m, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
   } catch (e) {
@@ -629,6 +646,7 @@ async function runConsole(msg, post) {
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }
   }
+  if (pageFlow) pageFlow.finish();   // 合併中的最後畫面補送
   exportOverlayNow();   // §2.347/§2.348 正常結束匯出（overlayPersist 未開時 no-op）
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
   for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
@@ -668,4 +686,4 @@ function reportMounts(mounts, syncers, post, msg) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn };
+module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn, pushFlowAck };

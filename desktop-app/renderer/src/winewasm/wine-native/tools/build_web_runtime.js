@@ -69,6 +69,7 @@ self.onmessage = async (e) => {
   if (m && m.type === 'input') { entry.pushLiveInput(m.ev); return; }
   // §2.727 host returns a used gui_frame buffer for reuse (transfer back); pool in worker_entry
   if (m && m.type === 'gui_frame_return') { entry.pushGuiFrameReturn(m.buffer); return; }
+  if (m && m.type === 'flow_ack') { entry.pushFlowAck(m); return; }   // 沒有共享記憶體時頁面回覆已處理的畫面與聲音
   if (!m || m.type !== 'run') return;
   Object.assign(process.env, m.env || {});
   process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });
