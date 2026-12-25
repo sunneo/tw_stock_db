@@ -57,7 +57,7 @@ module.exports = { checkHealth, DEF };
 if (require.main === module) {
   const opts = {}, files = [];
   for (const a of process.argv.slice(2)) {
-    const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a); if (!m) { files.push(a); continue; }
+    const m = /^--([a-z0-9-]+)(?:=(.*))?$/.exec(a); if (!m) { files.push(a); continue; }
     const k = m[1].replace(/-(.)/g, (_, c) => c.toUpperCase()); if (!(k in DEF)) { console.error('不認得的選項 ' + a); process.exit(2); }
     opts[k] = m[2] === undefined ? true : Number(m[2]);
   }
