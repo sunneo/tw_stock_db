@@ -90,6 +90,23 @@ function coffRva(buf, name) {
   throw new Error('PE 符號未找到：' + name);
 }
 
+// 讓出事件迴圈用 MessageChannel：瀏覽器的巢狀 setTimeout(0) 最少 4 毫秒，每 30 毫秒讓一次等於白等約一成時間。
+// 只送一則訊息時，剛到期的計時器排在它後面，常常整片輪不到（10 毫秒間隔 3 秒只觸發 71 次，舊法 140 次以上），
+// 所以讓兩跳（第二跳之前到期的計時器先跑），並把讓出間隔縮到 20 毫秒（sliceMs）。
+// useMc=false（WINE_YIELD_MC=0）改回 setTimeout＋30 毫秒。測試：tools/yield_loop_test。函式要能獨立執行（測試取它的原始碼丟進工作執行緒）。
+function makeYielder(useMc, hops = 2, sliceMs = 20) {
+  let ch = null, done = null, left = 0;
+  if (!useMc || typeof MessageChannel !== 'function') return { sliceMs: 30, yield: () => new Promise((res) => setTimeout(res, 0)), close() {} };
+  return {
+    sliceMs,
+    yield: () => new Promise((res) => {
+      if (!ch) { ch = new MessageChannel(); ch.port1.onmessage = () => { if (--left > 0) { ch.port2.postMessage(0); return; } const f = done; done = null; if (f) f(); }; }
+      done = res; left = hops; ch.port2.postMessage(0);
+    }),
+    close() { if (ch) { ch.port1.close(); ch.port2.close(); ch = null; } },
+  };
+}
+
 // opts（網頁／桌面 Worker 的執行器用；命令列工具不傳）：
 //   init     是否啟動 Unix 側（預設讀 M1_INIT）；real 是否走真映射流程（預設 init && REAL_EXE≠0）
 //   overlays 覆蓋層陣列（預設：開發機的 Wine 安裝樹）；exeName 主程式在 /work 下的檔名；args 命令列（不含 argv[0]）
@@ -684,6 +701,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     .register({ id: 'op.search', kind: 'compute', site: 'loop', example: 'patterns/scan_fill' })
     .register({ id: 'op.guard_merge', kind: 'compute', site: 'loop', example: 'patterns/glide_like' })
     .register({ id: 'op.x87_span', kind: 'compute', site: 'loop', example: 'patterns/d3d_like' });
+  globalThis.__wineCpu = cpu; cpu.hostStats = hostStats;   // 停頓量測（web/worker_entry.js WINE_STALL_LOG）與量測版執行器讀統計用
   // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
   globalThis.__smcProt = undefined;
   if (process.env.WINE_SMC_RO !== '0') cpu.smcProt = globalThis.__smcProt = { buf: memory.buffer, epoch: 1, ro: new Uint8Array(Math.ceil(MEM_BYTES / 4096)) };
@@ -1247,6 +1265,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 即時輸入用小切片、按時間讓出：閒置程式每次醒來只跑少量指令，固定大切片要累積很多次才讓得出事件迴圈（輸入因此延遲數十秒）
       const slice = +(opts.inputSlice || process.env.INPUT_SLICE || (opts.live ? 500 : 20000));
       let lastYield = 0;
+      const yielder = makeYielder(process.env.WINE_YIELD_MC !== '0');
       // SPINLOG=<ms>：卡住時的取樣器（除錯用，預設關閉）。每 <ms> 印一次最後切片的客體 eip、所在模組，以及堆疊上落在模組內的返回位址（呼叫鏈）。
       let lastR = null, nSlice = 0, spinTimer = null;
       if (process.env.SPINLOG) spinTimer = setInterval(() => {
@@ -1263,10 +1282,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         ev = r.eip;
         if (typeof __wineCoopHook === 'function') __wineCoopHook(false, slice);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
-        if (opts.live) { if (Date.now() - lastYield < 30) continue; await new Promise((res) => setTimeout(res, 0)); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
+        if (opts.live) { if (Date.now() - lastYield < yielder.sliceMs) continue; await yielder.yield(); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息
         // 注入不在這裡做：事件在客體送 get_message（unix_host.js）或 pipe 上閒置等待（wsrv_host.js pipe_r）時才送，確保視窗已存在
       }
+      yielder.close();
     } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' ')); cpu.run(entry); }
   } catch (e) {
     // 錯誤回報：統一用除錯器的模組表（ldrModules，讀客體 PEB_LDR）把位址對回「模組名+0x偏移」。
@@ -1318,4 +1338,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 1; });
-module.exports = { runEmulator, coffRva };
+module.exports = { runEmulator, coffRva, makeYielder };

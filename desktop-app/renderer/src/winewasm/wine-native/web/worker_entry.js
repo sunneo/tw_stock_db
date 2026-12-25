@@ -145,6 +145,7 @@ async function runConsole(msg, post) {
    * 不經客體的 GDI 呈現。show(null)＝顯示卡停用，之後客體照原路呈現，這裡不用做事。同一個 Worker 重跑時要先清掉舊的掛鉤。 */
   if (msg.rasterPresent || (globalThis.__wineRasterPresent && globalThis.__wineRasterPresent.fromRun)) globalThis.__wineRasterPresent = msg.rasterPresent && msg.env && msg.env.WINE_RASTER_GL === 'lazy' ? (canvas, r) => {
     if (!canvas) return;
+    stallMark();
     const bitmap = canvas.transferToImageBitmap();
     const m = { type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap };
     if (pageFlow) pageFlow.bitmap(m); else post(m, [bitmap]);
@@ -153,6 +154,7 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
   // 協作執行緒：預設開（沒有它 CreateThread 一律失敗，遊戲的音樂執行緒建不起來）；export WINE_COOP_PTHREAD=0／WINE_COOP_SLEEP_YIELD=0 可關
   for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD']) { if (msg.env && String(msg.env[k]).trim() === '0') delete process.env[k]; else process.env[k] = '1'; }
+  if (msg.env && msg.env.WINE_YIELD_MC) process.env.WINE_YIELD_MC = String(msg.env.WINE_YIELD_MC); else delete process.env.WINE_YIELD_MC;   // 讓出事件迴圈的方式（預設 MessageChannel，0＝setTimeout）
   if (msg.env && msg.env.WINE_COOP_DEBUG) process.env.WINE_COOP_DEBUG = '1';   // §2.251 coop debug log 預設關（熱路徑 COOPALL/COOPREQ 每 request log）
   if (msg.env && msg.env.WINE_STALL_TRACE) process.env.WINE_STALL_TRACE = '1';   // §2.200/§2.201 stall/pacing 儀器化（預設關）
   if (msg.env && msg.env.WINE_PACE_TRACE) process.env.WINE_PACE_TRACE = '1';
@@ -205,6 +207,26 @@ async function runConsole(msg, post) {
   }
   // 直接掛載（msg.mounts）：終端機的 /mnt/<label> 由共享記憶體通道同步讀寫，不整包複製（見 mount_provider.js）
   const mounts = new Map();
+  /* 停頓量測（env WINE_STALL_LOG=毫秒門檻，1＝1000；預設關）：兩次畫面呈現相隔超過門檻時，印出這段時間裡
+   * 掛載讀檔（等主執行緒回覆）、C 槽與程式資料夾讀取、翻譯編譯各花多少毫秒；其餘＝客體執行與宿主呼叫。 */
+  const stallOn = msg.env && +msg.env.WINE_STALL_LOG > 0 ? (+msg.env.WINE_STALL_LOG === 1 ? 1000 : +msg.env.WINE_STALL_LOG) : 0;
+  let stallPrev = null;
+  const stallSnap = () => {
+    const st = (globalThis.__wineCpu && globalThis.__wineCpu.stats) || {}, o = { t: performance.now(), compile: st.compileMs || 0, blocks: st.compiled || 0, hits: st.tcacheHits || 0, wait: 0, calls: 0, ovl: 0, ovlBytes: 0 };
+    for (const [, m] of mounts) { o.wait += m.be.waitMs || 0; o.calls += m.be.calls || 0; }
+    const p = appMount && appMount.provider; if (p && p.stats) { o.ovl += p.stats.ms; o.ovlBytes += p.stats.bytes; }
+    return o;
+  };
+  const stallMark = () => {
+    if (!stallOn) return;
+    if (stallPrev && performance.now() - stallPrev.t < stallOn) { stallPrev = stallSnap(); return; }
+    const n = stallSnap(), a = stallPrev; stallPrev = n;
+    if (a) post({ type: 'stderr', text: '[wine] 畫面停頓 ' + Math.round(n.t - a.t) + ' 毫秒：掛載讀檔等待 ' + Math.round(n.wait - a.wait) + ' 毫秒（' + (n.calls - a.calls) + ' 次往返）、程式資料夾讀取 ' + Math.round(n.ovl - a.ovl) + ' 毫秒（' + Math.round((n.ovlBytes - a.ovlBytes) / 1024) + ' KB）、編譯 ' + Math.round(n.compile - a.compile) + ' 毫秒（' + (n.blocks - a.blocks) + ' 個區塊、快取命中 ' + (n.hits - a.hits) + '）\n' });
+  };
+  if (stallOn && !msg.rasterPresent && globalThis.__wineRasterPresent) {   // 量測工具自己掛的呈現掛鉤（gl-run）也要算畫格
+    const prev = globalThis.__wineRasterPresent.stallPrev || globalThis.__wineRasterPresent;
+    globalThis.__wineRasterPresent = Object.assign((canvas, r) => { stallMark(); return prev(canvas, r); }, { stallPrev: prev });
+  }
   for (const m of msg.mounts || []) {
     const be = new ChannelBackend(m.sab, (x) => post(Object.assign({ type: 'mount', id: m.id }, x)), { poke: m.poke });
     mounts.set(m.id, { be, store: new FapMountFs(be, { label: m.label, writable: m.writable, maxBlocks: Math.max(16, Math.round(m.cacheMB || 256)) }) });
@@ -481,7 +503,8 @@ async function runConsole(msg, post) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
       tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
-        modPrecompile: msg.tcachePrecompile !== false, modPrecompileMaxBytes: msg.tcachePrecompileBytes || 256 * 1024 * 1024,   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
+        modPrecompile: msg.tcachePrecompile !== false, modPrecompileConcurrency: 16,   // 讓出改 MessageChannel 後每次只輪到一批回呼，併發 4 預編慢一倍（tools/yield_loop_test/tcache_bench.js）
+        modPrecompileMaxBytes: msg.tcachePrecompileBytes || 256 * 1024 * 1024,   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
         backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
       let imp = 0;
       if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }
@@ -508,6 +531,7 @@ async function runConsole(msg, post) {
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
     onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
+      stallMark();
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
       const _ps = globalThis.__winePresentStats || (globalThis.__winePresentStats = { frames: 0, px: 0, fullPx: 0, bytes: 0, convertMs: 0, maxMs: 0, bySize: {}, byHwnd: {}, presentMode: msg.presentMode || null, seenMain: false, seenSub: false, suppressed: 0, suppressedPx: 0, blankFrames: 0, suppressedBlank: 0, sentBlank: 0, lastContentMain: -1e9, lastContentSub: -1e9, blankDiag: {}, lastPresentT: 0, gapN: 0, gapMs: 0, gapMaxMs: 0, gapHist: {} });   // r740 gap hist
