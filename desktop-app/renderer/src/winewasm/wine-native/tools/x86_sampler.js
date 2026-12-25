@@ -262,7 +262,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (process.env.SAMPLER_X87_PC64_AS53 === '1') cpu.x87Pc64As53 = true;   // §2.204 PC64 arith f64 A/B（預設關）
     if (process.env.SAMPLER_X87_DISABLE) cpu.x87Disable = process.env.SAMPLER_X87_DISABLE;   // §2.149 bisect
     if (process.env.SAMPLER_JIT_DISABLE) cpu.jitDisable = process.env.SAMPLER_JIT_DISABLE;
-    if (process.env.SAMPLER_CPUPROF) cpu.jitNames = true;   // 量測：翻譯模組帶客體位址名稱
+    if (process.env.SAMPLER_CPUPROF || process.env.SAMPLER_JIT_NAMES) cpu.jitNames = true;   // 量測：翻譯模組帶客體位址名稱
     if (process.env.SAMPLER_JIT_ENABLE !== undefined) cpu.jitEnable = process.env.SAMPLER_JIT_ENABLE;   // §2.294 空字串＝強制全關（產品預設 tiered 的 A/B 對照）
   if (process.env.SAMPLER_TIER_CAP_SHIFT) cpu.tierCapShift = +process.env.SAMPLER_TIER_CAP_SHIFT;
   if (process.env.SAMPLER_SB_MULTI_MAX !== undefined) cpu.sbMultiMax = +process.env.SAMPLER_SB_MULTI_MAX;   // §2.295 superblock tune
