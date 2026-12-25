@@ -29,7 +29,7 @@
 // 未定義的旗標：mul／imul 的 ZF、SF 由低 32 位元結果算出；8 位元移位不支援；div／idiv 不改旗標。
 // 這些選擇直譯器與 JIT 相同，所以比對兩者時不會因為未定義的旗標而分歧。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineX86Subset = factory(); }
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); module.exports.source = factory; } else { root.WineX86Subset = factory(); root.WineX86Subset.source = factory; }
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 

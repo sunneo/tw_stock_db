@@ -304,6 +304,7 @@ if (process.env.SAMPLER_SCAN_CACHE_OFF) cpu.scanCacheOff = 1;   // §2.459 colle
 if (process.env.SAMPLER_SCAN_TIMING) cpu.scanTiming = 1;
 if (process.env.SAMPLER_MOD_DEDUP_STATS) cpu.modDedupStats = new Map();
 if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch compile A/B（1=開、預設關）   // mod bytes dedup sizing (analysis-only)   // §2.463 collectMs 分拆 scanHitMs/scanMissMs（analysis-only）
+    if (process.env.SAMPLER_COMPILE_LOG) cpu.compileLog = [];   // 逐次編譯事件（欄位見 x86_jit compileLog），寫進 result.json 的 compileLog
     if (process.env.SAMPLER_TCACHE) {   // §2.154 翻譯快取檔案後端（目錄；key.wasm＋key.json）
       const dir = process.env.SAMPLER_TCACHE;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* 目錄已存在 */ }
@@ -924,6 +925,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       };
     };
     const hot = lite ? null : { before: hotOf(phases[0]), after: hotOf(phases[1]), splitAt, splitVk: SPLIT_VK, splitLabel: SPLIT_LABEL };
+    const compileLog = cpu && cpu.compileLog ? cpu.compileLog.map((r) => [...r, modOf(r[1])]) : undefined;
     const stats = cpu ? {
       interp: cpu.stats.interp, jitCalls: cpu.stats.jitCalls, compiled: cpu.stats.compiled, compileMs: +cpu.stats.compileMs.toFixed(1),
       flushes: cpu.stats.flushes || 0, flushWhy: cpu.stats.flushWhy || {}, smc: cpu.stats.smc || 0, smcPages: cpu.smcPages ? cpu.smcPages.size : 0, evicted: cpu.stats.evicted || 0, validateCalls: cpu.stats.validateCalls || 0, validateBytes: cpu.stats.validateBytes || 0, blocksSize: cpu.blocks.size, rerun: cpu.stats.rerun || 0, failed: cpu.stats.failed.length, escapeHits: cpu.stats.escape || 0,
@@ -1167,7 +1169,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
-      stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
+      compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, failedSamples, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
       guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),

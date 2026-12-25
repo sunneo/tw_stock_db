@@ -2,7 +2,7 @@
 // 只支援本專案翻譯器會用到的：一個匯入的記憶體（env.mem）、一個 () -> i32 的函式、i32 的指令。
 // 不做驗證；由 WebAssembly.Module 在編譯時驗證，錯誤會在那裡丟出。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineWasmEmit = factory(); }
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); module.exports.source = factory; } else { root.WineWasmEmit = factory(); root.WineWasmEmit.source = factory; }
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
