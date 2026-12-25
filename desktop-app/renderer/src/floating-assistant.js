@@ -162647,6 +162647,7 @@ ${sourceTool.handlerScript}
             if (globalThis.WINE_GUI_DEBUG) { let nz = 0; const d = m.rgba; for (let i = 0; i < d.length; i += 4) if (d[i] | d[i + 1] | d[i + 2]) nz++; console.log('[wine-gui] flush', m.hwnd.toString(16), 'dirty', m.x, m.y, m.w, m.h, 'surface', m.sw + 'x' + m.sh, 'nonblack', nz); }
             let g = guiWins.get(m.hwnd);
             if (g && g.closed) return;   // 已關閉的視窗：程式若仍在畫，忽略（不重開）
+            if (!g && guiGone.has(m.hwnd)) return;   // 已銷毀的視窗：遲到的畫面不可把它重開（代號再被使用時會先送新的矩形）
             // 彈出式選單（Wine 的 owned popup）：矩形整個落在某個視窗裡的，畫進那個視窗的畫布（位置與它一致，不另開一個有外框的視窗）
             const pr = guiRects.get(m.hwnd), tg = pr && pr.w > 1 && pr.h > 1 && !guiWins.has(m.hwnd) && !guiFramed.has(m.hwnd) ? guiPopupTarget(pr) : null;
             if (tg) {
