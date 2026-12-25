@@ -29,11 +29,11 @@
       "sha256": "59fab1165a1e62d7215e6b46b7e3316a306a6fb3f4f51bfa3a410ba23516ab7c"
     },
     "opengl32.dll": {
-      "path": "opengl32-0f0b198f6159.dll",
-      "size": 211251,
-      "md5": "0f0b198f61599dc5a23f4b7a0e3d5990",
-      "sha256": "492725cfc535779c8d94aa97dfe73c7552e5f1b70eef525f1bf04bb2d1c63d2f",
-      "rev": 2
+      "path": "opengl32-19c0ad76c9d5.dll",
+      "size": 212907,
+      "md5": "19c0ad76c9d583fb1f02f7c5284e7395",
+      "sha256": "b3ba7d01936dd28b15b5894f0fbfcf47152bfe7f3b4d9aa594cbdffc10a8b704",
+      "rev": 3
     },
     "dxgi.dll": {
       "path": "dxgi-e8b48ffdf7e0.dll",
