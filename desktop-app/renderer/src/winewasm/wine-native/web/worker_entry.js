@@ -21,6 +21,7 @@ const { FapMountFs } = require('../../../terminal/fapfs_core.js');
 const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
+const { createPageFlow } = require('../page_flow.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -97,9 +98,12 @@ function linkCjkFont(reg) {
   body = names.map((n) => '"' + n + '"=str(7):"' + cjk + '"').join('\n') + '\n' + body;
   return reg.slice(0, bodyAt) + body + (end < 0 ? '' : reg.slice(end));
 }
+let pageFlow = null;   // 頁面跟不上時的未處理量上限（page_flow.js）；頁面沒給 msg.flow 就不啟用
+function pushFlowAck(m) { if (pageFlow) { pageFlow.ack(m.kb | 0, m.n | 0, m.pcm | 0); pageFlow.pump(); } }
 function makeLive(sab) {
   const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
   const drain = () => {
+    if (pageFlow) pageFlow.pump();
     const out = liveQueue.splice(0);
     if (!ctl) return out;
     const head = Atomics.load(ctl, 0);
@@ -116,11 +120,16 @@ function makeLive(sab) {
     Atomics.store(ctl, 1, tail);   // 主執行緒依此控制送入速度
     return out;
   };
-  return { drain, wait: ctl ? (ms) => { Atomics.wait(ctl, 0, tail, ms); } : undefined };
+  return { drain, wait: ctl ? (ms) => {
+    // 有合併中的畫面或聲音時分段等，頁面一恢復就補送（程式可能不再畫下一格）
+    for (const end = Date.now() + ms; pageFlow && pageFlow.busy();) { const left = end - Date.now(); if (left <= 0 || Atomics.wait(ctl, 0, tail, Math.min(left, 30)) !== 'timed-out') return; ms = end - Date.now(); pageFlow.pump(); }
+    if (ms > 0) Atomics.wait(ctl, 0, tail, ms);
+  } : undefined };
 }
 
 async function runConsole(msg, post) {
   let A = msg.assets;
+  pageFlow = msg.flow ? createPageFlow({ post, ctl: msg.flow.sab ? new Int32Array(msg.flow.sab) : null, limitKB: msg.flow.limitKB }) : null;
   // 除錯輸出 sink（預設關閉）：msg.env.FDBG=1 時，客體寫到 fd 1／2（無檔案描述子）的內容（Wine debug channel、WINEDEBUG 輸出）以 {type:'stderr'} 訊息送回主執行緒。
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
@@ -131,7 +140,8 @@ async function runConsole(msg, post) {
   if (msg.rasterPresent || (globalThis.__wineRasterPresent && globalThis.__wineRasterPresent.fromRun)) globalThis.__wineRasterPresent = msg.rasterPresent && msg.env && msg.env.WINE_RASTER_GL === 'lazy' ? (canvas, r) => {
     if (!canvas) return;
     const bitmap = canvas.transferToImageBitmap();
-    post({ type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap }, [bitmap]);
+    const m = { type: 'gui_bitmap', hwnd: r.hwnd, x: r.x, y: r.y, w: r.width, h: r.height, bitmap };
+    if (pageFlow) pageFlow.bitmap(m); else post(m, [bitmap]);
   } : undefined;   // 外部（量測工具）自己掛的不清掉
   if (globalThis.__wineRasterPresent && msg.rasterPresent) globalThis.__wineRasterPresent.fromRun = true;
   if (msg.env && msg.env.WINE_FAKE_PTHREAD) process.env.WINE_FAKE_PTHREAD = '1';   // §2.162 假成功 pthread_create 實驗（預設關，見 unix_host.js）
@@ -364,8 +374,8 @@ async function runConsole(msg, post) {
       }
       const CHUNK = 196608;
       for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-        post({ type: 'cd_audio', action: 'queue', id: outId,
-          data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
+        const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: outId, data: Buffer.from(part).toString('base64') };
+        if (pageFlow) pageFlow.pcm(q, part.byteLength); else post(q);
       }
       const samples = Math.floor(pcm.byteLength / 2);
       // bytes= is POST-normalization (44100 stereo s16 = 176400 B/s),
@@ -542,7 +552,7 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => { sawWindow = true; post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
+    onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
@@ -613,7 +623,8 @@ async function runConsole(msg, post) {
         for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) { const si = ((f.y + y) * f.sw + f.x + x) * 4, di = (y * f.w + x) * 4; rgba[di] = f.bits[si + 2]; rgba[di + 1] = f.bits[si + 1]; rgba[di + 2] = f.bits[si]; rgba[di + 3] = 255; }
       }
       { const _pms = performance.now() - _pt0; _ps.frames++; _ps.px += f.w * f.h; _ps.fullPx += f.sw * f.sh; _ps.bytes += rgba.length; _ps.convertMs += _pms; if (_pms > _ps.maxMs) _ps.maxMs = _pms; const _pk = f.w + 'x' + f.h + '/' + f.sw + 'x' + f.sh; _ps.bySize[_pk] = (_ps.bySize[_pk] || 0) + 1; const _ph = _ps.byHwnd[f.hwnd] || (_ps.byHwnd[f.hwnd] = { frames: 0, px: 0, bytes: 0, convertMs: 0, sw: f.sw, sh: f.sh }); _ph.frames++; _ph.px += f.w * f.h; _ph.bytes += rgba.length; _ph.convertMs += _pms; _ph.sw = f.sw; _ph.sh = f.sh; if (_ps.lastPresentT) { const _gap = _pt0 - _ps.lastPresentT; _ps.gapN++; _ps.gapMs += _gap; if (_gap > _ps.gapMaxMs) _ps.gapMaxMs = _gap; const _gk = _gap < 8 ? '<8' : _gap < 16 ? '8-16' : _gap < 33 ? '16-33' : _gap < 66 ? '33-66' : _gap < 125 ? '66-125' : _gap < 250 ? '125-250' : '250+'; _ps.gapHist[_gk] = (_ps.gapHist[_gk] || 0) + 1; } _ps.lastPresentT = _pt0; }
-      sawWindow = true; post({ type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba }, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
+      sawWindow = true; const m = { type: 'gui_frame', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, sw: f.sw, sh: f.sh, rgba };
+      if (pageFlow) pageFlow.frame(m); else post(m, [rgba.buffer]);   // fresh buffer per frame, never reused: transfer instead of structured-clone copy
     },
   });
   } catch (e) {
@@ -629,6 +640,7 @@ async function runConsole(msg, post) {
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }
   }
+  if (pageFlow) pageFlow.finish();   // 合併中的最後畫面補送
   exportOverlayNow();   // §2.347/§2.348 正常結束匯出（overlayPersist 未開時 no-op）
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
   for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
@@ -668,4 +680,4 @@ function reportMounts(mounts, syncers, post, msg) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn };
+module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn, pushFlowAck };

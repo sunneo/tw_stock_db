@@ -162637,6 +162637,12 @@ ${sourceTool.handlerScript}
                 await guiPresent(g);
             } finally { bmp.close(); }
         };
+        // 髒矩形畫進畫布；m.over＝頁面停住期間合併的畫面，沒更新過的像素是透明的，要保留原來的內容
+        const guiPut = (ctx, m) => {
+            const img = new ImageData(new Uint8ClampedArray(m.rgba.buffer, m.rgba.byteOffset, m.rgba.length), m.w, m.h);
+            if (!m.over) { ctx.putImageData(img, m.x, m.y); return; }
+            const c = new OffscreenCanvas(m.w, m.h); c.getContext('2d').putImageData(img, 0, 0); ctx.drawImage(c, m.x, m.y);
+        };
         const guiFrame = async (m) => {
             if (globalThis.WINE_GUI_DEBUG) { let nz = 0; const d = m.rgba; for (let i = 0; i < d.length; i += 4) if (d[i] | d[i + 1] | d[i + 2]) nz++; console.log('[wine-gui] flush', m.hwnd.toString(16), 'dirty', m.x, m.y, m.w, m.h, 'surface', m.sw + 'x' + m.sh, 'nonblack', nz); }
             let g = guiWins.get(m.hwnd);
@@ -162651,7 +162657,7 @@ ${sourceTool.handlerScript}
                 if (!p || p.canvas.width !== pr.w || p.canvas.height !== pr.h) { p = { canvas: new OffscreenCanvas(pr.w, pr.h) }; guiPopups.set(m.hwnd, p); }
                 p.dx = dx; p.dy = dy; p.target = tg.hwnd;
                 if (globalThis.WINE_GUI_DEBUG) console.log('[wine-gui] popup', m.hwnd.toString(16), 'rect', pr.x, pr.y, pr.w, pr.h, '→ 承載', tg.hwnd.toString(16), 'shift', dx, dy);
-                p.canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer, m.rgba.byteOffset, m.rgba.length), m.w, m.h), m.x, m.y);
+                guiPut(p.canvas.getContext('2d'), m);
                 await guiPresent(tg);
                 return;
             }
@@ -162661,7 +162667,7 @@ ${sourceTool.handlerScript}
                 if (known) { g.ox = r.x; g.oy = r.y; }
             }
             if (!g.fixed && (g.canvas.width !== m.sw || g.canvas.height !== m.sh)) { g.canvas.width = m.sw; g.canvas.height = m.sh; }
-            g.ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer, m.rgba.byteOffset, m.rgba.length), m.w, m.h), m.x, m.y);
+            guiPut(g.ctx, m);
             await guiPresent(g);
         };
         // GUI 輸入：@gui 畫布上的滑鼠／滾輪／鍵盤事件，由 GUI 主機排進每個視窗的佇列（host.poll）；這裡轉成 Wine 輸入事件，
@@ -162725,13 +162731,40 @@ ${sourceTool.handlerScript}
                 }
             }
         };
+        // 每處理完一則畫面或聲音就回覆，工作執行緒依未處理量決定要不要合併（wine-native/page_flow.js）
+        let flowCtl = null; const flow = {}; let flowLate = 0;
+        try { flow.sab = new SharedArrayBuffer(16); flowCtl = new Int32Array(flow.sab); } catch (_) { /* 沒有跨來源隔離：改用訊息回覆 */ }
+        const flowAck = (m) => {
+            if (!m.flow && m.due === undefined) return;
+            const kb = m.flow ? Math.ceil(m.w * m.h * 4 / 1024) : 0, n = m.flow ? 1 : 0, pcm = m.flow ? 0 : 1;
+            if (flowCtl) { Atomics.add(flowCtl, 0, kb); Atomics.add(flowCtl, 1, n); Atomics.add(flowCtl, 2, pcm); }
+            else if (worker) { try { worker.postMessage({ type: 'flow_ack', kb, n, pcm }); } catch (_) { /* 執行器已結束 */ } }
+        };
+        // 頁面主執行緒停住的紀錄：每 8 毫秒一次的輸入計時器隔了 5 秒以上才再跑，就是這段時間停住（頁面在背景時計時器本來就會變慢，另外標明）
+        const heapMB = () => { const p = performance.memory; return p ? Math.round(p.usedJSHeapSize / 1048576) : null; };
+        let beatAt = Date.now(), beatMem = heapMB(), memAt = beatAt, beatHidden = document.hidden, stall = null;
+        const hhmmss = (t) => new Date(t).toTimeString().slice(0, 8);
+        const stallReport = () => {
+            const s = stall; stall = null; if (!s) return;
+            const f = s.flow, late = Math.round(((f ? f.audioDroppedMs : 0) + flowLate) / 100) / 10; flowLate = 0;
+            const rec = { from: s.from, to: s.to, heapBeforeMB: s.before, heapAfterMB: s.after, hidden: s.hidden, peakKB: f ? f.peakKB : 0, merged: f ? f.merged : 0, audioDroppedSec: late, workerGapMs: f ? f.workerGapMs : null, program: filename };
+            (session.wineStalls = session.wineStalls || []).push(rec);
+            try { const all = JSON.parse(localStorage.getItem('fa.wineStalls') || '[]'); all.push(rec); localStorage.setItem('fa.wineStalls', JSON.stringify(all.slice(-20))); } catch (_) { /* 只是紀錄 */ }
+            if (!s.hidden) session.term.write('\x1b[2m[wine] 頁面停住 ' + hhmmss(s.from) + '～' + hhmmss(s.to) + '（' + ((s.to - s.from) / 1000).toFixed(1) + ' 秒）' + (s.after === null ? '' : '，記憶體 ' + s.before + ' → ' + s.after + ' MB') + (rec.merged ? '，合併 ' + rec.merged + ' 格畫面' : '') + (late ? '，略過過時的聲音 ' + late + ' 秒' : '') + '\x1b[0m\r\n');
+        };
+        const beat = () => {
+            const t = Date.now(), hidden = document.hidden;
+            if (t - beatAt > 5000) { stallReport(); stall = { from: beatAt, to: t, before: beatMem, after: heapMB(), hidden: hidden || beatHidden, flow: null }; setTimeout(stallReport, 3000); }
+            if (t - memAt > 1000) { memAt = t; beatMem = heapMB(); }
+            beatAt = t; beatHidden = hidden;
+        };
         let guiChain = Promise.resolve(), sawOut = false;
         // 主執行緒跟不上時只留每個視窗最新的一張整格畫面；中間若插了 GDI 畫面或視窗變動就不合併，維持先後順序
         let guiBmpPending = null;
         const guiQueueBitmap = (m, onError) => {
-            if (guiBmpPending && guiBmpPending.m.hwnd === m.hwnd) { guiBmpPending.m.bitmap.close(); guiBmpPending.m = m; return; }
+            if (guiBmpPending && guiBmpPending.m.hwnd === m.hwnd) { flowAck(guiBmpPending.m); guiBmpPending.m.bitmap.close(); guiBmpPending.m = m; return; }
             const slot = guiBmpPending = { m };
-            guiChain = guiChain.then(() => { if (guiBmpPending === slot) guiBmpPending = null; return guiBitmap(slot.m); }).catch(onError);
+            guiChain = guiChain.then(() => { if (guiBmpPending === slot) guiBmpPending = null; return guiBitmap(slot.m); }).catch(onError).then(() => flowAck(slot.m));
         };
         // CD audio 頁面端（HANDOFF 2.157）：worker 的 {type:'cd_audio'} 原本沒有接收端、PCM 被丟棄。
         // 對映 audio_host stream_*（id 固定 wine-cdaudio）；audioChain 保證 open→queue→pause 順序。
@@ -162739,13 +162772,16 @@ ${sourceTool.handlerScript}
         const cdAudio = async (m) => {
             const id = m.id || 'wine-cdaudio';
             if (m.action === 'open') { await this._pyBridgeGui('audio', { cmd: 'stream_open', id, rate: m.rate || 44100, channels: m.channels || 2 }, session); cdAudioOpen = true; }
-            else if (m.action === 'queue') { if (!cdAudioOpen) { await this._pyBridgeGui('audio', { cmd: 'stream_open', id, rate: 44100, channels: 2 }, session); cdAudioOpen = true; } await this._pyBridgeGui('audio', { cmd: 'stream_queue', id, data: m.data }, session); }
+            else if (m.action === 'queue') { if (!cdAudioOpen) { await this._pyBridgeGui('audio', { cmd: 'stream_open', id, rate: 44100, channels: 2 }, session); cdAudioOpen = true; }
+                const late = m.due === undefined ? 0 : Date.now() - m.due;   // 頁面停住超過 2 秒：過時的部分不播，恢復後聲音才不會一直落後
+                if (late > 2000) { flowLate += Math.min(late, m.ms); m.data = m.data.slice(Math.floor(late / 1000 * 176400 / 12) * 16); }
+                if (m.data) await this._pyBridgeGui('audio', { cmd: 'stream_queue', id, data: m.data }, session); }
             else if (m.action === 'pause') await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session);
             else if (m.action === 'resume') await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: false }, session);
             else if (m.action === 'stop') { await this._pyBridgeGui('audio', { cmd: 'stream_clear', id }, session); await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session); }
         };
         try {
-            guiInputTimer = setInterval(drainWineInput, 8);
+            beatAt = Date.now(); guiInputTimer = setInterval(() => { beat(); drainWineInput(); }, 8);
             let transferred = false;
             const runOnce = () => new Promise((resolve) => {
                 worker = new Worker(url);
@@ -162764,8 +162800,9 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'file') { this._wineWriteBack(session, fsStore, filename, m.path, m.bytes); wrote = true; }
                     else if (m.type === 'gui_bitmap') { sawOut = true; guiQueueBitmap(m, (err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)); }
                     else if (m.type === 'gui_window') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
-                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true));
-                    else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
+                    else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
+                    else if (m.type === 'page_flow') { if (stall) stall.flow = m; (session.winePageFlow = session.winePageFlow || []).push(m); if (session.winePageFlow.length > 20) session.winePageFlow.shift(); }
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live: isGui };
@@ -162778,6 +162815,7 @@ ${sourceTool.handlerScript}
                     const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_RASTER_GL')) ?? '').trim() || (term.wineRasterGl === 'off' ? '0' : 'lazy');
                     if (v !== '0') { (run.env = run.env || {}).WINE_RASTER_GL = 'lazy'; run.rasterPresent = true; }
                 }
+                if (isGui) { run.flow = flow; const lim = Number(session.userExportedEnv && session.userExportedEnv.get('WINE_FLOW_LIMIT_MB')); if (lim > 0) flow.limitKB = Math.round(lim * 1024); }
                 Object.assign(run, cdromMsg);   // 虛擬光碟
                 if (exePath) run.exePath = exePath;
                 if (mountPorts.size) {
