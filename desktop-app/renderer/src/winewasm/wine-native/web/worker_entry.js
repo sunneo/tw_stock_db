@@ -6,7 +6,7 @@
 'use strict';
 const { runEmulator } = require('../m0_run.js');
 const { createGlideForward } = require('../../gfx-idiom/glide_forward.js');
-const { createGlHost } = require('../../gfx-idiom/gl_forward.js');
+const { createGlHost, createDirectGate } = require('../../gfx-idiom/gl_forward.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
@@ -292,9 +292,14 @@ async function runConsole(msg, post) {
     globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
   }
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
+  // 換頁時直接把畫布交給頁面（與 ddraw 同一條 gui_bitmap 路），不讀回客體；WINE_GL_DIRECT=0 關閉。
+  const glGate = createDirectGate(), glDirect = msg.env && String(msg.env.WINE_GL_DIRECT) === '0' ? null : {
+    busy: (hwnd) => !globalThis.__wineRasterPresent || glGate.busy(hwnd),
+    show: (canvas, r) => { if (globalThis.__wineForgetSurface) globalThis.__wineForgetSurface(r.hwnd); globalThis.__wineRasterPresent(canvas, r); },
+  };
   const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')
-    ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }),
-      msg.env && msg.env.WINE_GL_STATS ? (s) => post({ type: 'stderr', text: 'GLSTAT ' + JSON.stringify(s) + '\n' }) : null) : null;
+    ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' }),
+      msg.env && msg.env.WINE_GL_STATS ? (s) => post({ type: 'stderr', text: 'GLSTAT ' + JSON.stringify(s) + '\n' }) : null, glDirect) : null;
   globalThis.__faGlHost = glHost;
   // Indeo 影片解碼：同一個掛點（m0_run.js 建好處理器後呼叫 attach）。解碼器第一次用到才下載；本機快取有就先取出。
   const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm, url: msg.env && msg.env.WINE_INDEO_URL });
@@ -529,9 +534,10 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
+    onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); if (f.gone) glGate.gone(f.hwnd >>> 0); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       stallMark();
+      glGate.gdi(f.hwnd >>> 0);
       // §2.466 present timing (analysis-only): BGRA->RGBA convert cost per flush,
       // frames/px/bytes/bySize; sampler exposes as presentStats. Two now() per frame.
       const _ps = globalThis.__winePresentStats || (globalThis.__winePresentStats = { frames: 0, px: 0, fullPx: 0, bytes: 0, convertMs: 0, maxMs: 0, bySize: {}, byHwnd: {}, presentMode: msg.presentMode || null, seenMain: false, seenSub: false, suppressed: 0, suppressedPx: 0, blankFrames: 0, suppressedBlank: 0, sentBlank: 0, lastContentMain: -1e9, lastContentSub: -1e9, blankDiag: {}, lastPresentT: 0, gapN: 0, gapMs: 0, gapMaxMs: 0, gapHist: {} });   // r740 gap hist

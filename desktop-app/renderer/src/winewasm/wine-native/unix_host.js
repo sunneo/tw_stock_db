@@ -501,6 +501,7 @@ class UnixHost {
       if (c.onGuiFlush) c.onGuiFlush({ hwnd, x, y, w, h, sw, sh, bits: c.u8().subarray(bits, bits + sw * sh * 4) /* view, not copy: onGuiFlush consumers read synchronously (worker_entry converts to a fresh rgba before posting); slice copied the whole surface (1024x768=3.1MB) every flush */ });
     };
     c.forgetGuiSurface = (hwnd) => { guiSurfaces.delete(hwnd); if (guiLastHwnd === hwnd) guiLastHwnd = 0; };
+    globalThis.__wineForgetSurface = c.forgetGuiSurface;   // OpenGL 直接顯示時用：視窗表面是舊圖，靜止後不可補送
     c.reflushGuiIfChanged = () => {
       if (process.env.WINE_NO_GUI_REFLUSH || !c.onGuiFlush || !guiSurfaces.size) return 0;
       const now = Date.now();

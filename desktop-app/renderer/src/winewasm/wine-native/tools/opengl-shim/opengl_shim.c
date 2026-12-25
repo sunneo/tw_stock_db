@@ -103,6 +103,8 @@ typedef struct {
   int texGenOn[4], texGenMode[4]; float texGenPlane[4][4];
   float texGenEyePlane[4][4];
   int fwOff; /* 顯示卡轉送：遇到軟體寫畫面後停用 */
+  int fbStale; /* 顯示卡那份比 c->fb 新 */
+  int gpuFull; /* 顯示卡那份是完整的目前畫面（讀回過也算），可以直接顯示 */
   DWORD fwId; /* 送給宿主的貼圖編號高 16 位：同一程式開多個內容時各用各的貼圖 */
 } Ctx;
 
@@ -113,6 +115,8 @@ static void fw_sync(Ctx*c);
 typedef DWORD __attribute__((may_alias)) FwWord;
 static FwWord *g_fastP; /* 非空＝正在快速路徑的 glBegin／glEnd 之間 */
 static int fw_begin(Ctx*c,int mode);
+static void fw_submit(Ctx*c);
+static int fw_present(Ctx*c);
 static void fw_dirty_bound(DWORD target);
 static int fw_clear(Ctx*c,DWORD mask);
 static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d);
@@ -521,7 +525,7 @@ static void ctx_size(Ctx*c){
   if(!c->fb){ /* keep fb across client-size drift: realloc would wipe cleared frame */
     if(c->fb)HeapFree(GetProcessHeap(),0,c->fb);
   if(c->zb)HeapFree(GetProcessHeap(),0,c->zb);
-    c->w=nw;c->h=nh;c->fb=(DWORD*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
+    c->gpuFull=0; c->w=nw;c->h=nh;c->fb=(DWORD*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
     c->zb=(float*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh*4);
     c->sb=(BYTE*)HeapAlloc(GetProcessHeap(),8,(DWORD)nw*nh);
     c->scx=0;c->scy=0;c->scw=nw;c->sch=nh;
@@ -578,12 +582,13 @@ HANDLE WINAPI wglCreateContext(HDC hdc){
   return (HANDLE)c;
 }
 BOOL WINAPI wglMakeCurrent(HDC hdc,HANDLE ctx){
+  if(g_cur&&g_cur!=(Ctx*)ctx)fw_submit(g_cur); /* 清單是共用的，換內容前先送出 */
   g_cur=(Ctx*)ctx; if(g_cur){ if(hdc)g_cur->hdc=hdc; ctx_size(g_cur); }
   return 1;
 }
 BOOL WINAPI wglDeleteContext(HANDLE ctx){
   Ctx*c=(Ctx*)ctx; if(!c)return 0;
-  if(g_cur==c)g_cur=NULL;
+  if(g_cur==c){ fw_submit(c); g_cur=NULL; }
   if(c->fb)HeapFree(GetProcessHeap(),0,c->fb);
   HeapFree(GetProcessHeap(),0,c); return 1;
 }
@@ -628,6 +633,7 @@ BOOL WINAPI wglSwapBuffers(HDC hdc){
   if(!c){ return 0; }
   if(hdc)c->hdc=hdc; ctx_size(c);
   if(!c->fb||!c->hdc)return 0;
+  if(fw_present(c)){ volatile DWORD*p=gl_wst(); p[32]++; p[39]+=(DWORD)(c->w*c->h); return 1; }
   fw_sync(c);
   z(bmi,40); *(DWORD*)(bmi+0)=40; *(LONG*)(bmi+4)=c->w; *(LONG*)(bmi+8)=-c->h;
   *(short*)(bmi+12)=1; *(short*)(bmi+14)=32;
@@ -1224,30 +1230,54 @@ static void point_stamp(Ctx*c,Vert*v){
     plot(c,cx+xx,cy+yy,v->r+v->sr,v->g+v->sg,v->b+v->sb,v->a,v->z+zoff,v->fog);
 }
 #define FW_CAP (8u<<20)
-#define FW_MAGIC 0x46414733u /* 3：頂點多帶 w；多了指令 6、7（宿主做座標轉換） */
+#define FW_MAGIC 0x46414734u /* 4：畫面留在宿主，要用才讀回（指令 8 直接顯示、9 讀回） */
+#define FW_KEPT 0x200 /* 敲門回傳：畫好了但沒讀回，c->fb 是舊的 */
 static BYTE* g_fwBuf; static DWORD g_fwLen; static int g_fwEnv=-1;
 static DWORD g_fwState[24]; static int g_fwStateValid;
 static int fw_env(void){
   if(g_fwEnv<0){ /* 宿主掛了消費端才會在固定位址寫魔數；沒寫就是關 */
     g_fwEnv=(*(volatile DWORD*)0x00f01190==FW_MAGIC);
-    if(g_fwEnv){ g_fwBuf=(BYTE*)HeapAlloc(GetProcessHeap(),0,FW_CAP); if(!g_fwBuf)g_fwEnv=0; } }
+    if(g_fwEnv){ g_fwBuf=(BYTE*)HeapAlloc(GetProcessHeap(),0,FW_CAP+64); if(!g_fwBuf)g_fwEnv=0; } }
   return g_fwEnv;
 }
-static void fw_bell(Ctx*c){
+static int fw_bell(Ctx*c){
   int r;
   __asm__ volatile("int $0xfa" : "=a"(r)
     : "a"(FW_MAGIC), "b"(g_fwBuf), "c"(g_fwLen), "d"(c->fb) : "memory");
-  if(r!=0){ c->fwOff=1; }
+  c->fbStale=(r==FW_KEPT); c->gpuFull=(r==0||r==FW_KEPT);
+  if(r!=0&&r!=FW_KEPT)c->fwOff=1;
+  g_fwLen=0; g_fwStateValid=0;
+  return r;
 }
+static DWORD* fw_tail(Ctx*c){ /* 結尾指令：緩衝區尾端另留 64 位元組，不會滿 */
+  if(!g_fwLen){ DWORD*p=(DWORD*)g_fwBuf; p[0]=0; p[1]=(DWORD)c->w; p[2]=(DWORD)c->h; g_fwLen=12; }
+  return (DWORD*)(g_fwBuf+g_fwLen);
+}
+/* 只把清單送去畫，不讀回 */
+static void fw_submit(Ctx*c){ g_fastP=NULL; if(c&&g_fwLen)fw_bell(c); }
 static void fw_sync(Ctx*c){
   g_fastP=NULL;
-  if(!c||!g_fwLen)return;
-  fw_bell(c); g_fwLen=0; g_fwStateValid=0;
+  if(!c||(!g_fwLen&&!c->fbStale)||!g_fwBuf)return;
+  *fw_tail(c)=9; g_fwLen+=4; fw_bell(c);
+}
+/* 換頁：請宿主直接把畫面放到視窗上。只有「最上層視窗、沒有子視窗、大小與畫面相同」才行，其他照原路（讀回再 StretchDIBits，會被正確裁切）。
+   宿主也可能不接受（沒有顯示通道、或這個視窗正在用 GDI 疊畫）；那時它已經讀回，回 0。 */
+static int fw_present(Ctx*c){
+  static int looked; static HWND (WINAPI*pAnc)(HWND,DWORD); static HWND (WINAPI*pWin)(HWND,DWORD); static BOOL (WINAPI*pC2S)(HWND,LONG*); static BOOL (WINAPI*pVis)(HWND);
+  HWND w; LONG rc[4],pt[2]={0,0}; DWORD*p;
+  if(g_fwEnv!=1||c->fwOff||(!g_fwLen&&!c->gpuFull))return 0;
+  if(!looked){ HANDLE u=GetModuleHandleA("user32.dll"); looked=1;
+    if(u){ pAnc=(void*)GetProcAddress(u,"GetAncestor"); pWin=(void*)GetProcAddress(u,"GetWindow"); pC2S=(void*)GetProcAddress(u,"ClientToScreen"); pVis=(void*)GetProcAddress(u,"IsWindowVisible"); } }
+  if(!pAnc||!pWin||!pC2S||!pVis)return 0;
+  w=WindowFromDC(c->hdc);
+  if(!w||!GetClientRect(w,rc)||rc[2]-rc[0]!=c->w||rc[3]-rc[1]!=c->h||!pVis(w)||pAnc(w,2)!=w||pWin(w,5)||!pC2S(w,pt))return 0;
+  g_fastP=NULL; p=fw_tail(c); p[0]=8; p[1]=(DWORD)w; p[2]=(DWORD)pt[0]; p[3]=(DWORD)pt[1]; g_fwLen+=16;
+  return fw_bell(c)==FW_KEPT;
 }
 /* 清單開頭固定是 op 0：寬、高 */
 static DWORD* fw_alloc(Ctx*c,DWORD words){
   DWORD* p; DWORD need=words*4;
-  if(g_fwLen+need>FW_CAP)fw_sync(c);
+  if(g_fwLen+need>FW_CAP)fw_submit(c);
   if(!g_fwLen){ p=(DWORD*)g_fwBuf; p[0]=0; p[1]=(DWORD)c->w; p[2]=(DWORD)c->h; g_fwLen=12; }
   if(g_fwLen+need>FW_CAP)return NULL;
   p=(DWORD*)(g_fwBuf+g_fwLen); g_fwLen+=need; return p;
@@ -1372,7 +1402,7 @@ static int fw_begin(Ctx*c,int mode){
      ||c->texGenOn[0]||c->texGenOn[1]||c->texGenOn[2]||c->fogCoordSrc==0x8451
      ||c->secR!=0||c->secG!=0||c->secB!=0||!c->fb)return 0;
   for(k=0;k<2;k++){
-    if(g_fwLen+room>FW_CAP)fw_sync(c);
+    if(g_fwLen+room>FW_CAP)fw_submit(c);
     if(c->fwOff||!fw_state(c))return 0;
     if(g_fwLen+room<=FW_CAP)break; }
   if(k==2)return 0;
