@@ -5,9 +5,9 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 使用者原話見第 5 節；規格在「舊文件」第 4 節，照做不可縮水。
 
 ## 2. 現況
-已發布：A1（v833）、A2 顯示卡繪圖（v834，轉接層版次 17）、B1 直接掛載、B2–B4 終端機檔案系統與缺 DLL 提示（v836，主線 `7a411dcab`）。
+已發布：A1（v833）、A2（v834）、B1（v835）、B2–B4 與缺 DLL 提示（v836）、GDI 寫字免讀回（v837，主線 `2ce21afd6`，轉接層版次 18）。
 
-待合併：`claude/wine-text-gpu`（`bc0d14c73` 起，已併入 v836）— GDI 寫字不再整張讀回，ddraw 轉接層版次 18（共用筆記夾 `wine-w9-shim/rev18/`，md5 `adffe061101cc76df2caf3f482e5fd30`）。
+待合併：`claude/wine-page-backpressure`（已併入 v837）— 頁面停住時的未消化量上限、中文字碼頁與方框修正、存檔日期修正。轉接層與資產都沒動。
 
 **擋住一般使用者的事**：公開資產 `wspi-wasm-assets/main/wine-v3` 缺 25 個檔案，魔法少年開不起來。上傳要使用者同意，由領導處理；清單在共用筆記夾 `wine-assets-missing.md`。
 
@@ -19,10 +19,19 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - 軟體退回路徑（關顯示卡、整包載入，毫秒／格）：後兩輪可比，v833 對新版：145～190 秒 29.1 對 22.6、262～380 秒 61.6 對 53.7、420～460 秒 84.2 對 74.5。開始前負載不同（v833 那輪 100%、新版 18%），所以只能說沒看到變慢，不能說變快。前兩輪走到不同劇情，只有 145～190 秒可比（新 23.1、v833 28.8）。
 - 未解：上述第一輪（新版、軟體路徑）頁面在 264.9～433.9 秒之間沒收到任何畫格，之後一次湧出；工作者一直有在跑，渲染程序記憶體尖峰約 7.3 GB。原因未查明。
 
+- 頁面人為停 60 秒（整包載入、開場影片；渲染程序記憶體）：關顯示卡 2,117 → 最高 2,415 MB，未消化畫面最高 129 MB，合併 2,873 格；開顯示卡 2,150 → 2,369 MB（之後整輪尖峰 2,629 MB）；上限放寬當對照 2,154 → 3,403 MB，未消化畫面 1,266 MB。恢復後 5 秒內聲音排隊 0.33～0.39 秒（停前 0.28～0.29）。關顯示卡那輪每格和工作端整面比對，停前 1,282、恢復後 2,082 次都相同。直接掛載時工作執行緒約 2 秒後會跟著停（讀檔要頁面回應），測不到上限。
+- 桌面驗收（v837 內容、本機資產）：第一格 12.7 秒、遊戲視窗 15.2 秒，標題、下雪、新遊戲、聲音正常，真實資料夾只有 `ft.log` 變動，無殘留行程。
+
 ### 設計與檔案（WN＝`renderer/src/winewasm/wine-native`、T＝`renderer/src/terminal`、FA＝`renderer/src/floating-assistant.js`）
 - **直接呈現**：`WN/raster_host.js`（指令 SRAY／SRAC／SRAK／SRAP／SRAD／SRAX）、`WN/raster_webgl.js`；產品預設 `WINE_RASTER_GL=lazy`＋`rasterPresent`，設定 `terminal.wineRasterGl` 或終端機 `export WINE_RASTER_GL=0` 關掉。
 - **宿主旗標位址**（客體 `0x00f011xx`）：98 Glide、90 GL、9c 光柵、a0 整批、**a4 影片解碼**、a8 同步自報、ac 退回原因、**b0 顯示卡**。舊版把顯示卡旗標放 a4，每個時間片把影片解碼旗標清 0，影片不播、沒有聲音；`raster_host.test.js` 會檢查位址不重複。
 - **GDI 寫字免讀回**：`tools/ddraw-shim/lazy_text.inc`。畫面只在顯示卡上時 `GetDC` 先不同步，改攔主程式匯入表：透明的 `ExtTextOutA`／`TextOutA` 做成濃度圖，由顯示卡照實測的混色表畫（指令 `SRAT`，`raster_webgl.js` 的 `text`）；其他會碰像素的匯入函式一律先同步。混色表是對 64 種底色實際畫出來的，不靠公式。驗證版：建轉接層時定義 `LAZY_VERIFY`，每次寫字都和原做法整張比對，標準輸出印 `LV 次數 不同次數 不同像素 走退路`。
+- **未消化量上限**：`WN/page_flow.js`。頁面每處理一則就用共享記憶體回覆（`msg.flow.sab`；沒有就用 `flow_ack`）。超過 128 MB 或 1,000 則改成合併（`gui_frame` 帶 `over:true`，沒更新的像素透明，頁面用 `drawImage` 疊上）；聲音依「該播的時間」丟掉過時的，停住結束後 3 秒內超前 0.35 秒以上的不送。停住紀錄：終端機一行、`session.wineStalls`、`localStorage['fa.wineStalls']`（20 筆）。測試用 `export WINE_FLOW_LIMIT_MB=`。
+- **系統字碼頁**：`WN/exe_locale.js`。對話框、選單、字串表都是同一種中日韓語言的程式才換（`export WINE_LANG=zh_TW` 可指定，`en_US` 關閉）；`setlocale(LC_CTYPE)` 回這個地區，Wine 就用對應字碼頁。**同時要改 `user.reg` 的 `Codepages`**，否則 win32u 會重寫 SystemLink，中文全變方框。
+- **行首方框**：台灣版對話用的是 Shift-JIS 全形空白 `0x8140`，在 cp950 是造字區 U+EEB8；`patchBig5Space` 只在記憶體裡改這一碼。
+- **編輯框的中文**：Uniscribe 不走字型連結，漢字固定找 SimSun；`user.reg` 加 `Software\Wine\Uniscribe\Fallback` 指到 Noto Sans CJK TC。
+- **實際時間**：`clock_gettime(CLOCK_REALTIME)` 以前回單調時鐘，程式看到 1970/1/1。
+- **魔法少年存檔**：戰鬥輪到玩家時按 Esc（選取中要多按幾次）叫出選單 →「儲存進度」→ 選格 → Enter。寫進遊戲資料夾的 `save.dat`；進戰鬥時也會自動存。標題「讀取進度」讀回。
 - **改名保護**：`CowSync` 有寫入沒成功（`blocked`）或大檔還在等（`wait`）時，不送任何刪除；`fapfs_core` 的 `flush` 同樣先寫後刪。
 - **缺 DLL 提示**：`WN/missing_dlls.js`。
 - **直接掛載**：`WN/mount_provider.js`（`MountProvider` 讀、`CowSync` 寫回）、`T/fapfs_transport.js`（`MountPort` 頁面端、`ChannelBackend` Wine 端，頁面從不等 Wine）。`export WINE_MOUNT=0` 改回整包載入。4 MB 以上還在寫的檔案停一輪或滿 30 秒才存。
@@ -32,10 +41,11 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - 決定（未另問）：`sync` 的強制更新範例用 `--force-examples`，因為 `--force` 已經是「覆蓋真實資料夾」；`fs-reset --factory` 只清 C 槽與登錄檔並把範例換回原版（先備份），要連 `/work` 一起清才加 `--all`；都要 `--yes`。換存放位置時舊的那份不刪。
 
 ## 3. 待辦
-1. 領導：合併 `claude/wine-text-gpu` 並上傳轉接層版次 18；公開資產補上傳。
-2. 桌面驗收（開視窗前先傳訊息給領導並等回覆）：先用本機資產，資產上傳後再清空快取、用預設網址跑一次，那次才算通過。腳本 `desk3.js`（`REMOTE=1` 用預設網址）。
-3. 建議（未做）：每行開頭的全形空白畫成方框，新舊都有，應是字型缺字。
-4. 建議（未做）：D3D8／D3D9 立方體約 1.3 fps，還沒接顯示卡。
+1. 領導：合併 `claude/wine-page-backpressure`；公開資產補上傳。
+2. 公開資產補好後：先傳訊息給領導，再清空快取、用預設網址做最後桌面驗收，錄影保留聲音軌。腳本 `desk4.js`（`REMOTE=1`）。
+3. 未查明：魔法少年讀檔後水面是灰色（新遊戲走到同一處是藍色）；開關顯示卡都一樣，沒有和真的 Windows 比過。
+4. 未查明：v837 前頁面停住 169 秒只出現一次；下次會留下停住紀錄。
+5. 建議（未做）：D3D8／D3D9 立方體約 1.3 fps，還沒接顯示卡。
 
 ## 4. 工作方式
 - 工作樹 `wine-gpu-fs-w9-0eb5af`（主）、`wine-gpu-fs-w9-build`（建置與可合併分支）。**每個指令先 cd 到對的工作樹。** FA 的內嵌區塊改來源再重嵌（`scripts/embed-code-ui.js` 已含 `PRIVFS`；暫存腳本 `embed.py` 只重嵌相關四塊）。

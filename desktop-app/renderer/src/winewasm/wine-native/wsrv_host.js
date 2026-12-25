@@ -1549,8 +1549,11 @@ function LIBC(w) {
   // 時間
   // __clock_getres64：Linux 的 CLOCK_REALTIME／MONOTONIC 等解析度為 1 ns（struct timespec64：tv_sec i64、tv_nsec i32 並填補）
   L.__clock_getres64 = (clk, tsP) => { if (tsP) { w.dv().setBigInt64(tsP, 0n, true); w.dv().setInt32(tsP + 8, 1, true); w.dv().setInt32(tsP + 12, 0, true); } return 0; };
+  let realOffset = null;
   L.__clock_gettime64 = (clk, tsP) => {
-    const ns = process.hrtime.bigint();
+    // CLOCK_REALTIME（0）與 REALTIME_COARSE（5）是 1970 年起的實際時間；以前一律給單調時鐘，程式看到的日期是 1970/1/1 加上執行時間（遊戲存檔日期就錯了）
+    let ns = process.hrtime.bigint();
+    if (clk === 0 || clk === 5) { if (realOffset === null) realOffset = BigInt(Date.now()) * 1000000n - ns; ns += realOffset; }
     w.dv().setBigInt64(tsP, ns / 1000000000n, true);
     w.dv().setBigInt64(tsP + 8, ns % 1000000000n, true);
     return 0;
