@@ -24,4 +24,21 @@ function exeLocale(exe, forced) {
   const got = new Set([...resourceLanguages(exe)].filter((l) => l !== 0).map((l) => BY_LANG[l] || 'other'));
   return got.size === 1 && !got.has('other') ? [...got][0] : null;
 }
-module.exports = { exeLocale, resourceLanguages };
+const CODEPAGE = { zh_TW: 950, zh_CN: 936, ja_JP: 932, ko_KR: 949 };
+/* user.reg 的 Software\\Wine\\Fonts「Codepages」記著上次的字碼頁；和這次不同時 win32u（update_codepage）會重寫 FontLink\\SystemLink，
+ * 把內附中文字型的補字設定蓋掉，所有中文變成方框。所以換字碼頁時這裡一起換，讓它認為已經設定好。 */
+function patchCodepages(text, locale) { const cp = CODEPAGE[locale]; return cp ? text.replace(/^"Codepages"="[^"\n]*"/m, '"Codepages"="' + cp + ',' + cp + '"') : text; }
+/* 日本遊戲的繁體中文版常留下 Shift-JIS 的全形空白 0x8140（例：魔法少年對話每行開頭）。Big5 裡這一碼是造字區（U+EEB8），沒有字形就畫成方框；
+ * 載入 c_950.nls 時把這一碼改對到 U+3000（只改記憶體裡的複本、只改位元組→Unicode 方向）。表格格式見 RtlInitCodePageTable。 */
+function patchBig5Space(nls) {
+  if (!nls || nls.byteLength < 1024) return nls;
+  const out = Uint8Array.from(nls), dv = new DataView(out.buffer), w = (i) => dv.getUint16(i * 2, true);
+  try {
+    let p = w(0) + 1 + 256; p += 1 + (w(p) ? 256 : 0);   // 單位元組表、可省的字形表
+    if (w(1) !== 950 || !w(p)) return nls;
+    const off = p + 1, at = off + w(off + 0x81) + 0x40;
+    if (w(at) !== 0xeeb8) return nls;
+    dv.setUint16(at * 2, 0x3000, true); return out;
+  } catch (_) { return nls; }
+}
+module.exports = { patchBig5Space, patchCodepages, exeLocale, resourceLanguages };

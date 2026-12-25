@@ -22,7 +22,7 @@ const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
-const { exeLocale } = require('../exe_locale.js');
+const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -89,6 +89,8 @@ function takeGuiBuffer(n) {
 // 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
 const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char'];
 // 中文字形：西文字型缺字時連到內附的 Noto Sans CJK（預設的 SystemLink 只指向 Windows 字型，這裡沒有那些檔案）
+// 編輯框（EDIT）用 Uniscribe 排字，它不走字型連結，漢字找不到字形時固定換成 SimSun（這裡沒有）而畫成方框；指到內附的中文字型。鍵名＝文字系統標籤 hani／kana／bopo／hang
+const UNISCRIBE_CJK = '\n[Software\\\\Wine\\\\Uniscribe\\\\Fallback] 1796898808\n#time=1dd8891e4e23492\n' + ['696e6168', '616e616b', '6f706f62', '676e6168'].map((t) => '"' + t + '"="Noto Sans CJK TC"\n').join('');
 function linkCjkFont(reg) {
   const head = '[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontLink\\\\SystemLink]';
   const at = reg.indexOf(head); if (at < 0) return reg;
@@ -212,7 +214,7 @@ async function runConsole(msg, post) {
     const base = k.split('/').pop();
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
-  for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = v;
+  for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = k === 'c_950.nls' && process.env.WINE_SYSTEM_LOCALE === 'zh_TW' ? patchBig5Space(v) : v;
   // 整棵載入的程式資料夾（msg.exePath＝exe 在終端機裡的絕對路徑）：整個資料夾掛在 exe 旁邊（/.wine-exe，可寫覆蓋層），
   // 程式用「自己所在資料夾」找資料、寫存檔才對得上；寫過的檔案在結束時送回原資料夾。同名轉接層 DLL 不分大小寫蓋掉原檔（只在記憶體）。
   const appDir = msg.exePath && (msg.appMount || (msg.files && msg.files[msg.exePath])) ? msg.exePath.slice(0, msg.exePath.lastIndexOf('/')) : null;
@@ -418,6 +420,8 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
+    if (k === 'user.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK, 'utf8');
+    if (k === 'user.reg' && process.env.WINE_SYSTEM_LOCALE) bytes = Buffer.from(patchCodepages(Buffer.from(bytes).toString('utf8'), process.env.WINE_SYSTEM_LOCALE), 'utf8');
     if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(Buffer.from(bytes).toString('utf8'))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
       const cd = globalThis.__faVirtualCdrom;
