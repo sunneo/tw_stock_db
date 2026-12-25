@@ -22,7 +22,11 @@ one() (
     cube7|cube8|cube9) SEC=25; [ $g = cube7 ] || HO=--min-frames=5;   # D3D8／D3D9 還沒接顯示卡，每秒一格多
       export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;d3d8=native;d3d9=native' SAMPLER_APP_DIR=$G/cubes; glr "$G/cubes/cube_d3d${g#cube}.exe";;
     dia) SEC=40; export WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/diablo; samp "$G/diablo/diablo_s.exe";;
-    ft) SEC=60; HO=--max-quiet=20; export SAMPLER_APP_MAXFILE_MB=700 SAMPLER_APP_MAXTOTAL_MB=900 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/ft; samp "$G/ft/FT.exe";;
+    ft) SEC=75; HO=--max-quiet=20;   # 設定頁按 Enter 開始，之後兩次跳過影片到標題
+      export SAMPLER_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 WINE_COOP_SLEEP_YIELD=1
+      export SAMPLER_APP_DIR=$G/ft SAMPLER_APP_SKIP=DirectX,movie,music SAMPLER_APP_MAXFILE_MB=200 SAMPLER_APP_MAXTOTAL_MB=260 SAMPLER_CDROM_DIR=$G/ft-cd SAMPLER_CDROM_MAXTOTAL_MB=512 SAMPLER_CDROM_AUDIO_DIR=$G/ft-music SAMPLER_CDROM_AUDIO_SEC=20
+      k=; for t in 22000 40000 50000; do k="$k,{\"at\":$t,\"ev\":{\"t\":\"key\",\"vk\":13}},{\"at\":$((t+250)),\"ev\":{\"t\":\"key\",\"vk\":13,\"up\":true}}"; done; export SAMPLER_INPUT_SCRIPT="[${k#,}]"
+      glr "$G/ft/FT.exe";;
     *) echo "不認得的項目 $g"; exit 2;;
   esac
   rc=0; node "$(m "$H/run_health.js")" $HO "$O/result.json" || rc=1

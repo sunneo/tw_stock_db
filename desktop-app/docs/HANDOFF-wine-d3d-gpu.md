@@ -34,6 +34,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - 做法：dsound 轉接層版次 2 在一次性音效播完、`Stop`、`Release` 時送結束紀錄（長度 0 的 `WAP1`，聲道欄 1＝播完或停止、2＝釋放；保留欄 bit30＝一次性音效）→ `WN/wsrv_host.js` → `WN/pcm_streams.js`（一次性最多 12 條同時響、總共 15；舊轉接層靠閒置 2 秒回收）→ `page_flow.pcmEnd` → 頁面 `stream_close {drain}`，尾音播完才關；程式結束時用名稱開頭一次關掉整個程式的串流。
 - 結果：355～525 秒每 10 秒都有聲音（-15.4～-18 分貝），與原版 `bgm03` 相關多在 0.96 以上，迴圈接得上。
 
+- 真桌面 v839（公開網址、新的使用者資料夾）：讀檔進戰鬥，148～552 秒連續戰鬥，自己出招 2 次、敵方攻擊 3 輪；每 10 秒 -14.5～-18.1 分貝，同時串流最多 4 條，結束後 0 條。錄影 `.wine-work/videos/ft-v839-desktop-battle-20261225.webm`。
 - 轉接層檔案、檢查碼與量測腳本在共用筆記夾 `wine-w9-shim/dsound-rev2/`（md5 `66d2822e15a42584ec8771c0c91f99e6`）。
 - Diablo 分享版：開場影片聲音與 v838 逐段音量一致；遊戲內聲音在標題當掉修好後也驗證了，見下一段。
 
@@ -50,6 +51,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 ### 回歸怎麼跑
 - `WK=<執行器> BASE=<基準標籤> bash WN/tools/regress_games.sh <標籤> wq glq glide cube7 cube8 cube9 dia ft`。每項都做健康檢查（`run_health.js`：例外、提早結束、最後 15 秒沒有新畫面、忙碌比例過低），`wq`／`glq` 再逐格比對（`cmp_frames.js`，多跑的尾段不算差異）。`run_health.js` 也能讀頁面路徑的 `ev.json`。
 - GLQuake 先前「2 格不在基準內」：是主控台多印幾行字，因為那輪跑得比基準遠，之後的執行以相同雜湊重現。45 秒只到主控台，還沒進 3D，所以改成 90 秒。
+- `ft` 用 `SAMPLER_INPUT_SCRIPT` 送 Enter（22、40、50 秒），75 秒走到標題的讀取進度畫面；用 `SAMPLER_SCRIPT` 送的 Enter 會停在啟動設定頁。
 - 模擬鎖改放擁有者檔，只移除自己建立的。
 
 ### 量測（i5-2320＋GT 720，計時版執行器，462 秒，順序 新→舊→舊→新）
@@ -73,6 +75,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - **編輯框的中文**：Uniscribe 不走字型連結，漢字固定找 SimSun；`user.reg` 加 `Software\Wine\Uniscribe\Fallback` 指到 Noto Sans CJK TC。
 - **實際時間**：`clock_gettime(CLOCK_REALTIME)` 以前回單調時鐘，程式看到 1970/1/1。
 - **魔法少年存檔**：戰鬥輪到玩家時按 Esc（選取中要多按幾次）叫出選單 →「儲存進度」→ 選格 → Enter。寫進遊戲資料夾的 `save.dat`；進戰鬥時也會自動存。標題「讀取進度」讀回。
+- **魔法少年戰鬥操作**（自動化用）：Enter 開單位選單（第一項「移動」、第二項「攻擊」）；選目標時同時按兩個方向鍵才走對角格，有時會走兩格，要看圖確認；Esc 開系統選單，「結束本回合」是倒數第二項，確認框預設「是」。按鍵約 1～2 秒才反映，偶爾漏一次，每步先截圖再按。
 - **改名保護**：`CowSync` 有寫入沒成功（`blocked`）或大檔還在等（`wait`）時，不送任何刪除；`fapfs_core` 的 `flush` 同樣先寫後刪。
 - **缺 DLL 提示**：`WN/missing_dlls.js`。
 - **直接掛載**：`WN/mount_provider.js`（`MountProvider` 讀、`CowSync` 寫回）、`T/fapfs_transport.js`（`MountPort` 頁面端、`ChannelBackend` Wine 端，頁面從不等 Wine）。`export WINE_MOUNT=0` 改回整包載入。4 MB 以上還在寫的檔案停一輪或滿 30 秒才存。
@@ -82,7 +85,7 @@ ROLE: worker。LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5。THRESHOLD: 6
 - 決定（未另問）：`sync` 的強制更新範例用 `--force-examples`，因為 `--force` 已經是「覆蓋真實資料夾」；`fs-reset --factory` 只清 C 槽與登錄檔並把範例換回原版（先備份），要連 `/work` 一起清才加 `--all`；都要 `--yes`。換存放位置時舊的那份不刪。
 
 ## 3. 待辦
-1. 戰鬥無聲修正已完成，等領導發布後做一次短桌面驗收（確認戰鬥有音樂）。
+1. （完成）戰鬥無聲：v839 已發布，桌面驗收通過。
 2. Diablo 修正待領導發布；ddraw 轉接層版次 19 的檔案在共用筆記夾 `wine-w9-shim/rev19/`。
 3. 開場影片音樂慢約 0.4～0.55 秒：查音效緩衝到頁面播放的延遲。
 4. 翻譯器線：把上面那一格從約 1.1 秒降下來（首次翻譯的成本、解譯時每步呼叫 `fpuMirrorIn`），偏暗就不會觸發。數據在共用筆記夾 `wine-ft-dark-hitch.md`。
