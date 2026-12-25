@@ -222,6 +222,10 @@ async function runConsole(msg, post) {
     const n = stallSnap(), a = stallPrev; stallPrev = n;
     if (a) post({ type: 'stderr', text: '[wine] 畫面停頓 ' + Math.round(n.t - a.t) + ' 毫秒：掛載讀檔等待 ' + Math.round(n.wait - a.wait) + ' 毫秒（' + (n.calls - a.calls) + ' 次往返）、程式資料夾讀取 ' + Math.round(n.ovl - a.ovl) + ' 毫秒（' + Math.round((n.ovlBytes - a.ovlBytes) / 1024) + ' KB）、編譯 ' + Math.round(n.compile - a.compile) + ' 毫秒（' + (n.blocks - a.blocks) + ' 個區塊、快取命中 ' + (n.hits - a.hits) + '）\n' });
   };
+  if (stallOn && !msg.rasterPresent && globalThis.__wineRasterPresent) {   // 量測工具自己掛的呈現掛鉤（gl-run）也要算畫格
+    const prev = globalThis.__wineRasterPresent.stallPrev || globalThis.__wineRasterPresent;
+    globalThis.__wineRasterPresent = Object.assign((canvas, r) => { stallMark(); return prev(canvas, r); }, { stallPrev: prev });
+  }
   for (const m of msg.mounts || []) {
     const be = new ChannelBackend(m.sab, (x) => post(Object.assign({ type: 'mount', id: m.id }, x)), { poke: m.poke });
     mounts.set(m.id, { be, store: new FapMountFs(be, { label: m.label, writable: m.writable, maxBlocks: Math.max(16, Math.round(m.cacheMB || 256)) }) });
