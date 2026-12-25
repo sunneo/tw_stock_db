@@ -6,6 +6,13 @@
 H=$(cd "$(dirname "$0")" && pwd); W=${WINE_WORK:-D:/Downloads/muse-wine-worker/.wine-work}; E=${ELECTRON:-/d/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe}
 m() { cygpath -m "$1" 2>/dev/null || echo "$1"; }
 [ -f "$WK" ] || { echo "WK 要指到執行器檔"; exit 2; }; tag=$1; shift; [ $# -gt 0 ] || { echo "沒有指定項目"; exit 2; }
+# 開跑前先檢查：缺檔時 electron 會跳出錯誤視窗，不要讓它開起來
+need() { [ -e "$1" ] || { echo "缺檔，不執行：$1"; exit 2; }; }
+for f in "$H/run_health.js" "$H/cmp_frames.js" "$H/x86_sampler.js" "$H/page-run/main.js" "$H/../../gfx-idiom/gl-run/main.js" "$H/../../gfx-idiom/gl-run/page.html" "$E" "$W/assets"; do need "$f"; done
+for g in "$@"; do case $g in
+  wq) need "$W/games/quake/WINQUAKE.EXE";; glq) need "$W/games/glquake-tick/GLQUAKE.EXE";; glqp) need "$W/games/glquake/GLQUAKE.EXE";; glide) need "$W/games/glide/glide_test.exe";;
+  cube[789]) need "$W/games/cubes/cube_d3d${g#cube}.exe";; dia) need "$W/games/diablo/diablo_s.exe";; ft) need "$W/games/ft/FT.exe";;
+esac; done
 samp() { ELECTRON_RUN_AS_NODE=1 timeout -k 10 $((SEC+90)) "$E" --max-old-space-size=4096 "$(m "$H/x86_sampler.js")" "$WK" "$W/assets" "$1" "$SEC" "$O/result.json" > "$O/log.txt" 2>&1 || echo "  行程結束碼 $?"; }
 glr() { : > "$O/log.txt"; FA_GL_LOG=$O/log.txt env -u ELECTRON_RUN_AS_NODE timeout -k 10 $((SEC+90)) "$E" "$(m "$H/../../gfx-idiom/gl-run")" "$WK" "$W/assets" "$1" "$SEC" "$O/result.json" > "$O/electron.txt" 2>&1 || echo "  行程結束碼 $?"; }
 Q='["-basedir","Z:\\.wine-exe","-nojoy","-nosound","-nocdaudio","+con_notifytime","0","+scr_centertime","0","+timedemo","demo1"]'
@@ -17,8 +24,8 @@ one() (
   trap 'if [ -e "$own" ]; then rm -f "$own"; rmdir "$W/SIM.lock"; else echo "警告：模擬鎖已不是自己的，不移除" >&2; fi' EXIT
   case $g in
     wq) SEC=45; export SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=$Q WINEDLLOVERRIDES='dsound=native' SAMPLER_APP_DIR=$G/quake; samp "$G/quake/WINQUAKE.EXE";;
-    glq) SEC=200; HO=--min-3d=20;   # 要進到 3D 才算數，約 100 秒後才離開主控台
-      export FA_GL_FORWARD=1 SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=${Q/\"-nojoy\"/\"-window\",\"-nojoy\"} WINEDLLOVERRIDES='dsound=native;opengl32=native' SAMPLER_APP_DIR=$G/glquake; glr "$G/glquake/GLQUAKE.EXE";;
+    glq) SEC=200; HO=--min-3d=20;   # 用固定計時的複本（tools/quake_tick.py 產生），比對才不受轉接層的查詢次數影響； 要進到 3D 才算數，約 100 秒後才離開主控台
+      export FA_GL_FORWARD=1 SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=${Q/\"-nojoy\"/\"-window\",\"-nojoy\"} WINEDLLOVERRIDES='dsound=native;opengl32=native' SAMPLER_APP_DIR=$G/glquake-tick; glr "$G/glquake-tick/GLQUAKE.EXE";;
     glqp) SEC=180; HO=--min-3d=20;   # 產品頁面路徑（正常時鐘、有聲音）：測試工具能跑不代表使用者能用
       P=$(m "$H/page-run"); XENV='{"WINE_GL_STATS":"1"}' WORKER_SRC=$(m "$WK") PARGS='"-window -nojoy -nocdaudio +timedemo demo1"' ASSETS=$W/assets/wine env -u ELECTRON_RUN_AS_NODE \
         timeout -k 10 $((SEC+90)) "$E" "$P" "$(m "$H/../../../../../..")" "$G/glquake" GLQUAKE.EXE "$O" "$SEC" "60,100,140,$((SEC-5))" "" > "$O/log.txt" 2>&1 || echo "  行程結束碼 $?";;
