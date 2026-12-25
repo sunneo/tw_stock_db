@@ -53,11 +53,11 @@ function createPageFlow(o) {
   };
   const sendPcm = (m) => { sentPcm.push(now()); post(m); };
   const prune = () => {   // 播放時間已過的丟掉
-    const t = now(); heldPcm = heldPcm.filter((m) => { if (m.due + m.ms > t) return true; note().audioDroppedMs += m.ms; return false; });
+    const t = now(); heldPcm = heldPcm.filter((m) => { if (m.action === 'close' || m.due + m.ms > t) return true; note().audioDroppedMs += m.ms; return false; });
   };
   const flushPcm = () => {
     prune(); const t = now();
-    for (const m of heldPcm) { const late = t - m.due; if (late > 0) { note().audioDroppedMs += late; m.data = trimPcm(m.data, late); m.due = t; m.ms -= late; } if (m.data) sendPcm(m); }
+    for (const m of heldPcm) { if (m.action === 'close') { post(m); continue; } const late = t - m.due; if (late > 0) { note().audioDroppedMs += late; m.data = trimPcm(m.data, late); m.due = t; m.ms -= late; } if (m.data) sendPcm(m); }
     heldPcm = [];
   };
   const closeNote = () => {
@@ -98,11 +98,13 @@ function createPageFlow(o) {
     pcm(m, bytes) {   // m：cd_audio queue；bytes＝PCM 位元組數
       pump();
       const t = now(), ms = bytes / PCM_BPS * 1000; m.due = Math.max(t, ends.get(m.id) || 0); m.ms = ms;
-      if (t < settle && m.due - t > SETTLE_AHEAD_MS) { note().audioDroppedMs += ms; return; }
+      if (t < settle && !m.once && m.due - t > SETTLE_AHEAD_MS) { note().audioDroppedMs += ms; return; }
       ends.set(m.id, m.due + ms);
       if (heldPcm.length || pcmLate()) { note(); heldPcm.push(m); prune(); return; }
       sendPcm(m);
     },
+    pcmEnd(m) { ends.delete(m.id); if (heldPcm.length) heldPcm.push(m); else post(m); },   // 串流結束：排在留著的聲音後面，計時紀錄一併清掉
+    pcmIds: () => ends.size,
     finish() { flush(); flushPcm(); closeNote(); },
     ack(kb, n, pcm) { Atomics.add(ctl, 0, kb); Atomics.add(ctl, 1, n); Atomics.add(ctl, 2, pcm); },   // 沒有共享記憶體時由 flow_ack 訊息進來
   };

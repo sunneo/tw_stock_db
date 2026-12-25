@@ -993,13 +993,13 @@ function LIBC(w) {
           const dvA = new DataView(merged.buffer, merged.byteOffset + off, 20);
           const rate = dvA.getUint32(4, true), channels = dvA.getUint16(8, true),
             bits = dvA.getUint16(10, true), len = dvA.getUint32(12, true),
-            reserved = dvA.getUint32(16, true), // bit31|(vol+10000)<<16|buffer id (2.192); old shim: plain id
+            reserved = dvA.getUint32(16, true), // bit31|bit30 一次性音效|(vol+10000)<<16|buffer id (2.192); old shim: plain id；bytes=0 是結束紀錄
             stream = reserved & 0xFFFF,
             volume = (reserved & 0x80000000) ? ((reserved >>> 16) & 0x3FFF) - 10000 : null;
           if (merged.length - off - 20 < len) break;
           const sink = globalThis.__faPcmSink;
           if (typeof sink === 'function') {
-            try { sink({ rate, channels, bits, stream, volume, pcm: merged.slice(off + 20, off + 20 + len) }); } catch (e) { /* sink 錯誤不擋客體 */ }
+            try { sink(len ? { rate, channels, bits, stream, volume, once: (reserved & 0xC0000000) === (0xC0000000 | 0), pcm: merged.slice(off + 20, off + 20 + len) } : { end: channels, stream }); } catch (e) { /* sink 錯誤不擋客體 */ }
           }
           off += 20 + len;
         }

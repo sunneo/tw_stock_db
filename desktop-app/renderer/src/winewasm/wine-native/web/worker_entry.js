@@ -22,6 +22,7 @@ const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
+const { createPcmStreams } = require('../pcm_streams.js');
 const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
@@ -329,75 +330,14 @@ async function runConsole(msg, post) {
   // s16le，走與 cd_audio 相同的 post 出口（id 'wine-pcm'，頁面
   // audio_host stream_queue）。統計行 PCM_AUDIO 供 sampler 驗證
   // PCM 真的到達出口（RMS/peak/nonzero），不只看 API 成功。
-  let pcmDropped = 0, pcmTrimmed = 0, pcmClipped = 0;
   // §2.338 host 音訊增益：msg.audioGain（winecfg 設定，預設 1 零行為差）。
   // 套用點在 PCM 出口正規化後、統計/post 前，PCM_AUDIO peak/rms 與
   // 頁面 audio_host 收到的都是增益後樣本；削波由 applyAudioGainS16
   // clamp 保護並計數。CD audio 出口不套（本輪範圍 dsound PCM）。
   const audioGain = normalizeAudioGain(msg.audioGain);
-  // per dsound-buffer stream (2.191): music/sfx buffers have different
-  // formats and play in parallel; one shared converter/cap would reset
-  // phase on every format switch and serialize parallel audio. Each
-  // stream gets its own converter, queue cap and cd_audio id so the
-  // page audio_host (and sampler) mixes them instead of concatenating.
-  const pcmStreams = new Map();
-  globalThis.__faPcmSink = (ev) => {
-    try {
-      // 節流（HANDOFF 2.167）：客體串流若重送整塊 buffer，佇列會無限
-      // 超前即時播放；佇列超過即時+3 秒的 record 在轉換前直接丟棄
-      // 並計數，頁面 audio_host 不會排到遙遠未來。sampler 仍看得到 RMS。
-      const now = Date.now();
-      const streamId = ev.stream || 0;
-      let st = pcmStreams.get(streamId);
-      if (!st) { st = { opened: false, queuedSec: 0, startAt: now, converter: new PcmStreamConverter() }; pcmStreams.set(streamId, st); }
-      const frameBytes = ev.channels * (ev.bits / 8);
-      const byteRate = ev.rate * frameBytes;
-      let raw = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
-      // 佇列超前即時+3 秒時只縮短本 record（保留最新尾段、frame 對齊），
-      // 不整段丟棄造成靜音間隔（HANDOFF 2.191）；丟棄/縮短分開計數。
-      const allowanceSec = (now - st.startAt) / 1000 + 3 - st.queuedSec;
-      if (allowanceSec <= 0) { pcmDropped += Math.round(raw.byteLength / byteRate * 176400); return; }
-      const maxBytes = Math.floor(allowanceSec * byteRate / frameBytes) * frameBytes;
-      if (raw.byteLength > maxBytes) {
-        pcmTrimmed += raw.byteLength - maxBytes;
-        raw = raw.subarray(raw.byteLength - maxBytes);
-      }
-      st.queuedSec += raw.byteLength / byteRate;
-      const conv = st.converter.push(raw, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
-      if (!conv.byteLength) return;
-      const gained = applyAudioGainS16(conv, audioGain);
-      pcmClipped += gained.clipped;
-      const pcm = gained.bytes;
-      const outId = streamId ? 'wine-pcm-' + streamId : 'wine-pcm';
-      if (!st.opened) { post({ type: 'cd_audio', action: 'open', id: outId, rate: 44100, channels: 2 }); st.opened = true; }
-      let sumSq = 0, peak = 0, nonzero = 0;
-      const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
-        const v = dv.getInt16(i, true); sumSq += v * v;
-        const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
-      }
-      const CHUNK = 196608;
-      for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-        const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: outId, data: Buffer.from(part).toString('base64') };
-        if (pageFlow) pageFlow.pcm(q, part.byteLength); else post(q);
-      }
-      const samples = Math.floor(pcm.byteLength / 2);
-      // bytes= is POST-normalization (44100 stereo s16 = 176400 B/s),
-      // not guest bytes: reading it at the guest byte rate made realtime
-      // pacing look 4x producer-ahead (HANDOFF 2.227). guestBytes/audioSec/
-      // aheadSec make pacing directly readable: aheadSec = queued audio
-      // seconds minus wall seconds since this stream's first record.
-      post({ type: 'stderr', text: 'PCM_AUDIO stream=' + streamId + ' vol=' + (ev.volume == null ? '?' : ev.volume) + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +
-        ' guestBytes=' + raw.byteLength + ' bytes=' + pcm.byteLength +
-        ' audioSec=' + (pcm.byteLength / 176400).toFixed(3) +
-        ' aheadSec=' + (st.queuedSec - (now - st.startAt) / 1000).toFixed(2) + ' peak=' + peak +
-        ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
-        ' nonzero=' + nonzero + ' dropped=' + pcmDropped + ' trimmed=' + pcmTrimmed +
-        ' gain=' + audioGain + ' clipped=' + pcmClipped + '\n' });
-    } catch (e) {
-      post({ type: 'stderr', text: 'PCM_AUDIO error ' + String(e && e.message || e) + '\n' });
-    }
-  };
+  // 每個音效緩衝一條串流；開、關、上限都在 pcm_streams.js
+  globalThis.__faPcmStreams = createPcmStreams({ post, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => pageFlow });
+  globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，
