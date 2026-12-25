@@ -9,7 +9,7 @@ const { createGlideForward } = require('../../gfx-idiom/glide_forward.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
-const { hostFontTree, patchFontSubstitutes } = require('./host_fonts.js');
+const { hostFontTree, patchFontSubstitutes, addOpenSubstitutes } = require('./host_fonts.js');
 const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
 const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
 const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
@@ -362,7 +362,7 @@ async function runConsole(msg, post) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
     if (k === 'user.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK, 'utf8');
     if (k === 'user.reg' && process.env.WINE_SYSTEM_LOCALE) bytes = Buffer.from(patchCodepages(Buffer.from(bytes).toString('utf8'), process.env.WINE_SYSTEM_LOCALE), 'utf8');
-    if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(Buffer.from(bytes).toString('utf8'))), 'utf8');
+    if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(addOpenSubstitutes(Buffer.from(bytes).toString('utf8'), fontOff ? null : fontTree))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
       const cd = globalThis.__faVirtualCdrom;
       bytes = Buffer.from(Buffer.from(bytes).toString('utf8') +
