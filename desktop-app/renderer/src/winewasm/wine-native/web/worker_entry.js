@@ -307,6 +307,7 @@ async function runConsole(msg, post) {
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;
   globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); if (glHost) glHost.attach(cpu); indeo.attach(cpu); } };
+  const audioStats = !!(msg.env && msg.env.WINE_AUDIO_STATS && String(msg.env.WINE_AUDIO_STATS) !== '0');   // 聲音統計行：預設關，每段聲音都掃一次樣本又寫一行終端機，遊戲中會讓頁面一直重畫
   if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -330,7 +331,7 @@ async function runConsole(msg, post) {
     // CD audio 出口（HANDOFF 2.127）：wsrv_host 的 PLAY/PAUSE/RESUME/STOP 經此 sink
     // 分塊 post 給頁面；頁面端以 audio_host stream_open/stream_queue/stream_pause/
     // stream_clear 對映（id 固定 'wine-cdaudio'，44100Hz s16le stereo）。
-    // 統計行走 stderr post，sampler 可驗證 PCM 真的到達出口邊界（RMS/peak 非零）。
+    // 統計行（CD_AUDIO）走 stderr post，只在 WINE_AUDIO_STATS=1 時算和印；取樣器預設開，用來驗證 PCM 真的到達出口邊界（RMS/peak 非零）。
     globalThis.__faCdAudioSink = (ev) => {
       if (ev.action === 'play' && ev.pcm) {
         const pcm = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
@@ -338,7 +339,7 @@ async function runConsole(msg, post) {
         const CHUNK = 196608;   // frame 對齊（4 的倍數）
         let chunks = 0, sumSq = 0, peak = 0, nonzero = 0;
         const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-        for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
+        if (audioStats) for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
           const v = dv.getInt16(i, true); sumSq += v * v;
           const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
         }
@@ -348,20 +349,20 @@ async function runConsole(msg, post) {
           chunks++;
         }
         const samples = Math.floor(pcm.byteLength / 2);
-        post({ type: 'stderr', text: 'CD_AUDIO play sectors=' + ev.fromSector + '->' + ev.toSector +
+        if (audioStats) post({ type: 'stderr', text: 'CD_AUDIO play sectors=' + ev.fromSector + '->' + ev.toSector +
           ' bytes=' + pcm.byteLength + ' chunks=' + chunks + ' peak=' + peak +
           ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
           ' nonzero=' + nonzero + '\n' });
       } else {
         post({ type: 'cd_audio', action: ev.action, id: 'wine-cdaudio' });
-        post({ type: 'stderr', text: 'CD_AUDIO ' + ev.action + '\n' });
+        if (audioStats) post({ type: 'stderr', text: 'CD_AUDIO ' + ev.action + '\n' });
       }
     };
   }
   // PCM 出口（HANDOFF 2.167）：dsound shim 的 framed PCM record 經
   // wsrv_host 攔截後送到這裡；以 pcm_bridge 正規化為 44100Hz stereo
   // s16le，走與 cd_audio 相同的 post 出口（id 'wine-pcm'，頁面
-  // audio_host stream_queue）。統計行 PCM_AUDIO 供 sampler 驗證
+  // audio_host stream_queue）。統計行 PCM_AUDIO（WINE_AUDIO_STATS=1 才印）供 sampler 驗證
   // PCM 真的到達出口（RMS/peak/nonzero），不只看 API 成功。
   // §2.338 host 音訊增益：msg.audioGain（winecfg 設定，預設 1 零行為差）。
   // 套用點在 PCM 出口正規化後、統計/post 前，PCM_AUDIO peak/rms 與
@@ -369,7 +370,7 @@ async function runConsole(msg, post) {
   // clamp 保護並計數。CD audio 出口不套（本輪範圍 dsound PCM）。
   const audioGain = normalizeAudioGain(msg.audioGain);
   // 每個音效緩衝一條串流；開、關、上限都在 pcm_streams.js
-  globalThis.__faPcmStreams = createPcmStreams({ post, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => pageFlow });
+  globalThis.__faPcmStreams = createPcmStreams({ post, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => pageFlow });
   globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
