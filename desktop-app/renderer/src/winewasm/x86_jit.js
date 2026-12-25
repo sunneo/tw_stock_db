@@ -29,11 +29,11 @@
 //   - 同步 WebAssembly.Module 在瀏覽器主執行緒有大小限制；node 測試用同步版本，正式接到瀏覽器要改成 WebAssembly.compile。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./wasm_emit.js'), require('./x86_subset.js'));
+    module.exports = factory(require('./wasm_emit.js'), require('./x86_subset.js'), factory);
   } else {
-    root.WineX86Jit = factory(root.WineWasmEmit, root.WineX86Subset);
+    root.WineX86Jit = factory(root.WineWasmEmit, root.WineX86Subset, factory);
   }
-}(typeof self !== 'undefined' ? self : this, function (E, X) {
+}(typeof self !== 'undefined' ? self : this, function (E, X, self) {
   'use strict';
   const op = E.op;
 
@@ -6228,7 +6228,14 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_VERSION = 47;   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_CODEGEN = 48;   // v48 版本併入程式碼指紋、登錄表的 loop 項目全數入鍵；   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  // 版本＝手動代號（高 8 位）＋翻譯器三個模組原始碼的雜湊（低 24 位）：產生碼的程式一改，版本就變，
+  // 舊條目查不到，預載時也會被刪；不靠人記得改代號。代價是改註解也會讓快取整批重來。
+  const TCACHE_VERSION = (() => {
+    let h = 0x811c9dc5;
+    for (const f of [E.source, X.source, self]) { const t = String(f); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193); h ^= h >>> 15; }
+    return TCACHE_CODEGEN * 0x1000000 + ((h ^ (h >>> 24)) & 0xffffff);
+  })();
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
@@ -6236,7 +6243,7 @@
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
-    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); if (cpu.opt && !cpu.opt.enabled('op.search')) mixStr('-op.search'); if (cpu.opt && !cpu.opt.enabled('op.guard_merge')) mixStr('-op.guard_merge'); if (cpu.opt && !cpu.opt.enabled('op.x87_span')) mixStr('-op.x87_span');   // §2.192
+    mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); mixStr(cpu.opt ? cpu.opt.loopKey() : 'noopt');   // §2.192
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
@@ -6717,6 +6724,16 @@
       cp.collectMs += tCollect - t0; cp.setupMs += tm.setupMs; cp.liveMs += tm.liveMs; cp.emitMs += tm.emitMs;
       const fn = inst.exports.blk;
       applyMeta(cpu, eip, fn, computeMeta(cpu, eip, blocks, bytes, tier, cachedReexec !== null ? cachedReexec : lastReexec), chain);
+      // 編譯事件紀錄（cpu.compileLog 為陣列才記；預設不記）：查「在編什麼、為什麼、快取有沒有命中」。
+      // set／code＝區塊集合與指令位元組各自的雜湊，兩次執行對照可分出沒命中是因為集合不同、位元組不同還是設定不同。
+      if (cpu.compileLog) {
+        let set = 0x811c9dc5, code = 0x811c9dc5, ni = 0;
+        for (const [be, sc] of blocks) { set = Math.imul(set ^ be, 0x01000193); ni += sc.instrs.length;
+          const l = sc.instrs[sc.instrs.length - 1], z = (l.eip >>> 0) + l.len;
+          for (let i = sc.instrs[0].eip >>> 0; i < z; i++) code = Math.imul(code ^ cpu.mem8[i], 0x01000193); }
+        cpu.compileLog.push([t0, eip >>> 0, tier || '', cpu.compileCount ? cpu.compileCount.get(eip >>> 0) || 0 : 0, tc ? (tcHitEnt ? 'hit' : 'miss') : 'none',
+          cachedMod ? 1 : 0, tcKey, set >>> 0, code >>> 0, blocks.size, ni, bytes.length, t1 - t0, t2 - t1, nowMs() - t2, cpu.stats.evicted || 0, cpu.stats.flushes || 0]);
+      }
       return fn;
     };
   }

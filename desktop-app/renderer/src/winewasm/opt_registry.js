@@ -33,6 +33,8 @@
       enabled(id) { const x = map.get(id); return !!x && x.on; },
       hit(id, units, ms) { const x = map.get(id); if (x) { x.hits++; x.units += units || 0; x.ms += ms || 0; } },
       fallback(id, reason) { const x = map.get(id); if (x) x.fallbacks[reason] = (x.fallbacks[reason] || 0) + 1; },
+      // 會改變產生碼的項目（loop）目前的開關，併入翻譯快取鍵
+      loopKey() { let k = ''; for (const x of map.values()) if (x.site === 'loop') k += (x.on ? '+' : '-') + x.id; return k; },
       frame() { return ++reg.frameNo; },
       report() { return [...map.values()].map((x) => ({ id: x.id, kind: x.kind, site: x.site, on: x.on, hits: x.hits, units: x.units, ms: x.ms, fallbacks: Object.assign({}, x.fallbacks) })); },
     };

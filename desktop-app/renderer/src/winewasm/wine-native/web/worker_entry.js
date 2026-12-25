@@ -474,7 +474,9 @@ async function runConsole(msg, post) {
   if (msg.jit && msg.tcache !== false) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
-      tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined, backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
+      tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
+        modPrecompile: msg.tcachePrecompile !== false, modPrecompileMaxBytes: msg.tcachePrecompileBytes || 256 * 1024 * 1024,   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
+        backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
       let imp = 0;
       if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }
       // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
