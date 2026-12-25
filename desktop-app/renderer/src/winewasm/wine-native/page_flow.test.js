@@ -43,5 +43,10 @@ assert(mergedRuns > 100); assert.strictEqual(live, 0, '整格畫面都要關閉'
   const s = out.find((m) => m.type === 'page_flow'); assert(s && s.audioDroppedMs > 55000 && s.audioDroppedMs < 60000, JSON.stringify(s));
   const n2 = out.length; for (let i = 0; i < 20; i++, t += 100) { put(); ctl[2] = out.filter((m) => m.type === 'cd_audio').length; } assert.strictEqual(out.length - n2, 20);
 }
+{ // 工作執行緒也一起停住 58 秒，恢復後程式一次補送 1.5 秒：排隊量不可一直多出 1.5 秒
+  let t = 0; const out = [], ctl = new Int32Array(4), flow = createPageFlow({ ctl, now: () => t, post: (m) => { if (m.type === 'cd_audio') { out.push(m); ctl[2]++; } } }), seg = Buffer.alloc(17640).toString('base64'), put = () => flow.pcm({ type: 'cd_audio', id: 'a', data: seg }, 17640);
+  for (; t < 3000; t += 100) put(); t += 58000; for (let i = 0; i < 15; i++) put(); for (let i = 0; i < 100; i++) { t += 100; put(); }
+  const last = out[out.length - 1]; assert(last.due - t <= 450, '落後 ' + (last.due - t)); assert(out.length > 120);
+}
 { const b = Buffer.from(Array.from({ length: 1200 }, (_, i) => i & 255)), cut = Buffer.from(trimPcm(b.toString('base64'), 1000 * 600 / 176400), 'base64'); assert.strictEqual(Buffer.compare(cut, b.subarray(1200 - cut.length)), 0); assert.strictEqual(cut.length % 4, 0); assert(cut.length === 600 || cut.length === 612); assert.strictEqual(trimPcm(b.toString('base64'), 1e6), ''); }
 console.log('page_flow OK：300 組隨機畫面、停住 60 秒的聲音');

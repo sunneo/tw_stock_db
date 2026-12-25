@@ -22,6 +22,7 @@ const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
+const { exeLocale } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -134,6 +135,7 @@ async function runConsole(msg, post) {
   //   wsrv_host.js L.write 會呼叫 process.stderr.write；這裡把它接到 post。沒有 FDBG 時不接，行為與原來相同。
   if (msg.env && msg.env.MAPDBG) process.env.MAPDBG = '1';
   if (msg.env && msg.env.WINE_RASTER_GL) process.env.WINE_RASTER_GL = String(msg.env.WINE_RASTER_GL);   // ddraw 三角形改由顯示卡畫（預設關，見 raster_host.js）
+  { const l = exeLocale(msg.exe, msg.env && msg.env.WINE_LANG); if (l) process.env.WINE_SYSTEM_LOCALE = l; else delete process.env.WINE_SYSTEM_LOCALE; }   // 中日韓程式的系統字碼頁
   if (msg.env && msg.env.CDDBG) process.env.CDDBG = '1';
   /* 直接呈現（WINE_RASTER_GL=lazy）：宿主有能力顯示點陣圖（msg.rasterPresent）時，把畫布內容取成 ImageBitmap 傳回主執行緒，
    * 不經客體的 GDI 呈現。show(null)＝顯示卡停用，之後客體照原路呈現，這裡不用做事。同一個 Worker 重跑時要先清掉舊的掛鉤。 */

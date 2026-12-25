@@ -5,8 +5,9 @@
  * 未處理量在上限內：照原樣送出，內容與順序都不變。
  * 超過上限：不再送，改在這裡把每個視窗合併成一份最新畫面（只記真正更新過的像素，沒更新的地方透明），
  *   頁面消化到上限的四分之一以下才送出合併結果；程式不再畫時由 pump()（輸入輪詢、等待中）補送。
+ * 停住剛結束的 3 秒內，程式會一次補送停住期間欠的聲音；超前 0.35 秒以上的不送，否則之後聲音會一直落後那麼多。
  * 聲音：最舊一則超過 2 秒沒處理就先留在這裡；每段記著「原本該播的時間」due，過了時間的丟掉，恢復後只播還沒過時間的。 */
-const LIMIT_KB = 128 * 1024, LIMIT_N = 1000, AUDIO_LATE_MS = 2000, PCM_BPS = 176400;
+const LIMIT_KB = 128 * 1024, LIMIT_N = 1000, AUDIO_LATE_MS = 2000, PCM_BPS = 176400, SETTLE_MS = 3000, SETTLE_AHEAD_MS = 350;
 const kbOf = (w, h) => Math.ceil(w * h * 4 / 1024);
 
 /* 從 base64 的 44100 Hz 立體聲 16 位元 PCM 前面切掉 ms 毫秒（切在 12 的倍數位元組，剛好是取樣框與 base64 的邊界）；全部過時回 '' */
@@ -63,11 +64,13 @@ function createPageFlow(o) {
     if (!st || held.size || heldPcm.length) return;
     const s = st; st = null; post({ type: 'page_flow', from: s.from, to: now(), merged: s.merged, peakKB: s.peakKB, audioDroppedMs: Math.round(s.audioDroppedMs), workerGapMs: s.workerGapMs });
   };
+  let seen = now(), settle = 0;   // 工作執行緒自己也會停（讀掛載的檔案要等頁面回應）：兩次進來隔 2 秒以上就算
   const pump = () => {
+    const t = now(); if (t - seen > AUDIO_LATE_MS) { settle = t + SETTLE_MS; if (!st) st = { from: seen, merged: 0, peakKB: outKB(), audioDroppedMs: 0, workerGapMs: t - seen, last: t }; } seen = t;
     if (!st && !held.size && !heldPcm.length) return;
     tick();
     if (held.size && outKB() <= limitKB / 4 && outN() <= limitN / 4) flush();
-    if (heldPcm.length) { if (pcmLate()) prune(); else flushPcm(); }
+    if (heldPcm.length) { if (pcmLate()) prune(); else { flushPcm(); settle = t + SETTLE_MS; } }
     if (!held.size && !pcmLate()) closeNote();
   };
   return {
@@ -93,8 +96,10 @@ function createPageFlow(o) {
     },
     gone(hwnd) { const s = held.get(hwnd); if (s) { if (s.bmp) s.bmp.bitmap.close(); held.delete(hwnd); } },   // 視窗已銷毀：留著的畫面作廢
     pcm(m, bytes) {   // m：cd_audio queue；bytes＝PCM 位元組數
-      const t = now(), ms = bytes / PCM_BPS * 1000; m.due = Math.max(t, ends.get(m.id) || 0); m.ms = ms; ends.set(m.id, m.due + ms);
       pump();
+      const t = now(), ms = bytes / PCM_BPS * 1000; m.due = Math.max(t, ends.get(m.id) || 0); m.ms = ms;
+      if (t < settle && m.due - t > SETTLE_AHEAD_MS) { note().audioDroppedMs += ms; return; }
+      ends.set(m.id, m.due + ms);
       if (heldPcm.length || pcmLate()) { note(); heldPcm.push(m); prune(); return; }
       sendPcm(m);
     },

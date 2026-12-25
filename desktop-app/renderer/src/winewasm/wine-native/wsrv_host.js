@@ -1680,7 +1680,7 @@ function LIBC(w) {
     return localeStr.get(s);
   };
   L.setlocale = (cat, namep) => {
-    if (!namep) return localeCstr(curLocale.get(cat) || 'C');
+    if (!namep) return localeCstr(cat === 0 && process.env.WINE_SYSTEM_LOCALE ? process.env.WINE_SYSTEM_LOCALE + '.UTF-8' : curLocale.get(cat) || 'C');   // LC_CTYPE：Wine 由它決定系統地區與字碼頁（exe_locale.js）
     let name = w.cstr(namep);
     if (name === '') name = ENV.LANG;
     const canon = LOCALE_CANON[name];

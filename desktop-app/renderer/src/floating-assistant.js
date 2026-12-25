@@ -162810,7 +162810,7 @@ ${sourceTool.handlerScript}
                 // x86→wasm 翻譯器：預設開（沒有它整個程式用直譯執行，慢數十倍）；終端機 export WINE_JIT=0 關閉
                 run.jit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT')) ?? '').trim() !== '0';
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
-                for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
                 // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
                 if (isGui) {
                     const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_RASTER_GL')) ?? '').trim() || (term.wineRasterGl === 'off' ? '0' : 'lazy');
