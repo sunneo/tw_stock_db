@@ -447,6 +447,19 @@ static int present565_host(DWORD *rgb, Surface *s){
   __asm__ volatile("int $0xfa":"=a"(r):"a"(0x45415253u),"b"((DWORD)q):"memory","cc");
   return r==1; }
 /* ---- present: blit an 8bpp (or 32bpp) surface to the window ---- */
+/* 全螢幕模式下遊戲自己跳出對話框（Storm 的標題、選單）：真的 Windows 這時整個螢幕就是遊戲設的模式，主視窗也是那個大小。
+ * 這裡的虛擬螢幕固定 1024x768，主視窗維持原大小的話，對話框只蓋住左上角，旁邊露出放大過的上一個畫面，滑鼠座標也對不上。
+ * 只在真的有對話框時縮一次，沒有對話框的全螢幕遊戲不受影響。 */
+static void fit_main_to_mode(DD*d){
+  typedef int (WINAPI *PFN_SWP)(HWND,HWND,int,int,int,int,UINT);
+  static HWND done; void *u; PFN_SWP swp; RECT_ rc;
+  if(!d->hwnd||done==d->hwnd||(dg_coop&0x11)!=0x11||!d->w||!d->h)return;
+  done=d->hwnd; rc.left=rc.top=rc.right=rc.bottom=0; GetClientRect(d->hwnd,&rc);
+  if(rc.right-rc.left<=(LONG)d->w&&rc.bottom-rc.top<=(LONG)d->h)return;
+  u=GetModuleHandleA("user32.dll"); swp=u?(PFN_SWP)GetProcAddress(u,"SetWindowPos"):0;
+  if(swp)swp(d->hwnd,0,0,0,(int)d->w,(int)d->h,0x0014); /* NOZORDER|NOACTIVATE */
+}
+
 static void present(Surface *s){
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
   dg_in_present=1;
@@ -476,7 +489,7 @@ static void present(Surface *s){
    * DirectDraw flips to the screen regardless: present to the visible
    * foreground window whenever it is not the cooperative window. */
   { HWND fg=GetForegroundWindow();
-    if(fg&&fg!=target&&IsWindowVisible(fg))target=fg; }
+    if(fg&&fg!=target&&IsWindowVisible(fg)){ fit_main_to_mode(g_dd); target=fg; } }
   RECT_ rc; rc.left=rc.top=rc.right=rc.bottom=0;
   GetClientRect(target,&rc);
   int cw=(int)(rc.right-rc.left), ch=(int)(rc.bottom-rc.top);

@@ -61,4 +61,17 @@ function patchFontSubstitutes(text, files) {
   return lines.join('\n');
 }
 
-module.exports = { HOST_FONT_FILES, FAMILY_FILE, SUBST, hostFontTree, patchFontSubstitutes };
+// 內附字型裡與 Windows 字型同寬同高的對應（Liberation 就是照這三套的字寬做的）。沒有這組替換時，Wine 找不到 Times New Roman 會落到
+// 中日韓字型，字高多三成：對話框是用字型尺寸換算大小的，Diablo 分享版的標題因此變成 704×634（應為 640×482），storm.dll 的跳躍表只做到 640 寬，
+// 讀到表外就當掉。登錄檔已有指定、或那套字型真的存在時不動。
+const OPEN_SUBST = { 'Times New Roman': ['Liberation Serif', 'LiberationSerif-Regular.ttf'], 'Arial': ['Liberation Sans', 'LiberationSans-Regular.ttf'], 'Courier New': ['Liberation Mono', 'LiberationMono-Regular.ttf'] };
+// text：system.reg；fontTree：會掛到 /usr/share/fonts 的檔案
+function addOpenSubstitutes(text, fontTree) {
+  const lines = text.split('\n'), i = lines.findIndex((l) => l.startsWith('[' + SUBST_KEY.replace(/\\/g, '\\\\') + ']')); if (i < 0) return text;
+  let end = i + 1, last = i; for (; end < lines.length && !lines[end].startsWith('['); end++) if (lines[end].trim() !== '') last = end;
+  const body = lines.slice(i + 1, end), add = [];
+  for (const [name, [fam, file]] of Object.entries(OPEN_SUBST)) if (fontTree && fontTree[file] && !body.some((l) => l.toLowerCase().startsWith('"' + name.toLowerCase() + '"='))) add.push('"' + name + '"="' + fam + '"');
+  lines.splice(last + 1, 0, ...add); return lines.join('\n');
+}
+
+module.exports = { OPEN_SUBST, addOpenSubstitutes, HOST_FONT_FILES, FAMILY_FILE, SUBST, hostFontTree, patchFontSubstitutes };
