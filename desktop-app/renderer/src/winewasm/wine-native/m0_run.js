@@ -1287,7 +1287,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         // 注入不在這裡做：事件在客體送 get_message（unix_host.js）或 pipe 上閒置等待（wsrv_host.js pipe_r）時才送，確保視窗已存在
       }
       yielder.close();
-    } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' ')); cpu.run(entry); }
+    } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' '));
+      // 主控台類型的程式（沒有即時輸入）：也要分段跑，隔 10 毫秒推進一次伺服端時間；一口氣跑到底的話 GetTickCount 整場都是 0，
+      // 靠它計時或限時的程式（例如 d3d8test 的 12 秒上限）永遠等不到時間到
+      let ev = entry, last = 0;
+      for (;;) {
+        const r = cpu.runSlice(ev, 20000); if (r.reason === 'halt') break;
+        if (r.reason === 'stopped') throw new Error('guest stopped by request at eip 0x' + (r.eip >>> 0).toString(16));
+        ev = r.eip; const now = Date.now(); if (unix && now - last >= 10) { last = now; unix.srv.poll(); }
+      }
+    }
   } catch (e) {
     // 錯誤回報：統一用除錯器的模組表（ldrModules，讀客體 PEB_LDR）把位址對回「模組名+0x偏移」。
     // eip：x86 直譯器回報的精確客體 eip（guestEip）；系統呼叫失敗時 eip 取呼叫者（lastCaller）。
