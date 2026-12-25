@@ -26,6 +26,12 @@
  *    order, at realtime rate -- no whole-buffer resends.
  * Position advances with GetTickCount so games polling
  * GetCurrentPosition to pace writes see a moving cursor.
+ * End records (bytes=0, channels=reason 1 finished/stopped, 2 released)
+ * tell the host that no more PCM comes for this buffer: the host lets
+ * the queued tail play out, then closes the stream. Without them every
+ * sound effect kept one of the page's 16 streams forever, and later
+ * buffers, music included, were refused. Bit 30 of the reserved word
+ * marks one-shot PCM (complete sound sent at once, not realtime paced).
  * No CRT: imports are kernel32 + ntdll only (see build script).
  */
 typedef unsigned long DWORD; typedef unsigned short WORD;
@@ -94,6 +100,15 @@ static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*
   }
 }
 
+static void pcm_end(DWORD stream,WORD reason){
+  HANDLE h=pcm_open(); if(!h) return;
+  struct { char magic[4]; DWORD rate; WORD channels; WORD bits; DWORD bytes; DWORD reserved; } hdr;
+  hdr.magic[0]='W'; hdr.magic[1]='A'; hdr.magic[2]='P'; hdr.magic[3]='1';
+  hdr.rate=0; hdr.channels=reason; hdr.bits=0; hdr.bytes=0; hdr.reserved=stream;
+  struct { LONG Status; DWORD Information; } iosb;
+  NtWriteFile(h,NULL,NULL,NULL,&iosb,&hdr,sizeof(hdr),NULL,NULL);
+}
+
 /* ---- objects ---- */
 typedef struct Buffer {
   void **vt; LONG ref;
@@ -102,6 +117,7 @@ typedef struct Buffer {
   LONG volume; LONG pan; DWORD freq;
   int playing; int looping; DWORD startTick; DWORD startPos; DWORD pos;
   DWORD lastEmit; int hasEmit; DWORD lastEmitTick; DWORD emitOverruns; DWORD id;
+  int sent; /* PCM went out since the last end record */
   int cursorMode; /* refill-behind streaming: emit what the play cursor passed */
 } Buffer;
 typedef struct DS { void **vt; LONG ref; } DS;
@@ -155,12 +171,13 @@ static DWORD gain_q16(LONG hundredthsDb){
 static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
   bytes=align_down(b,bytes); if(!bytes) return;
   DWORD rate=eff_rate(b); WORD ch=b->channels?b->channels:2; WORD bits=b->bits?b->bits:16;
-  DWORD reserved=0x80000000u|((DWORD)(b->volume+10000)<<16)|(b->id&0xFFFF);
-  if(b->volume==0 && b->pan==0){ pcm_send(reserved,rate,ch,bits,pcm,bytes); return; }
+  DWORD reserved=0x80000000u|(b->looping?0:0x40000000u)|((DWORD)(b->volume+10000)<<16)|(b->id&0xFFFF);
+  if(b->volume==0 && b->pan==0){ b->sent=1; pcm_send(reserved,rate,ch,bits,pcm,bytes); return; }
   DWORD gl=gain_q16(b->volume), gr=gl;
   if(b->pan<0) gr=(DWORD)(((unsigned long long)gr*gain_q16(b->pan))>>16);
   else if(b->pan>0) gl=(DWORD)(((unsigned long long)gl*gain_q16(-b->pan))>>16);
   if(!gl && !gr) return; /* silent: send nothing, host gap = silence */
+  b->sent=1;
   static BYTE tmp[8192];
   DWORD frame=frame_bytes(b); if(!frame) return;
   while(bytes){
@@ -186,6 +203,11 @@ static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
     pcm_send(reserved,rate,ch,bits,tmp,chunk);
     pcm+=chunk; bytes-=chunk;
   }
+}
+
+static void send_end(Buffer*b,WORD reason){
+  if(!b->sent) return;
+  b->sent=0; pcm_end(0x80000000u|(b->id&0xFFFF),reason);
 }
 
 /* Emit the ring segment the play cursor passed since the last emit,
@@ -248,6 +270,8 @@ static HRESULT WINAPI buf_QI(Buffer*b,const void*iid,void**out){
 static DWORD WINAPI buf_AddRef(Buffer*b){ return ++b->ref; }
 static DWORD WINAPI buf_Release(Buffer*b){
   if(--b->ref>0) return b->ref;
+  if(b->cursorMode) advance_emit(b); /* what was heard up to now */
+  send_end(b,2);
   free_(b->data); free_(b); return 0;
 }
 static HRESULT WINAPI buf_GetCaps(Buffer*b,DWORD*caps){
@@ -335,7 +359,7 @@ static HRESULT WINAPI buf_Play(Buffer*b,DWORD r1,DWORD r2,DWORD flags){
   b->playing=1; b->looping=(flags&DSBPLAY_LOOPING)!=0;
   b->startTick=GetTickCount(); b->startPos=p; b->pos=p;
   if(!wasPlaying && !b->primary && !b->looping)
-    send_range(b,p,b->size-p);
+    { send_range(b,p,b->size-p); send_end(b,1); }
   if(b->looping && !wasPlaying){
     /* streaming: emit from where playback starts */
     b->lastEmit=align_down(b,p); b->hasEmit=1; b->lastEmitTick=b->startTick;
@@ -359,7 +383,7 @@ static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ if(v>10000)v=10000; if(v<-100
 static HRESULT WINAPI buf_SetFrequency(Buffer*b,DWORD v){ b->freq=v; return DS_OK; }
 static HRESULT WINAPI buf_Stop(Buffer*b){
   if(b->cursorMode) advance_emit(b);
-  b->pos=cur_pos(b); b->playing=0; return DS_OK;
+  b->pos=cur_pos(b); b->playing=0; send_end(b,1); return DS_OK;
 }
 static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
   if(b->playing && b->looping && !b->primary && b->size){

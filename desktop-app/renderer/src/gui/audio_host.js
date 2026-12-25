@@ -12,7 +12,7 @@
 //   channels {n}                                                                                         聲道數（1..32，預設 8）
 //   info   {name}                                                                                        → {duration} 或 null
 //   串流（SDL_QueueAudio 這類「一直送 PCM」的來源）：stream_open {id, rate, channels, volume?}；stream_queue {id, data}（16 位元 PCM，接在已排程的後面、不中斷）；
-//          stream_pause {id, on}（暫停：靜音並把新資料先留著；繼續才排程）；stream_queued {id} → {seconds}；stream_clear {id}；stream_close {id}
+//          stream_pause {id, on}（暫停：靜音並把新資料先留著；繼續才排程）；stream_queued {id} → {seconds}；stream_clear {id}；stream_close {id, drain?, prefix?}（drain：已排隊的播完才關；不帶就立刻停；prefix：關掉名稱以 id 開頭的全部）
 // 限制：一個聲音至多 8 MB 的 PCM（編碼檔 12 MB）、同時至多 64 個聲音、總計 64 MB；聲道至多 32。owner（呼叫的終端機／job）結束時 stopOwner 收掉它的聲音。
 // 瀏覽器的自動播放政策：AudioContext 可能是 suspended（還沒有使用者操作過頁面）；play 會嘗試 resume，仍不行就回傳 suspended:true（聲音排在 context 上，resume 後才響）。
 (function (root, factory) {
@@ -69,7 +69,10 @@
       return store(name, buf, frames * chans * 4);
     }
     // ---- 串流：一直送進來的 PCM 依序接著播（用 AudioBufferSource 排程在上一段結束的時間點）
-    var streams = {};
+    // 播完才關（drain）的串流改名成「原名＋TAB＋序號」留在 streams 裡，最後一段播完自動拿掉；同名可以馬上重開
+    var streams = {}, drainSeq = 0, TAIL_KEEP = 0.5;
+    function dropStream(key) { var st = streams[key]; if (!st) { return; } delete streams[key]; st.sources.slice().forEach(function (s) { try { s.stop(); } catch (e) { /* 已經停了 */ } }); try { st.gain.disconnect(); } catch (e) { /* */ } }
+    function tailsOf(id) { var p = id + '\t'; return Object.keys(streams).filter(function (k) { return k.slice(0, p.length) === p; }); }
     function pcmBuffer(c, b64, rate, chans) {
       var raw = b64bytes(b64); if (raw.length > MAX_PCM) { throw new Error('PCM 超過 ' + (MAX_PCM >> 20) + ' MB'); }
       var frames = Math.floor(raw.length / (2 * chans)); if (frames < 1) { return null; }
@@ -81,10 +84,13 @@
     function schedule(st, buf) {
       var c = ctx, src = c.createBufferSource(), t = Math.max(c.currentTime + 0.02, st.nextTime);
       src.buffer = buf; src.connect(st.gain); src.start(t); st.nextTime = t + buf.duration; st.sources.push(src);
-      src.onended = function () { var k = st.sources.indexOf(src); if (k >= 0) { st.sources.splice(k, 1); } };
+      src.onended = function () { var k = st.sources.indexOf(src); if (k >= 0) { st.sources.splice(k, 1); } if (st.key && !st.sources.length) { dropStream(st.key); } };
     }
     function streamOpen(a, owner) {
-      var c = ensure(), id = String(a.id); if (streams[id]) { streamClose({ id: id }); }
+      var c = ensure(), id = String(a.id); if (streams[id]) { dropStream(id); }
+      // 同一個音效又從頭播：上一次還剩很多的停掉；只剩一小段尾音的讓它播完
+      tailsOf(id).forEach(function (k) { if (streams[k].nextTime - c.currentTime > TAIL_KEEP) { dropStream(k); } });
+      if (Object.keys(streams).length >= 16) { Object.keys(streams).forEach(function (k) { var s = streams[k]; if (s.key && (s.nextTime <= c.currentTime || c.state === 'suspended')) { dropStream(k); } }); }   // 尾音早該播完、或音訊還沒啟動（聽不到）的先讓位
       if (Object.keys(streams).length >= 16) { throw new Error('最多同時開 16 個串流'); }
       var rate = Number(a.rate) || 44100; if (rate < 3000 || rate > 192000) { throw new Error('取樣率要在 3000~192000'); }
       var gain = c.createGain(); gain.gain.value = a.volume === undefined ? 1 : Math.max(0, Math.min(1, Number(a.volume))); gain.connect(master);
@@ -114,9 +120,12 @@
       return { ok: true };
     }
     function streamClose(a) {
-      var id = String(a.id), st = streams[id]; if (!st) { return { ok: true }; }
-      st.sources.slice().forEach(function (s) { try { s.stop(); } catch (e) { /* */ } }); try { st.gain.disconnect(); } catch (e) { /* */ }
-      delete streams[id]; return { ok: true };
+      var id = String(a.id), st = streams[id];
+      if (a.prefix) { Object.keys(streams).forEach(function (k) { if (k.slice(0, id.length) === id) { dropStream(k); } }); return { ok: true }; }
+      if (!a.drain) { dropStream(id); tailsOf(id).forEach(dropStream); return { ok: true }; }
+      if (!st) { return { ok: true }; }
+      if (st.paused || !st.sources.length) { dropStream(id); return { ok: true }; }
+      delete streams[id]; st.key = id + '\t' + (++drainSeq); streams[st.key] = st; return { ok: true };
     }
     function ensureChannels() { while (channels.length < nch) { channels.push(null); } if (channels.length > nch) { channels.length = nch; } }
     function stopSlot(slot, fadeMs) {
