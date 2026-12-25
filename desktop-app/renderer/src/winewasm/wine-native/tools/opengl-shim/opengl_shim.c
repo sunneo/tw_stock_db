@@ -110,6 +110,9 @@ typedef struct {
    頂點運算仍在這裡做，只把視窗座標三角形、清除與貼圖排進清單，
    需要畫面內容時由宿主畫完讀回到 fb。格式見 gfx-idiom/gl_forward.js。 */
 static void fw_sync(Ctx*c);
+typedef DWORD __attribute__((may_alias)) FwWord;
+static FwWord *g_fastP; /* 非空＝正在快速路徑的 glBegin／glEnd 之間 */
+static int fw_begin(Ctx*c,int mode);
 static void fw_dirty_bound(DWORD target);
 static int fw_clear(Ctx*c,DWORD mask);
 static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d);
@@ -855,7 +858,7 @@ void WINAPI glColor3f(float r,float g,float b){ DCmd*dc=dl_rec(DL_COLOR); if(dc)
 void WINAPI glColor4f(float r,float g,float b,float a){ DCmd*dc=dl_rec(DL_COLOR); if(dc){dc->f[0]=r;dc->f[1]=g;dc->f[2]=b;dc->f[3]=a;} if(dl_skip())return; if(g_cur){g_cur->vr=r;g_cur->vg=g;g_cur->vb=b;g_cur->va=a;} }
 void WINAPI glColor3ub(BYTE r,BYTE g,BYTE b){ glColor3f(r/255.0f,g/255.0f,b/255.0f); }
 void WINAPI glColor4ub(BYTE r,BYTE g,BYTE b,BYTE a){ glColor4f(r/255.0f,g/255.0f,b/255.0f,a/255.0f); }
-void WINAPI glBegin(DWORD mode){ gl_wst()[33]++; /* r744 */ if(g_cur&&g_cur->inEval){ g_cur->mode=(int)mode; g_cur->nv=0; return; } DCmd*dc=dl_rec(DL_BEGIN); if(dc)dc->i[0]=(int)mode; if(dl_skip())return; if(g_cur){g_cur->mode=(int)mode;g_cur->nv=0;g_cur->stipplePos=0;} }
+void WINAPI glBegin(DWORD mode){ gl_wst()[33]++; /* r744 */ if(g_cur&&g_cur->inEval){ g_cur->mode=(int)mode; g_cur->nv=0; return; } DCmd*dc=dl_rec(DL_BEGIN); if(dc)dc->i[0]=(int)mode; if(dl_skip())return; if(g_cur){g_cur->mode=(int)mode;g_cur->nv=0;g_cur->stipplePos=0; g_fastP=0; if(!dl_recording(g_cur))fw_begin(g_cur,(int)mode);} }
 static float edge(float ax,float ay,float bx,float by,float px,float py){
   return (px-ax)*(by-ay)-(py-ay)*(bx-ax);
 }
@@ -1221,7 +1224,7 @@ static void point_stamp(Ctx*c,Vert*v){
     plot(c,cx+xx,cy+yy,v->r+v->sr,v->g+v->sg,v->b+v->sb,v->a,v->z+zoff,v->fog);
 }
 #define FW_CAP (8u<<20)
-#define FW_MAGIC 0x46414732u /* 2：頂點多帶 w */
+#define FW_MAGIC 0x46414733u /* 3：頂點多帶 w；多了指令 6、7（宿主做座標轉換） */
 static BYTE* g_fwBuf; static DWORD g_fwLen; static int g_fwEnv=-1;
 static DWORD g_fwState[24]; static int g_fwStateValid;
 static int fw_env(void){
@@ -1237,6 +1240,7 @@ static void fw_bell(Ctx*c){
   if(r!=0){ c->fwOff=1; }
 }
 static void fw_sync(Ctx*c){
+  g_fastP=NULL;
   if(!c||!g_fwLen)return;
   fw_bell(c); g_fwLen=0; g_fwStateValid=0;
 }
@@ -1276,20 +1280,20 @@ static int fw_clear(Ctx*c,DWORD mask){
   p[12]=(DWORD)c->sch;
   return 1;
 }
-static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
-  Vert* v[3]; DWORD st[24]; DWORD* p; Tex*tx=NULL; int i,slot=-1,flat;
-  if(!fw_on(c))return 0;
-  if(c->stencilTest||c->polyStippleOn||c->logicOpOn||c->activeQuery)goto soft;
-  for(i=1;i<4;i++)if(tex_active_u(c,i))goto soft;
+/* 目前狀態能不能由宿主畫；能就把（變過的）貼圖與狀態排進清單 */
+static int fw_state(Ctx*c){
+  DWORD st[24]; DWORD* p; Tex*tx=NULL; int i,slot=-1;
+  if(c->stencilTest||c->polyStippleOn||c->logicOpOn||c->activeQuery)return 0;
+  for(i=1;i<4;i++)if(tex_active_u(c,i))return 0;
   if(tex_active_u(c,0)){
-    if(unit_tex3d(c,0)||unit_texcube(c,0))goto soft;
-    slot=*unit_slot(c,0,0x0DE1); if(slot<0||slot>=TEX_MAX)goto soft;
+    if(unit_tex3d(c,0)||unit_texcube(c,0))return 0;
+    slot=*unit_slot(c,0,0x0DE1); if(slot<0||slot>=TEX_MAX)return 0;
     tx=&c->texs[slot];
-    if(!tx->rgba||tx->w<=0||tx->h<=0||tx->cmpMode||(DWORD)tx->w*tx->h>(FW_CAP/8))goto soft;
-    if(c->texEnvMode!=0x2100&&c->texEnvMode!=0x1E01&&c->texEnvMode!=0x2101)goto soft;
+    if(!tx->rgba||tx->w<=0||tx->h<=0||tx->cmpMode||(DWORD)tx->w*tx->h>(FW_CAP/8))return 0;
+    if(c->texEnvMode!=0x2100&&c->texEnvMode!=0x1E01&&c->texEnvMode!=0x2101)return 0;
     if(!tx->fwSent){
       DWORD px=(DWORD)tx->w*tx->h;
-      p=fw_alloc(c,4+px); if(!p)goto soft;
+      p=fw_alloc(c,4+px); if(!p)return 0;
       p[0]=1; p[1]=(DWORD)slot|c->fwId; p[2]=(DWORD)tx->w; p[3]=(DWORD)tx->h;
       { DWORD* src=(DWORD*)tx->rgba; DWORD k; for(k=0;k<px;k++)p[4+k]=src[k]; }
       tx->fwSent=1;
@@ -1308,12 +1312,18 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
   st[22]=c->fog?(DWORD)c->fogMode:0; st[23]=0;
   for(i=0;i<24;i++)if(!g_fwStateValid||st[i]!=g_fwState[i])break;
   if(i<24||!g_fwLen||c->fog){
-    p=fw_alloc(c,32); if(!p)goto soft;
+    p=fw_alloc(c,32); if(!p)return 0;
     p[0]=2; for(i=0;i<24;i++){ p[1+i]=st[i]; g_fwState[i]=st[i]; }
     p[25]=fw_f(c->fogColor[0]); p[26]=fw_f(c->fogColor[1]); p[27]=fw_f(c->fogColor[2]);
     p[28]=fw_f(c->fogDensity); p[29]=fw_f(c->fogStart); p[30]=fw_f(c->fogEnd); p[31]=0;
-    g_fwStateValid=1;
+    if(!g_fwStateValid)g_fwStateValid=1;
   }
+  return 1;
+}
+static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
+  Vert* v[3]; DWORD* p; int i,flat;
+  if(!fw_on(c))return 0;
+  if(!fw_state(c))goto soft;
   { DWORD before=g_fwLen;
     p=fw_alloc(c,1+3*11); if(!p)goto soft;
     if(g_fwLen<before){ g_fwStateValid=0; g_fwLen=12; return fw_tri(c,a,b,d); } /* 滿了剛送出：狀態重發 */
@@ -1336,6 +1346,50 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
 soft:
   fw_soft_write(c);
   return 0;
+}
+/* 快速路徑：glBegin 時查一次狀態，之後每個頂點只把原始座標、顏色、貼圖座標照抄進清單（10 個字，不做浮點運算）；
+   座標轉換、裁切、剔除、三角化都由宿主做。查不過就照舊逐頂點算。 */
+#define FW_FASTV 8192
+static DWORD* g_fastHead; static Ctx* g_fastCtx; static DWORD g_fastN;
+static DWORD g_fwXf[45];
+static void fw_xform(Ctx*c){ /* 指令 7：模型矩陣 16、投影 16、視埠 4、深度範圍 2、剔除 3、平面著色 1 */
+  const FwWord*m=(const FwWord*)c->mv,*q=(const FwWord*)c->proj; DWORD t[10]; DWORD*p; int i,same=g_fwStateValid==2;
+  t[0]=(DWORD)c->vx; t[1]=(DWORD)c->vy; t[2]=(DWORD)c->vw; t[3]=(DWORD)c->vh;
+  t[4]=*(const FwWord*)&c->depthNear; t[5]=*(const FwWord*)&c->depthFar;
+  t[6]=c->cullTest?1:0; t[7]=(DWORD)c->cullFaceMode; t[8]=(DWORD)c->frontFace; t[9]=c->shadeModel==0x1D00;
+  if(same)for(i=0;i<16;i++)if(m[i]!=g_fwXf[i]||q[i]!=g_fwXf[16+i]){ same=0; break; }
+  if(same)for(i=0;i<10;i++)if(t[i]!=g_fwXf[32+i]){ same=0; break; }
+  if(same)return;
+  p=fw_alloc(c,43); if(!p)return; p[0]=7;
+  for(i=0;i<16;i++){ p[1+i]=g_fwXf[i]=m[i]; p[17+i]=g_fwXf[16+i]=q[i]; }
+  for(i=0;i<10;i++)p[33+i]=g_fwXf[32+i]=t[i];
+  g_fwStateValid=2; /* 送出後歸零，矩陣也會重送 */
+}
+static int fw_begin(Ctx*c,int mode){
+  int k; const DWORD room=(FW_FASTV*10+200)*4;
+  if(mode<4||mode>9||!fw_on(c)||c->inEval)return 0;
+  if(c->lighting||c->polyOffFill||c->polyModeFront!=0x1B02||c->polyModeBack!=0x1B02
+     ||c->texGenOn[0]||c->texGenOn[1]||c->texGenOn[2]||c->fogCoordSrc==0x8451
+     ||c->secR!=0||c->secG!=0||c->secB!=0||!c->fb)return 0;
+  for(k=0;k<2;k++){
+    if(g_fwLen+room>FW_CAP)fw_sync(c);
+    if(c->fwOff||!fw_state(c))return 0;
+    if(g_fwLen+room<=FW_CAP)break; }
+  if(k==2)return 0;
+  fw_xform(c);
+  g_fastHead=fw_alloc(c,3); if(!g_fastHead)return 0;
+  g_fastHead[0]=6; g_fastHead[1]=(DWORD)mode; g_fastHead[2]=0;
+  g_fastP=(FwWord*)(g_fastHead+3); g_fastCtx=c; g_fastN=0;
+  return 1;
+}
+#define FASTV(X,Y,Z,W) do{ if(g_fastP){ FwWord*p_=g_fastP; const Ctx*c_=g_fastCtx; if(g_fastN<FW_FASTV){ \
+    p_[0]=(X); p_[1]=(Y); p_[2]=(Z); p_[3]=(W); \
+    p_[4]=*(const FwWord*)&c_->vr; p_[5]=*(const FwWord*)&c_->vg; p_[6]=*(const FwWord*)&c_->vb; p_[7]=*(const FwWord*)&c_->va; \
+    p_[8]=*(const FwWord*)&c_->cs; p_[9]=*(const FwWord*)&c_->ct; g_fastP=p_+10; g_fastN++; } return; } }while(0)
+static int fw_end(void){
+  if(!g_fastP)return 0;
+  g_fastHead[2]=g_fastN; g_fwLen=(DWORD)((BYTE*)g_fastP-g_fwBuf); g_fastP=NULL;
+  return 1;
 }
 /* 近平面裁切：穿過視點平面的多邊形除以負的 w 會翻到畫面另一側，必須在齊次座標裡先切掉。 */
 static int near_out(const Vert*v){ return v->cw<=0||v->z<-1.00001f; }
@@ -1561,10 +1615,11 @@ static void poly_prim(Ctx*c,Vert*v,int n){
 void WINAPI glEnd(void){ { volatile DWORD*p=gl_wst(); p[34]++; if(g_cur)p[35]+=(DWORD)g_cur->nv; } /* r744 */
   if(!(g_cur&&g_cur->inEval)){ DCmd*dc=dl_rec(DL_END); (void)dc; if(dl_skip())return; }
   Ctx*c=g_cur; int i; if(!c)return;
+  if(fw_end())return;
   if(c->renderMode!=0x1C00){ sel_fb_end(c); c->nv=0; return; }
   if(c->mode==4){ for(i=0;i+2<c->nv;i+=3)poly_prim(c,&c->verts[i],3); }
   else if(c->mode==7){ for(i=0;i+3<c->nv;i+=4)poly_prim(c,&c->verts[i],4); }
-  else if(c->mode==5){ for(i=0;i+2<c->nv;i++)tri(c,&c->verts[i],&c->verts[i+1],&c->verts[i+2]); }
+  else if(c->mode==5){ for(i=0;i+2<c->nv;i++)tri(c,&c->verts[i+(i&1)],&c->verts[i+1-(i&1)],&c->verts[i+2]); }
   else if(c->mode==6){ for(i=1;i+1<c->nv;i++)tri(c,&c->verts[0],&c->verts[i],&c->verts[i+1]); }
   else if(c->mode==8){ for(i=0;i+3<c->nv;i+=2){tri(c,&c->verts[i],&c->verts[i+1],&c->verts[i+2]);tri(c,&c->verts[i+1],&c->verts[i+3],&c->verts[i+2]);} }
   else if(c->mode==9){ poly_prim(c,c->verts,c->nv); }
@@ -1671,6 +1726,7 @@ static void texgen_apply(Ctx*c,Vert*v,float x,float y,float z,float w,
 }
 static void vert_w(float x,float y,float z,float w){
   Ctx*c=g_cur; Vert*v; float ex,ey,ez,ew,cx,cy,cz,cw; const float*m;
+  FASTV(*(FwWord*)&x,*(FwWord*)&y,*(FwWord*)&z,*(FwWord*)&w);
   if(c&&!c->inEval){ DCmd*dc=dl_rec(DL_VERTEX);
     if(dc){dc->f[0]=x;dc->f[1]=y;dc->f[2]=z;dc->f[3]=w;}
     if(dl_skip())return; }
@@ -1696,8 +1752,8 @@ static void vert_w(float x,float y,float z,float w){
 static void vert(float x,float y,float z){ vert_w(x,y,z,1); }
 void WINAPI glVertex2d(double x,double y){ vert((float)x,(float)y,0); }
 void WINAPI glVertex3d(double x,double y,double z){ vert((float)x,(float)y,(float)z); }
-void WINAPI glVertex2f(float x,float y){ vert(x,y,0); }
-void WINAPI glVertex3f(float x,float y,float z){ vert(x,y,z); }
+void WINAPI glVertex2f(float x,float y){ FASTV(*(FwWord*)&x,*(FwWord*)&y,0,0x3F800000u); vert(x,y,0); }
+void WINAPI glVertex3f(float x,float y,float z){ FASTV(*(FwWord*)&x,*(FwWord*)&y,*(FwWord*)&z,0x3F800000u); vert(x,y,z); }
 void WINAPI glVertex2i(int x,int y){ vert((float)x,(float)y,0); }
 void WINAPI glVertex3i(int x,int y,int z){ vert((float)x,(float)y,(float)z); }
 static void set_texcoord(Ctx*c,int unit,float s,float t,float r){
@@ -3801,8 +3857,8 @@ void WINAPI glVertex4f(float x,float y,float z,float w){ vert_w(x,y,z,w); }
 void WINAPI glVertex4d(double x,double y,double z,double w){ vert_w((float)x,(float)y,(float)z,(float)w); }
 void WINAPI glVertex4i(int x,int y,int z,int w){ vert_w((float)x,(float)y,(float)z,(float)w); }
 void WINAPI glVertex4s(short x,short y,short z,short w){ vert_w(x,y,z,w); }
-void WINAPI glVertex2fv(const float*v){ if(v)vert(v[0],v[1],0); }
-void WINAPI glVertex3fv(const float*v){ if(v)vert(v[0],v[1],v[2]); }
+void WINAPI glVertex2fv(const float*v){ const FwWord*u=(const FwWord*)v; if(u)FASTV(u[0],u[1],0,0x3F800000u); if(v)vert(v[0],v[1],0); }
+void WINAPI glVertex3fv(const float*v){ const FwWord*u=(const FwWord*)v; if(u)FASTV(u[0],u[1],u[2],0x3F800000u); if(v)vert(v[0],v[1],v[2]); }
 void WINAPI glVertex4fv(const float*v){ if(v)vert_w(v[0],v[1],v[2],v[3]); }
 void WINAPI glVertex2iv(const int*v){ if(v)vert((float)v[0],(float)v[1],0); }
 void WINAPI glVertex3iv(const int*v){ if(v)vert((float)v[0],(float)v[1],(float)v[2]); }

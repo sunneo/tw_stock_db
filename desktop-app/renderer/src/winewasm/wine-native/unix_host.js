@@ -195,6 +195,9 @@ class UnixHost {
       this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
       if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; this.dialogOrder.set(hwnd, this.dialogCount); }
     }
+    // 視窗銷毀告知宿主：頁面把疊上去的選單／對話框拿掉、關掉它自己的外框（destroy_window_request.handle @12）。
+    // 這行曾在 12-18 被誤刪，關掉的對話框因此一直留在畫面上（GLQuake 的進度窗）。
+    if (code === this.codes.destroy_window && !r.status && header.length >= 16 && this.ctx && this.ctx.onGuiWindow) this.ctx.onGuiWindow({ hwnd: header.readUInt32LE(12), x: 0, y: 0, w: 0, h: 0, gone: true });
     if (code === this.codes.destroy_window && header.length >= 16) {
       const _dhw = header.readUInt32LE(12), _dord = this.dialogOrder.get(_dhw) || 0;
       this.winClass.delete(_dhw); this.dialogOrder.delete(_dhw);

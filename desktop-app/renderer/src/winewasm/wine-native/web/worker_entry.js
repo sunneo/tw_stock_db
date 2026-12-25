@@ -271,7 +271,8 @@ async function runConsole(msg, post) {
   }
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
   const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')
-    ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' })) : null;
+    ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }),
+      msg.env && msg.env.WINE_GL_STATS ? (s) => post({ type: 'stderr', text: 'GLSTAT ' + JSON.stringify(s) + '\n' }) : null) : null;
   globalThis.__faGlHost = glHost;
   // Indeo 影片解碼：同一個掛點（m0_run.js 建好處理器後呼叫 attach）。解碼器第一次用到才下載；本機快取有就先取出。
   const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm, url: msg.env && msg.env.WINE_INDEO_URL });

@@ -1,0 +1,102 @@
+// 產品頁面路徑：用 floating-assistant.js 原始碼裡的 _terminalRunPe（含直接掛載）在隱藏視窗實跑 Windows 程式；GUI 主機是替身（畫面貼進 canvas、輸入走 host.poll），並錄影（含聲音）。
+// 用法：electron page-run <版本庫> <遊戲資料夾> <exe> <輸出資料夾> <秒> <截圖秒,..> [<按鍵秒:鍵[*按住秒數],..>]
+// 環境變數：WORKER_SRC=執行器檔（省略＝內嵌的）、PARGS=JSON 字串（程式參數）、XENV=JSON（終端機 export）、ASSETS=Wine 資產、CDROM／AUDIO=資料夾、CMDS=即時按鍵檔、REC_W／REC_H=錄影大小
+const { app, BrowserWindow, ipcMain } = require('electron');
+const http = require('http'), fs = require('fs'), path = require('path');
+const [repo, game, exe, out, secs, shots, keys] = process.argv.slice(process.argv.findIndex((a) => /page-run$/.test(a.replace(/[\\/]+$/, ''))) + 1);
+const assets = process.env.ASSETS || 'D:/Downloads/muse-wine-worker/.wine-work/assets/wine';
+const CFG = { args: process.env.PARGS ? JSON.parse(process.env.PARGS) : null, rw2: +(process.env.REC_W || 648), rh2: +(process.env.REC_H || 512), cmds: process.env.CMDS || '', stall: process.env.STALL ? process.env.STALL.split(':').map(Number) : null, repo, rw: process.env.RW === '1', xenv: process.env.XENV, src: path.join(repo, 'desktop-app/renderer/src/floating-assistant.js'), game, exe, secs: +secs, shots: String(shots).split(',').filter(Boolean).map(Number), keys: String(keys || '').split(',').filter(Boolean).map((s) => { const [t, k] = s.split(':'); return [+t, k]; }), cdrom: process.env.CDROM || '', audio: process.env.AUDIO || '', skip: (process.env.SKIP || '').split(',').filter(Boolean), workerSrc: process.env.WORKER_SRC || '', indeo: process.env.INDEO_LOCAL === '1', extraEnv: process.env.XENV ? JSON.parse(process.env.XENV) : null };
+
+async function page(C) {
+  const fs = require('fs'), path = require('path'), { ipcRenderer } = require('electron');
+  const src = fs.readFileSync(C.src, 'utf8').replace(/\r\n/g, '\n');
+  const method = (name) => { const m = new RegExp('^    (async )?' + name + '\\(', 'm').exec(src); if (!m) throw new Error('缺方法 ' + name); const e = src.indexOf('\n    }\n', m.index); const one = src.slice(m.index, src.indexOf('\n', m.index)); return /\}\s*$/.test(one) ? one : src.slice(m.index, e + 7); };
+  const a = src.indexOf('    // Windows 程式的整個資料夾／光碟資料夾載入'), b = src.indexOf('    async _terminalRunPe(', a);
+  const parts = [src.slice(a, b), method('_terminalRunPe')].concat(['_peInfo', '_terminalTokenizeArgs', '_elfParseArgs', '_terminalIsDir', '_terminalSandboxFileBytes', '_terminalResolvePath'].map(method));
+  const line = src.split('\n').find((l) => l.startsWith('const FA_WINE_CONSOLE_SRC = '));
+  const CONSOLE = JSON.parse(line.replace(/^const FA_WINE_CONSOLE_SRC = /, '').replace(/;$/, ''));
+  const CONSOLE2 = C.workerSrc ? fs.readFileSync(C.workerSrc, 'utf8') : CONSOLE;   // WORKER_SRC：換成指定的執行器檔
+  const blk = (n, a, b) => { const i = src.indexOf('/* ' + a + ' */'), j = src.indexOf('/* ' + b + ' */', i); return new Function(src.slice(i, j) + '; return ' + n + ';')(); };
+  const roots0 = { game: C.game, cd: C.cdrom, music: C.audio };
+  const fsx = require(C.repo + '/desktop-app/fsx-sync.js').create({ find: (id) => roots0[id] ? { rootPath: roots0[id] } : null });
+  const calls = {}; let ipcMs = 0; const RO = !C.rw;
+  window.desktopAPI = { fsx: { call: (q) => { calls[q.op] = (calls[q.op] || 0) + 1; { const B = (ev.callT = ev.callT || {}), k = Math.floor(at() / 10) * 10; B[k] = (B[k] || 0) + 1; } if (RO && !['stat', 'list', 'read'].includes(q.op)) { (ev.blocked = ev.blocked || []).push(q.op + ' ' + q.path); return { error: { code: 'EACCES', message: '量測頁唯讀' } }; } const t = performance.now(); const x = fsx.handle(q); ipcMs += performance.now() - t; return x; } } };
+  const FaFapFs = blk('FaFapFs', 'FAPFS-BEGIN', 'FAPFS-END'), FaFapFsTransport = blk('FaFapFsTransport', 'FAPT-BEGIN', 'FAPT-END');
+  const Cls = new Function('FA_WINE_CONSOLE_SRC', 'FaFapFs', 'FaFapFsTransport', 'return class {\n' + parts.join('\n') + '}')(CONSOLE2, FaFapFs, FaFapFsTransport);
+  const T0 = performance.now(), at = () => +((performance.now() - T0) / 1000).toFixed(2);
+  const ev = { term: [], marks: {}, presents: 0, msg: null };
+  const mark = (k) => { if (!(k in ev.marks)) ev.marks[k] = at(); };
+  const roots = { '/mnt/game': C.game, '/mnt/cd': C.cdrom, '/mnt/music': C.audio };
+  const real = (p) => { for (const [k, v] of Object.entries(roots)) if (v && (p === k || p.startsWith(k + '/'))) return v + p.slice(k.length); throw new Error('ENOENT ' + p); };
+  const mem = new Map();
+  const fsStore = FaFapFs.mountRouter({ statSync: (p) => { if (mem.has(p)) return { size: mem.get(p).length, mode: 0o100000 }; throw new Error('ENOENT ' + p); }, readdirSync: () => [], mkdirSync() {}, syncSync() {} });
+  for (const k of Object.keys(roots0)) if (roots0[k]) fsStore.mount(k, new FaFapFs.FapMountFs(new FaFapFsTransport.IpcSyncBackend(k), { label: k, writable: true }));
+  const dirHandle = (dir) => ({ kind: 'directory', async getDirectoryHandle(n) { return dirHandle(path.join(dir, n)); },
+    async *entries() { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if ((C.skip || []).includes(e.name)) continue; const p = path.join(dir, e.name); yield [e.name, e.isDirectory() ? dirHandle(p) : { kind: 'file', async getFile() { const size = fs.statSync(p).size; return { size, stream: () => { const it = fs.createReadStream(p, { highWaterMark: 1 << 20 })[Symbol.asyncIterator](); return { getReader: () => ({ read: async () => { const x = await it.next(); return x.done ? { done: true } : { done: false, value: x.value }; } }) }; } }; } }]; } } });
+  const canvas = document.getElementById('s'), queue = [];
+  const rec = document.createElement('canvas'); rec.width = C.rw2; rec.height = C.rh2; const rx = rec.getContext('2d'); rx.fillRect(0, 0, C.rw2, C.rh2);
+  const AMOD = { exports: {} }; new Function('module', 'exports', JSON.parse(src.split('\n').find((l) => l.startsWith('const FA_GUI_AUDIO_SRC')).replace(/^const FA_GUI_AUDIO_SRC = /, '').replace(/;\r?$/, '')))(AMOD, AMOD.exports);
+  let actx; class RecCtx extends AudioContext { constructor() { super(); actx = this; this.recDest = this.createMediaStreamDestination(); } get destination() { return this.recDest || super.destination; } }
+  const audioHost = AMOD.exports.create({ AudioContext: RecCtx }); await audioHost.handle({ cmd: 'stream_open', id: 'warm', rate: 44100, channels: 2 }, 'r');
+  const ms = rec.captureStream(30); ms.addTrack(actx.recDest.stream.getAudioTracks()[0]);
+  const mr = new MediaRecorder(ms, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 6000000, audioBitsPerSecond: 160000 });
+  const chunks = []; mr.ondataavailable = (e) => chunks.push(e.data);
+  const stopRec = () => new Promise((ok) => { if (mr.state === 'inactive') return ok(); mr.onstop = async () => { ipcRenderer.send('video', Buffer.from(await new Blob(chunks).arrayBuffer())); ok(); }; mr.stop(); });
+  const o = new Cls();
+  o.advancedSettings = { terminal: { wineAssetsBase: location.origin + '/assets/' } };
+  o._resolveFapAccessPoint = async (label) => ({ handle: { rootId: label } });
+  o._privOpen = async () => null; o._privFlush = () => null; o._privMark = () => {};
+  o._checkFapPermission = async () => {}; o._terminalFlushLive = () => {}; o._hydrateReferencedFapMounts = async () => {};
+  o._terminalRegisterAbort = () => () => {}; o._terminalSetExit = () => {};
+  o._writeBytesToTerminalFs = (s, p, bytes) => { (ev.written = ev.written || []).push([at(), p, bytes.length]); };   // 原遊戲目錄唯讀：只記錄
+  o._pyBridgeGui = async (op, arg) => { if (op === 'audio') { ev.audioCmds = (ev.audioCmds || 0) + 1; if (arg.cmd === 'stream_open') (ev.streams = ev.streams || []).push([at(), arg.id, actx.state]); return audioHost.handle(arg, 'r'); } if (op !== 'audio') (ev.gui = ev.gui || []).push([at(), op, arg.title || arg.id, arg.width, arg.height]); else ev.audio = (ev.audio || 0) + 1; };
+  o._terminalGuiHost = () => ({ present: (id, node, bmp) => { mark('firstPresent'); window.__chkPresent(bmp); ev.presents++; if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; } canvas.getContext('2d').drawImage(bmp, 0, 0); if (ev.recStart === undefined) { ev.recStart = at(); mr.start(1000); } rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); (ev.pt = ev.pt || []).push(at()); bmp.close(); if (ev.presents % 300 === 0) ipcRenderer.send('shot', 'p' + ev.presents, canvas.toDataURL('image/png'), ev.presents); }, poll: () => queue.shift() || null });
+  const session = { fsRouter: fsStore, cwd: '/mnt/game', fapLabels: ['game', 'cd', 'music'], userExportedEnv: new Map(Object.entries(Object.assign({ WINE_MOUNT_STATS: '1' }, JSON.parse(C.xenv || '{}')))), term: { write: (t) => { ev.term.push([at(), String(t).slice(0, 2000)]); } } };
+  if (C.cdrom) session.userExportedEnv.set('WINE_CDROM', '/mnt/cd');
+  if (C.audio) session.userExportedEnv.set('WINE_CDROM_AUDIO', '/mnt/music');
+  const W = window.Worker;
+  window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
+        ev.msg = { keys: Object.keys(m), jit: m.jit, live: m.live, screen: m.screen, cwd: m.cwd, env: m.env, files: sum(m.files), cdromFiles: sum(m.cdromFiles), tracks: (m.cdromAudioTracks || []).length, inputSab: !!m.inputSab, sharedFiles: Object.values(m.files).every((x) => x.buffer instanceof SharedArrayBuffer) };   if (C.indeo) m.indeoBase = location.origin + '/indeo/'; if (C.extraEnv) m.env = Object.assign({}, m.env, C.extraEnv); } post(m); };
+    w.addEventListener('message', (e) => { const t = e.data && e.data.type; if (t === 'gui_frame') mark('firstFrame'); if (t === 'end') ev.end = [at(), e.data.exitCode, e.data.error]; }); return w; };
+  let done = false;
+  const finish = async () => { if (done) return; done = true; ev.calls = calls; ev.ipcMs = Math.round(ipcMs); await stopRec(); ev.isolated = crossOriginIsolated; ev.ended = at(); ipcRenderer.send('done', ev); };
+  for (const t of C.shots) setTimeout(() => { ipcRenderer.send('shot', t, canvas.toDataURL('image/png'), ev.presents); }, t * 1000);
+  for (const [t, k0] of C.keys) setTimeout(() => { const [k, hold] = k0.split('*'); if (k.startsWith('click@')) { const [, x, y] = k.split('@').map(Number); const m = (kind) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x, y, button: 0 } })); m('move'); setTimeout(() => m('down'), 300); setTimeout(() => m('up'), 600); return; } queue.push(JSON.stringify({ event: 'key', value: { key: k, down: true } })); setTimeout(() => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: false } })), (+hold || 0.2) * 1000); }, t * 1000);
+  setTimeout(finish, C.secs * 1000);
+  if (C.cmds) { let off = 0; setInterval(() => { let t = ''; try { t = fs.readFileSync(C.cmds, 'utf8'); } catch (_) { return; } const ls = t.split('\n'); for (; off < ls.length - 1; off++) { const [c, ...a] = ls[off].trim().split(' '); const kd = (k, d) => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: d } })), ms = (kind, b) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x: +a[0], y: +a[1], button: b } }));
+    if (c === 'key') { kd(a[0], true); setTimeout(() => kd(a[0], false), 200); } else if (c === 'click' || c === 'rclick') { const b = c === 'click' ? 0 : 2; ms('move'); setTimeout(() => ms('down', b), 300); setTimeout(() => ms('up', b), 550); } else if (c === 'shot') ipcRenderer.send('shot', a[0], canvas.toDataURL('image/png'), ev.presents); else if (c === 'rdump') window.__w.postMessage({ type: 'rdump', tag: a[0], ms: +(a[1] || 150) }); else if (c === 'end') finish(); else if (c === 'term') fs.writeFileSync(C.cmds + '.term', ev.term.map((x) => x[0] + '\t' + x[1]).join('\n')); } }, 250); }
+  if (C.stall) setTimeout(() => { ev.stall = [at()]; const e = performance.now() + C.stall[1] * 1000; while (performance.now() < e) { /* 頁面主執行緒忙住 */ } ev.stall.push(at()); }, C.stall[0] * 1000);
+  setInterval(async () => { for (const id of new Set((ev.streams || []).map((x) => x[1]))) { try { const q = await audioHost.handle({ cmd: 'stream_queued', id }, 'r'); if (q.seconds > 0) (ev.queued = ev.queued || []).push([at(), id, +q.seconds.toFixed(3)]); } catch (_) { /* 已關 */ } } }, 1000);
+  const chkQ = [], hash = (bmp) => { const c = new OffscreenCanvas(640, 480), x = c.getContext('2d'); x.drawImage(bmp, 0, 0); const d = new Uint32Array(x.getImageData(0, 0, 640, 480).data.buffer); let h = 0; for (let i = 0; i < d.length; i++) h = (Math.imul(h, 31) + (d[i] & 0xffffff)) | 0; return h; };
+  window.__chkPresent = (bmp) => { const c = chkQ.shift(); ev.over = (ev.over || 0) + (c && c.over ? 1 : 0); if (!c || c.chk === undefined) return; const t = at(), post = ev.stall && ev.stall[1]; ev.chkN = ev.chkN || { before: [0, 0], after: [0, 0] }; const k = ev.chkN[post ? 'after' : 'before']; ev.sizes = ev.sizes || {}; { const z = c.size + '/' + bmp.width + 'x' + bmp.height; ev.sizes[z] = (ev.sizes[z] || 0) + 1; } if (bmp.width < 640 || bmp.height < 480) return; k[0]++; if (hash(bmp) !== c.chk) { k[1]++; (ev.chkBad = ev.chkBad || []).push([t, c.rect]); } };
+  window.__chkMsg = (m) => { if (m.type === 'gui_frame' || m.type === 'gui_bitmap') { chkQ.push({ chk: m.chk, over: m.over, size: m.sw + 'x' + m.sh, rect: [m.x, m.y, m.w, m.h] }); const T = Math.floor(at()); ev.kinds = ev.kinds || {}; ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] = (ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] || 0) + 1; } if (m.type === 'page_flow') (ev.flow = ev.flow || []).push([at(), Object.assign({}, m)]); };
+  const bytes = new Uint8Array(fs.readFileSync(path.join(C.game, C.exe)));
+  o._terminalRunPe(session, fsStore, C.exe, bytes, C.args || '', 0, '/mnt/game/' + C.exe).then(finish, (e) => { ev.fail = String(e && e.stack || e); finish(); });
+}
+
+const PAGE = '<canvas id="s"></canvas><script>(' + page.toString() + ')(' + JSON.stringify(CFG) + ').catch((e) => require("electron").ipcRenderer.send("done", { fail: String(e && e.stack || e) }));</script>';
+app.commandLine.appendSwitch('disable-renderer-backgrounding'); app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.setPath('userData', path.join(out, 'udd'));
+app.whenReady().then(() => { require('electron').session.defaultSession.webRequest.onCompleted((d) => { if (/githubusercontent/.test(d.url)) console.log('NET', d.statusCode, d.fromCache, d.url.slice(-60)); });
+  fs.mkdirSync(out, { recursive: true });
+  const H = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Resource-Policy': 'same-origin' };
+  const srv = http.createServer((q, r) => {
+    const u = q.url.split('?')[0];
+    if (u === '/') { r.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8' }, H)); return r.end(PAGE); }
+    if (u.startsWith('/indeo/')) { console.log('indeo 下載', u); r.writeHead(200, H); return r.end(fs.readFileSync(process.env.INDEO_DIR + '/indeo.wasm')); }
+    const p = path.join(assets, decodeURIComponent(u.replace(/^\/assets\//, '')));
+    if (!u.startsWith('/assets/') || !p.startsWith(path.resolve(assets)) || !fs.existsSync(p)) { r.writeHead(404, H); return r.end(); }
+    r.writeHead(200, H); fs.createReadStream(p).pipe(r);
+  });
+  srv.listen(0, '127.0.0.1', () => {
+    const win = new BrowserWindow({ show: false, width: 1100, height: 850, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
+    const mem = [], t0 = Date.now();
+    const sample = setInterval(() => { const m = app.getAppMetrics(); mem.push([(Date.now() - t0) / 1000, Math.round(m.reduce((a, p) => a + p.memory.workingSetSize, 0) / 1024), Math.round(Math.max(0, ...m.filter((p) => p.type === 'Tab').map((p) => p.memory.workingSetSize)) / 1024)]); }, 1000);
+    ipcMain.on('shot', (e, t, url, n) => { fs.writeFileSync(path.join(out, 'shot-' + t + '.png'), Buffer.from(url.split(',')[1] || '', 'base64')); console.log('shot', t, 'presents', n); });
+    ipcMain.on('video', (e, b) => { fs.writeFileSync(path.join(out, 'rec.webm'), b); console.log('video', b.length); });
+    ipcMain.on('done', (e, ev) => { clearInterval(sample); ev.memPeakTotalMB = Math.max(0, ...mem.map((x) => x[1])); ev.memPeakRendererMB = Math.max(0, ...mem.map((x) => x[2])); ev.memEnd = mem[mem.length - 1]; ev.memCurve = mem; fs.writeFileSync(path.join(out, 'ev.json'), JSON.stringify(ev, null, 1));
+      console.log(JSON.stringify({ marks: ev.marks, calls: ev.calls, ipcMs: ev.ipcMs, streams: ev.streams, presents: ev.presents, msg: ev.msg, mem: [ev.memPeakRendererMB, ev.memPeakTotalMB], end: ev.end, fail: ev.fail })); app.exit(0); });
+    win.webContents.on('console-message', (e, l, m) => { if (/^COOP/.test(String(m))) fs.appendFileSync(path.join(out, 'coop.txt'), Date.now() % 1e6 + ' ' + m + '\n'); if (l >= 3) console.log('console', String(m).slice(0, 300)); });
+    win.loadURL('http://127.0.0.1:' + srv.address().port + '/');
+  });
+});

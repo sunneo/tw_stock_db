@@ -9,14 +9,16 @@
  *   2 狀態 24 字、霧色 3、濃度 起 迄、保留       共 32 字
  *   3 清除：遮罩 r g b a 深度 色遮罩 剪裁開 x y w h   共 13 字
  *   5 三角形：3 ×（x y 深度 霧距 r g b a s t w）   共 34 字（x y 深度已除過 w，w 只供透視內插）
+ *   6 原始頂點：模式 個數，每點 10 字（x y z w r g b a s t）；轉換、裁切、剔除、三角化都在這裡做
+ *   7 座標轉換：模型矩陣 16、投影 16、視埠 x y w h、深度範圍 近 遠、剔除 開 面 正面、平面著色   共 43 字
  * 讀回失敗或格式錯就回傳非零，客體之後改走軟體路徑。
  */
-const MAGIC = 0x46414732;   // 2：頂點多帶 w（透視校正）
+const MAGIC = 0x46414733;   // 3：頂點多帶 w（透視校正）；指令 6、7 由宿主做座標轉換
 const FLAG_ADDR = 0x00f01190;
 const VS = `#version 300 es
 layout(location=0) in vec4 a; layout(location=1) in vec4 c; layout(location=2) in vec3 st;
-uniform vec2 size; out vec4 vc; out vec2 vst; out float vfog;
-void main(){ gl_Position=vec4(vec3(a.x/size.x*2.0-1.0, a.y/size.y*2.0-1.0, a.z*2.0-1.0)*st.z, st.z); vc=c; vst=st.xy; vfog=a.w; }`;
+out vec4 vc; out vec2 vst; out float vfog;
+void main(){ gl_Position=a; vc=c; vst=st.xy; vfog=st.z; }   // a＝裁切座標，st.z＝霧距`;
 const FS = `#version 300 es
 precision highp float;
 in vec4 vc; in vec2 vst; in float vfog; out vec4 o;
@@ -49,15 +51,16 @@ function createGlForward(gl) {
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   gl.useProgram(prog);
   const U = {};
-  for (const n of ['size', 'env', 'alphaFunc', 'alphaRef', 'fogMode', 'fogColor', 'fogP']) U[n] = gl.getUniformLocation(prog, n);
+  for (const n of ['env', 'alphaFunc', 'alphaRef', 'fogMode', 'fogColor', 'fogP']) U[n] = gl.getUniformLocation(prog, n);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   [[0, 4, 0], [1, 4, 16], [2, 3, 32]].forEach(([loc, n, off]) => {
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 44, off);
   });
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
   const textures = new Map(), targets = new Map();
-  const stats = { flushes: 0, triangles: 0, draws: 0, uploads: 0, uploadPixels: 0, clears: 0, errors: 0, ms: 0 };
-  let batch = new Float32Array(33 * 4096), used = 0;
+  const stats = { flushes: 0, triangles: 0, draws: 0, uploads: 0, uploadPixels: 0, clears: 0, errors: 0, ms: 0,
+    frames3d: 0, tri3d: 0, tri3dTex: 0 };   // 立體畫面數、透視三角形數、其中有貼圖的（回歸用來確認真的進了 3D）
+  let env3 = false, batch = new Float32Array(33 * 4096), used = 0;
 
   function target(key, w, h) {
     let t = targets.get(key);
@@ -73,6 +76,52 @@ function createGlForward(gl) {
     t = { w, h, fbo, pixels: new Uint8Array(w * h * 4) };
     targets.set(key, t);
     return t;
+  }
+  // 模式切換（視埠、剔除）時要先把累積的三角形畫掉。mode5＝指令 5 用整張畫面當視埠、客體已剔除過
+  let mode5 = null, W = 0, H = 0;
+  const xf = { m: new Float64Array(16), z: new Float64Array(4), w: new Float64Array(4), v: [0, 0, 0, 0], cull: 0, face: 0, front: 0, flat: 0, ok: false };
+  function setMode(m5) {
+    if (mode5 === m5) return;
+    draw(); mode5 = m5;
+    if (m5) { gl.viewport(0, 0, W, H); gl.disable(gl.CULL_FACE); return; }
+    gl.viewport(xf.v[0], H - xf.v[1] - xf.v[3], xf.v[2], xf.v[3]);   // 離屏緩衝第 0 列是畫面最上列，所以上下顛倒
+    cap(gl.CULL_FACE, xf.cull);
+    if (xf.cull) { gl.cullFace(xf.face); gl.frontFace(xf.front === 0x0901 ? gl.CW : gl.CCW); }
+  }
+  function setXform(u, f, p) {
+    const a = p + 1, b = p + 17, n = f[p + 37], r = f[p + 38];   // a＝模型、b＝投影（直行優先）
+    for (let c = 0; c < 4; c++) {
+      const o = c * 4, x = f[a + o], y = f[a + o + 1], z = f[a + o + 2], w = f[a + o + 3], q = [0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) q[k] = f[b + k] * x + f[b + 4 + k] * y + f[b + 8 + k] * z + f[b + 12 + k] * w;
+      xf.m[o] = q[0]; xf.m[o + 1] = -q[1]; xf.m[o + 2] = (r - n) * q[2] + (n + r - 1) * q[3]; xf.m[o + 3] = q[3];   // 深度範圍併進 z（WebGL 不收近大於遠）
+      xf.z[c] = z; xf.w[c] = w;
+    }
+    for (let i = 0; i < 4; i++) xf.v[i] = u[p + 33 + i] | 0;
+    xf.cull = u[p + 39]; xf.face = u[p + 40]; xf.front = u[p + 41]; xf.flat = u[p + 42]; xf.ok = true;
+    mode5 = null;
+  }
+  let vt = new Float32Array(11 * 1024);
+  function rawPrim(mode, n, f, p) {
+    if (n < 3) return;
+    if (vt.length < n * 11) vt = new Float32Array(n * 22);
+    const m = xf.m, ez = xf.z, ew = xf.w;
+    for (let i = 0, a = p, o = 0; i < n; i++, a += 10, o += 11) {
+      const x = f[a], y = f[a + 1], z = f[a + 2], w = f[a + 3];
+      vt[o] = m[0] * x + m[4] * y + m[8] * z + m[12] * w; vt[o + 1] = m[1] * x + m[5] * y + m[9] * z + m[13] * w;
+      vt[o + 2] = m[2] * x + m[6] * y + m[10] * z + m[14] * w; vt[o + 3] = m[3] * x + m[7] * y + m[11] * z + m[15] * w;
+      vt[o + 4] = f[a + 4]; vt[o + 5] = f[a + 5]; vt[o + 6] = f[a + 6]; vt[o + 7] = f[a + 7]; vt[o + 8] = f[a + 8]; vt[o + 9] = f[a + 9];
+      const e = ew[0] * x + ew[1] * y + ew[2] * z + ew[3] * w; vt[o + 10] = e ? -(ez[0] * x + ez[1] * y + ez[2] * z + ez[3] * w) / e : 0;
+    }
+    const persp = m[3] !== 0 || m[7] !== 0 || m[11] !== 0;
+    // 平面著色取整個圖元的最後一點（與轉接層軟體路徑相同）
+    const put = (i, c) => { const o = i * 11; for (let k = 0; k < 11; k++) batch[used + k] = vt[o + k]; if (xf.flat) { const q = c * 11 + 4; for (let k = 0; k < 4; k++) batch[used + 4 + k] = vt[q + k]; } used += 11; };
+    const tri = (a, b, c, l) => { if (used + 33 > batch.length) draw(); put(a, l); put(b, l); put(c, l); stats.triangles++; if (persp) { stats.tri3d++; if (env3) stats.tri3dTex++; } };
+    if (mode === 4) for (let i = 0; i + 2 < n; i += 3) tri(i, i + 1, i + 2, i + 2);
+    else if (mode === 5) for (let i = 0; i + 2 < n; i++) { const s = i & 1; tri(i + s, i + 1 - s, i + 2, i + 2); }
+    else if (mode === 6) for (let i = 1; i + 1 < n; i++) tri(0, i, i + 1, i + 1);
+    else if (mode === 7) for (let i = 0; i + 3 < n; i += 4) { tri(i, i + 1, i + 2, i + 3); tri(i, i + 2, i + 3, i + 3); }
+    else if (mode === 8) for (let i = 0; i + 3 < n; i += 2) { tri(i, i + 1, i + 2, i + 3); tri(i + 1, i + 3, i + 2, i + 3); }
+    else if (mode === 9) for (let i = 1; i + 1 < n; i++) tri(0, i, i + 1, n - 1);
   }
   function draw() {
     if (!used) return;
@@ -94,6 +143,7 @@ function createGlForward(gl) {
     const slot = u[s + 11] | 0, env = slot >= 0 ? u[s + 12] : 0;
     gl.uniform1i(U.env, env);
     const t = env ? textures.get(slot) : null;
+    env3 = !!t;
     if (t) {
       gl.bindTexture(gl.TEXTURE_2D, t);
       const filt = u[s + 13] ? gl.LINEAR : gl.NEAREST;
@@ -118,17 +168,28 @@ function createGlForward(gl) {
     if (u[0] !== 0) return 1;
     const w = u[1], h = u[2];
     const tg = target(fb, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); gl.viewport(0, 0, w, h); gl.uniform2f(U.size, w, h);
-    let p = 3;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); W = w; H = h; mode5 = null; xf.ok = false; cap(gl.CULL_FACE, false);
+    let p = 3; const n3 = stats.tri3d;
     while (p < u.length) {
       const op = u[p];
       if (op === 5) {
+        setMode(true);
         if (used + 33 > batch.length) draw();
-        batch.set(f.subarray(p + 1, p + 34), used); used += 33; stats.triangles++; p += 34;
+        for (let a = p + 1, i = 0; i < 3; i++, a += 11, used += 11) {   // 視窗座標換回裁切座標
+          const c = f[a + 10];
+          batch[used] = (f[a] / W * 2 - 1) * c; batch[used + 1] = (f[a + 1] / H * 2 - 1) * c; batch[used + 2] = (f[a + 2] * 2 - 1) * c; batch[used + 3] = c;
+          for (let k = 0; k < 6; k++) batch[used + 4 + k] = f[a + 4 + k];
+          batch[used + 10] = f[a + 3];
+        }
+        stats.triangles++;
+        if (f[p + 11] !== f[p + 22] || f[p + 22] !== f[p + 33]) { stats.tri3d++; if (env3) stats.tri3dTex++; }
+        p += 34;
         continue;
       }
+      if (op === 6) { if (!xf.ok) { stats.errors++; return 2; } setMode(false); rawPrim(u[p + 1], u[p + 2], f, p + 3); p += 3 + u[p + 2] * 10; continue; }
       draw();
-      if (op === 2) { state(u, f, p); p += 32; }
+      if (op === 7) { setXform(u, f, p); p += 43; }
+      else if (op === 2) { state(u, f, p); p += 32; }
       else if (op === 1) {
         const slot = u[p + 1], tw = u[p + 2], th = u[p + 3];
         let t = textures.get(slot);
@@ -147,6 +208,7 @@ function createGlForward(gl) {
       } else { stats.errors++; return 2; }
     }
     draw();
+    if (stats.tri3d > n3) stats.frames3d++;
     const px = tg.pixels;
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     const src = new Uint32Array(px.buffer), dst = new Uint32Array(mem, base + fb, w * h);
@@ -180,9 +242,10 @@ createGlForward.install = ({ flush, stats }) => {
 /**
  * 產品端用：每個客體行程（cpu）各有自己的畫布與貼圖，第一次收到清單才建 WebGL2 內容；
  * 建不起來就回傳非零，客體改走軟體路徑。每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。
+ * report：每 5 秒回報一次累計值（WINE_GL_STATS=1）。
  */
-function createGlHost(makeContext) {
-  const all = [];
+function createGlHost(makeContext, report) {
+  const all = []; let next = 0;
   return {
     get stats() { return all.map((f) => f.stats); },
     attach(cpu) {
@@ -190,7 +253,9 @@ function createGlHost(makeContext) {
       const lazy = createGlForward.install({
         flush(...a) {
           if (!fwd) { const gl = makeContext(); if (!gl) return 4; fwd = createGlForward(gl); all.push(fwd); }
-          return fwd.flush(...a);
+          const rc = fwd.flush(...a);
+          if (report && Date.now() >= next) { next = Date.now() + 5000; report(Object.assign({ rc }, fwd.stats)); }
+          return rc;
         }, stats: { errors: 0 },
       });
       lazy(cpu);
