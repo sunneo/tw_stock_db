@@ -3,11 +3,11 @@
   "note": "Own-built Wine host shim DLLs (sources: desktop-app/renderer/src/winewasm/wine-native/tools/*-shim, MIT)",
   "files": {
     "ddraw.dll": {
-      "path": "ddraw-62db172d6e49.dll",
-      "size": 137116,
-      "md5": "62db172d6e49a3131800b3766e74ca25",
-      "sha256": "7b448bbb95dac32626273841b55279d3906b77a652c0219eb99dd7da4e26537b",
-      "rev": 17
+      "path": "ddraw-adffe061101c.dll",
+      "size": 147693,
+      "md5": "adffe061101cc76df2caf3f482e5fd30",
+      "sha256": "c210b94de083af490c118d3630f50c178e09d960ee560aaebb4fbda2a4e53c16",
+      "rev": 18
     },
     "dsound.dll": {
       "path": "dsound-9ebc7697a915.dll",
