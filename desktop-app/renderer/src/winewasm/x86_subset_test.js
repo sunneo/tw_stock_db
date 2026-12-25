@@ -22,7 +22,7 @@ function mkCpu(jit, threshold) {
   const fs = require('fs'), path = require('path');
   const jitSrc = fs.readFileSync(path.join(__dirname, 'x86_jit.js'), 'utf8');
   const emitOp = require('./wasm_emit.js').op;
-  const used = [...new Set([...jitSrc.matchAll(/\bop\.(\w+)/g)].map((m) => m[1]))];
+  const used = [...new Set([...jitSrc.replace(/\/\/.*$/gm, '').matchAll(/(?<!['\w.])op\.(\w+)/g)].map((m) => m[1]))];
   const missing = used.filter((n) => !(n in emitOp));
   check(missing.length === 0, 'op coverage: x86_jit op.* 全在 wasm_emit 表內，缺 ' + missing.join(','));
 }
