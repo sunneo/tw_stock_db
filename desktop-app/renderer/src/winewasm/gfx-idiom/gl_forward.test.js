@@ -1,0 +1,37 @@
+'use strict';
+// node gl_forward.test.js：宿主端清單解析（假的 WebGL2）、延後建立內容、和轉接層的約定
+const assert = require('assert'), fs = require('fs'), path = require('path');
+const { createGlHost, MAGIC } = require('./gl_forward.js');
+const FLAG = 0x00f01190, LIST = 0x1000, FB = 0x8000;
+const calls = [];
+const fakeGl = () => new Proxy({}, { get: (_, k) => {
+  if (/^[A-Z0-9_]+$/.test(k)) return k === 'FLOAT' ? 0x1406 : k;
+  return (...a) => { calls.push([k, a.map((x) => (ArrayBuffer.isView(x) ? x.slice() : x))]); if (k === 'getError' || k === 'isContextLost') return 0; if (/^get(Shader|Program)Parameter$/.test(k)) return true; return { k }; };
+} });
+const mkCpu = () => ({ dv: new DataView(new ArrayBuffer(0x1000000)), S: new Uint32Array(8), onInt: () => 'old', runSlice() { return 1; } });
+let made = 0;
+const host = createGlHost(() => { made++; return fakeGl(); }), cpu = mkCpu();
+host.attach(cpu);
+assert.strictEqual(made, 0, '用到才建內容');
+cpu.dv.setUint32(FLAG, 0, true); cpu.runSlice();
+assert.strictEqual(cpu.dv.getUint32(FLAG, true), MAGIC, '每個時間片重寫旗標');
+const u = new Uint32Array(cpu.dv.buffer, LIST), f = new Float32Array(cpu.dv.buffer, LIST);
+let p = 0; const tex = 4095 | (3 << 16);
+u.set([0, 4, 4], p); p += 3;
+u.set([1, tex, 1, 1, 0xffffffff], p); p += 5;
+u[p] = 2; u[p + 1 + 11] = tex; u[p + 1 + 12] = 0x2100; p += 32;
+u[p] = 5; for (let i = 0; i < 33; i++) f[p + 1 + i] = i; p += 34;
+const bell = (c) => { c.S[0] = MAGIC; c.S[3] = LIST; c.S[1] = p * 4; c.S[2] = FB; c.onInt(0xfa); return c.S[0]; };
+assert.strictEqual(bell(cpu), 0, '清單整份吃完');
+assert.strictEqual(made, 1);
+const data = calls.filter((c) => c[0] === 'bufferData').pop()[1][1];
+assert.deepStrictEqual([...data], [...Array(33).keys()], '每頂點 11 個數（最後一個是 w）');
+assert.ok(calls.some((c) => c[0] === 'uniform1i' && c[1][1] === 0x2100), '編號超過 16 的貼圖也要貼');
+assert.deepStrictEqual(calls.find((c) => c[0] === 'drawArrays')[1], ['TRIANGLES', 0, 3]);
+assert.strictEqual(cpu.onInt(3), 'old');
+const c2 = mkCpu(); createGlHost(() => null).attach(c2);
+assert.notStrictEqual(bell(c2), 0, '建不起內容就讓客體走軟體路徑');
+const src = fs.readFileSync(path.join(__dirname, '../wine-native/tools/opengl-shim/opengl_shim.c'), 'utf8');
+assert.ok(src.includes('#define FW_MAGIC 0x' + MAGIC.toString(16) + 'u'), '兩端代號一致');
+assert.ok(+/#define TEX_MAX (\d+)/.exec(src)[1] <= 65536, '貼圖格號要放得進低 16 位');
+console.log('gl_forward.test OK');

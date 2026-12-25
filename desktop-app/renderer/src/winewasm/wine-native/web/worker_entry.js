@@ -6,6 +6,7 @@
 'use strict';
 const { runEmulator } = require('../m0_run.js');
 const { createGlideForward } = require('../../gfx-idiom/glide_forward.js');
+const { createGlHost } = require('../../gfx-idiom/gl_forward.js');
 const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
@@ -268,12 +269,16 @@ async function runConsole(msg, post) {
   if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
     globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
   }
+  // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
+  const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')
+    ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' })) : null;
+  globalThis.__faGlHost = glHost;
   // Indeo 影片解碼：同一個掛點（m0_run.js 建好處理器後呼叫 attach）。解碼器第一次用到才下載；本機快取有就先取出。
   const indeoSource = createIndeoSource({ base: msg.indeoBase, bytes: msg.indeoWasm, url: msg.env && msg.env.WINE_INDEO_URL });
   await indeoSource.preload();
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;
-  globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); indeo.attach(cpu); } };
+  globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); if (glHost) glHost.attach(cpu); indeo.attach(cpu); } };
   if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })

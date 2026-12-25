@@ -19,6 +19,7 @@ typedef struct { DWORD id; DWORD target; int w,h,d; BYTE* rgba; int wrapS,wrapT,
   int baseLevel,maxLevel; float minLod,maxLod;
   int fwSent; /* 顯示卡轉送：像素已送過宿主 */
   BYTE* mip[12]; int mipW[12],mipH[12]; } Tex; /* GL 1.4 mip levels 1..12 (2D) */
+#define TEX_MAX 4096 /* 原本 16：GLQuake 一關就上百張，滿了以後的貼圖全都綁不到 */
 typedef struct { int on; float amb[4],dif[4],spec[4],pos[4],spotDir[3];
   float spotExp,spotCut,attC,attL,attQ; } Light;
 typedef struct { int op; float f[16]; int i[4]; void* data; } DCmd;
@@ -34,7 +35,8 @@ typedef struct {
   int mvTop, projTop, mmode;
   float* zb; int depthTest, depthFunc, depthMask;
   float clearDepth, depthNear, depthFar;
-  float cs,ct,crr; int tex2d,tex3d,texCube; Tex texs[16];
+  float cs,ct,crr; int tex2d,tex3d,texCube; Tex texs[TEX_MAX];
+  int texTop; unsigned short texHint[4096]; /* texTop＝用過的最高格＋1；texHint＝編號雜湊→格號＋1，只是捷徑，每次都核對 */
   int boundTex,boundTex3d,boundTexCube;
   int blend, blendSrc, blendDst, blendEq; float blendColor[4];
   int blendSrcA, blendDstA; /* GL 1.4 separate alpha factors */
@@ -101,6 +103,7 @@ typedef struct {
   int texGenOn[4], texGenMode[4]; float texGenPlane[4][4];
   float texGenEyePlane[4][4];
   int fwOff; /* 顯示卡轉送：遇到軟體寫畫面後停用 */
+  DWORD fwId; /* 送給宿主的貼圖編號高 16 位：同一程式開多個內容時各用各的貼圖 */
 } Ctx;
 
 /* ---- 顯示卡轉送（預設關；宿主掛了 gfx-idiom/gl_forward.js 才開：它在 0x00f01190 寫魔數並接 int 0xfa） ----
@@ -542,6 +545,7 @@ HANDLE WINAPI wglCreateContext(HDC hdc){
     for(i=0;i<256;i++){ c->mapR[i]=c->mapG[i]=c->mapB[i]=c->mapA[i]=i/255.0f;
       c->mapS[i]=(DWORD)i; c->mapI[i]=(DWORD)i; } }
   c->fogMode=0x0800; c->fogDensity=1; c->fogStart=0; c->fogEnd=1;
+  { static DWORD fwNext; c->fwId=(fwNext++&0x7fff)<<16; }
   c->fogColor[0]=c->fogColor[1]=c->fogColor[2]=c->fogColor[3]=0;
   c->polyModeFront=c->polyModeBack=0x1B02; c->cullFaceMode=0x0405;
   c->frontFace=0x0901; c->lineWidth=1; c->pointSize=1;
@@ -1217,7 +1221,7 @@ static void point_stamp(Ctx*c,Vert*v){
     plot(c,cx+xx,cy+yy,v->r+v->sr,v->g+v->sg,v->b+v->sb,v->a,v->z+zoff,v->fog);
 }
 #define FW_CAP (8u<<20)
-#define FW_MAGIC 0x46414731u
+#define FW_MAGIC 0x46414732u /* 2：頂點多帶 w */
 static BYTE* g_fwBuf; static DWORD g_fwLen; static int g_fwEnv=-1;
 static DWORD g_fwState[24]; static int g_fwStateValid;
 static int fw_env(void){
@@ -1257,7 +1261,7 @@ static void fw_dirty_bound(DWORD target){
   if(!c||g_fwEnv!=1)return;
   if(target>=0x8515&&target<=0x851A)target=0x8513;
   s=unit_slot(c,c->activeTex,target);
-  if(s&&*s>=0&&*s<16)c->texs[*s].fwSent=0;
+  if(s&&*s>=0&&*s<TEX_MAX)c->texs[*s].fwSent=0;
 }
 static int fw_clear(Ctx*c,DWORD mask){
   DWORD* p; int i;
@@ -1279,14 +1283,14 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
   for(i=1;i<4;i++)if(tex_active_u(c,i))goto soft;
   if(tex_active_u(c,0)){
     if(unit_tex3d(c,0)||unit_texcube(c,0))goto soft;
-    slot=*unit_slot(c,0,0x0DE1); if(slot<0||slot>=16)goto soft;
+    slot=*unit_slot(c,0,0x0DE1); if(slot<0||slot>=TEX_MAX)goto soft;
     tx=&c->texs[slot];
     if(!tx->rgba||tx->w<=0||tx->h<=0||tx->cmpMode||(DWORD)tx->w*tx->h>(FW_CAP/8))goto soft;
     if(c->texEnvMode!=0x2100&&c->texEnvMode!=0x1E01&&c->texEnvMode!=0x2101)goto soft;
     if(!tx->fwSent){
       DWORD px=(DWORD)tx->w*tx->h;
       p=fw_alloc(c,4+px); if(!p)goto soft;
-      p[0]=1; p[1]=(DWORD)slot; p[2]=(DWORD)tx->w; p[3]=(DWORD)tx->h;
+      p[0]=1; p[1]=(DWORD)slot|c->fwId; p[2]=(DWORD)tx->w; p[3]=(DWORD)tx->h;
       { DWORD* src=(DWORD*)tx->rgba; DWORD k; for(k=0;k<px;k++)p[4+k]=src[k]; }
       tx->fwSent=1;
     }
@@ -1295,7 +1299,7 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
   st[3]=c->blend?1:0; st[4]=(DWORD)c->blendSrc; st[5]=(DWORD)c->blendDst;
   st[6]=(DWORD)c->blendSrcA; st[7]=(DWORD)c->blendDstA; st[8]=(DWORD)c->blendEq;
   st[9]=c->alphaTest?(DWORD)c->alphaFunc:0; st[10]=fw_f(c->alphaRef);
-  st[11]=(DWORD)slot; st[12]=tx?(DWORD)c->texEnvMode:0;
+  st[11]=slot<0?(DWORD)-1:((DWORD)slot|c->fwId); st[12]=tx?(DWORD)c->texEnvMode:0;
   st[13]=tx?(DWORD)((tx->magF==0x2601?1:0)):0;
   st[14]=tx?(DWORD)tx->wrapS:0; st[15]=tx?(DWORD)tx->wrapT:0;
   st[16]=c->scissorTest?1:0; st[17]=(DWORD)c->scx; st[18]=(DWORD)(c->h-c->scy-c->sch);
@@ -1311,11 +1315,11 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
     g_fwStateValid=1;
   }
   { DWORD before=g_fwLen;
-    p=fw_alloc(c,1+3*10); if(!p)goto soft;
+    p=fw_alloc(c,1+3*11); if(!p)goto soft;
     if(g_fwLen<before){ g_fwStateValid=0; g_fwLen=12; return fw_tri(c,a,b,d); } /* 滿了剛送出：狀態重發 */
   }
   p[0]=5; v[0]=a; v[1]=b; v[2]=d; flat=(c->shadeModel==0x1D00);
-  for(i=0;i<3;i++){ Vert*q=v[i]; DWORD*o=p+1+i*10; float dep;
+  for(i=0;i<3;i++){ Vert*q=v[i]; DWORD*o=p+1+i*11; float dep;
     dep=c->depthNear+(c->depthFar-c->depthNear)*(q->z+(c->polyOffFill?c->polyZOff:0)+1)*0.5f;
     if(dep<0)dep=0;
     if(dep>1)dep=1;
@@ -1326,18 +1330,38 @@ static int fw_tri(Ctx*c,Vert*a,Vert*b,Vert*d){
     o[5]=fw_f(flat?(c->flatOverride?c->flatG:d->g):q->g);
     o[6]=fw_f(flat?(c->flatOverride?c->flatB:d->b):q->b);
     o[7]=fw_f(flat?(c->flatOverride?c->flatA:d->a):q->a);
-    o[8]=fw_f(q->s); o[9]=fw_f(q->t);
+    o[8]=fw_f(q->s); o[9]=fw_f(q->t); o[10]=fw_f(q->cw>0?q->cw:1.0f);
   }
   return 1;
 soft:
   fw_soft_write(c);
   return 0;
 }
-static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
+/* 近平面裁切：穿過視點平面的多邊形除以負的 w 會翻到畫面另一側，必須在齊次座標裡先切掉。 */
+static int near_out(const Vert*v){ return v->cw<=0||v->z<-1.00001f; }
+static int near_clip(const Vert*in,int n,Vert*out){
+  int i,k,m=0;
+  for(i=0;i<n;i++){ const Vert*a=&in[i],*b=&in[(i+1)%n];
+    float da=(a->z+1)*a->cw, db=(b->z+1)*b->cw;
+    if(da>=0&&a->cw>0)out[m++]=*a;
+    if((da>=0)!=(db>=0)){ float t=da/(da-db),w=a->cw+(b->cw-a->cw)*t; Vert*o=&out[m++];
+      if(w<1e-6f)w=1e-6f;
+      *o=*a;
+#define NC_L(f) o->f=a->f+(b->f-a->f)*t
+      NC_L(r);NC_L(g);NC_L(b);NC_L(a);NC_L(s);NC_L(t);NC_L(rr);NC_L(fog);NC_L(sr);NC_L(sg);NC_L(sb);
+      for(k=0;k<3;k++){ NC_L(us[k]);NC_L(ut[k]);NC_L(ur[k]); }
+#undef NC_L
+      o->x=(a->x*a->cw+(b->x*b->cw-a->x*a->cw)*t)/w;
+      o->y=(a->y*a->cw+(b->y*b->cw-a->y*a->cw)*t)/w;
+      o->z=-1; o->cw=w; if(da<0)o->edge=a->edge; else o->edge=0; } }
+  return m;
+}
+static void tri_raw(Ctx*c,Vert*a,Vert*b,Vert*d){
   float ax=c->vx+(a->x+1)*0.5f*c->vw, ay=c->h-(c->vy+(a->y+1)*0.5f*c->vh);
   float bx=c->vx+(b->x+1)*0.5f*c->vw, by=c->h-(c->vy+(b->y+1)*0.5f*c->vh);
   float dx=c->vx+(d->x+1)*0.5f*c->vw, dy=c->h-(c->vy+(d->y+1)*0.5f*c->vh);
   float area=edge(ax,ay,bx,by,dx,dy); float invArea; int x,y,x0,x1,y0,y1;
+  float qa=0,qb=0,qd=0; int persp=(a->cw!=b->cw||b->cw!=d->cw)&&a->cw>0&&b->cw>0&&d->cw>0; /* 屬性要透視校正，深度不用 */
   float mnx=ax<bx?(ax<dx?ax:dx):(bx<dx?bx:dx), mxx=ax>bx?(ax>dx?ax:dx):(bx>dx?bx:dx);
   float mny=ay<by?(ay<dy?ay:dy):(by<dy?by:dy), mxy=ay>by?(ay>dy?ay:dy):(by>dy?by:dy);
   if(area==0)return; invArea=1.0f/area;
@@ -1374,13 +1398,16 @@ static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
       if(dty>rho)rho=dty; c->triRho[uu]=rho; } }
   x0=(int)mnx; x1=(int)mxx+1; y0=(int)mny; y1=(int)mxy+1;
   if(x0<0)x0=0; if(y0<0)y0=0; if(x1>c->w)x1=c->w; if(y1>c->h)y1=c->h;
+  if(persp){ qa=1.0f/a->cw; qb=1.0f/b->cw; qd=1.0f/d->cw; }
   c->inPolyFill=1;
   for(y=y0;y<y1;y++)for(x=x0;x<x1;x++){
     float w0=edge(bx,by,dx,dy,x+0.5f,y+0.5f)*invArea;
     float w1=edge(dx,dy,ax,ay,x+0.5f,y+0.5f)*invArea;
     float w2=1-w0-w1;
     if(w0>=-0.001f&&w1>=-0.001f&&w2>=-0.001f)
-      { float fr,fg,fb,fa; int unit;
+      { float fr,fg,fb,fa,pz=w0*a->z+w1*b->z+w2*d->z; int unit;
+        if(persp){ float qs; w0*=qa; w1*=qb; w2*=qd; qs=w0+w1+w2;
+          if(qs!=0){ qs=1.0f/qs; w0*=qs; w1*=qs; w2*=qs; } }
         if(c->shadeModel==0x1D00){ fr=c->flatOverride?c->flatR:d->r;
           fg=c->flatOverride?c->flatG:d->g; fb=c->flatOverride?c->flatB:d->b;
           fa=c->flatOverride?c->flatA:d->a; }
@@ -1473,9 +1500,18 @@ static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
           else { fr*=tc[0];fg*=tc[1];fb*=tc[2];fa*=tc[3]; } } }
         fr+=w0*a->sr+w1*b->sr+w2*d->sr; fg+=w0*a->sg+w1*b->sg+w2*d->sg;
         fb+=w0*a->sb+w1*b->sb+w2*d->sb;
-        plot(c,x,y,fr,fg,fb,fa,w0*a->z+w1*b->z+w2*d->z+(c->polyOffFill?c->polyZOff:0),w0*a->fog+w1*b->fog+w2*d->fog); }
+        plot(c,x,y,fr,fg,fb,fa,pz+(c->polyOffFill?c->polyZOff:0),w0*a->fog+w1*b->fog+w2*d->fog); }
   }
   c->inPolyFill=0;
+}
+static void tri(Ctx*c,Vert*a,Vert*b,Vert*d){
+  Vert in[3],out[4]; int i,m,ov=c->flatOverride; float fr,fg,fb,fa;
+  if(!near_out(a)&&!near_out(b)&&!near_out(d)){ tri_raw(c,a,b,d); return; }
+  in[0]=*a; in[1]=*b; in[2]=*d; m=near_clip(in,3,out);
+  fr=c->flatR; fg=c->flatG; fb=c->flatB; fa=c->flatA;
+  if(!ov){ c->flatOverride=1; c->flatR=d->r; c->flatG=d->g; c->flatB=d->b; c->flatA=d->a; } /* 平面著色取原本的最後一點 */
+  for(i=1;i+1<m;i++)tri_raw(c,&out[0],&out[i],&out[i+1]);
+  c->flatOverride=ov; c->flatR=fr; c->flatG=fg; c->flatB=fb; c->flatA=fa;
 }
 static void line(Ctx*c,Vert*a,Vert*b){
   float ax=c->vx+(a->x+1)*0.5f*c->vw, ay=c->h-(c->vy+(a->y+1)*0.5f*c->vh);
@@ -1495,7 +1531,7 @@ static void line(Ctx*c,Vert*a,Vert*b){
       plot(c,px+xx,py+yy,a->r+(b->r-a->r)*t,a->g+(b->g-a->g)*t,a->b+(b->b-a->b)*t,a->a+(b->a-a->a)*t,a->z+(b->z-a->z)*t+zoff,a->fog+(b->fog-a->fog)*t); }
   c->stipplePos+=steps+1;
 }
-static void poly_prim(Ctx*c,Vert*v,int n){
+static void poly_draw(Ctx*c,Vert*v,int n,const Vert*last){
   float sa=0; int i,front,pmode;
   if(n<3)return;
   for(i=0;i<n;i++){ Vert*p=&v[i],*q=&v[(i+1)%n];
@@ -1508,10 +1544,19 @@ static void poly_prim(Ctx*c,Vert*v,int n){
   if(pmode==0x1B00){ for(i=0;i<n;i++)point_stamp(c,&v[i]); return; }
   if(pmode==0x1B01){ for(i=0;i<n;i++)
       if(v[i].edge)line(c,&v[i],&v[(i+1)%n]); return; }
-  c->flatOverride=1; c->flatR=v[n-1].r; c->flatG=v[n-1].g;
-  c->flatB=v[n-1].b; c->flatA=v[n-1].a;
-  for(i=1;i+1<n;i++)tri(c,&v[0],&v[i],&v[i+1]);
+  c->flatOverride=1; c->flatR=last->r; c->flatG=last->g;
+  c->flatB=last->b; c->flatA=last->a;
+  for(i=1;i+1<n;i++)tri_raw(c,&v[0],&v[i],&v[i+1]);
   c->flatOverride=0;
+}
+static void poly_prim(Ctx*c,Vert*v,int n){
+  static Vert buf[130]; Vert*o=buf; int i,m; Vert last;
+  if(n<3)return;
+  for(i=0;i<n;i++)if(near_out(&v[i]))break;
+  if(i==n){ poly_draw(c,v,n,&v[n-1]); return; }
+  if(n>64){ o=(Vert*)HeapAlloc(GetProcessHeap(),0,(DWORD)(n*2)*sizeof(Vert)); if(!o)return; } /* 凹多邊形每邊最多多一點 */
+  last=v[n-1]; m=near_clip(v,n,o); poly_draw(c,o,m,&last);
+  if(o!=buf)HeapFree(GetProcessHeap(),0,o);
 }
 void WINAPI glEnd(void){ { volatile DWORD*p=gl_wst(); p[34]++; if(g_cur)p[35]+=(DWORD)g_cur->nv; } /* r744 */
   if(!(g_cur&&g_cur->inEval)){ DCmd*dc=dl_rec(DL_END); (void)dc; if(dl_skip())return; }
@@ -1636,7 +1681,8 @@ static void vert_w(float x,float y,float z,float w){
   m=c->proj;
   cx=m[0]*ex+m[4]*ey+m[8]*ez+m[12]*ew; cy=m[1]*ex+m[5]*ey+m[9]*ez+m[13]*ew;
   cz=m[2]*ex+m[6]*ey+m[10]*ez+m[14]*ew; cw=m[3]*ex+m[7]*ey+m[11]*ez+m[15]*ew;
-  if(cw!=0){ cx/=cw; cy/=cw; cz/=cw; }
+  if(cw>-1e-6f&&cw<1e-6f)cw=1e-6f;
+  cx/=cw; cy/=cw; cz/=cw;
   v=&c->verts[c->nv++]; v->x=cx;v->y=cy;v->z=cz;v->s=c->cs;v->t=c->ct;v->rr=c->crr;
   { int ui; for(ui=0;ui<3;ui++){ v->us[ui]=c->ucs[ui]; v->ut[ui]=c->uct[ui];
       v->ur[ui]=c->ucrr[ui]; } }v->cw=cw;v->edge=c->edgeFlag;v->sr=c->secR;v->sg=c->secG;v->sb=c->secB;
@@ -2716,11 +2762,16 @@ void WINAPI glGetDoublev(DWORD n,double* p){
   else *p=t[0];
 }
 static Tex* tex_find(Ctx*c,DWORD id,int create,DWORD target){
-  int i,free_i=-1;
-  for(i=0;i<16;i++){ if(c->texs[i].id==id&&c->texs[i].target==target)
-      return &c->texs[i];
+  int i,free_i=-1; unsigned short*hint=&c->texHint[(id^(target<<7))&4095];
+  if(*hint&&c->texs[*hint-1].id==id&&c->texs[*hint-1].target==target)
+    return &c->texs[*hint-1];
+  for(i=0;i<c->texTop;i++){ if(c->texs[i].id==id&&c->texs[i].target==target){
+      *hint=(unsigned short)(i+1); return &c->texs[i]; }
     if(!c->texs[i].id&&!c->texs[i].target&&free_i<0)free_i=i; }
+  if(free_i<0&&c->texTop<TEX_MAX)free_i=c->texTop;
   if(!create||free_i<0)return NULL;
+  if(free_i>=c->texTop)c->texTop=free_i+1;
+  *hint=(unsigned short)(free_i+1);
   z(&c->texs[free_i],sizeof(Tex)); c->texs[free_i].id=id;
   c->texs[free_i].target=target;
   c->texs[free_i].wrapS=0x2901; c->texs[free_i].wrapT=0x2901;

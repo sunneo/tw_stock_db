@@ -1,6 +1,6 @@
 'use strict';
 /*
- * gl_forward.js — 顯示卡轉送的宿主端。預設不掛（掛了而客體沒開 FA_GL_FORWARD=1 也不會被呼叫）。
+ * gl_forward.js — OpenGL 1.x 轉送到 WebGL2 的宿主端。產品端由 web/worker_entry.js 掛（WINE_GL_GPU=0 關閉）；取樣器用 FA_GL_FORWARD=1。
  * 開關：install 在客體位址 0x00f01190 寫魔數，轉接層看到才開（沒掛本檔就永遠是軟體路徑）。
  * 客體 opengl32 轉接層以 int 0xfa 敲門：eax=魔數 ebx=清單位址 ecx=位元組數 edx=客體畫面位址（BGRA、上列在前）。
  * 這裡把清單畫到 WebGL2 離屏緩衝，再讀回寫進客體畫面。清單格式（32 位元字）：
@@ -8,15 +8,15 @@
  *   1 貼圖槽 寬 高 像素…（RGBA）               上傳貼圖
  *   2 狀態 24 字、霧色 3、濃度 起 迄、保留       共 32 字
  *   3 清除：遮罩 r g b a 深度 色遮罩 剪裁開 x y w h   共 13 字
- *   5 三角形：3 ×（x y 深度 霧距 r g b a s t）     共 31 字
+ *   5 三角形：3 ×（x y 深度 霧距 r g b a s t w）   共 34 字（x y 深度已除過 w，w 只供透視內插）
  * 讀回失敗或格式錯就回傳非零，客體之後改走軟體路徑。
  */
-const MAGIC = 0x46414731;
+const MAGIC = 0x46414732;   // 2：頂點多帶 w（透視校正）
 const FLAG_ADDR = 0x00f01190;
 const VS = `#version 300 es
-layout(location=0) in vec4 a; layout(location=1) in vec4 c; layout(location=2) in vec2 st;
+layout(location=0) in vec4 a; layout(location=1) in vec4 c; layout(location=2) in vec3 st;
 uniform vec2 size; out vec4 vc; out vec2 vst; out float vfog;
-void main(){ gl_Position=vec4(a.x/size.x*2.0-1.0, a.y/size.y*2.0-1.0, a.z*2.0-1.0, 1.0); vc=c; vst=st; vfog=a.w; }`;
+void main(){ gl_Position=vec4(vec3(a.x/size.x*2.0-1.0, a.y/size.y*2.0-1.0, a.z*2.0-1.0)*st.z, st.z); vc=c; vst=st.xy; vfog=a.w; }`;
 const FS = `#version 300 es
 precision highp float;
 in vec4 vc; in vec2 vst; in float vfog; out vec4 o;
@@ -51,13 +51,13 @@ function createGlForward(gl) {
   const U = {};
   for (const n of ['size', 'env', 'alphaFunc', 'alphaRef', 'fogMode', 'fogColor', 'fogP']) U[n] = gl.getUniformLocation(prog, n);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  [[0, 4, 0], [1, 4, 16], [2, 2, 32]].forEach(([loc, n, off]) => {
-    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 40, off);
+  [[0, 4, 0], [1, 4, 16], [2, 3, 32]].forEach(([loc, n, off]) => {
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 44, off);
   });
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
   const textures = new Map(), targets = new Map();
   const stats = { flushes: 0, triangles: 0, draws: 0, uploads: 0, uploadPixels: 0, clears: 0, errors: 0, ms: 0 };
-  let batch = new Float32Array(30 * 4096), used = 0;
+  let batch = new Float32Array(33 * 4096), used = 0;
 
   function target(key, w, h) {
     let t = targets.get(key);
@@ -77,7 +77,7 @@ function createGlForward(gl) {
   function draw() {
     if (!used) return;
     gl.bufferData(gl.ARRAY_BUFFER, batch.subarray(0, used), gl.STREAM_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, used / 10);
+    gl.drawArrays(gl.TRIANGLES, 0, used / 11);
     stats.draws++; used = 0;
   }
   const q8 = (v) => Math.floor(Math.min(1, Math.max(0, v)) * 255 + 0.5) / 255;
@@ -123,8 +123,8 @@ function createGlForward(gl) {
     while (p < u.length) {
       const op = u[p];
       if (op === 5) {
-        if (used + 30 > batch.length) draw();
-        batch.set(f.subarray(p + 1, p + 31), used); used += 30; stats.triangles++; p += 31;
+        if (used + 33 > batch.length) draw();
+        batch.set(f.subarray(p + 1, p + 34), used); used += 33; stats.triangles++; p += 34;
         continue;
       }
       draw();
@@ -156,8 +156,12 @@ function createGlForward(gl) {
     return 0;
   }
 
-  /** 包住翻譯器的中斷掛鉤；只攔 int 0xfa 且魔數相符者。 */
-  function install(cpu) {
+  return { install: createGlForward.install({ flush, stats }), flush, stats };
+}
+
+/** 包住翻譯器的中斷掛鉤；只攔 int 0xfa 且魔數相符者。 */
+createGlForward.install = ({ flush, stats }) => {
+  return (cpu) => {
     if (cpu.dv && cpu.dv.byteLength > FLAG_ADDR + 4) cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); // 每次切片重寫（客體可能清過這頁）
     if (cpu.faGfxWrapped || !cpu.onInt) return;
     cpu.faGfxWrapped = true;
@@ -170,8 +174,30 @@ function createGlForward(gl) {
       cpu.S[0] = rc;
       return undefined;
     };
-  }
-  return { install, flush, stats };
+  };
+};
+
+/**
+ * 產品端用：每個客體行程（cpu）各有自己的畫布與貼圖，第一次收到清單才建 WebGL2 內容；
+ * 建不起來就回傳非零，客體改走軟體路徑。每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。
+ */
+function createGlHost(makeContext) {
+  const all = [];
+  return {
+    get stats() { return all.map((f) => f.stats); },
+    attach(cpu) {
+      let fwd = null;
+      const lazy = createGlForward.install({
+        flush(...a) {
+          if (!fwd) { const gl = makeContext(); if (!gl) return 4; fwd = createGlForward(gl); all.push(fwd); }
+          return fwd.flush(...a);
+        }, stats: { errors: 0 },
+      });
+      lazy(cpu);
+      const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
+      if (rs) cpu.runSlice = (eip, budget) => { lazy(cpu); return rs(eip, budget); };
+    },
+  };
 }
 
-module.exports = { createGlForward, MAGIC };
+module.exports = { createGlForward, createGlHost, MAGIC };
