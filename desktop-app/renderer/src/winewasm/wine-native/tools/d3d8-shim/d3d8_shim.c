@@ -525,15 +525,11 @@ static LONG WINAPI swap_present(Swap*s,const LONG*src,const LONG*dst,HWND hwnd,c
   (void)src;(void)dst;(void)dirty;
   if(gpu_present(s->fb,hwnd?hwnd:s->hwnd))return D3D_OK;
   gpu_rd(s->fb); blit_fb(s->fb,s->w,s->h,hwnd?hwnd:s->hwnd); return D3D_OK; }
-static LONG WINAPI swap_frontbuffer(Swap*s,Surf*dst){
-  if(!dst||!dst->bits||dst->w!=s->w||dst->h!=s->h)return D3DERR_INVALIDCALL;
-  gpu_rd(s->fb); cp(dst->bits,s->fb,s->w*s->h*4); surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI swap_backbuffer(Swap*s,UINT i,UINT type,Surf**out){
   (void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
   *out=surf_new(s->dev,s->w,s->h,s->fmt,s->fb);
   return *out?D3D_OK:D3DERR_INVALIDCALL; }
-static void* swap_vt[]={unk_qi,unk_addref,unk_release,swap_present,
-  swap_frontbuffer,swap_backbuffer};
+static void* swap_vt[]={unk_qi,unk_addref,unk_release,swap_present,swap_backbuffer}; /* IDirect3DSwapChain8 只有 5 格（沒有取前景緩衝） */
 static LONG WINAPI dev_createswap(Dev*d,D3DPRESENT_PARAMETERS*p,Swap**out){
   if(!p||!out)return D3DERR_INVALIDCALL; *out=NULL;
   Swap*s=HeapAlloc(GetProcessHeap(),8,sizeof(Swap));

@@ -31,7 +31,7 @@ one() (
         timeout -k 10 $((SEC+90)) "$E" "$P" "$(m "$H/../../../../../..")" "$G/glquake" GLQUAKE.EXE "$O" "$SEC" "60,100,140,$((SEC-5))" "" > "$O/log.txt" 2>&1 || echo "  行程結束碼 $?";;
     glide) SEC=20;   # 測試程式開窗約 20 秒後自己正常結束（第 25 秒上下），時間要短於它
       export SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='glide3x=native' SAMPLER_APP_DIR=$G/glide; glr "$G/glide/glide_test.exe";;
-    cube7|cube8|cube9) SEC=25; [ $g = cube7 ] || HO=--min-frames=5;   # D3D8／D3D9 還沒接顯示卡，每秒一格多
+    cube7|cube8|cube9) SEC=25; [ $g = cube7 ] || { HO="--min-3d=100"; export FA_GL_FORWARD=1; }   # D3D8／D3D9 要真的由顯示卡畫（立體畫面數）
       export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;d3d8=native;d3d9=native' SAMPLER_APP_DIR=$G/cubes; glr "$G/cubes/cube_d3d${g#cube}.exe";;
     dia) SEC=40; export WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/diablo; samp "$G/diablo/diablo_s.exe";;
     ft) SEC=75; HO=--max-quiet=20;   # 設定頁按 Enter 開始，之後兩次跳過影片到標題

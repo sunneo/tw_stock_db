@@ -545,8 +545,8 @@ static LONG WINAPI dev_present(Dev*d,const LONG*src,const LONG*dst,HWND hwnd,con
   blit_fb(show,W,H,w);
   if(tmp)HeapFree(GetProcessHeap(),0,tmp);
   return D3D_OK; }
-static LONG WINAPI dev_backbuffer(Dev*d,UINT i,UINT type,Surf**out){
-  (void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
+static LONG WINAPI dev_backbuffer(Dev*d,UINT chain,UINT i,UINT type,Surf**out){ /* 9 版多一個交換鏈編號 */
+  (void)chain;(void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
   *out=d->back; if(d->back)d->back->ref++; return D3D_OK; }
 /* 同樣儲存格式的表面間搬一塊（壓縮格式以 4x4 為單位；來源與目的可重疊） */
 static int surf_copy(Surf*src,LONG x0,LONG y0,Surf*dst,LONG dx,LONG dy,LONG w,LONG h){
@@ -627,8 +627,8 @@ static LONG WINAPI dev_getinfo(Dev*d,DWORD id,void*info,DWORD size){
   z(info,(int)size); return D3D_OK; }
 typedef struct Swap Swap;
 struct Swap { void**vt; LONG ref; Dev*dev; HWND hwnd; DWORD w,h,fmt; DWORD*fb; DWORD pp[14]; };
-static LONG WINAPI swap_present(Swap*s,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty){
-  (void)src;(void)dst;(void)dirty;
+static LONG WINAPI swap_present(Swap*s,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty,DWORD flags){ /* 9 版多一個旗標 */
+  (void)flags;(void)src;(void)dst;(void)dirty;
   if(gpu_present(s->fb,hwnd?hwnd:s->hwnd))return D3D_OK;
   gpu_rd(s->fb); blit_fb(s->fb,s->w,s->h,hwnd?hwnd:s->hwnd); return D3D_OK; }
 static LONG WINAPI swap_frontbuffer(Swap*s,Surf*dst){
