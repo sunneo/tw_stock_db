@@ -12,12 +12,15 @@ Q='["-basedir","Z:\\.wine-exe","-nojoy","-nosound","-nocdaudio","+con_notifytime
 one() (
   g=$1; G=$W/games; O=$W/out/rg-$tag-$g; mkdir -p "$O"; rm -f "$O/result.json" "$O/frames.txt"; HO=
   export SAMPLER_JIT=1 SAMPLER_PNG=$O/shot SAMPLER_FRAMEHASH=$O/frames.txt SAMPLER_APP_MAXFILE_MB=64 SAMPLER_APP_MAXTOTAL_MB=96 SAMPLER_STDOUT_MAX=4000000
-  until mkdir "$W/SIM.lock" 2>/dev/null; do sleep 3; done; trap 'rmdir "$W/SIM.lock"' EXIT
+  # 鎖裡放擁有者檔：放的時候只移除自己建立的鎖，別人的 rmdir 也動不到它
+  until mkdir "$W/SIM.lock" 2>/dev/null; do sleep 3; done; own=$W/SIM.lock/owner-regress-$$-$RANDOM; : > "$own"
+  trap 'if [ -e "$own" ]; then rm -f "$own"; rmdir "$W/SIM.lock"; else echo "警告：模擬鎖已不是自己的，不移除" >&2; fi' EXIT
   case $g in
     wq) SEC=45; export SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=$Q WINEDLLOVERRIDES='dsound=native' SAMPLER_APP_DIR=$G/quake; samp "$G/quake/WINQUAKE.EXE";;
-    glq) SEC=45; export FA_GL_FORWARD=1 SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=${Q/\"-nojoy\"/\"-window\",\"-nojoy\"} WINEDLLOVERRIDES='dsound=native;opengl32=native' SAMPLER_APP_DIR=$G/glquake; glr "$G/glquake/GLQUAKE.EXE";;
+    glq) SEC=90; export FA_GL_FORWARD=1 SAMPLER_VCLOCK=0.05 SAMPLER_INPUT_SCRIPT='[]' SAMPLER_ARGS=${Q/\"-nojoy\"/\"-window\",\"-nojoy\"} WINEDLLOVERRIDES='dsound=native;opengl32=native' SAMPLER_APP_DIR=$G/glquake; glr "$G/glquake/GLQUAKE.EXE";;
     glide) SEC=25; export SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='glide3x=native' SAMPLER_APP_DIR=$G/glide; glr "$G/glide/glide_test.exe";;
-    cube7|cube8|cube9) SEC=25; export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;d3d8=native;d3d9=native' SAMPLER_APP_DIR=$G/cubes; glr "$G/cubes/cube_d3d${g#cube}.exe";;
+    cube7|cube8|cube9) SEC=25; [ $g = cube7 ] || HO=--min-frames=5;   # D3D8／D3D9 還沒接顯示卡，每秒一格多
+      export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;d3d8=native;d3d9=native' SAMPLER_APP_DIR=$G/cubes; glr "$G/cubes/cube_d3d${g#cube}.exe";;
     dia) SEC=40; export WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/diablo; samp "$G/diablo/diablo_s.exe";;
     ft) SEC=60; HO=--max-quiet=20; export SAMPLER_APP_MAXFILE_MB=700 SAMPLER_APP_MAXTOTAL_MB=900 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/ft; samp "$G/ft/FT.exe";;
     *) echo "不認得的項目 $g"; exit 2;;
