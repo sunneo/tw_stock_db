@@ -4,7 +4,8 @@ Usage: python build_d3d8_shim.py [out_dir]"""
 import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORTS = {
-    "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12"],
+    "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12",
+                 "GetModuleHandleA@4", "GetProcAddress@8"],
     "user32": ["GetDC@4", "ReleaseDC@8", "GetClientRect@8"],
     "gdi32": ["StretchDIBits@52"],
 }
@@ -28,7 +29,7 @@ def main():
         run(["dlltool", "-m", "i386", "-f", "--32", "-k", "-d", defpath, "-l", lib])
         libs.append("-l" + dll)
     obj = os.path.join(out, "d3d8_shim.o")
-    run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2",
+    run(["gcc", "-m32", "-ffreestanding", "-fno-builtin", "-O2", "-fno-strict-aliasing",
          "-march=i586", "-mno-mmx", "-mno-sse", "-mno-sse2",
          "-Wall", "-c", "-o", obj, os.path.join(HERE, "d3d8_shim.c")])
     edef = os.path.join(out, "d3d8.def")

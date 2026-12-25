@@ -13,8 +13,11 @@
  *   7 座標轉換：模型矩陣 16、投影 16、視埠 x y w h、深度範圍 近 遠、剔除 開 面 正面、平面著色   共 43 字
  *   8 換頁：視窗 x y（螢幕座標）；能直接顯示就不讀回，否則讀回並回 0，客體照原路貼到視窗
  *   9 讀回
+ *  18 換頁並縮放：視窗 x y 寬 高（螢幕座標，Direct3D 轉接層用）
+ *  10～20 其餘是 Direct3D 8／9，見 d3d_forward.js；畫面緩衝、直接顯示、讀回共用本檔
  * 回傳 0＝已讀回客體畫面、0x200＝畫好但沒讀回，其他＝失敗，客體之後改走軟體路徑。
  */
+const { createD3d, D3D_MAGIC, D3D_FLAG } = require('./d3d_forward.js');
 const MAGIC = 0x46414734;   // 4：頂點帶 w、指令 6、7 由宿主做座標轉換、8 直接顯示、9 讀回
 const KEPT = 0x200;   // 回傳：畫好但沒讀回（客體的畫面是舊的，要用時再送指令 9）
 const FLAG_ADDR = 0x00f01190;
@@ -56,7 +59,7 @@ function createGlForward(gl, direct) {
   gl.useProgram(prog);
   const U = {};
   for (const n of ['env', 'alphaFunc', 'alphaRef', 'fogMode', 'fogColor', 'fogP']) U[n] = gl.getUniformLocation(prog, n);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  const vao = gl.createVertexArray(), vbuf = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbuf);
   [[0, 4, 0], [1, 4, 16], [2, 3, 32]].forEach(([loc, n, off]) => {
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 44, off);
   });
@@ -66,20 +69,23 @@ function createGlForward(gl, direct) {
     frames3d: 0, tri3d: 0, tri3dTex: 0,
     shown: 0, reads: 0 };   // 直接顯示幾次、讀回幾次
     // 立體畫面數、透視三角形數、其中有貼圖的（回歸用來確認真的進了 3D）
-  let env3 = false, batch = new Float32Array(33 * 4096), used = 0;
+  let d3dSeen = false, env3 = false, batch = new Float32Array(33 * 4096), used = 0;
 
-  function target(key, w, h) {
+  let d3d = null, user = null;   // user＝目前是誰的狀態在 gl 上（'gl' 或 Direct3D 的畫面緩衝）
+  function drop(key) { const t = targets.get(key); if (!t) return; if (user === t) user = null; for (const b of t.rbs) gl.deleteRenderbuffer(b); gl.deleteFramebuffer(t.fbo); targets.delete(key); }
+  function target(key, w, h, stencil) {
     let t = targets.get(key);
-    if (t && t.w === w && t.h === h) return t;
+    if (t && t.w === w && t.h === h && t.stencil === stencil) return t;
+    drop(key); const rbs = [];
     const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    for (const [fmt, att] of [[gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT32F, gl.DEPTH_ATTACHMENT]]) {
-      const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    for (const [fmt, att] of [[gl.RGBA8, gl.COLOR_ATTACHMENT0], stencil ? [gl.DEPTH32F_STENCIL8, gl.DEPTH_STENCIL_ATTACHMENT] : [gl.DEPTH_COMPONENT32F, gl.DEPTH_ATTACHMENT]]) {
+      const rb = gl.createRenderbuffer(); rbs.push(rb); gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
       gl.renderbufferStorage(gl.RENDERBUFFER, fmt, w, h);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, att, gl.RENDERBUFFER, rb);
     }
     gl.disable(gl.SCISSOR_TEST); gl.colorMask(true, true, true, true); gl.depthMask(true);
     gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    t = { w, h, fbo, pixels: new Uint8Array(w * h * 4) };
+    t = { w, h, fbo, rbs, stencil, pixels: new Uint8Array(w * h * 4) };
     targets.set(key, t);
     return t;
   }
@@ -173,9 +179,16 @@ function createGlForward(gl, direct) {
     const u = new Uint32Array(mem, base + list, bytes >>> 2), f = new Float32Array(mem, base + list, bytes >>> 2);
     if (u[0] !== 0) return 1;
     const w = u[1], h = u[2];
-    const tg = target(fb, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); W = w; H = h; mode5 = null; xf.ok = false; cap(gl.CULL_FACE, false);
-    let p = 3, back = false, page = null; const n3 = stats.tri3d;
+    let p = 3, back = false, page = null; const n3 = stats.tri3d, is3d = u[3] === 19, first = is3d && !d3d; W = w; H = h;
+    if (first) d3d = createD3d(gl, stats);
+    if (d3d && user !== 'gl' && (!is3d || !user || user !== targets.get(fb) || user.w !== w || user.h !== h)) d3d.leave();   // 換畫面緩衝：先把累積的畫掉
+    const tg = target(fb, w, h, is3d);
+    if (is3d) { if (user !== tg) { gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); d3d.enter(tg); user = tg; } }
+    else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo); mode5 = null; xf.ok = false; cap(gl.CULL_FACE, false);
+      if (user !== 'gl') { user = 'gl'; gl.useProgram(prog); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbuf); }
+    }
+    const core = { fb, find: (k) => targets.get(k) };
     while (p < u.length) {
       const op = u[p];
       if (op === 5) {
@@ -193,8 +206,11 @@ function createGlForward(gl, direct) {
         continue;
       }
       if (op === 6) { if (!xf.ok) { stats.errors++; return 2; } setMode(false); rawPrim(u[p + 1], u[p + 2], f, p + 3); p += 3 + u[p + 2] * 10; continue; }
+      if (is3d && op >= 10 && op !== 18 && op !== 20) { const n = d3d.exec(u, f, p, mem, base, core); if (!n) { stats.errors++; stats.lastError = 'Direct3D 指令 ' + op; return 2; } p += n; continue; }
       draw();
       if (op === 9) { back = true; p++; }
+      else if (op === 18) { page = { hwnd: u[p + 1], x: u[p + 2] | 0, y: u[p + 3] | 0, width: u[p + 4], height: u[p + 5] }; p += 6; }
+      else if (op === 20) { d3d.leave(); drop(fb); stats.ms += Date.now() - t0; return KEPT; }
       else if (op === 8) { page = { hwnd: u[p + 1], x: u[p + 2] | 0, y: u[p + 3] | 0, width: w, height: h }; p += 4; }
       else if (op === 7) { setXform(u, f, p); p += 43; }
       else if (op === 2) { state(u, f, p); p += 32; }
@@ -216,20 +232,24 @@ function createGlForward(gl, direct) {
       } else { stats.errors++; return 2; }
     }
     draw();
-    if (stats.tri3d > n3) stats.frames3d++;
+    if (is3d) {
+      if (stats.tri3d > n3) d3dSeen = true;
+      if (page && d3dSeen) { stats.frames3d++; d3dSeen = false; }
+      if (page || back) { d3d.leave(); user = null; }   // 下面會動到 gl 狀態，下次重設
+    } else if (stats.tri3d > n3) stats.frames3d++;
     stats.flushes++;
     if (page && direct && !gl.isContextLost() && !direct.busy(page.hwnd)) {
       const c = gl.canvas;
-      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      if (c.width !== page.width || c.height !== page.height) { c.width = page.width; c.height = page.height; }
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tg.fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
       gl.disable(gl.SCISSOR_TEST);
-      gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);   // 離屏緩衝第 0 列是最上列，顯示時翻回來
+      gl.blitFramebuffer(0, 0, w, h, 0, page.height, page.width, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);   // 離屏緩衝第 0 列是最上列，顯示時翻回來
       direct.show(c, page); stats.shown++; stats.ms += Date.now() - t0;
       return KEPT;
     }
     if (!back && !page) { stats.ms += Date.now() - t0; return gl.isContextLost() ? 3 : KEPT; }
     stats.reads++;
-    const px = tg.pixels;
+    const px = tg.pixels; gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fbo);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     const src = new Uint32Array(px.buffer), dst = new Uint32Array(mem, base + fb, w * h);
     for (let i = 0; i < dst.length; i++) { const v = src[i]; dst[i] = (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >>> 16) & 0xff); }
@@ -268,7 +288,7 @@ function createDirectGate(now = () => Date.now()) {
 /** 包住翻譯器的中斷掛鉤；只攔 int 0xfa 且魔數相符者。 */
 createGlForward.install = ({ flush, stats }) => {
   return (cpu) => {
-    if (cpu.dv && cpu.dv.byteLength > FLAG_ADDR + 4) cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); // 每次切片重寫（客體可能清過這頁）
+    if (cpu.dv && cpu.dv.byteLength > FLAG_ADDR + 4) { cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(D3D_FLAG, D3D_MAGIC, true); } // 每次切片重寫（客體可能清過這頁）
     if (cpu.faGfxWrapped || !cpu.onInt) return;
     cpu.faGfxWrapped = true;
     const oi = cpu.onInt;
