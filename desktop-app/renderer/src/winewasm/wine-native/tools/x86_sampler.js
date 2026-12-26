@@ -114,6 +114,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   //   {from, frames, load:"檔", expect:"檔.json"}：另一個行程讀同一份檔，跑 frames 格和 A 段比。from 只是啟動完成後的任一點。
   const STATE = process.env.SAMPLER_STATE ? JSON.parse(process.env.SAMPLER_STATE) : null; let stateInfo = null, stFrames = null, stEips = 0;
   //   again:N（配 load）：讀檔後先跑 N 格，再從那裡做同行程的存、跑、讀、跑。用一份長遊戲的存檔查漏，不必每次從開場跑。
+  //   mark:{from, save:"檔"}：滿 from 秒時順手多存一份，不比對。
   //   dump:N：兩段的前 N 格留原圖，不同的格報告差異像素數、範圍與各通道最大差。
   let stLoaded = false; const stRaw = { A: [], B: [] };
   const stKeep = (m) => { const l = stateInfo && stRaw[stateInfo.phase]; if (l && l.length < (STATE.dump || 0)) l.push({ src: m.hwnd, x: m.x, y: m.y, w: m.sw, h: m.sh, px: new Uint8Array(m.rgba).slice() }); };
@@ -136,6 +137,11 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     for (const [a, b] of SS.ranges(cpu, unix)) go('', cpu.buf, a, b); go('s', unix.srv.mem.buffer, 0, unix.srv.heapTop >>> 12); return o;
   };
   const stTick = (cpu, r) => {
+    if (STATE.mark && !stTick.marked && cpu.saveState && at() >= STATE.mark.from && !cpu.saveReady() && !cpu.saveState.blocked(cpu)) {   // 途中多存一份書籤，存完照原來的時鐘接著跑
+      stTick.marked = true; const V = globalThis.__wineVclock, v = V && V.get(); if (V) V.start();
+      const b = cpu.saveState.toBytes(cpu.saveState.save(cpu, r.eip)); if (V && !v[3]) V.set(v); fs.writeFileSync(STATE.mark.save, b);
+      console.error('STATE 書籤 ' + at().toFixed(2) + ' 秒，' + b.length + ' 位元組'); return r;
+    }
     if (STATE.load && STATE.again !== undefined && !stateInfo) {
       if (!cpu.saveState || at() < (STATE.from || 0) || cpu.saveReady()) return r;
       if (!stLoaded) { stLoaded = true; stFrames = []; return Object.assign({}, r, { eip: cpu.saveState.load(cpu, cpu.saveState.fromBytes(new Uint8Array(fs.readFileSync(STATE.load)))) }); }
