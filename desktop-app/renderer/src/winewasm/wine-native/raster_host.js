@@ -413,6 +413,8 @@ function attach(cpu) {
   cpu.faRasterWrapped = true;
   if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useKernel(cpu.memory);
   if (gpu === undefined) gpu = openGpu();
+  // 畫面內容存檔時都在客體記憶體裡，所以存檔與讀檔的環境一邊有顯示卡、一邊沒有也能互通
+  (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'raster', save: () => (gpu ? gpu.saveState(cpu.dv.buffer, cpu.dv.byteOffset) : null), load: (d) => { if (gpu) gpu.loadState(cpu.dv.buffer, cpu.dv.byteOffset, d || { colors: [], depths: [], last: -1 }); } });
   const oi = cpu.onInt;
   cpu.onInt = (vec, c) => {
     const op = cpu.S[0] >>> 0;

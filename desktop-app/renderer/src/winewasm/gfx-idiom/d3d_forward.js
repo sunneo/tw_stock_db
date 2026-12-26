@@ -416,8 +416,20 @@ function createD3d(gl, stats) {
     else gl.texSubImage2D(gl.TEXTURE_2D, lv, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, decode(f, b, w, h, f === 40 || f === 41 ? new Uint32Array(mem, base + u[p + 10], 256) : null));
     stats.uploads++; stats.uploadPixels += w * h;
   }
+  const dims = (t, lv) => [Math.max(1, t.w >> lv), Math.max(1, t.h >> lv)];
   return {
     flush,
+    /** 即時存檔：g＝gl_state.js。頂點緩衝不存（客體記憶體還有一份，讀檔後照新的重傳） */
+    saveState(g) {
+      flush(); const tex = [...textures].map(([id, t]) => ({ id, w: t.w, h: t.h, levels: t.levels, signed: t.signed, data: Array.from({ length: t.levels }, (_, lv) => g.readTexture(t.t, lv, ...dims(t, lv), t.signed)) }));
+      return { st: st.slice(), opaque, tex };
+    },
+    loadState(d) {
+      pend = null; inn = 0; vn = 0; for (const t of textures.values()) gl.deleteTexture(t.t); textures.clear(); for (const b of vbos.values()) if (b.buf) gl.deleteBuffer(b.buf); vbos.clear();
+      st.set(d.st); opaque = d.opaque; stagesKey = null; key = null; prog = null; bound = ''; for (const k in ver) ver[k]++;
+      gl.activeTexture(gl.TEXTURE0); gl.bindSampler(0, null);
+      for (const x of d.tex) { const t = newTex(x.id, x.w, x.h, x.levels, x.signed); x.data.forEach((b, lv) => { const [w, h] = dims(t, lv); if (x.signed) gl.texSubImage2D(gl.TEXTURE_2D, lv, 0, 0, w, h, gl.RG, gl.BYTE, new Int8Array(b.slice().buffer)); else gl.texSubImage2D(gl.TEXTURE_2D, lv, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); }); }
+    },
     /** gl_forward 換到這裡（或換畫面緩衝）時呼叫 */
     enter(t) { cur = t; prog = null; bound = ''; dv.rs = 0; },
     leave() { flush(); for (let i = 0; i < 8; i++) gl.bindSampler(i, null); gl.activeTexture(gl.TEXTURE0); gl.stencilMask(255); gl.disable(gl.STENCIL_TEST); gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthRange(0, 1); gl.disable(gl.CULL_FACE); },

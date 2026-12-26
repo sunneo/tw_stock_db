@@ -4,11 +4,11 @@
 //   save(cpu, eip, opts) → 快照物件 { meta, pages, data, top, srv, graph, blobs }
 //   load(cpu, snap)      → 續跑位址
 //   toBytes(snap)／fromBytes(u8)  單一檔案
-// 還沒支援、遇到就拒絕：影片解碼中、OpenGL／Glide／Direct3D 已在顯示卡上建立資源（opts.blockers）。
+// 還沒支援、遇到就拒絕：影片解碼中、Glide 視窗開著（由各模組登記在 cpu.saveParts 的 check）。
 'use strict';
 const fs = require('fs');
 const { hostState } = require('./wsrv_host.js');
-const PAGE = 4096, VERSION = 1;
+const PAGE = 4096, VERSION = 4;
 
 // ---- 物件圖：保留共用身分（同一個佇列被好幾處引用，讀回後仍是同一個）----
 // 值：原始型別直接放；{ r:編號 } 節點、{ b } BigInt、{ x } 外部物件、{ f } 可重建的函式、{ n } 特殊數值。不認得的函式或類別實例直接報錯並指出路徑。
@@ -88,21 +88,36 @@ function normalize(cpu) {
 }
 const externalsOf = (unix) => { const m = new Map([[unix.srv, 'srv'], [unix.ctx, 'ctx'], [unix, 'unix']]); (unix.overlays || []).forEach((o) => m.set(o, 'ov:' + o.mount)); return m; };
 
+// 宿主加速（用原生碼代替客體函式的登記表）：存位址與種類，讀檔時依指紋重新登記。執行中的函式是閉包，不能直接存
+const accelList = (cpu) => (cpu.accel ? [...cpu.accel.map].map(([eip, h]) => ({ eip, name: h.name, kind: h.kind || null })) : []);
+function accelRestore(cpu, list) {
+  const X = require('../x86_subset.js'); cpu.accel = null;
+  for (const a of [...list].sort((x, y) => (x.kind === 'strcmp') - (y.kind === 'strcmp'))) {   // strcmp 要最後登記：它的 run 會把別種交給前一層，反過來不會
+    if (a.kind === 'strcmp') X.installStringCompare(cpu, a.eip, a.name);
+    else if (a.kind === 'loop') X.installAlphaLoop(cpu, a.eip - X.ALPHA_LOOP.loopRva);
+    else X.installAccel(cpu, { base: 0, sizeOfImage: Infinity, exports: { [a.name]: a.eip } }, [a.name]);
+  }
+  if (accelList(cpu).length !== list.length) throw new Error('宿主加速項目沒有全部登記回來');
+}
+
 function save(cpu, eip, opts = {}) {
   const why = cpu.saveReady && cpu.saveReady(); if (why) throw new Error('現在不能存檔：' + why);
-  for (const b of cpu.saveBlockers || []) { const w = b(); if (w) throw new Error('現在不能存檔：' + w); }
+  const parts = cpu.saveParts || [];   // 各模組（顯示卡、影片）自己登記的 { name, check?, save, ready?, load }
+  for (const p of parts) { const w = p.check && p.check(); if (w) throw new Error('現在不能存檔：' + w); }
   const unix = cpu.wineHost(), v = globalThis.__wineVclock;
   if (opts.normalize !== false) normalize(cpu);
   const time = v ? { v: v.get() } : { d: Date.now(), p: performance.now() };
   if (cpu.S[67] !== 1) cpu.fpuMirrorOut();
+  const partData = {}; for (const p of parts) { const d = p.save(); if (d) partData[p.name] = d; }   // 要在取客體記憶體之前：顯示卡上的畫面會先寫回去
   const root = {
+    parts: partData,
     unix: pick(unix, UNIX), srv: pick(unix.srv, WSRV), ctx: pick(unix.ctx, WSRV), gui: unix.guiState.get(), libcSrv: unix.srv.libcState.get(), libcCtx: unix.ctx.libcState.get(),
     host: hostState.get(), fs: fs.__state.get(), run: cpu.runState.get(), smcPages: cpu.smcPages, smcRo: cpu.smcProt && cpu.smcProt.ro,
     overlays: (unix.overlays || []).map((o) => ({ mount: o.mount, whiteouts: o.whiteouts, patches: o.patches })),
   };
   const g = encode(root, externalsOf(unix)), sp = unix.u.__stack_pointer;
   return {
-    meta: { version: VERSION, eip: eip >>> 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: cpu.accel ? cpu.accel.map.size : 0 },
+    meta: { version: VERSION, eip: eip >>> 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
     guest: grab(cpu.buf, ranges(cpu, unix)), srv: grab(unix.srv.mem.buffer, [[0, unix.srv.mem.buffer.byteLength / PAGE]]),
     top: new Uint8Array(cpu.buf, cpu.cacheBase, cpu.memBytes - cpu.cacheBase).slice(), graph: { root: g.root, nodes: g.nodes }, blobs: g.blobs,
   };
@@ -116,6 +131,8 @@ function load(cpu, snap) {
   const ext = new Map([...externalsOf(unix)].map(([o, n]) => [n, o]));
   const s = decode({ root: snap.graph.root, nodes: snap.graph.nodes, blobs: snap.blobs }, (v) => (v.x ? ext.get(v.x) : /^captureOut:/.test(v.f) ? unix.captureOut(+v.f.slice(11)) : undefined));   // 先解完，格式有誤就在改動任何東西之前停
   for (const o of s.overlays) if (!ext.has('ov:' + o.mount)) throw new Error('存檔需要的資料夾沒有掛上：' + o.mount);
+  const parts = cpu.saveParts || []; for (const k of Object.keys(s.parts)) if (!parts.some((p) => p.name === k)) throw new Error('存檔需要的模組沒有掛上：' + k);
+  for (const p of parts) if (p.ready) p.ready(s.parts[p.name]);
   const u8 = new Uint8Array(cpu.buf); for (const [a, b] of ranges(cpu, unix)) u8.fill(0, a * PAGE, b * PAGE);   // 現在用到、存檔時沒有的頁也要歸零
   drop(cpu.buf, snap.guest); u8.set(snap.top, m.cacheBase);
   const sm = unix.srv.mem; if (sm.buffer.byteLength < m.srvBytes) sm.grow((m.srvBytes - sm.buffer.byteLength) / 65536);
@@ -125,6 +142,8 @@ function load(cpu, snap) {
   hostState.set(s.host); fs.__state.set(s.fs); cpu.runState.set(s.run);
   for (const o of s.overlays) { const t = ext.get('ov:' + o.mount); t.whiteouts = o.whiteouts; t.patches = o.patches; }
   cpu.smcPages = s.smcPages; if (cpu.smcProt && s.smcRo) { cpu.smcProt.ro.set(s.smcRo); cpu.smcProt.epoch++; }
+  for (const p of parts) p.load(s.parts[p.name]);
+  accelRestore(cpu, m.accel);
   cpu.fpu = null; cpu._mirrorSnap = null; cpu.fpuMirrorIn(); normalize(cpu);
   if (m.time.v !== undefined) { if (!globalThis.__wineVclock) throw new Error('這份存檔用虛擬時鐘做的'); globalThis.__wineVclock.set(m.time.v); } else shiftClock(m.time.d, m.time.p);
   return m.eip;
@@ -144,4 +163,4 @@ function fromBytes(b) {
   const secs = h.lens.map((l) => { const x = b.slice(at, at + l); at += l; return x; }), u32 = (x) => new Uint32Array(Uint8Array.from(x).buffer);
   return { meta: h.meta, graph: h.graph, guest: { pages: u32(secs[0]), data: secs[1] }, srv: { pages: u32(secs[2]), data: secs[3] }, top: secs[4], blobs: secs.slice(5) };
 }
-module.exports = { save, load, toBytes, fromBytes, encode, decode, ranges };
+module.exports = { save, load, toBytes, fromBytes, encode, decode, ranges, accelList, accelRestore };

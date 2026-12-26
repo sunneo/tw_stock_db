@@ -456,6 +456,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     : opts.nativeScreen !== undefined ? (opts.nativeScreen === true ? 'createwindow' : opts.nativeScreen)
     : (opts.screen ? 'createwindow' : null);
   let nativeScreenDone = false, coopState = null;
+  let lastYield = 0;   // 主迴圈上次讓出（並推進伺服端時間）的時間；放在這裡是因為存檔要帶著它，否則讀檔後時鐘倒退，伺服端時間會停一段
   const maybeNativeScreen = (num, c) => {
     if (nativeScreenDone) return;
     const mode = nativeScreenMode;
@@ -788,9 +789,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 可存檔點檢查（DESIGN.wine-savestate.md）：只在要求存檔或量測時呼叫，平時不跑。呼叫者要在最外層切片返回之後才問。回 null＝可存，否則回原因。
     cpu.wineHost = () => unix; cpu.sysName = (n) => sys && sys.byNum.get(n);   // 錄製工具（call_rec.js）用
     cpu.runState = {   // 即時存檔（savestate.js）用：本函式閉包裡的狀態。dropCaches＝只影響快慢的快取，存檔與讀檔兩邊都要清，之後的執行才會一致
-      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, coop: coopState && coopState.get() }),
+      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield, coop: coopState && coopState.get() }),
       set(s) {
-        ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick } = s);
+        ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield } = s);
         for (const [a, b] of [[cdromHandles, s.cdromHandles], [crtAccelDone, s.crtAccelDone]]) { a.clear(); for (const v of b) a.add(v); }
         if (coopState && s.coop) coopState.set(s.coop); pendingDispatch = null; cbActive = null;
       },
@@ -1280,7 +1281,6 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 因此切片執行（每切片 INPUT_SLICE 個指令，固定大小，結果可重現）；每個切片之後送出腳本的下一個事件。
       // 即時輸入用小切片、按時間讓出：閒置程式每次醒來只跑少量指令，固定大切片要累積很多次才讓得出事件迴圈（輸入因此延遲數十秒）
       const slice = +(opts.inputSlice || process.env.INPUT_SLICE || (opts.live ? 500 : 20000));
-      let lastYield = 0;
       const yielder = makeYielder(process.env.WINE_YIELD_MC !== '0');
       // SPINLOG=<ms>：卡住時的取樣器（除錯用，預設關閉）。每 <ms> 印一次最後切片的客體 eip、所在模組，以及堆疊上落在模組內的返回位址（呼叫鏈）。
       let lastR = null, nSlice = 0, spinTimer = null;
@@ -1306,11 +1306,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' '));
       // 主控台類型的程式（沒有即時輸入）：也要分段跑，隔 10 毫秒推進一次伺服端時間；一口氣跑到底的話 GetTickCount 整場都是 0，
       // 靠它計時或限時的程式（例如 d3d8test 的 12 秒上限）永遠等不到時間到
-      let ev = entry, last = 0;
+      let ev = entry;
       for (;;) {
         const r = cpu.runSlice(ev, 20000); if (r.reason === 'halt') break;
         if (r.reason === 'stopped') throw new Error('guest stopped by request at eip 0x' + (r.eip >>> 0).toString(16));
-        ev = r.eip; const now = Date.now(); if (unix && now - last >= 10) { last = now; unix.srv.poll(); }
+        ev = r.eip; const now = Date.now(); if (unix && now - lastYield >= 10) { lastYield = now; unix.srv.poll(); }
       }
     }
   } catch (e) {

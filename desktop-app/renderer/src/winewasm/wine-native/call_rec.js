@@ -10,6 +10,7 @@
 // 記憶體變動用「影子」比對：每次切換掃一遍已使用的頁（mem:'diff'）；mem:'none' 只記呼叫，成本小，不能重播。
 'use strict';
 const E = require('../wasm_emit.js');
+const { accelList, accelRestore } = require('./savestate.js');
 const MAGIC = 'WREC1\n';
 const EV = { ENTER: 1, TRAP: 2, END: 3 };
 const NS = 121;                         // 存狀態區 0..120
@@ -113,6 +114,7 @@ class Buf {   // 可長大的小端位元組緩衝
 
 // start(cpu, opts) → { stop() }。要在可存檔點呼叫（最外層切片剛返回，eip＝下一次的續跑位址）。
 //   mem 'diff'（預設，可重播）｜'none'；ranges(cpu)；zone；yieldMs：主執行緒每隔多久在系統呼叫返回處讓出一次
+//   tick：每次最外層切片返回後呼叫，要停就在裡面 stop()
 //   maxTraps：錄滿就不再記（stats.full＝true，呼叫者見到就該 stop）；names：呼叫編號 → 名稱
 function start(cpu, opts = {}) {
   if (cpu.callRec) throw new Error('已在錄製');
@@ -130,7 +132,7 @@ function start(cpu, opts = {}) {
   const meta = {
     version: 1, mem: diff ? 'diff' : 'none', memBytes: cpu.memBytes, cacheEntries: cpu.cacheEntries, stackFloor: cpu.stackFloor, pageProt: cpu.pageProt,
     ranges: diff ? sh.ranges() : null, instr0: instrCount(cpu), countInstr: !!cpu.countJitInstr,
-    smcPages: [...(cpu.smcPages || [])], accel: cpu.accel ? [...cpu.accel.map].map(([eip, h]) => ({ eip, name: h.name, kind: h.kind || null })) : [], names: {},
+    smcPages: [...(cpu.smcPages || [])], accel: accelList(cpu), names: {},
   };
   const prot = diff ? Buffer.from(cpu.prot) : Buffer.alloc(0), ro = diff && cpu.smcProt ? Buffer.from(cpu.smcProt.ro) : Buffer.alloc(0);
 
@@ -171,6 +173,7 @@ function start(cpu, opts = {}) {
       const halt = r.reason === 'halt'; stats.ends++; if (!halt) stats.preempts++;
       depth++; leave(EV.END, halt ? 0 : 1, r.eip); depth--;
     }
+    if (!depth && opts.tick) opts.tick();   // 最外層：呼叫者可以在這裡 stop()
     return r;
   };
   cpu.onInt = (vec, c) => {
@@ -272,12 +275,7 @@ function createReplay(X, rec, opts = {}) {
   rec.pageList.forEach((p, n) => u8.set(rec.pages.subarray(n * 4096, n * 4096 + 4096), p * 4096));
   cpu.prot.set(rec.prot); if (meta.smcPages.length) cpu.smcPages = new Set(meta.smcPages);
   if (rec.ro.length) cpu.smcProt = { buf: memory.buffer, epoch: 1, ro: Uint8Array.from(rec.ro) };
-  for (const a of meta.accel) {
-    if (a.kind === 'strcmp') X.installStringCompare(cpu, a.eip, a.name);
-    else if (a.kind === 'loop') X.installAlphaLoop(cpu, a.eip - X.ALPHA_LOOP.loopRva);
-    else X.installAccel(cpu, { base: 0, sizeOfImage: 0, exports: { [a.name]: a.eip } }, [a.name]);
-  }
-  if ((cpu.accel ? cpu.accel.map.size : 0) !== meta.accel.length) throw new Error('宿主加速項目沒有全部登記回來');
+  accelRestore(cpu, meta.accel);
   if (verify) { sh = new Shadow(memory, opts.zone || [0x40000000, 0x60000000], () => opts.ranges || coverRanges(rec, events)); sh.sync(null); }
   return {
     cpu, res,

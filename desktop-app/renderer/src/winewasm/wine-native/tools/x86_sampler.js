@@ -134,22 +134,35 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     }
     stEips++; if (stFrames.length < (STATE.frames || 300)) return r;
     const seg = { frames: stFrames, slices: stEips, eip: r.eip >>> 0, digest: stDigest(cpu, SS, unix) }; stFrames = null;
+    if (STATE.diff) {   // 逐位元組找出兩段最後狀態不同的地方
+      const now = { g: new Uint8Array(cpu.buf, 0, cpu.cacheBase), s: new Uint8Array(unix.srv.mem.buffer, 0, unix.srv.heapTop), r: new Uint8Array(cpu.buf, cpu.stateBase, 118 * 4), list: SS.ranges(cpu, unix) };
+      if (stateInfo.phase === 'A') stateInfo.snapA = { list: now.list, g: now.list.map(([a, b]) => now.g.slice(a * 4096, b * 4096)), s: now.s.slice(), r: now.r.slice() };
+      else {
+        const A = stateInfo.snapA, out = [], cmp = (tag, x, y, base) => { for (let i = 0; i < Math.max(x.length, y.length) && out.length < 60; i++) if (x[i] !== y[i]) { let e = i; while (e + 1 < x.length && e - i < 64 && (x[e + 1] !== y[e + 1] || x[e + 2] !== y[e + 2])) e++; out.push(tag + ' 0x' + (base + i).toString(16) + ' A=' + Buffer.from(x.subarray(i, i + 12)).toString('hex') + ' B=' + Buffer.from(y.subarray(i, i + 12)).toString('hex') + ' 長' + (e - i + 1)); i = e; } };
+        if (JSON.stringify(A.list) !== JSON.stringify(now.list)) out.push('範圍不同 ' + JSON.stringify(A.list) + ' ' + JSON.stringify(now.list));
+        A.list.forEach(([a, b], k) => cmp('客體', A.g[k], now.g.subarray(a * 4096, b * 4096), a * 4096)); cmp('伺服端', A.s, now.s, 0); cmp('暫存器', A.r, now.r, 0); stateInfo.diffs = out;
+      }
+      if (stateInfo.phase === 'B') delete stateInfo.snapA;
+    }
     if (stateInfo.phase === 'A') {
       stateInfo.expect = seg; const t = T(), bytes = SS.toBytes(stateInfo.snap); stateInfo.fileMB = +(bytes.length / 1048576).toFixed(1);
       if (STATE.save) { fs.writeFileSync(STATE.save, bytes); fs.writeFileSync(STATE.save + '.json', JSON.stringify(seg)); } stateInfo.packMs = Math.round(T() - t);
       const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, SS.fromBytes(bytes)) }); stateInfo.loadMs = Math.round(T() - t1); delete stateInfo.snap; stateInfo.phase = 'B'; stFrames = []; stEips = 0; return r;
     }
     const a = stateInfo.expect, b = seg; let k = 0; while (k < a.frames.length && a.frames[k] === b.frames[k]) k++;
-    Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
+    Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, matchAny: b.frames.filter((x) => a.frames.includes(x)).length, around: k < a.frames.length ? [a.frames.slice(k, k + 4), b.frames.slice(k, k + 4)] : undefined, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
     delete stateInfo.expect; console.error('STATE ' + JSON.stringify(stateInfo)); if (STATE.end !== false) finish('state'); return r;
   };
   // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
   // mem 'diff' 每次呼叫都掃記憶體，遊戲會慢很多：配合 SAMPLER_SLOWCLOCK=<同一秒>,<倍數> 讓客體時間跟著慢。SAMPLER_REC_END=1：寫完就結束整輪。
   const REC = process.env.SAMPLER_REC ? JSON.parse(process.env.SAMPLER_REC) : null; let recState = null, recInfo = null, recT0 = 0;
   const recTick = (cpu) => {
-    if (recInfo || !cpu.wineHost || at() < (REC.from || 0) || cpu.saveReady()) return;
+    if (recInfo || recState || !cpu.wineHost || at() < (REC.from || 0) || cpu.saveReady()) return;
     const CR = require('../call_rec.js');
-    if (!recState) { recT0 = performance.now(); recState = CR.start(cpu, { mem: REC.mem, maxTraps: REC.traps || 2000, yieldMs: REC.yieldMs, names: (n) => cpu.sysName(n) }); return; }
+    if (!recState) { recT0 = performance.now(); recState = CR.start(cpu, { mem: REC.mem, maxTraps: REC.traps || 2000, yieldMs: REC.yieldMs, names: (n) => cpu.sysName(n), tick: recStop }); }
+  };
+  const recStop = () => {
+    const CR = require('../call_rec.js');
     if (!recState.stats.full && performance.now() - recT0 < (REC.ms || 60000)) return;
     const buf = recState.stop(); fs.writeFileSync(REC.file, buf);
     recInfo = Object.assign({ file: REC.file, bytes: buf.length, endSec: +at().toFixed(2) }, CR.unpack(buf).meta.stats);
@@ -1243,7 +1256,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
-      rec: recInfo, state: stateInfo && Object.assign({}, stateInfo, { snap: undefined, expect: undefined }),
+      rec: recInfo, state: stateInfo && Object.assign({}, stateInfo, { snap: undefined, snapA: undefined, expect: undefined }),
       savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),

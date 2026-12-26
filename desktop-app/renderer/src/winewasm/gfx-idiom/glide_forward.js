@@ -918,6 +918,7 @@ function createGlideForward(glSource, opts) {
   }
   /** 產品端用：掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
   function attach(cpu) {
+    (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'glide', check: () => (G ? 'Glide 視窗開著（還不支援存檔）' : null), save: () => null, load() { if (G) throw new Error('讀檔：目前有 Glide 視窗開著'); } });
     install(cpu);
     const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
     if (rs) cpu.runSlice = (eip, budget) => { install(cpu); return rs(eip, budget); };

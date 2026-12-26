@@ -156,6 +156,7 @@ function createIndeoHost(source, notify) {
     };
   }
   function attach(cpu) {
+    (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'indeo', check: () => (streams.size ? '影片播放中' : null), save: () => null, load() { for (const s of streams.values()) s.close(); streams.clear(); } });
     install(cpu);
     const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
     if (rs) cpu.runSlice = (eip, budget) => { install(cpu); return rs(eip, budget); };

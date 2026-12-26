@@ -294,7 +294,7 @@ async function runConsole(msg, post) {
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
   // 換頁時直接把畫布交給頁面（與 ddraw 同一條 gui_bitmap 路），不讀回客體；WINE_GL_DIRECT=0 關閉。
   const glGate = createDirectGate(), glDirect = msg.env && String(msg.env.WINE_GL_DIRECT) === '0' ? null : {
-    busy: (hwnd) => !globalThis.__wineRasterPresent || glGate.busy(hwnd),
+    wins: glGate.wins, busy: (hwnd) => !globalThis.__wineRasterPresent || glGate.busy(hwnd),
     show: (canvas, r) => { if (globalThis.__wineForgetSurface) globalThis.__wineForgetSurface(r.hwnd); globalThis.__wineRasterPresent(canvas, r); },
   };
   const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')

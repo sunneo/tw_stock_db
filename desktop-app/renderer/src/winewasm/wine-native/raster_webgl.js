@@ -690,7 +690,19 @@ function createRenderer(opts) {
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
   function present() { if (lastColor) blitToCanvas(lastColor); }
 
-  const api = { draw, flush, ahead, present, presentSurface, clearColor, clearDepth, copy, blit, text, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
+  /* 即時存檔：畫面內容先讀回客體記憶體，只記有哪些表面在顯示卡上；讀檔後依記憶體重建（內容位元相同，深度也是 32 位元浮點） */
+  function saveState(buffer, base) {
+    flush(buffer, base); return { colors: [...colors.values()].map((s) => [s.addr, s.w, s.h, s.rowBytes, s.bpp]), depths: [...depths.values()].map((s) => [s.addr, s.w, s.h]), last: lastColor ? [...colors.values()].indexOf(lastColor) : -1 };
+  }
+  function loadState(buffer, base, d) {
+    submit(); for (const map of [colors, depths]) for (const [k, s] of [...map]) drop(map, k, s);
+    for (const t of byteTex.values()) gl.deleteTexture(t); byteTex.clear();
+    for (const [addr, w, h, pitch, bpp] of d.colors) colorSurface(buffer, base, addr, w, h, pitch, bpp);
+    for (const [addr, w, h] of d.depths) depthSurface(buffer, base, addr, w, h);
+    lastColor = [...colors.values()][d.last] || null;
+  }
+
+  const api = { saveState, loadState, draw, flush, ahead, present, presentSurface, clearColor, clearDepth, copy, blit, text, discard, submit, syncPx, stats, gl, mode, strict: false, finish() { submit(); const px = new Uint8Array(4); if (colors.size) { gl.bindFramebuffer(gl.FRAMEBUFFER, colors.values().next().value.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } else gl.finish(); } };
   return api;
 }
 
