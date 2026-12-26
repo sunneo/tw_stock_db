@@ -1,4 +1,5 @@
 'use strict';
+const { jsSame } = require('./mem_scan.js');
 /* ddraw 轉接層的三角形改由顯示卡（WebGL2）畫。頂點轉換、剔除、外框仍用 raster_host.js 的 collect()（與軟體同一套座標），
  * 貼圖取樣、混合、透明度測試在著色器用整數照軟體算式做；畫面與深度緩衝在顯示卡上，客體記憶體是另一份，兩邊用影子比對同步：
  *   畫之前：客體寫過的列上傳；flush()：顯示卡畫過的範圍讀回客體記憶體。
@@ -162,6 +163,21 @@ const GAMMA_FS = `#version 300 es
 precision highp float; uniform highp sampler2D uSrc; uniform highp sampler2D uLut; uniform int uSwap; out vec4 o;
 void main(){ vec3 c=texelFetch(uSrc,ivec2(int(gl_FragCoord.x),textureSize(uSrc,0).y-1-int(gl_FragCoord.y)),0).rgb; if(uSwap==1)c=c.bgr;
   ivec3 i=ivec3(c*255.0+0.5); o=vec4(texelFetch(uLut,ivec2(i.r,0),0).r,texelFetch(uLut,ivec2(i.g,0),0).g,texelFetch(uLut,ivec2(i.b,0),0).b,1.0); }`;
+
+/* 熱迴圈各自獨立成小函式：引擎退回最佳化版本時只重編自己，不會拖累整個 draw() */
+function decodeTexels(texel, out, kind, u16, u32, pitch, w, h) {
+  for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+    const c = texel(kind, u16, u32, ((y * pitch) >>> 1) + x, ((y * pitch) >>> 2) + x);
+    out[o] = c >>> 16; out[o + 1] = c >>> 8; out[o + 2] = c; out[o + 3] = c >>> 24;
+  }
+}
+function copyVerts(vf, vu, o, d) {
+  const n = d.nv, vx = d.vx, vc = d.vc, vs = d.vs;
+  for (let i = 0, v = 0; i < n; i++, o += 7, v += 5) {
+    vf[o] = vx[v]; vf[o + 1] = vx[v + 1]; vf[o + 2] = vx[v + 2]; vu[o + 3] = vc[i]; vu[o + 4] = vs[i]; vf[o + 5] = vx[v + 3]; vf[o + 6] = vx[v + 4];
+  }
+}
+function copyIndex(out, at, ti, n, first) { for (let i = 0; i < n; i++) out[at + i] = ti[i] + first; }
 
 function createRenderer(opts) {
   const host = opts.host || require('./raster_host.js');
@@ -499,20 +515,19 @@ function createRenderer(opts) {
     const key = addr + '/' + pitch + '/' + kind + '/' + w + '/' + h;
     let t = textures.get(key);
     const cur = new Uint32Array(mem.buffer, mem.byteOffset + addr, len >>> 2);
-    if (t) { const old = t.shadow; let i = 0; while (i < cur.length && cur[i] === old[i]) i++; if (i === cur.length) return t.tex; }
+    const sc = host.scan && host.scan() || null, ga = cur.byteOffset, bytes = cur.length * 4;   // 比對與副本優先放 wasm（mem_scan.js）
+    if (t) { if (t.at ? sc !== null && sc.same(ga, t.at, bytes) : jsSame(cur, t.shadow)) return t.tex; }
     else {
       submit();
-      if (textures.size >= 512) { const [k, v] = textures.entries().next().value; gl.deleteTexture(v.tex); textures.delete(k); }
-      t = { tex: makeTex(texFormat, w, h), shadow: new Uint32Array(len >>> 2) }; textures.set(key, t);
+      if (textures.size >= 512) { const [k, v] = textures.entries().next().value; gl.deleteTexture(v.tex); textures.delete(k); if (v.at) v.sc.free(v.at, v.bytes); }
+      const at = sc && sc.memory.buffer === mem.buffer ? sc.alloc(bytes) : 0;
+      t = { tex: makeTex(texFormat, w, h), sc, at, bytes, shadow: at ? null : new Uint32Array(cur.length) }; textures.set(key, t);
     }
     submit();
-    t.shadow.set(cur);
+    if (t.at) t.sc.copy(t.at, ga, bytes); else t.shadow.set(cur);
     const out = new Uint8Array(w * h * 4);
-    const u16 = new Uint16Array(t.shadow.buffer), u32 = t.shadow;
-    for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
-      const c = host.texel(kind, u16, u32, ((y * pitch) >>> 1) + x, ((y * pitch) >>> 2) + x);
-      out[o] = c >>> 16; out[o + 1] = c >>> 8; out[o + 2] = c; out[o + 3] = c >>> 24;
-    }
+    const v = t.at ? t.sc.view(t.at, bytes) : new Uint8Array(t.shadow.buffer);
+    decodeTexels(host.texel, out, kind, new Uint16Array(v.buffer, v.byteOffset, bytes >>> 1), new Uint32Array(v.buffer, v.byteOffset, bytes >>> 2), pitch, w, h);
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, fast.hwtex ? gl.RGBA : gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, out);
     stats.texUploads++; stats.texBytes += out.length;
@@ -556,10 +571,7 @@ function createRenderer(opts) {
     if (pend && (pv + d.nv > MAX_PEND_VERTS || opts.noMerge || !same(pend, want))) submit();
     pend = want;
     reserve(d.nv, d.nt * 3);
-    for (let i = 0, o = pv * 7, v = 0; i < d.nv; i++, o += 7, v += 5) {
-      vf[o] = d.vx[v]; vf[o + 1] = d.vx[v + 1]; vf[o + 2] = d.vx[v + 2]; vu[o + 3] = d.vc[i]; vu[o + 4] = d.vs[i]; vf[o + 5] = d.vx[v + 3]; vf[o + 6] = d.vx[v + 4];
-    }
-    for (let i = 0; i < d.nt * 3; i++) idata[pi + i] = d.ti[i] + pv;
+    copyVerts(vf, vu, pv * 7, d); copyIndex(idata, pi, d.ti, d.nt * 3, pv);
     pv += d.nv; pi += d.nt * 3;
     const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
     c.gpu = union(c.gpu, cx0, cy0, cx1, cy1);

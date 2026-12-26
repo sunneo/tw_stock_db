@@ -62,7 +62,7 @@ function draw(buffer, base, paramPtr) {
 }
 
 /* 像素迴圈優先用 WebAssembly 向量核心（tools/raster-kernel）；不支援或記憶體不是 WebAssembly.Memory 時用下面的 tri()，兩者結果逐位元組相同 */
-let kernel = null;
+let kernel = null, scan = null;   // scan＝mem_scan.js（貼圖有沒有變）
 function useKernel(memory) {
   kernel = null;
   try { if (memory) kernel = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(require('./raster_kernel.js')), (c) => c.charCodeAt(0))), { env: { memory } }).exports.tri; } catch (e) { stats.kernelError = String(e && e.message || e); }
@@ -411,7 +411,7 @@ function attach(cpu) {
   flag();
   if (cpu.faRasterWrapped || !cpu.onInt) return;
   cpu.faRasterWrapped = true;
-  if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) useKernel(cpu.memory);
+  if (cpu.memory && cpu.dv.buffer === cpu.memory.buffer && cpu.dv.byteOffset === 0) { useKernel(cpu.memory); scan = require('./mem_scan.js').forMemory(cpu.memory); }
   if (gpu === undefined) gpu = openGpu();
   // 畫面內容存檔時都在客體記憶體裡，所以存檔與讀檔的環境一邊有顯示卡、一邊沒有也能互通
   (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'raster', save: () => (gpu ? gpu.saveState(cpu.dv.buffer, cpu.dv.byteOffset) : null), load: (d) => { if (gpu) gpu.loadState(cpu.dv.buffer, cpu.dv.byteOffset, d || { colors: [], depths: [], last: -1 }); } });
@@ -458,4 +458,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); if (globalThis.__wineRasterTick) globalThis.__wineRasterTick(stats); return rs(eip, budget); };
 }
 
-module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, collect, texel, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, collect, texel, scan: () => scan, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };

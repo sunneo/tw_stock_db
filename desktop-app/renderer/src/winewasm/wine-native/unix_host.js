@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Wsrv, LIBC, HOST_ROOT } = require('./wsrv_host.js');
+const memScan = require('./mem_scan.js');
 
 const SERVER_PROTOCOL_VERSION = 855;   // server_protocol.h:6778
 const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
@@ -458,7 +459,7 @@ class UnixHost {
     // WINE_NO_GUI_REFLUSH=1 關閉（A/B）。bits 指標指向 win32u surface 記憶體，
     // 視窗存活期間有效；重讀前檢查範圍，失效就丟棄該筆不猜。
     const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0, guiLastHwnd = 0;
-    const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
+    const guiScan = memScan.forMemory(self.memory), guiHash = (u, off, len) => (guiScan && self.memory.buffer === u.buffer ? guiScan.hash(u.byteOffset + off, len) >>> 0 : memScan.jsHash(u, off, len));   // 每 0.3 秒掃整張表面，見 mem_scan.js
     const guiFlushStats = {};   // §2.182 diag: flush count/size per hwnd (which windows ever reach the host)
     globalThis.__wineGuiDiag = { flush: guiFlushStats, surfaces: {} };
     // r743 shim stats page reader: guest shims mirror draw/blit counters to
