@@ -96,3 +96,70 @@
 - 再點一下、點別處或按 Esc 收合；展開不可蓋住標題文字與最小化、最大化、關閉鈕，也不可觸發拖動視窗。
 - 手機寬度一律用下拉選單；每項觸控高度至少 40 像素；動畫約 0.15 秒，系統設定減少動態時不做動畫。
 - 存檔進行中，按鈕顯示進度並停用，完成後短暫顯示結果再復原。
+
+## 階段 1 盤點（2026-12-26，w24；讀程式得到，量測另列）
+
+### 可存檔點在哪裡
+`m0_run.js` 主迴圈的 `cpu.runSlice(ev, slice)` 以 `budget` 返回之後。那一刻：客體在區塊邊界，暫存器與浮點鏡像都在 `cpu.S`；沒有任何 wasm 或系統呼叫的框架；協作執行緒一律停在 `coopThreads` 的紀錄裡（切片結束或以陷阱重播），所以「協作執行緒都停好」自動成立。
+`cpu.saveReady()` 檢查其餘條件（回呼、待分派的例外、送到一半的請求、未收完的回覆），回 null 才可存；只在要求存檔時呼叫，平時不跑。
+存不了的時間只有：主執行緒在系統呼叫裡等待（`wsrv_host.js` `L.read` 的 `pipe_r` 迴圈、`select`）與視窗程序回呼裡。
+插入點：主迴圈 `ev = r.eip` 之後看一個旗標。即時模式每 500 道指令經過一次，旗標要併進既有的讓出判斷（每 20 毫秒一次），不要另加檢查。主控台程式走另一條迴圈（每片 20000 道），也要接。
+
+### 記憶體與全域變數
+| 狀態 | 位置 | 存法 | 讀回注意 |
+|---|---|---|---|
+| 客體記憶體 0x80400000 位元組，**Unix 端 wasm 共用同一塊** | `memory`（`m0_run.js`） | 掃 4 KB 頁，只存非全零頁 | 沒存到的頁要清成零；`memory` 物件不換 |
+| 處理器狀態區（暫存器、浮點鏡像）、頁權限表、返回快取 | 同一塊記憶體頂端（`stateBase`、`protBase`、`cacheBase`） | 隨頁存 | 返回快取存的是函式表索引，讀回後整區填 0xffffffff（同 `forkFrom`）；`S[13]`、燃料由 `runSlice` 自己設 |
+| `cpu.fpu`（80 位元浮點物件） | `x86_subset.js` | 存 cw、sw、tw 與 8 個 `{se, m, mant24, mStale}` | `_mirrorSnap` 設 null |
+| 伺服端記憶體 | `srv.mem`（會長大） | 全存 | 不夠大先 grow |
+| 可變全域變數 | 解析兩個 wasm 的 global 區段：Unix 端 14 個只有 `__stack_pointer` 可變且有匯出；伺服端 2 個只有堆疊指標可變、未匯出 | Unix 端存 `.value`；伺服端不用存（兩次呼叫之間必為初值） | wasm 重建後要重查 |
+| 間接函式表 | 兩個模組 | 不存（執行期不改） | |
+
+### 處理器物件（`x86_subset.js`）
+翻譯結果全部不存。讀回時清掉：`blocks`、`dcache`、`hits`、`deferUntil`、`compileCount`、`badEips`、串接與返回快取（走 `flushCache`）；`smcPages` 要存（決定區塊怎麼驗證）。`accel.map` 以客體位址登記：同行程讀回不動；換行程要存 `alphaState`、`crtAccelDone`、`strcmpDone` 並重新登記。`smcProt.ro` 要存、`epoch` 加一。
+
+### `m0_run.js` 閉包
+| 變數 | 處理 |
+|---|---|
+| 續跑位址 `ev`、`exitCode`、`nextAlloc`、`ntdll`／`sys`／`ntdllRange` | 存 `ev`；其餘換行程時由客體記憶體重建 |
+| `cbActive`、`pendingDispatch` | 可存檔點必為 null |
+| `propCache`、`propMemo`、`peekCacheArgs`／`Until`、`cursorCache`／`Until`、`w32uHandlers` | 不存，清空即可。但清空會改變之後的真查次數，**重現模式的對照輪也要在同一點清一次**，否則雜湊比較會有假差異 |
+| `cdromHandles`、`nativeScreenDone` | 存 |
+| `coopThreads`、`coopCursor`、`coopLast`、`coopMainInstr` | 全存；每筆含 `S, eip, tls, replyQ, waitQ, tid, teb, entry, id, start, arg, state, pendingYield, sleepUntil, lastReplay, retryMs, yields, slices, born, trapName, srvThread` |
+| `globalThis.__coopTrap`、`__mainLastSys`、`__lastName` | 不存（只在切片內或診斷用） |
+
+### `unix_host.js`（`UnixHost`）
+存：`replyQ`、`mainWaitQ`、`coopWaitQs`、`coopSrvThreads`、`mainSrvThread`、`coopSeen`、`coopKilled`、`coopExitCode`、`threadHandles`、`exitedTids`、`mainWait`、`handshook`、`serverStarted`、`srvFd`、`winClass`、`dialogOrder`、`dialogCount`、`lastDialog`。`pending`／`reqChunks` 在可存檔點必空。
+閉包變數（要加存取函式才拿得到）：`guiSurfaces`、`guiLastFlushAt`、`guiLastCheckAt`、`guiLastHwnd`。`ctx.__coopPthreadSeq`、`ctx.coopPending` 掛在 `ctx` 上，要存。
+
+### `wsrv_host.js`（`Wsrv`，兩份：`srv` 與 `ctx`）
+- 欄位：`heapTop`、`blocks`、`freeList`、`fds`、`nextFd`、`vcwd`、`errnoPtr`、`delivered`、`envPtr`、`tls`、`nextKey`、`tebValue`、`arena.used`、`symlinks`、`ovlInos`、`callScratch`、`lastReqCode`、`inputEvents`、`guiTid`、`__syncSkipped`／`__syncLast`／`__syncLastFull`／`__syncSinceFull`、`__cmpLastPtr`。
+- 檔案代號的種類：`host`（`hfd`）、`ovl`（`rel, size, pos, ino`，`ov` 換成掛載點名稱）、`dir`、`pipe_r`／`pipe_w`（佇列 `q`）、`capture`（`onData` 是函式，要以原代號重建，見 `c.onSendmsg`）、`req`、`srv`、`sock`、`audio`（未滿一筆的 `buf`）。
+- **共用身分**：同一個佇列物件同時被兩邊的 `fds`、`replyQ`、`mainWaitQ`、`coopWaitQs`、執行緒紀錄引用；`dup` 的代號共用同一物件。
+- 模組層：`hpos`（宿主代號 → 位置）、`SHARED_MAPS`（`w` 換成 'srv'／'ctx'，`shadow`／`shadowPtr` 要存，否則會多同步或漏同步）。
+- `LIBC(w)` 閉包：`curLocale`、`localeStr`、`dirs`、`files`（含 `chunk, cpos, clen, tmp`）、`ctypeB/Low/Up`、`realOffset`、`globalThis.__faVirtualCdrom.__play`。**`LIBC(w)` 在 `boot` 裡又各建一次，每次閉包不同**；狀態要掛到 `w` 上或登記最初那份。
+- 網路 1290–1545 行與 `selectImpl` 未逐行讀，未確認有沒有別的閉包狀態。
+
+### 檔案系統與覆蓋層
+- 記憶體檔案系統 `web/shims.js` 的 `files`、`dirs`、`fds`、`nextFd`、`nextIno`、`dirIno`：整份存。已刪除但仍開著的檔（伺服端的共用記憶體檔）只在 `fds` 裡，要連檔案物件一起存。
+- 覆蓋層：存掛載點、`whiteouts`、`patches`；內容（遊戲檔、DLL）不存，讀回時以相同來源重新掛載並核對大小。`MountProvider` 未逐行盤點。
+- `reg_journal.js` 的 `keys`：產品端永久保存用，讀回後要決定要不要回退（未定）。
+
+### 繪圖、聲音、影片
+| 模組 | 狀態 | 難度 |
+|---|---|---|
+| `raster_host.js` | 只有暫存緩衝與統計；像素都在客體記憶體 | 低 |
+| `raster_webgl.js` | `colors`、`depths`、`textures`、`fbos`、`programs`、`pend` | 中：存檔前送完 `pend`，把顏色與深度讀回客體（既有的 lazy 讀回），讀檔後全丟，由客體記憶體重建 |
+| `gl_forward.js` | `textures`、`targets`、`d3d`、`user`、`wins`、`all`／`next` | 中：貼圖來源是否都還在客體記憶體，未確認 |
+| `glide_forward.js` | `G`（狀態與貼圖記憶體）、`cache`、`batch`、`strip` | 中：`G` 是宿主端唯一一份，要整份存 |
+| `pcm_streams.js`、`pcm_bridge.js` | `streams`、`tails`、轉換器餘料 | 低：存或讓下一段聲音重開 |
+| `indeo_host.js` | `streams`（每條一個 wasm 解碼器） | 高：先規定播影片時不能存 |
+| `page_flow.js`、輸入環 `tail` | 頁面流量控制 | 不存，讀回後歸零 |
+
+### 時間
+絕對時間散在 `sleepUntil`、`lastReplay`、`guiLast*`、`__sync*`、伺服端記憶體裡的計時器、`KUSER`（含 0x00f00000 鏡像）、客體自己的變數。逐一平移不可行：讀回時改 Worker 的時鐘，讓 `Date.now`、`performance.now`、`process.hrtime.bigint` 都從存檔時刻接著走（量測工具的 `SAMPLER_VCLOCK` 已有替換時鐘的做法）。亂數 `L.getrandom` 用 `Math.random`，重現模式要換成有種子的。
+
+### 建議做法
+1. 不要手寫每種物件的序列化：把上面所有要存的物件放進**一個**根物件，用 `structuredClone` 一次複製，它會保留共用身分與 Map、Set、型別陣列；函式與類別實例（`ov`、`w`、`onData`）事先換成代號。寫檔用 Node 的 `v8.serialize`，語意相同；Worker 裡交給 IndexedDB。
+2. 讀回以「原物件就地改內容」為主（`Map.clear()` 再填、`Object.assign`），因為閉包握著舊物件。
+3. 先做同行程、立方體；在同一點存、跑 N 片、讀回、再跑 N 片，兩段的記憶體雜湊要相同。用虛擬時鐘與固定種子。

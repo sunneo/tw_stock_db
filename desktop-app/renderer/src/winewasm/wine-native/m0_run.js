@@ -785,6 +785,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     dbgOverlays = opts.overlays || [makeSystem32Overlay(), makeNlsOverlay(), ...(process.env.WINE_FONTS ? [makeFontOverlay()] : []), new Overlay(new TreeProvider(path.join(os.tmpdir(), 'm0')), '/work'),
       new Overlay(new TreeProvider(HE.nativeToHost(HE.INSTALL + '/lib/wine')), '/usr/lib/wine')];   // dll_dir：load_ntdll／load_apiset_dll 用的 <dll_dir>/i386-windows/*.dll
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
+    // 可存檔點檢查（DESIGN.wine-savestate.md）：只在要求存檔或量測時呼叫，平時不跑。呼叫者要在最外層切片返回之後才問。回 null＝可存，否則回原因。
+    cpu.saveReady = () => (cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
+      : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
+        : unix.replyQ && unix.replyQ.buf.length ? '回覆未收完' : null);
     if (globalThis.__winePhase) globalThis.__winePhase('unixLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     // 輸入注入（§2.23）：opts.input 或環境變數 INPUT（JSON 事件陣列）→ 伺服端的事件佇列
     if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); unix.srv.live = opts.live; }

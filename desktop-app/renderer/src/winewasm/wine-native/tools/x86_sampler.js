@@ -109,6 +109,27 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 取樣時段前後的分派計數差（chain* 需 SAMPLER_CHAIN_STATS=1）
   const profCounters = (cpu) => ({ jitCalls: cpu.stats.jitCalls || 0, chainHit: cpu.S[118] >>> 0, chainMiss: cpu.S[119] >>> 0, chainDeep: cpu.S[120] >>> 0,
     compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0, jitInstr: cpu.S[31] >>> 0 });
+  // SAMPLER_SAVEPTS=<起秒>（預設關）：可存檔點統計。可存檔點＝最外層切片以額度用完返回，且 cpu.saveReady()（m0_run.js）回 null：
+  // 沒有進行中的系統呼叫／回呼、協作執行緒不在執行、伺服端請求與回覆都已收完。記每秒次數、相鄰兩點的間隔、最長的 20 段與當時最後一個系統呼叫。
+  const savePts = process.env.SAMPLER_SAVEPTS === undefined ? null : (() => {
+    const from = +process.env.SAMPLER_SAVEPTS || 0, o = { from, n: 0, notReady: {}, longest: [], hist: {}, first: null, last: null };
+    let prev = null;
+    return { o, note(cpu, r) {
+      if (r.reason !== 'budget' || at() < from) return;
+      const why = cpu.saveReady ? cpu.saveReady() : 'cpu.saveReady 不存在（執行包太舊）';
+      if (why) { o.notReady[why] = (o.notReady[why] || 0) + 1; return; }
+      const t = at() * 1000; o.n++; if (o.first === null) o.first = +t.toFixed(1); o.last = +t.toFixed(1);
+      if (prev !== null) {
+        const g = t - prev, b = g < 1 ? '<1' : g < 5 ? '<5' : g < 20 ? '<20' : g < 50 ? '<50' : g < 100 ? '<100' : g < 250 ? '<250' : g < 1000 ? '<1000' : '>=1000';
+        o.hist[b] = (o.hist[b] || 0) + 1;
+        if (o.longest.length < 20 || g > o.longest[o.longest.length - 1].ms) {
+          o.longest.push({ ms: +g.toFixed(1), endSec: +(t / 1000).toFixed(2), sys: globalThis.__mainLastSys || null });
+          o.longest.sort((x, y) => y.ms - x.ms); if (o.longest.length > 20) o.longest.length = 20;
+        }
+      }
+      prev = at() * 1000;
+    } };
+  })();
   const SLICELOG_MS = +(process.env.SAMPLER_SLICELOG_MS || 0);
   const SLICELOG_FROM = +(process.env.SAMPLER_SLICELOG_FROM || 0), SLICELOG_MAX = +(process.env.SAMPLER_SLICELOG_MAX || 400);   // 只密集取某段時間
   const sliceLog = []; let sliceLogNext = 0;
@@ -443,6 +464,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         else { leaveSlice(); throw e; }
       }
       leaveSlice();
+      if (savePts && outer && r && !ended) savePts.note(cpu, r);
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
@@ -1169,6 +1191,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
+      savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, failedSamples, gui: timeline.filter((e) => e.k === 'win').length,

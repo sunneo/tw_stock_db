@@ -1,0 +1,61 @@
+# 交接：Wine 即時存檔與呼叫錄製
+
+## 1. 開場提示
+ROLE: worker
+LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
+THRESHOLD: 30%
+
+從本檔接續。整份讀完，含使用者原話與工作方式，照著做。以 worker 身分執行 `low-context-long-run` 技能：做下一個待辦、接受領導訊息；脈絡到門檻時寫下一份交接、提交推送，再送領導 `HANDOFF READY`。第一則回覆用一行確認讀過，以及開始哪一項。
+使用者的話：「我們重測的時間成本太大，先來試試wine的checkpoint跟api call dumps」「快轉這邊更像跳轉，就是整個記憶體dump跟暫存器狀態的讀寫」「以不影響效能的方式實現，能做到嗎」
+
+## 2. 概況
+- 目標：在瀏覽器 Worker 內的 32 位元 Wine 做出（甲）呼叫錄製並倒出、（乙）檢查點存檔與讀回，讓大戰不必每輪從開場跑 7～8 分鐘。
+- 分支 `claude/wine-savestate-9501f8`，工作目錄 `D:\Downloads\muse-wine-worker\.claude\worktrees\wine-d3d-webgl2-7a455c`。已併 `github/desktop-app`（93ec7c3e，v845）。
+- 已做：`cpu.saveReady()`（`m0_run.js`，平時不呼叫）；取樣器 `SAMPLER_SAVEPTS=<起秒>`，結果在 `result.json` 的 `savePoints`；宿主狀態盤點表（`DESIGN.wine-savestate.md`「階段 1 盤點」）。
+- 沒有部署任何東西，沒有開併入請求。
+
+## 3. 待辦（依序）
+1. 量測結果見第 8 節；缺的補跑，再量大戰一輪（只在程式穩了之後）。
+2. 併 w9 的停畫修正（`claude/wine-gpu-fs-w9-0eb5af` 的 `slice_cut.js`）。2026-12-26 13:00 時該分支上還沒有這個檔；`git fetch github` 後再看。**該分支另有未驗收的 C 槽與登錄檔保存提交，不要整支併**，先問領導要挑哪一筆。Glide 直接顯示那筆不要併。
+3. 呼叫錄製（甲）：在 `cpu.onInt` 外面包一層（取樣器的 `wrapSys` 是現成樣本），開始才包、停止就拆，沒開時零負擔。要錄：編號、參數、返回值、寫入的客體記憶體、客體指令數。注意：
+   - `onInt` 會巢狀（視窗程序回呼），紀錄要有深度；繪圖轉接層走 0xfa 陷阱，其他系統呼叫 0x2e，Unix 呼叫 0x2f。
+   - Unix 端與客體共用記憶體，它的堆積與全域變數也會變。寫入內容用「呼叫前後比對髒頁」最可靠，但全記憶體比對太慢；可先只比對已提交的區段，成本要量。
+   - `peek`、`prop`、`cursor` 的快取命中也在 `onInt` 裡，包在外面就會一起錄到。
+4. 翻譯碼內插入式錄製，進 `tcacheKey`；沒開時產生碼逐位元組相同要有測試。
+5. 簡單版檢查點、6. 完整版：做法與陷阱見設計文件「建議做法」。
+
+## 4. 工作方式
+- 回覆用繁體中文，句中不夾英文縮寫；結果寫前面；最後一行 `WALLS:`。`wrap_up` 只給摘要，不放問題或按鈕。
+- 沒在錄、沒在存時，熱路徑不可增加負擔。每步都提交並推到自己的分支；提交訊息結尾加 `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`。
+- 先用短的程式（立方體、WinQuake，單次一分鐘內），大戰只在關鍵驗收跑。慢的測試拆開並行，不要讓電腦過載。
+- 模擬要拿 `.wine-work/SIM.lock`，只放開自己的；計時用 `.wine-work/tools/sim_gate.py`，不計時加 `--no-idle`。每個數字寫明數的是什麼，沒量到寫「未量」。
+- 避開 06:00、11:30、13:35、18:00 的股市更新，絕不停止或修改它。
+- 絕不讀、不提交 `desktop-app/builtin-secrets.json`。原遊戲目錄唯讀；遊戲檔、存檔、錄製檔只放 `.wine-work/`，不提交、不上傳。不安裝套件，不刪 `node_modules`，只停自己開的行程。不開會跳到使用者桌面的視窗。
+- 不併主線、不發布、不重嵌 `floating-assistant.js`、不做介面按鈕；由領導決定。
+- 不要大範圍遞迴搜尋（版本庫、`.wine-work`、整顆磁碟）。
+
+## 5. 使用者原話（2026-12-26，經領導）
+- 「我們重測的時間成本太大，先來試試wine的checkpoint跟api call dumps」
+- 「我希望是做到模擬可以真實反映，就像錄製，甚至理想上最好是實現一個特別的wine是具備類似MAME的那種即時儲存的能力」
+- 「快轉這邊更像跳轉，就是整個記憶體dump跟暫存器狀態的讀寫」
+- 「以不影響效能的方式實現，能做到嗎」
+- 「比方說在jit翻譯的指令內插入要錄製的訊息，然後開始錄，再跑一下停止，然後就dump。以及一個是jit翻譯期間插入一個要checkpoint，像是makecontext/setjump，存下裡面狀態，包括texture, shaders，opened files，應該顯卡音效卡等要先存入如何init的seq，然後resume時就依序載入跟重新初始化」
+- 「但沒有人實現在wine，我希望這可以實現」
+
+領導給的任務順序與驗收（同日）：
+1. 可行性：立方體與 WinQuake 每秒可存檔點次數與最長間隔；程式穩了再量大戰；宿主狀態盤點成表。
+2. 呼叫錄製：開始、停止、倒出；離線可讀的格式與統計工具；再做翻譯碼插入式錄製，沒開時產生碼一個位元組都不能變，用測試證明。
+3. 簡單版檢查點：客體記憶體（只存用到的頁）、每條執行緒暫存器與浮點、兩塊宿主 wasm 記憶體；系統呼叫改餵錄製結果。驗收：同一點跑出的暫存器與記憶體雜湊和原本那輪一致。
+4. 完整版：立方體 → WinQuake → GLQuake → 大戰。驗收：讀回後固定時鐘跑 300 格，畫面雜湊和不中斷的對照輪逐格相同；換行程讀回也要過。
+
+## 6. 交接程序
+以 worker 身分執行 `low-context-long-run` 技能（ROLE、LEADER、THRESHOLD 同第 1 節），每次批次結束查脈絡用量，到 30% 就重寫本檔、提交、推送、送領導 `HANDOFF READY`。
+
+## 7. 陷阱與捷徑
+- 「兩塊宿主 wasm 記憶體」其實只有一塊是分開的：Unix 端 wasm 與客體**共用**同一塊，另一塊是伺服端 `srv.mem`。
+- 本機 node 太舊，用 electron 當 node：`ELECTRON_RUN_AS_NODE=1 "/d/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe"`。
+- 重建執行包：上面那個 electron 跑 `wine-native/tools/build_web_runtime.js D:/Downloads/muse-wine-worker/.wine-work/savestate/worker.js`。改了 `m0_run.js` 等執行期檔案要重建；取樣器本身不用。
+- 量可存檔點（在 `D:/Downloads/muse-wine-worker` 執行）：
+  `python .wine-work/tools/sim_gate.py --no-idle --name sp-cube --secs 60 -- bash .wine-work/savestate/savepts.sh cube cubes cube_3d.exe 40 10`（輸出名、遊戲資料夾、執行檔、秒、起算秒；結果在 `.wine-work/savestate/out/<輸出名>/`）。
+- 為了省脈絡：盤點表已寫好變數與位置，不必再整檔讀 `m0_run.js`、`unix_host.js`、`wsrv_host.js`；用 `grep -n` 跳到要改的地方。整檔讀一次約用掉 12 萬字元。
+- 撞牆紀錄：第一棒讀完全部宿主程式就用到 29% 脈絡，錄製還沒開始寫。
