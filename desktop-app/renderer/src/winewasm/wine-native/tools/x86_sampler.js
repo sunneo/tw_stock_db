@@ -135,7 +135,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
         const snap = SS.fromBytes(new Uint8Array(fs.readFileSync(STATE.load))); stateInfo.readMs = Math.round(T() - t); const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, snap) });
         stateInfo.loadMs = Math.round(T() - t1); stateInfo.expect = JSON.parse(fs.readFileSync(STATE.expect, 'utf8')); stateInfo.phase = 'B';
       } else {
-        const snap = SS.save(cpu, r.eip); stateInfo.saveMs = Math.round(T() - t); stateInfo.snap = snap; stateInfo.phase = 'A';
+        globalThis.__wineVclock.start(); const snap = SS.save(cpu, r.eip); stateInfo.saveMs = Math.round(T() - t); stateInfo.snap = snap; stateInfo.phase = 'A';
         Object.assign(stateInfo, { guestMB: +(snap.guest.data.length / 1048576).toFixed(1), srvMB: +(snap.srv.data.length / 1048576).toFixed(1), blobMB: +(snap.blobs.reduce((n, b) => n + b.length, 0) / 1048576).toFixed(1), nodes: snap.graph.nodes.length });
       }
       stFrames = []; stEips = 0; return r;
@@ -251,6 +251,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const wrapSys = (cpu) => {
     if (cpu.sysWrapped || !cpu.onInt) return;
     cpu.sysWrapped = true;
+    if (globalThis.__wineVclock) {   // 翻譯與宿主繪圖自己的計時不可推動虛擬時鐘：次數隨快取命中而變，同一段程式跑兩次時間就會不同
+      const V = globalThis.__wineVclock, hold = (f) => function (...a) { const v = V.get(); try { return f.apply(this, a); } finally { V.set(v); } };
+      cpu.tryCompile = hold(cpu.tryCompile); const inner = cpu.onInt, draw = hold(inner); cpu.onInt = (vec, c) => (vec === 0xfa ? draw : inner)(vec, c);
+    }
     const oi = cpu.onInt;
     cpu.onInt = (vec, c) => {
       const t = performance.now(), k = (cpu.S[0] >>> 0).toString(16);
@@ -758,11 +762,12 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     // 每查一次前進固定步長），取樣器自己仍用真實時間；供畫面一致性比對。
     const vstep = +(process.env.SAMPLER_VCLOCK || 0);
     if (vstep > 0) {
-      let vt = 1000; const tick = () => (vt += vstep);
+      // SAMPLER_VCLOCK_LATE=1：先走真時鐘，直到存檔或讀檔那一刻（__wineVclock.start／set）才換成虛擬時鐘並接續當下的讀數。長遊戲要照真實速度跑到場景時用
+      let vt = 1000, off = 1.7e12, on = !process.env.SAMPLER_VCLOCK_LATE; const rp = performance, tick = () => (on ? (vt += vstep) : rp.now());
       // 亂數也改成有種子的，和時鐘一起存讀（savestate.js）：同樣輸入就有同樣結果
       let seed = 0x2545f491; Math.random = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
-      globalThis.__wineVclock = { get: () => [vt, seed], set: ([a, b]) => { vt = a; seed = b; } };
-      const VDate = class extends Date { static now() { return Math.floor(tick()) + 1.7e12; } };
+      globalThis.__wineVclock = { get: () => [vt, seed, off, on], set: ([a, b, c, d]) => { vt = a; seed = b; off = c; on = d; }, start() { if (!on) { vt = rp.now(); off = Math.round(Date.now() - vt); on = true; } } };
+      const VDate = class extends Date { constructor(...a) { if (a.length || !on) super(...a); else super(Math.floor(vt + off)); } static now() { return on ? Math.floor(tick() + off) : Date.now(); } };
       const vperf = { now: tick, timeOrigin: 1.7e12 };
       vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
     } else if (process.env.SAMPLER_SLOWCLOCK) {
