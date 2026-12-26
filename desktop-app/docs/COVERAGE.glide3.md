@@ -1,6 +1,6 @@
 # Glide 3 介面涵蓋表
 
-由 `glide3x_shim.c` 的匯出產生。「已驗」＝`glide_test.exe` 呼叫到且 24 項像素檢查全過；函式清單依公開 Glide 3 SDK，本機沒有官方 `glide.h` 可核對。
+由 `glide3x_shim.c` 的匯出產生。「已驗」＝`glide_test.exe` 呼叫到且 27 項像素檢查全過；函式清單依公開 Glide 3 SDK，本機沒有官方 `glide.h` 可核對。
 合計 92 個：部分 11、已驗 35、空實作 20、已實作、未驗 26。
 
 

@@ -227,6 +227,11 @@ function createGlideForward(glSource, opts) {
 
   /* ---------------- 狀態 ---------------- */
   let G = null;
+  function gammaCurve(v) {
+    const t = new Uint8Array(256), e = 1 / (v > 0 ? v : 1);
+    for (let i = 0; i < 256; i++) t[i] = Math.round(Math.pow(i / 255, e) * 255);
+    return t;
+  }
   function newContext(w, h, cfmt, origin) {
     return {
       w, h, cfmt, origin,
@@ -234,7 +239,7 @@ function createGlideForward(glSource, opts) {
       tmu: [newTmu(), newTmu()],
       palette: new Uint32Array(256), palRow: 0, palRows: new Map(), palNext: 0,
       ncc: [new Uint8Array(112), new Uint8Array(112)], nccVer: [0, 0],
-      fog: new Uint8Array(64), gamma: null, gammaDirty: true,
+      fog: new Uint8Array(64), gamma: [1.3, 1.3, 1.3].map(gammaCurve), gammaDirty: true,   // 驅動的 grSstWinOpen 開窗就設 1.3，程式自己設定時整張取代
       dirty: true, sfront: 0, buf: null,
     };
   }
@@ -511,7 +516,7 @@ function createGlideForward(glSource, opts) {
     }
     out[o] = nx; out[o + 1] = ny; out[o + 2] = z; out[o + 3] = w;
     let r = 255, g = 255, b = 255, a = 255;
-    if (L[7] >= 0) { const c = color4(u[p + L[7]]); r = c[0] * 255; g = c[1] * 255; b = c[2] * 255; a = c[3] * 255; }
+    if (L[7] >= 0) { const c = u[p + L[7]]; a = c >>> 24; r = (c >>> 16) & 255; g = (c >>> 8) & 255; b = c & 255; }   // PARGB 固定是 ARGB，不受 grSstWinOpen 的顏色格式影響（Diablo II 開 RGBA）
     if (L[6] >= 0) { r = f[p + L[6]]; g = f[p + L[6] + 1]; b = f[p + L[6] + 2]; }
     if (L[5] >= 0) a = f[p + L[5]];
     out[o + 4] = r / 255; out[o + 5] = g / 255; out[o + 6] = b / 255; out[o + 7] = a / 255;
@@ -869,12 +874,7 @@ function createGlideForward(glSource, opts) {
           break;
         }
         case C.GAMMA: {
-          const g = [f[a], f[a + 1], f[a + 2]].map((v) => {
-            const t = new Uint8Array(256), e = 1 / (v > 0 ? v : 1);
-            for (let i = 0; i < 256; i++) t[i] = Math.round(Math.pow(i / 255, e) * 255);
-            return t;
-          });
-          G.gamma = g; G.gammaDirty = true;
+          G.gamma = [f[a], f[a + 1], f[a + 2]].map(gammaCurve); G.gammaDirty = true;
           break;
         }
         case C.LFBLOCK: lfbLock(dv, mem, u[a], u[a + 1], u[a + 2], u[a + 3], u[a + 4], u[a + 5]); G.dirty = true; break;

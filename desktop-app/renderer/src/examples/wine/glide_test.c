@@ -22,7 +22,7 @@ static void* mz(void*p,int n){ BYTE*b=p; while(n--)*b++=0; return p; }
 
 #define FNS(X) \
  X(void,grGlideInit,(void)) X(void,grGlideShutdown,(void)) X(void,grSstSelect,(int)) \
- X(DWORD,grSstWinOpen,(HWND,int,int,int,int,int,int)) X(BOOL,grSstWinClose,(DWORD)) \
+ X(void,guGammaCorrectionRGB,(float,float,float)) X(DWORD,grSstWinOpen,(HWND,int,int,int,int,int,int)) X(BOOL,grSstWinClose,(DWORD)) \
  X(DWORD,grGet,(DWORD,DWORD,long*)) X(const char*,grGetString,(DWORD)) X(void*,grGetProcAddress,(const char*)) \
  X(void,grVertexLayout,(DWORD,long,DWORD)) X(void,grBufferClear,(DWORD,DWORD,DWORD)) X(void,grBufferSwap,(DWORD)) \
  X(void,grDrawTriangle,(const void*,const void*,const void*)) X(void,grDrawVertexArray,(DWORD,DWORD,void*)) \
@@ -65,6 +65,15 @@ static void check(const char*name,int x,int y,int er,int eg,int eb){
   else { fails++; puts_("FAIL "); puts_(name); puts_(" got "); putn(r); puts_(","); putn(g); puts_(","); putn(b);
          puts_(" want "); putn(er); puts_(","); putn(eg); puts_(","); putn(eb); puts_("\n"); }
 }
+/* 畫面上實際顯示的顏色（伽瑪在顯示時才套，LFB 讀不到）：從視窗讀像素 */
+typedef HANDLE (__stdcall*FGetDC)(HWND); typedef int (__stdcall*FRelDC)(HWND,HANDLE); typedef DWORD (__stdcall*FGetPixel)(HANDLE,int,int);
+static void shown(const char*name,HWND w,int want){
+  FGetDC gdc=(FGetDC)GetProcAddress(LoadLibraryA("user32.dll"),"GetDC"); FRelDC rdc=(FRelDC)GetProcAddress(LoadLibraryA("user32.dll"),"ReleaseDC");
+  FGetPixel gp=(FGetPixel)GetProcAddress(LoadLibraryA("gdi32.dll"),"GetPixel"); HANDLE dc=gdc(w); DWORD c=gp(dc,300,200); int i,ok=1; rdc(w,dc);
+  for(i=0;i<3;i++){ int d=(int)((c>>(i*8))&255)-want; if(d<-2||d>2)ok=0; }
+  if(ok){ passes++; puts_("PASS "); } else { fails++; puts_("FAIL "); }
+  puts_(name); if(!ok){ puts_(" got "); putn((long)(c&255)); puts_(","); putn((long)((c>>8)&255)); puts_(","); putn((long)((c>>16)&255)); puts_(" want "); putn(want); } puts_("\n");
+}
 static BYTE tex8[64*64]; static WORD tex16[64*64]; static DWORD pal[256];
 
 static void textured(void){
@@ -83,6 +92,18 @@ void start(void){
   FNS(LOAD)
   hwnd=CreateWindowExA(0,"STATIC","GLIDE TEST",0x90000000,0,0,640,480,0,0,0,0);
   grGlideInit(); grSstSelect(0);
+  /* 0 顏色格式 RGBA（Diablo II 這樣開）：常數色與清除色照這個格式；頂點的 PARGB 固定是 ARGB */
+  ctx=grSstWinOpen(hwnd,7,0,2,0,2,1);
+  if(ctx){
+    grVertexLayout(0x01,0,1); grVertexLayout(0x03,8,1); grVertexLayout(0x30,12,1); grVertexLayout(0x40,16,1);
+    grBufferClear(0x203040ff,0,0xffff); check("rgba clear",5,5,0x20,0x30,0x40);
+    flat(); quad(20,20,40,40,0xffff4c4c,0,0,0,0); check("rgba vertex is argb",40,40,255,0x4c,0x4c);
+    grConstantColorValue(0x123456ff); grColorCombine(1,0,1,0,0); quad(80,20,40,40,0xffffffff,0,0,0,0); check("rgba constant",100,40,0x12,0x34,0x56);
+    /* 開窗後不設伽瑪：驅動預設 1.3，64 顯示成 88；程式設定時整張取代，不疊加 */
+    grBufferClear(0x404040ff,0,0xffff); grBufferSwap(1); pump(); /* 視窗第一次重畫底色會蓋掉，再換一頁 */ grBufferClear(0x404040ff,0,0xffff); grBufferSwap(1); shown("default gamma 1.3",hwnd,88);
+    guGammaCorrectionRGB(1.0f,1.0f,1.0f); grBufferClear(0x404040ff,0,0xffff); grBufferSwap(1); pump(); shown("gamma 1.0 replaces",hwnd,64);
+    grSstWinClose(ctx);
+  }
   ctx=grSstWinOpen(hwnd,7,0,0,0,2,1);
   if(!ctx){ puts_("FAIL grSstWinOpen (no host)\n"); ExitProcess(2); }
   puts_("renderer "); puts_(grGetString(0xa2)); puts_(" "); puts_(grGetString(0xa4)); puts_("\n");

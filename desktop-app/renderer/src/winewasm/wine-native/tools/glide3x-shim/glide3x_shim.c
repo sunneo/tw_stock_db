@@ -134,6 +134,7 @@ API(DWORD,grSstWinOpen)(HWND hwnd,int res,int refresh,int cfmt,int origin,int nc
   p=cmd(C_WINOPEN,7);
   p[0]=g_w;p[1]=g_h;p[2]=cfmt;p[3]=origin;p[4]=ncol;p[5]=naux;p[6]=refresh;
   if(flush()){ g_open=0; return 0; }          /* 宿主建不起繪圖環境 */
+  present();                                  /* 開窗後先貼一張黑底，不殘留視窗上一個畫面 */
   return 1;
 }
 API(BOOL,grSstWinClose)(DWORD ctx){ (void)ctx; if(!g_open)return 0; cmd(C_WINCLOSE,0); flush(); g_open=0; return 1; }
