@@ -82,7 +82,7 @@ async function page(C) {
     session.term.write = (t) => { w0(t); L.lines++; L.chars += String(t).length; xt.write(t); };
     new PerformanceObserver((l) => { for (const e of l.getEntries()) L.long.push([Math.round(e.startTime - T0), Math.round(e.duration)]); }).observe({ entryTypes: ['longtask'] });
     let due = performance.now() + 50; const tick = () => { const n = performance.now(); if (n - due > 20) L.lag.push([Math.round(n - T0), Math.round(n - due)]); due = n + 50; setTimeout(tick, 50); }; setTimeout(tick, 50);
-    const raf = () => { L.raf++; const s = Math.floor((performance.now() - T0) / 1000); (L.rafS = L.rafS || [])[s] = (L.rafS[s] || 0) + 1; requestAnimationFrame(raf); }; requestAnimationFrame(raf);
+    const raf = () => { L.raf++; (L.rafMs = L.rafMs || []).push(Math.round((performance.now() - T0) * 10) / 10); const s = Math.floor((performance.now() - T0) / 1000); (L.rafS = L.rafS || [])[s] = (L.rafS[s] || 0) + 1; requestAnimationFrame(raf); }; requestAnimationFrame(raf);
   }
   const W = window.Worker;
   window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
