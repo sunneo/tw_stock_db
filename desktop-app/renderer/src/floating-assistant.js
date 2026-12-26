@@ -163259,6 +163259,7 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiGate.flush(), guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
                     else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
                     else if (m.type === 'page_flow') { if (stall) stall.flow = m; (session.winePageFlow = session.winePageFlow || []).push(m); if (session.winePageFlow.length > 20) session.winePageFlow.shift(); }
+                    else if (m.type === 'gui_over') guiChain = (guiGate.flush(), guiChain).then(async () => { for (const h of [...guiWins.keys()]) await guiWindow({ hwnd: h, gone: true }); }).catch(() => { /* 結束時還會再關一次 */ });
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live: isGui };

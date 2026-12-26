@@ -8,4 +8,7 @@ const many = Array.from({ length: 500 }, (_, i) => ({ t: 'move', x: i, y: 0 }));
 assert.deepStrictEqual(run({}, [...many, { t: 'post' }]), ['move499', 'post']);
 assert.deepStrictEqual(run({}, [...many.slice(0, 3), { t: 'ldown' }, ...many.slice(3, 9), { t: 'lup' }, { t: 'key' }, many[9]]), ['move2', 'ldown', 'move8', 'lup', 'key', 'move9']);
 assert.strictEqual(run(undefined, many).length, 500);
+// 不必等客體來取訊息：一次全部送完；腳本輸入不受影響
+{ const h = new C(), got = []; h.setInput([many[0], many[1], { t: 'ldown' }, { t: 'post' }]); h.call = (c, e) => { got.push(e.t); return { status: 0 }; };
+  assert.strictEqual(h.feedLive(), 0); assert.strictEqual(got.length, 0); h.live = {}; assert.strictEqual(h.feedLive(), 3); assert.deepStrictEqual(got, ['move', 'ldown', 'post']); assert(!h.inputPending()); }
 console.log('live_input ok');

@@ -1311,9 +1311,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (typeof __wineCoopHook === 'function') __wineCoopHook(false, ran);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
         if (unix && cpu.stopPoint) ev = cpu.stopPoint(ev);   // 存檔點：切片停點與協作執行緒都處理完，之後要用的狀態都在 cpu.runState 裡
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
-        if (opts.live) { if (Date.now() - lastYield < yielder.sliceMs) continue; await yielder.yield(); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
+        if (opts.live) { if (Date.now() - lastYield < yielder.sliceMs) continue; await yielder.yield(); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); unix.srv.feedLive(); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息
-        // 注入不在這裡做：事件在客體送 get_message（unix_host.js）或 pipe 上閒置等待（wsrv_host.js pipe_r）時才送，確保視窗已存在
+        // 腳本輸入不在這裡送：事件在客體送 get_message（unix_host.js）或 pipe 上閒置等待（wsrv_host.js pipe_r）時才送，確保視窗已存在
       }
       yielder.close();
     } else { if (process.env.TEBDBG) console.log('TEB static', [0xbf8, 0xbfc, 0xc00].map((o) => '0x' + cpu.dv.getUint32(TEB + o, true).toString(16)).join(' '));

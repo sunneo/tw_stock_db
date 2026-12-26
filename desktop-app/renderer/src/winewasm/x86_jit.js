@@ -5903,6 +5903,7 @@
             if (ins.cc === -1) {
               if (tryStraighten(ins.target, depth, trace)) return;
               emit(op.i32_const(ins.target)); emit(op.local_set(CUR));
+              emit(op.br(1 + depth));   // 一定要跳回分派迴圈：二元樹分派沒有「往下落到下一個區塊」，漏了就整個離開模組再進來
             } else {
               // §2.321 superblock 熱方向拉直（jitEnable=superblock＋o.branchProfile，預設無
               // profile 時 byte-identical）：§2.320 分支方向計數顯示兩場景約 1/3 站點

@@ -656,6 +656,7 @@ async function runConsole(msg, post) {
     r = { exitCode: +m[1] };
   }
   stateSlots = null;
+  post({ type: 'gui_over' });   // 程式已結束：頁面先收視窗，後面的落盤與寫回不讓使用者等
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();

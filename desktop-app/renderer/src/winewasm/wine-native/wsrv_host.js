@@ -239,6 +239,9 @@ class Wsrv {
     if (this.inputDebug) console.log('INPUT', JSON.stringify(ev), 'status=' + r.status, 'reply.wait=' + new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getInt32(8, true));
     return true;
   }
+  // 即時輸入一到就全部交給伺服端。不能等客體來取：一直重畫的程式先看共用的佇列旗標，沒有新訊息就不送 get_message，最多隔 3 秒才問一次，
+  // 等它來問的話，滑鼠、按鍵、關閉視窗都會晚到最多 3 秒。送進去之後旗標會變，客體下一次 PeekMessage 就會來取
+  feedLive() { let n = 0; if (this.live) while (this.feedInput()) n++; return n; }
   call(reqCode, reqBytes, varBytes = null) {
     // §2.157：req/reply scratch 重用——舊版每請求 malloc 三塊且不 free（heap 一路長、
     // 還多一次零填 buf 配置複製）。單執行緒且 call 不重入時重用固定 scratch；
