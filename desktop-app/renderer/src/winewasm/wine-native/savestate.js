@@ -8,7 +8,7 @@
 'use strict';
 const fs = require('fs');
 const { hostState } = require('./wsrv_host.js');
-const PAGE = 4096, VERSION = 5;
+const PAGE = 4096, VERSION = 6;
 
 // ---- 物件圖：保留共用身分（同一個佇列被好幾處引用，讀回後仍是同一個）----
 // 值：原始型別直接放；{ r:編號 } 節點、{ b } BigInt、{ x } 外部物件、{ f } 可重建的函式、{ n } 特殊數值。不認得的函式或類別實例直接報錯並指出路徑。
@@ -121,7 +121,7 @@ function save(cpu, eip, opts = {}) {
   };
   const g = encode(root, externalsOf(unix)), sp = unix.u.__stack_pointer;
   return {
-    meta: { version: VERSION, eip: eip >>> 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
+    meta: { version: VERSION, eip: eip >>> 0, fip: cpu.fpu ? cpu.fpu.fip >>> 0 : 0, fdp: cpu.fpu ? cpu.fpu.fdp >>> 0 : 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
     guest: grab(cpu.buf, ranges(cpu, unix)), srv: grab(unix.srv.mem.buffer, [[0, unix.srv.mem.buffer.byteLength / PAGE]]),
     top: new Uint8Array(cpu.buf, cpu.cacheBase, cpu.memBytes - cpu.cacheBase).slice(), graph: { root: g.root, nodes: g.nodes }, blobs: g.blobs,
   };
@@ -148,7 +148,8 @@ function load(cpu, snap) {
   cpu.smcPages = s.smcPages; if (cpu.smcProt && s.smcRo) { cpu.smcProt.ro.set(s.smcRo); cpu.smcProt.epoch++; }
   for (const p of parts) p.load(s.parts[p.name]);
   accelRestore(cpu, m.accel);
-  cpu.fpu = null; cpu._mirrorSnap = null; cpu.fpuMirrorIn(); normalize(cpu);
+  cpu.fpu = null; cpu._mirrorSnap = null; cpu.fpuMirrorIn(); cpu.fpu.fip = m.fip; cpu.fpu.fdp = m.fdp;   // 這兩欄不在鏡像裡（fnstenv、fsave 會寫出）
+  normalize(cpu);
   if (m.time.v !== undefined) { if (!globalThis.__wineVclock) throw new Error('這份存檔用虛擬時鐘做的'); globalThis.__wineVclock.set(m.time.v); } else shiftClock(m.time.d, m.time.p);
   return m.eip;
 }

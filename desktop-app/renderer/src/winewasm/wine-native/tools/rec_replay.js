@@ -8,6 +8,7 @@
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const X = require('../../x86_subset.js'), J = require('../../x86_jit.js'), R = require('../call_rec.js'), GD = require('../guest_debug.js');
 const [, , file, act = 'verify', arg] = process.argv, rec = R.unpack(fs.readFileSync(file)), events = R.parseEvents(rec.events);
+if (!process.env.REC_COUNT) rec.meta.countInstr = false;   // 指令數會因逃脫重複計算而隨編譯時機變動，不能當走偏依據；要查才設 REC_COUNT=1
 const jit = (Jx = J) => ({ jit: true, threshold: 50, deferInstr: 250, deferThreshold: 500, jitFactory: Jx.makeFactory(), jitEnable: process.env.JIT_ENABLE || 'tiered,regpromo,lazyflags' });
 const setup = (cpu) => { cpu.opt = require('../../opt_registry.js').createRegistry(process.env.WINE_OPT); for (const id of ['op.search', 'op.guard_merge', 'op.x87_span']) cpu.opt.register({ id, kind: 'compute', site: 'loop', example: '-' }); };
 const make = (o) => { const p = R.createReplay(X, rec, Object.assign({ events }, o)); setup(p.cpu); return p; };
