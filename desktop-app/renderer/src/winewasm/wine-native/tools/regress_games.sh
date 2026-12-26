@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 遊戲回歸：每項跑完一定做健康檢查（run_health.js：還活著、沒有例外、沒有提早結束、最後仍有新畫面、忙碌時間合理），再比畫格序列。
-# 用法：WK=<執行器.js> bash regress_games.sh <標籤> <項目>...        項目：wq glq glqp glide cube7 cube8 cube9 dia ft
+# 用法：WK=<執行器.js> bash regress_games.sh <標籤> <項目>...        項目：wq glq glqp glide ddmode cube7 cube8 cube9 dia ft
 #   基準：先用舊執行器跑一次同樣項目（標籤例如 base），之後 BASE=base 會逐格比對雜湊；基準跑得比較短時，多出來的尾段不算差異。
 #   WINE_WORK＝工作目錄（預設主倉的 .wine-work，內有 assets、games、out）、ELECTRON＝electron 執行檔。每項各取一輪模擬鎖。
 H=$(cd "$(dirname "$0")" && pwd); W=${WINE_WORK:-D:/Downloads/muse-wine-worker/.wine-work}; E=${ELECTRON:-/d/Downloads/videos-嗨投資-desktop-app/desktop-app/node_modules/electron/dist/electron.exe}
@@ -11,7 +11,7 @@ need() { [ -e "$1" ] || { echo "缺檔，不執行：$1"; exit 2; }; }
 for f in "$H/run_health.js" "$H/cmp_frames.js" "$H/x86_sampler.js" "$H/page-run/main.js" "$H/../../gfx-idiom/gl-run/main.js" "$H/../../gfx-idiom/gl-run/page.html" "$E" "$W/assets"; do need "$f"; done
 for g in "$@"; do case $g in
   wq) need "$W/games/quake/WINQUAKE.EXE";; glq) need "$W/games/glquake-tick/GLQUAKE.EXE";; glqp) need "$W/games/glquake/GLQUAKE.EXE";; glide) need "$W/games/glide/glide_test.exe";;
-  cube[789]) need "$W/games/cubes/cube_d3d${g#cube}.exe";; dia) need "$W/games/diablo/diablo_s.exe";; ft) need "$W/games/ft/FT.exe";;
+  ddmode) need "$W/games/ddmode/ddraw_mode_test.exe";; cube[789]) need "$W/games/cubes/cube_d3d${g#cube}.exe";; dia) need "$W/games/diablo/diablo_s.exe";; ft) need "$W/games/ft/FT.exe";;
 esac; done
 samp() { ELECTRON_RUN_AS_NODE=1 timeout -k 10 $((SEC+90)) "$E" --max-old-space-size=4096 "$(m "$H/x86_sampler.js")" "$WK" "$W/assets" "$1" "$SEC" "$O/result.json" > "$O/log.txt" 2>&1 || echo "  行程結束碼 $?"; }
 glr() { : > "$O/log.txt"; FA_GL_LOG=$O/log.txt env -u ELECTRON_RUN_AS_NODE timeout -k 10 $((SEC+90)) "$E" "$(m "$H/../../gfx-idiom/gl-run")" "$WK" "$W/assets" "$1" "$SEC" "$O/result.json" > "$O/electron.txt" 2>&1 || echo "  行程結束碼 $?"; }
@@ -31,6 +31,8 @@ one() (
         timeout -k 10 $((SEC+90)) "$E" "$P" "$(m "$H/../../../../../..")" "$G/glquake" GLQUAKE.EXE "$O" "$SEC" "60,100,140,$((SEC-5))" "" > "$O/log.txt" 2>&1 || echo "  行程結束碼 $?";;
     glide) SEC=20;   # 測試程式開窗約 20 秒後自己正常結束（第 25 秒上下），時間要短於它
       export SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='glide3x=native' SAMPLER_APP_DIR=$G/glide; glr "$G/glide/glide_test.exe";;
+    ddmode) SEC=20; HO=--min-3d=0; export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native' SAMPLER_APP_DIR=$G/ddmode; glr "$G/ddmode/ddraw_mode_test.exe"   # 看標準輸出的 PASS／FAIL
+      node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).stdout||"";console.log(s);process.exit(/RESULT pass \d+ fail 0\b/.test(s)?0:1)' "$O/result.json"; exit;;
     cube7|cube8|cube9) SEC=25; [ $g = cube7 ] || { HO="--min-3d=100"; export FA_GL_FORWARD=1; }   # D3D8／D3D9 要真的由顯示卡畫（立體畫面數）
       export SAMPLER_SCREEN=1024x768 SAMPLER_SCRIPT='[]' SAMPLER_INPUT_SCRIPT='[]' WINEDLLOVERRIDES='ddraw=native;d3d8=native;d3d9=native' SAMPLER_APP_DIR=$G/cubes; glr "$G/cubes/cube_d3d${g#cube}.exe";;
     dia) SEC=40; export WINEDLLOVERRIDES='ddraw=native;dsound=native' WINE_COOP_PTHREAD=1 SAMPLER_APP_DIR=$G/diablo; samp "$G/diablo/diablo_s.exe";;

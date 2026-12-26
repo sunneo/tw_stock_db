@@ -465,6 +465,23 @@ static void fit_main_to_mode(DD*d){
   if(swp)swp(d->hwnd,0,0,0,(int)d->w,(int)d->h,0x0014); /* NOZORDER|NOACTIVATE */
 }
 
+/* 全螢幕獨占時切換模式，真的 Windows 會把視窗撐到整個螢幕；視窗比模式小就會把畫面縮小（Diablo II 選單 800x600 擠進 640x480，字缺筆畫）。
+ * 只撐大比模式小的視窗；撐過的視窗之後跟著模式走，回到 640x480 時一起縮回。本來就比模式大的視窗維持放大顯示。
+ * 上次切換之後大小變過的視窗（使用者拉過，或程式自己改過）不再動它。 */
+static void grow_main_to_mode(DD*d){
+  typedef int (WINAPI *PFN_SWP)(HWND,HWND,int,int,int,int,UINT);
+  static HWND seen,grown; static LONG cw,ch; void *u; PFN_SWP swp; RECT_ rc; LONG w,h;
+  if(!d->hwnd||(dg_coop&0x11)!=0x11||!d->w||!d->h)return;
+  rc.left=rc.top=rc.right=rc.bottom=0; if(!GetClientRect(d->hwnd,&rc))return;
+  w=rc.right-rc.left; h=rc.bottom-rc.top;
+  if(seen==d->hwnd&&(w!=cw||h!=ch))return;
+  seen=d->hwnd; cw=w; ch=h;
+  if(grown!=d->hwnd&&w>=(LONG)d->w&&h>=(LONG)d->h)return;
+  u=GetModuleHandleA("user32.dll"); swp=u?(PFN_SWP)GetProcAddress(u,"SetWindowPos"):0;
+  if(swp&&swp(d->hwnd,0,0,0,(int)d->w,(int)d->h,0x0014)){ grown=d->hwnd; /* NOZORDER|NOACTIVATE */
+    if(GetClientRect(d->hwnd,&rc)){ cw=rc.right-rc.left; ch=rc.bottom-rc.top; } }
+}
+
 static void present(Surface *s){
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
   dg_in_present=1;
@@ -876,8 +893,20 @@ static HRESULT WINAPI Pal_GetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
   if(base+n>256)n=256-base; pal_copy_swap((DWORD*)entries,p->entries+base,n); return DD_OK;
 }
 static HRESULT WINAPI Pal_Initialize(void*self,void*dd,DWORD f,void*e){(void)self;(void)dd;(void)f;(void)e;return DDERR_ALREADYINITIALIZED;}
+/* On a real 8-bit display a palette change recolours what is already on
+ * screen. Diablo II flips first and sets the new palette afterwards
+ * (D2DDraw.dll 6f8c835a Flip, 6f8c8388 SetEntries), so the picture just
+ * flipped would keep the previous screen's colours until the next flip,
+ * which can be seconds away while loading. Only flipping primaries: the
+ * others draw their dialogs with GDI on top of the picture, and showing
+ * it again would cover that text. */
+static void palette_changed(Palette*p){
+  Surface*s=g_dd?g_dd->primary:0;
+  if(s&&s->bpp==8&&s->attached&&s->pal==p&&!dg_in_present){ dg_represent++; present(s); }
+}
 static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*entries){ dg_setent_ptr=(DWORD)self;
-  Palette*p=self;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
+  Palette*p=self; DWORD old[256]; int same=1;(void)f; if(!entries)return DDERR_INVALIDPARAMS;
+  memcpy_(old,p->entries,sizeof(old));
   if(base+n>256)n=256-base; pal_copy_maybe_swap(p->entries+base,(DWORD*)entries,n,__builtin_return_address(0));
   if(g_dd)pal_copy_maybe_swap(g_dd->pal_entries+base,(DWORD*)entries,n,__builtin_return_address(0));
   { DWORD i,c=0; for(i=0;i<256;i++) if(p->entries[i])c++; dg_setent_nz=c; if(c>dg_setent_nz_max)dg_setent_nz_max=c; } pal_cache_update(p->entries); dg_setent++; dg_setent_caller=(DWORD)__builtin_return_address(0); lognum("Pal_SetEntries n=",n);
@@ -886,7 +915,9 @@ static HRESULT WINAPI Pal_SetEntries(void*self,DWORD f,DWORD base,DWORD n,void*e
    * (diablo209 present=17, hist fade to max=51), so re-present
    * the last surface through the new palette. */
   { DWORD i,rgbnz=0; for(i=0;i<256;i++) if(p->entries[i]&0xFFFFFF)rgbnz++;
-    if(rgbnz>=200&&dg_last_pal_max<200&&dg_last_surf&&!dg_in_present){ dg_represent++; present((Surface*)dg_last_surf); } }
+    if(rgbnz>=200&&dg_last_pal_max<200&&dg_last_surf&&!dg_in_present){ dg_represent++; present((Surface*)dg_last_surf); return DD_OK; }
+    for(i=0;i<256;i++) if((p->entries[i]^old[i])&0xFFFFFF){ same=0; break; } }
+  if(!same)palette_changed(p);
   return DD_OK;
 }
 static void *pal_vt[]={(void*)Pal_QI,(void*)Pal_AddRef,(void*)Pal_Release,
@@ -916,7 +947,8 @@ static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
-  if(--s->ref<=0){ gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
+  if(--s->ref<=0){ if(g_dd&&g_dd->primary==s)g_dd->primary=0; if(dg_last_surf==s)dg_last_surf=0;
+    gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
 /* ---- IDirectDrawGammaControl：表只在換頁顯示時套用，不改表面內容 ---- */
 #define GAMMA_SURF(p) ((Surface*)((BYTE*)(p)-__builtin_offsetof(Surface,gvt)))
 static HRESULT WINAPI Gam_QI(void*self,const void*iid,void**out){return Surf_QI(GAMMA_SURF(self),iid,out);}
@@ -1159,8 +1191,9 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
   fill_desc(s,desc); return DD_OK;
 }
 static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
-static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self;s->pal=pal;
-  ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n"); return DD_OK;}
+static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self; int other=pal&&s->pal!=pal; s->pal=pal;
+  ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n");
+  if(other&&g_dd&&s==g_dd->primary)palette_changed(pal); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
   lognum("Surf_Unlock caps=",(LONG)((Surface*)self)->caps);
   Surface*s=self;(void)rc; if(s->lockn)s->lockn--; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
@@ -2996,6 +3029,7 @@ static HRESULT WINAPI DD_SetCooperativeLevel(void*self,HWND hwnd,DWORD flags){
 static HRESULT WINAPI DD_SetDisplayMode(void*self,DWORD w,DWORD h,DWORD bpp){
   DD*d=self; d->w=w;d->h=h;d->bpp=bpp; dg_mode[0]=w;dg_mode[1]=h;dg_mode[2]=bpp;
   lognum("DD_SetDisplayMode w=",w);lognum("  h=",h);lognum("  bpp=",bpp);
+  grow_main_to_mode(d);
   return DD_OK;
 }
 static HRESULT WINAPI DD_WaitForVerticalBlank(void*self,DWORD flags,HANDLE ev){
