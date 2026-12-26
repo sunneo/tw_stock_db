@@ -7,7 +7,7 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const http = require('http'), fs = require('fs'), path = require('path');
 const [repo, game, exe, out, secs, shots, keys] = process.argv.slice(process.argv.findIndex((a) => /page-run$/.test(a.replace(/[\\/]+$/, ''))) + 1);
 const assets = process.env.ASSETS || 'D:/Downloads/muse-wine-worker/.wine-work/assets/wine';
-const CFG = { pmode: process.env.PRESENT || 'every', norec: process.env.NOREC === '1', termui: process.env.TERMUI === '1', args: process.env.PARGS ? JSON.parse(process.env.PARGS) : null, rw2: +(process.env.REC_W || 648), rh2: +(process.env.REC_H || 512), cmds: process.env.CMDS || '', stall: process.env.STALL ? process.env.STALL.split(':').map(Number) : null, repo, rw: process.env.RW === '1', xenv: process.env.XENV, src: path.join(repo, 'desktop-app/renderer/src/floating-assistant.js'), game, exe, secs: +secs, shots: String(shots).split(',').filter(Boolean).map(Number), keys: String(keys || '').split(',').filter(Boolean).map((s) => { const [t, k] = s.split(':'); return [+t, k]; }), cdrom: process.env.CDROM || '', audio: process.env.AUDIO || '', skip: (process.env.SKIP || '').split(',').filter(Boolean), workerSrc: process.env.WORKER_SRC || '', indeo: process.env.INDEO_LOCAL === '1', extraEnv: process.env.XENV ? JSON.parse(process.env.XENV) : null };
+const CFG = { state: (process.env.STATE || '').split(',').filter(Boolean).map((x) => { const [, op, t, name] = /^(\w+)@([\d.]+):(.+)$/.exec(x); return [op, +t, name]; }), pmode: process.env.PRESENT || 'every', norec: process.env.NOREC === '1', termui: process.env.TERMUI === '1', args: process.env.PARGS ? JSON.parse(process.env.PARGS) : null, rw2: +(process.env.REC_W || 648), rh2: +(process.env.REC_H || 512), cmds: process.env.CMDS || '', stall: process.env.STALL ? process.env.STALL.split(':').map(Number) : null, repo, rw: process.env.RW === '1', xenv: process.env.XENV, src: path.join(repo, 'desktop-app/renderer/src/floating-assistant.js'), game, exe, secs: +secs, shots: String(shots).split(',').filter(Boolean).map(Number), keys: String(keys || '').split(',').filter(Boolean).map((s) => { const [t, k] = s.split(':'); return [+t, k]; }), cdrom: process.env.CDROM || '', audio: process.env.AUDIO || '', skip: (process.env.SKIP || '').split(',').filter(Boolean), workerSrc: process.env.WORKER_SRC || '', indeo: process.env.INDEO_LOCAL === '1', extraEnv: process.env.XENV ? JSON.parse(process.env.XENV) : null };
 
 async function page(C) {
   const fs = require('fs'), path = require('path'), { ipcRenderer } = require('electron');
@@ -70,13 +70,17 @@ async function page(C) {
     const raf = () => { L.raf++; const s = Math.floor((performance.now() - T0) / 1000); (L.rafS = L.rafS || [])[s] = (L.rafS[s] || 0) + 1; requestAnimationFrame(raf); }; requestAnimationFrame(raf);
   }
   const W = window.Worker;
-  window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
+  window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { if (window.__stMsg) window.__stMsg(e); window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
         ev.msg = { keys: Object.keys(m), jit: m.jit, live: m.live, screen: m.screen, cwd: m.cwd, env: m.env, files: sum(m.files), cdromFiles: sum(m.cdromFiles), tracks: (m.cdromAudioTracks || []).length, inputSab: !!m.inputSab, sharedFiles: Object.values(m.files).every((x) => x.buffer instanceof SharedArrayBuffer) };   if (C.indeo) m.indeoBase = location.origin + '/indeo/'; if (C.extraEnv) m.env = Object.assign({}, m.env, C.extraEnv); } post(m); };
     w.addEventListener('message', (e) => { const t = e.data && e.data.type; if (t === 'gui_frame') mark('firstFrame'); if (t === 'end') ev.end = [at(), e.data.exitCode, e.data.error]; }); return w; };
   let done = false;
   const finish = async () => { if (done) return; done = true; ev.calls = calls; ev.ipcMs = Math.round(ipcMs); await stopRec(); ev.isolated = crossOriginIsolated; ev.ended = at(); ipcRenderer.send('done', ev); };
   for (const t of C.shots) setTimeout(() => { ipcRenderer.send('shot', t, canvas.toDataURL('image/png'), ev.presents); }, t * 1000);
   for (const [t, k0] of C.keys) setTimeout(() => { const [k, hold] = k0.split('*'); if (k.startsWith('click@')) { const [, x, y] = k.split('@').map(Number); const m = (kind) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x, y, button: 0 } })); m('move'); setTimeout(() => m('down'), 300); setTimeout(() => m('up'), 600); return; } queue.push(JSON.stringify({ event: 'key', value: { key: k, down: true } })); setTimeout(() => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: false } })), (+hold || 0.2) * 1000); }, t * 1000);
+  // STATE=save@20:a,load@35:a　狀態存檔：送要求、記下每一則回覆與前後的畫面（存檔前一張、讀檔後 0.5 秒一張）。關掉重開要用同一個 PORT（私有檔案系統跟著網址）
+  const stMsg = (e) => { const m = e.data; if (m && m.type === 'state') { (ev.state = ev.state || []).push([at(), m]); console.log('STATE ' + at() + ' ' + JSON.stringify(m)); if (m.op === 'load' && m.phase === 'done') setTimeout(() => ipcRenderer.send('shot', 'load-' + m.id, canvas.toDataURL('image/png'), ev.presents), 500); } };
+  C.state.forEach(([op, t, name], i) => setTimeout(() => { const w = window.__w; if (!w.__st) { w.__st = 1; } if (op === 'save') ipcRenderer.send('shot', 'save-' + i, canvas.toDataURL('image/png'), ev.presents); w.postMessage({ type: 'state', op, id: String(i), name }); }, t * 1000));
+  window.__stMsg = stMsg;
   setTimeout(finish, C.secs * 1000);
   if (C.cmds) { let off = 0; setInterval(() => { let t = ''; try { t = fs.readFileSync(C.cmds, 'utf8'); } catch (_) { return; } const ls = t.split('\n'); for (; off < ls.length - 1; off++) { const [c, ...a] = ls[off].trim().split(' '); const kd = (k, d) => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: d } })), ms = (kind, b) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x: +a[0], y: +a[1], button: b } }));
     if (c === 'key') { kd(a[0], true); setTimeout(() => kd(a[0], false), 200); } else if (c === 'click' || c === 'rclick') { const b = c === 'click' ? 0 : 2; ms('move'); setTimeout(() => ms('down', b), 300); setTimeout(() => ms('up', b), 550); } else if (c === 'shot') ipcRenderer.send('shot', a[0], canvas.toDataURL('image/png'), ev.presents); else if (c === 'rdump') window.__w.postMessage({ type: 'rdump', tag: a[0], ms: +(a[1] || 150) }); else if (c === 'end') finish(); else if (c === 'term') fs.writeFileSync(C.cmds + '.term', ev.term.map((x) => x[0] + '\t' + x[1]).join('\n')); } }, 250); }
@@ -91,7 +95,7 @@ async function page(C) {
 
 const PAGE = '<canvas id="s"></canvas><script>(' + page.toString() + ')(' + JSON.stringify(CFG) + ').catch((e) => require("electron").ipcRenderer.send("done", { fail: String(e && e.stack || e) }));</script>';
 app.commandLine.appendSwitch('disable-renderer-backgrounding'); app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.setPath('userData', path.join(out, 'udd'));
+app.setPath('userData', process.env.UDD || path.join(out, 'udd'));
 app.whenReady().then(() => { require('electron').session.defaultSession.webRequest.onCompleted((d) => { if (/githubusercontent/.test(d.url)) console.log('NET', d.statusCode, d.fromCache, d.url.slice(-60)); });
   fs.mkdirSync(out, { recursive: true });
   const H = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Resource-Policy': 'same-origin' };
@@ -103,7 +107,7 @@ app.whenReady().then(() => { require('electron').session.defaultSession.webReque
     if (!u.startsWith('/assets/') || !p.startsWith(path.resolve(assets)) || !fs.existsSync(p)) { r.writeHead(404, H); return r.end(); }
     r.writeHead(200, H); fs.createReadStream(p).pipe(r);
   });
-  srv.listen(0, '127.0.0.1', () => {
+  srv.listen(+(process.env.PORT || 0), '127.0.0.1', () => {
     const win = new BrowserWindow({ show: false, width: 1100, height: 850, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false, offscreen: CFG.termui } });   // 量頁面負擔時用離屏繪製：隱藏視窗每秒只給一兩次畫面更新，終端機幾乎不重畫，量不到真實負擔
     if (CFG.termui) win.webContents.setFrameRate(60);
     const mem = [], t0 = Date.now(), cpu = [];
@@ -113,7 +117,7 @@ app.whenReady().then(() => { require('electron').session.defaultSession.webReque
     ipcMain.on('video', (e, b) => { fs.writeFileSync(path.join(out, 'rec.webm'), b); console.log('video', b.length); });
     ipcMain.on('done', (e, ev) => { clearInterval(sample); ev.memPeakTotalMB = Math.max(0, ...mem.map((x) => x[1])); ev.memPeakRendererMB = Math.max(0, ...mem.map((x) => x[2])); ev.memEnd = mem[mem.length - 1]; ev.memCurve = mem; ev.cpu = cpu; fs.writeFileSync(path.join(out, 'ev.json'), JSON.stringify(ev, null, 1));
       console.log(JSON.stringify({ marks: ev.marks, calls: ev.calls, ipcMs: ev.ipcMs, streams: ev.streams, presents: ev.presents, msg: ev.msg, mem: [ev.memPeakRendererMB, ev.memPeakTotalMB], end: ev.end, fail: ev.fail })); app.exit(0); });
-    win.webContents.on('console-message', (e, l, m) => { if (/^COOP/.test(String(m))) fs.appendFileSync(path.join(out, 'coop.txt'), Date.now() % 1e6 + ' ' + m + '\n'); if (l >= 3) console.log('console', String(m).slice(0, 300)); });
+    win.webContents.on('console-message', (e, l, m) => { if (/^STATE /.test(String(m))) console.log(m); if (/^COOP/.test(String(m))) fs.appendFileSync(path.join(out, 'coop.txt'), Date.now() % 1e6 + ' ' + m + '\n'); if (l >= 3) console.log('console', String(m).slice(0, 300)); });
     win.loadURL('http://127.0.0.1:' + srv.address().port + '/');
   });
 });

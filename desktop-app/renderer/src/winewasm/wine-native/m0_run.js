@@ -1300,6 +1300,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         for (let k = 0; k < 96 && rets.length < 8; k++) { const w = cpu.dv.getUint32(sp + 4 * k, true) >>> 0; const d = describeAddr(mods, w); if (d !== "?") rets.push(d); }
         console.log("SPINLOG slices=" + nSlice + " reason=" + lastR.reason + " eip=0x" + eipv.toString(16) + " " + describeAddr(mods, eipv) + " esp=0x" + sp.toString(16) + " ret: " + rets.join(" <- "));
       }, +process.env.SPINLOG);
+      if (opts.onReady) opts.onReady();   // 主迴圈開始，之後才有可存檔點
       let ev = entry, nPump = 0; if (unix.srv.inputDebug) console.log('PUMP start slice=' + slice + ' pending=' + unix.srv.inputPending());
       for (;;) {
         const budget = sliceCut ? sliceCut.budget(slice) : slice, r = cpu.runSlice(ev, budget); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));

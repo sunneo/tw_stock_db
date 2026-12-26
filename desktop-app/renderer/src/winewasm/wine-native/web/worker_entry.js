@@ -27,6 +27,7 @@ const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
 const { createModWarm } = require('../mod_warm.js');
 const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
+const { createStateSlots, createFileRules, opfsStore, fingerprint } = require('../state_slots.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
 // 依 base（資產目錄的網址，結尾有 /）下載；用 Cache Storage 快取（沒有就直接下載）。每個檔案之後仍由 loadWineAssets 驗證 SHA-256，
@@ -66,6 +67,12 @@ class MemProvider {
 // 模擬器每個切片之後 drain 進伺服端事件佇列。沒有 SharedArrayBuffer 時，這是唯一不阻塞的輸入路（PeekMessage 輪詢的程式可用）。
 const liveQueue = [];
 function pushLiveInput(ev) { liveQueue.push(ev); }
+/* 狀態存檔（state_slots.js）：頁面送 {type:'state', op:'save'|'load', id, name}。程式停在等訊息時這裡收不到，頁面要送一筆 WM_NULL 把它叫醒 */
+let stateSlots = null; const realNow = performance.now.bind(performance);   // 讀檔後 performance.now 會接續客體的時間，量長度與日期要用原來的
+function pushState(m) { if (stateSlots) stateSlots.request(m); else self.postMessage({ type: 'state', op: m.op, id: m.id, phase: 'error', reason: '這個程式現在不能存檔或讀檔' }); }
+/* 目前按著的鍵與滑鼠鍵：讀檔後補放開存檔當時按著、現在沒按的，免得卡住 */
+const heldKeys = new Set(), MOUSE_UP = { ldown: 'lup', rdown: 'rup' };
+function trackHeld(evs) { for (const e of evs) { if (e.t === 'key') { if (e.up) heldKeys.delete(e.vk); else heldKeys.add(e.vk); } else if (e.t === 'ldown' || e.t === 'rdown') heldKeys.add(e.t); else if (e.t === 'lup') heldKeys.delete('ldown'); else if (e.t === 'rup') heldKeys.delete('rdown'); } return evs; }
 
 // §2.727 gui_frame buffer pool (worker side, opt-in by host): each frame allocs a fresh
 // Uint8Array and transfers it; first-touch/GC on the new pages costs ~0.6ms@640x512,
@@ -112,7 +119,7 @@ function makeLive(sab) {
   const drain = () => {
     if (pageFlow) pageFlow.pump();
     const out = liveQueue.splice(0);
-    if (!ctl) return out;
+    if (!ctl) return out.length ? trackHeld(out) : out;
     const head = Atomics.load(ctl, 0);
     if (head - tail > 256) tail = head - 256;
     for (; tail < head; tail++) {
@@ -125,7 +132,7 @@ function makeLive(sab) {
       else if (t) out.push({ t });
     }
     Atomics.store(ctl, 1, tail);   // 主執行緒依此控制送入速度
-    return out;
+    return out.length ? trackHeld(out) : out;
   };
   return { drain, wait: ctl ? (ms) => {
     // 有合併中的畫面或聲音時分段等，頁面一恢復就補送（程式可能不再畫下一格）
@@ -530,7 +537,28 @@ async function runConsole(msg, post) {
   // 仍做下方檔案寫回，再把 exit code 當正常結束回傳，否則客體寫的檔案全丟失。
   // 背景暖機：msg.modWarm＝true 或 { min, maxWait, maxQueue } 才開（預設關）
   const modWarm = msg.modWarm && msg.jit ? createModWarm(msg.modWarm === true ? {} : msg.modWarm) : null; globalThis.__faModWarm = modWarm;
-  let r;
+  const wins = new Map();   // 頁面上目前的視窗：hwnd → [x, y, w, h]（讀檔後要照存檔的重建）
+  let r, onReady = null; stateSlots = null; heldKeys.clear();
+  if (msg.live) {
+    try {
+      const names = (t) => Object.keys(t).sort().map((k) => k + ':' + t[k].length).join('\n');
+      const fp = await fingerprint([msg.exe]), pack = await fingerprint([A.unixWasm, A.wsrv, names(dllTree) + names(dllTree2) + names(A.nls)]);
+      const roots = [...new Set([...Object.keys(msg.files || {}).map((p) => p.split('/')[1]), ...(msg.cwd ? [msg.cwd.split('/')[1]] : [])])].filter(Boolean);
+      const rules = createFileRules({ fs, overlays, syncers, roots, statics: ['/tmp/unix_min.wasm', '/tmp/wsrv.wasm'], seeded: before, hashOf: (b) => b.length + ':' + hashOf(b) });
+      const slots = createStateSlots({ post, cpu: () => globalThis.__wineCpu, now: realNow, realNow, store: opfsStore(), fp, pack, program: { name: exeName, args: msg.args || [] }, rules,
+        beforeSave: () => ({ wins: [...wins], held: [...heldKeys] }),
+        afterLoad(x, cpu) {
+          if (pageFlow) for (const h of wins.keys()) pageFlow.gone(h);   // 還沒送出的舊畫面作廢
+          const was = new Map((x && x.wins) || []); for (const h of [...wins.keys()]) if (!was.has(h)) { wins.delete(h); glGate.gone(h); post({ type: 'gui_window', hwnd: h, x: 0, y: 0, w: 0, h: 0, gone: true }); }
+          glGate.wins.clear(); for (const [h, [px, py, w, hh]] of was) { wins.set(h, [px, py, w, hh]); post({ type: 'gui_window', hwnd: h, x: px, y: py, w, h: hh }); }
+          const unix = cpu.wineHost(), c = unix.ctx, u8 = c.u8();   // GDI 畫的視窗整面重送；顯示卡直接顯示的等下一格
+          for (const s of unix.guiState.get().guiSurfaces.values()) if (was.has(s.hwnd) && s.bits >= 0 && s.bits + s.sw * s.sh * 4 <= u8.length && c.onGuiFlush) c.onGuiFlush({ hwnd: s.hwnd, x: 0, y: 0, w: s.sw, h: s.sh, sw: s.sw, sh: s.sh, bits: u8.subarray(s.bits, s.bits + s.sw * s.sh * 4) });
+          for (const k of (x && x.held) || []) if (!heldKeys.has(k)) unix.srv.inputEvents.push(typeof k === 'string' ? { t: MOUSE_UP[k] } : { t: 'key', vk: k, up: true });
+          require('../wsrv_host.js').cdAudioResync();
+        } });
+      onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp }); };
+    } catch (e) { onReady = () => post({ type: 'state', op: 'ready', supported: false, reason: '這個瀏覽器不能存放狀態存檔（' + String((e && e.message) || e) + '）' }); }
+  }
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
@@ -540,7 +568,8 @@ async function runConsole(msg, post) {
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
-    onGuiWindow: (f) => { sawWindow = true; if (f.gone && pageFlow) pageFlow.gone(f.hwnd); if (f.gone) glGate.gone(f.hwnd >>> 0); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
+    onReady: () => { if (onReady) onReady(); },
+    onGuiWindow: (f) => { sawWindow = true; if (f.gone) wins.delete(f.hwnd >>> 0); else wins.set(f.hwnd >>> 0, [f.x, f.y, f.w, f.h]); if (f.gone && pageFlow) pageFlow.gone(f.hwnd); if (f.gone) glGate.gone(f.hwnd >>> 0); post({ type: 'gui_window', hwnd: f.hwnd, x: f.x, y: f.y, w: f.w, h: f.h, gone: f.gone }); },
     onGuiFlush: (f) => {
       stallMark();
       glGate.gdi(f.hwnd >>> 0);
@@ -622,6 +651,7 @@ async function runConsole(msg, post) {
     if (!m) throw e;
     r = { exitCode: +m[1] };
   }
+  stateSlots = null;
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();
@@ -670,4 +700,4 @@ function reportMounts(mounts, syncers, post, msg) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput, pushGuiFrameReturn, pushFlowAck };
+module.exports = { runConsole, MemProvider, pushLiveInput, pushState, pushGuiFrameReturn, pushFlowAck };

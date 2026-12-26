@@ -586,16 +586,7 @@ function LIBC(w) {
     // TOC 軌道表：track 1 = 資料軌（control 0x04），其後 audio 軌（control 0x00），
     // 最後 lead-out 0xAA。MSF 從 00:02:00（sector 150）起，audio 軌長依 PCM 位元組數
     // （44100 stereo s16le = 176400 B/s = 2352 B/sector）換算 sector。
-    const tocEntries = () => {
-      const entries = [{ number: 1, control: 0x04, sector: 150 }];
-      let sector = 150 + 75 * 10;   // 資料軌占位 10 秒（實際檔案走 overlay，不經 raw read）
-      for (let i = 0; i < tracks.length; i++) {
-        entries.push({ number: i + 2, control: 0x00, sector });
-        sector += Math.max(75, Math.ceil((tracks[i].pcm ? tracks[i].pcm.byteLength : 0) / 2352));
-      }
-      entries.push({ number: 0xaa, control: 0x00, sector });
-      return entries;
-    };
+    const tocEntries = () => cdToc(tracks);
     const putMsf = (off, sector) => {
       const f = sector % 75, s = Math.floor(sector / 75) % 60, m = Math.floor(sector / 4500);
       u8[off] = 0; u8[off + 1] = m; u8[off + 2] = s; u8[off + 3] = f;
@@ -616,23 +607,7 @@ function LIBC(w) {
       try { sink(Object.assign({ action }, extra || {})); }
       catch (e) { if (process.env.CDDBG) console.log('CDDBG sink error', action, String(e && e.message || e)); }
     };
-    const rangePcm = (fromSector, toSector) => {
-      // sector 區間 PCM（缺口補零），不經 guest memory；整段一次取出，
-      // 分塊傳輸由 worker_entry 負責（長軌串流 pump 是後續優化）。
-      const out = new Uint8Array(Math.max(0, toSector - fromSector) * 2352);
-      const entries = tocEntries();
-      for (let s = fromSector; s < toSector; s++) {
-        for (let i = 0; i < tracks.length; i++) {
-          if (s >= entries[i + 1].sector && s < entries[i + 2].sector && tracks[i].pcm) {
-            const src = new Uint8Array(tracks[i].pcm.buffer || tracks[i].pcm, tracks[i].pcm.byteOffset || 0, tracks[i].pcm.byteLength);
-            const off = (s - entries[i + 1].sector) * 2352;
-            if (off < src.byteLength)
-              out.set(src.subarray(off, Math.min(src.byteLength, off + 2352)), (s - fromSector) * 2352);
-          }
-        }
-      }
-      return out;
-    };
+    const rangePcm = (a, b) => cdRangePcm(tracks, a, b);
     const msfToSector = (m, s, f) => ((m * 60) + s) * 75 + f;
     const sectorPcm = (sector, dst, maxBytes) => {
       // 回傳寫入 dst 的 PCM 位元組數（該 sector 在 audio 軌內的部分，其餘補零由呼叫端處理）
@@ -758,7 +733,7 @@ function LIBC(w) {
         const pl = plan.__play;
         if (pl && pl.state === 'paused') {
           pl.state = 'playing'; pl.startSector = pl.pausedSector; pl.startedAt = Date.now();
-          cdAudioSink('resume');
+          if (pl.reload) { pl.reload = false; cdAudioSink('play', { fromSector: pl.startSector, toSector: pl.endSector, pcm: rangePcm(pl.startSector, pl.endSector) }); } else cdAudioSink('resume');   // reload＝剛讀過檔，頁面那邊是空的
         }
         return done(STATUS_SUCCESS, 0);
       }
@@ -2034,9 +2009,42 @@ function LIBC(w) {
 
 // 即時存檔（savestate.js）：本模組層的狀態（宿主檔案位置、兩邊共用的映射）
 const cdPlan = () => globalThis.__faVirtualCdrom || null;   // 光碟音軌播放位置
+const cdToc = (tracks) => {
+  const entries = [{ number: 1, control: 0x04, sector: 150 }];
+  let sector = 150 + 75 * 10;   // 資料軌占位 10 秒（實際檔案走 overlay，不經 raw read）
+  for (let i = 0; i < tracks.length; i++) {
+    entries.push({ number: i + 2, control: 0x00, sector });
+    sector += Math.max(75, Math.ceil((tracks[i].pcm ? tracks[i].pcm.byteLength : 0) / 2352));
+  }
+  entries.push({ number: 0xaa, control: 0x00, sector });
+  return entries;
+};
+const cdRangePcm = (tracks, fromSector, toSector) => {
+  // sector 區間 PCM（缺口補零），不經 guest memory；整段一次取出，
+  // 分塊傳輸由 worker_entry 負責（長軌串流 pump 是後續優化）。
+  const out = new Uint8Array(Math.max(0, toSector - fromSector) * 2352);
+  const entries = cdToc(tracks);
+  for (let s = fromSector; s < toSector; s++) {
+    for (let i = 0; i < tracks.length; i++) {
+      if (s >= entries[i + 1].sector && s < entries[i + 2].sector && tracks[i].pcm) {
+        const src = new Uint8Array(tracks[i].pcm.buffer || tracks[i].pcm, tracks[i].pcm.byteOffset || 0, tracks[i].pcm.byteLength);
+        const off = (s - entries[i + 1].sector) * 2352;
+        if (off < src.byteLength)
+          out.set(src.subarray(off, Math.min(src.byteLength, off + 2352)), (s - fromSector) * 2352);
+      }
+    }
+  }
+  return out;
+};
+/** 讀檔之後：頁面上正在播的光碟音樂切掉，照存檔的進度接著播（暫停中的等客體叫繼續才送） */
+function cdAudioResync() {
+  const plan = cdPlan(), sink = globalThis.__faCdAudioSink; if (!plan || typeof sink !== 'function') return; sink({ action: 'stop' });
+  const pl = plan.__play; if (!pl) return; if (pl.state === 'paused') { pl.reload = true; return; } if (pl.state !== 'playing') return;
+  const from = pl.startSector + Math.floor((Date.now() - pl.startedAt) / 1000 * 75); if (from < pl.endSector) sink({ action: 'play', fromSector: from, toSector: pl.endSector, pcm: cdRangePcm(plan.audioTracks || [], from, pl.endSector) });
+}
 const hostState = { get: () => ({ hpos, maps: SHARED_MAPS, cdPlay: cdPlan() && cdPlan().__play }), set(s) { if (cdPlan()) cdPlan().__play = s.cdPlay || undefined; hpos.clear(); for (const [k, v] of s.hpos) hpos.set(k, v); SHARED_MAPS.length = 0; SHARED_MAPS.push(...s.maps); } };
 
-module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV, hostState };
+module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV, hostState, cdAudioResync };
 
 if (require.main === module) {
   (async () => {

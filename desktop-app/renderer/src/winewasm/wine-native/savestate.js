@@ -116,7 +116,7 @@ function save(cpu, eip, opts = {}) {
   const root = {
     parts: partData,
     unix: pick(unix, UNIX), srv: pick(unix.srv, WSRV), ctx: pick(unix.ctx, WSRV), gui: unix.guiState.get(), libcSrv: unix.srv.libcState.get(), libcCtx: unix.ctx.libcState.get(),
-    host: hostState.get(), fs: fs.__state.get(), run: cpu.runState.get(), smcPages: cpu.smcPages, smcRo: cpu.smcProt && cpu.smcProt.ro,
+    host: hostState.get(), fs: opts.fs ? opts.fs(fs.__state.get()) : fs.__state.get(), run: cpu.runState.get(), smcPages: cpu.smcPages, smcRo: cpu.smcProt && cpu.smcProt.ro,
     overlays: (unix.overlays || []).map((o) => ({ mount: o.mount, whiteouts: o.whiteouts, patches: o.patches })),
   };
   const g = encode(root, externalsOf(unix)), sp = unix.u.__stack_pointer;
@@ -129,7 +129,8 @@ function save(cpu, eip, opts = {}) {
   return snap;
 }
 
-function load(cpu, snap) {
+// opts（產品端 state_slots.js 用）：fs(存檔的檔案系統)→要換上的；keepOverlays＝覆蓋層的刪除紀錄與修補用現在的
+function load(cpu, snap, opts = {}) {
   const m = snap.meta, unix = cpu.wineHost();
   if (m.version !== VERSION) throw new Error('存檔格式版本不同');
   if (m.memBytes !== cpu.memBytes || m.stateBase !== cpu.stateBase || m.cacheBase !== cpu.cacheBase) throw new Error('存檔的記憶體配置和現在的執行包不同');
@@ -145,8 +146,8 @@ function load(cpu, snap) {
   new Uint8Array(sm.buffer).fill(0); drop(sm.buffer, snap.srv);
   if (unix.u.__stack_pointer && m.unixSP !== null) unix.u.__stack_pointer.value = m.unixSP;
   put(unix, UNIX, s.unix); put(unix.srv, WSRV, s.srv); put(unix.ctx, WSRV, s.ctx); unix.guiState.set(s.gui); unix.srv.libcState.set(s.libcSrv); unix.ctx.libcState.set(s.libcCtx);
-  hostState.set(s.host); fs.__state.set(s.fs); cpu.runState.set(s.run);
-  for (const o of s.overlays) { const t = ext.get('ov:' + o.mount); t.whiteouts = o.whiteouts; t.patches = o.patches; }
+  hostState.set(s.host); fs.__state.set(opts.fs ? opts.fs(s.fs) : s.fs); cpu.runState.set(s.run);
+  if (!opts.keepOverlays) for (const o of s.overlays) { const t = ext.get('ov:' + o.mount); t.whiteouts = o.whiteouts; t.patches = o.patches; }
   cpu.smcPages = s.smcPages; if (cpu.smcProt && s.smcRo) { cpu.smcProt.ro.set(s.smcRo); cpu.smcProt.epoch++; }
   for (const p of parts) p.load(s.parts[p.name]);
   accelRestore(cpu, m.accel);
@@ -158,16 +159,21 @@ function load(cpu, snap) {
 
 // ---- 單一檔案 ----
 const MAGIC = 'WSAVE1\n\0';
-function toBytes(snap) {
+// 一段一段給（寫檔時不必先接成一大塊）
+function toChunks(snap) {
   const secs = [snap.guest.pages, snap.guest.data, snap.srv.pages, snap.srv.data, snap.top, ...snap.blobs].map((a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
-  const head = new TextEncoder().encode(JSON.stringify({ meta: snap.meta, graph: snap.graph, lens: secs.map((x) => x.length) }));
-  const out = new Uint8Array(12 + head.length + secs.reduce((n, x) => n + x.length, 0)); for (let i = 0; i < 8; i++) out[i] = MAGIC.charCodeAt(i);
-  new DataView(out.buffer).setUint32(8, head.length, true); out.set(head, 12); let at = 12 + head.length; for (const x of secs) { out.set(x, at); at += x.length; } return out;
+  const head = new TextEncoder().encode(JSON.stringify({ meta: snap.meta, graph: snap.graph, lens: secs.map((x) => x.length) })), out = new Uint8Array(12 + head.length);
+  for (let i = 0; i < 8; i++) out[i] = MAGIC.charCodeAt(i); new DataView(out.buffer).setUint32(8, head.length, true); out.set(head, 12); return [out, ...secs.filter((x) => x.length)];
 }
+function toBytes(snap) {
+  const c = toChunks(snap), out = new Uint8Array(c.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of c) { out.set(x, at); at += x.length; } return out;
+}
+const headOf = (b) => { for (let i = 0; i < 8; i++) if (b[i] !== MAGIC.charCodeAt(i)) throw new Error('不是存檔檔案'); const n = new DataView(b.buffer, b.byteOffset).getUint32(8, true); return { n, h: JSON.parse(new TextDecoder().decode(b.subarray(12, 12 + n))) }; };
+/** 只看說明（版本、程式），不解內容 */
+const peek = (b) => headOf(b).h.meta;
 function fromBytes(b) {
-  for (let i = 0; i < 8; i++) if (b[i] !== MAGIC.charCodeAt(i)) throw new Error('不是存檔檔案');
-  const n = new DataView(b.buffer, b.byteOffset).getUint32(8, true), h = JSON.parse(new TextDecoder().decode(b.subarray(12, 12 + n))); let at = 12 + n;
+  const { n, h } = headOf(b); let at = 12 + n; if (at + h.lens.reduce((q, x) => q + x, 0) !== b.length) throw new Error('存檔檔案不完整');
   const secs = h.lens.map((l) => { const x = b.slice(at, at + l); at += l; return x; }), u32 = (x) => new Uint32Array(Uint8Array.from(x).buffer);
   return { meta: h.meta, graph: h.graph, guest: { pages: u32(secs[0]), data: secs[1] }, srv: { pages: u32(secs[2]), data: secs[3] }, top: secs[4], blobs: secs.slice(5) };
 }
-module.exports = { blocked, save, load, toBytes, fromBytes, encode, decode, ranges, accelList, accelRestore };
+module.exports = { VERSION, blocked, save, load, toBytes, toChunks, fromBytes, peek, encode, decode, ranges, accelList, accelRestore };
