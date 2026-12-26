@@ -34,6 +34,8 @@ function createPcmStreams(o) {
     return true;
   };
   return {
+    /** 即時存檔讀回時：正在響的立刻切掉（不播尾音），之後的聲音重新開串流 */
+    reset() { for (const s of streams.values()) if (s.opened) { stats.closed++; const m = { type: 'cd_audio', action: 'close', id: s.id }, f = flow(); if (f) f.pcmEnd(m); else post(m); } streams.clear(); tails.clear(); },
     stats: () => Object.assign({ open: [...streams.values()].filter((s) => s.opened).length, held: streams.size, sounding: sounding() }, stats),
     push(ev) {
       try {

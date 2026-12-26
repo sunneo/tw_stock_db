@@ -3,7 +3,7 @@
 ## 1. 開場提示
 ROLE: worker
 LEADER: local_49f6c57d-8f18-427b-a8f1-7b1d23efc5f5
-THRESHOLD: 30%
+THRESHOLD: 60%
 
 從本檔接續。整份讀完，含使用者原話與工作方式，照著做。以 worker 身分執行 `low-context-long-run` 技能：做下一個待辦、接受領導訊息；脈絡到門檻時寫下一份交接、提交推送，再送領導 `HANDOFF READY`。第一則回覆用一行確認讀過，以及開始哪一項。
 使用者的話：「我們重測的時間成本太大，先來試試wine的checkpoint跟api call dumps」「快轉這邊更像跳轉，就是整個記憶體dump跟暫存器狀態的讀寫」「以不影響效能的方式實現，能做到嗎」
@@ -11,18 +11,18 @@ THRESHOLD: 30%
 ## 2. 概況
 - 目標：在瀏覽器 Worker 內的 32 位元 Wine 做出（甲）呼叫錄製並倒出、（乙）檢查點存檔與讀回，讓大戰不必每輪從開場跑 7～8 分鐘。
 - 分支 `claude/wine-savestate-9501f8`，工作目錄 `D:\Downloads\muse-wine-worker\.claude\worktrees\wine-d3d-webgl2-7a455c`。已併 `github/desktop-app`（93ec7c3e，v845）。
-- 已做：`cpu.saveReady()`（`m0_run.js`，平時不呼叫）；取樣器 `SAMPLER_SAVEPTS=<起秒>`，結果在 `result.json` 的 `savePoints`；宿主狀態盤點表（`DESIGN.wine-savestate.md`「階段 1 盤點」）。
+- 已做（檔案都在 `renderer/src/winewasm/`）：
+  - 可存檔點檢查 `cpu.saveReady()`；宿主狀態盤點表（`DESIGN.wine-savestate.md`「階段 1 盤點」）。
+  - 呼叫錄製 `wine-native/call_rec.js`（開始、停止、打包、離線重播，重播不需要 Wine）；統計 `tools/rec_stat.js`；重播核對 `tools/rec_replay.js <檔> verify|interp|jit|time|blocks|sha`。
+  - 翻譯碼插入式錄製 `wine-native/jit_rec.js`：翻譯器只在錄製時放區塊記號，事後改寫 wasm；沒開時產生碼相同（目前只用合成程式證明過）。
+  - 整機存讀 `wine-native/savestate.js`；顯示卡狀態由各模組登記在 `cpu.saveParts`（`gfx-idiom/gl_state.js`、`gl_forward.js`、`d3d_forward.js`、`raster_webgl.js`）。影片播放中、Glide 視窗開著時拒絕存檔。
 - 沒有部署任何東西，沒有開併入請求。
 
 ## 3. 待辦（依序）
-1. 量測結果見第 8 節；缺的補跑，再量大戰一輪（只在程式穩了之後）。
-2. 併 w9 的停畫修正（`claude/wine-gpu-fs-w9-0eb5af` 的 `slice_cut.js`）。2026-12-26 13:00 時該分支上還沒有這個檔；`git fetch github` 後再看。**該分支另有未驗收的 C 槽與登錄檔保存提交，不要整支併**，先問領導要挑哪一筆。Glide 直接顯示那筆不要併。
-3. 呼叫錄製（甲）：在 `cpu.onInt` 外面包一層（取樣器的 `wrapSys` 是現成樣本），開始才包、停止就拆，沒開時零負擔。要錄：編號、參數、返回值、寫入的客體記憶體、客體指令數。注意：
-   - `onInt` 會巢狀（視窗程序回呼），紀錄要有深度；繪圖轉接層走 0xfa 陷阱，其他系統呼叫 0x2e，Unix 呼叫 0x2f。
-   - Unix 端與客體共用記憶體，它的堆積與全域變數也會變。寫入內容用「呼叫前後比對髒頁」最可靠，但全記憶體比對太慢；可先只比對已提交的區段，成本要量。
-   - `peek`、`prop`、`cursor` 的快取命中也在 `onInt` 裡，包在外面就會一起錄到。
-4. 翻譯碼內插入式錄製，進 `tcacheKey`；沒開時產生碼逐位元組相同要有測試。
-5. 簡單版檢查點、6. 完整版：做法與陷阱見設計文件「建議做法」。
+1. 看第 8 節哪些還沒過，逐項補：先立方體、WinQuake、GLQuake，最後才是大戰。
+2. 聲音（`pcm_streams`、`pcm_bridge` 的餘料）與 Glide 的存讀還沒做。
+3. 併 w9 的停畫修正：等領導指定挑哪一筆提交，不要自己併整支分支。Glide 直接顯示那筆不要併。
+4. 大戰：量可存檔點、存一次、讀回比 300 格、換行程讀回。
 
 ## 4. 工作方式
 - 回覆用繁體中文，句中不夾英文縮寫；結果寫前面；最後一行 `WALLS:`。`wrap_up` 只給摘要，不放問題或按鈕。
@@ -49,7 +49,7 @@ THRESHOLD: 30%
 4. 完整版：立方體 → WinQuake → GLQuake → 大戰。驗收：讀回後固定時鐘跑 300 格，畫面雜湊和不中斷的對照輪逐格相同；換行程讀回也要過。
 
 ## 6. 交接程序
-以 worker 身分執行 `low-context-long-run` 技能（ROLE、LEADER、THRESHOLD 同第 1 節），每次批次結束查脈絡用量，到 30% 就重寫本檔、提交、推送、送領導 `HANDOFF READY`。
+以 worker 身分執行 `low-context-long-run` 技能（ROLE、LEADER、THRESHOLD 同第 1 節），每次批次結束查脈絡用量，到 60% 就重寫本檔、提交、推送、送領導 `HANDOFF READY`。
 
 ## 7. 陷阱與捷徑
 - 「兩塊宿主 wasm 記憶體」其實只有一塊是分開的：Unix 端 wasm 與客體**共用**同一塊，另一塊是伺服端 `srv.mem`。
@@ -59,3 +59,9 @@ THRESHOLD: 30%
   `python .wine-work/tools/sim_gate.py --no-idle --name sp-cube --secs 60 -- bash .wine-work/savestate/savepts.sh cube cubes cube_3d.exe 40 10`（輸出名、遊戲資料夾、執行檔、秒、起算秒；結果在 `.wine-work/savestate/out/<輸出名>/`）。
 - 為了省脈絡：盤點表已寫好變數與位置，不必再整檔讀 `m0_run.js`、`unix_host.js`、`wsrv_host.js`；用 `grep -n` 跳到要改的地方。整檔讀一次約用掉 12 萬字元。
 - 撞牆紀錄：第一棒讀完全部宿主程式就用到 29% 脈絡，錄製還沒開始寫。
+- 存讀驗收（取樣器）：`SAMPLER_VCLOCK=0.05 SAMPLER_STATE='{"from":起秒,"frames":格數,"diff":1,"save":"檔"}'` 同行程存讀各跑一段並比對；換行程用 `{"from":,"frames":,"load":"檔","expect":"檔.json"}`。`diff` 會列出最後狀態不同的位元組。現成批次在 `.wine-work/savestate/batch*.sh`；用顯示卡的程式走 `ggl.sh`（隱藏視窗）。
+- 錄製：`SAMPLER_REC='{"from":起秒,"traps":400,"ms":60000,"file":"檔.wrec"}' SAMPLER_REC_END=1`。停止一定要在最外層切片返回之後（`opts.tick`）。
+- 畫面比對不同時，先懷疑「漏存的時間變數」：`m0_run.js` 的 `lastYield` 漏存過，讀檔後時鐘倒退，伺服端時間停了一段。
+- `gfx-idiom/gl_state.gltest.js` 要真的 WebGL2：設 `FA_GL_TEST`、`FA_GL_LOG`，用 electron 跑 `gl-run x x x 30 x`。
+
+## 8. 量測結果

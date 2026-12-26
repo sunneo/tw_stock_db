@@ -114,6 +114,14 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   //   {from, frames, load:"檔", expect:"檔.json"}：另一個行程讀同一份檔，跑 frames 格和 A 段比。from 只是啟動完成後的任一點。
   const STATE = process.env.SAMPLER_STATE ? JSON.parse(process.env.SAMPLER_STATE) : null; let stateInfo = null, stFrames = null, stEips = 0;
   const stHash = (m) => { const h = require('crypto').createHash('sha1'); h.update([m.hwnd, m.x, m.y, m.w, m.h, m.sw, m.sh].join()); h.update(m.rgba); return h.digest('hex').slice(0, 16); };
+  if (STATE && typeof OffscreenCanvas !== 'undefined') {
+    let c2 = null;
+    globalThis.__wineStateFrame = (cv) => {
+      if (!stFrames) return; if (!c2 || c2.width !== cv.width || c2.height !== cv.height) c2 = new OffscreenCanvas(cv.width, cv.height);
+      const g = c2.getContext('2d', { willReadFrequently: true }); g.globalCompositeOperation = 'copy'; g.drawImage(cv, 0, 0);
+      stFrames.push(stHash({ hwnd: 'gpu', x: 0, y: 0, w: cv.width, h: cv.height, sw: cv.width, sh: cv.height, rgba: g.getImageData(0, 0, cv.width, cv.height).data }));
+    };
+  }
   const stDigest = (cpu, SS, unix) => {   // 客體與伺服端記憶體、暫存器（不含燃料、計數器、返回快取）
     const h = require('crypto').createHash('sha1'), u8 = new Uint8Array(cpu.buf); for (const [a, b] of SS.ranges(cpu, unix)) h.update(u8.subarray(a * 4096, b * 4096)); h.update(new Uint8Array(unix.srv.mem.buffer, 0, unix.srv.heapTop));
     const S = Array.from(cpu.S.subarray(0, 118)); for (const i of [12, 13, 14, 31]) S[i] = 0; h.update(S.join()); return h.digest('hex');
