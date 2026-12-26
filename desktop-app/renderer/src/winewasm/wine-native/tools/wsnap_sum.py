@@ -8,7 +8,7 @@ if sys.argv[1] == 'list':
     sys.exit()
 out, snap, git = sys.argv[2:5]; ev = out + '/ev.json'
 if not os.path.exists(ev): print('失敗：沒有結果'); print(open(out + '/log.txt', encoding='utf8', errors='replace').read()[-1500:]); sys.exit(1)
-e = load(ev); t0 = e.get('loadedAt') or 0; bad = e.get('fail') or (e.get('end') or [0, 0, None])[2]
+e = load(ev); t0 = e.get('from') or e.get('loadedAt') or 0; bad = e.get('fail') or (e.get('end') or [0, 0, None])[2]
 print('輸出', out)
 if bad: print('失敗：' + str(bad)[:600])
 for t, m in e.get('state') or []:

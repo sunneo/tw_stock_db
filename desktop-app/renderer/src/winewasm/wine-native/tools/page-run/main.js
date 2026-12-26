@@ -78,7 +78,7 @@ async function page(C) {
   // SNAP（wsnap.sh 用）：{ load?:書籤檔, dir:匯出資料夾, rec?, calls? }。有 load 時，截圖、按鍵、存檔、結束的時間都從讀完起算
   const S = C.snap, pend = []; let go = !(S && S.load); const later = (fn, ms) => { if (go) setTimeout(fn, ms); else pend.push([fn, ms]); };
   const box = async (d) => { let r = await navigator.storage.getDirectory(); for (const k of d.split('/')) r = await r.getDirectoryHandle(k, { create: true }); return r; };
-  const started = () => { ev.loadedAt = at(); go = true; for (const [f, ms] of pend) setTimeout(f, ms); ipcRenderer.send('loaded'); if (S.rec) mr.start(1000); if (S.calls) { wait.add('rec'); window.__w.postMessage({ type: 'dev_rec', id: 'rec', ms: S.calls }); } };
+  const started = () => { ev.loadedAt = at(); go = true; for (const [f, ms] of pend) setTimeout(f, ms); setTimeout(() => { ev.from = at(); ipcRenderer.send('loaded'); if (S.rec) mr.start(1000); if (S.calls) { wait.add('rec'); window.__w.postMessage({ type: 'dev_rec', id: 'rec', ms: S.calls }); } }, (S.after || 0) * 1000); };
   const snapMsg = async (m) => {
     if (m.type === 'dev_rec') { if (m.phase !== 'x') wait.delete('rec'); if (m.phase === 'done') { fs.writeFileSync(C.out + '/calls.wrec', Buffer.from(m.buffer)); ev.rec = m.stats; } if (m.phase === 'error') ev.fail = '錄製：' + m.reason; return; }
     if (m.op === 'ready') {
