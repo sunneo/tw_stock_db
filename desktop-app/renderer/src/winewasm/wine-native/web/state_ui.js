@@ -3,6 +3,7 @@
  *   createJobs({ send(msg), poke(), store, snapshot(), start }) → { run(op, name) → Promise<結果>, onMessage(m), on(fn), whenReady(), end(why), ready(), job(), reason() }
  *     一個執行中程式的存讀檔工作：標題列按鈕與終端機的 winestate 指令都用它，所以同時只會有一件，進度兩邊都看得到
  *     send：送 { type:'state', op:'save'|'load', id, name } 給執行器；poke：程式停在等訊息時把它叫醒（送一筆 WM_NULL）
+ *     fresh() → 讀檔完成後、還沒畫出新畫面時為 true；drawn()：讀檔後的第一張新畫面已經畫出來（遮住舊畫面的縮圖可以拿掉）
  *     snapshot：目前畫面縮小成 JPEG 位元組（沒有就 null）；start：{ path, args, cwd }，隨存檔記下來，winestate run 用它重新啟動
  *   create({ doc, jobs, store, z(el) }) → { mount(view), unmount(), dispose(), state() }：按鈕；執行器說可以用才會出現
  *   createStore({ open(fn) })：私有檔案系統 wine-states/<程式指紋>/ 的列表、附屬檔（縮圖 .jpg、啟動方式 .start）與刪除；open(fn) 開分區並交給 fn(fs)
@@ -34,6 +35,7 @@
     '.fa-wst-menu,.fa-wst-tip,.fa-wst-dlg{--bg:#fff;--fg:#1f2328;--mut:#59636e;--bd:rgba(0,0,0,.14);--hov:#eef0f3;--bad:#cf222e;color:var(--fg);background:var(--bg);border:1px solid var(--bd);box-shadow:0 10px 34px rgba(0,0,0,.28);'
       + 'font:13px/1.5 -apple-system,"SF Pro Text","Segoe UI","Microsoft JhengHei",sans-serif;box-sizing:border-box}',
     '.fa-wst-menu[data-tone=dark],.fa-wst-tip[data-tone=dark],.fa-wst-dlg[data-tone=dark]{--bg:#22272e;--fg:#e6edf3;--mut:#9fb0c3;--bd:rgba(255,255,255,.16);--hov:rgba(255,255,255,.1);--bad:#ff7b72}',
+    '.fa-wst-cover{position:absolute;overflow:hidden;background:#000 center/100% 100% no-repeat;pointer-events:none;display:flex;align-items:flex-end;justify-content:center;z-index:3}.fa-wst-cover span{margin:0 0 5%;padding:7px 16px;border-radius:999px;background:rgba(0,0,0,.66);color:#fff;font:13px/1.4 -apple-system,"SF Pro Text","Segoe UI","Microsoft JhengHei",sans-serif;display:inline-flex;align-items:center;gap:8px}',
     '.fa-wst-menu{position:fixed;min-width:150px;padding:5px;border-radius:14px;animation:fa-wst-in .15s ease}@keyframes fa-wst-in{from{opacity:0;transform:translateY(-4px)}}',
     '.fa-wst-menu button{all:unset;box-sizing:border-box;display:flex;align-items:center;width:100%;min-height:40px;padding:0 14px;border-radius:10px;cursor:pointer}.fa-wst-menu button:hover{background:var(--hov)}',
     '.fa-wst-tip{position:fixed;max-width:min(320px,calc(100vw - 16px));padding:9px 13px;border-radius:12px;white-space:normal}.fa-wst-tip b{color:var(--bad);font-weight:600}',
@@ -50,7 +52,7 @@
     '@media (prefers-reduced-motion:reduce){.fa-wst-items{transition:none}.fa-wst-menu,.fa-wst-dlg{animation:none}.fa-wst-spin{animation-duration:3s}}',
   ].join('\n');
   var ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1h7a.8.8 0 0 1 .8.8v9.2L6 8 1.7 11V1.8A.8.8 0 0 1 2.5 1z" fill="currentColor"/></svg>';
-  var WAIT_MS = 120000, POKE_MS = 300, SHOW_OK_MS = 2500, SHOW_BAD_MS = 8000, NARROW = 640;
+  var WAIT_MS = 120000, POKE_MS = 300, COVER_MS = 20000, SHOW_OK_MS = 2500, SHOW_BAD_MS = 8000, NARROW = 640;
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function stamp(t) { var d = new Date(t); return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()); }
@@ -112,7 +114,7 @@
   }
 
   function createJobs(o) {
-    var ready = null, reason = '', job = null, seq = 0, tick = null, over = '', subs = [], waits = [];
+    var ready = null, reason = '', job = null, seq = 0, tick = null, over = '', subs = [], waits = [], stale = false;
     var tell = function (ev, r) { subs.slice().forEach(function (f) { f(ev, r); }); };
     var shoot = function () { return Promise.resolve().then(o.snapshot || function () { return null; }).catch(function () { return null; }); };
     var settle = function (r) { var j = job; job = null; clearInterval(tick); tick = null; r.op = j.op; r.name = j.name; tell('end', r); return j; };
@@ -120,7 +122,8 @@
     var answer = function () { waits.splice(0).forEach(function (f) { f(over ? { supported: false, reason: over } : ready || { supported: false, reason: reason }); }); };
     return {
       on: function (f) { subs.push(f); return function () { subs = subs.filter(function (x) { return x !== f; }); }; },
-      ready: function () { return ready; }, job: function () { return job && { op: job.op, name: job.name, phase: job.phase, at: job.at }; }, reason: function () { return over || reason; },
+      ready: function () { return ready; }, job: function () { return job && { op: job.op, name: job.name, phase: job.phase, at: job.at, heard: job.heard }; }, reason: function () { return over || reason; },
+      fresh: function () { return stale; }, drawn: function () { if (stale) { stale = false; tell('drawn'); } },
       whenReady: function () { return new Promise(function (ok) { waits.push(ok); if (ready || reason || over) answer(); }); },
       run: function (op, name) {
         var no = over || (!ready ? reason || '程式還在啟動，請稍後再試' : job ? '正在' + (job.op === 'save' ? '存檔' : '讀檔') + '，請等它做完' : nameErr(name)); if (no) return Promise.resolve({ ok: false, why: no });
@@ -141,7 +144,7 @@
         }
         if (m.phase === 'error') { fail(m.reason || '執行器沒有說明原因'); return; }
         if (m.phase !== 'done') return;
-        var r = { ok: true, ms: m.ms === undefined ? Date.now() - job.at : m.ms, bytes: m.bytes, note: m.note || '' }, j = settle(r), at = ready;
+        var r = { ok: true, ms: m.ms === undefined ? Date.now() - job.at : m.ms, bytes: m.bytes, note: m.note || '' }, j, at = ready; stale = job.op === 'load'; j = settle(r);
         if (j.op !== 'save') { j.done(r); return; }
         j.shot.then(function (b) { return o.store.attach(at, j.name, { '.jpg': b && b.length ? b : null, '.start': o.start ? new TextEncoder().encode(JSON.stringify(Object.assign({ v: 1 }, o.start))) : null }); })
           .catch(function (e) { r.note = r.note || '縮圖與啟動方式沒有存成功：' + ERR(e); }).then(function () { j.done(r); });   // 不影響存檔本身
@@ -151,7 +154,7 @@
   }
 
   function create(o) {
-    var doc = o.doc, win = doc.defaultView, jobs = o.jobs, ready = jobs.ready(), view = null, ui = null, mode = '', result = null, pop = null, dlg = null, tip = null, resTimer = null, ro = null, dead = false;
+    var doc = o.doc, win = doc.defaultView, jobs = o.jobs, ready = jobs.ready(), view = null, ui = null, mode = '', result = null, pop = null, dlg = null, tip = null, cover = null, resTimer = null, ro = null, dead = false;
     var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
     var btn = function (text, fn, cls) { var b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', function (e) { e.stopPropagation(); fn(e); }); return b; };
     // 按下時不搶走焦點：遊戲畫布才會繼續收到鍵盤；也不觸發標題列的拖動與雙擊最大化
@@ -189,7 +192,7 @@
       if (!ui || !ui.box.isConnected) return;
       ui.box.setAttribute('data-tone', tone()); ui.box.classList.remove('mini'); if (ui.title && ui.title.scrollWidth > ui.title.clientWidth + 1) ui.box.classList.add('mini');   // 標題被截短：按鈕只留圖示
       if (mode === 'expand' && !fits()) { close(); open(); } else if (mode === 'menu') { if (fits()) { close(); open(); } else place(pop, ui.box); }
-      if (tip) place(tip, ui.box);
+      if (tip) place(tip, ui.box); coverAt();
     }
     function outside(e) { if (e.target && e.target.closest && e.target.closest('.fa-wst,.fa-wst-menu,.fa-wst-dlg')) return; close(); hideTip(); }
     function key(e) {
@@ -212,10 +215,23 @@
       clearTimeout(resTimer); resTimer = setTimeout(function () { result = null; hideTip(); label(); }, ok && !why ? SHOW_OK_MS : SHOW_BAD_MS);
     }
     function save() { jobs.run('save', stamp(Date.now())); }
+    // 讀檔後到程式畫出下一格之前（約 1～2 秒），視窗裡還是舊畫面或黑畫面：用那份存檔的縮圖蓋住
+    function coverUp(name) {
+      var c = cover = { at: ready, box: el('div', 'fa-wst-cover'), url: '', timer: setTimeout(function () { if (cover === c) uncover(); }, COVER_MS) }, s = el('span'); s.appendChild(el('i', 'fa-wst-spin')); s.appendChild(doc.createTextNode('讀檔中…')); c.box.appendChild(s); coverAt();
+      o.store.list(ready).then(function (l) { var it = l.filter(function (x) { return x.name === name; })[0]; if (cover !== c || !it || !it.thumb) return; c.url = win.URL.createObjectURL(new win.Blob([it.thumb], { type: 'image/jpeg' })); c.box.style.backgroundImage = 'url("' + c.url + '")'; }, function () { /* 沒有縮圖就是黑底 */ });
+    }
+    function coverAt() {   // 視窗重開後是新的元素，再貼一次
+      if (!cover || !view) return; var cv = view.querySelector('canvas'), p = cv && cv.parentElement; if (!p) return; if (win.getComputedStyle(p).position === 'static') p.style.position = 'relative';
+      var a = cv.getBoundingClientRect(), b = p.getBoundingClientRect(), s = cover.box.style; s.left = a.left - b.left - p.clientLeft + p.scrollLeft + 'px'; s.top = a.top - b.top - p.clientTop + p.scrollTop + 'px'; s.width = a.width + 'px'; s.height = a.height + 'px'; p.appendChild(cover.box);
+    }
+    function uncover() { if (!cover) return; var c = cover; cover = null; clearTimeout(c.timer); c.box.remove(); if (c.url) win.URL.revokeObjectURL(c.url); }
     // 指令下的存讀檔也會走到這裡，按鈕一樣顯示進度與結果
     function onJob(ev, r) {
       if (dead) return;
-      if (ev === 'ready') { ready = jobs.ready(); if (!ready) { close(); if (dlg) dlg.shut(); hideTip(); drop(); } else if (view) build(); return; }
+      if (ev === 'ready') { ready = jobs.ready(); if (!ready) { close(); if (dlg) dlg.shut(); hideTip(); uncover(); drop(); } else if (view) build(); return; }
+      if (ev === 'drawn') { uncover(); return; }
+      if (ev === 'job') { var j = jobs.job(); if (j && j.op === 'load' && j.heard && !cover) coverUp(j.name); }
+      if (ev === 'end' && !(r.ok && r.op === 'load')) uncover();
       if (ev === 'end') { var n = r.op === 'save' ? '存檔' : '讀檔'; finish(r.ok, r.ok ? '已' + n + ' ' + secs(r.ms) : n + '失敗', r.ok ? r.note : r.why); return; }
       if (result || !ui || !ui.main.disabled) { clearTimeout(resTimer); result = null; hideTip(); close(); } label();
     }
@@ -258,9 +274,9 @@
     doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key, true); win.addEventListener('resize', relayout);
     var off = jobs.on(onJob);
     return {
-      mount: function (v) { if (dead) return; view = v; if (ready && v) build(); else drop(); },   // 視窗重開（大小改變）後會是新的元素：再叫一次就接上，進行中的狀態不會斷
+      mount: function (v) { if (dead) return; view = v; if (ready && v) build(); else drop(); coverAt(); },   // 視窗重開（大小改變）後會是新的元素：再叫一次就接上，進行中的狀態不會斷
       unmount: function () { view = null; drop(); hideTip(); },
-      dispose: function () { if (dead) return; dead = true; off(); if (dlg) dlg.shut(); hideTip(); drop(); view = null; clearTimeout(resTimer); doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', key, true); win.removeEventListener('resize', relayout); },
+      dispose: function () { if (dead) return; dead = true; off(); uncover(); if (dlg) dlg.shut(); hideTip(); drop(); view = null; clearTimeout(resTimer); doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', key, true); win.removeEventListener('resize', relayout); },
       state: function () { return { ready: !!ready, mode: mode, phase: ui ? ui.box.getAttribute('data-phase') : '', busy: !!jobs.job(), panel: !!dlg }; },
     };
   }

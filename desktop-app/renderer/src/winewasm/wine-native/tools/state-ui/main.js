@@ -106,7 +106,9 @@ async function page(C) {
     T('送出讀檔訊息', sent.length === 1 && sent[0].op === 'load' && sent[0].name === B && !$('.fa-wst-dlg') && /讀檔中/.test(main().textContent), sent);
     // 讀檔途中視窗大小改變：標題列是新的元素，狀態要接得上
     W.emit({ type: 'gui_window', hwnd: 7, x: 0, y: 0, w: 512, h: 384 }); await sleep(300); W.emit({ type: 'gui_frame', hwnd: 7, x: 0, y: 0, w: 512, h: 384, sw: 512, sh: 384, rgba: new Uint8Array(small) }); v = $('.gui-window'); if (theme === 'dark') dark(v); await sleep(60); T('視窗重開後按鈕還在、狀態不斷', pill() && inside(pill(), v) && /讀檔中/.test(main().textContent), main() && main().textContent);
-    say({ phase: 'done', ms: 800 }); await sleep(50); T('讀檔完成', main().textContent === '已讀檔 0.8 秒', main().textContent); await sleep(2600);
+    T('還沒開始讀時不遮', !$('.fa-wst-cover')); say({ phase: 'busy' }); await sleep(120); const cv = $('.fa-wst-cover'), near = (a, b) => ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(a[k] - b[k]) < 1.5);
+    T('讀檔時用縮圖蓋住畫面', cv && /blob:/.test(cv.style.backgroundImage) && near(cv.getBoundingClientRect(), $('canvas', v).getBoundingClientRect()) && getComputedStyle(cv).pointerEvents === 'none', cv && [cv.style.cssText, $('canvas', v).getBoundingClientRect()]); await S('17-讀檔遮罩');
+    say({ phase: 'done', ms: 800 }); await sleep(50); T('新畫面還沒到時繼續蓋著', $('.fa-wst-cover')); W.emit({ type: 'gui_frame', hwnd: 7, x: 0, y: 0, w: 512, h: 384, sw: 512, sh: 384, rgba: new Uint8Array(small) }); await sleep(80); T('新畫面一到就拿掉', !$('.fa-wst-cover')); T('讀檔完成', main().textContent === '已讀檔 0.8 秒', main().textContent); await sleep(2600);
     // 管理
     v.style.left = '40px'; v.style.top = '40px'; await size(v, 700); await click(main()); await click(item('管理', open())); T('管理顯示合計', /4 個，共 /.test($('.fa-wst-head').textContent), $('.fa-wst-head').textContent); await sleep(120); await S('12-管理');
     await click(item('刪除', $$('.fa-wst-row')[2])); T('刪除先確認', be.files.has('/abc123/' + D + '.wsave') && /救不回來/.test($('.fa-wst-dlg').textContent)); await S('13-刪除確認'); await click(item('刪除', $('.fa-wst-askbox')));
@@ -118,6 +120,7 @@ async function page(C) {
     await click(item('讀檔', $('.fa-wst-menu'))); await sleep(200); const d = $('.fa-wst-dlg').getBoundingClientRect(); T('手機清單不超出畫面', d.left >= 0 && d.right <= innerWidth && $('.fa-wst-list').scrollWidth <= $('.fa-wst-list').clientWidth); await S('15-手機清單'); await click($('.fa-wst-dlg .x')); await winSize(1000, 720);
     // 對話框不放按鈕；程式結束全部收掉
     W.emit({ type: 'gui_window', hwnd: 9, x: 700, y: 10, w: 200, h: 100 }); W.emit({ type: 'gui_frame', hwnd: 9, x: 0, y: 0, w: 200, h: 100, sw: 200, sh: 100, rgba: new Uint8Array(80000).fill(200) }); await sleep(250); T('只有主視窗有按鈕', $$('.gui-window').length === 2 && $$('.fa-wst').length === 1);
+    W.emit({ type: 'gui_window', hwnd: 7, gone: true }); await sleep(250); T('主視窗關掉後按鈕移到還開著的視窗', $$('.gui-window').length === 1 && $$('.fa-wst').length === 1 && $('.gui-window .fa-wst')); await size($('.gui-window'), 700);
     plan = () => {}; await click(main()); await click(item('存檔', open()), 30); W.emit({ type: 'end', exitCode: 0 }); await running; await sleep(50); T('程式結束後收乾淨', !$('.fa-wst') && !$('.gui-window') && !$('.fa-wst-menu,.fa-wst-dlg,.fa-wst-tip') && !o._wineProcs.size);
   }
 
@@ -143,7 +146,7 @@ async function page(C) {
     plan = () => {}; p = cmd('save', '半途'); await sleep(50); W1.emit({ type: 'end', exitCode: 0 }); r = await p; await running; T('存檔中程式結束', r.code === 1 && /程式已經結束/.test(r.text), r.text);
     // run：啟動並直接讀到該點
     const go = (ready, reply) => { subsystem = 2; sent = []; plan = reply; const q = cmd('run', '魔王前'); return (async () => { for (let i = 0; i < 100 && (!W || W.dead || !W.run || !$('.gui-window')); i++) await sleep(20); await sleep(100); const w = W; w.emit(ready); return { q, w }; })(); };
-    W = null; let g = await go(READY, (m, s) => s({ phase: 'done', ms: 200 })); await sleep(100); T('run 啟動後讀檔', sent.length === 1 && sent[0].op === 'load' && launched.text === "'/work/Game.exe' -w 'a b'" && launched.cwd === '/work', [sent, launched]); g.w.emit({ type: 'end', exitCode: 5 }); r = await g.q; T('run 傳回程式的結束碼', r.code === 5 && /已讀檔/.test(r.text), r);
+    W = null; let g = await go(READY, (m, s) => s({ phase: 'done', ms: 200 })); await sleep(100); T('run 啟動後讀檔', sent.length === 1 && sent[0].op === 'load' && launched.text === "'Game.exe' -w 'a b'" && launched.cwd === '/work', [sent, launched]); g.w.emit({ type: 'end', exitCode: 5 }); r = await g.q; T('run 傳回程式的結束碼', r.code === 5 && /已讀檔/.test(r.text), r);
     W = null; g = await go(Object.assign({}, READY, { dir: 'wine-states/zzz' }), () => {}); r = await g.q; T('執行檔不同就停下', r.code === 1 && /不是存檔時的版本/.test(r.text) && g.w.dead && !sent.length, r); W = null; g = await go(READY, (m, s) => s({ phase: 'error', reason: '壞了' })); r = await g.q; T('讀不到就停下', r.code === 1 && /壞了/.test(r.text) && g.w.dead, r);
     // list 與 rm
     be._put('/def/魔王前.wsave', new Uint8Array(9)); be._put('/def/魔王前.json', new TextEncoder().encode('{"program":"B.exe","time":"2026-12-26T01:00:00Z","version":8,"fp":"def","bytes":9}')); r = await cmd('list'); T('list 列出全部', r.code === 0 && /abc123\/魔王前/.test(r.text) && /def\/魔王前/.test(r.text) && /共 2 個/.test(r.text), r.text);

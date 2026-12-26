@@ -915,6 +915,59 @@ function createGlideForward(glSource, opts) {
     return shown ? 0x100 : 0;
   }
 
+  /* ---------------- 即時存檔（savestate.js） ----------------
+   * 貼圖記憶體、狀態表、色盤列存位元組；兩張畫面與共用的深度從顯示卡讀回。解好的貼圖快取不存，讀檔後照貼圖記憶體重解。 */
+  let gs = null;
+  const glState = () => { while (gl.getError() && !gl.isContextLost()); return gs || (gs = require('./gl_state.js').createGlState(gl)); };
+  function openGL() {
+    if (!gl) gl = glSource();
+    if (!gl) throw new Error('這份存檔需要 WebGL2，這裡開不起來');
+    if (!R) initGL();
+  }
+  const targetOf = (i) => ({ fbo: G.buf.color[i].fbo, w: G.w, h: G.h, d24: true });
+  function saveState() {
+    if (!G) return null;
+    if (gl.isContextLost()) throw new Error('存檔：顯示卡內容已遺失');
+    drawBatch();
+    const g = glState(), { w, h, cfmt, origin, sfront, palRow, palNext } = G;
+    const a = g.readTarget(targetOf(0)), b = g.readTarget(targetOf(1));
+    const tmu = G.tmu.map((t) => {
+      const runs = [];   // 寫過的頁，連續的併成一段
+      for (let p = 0; p < t.pageVer.length; p++) if (t.pageVer[p]) { let e = p; while (e < t.pageVer.length && t.pageVer[e]) e++; runs.push({ at: p << PAGE, data: t.mem.slice(p << PAGE, e << PAGE) }); p = e; }
+      return { runs, source: t.source && { ...t.source }, combine: [...t.combine], clamp: [...t.clamp], filter: [...t.filter], mipmap: [...t.mipmap], nccSel: t.nccSel };
+    });
+    const pal = palNext ? g.readTexture(R.palTex, 0, 256, palNext) : new Uint8Array(0);
+    G.dirty = true;      // 上面動過 gl 的狀態，下次畫之前重設
+    return { w, h, cfmt, origin, sfront, palRow, palNext, pal, palRows: [...G.palRows], palette: G.palette.slice(), packed24: !!G.packed24, page: G.page ? { ...G.page } : null,
+      st: [...G.st].map(([k, v]) => [k, [...v]]), tmu, ncc: G.ncc.map((x) => x.slice()), fog: G.fog.slice(), gamma: G.gamma.map((x) => x.slice()),
+      color: [a.color, b.color], depth: a.depth, strip: strip.map((v) => (typeof v === 'number' ? v : Array.from(v))) };
+  }
+  function freeTargets(t) {
+    for (const x of [...t.color, t.out]) { gl.deleteFramebuffer(x.fbo); gl.deleteTexture(x.tex); }
+    gl.deleteRenderbuffer(t.depth); gl.deleteTexture(t.lfbTex);
+  }
+  function loadState(s) {
+    used = 0; cur = null; strip = [];
+    if (G) freeTargets(G.buf);
+    G = null;
+    if (!s) return;
+    openGL(); const g = glState(); g.reset();
+    cache.forEach((e) => gl.deleteTexture(e.tex)); cache.clear();
+    G = newContext(s.w, s.h, s.cfmt, s.origin);
+    G.buf = makeTargets(G.w, G.h);
+    Object.assign(G, { sfront: s.sfront, palRow: s.palRow, palNext: s.palNext, palRows: new Map(s.palRows), packed24: s.packed24, page: s.page ? { ...s.page } : null, st: new Map(s.st.map(([k, v]) => [k, [...v]])) });
+    G.palette.set(s.palette); G.fog.set(s.fog); G.gamma = s.gamma.map((x) => x.slice()); s.ncc.forEach((x, i) => G.ncc[i].set(x));
+    s.tmu.forEach((x, i) => {
+      const t = G.tmu[i]; t.source = x.source && { ...x.source }; t.nccSel = x.nccSel;
+      for (const k of ['combine', 'clamp', 'filter', 'mipmap']) t[k] = [...x[k]];
+      for (const r of x.runs) { memOf(i).set(r.data, r.at); touchPages(i, r.at, r.data.length); }
+    });
+    strip = s.strip.map((v) => (typeof v === 'number' ? v : Float32Array.from(v)));
+    for (const i of [0, 1]) g.writeTarget(targetOf(i), { color: s.color[i], depth: s.depth });
+    if (s.palNext) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, R.palTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, s.palNext, gl.RGBA, gl.UNSIGNED_BYTE, s.pal); }
+    uploadFog(); uploadGamma(); G.dirty = true;
+  }
+
   /** 包住翻譯器的中斷掛鉤；只攔 int 0xfa 且魔數相符者。 */
   function install(cpu) {
     if (cpu.dv && cpu.dv.byteLength > FLAG_ADDR + 4) cpu.dv.setUint32(FLAG_ADDR, MAGIC, true);
@@ -932,11 +985,12 @@ function createGlideForward(glSource, opts) {
   }
   /** 產品端用：掛上中斷掛鉤，並在每個時間片重寫旗標（客體初始化記憶體可能清掉那一頁）。 */
   function attach(cpu) {
+    (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'glide', save: saveState, ready: (d) => { if (d) openGL(); }, load: loadState });
     install(cpu);
     const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
     if (rs) cpu.runSlice = (eip, budget) => { install(cpu); return rs(eip, budget); };
   }
-  return { install, attach, flush, stats };
+  return { install, attach, flush, stats, saveState, loadState };
 }
 
 module.exports = { createGlideForward, MAGIC, FLAG_ADDR };

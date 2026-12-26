@@ -34,4 +34,13 @@ const nest = run([3000, 'nsys'], 1000); assert(nest.gap <= WAIT_MS + 1);
 const rare = run([200000, 'sys'], 2000); assert(rare.gap <= MAX_MS + 1, '系統呼叫很少也要在上限內停：' + rare.gap);
 // 其他執行緒靠停點輪到：有系統呼叫時停點要密，否則音樂補料會一再晚到
 const busy = run([3000, 'sys'], 2000); assert(busy.stops.length > 1500 && busy.gap <= 2.1, '停點太疏：' + busy.stops.length + '/' + busy.gap);
+// 即時存檔：任一步取出狀態、放進另一份，之後的額度與停點要完全相同
+{
+  let t = 0; const now = () => t, a = createSliceCut(now), step = (c, i) => [i % 3 ? null : c.sys(), c.budget(500), c.end(500)];
+  for (let i = 0; i < 300; i++) {
+    t += (i * 7) % 5 / 4; const st = JSON.parse(JSON.stringify(a.getState())), b = createSliceCut(now); b.setState(st); const keep = a.getState();
+    const ra = [], rb = [], t0 = t; for (let k = 0; k < 40; k++) { t += 0.3; ra.push(step(a, i + k)); } t = t0; for (let k = 0; k < 40; k++) { t += 0.3; rb.push(step(b, i + k)); }
+    assert.deepStrictEqual(rb, ra); a.setState(keep); t = t0; step(a, i);
+  }
+}
 console.log('slice_cut OK：純運算最長 ' + pure.gap.toFixed(1) + ' ms、只讀時間 ' + spin.gap.toFixed(1) + ' ms、兩次讀取的迴圈不再漏時間（改版前最差只看到 ' + lost + '／2000 毫秒）');

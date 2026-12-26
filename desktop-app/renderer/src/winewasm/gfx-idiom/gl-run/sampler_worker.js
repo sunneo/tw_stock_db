@@ -13,6 +13,7 @@ self.addEventListener('message', function start(e) {
   try {
     const { args, dir } = e.data.faRun;
     const ctx = (opts) => new OffscreenCanvas(640, 480).getContext('webgl2', Object.assign({ antialias: false, powerPreference: 'high-performance' }, opts));
+    if (process.env.FA_GL_TEST) { require(process.env.FA_GL_TEST)(ctx, out); host.postMessage({ faExit: 0 }); return; }   // 只跑一支需要真 WebGL2 的測試
     const probe = ctx({});
     out('[gl-run] 顯示卡', probe.getParameter(probe.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL));
     const fwd = [];
@@ -32,6 +33,7 @@ self.addEventListener('message', function start(e) {
     if (process.env.FA_RASTER_PRESENT) {
       const png = require(dir + '/../../wine-native/tools/gui_png.js'), every = +(process.env.FA_RASTER_SHOT_MS || 5000), t0 = Date.now(); let next = 0, c2 = null;
       globalThis.__wineRasterPresent = (canvas) => {
+        if (canvas && globalThis.__wineStateFrame) globalThis.__wineStateFrame(canvas);   // 即時存檔驗收（取樣器 SAMPLER_STATE）：直接顯示的畫格也要比雜湊
         /* 產品端每次呈現要做的事：取出點陣圖（清掉畫布緩衝）。存圖那幾次在存完後才取。 */
         const take = () => canvas.transferToImageBitmap().close();
         const t = Date.now() - t0; if (!canvas) return; if (t < next) { take(); return; } next = t + every;

@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Wsrv, LIBC, HOST_ROOT } = require('./wsrv_host.js');
+const memScan = require('./mem_scan.js');
 
 const SERVER_PROTOCOL_VERSION = 855;   // server_protocol.h:6778
 const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
@@ -48,6 +49,7 @@ class UnixHost {
   async init() {
     this.srv = await new Wsrv().load();     // 真 wineserver 模組（自己的記憶體）
     if (globalThis.__winePhase) globalThis.__winePhase('wsrvLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
+    this.srv.tidOf = (hwnd) => (this.winClass.get(hwnd >>> 0) || {}).tid || 0;
     this.srv.tebValue = this.teb;
     this.srv.overlays = this.overlays;
     this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
@@ -192,7 +194,7 @@ class UnixHost {
     if (code === this.codes.create_window && !r.status && r.reply.length >= 12) {
       const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
       const hwnd = Buffer.from(r.reply).readUInt32LE(8);
-      this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
+      this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0, tid: new DataView(this.ctx.mem.buffer).getUint32(this.ctx.tebValue + 0x24, true) });   // tid＝TEB.ClientId.UniqueThread：頁面投遞訊息（關閉視窗、叫醒）要指明執行緒
       if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; this.dialogOrder.set(hwnd, this.dialogCount); }
     }
     // 視窗銷毀告知宿主：頁面把疊上去的選單／對話框拿掉、關掉它自己的外框（destroy_window_request.handle @12）。
@@ -333,6 +335,9 @@ class UnixHost {
     }
   }
 
+  // 伺服端捕捉到的輸出轉給宿主；saveKey 讓即時存檔（savestate.js）能重建這個函式
+  captureOut(fd) { const f = (b) => { if (this.onFdData) this.onFdData(fd, b); }; f.saveKey = 'captureOut:' + fd; return f; }
+
   // ---- 掛鉤（連結 Unix 側上下文與傳輸）----
   wireHooks() {
     const c = this.ctx, self = this;
@@ -385,7 +390,7 @@ class UnixHost {
       const sfd = self.srv.nextFd++;
       const co = c.fds.get(last.fd);
       if (co && co.t === 'pipe_w') self.srv.fds.set(sfd, { t: 'pipe_w', q: co.q });   // 執行緒的喚醒管線：伺服端寫入，客體 read 取得（select 等待）
-      else self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
+      else self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: self.captureOut(last.fd) });
       if (!self.srv.exp.wsrv_add_inflight(last.fd, sfd)) throw new Error('伺服端 inflight 表已滿');
     };
     // wineserver 的啟動與 socket 檔（in-process 模擬）
@@ -455,7 +460,7 @@ class UnixHost {
     // WINE_NO_GUI_REFLUSH=1 關閉（A/B）。bits 指標指向 win32u surface 記憶體，
     // 視窗存活期間有效；重讀前檢查範圍，失效就丟棄該筆不猜。
     const guiSurfaces = new Map(); let guiLastFlushAt = 0, guiLastCheckAt = 0, guiLastHwnd = 0;
-    const guiHash = (u, off, len) => { let h1 = 0x811c9dc5; for (let i = 0; i < len; i += 4) { h1 ^= u[off + i] | (u[off + i + 1] << 8) | (u[off + i + 2] << 16); h1 = Math.imul(h1, 0x01000193); } return h1 >>> 0; };
+    const guiScan = memScan.forMemory(self.memory), guiHash = (u, off, len) => (guiScan && self.memory.buffer === u.buffer ? guiScan.hash(u.byteOffset + off, len) >>> 0 : memScan.jsHash(u, off, len));   // 每 0.3 秒掃整張表面，見 mem_scan.js
     const guiFlushStats = {};   // §2.182 diag: flush count/size per hwnd (which windows ever reach the host)
     globalThis.__wineGuiDiag = { flush: guiFlushStats, surfaces: {} };
     // r743 shim stats page reader: guest shims mirror draw/blit counters to
@@ -502,6 +507,7 @@ class UnixHost {
     };
     c.forgetGuiSurface = (hwnd) => { guiSurfaces.delete(hwnd); if (guiLastHwnd === hwnd) guiLastHwnd = 0; };
     globalThis.__wineForgetSurface = c.forgetGuiSurface;   // OpenGL 直接顯示時用：視窗表面是舊圖，靜止後不可補送
+    self.guiState = { get: () => ({ guiSurfaces, guiLastFlushAt, guiLastCheckAt, guiLastHwnd }), set(s) { guiSurfaces.clear(); for (const [k, v] of s.guiSurfaces) guiSurfaces.set(k, v); ({ guiLastFlushAt, guiLastCheckAt, guiLastHwnd } = s); } };   // 即時存檔用
     c.reflushGuiIfChanged = () => {
       if (process.env.WINE_NO_GUI_REFLUSH || !c.onGuiFlush || !guiSurfaces.size) return 0;
       const now = Date.now();

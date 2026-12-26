@@ -10,6 +10,8 @@ const CUT_MS = 1, WAIT_MS = 10, MAX_MS = 40;
 function createSliceCut(now = Date.now) {
   let last = now(), lastSys = 0, armed = true, hit = false, instr = 0, k = 0;
   return {
+    /** 即時存檔用：停點規則的全部狀態（時間是 now() 的讀數，讀檔會把時鐘平移回來） */
+    getState: () => ({ last, lastSys, armed, hit, instr, k }), setState(s) { ({ last, lastSys, armed, hit, instr, k } = s); },
     /** 主執行緒每次系統呼叫（最外層）呼叫一次；回傳 true＝請把切片額度歸零，這次系統呼叫返回後就停 */
     sys() { const t = now(); lastSys = t; if (!armed || t - last < CUT_MS) return false; armed = false; return hit = true; },
     /** 這次切片的指令額度 */

@@ -218,6 +218,7 @@ function createGlForward(gl, direct) {
         const slot = u[p + 1], tw = u[p + 2], th = u[p + 3];
         let t = textures.get(slot);
         if (!t) { t = gl.createTexture(); textures.set(slot, t); }
+        t.w = tw; t.h = th;   // 即時存檔要知道大小
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem, base + list + (p + 4) * 4, tw * th * 4).slice()); // 客體記憶體是共用緩衝，需複製
         stats.uploads++; stats.uploadPixels += tw * th; p += 4 + tw * th;
@@ -258,7 +259,31 @@ function createGlForward(gl, direct) {
     return 0;
   }
 
-  return { install: createGlForward.install({ flush, stats }), flush, stats };
+  /* 即時存檔（savestate.js）：貼圖、畫面緩衝、Direct3D 狀態。OpenGL 的繪圖狀態不用存，轉接層每份清單都會重送 */
+  const wrapOf = [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER, gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T];
+  let gs = null; const glState = () => gs || (gs = require('./gl_state.js').createGlState(gl));
+  function saveState() {
+    if (gl.isContextLost()) throw new Error('存檔：顯示卡內容已遺失');
+    const g = glState(), d = d3d ? d3d.saveState(g) : null;
+    const tex = [...textures].map(([slot, t]) => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t); const par = wrapOf.map((p) => gl.getTexParameter(gl.TEXTURE_2D, p)); return { slot, w: t.w, h: t.h, par, data: g.readTexture(t, 0, t.w, t.h, false) }; });
+    const tg = [...targets].map(([key, t]) => ({ key, w: t.w, h: t.h, ds: t.stencil, data: g.readTarget(t) }));
+    if (d3d) d3d.leave(); user = null; return { d3d: d, tex, targets: tg, d3dSeen, wins: direct && direct.wins ? direct.wins : null };
+  }
+  function loadState(s) {
+    const g = glState(); used = 0; if (d3d) d3d.leave(); user = null; mode5 = null; xf.ok = false; g.reset();
+    for (const t of textures.values()) gl.deleteTexture(t); textures.clear(); for (const k of [...targets.keys()]) drop(k);
+    for (const x of s.tex) {
+      const t = gl.createTexture(); t.w = x.w; t.h = x.h; textures.set(x.slot, t); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, x.w, x.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, x.data);
+      wrapOf.forEach((p, i) => gl.texParameteri(gl.TEXTURE_2D, p, x.par[i]));
+    }
+    if (s.d3d && !d3d) d3d = createD3d(gl, stats);
+    if (d3d) d3d.loadState(s.d3d || { st: new Uint32Array(1024), opaque: true, tex: [] });
+    for (const x of s.targets) g.writeTarget(target(x.key, x.w, x.h, x.ds), x.data);
+    d3dSeen = s.d3dSeen; if (direct && direct.wins && s.wins) { direct.wins.clear(); for (const [k, v] of s.wins) direct.wins.set(k, v); }
+    if (d3d) d3d.leave();
+  }
+
+  return { install: createGlForward.install({ flush, stats }), flush, stats, saveState, loadState };
 }
 
 /**
@@ -270,6 +295,7 @@ function createDirectGate(now = () => Date.now()) {
   const wins = new Map();
   const of = (hwnd) => { let g = wins.get(hwnd); if (!g) wins.set(hwnd, g = { wait: WARM, hold: HOLD, on: false, dirty: false, good: 0 }); return g; };
   return {
+    wins,
     /** 每次換頁問一次；true＝這一格照原路 */
     busy(hwnd) {
       const g = of(hwnd);
@@ -323,6 +349,9 @@ function createGlHost(makeContext, report, direct) {
         }, stats: { errors: 0 },
       });
       lazy(cpu);
+      const open = () => { if (!fwd) { const gl = makeContext(); if (!gl) throw new Error('這份存檔需要 WebGL2，這裡開不起來'); fwd = createGlForward(gl, direct); all.push(fwd); } return fwd; };
+      (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'gl', save: () => (fwd ? fwd.saveState() : null), ready: (d) => { if (d) open(); },
+        load: (d) => { if (d || fwd) open().loadState(d || { tex: [], targets: [], d3d: null, d3dSeen: false, wins: new Map() }); } });
       const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
       if (rs) cpu.runSlice = (eip, budget) => { lazy(cpu); return rs(eip, budget); };
     },

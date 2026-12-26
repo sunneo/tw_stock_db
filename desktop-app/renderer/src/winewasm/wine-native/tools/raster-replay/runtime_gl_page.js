@@ -5,9 +5,10 @@ const assert = require('assert');
 module.exports.run = async () => {
   const W = 128, H = 96, FB = 0x100000, Z = 0x200000, TEX = 0x300000, VB = 0x400000, P = 0x500000, IB = 0x600000;
   process.env.WINE_RASTER_GL = 'lazy';
-  const buffer = new ArrayBuffer(0x01000000), dv = new DataView(buffer), ref = new ArrayBuffer(0x01000000), rv = new DataView(ref);
-  const cpu = { dv, S: new Uint32Array(8), onInt: () => { throw new Error('不該走到'); } };
-  raster.attach(cpu);
+  const memory = process.env.RGL_PLAIN ? null : new WebAssembly.Memory({ initial: 256, maximum: 256 });   // RGL_PLAIN=1：普通緩衝區，走貼圖比對的 JavaScript 版
+  const buffer = memory ? memory.buffer : new ArrayBuffer(0x01000000), dv = new DataView(buffer), ref = new ArrayBuffer(0x01000000), rv = new DataView(ref);
+  const cpu = { dv, memory, S: new Uint32Array(8), onInt: () => { throw new Error('不該走到'); } };
+  raster.attach(cpu); raster.useKernel(null);   // 對照組畫在另一塊緩衝區，不能用綁在 memory 上的向量核心
   assert.strictEqual(typeof raster.stats.gl, 'object', '沒開顯示卡：' + raster.stats.gl);
   const put = (v) => {
     for (let i = 0; i < 256; i++) v.setUint16(TEX + i * 2, (i * 977) & 0xFFFF, true);
@@ -41,6 +42,11 @@ module.exports.run = async () => {
   const st = raster.stats.gl;
   assert.strictEqual(raster.stats.errors, 0, raster.stats.lastError);
   assert.ok(st.draws === 3 && big < 400 && zd < 400, JSON.stringify({ diff, big, zd, draws: st.draws }));
+
+  assert.strictEqual(!!raster.scan(), !!memory, '貼圖比對應走 wasm');
+  { const u0 = st.texUploads; assert.strictEqual(u0, 1, '內容沒變只傳一次 ' + u0);   // 首、中、尾任一位元組改了都要重傳，沒改不可重傳
+    let k = 0; for (const o of [0, 17, 255, 511]) { knock(0x42415253); assert.strictEqual(st.texUploads, u0 + k); dv.setUint8(TEX + o, dv.getUint8(TEX + o) ^ 1); knock(0x42415253); assert.strictEqual(st.texUploads, u0 + ++k, '位元組 ' + o); }
+    assert.strictEqual(raster.stats.errors, 0, raster.stats.lastError); }
 
   /* 直接呈現指令（轉接層自報 SYNC 後）：清除在顯示卡上做；弄丟內容後指令回 0、繪圖退回軟體、客體記憶體不被垃圾蓋掉 */
   const hw2 = require('../../raster_host.js'); assert.strictEqual(hw2, raster);
@@ -113,5 +119,5 @@ module.exports.run = async () => {
   assert.strictEqual(cmd(0x43415253, [1, FB, W, H, W * 2, 16, 0xF800, 0, 0, W, H]), 0, '清除改由客體做');
   params(dv, 0); params(rv, 0); knock(0x42415253); raster.batch(ref, 0, P);
   assert.deepStrictEqual(Array.from(new Uint16Array(buffer, FB, W * H)), Array.from(new Uint16Array(ref, FB, W * H)), '退回軟體後逐像素相同');
-  return { ok: true, diff, big, zd, blits, renderer: st.renderer, fallback: 'context-loss OK' };
+  return { ok: true, wasmScan: !!memory, diff, big, zd, blits, renderer: st.renderer, fallback: 'context-loss OK' };
 };
