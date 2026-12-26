@@ -282,6 +282,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     cpu.sysWrapped = true;
     if (globalThis.__wineVclock) {   // 翻譯與宿主繪圖自己的計時不可推動虛擬時鐘：次數隨快取命中而變，同一段程式跑兩次時間就會不同
       const V = globalThis.__wineVclock, hold = (f) => function (...a) { const v = V.get(); try { return f.apply(this, a); } finally { V.set(v); } };
+      if (globalThis.__faPcmSink) globalThis.__faPcmSink = hold(globalThis.__faPcmSink);   // 送聲音給頁面也是：查幾次時間要看頁面回覆得多快
       cpu.tryCompile = hold(cpu.tryCompile); const inner = cpu.onInt, draw = hold(inner); cpu.onInt = (vec, c) => (vec === 0xfa ? draw : inner)(vec, c);
     }
     const oi = cpu.onInt;

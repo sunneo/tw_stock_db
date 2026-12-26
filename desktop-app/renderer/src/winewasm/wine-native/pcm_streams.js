@@ -10,7 +10,7 @@
 const MAX_ONCE = 12, MAX_ALL = 15, AHEAD_SEC = 3, IDLE_MS = 2000, LAG_MS = 300, CHUNK = 196608, BPS = 176400;
 
 function createPcmStreams(o) {
-  const { post, Converter, applyGain, toBase64 } = o, now = o.now || Date.now, gain = o.gain === undefined ? 1 : o.gain, flow = o.flow || (() => null);
+  const { post, Converter, applyGain, toBase64 } = o, now = o.now || (() => Date.now()), gain = o.gain === undefined ? 1 : o.gain, flow = o.flow || (() => null);
   const streams = new Map();   // 緩衝編號 -> { id, opened, once, endAt, queuedSec, startAt, converter, refused }
   const tails = new Map();     // 已送 close、尾音還在響的：串流名 -> 預計播完時間
   const stats = { dropped: 0, trimmed: 0, clipped: 0, opened: 0, closed: 0, refused: 0, peak: 0 };
@@ -34,8 +34,18 @@ function createPcmStreams(o) {
     return true;
   };
   return {
-    /** 即時存檔讀回時：正在響的立刻切掉（不播尾音），之後的聲音重新開串流 */
-    reset() { for (const s of streams.values()) if (s.opened) { stats.closed++; const m = { type: 'cd_audio', action: 'close', id: s.id }, f = flow(); if (f) f.pcmEnd(m); else post(m); } streams.clear(); tails.clear(); },
+    /** 即時存檔：每條串流的進度與轉換器內部狀態（接續取樣率轉換的相位）。頁面已排隊、還沒播的聲音不存：讀回後到下一段送來之前是靜音 */
+    saveState: () => ({ streams: [...streams].map(([k, s]) => [k, Object.assign({}, s, { converter: Object.assign({}, s.converter) })]), tails: [...tails] }),
+    /** 讀回：先把正在響的立刻切掉（不播尾音），再照存檔重新開串流。這裡不查時間，免得推動驗收用的虛擬時鐘 */
+    loadState(d) {
+      for (const s of streams.values()) if (s.opened) { stats.closed++; const m = { type: 'cd_audio', action: 'close', id: s.id }, f = flow(); if (f) f.pcmEnd(m); else post(m); }
+      streams.clear(); tails.clear(); if (!d) return;
+      for (const [k, s] of d.streams) {
+        streams.set(k, Object.assign({}, s, { converter: Object.assign(new Converter(), s.converter) }));
+        if (s.opened) { stats.opened++; post({ type: 'cd_audio', action: 'open', id: s.id, rate: 44100, channels: 2 }); }
+      }
+      for (const [k, t] of d.tails) tails.set(k, t);
+    },
     stats: () => Object.assign({ open: [...streams.values()].filter((s) => s.opened).length, held: streams.size, sounding: sounding() }, stats),
     push(ev) {
       try {

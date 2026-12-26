@@ -308,7 +308,7 @@ async function runConsole(msg, post) {
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;
   globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); if (glHost) glHost.attach(cpu); indeo.attach(cpu);
-    cpu.saveParts.push({ name: 'pcm', save: () => null, load() { if (globalThis.__faPcmStreams) globalThis.__faPcmStreams.reset(); } }); } };
+    cpu.saveParts.push({ name: 'pcm', save: () => (globalThis.__faPcmStreams ? globalThis.__faPcmStreams.saveState() : null), load(d) { if (globalThis.__faPcmStreams) globalThis.__faPcmStreams.loadState(d); } }); } };
   const audioStats = !!(msg.env && msg.env.WINE_AUDIO_STATS && String(msg.env.WINE_AUDIO_STATS) !== '0');   // 聲音統計行：預設關，每段聲音都掃一次樣本又寫一行終端機，遊戲中會讓頁面一直重畫
   if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso

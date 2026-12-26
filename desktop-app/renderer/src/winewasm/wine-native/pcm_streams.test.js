@@ -46,7 +46,15 @@ function rig() {
   const r = rig(); const ctl = r.flow; r.once(1, 0.3); r.step(5000); assert.strictEqual(r.host(), 0); assert.strictEqual(ctl.pcmIds(), 0);
 }
 { // 即時存檔讀回：正在響的切掉，下一段聲音重新開
-  const r = rig(); r.loop(1, 0.5); r.once(2, 1); r.S.reset(); assert.strictEqual(r.S.stats().open, 0); assert.strictEqual(r.S.stats().sounding, 0); r.loop(1, 0.5); assert.strictEqual(r.S.stats().open, 1); assert.strictEqual(r.refused, 0);
+  const r = rig(); r.loop(1, 0.5); r.once(2, 1); r.S.loadState(null); assert.strictEqual(r.S.stats().open, 0); assert.strictEqual(r.S.stats().sounding, 0); r.loop(1, 0.5); assert.strictEqual(r.S.stats().open, 1); assert.strictEqual(r.refused, 0);
+}
+{ // 即時存檔：中途存、讀回到另一份，之後送出的聲音逐位元組相同（含取樣率轉換的相位），串流也重新開好
+  let t = 1000; const mk = () => { const out = [], S = createPcmStreams({ post: (m) => out.push(m), now: () => t, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64') }); return { out, S }; };
+  const part = (i, n) => Buffer.from(Array.from({ length: n * 4 }, (_, k) => (k * 37 + i * 11) & 255)), send = (x, i) => { x.S.push({ stream: 1, rate: 22050, channels: 2, bits: 16, volume: 0, pcm: part(i, 701 + i) }); x.S.push({ stream: 2, rate: 11025, channels: 1, bits: 16, volume: 0, once: true, pcm: part(i + 3, 333) }); };
+  const a = mk(), b = mk(); for (let i = 0; i < 5; i++) { send(a, i); t += 20; }
+  send(b, 9); b.S.loadState(a.S.saveState()); assert.strictEqual(b.S.stats().open, 2); assert.deepStrictEqual(b.out.slice(-4).map((m) => m.action), ['close', 'close', 'open', 'open']);
+  a.out.length = b.out.length = 0; const t0 = t; for (let i = 5; i < 12; i++) { send(a, i); t += 20; } t = t0; for (let i = 5; i < 12; i++) { send(b, i); t += 20; }
+  assert(a.out.length > 10); assert.deepStrictEqual(b.out, a.out);
 }
 { // 每段聲音一行的統計預設不印；開了才印；錯誤一律印
   const mk = (log, bad) => { const out = [], S = createPcmStreams({ post: (m) => out.push(m), log, Converter: bad ? class { push() { throw new Error('壞'); } } : PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64') });

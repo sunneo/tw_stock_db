@@ -8,7 +8,7 @@
 'use strict';
 const fs = require('fs');
 const { hostState } = require('./wsrv_host.js');
-const PAGE = 4096, VERSION = 7;
+const PAGE = 4096, VERSION = 8;
 
 // ---- 物件圖：保留共用身分（同一個佇列被好幾處引用，讀回後仍是同一個）----
 // 值：原始型別直接放；{ r:編號 } 節點、{ b } BigInt、{ x } 外部物件、{ f } 可重建的函式、{ n } 特殊數值。不認得的函式或類別實例直接報錯並指出路徑。
