@@ -39,7 +39,8 @@ while time.time()-T<330:
         for c in 'Tester': cmd('key '+c); time.sleep(.7)
         time.sleep(1); shot(); cmd('key Enter'); time.sleep(2); cmd('click 689 555'); st='load'; title(a,'輸名'); time.sleep(8)
     elif st=='load':
-        if not big and m(a,(30,420,120,530))[0]>1.8*m(a,(30,420,120,530))[1]>20: title(a,'營地'); time.sleep(3)
+        if not big and m(a,(30,420,120,530))[0]>1.8*m(a,(30,420,120,530))[1]>20:
+            title(a,'營地'); time.sleep(3)
             if HOLD: cmd('mark camp'); time.sleep(HOLD); st='camp'; break
             cmd('click 400 200'); time.sleep(6); shot(); cmd('click 240 300'); time.sleep(6); shot(); st='camp'; break
         time.sleep(2)
