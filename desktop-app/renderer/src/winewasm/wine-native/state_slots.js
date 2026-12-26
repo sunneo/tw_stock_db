@@ -21,26 +21,32 @@ async function fingerprint(parts, subtle = crypto.subtle) {
 
 // ---- 私有檔案系統：wine-states/<程式指紋>/<名稱>.wsave 與 .json ----
 const safeName = (n) => { const s = String(n || ''); if (!s || s.length > 80 || s === '.' || s === '..' || /[\\/:*?"<>|\u0000-\u001f]/.test(s)) throw new Error('存檔名稱不能用'); return s; };
-/* 每寫一次都要等主迴圈讓出一次；程式很忙時幾百個小塊要等上一分多鐘，所以併成 16 MB 一塊 */
-function* joined(chunks, size = 16 << 20) {
-  let part = [], n = 0; const out = () => { if (part.length === 1) return part[0]; const b = new Uint8Array(n); let at = 0; for (const c of part) { b.set(c, at); at += c.byteLength; } return b; };
-  for (const c of chunks) { if (n && n + c.byteLength > size) { yield out(); part = []; n = 0; } part.push(c); n += c.byteLength; }
-  if (n) yield out();
-}
+/* 用同步存取（只有工作執行緒有）：非同步的寫入與讀取每一小段都要等主迴圈讓出，忙碌的程式要拖上一分多鐘才寫完（WinQuake 實測 0.9 MB 花 14 秒）。
+ * 每 PIECE 讓出一次，遊戲照跑。先寫到 .tmp 再改名換上：中途失敗或關掉視窗，原來的檔案不受影響；.json 最後才寫，看得到它就是完整的。 */
+const PIECE = 8 << 20, turn = () => new Promise((ok) => setTimeout(ok, 0));
 function opfsStore(getRoot = () => navigator.storage.getDirectory()) {
   const dir = async (fp, create) => (await (await getRoot()).getDirectoryHandle('wine-states', { create })).getDirectoryHandle(fp, { create });
-  // createWritable 先寫在旁邊的暫存檔，close() 才整個換上：中途失敗或關掉視窗，原來的檔案不受影響
   const put = async (d, name, chunks) => {
-    const w = await (await d.getFileHandle(name, { create: true })).createWritable();
-    try { for (const c of joined(chunks)) await w.write(c); await w.close(); } catch (e) { try { await w.abort(); } catch (_) { /* 已關 */ } throw e; }
+    const tmp = name + '.tmp', h = await d.getFileHandle(tmp, { create: true });
+    try {
+      const a = await h.createSyncAccessHandle();
+      try {
+        a.truncate(0); let at = 0;
+        for (const c of chunks) for (let i = 0; i < c.byteLength; i += PIECE) { const x = c.subarray(i, i + PIECE); if (a.write(x, { at }) !== x.byteLength) throw new Error('空間不足，存檔沒有寫完'); at += x.byteLength; await turn(); }
+        a.flush();
+      } finally { a.close(); }
+      await h.move(name);
+    } catch (e) { await d.removeEntry(tmp).catch(() => {}); throw e; }
   };
   return {
-    async write(fp, name, chunks, info) {   // 讀的時候兩個檔都要在：寫到一半關掉視窗會留下空的 .wsave、沒有 .json
-      const d = await dir(fp, true), had = await d.getFileHandle(name + '.wsave').then(() => true, () => false);
-      try { await put(d, name + '.wsave', chunks); } catch (e) { if (!had) await d.removeEntry(name + '.wsave').catch(() => {}); throw e; }
-      await put(d, name + '.json', [new TextEncoder().encode(JSON.stringify(info))]);   // 最後才寫：頁面以 .json 為準，看得到就是完整的
+    async write(fp, name, chunks, info) {
+      const d = await dir(fp, true); await put(d, name + '.wsave', chunks);
+      await put(d, name + '.json', [new TextEncoder().encode(JSON.stringify(info))]);
     },
-    async read(fp, name) { let h; try { const d = await dir(fp, false); await d.getFileHandle(name + '.json'); h = await d.getFileHandle(name + '.wsave'); } catch (_) { return null; } return new Uint8Array(await (await h.getFile()).arrayBuffer()); },
+    async read(fp, name) {
+      let h; try { const d = await dir(fp, false); await d.getFileHandle(name + '.json'); h = await d.getFileHandle(name + '.wsave'); } catch (_) { return null; }
+      const a = await h.createSyncAccessHandle(); try { const b = new Uint8Array(a.getSize()); for (let at = 0; at < b.length;) { const n = a.read(b.subarray(at, at + PIECE), { at }); if (!n) throw new Error('存檔檔案不完整'); at += n; await turn(); } return b; } finally { a.close(); }
+    },
   };
 }
 
@@ -166,4 +172,4 @@ function createStateSlots(o) {
   return { request(m) { jobs.push({ op: m.op, id: m.id, name: m.name }); pump(); }, busy: () => running };
 }
 
-module.exports = { createStateSlots, createFileRules, opfsStore, joined, fingerprint, safeName };
+module.exports = { createStateSlots, createFileRules, opfsStore, fingerprint, safeName };
