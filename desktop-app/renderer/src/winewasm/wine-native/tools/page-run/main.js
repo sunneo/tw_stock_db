@@ -3,7 +3,7 @@
 // 環境變數：WORKER_SRC=執行器檔（省略＝內嵌的）、PARGS=JSON 字串（程式參數）、XENV=JSON（終端機 export）、ASSETS=Wine 資產、CDROM／AUDIO=資料夾、CMDS=即時指令檔（key／kdown／kup 鍵、click／rclick x y、shot 名、save／load 存檔名、end）、REC_W／REC_H=錄影大小、NOREC=1 不錄影、
 // SCN=步驟檔：照腳本操作狀態存檔的真介面與 winestate 指令（見 scenario.js；要同時設 HOST=real）；關掉重開要用同一個 PORT 與 UDD
 // PRESENT=every（預設，和產品一樣每張都畫）｜raf（頁面每次更新只畫最新一張）｜none（收到就丟，只量訊息本身的負擔）
-// HOST=real 用產品自己的視窗主機（gui_host／gui_render，不含外殼 FaWin）；FA_SRC=換一份 floating-assistant.js 對照；按鍵多一種 pclick@x@y[@鍵]（整頁座標的真滑鼠）；截圖改截整頁
+// HOST=real 用產品自己的視窗主機（gui_host／gui_render，含外殼 FaWin）；FA_SRC=換一份 floating-assistant.js 對照；按鍵多一種 pclick@x@y[@鍵]（整頁座標的真滑鼠）；截圖改截整頁
 
 // TERMUI=1 用真的 xterm 顯示輸出（和產品終端機相同設定，從產品用的網址載入）並量頁面負擔：畫格時間（毫秒）、長任務、計時器延遲、瀏覽器回報的主執行緒累計時間（寫進 ev.json 的 load）
 const { app, BrowserWindow, ipcMain } = require('electron');
@@ -63,9 +63,10 @@ async function page(C) {
   if (C.real) {   // 產品的視窗主機：開關視窗、畫布、輸入事件都走它；這裡只包一層記錄與錄影
     const strOf = (n) => JSON.parse(src.split('\n').find((l) => l.startsWith('const ' + n + ' = ')).replace(/^const \w+ = /, '').replace(/;\r?$/, ''));
     const mod = (n) => { const h = { exports: {} }; new Function('module', strOf(n))(h); return h.exports; };
+    const FaWin = blk('FaWin', 'WIN-BEGIN', 'WIN-END');   // 產品的視窗外殼（彈出、拖曳、縮放、最大化）
     canvas.style.display = 'none'; document.body.style.margin = '0';
     const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:1100px;height:850px'; document.body.append(box);
-    const H = mod('FA_GUI_HOST_SRC').createHost({ keepOnUserClose: () => true, doc: document, container: box, bridge: mod('FA_GUI_BRIDGE_SRC'), render: mod('FA_GUI_RENDER_SRC') }), PW = mod('FA_GUI_PYWORKER_SRC'), audioOp = o._pyBridgeGui;
+    const H = mod('FA_GUI_HOST_SRC').createHost({ keepOnUserClose: (id) => /^wine/.test(id), doc: document, container: box, bridge: mod('FA_GUI_BRIDGE_SRC'), render: mod('FA_GUI_RENDER_SRC'), decorate: (el, q) => FaWin.decorate(el, Object.assign({}, q, { band: 'term' })) }), PW = mod('FA_GUI_PYWORKER_SRC'), audioOp = o._pyBridgeGui;
     o._pyBridgeGui = async (op, arg) => { const x = await audioOp(op, arg); if (op === 'audio') return x; if (op === 'close') { H.close(arg.id); return null; } const q = H.apply('@gui ' + JSON.stringify(PW.guiMessage(op, arg))); if (!q.ok) throw new Error(q.error); return null; };
     const host = { present: (id, node, bmp) => { mark('firstPresent'); ev.presents++; (ev.ptMs = ev.ptMs || []).push(Math.round((performance.now() - T0) * 10) / 10); if (window.__bmpAt) { (ev.lagMs = ev.lagMs || []).push([at(), Math.round((performance.now() - window.__bmpAt) * 10) / 10]); window.__bmpAt = 0; }   // 最近一張送到之後多久畫出來
       if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0));

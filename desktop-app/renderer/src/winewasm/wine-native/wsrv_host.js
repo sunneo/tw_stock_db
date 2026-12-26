@@ -231,7 +231,9 @@ class Wsrv {
   inputPending() { return !!(this.inputEvents && this.inputEvents.length); }
   feedInput() {
     if (!this.inputPending()) return false;
-    const ev = this.inputEvents.shift();
+    let ev = this.inputEvents.shift();
+    // 即時輸入：連續的滑鼠移動只留最後一個位置（和 Windows 相同）。程式每取一次訊息只送一筆，不合併的話，滑鼠動幾秒就積幾百筆，後面的按鍵和「關閉視窗」要等很久
+    if (this.live) while (ev.t === 'move' && this.inputEvents.length && this.inputEvents[0].t === 'move') ev = this.inputEvents.shift();
     const r = ev.t === 'post' ? this.call(SEND_MESSAGE_REQ, postMessageRequest(ev, this.tidOf ? this.tidOf(ev.win) : 0)) : this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
     this.inputLog.push({ ev, status: r.status });
     if (this.inputDebug) console.log('INPUT', JSON.stringify(ev), 'status=' + r.status, 'reply.wait=' + new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getInt32(8, true));
