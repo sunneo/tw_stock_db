@@ -1301,3 +1301,15 @@ off2 中斷作廢。還缺：off2、off3、on3、`dia ft wq` 回歸（未修正�
 - 驗收（真桌面版，`tools/app-run` 的 `console.js`、`two.js`、`var.js`）：印字、顏色與中文、整行與單鍵輸入、等輸入時移動＋拖動＋按 ×、Ctrl+C、轉向／管線／串接／單獨轉向、`WINE_CONSOLE=0`、`AllocConsole` 全部通過；立方體的移動、拖動、按鍵、存檔後關閉，以及兩個終端機各開一個，和之前相同。沒有重驗遊戲，沒有計時。
 - 後續（不是這次造成，v849 用同一支 `load.js` 也一樣）：重開程式後讀舊存檔，讀完按 × 要 3～8 秒以上才關；同一次執行裡存了再讀約 1.4 秒。原因未查；存讀檔期間輸入會不會漏掉也還沒查。
 - 陷阱：驅動送 Ctrl 組合鍵要先送 `Control` 按下，再送帶 `control` 的字母；檔名不可以叫 `con.js`（Windows 保留的裝置名稱），git 開不了，Python 會卡死。
+
+### 9.41 收尾：主控台視窗停在步驟 3（2026-12-27）
+- **狀態**：步驟 1～3 完成並在真桌面版測過，程式與產物＝`389acc6d4`（已併入 v849 `447b33046`）。沒有做到一半的東西。沒驗：遊戲、`./程式.exe` 直接執行、計時。
+- **可行性證據**：`tools/con-run/run.js` 以 `LOG=1` 跑 `hello.exe`，列出 `GET_MODE`、`WRITE_CONSOLE`、`WRITE_FILE` 全部由宿主回 0，結束碼 7；`input.exe` 的 `READ_FILE`、`READ_CONSOLE`、`READ_INPUT` 也都接得住（結束碼 5）。
+- **入口函式**：`console_host.js` 的 `takeConhost`（攔 `conhost.exe`）、`ConsoleHost.pump`（取請求）、`event`（輸入）、`finish`（結束畫面）；`console_core.js` 的 `ioctl`、`serve`、`editKey`、`echo`；頁面 `floating-assistant.js` 的 `_terminalRunPe`（`conWin`、`conInput`）、`_terminalWineOps`、`_wineConLinger`。
+- **重跑驗收**（在 `renderer/src/winewasm/wine-native`，先取 `SIM.lock`）：`bash tools/app-run/run.sh console.js <輸出資料夾>`，預期每行「通過」、沒有「★」。測試程式在 `.wine-work/games/wcon`，用 `tools/con-run/build.sh` 重編。單元測試：`node console_core.test.js`，預期「全部通過」。
+- **下一步**
+  1. 步驟 4：滑鼠事件與調整視窗大小。從 `console_host.js` 的 `event` 加一種輸入（MOUSE_EVENT 記錄），頁面 `conInput` 目前丟掉滑鼠訊息；預期 `ReadConsoleInput` 讀得到座標。
+  2. 步驟 5：存讀檔。要存 `ConsoleCore` 的狀態與 `ConsoleHost.handle`；`m0_run.js` 的 `saveReady` 目前遇到 `unix.con` 就拒絕，`worker_entry.js` 的 `onReady` 回報不支援。難點：程式停在讀輸入時回不到可存檔點。預期打到一半的字讀檔後還在。
+  3. 讀舊存檔後按 × 要 3～8 秒以上（v849 也有）：`bash tools/app-run/run.sh load.js <輸出資料夾>` 可重現，第一次約 1.4 秒、之後重開再讀的才慢。關閉流程（`wsrv_host.js`、視窗外框）由領導處理，這條線不要改。
+- **碰到的牆**：檔名 `con.js` 是 Windows 保留名稱，Python 卡死、git 加不進去；驅動送 Ctrl 組合鍵要先送 `Control` 按下；讀檔後關不掉要和 v849 對照才知道不是回歸；Node 16 配不出 2 GB 記憶體。
+- **使用者原話**（經領導轉達，2026-12-27）：「就幫wine內建一個console視窗，所有主控台程式他就開那個console視窗程式，整個process仍是原有的程式」「因為我們儲存的對象是主體，裡面開的subprocess應該不算數」「把錄製指令，關閉做完後就commit, push, deploy, 留下HANDOFF後停止」。
