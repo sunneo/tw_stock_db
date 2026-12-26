@@ -5,6 +5,7 @@
  *     沒有這一步的話，每種音效各佔一條、永遠不還，頁面 16 條用完後連背景音樂都開不起來。
  *   - 一次性音效（ev.once）：整段聲音一次送到，不是依時間送，所以不受「最多超前 3 秒」限制，長音效才不會被切掉開頭。
  *   - 同時在響的條數到 MAX_ONCE 時不再開新的一次性音效，留位置給背景音樂這類迴圈緩衝；到 MAX_ALL 才拒絕迴圈緩衝。
+ * 每段聲音一行的 PCM_AUDIO 統計（音量、排隊秒數…）預設不算也不印：o.log 為真（WINE_AUDIO_STATS=1）才做。錯誤訊息一律印。
  * 舊墊片沒有結束紀錄：要開新串流而位置不夠時，把早就播完的關掉。 */
 const MAX_ONCE = 12, MAX_ALL = 15, AHEAD_SEC = 3, IDLE_MS = 2000, LAG_MS = 300, CHUNK = 196608, BPS = 176400;
 
@@ -54,13 +55,14 @@ function createPcmStreams(o) {
         const conv = s.converter.push(raw, { sampleRate: ev.rate, channels: ev.channels, bitsPerSample: ev.bits }).bytes;
         if (!conv.byteLength) return;
         const g = applyGain(conv, gain), pcm = g.bytes; stats.clipped += g.clipped;
-        let sumSq = 0, peak = 0, nonzero = 0; const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-        for (let i = 0; i + 1 < pcm.byteLength; i += 2) { const v = dv.getInt16(i, true); sumSq += v * v; const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++; }
         for (let off = 0; off < pcm.byteLength; off += CHUNK) {
           const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: s.id, data: toBase64(part) };
           if (s.once) q.once = true;
           const f = flow(); if (f) f.pcm(q, part.byteLength); else post(q);
         }
+        if (!o.log) return;
+        let sumSq = 0, peak = 0, nonzero = 0; const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+        for (let i = 0; i + 1 < pcm.byteLength; i += 2) { const v = dv.getInt16(i, true); sumSq += v * v; const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++; }
         // bytes= 是轉換後（44100 立體聲 16 位元）的量；aheadSec＝已排隊秒數減掉這條串流開始後經過的時間
         const samples = Math.floor(pcm.byteLength / 2);
         say('PCM_AUDIO stream=' + key + ' vol=' + (ev.volume == null ? '?' : ev.volume) + ' rate=' + ev.rate + ' ch=' + ev.channels + ' bits=' + ev.bits +

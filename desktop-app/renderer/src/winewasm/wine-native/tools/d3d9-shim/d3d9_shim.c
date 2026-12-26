@@ -62,6 +62,8 @@ typedef float FLOAT; typedef int INT; typedef unsigned UINT;
 __declspec(dllimport) HANDLE WINAPI GetProcessHeap(void);
 __declspec(dllimport) void* WINAPI HeapAlloc(HANDLE,DWORD,DWORD);
 __declspec(dllimport) BOOL WINAPI HeapFree(HANDLE,DWORD,void*);
+__declspec(dllimport) HANDLE WINAPI GetModuleHandleA(const char*);
+__declspec(dllimport) void* WINAPI GetProcAddress(HANDLE,const char*);
 __declspec(dllimport) HDC WINAPI GetDC(HWND);
 __declspec(dllimport) int WINAPI ReleaseDC(HWND,HDC);
 __declspec(dllimport) BOOL WINAPI GetClientRect(HWND,LONG*);
@@ -79,13 +81,15 @@ typedef struct {
   BOOL Windowed; BOOL EnableAutoDepthStencil; UINT AutoDepthStencilFormat;
   DWORD Flags; UINT FullScreen_RefreshRateInHz,PresentationInterval;
 } D3DPRESENT_PARAMETERS;
-typedef struct Dev Dev; typedef struct Surf Surf;
+#define D3DG_TYPES
+#include "../d3d-common/d3d_gpu.inc"
+typedef struct Dev Dev; typedef struct Surf Surf; typedef struct Tex Tex; typedef struct Buf Buf;
 /* state block snapshot: values + per-field dirty masks (only dirty
  * fields are applied/captured, matching recorded-state semantics) */
 typedef struct {
   int used; DWORD type;
   DWORD rs[256]; BYTE rsDirty[256];
-  float xf[8][16]; BYTE xfDirty[8];
+  float xf[NXF][16]; BYTE xfDirty[NXF];
   DWORD vp[6]; int vpDirty;
   BYTE mat[68]; int matDirty;
   BYTE lights[8][104]; BYTE lightDirty[8]; int lightOn[8]; BYTE lightOnDirty[8];
@@ -94,11 +98,13 @@ typedef struct {
   float clip[6][4]; BYTE clipDirty[6];
   DWORD fvf; int fvfDirty;
 } SB;
-struct Surf { void**vt; LONG ref; Dev*dev; DWORD w,h,fmt; DWORD*bits; int ownBits; };
+/* sfmt＝記憶體裡實際的像素格式（畫面類一律 32 位元 21）；bind＝裝置自己還在用，放開後才釋放 */
+struct Surf { void**vt; LONG ref; Dev*dev; DWORD w,h,fmt; DWORD*bits; int ownBits; DWORD sfmt; Tex*tex; int bind,ro; };
 struct Dev {
-  void**vt; LONG ref; void*d3d; HWND hwnd; DWORD w,h,fmt;
+  void**vt; LONG ref; void*d3d; HWND hwnd; DWORD w,h,fmt; /* w h fb＝目前的繪圖目標；背景緩衝在 back */
+  GDev g; DWORD rtfmt,palVer,zcap; Surf*rt;
   DWORD*fb; float*zb; DWORD*zbi; BYTE*stb; Surf*back; Surf*depth;
-  int inScene; DWORD rs[256]; float xf[8][16]; DWORD vp[6];
+  int inScene; DWORD rs[256]; float xf[NXF][16]; DWORD vp[6];
   BYTE mat[68]; BYTE lights[8][104]; int lightOn[8];
   void*tex[8]; DWORD tss[8][32]; void*streamVb; DWORD streamStride;
   void*indices; DWORD indexBase; DWORD fvf;
@@ -134,35 +140,66 @@ static LONG WINAPI surf_desc(Surf*s,D3DSURFACE_DESC*d){
   if(!d)return D3DERR_INVALIDCALL; z(d,sizeof(*d));
   d->Width=s->w; d->Height=s->h; d->Format=s->fmt; d->Type=1;
   return D3D_OK; }
+static int fmt_bits(DWORD f){
+  switch(f){ case 20: return 24; case 23: case 24: case 25: case 26: case 29: case 30: case 40: case 51: case 60: case 61: return 16;
+    case 27: case 28: case 41: case 50: case 52: return 8; default: return 32; } }
+static DWORD fmt_block(DWORD f){ /* DXT1..5：4x4 一塊的位元組數，其他 0 */
+  return f==0x31545844?8:(f&0xF8FFFFFF)==0x30545844&&(f>>24)<=0x35?16:0; }
+static DWORD fmt_pitch(DWORD f,DWORD w){ DWORD b=fmt_block(f); return b?(w+3)/4*b:w*(DWORD)fmt_bits(f)/8; }
+static DWORD fmt_rows(DWORD f,DWORD h){ return fmt_block(f)?(h+3)/4:h; }
+static DWORD fmt_at(DWORD f,DWORD pitch,LONG x,LONG y){ DWORD b=fmt_block(f); return b?(DWORD)(y/4)*pitch+(DWORD)(x/4)*b:(DWORD)y*pitch+(DWORD)x*(DWORD)fmt_bits(f)/8; }
+static void gpu_rd(const void*bits); static void gpu_wr(const void*bits); static void gpu_drop(const void*bits); static void surf_wrote(Surf*s); static void tex_unbind(Tex*t);
 static LONG WINAPI surf_lock(Surf*s,void*lr,const LONG*rect,DWORD flags){
-  (void)flags; if(!lr)return D3DERR_INVALIDCALL;
+  if(!lr||!s->bits)return D3DERR_INVALIDCALL;
   DWORD*pitch=(DWORD*)lr; void**bits=(void**)((BYTE*)lr+4);
-  *pitch=s->w*4;
-  *bits=s->bits+(rect?(rect[1]*(LONG)s->w+rect[0]):0);
+  gpu_rd(s->bits); s->ro=(flags&0x10)!=0; /* READONLY */
+  *pitch=fmt_pitch(s->sfmt,s->w);
+  *bits=(BYTE*)s->bits+(rect?fmt_at(s->sfmt,*pitch,rect[0],rect[1]):0);
   return D3D_OK; }
-static LONG WINAPI surf_unlock(Surf*s){ (void)s; return D3D_OK; }
-static void* surf_vt[]={unk_qi,unk_addref,unk_release,surf_getdev,surf_setpriv,
-  surf_getpriv,surf_freepriv,surf_container,surf_desc,surf_lock,surf_unlock};
+static LONG WINAPI surf_unlock(Surf*s){ if(!s->ro)surf_wrote(s); return D3D_OK; }
+static void surf_free(Surf*s){
+  if(s->tex)tex_unbind(s->tex);
+  if(s->ownBits&&s->bits){ gpu_drop(s->bits); HeapFree(GetProcessHeap(),0,s->bits); }
+  HeapFree(GetProcessHeap(),0,s); }
+static DWORD WINAPI surf_release(Surf*s){ LONG r=--s->ref; if(r<=0&&!s->bind){ s->ref=0; surf_free(s); } return r<0?0:(DWORD)r; }
+static void surf_bind(Surf*s,int on){ if(!s)return; s->bind+=on; if(!s->bind&&s->ref<=0)surf_free(s); }
+/* IDirect3DSurface9 比 8 版多了資源的四格與 GetDC／ReleaseDC（d3d9.h 順序，共 17 格） */
+static DWORD WINAPI surf_setprio(Surf*s,DWORD p){ (void)s;(void)p; return 0; }
+static DWORD WINAPI surf_getprio(Surf*s){ (void)s; return 0; }
+static void WINAPI surf_preload(Surf*s){ (void)s; }
+static DWORD WINAPI surf_gettype(Surf*s){ (void)s; return 1; }
+static LONG WINAPI surf_nodc(Surf*s,void*dc){ (void)s;(void)dc; return D3DERR_INVALIDCALL; }
+static void* surf_vt[]={unk_qi,unk_addref,surf_release,surf_getdev,surf_setpriv,
+  surf_getpriv,surf_freepriv,surf_setprio,surf_getprio,surf_preload,surf_gettype,
+  surf_container,surf_desc,surf_lock,surf_unlock,surf_nodc,surf_nodc};
 static Surf* surf_new(Dev*dev,DWORD w,DWORD h,DWORD fmt,DWORD*bits){
   Surf*s=HeapAlloc(GetProcessHeap(),8,sizeof(Surf)); if(!s)return NULL;
-  s->vt=surf_vt; s->ref=1; s->dev=dev; s->w=w; s->h=h; s->fmt=fmt;
+  s->vt=surf_vt; s->ref=1; s->dev=dev; s->w=w; s->h=h; s->fmt=fmt; s->sfmt=21;
   if(bits){ s->bits=bits; }
   else { s->bits=HeapAlloc(GetProcessHeap(),8,w*h*4); s->ownBits=1; }
   return s; }
 
 /* ---- texture / buffers (true vtables; surface vtable differs) ---- */
-typedef struct Tex Tex; typedef struct Buf Buf;
 struct Tex { void**vt; LONG ref; Dev*dev; DWORD w,h,fmt,levels,prio,lod,usage,pool,kind,depth;
-  BYTE*lv[12]; };
+  BYTE*lv[12]; DWORD id,ver,sentA,sentB,sfmt; int bind; }; /* sfmt＝實際儲存格式；ver＝內容版次；sent＝送過顯示卡的版次 */
 struct Buf { void**vt; LONG ref; Dev*dev; DWORD len,usage,fvf,pool,prio,type;
-  BYTE*bits; };
-static int tex_bpp(DWORD fmt){ /* A8P8=40 P8=41 V8U8=60 */
-  return fmt==41?1:(fmt==40||fmt==60)?2:4; }
+  BYTE*bits; DWORD id,ver; int bind; };
 static DWORD tex_lw(Tex*t,DWORD l){ DWORD w=t->w>>l; return w?w:1; }
 static DWORD tex_lh(Tex*t,DWORD l){ DWORD h=t->h>>l; return h?h:1; }
 static DWORD tex_ld(Tex*t,DWORD l){ DWORD d=(t->depth?t->depth:1)>>l; return d?d:1; }
-static DWORD tex_lvsize(Tex*t,DWORD l){ DWORD n=tex_lw(t,l)*tex_lh(t,l)*(DWORD)tex_bpp(t->fmt);
+static DWORD tex_face(Tex*t,DWORD l){ return fmt_pitch(t->sfmt,tex_lw(t,l))*fmt_rows(t->sfmt,tex_lh(t,l)); }
+static DWORD tex_lvsize(Tex*t,DWORD l){ DWORD n=tex_face(t,l);
   if(t->kind==5)n*=6; else if(t->kind==4)n*=tex_ld(t,l); return n; }
+#include "../d3d-common/d3d_gpu.inc"
+static void surf_wrote(Surf*s){ gpu_wr(s->bits); if(s->tex)s->tex->ver++; }
+static void tex_free(Tex*t){ DWORD l; for(l=0;l<t->levels;l++)if(t->lv[l]){ gpu_drop(t->lv[l]); HeapFree(GetProcessHeap(),0,t->lv[l]); }
+  gpu_del(14,t->id); HeapFree(GetProcessHeap(),0,t); }
+static void tex_unbind(Tex*t){ if(--t->bind<=0&&t->ref<=0)tex_free(t); }
+static DWORD WINAPI tex_release(Tex*t){ LONG r=--t->ref; if(r<=0&&!t->bind){ t->ref=0; tex_free(t); } return r<0?0:(DWORD)r; }
+static void buf_free(Buf*b){ if(b->bits)HeapFree(GetProcessHeap(),0,b->bits); gpu_del(17,b->id); HeapFree(GetProcessHeap(),0,b); }
+static void buf_bind(Buf*b,int on){ if(!b)return; b->bind+=on; if(!b->bind&&b->ref<=0)buf_free(b); }
+static DWORD WINAPI buf_release(Buf*b){ LONG r=--b->ref; if(r<=0&&!b->bind){ b->ref=0; buf_free(b); } return r<0?0:(DWORD)r; }
+static void dev_bindtex(Dev*d,DWORD i,Tex*t){ Tex*o=(Tex*)d->tex[i]; if(o==t)return; if(t)t->bind++; d->tex[i]=t; if(o)tex_unbind(o); }
 static LONG WINAPI tex_getdev(Tex*t,Dev**out){ if(out)*out=t->dev; return D3D_OK; }
 static DWORD WINAPI tex_setprio(Tex*t,DWORD p){ DWORD o=t->prio; t->prio=p; return o; }
 static DWORD WINAPI tex_getprio(Tex*t){ return t->prio; }
@@ -178,22 +215,23 @@ static LONG WINAPI tex_leveldesc(Tex*t,DWORD l,D3DSURFACE_DESC*d){
 static LONG WINAPI tex_surfacelevel(Tex*t,DWORD l,Surf**out){
   if(!out||l>=t->levels)return D3DERR_INVALIDCALL;
   Surf*s=surf_new(t->dev,tex_lw(t,l),tex_lh(t,l),t->fmt,(DWORD*)t->lv[l]);
-  if(!s)return D3DERR_INVALIDCALL; s->ownBits=0; *out=s; return D3D_OK; }
+  if(!s)return D3DERR_INVALIDCALL; s->ownBits=0; s->sfmt=t->sfmt; s->tex=t; t->bind++; *out=s; return D3D_OK; }
 static volatile DWORD* d9_wst(void); /* r745 fwd */
 static LONG WINAPI tex_lock(Tex*t,DWORD l,void*lr,const LONG*rect,DWORD flags){ d9_wst()[58]++; /* r745 */
-  (void)flags; if(!lr||l>=t->levels)return D3DERR_INVALIDCALL;
+  if(!lr||l>=t->levels||!t->lv[l])return D3DERR_INVALIDCALL;
   DWORD*pitch=(DWORD*)lr; void**bits=(void**)((BYTE*)lr+4);
-  *pitch=tex_lw(t,l)*(DWORD)tex_bpp(t->fmt);
-  *bits=t->lv[l]+(rect?(rect[1]*(LONG)*pitch+rect[0]*tex_bpp(t->fmt)):0);
+  gpu_rd(t->lv[l]); if(!(flags&0x10)){ t->ver++; gpu_wr(t->lv[l]); }
+  *pitch=fmt_pitch(t->sfmt,tex_lw(t,l));
+  *bits=t->lv[l]+(rect?fmt_at(t->sfmt,*pitch,rect[0],rect[1]):0);
   return D3D_OK; }
-static LONG WINAPI tex_unlock(Tex*t,DWORD l){
+static LONG WINAPI tex_unlock(Tex*t,DWORD l){ t->ver++;
   return l<t->levels?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI tex_dirty(Tex*t,const LONG*r){ (void)t;(void)r; return D3D_OK; }
 /* 14–16 格：自動產生多層貼圖（不支援自動產生，回預設） */
 static LONG WINAPI tex_setautogen(void*t,DWORD f){ (void)t;(void)f; return D3D_OK; }
 static DWORD WINAPI tex_getautogen(void*t){ (void)t; return 2; } /* D3DTEXF_LINEAR */
 static void WINAPI tex_genmips(void*t){ (void)t; }
-static void* tex_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
+static void* tex_vt[]={unk_qi,unk_addref,tex_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
   tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
   tex_leveldesc,tex_surfacelevel,
@@ -202,7 +240,8 @@ static Tex* tex_new(Dev*dev,DWORD w,DWORD h,DWORD levels,DWORD usage,
                     DWORD fmt,DWORD pool){
   Tex*t=HeapAlloc(GetProcessHeap(),8,sizeof(Tex)); if(!t)return NULL;
   t->vt=tex_vt; t->ref=1; t->dev=dev; t->w=w; t->h=h; t->fmt=fmt;
-  t->usage=usage; t->pool=pool; t->levels=levels?levels:1;
+  t->usage=usage; t->pool=pool; t->id=gpu_newid(); t->ver=1; t->sfmt=(usage&3)?21:fmt; /* 可當繪圖目標的一律用 32 位元存 */
+  t->levels=levels?levels:1; if(!levels){ DWORD m=w>h?w:h; while(m>1){ m>>=1; t->levels++; } } /* 0＝整串 */
   if(t->levels>12)t->levels=12;
   DWORD l; for(l=0;l<t->levels;l++)
     t->lv[l]=HeapAlloc(GetProcessHeap(),8,tex_lvsize(t,l));
@@ -219,34 +258,34 @@ static LONG WINAPI vol_desc(Vol*v,DWORD*d){ /* D3DVOLUME_DESC9 7 DWORD */
   d[6]=tex_ld(v->tex,v->level); return D3D_OK; }
 static LONG WINAPI vol_lockbox(Vol*v,void*lb,const UINT*box,DWORD flags){
   (void)flags; if(!lb)return D3DERR_INVALIDCALL;
-  Tex*t=v->tex; DWORD l=v->level,bpp=(DWORD)tex_bpp(t->fmt);
-  DWORD row=tex_lw(t,l)*bpp, slice=row*tex_lh(t,l);
+  Tex*t=v->tex; DWORD l=v->level; t->ver++;
+  DWORD row=fmt_pitch(t->sfmt,tex_lw(t,l)), slice=tex_face(t,l);
   DWORD*p=(DWORD*)lb; p[0]=row; p[1]=slice;
   BYTE*bits=t->lv[l];
   if(box){ if(box[0]>=tex_lw(t,l)||box[1]>=tex_lh(t,l)||box[4]>=tex_ld(t,l))
       return D3DERR_INVALIDCALL;
-    bits+=box[4]*slice+box[1]*row+box[0]*bpp; }
+    bits+=box[4]*slice+fmt_at(t->sfmt,row,(LONG)box[0],(LONG)box[1]); }
   *(void**)(p+2)=bits; return D3D_OK; }
 static LONG WINAPI vol_unlockbox(Vol*v){ (void)v; return D3D_OK; }
 static void* vol_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,surf_container,vol_desc,vol_lockbox,vol_unlockbox};
 static LONG WINAPI cube_surface(Tex*t,DWORD face,DWORD l,Surf**out){
   if(!out||face>=6||l>=t->levels)return D3DERR_INVALIDCALL;
-  DWORD fs=tex_lw(t,l)*tex_lh(t,l)*(DWORD)tex_bpp(t->fmt);
+  DWORD fs=tex_face(t,l);
   Surf*s=surf_new(t->dev,tex_lw(t,l),tex_lh(t,l),t->fmt,(DWORD*)(t->lv[l]+face*fs));
-  if(!s)return D3DERR_INVALIDCALL; s->ownBits=0; *out=s; return D3D_OK; }
+  if(!s)return D3DERR_INVALIDCALL; s->ownBits=0; s->sfmt=t->sfmt; s->tex=t; t->bind++; *out=s; return D3D_OK; }
 static LONG WINAPI cube_lock(Tex*t,DWORD face,DWORD l,void*lr,const LONG*rect,DWORD flags){
   (void)flags; if(!lr||face>=6||l>=t->levels)return D3DERR_INVALIDCALL;
-  DWORD fs=tex_lw(t,l)*tex_lh(t,l)*(DWORD)tex_bpp(t->fmt);
+  DWORD fs=tex_face(t,l);
   DWORD*pitch=(DWORD*)lr; void**bits=(void**)((BYTE*)lr+4);
-  *pitch=tex_lw(t,l)*(DWORD)tex_bpp(t->fmt);
-  *bits=t->lv[l]+face*fs+(rect?(rect[1]*(LONG)*pitch+rect[0]*tex_bpp(t->fmt)):0);
+  *pitch=fmt_pitch(t->sfmt,tex_lw(t,l)); t->ver++;
+  *bits=t->lv[l]+face*fs+(rect?fmt_at(t->sfmt,*pitch,rect[0],rect[1]):0);
   return D3D_OK; }
 static LONG WINAPI cube_unlock(Tex*t,DWORD face,DWORD l){
   return (face<6&&l<t->levels)?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI cube_dirty(Tex*t,DWORD face,const LONG*r){
   (void)r; return face<6?D3D_OK:D3DERR_INVALIDCALL; }
-static void* cube_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
+static void* cube_vt[]={unk_qi,unk_addref,tex_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
   tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
   tex_leveldesc,cube_surface,
@@ -261,7 +300,7 @@ static LONG WINAPI voltex_lockbox(Tex*t,DWORD l,void*lb,const UINT*box,DWORD fla
 static LONG WINAPI voltex_unlockbox(Tex*t,DWORD l){
   return l<t->levels?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI voltex_dirty(Tex*t,const UINT*box){ (void)t;(void)box; return D3D_OK; }
-static void* voltex_vt[]={unk_qi,unk_addref,unk_release,tex_getdev,surf_setpriv,
+static void* voltex_vt[]={unk_qi,unk_addref,tex_release,tex_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,tex_setprio,tex_getprio,tex_preload,tex_gettype,
   tex_setlod,tex_getlod,tex_levelcount,tex_setautogen,tex_getautogen,tex_genmips,
   tex_leveldesc,voltex_level,
@@ -271,7 +310,7 @@ static Tex* tex_new_ex(Dev*dev,DWORD w,DWORD h,DWORD depth,DWORD levels,
   Tex*t=HeapAlloc(GetProcessHeap(),8,sizeof(Tex)); if(!t)return NULL;
   t->vt=kind==5?cube_vt:voltex_vt; t->ref=1; t->dev=dev; t->w=w; t->h=h;
   t->fmt=fmt; t->usage=usage; t->pool=pool; t->kind=kind; t->depth=depth;
-  t->levels=levels?levels:1; if(t->levels>12)t->levels=12;
+  t->id=gpu_newid(); t->ver=1; t->sfmt=fmt; t->levels=levels?levels:1; if(t->levels>12)t->levels=12;
   DWORD l; for(l=0;l<t->levels;l++)
     t->lv[l]=HeapAlloc(GetProcessHeap(),8,tex_lvsize(t,l));
   return t; }
@@ -281,21 +320,21 @@ static DWORD WINAPI buf_getprio(Buf*b){ return b->prio; }
 static void WINAPI buf_preload(Buf*b){ (void)b; }
 static DWORD WINAPI buf_gettype(Buf*b){ return b->type; } /* VB6 IB7 */
 static LONG WINAPI buf_lock(Buf*b,UINT off,UINT size,void**out,DWORD flags){ d9_wst()[87]++; /* r746 */
-  (void)size;(void)flags; if(!out||off>=b->len)return D3DERR_INVALIDCALL;
+  (void)size; if(!out||off>=b->len)return D3DERR_INVALIDCALL; if(!(flags&0x10))b->ver++;
   *out=b->bits+off; return D3D_OK; }
-static LONG WINAPI buf_unlock(Buf*b){ (void)b; return D3D_OK; }
+static LONG WINAPI buf_unlock(Buf*b){ b->ver++; return D3D_OK; }
 static LONG WINAPI buf_desc(Buf*b,DWORD*d){ /* fmt,type,usage,pool,size,fvf */
   if(!d)return D3DERR_INVALIDCALL; z(d,24);
   d[0]=b->type==7?b->fvf:0; d[1]=b->type; d[2]=b->usage; d[3]=b->pool;
   d[4]=b->len; d[5]=b->fvf; return D3D_OK; }
-static void* buf_vt[]={unk_qi,unk_addref,unk_release,buf_getdev,surf_setpriv,
+static void* buf_vt[]={unk_qi,unk_addref,buf_release,buf_getdev,surf_setpriv,
   surf_getpriv,surf_freepriv,buf_setprio,buf_getprio,buf_preload,buf_gettype,
   buf_lock,buf_unlock,buf_desc};
 static Buf* buf_new(Dev*dev,DWORD len,DWORD usage,DWORD fvf,DWORD pool,
                     DWORD type){
   Buf*b=HeapAlloc(GetProcessHeap(),8,sizeof(Buf)); if(!b)return NULL;
   b->vt=buf_vt; b->ref=1; b->dev=dev; b->len=len; b->usage=usage;
-  b->fvf=fvf; b->pool=pool; b->type=type;
+  b->fvf=fvf; b->pool=pool; b->type=type; b->id=gpu_newid(); b->ver=1;
   b->bits=HeapAlloc(GetProcessHeap(),8,len); return b; }
 /* ---- device ---- */
 static LONG WINAPI dev_ok(void*a){(void)a;return D3D_OK;}
@@ -309,15 +348,15 @@ static LONG WINAPI dev_ok9(void*a,void*b,void*c,void*d,void*e,void*f,void*g,void
 static LONG WINAPI dev_createimg(Dev*d,UINT w,UINT h,DWORD f,Surf**out){
   if(!out)return D3DERR_INVALIDCALL; *out=NULL;
   if(!w||!h)return D3DERR_INVALIDCALL;
-  *out=surf_new(d,w,h,f,NULL); return *out?D3D_OK:D3DERR_INVALIDCALL; }
+  *out=surf_new(d,w,h,f,NULL); if(*out)(*out)->sfmt=f; return *out?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI dev_setstream(Dev*d,UINT stream,void*vb,UINT off,UINT stride){ d9_wst()[62]++; /* r746 */
-  if(stream==0){ d->streamVb=vb; d->streamOff=off; d->streamStride=stride; }
+  if(stream==0){ buf_bind((Buf*)vb,1); buf_bind((Buf*)d->streamVb,-1); d->streamVb=vb; d->streamOff=off; d->streamStride=stride; }
   return D3D_OK; }
 static LONG WINAPI dev_getstream(Dev*d,UINT stream,void**vb,UINT*off,UINT*stride){
   (void)stream; if(vb)*vb=d->streamVb; if(off)*off=d->streamOff;
   if(stride)*stride=d->streamStride; return D3D_OK; }
 static LONG WINAPI dev_setindices(Dev*d,void*ib){ d9_wst()[63]++; /* r746 */
-  d->indices=ib; d->indexBase=0; return D3D_OK; }
+  buf_bind((Buf*)ib,1); buf_bind((Buf*)d->indices,-1); d->indices=ib; d->indexBase=0; return D3D_OK; }
 static LONG WINAPI dev_getindices(Dev*d,void**ib){
   if(ib)*ib=d->indices; return D3D_OK; }
 static UINT WINAPI dev_texmem(Dev*d){(void)d;return 64*1024*1024;}
@@ -361,21 +400,29 @@ static LONG WINAPI dev_dispmode(Dev*d,UINT swap,D3DDISPLAYMODE*m){ (void)swap;
   if(!m)return D3DERR_INVALIDCALL;
   m->Width=d->w; m->Height=d->h; m->RefreshRate=60; m->Format=22; return D3D_OK; }
 static LONG WINAPI dev_createparams(Dev*d,void*p){ if(p)z(p,20); (void)d; return D3D_OK; }
-static LONG WINAPI dev_reset(Dev*d,D3DPRESENT_PARAMETERS*p){
-  if(p){ if(p->BackBufferWidth)d->w=p->BackBufferWidth;
-         if(p->BackBufferHeight)d->h=p->BackBufferHeight;
-         if(p->hDeviceWindow)d->hwnd=p->hDeviceWindow; }
-  if(d->fb)HeapFree(GetProcessHeap(),0,d->fb);
+static int dev_zalloc(Dev*d,DWORD n){ /* 深度與樣板：目標變大時重配 */
+  if(d->zcap>=n&&d->zb)return 1;
   if(d->zb)HeapFree(GetProcessHeap(),0,d->zb);
   if(d->zbi)HeapFree(GetProcessHeap(),0,d->zbi);
   if(d->stb)HeapFree(GetProcessHeap(),0,d->stb);
-  d->fb=HeapAlloc(GetProcessHeap(),8,d->w*d->h*4);
-  d->zb=HeapAlloc(GetProcessHeap(),8,d->w*d->h*4);
-  d->zbi=HeapAlloc(GetProcessHeap(),8,d->w*d->h*4);
-  d->stb=HeapAlloc(GetProcessHeap(),8,d->w*d->h);
-  if(d->back){ d->back->w=d->w; d->back->h=d->h; d->back->bits=d->fb; }
-  d->vp[0]=0;d->vp[1]=0;d->vp[2]=d->w;d->vp[3]=d->h;
-  return D3D_OK; }
+  d->zb=HeapAlloc(GetProcessHeap(),8,n*4); d->zbi=HeapAlloc(GetProcessHeap(),8,n*4); d->stb=HeapAlloc(GetProcessHeap(),8,n);
+  d->zcap=n; return d->zb&&d->zbi&&d->stb; }
+static void dev_target(Dev*d,Surf*s){ /* 換繪圖目標；視埠回到整張 */
+  float one=1.0f; surf_bind(s,1); surf_bind(d->rt,-1); d->rt=s;
+  d->fb=s->bits; d->w=s->w; d->h=s->h; d->rtfmt=s->fmt; dev_zalloc(d,s->w*s->h);
+  d->vp[0]=0;d->vp[1]=0;d->vp[2]=d->w;d->vp[3]=d->h;d->vp[4]=0;d->vp[5]=*(DWORD*)&one; d->g.vpd=1; }
+static LONG WINAPI dev_reset(Dev*d,D3DPRESENT_PARAMETERS*p){
+  DWORD w=d->back?d->back->w:640,h=d->back?d->back->h:480; DWORD*bits;
+  if(p){ if(p->hDeviceWindow)d->hwnd=p->hDeviceWindow;
+    if(p->BackBufferWidth)w=p->BackBufferWidth; if(p->BackBufferHeight)h=p->BackBufferHeight;
+    if(p->Windowed&&(!p->BackBufferWidth||!p->BackBufferHeight)&&d->hwnd){ LONG rc[4];
+      if(GetClientRect(d->hwnd,rc)&&rc[2]>0&&rc[3]>0){ if(!p->BackBufferWidth)w=(DWORD)rc[2]; if(!p->BackBufferHeight)h=(DWORD)rc[3]; } }
+    d->fmt=p->BackBufferFormat==21?21:22; }
+  bits=HeapAlloc(GetProcessHeap(),8,w*h*4); if(!bits)return D3DERR_INVALIDCALL;
+  if(!d->back){ d->back=surf_new(d,w,h,d->fmt,bits); if(!d->back)return D3DERR_INVALIDCALL; d->back->ownBits=1; }
+  else { gpu_drop(d->back->bits); HeapFree(GetProcessHeap(),0,d->back->bits); d->back->bits=bits; d->back->w=w; d->back->h=h; d->back->fmt=d->fmt; }
+  d->scissor[0]=d->scissor[1]=0; d->scissor[2]=(LONG)w; d->scissor[3]=(LONG)h; d->g.scd=1;
+  dev_target(d,d->back); return D3D_OK; }
 static void blit_fb(DWORD*fb,DWORD fw,DWORD fh,HWND w){
   if(!w||!fb)return;
   HDC hdc=GetDC(w); if(!hdc)return;
@@ -416,7 +463,7 @@ static void tr_u32(BYTE**q,DWORD v){ *(DWORD*)*q=v; *q+=4; }
 static DWORD tr_texhash[2]; static int tr_texseen[2];
 static void tr_tex(Dev*d,int stage){ Tex*t=(Tex*)d->tex[stage];
   if(!t||!t->lv[0])return;
-  DWORD bpp=(DWORD)tex_bpp(t->fmt); DWORD bytes=t->w*t->h*bpp;
+  DWORD bpp=(DWORD)fmt_bits(t->sfmt)/8; DWORD bytes=tex_face(t,0);
   DWORD hash=tr_hash(t->lv[0],bytes);
   if(tr_texseen[stage]&&tr_texhash[stage]==hash)return;
   BYTE*r=tr_alloc(3,32+bytes); if(!r)return; BYTE*q=r;
@@ -461,14 +508,17 @@ static void tr_draw(Dev*d,DWORD type,const BYTE*verts,UINT stride,
   tr_put(&q,verts,nverts*stride);
   if(idx)tr_put(&q,idx,nidx*4); }
 
-static LONG WINAPI dev_present(Dev*d,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty){ d9_wst()[48]++; tr_present(d); /* r744 r749 */
+static LONG WINAPI dev_present(Dev*d,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty){ d9_wst()[48]++; if(tr_on())gpu_rd(d->fb); tr_present(d); /* r744 r749 */
   (void)src;(void)dst;(void)dirty;
-  HWND w=hwnd?hwnd:d->hwnd; if(!w||!d->fb)return D3D_OK;
-  DWORD*show=d->fb; DWORD*tmp=NULL;
+  HWND w=hwnd?hwnd:d->hwnd; if(!w||!d->back||!d->back->bits)return D3D_OK;
+  DWORD*fb=d->back->bits,W=d->back->w,H=d->back->h;
+  if(!d->gammaNonId&&!(d->curShow>=0&&d->curBmp&&d->curBmp->bits)&&gpu_present(fb,w))return D3D_OK;
+  gpu_rd(fb);
+  DWORD*show=fb; DWORD*tmp=NULL;
   if(d->gammaNonId){
-    tmp=HeapAlloc(GetProcessHeap(),0,d->w*d->h*4);
-    if(tmp){ DWORD i,n=d->w*d->h;
-      for(i=0;i<n;i++){ DWORD c=d->fb[i];
+    tmp=HeapAlloc(GetProcessHeap(),0,W*H*4);
+    if(tmp){ DWORD i,n=W*H;
+      for(i=0;i<n;i++){ DWORD c=fb[i];
         tmp[i]=0xFF000000|((DWORD)(d->gamma[0][(c>>16)&255]>>8)<<16)|
                ((DWORD)(d->gamma[1][(c>>8)&255]>>8)<<8)|
                (DWORD)(d->gamma[2][c&255]>>8); }
@@ -477,33 +527,42 @@ static LONG WINAPI dev_present(Dev*d,const LONG*src,const LONG*dst,HWND hwnd,con
   int drawCur=(d->curShow>=0&&cb&&cb->bits);
   if(drawCur){
     cx=d->curX-(int)d->curHotX; cy=d->curY-(int)d->curHotY;
-    if(show==d->fb){ /* need writable copy to avoid stamping fb */
-      tmp=HeapAlloc(GetProcessHeap(),0,d->w*d->h*4);
-      if(tmp){ cp(tmp,d->fb,d->w*d->h*4); show=tmp; } else drawCur=0; }
+    if(show==fb){ /* need writable copy to avoid stamping fb */
+      tmp=HeapAlloc(GetProcessHeap(),0,W*H*4);
+      if(tmp){ cp(tmp,fb,W*H*4); show=tmp; } else drawCur=0; }
     if(drawCur){ DWORD x,y;
       for(y=0;y<cb->h;y++)for(x=0;x<cb->w;x++){
         int px=cx+(int)x,py=cy+(int)y; DWORD c,a;
-        if(px<0||py<0||px>=(int)d->w||py>=(int)d->h)continue;
+        if(px<0||py<0||px>=(int)W||py>=(int)H)continue;
         c=cb->bits[y*cb->w+x]; a=c>>24; if(!a)continue;
-        if(a==255){ show[py*d->w+px]=0xFF000000|(c&0xFFFFFF); continue; }
-        { DWORD o=show[py*d->w+px];
+        if(a==255){ show[py*W+px]=0xFF000000|(c&0xFFFFFF); continue; }
+        { DWORD o=show[py*W+px];
           DWORD r=(((c>>16)&255)*a+((o>>16)&255)*(255-a))/255;
           DWORD g=(((c>>8)&255)*a+((o>>8)&255)*(255-a))/255;
           DWORD b=((c&255)*a+(o&255)*(255-a))/255;
-          show[py*d->w+px]=0xFF000000|(r<<16)|(g<<8)|b; } } } }
+          show[py*W+px]=0xFF000000|(r<<16)|(g<<8)|b; } } } }
   (void)under;
-  blit_fb(show,d->w,d->h,w);
+  blit_fb(show,W,H,w);
   if(tmp)HeapFree(GetProcessHeap(),0,tmp);
   return D3D_OK; }
-static LONG WINAPI dev_backbuffer(Dev*d,UINT i,UINT type,Surf**out){
-  (void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
+static LONG WINAPI dev_backbuffer(Dev*d,UINT chain,UINT i,UINT type,Surf**out){ /* 9 版多一個交換鏈編號 */
+  (void)chain;(void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
   *out=d->back; if(d->back)d->back->ref++; return D3D_OK; }
+/* 同樣儲存格式的表面間搬一塊（壓縮格式以 4x4 為單位；來源與目的可重疊） */
+static int surf_copy(Surf*src,LONG x0,LONG y0,Surf*dst,LONG dx,LONG dy,LONG w,LONG h){
+  DWORD sp=fmt_pitch(src->sfmt,src->w),dp=fmt_pitch(dst->sfmt,dst->w),n=fmt_pitch(src->sfmt,(DWORD)w),r=fmt_rows(src->sfmt,(DWORD)h),y;
+  BYTE*tmp=HeapAlloc(GetProcessHeap(),0,n*r+4); if(!tmp)return 0;
+  for(y=0;y<r;y++)cp(tmp+y*n,(BYTE*)src->bits+fmt_at(src->sfmt,sp,x0,y0)+y*sp,(int)n);
+  for(y=0;y<r;y++)cp((BYTE*)dst->bits+fmt_at(dst->sfmt,dp,dx,dy)+y*dp,tmp+y*n,(int)n);
+  HeapFree(GetProcessHeap(),0,tmp); return 1; }
 /* CopyRects/UpdateTexture/GetFrontBuffer: real copies (was dev_ok stubs).
  * Surface storage is uniform DWORD pixels; no format conversion. */
 static LONG WINAPI dev_copyrects(Dev*d,Surf*src,const LONG*rects,UINT n,Surf*dst,const LONG*pts){
   (void)d;
   if(!src||!dst||!src->bits||!dst->bits)return D3DERR_INVALIDCALL;
   if(!rects)n=1;
+  if(fmt_pitch(src->sfmt,4)!=fmt_pitch(dst->sfmt,4))return D3DERR_INVALIDCALL;
+  gpu_rd(src->bits); gpu_rd(dst->bits);
   if(!n)return D3DERR_INVALIDCALL;
   UINT i; LONG y;
   for(i=0;i<n;i++){ /* validate all before copying any */
@@ -513,32 +572,27 @@ static LONG WINAPI dev_copyrects(Dev*d,Surf*src,const LONG*rects,UINT n,Surf*dst
     if(x0<0||y0<0||x1<=x0||y1<=y0||x1>(LONG)src->w||y1>(LONG)src->h||
        dx<0||dy<0||dx+(x1-x0)>(LONG)dst->w||dy+(y1-y0)>(LONG)dst->h)
       return D3DERR_INVALIDCALL; }
-  for(i=0;i<n;i++){
+  (void)y; for(i=0;i<n;i++){
     LONG x0=rects?rects[i*4]:0,y0=rects?rects[i*4+1]:0;
     LONG x1=rects?rects[i*4+2]:(LONG)src->w,y1=rects?rects[i*4+3]:(LONG)src->h;
     LONG dx=pts?pts[i*2]:0,dy=pts?pts[i*2+1]:0;
     LONG w=x1-x0,h=y1-y0;
-    DWORD*tmp=HeapAlloc(GetProcessHeap(),0,(DWORD)(w*h*4));
-    if(!tmp)return D3DERR_INVALIDCALL;
-    for(y=0;y<h;y++)cp(tmp+y*w,src->bits+(y0+y)*src->w+x0,(int)(w*4));
-    for(y=0;y<h;y++)cp(dst->bits+(dy+y)*dst->w+dx,tmp+y*w,(int)(w*4));
-    HeapFree(GetProcessHeap(),0,tmp); }
-  return D3D_OK; }
+    if(!surf_copy(src,x0,y0,dst,dx,dy,w,h))return D3DERR_INVALIDCALL; }
+  surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI dev_updatetex(Dev*d,Tex*src,Tex*dst){ d9_wst()[56]++; /* r745 */
   (void)d;
   if(!src||!dst||src->w!=dst->w||src->h!=dst->h||src->fmt!=dst->fmt)
     return D3DERR_INVALIDCALL;
   DWORD l,n=src->levels<dst->levels?src->levels:dst->levels;
   for(l=0;l<n;l++)
-    if(src->lv[l]&&dst->lv[l])
-      cp(dst->lv[l],src->lv[l],
-         (int)(tex_lw(src,l)*tex_lh(src,l)*(DWORD)tex_bpp(src->fmt)));
-  return D3D_OK; }
+    if(src->lv[l]&&dst->lv[l]&&src->sfmt==dst->sfmt){
+      gpu_rd(src->lv[l]); cp(dst->lv[l],src->lv[l],(int)tex_lvsize(src,l)); gpu_wr(dst->lv[l]); }
+  dst->ver++; return D3D_OK; }
 static LONG WINAPI dev_frontbuffer(Dev*d,Surf*dst){
   /* no separate front buffer: fb holds last presented content */
-  if(!dst||!dst->bits||!d->fb)return D3DERR_INVALIDCALL;
-  if(dst->w!=d->w||dst->h!=d->h)return D3DERR_INVALIDCALL;
-  cp(dst->bits,d->fb,(int)(d->w*d->h*4));
+  Surf*k=d->back; if(!dst||!dst->bits||!k||!k->bits||fmt_bits(dst->sfmt)!=32)return D3DERR_INVALIDCALL;
+  if(dst->w!=k->w||dst->h!=k->h)return D3DERR_INVALIDCALL;
+  gpu_rd(k->bits); cp(dst->bits,k->bits,(int)(k->w*k->h*4)); surf_wrote(dst);
   return D3D_OK; }
 
 /* Cursor / gamma / clip status / GetInfo / additional swap chain:
@@ -573,12 +627,13 @@ static LONG WINAPI dev_getinfo(Dev*d,DWORD id,void*info,DWORD size){
   z(info,(int)size); return D3D_OK; }
 typedef struct Swap Swap;
 struct Swap { void**vt; LONG ref; Dev*dev; HWND hwnd; DWORD w,h,fmt; DWORD*fb; DWORD pp[14]; };
-static LONG WINAPI swap_present(Swap*s,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty){
-  (void)src;(void)dst;(void)dirty;
-  blit_fb(s->fb,s->w,s->h,hwnd?hwnd:s->hwnd); return D3D_OK; }
+static LONG WINAPI swap_present(Swap*s,const LONG*src,const LONG*dst,HWND hwnd,const void*dirty,DWORD flags){ /* 9 版多一個旗標 */
+  (void)flags;(void)src;(void)dst;(void)dirty;
+  if(gpu_present(s->fb,hwnd?hwnd:s->hwnd))return D3D_OK;
+  gpu_rd(s->fb); blit_fb(s->fb,s->w,s->h,hwnd?hwnd:s->hwnd); return D3D_OK; }
 static LONG WINAPI swap_frontbuffer(Swap*s,Surf*dst){
   if(!dst||!dst->bits||dst->w!=s->w||dst->h!=s->h)return D3DERR_INVALIDCALL;
-  cp(dst->bits,s->fb,s->w*s->h*4); return D3D_OK; }
+  gpu_rd(s->fb); cp(dst->bits,s->fb,s->w*s->h*4); surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI swap_backbuffer(Swap*s,UINT i,UINT type,Surf**out){
   (void)i;(void)type; if(!out)return D3DERR_INVALIDCALL;
   *out=surf_new(s->dev,s->w,s->h,s->fmt,s->fb);
@@ -642,20 +697,21 @@ static LONG WINAPI dev_createds(Dev*d,UINT w,UINT h,DWORD f,UINT ms,DWORD msq,BO
   *out=surf_new(d,w,h,f,NULL); return *out?D3D_OK:D3DERR_INVALIDCALL; }
 static LONG WINAPI dev_setrt(Dev*d,DWORD index,Surf*s){
   if(index>=4)return D3DERR_INVALIDCALL;
-  d->mrt[index]=s;
-  if(index==0&&s&&s->bits){ d->fb=s->bits; d->w=s->w; d->h=s->h;
-    if(d->back)d->back=s; }
+  if(index==0){ if(!s||!s->bits)return D3DERR_INVALIDCALL; dev_target(d,s); }
+  else { surf_bind(s,1); surf_bind(d->mrt[index],-1); d->mrt[index]=s; }
   return D3D_OK; }
 static LONG WINAPI dev_getrt(Dev*d,DWORD index,Surf**out){
   if(index>=4||!out)return D3DERR_INVALIDCALL;
-  *out=index==0?d->back:d->mrt[index];
-  if(*out)(*out)->ref++; return D3D_OK; }
-static LONG WINAPI dev_setds(Dev*d,Surf*ds){ d->depth=ds; return D3D_OK; }
+  *out=index==0?d->rt:d->mrt[index];
+  if(!*out)return (LONG)0x88760866; /* D3DERR_NOTFOUND */
+  (*out)->ref++; return D3D_OK; }
+static LONG WINAPI dev_setds(Dev*d,Surf*ds){ surf_bind(ds,1); surf_bind(d->depth,-1); d->depth=ds; return D3D_OK; }
 static LONG WINAPI dev_getds(Dev*d,Surf**out){ if(out){*out=d->depth; if(d->depth)d->depth->ref++;} return D3D_OK; }
 static LONG WINAPI dev_begin(Dev*d){ d->inScene=1; return D3D_OK; }
 static LONG WINAPI dev_end(Dev*d){ d->inScene=0; return D3D_OK; }
 static LONG WINAPI dev_clear(Dev*d,DWORD n,const void*rects,DWORD flags,DWORD color,float zval,DWORD stencil){
   tr_clear(d,flags,color,zval,stencil); /* r749 */
+  if(gpu_clear(d,n,(const LONG*)rects,flags,color,zval,stencil))return D3D_OK;
   (void)n;(void)rects; DWORD i,total=d->w*d->h;
   if(flags&1)for(i=0;i<total;i++)d->fb[i]=color;
   if(flags&2){ DWORD zi=(DWORD)(zval*16777215.0f);
@@ -665,9 +721,9 @@ static LONG WINAPI dev_clear(Dev*d,DWORD n,const void*rects,DWORD flags,DWORD co
   return D3D_OK; }
 static int xf_slot(DWORD t){ /* VIEW2 PROJ3 WORLD256-259 TEX0-7 16-23 -> 0..7 subset */
   if(t==2)return 0; if(t==3)return 1; if(t>=256&&t<=259)return 2+(int)(t-256);
-  if(t>=16&&t<=17)return 6+(int)(t-16); return -1; }
+  if(t>=16&&t<=23)return 6+(int)(t-16); return -1; }
 static LONG WINAPI dev_setxf(Dev*d,DWORD t,const float*m){
-  int s=xf_slot(t); if(s>=0&&m)cp(d->xf[s],m,64); return D3D_OK; }
+  int s=xf_slot(t); if(s>=0&&m){ cp(d->xf[s],m,64); d->g.xfd|=1u<<s; } return D3D_OK; }
 static LONG WINAPI dev_getxf(Dev*d,DWORD t,float*m){
   int s=xf_slot(t); if(m){ if(s>=0)cp(m,d->xf[s],64); else z(m,64);} return D3D_OK; }
 static LONG WINAPI dev_multxf(Dev*d,DWORD t,const float*m){
@@ -675,28 +731,29 @@ static LONG WINAPI dev_multxf(Dev*d,DWORD t,const float*m){
   float a[16],o[16]; int c,r,k; cp(a,d->xf[s],64);
   for(c=0;c<4;c++)for(r=0;r<4;r++){ float v=0;
     for(k=0;k<4;k++)v+=a[r*4+k]*m[k*4+c]; o[r*4+c]=v; }
-  cp(d->xf[s],o,64); return D3D_OK; }
-static LONG WINAPI dev_setvp(Dev*d,const DWORD*vp){ if(vp)cp(d->vp,vp,24); return D3D_OK; }
+  cp(d->xf[s],o,64); d->g.xfd|=1u<<s; return D3D_OK; }
+static LONG WINAPI dev_setvp(Dev*d,const DWORD*vp){ if(vp){ cp(d->vp,vp,24); d->g.vpd=1; } return D3D_OK; }
 static LONG WINAPI dev_getvp(Dev*d,DWORD*vp){ if(vp)cp(vp,d->vp,24); return D3D_OK; }
-static LONG WINAPI dev_setmat(Dev*d,const void*m){ if(m)cp(d->mat,m,68); return D3D_OK; }
+static LONG WINAPI dev_setmat(Dev*d,const void*m){ if(m){ cp(d->mat,m,68); d->g.matd=1; } return D3D_OK; }
 static LONG WINAPI dev_getmat(Dev*d,void*m){ if(m)cp(m,d->mat,68); return D3D_OK; }
 static LONG WINAPI dev_setlight(Dev*d,DWORD i,const void*l){
-  if(i<8&&l)cp(d->lights[i],l,104); return D3D_OK; }
+  if(i<8&&l){ cp(d->lights[i],l,104); d->g.lightd|=1u<<i; } return D3D_OK; }
 static LONG WINAPI dev_getlight(Dev*d,DWORD i,void*l){
   if(l){ if(i<8)cp(l,d->lights[i],104); else z(l,104);} return D3D_OK; }
-static LONG WINAPI dev_lighten(Dev*d,DWORD i,BOOL on){ if(i<8)d->lightOn[i]=on; return D3D_OK; }
+static LONG WINAPI dev_lighten(Dev*d,DWORD i,BOOL on){ if(i<8){ d->lightOn[i]=on; d->g.lond=1; } return D3D_OK; }
 static LONG WINAPI dev_getlighten(Dev*d,DWORD i,BOOL*on){ if(on)*on=i<8?d->lightOn[i]:0; return D3D_OK; }
 static LONG WINAPI dev_setclip(Dev*d,DWORD i,const float*pl){
-  if(i>=6||!pl)return D3DERR_INVALIDCALL; cp(d->clip[i],pl,16); return D3D_OK; }
+  if(i>=6||!pl)return D3DERR_INVALIDCALL; cp(d->clip[i],pl,16); d->g.clipd=1; return D3D_OK; }
 static LONG WINAPI dev_getclip(Dev*d,DWORD i,float*pl){
   if(i>=6||!pl)return D3DERR_INVALIDCALL; cp(pl,d->clip[i],16); return D3D_OK; }
-static LONG WINAPI dev_setrs(Dev*d,DWORD s,DWORD v){ if(s<256)d->rs[s]=v; return D3D_OK; }
+static LONG WINAPI dev_setrs(Dev*d,DWORD s,DWORD v){ if(s<256&&d->rs[s]!=v){ d->rs[s]=v; d->g.rsd[s>>5]|=1u<<(s&31); } return D3D_OK; }
 static LONG WINAPI dev_getrs(Dev*d,DWORD s,DWORD*v){ if(v)*v=s<256?d->rs[s]:0; return D3D_OK; }
-static LONG WINAPI dev_settex(Dev*d,DWORD stage,void*t){ d9_wst()[57]++; if(stage<8)d->tex[stage]=t; return D3D_OK; } /* r745 */
+static LONG WINAPI dev_settex(Dev*d,DWORD stage,void*t){ d9_wst()[57]++; if(stage<8)dev_bindtex(d,stage,(Tex*)t); return D3D_OK; } /* r745 */
 static LONG WINAPI dev_gettex(Dev*d,DWORD stage,void**t){ if(t)*t=stage<8?d->tex[stage]:NULL; return D3D_OK; }
+static void dev_tssv(Dev*d,DWORD stage,DWORD type,DWORD v){ if(d->tss[stage][type]!=v){ d->tss[stage][type]=v; d->g.tssd[stage]|=1u<<type; } }
 static const BYTE samp2tss[14]={0,13,14,25,15,16,17,18,19,20,21,0,0,0};
 static LONG WINAPI dev_settss(Dev*d,DWORD stage,DWORD type,DWORD v){
-  if(stage<8&&type<32){ d->tss[stage][type]=v;
+  if(stage<8&&type<32){ dev_tssv(d,stage,type,v);
     int i; for(i=1;i<14;i++)if(samp2tss[i]==type)d->samp[stage][i]=v; }
   return D3D_OK; }
 static LONG WINAPI dev_gettss(Dev*d,DWORD stage,DWORD type,DWORD*v){
@@ -704,12 +761,12 @@ static LONG WINAPI dev_gettss(Dev*d,DWORD stage,DWORD type,DWORD*v){
 /* ---- texture palettes (66-69) ---- */
 static LONG WINAPI dev_setpal(Dev*d,UINT n,const DWORD*entries){
   if(n>=16||!entries)return D3DERR_INVALIDCALL;
-  cp(d->pal[n],entries,256*4); d->palSet[n]=1; return D3D_OK; }
+  cp(d->pal[n],entries,256*4); d->palSet[n]=1; d->palVer++; return D3D_OK; }
 static LONG WINAPI dev_getpal(Dev*d,UINT n,DWORD*entries){
   if(n>=16||!entries)return D3DERR_INVALIDCALL;
   cp(entries,d->pal[n],256*4); return D3D_OK; }
 static LONG WINAPI dev_setcurpal(Dev*d,UINT n){
-  if(n>=16)return D3DERR_INVALIDCALL; d->curPal=n; return D3D_OK; }
+  if(n>=16)return D3DERR_INVALIDCALL; d->curPal=n; d->palVer++; return D3D_OK; }
 static LONG WINAPI dev_getcurpal(Dev*d,UINT*n){
   if(!n)return D3DERR_INVALIDCALL; *n=d->curPal; return D3D_OK; }
 static LONG WINAPI dev_validate(Dev*d,DWORD*passes){(void)d;if(passes)*passes=1;return D3D_OK;}
@@ -727,7 +784,8 @@ static void sb_mark_all(SB*s,DWORD type){ int i,j;
   /* type: 1 ALL, 2 PIXELSTATE, 3 VERTEXSTATE (coarse split) */
   int pix=(type!=3), vtx=(type!=2);
   for(i=0;i<256;i++)s->rsDirty[i]=1;
-  for(i=0;i<8;i++){ s->xfDirty[i]=vtx; s->lightDirty[i]=vtx;
+  for(i=0;i<NXF;i++)s->xfDirty[i]=vtx;
+  for(i=0;i<8;i++){ s->lightDirty[i]=vtx;
     s->lightOnDirty[i]=vtx; s->texDirty[i]=pix;
     for(j=0;j<32;j++)s->tssDirty[i][j]=pix; }
   s->vpDirty=vtx; s->matDirty=vtx; s->fvfDirty=vtx;
@@ -735,11 +793,11 @@ static void sb_mark_all(SB*s,DWORD type){ int i,j;
 static void sb_mark_diff(Dev*d,SB*s,const SB*base){ int i,j;
   for(i=0;i<256;i++)s->rsDirty[i]=d->rs[i]!=base->rs[i];
   for(i=0;i<8;i++){
-    s->xfDirty[i]=!sb_eq(d->xf[i],base->xf[i],64);
     s->lightDirty[i]=!sb_eq(d->lights[i],base->lights[i],104);
     s->lightOnDirty[i]=d->lightOn[i]!=base->lightOn[i];
     s->texDirty[i]=d->tex[i]!=base->tex[i];
     for(j=0;j<32;j++)s->tssDirty[i][j]=d->tss[i][j]!=base->tss[i][j]; }
+  for(i=0;i<NXF;i++)s->xfDirty[i]=!sb_eq(d->xf[i],base->xf[i],64);
   s->vpDirty=!sb_eq(d->vp,base->vp,sizeof(d->vp));
   s->matDirty=!sb_eq(d->mat,base->mat,sizeof(d->mat));
   s->fvfDirty=d->fvf!=base->fvf;
@@ -763,11 +821,12 @@ static LONG WINAPI dev_apply_sb(Dev*d,DWORD token){
   SB*s=sb_get(d,token); if(!s)return D3DERR_INVALIDCALL; int i,j;
   for(i=0;i<256;i++)if(s->rsDirty[i])d->rs[i]=s->rs[i];
   for(i=0;i<8;i++){
-    if(s->xfDirty[i])cp(d->xf[i],s->xf[i],64);
     if(s->lightDirty[i])cp(d->lights[i],s->lights[i],104);
     if(s->lightOnDirty[i])d->lightOn[i]=s->lightOn[i];
-    if(s->texDirty[i])d->tex[i]=s->tex[i];
+    if(s->texDirty[i])dev_bindtex(d,(DWORD)i,(Tex*)s->tex[i]);
     for(j=0;j<32;j++)if(s->tssDirty[i][j])d->tss[i][j]=s->tss[i][j]; }
+  for(i=0;i<NXF;i++)if(s->xfDirty[i])cp(d->xf[i],s->xf[i],64);
+  gpu_all_dirty(d);
   if(s->vpDirty)cp(d->vp,s->vp,sizeof(d->vp));
   if(s->matDirty)cp(d->mat,s->mat,sizeof(d->mat));
   if(s->fvfDirty)d->fvf=s->fvf;
@@ -778,11 +837,11 @@ static LONG WINAPI dev_capture_sb(Dev*d,DWORD token){
   static SB cur; sb_snap(d,&cur); int i,j;
   for(i=0;i<256;i++)if(s->rsDirty[i])s->rs[i]=cur.rs[i];
   for(i=0;i<8;i++){
-    if(s->xfDirty[i])cp(s->xf[i],cur.xf[i],64);
     if(s->lightDirty[i])cp(s->lights[i],cur.lights[i],104);
     if(s->lightOnDirty[i])s->lightOn[i]=cur.lightOn[i];
     if(s->texDirty[i])s->tex[i]=cur.tex[i];
     for(j=0;j<32;j++)if(s->tssDirty[i][j])s->tss[i][j]=cur.tss[i][j]; }
+  for(i=0;i<NXF;i++)if(s->xfDirty[i])cp(s->xf[i],cur.xf[i],64);
   if(s->vpDirty)cp(s->vp,cur.vp,sizeof(s->vp));
   if(s->matDirty)cp(s->mat,cur.mat,sizeof(s->mat));
   if(s->fvfDirty)s->fvf=cur.fvf;
@@ -853,7 +912,7 @@ static void fetch_vert(Dev*d,const BYTE*p,RV*o){
       py=x*W[1]+y*W[5]+z*W[9]+W[13];
       pz=x*W[2]+y*W[6]+z*W[10]+W[14]; }
     for(ci=0;ci<6;ci++){
-      if(d->rs[47]&(1u<<ci)){ float*pl=d->clip[ci];
+      if(d->rs[152]&(1u<<ci)){ float*pl=d->clip[ci];
         float dist=pl[0]*px+pl[1]*py+pl[2]*pz+pl[3];
         if(dist>64)dist=64; if(dist<-64)dist=-64; o->cd[ci]=dist; }
       else o->cd[ci]=1.0f; } }
@@ -875,10 +934,10 @@ static void fetch_vert(Dev*d,const BYTE*p,RV*o){
     for(ci=0;ci<3;ci++){
       float dc=ci==0?difr:ci==1?difg:difb;
       float sc=ci==0?specr:ci==1?specg:specb;
-      md[ci]=d->rs[145]==1?dc:d->rs[145]==2?sc:mat[ci];
-      ma[ci]=d->rs[147]==1?dc:d->rs[147]==2?sc:mat[4+ci];
-      ms[ci]=d->rs[146]==1?dc:d->rs[146]==2?sc:mat[8+ci];
-      me[ci]=d->rs[148]==1?dc:d->rs[148]==2?sc:mat[12+ci]; }
+      md[ci]=d->rs[145]==1&&(f&0x040)?dc:d->rs[145]==2&&(f&0x080)?sc:mat[ci];
+      ma[ci]=d->rs[147]==1&&(f&0x040)?dc:d->rs[147]==2&&(f&0x080)?sc:mat[4+ci];
+      ms[ci]=d->rs[146]==1&&(f&0x040)?dc:d->rs[146]==2&&(f&0x080)?sc:mat[8+ci];
+      me[ci]=d->rs[148]==1&&(f&0x040)?dc:d->rs[148]==2&&(f&0x080)?sc:mat[12+ci]; }
     float power=mat[16]; if(power<0)power=0; if(power>512)power=512;
     float*W=d->xf[2];
     float px=x,py=y,pz=z;
@@ -961,6 +1020,34 @@ static int addr_idx(DWORD mode,int i,int n,int*border){
   if(mode==5){ if(i<0)i=-i-1; if(i>=n)i=2*n-1-i;
     return i<0?0:i>=n?n-1:i; }
   i%=n; return i<0?i+n:i; } /* wrap (also unset default) */
+static DWORD c565(DWORD c){ DWORD r=(c>>11)&31,g=(c>>5)&63,b=c&31; return 0xFF000000|((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2); }
+static DWORD cmix(DWORD a,DWORD b,int wa,int wb){ DWORD o=0; int s; for(s=0;s<24;s+=8)o|=((((a>>s)&255)*wa+((b>>s)&255)*wb)/(wa+wb))<<s; return o|0xFF000000; }
+static DWORD texel_raw(DWORD f,const BYTE*p,DWORD w,int x,int y){
+  DWORD b=fmt_block(f),c,k,a;
+  if(b){ const BYTE*q; const WORD*e; DWORD c0,c1,i=(DWORD)((y&3)*4+(x&3));
+    p+=(DWORD)(y/4)*((w+3)/4)*b+(DWORD)(x/4)*b; q=p+b-8; e=(const WORD*)q;
+    c0=c565(e[0]); c1=c565(e[1]); k=(*(const DWORD*)(q+4)>>(i*2))&3;
+    c=k==0?c0:k==1?c1:(b==16||e[0]>e[1])?(k==2?cmix(c0,c1,2,1):cmix(c0,c1,1,2)):k==2?cmix(c0,c1,1,1):0;
+    if(b==8)return c;
+    if((f>>24)<=0x33){ a=(((const WORD*)p)[y&3]>>((x&3)*4))&15; a*=17; }
+    else { DWORD a0=p[0],a1=p[1],bit=i*3,v=(p[2+bit/8]|(bit/8<5?p[3+bit/8]<<8:0))>>(bit%8)&7;
+      a=v==0?a0:v==1?a1:a0>a1?((8-v)*a0+(v-1)*a1)/7:v==6?0:v==7?255:((6-v)*a0+(v-1)*a1)/5; }
+    return (c&0xFFFFFF)|(a<<24); }
+  k=(DWORD)y*w+(DWORD)x;
+  switch(f){
+    case 20: p+=k*3; return 0xFF000000|((DWORD)p[2]<<16)|((DWORD)p[1]<<8)|p[0];
+    case 22: return ((const DWORD*)p)[k]|0xFF000000;
+    case 23: return c565(((const WORD*)p)[k]);
+    case 24: case 25: c=((const WORD*)p)[k]; a=(f==24||(c&0x8000))?0xFF000000:0;
+      { DWORD r=(c>>10)&31,g=(c>>5)&31,l=c&31; return a|((r<<3|r>>2)<<16)|((g<<3|g>>2)<<8)|(l<<3|l>>2); }
+    case 26: case 30: c=((const WORD*)p)[k]; a=f==30?15:c>>12;
+      return (a*17<<24)|(((c>>8)&15)*17<<16)|(((c>>4)&15)*17<<8)|((c&15)*17);
+    case 28: return (DWORD)p[k]<<24;
+    case 50: return 0xFF000000|p[k]*0x10101u;
+    case 51: c=((const WORD*)p)[k]; return (c>>8<<24)|(c&255)*0x10101u;
+    case 52: c=p[k]; return ((c>>4)*17<<24)|(c&15)*0x111111u;
+    case 32: case 33: c=((const DWORD*)p)[k]; return (f==33?0xFF000000:c&0xFF000000)|((c&255)<<16)|(c&0xFF00)|((c>>16)&255);
+    default: return ((const DWORD*)p)[k]; } }
 static DWORD texel_at(Dev*d,int stage,Tex*t,int x,int y){
   int bx,by; int ix=addr_idx(d->tss[stage][13],x,(int)t->w,&bx);
   int iy=addr_idx(d->tss[stage][14],y,(int)t->h,&by);
@@ -973,7 +1060,7 @@ static DWORD texel_at(Dev*d,int stage,Tex*t,int x,int y){
     DWORD a=t->fmt==40?p[1]:((e>>24)&255);
     if(t->fmt==41&&!a)a=255;
     return (a<<24)|((e&255)<<16)|(((e>>8)&255)<<8)|((e>>16)&255); }
-  return ((DWORD*)t->lv[0])[iy*t->w+ix]; }
+  return texel_raw(t->sfmt,t->lv[0],t->w,ix,iy); }
 static int tex_linear(Dev*d,int stage){ /* MAGFILTER16 else MINFILTER17; 2=LINEAR */
   DWORD f=d->tss[stage][16]?d->tss[stage][16]:d->tss[stage][17];
   return f==2; }
@@ -1063,7 +1150,7 @@ static void plot_px(Dev*d,int x,int y,float z,float r,float g,float b,float a,
       float du,dv;
       if(t1->fmt==60){ const signed char*p=(const signed char*)(t1->lv[0]+(by*t1->w+bx)*2);
         du=p[0]/128.0f; dv=p[1]/128.0f; }
-      else { DWORD c=(t1->fmt==40||t1->fmt==41)?texel_at(d,1,t1,bx,by)
+      else { DWORD c=(t1->fmt!=21)?texel_at(d,1,t1,bx,by)
           :((DWORD*)t1->lv[0])[by*t1->w+bx];
         du=((signed char)((c>>16)&255))/128.0f;
         dv=((signed char)((c>>8)&255))/128.0f; }
@@ -1175,7 +1262,7 @@ static void tri(Dev*d,const RV*A,const RV*B,const RV*C){
   DWORD cwm=cw_mask(d);
   int texLin=useTex&&tex_linear(d,0);
   int sten=d->rs[52]&&d->stb;
-  DWORD clipEn=d->rs[47]&63;
+  DWORD clipEn=d->rs[152]&63;
   int y;
   for(y=y0;y<=y1;y++){
     Edge e[2]; int ne=0;
@@ -1282,7 +1369,7 @@ static void tri(Dev*d,const RV*A,const RV*B,const RV*C){
                 if(t1->fmt==60){ const signed char*p=
                     (const signed char*)(t1->lv[0]+(by*t1->w+bx)*2);
                   duv=p[0]; dvv=p[1]; }
-                else { DWORD c=(t1->fmt==40||t1->fmt==41)
+                else { DWORD c=(t1->fmt!=21)
                     ?texel_at(d,1,t1,bx,by):((DWORD*)t1->lv[0])[by*t1->w+bx];
                   duv=(signed char)((c>>16)&255);
                   dvv=(signed char)((c>>8)&255); }
@@ -1341,10 +1428,11 @@ static void draw_prims(Dev*d,DWORD type,const BYTE*verts,UINT stride,
   /* count = primitive count; idx NULL = sequential */
   RV v[3]; UINT i,n;
   if(!verts||!stride)return;
+  if(gpu_draw(d,type,count,verts,stride,idx,4,NULL))return;
   if(type==1){ for(i=0;i<count;i++){ UINT k=idx?idx[i]:i;
       fetch_vert(d,verts+k*stride,&v[0]);
       { int ci,cl=0; for(ci=0;ci<6;ci++)
-          if((d->rs[47]&(1u<<ci))&&v[0].cd[ci]<0)cl=1;
+          if((d->rs[152]&(1u<<ci))&&v[0].cd[ci]<0)cl=1;
         if(cl)continue; }
       plot_px(d,(int)v[0].sx,(int)v[0].sy,v[0].sz,v[0].r,v[0].g,v[0].b,
               v[0].a,v[0].u,v[0].v,v[0].u2,v[0].v2,
@@ -1361,7 +1449,7 @@ static void draw_prims(Dev*d,DWORD type,const BYTE*verts,UINT stride,
       int s,ns=(int)steps; if(ns<1)ns=1; if(ns>4096)ns=4096;
       for(s=0;s<=ns;s++){ float t=(float)s/ns;
         { int ci,cl=0; for(ci=0;ci<6;ci++)
-            if((d->rs[47]&(1u<<ci))&&
+            if((d->rs[152]&(1u<<ci))&&
                v[0].cd[ci]+(v[1].cd[ci]-v[0].cd[ci])*t<0)cl=1;
           if(cl)continue; }
         plot_px(d,(int)(v[0].sx+dx*t),(int)(v[0].sy+dy*t),
@@ -1387,27 +1475,30 @@ static void draw_prims(Dev*d,DWORD type,const BYTE*verts,UINT stride,
 static LONG WINAPI dev_draw(Dev*d,DWORD type,UINT start,UINT count){ { volatile DWORD*p=d9_wst(); p[49]++; p[53]+=count; } /* r744 */
   Buf*vb=(Buf*)d->streamVb; if(!vb||!vb->bits)return D3D_OK;
   UINT stride=d->streamStride?d->streamStride:(UINT)fvf_stride(d->fvf);
-  draw_prims(d,type,vb->bits+d->streamOff+(DWORD)start*stride,stride,NULL,count);
+  { const BYTE*vp=vb->bits+d->streamOff+(DWORD)start*stride;
+    if(!gpu_draw(d,type,count,vp,stride,NULL,0,vb))draw_prims(d,type,vp,stride,NULL,count); }
   return D3D_OK; }
-static LONG WINAPI dev_drawidx(Dev*d,DWORD type,UINT minv,UINT numv,
+static LONG WINAPI dev_drawidx(Dev*d,DWORD type,INT base,UINT minv,UINT numv,
                                UINT startidx,UINT count){ { volatile DWORD*p=d9_wst(); p[50]++; p[53]+=count; } /* r744 */
   Buf*vb=(Buf*)d->streamVb; Buf*ib=(Buf*)d->indices;
   if(!vb||!vb->bits||!ib||!ib->bits)return D3D_OK;
   UINT stride=d->streamStride?d->streamStride:(UINT)fvf_stride(d->fvf);
-  UINT total=(type==4)?count*3:(type==2)?count*2:count+2;
+  if(gpu_draw(d,type,count,vb->bits+(LONG)d->streamOff+base*(LONG)stride,stride,ib->bits+startidx*(ib->fvf==102?4:2),ib->fvf==102?4:2,vb))return D3D_OK;
+  UINT total=(type==4)?count*3:(type==2)?count*2:count+(type==1?0:type==3?1:2);
   DWORD*idx=HeapAlloc(GetProcessHeap(),0,total*4); if(!idx)return D3D_OK;
   UINT i; for(i=0;i<total;i++){
     if(ib->fvf==102)idx[i]=((DWORD*)ib->bits)[startidx+i];
     else idx[i]=((WORD*)ib->bits)[startidx+i];
-    idx[i]+=d->indexBase; }
+    idx[i]+=(DWORD)base; }
   (void)minv;(void)numv;
   draw_prims(d,type,vb->bits+d->streamOff,stride,idx,count);
   HeapFree(GetProcessHeap(),0,idx); return D3D_OK; }
 static LONG WINAPI dev_drawup(Dev*d,DWORD type,UINT count,const void*verts,UINT stride){ { volatile DWORD*p=d9_wst(); p[51]++; p[53]+=count; } /* r744 */
-  draw_prims(d,type,(const BYTE*)verts,stride,NULL,count); return D3D_OK; }
+  if(!gpu_draw(d,type,count,(const BYTE*)verts,stride,NULL,0,NULL))draw_prims(d,type,(const BYTE*)verts,stride,NULL,count); return D3D_OK; }
 static LONG WINAPI dev_drawidxup(Dev*d,DWORD type,UINT minv,UINT numv,
     UINT count,const void*idata,DWORD ifmt,const void*verts,UINT stride){ { volatile DWORD*p=d9_wst(); p[52]++; p[53]+=count; } /* r744 */
-  UINT total=(type==4)?count*3:(type==2)?count*2:count+2;
+  if(gpu_draw(d,type,count,(const BYTE*)verts,stride,idata,ifmt==102?4:2,NULL))return D3D_OK;
+  UINT total=(type==4)?count*3:(type==2)?count*2:count+(type==1?0:type==3?1:2);
   DWORD*idx=HeapAlloc(GetProcessHeap(),0,total*4); if(!idx)return D3D_OK;
   UINT i; for(i=0;i<total;i++)
     idx[i]=(ifmt==102)?((const DWORD*)idata)[i]:((const WORD*)idata)[i];
@@ -1481,7 +1572,7 @@ static LONG WINAPI dev_process_vertices(Dev*d,UINT srcStart,UINT destIndex,
         else { out[off]=0; out[off+1]=0; }
         off+=2; } }
   }
-  return D3D_OK; }
+  dest->ver++; return D3D_OK; }
 /* ---- vertex/pixel shader objects: storage + constants (no execution;
  * caps report shader version 0, drawing keeps the last FVF layout) ---- */
 #define VS_HANDLE_BASE 0x80000000u
@@ -1856,8 +1947,8 @@ static LONG WINAPI dev9_getswap(Dev*d,UINT i,Swap**out){
   if(i>0)return D3DERR_INVALIDCALL; /* only implicit chain retrievable */
   Swap*s=HeapAlloc(GetProcessHeap(),8,sizeof(Swap));
   if(!s)return D3DERR_INVALIDCALL;
-  s->vt=swap_vt; s->ref=1; s->dev=d; s->w=d->w; s->h=d->h; s->fmt=d->fmt;
-  s->hwnd=d->hwnd; s->fb=d->fb; cp(s->pp,d->pp,56);
+  s->vt=swap_vt; s->ref=1; s->dev=d; s->w=d->back->w; s->h=d->back->h; s->fmt=d->fmt;
+  s->hwnd=d->hwnd; s->fb=d->back->bits; cp(s->pp,d->pp,56);
   *out=s; return D3D_OK; }
 static UINT WINAPI dev9_nswap(Dev*d){ return 1+(UINT)d->nSwap; }
 static LONG WINAPI dev9_dialog(Dev*d,BOOL on){ d->dialog=on; return D3D_OK; }
@@ -1870,16 +1961,16 @@ static LONG WINAPI dev9_updatesurf(Dev*d,Surf*src,const LONG*sr,Surf*dst,
   if(x0<0||y0<0||x1<=x0||y1<=y0||x1>(LONG)src->w||y1>(LONG)src->h||
      dx<0||dy<0||dx+(x1-x0)>(LONG)dst->w||dy+(y1-y0)>(LONG)dst->h)
     return D3DERR_INVALIDCALL;
-  LONG w=x1-x0,h=y1-y0,y;
-  DWORD*tmp=HeapAlloc(GetProcessHeap(),0,(DWORD)(w*h*4));
-  if(!tmp)return D3DERR_INVALIDCALL;
-  for(y=0;y<h;y++)cp(tmp+y*w,src->bits+(y0+y)*src->w+x0,(int)(w*4));
-  for(y=0;y<h;y++)cp(dst->bits+(dy+y)*dst->w+dx,tmp+y*w,(int)(w*4));
-  HeapFree(GetProcessHeap(),0,tmp); return D3D_OK; }
+  LONG w=x1-x0,h=y1-y0;
+  if(fmt_pitch(src->sfmt,4)!=fmt_pitch(dst->sfmt,4))return D3DERR_INVALIDCALL;
+  gpu_rd(src->bits); gpu_rd(dst->bits);
+  if(!surf_copy(src,x0,y0,dst,dx,dy,w,h))return D3DERR_INVALIDCALL;
+  surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI dev9_rtdata(Dev*d,Surf*rt,Surf*dst){
   (void)d; if(!rt||!dst||!rt->bits||!dst->bits)return D3DERR_INVALIDCALL;
   if(rt->w!=dst->w||rt->h!=dst->h)return D3DERR_INVALIDCALL;
-  cp(dst->bits,rt->bits,(int)(rt->w*rt->h*4)); return D3D_OK; }
+  if(fmt_bits(dst->sfmt)!=32)return D3DERR_INVALIDCALL;
+  gpu_rd(rt->bits); cp(dst->bits,rt->bits,(int)(rt->w*rt->h*4)); surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI dev9_frontdata(Dev*d,UINT swap,Surf*dst){
   (void)swap; return dev_frontbuffer(d,dst); }
 static LONG WINAPI dev9_stretch(Dev*d,Surf*src,const LONG*sr,Surf*dst,
@@ -1894,20 +1985,24 @@ static LONG WINAPI dev9_stretch(Dev*d,Surf*src,const LONG*sr,Surf*dst,
      dx0<0||dy0<0||dx1<=dx0||dy1<=dy0||dx1>(LONG)dst->w||dy1>(LONG)dst->h)
     return D3DERR_INVALIDCALL;
   LONG dw=dx1-dx0,dh=dy1-dy0,sw=sx1-sx0,sh=sy1-sy0,x,y;
+  if(fmt_bits(src->sfmt)!=32||fmt_bits(dst->sfmt)!=32)return D3DERR_INVALIDCALL;
+  gpu_rd(src->bits); gpu_rd(dst->bits);
   DWORD*tmp=HeapAlloc(GetProcessHeap(),0,(DWORD)(dw*dh*4));
   if(!tmp)return D3DERR_INVALIDCALL;
   for(y=0;y<dh;y++)for(x=0;x<dw;x++)
     tmp[y*dw+x]=src->bits[(sy0+y*sh/dh)*src->w+(sx0+x*sw/dw)];
   for(y=0;y<dh;y++)cp(dst->bits+(dy0+y)*dst->w+dx0,tmp+y*dw,(int)(dw*4));
-  HeapFree(GetProcessHeap(),0,tmp); return D3D_OK; }
+  HeapFree(GetProcessHeap(),0,tmp); surf_wrote(dst); return D3D_OK; }
 static LONG WINAPI dev9_colorfill(Dev*d,Surf*s,const LONG*r,DWORD color){
   (void)d; if(!s||!s->bits)return D3DERR_INVALIDCALL;
   LONG x0=r?r[0]:0,y0=r?r[1]:0;
   LONG x1=r?r[2]:(LONG)s->w,y1=r?r[3]:(LONG)s->h;
   if(x0<0||y0<0||x1<=x0||y1<=y0||x1>(LONG)s->w||y1>(LONG)s->h)
     return D3DERR_INVALIDCALL;
+  if(fmt_bits(s->sfmt)!=32)return D3DERR_INVALIDCALL;
+  gpu_rd(s->bits);
   LONG x,y; for(y=y0;y<y1;y++)for(x=x0;x<x1;x++)s->bits[y*s->w+x]=color;
-  return D3D_OK; }
+  surf_wrote(s); return D3D_OK; }
 static LONG WINAPI dev9_offscreen(Dev*d,UINT w,UINT h,DWORD f,DWORD pool,
     Surf**out,void*shared){
   (void)pool;(void)shared; return dev_createimg(d,w,h,f,out); }
@@ -1927,10 +2022,10 @@ static LONG WINAPI dev9_getsamp(Dev*d,DWORD stage,DWORD type,DWORD*v){
 static LONG WINAPI dev9_setsamp(Dev*d,DWORD stage,DWORD type,DWORD v){
   if(stage>=16||type>=14)return D3DERR_INVALIDCALL;
   d->samp[stage][type]=v;
-  if(stage<8&&samp2tss[type])d->tss[stage][samp2tss[type]]=v;
+  if(stage<8&&samp2tss[type])dev_tssv(d,stage,samp2tss[type],v);
   return D3D_OK; }
 static LONG WINAPI dev9_setscissor(Dev*d,const LONG*r){
-  if(!r)return D3DERR_INVALIDCALL; cp(d->scissor,r,16); return D3D_OK; }
+  if(!r)return D3DERR_INVALIDCALL; cp(d->scissor,r,16); d->g.scd=1; return D3D_OK; }
 static LONG WINAPI dev9_getscissor(Dev*d,LONG*r){
   if(!r)return D3DERR_INVALIDCALL; cp(r,d->scissor,16); return D3D_OK; }
 static LONG WINAPI dev9_setswvp(Dev*d,BOOL on){ d->swvp=on; return D3D_OK; }
@@ -2039,8 +2134,9 @@ static LONG WINAPI dev9_createquery(Dev*d,DWORD type,Obj**out){
   *out=obj_new(d,query_vt,5,type);
   return *out?D3D_OK:D3DERR_INVALIDCALL; }
 
+static DWORD WINAPI dev_release(Dev*d);
 static void* dev_vt[]={ /* IDirect3DDevice9: 119 entries (d3d9.h) */
- unk_qi,unk_addref,unk_release,          /* 0-2 IUnknown */
+ unk_qi,unk_addref,dev_release,          /* 0-2 IUnknown */
  dev_ok,            /* 3 TestCooperativeLevel */
  dev_texmem,        /* 4 GetAvailableTextureMem */
  dev_ok,            /* 5 EvictManagedResources */
@@ -2158,6 +2254,14 @@ static void* dev_vt[]={ /* IDirect3DDevice9: 119 entries (d3d9.h) */
  dev_deletepatch,   /* 117 DeletePatch */
  dev9_createquery   /* 118 CreateQuery */
 };
+static DWORD WINAPI dev_release(Dev*d){ LONG r=--d->ref; int i;
+  if(r>0)return (DWORD)r;
+  for(i=0;i<8;i++)dev_bindtex(d,(DWORD)i,NULL);
+  buf_bind((Buf*)d->streamVb,-1); buf_bind((Buf*)d->indices,-1); surf_bind(d->rt,-1); surf_bind(d->depth,-1);
+  if(d->back){ gpu_drop(d->back->bits); HeapFree(GetProcessHeap(),0,d->back->bits); d->back->bits=NULL; d->back->ownBits=0; surf_release(d->back); }
+  if(g_cn)gpu_bell();
+  if(d->zb)HeapFree(GetProcessHeap(),0,d->zb); if(d->zbi)HeapFree(GetProcessHeap(),0,d->zbi); if(d->stb)HeapFree(GetProcessHeap(),0,d->stb);
+  HeapFree(GetProcessHeap(),0,d); return 0; }
 /* ---- IDirect3D9 ---- */
 static LONG WINAPI d3d_regsw(void*a,void*b){(void)a;(void)b;return D3D_OK;}
 static UINT WINAPI d3d_adaptercount(void*a){(void)a;return 1;}
@@ -2192,9 +2296,11 @@ static LONG WINAPI d3d_createdev(D3D8*self,UINT ad,UINT devtype,HWND hwnd,
   if(!out)return D3DERR_INVALIDCALL; *out=NULL;
   Dev*d=HeapAlloc(GetProcessHeap(),8,sizeof(Dev)); if(!d)return D3DERR_INVALIDCALL;
   d->vt=dev_vt; d->ref=1; d->d3d=self; d->hwnd=hwnd; d->w=640; d->h=480; d->fmt=21;
-  { int i; for(i=0;i<8;i++){ int j; for(j=0;j<16;j++)d->xf[i][j]=(j%5==0)?1.0f:0; } }
+  { int i; for(i=0;i<NXF;i++){ int j; for(j=0;j<16;j++)d->xf[i][j]=(j%5==0)?1.0f:0; } }
   d->rs[7]=1; d->rs[14]=1; d->rs[22]=3; d->rs[23]=4; /* ZENABLE/ZWRITE/CULL CCW/ZFUNC LESSEQUAL */
-  d->rs[19]=5; d->rs[20]=6; d->rs[25]=8; d->rs[137]=1; /* SRCALPHA/INVSRCALPHA/ALPHAFUNC ALWAYS/LIGHTING */
+  d->rs[19]=2; d->rs[20]=1; d->rs[25]=8; d->rs[137]=1; /* ONE/ZERO/ALPHAFUNC ALWAYS/LIGHTING */
+  d->rs[8]=3; d->rs[9]=2; d->rs[60]=~0u; d->rs[141]=1; d->rs[145]=1; d->rs[146]=2; d->rs[171]=1; d->rs[37]=d->rs[38]=0x3f800000; d->rs[154]=0x3f800000;
+  { int i; for(i=0;i<8;i++){ DWORD*t=d->tss[i]; t[1]=i?1:4; t[2]=2; t[3]=1; t[4]=i?1:2; t[5]=2; t[6]=1; t[11]=(DWORD)i; t[13]=t[14]=1; t[16]=t[17]=1; t[26]=t[27]=t[28]=1; } } /* 貼圖階段的 D3D 預設值 */
   d->rs[53]=d->rs[54]=d->rs[55]=1; d->rs[56]=8; /* STENCIL fail/zfail/pass KEEP, func ALWAYS */
   d->rs[58]=0xFFFFFFFF; d->rs[59]=0xFFFFFFFF; /* STENCILMASK/WRITEMASK */
   d->rs[168]=0xF; /* COLORWRITEENABLE all channels */
@@ -2202,9 +2308,8 @@ static LONG WINAPI d3d_createdev(D3D8*self,UINT ad,UINT devtype,HWND hwnd,
   { int c,i; for(c=0;c<3;c++)for(i=0;i<256;i++)d->gamma[c][i]=(WORD)(i<<8); }
   d->curShow=-1; d->clipInter=0xFFFFFFFF;
   if(p)cp(d->pp,p,56);
-  d->scissor[2]=640; d->scissor[3]=480;
-  dev_reset(d,p);
-  d->back=surf_new(d,d->w,d->h,d->fmt,d->fb);
+  if(dev_reset(d,p)){ HeapFree(GetProcessHeap(),0,d); return D3DERR_INVALIDCALL; }
+  d->g.id=gpu_newid(); gpu_all_dirty(d);
   *out=d; return D3D_OK; }
 static void* d3d_vt[]={unk_qi,unk_addref,unk_release,d3d_regsw,
   d3d_adaptercount,d3d_adapterid,d3d_modecount,d3d_enummodes,d3d_dispmode,

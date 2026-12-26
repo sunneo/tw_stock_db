@@ -45,4 +45,10 @@ function rig() {
 { // 頁面停住時送出的結束紀錄排在聲音後面；沒播完就停住也會收乾淨
   const r = rig(); const ctl = r.flow; r.once(1, 0.3); r.step(5000); assert.strictEqual(r.host(), 0); assert.strictEqual(ctl.pcmIds(), 0);
 }
+{ // 每段聲音一行的統計預設不印；開了才印；錯誤一律印
+  const mk = (log, bad) => { const out = [], S = createPcmStreams({ post: (m) => out.push(m), log, Converter: bad ? class { push() { throw new Error('壞'); } } : PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64') });
+    S.push({ stream: 1, rate: 22050, channels: 2, bits: 16, volume: 0, pcm: Buffer.alloc(8820, 5) }); return out; };
+  const text = (o) => o.filter((m) => m.type === 'stderr').map((m) => m.text), pcm = (o) => o.filter((m) => m.action === 'queue').map((m) => m.data).join();
+  assert.deepStrictEqual(text(mk(false)), []); assert.match(text(mk(true))[0], /^PCM_AUDIO stream=1 .*peak=1285 .*nonzero=\d/); assert.strictEqual(pcm(mk(false)), pcm(mk(true))); assert.match(text(mk(false, true))[0], /^PCM_AUDIO error 壞/);
+}
 console.log('pcm_streams OK：200 個音效開關歸零、尾音完整、滿載時背景音樂不中斷');
