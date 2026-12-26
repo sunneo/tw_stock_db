@@ -46,8 +46,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 3071140,
-   "md5": "cac7dc53d06b9391e371e16448b4d845"
+   "size": 3074818,
+   "md5": "9d344d691b10d2289724c523acbfce24"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -184,7 +184,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1905569,
-   "md5": "38c341fcf0ea85efdaaaa5ddb1d86276"
+   "md5": "bdba66151a88549e4d2f19d0566d5263"
   },
   "studioview": {
    "file": "chunks/studioview.js",
