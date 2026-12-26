@@ -109,6 +109,40 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 取樣時段前後的分派計數差（chain* 需 SAMPLER_CHAIN_STATS=1）
   const profCounters = (cpu) => ({ jitCalls: cpu.stats.jitCalls || 0, chainHit: cpu.S[118] >>> 0, chainMiss: cpu.S[119] >>> 0, chainDeep: cpu.S[120] >>> 0,
     compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0, jitInstr: cpu.S[31] >>> 0 });
+  // SAMPLER_STATE=JSON（預設關；要配 SAMPLER_VCLOCK，否則兩段的時間不同）：即時存檔驗收（savestate.js）。
+  //   {from, frames, save:"檔"}：滿 from 秒後的第一個可存檔點存檔，跑 frames 格（A 段），讀回，再跑同樣格數（B 段），逐格比雜湊並比最後的機器狀態。
+  //   {from, frames, load:"檔", expect:"檔.json"}：另一個行程讀同一份檔，跑 frames 格和 A 段比。from 只是啟動完成後的任一點。
+  const STATE = process.env.SAMPLER_STATE ? JSON.parse(process.env.SAMPLER_STATE) : null; let stateInfo = null, stFrames = null, stEips = 0;
+  const stHash = (m) => { const h = require('crypto').createHash('sha1'); h.update([m.hwnd, m.x, m.y, m.w, m.h, m.sw, m.sh].join()); h.update(m.rgba); return h.digest('hex').slice(0, 16); };
+  const stDigest = (cpu, SS, unix) => {   // 客體與伺服端記憶體、暫存器（不含燃料、計數器、返回快取）
+    const h = require('crypto').createHash('sha1'), u8 = new Uint8Array(cpu.buf); for (const [a, b] of SS.ranges(cpu, unix)) h.update(u8.subarray(a * 4096, b * 4096)); h.update(new Uint8Array(unix.srv.mem.buffer, 0, unix.srv.heapTop));
+    const S = Array.from(cpu.S.subarray(0, 118)); for (const i of [12, 13, 14, 31]) S[i] = 0; h.update(S.join()); return h.digest('hex');
+  };
+  const stTick = (cpu, r) => {
+    if (!cpu.saveState || (stateInfo && stateInfo.done) || at() < (STATE.from || 0) || cpu.saveReady()) return r;
+    const SS = cpu.saveState, unix = cpu.wineHost(), T = () => performance.now();
+    if (!stateInfo) {
+      stateInfo = { at: +at().toFixed(2) }; const t = T();
+      if (STATE.load) {
+        const snap = SS.fromBytes(new Uint8Array(fs.readFileSync(STATE.load))); stateInfo.readMs = Math.round(T() - t); const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, snap) });
+        stateInfo.loadMs = Math.round(T() - t1); stateInfo.expect = JSON.parse(fs.readFileSync(STATE.expect, 'utf8')); stateInfo.phase = 'B';
+      } else {
+        const snap = SS.save(cpu, r.eip); stateInfo.saveMs = Math.round(T() - t); stateInfo.snap = snap; stateInfo.phase = 'A';
+        Object.assign(stateInfo, { guestMB: +(snap.guest.data.length / 1048576).toFixed(1), srvMB: +(snap.srv.data.length / 1048576).toFixed(1), blobMB: +(snap.blobs.reduce((n, b) => n + b.length, 0) / 1048576).toFixed(1), nodes: snap.graph.nodes.length });
+      }
+      stFrames = []; stEips = 0; return r;
+    }
+    stEips++; if (stFrames.length < (STATE.frames || 300)) return r;
+    const seg = { frames: stFrames, slices: stEips, eip: r.eip >>> 0, digest: stDigest(cpu, SS, unix) }; stFrames = null;
+    if (stateInfo.phase === 'A') {
+      stateInfo.expect = seg; const t = T(), bytes = SS.toBytes(stateInfo.snap); stateInfo.fileMB = +(bytes.length / 1048576).toFixed(1);
+      if (STATE.save) { fs.writeFileSync(STATE.save, bytes); fs.writeFileSync(STATE.save + '.json', JSON.stringify(seg)); } stateInfo.packMs = Math.round(T() - t);
+      const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, SS.fromBytes(bytes)) }); stateInfo.loadMs = Math.round(T() - t1); delete stateInfo.snap; stateInfo.phase = 'B'; stFrames = []; stEips = 0; return r;
+    }
+    const a = stateInfo.expect, b = seg; let k = 0; while (k < a.frames.length && a.frames[k] === b.frames[k]) k++;
+    Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
+    delete stateInfo.expect; console.error('STATE ' + JSON.stringify(stateInfo)); if (STATE.end !== false) finish('state'); return r;
+  };
   // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
   // mem 'diff' 每次呼叫都掃記憶體，遊戲會慢很多：配合 SAMPLER_SLOWCLOCK=<同一秒>,<倍數> 讓客體時間跟著慢。SAMPLER_REC_END=1：寫完就結束整輪。
   const REC = process.env.SAMPLER_REC ? JSON.parse(process.env.SAMPLER_REC) : null; let recState = null, recInfo = null, recT0 = 0;
@@ -477,6 +511,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       }
       leaveSlice();
       if (savePts && outer && r && !ended) savePts.note(cpu, r);
+      if (STATE && outer && r && !ended && r.reason === 'budget') r = stTick(cpu, r);
       if (REC && outer && r && !ended && r.reason === 'budget') recTick(cpu);
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
@@ -630,6 +665,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     postMessage: (m) => {
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone });
       else if (m.type === 'gui_frame') {
+        if (stFrames && m.rgba) stFrames.push(stHash(m));
         timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });
         // SAMPLER_FRAMEHASH=<檔>（預設關）：每個 present 一行「序號 秒 hwnd 矩形 雜湊」，供兩次執行比對畫面序列
         if (frameHashFile && m.rgba) {
@@ -702,6 +738,9 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     const vstep = +(process.env.SAMPLER_VCLOCK || 0);
     if (vstep > 0) {
       let vt = 1000; const tick = () => (vt += vstep);
+      // 亂數也改成有種子的，和時鐘一起存讀（savestate.js）：同樣輸入就有同樣結果
+      let seed = 0x2545f491; Math.random = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+      globalThis.__wineVclock = { get: () => [vt, seed], set: ([a, b]) => { vt = a; seed = b; } };
       const VDate = class extends Date { static now() { return Math.floor(tick()) + 1.7e12; } };
       const vperf = { now: tick, timeOrigin: 1.7e12 };
       vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
@@ -1204,7 +1243,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
-      rec: recInfo,
+      rec: recInfo, state: stateInfo && Object.assign({}, stateInfo, { snap: undefined, expect: undefined }),
       savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),

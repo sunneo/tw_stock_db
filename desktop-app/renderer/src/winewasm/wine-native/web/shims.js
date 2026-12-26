@@ -143,6 +143,11 @@ const fs = (() => {
     },
   };
   api.lstatSync = api.statSync;
+  // 即時存檔（savestate.js）用：整個檔案系統的狀態。已刪除但仍開著的檔案只在 fds 裡，要一起存
+  api.__state = { get: () => ({ files, dirs, fds, dirIno, nextFd, nextIno }), set(s) {
+    for (const [a, b] of [[files, s.files], [fds, s.fds], [dirIno, s.dirIno]]) { a.clear(); for (const [k, v] of b) a.set(k, v); }
+    dirs.clear(); for (const d of s.dirs) dirs.add(d); nextFd = s.nextFd; nextIno = s.nextIno;
+  } };
   // 擴充（非 Node API）：列出前綴底下所有檔案 { 路徑: Uint8Array }（檔案橋接用：執行結束後找出被寫過的檔案）
   api.__files = (prefix) => { const o = {}; for (const [k, f] of files) if (k.startsWith(prefix)) o[k] = f.data.subarray(0, f.size); return o; };
   // 擴充：列出前綴底下的檔案物件與資料夾（寫回／永久保存用）。f.ver＝寫入過幾次（0／沒有＝種進來後沒動過）

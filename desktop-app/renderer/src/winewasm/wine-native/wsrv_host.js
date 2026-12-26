@@ -2021,10 +2021,21 @@ function LIBC(w) {
   L.pthread_mutex_lock = () => 0;
   L.pthread_mutex_unlock = () => 0;
 
+  // 即時存檔（savestate.js）：閉包裡的狀態。同一個 w 會再呼叫 LIBC（boot、getenv），真正給模組用的是第一份
+  if (!w.libcState) w.libcState = {
+    get: () => ({ curLocale, localeStr, dirs, files, umaskVal, tmBuf, realOffset, ctypeB, ctypeLow, ctypeUp }),
+    set(s) {
+      for (const [a, b] of [[curLocale, s.curLocale], [localeStr, s.localeStr], [dirs, s.dirs], [files, s.files]]) { a.clear(); for (const [k, v] of b) a.set(k, v); }
+      ({ umaskVal, tmBuf, realOffset, ctypeB, ctypeLow, ctypeUp } = s);
+    },
+  };
   return L;
 }
 
-module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV };
+// 即時存檔（savestate.js）：本模組層的狀態（宿主檔案位置、兩邊共用的映射）
+const hostState = { get: () => ({ hpos, maps: SHARED_MAPS }), set(s) { hpos.clear(); for (const [k, v] of s.hpos) hpos.set(k, v); SHARED_MAPS.length = 0; SHARED_MAPS.push(...s.maps); } };
+
+module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV, hostState };
 
 if (require.main === module) {
   (async () => {

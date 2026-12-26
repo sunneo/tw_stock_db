@@ -333,6 +333,9 @@ class UnixHost {
     }
   }
 
+  // 伺服端捕捉到的輸出轉給宿主；saveKey 讓即時存檔（savestate.js）能重建這個函式
+  captureOut(fd) { const f = (b) => { if (this.onFdData) this.onFdData(fd, b); }; f.saveKey = 'captureOut:' + fd; return f; }
+
   // ---- 掛鉤（連結 Unix 側上下文與傳輸）----
   wireHooks() {
     const c = this.ctx, self = this;
@@ -385,7 +388,7 @@ class UnixHost {
       const sfd = self.srv.nextFd++;
       const co = c.fds.get(last.fd);
       if (co && co.t === 'pipe_w') self.srv.fds.set(sfd, { t: 'pipe_w', q: co.q });   // 執行緒的喚醒管線：伺服端寫入，客體 read 取得（select 等待）
-      else self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: (b) => { if (self.onFdData) self.onFdData(last.fd, b); } });
+      else self.srv.fds.set(sfd, { t: 'capture', buf: [], onData: self.captureOut(last.fd) });
       if (!self.srv.exp.wsrv_add_inflight(last.fd, sfd)) throw new Error('伺服端 inflight 表已滿');
     };
     // wineserver 的啟動與 socket 檔（in-process 模擬）
@@ -502,6 +505,7 @@ class UnixHost {
     };
     c.forgetGuiSurface = (hwnd) => { guiSurfaces.delete(hwnd); if (guiLastHwnd === hwnd) guiLastHwnd = 0; };
     globalThis.__wineForgetSurface = c.forgetGuiSurface;   // OpenGL 直接顯示時用：視窗表面是舊圖，靜止後不可補送
+    self.guiState = { get: () => ({ guiSurfaces, guiLastFlushAt, guiLastCheckAt, guiLastHwnd }), set(s) { guiSurfaces.clear(); for (const [k, v] of s.guiSurfaces) guiSurfaces.set(k, v); ({ guiLastFlushAt, guiLastCheckAt, guiLastHwnd } = s); } };   // 即時存檔用
     c.reflushGuiIfChanged = () => {
       if (process.env.WINE_NO_GUI_REFLUSH || !c.onGuiFlush || !guiSurfaces.size) return 0;
       const now = Date.now();

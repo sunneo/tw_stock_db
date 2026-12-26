@@ -455,7 +455,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const nativeScreenMode = process.env.WINE_NATIVE_SCREEN !== undefined ? process.env.WINE_NATIVE_SCREEN
     : opts.nativeScreen !== undefined ? (opts.nativeScreen === true ? 'createwindow' : opts.nativeScreen)
     : (opts.screen ? 'createwindow' : null);
-  let nativeScreenDone = false;
+  let nativeScreenDone = false, coopState = null;
   const maybeNativeScreen = (num, c) => {
     if (nativeScreenDone) return;
     const mode = nativeScreenMode;
@@ -787,6 +787,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     unix = await new UnixHost({ memory, teb: TEB, overlays: dbgOverlays, trace: tsink }).init().then((u) => u.loadUnix());
     // 可存檔點檢查（DESIGN.wine-savestate.md）：只在要求存檔或量測時呼叫，平時不跑。呼叫者要在最外層切片返回之後才問。回 null＝可存，否則回原因。
     cpu.wineHost = () => unix; cpu.sysName = (n) => sys && sys.byNum.get(n);   // 錄製工具（call_rec.js）用
+    cpu.runState = {   // 即時存檔（savestate.js）用：本函式閉包裡的狀態。dropCaches＝只影響快慢的快取，存檔與讀檔兩邊都要清，之後的執行才會一致
+      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, coop: coopState && coopState.get() }),
+      set(s) {
+        ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick } = s);
+        for (const [a, b] of [[cdromHandles, s.cdromHandles], [crtAccelDone, s.crtAccelDone]]) { a.clear(); for (const v of b) a.add(v); }
+        if (coopState && s.coop) coopState.set(s.coop); pendingDispatch = null; cbActive = null;
+      },
+      dropCaches() { propCache.clear(); propMemo = null; peekCacheArgs = null; peekCacheUntil = 0; cursorCache = null; cursorCacheUntil = 0; w32uHandlers.clear(); },
+    };
+    cpu.saveState = require('./savestate.js');   // 平時只是一個參照
     cpu.saveReady = () => (cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
       : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
         : unix.replyQ && unix.replyQ.buf.length ? '回覆未收完' : null);
@@ -1013,6 +1023,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 靠其等待逾時/事件自行醒來；errno/pthread_self/mutex 仍為單執行緒墊片（共享）。
       if (process.env.WINE_COOP_PTHREAD) {
         const coopThreads = []; let coopRunning = false, coopLast = 0, coopCursor = 0, coopMainInstr = 0;
+        coopState = { get: () => ({ coopThreads, coopLast, coopCursor, coopMainInstr }), set(s) { coopThreads.length = 0; coopThreads.push(...s.coopThreads); ({ coopLast, coopCursor, coopMainInstr } = s); } };   // 即時存檔用
         const COOP_NEW_INSTR = +(process.env.WINE_COOP_NEW_INSTR || 1000000);
         // §2.200 stall 儀器化：供 wsrv pipe wait 在長等待窗口印 coop 執行緒狀態快照
         // （state/pendingYield/waitQ 長度/yields/slices/距上次 replay/sameWait/lastWaitKey）。
