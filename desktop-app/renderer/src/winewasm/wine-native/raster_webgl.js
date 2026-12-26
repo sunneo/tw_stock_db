@@ -157,6 +157,11 @@ void main(){
 const SWAP_FS = `#version 300 es
 precision highp float; uniform highp sampler2D uSrc; out vec4 o;
 void main(){ o=vec4(texelFetch(uSrc,ivec2(int(gl_FragCoord.x),textureSize(uSrc,0).y-1-int(gl_FragCoord.y)),0).bgr,1.0); }`;
+/* 換頁時套伽瑪表（256x1，每格紅綠藍）；uSwap＝1 代表貼圖裡紅藍對調（32 位元畫面） */
+const GAMMA_FS = `#version 300 es
+precision highp float; uniform highp sampler2D uSrc; uniform highp sampler2D uLut; uniform int uSwap; out vec4 o;
+void main(){ vec3 c=texelFetch(uSrc,ivec2(int(gl_FragCoord.x),textureSize(uSrc,0).y-1-int(gl_FragCoord.y)),0).rgb; if(uSwap==1)c=c.bgr;
+  ivec3 i=ivec3(c*255.0+0.5); o=vec4(texelFetch(uLut,ivec2(i.r,0),0).r,texelFetch(uLut,ivec2(i.g,0),0).g,texelFetch(uLut,ivec2(i.b,0),0).b,1.0); }`;
 
 function createRenderer(opts) {
   const host = opts.host || require('./raster_host.js');
@@ -664,10 +669,32 @@ function createRenderer(opts) {
     for (const u of [gl.TEXTURE2, gl.TEXTURE1, gl.TEXTURE0]) { gl.activeTexture(u); gl.bindTexture(gl.TEXTURE_2D, dummy); }
     b.gpu = union(b.gpu, dx, dy, dx + w, dy + h); lastColor = b; stats.texts = (stats.texts || 0) + 1; return true;
   }
-  let swapProg = null;
-  function blitToCanvas(c) {
+  let swapProg = null, gammaProg = null, gammaTex = null, gammaKey = null;
+  /* ramp＝Uint16Array(768)：紅綠藍各 256 格；內容沒變就不重傳 */
+  function gammaLut(ramp) {
+    if (!gammaTex) {
+      gammaTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, gammaTex);
+      for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+    } else gl.bindTexture(gl.TEXTURE_2D, gammaTex);
+    if (gammaKey && gammaKey.every((v, i) => v === ramp[i])) return;
+    gammaKey = ramp.slice(); const px = new Uint8Array(1024);
+    for (let i = 0; i < 256; i++) { px[i * 4] = ramp[i] >> 8; px[i * 4 + 1] = ramp[256 + i] >> 8; px[i * 4 + 2] = ramp[512 + i] >> 8; px[i * 4 + 3] = 255; }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  }
+  function blitToCanvas(c, ramp) {
     submit();
     if (gl.canvas.width !== c.w || gl.canvas.height !== c.h) { gl.canvas.width = c.w; gl.canvas.height = c.h; }
+    if (ramp) {
+      if (!gammaProg) gammaProg = program(QUAD_VS, GAMMA_FS);
+      gl.activeTexture(gl.TEXTURE1); gammaLut(ramp);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, c.w, c.h);
+      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
+      gl.useProgram(gammaProg.p); gl.bindVertexArray(emptyVao);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, c.tex);
+      gl.uniform1i(gammaProg.u.uSrc, 0); gl.uniform1i(gammaProg.u.uLut, 1); gl.uniform1i(gammaProg.u.uSwap, c.bpp === 32 ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dummy); gl.activeTexture(gl.TEXTURE0); return;
+    }
     if (c.bpp === 32) {
       if (!swapProg) swapProg = program(QUAD_VS, SWAP_FS);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, c.w, c.h);
@@ -680,12 +707,12 @@ function createRenderer(opts) {
     gl.blitFramebuffer(0, 0, c.w, c.h, 0, c.h, c.w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   }
   /** 把位址 addr 的畫面貼到畫布（不讀回）。客體寫過的列先上傳。回傳 false＝顯示卡沒有這個畫面，呼叫端照原路呈現。 */
-  function presentSurface(buffer, base, addr) {
+  function presentSurface(buffer, base, addr, ramp) {
     if (gl.isContextLost()) return false;
     let c = null; for (const s of colors.values()) if (s.addr === addr) c = s;
     if (!c) return false;
     uploadColor(c, new Uint8Array(buffer, base));
-    blitToCanvas(c); stats.presents++; return true;
+    blitToCanvas(c, ramp ? new Uint16Array(buffer.slice(base + ramp, base + ramp + 1536)) : null); stats.presents++; return true;
   }
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
   function present() { if (lastColor) blitToCanvas(lastColor); }

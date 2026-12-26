@@ -162,6 +162,7 @@ typedef struct Surface {
   DWORD priv_tag[4]; void *priv_data; DWORD priv_size;
   DWORD pff,rm,gm,bm,am; /* DDPIXELFORMAT 旗標與遮罩（0＝依 bpp 預設） */
   DWORD pagelocks; int extmem; /* PageLock 次數；pixels 是呼叫端給的記憶體（SetSurfaceDesc），不可釋放 */
+  void **gvt; /* IDirectDrawGammaControl 子物件：介面指標＝&gvt */
   void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
   int lockn; HDC cdc; HANDLE cdib, cold; /* cdc 非 0：pixels 就是 565 點陣區本身（GetDC 免複製） */
 } Surface;
@@ -187,6 +188,8 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #define GPU_ANNOUNCE() ((void)0)
 #endif
 static DWORD g_gp[18];
+/* 主畫面的伽瑪表（紅綠藍各 256 個 WORD）；g_gamma_on＝0 代表原樣 */
+static WORD g_gamma[768]; static int g_gamma_on;
 static int gpu_on(void){ return GPU_HOSTFLAG==FLUSH_MAGIC; }
 /* why＝呼叫端函式名：宿主按它統計每個同步點造成幾次讀回 */
 static void gpu_flush_(const void*p,DWORD len,DWORD coloronly,const char*why){ if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; g_gp[3]=(DWORD)why; HOST_CALL(FLUSH_MAGIC,g_gp); }
@@ -523,7 +526,7 @@ static void present(Surface *s){
       if(pSWP&&pSWP(target,(HWND)-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040))raised[raised_n++]=target; } }
   if(s->bpp>8&&gpu_on()){ /* 宿主直接把顯示卡畫面貼到視窗位置；回 0＝它已把畫面讀回，照原路呈現 */
     LONG pt[2]={0,0}; ClientToScreen(target,pt);
-    g_gp[0]=(DWORD)s->pixels; g_gp[1]=s->w; g_gp[2]=s->h; g_gp[3]=s->pitch; g_gp[4]=s->bpp; g_gp[5]=pt[0]; g_gp[6]=pt[1]; g_gp[7]=cw; g_gp[8]=ch; g_gp[9]=(DWORD)target;
+    g_gp[0]=(DWORD)s->pixels; g_gp[1]=s->w; g_gp[2]=s->h; g_gp[3]=s->pitch; g_gp[4]=s->bpp; g_gp[5]=pt[0]; g_gp[6]=pt[1]; g_gp[7]=cw; g_gp[8]=ch; g_gp[9]=(DWORD)target; g_gp[10]=g_gamma_on?(DWORD)g_gamma:0;
     if(HOST_CALL(PRESENT_MAGIC,g_gp)==1){ dg_in_present=0; return; } }
   HDC dc=GetDC(target);
   if(dc){ SetStretchBltMode(dc,3); /* COLORONCOLOR */
@@ -763,6 +766,8 @@ static void present(Surface *s){
         StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,s->pixels,bmi,0,0x00CC0020L);
       } else {
         static BYTE bmi32[40]; DWORD *d32=(DWORD*)bmi32; WORD *w32=(WORD*)bmi32;
+        if(g_gamma_on&&s->bpp>8){ DWORD n=s->w*s->h,k; for(k=0;k<n;k++){ DWORD v=rgb[k];
+          rgb[k]=((DWORD)(g_gamma[(v>>16)&255]>>8)<<16)|(g_gamma[256+((v>>8)&255)]&0xFF00)|(g_gamma[512+(v&255)]>>8); } }
         memset_(bmi32,0,40); d32[0]=40; d32[1]=s->w; d32[2]=(DWORD)(-(LONG)s->h);
         w32[6]=1; w32[7]=32;
         StretchDIBits(dc,0,0,cw,ch,0,0,(int)s->w,(int)s->h,rgb,bmi32,0,0x00CC0020L);
@@ -905,11 +910,25 @@ static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
   if(iid0(iid)==0x93281502L){ /* IDirect3DTexture2 */
     ((Surface*)self)->ref++; *out=&((Surface*)self)->tvt; return DD_OK; }
+  if(iid0(iid)==0x69C11C3EL){ /* IDirectDrawGammaControl */
+    ((Surface*)self)->ref++; *out=&((Surface*)self)->gvt; return DD_OK; }
   if(!iid_is_surf(iid0(iid)))return E_NOINTERFACE_;
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
   if(--s->ref<=0){ gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
+/* ---- IDirectDrawGammaControl：表只在換頁顯示時套用，不改表面內容 ---- */
+#define GAMMA_SURF(p) ((Surface*)((BYTE*)(p)-__builtin_offsetof(Surface,gvt)))
+static HRESULT WINAPI Gam_QI(void*self,const void*iid,void**out){return Surf_QI(GAMMA_SURF(self),iid,out);}
+static DWORD WINAPI Gam_AddRef(void*self){return Surf_AddRef(GAMMA_SURF(self));}
+static DWORD WINAPI Gam_Release(void*self){return Surf_Release(GAMMA_SURF(self));}
+static HRESULT WINAPI Gam_Get(void*self,DWORD fl,WORD*r){ int i; (void)self;(void)fl; if(!r)return DDERR_INVALIDPARAMS;
+  for(i=0;i<768;i++)r[i]=g_gamma_on?g_gamma[i]:(WORD)((i&255)*257);
+  return DD_OK; }
+static HRESULT WINAPI Gam_Set(void*self,DWORD fl,const WORD*r){ int i,on=0; (void)self;(void)fl; if(!r)return DDERR_INVALIDPARAMS;
+  for(i=0;i<768;i++){ g_gamma[i]=r[i]; if((r[i]>>8)!=(i&255))on=1; }
+  g_gamma_on=on; logmsg("SetGammaRamp\n"); return DD_OK; }
+static void *gam_vt[]={(void*)Gam_QI,(void*)Gam_AddRef,(void*)Gam_Release,(void*)Gam_Get,(void*)Gam_Set};
 static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->attached=att;return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx);
 /* 覆疊：這個裝置沒有覆疊硬體能力，對一般表面照 DirectDraw 回 DDERR_NOTAOVERLAYSURFACE */
@@ -1240,7 +1259,7 @@ static void *surf_vt[]={
 static void *tex2_vt[];
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   Surface*s=alloc(sizeof(Surface)); memset_(s,0,sizeof(*s));
-  s->vt=surf_vt; s->tvt=tex2_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
+  s->vt=surf_vt; s->tvt=tex2_vt; s->gvt=gam_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
   /* pitch = row bytes (640 for 640x480x8). A/B 2026-12-18: pitch 768
    * (padded) and 640 both striped under 8bpp present; stripes were
    * the GDI 8bpp StretchDIBits path, not pitch (see present()). */
@@ -2949,7 +2968,7 @@ static HRESULT WINAPI DD_EnumDisplayModes(void*self,DWORD flags,void*desc,void*c
 static HRESULT WINAPI DD_GetCaps(void*self,void*drv,void*hel){
   (void)self; dg_getcaps++; logmsg("DD_GetCaps\n");
   if(drv){DWORD*d=drv;DWORD sz=d[0];memset_(d,0,sz>380?380:sz);d[0]=sz;
-    d[1]=0x00000001|0x00000040|0x00000200; /* DDSCAPS? caps: BLT|... */ }
+    d[1]=0x00000001|0x00000040|0x00000200; /* DDSCAPS? caps: BLT|... */ if(sz>=12)d[2]|=0x00020000; /* DDCAPS2_PRIMARYGAMMA */ }
   if(hel){DWORD*d=hel;DWORD sz=d[0];memset_(d,0,sz>380?380:sz);d[0]=sz;}
   return DD_OK;
 }

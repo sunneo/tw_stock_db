@@ -4,8 +4,8 @@
 const esc = (s) => s.replace(/\\/g, '\\\\');
 const DEVICE = 'WebGL2 Display Adapter';   // 和 ddraw 轉接層 GetDeviceIdentifier 的 szDescription 一致
 /* Diablo II：D2Direct3D.dll 讀不到 DeviceName 或 dwFlags 就當作不能用，-d3d 一啟動就退出（原本由遊戲附的檢測程式寫）。
- * dwFlags 位元 0＝用主要顯示卡（不必再給 GUID 值）。 */
-const USER = [['Software\\Blizzard Entertainment\\Diablo II\\VideoConfig', { DeviceName: '"' + DEVICE + '"', dwFlags: 'dword:00000001' }]];
+ * dwFlags 位元 0＝用主要顯示卡（不必再給 GUID 值），位元 4＝用伽瑪控制（不開會偏暗約三成）。 */
+const USER = [['Software\\Blizzard Entertainment\\Diablo II\\VideoConfig', { DeviceName: '"' + DEVICE + '"', dwFlags: 'dword:00000011' }]];
 function addGameDefaults(reg) {
   for (const [key, vals] of USER) {
     const m = new RegExp('^\\[' + esc(esc(key)) + '\\][^\\n]*\\n(?:#[^\\n]*\\n)*', 'im').exec(reg);
