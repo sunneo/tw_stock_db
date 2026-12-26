@@ -26,7 +26,7 @@ const { createPageFlow } = require('../page_flow.js');
 const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
 const { createModWarm } = require('../mod_warm.js');
-const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
+const { CODEPAGE, exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { createStateSlots, createFileRules, opfsStore, fingerprint } = require('../state_slots.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
@@ -98,7 +98,7 @@ function takeGuiBuffer(n) {
 
 // 共享記憶體輸入環（有 SharedArrayBuffer 時用）：客體阻塞等待時 Worker 收不到 postMessage，主執行緒改寫進這塊記憶體並 Atomics.notify，
 // 等待中的伺服端（wsrv_host.js pipe_r）立刻醒來取走。佈局（Int32）：[0]＝寫入總數，之後 256 筆、每筆 8 格：t,x,y,vk|msg|delta,up|wparam,lparam,win。
-const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char'];
+const RING_T = ['move', 'ldown', 'lup', 'rdown', 'rup', 'wheel', 'key', 'post', 'char', 'con'];   // con＝內建主控台視窗的輸入：x＝種類、y＝修飾鍵狀態、vk、up、lparam＝字元（console_host.js event）
 // 中文字形：西文字型缺字時連到內附的 Noto Sans CJK（預設的 SystemLink 只指向 Windows 字型，這裡沒有那些檔案）
 // 編輯框（EDIT）用 Uniscribe 排字，它不走字型連結，漢字找不到字形時固定換成 SimSun（這裡沒有）而畫成方框；指到內附的中文字型。鍵名＝文字系統標籤 hani／kana／bopo／hang
 const UNISCRIBE_CJK = '\n[Software\\\\Wine\\\\Uniscribe\\\\Fallback] 1796898808\n#time=1dd8891e4e23492\n' + ['696e6168', '616e616b', '6f706f62', '676e6168'].map((t) => '"' + t + '"="Noto Sans CJK TC"\n').join('');
@@ -130,6 +130,7 @@ function makeLive(sab) {
       else if (t === 'key') out.push({ t, vk: ctl[b + 3], up: !!ctl[b + 4] });
       else if (t === 'char') out.push({ t, ch: ctl[b + 3], up: !!ctl[b + 4] });
       else if (t === 'post') out.push({ t, win: ctl[b + 6] >>> 0, msg: ctl[b + 3], wparam: ctl[b + 4], lparam: ctl[b + 5] });
+      else if (t === 'con') out.push({ t, kind: ctl[b + 1], st: ctl[b + 2], vk: ctl[b + 3], up: !!ctl[b + 4], ch: ctl[b + 5] });
       else if (t) out.push({ t });
     }
     Atomics.store(ctl, 1, tail);   // 主執行緒依此控制送入速度
@@ -542,8 +543,14 @@ async function runConsole(msg, post) {
   const modWarm = msg.modWarm && msg.jit ? createModWarm(msg.modWarm === true ? {} : msg.modWarm) : null; globalThis.__faModWarm = modWarm;
   const wins = new Map();   // 頁面上目前的視窗：hwnd → [x, y, w, h]（讀檔後要照存檔的重建）
   topWindow = () => { for (const h of wins.keys()) return h; return 0; };
+  // 內建主控台視窗（console_host.js）：主控台程式（msg.console.window）或視窗程式呼叫 AllocConsole 時才會用到
+  const conOf = () => { const c = globalThis.__wineCpu, u = c && c.wineHost && c.wineHost(); return u && u.con; };
+  const con = msg.live && msg.console ? { window: !!msg.console.window, defaultCp: CODEPAGE[process.env.WINE_SYSTEM_LOCALE] || msg.console.cp || 437, now: realNow, log: msg.console.log ? (t) => post({ type: 'stderr', text: 'CONDRV ' + t + '\n' }) : null,
+    open: (hwnd, w, h) => { sawWindow = true; post({ type: 'gui_window', hwnd, x: 0, y: 0, w, h, con: true }); },
+    frame: (f) => { const m = Object.assign({ type: 'gui_frame' }, f); if (pageFlow) pageFlow.frame(m); else post(m, [f.rgba.buffer]); } } : undefined;
   let r, onReady = null; stateSlots = null; heldKeys.clear();
-  if (msg.live) {
+  if (con && con.window) onReady = () => post({ type: 'state', op: 'ready', supported: false, reason: '主控台程式還不能存檔' });
+  else if (msg.live) {
     try {
       const names = (t) => Object.keys(t).sort().map((k) => k + ':' + t[k].length).join('\n');
       const fp = await fingerprint([msg.exe]), host = await fingerprint([A.unixWasm, A.wsrv]), pack = await fingerprint([A.unixWasm, A.wsrv, names(dllTree) + names(dllTree2) + names(A.nls)]);
@@ -568,7 +575,7 @@ async function runConsole(msg, post) {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
-    live: msg.live ? withTick(makeLive(msg.inputSab), syncers, tickAll) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
+    console: con, live: msg.live ? withConsole(withTick(makeLive(msg.inputSab), syncers, tickAll), con && conOf) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
     // GUI 程式：視窗表面的更新（髒矩形，BGRA→RGBA）送回主執行緒，畫到 @gui 畫布
     screen: msg.screen || [1024, 768], nativeScreen: msg.nativeScreen,   // §2.721 undefined=預設開（有 screen 時 createwindow）；false/'off' 關
@@ -656,6 +663,7 @@ async function runConsole(msg, post) {
     r = { exitCode: +m[1] };
   }
   stateSlots = null;
+  { const c = con && conOf(); if (c && c.finish(r.exitCode)) post({ type: 'con_end', hwnd: c.hwnd }); }   // 主控台視窗留著，頁面等按鍵才關
   post({ type: 'gui_over' });   // 程式已結束：頁面先收視窗，後面的落盤與寫回不讓使用者等
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
@@ -692,6 +700,19 @@ async function runConsole(msg, post) {
 
 // 每個切片之後順便檢查要不要寫回（CowSync 自己節流）；長時間不關檔、最後被強制結束的程式也只會少最近一小段
 function withTick(live, syncers, tick) { if (syncers.length) { const d = live.drain; live.drain = () => { tick(); return d(); }; } return live; }
+// 內建主控台視窗的輸入在這裡就交給它，不進伺服端的事件佇列；順便把還沒畫的文字畫出來
+function withConsole(live, conOf) {
+  if (!conOf) return live;
+  const d = live.drain, held = [];   // 主控台還沒掛上就到的按鍵先留著
+  live.drain = () => {
+    const evs = d(), c = conOf(); if (c) c.tick();
+    if (!held.length && !evs.some((e) => e.t === 'con')) return evs;
+    for (const e of evs) if (e.t === 'con') held.push(e);
+    if (c) for (const e of held.splice(0)) c.event(e);
+    return evs.filter((e) => e.t !== 'con');
+  };
+  return live;
+}
 // 直接掛載的統計（讀了多少、快取命中、往返次數）：結束時送出；msg.mountStats 開時另外印在終端機
 function reportMounts(mounts, syncers, post, msg) {
   for (const [id, m] of mounts) {
