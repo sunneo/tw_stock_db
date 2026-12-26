@@ -24,10 +24,11 @@
       "rev": 2
     },
     "d3d9.dll": {
-      "path": "d3d9-72bbf6137abe.dll",
-      "size": 88366,
-      "md5": "72bbf6137abe6062ad99bb04855fd428",
-      "sha256": "59fab1165a1e62d7215e6b46b7e3316a306a6fb3f4f51bfa3a410ba23516ab7c"
+      "path": "d3d9-46d69f76f288.dll",
+      "size": 104729,
+      "md5": "46d69f76f288426c5c9787b4ebfcbfec",
+      "sha256": "55264e859872a0a2e6937bced06e7d55126b67e493b111fedc6531f2b3acd3c5",
+      "rev": 2
     },
     "opengl32.dll": {
       "path": "opengl32-19c0ad76c9d5.dll",
