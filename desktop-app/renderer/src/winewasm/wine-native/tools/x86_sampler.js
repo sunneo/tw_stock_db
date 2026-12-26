@@ -126,10 +126,15 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const h = require('crypto').createHash('sha1'), u8 = new Uint8Array(cpu.buf); for (const [a, b] of SS.ranges(cpu, unix)) h.update(u8.subarray(a * 4096, b * 4096)); h.update(new Uint8Array(unix.srv.mem.buffer, 0, unix.srv.heapTop));
     const S = Array.from(cpu.S.subarray(0, 118)); for (const i of [12, 13, 14, 31]) S[i] = 0; h.update(S.join()); return h.digest('hex');
   };
+  const stPages = (cpu, SS, unix) => {   // 每頁一個雜湊：換行程讀回時也能指出哪些頁不同
+    const o = {}, go = (tag, buf, a, b) => { const u = new Uint32Array(buf, a * 4096, (b - a) * 1024); for (let p = a; p < b; p++) { let h = 0x811c9dc5 | 0, any = 0; for (let i = (p - a) * 1024, e = i + 1024; i < e; i++) { any |= u[i]; h = Math.imul(h ^ u[i], 0x01000193); h ^= h >>> 15; } if (any) o[tag + p.toString(16)] = h; } };
+    for (const [a, b] of SS.ranges(cpu, unix)) go('', cpu.buf, a, b); go('s', unix.srv.mem.buffer, 0, unix.srv.heapTop >>> 12); return o;
+  };
   const stTick = (cpu, r) => {
     if (!cpu.saveState || (stateInfo && stateInfo.done) || at() < (STATE.from || 0) || cpu.saveReady()) return r;
     const SS = cpu.saveState, unix = cpu.wineHost(), T = () => performance.now();
     if (!stateInfo) {
+      if (!STATE.load) { const why = SS.blocked && SS.blocked(cpu); if (why) { if (why !== stTick.why) console.error('STATE 等待可存：' + why + ' @' + at().toFixed(1)); stTick.why = why; return r; } }
       stateInfo = { at: +at().toFixed(2) }; const t = T();
       if (STATE.load) {
         const snap = SS.fromBytes(new Uint8Array(fs.readFileSync(STATE.load))); stateInfo.readMs = Math.round(T() - t); const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, snap) });
@@ -141,7 +146,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       stFrames = []; stEips = 0; return r;
     }
     stEips++; if (stFrames.length < (STATE.frames || 300)) return r;
-    const seg = { frames: stFrames, slices: stEips, eip: r.eip >>> 0, digest: stDigest(cpu, SS, unix) }; stFrames = null;
+    const seg = { frames: stFrames, slices: stEips, eip: r.eip >>> 0, digest: stDigest(cpu, SS, unix), pages: stPages(cpu, SS, unix) }; stFrames = null;
     if (STATE.diff) {   // 逐位元組找出兩段最後狀態不同的地方
       const now = { g: new Uint8Array(cpu.buf, 0, cpu.cacheBase), s: new Uint8Array(unix.srv.mem.buffer, 0, unix.srv.heapTop), r: new Uint8Array(cpu.buf, cpu.stateBase, 118 * 4), list: SS.ranges(cpu, unix) };
       if (stateInfo.phase === 'A') stateInfo.snapA = { list: now.list, g: now.list.map(([a, b]) => now.g.slice(a * 4096, b * 4096)), s: now.s.slice(), r: now.r.slice() };
@@ -159,6 +164,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     }
     const a = stateInfo.expect, b = seg; let k = 0; while (k < a.frames.length && a.frames[k] === b.frames[k]) k++;
     Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, matchAny: b.frames.filter((x) => a.frames.includes(x)).length, around: k < a.frames.length ? [a.frames.slice(k, k + 4), b.frames.slice(k, k + 4)] : undefined, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
+    if (a.pages) { const d = [...new Set([...Object.keys(a.pages), ...Object.keys(b.pages)])].filter((p) => a.pages[p] !== b.pages[p]); stateInfo.diffPages = d.length; stateInfo.diffPageList = d.slice(0, 60).join(' '); }
     delete stateInfo.expect; console.error('STATE ' + JSON.stringify(stateInfo)); if (STATE.end !== false) finish('state'); return r;
   };
   // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
@@ -535,7 +541,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         else { leaveSlice(); throw e; }
       }
       leaveSlice();
-      if (savePts && outer && r && !ended) savePts.note(cpu, r);
+      if (savePts && outer && r && !ended && !stateInfo) savePts.note(cpu, r);
       if (STATE && outer && r && !ended && r.reason === 'budget') r = stTick(cpu, r);
       if (REC && outer && r && !ended && r.reason === 'budget') recTick(cpu);
       if (ended) {
@@ -843,7 +849,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     let scriptIdx = 0;
     const scriptHook = () => {
       const now = Date.now() - t0;
-      while (scriptIdx < inputScript.length) {
+      while (scriptIdx < inputScript.length && !stateInfo) {   // 存檔驗收開始後不再送輸入：時間表照真實時間，兩段會插在不同的地方
         const item = inputScript[scriptIdx];
         if (item.at > now) break;
         if (item.waitWins) { const seen = new Set(); for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300) seen.add(e.hwnd); if (seen.size < item.waitWins) break; }

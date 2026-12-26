@@ -100,10 +100,14 @@ function accelRestore(cpu, list) {
   if (accelList(cpu).length !== list.length) throw new Error('宿主加速項目沒有全部登記回來');
 }
 
+// 現在能不能存：回 null 或原因（中文）。可存檔點條件之外，再問各模組（影片播放中、Glide 視窗開著）
+function blocked(cpu) {
+  const why = cpu.saveReady && cpu.saveReady(); if (why) return why;
+  for (const p of cpu.saveParts || []) { const w = p.check && p.check(); if (w) return w; } return null;
+}
 function save(cpu, eip, opts = {}) {
-  const why = cpu.saveReady && cpu.saveReady(); if (why) throw new Error('現在不能存檔：' + why);
+  const why = blocked(cpu); if (why) throw new Error('現在不能存檔：' + why);
   const parts = cpu.saveParts || [];   // 各模組（顯示卡、影片）自己登記的 { name, check?, save, ready?, load }
-  for (const p of parts) { const w = p.check && p.check(); if (w) throw new Error('現在不能存檔：' + w); }
   const unix = cpu.wineHost(), v = globalThis.__wineVclock;
   if (opts.normalize !== false) normalize(cpu);
   const time = v ? { v: v.get() } : { d: Date.now(), p: performance.now() };
@@ -163,4 +167,4 @@ function fromBytes(b) {
   const secs = h.lens.map((l) => { const x = b.slice(at, at + l); at += l; return x; }), u32 = (x) => new Uint32Array(Uint8Array.from(x).buffer);
   return { meta: h.meta, graph: h.graph, guest: { pages: u32(secs[0]), data: secs[1] }, srv: { pages: u32(secs[2]), data: secs[3] }, top: secs[4], blobs: secs.slice(5) };
 }
-module.exports = { save, load, toBytes, fromBytes, encode, decode, ranges, accelList, accelRestore };
+module.exports = { blocked, save, load, toBytes, fromBytes, encode, decode, ranges, accelList, accelRestore };
