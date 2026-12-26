@@ -37,33 +37,34 @@ function twoPass(make) {
   return make(p1.labels);
 }
 
-// ---- 1. 複合區塊中途離開（區域外）：40 個區塊，前 32 個在複合函式內，之後離開 ----
-// B_i：add eax,1; cmp eax,K_i（只有 B31 的 cmp 有意義）；jmp B_{i+1}。B32 之後不寫旗標。
-// 末端 je 讀的旗標必須是 B31 的 cmp 留下來的，且要跨過離開點才正確。
+// ---- 1. 複合區塊中途離開（區域外）：128 個區塊，前 96 個（上限）在複合函式內，之後離開 ----
+// 區塊數要超過上限。以前用 40 個也會通過，是因為無條件跳躍漏了跳回分派，每個區塊都離開一次（編譯 34 次），不是真的超過上限。
+// B_i：add eax,1; cmp eax,K_i（只有 B95 的 cmp 有意義）；jmp B_{i+1}。B96 之後不寫旗標。
+// 末端 je 讀的旗標必須是 B95 的 cmp 留下來的，且要跨過離開點才正確。
 function chainProg(K) {
   return () => {
     const a = new W.Asm(PROG);
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 128; i++) {
       a.label('B' + i);
-      if (i < 32) { a.addri8('eax', 1); a.cmpri8('eax', i === 31 ? K : 0); }
+      if (i < 96) { a.addri8('eax', 1); a.cmpri8('eax', i === 95 ? K : 0); }
       else a.movi('ecx', i);
       a.jcc8(-1, 'B' + (i + 1));
     }
-    a.label('B40');
-    a.jcc8(4, 'YES');            // je：讀 ZF（來自 B31 的 cmp）
+    a.label('B128');
+    a.jcc8(4, 'YES');            // je：讀 ZF（來自 B95 的 cmp）
     a.movi('ebx', 1); a.ret();
     a.label('YES'); a.movi('ebx', 2); a.ret();
     return a;
   };
 }
-for (const [K, wantEbx] of [[32, 2], [33, 1]]) {
+for (const [K, wantEbx] of [[96, 2], [97, 1]]) {
   const a = chainProg(K)();
   const { bytes } = a.finish();
   const { interp, jit } = both(bytes);
   check(interp.S[3] === wantEbx, '中途離開 K=' + K + '：直譯 ebx＝' + wantEbx);
   check(jit.S[3] === wantEbx, '中途離開 K=' + K + '：翻譯 ebx＝' + wantEbx + '（旗標跨過離開點）');
   sameRegsFlags(interp, jit, '中途離開 K=' + K);
-  check(jit.stats.compiled >= 2, '中途離開 K=' + K + '：離開後另外編譯了第二個複合區塊');
+  check(jit.stats.compiled === 2, '中途離開 K=' + K + '：離開後另外編譯了第二個複合區塊，而且只多這一個（' + jit.stats.compiled + '）');
 }
 
 // ---- 2. 複合區塊中的系統呼叫：B0 設旗標 → B1 int（handler 改 eax）→ B2 讀旗標 ----
