@@ -6184,11 +6184,15 @@
     for (const f of [E.source, X.source, self]) { const t = String(f); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193); h ^= h >>> 15; }
     return TCACHE_CODEGEN * 0x1000000 + ((h ^ (h >>> 24)) & 0xffffff);
   })();
+  // 暖機要靠翻譯快取保住同一份 Module；共享記憶體的模組有上限宣告，給不了 1 頁
+  const warmOf = (cpu) => (cpu.modWarm && !cpu.modWarm.dead && !cpu.shared && cpu.translationCache && !cpu.modCacheOff && !cpu.jitRec && !cpu.batchCompile ? cpu.modWarm : null);
+  const WARM_DEFER = { jitDefer: 0 }, warmDefer = (cpu, eip) => { WARM_DEFER.jitDefer = (cpu.hits.get(eip >>> 0) || 0) + 16; return WARM_DEFER; };   // 不建 Error：重試次數多，堆疊追蹤很貴
   function tcacheKey(cpu, entry, blocks, chain) {
     let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
     const mix = (v) => { v = v | 0; h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 ^ v, 0x85ebca6b); h2 ^= h2 >>> 13; };
     const mixStr = (s) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); mix(0x2f); };
     mix(TCACHE_VERSION); mix(entry >>> 0); mix(cpu.memBytes); mix(cpu.stateBase); mix(cpu.cacheBase); mix(cpu.protBase);
+    if (warmOf(cpu)) mix(0x5741524d);   // 記憶體下限不同，位元組不同
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); mixStr(cpu.opt ? cpu.opt.loopKey() : 'noopt');   // §2.192
@@ -6507,6 +6511,16 @@
           const e = new Error('jit batch defer'); e.jitDefer = (cpu.hits.get(eip >>> 0) || 0) + (cpu.batchDeferDelta || 16); throw e;
         }
       }
+      // 背景暖機（wine-native/mod_warm.js，cpu.modWarm 有設才走）：大模組先交給背景執行緒叫引擎編好，這裡回「延後」，
+      // 主執行緒繼續直譯或用小模組；暖好或等太久才往下走，那時從翻譯快取拿同一份 Module。
+      const mw = warmOf(cpu), ww = mw && cpu._warmWait ? cpu._warmWait.get(eip >>> 0) : undefined;
+      if (ww !== undefined) {
+        if (ww.ticket === 0) ww.ticket = mw.start(ww.mod, ww.bytes);
+        const dt = nowMs() - ww.t0, ok = mw.ready(ww.ticket); if (!ok && dt < mw.maxWait) throw warmDefer(cpu, eip);
+        cpu._warmWait.delete(eip >>> 0); ww.late = !ok; mw.done(dt, !ok);
+      } else if (mw && cpu._warmWait && cpu._warmWait.size) {   // 等待中的大區塊裡的指令正在被直譯：不要各自翻一份，等整塊好
+        const now = nowMs(); for (const [k, p] of cpu._warmWait) { if (now - p.t0 > 4 * mw.maxWait) cpu._warmWait.delete(k); else if (p.cover.has(eip >>> 0)) throw warmDefer(cpu, eip); }
+      }
       let blocks = collect(cpu, eip);
       // §2.275 自適應門檻：複合指令數大的區塊編譯費高（WinQuake 平均約 70KB/條 vs Diablo 約 12KB/條），
       // hits 未到 deferThreshold 先延後（throw jitDefer，tryCompile 不黑名單）；小區塊照 threshold 50 編。
@@ -6588,7 +6602,8 @@
       if (!bytes) {
         if (cpu.jitEnable && !cpu.stats.jitBfs) cpu.stats.jitBfs = {};
         bytes = translate(blocks, eip, {
-          stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
+          stateAddr: cpu.stateBase, minPages: mw ? 1 : cpu.memBytes / 65536,   // 暖機的執行緒只給 1 頁記憶體
+          cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
           escRecs, recMark: !!cpu.jitRec, profileName: !!cpu.jitNames, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', opt: cpu.opt || null, jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
@@ -6649,6 +6664,11 @@
         if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; } catch (_) {} }
       }
       const t2 = nowMs();
+      if (mw && !(ww && ww.late) && bytes.length >= mw.min && (tcHitEnt || tcPutEnt) && !mw.seen(mod)) {
+        const cover = new Set(); for (const sc of blocks.values()) for (const ins of sc.instrs) cover.add(ins.eip >>> 0);
+        (cpu._warmWait || (cpu._warmWait = new Map())).set(eip >>> 0, { ticket: mw.start(mod, bytes.length), mod, bytes: bytes.length, t0: t2, cover });
+        if (!mw.dead) throw warmDefer(cpu, eip); cpu._warmWait.delete(eip >>> 0);
+      }
       // mod bytes dedup sizing (analysis-only, opt-in cpu.modDedupStats Map, default off = zero change):
       // hash fresh Module bytes (cachedMod skips excluded) after t2 so modMs stays unpolluted.
       if (!cachedMod && cpu.modDedupStats) {

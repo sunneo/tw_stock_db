@@ -25,6 +25,7 @@ const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
 const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
+const { createModWarm } = require('../mod_warm.js');
 const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
 
@@ -527,11 +528,13 @@ async function runConsole(msg, post) {
   if (globalThis.__winePhase) globalThis.__winePhase('setupDone');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   // guest ExitProcess 以 exit(code) 例外拋出（HANDOFF 2.124 probe 發現）：先接住，
   // 仍做下方檔案寫回，再把 exit code 當正常結束回傳，否則客體寫的檔案全丟失。
+  // 背景暖機：msg.modWarm＝true 或 { min, maxWait, maxQueue } 才開（預設關）
+  const modWarm = msg.modWarm && msg.jit ? createModWarm(msg.modWarm === true ? {} : msg.modWarm) : null; globalThis.__faModWarm = modWarm;
   let r;
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
-    jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
+    jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     live: msg.live ? withTick(makeLive(msg.inputSab), syncers, tickAll) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),

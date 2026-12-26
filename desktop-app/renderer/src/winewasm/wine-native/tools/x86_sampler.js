@@ -123,6 +123,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   if (STATE && typeof OffscreenCanvas !== 'undefined') {
     let c2 = null;
     globalThis.__wineStateFrame = (cv) => {
+      if (LS.frames) lsFrame();
       if (!stFrames) return; if (!c2 || c2.width !== cv.width || c2.height !== cv.height) c2 = new OffscreenCanvas(cv.width, cv.height);
       const g = c2.getContext('2d', { willReadFrequently: true }); g.globalCompositeOperation = 'copy'; g.drawImage(cv, 0, 0);
       stFrames.push(stHash({ hwnd: 'gpu', x: 0, y: 0, w: cv.width, h: cv.height, sw: cv.width, sh: cv.height, rgba: g.getImageData(0, 0, cv.width, cv.height).data }));
@@ -169,7 +170,9 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   };
   //   play:N（配 load）：讀檔後改回真實時鐘跑 N 秒就結束，不比對。long:M：這段期間最外層切片超過 M 毫秒的都記下來，拆成翻譯、系統呼叫、
   //   區塊第一次執行、其餘執行，並列出單次分派超過 4 毫秒的位址（含串接的後繼區塊）。從書籤查「頓一下」用。
+  //   lite:1：不掛分派掛鉤（新舊比較用，不加負擔），只報切片長度與格間隔。
   const LS = { on: false, cur: null, all: [], n: 0, t: 0, last: 0, lastEip: 0, lastF: null, lastFirst: false, compile: 0, seen: new WeakSet(), hist: { 5: 0, 10: 0, 20: 0, 50: 0, 100: 0 } };
+  const lsFrame = () => { const t = performance.now(), l = LS.frames; if (!l.length || t - l[l.length - 1] > 2) l.push(t); };   // 同一格分幾塊送的算一次
   const lsMark = (cpu, e) => {   // 每次分派：把上一次分派到現在的時間記到它頭上
     const t = performance.now(), c = LS.cur; if (c) {
       const d = t - LS.t, comp = LS.compile - c.c1, sys = sysMs - c.s1, own = d - comp - sys; c.disp++;
@@ -180,18 +183,20 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const f = cpu.blocks.get(e) || null; LS.t = t; LS.lastEip = e >>> 0; LS.lastF = f; LS.lastFirst = !!f && !LS.seen.has(f); if (LS.lastFirst) LS.seen.add(f);
   };
   const lsHook = (cpu) => {
+    LS.on = true; LS.t0 = at(); LS.frames = []; stateInfo = { done: true }; if (STATE.lite) return;
     const rec = { exec: 0, n: 0, jit: 0 }; const tc = cpu.tryCompile; edOne(cpu);
     cpu.tryCompile = function (...a) { const t = performance.now(); try { return tc.apply(this, a); } finally { LS.compile += performance.now() - t; } };
     cpu.entryDiag = { set() { }, get(e) { lsMark(cpu, e); return rec; } };
-    LS.on = true; LS.t0 = at(); stateInfo = { done: true };
-  };
+      };
   const lsBegin = (cpu, eip) => { LS.cur = { at: +(at() - LS.t0).toFixed(3), from: eip >>> 0, c1: LS.compile, s1: sysMs, c0: LS.compile, s0: sysMs, first: 0, firstN: 0, exec: 0, interp: 0, disp: 0, big: [], n0: cpu.stats.compiled, j0: cpu.stats.jitCalls, i0: cpu.stats.interp, k0: cpu.S[31] }; LS.t = performance.now(); LS.lastF = null; LS.lastEip = eip >>> 0; LS.b = LS.t; };
   const lsEnd = (cpu, eip) => {
-    const ms = performance.now() - LS.b, c = LS.cur; lsMark(cpu, eip); LS.cur = null; LS.n++; for (const k in LS.hist) if (ms >= +k) LS.hist[k]++;
+    const ms = performance.now() - LS.b, c = LS.cur; if (!STATE.lite) lsMark(cpu, eip); LS.cur = null; LS.n++; for (const k in LS.hist) if (ms >= +k) LS.hist[k]++;
     if (ms >= (STATE.long || 20)) LS.all.push({ at: c.at, ms: +ms.toFixed(1), from: c.from.toString(16), to: (eip >>> 0).toString(16), compile: +(LS.compile - c.c0).toFixed(1), nCompile: cpu.stats.compiled - c.n0, sys: +(sysMs - c.s0).toFixed(1), first: +c.first.toFixed(1), firstN: c.firstN, exec: +c.exec.toFixed(1), interp: +c.interp.toFixed(1), disp: c.disp, jitCalls: cpu.stats.jitCalls - c.j0, interpN: cpu.stats.interp - c.i0, jitInstr: cpu.countJitInstr ? (cpu.S[31] - c.k0) >>> 0 : undefined, big: c.big });
     if (at() - LS.t0 > STATE.play) {
+      const gap = LS.frames.slice(1).map((t, i) => t - LS.frames[i]).sort((a, b) => a - b), q = (p) => (gap.length ? +gap[Math.min(gap.length - 1, Math.floor(p * gap.length))].toFixed(1) : null);
+      console.error('FRAMES ' + JSON.stringify({ sec: STATE.play, frames: LS.frames.length, avgMs: +(gap.reduce((a, b) => a + b, 0) / Math.max(1, gap.length)).toFixed(2), p50: q(0.5), p95: q(0.95), p99: q(0.99), max: q(1), over50: gap.filter((x) => x > 50).length, over100: gap.filter((x) => x > 100).length, interp: cpu.stats.interp, compiled: cpu.stats.compiled, compileMs: cpu.stats.compileMs }));
       const sum = {}; for (const x of LS.all) for (const k of ['ms', 'compile', 'sys', 'first', 'exec', 'interp']) sum[k] = +((sum[k] || 0) + x[k]).toFixed(1);
-      console.error('LONG ' + JSON.stringify({ sec: STATE.play, slices: LS.n, atLeastMs: LS.hist, count: LS.all.length, sum })); for (const x of LS.all) console.error('LS ' + JSON.stringify(x)); cpu.entryDiag = null; finish('play');
+      console.error('LONG ' + JSON.stringify({ sec: STATE.play, slices: LS.n, atLeastMs: LS.hist, count: LS.all.length, sum, warm: globalThis.__faModWarm && globalThis.__faModWarm.stats })); for (const x of LS.all) console.error('LS ' + JSON.stringify(x)); cpu.entryDiag = null; finish('play');
     }
   };
   const stTick = (cpu, r) => {
@@ -789,7 +794,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     postMessage: (m) => {
       if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone });
       else if (m.type === 'gui_frame') {
-        if (stFrames && m.rgba) stFrames.push(stHash(m));
+        if (stFrames && m.rgba) stFrames.push(stHash(m)); if (LS.frames && (m.rgba || m.bitmap)) lsFrame();
         timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });
         // SAMPLER_FRAMEHASH=<檔>（預設關）：每個 present 一行「序號 秒 hwnd 矩形 雜湊」，供兩次執行比對畫面序列
         if (frameHashFile && m.rgba) {
@@ -1051,7 +1056,8 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   }
   if (!process.env.WINE_AUDIO_STATS) process.env.WINE_AUDIO_STATS = '1';   // 產品預設不印聲音統計行；取樣器靠它驗證聲音真的到出口（設 0 可關）
   loadPhases.runMsgAt = +at().toFixed(2);
-  self_.onmessage({ data: { type: 'run', assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'WINE_HOST_SHIMS', 'WINE_MCI_ALL', 'WINE_WINVER', 'WINE_DISK_CAP_MB', 'WINE_SMC_RO', 'WINE_RASTER_HOST', 'WINE_OPT', 'WINE_STRCMP_ACCEL', 'WINE_COOP_TIMED_YIELD', 'WINE_STALL_TRACE', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_COOP_SLEEP_YIELD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_YIELD_MC', 'M1_JIT_ENABLE', 'WINE_STALL_LOG', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE', 'WINE_AUDIO_STATS'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
+  // SAMPLER_MODWARM=1 或 JSON（預設關）：背景暖機（mod_warm.js）；統計在結果檔 modWarm 與 STATE play 的 LONG 行
+  self_.onmessage({ data: { type: 'run', modWarm: process.env.SAMPLER_MODWARM ? (process.env.SAMPLER_MODWARM === '1' ? true : JSON.parse(process.env.SAMPLER_MODWARM)) : undefined, assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'WINE_HOST_SHIMS', 'WINE_MCI_ALL', 'WINE_WINVER', 'WINE_DISK_CAP_MB', 'WINE_SMC_RO', 'WINE_RASTER_HOST', 'WINE_OPT', 'WINE_STRCMP_ACCEL', 'WINE_COOP_TIMED_YIELD', 'WINE_STALL_TRACE', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_COOP_SLEEP_YIELD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_YIELD_MC', 'M1_JIT_ENABLE', 'WINE_STALL_LOG', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE', 'WINE_AUDIO_STATS'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -1370,6 +1376,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
       rec: recInfo, state: stateInfo && Object.assign({}, stateInfo, { snap: undefined, snapA: undefined, expect: undefined }),
+      modWarm: globalThis.__faModWarm ? globalThis.__faModWarm.stats : null,
       savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),

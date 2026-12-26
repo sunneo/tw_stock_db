@@ -1900,6 +1900,8 @@
               this.blocks.delete(eip);
               this.stats.tierUpgrades = (this.stats.tierUpgrades || 0) + 1;
               this.tryCompile(eip);
+              const du = this.deferUntil.get(eip);   // 大模組還在背景暖機：小模組留著繼續用，過幾次再問
+              if (du !== undefined && du > n && !this.blocks.has(eip)) { f.tierUntil = du; this.blocks.set(eip, f); }
               continue;
             }
           }

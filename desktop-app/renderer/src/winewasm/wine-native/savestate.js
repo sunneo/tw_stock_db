@@ -83,7 +83,7 @@ function shiftClock(d, p) {
 // 只影響快慢、不屬於機器狀態的東西全部清掉。存檔端也清（normalize），兩邊之後的切片切點與翻譯時機才會相同
 function normalize(cpu) {
   cpu.runState.dropCaches(); cpu.flushCache('state');
-  for (const k of ['dcache', 'deferUntil', 'compileCount', 'badEips', 'scanCache', 'branchProfile', 'indirectProfile']) if (cpu[k]) cpu[k].clear();
+  for (const k of ['dcache', 'deferUntil', 'compileCount', 'badEips', 'scanCache', 'branchProfile', 'indirectProfile', '_warmWait']) if (cpu[k]) cpu[k].clear();
   cpu._mirrorSnap = null;
 }
 const externalsOf = (unix) => { const m = new Map([[unix.srv, 'srv'], [unix.ctx, 'ctx'], [unix, 'unix']]); (unix.overlays || []).forEach((o) => m.set(o, 'ov:' + o.mount)); return m; };
