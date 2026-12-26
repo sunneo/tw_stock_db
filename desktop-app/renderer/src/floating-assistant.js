@@ -162454,6 +162454,27 @@ ${sourceTool.handlerScript}
         for (const t of run.cdromAudioTracks || []) add(t.pcm);
         return [...set];
     }
+    // 整格畫面（gui_bitmap）的頁面更新閘：每個視窗在兩次頁面更新之間只畫一張。這段時間的第一張立刻畫（慢速遊戲不多等），後面來的只留最新一張，更新時再畫。
+    // 送出的張數遠高於螢幕更新時，每張都畫會把頁面更新拖到每秒十幾次。o：draw(take) 排進繪圖鏈、輪到時呼叫 take() 取最新的一張；drop(m) 丟掉一張；raf／hidden／now。
+    _wineFrameGate(o) {
+        const slots = new Map(), drawn = new Set(); let armed = false;   // slots：視窗 → 還沒畫的那張；drawn：這次更新已經畫過的視窗
+        const covers = (a, b) => a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;   // 新的沒有蓋滿舊的就不能丟舊的
+        const send = (hwnd, s) => { if (s.sent) return; s.sent = true; drawn.add(hwnd); o.draw(() => { if (slots.get(hwnd) === s) slots.delete(hwnd); return s.m; }); };
+        const arm = () => { if (!armed) { armed = true; o.raf(tick); } };
+        const tick = () => { armed = false; drawn.clear(); for (const [h, s] of slots) send(h, s); if (drawn.size) arm(); };
+        return {
+            push(m) {
+                const h = m.hwnd, old = slots.get(h);
+                if (old && covers(m, old.m)) { o.drop(old.m); old.m = m; if (o.hidden()) send(h, old); return; }
+                if (old) send(h, old);
+                const s = { m, sent: false, at: o.now() }; slots.set(h, s);
+                if (old || o.hidden() || !drawn.has(h)) send(h, s);
+                arm();
+            },
+            flush() { for (const [h, s] of slots) send(h, s); slots.clear(); },   // 後面有一般視窗畫面或視窗變動：先把等著的畫完，之後來的不再併進去
+            poll() { const t = o.now(); for (const [h, s] of slots) if (o.hidden() || t - s.at > 100) send(h, s); },   // 頁面隱藏或被遮住時不會有更新：由原本的輸入計時器補畫
+        };
+    }
     async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs) {
         fsStore = fsStore || await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
@@ -162761,13 +162782,11 @@ ${sourceTool.handlerScript}
             beatAt = t; beatHidden = hidden;
         };
         let guiChain = Promise.resolve(), sawOut = false;
-        // 主執行緒跟不上時只留每個視窗最新的一張整格畫面；中間若插了 GDI 畫面或視窗變動就不合併，維持先後順序
-        let guiBmpPending = null;
-        const guiQueueBitmap = (m, onError) => {
-            if (guiBmpPending && guiBmpPending.m.hwnd === m.hwnd) { flowAck(guiBmpPending.m); guiBmpPending.m.bitmap.close(); guiBmpPending.m = m; return; }
-            const slot = guiBmpPending = { m };
-            guiChain = guiChain.then(() => { if (guiBmpPending === slot) guiBmpPending = null; return guiBitmap(slot.m); }).catch(onError).then(() => flowAck(slot.m));
-        };
+        // 整格畫面每次頁面更新只畫每個視窗最新的一張；中間若插了 GDI 畫面或視窗變動就先畫完再排，維持先後順序
+        const guiGate = this._wineFrameGate({
+            draw: (take) => { let m = null; guiChain = guiChain.then(() => { m = take(); return guiBitmap(m); }).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m)); },
+            drop: (m) => { flowAck(m); m.bitmap.close(); }, raf: (f) => requestAnimationFrame(f), hidden: isHidden, now: () => Date.now(),
+        });
         // CD audio 頁面端（HANDOFF 2.157）：worker 的 {type:'cd_audio'} 原本沒有接收端、PCM 被丟棄。
         // 對映 audio_host stream_*（id 固定 wine-cdaudio）；audioChain 保證 open→queue→pause 順序。
         // 每個音效緩衝一條串流（wine-pcm-N）：執行器在緩衝停止／釋放時送 close，尾音播完才關；程式結束（含中斷）時全部關掉，不留給下一個程式。
@@ -162795,7 +162814,7 @@ ${sourceTool.handlerScript}
             else if (m.action === 'stop') { await this._pyBridgeGui('audio', { cmd: 'stream_clear', id }, session); await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session); }
         };
         try {
-            beatAt = Date.now(); guiInputTimer = setInterval(() => { beat(); drainWineInput(); }, 8);
+            beatAt = Date.now(); guiInputTimer = setInterval(() => { beat(); guiGate.poll(); drainWineInput(); }, 8);
             let transferred = false;
             const runOnce = () => new Promise((resolve) => {
                 worker = new Worker(url);
@@ -162812,9 +162831,9 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'mount_stats') { (session.wineMountStats = session.wineMountStats || {})[m.id] = m.stats; }
                     else if (m.type === 'file_unsaved') this._wineKeepUnsaved(session, fsStore, filename, m.path, m.bytes, m.reason, m.again);
                     else if (m.type === 'file') { this._wineWriteBack(session, fsStore, filename, m.path, m.bytes); wrote = true; }
-                    else if (m.type === 'gui_bitmap') { sawOut = true; guiQueueBitmap(m, (err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)); }
-                    else if (m.type === 'gui_window') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
-                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiBmpPending = null, guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
+                    else if (m.type === 'gui_bitmap') { sawOut = true; guiGate.push(m); }
+                    else if (m.type === 'gui_window') guiChain = (sawOut = true, guiGate.flush(), guiChain).then(() => guiWindow(m)).catch((err) => w(filename + ': 視窗設定失敗：' + String((err && err.message) || err) + '\n', true));
+                    else if (m.type === 'gui_frame') guiChain = (sawOut = true, guiGate.flush(), guiChain).then(() => guiFrame(m)).catch((err) => w(filename + ': 視窗顯示失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
                     else if (m.type === 'cd_audio') audioChain = audioChain.then(() => cdAudio(m)).catch((err) => w(filename + ': CD 音訊失敗：' + String((err && err.message) || err) + '\n', true)).then(() => flowAck(m));
                     else if (m.type === 'page_flow') { if (stall) stall.flow = m; (session.winePageFlow = session.winePageFlow || []).push(m); if (session.winePageFlow.length > 20) session.winePageFlow.shift(); }
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
@@ -162857,7 +162876,7 @@ ${sourceTool.handlerScript}
             if (wrote) { try { this._terminalFlushLive(session); } catch (_) { /* 寫回失敗由 flush 自己印出 */ } }
             if (r.error) { w(filename + ': ' + r.error + '\n', true); done(r.exitCode === null ? 1 : r.exitCode); }
             else done(r.exitCode);
-        } finally { try { await guiChain; } catch (_) { /* 已回報 */ }
+        } finally { guiGate.flush(); try { await guiChain; } catch (_) { /* 已回報 */ }
             audioDone = true; try { await audioChain; } catch (_) { /* 已回報 */ }
             try { await audioDo('stream_close', audioTag, { prefix: true }); } catch (_) { /* 沒有開過 */ }
             // 程式結束（含中斷）：它開的視窗一起關掉
