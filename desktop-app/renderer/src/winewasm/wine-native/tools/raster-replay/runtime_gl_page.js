@@ -51,9 +51,9 @@ module.exports.run = async () => {
   assert.strictEqual(dv.getUint16(FB, true), 0x0841, '清除不該寫客體記憶體');
   assert.strictEqual(cmd(0x59415253, [FB, W * 2 * H, 1, 0]), 1);
   assert.strictEqual(dv.getUint16(FB, true), 0xF800, '同步後讀得到清除結果');
-  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 0, '沒有人接手呈現就回 0');
+  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H, 0, 0]), 0, '沒有人接手呈現就回 0');
   let shown = 0; globalThis.__wineRasterPresent = (c) => { if (c) shown++; };
-  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H]), 1); assert.strictEqual(shown, 1);
+  assert.strictEqual(cmd(0x50415253, [FB, W, H, W * 2, 16, 0, 0, W, H, 0, 0]), 1); assert.strictEqual(shown, 1);
   /* 縮放／色鍵搬移（SRAX）：逐像素比對轉接層記憶體迴圈的取樣公式 */
   let blits = 0;
   for (const bpp of [16, 32]) {
@@ -100,7 +100,7 @@ module.exports.run = async () => {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) dv.setUint32(S + (y * w + x) * 4, y < 4 ? 0x00C02010 : 0x001020C0, true);
     assert.strictEqual(cmd(0x43415253, [1, S, w, h, w * 4, 32, 0x00C02010, 0, 0, w, 4]), 1);
     let px = null; globalThis.__wineRasterPresent = (c) => { if (c) { const g = raster.stats.glContext, o = new Uint8Array(8); g.readPixels(0, c.height - 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, o.subarray(0, 4)); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, o.subarray(4)); px = Array.from(o); } };
-    assert.strictEqual(cmd(0x50415253, [S, w, h, w * 4, 32, 0, 0, w, h]), 1);
+    assert.strictEqual(cmd(0x50415253, [S, w, h, w * 4, 32, 0, 0, w, h, 0, 0]), 1);
     assert.deepStrictEqual(px, [0xC0, 0x20, 0x10, 255, 0x10, 0x20, 0xC0, 255], '32 位元呈現 ' + px);
     globalThis.__wineRasterPresent = (c) => { if (c) shown++; };
   }
