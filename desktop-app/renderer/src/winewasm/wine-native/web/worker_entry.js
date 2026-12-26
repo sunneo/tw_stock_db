@@ -560,7 +560,7 @@ async function runConsole(msg, post) {
           for (const k of (x && x.held) || []) if (!heldKeys.has(k)) unix.srv.inputEvents.push(typeof k === 'string' ? { t: MOUSE_UP[k] } : { t: 'key', vk: k, up: true });
           require('../wsrv_host.js').cdAudioResync();
         } });
-      onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp, compat: { format: require('../savestate.js').VERSION, pack } }); };
+      onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp, compat: { format: require('../savestate.js').VERSION, host, abi: require('../savestate.js').SHIM_ABI } }); };
     } catch (e) { onReady = () => post({ type: 'state', op: 'ready', supported: false, reason: '這個瀏覽器不能存放狀態存檔（' + String((e && e.message) || e) + '）' }); }
   }
   try {

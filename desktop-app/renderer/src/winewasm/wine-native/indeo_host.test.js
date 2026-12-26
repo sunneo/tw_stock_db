@@ -38,4 +38,19 @@ if (process.argv[2]) {
   assert(H.createIndeoSource({ url: 'https://example.test/my.wasm' }).get() instanceof WebAssembly.Module, '自訂解碼器');
   assert.throws(() => H.createIndeoSource().get(), /檢查碼不符/);
 }
+// 即時存檔：播到一半存 → 全新的宿主讀回 → 之後每一格都相同（第二個參數給 Indeo 的 .avi 才跑）。中途存、快取命中而有未解的格時存，都要對
+if (process.argv[3]) {
+  const b = fs.readFileSync(process.argv[2]), avi = fs.readFileSync(process.argv[3]), at = avi.indexOf('movi') + 4, fr = [], fcc = avi.toString('latin1', avi.indexOf('vids') + 4, avi.indexOf('vids') + 8), bih = avi.indexOf('strf') + 8, w = avi.readInt32LE(bih + 4), h = avi.readInt32LE(bih + 8);
+  for (let p = at; p + 8 < avi.length && fr.length < 60;) { const id = avi.toString('latin1', p, p + 4), n = avi.readUInt32LE(p + 4); if (id === 'LIST') { p += 12; continue; } if (/^\d\dd[cb]$/.test(id)) fr.push(Uint8Array.from(avi.subarray(p + 8, p + 8 + n))); p += 8 + n + (n & 1); }
+  assert(fr.length === 60 && H.isKeyFrame(fcc, fr[0]), fcc + ' ' + fr.length);
+  const mod = () => H.createIndeoSource({ bytes: new Uint8Array(b) }), run = () => { const src = mod(), host = H.createIndeoHost(src, () => {}), dv = new DataView(new ArrayBuffer(8 << 20)), u8 = new Uint8Array(dv.buffer), size = ((w * 3 + 3) & ~3) * h;
+    const call = (...a) => { a.forEach((v, i) => dv.setUint32(0x1000 + 4 * i, v, true)); return host.call(dv, 0x1000); };
+    return { host, open: () => call(1, Buffer.from(fcc).readUInt32LE(0), w, h), dec(id, f) { u8.set(f, 0x10000); u8.fill(0, 0x200000, 0x200000 + size); assert.strictEqual(call(3, id, 0x10000, f.length, 0x200000, 24, 1, size), 0); return crypto.createHash('sha1').update(u8.subarray(0x200000, 0x200000 + size)).digest('hex'); } }; };
+  for (const loop of [false, true]) {
+    const A = run(), id = A.open(); for (let i = 0; i < 25; i++) A.dec(id, fr[i]); if (loop) for (let i = 0; i < 10; i++) A.dec(id, fr[i]);   // 倒回去重播：全部命中快取，未解的格留著
+    const st = A.host.saveState(), B = run(); B.host.loadState(st); const from = loop ? 10 : 25; assert.strictEqual(st.streams[0][1].pending.length > 0, loop);
+    for (let i = from; i < 60; i++) assert.strictEqual(B.dec(id, fr[i]), A.dec(id, fr[i]), '第 ' + i + ' 格'); assert(new Set([fr[30], fr[55]].map((f) => f.length)).size); assert.strictEqual(B.open(), id + 1);
+    console.log('影片存讀 ok', fcc, w + 'x' + h, '狀態 ' + (st.streams[0][1].dec.mem.length >> 10) + ' KB');
+  }
+}
 console.log('indeo_host.test OK' + (process.argv[2] ? '（含解碼器）' : ''));

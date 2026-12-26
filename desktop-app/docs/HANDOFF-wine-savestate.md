@@ -15,13 +15,13 @@ THRESHOLD: 60%
   - 可存檔點檢查 `cpu.saveReady()`；宿主狀態盤點表（`DESIGN.wine-savestate.md`「階段 1 盤點」）。
   - 呼叫錄製 `wine-native/call_rec.js`（開始、停止、打包、離線重播，重播不需要 Wine）；統計 `tools/rec_stat.js`；重播核對 `tools/rec_replay.js <檔> verify|interp|jit|time|blocks|sha`。
   - 翻譯碼插入式錄製 `wine-native/jit_rec.js`：翻譯器只在錄製時放區塊記號，事後改寫 wasm；沒開時產生碼相同（目前只用合成程式證明過）。
-  - 整機存讀 `wine-native/savestate.js`；顯示卡狀態由各模組登記在 `cpu.saveParts`（`gfx-idiom/gl_state.js`、`gl_forward.js`、`d3d_forward.js`、`raster_webgl.js`）。影片播放中拒絕存檔。
+  - 整機存讀 `wine-native/savestate.js`；顯示卡狀態由各模組登記在 `cpu.saveParts`（`gfx-idiom/gl_state.js`、`gl_forward.js`、`d3d_forward.js`、`raster_webgl.js`）。
 - 沒有部署任何東西，沒有開併入請求。
 
 ## 3. 待辦（依序）
 目前優先（使用者 2026-12-26，經領導）：「可以先努力完成這個嗎」「其他的先放著」＝產品的狀態存檔。執行器端已完成並逐款驗過（第 9 節）；頁面端由 w9 在 `floating-assistant.js` 做，約定在共用筆記 `SAVESTATE-PRODUCT.md`。
 1. 頁面端合併後，用真的介面走一次：存、讀、關掉重開、刪除（第 9 節的遊戲都要）。
-2. 影片播放中仍拒絕存檔（會說明原因）；沒有視窗輸入的主控台程式不支援。
+2. 沒有視窗輸入的主控台程式不支援。Indeo 影片播放中已能存讀（`indeo_host.js`：每支影片的解碼器各有執行個體，存整塊記憶體與未解的格）。
 3. 存檔時的停頓 0.2～0.8 秒，九成花在掃描與複製客體記憶體（`savestate.js` 的 `grab`），要再縮短就從這裡做。
 4. 先放著：長切片裡的系統呼叫（最長 298 毫秒）、「越玩越順」的量測（腳本 `b_s3.sh`）、錄製接 LLVM。
 5. 工具：`bash .wine-work/savestate/heavy.sh`（取鎖跑重工作）；取樣器用的書籤 `snap/ft10-325.wsave`、`snap/ft10.wsave`、`snap/ft11.wsave`（格式第 8 版）。
@@ -135,6 +135,11 @@ THRESHOLD: 60%
 - 工具（`.wine-work/savestate/`，不提交）：`trace2.sh` 引擎紀錄、`starve.py` 停擺時間表、`gpuwait.py` 每批耗時、`profsum.py` 剖析。
 - 建議的下一步：試 `cpu.optCapInstr` 512→256（既有旋鈕，縮小巨大函式），先用引擎紀錄看停擺秒數有沒有縮短，再決定要不要計時。
 
+## 開發用書籤工具 wsnap（使用者：「因為這關係到你可以用來解決問題的效率」）
+- `wine-native/tools/wsnap.sh`（共用入口 `.wine-work/tools/wsnap.sh`），摘要 `wsnap_sum.py`，測試頁 `tools/page-run`（環境變數 `SNAP`、`PROF`），錄製模組 `wsnap_dev.js`（只有 `WSNAP_DEV=1` 打包才加入，產品打包逐位元組不變）。用法見共用筆記 `SNAP-HOWTO.md`。書籤在 `.wine-work/snap/<遊戲>/`，私有檔案系統與翻譯快取在 `.wine-work/snap/udd/<遊戲>`（分開放：共用一份時每次啟動都要整份載入，慢到 18 秒）。
+- 書籤相容：讀檔訊息帶 `dev:true` 時，Unix 端／伺服端 wasm 或協定不同也讀並警告，缺的欄位沿用現值並警告；產品頁面不帶，照下面第 9 節的相容規則。
+- 建書籤後再存一次大約多 1～2 秒；存檔停頓在機器忙時會到 2 秒。
+
 ## 9. 產品的狀態存檔（執行器端，2026-12-26）
 - 程式：`wine-native/state_slots.js`（要求、檔案規則、私有檔案系統）、`web/worker_entry.js`（接訊息、重建視窗、放開按鍵、光碟音樂接續）、`gfx-idiom/glide_forward.js`（Glide 視窗開著也能存）。測試：`state_slots.test.js`、`gfx-idiom/gl_state.gltest.js`、`glide_state.gltest.js`（後兩個要真的 WebGL2）。
 - 測試頁：`.wine-work/savestate/pp.sh <名> <遊戲夾> <exe> <秒> <截圖秒> <存讀，如 save@25:a,load@40:a> <按鍵>`；即時操作用 `live.sh`＋`c.sh`；聲音用 `snd.py`（錄影音量對照）。同一個 PORT 與 UDD 才讀得到前一輪的存檔。
@@ -159,3 +164,18 @@ THRESHOLD: 60%
   - 程式靜止等訊息時：頁面投 WM_NULL 叫醒，但 `post` 類訊息的執行緒編號從來沒設定，伺服端每次退回（視窗關閉鈕也走這條）。現在建視窗時記下。開始之後由執行器自己每 20 毫秒叫醒到寫完。
 - 看到但不是存檔造成的：Diablo II `-d3d` 夜晚地面有斜條紋（內嵌的舊執行器也有）；WinQuake、GLQuake 展示片段在測試頁每秒只有個位數張（內嵌的舊執行器曲線相同）。
 - 直接顯示的視窗讀檔後，要等遊戲畫下一格才換成存檔的畫面，之前留著舊畫面（重開時是黑的），約 1～2 秒。
+
+### 相容規則（取代先前「執行包不同就拒絕」）
+| 和存檔時比 | 結果 |
+|---|---|
+| 只有執行器的 JavaScript 不同（一般發布） | 可讀，沒有提示 |
+| 內建 DLL 不同（指紋 `pack`） | 可讀，`note`：「沿用存檔當時的元件，新修正要重開遊戲才生效」。讀完再存，新存檔仍記舊元件，下次讀還會提示 |
+| Unix 端或伺服端 wasm 不同（指紋 `host`） | 拒絕：「Wine 核心更新過，這份舊存檔不能讀」 |
+| 轉接 DLL 與宿主的協定版本不同（`abi`） | 拒絕：「Wine 的顯示或影音元件換了做法，這份舊存檔不能讀」 |
+| 格式版本、執行檔指紋不同 | 拒絕（不變） |
+| 這一版多了要存的欄位 | 有登記預設值就用預設值；沒登記就在改動任何東西前拒絕 |
+- `ready.compat` 改成 `{format, host, abi}`，**不再有 `pack`**；`.json` 多了 `host`、`abi`。w9 的 `whyNot` 只在有 `pack` 時才比，所以不必改；想先標示的話可加比 `host`、`abi`（存檔沒有這兩欄時不要標，交給執行器判斷）。
+- 拒絕時遊戲照常繼續，沒有改動任何東西。
+- 改存讀程式或轉接 DLL 的人：`node wine-native/state_compat.test.js` 會失敗並說明要做哪個決定（登記預設值／格式版本加一／協定版本加一），判斷後加 `--accept` 更新紀錄並一起提交。
+- 實測（立方體，產品模式）：上一版執行器存的檔新版可讀無提示；換一個 DLL 可讀有提示，再存再讀仍提示；換 wasm 拒絕；多一個欄位未登記拒絕、已登記可讀。
+- 同一批再補：GLQuake 示範中由舊執行器存（104 MB）、新執行器關掉重開後讀回，畫面接到同一個房間並照原路線走下去；協定版本改成 2 的執行器讀舊存檔被拒絕，立方體照常更新；轉接 DLL 改一個位元組，`state_compat.test.js` 失敗。

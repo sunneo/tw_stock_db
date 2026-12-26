@@ -59,7 +59,7 @@ async function page(C) {
   o._terminalGuiHost = () => ({ present: (id, node, bmp) => { mark('firstPresent'); window.__chkPresent(bmp); ev.presents++; if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; } if (C.pmode === 'none') { if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); bmp.close(); return; }
     if (C.pmode === 'raf') { if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); const p = window.__bmpPending; window.__bmpPending = bmp; if (p) { p.close(); return; }
       requestAnimationFrame(() => { const b = window.__bmpPending; window.__bmpPending = null; ev.drawn = (ev.drawn || 0) + 1; canvas.getContext('2d').drawImage(b, 0, 0); b.close(); }); return; }
-    canvas.getContext('2d').drawImage(bmp, 0, 0); if (ev.recStart === undefined) { ev.recStart = at(); if (!C.norec && !C.snap) mr.start(1000); } if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); if (!C.norec) { rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); } (ev.pt = ev.pt || []).push(at()); bmp.close(); if (ev.presents % 300 === 0) ipcRenderer.send('shot', 'p' + ev.presents, canvas.toDataURL('image/png'), ev.presents); }, poll: () => queue.shift() || null });
+    canvas.getContext('2d').drawImage(bmp, 0, 0); if (ev.recStart === undefined) { ev.recStart = at(); if (!C.norec && !C.snap) mr.start(1000); } if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); if (!C.norec) { rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); } (ev.pt = ev.pt || []).push(at()); bmp.close(); if (ev.presents % 300 === 0 && !C.snap) ipcRenderer.send('shot', 'p' + ev.presents, canvas.toDataURL('image/png'), ev.presents); }, poll: () => queue.shift() || null });
   if (C.real) {   // 產品的視窗主機：開關視窗、畫布、輸入事件都走它；這裡只包一層記錄與錄影
     const strOf = (n) => JSON.parse(src.split('\n').find((l) => l.startsWith('const ' + n + ' = ')).replace(/^const \w+ = /, '').replace(/;\r?$/, ''));
     const mod = (n) => { const h = { exports: {} }; new Function('module', strOf(n))(h); return h.exports; };
@@ -95,14 +95,14 @@ async function page(C) {
   // SNAP（wsnap.sh 用）：{ load?:書籤檔, dir:匯出資料夾, rec?, calls? }。有 load 時，截圖、按鍵、存檔、結束的時間都從讀完起算
   const S = C.snap, pend = []; let go = !(S && S.load); const later = (fn, ms) => { if (go) setTimeout(fn, ms); else pend.push([fn, ms]); };
   const box = async (d) => { let r = await navigator.storage.getDirectory(); for (const k of d.split('/')) r = await r.getDirectoryHandle(k, { create: true }); return r; };
-  const started = () => { ev.loadedAt = at(); go = true; for (const [f, ms] of pend) setTimeout(f, ms); ipcRenderer.send('loaded'); if (S.rec) mr.start(1000); if (S.calls) { wait.add('rec'); window.__w.postMessage({ type: 'dev_rec', id: 'rec', ms: S.calls }); } };
+  const started = () => { ev.loadedAt = at(); go = true; for (const [f, ms] of pend) setTimeout(f, ms); setTimeout(() => { ev.from = at(); ipcRenderer.send('loaded'); if (S.rec) mr.start(1000); if (S.calls) { wait.add('rec'); window.__w.postMessage({ type: 'dev_rec', id: 'rec', ms: S.calls }); } }, (S.after || 0) * 1000); };
   const snapMsg = async (m) => {
     if (m.type === 'dev_rec') { if (m.phase !== 'x') wait.delete('rec'); if (m.phase === 'done') { fs.writeFileSync(C.out + '/calls.wrec', Buffer.from(m.buffer)); ev.rec = m.stats; } if (m.phase === 'error') ev.fail = '錄製：' + m.reason; return; }
     if (m.op === 'ready') {
       if (!m.supported) { ev.fail = m.reason; return finish(); } S.at = m.dir;
       if (S.load) { const d = await box(m.dir); for (const x of ['.wsave', '.json']) { const w = await (await d.getFileHandle('wsnap' + x, { create: true })).createWritable(); await w.write(fs.readFileSync(S.load.replace(/\.wsave$/, x))); await w.close(); } window.__w.postMessage({ type: 'state', op: 'load', id: 'snap', name: 'wsnap', dev: true }); }
     } else if (m.op === 'load' && m.id === 'snap') { if (m.phase === 'error') { ev.fail = '讀書籤：' + m.reason; finish(); } if (m.phase === 'done') started(); }
-    else if (m.op === 'save' && m.phase === 'done') { const d = await box(S.at), n = C.state[+m.id][2]; fs.mkdirSync(S.dir, { recursive: true }); for (const x of ['.wsave', '.json']) fs.writeFileSync(S.dir + '/' + n + x, Buffer.from(await (await (await d.getFileHandle(n + x)).getFile()).arrayBuffer())); (ev.made = ev.made || []).push(n); console.log('SNAP 已存 ' + n); }
+    else if (m.op === 'save' && m.phase === 'done') { const d = await box(S.at), n = C.state[+m.id][2]; fs.mkdirSync(S.dir, { recursive: true }); for (const x of ['.wsave', '.json']) fs.writeFileSync(S.dir + '/' + n + x, Buffer.from(await (await (await d.getFileHandle(n + x)).getFile()).arrayBuffer())); (ev.made = ev.made || []).push(n); console.log('SNAP 已存 ' + n); if (ev.made.length === C.state.length) finish(); }
     else if (m.op === 'save' && m.phase === 'error') ev.fail = '存書籤：' + m.reason;
   };
   if (S && S.load) setTimeout(() => { if (!go) { ev.fail = '90 秒內沒有讀完書籤（這版執行器可能沒有狀態存檔）'; finish(); } }, 90000);
