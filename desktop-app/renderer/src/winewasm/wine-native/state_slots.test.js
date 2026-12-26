@@ -56,6 +56,15 @@ const append = (fd, s) => fs.writeSync(fd, B(s), 0, s.length);
   const V = SS.VERSION; mem.set('v', file({ version: V - 1 })); mem.set('f', file({ version: V, product: { fp: 'G', pack: 'P' } })); mem.set('p', file({ version: V, product: { fp: 'F', pack: 'Q' } })); mem.set('cut', file({ version: V, product: { fp: 'F', pack: 'P' } }).slice(0, -2));
   for (const [n, re] of [['none', /找不到/], ['v', /別的版本/], ['f', /另一個程式/], ['p', /執行包更新/], ['cut', /不完整/], ['../x', /名稱/]]) { s.request({ op: 'load', id: n, name: n }); await tick(5); assert(re.test(last().reason), n + ' ' + JSON.stringify(last())); assert.strictEqual(cpu.stopPoint, null); }
   assert.strictEqual(await fingerprint(['a', B('b')], require('crypto').webcrypto.subtle), await fingerprint(['a', B('b')], require('crypto').webcrypto.subtle)); assert.throws(() => safeName('')); assert.strictEqual(safeName('第 1 格'), '第 1 格');
+  // 存 → 讀走一圈（機器狀態的部分換成替身）：說明要寫進存檔，讀的時候認得，之後把自己的資料交回
+  { const real = [SS.save, SS.load], files = new Map(), msgs = []; let got = null; part = null; busy = null;
+    SS.save = (c, eip) => ({ meta: { version: V, eip }, graph: { root: null, nodes: [] }, guest: { pages: new Uint32Array(0), data: new Uint8Array(0) }, srv: { pages: new Uint32Array(0), data: new Uint8Array(0) }, top: new Uint8Array(4), blobs: [] }); SS.load = (c, snap) => snap.meta.eip;
+    const c2 = Object.assign({}, cpu, { stopPoint: null, wineHost: () => ({ srv: {}, ctx: {} }) }), changed = ['ft.log', 'save.dat'];
+    const q = createStateSlots({ post: (m) => msgs.push(m), cpu: () => c2, realNow: () => 0, fp: 'F', pack: 'P', program: { name: 'a.exe', args: [] }, beforeSave: () => ({ k: 1 }), afterLoad: (x) => { got = x; }, rules: { settle() {}, opened: () => [], check: () => null, changed: () => changed, merge: (x) => x },
+      store: { write: async (fp, n, chunks) => { files.set(n, Uint8Array.from(Buffer.concat(chunks))); }, read: async (fp, n) => files.get(n) } });
+    q.request({ op: 'save', id: 1, name: 'r' }); await tick(5); assert.strictEqual(c2.stopPoint(77), 77); await tick(20); assert.strictEqual(msgs[msgs.length - 1].phase, 'done', JSON.stringify(msgs));
+    q.request({ op: 'load', id: 2, name: 'r' }); await tick(5); assert.strictEqual(typeof c2.stopPoint, 'function', JSON.stringify(msgs)); assert.strictEqual(c2.stopPoint(5), 77); await tick(20); const m = msgs[msgs.length - 1]; assert.strictEqual(m.phase, 'done'); assert(/save\.dat/.test(m.note) && !/log/.test(m.note)); assert.deepStrictEqual(got, { k: 1 });
+    [SS.save, SS.load] = real; }
   // 私有檔案系統：先寫 .tmp 再改名；寫不完時原來的檔案不變、不留暫存檔；沒有 .json＝找不到
   { const { opfsStore } = require('./state_slots.js'), files = new Map(), log = []; let room = Infinity;
     const H = (n) => ({ n, move: async (to) => { log.push(n + '>' + to); files.set(to, files.get(n)); files.delete(n); }, createSyncAccessHandle: async () => ({ truncate: () => files.set(n, Buffer.alloc(0)), getSize: () => files.get(n).length, flush() {}, close() {},

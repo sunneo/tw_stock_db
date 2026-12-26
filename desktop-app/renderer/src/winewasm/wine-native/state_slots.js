@@ -141,7 +141,8 @@ function createStateSlots(o) {
     await atStop(j, (eip, cpu) => {
       say(j, 'busy'); const t = now(), unix = cpu.wineHost(); o.rules.settle();
       const extra = o.beforeSave ? o.beforeSave(cpu) : null, opened = o.rules.opened([unix.srv, unix.ctx]);
-      snap = SS.save(cpu, eip, { fs: o.rules.pack }); snap.meta.product = { fp: o.fp, pack: o.pack, program: o.program, opened, extra };
+      // normalize: false＝翻譯好的程式碼留著，存完接著跑不變慢；讀檔那端一定會清
+      snap = SS.save(cpu, eip, { fs: o.rules.pack, normalize: false }); snap.meta.product = { fp: o.fp, pack: o.pack, program: o.program, opened, extra };
       took = now() - t; return eip;
     });
     const chunks = SS.toChunks(snap), bytes = chunks.reduce((n, c) => n + c.byteLength, 0); snap = null;
@@ -157,7 +158,7 @@ function createStateSlots(o) {
     let snap = SS.fromBytes(b), took = 0, note = null;
     await atStop(j, (eip, cpu) => {
       const bad = o.rules.check(p.opened); if (bad) throw new Error(bad);
-      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened); if (changed.length) note = '存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準。';
+      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened).filter((f) => !/\.log$/i.test(f)); if (changed.length) note = '存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準。';
       const real = o.realNow(), next = SS.load(cpu, snap, { fs: (s) => o.rules.merge(s), keepOverlays: true });
       if (o.rules.after) { o.rules.after(); o.rules.after = null; } if (o.afterLoad) o.afterLoad(p.extra, cpu);
       took = o.realNow() - real; return next;

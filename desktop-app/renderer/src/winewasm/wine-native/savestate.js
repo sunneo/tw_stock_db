@@ -52,7 +52,7 @@ function decode({ root, nodes, blobs }, resolve) {
   return val(root);
 }
 
-const WSRV = ['heapTop', 'blocks', 'freeList', 'fds', 'nextFd', 'vcwd', 'errnoPtr', 'stderr', 'delivered', 'envPtr', 'tls', 'nextKey', 'tebValue', 'arena', 'heapLimit', 'symlinks', 'ovlInos', 'callScratch', 'callBusy', 'lastReqCode', 'inputEvents', 'inputLog', 'guiTid',
+const WSRV = ['heapTop', 'blocks', 'freeList', 'fds', 'nextFd', 'vcwd', 'errnoPtr', 'stderr', 'delivered', 'envPtr', 'tls', 'nextKey', 'tebValue', 'arena', 'heapLimit', 'symlinks', 'ovlInos', 'callScratch', 'callBusy', 'lastReqCode', 'inputEvents', 'inputLog',
   '__syncSkipped', '__syncLast', '__syncLastFull', '__syncSinceFull', '__cmpLastPtr', '__coopPthreadSeq', '__fakePthreadSeq', 'coopPending', 'guiScreen', 'yieldCount'];
 const UNIX = ['reqChunks', 'reqLen', 'pending', 'replyQ', 'handshook', 'serverStarted', 'srvFd', 'mainWaitQ', 'coopWaitQs', 'coopSrvThreads', 'mainSrvThread', 'coopSeen', 'coopKilled', 'coopExitCode', 'threadHandles', 'exitedTids', 'mainWait', 'winClass', 'lastDialog', 'dialogCount', 'dialogOrder', 'tickN'];
 const pick = (o, names) => { const r = {}; for (const k of names) if (o[k] !== undefined) r[k] = o[k]; return r; };

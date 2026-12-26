@@ -114,6 +114,7 @@ function linkCjkFont(reg) {
 }
 let pageFlow = null;   // 頁面跟不上時的未處理量上限（page_flow.js）；頁面沒給 msg.flow 就不啟用
 function pushFlowAck(m) { if (pageFlow) { pageFlow.ack(m.kb | 0, m.n | 0, m.pcm | 0); pageFlow.pump(); } }
+let topWindow = () => 0;   // 目前任一個視窗（下面叫醒用）
 function makeLive(sab) {
   const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
   const drain = () => {
@@ -135,6 +136,8 @@ function makeLive(sab) {
     return out.length ? trackHeld(out) : out;
   };
   return { drain, wait: ctl ? (ms) => {
+    // 存讀進行中而程式閒著等訊息：寫檔的後續步驟要事件迴圈才會跑，所以每 20 毫秒投一筆 WM_NULL 讓程式轉一圈、主迴圈讓出
+    if (stateSlots && stateSlots.busy()) { Atomics.wait(ctl, 0, tail, Math.min(ms, 20)); const win = topWindow(); if (win) liveQueue.push({ t: 'post', win, msg: 0, wparam: 0, lparam: 0 }); return; }
     // 有合併中的畫面或聲音時分段等，頁面一恢復就補送（程式可能不再畫下一格）
     for (const end = Date.now() + ms; pageFlow && pageFlow.busy();) { const left = end - Date.now(); if (left <= 0 || Atomics.wait(ctl, 0, tail, Math.min(left, 30)) !== 'timed-out') return; ms = end - Date.now(); pageFlow.pump(); }
     if (ms > 0) Atomics.wait(ctl, 0, tail, ms);
@@ -538,6 +541,7 @@ async function runConsole(msg, post) {
   // 背景暖機：msg.modWarm＝true 或 { min, maxWait, maxQueue } 才開（預設關）
   const modWarm = msg.modWarm && msg.jit ? createModWarm(msg.modWarm === true ? {} : msg.modWarm) : null; globalThis.__faModWarm = modWarm;
   const wins = new Map();   // 頁面上目前的視窗：hwnd → [x, y, w, h]（讀檔後要照存檔的重建）
+  topWindow = () => { for (const h of wins.keys()) return h; return 0; };
   let r, onReady = null; stateSlots = null; heldKeys.clear();
   if (msg.live) {
     try {
@@ -556,7 +560,7 @@ async function runConsole(msg, post) {
           for (const k of (x && x.held) || []) if (!heldKeys.has(k)) unix.srv.inputEvents.push(typeof k === 'string' ? { t: MOUSE_UP[k] } : { t: 'key', vk: k, up: true });
           require('../wsrv_host.js').cdAudioResync();
         } });
-      onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp }); };
+      onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp, compat: { format: require('../savestate.js').VERSION, pack } }); };
     } catch (e) { onReady = () => post({ type: 'state', op: 'ready', supported: false, reason: '這個瀏覽器不能存放狀態存檔（' + String((e && e.message) || e) + '）' }); }
   }
   try {

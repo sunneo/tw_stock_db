@@ -232,7 +232,7 @@ class Wsrv {
   feedInput() {
     if (!this.inputPending()) return false;
     const ev = this.inputEvents.shift();
-    const r = ev.t === 'post' ? this.call(SEND_MESSAGE_REQ, postMessageRequest(ev, this.guiTid || 0)) : this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
+    const r = ev.t === 'post' ? this.call(SEND_MESSAGE_REQ, postMessageRequest(ev, this.tidOf ? this.tidOf(ev.win) : 0)) : this.call(SEND_HARDWARE_MESSAGE_REQ, hwInputRequest(ev));
     this.inputLog.push({ ev, status: r.status });
     if (this.inputDebug) console.log('INPUT', JSON.stringify(ev), 'status=' + r.status, 'reply.wait=' + new DataView(r.reply.buffer, r.reply.byteOffset, r.reply.length).getInt32(8, true));
     return true;

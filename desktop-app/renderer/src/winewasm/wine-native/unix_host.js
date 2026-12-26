@@ -49,6 +49,7 @@ class UnixHost {
   async init() {
     this.srv = await new Wsrv().load();     // 真 wineserver 模組（自己的記憶體）
     if (globalThis.__winePhase) globalThis.__winePhase('wsrvLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
+    this.srv.tidOf = (hwnd) => (this.winClass.get(hwnd >>> 0) || {}).tid || 0;
     this.srv.tebValue = this.teb;
     this.srv.overlays = this.overlays;
     this.ctx = new Wsrv();                  // Unix 側上下文（掛在共用記憶體上）
@@ -193,7 +194,7 @@ class UnixHost {
     if (code === this.codes.create_window && !r.status && r.reply.length >= 12) {
       const cls = Buffer.from(varBytes).toString('utf16le').replace(/\0.*$/s, '');
       const hwnd = Buffer.from(r.reply).readUInt32LE(8);
-      this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0 });
+      this.winClass.set(hwnd, { cls, parent: header.length >= 16 ? header.readUInt32LE(12) : 0, tid: new DataView(this.ctx.mem.buffer).getUint32(this.ctx.tebValue + 0x24, true) });   // tid＝TEB.ClientId.UniqueThread：頁面投遞訊息（關閉視窗、叫醒）要指明執行緒
       if (cls === 'SDlgDialog') { this.lastDialog = hwnd; this.dialogCount++; this.dialogOrder.set(hwnd, this.dialogCount); }
     }
     // 視窗銷毀告知宿主：頁面把疊上去的選單／對話框拿掉、關掉它自己的外框（destroy_window_request.handle @12）。
