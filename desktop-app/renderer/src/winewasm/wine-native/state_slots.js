@@ -158,7 +158,7 @@ function createStateSlots(o) {
     let snap = SS.fromBytes(b), took = 0, note = null;
     await atStop(j, (eip, cpu) => {
       const bad = o.rules.check(p.opened); if (bad) throw new Error(bad);
-      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened).filter((f) => !/\.log$/i.test(f)); if (changed.length) note = '存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準。';
+      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened).filter((f) => !/(\.log|log\.txt)$/i.test(f)); if (changed.length) note = '存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準。';
       const real = o.realNow(), next = SS.load(cpu, snap, { fs: (s) => o.rules.merge(s), keepOverlays: true });
       if (o.rules.after) { o.rules.after(); o.rules.after = null; } if (o.afterLoad) o.afterLoad(p.extra, cpu);
       took = o.realNow() - real; return next;

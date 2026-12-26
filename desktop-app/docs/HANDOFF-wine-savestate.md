@@ -15,15 +15,16 @@ THRESHOLD: 60%
   - 可存檔點檢查 `cpu.saveReady()`；宿主狀態盤點表（`DESIGN.wine-savestate.md`「階段 1 盤點」）。
   - 呼叫錄製 `wine-native/call_rec.js`（開始、停止、打包、離線重播，重播不需要 Wine）；統計 `tools/rec_stat.js`；重播核對 `tools/rec_replay.js <檔> verify|interp|jit|time|blocks|sha`。
   - 翻譯碼插入式錄製 `wine-native/jit_rec.js`：翻譯器只在錄製時放區塊記號，事後改寫 wasm；沒開時產生碼相同（目前只用合成程式證明過）。
-  - 整機存讀 `wine-native/savestate.js`；顯示卡狀態由各模組登記在 `cpu.saveParts`（`gfx-idiom/gl_state.js`、`gl_forward.js`、`d3d_forward.js`、`raster_webgl.js`）。影片播放中、Glide 視窗開著時拒絕存檔。
+  - 整機存讀 `wine-native/savestate.js`；顯示卡狀態由各模組登記在 `cpu.saveParts`（`gfx-idiom/gl_state.js`、`gl_forward.js`、`d3d_forward.js`、`raster_webgl.js`）。影片播放中拒絕存檔。
 - 沒有部署任何東西，沒有開併入請求。
 
 ## 3. 待辦（依序）
-1. 長切片的修法（等領導決定）：背景執行緒先把新翻好的模組「呼叫一次」，主執行緒之後的首次呼叫就不必編譯。量測見第 8 節與共用筆記 `wine-w9-shim/LOAD-LONG-SLICE.md`。
-2. 長切片裡的系統呼叫（45 秒內 16 個切片、約 1.2 秒，最長 298 毫秒）還沒查是哪些呼叫。
-3. 從開場不中斷跑到 440 秒的大戰對照，還沒用修好時鐘的執行包（worker11）重跑；順便跑別的驗收時再做。
-4. Glide 視窗開著、影片播放中仍拒絕存檔。
-5. 工具：`bash .wine-work/savestate/heavy.sh`（取鎖跑重工作）；書籤 `snap/ft10-325.wsave`（325 秒）、`snap/ft10.wsave`（440 秒）、`snap/ft11.wsave`，都是格式第 8 版。凍結的程式在 `tree10`，執行包 `worker11.js`。`SAMPLER_STATE` 的 `clk`、`disp` 找走岔，`play`＋`long` 拆長切片。
+目前優先（使用者 2026-12-26，經領導）：「可以先努力完成這個嗎」「其他的先放著」＝產品的狀態存檔。執行器端已完成並逐款驗過（第 9 節）；頁面端由 w9 在 `floating-assistant.js` 做，約定在共用筆記 `SAVESTATE-PRODUCT.md`。
+1. 頁面端合併後，用真的介面走一次：存、讀、關掉重開、刪除（第 9 節的遊戲都要）。
+2. 影片播放中仍拒絕存檔（會說明原因）；沒有視窗輸入的主控台程式不支援。
+3. 存檔時的停頓 0.2～0.8 秒，九成花在掃描與複製客體記憶體（`savestate.js` 的 `grab`），要再縮短就從這裡做。
+4. 先放著：長切片裡的系統呼叫（最長 298 毫秒）、「越玩越順」的量測（腳本 `b_s3.sh`）、錄製接 LLVM。
+5. 工具：`bash .wine-work/savestate/heavy.sh`（取鎖跑重工作）；取樣器用的書籤 `snap/ft10-325.wsave`、`snap/ft10.wsave`、`snap/ft11.wsave`（格式第 8 版）。
 
 ## 4. 工作方式
 - 回覆用繁體中文，句中不夾英文縮寫；結果寫前面；最後一行 `WALLS:`。`wrap_up` 只給摘要，不放問題或按鈕。
@@ -133,3 +134,28 @@ THRESHOLD: 60%
 - 快取的鍵含翻譯器原始碼指紋：`x86_jit.js` 改一個字，舊快取就全部不命中。比新舊前先各填滿快取。
 - 工具（`.wine-work/savestate/`，不提交）：`trace2.sh` 引擎紀錄、`starve.py` 停擺時間表、`gpuwait.py` 每批耗時、`profsum.py` 剖析。
 - 建議的下一步：試 `cpu.optCapInstr` 512→256（既有旋鈕，縮小巨大函式），先用引擎紀錄看停擺秒數有沒有縮短，再決定要不要計時。
+
+## 9. 產品的狀態存檔（執行器端，2026-12-26）
+- 程式：`wine-native/state_slots.js`（要求、檔案規則、私有檔案系統）、`web/worker_entry.js`（接訊息、重建視窗、放開按鍵、光碟音樂接續）、`gfx-idiom/glide_forward.js`（Glide 視窗開著也能存）。測試：`state_slots.test.js`、`gfx-idiom/gl_state.gltest.js`、`glide_state.gltest.js`（後兩個要真的 WebGL2）。
+- 測試頁：`.wine-work/savestate/pp.sh <名> <遊戲夾> <exe> <秒> <截圖秒> <存讀，如 save@25:a,load@40:a> <按鍵>`；即時操作用 `live.sh`＋`c.sh`；聲音用 `snd.py`（錄影音量對照）。同一個 PORT 與 UDD 才讀得到前一輪的存檔。
+- 逐款結果（產品頁面路徑、直接顯示、有聲音、真時鐘；每款都做同視窗與關掉重開）：
+
+| 程式 | 大小 | 存檔停頓 | 存完總時間 | 讀檔 |
+|---|---|---|---|---|
+| 立方體（Direct3D 8） | 56 MB | 0.22～0.24 秒 | 1.4～1.9 秒 | 0.04～0.11 秒 |
+| Glide 測試程式 | 58 MB | 0.24 秒 | 1.7 秒 | 0.07 秒 |
+| WinQuake | 64 MB | 0.64 秒 | 2.8 秒 | 0.11～0.14 秒 |
+| GLQuake | 92～98 MB | 0.27～0.83 秒 | 2.1～2.9 秒 | 0.11～0.18 秒 |
+| Diablo II -3dfx（營地） | 134 MB | 0.37 秒 | 1.1 秒 | 0.11～0.16 秒 |
+| Diablo II -d3d（營地） | 137 MB | 0.29 秒 | 1.5 秒 | 0.08～0.09 秒 |
+| Diablo II 無參數（營地） | 136 MB | 0.29 秒 | 1.0 秒 | 0.09～0.21 秒 |
+| 魔法少年（戰場） | 91 MB | 0.54～0.62 秒 | 2.3～2.4 秒 | 0.08～0.15 秒 |
+
+  讀檔後 5 秒的音量起伏和當初存檔後 5 秒幾乎相同；存檔當下音樂有一次約 0.25～0.5 秒的空檔（只有魔法少年聽得到）。
+- 沒存檔時的負擔：`x86_jit.js` 沒有改，產生的程式碼不變；多的只有每次按鍵、每次開關視窗各記一筆。
+- 撞過的牆：
+  - 非同步寫檔每一小段都要主迴圈讓出一次，WinQuake 0.9 MB 花 14 秒，整份寫不完。改用同步存取（`createSyncAccessHandle`），寫 `.tmp` 再 `move`。
+  - 存檔端原本會清掉翻譯好的程式碼（驗收工具要逐位元重現），產品存檔後會慢 5～8 秒。產品用 `normalize: false`；讀檔端一定會清。
+  - 程式靜止等訊息時：頁面投 WM_NULL 叫醒，但 `post` 類訊息的執行緒編號從來沒設定，伺服端每次退回（視窗關閉鈕也走這條）。現在建視窗時記下。開始之後由執行器自己每 20 毫秒叫醒到寫完。
+- 看到但不是存檔造成的：Diablo II `-d3d` 夜晚地面有斜條紋（內嵌的舊執行器也有）；WinQuake、GLQuake 展示片段在測試頁每秒只有個位數張（內嵌的舊執行器曲線相同）。
+- 直接顯示的視窗讀檔後，要等遊戲畫下一格才換成存檔的畫面，之前留著舊畫面（重開時是黑的），約 1～2 秒。
