@@ -21,13 +21,17 @@ __declspec(dllimport) HWND WINAPI GetActiveWindow(void);
 __declspec(dllimport) HDC WINAPI GetDC(HWND);
 __declspec(dllimport) int WINAPI ReleaseDC(HWND,HDC);
 __declspec(dllimport) BOOL WINAPI GetClientRect(HWND,LONG*);
+__declspec(dllimport) BOOL WINAPI ClientToScreen(HWND,LONG*);
+__declspec(dllimport) HWND WINAPI GetAncestor(HWND,DWORD);
+__declspec(dllimport) HWND WINAPI GetWindow(HWND,DWORD);
+__declspec(dllimport) BOOL WINAPI IsWindowVisible(HWND);
 __declspec(dllimport) BOOL WINAPI SetWindowPos(HWND,HWND,int,int,int,int,DWORD);
 __declspec(dllimport) int WINAPI StretchDIBits(HDC,int,int,int,int,int,int,int,int,const void*,const void*,DWORD,DWORD);
 
 /* ---- 指令代號（glide_forward.js 同一份） ---- */
 enum {
   C_WINOPEN=1, C_WINCLOSE, C_DRAW, C_CLEAR, C_SWAP, C_TEXDL, C_TEXPART, C_TABLE, C_FOGTABLE,
-  C_GAMMATABLE, C_GAMMA, C_LFBLOCK, C_LFBUNLOCK, C_LFBWRITE, C_LFBREAD, C_GUFOG,
+  C_GAMMATABLE, C_GAMMA, C_LFBLOCK, C_LFBUNLOCK, C_LFBWRITE, C_LFBREAD, C_GUFOG, C_WINPOS,
   /* 狀態類（參數照 API 順序）從 32 起 */
   S_ALPHABLEND=32, S_ALPHACOMBINE, S_ALPHATESTFN, S_ALPHATESTREF, S_CHROMAMODE, S_CHROMAVALUE,
   S_CLIPWINDOW, S_COLORCOMBINE, S_COLORMASK, S_CONSTCOLOR, S_COORDSPACE, S_CULLMODE,
@@ -262,7 +266,12 @@ API(void,grDrawLine)(const void*a,const void*b){ const void* v[2]={a,b}; draw_pt
 
 /* ================= 緩衝 ================= */
 API(void,grBufferClear)(DWORD color,DWORD alpha,DWORD depth){ DWORD*p=cmd(C_CLEAR,3); if(p){p[0]=color;p[1]=alpha&0xff;p[2]=depth&0xffff;} }
-API(void,grBufferSwap)(DWORD interval){ DWORD*p=cmd(C_SWAP,1); if(p)p[0]=interval; flush(); }
+/* 告訴宿主這一格要顯示在哪裡，宿主能直接顯示就不必讀回。只用於看得見、沒有子視窗的最上層視窗（其他情形照原路貼） */
+static void winpos(void){
+  LONG rc[4],pt[2]={0,0}; DWORD*p; HWND w=g_hwnd?g_hwnd:GetActiveWindow();
+  if(!w||!GetClientRect(w,rc)||rc[2]<=0||rc[3]<=0||!IsWindowVisible(w)||GetAncestor(w,2)!=w||GetWindow(w,5)||!ClientToScreen(w,pt))return;
+  p=cmd(C_WINPOS,5); if(p){ p[0]=(DWORD)w; p[1]=(DWORD)pt[0]; p[2]=(DWORD)pt[1]; p[3]=(DWORD)rc[2]; p[4]=(DWORD)rc[3]; } }
+API(void,grBufferSwap)(DWORD interval){ DWORD*p; winpos(); p=cmd(C_SWAP,1); if(p)p[0]=interval; flush(); }
 API(void,grFlush)(void){ flush(); }
 API(void,grFinish)(void){ flush(); }
 API(void,grRenderBuffer)(DWORD b){ ST(S_RENDERBUFFER,b); }

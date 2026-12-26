@@ -286,17 +286,17 @@ async function runConsole(msg, post) {
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
   delete globalThis.__faPcmSink;
-  // Glide 3（3dfx）轉 WebGL2：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
+  // Glide 3（3dfx）轉 WebGL2（建在下面，換頁走同一條直接顯示）：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
   delete globalThis.__faGlide;
-  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
-    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
-  }
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
   // 換頁時直接把畫布交給頁面（與 ddraw 同一條 gui_bitmap 路），不讀回客體；WINE_GL_DIRECT=0 關閉。
   const glGate = createDirectGate(), glDirect = msg.env && String(msg.env.WINE_GL_DIRECT) === '0' ? null : {
     busy: (hwnd) => !globalThis.__wineRasterPresent || glGate.busy(hwnd),
     show: (canvas, r) => { if (globalThis.__wineForgetSurface) globalThis.__wineForgetSurface(r.hwnd); globalThis.__wineRasterPresent(canvas, r); },
   };
+  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
+    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }), { direct: glDirect });
+  }
   const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')
     ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' }),
       msg.env && msg.env.WINE_GL_STATS ? (s) => post({ type: 'stderr', text: 'GLSTAT ' + JSON.stringify(s) + '\n' }) : null, glDirect) : null;
