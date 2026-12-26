@@ -2288,7 +2288,7 @@
     installAlphaLoop, ALPHA_LOOP,
     installStringCompare, asciiCompare,
     installAccel, ACCEL_NAMES,
-    HALT, STATE_BYTES
+    HALT, STATE_BYTES, X87
 , MAX_BLOCK, FUEL_SLOT, STOP_VAL, STOP_THRESH, DEFAULT_STACK_FLOOR,
     GuestFault, GuestSignal, SIG_ILL, SIG_FPE, SIG_SEGV, decode, scanBlock, condJS, setFlagsJS, aluJS, shiftJS, regByte, X86Cpu, hex,
   };

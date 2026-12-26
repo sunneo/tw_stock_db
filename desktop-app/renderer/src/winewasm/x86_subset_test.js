@@ -592,20 +592,12 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
   check((approx217.sw & 0x400) !== 0, 'fsin 1e300 C2 超範圍旗標');
 }
 
-// ---------- x87 fsin/fcos PC24 捨入 inline（§2.207，WinQuake gameplay cw=0x0c3f PC24+RC trunc） ----------
-// 同 §2.205 形狀，cw=PC24 x RC0..3；結果須等於 round24(sin/cos, RC) 且 esc=0（證明 inline 非直譯）
+// ---------- x87 fsin/fcos 就地呼叫（精度控制 24／53／64 x RC0..3） ----------
+// 精度控制不影響 fsin／fcos：存成 m64 的結果須與直譯器逐位元相同，且 esc=0（證明沒有逃回直譯）
 {
-  const vals219 = [0.5, -2.7, 3.0, 31.9];
-  const r24 = (x, rc) => {
-    if (rc === 0) return Math.fround(x);
-    const dv = new DataView(new ArrayBuffer(8)); dv.setFloat64(0, x);
-    let b = dv.getBigUint64(0);
-    if ((b & 0x1fffffffn) !== 0n && ((rc === 1 && x < 0) || (rc === 2 && x > 0))) b += 1n << 29n;
-    dv.setBigUint64(0, b & ~0x1fffffffn); return dv.getFloat64(0);
-  };
-  for (let rc = 0; rc < 4; rc++) {
-    const cw = 0x003f | (rc << 10);   // PC24 + RC + 例外全遮罩
-    const c = mkCpu(true, 1); c.x87Pc64As53 = true;
+  const vals219 = [0, 0.5, -2.7, 3.0, 31.9, 1.5707963267948966, -3.141592653589793];
+  const run219 = (jit, cw) => {
+    const c = mkCpu(jit, 1);
     const code = [0xbb,0,0x40,0,0, 0xba,0,0x41,0,0, 0xb9,vals219.length,0,0,0, 0xd9,0x6b,0x60];
     const loopAt = PROG + 0x900 + code.length;
     code.push(0xdd,0x03, 0xd9,0xfe, 0xdd,0x1a, 0xdd,0x03, 0xd9,0xff, 0xdd,0x5a,8,
@@ -619,11 +611,12 @@ for (const k of ['comisd xmm0,xmm1', 'comisd xmm0,[ebx]', 'ucomisd xmm2,[ebx]',
     c.fpu = { cw, sw: 0, tw: 0xffff, regs: [0,1,2,3,4,5,6,7].map(() => ({ se: 0, m: 0n })), fip: 0, fdp: 0 };
     c.fpuMirrorOut();
     c.run(PROG + 0x900);
-    vals219.forEach((v, i) => {
-      check(c.dv.getFloat64(DATA + 0x100 + 16 * i, true) === r24(Math.sin(v), rc), 'fsin PC24 rc=' + rc + ' v=' + v);
-      check(c.dv.getFloat64(DATA + 0x100 + 16 * i + 8, true) === r24(Math.cos(v), rc), 'fcos PC24 rc=' + rc + ' v=' + v);
-    });
-    check(!(c.stats.escape > 0), 'fsin/fcos PC24 inline esc=0 rc=' + rc);
+    if (jit) check(!(c.stats.escape > 0), 'fsin/fcos inline esc=0 cw=' + cw.toString(16));
+    return [c.S[0] & 0xffff, ...vals219.flatMap((v, i) => [c.dv.getBigUint64(DATA + 0x100 + 16 * i, true), c.dv.getBigUint64(DATA + 0x108 + 16 * i, true)])].join();
+  };
+  for (const pc of [0, 2, 3]) for (let rc = 0; rc < 4; rc++) {
+    const cw = 0x003f | (pc << 8) | (rc << 10);
+    check(run219(true, cw) === run219(false, cw), 'fsin/fcos 翻譯＝直譯 cw=' + cw.toString(16));
   }
 }
 

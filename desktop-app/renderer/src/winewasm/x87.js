@@ -483,6 +483,91 @@
     const shift = BigInt(a.e - b.e) + FB;
     return shift >= 0n ? (a.sig << shift) / b.sig : a.sig / (b.sig << -shift);
   }
+  /* sin、cos 快速路徑：雙倍長度浮點（約 106 位元）算，直接捨入到 64 位元尾數。離任何捨入邊界太近就放棄，由上面 400 位元定點重算，
+   * 所以結果與旗標永遠和定點算法逐位元相同（x87_trig_fast_test.js）。直譯器與翻譯碼共用這一份：
+   * 翻譯碼經 trigMirror 就地讀寫狀態區的浮點鏡像，全程不用 BigInt。 */
+  const P1 = 1.5707963267948966, P2 = 6.123233995736766e-17, P3 = -1.4973849048591698e-33, P4 = 5.562271104316826e-50;   // π/2 分四段
+  // 1/3!、1/5!…1/13!（正弦）與 1/2!、1/4!…1/12!（餘弦）的雙倍長度，由高次到低次；尾項用單一 double 就夠（貢獻小於 2^-41）
+  const SH = Float64Array.of(1.6059043836821613e-10, -2.505210838544172e-8, 2.7557319223985893e-6, -1.984126984126984e-4, 8.333333333333333e-3, -0.16666666666666666);
+  const SL = Float64Array.of(1.2585294588752098e-26, 1.448814070935912e-24, -1.858393274046472e-22, -1.7209558293420705e-22, 1.1564823173178714e-19, -9.25185853854297e-18);
+  const CH = Float64Array.of(2.08767569878681e-9, -2.755731922398589e-7, 2.48015873015873e-5, -1.388888888888889e-3, 0.041666666666666664, -0.5);
+  const CL = Float64Array.of(-1.20734505911326e-25, -2.3767714622250297e-23, 2.1511947866775882e-23, 5.300543954373577e-20, 2.3129646346357427e-18, 0);
+  const VS = new Float64Array(9), TF = new Float64Array(1), TI = new Uint32Array(TF.buffer);
+  const pow2 = (n) => { TI[0] = 0; TI[1] = (n + 1023) << 20; return TF[0]; };   // -1022 ≤ n ≤ 1023
+  const R = new Float64Array(2);   // 雙倍長度函式的回傳值（高、低）；用型別陣列是因為模組層級的浮點變數每次寫入都要配置記憶體
+  function twoProd(a, b) { const h = a * b, c = 134217729 * a, ah = c - (c - a), al = a - ah, d = 134217729 * b, bh = d - (d - b), bl = b - bh; R[0] = h; R[1] = ((ah * bh - h) + ah * bl + al * bh) + al * bl; }
+  let TOP = 0, THI = 0, TLO = 0, TNEG = false;   // trigCore 的結果：指數、64 位元尾數、正負號
+  // |x|＝(hi:lo) × 2^(top-63)，最高位為 1。回 0＝放棄、1＝算好、3＝算好且量值進位（C1）；結果必不精確
+  function trigCore(xneg, hi, lo, top, cos, rc) {
+    if (top < -100 || top > 12 || hi < 0x80000000) return 0;   // 2^-100 ≤ |x| < 2^13，其餘少見
+    const sc = pow2(top - 63), whole = (hi * 4294967296 + ((lo & 0xfffff800) >>> 0)) * sc, part = (lo & 0x7ff) * sc;
+    let h = whole + part, l = part - (h - whole), q = 0, k = 0;
+    if (h > 0.7853981633974483) {
+      k = Math.round(h * 0.6366197723675814); q = k & 3;
+      // 三段：前兩段 33 位元，乘 k 都精確、第一次相減也精確。剩下太小（抵銷太多）才用下面四段的完整版
+      const a = h - k * 1.5707963267341256, b = k * 6.077100506303966e-11, s1 = a - b, v1 = s1 - a, r1 = (a - (s1 - v1)) - (b + v1) + (l - k * 2.0222662487959506e-21), s2 = s1 + r1;
+      if (s2 > 0.002 || s2 < -0.002) { h = s2; l = r1 - (s2 - s1); }
+      else {
+        twoProd(k, P1); VS[7] = -R[0]; VS[4] = -R[1]; twoProd(k, P2); VS[5] = -R[0]; VS[3] = -R[1]; twoProd(k, P3); VS[2] = -R[0]; VS[1] = -R[1]; VS[0] = -k * P4; VS[6] = l; VS[8] = h;
+        for (let pass = 0; pass < 4; pass++) for (let i = 1; i < 9; i++) { const a = VS[i], b = VS[i - 1], s = a + b, v = s - a; VS[i - 1] = (a - (s - v)) + (b - v); VS[i] = s; }
+        l = 0; for (let i = 0; i < 8; i++) l += VS[i]; const s = VS[8] + l; l -= s - VS[8]; h = s;
+      }
+    }
+    const useCos = cos ? !(q & 1) : !!(q & 1), mag = Math.abs(h);
+    let neg = cos ? (q === 1 || q === 2) : q >= 2, vh, vl, fr = -1; if (!cos && xneg) neg = !neg;
+    if (useCos && mag < 1.1641532182693481e-10) { vh = 1; vl = -2.710505431213761e-20 / 8; fr = 0.875; }   // |r|<2^-33：1−r²/2 離 1 不到八分之一個末位，捨入結果與代入 1/8 個末位相同
+    else if (k === 0 && mag < 5.820766091346741e-11) {   // sin x ＝ x 少掉不到 1/64 個末位（x 本身是 64 位元整）
+      const up = rc === 0 || (rc === 1 && neg) || (rc === 2 && !neg); TNEG = neg; TOP = top; THI = hi; TLO = lo;
+      if (!up) { if (lo) TLO = lo - 1; else if (hi === 0x80000000) return 0; else { THI = hi - 1; TLO = 0xffffffff; } }
+      return up ? 3 : 1;
+    } else {
+      if (mag < 1e-22) return 0;
+      // z＝r²；霍納法高次尾項用 double，低次六項帶低位。係數比乘積大，所以相加用三步版；z 的分割只算一次
+      const c0 = 134217729 * h, h1 = c0 - (c0 - h), h2 = h - h1, zh = h * h, zl = ((h1 * h1 - zh) + 2 * h1 * h2) + h2 * h2 + 2 * h * l, c1 = 134217729 * zh, z1 = c1 - (c1 - zh), z2 = zh - z1;
+      const H = useCos ? CH : SH, L = useCos ? CL : SL;
+      let ph = useCos ? -1.1470745597729725e-11 + zh * (4.779477332387385e-14 + zh * (-1.5619206968586225e-16 + zh * (4.110317623312165e-19 + zh * (-8.896791392450574e-22 + zh * (1.6117375710961184e-24 - zh * 2.4795962632247976e-27)))))
+        : -7.647163731819816e-13 + zh * (2.8114572543455206e-15 + zh * (-8.22063524662433e-18 + zh * (1.9572941063391263e-20 + zh * (-3.868170170630684e-23 + zh * (6.446950284384474e-26 - zh * 9.183689863795546e-29))))), pl = 0;
+      for (let i = 0; i < 6; i++) {
+        const p = ph * zh, c = 134217729 * ph, a1 = c - (c - ph), a2 = ph - a1, er = ((a1 * z1 - p) + a1 * z2 + a2 * z1) + a2 * z2 + (ph * zl + pl * zh), k0 = H[i], s = k0 + p;
+        pl = p - (s - k0) + er + L[i]; ph = s;
+      }
+      let p = ph * zh, c = 134217729 * ph, a1 = c - (c - ph), a2 = ph - a1, er = ((a1 * z1 - p) + a1 * z2 + a2 * z1) + a2 * z2 + (ph * zl + pl * zh), b0 = 1, b1 = 0;
+      if (!useCos) { b0 = h; b1 = l; c = 134217729 * p; a1 = c - (c - p); a2 = p - a1; const w = p * h; er = ((a1 * h1 - w) + a1 * h2 + a2 * h1) + a2 * h2 + (p * l + er * h); p = w; }
+      const s = b0 + p; er = p - (s - b0) + er + b1; vh = s + er; vl = er - (vh - s); if (vh < 0) { vh = -vh; vl = -vl; neg = !neg; }
+    }
+    TF[0] = vh; let e = (TI[1] >>> 20) - 1023; const hi21 = (TI[1] & 0xfffff) | 0x100000, lo32 = TI[0];
+    let mh = hi21 * 2048 + (lo32 >>> 21), ml = (lo32 << 11) >>> 0;
+    if (ml === 0 && mh === 0x80000000 && vl < 0) { e--; mh = 4294967296; }   // 剛好比 2 的次方少一點：尾數多一位
+    const u = vl * pow2(63 - e); let n = Math.floor(u);   // 以 64 位元尾數的末位為 1
+    if (fr < 0) { fr = u - n; if (fr < 1e-6 || fr > 0.999999 || Math.abs(fr - 0.5) < 1e-6) return 0; }
+    const up = rc === 0 ? fr > 0.5 : rc === 1 ? neg : rc === 2 ? !neg : false; if (up) n++;
+    ml += n; if (ml < 0) { ml += 4294967296; mh--; } else if (ml >= 4294967296) { ml -= 4294967296; mh++; }
+    if (mh >= 4294967296) { if (ml !== 0) return 0; mh = 0x80000000; e++; }
+    TNEG = neg; TOP = e; THI = mh; TLO = ml; return up ? 3 : 1;
+  }
+  function trigFast(x, cos, rc) {   // x＝有限非零的內部數值；回 { r, flags } 或 null
+    const sh = 64 - bitlen(x.sig); if (sh < 0) return null;
+    const m = x.sig << BigInt(sh), s = trigCore(x.neg, Number(m >> 32n), Number(m & 0xffffffffn), x.e - sh + 63, cos, rc);
+    return s ? { r: { se: (TNEG ? 0x8000 : 0) | (TOP + 16383), m: (BigInt(THI) << 32n) | BigInt(TLO) }, flags: { pe: true, up: s === 3 } } : null;
+  }
+  /* 翻譯碼用：就地把實體暫存器 p 換成 sin 或 cos。鏡像格式見 x86_subset.js 的 STATE_BYTES，寫法和 fpuMirrorOut 相同。
+   * 呼叫端已確認鏡像有效、例外全遮罩、p 非空。回 0＝交給直譯器、1＝算好、3＝算好且 C1＝1、5＝精確（輸入為零，不設 PE）。 */
+  function trigMirror(S, p, cos, rc) {
+    const p2 = 2 * p, se = S[69 + p2], ex = se & 0x7fff, mant = S[68 + p2]; let hi, lo, st;
+    if (mant === 0) {
+      if (ex) return 0; st = 5; if (!cos) return st;
+      TNEG = false; TOP = 0; THI = 0x80000000; TLO = 0;
+    } else {
+      if ((S[100] >> p) & 1) { const b = S[85 + p2], a = S[84 + p2]; hi = (((b & 0xfffff) | 0x100000) << 11 | a >>> 21) >>> 0; lo = (a << 11) >>> 0; }
+      else if (mant > 0) { hi = (mant << 8) >>> 0; lo = 0; } else { lo = S[101 + p2] >>> 0; hi = S[102 + p2] >>> 0; }
+      if (ex === 0 || ex === 0x7fff) return 0;
+      st = trigCore((se & 0x8000) !== 0, hi, lo, ex - 16383, cos, rc); if (st === 0) return 0;
+    }
+    const bit = 1 << p; S[69 + p2] = (TNEG ? 0x8000 : 0) | (TOP + 16383); S[68 + p2] = TLO === 0 && (THI & 0xff) === 0 ? THI >>> 8 : -1;
+    S[101 + p2] = TLO; S[102 + p2] = THI; S[66] &= ~(3 << p2);
+    if ((TLO & 0x7ff) === 0) { S[84 + p2] = (THI << 21) | (TLO >>> 11); S[85 + p2] = (TNEG ? 0x80000000 : 0) | ((TOP + 1023) << 20) | ((THI >>> 11) & 0xfffff); S[100] |= bit; } else S[100] &= ~bit;
+    return st;
+  }
   function trans(f, name) {
     const rc = rcOf(f.cw);
     f.sw &= ~(SW_C1 | SW_C2);
@@ -502,6 +587,8 @@
       } else if (tinyVal(x)) {
         sinRes = { r: packF(x.neg, x.sig, x.e, false, 64, rc).r, flags: {} }; cosRes = { r: one, flags: {} }; tanRes = sinRes;
       } else {
+        const quick = name === 'fsin' || name === 'fcos' ? trigFast(x, name === 'fcos', rc) : null;
+        if (quick) { putST(f, 0, put(quick)); return; }   // C2 在開頭已清
         const [sv, cv] = sinCosAbs(fixedAbs(x));
         const sg = x.neg ? -sv : sv;
         sinRes = fixedOut(sg, rc); cosRes = fixedOut(cv, rc); tanRes = fixedOut(divF(sg, cv), rc);
@@ -1194,6 +1281,7 @@
 
   return {
     execX87, fxState,
+    trigMirror, trigFast, trigExact: (x, cos, rc) => { const [s, c] = sinCosAbs(fixedAbs(x)); return fixedOut(cos ? c : x.neg ? -s : s, rc); },   // 測試用：兩條算法比對
     newState, dec80, dec32, dec64, roundToInt, toF32, toF64, addOp, mulOp, divOp, sqrtOp, cmp, packF, fromBigInt,
     tagOf, bitlen, isqrt, INF80, ZERO80, DEF_NAN,
     SW_IE, SW_DE, SW_ZE, SW_OE, SW_UE, SW_PE, SW_SF, SW_ES, SW_C0, SW_C1, SW_C2, SW_C3, CW_DEFAULT,

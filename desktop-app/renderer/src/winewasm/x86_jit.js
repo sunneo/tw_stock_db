@@ -3858,7 +3858,7 @@
         else if (b === 0xdd && (reg === 4 || reg === 5)) { kind = 'fcomReg'; popAfter = reg === 5; }
         else if (b === 0xdc && (reg === 2 || reg === 3)) { kind = 'fcomReg'; popAfter = reg === 3; }
         else if (b === 0xd9 && reg === 7 && i === 2) kind = 'fsqrt';
-        else if (b === 0xd9 && reg === 7 && (i === 6 || i === 7)) kind = i === 6 ? 'fsin' : 'fcos';   // §2.205 fsin/fcos f64 多項式；§2.214 解碼常開，gate 只收 PC24/PC53（PC64 走 escape 保 exact，as53 旗標才收 PC64 近似）
+        else if (b === 0xd9 && reg === 7 && (i === 6 || i === 7)) kind = i === 6 ? 'fsin' : 'fcos';   // 就地呼叫 trigMirror（見 gate 段）
         else if (b === 0xd9 && reg === 7 && i === 4) kind = 'frndint';
         else if (b === 0xdf && reg === 4 && i === 0) kind = 'fnstsw';
         else if (b === 0xd9 && reg === 5 && i >= 1 && i <= 5) { kind = 'fld80'; constK = i; }   // fldl2t/l2e/pi/lg2/ln2：64 位元尾數，走 exact-80 路徑
@@ -4239,19 +4239,16 @@
         gateRegExact(FPD, FAM, FAE);
         emit(op.end);
         gateAnd(() => { emit(op.local_get(FAN)); emit(op.i32_eqz); emit(op.local_get(FAM)); emit(op.i32_eqz); emit(op.i32_or); });
-      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205/2.207：PC24（任意 RC，結果依 RC 捨入 24 位元；WinQuake gameplay cw=0x0c3f）或 PC53/PC64-as53＋RC0，＋f64 可載入＋|x|<=4096
-        topTo(FPD, 0); loadRegOp(FPD, FAN, FAM, FAE);
-        gateCommon(false);
-        emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));   // PC
-        emit(op.local_get(FRC)); emit(op.i32_eqz);
-        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq);
-        if (x87Pc64As53) { emit(op.local_get(FRC)); emit(op.i32_const(3)); emit(op.i32_eq); emit(op.i32_or); }
-        emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz);
-        emit(op.i32_and); emit(op.i32_or); emit(op.local_set(FPATH));
-        gateAnd(() => { emit(op.local_get(FPATH)); });
-        gateRegF64(FPD, FAM, FAE, -450, 450);
-        loadRegF64(FPD, FAN, FAM, FAE, F0);
-        gateAnd(() => { emit(op.local_get(F0)); emit(op.f64_abs); emit(op.f64_const(4096)); emit(op.f64_le); });
+      } else if (kind === 'fsin' || kind === 'fcos') {   // 不受精度控制（結果一律 64 位元尾數）。就地呼叫 x87.js 的 trigMirror（和直譯器同一套算法，逐位元相同），算不了才走逃脫
+        topTo(FPD, 0); gateCommon(false);
+        gateAnd(() => { tagOf(FPD); emit(op.i32_const(3)); emit(op.i32_ne); });
+        emit(op.local_get(TK)); emit(op.if_void);
+        // 借用 fault 匯入（need＝-1 為三角函數）：不增匯入、不動其他模組的位元組。參數＝暫存器｜捨入<<3｜餘弦<<5
+        emit(op.local_get(FPD)); emit(op.local_get(FCW)); emit(op.i32_const(7)); emit(op.i32_shr_u); emit(op.i32_const(0x18)); emit(op.i32_and); emit(op.i32_or);
+        if (kind === 'fcos') { emit(op.i32_const(0x20)); emit(op.i32_or); }
+        emit(op.i32_const(-1)); emit(op.call(0)); emit(op.local_set(TK));
+        emit(op.end);
+        emit(op.local_get(TK)); emit(op.local_set(FBN));
       } else if (kind === 'fnstsw') {
         gateAnd(() => { emit(op.i32_const(S + 4 * 67)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_eq); });
       } else if (kind === 'fiArith' || kind === 'fiCom') {   // §2.153 整數 arith/com；§2.215 PC1/3 fiArith 與 A-exact ficom 走 FPATH=3 exact
@@ -4649,63 +4646,11 @@
           () => { emit(op.local_get(F3)); emit(op.f64_const(0)); emit(op.f64_gt); });
         storeF64Result(FPD, F2);
         emit(op.end);
-      } else if (kind === 'fsin' || kind === 'fcos') {   // §2.205：k=round(x*2/pi)，r=x-k*pi/2（Cody-Waite hi/lo/lo2），|r|<=pi/4 多項式（sin 至 r^15、cos 至 r^14，絕對誤差 ~1e-15，非正確捨入）
-        emit(op.local_get(F0)); emit(op.f64_const(0.6366197723675814)); emit(op.f64_mul); emit(op.f64_nearest); emit(op.local_set(F1));   // k
-        emit(op.local_get(F1)); emit(op.i32_trunc_sat_f64_s); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FTMP));   // q=k&3
-        emit(op.local_get(F0));
-        emit(op.local_get(F1)); emit(op.f64_const(1.5707963267341256)); emit(op.f64_mul); emit(op.f64_sub);
-        emit(op.local_get(F1)); emit(op.f64_const(6.077100506506192e-11)); emit(op.f64_mul); emit(op.f64_sub);
-        emit(op.local_get(F1)); emit(op.f64_const(3.5215598651832e-27)); emit(op.f64_mul); emit(op.f64_sub);
-        emit(op.local_set(F2));   // r
-        emit(op.local_get(F2)); emit(op.local_get(F2)); emit(op.f64_mul); emit(op.local_set(F3));   // z=r*r
-        const horner = (coef, dst) => {
-          emit(op.f64_const(coef[coef.length - 1])); emit(op.local_set(dst));
-          for (let j = coef.length - 2; j >= 0; j--) {
-            emit(op.local_get(dst)); emit(op.local_get(F3)); emit(op.f64_mul);
-            emit(op.f64_const(coef[j])); emit(op.f64_add); emit(op.local_set(dst));
-          }
-        };
-        horner([1, -1/6, 1/120, -1/5040, 1/362880, -1/39916800, 1/6227020800, -1/1307674368000], F4);
-        emit(op.local_get(F2)); emit(op.local_get(F4)); emit(op.f64_mul); emit(op.local_set(F4));   // s=sin(r)
-        horner([1, -1/2, 1/24, -1/720, 1/40320, -1/3628800, 1/479001600, -1/87178291200], F5);   // c=cos(r)
-        emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_and); emit(op.if_void);
-        emit(op.local_get(kind === 'fsin' ? F5 : F4)); emit(op.local_set(F2));
-        emit(op.else);
-        emit(op.local_get(kind === 'fsin' ? F4 : F5)); emit(op.local_set(F2));
-        emit(op.end);
-        if (kind === 'fsin') { emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_shr_u); }
-        else { emit(op.local_get(FTMP)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_const(1)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); }
-        emit(op.if_void);
-        emit(op.local_get(F2)); emit(op.f64_neg); emit(op.local_set(F2));
-        emit(op.end);
-        // §2.207 PC24：f64 多項式結果依 RC 捨入 24 位元 mantissa（FBN=up/C1）；PC53/64-as53 維持 f64
-        emit(op.i32_const(0)); emit(op.local_set(FBN));
-        emit(op.local_get(FCW)); emit(op.i32_const(8)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.i32_eqz); emit(op.if_void);
-        emit(op.local_get(FCW)); emit(op.i32_const(10)); emit(op.i32_shr_u); emit(op.i32_const(3)); emit(op.i32_and); emit(op.local_set(FRC));   // RC
-        emit(op.local_get(FRC)); emit(op.i32_eqz); emit(op.if_void);   // RC0 nearest even
-        emit(op.local_get(F2)); emit(op.f32_demote_f64); emit(op.f64_promote_f32); emit(op.local_set(F3));
-        emit(op.local_get(F3)); emit(op.f64_abs); emit(op.local_get(F2)); emit(op.f64_abs); emit(op.f64_gt); emit(op.local_set(FBN));
-        emit(op.local_get(F3)); emit(op.local_set(F2));
-        emit(op.else);   // RC1 floor / RC2 ceil / RC3 trunc：截低 29 位元，方向需要時量值進一格
-        emit(op.local_get(F2)); emit(op.i64_reinterpret_f64); emit(op.local_set(FM));
-        emit(op.local_get(FM)); emit(op.i64_const(0x1fffffff)); emit(op.i64_and); emit(op.i64_eqz); emit(op.i32_eqz); emit(op.local_set(FTMP));   // rem!=0
-        emit(op.local_get(FRC)); emit(op.i32_const(1)); emit(op.i32_eq);
-        emit(op.local_get(F2)); emit(op.f64_const(0)); emit(op.f64_lt); emit(op.i32_and);
-        emit(op.local_get(FRC)); emit(op.i32_const(2)); emit(op.i32_eq);
-        emit(op.local_get(F2)); emit(op.f64_const(0)); emit(op.f64_gt); emit(op.i32_and);
-        emit(op.i32_or); emit(op.local_get(FTMP)); emit(op.i32_and); emit(op.local_set(FBN));
-        emit(op.local_get(FBN)); emit(op.if_void);
-        emit(op.local_get(FM)); emit(op.i64_const(0x20000000)); emit(op.i64_add); emit(op.local_set(FM));
-        emit(op.end);
-        emit(op.local_get(FM)); emit(op.i64_const(-0x20000000)); emit(op.i64_and); emit(op.f64_reinterpret_i64); emit(op.local_set(F2));
-        emit(op.end);
-        emit(op.end);
+      } else if (kind === 'fsin' || kind === 'fcos') {   // 值已由 trigMirror 寫好；FBN 位元 1＝C1、位元 2＝精確（不設 PE）。C2＝0
+        slotLoad(66, FTW);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x600)); emit(op.i32_and);
-        emit(op.local_get(FBN)); emit(op.i32_const(9)); emit(op.i32_shl); emit(op.i32_or); emit(op.local_set(FSW));   // C1=up、C2=0（|x|<=4096 不超範圍）
-        emit(op.local_get(F0)); emit(op.f64_const(0)); emit(op.f64_ne); emit(op.if_void);
-        emit(op.local_get(FSW)); emit(op.i32_const(0x20)); emit(op.i32_or); emit(op.local_set(FSW));   // PE（x!=0 近似必 inexact；sticky 只置不清）
-        emit(op.end);
-        storeF64Result(FPD, F2);
+        emit(op.local_get(FBN)); emit(op.i32_const(2)); emit(op.i32_and); emit(op.i32_const(8)); emit(op.i32_shl); emit(op.i32_or);
+        emit(op.i32_const(0x20)); emit(op.i32_const(0)); emit(op.local_get(FBN)); emit(op.i32_const(4)); emit(op.i32_and); emit(op.i32_eqz); emit(op.select); emit(op.i32_or); emit(op.local_set(FSW));
       } else if (kind === 'ftst') {   // §2.177：setCC（C3C2C0），C1 不動
         loadRegF64(FPD, FAN, FAM, FAE, F0);
         emit(op.local_get(FSW)); emit(op.i32_const(~0x4500)); emit(op.i32_and); emit(op.local_set(FSW));
@@ -6228,7 +6173,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_CODEGEN = 48;   // v48 版本併入程式碼指紋、登錄表的 loop 項目全數入鍵；   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_CODEGEN = 49;   // v49 fsin／fcos 改用與直譯器相同的正確捨入；v48 版本併入程式碼指紋、登錄表的 loop 項目全數入鍵；   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   // 版本＝手動代號（高 8 位）＋翻譯器三個模組原始碼的雜湊（低 24 位）：產生碼的程式一改，版本就變，
   // 舊條目查不到，預載時也會被刪；不靠人記得改代號。代價是改註解也會讓快取整批重來。
   const TCACHE_VERSION = (() => {
@@ -6338,7 +6283,7 @@
       if (chain) env.tbl = cpu.table;
       // 直譯器逃脫：執行 eip 那一條指令（與直譯器完全相同的語意），回傳下一個 eip；必須等於順序的下一條（fall）。
       // cpu.escFault 記下出錯的 eip：若直譯器丟出例外（例如客體錯誤），執行迴圈用它當精確的出錯位置。
-      env.fault = (addr, need) => { cpu.jitFault = { addr: addr >>> 0, need: need | 0 }; return 0; };   // 守衛失敗的精確位址（見 mapError）
+      env.fault = (addr, need) => { if (need === -1) return X.X87.trigMirror(cpu.S, addr & 7, (addr & 0x20) !== 0, (addr >> 3) & 3); cpu.jitFault = { addr: addr >>> 0, need: need | 0 }; return 0; };   // 守衛失敗的精確位址（見 mapError）
       env.esc = (eip, fall) => {
         cpu.escFault = eip >>> 0;
         const rec = cpu.escInfo && cpu.escInfo.get(eip >>> 0);
