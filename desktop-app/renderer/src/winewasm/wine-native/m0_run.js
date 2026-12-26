@@ -800,7 +800,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield } = s);
         for (const [a, b] of [[cdromHandles, s.cdromHandles], [crtAccelDone, s.crtAccelDone]]) { a.clear(); for (const v of b) a.add(v); }
         if (sliceCut && s.cut) sliceCut.setState(s.cut);
-        if (coopState && s.coop) coopState.set(s.coop); pendingDispatch = null; cbActive = null;
+        if (coopState && s.coop) coopState.set(Object.assign(coopState.get(), s.coop)); pendingDispatch = null; cbActive = null;
       },
       dropCaches() { propCache.clear(); propMemo = null; peekCacheArgs = null; peekCacheUntil = 0; cursorCache = null; cursorCacheUntil = 0; w32uHandlers.clear(); },
     };

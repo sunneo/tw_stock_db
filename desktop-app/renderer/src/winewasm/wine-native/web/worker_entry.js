@@ -546,10 +546,10 @@ async function runConsole(msg, post) {
   if (msg.live) {
     try {
       const names = (t) => Object.keys(t).sort().map((k) => k + ':' + t[k].length).join('\n');
-      const fp = await fingerprint([msg.exe]), pack = await fingerprint([A.unixWasm, A.wsrv, names(dllTree) + names(dllTree2) + names(A.nls)]);
+      const fp = await fingerprint([msg.exe]), host = await fingerprint([A.unixWasm, A.wsrv]), pack = await fingerprint([A.unixWasm, A.wsrv, names(dllTree) + names(dllTree2) + names(A.nls)]);
       const roots = [...new Set([...Object.keys(msg.files || {}).map((p) => p.split('/')[1]), ...(msg.cwd ? [msg.cwd.split('/')[1]] : [])])].filter(Boolean);
       const rules = createFileRules({ fs, overlays, syncers, roots, statics: ['/tmp/unix_min.wasm', '/tmp/wsrv.wasm'], seeded: before, hashOf: (b) => b.length + ':' + hashOf(b) });
-      const slots = createStateSlots({ post, cpu: () => globalThis.__wineCpu, now: realNow, realNow, store: opfsStore(), fp, pack, program: { name: exeName, args: msg.args || [] }, rules,
+      const slots = createStateSlots({ post, cpu: () => globalThis.__wineCpu, now: realNow, realNow, store: opfsStore(), fp, pack, host, program: { name: exeName, args: msg.args || [] }, rules,
         beforeSave: () => ({ wins: [...wins], held: [...heldKeys] }),
         afterLoad(x, cpu) {
           if (pageFlow) for (const h of wins.keys()) pageFlow.gone(h);   // 還沒送出的舊畫面作廢

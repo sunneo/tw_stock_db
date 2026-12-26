@@ -56,7 +56,9 @@ const WSRV = ['heapTop', 'blocks', 'freeList', 'fds', 'nextFd', 'vcwd', 'errnoPt
   '__syncSkipped', '__syncLast', '__syncLastFull', '__syncSinceFull', '__cmpLastPtr', '__coopPthreadSeq', '__fakePthreadSeq', 'coopPending', 'guiScreen', 'yieldCount'];
 const UNIX = ['reqChunks', 'reqLen', 'pending', 'replyQ', 'handshook', 'serverStarted', 'srvFd', 'mainWaitQ', 'coopWaitQs', 'coopSrvThreads', 'mainSrvThread', 'coopSeen', 'coopKilled', 'coopExitCode', 'threadHandles', 'exitedTids', 'mainWait', 'winClass', 'lastDialog', 'dialogCount', 'dialogOrder', 'tickN'];
 const pick = (o, names) => { const r = {}; for (const k of names) if (o[k] !== undefined) r[k] = o[k]; return r; };
-const put = (o, names, s) => { for (const k of names) { if (k in s) o[k] = s[k]; else if (o[k] !== undefined) o[k] = undefined; } };
+// known＝存檔那一版會存的欄位：之後才新增的欄位留著啟動時的值，舊書籤才能給改過的程式讀
+const put = (o, names, s, known) => { for (const k of names) { if (k in s) o[k] = s[k]; else if (o[k] !== undefined && !(known && !known.includes(k))) o[k] = undefined; } };
+const over = (st, s) => st.set(Object.assign(st.get(), s));   // 同樣道理：存檔裡沒有的變數維持現值
 
 // 用到的範圍：低位址區、Unix 端堆積、目前所有映射（排除頂端的狀態區、權限表、返回快取，另外整段存）
 function ranges(cpu, unix) {
@@ -121,7 +123,7 @@ function save(cpu, eip, opts = {}) {
   };
   const g = encode(root, externalsOf(unix)), sp = unix.u.__stack_pointer;
   const snap = {
-    meta: { version: VERSION, eip: eip >>> 0, fip: cpu.fpu ? cpu.fpu.fip >>> 0 : 0, fdp: cpu.fpu ? cpu.fpu.fdp >>> 0 : 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
+    meta: { version: VERSION, fields: { unix: UNIX, wsrv: WSRV }, eip: eip >>> 0, fip: cpu.fpu ? cpu.fpu.fip >>> 0 : 0, fdp: cpu.fpu ? cpu.fpu.fdp >>> 0 : 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
     guest: grab(cpu.buf, ranges(cpu, unix)), srv: grab(unix.srv.mem.buffer, [[0, unix.srv.mem.buffer.byteLength / PAGE]]),
     top: new Uint8Array(cpu.buf, cpu.cacheBase, cpu.memBytes - cpu.cacheBase).slice(), graph: { root: g.root, nodes: g.nodes }, blobs: g.blobs,
   };
@@ -145,8 +147,8 @@ function load(cpu, snap, opts = {}) {
   const sm = unix.srv.mem; if (sm.buffer.byteLength < m.srvBytes) sm.grow((m.srvBytes - sm.buffer.byteLength) / 65536);
   new Uint8Array(sm.buffer).fill(0); drop(sm.buffer, snap.srv);
   if (unix.u.__stack_pointer && m.unixSP !== null) unix.u.__stack_pointer.value = m.unixSP;
-  put(unix, UNIX, s.unix); put(unix.srv, WSRV, s.srv); put(unix.ctx, WSRV, s.ctx); unix.guiState.set(s.gui); unix.srv.libcState.set(s.libcSrv); unix.ctx.libcState.set(s.libcCtx);
-  hostState.set(s.host); fs.__state.set(opts.fs ? opts.fs(s.fs) : s.fs); cpu.runState.set(s.run);
+  const known = m.fields || {}; put(unix, UNIX, s.unix, known.unix); put(unix.srv, WSRV, s.srv, known.wsrv); put(unix.ctx, WSRV, s.ctx, known.wsrv); over(unix.guiState, s.gui); over(unix.srv.libcState, s.libcSrv); over(unix.ctx.libcState, s.libcCtx);
+  hostState.set(s.host); fs.__state.set(opts.fs ? opts.fs(s.fs) : s.fs); over(cpu.runState, s.run);
   if (!opts.keepOverlays) for (const o of s.overlays) { const t = ext.get('ov:' + o.mount); t.whiteouts = o.whiteouts; t.patches = o.patches; }
   cpu.smcPages = s.smcPages; if (cpu.smcProt && s.smcRo) { cpu.smcProt.ro.set(s.smcRo); cpu.smcProt.epoch++; }
   for (const p of parts) p.load(s.parts[p.name]);

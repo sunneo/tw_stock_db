@@ -64,6 +64,10 @@ const append = (fd, s) => fs.writeSync(fd, B(s), 0, s.length);
       store: { write: async (fp, n, chunks) => { files.set(n, Uint8Array.from(Buffer.concat(chunks))); }, read: async (fp, n) => files.get(n) } });
     q.request({ op: 'save', id: 1, name: 'r' }); await tick(5); assert.strictEqual(c2.stopPoint(77), 77); await tick(20); assert.strictEqual(msgs[msgs.length - 1].phase, 'done', JSON.stringify(msgs));
     q.request({ op: 'load', id: 2, name: 'r' }); await tick(5); assert.strictEqual(typeof c2.stopPoint, 'function', JSON.stringify(msgs)); assert.strictEqual(c2.stopPoint(5), 77); await tick(20); const m = msgs[msgs.length - 1]; assert.strictEqual(m.phase, 'done'); assert(/save\.dat/.test(m.note) && !/log/.test(m.note)); assert.deepStrictEqual(got, { k: 1 });
+    // 執行包不同：產品拒絕；開發模式允許並警告，宿主 wasm 不同時警告更重
+    for (const [host, dev, re] of [[undefined, false, /執行包更新/], [undefined, true, /內建 DLL/], ['H2', true, /wasm/]]) { const c3 = Object.assign({}, c2, { stopPoint: null }), out3 = [];
+      const q3 = createStateSlots({ post: (x) => out3.push(x), cpu: () => c3, realNow: () => 0, fp: 'F', pack: 'P2', host, program: { name: 'a.exe', args: [] }, rules: { settle() {}, opened: () => [], check: () => null, changed: () => [], merge: (x) => x }, store: { read: async (fp, n) => files.get(n) } });
+      q3.request({ op: 'load', id: 1, name: 'r', dev }); await tick(5); if (dev) { assert.strictEqual(c3.stopPoint(5), 77); await tick(5); } const z = out3[out3.length - 1]; assert.strictEqual(z.phase, dev ? 'done' : 'error'); assert(re.test(z.note || z.reason), JSON.stringify(z)); }
     [SS.save, SS.load] = real; }
   // 私有檔案系統：先寫 .tmp 再改名；寫不完時原來的檔案不變、不留暫存檔；沒有 .json＝找不到
   { const { opfsStore } = require('./state_slots.js'), files = new Map(), log = []; let room = Infinity;

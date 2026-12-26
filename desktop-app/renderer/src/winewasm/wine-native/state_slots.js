@@ -142,7 +142,7 @@ function createStateSlots(o) {
       say(j, 'busy'); const t = now(), unix = cpu.wineHost(); o.rules.settle();
       const extra = o.beforeSave ? o.beforeSave(cpu) : null, opened = o.rules.opened([unix.srv, unix.ctx]);
       // normalize: false＝翻譯好的程式碼留著，存完接著跑不變慢；讀檔那端一定會清
-      snap = SS.save(cpu, eip, { fs: o.rules.pack, normalize: false }); snap.meta.product = { fp: o.fp, pack: o.pack, program: o.program, opened, extra };
+      snap = SS.save(cpu, eip, { fs: o.rules.pack, normalize: false }); snap.meta.product = { fp: o.fp, pack: o.pack, host: o.host, program: o.program, opened, extra };
       took = now() - t; return eip;
     });
     const chunks = SS.toChunks(snap), bytes = chunks.reduce((n, c) => n + c.byteLength, 0); snap = null;
@@ -154,7 +154,8 @@ function createStateSlots(o) {
     const m = SS.peek(b), p = m.product || {};
     if (m.version !== SS.VERSION) throw new Error('這份存檔是別的版本做的，這一版不能讀');
     if (p.fp !== o.fp) throw new Error('這份存檔屬於另一個程式');
-    if (p.pack !== o.pack) throw new Error('Wine 執行包更新過，這份舊存檔不能讀');
+    // 產品一律拒絕；開發工具（wsnap）帶 dev:true，允許並警告
+    let warn = null; if (p.pack !== o.pack) { if (!j.dev) throw new Error('Wine 執行包更新過，這份舊存檔不能讀'); warn = p.host !== o.host ? '警告：Unix 端或伺服端 wasm 和存檔時不同，資料位置可能對不上，結果不可信' : '警告：內建 DLL 和存檔時不同；已載入的 DLL 仍是存檔當時那份'; }
     let snap = SS.fromBytes(b), took = 0, note = null;
     await atStop(j, (eip, cpu) => {
       const bad = o.rules.check(p.opened); if (bad) throw new Error(bad);
@@ -163,14 +164,14 @@ function createStateSlots(o) {
       if (o.rules.after) { o.rules.after(); o.rules.after = null; } if (o.afterLoad) o.afterLoad(p.extra, cpu);
       took = o.realNow() - real; return next;
     });
-    snap = null; say(j, 'done', Object.assign({ ms: Math.round(took), bytes: b.length }, note ? { note } : null));
+    snap = null; say(j, 'done', Object.assign({ ms: Math.round(took), bytes: b.length }, note || warn ? { note: [warn, note].filter(Boolean).join('；') } : null));
   };
   const pump = async () => {
     if (running) return; running = true;
     while (jobs.length) { const j = jobs.shift(); try { if (j.op === 'save') await save(j); else if (j.op === 'load') await load(j); else throw new Error('不認得的要求'); } catch (e) { say(j, 'error', { reason: words(e) }); } }
     running = false;
   };
-  return { request(m) { jobs.push({ op: m.op, id: m.id, name: m.name }); pump(); }, busy: () => running };
+  return { request(m) { jobs.push({ op: m.op, id: m.id, name: m.name, dev: m.dev === true }); pump(); }, busy: () => running };
 }
 
 module.exports = { createStateSlots, createFileRules, opfsStore, fingerprint, safeName };
