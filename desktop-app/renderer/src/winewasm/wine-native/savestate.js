@@ -4,7 +4,7 @@
 //   save(cpu, eip, opts) → 快照物件 { meta, pages, data, top, srv, graph, blobs }
 //   load(cpu, snap)      → 續跑位址
 //   toBytes(snap)／fromBytes(u8)  單一檔案
-// 還沒支援、遇到就拒絕：影片解碼中、Glide 視窗開著（由各模組登記在 cpu.saveParts 的 check）。
+// 還沒支援、遇到就拒絕：影片解碼中（由各模組登記在 cpu.saveParts 的 check）。
 'use strict';
 const fs = require('fs');
 const { hostState } = require('./wsrv_host.js');

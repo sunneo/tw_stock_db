@@ -45,11 +45,11 @@ function createGlState(gl) {
       });
       done(); return out;
     },
-    /** 畫面緩衝 { fbo, w, h, stencil } → { color, depth, stencil } */
-    readTarget({ fbo, w, h, stencil }) {
+    /** 畫面緩衝 { fbo, w, h, stencil, d24 } → { color, depth, stencil }。d24＝深度是 DEPTH_COMPONENT24（搬移深度時兩邊格式必須相同） */
+    readTarget({ fbo, w, h, stencil, d24 }) {
       plain(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       const color = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, color);
-      const ds = tmpTex(stencil ? gl.DEPTH32F_STENCIL8 : gl.DEPTH_COMPONENT32F, w, h), point = stencil ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT, bits = gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0);
+      const ds = tmpTex(stencil ? gl.DEPTH32F_STENCIL8 : d24 ? gl.DEPTH_COMPONENT24 : gl.DEPTH_COMPONENT32F, w, h), point = stencil ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT, bits = gl.DEPTH_BUFFER_BIT | (stencil ? gl.STENCIL_BUFFER_BIT : 0);
       const depth = withFbo((fb) => {
         attach(point, ds); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo); gl.depthMask(true); gl.stencilMask(255);
         gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, bits, gl.NEAREST); gl.depthMask(false); gl.stencilMask(0);

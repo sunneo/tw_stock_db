@@ -56,5 +56,12 @@ const append = (fd, s) => fs.writeSync(fd, B(s), 0, s.length);
   const V = SS.VERSION; mem.set('v', file({ version: V - 1 })); mem.set('f', file({ version: V, product: { fp: 'G', pack: 'P' } })); mem.set('p', file({ version: V, product: { fp: 'F', pack: 'Q' } })); mem.set('cut', file({ version: V, product: { fp: 'F', pack: 'P' } }).slice(0, -2));
   for (const [n, re] of [['none', /找不到/], ['v', /別的版本/], ['f', /另一個程式/], ['p', /執行包更新/], ['cut', /不完整/], ['../x', /名稱/]]) { s.request({ op: 'load', id: n, name: n }); await tick(5); assert(re.test(last().reason), n + ' ' + JSON.stringify(last())); assert.strictEqual(cpu.stopPoint, null); }
   assert.strictEqual(await fingerprint(['a', B('b')], require('crypto').webcrypto.subtle), await fingerprint(['a', B('b')], require('crypto').webcrypto.subtle)); assert.throws(() => safeName('')); assert.strictEqual(safeName('第 1 格'), '第 1 格');
+  // 私有檔案系統：小塊併成大塊寫；只有 .wsave、沒有 .json（寫到一半關掉）＝找不到
+  { const { opfsStore, joined } = require('./state_slots.js'), files = new Map(), log = [];
+    const u = (n, v) => new Uint8Array(n).fill(v), got = [...joined([u(3, 1), u(4, 2), u(20, 3), u(2, 4)], 10)]; assert.deepStrictEqual(got.map((x) => x.length), [7, 20, 2]); assert.deepStrictEqual([...got[0]], [1, 1, 1, 2, 2, 2, 2]);
+    const D = { getDirectoryHandle: async () => D, removeEntry: async (n) => { files.delete(n); }, getFileHandle: async (n, o) => { if (!files.has(n)) { if (!o || !o.create) throw new Error('NotFound'); files.set(n, Buffer.alloc(0)); }
+      return { createWritable: async () => { const p = []; return { write: async (c) => { log.push(n); p.push(Buffer.from(c)); if (n === 'bad.json') throw new Error('滿了'); }, close: async () => { files.set(n, Buffer.concat(p)); }, abort: async () => {} }; }, getFile: async () => ({ arrayBuffer: async () => Uint8Array.from(files.get(n)).buffer }) }; } };
+    const st = opfsStore(async () => D), many = Array.from({ length: 500 }, (_, i) => u(i % 7 + 1, i)); await st.write('F', 'a', many, { name: 'a' });
+    assert.deepStrictEqual(log, ['a.wsave', 'a.json']); assert.deepStrictEqual(Buffer.from(await st.read('F', 'a')), Buffer.concat(many)); files.set('half.wsave', Buffer.alloc(0)); assert.strictEqual(await st.read('F', 'half'), null); }
   console.log('state_slots ok');
 })().catch((e) => { console.error(e); process.exit(1); });

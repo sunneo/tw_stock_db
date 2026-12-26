@@ -21,20 +21,26 @@ async function fingerprint(parts, subtle = crypto.subtle) {
 
 // ---- 私有檔案系統：wine-states/<程式指紋>/<名稱>.wsave 與 .json ----
 const safeName = (n) => { const s = String(n || ''); if (!s || s.length > 80 || s === '.' || s === '..' || /[\\/:*?"<>|\u0000-\u001f]/.test(s)) throw new Error('存檔名稱不能用'); return s; };
+/* 每寫一次都要等主迴圈讓出一次；程式很忙時幾百個小塊要等上一分多鐘，所以併成 16 MB 一塊 */
+function* joined(chunks, size = 16 << 20) {
+  let part = [], n = 0; const out = () => { if (part.length === 1) return part[0]; const b = new Uint8Array(n); let at = 0; for (const c of part) { b.set(c, at); at += c.byteLength; } return b; };
+  for (const c of chunks) { if (n && n + c.byteLength > size) { yield out(); part = []; n = 0; } part.push(c); n += c.byteLength; }
+  if (n) yield out();
+}
 function opfsStore(getRoot = () => navigator.storage.getDirectory()) {
   const dir = async (fp, create) => (await (await getRoot()).getDirectoryHandle('wine-states', { create })).getDirectoryHandle(fp, { create });
   // createWritable 先寫在旁邊的暫存檔，close() 才整個換上：中途失敗或關掉視窗，原來的檔案不受影響
   const put = async (d, name, chunks) => {
     const w = await (await d.getFileHandle(name, { create: true })).createWritable();
-    try { for (const c of chunks) await w.write(c); await w.close(); } catch (e) { try { await w.abort(); } catch (_) { /* 已關 */ } throw e; }
+    try { for (const c of joined(chunks)) await w.write(c); await w.close(); } catch (e) { try { await w.abort(); } catch (_) { /* 已關 */ } throw e; }
   };
   return {
-    async write(fp, name, chunks, info) {
+    async write(fp, name, chunks, info) {   // 讀的時候兩個檔都要在：寫到一半關掉視窗會留下空的 .wsave、沒有 .json
       const d = await dir(fp, true), had = await d.getFileHandle(name + '.wsave').then(() => true, () => false);
       try { await put(d, name + '.wsave', chunks); } catch (e) { if (!had) await d.removeEntry(name + '.wsave').catch(() => {}); throw e; }
       await put(d, name + '.json', [new TextEncoder().encode(JSON.stringify(info))]);   // 最後才寫：頁面以 .json 為準，看得到就是完整的
     },
-    async read(fp, name) { let h; try { h = await (await dir(fp, false)).getFileHandle(name + '.wsave'); } catch (_) { return null; } return new Uint8Array(await (await h.getFile()).arrayBuffer()); },
+    async read(fp, name) { let h; try { const d = await dir(fp, false); await d.getFileHandle(name + '.json'); h = await d.getFileHandle(name + '.wsave'); } catch (_) { return null; } return new Uint8Array(await (await h.getFile()).arrayBuffer()); },
   };
 }
 
@@ -160,4 +166,4 @@ function createStateSlots(o) {
   return { request(m) { jobs.push({ op: m.op, id: m.id, name: m.name }); pump(); }, busy: () => running };
 }
 
-module.exports = { createStateSlots, createFileRules, opfsStore, fingerprint, safeName };
+module.exports = { createStateSlots, createFileRules, opfsStore, joined, fingerprint, safeName };
