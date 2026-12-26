@@ -1,0 +1,187 @@
+{
+  "dates": {
+    "2026-12-01": {
+      "daily_prices": "770e9751f102f3b060950942b7c489a0",
+      "intraday_quotes": "aa7ba52cba8c133370553b06c1f7e7e5",
+      "market_index": "503e0a0802d59021729aaac6995b3e73",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "0d19266569ac88285bef905d92265619"
+    },
+    "2026-12-02": {
+      "daily_prices": "ebe2bdf2a64a06d50d50cd75ec137981",
+      "intraday_quotes": "fcc5f1acb1d3fbe3ffca094ad23014ae",
+      "market_index": "59467ca1a0356fc468085052e01aa1dd",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "201089dcb24319cad40b70c65576771f"
+    },
+    "2026-12-03": {
+      "daily_prices": "57782de0194178ceb594df4ed684e79e",
+      "intraday_quotes": "21a0d1ef6cac73003886a0fd03c2d026",
+      "market_index": "dea78ea7bea8efc52d38f89446823e2b",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "47c4687886daa46d8f7a5f8a0de212db"
+    },
+    "2026-12-04": {
+      "daily_prices": "365620665ea8ca86227dc95862618a29",
+      "intraday_quotes": "ded0bc989ce40f6a7d1d5bdda290bd7c",
+      "market_index": "72e36bca257bb775c9335700aac42403",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "b53c10360430939ac8a8e44367707887"
+    },
+    "2026-12-05": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "becd513825884ace502f17f088b883d4",
+      "market_index": "2f1c77fb5b5e0beec69f3fe7d7d8b7b7",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-06": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "59389ed0237dfb704ff77626cfda5a9b",
+      "market_index": "2f1c77fb5b5e0beec69f3fe7d7d8b7b7",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-07": {
+      "daily_prices": "1e4393a3c98762ea239b4e2e07862be9",
+      "intraday_quotes": "6eebde0a42c3652237675b5e2d429f3a",
+      "market_index": "0ab318ba5d4f804a75ef52310d3d04d9",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "efe69117b9c347d0b982a325fee0f522"
+    },
+    "2026-12-08": {
+      "daily_prices": "56baf38ef30161b71731831cc5ad31b8",
+      "intraday_quotes": "a10c88f3576f2ee5b87f78d127bbe64b",
+      "market_index": "2f53ce2b8e498ec012973750d141d897",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "2c357d81980da7fade3a7f2a733790d9"
+    },
+    "2026-12-09": {
+      "daily_prices": "310ce4111d914f0de630a30fd2154f15",
+      "intraday_quotes": "aea1d0efa5c1ce0dcb3e889fdd02e71e",
+      "market_index": "f1f0d524fdac6ebb8789602812676cbf",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "5663726334b9a507c810c8e9e8c9ac12"
+    },
+    "2026-12-10": {
+      "daily_prices": "d07798e2a4823df2708fa652c61d8867",
+      "intraday_quotes": "31ef1b630e3fd5e79638945a2f03d89d",
+      "market_index": "97589b59b789eafed6f3d3e249e0aeec",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "56157703f533d9473fdff0a34ea9a326"
+    },
+    "2026-12-11": {
+      "daily_prices": "3a148a8b106129fcb6aa9822bf45884d",
+      "intraday_quotes": "4aa6573e53da3952578e977381a27daa",
+      "market_index": "ff8ab0b95ab92952068a96c894a50106",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "c849916cfa42a70cfcd099567ba44862"
+    },
+    "2026-12-12": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "2aa937f57ce52df01ac7b8350e598d3d",
+      "market_index": "ca4f9333485af7559a90b58d1033847f",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-13": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "4ecb0b0d698b782115d564f0d9593a8b",
+      "market_index": "ca4f9333485af7559a90b58d1033847f",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-14": {
+      "daily_prices": "ca65d69f3440248d7889a14e99aa73e5",
+      "intraday_quotes": "4728aa08599eede8933d6c86630257cd",
+      "market_index": "adf585eb37a62feb4b8af5df3ee37a2c",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "7ddd25535900c84aa47045e9d9811c6d"
+    },
+    "2026-12-15": {
+      "daily_prices": "33cb4fdd1602a448d4fd709789501994",
+      "intraday_quotes": "c25ca6d2d0f9595e19a3d3328455c6c5",
+      "market_index": "09748eb786f8a8f14d2aaf5ce1e9be62",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "d4bcadfe7e1945ebcfb12c52e9450ece"
+    },
+    "2026-12-16": {
+      "daily_prices": "03c09b7ea0fb36bd3b974e43c6cf886c",
+      "intraday_quotes": "d74fd367b16eaf6ce3d269dc472c1c9a",
+      "market_index": "8328f9b1c7c918d2e7e7187b07083be7",
+      "stocks": "1dc4cf9280ad246a2c6f0d0037130417",
+      "technical_indicators": "3a53d4c8e71ed0b8e9d087bb6f0abbba"
+    },
+    "2026-12-17": {
+      "daily_prices": "85b972c1bd4f16ae50a3abe6de5144be",
+      "intraday_quotes": "adbe80654eb6986a95382a2e56d87538",
+      "market_index": "f43fa1cd47248403f2858758a8438e29",
+      "stocks": "85ccc892b269ddbd7217a75246ac03a2",
+      "technical_indicators": "74c9cc43b3b32e9d44f9d78a688738c1"
+    },
+    "2026-12-18": {
+      "daily_prices": "bdac9b4b3836ca825b38e3bd30d531e2",
+      "intraday_quotes": "ead4aba5ecbea4e7debf528f74719fe5",
+      "market_index": "b9f225388b177e8a280a5e11e781b4ee",
+      "stocks": "2173dd2d1c9eaa157b12f627e0a95c7e",
+      "technical_indicators": "69a94578570a4fbd39a3c0b5f4f95a5c"
+    },
+    "2026-12-19": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "10112a55ec4fe6c21b38e7ee3048aa46",
+      "market_index": "e05d388ebb9a5724306a1749c7360fe5",
+      "stocks": "1f412cbc7449dff91c818e400b05bcdc",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-20": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "c1fe5b3853309d760bcdba7d3e84428c",
+      "market_index": "e05d388ebb9a5724306a1749c7360fe5",
+      "stocks": "1f412cbc7449dff91c818e400b05bcdc",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-21": {
+      "daily_prices": "7b6727719c068fb51b723b5397473e59",
+      "intraday_quotes": "f4247625ca7b43cbb6b1967d760add9e",
+      "market_index": "45a306941e515368de9ed1d2f2a35c86",
+      "stocks": "1f412cbc7449dff91c818e400b05bcdc",
+      "technical_indicators": "35fa806297eeb8ffe3afbeefe3074750"
+    },
+    "2026-12-22": {
+      "daily_prices": "8c6ec986f9d30400a02071e0b3666088",
+      "intraday_quotes": "2ea5c986d2e2a318ac209898bdcc8f8e",
+      "market_index": "67c83c3fed063a50ef4fc3263526313a",
+      "stocks": "2b460e1620ea094a711c9077e635c857",
+      "technical_indicators": "a3aaf4b710ffa3b0d2408a9d816ce6b0"
+    },
+    "2026-12-23": {
+      "daily_prices": "1fd0f3aefab1359e2e1b8f59bcf485ae",
+      "intraday_quotes": "1d542116be26fa5bb7442bd22dd14cc8",
+      "market_index": "ec3d5fdb1f20a06d378a3382eea44b76",
+      "stocks": "2b460e1620ea094a711c9077e635c857",
+      "technical_indicators": "a5d1581cb8d44fd829103ccab6dd2054"
+    },
+    "2026-12-24": {
+      "daily_prices": "b24ff30775362884fc8e26cd27af0823",
+      "intraday_quotes": "bd3f51a0c239cb570366d9d85c73b27a",
+      "market_index": "0fd544987d53419f80a9f15d1a82da87",
+      "stocks": "2b460e1620ea094a711c9077e635c857",
+      "technical_indicators": "87b5272a238fa34de8270b0913bc7ba5"
+    },
+    "2026-12-25": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "7963d1c5358a52ea33bfd3228bda4a12",
+      "market_index": "1d76e4e2eda18f61ac059e7f27ab4b41",
+      "stocks": "94e716f00050d48e5bddda1b5dcb22cd",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2026-12-26": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "1d6db8a574f0f5167e0a7823d4353008",
+      "market_index": "1d76e4e2eda18f61ac059e7f27ab4b41",
+      "stocks": "94e716f00050d48e5bddda1b5dcb22cd",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    }
+  },
+  "generated_at": "2026-12-26T10:02:45.069568+00:00"
+}
