@@ -114,6 +114,7 @@ class Buf {   // 可長大的小端位元組緩衝
 
 // start(cpu, opts) → { stop() }。要在可存檔點呼叫（最外層切片剛返回，eip＝下一次的續跑位址）。
 //   mem 'diff'（預設，可重播）｜'none'；ranges(cpu)；zone；yieldMs：主執行緒每隔多久在系統呼叫返回處讓出一次
+//   guestMem：客體寫的內容也記（除錯用，檔案大很多）
 //   tick：每次最外層切片返回後呼叫，要停就在裡面 stop()
 //   maxTraps：錄滿就不再記（stats.full＝true，呼叫者見到就該 stop）；names：呼叫編號 → 名稱
 function start(cpu, opts = {}) {
@@ -136,26 +137,32 @@ function start(cpu, opts = {}) {
   };
   const prot = diff ? Buffer.from(cpu.prot) : Buffer.alloc(0), ro = diff && cpu.smcProt ? Buffer.from(cpu.smcProt.ro) : Buffer.alloc(0);
 
+  // 一頁裡改過的位元組，寫成（位址、長度、內容）；相隔 16 位元組以內的併成一段。回傳段數
+  const runsOf = (p, old, out, note) => {
+    const a = p * 4096; let runs = 0;
+    for (let i = 0; i < 4096;) {
+      while (i < 4096 && u8[a + i] === u8[old + i]) i++;
+      if (i >= 4096) break;
+      let e = i + 1, last = i;
+      while (e < 4096 && e - last <= 16) { if (u8[a + e] !== u8[old + e]) last = e; e++; }
+      out.u32(a + i); out.u32(last + 1 - i); out.bytes(u8.subarray(a + i, a + last + 1)); runs++; if (note) note(last + 1 - i); i = last + 1;
+    }
+    return runs;
+  };
+  const gmem = opts.guestMem ? new Buf() : null; let nEvent = 0;   // 除錯用：客體寫的內容也記，重播走偏時能指出位址
+
   // 宿主→客體
   const enter = (eip) => {
     if (stats.full) return;
-    ev.u32(EV.ENTER); ev.u32(eip); for (let i = 0; i < NS; i++) ev.u32(S[i]);
+    nEvent++; ev.u32(EV.ENTER); ev.u32(eip); for (let i = 0; i < NS; i++) ev.u32(S[i]);
     const at = ev.n; ev.u32(0); let runs = 0;
-    if (diff) stats.hostPages += sh.sync((p, old) => {
-      const a = p * 4096;
-      for (let i = 0; i < 4096;) {
-        while (i < 4096 && u8[a + i] === u8[old + i]) i++;
-        if (i >= 4096) break;
-        let e = i + 1, last = i;   // 相隔 16 位元組以內的併成一段
-        while (e < 4096 && e - last <= 16) { if (u8[a + e] !== u8[old + e]) last = e; e++; }
-        ev.u32(a + i); ev.u32(last + 1 - i); ev.bytes(u8.subarray(a + i, a + last + 1)); runs++; stats.hostBytes += last + 1 - i; i = last + 1;
-      }
-    });
+    if (diff) stats.hostPages += sh.sync((p, old) => { runs += runsOf(p, old, ev, (n) => { stats.hostBytes += n; }); });
     ev.b.writeUInt32LE(runs, at); stats.enters++; inGuest = true;
   };
   const leave = (kind, a, eip) => {
     inGuest = false; if (stats.full) return;
-    let h = 0x811c9dc5 | 0, n = 0; if (diff) { n = sh.sync((p) => { h = hashPage(h, p, u32); }); stats.guestPages += n; }
+    let h = 0x811c9dc5 | 0, n = 0; if (diff) { n = sh.sync((p, old) => { h = hashPage(h, p, u32); if (gmem) { gmem.u32(nEvent); const at = gmem.n; gmem.u32(0); gmem.b.writeUInt32LE(runsOf(p, old, gmem), at); } }); stats.guestPages += n; }
+    nEvent++;
     ev.u32(kind); ev.u32(a); ev.u32(eip); ev.f64(instrCount(cpu)); ev.u32(n); ev.u32(h); ev.u32(stateHash(cpu));
     ev.u32(depth | (globalThis.__wineCoopRunning || (opts.coop && opts.coop()) ? 0x100 : 0));
   };
@@ -199,15 +206,15 @@ function start(cpu, opts = {}) {
       cpu.onInt = prevInt; delete cpu.callRec;
       if (sh) { stats.scans = sh.scans; stats.scanPages = sh.scanPages; stats.shadowMB = +((sh.next - sh.base) / 1048576).toFixed(1); sh.clear(); }
       stats.ms = Math.round(now() - t0); delete stats.full;
-      return pack(Object.assign(meta, { stats }), pageList, pages.done(), prot, ro, ev.done());
+      return pack(Object.assign(meta, { stats }), pageList, pages.done(), prot, ro, ev.done(), gmem ? gmem.done() : null);
     },
   };
   cpu.callRec = api; return api;
 }
 
 // 檔案：魔術字＋u32 表頭長度＋JSON 表頭＋各段（表頭 sections 記長度）
-function pack(meta, pageList, pages, prot, ro, events) {
-  const secs = { pageList: Buffer.from(Uint32Array.from(pageList).buffer), pages, prot, ro, events };
+function pack(meta, pageList, pages, prot, ro, events, gmem) {
+  const secs = { pageList: Buffer.from(Uint32Array.from(pageList).buffer), pages, prot, ro, events }; if (gmem) secs.gmem = gmem;
   meta.sections = Object.entries(secs).map(([k, b]) => [k, b.length]);
   const h = Buffer.from(JSON.stringify(meta), 'utf8'), n = Buffer.alloc(4); n.writeUInt32LE(h.length, 0);
   return Buffer.concat([Buffer.from(MAGIC, 'latin1'), n, h, ...Object.values(secs)]);
@@ -252,10 +259,15 @@ function createReplay(X, rec, opts = {}) {
     cpu._mirrorSnap = null; if (sh) sh.sync(null);
   };
   let sh = null, instr0 = 0;
+  const guestDiff = (n) => {   // 錄製時客體在第 n 個事件前寫的內容，和重播現在的記憶體比，列出不同的位址
+    const b = rec.gmem, out = []; let p = 0; if (!b) return '';
+    while (p < b.length) { const ev = b.readUInt32LE(p), k = b.readUInt32LE(p + 4); p += 8; for (let r = 0; r < k; r++) { const a = b.readUInt32LE(p), len = b.readUInt32LE(p + 4); p += 8; if (ev === n && out.length < 8) for (let q = 0; q < len; q++) if (u8[a + q] !== b[p + q]) { out.push('0x' + (a + q).toString(16) + ' 錄=' + b.subarray(p + q, p + q + 8).toString('hex') + ' 播=' + Buffer.from(u8.subarray(a + q, a + q + 8)).toString('hex')); break; } p += len; } }
+    return ' ' + out.join('；');
+  };
   const check = (e) => {
     if (!verify) return;
     let h = 0x811c9dc5 | 0; const n = sh.sync((p) => { h = hashPage(h, p, u32); });
-    if (n !== e.pages || (h >>> 0) !== e.hash) bad('客體寫入的記憶體', e, e.pages + '頁 ' + e.hash.toString(16), n + '頁 ' + (h >>> 0).toString(16));
+    if (n !== e.pages || (h >>> 0) !== e.hash) bad('客體寫入的記憶體', e, e.pages + '頁 ' + e.hash.toString(16), n + '頁 ' + (h >>> 0).toString(16) + guestDiff(i));
     const s = stateHash(cpu); if (s !== e.state) bad('暫存器', e, e.state.toString(16), s.toString(16));
     if (meta.countInstr && cpu.countJitInstr) { const d = instrCount(cpu) - instr0; if (d !== e.instr - meta.instr0) bad('指令數', e, e.instr - meta.instr0, d); }
   };

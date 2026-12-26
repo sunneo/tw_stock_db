@@ -9,7 +9,7 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const X = require('../../x86_subset.js'), J = require('../../x86_jit.js'), R = require('../call_rec.js'), GD = require('../guest_debug.js');
 const [, , file, act = 'verify', arg] = process.argv, rec = R.unpack(fs.readFileSync(file)), events = R.parseEvents(rec.events);
 const jit = (Jx = J) => ({ jit: true, threshold: 50, deferInstr: 250, deferThreshold: 500, jitFactory: Jx.makeFactory(), jitEnable: process.env.JIT_ENABLE || 'tiered,regpromo,lazyflags' });
-const setup = (cpu) => { cpu.opt = require('../../opt_registry.js').createRegistry(process.env.WINE_OPT); for (const id of ['op.search', 'op.guard_merge', 'op.x87_span']) cpu.opt.register({ id, kind: 'compute', site: 'loop' }); };
+const setup = (cpu) => { cpu.opt = require('../../opt_registry.js').createRegistry(process.env.WINE_OPT); for (const id of ['op.search', 'op.guard_merge', 'op.x87_span']) cpu.opt.register({ id, kind: 'compute', site: 'loop', example: '-' }); };
 const make = (o) => { const p = R.createReplay(X, rec, Object.assign({ events }, o)); setup(p.cpu); return p; };
 const say = (name, r) => { const n = r.mismatch.length; console.log(name, n || r.events !== r.total ? '不一致或未跑完' : '全部一致', JSON.stringify(Object.assign({}, r, { mismatches: n, mismatch: r.mismatch.slice(0, 6) }))); if (n || r.events !== r.total) process.exitCode = 1; };
 const cache = () => { const m = new Map(); return { m, get: (k) => m.get(k) || null, put: (k, e) => m.set(k, e) }; };
