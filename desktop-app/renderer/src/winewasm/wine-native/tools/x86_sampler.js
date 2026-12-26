@@ -113,7 +113,12 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   //   {from, frames, save:"檔"}：滿 from 秒後的第一個可存檔點存檔，跑 frames 格（A 段），讀回，再跑同樣格數（B 段），逐格比雜湊並比最後的機器狀態。
   //   {from, frames, load:"檔", expect:"檔.json"}：另一個行程讀同一份檔，跑 frames 格和 A 段比。from 只是啟動完成後的任一點。
   const STATE = process.env.SAMPLER_STATE ? JSON.parse(process.env.SAMPLER_STATE) : null; let stateInfo = null, stFrames = null, stEips = 0;
-  const stHash = (m) => { const h = require('crypto').createHash('sha1'); h.update([m.hwnd, m.x, m.y, m.w, m.h, m.sw, m.sh].join()); h.update(m.rgba); return h.digest('hex').slice(0, 16); };
+  //   again:N（配 load）：讀檔後先跑 N 格，再從那裡做同行程的存、跑、讀、跑。用一份長遊戲的存檔查漏，不必每次從開場跑。
+  //   dump:N：兩段的前 N 格留原圖，不同的格報告差異像素數、範圍與各通道最大差。
+  let stLoaded = false; const stRaw = { A: [], B: [] };
+  const stKeep = (m) => { const l = stateInfo && stRaw[stateInfo.phase]; if (l && l.length < (STATE.dump || 0)) l.push({ src: m.hwnd, x: m.x, y: m.y, w: m.sw, h: m.sh, px: new Uint8Array(m.rgba).slice() }); };
+  const stCmp = () => stRaw.A.map((a, i) => { const b = stRaw.B[i]; if (!b) return i + ' 無'; const head = i + ' ' + a.src + ' ' + [a.x, a.y, a.w, a.h] + (b.src !== a.src || b.w !== a.w || b.h !== a.h ? ' ≠ ' + b.src + ' ' + [b.x, b.y, b.w, b.h] : ''); if (a.px.length !== b.px.length) return head; let n = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1, mx = [0, 0, 0, 0]; for (let p = 0; p < a.px.length; p += 4) { let d = 0; for (let c = 0; c < 4; c++) { const v = Math.abs(a.px[p + c] - b.px[p + c]); if (v) { d = 1; if (v > mx[c]) mx[c] = v; } } if (d) { n++; const q = p >> 2, x = q % a.w, y = (q / a.w) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } } return head + (n ? ' 不同 ' + n + ' 點 範圍 ' + [x0, y0, x1, y1] + ' 最大差 ' + mx : ' 相同'); });
+  const stHash = (m) => { if (STATE.dump) stKeep(m); const h = require('crypto').createHash('sha1'); h.update([m.hwnd, m.x, m.y, m.w, m.h, m.sw, m.sh].join()); h.update(m.rgba); return h.digest('hex').slice(0, 16); };
   if (STATE && typeof OffscreenCanvas !== 'undefined') {
     let c2 = null;
     globalThis.__wineStateFrame = (cv) => {
@@ -131,12 +136,17 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     for (const [a, b] of SS.ranges(cpu, unix)) go('', cpu.buf, a, b); go('s', unix.srv.mem.buffer, 0, unix.srv.heapTop >>> 12); return o;
   };
   const stTick = (cpu, r) => {
+    if (STATE.load && STATE.again !== undefined && !stateInfo) {
+      if (!cpu.saveState || at() < (STATE.from || 0) || cpu.saveReady()) return r;
+      if (!stLoaded) { stLoaded = true; stFrames = []; return Object.assign({}, r, { eip: cpu.saveState.load(cpu, cpu.saveState.fromBytes(new Uint8Array(fs.readFileSync(STATE.load)))) }); }
+      if (stFrames && stFrames.length < STATE.again) return r; stFrames = null;
+    }
     if (!cpu.saveState || (stateInfo && stateInfo.done) || at() < (STATE.from || 0) || cpu.saveReady()) return r;
     const SS = cpu.saveState, unix = cpu.wineHost(), T = () => performance.now();
     if (!stateInfo) {
-      if (!STATE.load) { const why = SS.blocked && SS.blocked(cpu); if (why) { if (why !== stTick.why) console.error('STATE 等待可存：' + why + ' @' + at().toFixed(1)); stTick.why = why; return r; } }
+      if (!STATE.load || stLoaded) { const why = SS.blocked && SS.blocked(cpu); if (why) { if (why !== stTick.why) console.error('STATE 等待可存：' + why + ' @' + at().toFixed(1)); stTick.why = why; return r; } }
       stateInfo = { at: +at().toFixed(2) }; const t = T();
-      if (STATE.load) {
+      if (STATE.load && !stLoaded) {
         const snap = SS.fromBytes(new Uint8Array(fs.readFileSync(STATE.load))); stateInfo.readMs = Math.round(T() - t); const t1 = T(); r = Object.assign({}, r, { eip: SS.load(cpu, snap) });
         stateInfo.loadMs = Math.round(T() - t1); stateInfo.expect = JSON.parse(fs.readFileSync(STATE.expect, 'utf8')); stateInfo.phase = 'B';
       } else {
@@ -165,6 +175,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const a = stateInfo.expect, b = seg; let k = 0; while (k < a.frames.length && a.frames[k] === b.frames[k]) k++;
     Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, matchAny: b.frames.filter((x) => a.frames.includes(x)).length, around: k < a.frames.length ? [a.frames.slice(k, k + 4), b.frames.slice(k, k + 4)] : undefined, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
     if (a.pages) { const d = [...new Set([...Object.keys(a.pages), ...Object.keys(b.pages)])].filter((p) => a.pages[p] !== b.pages[p]); stateInfo.diffPages = d.length; stateInfo.diffPageList = d.slice(0, 60).join(' '); }
+    if (STATE.dump) stateInfo.cmp = stCmp();
     delete stateInfo.expect; console.error('STATE ' + JSON.stringify(stateInfo)); if (STATE.end !== false) finish('state'); return r;
   };
   // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
@@ -849,7 +860,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     let scriptIdx = 0;
     const scriptHook = () => {
       const now = Date.now() - t0;
-      while (scriptIdx < inputScript.length && !stateInfo) {   // 存檔驗收開始後不再送輸入：時間表照真實時間，兩段會插在不同的地方
+      while (scriptIdx < inputScript.length && !stateInfo && !stLoaded) {   // 存檔驗收開始後不再送輸入：時間表照真實時間，兩段會插在不同的地方
         const item = inputScript[scriptIdx];
         if (item.at > now) break;
         if (item.waitWins) { const seen = new Set(); for (const e of timeline) if (e.k === 'win' && !e.gone && e.w >= 300 && e.h >= 300) seen.add(e.hwnd); if (seen.size < item.waitWins) break; }

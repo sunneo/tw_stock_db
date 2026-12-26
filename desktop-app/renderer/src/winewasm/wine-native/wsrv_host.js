@@ -2033,7 +2033,8 @@ function LIBC(w) {
 }
 
 // 即時存檔（savestate.js）：本模組層的狀態（宿主檔案位置、兩邊共用的映射）
-const hostState = { get: () => ({ hpos, maps: SHARED_MAPS }), set(s) { hpos.clear(); for (const [k, v] of s.hpos) hpos.set(k, v); SHARED_MAPS.length = 0; SHARED_MAPS.push(...s.maps); } };
+const cdPlan = () => globalThis.__faVirtualCdrom || null;   // 光碟音軌播放位置
+const hostState = { get: () => ({ hpos, maps: SHARED_MAPS, cdPlay: cdPlan() && cdPlan().__play }), set(s) { if (cdPlan()) cdPlan().__play = s.cdPlay || undefined; hpos.clear(); for (const [k, v] of s.hpos) hpos.set(k, v); SHARED_MAPS.length = 0; SHARED_MAPS.push(...s.maps); } };
 
 module.exports = { Wsrv, WASM, LIBC, HOST_ROOT, UID, ENV, hostState };
 
