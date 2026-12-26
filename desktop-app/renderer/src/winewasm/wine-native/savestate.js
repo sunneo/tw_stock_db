@@ -120,11 +120,13 @@ function save(cpu, eip, opts = {}) {
     overlays: (unix.overlays || []).map((o) => ({ mount: o.mount, whiteouts: o.whiteouts, patches: o.patches })),
   };
   const g = encode(root, externalsOf(unix)), sp = unix.u.__stack_pointer;
-  return {
+  const snap = {
     meta: { version: VERSION, eip: eip >>> 0, fip: cpu.fpu ? cpu.fpu.fip >>> 0 : 0, fdp: cpu.fpu ? cpu.fpu.fdp >>> 0 : 0, memBytes: cpu.memBytes, stateBase: cpu.stateBase, cacheBase: cpu.cacheBase, unixSP: sp ? sp.value : null, srvBytes: unix.srv.mem.buffer.byteLength, time, accel: accelList(cpu) },
     guest: grab(cpu.buf, ranges(cpu, unix)), srv: grab(unix.srv.mem.buffer, [[0, unix.srv.mem.buffer.byteLength / PAGE]]),
     top: new Uint8Array(cpu.buf, cpu.cacheBase, cpu.memBytes - cpu.cacheBase).slice(), graph: { root: g.root, nodes: g.nodes }, blobs: g.blobs,
   };
+  if (v) v.set(time.v);   // 虛擬時鐘（只有驗收用）：存檔本身查過的時間不算，接著跑的那段才和讀回的從同一刻開始
+  return snap;
 }
 
 function load(cpu, snap) {

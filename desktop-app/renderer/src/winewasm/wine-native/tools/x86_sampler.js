@@ -136,7 +136,69 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     const o = {}, go = (tag, buf, a, b) => { const u = new Uint32Array(buf, a * 4096, (b - a) * 1024); for (let p = a; p < b; p++) { let h = 0x811c9dc5 | 0, any = 0; for (let i = (p - a) * 1024, e = i + 1024; i < e; i++) { any |= u[i]; h = Math.imul(h ^ u[i], 0x01000193); h ^= h >>> 15; } if (any) o[tag + p.toString(16)] = h; } };
     for (const [a, b] of SS.ranges(cpu, unix)) go('', cpu.buf, a, b); go('s', unix.srv.mem.buffer, 0, unix.srv.heapTop >>> 12); return o;
   };
+  //   clk:N：記下兩段各自前 N 次查虛擬時鐘的呼叫者，報告次數差異與第一個不同處的前後。兩段走岔時，先看是誰多查了時間。
+  const clkIds = new Map(), clkNames = [], clkSeq = { A: [], B: [] };
+  if (STATE && STATE.clk) {
+    Error.stackTraceLimit = 14;
+    globalThis.__wineClkLog = () => {
+      const q = stateInfo && !stateInfo.done && clkSeq[stateInfo.phase]; if (!q || q.length >= STATE.clk) return;
+      const k = new Error().stack.split('\n').slice(3, 9).map((l) => l.replace(/^\s*at /, '').replace(/\(?[^ (]*[\\/]([^\\/]+)\)?$/, '$1')).join(' < ');
+      let id = clkIds.get(k); if (id === undefined) { clkIds.set(k, id = clkNames.length); clkNames.push(k); } q.push(id);
+    };
+  }
+  //   disp:N：記下兩段各自前 N 次分派（位址、剩餘額度、是否翻譯碼、已翻譯數），報告第一個不同處的前後。
+  const edOne = (cpu) => Object.defineProperty(cpu, '_edPrev', { get() { return undefined; }, set() { }, configurable: true });   // 借用 entryDiag 掛鉤時，只留「這次分派」那一次呼叫
+  const dp = { A: null, B: null }, dpHook = (cpu) => {
+    let cur = null, at2 = 0; const N = STATE.disp, mk = () => ({ n: 0, eip: new Uint32Array(N), fuel: new Int32Array(N), jit: new Uint8Array(N), comp: new Uint32Array(N) });
+    const rec = { exec: 0, get n() { return 0; }, set n(v) { }, get jit() { return 0; }, set jit(v) { if (cur && at2 >= 0) cur.jit[at2] = 1; } };
+    edOne(cpu); cpu.entryDiag = { set() { }, get(e) {
+
+      cur = stateInfo && !stateInfo.done ? dp[stateInfo.phase] || (dp[stateInfo.phase] = mk()) : null; at2 = -1;
+      if (cur && cur.n < N) { at2 = cur.n++; cur.eip[at2] = e; cur.fuel[at2] = cpu.S[14]; cur.comp[at2] = cpu.stats.compiled; } return rec;
+    } };
+  };
+  const dpReport = () => {
+    const { A, B } = dp, m = Math.min(A.n, B.n), ca = A.comp[0], cb = B.comp[0]; let i = 0; while (i < m && A.eip[i] === B.eip[i] && A.fuel[i] === B.fuel[i] && A.jit[i] === B.jit[i]) i++;
+    const near = (q, c) => { const o = []; for (let k = Math.max(0, i - 8); k < Math.min(q.n, i + 6); k++) o.push(q.eip[k].toString(16) + ' 額度' + q.fuel[k] + (q.jit[k] ? ' 翻譯' : ' 直譯') + ' 已翻' + (q.comp[k] - c)); return o; };
+    let same = 0; for (let k = 0; k < i; k++) if (A.eip[k] === A.eip[i]) same++; return { nA: A.n, nB: B.n, first: i, seenBefore: same, A: near(A, ca), B: near(B, cb) };
+  };
+  const clkReport = () => {
+    const { A, B } = clkSeq, n = {}; for (const x of A) n[x] = (n[x] || 0) + 1; for (const x of B) n[x] = (n[x] || 0) - 1;
+    let i = 0; while (i < A.length && A[i] === B[i]) i++; const near = (q) => q.slice(Math.max(0, i - 6), i + 10).map((x) => clkNames[x]);
+    return { lenA: A.length, lenB: B.length, first: i, more: Object.entries(n).filter((e) => e[1]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 12).map(([k, v]) => v + '  ' + clkNames[k]), A: near(A), B: near(B) };
+  };
+  //   play:N（配 load）：讀檔後改回真實時鐘跑 N 秒就結束，不比對。long:M：這段期間最外層切片超過 M 毫秒的都記下來，拆成翻譯、系統呼叫、
+  //   區塊第一次執行、其餘執行，並列出單次分派超過 4 毫秒的位址（含串接的後繼區塊）。從書籤查「頓一下」用。
+  const LS = { on: false, cur: null, all: [], n: 0, t: 0, last: 0, lastEip: 0, lastF: null, lastFirst: false, compile: 0, seen: new WeakSet(), hist: { 5: 0, 10: 0, 20: 0, 50: 0, 100: 0 } };
+  const lsMark = (cpu, e) => {   // 每次分派：把上一次分派到現在的時間記到它頭上
+    const t = performance.now(), c = LS.cur; if (c) {
+      const d = t - LS.t, comp = LS.compile - c.c1, sys = sysMs - c.s1, own = d - comp - sys; c.disp++;
+      if (LS.lastF) { if (LS.lastFirst) { c.first += own; c.firstN++; } else c.exec += own; } else c.interp += own;
+      if (d > 4 && c.big.length < 40) c.big.push([LS.lastEip.toString(16), +d.toFixed(1), '翻譯' + comp.toFixed(1), '系統' + sys.toFixed(1), (LS.lastF ? '翻譯碼' + (LS.lastFirst ? '首次' : '') : '直譯') + own.toFixed(1), e.toString(16)].join(' '));
+      c.c1 = LS.compile; c.s1 = sysMs;
+    }
+    const f = cpu.blocks.get(e) || null; LS.t = t; LS.lastEip = e >>> 0; LS.lastF = f; LS.lastFirst = !!f && !LS.seen.has(f); if (LS.lastFirst) LS.seen.add(f);
+  };
+  const lsHook = (cpu) => {
+    const rec = { exec: 0, n: 0, jit: 0 }; const tc = cpu.tryCompile; edOne(cpu);
+    cpu.tryCompile = function (...a) { const t = performance.now(); try { return tc.apply(this, a); } finally { LS.compile += performance.now() - t; } };
+    cpu.entryDiag = { set() { }, get(e) { lsMark(cpu, e); return rec; } };
+    LS.on = true; LS.t0 = at(); stateInfo = { done: true };
+  };
+  const lsBegin = (cpu, eip) => { LS.cur = { at: +(at() - LS.t0).toFixed(3), from: eip >>> 0, c1: LS.compile, s1: sysMs, c0: LS.compile, s0: sysMs, first: 0, firstN: 0, exec: 0, interp: 0, disp: 0, big: [], n0: cpu.stats.compiled, j0: cpu.stats.jitCalls, i0: cpu.stats.interp, k0: cpu.S[31] }; LS.t = performance.now(); LS.lastF = null; LS.lastEip = eip >>> 0; LS.b = LS.t; };
+  const lsEnd = (cpu, eip) => {
+    const ms = performance.now() - LS.b, c = LS.cur; lsMark(cpu, eip); LS.cur = null; LS.n++; for (const k in LS.hist) if (ms >= +k) LS.hist[k]++;
+    if (ms >= (STATE.long || 20)) LS.all.push({ at: c.at, ms: +ms.toFixed(1), from: c.from.toString(16), to: (eip >>> 0).toString(16), compile: +(LS.compile - c.c0).toFixed(1), nCompile: cpu.stats.compiled - c.n0, sys: +(sysMs - c.s0).toFixed(1), first: +c.first.toFixed(1), firstN: c.firstN, exec: +c.exec.toFixed(1), interp: +c.interp.toFixed(1), disp: c.disp, jitCalls: cpu.stats.jitCalls - c.j0, interpN: cpu.stats.interp - c.i0, jitInstr: cpu.countJitInstr ? (cpu.S[31] - c.k0) >>> 0 : undefined, big: c.big });
+    if (at() - LS.t0 > STATE.play) {
+      const sum = {}; for (const x of LS.all) for (const k of ['ms', 'compile', 'sys', 'first', 'exec', 'interp']) sum[k] = +((sum[k] || 0) + x[k]).toFixed(1);
+      console.error('LONG ' + JSON.stringify({ sec: STATE.play, slices: LS.n, atLeastMs: LS.hist, count: LS.all.length, sum })); for (const x of LS.all) console.error('LS ' + JSON.stringify(x)); cpu.entryDiag = null; finish('play');
+    }
+  };
   const stTick = (cpu, r) => {
+    if (STATE.play) {
+      if (LS.on || !cpu.saveState || at() < (STATE.from || 0) || cpu.saveReady()) return r;
+      const eip = cpu.saveState.load(cpu, cpu.saveState.fromBytes(new Uint8Array(fs.readFileSync(STATE.load)))); if (globalThis.__wineVclock) globalThis.__wineVclock.real(); lsHook(cpu); return Object.assign({}, r, { eip });
+    }
     if (STATE.mark && !stTick.marked && cpu.saveState && at() >= STATE.mark.from && !cpu.saveReady() && !cpu.saveState.blocked(cpu)) {   // 途中多存一份書籤，存完照原來的時鐘接著跑
       stTick.marked = true; const V = globalThis.__wineVclock, v = V && V.get(); if (V) V.start();
       const b = cpu.saveState.toBytes(cpu.saveState.save(cpu, r.eip)); if (V && !v[3]) V.set(v); fs.writeFileSync(STATE.mark.save, b);
@@ -147,6 +209,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
       if (!stLoaded) { stLoaded = true; stFrames = []; return Object.assign({}, r, { eip: cpu.saveState.load(cpu, cpu.saveState.fromBytes(new Uint8Array(fs.readFileSync(STATE.load)))) }); }
       if (stFrames && stFrames.length < STATE.again) return r; stFrames = null;
     }
+    if (STATE.disp && !cpu.entryDiag && !dp.A) dpHook(cpu);
     if (!cpu.saveState || (stateInfo && stateInfo.done) || at() < (STATE.from || 0) || cpu.saveReady()) return r;
     const SS = cpu.saveState, unix = cpu.wineHost(), T = () => performance.now();
     if (!stateInfo) {
@@ -182,6 +245,8 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     Object.assign(stateInfo, { done: true, framesA: a.frames.length, framesB: b.frames.length, distinct: new Set(a.frames).size, matchAny: b.frames.filter((x) => a.frames.includes(x)).length, around: k < a.frames.length ? [a.frames.slice(k, k + 4), b.frames.slice(k, k + 4)] : undefined, sameFrames: k, slicesA: a.slices, slicesB: b.slices, sameState: a.digest === b.digest, sameEip: a.eip === b.eip, ok: k === a.frames.length && k === b.frames.length && a.digest === b.digest });
     if (a.pages) { const d = [...new Set([...Object.keys(a.pages), ...Object.keys(b.pages)])].filter((p) => a.pages[p] !== b.pages[p]); stateInfo.diffPages = d.length; stateInfo.diffPageList = d.slice(0, 60).join(' '); }
     if (STATE.dump) stateInfo.cmp = stCmp();
+    if (STATE.disp) { cpu.entryDiag = null; stateInfo.done = true; } if (STATE.disp) console.error('DISP ' + JSON.stringify(dpReport(), null, 1));
+    if (STATE.clk) console.error('CLK ' + JSON.stringify(clkReport(), null, 1));
     delete stateInfo.expect; console.error('STATE ' + JSON.stringify(stateInfo)); if (STATE.end !== false) finish('state'); return r;
   };
   // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
@@ -557,6 +622,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         sliceDepth--;
       };
       let r, ended = null;
+      if (outer && LS.on) lsBegin(cpu, eip);
       try { r = rs(eip, budget); }
       catch (e) {
         // 牆鐘截止：客體卡在等待伺服端回覆。記錄卡住的現場（eip、返回位址鏈、等待中的請求名稱）後收尾
@@ -565,6 +631,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         else { leaveSlice(); throw e; }
       }
       leaveSlice();
+      if (outer && LS.cur && r) lsEnd(cpu, r.eip);
       // 存檔、錄製都從主迴圈的停點進來（cpu.stopPoint，m0_run.js）；舊執行包沒有它，就照舊在最外層切片返回時
       if ((savePts || STATE || REC) && outer && r && !ended) {
         if ('stopPoint' in cpu) { if (!cpu.stopPoint) cpu.stopPoint = (ev) => toolTick(cpu, { eip: ev, reason: "budget" }).eip; }
@@ -795,11 +862,12 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
     const vstep = +(process.env.SAMPLER_VCLOCK || 0);
     if (vstep > 0) {
       // SAMPLER_VCLOCK_LATE=1：先走真時鐘，直到存檔或讀檔那一刻（__wineVclock.start／set）才換成虛擬時鐘並接續當下的讀數。長遊戲要照真實速度跑到場景時用
-      let vt = 1000, off = 1.7e12, on = !process.env.SAMPLER_VCLOCK_LATE; const rp = performance, tick = () => (on ? (vt += vstep) : rp.now());
+      let shP = 0, shD = 0, vt = 1000, off = 1.7e12, on = !process.env.SAMPLER_VCLOCK_LATE; const rp = performance, tick = () => { if (!on) return rp.now() + shP; if (globalThis.__wineClkLog) globalThis.__wineClkLog(vt); return vt += vstep; };
       // 亂數也改成有種子的，和時鐘一起存讀（savestate.js）：同樣輸入就有同樣結果
       let seed = 0x2545f491; Math.random = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
-      globalThis.__wineVclock = { get: () => [vt, seed, off, on], set: ([a, b, c, d]) => { vt = a; seed = b; off = c; on = d; }, start() { if (!on) { vt = rp.now(); off = Math.round(Date.now() - vt); on = true; } } };
-      const VDate = class extends Date { constructor(...a) { if (a.length || !on) super(...a); else super(Math.floor(vt + off)); } static now() { return on ? Math.floor(tick() + off) : Date.now(); } };
+      globalThis.__wineVclock = { get: () => [vt, seed, off, on], set: ([a, b, c, d]) => { vt = a; seed = b; off = c; on = d; }, start() { if (!on) { vt = rp.now() + shP; off = Math.round(Date.now() + shD - vt); on = true; } },
+        real() { if (on) { shP = vt - rp.now(); shD = Math.round(vt + off - Date.now()); on = false; } } };   // 從虛擬時鐘現在的讀數接著用真實速度走
+      const VDate = class extends Date { constructor(...a) { if (a.length) super(...a); else super(on ? Math.floor(vt + off) : Date.now() + shD); } static now() { return on ? Math.floor(tick() + off) : Date.now() + shD; } };
       const vperf = { now: tick, timeOrigin: 1.7e12 };
       vm.runInThisContext('(function(Date,performance){' + fs.readFileSync(workerJs, 'utf8') + '\n})')(VDate, vperf);
     } else if (process.env.SAMPLER_SLOWCLOCK) {
