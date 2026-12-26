@@ -124,7 +124,7 @@
     class PrivateStore {
         constructor(o) { this.T = o.T; this.Fap = o.Fap; this.resolveFap = o.resolveFap; this.nav = o.nav || (typeof navigator !== 'undefined' ? navigator : {}); this.kind = null; this.label = null; this.reasons = []; this.work = null; this.locks = new Map(); }
         describe() { return KINDS[this.kind] + (this.label ? '：' + this.label : ''); }
-        async _root(part) { return (await (await this.nav.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); }
+        async _root(part) { if (part === STATES) return (await this.nav.storage.getDirectory()).getDirectoryHandle(STATES, { create: true }); return (await (await this.nav.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); }
         /** 開一個分區：port＝true 給 Wine 的工作執行緒用（MountPort），否則給頁面用（同步後端） */
         async _open(kind, label, part, port) {
             const T = this.T; if (kind === 'fap') {
@@ -146,10 +146,10 @@
         close() { if (this.work) this.work.be.close(); this.work = null; }
         /** Wine 的 C 槽。同時只有一個能寫：拿不到鎖就 writable=false（讀得到、變更只留在記憶體） */
         async openC() { if (this.kind === 'memory') return null; const release = await this.lock('c'); try { const port = await this._open(this.kind, this.label, 'c', true); const close = port.close.bind(port); port.writable = !!release; port.close = () => { close(); if (release) release(); }; return port; } catch (e) { if (release) release(); throw e; } }
-        /** 狀態存檔的分區（<程式指紋>/<存檔名>.wsave、.json、.jpg）。檔名各自不同，不用鎖；重置、匯出入、搬移都不碰它，只有「管理」裡的刪除會刪 */
-        async openStates() { if (this.kind === 'memory') return null; const port = await this._open(this.kind, this.label, STATES, true); port.writable = true; return port; }
-        /** 開一個分區來整理（列大小、清除、匯出入）；c 分區要先拿到鎖 */
-        async part(part, fn) { if (this.kind === 'memory') return null; if (part === STATES) { const be = await this._open(this.kind, this.label, part); try { return await fn(new this.Fap.FapMountFs(be, { label: part, writable: true })); } finally { be.close(); } } if (part === 'work') { this.work.newEpoch(); return fn(this.work); } const release = await this.lock('c'); if (!release) throw err('EBUSY', '有 Windows 程式正在執行，請先結束它'); let be = null; try { be = await this._open(this.kind, this.label, 'c'); return await fn(new this.Fap.FapMountFs(be, { label: 'c', writable: true })); } finally { if (be) be.close(); release(); } }
+        /** 開一個分區來整理（列大小、清除、匯出入）；c 分區要先拿到鎖。
+         *  狀態存檔（wine-states/<程式指紋>/<存檔名>.wsave、.json 由執行器寫，見 wine-native/state_slots.js）一律在 OPFS 最上層，和終端機檔案放在哪裡無關；
+         *  檔名各自不同，不用鎖。重置、匯出入、搬移都不碰它，只有「管理」與 winestate rm 會刪 */
+        async part(part, fn) { if (part === STATES) { if (!(this.nav.storage && this.nav.storage.getDirectory)) throw new Error('這個瀏覽器不能存放狀態存檔'); const be = await this._open('opfs', null, part); try { return await fn(new this.Fap.FapMountFs(be, { label: part, writable: true })); } finally { be.close(); } } if (this.kind === 'memory') return null; if (part === 'work') { this.work.newEpoch(); return fn(this.work); } const release = await this.lock('c'); if (!release) throw err('EBUSY', '有 Windows 程式正在執行，請先結束它'); let be = null; try { be = await this._open(this.kind, this.label, 'c'); return await fn(new this.Fap.FapMountFs(be, { label: 'c', writable: true })); } finally { if (be) be.close(); release(); } }
         /** 回傳釋放函式，拿不到回 null；跨分頁用 Web Locks，沒有就只管這個頁面。釋放要一點時間才生效，所以剛放開就再拿時多試幾次 */
         async lock(part) { for (let i = 0; ; i++) { const l = await this._lock(part); if (l || i >= 5) return l; await new Promise((ok) => setTimeout(ok, 40)); } }
         async _lock(part) {

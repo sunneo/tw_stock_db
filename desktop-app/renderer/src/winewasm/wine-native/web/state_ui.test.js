@@ -19,18 +19,20 @@ const norm = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').split(';').map((x) => x.r
   put('a', { time: 1000, program: 'G.exe', format: 1, pack: 'p', exe: 'e', bytes: 10 }, 10); put('b', { time: 3000, format: 1, pack: 'p', exe: 'e', bytes: 99 }, 10); put('c', '壞掉', 5); put('d', { time: '2026-12-26T00:00:00Z', format: 2, pack: 'p', exe: 'e' }, 7); be._put('/abc/e.json', new TextEncoder().encode('{"time":5}')); be._put('/abc/f.wsave', new Uint8Array(3)); be._put('/other/z.wsave', new Uint8Array(3)); be._put('/other/z.json', new TextEncoder().encode('{}'));
   let l = await store.list(ready); assert.deepStrictEqual(l.map((x) => x.name), ['d', 'b', 'a', 'e', 'c'], '新的在前；沒有說明檔的不列');
   const why = (n) => S.whyNot(l.find((x) => x.name === n), ready.compat); assert.strictEqual(why('a'), ''); assert(/沒有寫完整/.test(why('b'))); assert(/讀不出來/.test(why('c'))); assert(/別的版本/.test(why('d'))); assert(/不見了/.test(why('e'))); assert(/遊戲程式/.test(S.whyNot(l.find((x) => x.name === 'a'), { exe: 'x' })));
-  assert.strictEqual(await store.thumb(ready, 'a', new Uint8Array([255, 216, 1])), true); assert.strictEqual(await store.thumb(ready, 'a', new Uint8Array([255, 216])), true, '同名重存會換掉'); assert.strictEqual(await store.thumb(ready, '沒有', new Uint8Array(2)), false); assert.strictEqual(await store.thumb(ready, 'nope', new Uint8Array(2)), false, '存檔不在就不留縮圖');
+  assert.strictEqual(await store.attach(ready, 'a', { '.jpg': new Uint8Array([255, 216, 1]), '.start': new TextEncoder().encode('{"path":"/work/G.exe","args":"-w","cwd":"/work"}') }), true); assert.strictEqual(await store.attach(ready, 'a', { '.jpg': new Uint8Array([255, 216]) }), true, '同名重存會換掉'); assert(!be.files.has('/abc/a.start'), '沒給的舊附屬檔要刪掉'); assert.strictEqual(await store.attach(ready, '沒有', {}), false); assert.strictEqual(await store.attach(ready, 'nope', { '.jpg': new Uint8Array(2) }), false, '存檔不在就不留縮圖');
   l = await store.list(ready); assert.deepStrictEqual([...l.find((x) => x.name === 'a').thumb], [255, 216]);
+  assert.deepStrictEqual((await store.list()).map((x) => x.dir + '/' + x.name).filter((x) => /z|a$/.test(x)).sort(), ['abc/a', 'other/z'], '不指定程式＝全部'); assert.strictEqual((await store.list({ dir: 'wine-states/abc' })).length, 5, '執行器給的資料夾帶 wine-states/');
+  for (const n of ['魔王 前-1', 'a.b', '..a']) assert.strictEqual(S.nameErr(n), ''); for (const n of ['', '.', '..', 'a/b', 'a\\b', 'a:b', 'x'.repeat(81), 'a\n', undefined]) assert(S.nameErr(n), String(n));
   await store.remove(ready, ['a', '../other/z', 'c']); assert(!['a', 'c'].some((n) => ['.wsave', '.json', '.jpg'].some((x) => be.files.has('/abc/' + n + x)))); assert(be.files.has('/other/z.wsave') && be.files.has('/abc/d.wsave'), '只刪指定的，不能跑到別的資料夾');
   for (const dir of ['..', '../x', 'a/b', '', undefined, '.x']) await assert.rejects(store.list({ dir }), /資料夾/);
 
   // 重置、匯出入、搬移都不碰狀態存檔
   const parts = { work: new MemoryBackend({}), c: new MemoryBackend({ '/a.txt': 'x' }), 'wine-states': new MemoryBackend({ '/abc/s.wsave': 'keep' }) };
   for (const p of Object.values(parts)) p.close = () => {};
-  const pv = new P.PrivateStore({ T: {}, Fap: require('../../../terminal/fapfs_core.js'), nav: {} }); pv.kind = 'opfs'; pv.work = new FapMountFs(parts.work, { label: 'work', writable: true }); pv._open = async (k, lb, part) => parts[part];
+  const pv = new P.PrivateStore({ T: {}, Fap: require('../../../terminal/fapfs_core.js'), nav: { storage: { getDirectory() {} } } }); pv.kind = 'opfs'; pv.work = new FapMountFs(parts.work, { label: 'work', writable: true }); pv._open = async (k, lb, part) => parts[part];
   await pv.wipe('c'); await pv.wipe('work'); assert(!parts.c.files.has('/a.txt') && parts['wine-states'].files.has('/abc/s.wsave')); assert(!Buffer.from(await pv.exportTar()).includes('s.wsave'));
   const release = await pv.lock('c'); assert.strictEqual(await pv.part(P.STATES, (f) => f.statSync('/abc/s.wsave').size), 4, '遊戲執行中（C 槽鎖住）也能管理存檔'); release();
-  assert.strictEqual((await pv.openStates()).writable, true); pv.kind = 'memory'; assert.strictEqual(await pv.openStates(), null, '只有記憶體時沒有狀態存檔');
+  pv.kind = 'memory'; assert.strictEqual(await pv.part(P.STATES, (f) => f.statSync('/abc/s.wsave').size), 4, '終端機檔案只在記憶體時照樣能管理'); pv.nav = {}; await assert.rejects(async () => pv.part(P.STATES, () => 1), /不能存放/, '沒有 OPFS 就說明');
   assert(/^20261226-210409$/.test(S.stamp(new Date(2026, 11, 26, 21, 4, 9)))); assert.strictEqual(S.size(34e6), '32.4 MB'); assert.strictEqual(S.size(3), '1 KB');
   console.log('state_ui：全部通過');
 })().catch((e) => { console.error(e); process.exit(1); });
