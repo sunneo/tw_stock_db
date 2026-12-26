@@ -155194,6 +155194,7 @@ ${sourceTool.handlerScript}
     // handle.requestPermission()的地方，必須是使用者親自點擊觸發（見
     // FileAccessPointStore類別上方的說明）。
     async _renderFapList() {
+        if (this._fapState) this._fapState.at = 0;   // 剛新增、改名或移除：終端機下次用到 /mnt 就重讀清單
         // tw_stock_db客製: 2026-09-17使用者要求——/fap-list /fap-read /fap-find
         // 這三個斜線指令的ref參數自動完成候選值要跟著FAP清單異動（新增/
         // 移除/重新命名/重新授權）即時更新，見_syncFapSlashCommandArgChoices
@@ -157085,7 +157086,8 @@ ${sourceTool.handlerScript}
     _fapWarm() {
         const st = this._fapState;
         if (st && (!st.ready || Date.now() - st.at < 60000)) return st.promise;
-        const ns = { ready: false, points: [], error: null, ms: null, at: Date.now(), timing: null };
+        // 重讀期間先沿用上一份清單：否則超過 60 秒後新開的終端機會拿到空清單，/mnt 看起來是空的
+        const ns = { ready: !!(st && st.ready && !st.error), points: st && st.ready ? st.points : [], error: null, ms: null, at: Date.now(), timing: null };
         const t0 = Date.now();
         ns.promise = this._listAllFapAccessPoints().then((p) => { ns.points = p; ns.ready = true; ns.ms = Date.now() - t0; ns.timing = this._fapTiming || null; return p; },
             (e) => { ns.error = String((e && e.message) || e); ns.ready = true; ns.ms = Date.now() - t0; return []; });
@@ -157214,22 +157216,34 @@ ${sourceTool.handlerScript}
         };
         return this._terminalVfs;
     }
+    // 等掛載清單讀完並補進 /mnt。讀取失敗要說出來並保留「還沒讀到」，下次再試；不能當成沒有授權資料夾。
+    async _terminalAwaitFapList(session, fsStore) {
+        session._stage = '讀取掛載清單（IndexedDB，存取 /mnt 才等）';
+        const warn = setTimeout(() => { if (session.term) session.term.write('\x1b[33m仍在讀取掛載清單（IndexedDB 較慢）…可按 Ctrl-C 取消\x1b[0m\r\n'); }, 3000);
+        let pts; try { pts = await this._fapWarm(); } finally { clearTimeout(warn); }
+        const err = this._fapState && this._fapState.error;
+        if (err) { this._fapState = null; if (session.term) session.term.write('\x1b[33m讀不到授權資料夾清單，/mnt 可能不完整：' + err + '\x1b[0m\r\n'); return; }
+        session._fapPending = false;
+        this._terminalAddFapDirs(session, fsStore, pts);
+    }
+    // 把授權資料夾放進 /mnt。記憶體檔案系統不會自動建上層資料夾，要先 mkdir；真的看得到才記進 fapLabels，否則下次再補。
+    _terminalAddFapDirs(session, fsStore, points) {
+        const labels = session.fapLabels = session.fapLabels || [];
+        for (const p of (points || [])) {
+            if (labels.includes(p.label)) continue;
+            const dir = `/mnt/${p.label}`;
+            try { fsStore.mkdirSync(dir, { uid: 0, gid: 0, mode: 0o755 }); } catch (_) { /* 已經有了 */ }
+            try { fsStore.statSync(dir); } catch (_) { continue; }
+            labels.push(p.label);
+        }
+    }
     // 這次要用的檔案系統（同時設定 session._stage，讓卡住時 diag 與看門狗訊息能指出階段）：
     // 已有 session.fsStore 就直接用；路徑不碰 /mnt 就用虛擬目錄（不等任何載入）；碰到 /mnt 才依序：載入 JS 模組（下載進度顯示在終端機）→ 開啟儲存 → 讀掛載清單與檔案。
     async _terminalFsView(session, paths) {
         const abs = paths.map((p) => this._terminalResolvePath(session.cwd, p || '.'));
         const needsMnt = abs.some((a) => a === '/mnt' || a.startsWith('/mnt/'));
         if (needsMnt && session.fsStore && session._fapPending) {
-            session._stage = '讀取掛載清單（IndexedDB，存取 /mnt 才等）';
-            const warn = setTimeout(() => { if (session.term) session.term.write('\x1b[33m仍在讀取掛載清單（IndexedDB 較慢）…可按 Ctrl-C 取消\x1b[0m\r\n'); }, 3000);
-            const pts = await this._fapWarm();
-            clearTimeout(warn);
-            session._fapPending = false;
-            for (const p of (pts || [])) {
-                if (session.fapLabels.includes(p.label)) continue;
-                session.fapLabels.push(p.label);
-                try { this._writeBytesToTerminalFs(session.fsStore, `/mnt/${p.label}/.keep`, new Uint8Array(0)); } catch (_) { /* 掛載目錄寫不進去就只影響 ls /mnt */ }
-            }
+            await this._terminalAwaitFapList(session, session.fsStore);
         }
         if (session.fsStore) {
             if (needsMnt) { session._stage = '掛載資料夾（讀取檔案）'; await this._hydrateReferencedFapMounts(session, session.fsStore, abs.join(' ')); }
@@ -159856,7 +159870,7 @@ ${sourceTool.handlerScript}
             session._stage = '掛載清單（記憶體快取）';
             try {
                 this._fapWarm();
-                const ready = this._fapState && this._fapState.ready ? this._fapState.points : null;
+                const ready = this._fapState && this._fapState.ready && !this._fapState.error ? this._fapState.points : null;
                 session._fapPending = ready === null;   // 還沒讀到：這次先用空清單，存取 /mnt 時才等
                 for (const p of (ready || [])) {
                     session.fapLabels.push(p.label);
@@ -160283,6 +160297,8 @@ ${sourceTool.handlerScript}
     // 拉最新內容（有節流，資料夾很大時自動放慢，避免每個指令都掃一次）。相對路徑（cd mnt; cd label; ls）也
     // 會以cwd解析成絕對路徑判斷，不再只認「/mnt/…」這種寫法。
     async _hydrateReferencedFapMounts(session, fsStore, text) {
+        // 清單還沒讀到、又真的要用 /mnt：等它（第一次就 ls /mnt、或 ls -la /mnt 走 shell 的路徑）
+        if (session._fapPending && /(^|[\s"'=:])\/mnt(\/|[\s"';|&)]|$)/.test(String(text || '') + ' ' + (session.cwd || '/'))) await this._terminalAwaitFapList(session, fsStore);
         await this._refreshTerminalFapLabels(session, fsStore);
         if (!session.fapLabels || !session.fapLabels.length) return;
         const candidates = [String(text || '')];
@@ -160315,17 +160331,10 @@ ${sourceTool.handlerScript}
         // tw_stock_db客製: 2026-11-20 指令路徑不等 IndexedDB：只用背景快取（_fapWarm），快取還沒好就本次不更新。
         this._fapWarm();
         const points = this._fapState && this._fapState.ready ? this._fapState.points : [];
-        const known = new Set(session.fapLabels || []);
         // tw_stock_db客製: 2026-09-23同_ensureTerminalFsStore的修正——不再
         // 篩permission，失去授權的FAP也要出現在/mnt，cd進去時
         // _hydrateFapMount會自動跳授權對話框。
-        for (const p of points) {
-            if (!known.has(p.label)) {
-                (session.fapLabels = session.fapLabels || []).push(p.label);
-                try { fsStore.mkdirSync(`/mnt/${p.label}`, { uid: 0, gid: 0, mode: 0o755 }); } catch (_) {}
-                try { this._writeBytesToTerminalFs(fsStore, `/mnt/${p.label}/.keep`, new Uint8Array(0)); } catch (_) {}
-            }
-        }
+        this._terminalAddFapDirs(session, fsStore, points);
     }
 
     // sync：雙向。`sync`＝先pull再push所有已讀取過的掛載；`sync <label>`只處理一個；

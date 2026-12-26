@@ -141,9 +141,9 @@ function notFoundError(p) {
 
 // ---------------------------------------------------------------------
 // 2. ElectronFapStore：duck-type FileAccessPointStore（floating-assistant.js
-//    內建class，只透過add/getAll/get/rename/delete這5個方法被其餘程式碼
+//    內建class，只透過add/getAll/get/rename/setRealPathHint/delete這6個方法被其餘程式碼
 //    使用，見_resolveFapAccessPoint/_renderFapList/「+新增資料夾」按鈕
-//    handler——整個FAP系統除了這5個方法完全沒有直接碰過IndexedDB實作細節，
+//    handler——整個FAP系統除了這6個方法完全沒有直接碰過IndexedDB實作細節，
 //    這裡直接整組換成走IPC的版本）。
 // ---------------------------------------------------------------------
 class ElectronFapStore {
@@ -153,6 +153,7 @@ class ElectronFapStore {
       id: r.id,
       label: r.label,
       addedAt: r.addedAt,
+      realPathHint: r.rootPath || "", // 桌面版本來就知道真實路徑，不必使用者自己填
       handle: new ElectronDirectHandle({ rootId: r.id, relPath: "", name: r.label }),
     }));
   }
@@ -171,6 +172,13 @@ class ElectronFapStore {
     throw new Error("ElectronFapStore.add() 需要一個由showDirectoryPicker()產生的handle");
   }
   async rename(id, label) { return window.desktopAPI.roots.rename(id, label); }
+  // 「編輯路徑」按鈕會呼叫。桌面版的路徑就是當初選的資料夾，不能只改文字；要換位置得重新加入。
+  async setRealPathHint(id, hint) {
+    const rec = await this.get(id);
+    if (!rec) return false;
+    if (String(hint || "").trim() !== rec.realPathHint) alert("桌面版的路徑由選取的資料夾決定，不能直接修改。\n目前是：" + rec.realPathHint + "\n要換成別的資料夾，請移除這一筆後重新加入。");
+    return false;
+  }
   async delete(id) { return window.desktopAPI.roots.remove(id); }
 }
 
