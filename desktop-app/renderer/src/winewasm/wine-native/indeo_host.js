@@ -40,10 +40,11 @@ const good = (b) => !!b && b.length === ASSET.size && sha256Hex(b) === ASSET.sha
 function createIndeoSource(opts = {}) {
   // opts.url：使用者自己編的解碼器（終端機 export WINE_INDEO_URL=網址）；LGPL 要求能換成修改過的版本，所以不比對檢查碼、也不進快取
   const custom = opts.url || '', url = custom || (opts.base || DEFAULT_BASE) + ASSET.file, ok = (b) => !!custom || good(b);
-  let mod = null, failed = null;
+  let mod = null, failed = null; const id = custom || (opts.bytes ? sha256Hex(opts.bytes) : ASSET.sha256);
   const accept = (b) => { mod = new WebAssembly.Module(b); return mod; };
   const store = async (b) => { try { await (await caches.open(CACHE_NAME)).put(url, new Response(b)); } catch (_) { /* 沒有快取空間就每次下載 */ } };
   return {
+    id,   // 即時存檔用：解碼器的狀態只能給同一份 wasm 讀回
     async preload() {
       if (opts.bytes || custom || mod) return;
       try { const hit = typeof caches !== 'undefined' && await (await caches.open(CACHE_NAME)).match(url); if (hit) { const b = new Uint8Array(await hit.arrayBuffer()); if (good(b)) accept(b); } } catch (_) { /* 讀不到快取，用到時再下載 */ }
@@ -74,10 +75,13 @@ function isKeyFrame(fcc, b) {
 }
 
 /** 單一解碼器（只包 wasm 介面，不管快取）。 */
-function createIndeoDecoder(mod, fcc, w, h) {
+function createIndeoDecoder(mod, fcc, w, h, saved) {
   const codec = CODEC[String(fcc).toLowerCase()];
   if (!codec) throw new Error('不支援的影片格式 ' + fcc);
-  const x = new WebAssembly.Instance(mod, {}).exports, d = x.iv_open(codec, w, h);
+  const x = new WebAssembly.Instance(mod, {}).exports; let d;
+  if (saved) {   // 即時存檔：每個解碼器各有一份執行個體，兩次呼叫之間的狀態全在線性記憶體裡
+    const n = saved.mem.length - x.memory.buffer.byteLength; if (n > 0) x.memory.grow(n / 65536); new Uint8Array(x.memory.buffer).set(saved.mem); d = saved.d;
+  } else d = x.iv_open(codec, w, h);
   if (!d) throw new Error('解碼器開啟失敗（' + fcc + ' ' + w + 'x' + h + '）');
   return {
     decode(b) { const p = x.iv_input(d, b.length); if (!p) return -12; new Uint8Array(x.memory.buffer, p, b.length).set(b); return x.iv_decode(d, b.length); },
@@ -85,6 +89,7 @@ function createIndeoDecoder(mod, fcc, w, h) {
     size: () => [x.iv_width(d), x.iv_height(d)],
     /** bpp：15／16／24／32；bottomUp＝DIB 一般的由下往上。回傳 wasm 記憶體上的檢視（下次呼叫前有效）。 */
     convert(bpp, bottomUp) { const p = x.iv_convert(d, bpp, bottomUp ? 1 : 0); if (!p) return null; const [fw, fh] = [x.iv_width(d), x.iv_height(d)]; return new Uint8Array(x.memory.buffer, p, ((fw * (bpp === 15 ? 16 : bpp) / 8 + 3) & ~3) * fh); },
+    save: () => ({ d, mem: new Uint8Array(x.memory.buffer).slice() }),
     close() { x.iv_close(d); },
   };
 }
@@ -98,9 +103,11 @@ function chainHash(b, prev) {
 }
 
 /** 一支影片的解碼流程：快取命中就不碰解碼器，需要時才補解。 */
-function createIndeoStream(mod, fcc, w, h, stats, cacheBytes = FRAME_CACHE_BYTES) {
-  const dec = createIndeoDecoder(mod, fcc, w, h), cache = new Map(); let used = 0, id = null, pending = [], broken = true;
+function createIndeoStream(mod, fcc, w, h, stats, cacheBytes = FRAME_CACHE_BYTES, saved = null) {
+  const dec = createIndeoDecoder(mod, fcc, w, h, saved && saved.dec), cache = new Map(); let used = 0, id = null, pending = [], broken = true;
+  if (saved) { id = saved.id && [...saved.id]; pending = saved.pending.map((p) => p.slice()); broken = saved.broken; }
   return {
+    save: () => ({ fcc, w, h, id: id && [...id], pending: pending.map((p) => p.slice()), broken, dec: dec.save() }),   // 畫格快取不存，讀檔後要用再解
     /** 回傳 RGB 位元組（列寬 4 位元組對齊）；沒有可顯示的畫格回傳 null。 */
     frame(b, bpp, bottomUp) {
       if (isKeyFrame(fcc, b)) { pending = []; broken = false; id = null; }
@@ -155,13 +162,19 @@ function createIndeoHost(source, notify) {
       return undefined;
     };
   }
+  const saveState = () => (streams.size ? { source: source.id, next, streams: [...streams].map(([k, s]) => [k, s.save()]) } : null);
+  function loadState(d) {
+    for (const s of streams.values()) s.close(); streams.clear(); if (!d) return;
+    next = d.next; for (const [k, s] of d.streams) streams.set(k, createIndeoStream(source.get(), s.fcc, s.w, s.h, stats, undefined, s));
+  }
   function attach(cpu) {
-    (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'indeo', check: () => (streams.size ? '影片播放中' : null), save: () => null, load() { for (const s of streams.values()) s.close(); streams.clear(); } });
+    (cpu.saveParts || (cpu.saveParts = [])).push({ name: 'indeo', save: saveState, load: loadState,
+      ready(d) { if (!d) return; if (d.source !== source.id) throw new Error('這份存檔用的影片解碼器和現在的不同'); source.get(); } });
     install(cpu);
     const rs = cpu.runSlice && cpu.runSlice.bind(cpu);
     if (rs) cpu.runSlice = (eip, budget) => { install(cpu); return rs(eip, budget); };
   }
-  return { attach, install, call, stats };
+  return { attach, install, call, stats, saveState, loadState };
 }
 
 // 影像驅動登錄（Drivers32）：Wine 前綴這一段是空的。Indeo 指向自製驅動；其餘三個是資產包本來就有的 Wine 內建驅動（對應 wine.inf）。

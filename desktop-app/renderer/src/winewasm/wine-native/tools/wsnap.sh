@@ -24,7 +24,7 @@ case $g in
 if [ -n "$MAKE" ]; then
   KS=; ST=; SEC=0; case $spec in *:*) IFS=, read -ra L <<< "$spec";; *) L=("$spec:save");; esac
   for e in "${L[@]}"; do t=${e%%:*}; k=${e#*:}; case $k in save) ST="$ST,save@$t:$name";; save=*) ST="$ST,save@$t:${k#save=}";; *) KS="$KS,$e";; esac; SEC=$(python -I -c "import sys;print(max(float(sys.argv[1]),float(sys.argv[2])))" $SEC $t); done
-  [ -n "$ST" ] || { echo "腳本裡沒有 save"; exit 2; }; export STATE=${ST#,}; KEYS=${KS#,}; SEC=$(python -I -c "print(int(float('$SEC'))+20)"); SHOTS=
+  [ -n "$ST" ] || { echo "腳本裡沒有 save"; exit 2; }; export STATE=${ST#,}; KEYS=${KS#,}; SEC=$(python -I -c "print(int(float('$SEC'))+60)"); SHOTS=
 else export STATE=; SHOTS=$(python -I -c "s=float('$SEC');n=min(8,max(2,int(s)));print(','.join('%g'%round(s*(i+1)/n-0.2,1) for i in range(n)))"); fi
 LOAD=; [ -n "$FROM" ] && { LOAD=$BW/snap/$g/$FROM.wsave; [ -f "$LOAD" ] || { echo "沒有這個書籤：$LOAD"; exit 2; }; }
 # 受測的程式：預設是目前所在的版本庫，現場打包（只加錄製模組，其他和產品相同）
