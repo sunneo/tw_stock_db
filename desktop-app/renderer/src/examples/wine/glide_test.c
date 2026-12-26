@@ -83,6 +83,15 @@ void start(void){
   FNS(LOAD)
   hwnd=CreateWindowExA(0,"STATIC","GLIDE TEST",0x90000000,0,0,640,480,0,0,0,0);
   grGlideInit(); grSstSelect(0);
+  /* 0 顏色格式 RGBA（Diablo II 這樣開）：常數色與清除色照這個格式；頂點的 PARGB 固定是 ARGB */
+  ctx=grSstWinOpen(hwnd,7,0,2,0,2,1);
+  if(ctx){
+    grVertexLayout(0x01,0,1); grVertexLayout(0x03,8,1); grVertexLayout(0x30,12,1); grVertexLayout(0x40,16,1);
+    grBufferClear(0x203040ff,0,0xffff); check("rgba clear",5,5,0x20,0x30,0x40);
+    flat(); quad(20,20,40,40,0xffff4c4c,0,0,0,0); check("rgba vertex is argb",40,40,255,0x4c,0x4c);
+    grConstantColorValue(0x123456ff); grColorCombine(1,0,1,0,0); quad(80,20,40,40,0xffffffff,0,0,0,0); check("rgba constant",100,40,0x12,0x34,0x56);
+    grSstWinClose(ctx);
+  }
   ctx=grSstWinOpen(hwnd,7,0,0,0,2,1);
   if(!ctx){ puts_("FAIL grSstWinOpen (no host)\n"); ExitProcess(2); }
   puts_("renderer "); puts_(grGetString(0xa2)); puts_(" "); puts_(grGetString(0xa4)); puts_("\n");

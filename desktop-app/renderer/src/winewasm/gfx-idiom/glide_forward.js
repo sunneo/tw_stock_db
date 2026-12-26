@@ -511,7 +511,7 @@ function createGlideForward(glSource, opts) {
     }
     out[o] = nx; out[o + 1] = ny; out[o + 2] = z; out[o + 3] = w;
     let r = 255, g = 255, b = 255, a = 255;
-    if (L[7] >= 0) { const c = color4(u[p + L[7]]); r = c[0] * 255; g = c[1] * 255; b = c[2] * 255; a = c[3] * 255; }
+    if (L[7] >= 0) { const c = u[p + L[7]]; a = c >>> 24; r = (c >>> 16) & 255; g = (c >>> 8) & 255; b = c & 255; }   // PARGB 固定是 ARGB，不受 grSstWinOpen 的顏色格式影響（Diablo II 開 RGBA）
     if (L[6] >= 0) { r = f[p + L[6]]; g = f[p + L[6] + 1]; b = f[p + L[6] + 2]; }
     if (L[5] >= 0) a = f[p + L[5]];
     out[o + 4] = r / 255; out[o + 5] = g / 255; out[o + 6] = b / 255; out[o + 7] = a / 255;
