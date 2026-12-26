@@ -29,9 +29,9 @@
   #topbar .fa-msg-bell:focus { outline: none; }
   #topbar .fa-msg-bell:focus-visible { outline: 2px solid var(--fa-msg-acc, #2f81f7); outline-offset: 2px; }
   /* 標題列兩排按鈕統一成圓弧膠囊（2026-12-24 使用者要求）：同一高度、同一材質。
-     尺寸與顏色只在這裡改；通知鈕與助理標題列的元件自帶 inline 樣式，所以要用 !important 蓋過。 */
+     尺寸與顏色只在這裡改；Wine 視窗的「狀態存檔」也用（.fa-pill，見 state_ui.js）；通知鈕與助理標題列的元件自帶 inline 樣式，所以要用 !important 蓋過。 */
   :root { --fa-pill-h: 28px; }
-  #topbar button, #topbar .badge, #ai-rg-btn, #ai-offline-switch, #ai-btn-clear-chat, #ai-btn-config, #ai-btn-close, #ai-chatlist-toggle {
+  #topbar button, #topbar .badge, #ai-rg-btn, #ai-offline-switch, #ai-btn-clear-chat, #ai-btn-config, #ai-btn-close, #ai-chatlist-toggle, .fa-pill {
     height: var(--fa-pill-h) !important; box-sizing: border-box !important; border-radius: 999px !important;
     align-items: center; justify-content: center; line-height: 1 !important; vertical-align: middle;
     font-family: -apple-system, "SF Pro Text", "Segoe UI", "Microsoft JhengHei", sans-serif; font-size: 12px !important; font-weight: 500 !important;
@@ -57,7 +57,7 @@
   #ai-rg-btn, #ai-offline-switch { display: inline-flex !important; margin: 0 !important; padding: 0 12px !important; }
   #ai-btn-clear-chat, #ai-btn-config, #ai-btn-close, #ai-chatlist-toggle { display: inline-flex; width: var(--fa-pill-h); padding: 0 !important; margin: 0 !important; font-size: 14px !important; }
   /* 淺色主題：第二排底色是淺的，改用白底深字 */
-  html[data-theme="light"] :is(#ai-rg-btn, #ai-offline-switch, #ai-btn-clear-chat, #ai-btn-config, #ai-btn-close, #ai-chatlist-toggle) {
+  html[data-theme="light"] :is(#ai-rg-btn, #ai-offline-switch, #ai-btn-clear-chat, #ai-btn-config, #ai-btn-close, #ai-chatlist-toggle), .fa-pill[data-tone="light"] {
     color: #1f2328; border-color: rgba(0,0,0,.14) !important; background: linear-gradient(180deg, #ffffff, #eef0f3) !important;
     box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0,0,0,.12);
   }

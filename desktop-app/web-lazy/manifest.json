@@ -30,24 +30,24 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 2158039,
-   "md5": "cab76a40fa224e9886ca2996a45e4e47"
+   "size": 2169979,
+   "md5": "39adc1fb1373d439e8a128f593b939c9"
   },
   "wine": {
    "file": "chunks/wine.js",
    "names": [
     "FA_WINE_SRC"
    ],
-   "size": 814081,
-   "md5": "8f7b2246c2222c500241f0eb629dc30b"
+   "size": 817397,
+   "md5": "2f9ad406ca82ec6ba5cc41c0397a2703"
   },
   "winecon": {
    "file": "chunks/winecon.js",
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 2995098,
-   "md5": "49f7fcfb9aad10f5421efdd6122b0b81"
+   "size": 3071140,
+   "md5": "cac7dc53d06b9391e371e16448b4d845"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -184,7 +184,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1905569,
-   "md5": "bdba66151a88549e4d2f19d0566d5263"
+   "md5": "38c341fcf0ea85efdaaaa5ddb1d86276"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -2064,13 +2064,21 @@
    "size": 13366,
    "md5": "b08feab6a6d77add40bf132d0c9570ef"
   },
+  "winestate": {
+   "file": "chunks/winestate.js",
+   "names": [
+    "FaWineState"
+   ],
+   "size": 27710,
+   "md5": "22f07bc2659d1f122ebc2c81ee5947f4"
+  },
   "privfs": {
    "file": "chunks/privfs.js",
    "names": [
     "FaPrivFs"
    ],
-   "size": 14262,
-   "md5": "d27ea3d7921f595d9a2bc48db6c62347"
+   "size": 14618,
+   "md5": "0776d437c283973d99c249c8f153b6d1"
   },
   "fapt": {
    "file": "chunks/fapt.js",
@@ -2362,7 +2370,7 @@
   }
  },
  "core": {
-  "size": 7495906,
-  "md5": "e2ac7edcf3b17096362850f7ef637ac8"
+  "size": 7499762,
+  "md5": "a13e6aa2089e27b10d6a92a50c434cc7"
  }
 }

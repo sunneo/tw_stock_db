@@ -35,6 +35,7 @@ function add(file) {
   }
 }
 add(ENTRY);
+const DEV = process.env.WSNAP_DEV === '1' && path.resolve(__dirname, 'wsnap_dev.js'); if (DEV) add(DEV);   // 開發工具才有；沒設時產物不變
 
 const root = path.resolve(__dirname, '../..');   // renderer/src/winewasm
 const key = (f) => path.relative(root, f).replace(/\\/g, '/').replace(/^(\.\.\/)+/, '');   // 上層目錄的模組（terminal/fapfs_*.js）去掉開頭的 ../，和 norm() 的結果一致
@@ -62,7 +63,7 @@ function load(k) {
   return module.exports;
 }
 const entry = load(${JSON.stringify(key(ENTRY))});
-self.WineConsole = entry;
+self.WineConsole = entry;${DEV ? '\nload(' + JSON.stringify(key(DEV)) + ');' : ''}
 self.onmessage = async (e) => {
   const m = e.data;
   // 即時輸入（§2.25）：主執行緒在執行中送 {type:'input', ev}；模擬器在切片之間讓出事件迴圈才收得到（見 m0_run.js 的 live 分支）
@@ -70,6 +71,7 @@ self.onmessage = async (e) => {
   // §2.727 host returns a used gui_frame buffer for reuse (transfer back); pool in worker_entry
   if (m && m.type === 'gui_frame_return') { entry.pushGuiFrameReturn(m.buffer); return; }
   if (m && m.type === 'flow_ack') { entry.pushFlowAck(m); return; }   // 沒有共享記憶體時頁面回覆已處理的畫面與聲音
+  if (m && m.type === 'state') { entry.pushState(m); return; }   // 狀態存檔與讀檔（state_slots.js）
   if (!m || m.type !== 'run') return;
   Object.assign(process.env, m.env || {});
   process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });

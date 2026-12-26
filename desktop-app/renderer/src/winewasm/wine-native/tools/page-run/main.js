@@ -1,20 +1,23 @@
 // 產品頁面路徑：用 floating-assistant.js 原始碼裡的 _terminalRunPe（含直接掛載）在隱藏視窗實跑 Windows 程式；GUI 主機是替身（畫面貼進 canvas、輸入走 host.poll），並錄影（含聲音）。
 // 用法：electron page-run <版本庫> <遊戲資料夾> <exe> <輸出資料夾> <秒> <截圖秒,..> [<按鍵秒:鍵[*按住秒數],..>]
-// 環境變數：WORKER_SRC=執行器檔（省略＝內嵌的）、PARGS=JSON 字串（程式參數）、XENV=JSON（終端機 export）、ASSETS=Wine 資產、CDROM／AUDIO=資料夾、CMDS=即時按鍵檔、REC_W／REC_H=錄影大小、NOREC=1 不錄影、
+// 環境變數：WORKER_SRC=執行器檔（省略＝內嵌的）、PARGS=JSON 字串（程式參數）、XENV=JSON（終端機 export）、ASSETS=Wine 資產、CDROM／AUDIO=資料夾、CMDS=即時指令檔（key／kdown／kup 鍵、click／rclick x y、shot 名、save／load 存檔名、end）、REC_W／REC_H=錄影大小、NOREC=1 不錄影、
+// SCN=步驟檔：照腳本操作狀態存檔的真介面與 winestate 指令（見 scenario.js；要同時設 HOST=real）；關掉重開要用同一個 PORT 與 UDD
 // PRESENT=every（預設，和產品一樣每張都畫）｜raf（頁面每次更新只畫最新一張）｜none（收到就丟，只量訊息本身的負擔）
+// HOST=real 用產品自己的視窗主機（gui_host／gui_render，不含外殼 FaWin）；FA_SRC=換一份 floating-assistant.js 對照；按鍵多一種 pclick@x@y[@鍵]（整頁座標的真滑鼠）；截圖改截整頁
+
 // TERMUI=1 用真的 xterm 顯示輸出（和產品終端機相同設定，從產品用的網址載入）並量頁面負擔：畫格時間（毫秒）、長任務、計時器延遲、瀏覽器回報的主執行緒累計時間（寫進 ev.json 的 load）
 const { app, BrowserWindow, ipcMain } = require('electron');
 const http = require('http'), fs = require('fs'), path = require('path');
 const [repo, game, exe, out, secs, shots, keys] = process.argv.slice(process.argv.findIndex((a) => /page-run$/.test(a.replace(/[\\/]+$/, ''))) + 1);
 const assets = process.env.ASSETS || 'D:/Downloads/muse-wine-worker/.wine-work/assets/wine';
-const CFG = { pmode: process.env.PRESENT || 'every', norec: process.env.NOREC === '1', termui: process.env.TERMUI === '1', args: process.env.PARGS ? JSON.parse(process.env.PARGS) : null, rw2: +(process.env.REC_W || 648), rh2: +(process.env.REC_H || 512), cmds: process.env.CMDS || '', stall: process.env.STALL ? process.env.STALL.split(':').map(Number) : null, repo, rw: process.env.RW === '1', xenv: process.env.XENV, src: path.join(repo, 'desktop-app/renderer/src/floating-assistant.js'), game, exe, secs: +secs, shots: String(shots).split(',').filter(Boolean).map(Number), keys: String(keys || '').split(',').filter(Boolean).map((s) => { const [t, k] = s.split(':'); return [+t, k]; }), cdrom: process.env.CDROM || '', audio: process.env.AUDIO || '', skip: (process.env.SKIP || '').split(',').filter(Boolean), workerSrc: process.env.WORKER_SRC || '', indeo: process.env.INDEO_LOCAL === '1', extraEnv: process.env.XENV ? JSON.parse(process.env.XENV) : null };
+const CFG = { scn: process.env.SCN ? fs.readFileSync(process.env.SCN, 'utf8') : '', snap: process.env.SNAP ? JSON.parse(process.env.SNAP) : null, state: (process.env.STATE || '').split(',').filter(Boolean).map((x) => { const [, op, t, name] = /^(\w+)@([\d.]+):(.+)$/.exec(x); return [op, +t, name]; }), out: out.replace(/\\/g, '/'), real: process.env.HOST === 'real', pmode: process.env.PRESENT || 'every', norec: process.env.NOREC === '1', termui: process.env.TERMUI === '1', args: process.env.PARGS ? JSON.parse(process.env.PARGS) : null, rw2: +(process.env.REC_W || 648), rh2: +(process.env.REC_H || 512), cmds: process.env.CMDS || '', stall: process.env.STALL ? process.env.STALL.split(':').map(Number) : null, repo, rw: process.env.RW === '1', xenv: process.env.XENV, src: process.env.FA_SRC || path.join(repo, 'desktop-app/renderer/src/floating-assistant.js'), game, exe, secs: +secs, shots: String(shots).split(',').filter(Boolean).map(Number), keys: String(keys || '').split(',').filter(Boolean).map((s) => { const [t, k] = s.split(':'); return [+t, k]; }), cdrom: process.env.CDROM || '', audio: process.env.AUDIO || '', skip: (process.env.SKIP || '').split(',').filter(Boolean), workerSrc: process.env.WORKER_SRC || '', indeo: process.env.INDEO_LOCAL === '1', extraEnv: process.env.XENV ? JSON.parse(process.env.XENV) : null };
 
 async function page(C) {
   const fs = require('fs'), path = require('path'), { ipcRenderer } = require('electron');
   const src = fs.readFileSync(C.src, 'utf8').replace(/\r\n/g, '\n');
   const method = (name) => { const m = new RegExp('^    (async )?' + name + '\\(', 'm').exec(src); if (!m) throw new Error('缺方法 ' + name); const e = src.indexOf('\n    }\n', m.index); const one = src.slice(m.index, src.indexOf('\n', m.index)); return /\}\s*$/.test(one) ? one : src.slice(m.index, e + 7); };
   const a = src.indexOf('    // Windows 程式的整個資料夾／光碟資料夾載入'), b = src.indexOf('    async _terminalRunPe(', a);
-  const parts = [src.slice(a, b), method('_terminalRunPe')].concat(['_peInfo', '_terminalTokenizeArgs', '_elfParseArgs', '_terminalIsDir', '_terminalSandboxFileBytes', '_terminalResolvePath'].map(method));
+  const parts = [src.slice(a, b), method('_terminalRunPe')].concat(['_peInfo', '_terminalTokenizeArgs', '_elfParseArgs', '_terminalIsDir', '_terminalSandboxFileBytes', '_terminalResolvePath'].map(method), C.scn ? ['_wineStateStore', '_terminalWineState', '_terminalWine', '_terminalStdinFeed', '_terminalReadStdinLine', '_shQuote', '_isPe'].map(method) : []);
   const line = src.split('\n').find((l) => l.startsWith('const FA_WINE_CONSOLE_SRC = '));
   const CONSOLE = JSON.parse(line.replace(/^const FA_WINE_CONSOLE_SRC = /, '').replace(/;$/, ''));
   const CONSOLE2 = C.workerSrc ? fs.readFileSync(C.workerSrc, 'utf8') : CONSOLE;   // WORKER_SRC：換成指定的執行器檔
@@ -24,7 +27,8 @@ async function page(C) {
   const calls = {}; let ipcMs = 0; const RO = !C.rw;
   window.desktopAPI = { fsx: { call: (q) => { calls[q.op] = (calls[q.op] || 0) + 1; { const B = (ev.callT = ev.callT || {}), k = Math.floor(at() / 10) * 10; B[k] = (B[k] || 0) + 1; } if (RO && !['stat', 'list', 'read'].includes(q.op)) { (ev.blocked = ev.blocked || []).push(q.op + ' ' + q.path); return { error: { code: 'EACCES', message: '量測頁唯讀' } }; } const t = performance.now(); const x = fsx.handle(q); ipcMs += performance.now() - t; return x; } } };
   const FaFapFs = blk('FaFapFs', 'FAPFS-BEGIN', 'FAPFS-END'), FaFapFsTransport = blk('FaFapFsTransport', 'FAPT-BEGIN', 'FAPT-END');
-  const Cls = new Function('FA_WINE_CONSOLE_SRC', 'FaFapFs', 'FaFapFsTransport', 'return class {\n' + parts.join('\n') + '}')(CONSOLE2, FaFapFs, FaFapFsTransport);
+  const FaWineState = C.scn ? blk('FaWineState', 'WINESTATE-BEGIN', 'WINESTATE-END') : undefined, FaPrivFs = C.scn ? blk('FaPrivFs', 'PRIVFS-BEGIN', 'PRIVFS-END') : undefined;
+  const Cls = new Function('FA_WINE_CONSOLE_SRC', 'FaFapFs', 'FaFapFsTransport', 'FaWineState', 'FaPrivFs', 'FA_WINE_APPS', 'FA_WINE_LINK_DIRS', 'return class {\n' + parts.join('\n') + '}')(CONSOLE2, FaFapFs, FaFapFsTransport, FaWineState, FaPrivFs, {}, {});
   const T0 = performance.now(), at = () => +((performance.now() - T0) / 1000).toFixed(2);
   const ev = { term: [], marks: {}, presents: 0, msg: null };
   const mark = (k) => { if (!(k in ev.marks)) ev.marks[k] = at(); };
@@ -55,7 +59,20 @@ async function page(C) {
   o._terminalGuiHost = () => ({ present: (id, node, bmp) => { mark('firstPresent'); window.__chkPresent(bmp); ev.presents++; if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; } if (C.pmode === 'none') { if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); bmp.close(); return; }
     if (C.pmode === 'raf') { if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); const p = window.__bmpPending; window.__bmpPending = bmp; if (p) { p.close(); return; }
       requestAnimationFrame(() => { const b = window.__bmpPending; window.__bmpPending = null; ev.drawn = (ev.drawn || 0) + 1; canvas.getContext('2d').drawImage(b, 0, 0); b.close(); }); return; }
-    canvas.getContext('2d').drawImage(bmp, 0, 0); if (ev.recStart === undefined) { ev.recStart = at(); if (!C.norec) mr.start(1000); } if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); if (!C.norec) { rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); } (ev.pt = ev.pt || []).push(at()); bmp.close(); if (ev.presents % 300 === 0) ipcRenderer.send('shot', 'p' + ev.presents, canvas.toDataURL('image/png'), ev.presents); }, poll: () => queue.shift() || null });
+    canvas.getContext('2d').drawImage(bmp, 0, 0); if (ev.recStart === undefined) { ev.recStart = at(); if (!C.norec && !C.snap) mr.start(1000); } if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0)); if (!C.norec) { rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); } (ev.pt = ev.pt || []).push(at()); bmp.close(); if (ev.presents % 300 === 0) ipcRenderer.send('shot', 'p' + ev.presents, canvas.toDataURL('image/png'), ev.presents); }, poll: () => queue.shift() || null });
+  if (C.real) {   // 產品的視窗主機：開關視窗、畫布、輸入事件都走它；這裡只包一層記錄與錄影
+    const strOf = (n) => JSON.parse(src.split('\n').find((l) => l.startsWith('const ' + n + ' = ')).replace(/^const \w+ = /, '').replace(/;\r?$/, ''));
+    const mod = (n) => { const h = { exports: {} }; new Function('module', strOf(n))(h); return h.exports; };
+    canvas.style.display = 'none'; document.body.style.margin = '0';
+    const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:1100px;height:850px'; document.body.append(box);
+    const H = mod('FA_GUI_HOST_SRC').createHost({ keepOnUserClose: () => true, doc: document, container: box, bridge: mod('FA_GUI_BRIDGE_SRC'), render: mod('FA_GUI_RENDER_SRC') }), PW = mod('FA_GUI_PYWORKER_SRC'), audioOp = o._pyBridgeGui;
+    o._pyBridgeGui = async (op, arg) => { const x = await audioOp(op, arg); if (op === 'audio') return x; if (op === 'close') { H.close(arg.id); return null; } const q = H.apply('@gui ' + JSON.stringify(PW.guiMessage(op, arg))); if (!q.ok) throw new Error(q.error); return null; };
+    const host = { present: (id, node, bmp) => { mark('firstPresent'); ev.presents++; (ev.ptMs = ev.ptMs || []).push(Math.round((performance.now() - T0) * 10) / 10); if (window.__bmpAt) { (ev.lagMs = ev.lagMs || []).push([at(), Math.round((performance.now() - window.__bmpAt) * 10) / 10]); window.__bmpAt = 0; }   // 最近一張送到之後多久畫出來
+      if (ev.load) ev.load.frames.push(Math.round(performance.now() - T0));
+      if (!C.norec) { if (ev.recStart === undefined) { ev.recStart = at(); mr.start(1000); } rx.fillStyle = '#000'; rx.fillRect(0, 0, C.rw2, C.rh2); rx.drawImage(bmp, 0, 0); }
+      if (!H.present(id, node, bmp)) ev.presentMiss = (ev.presentMiss || 0) + 1; }, poll: (id) => queue.shift() || H.poll(id) };
+    o._terminalGuiHost = () => host; window.__chkPresent = () => {};
+  }
   const session = { fsRouter: fsStore, cwd: '/mnt/game', fapLabels: ['game', 'cd', 'music'], userExportedEnv: new Map(Object.entries(Object.assign({ WINE_MOUNT_STATS: '1' }, JSON.parse(C.xenv || '{}')))), term: { write: (t) => { ev.term.push([at(), String(t).slice(0, 2000)]); } } };
   if (C.cdrom) session.userExportedEnv.set('WINE_CDROM', '/mnt/cd');
   if (C.audio) session.userExportedEnv.set('WINE_CDROM_AUDIO', '/mnt/music');
@@ -67,31 +84,61 @@ async function page(C) {
     session.term.write = (t) => { w0(t); L.lines++; L.chars += String(t).length; xt.write(t); };
     new PerformanceObserver((l) => { for (const e of l.getEntries()) L.long.push([Math.round(e.startTime - T0), Math.round(e.duration)]); }).observe({ entryTypes: ['longtask'] });
     let due = performance.now() + 50; const tick = () => { const n = performance.now(); if (n - due > 20) L.lag.push([Math.round(n - T0), Math.round(n - due)]); due = n + 50; setTimeout(tick, 50); }; setTimeout(tick, 50);
-    const raf = () => { L.raf++; const s = Math.floor((performance.now() - T0) / 1000); (L.rafS = L.rafS || [])[s] = (L.rafS[s] || 0) + 1; requestAnimationFrame(raf); }; requestAnimationFrame(raf);
+    const raf = () => { L.raf++; (L.rafMs = L.rafMs || []).push(Math.round((performance.now() - T0) * 10) / 10); const s = Math.floor((performance.now() - T0) / 1000); (L.rafS = L.rafS || [])[s] = (L.rafS[s] || 0) + 1; requestAnimationFrame(raf); }; requestAnimationFrame(raf);
   }
   const W = window.Worker;
-  window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
+  window.Worker = function (url) { const w = new W(url); window.__w = w; w.addEventListener('message', (e) => { if (window.__stMsg) window.__stMsg(e); window.__chkMsg(e.data); if (e.data && e.data.type === 'mount_stats') (ev.statT = ev.statT || []).push([at(), e.data.id, e.data.stats]); }); const post = w.postMessage.bind(w); w.postMessage = (m) => { if (m && m.type === 'run') { mark('runPosted'); const sum = (f) => [Object.keys(f || {}).length, Object.values(f || {}).reduce((x, y) => x + y.length, 0)];
         ev.msg = { keys: Object.keys(m), jit: m.jit, live: m.live, screen: m.screen, cwd: m.cwd, env: m.env, files: sum(m.files), cdromFiles: sum(m.cdromFiles), tracks: (m.cdromAudioTracks || []).length, inputSab: !!m.inputSab, sharedFiles: Object.values(m.files).every((x) => x.buffer instanceof SharedArrayBuffer) };   if (C.indeo) m.indeoBase = location.origin + '/indeo/'; if (C.extraEnv) m.env = Object.assign({}, m.env, C.extraEnv); } post(m); };
     w.addEventListener('message', (e) => { const t = e.data && e.data.type; if (t === 'gui_frame') mark('firstFrame'); if (t === 'end') ev.end = [at(), e.data.exitCode, e.data.error]; }); return w; };
   let done = false;
   const finish = async () => { if (done) return; done = true; ev.calls = calls; ev.ipcMs = Math.round(ipcMs); await stopRec(); ev.isolated = crossOriginIsolated; ev.ended = at(); ipcRenderer.send('done', ev); };
-  for (const t of C.shots) setTimeout(() => { ipcRenderer.send('shot', t, canvas.toDataURL('image/png'), ev.presents); }, t * 1000);
-  for (const [t, k0] of C.keys) setTimeout(() => { const [k, hold] = k0.split('*'); if (k.startsWith('click@')) { const [, x, y] = k.split('@').map(Number); const m = (kind) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x, y, button: 0 } })); m('move'); setTimeout(() => m('down'), 300); setTimeout(() => m('up'), 600); return; } queue.push(JSON.stringify({ event: 'key', value: { key: k, down: true } })); setTimeout(() => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: false } })), (+hold || 0.2) * 1000); }, t * 1000);
-  setTimeout(finish, C.secs * 1000);
+  // SNAP（wsnap.sh 用）：{ load?:書籤檔, dir:匯出資料夾, rec?, calls? }。有 load 時，截圖、按鍵、存檔、結束的時間都從讀完起算
+  const S = C.snap, pend = []; let go = !(S && S.load); const later = (fn, ms) => { if (go) setTimeout(fn, ms); else pend.push([fn, ms]); };
+  const box = async (d) => { let r = await navigator.storage.getDirectory(); for (const k of d.split('/')) r = await r.getDirectoryHandle(k, { create: true }); return r; };
+  const started = () => { ev.loadedAt = at(); go = true; for (const [f, ms] of pend) setTimeout(f, ms); ipcRenderer.send('loaded'); if (S.rec) mr.start(1000); if (S.calls) { wait.add('rec'); window.__w.postMessage({ type: 'dev_rec', id: 'rec', ms: S.calls }); } };
+  const snapMsg = async (m) => {
+    if (m.type === 'dev_rec') { if (m.phase !== 'x') wait.delete('rec'); if (m.phase === 'done') { fs.writeFileSync(C.out + '/calls.wrec', Buffer.from(m.buffer)); ev.rec = m.stats; } if (m.phase === 'error') ev.fail = '錄製：' + m.reason; return; }
+    if (m.op === 'ready') {
+      if (!m.supported) { ev.fail = m.reason; return finish(); } S.at = m.dir;
+      if (S.load) { const d = await box(m.dir); for (const x of ['.wsave', '.json']) { const w = await (await d.getFileHandle('wsnap' + x, { create: true })).createWritable(); await w.write(fs.readFileSync(S.load.replace(/\.wsave$/, x))); await w.close(); } window.__w.postMessage({ type: 'state', op: 'load', id: 'snap', name: 'wsnap', dev: true }); }
+    } else if (m.op === 'load' && m.id === 'snap') { if (m.phase === 'error') { ev.fail = '讀書籤：' + m.reason; finish(); } if (m.phase === 'done') started(); }
+    else if (m.op === 'save' && m.phase === 'done') { const d = await box(S.at), n = C.state[+m.id][2]; fs.mkdirSync(S.dir, { recursive: true }); for (const x of ['.wsave', '.json']) fs.writeFileSync(S.dir + '/' + n + x, Buffer.from(await (await (await d.getFileHandle(n + x)).getFile()).arrayBuffer())); (ev.made = ev.made || []).push(n); console.log('SNAP 已存 ' + n); }
+    else if (m.op === 'save' && m.phase === 'error') ev.fail = '存書籤：' + m.reason;
+  };
+  if (S && S.load) setTimeout(() => { if (!go) { ev.fail = '90 秒內沒有讀完書籤（這版執行器可能沒有狀態存檔）'; finish(); } }, 90000);
+  for (const t of C.shots) later(() => { if (C.real) return ipcRenderer.send('pageshot', t, ev.presents); ipcRenderer.send('shot', t, canvas.toDataURL('image/png'), ev.presents); }, t * 1000);
+  for (const [t, k0] of C.keys) later(() => { const [k, hold] = k0.split('*'); if (k.startsWith('pclick@')) { const [, x, y, b] = k.split('@'); ipcRenderer.send('mouse', +x, +y, b || 'left'); return; } if (k.startsWith('click@')) { const [, x, y] = k.split('@').map(Number); const m = (kind) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x, y, button: 0 } })); m('move'); setTimeout(() => m('down'), 300); setTimeout(() => m('up'), 600); return; } queue.push(JSON.stringify({ event: 'key', value: { key: k, down: true } })); setTimeout(() => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: false } })), (+hold || 0.2) * 1000); }, t * 1000);
+  // STATE=save@20:a,load@35:a　狀態存檔：送要求、記下每一則回覆與前後的畫面（存檔前一張、讀檔後 0.5 秒一張）。關掉重開要用同一個 PORT（私有檔案系統跟著網址）
+  const stMsg = (e) => { const m = e.data; if (S && m && (m.type === 'state' || m.type === 'dev_rec')) snapMsg(m).catch((x) => { ev.fail = String(x && x.stack || x); finish(); }); if (m && m.type === 'state') { (ev.state = ev.state || []).push([at(), m]); console.log('STATE ' + at() + ' ' + JSON.stringify(m)); if (m.op === 'load' && m.phase === 'done') setTimeout(() => ipcRenderer.send('shot', 'load-' + m.id, canvas.toDataURL('image/png'), ev.presents), 500); } };
+  C.state.forEach(([op, t, name], i) => later(() => { const w = window.__w; if (!w.__st) { w.__st = 1; } if (op === 'save') ipcRenderer.send('shot', S ? 'save-' + name : 'save-' + i, canvas.toDataURL('image/png'), ev.presents); w.postMessage({ type: 'state', op, id: String(i), name }); }, t * 1000));
+  // 程式停在等訊息時 Worker 收不到要求：和產品頁面一樣，300 毫秒沒回覆就送一筆 WM_NULL，直到 busy／done／error
+  const wait = new Set(), poke = setInterval(() => { const c = window.__ring, w = [...(window.__wins || [])][0]; if (!wait.size || !c || !w) return; const n = Atomics.load(c, 0), b = 4 + (n % 256) * 8; c.fill(0, b, b + 8); c[b] = 7; c[b + 6] = w; Atomics.store(c, 0, n + 1); Atomics.notify(c, 0); ev.pokes = (ev.pokes || 0) + 1; }, 300);
+  { const W0 = window.Worker; window.Worker = function (u) { const w = new W0(u), post = w.postMessage; w.postMessage = (m, l) => { if (m && m.type === 'state') wait.add(m.id); if (m && m.inputSab) window.__ring = new Int32Array(m.inputSab); return post(m, l); };
+    w.addEventListener('message', (e) => { const m = e.data; if (!m) return; if (m.type === 'gui_window') { const s = window.__wins = window.__wins || new Set(); if (m.gone) s.delete(m.hwnd); else s.add(m.hwnd); } if (m.type === 'state' && /busy|done|error/.test(m.phase)) wait.delete(m.id); }); return w; }; }
+  window.__stMsg = stMsg;
+  later(finish, C.secs * 1000);
   if (C.cmds) { let off = 0; setInterval(() => { let t = ''; try { t = fs.readFileSync(C.cmds, 'utf8'); } catch (_) { return; } const ls = t.split('\n'); for (; off < ls.length - 1; off++) { const [c, ...a] = ls[off].trim().split(' '); const kd = (k, d) => queue.push(JSON.stringify({ event: 'key', value: { key: k, down: d } })), ms = (kind, b) => queue.push(JSON.stringify({ event: 'mouse', value: { kind, x: +a[0], y: +a[1], button: b } }));
-    if (c === 'key') { kd(a[0], true); setTimeout(() => kd(a[0], false), 200); } else if (c === 'click' || c === 'rclick') { const b = c === 'click' ? 0 : 2; ms('move'); setTimeout(() => ms('down', b), 300); setTimeout(() => ms('up', b), 550); } else if (c === 'shot') ipcRenderer.send('shot', a[0], canvas.toDataURL('image/png'), ev.presents); else if (c === 'rdump') window.__w.postMessage({ type: 'rdump', tag: a[0], ms: +(a[1] || 150) }); else if (c === 'end') finish(); else if (c === 'term') fs.writeFileSync(C.cmds + '.term', ev.term.map((x) => x[0] + '\t' + x[1]).join('\n')); } }, 250); }
+    if (c === 'save' || c === 'load') window.__w.postMessage({ type: 'state', op: c, id: 'c' + off, name: a[0] }); else if (c === 'kdown' || c === 'kup') kd(a[0], c === 'kdown'); else if (c === 'key') { kd(a[0], true); setTimeout(() => kd(a[0], false), 200); } else if (c === 'click' || c === 'rclick') { const b = c === 'click' ? 0 : 2; ms('move'); setTimeout(() => ms('down', b), 300); setTimeout(() => ms('up', b), 550); } else if (c === 'shot' && C.real) ipcRenderer.send('pageshot', a[0], ev.presents); else if (c === 'shot') ipcRenderer.send('shot', a[0], canvas.toDataURL('image/png'), ev.presents); else if (c === 'rdump') window.__w.postMessage({ type: 'rdump', tag: a[0], ms: +(a[1] || 150) }); else if (c === 'mark') mark(a[0]); else if (c === 'end') finish(); else if (c === 'term') fs.writeFileSync(C.cmds + '.term', ev.term.map((x) => x[0] + '\t' + x[1]).join('\n')); } }, 250); }
   if (C.stall) setTimeout(() => { ev.stall = [at()]; const e = performance.now() + C.stall[1] * 1000; while (performance.now() < e) { /* 頁面主執行緒忙住 */ } ev.stall.push(at()); }, C.stall[0] * 1000);
   setInterval(async () => { for (const id of new Set((ev.streams || []).map((x) => x[1]))) { try { const q = await audioHost.handle({ cmd: 'stream_queued', id }, 'r'); if (q.seconds > 0) (ev.queued = ev.queued || []).push([at(), id, +q.seconds.toFixed(3)]); } catch (_) { /* 已關 */ } } }, 1000);
   const chkQ = [], hash = (bmp) => { const c = new OffscreenCanvas(640, 480), x = c.getContext('2d'); x.drawImage(bmp, 0, 0); const d = new Uint32Array(x.getImageData(0, 0, 640, 480).data.buffer); let h = 0; for (let i = 0; i < d.length; i++) h = (Math.imul(h, 31) + (d[i] & 0xffffff)) | 0; return h; };
   window.__chkPresent = (bmp) => { const c = chkQ.shift(); ev.over = (ev.over || 0) + (c && c.over ? 1 : 0); if (!c || c.chk === undefined) return; const t = at(), post = ev.stall && ev.stall[1]; ev.chkN = ev.chkN || { before: [0, 0], after: [0, 0] }; const k = ev.chkN[post ? 'after' : 'before']; ev.sizes = ev.sizes || {}; { const z = c.size + '/' + bmp.width + 'x' + bmp.height; ev.sizes[z] = (ev.sizes[z] || 0) + 1; } if (bmp.width < 640 || bmp.height < 480) return; k[0]++; if (hash(bmp) !== c.chk) { k[1]++; (ev.chkBad = ev.chkBad || []).push([t, c.rect]); } };
-  window.__chkMsg = (m) => { if (m.type === 'gui_frame' || m.type === 'gui_bitmap') { chkQ.push({ chk: m.chk, over: m.over, size: m.sw + 'x' + m.sh, rect: [m.x, m.y, m.w, m.h] }); const T = Math.floor(at()); ev.kinds = ev.kinds || {}; ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] = (ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] || 0) + 1; } if (m.type === 'page_flow') (ev.flow = ev.flow || []).push([at(), Object.assign({}, m)]); };
+  window.__chkMsg = (m) => { if (m.type === 'gui_bitmap') { ev.bitmaps = (ev.bitmaps || 0) + 1; window.__bmpAt = performance.now(); } if (m.type === 'gui_frame' || m.type === 'gui_bitmap') { chkQ.push({ chk: m.chk, over: m.over, size: m.sw + 'x' + m.sh, rect: [m.x, m.y, m.w, m.h] }); const T = Math.floor(at()); ev.kinds = ev.kinds || {}; ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] = (ev.kinds[m.type + (m.w === m.sw ? '' : '/部分')] || 0) + 1; } if (m.type === 'page_flow') (ev.flow = ev.flow || []).push([at(), Object.assign({}, m)]); };
   const bytes = new Uint8Array(fs.readFileSync(path.join(C.game, C.exe)));
+  if (C.scn) {
+    const pv = await new FaPrivFs.PrivateStore({ T: FaFapFsTransport, Fap: FaFapFs }).open('memory'); o._privOpen = async () => pv; session.name = '終端機1';
+    o._ensureTerminalFsStore = async () => fsStore; o._ensureBashWasmLoaded = async () => null; o._terminalSetExit = (s, c) => { s.code = c; };
+    const term2 = { name: '終端機2', cwd: '/', fsRouter: fsStore, fapLabels: session.fapLabels, userExportedEnv: session.userExportedEnv, out: '', term: { write: (t) => { term2.out += String(t).replace(/\x1b\[\d*m/g, ''); ev.term.push([at(), '[2] ' + String(t).slice(0, 500)]); } } };
+    const launch = () => { o._terminalWine(session, "'" + C.exe + "' " + (C.args || '')).catch((e) => { ev.fail = String(e && e.stack || e); }); };
+    const shot = (n) => new Promise((ok) => { ipcRenderer.once('pageshot-done', ok); ipcRenderer.send('pageshot', n, ev.presents); });
+    launch(); require(C.repo + '/desktop-app/renderer/src/winewasm/wine-native/tools/page-run/scenario.js')({ text: C.scn, o, session, term2, ev, at, launch, ended: () => session.code, mouse: (x, y) => ipcRenderer.send('mouse', x, y, 'left'), shot, queue, finish }); return;
+  }
   o._terminalRunPe(session, fsStore, C.exe, bytes, C.args || '', 0, '/mnt/game/' + C.exe).then(finish, (e) => { ev.fail = String(e && e.stack || e); finish(); });
 }
 
 const PAGE = '<canvas id="s"></canvas><script>(' + page.toString() + ')(' + JSON.stringify(CFG) + ').catch((e) => require("electron").ipcRenderer.send("done", { fail: String(e && e.stack || e) }));</script>';
 app.commandLine.appendSwitch('disable-renderer-backgrounding'); app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.setPath('userData', path.join(out, 'udd'));
+app.setPath('userData', process.env.UDD || path.join(out, 'udd'));
 app.whenReady().then(() => { require('electron').session.defaultSession.webRequest.onCompleted((d) => { if (/githubusercontent/.test(d.url)) console.log('NET', d.statusCode, d.fromCache, d.url.slice(-60)); });
   fs.mkdirSync(out, { recursive: true });
   const H = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Resource-Policy': 'same-origin' };
@@ -103,17 +150,24 @@ app.whenReady().then(() => { require('electron').session.defaultSession.webReque
     if (!u.startsWith('/assets/') || !p.startsWith(path.resolve(assets)) || !fs.existsSync(p)) { r.writeHead(404, H); return r.end(); }
     r.writeHead(200, H); fs.createReadStream(p).pipe(r);
   });
-  srv.listen(0, '127.0.0.1', () => {
-    const win = new BrowserWindow({ show: false, width: 1100, height: 850, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false, offscreen: CFG.termui } });   // 量頁面負擔時用離屏繪製：隱藏視窗每秒只給一兩次畫面更新，終端機幾乎不重畫，量不到真實負擔
-    if (CFG.termui) win.webContents.setFrameRate(60);
+  srv.listen(+(process.env.PORT || 0), '127.0.0.1', () => {
+    const win = new BrowserWindow({ show: false, width: 1100, height: 850, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false, offscreen: true } });   // 離屏繪製：隱藏視窗每秒只給一兩次畫面更新，整格畫面要等更新才畫，錄影和頁面負擔都會失真
+    win.webContents.setFrameRate(60);
     const mem = [], t0 = Date.now(), cpu = [];
     if (CFG.termui) { const d = win.webContents.debugger; win.webContents.once('did-finish-load', async () => { try { d.attach('1.3'); await d.sendCommand('Performance.enable', { timeDomain: 'timeTicks' }); setInterval(async () => { try { const m = Object.fromEntries((await d.sendCommand('Performance.getMetrics')).metrics.map((x) => [x.name, x.value])); cpu.push([(Date.now() - t0) / 1000, m.TaskDuration, m.ScriptDuration, m.LayoutDuration, m.RecalcStyleDuration]); } catch (_) { /* 頁面關了 */ } }, 1000); } catch (e) { console.log('量不到主執行緒時間', e.message); } }); }
     const sample = setInterval(() => { const m = app.getAppMetrics(); mem.push([(Date.now() - t0) / 1000, Math.round(m.reduce((a, p) => a + p.memory.workingSetSize, 0) / 1024), Math.round(Math.max(0, ...m.filter((p) => p.type === 'Tab').map((p) => p.memory.workingSetSize)) / 1024)]); }, 1000);
     ipcMain.on('shot', (e, t, url, n) => { fs.writeFileSync(path.join(out, 'shot-' + t + '.png'), Buffer.from(url.split(',')[1] || '', 'base64')); console.log('shot', t, 'presents', n); });
+    ipcMain.on('pageshot', async (e, t, n) => { const i = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, 'shot-' + t + '.png'), i.toPNG()); console.log('shot', t, 'presents', n); e.reply('pageshot-done'); });
+    ipcMain.on('mouse', (e, x, y, button) => { const send = (type) => win.webContents.sendInputEvent({ type, x, y, button, clickCount: 1 }); send('mouseMove'); setTimeout(() => send('mouseDown'), 250); setTimeout(() => send('mouseUp'), 500); });
     ipcMain.on('video', (e, b) => { fs.writeFileSync(path.join(out, 'rec.webm'), b); console.log('video', b.length); });
-    ipcMain.on('done', (e, ev) => { clearInterval(sample); ev.memPeakTotalMB = Math.max(0, ...mem.map((x) => x[1])); ev.memPeakRendererMB = Math.max(0, ...mem.map((x) => x[2])); ev.memEnd = mem[mem.length - 1]; ev.memCurve = mem; ev.cpu = cpu; fs.writeFileSync(path.join(out, 'ev.json'), JSON.stringify(ev, null, 1));
+    // PROF=1：讀完書籤起到結束，用除錯協定剖析各個工作執行緒（間隔 1 毫秒），留最忙的一個
+    const prof = []; let dbg = null;
+    if (process.env.PROF) { dbg = win.webContents.debugger; win.webContents.once('did-finish-load', async () => { dbg.attach('1.3'); dbg.on('message', async (_e, method, p) => { if (method !== 'Target.attachedToTarget' || p.targetInfo.type !== 'worker') return; prof.push(p.sessionId); try { await dbg.sendCommand('Profiler.enable', {}, p.sessionId); await dbg.sendCommand('Profiler.setSamplingInterval', { interval: 1000 }, p.sessionId); } catch (_) { /* 已結束 */ } }); await dbg.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }); }); }
+    ipcMain.on('loaded', () => { for (const s of prof) dbg.sendCommand('Profiler.start', {}, s).catch(() => {}); });
+    const profEnd = async () => { let best = null, most = -1; for (const s of prof) { try { const { profile: q } = await dbg.sendCommand('Profiler.stop', {}, s), idle = new Set(q.nodes.filter((n) => /^\((idle|program)\)$/.test(n.callFrame.functionName)).map((n) => n.id)), n = q.samples.filter((x) => !idle.has(x)).length; if (n > most) { most = n; best = q; } } catch (_) { /* 沒開始或已結束 */ } } if (best) fs.writeFileSync(path.join(out, 'worker.cpuprofile'), JSON.stringify(best)); };
+    ipcMain.on('done', async (e, ev) => { await profEnd(); clearInterval(sample); ev.memPeakTotalMB = Math.max(0, ...mem.map((x) => x[1])); ev.memPeakRendererMB = Math.max(0, ...mem.map((x) => x[2])); ev.memEnd = mem[mem.length - 1]; ev.memCurve = mem; ev.cpu = cpu; fs.writeFileSync(path.join(out, 'ev.json'), JSON.stringify(ev, null, 1));
       console.log(JSON.stringify({ marks: ev.marks, calls: ev.calls, ipcMs: ev.ipcMs, streams: ev.streams, presents: ev.presents, msg: ev.msg, mem: [ev.memPeakRendererMB, ev.memPeakTotalMB], end: ev.end, fail: ev.fail })); app.exit(0); });
-    win.webContents.on('console-message', (e, l, m) => { if (/^COOP/.test(String(m))) fs.appendFileSync(path.join(out, 'coop.txt'), Date.now() % 1e6 + ' ' + m + '\n'); if (l >= 3) console.log('console', String(m).slice(0, 300)); });
+    win.webContents.on('console-message', (e, l, m) => { if (/^STATE /.test(String(m))) console.log(m); if (/^COOP/.test(String(m))) fs.appendFileSync(path.join(out, 'coop.txt'), Date.now() % 1e6 + ' ' + m + '\n'); if (l >= 3) console.log('console', String(m).slice(0, 300)); });
     win.loadURL('http://127.0.0.1:' + srv.address().port + '/');
   });
 });
