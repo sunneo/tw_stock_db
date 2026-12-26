@@ -519,6 +519,7 @@
     };
     let hasEsc = false;   // 本區塊是否含有直譯器逃脫（escape）：有的話模組要匯入 env.esc，且不能從進入點重跑
     const countInstr = !!o.countInstr;
+    const recMark = o.recMark ? (eip) => { emit(op.i32_const(eip | 0)); emit(op.i32_const(0x5245434b)); emit(op.drop); emit(op.drop); } : null;   // 插入式錄製（wine-native/jit_rec.js）：區塊起點標記，只在錄製時產生
     const x87Inline = o.x87Inline !== false;   // §2.148 量測開關：false 時 x87 全走 escape（inline on/off A/B）
     const x87Pc53 = o.x87Pc53 !== false;       // §2.149 量測開關：false 時 PC53 arith 走 escape（A/B）
     const x87Pc64As53 = o.x87Pc64As53 === true;   // §2.204 量測開關（預設關）：PC64 arith 以 f64 路徑 inline（53 位元捨入，非 80 位元精確；WinQuake cw=0x33f PC64 全 escape 的 A/B）
@@ -5688,6 +5689,7 @@
         const csc = node.sc;
         fuelCheck(() => { emit(op.i32_const(node.eip)); emit(op.local_set(RES)); }, nest + baseNest + joins + depth + 4 + loops.length);
         const s0 = startOf.get(node.eip);
+        if (recMark) recMark(node.eip);
         const upto = csc.end === 'limit' ? csc.instrs.length : csc.instrs.length - 1;
         let x87Skip = 0;
         for (let q = 0; q < upto; q++) {
@@ -5894,6 +5896,7 @@
         if (!eaCross) eaCacheKey = null;   // §2.288/§2.296 非跨指令模式每條重置；跨指令模式只在末端前斷（下方 p===last 處理靠 emitSafe 白名單）
         const i = s0 + p;
         // 量測用（預設關閉）：每條客體指令執行前把計數器（狀態區 slot 31）加一，得到 JIT 內實際執行的指令數
+        if (recMark && p === 0) recMark(eip);
         if (countInstr) { emit(op.i32_const(S + 4 * 31)); emit(op.i32_const(S + 4 * 31)); emit(op.i32_load(0)); emit(op.i32_const(1)); emit(op.i32_add); emit(op.i32_store(0)); }
         const need = liveOut[i] & writes[i];
         if (x87Skip > 0) { x87Skip--; return; }
@@ -6244,6 +6247,7 @@
     mix(cpu.pageProt ? 1 : 0); mix(cpu.shared ? 1 : 0); mix(cpu.stackFloor | 0); mix(chain ? 1 : 0);
     mix(cpu.countJitInstr ? 1 : 0); mix(cpu.x87Inline !== false ? 1 : 0); mix(cpu.x87Pc53 !== false ? 1 : 0); mix(cpu.x87Pc64As53 === true ? 1 : 0);
     mixStr(cpu.x87Disable || ''); mixStr(cpu.jitDisable || ''); mixStr(cpu.opt ? cpu.opt.loopKey() : 'noopt');   // §2.192
+    if (cpu.jitRec) mixStr('rec:' + cpu.jitRec.key);   // 錄製版與一般版不可共用快取；沒開時 key 不變
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
@@ -6394,6 +6398,7 @@
             (exp !== null ? ' exp=' + exp : '');
           gw[kk] = (gw[kk] || 0) + 1;
         }
+        if (cpu.jitRec) cpu.jitRec.esc = true;   // 錄製時分辨「區塊裡逃回直譯的一條」與「整段直譯」
         const nx = cpu.step(eip >>> 0) >>> 0;
         cpu.escFault = undefined;
         if (nx !== (fall >>> 0)) throw new Error('escape: next eip ' + nx.toString(16) + ' != fall ' + (fall >>> 0).toString(16));
@@ -6641,7 +6646,7 @@
           stateAddr: cpu.stateBase, minPages: cpu.memBytes / 65536, cacheAddr: cpu.cacheBase, protAddr: cpu.protBase, pageProt: cpu.pageProt,
           shared: cpu.shared, stackFloor: cpu.stackFloor,
           chain, tableLength: () => (chain ? cpu.table.length : 0),
-          escRecs, profileName: !!cpu.jitNames, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', opt: cpu.opt || null, jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
+          escRecs, recMark: !!cpu.jitRec, profileName: !!cpu.jitNames, countInstr: !!cpu.countJitInstr, timing: tm, x87Inline: cpu.x87Inline !== false, x87Pc53: cpu.x87Pc53 !== false, x87Pc64As53: cpu.x87Pc64As53 === true, x87Disable: cpu.x87Disable || '', jitDisable: cpu.jitDisable || '', opt: cpu.opt || null, jitEnable: cpu.jitEnable || '', sbMultiMax: cpu.sbMultiMax, sbMaxDepth: cpu.sbMaxDepth, rpCross: cpu.rpCross, pgoHot: cpu.pgoHot, ltoMaxTotal: cpu.ltoMaxTotal, ltoMaxBlocks: cpu.ltoMaxBlocks, ltoMaxConds: cpu.ltoMaxConds, ltoMultiSites: cpu.ltoMultiSites, ltoMultiMinTotal: cpu.ltoMultiMinTotal, ltoSideExit: cpu.ltoSideExit, ltoPartialCollect: cpu.ltoPartialCollect, ltoPartialDefer: cpu.ltoPartialDefer, ltoMultiCostCap: cpu.ltoMultiCostCap, bfsStats: cpu.stats.jitBfs || null, stats: cpu.stats,
           // §2.289 pgo profile：入口 hits（編譯前計數）＋宿主持久 profile（cpu.pgoProfile
           // Map eip->weight，可由前一跑/前一 session 帶入）；只影響 layout，tcache 命中
           // 沿用舊 layout 仍正確（guard 見 translate pgo 段）。
@@ -6665,6 +6670,7 @@
             ? { scan: (a) => X.scanBlock((x) => cpu.decodeAt(x), a), hits: cpu.hits,
                 accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
           sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
+        if (cpu.jitRec) bytes = cpu.jitRec.instrument(bytes);
         if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
       if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;

@@ -109,6 +109,18 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   // 取樣時段前後的分派計數差（chain* 需 SAMPLER_CHAIN_STATS=1）
   const profCounters = (cpu) => ({ jitCalls: cpu.stats.jitCalls || 0, chainHit: cpu.S[118] >>> 0, chainMiss: cpu.S[119] >>> 0, chainDeep: cpu.S[120] >>> 0,
     compiled: cpu.stats.compiled || 0, compileMs: cpu.stats.compileMs || 0, interp: cpu.stats.interp || 0, validateCalls: cpu.stats.validateCalls || 0, chainPublish: cpu.stats.chainPublish || 0, jitInstr: cpu.S[31] >>> 0 });
+  // SAMPLER_REC=JSON {from, traps, file, mem, ms}（預設關）：滿 from 秒後的第一個可存檔點開始呼叫錄製（call_rec.js），錄滿 traps 次呼叫或 ms 毫秒就寫檔。
+  // mem 'diff' 每次呼叫都掃記憶體，遊戲會慢很多：配合 SAMPLER_SLOWCLOCK=<同一秒>,<倍數> 讓客體時間跟著慢。SAMPLER_REC_END=1：寫完就結束整輪。
+  const REC = process.env.SAMPLER_REC ? JSON.parse(process.env.SAMPLER_REC) : null; let recState = null, recInfo = null, recT0 = 0;
+  const recTick = (cpu) => {
+    if (recInfo || !cpu.wineHost || at() < (REC.from || 0) || cpu.saveReady()) return;
+    const CR = require('../call_rec.js');
+    if (!recState) { recT0 = performance.now(); recState = CR.start(cpu, { mem: REC.mem, maxTraps: REC.traps || 2000, yieldMs: REC.yieldMs, names: (n) => cpu.sysName(n) }); return; }
+    if (!recState.stats.full && performance.now() - recT0 < (REC.ms || 60000)) return;
+    const buf = recState.stop(); fs.writeFileSync(REC.file, buf);
+    recInfo = Object.assign({ file: REC.file, bytes: buf.length, endSec: +at().toFixed(2) }, CR.unpack(buf).meta.stats);
+    console.error('REC ' + JSON.stringify(recInfo)); if (process.env.SAMPLER_REC_END) finish('rec');
+  };
   // SAMPLER_SAVEPTS=<起秒>（預設關）：可存檔點統計。可存檔點＝最外層切片以額度用完返回，且 cpu.saveReady()（m0_run.js）回 null：
   // 沒有進行中的系統呼叫／回呼、協作執行緒不在執行、伺服端請求與回覆都已收完。記每秒次數、相鄰兩點的間隔、最長的 20 段與當時最後一個系統呼叫。
   const savePts = process.env.SAMPLER_SAVEPTS === undefined ? null : (() => {
@@ -465,6 +477,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       }
       leaveSlice();
       if (savePts && outer && r && !ended) savePts.note(cpu, r);
+      if (REC && outer && r && !ended && r.reason === 'budget') recTick(cpu);
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');
@@ -1191,6 +1204,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       callLoop: LOOP_OFF === null ? null : { loopTotal, snapAtEntry: loopSnap },
       eipTrace: EIPTRACE_N ? traceSlice(EIPTRACE_N) : null, watchHit,
       sliceLog: SLICELOG_MS ? sliceLog : null,
+      rec: recInfo,
       savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
