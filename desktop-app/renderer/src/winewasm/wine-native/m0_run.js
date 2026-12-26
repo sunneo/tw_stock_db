@@ -10,6 +10,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
+const { createSliceCut } = require('./slice_cut.js');
 const { UnixHost } = require('./unix_host.js');
 const { makeSystem32Overlay, makeNlsOverlay, makeFontOverlay } = require('./host_overlay.js');
 const NT_ARGC = require('./nt_syscalls.json');   // 系統呼叫名 → 參數個數（ntsyscalls.h）
@@ -487,7 +488,11 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     } catch (e) { console.log('NATIVESCREEN fail ' + (e && e.message)); }
   };
    // num -> {funcs, h}（服務表 funcs 指標變了才重建）
+  let sliceCut = null;   // 主迴圈的切片停點（slice_cut.js），只有即時執行才建
   const onInt = (vec, c) => {
+    if (sliceCut !== null && cbActive === null && !globalThis.__wineCoopRunning && sliceCut.sys()) {   // 額度（狀態區第 14 格）歸零：這次系統呼叫一返回就結束切片；負值是別人寫的停止要求，不蓋掉
+      const f = Atomics.load(c.S, 14); if (f > 0) Atomics.compareExchange(c.S, 14, f, 0);
+    }
     // §2.245 peek 快取 hit 快速路徑：窗內同參數直接回 0，跳過 coop 快照配置、trace 字串、
     // handler 查找與 guiReflush（真查每窗至少一次，reflush 節流 300ms 不受影響）。
     if (propFast && vec === 0x2e && (c.S[0] >>> 0) === 0x112e && !process.env.WINE_NO_PROP_CACHE) {
@@ -789,14 +794,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 可存檔點檢查（DESIGN.wine-savestate.md）：只在要求存檔或量測時呼叫，平時不跑。呼叫者要在最外層切片返回之後才問。回 null＝可存，否則回原因。
     cpu.wineHost = () => unix; cpu.sysName = (n) => sys && sys.byNum.get(n);   // 錄製工具（call_rec.js）用
     cpu.runState = {   // 即時存檔（savestate.js）用：本函式閉包裡的狀態。dropCaches＝只影響快慢的快取，存檔與讀檔兩邊都要清，之後的執行才會一致
-      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield, coop: coopState && coopState.get() }),
+      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield, cut: sliceCut && sliceCut.getState(), coop: coopState && coopState.get() }),
       set(s) {
         ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield } = s);
         for (const [a, b] of [[cdromHandles, s.cdromHandles], [crtAccelDone, s.crtAccelDone]]) { a.clear(); for (const v of b) a.add(v); }
+        if (sliceCut && s.cut) sliceCut.setState(s.cut);
         if (coopState && s.coop) coopState.set(s.coop); pendingDispatch = null; cbActive = null;
       },
       dropCaches() { propCache.clear(); propMemo = null; peekCacheArgs = null; peekCacheUntil = 0; cursorCache = null; cursorCacheUntil = 0; w32uHandlers.clear(); },
     };
+    cpu.stopPoint = null;   // 存檔、錄製工具設成函式 (eip) => 接著跑的 eip；主迴圈每次停在可以停的地方（slice_cut.js）才看一次
     cpu.saveState = require('./savestate.js');   // 平時只是一個參照
     cpu.saveReady = () => (cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
       : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
@@ -1281,6 +1288,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // 因此切片執行（每切片 INPUT_SLICE 個指令，固定大小，結果可重現）；每個切片之後送出腳本的下一個事件。
       // 即時輸入用小切片、按時間讓出：閒置程式每次醒來只跑少量指令，固定大切片要累積很多次才讓得出事件迴圈（輸入因此延遲數十秒）
       const slice = +(opts.inputSlice || process.env.INPUT_SLICE || (opts.live ? 500 : 20000));
+      sliceCut = opts.live ? createSliceCut(() => Date.now()) : null;
       const yielder = makeYielder(process.env.WINE_YIELD_MC !== '0');
       // SPINLOG=<ms>：卡住時的取樣器（除錯用，預設關閉）。每 <ms> 印一次最後切片的客體 eip、所在模組，以及堆疊上落在模組內的返回位址（呼叫鏈）。
       let lastR = null, nSlice = 0, spinTimer = null;
@@ -1293,10 +1301,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       }, +process.env.SPINLOG);
       let ev = entry, nPump = 0; if (unix.srv.inputDebug) console.log('PUMP start slice=' + slice + ' pending=' + unix.srv.inputPending());
       for (;;) {
-        const r = cpu.runSlice(ev, slice); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
+        const budget = sliceCut ? sliceCut.budget(slice) : slice, r = cpu.runSlice(ev, budget); lastR = r; nSlice++; if (unix.srv.inputDebug && (++nPump <= 3 || r.reason !== 'budget')) console.log('PUMP slice#' + nPump + ' reason=' + r.reason + ' eip=0x' + (r.eip>>>0).toString(16));
         if (r.reason === 'halt') { if (spinTimer) clearInterval(spinTimer); break; }
         ev = r.eip;
-        if (typeof __wineCoopHook === 'function') __wineCoopHook(false, slice);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
+        const ran = sliceCut ? sliceCut.end(budget) : budget; if (!ran) continue;   // 還不到可以停的地方（規則見 slice_cut.js）
+        if (typeof __wineCoopHook === 'function') __wineCoopHook(false, ran);   // §2.163 切片間隙給協作式執行緒（內部 40ms 節流）
+        if (unix && cpu.stopPoint) ev = cpu.stopPoint(ev);   // 存檔點：切片停點與協作執行緒都處理完，之後要用的狀態都在 cpu.runState 裡
         // 即時輸入：讓出事件迴圈（worker 的 onmessage 才能跑），再把新到的事件排進伺服端佇列
         if (opts.live) { if (Date.now() - lastYield < yielder.sliceMs) continue; await yielder.yield(); lastYield = Date.now(); for (const e of opts.live.drain()) unix.srv.inputEvents.push(e); }
         unix.srv.poll();          // 伺服端時間（KUSER_SHARED_DATA.TickCount，見 server/fd.c set_current_time）：客體空轉時也要前進，否則 peek_message 永遠不取伺服端訊息
@@ -1310,7 +1320,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       for (;;) {
         const r = cpu.runSlice(ev, 20000); if (r.reason === 'halt') break;
         if (r.reason === 'stopped') throw new Error('guest stopped by request at eip 0x' + (r.eip >>> 0).toString(16));
-        ev = r.eip; const now = Date.now(); if (unix && now - lastYield >= 10) { lastYield = now; unix.srv.poll(); }
+        ev = r.eip; const now = Date.now(); if (unix && now - lastYield >= 10) { lastYield = now; unix.srv.poll(); } if (unix && cpu.stopPoint) ev = cpu.stopPoint(ev);
       }
     }
   } catch (e) {

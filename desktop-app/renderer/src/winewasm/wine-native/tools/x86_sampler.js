@@ -193,6 +193,12 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
     recInfo = Object.assign({ file: REC.file, bytes: buf.length, endSec: +at().toFixed(2) }, CR.unpack(buf).meta.stats);
     console.error('REC ' + JSON.stringify(recInfo)); if (process.env.SAMPLER_REC_END) finish('rec');
   };
+  const toolTick = (cpu, r) => {
+    if (savePts && !stateInfo) savePts.note(cpu, r);
+    if (STATE && r.reason === 'budget') r = stTick(cpu, r);
+    if (REC && r.reason === 'budget') recTick(cpu);
+    return r;
+  };
   // SAMPLER_SAVEPTS=<起秒>（預設關）：可存檔點統計。可存檔點＝最外層切片以額度用完返回，且 cpu.saveReady()（m0_run.js）回 null：
   // 沒有進行中的系統呼叫／回呼、協作執行緒不在執行、伺服端請求與回覆都已收完。記每秒次數、相鄰兩點的間隔、最長的 20 段與當時最後一個系統呼叫。
   const savePts = process.env.SAMPLER_SAVEPTS === undefined ? null : (() => {
@@ -552,9 +558,11 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         else { leaveSlice(); throw e; }
       }
       leaveSlice();
-      if (savePts && outer && r && !ended && !stateInfo) savePts.note(cpu, r);
-      if (STATE && outer && r && !ended && r.reason === 'budget') r = stTick(cpu, r);
-      if (REC && outer && r && !ended && r.reason === 'budget') recTick(cpu);
+      // 存檔、錄製都從主迴圈的停點進來（cpu.stopPoint，m0_run.js）；舊執行包沒有它，就照舊在最外層切片返回時
+      if ((savePts || STATE || REC) && outer && r && !ended) {
+        if ('stopPoint' in cpu) { if (!cpu.stopPoint) cpu.stopPoint = (ev) => toolTick(cpu, { eip: ev, reason: "budget" }).eip; }
+        else r = toolTick(cpu, r);
+      }
       if (ended) {
         if (ended.name === 'DeadlineError') { stuck = stuckInfo(cpu, ended); finish('deadline'); }
         else finish('idle');

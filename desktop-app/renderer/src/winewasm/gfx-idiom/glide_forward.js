@@ -3,6 +3,7 @@
  * glide_forward.js — Glide 3 的宿主端（WebGL2）。客體端見 wine-native/tools/glide3x-shim/。
  * 開關：install 在客體位址 0x00f01198 寫魔數；轉接層看到才讓 grSstWinOpen 成功。
  * 敲門：int 0xfa，eax=魔數 ebx=指令串 ecx=位元組數 edx=客體畫面位址（32 位元 BGRX、上列在前）。
+ * 換頁前若有 WINPOS（視窗、客戶區螢幕座標與大小），而且宿主能直接顯示（opts.direct），畫布直接交給頁面：不讀回、回傳 0，客體不用貼。
  * 回傳 eax：0 成功；0x100 成功且畫面位址已更新（客體要貼到視窗）；其他為錯誤。
  *
  * 指令：[代號][整筆字數][參數…]，代號與 glide3x_shim.c 的 enum 一致。
@@ -12,7 +13,7 @@ const MAGIC = 0x46414732;
 const FLAG_ADDR = 0x00f01198;
 
 const C = { WINOPEN: 1, WINCLOSE: 2, DRAW: 3, CLEAR: 4, SWAP: 5, TEXDL: 6, TEXPART: 7, TABLE: 8, FOGTABLE: 9,
-  GAMMATABLE: 10, GAMMA: 11, LFBLOCK: 12, LFBUNLOCK: 13, LFBWRITE: 14, LFBREAD: 15, GUFOG: 16 };
+  GAMMATABLE: 10, GAMMA: 11, LFBLOCK: 12, LFBUNLOCK: 13, LFBWRITE: 14, LFBREAD: 15, GUFOG: 16, WINPOS: 17 };
 const S = { ALPHABLEND: 32, ALPHACOMBINE: 33, ALPHATESTFN: 34, ALPHATESTREF: 35, CHROMAMODE: 36, CHROMAVALUE: 37,
   CLIPWINDOW: 38, COLORCOMBINE: 39, COLORMASK: 40, CONSTCOLOR: 41, COORDSPACE: 42, CULLMODE: 43, DEPTHBIAS: 44,
   DEPTHFUNC: 45, DEPTHMODE: 46, DEPTHMASK: 47, DEPTHRANGE: 48, DITHER: 49, FOGCOLOR: 50, FOGMODE: 51,
@@ -163,8 +164,9 @@ const QFS = `#version 300 es
 precision highp float; in vec2 uv; out vec4 o;
 uniform sampler2D src, gam; uniform int mode;
 void main(){
-  vec4 c=texture(src,uv);
-  if(mode==0){ // 呈現
+  vec4 c=texture(src,mode==2?vec2(uv.x,1.0-uv.y):uv);
+  if(mode==2) o=vec4(texture(gam,vec2((c.r*255.0+0.5)/256.0,0.5)).r, texture(gam,vec2((c.g*255.0+0.5)/256.0,0.5)).g, texture(gam,vec2((c.b*255.0+0.5)/256.0,0.5)).b, 1.0); // 直接顯示：畫布最上列在最後
+  else if(mode==0){ // 呈現
     o=vec4(texture(gam,vec2((c.b*255.0+0.5)/256.0,0.5)).b,
            texture(gam,vec2((c.g*255.0+0.5)/256.0,0.5)).g,
            texture(gam,vec2((c.r*255.0+0.5)/256.0,0.5)).r, 1.0);
@@ -187,7 +189,7 @@ function createGlideForward(glSource, opts) {
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     return p;
   };
-  const stats = { flushes: 0, frames: 0, draws: 0, vertices: 0, uploads: 0, uploadBytes: 0, stateChanges: 0,
+  const stats = { flushes: 0, frames: 0, direct: 0, draws: 0, vertices: 0, uploads: 0, uploadBytes: 0, stateChanges: 0,
     lfbLocks: 0, clears: 0, errors: 0, ms: 0, readMs: 0, unknown: 0 };
   let R = null;              // GL 物件（首次開窗才建）
 
@@ -584,9 +586,9 @@ function createGlideForward(glSource, opts) {
     stats.clears++; G.dirty = true;
   }
 
-  function quadDraw(srcTex, mode, fbo) {
+  function quadDraw(srcTex, mode, fbo, w = G.w, h = G.h) {
     gl.useProgram(R.quad); gl.bindVertexArray(R.emptyVao);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, G.w, G.h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, w, h);
     gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, srcTex);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, R.gamTex);
@@ -606,7 +608,18 @@ function createGlideForward(glSource, opts) {
     G.gammaDirty = false;
   }
 
+  const direct = (opts && opts.direct) || null;
+  /** 把目前的前緩衝送出去；回傳 true＝已讀回客體畫面、要客體自己貼 */
   function present(mem, fbAddr) {
+    const page = G.page; G.page = null;
+    if (page && page.width && page.height && direct && !gl.isContextLost() && !direct.busy(page.hwnd)) {
+      if (G.gammaDirty) uploadGamma();
+      const c = gl.canvas;
+      if (c.width !== page.width || c.height !== page.height) { c.width = page.width; c.height = page.height; }
+      quadDraw(G.buf.color[G.sfront].tex, 2, null, page.width, page.height);
+      direct.show(c, page); stats.direct++;
+      return false;
+    }
     if (!fbAddr) return false;
     if (G.gammaDirty) uploadGamma();
     quadDraw(G.buf.color[G.sfront].tex, 0, G.buf.out.fbo);
@@ -786,7 +799,7 @@ function createGlideForward(glSource, opts) {
     const f = new Float32Array(buffer, base + list, bytes >>> 2);
     const mem = new Uint8Array(buffer, base);
     const dv = new DataView(buffer, base);
-    let p = 0, shown = false, drewFront = false;
+    let p = 0, shown = false, drewFront = false, presented = false;
     stats.flushes++;
     while (p + 2 <= u.length) {
       const op = u[p], len = u[p + 1], a = p + 2, n = len - 2;
@@ -808,12 +821,13 @@ function createGlideForward(glSource, opts) {
       if (op >= 32) { stateCmd(op, u, a, n); continue; }
       switch (op) {
         case C.WINCLOSE: drawBatch(); G = null; break;
+        case C.WINPOS: G.page = { hwnd: u[a], x: u[a + 1] | 0, y: u[a + 2] | 0, width: u[a + 3], height: u[a + 4] }; break;
         case C.DRAW: draw(u, f, a); if (!renderToBack()) drewFront = true; break;
         case C.CLEAR: clear(u[a], u[a + 1], u[a + 2]); if (!renderToBack()) drewFront = true; break;
         case C.SWAP:
           drawBatch();
           G.sfront = 1 - G.sfront; G.dirty = true; stats.frames++;
-          shown = present(mem, fb) || shown;
+          shown = present(mem, fb); presented = true;   // 直接顯示後，同一串裡較早讀回的那格不用再貼
           break;
         case C.TEXDL: {
           const tmu = u[a] & 1, addr = u[a + 1], bytesN = u[a + 7];
@@ -895,7 +909,7 @@ function createGlideForward(glSource, opts) {
       }
     }
     drawBatch();
-    if (drewFront && !shown && G) shown = present(mem, fb);
+    if (drewFront && !presented && G) shown = present(mem, fb);
     stats.ms += Date.now() - t0;
     if (gl.isContextLost()) { stats.errors++; return 3; }
     return shown ? 0x100 : 0;

@@ -23,6 +23,7 @@ const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
+const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
 const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
@@ -286,17 +287,17 @@ async function runConsole(msg, post) {
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
   delete globalThis.__faPcmSink;
-  // Glide 3（3dfx）轉 WebGL2：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
+  // Glide 3（3dfx）轉 WebGL2（建在下面，換頁走同一條直接顯示）：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
   delete globalThis.__faGlide;
-  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
-    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }));
-  }
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
   // 換頁時直接把畫布交給頁面（與 ddraw 同一條 gui_bitmap 路），不讀回客體；WINE_GL_DIRECT=0 關閉。
   const glGate = createDirectGate(), glDirect = msg.env && String(msg.env.WINE_GL_DIRECT) === '0' ? null : {
     wins: glGate.wins, busy: (hwnd) => !globalThis.__wineRasterPresent || glGate.busy(hwnd),
     show: (canvas, r) => { if (globalThis.__wineForgetSurface) globalThis.__wineForgetSurface(r.hwnd); globalThis.__wineRasterPresent(canvas, r); },
   };
+  if (typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GLIDE) === '0')) {
+    globalThis.__faGlide = createGlideForward(() => new OffscreenCanvas(640, 480).getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' }), { direct: glDirect });
+  }
   const glHost = typeof OffscreenCanvas !== 'undefined' && !globalThis.__faGlideExternal && !(msg.env && String(msg.env.WINE_GL_GPU) === '0')
     ? createGlHost(() => new OffscreenCanvas(16, 16).getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' }),
       msg.env && msg.env.WINE_GL_STATS ? (s) => post({ type: 'stderr', text: 'GLSTAT ' + JSON.stringify(s) + '\n' }) : null, glDirect) : null;
@@ -395,7 +396,7 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
-    if (k === 'user.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK, 'utf8');
+    if (k === 'user.reg') bytes = Buffer.from(addGameDefaults(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK), 'utf8');
     if (k === 'user.reg' && process.env.WINE_SYSTEM_LOCALE) bytes = Buffer.from(patchCodepages(Buffer.from(bytes).toString('utf8'), process.env.WINE_SYSTEM_LOCALE), 'utf8');
     if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(addOpenSubstitutes(Buffer.from(bytes).toString('utf8'), fontOff ? null : fontTree))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {

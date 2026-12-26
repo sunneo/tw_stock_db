@@ -10,7 +10,7 @@ SRC = os.path.join(HERE, 'glide3x_shim.c')
 IMPORTS = {
     'kernel32': ['GetProcessHeap@0', 'HeapAlloc@12', 'HeapFree@12', 'GetModuleHandleA@4', 'GetProcAddress@8',
                  'CreateFileA@28', 'ReadFile@20', 'CloseHandle@4'],
-    'user32': ['GetActiveWindow@0', 'GetDC@4', 'ReleaseDC@8', 'GetClientRect@8', 'SetWindowPos@28'],
+    'user32': ['GetActiveWindow@0', 'GetDC@4', 'ReleaseDC@8', 'GetClientRect@8', 'SetWindowPos@28', 'ClientToScreen@8', 'GetAncestor@8', 'GetWindow@8', 'IsWindowVisible@4'],
     'gdi32': ['StretchDIBits@52'],
 }
 

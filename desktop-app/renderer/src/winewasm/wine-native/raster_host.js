@@ -365,7 +365,7 @@ function command(op, buffer, base, ptr) {
   /* 呈現：要有人接手把畫布放到畫面上（globalThis.__wineRasterPresent），否則讓客體照原路呈現 */
   const show = globalThis.__wineRasterPresent;
   if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
-  if (!gpu.presentSurface(buffer, base, u(0))) { show(null); return 0; }
+  if (!gpu.presentSurface(buffer, base, u(0), u(10))) { show(null); return 0; }
   stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8], hwnd: u(9) });
   return 1;
 }
