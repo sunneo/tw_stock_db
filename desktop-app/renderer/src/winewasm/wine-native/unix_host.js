@@ -185,7 +185,8 @@ class UnixHost {
       }
     }
     const rsSrvT0 = this.reqStats ? performance.now() : 0;
-    const r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    let r = this.srv.call(code, Uint8Array.from(header), varBytes.length ? varBytes : null);
+    if (this.con) r = this.con.after(code, r);   // 內建主控台視窗（console_host.js）：代替 conhost 回答請求
     if (globalThis.__wineRegJournal) globalThis.__wineRegJournal.onRequest(code, header, varBytes, r);   // 永久保存的登錄檔變更（reg_journal.js）
     if (this.overlays.onHostClose && (this.tickN = (this.tickN | 0) + 1 & 63) === 0) this.overlays.onHostClose();   // 主控台程式沒有時間片迴圈：順著伺服端請求檢查要不要寫回（自己有節流）
     if (this.reqStats) this.reqStats.srvCallMs += performance.now() - rsSrvT0;

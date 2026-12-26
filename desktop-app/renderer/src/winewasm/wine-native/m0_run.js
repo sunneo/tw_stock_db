@@ -806,10 +806,12 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     };
     cpu.stopPoint = null;   // 存檔、錄製工具設成函式 (eip) => 接著跑的 eip；主迴圈每次停在可以停的地方（slice_cut.js）才看一次
     cpu.saveState = require('./savestate.js');   // 平時只是一個參照
-    cpu.saveReady = () => (cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
+    cpu.saveReady = () => (unix.con ? '主控台視窗還不能存檔' : cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
       : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
         : unix.replyQ && unix.replyQ.buf.length ? '回覆未收完' : null);
     if (globalThis.__winePhase) globalThis.__winePhase('unixLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
+    // 內建主控台視窗（console_host.js）：程式要啟動 conhost.exe 時由宿主接手，不開第二個行程
+    if (opts.console) HANDLERS.NtCreateUserProcess = (a) => { const args = Array.from({ length: 11 }, (_, i) => a(i)); return require('./console_host.js').takeConhost(unix, opts.console, cpu.dv, memory.buffer, args) || { status: unix.u.NtCreateUserProcess(...args) >>> 0 }; };
     // 輸入注入（§2.23）：opts.input 或環境變數 INPUT（JSON 事件陣列）→ 伺服端的事件佇列
     if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); unix.srv.live = opts.live; }
     // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
@@ -986,6 +988,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       catch (e) { if (e && e.startThread) { startThread = e.startThread; break; } throw e; }   // server_init_process_done 以 signal_start_thread 結束（不返回）
       if (globalThis.__winePhase) globalThis.__winePhase('step:' + fn);
     }
+    // 主控台程式開內建視窗：照 Windows 從檔案總管開啟的樣子（ConsoleHandle＝CONSOLE_HANDLE_ALLOC、沒有標準代碼），kernelbase 就會配置新的主控台
+    if (opts.console && opts.console.window) { const pp = cpu.dv.getUint32(PEB + 0x10, true); cpu.dv.setUint32(pp + 0x10, 0xffffffff, true); for (const o of [0x18, 0x1c, 0x20]) cpu.dv.setUint32(pp + o, 0, true); }
     // wasm_tail_a 的 init_thread_stack(teb,0,0,0) 會把 TEB StackBase／StackLimit 改成 Unix 側另配的堆疊
     // （實測 0xd90000／0xc92000），但客體實際執行堆疊是宿主的 STACK_LOW..STACK_TOP；不還原的話
     // RtlDispatchException 檢查 SEH frame 是否在 [StackLimit,StackBase] 內必判 STACK_INVALID，

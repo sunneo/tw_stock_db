@@ -41,4 +41,4 @@ function patchBig5Space(nls) {
     dv.setUint16(at * 2, 0x3000, true); return out;
   } catch (_) { return nls; }
 }
-module.exports = { patchBig5Space, patchCodepages, exeLocale, resourceLanguages };
+module.exports = { CODEPAGE, patchBig5Space, patchCodepages, exeLocale, resourceLanguages };

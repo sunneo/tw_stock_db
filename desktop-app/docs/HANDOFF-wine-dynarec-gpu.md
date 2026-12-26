@@ -1288,3 +1288,16 @@ off2 中斷作廢。還缺：off2、off3、on3、`dia ft wq` 回歸（未修正�
 - 重建產物要先補兩個子模組（`renderer/src/gpgpu`、`renderer/src/studio-lib`，從本機別的工作樹複製同一個提交即可）；電腦忙時打包可能超過五分鐘，時限要給夠。
 - 驗收結果（真介面、真執行器；同視窗存讀、`winestate` 六個指令、關掉重開再讀、刪除；讀檔後的畫面、按鍵或滑鼠、聲音音量）：立方體、WinQuake、GLQuake、Diablo II 無參數、`-d3d`、`-3dfx`、魔法少年戰場全部通過（立方體沒有聲音與按鍵可驗）。Diablo II 與魔法少年用開發書籤當起點。驗收時電腦有其他程式在忙，停頓秒數不能當效能數字。聲音只看錄影音量，沒有人耳聽過。
 - 看到但和存檔無關：Diablo II `-d3d` 夜晚地面有斜條紋（未處理）。GLQuake 啟動的前幾秒，按鈕在被遊戲視窗蓋住的啟動小視窗上，它關掉後才移到遊戲視窗。
+
+### 9.40 內建主控台視窗（2026-12-27，設計見 DESIGN.TODO.wine-console.md 步驟 1～3）
+- **可行，做法比設計少一層**：伺服端（`wsrv.wasm`）本來就帶主控台裝置，等待、複製代碼、關閉、佇列都是真的。宿主只扮演 `conhost`：kernelbase 要啟動 `conhost.exe` 時攔下 `NtCreateUserProcess`，留一份伺服端代碼；之後每處理完一個伺服端請求，就用 `get_next_console_request` 取出排隊的主控台請求、回答、交回。不需要第二個行程，也不用攔讀寫檔案的系統呼叫。
+- 檔案：`console_core.js`（文字格、游標、整行編輯、所有請求）、`console_codec.js`（字碼頁）、`console_view.js`（畫圖）、`console_host.js`（接伺服端、按鍵、結束畫面）；接線在 `m0_run.js` 三處、`unix_host.js` dispatch 一處、`web/worker_entry.js`（`msg.console`、`withConsole`）、`floating-assistant.js` 的 `_terminalRunPe`（`conWin`、`conInput`、`_wineConLinger`）。
+- `hello.exe` 送出的請求：`GET_MODE`、`WRITE_CONSOLE`、`WRITE_FILE`；輸入程式另有 `READ_FILE`、`READ_CONSOLE`、`READ_INPUT`、`PEEK`、`GET_INPUT_COUNT`、`SET_MODE`。看請求：`LOG=1` 跑 `tools/con-run/run.js`。
+- 什麼時候開視窗：終端機直接執行主控台程式（`wine a.exe`、`./a.exe`）。轉向、管線、`&&`／`||` 的一段、腳本、工具代跑時照舊走終端機文字。`export WINE_CONSOLE=0` 或設定 `terminal.wineConsole='text'` 一律走文字。視窗程式呼叫 `AllocConsole` 也會開，跟著程式一起關。
+- 中文：每個 C 執行庫的 `printf` 會把位元組逐一放大成寬字元（C 語系），宿主還原成位元組再解。程式沒設字碼頁時，能解成 UTF-8 的當 UTF-8，否則用程式資源的語言或頁面語言的字碼頁。全形字佔兩格。
+- 已知限制：Ctrl+C 直接結束程式（結束碼 0xC000013A），不會呼叫程式自己登記的處理函式；`GetConsoleWindow` 回 0；`Beep` 無聲；滑鼠事件、調整視窗大小、存讀檔是步驟 4、5。只寫西歐重音字母的 `WriteConsoleW` 會被當成位元組照字碼頁解。主控台視窗開著時不能存檔，會說明原因。
+- 順帶修正：互動輸入 `wine a.exe > 檔案`、`>>`、`| 指令` 原本沒作用（符號變成程式的參數），現在可用（`_terminalWineOps`）。`<` 還不支援，會說明。
+- 工具：`tools/app-run`（真桌面版，README 有用法）、`tools/con-run`（測試程式與不開瀏覽器的執行器；Node 16 配不出 2 GB 記憶體，要用 electron 當 node 跑）。
+- 驗收（真桌面版，`tools/app-run` 的 `console.js`、`two.js`、`var.js`）：印字、顏色與中文、整行與單鍵輸入、等輸入時移動＋拖動＋按 ×、Ctrl+C、轉向／管線／串接／單獨轉向、`WINE_CONSOLE=0`、`AllocConsole` 全部通過；立方體的移動、拖動、按鍵、存檔後關閉，以及兩個終端機各開一個，和之前相同。沒有重驗遊戲，沒有計時。
+- 後續（不是這次造成，v849 用同一支 `load.js` 也一樣）：重開程式後讀舊存檔，讀完按 × 要 3～8 秒以上才關；同一次執行裡存了再讀約 1.4 秒。原因未查；存讀檔期間輸入會不會漏掉也還沒查。
+- 陷阱：驅動送 Ctrl 組合鍵要先送 `Control` 按下，再送帶 `control` 的字母；檔名不可以叫 `con.js`（Windows 保留的裝置名稱），git 開不了，Python 會卡死。
