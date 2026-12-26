@@ -17,10 +17,11 @@
       "rev": 3
     },
     "d3d8.dll": {
-      "path": "d3d8-d47e60fce081.dll",
-      "size": 75972,
-      "md5": "d47e60fce0815ea6852351b04d145672",
-      "sha256": "700516be79c84490810677a22f7e9dcb6966e3b2dc0525dbb7af81b0b7925630"
+      "path": "d3d8-75f5215ee2c5.dll",
+      "size": 93160,
+      "md5": "75f5215ee2c5c624a59db130c64116b8",
+      "sha256": "0afbbb7778f8e24b95a506fe4694ed8f4ca3ee7ac1e10adb1eda535ce599a981",
+      "rev": 2
     },
     "d3d9.dll": {
       "path": "d3d9-72bbf6137abe.dll",
